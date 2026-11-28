@@ -195,6 +195,30 @@ local function bagTilePlayPressPulse(self)
 	end
 end
 
+-- Combat-safe, zero-idle micro-animation bridge (delegates to ns.Theme.Animate or ns._mmHostAnim)
+local function sellAnimate(key, dur, fromVal, toVal, setter, onDone)
+	local T = ns.Theme
+	if T and type(T.Animate) == "function" then
+		local f0 = tonumber(fromVal) or 0
+		local ok = pcall(T.Animate, key, dur, function() return f0 end, function(t)
+			if setter then setter(f0 + ((tonumber(toVal) or 0) - f0) * t) end
+		end, onDone)
+		if ok then return true end
+	end
+	if ns._mmHostAnim and type(ns._mmHostAnim.Animate) == "function" then
+		return ns._mmHostAnim.Animate(key, dur, fromVal, toVal, setter, onDone)
+	end
+	if type(setter) == "function" then pcall(setter, tonumber(toVal) or 0) end
+	if type(onDone) == "function" then pcall(onDone) end
+	return true
+end
+
+local function sellCancelAnim(key)
+	if ns._mmHostAnim and type(ns._mmHostAnim.Cancel) == "function" then
+		ns._mmHostAnim.Cancel(key)
+	end
+end
+
 local function makeFramedBtn(parent, w, h, label, fontSize, opts)
 	opts = opts or {}
 	local b = CreateFrame("Button", opts.name, parent)
@@ -311,22 +335,43 @@ local function makeFramedBtn(parent, w, h, label, fontSize, opts)
 		fs:SetText(self._label)
 	end
 	function b:GetText() return self._label end
+	local function setHoverAlpha(self, a)
+		self._hovAlpha = a
+		if hoverTex.SetAlpha then hoverTex:SetAlpha(a) end
+	end
+	b._hovAlpha = 0
+	if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
 	b:SetScript("OnEnter", function(self)
 		if self._enabled == false then return end
 		self._hovered = true
+		setHoverAlpha(self, 0.25)
 		hoverTex:Show()
+		sellAnimate(self.hoverTex, 0.09, 0.25, 1.0, function(a) setHoverAlpha(self, a) end)
 		local s = self._stroke or { 0.83, 0.64, 0.24, 0.78 }
 		self.plate:SetStroke(math.min(1, s[1] + 0.14), math.min(1, s[2] + 0.14), math.min(1, s[3] + 0.14), 1.0)
 	end)
 	b:SetScript("OnLeave", function(self)
 		self._hovered = false
 		self._pressed = false
+		sellCancelAnim(self.hoverTex)
+		setHoverAlpha(self, 0)
 		hoverTex:Hide()
 		if not self._pulsing then
 			pressTex:Hide()
 			setBtnLabelPressed(self, false)
 		end
 		applyStyle(self)
+	end)
+	b:SetScript("OnHide", function(self)
+		self._hovered = false
+		self._pressed = false
+		sellCancelAnim(self.hoverTex)
+		setHoverAlpha(self, 0)
+		hoverTex:Hide()
+		if not self._pulsing then
+			pressTex:Hide()
+			setBtnLabelPressed(self, false)
+		end
 	end)
 	b:SetScript("OnMouseDown", function(self)
 		if self._enabled == false then return end
@@ -2244,8 +2289,8 @@ local function buildUI()
 		fs:SetText(txt)
 		return fs
 	end
-	local pCol1 = makeColHdr("Unit Price", "LEFT")
-	local pCol2 = makeColHdr("Bid Price", "LEFT")
+	local pCol1 = makeColHdr("Unit Price", "RIGHT")
+	local pCol2 = makeColHdr("Bid Price", "RIGHT")
 	local pCol3 = makeColHdr("Avail", "RIGHT")
 	local pCol4 = makeColHdr("iLvl", "RIGHT")
 	local pCol5 = makeColHdr("Owned?", "RIGHT")
@@ -2306,12 +2351,22 @@ local function buildUI()
 	for i = 1, SELL_PRICES_VISIBLE_ROWS do
 		local pr = CreateFrame("Button", nil, pListArea)
 		pr:SetHeight(SELL_PRICES_ROW_H)
-		pr.bg = pr:CreateTexture(nil, "BACKGROUND")
+		pr.bg = pr:CreateTexture(nil, "BACKGROUND", nil, 0)
 		pr.bg:SetAllPoints()
+		-- Pooled cumulative depth bar (alpha 0.12, right-anchored growing left, zero per-render allocations)
+		pr.depthBar = pr:CreateTexture(nil, "BACKGROUND", nil, 1)
+		pr.depthBar:SetPoint("TOPRIGHT", pr, "TOPRIGHT", 0, -1)
+		pr.depthBar:SetPoint("BOTTOMRIGHT", pr, "BOTTOMRIGHT", 0, 1)
+		pr.depthBar:SetWidth(1)
+		pr.depthBar:SetColorTexture(0.85, 0.68, 0.26, 0.12)
+		pr.depthBar:Hide()
+		pr._depthAlpha = 0.12
 		pr.hoverTex = pr:CreateTexture(nil, "ARTWORK", nil, 1)
 		pr.hoverTex:SetAllPoints()
 		pr.hoverTex:SetColorTexture(1.0, 0.95, 0.80, 0.10)
+		if pr.hoverTex.SetAlpha then pr.hoverTex:SetAlpha(0) end
 		pr.hoverTex:Hide()
+		pr._hovAlpha = 0
 		local function makeCell(align)
 			local fs = pr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 			fs:SetJustifyH(align or "LEFT")
@@ -2320,8 +2375,8 @@ local function buildUI()
 			applySafeFont(fs, 10, "regular")
 			return fs
 		end
-		pr.c1 = makeCell("LEFT")
-		pr.c2 = makeCell("LEFT")
+		pr.c1 = makeCell("RIGHT")
+		pr.c2 = makeCell("RIGHT")
 		pr.c3 = makeCell("RIGHT")
 		pr.c4 = makeCell("RIGHT")
 		pr.c5 = makeCell("RIGHT")
@@ -2336,7 +2391,15 @@ local function buildUI()
 		end)
 		pr:SetScript("OnEnter", function(self)
 			if not self._listing then return end
-			if self.hoverTex then self.hoverTex:Show() end
+			if self.hoverTex then
+				self._hovAlpha = 0.25
+				if self.hoverTex.SetAlpha then self.hoverTex:SetAlpha(0.25) end
+				self.hoverTex:Show()
+				sellAnimate(self.hoverTex, 0.085, 0.25, 1.0, function(a)
+					self._hovAlpha = a
+					if self.hoverTex.SetAlpha then self.hoverTex:SetAlpha(a) end
+				end)
+			end
 			if not GameTooltip then return end
 			GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 			if self._listing.containsOwnerItem then
@@ -2350,8 +2413,21 @@ local function buildUI()
 			GameTooltip:Show()
 		end)
 		pr:SetScript("OnLeave", function(self)
-			if self.hoverTex then self.hoverTex:Hide() end
+			if self.hoverTex then
+				sellCancelAnim(self.hoverTex)
+				self._hovAlpha = 0
+				if self.hoverTex.SetAlpha then self.hoverTex:SetAlpha(0) end
+				self.hoverTex:Hide()
+			end
 			if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+		end)
+		pr:SetScript("OnHide", function(self)
+			if self.hoverTex then
+				sellCancelAnim(self.hoverTex)
+				self._hovAlpha = 0
+				if self.hoverTex.SetAlpha then self.hoverTex:SetAlpha(0) end
+				self.hoverTex:Hide()
+			end
 		end)
 		pr:Hide()
 		pRows[i] = pr
@@ -2469,10 +2545,31 @@ local function buildUI()
 			if of and of.SelectSellItem then of.SelectSellItem(self._itemIndex) end
 		end)
 		qr:SetScript("OnEnter", function(self)
-			if self._itemIndex and self.hoverTex then self.hoverTex:Show() end
+			if self._itemIndex and self.hoverTex then
+				self._hovAlpha = 0.25
+				if self.hoverTex.SetAlpha then self.hoverTex:SetAlpha(0.25) end
+				self.hoverTex:Show()
+				sellAnimate(self.hoverTex, 0.085, 0.25, 1.0, function(a)
+					self._hovAlpha = a
+					if self.hoverTex.SetAlpha then self.hoverTex:SetAlpha(a) end
+				end)
+			end
 		end)
 		qr:SetScript("OnLeave", function(self)
-			if self.hoverTex then self.hoverTex:Hide() end
+			if self.hoverTex then
+				sellCancelAnim(self.hoverTex)
+				self._hovAlpha = 0
+				if self.hoverTex.SetAlpha then self.hoverTex:SetAlpha(0) end
+				self.hoverTex:Hide()
+			end
+		end)
+		qr:SetScript("OnHide", function(self)
+			if self.hoverTex then
+				sellCancelAnim(self.hoverTex)
+				self._hovAlpha = 0
+				if self.hoverTex.SetAlpha then self.hoverTex:SetAlpha(0) end
+				self.hoverTex:Hide()
+			end
 		end)
 		qr:Hide()
 		qRows[i] = qr
@@ -2485,9 +2582,30 @@ local function buildUI()
 	histView:Hide()
 	AHSellTab.sellHistoryView = histView
 
+	-- Compact mini trend sparkline header (16 pooled bar textures, zero per-render allocations)
+	local hSpark = CreateFrame("Frame", nil, histView)
+	hSpark:SetSize(112, 18)
+	hSpark:SetPoint("TOPRIGHT", histView, "TOPRIGHT", -12, -5)
+	hSpark.baseline = hSpark:CreateTexture(nil, "BACKGROUND", nil, 0)
+	hSpark.baseline:SetPoint("BOTTOMLEFT", hSpark, "BOTTOMLEFT", 0, 0)
+	hSpark.baseline:SetPoint("BOTTOMRIGHT", hSpark, "BOTTOMRIGHT", 0, 0)
+	hSpark.baseline:SetHeight(1)
+	hSpark.baseline:SetColorTexture(1, 1, 1, 0.22)
+	hSpark.bars = {}
+	for bi = 1, 16 do
+		local bar = hSpark:CreateTexture(nil, "ARTWORK", nil, 1)
+		bar:SetSize(5, 4)
+		bar:SetColorTexture(0.30, 0.82, 0.48, 0.75)
+		bar:Hide()
+		hSpark.bars[bi] = bar
+	end
+	hSpark._pointCount = 0
+	hSpark:Hide()
+	AHSellTab.sellHistorySparkline = hSpark
+
 	local hSummaryFs = histView:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	hSummaryFs:SetPoint("TOPLEFT", histView, "TOPLEFT", 12, -8)
-	hSummaryFs:SetPoint("TOPRIGHT", histView, "TOPRIGHT", -12, -8)
+	hSummaryFs:SetPoint("RIGHT", hSpark, "LEFT", -10, 0)
 	hSummaryFs:SetJustifyH("LEFT")
 	hSummaryFs:SetWordWrap(false)
 	applySafeFont(hSummaryFs, 10, "semibold")
@@ -3104,7 +3222,7 @@ renderPricesList = function(of, sl, cur, isLight)
 			local x5 = availW - w5 - 4
 			local w3 = 96
 			local x3 = x5 - w3 - 10
-			local w1 = math.max(120, x3 - 14)
+			local w1 = math.max(120, x3 - 15)
 
 			c1:ClearAllPoints(); c1:SetPoint("LEFT", pHdr, "LEFT", 6, 0); c1:SetWidth(w1); c1:SetText("Unit Price"); c1:Show()
 			c2:Hide()
@@ -3197,6 +3315,24 @@ renderPricesList = function(of, sl, cur, isLight)
 	local txtHex = palHex("hexText", "ffffff")
 	local fmtLarge = _G.FormatLargeNumber
 
+	-- Precompute cumulative order-book depth across active listings for subtle alpha 0.12 bars
+	local totalDepthQty = 0
+	for li = 1, #listings do
+		local qn = tonumber(listings[li] and listings[li].quantity) or 1
+		if qn < 1 then qn = 1 end
+		totalDepthQty = totalDepthQty + qn
+	end
+	local cumBeforeScroll = 0
+	for li = 1, math.min(pricesScrollOffset, #listings) do
+		local qn = tonumber(listings[li] and listings[li].quantity) or 1
+		if qn < 1 then qn = 1 end
+		cumBeforeScroll = cumBeforeScroll + qn
+	end
+	local runningDepthQty = cumBeforeScroll
+	local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or {}
+	local depthBaseCol = pal.accentGold or pal.gold or pal.accentBlue or { 0.85, 0.68, 0.26, 1 }
+	local depthOwnCol = pal.accentGreen or { 0.18, 0.78, 0.42, 1 }
+
 	for i = 1, SELL_PRICES_VISIBLE_ROWS do
 		local pr = AHSellTab.sellPricesRows[i]
 		local rec = (i <= visPRows) and listings[pricesScrollOffset + i] or nil
@@ -3210,8 +3346,21 @@ renderPricesList = function(of, sl, cur, isLight)
 				pr.bg:SetColorTexture(0, 0, 0, 0)
 			end
 
-			pr.c1:SetText((rec.price and rec.price > 0) and formatSellCoinMoney(rec.price) or mutedDash)
 			local qtyNum = tonumber(rec.quantity) or 1
+			local depthQty = math.max(1, qtyNum)
+			runningDepthQty = runningDepthQty + depthQty
+			if pr.depthBar then
+				local frac = (totalDepthQty > 0) and math.max(0.03, math.min(1.0, runningDepthQty / totalDepthQty)) or 0
+				local barW = math.max(4, math.floor(math.max(40, availW - 2) * frac + 0.5))
+				local dc = rec.containsOwnerItem and depthOwnCol or depthBaseCol
+				pr.depthBar:SetWidth(barW)
+				pr.depthBar:SetColorTexture(dc[1], dc[2], dc[3], 0.12)
+				pr.depthBar:Show()
+				pr._depthAlpha = 0.12
+				pr._depthFrac = frac
+			end
+
+			pr.c1:SetText((rec.price and rec.price > 0) and formatSellCoinMoney(rec.price) or mutedDash)
 			local qTxt = fmtLarge and fmtLarge(qtyNum) or tostring(qtyNum)
 			pr.c3:SetText(txtHex .. qTxt .. "|r")
 
@@ -3234,6 +3383,8 @@ renderPricesList = function(of, sl, cur, isLight)
 			pr:Show()
 		else
 			pr._listing = nil
+			pr._depthFrac = nil
+			if pr.depthBar then pr.depthBar:Hide() end
 			if pr.hoverTex then pr.hoverTex:Hide() end
 			pr:Hide()
 		end
@@ -3340,6 +3491,68 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 		trendStr = string.format("24h Trend: %s%.1f%%", arrow, t24.trendPct)
 	end
 	AHSellTab.sellHistorySummaryFs:SetText(string.format("%s  |  Current: %s  |  %s", nameTxt, curTxt, trendStr))
+
+	-- Paint compact mini trend sparkline header from chronological price points (pooled, zero allocations)
+	local hSpark = AHSellTab.sellHistorySparkline
+	if hSpark and hSpark.bars then
+		local pts = {}
+		local maxBars = #hSpark.bars
+		local startIdx = math.min(#rows, maxBars)
+		for ri = startIdx, 1, -1 do
+			local pVal = tonumber(rows[ri] and rows[ri].price) or 0
+			if pVal > 0 then
+				pts[#pts + 1] = pVal
+			end
+		end
+		hSpark._pointCount = #pts
+		if #pts >= 2 then
+			local minP, maxP = pts[1], pts[1]
+			for pi = 2, #pts do
+				if pts[pi] < minP then minP = pts[pi] end
+				if pts[pi] > maxP then maxP = pts[pi] end
+			end
+			local span = maxP - minP
+			local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or {}
+			local upCol = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
+			local dnCol = pal.accentRed or { 1.00, 0.27, 0.23, 1 }
+			local flCol = pal.accentBlue or pal.gold or { 0.35, 0.78, 0.98, 1 }
+			local delta = pts[#pts] - pts[1]
+			local col = (delta > 0 and upCol) or (delta < 0 and dnCol) or flCol
+			hSpark._trendDir = (delta > 0 and "up") or (delta < 0 and "down") or "flat"
+			if hSpark.baseline then
+				hSpark.baseline:SetColorTexture(isLight and 0 or 1, isLight and 0 or 1, isLight and 0 or 1, isLight and 0.16 or 0.22)
+			end
+			local sparkW = (hSpark.GetWidth and hSpark:GetWidth()) or 112
+			if sparkW <= 0 then sparkW = 112 end
+			local gap = 2
+			local count = #pts
+			local barW = math.max(3, math.floor((sparkW - gap * (count - 1)) / count))
+			local totalW = barW * count + gap * (count - 1)
+			local startX = math.max(0, sparkW - totalW)
+			for bi = 1, maxBars do
+				local bar = hSpark.bars[bi]
+				if bi <= count then
+					local norm = (span > 0) and ((pts[bi] - minP) / span) or 0.5
+					local bh = math.max(3, math.floor(3 + norm * 13 + 0.5))
+					local bx = startX + (bi - 1) * (barW + gap)
+					bar:ClearAllPoints()
+					bar:SetPoint("BOTTOMLEFT", hSpark, "BOTTOMLEFT", bx, 2)
+					bar:SetSize(barW, bh)
+					bar:SetColorTexture(col[1], col[2], col[3], (bi == count) and 0.95 or 0.62)
+					bar:Show()
+				else
+					bar:Hide()
+				end
+			end
+			hSpark:Show()
+		else
+			hSpark._trendDir = nil
+			for bi = 1, maxBars do
+				hSpark.bars[bi]:Hide()
+			end
+			hSpark:Hide()
+		end
+	end
 
 	local visHRows = getVisibleRowCount(hListArea, SELL_HISTORY_ROW_H, SELL_HISTORY_VISIBLE_ROWS, 3)
 	local maxHOff = math.max(0, #rows - visHRows)

@@ -2450,6 +2450,375 @@ local function forwardRowClick(self, mouseBtn)
 	row:GetScript("OnClick")(row, mouseBtn)
 end
 
+-- Shared combat-safe, zero-idle-OnUpdate micro-animation & chrome helpers.
+-- Defensively delegates to ns.Theme.Animate / AttachButtonPressFeedback / CreateWindowControlButton
+-- when present (seamless upgrade upon merge with ui-fix/theme).
+-- Stored on ns._mmHostAnim to preserve Lua 5.1's 200-local main-chunk budget.
+do
+	local function safeHook(frame, eventName, fn)
+		if not (frame and fn) then return end
+		if frame.HookScript then
+			local ok = pcall(frame.HookScript, frame, eventName, fn)
+			if ok then return end
+		end
+		if frame.GetScript and frame.SetScript then
+			local prev = frame:GetScript(eventName)
+			if prev then
+				frame:SetScript(eventName, function(...)
+					prev(...)
+					return fn(...)
+				end)
+			else
+				frame:SetScript(eventName, fn)
+			end
+		end
+	end
+
+	local function isCombatProtected(frame)
+		if not (_G.InCombatLockdown and _G.InCombatLockdown()) then return false end
+		if frame and frame.IsProtected then
+			local ok, prot = pcall(frame.IsProtected, frame)
+			if ok and prot then return true end
+		end
+		return true
+	end
+
+	local function easeOutCubic(t)
+		local inv = 1 - t
+		return 1 - inv * inv * inv
+	end
+
+	local tickerFrame = CreateFrame("Frame", nil, UIParent)
+	local activeTweens = {}
+	local activeCount = 0
+	local tickerRunning = false
+
+	local function stopTickerIfIdle()
+		if activeCount <= 0 then
+			activeCount = 0
+			if tickerRunning then
+				tickerRunning = false
+				if tickerFrame.SetScript then tickerFrame:SetScript("OnUpdate", nil) end
+			end
+		end
+	end
+
+	local function stepAllTweens(dt)
+		local step = tonumber(dt) or 0.016
+		if step < 0 then step = 0 end
+		if step > 0.1 then step = 0.1 end
+		local finished
+		for key, tw in pairs(activeTweens) do
+			tw.elapsed = tw.elapsed + step
+			local p = (tw.dur > 0) and math.min(1, tw.elapsed / tw.dur) or 1
+			local e = easeOutCubic(p)
+			local val = tw.from + (tw.to - tw.from) * e
+			pcall(tw.setter, val)
+			if p >= 1 then
+				finished = finished or {}
+				finished[#finished + 1] = key
+			end
+		end
+		if finished then
+			for i = 1, #finished do
+				local key = finished[i]
+				local tw = activeTweens[key]
+				activeTweens[key] = nil
+				activeCount = activeCount - 1
+				if tw and type(tw.done) == "function" then pcall(tw.done) end
+			end
+		end
+		stopTickerIfIdle()
+	end
+
+	local function startTicker()
+		if tickerRunning then return end
+		tickerRunning = true
+		if tickerFrame.SetScript then
+			tickerFrame:SetScript("OnUpdate", function(_, dt)
+				stepAllTweens(dt)
+			end)
+		end
+	end
+
+	local hostAnim = {
+		frame = tickerFrame,
+		IsRunning = function() return tickerRunning end,
+		ActiveCount = function() return activeCount end,
+		Step = stepAllTweens,
+		SafeHook = safeHook,
+		Cancel = function(key)
+			if key ~= nil and activeTweens[key] then
+				activeTweens[key] = nil
+				activeCount = activeCount - 1
+				stopTickerIfIdle()
+			end
+		end,
+	}
+
+	hostAnim.Animate = function(key, durationSec, fromOrGetter, toVal, setter, onDone)
+		local T = ns.Theme
+		if T and type(T.Animate) == "function" then
+			local getter = (type(fromOrGetter) == "function") and fromOrGetter or function() return fromOrGetter end
+			local ok = pcall(T.Animate, key, durationSec, getter, function(t)
+				local fromV = getter()
+				local v = fromV + (toVal - fromV) * t
+				if setter then setter(v) end
+			end, onDone)
+			if ok then return true end
+		end
+		if type(setter) ~= "function" then return false end
+		local fromVal = (type(fromOrGetter) == "function") and (tonumber(fromOrGetter()) or 0) or (tonumber(fromOrGetter) or 0)
+		local targetVal = tonumber(toVal) or 0
+		local dur = tonumber(durationSec) or 0.09
+		if dur <= 0 or math.abs(targetVal - fromVal) < 0.001 then
+			if activeTweens[key] then
+				activeTweens[key] = nil
+				activeCount = activeCount - 1
+				stopTickerIfIdle()
+			end
+			pcall(setter, targetVal)
+			if type(onDone) == "function" then pcall(onDone) end
+			return true
+		end
+		if not activeTweens[key] then
+			activeCount = activeCount + 1
+		end
+		activeTweens[key] = {
+			elapsed = 0,
+			dur = dur,
+			from = fromVal,
+			to = targetVal,
+			setter = setter,
+			done = onDone,
+		}
+		startTicker()
+		return true
+	end
+
+	hostAnim.LiftTooltip = function(tip)
+		local T = ns.Theme
+		if T and type(T.LiftTooltip) == "function" then
+			T.LiftTooltip(tip or GameTooltip)
+		end
+	end
+
+	local function isBtnDisabled(btn)
+		if not btn then return true end
+		if btn._enabled == false or btn._mmEnabled == false then return true end
+		if btn.IsEnabled then
+			local ok, en = pcall(btn.IsEnabled, btn)
+			if ok and en == false then return true end
+		end
+		return false
+	end
+
+	local function shiftTargetY(target, down)
+		if not (target and target.GetNumPoints and target.GetPoint and target.ClearAllPoints and target.SetPoint) then return end
+		if isCombatProtected(target) then return end
+		local want = (down == true)
+		if (target._mmPressShifted == true) == want then return end
+		if not target._mmRestPts then
+			local n = target:GetNumPoints() or 0
+			if n <= 0 then return end
+			local pts = {}
+			for i = 1, n do
+				local pt, rel, relPt, x, y = target:GetPoint(i)
+				if pt then
+					pts[#pts + 1] = { pt, rel, relPt, tonumber(x) or 0, tonumber(y) or 0 }
+				end
+			end
+			if #pts == 0 then return end
+			target._mmRestPts = pts
+		end
+		target._mmPressShifted = want
+		local dy = want and -1 or 0
+		target:ClearAllPoints()
+		for i = 1, #target._mmRestPts do
+			local p = target._mmRestPts[i]
+			target:SetPoint(p[1], p[2], p[3], p[4], p[5] + dy)
+		end
+	end
+
+	hostAnim.AttachPressFeedback = function(btn, opts)
+		if not btn or btn._mmPressBound then return btn end
+		opts = opts or {}
+		local T = ns.Theme
+		if T and type(T.AttachButtonPressFeedback) == "function" then
+			btn._mmPressBound = true
+			pcall(T.AttachButtonPressFeedback, btn, opts)
+			return btn
+		end
+		btn._mmPressBound = true
+		local hoverTex = opts.hoverTex
+		local hoverAlpha = tonumber(opts.hoverAlpha) or 0.14
+		local hoverDur = tonumber(opts.hoverDur) or 0.095
+		local function getShiftTarget()
+			if opts.noShift then return nil end
+			return opts.target or btn._mmPressTarget or btn.fs or btn.labelFs or btn._mmLabel or btn.iconTex
+		end
+		local function setHoverVisual(a)
+			if not hoverTex then return end
+			btn._mmHovAlpha = a
+			if hoverTex.SetAlpha then hoverTex:SetAlpha(a) end
+			if hoverTex.SetShown then
+				hoverTex:SetShown(a > 0.005)
+			elseif a > 0.005 and hoverTex.Show then
+				hoverTex:Show()
+			elseif a <= 0.005 and hoverTex.Hide then
+				hoverTex:Hide()
+			end
+		end
+		if hoverTex then
+			btn._mmHovAlpha = 0
+			if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+			if hoverTex.Hide then hoverTex:Hide() end
+		end
+		if hoverTex and not opts.noHoverHook then
+			safeHook(btn, "OnEnter", function(self)
+				if isBtnDisabled(self) then return end
+				self._mmHovered = true
+				hostAnim.Animate(self, hoverDur, self._mmHovAlpha or 0, hoverAlpha, setHoverVisual)
+			end)
+			safeHook(btn, "OnLeave", function(self)
+				self._mmHovered = false
+				self._mmPressed = false
+				shiftTargetY(getShiftTarget(), false)
+				hostAnim.Animate(self, hoverDur, self._mmHovAlpha or 0, 0, setHoverVisual)
+			end)
+		end
+		safeHook(btn, "OnMouseDown", function(self)
+			if isBtnDisabled(self) then return end
+			self._mmPressed = true
+			shiftTargetY(getShiftTarget(), true)
+		end)
+		safeHook(btn, "OnMouseUp", function(self)
+			self._mmPressed = false
+			shiftTargetY(getShiftTarget(), false)
+		end)
+		safeHook(btn, "OnHide", function(self)
+			self._mmHovered = false
+			self._mmPressed = false
+			shiftTargetY(getShiftTarget(), false)
+			hostAnim.Cancel(self)
+			if hoverTex then setHoverVisual(0) end
+		end)
+		return btn
+	end
+
+	-- Unified 26x26 glass_r8 vector window control button (minimize / maximize / close).
+	hostAnim.CreateWindowControlButton = function(parent, kind, onClick, opts)
+		opts = opts or {}
+		local T = ns.Theme
+		local size = opts.size or 26
+		local b
+		if T and type(T.CreateWindowControlButton) == "function" then
+			local ok, res = pcall(T.CreateWindowControlButton, parent, kind, onClick, opts)
+			if ok and res then b = res end
+		end
+		if not b then
+			b = CreateFrame("Button", nil, parent)
+			b:SetSize(size, size)
+			b._ctrlKind = kind
+			local pal = (T and T.GetPalette and T.GetPalette()) or (T and T.PALETTE) or {}
+			b.surface = T and T.NineApple and T.NineApple(b, "glass_r8", pal.toolbarBg or pal.cardAltBg, pal.frameBorder or pal.border, {
+				cornerSize = 6,
+				noSpecular = true,
+				layer = "BACKGROUND",
+				sub = 0,
+			}) or nil
+			b.skinHover = T and T.NineApple and T.NineApple(b, "glass_r8", { 1, 0.94, 0.78, 1 }, false, {
+				cornerSize = 6,
+				noSpecular = true,
+				layer = "ARTWORK",
+				sub = 0,
+			}) or nil
+			local hovWrap = CreateFrame("Frame", nil, b)
+			hovWrap:SetAllPoints(b)
+			if b.GetFrameLevel and hovWrap.SetFrameLevel then hovWrap:SetFrameLevel(b:GetFrameLevel() + 1) end
+			hovWrap:EnableMouse(false)
+			local hovCol = (kind == "close") and { 0.88, 0.24, 0.28, 1 } or { 1.0, 0.94, 0.78, 1 }
+			local hovSurf = T and T.NineApple and T.NineApple(hovWrap, "glass_r8", hovCol, false, {
+				cornerSize = 6,
+				noSpecular = true,
+				layer = "ARTWORK",
+				sub = 1,
+			}) or nil
+			b._hovWrap = hovWrap
+			b._hovSurf = hovSurf
+			if b.skinHover and b.skinHover.SetShown then b.skinHover:SetShown(false) end
+
+			-- Dedicated inner glyph host so 1px press shifts the whole vector glyph cleanly
+			local glyphHost = CreateFrame("Frame", nil, b)
+			glyphHost:SetSize(12, 12)
+			glyphHost:SetPoint("CENTER", b, "CENTER", 0, 0)
+			glyphHost:EnableMouse(false)
+			if b.GetFrameLevel and glyphHost.SetFrameLevel then glyphHost:SetFrameLevel(b:GetFrameLevel() + 2) end
+			b.glyphHost = glyphHost
+			b._glyphParts = {}
+			if kind == "close" then
+				local ic = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
+				ic:SetSize(10, 10)
+				ic:SetPoint("CENTER", glyphHost, "CENTER", 0, 0)
+				ic:SetTexture((T and T.ASSETS and T.ASSETS.icon_close) or "Interface\\AddOns\\MerchantMaster\\Assets\\apple\\icon_close")
+				b.glyphIcon = ic
+				b._glyphParts[1] = ic
+			elseif kind == "minimize" then
+				local bar = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
+				bar:SetSize(10, 2)
+				bar:SetPoint("CENTER", glyphHost, "CENTER", 0, -1)
+				bar:SetColorTexture(1, 1, 1, 1)
+				b._glyphParts[1] = bar
+			else
+				-- Crisp 9x9 hollow vector frame (2px top title bar + 1px sides/bottom)
+				local topL = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
+				topL:SetSize(9, 2); topL:SetPoint("TOP", glyphHost, "CENTER", 0, 4)
+				local botL = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
+				botL:SetSize(9, 1); botL:SetPoint("BOTTOM", glyphHost, "CENTER", 0, -5)
+				local leftL = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
+				leftL:SetSize(1, 9); leftL:SetPoint("LEFT", glyphHost, "CENTER", -4, 0)
+				local rightL = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
+				rightL:SetSize(1, 9); rightL:SetPoint("RIGHT", glyphHost, "CENTER", 5, 0)
+				b._glyphParts = { topL, botL, leftL, rightL }
+			end
+			b._mmPressTarget = glyphHost
+			b:SetScript("OnClick", onClick)
+			hostAnim.AttachPressFeedback(b, {
+				target = glyphHost,
+				hoverTex = hovWrap,
+				hoverAlpha = (kind == "close") and 0.34 or 0.16,
+				hoverDur = 0.09,
+			})
+			local tipTitle = (kind == "close" and "Close") or (kind == "minimize" and "Minimize") or "Maximize / Restore"
+			safeHook(b, "OnEnter", function(self)
+				if not GameTooltip then return end
+				GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+				GameTooltip:AddLine(tipTitle, 1, 1, 1)
+				hostAnim.LiftTooltip(GameTooltip)
+				GameTooltip:Show()
+			end)
+			safeHook(b, "OnLeave", function()
+				if GameTooltip_Hide then GameTooltip_Hide() elseif GameTooltip then GameTooltip:Hide() end
+			end)
+			function b:PaintControl(fillCol, borderCol, inkCol)
+				if self.surface and self.surface.UpdateTheme then
+					self.surface:UpdateTheme(fillCol, borderCol)
+				end
+				local ic = inkCol or { 1, 1, 1, 1 }
+				for _, part in ipairs(self._glyphParts or {}) do
+					if self.glyphIcon and part == self.glyphIcon then
+						if part.SetVertexColor then part:SetVertexColor(ic[1], ic[2], ic[3], ic[4] or 1) end
+					elseif part.SetColorTexture then
+						part:SetColorTexture(ic[1], ic[2], ic[3], ic[4] or 1)
+					end
+				end
+			end
+		end
+		return b
+	end
+	ns._mmHostAnim = hostAnim
+end
+
 local function applyRowHighlight(r)
 	local p = ns.Theme.PALETTE
 	r.stripe = r:CreateTexture(nil, "BACKGROUND")
@@ -3025,6 +3394,11 @@ do
 	cartBtn.surface = ns.Theme.NineApple(cartBtn, "pill", getPal().toolbarBg, getPal().glassBorder or getPal().border, {
 		cornerSize = 24,
 	})
+	cartBtn.skinSurface = ns.Theme.NineApple(cartBtn, "glass_r8", getPal().cardAltBg or getPal().toolbarBg, getPal().frameBorder or getPal().border, {
+		cornerSize = 6,
+		noSpecular = true,
+	})
+	if cartBtn.skinSurface and cartBtn.skinSurface.SetShown then cartBtn.skinSurface:SetShown(false) end
 	cartBtn.iconTex = ns.Theme.AppleIcon(cartBtn, "basket", 18, getPal().textSecondary)
 	cartBtn.iconTex:SetPoint("LEFT", cartBtn, "LEFT", 15, 0)
 	local cartSummaryFs = cartBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -3139,10 +3513,22 @@ do
 			end
 		end
 		local cbHov = (cartBtn._hovered == true)
-		if cartBtn.surface and cartBtn.surface.UpdateTheme then
-			local fillCol = cbHov and (pal.cardHover or pal.toolbarBg) or pal.toolbarBg
-			local strokeCol = cbHov and (pal.borderStrong or pal.border) or (pal.glassBorder or pal.border)
-			cartBtn.surface:UpdateTheme(fillCol, strokeCol)
+		if customSkin and cartBtn.skinSurface then
+			if cartBtn.surface and cartBtn.surface.SetShown then cartBtn.surface:SetShown(false) end
+			if cartBtn.skinSurface.SetShown then cartBtn.skinSurface:SetShown(true) end
+			if cartBtn.skinSurface.UpdateTheme then
+				local fillCol = cbHov and (pal.cardHover or pal.cardAltBg or pal.toolbarBg) or (pal.cardAltBg or pal.toolbarBg)
+				local strokeCol = cbHov and (pal.gold or pal.frameBorder or pal.borderStrong) or (pal.frameBorder or pal.border)
+				cartBtn.skinSurface:UpdateTheme(fillCol, strokeCol)
+			end
+		else
+			if cartBtn.skinSurface and cartBtn.skinSurface.SetShown then cartBtn.skinSurface:SetShown(false) end
+			if cartBtn.surface and cartBtn.surface.SetShown then cartBtn.surface:SetShown(true) end
+			if cartBtn.surface and cartBtn.surface.UpdateTheme then
+				local fillCol = cbHov and (pal.cardHover or pal.toolbarBg) or pal.toolbarBg
+				local strokeCol = cbHov and (pal.borderStrong or pal.border) or (pal.glassBorder or pal.border)
+				cartBtn.surface:UpdateTheme(fillCol, strokeCol)
+			end
 		end
 		if cartBtn.iconTex and cartBtn.iconTex.SetVertexColor then
 			local ic = cbHov and pal.text or pal.textSecondary
@@ -3202,6 +3588,7 @@ do
 		GameTooltip:AddLine("Disenchant Helper", 1, 1, 1)
 		GameTooltip:AddLine("Select bag gear and keep clicking DISENCHANT without navigating menus.", 0.85, 0.85, 0.88, true)
 		GameTooltip:AddLine("Click to toggle Disenchant Helper", 0.78, 0.62, 1)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	deBtn:SetScript("OnLeave", function(self)
@@ -3209,6 +3596,7 @@ do
 		paintTopRightControls()
 		GameTooltip_Hide()
 	end)
+	ns._mmHostAnim.AttachPressFeedback(deBtn, { target = deBtn.iconTex })
 
 	local function computeTaskListBadgeCount()
 		local cnt = (app.orderFlow and app.orderFlow.GetTaskListBadgeCount and app.orderFlow.GetTaskListBadgeCount()) or 0
@@ -3229,8 +3617,11 @@ do
 			taskBadge:Hide()
 			taskBadgeFs:SetText("")
 		else
+			local customSkin = ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()
+			local bh = customSkin and 16 or 18
+			local bw = cnt >= 10 and (customSkin and 20 or 22) or bh
 			taskBadgeFs:SetText(cnt > 99 and "99+" or tostring(cnt))
-			taskBadge:SetSize(cnt >= 10 and 22 or 18, 18)
+			taskBadge:SetSize(bw, bh)
 			taskBadge:Show()
 		end
 		return cnt
@@ -3256,6 +3647,7 @@ do
 			GameTooltip:AddLine("No pending craft tasks queued.", 0.85, 0.85, 0.88)
 		end
 		GameTooltip:AddLine("Click to open Crafting Task List", 0.65, 0.85, 1)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	taskBtn:SetScript("OnLeave", function(self)
@@ -3263,6 +3655,7 @@ do
 		paintTopRightControls()
 		GameTooltip_Hide()
 	end)
+	ns._mmHostAnim.AttachPressFeedback(taskBtn, { target = taskBtn.iconTex })
 
 	if sendBtn.RegisterForClicks then sendBtn:RegisterForClicks("LeftButtonUp") end
 	sendBtn:SetScript("OnClick", function()
@@ -3284,6 +3677,7 @@ do
 		else
 			GameTooltip:AddLine("Queue crafts, crates, or writs to buy reagents on the AH.", 0.85, 0.85, 0.88, true)
 		end
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	sendBtn:SetScript("OnLeave", function(self)
@@ -3291,6 +3685,7 @@ do
 		paintTopRightControls()
 		GameTooltip_Hide()
 	end)
+	ns._mmHostAnim.AttachPressFeedback(sendBtn, { target = sendBtn.iconTex })
 
 	function app.ui._updateTopCartButton()
 		local s = app.ui._basketSummary or { count = 0, spend = 0, unpriced = 0 }
@@ -3325,6 +3720,7 @@ do
 		end
 		GameTooltip:AddDoubleLine("Est. Spend:", spendLine, 0.85, 0.85, 0.85, 1, 0.82, 0)
 		GameTooltip:AddLine("Click to open Shopping List", 0.65, 0.85, 1)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	cartBtn:SetScript("OnLeave", function(self)
@@ -3332,6 +3728,7 @@ do
 		paintTopRightControls()
 		GameTooltip_Hide()
 	end)
+	ns._mmHostAnim.AttachPressFeedback(cartBtn, { target = cartSummaryFs })
 end
 
 -- 84x48 Sun/Moon Appearance Switch (top-right floating capsule, 8px gap left of topCartBtn)
@@ -3517,8 +3914,35 @@ statusCapsule.surface = ns.Theme.NineApple(statusCapsule, "pill", getPal().glass
 	cornerSize = 16,
 	noSpecular = true,
 })
+-- Pill-shaped hover fill (NineApple "pill", zero rectangular WHITE8X8 corner bleed) with 90ms ease
+do
+	local statusHoverFrame = CreateFrame("Frame", nil, statusCapsule)
+	statusHoverFrame:SetAllPoints(statusCapsule)
+	statusHoverFrame:EnableMouse(false)
+	statusHoverFrame.surface = ns.Theme.NineApple(statusHoverFrame, "pill", getPal().glassHover or { 1, 1, 1, 0.08 }, false, {
+		cornerSize = 16,
+		noSpecular = true,
+		layer = "BACKGROUND",
+		sub = 1,
+	})
+	statusHoverFrame:SetAlpha(0)
+	statusHoverFrame:Hide()
+	statusCapsule.hoverPill = statusHoverFrame
+end
 statusCapsule:EnableMouse(true)
 statusCapsule:SetScript("OnEnter", function(self)
+	if self.hoverPill then
+		local pal = getPal()
+		local hc = (pal.mode == "light") and { 0, 0, 0, 1 } or { 1, 1, 1, 1 }
+		if self.hoverPill.surface and self.hoverPill.surface.UpdateTheme then
+			self.hoverPill.surface:UpdateTheme(hc, false)
+		end
+		self.hoverPill:Show()
+		ns._mmHostAnim.Animate(self.hoverPill, 0.09, self._hovAlpha or 0, (pal.mode == "light") and 0.06 or 0.10, function(a)
+			self._hovAlpha = a
+			if self.hoverPill.SetAlpha then self.hoverPill:SetAlpha(a) end
+		end)
+	end
 	if not _G.GameTooltip then return end
 	local now = (type(_G.time) == "function") and _G.time() or nil
 	local bgMode = (type(ns.GetBackgroundPriceMode) == "function" and ns.GetBackgroundPriceMode()) or "none"
@@ -3544,9 +3968,18 @@ statusCapsule:SetScript("OnEnter", function(self)
 	if app.ui._statusUsingTSM then
 		_G.GameTooltip:AddLine("TSM Light Mode supplies hourly refreshed prices without local snapshot files. 7x24 heatmaps and buyout depth stay off.", 0.60, 0.88, 0.68, true)
 	end
+	ns._mmHostAnim.LiftTooltip(_G.GameTooltip)
 	_G.GameTooltip:Show()
 end)
-statusCapsule:SetScript("OnLeave", function()
+statusCapsule:SetScript("OnLeave", function(self)
+	if self and self.hoverPill then
+		ns._mmHostAnim.Animate(self.hoverPill, 0.09, self._hovAlpha or 0, 0, function(a)
+			self._hovAlpha = a
+			if self.hoverPill.SetAlpha then self.hoverPill:SetAlpha(a) end
+		end, function()
+			if (self._hovAlpha or 0) <= 0.005 and self.hoverPill.Hide then self.hoverPill:Hide() end
+		end)
+	end
 	if _G.GameTooltip then _G.GameTooltip:Hide() end
 end)
 app.ui.statusCapsule = statusCapsule
@@ -3654,11 +4087,36 @@ do
 	end
 end
 
--- Fixed chrome around the two labels: 12 pad + 6 dot + 7 gap | 8 + 1 divider + 8 | 12 gap + 24 refresh + 5 pad
+function statusCapsule._getRefreshButtonWidth()
+	local rb = winChrome and winChrome.ahRefresh and winChrome.ahRefresh.button
+	local rw = (rb and rb.GetWidth and tonumber(rb:GetWidth())) or 24
+	if rw < 24 then rw = 24 end
+	return math.ceil(rw)
+end
+
+function statusCapsule._detachSyncRight()
+	if statusSyncFs.ClearAllPoints then statusSyncFs:ClearAllPoints() end
+	statusSyncFs:SetPoint("LEFT", statusVDiv, "RIGHT", 8, 0)
+end
+
+function statusCapsule._attachSyncRight(rbW)
+	local rw = tonumber(rbW) or statusCapsule._getRefreshButtonWidth()
+	local rightOff = -(rw + 13) -- exact 8px clearance left of ahRefresh.button (anchored RIGHT -5)
+	if statusSyncFs.ClearAllPoints then statusSyncFs:ClearAllPoints() end
+	statusSyncFs:SetPoint("LEFT", statusVDiv, "RIGHT", 8, 0)
+	statusSyncFs:SetPoint("RIGHT", statusCapsule, "RIGHT", rightOff, 0)
+	statusSyncFs._rightClearance = -rightOff
+	statusSyncFs._rightAnchorBtn = winChrome and winChrome.ahRefresh and winChrome.ahRefresh.button or nil
+	statusSyncFs._rightGap = -8
+end
+
+-- Fixed chrome around the two labels: 12 pad + 6 dot + 7 gap | 8 + 1 divider + 8 | 8 gap + live rbW + 5 pad
+-- Detaches RIGHT anchor before measuring statusSyncFs so dual-anchored clamping never truncates "AH..."/"Bli...".
 -- minSyncW / floorW hold the capsule steady during a scan (see app.updateScanChrome).
 local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
-	local function measureFs(fs, text)
+	local function measureFs(fs, text, detachRight)
 		if not fs then return 0 end
+		if detachRight then statusCapsule._detachSyncRight() end
 		local mw = (fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth())
 			or (fs.GetStringWidth and fs:GetStringWidth())
 			or 0
@@ -3667,9 +4125,10 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 		end
 		return mw
 	end
-	local STATUS_LEAD_W, STATUS_MID_W, STATUS_TAIL_W = 12 + 6 + 7, 8 + 1 + 8, 12 + 24 + 5
-	local w1 = measureFs(statusEconFs, econStr)
-	local w2 = measureFs(statusSyncFs, syncStr)
+	local rbW = statusCapsule._getRefreshButtonWidth()
+	local STATUS_LEAD_W, STATUS_MID_W, STATUS_TAIL_W = 12 + 6 + 7, 8 + 1 + 8, 8 + rbW + 5 + 4
+	local w1 = measureFs(statusEconFs, econStr, false)
+	local w2 = measureFs(statusSyncFs, syncStr, true)
 	if minSyncW and w2 < minSyncW then w2 = minSyncW end
 	-- +8 slack so sub-pixel glyph rounding never ellipsizes the right-clamped sync label
 	local w = math.ceil(STATUS_LEAD_W + w1 + STATUS_MID_W + w2 + STATUS_TAIL_W) + 8
@@ -3681,7 +4140,7 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 		local subFs = app.ui and app.ui.brandSubFs
 		local subText = (subFs and subFs.GetText and subFs:GetText()) or ""
 		local subW = (subFs and subFs.IsShown and subFs:IsShown() and subText ~= "")
-			and math.min(268, measureFs(subFs, subText)) or 0
+			and math.min(268, measureFs(subFs, subText, false)) or 0
 		local toolsLeft = toolsBtn.GetLeft and toolsBtn:GetLeft() or nil
 		local hdrLeft = hdr and hdr.GetLeft and hdr:GetLeft() or nil
 		if type(toolsLeft) == "number" and type(hdrLeft) == "number" and (toolsLeft - hdrLeft) > 200 then
@@ -3689,7 +4148,7 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 			local titleText = (titleFs and titleFs.GetText and titleFs:GetText()) or "MerchantMaster"
 			local titleLeft = (titleFs and titleFs.GetLeft and titleFs:GetLeft()) or (hdrLeft + 86)
 			if titleLeft < hdrLeft then titleLeft = hdrLeft + 86 end
-			local titleW = math.min(226, measureFs(titleFs, titleText))
+			local titleW = math.min(226, measureFs(titleFs, titleText, false))
 			local safeLeft = titleLeft + titleW + 12
 			if subW > 0 then
 				local subLeft = (subFs and subFs.GetLeft and subFs:GetLeft()) or (hdrLeft + 316)
@@ -3702,7 +4161,7 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 			if tw <= 0 then
 				local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1320
 				local cartW = (app.ui and app.ui.topCartBtn and app.ui.topCartBtn.GetWidth and app.ui.topCartBtn:GetWidth()) or 120
-				tw = math.max(200, pw - 588 - (342 + cartW))
+				tw = math.max(200, pw - 588 - (306 + cartW))
 			end
 			local leftSlack = math.max(0, 588 - (316 + subW + 12))
 			maxAvailW = math.max(300, math.floor((tw - 46) + leftSlack))
@@ -3711,7 +4170,8 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 		local leftUsed = (app.ui and app.ui.charScopeSeg and app.ui.charScopeSeg.frame and app.ui.charScopeSeg.frame:IsShown()) and 648 or 486
 		maxAvailW = math.max(256, ((toolbar.GetWidth and toolbar:GetWidth()) or 760) - leftUsed)
 	end
-	local hardCap = customSkin and (minSyncW and 400 or 330) or 440
+	local extraBtnW = math.max(0, rbW - 24)
+	local hardCap = (customSkin and (minSyncW and 400 or 330) or 440) + extraBtnW
 	local cap = math.min(hardCap, maxAvailW)
 	if w < 176 then
 		w = 176
@@ -3720,6 +4180,7 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 	end
 	if floorW and w < floorW then w = floorW end
 	statusCapsule:SetWidth(w)
+	statusCapsule._attachSyncRight(rbW)
 	return w
 end
 app.ui._updateStatusCapsuleWidth = updateStatusCapsuleWidth
@@ -3738,6 +4199,7 @@ if winChrome and winChrome.ahRefresh and winChrome.ahRefresh.button then
 	if toolbar.GetFrameLevel and rb.SetFrameLevel then
 		rb:SetFrameLevel(toolbar:GetFrameLevel() + 10)
 	end
+	statusCapsule._attachSyncRight(statusCapsule._getRefreshButtonWidth())
 end
 
 -- Tooltip / API wording for a live browse scan (nil while idle)
@@ -3752,6 +4214,7 @@ end
 -- `marketState` is optional: callers that already read MarketScan.GetState() pass it through.
 do
 	local function syncLabelWidth(str)
+		statusCapsule._detachSyncRight()
 		statusSyncFs:SetText(str)
 		local w = (statusSyncFs.GetUnboundedStringWidth and statusSyncFs:GetUnboundedStringWidth())
 			or (statusSyncFs.GetStringWidth and statusSyncFs:GetStringWidth())
@@ -4365,10 +4828,20 @@ do
 			})
 			if btn.activeBg.SetShown then btn.activeBg:SetShown(false) end
 
+			-- Smooth rounded hover pill instead of harsh flat highlight rectangle
 			btn.hl = btn:CreateTexture(nil, "HIGHLIGHT")
 			btn.hl:SetAllPoints()
-			local hc = getPal().glassHover or { 1, 1, 1, 0.06 }
-			btn.hl:SetColorTexture(hc[1], hc[2], hc[3], hc[4] or 0.06)
+			btn.hl:SetColorTexture(0, 0, 0, 0)
+			local navHov = CreateFrame("Frame", nil, btn)
+			navHov:SetAllPoints(btn)
+			navHov:EnableMouse(false)
+			navHov.surface = ns.Theme.NineApple(navHov, "glass_r8", getPal().glassHover or { 1, 1, 1, 0.08 }, false, {
+				cornerSize = 6,
+				noSpecular = true,
+				layer = "BACKGROUND",
+				sub = 1,
+			})
+			btn.hoverFrame = navHov
 
 			btn.iconTex = ns.Theme.AppleIcon(btn, item.icon, 14, getPal().textSecondary)
 			btn.iconTex:SetPoint("LEFT", btn, "LEFT", 10, 0)
@@ -4386,7 +4859,7 @@ do
 			end
 
 			if item.isBasket then
-				local pill = ns.Theme.CreateBadgePill(btn, "0", "neutral", { height = 20, fontSize = 11, minWidth = 22, padX = 14 })
+				local pill = ns.Theme.CreateBadgePill(btn, "0", "neutral", { height = 15, fontSize = 10, minWidth = 20, padX = 10 })
 				pill.frame:SetPoint("RIGHT", btn, "RIGHT", -8, 0)
 				btn.countPill = pill
 				app.ui.navBasketCount = pill
@@ -4399,6 +4872,7 @@ do
 					app.setTab(item.tab)
 				end
 			end)
+			ns._mmHostAnim.AttachPressFeedback(btn, { target = btn.labelFs, hoverTex = navHov, hoverAlpha = 0.85, hoverDur = 0.085 })
 			app.ui.navOrder[#app.ui.navOrder + 1] = btn
 			app.ui.navBtns[item.key] = btn
 			navY = navY - 22
@@ -5463,7 +5937,18 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 		return (T.GetTableStyle and T.GetTableStyle()) or "t5_ruled"
 	end
 
+	local hasExplicitGroupBreak = false
+	for _, col in ipairs(columns) do
+		if col.groupBreak == true then
+			hasExplicitGroupBreak = true
+			break
+		end
+	end
+
 	local function isRuledGroupCol(idx, total)
+		if hasExplicitGroupBreak then
+			return (columns[idx] and columns[idx].groupBreak == true) and true or false
+		end
 		if total >= 11 then
 			return idx == 4 or idx == 7 or idx == 11 or idx == 13
 		end
@@ -5503,7 +5988,7 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 		end
 		if tbl.wellBgTex then
 			if styled then
-				local ca = pal.cardAlt or pal.windowBg or { 0.035, 0.11, 0.075, 1 }
+				local ca = pal.cardAltBg or pal.winBg or { 0.035, 0.11, 0.075, 1 }
 				tbl.wellBgTex:SetColorTexture(ca[1] * 0.62, ca[2] * 0.62, ca[3] * 0.62, 0.96)
 				tbl.wellBgTex:Show()
 				if tbl.inset and tbl.inset._mmCard and tbl.inset._mmCard.fill and tbl.inset._mmCard.fill.SetAlpha then
@@ -5658,6 +6143,7 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 				GameTooltip:SetOwner(self, "ANCHOR_TOP")
 				GameTooltip:AddLine(col.label, 1, 0.82, 0)
 				GameTooltip:AddLine(col.hint, 1, 1, 1, true)
+				ns._mmHostAnim.LiftTooltip(GameTooltip)
 				GameTooltip:Show()
 			end)
 			btn:SetScript("OnLeave", GameTooltip_Hide)
@@ -5778,10 +6264,10 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 	local scrollBox = CreateFrame("Frame", nil, inset, "WowScrollBoxList")
 	if inset.GetFrameLevel and scrollBox.SetFrameLevel then scrollBox:SetFrameLevel(inset:GetFrameLevel() + 2) end
 	scrollBox:SetPoint("TOPLEFT", 6, -5)
-	scrollBox:SetPoint("BOTTOMRIGHT", -16, 5)
+	scrollBox:SetPoint("BOTTOMRIGHT", -18, 5)
 	local scrollBar = CreateFrame("EventFrame", nil, inset, "MinimalScrollBar")
-	scrollBar:SetPoint("TOPLEFT", scrollBox, "TOPRIGHT", 5, -2)
-	scrollBar:SetPoint("BOTTOMLEFT", scrollBox, "BOTTOMRIGHT", 5, 2)
+	scrollBar:SetPoint("TOPLEFT", scrollBox, "TOPRIGHT", 6, -2)
+	scrollBar:SetPoint("BOTTOMLEFT", scrollBox, "BOTTOMRIGHT", 6, 2)
 	ns.Theme.SlimScrollBar(scrollBar)
 	tbl.scrollBox = scrollBox
 
@@ -5791,18 +6277,57 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 	else
 		linearView:SetElementExtent(rowH)
 	end
+	local function applyNumericCellInset(cell, col, colXVal)
+		if cardMode or not (cell and col and col.align == "RIGHT") then return end
+		if cell._mmInsetWrapped then return end
+		local objType = cell.GetObjectType and cell:GetObjectType()
+		if objType ~= "FontString" then return end
+		cell._mmInsetWrapped = true
+		cell._mmCellInset = 3
+		local origSetPoint = cell.SetPoint
+		local origSetWidth = cell.SetWidth
+		if origSetPoint then
+			cell.SetPoint = function(self, pt, rel, relPt, x, y, ...)
+				if pt == "LEFT" and type(x) == "number" then
+					return origSetPoint(self, pt, rel, relPt, x + 3, y, ...)
+				end
+				return origSetPoint(self, pt, rel, relPt, x, y, ...)
+			end
+		end
+		if origSetWidth then
+			cell.SetWidth = function(self, w)
+				local nw = tonumber(w)
+				if nw then
+					return origSetWidth(self, nw > 6 and (nw - 6) or math.max(0, nw))
+				end
+				return origSetWidth(self, w)
+			end
+		end
+		if cell.ClearAllPoints and type(colXVal) == "number" then
+			cell:ClearAllPoints()
+			cell:SetPoint("LEFT", cell:GetParent(), "LEFT", colXVal, 0)
+		end
+		if col.width and col.width > 0 then
+			cell:SetWidth(col.width)
+		end
+	end
 	linearView:SetElementInitializer("Button", function(r, data)
 		local firstInit = (r.cells == nil)
 		initRowFn(r, data, tbl)
-		if firstInit and r.cells and not (opts and opts.preparedCells) then
-			for _, cell in ipairs(r.cells) do
-				local fs = (type(cell) == "table" and cell.fs) or cell
-				if fs and fs.SetFont then
-					applySafeFont(fs, opts and opts.cellFontSize or 11, fs._mmIsBold and "semibold" or "regular")
-				end
+		if firstInit and r.cells then
+			for idx, cell in ipairs(r.cells) do
+				applyNumericCellInset(cell, tbl.columns[idx], tbl.colX[idx])
 			end
-			-- Cell text is theme-translated at render time; data-model strings keep their raw codes.
-			ns.Theme.AutoThemeCells(r)
+			if not (opts and opts.preparedCells) then
+				for _, cell in ipairs(r.cells) do
+					local fs = (type(cell) == "table" and cell.fs) or cell
+					if fs and fs.SetFont then
+						applySafeFont(fs, opts and opts.cellFontSize or 11, fs._mmIsBold and "semibold" or "regular")
+					end
+				end
+				-- Cell text is theme-translated at render time; data-model strings keep their raw codes.
+				ns.Theme.AutoThemeCells(r)
+			end
 		end
 		if r.cells and not (opts and opts.preserveCellColors) then
 			local tc = getPal().text
@@ -5901,9 +6426,11 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:AddLine("Shopping Cart Sort Mode", 1, 0.82, 0)
 		GameTooltip:AddLine("Main Items: keeps Main Orders, their Sub-Crafts, and raw materials grouped together while sorting Main Orders.\nSub-Items: sorts all Direct Sub-Items globally while keeping crafted sub-breakdowns attached underneath.", 1, 1, 1, true)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	sortScopeBtn:SetScript("OnLeave", GameTooltip_Hide)
+	ns._mmHostAnim.AttachPressFeedback(sortScopeBtn, { target = sortScopeBtn.fs })
 	wrap.sortScopeBtn = sortScopeBtn
 
 	local useOwnedBtn = CreateFrame("Button", nil, hdrHost)
@@ -5939,9 +6466,11 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		GameTooltip:AddLine("Use Owned Materials", 1, 0.82, 0)
 		GameTooltip:AddLine("Current: " .. (on and "On (deducts Bags/Bank/Mail stock)" or "Off (shows full raw shopping cost)"), 0.9, 0.9, 0.95)
 		GameTooltip:AddLine("When On, materials you already own show as Owned (0c) and are skipped when buying on the AH.", 0.72, 0.86, 1, true)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	useOwnedBtn:SetScript("OnLeave", GameTooltip_Hide)
+	ns._mmHostAnim.AttachPressFeedback(useOwnedBtn, { target = useOwnedBtn.fs })
 	wrap.useOwnedBtn = useOwnedBtn
 
 	-- Rounded Bordered Legend Pill in Header (3 colored swatches: Main Order · Sub-Craft · Buy on AH)
@@ -6247,6 +6776,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		self.spec:SetVertexColor(1, 1, 1, self._mmEnabled == false and 0.06 or 0.28)
 		if GameTooltip_Hide then GameTooltip_Hide() elseif GameTooltip then GameTooltip:Hide() end
 	end)
+	ns._mmHostAnim.AttachPressFeedback(buyAllBtn, { target = buyAllBtn.fs })
 	wrap.buyAllBtn = buyAllBtn
 
 	-- Subtle crimson divider above Empty Cart danger zone
@@ -6307,9 +6837,11 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:AddLine("Empty Shopping Cart", 1, 0.45, 0.45)
 		GameTooltip:AddLine("Clears all queued crafts, leveling orders, writs, crates, and materials from the cart.", 0.9, 0.9, 0.95, true)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	clearShopBtn:SetScript("OnLeave", GameTooltip_Hide)
+	ns._mmHostAnim.AttachPressFeedback(clearShopBtn, { target = clearShopBtn.content })
 	wrap.clearShopBtn = clearShopBtn
 
 	local dangerNoteFs = summaryRail:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -6567,9 +7099,10 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			inlineMetaFs:Hide()
 			r.inlineMetaFs = inlineMetaFs
 
-			-- Far-right Action Control (r.cells[8]): 24x24 crimson X on Main Orders OR Uniform Dimensional 22px Pill (96px / 122px)
+			-- Far-right Action Control (r.cells[8]): 24x24 crimson X on Main Orders OR Uniform Dimensional 22px Pill (112px rail)
+			local CART_ACTION_PILL_W = 112
 			local actBtn = CreateFrame("Button", nil, card)
-			actBtn:SetSize(96, 22)
+			actBtn:SetSize(CART_ACTION_PILL_W, 22)
 			actBtn:SetPoint("RIGHT", card, "RIGHT", -10, 0)
 			actBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 			actBtn.plate = ns.Theme.NineApple(actBtn, "pill", "pillBuyBg", "pillBuyBorder", { cornerSize = 11, noSpecular = true })
@@ -6614,6 +7147,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 					searchShoppingRow(d)
 				end
 			end)
+			ns._mmHostAnim.AttachPressFeedback(actBtn, { target = actBtn.fs })
 
 			-- Stacked Cost Column (r.cells[9]): optional micro-label "ORDER COST" on Main Orders + bold right-aligned gold total
 			local costLblFs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -6702,7 +7236,10 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			if qtyEdit.SetTextInsets then qtyEdit:SetTextInsets(2, 2, 0, 0) end
 			qtyEdit.bg = qtyEdit:CreateTexture(nil, "BACKGROUND")
 			qtyEdit.bg:SetAllPoints(qtyEdit)
-			qtyEdit.bg:SetColorTexture(0.03, 0.09, 0.06, 0.98)
+			do
+				local eb = getPal().cardAltBg or getPal().winBg or { 0.03, 0.09, 0.06, 0.98 }
+				qtyEdit.bg:SetColorTexture(eb[1], eb[2], eb[3], 0.98)
+			end
 			qtyEdit.bdTop = qtyEdit:CreateTexture(nil, "BORDER"); qtyEdit.bdTop:SetHeight(1); qtyEdit.bdTop:SetPoint("TOPLEFT", 0, 0); qtyEdit.bdTop:SetPoint("TOPRIGHT", 0, 0)
 			qtyEdit.bdBot = qtyEdit:CreateTexture(nil, "BORDER"); qtyEdit.bdBot:SetHeight(1); qtyEdit.bdBot:SetPoint("BOTTOMLEFT", 0, 0); qtyEdit.bdBot:SetPoint("BOTTOMRIGHT", 0, 0)
 			qtyEdit.bdL = qtyEdit:CreateTexture(nil, "BORDER"); qtyEdit.bdL:SetWidth(1); qtyEdit.bdL:SetPoint("TOPLEFT", 0, 0); qtyEdit.bdL:SetPoint("BOTTOMLEFT", 0, 0)
@@ -7339,12 +7876,13 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 				costFs:SetText(ns.FormatMoneyCompact(data.ahTotalPrice or data.lineCost or 0))
 			end
 
-			-- Uniform Dimensional Toggle Pill: 122x22 CRAFT · PROF [swap] OR 96x22 BUY AH [swap] (right-aligned to exact same edge!)
+			-- Dimensional Toggle Pill: V7-parity 122x22 CRAFT / 96x22 BUY AH aligned on uniform 132px right action rail
 			local showSwap = (data.canToggleCraft == true)
 			actBtn:SetSize(isCraft and 122 or 96, 22)
 			if actBtn.plate.SetCapWidth then actBtn.plate:SetCapWidth(11) end
 			actBtn:ClearAllPoints()
 			actBtn:SetPoint("RIGHT", costFs, "LEFT", -10, 0)
+			if actBtn.fs then actBtn.fs._mmRestPts = nil; actBtn.fs._mmPressShifted = nil end
 			actBtn.sqPlate:SetShown(false)
 			actBtn.plate:SetShown(true)
 			actBtn:Show()
@@ -7469,7 +8007,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			end
 			r.inlineMetaFs:ClearAllPoints()
 			r.inlineMetaFs:SetPoint("LEFT", r.qtyBadge, "RIGHT", 7, 0)
-			r.inlineMetaFs:SetPoint("RIGHT", actBtn, "LEFT", -8, 0)
+			r.inlineMetaFs:SetPoint("RIGHT", costFs, "LEFT", -140, 0)
 			r.inlineMetaFs:SetText(subTxt)
 			r.inlineMetaFs:Show()
 
@@ -7520,11 +8058,12 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 				costFs:SetText((data.lineFavor and data.lineFavor > 0) and (hText .. tostring(data.lineFavor) .. " Favor|r") or ns.FormatMoneyCompact(data.lineCost or 0))
 			end
 
-			-- Uniform Fixed 96x22 Dimensional Semantic Pill (BUY AH / VENDOR / OWNED — razor-straight right column!)
+			-- Dimensional Semantic Pill: V7-parity 96x22 (BUY AH / VENDOR / OWNED) aligned on uniform 132px right action rail
 			actBtn:SetSize(96, 22)
 			if actBtn.plate.SetCapWidth then actBtn.plate:SetCapWidth(11) end
 			actBtn:ClearAllPoints()
 			actBtn:SetPoint("RIGHT", costFs, "LEFT", -10, 0)
+			if actBtn.fs then actBtn.fs._mmRestPts = nil; actBtn.fs._mmPressShifted = nil end
 			actBtn.sqPlate:SetShown(false)
 			actBtn.plate:SetShown(true)
 			actBtn.swapIcon:Hide()
@@ -7658,7 +8197,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			end
 			r.inlineMetaFs:ClearAllPoints()
 			r.inlineMetaFs:SetPoint("LEFT", r.qtyBadge, "RIGHT", 7, 0)
-			r.inlineMetaFs:SetPoint("RIGHT", actBtn, "LEFT", -8, 0)
+			r.inlineMetaFs:SetPoint("RIGHT", costFs, "LEFT", -140, 0)
 			r.inlineMetaFs:SetText(mktLine)
 			r.inlineMetaFs:Show()
 		end
@@ -8615,11 +9154,13 @@ do
 		spec:SetHeight(2)
 		spec:SetVertexColor(1, 0.95, 0.80, 0.22)
 		b.spec = spec
-		local hov = b:CreateTexture(nil, "HIGHLIGHT")
+		local hov = b:CreateTexture(nil, "ARTWORK", nil, 2)
 		hov:SetTexture(ns.Theme.ASSETS.glass_r8_fill)
 		hov:SetPoint("TOPLEFT", 1, -1)
 		hov:SetPoint("BOTTOMRIGHT", -1, 1)
-		hov:SetVertexColor(1, 0.96, 0.85, 0.12)
+		hov:SetVertexColor(1, 0.96, 0.85, 1)
+		hov:SetAlpha(0)
+		hov:Hide()
 		b.hov = hov
 
 		local fs = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -8677,6 +9218,7 @@ do
 				self.dot:SetVertexColor(dotCol[1], dotCol[2], dotCol[3], dotCol[4] or 1)
 			end
 		end
+		ns._mmHostAnim.AttachPressFeedback(b, { target = fs, hoverTex = hov, hoverAlpha = 0.14, hoverDur = 0.09 })
 		return b
 	end
 
@@ -8787,14 +9329,16 @@ do
 		end)
 	end
 
-	local function makeBaronScrollbar(parent, onStep)
+	local function makeBaronScrollbar(parent, onStep, onSetOffset)
 		local track = CreateFrame("Frame", nil, parent)
 		track:SetWidth(8)
 		track:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -2)
 		track:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 2)
+		local initBg = getPal().cardAltBg or getPal().winBg or { 0.03, 0.08, 0.05, 0.85 }
+		local initBd = getPal().frameBorder or { 0.83, 0.64, 0.24, 0.35 }
 		track.plate = ns.Theme.NineApple(track, "pill",
-			{ 0.03, 0.08, 0.05, 0.85 },
-			{ 0.83, 0.64, 0.24, 0.35 },
+			{ initBg[1], initBg[2], initBg[3], 0.85 },
+			{ initBd[1], initBd[2], initBd[3], 0.35 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 4, noSpecular = true })
 		local thumb = CreateFrame("Button", nil, track)
 		thumb:SetWidth(6)
@@ -8802,38 +9346,123 @@ do
 		thumb:SetHeight(32)
 		thumb.plate = ns.Theme.NineApple(thumb, "pill",
 			{ 0.18, 0.72, 0.44, 0.92 },
-			{ 0.97, 0.84, 0.49, 0.88 },
+			{ initBd[1], initBd[2], initBd[3], 0.88 },
 			{ layer = "ARTWORK", sub = 1, cornerSize = 3, noSpecular = true })
+		local dragging = false
+		local hovered = false
+		local curMaxOff = 0
+		local curTrackH = 160
+		local curThumbH = 32
+		local lastFill = { 0.18, 0.72, 0.44, 0.92 }
+		local lastStroke = { initBd[1], initBd[2], initBd[3], 0.85 }
+
+		local function paintThumbState()
+			local boost = (dragging or hovered) and 0.12 or 0
+			thumb.plate:SetFill(
+				math.min(1, lastFill[1] + boost),
+				math.min(1, lastFill[2] + boost),
+				math.min(1, lastFill[3] + boost),
+				(dragging or hovered) and 1.0 or (lastFill[4] or 0.92)
+			)
+			thumb.plate:SetStroke(
+				math.min(1, lastStroke[1] + boost),
+				math.min(1, lastStroke[2] + boost),
+				math.min(1, lastStroke[3] + boost),
+				(dragging or hovered) and 1.0 or (lastStroke[4] or 0.85)
+			)
+		end
+
+		local function cursorToOffset()
+			if not (onSetOffset and curMaxOff > 0) then return end
+			local getCur = _G.GetCursorPosition
+			if type(getCur) ~= "function" then return end
+			local _, cy = getCur()
+			local scale = (track.GetEffectiveScale and track:GetEffectiveScale()) or 1
+			if scale <= 0 then scale = 1 end
+			cy = (cy or 0) / scale
+			local top = (track.GetTop and track:GetTop()) or 0
+			local travel = math.max(1, (curTrackH - 4) - curThumbH)
+			local relY = (top - 2) - cy - (curThumbH * 0.5)
+			local frac = math.max(0, math.min(1, relY / travel))
+			onSetOffset(math.floor(frac * curMaxOff + 0.5))
+		end
+
+		local function stopDrag()
+			if not dragging then return end
+			dragging = false
+			if track.SetScript then track:SetScript("OnUpdate", nil) end
+			paintThumbState()
+		end
+
 		if track.EnableMouseWheel then track:EnableMouseWheel(true) end
+		if track.EnableMouse then track:EnableMouse(true) end
 		track:SetScript("OnMouseWheel", function(_, delta)
 			if onStep then onStep(delta) end
 		end)
+		track:SetScript("OnMouseDown", function(_, btn)
+			if btn ~= "LeftButton" then return end
+			if onSetOffset and type(_G.GetCursorPosition) == "function" and track.GetTop then
+				cursorToOffset()
+			elseif onStep then
+				onStep(-1)
+			end
+		end)
+		track:SetScript("OnHide", stopDrag)
+
+		thumb:SetScript("OnEnter", function()
+			hovered = true
+			paintThumbState()
+		end)
+		thumb:SetScript("OnLeave", function()
+			hovered = false
+			paintThumbState()
+		end)
+		thumb:SetScript("OnMouseDown", function(_, btn)
+			if btn ~= "LeftButton" then return end
+			if onSetOffset and curMaxOff > 0 then
+				dragging = true
+				paintThumbState()
+				if track.SetScript then
+					track:SetScript("OnUpdate", function()
+						if dragging then cursorToOffset() end
+					end)
+				end
+			end
+		end)
+		thumb:SetScript("OnMouseUp", stopDrag)
+		thumb:SetScript("OnHide", stopDrag)
 		thumb:SetScript("OnClick", function()
-			if onStep then onStep(-1) end
+			if not onSetOffset and onStep then onStep(-1) end
 		end)
 		track.thumb = thumb
+		track._draggable = true
 		track:Hide()
 
 		function track:Update(offset, visible, total, isLight, goldBorder, accentCol)
 			if total <= visible or visible <= 0 then
+				stopDrag()
 				self:Hide()
 				return false
 			end
 			self:Show()
-			local tf = isLight and { 0.00, 0.00, 0.00, 0.08 } or { 0.03, 0.08, 0.05, 0.88 }
+			local pal = getPal()
+			local darkBg = pal.cardAltBg or pal.winBg or { 0.03, 0.08, 0.05, 0.88 }
+			local tf = isLight and { 0.00, 0.00, 0.00, 0.08 } or { darkBg[1], darkBg[2], darkBg[3], 0.88 }
 			local ts = isLight and { 0.00, 0.00, 0.00, 0.16 } or { goldBorder[1], goldBorder[2], goldBorder[3], 0.38 }
 			self.plate:SetFill(tf[1], tf[2], tf[3], tf[4])
 			self.plate:SetStroke(ts[1], ts[2], ts[3], ts[4])
-			local thf = isLight and { 0.42, 0.46, 0.52, 0.85 } or { accentCol[1] * 0.75, accentCol[2] * 0.82, accentCol[3] * 0.78, 0.92 }
-			local ths = isLight and { 0.28, 0.32, 0.38, 0.90 } or { goldBorder[1], goldBorder[2], goldBorder[3], 0.85 }
-			self.thumb.plate:SetFill(thf[1], thf[2], thf[3], thf[4])
-			self.thumb.plate:SetStroke(ths[1], ths[2], ths[3], ths[4])
+			lastFill = isLight and { 0.42, 0.46, 0.52, 0.85 } or { accentCol[1] * 0.75, accentCol[2] * 0.82, accentCol[3] * 0.78, 0.92 }
+			lastStroke = isLight and { 0.28, 0.32, 0.38, 0.90 } or { goldBorder[1], goldBorder[2], goldBorder[3], 0.85 }
+			paintThumbState()
 
 			local trackH = (self.GetHeight and self:GetHeight()) or 0
 			if trackH < 40 then trackH = visible * 40 end
+			curTrackH = trackH
 			local usableH = math.max(24, trackH - 4)
 			local thumbH = math.max(22, math.floor(usableH * (visible / total) + 0.5))
+			curThumbH = thumbH
 			local maxOff = math.max(1, total - visible)
+			curMaxOff = maxOff
 			local frac = math.max(0, math.min(1, (offset or 0) / maxOff))
 			local topY = -2 - math.floor((usableH - thumbH) * frac + 0.5)
 			self.thumb:ClearAllPoints()
@@ -8999,6 +9628,7 @@ do
 		local sp = self.GetAttribute and self:GetAttribute("spell") or nil
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:AddLine(sp and ("Click to open " .. tostring(self._profLabel or sp)) or "Open Profession", 1, 0.86, 0.32)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	cbOpenProfBtn:SetScript("OnLeave", function()
@@ -9201,6 +9831,7 @@ do
 		else
 			GameTooltip:AddLine("Open in AH to compare live listing against cap.", 0.75, 0.78, 0.82, true)
 		end
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	cbCapGauge:SetScript("OnLeave", function()
@@ -9215,8 +9846,12 @@ do
 		capLeftFs:SetWidth(leftW)
 		capRightFs:SetWidth(math.max(40, tw - leftW - 4))
 		local innerW = math.max(10, tw - 2)
-		local wSafe = math.floor(innerW * 0.68)
-		local wTight = math.floor(innerW * 0.14)
+		-- Align green + amber zones flush against the exact 80% MAX BUY tick (zero 82% vs 80% seam!)
+		local capPx = math.floor(tw * 0.80)
+		local capInner = math.max(6, math.min(innerW - 2, capPx - 1))
+		local wSafe = math.max(2, math.floor(innerW * 0.66))
+		if wSafe > capInner - 2 then wSafe = math.max(2, capInner - 2) end
+		local wTight = math.max(2, capInner - wSafe)
 		local wOver = math.max(2, innerW - wSafe - wTight)
 		ui.capZoneSafe:ClearAllPoints()
 		ui.capZoneSafe:SetPoint("TOPLEFT", cbCapTrack, "TOPLEFT", 1, -1)
@@ -9231,7 +9866,9 @@ do
 		ui.capZoneOver:SetPoint("BOTTOMLEFT", cbCapTrack, "BOTTOMLEFT", 1 + wSafe + wTight, 1)
 		ui.capZoneOver:SetWidth(wOver)
 		ui.capTick:ClearAllPoints()
-		ui.capTick:SetPoint("CENTER", cbCapTrack, "LEFT", math.floor(tw * 0.80), 0)
+		ui.capTick:SetPoint("CENTER", cbCapTrack, "LEFT", capPx, 0)
+		cbCapGauge._capPx = capPx
+		cbCapGauge._zoneEndPx = 1 + wSafe + wTight
 		if cur and cur.maxBuyUnit and cur.maxBuyUnit > 0 and cur.liveUnit and cur.liveUnit > 0 then
 			local frac = math.max(0.03, math.min(0.97, (cur.liveUnit / cur.maxBuyUnit) * 0.80))
 			local px = math.max(3, math.min(tw - 3, math.floor(tw * frac + 0.5)))
@@ -9871,7 +10508,9 @@ do
 		stepListScroll(delta)
 	end)
 	cartBuyerModal.listFrame = cbListFrame
-	ui.listScroll = makeBaronScrollbar(cbListFrame, stepListScroll)
+	ui.listScroll = makeBaronScrollbar(cbListFrame, stepListScroll, function(off)
+		if cartBuyerModal.SetListScrollOffset then cartBuyerModal.SetListScrollOffset(off) end
+	end)
 	cartBuyerModal.listScrollTrack = ui.listScroll
 	cartBuyerModal.listScrollThumb = ui.listScroll.thumb
 
@@ -10159,7 +10798,9 @@ do
 		if cartBuyerModal.Render then cartBuyerModal.Render() end
 	end
 	cbDestList:SetScript("OnMouseWheel", function(_, delta) stepDestScroll(delta) end)
-	ui.destScroll = makeBaronScrollbar(cbDestList, stepDestScroll)
+	ui.destScroll = makeBaronScrollbar(cbDestList, stepDestScroll, function(off)
+		if cartBuyerModal.SetDestScrollOffset then cartBuyerModal.SetDestScrollOffset(off) end
+	end)
 	cartBuyerModal.destListFrame = cbDestList
 	cartBuyerModal.destScrollTrack = ui.destScroll
 	cartBuyerModal.destScrollThumb = ui.destScroll.thumb
@@ -13535,6 +14176,7 @@ function app.createFiltersButton(parent, key, anchorBtn, alignLeft)
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:AddLine("Filters", 1, 0.82, 0)
 		GameTooltip:AddLine("Open the filters that apply to this screen (Professions, Show, Sources, Craft, Demand, Sub-Mats & screen options).", 1, 1, 1, true)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	button:SetScript("OnLeave", GameTooltip_Hide)
@@ -15033,7 +15675,7 @@ do
 		spreadSep:SetColorTexture(sc[1], sc[2], sc[3], sc[4] or 0.08)
 	end
 
-	local spreadShopBtn = ns.Theme.CreatePlateButton(spreadBar, "Shopping List", 118, 26, { variant = "secondary", pill = true, fontSize = 11 })
+	local spreadShopBtn = ns.Theme.CreatePlateButton(spreadBar, "Shopping List", 118, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	spreadShopBtn:SetPoint("RIGHT", -14, 0)
 	spreadShopBtn:SetScript("OnClick", function()
 		if app.toggleShoppingWindow then app.toggleShoppingWindow(true) end
@@ -15066,20 +15708,20 @@ do
 	end)
 
 	local PROFIT_SPREAD_COLS = {
-		{ key = "name",                label = "Guaranteed Seller", width = 154, minWidth = 148, align = "LEFT", hint = "High-turnover craftable item (* marks items in your diversified Daily Spread Plan)" },
-		{ key = "canCraftSort",        label = "Able / How",        width = 96,  minWidth = 86, align = "LEFT", defaultAsc = false, hint = "Able to Craft status or recipe source + vendor cost (click [WH] to open Wowhead Forever recipe link)" },
-		{ key = "repSort",             label = "Rep",               width = 42,  minWidth = 38, align = "LEFT", defaultAsc = true, hint = "Required faction reputation (green = met, red = required, - = none)" },
-		{ key = "goodScore",           label = "Why It Sells",      width = 88,  minWidth = 78, grow = 240, align = "LEFT", defaultAsc = false, hint = "Best in Class, Writ Turn-In, Crate Mat, or high daily buyer volume" },
-		{ key = "listedSort",          label = "AH",                width = 36,  minWidth = 34, align = "RIGHT", defaultAsc = true, hint = "Current quantity listed on the Auction House" },
-		{ key = "dailySold",           label = "Sales/d",           width = 60,  minWidth = 56, align = "RIGHT", defaultAsc = false, hint = "Average daily units sold (Local Velocity / Region)" },
-		{ key = "demandSort",          label = "Hot / Cold",        width = 72,  minWidth = 68, align = "LEFT", defaultAsc = false, hint = "Hot / Cold demand tier & Sales Ratio (Sales/Day / Current AH Qty)" },
-		{ key = "craftCost",           label = "Craft",             width = 68,  minWidth = 66, align = "RIGHT", hint = "Smart per-item crafting cost ((Sub) indicates cheaper sub-craft)" },
-		{ key = "ahPrice",             label = "AH Ea",             width = 64,  minWidth = 64, align = "RIGHT", defaultAsc = false, hint = "Current Auction House unit price" },
-		{ key = "realizedProfit",      label = "Profit",            width = 68,  minWidth = 66, align = "RIGHT", defaultAsc = false, hint = "Realistic net profit per item after 5% AH cut & deposit risk" },
-		{ key = "recDailyQty",         label = "Batch",             width = 50,  minWidth = 48, align = "RIGHT", defaultAsc = false, hint = "Recommended daily batch quantity to capture turnover without flooding" },
-		{ key = "expectedDailyProfit", label = "Est./Day",          width = 72,  minWidth = 70, align = "RIGHT", defaultAsc = false, hint = "Expected daily gold profit from this craft" },
-		{ key = "queuedQty",           label = "Queue",             width = 48,  minWidth = 46, align = "CENTER", defaultAsc = false, hint = "Left-Click: add batch to Spread Shopping List / Right-Click: remove" },
-		{ key = "bisSort",             label = "Best",              width = 46,  minWidth = 44, align = "RIGHT", defaultAsc = false },
+		{ key = "name",                label = "Guaranteed Seller", width = 158, minWidth = 150, grow = 220, align = "LEFT", hint = "High-turnover craftable item (* marks items in your diversified Daily Spread Plan)" },
+		{ key = "canCraftSort",        label = "Able / How",        width = 96,  minWidth = 86,  align = "LEFT", defaultAsc = false, hint = "Able to Craft status or recipe source + vendor cost (click [WH] to open Wowhead Forever recipe link)" },
+		{ key = "repSort",             label = "Rep",               width = 42,  minWidth = 38,  align = "LEFT", defaultAsc = true, hint = "Required faction reputation (green = met, red = required, - = none)" },
+		{ key = "goodScore",           label = "Why It Sells",      width = 92,  minWidth = 80,  grow = 240, align = "LEFT", defaultAsc = false, hint = "Best in Class, Writ Turn-In, Crate Mat, or high daily buyer volume" },
+		{ key = "listedSort",          label = "AH",                width = 36,  minWidth = 34,  align = "RIGHT", groupBreak = true, defaultAsc = true, hint = "Current quantity listed on the Auction House" },
+		{ key = "dailySold",           label = "Sales/d",           width = 60,  minWidth = 56,  align = "RIGHT", defaultAsc = false, hint = "Average daily units sold (Local Velocity / Region)" },
+		{ key = "demandSort",          label = "Hot / Cold",        width = 72,  minWidth = 68,  align = "LEFT", defaultAsc = false, hint = "Hot / Cold demand tier & Sales Ratio (Sales/Day / Current AH Qty)" },
+		{ key = "craftCost",           label = "Craft",             width = 68,  minWidth = 64,  align = "RIGHT", groupBreak = true, hint = "Smart per-item crafting cost ((Sub) indicates cheaper sub-craft)" },
+		{ key = "ahPrice",             label = "AH Ea",             width = 64,  minWidth = 62,  align = "RIGHT", defaultAsc = false, hint = "Current Auction House unit price" },
+		{ key = "realizedProfit",      label = "Profit",            width = 68,  minWidth = 64,  align = "RIGHT", defaultAsc = false, hint = "Realistic net profit per item after 5% AH cut & deposit risk" },
+		{ key = "recDailyQty",         label = "Batch",             width = 50,  minWidth = 46,  align = "RIGHT", groupBreak = true, defaultAsc = false, hint = "Recommended daily batch quantity to capture turnover without flooding" },
+		{ key = "expectedDailyProfit", label = "Est./Day",          width = 72,  minWidth = 68,  align = "RIGHT", defaultAsc = false, hint = "Expected daily gold profit from this craft" },
+		{ key = "queuedQty",           label = "Queue",             width = 50,  minWidth = 48,  align = "CENTER", groupBreak = true, defaultAsc = false, hint = "Left-Click: add batch to Spread Shopping List / Right-Click: remove" },
+		{ key = "bisSort",             label = "Best",              width = 46,  minWidth = 44,  align = "RIGHT", defaultAsc = false },
 	}
 	local function showSpreadTooltip(owner, row)
 		GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
@@ -15128,6 +15770,7 @@ do
 		if row.craftAbility and not row.craftAbility.ableToCraft and row.craftAbility.wowheadURL then
 			GameTooltip:AddLine("Click [WH] on Able / How: open Wowhead Forever recipe link", 1, 0.82, 0.35)
 		end
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end
 
@@ -15251,7 +15894,57 @@ do
 			r.cells[13].bg:SetColorTexture(qBg[1], qBg[2], qBg[3], (qBg[4] or 0.06) * 0.7)
 			r.cells[13].fs:SetText(palHex("hexMuted", "98989d") .. "[+" .. tostring(data.recDailyQty or 1) .. "]|r")
 		end
+		if tbl._hideRepCol and r.cells[3] and r.cells[3].Hide then
+			r.cells[3]:Hide()
+		elseif r.cells[3] and r.cells[3].Show then
+			r.cells[3]:Show()
+		end
 	end, nil, { transparentInset = true, bottomPad = 10 })
+
+	-- Drop all-'-' REP column dynamically when zero visible Profit Spread rows carry a rep requirement,
+	-- while restoring it cleanly whenever any row requires faction standing (preserves Rep column contract).
+	do
+		local psTbl = app.ui.profitSpreadTable
+		local rawSetRows = psTbl.setRows
+		psTbl.setRows = function(rows)
+			local anyRep = false
+			for _, row in ipairs(rows or {}) do
+				if row and ((tonumber(row.reqRep) or 0) > 0 or (type(row.repLabel) == "string" and row.repLabel ~= "" and row.repLabel ~= "-")) then
+					anyRep = true
+					break
+				end
+			end
+			local hideRep = not anyRep
+			local repCol = psTbl.columns and psTbl.columns[3]
+			local repHdr = psTbl.headerBtns and psTbl.headerBtns[3]
+			if repCol and psTbl._hideRepCol ~= hideRep then
+				psTbl._hideRepCol = hideRep
+				if not psTbl.baseWidths then
+					psTbl.baseWidths = {}
+					for i, col in ipairs(psTbl.columns) do psTbl.baseWidths[i] = col.width end
+				end
+				if hideRep then
+					repCol.width = 0
+					repCol.minWidth = 0
+					repCol.grow = 0
+					psTbl.baseWidths[3] = 0
+					if repHdr and repHdr.Hide then repHdr:Hide() end
+				else
+					repCol.width = 42
+					repCol.minWidth = 38
+					repCol.grow = nil
+					psTbl.baseWidths[3] = 42
+					if repHdr and repHdr.Show then repHdr:Show() end
+				end
+				psTbl._layoutDirty = true
+				if ns.Window and ns.Window.LayoutTable and psTbl.headerBar then
+					local hw = (psTbl.headerBar.GetWidth and psTbl.headerBar:GetWidth()) or 0
+					if hw > 100 then ns.Window.LayoutTable(psTbl, hw, 1) end
+				end
+			end
+			return rawSetRows(rows)
+		end
+	end
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -15292,7 +15985,7 @@ do
 	end)
 
 	local priceEdit = CreateFrame("EditBox", nil, priceBar, "InputBoxTemplate")
-	priceEdit:SetSize(88, 21)
+	priceEdit:SetSize(88, 24)
 	priceEdit:SetPoint("LEFT", selLabelFs, "RIGHT", 6, 0)
 	priceEdit:SetAutoFocus(false)
 	ns.Theme.StyleEditBox(priceEdit)
@@ -15318,7 +16011,7 @@ do
 		if parsed then applyCustomOutlierPrice(parsed) end
 	end)
 
-	local setPriceBtn = ns.Theme.CreatePlateButton(priceBar, "Set Price", 64, 21, { variant = "secondary", pill = true })
+	local setPriceBtn = ns.Theme.CreatePlateButton(priceBar, "Set Price", 64, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	setPriceBtn:SetPoint("LEFT", priceEdit, "RIGHT", 5, 0)
 	setPriceBtn:SetScript("OnClick", function()
 		if priceEdit.ClearFocus then priceEdit:ClearFocus() end
@@ -15327,7 +16020,7 @@ do
 	end)
 	app.ui.outlierSetPriceBtn = setPriceBtn
 
-	local lastAHBtn = ns.Theme.CreatePlateButton(priceBar, "Last AH", 60, 21)
+	local lastAHBtn = ns.Theme.CreatePlateButton(priceBar, "Last AH", 60, 24, { fontSize = 11 })
 	lastAHBtn:SetPoint("LEFT", setPriceBtn, "RIGHT", 4, 0)
 	lastAHBtn:SetScript("OnClick", function()
 		local r = app.selectedOutlierRow
@@ -15344,12 +16037,13 @@ do
 		else
 			GameTooltip:AddLine("No historical Auction House price recorded yet for this item.", 0.8, 0.8, 0.8, true)
 		end
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	lastAHBtn:SetScript("OnLeave", GameTooltip_Hide)
 	app.ui.outlierLastAHBtn = lastAHBtn
 
-	local mult2Btn = ns.Theme.CreatePlateButton(priceBar, "2x Cost", 54, 21)
+	local mult2Btn = ns.Theme.CreatePlateButton(priceBar, "2x Cost", 54, 24, { fontSize = 11 })
 	mult2Btn:SetPoint("LEFT", lastAHBtn, "RIGHT", 4, 0)
 	mult2Btn:SetScript("OnClick", function()
 		local r = app.selectedOutlierRow
@@ -15359,7 +16053,7 @@ do
 	end)
 	app.ui.outlierMult2Btn = mult2Btn
 
-	local mult3Btn = ns.Theme.CreatePlateButton(priceBar, "3x Cost", 54, 21)
+	local mult3Btn = ns.Theme.CreatePlateButton(priceBar, "3x Cost", 54, 24, { fontSize = 11 })
 	mult3Btn:SetPoint("LEFT", mult2Btn, "RIGHT", 4, 0)
 	mult3Btn:SetScript("OnClick", function()
 		local r = app.selectedOutlierRow
@@ -15369,14 +16063,14 @@ do
 	end)
 	app.ui.outlierMult3Btn = mult3Btn
 
-	local resetPriceBtn = ns.Theme.CreatePlateButton(priceBar, "Reset Price", 76, 21)
+	local resetPriceBtn = ns.Theme.CreatePlateButton(priceBar, "Reset Price", 76, 24, { fontSize = 11 })
 	resetPriceBtn:SetPoint("LEFT", mult3Btn, "RIGHT", 4, 0)
 	resetPriceBtn:SetScript("OnClick", function()
 		applyCustomOutlierPrice(nil)
 	end)
 	app.ui.outlierResetPriceBtn = resetPriceBtn
 
-	local outlierAddListBtn = ns.Theme.CreatePlateButton(priceBar, "+ Add to List", 96, 21, { variant = "secondary", pill = true })
+	local outlierAddListBtn = ns.Theme.CreatePlateButton(priceBar, "+ Add to List", 96, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	outlierAddListBtn:SetPoint("LEFT", resetPriceBtn, "RIGHT", 4, 0)
 	outlierAddListBtn:SetScript("OnClick", function()
 		local r = app.selectedOutlierRow
@@ -15409,18 +16103,18 @@ do
 	app.ui.outlierSummaryFs = outlierSummaryFs
 
 	local OUTLIER_COLS = {
-		{ key = "name", label = "Monopoly / Unlisted Item", width = 158, minWidth = 138, align = "LEFT", hint = "Left-click for Quick Look and custom pricing · Shift-click to search the AH" },
+		{ key = "name", label = "Monopoly / Unlisted Item", width = 166, minWidth = 148, grow = 220, align = "LEFT", hint = "Left-click for Quick Look and custom pricing · Shift-click to search the AH" },
 		{ key = "canCraftSort", label = "Able / How", width = 122, minWidth = 104, align = "LEFT", defaultAsc = false, hint = "Able to Craft status or recipe source + vendor cost (click [WH] to open Wowhead Forever recipe link)" },
 		{ key = "repSort", label = "Rep", width = 50, minWidth = 44, align = "LEFT", defaultAsc = true, hint = "Required faction reputation (green = met, red = required, - = none)" },
 		{ key = "goodScore", label = "Product Quality", width = 92, minWidth = 78, align = "LEFT", defaultAsc = false, hint = "Why buyers want this item (Best in Class, Writ Turn-In, Crate Mat, or regional sales)" },
-		{ key = "listedSort", label = "AH Qty", width = 50, minWidth = 42, align = "RIGHT", defaultAsc = true, hint = "UNLISTED = 0 active AH listings (white bold); 1-2 = Thin Monopoly" },
+		{ key = "listedSort", label = "AH Qty", width = 50, minWidth = 44, align = "RIGHT", groupBreak = true, defaultAsc = true, hint = "UNLISTED = 0 active AH listings (white bold); 1-2 = Thin Monopoly" },
 		{ key = "dailySold", label = "Sales/d", width = 64, minWidth = 58, align = "RIGHT", defaultAsc = false, hint = "Average daily units sold (Local Velocity / Region)" },
 		{ key = "demandSort", label = "Hot / Cold", width = 78, minWidth = 70, align = "LEFT", defaultAsc = false, hint = "UNLISTED (0) or Hot / Cold demand tier & Sales Ratio" },
-		{ key = "craftCost", label = "Craft Cost", width = 72, minWidth = 90, align = "RIGHT", hint = "Smart per-item crafting cost ((Sub) indicates cheaper sub-craft)" },
-		{ key = "lastKnownSort", label = "Last AH", width = 74, minWidth = 90, align = "RIGHT", defaultAsc = false, hint = "Last Known Auction House Price (Live AH history or Local Snapshot)" },
-		{ key = "targetPrice", label = "Your Price", width = 80, minWidth = 90, align = "RIGHT", defaultAsc = false, hint = "Your custom target AH price (or smart suggested monopoly price)" },
-		{ key = "profit", label = "Net Profit", width = 76, minWidth = 90, align = "RIGHT", defaultAsc = false, hint = "Net profit per item at Your Price (after 5% AH cut when checked)" },
-		{ key = "expectedDailyProfit", label = "Est. / Day", width = 74, minWidth = 90, align = "RIGHT", defaultAsc = false, hint = "Conservative expected daily profit from this monopoly/unlisted niche" },
+		{ key = "craftCost", label = "Craft Cost", width = 72, minWidth = 64, align = "RIGHT", groupBreak = true, hint = "Smart per-item crafting cost ((Sub) indicates cheaper sub-craft)" },
+		{ key = "lastKnownSort", label = "Last AH", width = 74, minWidth = 66, align = "RIGHT", defaultAsc = false, hint = "Last Known Auction House Price (Live AH history or Local Snapshot)" },
+		{ key = "targetPrice", label = "Your Price", width = 80, minWidth = 70, align = "RIGHT", groupBreak = true, defaultAsc = false, hint = "Your custom target AH price (or smart suggested monopoly price)" },
+		{ key = "profit", label = "Net Profit", width = 76, minWidth = 68, align = "RIGHT", defaultAsc = false, hint = "Net profit per item at Your Price (after 5% AH cut when checked)" },
+		{ key = "expectedDailyProfit", label = "Est. / Day", width = 74, minWidth = 68, align = "RIGHT", defaultAsc = false, hint = "Conservative expected daily profit from this monopoly/unlisted niche" },
 	}
 
 	local function showOutlierTooltip(owner, row)
@@ -15463,6 +16157,7 @@ do
 		if row.craftAbility and not row.craftAbility.ableToCraft and row.craftAbility.wowheadURL then
 			GameTooltip:AddLine("Click [WH] on Able / How: open Wowhead Forever recipe link", 1, 0.82, 0.35)
 		end
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end
 
@@ -15643,21 +16338,25 @@ do
 
 	local cratesTitleFs = cratesBar:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	cratesTitleFs:SetPoint("LEFT", cratesBar, "LEFT", 16, 0)
+	cratesTitleFs:SetJustifyH("LEFT")
+	cratesTitleFs:SetWordWrap(false)
 	cratesTitleFs:SetText("Waylaid Crates")
 	applySafeFont(cratesTitleFs, 15, "semibold")
+	app.ui.cratesTitleFs = cratesTitleFs
 	do
 		local tc = getPal().text
 		if tc then cratesTitleFs:SetTextColor(tc[1], tc[2], tc[3], 1) end
 	end
 
-	local cratesCalcBtn = ns.Theme.CreatePlateButton(cratesBar, "Token Calculator", 124, 26, { variant = "secondary", pill = true, fontSize = 11 })
+	local cratesCalcBtn = ns.Theme.CreatePlateButton(cratesBar, "Token Calculator", 124, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	cratesCalcBtn:SetPoint("RIGHT", cratesBar, "RIGHT", -14, 0)
 	cratesCalcBtn:SetScript("OnClick", function()
 		if MerchantMasterDB then MerchantMasterDB.calcMode = "favor" end
 		app.setTab("calc_favor")
 	end)
+	app.ui.cratesCalcBtn = cratesCalcBtn
 
-	local cratesBagBtn = ns.Theme.CreatePlateButton(cratesBar, "Bag Crates", 96, 26, { variant = "ghost", pill = true, fontSize = 11 })
+	local cratesBagBtn = ns.Theme.CreatePlateButton(cratesBar, "Bag Crates", 96, 24, { variant = "ghost", pill = true, fontSize = 11 })
 	cratesBagBtn:SetPoint("RIGHT", cratesCalcBtn, "LEFT", -6, 0)
 	cratesBagBtn:SetScript("OnClick", function() app.setTab("bags") end)
 	app.ui.cratesBagBtn = cratesBagBtn
@@ -15681,15 +16380,15 @@ do
 		{ key = "crateName",     label = "Crate Name",    width = 134, minWidth = 132, align = "LEFT",   hint = "Waylaid Crate tier & category (Click to search crate on AH)" },
 		{ key = "reagentName",   label = "Reagent Name",  width = 128, minWidth = 128, align = "LEFT",   hint = "Required material bundle (Click to search reagent on AH)" },
 		{ key = "mode",          label = "Mode",          width = 44,  minWidth = 42,  align = "CENTER", hint = "Buy on AH vs Craft Yourself (Click on craftable items to toggle!)" },
-		{ key = "tokens",        label = "Tokens",        width = 48,  minWidth = 48,  align = "RIGHT",  defaultAsc = false, hint = "Merchant's Favor tokens granted on turn-in" },
-		{ key = "cratePrice",    label = "Crate Price",   width = 90,  minWidth = 90,  align = "RIGHT",  hint = "Empty Waylaid Crate price on AH" },
-		{ key = "reagentEach",   label = "Reagent Each",  width = 90,  minWidth = 90,  align = "RIGHT",  hint = "Unit cost per 1 reagent (using chosen Craft or Buy mode)" },
+		{ key = "tokens",        label = "Tokens",        width = 48,  minWidth = 48,  align = "RIGHT",  groupBreak = true, defaultAsc = false, hint = "Merchant's Favor tokens granted on turn-in" },
+		{ key = "cratePrice",    label = "Crate Price",   width = 90,  minWidth = 68,  align = "RIGHT",  groupBreak = true, hint = "Empty Waylaid Crate price on AH" },
+		{ key = "reagentEach",   label = "Reagent Each",  width = 90,  minWidth = 68,  align = "RIGHT",  hint = "Unit cost per 1 reagent (using chosen Craft or Buy mode)" },
 		{ key = "reagentQty",    label = "Qty",           width = 30,  minWidth = 28,  align = "RIGHT",  hint = "Quantity of reagent needed to seal the crate" },
-		{ key = "reagentTotal",  label = "Reagent Total", width = 90,  minWidth = 90,  align = "RIGHT",  hint = "Reagent Each x Qty" },
-		{ key = "reward",        label = "Reward",        width = 90,  minWidth = 90,  align = "RIGHT",  defaultAsc = false, hint = "Silver/copper cashback returned on quest turn-in" },
-		{ key = "totalPrice",    label = "Price Total",   width = 90,  minWidth = 90,  align = "RIGHT",  hint = "Net Cost = Crate Price + Reagent Total - Reward" },
-		{ key = "dailySold",     label = "Sales / Day",   width = 64,  minWidth = 64,  align = "RIGHT",  defaultAsc = false, hint = "Average daily sales of this reagent" },
-		{ key = "pricePerToken", label = "Price / Token", width = 90,  minWidth = 90,  align = "RIGHT",  hint = "Net Cost divided by Merchant's Favor tokens" },
+		{ key = "reagentTotal",  label = "Reagent Total", width = 90,  minWidth = 70,  align = "RIGHT",  hint = "Reagent Each x Qty" },
+		{ key = "reward",        label = "Reward",        width = 90,  minWidth = 66,  align = "RIGHT",  defaultAsc = false, hint = "Silver/copper cashback returned on quest turn-in" },
+		{ key = "totalPrice",    label = "Price Total",   width = 90,  minWidth = 72,  align = "RIGHT",  groupBreak = true, hint = "Net Cost = Crate Price + Reagent Total - Reward" },
+		{ key = "dailySold",     label = "Sales / Day",   width = 64,  minWidth = 60,  align = "RIGHT",  defaultAsc = false, hint = "Average daily sales of this reagent" },
+		{ key = "pricePerToken", label = "Price / Token", width = 90,  minWidth = 74,  align = "RIGHT",  groupBreak = true, hint = "Net Cost divided by Merchant's Favor tokens" },
 	}
 
 	local function showCrateTooltip(owner, row, focus)
@@ -16071,12 +16770,12 @@ do
 	title:SetText("Forged delivery (rep)")
 	themeLabel(title, 15, "semibold")
 
-	local shop = ns.Theme.CreatePlateButton(forgedBar, "Shopping List", 106, 26, { variant = "secondary", pill = true, fontSize = 11 })
+	local shop = ns.Theme.CreatePlateButton(forgedBar, "Shopping List", 106, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	shop:SetPoint("RIGHT", forgedBar, "TOPRIGHT", -14, -20)
 	shop:SetScript("OnClick", function() app.toggleShoppingWindow(true) end)
 	app.ui.forgedShopBtn = shop
 
-	local calc = ns.Theme.CreatePlateButton(forgedBar, "Rep Calculator", 106, 26, { variant = "secondary", pill = true, fontSize = 11 })
+	local calc = ns.Theme.CreatePlateButton(forgedBar, "Rep Calculator", 106, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	calc:SetPoint("RIGHT", shop, "LEFT", -6, 0)
 	calc:SetScript("OnClick", function() app.setTab("calc_rep") end)
 	app.ui.forgedCalcBtn = calc
@@ -16096,7 +16795,7 @@ do
 	local mode = ns.Theme.CreateSegmentedControl(forgedBar, {
 		{ key = "self_funded", label = "Self-Funded", width = 95 },
 		{ key = "banked", label = "Banked Favor", width = 98 },
-	}, { height = 26, fontSize = 11, onChange = function(key)
+	}, { height = 24, fontSize = 11, onChange = function(key)
 		if not MerchantMasterDB then return end
 		MerchantMasterDB.forgedMode = key
 		app.refresh()
@@ -16104,7 +16803,7 @@ do
 	mode.frame:SetPoint("LEFT", forgedBar, "TOPLEFT", 16, -60)
 	app.ui.forgedModeSeg = mode
 
-	local human = ns.Theme.CreatePlateButton(forgedBar, "Human (+10%)", 102, 26, { variant = "secondary", pill = true, fontSize = 11 })
+	local human = ns.Theme.CreatePlateButton(forgedBar, "Human (+10%)", 102, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	human:SetPoint("LEFT", mode.frame, "RIGHT", 8, 0)
 	human:SetScript("OnClick", function()
 		if not MerchantMasterDB then return end
@@ -16115,7 +16814,7 @@ do
 
 	local function createFilterButton(anchor, options, field, width, prefix)
 		local btn = CreateFrame("Button", nil, forgedBar, "UIPanelButtonTemplate")
-		btn:SetSize(width, 26)
+		btn:SetSize(width, 24)
 		btn:SetPoint("LEFT", anchor, "RIGHT", 8, 0)
 		btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		ns.Theme.SkinButton(btn, { dropdown = true, pill = true, fontSize = 11 })
@@ -16150,7 +16849,7 @@ do
 	local quality = createFilterButton(tier, qualityOptions, "forgedQualityFilter", 114, "")
 	app.ui.forgedTierBtn, app.ui.forgedQualityBtn = tier, quality
 
-	local available = ns.Theme.CreatePlateButton(forgedBar, "Available Only", 104, 26, { variant = "secondary", pill = true, fontSize = 11 })
+	local available = ns.Theme.CreatePlateButton(forgedBar, "Available Only", 104, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	available:SetPoint("LEFT", quality, "RIGHT", 8, 0)
 	available:SetScript("OnClick", function()
 		local db = MerchantMasterDB
@@ -16161,7 +16860,7 @@ do
 	app.ui.forgedAvailBtn = available
 
 	local searchBox = CreateFrame("EditBox", nil, forgedBar, "InputBoxTemplate")
-	searchBox:SetSize(224, 26)
+	searchBox:SetSize(224, 24)
 	searchBox:SetPoint("RIGHT", forgedBar, "TOPRIGHT", -40, -60)
 	searchBox:SetAutoFocus(false)
 	ns.Theme.StyleEditBox(searchBox, { withClear = true, fontSize = 11 })
@@ -16208,15 +16907,15 @@ do
 		{ key = "name",        label = "Empty Crate", width = 170, minWidth = 132, align = "LEFT" },
 		{ key = "tier",        label = "Tier",        width = 86,  align = "LEFT" },
 		{ key = "quality",     label = "Q",           width = 32,  align = "CENTER" },
-		{ key = "emptyPrice",  label = "Empty AH",    width = 84,  align = "RIGHT" },
+		{ key = "emptyPrice",  label = "Empty AH",    width = 84,  align = "RIGHT", groupBreak = true },
 		{ key = "emptyAhQty",  label = "AH Qty",      width = 55,  align = "RIGHT", defaultAsc = false },
-		{ key = "favorCost",   label = "15F Feed",    width = 81,  align = "RIGHT", hint = "Net Favor sourcing cost after feeder cashback" },
+		{ key = "favorCost",   label = "15F Feed",    width = 81,  align = "RIGHT", groupBreak = true, hint = "Net Favor sourcing cost after feeder cashback" },
 		{ key = "totalRefund", label = "Refund",      width = 81,  align = "RIGHT", defaultAsc = false, hint = "Combined feeder and Crate Return cashback" },
 		{ key = "netCost",     label = "Net Cost",    width = 86,  align = "RIGHT", hint = "Empty crate plus net Favor sourcing, minus Crate Return cashback" },
-		{ key = "rep",         label = "Rep",         width = 44,  align = "RIGHT", defaultAsc = false },
+		{ key = "rep",         label = "Rep",         width = 44,  align = "RIGHT", groupBreak = true, defaultAsc = false },
 		{ key = "costPerRep",  label = "Cost/Rep",     width = 83,  align = "RIGHT" },
 		{ key = "source",      label = "Mode",        width = 90,  align = "CENTER" },
-		{ key = "queuedCount", label = "Action",      width = 76,  align = "CENTER", defaultAsc = false, hint = "Left-click to queue one turn-in. Right-click to remove one." },
+		{ key = "queuedCount", label = "Action",      width = 76,  align = "CENTER", groupBreak = true, defaultAsc = false, hint = "Left-click to queue one turn-in. Right-click to remove one." },
 	}
 
 	local function forgedMoney(copper, signed)
@@ -16405,6 +17104,7 @@ do
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:AddLine("Queue All Visible / Area Writs for Multi-Buy", 1, 0.82, 0)
 		GameTooltip:AddLine("Adds all priced Craftsman's Writs in your currently selected Turn-In Area (e.g. Alterac Mountains, Ashenvale, Hillsbrad Foothills, Duskwood, etc.) into the Shopping List so you can buy every Writ + Turn-In Item in one AH trip and turn them all in together!", 1, 1, 1, true)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	queueAreaWritsBtn:SetScript("OnLeave", GameTooltip_Hide)
@@ -16427,21 +17127,21 @@ do
 		if writsSummaryFs and pal.text then writsSummaryFs:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1) end
 	end)
 
-	-- 13 cols: 4 + (126+126+104+36+80+36+66+82+66+54+72+72+54) + 12*5 = 1038 <= 1048
+	-- 13 cols: widened Writ Name / Turn-In Item (>=160) / Turn-In Area (>=130) + sane 58-74px money minWidths + framed + Buy CTA
 	local WRIT_COLS = {
-		{ key = "writName",      label = "Writ Name",    width = 126, align = "LEFT",   hint = "Craftsman's Writ quest item (Click to search Writ on AH)" },
-		{ key = "reqItemName",   label = "Turn-In Item", width = 126, align = "LEFT",   hint = "Crafted/bought item required to complete the Writ (Click to search on AH)" },
-		{ key = "zone",          label = "Turn-In Area", width = 104, align = "LEFT",   hint = "Turn-In Zone & NPC (Left-Click cell to filter to this Area · Right-Click to reset to All Zones)" },
-		{ key = "cdSort",        label = "CD",           width = 36,  align = "CENTER", defaultAsc = true, hint = "Daily repeatable quest cooldown. R = Ready today · <H>h or <M>m = time until daily quest reset." },
-		{ key = "profSkillSort", label = "Prof / Skill", width = 80,  align = "LEFT",   hint = "Profession & skill rank needed to craft the turn-in item yourself" },
-		{ key = "rep",           label = "Rep",          width = 36,  align = "RIGHT",  defaultAsc = false, hint = "Reputation earned (+75 / +125 / +200)" },
-		{ key = "writPrice",     label = "Writ AH",      width = 66, minWidth = 92,  align = "RIGHT",  hint = "AH price of the Craftsman's Writ scroll" },
-		{ key = "mode",          label = "Item Cost",    width = 82, minWidth = 92,  align = "RIGHT",  hint = "Cheaper fulfillment method (Craft vs Buy) & item cost" },
-		{ key = "grossTotal",    label = "Gross",        width = 66, minWidth = 92,  align = "RIGHT",  hint = "Upfront AH spend (Writ Scroll + Turn-In Item/Mats) before opening Coin Pouch" },
-		{ key = "pouchRefund",   label = "Pouch",        width = 54, minWidth = 92,  align = "RIGHT",  defaultAsc = false, hint = "Tiered Coin Pouch cashback on turn-in (Journeyman +75: 35s 36c · Expert +125 / Artisan +200: 74s 80c)" },
-		{ key = "totalPrice",    label = "Net Total",    width = 72, minWidth = 92,  align = "RIGHT",  hint = "Net Cost = Gross - Coin Pouch (<= 0 means Free or Net-Profitable Reputation!)" },
-		{ key = "pricePerRep",   label = "Net / Rep",    width = 72, minWidth = 92,  align = "RIGHT",  hint = "Net Total divided by Reputation gained" },
-		{ key = "queuedCount",   label = "[+ Buy]",      width = 54,  align = "CENTER", defaultAsc = false, hint = "Left-Click: add Writ + Turn-In Item to Area Shopping List · Right-Click: remove" },
+		{ key = "writName",      label = "Writ Name",    width = 152, minWidth = 136, grow = 180, align = "LEFT",   hint = "Craftsman's Writ quest item (Click to search Writ on AH)" },
+		{ key = "reqItemName",   label = "Turn-In Item", width = 166, minWidth = 160, grow = 200, align = "LEFT",   hint = "Crafted/bought item required to complete the Writ (Click to search on AH)" },
+		{ key = "zone",          label = "Turn-In Area", width = 134, minWidth = 130, grow = 150, align = "LEFT",   hint = "Turn-In Zone & NPC (Left-Click cell to filter to this Area · Right-Click to reset to All Zones)" },
+		{ key = "cdSort",        label = "CD",           width = 34,  minWidth = 32,              align = "CENTER", defaultAsc = true, hint = "Daily repeatable quest cooldown. R = Ready today · <H>h or <M>m = time until daily quest reset." },
+		{ key = "profSkillSort", label = "Prof / Skill", width = 78,  minWidth = 72,              align = "LEFT",   hint = "Profession & skill rank needed to craft the turn-in item yourself" },
+		{ key = "rep",           label = "Rep",          width = 38,  minWidth = 36,              align = "RIGHT",  defaultAsc = false, hint = "Reputation earned (+75 / +125 / +200)" },
+		{ key = "writPrice",     label = "Writ AH",      width = 66,  minWidth = 60,              align = "RIGHT",  groupBreak = true, hint = "AH price of the Craftsman's Writ scroll" },
+		{ key = "mode",          label = "Item Cost",    width = 74,  minWidth = 68,              align = "RIGHT",  hint = "Cheaper fulfillment method (Craft vs Buy) & item cost" },
+		{ key = "grossTotal",    label = "Gross",        width = 66,  minWidth = 60,              align = "RIGHT",  hint = "Upfront AH spend (Writ Scroll + Turn-In Item/Mats) before opening Coin Pouch" },
+		{ key = "pouchRefund",   label = "Pouch",        width = 60,  minWidth = 58,              align = "RIGHT",  defaultAsc = false, hint = "Tiered Coin Pouch cashback on turn-in (Journeyman +75: 35s 36c · Expert +125 / Artisan +200: 74s 80c)" },
+		{ key = "totalPrice",    label = "Net Total",    width = 72,  minWidth = 66,              align = "RIGHT",  groupBreak = true, hint = "Net Cost = Gross - Coin Pouch (<= 0 means Free or Net-Profitable Reputation!)" },
+		{ key = "pricePerRep",   label = "Net / Rep",    width = 74,  minWidth = 70,              align = "RIGHT",  hint = "Net Total divided by Reputation gained" },
+		{ key = "queuedCount",   label = "+ Buy",        width = 62,  minWidth = 58,              align = "CENTER", groupBreak = true, defaultAsc = false, hint = "Left-Click: add Writ + Turn-In Item to Area Shopping List · Right-Click: remove" },
 	}
 
 	local function showWritTooltip(owner, row, focus)
@@ -16496,7 +17196,8 @@ do
 			0.85, 0.85, 0.85, 0.5, 0.88, 1)
 		GameTooltip:AddLine(" ")
 		GameTooltip:AddLine("Click [Turn-In Area]: filter to this Zone  ·  Right-Click: All Zones", 0.55, 0.9, 1)
-		GameTooltip:AddLine("Click [+ Buy]: add Writ + Item to Shopping List  ·  Shift-Click: buy on AH", 0.65, 0.85, 1)
+		GameTooltip:AddLine("Click + Buy: add Writ + Item to Shopping List  ·  Shift-Click: buy on AH", 0.65, 0.85, 1)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end
 
@@ -16614,17 +17315,34 @@ do
 					r.cells[i] = zBtn
 				elseif i == 13 then
 					local qBtn = CreateFrame("Button", nil, r)
-					qBtn:SetSize(col.width, ROW_H - 2)
+					qBtn:SetSize(col.width, ROW_H - 4)
 					qBtn:SetPoint("LEFT", r, "LEFT", tbl.colX[i], 0)
 					qBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-					qBtn.bg = qBtn:CreateTexture(nil, "BACKGROUND")
+					local initP = getPal()
+					qBtn.plate = ns.Theme.NineApple(qBtn, "glass_r8", initP.cardAltBg or initP.pillTrack, initP.frameBorder or initP.border, {
+						cornerSize = 5,
+						noSpecular = true,
+						layer = "BACKGROUND",
+						sub = 0,
+					})
+					qBtn.bg = qBtn:CreateTexture(nil, "BACKGROUND", nil, -1)
 					qBtn.bg:SetAllPoints()
+					qBtn.bg:SetColorTexture(0, 0, 0, 0)
+					local qHov = qBtn:CreateTexture(nil, "HIGHLIGHT")
+					qHov:SetPoint("TOPLEFT", 1, -1)
+					qHov:SetPoint("BOTTOMRIGHT", -1, 1)
+					qHov:SetColorTexture(1, 0.96, 0.85, 0.14)
+					qBtn.hl = qHov
 					qBtn.fs = qBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 					qBtn.fs:SetAllPoints()
 					qBtn.fs:SetJustifyH("CENTER")
+					qBtn.fs:SetJustifyV("MIDDLE")
+					qBtn.fs:SetWordWrap(false)
+					applySafeFont(qBtn.fs, 10, "semibold")
 					qBtn:SetScript("OnClick", function(self, mouseBtn)
 						adjustWritTurnInQueue(self:GetParent().data, mouseBtn)
 					end)
+					ns._mmHostAnim.AttachPressFeedback(qBtn, { target = qBtn.fs, noHoverHook = true })
 					r.cells[i] = qBtn
 				else
 					local fs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -16707,13 +17425,20 @@ do
 			r.cells[12]:SetText(palHex("hexMuted", "98989d") .. "—|r")
 		end
 
-		local qBg = (p and p.glassFill) or { 1, 1, 1, 0.06 }
+		local qBtn = r.cells[13]
+		local isCustom = ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()
+		local isLight = (p and p.mode == "light")
 		if data.queuedCount and data.queuedCount > 0 then
-			r.cells[13].bg:SetColorTexture(qBg[1], qBg[2], qBg[3], qBg[4] or 0.08)
-			r.cells[13].fs:SetText(palHex("hexPositive", "30d158") .. "[" .. tostring(data.queuedCount) .. "x]|r")
+			local qFill = (p and p.pillBuyBg) or { 0.07, 0.36, 0.21, 0.90 }
+			local qStroke = (p and p.pillBuyBorder) or (p and p.accentGreen) or { 0.18, 0.95, 0.56, 0.90 }
+			if qBtn.plate and qBtn.plate.UpdateTheme then qBtn.plate:UpdateTheme(qFill, qStroke) end
+			qBtn.fs:SetText(palHex("hexPositive", "30d158") .. tostring(data.queuedCount) .. "x|r")
 		else
-			r.cells[13].bg:SetColorTexture(qBg[1], qBg[2], qBg[3], (qBg[4] or 0.06) * 0.7)
-			r.cells[13].fs:SetText(palHex("hexMuted", "98989d") .. "[+ Buy]|r")
+			local qFill = isLight and { 0.92, 0.93, 0.96, 1 }
+				or (isCustom and (p and (p.cardAltBg or p.winBg)) or (p and p.pillTrack) or { 0.10, 0.14, 0.12, 0.92 })
+			local qStroke = (isCustom and p and p.frameBorder) or (p and p.borderStrong) or (p and p.border) or { 0.78, 0.58, 0.22, 0.75 }
+			if qBtn.plate and qBtn.plate.UpdateTheme then qBtn.plate:UpdateTheme(qFill, qStroke) end
+			qBtn.fs:SetText(palHex("hexText", "ffffff") .. "+ Buy|r")
 		end
 	end)
 end
@@ -19798,19 +20523,32 @@ do
 	local originalScopeWidth = scopeSeg.frame:GetWidth()
 	local originalScopeHeight = scopeSeg.frame:GetHeight()
 	local basketNav = CreateFrame("Button", nil, sidebar)
-	basketNav:SetSize(196, 26)
+	basketNav:SetSize(196, 17)
 	basketNav:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -116)
 	basketNav:Hide()
 	basketNav:SetScript("OnClick", function() app.toggleShoppingWindow() end)
+	local basketHov = CreateFrame("Frame", nil, basketNav)
+	basketHov:SetAllPoints(basketNav)
+	basketHov:EnableMouse(false)
+	basketHov.surface = T.NineApple(basketHov, "glass_r8", getPal().glassHover or { 1, 1, 1, 0.08 }, false, {
+		cornerSize = 6,
+		noSpecular = true,
+		layer = "BACKGROUND",
+		sub = 1,
+	})
+	basketNav.hoverFrame = basketHov
 	local basketNavLabel = basketNav:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	basketNavLabel:SetPoint("LEFT", basketNav, "LEFT", 12, 0)
 	basketNavLabel:SetPoint("RIGHT", basketNav, "RIGHT", -36, 0)
 	basketNavLabel:SetJustifyH("LEFT")
+	basketNavLabel:SetWordWrap(false)
 	basketNavLabel:SetText("Shopping Basket")
-	applySafeFont(basketNavLabel, 13, "semibold")
-	local basketNavCount = T.CreateBadgePill(basketNav, "0", "neutral", { height = 20, fontSize = 11, minWidth = 22, padX = 14 })
+	applySafeFont(basketNavLabel, 11, "semibold")
+	local basketNavCount = T.CreateBadgePill(basketNav, "0", "neutral", { height = 15, fontSize = 10, minWidth = 20, padX = 10 })
 	basketNavCount.frame:SetPoint("RIGHT", basketNav, "RIGHT", -8, 0)
+	ns._mmHostAnim.AttachPressFeedback(basketNav, { target = basketNavLabel, hoverTex = basketHov, hoverAlpha = 0.85, hoverDur = 0.085 })
 	app.ui.skinBasketNav = basketNav
+	app.ui.basketNavCount = basketNavCount
 	app.ui._syncSkinBasketCount = function()
 		basketNavCount:SetVariant("neutral", tostring((app.ui._basketSummary or {}).count or 0))
 	end
@@ -20060,42 +20798,25 @@ do
 		end
 	end
 	local controls = CreateFrame("Frame", nil, rightPane)
-	controls:SetSize(80, 48)
-	controls:SetPoint("TOPRIGHT", headerFrame, "TOPRIGHT", -42, -3)
+	controls:SetSize(86, 36)
+	controls:SetPoint("TOPRIGHT", headerFrame, "TOPRIGHT", -42, -9)
 	controls:Hide()
 	app.ui.skinControls = controls
 	for i, spec in ipairs({
-		{ key = "minimize", text = "-", click = function() app.setMinimized(not app._minimized) end },
-		{ key = "maximize", text = "[]", click = function()
+		{ key = "minimize", click = function() app.setMinimized(not app._minimized) end },
+		{ key = "maximize", click = function()
 			if app._minimized then app.setMinimized(false, true) end
 			if winChrome.window and winChrome.window.ToggleZoom then winChrome.window:ToggleZoom() end
 			if app.applyPanelLayout then app.applyPanelLayout() end
 			if app.refresh then app.refresh() end
 		end },
-		{ key = "close", text = "x", click = function() panel:Hide() end },
+		{ key = "close", click = function() panel:Hide() end },
 	}) do
-		local b = CreateFrame("Button", nil, controls)
-		b:SetSize(24, 24)
-		b:SetPoint("LEFT", controls, "LEFT", (i - 1) * 28, 0)
-		b.skinBg = b:CreateTexture(nil, "BACKGROUND", nil, 0)
-		b.skinBg:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1)
-		b.skinBg:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -1, 1)
-		b.skinBg:SetColorTexture(0.24, 0.04, 0.08, 0.94)
-		b.skinHover = b:CreateTexture(nil, "HIGHLIGHT")
-		b.skinHover:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1)
-		b.skinHover:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -1, 1)
-		b.skinHover:SetColorTexture(1, 0.94, 0.78, 0.14)
+		local b = ns._mmHostAnim.CreateWindowControlButton(controls, spec.key, spec.click, { size = 26 })
+		b:ClearAllPoints()
+		b:SetSize(26, 26)
+		b:SetPoint("LEFT", controls, "LEFT", (i - 1) * 30, 0)
 		perimeter(b, false)
-		b.fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		b.fs:SetPoint("CENTER", b, "CENTER", 0, 0)
-		b.fs:SetJustifyH("CENTER")
-		b.fs:SetJustifyV("MIDDLE")
-		b.fs:SetWordWrap(false)
-		applySafeFont(b.fs, 13, "semibold")
-		b.fs:SetText(spec.text)
-		if b.SetFontString then b:SetFontString(b.fs) end
-		b:SetText(spec.text)
-		b:SetScript("OnClick", spec.click)
 		controls[spec.key] = b
 	end
 	local portrait = sidebar:CreateTexture(nil, "ARTWORK", nil, 3)
@@ -20122,9 +20843,17 @@ do
 		pal = pal or getPal()
 		for _, nb in ipairs(app.ui.navOrder or {}) do
 			local active = nb.key == curActive
+			material(nb, "skinBackground", nil, false)
 			material(nb, "skinActive", "nav_active", on and active)
-			perimeter(nb, on, active and pal.frameBorder or pal.frameInnerBorder)
+			perimeter(nb, on and active, pal.frameBorder)
 			nb.activeBg:SetShown(not on and active)
+			applySafeFont(nb.labelFs, on and 11 or 13, active and "semibold" or "regular")
+			if on and active and nb.skinActive and nb.skinActive.SetAlpha then
+				nb.skinActive:SetAlpha(0.35)
+				ns._mmHostAnim.Animate(nb.skinActive, 0.095, 0.35, 1.0, function(a)
+					if nb.skinActive and nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(a) end
+				end)
+			end
 		end
 	end
 
@@ -20188,40 +20917,55 @@ do
 		if app.ui.topDisenchantBtn then app.ui.topDisenchantBtn:SetParent(on and headerFrame or rightPane) end
 		controls:SetParent(on and headerFrame or rightPane)
 		if on then
-			local ctrlFill = (T.GetSkin() == "goblin") and { 0.24, 0.04, 0.08, 0.94 } or pal.cardAltBg
+			local ctrlFill = pal.toolbarBg or pal.cardAltBg or pal.winBg
 			controls:ClearAllPoints()
-			controls:SetPoint("TOPRIGHT", headerFrame, "TOPRIGHT", -42, -3)
+			controls:SetSize(86, 36)
+			controls:SetPoint("TOPRIGHT", headerFrame, "TOPRIGHT", -42, -9)
 			for _, ck in ipairs({ "minimize", "maximize", "close" }) do
 				local cb = controls[ck]
 				if cb then
-					if cb.skinBg and ctrlFill then
-						cb.skinBg:SetColorTexture(ctrlFill[1], ctrlFill[2], ctrlFill[3], ctrlFill[4] or 0.94)
+					if cb.PaintControl then
+						cb:PaintControl(ctrlFill, pal.frameBorder, pal.text)
 					end
 					perimeter(cb, true, pal.frameBorder)
-					if cb.fs and pal.text then
-						cb.fs:SetTextColor(pal.text[1], pal.text[2], pal.text[3], pal.text[4] or 1)
-					end
 				end
 			end
+			app.ui.topTaskListBtn:SetSize(36, 36)
+			app.ui.topSendAuctionatorBtn:SetSize(36, 36)
+			app.ui.topCartBtn:SetHeight(32)
+			if app.ui.topTaskListBtn.badge then
+				app.ui.topTaskListBtn.badge:ClearAllPoints()
+				app.ui.topTaskListBtn.badge:SetPoint("TOPRIGHT", app.ui.topTaskListBtn, "TOPRIGHT", 2, 1)
+			end
+			if app.ui._updateTopTaskListBadge then app.ui._updateTopTaskListBadge() end
 			app.ui.topTaskListBtn:ClearAllPoints()
 			app.ui.topTaskListBtn:SetPoint("TOPRIGHT", controls, "TOPLEFT", -10, 0)
 			app.ui.topSendAuctionatorBtn:ClearAllPoints()
 			app.ui.topSendAuctionatorBtn:SetPoint("TOPRIGHT", app.ui.topTaskListBtn, "TOPLEFT", -6, 0)
 			app.ui.topCartBtn:ClearAllPoints()
-			app.ui.topCartBtn:SetPoint("TOPRIGHT", app.ui.topSendAuctionatorBtn, "TOPLEFT", -6, 0)
+			app.ui.topCartBtn:SetPoint("TOPRIGHT", app.ui.topSendAuctionatorBtn, "TOPLEFT", -6, -2)
 			toolbar:ClearAllPoints()
 			toolbar:SetPoint("TOPLEFT", headerFrame, "TOPLEFT", 588, -3)
 			if app.ui.topDisenchantBtn then
+				app.ui.topDisenchantBtn:SetSize(36, 36)
 				app.ui.topDisenchantBtn:ClearAllPoints()
-				app.ui.topDisenchantBtn:SetPoint("TOPRIGHT", app.ui.topCartBtn, "TOPLEFT", -6, 0)
-				toolbar:SetPoint("TOPRIGHT", app.ui.topDisenchantBtn, "TOPLEFT", -8, 0)
+				app.ui.topDisenchantBtn:SetPoint("TOPRIGHT", app.ui.topCartBtn, "TOPLEFT", -6, 2)
+				toolbar:SetPoint("TOPRIGHT", app.ui.topDisenchantBtn, "TOPLEFT", -8, 6)
 			else
-				toolbar:SetPoint("TOPRIGHT", app.ui.topCartBtn, "TOPLEFT", -8, 0)
+				toolbar:SetPoint("TOPRIGHT", app.ui.topCartBtn, "TOPLEFT", -8, 8)
 			end
 		else
 			for _, ck in ipairs({ "minimize", "maximize", "close" }) do
 				if controls[ck] then perimeter(controls[ck], false) end
 			end
+			app.ui.topTaskListBtn:SetSize(48, 48)
+			app.ui.topSendAuctionatorBtn:SetSize(48, 48)
+			app.ui.topCartBtn:SetHeight(48)
+			if app.ui.topTaskListBtn.badge then
+				app.ui.topTaskListBtn.badge:ClearAllPoints()
+				app.ui.topTaskListBtn.badge:SetPoint("TOPRIGHT", app.ui.topTaskListBtn, "TOPRIGHT", 2, 2)
+			end
+			if app.ui._updateTopTaskListBadge then app.ui._updateTopTaskListBadge() end
 			app.ui.topTaskListBtn:ClearAllPoints()
 			app.ui.topTaskListBtn:SetPoint("TOPRIGHT", rightPane, "TOPRIGHT", -12, -12)
 			app.ui.topSendAuctionatorBtn:ClearAllPoints()
@@ -20231,6 +20975,7 @@ do
 			toolbar:ClearAllPoints()
 			toolbar:SetPoint("TOPLEFT", rightPane, "TOPLEFT", 12, -12)
 			if app.ui.topDisenchantBtn then
+				app.ui.topDisenchantBtn:SetSize(48, 48)
 				app.ui.topDisenchantBtn:ClearAllPoints()
 				app.ui.topDisenchantBtn:SetPoint("TOPRIGHT", appearanceSwitch.frame, "TOPLEFT", -8, 0)
 				toolbar:SetPoint("TOPRIGHT", app.ui.topDisenchantBtn, "TOPLEFT", -8, 0)
@@ -20254,17 +20999,23 @@ do
 		for i, key in ipairs({ "known", "mine", "all" }) do
 			local b, saved = scopeSeg.buttons[key], originalScopeButtons[key]
 			b:ClearAllPoints()
-			b:SetWidth(on and ({ 92, 66, 30 })[i] or saved.width)
+			b:SetWidth(on and ({ 96, 64, 30 })[i] or saved.width)
 			b:SetHeight(on and 20 or saved.height)
-			if on then b:SetPoint("LEFT", scopeSeg.frame, "LEFT", sx, 0); sx = sx + b:GetWidth() + 2
+			if b._label then applySafeFont(b._label, on and 11 or 12, "semibold") end
+			if on then b:SetPoint("LEFT", scopeSeg.frame, "LEFT", sx, 0); sx = sx + b:GetWidth() + 1
 			else b:SetPoint(unpack(saved.point)) end
 		end
 		if on then
 			if scopeSeg.track and scopeSeg.track.SetShown then scopeSeg.track:SetShown(false) end
 			if scopeSeg.thumbBg and scopeSeg.thumbBg.SetShown then scopeSeg.thumbBg:SetShown(false) end
-			material(scopeSeg.frame, "skinBackground", nil, true, (T.GetSkin() == "goblin") and { 0.14, 0.03, 0.05, 0.94 } or pal.cardAltBg)
+			local segTrackCol = pal.toolbarBg or pal.cardAltBg or pal.winBg
+			local segThumbCol = pal.pillThumb or pal.cardHover
+			if T.GetSkin() == "goblin" and segThumbCol and segThumbCol[1] > 0.25 and segThumbCol[2] < 0.25 then
+				segThumbCol = { 0.118, 0.498, 0.294, 0.96 }
+			end
+			material(scopeSeg.frame, "skinBackground", nil, true, segTrackCol)
 			perimeter(scopeSeg.frame, true, pal.frameBorder)
-			material(scopeSeg.thumb, "skinFill", nil, true, (T.GetSkin() == "goblin") and { 0.56, 0.09, 0.19, 0.96 } or pal.pillThumb)
+			material(scopeSeg.thumb, "skinFill", nil, true, segThumbCol)
 		else
 			material(scopeSeg.frame, "skinBackground", nil, false)
 			perimeter(scopeSeg.frame, false)
@@ -20296,14 +21047,14 @@ do
 				app.ui.sidebarSectionLayer:SetFrameLevel((sidebar:GetFrameLevel() or 1) + 2)
 			end
 		end
-		local customSectionY = { -66, -136, -254, -338, -388, -455 }
+		local customSectionY = { -66, -134, -254, -338, -386, -454 }
 		for i, sec in ipairs(app.ui.sidebarSections or {}) do
 			sec:SetShown(not compact)
 			sec:ClearAllPoints()
 			sec:SetHeight(on and 12 or 14)
 			if sec.SetDrawLayer then sec:SetDrawLayer("OVERLAY", 7) end
 			if sec.SetJustifyV then sec:SetJustifyV("MIDDLE") end
-			applySafeFont(sec, on and 10.5 or 11, "semibold")
+			applySafeFont(sec, on and 10 or 11, "semibold")
 			sec:SetText(sec._mmTitle or sec:GetText() or "")
 			if on then
 				local sy = customSectionY[i] or (-70 - (i - 1) * 84)
@@ -20380,28 +21131,37 @@ do
 				fs:SetPoint("TOPLEFT", wallet, "TOPLEFT", on and 58 or 12, i == 1 and -71 or -90)
 			end
 		end
-		local customNavY = { -80, -98, -149, -166, -183, -200, -217, -234, -267, -284, -301, -318, -351, -368, -401, -418, -435, -468 }
+		local customNavY = { -79, -97, -146, -164, -182, -200, -218, -236, -266, -284, -302, -320, -350, -368, -398, -416, -434, -468 }
 		for i, nb in ipairs(app.ui.navOrder or {}) do
 			local active = nb.key == app.ui._activeNavKey
 			nb:ClearAllPoints()
-			if on then nb:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, customNavY[i] or (-80 - (i - 1) * 17))
+			if on then nb:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, customNavY[i] or (-79 - (i - 1) * 18))
 			else nb:SetPoint(unpack(originalNavPoints[nb])) end
-			nb:SetSize(on and 196 or 192, on and 16 or 21)
+			nb:SetSize(on and 196 or 192, on and 17 or 21)
 			nb.iconTex:SetShown(not on)
+			nb.labelFs._mmRestPts = nil
+			nb.labelFs._mmPressShifted = nil
 			nb.labelFs:ClearAllPoints()
 			nb.labelFs:SetPoint("LEFT", on and nb or nb.iconTex, on and "LEFT" or "RIGHT", on and 12 or 9, 0)
 			nb.labelFs:SetPoint("RIGHT", nb, "RIGHT", nb.isBasket and -36 or -8, 0)
-			material(nb, "skinBackground", nil, on, pal.cardAltBg)
+			applySafeFont(nb.labelFs, on and 11 or 13, active and "semibold" or "regular")
+			material(nb, "skinBackground", nil, false)
 			material(nb, "skinActive", "nav_active", on and active)
-			perimeter(nb, on, active and pal.frameBorder or pal.frameInnerBorder)
+			perimeter(nb, on and active, pal.frameBorder)
 			nb.activeBg:SetShown(not on and active)
+			if nb.hoverFrame and nb.hoverFrame.surface and nb.hoverFrame.surface.UpdateTheme then
+				nb.hoverFrame.surface:UpdateTheme(pal.glassHover or { 1, 1, 1, 0.08 }, false)
+			end
 		end
 		basketNav:ClearAllPoints()
 		basketNav:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -116)
 		basketNav:SetSize(196, 17)
 		basketNav:SetShown(on and not compact and app.activeTab ~= "bags")
-		material(basketNav, "skinBackground", nil, on, pal.cardAltBg)
-		perimeter(basketNav, on, pal.frameInnerBorder)
+		material(basketNav, "skinBackground", nil, false)
+		perimeter(basketNav, false)
+		if basketNav.hoverFrame and basketNav.hoverFrame.surface and basketNav.hoverFrame.surface.UpdateTheme then
+			basketNav.hoverFrame.surface:UpdateTheme(pal.glassHover or { 1, 1, 1, 0.08 }, false)
+		end
 		basketNavLabel:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], 1)
 		basketNavCount:SetVariant("neutral", tostring((app.ui._basketSummary or {}).count or 0))
 		for _, key in ipairs({ "dashLeftCard", "dashRightCard", "dashTurninCard", "dashBasketCard" }) do

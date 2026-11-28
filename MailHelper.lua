@@ -64,6 +64,222 @@ local function palHex(key, fb)
     return "|cff" .. hex
 end
 
+-- Combat-safe, zero-idle-OnUpdate micro-animation & tooltip helpers.
+-- Defensively delegates to ns.Theme.Animate / AttachButtonPressFeedback / LiftTooltip,
+-- then ns._mmHostAnim, then a minimal local fallback for standalone MailHelper loads.
+local mailAnimate, mailAttachPressFeedback, mailLiftTooltip, mailCancelAnim
+do
+    local function safeHook(frame, eventName, fn)
+        if not (frame and fn) then return end
+        if frame.HookScript then
+            local ok = pcall(frame.HookScript, frame, eventName, fn)
+            if ok then return end
+        end
+        if frame.GetScript and frame.SetScript then
+            local prev = frame:GetScript(eventName)
+            if prev then
+                frame:SetScript(eventName, function(...)
+                    prev(...)
+                    return fn(...)
+                end)
+            else
+                frame:SetScript(eventName, fn)
+            end
+        end
+    end
+
+    local localDriver, localTweens, localCount, localRunning = nil, {}, 0, false
+    local function stopLocalIfIdle()
+        if localCount <= 0 then
+            localCount = 0
+            if localRunning then
+                localRunning = false
+                if localDriver and localDriver.SetScript then
+                    localDriver:SetScript("OnUpdate", nil)
+                end
+            end
+        end
+    end
+
+    local function stepLocalTweens(dt)
+        local step = tonumber(dt) or 0.016
+        if step < 0 then step = 0 end
+        if step > 0.1 then step = 0.1 end
+        local doneKeys
+        for k, tw in pairs(localTweens) do
+            tw.elapsed = tw.elapsed + step
+            local p = (tw.dur > 0) and math.min(1, tw.elapsed / tw.dur) or 1
+            local inv = 1 - p
+            local e = 1 - inv * inv * inv
+            pcall(tw.setter, tw.from + (tw.to - tw.from) * e)
+            if p >= 1 then
+                doneKeys = doneKeys or {}
+                doneKeys[#doneKeys + 1] = k
+            end
+        end
+        if doneKeys then
+            for i = 1, #doneKeys do
+                local k = doneKeys[i]
+                local tw = localTweens[k]
+                localTweens[k] = nil
+                localCount = localCount - 1
+                if tw and type(tw.done) == "function" then pcall(tw.done) end
+            end
+        end
+        stopLocalIfIdle()
+    end
+
+    mailCancelAnim = function(key)
+        if ns._mmHostAnim and type(ns._mmHostAnim.Cancel) == "function" then
+            ns._mmHostAnim.Cancel(key)
+        end
+        if key ~= nil and localTweens[key] then
+            localTweens[key] = nil
+            localCount = localCount - 1
+            stopLocalIfIdle()
+        end
+    end
+
+    mailAnimate = function(key, durationSec, fromVal, toVal, setter, onDone)
+        local T = ns.Theme
+        if T and type(T.Animate) == "function" then
+            local f0 = tonumber(fromVal) or 0
+            local ok = pcall(T.Animate, key, durationSec, function() return f0 end, function(t)
+                if setter then setter(f0 + ((tonumber(toVal) or 0) - f0) * t) end
+            end, onDone)
+            if ok then return true end
+        end
+        if ns._mmHostAnim and type(ns._mmHostAnim.Animate) == "function" then
+            return ns._mmHostAnim.Animate(key, durationSec, fromVal, toVal, setter, onDone)
+        end
+        if type(setter) ~= "function" then return false end
+        local f0 = tonumber(fromVal) or 0
+        local target = tonumber(toVal) or 0
+        local dur = tonumber(durationSec) or 0.09
+        if dur <= 0 or math.abs(target - f0) < 0.001 or type(_G.CreateFrame) ~= "function" then
+            mailCancelAnim(key)
+            pcall(setter, target)
+            if type(onDone) == "function" then pcall(onDone) end
+            return true
+        end
+        if not localDriver then
+            localDriver = _G.CreateFrame("Frame")
+        end
+        if not localTweens[key] then
+            localCount = localCount + 1
+        end
+        localTweens[key] = { elapsed = 0, dur = dur, from = f0, to = target, setter = setter, done = onDone }
+        if not localRunning then
+            localRunning = true
+            if localDriver.SetScript then
+                localDriver:SetScript("OnUpdate", function(_, dt) stepLocalTweens(dt) end)
+            end
+        end
+        return true
+    end
+
+    mailLiftTooltip = function(tip)
+        local T = ns.Theme
+        if T and type(T.LiftTooltip) == "function" then
+            T.LiftTooltip(tip or _G.GameTooltip)
+        elseif ns._mmHostAnim and type(ns._mmHostAnim.LiftTooltip) == "function" then
+            ns._mmHostAnim.LiftTooltip(tip or _G.GameTooltip)
+        end
+    end
+
+    local function shiftY(target, down)
+        if not (target and target.GetNumPoints and target.GetPoint and target.ClearAllPoints and target.SetPoint) then return end
+        if _G.InCombatLockdown and _G.InCombatLockdown() then return end
+        local want = (down == true)
+        if (target._mmPressShifted == true) == want then return end
+        if not target._mmRestPts then
+            local n = target:GetNumPoints() or 0
+            if n <= 0 then return end
+            local pts = {}
+            for i = 1, n do
+                local pt, rel, relPt, x, y = target:GetPoint(i)
+                if pt then pts[#pts + 1] = { pt, rel, relPt, tonumber(x) or 0, tonumber(y) or 0 } end
+            end
+            if #pts == 0 then return end
+            target._mmRestPts = pts
+        end
+        target._mmPressShifted = want
+        local dy = want and -1 or 0
+        target:ClearAllPoints()
+        for i = 1, #target._mmRestPts do
+            local p = target._mmRestPts[i]
+            target:SetPoint(p[1], p[2], p[3], p[4], p[5] + dy)
+        end
+    end
+
+    mailAttachPressFeedback = function(btn, opts)
+        if not btn or btn._mmPressBound then return btn end
+        opts = opts or {}
+        local T = ns.Theme
+        if T and type(T.AttachButtonPressFeedback) == "function" then
+            btn._mmPressBound = true
+            pcall(T.AttachButtonPressFeedback, btn, opts)
+            return btn
+        end
+        if ns._mmHostAnim and type(ns._mmHostAnim.AttachPressFeedback) == "function" then
+            return ns._mmHostAnim.AttachPressFeedback(btn, opts)
+        end
+        btn._mmPressBound = true
+        local hoverTex = opts.hoverTex
+        local hoverAlpha = tonumber(opts.hoverAlpha) or 0.14
+        local hoverDur = tonumber(opts.hoverDur) or 0.09
+        local function getTarget()
+            if opts.noShift then return nil end
+            return opts.target or btn._mmPressTarget or btn.fs or btn._mmLabel or btn.nameFs
+        end
+        local function setHov(a)
+            if not hoverTex then return end
+            btn._mmHovAlpha = a
+            if hoverTex.SetAlpha then hoverTex:SetAlpha(a) end
+            if hoverTex.SetShown then hoverTex:SetShown(a > 0.005)
+            elseif a > 0.005 and hoverTex.Show then hoverTex:Show()
+            elseif a <= 0.005 and hoverTex.Hide then hoverTex:Hide() end
+        end
+        if hoverTex then setHov(0) end
+        if hoverTex and not opts.noHoverHook then
+            safeHook(btn, "OnEnter", function(self)
+                if self._enabled == false or (self.IsEnabled and not self:IsEnabled()) then return end
+                mailAnimate(self, hoverDur, self._mmHovAlpha or 0, hoverAlpha, setHov)
+            end)
+            safeHook(btn, "OnLeave", function(self)
+                shiftY(getTarget(), false)
+                mailAnimate(self, hoverDur, self._mmHovAlpha or 0, 0, setHov)
+            end)
+        end
+        safeHook(btn, "OnMouseDown", function(self)
+            if self._enabled == false or (self.IsEnabled and not self:IsEnabled()) then return end
+            shiftY(getTarget(), true)
+        end)
+        safeHook(btn, "OnMouseUp", function(self)
+            shiftY(getTarget(), false)
+        end)
+        safeHook(btn, "OnHide", function(self)
+            shiftY(getTarget(), false)
+            mailCancelAnim(self)
+            if hoverTex then setHov(0) end
+        end)
+        return btn
+    end
+
+    MH._anim = {
+        IsRunning = function()
+            if ns._mmHostAnim and ns._mmHostAnim.IsRunning then
+                return ns._mmHostAnim.IsRunning() or localRunning
+            end
+            return localRunning
+        end,
+        Step = function(dt)
+            if ns._mmHostAnim and ns._mmHostAnim.Step then ns._mmHostAnim.Step(dt) end
+            stepLocalTweens(dt)
+        end,
+    }
+end
+
 local function matchSubjectPrefix(subject, globalTmpl, fallbackSubstr)
     if type(subject) ~= "string" or subject == "" then return false end
     local subLow = string.lower(subject)
@@ -132,6 +348,7 @@ local state = {
     presetPage = 1,
     itemCategory = "all",
     itemPage = 1,
+    inboxTab = "items",
     pendingConfirm = nil,
     bypassConfirmRecipient = nil,
     scanCursor = nil,
@@ -273,6 +490,7 @@ function MH.GetState()
         targetItemName = state.targetItemName,
         itemCategory = state.itemCategory,
         itemPage = state.itemPage,
+        inboxTab = state.inboxTab,
         skippedCOD = state.skippedCOD,
         skippedBlocked = state.skippedBlocked,
         skippedBagsFull = state.skippedBagsFull,
@@ -837,6 +1055,21 @@ function MH.SetItemCategory(catKey)
     state.itemPage = 1
     if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
     return state.itemCategory
+end
+
+function MH.GetInboxTab()
+    return state.inboxTab or "items"
+end
+
+function MH.SetInboxTab(tabKey)
+    local target = (tabKey == "recipients") and "recipients" or "items"
+    state.inboxTab = target
+    if MH.RefreshPresetsUI then
+        MH.RefreshPresetsUI()
+    elseif MH.RefreshItemPickerUI then
+        MH.RefreshItemPickerUI()
+    end
+    return state.inboxTab
 end
 
 function MH.StartOpenMailLoot(mailID)
@@ -1533,15 +1766,19 @@ function MH.RequestRefresh()
     return true
 end
 
-local function makeBarButton(parent, label, w, h, variant, onClick)
+local function makeBarButton(parent, label, w, h, variant, onClick, opts)
+    opts = opts or {}
     local theme = ns.Theme
     local btn
     if theme and type(theme.CreatePlateButton) == "function" then
         btn = theme.CreatePlateButton(parent, label, w, h, {
             variant = variant or "secondary",
-            fontSize = 11,
-            radius = 8,
+            fontSize = opts.fontSize or 11,
+            radius = opts.radius or 8,
+            border = opts.border,
+            weight = opts.weight,
         })
+        btn._usesPlateButton = true
     else
         btn = _G.CreateFrame("Button", nil, parent)
         btn:SetSize(w, h)
@@ -1554,19 +1791,84 @@ local function makeBarButton(parent, label, w, h, variant, onClick)
     if btn.SetScript then
         btn:SetScript("OnClick", onClick)
     end
+    mailAttachPressFeedback(btn, { noShift = btn._usesPlateButton == true })
     return btn
 end
 
+-- Skin-aware primary/secondary Mail CTA built on Theme.CreatePlateButton (no hardcoded Baron crimson).
+-- Preserves SetText / GetText / SetEnabled / IsEnabled / SetActiveStyle / _cushionTex for full compatibility.
 local function makeBaronCrimsonButton(parent, label, w, h, fontSize, onClick, opts)
     opts = opts or {}
     local bw = w or 74
     local bh = h or 21
-    local btn = _G.CreateFrame("Button", nil, parent)
+    local theme = ns.Theme
+    local baseVariant = opts.variant or (opts.subtle and "secondary" or "primary")
+    local btn
+
+    if theme and type(theme.CreatePlateButton) == "function" then
+        btn = theme.CreatePlateButton(parent, tostring(label or ""), bw, bh, {
+            variant = baseVariant,
+            fontSize = fontSize or 10,
+            radius = 6,
+            border = true,
+            weight = "semibold",
+        })
+        btn._usesPlateButton = true
+        btn._baseVariant = baseVariant
+        btn._enabled = true
+        btn._label = tostring(label or "")
+        if parent and parent.GetFrameLevel and btn.SetFrameLevel then
+            btn:SetFrameLevel((parent:GetFrameLevel() or 1) + (opts.levelBoost or 2))
+        end
+
+        -- Subtle top-half specular/cushion texture (palette-tinted, preserves _cushionTex contract)
+        local cushion = btn:CreateTexture(nil, "ARTWORK", nil, 0)
+        cushion:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
+        cushion:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -1, -1)
+        cushion:SetHeight(math.max(6, math.floor(bh * 0.45)))
+        cushion:SetColorTexture(1.0, 1.0, 1.0, opts.subtle and 0.05 or 0.09)
+        btn._cushionTex = cushion
+
+        local rawSetText = btn.SetText
+        function btn:SetText(txt)
+            self._label = tostring(txt or "")
+            if self.fs and self.fs.SetText then self.fs:SetText(self._label)
+            elseif rawSetText then rawSetText(self, self._label) end
+        end
+        function btn:GetText()
+            return self._label
+        end
+        local rawSetEnabled = btn.SetEnabled
+        function btn:SetEnabled(en)
+            self._enabled = (en ~= false)
+            if rawSetEnabled then rawSetEnabled(self, self._enabled) end
+        end
+        function btn:IsEnabled()
+            return self._enabled ~= false
+        end
+        function btn:SetActiveStyle(isActive)
+            local want = isActive and "danger" or self._baseVariant
+            if self.SetVariant then
+                self:SetVariant(want)
+            elseif self.SetActive then
+                self:SetActive(isActive == true)
+            end
+        end
+        if btn.SetScript then
+            btn:SetScript("OnClick", onClick)
+        end
+        mailAttachPressFeedback(btn, { noShift = true })
+        return btn
+    end
+
+    -- Minimal palette-driven fallback when UI_Theme is not loaded (e.g. headless unit specs)
+    local p = getPalette()
+    btn = _G.CreateFrame("Button", nil, parent)
     btn:SetSize(bw, bh)
     btn._enabled = true
     btn._label = tostring(label or "")
-    btn._baseCol = opts.subtle and { 0.36, 0.06, 0.10, 0.94 } or { 0.44, 0.06, 0.11, 0.98 }
-    btn._activeCol = { 0.64, 0.08, 0.12, 0.98 }
+    btn._baseCol = opts.subtle and (p.cardAltBg or { 0.18, 0.18, 0.20, 0.96 }) or (p.accentBlue or { 0.14, 0.46, 0.88, 0.96 })
+    btn._activeCol = p.accentRed or { 0.78, 0.20, 0.22, 0.96 }
 
     if parent and parent.GetFrameLevel and btn.SetFrameLevel then
         btn:SetFrameLevel((parent:GetFrameLevel() or 1) + (opts.levelBoost or 2))
@@ -1575,60 +1877,28 @@ local function makeBaronCrimsonButton(parent, label, w, h, fontSize, onClick, op
     local bg = btn:CreateTexture(nil, "BACKGROUND", nil, 0)
     bg:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
     bg:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 1)
-    bg:SetColorTexture(btn._baseCol[1], btn._baseCol[2], btn._baseCol[3], btn._baseCol[4])
+    bg:SetColorTexture(btn._baseCol[1], btn._baseCol[2], btn._baseCol[3], btn._baseCol[4] or 0.96)
     btn._bgTex = bg
 
     local cushion = btn:CreateTexture(nil, "ARTWORK", nil, 0)
     cushion:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
-    cushion:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 1)
-    local theme = ns.Theme
-    local texPath = (theme and type(theme.GetSkinAsset) == "function") and theme.GetSkinAsset("goblin", "header_tile") or nil
-    if texPath then
-        cushion:SetTexture(texPath, "REPEAT", "REPEAT")
-        if cushion.SetHorizTile then cushion:SetHorizTile(false) end
-        if cushion.SetVertTile then cushion:SetVertTile(false) end
-        if cushion.SetTexCoord then cushion:SetTexCoord(0, bw / 72, 0, bh / 72) end
-        cushion:SetVertexColor(1.0, 0.80, 0.80, opts.subtle and 0.46 or 0.62)
-    else
-        cushion:SetColorTexture(0.54, 0.09, 0.15, opts.subtle and 0.40 or 0.55)
-    end
+    cushion:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -1, -1)
+    cushion:SetHeight(math.max(6, math.floor(bh * 0.45)))
+    cushion:SetColorTexture(1.0, 1.0, 1.0, opts.subtle and 0.06 or 0.10)
     btn._cushionTex = cushion
 
-    local bevel = btn:CreateTexture(nil, "ARTWORK", nil, 1)
-    bevel:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
-    bevel:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -1, -1)
-    bevel:SetHeight(1)
-    bevel:SetColorTexture(1.0, 0.92, 0.78, 0.22)
-
-    local gold = opts.borderCol or { 0.83, 0.64, 0.24, 0.92 }
+    local bc = opts.borderCol or p.borderStrong or { 1.0, 1.0, 1.0, 0.22 }
     local topB = btn:CreateTexture(nil, "OVERLAY", nil, 0)
-    topB:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
-    topB:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
-    topB:SetHeight(1)
-    topB:SetColorTexture(gold[1], gold[2], gold[3], gold[4])
-
+    topB:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0); topB:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0); topB:SetHeight(1)
+    topB:SetColorTexture(bc[1], bc[2], bc[3], bc[4] or 0.22)
     local botB = btn:CreateTexture(nil, "OVERLAY", nil, 0)
-    botB:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
-    botB:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
-    botB:SetHeight(1)
-    botB:SetColorTexture(gold[1], gold[2], gold[3], gold[4])
-
-    local leftB = btn:CreateTexture(nil, "OVERLAY", nil, 0)
-    leftB:SetSize(1, 1)
-    leftB:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
-    leftB:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
-    leftB:SetColorTexture(gold[1], gold[2], gold[3], gold[4])
-
-    local rightB = btn:CreateTexture(nil, "OVERLAY", nil, 0)
-    rightB:SetSize(1, 1)
-    rightB:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
-    rightB:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
-    rightB:SetColorTexture(gold[1], gold[2], gold[3], gold[4])
+    botB:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0); botB:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0); botB:SetHeight(1)
+    botB:SetColorTexture(bc[1], bc[2], bc[3], bc[4] or 0.22)
 
     local hl = btn:CreateTexture(nil, "HIGHLIGHT")
     hl:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
     hl:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 1)
-    hl:SetColorTexture(1.0, 0.92, 0.72, 0.16)
+    hl:SetColorTexture(1.0, 1.0, 1.0, 0.12)
 
     local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     fs:SetPoint("LEFT", btn, "LEFT", 4, 0)
@@ -1639,9 +1909,8 @@ local function makeBaronCrimsonButton(parent, label, w, h, fontSize, onClick, op
     if theme and type(theme.ApplyFont) == "function" then
         theme.ApplyFont(fs, fontSize or 10, "semibold")
     end
-    if fs.SetTextColor then
-        fs:SetTextColor(1.00, 0.95, 0.82, 1.00)
-    end
+    local tc = p.text or { 1.0, 1.0, 1.0, 1.0 }
+    if fs.SetTextColor then fs:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1) end
     fs:SetText(btn._label)
     if btn.SetFontString then btn:SetFontString(fs) end
     btn.fs = fs
@@ -1664,11 +1933,12 @@ local function makeBaronCrimsonButton(parent, label, w, h, fontSize, onClick, op
     end
     function btn:SetActiveStyle(isActive)
         local c = isActive and self._activeCol or self._baseCol
-        self._bgTex:SetColorTexture(c[1], c[2], c[3], c[4])
+        self._bgTex:SetColorTexture(c[1], c[2], c[3], c[4] or 0.96)
     end
     if btn.SetScript then
         btn:SetScript("OnClick", onClick)
     end
+    mailAttachPressFeedback(btn, { target = fs })
     return btn
 end
 
@@ -1678,6 +1948,8 @@ end
 
 MH.UNSAVED_CONFIRM_POPUP = "MERCHANTMASTER_CONFIRM_UNSAVED_MAIL"
 MH.PRESET_PAGE_SIZE = 8
+MH.INBOX_RECIPIENT_CAP = 6
+MH.INBOX_MAX_TOTAL_HEIGHT = 340
 MH.DOCK_PANEL_WIDTH = 280
 MH.HELPER_PANEL_HEIGHT = 124
 MH.STATUS_PILL_MAX_WIDTH = 260
@@ -2189,6 +2461,7 @@ local function attachMailTooltip(widget, getTitle, getLines)
         for _, ln in ipairs(lines or {}) do
             gt:AddLine(tostring(ln), 0.9, 0.92, 0.96, true)
         end
+        mailLiftTooltip(gt)
         gt:Show()
     end
     local onLeave = function()
@@ -2331,18 +2604,54 @@ local function createPresetsPanel(mf)
 
     local theme = ns.Theme
     if theme and type(theme.NineApple) == "function" then
-        panel._bgSurf = theme.NineApple(panel, "glass_r12", "cardBg", "borderStrong", { noSpecular = true })
+        panel._bgSurf = theme.NineApple(panel, "glass_r10", "cardBg", "borderStrong", { noSpecular = true })
     end
+
+    -- Subtle 2px MM Sell gold top accent bar (propagates palette across all 6 skins)
+    local topAccent = panel:CreateTexture(nil, "ARTWORK", nil, 1)
+    topAccent:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -1)
+    topAccent:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -1)
+    topAccent:SetHeight(2)
+    do
+        local p = getPalette()
+        local ac = p.gold or p.accentGold or p.accentBlue or { 0.85, 0.68, 0.28, 0.85 }
+        topAccent:SetColorTexture(ac[1], ac[2], ac[3], 0.72)
+    end
+    panel._topAccent = topAccent
 
     local titleFs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     titleFs:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -9)
-    titleFs:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -32, -9)
+    titleFs:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -66, -9)
     if titleFs.SetJustifyH then titleFs:SetJustifyH("LEFT") end
     if theme and type(theme.ApplyFont) == "function" then
         theme.ApplyFont(titleFs, 12, "semibold")
     end
     titleFs:SetText("Mail Recipients")
     panel.titleFs = titleFs
+
+    -- Expand hint & clickable header overlay shown only when collapsed on Inbox "items" tab
+    local expandHintFs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    expandHintFs:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -34, -10)
+    if expandHintFs.SetJustifyH then expandHintFs:SetJustifyH("RIGHT") end
+    if theme and type(theme.ApplyFont) == "function" then
+        theme.ApplyFont(expandHintFs, 10, "semibold")
+    end
+    expandHintFs:SetText("Open")
+    expandHintFs:Hide()
+    panel.expandHintFs = expandHintFs
+
+    local headerToggleBtn = _G.CreateFrame("Button", nil, panel)
+    headerToggleBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -2)
+    headerToggleBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -34, -2)
+    headerToggleBtn:SetHeight(30)
+    headerToggleBtn:SetScript("OnClick", function()
+        MH.SetInboxTab("recipients")
+    end)
+    attachMailTooltip(headerToggleBtn, "Show Mail Recipients", {
+        "Switch Inbox helper to saved Mail Recipients.",
+    })
+    headerToggleBtn:Hide()
+    panel.headerToggleBtn = headerToggleBtn
 
     local gearIcon = theme and theme.ASSETS and (theme.ASSETS.icon_gear or theme.ASSETS.icon_settings) or nil
     local gearBtn
@@ -2359,11 +2668,12 @@ local function createPresetsPanel(mf)
     else
         gearBtn = makeBarButton(panel, "Cfg", 28, 20, "secondary", openMailSettingsTab)
     end
-    gearBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -5)
+    gearBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -6)
     gearBtn:SetScript("OnClick", openMailSettingsTab)
     attachMailTooltip(gearBtn, "Mail Recipients & Safety", {
         "Open Console -> Mail to edit saved recipients, display options, and the unsaved-recipient popup.",
     })
+    mailAttachPressFeedback(gearBtn, { target = gearBtn._mmIcon or gearBtn.fs })
     panel.settingsBtn = gearBtn
 
     local statusPill
@@ -2396,10 +2706,10 @@ local function createPresetsPanel(mf)
     local rowW = MH.DOCK_PANEL_WIDTH - 16
     for i = 1, MH.PRESET_PAGE_SIZE do
         local b = _G.CreateFrame("Button", nil, panel)
-        b:SetHeight(32)
+        b:SetHeight(30)
         if b.SetWidth then b:SetWidth(rowW) end
-        b:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -(52 + (i - 1) * 35))
-        b:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -(52 + (i - 1) * 35))
+        b:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -(52 + (i - 1) * 32))
+        b:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -(52 + (i - 1) * 32))
         if theme and type(theme.NineApple) == "function" then
             b._bgSurf = theme.NineApple(b, "glass_r8", "cardAltBg", "border", { noSpecular = true })
         end
@@ -2408,7 +2718,13 @@ local function createPresetsPanel(mf)
         bg:SetColorTexture(0, 0, 0, 0)
         b.bg = bg
 
-        local iconTex = b:CreateTexture(nil, "ARTWORK")
+        local hov = b:CreateTexture(nil, "ARTWORK", nil, 0)
+        if hov.SetAllPoints then hov:SetAllPoints(b) else hov:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0) end
+        hov:SetColorTexture(1, 1, 1, 0.08)
+        hov:Hide()
+        b._hovTex = hov
+
+        local iconTex = b:CreateTexture(nil, "ARTWORK", nil, 1)
         iconTex:SetSize(18, 18)
         iconTex:SetPoint("LEFT", b, "LEFT", 8, 0)
         iconTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
@@ -2482,6 +2798,7 @@ local function createPresetsPanel(mf)
                 end
                 return lines
             end)
+        mailAttachPressFeedback(b, { target = iconTex, hoverTex = hov, hoverAlpha = 0.12, hoverDur = 0.09 })
         b:Hide()
         panel.buttons[i] = b
     end
@@ -2511,14 +2828,54 @@ local function createPresetsPanel(mf)
     safeHide(pageFs)
     panel.pageFs = pageFs
 
+    -- "+N more" overflow badge shown whenever total recipients exceed the visible cap
+    local moreBadge = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    moreBadge:SetPoint("RIGHT", nextBtn, "LEFT", -6, 0)
+    if moreBadge.SetJustifyH then moreBadge:SetJustifyH("RIGHT") end
+    if theme and type(theme.ApplyFont) == "function" then
+        theme.ApplyFont(moreBadge, 10, "semibold")
+    end
+    safeHide(moreBadge)
+    panel.moreBadge = moreBadge
+
+    -- Aligned safety caption (X=14) shown in Send Mail mode
+    local safetyCaption = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    safetyCaption:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 14, 8)
+    safetyCaption:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -14, 8)
+    safetyCaption:SetHeight(14)
+    if safetyCaption.SetJustifyH then safetyCaption:SetJustifyH("LEFT") end
+    if safetyCaption.SetWordWrap then safetyCaption:SetWordWrap(false) end
+    if safetyCaption.SetMaxLines then safetyCaption:SetMaxLines(1) end
+    if theme and type(theme.ApplyFont) == "function" then
+        theme.ApplyFont(safetyCaption, 9.5, "regular")
+    end
+    safetyCaption:SetText("Gold/text mail sends without a popup.")
+    safeHide(safetyCaption)
+    panel.safetyCaption = safetyCaption
+
     local function paintPanel()
         paintSurfaceFallback(panel._bgSurf)
         local p = getPalette()
+        local ac = p.gold or p.accentGold or p.accentBlue or { 0.85, 0.68, 0.28, 0.85 }
+        if topAccent and topAccent.SetColorTexture then
+            topAccent:SetColorTexture(ac[1], ac[2], ac[3], 0.72)
+        end
         if titleFs.SetTextColor and p.text then
             titleFs:SetTextColor(p.text[1], p.text[2], p.text[3], p.text[4] or 1)
         end
+        if expandHintFs.SetTextColor then
+            local ec = p.accentBlue or p.gold or p.textSecondary or { 0.35, 0.75, 1.0, 1 }
+            expandHintFs:SetTextColor(ec[1], ec[2], ec[3], ec[4] or 1)
+        end
         if pageFs.SetTextColor and p.textMuted then
             pageFs:SetTextColor(p.textMuted[1], p.textMuted[2], p.textMuted[3], p.textMuted[4] or 1)
+        end
+        if moreBadge.SetTextColor then
+            local mc = p.accentBlue or p.gold or p.textSecondary or { 0.35, 0.75, 1.0, 1 }
+            moreBadge:SetTextColor(mc[1], mc[2], mc[3], mc[4] or 1)
+        end
+        if safetyCaption.SetTextColor and p.textMuted then
+            safetyCaption:SetTextColor(p.textMuted[1], p.textMuted[2], p.textMuted[3], 0.90)
         end
         MH.RefreshPresetsUI()
     end
@@ -2586,14 +2943,26 @@ end
 local function createItemPickerPanel(mf)
     local panel = _G.CreateFrame("Frame", "MerchantMasterMailItemsPanel", mf)
     panel:SetWidth(MH.DOCK_PANEL_WIDTH)
-    panel:SetHeight(112)
+    panel:SetHeight(128)
     panel:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
     panel:Hide()
 
     local theme = ns.Theme
     if theme and type(theme.NineApple) == "function" then
-        panel._bgSurf = theme.NineApple(panel, "glass_r12", "cardBg", "borderStrong", { noSpecular = true })
+        panel._bgSurf = theme.NineApple(panel, "glass_r10", "cardBg", "borderStrong", { noSpecular = true })
     end
+
+    -- Subtle 2px MM Sell gold top accent bar (propagates palette across all 6 skins)
+    local topAccent = panel:CreateTexture(nil, "ARTWORK", nil, 1)
+    topAccent:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -1)
+    topAccent:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -1)
+    topAccent:SetHeight(2)
+    do
+        local p = getPalette()
+        local ac = p.gold or p.accentGold or p.accentBlue or { 0.85, 0.68, 0.28, 0.85 }
+        topAccent:SetColorTexture(ac[1], ac[2], ac[3], 0.72)
+    end
+    panel._topAccent = topAccent
 
     local titleFs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     titleFs:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -9)
@@ -2606,7 +2975,7 @@ local function createItemPickerPanel(mf)
 
     local stopBtn = makeBarButton(panel, "Stop", 44, 20, "danger", function()
         MH.Stop("user_stop")
-    end)
+    end, { fontSize = 10, radius = 6 })
     stopBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -6)
     if stopBtn.SetEnabled then stopBtn:SetEnabled(false) end
     attachMailTooltip(stopBtn, "Stop Collection", {
@@ -2622,7 +2991,7 @@ local function createItemPickerPanel(mf)
             MH.RequestRefresh()
             MH.RefreshItemPickerUI()
         end
-    end)
+    end, { fontSize = 10, radius = 6 })
     refreshBtn:SetPoint("RIGHT", stopBtn, "LEFT", -4, 0)
     attachMailTooltip(refreshBtn, "Refresh Mail Items", {
         "Re-scan inbox attachments (and request CheckInbox when cooldown allows).",
@@ -2630,38 +2999,52 @@ local function createItemPickerPanel(mf)
     panel.refreshBtn = refreshBtn
     titleFs:SetPoint("RIGHT", refreshBtn, "LEFT", -6, 0)
 
+    -- Unified tabbed Inbox switcher (keeps combined Inbox helper <= 340px tall inside MailFrame)
+    local tabItemsBtn = makeBarButton(panel, "Items", 130, 20, "primary", function()
+        MH.SetInboxTab("items")
+    end, { fontSize = 10, radius = 6, weight = "semibold" })
+    tabItemsBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -30)
+    panel.tabItemsBtn = tabItemsBtn
+
+    local tabRecipientsBtn = makeBarButton(panel, "Recipients", 130, 20, "secondary", function()
+        MH.SetInboxTab("recipients")
+    end, { fontSize = 10, radius = 6, weight = "semibold" })
+    tabRecipientsBtn:SetPoint("LEFT", tabItemsBtn, "RIGHT", 4, 0)
+    panel.tabRecipientsBtn = tabRecipientsBtn
+
     -- Category filter pills: All | Mats | Gear | Cons | Other
     panel.catButtons = {}
     local catWidths = { all = 48, mats = 50, gear = 50, consumable = 50, other = 50 }
     local cx = 8
     for _, cat in ipairs(MH.ITEM_CATEGORIES) do
         local cw = catWidths[cat.key] or 48
-        local cb = makeBarButton(panel, cat.label, cw, 20, "secondary", function()
+        local cb = makeBarButton(panel, cat.label, cw, 18, "secondary", function()
             MH.SetItemCategory(cat.key)
-        end)
-        cb:SetPoint("TOPLEFT", panel, "TOPLEFT", cx, -30)
+        end, { fontSize = 10, radius = 6 })
+        cb:SetPoint("TOPLEFT", panel, "TOPLEFT", cx, -54)
         cb._catKey = cat.key
         panel.catButtons[cat.key] = cb
         cx = cx + cw + 4
     end
 
-    -- 6 item rows inside 280px width
+    -- 6 compact item rows inside 280px width (capped at 6 + "+N more" indicator)
     panel.rows = {}
     for i = 1, MH.ITEM_PICKER_PAGE_SIZE do
         local row = _G.CreateFrame("Button", nil, panel)
-        row:SetHeight(28)
+        row:SetHeight(26)
         row:SetWidth(MH.DOCK_PANEL_WIDTH - 16)
-        row:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -(56 + (i - 1) * 31))
-        row:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -(56 + (i - 1) * 31))
+        row:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -(76 + (i - 1) * 28))
+        row:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -(76 + (i - 1) * 28))
         if theme and type(theme.NineApple) == "function" then
             row._bgSurf = theme.NineApple(row, "glass_r8", "cardAltBg", "border", { noSpecular = true })
         end
-        local hl = row:CreateTexture(nil, "HIGHLIGHT")
+        local hl = row:CreateTexture(nil, "ARTWORK", nil, 0)
         if hl.SetAllPoints then hl:SetAllPoints(row) else hl:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0) end
         hl:SetColorTexture(1, 1, 1, 0.08)
+        hl:Hide()
         row.hl = hl
 
-        local ic = row:CreateTexture(nil, "ARTWORK")
+        local ic = row:CreateTexture(nil, "ARTWORK", nil, 1)
         ic:SetSize(18, 18)
         ic:SetPoint("LEFT", row, "LEFT", 6, 0)
         ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
@@ -2769,13 +3152,14 @@ local function createItemPickerPanel(mf)
                     "Click row to collect 1 stack. Click 'Get All' on the right to fetch every stack.",
                 }
             end)
+        mailAttachPressFeedback(row, { target = ic, hoverTex = hl, hoverAlpha = 0.12, hoverDur = 0.09 })
         row:Hide()
         panel.rows[i] = row
     end
 
     local emptyFs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    emptyFs:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -64)
-    emptyFs:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -64)
+    emptyFs:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -84)
+    emptyFs:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -84)
     if emptyFs.SetJustifyH then emptyFs:SetJustifyH("CENTER") end
     if theme and type(theme.ApplyFont) == "function" then
         theme.ApplyFont(emptyFs, 10, "regular")
@@ -2788,7 +3172,7 @@ local function createItemPickerPanel(mf)
         state.itemPage = math.max(1, (state.itemPage or 1) - 1)
         MH.RefreshItemPickerUI()
     end)
-    prevBtn:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 8, 26)
+    prevBtn:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 8, 22)
     prevBtn:Hide()
     panel.prevBtn = prevBtn
 
@@ -2796,12 +3180,12 @@ local function createItemPickerPanel(mf)
         state.itemPage = (state.itemPage or 1) + 1
         MH.RefreshItemPickerUI()
     end)
-    nextBtn:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -8, 26)
+    nextBtn:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -8, 22)
     nextBtn:Hide()
     panel.nextBtn = nextBtn
 
     local pageFs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    pageFs:SetPoint("CENTER", panel, "BOTTOM", 0, 36)
+    pageFs:SetPoint("CENTER", panel, "BOTTOM", 0, 32)
     if pageFs.SetJustifyH then pageFs:SetJustifyH("CENTER") end
     if theme and type(theme.ApplyFont) == "function" then
         theme.ApplyFont(pageFs, 10, "regular")
@@ -2809,9 +3193,19 @@ local function createItemPickerPanel(mf)
     pageFs:Hide()
     panel.pageFs = pageFs
 
+    -- "+N more" overflow badge shown whenever total item groups exceed the 6-row cap
+    local moreBadge = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    moreBadge:SetPoint("RIGHT", nextBtn, "LEFT", -6, 0)
+    if moreBadge.SetJustifyH then moreBadge:SetJustifyH("RIGHT") end
+    if theme and type(theme.ApplyFont) == "function" then
+        theme.ApplyFont(moreBadge, 10, "semibold")
+    end
+    moreBadge:Hide()
+    panel.moreBadge = moreBadge
+
     local statusFs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    statusFs:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 7)
-    statusFs:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -10, 7)
+    statusFs:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 6)
+    statusFs:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -10, 6)
     statusFs:SetHeight(14)
     if statusFs.SetJustifyH then statusFs:SetJustifyH("LEFT") end
     if statusFs.SetWordWrap then statusFs:SetWordWrap(false) end
@@ -2837,6 +3231,10 @@ local function createItemPickerPanel(mf)
     local function paintPicker()
         paintSurfaceFallback(panel._bgSurf)
         local p = getPalette()
+        local ac = p.gold or p.accentGold or p.accentBlue or { 0.85, 0.68, 0.28, 0.85 }
+        if topAccent and topAccent.SetColorTexture then
+            topAccent:SetColorTexture(ac[1], ac[2], ac[3], 0.72)
+        end
         if titleFs.SetTextColor and p.text then
             titleFs:SetTextColor(p.text[1], p.text[2], p.text[3], p.text[4] or 1)
         end
@@ -2845,6 +3243,10 @@ local function createItemPickerPanel(mf)
         end
         if pageFs.SetTextColor and p.textMuted then
             pageFs:SetTextColor(p.textMuted[1], p.textMuted[2], p.textMuted[3], p.textMuted[4] or 1)
+        end
+        if moreBadge.SetTextColor then
+            local mc = p.accentBlue or p.gold or p.textSecondary or { 0.35, 0.75, 1.0, 1 }
+            moreBadge:SetTextColor(mc[1], mc[2], mc[3], mc[4] or 1)
         end
         MH.RefreshItemPickerUI()
     end
@@ -2949,6 +3351,31 @@ function MH.RefreshItemPickerUI()
     local groups, catCounts, meta = MH.ScanInboxItems()
     local pal = getPalette()
     local activeCat = state.itemCategory or "all"
+    local presetCount = #(MH.BuildPresetRecipientEntries() or {})
+    local collapsedForRecipients = (state.inboxTab == "recipients" and presetCount > 0)
+
+    -- Keep unified Inbox tab bar synchronized
+    if picker.tabItemsBtn then
+        local itemTotal = (catCounts and catCounts.all) or 0
+        local lbl = (itemTotal > 0) and string.format("Items (%d)", itemTotal) or "Items"
+        if picker.tabItemsBtn.SetText then picker.tabItemsBtn:SetText(lbl) end
+        if picker.tabItemsBtn.SetVariant then
+            picker.tabItemsBtn:SetVariant(collapsedForRecipients and "secondary" or "primary")
+        elseif picker.tabItemsBtn.SetActive then
+            picker.tabItemsBtn:SetActive(not collapsedForRecipients)
+        end
+    end
+    if picker.tabRecipientsBtn then
+        local rLbl = (presetCount > 0) and string.format("Recipients (%d)", presetCount) or "Recipients"
+        if picker.tabRecipientsBtn.SetText then picker.tabRecipientsBtn:SetText(rLbl) end
+        if picker.tabRecipientsBtn.SetEnabled then picker.tabRecipientsBtn:SetEnabled(presetCount > 0) end
+        if picker.tabRecipientsBtn.SetVariant then
+            picker.tabRecipientsBtn:SetVariant(collapsedForRecipients and "primary" or "secondary")
+        elseif picker.tabRecipientsBtn.SetActive then
+            picker.tabRecipientsBtn:SetActive(collapsedForRecipients)
+        end
+    end
+
     for _, cat in ipairs(MH.ITEM_CATEGORIES) do
         local cb = picker.catButtons and picker.catButtons[cat.key]
         if cb then
@@ -2956,6 +3383,7 @@ function MH.RefreshItemPickerUI()
             local lbl = (cnt > 0 and cat.key ~= "all") and string.format("%s %d", cat.label, cnt) or cat.label
             if cb.SetText then cb:SetText(lbl) end
             if cb.SetActive then cb:SetActive(activeCat == cat.key) end
+            if collapsedForRecipients then safeHide(cb) else safeShow(cb) end
         end
     end
 
@@ -2979,7 +3407,7 @@ function MH.RefreshItemPickerUI()
         if row then
             local grp = filtered[startIdx + i - 1]
             row._group = grp
-            if grp then
+            if grp and not collapsedForRecipients then
                 visibleCount = visibleCount + 1
                 row:Show()
                 if row._bgSurf and row._bgSurf.UpdateTheme then row._bgSurf:UpdateTheme() end
@@ -3028,7 +3456,7 @@ function MH.RefreshItemPickerUI()
     end
 
     if picker.emptyFs then
-        if visibleCount == 0 then
+        if (not collapsedForRecipients) and visibleCount == 0 then
             picker.emptyFs:SetText((catCounts and catCounts.all or 0) == 0
                 and "No items or gold in inbox"
                 or "No items in this category")
@@ -3038,7 +3466,8 @@ function MH.RefreshItemPickerUI()
         end
     end
 
-    local hasPager = totalPages > 1
+    local hasPager = (not collapsedForRecipients) and (totalPages > 1)
+    local hiddenOverflow = math.max(0, total - visibleCount)
     if picker.prevBtn then
         if hasPager then
             picker.prevBtn:Show()
@@ -3062,6 +3491,17 @@ function MH.RefreshItemPickerUI()
         else
             safeHide(picker.pageFs)
         end
+    end
+    if picker.moreBadge then
+        if hasPager and hiddenOverflow > 0 then
+            picker.moreBadge:SetText(string.format("+%d more", hiddenOverflow))
+            safeShow(picker.moreBadge)
+        else
+            safeHide(picker.moreBadge)
+        end
+    end
+    if picker.statusFs then
+        if collapsedForRecipients then safeHide(picker.statusFs) else safeShow(picker.statusFs) end
     end
 
     if not state.active and state.statusText == "Ready" and meta then
@@ -3094,7 +3534,14 @@ function MH.RefreshItemPickerUI()
     end
     MH.UpdateUI()
 
-    local h = (visibleCount == 0) and 112 or (56 + visibleCount * 31 + (hasPager and 26 or 0) + 26)
+    local h
+    if collapsedForRecipients then
+        h = 56
+    elseif visibleCount == 0 then
+        h = 128
+    else
+        h = 76 + visibleCount * 28 + (hasPager and 24 or 0) + 22
+    end
     picker:SetHeight(h)
     return filtered, catCounts, meta
 end
@@ -3159,6 +3606,9 @@ function MH.RefreshPresetsUI(opts)
         if not showPanel then
             panel:Hide()
         else
+            local inboxCollapsed = (dockMode == "inbox") and ((state.inboxTab or "items") ~= "recipients")
+            local inboxExpanded = (dockMode == "inbox") and ((state.inboxTab or "items") == "recipients")
+
             -- Status pill (strictly clamped to 260px inside 280px panel)
             local isSaved, savedEntry = MH.IsSavedMailRecipient(curTrim)
             local statusText, statusVariant, statusHex
@@ -3179,14 +3629,32 @@ function MH.RefreshPresetsUI(opts)
             if panel.statusPill and panel.statusPill.SetVariant then
                 panel.statusPill:SetVariant(statusVariant, clampedStatusText)
                 clampStatusPillBounds(panel.statusPill)
+                if panel.statusPill.frame then
+                    if inboxCollapsed then safeHide(panel.statusPill.frame) else safeShow(panel.statusPill.frame) end
+                end
             end
             if panel.statusFs and panel.statusFs.SetText then
                 panel.statusFs:SetText(palHex(statusHex, "98989d") .. clampedStatusText .. "|r")
+                if not panel.statusPill then
+                    if inboxCollapsed then safeHide(panel.statusFs) else safeShow(panel.statusFs) end
+                end
             end
 
-            -- Pagination
+            if panel.headerToggleBtn then
+                if inboxCollapsed then safeShow(panel.headerToggleBtn) else safeHide(panel.headerToggleBtn) end
+            end
+            if panel.expandHintFs then
+                if inboxCollapsed then
+                    panel.expandHintFs:SetText(string.format("%d · Open", #entries))
+                    safeShow(panel.expandHintFs)
+                else
+                    safeHide(panel.expandHintFs)
+                end
+            end
+
+            -- Pagination (6 rows max in tabbed Inbox mode to keep total <= 340px; 8 rows in Send Mail mode)
             local total = #entries
-            local pageSize = MH.PRESET_PAGE_SIZE
+            local pageSize = inboxExpanded and (MH.INBOX_RECIPIENT_CAP or 6) or MH.PRESET_PAGE_SIZE
             local totalPages = math.max(1, math.ceil(total / pageSize))
             state.presetPage = math.max(1, math.min(totalPages, tonumber(state.presetPage) or 1))
             local startIdx = (state.presetPage - 1) * pageSize + 1
@@ -3196,13 +3664,20 @@ function MH.RefreshPresetsUI(opts)
             local showName = disp.showName == true
             local showRole = disp.showRole == true
             local initialsOnly = (not showIcon) and (not showName) and (not showRole)
+            local rowH = inboxExpanded and 28 or 30
+            local rowPitch = inboxExpanded and 30 or 32
 
-            for i = 1, pageSize do
+            for i = 1, MH.PRESET_PAGE_SIZE do
                 local btn = panel.buttons[i]
-                local entry = entries[startIdx + i - 1]
+                local entry = (i <= pageSize) and entries[startIdx + i - 1] or nil
+                -- Keep _entry bound even when collapsed in Inbox "items" tab so programmatic Click() still routes cleanly
                 btn._entry = entry
-                if entry then
+                if entry and not inboxCollapsed then
                     visibleCount = visibleCount + 1
+                    btn:SetHeight(rowH)
+                    if btn.ClearAllPoints then btn:ClearAllPoints() end
+                    btn:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -(52 + (i - 1) * rowPitch))
+                    btn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -(52 + (i - 1) * rowPitch))
                     btn:Show()
                     local isActive = (curKey ~= "" and curKey == entry.key)
                     if btn._bgSurf and btn._bgSurf.UpdateTheme then
@@ -3259,8 +3734,8 @@ function MH.RefreshPresetsUI(opts)
                             safeShow(btn.nameFs)
                             if btn.nameFs.ClearAllPoints then btn.nameFs:ClearAllPoints() end
                             if showRole then
-                                btn.nameFs:SetPoint("TOPLEFT", btn, "TOPLEFT", textLeft, -4)
-                                btn.nameFs:SetPoint("TOPRIGHT", btn, "TOPRIGHT", rightPad, -4)
+                                btn.nameFs:SetPoint("TOPLEFT", btn, "TOPLEFT", textLeft, -3)
+                                btn.nameFs:SetPoint("TOPRIGHT", btn, "TOPRIGHT", rightPad, -3)
                             else
                                 btn.nameFs:SetPoint("LEFT", btn, "LEFT", textLeft, 0)
                                 btn.nameFs:SetPoint("RIGHT", btn, "RIGHT", rightPad, 0)
@@ -3278,8 +3753,8 @@ function MH.RefreshPresetsUI(opts)
                             safeShow(btn.roleFs)
                             if btn.roleFs.ClearAllPoints then btn.roleFs:ClearAllPoints() end
                             if showName then
-                                btn.roleFs:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", textLeft, 4)
-                                btn.roleFs:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", rightPad, 4)
+                                btn.roleFs:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", textLeft, 3)
+                                btn.roleFs:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", rightPad, 3)
                             else
                                 btn.roleFs:SetPoint("LEFT", btn, "LEFT", textLeft, 0)
                                 btn.roleFs:SetPoint("RIGHT", btn, "RIGHT", rightPad, 0)
@@ -3298,9 +3773,14 @@ function MH.RefreshPresetsUI(opts)
                 end
             end
 
-            local hasPager = totalPages > 1
+            local showSafety = (dockMode == "send") and not inboxCollapsed
+            local hasPager = (not inboxCollapsed) and (totalPages > 1)
+            local hiddenOverflow = math.max(0, total - visibleCount)
+            local pagerY = showSafety and 26 or 8
             if panel.prevBtn then
                 if hasPager then
+                    if panel.prevBtn.ClearAllPoints then panel.prevBtn:ClearAllPoints() end
+                    panel.prevBtn:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 8, pagerY)
                     panel.prevBtn:Show()
                     if panel.prevBtn.SetEnabled then panel.prevBtn:SetEnabled(state.presetPage > 1) end
                 else
@@ -3309,6 +3789,8 @@ function MH.RefreshPresetsUI(opts)
             end
             if panel.nextBtn then
                 if hasPager then
+                    if panel.nextBtn.ClearAllPoints then panel.nextBtn:ClearAllPoints() end
+                    panel.nextBtn:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -8, pagerY)
                     panel.nextBtn:Show()
                     if panel.nextBtn.SetEnabled then panel.nextBtn:SetEnabled(state.presetPage < totalPages) end
                 else
@@ -3317,15 +3799,41 @@ function MH.RefreshPresetsUI(opts)
             end
             if panel.pageFs then
                 if hasPager then
+                    if panel.pageFs.ClearAllPoints then panel.pageFs:ClearAllPoints() end
+                    panel.pageFs:SetPoint("CENTER", panel, "BOTTOM", 0, pagerY + 10)
                     safeShow(panel.pageFs)
                     panel.pageFs:SetText(string.format("%d / %d", state.presetPage, totalPages))
                 else
                     safeHide(panel.pageFs)
                 end
             end
+            if panel.moreBadge then
+                if hasPager and hiddenOverflow > 0 then
+                    panel.moreBadge:SetText(string.format("+%d more", hiddenOverflow))
+                    safeShow(panel.moreBadge)
+                else
+                    safeHide(panel.moreBadge)
+                end
+            end
+            if panel.safetyCaption then
+                if showSafety then
+                    safeShow(panel.safetyCaption)
+                    if panel.safetyCaption.SetTextColor and pal.textMuted then
+                        panel.safetyCaption:SetTextColor(pal.textMuted[1], pal.textMuted[2], pal.textMuted[3], 0.90)
+                    end
+                else
+                    safeHide(panel.safetyCaption)
+                end
+            end
 
-            local footerH = hasPager and 32 or 8
-            panel:SetHeight(52 + visibleCount * 35 + footerH)
+            if inboxCollapsed then
+                panel:SetHeight(34)
+            elseif inboxExpanded then
+                panel:SetHeight(52 + visibleCount * rowPitch + (hasPager and 26 or 8))
+            else
+                local footerH = (hasPager and 26 or 0) + (showSafety and 24 or 8)
+                panel:SetHeight(52 + visibleCount * rowPitch + footerH)
+            end
         end
     end
 

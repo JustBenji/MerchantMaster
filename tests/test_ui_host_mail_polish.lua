@@ -1,0 +1,561 @@
+-- Regression suite for ui-fix/host-mail polish across MerchantMaster.lua, MailHelper.lua, and UI_AHSellTab.lua.
+-- Synthetic host state only; never loads SavedVariables.
+local testsDir = debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])") or "./"
+local ns, frames, host = dofile(testsDir .. "host_fixture.lua")
+local Theme, app, ui = ns.Theme, ns.app, ns.app.ui
+local API = _G.MerchantMasterAPI
+
+local n = 0
+local function check(ok, msg)
+	n = n + 1
+	if not ok then
+		error("UI HOST MAIL POLISH FAIL [" .. n .. "]: " .. tostring(msg), 2)
+	end
+end
+
+local function eq(actual, expected, msg)
+	check(actual == expected, tostring(msg) .. " (got " .. tostring(actual) .. ", expected " .. tostring(expected) .. ")")
+end
+
+local function getAnchorPoint(widget, anchorName)
+	if not (widget and widget.GetNumPoints and widget.GetPoint) then return nil end
+	for i = 1, widget:GetNumPoints() do
+		local pt, rel, relPt, x, y = widget:GetPoint(i)
+		if pt == anchorName then
+			return pt, rel, relPt, x, y
+		end
+	end
+	return nil
+end
+
+-- =========================================================================
+-- 1. P0 #2: Palette Token Integrity across all 6 Skins
+-- =========================================================================
+do
+	local fh = assert(io.open(testsDir .. "../MerchantMaster.lua", "r"))
+	local src = fh:read("*a")
+	fh:close()
+	check(not src:find("pal%.cardAlt[^B]", 1), "MerchantMaster.lua does not reference nonexistent pal.cardAlt")
+	check(not src:find("pal%.windowBg", 1), "MerchantMaster.lua does not reference nonexistent pal.windowBg")
+end
+
+local allSkins = { "goblin", "human", "night_elf", "orc", "undead", "standard" }
+for _, skinKey in ipairs(allSkins) do
+	API.SetSkin(skinKey)
+	local pal = Theme.GetActivePalette()
+	check(type(pal.cardAltBg) == "table", skinKey .. " palette exposes cardAltBg")
+	check(type(pal.winBg) == "table", skinKey .. " palette exposes winBg")
+end
+
+-- =========================================================================
+-- 2. P0 #7: Main Header Metrics, Window Controls & Status Alignment
+-- =========================================================================
+API.SetSkin("goblin")
+check(ui.topTaskListBtn:GetWidth() == 36 and ui.topTaskListBtn:GetHeight() == 36,
+	"Custom skin: topTaskListBtn medallion is 36x36")
+check(ui.topSendAuctionatorBtn:GetWidth() == 36 and ui.topSendAuctionatorBtn:GetHeight() == 36,
+	"Custom skin: topSendAuctionatorBtn medallion is 36x36")
+check(ui.topCartBtn:GetHeight() == 32,
+	"Custom skin: topCartBtn height is 32px")
+local function isSurfaceShown(surf)
+	if not surf then return false end
+	if surf.IsShown then return surf:IsShown() == true end
+	if surf.fill and surf.fill.pieces and surf.fill.pieces[1] and surf.fill.pieces[1].IsShown then
+		return surf.fill.pieces[1]:IsShown() == true
+	end
+	return false
+end
+
+check(isSurfaceShown(ui.topCartBtn.skinSurface),
+	"Custom skin: topCartBtn renders framed glass_r8 surface")
+
+for _, ck in ipairs({ "minimize", "maximize", "close" }) do
+	local btn = ui.skinControls and ui.skinControls[ck]
+	check(btn ~= nil, "skinControls." .. ck .. " exists")
+	eq(btn:GetWidth(), 26, "skinControls." .. ck .. " width is 26px")
+	eq(btn:GetHeight(), 26, "skinControls." .. ck .. " height is 26px")
+	check(btn.surface ~= nil, "skinControls." .. ck .. " uses glass_r8 surface")
+	check(btn.glyphHost ~= nil, "skinControls." .. ck .. " has inner vector glyphHost")
+end
+
+-- Standard skin round-trip preserves exact Apple HIG standard metrics
+API.SetSkin("standard")
+eq(ui.topTaskListBtn:GetWidth(), 48, "Standard skin restores topTaskListBtn width 48px")
+eq(ui.topSendAuctionatorBtn:GetWidth(), 48, "Standard skin restores topSendAuctionatorBtn width 48px")
+eq(ui.topCartBtn:GetHeight(), 48, "Standard skin restores topCartBtn height 48px")
+check(not isSurfaceShown(ui.topCartBtn.skinSurface), "Standard skin hides custom Cart glass_r8 surface")
+
+-- Status capsule hover pill (NineApple "pill") & detached measurement clearance
+check(ui.statusCapsule.hoverPill ~= nil and ui.statusCapsule.hoverPill.surface ~= nil,
+	"statusCapsule uses NineApple pill hoverPill frame")
+check(ui.statusCapsule.hoverPill:IsShown() == false, "statusCapsule hoverPill starts hidden")
+ui.statusCapsule:GetScript("OnEnter")(ui.statusCapsule)
+check(ui.statusCapsule.hoverPill:IsShown() == true, "statusCapsule OnEnter reveals hoverPill")
+ns._mmHostAnim.Step(0.15)
+ui.statusCapsule:GetScript("OnLeave")(ui.statusCapsule)
+ns._mmHostAnim.Step(0.15)
+check(ui.statusCapsule.hoverPill:IsShown() == false, "statusCapsule OnLeave eases out and hides hoverPill")
+check(ns._mmHostAnim.IsRunning() == false, "Animation ticker detaches cleanly when idle after status hover")
+
+-- Detached measurement with standard 24px refresh button AND widened 78px "Scan AH" button
+API.SetSkin("goblin")
+local rb = app.ui and app.winChrome and app.winChrome.ahRefresh and app.winChrome.ahRefresh.button
+if not rb and ui.statusSyncFs then rb = ui.statusSyncFs._rightAnchorBtn end
+check(rb ~= nil, "statusSyncFs tracks ahRefresh.button reference")
+local origRbW = rb:GetWidth()
+rb:SetWidth(24)
+local w24 = ui._updateStatusCapsuleWidth("Normal \194\183 Horde", "AH Ready")
+local _, _, _, rx24 = getAnchorPoint(ui.statusSyncFs, "RIGHT")
+eq(rx24, -(24 + 13), "statusSyncFs right offset is -(24+13) = -37px (8px gap left of 24px refresh btn)")
+
+rb:SetWidth(78)
+local w78 = ui._updateStatusCapsuleWidth("Normal \194\183 Horde", "Blizzard AH")
+local _, _, _, rx78 = getAnchorPoint(ui.statusSyncFs, "RIGHT")
+eq(rx78, -(78 + 13), "statusSyncFs right offset expands to -(78+13) = -91px (8px gap left of 78px Scan AH btn)")
+check(w78 > w24, "statusCapsule widens cleanly for 78px Scan AH button without truncating status label")
+rb:SetWidth(origRbW)
+ui._updateStatusCapsuleWidth("Normal \194\183 Horde", "AH Ready")
+
+-- =========================================================================
+-- 3. P0 #8: Sidebar Nav Density, No Inactive Borders, Basket Badge & ScopeSeg
+-- =========================================================================
+API.SetSkin("goblin")
+eq(ui.skinBasketNav:GetHeight(), 17, "Custom skin: basketNav height is 17px")
+eq(ui.basketNavCount.frame:GetHeight(), 15, "Custom skin: basketNavCount badge height is 15px")
+local activeNavCount, inactiveNavCount = 0, 0
+for idx, nb in ipairs(ui.navOrder) do
+	eq(nb:GetHeight(), 17, "Custom skin: nav row " .. idx .. " height is compact 17px")
+	local _, sz = nb.labelFs:GetFont()
+	eq(sz, 11, "Custom skin: nav row " .. idx .. " label is 11pt")
+	local isActive = (nb.skinActive ~= nil and nb.skinActive:IsShown() == true)
+	if isActive then activeNavCount = activeNavCount + 1 else inactiveNavCount = inactiveNavCount + 1 end
+	if nb.skinEdges then
+		for eIdx = 1, #nb.skinEdges do
+			eq(nb.skinEdges[eIdx]:IsShown(), isActive,
+				"Custom skin: nav row " .. idx .. " edge " .. eIdx .. " shown only when active")
+		end
+	end
+end
+check(inactiveNavCount >= 17, "At least 17 inactive sidebar nav rows verified borderless")
+
+-- scopeSeg custom-skin widths {96, 64, 30} at 11pt
+local expectedScopeSpecs = { { "known", 96 }, { "mine", 64 }, { "all", 30 } }
+for _, spec in ipairs(expectedScopeSpecs) do
+	local key, expW = spec[1], spec[2]
+	local sb = ui.scopeSeg and ui.scopeSeg.buttons and ui.scopeSeg.buttons[key]
+	check(sb ~= nil, "scopeSeg button '" .. key .. "' exists")
+	eq(sb:GetWidth(), expW, "Custom skin: scopeSeg button '" .. key .. "' width is " .. expW)
+	local lbl = sb._label or sb.fs or sb.label or sb._mmLabel
+	check(lbl ~= nil, "scopeSeg button '" .. key .. "' has label FontString")
+	local _, fsz = lbl:GetFont()
+	eq(fsz, 11, "Custom skin: scopeSeg button '" .. key .. "' font is 11pt")
+end
+
+-- =========================================================================
+-- 4. P0 #11: Writs Table Column Minimums, Widened Item/Area & Framed + Buy
+-- =========================================================================
+local writsTbl = ui.writsTable
+check(writsTbl ~= nil and type(writsTbl.columns) == "table", "writsTable exists")
+local writByKey = {}
+for _, col in ipairs(writsTbl.columns) do
+	writByKey[col.key] = col
+	if col.minWidth then
+		check(col.minWidth <= col.width, "Writs col '" .. tostring(col.key) .. "' minWidth <= width")
+	end
+end
+check(writByKey.reqItemName.width >= 160 and writByKey.reqItemName.minWidth >= 160,
+	"Writs Item column widened to >= 160px")
+check(writByKey.zone.width >= 130 and writByKey.zone.minWidth >= 130,
+	"Writs Area column widened to >= 130px")
+for _, moneyKey in ipairs({ "writPrice", "mode", "grossTotal", "pouchRefund", "totalPrice", "pricePerRep" }) do
+	local c = writByKey[moneyKey]
+	check(c and c.minWidth and c.minWidth >= 58 and c.minWidth <= 74,
+		"Writs money col '" .. moneyKey .. "' minWidth in [58, 74] (got " .. tostring(c and c.minWidth) .. ")")
+end
+
+-- Populate a Writs row and check col 13 framed "+ Buy" button
+writsTbl.setRows({
+	{
+		writID = 22525, writName = "Test Writ", writFullName = "Craftsman's Writ - Test",
+		reqItemID = 14047, reqItemName = "Runecloth", reqQty = 20, reqOwned = 0,
+		zone = "Eastern Plaguelands", zoneShort = "EPL", areaDisplay = "EPL",
+		unlock = { known = true }, profSkillLabel = "Tailor 250",
+		rep = 125, writPrice = 10000, mode = "Buy", buyCost = 8000, grossTotal = 18000,
+		pouchRefund = 7480, totalPrice = 10520, pricePerRep = 84, queuedCount = 0,
+	},
+})
+local function firstTableRow(tbl)
+	local found
+	if tbl and tbl.scrollBox and tbl.scrollBox.ForEachFrame then
+		tbl.scrollBox:ForEachFrame(function(frame)
+			if not found and frame and frame.cells then found = frame end
+		end)
+	end
+	return found
+end
+
+local wRow1 = firstTableRow(writsTbl)
+check(wRow1 and wRow1.cells and wRow1.cells[13] ~= nil, "Writs row 1 col 13 button exists")
+check(wRow1.cells[13].plate ~= nil, "Writs col 13 + Buy button uses framed glass_r8 plate")
+check(wRow1.cells[13]:GetScript("OnEnter") == nil, "Writs col 13 keeps OnEnter nil (preserves tooltip contract)")
+
+-- =========================================================================
+-- 5. P1/P2: Filter Bars, Numeric Inset, Group Breaks, Profit Spread REP, Crates, Gauge & Cart Rail
+-- =========================================================================
+-- Standardized 24px filter bars
+check(ui.cratesTitleFs ~= nil and ui.cratesTitleFs:GetJustifyH() == "LEFT",
+	"Waylaid Crates title is LEFT-aligned")
+eq(ui.spreadShopBtn:GetHeight(), 24, "Profit Spread filter bar button standardized to 24px")
+check(ui.outlierPriceInput:GetHeight() == 24 and ui.outlierSetPriceBtn:GetHeight() == 24 and ui.outlierAddListBtn:GetHeight() == 24,
+	"Price Outliers filter bar controls standardized to 24px")
+check(ui.cratesCalcBtn:GetHeight() == 24 and ui.cratesBagBtn:GetHeight() == 24,
+	"Waylaid Crates filter bar buttons standardized to 24px")
+eq(ui.forgedSearchBox:GetHeight(), 24, "Forged Items search box standardized to 24px")
+
+-- Right-aligned numeric cell inset (+3/-3px) & explicit col.groupBreak
+local psTbl = ui.profitSpreadTable
+check(psTbl ~= nil, "profitSpreadTable exists")
+local psGroupBreaks = 0
+for _, col in ipairs(psTbl.columns) do
+	if col.groupBreak == true then psGroupBreaks = psGroupBreaks + 1 end
+end
+check(psGroupBreaks >= 2, "Profit Spread declares semantic col.groupBreak dividers")
+
+-- Dynamic REP column collapse when all rows have rep == "-" and restore when rep exists
+psTbl.setRows({
+	{
+		itemID = 3829, name = "Frost Oil", prof = "Alchemy", reqRep = 0, repSort = 0, repLabel = "-",
+		craftCost = 1200, ahPrice = 2400, profit = 1080, margin = 90, dailySold = 5,
+		expectedDailyProfit = 5400, listed = 2,
+	},
+})
+eq(psTbl.columns[3].width, 0, "Profit Spread collapses all-'-' REP column to width 0")
+check(psTbl.headerBtns[3]:IsShown() == false, "Profit Spread hides collapsed REP header")
+
+-- Check +3/-3px inset on a right-aligned numeric cell in Profit Spread
+local psRow1 = firstTableRow(psTbl)
+check(psRow1 ~= nil, "Profit Spread row 1 rendered")
+local foundInsetCell = false
+for idx, col in ipairs(psTbl.columns) do
+	if col.align == "RIGHT" and psRow1.cells[idx] and psRow1.cells[idx]._mmCellInset == 3 then
+		foundInsetCell = true
+		break
+	end
+end
+check(foundInsetCell, "createSortableTable applies +3/-3px inset to right-aligned numeric cells")
+
+-- Restore REP column when a row requires reputation
+psTbl.setRows({
+	{
+		itemID = 13457, name = "Greater Fire Protection Potion", prof = "Alchemy",
+		reqRep = 6, repSort = 6, repLabel = "Honored", repMet = false,
+		craftCost = 5000, ahPrice = 9000, profit = 3550, margin = 71, dailySold = 4,
+		expectedDailyProfit = 14200, listed = 3,
+	},
+})
+check(psTbl.columns[3].width >= 38, "Profit Spread restores REP column when rep-locked rows are present")
+check(psTbl.headerBtns[3]:IsShown() == true, "Profit Spread restores REP header when rep-locked rows are present")
+
+-- Buy-Cap gauge seam check & OrderFlow strip contract (264 + 6 + 82 inside 356px)
+local cbModal = ui.cartBuyerModal
+check(cbModal ~= nil, "cartBuyerModal exists")
+local collectAll = cbModal.collectAllBtn
+local collectRef = cbModal.collectRefreshBtn
+check(collectAll ~= nil and collectRef ~= nil, "CartBuyer collect buttons exist")
+eq(collectAll:GetWidth(), 264, "OrderFlow contract: cbCollectAllBtn width preserved at 264px")
+eq(collectAll:GetHeight(), 34, "OrderFlow contract: cbCollectAllBtn height preserved at 34px")
+eq(collectRef:GetWidth(), 82, "OrderFlow contract: cbCollectRefreshBtn width preserved at 82px")
+eq(collectRef:GetHeight(), 34, "OrderFlow contract: cbCollectRefreshBtn height preserved at 34px")
+
+-- Trigger CartBuyer render with an active buy item to populate Buy-Cap gauge geometry
+do
+	local cb = app.cartBuyer
+	app.sendShoppingRowsToBuyer({
+		{ name = "Copper Ore", itemID = 2770, qty = 10, ahUnitPrice = 100 },
+	}, "Polish Test")
+	local st = cb.GetState()
+	if st and st.items and st.items[1] then
+		st.items[1].maxBuyUnit = 120
+		st.items[1].liveUnit = 100
+	end
+	cbModal:Show()
+	cbModal.Render()
+	local cg = cbModal.capGauge
+	check(cg ~= nil, "cartBuyerModal.capGauge exists")
+	check(type(cg._capPx) == "number" and cg._capPx > 0, "Buy-Cap gauge computes positive _capPx at 80% MAX BUY tick")
+	eq(cg._zoneEndPx, cg._capPx, "Buy-Cap gauge safe+tight bands terminate flush at 80% MAX BUY tick (zero 2% seam)")
+	if cb.Reset then cb.Reset() end
+	cbModal:Hide()
+end
+
+-- Draggable makeBaronScrollbar in CartBuyer
+check(cbModal.listScrollTrack ~= nil and type(cbModal.listScrollTrack:GetScript("OnMouseDown")) == "function",
+	"CartBuyer scrollbar track supports click-to-jump")
+check(cbModal.listScrollThumb ~= nil and type(cbModal.listScrollThumb:GetScript("OnMouseDown")) == "function",
+	"CartBuyer scrollbar thumb supports smooth drag")
+
+-- =========================================================================
+-- 6. P0 #12: MailHelper Consolidated ~340px Tabbed Inbox Panel & Plate CTAs
+-- =========================================================================
+local MH = ns.MailHelper
+check(MH ~= nil, "ns.MailHelper loaded")
+do
+	-- Save/restore globals touched by MailHelper mount test
+	local origMailFrame = _G.MailFrame
+	local origInboxFrame = _G.InboxFrame
+	local origSendMailFrame = _G.SendMailFrame
+	local origOpenMailFrame = _G.OpenMailFrame
+	local origOpenMailReplyBtn = _G.OpenMailReplyButton
+	local origSendNameBox = _G.SendMailNameEditBox
+	local origGetInboxNumItems = _G.GetInboxNumItems
+	local origGetInboxHeaderInfo = _G.GetInboxHeaderInfo
+	local origGetInboxItem = _G.GetInboxItem
+	local origGetInboxItemLink = _G.GetInboxItemLink
+	local origMailPresets = _G.MerchantMasterDB and _G.MerchantMasterDB.mailPresets
+
+	local mf = CreateFrame("Frame", "TestPolishMailFrame", UIParent)
+	mf:SetSize(338, 424)
+	mf:Show()
+	local inboxF = CreateFrame("Frame", "TestPolishInboxFrame", mf)
+	inboxF:Show()
+	local sendF = CreateFrame("Frame", "TestPolishSendMailFrame", mf)
+	sendF:Hide()
+	local openF = CreateFrame("Frame", "TestPolishOpenMailFrame", mf)
+	openF:Hide()
+	local replyBtn = CreateFrame("Button", "TestPolishReplyBtn", openF)
+	replyBtn:SetSize(78, 22)
+	local nameBox = CreateFrame("EditBox", "TestPolishSendNameBox", sendF)
+	nameBox:SetText("")
+
+	_G.MailFrame = mf
+	_G.InboxFrame = inboxF
+	_G.SendMailFrame = sendF
+	_G.OpenMailFrame = openF
+	_G.OpenMailReplyButton = replyBtn
+	_G.SendMailNameEditBox = nameBox
+
+	-- 9 inbox items (triggers 6-row cap + "+3 more" badge)
+	_G.GetInboxNumItems = function() return 9, 9 end
+	_G.GetInboxHeaderInfo = function(idx)
+		return 134400, 134400, "Auction House", "Auction won: Item " .. idx, 0, 0, 29, 1, false, false, false, false, false
+	end
+	_G.GetInboxItem = function(idx, attIdx)
+		if attIdx ~= 1 then return nil end
+		return "Polish Mat " .. idx, 10000 + idx, 134400, 5, 1
+	end
+	_G.GetInboxItemLink = function(idx, attIdx)
+		if attIdx ~= 1 then return nil end
+		return "|cffffffff|Hitem:" .. (10000 + idx) .. ":0|h[Polish Mat " .. idx .. "]|h|r"
+	end
+
+	-- Clear cached frames so MH mounts cleanly onto our test MailFrame
+	MH.itemPickerPanel = nil
+	MH.presetsPanel = nil
+	MH.openMailBtn = nil
+	MH.inboxQuickStrip = nil
+	MH.SetInboxTab("items")
+
+	-- Configure 10 saved recipients (> 6 Inbox cap and > 8 SendMail cap)
+	local roles = {
+		{ "bank", "BankAlt" }, { "investmentStorage", "VaultAlt" },
+		{ "auction", "AuctionAlt" }, { "mainCrafter", "CraftAlt" },
+		{ "alchemy", "AlchAlt" }, { "blacksmithing", "SmithAlt" },
+		{ "enchanting", "EnchAlt" }, { "engineering", "EngAlt" },
+		{ "leatherworking", "LeatherAlt" }, { "tailoring", "TailorAlt" },
+	}
+	for _, r in ipairs(roles) do
+		MH.SetPresetCharacter(r[1], r[2])
+	end
+
+	MH.MountOnMailFrame()
+	MH.RefreshPresetsUI()
+
+	local picker = MH.itemPickerPanel
+	local presets = MH.presetsPanel
+	check(picker ~= nil and presets ~= nil, "MailHelper mounted itemPickerPanel and presetsPanel")
+	check(picker._topAccent ~= nil and presets._topAccent ~= nil,
+		"MailHelper panels match MM Sell 2px gold top accent bar")
+	check(MH.openMailBtn ~= nil and MH.openMailBtn._usesPlateButton == true,
+		"MailHelper OpenMail CTA uses Theme.CreatePlateButton")
+	check(MH.openMailBtn._cushionTex ~= nil, "MailHelper OpenMail CTA preserves _cushionTex")
+	check(picker.rows[1].getAllBtn._usesPlateButton == true,
+		"MailHelper item row Get All CTA uses Theme.CreatePlateButton")
+
+	-- Tab 1 ("items"): expanded picker + collapsed 34px presets strip <= 340px total
+	eq(MH.GetInboxTab(), "items", "Inbox defaults to 'items' tab")
+	local totalItemsH = picker:GetHeight() + MH.DOCK_GAP_Y + presets:GetHeight()
+	check(totalItemsH <= 340, "Tabbed Inbox ('items') combined height <= 340px (got " .. tostring(totalItemsH) .. ")")
+	eq(presets:GetHeight(), 34, "Inactive presets panel collapses to 34px header strip in 'items' tab")
+	check(presets.headerToggleBtn:IsShown() == true, "Collapsed presets strip exposes clickable headerToggleBtn")
+	check(presets.buttons[2]._entry ~= nil, "Collapsed presets strip retains _entry binding for Click()")
+	check(picker.moreBadge:IsShown() == true and picker.moreBadge:GetText() == "+3 more",
+		"Item picker caps at 6 visible rows and shows '+3 more' overflow badge (got " .. tostring(picker.moreBadge:GetText()) .. ")")
+
+	-- Tab 2 ("recipients"): collapsed 56px picker header + 6-row capped presets <= 340px total
+	picker.tabRecipientsBtn:GetScript("OnClick")(picker.tabRecipientsBtn)
+	eq(MH.GetInboxTab(), "recipients", "Clicking Recipients tab switches Inbox tab to 'recipients'")
+	local totalRecipH = picker:GetHeight() + MH.DOCK_GAP_Y + presets:GetHeight()
+	check(totalRecipH <= 340, "Tabbed Inbox ('recipients') combined height <= 340px (got " .. tostring(totalRecipH) .. ")")
+	eq(picker:GetHeight(), 56, "Item picker collapses to 56px header+tabs bar in 'recipients' tab")
+	check(presets.moreBadge:IsShown() == true and presets.moreBadge:GetText() == "+4 more",
+		"Inbox Recipients tab caps at 6 rows and shows '+4 more' overflow badge (got " .. tostring(presets.moreBadge:GetText()) .. ")")
+
+	-- SendMailFrame: safetyCaption aligned at X=14 and full 8-row page + "+2 more"
+	inboxF:Hide()
+	sendF:Show()
+	MH.RefreshPresetsUI()
+	check(picker:IsShown() == false, "SendMail hides itemPickerPanel")
+	check(presets.safetyCaption ~= nil and presets.safetyCaption:IsShown() == true,
+		"SendMail displays safetyCaption")
+	local _, _, _, capX = getAnchorPoint(presets.safetyCaption, "BOTTOMLEFT")
+	eq(capX, 14, "MailHelper safetyCaption is aligned at X=14")
+	check(presets.moreBadge:IsShown() == true and presets.moreBadge:GetText() == "+2 more",
+		"SendMail caps at 8 visible rows per page and shows '+2 more' overflow badge (got " .. tostring(presets.moreBadge:GetText()) .. ")")
+
+	-- Restore globals & DB cleanly
+	MH.SetInboxTab("items")
+	_G.MailFrame = origMailFrame
+	_G.InboxFrame = origInboxFrame
+	_G.SendMailFrame = origSendMailFrame
+	_G.OpenMailFrame = origOpenMailFrame
+	_G.OpenMailReplyButton = origOpenMailReplyBtn
+	_G.SendMailNameEditBox = origSendNameBox
+	_G.GetInboxNumItems = origGetInboxNumItems
+	_G.GetInboxHeaderInfo = origGetInboxHeaderInfo
+	_G.GetInboxItem = origGetInboxItem
+	_G.GetInboxItemLink = origGetInboxItemLink
+	if _G.MerchantMasterDB then _G.MerchantMasterDB.mailPresets = origMailPresets end
+end
+
+-- =========================================================================
+-- 7. P1/P2: AHSellTab Right-Aligned Unit Price, Depth Bars (0.12) & Sparkline
+-- =========================================================================
+local tab = ns.AHSellTab
+check(tab ~= nil, "ns.AHSellTab loaded")
+_G.AuctionHouseFrame:Show()
+tab.EnsureAttached()
+tab.SelectTab()
+
+eq(tab.sellPricesCol1:GetJustifyH(), "RIGHT", "AHSellTab Unit Price / Buyout Price header is RIGHT-aligned")
+eq(tab.sellPricesCol2:GetJustifyH(), "RIGHT", "AHSellTab Bid Price header is RIGHT-aligned")
+eq(tab.sellPricesRows[1].c1:GetJustifyH(), "RIGHT", "AHSellTab Unit Price cell is RIGHT-aligned")
+eq(tab.sellPricesRows[1].c2:GetJustifyH(), "RIGHT", "AHSellTab Bid Price cell is RIGHT-aligned")
+
+-- Render Current Prices with 3 listings and verify cumulative depth bars at alpha 0.12
+do
+	local of = app.orderFlow
+	local sl = of.GetState().stages.sell
+	local origItems, origIdx = sl.items, sl.activeIndex
+	sl.items = {
+		{
+			itemID = 2770, name = "Copper Ore", quality = 1, inBags = 20, totalQty = 20, remaining = 20, postQty = 20,
+			channel = "ah", isCommodity = true, listingsScanned = true,
+			currentListings = {
+				{ price = 1000, quantity = 10, containsOwnerItem = false },
+				{ price = 1100, quantity = 30, containsOwnerItem = true, numOwnerItems = 30 },
+				{ price = 1250, quantity = 60, containsOwnerItem = false },
+			},
+		},
+	}
+	sl.activeIndex = 1
+	tab.SetSubTab("prices")
+
+	local r1, r2, r3, r4 = tab.sellPricesRows[1], tab.sellPricesRows[2], tab.sellPricesRows[3], tab.sellPricesRows[4]
+	check(r1.depthBar and r1.depthBar:IsShown() == true, "Current Prices row 1 shows depthBar")
+	check(r2.depthBar and r2.depthBar:IsShown() == true, "Current Prices row 2 shows depthBar")
+	check(r3.depthBar and r3.depthBar:IsShown() == true, "Current Prices row 3 shows depthBar")
+	check(r4.depthBar and r4.depthBar:IsShown() == false, "Unused Current Prices row 4 hides depthBar")
+	eq(r1._depthAlpha, 0.12, "Current Prices depthBar alpha is 0.12")
+	check(r1.depthBar:GetWidth() < r2.depthBar:GetWidth() and r2.depthBar:GetWidth() < r3.depthBar:GetWidth(),
+		"Current Prices cumulative depthBar widths grow monotonically across listings")
+
+	-- Render Price History with >= 2 trend points and verify compact mini sparkline header
+	local origGetTrend7d = ns.MarketScan and ns.MarketScan.GetItemTrend7d
+	if ns.MarketScan then
+		local dayNow = math.floor(((time and time()) or 1700000000) / 86400)
+		ns.MarketScan.GetItemTrend7d = function()
+			return {
+				currentPrice = 1400,
+				trendPct = 18.5,
+				direction = "up",
+				source = "7d",
+				points = {
+					{ d = dayNow - 4, price = 1000, qty = 40, salesPerDay = 12 },
+					{ d = dayNow - 3, price = 1100, qty = 35, salesPerDay = 14 },
+					{ d = dayNow - 2, price = 1250, qty = 30, salesPerDay = 16 },
+					{ d = dayNow - 1, price = 1320, qty = 28, salesPerDay = 15 },
+					{ d = dayNow,     price = 1400, qty = 22, salesPerDay = 18 },
+				},
+			}
+		end
+		ns.priceCacheEpoch = (tonumber(ns.priceCacheEpoch) or 0) + 1
+		tab.SetSubTab("history")
+
+		local spark = tab.sellHistorySparkline
+		check(spark ~= nil and spark:IsShown() == true, "Price History displays compact mini trend sparkline header")
+		eq(spark._pointCount, 5, "Sparkline renders all 5 trend points")
+		eq(spark._trendDir, "up", "Sparkline detects upward price trend")
+		check(spark.bars[1]:IsShown() == true and spark.bars[5]:IsShown() == true and spark.bars[6]:IsShown() == false,
+			"Sparkline shows exact number of pooled bars (5 shown, bar 6 hidden)")
+		check(spark.bars[5]:GetHeight() > spark.bars[1]:GetHeight(),
+			"Sparkline bar height scales with price (newest bar taller than oldest on uptrend)")
+
+		-- Empty / <2 points hides sparkline cleanly
+		ns.MarketScan.GetItemTrend7d = function()
+			return { currentPrice = 1000, points = { { d = dayNow, price = 1000, qty = 5 } } }
+		end
+		ns.priceCacheEpoch = (tonumber(ns.priceCacheEpoch) or 0) + 1
+		tab.Render()
+		check(spark:IsShown() == false, "Sparkline hides cleanly when fewer than 2 price points exist")
+
+		ns.MarketScan.GetItemTrend7d = origGetTrend7d
+	end
+
+	sl.items, sl.activeIndex = origItems, origIdx
+	tab.SetSubTab("prices")
+end
+
+-- =========================================================================
+-- 8. Micro-Animations: 1px Press, HookScript Preservation, Combat Safety, Zero-Idle OnUpdate
+-- =========================================================================
+do
+	local testBtn = CreateFrame("Button", nil, UIParent)
+	testBtn:SetSize(80, 24)
+	testBtn.fs = testBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	testBtn.fs:SetPoint("CENTER", testBtn, "CENTER", 0, 0)
+	local existingDownCalls = 0
+	testBtn:SetScript("OnMouseDown", function() existingDownCalls = existingDownCalls + 1 end)
+
+	ns._mmHostAnim.AttachPressFeedback(testBtn, { target = testBtn.fs })
+	testBtn:GetScript("OnMouseDown")(testBtn)
+	eq(existingDownCalls, 1, "AttachPressFeedback preserves existing OnMouseDown script via HookScript")
+	local _, _, _, _, yDown = getAnchorPoint(testBtn.fs, "CENTER")
+	eq(yDown, -1, "Press feedback shifts target downward by 1px on OnMouseDown")
+
+	testBtn:GetScript("OnMouseUp")(testBtn)
+	local _, _, _, _, yUp = getAnchorPoint(testBtn.fs, "CENTER")
+	eq(yUp, 0, "Press feedback restores target to exact resting Y on OnMouseUp")
+
+	-- Combat lockdown guard: refuses point shifts when InCombatLockdown() returns true
+	local origCombat = _G.InCombatLockdown
+	_G.InCombatLockdown = function() return true end
+	testBtn:GetScript("OnMouseDown")(testBtn)
+	local _, _, _, _, yCombat = getAnchorPoint(testBtn.fs, "CENTER")
+	eq(yCombat, 0, "Press feedback skips point shifts during InCombatLockdown()")
+	_G.InCombatLockdown = origCombat
+
+	-- Shared animation ticker attaches while active and detaches completely when idle
+	local lastVal = 0
+	local doneCalled = false
+	ns._mmHostAnim.Animate("polish_test_tween", 0.10, 0, 1, function(v) lastVal = v end, function() doneCalled = true end)
+	check(ns._mmHostAnim.IsRunning() == true, "Animation ticker attaches OnUpdate while tween is active")
+	ns._mmHostAnim.Step(0.05)
+	check(lastVal > 0.5 and lastVal < 1.0, "Ease-out cubic advances smoothly mid-tween")
+	ns._mmHostAnim.Step(0.06)
+	eq(lastVal, 1, "Tween lands cleanly on exact target value")
+	check(doneCalled == true, "Tween invokes onDone callback upon completion")
+	eq(ns._mmHostAnim.ActiveCount(), 0, "Active tween count drops to 0 after completion")
+	check(ns._mmHostAnim.IsRunning() == false, "Animation ticker detaches OnUpdate (zero idle CPU)")
+end
+
+print("PASS: test_ui_host_mail_polish (" .. n .. " assertions)")
