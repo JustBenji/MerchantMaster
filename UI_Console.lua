@@ -36,6 +36,13 @@ local SUB_TABS = {
 	console_data = true,
 }
 
+local SYSTEM_TABS = {
+	console_overview = true,
+	console_database = true,
+	console_perf = true,
+	console_data = true,
+}
+
 local FALLBACK_PALETTES = {
 	dark = {
 		mode = "dark",
@@ -56,6 +63,7 @@ local FALLBACK_PALETTES = {
 		accentGreen = { 0.188, 0.820, 0.345, 1.0 },
 		accentOrange = { 1.0, 0.573, 0.188, 1.0 },
 		accentRed = { 1.0, 0.380, 0.396, 1.0 },
+		gold = { 1.0, 0.839, 0.039, 1.0 },
 		separator = { 0.329, 0.329, 0.345, 0.6 },
 		hexText = "ffffff",
 		hexSecondary = "ebebf5",
@@ -87,6 +95,7 @@ local FALLBACK_PALETTES = {
 		accentGreen = { 0, 0.478, 0.169, 1 },
 		accentOrange = { 0.702, 0.290, 0, 1 },
 		accentRed = { 0.722, 0.078, 0.102, 1 },
+		gold = { 0.541, 0.353, 0.0, 1.0 },
 		separator = { 0.235, 0.235, 0.263, 0.29 },
 		hexText = "000000",
 		hexSecondary = "3c3c43",
@@ -110,6 +119,7 @@ local state = {
 	dirty = true,
 
 	subTabBar = nil,
+	systemSubBar = nil,
 	perfPill = nil,
 	refreshBtn = nil,
 
@@ -125,6 +135,7 @@ local state = {
 	styledCards = {},
 	themedText = {},
 	themedSeparators = {},
+	themedAccents = {},
 
 	dbScrollOffset = 0,
 	dbSelectedId = nil,
@@ -312,20 +323,110 @@ local function makeFs(parent, size, weight, colorKey, justifyH)
 	return fs
 end
 
+local function attachMicroFeedback(btn)
+	if not btn or btn._consoleMicroFeedback then return btn end
+	local T = getTheme()
+	if T and type(T.AttachButtonPressFeedback) == "function" then
+		btn._consoleMicroFeedback = true
+		T.AttachButtonPressFeedback(btn)
+		return btn
+	end
+	btn._consoleMicroFeedback = true
+	local hasExistingPress = (btn._mmPressFeedbackAttached == true)
+		or (btn.GetScript and btn:GetScript("OnMouseDown") ~= nil)
+	local basePt = nil
+	if not hasExistingPress then
+		local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
+		if fs and fs.GetNumPoints and fs.GetPoint and fs:GetNumPoints() >= 1 then
+			local p, rel, rp, x, y = fs:GetPoint(1)
+			if type(rel) == "number" then
+				basePt = { p or "CENTER", btn, p or "CENTER", tonumber(rel) or 0, tonumber(rp) or 0 }
+			else
+				basePt = { p or "CENTER", rel or btn, rp or p or "CENTER", tonumber(x) or 0, tonumber(y) or 0 }
+			end
+		else
+			basePt = { "CENTER", btn, "CENTER", 0, 0 }
+		end
+	end
+	local function setPressed(self, down)
+		if hasExistingPress then return end
+		if self.IsEnabled and not self:IsEnabled() then down = false end
+		if self._consolePressed == down then return end
+		self._consolePressed = down
+		local fs = self.fs or (self.GetFontString and self:GetFontString())
+		if fs and fs.SetPoint and basePt then
+			fs:ClearAllPoints()
+			fs:SetPoint(basePt[1], basePt[2], basePt[3], basePt[4], basePt[5] + (down and -1 or 0))
+		end
+	end
+	local function setHover(self, over)
+		if self.IsEnabled and not self:IsEnabled() then over = false end
+		if self._consoleHovered == over then return end
+		self._consoleHovered = over
+		if not self._consoleHoverWash and self.CreateTexture then
+			local wash = self:CreateTexture(nil, "HIGHLIGHT")
+			wash:SetPoint("TOPLEFT", self, "TOPLEFT", 1, -1)
+			wash:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -1, 1)
+			wash:SetColorTexture(1, 1, 1, 0.06)
+			self._consoleHoverWash = wash
+		end
+		if self._consoleHoverWash and self._consoleHoverWash.SetAlpha then
+			self._consoleHoverWash:SetAlpha(over and 1 or 0)
+		end
+	end
+	local function hook(ev, fn)
+		if btn.HookScript then
+			btn:HookScript(ev, fn)
+		elseif btn.SetScript then
+			local prev = btn.GetScript and btn:GetScript(ev)
+			btn:SetScript(ev, function(self, ...)
+				if prev then prev(self, ...) end
+				fn(self, ...)
+			end)
+		end
+	end
+	if not hasExistingPress then
+		hook("OnMouseDown", function(self) setPressed(self, true) end)
+		hook("OnMouseUp", function(self) setPressed(self, false) end)
+	end
+	hook("OnEnter", function(self) setHover(self, true) end)
+	hook("OnLeave", function(self)
+		setPressed(self, false)
+		setHover(self, false)
+	end)
+	return btn
+end
+
+local function createCardTopAccent(card, colorKey, alpha)
+	if not (card and card.CreateTexture) then return nil end
+	local bar = card:CreateTexture(nil, "ARTWORK", nil, 2)
+	bar:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -1)
+	bar:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -1)
+	bar:SetHeight(2)
+	local entry = { tex = bar, key = colorKey or "accentBlue", alpha = alpha or 0.85 }
+	local pal = getPal()
+	local col = pal[entry.key] or pal.accentBlue
+	bar:SetColorTexture(col[1], col[2], col[3], entry.alpha)
+	state.themedAccents[#state.themedAccents + 1] = entry
+	return bar, entry
+end
+
 local function createButton(parent, label, w, h, opts)
 	local T = getTheme()
+	local b
 	if T and type(T.CreatePlateButton) == "function" then
-		return T.CreatePlateButton(parent, label, w, h, opts)
+		b = T.CreatePlateButton(parent, label, w, h, opts)
+	else
+		b = CreateFrame("Button", nil, parent)
+		b:SetSize(w or 100, h or 24)
+		local fs = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		fs:SetPoint("CENTER", 0, 0)
+		fs:SetText(label or "")
+		b.fs = fs
+		function b:SetVariant() end
+		function b:SetActive() end
 	end
-	local b = CreateFrame("Button", nil, parent)
-	b:SetSize(w or 100, h or 24)
-	local fs = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	fs:SetPoint("CENTER", 0, 0)
-	fs:SetText(label or "")
-	b.fs = fs
-	function b:SetVariant() end
-	function b:SetActive() end
-	return b
+	return attachMicroFeedback(b)
 end
 
 local function setButtonLabel(btn, text)
@@ -346,11 +447,12 @@ local function createCheck(parent, label, size, onClick)
 	lbl:SetJustifyH("LEFT")
 	if lbl.SetWordWrap then lbl:SetWordWrap(false) end
 	applyFont(lbl, size or 11, "regular")
-	registerThemedFs(lbl, "text")
 	cb.label = lbl
 	local T = getTheme()
 	if T and type(T.SkinCheckButton) == "function" then
 		T.SkinCheckButton(cb)
+	else
+		registerThemedFs(lbl, "text")
 	end
 	if onClick then
 		cb:SetScript("OnClick", function(self)
@@ -531,7 +633,7 @@ end
 
 local function buildOverviewView(parent)
 	local frame = CreateFrame("Frame", nil, parent)
-	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -34)
+	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -62)
 	frame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
 
 	local ov = {
@@ -974,7 +1076,7 @@ local DB_VISIBLE_ROWS = 15
 
 local function buildDatabaseView(parent)
 	local frame = CreateFrame("Frame", nil, parent)
-	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -34)
+	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -62)
 	frame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
 
 	local dv = {
@@ -1404,7 +1506,7 @@ end
 
 local function buildPerfView(parent)
 	local frame = CreateFrame("Frame", nil, parent)
-	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -34)
+	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -62)
 	frame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
 
 	local pv = {
@@ -1504,6 +1606,7 @@ local function buildPerfView(parent)
 	dBytesFs:SetText("0 B")
 	pv.dBytesFs = dBytesFs
 
+	-- Row 1: Settings, Database, Perf (fits cleanly in narrow 56% debug pane)
 	local chkSet = createCheck(debugCard, "Settings", 11, function(_, on)
 		state.bundleOpts.includeSettings = on
 	end)
@@ -1511,23 +1614,24 @@ local function buildPerfView(parent)
 	local chkDB = createCheck(debugCard, "Database", 11, function(_, on)
 		state.bundleOpts.includeDatabase = on
 	end)
-	chkDB:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 112, -38)
+	chkDB:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 136, -38)
 	local chkPerf = createCheck(debugCard, "Perf", 11, function(_, on)
 		state.bundleOpts.includePerf = on
 	end)
-	chkPerf:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 214, -38)
+	chkPerf:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 264, -38)
+	-- Row 2: Errors/Probe, Redact Names (zero overflow)
 	local chkLogs = createCheck(debugCard, "Errors/Probe", 11, function(_, on)
 		state.bundleOpts.includeLogs = on
 	end)
-	chkLogs:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 286, -38)
+	chkLogs:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 14, -64)
 	local chkRedact = createCheck(debugCard, "Redact Names", 11, function(_, on)
 		state.bundleOpts.redactNames = on
 	end)
-	chkRedact:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 412, -38)
+	chkRedact:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 162, -64)
 	pv.chkSet, pv.chkDB, pv.chkPerf, pv.chkLogs, pv.chkRedact = chkSet, chkDB, chkPerf, chkLogs, chkRedact
 
 	local genBtn = createButton(debugCard, "Generate Debug Bundle", 165, 24, { variant = "primary", pill = true, fontSize = 11 })
-	genBtn:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 14, -66)
+	genBtn:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 14, -94)
 	genBtn:SetScript("OnClick", function()
 		pv.regenerateBundle()
 		selectAllInBox(pv.bundleBox)
@@ -1540,7 +1644,7 @@ local function buildPerfView(parent)
 	end)
 
 	local boxCard, bundleBox = createMultiLineArea(debugCard)
-	boxCard:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 14, -98)
+	boxCard:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 14, -126)
 	boxCard:SetPoint("BOTTOMRIGHT", debugCard, "BOTTOMRIGHT", -14, 12)
 	pv.bundleBox = bundleBox
 
@@ -1622,28 +1726,19 @@ local function buildSetupV2View(parent)
 	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -34)
 	frame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
 
+	-- Remove local unused addCardAccent wrapper now that createCardTopAccent is shared
 	local v2 = {
 		frame = frame,
 		advExpanded = false,
 		showDownloadRow = false,
 	}
 
-	local function addCardAccent(card, r, g, b, a)
-		if not (card and card.CreateTexture) then return nil end
-		local bar = card:CreateTexture(nil, "ARTWORK", nil, 2)
-		bar:SetPoint("TOPLEFT", card, "TOPLEFT", 2, -1)
-		bar:SetPoint("TOPRIGHT", card, "TOPRIGHT", -2, -1)
-		bar:SetHeight(2)
-		bar:SetColorTexture(r, g, b, a or 0.90)
-		return bar
-	end
-
 	-- 1. Hero Status Card (Apple-like minimal Install / glowing green In Sync card)
 	local statusCard = createSurfaceCard(frame, "glass_r12", "cardBg")
 	statusCard:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
 	statusCard:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
 	statusCard:SetHeight(272)
-	v2.heroAccent = addCardAccent(statusCard, 0.24, 0.84, 0.48, 0.90)
+	v2.heroAccent, v2.heroAccentEntry = createCardTopAccent(statusCard, "accentGreen", 0.90)
 	v2.statusCard = statusCard
 
 	local T = getTheme()
@@ -1659,21 +1754,18 @@ local function buildSetupV2View(parent)
 	local orbHalo = orbWrap:CreateTexture(nil, "ARTWORK", nil, 1)
 	orbHalo:SetAllPoints(orbWrap)
 	if orbHalo.SetTexture then orbHalo:SetTexture(circleFill) end
-	if orbHalo.SetVertexColor then orbHalo:SetVertexColor(0.20, 0.82, 0.46, 0.22) end
 	v2.orbHalo = orbHalo
 
 	local orbRing = orbWrap:CreateTexture(nil, "ARTWORK", nil, 2)
 	orbRing:SetSize(38, 38)
 	orbRing:SetPoint("CENTER", orbWrap, "CENTER", 0, 0)
 	if orbRing.SetTexture then orbRing:SetTexture(circleStroke) end
-	if orbRing.SetVertexColor then orbRing:SetVertexColor(0.20, 0.82, 0.46, 0.45) end
 	v2.orbRing = orbRing
 
 	local orbDot = orbWrap:CreateTexture(nil, "ARTWORK", nil, 3)
 	orbDot:SetSize(18, 18)
 	orbDot:SetPoint("CENTER", orbWrap, "CENTER", 0, 0)
 	if orbDot.SetTexture then orbDot:SetTexture(circleFill) end
-	if orbDot.SetVertexColor then orbDot:SetVertexColor(0.20, 0.82, 0.46, 1.0) end
 	v2.orbDot = orbDot
 
 	local stTitle = makeFs(statusCard, 20, "semibold", "text", "CENTER")
@@ -1697,9 +1789,21 @@ local function buildSetupV2View(parent)
 	installBtn:SetPoint("TOP", stBody, "BOTTOM", 0, -10)
 	attachTooltip(installBtn, "MerchantMasterSync Desktop App", {
 		"Portable zero-setup desktop tray app for Windows, macOS, and Linux.",
-		"Auto-detects your WoW _forever_ folder and keeps prices fresh every 15 minutes with zero code.",
+		"Pulls hourly Auction House snapshots from GitHub (desktop app checks for updates every 15m).",
 	})
 	v2.installBtn = installBtn
+
+	-- Quiet secondary link shown when already In-Sync so updating/reinstalling stays 1 click away
+	local updateAppBtn = createButton(statusCard, "Reinstall / Update App", 156, 22, {
+		variant = "ghost",
+		fontSize = 10,
+	})
+	updateAppBtn:SetPoint("LEFT", installBtn, "RIGHT", 10, 0)
+	updateAppBtn:Hide()
+	attachTooltip(updateAppBtn, "Reinstall or Update MerchantMasterSync", {
+		"Reveals the latest MerchantMasterSync desktop app release link.",
+	})
+	v2.updateAppBtn = updateAppBtn
 
 	-- Ultra-clean 3-step visual strip shown before install
 	local stepRow = makeFs(statusCard, 11, "regular", "textSecondary", "CENTER")
@@ -1739,13 +1843,39 @@ local function buildSetupV2View(parent)
 	downloadHintFs:SetText("Press Ctrl+C, open in your browser, run the portable MerchantMasterSync app, then /reload.")
 	v2.downloadHintFs = downloadHintFs
 
-	installBtn:SetScript("OnClick", function()
+	local function revealDownloadRow()
 		v2.showDownloadRow = true
 		v2.retheme()
 		selectAllInBox(v2.downloadUrlBox)
 		if v2.stFeed then
 			v2.stFeed:SetText(colorHex("hexBlue", "Link highlighted - press Ctrl+C, open in your browser, run MerchantMasterSync, then /reload.", getPal()))
 		end
+	end
+
+	updateAppBtn:SetScript("OnClick", revealDownloadRow)
+
+	installBtn:SetScript("OnClick", function()
+		local installed = isSyncInSync()
+		local bgMode = (type(ns.GetBackgroundPriceMode) == "function" and ns.GetBackgroundPriceMode()) or "none"
+		if installed and bgMode ~= "local" then
+			if type(ns.SetBackgroundPriceMode) == "function" then
+				ns.SetBackgroundPriceMode("local")
+			else
+				if type(_G.MerchantMasterDB) ~= "table" then _G.MerchantMasterDB = {} end
+				_G.MerchantMasterDB.backgroundPriceMode = "local"
+				_G.MerchantMasterDB.useTSMPrices = false
+				if type(ns.InvalidatePriceCache) == "function" then ns.InvalidatePriceCache() end
+			end
+			local app = ns.app
+			if app and app.ui and app.ui.optSourceBtn and type(ns.CurrentSourceInfo) == "function" then
+				app.ui.optSourceBtn:SetText("Price Source: " .. ns.CurrentSourceInfo().label)
+			end
+			UI.SyncSettings()
+			if app and type(app.refresh) == "function" then app.refresh() end
+			v2.retheme()
+			return
+		end
+		revealDownloadRow()
 	end)
 
 	local stFeed = makeFs(statusCard, 10, "regular", "textBlue", "CENTER")
@@ -1754,6 +1884,39 @@ local function buildSetupV2View(parent)
 	if stFeed.SetWordWrap then stFeed:SetWordWrap(true) end
 	stFeed:SetText("Public Feed: JustBenji/MerchantMaster-SnapshotData (tag: snapshots-live)")
 	v2.stFeed = stFeed
+
+	-- 2. Sync Health Summary Cards (fills dead canvas cleanly when In-Sync & Terminal collapsed)
+	local healthRow = CreateFrame("Frame", nil, frame)
+	healthRow:SetPoint("TOPLEFT", statusCard, "BOTTOMLEFT", 0, -10)
+	healthRow:SetPoint("TOPRIGHT", statusCard, "BOTTOMRIGHT", 0, -10)
+	healthRow:SetHeight(112)
+	healthRow:Hide()
+	v2.healthRow = healthRow
+	v2.healthCards = {}
+	local healthSpecs = {
+		{ title = "Feed Cadence & Source", accent = "accentGreen" },
+		{ title = "Market & Heatmap Coverage", accent = "accentBlue" },
+		{ title = "Local Disk Footprint", accent = "accentOrange" },
+	}
+	for i, sp in ipairs(healthSpecs) do
+		local c = createSurfaceCard(healthRow, "glass_r12", "cardBg")
+		createCardTopAccent(c, sp.accent, 0.75)
+		c.titleFs = makeFs(c, 11, "semibold", "textMuted", "LEFT")
+		c.titleFs:SetPoint("TOPLEFT", c, "TOPLEFT", 14, -12)
+		c.titleFs:SetPoint("TOPRIGHT", c, "TOPRIGHT", -14, -12)
+		c.titleFs:SetText(sp.title)
+		c.valueFs = makeFs(c, 16, "semibold", "text", "LEFT")
+		c.valueFs:SetPoint("TOPLEFT", c, "TOPLEFT", 14, -34)
+		c.valueFs:SetPoint("TOPRIGHT", c, "TOPRIGHT", -14, -34)
+		c.valueFs:SetText("--")
+		c.subFs = makeFs(c, 10, "regular", "textSecondary", "LEFT")
+		c.subFs:SetPoint("TOPLEFT", c, "TOPLEFT", 14, -60)
+		c.subFs:SetPoint("BOTTOMRIGHT", c, "BOTTOMRIGHT", -14, 10)
+		if c.subFs.SetJustifyV then c.subFs:SetJustifyV("TOP") end
+		if c.subFs.SetWordWrap then c.subFs:SetWordWrap(true) end
+		c.subFs:SetText("")
+		v2.healthCards[i] = c
+	end
 
 	-- 2. Collapsed-by-default Terminal / Advanced Drawer (PowerShell & Linux/macOS CLI commands)
 	local advToggleBtn = createButton(frame, "Terminal / Advanced >", 172, 24, {
@@ -1777,7 +1940,7 @@ local function buildSetupV2View(parent)
 
 	local function makeCopyRowV2(card, yOff, labelText, btnVariant)
 		local isPrimary = (btnVariant == "primary")
-		local lbl = makeFs(card, 11, "semibold", isPrimary and "textGold" or "textMuted")
+		local lbl = makeFs(card, 11, "semibold", isPrimary and "gold" or "textMuted")
 		lbl:SetPoint("TOPLEFT", card, "TOPLEFT", 14, yOff)
 		lbl:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, yOff)
 		lbl:SetText(labelText)
@@ -1808,7 +1971,7 @@ local function buildSetupV2View(parent)
 	winCard:SetPoint("TOPLEFT", advPanel, "TOPLEFT", 0, 0)
 	winCard:SetPoint("BOTTOMLEFT", advPanel, "BOTTOMLEFT", 0, 0)
 	winCard:SetWidth(460)
-	addCardAccent(winCard, 0.30, 0.66, 0.96, 0.85)
+	createCardTopAccent(winCard, "accentBlue", 0.85)
 	v2.winCard = winCard
 
 	local winTitle = makeFs(winCard, 13, "semibold", "text")
@@ -1843,7 +2006,7 @@ local function buildSetupV2View(parent)
 	unixCard:SetPoint("TOPLEFT", winCard, "TOPRIGHT", 10, 0)
 	unixCard:SetPoint("TOPRIGHT", advPanel, "TOPRIGHT", 0, 0)
 	unixCard:SetPoint("BOTTOMRIGHT", advPanel, "BOTTOMRIGHT", 0, 0)
-	addCardAccent(unixCard, 0.30, 0.66, 0.96, 0.85)
+	createCardTopAccent(unixCard, "accentBlue", 0.85)
 	v2.unixCard = unixCard
 
 	local unixTitle = makeFs(unixCard, 13, "semibold", "text")
@@ -1875,15 +2038,19 @@ local function buildSetupV2View(parent)
 
 	local function applyDrawerLayout()
 		local open = v2.advExpanded == true
+		local showHealth = (not open) and isSyncInSync()
 		stTitle:ClearAllPoints()
 		stBody:ClearAllPoints()
 		stFeed:ClearAllPoints()
+		advToggleBtn:ClearAllPoints()
 		if open then
 			statusCard:SetHeight(72)
 			orbWrap:Hide()
 			installBtn:Hide()
+			updateAppBtn:Hide()
 			stepRow:Hide()
 			downloadRow:Hide()
+			healthRow:Hide()
 			stTitle:SetJustifyH("LEFT")
 			applyFont(stTitle, 13, "semibold")
 			stTitle:SetPoint("TOPLEFT", statusCard, "TOPLEFT", 14, -8)
@@ -1896,6 +2063,7 @@ local function buildSetupV2View(parent)
 			stFeed:SetJustifyH("LEFT")
 			stFeed:SetPoint("BOTTOMLEFT", statusCard, "BOTTOMLEFT", 14, 6)
 			stFeed:SetPoint("BOTTOMRIGHT", statusCard, "BOTTOMRIGHT", -14, 6)
+			advToggleBtn:SetPoint("TOPLEFT", statusCard, "BOTTOMLEFT", 0, -10)
 			setButtonLabel(advToggleBtn, "Terminal / Advanced v")
 			advPanel:Show()
 		else
@@ -1912,6 +2080,13 @@ local function buildSetupV2View(parent)
 			stFeed:SetJustifyH("CENTER")
 			stFeed:SetPoint("BOTTOMLEFT", statusCard, "BOTTOMLEFT", 14, 10)
 			stFeed:SetPoint("BOTTOMRIGHT", statusCard, "BOTTOMRIGHT", -14, 10)
+			if showHealth then
+				healthRow:Show()
+				advToggleBtn:SetPoint("TOPLEFT", healthRow, "BOTTOMLEFT", 0, -10)
+			else
+				healthRow:Hide()
+				advToggleBtn:SetPoint("TOPLEFT", statusCard, "BOTTOMLEFT", 0, -10)
+			end
 			setButtonLabel(advToggleBtn, "Terminal / Advanced >")
 			advPanel:Hide()
 		end
@@ -1927,9 +2102,21 @@ local function buildSetupV2View(parent)
 		if w <= 0 then w = 1000 end
 		local halfW = max(320, floor((w - 10) / 2))
 		winCard:SetWidth(halfW)
+		if v2.healthCards and #v2.healthCards == 3 then
+			local gap = 10
+			local cw = max(180, floor((w - gap * 2) / 3))
+			for i, c in ipairs(v2.healthCards) do
+				c:ClearAllPoints()
+				c:SetPoint("TOPLEFT", healthRow, "TOPLEFT", (i - 1) * (cw + gap), 0)
+				c:SetSize(i == 3 and max(180, w - (cw + gap) * 2) or cw, 112)
+			end
+		end
 	end
 
-	local function tintOrb(r, g, b)
+	local function tintOrb(colorKey, pal)
+		local p = pal or getPal()
+		local col = p[colorKey] or p.accentBlue or { 0.24, 0.64, 0.98 }
+		local r, g, b = col[1] or 0.24, col[2] or 0.64, col[3] or 0.98
 		if v2.orbHalo and v2.orbHalo.SetVertexColor then
 			v2.orbHalo:SetVertexColor(r, g, b, 0.22)
 		end
@@ -1938,6 +2125,9 @@ local function buildSetupV2View(parent)
 		end
 		if v2.orbDot and v2.orbDot.SetVertexColor then
 			v2.orbDot:SetVertexColor(r, g, b, 1.0)
+		end
+		if v2.heroAccentEntry then
+			v2.heroAccentEntry.key = colorKey
 		end
 		if v2.heroAccent and v2.heroAccent.SetColorTexture then
 			v2.heroAccent:SetColorTexture(r, g, b, 0.90)
@@ -1958,52 +2148,86 @@ local function buildSetupV2View(parent)
 
 		local statusTag
 		if not installed then
+			v2.updateAppBtn:Hide()
+			v2.installBtn:SetWidth(168)
 			if ns.snapshotCleared == true then
-				tintOrb(0.24, 0.64, 0.98)
+				tintOrb("accentBlue", pal)
 				v2.stTitle:SetText(colorHex("hexBlue", "Database Cleared", pal))
 				v2.stBody:SetText("Price data was cleared (add-on kept intact). Open MerchantMasterSync and click Sync Now, then type /reload in WoW.")
 				setButtonLabel(v2.installBtn, "Download App")
 				if v2.installBtn.SetVariant then v2.installBtn:SetVariant("secondary") end
 				statusTag = colorHex("hexBlue", "Cleared - Click Sync Now", pal)
 			elseif addonState == "unloaded" then
-				tintOrb(0.96, 0.62, 0.14)
+				tintOrb("accentOrange", pal)
 				v2.stTitle:SetText(colorHex("hexWarning", "Restart WoW to Load", pal))
 				v2.stBody:SetText("MerchantMaster_Snapshots is enabled on disk, but WoW needs a full game restart (not just /reload) to load a newly added pack.")
 				setButtonLabel(v2.installBtn, "Download App")
 				if v2.installBtn.SetVariant then v2.installBtn:SetVariant("secondary") end
 				statusTag = colorHex("hexWarning", "Restart WoW Required", pal)
 			elseif addonState == "disabled" then
-				tintOrb(0.96, 0.62, 0.14)
+				tintOrb("accentOrange", pal)
 				v2.stTitle:SetText(colorHex("hexWarning", "Enable Pack in WoW", pal))
 				v2.stBody:SetText("SnapshotData.lua is on disk, but MerchantMaster_Snapshots is unchecked in Esc -> AddOns. Check it and click Reload UI.")
 				setButtonLabel(v2.installBtn, "Download App")
 				if v2.installBtn.SetVariant then v2.installBtn:SetVariant("secondary") end
 				statusTag = colorHex("hexWarning", "Unchecked in Esc -> AddOns", pal)
 			else
-				tintOrb(0.24, 0.64, 0.98)
+				tintOrb("accentBlue", pal)
 				v2.stTitle:SetText("MerchantMasterSync")
-				v2.stBody:SetText("Automatic hourly Auction House prices - no API key, no terminal needed.")
+				v2.stBody:SetText("Hourly Auction House snapshots via GitHub (desktop app checks every 15m) - no API key, no terminal needed.")
 				setButtonLabel(v2.installBtn, "Install")
 				if v2.installBtn.SetVariant then v2.installBtn:SetVariant("primary") end
 				statusTag = colorHex("hexBlue", "Ready to Install", pal)
 			end
 		else
-			tintOrb(0.19, 0.82, 0.35)
+			tintOrb("accentGreen", pal)
 			v2.stTitle:SetText(colorHex("hexGreen", "In-Sync", pal))
 			local sys = v2._lastSys
+			local pollMin = (sys and tonumber(sys.intervalMin)) or 15
+			local diskTotal = 0
 			if sys then
-				local diskTotal = max(((tonumber(sys.dbBytes) or 0) + (tonumber(sys.walBytes) or 0) + (tonumber(sys.shmBytes) or 0) + (tonumber(sys.logBytes) or 0)), tonumber(sys.localDataDirBytes) or 0) + (tonumber(sys.exportBytes) or 0)
-				v2.stBody:SetText(format("Snapshots: %s  |  Disk: %s  |  Every %dm  |  Last Sync: %s",
-					CE.FormatInt(sys.totalRuns or 0), CE.FormatBytes(diskTotal), sys.intervalMin or 15, CE.FormatTimestamp(sys.exportedAt)))
+				diskTotal = max(((tonumber(sys.dbBytes) or 0) + (tonumber(sys.walBytes) or 0) + (tonumber(sys.shmBytes) or 0) + (tonumber(sys.logBytes) or 0)), tonumber(sys.localDataDirBytes) or 0) + (tonumber(sys.exportBytes) or 0)
+				v2.stBody:SetText(format("Snapshots: %s  |  Disk: %s  |  Checks every %dm (hourly feed)  |  Last Sync: %s",
+					CE.FormatInt(sys.totalRuns or 0), CE.FormatBytes(diskTotal), pollMin, CE.FormatTimestamp(sys.exportedAt)))
 			else
-				v2.stBody:SetText("Automatic hourly Auction House prices are in-sync.")
+				v2.stBody:SetText("Hourly Auction House snapshots via GitHub are in-sync (desktop app checks every 15m).")
 			end
-			setButtonLabel(v2.installBtn, "Download App")
-			if v2.installBtn.SetVariant then v2.installBtn:SetVariant("secondary") end
 			if bgMode ~= "local" then
-				statusTag = colorHex("hexGreen", "In-Sync", pal) .. "  |  " .. colorHex("hexMuted", "Select in Settings -> Database Price Information", pal)
+				v2.installBtn:SetWidth(214)
+				setButtonLabel(v2.installBtn, "Use as Active Price Source")
+				if v2.installBtn.SetVariant then v2.installBtn:SetVariant("primary") end
+				statusTag = colorHex("hexGreen", "In-Sync", pal) .. "  |  " .. colorHex("hexWarning", "Click above to activate", pal)
 			else
-				statusTag = colorHex("hexGreen", "In-Sync", pal)
+				v2.installBtn:SetWidth(196)
+				setButtonLabel(v2.installBtn, "Active Price Source")
+				if v2.installBtn.SetVariant then v2.installBtn:SetVariant("secondary") end
+				statusTag = colorHex("hexGreen", "In-Sync (Active)", pal)
+			end
+			if not v2.advExpanded then
+				v2.updateAppBtn:Show()
+			else
+				v2.updateAppBtn:Hide()
+			end
+
+			-- Populate 3 Sync Health Summary cards
+			local econ = (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey) or "Normal-Horde"
+			local meta = ns.Pricing and type(ns.Pricing.GetSnapshotMeta) == "function" and ns.Pricing.GetSnapshotMeta(econ) or nil
+			if v2.healthCards and #v2.healthCards == 3 then
+				local c1, c2, c3 = v2.healthCards[1], v2.healthCards[2], v2.healthCards[3]
+				c1.valueFs:SetText(bgMode == "local" and colorHex("hexGreen", "Active Source", pal) or colorHex("hexWarning", "Standby", pal))
+				c1.subFs:SetText(format("Hourly GitHub feed | Checks every %dm\nLast export: %s",
+					pollMin, sys and CE.FormatTimestamp(sys.exportedAt) or (meta and CE.FormatTimestamp(meta.updatedAt) or "Loaded")))
+				local itemCount = (meta and tonumber(meta.itemCount)) or 0
+				local heatCount = (meta and tonumber(meta.heatmapCount)) or 0
+				local snapRuns = (sys and tonumber(sys.totalRuns)) or 0
+				c2.valueFs:SetText(CE.FormatInt(itemCount) .. " items")
+				c2.subFs:SetText(format("7x24 Heatmaps: %s | Snapshots: %s\nEconomy: %s",
+					CE.FormatInt(heatCount), CE.FormatInt(snapRuns), tostring(econ)))
+				c3.valueFs:SetText(diskTotal > 0 and CE.FormatBytes(diskTotal) or "In Memory")
+				c3.subFs:SetText(sys and format("SQLite: %s | Export: %s\nRegion: %s",
+					CE.FormatBytes((tonumber(sys.dbBytes) or 0) + (tonumber(sys.walBytes) or 0) + (tonumber(sys.shmBytes) or 0)),
+					CE.FormatBytes(tonumber(sys.exportBytes) or 0),
+					tostring(sys.region or "eu"):upper()) or "Snapshot pack loaded into WoW.")
 			end
 		end
 
@@ -2017,7 +2241,7 @@ local function buildSetupV2View(parent)
 				v2.stepRow:Show()
 			elseif installed then
 				v2.downloadRow:Hide()
-				v2.stepRow:SetText("Checks GitHub every 15m and updates prices automatically when WoW reloads.")
+				v2.stepRow:SetText("Hourly GitHub feed; desktop app checks every 15m and updates prices automatically on /reload.")
 				v2.stepRow:Show()
 			else
 				v2.downloadRow:Hide()
@@ -2026,6 +2250,7 @@ local function buildSetupV2View(parent)
 		end
 
 		v2.stFeed:SetText("Public Feed: JustBenji/MerchantMaster-SnapshotData (tag: snapshots-live)  |  " .. statusTag)
+		v2.layout()
 	end
 
 	function v2.refresh()
@@ -2077,13 +2302,7 @@ local function buildSettingsView(parent)
 	dbPriceCard:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
 	dbPriceCard:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
 	dbPriceCard:SetHeight(176)
-	do
-		local bar = dbPriceCard:CreateTexture(nil, "ARTWORK", nil, 2)
-		bar:SetPoint("TOPLEFT", dbPriceCard, "TOPLEFT", 2, -1)
-		bar:SetPoint("TOPRIGHT", dbPriceCard, "TOPRIGHT", -2, -1)
-		bar:SetHeight(2)
-		bar:SetColorTexture(0.24, 0.72, 0.98, 0.90)
-	end
+	createCardTopAccent(dbPriceCard, "accentBlue", 0.72)
 	sv.dbPriceCard = dbPriceCard
 
 	local dbPriceTitle = makeFs(dbPriceCard, 13, "semibold", "text")
@@ -2183,7 +2402,7 @@ local function buildSettingsView(parent)
 				key = "local",
 				y = -102,
 				label = "MerchantMasterSync",
-				desc = "Pull in the latest price data + historical data (Refresh is 1x per hour)",
+				desc = "Hourly Auction House snapshots + historical data via GitHub (desktop app checks every 15m)",
 			},
 		}
 		for _, def in ipairs(dbModeDefs) do
@@ -2357,14 +2576,15 @@ local function buildSettingsView(parent)
 			end
 		end)
 
-	addCheck(leftCard, -120, "Don't open automatically with the Auction House",
-		"AH Auto-Open Guard", {
-			"When checked, opening the Auction House will NOT automatically pop open MerchantMaster's main window.",
+	local autoOpenAhCheck = addCheck(leftCard, -120, "Open automatically with the Auction House",
+		"Auto-Open at Auction House", {
+			"When checked, opening the Auction House automatically opens MerchantMaster's main window.",
 		},
-		function() return _G.MerchantMasterDB and _G.MerchantMasterDB.hideWithAH == true end,
+		function() return not (_G.MerchantMasterDB and _G.MerchantMasterDB.hideWithAH == true) end,
 		function(on)
-			_G.MerchantMasterDB.hideWithAH = on
-			if ns.app and ns.app.ui and ns.app.ui.hideWithAH then ns.app.ui.hideWithAH:SetChecked(on) end
+			_G.MerchantMasterDB.hideWithAH = not on
+			_G.MerchantMasterDB.autoOpenAtAH = on
+			if ns.app and ns.app.ui and ns.app.ui.hideWithAH then ns.app.ui.hideWithAH:SetChecked(not on) end
 		end)
 
 	addCheck(leftCard, -152, "Deduct 5% Auction House cut from Crafting Profit",
@@ -2377,9 +2597,9 @@ local function buildSettingsView(parent)
 			if ns.app and ns.app.refresh then ns.app.refresh() end
 		end)
 
-	local coldFilterCheck = addCheck(leftCard, -184, "Leveling guide: Smart filter not to use cold items (< 0.05x Hotness)",
-		"Leveling guide: Smart filter not to use cold items", {
-			"When checked, Professor Leveling Smart mode blocks Cold (< 0.05x Hotness) crafts from AH resale valuation and falls back to Vendor/DE.",
+	local coldFilterCheck = addCheck(leftCard, -184, "Leveling guide: Smart filter skips cold items (< 0.05x Hotness)",
+		"Leveling guide: Smart filter skips cold items", {
+			"When checked, Professor Leveling Smart mode skips Cold (< 0.05x Hotness) crafts from AH resale valuation and falls back to Vendor/DE.",
 			"Uncheck to permit a small demand-capped AH resale allowance on Cold leveling crafts.",
 		},
 		function() return not _G.MerchantMasterDB or _G.MerchantMasterDB.smartFilterColdItems ~= false end,
@@ -2483,7 +2703,15 @@ local function buildSettingsView(parent)
 			if ns.app and ns.app.setCraftableAllChars then ns.app.setCraftableAllChars(on) end
 		end)
 
-	addCheck(rightCard, -184, "Show Waylaid Crate cost & reputation tooltip on hover",
+	local rTipSep = createSeparator(rightCard)
+	rTipSep:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -176)
+	rTipSep:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -12, -176)
+
+	local rTipTitle = makeFs(rightCard, 11, "semibold", "textMuted")
+	rTipTitle:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -186)
+	rTipTitle:SetText("QUICK HOVER TOOLTIPS (FULL OPTIONS IN TOOLTIP SETUP)")
+
+	addCheck(rightCard, -206, "Show Waylaid Crate cost & reputation tooltip on hover",
 		"Waylaid Crate Tooltips", {
 			"Adds cheapest fill options, Shopping List cost, and reputation/favor reward details when hovering Waylaid Crates.",
 		},
@@ -2492,7 +2720,7 @@ local function buildSettingsView(parent)
 			if ns.app and ns.app.setCrateTooltips then ns.app.setCrateTooltips(on) end
 		end)
 
-	addCheck(rightCard, -216, "Show Craft Cost in item tooltips",
+	addCheck(rightCard, -236, "Show Craft Cost in item tooltips",
 		"Tooltip: Craft Cost", {
 			"Shows reagent craft cost for known/catalog items right inside WoW item hover tooltips.",
 		},
@@ -2501,7 +2729,7 @@ local function buildSettingsView(parent)
 			if ns.app and ns.app.setTooltipCraftCost then ns.app.setTooltipCraftCost(on) end
 		end)
 
-	addCheck(rightCard, -248, "Show Disenchant Value in item tooltips",
+	addCheck(rightCard, -266, "Show Disenchant Value in item tooltips",
 		"Tooltip: Disenchant Value", {
 			"Shows expected Disenchant value for BoE/BoP gear inside WoW item hover tooltips.",
 		},
@@ -2519,6 +2747,7 @@ local function buildSettingsView(parent)
 		econBtn = econBtn,
 		sourceBtn = sourceBtn,
 		minimapCheck = minimapCheck,
+		autoOpenAhCheck = autoOpenAhCheck,
 		coldFilterCheck = coldFilterCheck,
 		mailShortcutBtn = mailShortcutBtn,
 		tooltipShortcutBtn = tooltipShortcutBtn,
@@ -2541,7 +2770,15 @@ local function buildSettingsView(parent)
 	function sv.layout()
 		local w = (frame.GetWidth and frame:GetWidth()) or 1000
 		if w <= 0 then w = 1000 end
-		leftCard:SetWidth(max(420, floor((w - 10) * 0.50)))
+		local leftW = max(420, floor((w - 10) * 0.50))
+		leftCard:SetWidth(leftW)
+		local btnW = max(140, floor((leftW - 36) / 2))
+		econBtn:SetWidth(btnW)
+		sourceBtn:SetWidth(max(140, leftW - 36 - btnW))
+		local shortcutSpace = leftW - 36
+		local mailW = min(210, max(160, floor(shortcutSpace * 0.55)))
+		mailShortcutBtn:SetWidth(mailW)
+		tooltipShortcutBtn:SetWidth(max(120, min(168, shortcutSpace - mailW)))
 	end
 
 	function sv.refresh()
@@ -2883,7 +3120,7 @@ local function buildMailView(parent)
 		})
 
 	local safetyCaption = makeFs(rightCard, 11, "regular", "textSecondary")
-	safetyCaption:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 40, -210)
+	safetyCaption:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -210)
 	safetyCaption:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -210)
 	if safetyCaption.SetWordWrap then safetyCaption:SetWordWrap(true) end
 	safetyCaption:SetText("Gold-only or text-only mail sends without a popup.")
@@ -2912,11 +3149,11 @@ local function buildMailView(parent)
 	prevStatusFs:SetPoint("TOPRIGHT", previewCard, "TOPRIGHT", -10, -8)
 	mv.prevStatusFs = prevStatusFs
 
-	for i = 1, 5 do
+	for i = 1, 6 do
 		local chip = CreateFrame("Frame", nil, previewCard)
 		chip:SetHeight(32)
-		chip:SetPoint("TOPLEFT", previewCard, "TOPLEFT", 10, -(28 + (i - 1) * 35))
-		chip:SetPoint("TOPRIGHT", previewCard, "TOPRIGHT", -10, -(28 + (i - 1) * 35))
+		chip:SetPoint("TOPLEFT", previewCard, "TOPLEFT", 10, -(26 + (i - 1) * 34))
+		chip:SetPoint("TOPRIGHT", previewCard, "TOPRIGHT", -10, -(26 + (i - 1) * 34))
 		local cbg = chip:CreateTexture(nil, "BACKGROUND")
 		if cbg.SetAllPoints then cbg:SetAllPoints(chip) else cbg:SetPoint("TOPLEFT", chip, "TOPLEFT", 0, 0) end
 		chip.bg = cbg
@@ -2959,7 +3196,10 @@ local function buildMailView(parent)
 		local list = isSample and SAMPLE_PREVIEW or liveEntries
 
 		if mv.previewModeFs then
-			mv.previewModeFs:SetText(isSample and "Sample preview (0 saved)" or format("%d saved preset(s)", #liveEntries))
+			local extraCount = (not isSample and #liveEntries > #mv.previewChips) and (#liveEntries - #mv.previewChips) or 0
+			mv.previewModeFs:SetText(isSample and "Sample preview (0 saved)"
+				or (extraCount > 0 and format("%d saved preset(s) (+%d more)", #liveEntries, extraCount)
+					or format("%d saved preset(s)", #liveEntries)))
 		end
 		if mv.prevStatusFs then
 			if disp.warnUnsaved then
@@ -3145,7 +3385,7 @@ local TOOLTIP_SECTIONS = {
 		items = {
 			{ key = "ttMarketEnabled", label = "Show Market & Pricing section", tip = "Master switch for live AH and market price lines in item hover tooltips." },
 			{ key = "ttMinBuyout",     label = "Min Buyout (AH lowest)", indent = true, parentKey = "ttMarketEnabled", tip = "Shows the lowest current Auction House buyout price." },
-			{ key = "ttMarketValue",   label = "Market Value (14d / Region)", indent = true, parentKey = "ttMarketEnabled", tip = "Shows historical or snapshot Market Value alongside Min Buyout." },
+			{ key = "ttMarketValue",   label = "Market Value (7d)", indent = true, parentKey = "ttMarketEnabled", tip = "Shows historical or snapshot 7d Market Value alongside Min Buyout." },
 			{ key = "ttListedCount",   label = "Listed count & scan age", indent = true, parentKey = "ttMarketEnabled", tip = "Shows active AH listing count and how recently prices were scanned." },
 			{ key = "ttVendorSell",    label = "Vendor Sell price", indent = true, parentKey = "ttMarketEnabled", tip = "Shows MerchantMaster vendor sell reference line inside the Market section." },
 		},
@@ -3352,18 +3592,19 @@ local function buildTooltipsView(parent)
 	end
 
 	-- -----------------------------------------------------------------------------------------------
-	-- Top Global Options Bar (height 48px)
+	-- Top Global Options Bar (2 clean anchored rows, height 68px, zero horizontal collision)
 	-- -----------------------------------------------------------------------------------------------
 	local topBar = createSurfaceCard(frame, "glass_r12", "cardBg")
 	topBar:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
 	topBar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
-	topBar:SetHeight(48)
+	topBar:SetHeight(68)
 	tv.topBar = topBar
 
+	-- Row 1: Master Toggle (left) + Presets (right)
 	local masterCheck = createCheck(topBar, "Enable MM Tooltips", 11, function(_, on)
 		setPref("ttEnabled", on)
 	end)
-	masterCheck:SetPoint("LEFT", topBar, "LEFT", 12, 0)
+	masterCheck:SetPoint("TOPLEFT", topBar, "TOPLEFT", 12, -10)
 	attachTooltip(masterCheck, "Enable MerchantMaster Tooltips", {
 		"Master switch for all MerchantMaster item tooltip additions.",
 		"Turn off to hide Market, Crafting, Disenchant, Accounting, Inventory, and Crate tooltip lines.",
@@ -3371,76 +3612,10 @@ local function buildTooltipsView(parent)
 	tv.checks.ttEnabled = masterCheck
 	tv.checkMeta.ttEnabled = { key = "ttEnabled", isMaster = true }
 
-	local vDiv1 = topBar:CreateTexture(nil, "ARTWORK")
-	vDiv1:SetSize(1, 24)
-	vDiv1:SetPoint("LEFT", topBar, "LEFT", 174, 0)
-	state.themedSeparators[#state.themedSeparators + 1] = vDiv1
-
-	local fmtLbl = makeFs(topBar, 10, "semibold", "textSecondary")
-	fmtLbl:SetPoint("LEFT", vDiv1, "RIGHT", 6, 0)
-	fmtLbl:SetText("Price:")
-
-	do
-		local fmtSpecs = {
-			{ key = "colored", label = "Colored Text", w = 82 },
-			{ key = "icons",   label = "Coin Icons",   w = 72 },
-		}
-		local prev = fmtLbl
-		for idx, sp in ipairs(fmtSpecs) do
-			local b = createButton(topBar, sp.label, sp.w, 22, { variant = "secondary", pill = true, fontSize = 10 })
-			b:SetPoint("LEFT", prev, "RIGHT", idx == 1 and 6 or 4, 0)
-			local fk = sp.key
-			b:SetScript("OnClick", function()
-				setPref("ttPriceFormat", fk)
-			end)
-			attachTooltip(b, "Tooltip Price Format: " .. sp.label, {
-				fk == "icons"
-					and "Renders WoW gold, silver, and copper coin textures inside tooltips."
-					or "Renders compact colored g / s / c letters inside tooltips.",
-			})
-			tv.formatBtns[fk] = b
-			prev = b
-		end
-	end
-
-	local vDiv2 = topBar:CreateTexture(nil, "ARTWORK")
-	vDiv2:SetSize(1, 24)
-	vDiv2:SetPoint("LEFT", tv.formatBtns.icons, "RIGHT", 6, 0)
-	state.themedSeparators[#state.themedSeparators + 1] = vDiv2
-
-	local modLbl = makeFs(topBar, 10, "semibold", "textSecondary")
-	modLbl:SetPoint("LEFT", vDiv2, "RIGHT", 6, 0)
-	modLbl:SetText("Modifier:")
-
-	do
-		local modSpecs = {
-			{ key = "none",  label = "Always", w = 50 },
-			{ key = "shift", label = "Shift",  w = 42 },
-			{ key = "alt",   label = "Alt",    w = 36 },
-			{ key = "ctrl",  label = "Ctrl",   w = 40 },
-		}
-		local prev = modLbl
-		for idx, sp in ipairs(modSpecs) do
-			local b = createButton(topBar, sp.label, sp.w, 22, { variant = "secondary", pill = true, fontSize = 10 })
-			b:SetPoint("LEFT", prev, "RIGHT", idx == 1 and 6 or 4, 0)
-			local mk = sp.key
-			b:SetScript("OnClick", function()
-				setPref("ttModifier", mk)
-			end)
-			attachTooltip(b, "Tooltip Modifier: " .. sp.label, {
-				mk == "none"
-					and "Always shows MerchantMaster tooltip lines on hover (hold Shift to multiply by stack size)."
-					or ("Only displays MerchantMaster tooltip lines while holding " .. sp.label .. "."),
-			})
-			tv.modBtns[mk] = b
-			prev = b
-		end
-	end
-
-	-- Right-aligned Preset buttons: All On, Compact, Reset
+	-- Right-aligned Preset buttons on Row 1: All On, Compact, Reset
 	do
 		local resetBtn = createButton(topBar, "Reset", 54, 22, { variant = "secondary", fontSize = 10 })
-		resetBtn:SetPoint("RIGHT", topBar, "RIGHT", -12, 0)
+		resetBtn:SetPoint("TOPRIGHT", topBar, "TOPRIGHT", -12, -9)
 		resetBtn:SetScript("OnClick", function() applyPreset("reset") end)
 		attachTooltip(resetBtn, "Reset Tooltip Defaults", { "Restores all tooltip options to MerchantMaster's recommended defaults." })
 		tv.presetBtns.reset = resetBtn
@@ -3461,6 +3636,73 @@ local function buildTooltipsView(parent)
 		preLbl:SetPoint("RIGHT", allBtn, "LEFT", -6, 0)
 		preLbl:SetText("Presets:")
 		tv.presetLbl = preLbl
+	end
+
+	-- Subtle row divider between Row 1 and Row 2
+	local rowDiv = createSeparator(topBar)
+	rowDiv:SetPoint("TOPLEFT", topBar, "TOPLEFT", 12, -35)
+	rowDiv:SetPoint("TOPRIGHT", topBar, "TOPRIGHT", -12, -35)
+
+	-- Row 2: Price Format + Modifier pills (left-to-right relative anchoring, fits < 520px)
+	local fmtLbl = makeFs(topBar, 10, "semibold", "textSecondary")
+	fmtLbl:SetPoint("TOPLEFT", topBar, "TOPLEFT", 14, -44)
+	fmtLbl:SetText("Price:")
+
+	do
+		local fmtSpecs = {
+			{ key = "colored", label = "Colored Text", w = 84 },
+			{ key = "icons",   label = "Coin Icons",   w = 74 },
+		}
+		local prev = fmtLbl
+		for idx, sp in ipairs(fmtSpecs) do
+			local b = createButton(topBar, sp.label, sp.w, 22, { variant = "secondary", pill = true, fontSize = 10 })
+			b:SetPoint("LEFT", prev, "RIGHT", idx == 1 and 6 or 4, 0)
+			local fk = sp.key
+			b:SetScript("OnClick", function()
+				setPref("ttPriceFormat", fk)
+			end)
+			attachTooltip(b, "Tooltip Price Format: " .. sp.label, {
+				fk == "icons"
+					and "Renders WoW gold, silver, and copper coin textures inside tooltips."
+					or "Renders compact colored g / s / c letters inside tooltips.",
+			})
+			tv.formatBtns[fk] = b
+			prev = b
+		end
+	end
+
+	local vDiv2 = topBar:CreateTexture(nil, "ARTWORK")
+	vDiv2:SetSize(1, 18)
+	vDiv2:SetPoint("LEFT", tv.formatBtns.icons, "RIGHT", 10, 0)
+	state.themedSeparators[#state.themedSeparators + 1] = vDiv2
+
+	local modLbl = makeFs(topBar, 10, "semibold", "textSecondary")
+	modLbl:SetPoint("LEFT", vDiv2, "RIGHT", 10, 0)
+	modLbl:SetText("Modifier:")
+
+	do
+		local modSpecs = {
+			{ key = "none",  label = "Always", w = 52 },
+			{ key = "shift", label = "Shift",  w = 44 },
+			{ key = "alt",   label = "Alt",    w = 38 },
+			{ key = "ctrl",  label = "Ctrl",   w = 42 },
+		}
+		local prev = modLbl
+		for idx, sp in ipairs(modSpecs) do
+			local b = createButton(topBar, sp.label, sp.w, 22, { variant = "secondary", pill = true, fontSize = 10 })
+			b:SetPoint("LEFT", prev, "RIGHT", idx == 1 and 6 or 4, 0)
+			local mk = sp.key
+			b:SetScript("OnClick", function()
+				setPref("ttModifier", mk)
+			end)
+			attachTooltip(b, "Tooltip Modifier: " .. sp.label, {
+				mk == "none"
+					and "Always shows MerchantMaster tooltip lines on hover (hold Shift for details & stack size)."
+					or ("Only displays MerchantMaster tooltip lines while holding " .. sp.label .. "."),
+			})
+			tv.modBtns[mk] = b
+			prev = b
+		end
 	end
 
 	-- -----------------------------------------------------------------------------------------------
@@ -4607,7 +4849,7 @@ end
 
 local function buildDataView(parent)
 	local frame = CreateFrame("Frame", nil, parent)
-	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -34)
+	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -62)
 	frame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
 
 	local dv = {
@@ -4880,16 +5122,20 @@ end
 ---------------------------------------------------------------------------------------------------
 
 local function buildSubTabBar(root)
+	-- Consolidated 6-tab primary strip (< 560px) keeping Settings -> Mail -> Tooltip Setup order
 	local defs = {
-		{ key = "console_overview", label = "Overview", width = 60, hint = "Addon RAM, SavedVariables, Live AH scans & health" },
-		{ key = "console_database", label = "Database", width = 62, hint = "WoW SavedVariables schema inspector" },
-		{ key = "console_perf", label = "Perf & Debug", width = 80, hint = "Opt-in runtime profiler & support debug bundle" },
+		{ key = "console_settings", label = "Settings", width = 58, hint = "Database Price Information, market, inventory scope & tooltips" },
+		{ key = "console_mail", label = "Mail", width = 42, hint = "Saved mail recipients, mailbox quick-pick buttons & send safety net" },
+		{ key = "console_tooltips", label = "Tooltip Setup", width = 88, hint = "Customize item tooltip sections, price format & live example preview" },
+		{ key = "console_ui", label = "Addon UI", width = 64, hint = "Window skins, dark/light mode, table styles & price formats with live preview" },
 		{ key = "console_setup2", label = "MerchantMasterSync", width = 132, hint = "MerchantMasterSync desktop app status & setup" },
-		{ key = "console_settings", label = "Settings", width = 56, hint = "Database Price Information, market, inventory scope & tooltips" },
-		{ key = "console_mail", label = "Mail", width = 38, hint = "Saved mail recipients, mailbox quick-pick buttons & send safety net" },
-		{ key = "console_tooltips", label = "Tooltip Setup", width = 80, hint = "Customize item tooltip sections, price format & live example preview" },
-		{ key = "console_ui", label = "Addon UI", width = 58, hint = "Window skins, dark/light mode, table styles & price formats with live preview" },
-		{ key = "console_data", label = "Data & Maintenance", width = 110, hint = "Cache clears, Ledger pruning, CSV export & slash commands" },
+		{ key = "console_overview", label = "System & Data", width = 98, hint = "Overview, Database, Perf & Debug, and Data & Maintenance" },
+	}
+	local sysDefs = {
+		{ key = "console_overview", label = "Overview", width = 68, hint = "Addon RAM, SavedVariables, Live AH scans & health" },
+		{ key = "console_database", label = "Database", width = 70, hint = "WoW SavedVariables schema inspector" },
+		{ key = "console_perf", label = "Perf & Debug", width = 88, hint = "Opt-in runtime profiler & support debug bundle" },
+		{ key = "console_data", label = "Data & Maintenance", width = 126, hint = "Cache clears, Ledger pruning, CSV export & slash commands" },
 	}
 	local function onSelect(key)
 		if ns.app and type(ns.app.setTab) == "function" then
@@ -4900,29 +5146,38 @@ local function buildSubTabBar(root)
 	end
 
 	local T = getTheme()
-	local bar
-	if T and type(T.CreateSubTabBar) == "function" then
-		bar = T.CreateSubTabBar(root, defs, onSelect)
-	else
-		bar = CreateFrame("Frame", nil, root)
-		bar:SetHeight(26)
-		bar.buttons = {}
-		local x = 4
-		for _, d in ipairs(defs) do
-			local b = createButton(bar, d.label, d.width, 20, { variant = "ghost", pill = true })
-			b:SetPoint("LEFT", bar, "LEFT", x, 0)
-			local k = d.key
-			b:SetScript("OnClick", function() onSelect(k) end)
-			bar.buttons[k] = b
-			x = x + d.width + 4
-		end
-		function bar:SetActiveKey(activeKey)
-			for k, btn in pairs(self.buttons) do
-				if btn.SetActive then btn:SetActive(k == activeKey) end
+	local function makeTabBar(tabDefs)
+		local b
+		if T and type(T.CreateSubTabBar) == "function" then
+			b = T.CreateSubTabBar(root, tabDefs, onSelect)
+		else
+			b = CreateFrame("Frame", nil, root)
+			b:SetHeight(26)
+			b.buttons = {}
+			local x = 4
+			for _, d in ipairs(tabDefs) do
+				local btn = createButton(b, d.label, d.width, 20, { variant = "ghost", pill = true })
+				btn:SetPoint("LEFT", b, "LEFT", x, 0)
+				local k = d.key
+				btn:SetScript("OnClick", function() onSelect(k) end)
+				b.buttons[k] = btn
+				x = x + d.width + 4
+			end
+			b.rightStart = x + 6
+			function b:SetActiveKey(activeKey)
+				for k, btn in pairs(self.buttons) do
+					if btn.SetActive then btn:SetActive(k == activeKey) end
+				end
 			end
 		end
+		b._defs = tabDefs
+		for _, btn in pairs(b.buttons or {}) do
+			attachMicroFeedback(btn)
+		end
+		return b
 	end
-	bar._defs = defs
+
+	local bar = makeTabBar(defs)
 	bar:SetPoint("TOPLEFT", root, "TOPLEFT", 0, 0)
 	bar:SetPoint("TOPRIGHT", root, "TOPRIGHT", 0, 0)
 
@@ -4934,12 +5189,18 @@ local function buildSubTabBar(root)
 	state.refreshBtn = refreshBtn
 
 	if T and type(T.CreateBadgePill) == "function" then
-		local pill = T.CreateBadgePill(bar, "Profiler OFF", "neutral", { height = 20, fontSize = 10 })
+		local pill = T.CreateBadgePill(bar, "Profiler OFF", "neutral", { height = 20, fontSize = 11 })
 		pill.frame:SetPoint("RIGHT", refreshBtn, "LEFT", -6, 0)
 		state.perfPill = pill
 	end
 
+	local sysBar = makeTabBar(sysDefs)
+	sysBar:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -4)
+	sysBar:SetPoint("TOPRIGHT", bar, "BOTTOMRIGHT", 0, -4)
+	sysBar:Hide()
+
 	state.subTabBar = bar
+	state.systemSubBar = sysBar
 end
 
 local function ensureBuilt()
@@ -5026,8 +5287,17 @@ function UI.Show(subTab)
 	end
 	state.activeSubTab = target
 	state.root:Show()
+	local isSystemTab = SYSTEM_TABS[target] == true
 	if state.subTabBar and state.subTabBar.SetActiveKey then
-		state.subTabBar:SetActiveKey(target)
+		state.subTabBar:SetActiveKey(isSystemTab and "console_overview" or target)
+	end
+	if state.systemSubBar then
+		if isSystemTab then
+			state.systemSubBar:Show()
+			if state.systemSubBar.SetActiveKey then state.systemSubBar:SetActiveKey(target) end
+		else
+			state.systemSubBar:Hide()
+		end
 	end
 	for k, v in pairs(viewMap()) do
 		if v and v.frame then
@@ -5074,6 +5344,12 @@ function UI.ApplyTheme()
 	for _, tex in ipairs(state.themedSeparators) do
 		if tex and tex.SetColorTexture then
 			tex:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.4)
+		end
+	end
+	for _, acc in ipairs(state.themedAccents or {}) do
+		if acc and acc.tex and acc.tex.SetColorTexture then
+			local col = pal[acc.key] or pal.accentBlue or { 0.24, 0.64, 0.98 }
+			acc.tex:SetColorTexture(col[1], col[2], col[3], acc.alpha or 0.85)
 		end
 	end
 	if state.dataView and state.dataView.actionStatusFs then

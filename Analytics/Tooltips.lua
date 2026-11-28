@@ -45,6 +45,7 @@ local DEFAULTS = {
     ttEnabled = true,
     ttPriceFormat = "colored",
     ttModifier = "none",
+    ttShiftDetails = false,
     -- Market & Pricing
     ttMarketEnabled = true,
     ttMinBuyout = true,
@@ -108,10 +109,59 @@ local LETTER_COPPER = "|cffeda55fc|r"
 
 local DIM_HEX = "|cff6b7380"
 
+local COMPACT_PRESET = {
+    ttEnabled = true,
+    ttShiftDetails = true,
+    ttMarketEnabled = true,
+    ttMinBuyout = true,
+    ttMarketValue = true,
+    ttListedCount = false,
+    ttVendorSell = false,
+    tooltipCraftCost = false,
+    ttCraftProfit = false,
+    tooltipDEValue = true,
+    ttDEArcaneSalvager = false,
+    tooltipDEBreakdown = false,
+    crateTooltips = true,
+    anTooltips = true,
+    ttAccSell = true,
+    ttAccBasis = false,
+    ttAccProfit = true,
+    ttAccLastSold = false,
+    ttAccSaleRate = false,
+    ttAccSlowing = true,
+    ttHideEmpty = true,
+    anTooltipInventory = true,
+    ttInvByChar = false,
+    ttInvHideZero = true,
+    ttInvCompact = true,
+}
+
+function TooltipPrefs.EnsureNewInstallDefaults(db)
+    db = db or _G.MerchantMasterDB
+    if type(db) ~= "table" or secretTable(db) then return false end
+    if db.ttDefaultsVersion ~= nil then return false end
+    -- Only seed compact defaults on truly unconfigured installs (preserve existing users/tests)
+    if db.anTooltips ~= nil or db.ttEnabled ~= nil or db.ttMarketEnabled ~= nil
+        or db.tooltipDEBreakdown ~= nil or db.ttInvByChar ~= nil then
+        return false
+    end
+    for k, v in pairs(COMPACT_PRESET) do
+        if db[k] == nil then
+            db[k] = v
+        end
+    end
+    db.ttDefaultsVersion = 2
+    return true
+end
+
 function TooltipPrefs.Get(key)
     local db = _G.MerchantMasterDB
     local raw = nil
     if type(db) == "table" and not secretTable(db) then
+        if db.ttDefaultsVersion == nil then
+            TooltipPrefs.EnsureNewInstallDefaults(db)
+        end
         raw = db[key]
     end
     if key == "ttPriceFormat" then
@@ -172,6 +222,7 @@ end
 local PRESETS = {
     all = {
         ttEnabled = true,
+        ttShiftDetails = false,
         ttMarketEnabled = true,
         ttMinBuyout = true,
         ttMarketValue = true,
@@ -196,32 +247,7 @@ local PRESETS = {
         ttInvHideZero = false,
         ttInvCompact = true,
     },
-    compact = {
-        ttEnabled = true,
-        ttMarketEnabled = true,
-        ttMinBuyout = true,
-        ttMarketValue = true,
-        ttListedCount = false,
-        ttVendorSell = false,
-        tooltipCraftCost = false,
-        ttCraftProfit = false,
-        tooltipDEValue = true,
-        ttDEArcaneSalvager = false,
-        tooltipDEBreakdown = false,
-        crateTooltips = true,
-        anTooltips = true,
-        ttAccSell = true,
-        ttAccBasis = false,
-        ttAccProfit = true,
-        ttAccLastSold = false,
-        ttAccSaleRate = false,
-        ttAccSlowing = true,
-        ttHideEmpty = true,
-        anTooltipInventory = true,
-        ttInvByChar = false,
-        ttInvHideZero = true,
-        ttInvCompact = true,
-    },
+    compact = COMPACT_PRESET,
 }
 
 function TooltipPrefs.ApplyPreset(name)
@@ -497,6 +523,9 @@ function TooltipPrefs.BuildPreviewLines(sampleKey)
     push("    Mainbank", formatInvCounts(1, 1, 0, 0, 0, invCompact), COLORS.alt, COLORS.headerRight, invByChar, false)
     push("    Crafter", formatInvCounts(0, 0, 0, 0, 1, invCompact), COLORS.alt, COLORS.headerRight, invByChar, false)
     push("    Bankalt", formatInvCounts(0, 0, 0, 0, 0, invCompact), COLORS.alt, COLORS.headerRight, invByChar and not invHideZero, false)
+    if master and TooltipPrefs.Get("ttShiftDetails") == true and TooltipPrefs.Get("ttModifier") == "none" then
+        push("  Shift for details", "(expands basis, rate & alts)", COLORS.muted, COLORS.muted, true, false)
+    end
 
     return { header = header, rows = rows }
 end
@@ -619,6 +648,7 @@ local function signature()
         tostring(TooltipPrefs.Get("ttEnabled")),
         tostring(TooltipPrefs.Get("ttPriceFormat")),
         tostring(TooltipPrefs.Get("ttModifier")),
+        tostring(TooltipPrefs.Get("ttShiftDetails")),
         tostring(TooltipPrefs.Get("anTooltips")),
         tostring(TooltipPrefs.Get("ttAccSell")),
         tostring(TooltipPrefs.Get("ttAccBasis")),
@@ -731,69 +761,82 @@ local function prepare(id, qty, shift)
     local cPos = COLORS.positive
     local cNeg = COLORS.negative
     local cSlow = COLORS.slowing
+    local cMuted = COLORS.muted
+
+    local shiftDetailsMode = (TooltipPrefs.Get("ttShiftDetails") == true) and (TooltipPrefs.Get("ttModifier") == "none")
+    local expandDetails = shiftDetailsMode and shift
 
     local showSell = TooltipPrefs.Get("ttAccSell") ~= false
-    local showBasis = TooltipPrefs.Get("ttAccBasis") ~= false
+    local showBasis = (TooltipPrefs.Get("ttAccBasis") ~= false) or expandDetails
     local showProfit = TooltipPrefs.Get("ttAccProfit") ~= false
-    local showLastSold = TooltipPrefs.Get("ttAccLastSold") ~= false
-    local showSaleRate = TooltipPrefs.Get("ttAccSaleRate") ~= false
+    local showLastSold = (TooltipPrefs.Get("ttAccLastSold") ~= false) or expandDetails
+    local showSaleRate = (TooltipPrefs.Get("ttAccSaleRate") ~= false) or expandDetails
     local showSlowing = TooltipPrefs.Get("ttAccSlowing") ~= false
     local hideEmpty = TooltipPrefs.Get("ttHideEmpty") ~= false
 
     local multiplier = shift and math.max(1, qty) or 1
-    add(tooltip, "MerchantMaster Accounting", shift and ("(x" .. tostring(multiplier) .. ")") or "(per 1)",
-        cH[1], cH[2], cH[3], cHR[1], cHR[2], cHR[3])
+    local accLines, invLines = {}, {}
+    local hasHiddenDetails = false
+    local function pushTo(buf, left, right, rL, gL, bL, rR, gR, bR)
+        buf[#buf + 1] = { left, right, rL, gL, bL, rR, gR, bR }
+    end
 
     if showSell then
         if avgSell then
-            add(tooltip, "  Avg Sell", money(avgSell * multiplier),
+            pushTo(accLines, "  Avg Sell", money(avgSell * multiplier),
                 cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
         end
         local minSell, maxSell = number(field(stats, "minSell")), number(field(stats, "maxSell"))
         if minSell and maxSell then
-            add(tooltip, "  Min / Max Sell", money(minSell * multiplier) .. " / " .. money(maxSell * multiplier),
+            pushTo(accLines, "  Min / Max Sell", money(minSell * multiplier) .. " / " .. money(maxSell * multiplier),
                 cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
         end
     end
 
     if showBasis then
         if avgBuy then
-            add(tooltip, "  Avg Buy", money(avgBuy * multiplier),
+            pushTo(accLines, "  Avg Buy", money(avgBuy * multiplier),
                 cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
         end
         if curBasis and (not hideEmpty or curBasis ~= 0) then
-            add(tooltip, "  Current Basis", money(curBasis * multiplier),
+            pushTo(accLines, "  Current Basis", money(curBasis * multiplier),
                 cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
         end
+    elseif shiftDetailsMode and (avgBuy or (curBasis and curBasis ~= 0)) then
+        hasHiddenDetails = true
     end
 
     if showProfit then
         avgProfit = avgProfit or number(field(stats, "avgProfit"))
         if avgProfit then
             local pc = avgProfit >= 0 and cPos or cNeg
-            add(tooltip, "  Avg Profit", money(avgProfit * multiplier, false),
+            pushTo(accLines, "  Avg Profit", money(avgProfit * multiplier, true),
                 cL[1], cL[2], cL[3], pc[1], pc[2], pc[3])
         end
     end
 
+    local lastSoldUnit = number(field(stats, "lastSoldUnit"))
     if showLastSold then
-        local lastSoldUnit = number(field(stats, "lastSoldUnit"))
         if lastSoldUnit then
-            add(tooltip, "  Last Sold", money(lastSoldUnit * multiplier),
+            pushTo(accLines, "  Last Sold", money(lastSoldUnit * multiplier),
                 cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
         end
+    elseif shiftDetailsMode and lastSoldUnit then
+        hasHiddenDetails = true
     end
 
     if showSaleRate and (saleRate ~= nil or expired ~= nil) then
         if not hideEmpty or saleRate ~= nil or (expired or 0) ~= 0 then
             local rate = saleRate and (tostring(math.floor(saleRate + 0.5)) .. "%") or "-"
-            add(tooltip, "  Sale Rate / Expires", rate .. " / " .. tostring(expired or 0),
+            pushTo(accLines, "  Sale Rate / Expires", rate .. " / " .. tostring(expired or 0),
                 cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
         end
+    elseif shiftDetailsMode and (saleRate ~= nil or (expired or 0) ~= 0) then
+        hasHiddenDetails = true
     end
 
     if showSlowing and hint and (field(hint, "isSlowing") == true or (number(field(hint, "expSinceSale")) or 0) >= 5) then
-        add(tooltip, "  Slowing", "Review price or listing",
+        pushTo(accLines, "  Slowing", "Review price or listing",
             cSlow[1], cSlow[2], cSlow[3], cSlow[1], cSlow[2], cSlow[3])
     end
 
@@ -802,48 +845,97 @@ local function prepare(id, qty, shift)
         local byChar = field(breakdown, "byChar")
         if ok and type(byChar) == "table" and not secretTable(byChar) then
             local total = number(field(breakdown, "total")) or 0
-            add(tooltip, "  Total Inventory", tostring(total) .. " total",
-                cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
-
-            if TooltipPrefs.Get("ttInvByChar") ~= false then
-                local invHideZero = TooltipPrefs.Get("ttInvHideZero") ~= false
-                local invCompact = TooltipPrefs.Get("ttInvCompact") ~= false
-                local now = _G.time and _G.time() or 0
-                for _, entry in ipairs(byChar) do
-                    if type(entry) == "table" and not secret(entry) and not secretTable(entry) then
-                        local shortName, fullName = field(entry, "shortName"), field(entry, "char")
-                        local char = type(shortName) == "string" and shortName or fullName
-                        if type(char) == "string" and not secret(char) then
-                            local bags = number(field(entry, "bags")) or 0
-                            local bank = number(field(entry, "bank")) or 0
-                            local mail = number(field(entry, "mail")) or 0
-                            local inTransit = number(field(entry, "inTransit")) or 0
-                            local ah = number(field(entry, "ah")) or 0
-                            local charTotal = bags + bank + mail + inTransit + ah
-                            if not invHideZero or charTotal > 0 then
+            local showByChar = (TooltipPrefs.Get("ttInvByChar") ~= false) or expandDetails
+            local invHideZero = TooltipPrefs.Get("ttInvHideZero") ~= false
+            local invCompact = TooltipPrefs.Get("ttInvCompact") ~= false
+            local charLines = {}
+            local hasCharDetails = false
+            local now = _G.time and _G.time() or 0
+            for _, entry in ipairs(byChar) do
+                if type(entry) == "table" and not secret(entry) and not secretTable(entry) then
+                    local shortName, fullName = field(entry, "shortName"), field(entry, "char")
+                    local char = type(shortName) == "string" and shortName or fullName
+                    if type(char) == "string" and not secret(char) then
+                        local bags = number(field(entry, "bags")) or 0
+                        local bank = number(field(entry, "bank")) or 0
+                        local mail = number(field(entry, "mail")) or 0
+                        local inTransit = number(field(entry, "inTransit")) or 0
+                        local ah = number(field(entry, "ah")) or 0
+                        local charTotal = bags + bank + mail + inTransit + ah
+                        if not invHideZero or charTotal > 0 then
+                            hasCharDetails = true
+                            if showByChar then
                                 local counts = formatInvCounts(bags, bank, mail, inTransit, ah, invCompact)
                                 local stamp = number(field(entry, "updatedAt"))
                                 local staleFlag = field(entry, "stale") == true
                                 local stale = staleFlag or (stamp and (now - stamp) > 7 * 86400)
-                                add(tooltip, "    " .. char .. (stale and " (stale)" or ""), counts,
+                                pushTo(charLines, "    " .. char .. (stale and " (stale)" or ""), counts,
                                     cAlt[1], cAlt[2], cAlt[3], cHR[1], cHR[2], cHR[3])
                             end
                         end
                     end
                 end
             end
+            if not showByChar and shiftDetailsMode and hasCharDetails then
+                hasHiddenDetails = true
+            end
+            if total > 0 or #charLines > 0 or not hideEmpty then
+                pushTo(invLines, "  Total Inventory", tostring(total) .. " total",
+                    cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
+                for _, cl in ipairs(charLines) do
+                    invLines[#invLines + 1] = cl
+                end
+            end
         end
+    end
+
+    -- Emit section headers ONLY when buffered lines exist (prevents empty "MerchantMaster Accounting" headers)
+    if #accLines > 0 then
+        add(tooltip, "MerchantMaster Accounting", shift and ("(x" .. tostring(multiplier) .. ")") or "(per 1)",
+            cH[1], cH[2], cH[3], cHR[1], cHR[2], cHR[3])
+        for _, ln in ipairs(accLines) do
+            add(tooltip, ln[1], ln[2], ln[3], ln[4], ln[5], ln[6], ln[7], ln[8])
+        end
+    end
+    if #invLines > 0 then
+        if #accLines == 0 then
+            add(tooltip, "MerchantMaster Inventory", "", cH[1], cH[2], cH[3], cHR[1], cHR[2], cHR[3])
+        end
+        for _, ln in ipairs(invLines) do
+            add(tooltip, ln[1], ln[2], ln[3], ln[4], ln[5], ln[6], ln[7], ln[8])
+        end
+    end
+    if shiftDetailsMode and not shift and #lines > 0 and hasHiddenDetails then
+        add(tooltip, "  Hold Shift for details", "", cMuted[1], cMuted[2], cMuted[3], cMuted[1], cMuted[2], cMuted[3])
     end
 
     return lines
 end
 
+local function liftAndRevealTooltip(tooltip, isAsync)
+    if not tooltip or secret(tooltip) or secretTable(tooltip) then return end
+    local theme = host and host.Theme
+    if theme and type(theme.LiftTooltip) == "function" then
+        pcall(theme.LiftTooltip, tooltip)
+    end
+    if isAsync and tooltip.SetAlpha then
+        if theme and type(theme.Animate) == "function" then
+            pcall(theme.Animate, tooltip, 0.09, function() return 0.88, 1.0 end, function(v)
+                if tooltip.SetAlpha then tooltip:SetAlpha(v) end
+            end)
+        else
+            pcall(tooltip.SetAlpha, tooltip, 1)
+        end
+    end
+end
+
 local function appendPrepared(tooltip, key, lines)
-    if seen[tooltip] == key then return end
+    if seen[tooltip] == key then return false end
     for _, line in ipairs(lines) do
         add(tooltip, line[1], line[2], line[3], line[4], line[5], line[6], line[7], line[8])
     end
     seen[tooltip] = key
+    return #lines > 0
 end
 
 local function ownerOf(tooltip)
@@ -914,11 +1006,14 @@ local function queue(id, qty, shift)
             for tooltip, request in pairs(waiting or {}) do
                 if request.gen == generation and ownerOf(tooltip) == request.owner and seen[tooltip] == request.marker then
                     if TooltipPrefs.Get("ttEnabled") ~= false and TooltipPrefs.IsModifierSatisfied() then
-                        local actual, quantity = discoverItem(tooltip)
+                        local actual, quantity = discoverItem(tooltip, request.itemID, request.stackCount)
                         local isShift = isStackShiftActive()
                         if actual == id and presentation(id, quantity, isShift) == key then
-                            appendPrepared(tooltip, key, prepared[key])
-                            if tooltip.Show then tooltip:Show() end
+                            local added = appendPrepared(tooltip, key, prepared[key])
+                            if added then
+                                if tooltip.Show then tooltip:Show() end
+                                liftAndRevealTooltip(tooltip, true)
+                            end
                         end
                     end
                 end
@@ -965,19 +1060,31 @@ function Tooltips.OnTooltipItem(tooltip, itemID, stackCount)
     if not TooltipPrefs.IsModifierSatisfied() then return false end
     if TooltipPrefs.Get("anTooltips") == false then return false end
     installClearHook(tooltip)
-    local id, qty = discoverItem(tooltip, itemID, stackCount)
+    local explicitID = itemID
+    if explicitID == nil then
+        explicitID = field(tooltip, "_mmExplicitItemID")
+    end
+    local id, qty = discoverItem(tooltip, explicitID, stackCount)
     if not id or id <= 0 or not ns.Model then return false end
     local shift = isStackShiftActive()
     currentGeneration()
     local key = queue(id, qty, shift)
     local lines = prepared[key]
     if lines then
-        appendPrepared(tooltip, key, lines)
+        if appendPrepared(tooltip, key, lines) then
+            liftAndRevealTooltip(tooltip, false)
+        end
     else
         local marker = "pending:" .. key
         seen[tooltip] = marker
         waiters[key] = waiters[key] or setmetatable({}, { __mode = "k" })
-        waiters[key][tooltip] = { gen = generation, owner = ownerOf(tooltip), marker = marker }
+        waiters[key][tooltip] = {
+            gen = generation,
+            owner = ownerOf(tooltip),
+            marker = marker,
+            itemID = explicitID,
+            stackCount = stackCount,
+        }
     end
     return true
 end

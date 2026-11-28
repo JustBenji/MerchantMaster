@@ -607,6 +607,9 @@ function UI.ResetFilters()
     end
 
     if UI.choiceMenu then UI.choiceMenu:Hide() end
+    if UI._charPickerMenu then UI._charPickerMenu:Hide() end
+    local h = H()
+    if h and h.Theme and h.Theme.CloseDropDown then h.Theme.CloseDropDown() end
     if UI.charBtn then UI.GetSidebarControls(a and a.activeTab) end
     return refresh()
 end
@@ -792,6 +795,32 @@ local function hideInsetTemplates(inset)
     end
 end
 
+local styleActionButton
+
+local function syncTableChromeVisibility(tbl)
+    if not tbl then return end
+    local h = H()
+    local isCustom = (h and h.Theme and h.Theme.IsCustomSkin and h.Theme.IsCustomSkin()) == true
+    local visible = not tbl._hiddenByParent
+    local showOrnate = visible and (not tbl._transparentChrome) and isCustom
+    if tbl.wellBgFrame and tbl.wellBgFrame.SetShown then
+        tbl.wellBgFrame:SetShown(showOrnate)
+    end
+    if tbl.skinFrame and tbl.skinFrame.SetShown then
+        tbl.skinFrame:SetShown(showOrnate)
+    end
+    if tbl.headerBar and tbl.headerBar.SetFrameLevel then
+        local p = tbl.analyticsParent or (tbl.headerBar.GetParent and tbl.headerBar:GetParent())
+        local base = (p and p.GetFrameLevel and p:GetFrameLevel()) or 0
+        local wellLvl = (tbl.wellBgFrame and tbl.wellBgFrame.GetFrameLevel and tbl.wellBgFrame:GetFrameLevel()) or base
+        local targetLvl = math.max(base + 2, wellLvl + 2)
+        tbl.headerBar:SetFrameLevel(targetLvl)
+        if tbl.inset and tbl.inset.SetFrameLevel then
+            tbl.inset:SetFrameLevel(math.max(base + 2, wellLvl + 1))
+        end
+    end
+end
+
 local function styleTableChrome(tbl, pal)
     if tbl.headerBar then
         if not tbl._transparentChrome then
@@ -813,6 +842,64 @@ local function styleTableChrome(tbl, pal)
             applySurface(inset, "glass_r10", pal.cardBg, false)
         end
     end
+    syncTableChromeVisibility(tbl)
+    if tbl.emptyState then
+        if tbl.emptyState.msgFs then setTextColor(tbl.emptyState.msgFs, pal.textMuted) end
+        if tbl.emptyState.resetBtn then styleActionButton(tbl.emptyState.resetBtn, pal) end
+    end
+end
+
+local function setTableEmptyState(tbl, msg, showResetBtn)
+    if not tbl or not tbl.inset then return end
+    local show = (type(msg) == "string" and msg ~= "") and (not tbl._hiddenByParent)
+    if not show then
+        if tbl.emptyState and tbl.emptyState.Hide then tbl.emptyState:Hide() end
+        return
+    end
+    local pal = getPalette()
+    if not tbl.emptyState then
+        local overlay = CreateFrame("Frame", nil, tbl.inset)
+        overlay:SetAllPoints(tbl.inset)
+        if tbl.inset.GetFrameLevel and overlay.SetFrameLevel then
+            overlay:SetFrameLevel(tbl.inset:GetFrameLevel() + 4)
+        end
+        local fs = overlay:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetPoint("CENTER", overlay, "CENTER", 0, 8)
+        fs:SetWidth(420)
+        fs:SetJustifyH("CENTER")
+        fs:SetWordWrap(true)
+        applyFont(fs, 12, "regular")
+        setTextColor(fs, pal.textMuted)
+        overlay.msgFs = fs
+        tbl.emptyState = overlay
+    end
+    local ov = tbl.emptyState
+    if tbl.inset.GetWidth then
+        local iw = tbl.inset:GetWidth() or 0
+        if iw > 60 then ov.msgFs:SetWidth(math.min(440, iw - 32)) end
+    end
+    ov.msgFs:SetText(msg)
+    setTextColor(ov.msgFs, pal.textMuted)
+    if showResetBtn then
+        if not ov.resetBtn then
+            local btn = CreateFrame("Button", nil, ov, "UIPanelButtonTemplate")
+            btn:SetSize(108, 24)
+            btn:SetPoint("TOP", ov.msgFs, "BOTTOM", 0, -10)
+            btn:SetText("Reset Filters")
+            btn:SetScript("OnClick", function() UI.ResetFilters() end)
+            UI._actionButtons[#UI._actionButtons + 1] = btn
+            ov.resetBtn = btn
+        end
+        if styleActionButton then styleActionButton(ov.resetBtn, pal) end
+        ov.resetBtn:Show()
+        ov.msgFs:ClearAllPoints()
+        ov.msgFs:SetPoint("CENTER", ov, "CENTER", 0, 14)
+    else
+        if ov.resetBtn then ov.resetBtn:Hide() end
+        ov.msgFs:ClearAllPoints()
+        ov.msgFs:SetPoint("CENTER", ov, "CENTER", 0, 0)
+    end
+    ov:Show()
 end
 
 local function resolveOverviewIcon(data)
@@ -893,7 +980,15 @@ local function createTable(parent, y, key, cols, bottom, auxiliary, transparentC
     local copies={}; for i,col in ipairs(cols) do local c={}; for k,v in pairs(col) do c[k]=v end; copies[i]=c end; cols=copies
     local tooltipColumn = TOOLTIP_COLUMNS[key]
     local isHistory = key == "an_item_history"
-    app().sortState[key] = app().sortState[key] or { col = key == "an_wealth" and "total" or cols[1].key, asc = key ~= "an_wealth" }
+    if not app().sortState[key] then
+        if key == "an_overview" then
+            app().sortState[key] = { col = "profit", asc = false }
+        elseif key == "an_wealth" then
+            app().sortState[key] = { col = "total", asc = false }
+        else
+            app().sortState[key] = { col = cols[1].key, asc = true }
+        end
+    end
     local tbl = app().ui.createSortableTable(parent, y, key, cols, function(row, data, tableUI)
         local pal = getPalette()
         if not row.cells then
@@ -970,11 +1065,47 @@ local function createTable(parent, y, key, cols, bottom, auxiliary, transparentC
         styleRow(row, data, tableUI, pal)
     end, bottom, transparentChrome and { transparentInset = true } or nil)
     tbl._transparentChrome = transparentChrome == true
+    tbl._hiddenByParent = false
+
+    -- Honor transparentInset: prevent ornate Warcraft chrome from leaking inside already-framed cards
+    if tbl._transparentChrome then
+        for _, chrome in ipairs({ tbl.wellBgFrame, tbl.skinFrame }) do
+            if chrome then
+                if chrome.Hide then chrome:Hide() end
+                if chrome.HookScript then
+                    chrome:HookScript("OnShow", function(self)
+                        if tbl._transparentChrome or tbl._hiddenByParent then self:Hide() end
+                    end)
+                end
+            end
+        end
+    else
+        for _, chrome in ipairs({ tbl.wellBgFrame, tbl.skinFrame }) do
+            if chrome and chrome.HookScript then
+                chrome:HookScript("OnShow", function(self)
+                    if tbl._hiddenByParent then self:Hide() end
+                end)
+            end
+        end
+    end
+
+    function tbl:SetShown(on)
+        local show = on == true
+        self._hiddenByParent = not show
+        if self.headerBar and self.headerBar.SetShown then self.headerBar:SetShown(show) end
+        if self.inset and self.inset.SetShown then self.inset:SetShown(show) end
+        syncTableChromeVisibility(self)
+        if not show and self.emptyState and self.emptyState.Hide then
+            self.emptyState:Hide()
+        end
+    end
 
     local origUpdateHeaders = tbl.updateHeaders
     tbl.updateHeaders = function()
         if origUpdateHeaders then origUpdateHeaders() end
         local pal = getPalette()
+        local h = H()
+        local isCustom = (h and h.Theme and h.Theme.IsCustomSkin and h.Theme.IsCustomSkin()) == true
         local st = key and app().sortState[key] or nil
         for i, col in ipairs(tbl.columns or cols) do
             local btn = tbl.headerBtns and tbl.headerBtns[i]
@@ -989,13 +1120,21 @@ local function createTable(parent, y, key, cols, bottom, auxiliary, transparentC
                 if btn.fs then
                     applyFont(btn.fs, 11, active and "semibold" or "regular")
                     local chev = assetPath("icon_chevron_down")
-                    local tint = (pal.mode == "light") and ":110:110:115" or ":174:174:178"
+                    local tint = (pal.mode == "light") and ":110:110:115" or ":220:200:130"
                     local arrow = active and (st.asc
                         and (" |T" .. chev .. ":9:9:1:0:16:16:0:16:16:0" .. tint .. "|t")
                         or (" |T" .. chev .. ":9:9:1:0:16:16:0:16:0:16" .. tint .. "|t")) or ""
-                    local hex = active and pal.hexText or pal.hexMuted
-                    btn.fs:SetText("|cff" .. hex .. col.label .. "|r" .. arrow)
-                    setTextColor(btn.fs, active and pal.text or pal.textMuted)
+                    local hex, inkCol
+                    if isCustom then
+                        hex = active and (pal.hexGold or pal.hexText) or (tbl._transparentChrome and (pal.hexSecondary or pal.hexText) or (pal.hexGold or pal.hexText))
+                        inkCol = active and (pal.gold or pal.text) or (tbl._transparentChrome and (pal.textSecondary or pal.text) or (pal.gold or pal.text))
+                    else
+                        hex = active and pal.hexText or pal.hexMuted
+                        inkCol = active and pal.text or pal.textMuted
+                    end
+                    local labelTxt = isCustom and tostring(col.label or ""):upper() or tostring(col.label or "")
+                    btn.fs:SetText("|cff" .. hex .. labelTxt .. "|r" .. arrow)
+                    setTextColor(btn.fs, inkCol)
                 end
             end
         end
@@ -1094,16 +1233,16 @@ local function kpis(parent, specs, height, valueSize)
         card.title:SetText(tostring(title))
 
         card.value = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        card.value:SetPoint("TOPLEFT", padX, -28)
+        card.value:SetPoint("TOPLEFT", padX, -26)
         card.value:SetWidth(math.max(1, width - padX * 2))
-        if #specs > 4 then card.value:SetHeight(40) end
+        if #specs > 4 or cardH >= 80 then card.value:SetHeight(44) end
         card.value:SetJustifyH("LEFT")
-        card.value:SetWordWrap(#specs > 4)
+        card.value:SetWordWrap(#specs > 4 or cardH >= 80)
         setFontSize(card.value, card._valueSize, "semibold")
         card.value:SetText("-")
 
         card.sub = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        card.sub:SetPoint("BOTTOMLEFT", padX, 10)
+        card.sub:SetPoint("BOTTOMLEFT", padX, 8)
         card.sub:SetWidth(math.max(1, width - padX * 2))
         card.sub:SetJustifyH("LEFT")
         card.sub:SetWordWrap(false)
@@ -1136,7 +1275,7 @@ local function line(parent, width, height, title, y)
     c:SetPoint("TOPLEFT", 0, y); return c
 end
 
-local function styleActionButton(btn, pal)
+styleActionButton = function(btn, pal)
     local h = H()
     local theme = h and h.Theme
     if not btn._appleBtnInit then
@@ -1312,15 +1451,20 @@ local LEDGER_PRESET_NAMES = {
 
 local function stylePillToggle(btn, active, pal)
     styleActionButton(btn, pal)
-    local fill = active and pal.accentOrange or pal.pillTrack
+    local h = H()
+    local isCustom = (h and h.Theme and h.Theme.IsCustomSkin and h.Theme.IsCustomSkin()) == true
+    local activeFill = pal.activePillBg
+        or (isCustom and (pal.pillBuyBg or pal.pillThumb or pal.accentGreen) or pal.accentBlue)
+    local fill = active and activeFill or pal.pillTrack
     if btn._appleBgPill and btn._appleBgPill.SetColor then
-        btn._appleBgPill:SetColor(fill[1], fill[2], fill[3], active and 0.92 or (fill[4] or 0.10))
+        btn._appleBgPill:SetColor(fill[1], fill[2], fill[3], active and (fill[4] or 0.92) or (fill[4] or 0.10))
     elseif btn._appleBg then
-        btn._appleBg:SetVertexColor(fill[1], fill[2], fill[3], active and 0.92 or (fill[4] or 0.08))
+        btn._appleBg:SetVertexColor(fill[1], fill[2], fill[3], active and (fill[4] or 0.92) or (fill[4] or 0.08))
     end
     if btn._appleFs then
         if active then
-            btn._appleFs:SetTextColor(0.08, 0.08, 0.09, 1)
+            local ink = pal.activePillText or (isCustom and pal.text or pal.textOnAccent or pal.text)
+            setTextColor(btn._appleFs, ink)
         else
             setTextColor(btn._appleFs, pal.textSecondary)
         end
@@ -1359,7 +1503,7 @@ local function createTsmOverviewSummary(parent)
     local statSpecs = {
         { key = "high52w", label = "52W HIGH", col = 1, row = 1 },
         { key = "low52w", label = "52W LOW", col = 1, row = 2 },
-        { key = "avgDailySalesQty", label = "AVG DAILY SALES", col = 2, row = 1 },
+        { key = "avgDailySalesQty", label = "AVG SALES/D", col = 2, row = 1 },
         { key = "dailyChange", label = "DAILY CHANGE", col = 2, row = 2 },
         { key = "topSale", label = "TOP SALE", col = 3, row = 1 },
         { key = "topBuy", label = "TOP PURCHASE", col = 3, row = 2 },
@@ -1425,9 +1569,9 @@ local function createTsmOverviewSummary(parent)
 
     function panel:Layout(w, h)
         w = math.max(260, tonumber(w) or 500)
-        local pad = 16
+        local pad = 14
         local innerW = w - pad * 2
-        local colGap = 14
+        local colGap = 10
         local colW = (innerW - colGap * 2) / 3
         for _, entry in pairs(self._stats) do
             local col = entry.spec.col
@@ -1436,10 +1580,10 @@ local function createTsmOverviewSummary(parent)
             local y = -12 - (row - 1) * 18
             entry.label:ClearAllPoints()
             entry.label:SetPoint("TOPLEFT", self, "TOPLEFT", x, y)
-            entry.label:SetWidth(colW * 0.52)
+            entry.label:SetWidth(colW * 0.58)
             entry.value:ClearAllPoints()
             entry.value:SetPoint("TOPRIGHT", self, "TOPLEFT", x + colW, y)
-            entry.value:SetWidth(colW * 0.46)
+            entry.value:SetWidth(colW * 0.40)
         end
 
         self._sep:ClearAllPoints()
@@ -1496,7 +1640,7 @@ local function createTsmOverviewSummary(parent)
         self._stats.high52w.value:SetText(money(m.high52w or 0))
         self._stats.low52w.value:SetText(money(m.low52w or 0))
         local dailySalesQty = tonumber(m.avgDailySalesQty)
-        self._stats.avgDailySalesQty.value:SetText(dailySalesQty ~= nil and string.format("%.1f", dailySalesQty) or "-")
+        self._stats.avgDailySalesQty.value:SetText(dailySalesQty ~= nil and string.format("%.1f/d", dailySalesQty) or "-")
         self._stats.dailyChange.value:SetText(money(m.dailyChange or 0, true))
         self._stats.topSale.value:SetText((sale.total or 0) > 0 and money(sale.total) or "-")
         self._stats.topBuy.value:SetText((buy.total or 0) > 0 and money(buy.total) or "-")
@@ -1530,15 +1674,16 @@ local function ensureView(tab)
     local view = CreateFrame("Frame", nil, UI.content); view:SetAllPoints(UI.content)
     UI.views[tab] = view
     if tab == "an_overview" then
-        view.kpis = kpis(view, { "Realized Profit", "Sales", "Purchases", "Deposits Lost", "Loot Value", "Wealth Change", "Unexplained Gold" }, 76, 11)
-        view.kpis[5].tip = "Loot valued at today's price; this is not realized profit."
-        view.kpis[7].tip = "Flights, quest rewards or other uncaptured cash changes land here. This is the cash change not explained by captured transactions."
+        view.kpis = kpis(view, { "Realized Profit", "Sales", "Purchases", "Wealth Change" }, 84, 16)
+        view.kpis[4]._valueSize = 18
+        if view.kpis[4].value then setFontSize(view.kpis[4].value, 18, "semibold") end
+        view.kpis[4].tip = "Total net wealth change over the selected period."
         view.profit = ns.Chart.CreateBarChart(view, 528, 174, { title = "Daily Realized Profit" })
-        view.profit:SetPoint("TOPLEFT", 0, -90)
-        view.wealth = line(view, 528, 174, "Total Wealth", -90)
-        view.wealth:ClearAllPoints(); view.wealth:SetPoint("TOPLEFT", 540, -90)
+        view.profit:SetPoint("TOPLEFT", 0, -96)
+        view.wealth = line(view, 528, 174, "Total Wealth", -96)
+        view.wealth:ClearAllPoints(); view.wealth:SetPoint("TOPLEFT", 540, -96)
 
-        -- TSM-style quick time-range buttons (1D, 1W, 1M, 3M, All) right in the Wealth chart header
+        -- Quick time-range buttons (1D, 1W, 1M, 3M, All) + Series picker right in the Wealth chart header
         if view.wealth.summary then view.wealth.summary:Hide() end
         view.periodBtns = {}
         local rx = -14
@@ -1556,9 +1701,37 @@ local function ensureView(tab)
             b._periodKey = key
             view.periodBtns[i] = b
         end
+        view.seriesButton = action(view.wealth, "Series", 0, -13, function() UI.ShowWealthSeriesMenu(true) end, 58)
+        view.seriesButton:SetHeight(20)
+        view.seriesButton:ClearAllPoints()
+        view.seriesButton:SetPoint("TOPRIGHT", view.wealth, "TOPRIGHT", rx - 4, -13)
+
+        -- Inline 4-series color swatch legend tucked cleanly below Wealth chart title
+        view.wealthLegend = CreateFrame("Frame", nil, view.wealth)
+        view.wealthLegend:SetPoint("TOPLEFT", view.wealth, "TOPLEFT", 16, -32)
+        view.wealthLegend:SetSize(320, 12)
+        view.wealthLegendItems = {}
+        local lx = 0
+        for i, spec in ipairs({
+            { key = "total",  label = "Total",  colorKey = "blue" },
+            { key = "gold",   label = "Gold",   colorKey = "green" },
+            { key = "items",  label = "Inv",    colorKey = "orange" },
+            { key = "listed", label = "Listed", colorKey = "purple" },
+        }) do
+            local dot = view.wealthLegend:CreateTexture(nil, "OVERLAY")
+            dot:SetSize(7, 7)
+            dot:SetPoint("LEFT", view.wealthLegend, "LEFT", lx, 0)
+            dot:SetTexture(assetPath("circle_fill"))
+            local fs = view.wealthLegend:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            applyFont(fs, 10, "regular")
+            fs:SetPoint("LEFT", dot, "RIGHT", 4, 0)
+            fs:SetText(spec.label)
+            view.wealthLegendItems[i] = { key = spec.key, colorKey = spec.colorKey, dot = dot, label = fs }
+            lx = lx + 12 + (#spec.label * 6) + 12
+        end
 
         view.topCard = CreateFrame("Frame", nil, view)
-        view.topCard:SetPoint("TOPLEFT", 0, -276)
+        view.topCard:SetPoint("TOPLEFT", 0, -282)
         view.topCard:SetPoint("BOTTOMRIGHT", 0, 0)
         if view.GetFrameLevel and view.topCard.SetFrameLevel then
             view.topCard:SetFrameLevel(view:GetFrameLevel())
@@ -1580,15 +1753,10 @@ local function ensureView(tab)
         view.topTablePane:SetPoint("TOPLEFT", view.tsmSummary, "TOPRIGHT", 6, 0)
         view.topTablePane:SetPoint("BOTTOMRIGHT", view.topCard, "BOTTOMRIGHT", 0, 0)
 
-        view.seriesButton = action(view.topTablePane, "Series", 420, -12, function() UI.ShowWealthSeriesMenu() end, 76)
         view.secHdr = text(view.topTablePane, "Top 5 Running Items", -15, 14)
         view.secHdr:SetPoint("TOPLEFT", 14, -15)
         view.table = createTable(view.topTablePane, -44, tab, TOP_COLS, 0, false, true)
-        if view.topCard.GetFrameLevel then
-            local lvl = view.topCard:GetFrameLevel() + 2
-            if view.table.headerBar and view.table.headerBar.SetFrameLevel then view.table.headerBar:SetFrameLevel(lvl) end
-            if view.table.inset and view.table.inset.SetFrameLevel then view.table.inset:SetFrameLevel(lvl) end
-        end
+        syncTableChromeVisibility(view.table)
     elseif tab == "an_ledger" then
         view.kpis = kpis(view, { "Total Revenue", "Realized Profit", "Expenses & Mats", "Net Margin / ROI" }, 78)
         view.kpis[1].tip = "Gross positive inflow across matched transactions in the active period."
@@ -1601,19 +1769,25 @@ local function ensureView(tab)
 
         -- Row 1: TSM-style quick Ledger section pills (All | Sales | Purchases | Craft | Trade | Loot | Other | Expired | Cancelled)
         view.presetBtns = {}
-        local px = 8
+        local prevPreset
         for i, spec in ipairs(LEDGER_PRESETS) do
             local pKey = spec.key
-            local bw = math.max(52, #spec.label * 7 + 18)
-            local b = action(view.toolbar, spec.label, px, -4, function()
+            local bw = math.max(50, #spec.label * 6 + 16)
+            local b = action(view.toolbar, spec.label, 8, -4, function()
                 db().anLedgerPreset = pKey
                 db().anType = "all"
                 db().anLedgerOffset = 0
                 refresh()
             end, bw)
+            b:ClearAllPoints()
+            if prevPreset then
+                b:SetPoint("LEFT", prevPreset, "RIGHT", 4, 0)
+            else
+                b:SetPoint("TOPLEFT", view.toolbar, "TOPLEFT", 8, -4)
+            end
             b._presetKey = pKey
             view.presetBtns[i] = b
-            px = px + bw + 6
+            prevPreset = b
         end
         view.pageLabel = text(view.toolbar, "Page 1", -9, 11, true)
         view.pageLabel:ClearAllPoints()
@@ -1623,20 +1797,36 @@ local function ensureView(tab)
         view.table = createTable(view, -154, tab, LEDGER_COLS, 32)
         view.footerBar = createCenteredFooterBar(view)
         view.footer = view.footerBar.text
-        -- Row 2: Pagination & Filter actions
-        view.prev = action(view.toolbar, "Prev Page", 8, -31, function() db().anLedgerOffset = math.max(0, (db().anLedgerOffset or 0) - (db().anLedgerLimit or 500)); refresh() end, 72)
-        view.next = action(view.toolbar, "Next Page", 84, -31, function() db().anLedgerOffset = (db().anLedgerOffset or 0) + (db().anLedgerLimit or 500); refresh() end, 74)
-        view.group = action(view.toolbar, "5m Group", 162, -31, function() db().anCoalesce = not db().anCoalesce; refresh() end, 72)
-        view.csv = action(view.toolbar, "Copy CSV", 238, -31, function() copyCsv("ledger") end, 70)
-        view.settings = action(view.toolbar, "Settings", 312, -31, function() UI.ShowSettings() end, 68)
-        view.prof = action(view.toolbar, "Prof", 384, -31, function() UI.ShowGroupPicker() end, 50)
-        view.rarity = action(view.toolbar, "Rarity", 438, -31, function() UI.ShowRarityPicker() end, 56)
-        view.chars = action(view.toolbar, "Characters", 498, -31, function() UI.ShowCharPicker() end, 82)
-        view.preset = action(view.toolbar, "Preset: All", 584, -31, function()
+        -- Row 2: Pagination & Filter actions (relatively anchored so nothing clips)
+        view.prev = action(view.toolbar, "Prev Page", 8, -31, function() db().anLedgerOffset = math.max(0, (db().anLedgerOffset or 0) - (db().anLedgerLimit or 500)); refresh() end, 70)
+        view.next = action(view.toolbar, "Next Page", 8, -31, function() db().anLedgerOffset = (db().anLedgerOffset or 0) + (db().anLedgerLimit or 500); refresh() end, 72)
+        view.group = action(view.toolbar, "5m Group", 8, -31, function() db().anCoalesce = not db().anCoalesce; refresh() end, 70)
+        view.csv = action(view.toolbar, "Copy CSV", 8, -31, function() copyCsv("ledger") end, 68)
+        view.settings = action(view.toolbar, "Settings", 8, -31, function()
+            local a = app()
+            if a and type(a.setTab) == "function" and (H() and H().UIConsole) then
+                a.setTab("console_data")
+            else
+                UI.ShowSettings()
+            end
+        end, 66)
+        view.prof = action(view.toolbar, "Prof", 8, -31, function() UI.ShowGroupPicker(view.prof) end, 48)
+        view.rarity = action(view.toolbar, "Rarity", 8, -31, function() UI.ShowRarityPicker(view.rarity) end, 54)
+        view.chars = action(view.toolbar, "Characters", 8, -31, function() UI.ShowCharPicker(view.chars) end, 80)
+        view.preset = action(view.toolbar, "Preset: All", 8, -31, function()
             local modes={"all","sales","purchases","craft","trade","loot","other","expired","cancelled","expiredCancelled"}; local current=db().anLedgerPreset or "all"
             for i,key in ipairs(modes) do if key==current then db().anLedgerPreset=modes[i%#modes+1]; break end end
             db().anType="all"; db().anLedgerOffset=0; refresh()
-        end, 130)
+        end, 126)
+        local ledgerRow2 = { view.prev, view.next, view.group, view.csv, view.settings, view.prof, view.rarity, view.chars, view.preset }
+        for i, b in ipairs(ledgerRow2) do
+            b:ClearAllPoints()
+            if i == 1 then
+                b:SetPoint("TOPLEFT", view.toolbar, "TOPLEFT", 8, -31)
+            else
+                b:SetPoint("LEFT", ledgerRow2[i - 1], "RIGHT", 4, 0)
+            end
+        end
         view.preset:SetText("Preset: " .. (LEDGER_PRESET_NAMES[db().anLedgerPreset or "all"] or "All"))
     elseif tab == "an_items" then
         view.toolbar = CreateFrame("Frame", nil, view)
@@ -1653,25 +1843,45 @@ local function ensureView(tab)
         applyFont(view.emptyText, 12, "regular")
         setTextColor(view.emptyText, pal.textMuted)
         view.emptyText:Hide()
+        -- Row 1: Mode pills + Copy CSV + Columns (fits comfortably inside <= 620px)
         view.preset = action(view.toolbar, "Resale / All", 6, -4, function() db().anItemMode = "profit"; refresh() end, 82)
-        view.sales = action(view.toolbar, "Sales", 92, -4, function() db().anItemMode = "sales"; refresh() end, 54)
-        view.purchases = action(view.toolbar, "Purchases", 150, -4, function() db().anItemMode = "purchases"; refresh() end, 72)
-        view.expired = action(view.toolbar, "Expired / Cancelled", 226, -4, function() db().anItemMode = "relists"; refresh() end, 114)
-        view.slow = action(view.toolbar, "Slowing", 344, -4, function() db().anItemMode = "slowing"; refresh() end, 64)
-        view.group = action(view.toolbar, "Group: Base", 412, -4, function() local g=db().anGroupBy or "base"; db().anGroupBy=g=="base" and "level" or (g=="level" and "specific" or "base"); refresh() end, 90)
-        view.csv = action(view.toolbar, "Copy CSV", 506, -4, function() copyCsv("items") end, 70)
-        view.filters = action(view.toolbar, "Category / Prof", 580, -4, function() UI.ShowGroupPicker() end, 98)
-        view.rarity = action(view.toolbar, "Rarity", 682, -4, function() UI.ShowRarityPicker() end, 56)
-        view.columns = action(view.toolbar, "Columns", 742, -4, function() UI.ToggleItemColumns() end, 64)
-        view.shop = action(view.toolbar, "Send Top", 810, -4, function()
-            UI.SendToShopping(UI.lastItemRows and UI.lastItemRows[1])
-        end, 72)
-        view.shopSelected = action(view.toolbar, "Send Selected", 886, -4, function() UI.SendToShopping(UI.selectedItem) end, 94)
-        view.source = action(view.toolbar, "Source: All", 6, -31, function() UI.ShowSourcePicker() end, 92)
-        view.faction = action(view.toolbar, "Faction: All", 102, -31, function()
+        view.sales = action(view.toolbar, "Sales", 6, -4, function() db().anItemMode = "sales"; refresh() end, 54)
+        view.purchases = action(view.toolbar, "Purchases", 6, -4, function() db().anItemMode = "purchases"; refresh() end, 72)
+        view.expired = action(view.toolbar, "Expired / Cancelled", 6, -4, function() db().anItemMode = "relists"; refresh() end, 114)
+        view.slow = action(view.toolbar, "Slowing", 6, -4, function() db().anItemMode = "slowing"; refresh() end, 64)
+        view.columns = action(view.toolbar, "Columns", 6, -4, function() UI.ToggleItemColumns(view.columns) end, 64)
+        view.csv = action(view.toolbar, "Copy CSV", 6, -4, function() copyCsv("items") end, 68)
+        local itemRow1 = { view.preset, view.sales, view.purchases, view.expired, view.slow, view.columns, view.csv }
+        for i, b in ipairs(itemRow1) do
+            b:ClearAllPoints()
+            if i == 1 then
+                b:SetPoint("TOPLEFT", view.toolbar, "TOPLEFT", 6, -4)
+            else
+                b:SetPoint("LEFT", itemRow1[i - 1], "RIGHT", 4, 0)
+            end
+        end
+        -- Row 2: Scoped filters + Shopping List sends (fits cleanly inside <= 695px, zero overflow)
+        view.source = action(view.toolbar, "Source: All", 6, -31, function() UI.ShowSourcePicker(view.source) end, 88)
+        view.faction = action(view.toolbar, "Faction: All", 6, -31, function()
             local f=db().anFaction or "all"; db().anFaction=f=="all" and "Alliance" or (f=="Alliance" and "Horde" or "all"); refresh()
-        end, 92)
-        view.chars = action(view.toolbar, "Characters", 198, -31, function() UI.ShowCharPicker() end, 84)
+        end, 86)
+        view.chars = action(view.toolbar, "Characters", 6, -31, function() UI.ShowCharPicker(view.chars) end, 78)
+        view.filters = action(view.toolbar, "Category / Prof", 6, -31, function() UI.ShowGroupPicker(view.filters) end, 94)
+        view.rarity = action(view.toolbar, "Rarity", 6, -31, function() UI.ShowRarityPicker(view.rarity) end, 54)
+        view.group = action(view.toolbar, "Group: Base", 6, -31, function() local g=db().anGroupBy or "base"; db().anGroupBy=g=="base" and "level" or (g=="level" and "specific" or "base"); refresh() end, 86)
+        view.shop = action(view.toolbar, "Send Top", 6, -31, function()
+            UI.SendToShopping(UI.lastItemRows and UI.lastItemRows[1])
+        end, 68)
+        view.shopSelected = action(view.toolbar, "Send Selected", 6, -31, function() UI.SendToShopping(UI.selectedItem) end, 88)
+        local itemRow2 = { view.source, view.faction, view.chars, view.filters, view.rarity, view.group, view.shop, view.shopSelected }
+        for i, b in ipairs(itemRow2) do
+            b:ClearAllPoints()
+            if i == 1 then
+                b:SetPoint("TOPLEFT", view.toolbar, "TOPLEFT", 6, -31)
+            else
+                b:SetPoint("LEFT", itemRow2[i - 1], "RIGHT", 4, 0)
+            end
+        end
         view.detail = CreateFrame("Frame", nil, view, "BackdropTemplate"); view.detail:SetPoint("TOPLEFT", 150, -42); view.detail:SetPoint("BOTTOMRIGHT", -20, 24)
         view.detail:SetFrameStrata("DIALOG"); applySurface(view.detail, "glass_r16", pal.cardBg, pal.borderStrong); view.detail:Hide()
         view.detail.title = text(view.detail, "Item Detail", -12, 14)
@@ -1797,9 +2007,22 @@ function UI.ShowCorrection(row)
     UI.correctionCancel = action(box, "Cancel", 380, -200, function() box:Hide() end, 60)
 end
 
-function UI.ShowColumnPicker()
-    if UI.choiceMenu then UI.choiceMenu:Hide() end
-    local pal = getPalette()
+local function openPooledDropDown(owner, options, currentKey, onPick, minWidth, ddOpts, forceOpen)
+    local h = H()
+    local theme = h and h.Theme
+    if theme and type(theme.OpenDropDown) == "function" then
+        local existing = theme.GetDropDownMenu and theme.GetDropDownMenu()
+        if forceOpen and existing and existing:IsShown() and existing.owner == owner then
+            existing:Hide()
+        end
+        theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts)
+        return theme.GetDropDownMenu and theme.GetDropDownMenu() or nil
+    end
+    return nil
+end
+
+function UI.ShowColumnPicker(anchor)
+    if UI._charPickerMenu then UI._charPickerMenu:Hide() end
     local opts = {}
     for _, col in ipairs(ITEM_COLS) do
         if col.key ~= "name" then opts[#opts + 1] = { col.label, col.key, col.width, col.render, true } end
@@ -1810,29 +2033,73 @@ function UI.ShowColumnPicker()
         { "Market", "market", 76, mfield("market") }, { "Craft Cost", "craftCost", 76, mfield("craftCost") },
         { "Last Buy", "lastBuyTs", 90, function(r) return when(r.lastBuyTs) end },
     }
-    local box = CreateFrame("Frame", nil, UI.views.an_items, "BackdropTemplate"); UI.choiceMenu = box
-    box._actionUsed = 0
     for _, entry in ipairs(extras) do opts[#opts + 1] = entry end
-    box:SetFrameStrata("DIALOG"); box:SetSize(226, 396); box:SetPoint("TOPRIGHT", UI.views.an_items, "TOPRIGHT", -20, -42)
-    applySurface(box, "glass_r12", pal.cardBg, pal.borderStrong)
-    text(box, "Item Columns", -10, 12)
-    UI.columnChoices = {}
-    for i, opt in ipairs(opts) do
+
+    local ddOptions = {}
+    for _, opt in ipairs(opts) do
         local choice = opt
-        local active = choice[5] and (db().anItemHidden and not db().anItemHidden[choice[2]]) or (db().anItemOptional and db().anItemOptional[choice[2]])
-        local b = action(box, (active and "[x] " or "[ ] ") .. choice[1], 10, -28 - (i - 1) * 24, function()
-            if choice[5] then
-                local hidden = db().anItemHidden or {}; db().anItemHidden = hidden; hidden[choice[2]] = not hidden[choice[2]]
-            else local set = db().anItemOptional or {}; db().anItemOptional = set; set[choice[2]] = not set[choice[2]] end
-            box:Hide(); UI.RebuildItemColumns()
-        end, 204)
-        UI.columnChoices[choice[2]] = b
+        ddOptions[#ddOptions + 1] = {
+            key = choice[2],
+            label = choice[1],
+            isCore = choice[5] == true,
+            checked = function()
+                if choice[5] then
+                    return not (db().anItemHidden and db().anItemHidden[choice[2]])
+                end
+                return (db().anItemOptional and db().anItemOptional[choice[2]]) == true
+            end,
+        }
     end
-    UI.widthModeButton = action(box,"Width: " .. tostring(db().anItemWidthMode or "Normal"),10,-334,function(self)
-        local m=db().anItemWidthMode or "Normal"; db().anItemWidthMode=m=="Normal" and "Wide" or (m=="Wide" and "Narrow" or "Normal")
-        self:SetText("Width: " .. db().anItemWidthMode); UI.RebuildItemColumns()
-    end,98)
-    UI.resetColumnButton=action(box, "Reset Columns", 114, -334, function() db().anItemOptional=nil; db().anItemHidden=nil; db().anItemWidthMode=nil; box:Hide(); UI.RebuildItemColumns() end, 100)
+    ddOptions[#ddOptions + 1] = {
+        key = "__width_mode__",
+        label = "Width: " .. tostring(db().anItemWidthMode or "Normal"),
+        checked = function() return false end,
+    }
+    ddOptions[#ddOptions + 1] = {
+        key = "__reset_cols__",
+        label = "Reset Columns",
+        closeOnPick = true,
+        checked = function() return false end,
+    }
+
+    local view = UI.views.an_items
+    local owner = anchor or (view and (view.columns or view.toolbar or view)) or UI.content
+    local dd = openPooledDropDown(owner, ddOptions, nil, function(pickedKey, _, opt)
+        if pickedKey == "__width_mode__" then
+            local m = db().anItemWidthMode or "Normal"
+            db().anItemWidthMode = m == "Normal" and "Wide" or (m == "Wide" and "Narrow" or "Normal")
+            opt.label = "Width: " .. db().anItemWidthMode
+            if UI.widthModeButton and UI.widthModeButton.text and UI.widthModeButton.text.SetText then
+                UI.widthModeButton.text:SetText(opt.label)
+            end
+            UI.RebuildItemColumns()
+            return
+        elseif pickedKey == "__reset_cols__" then
+            db().anItemOptional = nil
+            db().anItemHidden = nil
+            db().anItemWidthMode = nil
+            UI.RebuildItemColumns()
+            return
+        end
+        if opt and opt.isCore then
+            local hidden = db().anItemHidden or {}; db().anItemHidden = hidden
+            hidden[pickedKey] = not hidden[pickedKey]
+        else
+            local set = db().anItemOptional or {}; db().anItemOptional = set
+            set[pickedKey] = not set[pickedKey]
+        end
+        UI.RebuildItemColumns()
+    end, 212, { multiSelect = true }, anchor == nil)
+
+    UI.choiceMenu = dd
+    UI.columnChoices = {}
+    if dd and dd.rows then
+        for i, opt in ipairs(opts) do
+            UI.columnChoices[opt[2]] = dd.rows[i]
+        end
+        UI.widthModeButton = dd.rows[#opts + 1]
+        UI.resetColumnButton = dd.rows[#opts + 2]
+    end
 end
 
 function UI.RebuildItemColumns(silent)
@@ -1891,7 +2158,7 @@ function UI.Layout(width,height)
             view.detail:SetSize(math.max(1,width-170),math.max(1,viewHeight-66))
             view.detail.body:SetWidth(math.max(1,width-202))
         end
-        local chartTop = (key == "an_overview") and 90 or 78
+        local chartTop = (key == "an_overview") and 96 or 78
         for _,name in ipairs({"profit","wealth","trend"}) do
             local chart=view[name]
             if chart then
@@ -1919,6 +2186,8 @@ function UI.Layout(width,height)
                     b:SetPoint("TOPRIGHT", view.wealth, "TOPRIGHT", rx, -13)
                     rx = rx - (b:GetWidth() or 30) - 4
                 end
+                view.seriesButton:ClearAllPoints()
+                view.seriesButton:SetPoint("TOPRIGHT", view.wealth, "TOPRIGHT", rx - 4, -13)
                 if view.wealth.summary then
                     view.wealth.summary:Hide()
                 end
@@ -1940,11 +2209,9 @@ function UI.Layout(width,height)
                 view.topTablePane:SetPoint("BOTTOMRIGHT", view.topCard, "BOTTOMRIGHT", 0, 0)
                 view.topTablePane:SetSize(rightW, topCardH)
             end
-            view.seriesButton:ClearAllPoints()
-            view.seriesButton:SetPoint("TOPRIGHT", view.topTablePane or view.topCard or view, "TOPRIGHT", -14, -12)
             if view.activityBtn then
                 view.activityBtn:ClearAllPoints()
-                view.activityBtn:SetPoint("RIGHT", view.seriesButton, "LEFT", -8, 0)
+                view.activityBtn:SetPoint("TOPRIGHT", view.topTablePane or view.topCard or view, "TOPRIGHT", -14, -12)
             end
             if view.secHdr then
                 view.secHdr:ClearAllPoints()
@@ -1990,9 +2257,8 @@ end
 
 UI.ToggleItemColumns = UI.ShowColumnPicker
 
-function UI.ShowGroupPicker()
-    if UI.choiceMenu then UI.choiceMenu:Hide() end
-    local pal = getPalette()
+function UI.ShowGroupPicker(anchor)
+    if UI._charPickerMenu then UI._charPickerMenu:Hide() end
     local vals, seen = { { key="", label="All Categories" } }, { [""]=true }
     local h = H()
     for _, r in pairs(h and h.RECIPES or {}) do
@@ -2003,71 +2269,122 @@ function UI.ShowGroupPicker()
         local val = wr.prof or wr.category or "Writ Items"
         if not seen[val] then seen[val]=true; vals[#vals+1]={key=val,label=val} end
     end
-    local box=CreateFrame("Frame",nil,UI.views[app().activeTab] or UI.views.an_items,"BackdropTemplate"); UI.choiceMenu=box
-    box:SetFrameStrata("DIALOG"); box:SetSize(196,math.min(320,38+#vals*26)); box:SetPoint("TOPLEFT",560,-30)
-    applySurface(box, "glass_r12", pal.cardBg, pal.borderStrong)
-    text(box,"Category / Profession",-10, 12)
-    for i,opt in ipairs(vals) do local choice=opt; action(box,choice.label,8,-26-i*25,function()
-        local d, a = db(), app()
-        if a and a.activeTab == "an_ledger" then
-            d.anLedgerGroup = choice.key ~= "" and choice.key or nil
+    local a = app()
+    local view = UI.views[a and a.activeTab] or UI.views.an_items
+    local owner = anchor or (view and (view.filters or view.prof or view.toolbar or view)) or UI.content
+    local curKey = (a and a.activeTab == "an_ledger") and (db().anLedgerGroup or "") or (db().anProf or "")
+    UI.choiceMenu = openPooledDropDown(owner, vals, curKey, function(pickedKey)
+        local d, curApp = db(), app()
+        if curApp and curApp.activeTab == "an_ledger" then
+            d.anLedgerGroup = pickedKey ~= "" and pickedKey or nil
         else
-            d.anProf = choice.key ~= "" and choice.key or nil
+            d.anProf = pickedKey ~= "" and pickedKey or nil
             d.anGroup = d.anProf
         end
-        box:Hide(); refresh()
-    end,180) end
+        refresh()
+    end, 196, nil, anchor == nil)
 end
 
-function UI.ShowRarityPicker()
-    if UI.choiceMenu then UI.choiceMenu:Hide() end
-    local pal = getPalette()
-    local box=CreateFrame("Frame",nil,UI.views[app().activeTab] or UI.views.an_items,"BackdropTemplate"); UI.choiceMenu=box
-    box:SetFrameStrata("DIALOG"); box:SetSize(196,226); box:SetPoint("TOPLEFT",660,-30)
-    applySurface(box, "glass_r12", pal.cardBg, pal.borderStrong)
-    text(box,"Minimum Rarity",-10, 12)
-    local names={"Any Rarity","Common+","Uncommon+","Rare+","Epic+","Legendary+","Artifact+"}
-    for quality=0,6 do local selectedQuality=quality; action(box,names[selectedQuality+1],8,-28-selectedQuality*26,function()
-        local d, a = db(), app()
-        local value = selectedQuality > 0 and selectedQuality or nil
-        if a and a.activeTab == "an_ledger" then
+function UI.ShowRarityPicker(anchor)
+    if UI._charPickerMenu then UI._charPickerMenu:Hide() end
+    local names = { "Any Rarity", "Common+", "Uncommon+", "Rare+", "Epic+", "Legendary+", "Artifact+" }
+    local opts = {}
+    for quality = 0, 6 do
+        opts[#opts + 1] = { key = quality, label = names[quality + 1] }
+    end
+    local a = app()
+    local view = UI.views[a and a.activeTab] or UI.views.an_items
+    local owner = anchor or (view and (view.rarity or view.toolbar or view)) or UI.content
+    local curKey = (a and a.activeTab == "an_ledger") and (db().anLedgerMinRarity or 0) or (db().anMinRarity or 0)
+    UI.choiceMenu = openPooledDropDown(owner, opts, curKey, function(pickedQuality)
+        local d, curApp = db(), app()
+        local value = (tonumber(pickedQuality) or 0) > 0 and tonumber(pickedQuality) or nil
+        if curApp and curApp.activeTab == "an_ledger" then
             d.anLedgerMinRarity = value
         else
             d.anMinRarity, d.anRarity = value, value
         end
-        box:Hide(); refresh()
-    end,180) end
+        refresh()
+    end, 180, nil, anchor == nil)
 end
 
-function UI.ShowCharPicker()
-    if UI.choiceMenu then UI.choiceMenu:Hide() end
+function UI.ShowCharPicker(anchor)
+    local h = H()
+    if h and h.Theme and h.Theme.CloseDropDown then h.Theme.CloseDropDown() end
     local pal = getPalette()
-    local parent=UI.views[app().activeTab] or UI.views.an_items
-    local opts=charOptions(); local box=CreateFrame("Frame",nil,parent,"BackdropTemplate"); UI.choiceMenu=box
-    box:SetFrameStrata("DIALOG"); box:SetSize(226,math.min(360,40+#opts*26)); box:SetPoint("TOPLEFT",190,-54)
-    applySurface(box, "glass_r12", pal.cardBg, pal.borderStrong)
-    text(box,"Characters (multi-select)",-10, 12)
-    local selected=db().anChars or {}; if not next(selected) then selected={} end
-    for i,opt in ipairs(opts) do
-        local choice=opt
-        local checked=choice.key=="all" and not next(selected) or selected[choice.key]==true
-        action(box,(checked and "[x] " or "[ ] ")..choice.label,8,-24-i*26,function()
-            if choice.key=="all" then db().anChars=nil
-            else selected[choice.key]=not selected[choice.key] or nil; if not next(selected) then db().anChars=nil else db().anChars=selected end end
-            box:Hide(); refresh()
-        end,210)
+    local a = app()
+    local parent = UI.views[a and a.activeTab] or UI.views.an_items or UI.content
+    local owner = anchor or (parent and parent.chars) or parent
+    local opts = charOptions()
+    local box = UI._charPickerMenu
+    if not box then
+        local catcher = CreateFrame("Button", nil, UIParent)
+        catcher:SetAllPoints(UIParent)
+        catcher:SetFrameStrata("FULLSCREEN_DIALOG")
+        catcher:SetFrameLevel(1)
+        if catcher.RegisterForClicks then catcher:RegisterForClicks("AnyUp") end
+        catcher:Hide()
+        UI._charPickerCatcher = catcher
+
+        box = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+        box:SetFrameStrata("FULLSCREEN_DIALOG")
+        box:SetFrameLevel(25)
+        if box.EnableMouse then box:EnableMouse(true) end
+        box._titleFs = text(box, "Characters (multi-select)", -10, 12)
+        box._actionPool = {}
+        catcher:SetScript("OnClick", function() box:Hide() end)
+        box:SetScript("OnHide", function() catcher:Hide() end)
+        UI._charPickerMenu = box
     end
+    if anchor and box:IsShown() and box._owner == owner then
+        box:Hide()
+        return
+    end
+    box._owner = owner
+    UI.choiceMenu = box
+    box._actionUsed = 0
+    for _, oldBtn in ipairs(box._actionPool or {}) do oldBtn:Hide() end
+    box:SetSize(226, math.min(360, 40 + #opts * 26))
+    box:ClearAllPoints()
+    if owner and owner ~= parent then
+        box:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -4)
+    else
+        box:SetPoint("TOPLEFT", parent, "TOPLEFT", 190, -54)
+    end
+    applySurface(box, "glass_r12", pal.cardBg, pal.borderStrong)
+    if box._titleFs then setTextColor(box._titleFs, pal.text) end
+    local selected = db().anChars or {}; if not next(selected) then selected = {} end
+    for i, opt in ipairs(opts) do
+        local choice = opt
+        local checked = choice.key == "all" and not next(selected) or selected[choice.key] == true
+        action(box, (checked and "[x] " or "[ ] ") .. choice.label, 8, -24 - i * 26, function()
+            if choice.key == "all" then
+                db().anChars = nil
+            else
+                selected[choice.key] = not selected[choice.key] or nil
+                if not next(selected) then db().anChars = nil else db().anChars = selected end
+            end
+            box:Hide(); refresh()
+        end, 210)
+    end
+    if UI._charPickerCatcher then UI._charPickerCatcher:Show() end
+    box:Show()
 end
 
-function UI.ShowSourcePicker()
-    if UI.choiceMenu then UI.choiceMenu:Hide() end
-    local pal = getPalette()
-    local vals={"all","AH","Vendor","Guild","Craft","COD","Trade","Mail","Quest/Loot"}
-    local box=CreateFrame("Frame",nil,UI.views[app().activeTab] or UI.views.an_items,"BackdropTemplate"); UI.choiceMenu=box
-    box:SetFrameStrata("DIALOG"); box:SetSize(176,268); box:SetPoint("TOPLEFT",0,-54)
-    applySurface(box, "glass_r12", pal.cardBg, pal.borderStrong)
-    text(box,"Source Type",-10, 12)
-    for i,value in ipairs(vals) do local selectedSource=value; action(box,selectedSource,8,-24-i*26,function() db().anSource=selectedSource~="all" and selectedSource or nil; box:Hide(); refresh() end,160) end
+function UI.ShowSourcePicker(anchor)
+    if UI._charPickerMenu then UI._charPickerMenu:Hide() end
+    local vals = { "all", "AH", "Vendor", "Guild", "Craft", "COD", "Trade", "Mail", "Quest/Loot" }
+    local opts = {}
+    for _, v in ipairs(vals) do
+        opts[#opts + 1] = { key = v, label = v == "all" and "All Sources" or v }
+    end
+    local a = app()
+    local view = UI.views[a and a.activeTab] or UI.views.an_items
+    local owner = anchor or (view and (view.source or view.toolbar or view)) or UI.content
+    UI.choiceMenu = openPooledDropDown(owner, opts, db().anSource or "all", function(selectedSource)
+        db().anSource = selectedSource ~= "all" and selectedSource or nil
+        refresh()
+    end, 176, nil, anchor == nil)
 end
 
 function UI.ShowSettings()
@@ -2076,8 +2393,20 @@ function UI.ShowSettings()
         " | Trade tracking: " .. (db().anTrackTrades == "off" and "Off" or "Auto") ..
         " | Retention: " .. tostring(db().anRetentionDays or 180) .. " days")
     UI.settingsActions = { box = box }
-    UI.settingsActions.tooltips = action(box, "Toggle Tooltips", 12, -174, function() db().anTooltips = db().anTooltips == false; box:Hide() end, 100)
-    UI.settingsActions.inventory = action(box, "Toggle Alt Inventory", 118, -174, function() db().anTooltipInventory = db().anTooltipInventory == false; box:Hide() end, 116)
+    local function syncTooltipPref(key, val)
+        local h = H()
+        if h and h.TooltipPrefs and type(h.TooltipPrefs.Set) == "function" then
+            h.TooltipPrefs.Set(key, val)
+        else
+            db()[key] = val
+            if ns.Tooltips and ns.Tooltips.InvalidateAll then ns.Tooltips.InvalidateAll() end
+        end
+        if h and h.UIConsole and type(h.UIConsole.SyncSettings) == "function" then
+            h.UIConsole.SyncSettings()
+        end
+    end
+    UI.settingsActions.tooltips = action(box, "Toggle Tooltips", 12, -174, function() syncTooltipPref("anTooltips", db().anTooltips == false); box:Hide() end, 100)
+    UI.settingsActions.inventory = action(box, "Toggle Alt Inventory", 118, -174, function() syncTooltipPref("anTooltipInventory", db().anTooltipInventory == false); box:Hide() end, 116)
     UI.settingsActions.trades = action(box, "Toggle Trades", 240, -174, function()
         db().anTrackTrades = db().anTrackTrades == "off" and "auto" or "off"; box:Hide()
     end, 82)
@@ -2118,6 +2447,11 @@ function UI.ShowSettings()
         end, 150)
     end, 96)
     UI.settingsActions.csv = action(box, "Store CSV", 346, -204, function() editModal("Copy Ledger CSV", ns.Store.Export(UI.Filters())) end, 84)
+    UI.settingsActions.openConsole = action(box, "Console Settings ->", 436, -204, function()
+        box:Hide()
+        local a = app()
+        if a and type(a.setTab) == "function" then a.setTab("console_settings") end
+    end, 144)
 end
 
 function UI.ToggleColumn(tab, key)
@@ -2175,27 +2509,34 @@ local function intradayRows(points)
     return #rows>0 and rows or nil
 end
 
-function UI.ShowWealthSeriesMenu()
-    if UI.seriesMenu then UI.seriesMenu:Hide() end
-    local pal = getPalette()
+function UI.ShowWealthSeriesMenu(fromButton)
+    if UI._charPickerMenu then UI._charPickerMenu:Hide() end
     local parent = UI.views.an_overview
-    local box = CreateFrame("Frame", nil, parent, "BackdropTemplate"); UI.seriesMenu = box
-    box:SetFrameStrata("DIALOG"); box:SetSize(160, 140)
-    if parent and parent.seriesButton then
-        box:SetPoint("TOPRIGHT", parent.seriesButton, "BOTTOMRIGHT", 0, -4)
-    else
-        box:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -8, -300)
+    local owner = (parent and parent.seriesButton) or parent or UI.content
+    local ddOptions = {}
+    for _, spec in ipairs(WEALTH_SERIES) do
+        local k = spec.key
+        ddOptions[#ddOptions + 1] = {
+            key = k,
+            label = spec.name,
+            checked = function()
+                local sel = db().anWealthSeries or { total = true, gold = true, items = true, listed = true }
+                return sel[k] == true
+            end,
+        }
     end
-    applySurface(box, "glass_r12", pal.cardBg, pal.borderStrong)
-    text(box, "Wealth Series", -10, 12)
-    for i, spec in ipairs(WEALTH_SERIES) do
-        local s = spec
-        UI.seriesChoices = UI.seriesChoices or {}
-        UI.seriesChoices[s.key] = action(box, (db().anWealthSeries or { total = true, gold = true, items = true, listed = true })[s.key] and "[x] " .. s.name or "[ ] " .. s.name,
-            8, -28 - (i - 1) * 25, function()
-                local selected = db().anWealthSeries or { total = true, gold = true, items = true, listed = true }; db().anWealthSeries = selected
-                selected[s.key] = not selected[s.key]; box:Hide(); refresh()
-            end, 144)
+    local dd = openPooledDropDown(owner, ddOptions, nil, function(pickedKey)
+        local selected = db().anWealthSeries or { total = true, gold = true, items = true, listed = true }
+        db().anWealthSeries = selected
+        selected[pickedKey] = not selected[pickedKey]
+        refresh()
+    end, 168, { multiSelect = true }, fromButton ~= true)
+    UI.seriesMenu = dd
+    UI.seriesChoices = {}
+    if dd and dd.rows then
+        for i, spec in ipairs(WEALTH_SERIES) do
+            UI.seriesChoices[spec.key] = dd.rows[i]
+        end
     end
 end
 
@@ -2212,11 +2553,38 @@ local function styleSubBar(pal)
     end
 end
 
+local function paintWealthLegend(view, pal)
+    if not (view and view.wealthLegendItems) then return end
+    local enabled = db().anWealthSeries or { total = true, gold = true, items = true, listed = true }
+    local colors = (ns.Chart and ns.Chart.SeriesColors and ns.Chart.SeriesColors()) or {}
+    local fallbackMap = {
+        blue = pal.accentBlue,
+        green = pal.accentGreen,
+        orange = pal.accentOrange,
+        purple = pal.accentPurple,
+    }
+    for _, item in ipairs(view.wealthLegendItems) do
+        local on = enabled[item.key] == true
+        local col = colors[item.colorKey] or fallbackMap[item.colorKey] or pal.accentBlue
+        if item.dot and item.dot.SetVertexColor then
+            item.dot:SetVertexColor(col[1], col[2], col[3], on and 0.95 or 0.30)
+        end
+        if item.label then
+            setTextColor(item.label, on and pal.textSecondary or pal.textMuted, on and 0.95 or 0.45)
+        end
+    end
+end
+
 function UI.ApplyTheme()
+    if UI._applyingTheme then return end
+    UI._applyingTheme = true
     local pal = getPalette()
     if UI.banner then
         applySurface(UI.banner, "glass_r8", { pal.accentOrange[1], pal.accentOrange[2], pal.accentOrange[3], 0.16 }, false)
         setTextColor(UI.banner.label, pal.text)
+    end
+    if UI.filterSummaryFs then
+        setTextColor(UI.filterSummaryFs, pal.textSecondary)
     end
     for _, fs in ipairs(UI._textLabels or {}) do
         setTextColor(fs, fs._isMutedLabel and pal.textSecondary or pal.text)
@@ -2225,6 +2593,7 @@ function UI.ApplyTheme()
         for _, card in ipairs(view.kpis or {}) do styleKpiCard(card, pal) end
         if view.topCard then applySurface(view.topCard, "glass_r10", pal.cardBg, false) end
         if view.tsmSummary and view.tsmSummary.ApplyTheme then view.tsmSummary:ApplyTheme(pal) end
+        if view.wealthLegendItems then paintWealthLegend(view, pal) end
         if view.cardDivider then
             view.cardDivider:SetColorTexture(pal.separator[1], pal.separator[2], pal.separator[3], (pal.separator[4] or 0.45) * 0.55)
         end
@@ -2258,10 +2627,13 @@ function UI.ApplyTheme()
         setTextColor(UI.modal.title, pal.text)
     end
     if UI.ApplyPortfolioAuditTheme then UI.ApplyPortfolioAuditTheme(pal) end
-    if UI.choiceMenu then applySurface(UI.choiceMenu, "glass_r12", pal.cardBg, pal.borderStrong) end
-    if UI.seriesMenu then applySurface(UI.seriesMenu, "glass_r12", pal.cardBg, pal.borderStrong) end
+    if UI._charPickerMenu then
+        applySurface(UI._charPickerMenu, "glass_r12", pal.cardBg, pal.borderStrong)
+        if UI._charPickerMenu._titleFs then setTextColor(UI._charPickerMenu._titleFs, pal.text) end
+    end
     styleSubBar(pal)
     local a = app()
+    UI._applyingTheme = false
     if a and a.panel and a.panel:IsShown() and type(a.activeTab) == "string" and a.activeTab:sub(1, 3) == "an_" then
         UI.Refresh(a.activeTab, UI.content, a.ui and a.ui.statusText)
     end
@@ -2270,9 +2642,24 @@ end
 local function ensureThemeHook()
     if UI._themeHooked then return end
     local h = H()
-    if h and h.Theme and h.Theme.OnModeChanged then
+    local theme = h and h.Theme
+    if theme then
         UI._themeHooked = true
-        h.Theme.OnModeChanged(function() UI.ApplyTheme() end)
+        if type(theme.OnModeChanged) == "function" then
+            theme.OnModeChanged(function() UI.ApplyTheme() end)
+        end
+        if type(theme.OnSkinChanged) == "function" then
+            theme.OnSkinChanged(function() UI.ApplyTheme() end)
+        end
+    end
+end
+
+local function registerContentWidget()
+    if UI._widgetRegistered or not UI.content then return end
+    local h = H()
+    if h and h.Theme and type(h.Theme.RegisterWidget) == "function" then
+        UI._widgetRegistered = true
+        h.Theme.RegisterWidget(UI.content, function() UI.ApplyTheme() end)
     end
 end
 
@@ -2327,7 +2714,15 @@ function UI.Refresh(tab, container, status)
         applySurface(UI.banner, "glass_r8", { pal.accentOrange[1], pal.accentOrange[2], pal.accentOrange[3], 0.16 }, false)
         UI.banner.label = text(UI.banner, "", -5, 11)
         UI.banner:SetScript("OnClick", function() ns.Store.ResetErrors(); refresh() end)
+        UI.filterSummaryFs = UI.resetBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        UI.filterSummaryFs:SetPoint("LEFT", UI.resetBar, "LEFT", 8, 0)
+        UI.filterSummaryFs:SetJustifyH("LEFT")
+        UI.filterSummaryFs:SetWordWrap(false)
+        applyFont(UI.filterSummaryFs, 11, "regular")
+        setTextColor(UI.filterSummaryFs, pal.textSecondary)
+        UI.filterSummaryFs:SetText("")
         ensureThemeHook()
+        registerContentWidget()
     end
     styleSubBar(pal)
     local warning = notice()
@@ -2337,6 +2732,28 @@ function UI.Refresh(tab, container, status)
     local wasNew = (UI.views[tab] == nil)
     local view, filters = ensureView(tab), UI.Filters()
     view:Show()
+    if UI.filterSummaryFs then
+        local parts = {}
+        local charSummary = (filters.char and filters.char ~= "all") and ("Char: " .. shortChar(filters.char)) or "Char: All"
+        if type(filters.chars) == "table" and next(filters.chars) then
+            local n = 0
+            for _, v in pairs(filters.chars) do if v == true then n = n + 1 end end
+            if n > 0 then charSummary = "Chars: " .. tostring(n) .. " selected" end
+        end
+        parts[#parts + 1] = charSummary
+        parts[#parts + 1] = selectedLabel(PERIODS, filters.period)
+        if filters.knownCostOnly and (tab == "an_overview" or tab == "an_items") then
+            parts[#parts + 1] = "Known Cost Only"
+        end
+        if tab == "an_items" and filters.source then
+            parts[#parts + 1] = "Src: " .. tostring(filters.source)
+        end
+        if tab == "an_ledger" and filters.ledgerPreset and filters.ledgerPreset ~= "all" then
+            parts[#parts + 1] = LEDGER_PRESET_NAMES[filters.ledgerPreset] or tostring(filters.ledgerPreset)
+        end
+        setTextColor(UI.filterSummaryFs, pal.textSecondary)
+        UI.filterSummaryFs:SetText(table.concat(parts, "  ·  "))
+    end
     -- Transaction type and zone controls apply to the ledger only.
     if tab ~= "an_ledger" then filters.type, filters.zone = "all", "all" end
     if tab ~= "an_overview" and tab ~= "an_items" then filters.knownCostOnly = false end
@@ -2355,8 +2772,8 @@ function UI.Refresh(tab, container, status)
 
     if tab == "an_overview" then
         local metrics = data.kpis or data
-        for i, key in ipairs({ "profit", "sales", "purchases", "depLost", "lootValue", "wealthChange", "unexplained" }) do
-            local signed = (key == "profit" or key == "wealthChange" or key == "unexplained")
+        for i, key in ipairs({ "profit", "sales", "purchases", "wealthChange" }) do
+            local signed = (key == "profit" or key == "wealthChange")
             local val = tonumber(metrics[key]) or 0
             view.kpis[i].value:SetJustifyH("RIGHT")
             view.kpis[i].value:SetText(money(val, signed))
@@ -2372,15 +2789,20 @@ function UI.Refresh(tab, container, status)
         local sale, buy = data.topSingleSale or {}, data.topSingleBuy or {}
         local function delta(val) return val == nil and "n/a" or string.format("%+.1f%%", val) end
         view.kpis[1].tip = "Previous period: " .. money(metrics.prevProfit or 0) .. " | Change: " .. delta(metrics.profitDeltaPct) ..
-            " | Top Sale: " .. tostring(sale.name or "-") .. " " .. money(sale.total or 0)
+            " | Top Sale: " .. tostring(sale.name or "-") .. " " .. money(sale.total or 0) ..
+            " | Deposits Lost: " .. money(metrics.depLost or 0)
         view.kpis[2].tip = "Previous period: " .. money(metrics.prevSales or 0) .. " | Change: " .. delta(metrics.salesDeltaPct) ..
             " | Top Sale: " .. tostring(sale.name or "-") .. " to " .. tostring(sale.buyer or "-")
         view.kpis[3].tip = "Previous period: " .. money(metrics.prevPurchases or 0) .. " | Change: " .. delta(metrics.purchasesDeltaPct) ..
             " | Top Buy: " .. tostring(buy.name or "-") .. " from " .. tostring(buy.seller or "-")
-        view.kpis[6].tip = "52-week high: " .. money(metrics.high52w or 0) .. " | low: " .. money(metrics.low52w or 0)
+        view.kpis[4].tip = "52-week high: " .. money(metrics.high52w or 0) .. " | low: " .. money(metrics.low52w or 0) ..
+            " | Deposits Lost: " .. money(metrics.depLost or 0) ..
+            " | Loot Value: " .. money(metrics.lootValue or 0) ..
+            " | Unexplained Gold: " .. money(metrics.unexplained or 0, true)
         view.profit:SetData(data.profitByDay)
         local todayPoints = filters.period == "today" and intradayRows(data.intradayWealth) or nil
         wealthData(view.wealth, todayPoints or data.wealth, todayPoints and "Today's Wealth (Intraday)" or "Total Wealth")
+        paintWealthLegend(view, pal)
         if view.periodBtns then
             local activeP = filters.period or "30d"
             for _, b in ipairs(view.periodBtns) do
@@ -2390,7 +2812,12 @@ function UI.Refresh(tab, container, status)
         if view.tsmSummary and view.tsmSummary.Update then
             view.tsmSummary:Update(data, pal)
         end
-        setRows(view.table, data.top, nil, 5)
+        local hasNonZeroProfit = false
+        for _, r in ipairs(data.top or {}) do
+            if (tonumber(r.profit) or 0) ~= 0 then hasNonZeroProfit = true; break end
+        end
+        local topPredicate = hasNonZeroProfit and function(r) return (tonumber(r.profit) or 0) ~= 0 end or nil
+        local topShown = setRows(view.table, data.top, topPredicate, 5)
         local feedHost = view.topTablePane or view.topCard or view
         local feedW = math.max(200, ((feedHost.GetWidth and feedHost:GetWidth()) or 508) - 28)
         view.feed = view.feed or text(feedHost, "", -48, 12); view.feed:ClearAllPoints(); view.feed:SetPoint("TOPLEFT", feedHost, "TOPLEFT", 14, -48)
@@ -2404,17 +2831,21 @@ function UI.Refresh(tab, container, status)
                     " sold " .. num(entry.soldQty) .. " / bought " .. num(entry.boughtQty) .. " / net " ..
                     (entry.netGold ~= nil and money(entry.netGold, true) or "-")
             end
-            feedLines[#feedLines+1]="Sale Hints:"
+            local hintLines = {}
             for i,row in ipairs(data.top or {}) do
                 if i>3 then break end
                 if row.itemID and ns.Model.GetSaleHint then
                     local ok,hint=pcall(ns.Model.GetSaleHint,row.itemID)
-                    if ok and hint then feedLines[#feedLines+1]=tostring(row.name or row.itemName or row.itemID)..": "..
+                    if ok and hint then hintLines[#hintLines+1]=tostring(row.name or row.itemName or row.itemID)..": "..
                         tostring(hint.action or "hold").." - "..tostring(hint.reason or "").." (expires "..num(hint.expSinceSale)..
                         (hint.isSlowing and ", slowing" or "")..")" end
                 end
             end
-            feedLines[#feedLines+1]="Recent Auctioning Activity:"
+            if #hintLines > 0 then
+                feedLines[#feedLines+1]="Sale Hints:"
+                for _, ln in ipairs(hintLines) do feedLines[#feedLines+1] = ln end
+            end
+            local logLines = {}
             if ns.Model.QueryLedger then
                 local logFilters={}; for k,v in pairs(filters) do logFilters[k]=v end
                 logFilters.types={AUCTION_LOG=true}; logFilters.coalesce=false
@@ -2423,29 +2854,39 @@ function UI.Refresh(tab, container, status)
                     if i>5 then break end
                     local extra=row.extra or {}; local actionText=extra.action or extra.operation or row.type or "Auction"
                     local reason=extra.reason or extra.message or ""
-                    feedLines[#feedLines+1]=tostring(row.charShort or row.char or "").." "..tostring(actionText)..
+                    logLines[#logLines+1]=tostring(row.charShort or row.char or "").." "..tostring(actionText)..
                         (reason~="" and (": "..tostring(reason)) or "")
                 end
+            end
+            if #logLines > 0 then
+                feedLines[#feedLines+1]="Recent Auctioning Activity:"
+                for _, ln in ipairs(logLines) do feedLines[#feedLines+1] = ln end
+            end
+            if #feedLines == 0 then
+                feedLines[1] = "No session activity recorded for " .. selectedLabel(PERIODS, filters.period) .. "."
             end
         end
         view.feed:SetText(showingFeed and ("Session Activity\n" .. table.concat(feedLines, "\n")) or "")
         if view.feed.Show and view.feed.Hide then
             if showingFeed then view.feed:Show() else view.feed:Hide() end
         end
-        if view.table.SetShown then view.table:SetShown(not showingFeed)
-        else
-            for _, part in ipairs({ view.table.headerBar, view.table.inset }) do
-                if part then if showingFeed then part:Hide() else part:Show() end end
-            end
+        if view.secHdr then
+            view.secHdr:SetText(showingFeed and "Session Activity" or "Top 5 Running Items")
         end
+        view.table:SetShown(not showingFeed)
+        setTableEmptyState(view.table, (not showingFeed and #(topShown or {}) == 0)
+            and ("No profitable items recorded for " .. selectedLabel(PERIODS, filters.period) .. ".") or nil, false)
         if not view.activityBtn then
             view.activityBtn = action(view.topTablePane or view.topCard or view, "Session Activity", 300, -12, function() db().anShowActivity = not db().anShowActivity; refresh() end, 112)
             view.activityBtn:ClearAllPoints()
-            view.activityBtn:SetPoint("RIGHT", view.seriesButton, "LEFT", -8, 0)
+            view.activityBtn:SetPoint("TOPRIGHT", view.topTablePane or view.topCard or view, "TOPRIGHT", -14, -12)
         end
+        stylePillToggle(view.activityBtn, showingFeed, pal)
     elseif tab == "an_ledger" then
         UI.lastLedgerRows = data.rows
         setRows(view.table, data.rows)
+        setTableEmptyState(view.table, (#(data.rows or {}) == 0)
+            and ("No ledger entries match the current filters for " .. selectedLabel(PERIODS, filters.period) .. ".") or nil, true)
         local totals = data.totals or {}
         local inflow = tonumber(totals.inflow) or 0
         local outflow = tonumber(totals.outflow) or 0
@@ -2546,16 +2987,19 @@ function UI.Refresh(tab, container, status)
         if view.slow then stylePillToggle(view.slow, mode == "slowing", pal) end
         if view.emptyText then
             setTextColor(view.emptyText, pal.textMuted)
+            local emptyMsg = nil
             if #visible == 0 then
                 if filters.knownCostOnly then
-                    view.emptyText:SetText("No items with known cost basis in this period.\nUncheck 'Known Cost Only' in Filters or click 'Reset Filters' to show all items.")
+                    emptyMsg = "No items with known cost basis in this period.\nUncheck 'Known Cost Only' in Filters or click 'Reset Filters' to show all items."
                 else
-                    view.emptyText:SetText("No items match the current filters for " .. selectedLabel(PERIODS, filters.period) .. ".")
+                    emptyMsg = "No items match the current filters for " .. selectedLabel(PERIODS, filters.period) .. "."
                 end
-                view.emptyText:Show()
+                view.emptyText:SetText(emptyMsg)
+                view.emptyText:Hide()
             else
                 view.emptyText:Hide()
             end
+            setTableEmptyState(view.table, emptyMsg, true)
         end
         local goldHex = (pal.mode == "light") and "9a6700" or "ffd100"
         view.footer:SetText("Sold: |cff" .. goldHex .. num(totals.qtySold) .. "|r  ·  Bought: |cff" .. goldHex .. num(totals.qtyBought) .. "|r  ·  Gross: " ..
@@ -2617,13 +3061,16 @@ function UI.Refresh(tab, container, status)
                 end
             end
             view.breakdownTable.setRows(flat); view.breakdownTable.updateHeaders()
+            setTableEmptyState(view.breakdownTable, (#flat == 0) and "No portfolio wealth snapshot captured yet. Visit bags, bank, or mailbox to populate." or nil, false)
         elseif pMode == "chars" then
             setRows(view.table, data.byChar)
+            setTableEmptyState(view.table, (#(data.byChar or {}) == 0) and "No characters captured for the active filters." or nil, true)
         else
             local matrix = ns.Model.GetInventoryMatrix and ns.Model.GetInventoryMatrix({ char = filters.char, chars = filters.chars,
                 faction = filters.faction, econ = filters.econ, valSource = db().anInvPriceSource or "market",
                 includeGuild = db().anInvIncludeGuild == true, search = view.inventorySearch:GetText() }) or { rows = {}, totals = {} }
             setRows(view.inventoryTable, matrix.rows)
+            setTableEmptyState(view.inventoryTable, (#(matrix.rows or {}) == 0) and "No inventory items match the current search or filters." or nil, true)
             if view.inventoryFooterBar and view.inventoryFooterBar.text then
                 local invVal = (matrix.totals and matrix.totals.value) or 0
                 local invUnits = (matrix.totals and matrix.totals.units) or 0
@@ -2632,7 +3079,11 @@ function UI.Refresh(tab, container, status)
             view.inventoryPrice:SetText("Price: " .. tostring(db().anInvPriceSource or "market"))
             view.inventoryGuild:SetText(db().anInvIncludeGuild and "Guild: On" or "Guild: Off")
         end
-    elseif tab == "an_invest" then setRows(view.pushes, data.pushes); setRows(view.recipes, data.recipes)
+    elseif tab == "an_invest" then
+        setRows(view.pushes, data.pushes)
+        setTableEmptyState(view.pushes, (#(data.pushes or {}) == 0) and "No reputation pushes logged yet." or nil, false)
+        setRows(view.recipes, data.recipes)
+        setTableEmptyState(view.recipes, (#(data.recipes or {}) == 0) and "No recipe investments tracked for the active filters." or nil, true)
     elseif tab == "an_writs" then
         view.kpis[1].value:SetJustifyH("RIGHT")
         view.kpis[1].value:SetText(data.perRep and money(data.perRep) or "No turn-ins logged")
@@ -2648,6 +3099,7 @@ function UI.Refresh(tab, container, status)
             writs = data.totalCrates, rep = data.totalFavor, grossCost = data.totalFavorNetCost,
             refunds = 0, netCost = data.totalFavorNetCost, perRep = data.favorPrice } end
         setRows(view.table, tiers)
+        setTableEmptyState(view.table, (#tiers == 0) and "No Craftsman's Writs or Waylaid Crates logged in this period." or nil, true)
     end
     if UI.content and UI.content.GetWidth then
         local cw = tonumber(UI.content:GetWidth()) or 0
@@ -4189,20 +4641,23 @@ do
         local custom = T and T.IsCustomSkin and T.IsCustomSkin()
         local ak = card._daAccentKey or "neutral"
         local accentMap = {
-            gold    = isLight and { 0.80, 0.48, 0.06, 0.85 } or { 0.96, 0.74, 0.22, 0.94 },
-            orange  = isLight and { 0.84, 0.40, 0.04, 0.85 } or { 0.98, 0.58, 0.16, 0.94 },
-            blue    = isLight and { 0.06, 0.48, 0.88, 0.85 } or { 0.20, 0.74, 0.98, 0.95 },
+            gold    = isLight and { 0.80, 0.48, 0.06, 0.85 } or (pal and (pal.gold or pal.headGold) or { 0.96, 0.74, 0.22, 0.94 }),
+            orange  = isLight and { 0.84, 0.40, 0.04, 0.85 } or (pal and pal.accentOrange or { 0.98, 0.58, 0.16, 0.94 }),
+            blue    = isLight and { 0.06, 0.48, 0.88, 0.85 } or (pal and pal.accentBlue or { 0.20, 0.74, 0.98, 0.95 }),
             green   = isLight and { 0.08, 0.58, 0.28, 0.85 } or (pal and pal.accentGreen or { 0.19, 0.82, 0.35, 0.92 }),
             red     = isLight and { 0.78, 0.16, 0.16, 0.85 } or (pal and pal.accentRed or { 1.00, 0.32, 0.30, 0.92 }),
             purple  = isLight and { 0.56, 0.24, 0.82, 0.85 } or (pal and pal.accentPurple or { 0.78, 0.42, 0.96, 0.90 }),
-            neutral = isLight and { 0.18, 0.22, 0.28, 0.16 } or { 0.46, 0.56, 0.68, 0.48 },
+            neutral = isLight and { 0.18, 0.22, 0.28, 0.16 } or (pal and pal.border or { 0.46, 0.56, 0.68, 0.48 }),
         }
         local ac = accentMap[ak] or accentMap.neutral
         if not isLight then
+            local baseBg = (card._daFillKey == "cardAltBg")
+                and (pal and (pal.cardAltBg or pal.winBg) or { 0.05, 0.08, 0.08, 1 })
+                or  (pal and (pal.cardBg or pal.winBg) or { 0.06, 0.09, 0.09, 1 })
             local bgA = (card._daFillKey == "cardAltBg")
-                and (custom and 0.90 or 0.74)
-                or  (custom and 0.86 or 0.68)
-            card._daStudioBg:SetColorTexture(0.010, 0.015, 0.024, bgA)
+                and (custom and 0.92 or 0.80)
+                or  (custom and 0.88 or 0.74)
+            card._daStudioBg:SetColorTexture((baseBg[1] or 0.05) * 0.45, (baseBg[2] or 0.08) * 0.45, (baseBg[3] or 0.08) * 0.45, bgA)
             card._daStudioBg:Show()
             card._daTopEdge:SetColorTexture(ac[1], ac[2], ac[3], 0.94)
             card._daTopEdge:Show()
@@ -4211,7 +4666,7 @@ do
             local edgeA = (ak == "blue") and (custom and 0.74 or 0.54)
                 or ((ak == "gold" or ak == "red") and (custom and 0.56 or 0.42) or (custom and 0.46 or 0.30))
             if ak == "green" then
-                edgeCol = { 0.44, 0.54, 0.66, 1.0 }
+                edgeCol = (pal and pal.border) or { 0.44, 0.54, 0.66, 1.0 }
                 edgeA = custom and 0.48 or 0.34
             end
             for idx, e in ipairs(card._daBorderEdges or {}) do
@@ -4256,13 +4711,9 @@ do
 
         local ec = state.leftCard and state.leftCard.econBarCard
         if ec then
-            local T = daTheme()
-            local customDark = (not isLight) and (T and T.IsCustomSkin and T.IsCustomSkin())
-            local studioBlue = { 0.20, 0.74, 0.98, 1.00 }
             for _, slot in ipairs(ec.craftBars or {}) do
                 paintFsLocal(slot.lblFs, pal.textSecondary)
-                local col = (customDark and slot._colorKey == "accentBlue") and studioBlue
-                    or ((slot._colorKey and pal[slot._colorKey]) or pal.accentBlue)
+                local col = (slot._colorKey and pal[slot._colorKey]) or pal.accentBlue
                 paintFsLocal(slot.valFs, slot._valColorKey and pal[slot._valColorKey] or pal.text)
                 if slot.trackTex then
                     slot.trackTex:SetColorTexture(trackCol[1], trackCol[2], trackCol[3], trackCol[4])
@@ -4293,10 +4744,8 @@ do
                 r.shareTrack:SetColorTexture(trackCol[1], trackCol[2], trackCol[3], trackCol[4])
             end
             if r.shareFill then
-                local T = daTheme()
-                local customDark = (not isLight) and (T and T.IsCustomSkin and T.IsCustomSkin())
                 local sk = r._shareColorKey or "accentBlue"
-                local col = (customDark and sk == "accentBlue") and { 0.20, 0.74, 0.98, 1.00 } or (pal[sk] or pal.accentBlue)
+                local col = pal[sk] or pal.accentBlue
                 r.shareFill:SetColorTexture(col[1], col[2], col[3], col[4] or 0.85)
             end
         end
@@ -4316,35 +4765,54 @@ do
                 end
             end
         end
+        local function paintSpectrum(segs, marker, halo, heatFrac)
+            if not segs then return end
+            local stops = isLight and {
+                { 0.10, 0.45, 0.88 }, { 0.08, 0.56, 0.88 }, { 0.06, 0.65, 0.82 }, { 0.08, 0.68, 0.64 },
+                { 0.12, 0.68, 0.42 }, { 0.28, 0.70, 0.28 }, { 0.56, 0.70, 0.16 }, { 0.78, 0.64, 0.10 },
+                { 0.88, 0.54, 0.08 }, { 0.90, 0.40, 0.10 }, { 0.86, 0.26, 0.14 }, { 0.80, 0.16, 0.18 },
+            } or {
+                { 0.18, 0.56, 0.96 }, { 0.14, 0.68, 0.94 }, { 0.14, 0.78, 0.88 }, { 0.16, 0.80, 0.70 },
+                { 0.20, 0.82, 0.48 }, { 0.40, 0.84, 0.32 }, { 0.68, 0.84, 0.22 }, { 0.90, 0.76, 0.16 },
+                { 0.96, 0.64, 0.16 }, { 0.98, 0.48, 0.14 }, { 0.96, 0.34, 0.18 }, { 0.94, 0.22, 0.24 },
+            }
+            local frac = math.max(0, math.min(1, tonumber(heatFrac) or 0.12))
+            local activeSeg = math.max(1, math.min(#stops, math.floor(frac * #stops) + 1))
+            for i, seg in ipairs(segs) do
+                local c = stops[i] or stops[#stops]
+                local a = (i == activeSeg) and 1.0 or (isLight and 0.82 or 0.78)
+                seg:SetColorTexture(c[1], c[2], c[3], a)
+            end
+            if halo then
+                if isLight then
+                    halo:SetColorTexture(1.0, 1.0, 1.0, 0.90)
+                else
+                    halo:SetColorTexture(0.02, 0.03, 0.04, 0.92)
+                end
+            end
+            if marker then
+                if isLight then
+                    marker:SetColorTexture(0.08, 0.10, 0.14, 1.0)
+                else
+                    marker:SetColorTexture(1.0, 1.0, 1.0, 0.98)
+                end
+            end
+        end
+        if cc and cc.velocityGauge then
+            local vg = cc.velocityGauge
+            paintFsLocal(vg.captionFs, pal.textSecondary)
+            paintSpectrum(vg.segs, vg.marker, vg.markerHalo, vg._heatFrac)
+        end
         if cc and cc.heatStripFrame then
             local hsf = cc.heatStripFrame
             paintFsLocal(hsf.captionFs, pal.textSecondary)
+            for _, tk in ipairs(hsf.stripTicks or {}) do
+                paintFsLocal(tk, pal.textMuted)
+            end
             if hsf._mode == "snapshot" and hsf.strip24h and hsf._stripData then
                 hsf.strip24h:Bind(hsf._stripData, pal, hsf._nowHour)
-            elseif hsf.spectrumSegs then
-                local stops = isLight and {
-                    { 0.10, 0.45, 0.88 }, { 0.08, 0.56, 0.88 }, { 0.06, 0.65, 0.82 }, { 0.08, 0.68, 0.64 },
-                    { 0.12, 0.68, 0.42 }, { 0.28, 0.70, 0.28 }, { 0.56, 0.70, 0.16 }, { 0.78, 0.64, 0.10 },
-                    { 0.88, 0.54, 0.08 }, { 0.90, 0.40, 0.10 }, { 0.86, 0.26, 0.14 }, { 0.80, 0.16, 0.18 },
-                } or {
-                    { 0.18, 0.56, 0.96 }, { 0.14, 0.68, 0.94 }, { 0.14, 0.78, 0.88 }, { 0.16, 0.80, 0.70 },
-                    { 0.20, 0.82, 0.48 }, { 0.40, 0.84, 0.32 }, { 0.68, 0.84, 0.22 }, { 0.90, 0.76, 0.16 },
-                    { 0.96, 0.64, 0.16 }, { 0.98, 0.48, 0.14 }, { 0.96, 0.34, 0.18 }, { 0.94, 0.22, 0.24 },
-                }
-                local frac = math.max(0, math.min(1, tonumber(hsf._heatFrac) or 0.12))
-                local activeSeg = math.max(1, math.min(#stops, math.floor(frac * #stops) + 1))
-                for i, seg in ipairs(hsf.spectrumSegs) do
-                    local c = stops[i] or stops[#stops]
-                    local a = (i == activeSeg) and 1.0 or (isLight and 0.82 or 0.78)
-                    seg:SetColorTexture(c[1], c[2], c[3], a)
-                end
-                if hsf.spectrumMarker then
-                    if isLight then
-                        hsf.spectrumMarker:SetColorTexture(0.08, 0.10, 0.14, 1.0)
-                    else
-                        hsf.spectrumMarker:SetColorTexture(1.0, 1.0, 1.0, 0.98)
-                    end
-                end
+            else
+                paintSpectrum(hsf.spectrumSegs, hsf.spectrumMarker, hsf.spectrumMarkerHalo, hsf._heatFrac)
             end
         end
 
@@ -4359,7 +4827,7 @@ do
                     if isLight then
                         colFrame.barTrack:SetColorTexture(trackCol[1], trackCol[2], trackCol[3], trackCol[4])
                     else
-                        colFrame.barTrack:SetColorTexture(0.014, 0.020, 0.032, 0.86)
+                        colFrame.barTrack:SetColorTexture(sep[1], sep[2], sep[3], math.max(0.24, (sep[4] or 0.4) * 0.45))
                     end
                 end
                 if colFrame.barFill then
@@ -4749,6 +5217,14 @@ do
         if sb.SetValueStep then sb:SetValueStep(1) end
         if sb.SetObeyStepOnDrag then sb:SetObeyStepOnDrag(false) end
         if sb.SetValue then sb:SetValue(0) end
+        if (not sb.GetThumbTexture or not sb:GetThumbTexture()) and sb.SetThumbTexture then
+            sb:SetThumbTexture("Interface\\Buttons\\WHITE8X8")
+            local th = sb.GetThumbTexture and sb:GetThumbTexture()
+            if th then
+                if th.SetSize then th:SetSize(6, 36) end
+                if th.SetVertexColor then th:SetVertexColor(0.85, 0.88, 0.92, 0.45) end
+            end
+        end
         if T and T.SlimScrollBar then T.SlimScrollBar(sb) end
         sb:SetScript("OnValueChanged", function(_, value)
             if math.abs((state.scrollOffset or 0) - (tonumber(value) or 0)) >= 0.5 then
@@ -4997,7 +5473,7 @@ do
 
         -- Visual Economy Bar Card (54px at y=-36 inside leftCard)
         local econCard = makeCard(left, "glass_r10", "cardAltBg", "border", "neutral")
-        econCard:SetHeight(54)
+        econCard:SetHeight(42)
         econCard.craftFrame = CreateFrame("Frame", nil, econCard)
         econCard.craftFrame:SetAllPoints(econCard)
         econCard.craftBars = {}
@@ -5008,7 +5484,7 @@ do
         }
         for i, cd in ipairs(craftDefs) do
             local slot = CreateFrame("Frame", nil, econCard.craftFrame)
-            slot:SetHeight(14)
+            slot:SetHeight(12)
             slot.lblFs = makeFs(slot, 9, "semibold", "LEFT", "textSecondary")
             if slot.lblFs.SetWordWrap then slot.lblFs:SetWordWrap(false) end
             slot.lblFs:SetText(cd.label)
@@ -5035,15 +5511,15 @@ do
             if rlbl.SetWordWrap then rlbl:SetWordWrap(false) end
         end
         econCard.rangeTrack = econCard.rangeFrame:CreateTexture(nil, "BORDER")
-        econCard.rangeTrack:SetHeight(6)
+        econCard.rangeTrack:SetHeight(5)
         econCard.rangeSpan = econCard.rangeFrame:CreateTexture(nil, "ARTWORK", nil, 0)
-        econCard.rangeSpan:SetHeight(6)
+        econCard.rangeSpan:SetHeight(5)
         econCard.rangeMarkers = {}
         econCard._markerFracs = { 0, 0.5, 1 }
         econCard._markerColorKeys = { "textMuted", "accentBlue", "accentOrange" }
         for i = 1, 3 do
             local mk = econCard.rangeFrame:CreateTexture(nil, "OVERLAY")
-            mk:SetSize(8, 10)
+            mk:SetSize(7, 9)
             econCard.rangeMarkers[i] = mk
         end
         econCard.rangeFrame:Hide()
@@ -5053,7 +5529,7 @@ do
         local sep = pal.separator or pal.border or { 1, 1, 1, 0.14 }
         for i = 1, 6 do
             local r = CreateFrame("Frame", nil, left)
-            r:SetHeight(21)
+            r:SetHeight(19)
             r.sep = r:CreateTexture(nil, "BORDER")
             r.sep:SetPoint("TOPLEFT", 0, 0)
             r.sep:SetPoint("TOPRIGHT", 0, 0)
@@ -5166,6 +5642,29 @@ do
             tf.lblFs:SetText(spec.label)
             state.compCard.heatTiers[i] = tf
         end
+        -- Dedicated velocity spectrum gauge shown in snapshot mode so 24h price strip never replaces velocity
+        local vg = CreateFrame("Frame", nil, state.compCard)
+        vg:SetHeight(24)
+        vg.captionFs = makeFs(vg, 9, "semibold", "LEFT", "textSecondary")
+        if vg.captionFs.SetWordWrap then vg.captionFs:SetWordWrap(false) end
+        vg.captionFs:SetHeight(12)
+        vg.captionFs:SetText("Sales Heat")
+        vg.bar = CreateFrame("Frame", nil, vg)
+        vg.bar:SetHeight(8)
+        vg.segs = {}
+        for i = 1, 12 do
+            local seg = vg.bar:CreateTexture(nil, "ARTWORK", nil, 0)
+            seg:SetHeight(8)
+            vg.segs[i] = seg
+        end
+        vg.markerHalo = vg.bar:CreateTexture(nil, "OVERLAY", nil, 1)
+        vg.markerHalo:SetSize(6, 14)
+        vg.marker = vg.bar:CreateTexture(nil, "OVERLAY", nil, 2)
+        vg.marker:SetSize(4, 12)
+        vg._heatFrac = 0.12
+        vg:Hide()
+        state.compCard.velocityGauge = vg
+
         local hsf = CreateFrame("Frame", nil, state.compCard)
         hsf:SetHeight(26)
         hsf.captionFs = makeFs(hsf, 9, "semibold", "LEFT", "textSecondary")
@@ -5175,6 +5674,14 @@ do
         hsf.strip24h = (ns.Chart and ns.Chart.CreateHeatStrip24h)
             and ns.Chart.CreateHeatStrip24h(hsf, { height = 8, showNowTick = true })
             or nil
+        hsf.stripTicks = {}
+        for i, tkLbl in ipairs({ "00", "06", "12", "18", "23" }) do
+            local tk = makeFs(hsf, 8, "regular", i == 1 and "LEFT" or (i == 5 and "RIGHT" or "CENTER"), "textMuted")
+            tk:SetText(tkLbl)
+            tk:SetHeight(10)
+            tk:Hide()
+            hsf.stripTicks[i] = tk
+        end
         hsf.spectrumBar = CreateFrame("Frame", nil, hsf)
         hsf.spectrumBar:SetHeight(8)
         hsf.spectrumSegs = {}
@@ -5183,6 +5690,8 @@ do
             seg:SetHeight(8)
             hsf.spectrumSegs[i] = seg
         end
+        hsf.spectrumMarkerHalo = hsf.spectrumBar:CreateTexture(nil, "OVERLAY", nil, 1)
+        hsf.spectrumMarkerHalo:SetSize(6, 14)
         hsf.spectrumMarker = hsf.spectrumBar:CreateTexture(nil, "OVERLAY", nil, 2)
         hsf.spectrumMarker:SetSize(4, 12)
         hsf._mode = "spectrum"
@@ -5654,8 +6163,8 @@ do
         if left.econBarCard then
             local ec = left.econBarCard
             ec:ClearAllPoints()
-            ec:SetPoint("TOPLEFT", left, "TOPLEFT", 12, -36)
-            ec:SetSize(rw, 54)
+            ec:SetPoint("TOPLEFT", left, "TOPLEFT", 12, -32)
+            ec:SetSize(rw, 42)
             local innerW = math.max(180, rw - 20)
             if ec.craftFrame and ec.craftFrame:IsShown() then
                 local lblW = 72
@@ -5663,14 +6172,14 @@ do
                 local barW = math.max(40, innerW - lblW - valW - 16)
                 for i, slot in ipairs(ec.craftBars or {}) do
                     slot:ClearAllPoints()
-                    slot:SetPoint("TOPLEFT", ec, "TOPLEFT", 10, -4 - (i - 1) * 16)
-                    slot:SetSize(innerW, 14)
+                    slot:SetPoint("TOPLEFT", ec, "TOPLEFT", 10, -2 - (i - 1) * 13)
+                    slot:SetSize(innerW, 12)
                     slot.lblFs:ClearAllPoints()
                     slot.lblFs:SetPoint("LEFT", slot, "LEFT", 0, 0)
-                    slot.lblFs:SetSize(lblW, 14)
+                    slot.lblFs:SetSize(lblW, 12)
                     slot.valFs:ClearAllPoints()
                     slot.valFs:SetPoint("RIGHT", slot, "RIGHT", 0, 0)
-                    slot.valFs:SetSize(valW, 14)
+                    slot.valFs:SetSize(valW, 12)
                     slot.trackTex:ClearAllPoints()
                     slot.trackTex:SetPoint("LEFT", slot, "LEFT", lblW + 8, 0)
                     slot.trackTex:SetSize(barW, 5)
@@ -5688,12 +6197,12 @@ do
                 local thirdW = math.floor(innerW / 3)
                 for i, rlbl in ipairs(ec.rangeLabels or {}) do
                     rlbl:ClearAllPoints()
-                    rlbl:SetPoint("TOPLEFT", ec, "TOPLEFT", 10 + (i - 1) * thirdW, -8)
-                    rlbl:SetSize(i == 3 and (innerW - 2 * thirdW) or thirdW, 14)
+                    rlbl:SetPoint("TOPLEFT", ec, "TOPLEFT", 10 + (i - 1) * thirdW, -5)
+                    rlbl:SetSize(i == 3 and (innerW - 2 * thirdW) or thirdW, 13)
                 end
                 ec.rangeTrack:ClearAllPoints()
-                ec.rangeTrack:SetPoint("TOPLEFT", ec, "TOPLEFT", 10, -34)
-                ec.rangeTrack:SetSize(innerW, 6)
+                ec.rangeTrack:SetPoint("TOPLEFT", ec, "TOPLEFT", 10, -27)
+                ec.rangeTrack:SetSize(innerW, 5)
                 local fracs = ec._markerFracs or { 0, 0.5, 1 }
                 local minF, maxF = 1, 0
                 local anyShown = false
@@ -5704,10 +6213,10 @@ do
                         local cf = math.max(0, math.min(1, f))
                         if cf < minF then minF = cf end
                         if cf > maxF then maxF = cf end
-                        local mx = math.floor(cf * math.max(1, innerW - 8) + 0.5)
+                        local mx = math.floor(cf * math.max(1, innerW - 7) + 0.5)
                         mk:ClearAllPoints()
                         mk:SetPoint("LEFT", ec.rangeTrack, "LEFT", mx, 0)
-                        mk:SetSize(8, 10)
+                        mk:SetSize(7, 9)
                         mk:Show()
                     else
                         mk:Hide()
@@ -5718,7 +6227,7 @@ do
                     local sw = math.max(4, math.floor((maxF - minF) * innerW + 0.5))
                     ec.rangeSpan:ClearAllPoints()
                     ec.rangeSpan:SetPoint("LEFT", ec.rangeTrack, "LEFT", sx, 0)
-                    ec.rangeSpan:SetSize(sw, 6)
+                    ec.rangeSpan:SetSize(sw, 5)
                     ec.rangeSpan:Show()
                 else
                     ec.rangeSpan:Hide()
@@ -5726,12 +6235,12 @@ do
             end
         end
 
-        local ovY = -98
+        local ovY = -78
         for i = 1, 6 do
             local r = left.overviewRows[i]
             r:ClearAllPoints()
-            r:SetPoint("TOPLEFT", left, "TOPLEFT", 12, ovY - (i - 1) * 21)
-            r:SetSize(rw, 21)
+            r:SetPoint("TOPLEFT", left, "TOPLEFT", 12, ovY - (i - 1) * 19)
+            r:SetSize(rw, 19)
             r.labelFs:ClearAllPoints(); r.labelFs:SetPoint("LEFT", 2, 0); r.labelFs:SetWidth(math.max(96, rw - 270))
             r.qtyFs:ClearAllPoints(); r.qtyFs:SetPoint("RIGHT", r, "RIGHT", -212, 0); r.qtyFs:SetWidth(52)
             r.valueFs:ClearAllPoints(); r.valueFs:SetPoint("RIGHT", r, "RIGHT", -104, 0); r.valueFs:SetWidth(104)
@@ -5739,24 +6248,24 @@ do
             r.covFs:ClearAllPoints(); r.covFs:SetPoint("RIGHT", r, "RIGHT", -2, 0); r.covFs:SetWidth(40)
         end
 
-        local divY = ovY - 6 * 21 - 8
+        local divY = ovY - 6 * 19 - 5
         left.divider:ClearAllPoints()
         left.divider:SetPoint("TOPLEFT", left, "TOPLEFT", 12, divY)
         left.divider:SetPoint("TOPRIGHT", left, "TOPRIGHT", -12, divY)
 
-        local reagTitleY = divY - 10
+        local reagTitleY = divY - 8
         left.reagTitle:ClearAllPoints()
         left.reagTitle:SetPoint("TOPLEFT", left, "TOPLEFT", 12, reagTitleY)
         state.sectionAnchorY.crafting = math.abs(row3Y) + math.abs(reagTitleY)
 
-        local hdrY = reagTitleY - 16
+        local hdrY = reagTitleY - 14
         local colDefs = {
-            { x = 28, w = math.max(96, rw - 368) },
-            { r = -320, w = 36 },
-            { r = -238, w = 78 },
-            { r = -124, w = 110 },
-            { r = -62, w = 58 },
-            { r = -2, w = 56 },
+            { x = 28, w = math.max(96, rw - 376) },
+            { r = -324, w = 34 },
+            { r = -244, w = 74 },
+            { r = -134, w = 104 },
+            { r = -62, w = 66 },
+            { r = -2, w = 54 },
         }
         local used = state.reagentUsedCount or 0
         local craftBottomY
@@ -5906,11 +6415,51 @@ do
                     tf:SetPoint("TOPLEFT", card.heatBar, "TOPLEFT", tx, 0)
                     tf:SetSize(math.max(24, w), 22)
                 end
+                local hsfTop = 56
+                if card.velocityGauge and card.velocityGauge:IsShown() then
+                    local vg = card.velocityGauge
+                    vg:ClearAllPoints()
+                    vg:SetPoint("TOPLEFT", card, "TOPLEFT", 12, -hsfTop)
+                    vg:SetSize(bodyW, 24)
+                    if vg.captionFs then
+                        vg.captionFs:ClearAllPoints()
+                        vg.captionFs:SetPoint("TOPLEFT", vg, "TOPLEFT", 0, 0)
+                        vg.captionFs:SetSize(bodyW, 12)
+                    end
+                    if vg.bar then
+                        vg.bar:ClearAllPoints()
+                        vg.bar:SetPoint("TOPLEFT", vg, "TOPLEFT", 0, -14)
+                        vg.bar:SetSize(bodyW, 8)
+                        local nSeg = #(vg.segs or {})
+                        for i, seg in ipairs(vg.segs or {}) do
+                            local x0 = math.floor((i - 1) * bodyW / nSeg)
+                            local x1 = math.floor(i * bodyW / nSeg)
+                            seg:ClearAllPoints()
+                            seg:SetPoint("TOPLEFT", vg.bar, "TOPLEFT", x0, 0)
+                            seg:SetSize(math.max(1, x1 - x0), 8)
+                        end
+                        local frac = math.max(0.02, math.min(0.98, tonumber(vg._heatFrac) or 0.12))
+                        local mx = math.max(0, math.min(bodyW - 4, math.floor(bodyW * frac - 2 + 0.5)))
+                        if vg.markerHalo then
+                            vg.markerHalo:ClearAllPoints()
+                            vg.markerHalo:SetPoint("TOPLEFT", vg.bar, "TOPLEFT", math.max(0, mx - 1), 3)
+                            vg.markerHalo:SetSize(6, 14)
+                        end
+                        if vg.marker then
+                            vg.marker:ClearAllPoints()
+                            vg.marker:SetPoint("TOPLEFT", vg.bar, "TOPLEFT", mx, 2)
+                            vg.marker:SetSize(4, 12)
+                        end
+                    end
+                    hsfTop = hsfTop + 28
+                end
                 if card.heatStripFrame then
                     local hsf = card.heatStripFrame
+                    local isSnap = (hsf._mode == "snapshot")
+                    local hsfH = isSnap and 36 or 26
                     hsf:ClearAllPoints()
-                    hsf:SetPoint("TOPLEFT", card, "TOPLEFT", 12, -56)
-                    hsf:SetSize(bodyW, 26)
+                    hsf:SetPoint("TOPLEFT", card, "TOPLEFT", 12, -hsfTop)
+                    hsf:SetSize(bodyW, hsfH)
                     if hsf.captionFs then
                         hsf.captionFs:ClearAllPoints()
                         hsf.captionFs:SetPoint("TOPLEFT", hsf, "TOPLEFT", 0, 0)
@@ -5918,8 +6467,28 @@ do
                     end
                     if hsf.strip24h and hsf.strip24h.frame then
                         hsf.strip24h.frame:ClearAllPoints()
-                        hsf.strip24h.frame:SetPoint("TOPLEFT", hsf, "TOPLEFT", 0, -15)
+                        hsf.strip24h.frame:SetPoint("TOPLEFT", hsf, "TOPLEFT", 0, -14)
                         hsf.strip24h:Layout(bodyW)
+                    end
+                    if hsf.stripTicks then
+                        local tickFracs = { 0, 6 / 23, 12 / 23, 18 / 23, 1 }
+                        for i, tk in ipairs(hsf.stripTicks) do
+                            if isSnap then
+                                tk:ClearAllPoints()
+                                if i == 1 then
+                                    tk:SetPoint("TOPLEFT", hsf, "TOPLEFT", 0, -24)
+                                elseif i == 5 then
+                                    tk:SetPoint("TOPRIGHT", hsf, "TOPRIGHT", 0, -24)
+                                else
+                                    local tx = math.floor(bodyW * tickFracs[i] + 0.5)
+                                    tk:SetPoint("TOP", hsf, "TOPLEFT", tx, -24)
+                                end
+                                tk:SetSize(22, 10)
+                                tk:Show()
+                            else
+                                tk:Hide()
+                            end
+                        end
                     end
                     if hsf.spectrumBar then
                         hsf.spectrumBar:ClearAllPoints()
@@ -5933,17 +6502,22 @@ do
                             seg:SetPoint("TOPLEFT", hsf.spectrumBar, "TOPLEFT", x0, 0)
                             seg:SetSize(math.max(1, x1 - x0), 8)
                         end
+                        local frac = math.max(0.02, math.min(0.98, tonumber(hsf._heatFrac) or 0.12))
+                        local mx = math.max(0, math.min(bodyW - 4, math.floor(bodyW * frac - 2 + 0.5)))
+                        if hsf.spectrumMarkerHalo then
+                            hsf.spectrumMarkerHalo:ClearAllPoints()
+                            hsf.spectrumMarkerHalo:SetPoint("TOPLEFT", hsf.spectrumBar, "TOPLEFT", math.max(0, mx - 1), 3)
+                            hsf.spectrumMarkerHalo:SetSize(6, 14)
+                        end
                         if hsf.spectrumMarker then
-                            local frac = math.max(0.02, math.min(0.98, tonumber(hsf._heatFrac) or 0.12))
-                            local mx = math.max(0, math.min(bodyW - 4, math.floor(bodyW * frac - 2 + 0.5)))
                             hsf.spectrumMarker:ClearAllPoints()
                             hsf.spectrumMarker:SetPoint("TOPLEFT", hsf.spectrumBar, "TOPLEFT", mx, 2)
                             hsf.spectrumMarker:SetSize(4, 12)
                         end
                     end
-                    visualH = 86
+                    visualH = hsfTop + hsfH + 4
                 else
-                    visualH = 58
+                    visualH = hsfTop + 2
                 end
             elseif card == state.ledgerCard then
                 local yOff = 28
@@ -5969,7 +6543,7 @@ do
                         cf.barTrack:SetPoint("BOTTOMLEFT", cf, "BOTTOMLEFT", 4, 15)
                         cf.barTrack:SetSize(math.max(24, w - 8), 18)
                         local ratio = math.max(0.10, math.min(1, tonumber(cf._ratio) or 0))
-                        local fillH = math.max(3, math.floor(8 * ratio + 0.5))
+                        local fillH = math.max(3, math.floor(18 * ratio + 0.5))
                         cf.barFill:ClearAllPoints()
                         cf.barFill:SetPoint("BOTTOMLEFT", cf.barTrack, "BOTTOMLEFT", 0, 0)
                         cf.barFill:SetSize(math.max(24, w - 8), fillH)
@@ -7380,36 +7954,47 @@ do
                     if v and v > 0 then hasHourlyData = true; break end
                 end
             end
+            local tierIdx = state.compCard._activeTier or 1
+            local sRate = tonumber(liveSales)
+            local frac
+            if tierIdx >= 4 then
+                frac = 0.88
+            elseif tierIdx == 3 then
+                frac = (sRate and sRate > 0) and (0.62 + math.min(0.20, math.log(1 + sRate / 15) * 0.14)) or 0.72
+            elseif tierIdx == 2 then
+                frac = (sRate and sRate > 0) and (0.34 + math.min(0.22, (sRate / 15) * 0.22)) or 0.45
+            else
+                frac = (sRate and sRate > 0) and (0.10 + math.min(0.18, (sRate / 2) * 0.18)) or 0.10
+            end
+            local tierSpec = HEAT_TIERS[tierIdx] or HEAT_TIERS[1]
+            local rateTxt = (sRate ~= nil) and (daRate(sRate) .. "/day") or "Unscanned"
+            local velCaption = "Sales Heat | " .. tierSpec.label .. " (" .. rateTxt .. ")"
+
             if hasHourlyData and hsf.strip24h then
-                local nowHr = tonumber(dateFn and dateFn("!%H")) or 12
+                local nowHr = tonumber(dateFn and dateFn("%H")) or 12
                 hsf._mode = "snapshot"
                 hsf._stripData = strip24h
                 hsf._nowHour = nowHr
+                hsf._heatFrac = frac
                 hsf.strip24h:Bind(strip24h, pal, nowHr)
                 hsf.spectrumBar:Hide()
                 local srcLbl = (salesSrc and salesSrc ~= "") and tostring(salesSrc) or "Snapshot"
                 hsf.captionFs:SetText("24h Heatmap | Cold (Buy) -> Hot (Sell) | " .. srcLbl)
+                if state.compCard.velocityGauge then
+                    state.compCard.velocityGauge._heatFrac = frac
+                    state.compCard.velocityGauge.captionFs:SetText(velCaption)
+                    state.compCard.velocityGauge:Show()
+                end
             else
                 hsf._mode = "spectrum"
                 hsf._stripData = nil
                 if hsf.strip24h then hsf.strip24h:Clear() end
                 hsf.spectrumBar:Show()
-                local tierIdx = state.compCard._activeTier or 1
-                local sRate = tonumber(liveSales)
-                local frac
-                if tierIdx >= 4 then
-                    frac = 0.88
-                elseif tierIdx == 3 then
-                    frac = (sRate and sRate > 0) and (0.62 + math.min(0.20, math.log(1 + sRate / 15) * 0.14)) or 0.72
-                elseif tierIdx == 2 then
-                    frac = (sRate and sRate > 0) and (0.34 + math.min(0.22, (sRate / 15) * 0.22)) or 0.45
-                else
-                    frac = (sRate and sRate > 0) and (0.10 + math.min(0.18, (sRate / 2) * 0.18)) or 0.10
-                end
                 hsf._heatFrac = frac
-                local tierSpec = HEAT_TIERS[tierIdx] or HEAT_TIERS[1]
-                local rateTxt = (sRate ~= nil) and (daRate(sRate) .. "/day") or "Unscanned"
-                hsf.captionFs:SetText("Sales Heat | " .. tierSpec.label .. " (" .. rateTxt .. ")")
+                hsf.captionFs:SetText(velCaption)
+                if state.compCard.velocityGauge then
+                    state.compCard.velocityGauge:Hide()
+                end
             end
             hsf:Show()
         end
@@ -7452,8 +8037,9 @@ do
         end
         local sellerStatus = tostring(sellerInfo.status or "unscanned")
         if sellerStatus == "unavailable" then sellerStatus = "unscanned" end
+        local statusSuffix = (sellerDisplay:lower() == sellerStatus:lower()) and "" or (" (" .. sellerStatus .. ")")
         compLines[#compLines + 1] = mutedHex .. "Seller Stats:|r " .. textHex .. sellerDisplay
-            .. " (" .. sellerStatus .. ")"
+            .. statusSuffix
             .. (liveListed ~= nil and (" | " .. daNum(liveListed) .. " listed on AH") or "") .. "|r"
         state.compCard.bodyFs:SetText(table.concat(compLines, "\n"))
 
