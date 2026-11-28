@@ -555,17 +555,19 @@ do
 	local refresh = ui.winChrome and ui.winChrome.ahRefresh
 	check(refresh ~= nil and refresh.button ~= nil, "AHRefresh controller & button exist")
 
-	-- 6a. No scan, no snapshot -> stable 74px "Scan AH" pill, statusSyncFs anchored to button LEFT -8, capsule widened
+	-- 6a. No scan, no snapshot -> stable 78px "Scan AH" pill, statusSyncFs anchored to button LEFT -8, capsule widened
 	db.ahPrices = {}
 	ns.snapshotRaw = {}
 	ns.snapshotParsed = {}
 	db.lastRefreshAt = nil
 	app.refresh()
-	check(refresh.button:GetWidth() == 74,
-		"P0 #7: Never-scanned AHRefresh button has stable 74px width, got " .. tostring(refresh.button:GetWidth()))
+	check(refresh.button:GetWidth() == 78,
+		"P0 #7: Never-scanned AHRefresh button has stable 78px width, got " .. tostring(refresh.button:GetWidth()))
 	local _, rRel, rPt, rx = findPoint(ui.statusSyncFs, "RIGHT")
-	check(rRel == refresh.button and rPt == "LEFT" and rx == -8,
-		"P0 #7: statusSyncFs RIGHT anchored to ahRefresh.button LEFT -8 (got rel=" .. tostring(rRel == refresh.button) .. ", pt=" .. tostring(rPt) .. ", x=" .. tostring(rx) .. ")")
+	check(rRel == ui.statusCapsule and rPt == "RIGHT" and rx == -(78 + 13)
+		and ui.statusSyncFs._rightAnchorBtn == refresh.button and ui.statusSyncFs._rightGap == -8,
+		"P0 #7: statusSyncFs RIGHT maintains 8px clearance left of 78px ahRefresh.button (got relCaps="
+		.. tostring(rRel == ui.statusCapsule) .. ", pt=" .. tostring(rPt) .. ", x=" .. tostring(rx) .. ")")
 	check(ui.statusCapsule:GetWidth() >= 250,
 		"P0 #7: statusCapsule widens cleanly to fit 'Scan AH' without clipping statusSyncFs (w=" .. tostring(ui.statusCapsule:GetWidth()) .. ")")
 

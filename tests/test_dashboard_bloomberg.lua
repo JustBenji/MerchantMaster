@@ -824,8 +824,8 @@ do
 		check(seg.buttons.classic:GetWidth() == 96, spec.name .. " classic button width == 96")
 		local btnSum = seg.buttons.bloomberg:GetWidth() + seg.buttons.brief:GetWidth() + seg.buttons.classic:GetWidth()
 		check(btnSum == 286, spec.name .. " modeSeg button widths sum == 286 (got " .. tostring(btnSum) .. ")")
-		check(seg.frame:GetWidth() >= 286 and seg.frame:GetWidth() == 298,
-			spec.name .. " modeSeg total frame width == 298 (286 buttons + pill track padding, got " .. tostring(seg.frame:GetWidth()) .. ")")
+		check(seg.frame:GetWidth() >= 286 and seg.frame:GetWidth() == 294,
+			spec.name .. " modeSeg total frame width == 294 (286 buttons + pill track padding, got " .. tostring(seg.frame:GetWidth()) .. ")")
 		check(seg.frame:GetHeight() == 26,
 			spec.name .. " modeSeg height == 26 (got " .. tostring(seg.frame:GetHeight()) .. ")")
 		local pt = seg.frame._points and seg.frame._points[#seg.frame._points]

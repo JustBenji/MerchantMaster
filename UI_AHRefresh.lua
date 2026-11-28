@@ -4,7 +4,7 @@ local Refresh = {}
 ns.AHRefresh = Refresh
 local darkColors = { red = { 1, 0.259, 0.271 }, orange = { 1, 0.573, 0.188 }, green = { 0.188, 0.820, 0.345 } }
 local lightColors = { red = { 0.839, 0.141, 0.161 }, orange = { 0.702, 0.290, 0.000 }, green = { 0.000, 0.478, 0.169 } }
-local SCAN_LABEL_WIDTH = 74
+local SCAN_LABEL_WIDTH = 78
 local ICON_ONLY_WIDTH = 24
 
 -- Zero-idle-OnUpdate 90ms hover fade helper (uses its own lazy driver so button OnUpdate stays strictly nil when hidden)
@@ -342,29 +342,36 @@ function Refresh.Create(panel, anchor)
         end
         local econW = measureLabelWidth(ui.statusEconFs)
         local syncW = measureLabelWidth(syncFs)
-        -- Anchor statusSyncFs cleanly to button LEFT -8 so button can never overlap/clip it
+        -- Anchor statusSyncFs cleanly with 8px clearance left of ahRefresh.button (anchored RIGHT -5)
+        local w = tonumber(btnW) or ICON_ONLY_WIDTH
+        local rightOff = -(w + 13)
         if syncFs.SetPoint then
-            syncFs:SetPoint('RIGHT', button, 'LEFT', -8, 0)
+            syncFs:SetPoint('RIGHT', capsule, 'RIGHT', rightOff, 0)
         end
+        syncFs._rightClearance = -rightOff
+        syncFs._rightAnchorBtn = button
+        syncFs._rightGap = -8
 
-        -- Ensure capsule width accommodates the active button width (24px icon or 74px Scan AH)
-        local leadW = 12 + 6 + 7
-        local midW = 8 + 1 + 8
-        local tailW = 8 + btnW + 5
-        local neededW = math.max(176, math.ceil(leadW + econW + midW + syncW + tailW) + 8)
-        local maxW = 460
-        if neededW > maxW then neededW = maxW end
-        local curW = (capsule.GetWidth and capsule:GetWidth()) or 0
-        if btnW > ICON_ONLY_WIDTH then
-            if curW < neededW and capsule.SetWidth then
-                capsule:SetWidth(neededW)
+        -- Ensure capsule width accommodates the active button width (24px icon or 78px Scan AH)
+        if type(ui._updateStatusCapsuleWidth) ~= 'function' then
+            local leadW = 12 + 6 + 7
+            local midW = 8 + 1 + 8
+            local tailW = 8 + w + 5
+            local neededW = math.max(176, math.ceil(leadW + econW + midW + syncW + tailW) + 8)
+            local maxW = 460
+            if neededW > maxW then neededW = maxW end
+            local curW = (capsule.GetWidth and capsule:GetWidth()) or 0
+            if w > ICON_ONLY_WIDTH then
+                if curW < neededW and capsule.SetWidth then
+                    capsule:SetWidth(neededW)
+                end
+                c._expandedCapsule = true
+            elseif c._expandedCapsule then
+                if capsule.SetWidth then
+                    capsule:SetWidth(neededW)
+                end
+                c._expandedCapsule = false
             end
-            c._expandedCapsule = true
-        elseif c._expandedCapsule then
-            if capsule.SetWidth then
-                capsule:SetWidth(neededW)
-            end
-            c._expandedCapsule = false
         end
 
         -- Hook app.updateScanChrome once so capsule width & syncFs anchor stay aligned after scan chrome updates

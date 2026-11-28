@@ -5511,8 +5511,8 @@ local function runSellAutoRefreshAndTopBarRedesignTests()
 		and fsSizeOf(tab.sellUnitLbl) == 10 and fsSizeOf(tab.sellUnitSummaryFs) == 10
 		and fsSizeOf(tab.sellTotalLbl) == 10 and fsSizeOf(tab.sellTotalValFs) == 10
 		and fsSizeOf(tab.sellCutLbl) == 10 and fsSizeOf(tab.sellCutValFs) == 10
-		and fsSizeOf(tab.sellNetLbl) == 10.5 and fsSizeOf(tab.sellNetValFs) == 10.5,
-		"Sell UX: uniform 10pt summary/deposit row fonts and 10.5pt Net Payout font")
+		and fsSizeOf(tab.sellNetLbl) == 11 and fsSizeOf(tab.sellNetValFs) == 11,
+		"Sell UX: uniform 10pt summary/deposit row fonts and 11pt Net Payout font")
 
 	-- 7e. sellSummaryCard renders all 5 summary rows and updates live on Price/Qty typing & Duration switch
 	check(tab.sellSummaryCard:IsShown() == true and tab.sellUnitRow:IsShown() == true,

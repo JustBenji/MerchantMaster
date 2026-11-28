@@ -197,23 +197,27 @@ end
 
 -- Combat-safe, zero-idle micro-animation bridge (delegates to ns.Theme.Animate or ns._mmHostAnim)
 local function sellAnimate(key, dur, fromVal, toVal, setter, onDone)
+	if type(setter) ~= "function" then return false end
+	local f0 = tonumber(fromVal) or 0
+	local target = tonumber(toVal) or 0
 	local T = ns.Theme
 	if T and type(T.Animate) == "function" then
-		local f0 = tonumber(fromVal) or 0
-		local ok = pcall(T.Animate, key, dur, function() return f0 end, function(t)
-			if setter then setter(f0 + ((tonumber(toVal) or 0) - f0) * t) end
-		end, onDone)
+		local ok = pcall(T.Animate, key, dur, { f0, target }, setter, onDone)
 		if ok then return true end
 	end
 	if ns._mmHostAnim and type(ns._mmHostAnim.Animate) == "function" then
 		return ns._mmHostAnim.Animate(key, dur, fromVal, toVal, setter, onDone)
 	end
-	if type(setter) == "function" then pcall(setter, tonumber(toVal) or 0) end
+	pcall(setter, target)
 	if type(onDone) == "function" then pcall(onDone) end
 	return true
 end
 
 local function sellCancelAnim(key)
+	local T = ns.Theme
+	if key ~= nil and T and type(T.StopAnimation) == "function" then
+		pcall(T.StopAnimation, key)
+	end
 	if ns._mmHostAnim and type(ns._mmHostAnim.Cancel) == "function" then
 		ns._mmHostAnim.Cancel(key)
 	end

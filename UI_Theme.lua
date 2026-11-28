@@ -2140,8 +2140,10 @@ function Theme.AttachButtonPressFeedback(btn, opts)
 
 	hookOrSetScript(btn, "OnMouseDown", onPressFeedbackMouseDown)
 	hookOrSetScript(btn, "OnMouseUp", onPressFeedbackMouseUp)
-	hookOrSetScript(btn, "OnEnter", onPressFeedbackEnter)
-	hookOrSetScript(btn, "OnLeave", onPressFeedbackLeave)
+	if not (opts and opts.noHoverHook) then
+		hookOrSetScript(btn, "OnEnter", onPressFeedbackEnter)
+		hookOrSetScript(btn, "OnLeave", onPressFeedbackLeave)
+	end
 	hookOrSetScript(btn, "OnHide", resetPressFeedbackFor)
 
 	return btn

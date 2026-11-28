@@ -2543,11 +2543,37 @@ do
 
 	local hostAnim = {
 		frame = tickerFrame,
-		IsRunning = function() return tickerRunning end,
-		ActiveCount = function() return activeCount end,
-		Step = stepAllTweens,
+		IsRunning = function()
+			if tickerRunning then return true end
+			local T = ns.Theme
+			if T and type(T.GetActiveTweenCount) == "function" then
+				return (tonumber(T.GetActiveTweenCount()) or 0) > 0
+			end
+			return false
+		end,
+		ActiveCount = function()
+			local n = activeCount
+			local T = ns.Theme
+			if T and type(T.GetActiveTweenCount) == "function" then
+				n = n + (tonumber(T.GetActiveTweenCount()) or 0)
+			end
+			return n
+		end,
+		Step = function(dt)
+			stepAllTweens(dt)
+			local T = ns.Theme
+			if T and type(T.StepAnimations) == "function" then
+				T.StepAnimations(dt)
+			end
+		end,
 		SafeHook = safeHook,
 		Cancel = function(key)
+			if key ~= nil then
+				local T = ns.Theme
+				if T and type(T.StopAnimation) == "function" then
+					pcall(T.StopAnimation, key)
+				end
+			end
 			if key ~= nil and activeTweens[key] then
 				activeTweens[key] = nil
 				activeCount = activeCount - 1
@@ -2557,20 +2583,15 @@ do
 	}
 
 	hostAnim.Animate = function(key, durationSec, fromOrGetter, toVal, setter, onDone)
-		local T = ns.Theme
-		if T and type(T.Animate) == "function" then
-			local getter = (type(fromOrGetter) == "function") and fromOrGetter or function() return fromOrGetter end
-			local ok = pcall(T.Animate, key, durationSec, getter, function(t)
-				local fromV = getter()
-				local v = fromV + (toVal - fromV) * t
-				if setter then setter(v) end
-			end, onDone)
-			if ok then return true end
-		end
 		if type(setter) ~= "function" then return false end
 		local fromVal = (type(fromOrGetter) == "function") and (tonumber(fromOrGetter()) or 0) or (tonumber(fromOrGetter) or 0)
 		local targetVal = tonumber(toVal) or 0
 		local dur = tonumber(durationSec) or 0.09
+		local T = ns.Theme
+		if T and type(T.Animate) == "function" then
+			local ok = pcall(T.Animate, key, dur, { fromVal, targetVal }, setter, onDone)
+			if ok then return true end
+		end
 		if dur <= 0 or math.abs(targetVal - fromVal) < 0.001 then
 			if activeTweens[key] then
 				activeTweens[key] = nil

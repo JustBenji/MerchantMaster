@@ -397,7 +397,7 @@ do
     drawer:SimulateCurveHover(nil)
     check(not drawer.colHighlight:IsShown() and not drawer.curveHoverLine:IsShown(), "clearing curve hover clears matrix highlight")
 
-    -- Regression: rapid OnEnter -> OnLeave -> OnEnter border crossings keep strictly 1 active poll chain
+    -- Regression: rapid OnEnter -> OnLeave -> OnEnter border crossings keep zero polling timers and track hover state cleanly
     do
         local origTimer = _G.C_Timer
         local queue = {}
@@ -414,23 +414,17 @@ do
         onEnter(drawer.hitOverlay)
         onLeave(drawer.hitOverlay)
         onEnter(drawer.hitOverlay)
-        check(#queue == 3, "three rapid OnEnter calls queued 3 initial callbacks")
-        -- Drain wave 1: only the latest generation (3rd) should reschedule itself
-        local wave1 = queue
-        queue = {}
-        for _, fn in ipairs(wave1) do fn() end
-        check(#queue == 1, "rapid OnEnter/OnLeave/OnEnter leaves strictly 1 active poll chain, got " .. #queue)
-        -- Drain wave 2 while still hovering: still strictly 1 active chain
-        local wave2 = queue
-        queue = {}
-        for _, fn in ipairs(wave2) do fn() end
-        check(#queue == 1, "active poll chain stays strictly 1 on subsequent tick, got " .. #queue)
-        -- OnHide cancels the active chain completely
+        check(#queue == 0, "rapid OnEnter/OnLeave/OnEnter queues zero C_Timer.After polling callbacks")
+        check(drawer.hitOverlay._hovering == true, "final OnEnter leaves hitOverlay._hovering == true")
+        check(drawer._hoverTrackerAG ~= nil, "zero-idle AnimationGroup tracker is created for matrix hover")
+        if drawer._hoverTrackerAG and drawer._hoverTrackerAG.IsPlaying then
+            check(drawer._hoverTrackerAG:IsPlaying() == true, "AnimationGroup hover tracker is playing while hovering")
+        end
         onHide(drawer.hitOverlay)
-        local wave3 = queue
-        queue = {}
-        for _, fn in ipairs(wave3) do fn() end
-        check(#queue == 0, "OnHide terminates active poll chain cleanly, got " .. #queue)
+        check(drawer.hitOverlay._hovering == false, "OnHide clears hitOverlay._hovering cleanly")
+        if drawer._hoverTrackerAG and drawer._hoverTrackerAG.IsPlaying then
+            check(not drawer._hoverTrackerAG:IsPlaying(), "OnHide stops AnimationGroup hover tracker cleanly")
+        end
         _G.C_Timer = origTimer
     end
 

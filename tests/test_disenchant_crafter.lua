@@ -493,8 +493,9 @@ do
 
 	local topDeBtn = app.ui and app.ui.topDisenchantBtn
 	check(topDeBtn ~= nil and topDeBtn:IsShown(), "Top-right topDisenchantBtn exposed and visible")
-	check(math.floor((topDeBtn:GetWidth() or 0) + 0.5) == 48 and math.floor((topDeBtn:GetHeight() or 0) + 0.5) == 48,
-		"topDisenchantBtn is 48x48")
+	local expDeSz = (ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()) and 36 or 48
+	check(math.floor((topDeBtn:GetWidth() or 0) + 0.5) == expDeSz and math.floor((topDeBtn:GetHeight() or 0) + 0.5) == expDeSz,
+		"topDisenchantBtn matches skin medallion size (" .. expDeSz .. "x" .. expDeSz .. ")")
 	check((topDeBtn:GetText() or "") == "" and topDeBtn.hl == nil, "topDisenchantBtn is icon-only without rectangular .hl highlight")
 
 	-- Mock C_Container bags with 2 DE-eligible items + 1 blacklisted (38) + 1 non-DE reagent

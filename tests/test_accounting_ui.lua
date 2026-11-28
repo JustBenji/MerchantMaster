@@ -21,11 +21,9 @@ do
     local points = {}
     for i = 1, 12 do points[i] = { day = "D" .. i, value = i } end
     chart:SetData({ { name = "Gold", points = points } })
-    check(#chart._grids == 48, "grid dash textures are retained for all three rows")
-    local beforeWidth = chart._grids[1]:GetWidth()
+    check(#(chart._grids or {}) == 0, "legacy hidden grid dash textures are removed")
     chart:Layout(900, 500)
-    check(chart.plotWidth == 806 and chart.plotHeight == 434, "Layout updates plot dimensions")
-    check(chart._grids[1]:GetWidth() > beforeWidth, "Layout resizes retained grid textures")
+    check(chart.plotWidth == 806 and chart.plotHeight == 426, "Layout updates plot dimensions with 26px bottom X-axis pad")
     local cursor = 200
     _G.GetCursorPosition = function() return cursor, 0 end
     chart.plot:GetScript("OnMouseDown")(chart.plot)

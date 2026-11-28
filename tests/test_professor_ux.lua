@@ -194,9 +194,9 @@ bracketByKey.all:Click("LeftButton")
 check(btnText(papp.ui.pathAddCartBtn) == "+ Add All to Cart", "Overview button resets to + Add All to Cart on All (1-300)")
 
 -- 4. Verify per-item "+ Cart" button replacing AH/Mats column (Requirement 1)
-check(MP.PATH_COLS[9].label == "AH" and MP.PATH_COLS[10].label == "Vendor" and MP.PATH_COLS[11].label == "Sell",
-	"Path columns 9-11 are AH, Vendor, and Sell")
-check(MP.PATH_COLS[15].label == "+ Cart", "Column 15 header is '+ Cart'")
+check(MP.PATH_COLS[7].label == "Resale" and MP.PATH_COLS[8].label == "Sell",
+	"Path columns 7-8 are Resale and Sell")
+check(MP.PATH_COLS[12].label == "+ Cart", "Column 12 header is '+ Cart'")
 local firstCraftRowFrame = nil
 papp.ui.pathTable.forEachRow(function(rf)
 	if not firstCraftRowFrame and rf.data and not rf.data.isMilestone and rf.data.srcType ~= "gather" then
@@ -204,23 +204,23 @@ papp.ui.pathTable.forEachRow(function(rf)
 	end
 end)
 check(firstCraftRowFrame ~= nil, "Found rendered craftable row frame on Leveling Path")
-check(btnText(firstCraftRowFrame.cells[15]) == "+ Cart", "Unqueued row action button displays '+ Cart'")
+check(btnText(firstCraftRowFrame.cells[12]) == "+ Cart", "Unqueued row action button displays '+ Cart'")
 
 local targetStep = firstCraftRowFrame.data
 local expectedStepCrafts = math.max(1, tonumber(targetStep.crafts) or 1)
-firstCraftRowFrame.cells[15]:Click("LeftButton")
+firstCraftRowFrame.cells[12]:Click("LeftButton")
 drainTimers()
 app.syncUnifiedShoppingList()
-check(btnText(firstCraftRowFrame.cells[15]):find("Cart: ", 1, true) ~= nil, "Queued row action button displays 'Cart: <qty>'")
+check(btnText(firstCraftRowFrame.cells[12]):find("Cart: ", 1, true) ~= nil, "Queued row action button displays 'Cart: <qty>'")
 check(app.getRecipeShoppingQty({ spellID = targetStep.spellID, outputItemID = targetStep.itemID, prof = "alchemy" }) >= expectedStepCrafts,
 	"Per-row + Cart queues step crafts into craftOrderQueue")
 
 -- Right-click removes from cart
-firstCraftRowFrame.cells[15]:Click("RightButton")
+firstCraftRowFrame.cells[12]:Click("RightButton")
 drainTimers()
 check(app.getRecipeShoppingQty({ spellID = targetStep.spellID, outputItemID = targetStep.itemID, prof = "alchemy" }) == 0,
 	"Right-clicking per-row Cart button removes step from cart")
-check(btnText(firstCraftRowFrame.cells[15]) == "+ Cart", "Row button returns to '+ Cart' after removal")
+check(btnText(firstCraftRowFrame.cells[12]) == "+ Cart", "Row button returns to '+ Cart' after removal")
 
 -- Add entire 1-300 overview
 local addedAll = papp.addOverviewToCart()
@@ -228,7 +228,7 @@ drainTimers()
 app.syncUnifiedShoppingList()
 local totalCartMain = #(MerchantMasterDB.craftOrderQueue or {}) + #(MerchantMasterDB.shoppingList or {})
 check(addedAll > 1 and totalCartMain >= addedAll, "addOverviewToCart queues all 1-300 craft steps and scrolls")
-check(btnText(firstCraftRowFrame.cells[15]):find("Cart: ", 1, true) ~= nil, "All craft rows update to 'Cart: <qty>' after overview add")
+check(btnText(firstCraftRowFrame.cells[12]):find("Cart: ", 1, true) ~= nil, "All craft rows update to 'Cart: <qty>' after overview add")
 
 app.clearUnifiedShoppingList()
 
@@ -237,7 +237,7 @@ shiftHeld = true
 papp.SetShiftMode(true)
 check(papp.ui.pathShiftBadge == nil or papp.ui.pathShiftBadge:IsShown(), "Quick-Add Mode badge shown when Shift held")
 check(firstCraftRowFrame.shiftStepper ~= nil and firstCraftRowFrame.shiftStepper:IsShown(), "Shift stepper shown on craftable row")
-check(not firstCraftRowFrame.cells[15]:IsShown(), "Rightmost + Cart cell hidden beneath Shift stepper to prevent overlap")
+check(not firstCraftRowFrame.cells[12]:IsShown(), "Rightmost + Cart cell hidden beneath Shift stepper to prevent overlap")
 
 -- Milestone row must NOT show a dead stepper when non-item trainer milestone
 local trainerMilestoneFrame = nil
@@ -271,7 +271,7 @@ check(firstCraftRowFrame.shiftStepper.qtyFs:GetText() == "0", "Stepper - RightCl
 
 shiftHeld = false
 papp.SetShiftMode(false)
-check(not firstCraftRowFrame.shiftStepper:IsShown() and firstCraftRowFrame.cells[15]:IsShown(),
+check(not firstCraftRowFrame.shiftStepper:IsShown() and firstCraftRowFrame.cells[12]:IsShown(),
 	"Releasing Shift hides stepper and restores + Cart cell")
 
 -- 6. Verify Left Mouse Click opens Quick View on both item & Enchanting recipes (Requirement 5)
@@ -283,7 +283,7 @@ check(hud.data and hud.data.kind == "recipe", "Quick View HUD displays recipe ki
 -- Clicking "+ Add to Cart" inside Quick View updates Professor row immediately
 hud.addButton:Click("LeftButton")
 drainTimers()
-check(btnText(firstCraftRowFrame.cells[15]) == "Cart: 1", "Quick View '+ Add to Cart' updates Professor row to 'Cart: 1'")
+check(btnText(firstCraftRowFrame.cells[12]) == "Cart: 1", "Quick View '+ Add to Cart' updates Professor row to 'Cart: 1'")
 
 -- Left-clicking the same row again toggles Quick View closed
 firstCraftRowFrame:Click("LeftButton")
@@ -319,13 +319,13 @@ papp.ui.pathTable.forEachRow(function(rf)
 	end
 end)
 if bookRowFrame then
-	check(btnText(bookRowFrame.cells[15]) == "+ Cart", "Book milestone shows '+ Cart'")
-	bookRowFrame.cells[15]:Click("LeftButton")
+	check(btnText(bookRowFrame.cells[12]) == "+ Cart", "Book milestone shows '+ Cart'")
+	bookRowFrame.cells[12]:Click("LeftButton")
 	drainTimers()
-	check(btnText(bookRowFrame.cells[15]) == "Cart: 1", "Clicking '+ Cart' on Expert Cookbook adds book to Shopping Cart")
-	bookRowFrame.cells[15]:Click("RightButton")
+	check(btnText(bookRowFrame.cells[12]) == "Cart: 1", "Clicking '+ Cart' on Expert Cookbook adds book to Shopping Cart")
+	bookRowFrame.cells[12]:Click("RightButton")
 	drainTimers()
-	check(btnText(bookRowFrame.cells[15]) == "+ Cart", "Right-clicking Book milestone removes book from Shopping Cart")
+	check(btnText(bookRowFrame.cells[12]) == "+ Cart", "Right-clicking Book milestone removes book from Shopping Cart")
 end
 
 app.setTab("prof_shop")

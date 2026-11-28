@@ -170,6 +170,11 @@ def main() -> int:
         ("standalone_fallbacks", [LUA, str(TESTS / "test_standalone_fallbacks.lua")], TESTS),
         ("mail_and_logging", [LUA, str(TESTS / "test_mail_and_logging.lua")], TESTS),
         ("console", [LUA, str(TESTS / "test_console.lua")], TESTS),
+        ("ui_theme_polish", [LUA, str(TESTS / "test_ui_theme_polish.lua")], TESTS),
+        ("ui_graphs_polish", [LUA, str(TESTS / "test_ui_graphs_polish.lua")], TESTS),
+        ("ui_analytics_console_polish", [LUA, str(TESTS / "test_ui_analytics_console_polish.lua")], TESTS),
+        ("ui_lists_polish", [LUA, str(TESTS / "test_ui_lists_polish.lua")], TESTS),
+        ("ui_host_mail_polish", [LUA, str(TESTS / "test_ui_host_mail_polish.lua")], TESTS),
         ("catalog_blizzard_audit", [PYTHON, "-m", "unittest", str(TOOLS / "test_audit_catalog_blizzard.py"), "-v"], MM),
     ]
 

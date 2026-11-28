@@ -775,21 +775,21 @@ do
 		end
 		local rInv, rPart, rCons = byNum[1], byNum[2], byNum[4]
 		check(rInv and rPart and rCons, "pathTable populated all 3 investment test rows")
-		local invSell = stripColors(rInv.cells[11]:GetText())
-		local invAH = stripColors(rInv.cells[9]:GetText())
-		local invNet = stripColors(rInv.cells[14]:GetText())
+		local invSell = stripColors(rInv.cells[8]:GetText())
+		local invResale = stripColors(rInv.cells[7]:GetText())
+		local invNet = stripColors(rInv.cells[11]:GetText())
 		check(invSell == "-> #4", "Pure investment Sell shows '-> #4' (got '" .. invSell .. "')")
-		check(invAH == "-", "Pure investment with no AH price shows '-' in AH column (got '" .. invAH .. "')")
+		check(invResale == "-", "Pure investment with no resale price shows '-' in Resale column (got '" .. invResale .. "')")
 		check(invNet == "—" or invNet == "-", "Pure investment Net Cost / Profit shows dash '—' (got '" .. invNet .. "')")
 
-		local partSell = stripColors(rPart.cells[11]:GetText())
-		local partVend = stripColors(rPart.cells[10]:GetText())
-		local partNet = stripColors(rPart.cells[14]:GetText())
+		local partSell = stripColors(rPart.cells[8]:GetText())
+		local partResale = stripColors(rPart.cells[7]:GetText())
+		local partNet = stripColors(rPart.cells[11]:GetText())
 		check(partSell:find("-> #4", 1, true) ~= nil, "Partial reuse Sell notes '-> #4' (got '" .. partSell .. "')")
-		check(partVend ~= "-", "Partial reuse Vendor shows non-dash value (got '" .. partVend .. "')")
+		check(partResale ~= "-", "Partial reuse Resale shows non-dash value (got '" .. partResale .. "')")
 		check(partNet:find("+", 1, true) ~= nil and partNet:find("Profit", 1, true) ~= nil, "Partial reuse leftover net shows +Profit (got '" .. partNet .. "')")
 
-		local consNet = stripColors(rCons.cells[14]:GetText())
+		local consNet = stripColors(rCons.cells[11]:GetText())
 		check(consNet:find("Profit", 1, true) == nil and consNet:find("-", 1, true) ~= nil and consNet:find("42s", 1, true) ~= nil,
 			"Losing consumer step shows real rolled-in loss '-42s' and never prints 'Profit' (got '" .. consNet .. "')")
 	end
