@@ -334,6 +334,9 @@ local function parseSoldSubject(subject)
     if itemNm and itemNm~="" then return itemNm,tonumber(qtyStr) or 1 end
     return body:gsub("%s+$",""),1
 end
+local function isRetrievingText(s)
+    return type(s)=="string" and (s==_G.RETRIEVING_DATA or s=="Retrieving data" or s=="Retrieving data...")
+end
 local function decodeInboxItem(nm,a2,a3,a4,a5,a6,lnk)
     local linkID=itemID(lnk)
     local sid,cnt
@@ -364,7 +367,7 @@ local function decodeInboxItem(nm,a2,a3,a4,a5,a6,lnk)
         -- 5-return Classic API without link: name, itemTexture, count, quality, canUse
         sid=nil
         cnt=tonumber(a3)
-        if type(nm)=="string" and nm~="" and not (_G.RETRIEVING_DATA and nm==_G.RETRIEVING_DATA) then
+        if type(nm)=="string" and nm~="" and not isRetrievingText(nm) then
             local instFn=(_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
             if type(instFn)=="function" then
                 local okI,instID=pcall(instFn,lnk or nm)
@@ -379,29 +382,36 @@ end
 local function readMail(index,subIndex,identityOnly)
     if not _G.GetInboxHeaderInfo then return end
     local pkgIcon,stationeryIcon,sender,subject,copper,cod,daysLeft,hasItem,wasRead,wasReturned,textCreated,canReply,isGM=_G.GetInboxHeaderInfo(index)
-    if hasSecret(pkgIcon,stationeryIcon,sender,subject,copper,cod,daysLeft,hasItem,wasRead,wasReturned,textCreated,canReply,isGM) or subject==nil or subject==_G.RETRIEVING_DATA then return end
+    if hasSecret(pkgIcon,stationeryIcon,sender,subject,copper,cod,daysLeft,hasItem,wasRead,wasReturned,textCreated,canReply,isGM) or subject==nil then return end
+    local subjectPending=isRetrievingText(subject)
+    if subjectPending then
+        if not ((tonumber(copper) or 0)==0 and tonumber(cod)==0 and (hasItem==true or (tonumber(hasItem) or 0)>0)) then return end
+    end
     local m={items={},names={},itemIDs={},sender=sender,subject=subject,money=copper,cod=cod,daysLeft=daysLeft,hasItem=hasItem,wasRead=wasRead,pkgIcon=pkgIcon,stationeryIcon=stationeryIcon}
     if _G.GetInboxInvoiceInfo then
         local typ,name,player,bid,buyout,deposit,fee,delay,hour,minute,count,commerce=_G.GetInboxInvoiceInfo(index)
         if hasSecret(typ,name,player,bid,buyout,deposit,fee,delay,hour,minute,count,commerce) then return end
         m.invoiceType=typ; m.itemName=name; m.player=player; m.bid=bid; m.buyout=buyout; m.deposit=deposit; m.fee=fee; m.count=count; m.delay=delay; m.hour=hour; m.minute=minute; m.commerce=commerce
     end
+    if subjectPending and (m.invoiceType=="seller" or m.invoiceType=="seller_temp_invoice") then return end
     if (not m.invoiceType or m.invoiceType=="") and (tonumber(copper) or 0)>0 then
         local soldName,soldQty=parseSoldSubject(subject)
         if soldName then
             m.invoiceType="seller"; m.itemName=soldName; m.count=soldQty
         end
     end
+    local firstNm,firstID,totalAttQty=nil,nil,0
     if _G.GetInboxItem and not (identityOnly and (m.invoiceType=="seller" or m.invoiceType=="seller_temp_invoice")) then
-        local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or 12
-        local firstNm,firstID,totalAttQty=nil,nil,0
+        local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or tonumber(_G.ATTACHMENTS_MAX) or 16
+        if maxAtt<=0 then maxAtt=16 end
         if subIndex and tonumber(subIndex) then
             local slotIdx=tonumber(subIndex)
             local nm,a2,a3,a4,a5,a6=_G.GetInboxItem(index,slotIdx)
             local lnk=_G.GetInboxItemLink and _G.GetInboxItemLink(index,slotIdx)
             if hasSecret(nm,a2,a3,a4,a5,a6,lnk) then return end
-            if _G.RETRIEVING_DATA and nm==_G.RETRIEVING_DATA then return end
+            if isRetrievingText(nm) then return end
             local sid,cnt=decodeInboxItem(nm,a2,a3,a4,a5,a6,lnk)
+            if subjectPending and (not sid or sid<=0 or type(nm)~="string" or nm=="") then return end
             firstNm=nm; firstID=(sid and sid>0) and sid or nil; totalAttQty=tonumber(cnt) or 0
         elseif hasItem==true or (tonumber(hasItem) or 0)>0 then
             if tonumber(cod)==nil then return end
@@ -411,9 +421,10 @@ local function readMail(index,subIndex,identityOnly)
                 local nm,a2,a3,a4,a5,a6=_G.GetInboxItem(index,slot)
                 local lnk=_G.GetInboxItemLink and _G.GetInboxItemLink(index,slot)
                 if hasSecret(nm,a2,a3,a4,a5,a6,lnk) then return end
+                if isRetrievingText(nm) then return end
                 local sid,cnt=decodeInboxItem(nm,a2,a3,a4,a5,a6,lnk)
                 if (nm~=nil and nm~="") or sid then
-                    if not sid or sid<=0 or type(nm)~="string" or nm=="" or (_G.RETRIEVING_DATA and nm==_G.RETRIEVING_DATA) then return end
+                    if not sid or sid<=0 or type(nm)~="string" or nm=="" or isRetrievingText(nm) then return end
                     loaded=loaded+1
                     local quantity=tonumber(cnt) or 1
                     m.items[sid]=(m.items[sid] or 0)+quantity
@@ -425,11 +436,17 @@ local function readMail(index,subIndex,identityOnly)
                 end
             end
             if (declared and loaded<declared) or (hasItem==true and loaded==0) then return end
+            if subjectPending and (loaded==0 or (declared and loaded<declared)) then return end
         end
         if not subIndex and hasItem==true and not firstNm and not firstID then return end
         if firstNm or firstID then
             m.attachedName=firstNm; m.attachedID=firstID; m.attachedCount=totalAttQty>0 and totalAttQty or 1
         end
+    end
+    if subjectPending then
+        if not firstNm or not firstID then return end
+        m.subjectPending=true
+        m.subject=firstNm or subject
     end
     return m
 end
@@ -450,7 +467,7 @@ local function mailFingerprint(char,m,occ)
     return table.concat(out,"|")
 end
 local function mailCollectable(m)
-    if not m then return false end
+    if not m or m.subjectPending then return false end
     local typ=m.invoiceType
     if typ=="seller" or typ=="seller_temp_invoice" then
         return (tonumber(m.money) or 0)>0
@@ -467,7 +484,7 @@ local function mailCollectable(m)
     return false
 end
 local function mailEmptyShell(m)
-    if not m then return false end
+    if not m or m.subjectPending then return false end
     local typ=m.invoiceType
     if (typ=="seller" or typ=="seller_temp_invoice") and (tonumber(m.money) or 0)<=0 then return true end
     local subject=string.lower(m.subject or ""); local expired=subject:find("expir",1,true)~=nil
@@ -910,7 +927,8 @@ cacheMail=function(identityOnly,rejectEmpty)
     local rawTotalIdentical={}
     local newShells={}
     local hasUnreadable=false
-    local ownership={names={},items={},itemIDs={}}; local ownershipComplete=true
+    local hasSubjectPending=false
+    local ownership={names={},items={},itemIDs={}}; local ownershipComplete=true; local ownershipRecords={}
     for i=1,count do
         local m=readMail(i,nil,identityOnly)
         if not m then
@@ -932,10 +950,30 @@ cacheMail=function(identityOnly,rejectEmpty)
                 for name,qty in pairs(m.names or {}) do ownership.names[name]=(ownership.names[name] or 0)+qty end
                 for name,id in pairs(m.itemIDs or {}) do ownership.itemIDs[name]=id end
             end
-            local baseFp=mailFingerprint(char,m,1); m.baseFp=baseFp; m.slotSig=mailSlotSig(char,m)
-            if mailCollectable(m) then rawTotalIdentical[baseFp]=(rawTotalIdentical[baseFp] or 0)+1
-            elseif mailEmptyShell(m) then newShells[baseFp]=(newShells[baseFp] or 0)+1 end
-            new[i]=m; newList[#newList+1]=m
+            ownershipRecords[i]=m
+            if m.subjectPending then
+                hasSubjectPending=true
+                local cached=mailCache[i]
+                local cachedMatchesItem=cached and not cached.subjectPending
+                    and cached.invoiceType~="seller" and cached.invoiceType~="seller_temp_invoice"
+                    and (tonumber(cached.money) or 0)==0
+                    and cached.attachedID~=nil and cached.attachedID==m.attachedID
+                if cachedMatchesItem then
+                    if cached.baseFp then
+                        if cached.consumed or mailCollectable(cached) then rawTotalIdentical[cached.baseFp]=(rawTotalIdentical[cached.baseFp] or 0)+1
+                        elseif mailEmptyShell(cached) then newShells[cached.baseFp]=(newShells[cached.baseFp] or 0)+1 end
+                    end
+                    new[i]=cached; newList[#newList+1]=cached
+                else
+                    local baseFp=mailFingerprint(char,m,1); m.baseFp=baseFp; m.slotSig=mailSlotSig(char,m)
+                    new[i]=m; newList[#newList+1]=m
+                end
+            else
+                local baseFp=mailFingerprint(char,m,1); m.baseFp=baseFp; m.slotSig=mailSlotSig(char,m)
+                if mailCollectable(m) then rawTotalIdentical[baseFp]=(rawTotalIdentical[baseFp] or 0)+1
+                elseif mailEmptyShell(m) then newShells[baseFp]=(newShells[baseFp] or 0)+1 end
+                new[i]=m; newList[#newList+1]=m
+            end
         end
     end
     -- If any inbox slot is temporarily unreadable (`RETRIEVING_DATA` / secret / nil), do not overwrite `mailCache` or retire `seenMail` until headers settle!
@@ -1089,45 +1127,51 @@ cacheMail=function(identityOnly,rejectEmpty)
         end
         -- If empty shells themselves were later deleted (`shells < #shellGone`), clear excess `.shell` flags so future shells aren't undercounted!
         for baseFp,sList in pairs(shellGoneByBase) do
-            local curShells=newShells[baseFp] or 0
-            for idx=curShells+1,#sList do sList[idx].shell=nil end
+            local isSellerBase=baseFp:find("|6:seller|",1,true)~=nil or baseFp:find("|19:seller_temp_invoice|",1,true)~=nil
+            if not hasSubjectPending or isSellerBase then
+                local curShells=newShells[baseFp] or 0
+                for idx=curShells+1,#sList do sList[idx].shell=nil end
+            end
         end
         for baseFp,list in pairs(pendingByBase) do
-            table.sort(list,function(a,b) return (a.entry.ord or 0)<(b.entry.ord or 0) end)
-            local raw=rawTotalIdentical[baseFp] or 0
-            local shells=newShells[baseFp] or 0
-            local priorShellGone=math.min(shells,#(shellGoneByBase[baseFp] or {}))
-            local maxBatch=0
-            for _,item in ipairs(list) do maxBatch=math.max(maxBatch,item.entry.batchCount or item.entry.initCount or 1) end
-            -- Every new empty shell (`shells - priorShellGone`) or batch drop (`maxBatch - raw`) settles pending entries in the current batch!
-            local newShellSettled=math.max(0,shells-priorShellGone)
-            local batchSettled=math.max(newShellSettled,math.max(0,maxBatch-raw))
-            local targetPending=math.min(raw,math.max(0,#list-batchSettled))
-            local toRetire=math.max(0,#list-targetPending)
-            local markShellLeft=newShellSettled
-            for _,item in ipairs(list) do
-                if toRetire<=0 then break end
-                if not activeConsumedFp[item.key] then
-                    item.entry.gone=true
-                    if markShellLeft>0 then item.entry.shell=true; markShellLeft=markShellLeft-1 end
-                    toRetire=toRetire-1
+            local isSellerBase=baseFp:find("|6:seller|",1,true)~=nil or baseFp:find("|19:seller_temp_invoice|",1,true)~=nil
+            if not hasSubjectPending or isSellerBase then
+                table.sort(list,function(a,b) return (a.entry.ord or 0)<(b.entry.ord or 0) end)
+                local raw=rawTotalIdentical[baseFp] or 0
+                local shells=newShells[baseFp] or 0
+                local priorShellGone=math.min(shells,#(shellGoneByBase[baseFp] or {}))
+                local maxBatch=0
+                for _,item in ipairs(list) do maxBatch=math.max(maxBatch,item.entry.batchCount or item.entry.initCount or 1) end
+                -- Every new empty shell (`shells - priorShellGone`) or batch drop (`maxBatch - raw`) settles pending entries in the current batch!
+                local newShellSettled=math.max(0,shells-priorShellGone)
+                local batchSettled=math.max(newShellSettled,math.max(0,maxBatch-raw))
+                local targetPending=math.min(raw,math.max(0,#list-batchSettled))
+                local toRetire=math.max(0,#list-targetPending)
+                local markShellLeft=newShellSettled
+                for _,item in ipairs(list) do
+                    if toRetire<=0 then break end
+                    if not activeConsumedFp[item.key] then
+                        item.entry.gone=true
+                        if markShellLeft>0 then item.entry.shell=true; markShellLeft=markShellLeft-1 end
+                        toRetire=toRetire-1
+                    end
                 end
-            end
-            for _,item in ipairs(list) do
-                if toRetire<=0 then break end
-                if not item.entry.gone then
-                    item.entry.gone=true
-                    if markShellLeft>0 then item.entry.shell=true; markShellLeft=markShellLeft-1 end
-                    toRetire=toRetire-1
+                for _,item in ipairs(list) do
+                    if toRetire<=0 then break end
+                    if not item.entry.gone then
+                        item.entry.gone=true
+                        if markShellLeft>0 then item.entry.shell=true; markShellLeft=markShellLeft-1 end
+                        toRetire=toRetire-1
+                    end
                 end
-            end
-            for _,item in ipairs(list) do
-                if not item.entry.gone then item.entry.batchCount=raw end
+                for _,item in ipairs(list) do
+                    if not item.entry.gone then item.entry.batchCount=raw end
+                end
             end
         end
     end
     mailCache=new; Capture._mailCachedCount=count
-    if ownershipComplete then ownership.records=new; return ownership end
+    if ownershipComplete then ownership.records=ownershipRecords; return ownership end
 end
 function Capture.ScanMailboxSnapshot(allowEmpty)
     if not ready() then return end

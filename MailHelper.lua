@@ -385,7 +385,10 @@ local QUALITY_COLORS = {
 
 local function maxAttachmentsReceive()
     local n = tonumber(_G.ATTACHMENTS_MAX_RECEIVE)
-    return (n and n > 0) and math.floor(n) or 12
+    if not (n and n > 0) then
+        n = tonumber(_G.ATTACHMENTS_MAX)
+    end
+    return (n and n > 0) and math.floor(n) or 16
 end
 
 local function readInboxAttachment(mailIdx, attachIdx)
@@ -395,7 +398,7 @@ local function readInboxAttachment(mailIdx, attachIdx)
         return nil
     end
     local retrieving = (type(_G.RETRIEVING_DATA) == "string" and _G.RETRIEVING_DATA ~= "") and _G.RETRIEVING_DATA or nil
-    if retrieving and aName == retrieving then
+    if (retrieving and aName == retrieving) or aName == "Retrieving data" or aName == "Retrieving data..." then
         return nil
     end
     local link, linkID = nil, nil
@@ -561,16 +564,19 @@ function MH.ClassifySlot(index)
     if hasSecret(packageIcon, stationeryIcon, sender, subject, money, codAmount, daysLeft, hasItem, wasRead, wasReturned, textCreated, canReply, isGM, invoiceType)
         or subject == nil
         or subject == ""
-        or subject == retrieving
         or codAmount == nil then
         return "skip_unloaded", { index = index, reason = "unloaded" }
     end
 
+    local isRetrieving = (subject == retrieving or subject == "Retrieving data" or subject == "Retrieving data...")
     local cod = tonumber(codAmount)
     if cod == nil then
         return "skip_unloaded", { index = index, reason = "unloaded_cod" }
     end
     if cod > 0 then
+        if isRetrieving then
+            return "skip_unloaded", { index = index, reason = "unloaded" }
+        end
         return "cod", {
             index = index,
             sender = sender,
@@ -595,6 +601,28 @@ function MH.ClassifySlot(index)
         invoiceType = invoiceType,
         daysLeft = tonumber(daysLeft),
     }
+
+    if isRetrieving then
+        if cod == 0 and moneyAmt == 0 and itemCount > 0 then
+            local found, firstAtt = 0, nil
+            local maxAtt = maxAttachmentsReceive()
+            for a = 1, maxAtt do
+                local att = readInboxAttachment(index, a)
+                if att then
+                    found = found + 1
+                    if not firstAtt then
+                        firstAtt = att
+                    end
+                end
+            end
+            if found > 0 and (not itemCountExact or found >= itemCountExact) then
+                info.subjectPending = true
+                info.subject = (firstAtt and firstAtt.name) or subject
+                return "items", info
+            end
+        end
+        return "skip_unloaded", { index = index, reason = "unloaded" }
+    end
 
     if moneyAmt <= 0 and itemCount <= 0 then
         return "empty", info
@@ -730,10 +758,10 @@ local function pauseOrderFlowMail()
     end
 end
 
-local function triggerFinalMailboxScan()
+local function triggerFinalMailboxScan(reason)
     local app = ns.app
     if app and type(app.QueueMailboxScan) == "function" then
-        pcall(app.QueueMailboxScan, "settled")
+        pcall(app.QueueMailboxScan, reason or "settled")
         return
     end
     local cap = ns.Analytics and ns.Analytics.Capture
@@ -1756,6 +1784,7 @@ local function finishPendingRefresh(fromTimeout)
     elseif not MH.itemPickerPanel then
         MH.UpdateUI()
     end
+    triggerFinalMailboxScan("sync")
     return true
 end
 

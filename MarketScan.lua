@@ -7006,22 +7006,38 @@ do
 			return 0
 		end
 		local numMail = safeNumber(GetInboxNumItems()) or 0
-		local maxAttach = safeNumber(ATTACHMENTS_MAX_RECEIVE) or 12
+		local maxAttach = safeNumber(ATTACHMENTS_MAX_RECEIVE) or safeNumber(ATTACHMENTS_MAX) or 16
+		if maxAttach <= 0 then maxAttach = 16 end
 		for mailIdx = 1, numMail do
 			local skipMail = false
+			local isRetrievingMail = false
+			local declaredCount = nil
 			local sender, subject, hasItem = nil, nil, true
 			if GetInboxHeaderInfo then
-				local ok, _, _, sdr, subj, _, codAmount, _, hItem = pcall(GetInboxHeaderInfo, mailIdx)
+				local ok, _, _, sdr, subj, money, codAmount, _, hItem = pcall(GetInboxHeaderInfo, mailIdx)
 				if not ok then
 					skipMail = true
+				elseif not readable(codAmount) or not readable(subj) or not readable(hItem) or not readable(money) then
+					skipMail = true
+				elseif subj == nil or subj == "" or safeNumber(codAmount) == nil then
+					skipMail = true
+				elseif safeNumber(codAmount) > 0 then
+					-- Critical safety guard: never auto-take COD mail attachments
+					skipMail = true
 				else
-					if not readable(codAmount) or not readable(subj) or not readable(hItem) then
-						skipMail = true
-					elseif subj == nil or subj == "" or (RETRIEVING_DATA and subj == RETRIEVING_DATA) or safeNumber(codAmount) == nil then
-						skipMail = true
-					elseif safeNumber(codAmount) > 0 then
-						-- Critical safety guard: never auto-take COD mail attachments
-						skipMail = true
+					local isRetrieving = ((RETRIEVING_DATA and subj == RETRIEVING_DATA)
+						or subj == "Retrieving data" or subj == "Retrieving data...")
+					if isRetrieving then
+						if safeNumber(codAmount) == 0 and (safeNumber(money) or 0) == 0
+							and (hItem == true or (safeNumber(hItem) or 0) > 0) then
+							isRetrievingMail = true
+							declaredCount = (type(hItem) == "number") and hItem or nil
+							sender = readable(sdr) and sdr or nil
+							subject = subj
+							hasItem = true
+						else
+							skipMail = true
+						end
 					else
 						sender = readable(sdr) and sdr or nil
 						subject = subj
@@ -7032,10 +7048,14 @@ do
 				end
 			end
 			if not skipMail and hasItem and GetInboxItem then
+				local mailSlots = {}
+				local sawRetrievingAtt = false
 				for attachIdx = 1, maxAttach do
 					local ok, r1, r2, r3, r4, r5, r6 = pcall(GetInboxItem, mailIdx, attachIdx)
-					if ok and readable(r1) and r1 ~= nil and r1 ~= ""
-						and not (RETRIEVING_DATA and r1 == RETRIEVING_DATA)
+					if ok and readable(r1) and ((RETRIEVING_DATA and r1 == RETRIEVING_DATA)
+						or r1 == "Retrieving data" or r1 == "Retrieving data...") then
+						sawRetrievingAtt = true
+					elseif ok and readable(r1) and r1 ~= nil and r1 ~= ""
 						and readable(r2) and readable(r3) and readable(r4) and readable(r5) and readable(r6) then
 						local linkID = nil
 						if GetInboxItemLink then
@@ -7071,12 +7091,8 @@ do
 							end
 						end
 						if attItemID and attItemID > 0 and attCount and attCount > 0 then
-							local list = orderFlow.liveMailSlots[attItemID]
-							if not list then
-								list = {}
-								orderFlow.liveMailSlots[attItemID] = list
-							end
-							list[#list + 1] = {
+							mailSlots[#mailSlots + 1] = {
+								itemID = attItemID,
 								mailIdx = mailIdx,
 								attachIdx = attachIdx,
 								count = attCount,
@@ -7084,6 +7100,22 @@ do
 								subject = subject,
 							}
 						end
+					end
+				end
+				if not (isRetrievingMail and (sawRetrievingAtt or #mailSlots == 0 or (declaredCount and #mailSlots < declaredCount))) then
+					for _, entry in ipairs(mailSlots) do
+						local list = orderFlow.liveMailSlots[entry.itemID]
+						if not list then
+							list = {}
+							orderFlow.liveMailSlots[entry.itemID] = list
+						end
+						list[#list + 1] = {
+							mailIdx = entry.mailIdx,
+							attachIdx = entry.attachIdx,
+							count = entry.count,
+							sender = entry.sender,
+							subject = entry.subject,
+						}
 					end
 				end
 			end

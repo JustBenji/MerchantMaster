@@ -827,6 +827,87 @@ local function sameProfKeys(a,b)
     for key in pairs(b or {}) do if not (a and a[key]) then return false end end
     return true
 end
+function app._readMailboxHeaderSig()
+    if not _G.GetInboxNumItems then return nil end
+    local count,total=_G.GetInboxNumItems()
+    local secVal=_G.issecretvalue
+    local secTbl=_G.issecrettable
+    if (secVal and (secVal(count) or secVal(total))) or count==nil then return nil end
+    count=tonumber(count)
+    total=tonumber(total) or count
+    if not count or count<0 then return nil end
+    local parts={tostring(count),tostring(total)}
+    if _G.GetInboxHeaderInfo then
+        for i=1,count do
+            local _,_,_,subj,money,cod,_,hasItem=_G.GetInboxHeaderInfo(i)
+            if secVal and (secVal(subj) or secVal(money) or secVal(cod) or secVal(hasItem)) then return nil end
+            if secTbl and ((type(subj)=="table" and secTbl(subj)) or (type(hasItem)=="table" and secTbl(hasItem))) then return nil end
+            local sText=tostring(subj or "")
+            parts[#parts+1]=tostring(#sText)..":"..sText.."|"..tostring(money or 0).."|"..tostring(cod or "").."|"..tostring(hasItem or "")
+        end
+    end
+    return table.concat(parts,";"),count,total
+end
+function app._checkInboxUpdateRescan()
+    if not app.atMailbox or app.mailboxScanPending then return end
+    if ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive() then return end
+    local now=(GetTime and GetTime()) or 0
+    local lastRescan=app._lastInboxUpdateRescanAt
+    local cooldownReady=(lastRescan==nil) or (now>0 and (now-lastRescan)>=1.0)
+    if not cooldownReady then
+        local sess=app.mailboxSession or 0
+        if now>0 and C_Timer and C_Timer.After and app._inboxDeferredCheckSession~=sess then
+            local delay=math.max(0.05,(1.0-(now-lastRescan))+0.001)
+            app._inboxDeferredCheckSession=sess
+            C_Timer.After(delay,function()
+                if app._inboxDeferredCheckSession==sess then app._inboxDeferredCheckSession=nil end
+                if app.atMailbox and (app.mailboxSession or 0)==sess and not app.mailboxScanPending then
+                    app._checkInboxUpdateRescan()
+                end
+            end)
+        end
+        return
+    end
+    local needsRescan=(not app._mailboxCommittedSession) or (app._mailboxCommittedSession~=app.mailboxSession)
+    if not needsRescan and app._readMailboxHeaderSig then
+        local countNow,totalNow=_G.GetInboxNumItems and _G.GetInboxNumItems()
+        local secVal=_G.issecretvalue
+        local countsChanged
+        if secVal and (secVal(countNow) or secVal(totalNow)) then
+            countsChanged=true
+        else
+            local cNum=tonumber(countNow)
+            local tNum=tonumber(totalNow) or cNum
+            countsChanged=(cNum~=app._mailboxCommittedCount) or (tNum~=app._mailboxCommittedTotal)
+        end
+        local lastCheck=app._lastInboxHeaderCheckAt
+        if countsChanged or not lastCheck or now<=0 or (now-lastCheck)>=0.5 then
+            app._lastInboxHeaderCheckAt=now
+            local sig=app._readMailboxHeaderSig()
+            if sig==nil or sig~=app._mailboxCommittedHeaderSig then
+                needsRescan=true
+            end
+        else
+            local sess=app.mailboxSession or 0
+            if C_Timer and C_Timer.After and app._inboxDeferredCheckSession~=sess then
+                local delay=math.max(0.05,(0.5-(now-lastCheck))+0.001)
+                app._inboxDeferredCheckSession=sess
+                C_Timer.After(delay,function()
+                    if app._inboxDeferredCheckSession==sess then app._inboxDeferredCheckSession=nil end
+                    if app.atMailbox and (app.mailboxSession or 0)==sess and not app.mailboxScanPending then
+                        app._checkInboxUpdateRescan()
+                    end
+                end)
+            end
+        end
+    end
+    if needsRescan then
+        app._inboxDeferredCheckSession=nil
+        app._lastInboxUpdateRescanAt=now
+        app.QueueMailboxScan("open")
+        if app.mailboxScanPending then app.mailboxScanPending.inboxReady=true end
+    end
+end
 function app.CommitMailboxSnapshot(snapshot)
     if not snapshot or snapshot.partial == true or not snapshot.names or not app.char then return false end
     local prior=app.char.mail or {}
@@ -840,6 +921,14 @@ function app.CommitMailboxSnapshot(snapshot)
     app.char.mail=snapshot.names
     if snapshot.partial ~= true then
         app.char.bought = {}
+    end
+    if app.atMailbox then
+        if not app.mailboxSession then app.mailboxSession = 1 end
+        app._mailboxCommittedSession = app.mailboxSession
+        local sig,cnt,tot = app._readMailboxHeaderSig()
+        app._mailboxCommittedHeaderSig = sig
+        app._mailboxCommittedCount = cnt
+        app._mailboxCommittedTotal = tot
     end
     for name,id in pairs(snapshot.itemIDs or {}) do app.itemIDs[name]=id end
     local analytics=ns.Analytics
@@ -865,23 +954,37 @@ local function readMailboxOwnership(allowEmpty, allowPartial)
     local function secret(v)
         return (_G.issecretvalue and _G.issecretvalue(v)) or (type(v)=="table" and _G.issecrettable and _G.issecrettable(v))
     end
+    local function isRetrievingText(s)
+        return type(s)=="string" and (s==_G.RETRIEVING_DATA or s=="Retrieving data" or s=="Retrieving data...")
+    end
     if secret(count) or secret(total) or count==nil then return end
     count=tonumber(count)
     if not count or count<0 or count%1~=0 or (count==0 and (not allowEmpty or (tonumber(total) or 0)>0)) then return end
     local snapshot={names={},items={},itemIDs={},totalInbox=(tonumber(total) or count),visibleInbox=count}
-    local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or 12
+    local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or tonumber(_G.ATTACHMENTS_MAX) or 16
+    if maxAtt<=0 then maxAtt=16 end
     for index=1,count do
-        local _,_,_,subject,_,codAmount,_,hasItem=_G.GetInboxHeaderInfo(index)
-        if secret(subject) or secret(codAmount) or secret(hasItem) or subject==nil or subject=="" or subject==_G.RETRIEVING_DATA or tonumber(codAmount)==nil then
+        local _,_,_,subject,money,codAmount,_,hasItem=_G.GetInboxHeaderInfo(index)
+        if secret(subject) or secret(money) or secret(codAmount) or secret(hasItem) or subject==nil or subject=="" or tonumber(codAmount)==nil then
             return nil
-        elseif tonumber(codAmount)<=0 then
-            local declared=tonumber(hasItem)
+        end
+        local subjectPending=isRetrievingText(subject)
+        local declared=tonumber(hasItem)
+        if subjectPending then
+            if (tonumber(money) or 0)~=0 or tonumber(codAmount)~=0 or not (hasItem==true or (declared and declared>0)) then
+                return nil
+            end
+        end
+        if tonumber(codAmount)<=0 then
             local loaded=0
             local mailItems={}
             for slot=1,maxAtt do
                 local name,a2,a3,a4,a5,a6=_G.GetInboxItem(index,slot)
                 local link=_G.GetInboxItemLink and _G.GetInboxItemLink(index,slot)
                 if secret(name) or secret(a2) or secret(a3) or secret(a4) or secret(a5) or secret(a6) or secret(link) then
+                    return nil
+                end
+                if isRetrievingText(name) then
                     return nil
                 end
                 local linkID=(type(link)=="string") and tonumber(link:match("item:(%d+)")) or nil
@@ -901,7 +1004,7 @@ local function readMailboxOwnership(allowEmpty, allowPartial)
                 else
                     qty=tonumber(a3)
                 end
-                if (not id or id<=0) and name and name~="" and name~=_G.RETRIEVING_DATA then
+                if (not id or id<=0) and name and name~="" then
                     local instFn=(_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
                     if type(instFn)=="function" then
                         local okI,instID=pcall(instFn, name)
@@ -913,8 +1016,14 @@ local function readMailboxOwnership(allowEmpty, allowPartial)
                         id=math.floor(tonumber(app.itemIDs[name]))
                     end
                 end
+                if id and id>0 and (name==nil or name=="") and ns.ItemName then
+                    local resolvedName=ns.ItemName(math.floor(id))
+                    if type(resolvedName)=="string" and resolvedName~="" and not isRetrievingText(resolvedName) then
+                        name=resolvedName
+                    end
+                end
                 if (name and name~="") or (id and id>0 and (hasItem==true or (declared and declared>0))) then
-                    if not id or id<=0 or not name or name=="" or name==_G.RETRIEVING_DATA then
+                    if not id or id<=0 or not name or name=="" or isRetrievingText(name) then
                         return nil
                     end
                     id=math.floor(id)
@@ -923,7 +1032,9 @@ local function readMailboxOwnership(allowEmpty, allowPartial)
                     mailItems[#mailItems+1]={id=id,name=name,qty=qty}
                 end
             end
-            if (declared and loaded<declared) or (hasItem==true and loaded==0) then
+            if subjectPending and (loaded==0 or (declared and loaded<declared)) then
+                return nil
+            elseif (declared and loaded<declared) or (hasItem==true and loaded==0) then
                 if not allowPartial then return nil end
                 snapshot.partial=true
             else
@@ -25166,6 +25277,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		scheduleRefresh()
 	elseif event == "MAIL_SHOW" then
         app.mailboxSession=(app.mailboxSession or 0)+1; app.mailboxScanPending=nil
+        app._lastInboxUpdateRescanAt=nil; app._lastInboxHeaderCheckAt=nil; app._inboxDeferredCheckSession=nil
+        app._mailboxCommittedHeaderSig=nil; app._mailboxCommittedCount=nil; app._mailboxCommittedTotal=nil
         app.atMailbox=true; app.QueueMailboxScan("open")
 		if app.orderFlow and app.orderFlow.OnMailShow then
 			app.orderFlow.OnMailShow()
@@ -25184,6 +25297,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
             end
         end
         app.atMailbox=false; app.mailboxSession=(app.mailboxSession or 0)+1; app.mailboxScanPending=nil
+        app._lastInboxUpdateRescanAt=nil; app._lastInboxHeaderCheckAt=nil; app._inboxDeferredCheckSession=nil
+        app._mailboxCommittedSession=nil
+        app._mailboxCommittedHeaderSig=nil; app._mailboxCommittedCount=nil; app._mailboxCommittedTotal=nil
         if app.flushDeferredMailBagResync then app.flushDeferredMailBagResync() end
 		if app.orderFlow and app.orderFlow.OnMailClosed then
 			app.orderFlow.OnMailClosed()
@@ -25192,10 +25308,13 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
     elseif event == "CLOSE_INBOX_ITEM" then
         if not (app.mailboxScanPending and app.mailboxScanPending.actionPending) then app.QueueMailboxScan("take") end
     elseif event == "MAIL_INBOX_UPDATE" then
-        -- Only an outstanding open/action request can consume this readiness signal.
+        -- Consume readiness for active scans, or trigger a throttled rescan when
+        -- this mailbox session has not yet committed or inbox headers changed.
         if app.mailboxScanPending then
             app.mailboxScanPending.inboxReady=true; app.mailboxScanPending.attempt=0
             app.mailboxScanPending.schedule()
+        elseif app.atMailbox and not (ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive()) then
+            app._checkInboxUpdateRescan()
         end
 		if app.orderFlow and app.orderFlow.OnMailInboxUpdate and app.orderFlow.HasAnyItems and app.orderFlow.HasAnyItems() then
 			app.orderFlow.OnMailInboxUpdate()
@@ -25828,6 +25947,72 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 	elseif msg == "debreakdown" or msg == "debreakdowns" then
 		app.setTooltipDEBreakdown(not ns.IsTooltipDEBreakdownEnabled())
 		say("DE Breakdown Tooltips: " .. (ns.IsTooltipDEBreakdownEnabled() and "ON" or "OFF"))
+	elseif msg == "mergechar" then
+		local store = ns.Analytics and ns.Analytics.Store
+		if not (store and type(store.ListAmbiguousCharKeys) == "function") then
+			say("Analytics Store is unavailable; cannot list ambiguous character keys.")
+		else
+			local list = store.ListAmbiguousCharKeys(MerchantMasterDB and MerchantMasterDB.chars) or {}
+			if #list == 0 then
+				say("No ambiguous single-word character keys found.")
+			else
+				say("Ambiguous single-word character keys (" .. tostring(#list) .. "):")
+				for _, entry in ipairs(list) do
+					local cands = entry.candidateNames or entry.candidates or {}
+					say("  " .. tostring(entry.oldKey or entry.shortName or "?") .. " -> " .. table.concat(cands, ", "))
+				end
+				local first = list[1]
+				local exOld = (first and (first.shortName or first.oldKey)) or "The"
+				local exNew = (first and ((first.candidateNames and first.candidateNames[1]) or (first.candidates and first.candidates[1]))) or "The Endboss"
+				say('Type: /mm mergechar "' .. tostring(exOld) .. '" "' .. tostring(exNew) .. '"')
+			end
+		end
+	elseif msg:match("^mergechar%s+") then
+		local args = raw:gsub("^[mM][eE][rR][gG][eE][cC][hH][aA][rR]%s+", ""):match("^%s*(.-)%s*$")
+		local oldArg, newArg = args:match('^"([^"]+)"%s+"([^"]+)"$')
+		if not oldArg then oldArg, newArg = args:match("^'([^']+)'%s+'([^']+)'$") end
+		if not oldArg then oldArg, newArg = args:match('^"([^"]+)"%s+(.-)$') end
+		if not oldArg then oldArg, newArg = args:match("^'([^']+)'%s+(.-)$") end
+		if not oldArg then oldArg, newArg = args:match('^(%S+)%s+"([^"]+)"$') end
+		if not oldArg then oldArg, newArg = args:match("^(%S+)%s+'([^']+)'$") end
+		if not oldArg then oldArg, newArg = args:match("^(%S+)%s+(.+)$") end
+		if oldArg then oldArg = oldArg:match("^%s*(.-)%s*$") end
+		if newArg then newArg = newArg:match("^%s*(.-)%s*$") end
+		if not oldArg or oldArg == "" or not newArg or newArg == "" then
+			say('Usage: /mm mergechar "<old>" "<new>"  (example: /mm mergechar "The" "The Endboss")')
+		else
+			local store = ns.Analytics and ns.Analytics.Store
+			if not (store and type(store.MergeCharKey) == "function") then
+				say("Analytics Store is unavailable; cannot merge character keys.")
+			else
+				local ok, res = store.MergeCharKey(oldArg, newArg, MerchantMasterDB and MerchantMasterDB.chars)
+				if ok then
+					local oldKey = (type(res) == "table" and res.oldKey) or oldArg
+					local newKey = (type(res) == "table" and res.newKey) or newArg
+					if app.charKey == newKey and MerchantMasterDB and MerchantMasterDB.chars and MerchantMasterDB.chars[newKey] then
+						app.char = MerchantMasterDB.chars[newKey]
+					end
+					app.mailboxItems = nil
+					app.ownershipRev = (app.ownershipRev or 0) + 1
+					app._cachedOwnedCounts = nil
+					app._cachedOwnedCountsByID = nil
+					if app.invalidateRecipeStats then app.invalidateRecipeStats("ownership") end
+					if ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
+					local cap = ns.Analytics and ns.Analytics.Capture
+					if cap and type(cap.QueueWealthSnapshot) == "function" then
+						pcall(cap.QueueWealthSnapshot, { force = true, sync = true })
+					end
+					local anUI = ns.Analytics and ns.Analytics.UI
+					if anUI and type(anUI.ScheduleRefresh) == "function" then
+						pcall(anUI.ScheduleRefresh)
+					end
+					if scheduleRefresh then scheduleRefresh("ownership") end
+					say("Merged '" .. tostring(oldKey) .. "' -> '" .. tostring(newKey) .. "'.")
+				else
+					say("Merge failed: " .. tostring(res or "unknown error"))
+				end
+			end
+		end
 	else
 		say("Unknown command '" .. raw .. "'. Type /mm help for available commands.")
 	end

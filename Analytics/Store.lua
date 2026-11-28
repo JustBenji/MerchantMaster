@@ -1826,11 +1826,37 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars)
     local changedAny = false
     for _, oldKey in ipairs(oldKeyList) do
         local newKey = migrationMap[oldKey]
+        local prevNewInv = type(DB.inventory) == "table" and DB.inventory[newKey] or nil
+        local dstHadBankScan = (tonumber(prevNewInv and prevNewInv.bankAt) or 0) > 0
+        local dstHadMailScan = (tonumber(prevNewInv and prevNewInv.mailAt) or 0) > 0
         -- 1. Live/current-state tables: copy ONLY if newKey missing, always delete oldKey (never resurrect ghost lots!)
         if copyLiveStateKey(DB.wealth, oldKey, newKey, false) then changedAny = true end
         if copyLiveStateKey(DB.inventory, oldKey, newKey, false) then changedAny = true end
         if copyLiveStateKey(DB.lots, oldKey, newKey, false) then changedAny = true end
         if copyLiveStateKey(DB.seenMail, oldKey, newKey, false) then changedAny = true end
+        if type(DB.seenMail) == "table" then
+            local oldPrefix = tostring(#oldKey) .. ":" .. oldKey .. "|"
+            local newPrefix = tostring(#newKey) .. ":" .. newKey .. "|"
+            local oldPrefixLen = #oldPrefix
+            local moveFps = {}
+            for fpKey in pairs(DB.seenMail) do
+                if type(fpKey) == "string" and strsub(fpKey, 1, oldPrefixLen) == oldPrefix then
+                    moveFps[#moveFps + 1] = fpKey
+                end
+            end
+            for _, oldFp in ipairs(moveFps) do
+                local entry = DB.seenMail[oldFp]
+                local newFp = newPrefix .. strsub(oldFp, oldPrefixLen + 1)
+                if DB.seenMail[newFp] == nil then
+                    if type(entry) == "table" and type(entry.base) == "string" and strsub(entry.base, 1, oldPrefixLen) == oldPrefix then
+                        entry.base = newPrefix .. strsub(entry.base, oldPrefixLen + 1)
+                    end
+                    DB.seenMail[newFp] = entry
+                end
+                DB.seenMail[oldFp] = nil
+                changedAny = true
+            end
+        end
         if copyLiveStateKey(DB.stats and DB.stats.lastStanding, oldKey, newKey, false) then changedAny = true end
         if copyLiveStateKey(DB.stats and DB.stats.recon, oldKey, newKey, false) then changedAny = true end
         if copyLiveStateKey(DB.ret, oldKey, newKey, true) then changedAny = true end
@@ -1963,7 +1989,7 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars)
             copyLiveStateKey(DB.replayBase.recon, oldKey, newKey, false)
         end
 
-        -- 9. Host MerchantMasterDB.chars cleanup (purge stale bags, merge non-bag fields)
+        -- 9. Host MerchantMasterDB.chars cleanup (preserve newer target fields, backfill missing, delete oldKey)
         if type(hostChars) == "table" and type(hostChars[oldKey]) == "table" then
             local oldChar = hostChars[oldKey]
             local targetChar = hostChars[newKey]
@@ -1984,8 +2010,22 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars)
                 if newName and (type(targetChar.name) ~= "string" or targetChar.name == "") then targetChar.name = newName end
                 if newFirst and (type(targetChar.firstName) ~= "string" or targetChar.firstName == "") then targetChar.firstName = newFirst end
                 if targetChar.guid == nil and oldChar.guid ~= nil then targetChar.guid = oldChar.guid end
+                if targetChar.realm == nil and oldChar.realm ~= nil then targetChar.realm = oldChar.realm end
+                if targetChar.faction == nil and oldChar.faction ~= nil then targetChar.faction = oldChar.faction end
+                if targetChar.economy == nil and oldChar.economy ~= nil then targetChar.economy = oldChar.economy end
+                if targetChar.bags == nil and type(oldChar.bags) == "table" then targetChar.bags = copy(oldChar.bags) end
+                if targetChar.boundBags == nil and type(oldChar.boundBags) == "table" then targetChar.boundBags = copy(oldChar.boundBags) end
             end
-            for _, fld in ipairs({ "bank", "boundBank", "mail", "knownSpells", "knownOutputs", "knownNames", "scannedProfs", "cooldowns", "cooldownGroups", "writCooldowns" }) do
+            if not dstHadBankScan and type(oldChar.bank) == "table" and (type(targetChar.bank) ~= "table" or next(targetChar.bank) == nil) then
+                targetChar.bank = copy(oldChar.bank)
+                if type(oldChar.boundBank) == "table" and (type(targetChar.boundBank) ~= "table" or next(targetChar.boundBank) == nil) then
+                    targetChar.boundBank = copy(oldChar.boundBank)
+                end
+            end
+            if not dstHadMailScan and type(oldChar.mail) == "table" and (type(targetChar.mail) ~= "table" or next(targetChar.mail) == nil) then
+                targetChar.mail = copy(oldChar.mail)
+            end
+            for _, fld in ipairs({ "knownSpells", "knownOutputs", "knownNames", "scannedProfs", "cooldowns", "cooldownGroups", "writCooldowns" }) do
                 if type(oldChar[fld]) == "table" then
                     targetChar[fld] = type(targetChar[fld]) == "table" and targetChar[fld] or {}
                     for k, v in pairs(oldChar[fld]) do
@@ -2049,19 +2089,10 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars)
     return changedAny
 end
 
-function Store.MigrateForeverSurnames(hostChars, activeKey)
-    if not writable() then return 0, {} end
-    local h = H()
-    if hostChars == nil and type(_G.MerchantMasterDB) == "table" then
-        hostChars = _G.MerchantMasterDB.chars
-    end
-    if activeKey == nil and h and h.app then
-        activeKey = h.app.charKey
-    end
-
+local function collectAllCharKeys(hostChars, activeKey)
     local allKeys = {}
     local function addKey(k)
-        if type(k) == "string" and k ~= "" then
+        if type(k) == "string" and k ~= "" and not k:match("^%d%d%d%d%-%d%d%-%d%d$") then
             allKeys[k] = true
         end
     end
@@ -2121,11 +2152,13 @@ function Store.MigrateForeverSurnames(hostChars, activeKey)
     addNestedCharKeys(DB.loot)
     addKeysFrom(DB.archivedLoot)
     addNestedCharKeys(DB.dayStats)
-    if type(DB.days) == "table" then
-        for _, d in pairs(DB.days) do
-            if type(d) == "table" and type(d.r) == "table" then
-                for _, row in ipairs(d.r) do
-                    if type(row) == "table" then addKey(row.char) end
+    for _, dayTbl in ipairs({ DB.days, DB.archivedDays }) do
+        if type(dayTbl) == "table" then
+            for _, d in pairs(dayTbl) do
+                if type(d) == "table" and type(d.r) == "table" then
+                    for _, row in ipairs(d.r) do
+                        if type(row) == "table" then addKey(row.char) end
+                    end
                 end
             end
         end
@@ -2145,7 +2178,23 @@ function Store.MigrateForeverSurnames(hostChars, activeKey)
     end
     addKeysFrom(hostChars)
     addKey(activeKey)
+    return allKeys
+end
 
+local function packedDaysHaveChar(charKey)
+    for _, dayTbl in ipairs({ DB.days, DB.archivedDays }) do
+        if type(dayTbl) == "table" then
+            for _, d in pairs(dayTbl) do
+                if type(d) == "table" and packedDayContainsChar(d.s, charKey) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function collectForeverBuckets(allKeys)
     local twoWordByBucket = {}
     local singleKeys = {}
     local singleSeen = {}
@@ -2164,21 +2213,31 @@ function Store.MigrateForeverSurnames(hostChars, activeKey)
     end
     for _, list in pairs(twoWordByBucket) do
         table.sort(list)
-        if #list >= 1 and type(DB.days) == "table" then
+        if #list >= 1 then
             local pfx, _, fst = splitForeverCharKey(list[1])
             local synthOld = pfx and fst and (pfx .. "-" .. fst) or nil
-            if synthOld and not singleSeen[synthOld] then
-                for _, d in pairs(DB.days) do
-                    if type(d) == "table" and packedDayContainsChar(d.s, synthOld) then
-                        singleKeys[#singleKeys + 1] = synthOld
-                        singleSeen[synthOld] = true
-                        break
-                    end
-                end
+            if synthOld and not singleSeen[synthOld] and packedDaysHaveChar(synthOld) then
+                singleKeys[#singleKeys + 1] = synthOld
+                singleSeen[synthOld] = true
             end
         end
     end
     table.sort(singleKeys)
+    return twoWordByBucket, singleKeys
+end
+
+function Store.MigrateForeverSurnames(hostChars, activeKey)
+    if not writable() then return 0, {} end
+    local h = H()
+    if hostChars == nil and type(_G.MerchantMasterDB) == "table" then
+        hostChars = _G.MerchantMasterDB.chars
+    end
+    if activeKey == nil and h and h.app then
+        activeKey = h.app.charKey
+    end
+
+    local allKeys = collectAllCharKeys(hostChars, activeKey)
+    local twoWordByBucket, singleKeys = collectForeverBuckets(allKeys)
 
     local migrationMap = {}
     local oldKeyList = {}
@@ -2222,9 +2281,194 @@ function Store.MigrateForeverSurnames(hostChars, activeKey)
     local changedAny = applyCharKeyMigration(migrationMap, oldKeyList, hostChars)
     if changedAny then
         unpackedCache = {}
+        if ns.Inventory then ns.Inventory.version = (ns.Inventory.version or 1) + 1 end
         if ns.Model and ns.Model.Invalidate then ns.Model.Invalidate() end
         changed(nil, "accounting", true)
         return #oldKeyList, migrationMap
     end
     return 0, {}
+end
+
+function Store.ListAmbiguousCharKeys(hostChars)
+    local h = H()
+    if hostChars == nil and type(_G.MerchantMasterDB) == "table" then
+        hostChars = _G.MerchantMasterDB.chars
+    end
+    local activeKey = h and h.app and h.app.charKey or nil
+    local allKeys = collectAllCharKeys(hostChars, activeKey)
+    local _, packedSingles = collectForeverBuckets(allKeys)
+    for _, sk in ipairs(packedSingles) do allKeys[sk] = true end
+
+    local function keyEconLower(cKey)
+        local e = Store.DeriveEcon and Store.DeriveEcon(cKey) or ""
+        return tostring(e):lower()
+    end
+
+    local twoWordByEconFirst = {}
+    local singleKeys = {}
+    local singleSeen = {}
+    for cKey in pairs(allKeys) do
+        local prefix, _, first, isTwoWord = splitForeverCharKey(cKey)
+        if prefix and first then
+            local bucket = keyEconLower(cKey) .. "|" .. first:lower()
+            if isTwoWord then
+                local list = ensure(twoWordByEconFirst, bucket)
+                list[#list + 1] = cKey
+            elseif not singleSeen[cKey] then
+                singleKeys[#singleKeys + 1] = cKey
+                singleSeen[cKey] = true
+            end
+        end
+    end
+    for _, list in pairs(twoWordByEconFirst) do
+        table.sort(list)
+    end
+    table.sort(singleKeys)
+
+    local out = {}
+    for _, oldKey in ipairs(singleKeys) do
+        local prefix, name = splitForeverCharKey(oldKey)
+        local bucket = prefix and name and (keyEconLower(oldKey) .. "|" .. name:lower())
+        local cands = bucket and twoWordByEconFirst[bucket] or nil
+        if cands and #cands >= 1 then
+            local oldHost = type(hostChars) == "table" and hostChars[oldKey] or nil
+            local oldGuid = type(oldHost) == "table" and oldHost.guid or nil
+            local candKeys, candNames = {}, {}
+            for _, cKey in ipairs(cands) do
+                local cHost = type(hostChars) == "table" and hostChars[cKey] or nil
+                local cGuid = type(cHost) == "table" and cHost.guid or nil
+                if not (oldGuid and cGuid and oldGuid ~= cGuid) then
+                    local _, cName = splitForeverCharKey(cKey)
+                    if (not cName or cName == "") and type(cHost) == "table" then
+                        cName = cHost.name
+                    end
+                    candKeys[#candKeys + 1] = cKey
+                    candNames[#candNames + 1] = cName or cKey
+                end
+            end
+            if #candKeys >= 1 then
+                out[#out + 1] = {
+                    oldKey = oldKey,
+                    shortName = name,
+                    candidates = candKeys,
+                    candidateNames = candNames,
+                }
+            end
+        end
+    end
+    return out
+end
+
+function Store.MergeCharKey(oldRef, newRef, hostChars)
+    if not writable() then return false, "Analytics store is read-only" end
+    if type(oldRef) ~= "string" or type(newRef) ~= "string" then
+        return false, "Both old and new character names are required"
+    end
+    oldRef = oldRef:match("^%s*(.-)%s*$") or ""
+    newRef = newRef:match("^%s*(.-)%s*$") or ""
+    if oldRef == "" or newRef == "" then
+        return false, "Both old and new character names are required"
+    end
+
+    local h = H()
+    if hostChars == nil and type(_G.MerchantMasterDB) == "table" then
+        hostChars = _G.MerchantMasterDB.chars
+    end
+    local curChar, curEcon = Store.CurrentCharAndEcon()
+    local activeKey = (h and h.app and h.app.charKey) or curChar
+    local activeEcon = curEcon or (activeKey and Store.DeriveEcon and Store.DeriveEcon(activeKey)) or nil
+
+    local allKeys = collectAllCharKeys(hostChars, activeKey)
+    local _, singleKeys = collectForeverBuckets(allKeys)
+    for _, sk in ipairs(singleKeys) do allKeys[sk] = true end
+    if not allKeys[oldRef] and packedDaysHaveChar(oldRef) then
+        allKeys[oldRef] = true
+    end
+
+    local function keyEcon(k)
+        if type(hostChars) == "table" and type(hostChars[k]) == "table" and type(hostChars[k].economy) == "string" and hostChars[k].economy ~= "" then
+            return hostChars[k].economy
+        end
+        return Store.DeriveEcon and Store.DeriveEcon(k) or nil
+    end
+
+    local function resolveRef(ref, role, preferEcon)
+        if allKeys[ref] then return ref end
+        local refLow = ref:lower()
+        local ciExact = {}
+        for k in pairs(allKeys) do
+            if k:lower() == refLow then ciExact[#ciExact + 1] = k end
+        end
+        if #ciExact == 1 then return ciExact[1] end
+        if #ciExact > 1 then
+            if preferEcon then
+                local econHits = {}
+                for _, k in ipairs(ciExact) do
+                    if keyEcon(k) == preferEcon then econHits[#econHits + 1] = k end
+                end
+                if #econHits == 1 then return econHits[1] end
+            end
+            table.sort(ciExact)
+            return nil, string.format("Ambiguous %s character '%s': matches %s (use full key)", role, ref, table.concat(ciExact, ", "))
+        end
+
+        local matches = {}
+        for k in pairs(allKeys) do
+            local _, splitName = splitForeverCharKey(k)
+            local hRec = type(hostChars) == "table" and hostChars[k] or nil
+            local hostName = type(hRec) == "table" and type(hRec.name) == "string" and hRec.name ~= "" and hRec.name or nil
+            if (splitName and splitName:lower() == refLow) or (hostName and hostName:lower() == refLow) then
+                matches[#matches + 1] = k
+            end
+        end
+        if #matches == 0 then
+            return nil, string.format("Character '%s' not found (%s)", ref, role)
+        end
+        if #matches == 1 then
+            return matches[1]
+        end
+        if preferEcon then
+            local econHits = {}
+            for _, k in ipairs(matches) do
+                if keyEcon(k) == preferEcon then econHits[#econHits + 1] = k end
+            end
+            if #econHits == 1 then return econHits[1] end
+        end
+        table.sort(matches)
+        return nil, string.format("Ambiguous %s character '%s': matches %s (use full key)", role, ref, table.concat(matches, ", "))
+    end
+
+    local newKey, newErr = resolveRef(newRef, "target", activeEcon)
+    local oldPreferEcon = (newKey and keyEcon(newKey)) or activeEcon
+    local oldKey, oldErr = resolveRef(oldRef, "source", oldPreferEcon)
+    if not newKey and oldKey then
+        newKey, newErr = resolveRef(newRef, "target", keyEcon(oldKey) or activeEcon)
+    end
+    if not oldKey then return false, oldErr end
+    if not newKey then return false, newErr end
+    if oldKey == newKey then
+        return false, string.format("Source and target character are the same ('%s')", oldKey)
+    end
+    local oldEcon = keyEcon(oldKey)
+    local newEcon = keyEcon(newKey)
+    if oldEcon and newEcon and oldEcon:lower() ~= newEcon:lower() then
+        return false, string.format("Cannot merge across different economies ('%s' in %s vs '%s' in %s)", oldKey, oldEcon, newKey, newEcon)
+    end
+    if activeKey and oldKey == activeKey then
+        return false, string.format("Cannot merge active character '%s' as source (swap arguments to merge into it)", oldKey)
+    end
+    local oldHost = type(hostChars) == "table" and hostChars[oldKey] or nil
+    local newHost = type(hostChars) == "table" and hostChars[newKey] or nil
+    local oldGuid = type(oldHost) == "table" and oldHost.guid or nil
+    local newGuid = type(newHost) == "table" and newHost.guid or nil
+    if oldGuid and newGuid and oldGuid ~= newGuid then
+        return false, string.format("Cannot merge distinct characters with different GUIDs ('%s' vs '%s')", oldKey, newKey)
+    end
+
+    applyCharKeyMigration({ [oldKey] = newKey }, { oldKey }, hostChars)
+    unpackedCache = {}
+    if ns.Inventory then ns.Inventory.version = (ns.Inventory.version or 1) + 1 end
+    if ns.Model and ns.Model.Invalidate then ns.Model.Invalidate() end
+    changed(nil, "accounting", true)
+    return true, { oldKey = oldKey, newKey = newKey }
 end

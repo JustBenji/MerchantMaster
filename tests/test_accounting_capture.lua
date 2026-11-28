@@ -1378,5 +1378,383 @@ do
     _G.GetItemInfoInstant = oldInst
     ns.Store.Init()
 end
+
+-- WoW Forever 1.60.1 (ATTACHMENTS_MAX_RECEIVE=16, 7-return GetInboxItem, Mail #18 "Retrieving data" non-COD item mail)
+-- plus Inventory.ReceiveTransitMail >1h vs <1h Auction House retirement & AnalyzePortfolio /mm mergechar hint
+do
+    local oldLedger = _G.MerchantMasterLedgerDB
+    local oldHostDB = _G.MerchantMasterDB
+    local oldCharKey = host.app.charKey
+    local oldTime = _G.time
+    local oldInboxNum = _G.GetInboxNumItems
+    local oldInboxHeader = _G.GetInboxHeaderInfo
+    local oldInboxInvoice = _G.GetInboxInvoiceInfo
+    local oldInboxItem = _G.GetInboxItem
+    local oldInboxLink = _G.GetInboxItemLink
+    local oldAttachMax = _G.ATTACHMENTS_MAX_RECEIVE
+    local oldAttachGen = _G.ATTACHMENTS_MAX
+    local oldRetrieving = _G.RETRIEVING_DATA
+    local oldCItem = _G.C_Item
+    local oldInst = _G.GetItemInfoInstant
+
+    local clock = 1794600000
+    _G.time = function() return clock end
+    _G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {} } }
+    _G.MerchantMasterDB = {
+        chars = {
+            ["Normal-Horde-Forever-The Endboss"] = { name = "The Endboss", firstName = "The", economy = "Normal-Horde", guid = "Player-16001-END" },
+        },
+        itemIDs = {},
+    }
+    host.app.charKey = "Normal-Horde-Forever-The Endboss"
+    ns.Store.Init()
+    _G.RETRIEVING_DATA = "Retrieving data"
+    _G.C_Item = {
+        GetItemInfoInstant = function(spec)
+            if spec == "Wildvine" or spec == 8153 then return 8153, "Trade Goods", "Herb", "", 134410, 7, 0 end
+            if spec == "Red Wolf Meat" or spec == 12203 then return 12203, "Trade Goods", "Meat", "", 134021, 7, 0 end
+            return nil
+        end,
+    }
+    _G.GetItemInfoInstant = _G.C_Item.GetItemInfoInstant
+
+    local inbox = {}
+    local function setupSevenReturnMocks(withLink)
+        _G.GetInboxNumItems = function() return #inbox, #inbox end
+        _G.GetInboxHeaderInfo = function(idx)
+            local m = inbox[idx]
+            if not m then return nil end
+            return nil, nil, m.sender or "Auction House", m.subject, m.money, m.cod, 30, m.hasItem, false, false
+        end
+        _G.GetInboxInvoiceInfo = function(idx)
+            local m = inbox[idx]
+            if m and m.invoice then
+                return m.invoice, m.invName or "Wildvine", "Buyer", m.money or 0, m.money or 0, 0, 0, 0, 0, 0, 1, true
+            end
+            return nil
+        end
+        _G.GetInboxItem = function(idx, slot)
+            local m = inbox[idx]
+            local a = m and m.slots and m.slots[slot]
+            if not a then return nil end
+            -- WoW Forever 1.60.1 7-return: name, itemID, texture, count, quality, canUse, isBound
+            return a.name, a.id, a.tex, a.count, a.quality or 1, a.canUse == true, a.isBound == true
+        end
+        _G.GetInboxItemLink = function(idx, slot)
+            if not withLink then return nil end
+            local m = inbox[idx]
+            local a = m and m.slots and m.slots[slot]
+            if not a or not a.id or a.id <= 0 then return nil end
+            return "|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. tostring(a.name) .. "]|h|r"
+        end
+    end
+
+    local wildvine16 = {}
+    for s = 1, 16 do
+        wildvine16[s] = { name = "Wildvine", id = 8153, tex = 134410, count = 20, quality = 1, canUse = true, isBound = false }
+    end
+    local sparseMeat12 = {}
+    for s = 5, 16 do
+        sparseMeat12[s] = { name = "Red Wolf Meat", id = 12203, tex = 134021, count = 20, quality = 1, canUse = false, isBound = true }
+    end
+
+    -- Test both ATTACHMENTS_MAX_RECEIVE = 16 and nil fallback (defaulting to 16), with and without links
+    for _, cfg in ipairs({
+        { maxRec = 16, withLink = true, label = "max16-link" },
+        { maxRec = 16, withLink = false, label = "max16-nolink" },
+        { maxRec = nil, withLink = true, label = "nilfallback16-link" },
+    }) do
+        _G.ATTACHMENTS_MAX_RECEIVE = cfg.maxRec
+        _G.ATTACHMENTS_MAX = nil
+        inbox = {
+            { subject = "Retrieving data", money = 0, cod = 0, hasItem = 16, slots = wildvine16 },
+            { subject = "Auction won: Red Wolf Meat (320)", money = 0, cod = 0, hasItem = 12, slots = sparseMeat12 },
+        }
+        setupSevenReturnMocks(cfg.withLink)
+        local cap16 = ns.Capture.ScanMailboxSnapshot(true)
+        check(cap16 ~= nil, "Forever 1.60.1 Capture succeeds (" .. cfg.label .. ")")
+        eq(cap16.items[8153], 320, "Forever 1.60.1 Mail #18 Retrieving data 16x20 Wildvine=320 (" .. cfg.label .. ")")
+        eq(cap16.items[12203], 240, "Forever 1.60.1 sparse slots 5..16 Red Wolf Meat=240 (" .. cfg.label .. ")")
+        check(cap16.records and cap16.records[1] and cap16.records[1].subjectPending == true and cap16.records[1].subject == "Wildvine",
+            "Forever 1.60.1 Mail #18 stamps subjectPending and resolved item subject (" .. cfg.label .. ")")
+
+        local inv16 = inv.ScanMailbox()
+        check(inv16 ~= nil and inv16.mail ~= nil, "Forever 1.60.1 Inventory.ScanMailbox succeeds (" .. cfg.label .. ")")
+        eq(inv16.mail[8153], 320, "Forever 1.60.1 Inventory Wildvine=320 (" .. cfg.label .. ")")
+        eq(inv16.mail[12203], 240, "Forever 1.60.1 Inventory sparse slots 5..16 Red Wolf Meat=240 (" .. cfg.label .. ")")
+    end
+
+    -- Fail-closed cases: cash-invoice RETRIEVING_DATA (money > 0), COD > 0, unloaded attachment name = RETRIEVING_DATA, incomplete 12/16
+    _G.ATTACHMENTS_MAX_RECEIVE = 16
+    setupSevenReturnMocks(true)
+    local partial12 = {}
+    for s = 1, 12 do
+        partial12[s] = { name = "Wildvine", id = 8153, tex = 134410, count = 20, quality = 1, canUse = true, isBound = false }
+    end
+    local unloading16 = {}
+    for s = 1, 15 do
+        unloading16[s] = { name = "Wildvine", id = 8153, tex = 134410, count = 20, quality = 1, canUse = true, isBound = false }
+    end
+    unloading16[16] = { name = _G.RETRIEVING_DATA, id = 8153, tex = 134410, count = 20, quality = 1, canUse = true, isBound = false }
+
+    local failCases = {
+        { label = "cash-invoice RETRIEVING_DATA money>0", mail = { subject = _G.RETRIEVING_DATA, money = 950, cod = 0, hasItem = 0, invoice = "seller", slots = {} } },
+        { label = "Retrieving data subject with money>0 and item", mail = { subject = "Retrieving data", money = 100, cod = 0, hasItem = 1, slots = { [1] = wildvine16[1] } } },
+        { label = "Retrieving data subject with cod>0", mail = { subject = "Retrieving data", money = 0, cod = 500, hasItem = 1, slots = { [1] = wildvine16[1] } } },
+        { label = "Retrieving data subject with hasItem=0", mail = { subject = "Retrieving data", money = 0, cod = 0, hasItem = 0, slots = {} } },
+        { label = "Unloaded slot 16 attachment name=RETRIEVING_DATA", mail = { subject = "Auction won: Wildvine (320)", money = 0, cod = 0, hasItem = 16, slots = unloading16 } },
+        { label = "Retrieving data subject with only 12/16 loaded", mail = { subject = "Retrieving data", money = 0, cod = 0, hasItem = 16, slots = partial12 } },
+    }
+    for _, fc in ipairs(failCases) do
+        inv.AcceptMailboxSnapshot({ items = { [8153] = 320 } })
+        inbox = { fc.mail }
+        check(ns.Capture.ScanMailboxSnapshot(true) == nil, "Fail-closed Capture rejects: " .. fc.label)
+        check(inv.ScanMailbox() == nil, "Fail-closed Inventory rejects: " .. fc.label)
+        eq(inv.GetItemBreakdown(8153, "Normal-Horde").mail, 320, "Fail-closed preserves prior 320 Wildvine: " .. fc.label)
+    end
+
+    -- ReceiveTransitMail: fullScan == true retires >=1h Auction House entries while preserving <1h in-flight AH mail
+    ns.Store.db.inTransitMail = {}
+    inv.RecordInTransitMail("Normal-Horde-Forever-The Endboss", { { itemID = 8153, qty = 20 } }, 0, clock - 3600, "Auction House", "Normal-Horde")
+    inv.RecordInTransitMail("Normal-Horde-Forever-The Endboss", { { itemID = 12203, qty = 40 } }, 0, clock - 7200, "Auction House", "Normal-Horde")
+    inv.RecordInTransitMail("Normal-Horde-Forever-The Endboss", { { itemID = 8140, qty = 15 } }, 0, clock - 3599, "Auction House", "Normal-Horde")
+    inv.RecordInTransitMail("Normal-Horde-Forever-The Endboss", { { itemID = 4304, qty = 10 } }, 0, clock - 60, "Normal-Horde-Forever-Alt", "Normal-Horde")
+
+    local nonFullRemoved = inv.ReceiveTransitMail("Normal-Horde-Forever-The Endboss", {}, { fullScan = false, snapshotAt = clock })
+    eq(nonFullRemoved, 0, "ReceiveTransitMail(fullScan=false) preserves >1h AH and alt transit when arrived is empty")
+    eq(#(ns.Store.db.inTransitMail or {}), 4, "All 4 transit entries remain after non-fullScan")
+
+    local fullRemoved = inv.ReceiveTransitMail("Normal-Horde-Forever-The Endboss", {}, { fullScan = true, snapshotAt = clock })
+    eq(fullRemoved, 3, "ReceiveTransitMail(fullScan=true) retires >=1h AH entries (3600s, 7200s) and alt mail while preserving <1h AH")
+    eq(#(ns.Store.db.inTransitMail or {}), 1, "Exactly 1 recent <1h Auction House entry remains in inTransitMail")
+    eq(inv.GetItemBreakdown(8153, "Normal-Horde").inTransit, 0, ">=1h Auction House Wildvine retired from inTransit")
+    eq(inv.GetItemBreakdown(12203, "Normal-Horde").inTransit, 0, "2h Auction House Red Wolf Meat retired from inTransit")
+    eq(inv.GetItemBreakdown(4304, "Normal-Horde").inTransit, 0, "Alt-to-alt transit retired on fullScan")
+    eq(inv.GetItemBreakdown(8140, "Normal-Horde").inTransit, 15, "<1h (3599s) in-flight Auction House Heart of the Wild preserved")
+
+    -- AnalyzePortfolio emits /mm mergechar hint when ambiguous single-word Forever key exists
+    local oldKey = "Normal-Horde-Forever-The"
+    local altKey2 = "Normal-Horde-Forever-The Banker"
+    _G.MerchantMasterDB.chars[oldKey] = { name = "The", economy = "Normal-Horde" }
+    _G.MerchantMasterDB.chars[altKey2] = { name = "The Banker", firstName = "The", economy = "Normal-Horde", guid = "Player-16001-BNK" }
+    ns.Store.db.wealth[oldKey] = { econ = "Normal-Horde", at = clock - 500, cats = { bags = {} } }
+    ns.Store.db.wealth["Normal-Horde-Forever-The Endboss"] = { econ = "Normal-Horde", at = clock, cats = { bags = {} } }
+    ns.Store.db.wealth[altKey2] = { econ = "Normal-Horde", at = clock, cats = { bags = {} } }
+    local audit = inv.AnalyzePortfolio({ char = "Normal-Horde-Forever-The Endboss", econ = "Normal-Horde", now = clock })
+    local sawMergeHint = false
+    for _, f in ipairs(audit.findings or {}) do
+        if f.code == "ALIAS" and type(f.reason) == "string" and f.reason:find('/mm mergechar The "The Endboss"', 1, true) then
+            sawMergeHint = true
+            break
+        end
+    end
+    check(sawMergeHint, "AnalyzePortfolio ambiguous [ALIAS] finding includes /mm mergechar The \"The Endboss\" hint")
+
+    _G.MerchantMasterLedgerDB = oldLedger
+    _G.MerchantMasterDB = oldHostDB
+    host.app.charKey = oldCharKey
+    _G.time = oldTime
+    _G.GetInboxNumItems = oldInboxNum
+    _G.GetInboxHeaderInfo = oldInboxHeader
+    _G.GetInboxInvoiceInfo = oldInboxInvoice
+    _G.GetInboxItem = oldInboxItem
+    _G.GetInboxItemLink = oldInboxLink
+    _G.ATTACHMENTS_MAX_RECEIVE = oldAttachMax
+    _G.ATTACHMENTS_MAX = oldAttachGen
+    _G.RETRIEVING_DATA = oldRetrieving
+    _G.C_Item = oldCItem
+    _G.GetItemInfoInstant = oldInst
+    ns.Store.Init()
+end
+
+-- Wave 3: Capture.lua subjectPending protection against AH_EXPIRE duplication and item-name false positives
+do
+    local oldLedger = _G.MerchantMasterLedgerDB
+    local oldHostDB = _G.MerchantMasterDB
+    local oldCharKey = host.app.charKey
+    local oldTime = _G.time
+    local oldInboxNum = _G.GetInboxNumItems
+    local oldInboxHeader = _G.GetInboxHeaderInfo
+    local oldInboxInvoice = _G.GetInboxInvoiceInfo
+    local oldInboxItem = _G.GetInboxItem
+    local oldInboxLink = _G.GetInboxItemLink
+    local oldAttachMax = _G.ATTACHMENTS_MAX_RECEIVE
+    local oldRetrieving = _G.RETRIEVING_DATA
+    local oldMoney = _G.GetMoney
+
+    local clock = 1794650000
+    _G.time = function() return clock end
+    local cash = 100000
+    _G.GetMoney = function() return cash end
+    _G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {} } }
+    _G.MerchantMasterDB = {
+        chars = { ["Normal-Horde-Forever-The Endboss"] = { name = "The Endboss", economy = "Normal-Horde" } },
+        itemIDs = { ["Item 2462"] = 2462 },
+    }
+    host.app.charKey = "Normal-Horde-Forever-The Endboss"
+    ns.Store.Init()
+    ns.Capture._testReady = true
+    _G.ATTACHMENTS_MAX_RECEIVE = 16
+    _G.RETRIEVING_DATA = "Retrieving data"
+
+    local char, econ = ns.Store.CurrentCharAndEcon()
+    ns.Store.PostLot(char, econ, 8153, 5, 100, 15, clock - 3600, "Wildvine", 9001)
+    ns.Store.PostLot(char, econ, 8155, 2, 100, 10, clock - 3600, "Cancelled Token", 9002)
+
+    local inbox = {
+        {
+            subject = "Auction expired: Wildvine",
+            money = 0, cod = 0, hasItem = 1,
+            slots = { [1] = { name = "Wildvine", id = 8153, tex = 134410, count = 5, quality = 1, canUse = true } },
+        },
+    }
+    _G.GetInboxNumItems = function() return #inbox, #inbox end
+    _G.GetInboxHeaderInfo = function(idx)
+        local m = inbox[idx]
+        if not m then return nil end
+        return nil, nil, "Auction House", m.subject, m.money, m.cod, 30, m.hasItem, false, false
+    end
+    _G.GetInboxInvoiceInfo = function(idx)
+        local m = inbox[idx]
+        if m and m.invoice then
+            return m.invoice, m.invName, m.buyer or "BuyerA", m.gross or 600, m.gross or 600, m.deposit or 10, m.fee or 30, 0, 0, 0, m.qty or 5, true
+        end
+        return nil
+    end
+    _G.GetInboxItem = function(idx, slot)
+        local m = inbox[idx]
+        local a = m and m.slots and m.slots[slot]
+        if not a then return nil end
+        return a.name, a.id, a.tex, a.count, a.quality or 1, a.canUse == true, false
+    end
+    _G.GetInboxItemLink = function(idx, slot)
+        local m = inbox[idx]
+        local a = m and m.slots and m.slots[slot]
+        if not a then return nil end
+        return "|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. tostring(a.name) .. "]|h|r"
+    end
+
+    local function countLedgerType(kind)
+        local n = 0
+        ns.Store.IterDays(nil, nil, function(_, dayRows)
+            for _, r in ipairs(dayRows) do
+                if r.type == kind then n = n + 1 end
+            end
+        end)
+        return n
+    end
+
+    -- 1. Consumed AH_EXPIRE transiently reporting subject="Retrieving data" keeps consumed identity across restore
+    ns.Capture.OnEvent(nil, "MAIL_SHOW")
+    ns.Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    ns.Capture._preTakeMail(1)
+    eq(countLedgerType("AH_EXPIRE"), 1, "Initial AH_EXPIRE recorded once")
+
+    inbox[1].subject = "Retrieving data"
+    ns.Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    local snapDuringPending = ns.Capture.ScanMailboxSnapshot(true)
+    check(snapDuringPending ~= nil and snapDuringPending.items[8153] == 5,
+        "Transient Retrieving data on consumed AH_EXPIRE still reports live item ownership")
+    ns.Capture._preTakeMail(1)
+    eq(countLedgerType("AH_EXPIRE"), 1, "Transient Retrieving data does not record extra AH_EXPIRE")
+
+    local seenActive = 0
+    for _, entry in pairs(ns.Store.db.seenMail or {}) do
+        if type(entry) == "table" and not entry.gone then seenActive = seenActive + 1 end
+    end
+    check(seenActive == 1, "seenMail entry is not retired while subjectPending is active")
+
+    inbox[1].subject = "Auction expired: Wildvine"
+    ns.Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    ns.Capture._preTakeMail(1)
+    ns.Capture.OnEvent(nil, "CLOSE_INBOX_ITEM", 1)
+    eq(countLedgerType("AH_EXPIRE"), 1,
+        "Restored Auction expired subject preserves consumed state and does NOT duplicate AH_EXPIRE")
+
+    -- 2. Non-COD item mail with subject="Retrieving data" and item names containing "expir"/"cancel" never false-log
+    inbox = {
+        {
+            subject = "Retrieving data",
+            money = 0, cod = 0, hasItem = 1,
+            slots = { [1] = { name = "Expired Scroll", id = 8154, tex = 134939, count = 3, quality = 1, canUse = true } },
+        },
+        {
+            subject = "Retrieving data",
+            money = 0, cod = 0, hasItem = 1,
+            slots = { [1] = { name = "Cancelled Token", id = 8155, tex = 134940, count = 2, quality = 1, canUse = true } },
+        },
+    }
+    ns.Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    local snapNames = ns.Capture.ScanMailboxSnapshot(true)
+    check(snapNames ~= nil and snapNames.items[8154] == 3 and snapNames.items[8155] == 2,
+        "ScanMailboxSnapshot captures Expired Scroll and Cancelled Token quantities under Retrieving data")
+    ns.Capture._preTakeMail(1)
+    ns.Capture.OnEvent(nil, "CLOSE_INBOX_ITEM", 1)
+    ns.Capture._preTakeMail(2)
+    ns.Capture.OnEvent(nil, "CLOSE_INBOX_ITEM", 2)
+    eq(countLedgerType("AH_EXPIRE"), 1, "Expired Scroll under subjectPending never false-logs AH_EXPIRE")
+    eq(countLedgerType("AH_CANCEL"), 0, "Cancelled Token under subjectPending never false-logs AH_CANCEL")
+
+    -- 3. AH_SELL #1 looted & removed while Mail #18 (subject="Retrieving data", 16x20 Wildvine) shifts into slot 1 -> identical AH_SELL #2 records cleanly
+    local wildvine16 = {}
+    for s = 1, 16 do
+        wildvine16[s] = { name = "Wildvine", id = 8153, tex = 134410, count = 20, quality = 1, canUse = true }
+    end
+    inbox = {
+        {
+            subject = "Auction successful: Item 2462 (5)",
+            money = 580, cod = 0, hasItem = 0,
+            invoice = "seller", invName = "Item 2462", buyer = "BuyerA", gross = 600, deposit = 10, fee = 30, qty = 5,
+        },
+        {
+            subject = "Retrieving data",
+            money = 0, cod = 0, hasItem = 16,
+            slots = wildvine16,
+        },
+    }
+    ns.Capture.OnEvent(nil, "MAIL_SHOW")
+    ns.Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    ns.Capture._preTakeMail(1)
+    inbox[1].money = 0
+    cash = cash + 580
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    eq(countLedgerType("AH_SELL"), 1, "AH_SELL #1 recorded while Mail #18 Retrieving data sits in slot 2")
+
+    -- Delete AH_SELL #1 so Mail #18 shifts into slot 1, then deliver identical AH_SELL #2 in slot 2
+    table.remove(inbox, 1)
+    ns.Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    local snapShifted = ns.Capture.ScanMailboxSnapshot(true)
+    check(snapShifted ~= nil and snapShifted.items[8153] == 320,
+        "Mail #18 shifting into slot 1 retains full 320 Wildvine without inheriting deleted AH_SELL #1 cache")
+    eq(countLedgerType("AH_EXPIRE"), 1, "Shifted Mail #18 does not trigger AH_EXPIRE")
+
+    inbox[2] = {
+        subject = "Auction successful: Item 2462 (5)",
+        money = 580, cod = 0, hasItem = 0,
+        invoice = "seller", invName = "Item 2462", buyer = "BuyerA", gross = 600, deposit = 10, fee = 30, qty = 5,
+    }
+    ns.Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    ns.Capture._preTakeMail(2)
+    inbox[2].money = 0
+    cash = cash + 580
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    eq(countLedgerType("AH_SELL"), 2,
+        "Identical AH_SELL #2 records cleanly after AH_SELL #1 settled while Mail #18 Retrieving data remains in inbox")
+    eq(countLedgerType("AH_EXPIRE"), 1, "AH_EXPIRE count remains 1 across AH_SELL turnover with Mail #18 present")
+
+    _G.MerchantMasterLedgerDB = oldLedger
+    _G.MerchantMasterDB = oldHostDB
+    host.app.charKey = oldCharKey
+    _G.time = oldTime
+    _G.GetInboxNumItems = oldInboxNum
+    _G.GetInboxHeaderInfo = oldInboxHeader
+    _G.GetInboxInvoiceInfo = oldInboxInvoice
+    _G.GetInboxItem = oldInboxItem
+    _G.GetInboxItemLink = oldInboxLink
+    _G.ATTACHMENTS_MAX_RECEIVE = oldAttachMax
+    _G.RETRIEVING_DATA = oldRetrieving
+    _G.GetMoney = oldMoney
+    ns.Store.Init()
+end
 print(string.format("PASS: Random-enchant ledger capture (%d total assertions)",assertions))
 print("PASS: Inventory freshness generation")

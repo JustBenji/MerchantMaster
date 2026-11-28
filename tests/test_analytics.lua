@@ -2633,6 +2633,205 @@ test("ns.GetPlayerFullName resolves WoW Forever surnames cleanly across modules"
 	_G.Constants = origConsts
 end)
 
+test("WoW Forever 1.60.1 16-slot Retrieving data item mail succeeds while cash/unloaded RETRIEVING_DATA preserves seenMail", function()
+	local origAttachMax = _G.ATTACHMENTS_MAX_RECEIVE
+	local origRetrieving = _G.RETRIEVING_DATA
+	local origHeader = _G.GetInboxHeaderInfo
+	local origInvoice = _G.GetInboxInvoiceInfo
+	local origItem = _G.GetInboxItem
+	local origLink = _G.GetInboxItemLink
+	local origInst = _G.GetItemInfoInstant
+	local origCItem = _G.C_Item
+
+	local ok, err = pcall(function()
+		buy(2462, 10, 20)
+		post(2462, 5, 100)
+		post(2462, 5, 100)
+
+		_G.ATTACHMENTS_MAX_RECEIVE = 16
+		_G.RETRIEVING_DATA = "Retrieving data"
+		_G.C_Item = _G.C_Item or {}
+		local origCInst = _G.C_Item.GetItemInfoInstant
+		_G.C_Item.GetItemInfoInstant = function(spec)
+			if spec == "Wildvine" or spec == 8153 then return 8153, "Trade Goods", "Herb", "", 134410, 7, 0 end
+			if type(origCInst) == "function" then return origCInst(spec) end
+			return nil
+		end
+		_G.GetItemInfoInstant = _G.C_Item.GetItemInfoInstant
+
+		_G.GetInboxHeaderInfo = function(i)
+			local m = mail[i]; if not m then return end
+			local hasVal = m.hasItem
+			if hasVal == nil then hasVal = m.returned and 1 or 0 end
+			return 134400, 0, m.sender or "Auction House", m.subject or "Auction successful",
+				m.money or 0, m.cod or 0, m.days or 29, hasVal, false, false, false, true, false
+		end
+		_G.GetInboxInvoiceInfo = function(i)
+			local m = mail[i]; if not m or m.slots then return end
+			return m.invoice or "seller", m.name or ("Item " .. tostring(m.id)), "SyntheticBuyer",
+				m.gross or 1000, m.gross or 1000, m.deposit or 0, m.fee or 0, 0, 0, 0, m.qty or 20, true
+		end
+		_G.GetInboxItem = function(i, slot)
+			local m = mail[i]; if not m then return end
+			if m.slots then
+				local a = m.slots[slot]
+				if not a then return nil end
+				-- 7-return WoW Forever 1.60.1: name, itemID, texture, count, quality, canUse, isBound
+				return a.name, a.id, a.tex or 134410, a.count, a.quality or 1, a.canUse == true, a.isBound == true
+			end
+			if m.returned and slot == 1 then
+				return m.name or ("Item " .. tostring(m.id)), m.id, 134400, m.qty or 20, 1, false, false
+			end
+		end
+		_G.GetInboxItemLink = function(i, slot)
+			local m = mail[i]; if not m then return end
+			if m.slots then
+				local a = m.slots[slot]
+				return a and a.id and link(a.id) or nil
+			end
+			return m.returned and slot == 1 and link(m.id) or nil
+		end
+
+		local slots16 = {}
+		for s = 1, 16 do
+			slots16[s] = { name = "Wildvine", id = 8153, tex = 134410, count = 20, quality = 1, canUse = true, isBound = false }
+		end
+		mail = {
+			{ id = 2462, qty = 5, gross = 600, deposit = 10, fee = 30, money = 580, name = "Item 2462" },
+			{ id = 2462, qty = 5, gross = 600, deposit = 10, fee = 30, money = 580, name = "Item 2462" },
+			{ subject = "Retrieving data", money = 0, cod = 0, hasItem = 16, slots = slots16 },
+		}
+		fire("MAIL_SHOW"); fire("MAIL_INBOX_UPDATE")
+		TakeInboxMoney(1)
+		check(#rawRows("AH_SELL") == 1, "First 2462 sale recorded with 16-slot Retrieving data mail present")
+
+		local capOk = Capture.ScanMailboxSnapshot(true)
+		local invOk = analytics.Inventory.ScanMailbox()
+		check(capOk ~= nil and capOk.items[8153] == 320,
+			"Capture.ScanMailboxSnapshot succeeds on 16-slot Retrieving data non-COD mail (320 Wildvine)")
+		check(invOk ~= nil and invOk.mail[8153] == 320,
+			"Inventory.ScanMailbox succeeds on 16-slot Retrieving data non-COD mail (320 Wildvine)")
+
+		-- Repeating slot 1 hook does not duplicate; seenMail holds slot 1 consumed
+		TakeInboxMoney(1); fire("CLOSE_INBOX_ITEM", 1)
+		check(#rawRows("AH_SELL") == 1, "Slot 1 stays deduplicated after 16-slot scan")
+
+		-- 1) Unloaded attachment name = RETRIEVING_DATA fails closed and preserves seenMail + prior 320 Wildvine
+		slots16[16].name = _G.RETRIEVING_DATA
+		fire("MAIL_INBOX_UPDATE")
+		check(Capture.ScanMailboxSnapshot(true) == nil and analytics.Inventory.ScanMailbox() == nil,
+			"Unloaded slot 16 name=RETRIEVING_DATA fails closed across Capture and Inventory")
+		check(analytics.Inventory.GetItemBreakdown(8153).mail == 320,
+			"Unloaded slot 16 preserves prior 320 Wildvine snapshot")
+		slots16[16].name = "Wildvine"
+		fire("MAIL_INBOX_UPDATE")
+		TakeInboxMoney(1); fire("CLOSE_INBOX_ITEM", 1)
+		check(#rawRows("AH_SELL") == 1, "seenMail preserved across unloaded attachment RETRIEVING_DATA (no duplicate on restore)")
+
+		-- 2) Real cash-invoice money > 0 with subject = RETRIEVING_DATA fails closed and preserves seenMail
+		mail[2].subject = _G.RETRIEVING_DATA
+		fire("MAIL_INBOX_UPDATE")
+		check(Capture.ScanMailboxSnapshot(true) == nil and analytics.Inventory.ScanMailbox() == nil,
+			"Cash-invoice RETRIEVING_DATA (money > 0) fails closed across Capture and Inventory")
+		mail[2].subject = "Auction successful"
+		fire("MAIL_INBOX_UPDATE")
+		TakeInboxMoney(1); fire("CLOSE_INBOX_ITEM", 1)
+		check(#rawRows("AH_SELL") == 1, "seenMail preserved across cash-invoice RETRIEVING_DATA (slot 1 still deduplicated)")
+		TakeInboxMoney(2); fire("CLOSE_INBOX_ITEM", 2)
+		check(#rawRows("AH_SELL") == 2, "Second identical 2462 cash invoice still records cleanly after restore")
+		_G.C_Item.GetItemInfoInstant = origCInst
+	end)
+
+	_G.ATTACHMENTS_MAX_RECEIVE = origAttachMax
+	_G.RETRIEVING_DATA = origRetrieving
+	_G.GetInboxHeaderInfo = origHeader
+	_G.GetInboxInvoiceInfo = origInvoice
+	_G.GetInboxItem = origItem
+	_G.GetInboxItemLink = origLink
+	_G.GetItemInfoInstant = origInst
+	_G.C_Item = origCItem
+	check(ok, tostring(err))
+end)
+
+test("Store.ListAmbiguousCharKeys & Store.MergeCharKey('The', 'The Endboss') resolve ambiguous Forever keys across Model and Audit", function()
+	local oldCharKey = host.app.charKey
+	local pfx = "Normal-Horde-Forever"
+	local oldThe = pfx .. "-The"
+	local newEndboss = pfx .. "-The Endboss"
+	local newBanker = pfx .. "-The Banker"
+	local day = Store.DayKey()
+
+	MerchantMasterDB.chars = MerchantMasterDB.chars or {}
+	MerchantMasterDB.chars[oldThe] = { name = "The", realm = "Forever", faction = "Horde", economy = "Normal-Horde", mail = { ["Wildvine"] = 6 } }
+	MerchantMasterDB.chars[newEndboss] = { name = "The Endboss", firstName = "The", realm = "Forever", faction = "Horde", economy = "Normal-Horde", guid = "Player-16001-END", mail = {} }
+	MerchantMasterDB.chars[newBanker] = { name = "The Banker", firstName = "The", realm = "Forever", faction = "Horde", economy = "Normal-Horde", guid = "Player-16001-BNK" }
+	MerchantMasterLedgerDB.wealth[oldThe] = { econ = "Normal-Horde", at = mockNow - 300, cats = { bags = {}, mail = { { id = 8153, name = "Wildvine", qty = 6, unit = 100, total = 600 } } } }
+	MerchantMasterLedgerDB.wealth[newEndboss] = { econ = "Normal-Horde", at = mockNow, cats = { bags = { { id = 2447, name = "Peacebloom", qty = 10, unit = 50, total = 500 } } } }
+	MerchantMasterLedgerDB.wealth[newBanker] = { econ = "Normal-Horde", at = mockNow, cats = { bags = { { id = 765, name = "Silverleaf", qty = 5, unit = 40, total = 200 } } } }
+	MerchantMasterLedgerDB.snaps[oldThe] = { [day] = { gold = 100, items = 600, listed = 0, econ = "Normal-Horde" } }
+	MerchantMasterLedgerDB.snaps[newEndboss] = { [day] = { gold = 200, items = 500, listed = 0, econ = "Normal-Horde" } }
+	MerchantMasterLedgerDB.snaps[newBanker] = { [day] = { gold = 300, items = 200, listed = 0, econ = "Normal-Horde" } }
+	host.app.charKey = newEndboss
+	Model.Invalidate()
+
+	local autoCount = Store.MigrateForeverSurnames(MerchantMasterDB.chars, newEndboss)
+	check(autoCount == 0 and MerchantMasterLedgerDB.wealth[oldThe] ~= nil,
+		"MigrateForeverSurnames blind ambiguity guard (#cands > 1) keeps 'The' unmerged")
+
+	local amb = Store.ListAmbiguousCharKeys(MerchantMasterDB.chars)
+	local foundThe = false
+	for _, entry in ipairs(amb) do
+		if entry.oldKey == oldThe and #entry.candidates == 2 then foundThe = true; break end
+	end
+	check(foundThe, "Store.ListAmbiguousCharKeys reports 'The' with 2 Forever candidates")
+
+	local auditBefore = analytics.Inventory.AnalyzePortfolio({ char = newEndboss, econ = "Normal-Horde" })
+	local sawHint = false
+	for _, f in ipairs(auditBefore.findings or {}) do
+		if f.code == "ALIAS" and type(f.reason) == "string" and f.reason:find('/mm mergechar The "The Endboss"', 1, true) then
+			sawHint = true; break
+		end
+	end
+	check(sawHint, "AnalyzePortfolio suggests /mm mergechar The \"The Endboss\" before manual merge")
+
+	local portBefore = compute("portfolio")
+	local hasOldBefore = false
+	for _, cRow in ipairs(portBefore.byChar or {}) do
+		if cRow.char == oldThe then hasOldBefore = true; break end
+	end
+	check(hasOldBefore, "Model.Compute portfolio includes unmerged 'The' row before MergeCharKey")
+
+	local okMerge, mergeInfo = Store.MergeCharKey("The", "The Endboss", MerchantMasterDB.chars)
+	check(okMerge == true and mergeInfo and mergeInfo.oldKey == oldThe and mergeInfo.newKey == newEndboss,
+		"Store.MergeCharKey('The', 'The Endboss') succeeds")
+
+	local portAfter = compute("portfolio")
+	local hasOldAfter, hasEndbossAfter = false, false
+	for _, cRow in ipairs(portAfter.byChar or {}) do
+		if cRow.char == oldThe then hasOldAfter = true end
+		if cRow.char == newEndboss then hasEndbossAfter = true end
+	end
+	check(not hasOldAfter and hasEndbossAfter,
+		"Model.Compute portfolio removes 'The' and retains 'The Endboss' after MergeCharKey")
+	check(MerchantMasterDB.chars[oldThe] == nil and MerchantMasterDB.chars[newEndboss].mail["Wildvine"] == 6,
+		"hostChars removes 'The' and backfills missing mail onto 'The Endboss'")
+
+	local auditAfter = analytics.Inventory.AnalyzePortfolio({ char = newEndboss, econ = "Normal-Horde" })
+	local stillAlias = false
+	for _, f in ipairs(auditAfter.findings or {}) do
+		if f.code == "ALIAS" and type(f.reason) == "string" and f.reason:find("The", 1, true) then stillAlias = true; break end
+	end
+	check(not stillAlias, "AnalyzePortfolio clears ambiguous 'The' [ALIAS] finding after MergeCharKey")
+
+	for _, k in ipairs({ oldThe, newEndboss, newBanker }) do
+		MerchantMasterLedgerDB.wealth[k] = nil
+		MerchantMasterLedgerDB.snaps[k] = nil
+		MerchantMasterDB.chars[k] = nil
+	end
+	host.app.charKey = oldCharKey
+	Model.Invalidate()
+end)
+
 _G._MM_TEST_HOST = host
 print(string.format("Analytics suite: %d cases, %d assertions, %d failures", cases, assertions, #failures))
 if #failures > 0 then error(table.concat(failures, "\n\n"), 0) end

@@ -81,7 +81,12 @@ function Inventory.ReceiveTransitMail(toChar, items, opts)
     for i = #list, 1, -1 do
         local e = list[i]
         if matchesRecipient(e.toChar) and (not filterFrom or e.fromChar == filterFrom) then
-            if not items or (fullScan and e.fromChar ~= "Auction House" and (tonumber(e.sentAt) or 0) <= snapAt) then
+            local sentAt = tonumber(e.sentAt) or 0
+            local retireFull = fullScan and (
+                (e.fromChar ~= "Auction House" and sentAt <= snapAt)
+                or (e.fromChar == "Auction House" and sentAt > 0 and (snapAt - sentAt) >= 3600)
+            )
+            if not items or retireFull then
                 table.remove(list, i); removed = removed + 1
             else
                 for id, qty in pairs(want) do
@@ -344,6 +349,9 @@ function Inventory.AcceptMailboxSnapshot(snapshot)
     if changed then Inventory.version=Inventory.version+1 end
     return snap,arrived
 end
+local function isRetrievingText(s)
+    return type(s) == "string" and (s == _G.RETRIEVING_DATA or s == "Retrieving data" or s == "Retrieving data...")
+end
 local function decodeInboxAttachment(name,a2,a3,a4,a5,a6,link)
     local linkID=(type(link)=="string") and tonumber(link:match("item:(%d+)")) or nil
     local id,qty
@@ -374,7 +382,7 @@ local function decodeInboxAttachment(name,a2,a3,a4,a5,a6,link)
         -- 5-return Classic API without link: name, itemTexture, count, quality, canUse
         id=nil
         qty=tonumber(a3)
-        if type(name)=="string" and name~="" and not (_G.RETRIEVING_DATA and name==_G.RETRIEVING_DATA) then
+        if type(name)=="string" and name~="" and not isRetrievingText(name) then
             local instFn=(_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
             if type(instFn)=="function" then
                 local okI,instID=pcall(instFn,link or name)
@@ -392,15 +400,23 @@ function Inventory.ScanMailbox()
     if not writable() or not char or not _G.GetInboxNumItems or not _G.GetInboxItem then return nil end
     local mail={}; local n,total=_G.GetInboxNumItems(); if not safe(n) or not safe(total) then return nil end
     if (tonumber(n) or 0)==0 and (tonumber(total) or 0)>0 then return nil end
-    local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or 12
+    local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or tonumber(_G.ATTACHMENTS_MAX) or 16
+    if maxAtt<=0 then maxAtt=16 end
     for i=1,tonumber(n) or 0 do
         local skipMail = false
         local declared = nil
         local hasItemFlag = false
+        local subjectPending = false
         if _G.GetInboxHeaderInfo then
-            local _, _, _, subj, _, cod, _, hItem = _G.GetInboxHeaderInfo(i)
-            if not safe(subj) or not safe(cod) or not safe(hItem) then return nil end
-            if subj == nil or (_G.RETRIEVING_DATA and subj == _G.RETRIEVING_DATA) then return nil end
+            local _, _, _, subj, money, cod, _, hItem = _G.GetInboxHeaderInfo(i)
+            if not safe(subj) or not safe(money) or not safe(cod) or not safe(hItem) then return nil end
+            if subj == nil then return nil end
+            subjectPending = isRetrievingText(subj)
+            if subjectPending then
+                if not ((tonumber(money) or 0) == 0 and tonumber(cod) == 0 and (hItem == true or (tonumber(hItem) or 0) > 0)) then
+                    return nil
+                end
+            end
             if (tonumber(cod) or 0) > 0 then skipMail = true end
             if hItem == false or (type(hItem) == "number" and hItem <= 0) then skipMail = true end
             if not skipMail and tonumber(cod) == nil then return nil end
@@ -413,15 +429,17 @@ function Inventory.ScanMailbox()
                 local name,a2,a3,a4,a5,a6=_G.GetInboxItem(i,slot)
                 local link=_G.GetInboxItemLink and _G.GetInboxItemLink(i,slot)
                 if not safe(name) or not safe(a2) or not safe(a3) or not safe(a4) or not safe(a5) or not safe(a6) or not safe(link) then return nil end
-                if _G.RETRIEVING_DATA and name == _G.RETRIEVING_DATA then return nil end
+                if isRetrievingText(name) then return nil end
                 local id,qty=decodeInboxAttachment(name,a2,a3,a4,a5,a6,link)
                 if (name~=nil and name~="") and not (id and id>0) then return nil end
                 if id and id>0 then
+                    if subjectPending and (type(name) ~= "string" or name == "" or isRetrievingText(name)) then return nil end
                     loaded=loaded+1
                     mail[id]=(mail[id] or 0)+(tonumber(qty) or 1)
                 end
             end
             if (declared and loaded < declared) or (hasItemFlag and loaded == 0) then return nil end
+            if subjectPending and (loaded == 0 or (declared and loaded < declared)) then return nil end
         end
     end
     return Inventory.AcceptMailboxSnapshot({items=mail})
@@ -1033,6 +1051,45 @@ do
                             dst.keys[#dst.keys + 1] = sc
                         end
                         byEconPlayer[bk] = nil
+                    end
+                elseif cands and #cands > 1 then
+                    local srcGuids = {}
+                    for _, sc in ipairs(byEconPlayer[bk].keys) do
+                        local sh = hostChars[sc]
+                        if type(sh) == "table" and sh.guid then srcGuids[sh.guid] = true end
+                    end
+                    local validNames = {}
+                    for _, cbk in ipairs(cands) do
+                        local candGrp = byEconPlayer[cbk]
+                        if candGrp then
+                            local conflict = false
+                            if next(srcGuids) ~= nil then
+                                for _, dc in ipairs(candGrp.keys) do
+                                    local dh = hostChars[dc]
+                                    if type(dh) == "table" and dh.guid and not srcGuids[dh.guid] then
+                                        conflict = true
+                                        break
+                                    end
+                                end
+                            end
+                            if not conflict then
+                                validNames[#validNames + 1] = candGrp.name
+                            end
+                        end
+                    end
+                    table.sort(validNames)
+                    if #validNames >= 1 then
+                        local oldFirst = byEconPlayer[bk].name
+                        table.sort(byEconPlayer[bk].keys)
+                        local hints = {}
+                        for _, cn in ipairs(validNames) do
+                            hints[#hints + 1] = string.format('/mm mergechar %s "%s"', oldFirst, cn)
+                        end
+                        push({
+                            severity = "warn", code = "ALIAS", char = byEconPlayer[bk].keys[1], name = oldFirst,
+                            reason = string.format("Ambiguous legacy single-word key '%s' in %s matches multiple characters (%s) - run %s",
+                                oldFirst, econ, table.concat(validNames, ", "), table.concat(hints, " or ")),
+                        })
                     end
                 end
             end

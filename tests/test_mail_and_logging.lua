@@ -132,6 +132,8 @@ _G.CreateFrame = makeFrame
 -- Host environment setup
 local legacyEnabled = false
 local scanCalls = 0
+local lastScanReason = nil
+local scanReasons = {}
 local host
 host = {
     Analytics = {},
@@ -207,7 +209,11 @@ host = {
     },
     app = {
         charKey = "Normal-Horde-Forever-Hero",
-        QueueMailboxScan = function() scanCalls = scanCalls + 1 end,
+        QueueMailboxScan = function(reason)
+            scanCalls = scanCalls + 1
+            lastScanReason = reason
+            scanReasons[#scanReasons + 1] = reason
+        end,
         orderFlow = {
             _paused = false,
             _state = { stages = { collect = { pendingTake = { source = "mail", itemID = 12363 } } } },
@@ -1764,6 +1770,9 @@ do
     local itemOnlyGroups = MH.ScanInboxItems()
     eq(#itemOnlyGroups, 4, "Item-only inbox keeps ScanInboxItems returning #groups == 4 unchanged")
 
+    scanCalls = 0
+    lastScanReason = nil
+    scanReasons = {}
     local r1 = MH.RequestRefresh()
     eq(r1, true, "RequestRefresh succeeds")
     eq(MH.GetState().refreshPending, true, "RequestRefresh arms state.refreshPending")
@@ -1774,8 +1783,13 @@ do
         "MAIL_INBOX_UPDATE clears 'Refreshing inbox...' status")
     check((MH.GetState().statusText or ""):find("4 items ready", 1, true) ~= nil,
         "MAIL_INBOX_UPDATE restores ready item summary")
+    eq(scanCalls, 1, "finishPendingRefresh(false) calls app.QueueMailboxScan once")
+    eq(lastScanReason, "sync", "finishPendingRefresh(false) passes 'sync' to app.QueueMailboxScan")
+    eq(checkCalls, 1, "finishPendingRefresh(false) does not recurse back into CheckInbox")
 
     advanceTimers(65)
+    scanCalls = 0
+    lastScanReason = nil
     local r2 = MH.RequestRefresh()
     eq(r2, true, "Second RequestRefresh after 60s succeeds")
     eq(MH.GetState().refreshPending, true, "Second RequestRefresh arms state.refreshPending")
@@ -1787,26 +1801,36 @@ do
         "2.1s fallback timer clears 'Refreshing inbox...' (never stuck)")
     check((MH.GetState().statusText or ""):find("4 items ready", 1, true) ~= nil,
         "2.1s fallback timer restores ready summary")
+    eq(scanCalls, 1, "finishPendingRefresh(true) calls app.QueueMailboxScan once")
+    eq(lastScanReason, "sync", "finishPendingRefresh(true) passes 'sync' to app.QueueMailboxScan")
+    eq(checkCalls, 2, "finishPendingRefresh(true) does not recurse back into CheckInbox")
 
     -- Empty inbox timeout also clears "Refreshing inbox..." to "Inbox up to date"
     local savedBoxBackup = box
     box = {}
     advanceTimers(65)
+    scanCalls = 0
+    lastScanReason = nil
     MH.RequestRefresh()
     eq(MH.GetState().statusText, "Refreshing inbox...", "Empty inbox RequestRefresh starts with 'Refreshing inbox...'")
     advanceTimers(2.1)
     eq(MH.GetState().refreshPending, false, "Empty inbox 2.1s timer clears refreshPending")
     eq(MH.GetState().statusText, "Inbox up to date", "Empty inbox 2.1s timer sets 'Inbox up to date'")
+    eq(scanCalls, 1, "Empty inbox finishPendingRefresh(true) calls app.QueueMailboxScan('sync')")
+    eq(lastScanReason, "sync", "Empty inbox finishPendingRefresh(true) passes 'sync' reason")
     eq(MH.itemPickerPanel.emptyFs:GetText(), "No items or gold in inbox",
         "Empty inbox label reads 'No items or gold in inbox'")
     box = savedBoxBackup
 
     -- MAIL_CLOSED clears refreshPending
     advanceTimers(65)
+    scanCalls = 0
+    lastScanReason = nil
     MH.RequestRefresh()
     eq(MH.GetState().refreshPending, true, "refreshPending armed before MAIL_CLOSED")
     MH.OnEvent(nil, "MAIL_CLOSED")
     eq(MH.GetState().refreshPending, false, "MAIL_CLOSED clears state.refreshPending")
+    eq(scanCalls, 0, "MAIL_CLOSED clears refreshPending without calling QueueMailboxScan('sync')")
 
     -- 10.3. ScanInboxItems detects non-COD gold-only + hybrid mail, ignores COD gold, prepends Gold row
     box = {
@@ -2436,6 +2460,269 @@ do
     _G.C_Container = savedCont
     _G.C_Item = savedCItem
     _G.ATTACHMENTS_MAX_RECEIVE = savedAttachMax
+end
+
+-- Section 13: WoW Forever 1.60.1 16-slot "Retrieving data" (Mail #18) & Benji Mongoose sparse multi-mail
+do
+    local savedMailFrame = _G.MailFrame
+    local savedInboxFrame = _G.InboxFrame
+    local savedSendFrame = _G.SendMailFrame
+    local savedOpenFrame = _G.OpenMailFrame
+    local savedGetNum = _G.GetInboxNumItems
+    local savedGetHdr = _G.GetInboxHeaderInfo
+    local savedGetInv = _G.GetInboxInvoiceInfo
+    local savedGetItem = _G.GetInboxItem
+    local savedGetLink = _G.GetInboxItemLink
+    local savedGetText = _G.GetInboxText
+    local savedTakeItem = _G.TakeInboxItem
+    local savedCont = _G.C_Container
+    local savedCItem = _G.C_Item
+    local savedAttachMax = _G.ATTACHMENTS_MAX_RECEIVE
+    local savedRetrieving = _G.RETRIEVING_DATA
+
+    _G.MailFrame = { IsShown = function() return true end }
+    _G.InboxFrame = { IsShown = function() return true end }
+    _G.SendMailFrame = { IsShown = function() return false end }
+    _G.OpenMailFrame = { IsShown = function() return false end }
+    _G.RETRIEVING_DATA = "Retrieving data"
+    _G.C_Container = { GetContainerNumFreeSlots = function() return 32, 0 end }
+    _G.C_Item = {
+        GetItemInfoInstant = function(spec)
+            local id = tonumber(spec) or (type(spec) == "string" and tonumber(spec:match("item:(%d+)")))
+            if id == 8153 or spec == "Wildvine" then return 8153, "Trade Goods", "Herb", "", 134187, 7, 0 end
+            if id == 8140 or spec == "Heart of the Wild" then return 8140, "Trade Goods", "Other", "", 134334, 7, 0 end
+            if id == 4304 or spec == "Thick Leather" then return 4304, "Trade Goods", "Leather", "", 134254, 7, 0 end
+            return nil
+        end,
+    }
+    _G.GetInboxText = function() return "Auction expired" end
+
+    -- 13.1: Mail #18 16-slot "Retrieving data" (default 16 via nil + explicit 16, 7-return GetInboxItem)
+    local function makeWildvineSlots(fromSlot, toSlot)
+        local t = {}
+        for s = fromSlot, toSlot do
+            t[s] = { name = "Wildvine", id = 8153, tex = 134187, count = 20, quality = 1, canUse = true, isBound = false }
+        end
+        return t
+    end
+    for _, maxSetting in ipairs({ false, 16 }) do
+        _G.ATTACHMENTS_MAX_RECEIVE = maxSetting and maxSetting or nil
+        local slots16 = makeWildvineSlots(1, 16)
+        local slots16Cod = makeWildvineSlots(1, 16)
+        local slots12Only = makeWildvineSlots(1, 12)
+        local slotsBad16 = makeWildvineSlots(1, 15)
+        slotsBad16[16] = { name = "Retrieving data", id = nil, tex = 134400, count = 1, quality = 1, canUse = true, isBound = false }
+
+        local box18 = {
+            [1] = { sender = "Auction House", subject = "Retrieving data", money = 0, cod = 0, hasItem = 16, atts = slots16 },
+            [2] = { sender = "Auction House", subject = "Retrieving data", money = 50000, cod = 0, hasItem = 0, atts = {} },
+            [3] = { sender = "Scammer", subject = "Retrieving data", money = 0, cod = 5000, hasItem = 16, atts = slots16Cod },
+            [4] = { sender = "Auction House", subject = "Retrieving data", money = 0, cod = 0, hasItem = 16, atts = slots12Only },
+            [5] = { sender = "Auction House", subject = "Retrieving data", money = 0, cod = 0, hasItem = 16, atts = slotsBad16 },
+        }
+        _G.GetInboxNumItems = function() return #box18, #box18 end
+        _G.GetInboxHeaderInfo = function(i)
+            local m = box18[i]
+            if not m then return end
+            return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 29, m.hasItem, false, false
+        end
+        _G.GetInboxInvoiceInfo = function() return nil end
+        _G.GetInboxItem = function(i, slot)
+            local m = box18[i]
+            local a = m and m.atts and m.atts[slot]
+            if not a then return nil end
+            return a.name, a.id, a.tex, a.count, a.quality, a.canUse, a.isBound
+        end
+        _G.GetInboxItemLink = function(i, slot)
+            local m = box18[i]
+            local a = m and m.atts and m.atts[slot]
+            if not a or not a.id then return nil end
+            return "|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r"
+        end
+        local looted18 = {}
+        _G.TakeInboxItem = function(mailIdx, attIdx)
+            local m = box18[mailIdx]
+            local a = m and m.atts and m.atts[attIdx]
+            if a then
+                looted18[#looted18 + 1] = { mailIdx = mailIdx, slot = attIdx, id = a.id, count = a.count }
+                m.atts[attIdx] = nil
+                if type(m.hasItem) == "number" then
+                    m.hasItem = math.max(0, m.hasItem - 1)
+                end
+                local hasLeft = false
+                for _ in pairs(m.atts) do hasLeft = true break end
+                if not hasLeft then table.remove(box18, mailIdx) end
+            end
+        end
+
+        local lbl = maxSetting and "max16" or "default16"
+        local k1, info1 = MH.ClassifySlot(1)
+        eq(k1, "items", "13.1 Mail #18 ClassifySlot returns 'items' (" .. lbl .. ")")
+        eq(info1 and info1.subjectPending, true, "13.1 Mail #18 ClassifySlot sets subjectPending=true (" .. lbl .. ")")
+        eq(MH.ClassifySlot(2), "skip_unloaded", "13.1 Cash-only Retrieving data fails closed as skip_unloaded (" .. lbl .. ")")
+        eq(MH.ClassifySlot(3), "skip_unloaded", "13.1 COD Retrieving data fails closed as skip_unloaded (" .. lbl .. ")")
+        eq(MH.ClassifySlot(4), "skip_unloaded", "13.1 Incomplete 12/16 Retrieving data fails closed as skip_unloaded (" .. lbl .. ")")
+        eq(MH.ClassifySlot(5), "skip_unloaded", "13.1 Slot-16 name=Retrieving data fails closed as skip_unloaded (" .. lbl .. ")")
+
+        local g18 = MH.ScanInboxItems()
+        eq(#g18, 1, "13.1 ScanInboxItems returns 1 group from valid Mail #18 only (" .. lbl .. ")")
+        eq(g18[1].itemID, 8153, "13.1 ScanInboxItems identifies Wildvine (" .. lbl .. ")")
+        eq(g18[1].totalQty, 320, "13.1 ScanInboxItems totals all 16 slots = 320 (" .. lbl .. ")")
+        eq(g18[1].stackCount, 16, "13.1 ScanInboxItems stackCount = 16 (" .. lbl .. ")")
+
+        clearTimers()
+        MH.OnEvent(nil, "MAIL_SHOW")
+        MH.StartItemFetch(8153, "Wildvine", { totalUnits = 320 })
+        local guard = 0
+        while MH.IsActive() and guard < 40 do
+            guard = guard + 1
+            MH.OnEvent(nil, "BAG_UPDATE_DELAYED")
+            MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+        end
+        clearTimers()
+        MH.OnEvent(nil, "MAIL_CLOSED")
+        eq(#looted18, 16, "13.1 StartItemFetch loots all 16 slots of Mail #18 (" .. lbl .. ")")
+        eq(MH.GetState().fetchedUnits, 320, "13.1 StartItemFetch fetches 320 Wildvine (" .. lbl .. ")")
+        eq(#box18, 4, "13.1 StartItemFetch leaves cash/COD/incomplete Retrieving mails untouched (" .. lbl .. ")")
+    end
+
+    -- 13.2: Benji Mongoose sparse multi-mail scenario (slots 10..12, 4..7, 1,2,8, 3,4 under stale Thick Leather subject)
+    _G.ATTACHMENTS_MAX_RECEIVE = nil
+    local benjiBox = {
+        [1] = {
+            sender = "Auction House", subject = "Auction won: Wildvine (60)", money = 0, cod = 0, hasItem = 3,
+            atts = {
+                [10] = { name = "Wildvine", id = 8153, tex = 134187, count = 20, quality = 1, canUse = true, isBound = false },
+                [11] = { name = "Wildvine", id = 8153, tex = 134187, count = 20, quality = 1, canUse = true, isBound = false },
+                [12] = { name = "Wildvine", id = 8153, tex = 134187, count = 20, quality = 1, canUse = true, isBound = false },
+            },
+        },
+        [2] = {
+            sender = "Auction House", subject = "Auction won: Wildvine (80)", money = 0, cod = 0, hasItem = 4,
+            atts = {
+                [4] = { name = "Wildvine", id = 8153, tex = 134187, count = 20, quality = 1, canUse = true, isBound = false },
+                [5] = { name = "Wildvine", id = 8153, tex = 134187, count = 20, quality = 1, canUse = true, isBound = false },
+                [6] = { name = "Wildvine", id = 8153, tex = 134187, count = 20, quality = 1, canUse = true, isBound = false },
+                [7] = { name = "Wildvine", id = 8153, tex = 134187, count = 20, quality = 1, canUse = true, isBound = false },
+            },
+        },
+        [3] = {
+            sender = "Auction House", subject = "Auction won: Heart of the Wild (60)", money = 0, cod = 0, hasItem = 3,
+            atts = {
+                [10] = { name = "Heart of the Wild", id = 8140, tex = 134334, count = 20, quality = 2, canUse = true, isBound = false },
+                [11] = { name = "Heart of the Wild", id = 8140, tex = 134334, count = 20, quality = 2, canUse = true, isBound = false },
+                [12] = { name = "Heart of the Wild", id = 8140, tex = 134334, count = 20, quality = 2, canUse = true, isBound = false },
+            },
+        },
+        [4] = {
+            sender = "Auction House", subject = "Auction won: Heart of the Wild (60)", money = 0, cod = 0, hasItem = 3,
+            atts = {
+                [1] = { name = "Heart of the Wild", id = 8140, tex = 134334, count = 20, quality = 2, canUse = true, isBound = false },
+                [2] = { name = "Heart of the Wild", id = 8140, tex = 134334, count = 20, quality = 2, canUse = true, isBound = false },
+                [8] = { name = "Heart of the Wild", id = 8140, tex = 134334, count = 20, quality = 2, canUse = true, isBound = false },
+            },
+        },
+        [5] = {
+            sender = "Auction House", subject = "Thick Leather (20)", money = 0, cod = 0, hasItem = 2,
+            atts = {
+                [3] = { name = "Heart of the Wild", id = 8140, tex = 134334, count = 20, quality = 2, canUse = true, isBound = false },
+                [4] = { name = "Heart of the Wild", id = 8140, tex = 134334, count = 20, quality = 2, canUse = true, isBound = false },
+            },
+        },
+    }
+    _G.GetInboxNumItems = function() return #benjiBox, #benjiBox end
+    _G.GetInboxHeaderInfo = function(i)
+        local m = benjiBox[i]
+        if not m then return end
+        return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 29, m.hasItem, false, false
+    end
+    _G.GetInboxInvoiceInfo = function() return nil end
+    _G.GetInboxItem = function(i, slot)
+        local m = benjiBox[i]
+        local a = m and m.atts and m.atts[slot]
+        if not a then return nil end
+        return a.name, a.id, a.tex, a.count, a.quality, a.canUse, a.isBound
+    end
+    _G.GetInboxItemLink = function(i, slot)
+        local m = benjiBox[i]
+        local a = m and m.atts and m.atts[slot]
+        if not a then return nil end
+        return "|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r"
+    end
+    local benjiLooted = {}
+    _G.TakeInboxItem = function(mailIdx, attIdx)
+        local m = benjiBox[mailIdx]
+        local a = m and m.atts and m.atts[attIdx]
+        if a then
+            benjiLooted[#benjiLooted + 1] = { id = a.id, count = a.count, slot = attIdx }
+            m.atts[attIdx] = nil
+            if type(m.hasItem) == "number" then
+                m.hasItem = math.max(0, m.hasItem - 1)
+            end
+            local hasLeft = false
+            for _ in pairs(m.atts) do hasLeft = true break end
+            if not hasLeft then table.remove(benjiBox, mailIdx) end
+        end
+    end
+
+    local bGroups, bCats, bMeta = MH.ScanInboxItems()
+    local bHeart, bWild
+    for _, g in ipairs(bGroups) do
+        if g.itemID == 8140 then bHeart = g elseif g.itemID == 8153 then bWild = g end
+    end
+    eq(#bGroups, 2, "13.2 Benji ScanInboxItems returns 2 groups (no Thick Leather)")
+    check(bHeart and bHeart.totalQty == 160 and bHeart.stackCount == 8 and bHeart.mailCount == 3,
+        "13.2 Benji Heart of the Wild aggregates 160 across 8 sparse slots / 3 mails")
+    check(bWild and bWild.totalQty == 140 and bWild.stackCount == 7 and bWild.mailCount == 2,
+        "13.2 Benji Wildvine aggregates 140 across 7 sparse slots / 2 mails")
+    eq(bCats.mats, 2, "13.2 Benji mats category count is 2")
+    eq(bMeta.totalUnits, 300, "13.2 Benji totalUnits = 300")
+
+    clearTimers()
+    MH.OnEvent(nil, "MAIL_SHOW")
+    MH.StartItemFetch(8140, "Heart of the Wild", { totalUnits = 160 })
+    local guardH = 0
+    while MH.IsActive() and guardH < 30 do
+        guardH = guardH + 1
+        MH.OnEvent(nil, "BAG_UPDATE_DELAYED")
+        MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    end
+    clearTimers()
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    eq(#benjiLooted, 8, "13.2 Benji StartItemFetch Heart loots all 8 sparse slots")
+    eq(MH.GetState().fetchedUnits, 160, "13.2 Benji StartItemFetch Heart fetches 160 units")
+    eq(#benjiBox, 2, "13.2 Benji StartItemFetch Heart leaves 2 Wildvine mails untouched")
+
+    clearTimers()
+    MH.OnEvent(nil, "MAIL_SHOW")
+    MH.StartItemFetch(8153, "Wildvine", { totalUnits = 140 })
+    local guardW = 0
+    while MH.IsActive() and guardW < 30 do
+        guardW = guardW + 1
+        MH.OnEvent(nil, "BAG_UPDATE_DELAYED")
+        MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    end
+    clearTimers()
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    eq(#benjiLooted, 15, "13.2 Benji StartItemFetch Wildvine loots remaining 7 sparse slots (15 total)")
+    eq(MH.GetState().fetchedUnits, 140, "13.2 Benji StartItemFetch Wildvine fetches 140 units")
+    eq(#benjiBox, 0, "13.2 Benji inbox completely emptied across sparse slots")
+
+    _G.MailFrame = savedMailFrame
+    _G.InboxFrame = savedInboxFrame
+    _G.SendMailFrame = savedSendFrame
+    _G.OpenMailFrame = savedOpenFrame
+    _G.GetInboxNumItems = savedGetNum
+    _G.GetInboxHeaderInfo = savedGetHdr
+    _G.GetInboxInvoiceInfo = savedGetInv
+    _G.GetInboxItem = savedGetItem
+    _G.GetInboxItemLink = savedGetLink
+    _G.GetInboxText = savedGetText
+    _G.TakeInboxItem = savedTakeItem
+    _G.C_Container = savedCont
+    _G.C_Item = savedCItem
+    _G.ATTACHMENTS_MAX_RECEIVE = savedAttachMax
+    _G.RETRIEVING_DATA = savedRetrieving
 end
 
 print(string.format("PASS test_mail_and_logging (%d assertions)", assertions))

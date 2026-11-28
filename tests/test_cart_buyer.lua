@@ -5736,19 +5736,19 @@ local function runCollectAllTests()
 	_G.GetInboxHeaderInfo = function(idx)
 		local m = mockInbox[idx]
 		if not m then return nil end
-		return nil, nil, m.sender, m.subject, 0, m.cod or 0, 30, m.hasItem
+		return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 30, m.hasItem
 	end
 	_G.GetInboxItem = function(mailIdx, attachIdx)
 		local m = mockInbox[mailIdx]
 		local a = m and m.attach and m.attach[attachIdx]
 		if not a then return nil end
-		return a.name, a.itemID, 134400, a.count, 1, true
+		return a.name, a.itemID, 134400, a.count, 1, true, a.isBound
 	end
 	_G.GetInboxItemLink = function(mailIdx, attachIdx)
 		local m = mockInbox[mailIdx]
 		local a = m and m.attach and m.attach[attachIdx]
-		if not a then return nil end
-		return "|cffffffff|Hitem:" .. tostring(a.itemID) .. "::::::::60:::::|h[" .. a.name .. "]|h|r"
+		if not a or not a.itemID then return nil end
+		return "|cffffffff|Hitem:" .. tostring(a.itemID) .. "::::::::60:::::|h[" .. tostring(a.name or "") .. "]|h|r"
 	end
 	_G.TakeInboxItem = function(mailIdx, attachIdx)
 		mailTakeCalls[#mailTakeCalls + 1] = { mailIdx = mailIdx, attachIdx = attachIdx }
@@ -6433,6 +6433,7 @@ end)()
 	local origGetInboxItem = _G.GetInboxItem
 	local origGetInboxLink = _G.GetInboxItemLink
 	local origTakeInbox = _G.TakeInboxItem
+	local origAttachMax = _G.ATTACHMENTS_MAX_RECEIVE
 	local origRetrieving = _G.RETRIEVING_DATA
 	local origMailHelper = ns.MailHelper
 	local origGetBag = app.getBagCountByID
@@ -6572,19 +6573,19 @@ end)()
 	_G.GetInboxHeaderInfo = function(idx)
 		local m = mockInbox[idx]
 		if not m then return nil end
-		return nil, nil, m.sender, m.subject, 0, m.cod or 0, 30, m.hasItem
+		return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 30, m.hasItem
 	end
 	_G.GetInboxItem = function(mailIdx, attachIdx)
 		local m = mockInbox[mailIdx]
 		local a = m and m.attach and m.attach[attachIdx]
 		if not a then return nil end
-		return a.name, a.itemID, 134400, a.count, 1, true
+		return a.name, a.itemID, 134400, a.count, 1, true, a.isBound
 	end
 	_G.GetInboxItemLink = function(mailIdx, attachIdx)
 		local m = mockInbox[mailIdx]
 		local a = m and m.attach and m.attach[attachIdx]
-		if not a then return nil end
-		return "|cffffffff|Hitem:" .. tostring(a.itemID) .. "::::::::60:::::|h[" .. a.name .. "]|h|r"
+		if not a or not a.itemID then return nil end
+		return "|cffffffff|Hitem:" .. tostring(a.itemID) .. "::::::::60:::::|h[" .. tostring(a.name or "") .. "]|h|r"
 	end
 	_G.TakeInboxItem = function(mailIdx, attachIdx)
 		local m = mockInbox[mailIdx]
@@ -7025,9 +7026,48 @@ end)()
 			check(snapMail ~= nil and snapMail.mail and snapMail.mail[79107] == 8 and (snapMail.mail[79108] or 0) == 0 and snapMail.mail[79109] == 4,
 				"Regress 8a: Inventory.ScanMailbox counts attachment slot 2 when slot 1 is nil and skips COD mail")
 			mockInbox[3].subject = _G.RETRIEVING_DATA
+			mockInbox[3].attach[1] = { name = _G.RETRIEVING_DATA, itemID = nil, count = 4 }
 			local nilSnap = invMod.ScanMailbox()
-			check(nilSnap == nil and snapMail.mail[79107] == 8,
-				"Regress 8b: Inventory.ScanMailbox aborts with nil on RETRIEVING_DATA without corrupting prior snapshot")
+			check(nilSnap == nil and snapMail.mail[79107] == 8 and (invMod.GetItemBreakdown(79107).mail or 0) == 8,
+				"Regress 8b: Uncached RETRIEVING_DATA attachment (name=RETRIEVING_DATA, itemID=nil) aborts Inventory.ScanMailbox with nil without corrupting prior snapshot")
+			mockInbox[3].money = 100
+			mockInbox[3].hasItem = 0
+			mockInbox[3].attach = {}
+			check(invMod.ScanMailbox() == nil and snapMail.mail[79107] == 8,
+				"Regress 8b-cash: Cash-only RETRIEVING_DATA (money=100, hasItem=0) aborts Inventory.ScanMailbox with nil")
+			local prevAttachMax8b = _G.ATTACHMENTS_MAX_RECEIVE
+			_G.ATTACHMENTS_MAX_RECEIVE = 16
+			local att16 = {}
+			for s = 1, 16 do
+				att16[s] = { name = "Safe Ink", itemID = 79109, count = 20, isBound = false }
+			end
+			mockInbox[3] = { sender = "Auction House", subject = _G.RETRIEVING_DATA, money = 0, cod = 0, hasItem = 16, attach = att16 }
+			local snapForever = invMod.ScanMailbox()
+			local ownForever = app.readMailboxOwnership(true, false)
+			of.ClearSavedState()
+			of.LoadFromShoppingRows({
+				{ name = "Safe Ink", itemID = 79109, qty = 0, ownedUsed = 320, ahUnitPrice = 100 },
+			}, {
+				title = "Forever 16-Slot Retrieving Scan",
+				ownershipProvider = function(id)
+					if id == 79109 then return { bags = 0, bank = 0, mail = 320, alts = {} } end
+					return { bags = 0, bank = 0, mail = 0, alts = {} }
+				end,
+			})
+			of.SetActiveStage("collect")
+			app.atMailbox = true
+			mf:Show()
+			of.OnMailShow()
+			of.ScanOpenMailbox()
+			local safeRow8b = of.GetState().stages.collect.items[1]
+			check(snapForever ~= nil and snapForever.mail[79109] == 320 and snapForever.mail[79107] == 8
+				and ownForever ~= nil and ownForever.items[79109] == 320 and ownForever.items[79107] == 8
+				and safeRow8b ~= nil and safeRow8b.availableHere == 320,
+				"Regress 8b-forever: WoW Forever 1.60.1 subject=RETRIEVING_DATA (cod=0, money=0, ATTACHMENTS_MAX_RECEIVE=16, 16/16 loaded) succeeds across Inventory.ScanMailbox, readMailboxOwnership, and OrderFlow.ScanOpenMailbox")
+			mf:Hide()
+			app.atMailbox = false
+			of.OnMailClosed()
+			_G.ATTACHMENTS_MAX_RECEIVE = prevAttachMax8b
 		end
 	end
 	MerchantMasterDB.chars = {
@@ -7412,6 +7452,7 @@ end)()
 	_G.GetInboxItem = origGetInboxItem
 	_G.GetInboxItemLink = origGetInboxLink
 	_G.TakeInboxItem = origTakeInbox
+	_G.ATTACHMENTS_MAX_RECEIVE = origAttachMax
 	_G.RETRIEVING_DATA = origRetrieving
 	ns.MailHelper = origMailHelper
 	app.getBagCountByID = origGetBag
@@ -7986,6 +8027,686 @@ end)()
 	_G.TakeInboxItem = origTakeInbox
 	_G.ATTACHMENTS_MAX_RECEIVE = origAttachMax
 	_G.RETRIEVING_DATA = origRetrieving
+	app.getBagCountByID = origGetBag
+	_G.UnitName = origUnitName
+	app.cachedBagCounts = nil
+	app.cachedBagCountsByID = nil
+	app._cachedOwnedCounts = nil
+	app._cachedOwnedCountsByID = nil
+	app.bagsDirty = true
+	app.bagCountsDirty = true
+	app.ownershipRev = (app.ownershipRev or 0) + 1
+end)()
+
+-- 28. WoW Forever 1.60.1 16-Slot Mailbox, Benji Sparse Multi-Mail, Throttled MAIL_INBOX_UPDATE & /mm mergechar
+;(function()
+	local of = app.orderFlow
+	local origCharKey = app.charKey
+	local origChar = app.char
+	local origMailboxItems = app.mailboxItems
+	local origAtBank, origAtMail = app.atBank, app.atMail
+	local origCharsDB = MerchantMasterDB.chars
+	local origOrderFlowState = MerchantMasterDB.orderFlowState
+	local origIncludeMail = MerchantMasterDB.includeMail
+	local origIncludeBank = MerchantMasterDB.includeBank
+	local origIncludeAlts = MerchantMasterDB.includeAlts
+	local origAnChar = MerchantMasterDB.anChar
+	local origAnChars = MerchantMasterDB.anChars
+	local origLedgerDB = _G.MerchantMasterLedgerDB
+	local origCCont = _G.C_Container
+	local origCItem = _G.C_Item
+	local origGetInst = _G.GetItemInfoInstant
+	local origMailF = _G.MailFrame
+	local origInboxF = _G.InboxFrame
+	local origSendF = _G.SendMailFrame
+	local origOpenF = _G.OpenMailFrame
+	local origGetInboxNum = _G.GetInboxNumItems
+	local origGetInboxHeader = _G.GetInboxHeaderInfo
+	local origGetInboxInvoice = _G.GetInboxInvoiceInfo
+	local origGetInboxItem = _G.GetInboxItem
+	local origGetInboxLink = _G.GetInboxItemLink
+	local origTakeInbox = _G.TakeInboxItem
+	local origAttachMax = _G.ATTACHMENTS_MAX_RECEIVE
+	local origRetrieving = _G.RETRIEVING_DATA
+	local origGetTime = _G.GetTime
+	local origTimerAfter = _G.C_Timer and _G.C_Timer.After
+	local origGetBag = app.getBagCountByID
+	local origUnitName = _G.UnitName
+	local origPrint = _G.print
+	local origCapReady = ns.Analytics and ns.Analytics.Capture and ns.Analytics.Capture._testReady
+
+	local tracked = {
+		[4304] = "Thick Leather",
+		[8140] = "Heart of the Wild",
+		[8153] = "Wildvine",
+		[1015] = "Red Wolf Meat",
+		[1529] = "Jade",
+	}
+	local origNames, origIDs, origAppIDs = {}, {}, {}
+	for id, nm in pairs(tracked) do
+		origNames[id] = ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[id]
+		origIDs[nm] = ns.ITEM_IDS_BY_NAME and ns.ITEM_IDS_BY_NAME[nm]
+		origAppIDs[nm] = app.itemIDs[nm]
+		if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[id] = nm end
+		if ns.ITEM_IDS_BY_NAME then ns.ITEM_IDS_BY_NAME[nm] = id end
+		app.itemIDs[nm] = id
+	end
+
+	local mockNow = 90000
+	_G.GetTime = function() return mockNow end
+	local scheduledTimers = {}
+	if _G.C_Timer then
+		_G.C_Timer.After = function(delay, fn)
+			scheduledTimers[#scheduledTimers + 1] = { at = mockNow + (tonumber(delay) or 0), fn = fn }
+		end
+	end
+	local function advanceTimers(sec)
+		mockNow = mockNow + sec
+		local keep, run = {}, {}
+		for _, t in ipairs(scheduledTimers) do
+			if t.at <= mockNow then run[#run + 1] = t.fn else keep[#keep + 1] = t end
+		end
+		scheduledTimers = keep
+		for _, fn in ipairs(run) do fn() end
+	end
+
+	local bagCont = {}
+	local function clearBags() bagCont = {} end
+	local function setBagSlot(slot, itemID, qty)
+		if itemID and qty and qty > 0 then
+			local nm = tracked[itemID] or ("Item " .. tostring(itemID))
+			local lnk = "|cffffffff|Hitem:" .. tostring(itemID) .. "::::::::60:::::|h[" .. nm .. "]|h|r"
+			bagCont[slot] = { itemID = itemID, stackCount = qty, isLocked = false, hyperlink = lnk }
+		else
+			bagCont[slot] = nil
+		end
+	end
+	local function addToBags(itemID, qty)
+		for s = 1, 16 do
+			if bagCont[s] and bagCont[s].itemID == itemID then
+				bagCont[s].stackCount = bagCont[s].stackCount + qty
+				return true
+			end
+		end
+		for s = 1, 16 do
+			if not bagCont[s] then
+				setBagSlot(s, itemID, qty)
+				return true
+			end
+		end
+		return false
+	end
+	local function countInBags(itemID)
+		local tot = 0
+		for s = 1, 16 do
+			if bagCont[s] and bagCont[s].itemID == itemID then tot = tot + (bagCont[s].stackCount or 0) end
+		end
+		return tot
+	end
+
+	_G.C_Container = {
+		GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+		GetContainerItemInfo = function(b, s) return b == 0 and bagCont[s] or nil end,
+		GetContainerItemID = function(b, s) return (b == 0 and bagCont[s]) and bagCont[s].itemID or nil end,
+		GetContainerNumFreeSlots = function() return 16, 0 end,
+	}
+	app.getBagCountByID = function(id) return countInBags(id) end
+
+	local function instLookup(spec)
+		local id = tonumber(spec) or (type(spec) == "string" and tonumber(spec:match("item:(%d+)")))
+		if id and tracked[id] then return id, "Trade Goods", "Other", "", 134334, 7, 0 end
+		for tid, nm in pairs(tracked) do
+			if spec == nm then return tid, "Trade Goods", "Other", "", 134334, 7, 0 end
+		end
+		return nil
+	end
+	_G.C_Item = { GetItemInfoInstant = instLookup }
+	_G.GetItemInfoInstant = instLookup
+
+	local mf = _G.CreateFrame("Frame")
+	mf:Show()
+	_G.MailFrame = mf
+	_G.InboxFrame = { IsShown = function() return true end }
+	_G.SendMailFrame = { IsShown = function() return false end }
+	_G.OpenMailFrame = { IsShown = function() return false end }
+	_G.RETRIEVING_DATA = "Retrieving data"
+
+	_G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {} } }
+	if ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.Init then
+		ns.Analytics.Store.Init()
+	end
+	if ns.Analytics and ns.Analytics.Capture then
+		ns.Analytics.Capture._testReady = true
+	end
+
+	MerchantMasterDB.includeMail = true
+	MerchantMasterDB.includeBank = true
+	MerchantMasterDB.includeAlts = true
+	MerchantMasterDB.chars = {
+		["Normal-Horde-Forever-Benji Mongoose"] = {
+			name = "Benji Mongoose", firstName = "Benji", guid = "Player-99-0001",
+			realm = "Forever", faction = "Horde", economy = "Normal-Horde",
+			bags = {}, bank = {}, mail = {}, updatedAt = 100,
+		},
+	}
+	app.charKey = "Normal-Horde-Forever-Benji Mongoose"
+	app.char = MerchantMasterDB.chars[app.charKey]
+	_G.UnitName = function() return "Benji", "Mongoose" end
+
+	local curInbox = {}
+	local attReads = 0
+	local function setupInboxHooks()
+		_G.GetInboxNumItems = function() return #curInbox, #curInbox end
+		_G.GetInboxHeaderInfo = function(idx)
+			local m = curInbox[idx]
+			if not m then return nil end
+			return nil, nil, m.sender, m.subject, m.money or 0, m.cod, 30, m.hasItem, false, false
+		end
+		_G.GetInboxInvoiceInfo = function() return nil end
+		_G.GetInboxItem = function(mailIdx, attachIdx)
+			attReads = attReads + 1
+			local m = curInbox[mailIdx]
+			local a = m and m.attach and m.attach[attachIdx]
+			if not a then return nil end
+			return a.name, a.itemID, 134334, a.count, 1, true, a.isBound or false
+		end
+		_G.GetInboxItemLink = function(mailIdx, attachIdx)
+			local m = curInbox[mailIdx]
+			local a = m and m.attach and m.attach[attachIdx]
+			if not a or not a.itemID then return nil end
+			return "|cffffffff|Hitem:" .. tostring(a.itemID) .. "::::::::60:::::|h[" .. tostring(a.name or "") .. "]|h|r"
+		end
+		_G.TakeInboxItem = function(mailIdx, attachIdx)
+			local m = curInbox[mailIdx]
+			local a = m and m.attach and m.attach[attachIdx]
+			if a then
+				addToBags(a.itemID, a.count)
+				m.attach[attachIdx] = nil
+			end
+		end
+	end
+	setupInboxHooks()
+
+	-- 28a. Benji Mongoose exact 5-mail sparse-slot scenario (default maxAtt=16 via nil, plus 16 explicit)
+	for _, attachMaxVal in ipairs({ false, 16 }) do
+		clearBags()
+		app.char.bags = {}
+		app.char.mail = { ["Thick Leather"] = 20, ["Heart of the Wild"] = 160, ["Wildvine"] = 140 }
+		app.mailboxItems = { [4304] = 20, [8140] = 160, [8153] = 140 }
+		app.bagsDirty = true
+		app.bagCountsDirty = true
+		app.ownershipRev = (app.ownershipRev or 0) + 1
+		_G.ATTACHMENTS_MAX_RECEIVE = attachMaxVal and attachMaxVal or nil
+		curInbox = {
+			{ sender = "Auction House", subject = "Auction won: Wildvine (60)", money = 0, cod = 0, hasItem = 3,
+				attach = {
+					[10] = { name = "Wildvine", itemID = 8153, count = 20 },
+					[11] = { name = "Wildvine", itemID = 8153, count = 20 },
+					[12] = { name = "Wildvine", itemID = 8153, count = 20 },
+				} },
+			{ sender = "Auction House", subject = "Auction won: Wildvine (80)", money = 0, cod = 0, hasItem = 4,
+				attach = {
+					[4] = { name = "Wildvine", itemID = 8153, count = 20 },
+					[5] = { name = "Wildvine", itemID = 8153, count = 20 },
+					[6] = { name = "Wildvine", itemID = 8153, count = 20 },
+					[7] = { name = "Wildvine", itemID = 8153, count = 20 },
+				} },
+			{ sender = "Auction House", subject = "Auction won: Heart of the Wild (60)", money = 0, cod = 0, hasItem = 3,
+				attach = {
+					[10] = { name = "Heart of the Wild", itemID = 8140, count = 20 },
+					[11] = { name = "Heart of the Wild", itemID = 8140, count = 20 },
+					[12] = { name = "Heart of the Wild", itemID = 8140, count = 20 },
+				} },
+			{ sender = "Auction House", subject = "Auction won: Heart of the Wild (60)", money = 0, cod = 0, hasItem = 3,
+				attach = {
+					[1] = { name = "Heart of the Wild", itemID = 8140, count = 20 },
+					[2] = { name = "Heart of the Wild", itemID = 8140, count = 20 },
+					[8] = { name = "Heart of the Wild", itemID = 8140, count = 20 },
+				} },
+			{ sender = "Auction House", subject = "Thick Leather (20)", money = 0, cod = 0, hasItem = 2,
+				attach = {
+					[3] = { name = "Heart of the Wild", itemID = 8140, count = 20 },
+					[4] = { name = "Heart of the Wild", itemID = 8140, count = 20 },
+				} },
+		}
+		local lblMax = attachMaxVal and "max16" or "default16"
+		local ownB = app.readMailboxOwnership(true, false)
+		local capB = ns.Analytics.Capture.ScanMailboxSnapshot(true)
+		local invB = ns.Analytics.Inventory.ScanMailbox()
+		local mhB = ns.MailHelper.ScanInboxItems()
+		check(ownB and ownB.items[8140] == 160 and ownB.items[8153] == 140 and ownB.items[4304] == nil,
+			"28a Benji readMailboxOwnership gives 160 Heart + 140 Wildvine (" .. lblMax .. ")")
+		check(capB and capB.items[8140] == 160 and capB.items[8153] == 140 and capB.items[4304] == nil,
+			"28a Benji Capture.ScanMailboxSnapshot gives 160 Heart + 140 Wildvine (" .. lblMax .. ")")
+		check(invB and invB.mail[8140] == 160 and invB.mail[8153] == 140 and (invB.mail[4304] or 0) == 0,
+			"28a Benji Inventory.ScanMailbox gives 160 Heart + 140 Wildvine (" .. lblMax .. ")")
+		local mhHeart, mhWild = nil, nil
+		for _, g in ipairs(mhB) do
+			if g.itemID == 8140 then mhHeart = g elseif g.itemID == 8153 then mhWild = g end
+		end
+		check(#mhB == 2 and mhHeart and mhHeart.totalQty == 160 and mhWild and mhWild.totalQty == 140,
+			"28a Benji MailHelper.ScanInboxItems gives 160 Heart + 140 Wildvine (" .. lblMax .. ")")
+
+		of.ClearSavedState()
+		of.LoadFromShoppingRows({
+			{ name = "Heart of the Wild", itemID = 8140, qty = 0, ownedUsed = 160, ahUnitPrice = 200 },
+			{ name = "Wildvine", itemID = 8153, qty = 0, ownedUsed = 140, ahUnitPrice = 150 },
+			{ name = "Thick Leather", itemID = 4304, qty = 0, ownedUsed = 20, ahUnitPrice = 100 },
+		}, { title = "Benji Sparse Mail" })
+		of.SetActiveStage("collect")
+		app.atMailbox = true
+		mf:Show()
+		of.OnMailShow()
+		of.RefreshCollectForCurrentChar()
+		of.ScanOpenMailbox()
+		local rHeart, rWild, rLeather
+		for _, it in ipairs(of.GetState().stages.collect.items) do
+			if it.itemID == 8140 and it.source == "mail" then rHeart = it
+			elseif it.itemID == 8153 and it.source == "mail" then rWild = it
+			elseif it.itemID == 4304 and it.source == "mail" then rLeather = it end
+		end
+		check(rHeart and rHeart.availableHere == 160 and rWild and rWild.availableHere == 140
+			and (not rLeather or (rLeather.availableHere or 0) == 0)
+			and app.char.mail["Heart of the Wild"] == 160 and app.char.mail["Wildvine"] == 140
+			and app.char.mail["Thick Leather"] == nil,
+			"28a Benji OrderFlow commits 160 Heart + 140 Wildvine + 0 Thick Leather (" .. lblMax .. ")")
+		mf:Hide()
+		app.atMailbox = false
+		of.OnMailClosed()
+	end
+
+	-- 28b. WoW Forever 1.60.1 Mail #18 16-slot "Retrieving data" + sparse slots 5..16 (maxAtt default 16)
+	_G.ATTACHMENTS_MAX_RECEIVE = nil
+	local slots16 = {}
+	for s = 1, 16 do
+		slots16[s] = { name = "Wildvine", itemID = 8153, count = 20, isBound = false }
+	end
+	local slots5to16 = {}
+	for s = 5, 16 do
+		slots5to16[s] = { name = "Red Wolf Meat", itemID = 1015, count = 20, isBound = false }
+	end
+	curInbox = {
+		{ sender = "Auction House", subject = "Retrieving data", money = 0, cod = 0, hasItem = 16, attach = slots16 },
+		{ sender = "Auction House", subject = "Auction won: Red Wolf Meat (320)", money = 0, cod = 0, hasItem = 12, attach = slots5to16 },
+	}
+	local own18 = app.readMailboxOwnership(true, false)
+	local cap18 = ns.Analytics.Capture.ScanMailboxSnapshot(true)
+	local inv18 = ns.Analytics.Inventory.ScanMailbox()
+	local mh18 = ns.MailHelper.ScanInboxItems()
+	check(own18 and own18.items[8153] == 320 and own18.items[1015] == 240,
+		"28b Forever 16-slot Retrieving data + slots 5..16 succeeds in readMailboxOwnership (320 Wildvine, 240 Red Wolf Meat)")
+	check(cap18 and cap18.items[8153] == 320 and cap18.items[1015] == 240,
+		"28b Forever 16-slot Retrieving data + slots 5..16 succeeds in Capture.ScanMailboxSnapshot")
+	check(inv18 and inv18.mail[8153] == 320 and inv18.mail[1015] == 240,
+		"28b Forever 16-slot Retrieving data + slots 5..16 succeeds in Inventory.ScanMailbox")
+	check(#mh18 == 2, "28b Forever 16-slot Retrieving data + slots 5..16 returns 2 groups in MailHelper.ScanInboxItems")
+
+	of.ClearSavedState()
+	of.LoadFromShoppingRows({
+		{ name = "Wildvine", itemID = 8153, qty = 0, ownedUsed = 320, ahUnitPrice = 150 },
+		{ name = "Red Wolf Meat", itemID = 1015, qty = 0, ownedUsed = 240, ahUnitPrice = 50 },
+	}, {
+		title = "Forever 16-Slot OrderFlow",
+		ownershipProvider = function(id)
+			if id == 8153 then return { bags = 0, bank = 0, mail = 320, alts = {} } end
+			if id == 1015 then return { bags = 0, bank = 0, mail = 240, alts = {} } end
+			return { bags = 0, bank = 0, mail = 0, alts = {} }
+		end,
+	})
+	of.SetActiveStage("collect")
+	app.atMailbox = true
+	mf:Show()
+	of.OnMailShow()
+	of.ScanOpenMailbox()
+	local ofWild, ofWolf = nil, nil
+	for _, it in ipairs(of.GetState().stages.collect.items) do
+		if it.itemID == 8153 then ofWild = it elseif it.itemID == 1015 then ofWolf = it end
+	end
+	check(ofWild and ofWild.availableHere == 320 and ofWolf and ofWolf.availableHere == 240,
+		"28b Forever 16-slot Retrieving data + slots 5..16 sets OrderFlow availableHere=320 / 240")
+	mf:Hide()
+	app.atMailbox = false
+	of.OnMailClosed()
+
+	-- Partial Mail #18 (hasItem=16, slots 1..12 loaded + slot 16 name="Retrieving data") must NOT populate liveMailSlots
+	local partialMail18 = {}
+	for s = 1, 12 do
+		partialMail18[s] = { name = "Wildvine", itemID = 8153, count = 20, isBound = false }
+	end
+	partialMail18[16] = { name = "Retrieving data", itemID = nil, count = 1 }
+	curInbox = {
+		{ sender = "Auction House", subject = "Retrieving data", money = 0, cod = 0, hasItem = 16, attach = partialMail18 },
+	}
+	of.ClearSavedState()
+	of.LoadFromShoppingRows({
+		{ name = "Wildvine", itemID = 8153, qty = 0, ownedUsed = 320, ahUnitPrice = 150 },
+	}, {
+		title = "Partial Mail 18 Guard",
+		ownershipProvider = function(id)
+			if id == 8153 then return { bags = 0, bank = 0, mail = 320, alts = {} } end
+			return { bags = 0, bank = 0, mail = 0, alts = {} }
+		end,
+	})
+	of.SetActiveStage("collect")
+	app.atMailbox = true
+	mf:Show()
+	of.OnMailShow()
+	of.ScanOpenMailbox()
+	local partWildRow = of.GetState().stages.collect.items[1]
+	check((of.GetState().liveMailSlots or {})[8153] == nil and partWildRow and (partWildRow.availableHere or 0) == 0,
+		"28b OrderFlow.ScanOpenMailbox hides partial Mail #18 (slots 1..12 + slot 16 Retrieving data) from liveMailSlots")
+	partialMail18[16] = nil
+	of.ScanOpenMailbox()
+	check((of.GetState().liveMailSlots or {})[8153] == nil and (partWildRow.availableHere or 0) == 0,
+		"28b OrderFlow.ScanOpenMailbox hides incomplete Mail #18 (12/16 loaded) from liveMailSlots")
+	mf:Hide()
+	app.atMailbox = false
+	of.OnMailClosed()
+
+	-- 28c. Post-expiry MAIL_INBOX_UPDATE throttled rescan & zero idle attachment reads
+	of.ClearSavedState()
+	local mmEventFrame = nil
+	for _, fr in ipairs(frames) do
+		if fr._events and fr._events["MAIL_SHOW"] and fr._events["MAIL_INBOX_UPDATE"] then
+			mmEventFrame = fr
+			break
+		end
+	end
+	check(mmEventFrame ~= nil, "28c Main event frame registered for MAIL_SHOW and MAIL_INBOX_UPDATE")
+	local function fireMM(ev, ...)
+		mmEventFrame._scripts.OnEvent(mmEventFrame, ev, ...)
+	end
+
+	fireMM("MAIL_CLOSED")
+	app.char.mail = {}
+	app.mailboxItems = {}
+	scheduledTimers = {}
+	local origScanOpen = of.ScanOpenMailbox
+	-- Start with an incomplete mail so initial 3s pending expires without committing
+	local partial16 = {}
+	for s = 1, 8 do partial16[s] = { name = "Wildvine", itemID = 8153, count = 20 } end
+	curInbox = {
+		{ sender = "Auction House", subject = "Retrieving data", money = 0, cod = 0, hasItem = 16, attach = partial16 },
+	}
+	fireMM("MAIL_SHOW")
+	advanceTimers(1.0)
+	advanceTimers(1.0)
+	advanceTimers(1.0)
+	check(app.mailboxScanPending == nil and app._mailboxCommittedSession == nil,
+		"28c Initial 3s pending expires when inbox remains partial (uncommitted)")
+
+	-- Now server finishes loading all 16 slots -> post-expiry MAIL_INBOX_UPDATE triggers rescan and commits
+	for s = 9, 16 do partial16[s] = { name = "Wildvine", itemID = 8153, count = 20 } end
+	fireMM("MAIL_INBOX_UPDATE")
+	check(app.mailboxScanPending ~= nil,
+		"28c Post-expiry MAIL_INBOX_UPDATE queues rescan when session has not yet committed")
+	advanceTimers(1.0)
+	check(app._mailboxCommittedSession == app.mailboxSession and app.char.mail["Wildvine"] == 320
+		and app.mailboxScanPending == nil,
+		"28c Post-expiry rescan commits 320 Wildvine and records committed session")
+
+	-- Idle MAIL_INBOX_UPDATE storm when headers are unchanged: IDLE_ATTACHMENT_READS == 0
+	attReads = 0
+	for _ = 1, 8 do
+		advanceTimers(2.0)
+		fireMM("MAIL_INBOX_UPDATE")
+	end
+	check(attReads == 0 and app.mailboxScanPending == nil,
+		"28c Unchanged inbox MAIL_INBOX_UPDATE storm performs 0 attachment reads (got " .. tostring(attReads) .. ")")
+
+	-- Header change triggers throttled rescan: immediate <1.0s arms coalesced deferred check, >=1.0s executes and commits
+	local rescanT0 = mockNow
+	curInbox[2] = { sender = "Auction House", subject = "Auction won: Jade (5)", money = 0, cod = 0, hasItem = 1,
+		attach = { [1] = { name = "Jade", itemID = 1529, count = 5 } } }
+	fireMM("MAIL_INBOX_UPDATE")
+	check(app.mailboxScanPending ~= nil and app._lastInboxUpdateRescanAt == rescanT0,
+		"28c Changed header after cooldown queues MAIL_INBOX_UPDATE rescan")
+	-- Settle synchronously via QueueMailboxScan("sync") inside <1.0s window, then test <1.0s throttle
+	app.QueueMailboxScan("sync")
+	check(app.char.mail["Jade"] == 5 and app.mailboxScanPending == nil,
+		"28c Sync settles Jade=5 cleanly")
+	advanceTimers(0.3)
+	curInbox[3] = { sender = "Auction House", subject = "Auction won: Thick Leather (10)", money = 0, cod = 0, hasItem = 1,
+		attach = { [1] = { name = "Thick Leather", itemID = 4304, count = 10 } } }
+	fireMM("MAIL_INBOX_UPDATE")
+	check(app.mailboxScanPending == nil and app.char.mail["Thick Leather"] == nil,
+		"28c Header change within <1.0s cooldown is throttled without immediate rescan")
+	advanceTimers(0.8) -- now 1.1s since rescanT0 -> deferred check fires & queues scan
+	check(app.mailboxScanPending ~= nil,
+		"28c Coalesced deferred check queues rescan once >=1.0s cooldown expires")
+	advanceTimers(1.0)
+	check(app.char.mail["Thick Leather"] == 10,
+		"28c Post-cooldown rescan commits Thick Leather=10")
+
+	-- (a) Emptied 1-mail inbox after initial commit fires MAIL_INBOX_UPDATE -> inboxReady=true commits empty char.mail
+	advanceTimers(2.0)
+	curInbox = {
+		{ sender = "Auction House", subject = "Auction won: Jade (5)", money = 0, cod = 0, hasItem = 1,
+			attach = { [1] = { name = "Jade", itemID = 1529, count = 5 } } },
+	}
+	fireMM("MAIL_INBOX_UPDATE")
+	advanceTimers(1.0)
+	check(app.char.mail["Jade"] == 5 and app.char.mail["Wildvine"] == nil,
+		"28c Single-mail inbox baseline commits Jade=5")
+	advanceTimers(2.0)
+	curInbox = {}
+	fireMM("MAIL_INBOX_UPDATE")
+	check(app.mailboxScanPending ~= nil and app.mailboxScanPending.inboxReady == true,
+		"28c Emptied inbox MAIL_INBOX_UPDATE sets inboxReady=true on pending rescan")
+	advanceTimers(1.0)
+	check(next(app.char.mail) == nil and app.mailboxScanPending == nil,
+		"28c Emptied 1-mail inbox commits empty char.mail cleanly")
+
+	-- (b) Rapid <0.5s same-count burst arms ONE coalesced deferred check that captures late Wildvine=20; idle <0.5s burst reads 0 attachments
+	advanceTimers(2.0)
+	curInbox = {
+		{ sender = "Auction House", subject = "Auction won: Jade (5)", money = 0, cod = 0, hasItem = 1,
+			attach = { [1] = { name = "Jade", itemID = 1529, count = 5 } } },
+	}
+	fireMM("MAIL_INBOX_UPDATE")
+	advanceTimers(1.0)
+	check(app.char.mail["Jade"] == 5, "28c Re-seeded 1-mail baseline for <0.5s burst test")
+	advanceTimers(2.0)
+	-- Unchanged MAIL_INBOX_UPDATE primes _lastInboxHeaderCheckAt with 0 attachment reads
+	attReads = 0
+	fireMM("MAIL_INBOX_UPDATE")
+	check(attReads == 0 and app.mailboxScanPending == nil,
+		"28c Initial idle header check reads 0 attachments")
+	-- Mutate mail #1 subject & payload without changing count (1 -> 1) and fire rapid <0.5s burst
+	curInbox[1] = { sender = "Auction House", subject = "Auction won: Wildvine (20)", money = 0, cod = 0, hasItem = 1,
+		attach = { [1] = { name = "Wildvine", itemID = 8153, count = 20 } } }
+	local timersBeforeBurst = #scheduledTimers
+	advanceTimers(0.1)
+	fireMM("MAIL_INBOX_UPDATE")
+	advanceTimers(0.1)
+	fireMM("MAIL_INBOX_UPDATE")
+	advanceTimers(0.1)
+	fireMM("MAIL_INBOX_UPDATE")
+	local timersAddedBurst = #scheduledTimers - timersBeforeBurst
+	check(timersAddedBurst == 1 and app.mailboxScanPending == nil,
+		"28c Rapid <0.5s burst arms exactly 1 coalesced deferred timer (got " .. tostring(timersAddedBurst) .. ")")
+	advanceTimers(0.3) -- 0.6s total > 0.501s deferred check fires
+	check(app.mailboxScanPending ~= nil and app.mailboxScanPending.inboxReady == true,
+		"28c Coalesced deferred check detects changed header and queues rescan")
+	advanceTimers(1.0)
+	check(app.char.mail["Wildvine"] == 20 and app.char.mail["Jade"] == nil,
+		"28c Coalesced deferred rescan commits late Wildvine=20")
+	-- Rapid <0.5s idle burst when headers stay unchanged still performs 0 attachment reads
+	advanceTimers(2.0)
+	attReads = 0
+	fireMM("MAIL_INBOX_UPDATE")
+	for _ = 1, 5 do
+		advanceTimers(0.1)
+		fireMM("MAIL_INBOX_UPDATE")
+	end
+	advanceTimers(1.0)
+	check(attReads == 0 and app.mailboxScanPending == nil,
+		"28c Rapid <0.5s idle burst performs 0 attachment reads (got " .. tostring(attReads) .. ")")
+	fireMM("MAIL_CLOSED")
+	of.ScanOpenMailbox = origScanOpen
+
+	-- 28d. /mm mergechar listing + /mm mergechar "The" "The Endboss" integration
+	_G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {} } }
+	ns.Analytics.Store.Init()
+	local Store = ns.Analytics.Store
+	local keyOld = "Normal-Horde-Forever-The"
+	local keyEndboss = "Normal-Horde-Forever-The Endboss"
+	local keyBankalt = "Normal-Horde-Forever-The Bankalt"
+	MerchantMasterDB.chars = {
+		[keyOld] = {
+			name = "The", firstName = "The", realm = "Forever", faction = "Horde", economy = "Normal-Horde",
+			bags = { ["Stale Ore"] = 7 }, bank = {}, mail = { ["Stale Herb"] = 13 }, updatedAt = 100,
+		},
+		[keyEndboss] = {
+			name = "The Endboss", firstName = "The", guid = "Player-99-0002", realm = "Forever", faction = "Horde", economy = "Normal-Horde",
+			bags = { ["Wildvine"] = 20 }, bank = {}, mail = { ["Wildvine"] = 320 }, updatedAt = 200,
+		},
+		[keyBankalt] = {
+			name = "The Bankalt", firstName = "The", guid = "Player-99-0003", realm = "Forever", faction = "Horde", economy = "Normal-Horde",
+			bags = {}, bank = {}, mail = {}, updatedAt = 150,
+		},
+	}
+	local dayKey = Store.DayKey()
+	Store.SaveSnapshot(keyOld, dayKey, { gold = 1234, items = 500, listed = 0, bags = 500, bank = 0, mail = 0, econ = "Normal-Horde" },
+		{ total = 1734, econ = "Normal-Horde", cats = { gold = 1234, bags = 500, bank = 0, mail = 0, gear = 0, listed = 0 } })
+	Store.SaveSnapshot(keyEndboss, dayKey, { gold = 5000, items = 1000, listed = 0, bags = 1000, bank = 0, mail = 0, econ = "Normal-Horde" },
+		{ total = 6000, econ = "Normal-Horde", cats = { gold = 5000, bags = 1000, bank = 0, mail = 0, gear = 0, listed = 0 } })
+	Store.db.inventory = Store.db.inventory or {}
+	Store.db.inventory[keyOld] = { econ = "Normal-Horde", bags = { [4304] = 7 }, bank = {}, mail = {} }
+	Store.db.stats.chars = Store.db.stats.chars or {}
+	Store.db.stats.chars[keyOld] = { revenue = 500, cost = 200, profit = 300, txCount = 1 }
+	Store.db.stats.firstLive = Store.db.stats.firstLive or {}
+	Store.db.stats.firstLive[keyOld] = 1700000000
+	Store.Append({ char = keyOld, type = "AH_SELL", itemID = 4304, qty = 5, total = 500, unit = 100, time = 1700000100 })
+	MerchantMasterDB.anChar = keyOld
+	MerchantMasterDB.anChars = { [keyOld] = true }
+	app.charKey = keyEndboss
+	app.char = MerchantMasterDB.chars[keyEndboss]
+
+	check(Store.MigrateForeverSurnames(MerchantMasterDB.chars) == 0,
+		"28d MigrateForeverSurnames ambiguity guard refuses to auto-guess shared-first-word 'The'")
+
+	local printed = {}
+	_G.print = function(...)
+		local parts = {}
+		for i = 1, select("#", ...) do parts[i] = tostring(select(i, ...)) end
+		printed[#printed + 1] = table.concat(parts, " ")
+	end
+	SlashCmdList.MERCHANTMASTER("mergechar")
+	local listOut = table.concat(printed, "\n")
+	check(listOut:find("The", 1, true) ~= nil and listOut:find("The Endboss", 1, true) ~= nil
+		and listOut:find("/mm mergechar", 1, true) ~= nil,
+		"28d /mm mergechar prints ambiguous legacy key, candidates, and usage hint")
+
+	printed = {}
+	app._cachedOwnedCounts = { ["Stale Ore"] = 7 }
+	app._cachedOwnedCountsByID = { [4304] = 7 }
+	local revBeforeMerge = app.ownershipRev or 0
+	SlashCmdList.MERCHANTMASTER('mergechar "The" "The Endboss"')
+	local mergeOut = table.concat(printed, "\n")
+	check(mergeOut:find("Merged", 1, true) ~= nil and mergeOut:find(keyOld, 1, true) ~= nil
+		and mergeOut:find(keyEndboss, 1, true) ~= nil,
+		"28d /mm mergechar \"The\" \"The Endboss\" prints merge confirmation")
+	check(MerchantMasterDB.chars[keyOld] == nil
+		and MerchantMasterDB.chars[keyEndboss] ~= nil
+		and MerchantMasterDB.chars[keyEndboss].bags["Wildvine"] == 20
+		and Store.db.wealth[keyOld] == nil
+		and Store.db.inventory[keyOld] == nil
+		and Store.db.stats.chars[keyOld] == nil
+		and Store.db.stats.firstLive[keyOld] == nil
+		and MerchantMasterDB.anChar == keyEndboss
+		and #(Store.ListAmbiguousCharKeys(MerchantMasterDB.chars)) == 0,
+		"28d /mm mergechar merges all Store + host tables into The Endboss and clears orphan The key")
+	check((app.ownershipRev or 0) > revBeforeMerge
+		and app._cachedOwnedCounts == nil and app._cachedOwnedCountsByID == nil,
+		"28d /mm mergechar bumps ownershipRev and invalidates owned count caches")
+
+	printed = {}
+	SlashCmdList.MERCHANTMASTER('mergechar "MissingChar" "The Endboss"')
+	local errOut = table.concat(printed, "\n")
+	check(errOut:find("Merge failed", 1, true) ~= nil,
+		"28d /mm mergechar on missing source reports Merge failed cleanly")
+
+	-- Unquoted /mm mergechar The The Endboss + active app.char refresh + app.mailboxItems clear + active-source guard
+	MerchantMasterDB.chars[keyOld] = {
+		name = "The", firstName = "The", realm = "Forever", faction = "Horde", economy = "Normal-Horde",
+		bags = { ["Stale Ore"] = 3 }, bank = {}, mail = { ["Stale Herb"] = 9 }, updatedAt = 100,
+	}
+	Store.db.wealth[keyOld] = { total = 900, econ = "Normal-Horde", cats = { gold = 900, bags = 0, bank = 0, mail = 0, gear = 0, listed = 0 } }
+	local staleCharRef = { name = "Stale", bags = {}, bank = {}, mail = { ["Stale"] = 99 } }
+	app.charKey = keyEndboss
+	app.char = staleCharRef
+	app.mailboxItems = { [4304] = 99 }
+	printed = {}
+	SlashCmdList.MERCHANTMASTER("mergechar The The Endboss")
+	local unqOut = table.concat(printed, "\n")
+	check(unqOut:find("Merged", 1, true) ~= nil and MerchantMasterDB.chars[keyOld] == nil
+		and Store.db.wealth[keyOld] == nil
+		and app.mailboxItems == nil
+		and app.char == MerchantMasterDB.chars[keyEndboss]
+		and app.char.bags["Wildvine"] == 20,
+		"28d Unquoted /mm mergechar The The Endboss clears app.mailboxItems, refreshes app.char, and keeps oldKey deleted")
+
+	printed = {}
+	SlashCmdList.MERCHANTMASTER('mergechar "The Endboss" "The Bankalt"')
+	local activeGuardOut = table.concat(printed, "\n")
+	check(activeGuardOut:find("Merge failed", 1, true) ~= nil
+		and MerchantMasterDB.chars[keyEndboss] ~= nil
+		and MerchantMasterDB.chars[keyBankalt] ~= nil,
+		"28d /mm mergechar refuses merging active logged-in character keyEndboss cleanly")
+	_G.print = origPrint
+
+	-- Cleanup
+	of.ClearSavedState()
+	clearBags()
+	for id, nm in pairs(tracked) do
+		if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[id] = origNames[id] end
+		if ns.ITEM_IDS_BY_NAME then ns.ITEM_IDS_BY_NAME[nm] = origIDs[nm] end
+		app.itemIDs[nm] = origAppIDs[nm]
+	end
+	MerchantMasterDB.chars = origCharsDB
+	MerchantMasterDB.orderFlowState = origOrderFlowState
+	MerchantMasterDB.includeMail = origIncludeMail
+	MerchantMasterDB.includeBank = origIncludeBank
+	MerchantMasterDB.includeAlts = origIncludeAlts
+	MerchantMasterDB.anChar = origAnChar
+	MerchantMasterDB.anChars = origAnChars
+	_G.MerchantMasterLedgerDB = origLedgerDB
+	if ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.Init then
+		ns.Analytics.Store.Init()
+	end
+	if ns.Analytics and ns.Analytics.Capture then
+		ns.Analytics.Capture._testReady = origCapReady
+	end
+	app.charKey = origCharKey
+	app.char = origChar
+	app.mailboxItems = origMailboxItems
+	app.atBank, app.atMail = origAtBank, origAtMail
+	app.atMailbox = false
+	app.mailboxScanPending = nil
+	app._lastInboxUpdateRescanAt = nil
+	app._lastInboxHeaderCheckAt = nil
+	app._mailboxCommittedSession = nil
+	app._mailboxCommittedHeaderSig = nil
+	app._mailboxCommittedCount = nil
+	app._mailboxCommittedTotal = nil
+	_G.C_Container = origCCont
+	_G.C_Item = origCItem
+	_G.GetItemInfoInstant = origGetInst
+	_G.MailFrame = origMailF
+	_G.InboxFrame = origInboxF
+	_G.SendMailFrame = origSendF
+	_G.OpenMailFrame = origOpenF
+	_G.GetInboxNumItems = origGetInboxNum
+	_G.GetInboxHeaderInfo = origGetInboxHeader
+	_G.GetInboxInvoiceInfo = origGetInboxInvoice
+	_G.GetInboxItem = origGetInboxItem
+	_G.GetInboxItemLink = origGetInboxLink
+	_G.TakeInboxItem = origTakeInbox
+	_G.ATTACHMENTS_MAX_RECEIVE = origAttachMax
+	_G.RETRIEVING_DATA = origRetrieving
+	_G.GetTime = origGetTime
+	if _G.C_Timer and origTimerAfter then _G.C_Timer.After = origTimerAfter end
 	app.getBagCountByID = origGetBag
 	_G.UnitName = origUnitName
 	app.cachedBagCounts = nil

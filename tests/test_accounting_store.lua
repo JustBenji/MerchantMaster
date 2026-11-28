@@ -497,4 +497,329 @@ test('Store.Init automatically repairs legacy v3.3.2 DE ledgers with negative sh
     check(S.db.dayStats[dayKey][char].profitDelta==(13300-7500)+(19000-0),'legacy dayStats profitDelta repaired to exact +24800c')
     check(S.Basis(econ,403)==1 and select(2,S.Basis(econ,403))==2501,'unsold second output retains exact 2501c carried basis')
 end)
+test('ListAmbiguousCharKeys and MergeCharKey migrate all ledger tables and hostChars while preserving MigrateForeverSurnames ambiguity guard',function()
+    local oldHostDB=MerchantMasterDB
+    local oldHostCharKey=host.app.charKey
+    local pfx='Normal-Horde-Forever'
+    local oldThe=pfx..'-The'
+    local newEndboss=pfx..'-The Endboss'
+    local newBanker=pfx..'-The Banker'
+    local pvpThe='PvP-Alliance-Forever-The'
+    local rpThe='RP-Alliance-Forever-The'
+    local day1,day2='2026-11-18','2026-11-19'
+
+    MerchantMasterDB={
+        chars={
+            [oldThe]={name='The',realm='Forever',faction='Horde',economy='Normal-Horde',bags={['Wildvine']=99},bank={['Peacebloom']=12},boundBank={['Peacebloom']=2},mail={['Silverleaf']=8},knownSpells={[2329]=true}},
+            [newEndboss]={name='The Endboss',firstName='The',realm='Forever',faction='Horde',economy='Normal-Horde',guid='Player-16001-END',bags={['Wildvine']=16},bank={},mail={},knownSpells={[3170]=true}},
+            [newBanker]={name='The Banker',firstName='The',realm='Forever',faction='Horde',economy='Normal-Horde',guid='Player-16001-BNK',bags={['Silverleaf']=4}},
+            [pvpThe]={name='The',realm='Forever',faction='Alliance',economy='PvP-Alliance'},
+            [rpThe]={name='The',realm='Forever',faction='Alliance',economy='RP-Alliance'},
+        },
+        itemIDs={},
+        anChar=oldThe,
+        anChars={[oldThe]=true},
+    }
+    host.app.charKey=newEndboss
+
+    -- Seed all ledger tables for oldThe + live authoritative records on newEndboss + untouched newBanker
+    for _,k in ipairs({'wealth','inventory','lots','seenMail','ret','pouches','snaps','intradaySnaps','days','archivedDays','roll','archivedRoll','loot','archivedLoot','dayStats','basis','basisEvents'}) do
+        S.db[k]=S.db[k] or {}
+    end
+    S.db.stats.lastStanding=S.db.stats.lastStanding or {}
+    S.db.stats.recon=S.db.stats.recon or {}
+
+    S.db.wealth[oldThe]={econ='Normal-Horde',at=now-500,cats={bags={{id=8153,name='Wildvine',qty=99,unit=100,total=9900}}}}
+    S.db.wealth[newEndboss]={econ='Normal-Horde',at=now,cats={bags={{id=8153,name='Wildvine',qty=16,unit=100,total=1600}}}}
+    S.db.wealth[newBanker]={econ='Normal-Horde',at=now,cats={bags={{id=765,name='Silverleaf',qty=4,unit=50,total=200}}}}
+
+    S.db.inventory[oldThe]={updatedAt=now-500,econ='Normal-Horde',bags={[8153]=99},bank={[2447]=12},mail={[765]=8},gear={}}
+    S.db.inventory[newEndboss]={updatedAt=now,econ='Normal-Horde',bags={[8153]=16},bank={},mail={},gear={}}
+
+    -- Empty live lots on newEndboss must NOT resurrect stale ghost lots from oldThe!
+    S.db.lots[oldThe]={[9999]={{qty=30,unit=400,postedAt=now-7200}}}
+    S.db.lots[newEndboss]={}
+
+    S.db.seenMail[oldThe]={fp1={exp=now+86400,base='b1',ord=1}}
+    S.db.ret[oldThe]={[2447]={{qty=2,postedAt=now-300}}}
+    S.db.pouches[oldThe]={{qty=1,cost=100,at=now-300}}
+    S.db.snaps[oldThe]={[day1]={gold=1000,items=9900,listed=0,econ='Normal-Horde'},[day2]={gold=2000,items=100,listed=0,econ='Normal-Horde'}}
+    S.db.snaps[newEndboss]={[day2]={gold=3500,items=1600,listed=0,econ='Normal-Horde'}}
+    S.db.intradaySnaps[day2]={
+        points={
+            {ts=now-3600,chars={[oldThe]={total=1100,gold=500,items=600,listed=0,econ='Normal-Horde'}}},
+            {ts=now-1800,chars={[oldThe]={total=999,gold=99,items=900,listed=0,econ='Normal-Horde'},[newEndboss]={total=5100,gold=3500,items=1600,listed=0,econ='Normal-Horde'}}},
+        },
+    }
+    S.db.days[day1]={s=S.PackRows({{time=now-86400,char=oldThe,econ='Normal-Horde',type='AH_BUY',where='Auction House',itemID=8153,qty=10,unit=100,total=-1000,extra={}}})}
+    S.db.days[day2]={r={{time=now-100,char=oldThe,econ='Normal-Horde',type='VENDOR_SELL',where='Vendor',itemID=8153,qty=2,unit=50,total=100,extra={}}}}
+    S.db.archivedDays={[day1]={r={{time=now-172800,char=oldThe,econ='Normal-Horde',type='REPAIR',where='Vendor',itemID=0,qty=0,unit=0,total=-25,extra={}}}}}
+    S.db.roll[day1]={[oldThe]={[8153]={bought=10,spent=1000}},[newEndboss]={[8153]={bought=5,spent=500}}}
+    S.db.archivedRoll[oldThe]={[765]={bought=3,spent=300}}
+    S.db.loot[day1]={[oldThe]={['8153|Mob|STV']=4},[newEndboss]={['8153|Mob|STV']=2}}
+    S.db.archivedLoot[oldThe]={['765|Gather|Durotar']=6}
+    S.db.dayStats[day1]={[oldThe]={buySpent=1000,profitDelta=200},[newEndboss]={buySpent=500,profitDelta=100}}
+    S.db.basis[oldThe]={[8153]={qty=10,avg=100}}
+    S.db.basis[newEndboss]={[8153]={qty=10,avg=200}}
+    S.db.basisEvents[#S.db.basisEvents+1]={time=now-400,char=oldThe,cash=500,order=1}
+    S.db.inTransitMail={{id='tr:the',fromChar=oldThe,toChar=oldThe,econ='Normal-Horde',sentAt=now-100,expiresAt=now+3600,items={[8153]=4},money=0}}
+    S.db.stats.chars[oldThe]=true; S.db.stats.chars[newEndboss]=true; S.db.stats.chars[newBanker]=true
+    S.db.stats.firstLive[oldThe]=now-90000; S.db.stats.firstLive[newEndboss]=now-1000
+    S.db.stats.lastStanding[oldThe]=6
+    S.db.stats.recon[oldThe]={recorded=500,at=now-500}
+    S.db.replayBase={lots={[oldThe]={[777]={{qty=1,unit=10}}}},ret={[oldThe]={[777]={{qty=1}}}},pouches={[oldThe]={{qty=1,cost=50}}},recon={[oldThe]={recorded=100}}}
+
+    -- 1. MigrateForeverSurnames blind ambiguity guard (#cands > 1 without matching GUID) stays intact
+    local autoCount,autoMap=S.MigrateForeverSurnames(MerchantMasterDB.chars,newEndboss)
+    check(autoCount==0 and autoMap[oldThe]==nil and S.db.wealth[oldThe]~=nil and MerchantMasterDB.chars[oldThe]~=nil,
+        'MigrateForeverSurnames ambiguity guard refuses blind merge of The when The Endboss and The Banker both exist')
+
+    -- 2. ListAmbiguousCharKeys surfaces oldThe with both candidates
+    local amb=S.ListAmbiguousCharKeys(MerchantMasterDB.chars)
+    local theEntry
+    for _,entry in ipairs(amb) do
+        if entry.oldKey==oldThe then theEntry=entry; break end
+    end
+    check(theEntry~=nil and theEntry.shortName=='The' and #theEntry.candidates==2,
+        'ListAmbiguousCharKeys detects Normal-Horde-Forever-The with 2 candidates')
+    check(theEntry.candidates[1]==newBanker and theEntry.candidates[2]==newEndboss
+        and theEntry.candidateNames[1]=='The Banker' and theEntry.candidateNames[2]=='The Endboss',
+        'ListAmbiguousCharKeys sorts candidates The Banker and The Endboss cleanly')
+
+    -- 3. MergeCharKey error guards (missing, identical, cross-econ ambiguity, read-only)
+    local badMiss=S.MergeCharKey('MissingAlt','The Endboss',MerchantMasterDB.chars)
+    check(badMiss==false,'MergeCharKey rejects unknown source character')
+    local badSame=S.MergeCharKey('The Endboss','The Endboss',MerchantMasterDB.chars)
+    check(badSame==false,'MergeCharKey rejects identical source and target')
+    local badCross=S.MergeCharKey('The','Missing Target',MerchantMasterDB.chars)
+    check(badCross==false,'MergeCharKey rejects unknown target character')
+    -- Removing Normal-Horde-Forever-The later would leave two Alliance 'The' entries; verify read-only guard first
+    local oldRO=S.readOnly; S.readOnly=true
+    local badRO=S.MergeCharKey('The','The Endboss',MerchantMasterDB.chars)
+    S.readOnly=oldRO
+    check(badRO==false,'MergeCharKey rejects merge when store is read-only')
+
+    -- 4. Explicit MergeCharKey('The', 'The Endboss', hostChars) migrates every table + hostChars cleanly
+    local vBefore,avBefore=S.version,S.accountingVersion
+    local ok,info=S.MergeCharKey('The','The Endboss',MerchantMasterDB.chars)
+    check(ok==true and info and info.oldKey==oldThe and info.newKey==newEndboss,
+        'MergeCharKey("The", "The Endboss") resolves active economy pair and succeeds')
+    check(S.version>vBefore and S.accountingVersion>avBefore,'MergeCharKey advances both Store.version and accountingVersion')
+
+    -- Live tables & ghost guard
+    check(S.db.wealth[oldThe]==nil and S.db.wealth[newEndboss].cats.bags[1].qty==16 and S.db.wealth[newBanker].cats.bags[1].qty==4,
+        'wealth deletes oldThe, keeps live newEndboss, and leaves newBanker untouched')
+    check(S.db.inventory[oldThe]==nil and S.db.inventory[newEndboss].bags[8153]==16,
+        'inventory deletes oldThe and keeps live newEndboss bags')
+    check(S.db.lots[oldThe]==nil and S.db.lots[newEndboss][9999]==nil,
+        'lots deletes oldThe without resurrecting ghost lot 9999 onto empty newEndboss lots')
+    check(S.db.seenMail[oldThe]==nil and S.db.seenMail[newEndboss] and S.db.seenMail[newEndboss].fp1~=nil,
+        'seenMail migrated from oldThe to newEndboss')
+    check(S.db.ret[oldThe]==nil and S.db.ret[newEndboss] and #S.db.ret[newEndboss][2447]==1,
+        'ret migrated from oldThe to newEndboss')
+    check(S.db.pouches[oldThe]==nil and S.db.pouches[newEndboss] and #S.db.pouches[newEndboss]==1,
+        'pouches migrated from oldThe to newEndboss')
+
+    -- Snaps & intradaySnaps
+    check(S.db.snaps[oldThe]==nil and S.db.snaps[newEndboss][day1].gold==1000 and S.db.snaps[newEndboss][day2].gold==3500,
+        'snaps backfills day1 and keeps newer newEndboss day2')
+    check(S.db.intradaySnaps[day2].points[1].chars[oldThe]==nil
+        and S.db.intradaySnaps[day2].points[1].chars[newEndboss].total==1100
+        and S.db.intradaySnaps[day2].points[2].chars[oldThe]==nil
+        and S.db.intradaySnaps[day2].points[2].chars[newEndboss].total==5100,
+        'intradaySnaps backfills missing points and preserves existing newEndboss point')
+
+    -- Days, archivedDays, roll, archivedRoll, loot, archivedLoot, dayStats, basis, basisEvents, inTransitMail
+    local unpacked1=S.UnpackDayString(S.db.days[day1].s)
+    check(#unpacked1==1 and unpacked1[1].char==newEndboss,'packed day1 rewritten to newEndboss')
+    check(S.db.days[day2].r[1].char==newEndboss,'unpacked day2 rewritten to newEndboss')
+    check(S.db.archivedDays[day1].r[1].char==newEndboss,'archivedDays rewritten to newEndboss')
+    check(S.db.roll[day1][oldThe]==nil and S.db.roll[day1][newEndboss][8153].bought==15 and S.db.roll[day1][newEndboss][8153].spent==1500,
+        'roll summed cleanly into newEndboss')
+    check(S.db.archivedRoll[oldThe]==nil and S.db.archivedRoll[newEndboss][765].bought==3,'archivedRoll migrated to newEndboss')
+    check(S.db.loot[day1][oldThe]==nil and S.db.loot[day1][newEndboss]['8153|Mob|STV']==6,'loot summed cleanly into newEndboss')
+    check(S.db.archivedLoot[oldThe]==nil and S.db.archivedLoot[newEndboss]['765|Gather|Durotar']==6,'archivedLoot migrated to newEndboss')
+    check(S.db.dayStats[day1][oldThe]==nil and S.db.dayStats[day1][newEndboss].buySpent==1500 and S.db.dayStats[day1][newEndboss].profitDelta==300,
+        'dayStats summed cleanly into newEndboss')
+    check(S.db.basis[oldThe]==nil and S.db.basis[newEndboss][8153].qty==20 and S.db.basis[newEndboss][8153].avg==150,
+        'char basis merged with weighted average')
+    check(S.db.basisEvents[#S.db.basisEvents].char==newEndboss,'basisEvents char rewritten to newEndboss')
+    check(S.db.inTransitMail[1].fromChar==newEndboss and S.db.inTransitMail[1].toChar==newEndboss,'inTransitMail fromChar/toChar rewritten to newEndboss')
+
+    -- Stats, replayBase, hostChars, UI char filters
+    check(S.db.stats.chars[oldThe]==nil and S.db.stats.chars[newEndboss]==true
+        and S.db.stats.firstLive[oldThe]==nil and S.db.stats.firstLive[newEndboss]==now-90000
+        and S.db.stats.lastStanding[oldThe]==nil and S.db.stats.lastStanding[newEndboss]==6
+        and S.db.stats.recon[oldThe]==nil and S.db.stats.recon[newEndboss].recorded==500,
+        'stats.chars, firstLive, lastStanding, and recon migrated cleanly')
+    check(S.db.replayBase.lots[oldThe]==nil and S.db.replayBase.lots[newEndboss][777]~=nil
+        and S.db.replayBase.ret[oldThe]==nil and S.db.replayBase.ret[newEndboss][777]~=nil
+        and S.db.replayBase.pouches[oldThe]==nil and S.db.replayBase.pouches[newEndboss]~=nil
+        and S.db.replayBase.recon[oldThe]==nil and S.db.replayBase.recon[newEndboss].recorded==100,
+        'replayBase tables migrated cleanly')
+    check(MerchantMasterDB.chars[oldThe]==nil
+        and MerchantMasterDB.chars[newEndboss].bags['Wildvine']==16
+        and MerchantMasterDB.chars[newEndboss].bank['Peacebloom']==12
+        and MerchantMasterDB.chars[newEndboss].boundBank['Peacebloom']==2
+        and MerchantMasterDB.chars[newEndboss].mail['Silverleaf']==8
+        and MerchantMasterDB.chars[newEndboss].knownSpells[2329]==true
+        and MerchantMasterDB.chars[newEndboss].knownSpells[3170]==true
+        and MerchantMasterDB.chars[newEndboss].guid=='Player-16001-END',
+        'hostChars deletes oldThe, preserves live newEndboss bags/guid, and backfills missing bank/mail/spells')
+    check(MerchantMasterDB.anChar==newEndboss and MerchantMasterDB.anChars[oldThe]==nil and MerchantMasterDB.anChars[newEndboss]==true,
+        'MerchantMasterDB.anChar and anChars updated to newEndboss')
+
+    -- ListAmbiguousCharKeys no longer lists oldThe; cross-econ ambiguous 'The' without active match returns false
+    local ambAfter=S.ListAmbiguousCharKeys(MerchantMasterDB.chars)
+    local stillHasOldThe=false
+    for _,entry in ipairs(ambAfter) do if entry.oldKey==oldThe then stillHasOldThe=true end end
+    check(not stillHasOldThe,'ListAmbiguousCharKeys no longer lists oldThe after MergeCharKey')
+    local ambCrossErr=S.MergeCharKey('The','The Endboss',MerchantMasterDB.chars)
+    check(ambCrossErr==false,'MergeCharKey rejects ambiguous cross-economy short name when active-economy source no longer exists')
+
+    MerchantMasterDB=oldHostDB
+    host.app.charKey=oldHostCharKey
+end)
+test('ListAmbiguousCharKeys matches legacy realm key against empty-realm Forever keys while excluding distinct GUIDs and cross-econ keys',function()
+    local oldHostDB=MerchantMasterDB
+    local oldHostCharKey=host.app.charKey
+    local oldRealmThe='Normal-Horde-Forever-The'
+    local emptyEndboss='Normal-Horde--The Endboss'
+    local emptyBanker='Normal-Horde--The Banker'
+    local pvpEnemy='PvP-Alliance--The Enemy'
+    local oldGuidKey='Normal-Horde-Forever-Aldric'
+    local matchGuidKey='Normal-Horde--Aldric Match'
+    local distinctGuidKey='Normal-Horde--Aldric Distinct'
+
+    S.db.wealth=S.db.wealth or {}
+    S.db.wealth[oldRealmThe]={econ='Normal-Horde',at=now-500,cats={bags={}}}
+    S.db.wealth[emptyEndboss]={econ='Normal-Horde',at=now,cats={bags={}}}
+    S.db.wealth[emptyBanker]={econ='Normal-Horde',at=now,cats={bags={}}}
+    S.db.wealth[pvpEnemy]={econ='PvP-Alliance',at=now,cats={bags={}}}
+    S.db.wealth[oldGuidKey]={econ='Normal-Horde',at=now-500,cats={bags={}}}
+    S.db.wealth[matchGuidKey]={econ='Normal-Horde',at=now,cats={bags={}}}
+    S.db.wealth[distinctGuidKey]={econ='Normal-Horde',at=now,cats={bags={}}}
+
+    MerchantMasterDB={
+        chars={
+            [oldRealmThe]={name='The',realm='Forever',faction='Horde',economy='Normal-Horde'},
+            [emptyEndboss]={name='The Endboss',firstName='The',realm='',faction='Horde',economy='Normal-Horde',guid='Player-16001-END'},
+            [emptyBanker]={name='The Banker',firstName='The',realm='',faction='Horde',economy='Normal-Horde',guid='Player-16001-BNK'},
+            [pvpEnemy]={name='The Enemy',firstName='The',realm='',faction='Alliance',economy='PvP-Alliance'},
+            [oldGuidKey]={name='Aldric',realm='Forever',faction='Horde',economy='Normal-Horde',guid='Player-16001-A1'},
+            [matchGuidKey]={name='Aldric Match',firstName='Aldric',realm='',faction='Horde',economy='Normal-Horde',guid='Player-16001-A1'},
+            [distinctGuidKey]={name='Aldric Distinct',firstName='Aldric',realm='',faction='Horde',economy='Normal-Horde',guid='Player-16001-OTHER'},
+        },
+        itemIDs={},
+    }
+    host.app.charKey=emptyEndboss
+
+    local amb=S.ListAmbiguousCharKeys(MerchantMasterDB.chars)
+    local byOld={}
+    for _,entry in ipairs(amb) do byOld[entry.oldKey]=entry end
+
+    local theEntry=byOld[oldRealmThe]
+    check(theEntry~=nil and theEntry.shortName=='The' and #theEntry.candidates==2,
+        'ListAmbiguousCharKeys detects Normal-Horde-Forever-The against empty-realm Normal-Horde--The Banker/Endboss')
+    check(theEntry.candidates[1]==emptyBanker and theEntry.candidates[2]==emptyEndboss,
+        'ListAmbiguousCharKeys excludes cross-economy PvP-Alliance--The Enemy from Normal-Horde candidates')
+
+    local aldricEntry=byOld[oldGuidKey]
+    check(aldricEntry~=nil and #aldricEntry.candidates==1 and aldricEntry.candidates[1]==matchGuidKey,
+        'ListAmbiguousCharKeys excludes distinct-GUID Aldric Distinct while retaining matching-GUID Aldric Match')
+
+    local ok,info=S.MergeCharKey('The','The Endboss',MerchantMasterDB.chars)
+    check(ok==true and info and info.oldKey==oldRealmThe and info.newKey==emptyEndboss,
+        'MergeCharKey migrates Normal-Horde-Forever-The into empty-realm Normal-Horde--The Endboss')
+    check(S.db.wealth[oldRealmThe]==nil and MerchantMasterDB.chars[oldRealmThe]==nil,
+        'Legacy realm key removed after MergeCharKey into empty-realm target')
+
+    MerchantMasterDB=oldHostDB
+    host.app.charKey=oldHostCharKey
+end)
+test('MergeCharKey rejects cross-econ, active source, distinct GUIDs, rewrites flat seenMail, and guards scanned empty mail/bank',function()
+    local oldHostDB=MerchantMasterDB
+    local oldHostCharKey=host.app.charKey
+    local oldThe='Normal-Horde-Forever-The'
+    local endboss='Normal-Horde--The Endboss'
+    local banker='Normal-Horde--The Banker'
+    local pvpThe='PvP-Alliance-Forever-PvpThe'
+
+    S.db.wealth=S.db.wealth or {}
+    S.db.inventory=S.db.inventory or {}
+    S.db.seenMail=S.db.seenMail or {}
+    S.db.wealth[oldThe]={econ='Normal-Horde',at=now-500,cats={bags={}}}
+    S.db.wealth[endboss]={econ='Normal-Horde',at=now,cats={bags={}}}
+    S.db.wealth[banker]={econ='Normal-Horde',at=now,cats={bags={}}}
+    S.db.wealth[pvpThe]={econ='PvP-Alliance',at=now-500,cats={bags={}}}
+
+    -- Scanned empty target (mailAt > 0, mail = {}, bankAt > 0, bank = {}) vs stale oldThe mail/bank
+    S.db.inventory[oldThe]={updatedAt=now-500,mailAt=now-500,bankAt=now-500,econ='Normal-Horde',bags={[8153]=99},bank={[2447]=12},mail={[765]=8},gear={}}
+    S.db.inventory[endboss]={updatedAt=now,mailAt=now,bankAt=now,econ='Normal-Horde',bags={[8153]=16},bank={},mail={},gear={}}
+
+    local oldPrefix=tostring(#oldThe)..':'..oldThe..'|'
+    local newPrefix=tostring(#endboss)..':'..endboss..'|'
+    local oldFp1=oldPrefix..'sell|ItemA|100'
+    local oldFp2=oldPrefix..'sell|ItemB|200'
+    local newFp1=newPrefix..'sell|ItemA|100'
+    local newFp2=newPrefix..'sell|ItemB|200'
+    S.db.seenMail[oldFp1]={exp=now+86400,base=oldPrefix..'sell|ItemA',ord=1}
+    S.db.seenMail[oldFp2]={exp=now+86400,base=oldPrefix..'sell|ItemB',ord=2}
+    S.db.seenMail[newFp2]={exp=now+86400,base=newPrefix..'sell|ItemB',ord=9,preserved=true}
+
+    MerchantMasterDB={
+        chars={
+            [oldThe]={name='The',realm='Forever',faction='Horde',economy='Normal-Horde',guid='Player-16001-END',bags={['Wildvine']=99},bank={['Peacebloom']=12},boundBank={['Peacebloom']=2},mail={['Silverleaf']=8}},
+            [endboss]={name='The Endboss',firstName='The',realm='',faction='Horde',economy='Normal-Horde',guid='Player-16001-END',bags={['Wildvine']=16},bank={},mail={}},
+            [banker]={name='The Banker',firstName='The',realm='',faction='Horde',economy='Normal-Horde',guid='Player-16001-BNK',bags={}},
+            [pvpThe]={name='PvpThe',realm='Forever',faction='Alliance',economy='PvP-Alliance',bags={['Peacebloom']=5}},
+        },
+        itemIDs={},
+    }
+    host.app.charKey=endboss
+
+    -- (a) Cross-economy merge rejected cleanly
+    local okCross,errCross=S.MergeCharKey('PvpThe','The Endboss',MerchantMasterDB.chars)
+    check(okCross==false and type(errCross)=='string' and S.db.wealth[pvpThe]~=nil and MerchantMasterDB.chars[pvpThe]~=nil,
+        'MergeCharKey rejects cross-economy merge and preserves PvP-Alliance source')
+
+    -- (b) Active logged-in oldKey == activeKey rejected cleanly (swapped args safety)
+    local okActive,errActive=S.MergeCharKey('The Endboss','The',MerchantMasterDB.chars)
+    check(okActive==false and type(errActive)=='string' and MerchantMasterDB.chars[endboss]~=nil,
+        'MergeCharKey rejects merging active logged-in character as source')
+
+    -- (c) Distinct explicit GUIDs rejected cleanly
+    local okGuid,errGuid=S.MergeCharKey('The','The Banker',MerchantMasterDB.chars)
+    check(okGuid==false and type(errGuid)=='string' and S.db.wealth[oldThe]~=nil and MerchantMasterDB.chars[oldThe]~=nil,
+        'MergeCharKey rejects distinct explicit GUIDs without deleting source')
+
+    -- (d) + (e) Valid merge rewrites flat seenMail without overwriting existing, and never resurrects stale mail/bank onto scanned empty target
+    local okMerge=S.MergeCharKey('The','The Endboss',MerchantMasterDB.chars)
+    check(okMerge==true,'MergeCharKey succeeds for matching economy/GUID non-active source')
+    check(S.db.seenMail[oldFp1]==nil and S.db.seenMail[oldFp2]==nil,
+        'Flat old seenMail fingerprint keys removed after MergeCharKey')
+    check(S.db.seenMail[newFp1]~=nil and S.db.seenMail[newFp1].ord==1 and S.db.seenMail[newFp1].base==newPrefix..'sell|ItemA',
+        'Flat seenMail key and entry.base migrated cleanly to newKey prefix')
+    check(S.db.seenMail[newFp2]~=nil and S.db.seenMail[newFp2].ord==9 and S.db.seenMail[newFp2].preserved==true,
+        'Existing target flat seenMail fingerprint is never overwritten by oldKey entry')
+    check(next(MerchantMasterDB.chars[endboss].mail)==nil and next(MerchantMasterDB.chars[endboss].bank)==nil,
+        'Scanned empty target (mailAt>0, bankAt>0) never resurrects stale oldChar.mail or oldChar.bank')
+
+    -- (e2) Target-missing prevNewInv == nil (never scanned yet) STILL backfills oldChar.mail and oldChar.bank even though oldKey has mailAt/bankAt > 0
+    local legacyOld='Normal-Horde-Forever-NeverOld'
+    local neverNew='Normal-Horde--NeverOld Target'
+    S.db.wealth[legacyOld]={econ='Normal-Horde',at=now-500,cats={bags={}}}
+    S.db.inventory[legacyOld]={updatedAt=now-500,mailAt=now-500,bankAt=now-500,econ='Normal-Horde',bags={},bank={[2447]=7},mail={[765]=3},gear={}}
+    S.db.inventory[neverNew]=nil
+    MerchantMasterDB.chars[legacyOld]={name='NeverOld',realm='Forever',faction='Horde',economy='Normal-Horde',bank={['Peacebloom']=7},boundBank={['Peacebloom']=1},mail={['Silverleaf']=3}}
+    MerchantMasterDB.chars[neverNew]={name='NeverOld Target',firstName='NeverOld',realm='',faction='Horde',economy='Normal-Horde',bags={},bank={},mail={}}
+    local okNever=S.MergeCharKey(legacyOld,neverNew,MerchantMasterDB.chars)
+    check(okNever==true,'MergeCharKey succeeds when target has prevNewInv == nil')
+    check(MerchantMasterDB.chars[neverNew].mail['Silverleaf']==3 and MerchantMasterDB.chars[neverNew].bank['Peacebloom']==7
+        and MerchantMasterDB.chars[neverNew].boundBank['Peacebloom']==1,
+        'Never-scanned target (prevNewInv == nil) still backfills oldChar.mail, bank, and boundBank cleanly')
+
+    MerchantMasterDB=oldHostDB
+    host.app.charKey=oldHostCharKey
+end)
 print(string.format('Accounting store: %d cases, %d assertions, 0 failures',cases,assertions))
