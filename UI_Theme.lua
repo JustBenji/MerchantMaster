@@ -361,7 +361,7 @@ local function buildSkinPalette(key, s)
 	p.cardBg, p.cardAltBg, p.cardHover = rgbHex(s.card), rgbHex(s.cardAlt), rgbHex(s.hover)
 	p.glassFill, p.glassHover = { 1, 1, 1, 0.04 }, { 1, 1, 1, 0.07 }
 	p.inputBg, p.pillTrack = { 0, 0, 0, 0.38 }, { 0, 0, 0, 0.42 }
-	p.pillThumb = rgbHex(s.frameInner, 0.90)
+	p.pillThumb = rgbHex(s.pillThumb or s.frameInner, s.pillThumb and 0.96 or 0.90)
 	p.navActiveBg = rgbHex(s.navActive or s.accent, 0.26)
 	p.border, p.borderStrong = rgbHex(s.frameInner, 0.95), rgbHex(s.frameBorder, 0.90)
 	p.glassBorder, p.windowEdge = rgbHex(s.frameBorder, 0.55), rgbHex(s.frameBorder, 0.80)
@@ -448,9 +448,10 @@ Theme.SKIN_PALETTES = {
 	}),
 	goblin = buildSkinPalette("goblin", {
 		win = "0d261a", sidebar = "5c0c1c", toolbar = "29050c", card = "0d261a", cardAlt = "091c13", hover = "164029",
-		text = "f5eedc", sec = "d3dcd5", muted = "a9b8ae", accent = "2ef28f", onAccent = "04120a",
+		text = "f5eedc", sec = "d3dcd5", muted = "a9b8ae", accent = "4dc6f7", onAccent = "04120a",
 		green = "5ff9ad", orange = "f7a93c", red = "ff8a9a", purple = "d6a8ff",
 		gold = "f7d57c", plaque = "f7d57c", meter = "d4a23e", navActive = "d4a23e",
+		pillThumb = "1e7f4b",
 		frameBorder = "c0902e", frameInner = "4f370c", socket = "d4a23e",
 		coinGold = "f7d57c", coinSilver = "d3dde6", coinCopper = "dc8b55",
 	}),
@@ -746,6 +747,14 @@ Theme.FONTS = {
 	fallback = FONT_FALLBACK,
 }
 
+Theme.TYPE_SCALE = {
+	micro   = 10,
+	body    = 11,
+	title   = 12,
+	heading = 15,
+	kpi     = 20,
+}
+
 Theme.NON_LATIN_LOCALES = {
 	ruRU = true,
 	koKR = true,
@@ -771,15 +780,20 @@ end
 
 function Theme.ApplyFont(fs, size, weight, flags)
 	if not fs or not fs.SetFont then return end
-	local n = tonumber(size)
-	if size ~= nil then
+	local rawSize = size
+	if type(rawSize) == "string" and Theme.TYPE_SCALE[rawSize] then
+		rawSize = Theme.TYPE_SCALE[rawSize]
+	end
+	local n = tonumber(rawSize)
+	if rawSize ~= nil then
 		if not n or n <= 0 then return end
 	elseif fs.GetFont then
 		local _, curSize = fs:GetFont()
-		n = tonumber(curSize) or 12
+		n = tonumber(curSize) or Theme.TYPE_SCALE.title
 	else
-		n = 12
+		n = Theme.TYPE_SCALE.title
 	end
+	n = math.max(1, math.floor(n + 0.5))
 
 	local fontPath = Theme.ResolveFontPath(weight)
 
@@ -814,38 +828,95 @@ end
 function Theme.FormatSalesPerDay(val)
 	local pal = Theme.GetActivePalette()
 	local isLight = (pal.mode == "light")
+	local mutedHex = pal.hexMuted or (isLight and "5e626a" or "98989d")
 	if val == nil then
-		local nilHex = isLight and (pal.hexMuted or "6e6e73") or "6e6b64"
-		return "|cff" .. nilHex .. "—|r"
+		return "|cff" .. mutedHex .. "—|r"
 	end
 	if val <= 0 then
-		local zeroHex = isLight and (pal.hexMuted or "6e6e73") or "7a766e"
-		return "|cff" .. zeroHex .. "0.0|r"
+		return "|cff" .. mutedHex .. "0.0|r"
 	end
 	local colHex = isLight and "0066cc" or "7fd4ff"
 	if val >= 1000 then
 		return string.format("|cff%s%.1fk|r", colHex, val / 1000)
-	elseif val >= 100 then
-		return string.format("|cff%s%.0f|r", colHex, val)
-	elseif val >= 10 then
+	elseif val >= 0.05 then
 		return string.format("|cff%s%.1f|r", colHex, val)
-	elseif val >= 0.1 then
-		return string.format("|cff%s%.2f|r", colHex, val)
 	else
-		return string.format("|cff%s%.3f|r", colHex, val)
+		return string.format("|cff%s<0.1|r", colHex)
 	end
 end
 
 local function commaInt(n)
-	if n < 1000 then return tostring(n) end
-	local s = tostring(math.floor(n))
+	n = tonumber(n)
+	if not n or n ~= n or n == math.huge or n == -math.huge then return "0" end
+	local neg = n < 0
+	local absN = math.floor(math.abs(n))
+	if absN < 1000 then
+		return (neg and "-" or "") .. tostring(absN)
+	end
+	local s = tostring(absN)
 	local pos = #s % 3
 	if pos == 0 then pos = 3 end
 	local out = { s:sub(1, pos) }
 	for i = pos + 1, #s, 3 do
 		out[#out + 1] = s:sub(i, i + 2)
 	end
-	return table.concat(out, ",")
+	return (neg and "-" or "") .. table.concat(out, ",")
+end
+
+function Theme.CommaInt(n)
+	return commaInt(n)
+end
+
+function Theme.FormatNumber(n, decimals)
+	local v = tonumber(n)
+	if not v or v ~= v or v == math.huge or v == -math.huge then return "0" end
+	local d = tonumber(decimals)
+	if d and d > 0 then
+		local neg = v < 0
+		local formatted = string.format("%." .. math.floor(d) .. "f", math.abs(v))
+		local intPart, fracPart = formatted:match("^(%d+)(%.%d+)$")
+		if intPart then
+			return (neg and "-" or "") .. commaInt(tonumber(intPart)) .. fracPart
+		end
+		return (neg and "-" or "") .. formatted
+	end
+	return commaInt(math.floor(v + (v >= 0 and 0.5 or -0.5)))
+end
+
+function Theme.FormatGold(copper, opts)
+	local pal = Theme.GetActivePalette()
+	local plain = opts and opts.plain == true
+	local signed = opts and opts.signed
+	if type(copper) ~= "number" or copper ~= copper or copper == math.huge or copper == -math.huge then
+		if plain then return "—" end
+		return "|cff" .. (pal.hexMuted or (pal.mode == "light" and "5e626a" or "98989d")) .. "—|r"
+	end
+	local neg = copper < 0
+	local pos = (signed == true) and copper > 0
+	local sign = neg and "-" or (pos and "+" or "")
+	local absVal = math.floor(math.abs(copper) + 0.5)
+	local g = math.floor(absVal / 10000)
+	local s = math.floor((absVal % 10000) / 100)
+	local c = absVal % 100
+	if plain then
+		if g > 0 then
+			return sign .. commaInt(g) .. "g"
+		elseif s > 0 then
+			return sign .. tostring(s) .. "s"
+		else
+			return sign .. tostring(c) .. "c"
+		end
+	end
+	local numHex = pal.hexText or "ffffff"
+	if pos then numHex = pal.hexPositive or "30d158"
+	elseif neg then numHex = pal.hexRed or "ff4245" end
+	if g > 0 then
+		return "|cff" .. numHex .. sign .. commaInt(g) .. "|r|cff" .. (pal.hexGold or "ffd60a") .. "g|r"
+	elseif s > 0 then
+		return "|cff" .. numHex .. sign .. tostring(s) .. "|r|cff" .. (pal.hexSilver or "c7c7cc") .. "s|r"
+	else
+		return "|cff" .. numHex .. sign .. tostring(c) .. "|r|cff" .. (pal.hexCopper or "e08a5e") .. "c|r"
+	end
 end
 
 -- Per-appearance money ink: numerals in text / positive / negative ink, golden g, silver s, copper c.
@@ -1321,6 +1392,13 @@ function Theme.RoundRect(owner, anchor, layer, sub, c, inset, cr, cg, cb, ca, te
 			if t.SetShown then t:SetShown(v) elseif v then t:Show() else t:Hide() end
 		end
 	end
+	function p:SetCornerSize(newC)
+		local sz = math.max(1, math.floor((tonumber(newC) or c) + 0.5))
+		tl:SetSize(sz, sz)
+		tr:SetSize(sz, sz)
+		bl:SetSize(sz, sz)
+		br:SetSize(sz, sz)
+	end
 	local rr, gg, bb, aa = unpackColor(cr, cg, cb, ca)
 	p:SetColor(rr, gg, bb, aa)
 	return p
@@ -1612,6 +1690,464 @@ function Theme.WindowFrame(deco, frame)
 end
 
 ---------------------------------------------------------------------------------------------------
+-- Micro-Animation Engine (Single Shared Ticker, Zero Idle CPU, Combat-Safe, Headless Lua 5.1 Safe)
+
+local function isProtectedInCombat(frame)
+	if type(_G.InCombatLockdown) == "function" and _G.InCombatLockdown() then
+		if not frame or not frame.IsProtected or frame:IsProtected() then
+			return true
+		end
+	end
+	return false
+end
+
+local function hookOrSetScript(frame, eventName, fn)
+	if not frame or type(fn) ~= "function" then return end
+	if frame.HookScript then
+		frame:HookScript(eventName, fn)
+	elseif frame.SetScript then
+		local prev = frame.GetScript and frame:GetScript(eventName)
+		if prev then
+			frame:SetScript(eventName, function(...)
+				prev(...)
+				fn(...)
+			end)
+		else
+			frame:SetScript(eventName, fn)
+		end
+	end
+end
+
+Theme.EASINGS = {
+	linear = function(t) return t end,
+	easeOut = function(t)
+		local u = 1 - t
+		return 1 - u * u * u * u
+	end,
+	easeOutCubic = function(t)
+		local u = 1 - t
+		return 1 - u * u * u
+	end,
+	easeInOut = function(t)
+		if t < 0.5 then
+			return 4 * t * t * t
+		end
+		local u = -2 * t + 2
+		return 1 - (u * u * u) * 0.5
+	end,
+}
+
+local animFrame = nil
+local activeTweens = {}
+local activeTweenCount = 0
+local animTickerAttached = false
+local animLastClock = 0
+local animTickKeys = {}
+
+local function resolveEasing(spec)
+	if type(spec) == "function" then return spec end
+	if type(spec) == "string" and Theme.EASINGS[spec] then return Theme.EASINGS[spec] end
+	return Theme.EASINGS.easeOut
+end
+
+local function applyTweenValue(tw, eased)
+	if tw.mode == "num" then
+		tw.setter(tw.from + (tw.to - tw.from) * eased, eased)
+	elseif tw.mode == "tbl" then
+		local buf, f, t = tw.buf, tw.from, tw.to
+		for i = 1, tw.len do
+			buf[i] = f[i] + (t[i] - f[i]) * eased
+		end
+		tw.setter(buf, eased)
+	elseif tw.mode == "fn" then
+		local v = tw.getter(eased)
+		tw.setter(v ~= nil and v or eased, eased)
+	else
+		tw.setter(eased, eased)
+	end
+end
+
+local function detachAnimTicker()
+	if animFrame and animFrame.SetScript then
+		animFrame:SetScript("OnUpdate", nil)
+		if animFrame.Hide then animFrame:Hide() end
+	end
+	animTickerAttached = false
+end
+
+local function stepAnimTweens(dt)
+	if activeTweenCount <= 0 then
+		activeTweenCount = 0
+		detachAnimTicker()
+		return
+	end
+	local delta = tonumber(dt) or 0
+	if delta <= 0 and type(_G.GetTime) == "function" then
+		local now = tonumber(_G.GetTime()) or 0
+		if animLastClock > 0 and now > animLastClock then
+			delta = now - animLastClock
+		end
+		animLastClock = now
+	elseif type(_G.GetTime) == "function" then
+		animLastClock = tonumber(_G.GetTime()) or animLastClock
+	end
+	if delta < 0 then delta = 0 end
+
+	local n = 0
+	for k in pairs(activeTweens) do
+		n = n + 1
+		animTickKeys[n] = k
+	end
+	for i = 1, n do
+		local k = animTickKeys[i]
+		animTickKeys[i] = nil
+		local tw = activeTweens[k]
+		if tw then
+			tw.elapsed = tw.elapsed + delta
+			local rawP = (tw.duration > 0) and (tw.elapsed / tw.duration) or 1
+			if rawP >= 1 then
+				activeTweens[k] = nil
+				activeTweenCount = activeTweenCount - 1
+				pcall(applyTweenValue, tw, 1)
+				if tw.done then pcall(tw.done, k) end
+			else
+				local eased = tw.ease(rawP)
+				pcall(applyTweenValue, tw, eased)
+			end
+		end
+	end
+	if activeTweenCount <= 0 then
+		activeTweenCount = 0
+		detachAnimTicker()
+	end
+end
+
+local function onAnimUpdate(_, elapsed)
+	stepAnimTweens(elapsed)
+end
+
+local function ensureAnimTicker()
+	if not animFrame and type(_G.CreateFrame) == "function" then
+		animFrame = _G.CreateFrame("Frame", nil, _G.UIParent)
+		if animFrame and animFrame.Hide then animFrame:Hide() end
+	end
+	if not animFrame or not animFrame.SetScript then return false end
+	if not animTickerAttached then
+		if type(_G.GetTime) == "function" then
+			animLastClock = tonumber(_G.GetTime()) or 0
+		end
+		if animFrame.Show then animFrame:Show() end
+		animFrame:SetScript("OnUpdate", onAnimUpdate)
+		animTickerAttached = true
+	end
+	return true
+end
+
+function Theme.GetAnimationTicker()
+	return animFrame
+end
+
+function Theme.GetActiveTweenCount()
+	return activeTweenCount
+end
+
+function Theme.StepAnimations(dt)
+	stepAnimTweens(dt)
+end
+
+function Theme.StopAnimation(keyOrObj, snapToEnd)
+	if keyOrObj == nil then return false end
+	local tw = activeTweens[keyOrObj]
+	if not tw then return false end
+	activeTweens[keyOrObj] = nil
+	activeTweenCount = math.max(0, activeTweenCount - 1)
+	if snapToEnd then
+		pcall(applyTweenValue, tw, 1)
+		if tw.done then pcall(tw.done, keyOrObj) end
+	end
+	if activeTweenCount <= 0 then
+		activeTweenCount = 0
+		detachAnimTicker()
+	end
+	return true
+end
+
+function Theme.Animate(keyOrObj, durationSec, getter, setter, easingOrDone, onDone)
+	if keyOrObj == nil or type(setter) ~= "function" then return false end
+	local dur = tonumber(durationSec) or 0
+	local easeFn, doneFn, forceInstant
+	if type(easingOrDone) == "table" then
+		easeFn = resolveEasing(easingOrDone.easing)
+		doneFn = easingOrDone.onDone or onDone
+		forceInstant = (easingOrDone.instant == true)
+	elseif type(easingOrDone) == "string" then
+		easeFn = resolveEasing(easingOrDone)
+		doneFn = (type(onDone) == "function") and onDone or nil
+	elseif type(easingOrDone) == "function" then
+		if type(onDone) == "function" then
+			easeFn = easingOrDone
+			doneFn = onDone
+		else
+			easeFn = Theme.EASINGS.easeOut
+			doneFn = easingOrDone
+		end
+	else
+		easeFn = Theme.EASINGS.easeOut
+		doneFn = (type(onDone) == "function") and onDone or nil
+	end
+
+	local tw = {
+		duration = dur,
+		elapsed = 0,
+		setter = setter,
+		ease = easeFn,
+		done = doneFn,
+		mode = "direct",
+	}
+
+	if type(getter) == "function" then
+		local ok, a, b = pcall(getter, 0)
+		if not ok then return false end
+		if b ~= nil and type(a) == "number" and type(b) == "number" then
+			tw.mode, tw.from, tw.to = "num", a, b
+		elseif b ~= nil and type(a) == "table" and type(b) == "table" then
+			local len = math.max(#a, #b)
+			local fCopy, tCopy, buf = {}, {}, {}
+			for i = 1, len do
+				fCopy[i] = tonumber(a[i]) or 0
+				tCopy[i] = tonumber(b[i]) or 0
+				buf[i] = fCopy[i]
+			end
+			tw.mode, tw.from, tw.to, tw.buf, tw.len = "tbl", fCopy, tCopy, buf, len
+		else
+			tw.mode, tw.getter = "fn", getter
+		end
+	elseif type(getter) == "table" then
+		local a = (getter.from ~= nil) and getter.from or getter[1]
+		local b = (getter.to ~= nil) and getter.to or getter[2]
+		if type(a) == "number" and type(b) == "number" then
+			tw.mode, tw.from, tw.to = "num", a, b
+		elseif type(a) == "table" and type(b) == "table" then
+			local len = math.max(#a, #b)
+			local fCopy, tCopy, buf = {}, {}, {}
+			for i = 1, len do
+				fCopy[i] = tonumber(a[i]) or 0
+				tCopy[i] = tonumber(b[i]) or 0
+				buf[i] = fCopy[i]
+			end
+			tw.mode, tw.from, tw.to, tw.buf, tw.len = "tbl", fCopy, tCopy, buf, len
+		end
+	elseif type(getter) == "number" then
+		tw.mode, tw.from, tw.to = "num", getter, 1
+	end
+
+	local canTick = (not forceInstant)
+		and (not Theme._animationsDisabled)
+		and dur > 0
+		and type(_G.CreateFrame) == "function"
+		and type(_G.GetTime) == "function"
+
+	if not canTick or not ensureAnimTicker() then
+		if activeTweens[keyOrObj] then
+			activeTweens[keyOrObj] = nil
+			activeTweenCount = math.max(0, activeTweenCount - 1)
+			if activeTweenCount == 0 then detachAnimTicker() end
+		end
+		pcall(applyTweenValue, tw, 1)
+		if doneFn then pcall(doneFn, keyOrObj) end
+		return true
+	end
+
+	if not activeTweens[keyOrObj] then
+		activeTweenCount = activeTweenCount + 1
+	end
+	activeTweens[keyOrObj] = tw
+	return true
+end
+
+---------------------------------------------------------------------------------------------------
+-- Tactile Button Press & Hover Feedback (1px Down Shift + 80-120ms Hover Ease, Combat Safe)
+
+local function isButtonInteractive(btn)
+	if not btn then return false end
+	if btn._enabled == false then return false end
+	if btn._mmPlate and btn._mmPlate.enabled == false then return false end
+	if btn.IsEnabled and not btn:IsEnabled() then return false end
+	return true
+end
+
+local function collectPressShiftTargets(btn, opts)
+	if opts and type(opts.targets) == "table" then return opts.targets end
+	local list = {}
+	local seen = {}
+	local function add(r)
+		if type(r) == "table" and not seen[r] and r.GetNumPoints and r.GetPoint and r.ClearAllPoints and r.SetPoint then
+			seen[r] = true
+			list[#list + 1] = r
+		end
+	end
+	if opts and opts.target then add(opts.target) end
+	add(btn._mmLabel or btn.fs or (btn.GetFontString and btn:GetFontString()))
+	add(btn._mmIcon or btn.icon)
+	add(btn._mmDropArrow)
+	add(btn.glyph)
+	return list
+end
+
+local function applyPressHoverVisual(btn, state, t)
+	t = math.max(0, math.min(1, tonumber(t) or 0))
+	state.hoverProgress = t
+	local plate = btn._mmPlate
+	if plate and plate.ApplyHover then
+		plate:ApplyHover(t, state.pressed)
+	elseif btn.plate and btn.plate.SetStroke and state.strokeBase then
+		local s = state.strokeBase
+		btn.plate:SetStroke(
+			math.min(1, s[1] + 0.14 * t),
+			math.min(1, s[2] + 0.14 * t),
+			math.min(1, s[3] + 0.14 * t),
+			math.min(1, (s[4] or 0.80) + (1 - (s[4] or 0.80)) * t)
+		)
+	end
+	if state.onHover then
+		state.onHover(btn, t, state.pressed)
+	end
+end
+
+local function setPressShiftState(btn, state, on)
+	if on then
+		if state.pressed then return end
+		if isProtectedInCombat(btn) then return end
+		local targets = collectPressShiftTargets(btn, state.opts)
+		local saved = {}
+		local shiftY = state.pressOffset
+		for i = 1, #targets do
+			local r = targets[i]
+			local num = r:GetNumPoints() or 0
+			if num > 0 then
+				local pts = {}
+				for p = 1, num do
+					local pt, rel, relPt, x, y = r:GetPoint(p)
+					if pt then
+						pts[#pts + 1] = { pt, rel, relPt, x or 0, y or 0 }
+					end
+				end
+				if #pts > 0 then
+					saved[#saved + 1] = { region = r, pts = pts }
+					r:ClearAllPoints()
+					for p = 1, #pts do
+						local e = pts[p]
+						r:SetPoint(e[1], e[2], e[3], e[4], e[5] - shiftY)
+					end
+				end
+			end
+		end
+		state.savedPoints = saved
+		state.pressed = true
+		applyPressHoverVisual(btn, state, state.hoverProgress)
+	else
+		if not state.pressed then return end
+		state.pressed = false
+		local saved = state.savedPoints
+		state.savedPoints = nil
+		if saved and not isProtectedInCombat(btn) then
+			for i = 1, #saved do
+				local entry = saved[i]
+				local r = entry.region
+				if r and r.ClearAllPoints and r.SetPoint then
+					r:ClearAllPoints()
+					for p = 1, #entry.pts do
+						local e = entry.pts[p]
+						r:SetPoint(e[1], e[2], e[3], e[4], e[5])
+					end
+				end
+			end
+		end
+		applyPressHoverVisual(btn, state, state.hoverProgress)
+	end
+end
+
+local function resetPressFeedbackFor(btn)
+	local state = btn and btn._mmPressState
+	if not state then return end
+	setPressShiftState(btn, state, false)
+	state.hovered = false
+	Theme.StopAnimation(state)
+	if state.hoverProgress ~= 0 then
+		applyPressHoverVisual(btn, state, 0)
+	end
+end
+
+local function releasePressShiftFor(btn)
+	local state = btn and btn._mmPressState
+	if state then setPressShiftState(btn, state, false) end
+end
+
+local function onPressFeedbackMouseDown(self)
+	if not isButtonInteractive(self) then return end
+	local state = self._mmPressState
+	if state then setPressShiftState(self, state, true) end
+end
+
+local function onPressFeedbackMouseUp(self)
+	local state = self._mmPressState
+	if state then setPressShiftState(self, state, false) end
+end
+
+local function onPressFeedbackEnter(self)
+	if not isButtonInteractive(self) then return end
+	local state = self._mmPressState
+	if not state then return end
+	state.hovered = true
+	local fromT = state.hoverProgress
+	Theme.Animate(state, state.hoverDur, { fromT, 1 }, function(v)
+		applyPressHoverVisual(self, state, v)
+	end, "easeOut")
+end
+
+local function onPressFeedbackLeave(self)
+	local state = self._mmPressState
+	if not state then return end
+	state.hovered = false
+	setPressShiftState(self, state, false)
+	local fromT = state.hoverProgress
+	Theme.Animate(state, state.hoverDur, { fromT, 0 }, function(v)
+		applyPressHoverVisual(self, state, v)
+	end, "easeOut")
+end
+
+function Theme.AttachButtonPressFeedback(btn, opts)
+	if not btn or btn._mmPressFeedbackAttached then return btn end
+	btn._mmPressFeedbackAttached = true
+
+	local pressOffset = math.max(1, math.floor((tonumber(opts and opts.pressOffset) or 1) + 0.5))
+	local hoverDur = tonumber(opts and opts.hoverDuration) or 0.10
+	if hoverDur < 0.08 then hoverDur = 0.08 elseif hoverDur > 0.12 then hoverDur = 0.12 end
+
+	btn._mmPressState = {
+		pressed = false,
+		hovered = false,
+		hoverProgress = 0,
+		savedPoints = nil,
+		pressOffset = pressOffset,
+		hoverDur = hoverDur,
+		opts = opts,
+		strokeBase = opts and type(opts.strokeBase) == "table" and opts.strokeBase or nil,
+		onHover = opts and type(opts.onHover) == "function" and opts.onHover or nil,
+	}
+	btn._mmResetPressFeedback = resetPressFeedbackFor
+	btn._mmReleasePressShift = releasePressShiftFor
+
+	hookOrSetScript(btn, "OnMouseDown", onPressFeedbackMouseDown)
+	hookOrSetScript(btn, "OnMouseUp", onPressFeedbackMouseUp)
+	hookOrSetScript(btn, "OnEnter", onPressFeedbackEnter)
+	hookOrSetScript(btn, "OnLeave", onPressFeedbackLeave)
+	hookOrSetScript(btn, "OnHide", resetPressFeedbackFor)
+
+	return btn
+end
+
+---------------------------------------------------------------------------------------------------
 -- Apple HIG Buttons, Pill Switches, EditBoxes & Slim Scrollbars
 
 local function resolveButtonVariant(opts)
@@ -1646,52 +2182,290 @@ local function buttonPalette(variant, active, pal, withBorder)
 	end
 end
 
+local function customButtonPalette(variant, active, pal, withBorder)
+	local fb = pal.frameBorder or pal.borderStrong or { 0.83, 0.64, 0.24, 1 }
+	local fi = pal.frameInnerBorder or pal.border or { 0.31, 0.22, 0.05, 1 }
+	if variant == "primary" then
+		local ac = pal.accentBlue
+		return { ac[1], ac[2], ac[3], 0.96 }, { fb[1], fb[2], fb[3], 0.95 }, pal.textOnAccent, true
+	elseif variant == "danger" then
+		local bg = pal.dangerBg or { 0.545, 0.090, 0.161, 0.94 }
+		local bd = pal.dangerBorder or { 0.878, 0.310, 0.373, 0.95 }
+		local ink = pal.dangerInk or pal.text
+		return { bg[1], bg[2], bg[3], bg[4] or 0.94 }, { bd[1], bd[2], bd[3], bd[4] or 0.95 }, ink, true
+	elseif variant == "ghost" then
+		if active then
+			local pt = pal.pillThumb
+			return { pt[1], pt[2], pt[3], math.max(0.92, pt[4] or 0.94) }, { fb[1], fb[2], fb[3], 0.88 }, pal.text, true
+		end
+		if withBorder then
+			return { 0, 0, 0, 0 }, { fi[1], fi[2], fi[3], 0.85 }, pal.textSecondary, true
+		end
+		return { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, pal.textSecondary, false
+	elseif variant == "badge" then
+		return pal.glassFill or pal.pillTrack, { 0, 0, 0, 0 }, pal.textSecondary, false
+	else -- secondary (matches MM Sell framed opaque button grammar)
+		if active then
+			local pt = pal.pillThumb
+			return { pt[1], pt[2], pt[3], math.max(0.94, pt[4] or 0.95) }, { fb[1], fb[2], fb[3], 0.92 }, pal.text, true
+		end
+		local base = pal.cardHover or pal.cardAltBg or pal.cardBg
+		local fill = {
+			math.max(0.04, (base[1] or 0.1) * 0.78),
+			math.max(0.04, (base[2] or 0.1) * 0.78),
+			math.max(0.04, (base[3] or 0.1) * 0.78),
+			0.94,
+		}
+		local strokeCol = withBorder and { fb[1], fb[2], fb[3], 0.85 } or { fb[1], fb[2], fb[3], 0.78 }
+		return fill, strokeCol, pal.text, true
+	end
+end
+
+local function makeButtonHighlight(b, isPill, cornerSz)
+	if isPill then
+		return Theme.RoundRect(b, b, "HIGHLIGHT", 0, cornerSz, 0, 1, 1, 1, 0.08, Theme.ASSETS.pill_fill)
+	end
+	-- Single inset texture for glass_r8 hover (matches MM Sell; saves 8 textures per button vs 9-slice)
+	local tex = b:CreateTexture(nil, "HIGHLIGHT")
+	tex:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1)
+	tex:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -1, 1)
+	if tex.SetColorTexture then tex:SetColorTexture(1, 1, 1, 0.08) end
+	local hObj = { tex = tex }
+	function hObj:SetColor(r, g, bCol, a)
+		local rr, gg, bb, aa = unpackColor(r, g, bCol, a)
+		if self.tex.SetColorTexture then self.tex:SetColorTexture(rr, gg, bb, aa)
+		elseif self.tex.SetVertexColor then self.tex:SetVertexColor(rr, gg, bb, aa) end
+	end
+	function hObj:SetShown(v)
+		if self.tex.SetShown then self.tex:SetShown(v) elseif v then self.tex:Show() else self.tex:Hide() end
+	end
+	return hObj
+end
+
+local function makePlateSurf(b, isPill, cornerSz, createFill, createStroke)
+	local fillTex = isPill and Theme.ASSETS.pill_fill or Theme.ASSETS.glass_r8_fill
+	local strokeTex = isPill and Theme.ASSETS.pill_stroke or Theme.ASSETS.glass_r8_stroke
+	local s = {
+		hover = makeButtonHighlight(b, isPill, cornerSz),
+		isPill = isPill,
+		cornerSize = cornerSz,
+	}
+	if createFill then
+		s.normal = Theme.RoundRect(b, b, "BACKGROUND", 0, cornerSz, 0, 1, 1, 1, 1, fillTex)
+	end
+	if createStroke then
+		s.stroke = Theme.RoundRect(b, b, "BORDER", 0, cornerSz, 0, 1, 1, 1, 1, strokeTex)
+	end
+	return s
+end
+
+local function setPlateSurfShown(s, shown, showFill, showStroke, showHover)
+	if not s then return end
+	if s.normal then s.normal:SetShown(shown and showFill) end
+	if s.stroke then s.stroke:SetShown(shown and showStroke) end
+	if s.hover then s.hover:SetShown(shown and showHover) end
+end
+
+local PlateMethods = {}
+function PlateMethods:_applyVisualState()
+	local s = self._activeSurf
+	if not s then return end
+	local fc = self._baseFill
+	local sc = self._baseStroke
+	local t = self.enabled and (self._hoverT or 0) or 0
+	local pressed = self.enabled and (self._pressed == true)
+	local isLight = (Theme.GetMode() == "light")
+	local alphaMul = self.enabled and 1 or 0.45
+
+	if s.normal then
+		local fr, fg, fb, fa = fc[1] or 0, fc[2] or 0, fc[3] or 0, (fc[4] ~= nil and fc[4] or 1) * alphaMul
+		if fa > 0 then
+			if pressed then
+				local dim = isLight and 0.92 or 0.86
+				fr, fg, fb = fr * dim, fg * dim, fb * dim
+			elseif t > 0 then
+				if isLight then
+					local lift = 1 - 0.06 * t
+					fr, fg, fb = fr * lift, fg * lift, fb * lift
+				else
+					local lift = 0.06 * t
+					fr, fg, fb = math.min(1, fr + lift), math.min(1, fg + lift), math.min(1, fb + lift)
+				end
+			end
+		end
+		s.normal:SetColor(fr, fg, fb, fa)
+	end
+
+	if s.stroke and self.hasStroke then
+		local sr, sg, sb, sa = sc[1] or 0, sc[2] or 0, sc[3] or 0, (sc[4] ~= nil and sc[4] or 1) * alphaMul
+		if t > 0 and sa > 0 then
+			sr = math.min(1, sr + 0.14 * t)
+			sg = math.min(1, sg + 0.14 * t)
+			sb = math.min(1, sb + 0.14 * t)
+			sa = math.min(1, sa + (1 - sa) * t)
+		end
+		s.stroke:SetColor(sr, sg, sb, sa)
+	end
+end
+
+function PlateMethods:_paint()
+	local pal = Theme.GetActivePalette()
+	local isLight = (pal.mode == "light")
+	local isCustom = (not self._isBadge) and Theme.IsCustomSkin()
+	local effVariant = self._readableDisabled and not self.enabled and "secondary" or self.variant
+	local fc, sc, wantStroke
+
+	if self._subTabManaged then
+		fc = { 0, 0, 0, 0 }
+		sc = { 0, 0, 0, 0 }
+		wantStroke = false
+	elseif isCustom then
+		fc, sc, _, wantStroke = customButtonPalette(effVariant, self.active, pal, self._withBorder)
+	else
+		wantStroke = self._withBorder or (self._primaryRim and effVariant == "primary")
+		fc, sc = buttonPalette(effVariant, self.active, pal, wantStroke)
+	end
+
+	local needFill = (fc[4] == nil or fc[4] > 0) and not self._subTabManaged
+	local s
+	if self._dualShape then
+		if isCustom then
+			if not self._skinSurf then
+				self._skinSurf = makePlateSurf(self._btn, false, self._customC, needFill, wantStroke)
+			else
+				if needFill and not self._skinSurf.normal then
+					self._skinSurf.normal = Theme.RoundRect(self._btn, self._btn, "BACKGROUND", 0, self._customC, 0, 1, 1, 1, 1, Theme.ASSETS.glass_r8_fill)
+				end
+				if wantStroke and not self._skinSurf.stroke then
+					self._skinSurf.stroke = Theme.RoundRect(self._btn, self._btn, "BORDER", 0, self._customC, 0, 1, 1, 1, 1, Theme.ASSETS.glass_r8_stroke)
+				end
+			end
+			s = self._skinSurf
+			setPlateSurfShown(self._stdSurf, false, false, false, false)
+			setPlateSurfShown(self._skinSurf, true, needFill, wantStroke, self.enabled)
+			self.shape = "glass_r8"
+			self.cornerSize = self._customC
+		else
+			if not self._stdSurf then
+				self._stdSurf = makePlateSurf(self._btn, true, self._stdC, needFill, wantStroke)
+			else
+				if needFill and not self._stdSurf.normal then
+					self._stdSurf.normal = Theme.RoundRect(self._btn, self._btn, "BACKGROUND", 0, self._stdC, 0, 1, 1, 1, 1, Theme.ASSETS.pill_fill)
+				end
+				if wantStroke and not self._stdSurf.stroke then
+					self._stdSurf.stroke = Theme.RoundRect(self._btn, self._btn, "BORDER", 0, self._stdC, 0, 1, 1, 1, 1, Theme.ASSETS.pill_stroke)
+				end
+			end
+			s = self._stdSurf
+			setPlateSurfShown(self._skinSurf, false, false, false, false)
+			setPlateSurfShown(self._stdSurf, true, needFill, wantStroke and (self._stdSurf.stroke ~= nil), self.enabled)
+			self.shape = "pill"
+			self.cornerSize = self._stdC
+		end
+	else
+		local targetC = isCustom and self._customC or self._stdC
+		local isPill = self._isBadge and self._wantPillStandard
+		if not self._stdSurf then
+			self._stdSurf = makePlateSurf(self._btn, isPill, targetC, needFill, wantStroke)
+		else
+			if needFill and not self._stdSurf.normal then
+				local fillTex = isPill and Theme.ASSETS.pill_fill or Theme.ASSETS.glass_r8_fill
+				self._stdSurf.normal = Theme.RoundRect(self._btn, self._btn, "BACKGROUND", 0, targetC, 0, 1, 1, 1, 1, fillTex)
+			end
+			if wantStroke and not self._stdSurf.stroke then
+				local strokeTex = isPill and Theme.ASSETS.pill_stroke or Theme.ASSETS.glass_r8_stroke
+				self._stdSurf.stroke = Theme.RoundRect(self._btn, self._btn, "BORDER", 0, targetC, 0, 1, 1, 1, 1, strokeTex)
+			end
+		end
+		s = self._stdSurf
+		if s.normal and s.normal.SetCornerSize then s.normal:SetCornerSize(targetC) end
+		if s.stroke and s.stroke.SetCornerSize then s.stroke:SetCornerSize(targetC) end
+		setPlateSurfShown(s, true, needFill, wantStroke and (s.stroke ~= nil), self.enabled)
+		self.shape = isPill and "pill" or "glass_r8"
+		self.cornerSize = targetC
+	end
+
+	self.isCustom = isCustom
+	self.hasStroke = wantStroke and (s.stroke ~= nil)
+	self._activeSurf = s
+	self.normal = s.normal
+	self.stroke = self.hasStroke and s.stroke or nil
+	self.hover = s.hover
+	self._baseFill[1], self._baseFill[2], self._baseFill[3], self._baseFill[4] = fc[1] or 0, fc[2] or 0, fc[3] or 0, (fc[4] ~= nil) and fc[4] or 1
+	self._baseStroke[1], self._baseStroke[2], self._baseStroke[3], self._baseStroke[4] = sc[1] or 0, sc[2] or 0, sc[3] or 0, (sc[4] ~= nil) and sc[4] or 1
+	self.fillColor = self._baseFill
+	self.strokeColor = self._baseStroke
+
+	if s.hover then
+		if isLight then
+			s.hover:SetColor(0, 0, 0, 0.05)
+		else
+			s.hover:SetColor(1, 1, 1, 0.08)
+		end
+		s.hover:SetShown(self.enabled)
+	end
+	self:_applyVisualState()
+end
+
+function PlateMethods:ApplyHover(t, pressed)
+	self._hoverT = math.max(0, math.min(1, tonumber(t) or 0))
+	self._pressed = pressed and true or false
+	self:_applyVisualState()
+end
+function PlateMethods:SetActive(on)
+	self.active = on and true or false
+	self:_paint()
+end
+function PlateMethods:SetEnabledLook(en)
+	self.enabled = en and true or false
+	if not self.enabled then
+		self._hoverT = 0
+		self._pressed = false
+	end
+	self:_paint()
+end
+function PlateMethods:UpdateTheme()
+	self:_paint()
+end
+
+local PlateMT = { __index = PlateMethods }
+
 local function attachApplePlate(b, h, opts)
 	local variant = resolveButtonVariant(opts)
 	local withBorder = opts.border == true
 	local primaryRim = variant == "primary" and not opts.noSpecular
-	local isPill = (opts.pill == true) or (variant == "primary" and opts.pill ~= false)
-	local c = isPill and math.max(6, math.floor((h or 28) * 0.5)) or math.min(16, math.max(6, math.floor((h or 22) * 0.45)))
-	local fillTex = isPill and Theme.ASSETS.pill_fill or Theme.ASSETS.glass_r8_fill
-	local strokeTex = isPill and Theme.ASSETS.pill_stroke or Theme.ASSETS.glass_r8_stroke
+	local isBadge = (variant == "badge")
+	local subTabManaged = (opts.subTabManaged == true)
+	local wantPillStandard = (opts.pill == true) or (variant == "primary" and opts.pill ~= false)
+	local btnH = h or 22
+	local stdC = wantPillStandard and math.max(6, math.floor((h or 28) * 0.5)) or math.min(16, math.max(6, math.floor(btnH * 0.45)))
+	local customC = math.max(2, math.min(6, math.floor(btnH * 0.35)))
 
-	local normal = Theme.RoundRect(b, b, "BACKGROUND", 0, c, 0, 1, 1, 1, 1, fillTex)
-	local stroke
-	if withBorder or primaryRim then
-		stroke = Theme.RoundRect(b, b, "BORDER", 0, c, 0, 1, 1, 1, 1, strokeTex)
-	end
-	local hover = Theme.RoundRect(b, b, "HIGHLIGHT", 0, c, 0, 1, 1, 1, 0.08, fillTex)
-
-	local p = { active = false, enabled = true, variant = variant }
-	local function paint()
-		local pal = Theme.GetActivePalette()
-		local isLight = (pal.mode == "light")
-		local variant = opts.readableDisabled and not p.enabled and "secondary" or p.variant
-		local fc, sc = buttonPalette(variant, p.active, pal, withBorder or (primaryRim and variant == "primary"))
-		local alphaMul = p.enabled and 1 or 0.45
-		normal:SetColor(fc[1], fc[2], fc[3], (fc[4] or 1) * alphaMul)
-		if stroke then
-			stroke:SetColor(sc[1], sc[2], sc[3], (sc[4] or 1) * alphaMul)
-		end
-		if isLight then
-			hover:SetColor(0, 0, 0, 0.05)
-		else
-			hover:SetColor(1, 1, 1, 0.08)
-		end
-		hover:SetShown(p.enabled)
-	end
-	function p:SetActive(on)
-		self.active = on and true or false
-		paint()
-	end
-	function p:SetEnabledLook(en)
-		self.enabled = en and true or false
-		paint()
-	end
-	function p:UpdateTheme()
-		paint()
-	end
-	paint()
+	local p = setmetatable({
+		_btn = b,
+		_withBorder = withBorder,
+		_primaryRim = primaryRim,
+		_isBadge = isBadge,
+		_subTabManaged = subTabManaged,
+		_wantPillStandard = wantPillStandard,
+		_dualShape = wantPillStandard and not isBadge,
+		_readableDisabled = opts.readableDisabled == true,
+		_stdC = stdC,
+		_customC = customC,
+		active = false,
+		enabled = true,
+		variant = variant,
+		isCustom = false,
+		shape = "glass_r8",
+		cornerSize = customC,
+		hasStroke = false,
+		_hoverT = 0,
+		_pressed = false,
+		_baseFill = { 0, 0, 0, 0 },
+		_baseStroke = { 0, 0, 0, 0 },
+		_activeSurf = nil,
+	}, PlateMT)
+	p:_paint()
 	return p
 end
 
@@ -1725,7 +2499,14 @@ function Theme.SkinButton(b, opts)
 
 	local function syncLabelColor()
 		local pal = Theme.GetActivePalette()
-		local _, _, tc = buttonPalette(plate.variant, plate.active, pal, opts.border == true)
+		local tc
+		if plate.variant ~= "badge" and Theme.IsCustomSkin() then
+			local _, _, ctc = customButtonPalette(plate.variant, plate.active, pal, opts.border == true)
+			tc = ctc
+		else
+			local _, _, stc = buttonPalette(plate.variant, plate.active, pal, opts.border == true)
+			tc = stc
+		end
 		if not plate.enabled then
 			local muted = pal.textMuted
 			if fs.SetTextColor then fs:SetTextColor(muted[1], muted[2], muted[3], opts.readableDisabled and 1 or 0.7) end
@@ -1787,6 +2568,7 @@ function Theme.SkinButton(b, opts)
 	if opts.icon and b.SetText then
 		local origSetText = b.SetText
 		function b:SetText(t)
+			if self._mmReleasePressShift then self._mmReleasePressShift(self) end
 			origSetText(self, t)
 			if fs and fs.SetText then fs:SetText(t) end
 			layoutIconAndText()
@@ -1810,27 +2592,18 @@ function Theme.SkinButton(b, opts)
 		function b:SetEnabled(en)
 			origSetEnabled(self, en)
 			plate:SetEnabledLook(en and true or false)
+			if not en and self._mmResetPressFeedback then
+				self._mmResetPressFeedback(self)
+			end
 			syncLabelColor()
 		end
 	end
 
-	if b.HookScript and not opts.icon then
-		b:HookScript("OnMouseDown", function(self)
-			if not self.IsEnabled or self:IsEnabled() then
-				if opts.dropdown then
-					fs:ClearAllPoints(); fs:SetPoint("LEFT", self, "LEFT", 10, -1); fs:SetPoint("RIGHT", self._mmDropArrow, "LEFT", -3, -1)
-				else
-					fs:ClearAllPoints(); fs:SetPoint("CENTER", 0, -1)
-				end
-			end
-		end)
-		b:HookScript("OnMouseUp", function(self)
-			if opts.dropdown then
-				fs:ClearAllPoints(); fs:SetPoint("LEFT", self, "LEFT", 9, 0); fs:SetPoint("RIGHT", self._mmDropArrow, "LEFT", -4, 0)
-			else
-				fs:ClearAllPoints(); fs:SetPoint("CENTER", 0, 0)
-			end
-		end)
+	if not opts.noPressFeedback and plate.variant ~= "badge" then
+		Theme.AttachButtonPressFeedback(b, {
+			hoverDuration = opts.hoverDuration,
+			pressOffset = opts.pressOffset,
+		})
 	end
 
 	Theme.RegisterWidget(b, function()
@@ -1881,10 +2654,23 @@ function Theme.SkinCheckButton(cb, opts)
 	pill:SetSize(SW_W, SW_H)
 	pill:SetPoint("CENTER", 0, 0)
 	local track = Theme.RoundRect(cb, pill, "ARTWORK", 0, SW_H / 2, 0, 1, 1, 1, 1, PILL_TEX)
+	local trackBorder = Theme.RoundRect(cb, pill, "ARTWORK", 1, SW_H / 2, 0, 1, 1, 1, 0.35, Theme.ASSETS.pill_stroke)
 	local hov = Theme.RoundRect(cb, pill, "HIGHLIGHT", 0, SW_H / 2, 0, 1, 1, 1, 0.08, PILL_TEX)
 	local knob = cb:CreateTexture(nil, "OVERLAY")
 	knob:SetSize(14, 14)
 	setTex(knob, Theme.ASSETS.circle_fill)
+	cb._mmPill = pill
+	cb._mmTrack = track
+	cb._mmTrackBorder = trackBorder
+	cb._mmKnob = knob
+
+	local KNOB_OFF_X = 2
+	local KNOB_ON_X = SW_W - 14 - 2
+	local animKey = {}
+	local curKnobX = nil
+	local curTrackCol = nil
+	local curBorderCol = nil
+	local lastChecked = nil
 
 	local function hideDuplicateLabels(primaryFs)
 		for _, cand in ipairs({ cb.Text, cb.text }) do
@@ -1905,17 +2691,49 @@ function Theme.SkinCheckButton(cb, opts)
 		end
 	end
 
-	local function paint()
+	local function resolveSwitchColors(pal, on, readableDisabled)
+		local isCustom = Theme.IsCustomSkin()
+		local isLight = (pal.mode == "light")
+		local alphaMul = readableDisabled and 0.45 or 1
+		local tr = on and pal.accentGreen or pal.pillTrack
+		local trCol = { tr[1], tr[2], tr[3], (tr[4] or 1) * alphaMul }
+		local bdCol
+		if isCustom then
+			local fb = pal.frameBorder or pal.borderStrong or { 0.83, 0.64, 0.24, 1 }
+			bdCol = { fb[1], fb[2], fb[3], (on and 0.88 or 0.72) * alphaMul }
+		elseif on then
+			local ag = pal.accentGreen
+			bdCol = { ag[1], ag[2], ag[3], (isLight and 0.42 or 0.55) * alphaMul }
+		else
+			local bs = pal.borderStrong or pal.border
+			bdCol = { bs[1], bs[2], bs[3], math.max(isLight and 0.24 or 0.30, bs[4] or 0.28) * alphaMul }
+		end
+		return trCol, bdCol
+	end
+
+	local function applySwitchFrame(xPos, trCol, bdCol)
+		curKnobX = xPos
+		curTrackCol = { trCol[1], trCol[2], trCol[3], trCol[4] }
+		curBorderCol = { bdCol[1], bdCol[2], bdCol[3], bdCol[4] }
+		track:SetColor(trCol[1], trCol[2], trCol[3], trCol[4])
+		trackBorder:SetColor(bdCol[1], bdCol[2], bdCol[3], bdCol[4])
+		if not isProtectedInCombat(cb) then
+			knob:ClearAllPoints()
+			knob:SetPoint("LEFT", pill, "LEFT", xPos, 0)
+		end
+	end
+
+	local function paint(animate)
 		local pal = Theme.GetActivePalette()
 		local on = cb.GetChecked and cb:GetChecked() and true or false
 		local en = (not cb.IsEnabled) or (cb:IsEnabled() and true or false)
-		local tr = on and pal.accentGreen or pal.pillTrack
 		local readableDisabled = opts.readableDisabled and not en
-		local trackAlpha = (tr[4] or 1) * (readableDisabled and 0.45 or 1)
-		track:SetColor(tr[1], tr[2], tr[3], trackAlpha)
+		local targetTr, targetBd = resolveSwitchColors(pal, on, readableDisabled)
+		local targetX = on and KNOB_ON_X or KNOB_OFF_X
+		local stateChanged = (lastChecked ~= nil and lastChecked ~= on)
+		lastChecked = on
+
 		if knob.SetVertexColor then knob:SetVertexColor(1, 1, 1, readableDisabled and 0.45 or 1) end
-		knob:ClearAllPoints()
-		knob:SetPoint(on and "RIGHT" or "LEFT", pill, on and "RIGHT" or "LEFT", on and -2 or 2, 0)
 		if cb.SetAlpha then cb:SetAlpha((en or readableDisabled) and 1 or 0.45) end
 		hov:SetShown(en)
 		local lbl = cb.label or cb.Text or cb.text
@@ -1924,18 +2742,45 @@ function Theme.SkinCheckButton(cb, opts)
 			local tc = readableDisabled and pal.textMuted or (on and pal.text or pal.textSecondary)
 			lbl:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1)
 		end
+
+		local canAnimate = (animate == true)
+			and stateChanged
+			and curKnobX ~= nil
+			and curTrackCol ~= nil
+			and curBorderCol ~= nil
+			and (not cb.IsVisible or cb:IsVisible())
+			and not isProtectedInCombat(cb)
+
+		if canAnimate then
+			local fromX = curKnobX
+			local fromTr = { curTrackCol[1], curTrackCol[2], curTrackCol[3], curTrackCol[4] }
+			local fromBd = { curBorderCol[1], curBorderCol[2], curBorderCol[3], curBorderCol[4] }
+			local trBuf, bdBuf = {}, {}
+			Theme.Animate(animKey, 0.12, nil, function(t)
+				local x = fromX + (targetX - fromX) * t
+				for i = 1, 4 do
+					trBuf[i] = fromTr[i] + (targetTr[i] - fromTr[i]) * t
+					bdBuf[i] = fromBd[i] + (targetBd[i] - fromBd[i]) * t
+				end
+				applySwitchFrame(x, trBuf, bdBuf)
+			end, "easeOut")
+		else
+			Theme.StopAnimation(animKey)
+			applySwitchFrame(targetX, targetTr, targetBd)
+		end
 	end
 
 	local origSetChecked = cb.SetChecked
 	if origSetChecked then
-		function cb:SetChecked(v) origSetChecked(self, v); paint() end
+		function cb:SetChecked(v) origSetChecked(self, v); paint(true) end
 	end
 	local origSetEnabled = cb.SetEnabled
 	if origSetEnabled then
-		function cb:SetEnabled(v) origSetEnabled(self, v); paint() end
+		function cb:SetEnabled(v) origSetEnabled(self, v); paint(false) end
 	end
-	if cb.SetScript then cb:SetScript("PostClick", paint) end
-	if cb.HookScript then cb:HookScript("OnShow", paint) end
+	hookOrSetScript(cb, "PostClick", function() paint(true) end)
+	hookOrSetScript(cb, "OnShow", function() paint(false) end)
+	hookOrSetScript(cb, "OnHide", function() Theme.StopAnimation(animKey) end)
 
 	local fs = cb.label or cb.Text or cb.text
 	hideDuplicateLabels(fs)
@@ -1946,8 +2791,8 @@ function Theme.SkinCheckButton(cb, opts)
 		if fs.SetNonSpaceWrap then fs:SetNonSpaceWrap(false) end
 		Theme.ApplyFont(fs, 12, "regular")
 	end
-	paint()
-	Theme.RegisterWidget(cb, paint)
+	paint(false)
+	Theme.RegisterWidget(cb, function() paint(false) end)
 	return cb
 end
 
@@ -2014,7 +2859,7 @@ function Theme.StyleEditBox(box, opts)
 	return box
 end
 
--- 4px Slim ScrollBar (supports both MinimalScrollBar and UIPanelScrollFrameTemplate)
+-- 4px Slim ScrollBar (supports MinimalScrollBar, UIPanelScrollFrameTemplate, and bare Sliders)
 function Theme.SlimScrollBar(bar)
 	if type(bar) ~= "table" or bar._mmSlim then return bar end
 	bar._mmSlim = true
@@ -2031,10 +2876,15 @@ function Theme.SlimScrollBar(bar)
 		pal = pal or Theme.GetActivePalette()
 		local isLight = (pal.mode == "light")
 		if trkTex and trkTex.SetColorTexture then
-			if isLight then trkTex:SetColorTexture(0, 0, 0, 0.05) else trkTex:SetColorTexture(1, 1, 1, 0.05) end
+			if isLight then trkTex:SetColorTexture(0, 0, 0, 0.06) else trkTex:SetColorTexture(1, 1, 1, 0.06) end
 		end
-		if thTex and thTex.SetColorTexture then
-			if isLight then thTex:SetColorTexture(0, 0, 0, 0.28) else thTex:SetColorTexture(1, 1, 1, 0.28) end
+		if thTex then
+			local r, g, b = isLight and 0 or 1, isLight and 0 or 1, isLight and 0 or 1
+			if thTex.SetColorTexture then
+				thTex:SetColorTexture(r, g, b, 0.45)
+			elseif thTex.SetVertexColor then
+				thTex:SetVertexColor(r, g, b, 0.45)
+			end
 		end
 	end
 
@@ -2056,20 +2906,35 @@ function Theme.SlimScrollBar(bar)
 			thTex:SetPoint("BOTTOM", 0, 0)
 			thTex:SetWidth(4)
 		end
-	elseif bar.GetRegions then
+	elseif bar.GetRegions or bar.GetThumbTexture or bar.SetThumbTexture then
 		local thumb = bar.GetThumbTexture and bar:GetThumbTexture()
-		for _, r in ipairs({ bar:GetRegions() }) do
-			if r ~= thumb and r.GetObjectType and r:GetObjectType() == "Texture" and r.SetAlpha then r:SetAlpha(0) end
+		if not thumb and bar.SetThumbTexture then
+			local created = bar:SetThumbTexture("Interface\\Buttons\\WHITE8X8")
+			thumb = (bar.GetThumbTexture and bar:GetThumbTexture()) or created
 		end
-		trkTex = bar:CreateTexture(nil, "BACKGROUND")
-		trkTex:SetPoint("TOP", 0, 0)
-		trkTex:SetPoint("BOTTOM", 0, 0)
-		trkTex:SetWidth(4)
-		if thumb and thumb.SetColorTexture then
+		if bar.GetRegions then
+			for _, r in ipairs({ bar:GetRegions() }) do
+				if r ~= thumb and r.GetObjectType and r:GetObjectType() == "Texture" and r.SetAlpha then r:SetAlpha(0) end
+			end
+		end
+		if bar.CreateTexture then
+			trkTex = bar:CreateTexture(nil, "BACKGROUND")
+			trkTex:SetPoint("TOP", 0, 0)
+			trkTex:SetPoint("BOTTOM", 0, 0)
+			trkTex:SetWidth(4)
+		end
+		if thumb then
 			thTex = thumb
-			thTex:SetWidth(4)
+			local curH = (thTex.GetHeight and thTex:GetHeight()) or 0
+			if thTex.SetSize then
+				thTex:SetSize(4, math.max(28, curH))
+			elseif thTex.SetWidth then
+				thTex:SetWidth(4)
+			end
 		end
 	end
+	bar._mmTrackTex = trkTex
+	bar._mmThumbTex = thTex
 	paintScroll(Theme.GetMode(), Theme.GetActivePalette())
 	Theme.RegisterWidget(bar, paintScroll)
 	return bar
@@ -2084,22 +2949,30 @@ function Theme.CreateSegmentedControl(parent, items, opts)
 	local pad = opts.padding or 2
 	local gap = opts.gap or 2
 	local fontSize = opts.fontSize or 12
+	local cornerSz = math.max(2, math.min(6, math.floor(height * 0.35)))
+	local thumbCornerSz = math.max(2, math.min(5, math.floor(math.max(8, height - pad * 2) * 0.35)))
 
 	local frame = CreateFrame("Frame", nil, parent)
 	frame:SetHeight(height)
 	local withBorder = (opts.border == true)
 	local track = Theme.NineApple(frame, "pill", "pillTrack", withBorder and "border" or false, { noSpecular = true })
+	local skinTrack = Theme.NineApple(frame, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = cornerSz, noSpecular = true })
+	skinTrack:SetShown(false)
 
 	local thumb = CreateFrame("Frame", nil, frame)
 	if frame.GetFrameLevel and thumb.SetFrameLevel then
 		thumb:SetFrameLevel(frame:GetFrameLevel() + 1)
 	end
 	local thumbBg = Theme.NineApple(thumb, "pill", "pillThumb", false, { noSpecular = true })
+	local skinThumb = Theme.NineApple(thumb, "glass_r8", "pillThumb", "frameBorder", { cornerSize = thumbCornerSz, noSpecular = true })
+	skinThumb:SetShown(false)
 
 	local buttons = {}
 	local ordered = {}
 	local activeKey = opts.activeKey or (items and items[1] and items[1].key)
 	local x = pad
+	local thumbAnimKey = {}
+	local thumbPos = { x = nil, w = nil }
 
 	local ctrl = {
 		frame = frame,
@@ -2107,13 +2980,78 @@ function Theme.CreateSegmentedControl(parent, items, opts)
 		track = track,
 		thumb = thumb,
 		thumbBg = thumbBg,
+		skinTrack = skinTrack,
+		skinThumb = skinThumb,
+		autoFramed = true,
 	}
 
-	local function syncVisuals()
+	local function getButtonGeom(item)
+		local btn = item.button
+		local bx = item.x or pad
+		if btn and btn.GetPoint then
+			local pt, _, _, px = btn:GetPoint(1)
+			if pt and type(px) == "number" then bx = px end
+		end
+		local bw = (btn and btn.GetWidth and btn:GetWidth()) or item.w or 44
+		return bx, bw
+	end
+
+	local function snapThumbToButton(item)
+		if not item or not item.button then return end
+		local bx, bw = getButtonGeom(item)
+		thumbPos.x, thumbPos.w = bx, bw
+		if not isProtectedInCombat(thumb) then
+			thumb:ClearAllPoints()
+			thumb:SetPoint("TOPLEFT", item.button, "TOPLEFT", 0, 0)
+			thumb:SetPoint("BOTTOMRIGHT", item.button, "BOTTOMRIGHT", 0, 0)
+		end
+		thumb:Show()
+	end
+
+	local function positionThumb(activeItem, animate)
+		if not activeItem or not activeItem.button then return end
+		local targetX, targetW = getButtonGeom(activeItem)
+		local canAnimate = (animate == true)
+			and thumbPos.x ~= nil
+			and thumbPos.w ~= nil
+			and (math.abs(thumbPos.x - targetX) > 0.5 or math.abs(thumbPos.w - targetW) > 0.5)
+			and (not frame.IsVisible or frame:IsVisible())
+			and not isProtectedInCombat(thumb)
+
+		if canAnimate then
+			local fromX, fromW = thumbPos.x, thumbPos.w
+			thumb:Show()
+			Theme.Animate(thumbAnimKey, 0.13, nil, function(t)
+				local cx = fromX + (targetX - fromX) * t
+				local cw = fromW + (targetW - fromW) * t
+				thumbPos.x, thumbPos.w = cx, cw
+				if not isProtectedInCombat(thumb) then
+					thumb:ClearAllPoints()
+					thumb:SetPoint("TOPLEFT", frame, "TOPLEFT", cx, -pad)
+					thumb:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", cx, pad)
+					thumb:SetWidth(math.max(1, cw))
+				end
+			end, "easeOut", function()
+				snapThumbToButton(activeItem)
+			end)
+		else
+			Theme.StopAnimation(thumbAnimKey)
+			snapThumbToButton(activeItem)
+		end
+	end
+
+	local function syncVisuals(animate)
 		local pal = Theme.GetActivePalette()
+		local activeItem
+		for _, item in ipairs(ordered) do
+			if item.key == activeKey then activeItem = item end
+		end
+
 		if frame._mmSkinFramed == true then
 			if track and track.SetShown then track:SetShown(false) end
 			if thumbBg and thumbBg.SetShown then thumbBg:SetShown(false) end
+			if skinTrack and skinTrack.SetShown then skinTrack:SetShown(false) end
+			if skinThumb and skinThumb.SetShown then skinThumb:SetShown(false) end
 			for _, item in ipairs(ordered) do
 				local btn = item.button
 				local on = (item.key == activeKey)
@@ -2121,25 +3059,40 @@ function Theme.CreateSegmentedControl(parent, items, opts)
 				if btn._label and btn._label.SetTextColor then
 					btn._label:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1)
 				end
-				if on then
-					thumb:ClearAllPoints()
-					thumb:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
-					thumb:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
-					thumb:Show()
-					if thumb.skinFill and thumb.skinFill.SetShown then
-						thumb.skinFill:SetShown(true)
-					end
+			end
+			if activeItem then
+				positionThumb(activeItem, animate)
+				if thumb.skinFill and thumb.skinFill.SetShown then
+					thumb.skinFill:SetShown(true)
 				end
 			end
 			return
 		end
-		if track and track.SetShown then track:SetShown(true) end
-		if thumbBg and thumbBg.SetShown then thumbBg:SetShown(true) end
-		track:SetFill(pal.pillTrack[1], pal.pillTrack[2], pal.pillTrack[3], pal.pillTrack[4] or 1)
-		if track.stroke then
-			track:SetStroke(pal.border[1], pal.border[2], pal.border[3], pal.border[4] or 1)
+
+		local isCustom = Theme.IsCustomSkin()
+		if isCustom then
+			if track and track.SetShown then track:SetShown(false) end
+			if thumbBg and thumbBg.SetShown then thumbBg:SetShown(false) end
+			local fb = pal.frameBorder or pal.borderStrong
+			local trFill = (Theme.GetSkin() == "goblin") and { 0.04, 0.11, 0.07, 0.94 } or { pal.cardAltBg[1], pal.cardAltBg[2], pal.cardAltBg[3], 0.94 }
+			skinTrack:SetFill(trFill[1], trFill[2], trFill[3], trFill[4])
+			skinTrack:SetStroke(fb[1], fb[2], fb[3], 0.85)
+			skinTrack:SetShown(true)
+			skinThumb:SetFill(pal.pillThumb[1], pal.pillThumb[2], pal.pillThumb[3], math.max(0.94, pal.pillThumb[4] or 0.96))
+			skinThumb:SetStroke(fb[1], fb[2], fb[3], 0.92)
+			skinThumb:SetShown(true)
+		else
+			if skinTrack and skinTrack.SetShown then skinTrack:SetShown(false) end
+			if skinThumb and skinThumb.SetShown then skinThumb:SetShown(false) end
+			if track and track.SetShown then track:SetShown(true) end
+			if thumbBg and thumbBg.SetShown then thumbBg:SetShown(true) end
+			track:SetFill(pal.pillTrack[1], pal.pillTrack[2], pal.pillTrack[3], pal.pillTrack[4] or 1)
+			if track.stroke then
+				track:SetStroke(pal.border[1], pal.border[2], pal.border[3], pal.border[4] or 1)
+			end
+			thumbBg:SetFill(pal.pillThumb[1], pal.pillThumb[2], pal.pillThumb[3], pal.pillThumb[4] or 1)
 		end
-		thumbBg:SetFill(pal.pillThumb[1], pal.pillThumb[2], pal.pillThumb[3], pal.pillThumb[4] or 1)
+
 		for _, item in ipairs(ordered) do
 			local btn = item.button
 			local on = (item.key == activeKey)
@@ -2147,12 +3100,9 @@ function Theme.CreateSegmentedControl(parent, items, opts)
 			if btn._label and btn._label.SetTextColor then
 				btn._label:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1)
 			end
-			if on then
-				thumb:ClearAllPoints()
-				thumb:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
-				thumb:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
-				thumb:Show()
-			end
+		end
+		if activeItem then
+			positionThumb(activeItem, animate)
 		end
 	end
 
@@ -2164,18 +3114,21 @@ function Theme.CreateSegmentedControl(parent, items, opts)
 			key, silent = arg1, arg2
 		end
 		if key == nil then return end
+		local changed = (key ~= activeKey)
 		activeKey = key
-		syncVisuals()
+		syncVisuals(changed and not silent)
 		if not silent and opts.onChange then
 			opts.onChange(key)
 		end
 	end
 	-- Support both dot and colon call syntax safely
 	function ctrl:UpdateTheme()
-		syncVisuals()
+		syncVisuals(false)
 	end
 
-	for i, def in ipairs(items or {}) do
+	local itemList = items or {}
+	local tabPadX = opts.tabPadX or 24
+	for i, def in ipairs(itemList) do
 		local b = CreateFrame("Button", nil, frame)
 		if frame.GetFrameLevel and b.SetFrameLevel then
 			b:SetFrameLevel(frame:GetFrameLevel() + 2)
@@ -2189,22 +3142,24 @@ function Theme.CreateSegmentedControl(parent, items, opts)
 		b._label = fs
 
 		local strW = (fs.GetStringWidth and fs:GetStringWidth()) or (#(def.label or "") * 6.5)
-		local bw = def.width or math.max(44, math.ceil(strW) + 28)
+		local measuredW = math.ceil(strW) + (def.width and tabPadX or 28)
+		local bw = def.width and math.max(def.width, measuredW) or math.max(48, measuredW)
 		b:SetSize(bw, height - pad * 2)
 		b:SetPoint("LEFT", frame, "LEFT", x, 0)
-		if i > 1 then x = x + gap end
+		local bx = x
 		local key = def.key
 		b:SetScript("OnClick", function()
 			ctrl.SetActive(key, false)
 		end)
 		buttons[key] = b
-		ordered[#ordered + 1] = { key = key, button = b }
-		x = x + bw + (i < #(items or {}) and gap or 0)
+		ordered[#ordered + 1] = { key = key, button = b, x = bx, w = bw }
+		x = x + bw + (i < #itemList and gap or 0)
 	end
 
 	frame:SetWidth(math.max(48, x + pad))
-	syncVisuals()
-	Theme.RegisterWidget(ctrl, function() syncVisuals() end)
+	hookOrSetScript(frame, "OnHide", function() Theme.StopAnimation(thumbAnimKey) end)
+	syncVisuals(false)
+	Theme.RegisterWidget(ctrl, function() syncVisuals(false) end)
 	return ctrl
 end
 
@@ -2405,6 +3360,178 @@ function Theme.CreateTrafficLights(parent, onClose, onMin, onMax)
 	frame:SetScript("OnEnter", function() out.SetHovered(true) end)
 	frame:SetScript("OnLeave", function() out.SetHovered(isClusterMouseOver()) end)
 	return out
+end
+
+-- Shared 26x26 glass_r8 window control button with vector glyphs (minimize/maximize) & monochrome icons (close/gear/lock)
+function Theme.CreateWindowControlButton(parent, kind, opts)
+	opts = opts or {}
+	local k = type(kind) == "string" and kind:lower() or "close"
+	if k == "min" then k = "minimize"
+	elseif k == "max" or k == "zoom" then k = "maximize"
+	elseif k == "gear" then k = "settings"
+	elseif k == "lock" then k = "pin" end
+
+	local w = opts.width or opts.size or 26
+	local h = opts.height or opts.size or 26
+	local cornerSz = math.max(2, math.min(6, math.floor(h * 0.35)))
+
+	local b = CreateFrame("Button", opts.name, parent)
+	b:SetSize(w, h)
+	b.kind = k
+	b.accessibilityLabel = opts.label or (k == "close" and "Close" or (k == "minimize" and "Minimize" or (k == "maximize" and "Toggle Full Window" or k)))
+
+	local plate = Theme.NineApple(b, "glass_r8", "pillTrack", "borderStrong", { cornerSize = cornerSz, noSpecular = true })
+	b.plate = plate
+
+	local glyphParts = {}
+	local glyphTex
+	local glyphFrame
+	if k == "minimize" then
+		local bar = b:CreateTexture(nil, "OVERLAY", nil, 2)
+		bar:SetSize(10, 2)
+		bar:SetPoint("CENTER", b, "CENTER", 0, 0)
+		glyphParts[1] = bar
+		b.glyph = bar
+	elseif k == "maximize" then
+		glyphFrame = CreateFrame("Frame", nil, b)
+		glyphFrame:SetSize(9, 9)
+		glyphFrame:SetPoint("CENTER", b, "CENTER", 0, 0)
+		local top = glyphFrame:CreateTexture(nil, "OVERLAY", nil, 2)
+		top:SetSize(9, 2); top:SetPoint("TOPLEFT", 0, 0)
+		local bot = glyphFrame:CreateTexture(nil, "OVERLAY", nil, 2)
+		bot:SetSize(9, 1.5); bot:SetPoint("BOTTOMLEFT", 0, 0)
+		local lef = glyphFrame:CreateTexture(nil, "OVERLAY", nil, 2)
+		lef:SetSize(1.5, 9); lef:SetPoint("TOPLEFT", 0, 0)
+		local rig = glyphFrame:CreateTexture(nil, "OVERLAY", nil, 2)
+		rig:SetSize(1.5, 9); rig:SetPoint("TOPRIGHT", 0, 0)
+		glyphParts = { top, bot, lef, rig }
+		b.glyph = glyphFrame
+	else
+		glyphTex = b:CreateTexture(nil, "OVERLAY", nil, 2)
+		local iconSz = opts.iconSize or (k == "close" and 11 or 12)
+		glyphTex:SetSize(iconSz, iconSz)
+		glyphTex:SetPoint("CENTER", b, "CENTER", 0, 0)
+		local iconName = (k == "settings" and "icon_gear") or (k == "pin" and "icon_lock") or "icon_close"
+		setTex(glyphTex, resolveIconPath(opts.icon or iconName))
+		b.glyph = glyphTex
+	end
+
+	local baseFill = { 0.24, 0.04, 0.08, 0.94 }
+	local baseStroke = { 0.78, 0.56, 0.20, 0.88 }
+	local curHoverT = 0
+	local curPressed = false
+
+	local function applyColors()
+		local isLight = (Theme.GetMode() == "light")
+		local fr, fg, fb, fa = baseFill[1], baseFill[2], baseFill[3], baseFill[4] or 0.94
+		local sr, sg, sb, sa = baseStroke[1], baseStroke[2], baseStroke[3], baseStroke[4] or 0.85
+		if curPressed then
+			local dim = isLight and 0.90 or 0.84
+			fr, fg, fb = fr * dim, fg * dim, fb * dim
+		elseif curHoverT > 0 then
+			if k == "close" then
+				fr = math.min(1, fr + (0.68 - fr) * 0.45 * curHoverT)
+				fg = fg + (0.12 - fg) * 0.35 * curHoverT
+				fb = fb + (0.16 - fb) * 0.35 * curHoverT
+			elseif isLight then
+				fr, fg, fb = fr * (1 - 0.06 * curHoverT), fg * (1 - 0.06 * curHoverT), fb * (1 - 0.06 * curHoverT)
+			else
+				fr, fg, fb = math.min(1, fr + 0.08 * curHoverT), math.min(1, fg + 0.08 * curHoverT), math.min(1, fb + 0.08 * curHoverT)
+			end
+		end
+		plate:SetFill(fr, fg, fb, fa)
+		if curHoverT > 0 then
+			sr = math.min(1, sr + 0.14 * curHoverT)
+			sg = math.min(1, sg + 0.14 * curHoverT)
+			sb = math.min(1, sb + 0.14 * curHoverT)
+			sa = math.min(1, sa + (1 - sa) * curHoverT)
+		end
+		plate:SetStroke(sr, sg, sb, sa)
+	end
+
+	local function paint()
+		local pal = Theme.GetActivePalette()
+		local isCustom = Theme.IsCustomSkin()
+		local skinKey = Theme.GetSkin()
+		if opts.fill then
+			baseFill = { opts.fill[1], opts.fill[2], opts.fill[3], opts.fill[4] or 0.94 }
+		elseif isCustom then
+			if skinKey == "goblin" then
+				baseFill = { 0.24, 0.04, 0.08, 0.94 }
+			else
+				local ca = pal.cardAltBg or pal.toolbarBg
+				baseFill = { ca[1], ca[2], ca[3], 0.94 }
+			end
+		else
+			local pt = pal.pillTrack
+			baseFill = { pt[1], pt[2], pt[3], pt[4] or 0.12 }
+		end
+		if opts.stroke then
+			baseStroke = { opts.stroke[1], opts.stroke[2], opts.stroke[3], opts.stroke[4] or 0.88 }
+		elseif isCustom then
+			local fb = pal.frameBorder or pal.borderStrong
+			baseStroke = { fb[1], fb[2], fb[3], 0.86 }
+		else
+			local bs = pal.borderStrong or pal.border
+			baseStroke = { bs[1], bs[2], bs[3], bs[4] or 0.25 }
+		end
+		local gc = opts.glyphColor or pal.text
+		if glyphTex and glyphTex.SetVertexColor then
+			glyphTex:SetVertexColor(gc[1], gc[2], gc[3], gc[4] or 1)
+		end
+		for i = 1, #glyphParts do
+			local part = glyphParts[i]
+			if part.SetColorTexture then
+				part:SetColorTexture(gc[1], gc[2], gc[3], gc[4] or 1)
+			elseif part.SetVertexColor then
+				part:SetVertexColor(gc[1], gc[2], gc[3], gc[4] or 1)
+			end
+		end
+		applyColors()
+	end
+
+	function b:UpdateTheme()
+		paint()
+	end
+
+	if type(opts.onClick) == "function" then
+		b:SetScript("OnClick", opts.onClick)
+	elseif k == "close" and parent then
+		b:SetScript("OnClick", function()
+			local target = opts.target or (parent.GetParent and parent:GetParent()) or parent
+			if target and target.Hide then target:Hide() end
+		end)
+	end
+
+	if opts.tooltip ~= false then
+		local tipText = (type(opts.tooltip) == "string") and opts.tooltip or b.accessibilityLabel
+		hookOrSetScript(b, "OnEnter", function(self)
+			if GameTooltip and tipText and tipText ~= "" then
+				GameTooltip:SetOwner(self, opts.tooltipAnchor or "ANCHOR_BOTTOM")
+				GameTooltip:SetText(tipText)
+				if Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
+				GameTooltip:Show()
+			end
+		end)
+		hookOrSetScript(b, "OnLeave", function()
+			if GameTooltip_Hide then GameTooltip_Hide() elseif GameTooltip then GameTooltip:Hide() end
+		end)
+	end
+
+	Theme.AttachButtonPressFeedback(b, {
+		target = b.glyph,
+		hoverDuration = opts.hoverDuration or 0.10,
+		pressOffset = opts.pressOffset or 1,
+		onHover = function(_, t, pressed)
+			curHoverT = t
+			curPressed = pressed and true or false
+			applyColors()
+		end,
+	})
+
+	paint()
+	Theme.RegisterWidget(b, paint)
+	return b
 end
 
 local function badgeColors(variant, pal)
@@ -3178,7 +4305,11 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 		ddMenu.rows = {}
 
 		ddCatcher:SetScript("OnClick", function() ddMenu:Hide() end)
-		ddMenu:SetScript("OnHide", function() ddCatcher:Hide() end)
+		ddMenu:SetScript("OnHide", function()
+			Theme.StopAnimation(ddMenu)
+			if ddMenu.SetAlpha then ddMenu:SetAlpha(1) end
+			ddCatcher:Hide()
+		end)
 	end
 
 	if ddMenu:IsShown() and ddMenu.owner == owner then
@@ -3270,10 +4401,35 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 	ddMenu:ClearAllPoints()
 	ddMenu:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -4)
 	ddMenu.owner = owner
+	if ddMenu._appleBg then
+		local pal = Theme.GetActivePalette()
+		if Theme.IsCustomSkin() then
+			local bg = pal.cardBg or pal.toolbarBg
+			local fb = pal.frameBorder or pal.borderStrong
+			ddMenu._appleBg:SetFill(bg[1], bg[2], bg[3], 0.97)
+			ddMenu._appleBg:SetStroke(fb[1], fb[2], fb[3], 0.90)
+		else
+			ddMenu._appleBg:UpdateTheme()
+		end
+	end
 	ddCatcher:Show()
+	if ddMenu.SetAlpha then ddMenu:SetAlpha(0) end
 	ddMenu:Show()
+	Theme.Animate(ddMenu, 0.11, { 0, 1 }, function(alpha)
+		if ddMenu.SetAlpha then ddMenu:SetAlpha(alpha) end
+	end, "easeOut")
 	Theme.RegisterWidget(ddMenu, function()
-		if ddMenu._appleBg then ddMenu._appleBg:UpdateTheme() end
+		if ddMenu._appleBg then
+			local pal = Theme.GetActivePalette()
+			if Theme.IsCustomSkin() then
+				local bg = pal.cardBg or pal.toolbarBg
+				local fb = pal.frameBorder or pal.borderStrong
+				ddMenu._appleBg:SetFill(bg[1], bg[2], bg[3], 0.97)
+				ddMenu._appleBg:SetStroke(fb[1], fb[2], fb[3], 0.90)
+			else
+				ddMenu._appleBg:UpdateTheme()
+			end
+		end
 		if ddMenu:IsShown() then syncRowStates() end
 	end)
 end
@@ -3900,36 +5056,156 @@ end
 
 function Theme.CreateSubTabBar(parent, defs, onSelect)
 	local bar = CreateFrame("Frame", nil, parent)
-	bar:SetHeight(26)
-	Theme.NineApple(bar, "glass_r8", "pillTrack", false, { noSpecular = true })
+	local barH = 26
+	bar:SetHeight(barH)
+	local trackStd = Theme.NineApple(bar, "glass_r8", "pillTrack", false, { cornerSize = 6, noSpecular = true })
+	local trackSkin = Theme.NineApple(bar, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 6, noSpecular = true })
+	trackSkin:SetShown(false)
+
+	local thumb = CreateFrame("Frame", nil, bar)
+	if bar.GetFrameLevel and thumb.SetFrameLevel then
+		thumb:SetFrameLevel(bar:GetFrameLevel() + 1)
+	end
+	thumb:Hide()
+	local thumbStd = Theme.NineApple(thumb, "pill", "pillThumb", false, { noSpecular = true })
+	local thumbSkin = Theme.NineApple(thumb, "glass_r8", "pillThumb", "frameBorder", { cornerSize = 5, noSpecular = true })
+	thumbSkin:SetShown(false)
+
 	bar.buttons = {}
+	bar.trackStd = trackStd
+	bar.trackSkin = trackSkin
+	bar.thumb = thumb
+	bar.thumbStd = thumbStd
+	bar.thumbSkin = thumbSkin
+
+	local ordered = {}
+	local byKey = {}
+	local thumbAnimKey = {}
+	local thumbPos = { x = nil, w = nil }
 	local x = 4
+	local padX = 22
 	for _, d in ipairs(defs or {}) do
-		local w = d.width or 118
-		local b = Theme.CreatePlateButton(bar, d.label, w, 20, { fontSize = 11, variant = "ghost", pill = true })
+		local initW = d.width or 118
+		local b = Theme.CreatePlateButton(bar, d.label, initW, 20, { fontSize = Theme.TYPE_SCALE.body, variant = "ghost", pill = true, subTabManaged = true })
+		if bar.GetFrameLevel and b.SetFrameLevel then
+			b:SetFrameLevel(bar:GetFrameLevel() + 2)
+		end
+		local lbl = b._mmLabel or b.fs
+		local strW = (lbl and lbl.GetStringWidth and lbl:GetStringWidth()) or (#(tostring(d.label or "")) * 6)
+		local measuredW = math.ceil(strW) + padX
+		local w = d.width and math.max(d.width, measuredW) or math.max(60, measuredW)
+		b:SetWidth(w)
 		b:SetPoint("LEFT", bar, "LEFT", x, 0)
+		local bx = x
 		local key = d.key
 		b:SetScript("OnClick", function()
 			if onSelect then onSelect(key) end
 		end)
 		if d.hint then
-			b:SetScript("OnEnter", function(self)
-				GameTooltip:SetOwner(self, "ANCHOR_TOP")
-				GameTooltip:AddLine(d.label, 1, 1, 1)
-				GameTooltip:AddLine(d.hint, 0.85, 0.85, 0.88, true)
-				GameTooltip:Show()
+			hookOrSetScript(b, "OnEnter", function(self)
+				if GameTooltip then
+					GameTooltip:SetOwner(self, "ANCHOR_TOP")
+					GameTooltip:AddLine(d.label, 1, 1, 1)
+					GameTooltip:AddLine(d.hint, 0.85, 0.85, 0.88, true)
+					if Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
+					GameTooltip:Show()
+				end
 			end)
-			b:SetScript("OnLeave", GameTooltip_Hide)
+			hookOrSetScript(b, "OnLeave", function()
+				if GameTooltip_Hide then GameTooltip_Hide() elseif GameTooltip then GameTooltip:Hide() end
+			end)
 		end
 		bar.buttons[key] = b
+		local entry = { key = key, button = b, x = bx, w = w }
+		ordered[#ordered + 1] = entry
+		byKey[key] = entry
 		x = x + w + 4
 	end
+	bar:SetWidth(math.max(48, x))
 	bar.rightStart = x + 6
+
+	local function snapThumb(entry)
+		if not entry or not entry.button then
+			thumb:Hide()
+			return
+		end
+		thumbPos.x, thumbPos.w = entry.x, (entry.button.GetWidth and entry.button:GetWidth()) or entry.w
+		if not isProtectedInCombat(thumb) then
+			thumb:ClearAllPoints()
+			thumb:SetPoint("TOPLEFT", entry.button, "TOPLEFT", 0, 0)
+			thumb:SetPoint("BOTTOMRIGHT", entry.button, "BOTTOMRIGHT", 0, 0)
+		end
+		thumb:Show()
+	end
+
+	local function paintBar()
+		local pal = Theme.GetActivePalette()
+		local isCustom = Theme.IsCustomSkin()
+		if isCustom then
+			trackStd:SetShown(false)
+			local fb = pal.frameBorder or pal.borderStrong
+			local trFill = (Theme.GetSkin() == "goblin") and { 0.04, 0.11, 0.07, 0.94 } or { pal.cardAltBg[1], pal.cardAltBg[2], pal.cardAltBg[3], 0.94 }
+			trackSkin:SetFill(trFill[1], trFill[2], trFill[3], trFill[4])
+			trackSkin:SetStroke(fb[1], fb[2], fb[3], 0.85)
+			trackSkin:SetShown(true)
+			thumbStd:SetShown(false)
+			thumbSkin:SetFill(pal.pillThumb[1], pal.pillThumb[2], pal.pillThumb[3], math.max(0.94, pal.pillThumb[4] or 0.96))
+			thumbSkin:SetStroke(fb[1], fb[2], fb[3], 0.92)
+			thumbSkin:SetShown(true)
+		else
+			trackSkin:SetShown(false)
+			trackStd:SetFill(pal.pillTrack[1], pal.pillTrack[2], pal.pillTrack[3], pal.pillTrack[4] or 1)
+			trackStd:SetShown(true)
+			thumbSkin:SetShown(false)
+			thumbStd:SetFill(pal.pillThumb[1], pal.pillThumb[2], pal.pillThumb[3], pal.pillThumb[4] or 1)
+			thumbStd:SetShown(true)
+		end
+	end
+
 	function bar:SetActiveKey(activeKey)
+		local prevKey = self._activeKey
+		self._activeKey = activeKey
 		for k, btn in pairs(self.buttons) do
 			btn:SetActive(k == activeKey)
 		end
+		local entry = byKey[activeKey]
+		if not entry then
+			Theme.StopAnimation(thumbAnimKey)
+			thumb:Hide()
+			return
+		end
+		local targetX = entry.x
+		local targetW = (entry.button.GetWidth and entry.button:GetWidth()) or entry.w
+		local canAnimate = (prevKey ~= nil and prevKey ~= activeKey)
+			and thumbPos.x ~= nil
+			and thumbPos.w ~= nil
+			and (not bar.IsVisible or bar:IsVisible())
+			and not isProtectedInCombat(thumb)
+		if canAnimate then
+			local fromX, fromW = thumbPos.x, thumbPos.w
+			thumb:Show()
+			Theme.Animate(thumbAnimKey, 0.13, nil, function(t)
+				local cx = fromX + (targetX - fromX) * t
+				local cw = fromW + (targetW - fromW) * t
+				thumbPos.x, thumbPos.w = cx, cw
+				if not isProtectedInCombat(thumb) then
+					thumb:ClearAllPoints()
+					thumb:SetPoint("TOPLEFT", bar, "TOPLEFT", cx, -3)
+					thumb:SetPoint("BOTTOMLEFT", bar, "BOTTOMLEFT", cx, 3)
+					thumb:SetWidth(math.max(1, cw))
+				end
+			end, "easeOut", function()
+				snapThumb(entry)
+			end)
+		else
+			Theme.StopAnimation(thumbAnimKey)
+			snapThumb(entry)
+		end
 	end
+
+	hookOrSetScript(bar, "OnHide", function() Theme.StopAnimation(thumbAnimKey) end)
+	paintBar()
+	Theme.RegisterWidget(bar, paintBar)
 	return bar
 end
 

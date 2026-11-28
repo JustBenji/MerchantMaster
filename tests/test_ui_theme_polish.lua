@@ -1,0 +1,473 @@
+-- UI Theme Polish & Micro-Animations Verification Suite (Lua 5.1)
+local testsDir = (debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./"
+local ns, createdFrames, hostEnv = dofile(testsDir .. "host_fixture.lua")
+local Theme = ns.Theme
+local app = ns.app
+
+local count = 0
+local function check(ok, msg)
+	count = count + 1
+	if not ok then
+		error("UI THEME POLISH FAIL [" .. count .. "]: " .. tostring(msg), 2)
+	end
+end
+
+local function approx(a, b, eps, msg)
+	eps = eps or 0.015
+	check(type(a) == "number" and type(b) == "number" and math.abs(a - b) <= eps,
+		string.format("%s (got %s, expected %s)", tostring(msg), tostring(a), tostring(b)))
+end
+
+local function strip(s)
+	return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+end
+
+local function hexToRgb(hex)
+	return {
+		tonumber(hex:sub(1, 2), 16) / 255,
+		tonumber(hex:sub(3, 4), 16) / 255,
+		tonumber(hex:sub(5, 6), 16) / 255,
+	}
+end
+
+local function srgbToLinear(c)
+	if c <= 0.03928 then return c / 12.92 end
+	return ((c + 0.055) / 1.055) ^ 2.4
+end
+
+local function relLum(rgb)
+	return 0.2126 * srgbToLinear(rgb[1]) + 0.7152 * srgbToLinear(rgb[2]) + 0.0722 * srgbToLinear(rgb[3])
+end
+
+local function contrastRatio(c1, c2)
+	local l1, l2 = relLum(c1), relLum(c2)
+	local hi, lo = math.max(l1, l2), math.min(l1, l2)
+	return (hi + 0.05) / (lo + 0.05)
+end
+
+-- Flush any boot-time animations to start from a clean zero-idle baseline
+Theme.StepAnimations(1.0)
+
+---------------------------------------------------------------------------------------------------
+-- 1. Micro-Animation Engine (Single Shared Ticker, Zero Idle CPU, Interruption, Headless Fallback)
+---------------------------------------------------------------------------------------------------
+do
+	check(type(Theme.Animate) == "function", "Theme.Animate exported")
+	check(type(Theme.StopAnimation) == "function", "Theme.StopAnimation exported")
+	check(type(Theme.GetActiveTweenCount) == "function", "Theme.GetActiveTweenCount exported")
+	check(type(Theme.EASINGS) == "table" and type(Theme.EASINGS.easeOut) == "function", "Theme.EASINGS exported")
+
+	local vals, doneCount = {}, 0
+	Theme.Animate("test_num", 0.10, function() return 0, 100 end, function(v)
+		vals[#vals + 1] = v
+	end, "easeOut", function()
+		doneCount = doneCount + 1
+	end)
+
+	local ticker = Theme.GetAnimationTicker()
+	check(ticker ~= nil and type(ticker:GetScript("OnUpdate")) == "function",
+		"Active tween attaches OnUpdate to single shared ticker frame")
+	check(Theme.GetActiveTweenCount() == 1, "Active tween count is 1 while running")
+
+	-- Halfway step: easeOut should be ahead of linear 50
+	ticker:GetScript("OnUpdate")(ticker, 0.05)
+	check(#vals == 1 and vals[1] > 80 and vals[1] < 100,
+		"easeOut halfway value is snappy (>80, <100), got " .. tostring(vals[1]))
+	check(doneCount == 0 and Theme.GetActiveTweenCount() == 1, "Tween still running at 50ms")
+
+	-- Complete step: finishes cleanly and detaches OnUpdate (zero idle CPU)
+	ticker:GetScript("OnUpdate")(ticker, 0.06)
+	approx(vals[#vals], 100, 1e-6, "Tween snaps to exact end value 100")
+	check(doneCount == 1, "onDone fires once on completion")
+	check(Theme.GetActiveTweenCount() == 0, "Active tween count drops to 0 on completion")
+	check(ticker:GetScript("OnUpdate") == nil, "OnUpdate detaches automatically when active tweens == 0")
+
+	-- Interruption / retargeting on the same key preserves activeCount == 1
+	local curVal, oldDone, newDone = 0, 0, 0
+	Theme.Animate("retarget_key", 0.20, function() return curVal, 100 end, function(v) curVal = v end, "linear", function() oldDone = oldDone + 1 end)
+	Theme.StepAnimations(0.05)
+	approx(curVal, 25, 0.5, "Linear tween at 25% reaches 25")
+	Theme.Animate("retarget_key", 0.10, function() return curVal, 0 end, function(v) curVal = v end, "linear", function() newDone = newDone + 1 end)
+	check(Theme.GetActiveTweenCount() == 1, "Retargeting same key keeps activeCount == 1")
+	Theme.StepAnimations(0.05)
+	approx(curVal, 12.5, 0.5, "Retargeted tween interpolates smoothly from interrupted value 25 -> 12.5")
+	Theme.StepAnimations(0.06)
+	approx(curVal, 0, 1e-6, "Retargeted tween finishes at 0")
+	check(oldDone == 0 and newDone == 1, "Interrupted tween suppresses stale onDone and runs new onDone")
+	check(Theme.GetActiveTweenCount() == 0 and ticker:GetScript("OnUpdate") == nil, "Ticker detaches after retargeted tween")
+
+	-- RGBA table tweening + StopAnimation
+	local colOut
+	Theme.Animate("color_key", 0.10, { { 0, 0, 0, 0 }, { 1, 0.5, 0.25, 1 } }, function(c) colOut = { c[1], c[2], c[3], c[4] } end, "linear")
+	Theme.StepAnimations(0.05)
+	approx(colOut[1], 0.5, 0.01, "RGBA tween interpolates R")
+	approx(colOut[2], 0.25, 0.01, "RGBA tween interpolates G")
+	Theme.StopAnimation("color_key")
+	check(Theme.GetActiveTweenCount() == 0 and ticker:GetScript("OnUpdate") == nil, "StopAnimation detaches ticker at 0")
+
+	-- Headless Lua 5.1 fallback when GetTime is unavailable
+	local savedGetTime = _G.GetTime
+	_G.GetTime = nil
+	local fbVal, fbDone = 0, false
+	Theme.Animate("headless_key", 0.15, function() return 10, 90 end, function(v) fbVal = v end, function() fbDone = true end)
+	_G.GetTime = savedGetTime
+	approx(fbVal, 90, 1e-6, "Headless fallback without GetTime completes immediately to 90")
+	check(fbDone == true and Theme.GetActiveTweenCount() == 0, "Headless fallback invokes onDone with 0 active tweens")
+end
+
+---------------------------------------------------------------------------------------------------
+-- 2. P0 #2 — Goblin/Baron Tokens & Dark-Skin Muted Contrast (>= 4.85:1)
+---------------------------------------------------------------------------------------------------
+do
+	local gob = Theme.SKIN_PALETTES.goblin
+	check(gob ~= nil, "Goblin skin palette exists")
+	-- Sky #4DC6F7 (0x4d/255=0.302, 0xc6/255=0.776, 0xf7/255=0.969)
+	approx(gob.accentBlue[1], 0x4d / 255, 0.005, "Goblin accentBlue R (#4DC6F7)")
+	approx(gob.accentBlue[2], 0xc6 / 255, 0.005, "Goblin accentBlue G (#4DC6F7)")
+	approx(gob.accentBlue[3], 0xf7 / 255, 0.005, "Goblin accentBlue B (#4DC6F7)")
+	check(gob.hexBlue == "4dc6f7", "Goblin hexBlue is 4dc6f7, got " .. tostring(gob.hexBlue))
+	-- Distinct from accentGreen (#5ff9ad)
+	check(math.abs(gob.accentBlue[3] - gob.accentGreen[3]) > 0.25, "Goblin accentBlue cleanly separated from accentGreen")
+	-- Emerald pillThumb #1E7F4B (0x1e/255=0.118, 0x7f/255=0.498, 0x4b/255=0.294)
+	approx(gob.pillThumb[1], 0x1e / 255, 0.005, "Goblin pillThumb R (#1E7F4B)")
+	approx(gob.pillThumb[2], 0x7f / 255, 0.005, "Goblin pillThumb G (#1E7F4B)")
+	approx(gob.pillThumb[3], 0x4b / 255, 0.005, "Goblin pillThumb B (#1E7F4B)")
+	check(gob.pillThumb[2] > gob.pillThumb[1] * 2, "Goblin pillThumb is emerald, not brown")
+
+	-- Check hexMuted >= 4.85:1 on dark and all 5 Warcraft dark skins
+	local darkPalettes = {
+		{ name = "dark",      pal = Theme.PALETTES.dark },
+		{ name = "goblin",    pal = Theme.SKIN_PALETTES.goblin },
+		{ name = "human",     pal = Theme.SKIN_PALETTES.human },
+		{ name = "night_elf", pal = Theme.SKIN_PALETTES.night_elf },
+		{ name = "orc",       pal = Theme.SKIN_PALETTES.orc },
+		{ name = "undead",    pal = Theme.SKIN_PALETTES.undead },
+	}
+	for _, entry in ipairs(darkPalettes) do
+		local pal = entry.pal
+		local mutedRgb = hexToRgb(pal.hexMuted)
+		local crCard = contrastRatio(mutedRgb, pal.cardBg)
+		local crWin = contrastRatio(mutedRgb, pal.winBg)
+		local crCardRounded = math.floor(crCard * 100 + 0.5) / 100
+		check(crCardRounded >= 4.85, string.format("%s hexMuted (#%s) on cardBg contrast %.3f (%.2f) >= 4.85", entry.name, pal.hexMuted, crCard, crCardRounded))
+		check(crWin >= 4.85, string.format("%s hexMuted (#%s) on winBg contrast %.2f >= 4.85", entry.name, pal.hexMuted, crWin))
+	end
+
+	-- FormatSalesPerDay uses pal.hexMuted for nil/zero (not legacy 6e6b64 / 7a766e)
+	Theme.SetSkin("goblin", true)
+	local sNil = Theme.FormatSalesPerDay(nil)
+	local sZero = Theme.FormatSalesPerDay(0)
+	check(sNil == "|cff" .. gob.hexMuted .. "—|r", "Goblin FormatSalesPerDay(nil) uses pal.hexMuted, got " .. tostring(sNil))
+	check(sZero == "|cff" .. gob.hexMuted .. "0.0|r", "Goblin FormatSalesPerDay(0) uses pal.hexMuted, got " .. tostring(sZero))
+
+	Theme.SetSkin("standard", true)
+	Theme.SetMode("dark", true)
+	check(Theme.FormatSalesPerDay(nil) == "|cff98989d—|r", "Dark FormatSalesPerDay(nil) uses dark hexMuted (#98989d)")
+	check(Theme.FormatSalesPerDay(0) == "|cff98989d0.0|r", "Dark FormatSalesPerDay(0) uses dark hexMuted (#98989d)")
+end
+
+---------------------------------------------------------------------------------------------------
+-- 3. P0 #1 — Skin-Aware Buttons (`attachApplePlate`) & `Theme.AttachButtonPressFeedback`
+---------------------------------------------------------------------------------------------------
+do
+	Theme.SetSkin("goblin", true)
+	local host = CreateFrame("Frame", nil, app.panel)
+	host:SetSize(400, 120)
+
+	local btn = Theme.CreatePlateButton(host, "Scan Market", 120, 24, { pill = true })
+	check(btn._mmPlate ~= nil, "CreatePlateButton exposes _mmPlate")
+	check(btn._mmPlate.isCustom == true and btn._mmPlate.shape == "glass_r8",
+		"Custom skin converts pill=true interactive button to glass_r8")
+	check(btn._mmPlate.cornerSize == math.min(6, math.floor(24 * 0.35)),
+		"Custom skin clamps cornerSize to min(6, floor(h*0.35))=6, got " .. tostring(btn._mmPlate.cornerSize))
+	check(btn._mmPlate.hasStroke == true and btn._mmPlate.stroke ~= nil,
+		"Custom skin enforces mandatory 1px stroke on interactive buttons")
+	check((btn._mmPlate.fillColor[4] or 0) >= 0.90,
+		"Custom skin uses opaque fill (alpha >= 0.90), got " .. tostring(btn._mmPlate.fillColor[4]))
+
+	-- Smaller height button verifies cornerSize clamp math.min(6, math.floor(h * 0.35))
+	local smallBtn = Theme.CreatePlateButton(host, "Go", 48, 16, { pill = true })
+	check(smallBtn._mmPlate.cornerSize == 5,
+		"16px custom skin button clamps cornerSize to floor(16*0.35)=5, got " .. tostring(smallBtn._mmPlate.cornerSize))
+
+	-- Status badge preserves pill even on custom skins
+	local badgeBtn = Theme.CreatePlateButton(host, "Live", 56, 20, { variant = "badge", pill = true })
+	check(badgeBtn._mmPlate.shape == "pill", "variant='badge' retains pill shape on custom skins")
+
+	-- Live skin switch Goblin -> Standard -> Goblin swaps glass_r8 <-> pill cleanly
+	Theme.SetSkin("standard", true)
+	check(btn._mmPlate.isCustom == false and btn._mmPlate.shape == "pill" and btn._mmPlate.hasStroke == false,
+		"Switching to Modern Glass restores borderless pill button")
+	Theme.SetSkin("goblin", true)
+	check(btn._mmPlate.isCustom == true and btn._mmPlate.shape == "glass_r8" and btn._mmPlate.hasStroke == true,
+		"Switching back to Goblin restores framed glass_r8 button")
+
+	-- Press & hover micro-feedback: preserves caller scripts via HookScript
+	local origEnterCalls, origDownCalls = 0, 0
+	local fbBtn = Theme.CreatePlateButton(host, "Post Item", 110, 26, { pill = true })
+	fbBtn:HookScript("OnEnter", function() origEnterCalls = origEnterCalls + 1 end)
+	fbBtn:HookScript("OnMouseDown", function() origDownCalls = origDownCalls + 1 end)
+
+	local _, _, _, restX, restY = fbBtn._mmLabel:GetPoint(1)
+	fbBtn:GetScript("OnMouseDown")(fbBtn, "LeftButton")
+	local _, _, _, downX, downY = fbBtn._mmLabel:GetPoint(1)
+	check(downX == restX and downY == restY - 1,
+		string.format("OnMouseDown shifts label down by 1px (restY=%s, downY=%s)", tostring(restY), tostring(downY)))
+	check(origDownCalls == 1, "HookScript preserves caller OnMouseDown")
+
+	-- Second OnMouseDown while already pressed never double-shifts
+	fbBtn:GetScript("OnMouseDown")(fbBtn, "LeftButton")
+	local _, _, _, downY2 = nil, nil, nil, select(5, fbBtn._mmLabel:GetPoint(1))
+	check(downY2 == restY - 1, "Repeated OnMouseDown does not double-shift label")
+
+	fbBtn:GetScript("OnMouseUp")(fbBtn, "LeftButton")
+	local _, _, _, upX, upY = fbBtn._mmLabel:GetPoint(1)
+	check(upX == restX and upY == restY, "OnMouseUp cleanly restores rest anchor")
+
+	-- Hover brighten & border ease (100ms) + ticker detach
+	local strokeBefore = fbBtn._mmPlate.stroke.pieces[1]._vertexColor[1]
+	fbBtn:GetScript("OnEnter")(fbBtn)
+	check(origEnterCalls == 1, "HookScript preserves caller OnEnter")
+	check(Theme.GetActiveTweenCount() >= 1, "Hover OnEnter starts smooth border/fill ease")
+	Theme.StepAnimations(0.12)
+	local strokeHovered = fbBtn._mmPlate.stroke.pieces[1]._vertexColor[1]
+	check(strokeHovered > strokeBefore + 0.05,
+		string.format("Hover brightens button border (%.3f -> %.3f)", strokeBefore, strokeHovered))
+	check(Theme.GetActiveTweenCount() == 0, "Hover tween completes and detaches OnUpdate")
+
+	fbBtn:GetScript("OnLeave")(fbBtn)
+	Theme.StepAnimations(0.12)
+	local strokeRestored = fbBtn._mmPlate.stroke.pieces[1]._vertexColor[1]
+	approx(strokeRestored, strokeBefore, 0.005, "OnLeave restores base border color")
+	check(Theme.GetActiveTweenCount() == 0, "Leave tween detaches OnUpdate")
+
+	-- Disabled state skips press shift and hover ease
+	fbBtn:SetEnabled(false)
+	fbBtn:GetScript("OnMouseDown")(fbBtn, "LeftButton")
+	check(select(5, fbBtn._mmLabel:GetPoint(1)) == restY, "Disabled button skips 1px press shift")
+	fbBtn:GetScript("OnEnter")(fbBtn)
+	check(Theme.GetActiveTweenCount() == 0, "Disabled button skips hover ease tween")
+	fbBtn:SetEnabled(true)
+
+	-- Combat lockdown safety: protected frame never fails or shifts points in combat
+	local savedCombat = _G.InCombatLockdown
+	_G.InCombatLockdown = function() return true end
+	fbBtn.IsProtected = function() return true end
+	local okCombat, errCombat = pcall(function()
+		fbBtn:GetScript("OnMouseDown")(fbBtn, "LeftButton")
+		fbBtn:GetScript("OnMouseUp")(fbBtn, "LeftButton")
+	end)
+	_G.InCombatLockdown = savedCombat
+	fbBtn.IsProtected = nil
+	check(okCombat, "InCombatLockdown press feedback never throws: " .. tostring(errCombat))
+	check(select(5, fbBtn._mmLabel:GetPoint(1)) == restY, "Protected button never mutates anchors during InCombatLockdown")
+end
+
+---------------------------------------------------------------------------------------------------
+-- 4. P0 #6 & P1 — SlimScrollBar, TYPE_SCALE & ApplyFont, SkinCheckButton, SegmentedControl, SubTabBar
+---------------------------------------------------------------------------------------------------
+do
+	-- SlimScrollBar bare Slider with GetThumbTexture() == nil
+	local bareSlider = CreateFrame("Slider", nil, app.panel)
+	bareSlider._thumb = nil
+	function bareSlider:GetThumbTexture() return self._thumb end
+	function bareSlider:SetThumbTexture(path)
+		local tex = self:CreateTexture(nil, "ARTWORK")
+		tex:SetTexture(path)
+		tex:SetSize(8, 8)
+		self._thumb = tex
+		self._thumbPathSet = path
+		return tex
+	end
+	Theme.SetSkin("goblin", true)
+	Theme.SlimScrollBar(bareSlider)
+	check(bareSlider._thumbPathSet == "Interface\\Buttons\\WHITE8X8",
+		"SlimScrollBar calls SetThumbTexture('Interface\\\\Buttons\\\\WHITE8X8') when thumb is nil")
+	check(bareSlider._mmThumbTex ~= nil and bareSlider._mmThumbTex:GetWidth() == 4 and bareSlider._mmThumbTex:GetHeight() >= 28,
+		"SlimScrollBar sizes created thumb visibly (4px wide, >=28px tall)")
+	approx(bareSlider._mmThumbTex._colorTexture[4], 0.45, 0.005, "SlimScrollBar dark thumb alpha raised to 0.45")
+	Theme.SetSkin("standard", true)
+	Theme.SetMode("light", true)
+	approx(bareSlider._mmThumbTex._colorTexture[4], 0.45, 0.005, "SlimScrollBar light thumb alpha raised to 0.45")
+
+	-- TYPE_SCALE & integer rounding in ApplyFont
+	check(type(Theme.TYPE_SCALE) == "table", "Theme.TYPE_SCALE exported")
+	check(Theme.TYPE_SCALE.micro == 10 and Theme.TYPE_SCALE.body == 11 and Theme.TYPE_SCALE.title == 12
+		and Theme.TYPE_SCALE.heading == 15 and Theme.TYPE_SCALE.kpi == 20,
+		"Theme.TYPE_SCALE matches exact 10/11/12/15/20 5-step scale")
+	local fs = app.panel:CreateFontString(nil, "OVERLAY")
+	Theme.ApplyFont(fs, "kpi", "semibold")
+	check(select(2, fs:GetFont()) == 20, "ApplyFont resolves named TYPE_SCALE token 'kpi' -> 20")
+	Theme.ApplyFont(fs, 10.5, "regular")
+	check(select(2, fs:GetFont()) == 11, "ApplyFont rounds 10.5 -> 11")
+	Theme.ApplyFont(fs, 11.4, "regular")
+	check(select(2, fs:GetFont()) == 11, "ApplyFont rounds 11.4 -> 11")
+	Theme.ApplyFont(fs, 13.6, "semibold")
+	check(select(2, fs:GetFont()) == 14, "ApplyFont rounds 13.6 -> 14")
+
+	-- SkinCheckButton: 1px pill_stroke track border + 120ms sliding knob & track ease
+	Theme.SetSkin("goblin", true)
+	local cb = CreateFrame("CheckButton", nil, app.panel, "UICheckButtonTemplate")
+	cb:SetChecked(false)
+	Theme.SkinCheckButton(cb)
+	check(cb._mmTrackBorder ~= nil and #cb._mmTrackBorder.pieces == 3,
+		"SkinCheckButton attaches 1px pill_stroke 3-slice track border")
+	check(cb._mmTrackBorder.pieces[1]:GetTexture() == Theme.ASSETS.pill_stroke,
+		"SkinCheckButton track border uses Theme.ASSETS.pill_stroke")
+	check(cb._mmTrackBorder.pieces[1]._vertexColor[4] >= 0.5,
+		"SkinCheckButton OFF border is visibly stroked on Goblin skin")
+	local _, _, _, offX = cb._mmKnob:GetPoint(1)
+	approx(offX, 2, 0.01, "SkinCheckButton starts OFF with knob at x=2")
+
+	cb:SetChecked(true)
+	check(Theme.GetActiveTweenCount() >= 1, "Toggling CheckButton starts 120ms knob/track slide tween")
+	Theme.StepAnimations(0.06)
+	local _, _, _, midX = cb._mmKnob:GetPoint(1)
+	check(midX > 2 and midX < 18, "Knob slides smoothly mid-tween (2 < x < 18), got " .. tostring(midX))
+	Theme.StepAnimations(0.08)
+	local _, _, _, onX = cb._mmKnob:GetPoint(1)
+	approx(onX, 18, 0.01, "Knob finishes at x=18 on ON state")
+	check(Theme.GetActiveTweenCount() == 0, "Switch animation detaches OnUpdate at completion")
+
+	-- CreateSegmentedControl: auto-framed on custom skins + GetStringWidth widths + 130ms sliding thumb
+	local seg = Theme.CreateSegmentedControl(app.panel, {
+		{ key = "a", label = "Short" },
+		{ key = "b", label = "Very Long Segment Label" },
+		{ key = "c", label = "Third" },
+	}, { height = 28, activeKey = "a" })
+	check(seg.skinTrack ~= nil and seg.skinThumb ~= nil, "CreateSegmentedControl creates auto-framed custom skin layers")
+	check(seg.skinTrack.fill.pieces[1]:IsShown() and seg.skinTrack.stroke.pieces[1]:IsShown(),
+		"CreateSegmentedControl shows framed glass_r8 track with stroke on Goblin skin")
+	check(not seg.track.fill.pieces[1]:IsShown(), "CreateSegmentedControl hides Modern Glass pill track on Goblin skin")
+	local longBtnW = seg.buttons.b:GetWidth()
+	local longStrW = seg.buttons.b._label:GetStringWidth()
+	check(longBtnW >= longStrW + 24,
+		string.format("SegmentedControl measures GetStringWidth with generous padding (btnW=%s >= strW+24=%s)",
+			tostring(longBtnW), tostring(longStrW + 24)))
+	-- Check sliding thumb animation
+	local startX = select(4, seg.buttons.a:GetPoint(1))
+	local endX = select(4, seg.buttons.b:GetPoint(1))
+	seg:SetActive("b", false)
+	check(Theme.GetActiveTweenCount() >= 1, "SegmentedControl SetActive triggers sliding thumb tween")
+	Theme.StepAnimations(0.06)
+	local _, _, _, slideX = seg.thumb:GetPoint(1)
+	check(slideX > startX and slideX < endX,
+		string.format("SegmentedControl thumb glides between tabs (%s < %s < %s)", tostring(startX), tostring(slideX), tostring(endX)))
+	Theme.StepAnimations(0.10)
+	local finalAnchor, finalRel = seg.thumb:GetPoint(1)
+	check(finalAnchor == "TOPLEFT" and finalRel == seg.buttons.b,
+		"SegmentedControl thumb locks cleanly to active button on completion")
+	check(Theme.GetActiveTweenCount() == 0, "SegmentedControl animation detaches OnUpdate")
+
+	-- Switching to Standard restores Modern Glass pill track on auto-framed segmented control
+	Theme.SetSkin("standard", true)
+	check(seg.track.fill.pieces[1]:IsShown() and not seg.skinTrack.fill.pieces[1]:IsShown(),
+		"SegmentedControl restores Modern Glass pill track on Standard skin")
+
+	-- CreateSubTabBar: auto-framed on custom skins + GetStringWidth widths + 130ms sliding thumb
+	Theme.SetSkin("goblin", true)
+	local subPicked
+	local subBar = Theme.CreateSubTabBar(app.panel, {
+		{ key = "t1", label = "Overview", hint = "Summary metrics" },
+		{ key = "t2", label = "Forged Delivery (Reputation)", hint = "Rep planner" },
+	}, function(k) subPicked = k end)
+	check(subBar.trackSkin.fill.pieces[1]:IsShown() and subBar.trackSkin.stroke.pieces[1]:IsShown(),
+		"CreateSubTabBar auto-frames with glass_r8 + stroke on Goblin skin")
+	local t2W = subBar.buttons.t2:GetWidth()
+	local t2StrW = subBar.buttons.t2._mmLabel:GetStringWidth()
+	check(t2W >= t2StrW + 22, "CreateSubTabBar sizes wide tab from GetStringWidth + generous padding")
+	subBar:SetActiveKey("t1")
+	check(subBar.thumb:IsShown() and select(2, subBar.thumb:GetPoint(1)) == subBar.buttons.t1,
+		"CreateSubTabBar snaps sliding thumb on first SetActiveKey")
+	subBar:SetActiveKey("t2")
+	check(Theme.GetActiveTweenCount() >= 1, "CreateSubTabBar animates thumb slide on tab change")
+	Theme.StepAnimations(0.06)
+	local _, _, _, subSlideX = subBar.thumb:GetPoint(1)
+	check(subSlideX > 4, "CreateSubTabBar thumb slides smoothly mid-tween")
+	Theme.StepAnimations(0.10)
+	check(select(2, subBar.thumb:GetPoint(1)) == subBar.buttons.t2 and Theme.GetActiveTweenCount() == 0,
+		"CreateSubTabBar thumb locks cleanly onto target tab and detaches ticker")
+	subBar.buttons.t2:Click("LeftButton")
+	check(subPicked == "t2", "CreateSubTabBar click handler works")
+end
+
+---------------------------------------------------------------------------------------------------
+-- 5. OpenDropDown 110ms Alpha Ease-In, CreateWindowControlButton & Shared Formatters
+---------------------------------------------------------------------------------------------------
+do
+	-- OpenDropDown 110ms alpha ease-in
+	local ddAnchor = CreateFrame("Button", nil, app.panel)
+	ddAnchor:SetSize(120, 24)
+	Theme.CloseDropDown()
+	local alphas = {}
+	Theme.OpenDropDown(ddAnchor, { { key = "a", label = "Option A" }, { key = "b", label = "Option B" } }, "a", function() end)
+	local dd = Theme.GetDropDownMenu()
+	check(dd ~= nil and dd:IsShown(), "OpenDropDown opens menu")
+	-- Re-open with alpha spy to measure exact 0 -> 1 curve
+	Theme.CloseDropDown()
+	local origSetAlpha = dd.SetAlpha
+	dd.SetAlpha = function(self, a)
+		alphas[#alphas + 1] = a
+		if origSetAlpha then origSetAlpha(self, a) end
+	end
+	Theme.OpenDropDown(ddAnchor, { { key = "a", label = "Option A" }, { key = "b", label = "Option B" } }, "a", function() end)
+	check(alphas[1] == 0 and Theme.GetActiveTweenCount() >= 1, "OpenDropDown starts at alpha 0 and animates")
+	Theme.StepAnimations(0.055)
+	check(alphas[#alphas] > 0.5 and alphas[#alphas] < 1.0,
+		"OpenDropDown mid-ease alpha is smooth easeOut (0.5..1.0), got " .. tostring(alphas[#alphas]))
+	Theme.StepAnimations(0.08)
+	approx(alphas[#alphas], 1.0, 1e-6, "OpenDropDown finishes at alpha 1.0")
+	check(Theme.GetActiveTweenCount() == 0, "OpenDropDown detaches ticker when done")
+	dd.SetAlpha = origSetAlpha
+	Theme.CloseDropDown()
+
+	-- CreateWindowControlButton (close, minimize, maximize, settings)
+	Theme.SetSkin("goblin", true)
+	local clicked = {}
+	local closeCtrl = Theme.CreateWindowControlButton(app.panel, "close", { onClick = function() clicked.close = true end })
+	local minCtrl   = Theme.CreateWindowControlButton(app.panel, "minimize", { onClick = function() clicked.min = true end })
+	local maxCtrl   = Theme.CreateWindowControlButton(app.panel, "maximize", { onClick = function() clicked.max = true end })
+	check(closeCtrl:GetWidth() == 26 and closeCtrl:GetHeight() == 26, "CreateWindowControlButton defaults to 26x26")
+	check(closeCtrl.plate ~= nil and closeCtrl.plate.kind == "glass_r8" and closeCtrl.plate.stroke ~= nil,
+		"CreateWindowControlButton uses framed glass_r8 surface")
+	check(closeCtrl.glyph and closeCtrl.glyph:GetTexture() == Theme.ASSETS.icon_close,
+		"close window control uses icon_close texture")
+	check(minCtrl.glyph and minCtrl.glyph._colorTexture ~= nil,
+		"minimize window control uses vector SetColorTexture bar (not ASCII '-')")
+	check(maxCtrl.glyph and maxCtrl.glyph:GetObjectType() == "Frame" and select("#", maxCtrl.glyph:GetRegions()) == 4,
+		"maximize window control uses 4-bar vector square frame (not ASCII '[]')")
+	for _, b in ipairs({ closeCtrl, minCtrl, maxCtrl }) do
+		for _, r in ipairs({ b:GetRegions() }) do
+			check(r:GetObjectType() ~= "FontString", "Window control uses zero ASCII FontString text")
+		end
+	end
+	closeCtrl:Click("LeftButton")
+	minCtrl:Click("LeftButton")
+	maxCtrl:Click("LeftButton")
+	check(clicked.close and clicked.min and clicked.max, "Window control onClick callbacks fire")
+
+	-- Shared Formatters: thousands commas (2,564g) & FormatSalesPerDay (%.1f)
+	check(strip(Theme.FormatMoneyText(25640000)) == "2,564g 00s",
+		"FormatMoneyText adds thousands commas: got " .. strip(Theme.FormatMoneyText(25640000)))
+	check(strip(Theme.FormatMoneyParts(25641234).text) == "2,564g 12s 34c",
+		"FormatMoneyParts adds thousands commas: got " .. strip(Theme.FormatMoneyParts(25641234).text))
+	check(Theme.FormatGold(25640000, { plain = true }) == "2,564g",
+		"FormatGold formats 2,564g with thousands comma: got " .. tostring(Theme.FormatGold(25640000, { plain = true })))
+	check(Theme.FormatNumber(1234567) == "1,234,567", "Theme.FormatNumber formats thousands commas")
+	check(strip(Theme.FormatSalesPerDay(0.42)) == "0.4", "FormatSalesPerDay(0.42) -> '0.4', got " .. strip(Theme.FormatSalesPerDay(0.42)))
+	check(strip(Theme.FormatSalesPerDay(4.26)) == "4.3", "FormatSalesPerDay(4.26) -> '4.3', got " .. strip(Theme.FormatSalesPerDay(4.26)))
+	check(strip(Theme.FormatSalesPerDay(12.5)) == "12.5", "FormatSalesPerDay(12.5) -> '12.5', got " .. strip(Theme.FormatSalesPerDay(12.5)))
+	check(strip(Theme.FormatSalesPerDay(125.4)) == "125.4", "FormatSalesPerDay(125.4) -> '125.4', got " .. strip(Theme.FormatSalesPerDay(125.4)))
+	check(strip(Theme.FormatSalesPerDay(1540)) == "1.5k", "FormatSalesPerDay(1540) -> '1.5k', got " .. strip(Theme.FormatSalesPerDay(1540)))
+	check(strip(Theme.FormatSalesPerDay(0.02)) == "<0.1", "FormatSalesPerDay(0.02) -> '<0.1', got " .. strip(Theme.FormatSalesPerDay(0.02)))
+	check(strip(Theme.FormatSalesPerDay(0)) == "0.0", "FormatSalesPerDay(0) -> '0.0', got " .. strip(Theme.FormatSalesPerDay(0)))
+	check(strip(Theme.FormatSalesPerDay(nil)) == "—", "FormatSalesPerDay(nil) -> '—', got " .. strip(Theme.FormatSalesPerDay(nil)))
+end
+
+-- Final zero-idle invariant check
+Theme.StepAnimations(1.0)
+local finalTicker = Theme.GetAnimationTicker()
+check(Theme.GetActiveTweenCount() == 0 and (not finalTicker or finalTicker:GetScript("OnUpdate") == nil),
+	"Zero active tweens and detached OnUpdate at suite exit")
+
+print(string.format("UI Theme polish suite: %d assertions passed, 0 failures", count))
