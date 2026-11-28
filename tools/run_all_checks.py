@@ -24,7 +24,10 @@ def find_lua() -> str:
         found = shutil.which(name)
         if found:
             return found
-    for candidate in sorted(Path.home().glob(".vscode/extensions/actboy168.lua-debug-*/runtime/**/lua51/lua.exe")):
+    for candidate in sorted(
+        Path.home().glob(".vscode/extensions/actboy168.lua-debug-*/runtime/**/lua51/lua.exe"),
+        reverse=True,
+    ):
         if candidate.is_file():
             return str(candidate)
     return "lua5.1"
@@ -57,6 +60,7 @@ SUMMARY_TAGS = (
     "PASS LIVE",
     "AUCTION_HOUSE_TESTS:",
     "CONSOLE_TESTS:",
+    "SOUNDS_TESTS:",
     "STANDALONE_GATES:",
     "STANDALONE_FALLBACKS:",
     "WP1 ",
@@ -170,6 +174,7 @@ def main() -> int:
         ("standalone_fallbacks", [LUA, str(TESTS / "test_standalone_fallbacks.lua")], TESTS),
         ("mail_and_logging", [LUA, str(TESTS / "test_mail_and_logging.lua")], TESTS),
         ("console", [LUA, str(TESTS / "test_console.lua")], TESTS),
+        ("sounds", [LUA, str(TESTS / "test_sounds.lua")], TESTS),
         ("ui_theme_polish", [LUA, str(TESTS / "test_ui_theme_polish.lua")], TESTS),
         ("ui_graphs_polish", [LUA, str(TESTS / "test_ui_graphs_polish.lua")], TESTS),
         ("ui_analytics_console_polish", [LUA, str(TESTS / "test_ui_analytics_console_polish.lua")], TESTS),

@@ -279,8 +279,8 @@ do
 	app.togglePanel("console_overview")
 	local bar = Console._state.subTabBar
 	local sysBar = Console._state.systemSubBar
-	assertCheck(bar and #(bar._defs or {}) == 6 and (bar.rightStart or 9999) < 600,
-		"Console consolidates top bar to 6 tabs fitting < 600px (got count="
+	assertCheck(bar and #(bar._defs or {}) == 7 and (bar.rightStart or 9999) < 680,
+		"Console consolidates top bar to 7 tabs fitting < 680px (got count="
 			.. tostring(bar and bar._defs and #bar._defs) .. ", rightStart=" .. tostring(bar and bar.rightStart) .. ")")
 	assertCheck(sysBar and sysBar:IsShown() and #(sysBar._defs or {}) == 4,
 		"System & Data shows 4 inner sub-pills when on console_overview")

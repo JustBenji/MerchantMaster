@@ -20,6 +20,7 @@ Pricing.lua
 Calculators.lua
 Professor_Engine.lua
 UI_Theme.lua
+Sounds.lua
 UI_Window.lua
 UI_AHRefresh.lua
 SellerStats.lua

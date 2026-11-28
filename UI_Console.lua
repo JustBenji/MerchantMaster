@@ -8,7 +8,8 @@
 --   6. Mail                (Saved mail recipients, mailbox quick-pick buttons & safety net)
 --   7. Tooltip Setup       (Item tooltip sections, price format, modifier & live example preview)
 --   8. Addon UI            (Theme/skin, table style & price format switcher with live preview)
---   9. Data & Maintenance  (Two-click cache/ledger cleanup with hover tooltips, CSV export, slash help)
+--   9. Sounds              (Master mute, race/theme voices, gender, Goblin Easter egg & live soundboard)
+--  10. Data & Maintenance  (Two-click cache/ledger cleanup with hover tooltips, CSV export, slash help)
 -- Pure ASCII only (BAD_GLYPHS=0).
 
 local ADDON, ns = ...
@@ -33,6 +34,7 @@ local SUB_TABS = {
 	console_mail = true,
 	console_tooltips = true,
 	console_ui = true,
+	console_sounds = true,
 	console_data = true,
 }
 
@@ -130,6 +132,7 @@ local state = {
 	mailView = nil,
 	tooltipsView = nil,
 	uiView = nil,
+	soundsView = nil,
 	dataView = nil,
 
 	styledCards = {},
@@ -166,6 +169,7 @@ local state = {
 	mailControls = {},
 	tooltipControls = {},
 	uiControls = {},
+	soundControls = {},
 }
 
 ---------------------------------------------------------------------------------------------------
@@ -2565,7 +2569,7 @@ local function buildSettingsView(parent)
 	end
 
 	-- Left card: General, Market & Pricing checkboxes
-	local minimapCheck = addCheck(leftCard, -88, "Show the minimap button",
+	local minimapCheck = addCheck(leftCard, -86, "Show the minimap button",
 		"Minimap Button", {
 			"Shows or hides the MerchantMaster minimap icon (/mm minimap).",
 		},
@@ -2579,7 +2583,7 @@ local function buildSettingsView(parent)
 			end
 		end)
 
-	local autoOpenAhCheck = addCheck(leftCard, -120, "Open automatically with the Auction House",
+	local autoOpenAhCheck = addCheck(leftCard, -114, "Open automatically with the Auction House",
 		"Auto-Open at Auction House", {
 			"When checked, opening the Auction House automatically opens MerchantMaster's main window.",
 		},
@@ -2600,7 +2604,7 @@ local function buildSettingsView(parent)
 			if ns.app and ns.app.ui and ns.app.ui.dashOnboardNoAutoOpenCheck then ns.app.ui.dashOnboardNoAutoOpenCheck:SetChecked(not on) end
 		end)
 
-	addCheck(leftCard, -152, "Deduct 5% Auction House cut from Crafting Profit",
+	addCheck(leftCard, -142, "Deduct 5% Auction House cut from Crafting Profit",
 		"5% AH Cut Deduction", {
 			"Subtracts the standard 5% faction Auction House consignment fee from calculated crafting and resale profits.",
 		},
@@ -2610,7 +2614,7 @@ local function buildSettingsView(parent)
 			if ns.app and ns.app.refresh then ns.app.refresh() end
 		end)
 
-	local coldFilterCheck = addCheck(leftCard, -184, "Leveling guide: Smart filter skips cold items (< 0.05x Hotness)",
+	local coldFilterCheck = addCheck(leftCard, -170, "Leveling guide: Smart filter skips cold items (< 0.05x Hotness)",
 		"Leveling guide: Smart filter skips cold items", {
 			"When checked, Professor Leveling Smart mode skips Cold (< 0.05x Hotness) crafts from AH resale valuation and falls back to Vendor/DE.",
 			"Uncheck to permit a small demand-capped AH resale allowance on Cold leveling crafts.",
@@ -2622,8 +2626,27 @@ local function buildSettingsView(parent)
 			if ns.app and ns.app.refresh then ns.app.refresh() end
 		end)
 
-	local mailShortcutBtn = createButton(leftCard, "Mail Recipients & Safety ->", 210, 24, { variant = "secondary", fontSize = 11 })
-	mailShortcutBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -224)
+	local masterSoundCheck = addCheck(leftCard, -198, "Enable MerchantMaster sounds (Master)",
+		"Master Sound Toggle", {
+			"Turns all MerchantMaster race voice lines and UI sounds on or off.",
+			"Syncs with Blizzard AddOn Settings and Console -> Sounds (/mm sounds).",
+		},
+		function()
+			if ns.Sounds and type(ns.Sounds.IsEnabled) == "function" then
+				return ns.Sounds.IsEnabled() == true
+			end
+			return not (_G.MerchantMasterDB and _G.MerchantMasterDB.soundEnabled == false)
+		end,
+		function(on)
+			if ns.Sounds and type(ns.Sounds.SetEnabled) == "function" then
+				ns.Sounds.SetEnabled(on)
+			else
+				_G.MerchantMasterDB.soundEnabled = on
+			end
+		end)
+
+	local mailShortcutBtn = createButton(leftCard, "Mail Recipients ->", 156, 24, { variant = "secondary", fontSize = 11 })
+	mailShortcutBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -230)
 	mailShortcutBtn:SetScript("OnClick", function()
 		if ns.app and type(ns.app.setTab) == "function" then
 			ns.app.setTab("console_mail")
@@ -2636,8 +2659,8 @@ local function buildSettingsView(parent)
 		"Customize mailbox quick-pick buttons and the unsaved-recipient confirmation popup.",
 	})
 
-	local tooltipShortcutBtn = createButton(leftCard, "Tooltip Setup ->", 156, 24, { variant = "secondary", fontSize = 11 })
-	tooltipShortcutBtn:SetPoint("LEFT", mailShortcutBtn, "RIGHT", 8, 0)
+	local tooltipShortcutBtn = createButton(leftCard, "Tooltip Setup ->", 132, 24, { variant = "secondary", fontSize = 11 })
+	tooltipShortcutBtn:SetPoint("LEFT", mailShortcutBtn, "RIGHT", 6, 0)
 	tooltipShortcutBtn:SetScript("OnClick", function()
 		if ns.app and type(ns.app.setTab) == "function" then
 			ns.app.setTab("console_tooltips")
@@ -2649,11 +2672,24 @@ local function buildSettingsView(parent)
 		"Customize item tooltip sections, price format, modifier key, and preview live examples.",
 	})
 
+	local soundsShortcutBtn = createButton(leftCard, "Sounds ->", 96, 24, { variant = "secondary", fontSize = 11 })
+	soundsShortcutBtn:SetPoint("LEFT", tooltipShortcutBtn, "RIGHT", 6, 0)
+	soundsShortcutBtn:SetScript("OnClick", function()
+		if ns.app and type(ns.app.setTab) == "function" then
+			ns.app.setTab("console_sounds")
+		else
+			UI.Show("console_sounds")
+		end
+	end)
+	attachTooltip(soundsShortcutBtn, "Sounds & Race Voices", {
+		"Configure WoW Classic race voice lines (align with theme or fixed race), gender, UI sounds, and audition the live soundboard.",
+	})
+
 	local leftNote = makeFs(leftCard, 11, "regular", "textSecondary")
 	leftNote:SetPoint("BOTTOMLEFT", leftCard, "BOTTOMLEFT", 14, 14)
 	leftNote:SetPoint("BOTTOMRIGHT", leftCard, "BOTTOMRIGHT", -14, 14)
 	if leftNote.SetWordWrap then leftNote:SetWordWrap(true) end
-	leftNote:SetText("All settings sync with Interface -> AddOns -> MerchantMaster. See 'Addon UI' for themes and table styles, and 'Data & Maintenance' for cleanup actions.")
+	leftNote:SetText("All settings sync with Interface -> AddOns -> MerchantMaster. See 'Addon UI' for themes, 'Sounds' for race voices, and 'Data & Maintenance' for cleanup.")
 
 	-- Right card: Inventory, Character & Item Tooltip checkboxes
 	addCheck(rightCard, -50, "Include items in mail",
@@ -2762,8 +2798,10 @@ local function buildSettingsView(parent)
 		minimapCheck = minimapCheck,
 		autoOpenAhCheck = autoOpenAhCheck,
 		coldFilterCheck = coldFilterCheck,
+		masterSoundCheck = masterSoundCheck,
 		mailShortcutBtn = mailShortcutBtn,
 		tooltipShortcutBtn = tooltipShortcutBtn,
+		soundsShortcutBtn = soundsShortcutBtn,
 		checks = sv.checks,
 	}
 
@@ -2788,10 +2826,13 @@ local function buildSettingsView(parent)
 		local btnW = max(140, floor((leftW - 36) / 2))
 		econBtn:SetWidth(btnW)
 		sourceBtn:SetWidth(max(140, leftW - 36 - btnW))
-		local shortcutSpace = leftW - 36
-		local mailW = min(210, max(160, floor(shortcutSpace * 0.55)))
+		local shortcutSpace = leftW - 40
+		local mailW = min(176, max(142, floor(shortcutSpace * 0.42)))
+		local sndW = min(110, max(86, floor(shortcutSpace * 0.24)))
+		local ttW = min(168, max(118, shortcutSpace - mailW - sndW))
 		mailShortcutBtn:SetWidth(mailW)
-		tooltipShortcutBtn:SetWidth(max(120, min(168, shortcutSpace - mailW)))
+		tooltipShortcutBtn:SetWidth(ttW)
+		soundsShortcutBtn:SetWidth(sndW)
 	end
 
 	function sv.refresh()
@@ -4857,6 +4898,401 @@ local function buildAddonUIView(parent)
 end
 
 ---------------------------------------------------------------------------------------------------
+-- Sub-View 9: Sounds & WoW Race Voices (console_sounds)
+---------------------------------------------------------------------------------------------------
+
+local function buildSoundsView(parent)
+	local frame = CreateFrame("Frame", nil, parent)
+	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -34)
+	frame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+
+	local snd = {
+		frame = frame,
+		modeBtns = {},
+		genderBtns = {},
+		channelBtns = {},
+		previewBtns = {},
+		triggerLines = {},
+	}
+
+	local function S()
+		return type(ns.Sounds) == "table" and ns.Sounds or nil
+	end
+
+	local leftCard = createSurfaceCard(frame, "glass_r12", "cardBg")
+	leftCard:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+	leftCard:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
+	leftCard:SetWidth(500)
+	snd.leftCard = leftCard
+
+	local lTitle = makeFs(leftCard, 13, "semibold", "text")
+	lTitle:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -12)
+	lTitle:SetText("Master & Character Voices")
+
+	local lSep = createSeparator(leftCard)
+	lSep:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 12, -32)
+	lSep:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -12, -32)
+
+	snd.masterCheck = createCheck(leftCard, "Enable MerchantMaster sounds (Master)", 11, function(_, on)
+		if S() and S().SetEnabled then
+			S().SetEnabled(on)
+		elseif _G.MerchantMasterDB then
+			_G.MerchantMasterDB.soundEnabled = on
+			UI.SyncSettings()
+		end
+	end)
+	snd.masterCheck:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -44)
+	attachTooltip(snd.masterCheck, "Master Sound On / Off", {
+		"Turns all MerchantMaster character voice lines and UI sounds on or off.",
+		"Mirrored in Console -> Settings and Blizzard Interface -> AddOns -> MerchantMaster.",
+	})
+
+	snd.voiceCheck = createCheck(leftCard, "Enable character voice lines (open & exit)", 11, function(_, on)
+		if S() and S().SetVoiceEnabled then
+			S().SetVoiceEnabled(on)
+		elseif _G.MerchantMasterDB then
+			_G.MerchantMasterDB.soundVoiceEnabled = on
+			UI.SyncSettings()
+		end
+	end)
+	snd.voiceCheck:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -72)
+	attachTooltip(snd.voiceCheck, "Character Voice Lines", {
+		"Plays WoW Classic Auctioneer & NPC greetings on main window open and farewells on exit (30s cooldown).",
+		"Independent from UI & action sounds so you can keep one on without the other.",
+	})
+
+	local modeHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
+	modeHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -104)
+	modeHdr:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -104)
+	if modeHdr.SetWordWrap then modeHdr:SetWordWrap(false) end
+	modeHdr:SetText("Voice Race Source")
+
+	do
+		local modes = {
+			{ key = "theme", label = "Align with Theme", w = 172, hint = "Automatically matches Goblin, Human, Night Elf, Orc, or Undead voices to your active UI Theme (Modern Glass uses Goblin)." },
+			{ key = "fixed", label = "Fixed Race",       w = 124, hint = "Always use the specific WoW Classic race chosen below regardless of your visual skin." },
+		}
+		local x = 14
+		for _, m in ipairs(modes) do
+			local btn = createButton(leftCard, m.label, m.w, 24, { variant = "secondary", fontSize = 11 })
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", x, -122)
+			x = x + m.w + 8
+			local mKey = m.key
+			btn:SetScript("OnClick", function()
+				if S() and S().SetVoiceMode then S().SetVoiceMode(mKey) end
+				snd.sync()
+			end)
+			attachTooltip(btn, m.label, { m.hint })
+			snd.modeBtns[mKey] = btn
+		end
+	end
+
+	snd.activeVoiceFs = makeFs(leftCard, 11, "regular", "textBlue")
+	snd.activeVoiceFs:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -152)
+	snd.activeVoiceFs:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -152)
+	snd.activeVoiceFs:SetText("Active voice: Goblin (from Goblin theme)")
+
+	local raceBtn = createButton(leftCard, "Fixed Race: Goblin", 240, 24, { dropdown = true, fontSize = 11 })
+	raceBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -172)
+	raceBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	raceBtn:SetScript("OnClick", function(self, mouseBtn)
+		local mod = S()
+		if mouseBtn == "RightButton" then
+			if mod and mod.SetVoiceMode then mod.SetVoiceMode("theme") end
+			snd.sync()
+			return
+		end
+		local T = getTheme()
+		if not (T and type(T.OpenDropDown) == "function") then return end
+		local opts = {}
+		for _, r in ipairs((mod and mod.RACES) or {}) do
+			opts[#opts + 1] = { key = r.key, label = r.label }
+		end
+		local cur = (mod and mod.GetFixedRace and mod.GetFixedRace()) or "goblin"
+		T.OpenDropDown(self, opts, cur, function(pickedKey)
+			if mod then
+				if mod.SetFixedRace then mod.SetFixedRace(pickedKey) end
+				if mod.SetVoiceMode then mod.SetVoiceMode("fixed") end
+			end
+			snd.sync()
+		end, 190)
+	end)
+	attachTooltip(raceBtn, "Choose Fixed Race", {
+		"Select any of the 9 Classic races (Goblin, Human, Night Elf, Orc, Undead, Dwarf, Gnome, Tauren, Troll).",
+		"Picking a race activates Fixed Race mode. Right-click to snap back to Align with Theme.",
+	})
+	snd.raceBtn = raceBtn
+
+	local genderHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
+	genderHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -208)
+	genderHdr:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -208)
+	if genderHdr.SetWordWrap then genderHdr:SetWordWrap(false) end
+	genderHdr:SetText("Voice Gender")
+
+	do
+		local genders = {
+			{ key = "mixed",  label = "Mixed" },
+			{ key = "male",   label = "Male" },
+			{ key = "female", label = "Female" },
+		}
+		for i, g in ipairs(genders) do
+			local btn = createButton(leftCard, g.label, 96, 24, { variant = "secondary", fontSize = 11 })
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 104, -226)
+			local gKey = g.key
+			btn:SetScript("OnClick", function()
+				if S() and S().SetGender then S().SetGender(gKey) end
+				snd.sync()
+			end)
+			attachTooltip(btn, "Voice Gender: " .. g.label, {
+				gKey == "mixed" and "Randomly cycles through both male and female NPC lines without back-to-back repeats."
+					or ("Plays only " .. g.label .. " NPC voice lines for the active race."),
+			})
+			snd.genderBtns[gKey] = btn
+		end
+	end
+
+	snd.pissedCheck = createCheck(leftCard, "Rare Goblin annoyed Easter egg (1 in 100)", 11, function(_, on)
+		if S() and S().SetPissedEnabled then
+			S().SetPissedEnabled(on)
+		elseif _G.MerchantMasterDB then
+			_G.MerchantMasterDB.soundPissedEnabled = on
+			UI.SyncSettings()
+		end
+	end)
+	snd.pissedCheck:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -260)
+	attachTooltip(snd.pissedCheck, "Goblin Annoyed Easter Egg (1 in 100)", {
+		"Uniquely Goblin lines! When active voice is Goblin, gives a rare 1% (1 in 100) encounter on Main Window Open/Exit, Clear Cart, or Crafting.",
+	})
+
+	local pissedHint = makeFs(leftCard, 10, "regular", "textSecondary")
+	pissedHint:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 40, -282)
+	pissedHint:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -282)
+	if pissedHint.SetWordWrap then pissedHint:SetWordWrap(false) end
+	pissedHint:SetText("Goblin-only unique lines; rolls rarely (1/100) on Open, Exit, Clear Cart & Craft.")
+
+	local chanHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
+	chanHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -306)
+	chanHdr:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -306)
+	if chanHdr.SetWordWrap then chanHdr:SetWordWrap(false) end
+	chanHdr:SetText("WoW Sound Channel")
+
+	do
+		local chans = {
+			{ key = "SFX",    label = "SFX",    hint = "Uses WoW Sound Effects slider (default)." },
+			{ key = "Master", label = "Master", hint = "Uses WoW Master volume even if SFX or Dialog is lowered." },
+			{ key = "Dialog", label = "Dialog", hint = "Uses WoW Dialog volume slider." },
+		}
+		for i, ch in ipairs(chans) do
+			local btn = createButton(leftCard, ch.label, 96, 24, { variant = "secondary", fontSize = 11 })
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 104, -324)
+			local cKey = ch.key
+			btn:SetScript("OnClick", function()
+				if S() and S().SetChannel then S().SetChannel(cKey) end
+				snd.sync()
+			end)
+			attachTooltip(btn, "Channel: " .. ch.label, { ch.hint })
+			snd.channelBtns[cKey] = btn
+		end
+	end
+
+	local leftNote = makeFs(leftCard, 10, "regular", "textSecondary")
+	leftNote:SetPoint("BOTTOMLEFT", leftCard, "BOTTOMLEFT", 14, 14)
+	leftNote:SetPoint("BOTTOMRIGHT", leftCard, "BOTTOMRIGHT", -14, 14)
+	if leftNote.SetWordWrap then leftNote:SetWordWrap(true) end
+	leftNote:SetText("Voices start silently after login and limit Open/Exit greetings & farewells to once every 30s so rapid toggles stay pleasant.")
+
+	-- Right Card: UI Sounds & Live Soundboard
+	local rightCard = createSurfaceCard(frame, "glass_r12", "cardBg")
+	rightCard:SetPoint("TOPLEFT", leftCard, "TOPRIGHT", 10, 0)
+	rightCard:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+	snd.rightCard = rightCard
+
+	local rTitle = makeFs(rightCard, 13, "semibold", "text")
+	rTitle:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -12)
+	rTitle:SetText("UI Sounds & Live Soundboard")
+
+	local rSep = createSeparator(rightCard)
+	rSep:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -32)
+	rSep:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -12, -32)
+
+	snd.uiCheck = createCheck(rightCard, "Enable UI & action sounds", 11, function(_, on)
+		if S() and S().SetUiEnabled then
+			S().SetUiEnabled(on)
+		elseif _G.MerchantMasterDB then
+			_G.MerchantMasterDB.soundUiEnabled = on
+			UI.SyncSettings()
+		end
+	end)
+	snd.uiCheck:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -44)
+	attachTooltip(snd.uiCheck, "UI & Action Sounds", {
+		"Subtle clicks on tab switches and Shopping/Disenchant helpers, Stage 2 Collect Refresh click, Clear Cart purse sound, and Collect All / Craft Complete / All Posted coin chimes.",
+	})
+
+	local trigHdr = makeFs(rightCard, 11, "semibold", "textSecondary")
+	trigHdr:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -76)
+	trigHdr:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -76)
+	if trigHdr.SetWordWrap then trigHdr:SetWordWrap(false) end
+	trigHdr:SetText("Sound Triggers (Zero WoW Native Overlap)")
+
+	local trigCard = createSurfaceCard(rightCard, "glass_r8", "cardAltBg")
+	trigCard:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -94)
+	trigCard:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -94)
+	trigCard:SetHeight(124)
+
+	do
+		local trigRows = {
+			"Main Window Open / Exit: Race greeting & farewell (30s cooldown)",
+			"Sidebar Tabs & Helper Windows: Subtle UI tab click",
+			"Collect Refresh & Collect All: Filter click & coin completion chime",
+			"Clear Cart & Crafting: Soft purse / large coin chime + rare Goblin Easter egg",
+			"Skipped Intentionally: Mailbox (native audio), Sniper & Price alerts",
+		}
+		for i, text in ipairs(trigRows) do
+			local y = -10 - (i - 1) * 21
+			local colorKey = (i == #trigRows) and "textSecondary" or "text"
+			local fs = makeFs(trigCard, 11, "regular", colorKey)
+			fs:SetPoint("TOPLEFT", trigCard, "TOPLEFT", 10, y)
+			fs:SetPoint("TOPRIGHT", trigCard, "TOPRIGHT", -10, y)
+			if fs.SetWordWrap then fs:SetWordWrap(false) end
+			fs:SetText(text)
+			snd.triggerLines[i] = fs
+		end
+	end
+
+	local testHdr = makeFs(rightCard, 11, "semibold", "textSecondary")
+	testHdr:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -230)
+	testHdr:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -230)
+	if testHdr.SetWordWrap then testHdr:SetWordWrap(false) end
+	testHdr:SetText("Live Soundboard Preview")
+
+	snd.previewStatusFs = makeFs(rightCard, 11, "regular", "textSecondary")
+	snd.previewStatusFs:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -314)
+	snd.previewStatusFs:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -314)
+	if snd.previewStatusFs.SetWordWrap then snd.previewStatusFs:SetWordWrap(true) end
+	snd.previewStatusFs:SetText("Click any test button above to audition sounds immediately.")
+
+	local function runPreview(fnName, btnKey)
+		local mod = S()
+		if not (mod and type(mod[fnName]) == "function") then return end
+		local ok, playedId, desc = mod[fnName]()
+		if ok then
+			setFsColor(snd.previewStatusFs, getPal().accentGreen or getPal().text)
+			snd.previewStatusFs:SetText(format("Played: %s (#%s) on %s channel.", tostring(desc), tostring(playedId), mod.GetChannel()))
+		elseif desc == "muted" then
+			setFsColor(snd.previewStatusFs, getPal().accentOrange or getPal().textSecondary)
+			snd.previewStatusFs:SetText("Master sounds are muted - enable Master Sound on the left to preview.")
+		else
+			setFsColor(snd.previewStatusFs, getPal().textSecondary)
+			snd.previewStatusFs:SetText("No sound played (check audio device or AddOn state).")
+		end
+	end
+
+	do
+		local tests = {
+			{ key = "greeting", label = "Test Greeting",      fn = "PreviewGreeting",     hint = "Plays a random greeting line for the currently resolved race & gender." },
+			{ key = "farewell", label = "Test Farewell",      fn = "PreviewFarewell",     hint = "Plays a random farewell line for the currently resolved race & gender." },
+			{ key = "pissed",   label = "Test Goblin Pissed", fn = "PreviewGoblinPissed", hint = "Auditions one of the unique Goblin annoyed Easter egg lines directly." },
+			{ key = "ui",       label = "Test UI Click",      fn = "PreviewUiClick",      hint = "Plays the subtle tab/helper UI click sound." },
+		}
+		for i, t in ipairs(tests) do
+			local col = (i - 1) % 2
+			local row = floor((i - 1) / 2)
+			local btn = createButton(rightCard, t.label, 186, 26, { variant = "secondary", fontSize = 11 })
+			btn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14 + col * 196, -(248 + row * 32))
+			local fnName, tKey = t.fn, t.key
+			btn:SetScript("OnClick", function() runPreview(fnName, tKey) end)
+			attachTooltip(btn, t.label, { t.hint })
+			snd.previewBtns[tKey] = btn
+		end
+	end
+
+	local rightNote = makeFs(rightCard, 10, "regular", "textSecondary")
+	rightNote:SetPoint("BOTTOMLEFT", rightCard, "BOTTOMLEFT", 14, 14)
+	rightNote:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -14, 14)
+	if rightNote.SetWordWrap then rightNote:SetWordWrap(true) end
+	rightNote:SetText("Preview buttons bypass cooldowns so you can test any race or gender combination instantly.")
+
+	function snd.sync()
+		local mod = S()
+		local enabled = not mod or mod.IsEnabled()
+		local voiceOn = not mod or mod.IsVoiceEnabled()
+		local uiOn = not mod or mod.IsUiEnabled()
+		local mode = (mod and mod.GetVoiceMode and mod.GetVoiceMode()) or "theme"
+		local fixedRace = (mod and mod.GetFixedRace and mod.GetFixedRace()) or "goblin"
+		local resolvedRace, _, skinKey = "goblin", "theme", "goblin"
+		if mod and mod.GetResolvedRace then
+			resolvedRace, _, skinKey = mod.GetResolvedRace()
+		end
+		local gender = (mod and mod.GetGender and mod.GetGender()) or "mixed"
+		local pissedOn = not mod or mod.IsPissedEnabled()
+		local ch = (mod and mod.GetChannel and mod.GetChannel()) or "SFX"
+
+		if snd.masterCheck.SetChecked then snd.masterCheck:SetChecked(enabled == true) end
+		if snd.voiceCheck.SetChecked then snd.voiceCheck:SetChecked(voiceOn == true) end
+		if snd.pissedCheck.SetChecked then snd.pissedCheck:SetChecked(pissedOn == true) end
+		if snd.uiCheck.SetChecked then snd.uiCheck:SetChecked(uiOn == true) end
+
+		for k, b in pairs(snd.modeBtns) do
+			if b.SetActive then b:SetActive(k == mode) end
+		end
+		for k, b in pairs(snd.genderBtns) do
+			if b.SetActive then b:SetActive(k == gender) end
+		end
+		for k, b in pairs(snd.channelBtns) do
+			if b.SetActive then b:SetActive(k == ch) end
+		end
+
+		local resLabel = (mod and mod.GetRaceLabel and mod.GetRaceLabel(resolvedRace)) or resolvedRace
+		local fixLabel = (mod and mod.GetRaceLabel and mod.GetRaceLabel(fixedRace)) or fixedRace
+		if mode == "theme" then
+			local skinLabel = (skinKey == "night_elf" and "Night Elf")
+				or (skinKey == "standard" and "Modern Glass")
+				or (tostring(skinKey):gsub("^%l", string.upper))
+			snd.activeVoiceFs:SetText(format("Active voice: %s (from %s theme)", resLabel, skinLabel))
+			setButtonLabel(snd.raceBtn, "Pick Fixed Race (" .. fixLabel .. ")")
+		else
+			snd.activeVoiceFs:SetText(format("Active voice: %s (Fixed Race override)", resLabel))
+			setButtonLabel(snd.raceBtn, "Fixed Race: " .. fixLabel)
+		end
+
+		if enabled == true and snd.previewStatusFs and snd.previewStatusFs.GetText then
+			local curStatus = snd.previewStatusFs:GetText() or ""
+			if curStatus:find("Master sounds are muted", 1, true) then
+				snd.previewStatusFs:SetText("Click any test button above to audition sounds immediately.")
+				setFsColor(snd.previewStatusFs, getPal().textSecondary)
+			end
+		end
+	end
+
+	function snd.layout()
+		local w = (frame.GetWidth and frame:GetWidth()) or 1000
+		if w <= 0 then w = 1000 end
+		local leftW = max(440, floor((w - 10) * 0.50))
+		leftCard:SetWidth(leftW)
+		local rightW = max(360, w - 10 - leftW)
+		local pw = max(140, floor((rightW - 36) / 2))
+		local order = { "greeting", "farewell", "pissed", "ui" }
+		for i, k in ipairs(order) do
+			local btn = snd.previewBtns[k]
+			if btn then
+				local col = (i - 1) % 2
+				local row = floor((i - 1) / 2)
+				btn:SetWidth(pw)
+				btn:ClearAllPoints()
+				btn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14 + col * (pw + 8), -(248 + row * 32))
+			end
+		end
+	end
+
+	function snd.refresh()
+		snd.sync()
+	end
+
+	state.soundControls = snd
+	return snd
+end
+
+---------------------------------------------------------------------------------------------------
 -- Sub-View 7: Data & Maintenance (console_data)
 ---------------------------------------------------------------------------------------------------
 
@@ -5141,6 +5577,7 @@ local function buildSubTabBar(root)
 		{ key = "console_mail", label = "Mail", width = 42, hint = "Saved mail recipients, mailbox quick-pick buttons & send safety net" },
 		{ key = "console_tooltips", label = "Tooltip Setup", width = 88, hint = "Customize item tooltip sections, price format & live example preview" },
 		{ key = "console_ui", label = "Addon UI", width = 64, hint = "Window skins, dark/light mode, table styles & price formats with live preview" },
+		{ key = "console_sounds", label = "Sounds", width = 58, hint = "Master sound toggle, theme-aligned race voices, gender & UI sound controls" },
 		{ key = "console_setup2", label = "MerchantMasterSync", width = 132, hint = "MerchantMasterSync desktop app status & setup" },
 		{ key = "console_overview", label = "System & Data", width = 98, hint = "Overview, Database, Perf & Debug, and Data & Maintenance" },
 	}
@@ -5151,6 +5588,9 @@ local function buildSubTabBar(root)
 		{ key = "console_data", label = "Data & Maintenance", width = 126, hint = "Cache clears, Ledger pruning, CSV export & slash commands" },
 	}
 	local function onSelect(key)
+		if ns.Sounds and type(ns.Sounds.OnTabSwitch) == "function" then
+			ns.Sounds.OnTabSwitch()
+		end
 		if ns.app and type(ns.app.setTab) == "function" then
 			ns.app.setTab(key)
 		else
@@ -5228,6 +5668,7 @@ local function ensureBuilt()
 	state.mailView = buildMailView(state.root)
 	state.tooltipsView = buildTooltipsView(state.root)
 	state.uiView = buildAddonUIView(state.root)
+	state.soundsView = buildSoundsView(state.root)
 	state.dataView = buildDataView(state.root)
 	UI.ApplyTheme()
 end
@@ -5279,6 +5720,7 @@ local function viewMap()
 		console_mail = state.mailView,
 		console_tooltips = state.tooltipsView,
 		console_ui = state.uiView,
+		console_sounds = state.soundsView,
 		console_data = state.dataView,
 	}
 end
@@ -5383,6 +5825,8 @@ function UI.ApplyTheme()
 			state.tooltipsView.retheme()
 		elseif state.activeSubTab == "console_ui" and state.uiView and type(state.uiView.sync) == "function" then
 			state.uiView.sync()
+		elseif state.activeSubTab == "console_sounds" and state.soundsView and type(state.soundsView.sync) == "function" then
+			state.soundsView.sync()
 		end
 	end
 end
@@ -5403,6 +5847,9 @@ function UI.SyncSettings()
 	end
 	if state.uiView and type(state.uiView.sync) == "function" then
 		state.uiView.sync()
+	end
+	if state.soundsView and type(state.soundsView.sync) == "function" then
+		state.soundsView.sync()
 	end
 	if state.dataView and type(state.dataView.sync) == "function" then
 		state.dataView.sync()
@@ -5433,6 +5880,7 @@ function UI.Refresh(reason)
 			or state.activeSubTab == "console_mail"
 			or state.activeSubTab == "console_tooltips"
 			or state.activeSubTab == "console_ui"
+			or state.activeSubTab == "console_sounds"
 			or state.activeSubTab == "console_data" then
 			UI.SyncSettings()
 		end

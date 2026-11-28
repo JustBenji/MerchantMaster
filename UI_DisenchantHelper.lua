@@ -1353,10 +1353,14 @@ function DisenchantHelper.Show()
 	if deferFirstOpenInCombat() then return false end
 	local f = ensureBuilt()
 	if not f then return false end
+	local wasShown = f:IsShown() == true
 	state.pendingOpenAfterCombat = false
 	applyWindowPosition(f)
 	f:Show()
 	DisenchantHelper.ScanBags()
+	if not wasShown and ns.Sounds and ns.Sounds.OnHelperOpen then
+		ns.Sounds.OnHelperOpen()
+	end
 	return true
 end
 

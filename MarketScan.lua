@@ -7884,6 +7884,9 @@ do
 				orderFlow.notice = "No matching pending items found at " .. srcLabel .. "."
 				orderFlow.noticeKind = "warning"
 			end
+			if count > 0 and ns.Sounds and ns.Sounds.OnCollectAllDone then
+				ns.Sounds.OnCollectAllDone(count)
+			end
 		elseif reason == "user_stop" then
 			orderFlow.notice = (mode == "item")
 				and ("Stopped collecting " .. tostring(targetName) .. ".")
@@ -9402,15 +9405,31 @@ do
 					end
 					orderFlow.notice = string.format("Finished %s! Next: %s.", tostring(task.name), tostring(nextTask and nextTask.name or ""))
 					orderFlow.noticeKind = "positive"
+					if ns.Sounds and ns.Sounds.OnCraftTaskStep then
+						ns.Sounds.OnCraftTaskStep()
+					end
 				else
 					orderFlow.notice = "All crafting tasks complete!"
 					orderFlow.noticeKind = "positive"
+					if ns.Sounds and ns.Sounds.OnCraftCycleComplete then
+						ns.Sounds.OnCraftCycleComplete()
+					end
 				end
 			else
 				orderFlow.notice = string.format("Finished %s!", tostring(task.name))
 				orderFlow.noticeKind = "positive"
+				if OrderFlow.GetStageStats("craft").complete then
+					if ns.Sounds and ns.Sounds.OnCraftCycleComplete then
+						ns.Sounds.OnCraftCycleComplete()
+					end
+				elseif ns.Sounds and ns.Sounds.OnCraftTaskStep then
+					ns.Sounds.OnCraftTaskStep()
+				end
 			end
 		else
+			if ns.Sounds and ns.Sounds.OnCraftTaskStep then
+				ns.Sounds.OnCraftTaskStep()
+			end
 			local prevBatch = crSt.craftingBatch
 			local compFrac = ((task.neededCrafts or 0) > 0) and (task.completedCrafts / task.neededCrafts) or 0
 			local keepFrac = (prevBatch and prevBatch.taskKey == task.taskKey and safeNumber(prevBatch.lastFrac))
@@ -9736,6 +9755,7 @@ do
 		local idx = index or crSt.activeIndex
 		local task = crSt.tasks[idx]
 		if not task then return false end
+		local wasPending = (task.status ~= "done" and task.status ~= "skipped" and (task.remainingCrafts or 0) > 0)
 		bumpOwnershipRev()
 		if crSt.activeCast and crSt.activeCast.taskKey == task.taskKey then
 			crSt.activeCast = nil
@@ -9752,6 +9772,9 @@ do
 		else
 			orderFlow.notice = "All crafting tasks complete!"
 			orderFlow.noticeKind = "positive"
+			if wasPending and ns.Sounds and ns.Sounds.OnCraftCycleComplete then
+				ns.Sounds.OnCraftCycleComplete()
+			end
 		end
 		notifyOrderFlow()
 		return true
@@ -12340,6 +12363,9 @@ do
 				if atAH() and sl.lastItemInfo then
 					local refreshIdx = (p.itemIndex and sl.items[p.itemIndex]) and p.itemIndex or nil
 					dispatchSellScanInternal(sl.lastItemInfo, refreshIdx, "post_complete_refresh")
+				end
+				if not stayOnItem and not nextIdx and ns.Sounds and ns.Sounds.OnAllPosted then
+					ns.Sounds.OnAllPosted()
 				end
 			end
 		else

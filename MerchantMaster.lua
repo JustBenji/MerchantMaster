@@ -3085,7 +3085,7 @@ end
 function app.syncUiSkinWidgets()
 	updateUiSkinButton(app.ui.uiSkinBtn)
 	updateUiSkinButton(app.ui.optUiSkinBtn)
-	if app.ui.optSlashFs and app.buildSlashHelp then app.ui.optSlashFs:SetText(app.buildSlashHelp()) end
+	if app.refreshOptionsSlashHelp then app.refreshOptionsSlashHelp() end
 	app._lastSkinLayoutSig = nil
 	app._lastLayoutGeomSig = nil
 	if app.refreshSkinLayout then app.refreshSkinLayout(true) end
@@ -4913,6 +4913,7 @@ do
 					if app.toggleShoppingWindow then app.toggleShoppingWindow() end
 				else
 					app.setTab(item.tab)
+					if ns.Sounds and ns.Sounds.OnTabSwitch then ns.Sounds.OnTabSwitch() end
 				end
 			end)
 			ns._mmHostAnim.AttachPressFeedback(btn, { target = btn.labelFs, hoverTex = navHov, hoverAlpha = 0.85, hoverDur = 0.085 })
@@ -5576,7 +5577,7 @@ do
 	end, "Diversify Across Professions", "Prevents a single profession from taking all slots when multiple professions have strong daily sellers.")
 
 	app.ui.clearSpreadQueueBtn = makeSidebarBtn("Clear Shopping List", false, function()
-		if app.clearUnifiedShoppingList then app.clearUnifiedShoppingList() end
+		if app.clearUnifiedShoppingList then app.clearUnifiedShoppingList({ userAction = true }) end
 	end, "Clear Shopping List", "Clears all queued and added items from the unified Shopping List across every screen.")
 
 	app.ui.outlierScopeBtn = makeSidebarDrop(ns.OUTLIER_SCOPES,
@@ -5780,7 +5781,7 @@ do
 	end, "Craftsman's Writ Coin Pouch (Tiered Cashback)", "Turning in a Craftsman's Writ rewards a tiered Coin Pouch: Journeyman (+75 Rep, item 284584) = 35s 36c, Expert (+125 Rep, item 284585) = 74s 80c, Artisan (+200 Rep, item 284586) = 74s 80c. Deducting the Coin Pouch makes many Writs near-zero or net-profitable Reputation!")
 
 	app.ui.clearWritRouteBtn = makeSidebarBtn("Clear Shopping List", false, function()
-		if app.clearUnifiedShoppingList then app.clearUnifiedShoppingList() end
+		if app.clearUnifiedShoppingList then app.clearUnifiedShoppingList({ userAction = true }) end
 	end, "Clear Shopping List", "Clears all queued and added items from the unified Shopping List across every screen.")
 
 	for _, reset in ipairs({
@@ -6874,7 +6875,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		if origClearEnabled then origClearEnabled(self, self._mmEnabled) end
 	end
 	clearShopBtn:SetScript("OnClick", function()
-		if app.clearUnifiedShoppingList then app.clearUnifiedShoppingList() end
+		if app.clearUnifiedShoppingList then app.clearUnifiedShoppingList({ userAction = true }) end
 	end)
 	clearShopBtn:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -9355,9 +9356,14 @@ do
 	cbClearBtn:SetScript("OnClick", function()
 		cbScrollOffset = 0
 		if app.clearUnifiedShoppingList then
-			app.clearUnifiedShoppingList()
+			app.clearUnifiedShoppingList({ userAction = true })
 		elseif app.orderFlow and app.orderFlow.ClearSavedState then
+			local st = app.orderFlow.GetState and app.orderFlow.GetState()
+			local wasActive = st and st.active == true
 			app.orderFlow.ClearSavedState()
+			if wasActive and ns.Sounds and ns.Sounds.OnCartCleared then
+				ns.Sounds.OnCartCleared()
+			end
 		end
 		if cartBuyerModal.Render then cartBuyerModal.Render() end
 	end)
@@ -10346,9 +10352,14 @@ do
 		if prompt and prompt.action == "clear_queue" then
 			cbScrollOffset = 0
 			if app.clearUnifiedShoppingList then
-				app.clearUnifiedShoppingList()
+				app.clearUnifiedShoppingList({ userAction = true })
 			elseif app.orderFlow and app.orderFlow.ClearSavedState then
+				local st = app.orderFlow.GetState and app.orderFlow.GetState()
+				local wasActive = st and st.active == true
 				app.orderFlow.ClearSavedState()
+				if wasActive and ns.Sounds and ns.Sounds.OnCartCleared then
+					ns.Sounds.OnCartCleared()
+				end
 			end
 			if cartBuyerModal.Render then cartBuyerModal.Render() end
 			return
@@ -10416,6 +10427,9 @@ do
 	cbCollectRefreshBtn:SetPoint("BOTTOMRIGHT", cbStripPane, "BOTTOMRIGHT", -2, 2)
 	cbCollectRefreshBtn:SetSize(82, 34)
 	cbCollectRefreshBtn:SetScript("OnClick", function()
+		if ns.Sounds and ns.Sounds.OnCollectRefresh then
+			ns.Sounds.OnCollectRefresh()
+		end
 		if not app.orderFlow then return end
 		if app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive() then
 			app.orderFlow.StopCollectAll("user_stop")
@@ -13157,9 +13171,14 @@ do
 		return false
 	end
 
-	function app.clearUnifiedShoppingList()
+	function app.clearUnifiedShoppingList(opts)
 		local db = MerchantMasterDB
 		if not db then return end
+		local ofState = (app.orderFlow and app.orderFlow.GetState) and app.orderFlow.GetState() or nil
+		local hadAny = (app.hasUnifiedShoppingItems and app.hasUnifiedShoppingItems() == true)
+			or (ofState ~= nil and ofState.active == true)
+			or (db.orderFlowState ~= nil)
+			or (type(db.crateTurnInQueue) == "table" and next(db.crateTurnInQueue) ~= nil)
 		if type(db.craftOrderQueue) == "table" then wipe(db.craftOrderQueue) end
 		if type(db.writCraftQueue) == "table" then wipe(db.writCraftQueue) end
 		if type(db.spreadQueue) == "table" then wipe(db.spreadQueue) end
@@ -13190,6 +13209,9 @@ do
 		end
 		if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
 			app.allItemsProvider.RepaintVisible()
+		end
+		if type(opts) == "table" and opts.userAction == true and hadAny and ns.Sounds and ns.Sounds.OnCartCleared then
+			ns.Sounds.OnCartCleared()
 		end
 		if app.refresh then app.refresh() end
 	end
@@ -13914,21 +13936,24 @@ do
 	app.ensureShoppingListSynced = ensureShoppingListSyncedForOpen
 
 	function app.toggleShoppingWindow(forceShow)
+		local wasShown = shopModal:IsShown() == true
 		if forceShow == true then
 			ensureShoppingListSyncedForOpen()
 			shopModal:Show()
 			if shopModal.Raise then shopModal:Raise() end
+			if not wasShown and ns.Sounds and ns.Sounds.OnHelperOpen then ns.Sounds.OnHelperOpen() end
 			return
 		elseif forceShow == false then
 			shopModal:Hide()
 			return
 		end
-		if shopModal:IsShown() then
+		if wasShown then
 			shopModal:Hide()
 		else
 			ensureShoppingListSyncedForOpen()
 			shopModal:Show()
 			if shopModal.Raise then shopModal:Raise() end
+			if ns.Sounds and ns.Sounds.OnHelperOpen then ns.Sounds.OnHelperOpen() end
 		end
 	end
 
@@ -20097,6 +20122,7 @@ local VIEW_TITLES = {
 	console_mail     = "Console - Mail",
 	console_tooltips = "Console - Tooltip Setup",
 	console_ui       = "Console - Addon UI",
+	console_sounds   = "Console - Sounds",
 	console_data     = "Console - Data & Maintenance",
 	deep_analysis = "Deep Analysis",
 }
@@ -20463,6 +20489,7 @@ local VALID_LEAF_TABS = {
 	console_mail = true,
 	console_tooltips = true,
 	console_ui = true,
+	console_sounds = true,
 	console_data = true,
 	deep_analysis = true,
 }
@@ -21942,7 +21969,7 @@ local function refreshPanelImpl()
 	end
 
 	if type(app.activeTab) == "string" and app.activeTab:sub(1, 8) == "console_" then
-		if (app.activeTab == "console_settings" or app.activeTab == "console_mail" or app.activeTab == "console_tooltips" or app.activeTab == "console_ui")
+		if (app.activeTab == "console_settings" or app.activeTab == "console_mail" or app.activeTab == "console_tooltips" or app.activeTab == "console_ui" or app.activeTab == "console_sounds")
 			and app.consoleProvider and app.consoleProvider.SyncSettings then
 			app.consoleProvider.SyncSettings()
 		end
@@ -23307,6 +23334,7 @@ panel:HookScript("OnShow", function()
 	if app.scanPlayerCooldowns then app.scanPlayerCooldowns() end
 	app.refresh()
 	if app.layoutWindow then app.layoutWindow() end
+	if ns.Sounds and ns.Sounds.OnMainWindowOpen then ns.Sounds.OnMainWindowOpen() end
 end)
 
 if ns.Theme and ns.Theme.OnModeChanged then
@@ -23361,6 +23389,7 @@ panel:HookScript("OnHide", function()
 		say("Auto-open with the Auction House disabled. Use /mm or the MerchantMaster button in the AH search bar anytime.")
 	end
 	app.tellHowToUndo = false
+	if not app._ahBuyingMode and ns.Sounds and ns.Sounds.OnMainWindowClose then ns.Sounds.OnMainWindowClose() end
 end)
 
 local function addAHSearchBarButton()
@@ -23513,15 +23542,16 @@ do
 		return fs
 	end
 
-	local function optCheck(text, anchorTo, y, getFn, setFn)
+	local function optCheck(text, anchorTo, y, getFn, setFn, xOffset)
 		local chk = CreateFrame("CheckButton", nil, optionsFrame, "UICheckButtonTemplate")
 		chk:SetSize(26, 22)
-		chk:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, y)
+		chk:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", xOffset or 0, y)
 		chk.label = chk:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
 		chk.label:SetPoint("LEFT", chk, "RIGHT", 4, 0)
 		chk.label:SetText(text)
 		ns.Theme.SkinCheckButton(chk)
 		chk.get = getFn
+		chk:SetChecked(getFn() and true or false)
 		chk:SetScript("OnClick", function(self) setFn(self:GetChecked() and true or false) end)
 		return chk
 	end
@@ -23633,7 +23663,7 @@ do
 
 	local hdr = optText("GameFontNormal", "General & Inventory Settings", optPriceFmtBtn, -14)
 	local checks = {}
-	checks[1] = optCheck("Show the minimap button", hdr, -10,
+	checks[1] = optCheck("Show minimap button", hdr, -10,
 		function() return not (MerchantMasterDB and MerchantMasterDB.minimap and MerchantMasterDB.minimap.hide) end,
 		function(on)
 			MerchantMasterDB.minimap = MerchantMasterDB.minimap or {}
@@ -23641,12 +23671,12 @@ do
 			if on then DBIcon:Show(ADDON) else DBIcon:Hide(ADDON) end
 			if app.consoleProvider and app.consoleProvider.SyncSettings then app.consoleProvider.SyncSettings() end
 		end)
-	checks[2] = optCheck("Don't open automatically with the Auction House", checks[1], -4,
+	checks[2] = optCheck("Skip auto-open with Auction House", checks[1], -4,
 		function() return isAutoOpenAtAHDisabled() end,
 		function(on)
 			setAutoOpenAtAHDisabled(on)
 		end)
-	checks[3] = optCheck("Deduct 5% Auction House cut from Crafting Profit", checks[2], -4,
+	checks[3] = optCheck("Deduct 5% AH cut from Crafting", checks[2], -4,
 		function() return not MerchantMasterDB or MerchantMasterDB.applyAHCut ~= false end,
 		function(on)
 			MerchantMasterDB.applyAHCut = on
@@ -23673,7 +23703,7 @@ do
 			if app.consoleProvider and app.consoleProvider.SyncSettings then app.consoleProvider.SyncSettings() end
 			app.refresh()
 		end)
-	checks[6] = optCheck("Include items on alts", checks[5], -4,
+	checks[6] = optCheck("Include items on alts", hdr, -10,
 		function() return MerchantMasterDB and MerchantMasterDB.includeAlts end,
 		function(on)
 			MerchantMasterDB.includeAlts = on
@@ -23682,19 +23712,19 @@ do
 			app.ui.includeAlts:SetChecked(on)
 			if app.consoleProvider and app.consoleProvider.SyncSettings then app.consoleProvider.SyncSettings() end
 			app.refresh()
-		end)
+		end, 395)
 
-	checks[7] = optCheck("Craftable Now: include recipes learned on all characters", checks[6], -4,
+	checks[7] = optCheck("Craftable Now: include all chars", checks[6], -4,
 		function() return MerchantMasterDB and MerchantMasterDB.craftableAllChars == true end,
 		function(on) app.setCraftableAllChars(on) end)
 	app.ui.optAllCharsCheck = checks[7]
 
-	checks[8] = optCheck("Show Waylaid Crate cost, fill & reputation tooltip on hover", checks[7], -4,
+	checks[8] = optCheck("Show Waylaid Crate hover tooltip", checks[7], -4,
 		function() return ns.IsCrateTooltipEnabled() end,
 		function(on) app.setCrateTooltips(on) end)
 	app.ui.optCrateTooltipCheck = checks[8]
 
-	checks[9] = optCheck("Leveling guide: Smart filter not to use cold items", checks[8], -4,
+	checks[9] = optCheck("Leveling Smart: skip cold items", checks[8], -4,
 		function() return not MerchantMasterDB or MerchantMasterDB.smartFilterColdItems ~= false end,
 		function(on)
 			MerchantMasterDB.smartFilterColdItems = on
@@ -23710,6 +23740,24 @@ do
 	end)
 	checks[9]:SetScript("OnLeave", GameTooltip_Hide)
 	app.ui.optSmartFilterColdCheck = checks[9]
+
+	checks[10] = optCheck("Enable MerchantMaster sounds (Master)", checks[9], -4,
+		function() return not ns.Sounds or ns.Sounds.IsEnabled() end,
+		function(on)
+			if ns.Sounds and ns.Sounds.SetEnabled then
+				ns.Sounds.SetEnabled(on)
+			elseif MerchantMasterDB then
+				MerchantMasterDB.soundEnabled = on
+			end
+		end)
+	checks[10]:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:AddLine("Master Sound Toggle", 1, 0.82, 0)
+		GameTooltip:AddLine("Turns all MerchantMaster race voice lines and UI sounds on or off. Open Console -> Sounds (/mm sounds) to choose race alignment, gender, and the rare Goblin Easter egg.", 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	checks[10]:SetScript("OnLeave", GameTooltip_Hide)
+	app.ui.optMasterSoundCheck = checks[10]
 
 	function app.clearSavedAHPrices()
 		wipe(app.costs)
@@ -23728,7 +23776,7 @@ do
 
 	local forgetBtn = CreateFrame("Button", nil, optionsFrame, "UIPanelButtonTemplate")
 	forgetBtn:SetSize(220, 24)
-	forgetBtn:SetPoint("TOPLEFT", checks[9], "BOTTOMLEFT", 0, -14)
+	forgetBtn:SetPoint("TOPLEFT", checks[5], "BOTTOMLEFT", 0, -14)
 	forgetBtn:SetText("Forget saved Live AH prices")
 	ns.Theme.SkinButton(forgetBtn)
 	forgetBtn:SetScript("OnClick", function()
@@ -23756,6 +23804,7 @@ do
 		{ cmd = "/mm options",  desc = "open Settings (/mm blizzoptions for Blizzard Options)" },
 		{ cmd = "/mm mail",     desc = "open Console -> Mail (saved recipients & send safety net)" },
 		{ cmd = "/mm tooltips", desc = "open Console -> Tooltip Setup (sections, price format & live preview)" },
+		{ cmd = "/mm sounds",   desc = "open Console -> Sounds (race voices, gender & UI sound controls)" },
 		{ cmd = "/mm console",  desc = "open Console diagnostics & maintenance" },
 		{ cmd = "/mm snapshots", desc = "open Console -> MerchantMasterSync (desktop app & auto-sync)" },
 		{ cmd = "/mm scan",     desc = "refresh Live AH prices (at an Auctioneer)" },
@@ -23765,7 +23814,20 @@ do
 	}
 
 	local cmdHdr = optText("GameFontNormal", "Slash Commands", forgetBtn, -18)
-	app.ui.optSlashFs = optText("GameFontHighlightSmall", "", cmdHdr, -6)
+	app.ui.optSlashFs = optionsFrame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	app.ui.optSlashFs:SetPoint("TOPLEFT", cmdHdr, "BOTTOMLEFT", 0, -6)
+	app.ui.optSlashFs:SetWidth(380)
+	app.ui.optSlashFs:SetJustifyH("LEFT")
+	if app.ui.optSlashFs.SetJustifyV then app.ui.optSlashFs:SetJustifyV("TOP") end
+	if app.ui.optSlashFs.SetWordWrap then app.ui.optSlashFs:SetWordWrap(true) end
+
+	app.ui.optSlashRightFs = optionsFrame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	app.ui.optSlashRightFs:SetPoint("TOPLEFT", cmdHdr, "BOTTOMLEFT", 395, -6)
+	app.ui.optSlashRightFs:SetWidth(390)
+	app.ui.optSlashRightFs:SetJustifyH("LEFT")
+	if app.ui.optSlashRightFs.SetJustifyV then app.ui.optSlashRightFs:SetJustifyV("TOP") end
+	if app.ui.optSlashRightFs.SetWordWrap then app.ui.optSlashRightFs:SetWordWrap(true) end
+
 	function app.buildSlashHelp()
 		local T = ns.Theme
 		local lines = {}
@@ -23775,7 +23837,26 @@ do
 		lines[#lines + 1] = "Current UI Theme: " .. ((T and T.GetSkin and T.GetSkin()) or "standard")
 		return table.concat(lines, "\n")
 	end
-	app.ui.optSlashFs:SetText(app.buildSlashHelp())
+
+	function app.refreshOptionsSlashHelp()
+		local T = ns.Theme
+		local cmds = app.PUBLIC_SLASH_COMMANDS or {}
+		local splitAt = math.ceil(#cmds / 2)
+		local leftLines, rightLines = {}, {}
+		for i = 1, #cmds do
+			local entry = cmds[i]
+			local line = entry.cmd .. " - " .. entry.desc
+			if i <= splitAt then
+				leftLines[#leftLines + 1] = line
+			else
+				rightLines[#rightLines + 1] = line
+			end
+		end
+		rightLines[#rightLines + 1] = "Current UI Theme: " .. ((T and T.GetSkin and T.GetSkin()) or "standard")
+		if app.ui.optSlashFs then app.ui.optSlashFs:SetText(table.concat(leftLines, "\n")) end
+		if app.ui.optSlashRightFs then app.ui.optSlashRightFs:SetText(table.concat(rightLines, "\n")) end
+	end
+	app.refreshOptionsSlashHelp()
 
 	optionsFrame:SetScript("OnShow", function()
 		optEconBtn:SetText("Economy: " .. ns.CurrentEconomyInfo().buttonLabel)
@@ -23786,8 +23867,8 @@ do
 		updateUiSkinButton(app.ui.uiSkinBtn)
 		updateTableStyleButton(optTableStyleBtn)
 		updateTableStyleButton(app.ui.tableStyleBtn)
-		if app.ui.optSlashFs and app.buildSlashHelp then app.ui.optSlashFs:SetText(app.buildSlashHelp()) end
-		for _, chk in ipairs(checks) do chk:SetChecked(chk.get()) end
+		if app.refreshOptionsSlashHelp then app.refreshOptionsSlashHelp() end
+		for _, chk in ipairs(checks) do chk:SetChecked(chk.get() and true or false) end
 	end)
 end
 
@@ -24797,6 +24878,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		MerchantMasterDB.ahLots[activeEcon] = MerchantMasterDB.ahLots[activeEcon] or {}
 		ns.ahPrices = app.ahPrices
 		registerMinimap()
+		C_Timer.After(0.5, function()
+			if ns.Sounds and ns.Sounds.MarkReady then ns.Sounds.MarkReady() end
+		end)
 		C_Timer.After(2.0, function()
 			if panel:IsShown() then app.refresh() end
 			if app.warmSuperListCache and not (panel:IsShown() and app.activeTab == "recipes") then
@@ -25469,6 +25553,8 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		app.togglePanel("console_setup2")
 	elseif msg == "ui" or msg == "appearance" then
 		app.togglePanel("console_ui")
+	elseif msg == "sounds" or msg == "sound" or msg == "audio" or msg == "voice" then
+		app.togglePanel("console_sounds")
 	elseif msg == "data" or msg == "maintenance" then
 		app.togglePanel("console_data")
 	elseif msg == "dashboard" or msg == "home" then
