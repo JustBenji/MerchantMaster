@@ -179,10 +179,10 @@ local newRank = ns.GetVendorBuyPrice(99124, nil, false, 2)
 check(sameRank == 100, "Matching bartering rank uses char cache")
 check(newRank == 90, "Changed bartering rank ignores stale char entry and applies new rank to basePrice, got " .. tostring(newRank))
 
--- 5. Tooltip defaults ON for DE Value & DE Breakdown, Craft Cost OFF, blacklist & dedup checks
+-- 5. Tooltip defaults ON for DE Value, Craft Cost OFF, DE Breakdown compact OFF (P0 #10 Compact Preset)
 check(ns.IsTooltipCraftCostEnabled() == false, "tooltipCraftCost must default false")
 check(ns.IsTooltipDEValueEnabled() == true, "tooltipDEValue must default true")
-check(ns.IsTooltipDEBreakdownEnabled() == true, "tooltipDEBreakdown must default true")
+check(ns.IsTooltipDEBreakdownEnabled() == false, "tooltipDEBreakdown must default false on compact new-install preset")
 
 -- Check NonDisenchantable blacklist & Astral Essence fix & Epic ilvl 62 Forever empirical amount (1.666)
 local ok38, err38 = ns.IsItemDisenchantable(38)
@@ -226,6 +226,13 @@ local fakeTip = {
 	end,
 	NumLines = function() return #fakeTipLines end,
 }
+-- Fresh compact install preset defaults to 2 DE tooltip lines (Header + DE Value est.)
+check(ns.AppendEconTooltip(fakeTip) == true and #fakeTipLines == 2,
+	"Fresh compact preset DE tooltip must add 2 lines (header + est.), got " .. tostring(#fakeTipLines))
+MerchantMasterDB.ttDEArcaneSalvager = true
+MerchantMasterDB.tooltipDEBreakdown = true
+if ns.InvalidateEconTooltipCache then ns.InvalidateEconTooltipCache() end
+fakeTipLines = {}
 check(ns.AppendEconTooltip(fakeTip) == true and #fakeTipLines == 5,
 	"Default-enabled DE tooltip with header + AS + breakdown must add 5 lines, got " .. tostring(#fakeTipLines))
 check(fakeTipLines[1][1] == "MerchantMaster Crafting & DE"
@@ -259,7 +266,8 @@ local dataTip = {
 check(ns.AppendEconTooltip(dataTip) == true and #dataTipLines == 5,
 	"GetTooltipData itemID fallback must append Gold header + DE Value + AS + breakdown lines")
 
--- One-time SavedVariables migration flips previously saved tooltipDEValue = false to true
+-- One-time SavedVariables migration flips previously saved tooltipDEValue = false to true on legacy profiles
+MerchantMasterDB.ttDefaultsVersion = nil
 MerchantMasterDB.tooltipDEValue = false
 MerchantMasterDB.tooltipDEBreakdown = false
 MerchantMasterDB.tooltipDEDefaultMigrated = nil

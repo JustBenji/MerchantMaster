@@ -24629,8 +24629,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			if MerchantMasterDB.tooltipDEValue == nil then MerchantMasterDB.tooltipDEValue = true end
 			if MerchantMasterDB.tooltipDEBreakdown == nil then MerchantMasterDB.tooltipDEBreakdown = true end
 			if not MerchantMasterDB.tooltipDEDefaultMigrated then
-				MerchantMasterDB.tooltipDEValue = true
-				MerchantMasterDB.tooltipDEBreakdown = true
+				if MerchantMasterDB.ttDefaultsVersion ~= 2 then
+					MerchantMasterDB.tooltipDEValue = true
+					MerchantMasterDB.tooltipDEBreakdown = true
+				end
 				MerchantMasterDB.tooltipDEDefaultMigrated = true
 			end
 			if MerchantMasterDB.writMode == nil then MerchantMasterDB.writMode = "cheapest" end
