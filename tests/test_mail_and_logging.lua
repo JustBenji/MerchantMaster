@@ -2462,7 +2462,7 @@ do
     _G.ATTACHMENTS_MAX_RECEIVE = savedAttachMax
 end
 
--- Section 13: WoW Forever 1.60.1 16-slot "Retrieving data" (Mail #18) & Benji Mongoose sparse multi-mail
+-- Section 13: WoW Forever 1.60.1 16-slot "Retrieving data" (Mail #18) & Orin Vale sparse multi-mail
 do
     local savedMailFrame = _G.MailFrame
     local savedInboxFrame = _G.InboxFrame
@@ -2586,9 +2586,9 @@ do
         eq(#box18, 4, "13.1 StartItemFetch leaves cash/COD/incomplete Retrieving mails untouched (" .. lbl .. ")")
     end
 
-    -- 13.2: Benji Mongoose sparse multi-mail scenario (slots 10..12, 4..7, 1,2,8, 3,4 under stale Thick Leather subject)
+    -- 13.2: Orin Vale sparse multi-mail scenario (slots 10..12, 4..7, 1,2,8, 3,4 under stale Thick Leather subject)
     _G.ATTACHMENTS_MAX_RECEIVE = nil
-    local benjiBox = {
+    local sparseBox = {
         [1] = {
             sender = "Auction House", subject = "Auction won: Wildvine (60)", money = 0, cod = 0, hasItem = 3,
             atts = {
@@ -2630,38 +2630,38 @@ do
             },
         },
     }
-    _G.GetInboxNumItems = function() return #benjiBox, #benjiBox end
+    _G.GetInboxNumItems = function() return #sparseBox, #sparseBox end
     _G.GetInboxHeaderInfo = function(i)
-        local m = benjiBox[i]
+        local m = sparseBox[i]
         if not m then return end
         return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 29, m.hasItem, false, false
     end
     _G.GetInboxInvoiceInfo = function() return nil end
     _G.GetInboxItem = function(i, slot)
-        local m = benjiBox[i]
+        local m = sparseBox[i]
         local a = m and m.atts and m.atts[slot]
         if not a then return nil end
         return a.name, a.id, a.tex, a.count, a.quality, a.canUse, a.isBound
     end
     _G.GetInboxItemLink = function(i, slot)
-        local m = benjiBox[i]
+        local m = sparseBox[i]
         local a = m and m.atts and m.atts[slot]
         if not a then return nil end
         return "|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r"
     end
-    local benjiLooted = {}
+    local sparseLooted = {}
     _G.TakeInboxItem = function(mailIdx, attIdx)
-        local m = benjiBox[mailIdx]
+        local m = sparseBox[mailIdx]
         local a = m and m.atts and m.atts[attIdx]
         if a then
-            benjiLooted[#benjiLooted + 1] = { id = a.id, count = a.count, slot = attIdx }
+            sparseLooted[#sparseLooted + 1] = { id = a.id, count = a.count, slot = attIdx }
             m.atts[attIdx] = nil
             if type(m.hasItem) == "number" then
                 m.hasItem = math.max(0, m.hasItem - 1)
             end
             local hasLeft = false
             for _ in pairs(m.atts) do hasLeft = true break end
-            if not hasLeft then table.remove(benjiBox, mailIdx) end
+            if not hasLeft then table.remove(sparseBox, mailIdx) end
         end
     end
 
@@ -2670,13 +2670,13 @@ do
     for _, g in ipairs(bGroups) do
         if g.itemID == 8140 then bHeart = g elseif g.itemID == 8153 then bWild = g end
     end
-    eq(#bGroups, 2, "13.2 Benji ScanInboxItems returns 2 groups (no Thick Leather)")
+    eq(#bGroups, 2, "13.2 Orin ScanInboxItems returns 2 groups (no Thick Leather)")
     check(bHeart and bHeart.totalQty == 160 and bHeart.stackCount == 8 and bHeart.mailCount == 3,
-        "13.2 Benji Heart of the Wild aggregates 160 across 8 sparse slots / 3 mails")
+        "13.2 Orin Heart of the Wild aggregates 160 across 8 sparse slots / 3 mails")
     check(bWild and bWild.totalQty == 140 and bWild.stackCount == 7 and bWild.mailCount == 2,
-        "13.2 Benji Wildvine aggregates 140 across 7 sparse slots / 2 mails")
-    eq(bCats.mats, 2, "13.2 Benji mats category count is 2")
-    eq(bMeta.totalUnits, 300, "13.2 Benji totalUnits = 300")
+        "13.2 Orin Wildvine aggregates 140 across 7 sparse slots / 2 mails")
+    eq(bCats.mats, 2, "13.2 Orin mats category count is 2")
+    eq(bMeta.totalUnits, 300, "13.2 Orin totalUnits = 300")
 
     clearTimers()
     MH.OnEvent(nil, "MAIL_SHOW")
@@ -2689,9 +2689,9 @@ do
     end
     clearTimers()
     MH.OnEvent(nil, "MAIL_CLOSED")
-    eq(#benjiLooted, 8, "13.2 Benji StartItemFetch Heart loots all 8 sparse slots")
-    eq(MH.GetState().fetchedUnits, 160, "13.2 Benji StartItemFetch Heart fetches 160 units")
-    eq(#benjiBox, 2, "13.2 Benji StartItemFetch Heart leaves 2 Wildvine mails untouched")
+    eq(#sparseLooted, 8, "13.2 Orin StartItemFetch Heart loots all 8 sparse slots")
+    eq(MH.GetState().fetchedUnits, 160, "13.2 Orin StartItemFetch Heart fetches 160 units")
+    eq(#sparseBox, 2, "13.2 Orin StartItemFetch Heart leaves 2 Wildvine mails untouched")
 
     clearTimers()
     MH.OnEvent(nil, "MAIL_SHOW")
@@ -2704,9 +2704,9 @@ do
     end
     clearTimers()
     MH.OnEvent(nil, "MAIL_CLOSED")
-    eq(#benjiLooted, 15, "13.2 Benji StartItemFetch Wildvine loots remaining 7 sparse slots (15 total)")
-    eq(MH.GetState().fetchedUnits, 140, "13.2 Benji StartItemFetch Wildvine fetches 140 units")
-    eq(#benjiBox, 0, "13.2 Benji inbox completely emptied across sparse slots")
+    eq(#sparseLooted, 15, "13.2 Orin StartItemFetch Wildvine loots remaining 7 sparse slots (15 total)")
+    eq(MH.GetState().fetchedUnits, 140, "13.2 Orin StartItemFetch Wildvine fetches 140 units")
+    eq(#sparseBox, 0, "13.2 Orin inbox completely emptied across sparse slots")
 
     _G.MailFrame = savedMailFrame
     _G.InboxFrame = savedInboxFrame

@@ -6613,8 +6613,8 @@ end)()
 	MerchantMasterDB.includeBank = true
 	MerchantMasterDB.includeAlts = true
 	MerchantMasterDB.chars = {
-		["Benji Mongoose-Forever"] = {
-			name = "Benji Mongoose", firstName = "Benji", guid = "Player-99-0001",
+		["Orin Vale-Forever"] = {
+			name = "Orin Vale", firstName = "Orin", guid = "Player-99-0001",
 			realm = "Forever", faction = "Horde", economy = "EU|Horde|Forever|sc",
 			bags = {}, bank = { ["Refresh Herb"] = 20, ["Skipped Root"] = 5 }, mail = {}, updatedAt = 100,
 		},
@@ -6628,7 +6628,7 @@ end)()
 		ns.Analytics.Store.db.inTransitMail = {}
 		ns.Analytics.Store.db.inventory = {}
 	end
-	switchChar("Benji Mongoose-Forever", MerchantMasterDB.chars["Benji Mongoose-Forever"], "Benji")
+	switchChar("Orin Vale-Forever", MerchantMasterDB.chars["Orin Vale-Forever"], "Orin")
 
 	-- (1) Collect Refresh button UI + RefreshCollectForCurrentChar (closed-station snapshot preservation + mail/bags rebucket + 50-mail cap warning)
 	resetContainers()
@@ -6711,19 +6711,19 @@ end)()
 	local savedEndboss = of.SerializeState()
 	check(savedEndboss and savedEndboss.ownerCharKey == "The Endboss-Forever",
 		"Regress 2: SerializeState stamps ownerCharKey")
-	MerchantMasterDB.chars["Benji Mongoose-Forever"].bank = {}
-	MerchantMasterDB.chars["Benji Mongoose-Forever"].mail = { ["Switch Ore"] = 10 }
-	switchChar("Benji Mongoose-Forever", MerchantMasterDB.chars["Benji Mongoose-Forever"], "Benji")
+	MerchantMasterDB.chars["Orin Vale-Forever"].bank = {}
+	MerchantMasterDB.chars["Orin Vale-Forever"].mail = { ["Switch Ore"] = 10 }
+	switchChar("Orin Vale-Forever", MerchantMasterDB.chars["Orin Vale-Forever"], "Orin")
 	local restoredOk = of.RestoreState(savedEndboss)
 	local switchIt = of.GetState().stages.collect.items[1]
-	check(restoredOk == true and of.GetState().ownerCharKey == "Benji Mongoose-Forever"
+	check(restoredOk == true and of.GetState().ownerCharKey == "Orin Vale-Forever"
 		and switchIt and switchIt.source == "mail" and switchIt.remaining == 10,
 		"Regress 2: RestoreState auto-rebuckets Bank->Mail when switched to a different character")
 
 	-- (3) Bank-only Mailbox scan & Heart of the Wild Bank->Mail promotion + Alt subject guard
 	resetContainers()
-	MerchantMasterDB.chars["Benji Mongoose-Forever"].bank = { ["Heart of the Wild"] = 20 }
-	MerchantMasterDB.chars["Benji Mongoose-Forever"].mail = {}
+	MerchantMasterDB.chars["Orin Vale-Forever"].bank = { ["Heart of the Wild"] = 20 }
+	MerchantMasterDB.chars["Orin Vale-Forever"].mail = {}
 	app.ownershipRev = (app.ownershipRev or 0) + 1
 	of.ClearSavedState()
 	of.LoadFromShoppingRows({
@@ -6775,8 +6775,8 @@ end)()
 
 	-- (4) StopCollectAll('done') honest outcomes (positive vs warning overflow) + altCount pending guard
 	resetContainers()
-	MerchantMasterDB.chars["Benji Mongoose-Forever"].bank = {}
-	MerchantMasterDB.chars["Benji Mongoose-Forever"].mail = { ["Heart of the Wild"] = 10 }
+	MerchantMasterDB.chars["Orin Vale-Forever"].bank = {}
+	MerchantMasterDB.chars["Orin Vale-Forever"].mail = { ["Heart of the Wild"] = 10 }
 	app.ownershipRev = (app.ownershipRev or 0) + 1
 	of.ClearSavedState()
 	of.LoadFromShoppingRows({
@@ -6902,7 +6902,7 @@ end)()
 	if ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.db then
 		ns.Analytics.Store.db.inTransitMail = {}
 	end
-	MerchantMasterDB.chars["Benji Mongoose-Forever"].mail = {}
+	MerchantMasterDB.chars["Orin Vale-Forever"].mail = {}
 	app.ownershipRev = (app.ownershipRev or 0) + 1
 	of.ClearSavedState()
 	of.LoadFromShoppingRows({
@@ -7158,12 +7158,12 @@ end)()
 		local storeDb = ns.Analytics.Store.db
 		storeDb.inTransitMail = {}
 		storeDb.inventory = {
-			["Normal-Horde-Forever-Benji Mongoose"] = { econ = "Normal-Horde", bags = {}, bank = {}, mail = {} },
+			["Normal-Horde-Forever-Orin Vale"] = { econ = "Normal-Horde", bags = {}, bank = {}, mail = {} },
 		}
 		local nowEpoch = _G.time()
-		invMod.RecordInTransitMail("Normal-Horde-Forever-Benji", { { itemID = 4304, qty = 25 } }, 0, nowEpoch, "Normal-Horde-Forever-The Endboss", "Normal-Horde")
+		invMod.RecordInTransitMail("Normal-Horde-Forever-Orin", { { itemID = 4304, qty = 25 } }, 0, nowEpoch, "Normal-Horde-Forever-The Endboss", "Normal-Horde")
 		local bdAliasBefore = invMod.GetItemBreakdown(4304)
-		invMod.ReceiveTransitMail("Normal-Horde-Forever-Benji Mongoose", {}, { fullScan = true, snapshotAt = nowEpoch + 10 })
+		invMod.ReceiveTransitMail("Normal-Horde-Forever-Orin Vale", {}, { fullScan = true, snapshotAt = nowEpoch + 10 })
 		local bdAliasAfter = invMod.GetItemBreakdown(4304)
 		check((bdAliasBefore.inTransit or 0) == 25 and (bdAliasAfter.inTransit or 0) == 0,
 			"Regress 10: ReceiveTransitMail clears single-word alias inTransitMail cleanly (no shadow upvalue bug)")
@@ -7369,14 +7369,14 @@ end)()
 			app.cachedBagCountsByID = { [79109] = 10 }
 			app._cachedOwnedCounts = { ["Safe Ink"] = 10 }
 			MerchantMasterDB.chars[curK] = app.char
-			local recKey15 = tostring(curE or "Normal-Horde") .. "-Forever-Benji Mongoose"
-			MerchantMasterDB.chars[recKey15] = { name = "Benji Mongoose", realm = "Forever", faction = "Horde", economy = curE, bags = {}, bank = {}, mail = {} }
+			local recKey15 = tostring(curE or "Normal-Horde") .. "-Forever-Orin Vale"
+			MerchantMasterDB.chars[recKey15] = { name = "Orin Vale", realm = "Forever", faction = "Horde", economy = curE, bags = {}, bank = {}, mail = {} }
 			_G.GetSendMailItem = function(idx) if idx == 1 then return "Safe Ink", 79109, 134400, 4 end end
 			_G.GetSendMailItemLink = function(idx) if idx == 1 then return "|cffffffff|Hitem:79109::::::::60:::::|h[Safe Ink]|h|r" end end
 			_G.GetSendMailMoney = function() return 0 end
 			_G.GetSendMailCOD = function() return 0 end
 			_G.GetSendMailPrice = function() return 0 end
-			ns.Analytics.Capture._StageSendMail("Benji Mongoose")
+			ns.Analytics.Capture._StageSendMail("Orin Vale")
 			ns.Analytics.Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
 			check((app.cachedBagCounts["Safe Ink"] or 0) == 6 and (app.cachedBagCountsByID[79109] or 0) == 6
 				and app._cachedOwnedCounts == nil and (app.ownershipRev or 0) > revBefore,
@@ -7592,15 +7592,15 @@ end)()
 	MerchantMasterDB.includeBank = true
 	MerchantMasterDB.includeAlts = true
 	MerchantMasterDB.chars = {
-		["Benji Mongoose-Forever"] = {
-			name = "Benji Mongoose", firstName = "Benji", guid = "Player-99-0001",
+		["Orin Vale-Forever"] = {
+			name = "Orin Vale", firstName = "Orin", guid = "Player-99-0001",
 			realm = "Forever", faction = "Horde", economy = "EU|Horde|Forever|sc",
 			bags = {}, bank = {}, mail = { ["Thick Leather"] = 20, ["Heart of the Wild"] = 40 }, updatedAt = 100,
 		},
 	}
-	app.charKey = "Benji Mongoose-Forever"
-	app.char = MerchantMasterDB.chars["Benji Mongoose-Forever"]
-	_G.UnitName = function() return "Benji" end
+	app.charKey = "Orin Vale-Forever"
+	app.char = MerchantMasterDB.chars["Orin Vale-Forever"]
+	_G.UnitName = function() return "Orin" end
 
 	local modes = {
 		{ label = "5-return", sig5 = true, useLink = true, tex = 134334 },
@@ -8038,7 +8038,7 @@ end)()
 	app.ownershipRev = (app.ownershipRev or 0) + 1
 end)()
 
--- 28. WoW Forever 1.60.1 16-Slot Mailbox, Benji Sparse Multi-Mail, Throttled MAIL_INBOX_UPDATE & /mm mergechar
+-- 28. WoW Forever 1.60.1 16-Slot Mailbox, Orin Sparse Multi-Mail, Throttled MAIL_INBOX_UPDATE & /mm mergechar
 ;(function()
 	local of = app.orderFlow
 	local origCharKey = app.charKey
@@ -8183,15 +8183,15 @@ end)()
 	MerchantMasterDB.includeBank = true
 	MerchantMasterDB.includeAlts = true
 	MerchantMasterDB.chars = {
-		["Normal-Horde-Forever-Benji Mongoose"] = {
-			name = "Benji Mongoose", firstName = "Benji", guid = "Player-99-0001",
+		["Normal-Horde-Forever-Orin Vale"] = {
+			name = "Orin Vale", firstName = "Orin", guid = "Player-99-0001",
 			realm = "Forever", faction = "Horde", economy = "Normal-Horde",
 			bags = {}, bank = {}, mail = {}, updatedAt = 100,
 		},
 	}
-	app.charKey = "Normal-Horde-Forever-Benji Mongoose"
+	app.charKey = "Normal-Horde-Forever-Orin Vale"
 	app.char = MerchantMasterDB.chars[app.charKey]
-	_G.UnitName = function() return "Benji", "Mongoose" end
+	_G.UnitName = function() return "Orin", "Vale" end
 
 	local curInbox = {}
 	local attReads = 0
@@ -8227,7 +8227,7 @@ end)()
 	end
 	setupInboxHooks()
 
-	-- 28a. Benji Mongoose exact 5-mail sparse-slot scenario (default maxAtt=16 via nil, plus 16 explicit)
+	-- 28a. Orin Vale exact 5-mail sparse-slot scenario (default maxAtt=16 via nil, plus 16 explicit)
 	for _, attachMaxVal in ipairs({ false, 16 }) do
 		clearBags()
 		app.char.bags = {}
@@ -8275,24 +8275,24 @@ end)()
 		local invB = ns.Analytics.Inventory.ScanMailbox()
 		local mhB = ns.MailHelper.ScanInboxItems()
 		check(ownB and ownB.items[8140] == 160 and ownB.items[8153] == 140 and ownB.items[4304] == nil,
-			"28a Benji readMailboxOwnership gives 160 Heart + 140 Wildvine (" .. lblMax .. ")")
+			"28a Orin readMailboxOwnership gives 160 Heart + 140 Wildvine (" .. lblMax .. ")")
 		check(capB and capB.items[8140] == 160 and capB.items[8153] == 140 and capB.items[4304] == nil,
-			"28a Benji Capture.ScanMailboxSnapshot gives 160 Heart + 140 Wildvine (" .. lblMax .. ")")
+			"28a Orin Capture.ScanMailboxSnapshot gives 160 Heart + 140 Wildvine (" .. lblMax .. ")")
 		check(invB and invB.mail[8140] == 160 and invB.mail[8153] == 140 and (invB.mail[4304] or 0) == 0,
-			"28a Benji Inventory.ScanMailbox gives 160 Heart + 140 Wildvine (" .. lblMax .. ")")
+			"28a Orin Inventory.ScanMailbox gives 160 Heart + 140 Wildvine (" .. lblMax .. ")")
 		local mhHeart, mhWild = nil, nil
 		for _, g in ipairs(mhB) do
 			if g.itemID == 8140 then mhHeart = g elseif g.itemID == 8153 then mhWild = g end
 		end
 		check(#mhB == 2 and mhHeart and mhHeart.totalQty == 160 and mhWild and mhWild.totalQty == 140,
-			"28a Benji MailHelper.ScanInboxItems gives 160 Heart + 140 Wildvine (" .. lblMax .. ")")
+			"28a Orin MailHelper.ScanInboxItems gives 160 Heart + 140 Wildvine (" .. lblMax .. ")")
 
 		of.ClearSavedState()
 		of.LoadFromShoppingRows({
 			{ name = "Heart of the Wild", itemID = 8140, qty = 0, ownedUsed = 160, ahUnitPrice = 200 },
 			{ name = "Wildvine", itemID = 8153, qty = 0, ownedUsed = 140, ahUnitPrice = 150 },
 			{ name = "Thick Leather", itemID = 4304, qty = 0, ownedUsed = 20, ahUnitPrice = 100 },
-		}, { title = "Benji Sparse Mail" })
+		}, { title = "Orin Sparse Mail" })
 		of.SetActiveStage("collect")
 		app.atMailbox = true
 		mf:Show()
@@ -8309,7 +8309,7 @@ end)()
 			and (not rLeather or (rLeather.availableHere or 0) == 0)
 			and app.char.mail["Heart of the Wild"] == 160 and app.char.mail["Wildvine"] == 140
 			and app.char.mail["Thick Leather"] == nil,
-			"28a Benji OrderFlow commits 160 Heart + 140 Wildvine + 0 Thick Leather (" .. lblMax .. ")")
+			"28a Orin OrderFlow commits 160 Heart + 140 Wildvine + 0 Thick Leather (" .. lblMax .. ")")
 		mf:Hide()
 		app.atMailbox = false
 		of.OnMailClosed()
