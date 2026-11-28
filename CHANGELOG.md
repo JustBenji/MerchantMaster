@@ -2,6 +2,14 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.4.0] - 2026-11-28
+
+*   **Goblin Baron Visual Overhaul & Smooth Charts:** Polished window chrome, typography, button skins, subtle micro-animations, smooth monotone price/profit curves with area gradients, 7x24 heatmaps, full-height sidebar vignette with gold section dividers, translucent Auction House scan halo, streamlined 6-tab Console layout, and compact tooltips by default.
+*   **WoW Classic Race Voices & UI Sound System:** Added classic race voice greetings and theme-matched UI sound feedback.
+*   **Multi-View Performance & Memory Overhaul:** Eliminated render bottlenecks across Pricing, Console, Today's Overview, Analytics, and 1-300 Leveling; added lazy Console loading, 60-second memory-usage throttling, bounded table sizing, bounded 7x24 heatmap caching, and lossless seller-stats compaction.
+*   **MM Sell & OrderFlow Workflow Upgrades:** `MM Sell` now clears the top-left slot cleanly, refreshes the active item in place, and shows an **All Posted!** state when finished; OrderFlow adds a **Collect Refresh** button with tighter Buy, Collect, and Inventory synchronization.
+*   **WoW Forever 16-Slot Mailbox Sync, Wealth Lock & `/mm mergechar`:** Upgraded all mailbox scanners for WoW Forever's 16-slot attachments, partially looted multi-item mails, and loaded `"Retrieving data"` item mails; wired `Mail Items -> Refresh` to update Portfolio ownership and retired stale `>= 1h` AH transit entries; locked daily and 24-hour intraday net-worth history; and added `/mm mergechar` to merge legacy single-word character keys into full `First Surname` entries.
+
 ## [3.3.7] - 2026-11-28
 
 *   **Accurate `Restart WoW to Load` & `Database Cleared` Status Detection:** **MerchantMasterSync** and **Console -> Database** now check whether `MerchantMaster_Snapshots` is already enabled in `Esc -> AddOns` before warning that it is unchecked, telling players clearly when a full game restart is needed to pick up a restored add-on folder, and showing **Database Cleared** cleanly whenever data was cleared via **MerchantMasterSync**.

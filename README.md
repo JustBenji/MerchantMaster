@@ -277,6 +277,7 @@ Aliases: `/mm`, `/merchantmaster`, `/crates`, `/waylaid`
 | `/mm shopping` | Toggle the detachable **Shopping List** window (also `/mm shop`) |
 | `/mm sell` | Select the **MM Sell** tab while at the Auction House |
 | `/mm mail` | Open **Console -> Mail** (Preset Recipients & send safety net) |
+| `/mm mergechar` | List or merge legacy single-word WoW Forever character keys into full `First Surname` entries |
 | `/mm snapshots` | Open **Console -> MerchantMasterSync** (sync status & desktop app link) |
 | `/mm db` | Open **Console -> Database** (SavedVariables & synced snapshot pack info) |
 | `/mm console` | Open **Console** overview, diagnostics, and Debug Bundle tools |
