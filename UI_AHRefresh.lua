@@ -4,6 +4,99 @@ local Refresh = {}
 ns.AHRefresh = Refresh
 local darkColors = { red = { 1, 0.259, 0.271 }, orange = { 1, 0.573, 0.188 }, green = { 0.188, 0.820, 0.345 } }
 local lightColors = { red = { 0.839, 0.141, 0.161 }, orange = { 0.702, 0.290, 0.000 }, green = { 0.000, 0.478, 0.169 } }
+local SCAN_LABEL_WIDTH = 74
+local ICON_ONLY_WIDTH = 24
+
+-- Zero-idle-OnUpdate 90ms hover fade helper (uses its own lazy driver so button OnUpdate stays strictly nil when hidden)
+local activeHoverFades = {}
+local activeHoverCount = 0
+local hoverFadeDriver = nil
+local function setTargetShown(target, shown)
+    if not target then return end
+    if target.SetShown then
+        target:SetShown(shown and true or false)
+    elseif shown and target.Show then
+        target:Show()
+    elseif (not shown) and target.Hide then
+        target:Hide()
+    end
+end
+local function stepHoverFades(_, dt)
+    dt = tonumber(dt) or 0.016
+    if dt < 0 then dt = 0 elseif dt > 0.1 then dt = 0.1 end
+    local rem = 0
+    for target, anim in pairs(activeHoverFades) do
+        anim.elapsed = anim.elapsed + dt
+        local t = (anim.dur > 0) and (anim.elapsed / anim.dur) or 1
+        if t >= 1 then
+            if target.SetAlpha then target:SetAlpha(anim.to) end
+            target._mmFadeAlpha = anim.to
+            if anim.hideAtEnd and anim.to <= 0.001 then setTargetShown(target, false) end
+            activeHoverFades[target] = nil
+        else
+            local inv = 1 - t
+            local ease = 1 - (inv * inv * inv)
+            local a = anim.from + (anim.to - anim.from) * ease
+            if target.SetAlpha then target:SetAlpha(a) end
+            target._mmFadeAlpha = a
+            rem = rem + 1
+        end
+    end
+    activeHoverCount = rem
+    if rem == 0 and hoverFadeDriver and hoverFadeDriver.SetScript then
+        hoverFadeDriver:SetScript('OnUpdate', nil)
+    end
+end
+local function stopHoverFade(target)
+    if target and activeHoverFades[target] then
+        activeHoverFades[target] = nil
+        activeHoverCount = math.max(0, activeHoverCount - 1)
+        if activeHoverCount == 0 and hoverFadeDriver and hoverFadeDriver.SetScript then
+            hoverFadeDriver:SetScript('OnUpdate', nil)
+        end
+    end
+end
+local function fadeHoverTarget(target, toAlpha, dur, hideAtEnd)
+    if not target then return end
+    if toAlpha > 0 then setTargetShown(target, true) end
+    if not hoverFadeDriver and type(_G.CreateFrame) == 'function' then
+        local ok, fr = pcall(_G.CreateFrame, 'Frame')
+        if ok and fr then hoverFadeDriver = fr end
+    end
+    if not hoverFadeDriver or not hoverFadeDriver.SetScript or not target.SetAlpha then
+        stopHoverFade(target)
+        if target.SetAlpha then target:SetAlpha(toAlpha) end
+        target._mmFadeAlpha = toAlpha
+        if hideAtEnd and toAlpha <= 0.001 then setTargetShown(target, false) end
+        return
+    end
+    local cur = target._mmFadeAlpha
+    if cur == nil then
+        cur = (target.GetAlpha and target:GetAlpha()) or (toAlpha > 0 and 0 or 1)
+    end
+    if math.abs(cur - toAlpha) < 0.004 then
+        stopHoverFade(target)
+        target:SetAlpha(toAlpha)
+        target._mmFadeAlpha = toAlpha
+        if hideAtEnd and toAlpha <= 0.001 then setTargetShown(target, false) end
+        return
+    end
+    local isNew = activeHoverFades[target] == nil
+    activeHoverFades[target] = {
+        from = cur,
+        to = toAlpha,
+        dur = dur or 0.09,
+        elapsed = 0,
+        hideAtEnd = hideAtEnd == true,
+    }
+    if isNew then activeHoverCount = activeHoverCount + 1 end
+    if activeHoverCount == 1 then hoverFadeDriver:SetScript('OnUpdate', stepHoverFades) end
+end
+local function inCombat()
+    if type(_G.InCombatLockdown) ~= 'function' then return false end
+    local ok, v = pcall(_G.InCombatLockdown)
+    return ok and v == true
+end
 local function safe(value)
     return not (issecretvalue and issecretvalue(value))
         and not (type(value) == 'table' and issecrettable and issecrettable(value))
@@ -123,12 +216,18 @@ function Refresh.Create(panel, anchor)
     if icon.SetTexture then icon:SetTexture(iconPath) end
     c.icon = icon
     button:SetText('')
+    local function liftTooltip()
+        if ns.Theme and type(ns.Theme.LiftTooltip) == 'function' then
+            pcall(ns.Theme.LiftTooltip, GameTooltip)
+        end
+    end
     local function tooltip()
         if not GameTooltip then return end
         GameTooltip:SetOwner(button, 'ANCHOR_TOP')
         if c.ahNotOpen and not c.scanning then
             local red = activeColors().red
             GameTooltip:AddLine('AH not open', red[1], red[2], red[3])
+            liftTooltip()
             GameTooltip:Show()
             return
         end
@@ -165,6 +264,7 @@ function Refresh.Create(panel, anchor)
         else
             GameTooltip:AddLine('Click to refresh. The Auction House must be open.', 0.75, 0.76, 0.80, true)
         end
+        liftTooltip()
         GameTooltip:Show()
     end
     local function hideOwnedTooltip()
@@ -177,6 +277,106 @@ function Refresh.Create(panel, anchor)
             pcall(tip.Hide, tip)
         end
     end
+    local function applyContentLayout(showLabel, pressed)
+        local dy = (pressed and not inCombat()) and -1 or 0
+        if showLabel then
+            if icon.ClearAllPoints then icon:ClearAllPoints() end
+            if icon.SetPoint then icon:SetPoint('LEFT', button, 'LEFT', 7, dy) end
+            if button.fs and button.fs.ClearAllPoints and button.fs.SetPoint then
+                button.fs:ClearAllPoints()
+                button.fs:SetPoint('LEFT', icon, 'RIGHT', 4, 0)
+                button.fs:SetPoint('RIGHT', button, 'RIGHT', -6, 0)
+                if button.fs.SetJustifyH then button.fs:SetJustifyH('LEFT') end
+                if button.fs.SetWordWrap then button.fs:SetWordWrap(false) end
+            end
+        else
+            if icon.ClearAllPoints then icon:ClearAllPoints() end
+            if icon.SetPoint then icon:SetPoint('CENTER', button, 'CENTER', 0, dy) end
+            if button.fs and button.fs.ClearAllPoints and button.fs.SetPoint then
+                button.fs:ClearAllPoints()
+                button.fs:SetPoint('CENTER', button, 'CENTER', 0, dy)
+            end
+        end
+    end
+
+    local function isDockedInStatusCapsule(capsule)
+        if not capsule then return false end
+        if button.GetParent and button:GetParent() == capsule then return true end
+        if button.GetNumPoints and button.GetPoint then
+            local n = button:GetNumPoints() or 0
+            for idx = 1, n do
+                local _, rel = button:GetPoint(idx)
+                if rel == capsule then return true end
+            end
+        end
+        return false
+    end
+
+    local function measureLabelWidth(fs)
+        if not fs then return 0 end
+        local txt = (fs.GetText and fs:GetText()) or ''
+        local mw = (fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth())
+            or (fs.GetStringWidth and fs:GetStringWidth())
+            or 0
+        if mw < 16 and type(txt) == 'string' and #txt > 0 then
+            mw = 7.2 * #txt
+        end
+        return mw
+    end
+
+    local function syncStatusCapsuleLayout(btnW)
+        if c._syncingCapsule or inCombat() then return end
+        local app = safe(ns.app) and type(ns.app) == 'table' and ns.app or nil
+        local ui = app and safe(app.ui) and type(app.ui) == 'table' and app.ui or nil
+        if not (ui and ui.statusCapsule and ui.statusSyncFs and ui.statusVDiv) then return end
+        local capsule = ui.statusCapsule
+        if not isDockedInStatusCapsule(capsule) then return end
+        local syncFs = ui.statusSyncFs
+        local vdiv = ui.statusVDiv
+
+        c._syncingCapsule = true
+        -- Detach RIGHT before measuring syncFs width so dual-anchor clamping never under-measures
+        if syncFs.ClearAllPoints and syncFs.SetPoint then
+            syncFs:ClearAllPoints()
+            syncFs:SetPoint('LEFT', vdiv, 'RIGHT', 8, 0)
+        end
+        local econW = measureLabelWidth(ui.statusEconFs)
+        local syncW = measureLabelWidth(syncFs)
+        -- Anchor statusSyncFs cleanly to button LEFT -8 so button can never overlap/clip it
+        if syncFs.SetPoint then
+            syncFs:SetPoint('RIGHT', button, 'LEFT', -8, 0)
+        end
+
+        -- Ensure capsule width accommodates the active button width (24px icon or 74px Scan AH)
+        local leadW = 12 + 6 + 7
+        local midW = 8 + 1 + 8
+        local tailW = 8 + btnW + 5
+        local neededW = math.max(176, math.ceil(leadW + econW + midW + syncW + tailW) + 8)
+        local maxW = 460
+        if neededW > maxW then neededW = maxW end
+        local curW = (capsule.GetWidth and capsule:GetWidth()) or 0
+        if btnW > ICON_ONLY_WIDTH then
+            if curW < neededW and capsule.SetWidth then
+                capsule:SetWidth(neededW)
+            end
+            c._expandedCapsule = true
+        elseif c._expandedCapsule then
+            if capsule.SetWidth then
+                capsule:SetWidth(neededW)
+            end
+            c._expandedCapsule = false
+        end
+
+        -- Hook app.updateScanChrome once so capsule width & syncFs anchor stay aligned after scan chrome updates
+        if not c._scanChromeHooked and type(app.updateScanChrome) == 'function' and type(_G.hooksecurefunc) == 'function' then
+            c._scanChromeHooked = true
+            _G.hooksecurefunc(app, 'updateScanChrome', function()
+                syncStatusCapsuleLayout(c._btnWidth or ICON_ONLY_WIDTH)
+            end)
+        end
+        c._syncingCapsule = false
+    end
+
     function c:Update(scanActive, scanText)
         local info = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()
         local key = safe(info) and type(info) == 'table' and info.effectiveKey
@@ -236,28 +436,27 @@ function Refresh.Create(panel, anchor)
                 self.state.snapAt = snapMeta.updatedAt
             end
         end
-        local showScanLabel = (curStamp == nil) and (not snapActive) and (not (self.state and self.state.isTSM)) and (not scanning) and (not self.ahNotOpen)
+        local showScanLabel = (curStamp == nil)
+            and (not snapActive)
+            and (not (self.state and self.state.isSnapshot))
+            and (not (self.state and self.state.isTSM))
+            and (not scanning)
+            and (not self.ahNotOpen)
+        local btnW = showScanLabel and SCAN_LABEL_WIDTH or ICON_ONLY_WIDTH
+        self._showScanLabel = showScanLabel
+        if self._btnWidth ~= btnW then
+            self._btnWidth = btnW
+            if button.SetSize then button:SetSize(btnW, 24) end
+        end
         if showScanLabel then
             if button.SetText then button:SetText('Scan AH') end
-            if button.SetSize then button:SetSize(78, 24) end
-            if icon.ClearAllPoints then icon:ClearAllPoints() end
-            if icon.SetPoint then icon:SetPoint('LEFT', button, 'LEFT', 7, 0) end
-            if button.fs and button.fs.ClearAllPoints and button.fs.SetPoint then
-                button.fs:ClearAllPoints()
-                button.fs:SetPoint('LEFT', icon, 'RIGHT', 4, 0)
-            end
             button.accessibilityLabel = 'Scan AH'
         else
             if button.SetText then button:SetText('') end
-            if button.SetSize then button:SetSize(24, 24) end
-            if icon.ClearAllPoints then icon:ClearAllPoints() end
-            if icon.SetPoint then icon:SetPoint('CENTER') end
-            if button.fs and button.fs.ClearAllPoints and button.fs.SetPoint then
-                button.fs:ClearAllPoints()
-                button.fs:SetPoint('CENTER', 0, 0)
-            end
             button.accessibilityLabel = 'Refresh AH'
         end
+        applyContentLayout(showScanLabel, self._pressed == true)
+        syncStatusCapsuleLayout(btnW)
         local isLight = ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() == 'light'
         local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or (ns.Theme and ns.Theme.PALETTES and ns.Theme.PALETTES[isLight and 'light' or 'dark'])
         local neutral = (pal and (pal.textGlass or pal.text)) or (isLight and { 0.102, 0.102, 0.102 } or { 0.929, 0.929, 0.929 })
@@ -278,28 +477,52 @@ function Refresh.Create(panel, anchor)
             self._spinAngle = 0
             if icon.SetRotation then icon:SetRotation(0) end
         end
-        if button._mmFreshnessFill == nil then
-            button._mmFreshnessFill = button:CreateTexture(nil, 'BACKGROUND')
-            button._mmFreshnessFill:SetAllPoints()
-            if button._mmFreshnessFill.SetTexture then
-                button._mmFreshnessFill:SetTexture(pillPath)
+        if button._mmFreshnessPlate == nil and button._mmFreshnessFill == nil then
+            if ns.Theme and type(ns.Theme.NineApple) == 'function' then
+                local okPlate, plate = pcall(ns.Theme.NineApple, button, 'pill', { 0, 0, 0, 0 }, false, { noSpecular = true, cornerSize = 12 })
+                if okPlate and plate then
+                    button._mmFreshnessPlate = plate
+                    button._mmFreshnessFill = plate
+                    if plate.SetAlpha then plate:SetAlpha(0) end
+                    plate._mmFadeAlpha = 0
+                    setTargetShown(plate, false)
+                end
+            end
+            if button._mmFreshnessFill == nil then
+                button._mmFreshnessFill = button:CreateTexture(nil, 'BACKGROUND')
+                button._mmFreshnessFill:SetAllPoints()
+                if button._mmFreshnessFill.SetTexture then
+                    button._mmFreshnessFill:SetTexture(pillPath)
+                end
+                if button._mmFreshnessFill.SetAlpha then button._mmFreshnessFill:SetAlpha(0) end
+                button._mmFreshnessFill._mmFadeAlpha = 0
+                setTargetShown(button._mmFreshnessFill, false)
             end
         end
+        local fillTarget = button._mmFreshnessPlate or button._mmFreshnessFill
         if self.hovered or scanning then
-            if button._mmFreshnessFill.Show then button._mmFreshnessFill:Show() end
             local hCol = (self.ahNotOpen and not scanning) and activeColors().red
                 or (scanning and scanBlue or ((self.state.status == 'red') and statusColor or (isLight and { 0, 0, 0 } or { 1, 1, 1 })))
             local hAlpha = (self.ahNotOpen and not scanning) and 0.14 or (scanning and 0.16 or ((self.state.status == 'red') and 0.14 or (isLight and 0.08 or 0.10)))
-            if button._mmFreshnessFill.SetTexture and button._mmFreshnessFill.SetVertexColor then
-                button._mmFreshnessFill:SetVertexColor(hCol[1], hCol[2], hCol[3], hAlpha)
-            elseif button._mmFreshnessFill.SetColorTexture then
-                button._mmFreshnessFill:SetColorTexture(hCol[1], hCol[2], hCol[3], hAlpha)
+            if button._mmFreshnessPlate and button._mmFreshnessPlate.SetFill then
+                button._mmFreshnessPlate:SetFill(hCol[1], hCol[2], hCol[3], hAlpha)
+                fadeHoverTarget(button._mmFreshnessPlate, 1, 0.09, false)
+            elseif fillTarget then
+                if fillTarget.SetTexture and fillTarget.SetVertexColor then
+                    fillTarget:SetVertexColor(hCol[1], hCol[2], hCol[3], hAlpha)
+                elseif fillTarget.SetColorTexture then
+                    fillTarget:SetColorTexture(hCol[1], hCol[2], hCol[3], hAlpha)
+                end
+                fadeHoverTarget(fillTarget, 1, 0.09, false)
             end
-        else
-            if button._mmFreshnessFill.Hide then
-                button._mmFreshnessFill:Hide()
-            elseif button._mmFreshnessFill.SetVertexColor then
-                button._mmFreshnessFill:SetVertexColor(0, 0, 0, 0)
+        elseif fillTarget then
+            if fillTarget.SetAlpha then
+                fadeHoverTarget(fillTarget, 0, 0.095, true)
+            else
+                setTargetShown(fillTarget, false)
+                if fillTarget.SetVertexColor then
+                    fillTarget:SetVertexColor(0, 0, 0, 0)
+                end
             end
         end
         button.freshnessStatus = self.state.status
@@ -308,6 +531,26 @@ function Refresh.Create(panel, anchor)
         c.iconPath = self.ahNotOpen and closeIconPath or iconPath
         if wasAhNotOpen and not self.ahNotOpen and not self.hovered then hideOwnedTooltip() end
         if self.hovered then tooltip() end
+    end
+    local function setPressed(down)
+        if c._pressed == down then return end
+        c._pressed = down
+        applyContentLayout(c._showScanLabel == true, down)
+    end
+    local attachScript = button.HookScript or button.SetScript
+    if attachScript then
+        attachScript(button, 'OnMouseDown', function() setPressed(true) end)
+        attachScript(button, 'OnMouseUp', function() setPressed(false) end)
+        attachScript(button, 'OnHide', function()
+            setPressed(false)
+            local fillTarget = button._mmFreshnessPlate or button._mmFreshnessFill
+            if fillTarget then
+                stopHoverFade(fillTarget)
+                if fillTarget.SetAlpha then fillTarget:SetAlpha(0) end
+                fillTarget._mmFadeAlpha = 0
+                setTargetShown(fillTarget, false)
+            end
+        end)
     end
     button:SetScript('OnClick', function()
         local api = _G.MerchantMasterAPI

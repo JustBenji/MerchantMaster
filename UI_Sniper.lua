@@ -303,12 +303,20 @@ local function setFsColor(fs, col, alphaOverride)
 	fs:SetTextColor(col[1] or 1, col[2] or 1, col[3] or 1, alphaOverride or col[4] or 1)
 end
 
+local function formatInt(n)
+	local v = floor(safeNum(n, 0) + 0.5)
+	local neg = v < 0
+	local s = tostring(abs(v))
+	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	return neg and ("-" .. out) or out
+end
+
 local function formatMoney(copper, signed)
 	local val = safeNum(copper)
 	if val == nil then return "--" end
 	local T = getTheme()
 	if T and type(T.FormatMoneyText) == "function" then
-		local ok, txt = pcall(T.FormatMoneyText, val, signed)
+		local ok, txt = pcall(T.FormatMoneyText, val, signed, true)
 		if ok and readable(txt) and type(txt) == "string" and txt ~= "" then
 			return txt
 		end
@@ -326,8 +334,8 @@ local function formatMoney(copper, signed)
 	local c = a % 100
 	local prefix = neg and "-" or (signed and a > 0 and "+" or "")
 	if g > 0 then
-		if s > 0 then return format("%s%dg %02ds", prefix, g, s) end
-		return format("%s%dg", prefix, g)
+		if s > 0 then return format("%s%sg %02ds", prefix, formatInt(g), s) end
+		return format("%s%sg", prefix, formatInt(g))
 	elseif s > 0 then
 		if c > 0 then return format("%s%ds %02dc", prefix, s, c) end
 		return format("%s%ds", prefix, s)
@@ -342,14 +350,6 @@ local function formatPercent(pct)
 		return format("%.0f%%", n)
 	end
 	return format("%.1f%%", n)
-end
-
-local function formatInt(n)
-	local v = floor(safeNum(n, 0) + 0.5)
-	local neg = v < 0
-	local s = tostring(abs(v))
-	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
-	return neg and ("-" .. out) or out
 end
 
 local function formatHours(hours)
@@ -831,7 +831,7 @@ local function describeBlockedReason(errCode, engineMsg)
 	return "Action Blocked", "Action could not be completed."
 end
 
-local function gapActionPresentation(deal, ps)
+local function gapActionPresentation(deal, ps, isSelected)
 	local step = resolveDealStep(deal, ps)
 	if step == "checking" or step == "verifying" then
 		return "Checking...", "secondary", false, "checking"
@@ -847,6 +847,8 @@ local function gapActionPresentation(deal, ps)
 		return "Bought", "ghost", false, step
 	end
 
+	-- Reserve solid primary CTA strictly for Confirm or the actively selected deal row.
+	local readyVariant = isSelected and "primary" or "secondary"
 	if type(deal) == "table" and deal.kind == "item" then
 		if deal.needsLiveScan == true or type(deal.buyQueue) ~= "table" then
 			return "Check", "secondary", true, "needs_live_scan"
@@ -859,13 +861,13 @@ local function gapActionPresentation(deal, ps)
 		if step == "failed" or step == "cancelled" or step == "canceled" or step == "expired" then
 			return label, "secondary", true, step
 		end
-		return label, "primary", true, "ready"
+		return label, readyVariant, true, "ready"
 	end
 
 	if step == "failed" or step == "cancelled" or step == "canceled" or step == "expired" then
 		return "Buy", "secondary", true, step
 	end
-	return "Buy", "primary", true, "ready"
+	return "Buy", readyVariant, true, "ready"
 end
 
 local function vendorActionPresentation(deal, ps)
@@ -893,7 +895,7 @@ local function vendorActionPresentation(deal, ps)
 		return isComm and "Buy" or "Check", "secondary", true, "Retry"
 	end
 	if isComm then
-		return "Buy", "primary", true, "Ready"
+		return "Buy", "secondary", true, "Ready"
 	end
 	return "Check", "secondary", true, "New"
 end
@@ -1022,12 +1024,161 @@ local function createSeparator(parent)
 	return tex
 end
 
+-- Zero-idle-OnUpdate micro-UX helper (80-110ms hover/selection fades + 1px combat-safe tactile press).
+state._micro = {}
+do
+	local M = state._micro
+	local fadeDriver, activeFades, activeFadeCount = nil, {}, 0
+	local function inCombatSafe()
+		if type(_G.InCombatLockdown) ~= "function" then return false end
+		local ok, val = pcall(_G.InCombatLockdown)
+		return (not ok) or (not readable(val)) or val == true
+	end
+	local function stopFade(tex)
+		if tex and activeFades[tex] then
+			activeFades[tex] = nil
+			activeFadeCount = activeFadeCount - 1
+			if activeFadeCount <= 0 then
+				activeFadeCount = 0
+				if fadeDriver and fadeDriver.SetScript then fadeDriver:SetScript("OnUpdate", nil) end
+			end
+		end
+	end
+	local function stepFades(_, dt)
+		dt = tonumber(dt) or 0.016
+		for tex, st in pairs(activeFades) do
+			st.elapsed = st.elapsed + dt
+			local p = (st.dur > 0) and min(1, st.elapsed / st.dur) or 1
+			local eased = 1 - (1 - p) * (1 - p) * (1 - p)
+			local a = st.from + (st.to - st.from) * eased
+			if tex.SetAlpha then tex:SetAlpha(a) end
+			if p >= 1 then
+				if st.hideAtZero and st.to <= 0.001 and tex.Hide then tex:Hide() end
+				stopFade(tex)
+			end
+		end
+	end
+	M.stopFade = stopFade
+	function M.fadeAlpha(tex, toAlpha, duration, hideAtZero)
+		if not (tex and tex.SetAlpha) then return end
+		local target = clamp(tonumber(toAlpha) or 0, 0, 1)
+		local dur = tonumber(duration) or 0.095
+		if target > 0 and tex.Show then tex:Show() end
+		local cur = (tex.GetAlpha and tonumber(tex:GetAlpha())) or (target > 0 and 0 or 1)
+		if abs(cur - target) < 0.01 or dur <= 0 then
+			stopFade(tex)
+			tex:SetAlpha(target)
+			if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
+			return
+		end
+		local immediate = cur + (target - cur) * 0.30
+		tex:SetAlpha(immediate)
+		if not fadeDriver and type(CreateFrame) == "function" then
+			fadeDriver = CreateFrame("Frame", nil, _G.UIParent)
+		end
+		if not (fadeDriver and fadeDriver.SetScript) then
+			tex:SetAlpha(target)
+			if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
+			return
+		end
+		if not activeFades[tex] then activeFadeCount = activeFadeCount + 1 end
+		activeFades[tex] = { from = immediate, to = target, elapsed = 0, dur = dur, hideAtZero = hideAtZero == true }
+		fadeDriver:SetScript("OnUpdate", stepFades)
+	end
+	function M.attachButton(btn, opts)
+		if not (btn and btn.HookScript) or btn._mmMicroUX then return end
+		btn._mmMicroUX = true
+		opts = opts or {}
+		local hoverTex = opts.hoverTex
+		if not hoverTex and opts.addHover and btn.CreateTexture then
+			hoverTex = btn:CreateTexture(nil, "ARTWORK", nil, 1)
+			if hoverTex.SetAllPoints then hoverTex:SetAllPoints(btn) end
+			if hoverTex.SetColorTexture then hoverTex:SetColorTexture(1, 1, 1, 1) end
+			if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+			if hoverTex.Hide then hoverTex:Hide() end
+			btn._mmHoverTint = hoverTex
+		end
+		local hoverMax = tonumber(opts.hoverAlpha) or 0.08
+		local function shiftTargets(dy)
+			if inCombatSafe() then return end
+			local targets = {}
+			local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
+			if fs and fs.GetPoint and fs.SetPoint then targets[#targets + 1] = fs end
+			if btn._mmIcon and btn._mmIcon.GetPoint and btn._mmIcon.SetPoint then targets[#targets + 1] = btn._mmIcon end
+			for _, reg in ipairs(targets) do
+				if reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
+					if not reg._mmBasePts then
+						local pts = {}
+						local n = reg:GetNumPoints() or 0
+						for i = 1, n do
+							local p, rel, rp, ox, oy = reg:GetPoint(i)
+							if p then pts[#pts + 1] = { p, rel, rp, ox or 0, oy or 0 } end
+						end
+						if #pts > 0 then reg._mmBasePts = pts end
+					end
+					if reg._mmBasePts then
+						reg:ClearAllPoints()
+						for _, pt in ipairs(reg._mmBasePts) do
+							reg:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
+						end
+					end
+				end
+			end
+		end
+		if not opts.skipPress then
+			btn:HookScript("OnMouseDown", function(self)
+				if self.IsEnabled and not self:IsEnabled() then return end
+				self._mmPressed = true
+				shiftTargets(-1)
+			end)
+			btn:HookScript("OnMouseUp", function(self)
+				if self._mmPressed then
+					self._mmPressed = false
+					shiftTargets(0)
+				end
+			end)
+			btn:HookScript("OnHide", function(self)
+				if self._mmPressed then
+					self._mmPressed = false
+					shiftTargets(0)
+				end
+				if hoverTex then
+					stopFade(hoverTex)
+					if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+					if hoverTex.Hide then hoverTex:Hide() end
+				end
+			end)
+		end
+		if hoverTex then
+			btn:HookScript("OnEnter", function(self)
+				if self.IsEnabled and not self:IsEnabled() then return end
+				M.fadeAlpha(hoverTex, hoverMax, 0.09, false)
+			end)
+			btn:HookScript("OnLeave", function()
+				M.fadeAlpha(hoverTex, 0, 0.095, true)
+			end)
+		end
+	end
+end
+
 local function createButton(parent, label, w, h, opts)
 	local T = getTheme()
+	local initVariant = (opts and opts.variant) or "secondary"
+	local b
 	if T and type(T.CreatePlateButton) == "function" then
-		return T.CreatePlateButton(parent, label, w, h, opts)
+		b = T.CreatePlateButton(parent, label, w, h, opts)
+		b._sniperVariant = initVariant
+		if type(b.SetVariant) == "function" then
+			local origSetVar = b.SetVariant
+			function b:SetVariant(v)
+				self._sniperVariant = v or self._sniperVariant
+				return origSetVar(self, v)
+			end
+		end
+		state._micro.attachButton(b, { skipPress = not (opts and opts.icon), addHover = true, hoverAlpha = 0.08 })
+		return b
 	end
-	local b = CreateFrame("Button", nil, parent)
+	b = CreateFrame("Button", nil, parent)
 	b:SetSize(w or 96, h or 24)
 	local bg = b:CreateTexture(nil, "BACKGROUND")
 	bg:SetAllPoints(b)
@@ -1037,8 +1188,10 @@ local function createButton(parent, label, w, h, opts)
 	fs:SetText(label or "")
 	if b.SetFontString then b:SetFontString(fs) end
 	b.fs = fs
-	function b:SetVariant() end
+	b._sniperVariant = initVariant
+	function b:SetVariant(v) self._sniperVariant = v or self._sniperVariant end
 	function b:SetActive() end
+	state._micro.attachButton(b, { addHover = true, hoverAlpha = 0.08 })
 	return b
 end
 
@@ -1099,20 +1252,27 @@ local function createProgressBar(parent, h, opts)
 	return bar
 end
 
-local function createNumericField(parent, labelText, boxW, tooltipText, onCommit)
+local function createNumericField(parent, labelText, boxW, tooltipText, onCommit, railOpts)
 	local wrap = CreateFrame("Frame", nil, parent)
 	wrap:SetHeight(22)
 
+	local fixedLblW = railOpts and tonumber(railOpts.labelW) or nil
 	local lbl = wrap:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	lbl:SetPoint("LEFT", wrap, "LEFT", 0, 0)
-	lbl:SetJustifyH("LEFT")
+	if fixedLblW then
+		lbl:SetWidth(fixedLblW)
+		lbl:SetJustifyH((railOpts and railOpts.labelJustify) or "RIGHT")
+	else
+		lbl:SetJustifyH("LEFT")
+	end
 	if lbl.SetWordWrap then lbl:SetWordWrap(false) end
 	applyFont(lbl, 11, "regular")
 	lbl:SetText(labelText)
 	registerThemedFs(lbl, "textSecondary")
 
+	local effBoxW = boxW or 48
 	local box = CreateFrame("EditBox", nil, wrap)
-	box:SetSize(boxW or 48, 20)
+	box:SetSize(effBoxW, 20)
 	box:SetPoint("LEFT", lbl, "RIGHT", 6, 0)
 	if box.SetAutoFocus then box:SetAutoFocus(false) end
 	if box.SetMaxLetters then box:SetMaxLetters(14) end
@@ -1161,8 +1321,10 @@ local function createNumericField(parent, labelText, boxW, tooltipText, onCommit
 		box:HookScript("OnLeave", hideTip)
 	end
 
-	local lblW = max(36, ceil((lbl.GetStringWidth and lbl:GetStringWidth()) or (#labelText * 6)))
-	wrap:SetWidth(lblW + 6 + (boxW or 48) + 4)
+	local lblW = fixedLblW or max(36, ceil((lbl.GetStringWidth and lbl:GetStringWidth()) or (#labelText * 6)))
+	wrap:SetWidth(lblW + 6 + effBoxW + 4)
+	wrap._railLabelW = lblW
+	wrap._railBoxW = effBoxW
 
 	return { wrap = wrap, label = lbl, box = box }
 end
@@ -1309,9 +1471,10 @@ local function createPooledTable(parent, columns, opts)
 					opts.onHeaderClick(col.key)
 				end
 			end)
+			state._micro.attachButton(hb, { addHover = true, hoverAlpha = 0.06 })
 		end
 		if col.hint then
-			hb:SetScript("OnEnter", function(self)
+			hb:HookScript("OnEnter", function(self)
 				if not _G.GameTooltip then return end
 				_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
 				_G.GameTooltip:ClearLines()
@@ -1319,7 +1482,7 @@ local function createPooledTable(parent, columns, opts)
 				_G.GameTooltip:AddLine(col.hint, 0.85, 0.85, 0.90, true)
 				_G.GameTooltip:Show()
 			end)
-			hb:SetScript("OnLeave", function()
+			hb:HookScript("OnLeave", function()
 				if _G.GameTooltip then _G.GameTooltip:Hide() end
 			end)
 		end
@@ -1378,7 +1541,7 @@ local function createPooledTable(parent, columns, opts)
 				local cell = CreateFrame("Frame", nil, row)
 				cell:SetHeight(ROW_HEIGHT)
 				local btn = createButton(cell, "Buy", max(64, (col.width or 84) - 8), ROW_HEIGHT - 6, {
-					variant = "primary",
+					variant = "secondary",
 					fontSize = 11,
 					weight = "semibold",
 				})
@@ -1586,6 +1749,11 @@ local function createPooledTable(parent, columns, opts)
 		if total == 0 then
 			for i = 1, ROW_POOL_SIZE do
 				self.rows[i]._deal = nil
+				self.rows[i]._wasSelected = false
+				if state._micro and state._micro.stopFade then
+					state._micro.stopFade(self.rows[i].selBar)
+					state._micro.stopFade(self.rows[i].bg)
+				end
 				self.rows[i]:Hide()
 			end
 			emptyFs:SetText(emptyMsg or "No deals found.")
@@ -1603,11 +1771,34 @@ local function createPooledTable(parent, columns, opts)
 				row._deal = deal
 				row._dataIndex = dataIdx
 				local isSelected = type(opts.isSelected) == "function" and opts.isSelected(deal) or false
+				local wasSelected = (row._wasSelected == true)
+				row._wasSelected = isSelected
 				if isSelected then
 					local ac = pal.accentBlue
 					row.bg:SetColorTexture(ac[1], ac[2], ac[3], pal.mode == "light" and 0.12 or 0.16)
-					row.selBar:Show()
+					if not wasSelected and state._micro and state._micro.fadeAlpha then
+						if row.selBar.SetAlpha then row.selBar:SetAlpha(0) end
+						row.selBar:Show()
+						state._micro.fadeAlpha(row.selBar, 1, 0.095, false)
+						if row.bg.SetAlpha then
+							row.bg:SetAlpha(0.35)
+							state._micro.fadeAlpha(row.bg, 1, 0.095, false)
+						end
+					else
+						if state._micro and state._micro.stopFade then
+							state._micro.stopFade(row.selBar)
+							state._micro.stopFade(row.bg)
+						end
+						if row.selBar.SetAlpha then row.selBar:SetAlpha(1) end
+						if row.bg.SetAlpha then row.bg:SetAlpha(1) end
+						row.selBar:Show()
+					end
 				elseif (dataIdx % 2) == 0 then
+					if state._micro and state._micro.stopFade then
+						state._micro.stopFade(row.bg)
+						state._micro.stopFade(row.selBar)
+					end
+					if row.bg.SetAlpha then row.bg:SetAlpha(1) end
 					if pal.mode == "light" then
 						row.bg:SetColorTexture(0, 0, 0, 0.025)
 					else
@@ -1615,6 +1806,11 @@ local function createPooledTable(parent, columns, opts)
 					end
 					row.selBar:Hide()
 				else
+					if state._micro and state._micro.stopFade then
+						state._micro.stopFade(row.bg)
+						state._micro.stopFade(row.selBar)
+					end
+					if row.bg.SetAlpha then row.bg:SetAlpha(1) end
 					row.bg:SetColorTexture(0, 0, 0, 0)
 					row.selBar:Hide()
 				end
@@ -2206,9 +2402,9 @@ local function buildGapView(parent)
 	progressBar.frame:SetPoint("TOPLEFT", progressFs, "BOTTOMLEFT", 0, -7)
 	progressBar.frame:SetPoint("RIGHT", topCard, "RIGHT", -12, 0)
 
-	-- 2. Filter Strip Card (2 clean rows, persisted in MerchantMasterDB.sniper)
+	-- 2. Filter Strip Card (2 strictly aligned 4-rail rows, persisted in MerchantMasterDB.sniper)
 	local filterCard = createSurfaceCard(view, "glass_r10", "cardBg")
-	filterCard:SetHeight(60)
+	filterCard:SetHeight(62)
 	filterCard:SetPoint("TOPLEFT", topCard, "BOTTOMLEFT", 0, -SECTION_GAP)
 	filterCard:SetPoint("TOPRIGHT", topCard, "BOTTOMRIGHT", 0, -SECTION_GAP)
 
@@ -2220,8 +2416,14 @@ local function buildGapView(parent)
 		if UI.IsShown() then UI.Refresh("filter_changed") end
 	end
 
-	-- Row 1: Economics + Scope Toggle Pill
-	filters.minGapPct = createNumericField(filterCard, "Min Gap %", 44, "Minimum percentage price gap between avg buy and relist price.", function(txt, box)
+	-- 4 aligned input rails (Row 1 y=-7, Row 2 y=-34; identical labelW + boxW per vertical rail)
+	local RAIL1_X, RAIL1_LBL_W, RAIL1_BOX_W = 12, 104, 48
+	local RAIL2_X, RAIL2_LBL_W, RAIL2_BOX_W = 184, 84, 48
+	local RAIL3_X, RAIL3_LBL_W, RAIL3_BOX_W = 336, 82, 54
+	local RAIL4_X, RAIL4_LBL_W, RAIL4_BOX_W = 492, 84, 54
+
+	-- Row 1: Economics + calm secondary Scope toggle
+	filters.minGapPct = createNumericField(filterCard, "Min Gap %", RAIL1_BOX_W, "Minimum percentage price gap between avg buy and relist price.", function(txt, box)
 		local v = safeNum(txt)
 		if v then
 			v = clamp(v, 0, 500)
@@ -2230,10 +2432,10 @@ local function buildGapView(parent)
 		else
 			box:SetText(tostring(getConfig().minGapPct))
 		end
-	end)
-	filters.minGapPct.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", 12, -7)
+	end, { labelW = RAIL1_LBL_W, labelJustify = "RIGHT" })
+	filters.minGapPct.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", RAIL1_X, -7)
 
-	filters.minRoiPct = createNumericField(filterCard, "Min ROI %", 44, "Minimum net return on investment after dynamic AH cut (deposit refunded on sale).", function(txt, box)
+	filters.minRoiPct = createNumericField(filterCard, "Min ROI %", RAIL2_BOX_W, "Minimum net return on investment after dynamic AH cut (deposit refunded on sale).", function(txt, box)
 		local v = safeNum(txt)
 		if v then
 			v = clamp(v, 0, 1000)
@@ -2242,10 +2444,10 @@ local function buildGapView(parent)
 		else
 			box:SetText(tostring(getConfig().minRoiPct))
 		end
-	end)
-	filters.minRoiPct.wrap:SetPoint("LEFT", filters.minGapPct.wrap, "RIGHT", 10, 0)
+	end, { labelW = RAIL2_LBL_W, labelJustify = "RIGHT" })
+	filters.minRoiPct.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", RAIL2_X, -7)
 
-	filters.minProfitGold = createNumericField(filterCard, "Min Profit (g)", 50, "Minimum net profit in gold (e.g. 10 = 10g).", function(txt, box)
+	filters.minProfitGold = createNumericField(filterCard, "Min Profit (g)", RAIL3_BOX_W, "Minimum net profit in gold (e.g. 10 = 10g).", function(txt, box)
 		local v = safeNum(txt)
 		if v then
 			v = clamp(v, 0, 999999)
@@ -2254,10 +2456,10 @@ local function buildGapView(parent)
 		else
 			box:SetText(tostring(floor((getConfig().minProfitCopper or 0) / 10000 + 0.5)))
 		end
-	end)
-	filters.minProfitGold.wrap:SetPoint("LEFT", filters.minRoiPct.wrap, "RIGHT", 10, 0)
+	end, { labelW = RAIL3_LBL_W, labelJustify = "RIGHT" })
+	filters.minProfitGold.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", RAIL3_X, -7)
 
-	filters.maxSpendGold = createNumericField(filterCard, "Max Spend (g)", 54, "Maximum total gold to invest in a single gap flip.", function(txt, box)
+	filters.maxSpendGold = createNumericField(filterCard, "Max Spend (g)", RAIL4_BOX_W, "Maximum total gold to invest in a single gap flip.", function(txt, box)
 		local v = safeNum(txt)
 		if v then
 			v = clamp(v, 1, 9999999)
@@ -2266,16 +2468,17 @@ local function buildGapView(parent)
 		else
 			box:SetText(tostring(floor((getConfig().maxSpendCopper or 0) / 10000 + 0.5)))
 		end
-	end)
-	filters.maxSpendGold.wrap:SetPoint("LEFT", filters.minProfitGold.wrap, "RIGHT", 10, 0)
+	end, { labelW = RAIL4_LBL_W, labelJustify = "RIGHT" })
+	filters.maxSpendGold.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", RAIL4_X, -7)
 
 	local scopeBtn = createButton(filterCard, GAP_SCOPE_LABELS.all, 108, 22, {
-		variant = "primary",
-		pill = true,
+		variant = "secondary",
+		pill = false,
+		border = true,
 		fontSize = 11,
 		weight = "semibold",
 	})
-	scopeBtn:SetPoint("TOPRIGHT", filterCard, "TOPRIGHT", -12, -6)
+	scopeBtn:SetPoint("TOPRIGHT", filterCard, "TOPRIGHT", -12, -7)
 	scopeBtn:SetScript("OnClick", function()
 		local cur = normalizeGapScope(getConfig().gapScope)
 		local nxt = nextGapScope(cur)
@@ -2311,8 +2514,8 @@ local function buildGapView(parent)
 	filters.scopeBtn = scopeBtn
 	filters.scopeLabel = scopeLbl
 
-	-- Row 2: Liquidity & Anti-Bait
-	filters.maxBuyShareDailyPct = createNumericField(filterCard, "Max % Daily Sales", 42, "Liquidity cap: never buy more than this % of estimated daily sales.", function(txt, box)
+	-- Row 2: Liquidity & Anti-Bait (aligned strictly on Rails 1-4)
+	filters.maxBuyShareDailyPct = createNumericField(filterCard, "Max % Daily Sales", RAIL1_BOX_W, "Liquidity cap: never buy more than this % of estimated daily sales.", function(txt, box)
 		local v = safeNum(txt)
 		if v then
 			v = clamp(v, 1, 500)
@@ -2321,10 +2524,10 @@ local function buildGapView(parent)
 		else
 			box:SetText(tostring(getConfig().maxBuyShareDailyPct))
 		end
-	end)
-	filters.maxBuyShareDailyPct.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", 12, -33)
+	end, { labelW = RAIL1_LBL_W, labelJustify = "RIGHT" })
+	filters.maxBuyShareDailyPct.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", RAIL1_X, -34)
 
-	filters.minDailySales = createNumericField(filterCard, "Min Sales/Day", 42, "Minimum estimated daily sales velocity to consider an item.", function(txt, box)
+	filters.minDailySales = createNumericField(filterCard, "Min Sales/Day", RAIL2_BOX_W, "Minimum estimated daily sales velocity to consider an item.", function(txt, box)
 		local v = safeNum(txt)
 		if v then
 			v = clamp(v, 0, 100000)
@@ -2333,10 +2536,10 @@ local function buildGapView(parent)
 		else
 			box:SetText(tostring(getConfig().minDailySales))
 		end
-	end)
-	filters.minDailySales.wrap:SetPoint("LEFT", filters.maxBuyShareDailyPct.wrap, "RIGHT", 14, 0)
+	end, { labelW = RAIL2_LBL_W, labelJustify = "RIGHT" })
+	filters.minDailySales.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", RAIL2_X, -34)
 
-	filters.minQty = createNumericField(filterCard, "Min Qty", 38, "Anti-bait guard for commodities: minimum units below the wall to ignore 1-unit bait traps (equipment allows 1).", function(txt, box)
+	filters.minQty = createNumericField(filterCard, "Min Qty", RAIL3_BOX_W, "Anti-bait guard for commodities: minimum units below the wall to ignore 1-unit bait traps (equipment allows 1).", function(txt, box)
 		local v = safeNum(txt)
 		if v then
 			v = max(1, floor(v))
@@ -2345,14 +2548,14 @@ local function buildGapView(parent)
 		else
 			box:SetText(tostring(getConfig().minQty))
 		end
-	end)
-	filters.minQty.wrap:SetPoint("LEFT", filters.minDailySales.wrap, "RIGHT", 14, 0)
+	end, { labelW = RAIL3_LBL_W, labelJustify = "RIGHT" })
+	filters.minQty.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", RAIL3_X, -34)
 
 	filters.fastSellersFirst = createToggleField(filterCard, "Fast Sellers First", "Prioritize highest daily-velocity items first during scans.", function(on)
 		updateConfig("fastSellersFirst", on)
 		refreshAfterFilter()
 	end)
-	filters.fastSellersFirst:SetPoint("LEFT", filters.minQty.wrap, "RIGHT", 18, 0)
+	filters.fastSellersFirst:SetPoint("TOPLEFT", filterCard, "TOPLEFT", RAIL4_X + 14, -36)
 
 	-- 3. Expandable Bottom Price Ladder Panel
 	local ladder
@@ -2553,7 +2756,8 @@ local function buildGapView(parent)
 			end
 
 			local ps = getActivePurchaseState()
-			local btnLabel, variant, enabled = gapActionPresentation(deal, ps)
+			local isSel = state.ladderExpanded and state.selectedGapKey ~= nil and getDealKey(deal) == state.selectedGapKey
+			local btnLabel, variant, enabled = gapActionPresentation(deal, ps, isSel)
 			local btn = row.cells[8].btn
 			btn:SetText(btnLabel)
 			if btn.SetVariant then btn:SetVariant(variant) end
@@ -2687,7 +2891,10 @@ local function buildGapView(parent)
 			local scope = normalizeGapScope(cfg.gapScope)
 			filters.scopeBtn:SetText(GAP_SCOPE_LABELS[scope] or GAP_SCOPE_LABELS.all)
 			if filters.scopeBtn.SetVariant then
-				filters.scopeBtn:SetVariant(scope == "all" and "primary" or "secondary")
+				filters.scopeBtn:SetVariant("secondary")
+			end
+			if filters.scopeBtn.SetActive then
+				filters.scopeBtn:SetActive(scope ~= "all")
 			end
 		end
 	end
@@ -3429,8 +3636,9 @@ local function buildDEView(parent)
 	filters.qualLabel = qualLbl
 
 	local qualBtn = createButton(filterCard, DE_QUALITY_LABELS.all, 90, 22, {
-		variant = "primary",
-		pill = true,
+		variant = "secondary",
+		pill = false,
+		border = true,
 		fontSize = 11,
 		weight = "semibold",
 	})
@@ -3754,7 +3962,10 @@ local function buildDEView(parent)
 			local qKey = normalizeDEQuality(cfg.deQualityFilter)
 			filters.qualBtn:SetText(DE_QUALITY_LABELS[qKey] or DE_QUALITY_LABELS.all)
 			if filters.qualBtn.SetVariant then
-				filters.qualBtn:SetVariant(qKey == "all" and "primary" or "secondary")
+				filters.qualBtn:SetVariant("secondary")
+			end
+			if filters.qualBtn.SetActive then
+				filters.qualBtn:SetActive(qKey ~= "all")
 			end
 		end
 		if filters.autoBrowse.SetChecked then
@@ -4117,6 +4328,10 @@ end
 
 function UI.GetActiveSubTab()
 	return state.activeSubTab
+end
+
+function UI.GetViews()
+	return { gap = state.gapView, vendor = state.vendorView, de = state.deView }
 end
 
 function UI.Layout()

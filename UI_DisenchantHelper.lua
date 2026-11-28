@@ -48,6 +48,176 @@ local state = {
 	activeCraftWinBtn = nil,
 	eventFrame = nil,
 }
+local SPOT_HEIGHT_EMPTY = 78
+local SPOT_HEIGHT_ACTIVE = 144
+
+-- Crisp zero-idle-OnUpdate micro-interactions (90ms hover/selection fades + combat-safe 1px press shift)
+do
+	local M = {}
+	local activeFades = {}
+	local fadeCount = 0
+	local fadeDriver = nil
+
+	local function ensureFadeDriver()
+		if fadeDriver then return fadeDriver end
+		if type(_G.CreateFrame) ~= "function" then return nil end
+		local ok, fr = pcall(_G.CreateFrame, "Frame")
+		if ok and fr then fadeDriver = fr end
+		return fadeDriver
+	end
+
+	local function stepFades(_, dt)
+		dt = tonumber(dt) or 0.016
+		if dt < 0 then dt = 0 elseif dt > 0.1 then dt = 0.1 end
+		local remaining = 0
+		for tex, anim in pairs(activeFades) do
+			anim.elapsed = anim.elapsed + dt
+			local t = (anim.dur > 0) and (anim.elapsed / anim.dur) or 1
+			if t >= 1 then
+				if tex.SetAlpha then tex:SetAlpha(anim.to) end
+				if anim.hideAtEnd and anim.to <= 0.001 and tex.Hide then tex:Hide() end
+				activeFades[tex] = nil
+			else
+				local inv = 1 - t
+				local ease = 1 - (inv * inv * inv)
+				local a = anim.from + (anim.to - anim.from) * ease
+				if tex.SetAlpha then tex:SetAlpha(a) end
+				remaining = remaining + 1
+			end
+		end
+		fadeCount = remaining
+		if remaining == 0 and fadeDriver and fadeDriver.SetScript then
+			fadeDriver:SetScript("OnUpdate", nil)
+		end
+	end
+
+	function M.stopFade(tex)
+		if tex and activeFades[tex] then
+			activeFades[tex] = nil
+			fadeCount = math.max(0, fadeCount - 1)
+			if fadeCount == 0 and fadeDriver and fadeDriver.SetScript then
+				fadeDriver:SetScript("OnUpdate", nil)
+			end
+		end
+	end
+
+	function M.fadeAlpha(tex, toAlpha, duration, hideAtEnd)
+		if not tex then return end
+		if toAlpha > 0 and tex.Show then tex:Show() end
+		local drv = ensureFadeDriver()
+		if not drv or not drv.SetScript or not tex.SetAlpha then
+			M.stopFade(tex)
+			if tex.SetAlpha then tex:SetAlpha(toAlpha) end
+			if hideAtEnd and toAlpha <= 0.001 and tex.Hide then tex:Hide() end
+			return
+		end
+		local cur = (tex.GetAlpha and tex:GetAlpha()) or (toAlpha > 0 and 0 or 1)
+		if math.abs(cur - toAlpha) < 0.004 then
+			M.stopFade(tex)
+			tex:SetAlpha(toAlpha)
+			if hideAtEnd and toAlpha <= 0.001 and tex.Hide then tex:Hide() end
+			return
+		end
+		local wasNew = activeFades[tex] == nil
+		activeFades[tex] = {
+			from = cur,
+			to = toAlpha,
+			dur = duration or 0.095,
+			elapsed = 0,
+			hideAtEnd = hideAtEnd == true,
+		}
+		if wasNew then fadeCount = fadeCount + 1 end
+		if fadeCount == 1 then drv:SetScript("OnUpdate", stepFades) end
+	end
+
+	function M.attachButton(btn, opts)
+		if not btn or btn._mmDEMicroAttached or not btn.HookScript then return end
+		btn._mmDEMicroAttached = true
+		opts = opts or {}
+		local targets = opts.targets
+		local hoverTex = opts.hoverTex
+		if not hoverTex and opts.addHover and btn.CreateTexture then
+			local ht = btn:CreateTexture(nil, "HIGHLIGHT")
+			ht:SetAllPoints(btn)
+			ht:SetColorTexture(1, 1, 1, 1)
+			if ht.SetAlpha then ht:SetAlpha(0) end
+			ht:Hide()
+			btn._mmMicroHoverTex = ht
+			hoverTex = ht
+		end
+		local hoverMax = opts.hoverAlpha or 0.08
+		local function getShiftTargets()
+			if targets then return targets end
+			local list = {}
+			if btn.label then list[#list + 1] = btn.label end
+			if btn.iconTex then list[#list + 1] = btn.iconTex end
+			if btn.fs then list[#list + 1] = btn.fs end
+			if #list == 0 and btn.GetFontString then
+				local fs = btn:GetFontString()
+				if fs then list[#list + 1] = fs end
+			end
+			return list
+		end
+		local function shiftTargets(dy)
+			if _G.InCombatLockdown and _G.InCombatLockdown() then return end
+			for _, region in ipairs(getShiftTargets()) do
+				if region and region.GetNumPoints and region.GetPoint and region.ClearAllPoints and region.SetPoint then
+					if not region._mmDEBasePts then
+						local pts = {}
+						local n = region:GetNumPoints() or 0
+						for idx = 1, n do
+							local p, rel, rp, x, y = region:GetPoint(idx)
+							if p then pts[#pts + 1] = { p, rel, rp, x or 0, y or 0 } end
+						end
+						if #pts > 0 then region._mmDEBasePts = pts end
+					end
+					local base = region._mmDEBasePts
+					if base and #base > 0 then
+						region:ClearAllPoints()
+						for _, pt in ipairs(base) do
+							region:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
+						end
+					end
+				end
+			end
+		end
+		if not opts.skipPress then
+			btn:HookScript("OnMouseDown", function(self)
+				if self.IsEnabled and not self:IsEnabled() then return end
+				self._mmPressed = true
+				shiftTargets(-1)
+			end)
+			btn:HookScript("OnMouseUp", function(self)
+				if self._mmPressed then
+					self._mmPressed = false
+					shiftTargets(0)
+				end
+			end)
+			btn:HookScript("OnHide", function(self)
+				if self._mmPressed then
+					self._mmPressed = false
+					shiftTargets(0)
+				end
+				if hoverTex then
+					M.stopFade(hoverTex)
+					if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+					if hoverTex.Hide then hoverTex:Hide() end
+				end
+			end)
+		end
+		if hoverTex then
+			btn:HookScript("OnEnter", function(self)
+				if self.IsEnabled and not self:IsEnabled() then return end
+				M.fadeAlpha(hoverTex, hoverMax, 0.09, false)
+			end)
+			btn:HookScript("OnLeave", function()
+				M.fadeAlpha(hoverTex, 0, 0.095, true)
+			end)
+		end
+	end
+
+	state._micro = M
+end
 local hookedGlobals = {}
 local hookedFrames = {}
 local registeredEventRegistry = {}
@@ -498,12 +668,14 @@ local function ensureBuilt()
 				else
 					_G.GameTooltip:AddLine("Free: Saved free position. Click to snap back beside the profession window.", 0.9, 0.92, 0.96, true)
 				end
+				if T and T.LiftTooltip then T.LiftTooltip(_G.GameTooltip) end
 				_G.GameTooltip:Show()
 			end)
 			dockBtn:HookScript("OnLeave", function()
 				if _G.GameTooltip_Hide then _G.GameTooltip_Hide() elseif _G.GameTooltip then _G.GameTooltip:Hide() end
 			end)
 		end
+		state._micro.attachButton(dockBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 		f.dockModeBtn = dockBtn
 		f._mmTitleRightAnchor = dockBtn
 		if f.titleFs then
@@ -523,24 +695,29 @@ local function ensureBuilt()
 	local btnAll = T.CreatePlateButton(bar, "All", 46, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	btnAll:SetPoint("LEFT", bar, "LEFT", 0, 0)
 	btnAll:SetScript("OnClick", function() DisenchantHelper.SelectAll() end)
+	state._micro.attachButton(btnAll, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
 	local btnGreen = T.CreatePlateButton(bar, "Green", 58, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	btnGreen:SetPoint("LEFT", btnAll, "RIGHT", 6, 0)
 	btnGreen:SetScript("OnClick", function() DisenchantHelper.SelectByQuality(2) end)
+	state._micro.attachButton(btnGreen, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
 	local btnBlue = T.CreatePlateButton(bar, "Blue", 50, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	btnBlue:SetPoint("LEFT", btnGreen, "RIGHT", 6, 0)
 	btnBlue:SetScript("OnClick", function() DisenchantHelper.SelectByQuality(3) end)
+	state._micro.attachButton(btnBlue, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
 	local btnNone = T.CreatePlateButton(bar, "None", 52, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	btnNone:SetPoint("LEFT", btnBlue, "RIGHT", 6, 0)
 	btnNone:SetScript("OnClick", function() DisenchantHelper.SelectNone() end)
+	state._micro.attachButton(btnNone, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
 	local btnAS = T.CreatePlateButton(bar, "AS +20%", 76, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	btnAS:SetPoint("LEFT", btnNone, "RIGHT", 6, 0)
 	btnAS:SetScript("OnClick", function()
 		DisenchantHelper.SetArcaneSalvager(not state.arcaneSalvager)
 	end)
+	state._micro.attachButton(btnAS, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 	f.asBtn = btnAS
 
 	local btnRefresh = T.CreatePlateButton(bar, "Scan", 54, 24, { variant = "secondary", pill = true, fontSize = 11 })
@@ -548,6 +725,7 @@ local function ensureBuilt()
 	btnRefresh:SetScript("OnClick", function()
 		DisenchantHelper.ScanBags()
 	end)
+	state._micro.attachButton(btnRefresh, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
 	-- Summary strip
 	local summaryFs = body:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -559,11 +737,66 @@ local function ensureBuilt()
 	T.ApplyFont(summaryFs, 11, "regular")
 	f.summaryFs = summaryFs
 
-	-- Scrollable Bag Checklist Card (7 visible rows x 30px = 210px + 12px padding)
+	-- Footer with Skip + SecureActionButtonTemplate DISENCHANT (built first so spotCard + listCard anchor cleanly above it)
+	local footer = CreateFrame("Frame", nil, body)
+	footer:SetPoint("BOTTOMLEFT", body, "BOTTOMLEFT", 0, 0)
+	footer:SetPoint("BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0)
+	footer:SetHeight(38)
+	f.footer = footer
+
+	local skipBtn = T.CreatePlateButton(footer, "Skip", 84, 34, { variant = "secondary", pill = true, fontSize = 12 })
+	skipBtn:SetPoint("LEFT", footer, "LEFT", 0, 0)
+	skipBtn:SetScript("OnClick", function()
+		DisenchantHelper.SkipCurrent()
+	end)
+	state._micro.attachButton(skipBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
+	f.skipBtn = skipBtn
+
+	local deBtn = CreateFrame("Button", "MerchantMasterDEActionBtn", footer, "SecureActionButtonTemplate")
+	deBtn:SetPoint("LEFT", skipBtn, "RIGHT", 10, 0)
+	deBtn:SetPoint("RIGHT", footer, "RIGHT", 0, 0)
+	deBtn:SetHeight(34)
+	deBtn:EnableMouse(true)
+	syncButtonClickEdge(deBtn)
+	deBtn.surface = T.NineApple(deBtn, "pill", { 0.42, 0.22, 0.72, 1.0 }, { 0.78, 0.56, 0.98, 0.90 }, { cornerSize = 18 })
+	deBtn.label = deBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	deBtn.label:SetPoint("CENTER", deBtn, "CENTER", 0, 0)
+	deBtn.label:SetJustifyH("CENTER")
+	deBtn.label:SetJustifyV("MIDDLE")
+	T.ApplyFont(deBtn.label, 13, "bold")
+	deBtn.label:SetText("DISENCHANT")
+	applyButtonMacro(deBtn, "")
+	-- Shift only the non-protected child label on press (never reposition protected SecureActionButtonTemplate frame)
+	state._micro.attachButton(deBtn, { targets = { deBtn.label }, addHover = true, hoverAlpha = 0.10 })
+	deBtn:HookScript("PreClick", function()
+		if isInCombat() then return end
+		local cur = state.activeIndex and state.items[state.activeIndex] or nil
+		if cur then
+			local liveID = getBagSlotInfo(cur.bag, cur.slot)
+			if liveID ~= cur.itemID then
+				DisenchantHelper.ScanBags()
+				cur = state.activeIndex and state.items[state.activeIndex] or nil
+			end
+		end
+		applyButtonMacro(deBtn, buildMacroForItem(cur))
+		if cur and ns.NotifyDisenchantTarget then
+			ns.NotifyDisenchantTarget(cur.bag, cur.slot, cur.itemID, cur.link, "helper", state.arcaneSalvager == true)
+		end
+	end)
+	f.deBtn = deBtn
+
+	-- Active Target Spotlight Card (compact 78px when empty, 144px when active; always anchored strictly above footer)
+	local spotCard = CreateFrame("Frame", nil, body)
+	spotCard:SetPoint("BOTTOMLEFT", footer, "TOPLEFT", 0, 8)
+	spotCard:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT", 0, 8)
+	spotCard:SetHeight(SPOT_HEIGHT_EMPTY)
+	spotCard.plate = T.NineApple(spotCard, "glass_r10", "cardAltBg", "border")
+	f.spotCard = spotCard
+
+	-- Scrollable Bag Checklist Card (7 visible rows x 30px; expands cleanly when spotlight compacts)
 	local listCard = CreateFrame("Frame", nil, body)
 	listCard:SetPoint("TOPLEFT", summaryFs, "BOTTOMLEFT", -2, -6)
-	listCard:SetPoint("TOPRIGHT", summaryFs, "BOTTOMRIGHT", 2, -6)
-	listCard:SetHeight(222)
+	listCard:SetPoint("BOTTOMRIGHT", spotCard, "TOPRIGHT", 0, 8)
 	listCard.plate = T.NineApple(listCard, "glass_r10", "cardBg", "border")
 	if listCard.EnableMouseWheel then listCard:EnableMouseWheel(true) end
 	listCard:SetScript("OnMouseWheel", function(_, delta)
@@ -622,6 +855,10 @@ local function ensureBuilt()
 		self._dragging = false
 		self:SetScript("OnUpdate", nil)
 	end)
+	scrollThumb:SetScript("OnHide", function(self)
+		self._dragging = false
+		self:SetScript("OnUpdate", nil)
+	end)
 	f.scrollThumb = scrollThumb
 
 	local emptyFs = listCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -634,6 +871,7 @@ local function ensureBuilt()
 	emptyFs:Hide()
 	f.emptyFs = emptyFs
 
+	local checkIconAsset = (T and T.ASSETS and T.ASSETS.icon_check) or nil
 	for i = 1, 7 do
 		local row = CreateFrame("Button", nil, listCard)
 		row:SetHeight(30)
@@ -649,19 +887,32 @@ local function ensureBuilt()
 		row.bg:SetAllPoints(row)
 		row.bg:Hide()
 
+		row.checkBorder = row:CreateTexture(nil, "BORDER")
+		row.checkBorder:SetSize(16, 16)
+		row.checkBorder:SetPoint("LEFT", row, "LEFT", 5, 0)
+
 		row.checkBox = row:CreateTexture(nil, "ARTWORK")
 		row.checkBox:SetSize(14, 14)
-		row.checkBox:SetPoint("LEFT", row, "LEFT", 6, 0)
+		row.checkBox:SetPoint("CENTER", row.checkBorder, "CENTER", 0, 0)
+
+		row.checkTex = row:CreateTexture(nil, "OVERLAY")
+		row.checkTex:SetSize(10, 10)
+		row.checkTex:SetPoint("CENTER", row.checkBox, "CENTER", 0, 0)
+		if checkIconAsset and row.checkTex.SetTexture then
+			row.checkTex:SetTexture(checkIconAsset)
+			row.checkTex._usesCheckIcon = true
+		end
+		row.checkTex:Hide()
 
 		row.checkMark = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		row.checkMark:SetPoint("CENTER", row.checkBox, "CENTER", 0, 0)
 		row.checkMark:SetJustifyH("CENTER")
 		T.ApplyFont(row.checkMark, 10, "bold")
-		row.checkMark:SetText("X")
+		row.checkMark:SetText("")
 
 		row.icon = row:CreateTexture(nil, "ARTWORK")
 		row.icon:SetSize(20, 20)
-		row.icon:SetPoint("LEFT", row.checkBox, "RIGHT", 8, 0)
+		row.icon:SetPoint("LEFT", row.checkBorder, "RIGHT", 7, 0)
 		row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
 		row.evFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -683,7 +934,7 @@ local function ensureBuilt()
 		row.nameFs:SetPoint("RIGHT", row.metaFs, "LEFT", -6, 0)
 		row.nameFs:SetJustifyH("LEFT")
 		row.nameFs:SetWordWrap(false)
-		T.ApplyFont(row.nameFs, 11.5, "semibold")
+		T.ApplyFont(row.nameFs, 11, "semibold")
 
 		row:SetScript("OnClick", function(self)
 			if self.itemKey then
@@ -693,8 +944,9 @@ local function ensureBuilt()
 		row:SetScript("OnEnter", function(self)
 			local p = pal()
 			if p and p.cardHover then
-				self.bg:SetColorTexture(p.cardHover[1], p.cardHover[2], p.cardHover[3], p.cardHover[4] or 0.12)
-				self.bg:Show()
+				self.bg:SetColorTexture(p.cardHover[1], p.cardHover[2], p.cardHover[3], p.cardHover[4] or 0.14)
+				if self.bg.SetAlpha and not self._selectedBg then self.bg:SetAlpha(0) end
+				state._micro.fadeAlpha(self.bg, 1, 0.085, false)
 			end
 			if _G.GameTooltip and self.itemBag ~= nil and self.itemSlot ~= nil then
 				_G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -703,6 +955,7 @@ local function ensureBuilt()
 				elseif self.itemLink and _G.GameTooltip.SetHyperlink then
 					_G.GameTooltip:SetHyperlink(self.itemLink)
 				end
+				if T and T.LiftTooltip then T.LiftTooltip(_G.GameTooltip) end
 				_G.GameTooltip:Show()
 			end
 		end)
@@ -710,9 +963,10 @@ local function ensureBuilt()
 			if self._selectedBg then
 				local p = pal()
 				local ac = (p and p.accentBlue) or { 0.0, 0.56, 1.0, 0.16 }
-				self.bg:SetColorTexture(ac[1], ac[2], ac[3], 0.12)
+				self.bg:SetColorTexture(ac[1], ac[2], ac[3], 0.14)
+				state._micro.fadeAlpha(self.bg, 1, 0.085, false)
 			else
-				self.bg:Hide()
+				state._micro.fadeAlpha(self.bg, 0, 0.095, true)
 			end
 			if _G.GameTooltip_Hide then _G.GameTooltip_Hide()
 			elseif _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
@@ -722,60 +976,8 @@ local function ensureBuilt()
 	end
 	f.rows = state.rows
 
-	-- Footer with Skip + SecureActionButtonTemplate DISENCHANT (built first so spotCard anchors above it)
-	local footer = CreateFrame("Frame", nil, body)
-	footer:SetPoint("BOTTOMLEFT", body, "BOTTOMLEFT", 0, 0)
-	footer:SetPoint("BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0)
-	footer:SetHeight(38)
-	f.footer = footer
-
-	local skipBtn = T.CreatePlateButton(footer, "Skip", 84, 34, { variant = "secondary", pill = true, fontSize = 12 })
-	skipBtn:SetPoint("LEFT", footer, "LEFT", 0, 0)
-	skipBtn:SetScript("OnClick", function()
-		DisenchantHelper.SkipCurrent()
-	end)
-	f.skipBtn = skipBtn
-
-	local deBtn = CreateFrame("Button", "MerchantMasterDEActionBtn", footer, "SecureActionButtonTemplate")
-	deBtn:SetPoint("LEFT", skipBtn, "RIGHT", 10, 0)
-	deBtn:SetPoint("RIGHT", footer, "RIGHT", 0, 0)
-	deBtn:SetHeight(34)
-	deBtn:EnableMouse(true)
-	syncButtonClickEdge(deBtn)
-	deBtn.surface = T.NineApple(deBtn, "pill", { 0.42, 0.22, 0.72, 1.0 }, { 0.78, 0.56, 0.98, 0.90 }, { cornerSize = 18 })
-	deBtn.label = deBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	deBtn.label:SetAllPoints(deBtn)
-	deBtn.label:SetJustifyH("CENTER")
-	deBtn.label:SetJustifyV("MIDDLE")
-	T.ApplyFont(deBtn.label, 13, "bold")
-	deBtn.label:SetText("DISENCHANT")
-	applyButtonMacro(deBtn, "")
-	deBtn:HookScript("PreClick", function()
-		if isInCombat() then return end
-		local cur = state.activeIndex and state.items[state.activeIndex] or nil
-		if cur then
-			local liveID = getBagSlotInfo(cur.bag, cur.slot)
-			if liveID ~= cur.itemID then
-				DisenchantHelper.ScanBags()
-				cur = state.activeIndex and state.items[state.activeIndex] or nil
-			end
-		end
-		applyButtonMacro(deBtn, buildMacroForItem(cur))
-		if cur and ns.NotifyDisenchantTarget then
-			ns.NotifyDisenchantTarget(cur.bag, cur.slot, cur.itemID, cur.link, "helper", state.arcaneSalvager == true)
-		end
-	end)
-	f.deBtn = deBtn
-
-	-- Active Target Spotlight Card (anchored strictly above footer so DISENCHANT button is never overlapped)
-	local spotCard = CreateFrame("Frame", nil, body)
-	spotCard:SetPoint("TOPLEFT", listCard, "BOTTOMLEFT", 0, -8)
-	spotCard:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT", 0, 8)
-	spotCard.plate = T.NineApple(spotCard, "glass_r10", "cardAltBg", "border")
-	f.spotCard = spotCard
-
 	local spotHdr = spotCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	spotHdr:SetPoint("TOPLEFT", spotCard, "TOPLEFT", 12, -10)
+	spotHdr:SetPoint("TOPLEFT", spotCard, "TOPLEFT", 12, -9)
 	spotHdr:SetText("NEXT DISENCHANT TARGET")
 	T.ApplyFont(spotHdr, 10, "semibold")
 	f.spotHdr = spotHdr
@@ -791,7 +993,7 @@ local function ensureBuilt()
 	spotName:SetPoint("TOPRIGHT", spotCard, "TOPRIGHT", -12, -28)
 	spotName:SetJustifyH("LEFT")
 	spotName:SetWordWrap(false)
-	T.ApplyFont(spotName, 13, "semibold")
+	T.ApplyFont(spotName, 12, "semibold")
 	f.spotName = spotName
 
 	local spotSub = spotCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -799,7 +1001,7 @@ local function ensureBuilt()
 	spotSub:SetPoint("TOPRIGHT", spotCard, "TOPRIGHT", -12, -46)
 	spotSub:SetJustifyH("LEFT")
 	spotSub:SetWordWrap(false)
-	T.ApplyFont(spotSub, 10.5, "regular")
+	T.ApplyFont(spotSub, 10, "regular")
 	f.spotSub = spotSub
 
 	for i = 1, 3 do
@@ -809,7 +1011,7 @@ local function ensureBuilt()
 		ol:SetHeight(15)
 		ol:SetJustifyH("LEFT")
 		ol:SetWordWrap(false)
-		T.ApplyFont(ol, 10.5, "regular")
+		T.ApplyFont(ol, 10, "regular")
 		ol:Hide()
 		state.outcomeLines[i] = ol
 	end
@@ -859,6 +1061,12 @@ local function ensureBuilt()
 	f:SetScript("OnShow", function()
 		syncButtonClickEdge(f.deBtn)
 		DisenchantHelper.ScanBags()
+	end)
+	f:HookScript("OnHide", function()
+		if f.scrollThumb then
+			f.scrollThumb._dragging = false
+			f.scrollThumb:SetScript("OnUpdate", nil)
+		end
 	end)
 
 	T.RegisterWidget(f, function()
@@ -923,6 +1131,8 @@ updateUI = function()
 	end
 
 	local acCol = p.accentBlue or { 0.2, 0.55, 1.0, 1 }
+	local brdCol = p.border or mutedCol
+	local wellCol = p.cardAltBg or { 0.10, 0.10, 0.12, 0.90 }
 	for i = 1, 7 do
 		local row = state.rows[i]
 		row:ClearAllPoints()
@@ -931,6 +1141,7 @@ updateUI = function()
 		local it = state.items[state.scrollOffset + i]
 		if it then
 			local isSel = (state.selected[it.key] == true)
+			local wasSel = (row._selectedBg == true)
 			row.itemKey = it.key
 			row.itemBag = it.bag
 			row.itemSlot = it.slot
@@ -938,13 +1149,47 @@ updateUI = function()
 			row._selectedBg = isSel
 			if isSel then
 				row.bg:SetColorTexture(acCol[1], acCol[2], acCol[3], 0.14)
-				row.bg:Show()
+				if not wasSel and row.bg.SetAlpha then
+					row.bg:SetAlpha(0.25)
+					state._micro.fadeAlpha(row.bg, 1, 0.09, false)
+				else
+					state._micro.stopFade(row.bg)
+					if row.bg.SetAlpha then row.bg:SetAlpha(1) end
+					row.bg:Show()
+				end
+				if row.checkBorder then
+					row.checkBorder:SetColorTexture(greenCol[1], greenCol[2], greenCol[3], 0.95)
+				end
 				row.checkBox:SetColorTexture(greenCol[1], greenCol[2], greenCol[3], 0.92)
-				row.checkMark:SetText("X")
-				row.checkMark:SetTextColor(0.05, 0.08, 0.05, 1)
+				if row.checkTex and row.checkTex._usesCheckIcon then
+					if row.checkTex.SetVertexColor then
+						row.checkTex:SetVertexColor(0.04, 0.10, 0.06, 1)
+					end
+					if not wasSel and row.checkTex.SetAlpha then
+						row.checkTex:SetAlpha(0)
+						state._micro.fadeAlpha(row.checkTex, 1, 0.09, false)
+					else
+						state._micro.stopFade(row.checkTex)
+						if row.checkTex.SetAlpha then row.checkTex:SetAlpha(1) end
+						row.checkTex:Show()
+					end
+					row.checkMark:SetText("")
+				else
+					if row.checkTex then row.checkTex:Hide() end
+					row.checkMark:SetText("\226\128\162")
+					row.checkMark:SetTextColor(0.04, 0.10, 0.06, 1)
+				end
 			else
+				state._micro.stopFade(row.bg)
 				row.bg:Hide()
-				row.checkBox:SetColorTexture(mutedCol[1], mutedCol[2], mutedCol[3], 0.28)
+				if row.checkBorder then
+					row.checkBorder:SetColorTexture(brdCol[1], brdCol[2], brdCol[3], math.max(0.45, brdCol[4] or 0.45))
+				end
+				row.checkBox:SetColorTexture(wellCol[1], wellCol[2], wellCol[3], wellCol[4] or 0.85)
+				if row.checkTex then
+					state._micro.stopFade(row.checkTex)
+					row.checkTex:Hide()
+				end
 				row.checkMark:SetText("")
 			end
 			row.icon:SetTexture(it.icon)
@@ -959,6 +1204,9 @@ updateUI = function()
 			row:Show()
 		else
 			row.itemKey = nil
+			row._selectedBg = false
+			state._micro.stopFade(row.bg)
+			if row.checkTex then state._micro.stopFade(row.checkTex) end
 			row:Hide()
 		end
 	end
@@ -966,8 +1214,21 @@ updateUI = function()
 	local cur = state.activeIndex and state.items[state.activeIndex] or nil
 	f.spotHdr:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
 	if cur then
+		if f.spotCard and f.spotCard.SetHeight then
+			f.spotCard:SetHeight(SPOT_HEIGHT_ACTIVE)
+		end
 		f.spotIcon:SetTexture(cur.icon)
 		f.spotIcon:Show()
+		if f.spotName.ClearAllPoints then
+			f.spotName:ClearAllPoints()
+			f.spotName:SetPoint("TOPLEFT", f.spotIcon, "TOPRIGHT", 10, 0)
+			f.spotName:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -28)
+		end
+		if f.spotSub.ClearAllPoints then
+			f.spotSub:ClearAllPoints()
+			f.spotSub:SetPoint("TOPLEFT", f.spotName, "BOTTOMLEFT", 0, -2)
+			f.spotSub:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -46)
+		end
 		f.spotName:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
 		f.spotName:SetText(cur.name)
 		f.spotSub:SetTextColor(secCol[1], secCol[2], secCol[3], 1)
@@ -996,7 +1257,20 @@ updateUI = function()
 			f.statusFs:SetText(state.castingNotice or string.format("%d item%s queued for continuous Disenchant clicks", selCount, selCount == 1 and "" or "s"))
 		end
 	else
+		if f.spotCard and f.spotCard.SetHeight then
+			f.spotCard:SetHeight(SPOT_HEIGHT_EMPTY)
+		end
 		f.spotIcon:Hide()
+		if f.spotName.ClearAllPoints then
+			f.spotName:ClearAllPoints()
+			f.spotName:SetPoint("TOPLEFT", f.spotCard, "TOPLEFT", 12, -25)
+			f.spotName:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -25)
+		end
+		if f.spotSub.ClearAllPoints then
+			f.spotSub:ClearAllPoints()
+			f.spotSub:SetPoint("TOPLEFT", f.spotName, "BOTTOMLEFT", 0, -2)
+			f.spotSub:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -41)
+		end
 		f.spotName:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
 		f.spotName:SetText("Select items above to disenchant")
 		f.spotSub:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
@@ -1219,6 +1493,7 @@ local function createLauncherButton(parent, size)
 			_G.GameTooltip:AddLine("Disenchant Helper", 1, 1, 1)
 			_G.GameTooltip:AddLine("Scan bag gear and queue greens/blues for continuous 1-click Disenchanting.", 0.85, 0.85, 0.88, true)
 			_G.GameTooltip:AddLine("Click to open or close Disenchant Helper.", 0.78, 0.62, 1)
+			if T and T.LiftTooltip then T.LiftTooltip(_G.GameTooltip) end
 			_G.GameTooltip:Show()
 		end
 	end)
@@ -1231,6 +1506,7 @@ local function createLauncherButton(parent, size)
 			_G.GameTooltip:Hide()
 		end
 	end)
+	state._micro.attachButton(btn, { targets = { btn.iconTex } })
 
 	paintLauncherButton(btn)
 	if T and T.RegisterWidget then

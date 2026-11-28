@@ -288,18 +288,315 @@ local function shiftKeyDown()
 end
 local function number(v) return readable(v) and type(v)=='number' and v==v and v~=math.huge and v~=-math.huge and v end
 local function text(v) return readable(v) and type(v)=='string' and v or '' end
+do
+    local function commaInt(n)
+        local num = math.floor(tonumber(n) or 0)
+        if num < 1000 then return tostring(num) end
+        local s = tostring(num)
+        local pos = #s % 3
+        if pos == 0 then pos = 3 end
+        local out = { s:sub(1, pos) }
+        for i = pos + 1, #s, 3 do out[#out + 1] = s:sub(i, i + 2) end
+        return table.concat(out, ',')
+    end
+    local function addGoldCommas(str)
+        if type(str) ~= 'string' then return str end
+        local out = str:gsub('(%d%d%d%d+)(|r|cff%x%x%x%x%x%x%x%xg|r)', function(digits, suffix)
+            return commaInt(digits) .. suffix
+        end)
+        out = out:gsub('(%d%d%d%d+)(g)', function(digits, suffix)
+            return commaInt(digits) .. suffix
+        end)
+        return out
+    end
+    local function formatMoneyFallback(v, signed, noCopperWhenGold)
+        local neg = v < 0
+        local absVal = math.floor(math.abs(v) + 0.5)
+        local g = math.floor(absVal / 10000)
+        local s = math.floor((absVal % 10000) / 100)
+        local c = absVal % 100
+        local prefix = neg and '-' or (signed == true and absVal > 0 and '+' or '')
+        if g > 0 then
+            if c > 0 and not noCopperWhenGold then
+                return string.format('%s%sg %02ds %02dc', prefix, commaInt(g), s, c)
+            end
+            return string.format('%s%sg %02ds', prefix, commaInt(g), s)
+        elseif s > 0 then
+            return string.format('%s%ds %02dc', prefix, s, c)
+        end
+        return string.format('%s%dc', prefix, c)
+    end
+    uiCache.addGoldCommas = addGoldCommas
+    uiCache.formatMoneyFallback = formatMoneyFallback
+    function uiCache.moneyNoCopperGold(v, signed)
+        if not number(v) then return 'n/a' end
+        local T = ns.Theme
+        if T and T.FormatMoneyText then
+            return addGoldCommas(T.FormatMoneyText(v, signed, true))
+        elseif T and T.FormatMoneyParts then
+            local parts = T.FormatMoneyParts(v, signed, true)
+            if parts and parts.text then return addGoldCommas(parts.text) end
+        end
+        return formatMoneyFallback(v, signed, true)
+    end
+    function uiCache.normalizeDemandBadge(dm, rawText)
+        if type(rawText) ~= 'string' or rawText == '' then return rawText end
+        local ratio = type(dm) == 'table' and number(dm.salesRatio) or nil
+        if not ratio then
+            local plain = rawText:gsub('|c%x%x%x%x%x%x%x%x', ''):gsub('|r', '')
+            local m = plain:match('(%d*%.?%d+)x')
+            if m then ratio = tonumber(m) end
+        end
+        if ratio and ratio < 1.0 and rawText:find('Hot', 1, true) then
+            local label = (ratio >= 0.60) and 'Brisk' or 'Warm'
+            return (rawText:gsub('Hot', label, 1))
+        end
+        return rawText
+    end
+
+    -- Shared zero-idle-OnUpdate micro-interaction driver (80-110ms ease-out alpha fades & 1px combat-safe tactile press).
+    local fadeDriver, activeFades, activeFadeCount = nil, {}, 0
+    local function stopFade(tex)
+        if tex and activeFades[tex] then
+            activeFades[tex] = nil
+            activeFadeCount = activeFadeCount - 1
+            if activeFadeCount <= 0 then
+                activeFadeCount = 0
+                if fadeDriver and fadeDriver.SetScript then fadeDriver:SetScript('OnUpdate', nil) end
+            end
+        end
+    end
+    local function stepFades(_, dt)
+        dt = tonumber(dt) or 0.016
+        for tex, st in pairs(activeFades) do
+            st.elapsed = st.elapsed + dt
+            local p = (st.dur > 0) and math.min(1, st.elapsed / st.dur) or 1
+            local eased = 1 - (1 - p) * (1 - p) * (1 - p)
+            local a = st.from + (st.to - st.from) * eased
+            if tex.SetAlpha then tex:SetAlpha(a) end
+            if p >= 1 then
+                if st.hideAtZero and st.to <= 0.001 and tex.Hide then tex:Hide() end
+                stopFade(tex)
+            end
+        end
+    end
+    local function fadeTextureAlpha(tex, toAlpha, duration, hideAtZero)
+        if not (tex and tex.SetAlpha) then return end
+        local target = math.max(0, math.min(1, tonumber(toAlpha) or 0))
+        local dur = tonumber(duration) or 0.095
+        if target > 0 and tex.Show then tex:Show() end
+        local cur = (tex.GetAlpha and tonumber(tex:GetAlpha())) or (target > 0 and 0 or 1)
+        if math.abs(cur - target) < 0.01 or dur <= 0 then
+            stopFade(tex)
+            tex:SetAlpha(target)
+            if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
+            return
+        end
+        local immediate = cur + (target - cur) * 0.30
+        tex:SetAlpha(immediate)
+        if not fadeDriver and type(CreateFrame) == 'function' then
+            fadeDriver = CreateFrame('Frame', nil, UIParent)
+        end
+        if not (fadeDriver and fadeDriver.SetScript) then
+            tex:SetAlpha(target)
+            if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
+            return
+        end
+        if not activeFades[tex] then activeFadeCount = activeFadeCount + 1 end
+        activeFades[tex] = { from = immediate, to = target, elapsed = 0, dur = dur, hideAtZero = hideAtZero == true }
+        fadeDriver:SetScript('OnUpdate', stepFades)
+    end
+    uiCache.stopFade = stopFade
+    uiCache.fadeTextureAlpha = fadeTextureAlpha
+
+    function uiCache.attachTactileMicroUX(btn, opts)
+        if not (btn and btn.HookScript) or btn._mmMicroUX then return end
+        btn._mmMicroUX = true
+        opts = opts or {}
+        local hoverTex = opts.hoverTex
+        if not hoverTex and opts.addHover and btn.CreateTexture then
+            hoverTex = btn:CreateTexture(nil, 'ARTWORK', nil, 1)
+            if hoverTex.SetAllPoints then hoverTex:SetAllPoints(btn) end
+            if hoverTex.SetColorTexture then hoverTex:SetColorTexture(1, 1, 1, 1) end
+            if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+            if hoverTex.Hide then hoverTex:Hide() end
+            btn._mmHoverTint = hoverTex
+        end
+        local hoverMax = tonumber(opts.hoverAlpha) or 0.08
+        local function shiftTargets(dy)
+            if combatLocked() then return end
+            local targets = opts.targets
+            if not targets then
+                targets = {}
+                local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
+                if fs and fs.GetPoint and fs.SetPoint then targets[#targets + 1] = fs end
+                if btn._mmIcon and btn._mmIcon.GetPoint and btn._mmIcon.SetPoint then targets[#targets + 1] = btn._mmIcon end
+            end
+            for _, reg in ipairs(targets) do
+                if reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
+                    if not reg._mmBasePts then
+                        local pts = {}
+                        local n = reg:GetNumPoints() or 0
+                        for i = 1, n do
+                            local p, rel, rp, ox, oy = reg:GetPoint(i)
+                            if p then pts[#pts + 1] = { p, rel, rp, ox or 0, oy or 0 } end
+                        end
+                        if #pts > 0 then reg._mmBasePts = pts end
+                    end
+                    if reg._mmBasePts then
+                        reg:ClearAllPoints()
+                        for _, pt in ipairs(reg._mmBasePts) do
+                            reg:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
+                        end
+                    end
+                end
+            end
+        end
+        if not opts.skipPress then
+            btn:HookScript('OnMouseDown', function(self)
+                if self.IsEnabled and not self:IsEnabled() then return end
+                self._mmPressed = true
+                shiftTargets(-1)
+            end)
+            btn:HookScript('OnMouseUp', function(self)
+                if self._mmPressed then
+                    self._mmPressed = false
+                    shiftTargets(0)
+                end
+            end)
+            btn:HookScript('OnHide', function(self)
+                if self._mmPressed then
+                    self._mmPressed = false
+                    shiftTargets(0)
+                end
+                if hoverTex then
+                    stopFade(hoverTex)
+                    if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+                    if hoverTex.Hide then hoverTex:Hide() end
+                end
+            end)
+        end
+        if hoverTex then
+            btn:HookScript('OnEnter', function(self)
+                if self.IsEnabled and not self:IsEnabled() then return end
+                fadeTextureAlpha(hoverTex, hoverMax, 0.09, false)
+            end)
+            btn:HookScript('OnLeave', function()
+                fadeTextureAlpha(hoverTex, 0, 0.095, true)
+            end)
+        end
+    end
+
+    local function ensureHeatStripBorder(hs)
+        local frameObj = hs and (hs.frame or hs)
+        if not (frameObj and frameObj.CreateTexture) then return end
+        if frameObj._mmStripBorder then return end
+        local edges = {}
+        local specs = {
+            { 'TOPLEFT', 'TOPRIGHT', -1, 1, 1, 1, 'h' },
+            { 'BOTTOMLEFT', 'BOTTOMRIGHT', -1, -1, 1, -1, 'h' },
+            { 'TOPLEFT', 'BOTTOMLEFT', -1, 1, -1, -1, 'v' },
+            { 'TOPRIGHT', 'BOTTOMRIGHT', 1, 1, 1, -1, 'v' },
+        }
+        for i, sp in ipairs(specs) do
+            local tex = frameObj:CreateTexture(nil, 'BORDER', nil, 1)
+            tex:SetPoint(sp[1], frameObj, sp[1], sp[3], sp[4])
+            tex:SetPoint(sp[2], frameObj, sp[2], sp[5], sp[6])
+            if sp[7] == 'h' then tex:SetHeight(1) else tex:SetWidth(1) end
+            tex:SetColorTexture(1, 1, 1, 0.18)
+            edges[i] = tex
+        end
+        frameObj._mmStripBorder = edges
+    end
+    local function paintHeatStripBorder(hs, pal)
+        local frameObj = hs and (hs.frame or hs)
+        local edges = frameObj and frameObj._mmStripBorder
+        if not edges then return end
+        local bc = (pal and (pal.border or pal.separator)) or { 0.55, 0.55, 0.60, 0.45 }
+        local alpha = math.min(0.60, math.max(0.24, (bc[4] or 0.45) * 0.75))
+        for _, tex in ipairs(edges) do
+            if tex.SetColorTexture then tex:SetColorTexture(bc[1], bc[2], bc[3], alpha) end
+        end
+    end
+    uiCache.ensureHeatStripBorder = ensureHeatStripBorder
+    function uiCache.applyDemandHeatLayout(cell, hs, strip, hasBadge, colW, pal, insetX, nowHour)
+        insetX = insetX or 3
+        if not cell then return end
+        local frameObj = hs and (hs.frame or hs)
+        if strip and hs then
+            ensureHeatStripBorder(hs)
+            paintHeatStripBorder(hs, pal)
+            local targetH = hasBadge and 5 or 6
+            if hs._height ~= targetH then
+                hs._height = targetH
+                hs._laidOutWidth = nil
+                if frameObj and frameObj.SetHeight then frameObj:SetHeight(targetH) end
+            end
+            local modeKey = hasBadge and 'split' or 'center'
+            if cell._heatLayoutMode ~= modeKey then
+                cell._heatLayoutMode = modeKey
+                if frameObj and frameObj.ClearAllPoints and frameObj.SetPoint then
+                    frameObj:ClearAllPoints()
+                    if hasBadge then
+                        frameObj:SetPoint('BOTTOMLEFT', cell, 'BOTTOMLEFT', insetX, 2)
+                        frameObj:SetPoint('BOTTOMRIGHT', cell, 'BOTTOMRIGHT', -insetX, 2)
+                    else
+                        frameObj:SetPoint('LEFT', cell, 'LEFT', insetX, 0)
+                        frameObj:SetPoint('RIGHT', cell, 'RIGHT', -insetX, 0)
+                    end
+                end
+                if cell.fs and cell.fs.ClearAllPoints and cell.fs.SetPoint then
+                    cell.fs:ClearAllPoints()
+                    if hasBadge then
+                        cell.fs:SetPoint('TOPLEFT', cell, 'TOPLEFT', insetX, -1)
+                        cell.fs:SetPoint('TOPRIGHT', cell, 'TOPRIGHT', -insetX, -1)
+                        if cell.fs.SetJustifyV then cell.fs:SetJustifyV('TOP') end
+                    else
+                        cell.fs:SetPoint('LEFT', cell, 'LEFT', insetX, 0)
+                        cell.fs:SetPoint('RIGHT', cell, 'RIGHT', -insetX, 0)
+                        if cell.fs.SetJustifyV then cell.fs:SetJustifyV('MIDDLE') end
+                    end
+                end
+            end
+            if not hasBadge and cell.fs and cell.fs.SetText then
+                cell._lastText = ''
+                cell.fs:SetText('')
+            end
+            cell._fsOffsetY = hasBadge and 2 or 0
+            hs:Bind(strip, pal, nowHour)
+            hs:Layout(math.max(24, (colW or 80) - insetX * 2))
+            cell._heatStripBound = true
+        else
+            if cell._heatStripBound and hs then
+                hs:Clear()
+                cell._heatStripBound = false
+            end
+            cell._fsOffsetY = 0
+            if cell._heatLayoutMode ~= 'text' then
+                cell._heatLayoutMode = 'text'
+                if cell.fs and cell.fs.ClearAllPoints and cell.fs.SetPoint then
+                    cell.fs:ClearAllPoints()
+                    cell.fs:SetPoint('LEFT', cell, 'LEFT', insetX, 0)
+                    cell.fs:SetPoint('RIGHT', cell, 'RIGHT', -insetX, 0)
+                    if cell.fs.SetJustifyV then cell.fs:SetJustifyV('MIDDLE') end
+                end
+            end
+        end
+    end
+end
 local function money(v,signed)
     if not number(v) then return 'n/a' end
     local T=ns.Theme
     if T and T.FormatMoneyText then
-        return T.FormatMoneyText(v,signed)
+        return uiCache.addGoldCommas(T.FormatMoneyText(v,signed))
     elseif T and T.FormatMoneyParts then
         local parts=T.FormatMoneyParts(v,signed)
-        if parts and parts.text then return parts.text end
+        if parts and parts.text then return uiCache.addGoldCommas(parts.text) end
     end
-    return ns.FormatMoneyCompact(v,signed)
+    if ns.FormatMoneyCompact then return uiCache.addGoldCommas(ns.FormatMoneyCompact(v,signed)) end
+    return uiCache.formatMoneyFallback(v,signed,false)
 end
-local function moneyCompact(v,signed) return number(v) and ns.FormatMoneyCompact(v,signed) or 'n/a' end
+local function moneyCompact(v,signed) return uiCache.moneyNoCopperGold(v,signed) end
 local function quantity(v) return number(v) and string.format('%.2f',v) or 'n/a' end
 local function actualCost(row)
     local cost=row.sourceCost
@@ -1021,7 +1318,7 @@ local function prepareCells()
             local cell=CreateFrame('Button',nil,group)
             cell:SetHeight(host.rowHeight)
             cell.fs=cell:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
-            cell.fs:SetPoint('LEFT',2,0); cell.fs:SetPoint('RIGHT',-2,0)
+            cell.fs:SetPoint('LEFT',3,0); cell.fs:SetPoint('RIGHT',-3,0)
             cell.fs:SetJustifyH(col.align); cell.fs:SetWordWrap(false)
             applyFont(cell.fs,11,'regular')
             if T and T.AutoThemeText then T.AutoThemeText(cell.fs) end
@@ -1040,11 +1337,12 @@ local function prepareCells()
             if col.key=='demandSort' then
                 local Chart=ns.Analytics and ns.Analytics.Chart
                 if Chart and type(Chart.CreateHeatStrip24h)=='function' then
-                    local hs=Chart.CreateHeatStrip24h(cell,{height=4,showNowTick=true})
+                    local hs=Chart.CreateHeatStrip24h(cell,{height=5,showNowTick=true})
                     if hs and hs.frame then
+                        uiCache.ensureHeatStripBorder(hs)
                         hs.frame:ClearAllPoints()
-                        hs.frame:SetPoint('BOTTOMLEFT',cell,'BOTTOMLEFT',2,1)
-                        hs.frame:SetPoint('BOTTOMRIGHT',cell,'BOTTOMRIGHT',-2,1)
+                        hs.frame:SetPoint('BOTTOMLEFT',cell,'BOTTOMLEFT',3,2)
+                        hs.frame:SetPoint('BOTTOMRIGHT',cell,'BOTTOMRIGHT',-3,2)
                         hs:Clear()
                         cell.heatStrip=hs
                         cell._heatStripBound=false
@@ -1256,8 +1554,9 @@ local function cellValues(data)
     v.craftCost = money(data.craftCost)
     v.unitAH = money(data.unitAH)
     v.salesPerDay = formatSalesCell(data.salesPerDay, pal)
-    v.turnoverPerDay = money(data.turnoverPerDay)
-    v.demandSort = themeText(dmText) or ''
+    v.turnoverPerDay = uiCache.moneyNoCopperGold(data.turnoverPerDay)
+    local normDm = uiCache.normalizeDemandBadge(dm, dmText)
+    v.demandSort = themeText(normDm) or ''
     v.profit = money(data.profit, true)
     v.requiredSkill = level
     v.skillupSort = formatSkillupCell(data, pal)
@@ -1511,46 +1810,32 @@ local function paintRowCells(r,values,pal)
             color=mutedCol
         elseif key=='demandSort' then
             color,kind=pillMutedCol,'neutral'
-            local low=txt:lower()
+            local plainDm=(txt or ''):gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):match('^%s*(.-)%s*$') or ''
+            local hasBadge=(plainDm~='' and plainDm~='-' and plainDm~='—' and plainDm~='n/a')
+            local low=plainDm:lower()
             if low:find('hot',1,true) or low:find('monop',1,true) or low:find('surge',1,true) then
                 color,kind=orangeCol,'hot'
-            elseif low:find('fav',1,true) or low:find('warm',1,true) or low:find('fast',1,true) then
+            elseif low:find('fav',1,true) or low:find('warm',1,true) or low:find('brisk',1,true) or low:find('fast',1,true) then
                 color,kind=greenCol,'pos'
             end
             if cell.heatStrip then
                 local strip=getHeatStripForRow(data)
                 if strip then
                     local colW=(tbl and tbl.columns and tbl.columns[i] and tbl.columns[i].width) or 48
-                    cell.heatStrip:Bind(strip,pal,currentLocalHour())
-                    cell.heatStrip:Layout(math.max(24,colW-4))
-                    if cell._fsOffsetY~=2 then
-                        cell._fsOffsetY=2
-                        cell.fs:ClearAllPoints()
-                        cell.fs:SetPoint('LEFT',2,2)
-                        cell.fs:SetPoint('RIGHT',-2,2)
-                    end
-                    cell._heatStripBound=true
+                    uiCache.applyDemandHeatLayout(cell,cell.heatStrip,strip,hasBadge,colW,pal,3,currentLocalHour())
+                    if not hasBadge then kind=nil end
                     if not cell._heatTipBound then
                         cell:SetScript('OnEnter',heatCellOnEnter)
                         cell:SetScript('OnLeave',leaveTooltip)
                         cell._heatTipBound=true
                     end
                 else
-                    if cell._heatStripBound then
-                        cell.heatStrip:Clear()
-                        cell._heatStripBound=false
-                    end
+                    uiCache.applyDemandHeatLayout(cell,cell.heatStrip,nil,hasBadge,nil,pal,3)
                     if cell._heatTipBound then
                         leaveTooltip(cell)
                         cell:SetScript('OnEnter',nil)
                         cell:SetScript('OnLeave',nil)
                         cell._heatTipBound=false
-                    end
-                    if cell._fsOffsetY~=0 and cell._fsOffsetY~=nil then
-                        cell._fsOffsetY=0
-                        cell.fs:ClearAllPoints()
-                        cell.fs:SetPoint('LEFT',2,0)
-                        cell.fs:SetPoint('RIGHT',-2,0)
                     end
                 end
             end
@@ -4605,7 +4890,7 @@ function provider.Layout(width,height,deferScrollRefresh)
             if col.key=='demandSort' then demandW=col.width; break end
         end
         if demandW then
-            local stripW=math.max(24,demandW-4)
+            local stripW=math.max(24,demandW-6)
             tbl.scrollBox:ForEachFrame(function(r)
                 local cell=r.cellGroup and r.cellGroup.cellsByKey and r.cellGroup.cellsByKey.demandSort
                 if cell and cell._heatStripBound and cell.heatStrip then
@@ -9078,20 +9363,20 @@ do
     ns.AllItems = aiProvider
 
     C.PROF_PILLS = {
-        { key = 'all',            label = 'All',    tip = 'Show catalog items across all professions and sources.' },
-        { key = 'mining',         label = 'Mine',   tip = 'Mining goods: ores, Solid Stone and other stones, gems, and smelted bars.' },
-        { key = 'herbalism',      label = 'Herb',   tip = 'Herbalism goods: gathered herbs and lotus.' },
-        { key = 'skinning',       label = 'Skin',   tip = 'Skinning goods: leathers, hides, and scales.' },
-        { key = 'alchemy',        label = 'Alch',   tip = 'Alchemy crafted items and reagents.' },
-        { key = 'blacksmithing',  label = 'BS',     tip = 'Blacksmithing crafted items and reagents.' },
-        { key = 'enchanting',     label = 'Ench',   tip = 'Enchanting dust, shards, essences, rods, and oils.' },
-        { key = 'engineering',    label = 'Eng',    tip = 'Engineering crafted parts, bombs, and reagents.' },
-        { key = 'leatherworking', label = 'LW',     tip = 'Leatherworking armor, kits, hides, and reagents.' },
-        { key = 'tailoring',      label = 'Tailor', tip = 'Tailoring cloth, bolts, bags, and crafted gear.' },
-        { key = 'cooking',        label = 'Cook',   tip = 'Cooking ingredients, spices, fish, meat, and food.' },
-        { key = 'firstaid',       label = 'FA',     tip = 'First Aid bandages and anti-venoms.' },
-        { key = 'poisons',        label = 'Pois',   tip = 'Rogue Poisons and poison reagents.' },
-        { key = 'others',         label = 'Others', tip = 'Crates, Writs, Recipe Scrolls, and general trade goods.' },
+        { key = 'all',            label = 'All',    fullLabel = 'All',            tip = 'Show catalog items across all professions and sources.' },
+        { key = 'mining',         label = 'Mine',   fullLabel = 'Mining',         tip = 'Mining goods: ores, Solid Stone and other stones, gems, and smelted bars.' },
+        { key = 'herbalism',      label = 'Herb',   fullLabel = 'Herbalism',      tip = 'Herbalism goods: gathered herbs and lotus.' },
+        { key = 'skinning',       label = 'Skin',   fullLabel = 'Skinning',       tip = 'Skinning goods: leathers, hides, and scales.' },
+        { key = 'alchemy',        label = 'Alch',   fullLabel = 'Alchemy',        tip = 'Alchemy crafted items and reagents.' },
+        { key = 'blacksmithing',  label = 'BS',     fullLabel = 'Blacksmithing',  tip = 'Blacksmithing crafted items and reagents.' },
+        { key = 'enchanting',     label = 'Ench',   fullLabel = 'Enchanting',     tip = 'Enchanting dust, shards, essences, rods, and oils.' },
+        { key = 'engineering',    label = 'Eng',    fullLabel = 'Engineering',    tip = 'Engineering crafted parts, bombs, and reagents.' },
+        { key = 'leatherworking', label = 'LW',     fullLabel = 'Leatherworking', tip = 'Leatherworking armor, kits, hides, and reagents.' },
+        { key = 'tailoring',      label = 'Tailor', fullLabel = 'Tailoring',      tip = 'Tailoring cloth, bolts, bags, and crafted gear.' },
+        { key = 'cooking',        label = 'Cook',   fullLabel = 'Cooking',        tip = 'Cooking ingredients, spices, fish, meat, and food.' },
+        { key = 'firstaid',       label = 'FA',     fullLabel = 'First Aid',      tip = 'First Aid bandages and anti-venoms.' },
+        { key = 'poisons',        label = 'Pois',   fullLabel = 'Poisons',        tip = 'Rogue Poisons and poison reagents.' },
+        { key = 'others',         label = 'Others', fullLabel = 'Others',         tip = 'Crates, Writs, Recipe Scrolls, and general trade goods.' },
     }
 
     C.ITEM_TYPES = {
@@ -9137,15 +9422,15 @@ do
           hint = 'Count owned across bags, bank, and tracked alts.' },
         { key = 'listed',         label = 'Listed',       width = 50,  minWidth = 38,  grow = 0.20, align = 'RIGHT',  defaultAsc = false,
           hint = 'Current live Auction House listing quantity.' },
-        { key = 'goodScore',      label = 'Rating',       width = 60,  minWidth = 48,  grow = 0.25, align = 'LEFT',   defaultAsc = false,
+        { key = 'goodScore',      label = 'Rating',       width = 86,  minWidth = 82,  grow = 0.45, align = 'LEFT',   defaultAsc = false,
           hint = 'Market demand rating and turn-in utility.' },
         { key = 'unitAH',         label = 'AH Price',     width = 78,  minWidth = 62,  grow = 0.45, align = 'RIGHT',  defaultAsc = false,
           hint = 'Live Auction House unit buyout price.' },
-        { key = 'vendorSell',     label = 'Vendor Sell',  width = 74,  minWidth = 58,  grow = 0.40, align = 'RIGHT',  defaultAsc = false,
+        { key = 'vendorSell',     label = 'Vendor',       width = 70,  minWidth = 56,  grow = 0.35, align = 'RIGHT',  defaultAsc = false,
           hint = 'NPC vendor sell price.' },
-        { key = 'salesPerDay',    label = 'Sales/d',      width = 78,  minWidth = 58,  grow = 0.45, align = 'RIGHT',  defaultAsc = false,
+        { key = 'salesPerDay',    label = 'Sales/d',      width = 76,  minWidth = 58,  grow = 0.40, align = 'RIGHT',  defaultAsc = false,
           hint = 'Estimated daily AH sales rate (scope tag appended).' },
-        { key = 'turnoverPerDay', label = 'Gold/d',       width = 76,  minWidth = 58,  grow = 0.45, align = 'RIGHT',  defaultAsc = false,
+        { key = 'turnoverPerDay', label = 'Gold/d',       width = 78,  minWidth = 60,  grow = 0.45, align = 'RIGHT',  defaultAsc = false,
           hint = 'Estimated daily AH gold turnover (AH Price x Sales/d).' },
         { key = 'demandSort',     label = 'Demand',       width = 102, minWidth = 78,  grow = 0.65, align = 'LEFT',   defaultAsc = false, heatStrip = true,
           hint = 'Market demand tier based on active listings and estimated sales velocity.' },
@@ -9278,11 +9563,24 @@ do
         return 'Types (' .. #labels .. ')'
     end
 
+    function H.formatProfDropdownLabel(pf)
+        for _, spec in ipairs(C.PROF_PILLS) do
+            if spec.key == pf then
+                return 'Profession: ' .. (spec.fullLabel or spec.label or 'All')
+            end
+        end
+        return 'Profession: All'
+    end
+
     function H.updateFilterControls(db)
         db = db or H.getDB()
         local v = S.view
         if not v then return end
         local pf = (type(db) == 'table' and db.allItemsProfFilter) or 'all'
+        if v.profDropdownBtn then
+            H.setBtnText(v.profDropdownBtn, H.formatProfDropdownLabel(pf))
+            if v.profDropdownBtn.SetActive then v.profDropdownBtn:SetActive(pf ~= 'all') end
+        end
         for key, btn in pairs(v.profBtns or {}) do
             local active = (key == pf)
             btn.active = active
@@ -9546,6 +9844,11 @@ do
                     btn.bg:SetColorTexture(0, 0, 0, 0)
                 end
                 if btn.fs then
+                    if btn.fs.ClearAllPoints and btn.fs.SetPoint then
+                        btn.fs:ClearAllPoints()
+                        btn.fs:SetPoint('LEFT', btn, 'LEFT', 3, 0)
+                        btn.fs:SetPoint('RIGHT', btn, 'RIGHT', -3, 0)
+                    end
                     applyFont(btn.fs, styled and 10 or 11, styled and 'semibold' or 'regular')
                     if btn.fs.SetJustifyH then btn.fs:SetJustifyH(col.align or 'LEFT') end
                     if btn.fs.SetJustifyV then btn.fs:SetJustifyV('MIDDLE') end
@@ -9562,9 +9865,25 @@ do
                         if btn.fs.SetTextColor then btn.fs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1) end
                     end
                 end
+                uiCache.attachTactileMicroUX(btn, { addHover = true, hoverAlpha = 0.06 })
             end
         end
         if t.paintTableChrome then t.paintTableChrome() end
+    end
+
+    function H.compactRatingBadge(gs)
+        if type(gs) ~= 'string' or gs == '' then return '-' end
+        local out = gs
+        out = out:gsub('High Buyer Vol %b()', 'High Vol')
+        out = out:gsub('High Buyer Vol', 'High Vol')
+        out = out:gsub('Active Buyers %b()', 'Active')
+        out = out:gsub('Active Buyers', 'Active')
+        out = out:gsub('Niche / Low Vol', 'Low Vol')
+        out = out:gsub('Writ Turn%-In', 'Writ')
+        out = out:gsub('Crate Mat', 'Crate')
+        out = out:gsub('Best: ', 'BiS: ')
+        out = out:gsub('Used in (%d+) recipes?', 'Used (%1)')
+        return themeText(out) or out
     end
 
     function H.formatCellValues(data, pal)
@@ -9579,23 +9898,26 @@ do
         values.ownedQty = (number(data.ownedQty) and data.ownedQty > 0) and tostring(math.floor(data.ownedQty + 0.5)) or '-'
         values.listed = (number(data.listed) and data.listed > 0) and tostring(math.floor(data.listed + 0.5)) or '0'
         local gs = text(data.goodShort)
-        values.goodScore = gs ~= '' and (themeText(gs) or gs) or '-'
-        values.unitAH = number(data.unitAH) and money(data.unitAH) or '|cff888888n/a|r'
-        values.vendorSell = number(data.vendorSell) and money(data.vendorSell) or '|cff888888n/a|r'
+        values.goodScore = gs ~= '' and H.compactRatingBadge(gs) or '-'
+        values.unitAH = number(data.unitAH) and uiCache.moneyNoCopperGold(data.unitAH) or '|cff888888n/a|r'
+        values.vendorSell = number(data.vendorSell) and uiCache.moneyNoCopperGold(data.vendorSell) or '|cff888888n/a|r'
         values.salesPerDay = formatSalesCell(data.salesPerDay, pal)
-        values.turnoverPerDay = number(data.turnoverPerDay) and moneyCompact(data.turnoverPerDay) or '|cff888888n/a|r'
+        values.turnoverPerDay = number(data.turnoverPerDay) and uiCache.moneyNoCopperGold(data.turnoverPerDay) or '|cff888888n/a|r'
         local dm = type(data.demand) == 'table' and data.demand or nil
-        local dmBadge = dm and (dm.shortBadge or dm.badge or dm.label) or ''
-        values.demandSort = dmBadge ~= '' and (themeText(dmBadge) or dmBadge) or '-'
+        local dmBadge = dm and (dm.shortBadge or dm.badge or dm.heatBadge or dm.label) or ''
+        dmBadge = uiCache.normalizeDemandBadge(dm, dmBadge) or ''
+        local dmPlain = dmBadge:gsub('|c%x%x%x%x%x%x%x%x', ''):gsub('|r', ''):match('^%s*(.-)%s*$') or ''
+        values.demandHasBadge = (dmPlain ~= '' and dmPlain ~= '-' and dmPlain ~= '—' and dmPlain ~= 'n/a')
+        values.demandSort = values.demandHasBadge and (themeText(dmBadge) or dmBadge) or '-'
         local uc = number(data.usedInCount) or 0
         values.usedInCount = uc > 0 and tostring(uc) or '-'
         values.sourceLabel = text(data.sourceLabel) ~= '' and data.sourceLabel or '-'
-        values.marketValue = number(data.marketValue) and money(data.marketValue) or '|cff888888n/a|r'
-        values.craftCost = number(data.craftCost) and money(data.craftCost) or '-'
+        values.marketValue = number(data.marketValue) and uiCache.moneyNoCopperGold(data.marketValue) or '|cff888888n/a|r'
+        values.craftCost = number(data.craftCost) and uiCache.moneyNoCopperGold(data.craftCost) or '-'
         if number(data.profit) then
             local p = data.profit
             local col = (p > 0 and (pal and pal.hexSuccess or '34c759')) or (p < 0 and (pal and pal.hexDanger or 'ff453a')) or (pal and pal.hexMuted or '8e8e93')
-            values.profit = '|cff' .. col .. money(p, true) .. '|r'
+            values.profit = '|cff' .. col .. uiCache.moneyNoCopperGold(p, true) .. '|r'
         else
             values.profit = '-'
         end
@@ -9673,6 +9995,7 @@ do
                 S.host.adjustItemShoppingQty(r.data, delta)
             end
         end)
+        uiCache.attachTactileMicroUX(minusBtn, { addHover = true, hoverAlpha = 0.12 })
         local plusBtn = CreateFrame('Button', nil, stepper)
         plusBtn:SetSize(22, 20)
         plusBtn:SetPoint('RIGHT', stepper, 'RIGHT', 0, 0)
@@ -9688,6 +10011,7 @@ do
                 S.host.adjustItemShoppingQty(r.data, delta)
             end
         end)
+        uiCache.attachTactileMicroUX(plusBtn, { addHover = true, hoverAlpha = 0.12 })
         local qtyFs = stepper:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
         qtyFs:SetPoint('LEFT', minusBtn, 'RIGHT', 0, 0)
         qtyFs:SetPoint('RIGHT', plusBtn, 'LEFT', 0, 0)
@@ -9736,11 +10060,11 @@ do
             local nameCell = cellsByKey and cellsByKey.name
             if nameCell and nameCell.fs then
                 nameCell.fs:ClearAllPoints()
-                nameCell.fs:SetPoint('LEFT', nameCell.icon and 22 or 0, 0)
+                nameCell.fs:SetPoint('LEFT', nameCell.icon and 22 or 3, 0)
                 if not hidAny then
                     nameCell.fs:SetPoint('RIGHT', stepper, 'LEFT', -4, 0)
                 else
-                    nameCell.fs:SetPoint('RIGHT', 0, 0)
+                    nameCell.fs:SetPoint('RIGHT', -3, 0)
                 end
             end
         else
@@ -9757,8 +10081,8 @@ do
             local nameCell = cellsByKey and cellsByKey.name
             if nameCell and nameCell.fs then
                 nameCell.fs:ClearAllPoints()
-                nameCell.fs:SetPoint('LEFT', nameCell.icon and 22 or 0, 0)
-                nameCell.fs:SetPoint('RIGHT', 0, 0)
+                nameCell.fs:SetPoint('LEFT', nameCell.icon and 22 or 3, 0)
+                nameCell.fs:SetPoint('RIGHT', -3, 0)
             end
         end
     end
@@ -9793,9 +10117,21 @@ do
                 local pal = getThemePalette()
                 local c = (pal and pal.rowSelect) or { 0.25, 0.55, 1, 0.18 }
                 r.selectTex:SetColorTexture(c[1], c[2], c[3], c[4] or 0.18)
-                r.selectTex:Show()
+                if not r._selShown then
+                    r._selShown = true
+                    if r.selectTex.SetAlpha then r.selectTex:SetAlpha(0) end
+                    uiCache.fadeTextureAlpha(r.selectTex, 1, 0.09, false)
+                else
+                    r.selectTex:Show()
+                end
             else
-                r.selectTex:Hide()
+                if r._selShown then
+                    r._selShown = false
+                    uiCache.fadeTextureAlpha(r.selectTex, 0, 0.085, true)
+                else
+                    uiCache.stopFade(r.selectTex)
+                    r.selectTex:Hide()
+                end
             end
         end
         H.paintRowSep(r)
@@ -9862,21 +10198,22 @@ do
                 cell.icon = icon
             end
             local fs = cell:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-            fs:SetPoint('LEFT', col.icon and 22 or 0, 0)
-            fs:SetPoint('RIGHT', 0, 0)
+            fs:SetPoint('LEFT', col.icon and 22 or 3, 0)
+            fs:SetPoint('RIGHT', -3, 0)
             fs:SetJustifyH(col.align or 'LEFT')
             if fs.SetJustifyV then fs:SetJustifyV('MIDDLE') end
             fs:SetWordWrap(false)
             applyFont(fs, 11, col.key == 'name' and 'semibold' or 'regular')
             cell.fs = fs
             if col.heatStrip and Chart and type(Chart.CreateHeatStrip24h) == 'function' then
-                local hs = Chart.CreateHeatStrip24h(cell, { height = 4, showNowTick = true })
+                local hs = Chart.CreateHeatStrip24h(cell, { height = 5, showNowTick = true })
                 if hs then
+                    uiCache.ensureHeatStripBorder(hs)
                     local frameObj = hs.frame or hs
                     if frameObj and frameObj.SetPoint then
                         frameObj:ClearAllPoints()
-                        frameObj:SetPoint('BOTTOMLEFT', cell, 'BOTTOMLEFT', 2, 2)
-                        frameObj:SetPoint('BOTTOMRIGHT', cell, 'BOTTOMRIGHT', -2, 2)
+                        frameObj:SetPoint('BOTTOMLEFT', cell, 'BOTTOMLEFT', 3, 2)
+                        frameObj:SetPoint('BOTTOMRIGHT', cell, 'BOTTOMRIGHT', -3, 2)
                     end
                     cell.heatStrip = hs
                     cell._heatStripBound = false
@@ -10017,14 +10354,7 @@ do
                         end
                         if cell.heatStrip then
                             local strip = H.getHeatStripForRow(data)
-                            if strip then
-                                cell.heatStrip:Bind(strip, pal, currentLocalHour())
-                                cell.heatStrip:Layout(math.max(24, (col.width or 80) - 4))
-                                cell._heatStripBound = true
-                            elseif cell._heatStripBound then
-                                cell.heatStrip:Clear()
-                                cell._heatStripBound = false
-                            end
+                            uiCache.applyDemandHeatLayout(cell, cell.heatStrip, strip, vals.demandHasBadge == true, col.width, pal, 3, currentLocalHour())
                         end
                     end
                 end
@@ -10199,6 +10529,7 @@ do
             up:SetScript('OnClick', function()
                 if r.colKey then aiProvider.MoveColumn(r.colKey, -1) end
             end)
+            uiCache.attachTactileMicroUX(up, { addHover = true, hoverAlpha = 0.12 })
             local dn = CreateFrame('Button', nil, r)
             dn:SetSize(18, 18)
             dn:SetPoint('RIGHT', r, 'RIGHT', -2, 0)
@@ -10210,6 +10541,7 @@ do
             dn:SetScript('OnClick', function()
                 if r.colKey then aiProvider.MoveColumn(r.colKey, 1) end
             end)
+            uiCache.attachTactileMicroUX(dn, { addHover = true, hoverAlpha = 0.12 })
             r.cb, r.lbl, r.up, r.dn, r._byKey = cb, lbl, up, dn, byKey
             pop.rows[idx] = r
         end
@@ -10825,40 +11157,60 @@ do
         barSep:SetHeight(1)
         v.barSep = barSep
 
+        local function selectProfession(profKey)
+            local db = H.getDB()
+            if type(db) == 'table' then db.allItemsProfFilter = profKey end
+            if S.latest then S.latest.profFilter = profKey end
+            H.updateFilterControls(db)
+            aiProvider.Refresh()
+        end
+
+        local profBtn = T and T.CreatePlateButton and T.CreatePlateButton(bar, 'Profession: All', 152, 24, {
+            variant = 'secondary', dropdown = true, border = true, fontSize = 11, weight = 'semibold',
+        }) or CreateFrame('Button', nil, bar)
+        profBtn:SetSize(152, 24)
+        profBtn:SetPoint('LEFT', bar, 'LEFT', 8, 0)
+        local profFs = (profBtn.GetFontString and profBtn:GetFontString()) or profBtn.fs
+        if profFs and profFs.SetJustifyV then profFs:SetJustifyV('MIDDLE') end
+        profBtn:SetScript('OnClick', function(self)
+            local db = H.getDB()
+            local cur = (type(db) == 'table' and db.allItemsProfFilter) or 'all'
+            local opts = {}
+            for _, spec in ipairs(C.PROF_PILLS) do
+                opts[#opts + 1] = { key = spec.key, label = spec.fullLabel or spec.label }
+            end
+            if T and T.OpenDropDown then
+                T.OpenDropDown(self, opts, cur, selectProfession, 160)
+            end
+        end)
+        profBtn:SetScript('OnEnter', function(self)
+            if not GameTooltip then return end
+            GameTooltip:SetOwner(self, 'ANCHOR_BOTTOMLEFT')
+            GameTooltip:SetText('Profession Filter', 1, 0.85, 0.25)
+            GameTooltip:AddLine('Filter catalog items by gathering or crafting profession.', 1, 1, 1, true)
+            H.liftAndShowTooltip()
+        end)
+        profBtn:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
+        uiCache.attachTactileMicroUX(profBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
+        v.profDropdownBtn = profBtn
+        v.profButton = profBtn
+
+        -- Keep hidden compatibility proxies for automated profession filter sweeps without cluttering the header.
         v.profBtns = {}
         v.profOrder = {}
-        local prevPill
         for idx, spec in ipairs(C.PROF_PILLS) do
             local pw = math.max(28, #spec.label * 6 + 12)
-            local btn = T and T.CreatePlateButton and T.CreatePlateButton(bar, spec.label, pw, 22, { variant = 'secondary', pill = true, fontSize = 10, weight = 'semibold' })
-                or CreateFrame('Button', nil, bar)
+            local btn = CreateFrame('Button', nil, bar)
             btn:SetSize(pw, 22)
-            local pfs = (btn.GetFontString and btn:GetFontString()) or btn.fs
-            if pfs and pfs.SetJustifyV then pfs:SetJustifyV('MIDDLE') end
-            if idx == 1 then
-                btn:SetPoint('LEFT', bar, 'LEFT', 8, 0)
-            else
-                btn:SetPoint('LEFT', prevPill, 'RIGHT', 3, 0)
-            end
+            btn.fs = btn:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
+            btn.fs:SetText(spec.label)
+            if btn.SetFontString then btn:SetFontString(btn.fs) end
+            btn:SetText(spec.label)
             btn.profKey = spec.key
-            btn:SetScript('OnClick', function()
-                local db = H.getDB()
-                if type(db) == 'table' then db.allItemsProfFilter = spec.key end
-                if S.latest then S.latest.profFilter = spec.key end
-                H.updateFilterControls(db)
-                aiProvider.Refresh()
-            end)
-            btn:SetScript('OnEnter', function(self)
-                if not GameTooltip then return end
-                GameTooltip:SetOwner(self, 'ANCHOR_BOTTOM')
-                GameTooltip:SetText(spec.label, 1, 0.85, 0.25)
-                GameTooltip:AddLine(spec.tip, 1, 1, 1, true)
-                H.liftAndShowTooltip()
-            end)
-            btn:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
+            btn:SetScript('OnClick', function() selectProfession(spec.key) end)
+            btn:Hide()
             v.profBtns[spec.key] = btn
             v.profOrder[idx] = btn
-            prevPill = btn
         end
 
         local function attachHeaderTooltip(btn, title, body, anchor)
@@ -10879,6 +11231,7 @@ do
         if v.colSettingsBtn.fs and v.colSettingsBtn.fs.SetJustifyV then v.colSettingsBtn.fs:SetJustifyV('MIDDLE') end
         v.colSettingsBtn:SetScript('OnClick', function() aiProvider.ToggleColumnSettings() end)
         attachHeaderTooltip(v.colSettingsBtn, 'Customize Columns', 'Show, hide, and reorder All Items table columns.', 'ANCHOR_BOTTOMLEFT')
+        uiCache.attachTactileMicroUX(v.colSettingsBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
         v.shopButton = T and T.CreatePlateButton and T.CreatePlateButton(bar, 'Shop', 62, 26, { variant = 'secondary', pill = true, fontSize = 11 })
             or CreateFrame('Button', nil, bar)
@@ -10893,6 +11246,7 @@ do
             end
         end)
         attachHeaderTooltip(v.shopButton, 'Shopping List', 'Open or close the Shopping List window.', 'ANCHOR_BOTTOMLEFT')
+        uiCache.attachTactileMicroUX(v.shopButton, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
         v.resetButton = T and T.CreatePlateButton and T.CreatePlateButton(bar, 'Reset', 58, 26, { variant = 'secondary', pill = true, fontSize = 11 })
             or CreateFrame('Button', nil, bar)
@@ -10901,6 +11255,7 @@ do
         if v.resetButton.fs and v.resetButton.fs.SetJustifyV then v.resetButton.fs:SetJustifyV('MIDDLE') end
         v.resetButton:SetScript('OnClick', H.resetFilters)
         attachHeaderTooltip(v.resetButton, 'Reset Filters', 'Clear active profession, type, role, skill, and search filters.', 'ANCHOR_BOTTOMLEFT')
+        uiCache.attachTactileMicroUX(v.resetButton, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
         v.filtersButton = T and T.CreatePlateButton and T.CreatePlateButton(bar, 'Filters', 66, 26, { variant = 'secondary', pill = true, fontSize = 11, icon = T and T.ASSETS and T.ASSETS.icon_bars, iconSize = 11 })
             or CreateFrame('Button', nil, bar)
@@ -10915,6 +11270,7 @@ do
             end
         end)
         attachHeaderTooltip(v.filtersButton, 'All Items Filters', 'Filter items by type, role, tradeability, demand, and skill range.', 'ANCHOR_BOTTOMLEFT')
+        uiCache.attachTactileMicroUX(v.filtersButton, { addHover = true, hoverAlpha = 0.08 })
 
         local badgePill = (type(T) == 'table' and type(T.CreateBadgePill) == 'function')
             and T.CreateBadgePill(bar, 'Quick-Add Mode', 'blue', { height = 22, fontSize = 11, padX = 12 })
@@ -10938,7 +11294,7 @@ do
         shiftBadge:Hide()
         v.shiftBadge = shiftBadge
 
-        v.summaryLeftAnchor = prevPill
+        v.summaryLeftAnchor = v.profDropdownBtn
         v.summary = bar:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
         v.summary:SetJustifyH('RIGHT')
         if v.summary.SetJustifyV then v.summary:SetJustifyV('MIDDLE') end
@@ -11353,7 +11709,7 @@ do
                 if col.key == 'demandSort' then demandW = col.width; break end
             end
             if demandW then
-                local stripW = math.max(24, demandW - 4)
+                local stripW = math.max(24, demandW - 6)
                 t.scrollBox:ForEachFrame(function(r)
                     local cell = r.cellGroup and r.cellGroup.cellsByKey and r.cellGroup.cellsByKey.demandSort
                     if cell and cell._heatStripBound and cell.heatStrip then

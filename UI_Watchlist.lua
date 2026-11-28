@@ -83,17 +83,17 @@ C.COLUMNS = {
 	{ key = "demandSort",    label = "Demand",       width = 96,  minWidth = 74,  grow = 0.60, align = "LEFT",   defaultAsc = false, heatStrip = true,
 	  hint = "Market demand rating and 24-hour heat strip. Click when snapshot data exists for hourly timing." },
 	{ key = "trend24hDelta", label = "24h Chg",      width = 72,  minWidth = 56,  grow = 0.40, align = "RIGHT",  defaultAsc = true,
-	  hint = "Price change in gold/silver over the last 24 hours (Current AH vs 24h ago). Green = cheaper now; red = higher." },
+	  hint = "Price change over the last 24 hours. Items: green = cheaper to buy; crafted recipes: green = higher AH sell price." },
 	{ key = "trend24hPct",   label = "24h Trend",    width = 62,  minWidth = 48,  grow = 0.25, align = "RIGHT",  defaultAsc = true,
-	  hint = "Current AH unit price vs 24 hours ago percentage change. Green = dropped (buy deal); red = rose." },
+	  hint = "Current AH unit price vs 24h ago. Items: green = buy deal; crafted recipes: green = rising output price." },
 	{ key = "trendPct",      label = "7d Trend",     width = 60,  minWidth = 48,  grow = 0.25, align = "RIGHT",  defaultAsc = true,
-	  hint = "Current AH unit price vs 7-day baseline percentage change." },
+	  hint = "Current AH unit price vs 7-day baseline. Items: green = buy dip; crafted recipes: green = rising output price." },
 	-- 8 default hidden optional columns (toggleable in Cols popover)
 	{ key = "trend7dDelta",  label = "7d Chg",       width = 72,  minWidth = 56,  grow = 0.40, align = "RIGHT",  defaultAsc = true,  defaultHidden = true,
-	  hint = "Price change in gold/silver vs 7-day baseline." },
+	  hint = "Price change vs 7-day baseline. Items: green = cheaper to buy; crafted recipes: green = higher sell price." },
 	{ key = "subCraftLabel", label = "Sub-Craft",    width = 72,  minWidth = 56,  grow = 0.30, align = "LEFT",   defaultAsc = true,  defaultHidden = true,
 	  hint = "Sub-craft reagent sourcing mode for recipes (Sub-Craft or Buy). Standalone items show -." },
-	{ key = "vendorSell",    label = "Vendor Sell",  width = 74,  minWidth = 58,  grow = 0.40, align = "RIGHT",  defaultAsc = false, defaultHidden = true,
+	{ key = "vendorSell",    label = "Vendor",       width = 70,  minWidth = 56,  grow = 0.35, align = "RIGHT",  defaultAsc = false, defaultHidden = true,
 	  hint = "NPC vendor sell price." },
 	{ key = "turnoverPerDay", label = "Gold/d",      width = 76,  minWidth = 58,  grow = 0.45, align = "RIGHT",  defaultAsc = false, defaultHidden = true,
 	  hint = "Estimated daily AH gold turnover (AH Price x Sales/d)." },
@@ -308,25 +308,309 @@ local function applyFont(fs, size, weight, flags)
 	if type(fs.SetShadowColor) == "function" then fs:SetShadowColor(0, 0, 0, 0) end
 end
 
-local function money(v, signed)
+local function combatLocked()
+	if type(_G.InCombatLockdown) ~= "function" then return false end
+	local ok, val = pcall(_G.InCombatLockdown)
+	return (not ok) or (not readable(val)) or val == true
+end
+
+local function commaInt(n)
+	local num = math.floor(tonumber(n) or 0)
+	if num < 1000 then return tostring(num) end
+	local s = tostring(num)
+	local pos = #s % 3
+	if pos == 0 then pos = 3 end
+	local out = { s:sub(1, pos) }
+	for i = pos + 1, #s, 3 do out[#out + 1] = s:sub(i, i + 2) end
+	return table.concat(out, ",")
+end
+
+local function addGoldCommas(str)
+	if type(str) ~= "string" then return str end
+	local out = str:gsub("(%d%d%d%d+)(|r|cff%x%x%x%x%x%x%x%xg|r)", function(digits, suffix)
+		return commaInt(digits) .. suffix
+	end)
+	out = out:gsub("(%d%d%d%d+)(g)", function(digits, suffix)
+		return commaInt(digits) .. suffix
+	end)
+	return out
+end
+
+local function formatMoneyFallback(v, signed, noCopperWhenGold)
+	local neg = v < 0
+	local absVal = math.floor(math.abs(v) + 0.5)
+	local g = math.floor(absVal / 10000)
+	local s = math.floor((absVal % 10000) / 100)
+	local c = absVal % 100
+	local prefix = neg and "-" or ((signed == true or signed == "neutral") and absVal > 0 and "+" or "")
+	if g > 0 then
+		if c > 0 and not noCopperWhenGold then
+			return string.format("%s%sg %02ds %02dc", prefix, commaInt(g), s, c)
+		end
+		return string.format("%s%sg %02ds", prefix, commaInt(g), s)
+	elseif s > 0 then
+		if c > 0 then return string.format("%s%ds %02dc", prefix, s, c) end
+		return string.format("%s%ds", prefix, s)
+	end
+	return string.format("%s%dc", prefix, c)
+end
+
+local function money(v, signed, noCopperWhenGold)
 	if not number(v) then return "-" end
 	local T = ns.Theme
 	if T and type(T.FormatMoneyText) == "function" then
-		return T.FormatMoneyText(v, signed)
+		return addGoldCommas(T.FormatMoneyText(v, signed, noCopperWhenGold))
 	elseif T and type(T.FormatMoneyParts) == "function" then
-		local parts = T.FormatMoneyParts(v, signed)
-		if parts and parts.text then return parts.text end
+		local parts = T.FormatMoneyParts(v, signed, noCopperWhenGold)
+		if parts and parts.text then return addGoldCommas(parts.text) end
 	end
-	if ns.FormatMoneyCompact then
-		return ns.FormatMoneyCompact(v, signed)
+	if not noCopperWhenGold and ns.FormatMoneyCompact then
+		return addGoldCommas(ns.FormatMoneyCompact(v, signed))
 	end
-	return tostring(math.floor(v + 0.5)) .. "c"
+	return formatMoneyFallback(v, signed, noCopperWhenGold == true)
+end
+
+local function moneyDense(v, signed)
+	return money(v, signed, true)
 end
 
 local function moneyCompact(v, signed)
-	if not number(v) then return "-" end
-	if ns.FormatMoneyCompact then return ns.FormatMoneyCompact(v, signed) end
-	return money(v, signed)
+	return moneyDense(v, signed)
+end
+
+function H.normalizeDemandBadge(dm, rawText)
+	if type(rawText) ~= "string" or rawText == "" then return rawText end
+	local ratio = type(dm) == "table" and number(dm.salesRatio) or nil
+	if not ratio then
+		local plain = rawText:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+		local m = plain:match("(%d*%.?%d+)x")
+		if m then ratio = tonumber(m) end
+	end
+	if ratio and ratio < 1.0 and rawText:find("Hot", 1, true) then
+		local label = (ratio >= 0.60) and "Brisk" or "Warm"
+		return (rawText:gsub("Hot", label, 1))
+	end
+	return rawText
+end
+
+-- Shared zero-idle-OnUpdate micro-interaction driver (80-110ms hover/selection fades + 1px tactile press)
+do
+	local fadeDriver, activeFades, activeFadeCount = nil, {}, 0
+	local function stopFade(tex)
+		if tex and activeFades[tex] then
+			activeFades[tex] = nil
+			activeFadeCount = activeFadeCount - 1
+			if activeFadeCount <= 0 then
+				activeFadeCount = 0
+				if fadeDriver and fadeDriver.SetScript then fadeDriver:SetScript("OnUpdate", nil) end
+			end
+		end
+	end
+	local function stepFades(_, dt)
+		dt = tonumber(dt) or 0.016
+		for tex, st in pairs(activeFades) do
+			st.elapsed = st.elapsed + dt
+			local p = (st.dur > 0) and math.min(1, st.elapsed / st.dur) or 1
+			local eased = 1 - (1 - p) * (1 - p) * (1 - p)
+			local a = st.from + (st.to - st.from) * eased
+			if tex.SetAlpha then tex:SetAlpha(a) end
+			if p >= 1 then
+				if st.hideAtZero and st.to <= 0.001 and tex.Hide then tex:Hide() end
+				stopFade(tex)
+			end
+		end
+	end
+	function H.stopFade(tex) stopFade(tex) end
+	function H.fadeTextureAlpha(tex, toAlpha, duration, hideAtZero)
+		if not (tex and tex.SetAlpha) then return end
+		local target = math.max(0, math.min(1, tonumber(toAlpha) or 0))
+		local dur = tonumber(duration) or 0.095
+		if target > 0 and tex.Show then tex:Show() end
+		local cur = (tex.GetAlpha and tonumber(tex:GetAlpha())) or (target > 0 and 0 or 1)
+		if math.abs(cur - target) < 0.01 or dur <= 0 then
+			stopFade(tex)
+			tex:SetAlpha(target)
+			if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
+			return
+		end
+		local immediate = cur + (target - cur) * 0.30
+		tex:SetAlpha(immediate)
+		if not fadeDriver and type(CreateFrame) == "function" then
+			fadeDriver = CreateFrame("Frame", nil, UIParent)
+		end
+		if not (fadeDriver and fadeDriver.SetScript) then
+			tex:SetAlpha(target)
+			if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
+			return
+		end
+		if not activeFades[tex] then activeFadeCount = activeFadeCount + 1 end
+		activeFades[tex] = { from = immediate, to = target, elapsed = 0, dur = dur, hideAtZero = hideAtZero == true }
+		fadeDriver:SetScript("OnUpdate", stepFades)
+	end
+	function H.attachTactileMicroUX(btn, opts)
+		if not (btn and btn.HookScript) or btn._mmMicroUX then return end
+		btn._mmMicroUX = true
+		opts = opts or {}
+		local hoverTex = opts.hoverTex
+		if not hoverTex and opts.addHover and btn.CreateTexture then
+			hoverTex = btn:CreateTexture(nil, "ARTWORK", nil, 1)
+			if hoverTex.SetAllPoints then hoverTex:SetAllPoints(btn) end
+			if hoverTex.SetColorTexture then hoverTex:SetColorTexture(1, 1, 1, 1) end
+			if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+			if hoverTex.Hide then hoverTex:Hide() end
+			btn._mmHoverTint = hoverTex
+		end
+		local hoverMax = tonumber(opts.hoverAlpha) or 0.08
+		local function shiftTargets(dy)
+			if combatLocked() then return end
+			local targets = {}
+			local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
+			if fs and fs.GetPoint and fs.SetPoint then targets[#targets + 1] = fs end
+			if btn._mmIcon and btn._mmIcon.GetPoint and btn._mmIcon.SetPoint then targets[#targets + 1] = btn._mmIcon end
+			for _, reg in ipairs(targets) do
+				if reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
+					if not reg._mmBasePts then
+						local pts = {}
+						local n = reg:GetNumPoints() or 0
+						for i = 1, n do
+							local p, rel, rp, ox, oy = reg:GetPoint(i)
+							if p then pts[#pts + 1] = { p, rel, rp, ox or 0, oy or 0 } end
+						end
+						if #pts > 0 then reg._mmBasePts = pts end
+					end
+					if reg._mmBasePts then
+						reg:ClearAllPoints()
+						for _, pt in ipairs(reg._mmBasePts) do
+							reg:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
+						end
+					end
+				end
+			end
+		end
+		if not opts.skipPress then
+			btn:HookScript("OnMouseDown", function(self)
+				if self.IsEnabled and not self:IsEnabled() then return end
+				self._mmPressed = true
+				shiftTargets(-1)
+			end)
+			btn:HookScript("OnMouseUp", function(self)
+				if self._mmPressed then
+					self._mmPressed = false
+					shiftTargets(0)
+				end
+			end)
+			btn:HookScript("OnHide", function(self)
+				if self._mmPressed then
+					self._mmPressed = false
+					shiftTargets(0)
+				end
+				if hoverTex then
+					stopFade(hoverTex)
+					if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+					if hoverTex.Hide then hoverTex:Hide() end
+				end
+			end)
+		end
+		if hoverTex then
+			btn:HookScript("OnEnter", function(self)
+				if self.IsEnabled and not self:IsEnabled() then return end
+				H.fadeTextureAlpha(hoverTex, hoverMax, 0.09, false)
+			end)
+			btn:HookScript("OnLeave", function()
+				H.fadeTextureAlpha(hoverTex, 0, 0.095, true)
+			end)
+		end
+	end
+end
+
+function H.ensureHeatStripBorder(hs)
+	local frameObj = hs and (hs.frame or hs)
+	if not (frameObj and frameObj.CreateTexture) then return end
+	if frameObj._mmStripBorder then return end
+	local edges = {}
+	local specs = {
+		{ "TOPLEFT", "TOPRIGHT", -1, 1, 1, 1, "h" },
+		{ "BOTTOMLEFT", "BOTTOMRIGHT", -1, -1, 1, -1, "h" },
+		{ "TOPLEFT", "BOTTOMLEFT", -1, 1, -1, -1, "v" },
+		{ "TOPRIGHT", "BOTTOMRIGHT", 1, 1, 1, -1, "v" },
+	}
+	for i, sp in ipairs(specs) do
+		local tex = frameObj:CreateTexture(nil, "BORDER", nil, 1)
+		tex:SetPoint(sp[1], frameObj, sp[1], sp[3], sp[4])
+		tex:SetPoint(sp[2], frameObj, sp[2], sp[5], sp[6])
+		if sp[7] == "h" then tex:SetHeight(1) else tex:SetWidth(1) end
+		tex:SetColorTexture(1, 1, 1, 0.18)
+		edges[i] = tex
+	end
+	frameObj._mmStripBorder = edges
+end
+
+function H.applyDemandHeatLayout(cell, hs, strip, hasBadge, colW, pal)
+	if not cell then return end
+	local frameObj = hs and (hs.frame or hs)
+	if strip and hs then
+		H.ensureHeatStripBorder(hs)
+		local edges = frameObj and frameObj._mmStripBorder
+		if edges then
+			local bc = (pal and (pal.border or pal.separator)) or { 0.55, 0.55, 0.60, 0.45 }
+			local alpha = math.min(0.60, math.max(0.24, (bc[4] or 0.45) * 0.75))
+			for _, tex in ipairs(edges) do
+				if tex.SetColorTexture then tex:SetColorTexture(bc[1], bc[2], bc[3], alpha) end
+			end
+		end
+		local targetH = hasBadge and 5 or 6
+		if hs._height ~= targetH then
+			hs._height = targetH
+			hs._laidOutWidth = nil
+			if frameObj and frameObj.SetHeight then frameObj:SetHeight(targetH) end
+		end
+		local modeKey = hasBadge and "split" or "center"
+		if cell._heatLayoutMode ~= modeKey then
+			cell._heatLayoutMode = modeKey
+			if frameObj and frameObj.ClearAllPoints and frameObj.SetPoint then
+				frameObj:ClearAllPoints()
+				if hasBadge then
+					frameObj:SetPoint("BOTTOMLEFT", cell, "BOTTOMLEFT", 3, 2)
+					frameObj:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -3, 2)
+				else
+					frameObj:SetPoint("LEFT", cell, "LEFT", 3, 0)
+					frameObj:SetPoint("RIGHT", cell, "RIGHT", -3, 0)
+				end
+			end
+			if cell.fs and cell.fs.ClearAllPoints and cell.fs.SetPoint then
+				cell.fs:ClearAllPoints()
+				if hasBadge then
+					cell.fs:SetPoint("TOPLEFT", cell, "TOPLEFT", 3, -1)
+					cell.fs:SetPoint("TOPRIGHT", cell, "TOPRIGHT", -3, -1)
+					if cell.fs.SetJustifyV then cell.fs:SetJustifyV("TOP") end
+				else
+					cell.fs:SetPoint("LEFT", cell, "LEFT", 3, 0)
+					cell.fs:SetPoint("RIGHT", cell, "RIGHT", -3, 0)
+					if cell.fs.SetJustifyV then cell.fs:SetJustifyV("MIDDLE") end
+				end
+			end
+		end
+		if not hasBadge and cell.fs and cell.fs.SetText then
+			cell.fs:SetText("")
+		end
+		hs:Bind(strip, pal, currentLocalHour())
+		hs:Layout(math.max(24, (colW or 80) - 6))
+		cell._heatStripBound = true
+	else
+		if cell._heatStripBound and hs then
+			hs:Clear()
+			cell._heatStripBound = false
+		end
+		if cell._heatLayoutMode ~= "text" then
+			cell._heatLayoutMode = "text"
+			if cell.fs and cell.fs.ClearAllPoints and cell.fs.SetPoint then
+				cell.fs:ClearAllPoints()
+				cell.fs:SetPoint("LEFT", cell, "LEFT", 3, 0)
+				cell.fs:SetPoint("RIGHT", cell, "RIGHT", -3, 0)
+				if cell.fs.SetJustifyV then cell.fs:SetJustifyV("MIDDLE") end
+			end
+		end
+	end
 end
 
 local function formatSalesCell(val, pal)
@@ -1701,6 +1985,11 @@ function H.styleHeaders()
 					btn._starIcon:SetVertexColor(1.0, 0.82, 0.18, 0.9)
 				end
 			elseif btn.fs then
+				if btn.fs.ClearAllPoints and btn.fs.SetPoint then
+					btn.fs:ClearAllPoints()
+					btn.fs:SetPoint("LEFT", btn, "LEFT", 3, 0)
+					btn.fs:SetPoint("RIGHT", btn, "RIGHT", -3, 0)
+				end
 				applyFont(btn.fs, styled and 10 or 11, styled and "semibold" or "regular")
 				if btn.fs.SetJustifyH then btn.fs:SetJustifyH(col.align or "LEFT") end
 				if btn.fs.SetJustifyV then btn.fs:SetJustifyV("MIDDLE") end
@@ -1716,6 +2005,9 @@ function H.styleHeaders()
 					btn.fs:SetText(dispLbl)
 					if btn.fs.SetTextColor then btn.fs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1) end
 				end
+			end
+			if not col.noSort then
+				H.attachTactileMicroUX(btn, { addHover = true, hoverAlpha = 0.06 })
 			end
 		end
 	end
@@ -1751,10 +2043,10 @@ function H.formatCellValues(data, pal)
 	end
 	values.ownedQty = (number(data.ownedQty) and data.ownedQty > 0) and tostring(math.floor(data.ownedQty + 0.5)) or mutedDash
 	values.listed = (number(data.listed) and data.listed > 0) and tostring(math.floor(data.listed + 0.5)) or "0"
-	values.unitAH = number(data.unitAH) and money(data.unitAH) or ("|cff" .. mutedHex .. "n/a|r")
+	values.unitAH = number(data.unitAH) and moneyDense(data.unitAH) or ("|cff" .. mutedHex .. "n/a|r")
 
 	if number(data.craftCost) then
-		values.craftCost = money(data.craftCost)
+		values.craftCost = moneyDense(data.craftCost)
 	else
 		values.craftCost = mutedDash
 	end
@@ -1762,7 +2054,7 @@ function H.formatCellValues(data, pal)
 	if number(data.profit) then
 		local p = data.profit
 		local col = (p > 0 and okHex) or (p < 0 and badHex) or mutedHex
-		values.profit = "|cff" .. col .. money(p, true) .. "|r"
+		values.profit = "|cff" .. col .. moneyDense(p, true) .. "|r"
 	else
 		values.profit = mutedDash
 	end
@@ -1778,28 +2070,48 @@ function H.formatCellValues(data, pal)
 	values.salesPerDay = number(data.salesPerDay) and formatSalesCell(data.salesPerDay, pal) or mutedDash
 
 	local dm = type(data.demand) == "table" and data.demand or nil
-	local dmBadge = dm and (dm.shortBadge or dm.badge or dm.label) or ""
-	values.demandSort = dmBadge ~= "" and (themeText(dmBadge) or dmBadge) or mutedDash
+	local dmBadge = dm and (dm.shortBadge or dm.badge or dm.heatBadge or dm.label) or ""
+	dmBadge = H.normalizeDemandBadge(dm, dmBadge) or ""
+	local dmPlain = dmBadge:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):match("^%s*(.-)%s*$") or ""
+	values.demandHasBadge = (dmPlain ~= "" and dmPlain ~= "-" and dmPlain ~= "—" and dmPlain ~= "n/a")
+	values.demandSort = values.demandHasBadge and (themeText(dmBadge) or dmBadge) or mutedDash
+
+	-- Polarity: standalone items/reagents are bought (price drop = green buy deal),
+	-- while crafted recipes are sold (rising output AH price = green gain, drop = red).
+	local isCraftedOutput = (data.kind == "recipe")
 
 	local function formatSignedPct(val)
 		if not number(val) then return mutedDash end
 		local col
-		if val <= C.PRICE_DROP_THRESHOLD then
-			col = okHex
-		elseif val < -0.5 then
-			col = okHex
-		elseif val > 0.5 then
-			col = badHex
+		if isCraftedOutput then
+			if val > 0.5 then
+				col = okHex
+			elseif val < -0.5 then
+				col = badHex
+			else
+				col = mutedHex
+			end
 		else
-			col = mutedHex
+			if val <= C.PRICE_DROP_THRESHOLD or val < -0.5 then
+				col = okHex
+			elseif val > 0.5 then
+				col = badHex
+			else
+				col = mutedHex
+			end
 		end
 		return "|cff" .. col .. string.format("%+.0f%%", val) .. "|r"
 	end
 
 	local function formatSignedMoneyDelta(val)
 		if not number(val) then return mutedDash end
-		local col = (val < 0 and okHex) or (val > 0 and badHex) or mutedHex
-		local plain = money(val, "neutral"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+		local col
+		if isCraftedOutput then
+			col = (val > 0 and okHex) or (val < 0 and badHex) or mutedHex
+		else
+			col = (val < 0 and okHex) or (val > 0 and badHex) or mutedHex
+		end
+		local plain = moneyDense(val, "neutral"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 		return "|cff" .. col .. plain .. "|r"
 	end
 
@@ -1809,8 +2121,8 @@ function H.formatCellValues(data, pal)
 	values.trend7dDelta = formatSignedMoneyDelta(data.trend7dDelta)
 
 	values.subCraftLabel = text(data.subCraftLabel) ~= "" and data.subCraftLabel or mutedDash
-	values.vendorSell = number(data.vendorSell) and money(data.vendorSell) or ("|cff" .. mutedHex .. "n/a|r")
-	values.turnoverPerDay = number(data.turnoverPerDay) and moneyCompact(data.turnoverPerDay) or mutedDash
+	values.vendorSell = number(data.vendorSell) and moneyDense(data.vendorSell) or ("|cff" .. mutedHex .. "n/a|r")
+	values.turnoverPerDay = number(data.turnoverPerDay) and moneyDense(data.turnoverPerDay) or mutedDash
 	values.categoryLabel = text(data.categoryLabel) ~= "" and data.categoryLabel or mutedDash
 	values.sourceLabel = text(data.sourceLabel) ~= "" and data.sourceLabel or mutedDash
 	values.requiredSkill = number(data.requiredSkill) and tostring(data.requiredSkill) or mutedDash
@@ -1914,6 +2226,7 @@ function H.ensureRowStepper(r)
 			H.adjustShoppingQty(r.data, delta)
 		end
 	end)
+	H.attachTactileMicroUX(minusBtn, { addHover = true, hoverAlpha = 0.12 })
 	local plusBtn = CreateFrame("Button", nil, stepper)
 	plusBtn:SetSize(22, 20)
 	plusBtn:SetPoint("RIGHT", stepper, "RIGHT", 0, 0)
@@ -1929,6 +2242,7 @@ function H.ensureRowStepper(r)
 			H.adjustShoppingQty(r.data, delta)
 		end
 	end)
+	H.attachTactileMicroUX(plusBtn, { addHover = true, hoverAlpha = 0.12 })
 	local qtyFs = stepper:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	qtyFs:SetPoint("LEFT", minusBtn, "RIGHT", 0, 0)
 	qtyFs:SetPoint("RIGHT", plusBtn, "LEFT", 0, 0)
@@ -2020,9 +2334,21 @@ function H.paintRowSelection(r)
 			local pal = getThemePalette()
 			local c = (pal and pal.rowSelect) or { 0.25, 0.55, 1, 0.18 }
 			r.selectTex:SetColorTexture(c[1], c[2], c[3], c[4] or 0.18)
-			r.selectTex:Show()
+			if not r._selShown then
+				r._selShown = true
+				if r.selectTex.SetAlpha then r.selectTex:SetAlpha(0) end
+				H.fadeTextureAlpha(r.selectTex, 1, 0.09, false)
+			else
+				r.selectTex:Show()
+			end
 		else
-			r.selectTex:Hide()
+			if r._selShown then
+				r._selShown = false
+				H.fadeTextureAlpha(r.selectTex, 0, 0.085, true)
+			else
+				H.stopFade(r.selectTex)
+				r.selectTex:Hide()
+			end
 		end
 	end
 	H.paintRowSep(r)
@@ -2047,6 +2373,7 @@ function H.showRowTooltip(owner, data)
 	if number(data.marginPct) then
 		GameTooltip:AddDoubleLine("Margin", string.format("%+.1f%%", data.marginPct), 0.72, 0.72, 0.76, data.marginPct >= 0 and 0.25 or 1, data.marginPct >= 0 and 0.9 or 0.35, 0.35)
 	end
+	local isCraftedOutput = (data.kind == "recipe")
 	if number(data.trend24hPct) then
 		local t24 = data.trend24hPct
 		local d24 = number(data.trend24hDelta)
@@ -2061,7 +2388,8 @@ function H.showRowTooltip(owner, data)
 		elseif d24 ~= nil then
 			detail = string.format(" (%s)", plainMoney(d24, "neutral"))
 		end
-		GameTooltip:AddDoubleLine("24h Trend", string.format("%+.1f%%%s", t24, detail), 0.72, 0.72, 0.76, t24 <= 0 and 0.25 or 1, t24 <= 0 and 0.9 or 0.35, 0.35)
+		local good24 = isCraftedOutput and (t24 >= 0) or (t24 <= 0)
+		GameTooltip:AddDoubleLine("24h Trend", string.format("%+.1f%%%s", t24, detail), 0.72, 0.72, 0.76, good24 and 0.25 or 1, good24 and 0.9 or 0.35, 0.35)
 	end
 	if number(data.trendPct) then
 		local tp = data.trendPct
@@ -2078,7 +2406,8 @@ function H.showRowTooltip(owner, data)
 		elseif base then
 			extra = string.format(" (7d avg %s)", plainMoney(base))
 		end
-		GameTooltip:AddDoubleLine("7d Trend", string.format("%+.1f%%%s", tp, extra), 0.72, 0.72, 0.76, tp <= 0 and 0.25 or 1, tp <= 0 and 0.9 or 0.35, 0.35)
+		local good7 = isCraftedOutput and (tp >= 0) or (tp <= 0)
+		GameTooltip:AddDoubleLine("7d Trend", string.format("%+.1f%%%s", tp, extra), 0.72, 0.72, 0.76, good7 and 0.25 or 1, good7 and 0.9 or 0.35, 0.35)
 	end
 	GameTooltip:AddDoubleLine("Listed / Owned", string.format("%d / %d", math.floor(tonumber(data.listed) or 0), math.floor(tonumber(data.ownedQty) or 0)), 0.72, 0.72, 0.76, 1, 1, 1)
 	GameTooltip:AddLine(" ", 1, 1, 1)
@@ -2172,8 +2501,8 @@ function H.prepareCells()
 				cell.icon = icon
 			end
 			local fs = cell:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-			fs:SetPoint("LEFT", col.icon and 22 or 0, 0)
-			fs:SetPoint("RIGHT", 0, 0)
+			fs:SetPoint("LEFT", col.icon and 22 or 3, 0)
+			fs:SetPoint("RIGHT", -3, 0)
 			fs:SetJustifyH(col.align or "LEFT")
 			if fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
 			fs:SetWordWrap(false)
@@ -2181,13 +2510,14 @@ function H.prepareCells()
 			cell.fs = fs
 		end
 		if col.heatStrip and Chart and type(Chart.CreateHeatStrip24h) == "function" then
-			local hs = Chart.CreateHeatStrip24h(cell, { height = 4, showNowTick = true })
+			local hs = Chart.CreateHeatStrip24h(cell, { height = 5, showNowTick = true })
 			if hs then
+				H.ensureHeatStripBorder(hs)
 				local frameObj = hs.frame or hs
 				if frameObj and frameObj.SetPoint then
 					frameObj:ClearAllPoints()
-					frameObj:SetPoint("BOTTOMLEFT", cell, "BOTTOMLEFT", 2, 2)
-					frameObj:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -2, 2)
+					frameObj:SetPoint("BOTTOMLEFT", cell, "BOTTOMLEFT", 3, 2)
+					frameObj:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -3, 2)
 				end
 				cell.heatStrip = hs
 				cell._heatStripBound = false
@@ -2303,14 +2633,7 @@ function H.bindRow(r, data)
 					end
 					if cell.heatStrip then
 						local strip = H.getHeatStripForRow(data)
-						if strip then
-							cell.heatStrip:Bind(strip, pal, currentLocalHour())
-							cell.heatStrip:Layout(math.max(24, (col.width or 80) - 4))
-							cell._heatStripBound = true
-						elseif cell._heatStripBound then
-							cell.heatStrip:Clear()
-							cell._heatStripBound = false
-						end
+						H.applyDemandHeatLayout(cell, cell.heatStrip, strip, vals.demandHasBadge == true, col.width, pal)
 					end
 				end
 			end
@@ -2464,6 +2787,7 @@ function H.buildColumnPopover(v, T)
 		up:SetScript("OnClick", function()
 			if r.colKey then W.MoveColumn(r.colKey, -1) end
 		end)
+		H.attachTactileMicroUX(up, { addHover = true, hoverAlpha = 0.12 })
 		local dn = CreateFrame("Button", nil, r)
 		dn:SetSize(18, 18)
 		dn:SetPoint("RIGHT", r, "RIGHT", -2, 0)
@@ -2475,6 +2799,7 @@ function H.buildColumnPopover(v, T)
 		dn:SetScript("OnClick", function()
 			if r.colKey then W.MoveColumn(r.colKey, 1) end
 		end)
+		H.attachTactileMicroUX(dn, { addHover = true, hoverAlpha = 0.12 })
 		r.cb, r.lbl, r.up, r.dn = cb, lbl, up, dn
 		pop.rows[idx] = r
 	end
@@ -2638,6 +2963,7 @@ function H.buildHeader(v, T)
 			W.Refresh(S.latest)
 		end)
 		attachHeaderTooltip(btn, spec.label, spec.tip, "ANCHOR_BOTTOM")
+		H.attachTactileMicroUX(btn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 		v.filterBtns[spec.key] = btn
 		v.filterOrder[idx] = btn
 		prevPill = btn
@@ -2650,6 +2976,7 @@ function H.buildHeader(v, T)
 	if v.colSettingsBtn.fs and v.colSettingsBtn.fs.SetJustifyV then v.colSettingsBtn.fs:SetJustifyV("MIDDLE") end
 	v.colSettingsBtn:SetScript("OnClick", function() W.ToggleColumnSettings() end)
 	attachHeaderTooltip(v.colSettingsBtn, "Customize Columns", "Show, hide, and reorder Watchlist table columns.", "ANCHOR_BOTTOMLEFT")
+	H.attachTactileMicroUX(v.colSettingsBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
 	v.shopButton = T and T.CreatePlateButton and T.CreatePlateButton(bar, "Shop", 62, 26, { variant = "secondary", pill = true, fontSize = 11 })
 		or CreateFrame("Button", nil, bar)
@@ -2666,6 +2993,7 @@ function H.buildHeader(v, T)
 		end
 	end)
 	attachHeaderTooltip(v.shopButton, "Shopping List", "Open or close the Shopping List window.", "ANCHOR_BOTTOMLEFT")
+	H.attachTactileMicroUX(v.shopButton, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
 	v.resetButton = T and T.CreatePlateButton and T.CreatePlateButton(bar, "Reset", 58, 26, { variant = "secondary", pill = true, fontSize = 11 })
 		or CreateFrame("Button", nil, bar)
@@ -2674,6 +3002,7 @@ function H.buildHeader(v, T)
 	if v.resetButton.fs and v.resetButton.fs.SetJustifyV then v.resetButton.fs:SetJustifyV("MIDDLE") end
 	v.resetButton:SetScript("OnClick", H.resetFilters)
 	attachHeaderTooltip(v.resetButton, "Reset Filters", "Clear active Watchlist filter pills, dropdowns, and search text.", "ANCHOR_BOTTOMLEFT")
+	H.attachTactileMicroUX(v.resetButton, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
 	v.filtersButton = T and T.CreatePlateButton and T.CreatePlateButton(bar, "Filters", 66, 26, { variant = "secondary", pill = true, fontSize = 11, icon = T and T.ASSETS and T.ASSETS.icon_bars, iconSize = 11 })
 		or CreateFrame("Button", nil, bar)
@@ -2690,6 +3019,7 @@ function H.buildHeader(v, T)
 		end
 	end)
 	attachHeaderTooltip(v.filtersButton, "Watchlist Filters", "Filter watched entries by type, learned status, and market demand.", "ANCHOR_BOTTOMLEFT")
+	H.attachTactileMicroUX(v.filtersButton, { addHover = true, hoverAlpha = 0.08 })
 
 	local badgePill = (type(T) == "table" and type(T.CreateBadgePill) == "function")
 		and T.CreateBadgePill(bar, "Quick-Add Mode", "blue", { height = 22, fontSize = 11, padX = 12 })
@@ -2917,7 +3247,7 @@ function W.Layout(width, _, deferScrollRefresh)
 			if col.key == "demandSort" then demandW = col.width; break end
 		end
 		if demandW then
-			local stripW = math.max(24, demandW - 4)
+			local stripW = math.max(24, demandW - 6)
 			t.scrollBox:ForEachFrame(function(r)
 				local cell = r.cellGroup and r.cellGroup.cellsByKey and r.cellGroup.cellsByKey.demandSort
 				if cell and cell._heatStripBound and cell.heatStrip then
@@ -3006,13 +3336,19 @@ function W.Create(parent, context)
 	v:Hide()
 	S.view = v
 
-	v:SetScript("OnUpdate", function()
-		if not H.active() then return end
+	if v.RegisterEvent then pcall(v.RegisterEvent, v, "MODIFIER_STATE_CHANGED") end
+	v:SetScript("OnEvent", function(_, event)
+		if event ~= "MODIFIER_STATE_CHANGED" or not H.active() then return end
 		local down = shiftKeyDown()
 		if down ~= S.lastShiftDown then
 			S.lastShiftDown = down
 			W.SetShiftMode(down)
 		end
+	end)
+	v:SetScript("OnShow", function()
+		local down = shiftKeyDown()
+		S.lastShiftDown = down
+		if down ~= S.shiftActive then W.SetShiftMode(down) end
 	end)
 	v:SetScript("OnHide", function(self)
 		S.lastShiftDown = false

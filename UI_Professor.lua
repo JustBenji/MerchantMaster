@@ -162,6 +162,8 @@ do local _ = (function()
 		end
 		if Theme and Theme.FormatMoneyFable then
 			return Theme.FormatMoneyFable(math.abs(n), false)
+		elseif Theme and Theme.FormatMoneyText then
+			return Theme.FormatMoneyText(math.abs(n), false, true)
 		elseif Theme and Theme.FormatMoneyParts then
 			local parts = Theme.FormatMoneyParts(math.abs(n), nil, true)
 			if parts and parts.text then
@@ -169,6 +171,290 @@ do local _ = (function()
 			end
 		end
 		return ns.FormatMoneyCompact(math.abs(n))
+	end
+
+	-- Shared zero-idle-OnUpdate micro-UX & demand badge normalizer (stored on papp to avoid Lua 5.1 local cap).
+	papp._micro = {}
+	do
+		local M = papp._micro
+		local fadeDriver, activeFades, activeFadeCount = nil, {}, 0
+		local function inCombatSafe()
+			if type(_G.InCombatLockdown) ~= "function" then return false end
+			local ok, val = pcall(_G.InCombatLockdown)
+			return (not ok) or (not readable(val)) or val == true
+		end
+		local function stopFade(tex)
+			if tex and activeFades[tex] then
+				activeFades[tex] = nil
+				activeFadeCount = activeFadeCount - 1
+				if activeFadeCount <= 0 then
+					activeFadeCount = 0
+					if fadeDriver and fadeDriver.SetScript then fadeDriver:SetScript("OnUpdate", nil) end
+				end
+			end
+		end
+		local function stepFades(_, dt)
+			dt = tonumber(dt) or 0.016
+			for tex, st in pairs(activeFades) do
+				st.elapsed = st.elapsed + dt
+				local p = (st.dur > 0) and math.min(1, st.elapsed / st.dur) or 1
+				local eased = 1 - (1 - p) * (1 - p) * (1 - p)
+				local a = st.from + (st.to - st.from) * eased
+				if tex.SetAlpha then tex:SetAlpha(a) end
+				if p >= 1 then
+					if st.hideAtZero and st.to <= 0.001 and tex.Hide then tex:Hide() end
+					stopFade(tex)
+				end
+			end
+		end
+		M.stopFade = stopFade
+		function M.fadeAlpha(tex, toAlpha, duration, hideAtZero)
+			if not (tex and tex.SetAlpha) then return end
+			local target = math.max(0, math.min(1, tonumber(toAlpha) or 0))
+			local dur = tonumber(duration) or 0.095
+			if target > 0 and tex.Show then tex:Show() end
+			local cur = (tex.GetAlpha and tonumber(tex:GetAlpha())) or (target > 0 and 0 or 1)
+			if math.abs(cur - target) < 0.01 or dur <= 0 then
+				stopFade(tex)
+				tex:SetAlpha(target)
+				if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
+				return
+			end
+			local immediate = cur + (target - cur) * 0.30
+			tex:SetAlpha(immediate)
+			if not fadeDriver and type(CreateFrame) == "function" then
+				fadeDriver = CreateFrame("Frame", nil, UIParent)
+			end
+			if not (fadeDriver and fadeDriver.SetScript) then
+				tex:SetAlpha(target)
+				if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
+				return
+			end
+			if not activeFades[tex] then activeFadeCount = activeFadeCount + 1 end
+			activeFades[tex] = { from = immediate, to = target, elapsed = 0, dur = dur, hideAtZero = hideAtZero == true }
+			fadeDriver:SetScript("OnUpdate", stepFades)
+		end
+		function M.attachButton(btn, opts)
+			if not (btn and btn.HookScript) or btn._mmMicroUX then return end
+			btn._mmMicroUX = true
+			opts = opts or {}
+			local hoverTex = opts.hoverTex
+			if not hoverTex and opts.addHover and btn.CreateTexture then
+				hoverTex = btn:CreateTexture(nil, "ARTWORK", nil, 1)
+				if hoverTex.SetAllPoints then hoverTex:SetAllPoints(btn) end
+				if hoverTex.SetColorTexture then hoverTex:SetColorTexture(1, 1, 1, 1) end
+				if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+				if hoverTex.Hide then hoverTex:Hide() end
+				btn._mmHoverTint = hoverTex
+			end
+			local hoverMax = tonumber(opts.hoverAlpha) or 0.08
+			local function shiftTargets(dy)
+				if inCombatSafe() then return end
+				local targets = {}
+				local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
+				if fs and fs.GetPoint and fs.SetPoint then targets[#targets + 1] = fs end
+				if btn._mmIcon and btn._mmIcon.GetPoint and btn._mmIcon.SetPoint then targets[#targets + 1] = btn._mmIcon end
+				for _, reg in ipairs(targets) do
+					if reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
+						if not reg._mmBasePts then
+							local pts = {}
+							local n = reg:GetNumPoints() or 0
+							for i = 1, n do
+								local p, rel, rp, ox, oy = reg:GetPoint(i)
+								if p then pts[#pts + 1] = { p, rel, rp, ox or 0, oy or 0 } end
+							end
+							if #pts > 0 then reg._mmBasePts = pts end
+						end
+						if reg._mmBasePts then
+							reg:ClearAllPoints()
+							for _, pt in ipairs(reg._mmBasePts) do
+								reg:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
+							end
+						end
+					end
+				end
+			end
+			if not opts.skipPress then
+				btn:HookScript("OnMouseDown", function(self)
+					if self.IsEnabled and not self:IsEnabled() then return end
+					self._mmPressed = true
+					shiftTargets(-1)
+				end)
+				btn:HookScript("OnMouseUp", function(self)
+					if self._mmPressed then
+						self._mmPressed = false
+						shiftTargets(0)
+					end
+				end)
+				btn:HookScript("OnHide", function(self)
+					if self._mmPressed then
+						self._mmPressed = false
+						shiftTargets(0)
+					end
+					if hoverTex then
+						stopFade(hoverTex)
+						if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+						if hoverTex.Hide then hoverTex:Hide() end
+					end
+				end)
+			end
+			if hoverTex then
+				btn:HookScript("OnEnter", function(self)
+					if self.IsEnabled and not self:IsEnabled() then return end
+					M.fadeAlpha(hoverTex, hoverMax, 0.09, false)
+				end)
+				btn:HookScript("OnLeave", function()
+					M.fadeAlpha(hoverTex, 0, 0.095, true)
+				end)
+			end
+		end
+		function M.normalizeHeatBadge(rawBadge, demand)
+			if type(rawBadge) ~= "string" or rawBadge == "" then return rawBadge end
+			local ratio = type(demand) == "table" and tonumber(demand.salesRatio) or nil
+			if not ratio then
+				local plain = rawBadge:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+				local m = plain:match("(%d*%.?%d+)x")
+				if m then ratio = tonumber(m) end
+			end
+			if ratio and ratio < 1.0 and rawBadge:find("Hot", 1, true) then
+				local lbl = (ratio >= 0.60) and "Brisk" or "Warm"
+				return (rawBadge:gsub("Hot", lbl, 1))
+			end
+			return rawBadge
+		end
+		-- Visible Classic fallback scrollbar (wheel + track-click + draggable thumb, zero idle OnUpdate).
+		function M.createLightScrollbar(parent, onStep, onSetOffset, rowH)
+			rowH = tonumber(rowH) or 34
+			local track = CreateFrame("Frame", nil, parent)
+			track:SetWidth(6)
+			track:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -3, -4)
+			track:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -3, 4)
+			local trackTex = track:CreateTexture(nil, "BACKGROUND")
+			trackTex:SetAllPoints(track)
+			track.trackTex = trackTex
+
+			local thumb = CreateFrame("Button", nil, track)
+			thumb:SetWidth(4)
+			thumb:SetPoint("TOP", track, "TOP", 0, -1)
+			thumb:SetHeight(24)
+			local thumbTex = thumb:CreateTexture(nil, "ARTWORK")
+			thumbTex:SetAllPoints(thumb)
+			thumb.thumbTex = thumbTex
+			track.thumb = thumb
+
+			local hovered, dragging = false, false
+			local curLight, curMaxOff, curThumbH, curTrackH = false, 0, 24, 160
+			local lastH, lastTop, lastVisible, lastLight, lastActive = -1, -1, false, nil, nil
+
+			local function paintThumb(force)
+				local active = hovered or dragging
+				if (not force) and lastLight == curLight and lastActive == active then return end
+				lastLight = curLight
+				lastActive = active
+				if curLight then
+					trackTex:SetColorTexture(0.0, 0.0, 0.0, 0.09)
+					thumbTex:SetColorTexture(0.18, 0.22, 0.28, active and 0.68 or 0.40)
+				else
+					trackTex:SetColorTexture(1.0, 1.0, 1.0, 0.12)
+					thumbTex:SetColorTexture(0.84, 0.86, 0.88, active and 0.68 or 0.40)
+				end
+			end
+
+			local function cursorToOffset()
+				if not (onSetOffset and curMaxOff > 0) then return end
+				local getCur = _G.GetCursorPosition
+				if type(getCur) ~= "function" then return end
+				local _, cy = getCur()
+				local scale = (track.GetEffectiveScale and track:GetEffectiveScale()) or 1
+				if scale <= 0 then scale = 1 end
+				cy = (cy or 0) / scale
+				local top = (track.GetTop and track:GetTop()) or 0
+				local travel = math.max(1, (curTrackH - 2) - curThumbH)
+				local relY = (top - 1) - cy - (curThumbH * 0.5)
+				local frac = math.max(0, math.min(1, relY / travel))
+				onSetOffset(math.floor(frac * curMaxOff + 0.5))
+			end
+
+			if track.EnableMouseWheel then track:EnableMouseWheel(true) end
+			if track.EnableMouse then track:EnableMouse(true) end
+			track:SetScript("OnMouseWheel", function(_, delta)
+				if onStep then onStep(delta) end
+			end)
+			track:SetScript("OnMouseDown", function(_, btn)
+				if btn ~= "LeftButton" then return end
+				if onSetOffset and type(_G.GetCursorPosition) == "function" and track.GetTop then
+					cursorToOffset()
+				elseif onStep then
+					onStep(-1)
+				end
+			end)
+			thumb:SetScript("OnEnter", function() hovered = true; paintThumb(false) end)
+			thumb:SetScript("OnLeave", function() hovered = false; paintThumb(false) end)
+			thumb:SetScript("OnMouseDown", function(_, btn)
+				if btn ~= "LeftButton" then return end
+				dragging = true
+				paintThumb(false)
+				if track.SetScript then
+					track:SetScript("OnUpdate", function()
+						if dragging then cursorToOffset() else track:SetScript("OnUpdate", nil) end
+					end)
+				end
+			end)
+			thumb:SetScript("OnMouseUp", function()
+				dragging = false
+				if track.SetScript then track:SetScript("OnUpdate", nil) end
+				paintThumb(false)
+			end)
+			track:SetScript("OnHide", function()
+				dragging = false
+				hovered = false
+				if track.SetScript then track:SetScript("OnUpdate", nil) end
+			end)
+
+			function track:Update(offset, visibleCount, totalCount, isLight)
+				curLight = (isLight == true)
+				if not totalCount or totalCount <= visibleCount then
+					curMaxOff = 0
+					if lastVisible then
+						lastVisible = false
+						self:Hide()
+					end
+					return
+				end
+				curMaxOff = math.max(1, totalCount - visibleCount)
+				if not lastVisible then
+					lastVisible = true
+					self:Show()
+				end
+				local th = (self.GetHeight and self:GetHeight()) or 0
+				if th < 24 then th = math.max(80, visibleCount * rowH - 8) end
+				curTrackH = th
+				local usable = math.max(20, th - 2)
+				local thumbH = math.max(20, math.floor(usable * (visibleCount / totalCount) + 0.5))
+				if thumbH > usable then thumbH = usable end
+				curThumbH = thumbH
+				local frac = math.max(0, math.min(1, (offset or 0) / curMaxOff))
+				local topOff = math.floor(frac * math.max(0, usable - thumbH) + 0.5)
+				if lastH ~= thumbH then
+					lastH = thumbH
+					thumb:SetHeight(thumbH)
+				end
+				if lastTop ~= topOff then
+					lastTop = topOff
+					thumb:ClearAllPoints()
+					thumb:SetPoint("TOP", self, "TOP", 0, -(1 + topOff))
+				end
+				paintThumb(false)
+			end
+
+			function track:PaintTheme(isLight)
+				curLight = (isLight == true)
+				paintThumb(true)
+			end
+
+			track:Hide()
+			return track
+		end
 	end
 
 	local function formatSalesPerDay(val)
@@ -364,7 +650,8 @@ do local _ = (function()
 			hb:SetSize(col.width, 26)
 			hb:SetPoint("LEFT", headerBar, "LEFT", curX, 0)
 			hb.fs = hb:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-			hb.fs:SetAllPoints()
+			hb.fs:SetPoint("LEFT", hb, "LEFT", 3, 0)
+			hb.fs:SetPoint("RIGHT", hb, "RIGHT", -3, 0)
 			hb.fs:SetJustifyH(col.align or "LEFT")
 			hb.fs:SetWordWrap(false)
 			applyFont(hb.fs, 11, "regular")
@@ -387,6 +674,9 @@ do local _ = (function()
 					GameTooltip:Show()
 				end)
 				hb:SetScript("OnLeave", GameTooltip_Hide)
+			end
+			if col.sortCol then
+				papp._micro.attachButton(hb, { addHover = true, hoverAlpha = 0.06 })
 			end
 			tbl.hdrBtns[i] = hb
 			curX = curX + col.width + PROF_COL_GAP
@@ -433,6 +723,9 @@ do local _ = (function()
 			local scrollBar = CreateFrame("EventFrame", nil, inset, "MinimalScrollBar")
 			scrollBar:SetPoint("TOPLEFT", scrollBox, "TOPRIGHT", 3, -2)
 			scrollBar:SetPoint("BOTTOMLEFT", scrollBox, "BOTTOMRIGHT", 3, 2)
+			if scrollBar.GetThumbTexture and not scrollBar:GetThumbTexture() and scrollBar.SetThumbTexture then
+				pcall(scrollBar.SetThumbTexture, scrollBar, "Interface\\Buttons\\WHITE8X8")
+			end
 			if Theme.SlimScrollBar then Theme.SlimScrollBar(scrollBar) end
 
 			local view = CreateScrollBoxListLinearView()
@@ -444,6 +737,7 @@ do local _ = (function()
 			end)
 			ScrollUtil.InitScrollBoxListWithScrollBar(scrollBox, scrollBar, view)
 			tbl.scrollBox = scrollBox
+			tbl.scrollBar = scrollBar
 
 			function tbl.setRows(dataList)
 				local rows = dataList or {}
@@ -453,27 +747,132 @@ do local _ = (function()
 				scrollBox:SetDataProvider(CreateDataProvider(rows), ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition or true)
 			end
 		else
+			-- Classic fallback: clipped viewport + bounded pooled rows + visible draggably-wired scrollbar.
+			if inset.SetClipsChildren then inset:SetClipsChildren(true) end
+			if inset.EnableMouseWheel then inset:EnableMouseWheel(true) end
 			tbl.pool = {}
 			tbl.data = {}
+			tbl.scrollOffset = 0
+			tbl.visibleCount = 12
+
+			local function computeVisibleCount()
+				local ih = (inset.GetHeight and inset:GetHeight()) or 0
+				if ih < PROF_ROW_H then
+					local ph = (parent.GetHeight and parent:GetHeight()) or 0
+					if ph > 120 then
+						ih = math.max(PROF_ROW_H, ph - math.abs(topOffset or 0) - 30 - math.abs(bottomOffset or 0))
+					end
+				end
+				if ih >= PROF_ROW_H then
+					return math.max(1, math.floor((ih - 8) / PROF_ROW_H))
+				end
+				return 12
+			end
+
+			local function renderVisible()
+				local rows = tbl.data or {}
+				local total = #rows
+				local vis = computeVisibleCount()
+				tbl.visibleCount = vis
+				local maxOff = math.max(0, total - vis)
+				if (tbl.scrollOffset or 0) > maxOff then tbl.scrollOffset = maxOff end
+				if (tbl.scrollOffset or 0) < 0 then tbl.scrollOffset = 0 end
+				local hasScroll = total > vis
+				local rightPad = hasScroll and -14 or -4
+				local needPool = math.min(total, vis)
+
+				for slot = 1, needPool do
+					local rf = tbl.pool[slot]
+					if not rf then
+						rf = CreateFrame("Button", nil, inset)
+						if rf.RegisterForClicks then rf:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+						if rf.EnableMouseWheel then rf:EnableMouseWheel(true) end
+						rf:SetScript("OnMouseWheel", function(_, delta)
+							tbl.stepScroll(delta)
+						end)
+						rf:SetHeight(PROF_ROW_H)
+						tbl.pool[slot] = rf
+					end
+					rf:ClearAllPoints()
+					rf:SetPoint("TOPLEFT", inset, "TOPLEFT", 4, -4 - (slot - 1) * PROF_ROW_H)
+					rf:SetPoint("TOPRIGHT", inset, "TOPRIGHT", rightPad, -4 - (slot - 1) * PROF_ROW_H)
+					local d = rows[tbl.scrollOffset + slot]
+					if d then
+						rf:Show()
+						initAndFillRow(rf, d, tbl)
+						if tbl.layoutRow then tbl.layoutRow(rf) end
+					else
+						rf.data = nil
+						rf:Hide()
+					end
+				end
+				for slot = needPool + 1, #tbl.pool do
+					local rf = tbl.pool[slot]
+					if rf then
+						rf.data = nil
+						rf:Hide()
+					end
+				end
+				if tbl.scrollBar then
+					local isLight = Theme and Theme.GetMode and Theme.GetMode() == "light"
+					tbl.scrollBar:Update(tbl.scrollOffset, vis, total, isLight)
+				end
+			end
+
+			function tbl.scrollTo(nextOffset)
+				local vis = computeVisibleCount()
+				local maxOff = math.max(0, #(tbl.data or {}) - vis)
+				local clamped = math.max(0, math.min(maxOff, math.floor((tonumber(nextOffset) or 0) + 0.5)))
+				if clamped ~= tbl.scrollOffset then
+					tbl.scrollOffset = clamped
+					renderVisible()
+				elseif tbl.scrollBar then
+					local isLight = Theme and Theme.GetMode and Theme.GetMode() == "light"
+					tbl.scrollBar:Update(tbl.scrollOffset, vis, #(tbl.data or {}), isLight)
+				end
+				return tbl.scrollOffset
+			end
+
+			function tbl.stepScroll(delta)
+				local d = tonumber(delta) or 0
+				if d == 0 then return tbl.scrollOffset end
+				local step = (d > 0) and -3 or 3
+				return tbl.scrollTo((tbl.scrollOffset or 0) + step)
+			end
+
+			function tbl.getScrollState()
+				local vis = tbl.visibleCount or computeVisibleCount()
+				local total = #(tbl.data or {})
+				return {
+					offset = tbl.scrollOffset or 0,
+					visibleCount = vis,
+					totalCount = total,
+					maxOffset = math.max(0, total - vis),
+					poolSize = #tbl.pool,
+				}
+			end
+
+			tbl.renderVisible = renderVisible
+			tbl.scrollBar = papp._micro.createLightScrollbar(inset, tbl.stepScroll, tbl.scrollTo, PROF_ROW_H)
+			inset:SetScript("OnMouseWheel", function(_, delta) tbl.stepScroll(delta) end)
+			if inset.HookScript then
+				inset:HookScript("OnSizeChanged", function()
+					if #(tbl.data or {}) > 0 then renderVisible() end
+				end)
+			end
+			if Theme and Theme.RegisterWidget and tbl.scrollBar then
+				Theme.RegisterWidget(tbl.scrollBar, function()
+					local isLight = Theme.GetMode and Theme.GetMode() == "light"
+					tbl.scrollBar:PaintTheme(isLight)
+				end)
+			end
+
 			function tbl.setRows(dataList)
 				tbl.data = dataList or {}
 				for idx, d in ipairs(tbl.data) do
 					d._rowIndex = idx
-					local rf = tbl.pool[idx]
-					if not rf then
-						rf = CreateFrame("Button", nil, inset)
-						if rf.RegisterForClicks then rf:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
-						rf:SetHeight(PROF_ROW_H)
-						rf:SetPoint("TOPLEFT", inset, "TOPLEFT", 4, -4 - (idx - 1) * PROF_ROW_H)
-						rf:SetPoint("TOPRIGHT", inset, "TOPRIGHT", -14, -4 - (idx - 1) * PROF_ROW_H)
-						tbl.pool[idx] = rf
-					end
-					rf:Show()
-					initAndFillRow(rf, d, tbl)
 				end
-				for idx = #tbl.data + 1, #tbl.pool do
-					tbl.pool[idx]:Hide()
-				end
+				renderVisible()
 			end
 		end
 
@@ -1220,6 +1619,7 @@ do local _ = (function()
 			local delta = (button == "RightButton") and -math.max(1, cur) or -1
 			adjustProfRowShiftQty(row, delta)
 		end)
+		papp._micro.attachButton(minusBtn, { addHover = true, hoverAlpha = 0.12 })
 
 		local plusBtn = CreateFrame("Button", nil, stepper)
 		plusBtn:SetSize(22, 18)
@@ -1239,6 +1639,7 @@ do local _ = (function()
 			local delta = (button == "RightButton") and 5 or 1
 			adjustProfRowShiftQty(row, delta)
 		end)
+		papp._micro.attachButton(plusBtn, { addHover = true, hoverAlpha = 0.12 })
 
 		local qtyFs = stepper:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		qtyFs:SetPoint("LEFT", minusBtn, "RIGHT", 0, 0)
@@ -1351,11 +1752,24 @@ do local _ = (function()
 				if isPathTable and raw and raw.stepNum and papp.selectedStepNum == raw.stepNum then
 					local bc = (pal and pal.accentBlue) or { 0.04, 0.52, 1.0 }
 					r.bg:SetColorTexture(bc[1], bc[2], bc[3], isLight and 0.11 or 0.14)
+					if not r._selBgActive then
+						r._selBgActive = true
+						if r.bg.SetAlpha then r.bg:SetAlpha(0) end
+						papp._micro.fadeAlpha(r.bg, 1, 0.09, false)
+					elseif r.bg.SetAlpha then
+						r.bg:SetAlpha(1)
+					end
 				elseif raw and raw.isMilestone then
+					r._selBgActive = false
+					papp._micro.stopFade(r.bg)
 					local bc = (pal and pal.accentBlue) or { 0.04, 0.52, 1.0 }
 					r.bg:SetColorTexture(bc[1], bc[2], bc[3], 0.06)
+					if r.bg.SetAlpha then r.bg:SetAlpha(1) end
 				else
+					r._selBgActive = false
+					papp._micro.stopFade(r.bg)
 					r.bg:SetColorTexture(0, 0, 0, 0)
+					if r.bg.SetAlpha then r.bg:SetAlpha(1) end
 				end
 			end
 		end
@@ -1713,12 +2127,9 @@ do local _ = (function()
 			syncProfShiftFromModifier()
 		end
 	end)
-	local function onProfShiftUpdate(self)
-		if not self:IsShown() then return end
-		syncProfShiftFromModifier()
-	end
 	profBody:HookScript("OnShow", function(self)
-		self:SetScript("OnUpdate", onProfShiftUpdate)
+		-- Zero idle OnUpdate: Shift state is driven solely by MODIFIER_STATE_CHANGED + OnShow/OnHide.
+		if self.SetScript then self:SetScript("OnUpdate", nil) end
 		local state = shiftKeyDown()
 		if state == nil then return end
 		local down = state and true or false
@@ -1726,7 +2137,7 @@ do local _ = (function()
 		if down ~= (papp.shiftActive == true) then papp.SetShiftMode(down) end
 	end)
 	profBody:HookScript("OnHide", function(self)
-		self:SetScript("OnUpdate", nil)
+		if self.SetScript then self:SetScript("OnUpdate", nil) end
 		lastProfShiftDown = false
 		if papp.shiftActive then papp.SetShiftMode(false) end
 		if papp.ui.kpiStrip then papp.ui.kpiStrip:Hide() end
@@ -1751,7 +2162,9 @@ do local _ = (function()
 	papp.ui.profPills = {}
 
 	local function makePillButton(parent, label, width)
-		return Theme.CreatePlateButton(parent, label, width, 24, { pill = true, fontSize = 11 })
+		local b = Theme.CreatePlateButton(parent, label, width, 24, { pill = true, fontSize = 11 })
+		papp._micro.attachButton(b, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
+		return b
 	end
 
 	local prevProfPill = nil
@@ -1977,6 +2390,7 @@ do local _ = (function()
 	local pathResetBtn = Theme.CreatePlateButton(bracketBar, "Reset Filters", 106, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	pathResetBtn:SetPoint("RIGHT", bracketBar, "RIGHT", 0, 0)
 	pathResetBtn:SetScript("OnClick", function() papp.resetFilters() end)
+	papp._micro.attachButton(pathResetBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 	papp.ui.pathResetBtn = pathResetBtn
 	local pathFiltersBtn = mmApp.createFiltersButton(bracketBar, "pathFiltersBtn", pathResetBtn)
 	papp.ui.pathFiltersBtn = pathFiltersBtn
@@ -2122,6 +2536,7 @@ do local _ = (function()
 		GameTooltip:Show()
 	end)
 	addAllCartBtn:SetScript("OnLeave", GameTooltip_Hide)
+	papp._micro.attachButton(addAllCartBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 	papp.ui.pathAddCartBtn = addAllCartBtn
 
 	local queueBtn = Theme.CreatePlateButton(pathHead, "Buy on AH", 134, 30, { variant = "secondary" })
@@ -2130,6 +2545,7 @@ do local _ = (function()
 	queueBtn:SetScript("OnClick", function()
 		papp.sendShoppingToBuyer()
 	end)
+	papp._micro.attachButton(queueBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 	papp.ui.pathQueueBtn = queueBtn
 
 	local lockViewBtn = Theme.CreatePlateButton(pathHead, "Lock View", 84, 30, { variant = "secondary" })
@@ -2151,6 +2567,7 @@ do local _ = (function()
 		GameTooltip:Show()
 	end)
 	lockViewBtn:SetScript("OnLeave", GameTooltip_Hide)
+	papp._micro.attachButton(lockViewBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 	papp.ui.pathLockBtn = lockViewBtn
 
 	local optimizeMeBtn = Theme.CreatePlateButton(pathHead, "Optimize for Me", 114, 30, { variant = "secondary" })
@@ -2166,6 +2583,7 @@ do local _ = (function()
 		GameTooltip:Show()
 	end)
 	optimizeMeBtn:SetScript("OnLeave", GameTooltip_Hide)
+	papp._micro.attachButton(optimizeMeBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 	papp.ui.pathOptimizeBtn = optimizeMeBtn
 
 	local function formatKeptDestTag(st, compact)
@@ -2192,22 +2610,20 @@ do local _ = (function()
 
 	local MM = _G.MerchantMasterAPI
 	local ROW_H = PROF_ROW_H
+	-- Consolidated 12-column layout (name >= 210px, widened Skill & Demand, zero cramped AH/Vendor/Unlock sprawl).
 	local PATH_COLS = {
-		{ key = "stepNum",           sortCol = "stepNum",           label = "#",                 width = 24,  minWidth = 22,  align = "CENTER", hint = "Chronological step number" },
-		{ key = "skillRange",        sortCol = "sortSkill",         label = "Skill",             width = 64,  minWidth = 52,  align = "CENTER", hint = "Skill bracket covered by this recipe or training milestone" },
-		{ key = "name",              sortCol = "name",              label = "Recipe / Milestone",width = 166, minWidth = 118, align = "LEFT",   hint = "Left-Click: Quick View · Shift-Click: +1/-1 to Shopping Cart · Right-Click: Craft or Search AH" },
-		{ key = "sourceLabel",       sortCol = "sourceLabel",       label = "Unlock Via",        width = 62,  minWidth = 50,  align = "CENTER", hint = "How you learn this recipe (Starter, Trainer, Vendor, Favor Camp, AH Scroll)" },
-		{ key = "crafts",            sortCol = "crafts",            label = "Crafts",            width = 36,  minWidth = 30,  align = "RIGHT",  hint = "Expected crafts needed across this skill bracket (boosted by Working Overtime)", defaultAsc = false },
-		{ key = "chanceRange",       sortCol = "crafts",            label = "Skill %",           width = 56,  minWidth = 46,  align = "CENTER", hint = "Skill-up probability from start -> end of this bracket" },
-		{ key = "unlockCost",        sortCol = "unlockCost",        label = "Unlock",            width = 54,  minWidth = 54,  align = "RIGHT",  compactMoney = true, hint = "One-time trainer fee, recipe scroll cost, or Rank training fee", defaultAsc = false },
-		{ key = "grossMats",         sortCol = "grossMats",         label = "Mats Spend",        width = 64,  minWidth = 56,  align = "RIGHT",  compactMoney = true, hint = "Direct reagent cash spent on this step (pre-crafted investments roll into their final product's Net Cost / Profit).", defaultAsc = false },
-		{ key = "ahResaleTotal",     sortCol = "ahResaleTotal",     label = "AH",                width = 64,  minWidth = 56,  align = "RIGHT",  compactMoney = true, hint = "Expected AH net resale for this step's outputs ('-' when unlisted / soulbound)", defaultAsc = false },
-		{ key = "vendorResaleTotal", sortCol = "vendorResaleTotal", label = "Vendor",            width = 60,  minWidth = 54,  align = "RIGHT",  compactMoney = true, hint = "NPC vendor sell value for this step's outputs", defaultAsc = false },
-		{ key = "sellChannel",       sortCol = "sellChannel",       label = "Sell",              width = 44,  minWidth = 38,  align = "CENTER", hint = "Recommended output channel: AH, V (Vendor), AH+V, -> #N (keep for later step), or '-'" },
-		{ key = "heatBadge",         sortCol = "demandScore",       label = "Hotness",           width = 58,  minWidth = 48,  align = "CENTER", hint = "MerchantMaster Market Hotness: Sales/Day divided by current AH Listed Stock", defaultAsc = false },
-		{ key = "dailySold",         sortCol = "dailySold",         label = "Sales/d",           width = 42,  minWidth = 36,  align = "RIGHT",  hint = "Estimated daily AH units sold for the crafted output", defaultAsc = false },
-		{ key = "netCost",           sortCol = "allocatedNetCost",  label = "Net Cost / Profit", width = 92,  minWidth = 86,  align = "RIGHT",  compactMoney = true, hint = "True net cost or green +Profit after rolling in pre-crafted inputs from earlier steps." },
-		{ key = "action",            sortCol = nil,                 label = "+ Cart",            width = 68,  minWidth = 62,  align = "CENTER", hint = "Left-Click: add step crafts to Shopping Cart · Right-Click: remove · Hold Shift for manual +/- stepper" },
+		{ key = "stepNum",     sortCol = "stepNum",          label = "#",                  width = 26,  minWidth = 24,  align = "CENTER", hint = "Chronological step number" },
+		{ key = "skillRange",  sortCol = "sortSkill",        label = "Skill",              width = 74,  minWidth = 66,  align = "CENTER", hint = "Skill bracket covered by this recipe or training milestone (skill-up % shown in tooltip)" },
+		{ key = "name",        sortCol = "name",             label = "Recipe / Milestone", width = 226, minWidth = 210, align = "LEFT",   hint = "Left-Click: Quick View · Shift-Click: +1/-1 to Shopping Cart · Right-Click: Craft or Search AH" },
+		{ key = "sourceLabel", sortCol = "sourceLabel",      label = "Unlock",             width = 76,  minWidth = 64,  align = "CENTER", hint = "How you learn this recipe plus one-time trainer fee, scroll cost, or Favor tokens" },
+		{ key = "crafts",      sortCol = "crafts",           label = "Crafts",             width = 44,  minWidth = 38,  align = "RIGHT",  hint = "Expected crafts needed across this skill bracket (boosted by Working Overtime)", defaultAsc = false },
+		{ key = "grossMats",   sortCol = "grossMats",        label = "Mats",               width = 72,  minWidth = 60,  align = "RIGHT",  compactMoney = true, hint = "Direct reagent cash spent on this step (pre-crafted investments roll into their final product's Net / Profit).", defaultAsc = false },
+		{ key = "resale",      sortCol = "resale",           label = "Resale",             width = 72,  minWidth = 60,  align = "RIGHT",  compactMoney = true, hint = "Expected net resale for this step's outputs via the recommended channel (AH or Vendor; full split in tooltip)", defaultAsc = false },
+		{ key = "sellChannel", sortCol = "sellChannel",      label = "Sell",               width = 48,  minWidth = 42,  align = "CENTER", hint = "Recommended output channel: AH, V (Vendor), AH+V, -> #N (keep for later step), or '-'" },
+		{ key = "heatBadge",   sortCol = "demandScore",      label = "Demand",             width = 76,  minWidth = 66,  align = "CENTER", hint = "MerchantMaster Market Demand: Sales/Day divided by current AH Listed Stock", defaultAsc = false },
+		{ key = "dailySold",   sortCol = "dailySold",        label = "Sales/d",            width = 50,  minWidth = 44,  align = "RIGHT",  hint = "Estimated daily AH units sold for the crafted output", defaultAsc = false },
+		{ key = "netCost",     sortCol = "allocatedNetCost", label = "Net / Profit",       width = 96,  minWidth = 84,  align = "RIGHT",  compactMoney = true, hint = "True net cost or green +Profit after rolling in pre-crafted inputs from earlier steps." },
+		{ key = "action",      sortCol = nil,                label = "+ Cart",             width = 68,  minWidth = 64,  align = "CENTER", hint = "Left-Click: add step crafts to Shopping Cart · Right-Click: remove · Hold Shift for manual +/- stepper" },
 	}
 	MP.PATH_COLS = PATH_COLS
 
@@ -2533,6 +2949,7 @@ do local _ = (function()
 					ab:SetScript("OnClick", function(self, mouseBtn)
 						clickProfStepCartButton(self:GetParent().data, mouseBtn)
 					end)
+					papp._micro.attachButton(ab, { addHover = true, hoverAlpha = 0.12 })
 					r.cells[i] = ab
 				else
 					local fs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -2543,6 +2960,8 @@ do local _ = (function()
 					applyFont(fs, 12, "regular")
 					r.cells[i] = fs
 				end
+				r.cellsByKey = r.cellsByKey or {}
+				r.cellsByKey[col.key] = r.cells[i]
 			end
 			r:SetScript("OnClick", function(self, mouseBtn)
 				if self.data then handleProfRowClick(self, self.data, mouseBtn) end
@@ -2568,7 +2987,10 @@ do local _ = (function()
 		local mutedHex = colorHex(pal and pal.textMuted, "8e8e93")
 		local blueHex = colorHex(pal and (pal.textBlue or pal.accentBlue), "0a84ff")
 		local greenHex = colorHex(pal and pal.accentGreen, "30d158")
+		local orangeHex = colorHex(pal and pal.accentOrange, "ff9230")
+		local secHex = colorHex(pal and pal.textSecondary, "aeaeb2")
 
+		-- 1. Step #, 2. Skill, 3. Recipe / Milestone
 		r.cells[1]:SetText("|cff" .. mutedHex .. tostring(d.stepNum or "") .. "|r")
 		r.cells[2]:SetText(d.isMilestone and ("|cff" .. blueHex .. d.skillRange .. "|r") or ("|cff" .. textHex .. d.skillRange .. "|r"))
 
@@ -2582,48 +3004,36 @@ do local _ = (function()
 			or ((d.isRod or d.isSubCraftStep) and ("|cff" .. blueHex .. d.name .. "|r")
 			or ("|cff" .. textHex .. (d.name or "") .. "|r"))
 		)
-		local pathSrcCell = (d.sourceLabel or "—")
-		if pathSrcCell ~= "Known" and pathSrcCell ~= "Sub-Craft" then
-			if d.srcType == "camp" then
-				pathSrcCell = "|cff" .. greenHex .. pathSrcCell .. "|r"
-			elseif (d.srcType == "vendor" and not (d.ev and d.ev.scrollViaAH)) or (d.isMilestone and (d.itemID or 0) > 0) then
-				pathSrcCell = "|cff" .. blueHex .. pathSrcCell .. "|r"
+
+		-- 4. Unlock (consolidated source + one-time fee or Favor tokens)
+		local pathSrcRaw = (d.sourceLabel or "—")
+		local pathSrcCell
+		if (d.unlockFavor or 0) > 0 then
+			pathSrcCell = string.format("|cff%s%d Favor|r", greenHex, d.unlockFavor)
+		elseif pathSrcRaw ~= "Known" and pathSrcRaw ~= "Sub-Craft" then
+			local srcHex = (d.srcType == "camp") and greenHex
+				or (((d.srcType == "vendor" and not (d.ev and d.ev.scrollViaAH)) or (d.isMilestone and (d.itemID or 0) > 0)) and blueHex or secHex)
+			if (d.unlockCost or 0) > 0 then
+				local shortSrc = (pathSrcRaw == "Trainer" and "Trn")
+					or (pathSrcRaw == "Vendor" and "Vnd")
+					or (pathSrcRaw == "AH Scroll" and "AH")
+					or pathSrcRaw
+				pathSrcCell = "|cff" .. srcHex .. shortSrc .. "|r " .. formatMoney(d.unlockCost, false)
 			else
-				pathSrcCell = "|cff" .. colorHex(pal and pal.textSecondary, "aeaeb2") .. pathSrcCell .. "|r"
+				pathSrcCell = "|cff" .. srcHex .. pathSrcRaw .. "|r"
 			end
 		else
-			pathSrcCell = "|cff" .. mutedHex .. pathSrcCell .. "|r"
+			pathSrcCell = "|cff" .. mutedHex .. pathSrcRaw .. "|r"
 		end
 		r.cells[4]:SetText(pathSrcCell)
+
+		-- 5. Crafts, 6. Mats
 		r.cells[5]:SetText((d.crafts and d.crafts > 0) and ("|cff" .. textHex .. tostring(d.crafts) .. "|r") or ("|cff" .. mutedHex .. "—|r"))
-		r.cells[6]:SetText("|cff" .. colorHex(pal and pal.textSecondary, "aeaeb2") .. (d.chanceRange or "—") .. "|r")
-		r.cells[7]:SetText(((d.unlockFavor or 0) > 0)
-			and string.format("|cff%s%d Favor|r", greenHex, d.unlockFavor)
-			or formatMoney(d.unlockCost, false))
-		r.cells[8]:SetText(formatMoney(d.grossMats, false))
+		r.cells[6]:SetText(formatMoney(d.grossMats, false))
+
+		-- 7. Resale (consolidated active AH/Vendor output value) & 8. Sell channel
 		local stepUnlisted = (not d.isMilestone) and d.ev and d.ev.isUnlisted and true or false
 		local stepCustom = (not d.isMilestone) and d.ev and d.ev.isCustomPrice and true or false
-		local ahTot = d.ahResaleTotal
-		if ahTot == nil and not d.isMilestone and (d.ahSold or 0) > 0 and (d.resale or 0) > 0 then
-			ahTot = d.resale
-		end
-		if ahTot ~= nil then
-			local ownSuffix = stepCustom and (" |cff" .. blueHex .. "[Own]|r") or ""
-			r.cells[9]:SetText(formatMoney(ahTot, true) .. ownSuffix)
-		else
-			r.cells[9]:SetText("|cff" .. mutedHex .. "-|r")
-		end
-
-		local vendTot = d.vendorResaleTotal
-		if vendTot == nil and not d.isMilestone and (d.ahSold or 0) == 0 and (d.resale or 0) > 0 then
-			vendTot = d.resale
-		end
-		if vendTot and vendTot > 0 then
-			r.cells[10]:SetText(formatMoney(vendTot, true))
-		else
-			r.cells[10]:SetText("|cff" .. mutedHex .. "-|r")
-		end
-
 		local sellChan = d.sellChannel
 		if sellChan == nil then
 			if d.isMilestone or d.isRod then
@@ -2649,8 +3059,26 @@ do local _ = (function()
 				sellChan = "-"
 			end
 		end
-		local orangeHex = colorHex(pal and pal.accentOrange, "ff9230")
-		local secHex = colorHex(pal and pal.textSecondary, "aeaeb2")
+
+		local ahTot = d.ahResaleTotal
+		if ahTot == nil and not d.isMilestone and (d.ahSold or 0) > 0 and (d.resale or 0) > 0 then
+			ahTot = d.resale
+		end
+		local vendTot = d.vendorResaleTotal
+		if vendTot == nil and not d.isMilestone and (d.ahSold or 0) == 0 and (d.resale or 0) > 0 then
+			vendTot = d.resale
+		end
+		local activeResale = (d.resale and d.resale > 0 and d.resale)
+			or ((sellChan == "AH" or sellChan == "AH+V") and ahTot)
+			or (vendTot and vendTot > 0 and vendTot)
+			or ahTot
+		if activeResale and activeResale > 0 then
+			local ownSuffix = (stepCustom and (sellChan == "AH" or sellChan == "AH+V")) and (" |cff" .. blueHex .. "[Own]|r") or ""
+			r.cells[7]:SetText(formatMoney(activeResale, true) .. ownSuffix)
+		else
+			r.cells[7]:SetText("|cff" .. mutedHex .. "-|r")
+		end
+
 		local chanHex
 		if sellChan == "AH" then
 			chanHex = greenHex
@@ -2663,20 +3091,22 @@ do local _ = (function()
 		else
 			chanHex = mutedHex
 		end
-		r.cells[11]:SetText("|cff" .. chanHex .. sellChan .. "|r")
+		r.cells[8]:SetText("|cff" .. chanHex .. sellChan .. "|r")
 
-		r.cells[12]:SetText(d.heatBadge or ("|cff" .. mutedHex .. "—|r"))
-		setCellBold(r.cells[12], stepUnlisted)
-		r.cells[13]:SetText(formatSalesPerDay(d.dailySold))
+		-- 9. Demand, 10. Sales/d, 11. Net / Profit, 12. + Cart
+		local normHeat = papp._micro.normalizeHeatBadge(d.heatBadge, d.demand or (d.ev and d.ev.demand))
+		r.cells[9]:SetText(normHeat or ("|cff" .. mutedHex .. "—|r"))
+		setCellBold(r.cells[9], stepUnlisted)
+		r.cells[10]:SetText(formatSalesPerDay(d.dailySold))
 		if d.isPureInvestment then
-			r.cells[14]:SetText("|cff" .. mutedHex .. "—|r")
+			r.cells[11]:SetText("|cff" .. mutedHex .. "—|r")
 		elseif d.allocatedNetCost ~= nil then
-			r.cells[14]:SetText(formatNetCostOrProfit(d.allocatedNetCost))
+			r.cells[11]:SetText(formatNetCostOrProfit(d.allocatedNetCost))
 		elseif (d.reusedInputMats or 0) > 0 and (d.netCost or 0) < 0 and (d.fullRecipeNet or 0) > 0 then
 			local n = math.floor(tonumber(d.netCost) or 0)
-			r.cells[14]:SetText("|cff" .. orangeHex .. "+|r" .. formatMoney(-n, true) .. "|cff" .. orangeHex .. "*|r")
+			r.cells[11]:SetText("|cff" .. orangeHex .. "+|r" .. formatMoney(-n, true) .. "|cff" .. orangeHex .. "*|r")
 		else
-			r.cells[14]:SetText(formatNetCostOrProfit(d.netCost))
+			r.cells[11]:SetText(formatNetCostOrProfit(d.netCost))
 		end
 		paintProfRowShiftState(r, tbl, true)
 	end, "path")
@@ -3173,7 +3603,8 @@ do local _ = (function()
 		local bChan = d.sellChannel or "-"
 		local bChanHex = (bChan == "AH" and bGreenHex) or (bChan == "V" and bSecHex) or bMutedHex
 		r.cells[10]:SetText("|cff" .. bChanHex .. bChan .. "|r")
-		r.cells[11]:SetText(d.heatBadge or ("|cff" .. bMutedHex .. "—|r"))
+		local bHeat = papp._micro.normalizeHeatBadge(d.heatBadge, d.demand or (d.ev and d.ev.demand))
+		r.cells[11]:SetText(bHeat or ("|cff" .. bMutedHex .. "—|r"))
 		setCellBold(r.cells[11], d.isUnlisted == true)
 		r.cells[12]:SetText(formatSalesPerDay(d.dailySold))
 		if d.profitCraft ~= nil then
