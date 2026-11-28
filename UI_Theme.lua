@@ -3159,6 +3159,21 @@ function Theme.CreateSegmentedControl(parent, items, opts)
 	end
 
 	frame:SetWidth(math.max(48, x + pad))
+	if frame.SetFrameLevel then
+		local origSetLvl = frame.SetFrameLevel
+		frame.SetFrameLevel = function(self, lvl)
+			origSetLvl(self, lvl)
+			local base = tonumber(lvl) or (self.GetFrameLevel and self:GetFrameLevel()) or 1
+			if thumb.SetFrameLevel and not isProtectedInCombat(thumb) then
+				thumb:SetFrameLevel(base + 1)
+			end
+			for _, item in ipairs(ordered) do
+				if item.button and item.button.SetFrameLevel and not isProtectedInCombat(item.button) then
+					item.button:SetFrameLevel(base + 2)
+				end
+			end
+		end
+	end
 	hookOrSetScript(frame, "OnHide", function() Theme.StopAnimation(thumbAnimKey) end)
 	syncVisuals(false)
 	Theme.RegisterWidget(ctrl, function() syncVisuals(false) end)
@@ -5205,6 +5220,21 @@ function Theme.CreateSubTabBar(parent, defs, onSelect)
 		end
 	end
 
+	if bar.SetFrameLevel then
+		local origSetLvl = bar.SetFrameLevel
+		bar.SetFrameLevel = function(self, lvl)
+			origSetLvl(self, lvl)
+			local base = tonumber(lvl) or (self.GetFrameLevel and self:GetFrameLevel()) or 1
+			if thumb.SetFrameLevel and not isProtectedInCombat(thumb) then
+				thumb:SetFrameLevel(base + 1)
+			end
+			for _, entry in ipairs(ordered) do
+				if entry.button and entry.button.SetFrameLevel and not isProtectedInCombat(entry.button) then
+					entry.button:SetFrameLevel(base + 2)
+				end
+			end
+		end
+	end
 	hookOrSetScript(bar, "OnHide", function() Theme.StopAnimation(thumbAnimKey) end)
 	paintBar()
 	Theme.RegisterWidget(bar, paintBar)

@@ -296,6 +296,18 @@ local function drainTimers(maxSteps)
 			io.stderr:write("[timer warn] " .. tostring(err) .. "\n")
 		end
 	end
+	if ns and ns.Theme and type(ns.Theme.StepAnimations) == "function" then
+		for _ = 1, 20 do
+			if not ns.Theme.GetActiveTweenCount or ns.Theme.GetActiveTweenCount() <= 0 then break end
+			pcall(ns.Theme.StepAnimations, 0.05)
+		end
+	end
+	if ns and ns._mmHostAnim and type(ns._mmHostAnim.Step) == "function" then
+		for _ = 1, 20 do
+			if not ns._mmHostAnim.IsRunning or not ns._mmHostAnim.IsRunning() then break end
+			pcall(ns._mmHostAnim.Step, 0.05)
+		end
+	end
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -2119,6 +2131,7 @@ local function dumpScene(sceneName, winFrameOverride, extraMeta)
 	if cartAhOnly and not (sceneName:sub(1, 10) == "live-cart-" or sceneName:sub(1, 13) == "live-ahbuyer-" or sceneName:sub(1, 5) == "flow-") then
 		return
 	end
+	drainTimers(200)
 	solveLayout(true)
 	-- Re-sync scrollboxes to solved dimensions
 	for _, sb in ipairs(scrollBoxes) do
