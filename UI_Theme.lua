@@ -2050,11 +2050,17 @@ local function setPressShiftState(btn, state, on)
 		state.pressed = false
 		local saved = state.savedPoints
 		state.savedPoints = nil
-		if saved and not isProtectedInCombat(btn) then
+		if saved then
+			local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
 			for i = 1, #saved do
 				local entry = saved[i]
 				local r = entry.region
-				if r and r.ClearAllPoints and r.SetPoint then
+				local blocked = false
+				if inCombat and r and r.IsProtected then
+					local ok, prot = pcall(r.IsProtected, r)
+					if ok and prot then blocked = true end
+				end
+				if not blocked and r and r.ClearAllPoints and r.SetPoint then
 					r:ClearAllPoints()
 					for p = 1, #entry.pts do
 						local e = entry.pts[p]
@@ -2315,7 +2321,7 @@ function PlateMethods:_paint()
 	local isLight = (pal.mode == "light")
 	local isCustom = (not self._isBadge) and Theme.IsCustomSkin()
 	local effVariant = self._readableDisabled and not self.enabled and "secondary" or self.variant
-	local fc, sc, wantStroke
+	local fc, sc, _, wantStroke
 
 	if self._subTabManaged then
 		fc = { 0, 0, 0, 0 }
@@ -3174,7 +3180,7 @@ function Theme.CreateSegmentedControl(parent, items, opts)
 			end
 		end
 	end
-	hookOrSetScript(frame, "OnHide", function() Theme.StopAnimation(thumbAnimKey) end)
+	hookOrSetScript(frame, "OnHide", function() Theme.StopAnimation(thumbAnimKey, true) end)
 	syncVisuals(false)
 	Theme.RegisterWidget(ctrl, function() syncVisuals(false) end)
 	return ctrl
@@ -5235,7 +5241,7 @@ function Theme.CreateSubTabBar(parent, defs, onSelect)
 			end
 		end
 	end
-	hookOrSetScript(bar, "OnHide", function() Theme.StopAnimation(thumbAnimKey) end)
+	hookOrSetScript(bar, "OnHide", function() Theme.StopAnimation(thumbAnimKey, true) end)
 	paintBar()
 	Theme.RegisterWidget(bar, paintBar)
 	return bar

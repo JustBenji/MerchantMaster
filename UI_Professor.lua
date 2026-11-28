@@ -249,13 +249,19 @@ do local _ = (function()
 			end
 			local hoverMax = tonumber(opts.hoverAlpha) or 0.08
 			local function shiftTargets(dy)
-				if inCombatSafe() then return end
+				local inCombat = inCombatSafe()
+				if inCombat and dy ~= 0 then return end
 				local targets = {}
 				local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
 				if fs and fs.GetPoint and fs.SetPoint then targets[#targets + 1] = fs end
 				if btn._mmIcon and btn._mmIcon.GetPoint and btn._mmIcon.SetPoint then targets[#targets + 1] = btn._mmIcon end
 				for _, reg in ipairs(targets) do
-					if reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
+					local blocked = false
+					if inCombat and reg and reg.IsProtected then
+						local ok, prot = pcall(reg.IsProtected, reg)
+						if ok and prot then blocked = true end
+					end
+					if (not blocked) and reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
 						if not reg._mmBasePts then
 							local pts = {}
 							local n = reg:GetNumPoints() or 0

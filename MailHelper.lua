@@ -193,8 +193,13 @@ do
 
     local function shiftY(target, down)
         if not (target and target.GetNumPoints and target.GetPoint and target.ClearAllPoints and target.SetPoint) then return end
-        if _G.InCombatLockdown and _G.InCombatLockdown() then return end
         local want = (down == true)
+        local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
+        if inCombat and want then return end
+        if inCombat and target.IsProtected then
+            local ok, prot = pcall(target.IsProtected, target)
+            if ok and prot then return end
+        end
         if (target._mmPressShifted == true) == want then return end
         if not target._mmRestPts then
             local n = target:GetNumPoints() or 0
@@ -220,12 +225,12 @@ do
         if not btn or btn._mmPressBound then return btn end
         opts = opts or {}
         local T = ns.Theme
-        if T and type(T.AttachButtonPressFeedback) == "function" then
+        if not opts.hoverTex and T and type(T.AttachButtonPressFeedback) == "function" then
             btn._mmPressBound = true
             pcall(T.AttachButtonPressFeedback, btn, opts)
             return btn
         end
-        if ns._mmHostAnim and type(ns._mmHostAnim.AttachPressFeedback) == "function" then
+        if not opts.hoverTex and ns._mmHostAnim and type(ns._mmHostAnim.AttachPressFeedback) == "function" then
             return ns._mmHostAnim.AttachPressFeedback(btn, opts)
         end
         btn._mmPressBound = true

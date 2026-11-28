@@ -144,6 +144,7 @@ function TooltipPrefs.EnsureNewInstallDefaults(db)
     -- Only seed compact defaults on truly unconfigured installs (preserve existing users/tests)
     if db.anTooltips ~= nil or db.ttEnabled ~= nil or db.ttMarketEnabled ~= nil
         or db.tooltipDEBreakdown ~= nil or db.ttInvByChar ~= nil then
+        db.ttDefaultsVersion = 1
         return false
     end
     for k, v in pairs(COMPACT_PRESET) do

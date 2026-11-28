@@ -159,9 +159,15 @@ do
 			return list
 		end
 		local function shiftTargets(dy)
-			if _G.InCombatLockdown and _G.InCombatLockdown() then return end
+			local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
+			if inCombat and dy ~= 0 then return end
 			for _, region in ipairs(getShiftTargets()) do
-				if region and region.GetNumPoints and region.GetPoint and region.ClearAllPoints and region.SetPoint then
+				local blocked = false
+				if inCombat and region and region.IsProtected then
+					local ok, prot = pcall(region.IsProtected, region)
+					if ok and prot then blocked = true end
+				end
+				if (not blocked) and region and region.GetNumPoints and region.GetPoint and region.ClearAllPoints and region.SetPoint then
 					if not region._mmDEBasePts then
 						local pts = {}
 						local n = region:GetNumPoints() or 0

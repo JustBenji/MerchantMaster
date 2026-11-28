@@ -556,6 +556,34 @@ do
 	check(doneCalled == true, "Tween invokes onDone callback upon completion")
 	eq(ns._mmHostAnim.ActiveCount(), 0, "Active tween count drops to 0 after completion")
 	check(ns._mmHostAnim.IsRunning() == false, "Animation ticker detaches OnUpdate (zero idle CPU)")
+
+	-- Opus review P1/P2 regressions: idle hoverTex hidden even with Theme loaded + FontString restores if combat begins mid-click
+	API.SetSkin("goblin")
+	local nav1 = ui.navOrder and ui.navOrder[1]
+	check(nav1 ~= nil and nav1.hoverFrame ~= nil and nav1.hoverFrame:IsShown() == false,
+		"Sidebar nav1 hoverFrame starts hidden while idle with Theme loaded")
+	if nav1 and nav1.hoverFrame then
+		nav1:GetScript("OnEnter")(nav1)
+		ns._mmHostAnim.Step(0.15)
+		check(nav1.hoverFrame:IsShown() == true, "Sidebar nav1 hoverFrame reveals on OnEnter")
+		nav1:GetScript("OnLeave")(nav1)
+		ns._mmHostAnim.Step(0.15)
+		check(nav1.hoverFrame:IsShown() == false, "Sidebar nav1 hoverFrame hides cleanly after OnLeave")
+	end
+	check(ui.skinBasketNav and ui.skinBasketNav.hoverFrame and ui.skinBasketNav.hoverFrame:IsShown() == false,
+		"skinBasketNav hoverFrame starts hidden while idle with Theme loaded")
+	check(ui.skinControls and ui.skinControls.close and (ui.skinControls.close.PaintControl ~= nil)
+		and (ui.skinControls.close._hovWrap == nil or ui.skinControls.close._hovWrap:IsShown() == false),
+		"skinControls.close initializes cleanly without stuck hover wrap")
+	local origCombat2 = _G.InCombatLockdown
+	testBtn:GetScript("OnMouseDown")(testBtn)
+	local _, _, _, _, yMidDown = getAnchorPoint(testBtn.fs, "CENTER")
+	eq(yMidDown, -1, "Press shifts unprotected FontString down before combat begins")
+	_G.InCombatLockdown = function() return true end
+	testBtn:GetScript("OnMouseUp")(testBtn)
+	local _, _, _, _, yMidUp = getAnchorPoint(testBtn.fs, "CENTER")
+	eq(yMidUp, 0, "OnMouseUp restores unprotected FontString to resting Y even if combat started mid-click")
+	_G.InCombatLockdown = origCombat2
 end
 
 print("PASS: test_ui_host_mail_polish (" .. n .. " assertions)")

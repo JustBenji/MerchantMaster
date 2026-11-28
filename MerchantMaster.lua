@@ -222,6 +222,8 @@ local function setAutoOpenAtAHDisabled(disabled)
 	if app.ui and app.ui.dashOnboardNoAutoOpenCheck then app.ui.dashOnboardNoAutoOpenCheck:SetChecked(off) end
 	if app.consoleProvider and app.consoleProvider.SyncSettings then app.consoleProvider.SyncSettings() end
 end
+app.isAutoOpenAtAHDisabled = isAutoOpenAtAHDisabled
+app.setAutoOpenAtAHDisabled = setAutoOpenAtAHDisabled
 
 local function getActiveLiveScanTs(db)
 	if not db then return nil end
@@ -2636,8 +2638,12 @@ do
 
 	local function shiftTargetY(target, down)
 		if not (target and target.GetNumPoints and target.GetPoint and target.ClearAllPoints and target.SetPoint) then return end
-		if isCombatProtected(target) then return end
 		local want = (down == true)
+		if want and isCombatProtected(target) then return end
+		if (not want) and (_G.InCombatLockdown and _G.InCombatLockdown()) and target.IsProtected then
+			local ok, prot = pcall(target.IsProtected, target)
+			if ok and prot then return end
+		end
 		if (target._mmPressShifted == true) == want then return end
 		if not target._mmRestPts then
 			local n = target:GetNumPoints() or 0
@@ -2665,7 +2671,7 @@ do
 		if not btn or btn._mmPressBound then return btn end
 		opts = opts or {}
 		local T = ns.Theme
-		if T and type(T.AttachButtonPressFeedback) == "function" then
+		if not opts.hoverTex and T and type(T.AttachButtonPressFeedback) == "function" then
 			btn._mmPressBound = true
 			pcall(T.AttachButtonPressFeedback, btn, opts)
 			return btn
@@ -2734,8 +2740,24 @@ do
 		local size = opts.size or 26
 		local b
 		if T and type(T.CreateWindowControlButton) == "function" then
-			local ok, res = pcall(T.CreateWindowControlButton, parent, kind, onClick, opts)
-			if ok and res then b = res end
+			local ok, res = pcall(T.CreateWindowControlButton, parent, kind, {
+				onClick = onClick,
+				size = size,
+				width = opts.width,
+				height = opts.height,
+				name = opts.name,
+				tooltipAnchor = "ANCHOR_BOTTOMLEFT",
+			})
+			if ok and res then
+				res.surface = res.surface or res.plate
+				res.glyphHost = res.glyphHost or res.glyph
+				if not res.PaintControl then
+					function res:PaintControl()
+						if self.UpdateTheme then self:UpdateTheme() end
+					end
+				end
+				b = res
+			end
 		end
 		if not b then
 			b = CreateFrame("Button", nil, parent)
@@ -24600,6 +24622,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			if MerchantMasterDB.unlockFilter == nil then MerchantMasterDB.unlockFilter = "all" end
 			if MerchantMasterDB.crateMode == nil then MerchantMasterDB.crateMode = "cheapest" end
 			if MerchantMasterDB.crateTooltips == nil then MerchantMasterDB.crateTooltips = true end
+			if ns.TooltipPrefs and type(ns.TooltipPrefs.EnsureNewInstallDefaults) == "function" then
+				ns.TooltipPrefs.EnsureNewInstallDefaults(MerchantMasterDB)
+			end
 			if MerchantMasterDB.tooltipCraftCost == nil then MerchantMasterDB.tooltipCraftCost = false end
 			if MerchantMasterDB.tooltipDEValue == nil then MerchantMasterDB.tooltipDEValue = true end
 			if MerchantMasterDB.tooltipDEBreakdown == nil then MerchantMasterDB.tooltipDEBreakdown = true end

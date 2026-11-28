@@ -462,13 +462,19 @@ do
 		end
 		local hoverMax = tonumber(opts.hoverAlpha) or 0.08
 		local function shiftTargets(dy)
-			if combatLocked() then return end
+			local inCombat = combatLocked()
+			if inCombat and dy ~= 0 then return end
 			local targets = {}
 			local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
 			if fs and fs.GetPoint and fs.SetPoint then targets[#targets + 1] = fs end
 			if btn._mmIcon and btn._mmIcon.GetPoint and btn._mmIcon.SetPoint then targets[#targets + 1] = btn._mmIcon end
 			for _, reg in ipairs(targets) do
-				if reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
+				local blocked = false
+				if inCombat and reg and reg.IsProtected then
+					local ok, prot = pcall(reg.IsProtected, reg)
+					if ok and prot then blocked = true end
+				end
+				if (not blocked) and reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
 					if not reg._mmBasePts then
 						local pts = {}
 						local n = reg:GetNumPoints() or 0
@@ -2388,7 +2394,12 @@ function H.showRowTooltip(owner, data)
 		elseif d24 ~= nil then
 			detail = string.format(" (%s)", plainMoney(d24, "neutral"))
 		end
-		local good24 = isCraftedOutput and (t24 >= 0) or (t24 <= 0)
+		local good24
+		if isCraftedOutput then
+			good24 = (t24 >= 0)
+		else
+			good24 = (t24 <= 0)
+		end
 		GameTooltip:AddDoubleLine("24h Trend", string.format("%+.1f%%%s", t24, detail), 0.72, 0.72, 0.76, good24 and 0.25 or 1, good24 and 0.9 or 0.35, 0.35)
 	end
 	if number(data.trendPct) then
@@ -2406,7 +2417,12 @@ function H.showRowTooltip(owner, data)
 		elseif base then
 			extra = string.format(" (7d avg %s)", plainMoney(base))
 		end
-		local good7 = isCraftedOutput and (tp >= 0) or (tp <= 0)
+		local good7
+		if isCraftedOutput then
+			good7 = (tp >= 0)
+		else
+			good7 = (tp <= 0)
+		end
 		GameTooltip:AddDoubleLine("7d Trend", string.format("%+.1f%%%s", tp, extra), 0.72, 0.72, 0.76, good7 and 0.25 or 1, good7 and 0.9 or 0.35, 0.35)
 	end
 	GameTooltip:AddDoubleLine("Listed / Owned", string.format("%d / %d", math.floor(tonumber(data.listed) or 0), math.floor(tonumber(data.ownedQty) or 0)), 0.72, 0.72, 0.76, 1, 1, 1)
@@ -3019,7 +3035,7 @@ function H.buildHeader(v, T)
 		end
 	end)
 	attachHeaderTooltip(v.filtersButton, "Watchlist Filters", "Filter watched entries by type, learned status, and market demand.", "ANCHOR_BOTTOMLEFT")
-	H.attachTactileMicroUX(v.filtersButton, { addHover = true, hoverAlpha = 0.08 })
+	H.attachTactileMicroUX(v.filtersButton, { addHover = true, hoverAlpha = 0.08, skipPress = true })
 
 	local badgePill = (type(T) == "table" and type(T.CreateBadgePill) == "function")
 		and T.CreateBadgePill(bar, "Quick-Add Mode", "blue", { height = 22, fontSize = 11, padX = 12 })

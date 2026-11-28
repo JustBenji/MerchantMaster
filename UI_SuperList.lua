@@ -424,7 +424,8 @@ do
         end
         local hoverMax = tonumber(opts.hoverAlpha) or 0.08
         local function shiftTargets(dy)
-            if combatLocked() then return end
+            local inCombat = combatLocked()
+            if inCombat and dy ~= 0 then return end
             local targets = opts.targets
             if not targets then
                 targets = {}
@@ -433,7 +434,12 @@ do
                 if btn._mmIcon and btn._mmIcon.GetPoint and btn._mmIcon.SetPoint then targets[#targets + 1] = btn._mmIcon end
             end
             for _, reg in ipairs(targets) do
-                if reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
+                local blocked = false
+                if inCombat and reg and reg.IsProtected then
+                    local ok, prot = pcall(reg.IsProtected, reg)
+                    if ok and prot then blocked = true end
+                end
+                if (not blocked) and reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
                     if not reg._mmBasePts then
                         local pts = {}
                         local n = reg:GetNumPoints() or 0
@@ -11270,7 +11276,7 @@ do
             end
         end)
         attachHeaderTooltip(v.filtersButton, 'All Items Filters', 'Filter items by type, role, tradeability, demand, and skill range.', 'ANCHOR_BOTTOMLEFT')
-        uiCache.attachTactileMicroUX(v.filtersButton, { addHover = true, hoverAlpha = 0.08 })
+        uiCache.attachTactileMicroUX(v.filtersButton, { addHover = true, hoverAlpha = 0.08, skipPress = true })
 
         local badgePill = (type(T) == 'table' and type(T.CreateBadgePill) == 'function')
             and T.CreateBadgePill(bar, 'Quick-Add Mode', 'blue', { height = 22, fontSize = 11, padX = 12 })

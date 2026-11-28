@@ -2641,17 +2641,7 @@ end
 
 local function ensureThemeHook()
     if UI._themeHooked then return end
-    local h = H()
-    local theme = h and h.Theme
-    if theme then
-        UI._themeHooked = true
-        if type(theme.OnModeChanged) == "function" then
-            theme.OnModeChanged(function() UI.ApplyTheme() end)
-        end
-        if type(theme.OnSkinChanged) == "function" then
-            theme.OnSkinChanged(function() UI.ApplyTheme() end)
-        end
-    end
+    UI._themeHooked = true
 end
 
 local function registerContentWidget()

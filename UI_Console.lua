@@ -1857,6 +1857,9 @@ local function buildSetupV2View(parent)
 	installBtn:SetScript("OnClick", function()
 		local installed = isSyncInSync()
 		local bgMode = (type(ns.GetBackgroundPriceMode) == "function" and ns.GetBackgroundPriceMode()) or "none"
+		if installed and bgMode == "local" then
+			return
+		end
 		if installed and bgMode ~= "local" then
 			if type(ns.SetBackgroundPriceMode) == "function" then
 				ns.SetBackgroundPriceMode("local")
@@ -2580,11 +2583,21 @@ local function buildSettingsView(parent)
 		"Auto-Open at Auction House", {
 			"When checked, opening the Auction House automatically opens MerchantMaster's main window.",
 		},
-		function() return not (_G.MerchantMasterDB and _G.MerchantMasterDB.hideWithAH == true) end,
+		function()
+			if ns.app and type(ns.app.isAutoOpenAtAHDisabled) == "function" then
+				return not ns.app.isAutoOpenAtAHDisabled()
+			end
+			return not (_G.MerchantMasterDB and (_G.MerchantMasterDB.autoOpenAtAH == false or _G.MerchantMasterDB.hideWithAH == true))
+		end,
 		function(on)
+			if ns.app and type(ns.app.setAutoOpenAtAHDisabled) == "function" then
+				ns.app.setAutoOpenAtAHDisabled(not on)
+				return
+			end
 			_G.MerchantMasterDB.hideWithAH = not on
 			_G.MerchantMasterDB.autoOpenAtAH = on
 			if ns.app and ns.app.ui and ns.app.ui.hideWithAH then ns.app.ui.hideWithAH:SetChecked(not on) end
+			if ns.app and ns.app.ui and ns.app.ui.dashOnboardNoAutoOpenCheck then ns.app.ui.dashOnboardNoAutoOpenCheck:SetChecked(not on) end
 		end)
 
 	addCheck(leftCard, -152, "Deduct 5% Auction House cut from Crafting Profit",
