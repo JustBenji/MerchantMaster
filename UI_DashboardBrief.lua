@@ -134,6 +134,13 @@ local function applyFont(fs, size, weight)
     end
 end
 
+local function formatThousandsInt(n)
+    local rounded = floor((safeNum(n, 0) or 0) + 0.5)
+    local s = tostring(abs(rounded))
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+    return (rounded < 0) and ("-" .. out) or out
+end
+
 local function formatCopper(copper, signed)
     local v = safeNum(copper, 0) or 0
     local neg = v < 0
@@ -143,7 +150,7 @@ local function formatCopper(copper, signed)
     local c = av % 100
     local prefix = neg and "-" or ((signed and av > 0) and "+" or "")
     if g >= 1000 then
-        return format("%s%dg", prefix, g)
+        return format("%s%sg", prefix, formatThousandsInt(g))
     elseif g > 0 then
         if s > 0 then
             return format("%s%dg %ds", prefix, g, s)
@@ -158,6 +165,84 @@ local function formatCopper(copper, signed)
     return format("%s%dc", prefix, c)
 end
 Brief.FormatCopper = formatCopper
+
+local function applyHorizontalGradient(tex, leftCol, rightCol, fallbackCol)
+    if not tex then return false end
+    local lr, lg, lb, la = leftCol[1] or 1, leftCol[2] or 1, leftCol[3] or 1, (leftCol[4] ~= nil) and leftCol[4] or 1
+    local rr, rg, rb, ra = rightCol[1] or 1, rightCol[2] or 1, rightCol[3] or 1, (rightCol[4] ~= nil) and rightCol[4] or 1
+    if tex.SetGradient and _G.CreateColor then
+        tex:SetColorTexture(1, 1, 1, 1)
+        if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+        local ok = pcall(tex.SetGradient, tex, "HORIZONTAL",
+            _G.CreateColor(lr, lg, lb, la),
+            _G.CreateColor(rr, rg, rb, ra))
+        if ok then return true end
+    elseif tex.SetGradientAlpha then
+        tex:SetColorTexture(1, 1, 1, 1)
+        if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+        local ok = pcall(tex.SetGradientAlpha, tex, "HORIZONTAL", lr, lg, lb, la, rr, rg, rb, ra)
+        if ok then return true end
+    end
+    local fb = fallbackCol or rightCol
+    tex:SetColorTexture(fb[1] or 1, fb[2] or 1, fb[3] or 1, (fb[4] ~= nil) and fb[4] or 1)
+    if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+    return false
+end
+
+local function attachAlphaEase(region, durationSec, fromAlpha, toAlpha)
+    if not (region and region.CreateAnimationGroup) then
+        return {
+            Play = function(_, instant)
+                if region and region.SetAlpha then region:SetAlpha(toAlpha or 1) end
+            end,
+            Stop = function() end,
+        }
+    end
+    local ag = region:CreateAnimationGroup()
+    if ag.SetToFinalAlpha then ag:SetToFinalAlpha(true) end
+    local an = ag:CreateAnimation("Alpha")
+    if an then
+        an:SetOrder(1)
+        an:SetDuration(durationSec or 0.085)
+        an:SetFromAlpha(fromAlpha or 0.25)
+        an:SetToAlpha(toAlpha or 1.0)
+        if an.SetSmoothing then an:SetSmoothing("OUT") end
+    end
+    local ctrl = { ag = ag, region = region, toAlpha = toAlpha or 1.0 }
+    function ctrl:Play(instant)
+        if self.ag and self.ag.Stop then self.ag:Stop() end
+        if instant then
+            if self.region.SetAlpha then self.region:SetAlpha(self.toAlpha) end
+            return
+        end
+        if self.ag and self.ag.Play then
+            self.ag:Play()
+        elseif self.region.SetAlpha then
+            self.region:SetAlpha(self.toAlpha)
+        end
+    end
+    function ctrl:Stop()
+        if self.ag and self.ag.Stop then self.ag:Stop() end
+    end
+    return ctrl
+end
+
+local function setFallbackLabelPressed(btn, down)
+    if not btn or btn._labelDown == down then return end
+    if btn.IsProtected and btn:IsProtected() and _G.InCombatLockdown and _G.InCombatLockdown() then
+        return
+    end
+    btn._labelDown = down
+    local lfs = btn._label
+    if not lfs then return end
+    lfs:ClearAllPoints()
+    if down then
+        lfs:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
+        lfs:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 1, -1)
+    else
+        lfs:SetAllPoints()
+    end
+end
 
 local function resolveItemName(itemID, fallback)
     local id = safeNum(itemID, 0) or 0
@@ -1238,9 +1323,18 @@ local function createCompactKpi(parent, hasWealthBar)
             local cGold = pal.accentOrange or { 1.0, 0.72, 0.18, 1 }
             local cItems = pal.accentBlue or { 0.20, 0.60, 1.0, 1 }
             local cListed = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
-            self.wealthBar.segGold:SetColorTexture(cGold[1], cGold[2], cGold[3], 0.95)
-            self.wealthBar.segItems:SetColorTexture(cItems[1], cItems[2], cItems[3], 0.95)
-            self.wealthBar.segListed:SetColorTexture(cListed[1], cListed[2], cListed[3], 0.95)
+            applyHorizontalGradient(self.wealthBar.segGold,
+                { cGold[1] * 0.82, cGold[2] * 0.82, cGold[3] * 0.82, 0.90 },
+                { cGold[1], cGold[2], cGold[3], 0.98 },
+                { cGold[1], cGold[2], cGold[3], 0.95 })
+            applyHorizontalGradient(self.wealthBar.segItems,
+                { cItems[1] * 0.82, cItems[2] * 0.82, cItems[3] * 0.82, 0.90 },
+                { cItems[1], cItems[2], cItems[3], 0.98 },
+                { cItems[1], cItems[2], cItems[3], 0.95 })
+            applyHorizontalGradient(self.wealthBar.segListed,
+                { cListed[1] * 0.82, cListed[2] * 0.82, cListed[3] * 0.82, 0.90 },
+                { cListed[1], cListed[2], cListed[3], 0.98 },
+                { cListed[1], cListed[2], cListed[3], 0.95 })
         end
     end
 
@@ -1308,31 +1402,74 @@ local function createSegmentedFallback(parent, items, opts)
         return T.CreateSegmentedControl(parent, items, opts)
     end
     local f = CreateFrame("Frame", nil, parent)
-    f:SetHeight((opts and opts.height) or 26)
+    local h = (opts and opts.height) or 26
+    f:SetHeight(h)
     local activeKey = (opts and opts.activeKey) or (items[1] and items[1].key)
     local buttons = {}
     local x = 2
     local ctrl = { frame = f, buttons = buttons }
+    local function paintBtns()
+        local pal = getPalette()
+        local isLight = (pal.mode == "light")
+        for bk, b in pairs(buttons) do
+            local act = (bk == activeKey)
+            local bg = act
+                and (isLight and { 0.14, 0.18, 0.24, 0.16 } or { 0.20, 0.25, 0.34, 0.92 })
+                or (isLight and { 0.93, 0.94, 0.96, 0.92 } or { 0.09, 0.11, 0.15, 0.88 })
+            local brd = act and (pal.accentBlue or pal.border) or (pal.border or { 1, 1, 1, 0.24 })
+            if b._bg then b._bg:SetColorTexture(bg[1], bg[2], bg[3], bg[4] or 0.90) end
+            for _, e in ipairs(b._borders or {}) do
+                e:SetColorTexture(brd[1] or 1, brd[2] or 1, brd[3] or 1, act and 0.85 or 0.32)
+            end
+            setTextColor(b._label, act and pal.text or pal.textSecondary)
+        end
+    end
     function ctrl:SetActive(k, silent)
         activeKey = k
+        paintBtns()
         if not silent and opts and opts.onChange then opts.onChange(k) end
     end
     function ctrl:GetActive() return activeKey end
-    function ctrl:UpdateTheme() end
+    function ctrl:UpdateTheme() paintBtns() end
     for _, def in ipairs(items or {}) do
         local b = CreateFrame("Button", nil, f)
         local bw = def.width or max(36, #(def.label or "") * 7 + 14)
-        b:SetSize(bw, ((opts and opts.height) or 26) - 4)
+        b:SetSize(bw, h - 4)
         b:SetPoint("LEFT", f, "LEFT", x, 0)
+        b._bg = b:CreateTexture(nil, "BACKGROUND", nil, 0)
+        b._bg:SetAllPoints()
+        local bT = b:CreateTexture(nil, "BORDER", nil, 1); bT:SetPoint("TOPLEFT", 0, 0); bT:SetPoint("TOPRIGHT", 0, 0); bT:SetHeight(1)
+        local bB = b:CreateTexture(nil, "BORDER", nil, 1); bB:SetPoint("BOTTOMLEFT", 0, 0); bB:SetPoint("BOTTOMRIGHT", 0, 0); bB:SetHeight(1)
+        local bL = b:CreateTexture(nil, "BORDER", nil, 1); bL:SetPoint("TOPLEFT", 0, 0); bL:SetPoint("BOTTOMLEFT", 0, 0); bL:SetWidth(1)
+        local bR = b:CreateTexture(nil, "BORDER", nil, 1); bR:SetPoint("TOPRIGHT", 0, 0); bR:SetPoint("BOTTOMRIGHT", 0, 0); bR:SetWidth(1)
+        b._borders = { bT, bB, bL, bR }
+        local hv = b:CreateTexture(nil, "OVERLAY", nil, 1)
+        hv:SetPoint("TOPLEFT", 1, -1); hv:SetPoint("BOTTOMRIGHT", -1, 1)
+        hv:SetColorTexture(1, 0.98, 0.92, 0.10)
+        hv:Hide()
+        b._hoverTex = hv
+        b._hoverEase = attachAlphaEase(hv, 0.085, 0.0, 1.0)
         local lbl = makeFS(b, (opts and opts.fontSize) or 11, "semibold", "CENTER")
         lbl:SetAllPoints()
         lbl:SetText(def.label or def.key)
         b._label = lbl
+        b:SetScript("OnEnter", function(self)
+            self._hoverTex:Show()
+            self._hoverEase:Play(false)
+        end)
+        b:SetScript("OnLeave", function(self)
+            self._hoverEase:Stop()
+            self._hoverTex:Hide()
+            setFallbackLabelPressed(self, false)
+        end)
+        b:SetScript("OnMouseDown", function(self) setFallbackLabelPressed(self, true) end)
+        b:SetScript("OnMouseUp", function(self) setFallbackLabelPressed(self, false) end)
         b:SetScript("OnClick", function() ctrl:SetActive(def.key, false) end)
         buttons[def.key] = b
         x = x + bw + 2
     end
     f:SetWidth(x + 2)
+    paintBtns()
     return ctrl
 end
 
@@ -1603,6 +1740,11 @@ function Brief.Create(parent, opts)
     -- Clickable KPI 4 -> Deep Analysis for #1 item
     local bestClickBtn = CreateFrame("Button", nil, kpiBest)
     bestClickBtn:SetAllPoints(kpiBest)
+    bestClickBtn.hl = bestClickBtn:CreateTexture(nil, "OVERLAY", nil, 1)
+    bestClickBtn.hl:SetPoint("TOPLEFT", bestClickBtn, "TOPLEFT", 2, -2)
+    bestClickBtn.hl:SetPoint("BOTTOMRIGHT", bestClickBtn, "BOTTOMRIGHT", -2, 2)
+    bestClickBtn.hl:Hide()
+    bestClickBtn._hlEase = attachAlphaEase(bestClickBtn.hl, 0.085, 0.25, 1.0)
     bestClickBtn:SetScript("OnClick", function()
         local bi = state.summary and state.summary.bestItem
         if bi and bi.itemID and bi.itemID > 0 then
@@ -1610,6 +1752,11 @@ function Brief.Create(parent, opts)
         end
     end)
     bestClickBtn:SetScript("OnEnter", function(self)
+        local pal = getPalette()
+        local hv = pal.rowHover or { 1, 1, 1, 0.07 }
+        self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
+        self.hl:Show()
+        self._hlEase:Play(false)
         local bi = state.summary and state.summary.bestItem
         local bs = state.summary and state.summary.bestSingleSale
         if not (_G.GameTooltip and (bi or bs)) then return end
@@ -1626,7 +1773,9 @@ function Brief.Create(parent, opts)
         _G.GameTooltip:AddLine("Click to open Deep Analysis.", 0.65, 0.72, 0.80)
         _G.GameTooltip:Show()
     end)
-    bestClickBtn:SetScript("OnLeave", function()
+    bestClickBtn:SetScript("OnLeave", function(self)
+        self._hlEase:Stop()
+        self.hl:Hide()
         if _G.GameTooltip then _G.GameTooltip:Hide() end
     end)
     kpiBest.clickBtn = bestClickBtn
@@ -1765,6 +1914,7 @@ function Brief.Create(parent, opts)
         hl:SetAllPoints()
         hl:Hide()
         row.hl = hl
+        row._hlEase = attachAlphaEase(hl, 0.085, 0.25, 1.0)
 
         local icon = row:CreateTexture(nil, "ARTWORK")
         icon:SetSize(20, 20)
@@ -1797,6 +1947,7 @@ function Brief.Create(parent, opts)
             local hv = pal.rowHover or { 1, 1, 1, 0.07 }
             self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
             self.hl:Show()
+            if self._hlEase then self._hlEase:Play(false) end
             local a = self._alert
             if not (_G.GameTooltip and a) then return end
             _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -1811,6 +1962,7 @@ function Brief.Create(parent, opts)
             _G.GameTooltip:Show()
         end)
         row:SetScript("OnLeave", function(self)
+            if self._hlEase then self._hlEase:Stop() end
             self.hl:Hide()
             if _G.GameTooltip then _G.GameTooltip:Hide() end
         end)
@@ -1929,6 +2081,7 @@ function Brief.Create(parent, opts)
         hl:SetAllPoints()
         hl:Hide()
         row.hl = hl
+        row._hlEase = attachAlphaEase(hl, 0.085, 0.25, 1.0)
 
         local icon = row:CreateTexture(nil, "ARTWORK")
         icon:SetSize(16, 16)
@@ -1961,6 +2114,7 @@ function Brief.Create(parent, opts)
             local hv = pal.rowHover or { 1, 1, 1, 0.07 }
             self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
             self.hl:Show()
+            if self._hlEase then self._hlEase:Play(false) end
             local s = self._sale
             if not (_G.GameTooltip and s) then return end
             _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -1992,6 +2146,7 @@ function Brief.Create(parent, opts)
             _G.GameTooltip:Show()
         end)
         row:SetScript("OnLeave", function(self)
+            if self._hlEase then self._hlEase:Stop() end
             self.hl:Hide()
             if _G.GameTooltip then _G.GameTooltip:Hide() end
         end)
@@ -2033,6 +2188,21 @@ function Brief.Create(parent, opts)
     bestSaleStrip:SetHeight(42)
     bestSaleStrip.bg = bestSaleStrip:CreateTexture(nil, "BACKGROUND")
     bestSaleStrip.bg:SetAllPoints()
+    bestSaleStrip.hl = bestSaleStrip:CreateTexture(nil, "OVERLAY", nil, 1)
+    bestSaleStrip.hl:SetAllPoints()
+    bestSaleStrip.hl:Hide()
+    bestSaleStrip._hlEase = attachAlphaEase(bestSaleStrip.hl, 0.085, 0.25, 1.0)
+    bestSaleStrip:SetScript("OnEnter", function(self)
+        local pal = getPalette()
+        local hv = pal.rowHover or { 1, 1, 1, 0.07 }
+        self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
+        self.hl:Show()
+        self._hlEase:Play(false)
+    end)
+    bestSaleStrip:SetScript("OnLeave", function(self)
+        self._hlEase:Stop()
+        self.hl:Hide()
+    end)
     bestSaleStrip.kickerFs = makeFS(bestSaleStrip, 9, "semibold", "LEFT")
     bestSaleStrip.kickerFs:SetPoint("TOPLEFT", bestSaleStrip, "TOPLEFT", 8, -5)
     bestSaleStrip.kickerFs:SetText("BEST SINGLE AH SALE")
@@ -2103,7 +2273,10 @@ function Brief.Create(parent, opts)
                 local s = pal.separator or { 1, 1, 1, 0.14 }
                 r.barTrack:SetColorTexture(s[1], s[2], s[3], 0.22)
                 local barCol = (it.profit or 0) >= 0 and (pal.accentGreen or accG) or (pal.accentRed or { 1, 0.27, 0.23, 1 })
-                r.barFill:SetColorTexture(barCol[1], barCol[2], barCol[3], 0.85)
+                applyHorizontalGradient(r.barFill,
+                    { barCol[1] * 0.75, barCol[2] * 0.75, barCol[3] * 0.75, 0.68 },
+                    { barCol[1], barCol[2], barCol[3], 0.96 },
+                    { barCol[1], barCol[2], barCol[3], 0.85 })
                 r.barFill:SetSize(fillW, 3)
                 r:Show()
             else
@@ -2119,6 +2292,7 @@ function Brief.Create(parent, opts)
         hl:SetAllPoints()
         hl:Hide()
         row.hl = hl
+        row._hlEase = attachAlphaEase(hl, 0.085, 0.25, 1.0)
 
         local icon = row:CreateTexture(nil, "ARTWORK")
         icon:SetSize(16, 16)
@@ -2151,8 +2325,12 @@ function Brief.Create(parent, opts)
             local hv = pal.rowHover or { 1, 1, 1, 0.07 }
             self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
             self.hl:Show()
+            if self._hlEase then self._hlEase:Play(false) end
         end)
-        row:SetScript("OnLeave", function(self) self.hl:Hide() end)
+        row:SetScript("OnLeave", function(self)
+            if self._hlEase then self._hlEase:Stop() end
+            self.hl:Hide()
+        end)
         row:SetScript("OnClick", function(self)
             local it = self._item
             if it and it.itemID and it.itemID > 0 then

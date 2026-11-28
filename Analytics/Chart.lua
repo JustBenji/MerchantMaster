@@ -152,6 +152,20 @@ local function money(value, signed)
 end
 
 local MONTH_NAMES = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
+local BOTTOM_AXIS_PAD = 26
+
+local function formatThousandsInt(n)
+    local rounded = math.floor((tonumber(n) or 0) + 0.5)
+    local s = tostring(math.abs(rounded))
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+    return (rounded < 0) and ("-" .. out) or out
+end
+
+local function trimCompactDecimal(val, decimals)
+    local fmt = string.format("%." .. tostring(decimals or 1) .. "f", val)
+    fmt = fmt:gsub("(%..-)0+$", "%1"):gsub("%.$", "")
+    return fmt
+end
 
 local function formatAxisMoney(copper, step, pal)
     copper = tonumber(copper) or 0
@@ -173,20 +187,223 @@ local function formatAxisMoney(copper, step, pal)
     end
     if g >= 1000000 then
         if g < 10000000 then
-            return sign .. string.format("%.2fM", g / 1000000) .. "|cff" .. gHex .. "g|r"
+            return sign .. trimCompactDecimal(g / 1000000, 1) .. "M |cff" .. gHex .. "g|r"
         end
-        return sign .. tostring(math.floor(g / 1000000 + 0.5)) .. "M|cff" .. gHex .. "g|r"
+        return sign .. tostring(math.floor(g / 1000000 + 0.5)) .. "M |cff" .. gHex .. "g|r"
+    elseif g >= 10000 then
+        if g < 100000 then
+            return sign .. trimCompactDecimal(g / 1000, 1) .. "k |cff" .. gHex .. "g|r"
+        end
+        return sign .. tostring(math.floor(g / 1000 + 0.5)) .. "k |cff" .. gHex .. "g|r"
     elseif g >= 1000 then
-        if g < 10000 then
-            return sign .. string.format("%.2fk", g / 1000) .. "|cff" .. gHex .. "g|r"
-        end
-        return sign .. tostring(math.floor(g / 1000 + 0.5)) .. "k|cff" .. gHex .. "g|r"
+        return sign .. formatThousandsInt(g) .. "|cff" .. gHex .. "g|r"
     elseif absV >= 10000 or (step and step >= 10000) then
         return sign .. tostring(math.floor(g + 0.5)) .. "|cff" .. gHex .. "g|r"
     elseif absV >= 100 or (step and step >= 100) then
         return sign .. tostring(math.floor(absV / 100 + 0.5)) .. "|cff" .. sHex .. "s|r"
     end
     return sign .. tostring(math.floor(absV + 0.5)) .. "|cff" .. cHex .. "c|r"
+end
+Chart.FormatAxisMoney = formatAxisMoney
+
+-- Fritsch-Carlson (1980) monotone cubic Hermite curve subdivision with alpha/beta
+-- circle clamping (alpha^2 + beta^2 <= 9) so interpolated curves never overshoot extrema.
+function Chart.SubdivideMonotoneCubic(points, stepsPerSeg, minY, maxY)
+    local n = type(points) == "table" and #points or 0
+    if n <= 2 then
+        return points or {}
+    end
+    local steps = math.max(1, math.min(6, math.floor(tonumber(stepsPerSeg) or (n <= 24 and 4 or 3))))
+    local h, delta, m = {}, {}, {}
+    for i = 1, n - 1 do
+        local dx = (points[i + 1].x or 0) - (points[i].x or 0)
+        h[i] = dx
+        if dx > 1e-6 then
+            delta[i] = ((points[i + 1].y or 0) - (points[i].y or 0)) / dx
+        else
+            delta[i] = 0
+        end
+    end
+    m[1] = delta[1]
+    m[n] = delta[n - 1]
+    for i = 2, n - 1 do
+        local dPrev, dNext = delta[i - 1], delta[i]
+        if dPrev * dNext <= 0 then
+            m[i] = 0
+        else
+            local w1 = 2 * h[i] + h[i - 1]
+            local w2 = h[i] + 2 * h[i - 1]
+            local denom = (w1 / dPrev) + (w2 / dNext)
+            if math.abs(denom) > 1e-12 then
+                m[i] = (w1 + w2) / denom
+            else
+                m[i] = 0
+            end
+        end
+    end
+    for i = 1, n - 1 do
+        local d = delta[i]
+        if math.abs(d) < 1e-9 then
+            m[i] = 0
+            m[i + 1] = 0
+        else
+            local alpha = m[i] / d
+            local beta = m[i + 1] / d
+            if alpha < 0 then alpha = 0; m[i] = 0 end
+            if beta < 0 then beta = 0; m[i + 1] = 0 end
+            local sq = alpha * alpha + beta * beta
+            if sq > 9 then
+                local tau = 3 / math.sqrt(sq)
+                m[i] = tau * alpha * d
+                m[i + 1] = tau * beta * d
+            end
+        end
+    end
+    local out = { { x = points[1].x, y = points[1].y } }
+    for i = 1, n - 1 do
+        local p0, p1 = points[i], points[i + 1]
+        local dx = h[i]
+        local y0, y1 = p0.y, p1.y
+        local segLo, segHi = math.min(y0, y1), math.max(y0, y1)
+        if dx <= 1e-6 then
+            out[#out + 1] = { x = p1.x, y = y1 }
+        else
+            for s = 1, steps do
+                local t = s / steps
+                local t2 = t * t
+                local t3 = t2 * t
+                local h00 = 2 * t3 - 3 * t2 + 1
+                local h10 = t3 - 2 * t2 + t
+                local h01 = -2 * t3 + 3 * t2
+                local h11 = t3 - t2
+                local sx = p0.x + t * dx
+                local sy = h00 * y0 + h10 * dx * m[i] + h01 * y1 + h11 * dx * m[i + 1]
+                if sy < segLo then sy = segLo elseif sy > segHi then sy = segHi end
+                if minY ~= nil and sy < minY then sy = minY end
+                if maxY ~= nil and sy > maxY then sy = maxY end
+                out[#out + 1] = { x = sx, y = sy }
+            end
+        end
+    end
+    return out
+end
+
+-- Exact crossing-point splitter for two-tone P&L / price threshold lines.
+-- Returns count (1 or 2) followed by (x1, y1, x2, y2, above1) [, (x3, y3, x4, y4, above2)].
+function Chart.SplitSegmentAtThreshold(x1, y1, x2, y2, thresholdY)
+    local d1 = y1 - thresholdY
+    local d2 = y2 - thresholdY
+    if (d1 >= 0 and d2 >= 0) then
+        return 1, x1, y1, x2, y2, true
+    elseif (d1 < 0 and d2 < 0) then
+        return 1, x1, y1, x2, y2, false
+    end
+    if math.abs(d1) < 1e-9 then
+        return 1, x1, y1, x2, y2, (d2 >= 0)
+    elseif math.abs(d2) < 1e-9 then
+        return 1, x1, y1, x2, y2, (d1 >= 0)
+    end
+    local t = d1 / (d1 - d2)
+    local xc = x1 + (x2 - x1) * t
+    return 2, x1, y1, xc, thresholdY, (d1 > 0), xc, thresholdY, x2, y2, (d2 > 0)
+end
+
+-- Integer-stride X-axis tick index picker: keeps uniform integer spacing and guarantees
+-- the final index `n` (e.g. Nov 08) is always included without colliding with the previous label.
+function Chart.ComputeXAxisIndices(n, plotWidth, minSpacing)
+    n = math.floor(tonumber(n) or 0)
+    if n <= 0 then return {} end
+    if n == 1 then return { 1 } end
+    local spacing = math.max(40, tonumber(minSpacing) or 72)
+    local pw = math.max(1, tonumber(plotWidth) or 240)
+    local maxLabels = math.max(2, math.min(7, math.floor(pw / spacing) + 1))
+    if n <= maxLabels then
+        local all = {}
+        for i = 1, n do all[i] = i end
+        return all
+    end
+    local stride = math.max(1, math.ceil((n - 1) / (maxLabels - 1)))
+    local indices = {}
+    local idx = 1
+    while idx < n do
+        indices[#indices + 1] = idx
+        idx = idx + stride
+    end
+    if #indices >= 2 then
+        local lastIdx = indices[#indices]
+        local pxGap = pw * (n - lastIdx) / math.max(1, n - 1)
+        if pxGap < spacing * 0.72 then
+            indices[#indices] = n
+        else
+            indices[#indices + 1] = n
+        end
+    elseif indices[#indices] ~= n then
+        indices[#indices + 1] = n
+    end
+    return indices
+end
+
+-- Vertical gradient helper: sets white base (1,1,1,1) BEFORE SetGradient to prevent WoW double-tint darkening.
+local function applyVerticalGradient(tex, botCol, topCol, fallbackCol)
+    if not tex then return false end
+    local br, bg, bb, ba = botCol[1] or 1, botCol[2] or 1, botCol[3] or 1, (botCol[4] ~= nil) and botCol[4] or 1
+    local tr, tg, tb, ta = topCol[1] or 1, topCol[2] or 1, topCol[3] or 1, (topCol[4] ~= nil) and topCol[4] or 1
+    if tex.SetGradient and _G.CreateColor then
+        tex:SetColorTexture(1, 1, 1, 1)
+        if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+        local ok = pcall(tex.SetGradient, tex, "VERTICAL",
+            _G.CreateColor(br, bg, bb, ba),
+            _G.CreateColor(tr, tg, tb, ta))
+        if ok then return true end
+    elseif tex.SetGradientAlpha then
+        tex:SetColorTexture(1, 1, 1, 1)
+        if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+        local ok = pcall(tex.SetGradientAlpha, tex, "VERTICAL", br, bg, bb, ba, tr, tg, tb, ta)
+        if ok then return true end
+    end
+    local fb = fallbackCol or topCol
+    tex:SetColorTexture(fb[1] or 1, fb[2] or 1, fb[3] or 1, (fb[4] ~= nil) and fb[4] or 1)
+    if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+    return false
+end
+
+-- Zero-idle, zero-OnUpdate, combat-safe alpha ease-out via native WoW AnimationGroup.
+local function attachAlphaEase(region, durationSec, fromAlpha, toAlpha)
+    if not (region and region.CreateAnimationGroup) then
+        return {
+            Play = function(_, instant)
+                if region and region.SetAlpha then region:SetAlpha(toAlpha or 1) end
+            end,
+            Stop = function() end,
+        }
+    end
+    local ag = region:CreateAnimationGroup()
+    if ag.SetToFinalAlpha then ag:SetToFinalAlpha(true) end
+    local an = ag:CreateAnimation("Alpha")
+    if an then
+        an:SetOrder(1)
+        an:SetDuration(durationSec or 0.09)
+        an:SetFromAlpha(fromAlpha or 0.25)
+        an:SetToAlpha(toAlpha or 1.0)
+        if an.SetSmoothing then an:SetSmoothing("OUT") end
+    end
+    local ctrl = { ag = ag, an = an, region = region, toAlpha = toAlpha or 1.0 }
+    function ctrl:Play(instant)
+        if self.ag and self.ag.Stop then self.ag:Stop() end
+        if instant then
+            if self.region.SetAlpha then self.region:SetAlpha(self.toAlpha) end
+            return
+        end
+        if self.ag and self.ag.Play then
+            self.ag:Play()
+        elseif self.region.SetAlpha then
+            self.region:SetAlpha(self.toAlpha)
+        end
+    end
+    function ctrl:Stop()
+        if self.ag and self.ag.Stop then self.ag:Stop() end
+    end
+    return ctrl
 end
 
 local function formatAxisX(raw, longSpan)
@@ -500,38 +717,32 @@ local function base(parent, width, height, opts)
 
     chart.plot = CreateFrame("Frame", nil, chart)
     chart.plot:SetPoint("TOPLEFT", 76, -(hdrH + 2))
-    chart.plot:SetSize(math.max(1, width - 94), math.max(1, height - hdrH - 18))
-    chart.plotWidth, chart.plotHeight = math.max(1, width - 94), math.max(1, height - hdrH - 18)
+    chart.plot:SetSize(math.max(1, width - 94), math.max(1, height - hdrH - BOTTOM_AXIS_PAD))
+    chart.plotWidth, chart.plotHeight = math.max(1, width - 94), math.max(1, height - hdrH - BOTTOM_AXIS_PAD)
 
     -- TSM-style deep recessed plot canvas so anti-aliased curves & gridlines pop cleanly
     chart._plotBg = chart.plot:CreateTexture(nil, "BACKGROUND", nil, -2)
     chart._plotBg:SetAllPoints(chart.plot)
     applyPlotBg(chart._plotBg, pal, chart._studioAccent)
 
-    chart.yLabels, chart.xLabels, chart._grids = {}, {}, {}
+    chart.yLabels, chart.xLabels = {}, {}
     for i = 1, 3 do
         local fraction = (i - 1) / 2
-        chart.yLabels[i] = label(chart.plot, "BOTTOMLEFT", -8, chart.plotHeight * fraction, "RIGHT", 11, "regular")
+        chart.yLabels[i] = label(chart.plot, "BOTTOMLEFT", -8, chart.plotHeight * fraction, "RIGHT", 10, "regular")
         chart.yLabels[i]:ClearAllPoints()
         chart.yLabels[i]:SetPoint("RIGHT", chart.plot, "BOTTOMLEFT", -8, chart.plotHeight * fraction)
         chart.yLabels[i]:SetWidth(64)
         setColor(chart.yLabels[i], pal.textSecondary)
         chart.xLabels[i] = label(chart.plot, "BOTTOMLEFT", chart.plotWidth * fraction, -14,
-            i == 1 and "LEFT" or (i == 3 and "RIGHT" or "CENTER"), 11, "regular")
+            i == 1 and "LEFT" or (i == 3 and "RIGHT" or "CENTER"), 10, "regular")
         chart.xLabels[i]:ClearAllPoints()
         chart.xLabels[i]:SetPoint(i == 1 and "LEFT" or (i == 3 and "RIGHT" or "CENTER"),
-            chart.plot, "BOTTOMLEFT", chart.plotWidth * fraction, -12)
+            chart.plot, "BOTTOMLEFT", chart.plotWidth * fraction, -13)
         chart.xLabels[i]:SetWidth(84)
         setColor(chart.xLabels[i], pal.textSecondary)
-        for dash = 0, 15 do
-            local grid = chart.plot:CreateTexture(nil, "BACKGROUND")
-            grid.dash, grid.fraction = dash, fraction
-            grid:SetColorTexture(pal.separator[1], pal.separator[2], pal.separator[3], (pal.separator[4] or 0.4) * 0.35)
-            chart._grids[#chart._grids + 1] = grid
-        end
     end
 
-    chart._lines, chart._glowLines, chart._dots, chart._bars, chart._hits = {}, {}, {}, {}, {}
+    chart._lines, chart._glowLines, chart._areaStrips, chart._dots, chart._bars, chart._hits = {}, {}, {}, {}, {}, {}
     chart._yAxisLines, chart._yAxisLabels, chart._xAxisLabels = {}, {}, {}
 
     -- TSM-style hover crosshair, snapped highlight dot, floating value readout & drag-zoom selection box
@@ -546,14 +757,22 @@ local function base(parent, width, height, opts)
     chart._hoverDot:SetVertexColor(pal.accentOrange[1], pal.accentOrange[2], pal.accentOrange[3], 1)
     chart._hoverDot:Hide()
 
+    chart._hoverBg = chart.plot:CreateTexture(nil, "OVERLAY", nil, 0)
+    chart._hoverBg:Hide()
+
     chart._hoverText = chart.plot:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    applyFont(chart._hoverText, 11, "semibold")
+    applyFont(chart._hoverText, 10, "semibold")
     setColor(chart._hoverText, pal.accentOrange)
     chart._hoverText:SetWordWrap(false)
     chart._hoverText:Hide()
 
     chart._hoverBar = chart.plot:CreateTexture(nil, "BACKGROUND", nil, -1)
     chart._hoverBar:Hide()
+
+    chart._hoverLineEase = attachAlphaEase(chart._hoverLine, 0.085, 0.25, 1.0)
+    chart._hoverDotEase = attachAlphaEase(chart._hoverDot, 0.085, 0.25, 1.0)
+    chart._hoverBarEase = attachAlphaEase(chart._hoverBar, 0.085, 0.25, 1.0)
+    chart._isHovering = false
 
     chart._selectionBox = chart.plot:CreateTexture(nil, "ARTWORK")
     chart._selectionBox:SetColorTexture(pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3], 0.18)
@@ -567,7 +786,7 @@ local function base(parent, width, height, opts)
     end
     chart.resetZoom.text = chart.resetZoom:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     chart.resetZoom.text:SetPoint("CENTER", chart.resetZoom, "CENTER", 0, 0)
-    setFontSize(chart.resetZoom.text, 11, "regular")
+    setFontSize(chart.resetZoom.text, 10, "regular")
     chart.resetZoom.text:SetText("Reset Zoom")
     stylePillButton(chart.resetZoom, pal)
     chart.resetZoom:SetScript("OnClick", function()
@@ -577,9 +796,14 @@ local function base(parent, width, height, opts)
     chart.resetZoom:Hide()
 
     function chart:_hideHover()
+        self._isHovering = false
+        if self._hoverLineEase then self._hoverLineEase:Stop() end
+        if self._hoverDotEase then self._hoverDotEase:Stop() end
+        if self._hoverBarEase then self._hoverBarEase:Stop() end
         if self._hoverLine then self._hoverLine:Hide() end
         if self._hoverDot then self._hoverDot:Hide() end
         if self._hoverBar then self._hoverBar:Hide() end
+        if self._hoverBg then self._hoverBg:Hide() end
         if self._hoverText then self._hoverText:Hide() end
         if self._onHover then self._onHover(nil) end
     end
@@ -587,6 +811,8 @@ local function base(parent, width, height, opts)
     function chart:_showHover(x, y, hoverLabel, dotColor, barLeft, barSlotW)
         local p = getPalette()
         local accent = dotColor or p.accentOrange
+        local instant = (self._isHovering == true)
+        self._isHovering = true
         if barLeft ~= nil and barSlotW ~= nil and self._hoverBar then
             if self._hoverLine then self._hoverLine:Hide() end
             if self._hoverDot then self._hoverDot:Hide() end
@@ -599,6 +825,7 @@ local function base(parent, width, height, opts)
                 self._hoverBar:SetColorTexture(1, 1, 1, 0.07)
             end
             self._hoverBar:Show()
+            if self._hoverBarEase then self._hoverBarEase:Play(instant) end
         else
             if self._hoverBar then self._hoverBar:Hide() end
             if self._hoverLine then
@@ -607,12 +834,14 @@ local function base(parent, width, height, opts)
                 self._hoverLine:SetPoint("BOTTOMLEFT", self.plot, "BOTTOMLEFT", x, 0)
                 self._hoverLine:SetSize(1, math.max(1, self.plotHeight))
                 self._hoverLine:Show()
+                if self._hoverLineEase then self._hoverLineEase:Play(instant) end
             end
             if self._hoverDot and y ~= nil then
                 self._hoverDot:ClearAllPoints()
                 self._hoverDot:SetPoint("BOTTOMLEFT", self.plot, "BOTTOMLEFT", x - 4, y - 4)
                 self._hoverDot:SetVertexColor(accent[1], accent[2], accent[3], 1)
                 self._hoverDot:Show()
+                if self._hoverDotEase then self._hoverDotEase:Play(instant) end
             elseif self._hoverDot then
                 self._hoverDot:Hide()
             end
@@ -621,15 +850,28 @@ local function base(parent, width, height, opts)
             self._hoverText:SetText(hoverLabel)
             setColor(self._hoverText, p.text)
             local tw = (self._hoverText.GetStringWidth and self._hoverText:GetStringWidth()) or (#hoverLabel * 6)
-            self._hoverText:ClearAllPoints()
-            if x - tw / 2 < 0 then
-                self._hoverText:SetPoint("BOTTOMLEFT", self.plot, "TOPLEFT", 0, 2)
-            elseif x + tw / 2 > self.plotWidth then
-                self._hoverText:SetPoint("BOTTOMRIGHT", self.plot, "TOPRIGHT", 0, 2)
-            else
-                self._hoverText:SetPoint("BOTTOM", self.plot, "TOPLEFT", x, 2)
+            local rightLimit = self.plotWidth - 4
+            if self.resetZoom and self.resetZoom:IsShown() then
+                rightLimit = math.max(tw + 8, self.plotWidth - ((self.resetZoom.GetWidth and self.resetZoom:GetWidth()) or 78) - 10)
             end
+            local pillW = math.min(math.max(24, tw + 10), math.max(24, rightLimit - 4))
+            local pillX = math.max(4, math.min(rightLimit - pillW, x - pillW * 0.5))
+            self._hoverText:ClearAllPoints()
+            self._hoverText:SetPoint("TOPLEFT", self.plot, "TOPLEFT", pillX + 5, -5)
             self._hoverText:Show()
+            if self._hoverBg then
+                self._hoverBg:ClearAllPoints()
+                self._hoverBg:SetPoint("TOPLEFT", self.plot, "TOPLEFT", pillX, -3)
+                self._hoverBg:SetSize(pillW, 16)
+                if p.mode == "light" then
+                    self._hoverBg:SetColorTexture(1.0, 1.0, 1.0, 0.90)
+                else
+                    self._hoverBg:SetColorTexture(0.04, 0.05, 0.08, 0.86)
+                end
+                self._hoverBg:Show()
+            end
+        elseif self._hoverBg then
+            self._hoverBg:Hide()
         end
     end
 
@@ -657,9 +899,6 @@ local function base(parent, width, height, opts)
         for _, gl in ipairs(self._yAxisLines) do
             gl:SetColorTexture(p.separator[1], p.separator[2], p.separator[3], (p.separator[4] or 0.4) * 0.42)
         end
-        for _, grid in ipairs(self._grids) do
-            grid:SetColorTexture(p.separator[1], p.separator[2], p.separator[3], (p.separator[4] or 0.4) * 0.35)
-        end
         if self.baseline then
             self.baseline:SetColorTexture(p.separator[1], p.separator[2], p.separator[3], math.min(0.65, (p.separator[4] or 0.4) * 0.90))
         end
@@ -682,7 +921,7 @@ local function base(parent, width, height, opts)
         self.axisWidth = moneyAxisWidth()
         local plotLeft = self.axisWidth + 12
         self.plotWidth = math.max(1, chartWidth - plotLeft - 18)
-        self.plotHeight = math.max(1, chartHeight - hdrH - 18)
+        self.plotHeight = math.max(1, chartHeight - hdrH - BOTTOM_AXIS_PAD)
         self.summary:ClearAllPoints()
         self.summary:SetPoint("TOPRIGHT", self, "TOPRIGHT", isCompact and -12 or -16, isCompact and -10 or -16)
         self.summary:SetWidth(math.max(1, math.floor(chartWidth * (isCompact and 0.44 or 0.34))))
@@ -709,13 +948,7 @@ local function base(parent, width, height, opts)
             self.yLabels[i]:SetWidth(self.axisWidth)
             self.xLabels[i]:ClearAllPoints()
             self.xLabels[i]:SetPoint(i == 1 and "LEFT" or (i == 3 and "RIGHT" or "CENTER"),
-                self.plot, "BOTTOMLEFT", self.plotWidth * fraction, -12)
-        end
-        local segW = math.max(1, self.plotWidth / 16)
-        for _, grid in ipairs(self._grids) do
-            grid:ClearAllPoints()
-            grid:SetSize(segW, 1)
-            grid:SetPoint("BOTTOMLEFT", self.plotWidth * grid.dash / 16, self.plotHeight * grid.fraction)
+                self.plot, "BOTTOMLEFT", self.plotWidth * fraction, -13)
         end
         if self._redraw and not skipRedraw then self._redraw() end
     end
@@ -771,7 +1004,7 @@ local function base(parent, width, height, opts)
     function chart:SetTitle(txt) self.title:SetText(txt or "") end
 
     function chart:_clearRender()
-        hide(self._lines); hide(self._glowLines); hide(self._dots); hide(self._bars); hide(self._hits)
+        hide(self._lines); hide(self._glowLines); hide(self._areaStrips); hide(self._dots); hide(self._bars); hide(self._hits)
         hide(self._yAxisLines); hide(self._yAxisLabels); hide(self._xAxisLabels)
         self._dragStart = nil
         self:_hideHover()
@@ -786,7 +1019,6 @@ local function base(parent, width, height, opts)
             self.xLabels[i]:SetText(""); self.xLabels[i]:Hide()
             self.yLabels[i]:SetText(""); self.yLabels[i]:Hide()
         end
-        for _, grid in ipairs(self._grids) do grid:Hide() end
         self.empty:Show()
         if GameTooltip and self._tooltipOwner then GameTooltip:Hide(); self._tooltipOwner = nil end
     end
@@ -809,7 +1041,6 @@ local function base(parent, width, height, opts)
             self.yLabels[i]:Hide()
             self.xLabels[i]:Hide()
         end
-        for _, grid in ipairs(self._grids) do grid:Hide() end
         -- Draw dynamic crisp Y-axis horizontal gridlines and nicely rounded labels (TSM style)
         for i, tv in ipairs(yTicks) do
             local frac = math.max(0, math.min(1, (tv - lo) / range))
@@ -827,7 +1058,7 @@ local function base(parent, width, height, opts)
 
             local yl = self._yAxisLabels[i]
             if not yl then
-                yl = label(self.plot, "RIGHT", -8, yPos, "RIGHT", 11, "regular")
+                yl = label(self.plot, "RIGHT", -8, yPos, "RIGHT", 10, "regular")
                 self._yAxisLabels[i] = yl
             end
             yl:ClearAllPoints()
@@ -846,23 +1077,11 @@ local function base(parent, width, height, opts)
             self.yLabels[2]:SetText(useCompactAxis and formatAxisMoney(midVal, step, pal) or formatY(midVal))
         end
 
-        -- Draw dynamic evenly-spaced X-axis date labels (TSM style, edge-clamped)
+        -- Draw integer-stride X-axis date labels (10pt, final date never skipped, edge-clamped)
         local n = #(points or {})
         if n == 0 then return end
         local longSpan = n > 180
-        local maxLabels = math.max(2, math.min(7, math.floor(self.plotWidth / 76) + 1))
-        local count = math.min(n, maxLabels)
-        local indices = {}
-        if count == 1 then
-            indices[1] = 1
-        else
-            for k = 1, count do
-                local idx = math.floor(1 + (k - 1) * (n - 1) / (count - 1) + 0.5)
-                if #indices == 0 or indices[#indices] ~= idx then
-                    indices[#indices + 1] = idx
-                end
-            end
-        end
+        local indices = Chart.ComputeXAxisIndices(n, self.plotWidth, 72)
         local halfLabelW = 34
         for i, idx in ipairs(indices) do
             local p = points[idx]
@@ -870,20 +1089,20 @@ local function base(parent, width, height, opts)
             local xPos = frac * self.plotWidth
             local xl = self._xAxisLabels[i]
             if not xl then
-                xl = label(self.plot, "TOP", xPos, -6, "CENTER", 11, "regular")
+                xl = label(self.plot, "TOP", xPos, -7, "CENTER", 10, "regular")
                 self._xAxisLabels[i] = xl
             end
             xl:ClearAllPoints()
             xl:SetWidth(76)
             if xPos < halfLabelW then
                 xl:SetJustifyH("LEFT")
-                xl:SetPoint("TOPLEFT", self.plot, "BOTTOMLEFT", 0, -6)
+                xl:SetPoint("TOPLEFT", self.plot, "BOTTOMLEFT", 0, -7)
             elseif xPos + halfLabelW > self.plotWidth then
                 xl:SetJustifyH("RIGHT")
-                xl:SetPoint("TOPRIGHT", self.plot, "BOTTOMRIGHT", 0, -6)
+                xl:SetPoint("TOPRIGHT", self.plot, "BOTTOMRIGHT", 0, -7)
             else
                 xl:SetJustifyH("CENTER")
-                xl:SetPoint("TOP", self.plot, "BOTTOMLEFT", xPos, -6)
+                xl:SetPoint("TOP", self.plot, "BOTTOMLEFT", xPos, -7)
             end
             setColor(xl, pal.textSecondary)
             local lblText = formatAxisX(p and (p.label or p.day) or "", longSpan)
@@ -1077,31 +1296,59 @@ function Chart.CreateLineChart(parent, width, height, opts)
         local yLo, yHi, yTicks, yStep = computeNiceYAxis(lo, hi, self.plotHeight, isMoney)
         lo, hi = yLo, yHi
         self:_axes(lo, hi, reference, formatY, yTicks, yStep, isMoney)
-        local lineIndex, dotIndex = 0, 0
-        local glowAlpha = (pal.mode == "light") and 0.10 or 0.16
-        for _, series in ipairs(self._lastSeries) do
+        local lineIndex, dotIndex, areaIndex = 0, 0, 0
+        local glowAlpha = (pal.mode == "light") and 0.10 or 0.15
+        local areaTopAlpha = (pal.mode == "light") and 0.15 or 0.22
+        local rangeY = math.max(1e-6, hi - lo)
+        local refVal = tonumber(settings.refValue or opts.refValue)
+        local wantTwoTone = (settings.twoTone == true) or (opts.twoTone == true) or (refVal ~= nil)
+            or (lo < 0 and hi > 0 and not preserveColor and activeSeriesCount == 1)
+        local splitY = nil
+        if wantTwoTone then
+            local thresh = refVal or 0
+            splitY = math.max(0, math.min(self.plotHeight, (thresh - lo) / rangeY * self.plotHeight))
+        end
+        local wantAreaFill = (settings.areaFill ~= false and opts.areaFill ~= false)
+        local function drawLinePiece(x1, y1, x2, y2, cr, cg, cb, ca)
+            lineIndex = lineIndex + 1
+            local glow = self._glowLines[lineIndex]
+            if not glow then glow = self.plot:CreateLine(nil, "ARTWORK", nil, 0); self._glowLines[lineIndex] = glow end
+            applySmoothLine(glow, 5.8, cr, cg, cb, glowAlpha)
+            glow:SetStartPoint("BOTTOMLEFT", self.plot, x1, y1)
+            glow:SetEndPoint("BOTTOMLEFT", self.plot, x2, y2)
+            glow:Show()
+
+            local line = self._lines[lineIndex]
+            if not line then line = self.plot:CreateLine(nil, "ARTWORK", nil, 1); self._lines[lineIndex] = line end
+            applySmoothLine(line, 2.5, cr, cg, cb, ca)
+            line:SetStartPoint("BOTTOMLEFT", self.plot, x1, y1)
+            line:SetEndPoint("BOTTOMLEFT", self.plot, x2, y2)
+            line:Show()
+        end
+        local function drawAreaStrip(x1, y1, x2, y2, cr, cg, cb)
+            local sw = math.abs(x2 - x1)
+            local sh = (y1 + y2) * 0.5
+            if sw < 0.25 or sh < 1 then return end
+            areaIndex = areaIndex + 1
+            local strip = self._areaStrips[areaIndex]
+            if not strip then
+                strip = self.plot:CreateTexture(nil, "BACKGROUND", nil, -1)
+                self._areaStrips[areaIndex] = strip
+            end
+            strip:ClearAllPoints()
+            strip:SetPoint("BOTTOMLEFT", self.plot, "BOTTOMLEFT", math.min(x1, x2), 0)
+            strip:SetSize(math.max(1, sw + 0.6), math.max(1, sh))
+            applyVerticalGradient(strip, { cr, cg, cb, 0.01 }, { cr, cg, cb, areaTopAlpha }, { cr, cg, cb, areaTopAlpha * 0.45 })
+            strip:Show()
+        end
+        for sIdx, series in ipairs(self._lastSeries) do
             local points, color = series.points, series.color or pal.accentBlue
             local r, g, b, a = color[1], color[2], color[3], color[4] or 1
-            local previousX, previousY
+            local screenPts = {}
             for i, p in ipairs(points) do
                 local x = positions[pointKeys[p] or key(p, i)] or 0
-                local y = (value(p) - lo) / (hi - lo) * self.plotHeight
-                if previousX and self.plot.CreateLine then
-                    lineIndex = lineIndex + 1
-                    local glow = self._glowLines[lineIndex]
-                    if not glow then glow = self.plot:CreateLine(nil, "ARTWORK", nil, 0); self._glowLines[lineIndex] = glow end
-                    applySmoothLine(glow, 8.0, r, g, b, glowAlpha)
-                    glow:SetStartPoint("BOTTOMLEFT", previousX, previousY)
-                    glow:SetEndPoint("BOTTOMLEFT", x, y)
-                    glow:Show()
-
-                    local line = self._lines[lineIndex]
-                    if not line then line = self.plot:CreateLine(nil, "ARTWORK", nil, 1); self._lines[lineIndex] = line end
-                    applySmoothLine(line, 3.5, r, g, b, a)
-                    line:SetStartPoint("BOTTOMLEFT", previousX, previousY)
-                    line:SetEndPoint("BOTTOMLEFT", x, y)
-                    line:Show()
-                end
+                local y = math.max(0, math.min(self.plotHeight, (value(p) - lo) / rangeY * self.plotHeight))
+                screenPts[i] = { x = x, y = y }
                 if not self.plot.CreateLine or #points == 1 then
                     dotIndex = dotIndex + 1
                     local dot = texture(self.plot, self._dots, dotIndex)
@@ -1109,7 +1356,32 @@ function Chart.CreateLineChart(parent, width, height, opts)
                     dot:SetTexture(assetPath("circle_fill"))
                     dot:SetVertexColor(r, g, b, a)
                 end
-                previousX, previousY = x, y
+            end
+            if self.plot.CreateLine and #screenPts >= 2 then
+                local steps = (#screenPts <= 24) and 4 or 3
+                local curvePts = Chart.SubdivideMonotoneCubic(screenPts, steps, 0, self.plotHeight)
+                local useSplit = (splitY ~= nil) and (sIdx == 1)
+                local doArea = wantAreaFill and (sIdx == 1)
+                local posC = pal.accentGreen
+                local negC = pal.accentRed
+                for k = 2, #curvePts do
+                    local p0, p1 = curvePts[k - 1], curvePts[k]
+                    if useSplit then
+                        local pieces, ax1, ay1, ax2, ay2, above1, bx1, by1, bx2, by2, above2 =
+                            Chart.SplitSegmentAtThreshold(p0.x, p0.y, p1.x, p1.y, splitY)
+                        local c1 = above1 and posC or negC
+                        drawLinePiece(ax1, ay1, ax2, ay2, c1[1], c1[2], c1[3], c1[4] or 1)
+                        if doArea then drawAreaStrip(ax1, ay1, ax2, ay2, c1[1], c1[2], c1[3]) end
+                        if pieces == 2 then
+                            local c2 = above2 and posC or negC
+                            drawLinePiece(bx1, by1, bx2, by2, c2[1], c2[2], c2[3], c2[4] or 1)
+                            if doArea then drawAreaStrip(bx1, by1, bx2, by2, c2[1], c2[2], c2[3]) end
+                        end
+                    else
+                        drawLinePiece(p0.x, p0.y, p1.x, p1.y, r, g, b, a)
+                        if doArea then drawAreaStrip(p0.x, p0.y, p1.x, p1.y, r, g, b) end
+                    end
+                end
             end
         end
         local primarySeries = self._lastSeries[1]
@@ -1222,18 +1494,13 @@ function Chart.CreateBarChart(parent, width, height, opts)
                 or { pal.textMuted[1], pal.textMuted[2], pal.textMuted[3], 0.55 })
             local visualColor = v > 0 and posTip or (v < 0 and negTip or pal.textMuted)
             local bar = texture(self.plot, self._bars, i)
-            bar:SetColorTexture(unpack(compatColor))
-            if bar.SetVertexColor then bar:SetVertexColor(1, 1, 1, 1) end
-            if v ~= 0 and bar.SetGradient and _G.CreateColor then
-                if v > 0 then
-                    pcall(bar.SetGradient, bar, "VERTICAL",
-                        _G.CreateColor(posBase[1], posBase[2], posBase[3], posBase[4]),
-                        _G.CreateColor(posTip[1], posTip[2], posTip[3], posTip[4]))
-                else
-                    pcall(bar.SetGradient, bar, "VERTICAL",
-                        _G.CreateColor(negTip[1], negTip[2], negTip[3], negTip[4]),
-                        _G.CreateColor(negBase[1], negBase[2], negBase[3], negBase[4]))
-                end
+            if v > 0 then
+                applyVerticalGradient(bar, posBase, posTip, compatColor)
+            elseif v < 0 then
+                applyVerticalGradient(bar, negTip, negBase, compatColor)
+            else
+                bar:SetColorTexture(unpack(compatColor))
+                if bar.SetVertexColor then bar:SetVertexColor(1, 1, 1, 1) end
             end
             bar:SetSize(barW, totalBarH)
             bar:SetPoint("BOTTOMLEFT", barX, barY)
@@ -1562,16 +1829,14 @@ function Chart.HeatmapCellColor(pctVsAvg, metricMode, pal, isWeekend, supplyRati
         r, g, b, a = lerpRGBA(stops.deepBlue, stops.deepBlueExt, (-15 - effectivePct) / 15)
     elseif effectivePct <= -5 then
         r, g, b, a = lerpRGBA(stops.deepBlue, stops.cyanTeal, (effectivePct + 15) / 10)
-    elseif effectivePct < 5 then
-        if effectivePct < 0 then
-            r, g, b, a = lerpRGBA(stops.cyanTeal, neutral, (effectivePct + 5) / 5)
-        else
-            r, g, b, a = lerpRGBA(neutral, stops.amber, (effectivePct / 5) * 0.35)
-        end
+    elseif effectivePct <= 0 then
+        r, g, b, a = lerpRGBA(stops.cyanTeal, neutral, (effectivePct + 5) / 5)
+    elseif effectivePct <= 5 then
+        r, g, b, a = lerpRGBA(neutral, stops.amber, effectivePct / 5)
     elseif effectivePct <= 15 then
-        r, g, b, a = lerpRGBA(stops.amber, stops.orange, ((effectivePct - 5) / 10) * 0.35)
+        r, g, b, a = lerpRGBA(stops.amber, stops.orange, (effectivePct - 5) / 10)
     elseif effectivePct <= 30 then
-        r, g, b, a = lerpRGBA(stops.orange, stops.coralRed, ((effectivePct - 15) / 15) * 0.55)
+        r, g, b, a = lerpRGBA(stops.orange, stops.coralRed, (effectivePct - 15) / 15)
     else
         r, g, b, a = lerpRGBA(stops.coralRed, stops.coralRedExt, (effectivePct - 30) / 20)
     end
@@ -1953,10 +2218,17 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         end
     end
 
-    -- Hover column highlight + hover cell ring + 4-edge Now ring
+    -- Hover column highlight + pooled cell-bound hover anchor/ring + 4-edge Now ring
     drawer.colHighlight = drawer.gridArea:CreateTexture(nil, "ARTWORK", nil, 2)
     drawer.colHighlight:Hide()
-    drawer.hoverRing = makeBorderRing(drawer.gridArea, "OVERLAY", 1)
+    drawer._colHighlightEase = attachAlphaEase(drawer.colHighlight, 0.085, 0.25, 1.0)
+
+    drawer._hoverCellAnchor = CreateFrame("Frame", nil, drawer.gridArea)
+    drawer._hoverCellAnchor:SetSize(8, 8)
+    drawer._hoverCellAnchor:Hide()
+    drawer._hoverRingEase = attachAlphaEase(drawer._hoverCellAnchor, 0.085, 0.25, 1.0)
+
+    drawer.hoverRing = makeBorderRing(drawer._hoverCellAnchor, "OVERLAY", 1)
     hideRing(drawer.hoverRing)
     drawer.nowRing = makeBorderRing(drawer.gridArea, "OVERLAY", 3)
     hideRing(drawer.nowRing)
@@ -1987,44 +2259,65 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         return dow, hour
     end
 
-    local hoverPollGen = 0
-    local function startHoverPoll()
-        hoverPollGen = hoverPollGen + 1
-        local gen = hoverPollGen
-        local function pollMatrixCursor()
-            if gen ~= hoverPollGen or not drawer.hitOverlay._hovering or not drawer:IsShown() then return end
-            local dow, hour = cellFromCursor()
-            if dow and hour ~= nil then
-                if dow ~= drawer._hoverDow or hour ~= drawer._hoverHour then
-                    drawer:SimulateHover(dow, hour)
-                end
+    -- Event/frame-safe zero-idle hover tracking via native WoW AnimationGroup OnLoop:
+    -- zero C_Timer.After polling, zero OnUpdate scripts, zero idle CPU outside OnEnter..OnLeave.
+    local function syncMatrixCursor()
+        if not drawer.hitOverlay._hovering or not drawer:IsShown() then
+            if drawer._hoverTrackerAG and drawer._hoverTrackerAG.Stop then
+                drawer._hoverTrackerAG:Stop()
             end
-            if gen == hoverPollGen and drawer.hitOverlay._hovering and drawer:IsShown()
-                and _G.C_Timer and _G.C_Timer.After then
-                _G.C_Timer.After(0.05, pollMatrixCursor)
+            return
+        end
+        local dow, hour = cellFromCursor()
+        if dow and hour ~= nil then
+            if dow ~= drawer._hoverDow or hour ~= drawer._hoverHour then
+                drawer:SimulateHover(dow, hour)
             end
+        elseif drawer._hoverDow ~= nil or drawer._hoverHour ~= nil then
+            drawer:SimulateHover(nil, nil)
         end
-        if _G.C_Timer and _G.C_Timer.After then
-            _G.C_Timer.After(0.05, pollMatrixCursor)
+    end
+    drawer._syncMatrixCursor = syncMatrixCursor
+
+    if drawer.hitOverlay.CreateAnimationGroup then
+        local ag = drawer.hitOverlay:CreateAnimationGroup()
+        local tickAnim = ag:CreateAnimation("Animation")
+        if tickAnim and tickAnim.SetDuration then
+            tickAnim:SetOrder(1)
+            tickAnim:SetDuration(0.04)
         end
+        if ag.SetLooping then ag:SetLooping("REPEAT") end
+        if ag.SetScript then
+            ag:SetScript("OnLoop", syncMatrixCursor)
+        end
+        drawer._hoverTrackerAG = ag
     end
 
     drawer.hitOverlay:SetScript("OnEnter", function(self)
         self._hovering = true
-        local dow, hour = cellFromCursor()
-        if dow and hour ~= nil then
-            drawer:SimulateHover(dow, hour)
+        syncMatrixCursor()
+        if drawer._hoverTrackerAG and drawer._hoverTrackerAG.Play then
+            drawer._hoverTrackerAG:Play()
         end
-        startHoverPoll()
+    end)
+    drawer.hitOverlay:SetScript("OnMouseDown", function()
+        syncMatrixCursor()
+    end)
+    drawer.hitOverlay:SetScript("OnMouseUp", function()
+        syncMatrixCursor()
     end)
     drawer.hitOverlay:SetScript("OnLeave", function(self)
         self._hovering = false
-        hoverPollGen = hoverPollGen + 1
+        if drawer._hoverTrackerAG and drawer._hoverTrackerAG.Stop then
+            drawer._hoverTrackerAG:Stop()
+        end
         drawer:SimulateHover(nil, nil)
     end)
     drawer.hitOverlay:SetScript("OnHide", function(self)
         self._hovering = false
-        hoverPollGen = hoverPollGen + 1
+        if drawer._hoverTrackerAG and drawer._hoverTrackerAG.Stop then
+            drawer._hoverTrackerAG:Stop()
+        end
         if drawer._hoverDow ~= nil or drawer._hoverHour ~= nil then
             drawer:SimulateHover(nil, nil)
         end
@@ -2052,6 +2345,9 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
     drawer.curveYLabels = {}
     drawer.curveGlowLines = {}
     drawer.curveLines = {}
+    drawer._curveSubGlowLines = {}
+    drawer._curveSubLines = {}
+    drawer._curveAreaStrips = {}
     drawer.curveDots = {}
     drawer.curveHits = {}
 
@@ -2097,11 +2393,13 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
     drawer.curveHoverLine = drawer.curvePlot:CreateTexture(nil, "OVERLAY", nil, 1)
     drawer.curveHoverLine:SetWidth(1)
     drawer.curveHoverLine:Hide()
+    drawer._curveHoverLineEase = attachAlphaEase(drawer.curveHoverLine, 0.085, 0.25, 1.0)
 
     drawer.curveHoverDot = drawer.curvePlot:CreateTexture(nil, "OVERLAY", nil, 2)
     drawer.curveHoverDot:SetSize(8, 8)
     drawer.curveHoverDot:SetTexture(assetPath("circle_fill"))
     drawer.curveHoverDot:Hide()
+    drawer._curveHoverDotEase = attachAlphaEase(drawer.curveHoverDot, 0.085, 0.25, 1.0)
 
     if not showCurve then
         drawer.curveFrame:Hide()
@@ -2163,8 +2461,9 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         return slot.avgPrice, slot
     end
 
-    function drawer:_paintMatrixColumnHighlight(hour)
+    function drawer:_paintMatrixColumnHighlight(hour, instant)
         if hour == nil or not self._gridW or not self._gridH then
+            if self._colHighlightEase then self._colHighlightEase:Stop() end
             self.colHighlight:Hide()
             return
         end
@@ -2189,10 +2488,13 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             self.colHighlight:SetColorTexture(1, 1, 1, 0.14)
         end
         self.colHighlight:Show()
+        if self._colHighlightEase then self._colHighlightEase:Play(instant == true) end
     end
 
-    function drawer:_highlightCurveHour(hour)
+    function drawer:_highlightCurveHour(hour, instant)
         if not self._showCurve or not self._heatmap or hour == nil then
+            if self._curveHoverLineEase then self._curveHoverLineEase:Stop() end
+            if self._curveHoverDotEase then self._curveHoverDotEase:Stop() end
             self.curveHoverLine:Hide()
             self.curveHoverDot:Hide()
             self.curveHoverReadout:Hide()
@@ -2214,6 +2516,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         self.curveHoverLine:SetSize(1, math.max(1, plotH))
         self.curveHoverLine:SetColorTexture(accent[1], accent[2], accent[3], 0.85)
         self.curveHoverLine:Show()
+        if self._curveHoverLineEase then self._curveHoverLineEase:Play(instant == true) end
 
         local val = self:_getCurvePointValue(displayHour)
         local lo = self._curveLo or 0
@@ -2225,6 +2528,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             self.curveHoverDot:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", x - 4, y - 4)
             self.curveHoverDot:SetVertexColor(accent[1], accent[2], accent[3], 1)
             self.curveHoverDot:Show()
+            if self._curveHoverDotEase then self._curveHoverDotEase:Play(instant == true) end
 
             local hourSpan = (self._resolution == "12x2h")
                 and string.format("%02d:00-%02d:00", displayHour, displayHour + 2)
@@ -2263,13 +2567,16 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             end
             return false
         end
+        local wasHovering = (self._curveHoverHour ~= nil or self._hoverDow ~= nil)
         hour = math.max(0, math.min(23, math.floor(tonumber(hour) or 0)))
         self._curveHoverHour = hour
         self._hoverDow = nil
         self._hoverHour = nil
+        if self._hoverRingEase then self._hoverRingEase:Stop() end
         hideRing(self.hoverRing)
-        self:_paintMatrixColumnHighlight(hour)
-        self:_highlightCurveHour(hour)
+        if self._hoverCellAnchor then self._hoverCellAnchor:Hide() end
+        self:_paintMatrixColumnHighlight(hour, wasHovering)
+        self:_highlightCurveHour(hour, wasHovering)
         if GameTooltip then
             local p = fullPalette()
             local displayHour = (self._resolution == "12x2h") and (math.floor(hour / 2) * 2) or hour
@@ -2302,26 +2609,30 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         if dow == nil or hour == nil or not self._heatmap then
             self._hoverDow = nil
             self._hoverHour = nil
+            if self._hoverRingEase then self._hoverRingEase:Stop() end
             hideRing(self.hoverRing)
+            if self._hoverCellAnchor then self._hoverCellAnchor:Hide() end
             self:_paintMatrixColumnHighlight(nil)
             self:_highlightCurveHour(nil)
-            if GameTooltip and self._tooltipOwner == self.hitOverlay then
+            if GameTooltip and (self._tooltipOwner == self._hoverCellAnchor or self._tooltipOwner == self.hitOverlay) then
                 GameTooltip:Hide()
                 self._tooltipOwner = nil
             end
             return false
         end
+        local wasHovering = (self._hoverDow ~= nil or self._curveHoverHour ~= nil)
         dow = math.max(1, math.min(7, math.floor(tonumber(dow) or 1)))
         hour = math.max(0, math.min(23, math.floor(tonumber(hour) or 0)))
         self._hoverDow = dow
         self._hoverHour = hour
         self._curveHoverHour = nil
 
-        self:_paintMatrixColumnHighlight(hour)
+        self:_paintMatrixColumnHighlight(hour, wasHovering)
         if self._gridW and self._gridH then
             local p = fullPalette()
             local rowH = self._gridH / 7
             local yTop = (dow - 1) * rowH
+            local cellH = math.max(2, rowH - 1)
             local x, w
             if self._resolution == "12x2h" then
                 local bucket = math.floor(hour / 2)
@@ -2334,18 +2645,26 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                 w = math.max(2, cw - 1)
             end
             local ink = p.text
-            setRingRect(self.hoverRing, self.gridArea, x, yTop, w, math.max(2, rowH - 1), 1, ink[1], ink[2], ink[3], 0.90)
+            self._hoverCellAnchor:ClearAllPoints()
+            self._hoverCellAnchor:SetPoint("TOPLEFT", self.gridArea, "TOPLEFT", x, -yTop)
+            self._hoverCellAnchor:SetSize(w, cellH)
+            self._hoverCellAnchor:Show()
+            setRingRect(self.hoverRing, self._hoverCellAnchor, 0, 0, w, cellH, 1, ink[1], ink[2], ink[3], 0.90)
+            if self._hoverRingEase then self._hoverRingEase:Play(wasHovering) end
         end
 
-        self:_highlightCurveHour(hour)
+        self:_highlightCurveHour(hour, wasHovering)
 
         if GameTooltip then
             local p = fullPalette()
             local displayHour = (self._resolution == "12x2h") and (math.floor(hour / 2) * 2) or hour
             local endHour = (self._resolution == "12x2h") and (displayHour + 2) or (displayHour + 1)
             local cell = self:_getCellForMetric(dow, hour)
-            self._tooltipOwner = self.hitOverlay
-            GameTooltip:SetOwner(self.hitOverlay, "ANCHOR_RIGHT")
+            local owner = (self._hoverCellAnchor and self._hoverCellAnchor:IsShown()) and self._hoverCellAnchor or self.hitOverlay
+            local anchorSide = (hour >= 18) and "ANCHOR_LEFT" or "ANCHOR_RIGHT"
+            local anchorOffX = (hour >= 18) and -4 or 4
+            self._tooltipOwner = owner
+            GameTooltip:SetOwner(owner, anchorSide, anchorOffX, 0)
             GameTooltip:ClearLines()
             GameTooltip:AddLine(string.format("%s %02d:00 - %02d:00", DOW_LABELS[dow] or "?", displayHour, endHour), 0.36, 0.72, 1.0)
             if cell then
@@ -2655,6 +2974,9 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
         for i = 1, #self.curveGlowLines do self.curveGlowLines[i]:Hide() end
         for i = 1, #self.curveLines do self.curveLines[i]:Hide() end
+        for i = 1, #self._curveSubGlowLines do self._curveSubGlowLines[i]:Hide() end
+        for i = 1, #self._curveSubLines do self._curveSubLines[i]:Hide() end
+        for i = 1, #self._curveAreaStrips do self._curveAreaStrips[i]:Hide() end
         for hIdx = 0, 23 do self.curveDots[hIdx]:Hide() end
         for _, g in ipairs(self.curveYGrids) do g:Hide() end
         for _, l in ipairs(self.curveYLabels) do l:Hide() end
@@ -2719,31 +3041,24 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             self.curveAvgLabel:Show()
         end
 
-        -- Draw pooled lines aligned 1:1 with matrix columns
+        -- Draw smooth Fritsch-Carlson monotone cubic curve + pooled area gradient strips aligned 1:1 with matrix columns
         local lineCol = (self._metric == "supply") and p.accentPurple or p.accentBlue
         local r, g, b, a = lineCol[1], lineCol[2], lineCol[3], lineCol[4] or 1
-        local glowAlpha = (p.mode == "light") and 0.10 or 0.18
-        local prevX, prevY = nil, nil
-        local segIdx = 0
+        local glowAlpha = (p.mode == "light") and 0.10 or 0.16
+        local areaTopAlpha = (p.mode == "light") and 0.14 or 0.20
+        local segIdx, areaIdx = 0, 0
+        local runs = {}
+        local curRun = nil
         for hIdx = 0, 23, stepHours do
             local v = vals[hIdx]
             if v ~= nil then
                 local x = is12 and ((math.floor(hIdx / 2) + 0.5) * (plotW / 12)) or ((hIdx + 0.5) * (plotW / 24))
                 local y = clamp01((v - yLo) / range) * plotH
-                if prevX ~= nil and self.curveLines[segIdx + 1] then
-                    segIdx = segIdx + 1
-                    local glow = self.curveGlowLines[segIdx]
-                    applySmoothLine(glow, 7.0, r, g, b, glowAlpha)
-                    glow:SetStartPoint("BOTTOMLEFT", prevX, prevY)
-                    glow:SetEndPoint("BOTTOMLEFT", x, y)
-                    glow:Show()
-
-                    local line = self.curveLines[segIdx]
-                    applySmoothLine(line, 2.8, r, g, b, a)
-                    line:SetStartPoint("BOTTOMLEFT", prevX, prevY)
-                    line:SetEndPoint("BOTTOMLEFT", x, y)
-                    line:Show()
+                if not curRun then
+                    curRun = {}
+                    runs[#runs + 1] = curRun
                 end
+                curRun[#curRun + 1] = { x = x, y = y }
                 if not self.curvePlot.CreateLine or count == 1 then
                     local dot = self.curveDots[hIdx]
                     dot:ClearAllPoints()
@@ -2751,9 +3066,63 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                     dot:SetVertexColor(r, g, b, a)
                     dot:Show()
                 end
-                prevX, prevY = x, y
             else
-                prevX, prevY = nil, nil
+                curRun = nil
+            end
+        end
+        local function getCurvePair(idx)
+            if idx <= 23 then
+                return self.curveGlowLines[idx], self.curveLines[idx]
+            end
+            local subIdx = idx - 23
+            local glow = self._curveSubGlowLines[subIdx]
+            if not glow and self.curvePlot.CreateLine then
+                glow = self.curvePlot:CreateLine(nil, "ARTWORK", nil, 0)
+                self._curveSubGlowLines[subIdx] = glow
+            end
+            local line = self._curveSubLines[subIdx]
+            if not line and self.curvePlot.CreateLine then
+                line = self.curvePlot:CreateLine(nil, "ARTWORK", nil, 1)
+                self._curveSubLines[subIdx] = line
+            end
+            return glow, line
+        end
+        if self.curvePlot.CreateLine then
+            for _, run in ipairs(runs) do
+                if #run >= 2 then
+                    local smooth = Chart.SubdivideMonotoneCubic(run, 3, 0, plotH)
+                    for k = 2, #smooth do
+                        local p0, p1 = smooth[k - 1], smooth[k]
+                        segIdx = segIdx + 1
+                        local glow, line = getCurvePair(segIdx)
+                        if glow and line then
+                            applySmoothLine(glow, 5.2, r, g, b, glowAlpha)
+                            glow:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
+                            glow:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
+                            glow:Show()
+
+                            applySmoothLine(line, 2.3, r, g, b, a)
+                            line:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
+                            line:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
+                            line:Show()
+                        end
+                        local sw = math.abs(p1.x - p0.x)
+                        local sh = (p0.y + p1.y) * 0.5
+                        if sw >= 0.25 and sh >= 1 then
+                            areaIdx = areaIdx + 1
+                            local strip = self._curveAreaStrips[areaIdx]
+                            if not strip then
+                                strip = self.curvePlot:CreateTexture(nil, "BACKGROUND", nil, -1)
+                                self._curveAreaStrips[areaIdx] = strip
+                            end
+                            strip:ClearAllPoints()
+                            strip:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", math.min(p0.x, p1.x), 0)
+                            strip:SetSize(math.max(1, sw + 0.6), math.max(1, sh))
+                            applyVerticalGradient(strip, { r, g, b, 0.01 }, { r, g, b, areaTopAlpha }, { r, g, b, areaTopAlpha * 0.45 })
+                            strip:Show()
+                        end
+                    end
+                end
             end
         end
 
@@ -2834,6 +3203,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         else
             hideRing(self.nowRing)
             hideRing(self.hoverRing)
+            if self._hoverCellAnchor then self._hoverCellAnchor:Hide() end
             self.colHighlight:Hide()
             self:_renderEmpty(p)
         end
@@ -2964,6 +3334,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         self._hoverHour = nil
         self._curveHoverHour = nil
         hideRing(self.hoverRing)
+        if self._hoverCellAnchor then self._hoverCellAnchor:Hide() end
         self.colHighlight:Hide()
         self:_highlightCurveHour(nil)
         self:_redraw()
