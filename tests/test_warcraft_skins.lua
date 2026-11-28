@@ -392,6 +392,11 @@ for _, mode in ipairs({ "dark", "light" }) do
 			key .. " anchors topDisenchantBtn directly left of topCartBtn without overlap")
 		check(ui.sidebar.skinNavScrim and ui.sidebar.skinNavScrim:IsShown(),
 			key .. " Option 4 shows horizontal sidebar.skinNavScrim")
+		local scPt1, scRel1, scRelPt1, scX1, scY1 = ui.sidebar.skinNavScrim:GetPoint(1)
+		local scPt2, scRel2, scRelPt2, scX2, scY2 = ui.sidebar.skinNavScrim:GetPoint(2)
+		check(scPt1 == "TOPLEFT" and scRel1 == ui.sidebar and scRelPt1 == "TOPLEFT" and scX1 == 0 and scY1 == 0
+			and scPt2 == "BOTTOMRIGHT" and scRel2 == ui.sidebar and scRelPt2 == "BOTTOMRIGHT" and scX2 == 0 and scY2 == 0,
+			key .. " Option 4 anchors sidebar.skinNavScrim full height (0, 0) to (0, 0)")
 		check(ui.scopeSeg.frame.skinEdges and #ui.scopeSeg.frame.skinEdges == 4, key .. " frames scopeSeg with 4 perimeter edges")
 		for _, edge in ipairs(ui.scopeSeg.frame.skinEdges) do check(edge:IsShown(), key .. " shows scopeSeg perimeter edge") end
 		for _, ck in ipairs({ "minimize", "maximize", "close" }) do

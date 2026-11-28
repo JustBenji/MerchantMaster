@@ -21042,8 +21042,8 @@ do
 				sidebar.skinNavScrim = sidebar:CreateTexture(nil, "BACKGROUND", nil, 3)
 			end
 			sidebar.skinNavScrim:ClearAllPoints()
-			sidebar.skinNavScrim:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 0, -60)
-			sidebar.skinNavScrim:SetPoint("BOTTOMRIGHT", sidebar, "BOTTOMRIGHT", 0, 124)
+			sidebar.skinNavScrim:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 0, 0)
+			sidebar.skinNavScrim:SetPoint("BOTTOMRIGHT", sidebar, "BOTTOMRIGHT", 0, 0)
 			if not (T.SetGradientFill and pcall(T.SetGradientFill, sidebar.skinNavScrim, "HORIZONTAL", { 0.024, 0.012, 0.020, 0.74 }, { 0.024, 0.012, 0.020, 0.14 })) and sidebar.skinNavScrim.SetColorTexture then
 				sidebar.skinNavScrim:SetColorTexture(0.024, 0.012, 0.020, 0.44)
 			end
