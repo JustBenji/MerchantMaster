@@ -128,7 +128,7 @@ end
 local lastMoney
 local pendingCommodity,pendingBid,pendingPost,pendingVendorBuy,pendingVendorSell,pendingFavorBuy,pendingPouch,pendingCraft,lootSession,questContext,recentGather,recentContainer,recentCrateFavorGain
 local pendingCancels,liveSoldNoticeTime,mailCache={},{},{}
-local pendingSendMail,pendingRepair,pendingTrade,pendingBuyback,pendingMailTake,pendingDestroy
+local pendingSendMail,pendingReturnMail,pendingRepair,pendingTrade,pendingBuyback,pendingMailTake,pendingDestroy
 local ws3={
     pendingMoneyQueue={}, maxPendingMoney=8, pendingMoneyTTL=5,
     pendingMailTakeQueue={}, maxPendingMailTake=16,
@@ -139,7 +139,7 @@ Capture._pendingMailTakeQueue=ws3.pendingMailTakeQueue
 local stagedSendMoney,stagedSendCOD
 local pendingBuyerInvoices={}
 local pendingSellerMail={}
-local ownAlt,stageRepair,transferPairs,pairForIncoming
+local ownAlt,stageRepair,transferPairs,pairForIncoming,dirtySnapshot
 local lastDurability
 local buybackCache={}
 local lastConfirmedPost
@@ -856,6 +856,10 @@ local function confirmIncomingMail()
                 else
                     local ownChar=ownAlt(p.sender); local internal=ownChar~=nil
                     append("MONEY_TRANSFER",0,0,0,p.money,"Mail",{counterparty=p.sender,direction="in",internal=internal,pairKey=internal and pairForIncoming(p.sender,p.money) or nil})
+                    if internal and (p.money or 0)>0 and ns.Inventory and ns.Inventory.ReceiveTransitMoney then
+                        local curChar=Store.CurrentCharAndEcon()
+                        ns.Inventory.ReceiveTransitMoney(curChar,p.money,ownChar)
+                    end
                 end
             else
                 i=i+1
@@ -896,6 +900,50 @@ Capture._preDeleteMail=function(index)
     end
     safeCall("MAIL",function(idx) lastDeletedMailIndex=tonumber(idx); Capture.InspectAndRecordMail(idx) end,index)
 end
+Capture._preReturnMail=function(index)
+    if not ready() or hasSecret(index) then return end
+    local idx=tonumber(index)
+    if not idx then return end
+    Store.ProbeLog("MAIL","prehook return index="..tostring(idx))
+    local live=mailCache[idx] or readMail(idx)
+    if not live or (tonumber(live.cod) or 0)>0 then return end
+    local toChar=ownAlt(live.sender)
+    if not toChar then return end
+    local nameByID={}
+    if type(live.itemIDs)=="table" then
+        for nm,iid in pairs(live.itemIDs) do
+            local nid=tonumber(iid)
+            if nid and nid>0 and type(nm)=="string" and nm~="" then nameByID[nid]=nm end
+        end
+    end
+    local items={}
+    if type(live.items)=="table" then
+        for k,v in pairs(live.items) do
+            if type(v)=="table" then
+                local id=tonumber(v.itemID or v.id)
+                local qty=tonumber(v.qty or v.count) or 0
+                local nm=(type(v.name)=="string" and v.name~="" and v.name) or (id and nameByID[id]) or nil
+                if id and id>0 and qty>0 then items[#items+1]={itemID=id,qty=qty,name=nm} end
+            else
+                local id=tonumber(k)
+                local qty=tonumber(v) or 0
+                if id and id>0 and qty>0 then items[#items+1]={itemID=id,qty=qty,name=nameByID[id]} end
+            end
+        end
+    end
+    if #items==0 and tonumber(live.attachedID) and tonumber(live.attachedID)>0 then
+        local aid=tonumber(live.attachedID)
+        local qty=tonumber(live.attachedQty) or tonumber(live.attachedCount) or tonumber(live.count) or 1
+        local nm=(type(live.attachedName)=="string" and live.attachedName~="" and live.attachedName) or nameByID[aid] or nil
+        if qty>0 then items[1]={itemID=aid,qty=qty,name=nm} end
+    end
+    local moneyVal=tonumber(live.money) or 0
+    if #items>0 or moneyVal>0 then
+        local p={toChar=toChar,items=items,money=moneyVal,at=nowSec()}
+        pendingReturnMail=p
+        after(30,function() if pendingReturnMail==p then pendingReturnMail=nil end end)
+    end
+end
 cacheMail=function(identityOnly,rejectEmpty)
     if not _G.GetInboxNumItems then return end
     local count,total=_G.GetInboxNumItems()
@@ -928,7 +976,7 @@ cacheMail=function(identityOnly,rejectEmpty)
     local newShells={}
     local hasUnreadable=false
     local hasSubjectPending=false
-    local ownership={names={},items={},itemIDs={}}; local ownershipComplete=true; local ownershipRecords={}
+    local ownership={names={},items={},itemIDs={},inboxPlayerMoney=0}; local ownershipComplete=true; local ownershipRecords={}
     for i=1,count do
         local m=readMail(i,nil,identityOnly)
         if not m then
@@ -944,7 +992,14 @@ cacheMail=function(identityOnly,rejectEmpty)
             end
         else
             local codNum=tonumber(m.cod)
+            local moneyNum=tonumber(m.money) or 0
             if (m.hasItem==true or (tonumber(m.hasItem) or 0)>0) and (not next(m.items or {}) or codNum==nil) then ownershipComplete=false end
+            if moneyNum>0 and codNum~=nil and codNum==0
+                and (m.invoiceType==nil or m.invoiceType=="")
+                and m.sender~="Auction House"
+                and not parseOutbidSubject(m.subject) then
+                ownership.inboxPlayerMoney=ownership.inboxPlayerMoney+moneyNum
+            end
             if codNum~=nil and codNum<=0 then
                 for id,qty in pairs(m.items or {}) do ownership.items[id]=(ownership.items[id] or 0)+qty end
                 for name,qty in pairs(m.names or {}) do ownership.names[name]=(ownership.names[name] or 0)+qty end
@@ -1295,31 +1350,153 @@ local function stashQuest()
     if not hasSecret(q.npc,q.zone,q.subzone,q.x,q.y) then questContext=q end
 end
 ownAlt=function(name)
-    if type(name)~="string" or name=="" then return nil end
-    local hostDB=_G.MerchantMasterDB or {}; local chars=(hostDB.chars or {}); local stats=(db() and db().stats and db().stats.chars) or {}
-    local _,econ=Store.CurrentCharAndEcon()
-    local lower=name:lower()
-    local bareLower=(name:match("^([^%-]+)%-") or name):lower()
-    local function matchesName(canonical, entryName)
+    if type(name)~="string" then return nil end
+    local trimmed=name:match("^%s*(.-)%s*$")
+    if not trimmed or trimmed=="" then return nil end
+    local h=H()
+    local mh=(h and h.MailHelper) or ns.MailHelper
+    local function normalizeCharName(raw)
+        if type(raw)~="string" then return "" end
+        local t=raw:match("^%s*(.-)%s*$")
+        if not t or t=="" then return "" end
+        if mh and type(mh.NormalizeCharacterName)=="function" then
+            local okN,res=pcall(mh.NormalizeCharacterName,t)
+            if okN and not hasSecret(res) and type(res)=="string" and res~="" then return res end
+        end
+        local base,suffix=t:match("^(.-)%-([^%-]+)$")
+        if base and base~="" and suffix and suffix~="" then
+            local rawRealm=(_G.GetRealmName and _G.GetRealmName()) or ""
+            if not hasSecret(rawRealm) and type(rawRealm)=="string" then
+                rawRealm=rawRealm:match("^%s*(.-)%s*$") or ""
+                if rawRealm~="" then
+                    local compactRealm=rawRealm:gsub("%s+","")
+                    local sufLow=(suffix:match("^%s*(.-)%s*$") or ""):lower()
+                    local sufCompact=suffix:gsub("%s+",""):lower()
+                    if sufLow==rawRealm:lower() or sufLow==compactRealm:lower() or sufCompact==compactRealm:lower() then
+                        return base:match("^%s*(.-)%s*$") or base
+                    end
+                end
+            end
+        end
+        return t
+    end
+    local normalized=normalizeCharName(trimmed)
+    local rawLow=trimmed:lower()
+    local normLow=normalized:lower()
+    local bareLow=((trimmed:match("^([^%-]+)%-") or trimmed):match("^%s*(.-)%s*$") or trimmed):lower()
+    local curChar,econ=Store.CurrentCharAndEcon()
+    local hostDB=_G.MerchantMasterDB or {}
+    local chars=hostDB.chars or {}
+    local ledger=db() or {}
+    local inv=ledger.inventory or {}
+    local snaps=ledger.snaps or {}
+    local wealth=ledger.wealth or {}
+    local statsChars=(ledger.stats and ledger.stats.chars) or {}
+    local function matchesName(canonical,entryName)
         local cLow=canonical:lower()
         local tailShort=(canonical:match("%-([^%-]+)$") or canonical):lower()
         local headShort=(canonical:match("^([^%-]+)%-") or canonical):lower()
-        if cLow==lower or tailShort==lower or tailShort==bareLower or headShort==lower or headShort==bareLower then return true end
-        if type(entryName)=="string" and (entryName:lower()==lower or entryName:lower()==bareLower) then return true end
+        if cLow==rawLow or cLow==normLow
+            or tailShort==rawLow or tailShort==normLow or tailShort==bareLow
+            or headShort==rawLow or headShort==normLow or headShort==bareLow then
+            return true
+        end
+        if type(entryName)=="string" and entryName~="" then
+            local eLow=(entryName:match("^%s*(.-)%s*$") or entryName):lower()
+            if eLow==rawLow or eLow==normLow or eLow==bareLow then return true end
+        end
         return false
     end
-    for key,entry in pairs(chars) do
-        local canonical=tostring(key)
-        local entryName=type(entry)=="table" and (entry.name or entry.characterName) or nil
-        if matchesName(canonical, entryName) and Store.DeriveEcon(canonical)==econ then return canonical end
+    local candSet,cands={},{}
+    local function consider(tbl)
+        for key,entry in pairs(tbl) do
+            local canonical=tostring(key)
+            if not candSet[canonical] and Store.DeriveEcon(canonical)==econ then
+                local hc=chars[canonical]
+                local entryName=(type(hc)=="table" and (hc.name or hc.characterName))
+                    or (type(entry)=="table" and (entry.name or entry.characterName)) or nil
+                if matchesName(canonical,entryName) then
+                    candSet[canonical]=true
+                    cands[#cands+1]=canonical
+                end
+            end
+        end
     end
-    for canonical in pairs(stats) do
-        local cStr=tostring(canonical)
-        if matchesName(cStr, nil) and Store.DeriveEcon(cStr)==econ then return cStr end
+    consider(chars); consider(inv); consider(snaps); consider(wealth); consider(statsChars)
+    if #cands>0 then
+        local function exactScore(c)
+            local cLow=c:lower()
+            local tailShort=(c:match("%-([^%-]+)$") or c):lower()
+            local hc=chars[c]
+            local en=type(hc)=="table" and (hc.name or hc.characterName) or nil
+            local eLow=type(en)=="string" and (en:match("^%s*(.-)%s*$") or en):lower() or nil
+            if cLow==normLow or cLow==rawLow or tailShort==normLow or (eLow~=nil and eLow==normLow) then return 1 end
+            return 0
+        end
+        table.sort(cands,function(a,b)
+            local ap=(a=="Normal-Horde-Forever-Player") and 1 or 0
+            local bp=(b=="Normal-Horde-Forever-Player") and 1 or 0
+            if ap~=bp then return ap<bp end
+            local ae,be=exactScore(a),exactScore(b)
+            if ae~=be then return ae>be end
+            local ah=(type(chars[a])=="table") and 1 or 0
+            local bh=(type(chars[b])=="table") and 1 or 0
+            if ah~=bh then return ah>bh end
+            local ai=(inv[a]~=nil or snaps[a]~=nil) and 1 or 0
+            local bi=(inv[b]~=nil or snaps[b]~=nil) and 1 or 0
+            if ai~=bi then return ai>bi end
+            return a<b
+        end)
+        return cands[1]
     end
+    local presets=hostDB.mailPresets and hostDB.mailPresets.byEcon and hostDB.mailPresets.byEcon[econ]
+    if type(presets)=="table" then
+        local function matchPreset(rawVal)
+            if type(rawVal)~="string" or rawVal=="" then return nil end
+            local pNorm=normalizeCharName(rawVal)
+            if pNorm=="" then return nil end
+            local pLow=pNorm:lower()
+            local pBare=((pNorm:match("^([^%-]+)%-") or pNorm):match("^%s*(.-)%s*$") or pNorm):lower()
+            if pLow==normLow or pLow==bareLow or pBare==normLow or pBare==bareLow then
+                local realm
+                if type(_G.GetRealmName)=="function" then
+                    local okR,r=pcall(_G.GetRealmName)
+                    if okR and not hasSecret(r) and type(r)=="string" then
+                        r=r:match("^%s*(.-)%s*$") or ""
+                        if r~="" then realm=r end
+                    end
+                end
+                if realm==nil and type(curChar)=="string" and curChar~="Normal-Horde-Forever-Player" and type(econ)=="string" and econ~="" then
+                    local prefix=econ.."-"
+                    if curChar:sub(1,#prefix)==prefix then
+                        local extracted=curChar:sub(#prefix+1):match("^([^%-]*)%-")
+                        if extracted~=nil then realm=extracted end
+                    end
+                end
+                if realm==nil then realm="Forever" end
+                return econ.."-"..realm.."-"..pNorm
+            end
+            return nil
+        end
+        for _,field in ipairs({"bank","investmentStorage","auction","mainCrafter"}) do
+            local hit=matchPreset(presets[field])
+            if hit then return hit end
+        end
+        if type(presets.professions)=="table" then
+            local pKeys={}
+            for k in pairs(presets.professions) do pKeys[#pKeys+1]=k end
+            table.sort(pKeys,function(a,b) return tostring(a)<tostring(b) end)
+            for _,k in ipairs(pKeys) do
+                local hit=matchPreset(presets.professions[k])
+                if hit then return hit end
+            end
+        end
+    end
+    return nil
 end
 local function sendMailItems()
     local out={}; local maxSlots=tonumber(_G.ATTACHMENTS_MAX_SEND) or 12
+    if maxSlots<=0 then maxSlots=12 end
     for slot=1,maxSlots do
         local name,arg2,arg3,arg4,arg5
         if _G.GetSendMailItem then name,arg2,arg3,arg4,arg5=_G.GetSendMailItem(slot) end
@@ -1332,7 +1509,7 @@ local function sendMailItems()
         else
             id,count=idFromLink,tonumber(arg3)
         end
-        if id and id>0 then out[#out+1]={itemID=id,qty=count or 1} end
+        if id and id>0 then out[#out+1]={itemID=id,qty=count or 1,name=(type(name)=="string" and name~="") and name or nil} end
     end
     return out
 end
@@ -1344,6 +1521,7 @@ local function snapshotCompose()
     if hasSecret(moneySent,cod,postage) then return end
     stagedCompose={money=tonumber(moneySent) or 0,cod=tonumber(cod) or 0,postage=tonumber(postage) or 0,items=sendMailItems(),at=nowSec()}
 end
+Capture._SnapshotCompose=snapshotCompose
 local function stageSendMail(recipient)
     if hasSecret(recipient) then return end
     if type(recipient)~="string" or recipient=="" then return end
@@ -1353,7 +1531,7 @@ local function stageSendMail(recipient)
     if _G.GetSendMailPrice then postage=_G.GetSendMailPrice() end
     if hasSecret(moneySent,cod,postage) then return end
     local items=sendMailItems()
-    local snap=stagedCompose and (nowSec()-(stagedCompose.at or 0)<=60) and stagedCompose or nil
+    local snap=stagedCompose and (nowSec()-(stagedCompose.at or 0)<=1800) and stagedCompose or nil
     local mVal=tonumber(moneySent) or 0
     local cVal=tonumber(cod) or 0
     local pVal=tonumber(postage) or 0
@@ -1371,8 +1549,39 @@ end
 pairForIncoming=function(sender,amount)
     local current=Store.CurrentCharAndEcon(); local from=ownAlt(sender)
     if not from then return nil end
-    for _,entry in ipairs(transferPairs()) do
-        if not entry.consumed and entry.toChar==current and entry.fromChar==from and entry.amount==amount and nowSec()-entry.at<=30*86400 then entry.consumed=true; return entry.pairKey end
+    local now=nowSec()
+    local list=transferPairs()
+    for _,entry in ipairs(list) do
+        if not entry.consumed and entry.toChar==current and entry.fromChar==from and entry.amount==amount and now-entry.at<=30*86400 then
+            entry.consumed=true; return entry.pairKey
+        end
+    end
+    local hostChars=_G.MerchantMasterDB and _G.MerchantMasterDB.chars or {}
+    local function shortOf(k)
+        local hc=hostChars[k]
+        local nm=(type(hc)=="table" and type(hc.name)=="string" and hc.name~="" and hc.name)
+            or k:match("%-([^%-]+)$") or k
+        return (nm:match("^%s*(.-)%s*$") or nm):lower()
+    end
+    local function sameEconAlias(a,b)
+        if a==b then return true end
+        if type(a)~="string" or type(b)~="string" or a=="" or b=="" then return false end
+        if Store.DeriveEcon(a)~=Store.DeriveEcon(b) then return false end
+        local sa,sb=shortOf(a),shortOf(b)
+        if sa==sb then return true end
+        local fa,ra=sa:match("^([^%s]+)%s+(.+)$")
+        local fb,rb=sb:match("^([^%s]+)%s+(.+)$")
+        if (fa and ra and not fb and fa==sb) or (fb and rb and not fa and fb==sa) then
+            local ha,hb=hostChars[a],hostChars[b]
+            if type(ha)=="table" and type(hb)=="table" and ha.guid and hb.guid and ha.guid~=hb.guid then return false end
+            return true
+        end
+        return false
+    end
+    for _,entry in ipairs(list) do
+        if not entry.consumed and sameEconAlias(entry.toChar,current) and sameEconAlias(entry.fromChar,from) and entry.amount==amount and now-entry.at<=30*86400 then
+            entry.consumed=true; return entry.pairKey
+        end
     end
 end
 local function completeSendMail()
@@ -1389,7 +1598,7 @@ local function completeSendMail()
         if internal then local from=Store.CurrentCharAndEcon(); transferPairs()[#transferPairs()+1]={fromChar=from,toChar=ownChar,amount=p.money,at=p.at,pairKey=pair} end
     end
     if p.cod>0 and #p.items>0 then local cod=ensureTable(db().stats,"codExpectations"); cod[#cod+1]={sellerChar=Store.CurrentCharAndEcon(),recipient=ownChar or p.recipient:lower(),items=p.items,cod=p.cod,at=p.at} end
-    if internal and #p.items>0 and p.cod<=0 and ns.Inventory then
+    if internal and (#p.items>0 or (p.money or 0)>0) and p.cod<=0 and ns.Inventory then
         local char,econ=Store.CurrentCharAndEcon()
         ns.Inventory.RecordInTransitMail(ownChar,p.items,p.money,p.at,char,econ)
         local invChar=db().inventory and db().inventory[char]
@@ -1416,25 +1625,37 @@ local function completeSendMail()
                     local nm=(h and h.ItemName and h.ItemName(sid))
                         or (app and app.itemIDs_reverse and app.itemIDs_reverse[sid])
                         or (_G.GetItemInfo and _G.GetItemInfo(sid))
-                    if nm then
-                        if charBags and charBags[nm] then
-                            local nextApp=charBags[nm]-sqty
-                            charBags[nm]=nextApp>0 and nextApp or nil
-                        end
-                        if appCachedBags and appCachedBags[nm] then
-                            local nextCached=appCachedBags[nm]-sqty
-                            appCachedBags[nm]=nextCached>0 and nextCached or nil
-                        end
+                        or sent.name
+                    local bagKey=(charBags and nm and charBags[nm] and nm)
+                        or (charBags and sent.name and charBags[sent.name] and sent.name)
+                        or nm
+                    local cacheKey=(appCachedBags and nm and appCachedBags[nm] and nm)
+                        or (appCachedBags and sent.name and appCachedBags[sent.name] and sent.name)
+                        or bagKey
+                    if bagKey and charBags and charBags[bagKey] then
+                        local nextApp=charBags[bagKey]-sqty
+                        charBags[bagKey]=nextApp>0 and nextApp or nil
+                    end
+                    if cacheKey and appCachedBags and appCachedBags[cacheKey] then
+                        local nextCached=appCachedBags[cacheKey]-sqty
+                        appCachedBags[cacheKey]=nextCached>0 and nextCached or nil
                     end
                 end
             end
         end
-        if isCurrentAppChar then
+        if isCurrentAppChar and #p.items>0 then
             app.ownershipRev=(app.ownershipRev or 0)+1
             app._cachedOwnedCounts=nil
             app._cachedOwnedCountsByID=nil
             if app.invalidateRecipeStats then app.invalidateRecipeStats("ownership") end
         end
+        Capture._snapshotSignature=nil
+        if ready() and h and h.app and h.app.char then
+            safeCall("SNAPSHOT",Capture.QueueWealthSnapshot,{force=true,sync=true})
+        else
+            dirtySnapshot()
+        end
+        if ns.UI and ns.UI.ScheduleRefresh then pcall(ns.UI.ScheduleRefresh) end
     end
 end
 local function durabilitySnapshot()
@@ -1778,6 +1999,7 @@ function Capture.InstallHooks()
         end)
     end
     for _,name in ipairs({"TakeInboxMoney","AutoLootMailItem","TakeInboxItem"}) do installMailPreHook(name,"_preTakeMail") end
+    installMailPreHook("ReturnInboxItem","_preReturnMail")
     installBeforeHook(_G,"SendMail",function(recipient) stageSendMail(recipient) end)
     hook(_G,"SetSendMailMoney","MAIL",function(amount) if not hasSecret(amount) then stagedSendMoney=tonumber(amount); snapshotCompose() end end)
     hook(_G,"SetSendMailCOD","MAIL",function(amount) if not hasSecret(amount) then stagedSendCOD=tonumber(amount); snapshotCompose() end end)
@@ -2390,7 +2612,7 @@ function Capture.QueueWealthSnapshot(opts)
     if opts.sync then for _,entries in ipairs(batches) do slice(entries) end; done()
     else Store.Chunk(batches,1,function(entries) safeCall("SNAPSHOT",slice,entries) end,done) end
 end
-local function dirtySnapshot(throttle)
+dirtySnapshot=function(throttle)
     if Capture._snapshotQueued then return end; Capture._snapshotQueued=true
     local delay=throttle and lastWealthSnapAt and math.max(1,30-(nowSec()-lastWealthSnapAt)) or 1
     after(delay,function() Capture._snapshotQueued=nil; if ready() then safeCall("SNAPSHOT",Capture.QueueWealthSnapshot) end end)
@@ -2628,9 +2850,83 @@ handlers.ITEM_SEARCH_RESULTS_UPDATED=function(itemKey)
     end
 end
 handlers.MAIL_SEND_SUCCESS=function() stagedCompose=nil; completeSendMail() end
-handlers.MAIL_FAILED=function() pendingSendMail=nil; stagedSendMoney=nil; stagedSendCOD=nil; stagedCompose=nil end
+handlers.MAIL_SUCCESS=function()
+    local p=pendingReturnMail; pendingReturnMail=nil
+    if not p or nowSec()-(p.at or 0)>30 then return end
+    local fromChar,econ=Store.CurrentCharAndEcon()
+    local retCounts={}
+    for _,sent in ipairs(p.items or {}) do
+        local sid=tonumber(sent and sent.itemID)
+        local sqty=tonumber(sent and sent.qty) or 0
+        if sid and sid>0 and sqty>0 then
+            retCounts[sid]=(retCounts[sid] or 0)+sqty
+        end
+    end
+    if ns.Inventory then
+        if (p.money or 0)>0 and ns.Inventory.ReceiveTransitMoney then
+            ns.Inventory.ReceiveTransitMoney(fromChar,p.money,p.toChar)
+        end
+        if next(retCounts)~=nil and ns.Inventory.ReceiveTransitMail then
+            ns.Inventory.ReceiveTransitMail(fromChar,retCounts,{fromChar=p.toChar})
+        end
+        if ns.Inventory.RecordInTransitMail then
+            ns.Inventory.RecordInTransitMail(p.toChar,p.items,p.money,p.at or nowSec(),fromChar,econ)
+        end
+    end
+    local h=H()
+    local app=h and h.app
+    local isCurrentAppChar=(app and app.charKey==fromChar)
+    if next(retCounts)~=nil then
+        local invChar=db().inventory and db().inventory[fromChar]
+        local invMail=invChar and invChar.mail
+        local charMail=(isCurrentAppChar and app.char and app.char.mail) or nil
+        local appMailItems=(isCurrentAppChar and app.mailboxItems) or nil
+        for _,sent in ipairs(p.items or {}) do
+            local sid=tonumber(sent and sent.itemID)
+            local sqty=tonumber(sent and sent.qty) or 0
+            if sid and sid>0 and sqty>0 then
+                if invMail and invMail[sid] then
+                    local nextInv=invMail[sid]-sqty
+                    invMail[sid]=nextInv>0 and nextInv or nil
+                end
+                if appMailItems and appMailItems[sid] then
+                    local nextAppID=appMailItems[sid]-sqty
+                    appMailItems[sid]=nextAppID>0 and nextAppID or nil
+                end
+                if charMail then
+                    local hName=(h and h.ItemName and h.ItemName(sid)) or nil
+                    local revName=(app and app.itemIDs_reverse and app.itemIDs_reverse[sid]) or nil
+                    local infoName=(_G.GetItemInfo and _G.GetItemInfo(sid)) or nil
+                    local mailKey=(sent.name and charMail[sent.name] and sent.name)
+                        or (hName and charMail[hName] and hName)
+                        or (revName and charMail[revName] and revName)
+                        or (infoName and charMail[infoName] and infoName)
+                        or sent.name or hName or revName or infoName
+                    if mailKey and charMail[mailKey] then
+                        local nextMail=charMail[mailKey]-sqty
+                        charMail[mailKey]=nextMail>0 and nextMail or nil
+                    end
+                end
+            end
+        end
+        if isCurrentAppChar then
+            app.ownershipRev=(app.ownershipRev or 0)+1
+            app._cachedOwnedCounts=nil
+            app._cachedOwnedCountsByID=nil
+            if app.invalidateRecipeStats then app.invalidateRecipeStats("ownership") end
+        end
+    end
+    Capture._snapshotSignature=nil
+    if ready() and h and h.app and h.app.char then
+        safeCall("SNAPSHOT",Capture.QueueWealthSnapshot,{force=true,sync=true})
+    else
+        dirtySnapshot()
+    end
+    if ns.UI and ns.UI.ScheduleRefresh then pcall(ns.UI.ScheduleRefresh) end
+end
+handlers.MAIL_FAILED=function() pendingSendMail=nil; pendingReturnMail=nil; stagedSendMoney=nil; stagedSendCOD=nil; stagedCompose=nil end
 handlers.MAIL_CLOSED=function()
-    pendingSendMail=nil; stagedSendMoney=nil; stagedSendCOD=nil; stagedCompose=nil; lastDeletedMailIndex=nil; Capture._standaloneMailAction=nil
+    pendingSendMail=nil; pendingReturnMail=nil; stagedSendMoney=nil; stagedSendCOD=nil; stagedCompose=nil; lastDeletedMailIndex=nil; Capture._standaloneMailAction=nil
     if ns.Inventory then
         ns.Inventory.ScanCurrentChar({ skipGear = true })
         if Capture._mailObservedEmpty and ns.Inventory.ClearInTransitForChar then
@@ -2773,7 +3069,7 @@ end
 Capture.frame=_G.CreateFrame("Frame")
 Capture.frame:SetScript("OnEvent",Capture.OnEvent)
 Capture.frame:RegisterEvent("ADDON_LOADED"); Capture.frame:RegisterEvent("PLAYER_LOGIN")
-for _,event in ipairs({"MAIL_SEND_SUCCESS","MAIL_FAILED","TRADE_SHOW","TRADE_PLAYER_ITEM_CHANGED","TRADE_TARGET_ITEM_CHANGED","TRADE_MONEY_CHANGED","TRADE_ACCEPT_UPDATE","TRADE_CLOSED","UI_INFO_MESSAGE","GUILDBANKFRAME_OPENED","GUILDBANKBAGSLOTS_CHANGED"}) do handlers[event]=handlers[event] or function() end end
+for _,event in ipairs({"MAIL_SEND_SUCCESS","MAIL_SUCCESS","MAIL_FAILED","TRADE_SHOW","TRADE_PLAYER_ITEM_CHANGED","TRADE_TARGET_ITEM_CHANGED","TRADE_MONEY_CHANGED","TRADE_ACCEPT_UPDATE","TRADE_CLOSED","UI_INFO_MESSAGE","GUILDBANKFRAME_OPENED","GUILDBANKBAGSLOTS_CHANGED"}) do handlers[event]=handlers[event] or function() end end
 for event in pairs(handlers) do
     -- Event availability differs between modern Forever and legacy clients.
     pcall(Capture.frame.RegisterEvent,Capture.frame,event)

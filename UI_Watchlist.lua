@@ -772,7 +772,12 @@ function W.NormalizeKey(target)
 
 	local explicitKind = target.kind or (row and row.kind)
 
-	if explicitKind == "recipe" or spellID then
+	if explicitKind == "item" then
+		if itemID then
+			local k = "item:" .. tostring(itemID)
+			return k, { key = k, kind = "item", itemID = itemID, spellID = nil }
+		end
+	elseif explicitKind == "recipe" or spellID then
 		if spellID then
 			local k = "recipe:" .. tostring(spellID)
 			return k, { key = k, kind = "recipe", spellID = spellID, itemID = itemID }
@@ -1261,7 +1266,7 @@ function H.deriveSubCraftLabel(rRow)
 	return "Buy"
 end
 
-function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now)
+function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, catByID)
 	local rRow
 	if ns.RecipeStats and type(ns.RecipeStats.Get) == "function" then
 		local ok, res = pcall(ns.RecipeStats.Get, recipe, statsCtx)
@@ -1274,6 +1279,12 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now)
 	rRow = rRow or {}
 
 	local outID = posInt(recipe.outputItemID) or posInt(rRow.outputItemID) or posInt(entry.itemID)
+	local catEntry = outID and catByID and catByID[outID] or nil
+	local outputItemName = outID and ((ns.ItemName and ns.ItemName(outID, catEntry and catEntry.name))
+		or (catEntry and catEntry.name)) or nil
+	if outID and outputItemName == ("Item #" .. tostring(outID)) then
+		outputItemName = nil
+	end
 	local name = text(rRow.name)
 	if name == "" then
 		name = (ns.GetRecipeDisplayName and ns.GetRecipeDisplayName(recipe))
@@ -1339,6 +1350,7 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now)
 		spellID = posInt(recipe.spellID),
 		itemID = outID,
 		outputItemID = outID,
+		outputItemName = outputItemName,
 		name = name,
 		icon = icon,
 		prof = recipe.prof,
@@ -1556,7 +1568,7 @@ function W.EvaluateRows(context)
 			end
 			local row
 			if recipe then
-				row = H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now)
+				row = H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, catByID)
 			else
 				row = H.evaluateItemEntry(entry, context, econKey, now, catByID)
 			end
@@ -1611,6 +1623,7 @@ function W.FilterSort(rows, filters, sort)
 		if keep and needle ~= "" then
 			local hay = table.concat({
 				text(r.name),
+				text(r.outputItemName),
 				tostring(r.itemID or ""),
 				tostring(r.spellID or ""),
 				text(r.kindLabel),
@@ -2366,7 +2379,14 @@ function H.showRowTooltip(owner, data)
 	local title = data.name or ("Item #" .. tostring(data.itemID or 0))
 	GameTooltip:SetText(title, 1, 0.85, 0.25)
 	GameTooltip:AddDoubleLine("Type", text(data.kindLabel) ~= "" and data.kindLabel or "Item", 0.72, 0.72, 0.76, 1, 1, 1)
+	local trackingLabel = (data.kind == "recipe") and "Recipe (Craft Cost & Profit)" or "Standalone Item (AH Market Price)"
+	GameTooltip:AddDoubleLine("Tracking", trackingLabel, 0.72, 0.72, 0.76, 0.92, 0.94, 0.98)
 	if data.kind == "recipe" then
+		local outName = text(data.outputItemName)
+		local placeholder = data.outputItemID and ("Item #" .. tostring(data.outputItemID)) or nil
+		if outName ~= "" and outName ~= text(data.name) and outName ~= placeholder then
+			GameTooltip:AddDoubleLine("Output", outName, 0.72, 0.72, 0.76, 1, 1, 1)
+		end
 		GameTooltip:AddDoubleLine("Known", data.known and "Yes" or "No", 0.72, 0.72, 0.76, data.known and 0.25 or 0.75, data.known and 0.9 or 0.75, data.known and 0.35 or 0.78)
 	end
 	GameTooltip:AddDoubleLine("AH Price", number(data.unitAH) and money(data.unitAH) or "n/a", 0.72, 0.72, 0.76, 1, 1, 1)

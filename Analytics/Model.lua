@@ -648,6 +648,7 @@ local function resolveCanonicalPortfolioChars(charSet,f)
         end
     end
     local function rankChar(c)
+        local isExplicit=(f and ((f.char and f.char~="all" and f.char==c) or (f.chars and f.chars[c]==true))) and 1 or 0
         local isActive=(activeKey and c==activeKey) and 1 or 0
         local short=resolveShort(c)
         local hasSpace=(type(short)=="string" and short:find("%s")~=nil) and 1 or 0
@@ -656,10 +657,11 @@ local function resolveCanonicalPortfolioChars(charSet,f)
         local wAt=(type(w)=="table" and tonumber(w.at)) or 0
         local maxDay=""
         for d in pairs(snapsTbl[c] or {}) do if type(d)=="string" and d>maxDay then maxDay=d end end
-        return isActive,hasSpace,inHost,wAt,maxDay
+        return isExplicit,isActive,hasSpace,inHost,wAt,maxDay
     end
     local function betterChar(a,b)
-        local a1,a2,a3,a4,a5=rankChar(a); local b1,b2,b3,b4,b5=rankChar(b)
+        local a0,a1,a2,a3,a4,a5=rankChar(a); local b0,b1,b2,b3,b4,b5=rankChar(b)
+        if a0~=b0 then return a0>b0 end
         if a1~=b1 then return a1>b1 end
         if a2~=b2 then return a2>b2 end
         if a3~=b3 then return a3>b3 end
@@ -667,12 +669,13 @@ local function resolveCanonicalPortfolioChars(charSet,f)
         if a5~=b5 then return a5>b5 end
         return a<b
     end
-    local chars,charSnaps={},{}
+    local chars,charSnaps,aliasToCanon={},{},{}
     for _,list in pairs(groups) do
         tsort(list,betterChar)
         local canon=list[1]; chars[#chars+1]=canon
         local merged={}
         for _,srcChar in ipairs(list) do
+            aliasToCanon[srcChar]=canon
             for day,snap in pairs(snapsTbl[srcChar] or {}) do
                 if merged[day]==nil then merged[day]=snap end
             end
@@ -680,19 +683,137 @@ local function resolveCanonicalPortfolioChars(charSet,f)
         charSnaps[canon]=merged
     end
     tsort(chars)
-    return chars,charSnaps
+    return chars,charSnaps,aliasToCanon
+end
+local function collectInternalTransit(f,aliasToCanon)
+    local root=db()
+    local list=root.inTransitMail
+    if type(list)~="table" or #list==0 then return {} end
+    local inv=root.inventory or {}
+    local now=nowSec()
+    local byCanon={}
+    for _,e in ipairs(list) do
+        if type(e)=="table" and e.fromChar~="Auction House"
+            and type(e.toChar)=="string" and e.toChar~=""
+            and (e.expiresAt==nil or (tonumber(e.expiresAt) or 0)>now) then
+            local canon=(aliasToCanon and aliasToCanon[e.toChar]) or e.toChar
+            if charMatches(canon,f) then
+                local rec=byCanon[canon]
+                local sentAt=tonumber(e.sentAt) or 0
+                local invCanon=inv[canon]
+                local invRaw=inv[e.toChar]
+                local recMailAt=max(
+                    (type(invCanon)=="table" and tonumber(invCanon.mailAt)) or 0,
+                    (type(invRaw)=="table" and tonumber(invRaw.mailAt)) or 0
+                )
+                local includeItems=(sentAt==0 or recMailAt<=sentAt)
+                local moneyVal=tonumber(e.money) or 0
+                if includeItems and type(e.items)=="table" then
+                    for rawID,rawQty in pairs(e.items) do
+                        local id=tonumber(rawID)
+                        local qty=tonumber(rawQty) or 0
+                        if id and id>0 and qty>0 then
+                            if not rec then rec={items={},gold=0}; byCanon[canon]=rec end
+                            rec.items[id]=(rec.items[id] or 0)+qty
+                        end
+                    end
+                end
+                if moneyVal>0 then
+                    if not rec then rec={items={},gold=0}; byCanon[canon]=rec end
+                    rec.gold=rec.gold+moneyVal
+                end
+            end
+        end
+    end
+    return byCanon
+end
+local function valueTransitItems(charEcon,transitItems)
+    if type(transitItems)~="table" or next(transitItems)==nil then return {},0 end
+    local h=H()
+    local hostDB=_G.MerchantMasterDB or {}
+    local active=(h and h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
+    local canValue=(ns.Capture and type(ns.Capture.ValueWealthItem)=="function" and h~=nil)
+    local rows,totalVal={},0
+    local evalFn=function()
+        for _,id in ipairs(sortedKeys(transitItems)) do
+            local qty=tonumber(transitItems[id]) or 0
+            if id and id>0 and qty>0 then
+                local unit
+                if canValue then
+                    local v=ns.Capture.ValueWealthItem(h,hostDB,charEcon,active,id,false,"mail")
+                    unit=tonumber(v) or 0
+                else
+                    unit=tonumber(Model.MarketOrVendorPrice(id)) or 0
+                end
+                unit=floor(unit+0.5)
+                local total=floor(qty*unit+0.5)
+                totalVal=totalVal+total
+                rows[#rows+1]={
+                    id=id,name=Model.ItemName(id),qty=qty,unit=unit,total=total,
+                    basis="In-Transit Mail",inTransit=true,
+                }
+            end
+        end
+    end
+    if canValue and ns.Capture and type(ns.Capture.WithCharEconomy)=="function" then
+        local ok=ns.Capture.WithCharEconomy(h,hostDB,charEcon,evalFn)
+        if not ok then rows,totalVal={},0 end
+    else
+        evalFn()
+    end
+    return rows,totalVal
 end
 local function portfolio(f,from,to,seriesOnly)
     local todayKey=Store.DayKey()
+    local includeTransit=(todayKey<=to)
     local days,rawCharSet={},{}
     for char,snaps in pairs(db().snaps or {}) do if charMatches(char,f) then rawCharSet[char]=true end end
     for char,byItem in pairs(db().lots or {}) do
         if charMatches(char,f) and next(byItem)~=nil then rawCharSet[char]=true end
     end
-    local chars,charSnaps=resolveCanonicalPortfolioChars(rawCharSet,f)
+    if includeTransit then
+        local nowTs=nowSec()
+        local aliasRaw={}
+        for c in pairs(rawCharSet) do aliasRaw[c]=true end
+        if f.char and f.char~="all" then aliasRaw[f.char]=true end
+        if type(f.chars)=="table" then
+            for c,on in pairs(f.chars) do if on==true then aliasRaw[c]=true end end
+        end
+        local transitEntries={}
+        for _,e in ipairs(db().inTransitMail or {}) do
+            if type(e)=="table" and e.fromChar~="Auction House"
+                and type(e.toChar)=="string" and e.toChar~=""
+                and (e.expiresAt==nil or (tonumber(e.expiresAt) or 0)>nowTs) then
+                local econOK=true
+                if f.econ then
+                    local meta=_G.MerchantMasterDB and _G.MerchantMasterDB.chars and _G.MerchantMasterDB.chars[e.toChar]
+                    local eEcon=type(meta)=="table" and (meta.economy or meta.econ) or nil
+                    if e.toChar~=f.econ and eEcon~=f.econ and Store.DeriveEcon(e.toChar)~=f.econ then econOK=false end
+                end
+                if econOK then
+                    aliasRaw[e.toChar]=true
+                    transitEntries[#transitEntries+1]=e
+                end
+            end
+        end
+        if #transitEntries>0 then
+            local _,_,preAlias=resolveCanonicalPortfolioChars(aliasRaw,f)
+            for _,e in ipairs(transitEntries) do
+                local canon=preAlias[e.toChar] or e.toChar
+                if charMatches(canon,f) or charMatches(e.toChar,f) then
+                    rawCharSet[e.toChar]=true
+                    if canon~=e.toChar and charMatches(canon,f) then rawCharSet[canon]=true end
+                end
+            end
+        end
+    end
+    local chars,charSnaps,aliasToCanon=resolveCanonicalPortfolioChars(rawCharSet,f)
+    local transitByChar=includeTransit and collectInternalTransit(f,aliasToCanon) or {}
     for _,canon in ipairs(chars) do
         for day in pairs(charSnaps[canon] or {}) do if day<=to then days[day]=true end end
         if todayKey<=to and db().lots and db().lots[canon] and next(db().lots[canon])~=nil then days[todayKey]=true end
+        local tr=transitByChar[canon]
+        if includeTransit and tr and ((tr.gold or 0)>0 or next(tr.items or {})~=nil) then days[todayKey]=true end
     end
     local last,series,lastDay={},{},{}; local baseline
     for _,day in ipairs(sortedKeys(days)) do
@@ -712,7 +833,12 @@ local function portfolio(f,from,to,seriesOnly)
     if seriesOnly then
         local headTotal,first=0,series[1] or {}
         for _,char in ipairs(chars) do
-            local s=last[char] or (db().lots and db().lots[char] and next(db().lots[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+            local tr=transitByChar[char]
+            local transitGold=(tr and tonumber(tr.gold)) or 0
+            local hasTransit=transitGold>0 or (tr and next(tr.items or {})~=nil)
+            local s=last[char]
+                or (db().lots and db().lots[char] and next(db().lots[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+                or (hasTransit and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
             if s then
                 local lVal=s.listed or 0
                 if db().lots and db().lots[char]~=nil then
@@ -721,7 +847,12 @@ local function portfolio(f,from,to,seriesOnly)
                         for _,lot in ipairs(lots) do lVal=lVal+floor((tonumber(lot.qty) or 0)*(tonumber(lot.unit) or 0)+0.5) end
                     end
                 end
-                headTotal=headTotal+(s.gold or 0)+(s.items or 0)+lVal
+                local tItemsVal=0
+                if tr and next(tr.items or {})~=nil then
+                    local _,tv=valueTransitItems(Store.DeriveEcon(char,s.econ),tr.items)
+                    tItemsVal=tv
+                end
+                headTotal=headTotal+(s.gold or 0)+transitGold+(s.items or 0)+tItemsVal+lVal
             end
         end
         if #series>0 and series[#series].day==todayKey then series[#series].total=headTotal end
@@ -737,17 +868,42 @@ local function portfolio(f,from,to,seriesOnly)
     local latestBags,latestBank,latestMail,latestGear=0,0,0,0
     local reconciledSynthetic=false
     for _,char in ipairs(chars) do
-        local s=last[char] or (db().lots and db().lots[char] and next(db().lots[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+        local tr=transitByChar[char]
+        local transitGold=(tr and tonumber(tr.gold)) or 0
+        local transitItemsMap=tr and tr.items or nil
+        local hasTransit=transitGold>0 or (transitItemsMap~=nil and next(transitItemsMap)~=nil)
+        local s=last[char]
+            or (db().lots and db().lots[char] and next(db().lots[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+            or (hasTransit and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
         if s then
             local cShort=Model.CharShort(char)
             local detail=buildCharWealthDetail(char,s)
             local cats=detail and detail.cats or {}
-            local cGold=s.gold or 0
-            if cGold>0 or #chars==1 then
+            local detailEcon=Store.DeriveEcon(char,(detail and detail.econ) or s.econ)
+            local transitRows,transitMailVal=valueTransitItems(detailEcon,transitItemsMap)
+            if #transitRows>0 then
+                cats.mail=cats.mail or {}
+                for _,row in ipairs(transitRows) do cats.mail[#cats.mail+1]=row end
+                tsort(cats.mail,function(a,b)
+                    if (a.total or 0)~=(b.total or 0) then return (a.total or 0)>(b.total or 0) end
+                    return tostring(a.name or "")<tostring(b.name or "")
+                end)
+            end
+            local baseGold=s.gold or 0
+            local cGold=baseGold+transitGold
+            if baseGold>0 or (#chars==1 and transitGold<=0) then
                 if needle=="" or contains(cShort,needle) or contains("liquid gold",needle) or contains("character cash",needle) then
                     local gCat=catMap.gold
-                    gCat.total=gCat.total+cGold; gCat.itemCount=gCat.itemCount+1; gCat.unitCount=gCat.unitCount+1
-                    gCat.items[#gCat.items+1]={char=char,charShort=cShort,owner=cShort,name=cShort,label=cShort,basis="Character Cash",qty=nil,unit=nil,total=cGold,isGoldRow=true}
+                    gCat.total=gCat.total+baseGold; gCat.itemCount=gCat.itemCount+1; gCat.unitCount=gCat.unitCount+1
+                    gCat.items[#gCat.items+1]={char=char,charShort=cShort,owner=cShort,name=cShort,label=cShort,basis="Character Cash",qty=nil,unit=nil,total=baseGold,isGoldRow=true}
+                end
+            end
+            if transitGold>0 then
+                local tName=cShort.." (In Mail)"
+                if needle=="" or contains(tName,needle) or contains(cShort,needle) or contains("liquid gold",needle) or contains("in-transit mail",needle) or contains("in mail",needle) then
+                    local gCat=catMap.gold
+                    gCat.total=gCat.total+transitGold; gCat.itemCount=gCat.itemCount+1; gCat.unitCount=gCat.unitCount+1
+                    gCat.items[#gCat.items+1]={char=char,charShort=cShort,owner=cShort,name=tName,label=tName,basis="In-Transit Mail",qty=nil,unit=nil,total=transitGold,isGoldRow=true,inTransit=true}
                 end
             end
             local charItemSum={bags=0,bank=0,mail=0,gear=0,listed=0}
@@ -765,26 +921,33 @@ local function portfolio(f,from,to,seriesOnly)
                             itemID=it.id,icon=it.id and Model.ItemIcon(it.id) or nil,
                             name=nm,label=nm,basis=it.basis or "-",
                             qty=it.qty or 0,unit=it.unit or 0,total=it.total or 0,
-                            bound=it.bound or nil,catKey=catKey,
+                            bound=it.bound or nil,catKey=catKey,inTransit=it.inTransit or nil,
                         }
                     end
                 end
             end
             local isRevalued=(detail and (detail.synthetic or detail.revalued)) and true or false
-            local accountedInv=charItemSum.bags+charItemSum.bank+charItemSum.mail+charItemSum.gear
-            local cBags=(isRevalued and accountedInv>0) and charItemSum.bags or (s.bags~=nil and s.bags or charItemSum.bags)
-            local cBank=(isRevalued and accountedInv>0) and charItemSum.bank or (s.bank~=nil and s.bank or charItemSum.bank)
-            local cMail=(isRevalued and accountedInv>0) and charItemSum.mail or (s.mail~=nil and s.mail or charItemSum.mail)
-            local cGear=(isRevalued and accountedInv>0) and charItemSum.gear or (s.gear~=nil and s.gear or charItemSum.gear)
+            local baseMailSum=charItemSum.mail-transitMailVal
+            local accountedBaseInv=charItemSum.bags+charItemSum.bank+baseMailSum+charItemSum.gear
+            local useRevaluedBase=isRevalued and (accountedBaseInv>0 or (detail and detail.revalued))
+            local cBags=useRevaluedBase and charItemSum.bags or (s.bags~=nil and s.bags or charItemSum.bags)
+            local cBank=useRevaluedBase and charItemSum.bank or (s.bank~=nil and s.bank or charItemSum.bank)
+            local cMail=useRevaluedBase and charItemSum.mail or ((s.mail~=nil and s.mail or baseMailSum)+transitMailVal)
+            local cGear=useRevaluedBase and charItemSum.gear or (s.gear~=nil and s.gear or charItemSum.gear)
             latestBags=latestBags+cBags; latestBank=latestBank+cBank; latestMail=latestMail+cMail; latestGear=latestGear+cGear
-            local invItems=s.items or 0
-            if isRevalued and (accountedInv>0 or detail.revalued) and accountedInv~=invItems then
-                invItems=accountedInv; reconciledSynthetic=true
+            local baseInvItems=s.items or 0
+            local invItems=baseInvItems
+            if useRevaluedBase then
+                invItems=accountedBaseInv+transitMailVal
+                if invItems~=baseInvItems then reconciledSynthetic=true end
+            else
+                invItems=baseInvItems+transitMailVal
             end
-            if accountedInv==0 and invItems>0 and needle=="" then
+            if transitMailVal>0 or transitGold>0 then reconciledSynthetic=true end
+            if accountedBaseInv==0 and baseInvItems>0 and needle=="" then
                 local bCat=catMap.bags
-                bCat.total=bCat.total+invItems; bCat.itemCount=bCat.itemCount+1
-                bCat.items[#bCat.items+1]={char=char,charShort=cShort,owner=cShort,name="Legacy Snapshot Inventory ("..cShort..")",label="Legacy Snapshot Inventory ("..cShort..")",basis="Snapshot Aggregate",qty=nil,unit=nil,total=invItems}
+                bCat.total=bCat.total+baseInvItems; bCat.itemCount=bCat.itemCount+1
+                bCat.items[#bCat.items+1]={char=char,charShort=cShort,owner=cShort,name="Legacy Snapshot Inventory ("..cShort..")",label="Legacy Snapshot Inventory ("..cShort..")",basis="Snapshot Aggregate",qty=nil,unit=nil,total=baseInvItems}
             end
             local cListed=s.listed or 0
             local hasLotTable=db().lots and db().lots[char]~=nil

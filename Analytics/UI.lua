@@ -3371,6 +3371,7 @@ do
         chartsCollapsed = true,
         charts24Pts = 0,
         charts7dPts = 0,
+        _inSizeChanged = false,
     }
 
     local function daTheme()
@@ -4860,6 +4861,48 @@ do
         return true
     end
 
+    local function resolveViewportSize(width, height)
+        local a = app()
+        local ui = a and a.ui
+        local dv = ui and ui.deepAnalysisView
+        local ma = ui and ui.mainArea
+        local mainW = tonumber(width)
+        if not mainW or mainW <= 100 then
+            mainW = (dv and dv.GetWidth and tonumber(dv:GetWidth())) or nil
+        end
+        if not mainW or mainW <= 100 then
+            mainW = (ma and ma.GetWidth and tonumber(ma:GetWidth())) or nil
+        end
+        if not mainW or mainW <= 100 then
+            local sw = tonumber(state.viewportW)
+            mainW = (sw and sw > 100) and sw or 1060
+        end
+
+        local mainH = tonumber(height)
+        if not mainH or mainH <= 100 then
+            mainH = (dv and dv.GetHeight and tonumber(dv:GetHeight())) or nil
+        end
+        if not mainH or mainH <= 100 then
+            mainH = (ma and ma.GetHeight and tonumber(ma:GetHeight())) or nil
+        end
+        if not mainH or mainH <= 100 then
+            local sh = tonumber(state.viewportH)
+            mainH = (sh and sh > 100) and sh or 620
+        end
+        return mainW, mainH
+    end
+
+    local function computeChartStripGeometry(W)
+        local sideBySide = (W >= 860)
+        local chartGap = 10
+        if sideBySide then
+            local leftW = math.floor((W - chartGap) / 2)
+            local rightW = W - leftW - chartGap
+            return true, chartGap, 152, leftW, rightW
+        end
+        return false, chartGap, 314, W, W
+    end
+
     local function applyTheme()
         if not state.built or not state.root then return end
         local T = daTheme()
@@ -5152,7 +5195,16 @@ do
             if not _G.GameTooltip then return end
             local tip = _G.GameTooltip
             tip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-            tip:SetText(self._watched and "Remove from Watchlist" or "Add to Watchlist", 1, 1, 1)
+            local kind = state.target and state.target.kind
+            local label
+            if kind == "item" then
+                label = self._watched and "Remove Item from Watchlist" or "Add Item to Watchlist"
+            elseif kind == "recipe" then
+                label = self._watched and "Remove Recipe from Watchlist" or "Add Recipe to Watchlist"
+            else
+                label = self._watched and "Remove from Watchlist" or "Add to Watchlist"
+            end
+            tip:SetText(label, 1, 1, 1)
             local TT = daTheme()
             if TT and TT.LiftTooltip then TT.LiftTooltip(tip) end
             tip:Show()
@@ -5799,7 +5851,7 @@ do
             fBtn:SetScript("OnClick", function()
                 state.allAhFilter = fKey
                 paintAllAhRows()
-                DeepAnalysis.Layout(state.viewportW, state.viewportH, true)
+                DeepAnalysis.Layout(nil, nil, true)
             end)
             allAh.filterBtns[fKey] = fBtn
         end
@@ -5834,12 +5886,36 @@ do
 
         if T and T.RegisterWidget then T.RegisterWidget(root, applyTheme) end
         local function flushDirtyTheme()
-            if state.dirtyThemeRender and state.target and isRootVisible() then
+            if not isRootVisible() then return end
+            local cur = app()
+            if cur and cur._openingDeepAnalysis then return end
+            if state.dirtyThemeRender and state.target then
                 state.dirtyThemeRender = false
                 DeepAnalysis.Render(state.target, true)
+                return
+            end
+            if state.built and state.target then
+                local liveW, liveH = resolveViewportSize(nil, nil)
+                if math.abs(liveW - (state.viewportW or 0)) >= 2 or math.abs(liveH - (state.viewportH or 0)) >= 2 then
+                    DeepAnalysis.Layout(liveW, liveH, false)
+                end
             end
         end
         root:SetScript("OnShow", flushDirtyTheme)
+        root:SetScript("OnSizeChanged", function(_, w, h)
+            if state._inSizeChanged then return end
+            if not isRootVisible() then return end
+            w = tonumber(w) or 0
+            h = tonumber(h) or 0
+            if w <= 100 or h <= 100 then return end
+            if math.abs(w - (state.viewportW or 0)) < 2 and math.abs(h - (state.viewportH or 0)) < 2 then
+                return
+            end
+            state._inSizeChanged = true
+            local ok, err = pcall(DeepAnalysis.Layout, w, h, false)
+            state._inSizeChanged = false
+            if not ok then error(err) end
+        end)
         if parent and parent.HookScript then
             parent:HookScript("OnShow", flushDirtyTheme)
         end
@@ -5861,13 +5937,10 @@ do
     end
 
     function DeepAnalysis.Layout(width, height, skipDrawerRedraw)
+        local mainW, mainH = resolveViewportSize(width, height)
+        state.viewportW, state.viewportH = mainW, mainH
         if not state.built or not state.root then return end
         local a = app()
-        local mainW = tonumber(width) or (a and a.ui and a.ui.deepAnalysisView and a.ui.deepAnalysisView:GetWidth()) or state.viewportW or 1060
-        local mainH = tonumber(height) or (a and a.ui and a.ui.deepAnalysisView and a.ui.deepAnalysisView:GetHeight()) or state.viewportH or 620
-        if mainW <= 100 then mainW = 1060 end
-        if mainH <= 100 then mainH = 620 end
-        state.viewportW, state.viewportH = mainW, mainH
         if a and a._openingDeepAnalysis then return end
 
         local W = math.max(480, math.floor(mainW - 18))
@@ -5924,37 +5997,25 @@ do
                 end
             else
                 if bc then bc:Hide() end
-                local sideBySide = (W >= 860)
-                local chartGap = 10
-                if sideBySide then
-                    chartsRowH = 152
-                    local halfW = math.floor((W - chartGap) / 2)
-                    if c24 then
-                        c24:ClearAllPoints()
-                        c24:SetPoint("TOPLEFT", cf, "TOPLEFT", 0, 0)
-                        c24:Show()
-                        c24:Layout(halfW, 152, skipDrawerRedraw)
-                    end
-                    if c7 then
-                        c7:ClearAllPoints()
-                        c7:SetPoint("TOPLEFT", cf, "TOPLEFT", halfW + chartGap, 0)
-                        c7:Show()
-                        c7:Layout(W - halfW - chartGap, 152, skipDrawerRedraw)
-                    end
-                else
-                    chartsRowH = 314
-                    if c24 then
-                        c24:ClearAllPoints()
-                        c24:SetPoint("TOPLEFT", cf, "TOPLEFT", 0, 0)
-                        c24:Show()
-                        c24:Layout(W, 152, skipDrawerRedraw)
-                    end
-                    if c7 then
-                        c7:ClearAllPoints()
+                local sideBySide, chartGap, rowH, w24, w7 = computeChartStripGeometry(W)
+                chartsRowH = rowH
+                if c24 then
+                    local skipC24 = skipDrawerRedraw and (c24.GetWidth and math.abs((tonumber(c24:GetWidth()) or 0) - w24) < 1)
+                    c24:ClearAllPoints()
+                    c24:SetPoint("TOPLEFT", cf, "TOPLEFT", 0, 0)
+                    c24:Show()
+                    c24:Layout(w24, 152, skipC24)
+                end
+                if c7 then
+                    local skipC7 = skipDrawerRedraw and (c7.GetWidth and math.abs((tonumber(c7:GetWidth()) or 0) - w7) < 1)
+                    c7:ClearAllPoints()
+                    if sideBySide then
+                        c7:SetPoint("TOPLEFT", cf, "TOPLEFT", w24 + chartGap, 0)
+                    else
                         c7:SetPoint("TOPLEFT", cf, "TOPLEFT", 0, -162)
-                        c7:Show()
-                        c7:Layout(W, 152, skipDrawerRedraw)
                     end
+                    c7:Show()
+                    c7:Layout(w7, 152, skipC7)
                 end
             end
             cf:ClearAllPoints()
@@ -7266,6 +7327,15 @@ do
             or (not (canonRec and canonRec.isAbsent) and snapPrice)
         if pts24 >= 2 or pts7d >= 2 then
             state.chartsCollapsed = false
+            local mainW = resolveViewportSize(nil, nil)
+            local contentW = math.max(480, math.floor(mainW - 18))
+            local _, _, _, w24, w7 = computeChartStripGeometry(contentW)
+            if state.chart24h and state.chart24h.Layout then
+                state.chart24h:Layout(w24, 152, true)
+            end
+            if state.chart7d and state.chart7d.Layout then
+                state.chart7d:Layout(w7, 152, true)
+            end
             if state.chart24h then
                 if pts24 >= 2 then
                     local sum24 = (pct24 ~= nil and daPct(pct24, true) or (tostring(pts24) .. " pts"))
@@ -7321,8 +7391,7 @@ do
                 local df = state.timingDrawer.frame or state.timingDrawer
                 if df and df.Show then df:Show() end
                 if state.timingDrawer.Layout then
-                    local mainW = state.viewportW or (a and a.ui and a.ui.deepAnalysisView and a.ui.deepAnalysisView:GetWidth()) or 1060
-                    if mainW <= 100 then mainW = 1060 end
+                    local mainW = resolveViewportSize(nil, nil)
                     local drawerW = math.max(480, math.floor(mainW - 18))
                     state.timingDrawer:Layout(drawerW, 415, true)
                 end
@@ -8225,7 +8294,7 @@ do
         if not preserveScroll then
             state.scrollOffset = 0
         end
-        DeepAnalysis.Layout(state.viewportW, state.viewportH, true)
+        DeepAnalysis.Layout(nil, nil, true)
         if not preserveScroll then
             local targetScroll = 0
             if type(restoreOpts) == "table" then

@@ -2395,6 +2395,9 @@ local function ensureUnsavedConfirmDialog()
             local btn = pending.button or _G.SendMailMailButton
             local orig = (btn and btn._mmOrigOnClick) or state.sendButtonOrigOnClick
             state.bypassConfirmRecipient = canonicalKey(curTrim)
+            if ns.Analytics and ns.Analytics.Capture and type(ns.Analytics.Capture._SnapshotCompose) == "function" then
+                pcall(ns.Analytics.Capture._SnapshotCompose)
+            end
             if type(orig) == "function" then
                 pcall(orig, btn, "LeftButton")
             end
@@ -2493,6 +2496,9 @@ function MH.InstallSendMailGuard()
                 return
             end
             state.bypassConfirmRecipient = nil
+            if ns.Analytics and ns.Analytics.Capture and type(ns.Analytics.Capture._SnapshotCompose) == "function" then
+                pcall(ns.Analytics.Capture._SnapshotCompose)
+            end
             if type(origOnClick) == "function" then
                 return origOnClick(self, mouseBtn, down)
             end

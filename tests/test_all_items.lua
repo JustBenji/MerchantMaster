@@ -799,8 +799,8 @@ do
 		app.superListProvider.RefreshQuickLook()
 		check(hud.favButton._isFavorite == false, "Unfavorited item starts unfavorited in hud.favButton")
 		hud.favButton._scripts.OnEnter(hud.favButton)
-		check(GameTooltip:IsShown() and GameTooltip._lines and GameTooltip._lines[1] == "Add to Watchlist",
-			"Unfavorited star tooltip shows 'Add to Watchlist'")
+		check(GameTooltip:IsShown() and GameTooltip._lines and GameTooltip._lines[1] == "Add Item to Watchlist",
+			"Unfavorited item star tooltip shows 'Add Item to Watchlist'")
 		hud.favButton._scripts.OnLeave(hud.favButton)
 
 		hud.favButton:Click("LeftButton")
@@ -810,8 +810,8 @@ do
 		check(vc and approx(vc[1], 1) and approx(vc[2], 0.82) and approx(vc[3], 0.18),
 			"Favorited star icon uses gold vertex color {1, 0.82, 0.18, 1}")
 		hud.favButton._scripts.OnEnter(hud.favButton)
-		check(GameTooltip:IsShown() and GameTooltip._lines and GameTooltip._lines[1] == "Remove from Watchlist",
-			"Favorited star tooltip shows 'Remove from Watchlist'")
+		check(GameTooltip:IsShown() and GameTooltip._lines and GameTooltip._lines[1] == "Remove Item from Watchlist",
+			"Favorited item star tooltip shows 'Remove Item from Watchlist'")
 		hud.favButton._scripts.OnLeave(hud.favButton)
 
 		-- Theme switch preserves gold star tint on favorited Quick Look
@@ -841,6 +841,63 @@ do
 	end)
 	ns.Watchlist = origWatchlist
 	if not okQL then error(errQL, 0) end
+
+	-- 6d. Starring a craftable item from All Items Quick Look adds item:<id> (NOT recipe:<spellID>)
+	if ns.Watchlist then
+		local W = ns.Watchlist
+		W.Clear()
+		local craftableRow = rowMap[7082] or rowMap[2840]
+		check(craftableRow ~= nil, "Found craftable item row in All Items catalog")
+		local targetID = craftableRow.itemID
+		local targetSpellID = (craftableRow.recipe and (craftableRow.recipe.spellID or craftableRow.recipe.recipeID))
+			or (targetID == 7082 and 17562 or 2657)
+		-- Ensure row carries a recipe table to prove All Items Quick Look never lets row.recipe.spellID hijack key
+		local craftableCopy = {}
+		for k, v in pairs(craftableRow) do craftableCopy[k] = v end
+		if not craftableCopy.recipe then
+			craftableCopy.recipe = { spellID = targetSpellID, outputItemID = targetID }
+		end
+
+		app.openQuickLook("item", craftableCopy, { toggle = false })
+		local hud = app.superListProvider and app.superListProvider.GetQuickLookFrame()
+		check(hud ~= nil and hud:IsShown() and hud.kind == "item",
+			"Quick Look opens with kind='item' for craftable All Items row")
+		hud.favButton:Click("LeftButton")
+		check(W.IsFavorite("item:" .. tostring(targetID)) == true,
+			"Starring craftable item from All Items Quick Look adds item:" .. tostring(targetID))
+		check(W.IsFavorite("recipe:" .. tostring(targetSpellID)) == false,
+			"Starring craftable item from All Items Quick Look does NOT add recipe:" .. tostring(targetSpellID))
+		check(hud.favButton._isFavorite == true,
+			"Quick Look favButton syncs to favorited for standalone item:" .. tostring(targetID))
+
+		-- Recipe Quick Look for the same output item targets recipe:<spellID> and shows Recipe tooltips
+		app.openQuickLook("recipe", {
+			key = "recipe:" .. tostring(targetSpellID),
+			kind = "recipe",
+			spellID = targetSpellID,
+			outputItemID = targetID,
+			itemID = targetID,
+			name = craftableRow.name,
+			recipe = craftableCopy.recipe,
+		}, { toggle = false })
+		check(hud.kind == "recipe" and hud.favButton._isFavorite == false,
+			"Recipe Quick Look stays unfavorited when only standalone item:<id> is watched")
+		hud.favButton._scripts.OnEnter(hud.favButton)
+		check(GameTooltip:IsShown() and GameTooltip._lines and GameTooltip._lines[1] == "Add Recipe to Watchlist",
+			"Unfavorited recipe star tooltip shows 'Add Recipe to Watchlist'")
+		hud.favButton._scripts.OnLeave(hud.favButton)
+		hud.favButton:Click("LeftButton")
+		check(W.IsFavorite("recipe:" .. tostring(targetSpellID)) == true
+			and W.IsFavorite("item:" .. tostring(targetID)) == true,
+			"Starring Recipe Quick Look adds recipe:<spellID> alongside standalone item:<id>")
+		hud.favButton._scripts.OnEnter(hud.favButton)
+		check(GameTooltip:IsShown() and GameTooltip._lines and GameTooltip._lines[1] == "Remove Recipe from Watchlist",
+			"Favorited recipe star tooltip shows 'Remove Recipe from Watchlist'")
+		hud.favButton._scripts.OnLeave(hud.favButton)
+
+		app.superListProvider.CloseQuickLook()
+		W.Clear()
+	end
 end
 
 print(string.format("OK: test_all_items (%d assertions)", host.assertions()))

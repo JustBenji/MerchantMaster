@@ -1368,6 +1368,179 @@ do
     Theme.SetMode(origMode)
 end
 
+-- 15. Deep Analysis initial-open viewport width, live OnSizeChanged guard, and Star tooltip clarity
+do
+    local function loadFreshDeepAnalysis(viewW, viewH, mainAreaW, mainAreaH)
+        local freshMainArea = CreateFrame("Frame", nil, UIParent)
+        freshMainArea:SetSize(mainAreaW or 100, mainAreaH or 20)
+        local freshView = CreateFrame("Frame", nil, freshMainArea)
+        freshView:SetSize(viewW or 100, viewH or 20)
+        freshView:Show()
+        local freshUI = setmetatable({
+            deepAnalysisView = freshView,
+            mainArea = freshMainArea,
+        }, { __index = app.ui })
+        local freshApp = setmetatable({
+            ui = freshUI,
+            _openingDeepAnalysis = false,
+        }, { __index = app })
+        local freshAnalytics = setmetatable({}, { __index = ns.Analytics })
+        local freshHost = setmetatable({
+            app = freshApp,
+            Analytics = freshAnalytics,
+        }, { __index = ns })
+        local origGlobalAnalytics = _G.MerchantMasterAnalytics
+        assert(loadfile(hostEnv.addonDir .. "Analytics/UI.lua"))("MerchantMaster", freshHost)
+        _G.MerchantMasterAnalytics = origGlobalAnalytics
+        return assert(freshHost.DeepAnalysis, "fresh DeepAnalysis must load"), freshView, freshMainArea, freshHost
+    end
+
+    local function maxDrawnLineX(chart)
+        local mx = 0
+        for _, ln in ipairs((chart and chart._lines) or {}) do
+            if ln:IsShown() then
+                local x1 = tonumber(ln._startPoint and ln._startPoint[3]) or 0
+                local x2 = tonumber(ln._endPoint and ln._endPoint[3]) or 0
+                if x1 > mx then mx = x1 end
+                if x2 > mx then mx = x2 end
+            end
+        end
+        return mx
+    end
+
+    local function checkChartPlottedFullWidth(label, chart, expectedFrameW)
+        check(chart ~= nil and chart:IsShown(), label .. ": chart must be shown")
+        check(chart:GetWidth() == expectedFrameW,
+            label .. ": chart frame width must be " .. tostring(expectedFrameW) .. ", got " .. tostring(chart:GetWidth()))
+        local pw = tonumber(chart.plotWidth) or 0
+        local maxX = maxDrawnLineX(chart)
+        check(pw >= expectedFrameW - 140 and math.abs(maxX - pw) <= 1.5,
+            string.format("%s: chart lines must span full plotWidth (plotWidth=%.1f, maxLineX=%.1f)", label, pw, maxX))
+    end
+
+    -- 15a. Pre-build Layout(1840, 1080) while built == false preserves 1840x1080 for VERY FIRST ShowTarget()
+    local daA, viewA = loadFreshDeepAnalysis(100, 20, 100, 20)
+    check(daA.GetState().built == false, "15a: fresh DeepAnalysis must start unbuilt")
+    daA.Layout(1840, 1080)
+    check(daA.GetState().built == false, "15a: pre-build Layout must not eagerly build root")
+    local okA = daA.ShowTarget({ kind = "recipe", itemID = 13512, name = "Flask of Supreme Power", row = flaskRow })
+    check(okA == true and daA.GetState().built == true, "15a: first ShowTarget must build and render")
+    check(daA.scrollChild:GetWidth() == 1822,
+        "15a: pre-build Layout(1840, 1080) must yield scrollChild width 1822 on first ShowTarget, got " .. tostring(daA.scrollChild:GetWidth()))
+    local tdA = daA.timingDrawer
+    check(tdA ~= nil and (tdA.frame or tdA):GetWidth() == 1822,
+        "15a: pre-build Layout(1840, 1080) must yield timingDrawer width 1822 on first ShowTarget, got " .. tostring(tdA and (tdA.frame or tdA):GetWidth()))
+    checkChartPlottedFullWidth("15a chart24h", daA.chart24h, 906)
+    checkChartPlottedFullWidth("15a chart7d", daA.chart7d, 906)
+    viewA:Hide()
+
+    -- 15b. No prior Layout() call: live deepAnalysisView:GetWidth() == 1840 sizes scrollChild, timingDrawer, and charts to full width immediately
+    local daB, viewB = loadFreshDeepAnalysis(1840, 1080, 100, 20)
+    check(daB.GetState().built == false, "15b: fresh DeepAnalysis must start unbuilt")
+    local okB = daB.ShowTarget({ kind = "recipe", itemID = 13512, name = "Flask of Supreme Power", row = flaskRow })
+    check(okB == true and daB.GetState().built == true, "15b: first ShowTarget without prior Layout must build and render")
+    check(daB.scrollChild:GetWidth() == 1822,
+        "15b: live deepAnalysisView 1840 must yield scrollChild width 1822 immediately, got " .. tostring(daB.scrollChild:GetWidth()))
+    local tdB = daB.timingDrawer
+    check(tdB ~= nil and (tdB.frame or tdB):GetWidth() == 1822,
+        "15b: live deepAnalysisView 1840 must yield timingDrawer width 1822 immediately, got " .. tostring(tdB and (tdB.frame or tdB):GetWidth()))
+    checkChartPlottedFullWidth("15b chart24h", daB.chart24h, 906)
+    checkChartPlottedFullWidth("15b chart7d", daB.chart7d, 906)
+
+    -- 15c. root OnSizeChanged re-layouts when resized visibly while preventing re-entrant loops, and OnShow redraws after hidden resize
+    local onSizeChanged = daB.frame and daB.frame:GetScript("OnSizeChanged")
+    check(type(onSizeChanged) == "function", "15c: DeepAnalysis root must attach OnSizeChanged script")
+    -- Hidden view must not re-layout
+    viewB:Hide()
+    onSizeChanged(daB.frame, 1400, 820)
+    check(daB.scrollChild:GetWidth() == 1822,
+        "15c: OnSizeChanged while hidden must not re-layout, got " .. tostring(daB.scrollChild:GetWidth()))
+    -- Visible resize must re-layout cleanly
+    viewB:Show()
+    onSizeChanged(daB.frame, 1400, 820)
+    check(daB.scrollChild:GetWidth() == 1382,
+        "15c: visible OnSizeChanged(1400, 820) must re-layout scrollChild to 1382, got " .. tostring(daB.scrollChild:GetWidth()))
+    checkChartPlottedFullWidth("15c visible-resize chart24h", daB.chart24h, 686)
+    checkChartPlottedFullWidth("15c visible-resize chart7d", daB.chart7d, 686)
+    -- Sub-2px jitter must not trigger redundant re-layout
+    local layoutCalls = 0
+    local origLayoutB = daB.Layout
+    daB.Layout = function(w, h, skip)
+        layoutCalls = layoutCalls + 1
+        return origLayoutB(w, h, skip)
+    end
+    onSizeChanged(daB.frame, 1401, 820)
+    check(layoutCalls == 0, "15c: sub-2px OnSizeChanged jitter must not invoke Layout, got calls=" .. tostring(layoutCalls))
+    -- Re-entrant OnSizeChanged inside Layout must be blocked by guard
+    local reentrantCalls = 0
+    daB.Layout = function(w, h, skip)
+        reentrantCalls = reentrantCalls + 1
+        if reentrantCalls == 1 then
+            onSizeChanged(daB.frame, 1600, 900)
+        end
+        return origLayoutB(w, h, skip)
+    end
+    onSizeChanged(daB.frame, 1520, 880)
+    daB.Layout = origLayoutB
+    check(reentrantCalls == 1, "15c: re-entrant OnSizeChanged inside Layout must be guarded (expected 1 call, got " .. tostring(reentrantCalls) .. ")")
+    check(daB.scrollChild:GetWidth() == 1502,
+        "15c: guarded OnSizeChanged(1520, 880) must settle scrollChild width at 1502, got " .. tostring(daB.scrollChild:GetWidth()))
+    -- Resize while hidden, then show: OnShow must re-layout and redraw charts at the new width
+    viewB:Hide()
+    viewB:SetSize(1200, 800)
+    onSizeChanged(daB.frame, 1200, 800)
+    check(daB.scrollChild:GetWidth() == 1502,
+        "15c: resize while hidden must defer layout until visible, got " .. tostring(daB.scrollChild:GetWidth()))
+    viewB:Show()
+    check(daB.scrollChild:GetWidth() == 1182,
+        "15c: OnShow after hidden resize(1200, 800) must re-layout scrollChild to 1182, got " .. tostring(daB.scrollChild:GetWidth()))
+    checkChartPlottedFullWidth("15c hidden-to-shown chart24h", daB.chart24h, 586)
+    checkChartPlottedFullWidth("15c hidden-to-shown chart7d", daB.chart7d, 586)
+    viewB:Hide()
+
+    -- 15d. Star button tooltip reflects Item vs Recipe (and non-item/non-recipe fallback) accurately
+    local favBtn = assert(daB.header and daB.header.favBtn, "15d: header.favBtn must exist")
+    local favEnter = assert(favBtn:GetScript("OnEnter"), "15d: header.favBtn must have OnEnter")
+    local function readFavTooltip(watched)
+        favBtn._watched = watched
+        GameTooltip:ClearLines()
+        GameTooltip:SetText("")
+        favEnter(favBtn)
+        local line1 = (GameTooltip.GetText and GameTooltip:GetText()) or ""
+        if line1 == "" and GameTooltip._lines and GameTooltip._lines[1] then
+            line1 = GameTooltip._lines[1]
+        end
+        GameTooltip:Hide()
+        return line1
+    end
+
+    viewB:Show()
+    daB.ShowTarget({ kind = "recipe", itemID = 13512, name = "Flask of Supreme Power", row = flaskRow })
+    local tipRecAdd = readFavTooltip(false)
+    local tipRecRem = readFavTooltip(true)
+    check(tipRecAdd == "Add Recipe to Watchlist",
+        "15d: unwatched recipe star tooltip must say 'Add Recipe to Watchlist', got: " .. tostring(tipRecAdd))
+    check(tipRecRem == "Remove Recipe from Watchlist",
+        "15d: watched recipe star tooltip must say 'Remove Recipe from Watchlist', got: " .. tostring(tipRecRem))
+
+    daB.ShowTarget({ kind = "item", itemID = 13468, name = "Black Lotus" })
+    local tipItemAdd = readFavTooltip(false)
+    local tipItemRem = readFavTooltip(true)
+    check(tipItemAdd == "Add Item to Watchlist",
+        "15d: unwatched item star tooltip must say 'Add Item to Watchlist', got: " .. tostring(tipItemAdd))
+    check(tipItemRem == "Remove Item from Watchlist",
+        "15d: watched item star tooltip must say 'Remove Item from Watchlist', got: " .. tostring(tipItemRem))
+
+    daB.ShowTarget({ kind = "writ", itemID = 13512, name = "Writ Target" })
+    local tipFallbackAdd = readFavTooltip(false)
+    local tipFallbackRem = readFavTooltip(true)
+    check(tipFallbackAdd == "Add to Watchlist",
+        "15d: unwatched fallback star tooltip must say 'Add to Watchlist', got: " .. tostring(tipFallbackAdd))
+    check(tipFallbackRem == "Remove from Watchlist",
+        "15d: watched fallback star tooltip must say 'Remove from Watchlist', got: " .. tostring(tipFallbackRem))
+    viewB:Hide()
+end
+
 -- Restore globals
 C_Timer.After = origAfter
 _G.time = origTime

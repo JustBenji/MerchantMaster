@@ -1756,5 +1756,447 @@ do
     _G.GetMoney = oldMoney
     ns.Store.Init()
 end
+
+-- v3.4.1 Mail transit: ownAlt (presets/inventory/snaps/realm), gold-only internal mail,
+-- ReceiveTransitMoney, inboxPlayerMoney retain/clamp/clear, SyncPortfolio gold guard,
+-- ReturnInboxItem + MAIL_SUCCESS, stagedCompose >60s TTL & ATTACHMENTS_MAX_SEND clamp.
+do
+    local oldLedger = _G.MerchantMasterLedgerDB
+    local oldHostDB = _G.MerchantMasterDB
+    local oldCharKey = host.app.charKey
+    local oldAppChar = host.app.char
+    local oldUI = ns.UI
+    local oldMailHelper = host.MailHelper
+    local oldTime = _G.time
+    local oldMoney = _G.GetMoney
+    local oldRealm = _G.GetRealmName
+    local oldAttachSend = _G.ATTACHMENTS_MAX_SEND
+    local oldGetSendMoney = _G.GetSendMailMoney
+    local oldGetSendCOD = _G.GetSendMailCOD
+    local oldGetSendPrice = _G.GetSendMailPrice
+    local oldGetSendItem = _G.GetSendMailItem
+    local oldGetSendLink = _G.GetSendMailItemLink
+    local oldSendMail = _G.SendMail
+    local oldInboxNum = _G.GetInboxNumItems
+    local oldInboxHeader = _G.GetInboxHeaderInfo
+    local oldInboxInvoice = _G.GetInboxInvoiceInfo
+    local oldInboxItem = _G.GetInboxItem
+    local oldInboxLink = _G.GetInboxItemLink
+    local oldReturnInbox = _G.ReturnInboxItem
+
+    local clock = 1795000000
+    _G.time = function() return clock end
+    local mockRealm = ""
+    _G.GetRealmName = function() return mockRealm end
+    local cash = 100000
+    _G.GetMoney = function() return cash end
+
+    local charOrin = "Normal-Horde-Forever-Orin Vale"
+    local charAldric = "Normal-Horde-Forever-Aldric Stone"
+    local charMira = "Normal-Horde-Forever-Mira Frost"
+    _G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {} } }
+    _G.MerchantMasterDB = {
+        chars = {
+            [charOrin] = { name = "Orin Vale", economy = "Normal-Horde", bags = { ["Wildvine"] = 10 } },
+            ["Normal-Horde-Forever-Player"] = { name = "Orin Vale", economy = "Normal-Horde" },
+        },
+        mailPresets = {
+            byEcon = {
+                ["Normal-Horde"] = {
+                    bank = "Mira Frost",
+                    professions = { alchemy = "Aldric Stone" },
+                },
+                ["PvP-Alliance"] = {
+                    bank = "Cross Econ Alt",
+                },
+            },
+        },
+    }
+    ns.Store.Init()
+    host.app.charKey = charOrin
+    host.app.char = nil
+    local uiRefreshCount = 0
+    ns.UI = { ScheduleRefresh = function() uiRefreshCount = uiRefreshCount + 1 end }
+    host.MailHelper = nil
+
+    -- 1. ownAlt recognizes inventory-only, snaps-only, mailPresets (Forever & realm), skips placeholder
+    ns.Store.db.inventory = {
+        [charAldric] = { econ = "Normal-Horde", bags = {}, updatedAt = clock },
+    }
+    ns.Store.db.snaps[charOrin] = { [ns.Store.DayKey(clock)] = { gold = 100000, items = 0, listed = 0, econ = "Normal-Horde" } }
+
+    local sendMoney, sendCOD, sendPrice, sendSlots = 0, 0, 30, {}
+    _G.GetSendMailMoney = function() return sendMoney end
+    _G.GetSendMailCOD = function() return sendCOD end
+    _G.GetSendMailPrice = function() return sendPrice end
+    _G.GetSendMailItem = function(slot)
+        local s = sendSlots[slot]
+        if not s then return nil end
+        return s.name, s.id, 134400, s.qty
+    end
+    _G.GetSendMailItemLink = function(slot)
+        local s = sendSlots[slot]
+        if not s then return nil end
+        return "|Hitem:" .. tostring(s.id) .. "|h[" .. s.name .. "]|h"
+    end
+    _G.SendMail = function()
+        sendMoney, sendCOD, sendPrice, sendSlots = 0, 0, 0, {}
+    end
+    _G.ReturnInboxItem = function() end
+    ns.Capture.InstallHooks()
+
+    -- 1a. Gold-only internal alt mail to inventory-only alt with outer spaces
+    sendMoney, sendCOD, sendPrice, sendSlots = 50000, 0, 30, {}
+    ns.Capture._SnapshotCompose()
+    _G.SendMail("  Aldric Stone  ")
+    ns.Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
+    local transitList = ns.Store.db.inTransitMail or {}
+    eq(#transitList, 1, "gold-only internal alt mail recorded in inTransitMail")
+    eq(transitList[1].toChar, charAldric, "ownAlt matched inventory-only Aldric Stone with outer spaces")
+    eq(transitList[1].money, 50000, "gold-only internal mail stores 50000c money")
+    check(next(transitList[1].items or {}) == nil, "gold-only internal mail has empty items map")
+    check(uiRefreshCount >= 1, "completeSendMail triggers ns.UI.ScheduleRefresh")
+
+    -- 1b. Preset-only alt Mira Frost (Forever empty realm -> extracted 'Forever' from current char)
+    sendMoney, sendCOD, sendPrice, sendSlots = 12000, 0, 30, {}
+    ns.Capture._SnapshotCompose()
+    _G.SendMail("Mira Frost")
+    ns.Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
+    eq(#transitList, 2, "preset-only alt Mira Frost recognized as internal alt")
+    eq(transitList[2].toChar, charMira, "preset-only alt canonical key uses Forever realm when GetRealmName is empty")
+
+    -- 1c. Preset-only alt with live realm suffix normalization (Stormrage)
+    mockRealm = "Stormrage"
+    sendMoney, sendCOD, sendPrice, sendSlots = 5000, 0, 30, {}
+    ns.Capture._SnapshotCompose()
+    _G.SendMail("Mira Frost-Stormrage")
+    ns.Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
+    eq(#transitList, 3, "same-realm suffix normalized against live GetRealmName")
+    eq(transitList[3].toChar, "Normal-Horde-Stormrage-Mira Frost", "preset-only key uses live non-empty GetRealmName")
+
+    -- 1d. Cross-economy preset is NOT recognized as own alt in Normal-Horde
+    mockRealm = ""
+    sendMoney, sendCOD, sendPrice, sendSlots = 4000, 0, 30, {}
+    ns.Capture._SnapshotCompose()
+    _G.SendMail("Cross Econ Alt")
+    ns.Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
+    eq(#transitList, 3, "cross-economy preset is not treated as internal alt")
+
+    -- 1e. Snaps-only alt skips Normal-Horde-Forever-Player placeholder when real match exists
+    host.app.charKey = charAldric
+    _G.MerchantMasterDB.chars[charOrin] = nil -- Orin Vale now only in snaps + placeholder in chars
+    sendMoney, sendCOD, sendPrice, sendSlots = 7000, 0, 30, {}
+    ns.Capture._SnapshotCompose()
+    _G.SendMail("Orin Vale")
+    ns.Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
+    eq(#transitList, 4, "snaps-only Orin Vale recognized as internal alt")
+    eq(transitList[4].toChar, charOrin, "ownAlt skips Normal-Horde-Forever-Player when real snaps match exists")
+
+    -- 2. stagedCompose >60s TTL (up to 1800s) & ATTACHMENTS_MAX_SEND <= 0 clamp
+    host.app.charKey = charOrin
+    _G.ATTACHMENTS_MAX_SEND = 0
+    sendMoney, sendCOD, sendPrice = 25000, 0, 30
+    sendSlots = { [1] = { name = "Wildvine", id = 8153, qty = 4 } }
+    ns.Capture._SnapshotCompose()
+    -- Simulate 15 minutes passing and compose UI clearing live getters before SendMail post-hook
+    clock = clock + 900
+    sendMoney, sendCOD, sendPrice, sendSlots = 0, 0, 0, {}
+    _G.SendMail("Aldric Stone")
+    ns.Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
+    eq(#transitList, 5, "stagedCompose survives 900s (>60s) and ATTACHMENTS_MAX_SEND<=0 clamps to 12")
+    eq(transitList[5].money, 25000, "stagedCompose retains 25000c after 900s")
+    eq(transitList[5].items[8153], 4, "stagedCompose retains 4x Wildvine after 900s with ATTACHMENTS_MAX_SEND=0")
+
+    -- Beyond 1800s TTL, stale stagedCompose is expired and ignored
+    sendMoney, sendCOD, sendPrice = 15000, 0, 30
+    sendSlots = { [1] = { name = "Wildvine", id = 8153, qty = 2 } }
+    ns.Capture._SnapshotCompose()
+    clock = clock + 1801
+    sendMoney, sendCOD, sendPrice, sendSlots = 0, 0, 0, {}
+    _G.SendMail("Aldric Stone")
+    ns.Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
+    eq(#transitList, 5, "stagedCompose older than 1800s is not reused")
+    _G.ATTACHMENTS_MAX_SEND = oldAttachSend
+
+    -- 3. Inventory.ReceiveTransitMoney: prefers matching fromChar, oldest first, preserves entries with items
+    ns.Store.db.inTransitMail = {}
+    local verBefore = inv.version
+    inv.RecordInTransitMail(charAldric, {}, 10000, clock, charMira, "Normal-Horde")
+    inv.RecordInTransitMail(charAldric, { { itemID = 8153, qty = 2 } }, 15000, clock + 10, charOrin, "Normal-Horde")
+    inv.RecordInTransitMail(charAldric, {}, 20000, clock + 20, charOrin, "Normal-Horde")
+    local settled1 = inv.ReceiveTransitMoney(charAldric, 15000, charOrin)
+    eq(settled1, 15000, "ReceiveTransitMoney settles 15000c from matching sender first")
+    check(inv.version > verBefore, "ReceiveTransitMoney bumps Inventory.version")
+    eq(#ns.Store.db.inTransitMail, 3, "entry with remaining items stays when its gold hits 0")
+    eq(ns.Store.db.inTransitMail[1].money, 10000, "other sender Mira Frost gold untouched")
+    eq(ns.Store.db.inTransitMail[2].money, 0, "matching oldest Orin Vale entry gold drained to 0")
+    eq(ns.Store.db.inTransitMail[2].items[8153], 2, "matching Orin Vale entry keeps its 2x Wildvine")
+    eq(ns.Store.db.inTransitMail[3].money, 20000, "newer Orin Vale entry untouched")
+
+    -- Partial item arrival clearing last item keeps entry when money > 0, removes when money <= 0
+    inv.RecordInTransitMail(charAldric, { { itemID = 2447, qty = 3 } }, 9000, clock + 30, charOrin, "Normal-Horde")
+    inv.ReceiveTransitMail(charAldric, { [2447] = 3, [8153] = 2 })
+    local found2447Gold, found8153 = false, false
+    for _, e in ipairs(ns.Store.db.inTransitMail) do
+        if e.money == 9000 then found2447Gold = true end
+        if e.items and e.items[8153] then found8153 = true end
+    end
+    check(found2447Gold and not found8153, "partial item clear keeps entry with money>0 and removes entry with money==0")
+
+    -- confirmIncomingMail settles transit gold when Aldric loots mail from Orin Vale
+    host.app.charKey = charAldric
+    _G.GetInboxNumItems = function() return 1, 1 end
+    _G.GetInboxHeaderInfo = function() return nil, nil, "Orin Vale", "Gold send", 20000, 0, 30, 0, false, false end
+    _G.GetInboxInvoiceInfo = function() return nil end
+    _G.GetInboxItem = function() return nil end
+    _G.GetInboxItemLink = function() return nil end
+    cash = 50000
+    ns.Capture._preTakeMail(1)
+    cash = 70000
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local orin20kStillThere = false
+    for _, e in ipairs(ns.Store.db.inTransitMail) do
+        if e.fromChar == charOrin and e.money == 20000 then orin20kStillThere = true end
+    end
+    check(not orin20kStillThere, "confirmIncomingMail calls ReceiveTransitMoney and removes settled gold-only entry")
+
+    -- 4. ReceiveTransitMail with inboxPlayerMoney: retains, clamps oldest-first, clears at 0, preserves <1h AH
+    ns.Store.db.inTransitMail = {}
+    inv.RecordInTransitMail(charAldric, { { itemID = 8153, qty = 3 } }, 30000, clock, charOrin, "Normal-Horde")
+    inv.RecordInTransitMail(charAldric, {}, 40000, clock + 10, charMira, "Normal-Horde")
+    inv.RecordInTransitMail(charAldric, { { itemID = 2447, qty = 5 } }, 0, clock + 5, "Auction House", "Normal-Horde")
+    inv.ReceiveTransitMail(charAldric, {}, { fullScan = true, snapshotAt = clock + 20, inboxPlayerMoney = 50000 })
+    eq(#ns.Store.db.inTransitMail, 3, "inboxPlayerMoney=50000 retains both gold entries plus <1h AH")
+    check(next(ns.Store.db.inTransitMail[1].items or {}) == nil, "fullScan clears arrived items from non-AH entry")
+    eq(ns.Store.db.inTransitMail[1].money, 10000, "oldest non-AH gold entry clamped from 30000c to 10000c")
+    eq(ns.Store.db.inTransitMail[2].money, 40000, "newer non-AH gold entry preserved at 40000c")
+    eq(ns.Store.db.inTransitMail[3].fromChar, "Auction House", "<1h AH entry preserved")
+
+    -- SyncPortfolio does NOT strip non-expired unlooted alt gold even when mailAt > sentAt
+    ns.Store.db.inventory[charAldric] = { econ = "Normal-Horde", bags = {}, mail = { [2447] = 5 }, mailAt = clock + 25, updatedAt = clock + 25 }
+    inv.SyncPortfolio({ char = charAldric, econ = "Normal-Horde", now = clock + 30 })
+    eq(#ns.Store.db.inTransitMail, 3, "SyncPortfolio preserves unlooted alt gold entries when tr.money > 0")
+    eq(ns.Store.db.inTransitMail[1].money, 10000, "SyncPortfolio preserves 10000c alt gold entry")
+    eq(ns.Store.db.inTransitMail[2].money, 40000, "SyncPortfolio preserves 40000c alt gold entry")
+
+    -- Full scan with inboxPlayerMoney=0 drops surviving non-AH gold entries cleanly
+    inv.ReceiveTransitMail(charAldric, {}, { fullScan = true, snapshotAt = clock + 40, inboxPlayerMoney = 0 })
+    eq(#ns.Store.db.inTransitMail, 1, "inboxPlayerMoney=0 clears all non-AH gold entries while keeping <1h AH")
+    eq(ns.Store.db.inTransitMail[1].fromChar, "Auction House", "only <1h AH remains after inboxPlayerMoney=0")
+
+    -- 5. ReturnInboxItem + MAIL_SUCCESS (and MAIL_FAILED clear + COD ignore)
+    ns.Store.db.inTransitMail = {}
+    host.app.charKey = charAldric
+    local inboxMock = {
+        [1] = { sender = "Orin Vale", subject = "Returnable", money = 12000, cod = 0, hasItem = 1, itemID = 8153, itemName = "Wildvine", qty = 5 },
+        [2] = { sender = "Orin Vale", subject = "COD Mail", money = 0, cod = 500, hasItem = 1, itemID = 8153, itemName = "Wildvine", qty = 2 },
+    }
+    _G.GetInboxNumItems = function() return #inboxMock, #inboxMock end
+    _G.GetInboxHeaderInfo = function(idx)
+        local m = inboxMock[idx]
+        if not m then return nil end
+        return nil, nil, m.sender, m.subject, m.money, m.cod, 30, m.hasItem, false, false
+    end
+    _G.GetInboxInvoiceInfo = function() return nil end
+    _G.GetInboxItem = function(idx, slot)
+        local m = inboxMock[idx]
+        if not m or slot ~= 1 then return nil end
+        return m.itemName, m.itemID, 134400, m.qty, 1, true
+    end
+    _G.GetInboxItemLink = function(idx, slot)
+        local m = inboxMock[idx]
+        if not m or slot ~= 1 then return nil end
+        return "|Hitem:" .. tostring(m.itemID) .. "|h[" .. m.itemName .. "]|h"
+    end
+    local snapRet = ns.Capture.ScanMailboxSnapshot(true)
+    eq(snapRet and snapRet.inboxPlayerMoney, 12000, "ScanMailboxSnapshot computes inboxPlayerMoney=12000 excluding COD")
+
+    _G.ReturnInboxItem(1)
+    ns.Capture.OnEvent(nil, "MAIL_FAILED")
+    ns.Capture.OnEvent(nil, "MAIL_SUCCESS")
+    eq(#ns.Store.db.inTransitMail, 0, "MAIL_FAILED clears pendingReturnMail so subsequent MAIL_SUCCESS records nothing")
+
+    _G.ReturnInboxItem(1)
+    ns.Capture.OnEvent(nil, "MAIL_SUCCESS")
+    eq(#ns.Store.db.inTransitMail, 1, "ReturnInboxItem + MAIL_SUCCESS records returned alt mail in inTransitMail")
+    eq(ns.Store.db.inTransitMail[1].toChar, charOrin, "returned mail addressed back to Orin Vale")
+    eq(ns.Store.db.inTransitMail[1].fromChar, charAldric, "returned mail fromChar is Aldric Stone")
+    eq(ns.Store.db.inTransitMail[1].money, 12000, "returned mail preserves 12000c gold")
+    eq(ns.Store.db.inTransitMail[1].items[8153], 5, "returned mail preserves 5x Wildvine")
+
+    _G.ReturnInboxItem(2)
+    ns.Capture.OnEvent(nil, "MAIL_SUCCESS")
+    eq(#ns.Store.db.inTransitMail, 1, "COD mail return does not record internal transit")
+
+    -- 5b. Review #387 fixes: ReturnInboxItem settles incoming transit & inv.mail; live Forever empty-realm ''
+    --     preset key + non-fullScan ReceiveTransitMail alias + pairForIncoming alias + AH_OUTBID/invType==''
+    do
+        -- ReturnInboxItem settles incoming A->B transit money and decrements inv[B].mail before recording B->A
+        ns.Store.db.inTransitMail = {}
+        host.app.charKey = charAldric
+        inv.RecordInTransitMail(charAldric, {}, 12000, clock - 5, charOrin, "Normal-Horde")
+        ns.Store.db.inventory[charAldric] = { econ = "Normal-Horde", bags = {}, mail = { [8153] = 5 }, mailAt = clock, updatedAt = clock }
+        _G.ReturnInboxItem(1)
+        ns.Capture.OnEvent(nil, "MAIL_SUCCESS")
+        eq(#ns.Store.db.inTransitMail, 1, "ReturnInboxItem settles incoming A->B gold and leaves only B->A return entry")
+        eq(ns.Store.db.inTransitMail[1].toChar, charOrin, "surviving entry is B->A addressed to Orin Vale")
+        eq(ns.Store.db.inTransitMail[1].money, 12000, "surviving B->A entry carries 12000c")
+        eq((ns.Store.db.inventory[charAldric].mail or {})[8153], nil, "ReturnInboxItem decrements returned Wildvine from inv[B].mail")
+
+        -- Live Forever empty-realm '' preset key & non-fullScan alias ReceiveTransitMail & pairForIncoming alias
+        ns.Store.db.inTransitMail = {}
+        mockRealm = ""
+        local emptyOrin = "Normal-Horde--Orin Vale"
+        local emptyMira = "Normal-Horde--Mira Frost"
+        host.app.charKey = emptyOrin
+        sendMoney, sendCOD, sendPrice, sendSlots = 9000, 0, 30, {}
+        ns.Capture._SnapshotCompose()
+        _G.SendMail("Mira Frost")
+        ns.Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
+        eq(#ns.Store.db.inTransitMail, 1, "live Forever empty-realm sender sends preset-only mail")
+        eq(ns.Store.db.inTransitMail[1].toChar, emptyMira, "live Forever preset fallback preserves empty realm '' -> Normal-Horde--Mira Frost")
+
+        -- Non-fullScan ReceiveTransitMail resolves alias keys unconditionally
+        ns.Store.db.inTransitMail = {}
+        inv.RecordInTransitMail(charMira, { { itemID = 2447, qty = 2 } }, 0, clock, emptyOrin, "Normal-Horde")
+        local partialRemoved = inv.ReceiveTransitMail(emptyMira, { [2447] = 1 })
+        eq(partialRemoved, 1, "non-fullScan ReceiveTransitMail resolves Normal-Horde-Forever-Mira Frost for Normal-Horde--Mira Frost")
+        eq(ns.Store.db.inTransitMail[1].items[2447], 1, "non-fullScan ReceiveTransitMail leaves 1 remaining item")
+
+        -- Inventory.GetAllItems({ char = emptyMira }) includes alias transit
+        local miraItems = inv.GetAllItems({ char = emptyMira, econ = "Normal-Horde" })
+        local foundMira2447 = false
+        for _, it in ipairs(miraItems) do
+            if it.itemID == 2447 and it.inTransit == 1 then foundMira2447 = true end
+        end
+        check(foundMira2447, "Inventory.GetAllItems({ char = emptyMira }) includes alias inTransit item")
+
+        -- pairForIncoming matches same-econ empty-realm vs Forever alias pair
+        ns.Store.db.stats.transferPairs = {
+            { fromChar = charOrin, toChar = charMira, amount = 8500, at = clock, pairKey = "pair-alias-8500" },
+        }
+        host.app.charKey = emptyMira
+        _G.MerchantMasterDB.chars[emptyOrin] = { name = "Orin Vale", economy = "Normal-Horde" }
+        _G.GetInboxNumItems = function() return 1, 1 end
+        _G.GetInboxHeaderInfo = function() return nil, nil, "Orin Vale", "Alias gold", 8500, 0, 30, 0, false, false end
+        _G.GetInboxInvoiceInfo = function() return nil end
+        _G.GetInboxItem = function() return nil end
+        _G.GetInboxItemLink = function() return nil end
+        cash = 10000
+        ns.Capture._preTakeMail(1)
+        cash = 18500
+        ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+        local matchedAliasPair = false
+        for _, row in ipairs((ns.Store.db.days[ns.Store.DayKey(clock)] or {}).r or {}) do
+            if row.type == "MONEY_TRANSFER" and row.total == 8500 and row.extra and row.extra.pairKey == "pair-alias-8500" then
+                matchedAliasPair = true
+            end
+        end
+        check(matchedAliasPair, "pairForIncoming matches same-econ empty-realm vs Forever alias key")
+
+        -- ScanMailboxSnapshot inboxPlayerMoney excludes AH_OUTBID and sold-subject invType=='' while counting player mail with invType==''
+        local inboxHard = {
+            [1] = { sender = "Auction House", subject = "Outbid on Wildvine", money = 7000, cod = 0, hasItem = 0, invType = nil },
+            [2] = { sender = "Auction House", subject = "Auction successful: Wildvine (5)", money = 4000, cod = 0, hasItem = 0, invType = "" },
+            [3] = { sender = "Orin Vale", subject = "Empty invType alt gold", money = 6000, cod = 0, hasItem = 0, invType = "" },
+        }
+        _G.GetInboxNumItems = function() return #inboxHard, #inboxHard end
+        _G.GetInboxHeaderInfo = function(idx)
+            local m = inboxHard[idx]
+            if not m then return nil end
+            return nil, nil, m.sender, m.subject, m.money, m.cod, 30, m.hasItem, false, false
+        end
+        _G.GetInboxInvoiceInfo = function(idx)
+            local m = inboxHard[idx]
+            return m and m.invType or nil
+        end
+        _G.GetInboxItem = function() return nil end
+        _G.GetInboxItemLink = function() return nil end
+        local snapHard = ns.Capture.ScanMailboxSnapshot(true)
+        eq(snapHard and snapHard.inboxPlayerMoney, 6000, "ScanMailboxSnapshot excludes AH_OUTBID and sold-subject while counting player mail with invType==''")
+    end
+
+    -- 6. MailHelper SendMailGuard calls Capture._SnapshotCompose() before origOnClick and OnAccept
+    do
+        local oldBtn = _G.SendMailMailButton
+        local oldEdit = _G.SendMailNameEditBox
+        local oldDialogs = _G.StaticPopupDialogs
+        local oldShowPopup = _G.StaticPopup_Show
+        local oldHidePopup = _G.StaticPopup_Hide
+        local mhOrder = {}
+        local mhHost = {
+            Analytics = {
+                Capture = {
+                    _SnapshotCompose = function() mhOrder[#mhOrder + 1] = "snapshot" end,
+                },
+            },
+            DetectActiveEconomy = function() return "Normal-Horde" end,
+        }
+        assert(loadfile((((debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./") .. "../MailHelper.lua")))("MerchantMaster", mhHost)
+        local btnScripts = {
+            OnClick = function() mhOrder[#mhOrder + 1] = "origSend" end,
+        }
+        _G.SendMailMailButton = {
+            GetScript = function(_, ev) return btnScripts[ev] end,
+            SetScript = function(_, ev, fn) btnScripts[ev] = fn end,
+        }
+        local recipientText = "Mira Frost"
+        _G.SendMailNameEditBox = { GetText = function() return recipientText end }
+        _G.StaticPopupDialogs = {}
+        local shownPopup
+        _G.StaticPopup_Show = function(name) shownPopup = name end
+        _G.StaticPopup_Hide = function() end
+        sendSlots = { [1] = { name = "Wildvine", id = 8153, qty = 2 } }
+
+        mhHost.MailHelper.InstallSendMailGuard()
+        -- Saved recipient (Mira Frost in mailPresets): direct OnClick runs snapshot then origSend
+        btnScripts.OnClick(_G.SendMailMailButton, "LeftButton")
+        eq(#mhOrder, 2, "MailHelper direct OnClick invokes snapshot and origSend")
+        eq(mhOrder[1], "snapshot", "MailHelper direct OnClick calls _SnapshotCompose BEFORE origOnClick")
+        eq(mhOrder[2], "origSend", "MailHelper direct OnClick invokes origOnClick after _SnapshotCompose")
+
+        -- Unsaved recipient: intercepts with popup, then OnAccept runs snapshot then origSend
+        mhOrder = {}
+        shownPopup = nil
+        recipientText = "Stranger Name"
+        btnScripts.OnClick(_G.SendMailMailButton, "LeftButton")
+        eq(shownPopup, mhHost.MailHelper.UNSAVED_CONFIRM_POPUP, "MailHelper intercepts unsaved recipient with confirm popup")
+        eq(#mhOrder, 0, "MailHelper does not send before popup confirmation")
+        _G.StaticPopupDialogs[mhHost.MailHelper.UNSAVED_CONFIRM_POPUP].OnAccept()
+        eq(#mhOrder, 2, "MailHelper OnAccept invokes snapshot and origSend")
+        eq(mhOrder[1], "snapshot", "MailHelper OnAccept calls _SnapshotCompose BEFORE orig")
+        eq(mhOrder[2], "origSend", "MailHelper OnAccept invokes orig after _SnapshotCompose")
+
+        _G.SendMailMailButton = oldBtn
+        _G.SendMailNameEditBox = oldEdit
+        _G.StaticPopupDialogs = oldDialogs
+        _G.StaticPopup_Show = oldShowPopup
+        _G.StaticPopup_Hide = oldHidePopup
+    end
+
+    _G.MerchantMasterLedgerDB = oldLedger
+    _G.MerchantMasterDB = oldHostDB
+    host.app.charKey = oldCharKey
+    host.app.char = oldAppChar
+    ns.UI = oldUI
+    host.MailHelper = oldMailHelper
+    _G.time = oldTime
+    _G.GetMoney = oldMoney
+    _G.GetRealmName = oldRealm
+    _G.ATTACHMENTS_MAX_SEND = oldAttachSend
+    _G.GetSendMailMoney = oldGetSendMoney
+    _G.GetSendMailCOD = oldGetSendCOD
+    _G.GetSendMailPrice = oldGetSendPrice
+    _G.GetSendMailItem = oldGetSendItem
+    _G.GetSendMailItemLink = oldGetSendLink
+    _G.SendMail = oldSendMail
+    _G.GetInboxNumItems = oldInboxNum
+    _G.GetInboxHeaderInfo = oldInboxHeader
+    _G.GetInboxInvoiceInfo = oldInboxInvoice
+    _G.GetInboxItem = oldInboxItem
+    _G.GetInboxItemLink = oldInboxLink
+    _G.ReturnInboxItem = oldReturnInbox
+    ns.Store.Init()
+end
 print(string.format("PASS: Random-enchant ledger capture (%d total assertions)",assertions))
 print("PASS: Inventory freshness generation")

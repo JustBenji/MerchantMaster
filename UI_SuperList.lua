@@ -4181,8 +4181,18 @@ do
         if not row then return nil end
         local kind=hud.kind or (hud.data and hud.data.kind) or 'recipe'
         local recipe=row.recipe
-        local spellID=row.spellID or (recipe and (recipe.spellID or recipe.recipeID or recipe.id))
         local itemID=row.outputItemID or row.writID or row.crateID or row.itemID or (recipe and recipe.outputItemID)
+        if kind~='recipe' then
+            return {
+                kind=kind,
+                row=nil,
+                key=itemID and ('item:'..tostring(itemID)) or row.key,
+                itemID=itemID,
+                spellID=nil,
+                name=(hud.data and hud.data.title) or row.name,
+            }
+        end
+        local spellID=row.spellID or (recipe and (recipe.spellID or recipe.recipeID or recipe.id))
         return {
             kind=kind,
             row=row,
@@ -4516,6 +4526,15 @@ do
         hud.favButton=place(T.CreatePlateButton(hud,'',25,25,{icon=(T and T.ASSETS and T.ASSETS.icon_star) or 'star',iconSize=13,
             variant='secondary',pill=true,border=true}),hud,484,20,25,25)
         if hud.favButton.SetFrameLevel then hud.favButton:SetFrameLevel(hud:GetFrameLevel()+4) end
+        hud._favTip=function(fav)
+            local kind=(hud and hud.kind) or (hud and hud.data and hud.data.kind)
+            if kind=='item' then
+                return fav and 'Remove Item from Watchlist' or 'Add Item to Watchlist'
+            elseif kind=='recipe' then
+                return fav and 'Remove Recipe from Watchlist' or 'Add Recipe to Watchlist'
+            end
+            return fav and 'Remove from Watchlist' or 'Add to Watchlist'
+        end
         hud.favButton:SetScript('OnClick',function(self)
             local W=ns.Watchlist
             local target=quickLookWatchTarget()
@@ -4525,7 +4544,7 @@ do
             local fav=syncFavButton()
             if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
                 GameTooltip:SetOwner(self,'ANCHOR_TOP')
-                GameTooltip:AddLine(fav and 'Remove from Watchlist' or 'Add to Watchlist',1,0.85,0.25)
+                GameTooltip:AddLine(hud._favTip(fav),1,0.85,0.25)
                 if T and T.LiftTooltip then T.LiftTooltip(GameTooltip) end
                 GameTooltip:Show()
             end
@@ -4534,7 +4553,7 @@ do
             if not GameTooltip then return end
             local fav=syncFavButton()
             GameTooltip:SetOwner(self,'ANCHOR_TOP')
-            GameTooltip:AddLine(fav and 'Remove from Watchlist' or 'Add to Watchlist',1,0.85,0.25)
+            GameTooltip:AddLine(hud._favTip(fav),1,0.85,0.25)
             if T and T.LiftTooltip then T.LiftTooltip(GameTooltip) end
             GameTooltip:Show()
         end)

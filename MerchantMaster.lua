@@ -609,9 +609,32 @@ local function inTransitItemsForTarget(targetKey, targetChar, outByID, outByName
 	local tEcon = (type(targetChar) == "table" and targetChar.economy) or (app.char and app.char.economy) or nil
 	local tRealm = (type(targetChar) == "table" and targetChar.realm) or (GetRealmName and GetRealmName()) or nil
 	local firstKey = (tEcon and tRealm and tFirst and tFirst ~= "") and (tostring(tEcon) .. "-" .. tostring(tRealm) .. "-" .. tostring(tFirst)) or nil
+	local tNameStr = (type(tName) == "string" and tName ~= "" and tName)
+		or (type(targetKey) == "string" and (targetKey:match("%-([^%-]+)$") or targetKey))
+		or nil
+	local tNameLow = tNameStr and (tNameStr:match("^%s*(.-)%s*$") or tNameStr):lower() or nil
+	local tFirstLow = (type(tFirst) == "string" and tFirst ~= "") and tFirst:lower() or nil
+	local tEconKey = tEcon or (type(targetKey) == "string" and targetKey:match("^([^%-]+%-[^%-]+)%-")) or nil
+	local tGuid = type(targetChar) == "table" and targetChar.guid or nil
+	local hostChars = _G.MerchantMasterDB and _G.MerchantMasterDB.chars
 	for _, e in ipairs(list) do
-		if type(e) == "table" and (tonumber(e.expiresAt) or 0) > nowT and (not tEcon or not e.econ or e.econ == tEcon) then
-			if (targetKey and e.toChar == targetKey) or (firstKey and e.toChar == firstKey) then
+		local eTo = type(e) == "table" and e.toChar or nil
+		local eEcon = (type(e) == "table" and e.econ) or (type(eTo) == "string" and eTo:match("^([^%-]+%-[^%-]+)%-")) or nil
+		if type(e) == "table" and (tonumber(e.expiresAt) or 0) > nowT and (not tEconKey or not eEcon or eEcon == tEconKey) then
+			local matched = (targetKey and eTo == targetKey) or (firstKey and eTo == firstKey)
+			if not matched and type(eTo) == "string" and eTo ~= "" and tNameLow then
+				local eShort = (eTo:match("%-([^%-]+)$") or eTo):lower()
+				if eShort == tNameLow then
+					matched = true
+				elseif tFirstLow and eShort == tFirstLow then
+					local eRec = hostChars and hostChars[eTo]
+					local eGuid = type(eRec) == "table" and eRec.guid or nil
+					if not (tGuid and eGuid and tGuid ~= eGuid) then
+						matched = true
+					end
+				end
+			end
+			if matched then
 				local isAHTransit = (e.fromChar == "Auction House")
 				for id, q in pairs(e.items or {}) do
 					local nid = tonumber(id)
@@ -937,6 +960,7 @@ function app.CommitMailboxSnapshot(snapshot)
         analytics.Inventory.ReceiveTransitMail(app.charKey,arrived,{
             snapshotAt=(invSnap and invSnap.mailAt) or nowEpochSafe(),
             fullScan=(snapshot.partial ~= true),
+            inboxPlayerMoney=snapshot.inboxPlayerMoney,
         })
     end
     if changed then
@@ -961,11 +985,12 @@ local function readMailboxOwnership(allowEmpty, allowPartial)
     count=tonumber(count)
     if not count or count<0 or count%1~=0 or (count==0 and (not allowEmpty or (tonumber(total) or 0)>0)) then return end
     local snapshot={names={},items={},itemIDs={},totalInbox=(tonumber(total) or count),visibleInbox=count}
+    local inboxPlayerMoney=0
     local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or tonumber(_G.ATTACHMENTS_MAX) or 16
     if maxAtt<=0 then maxAtt=16 end
     for index=1,count do
-        local _,_,_,subject,money,codAmount,_,hasItem=_G.GetInboxHeaderInfo(index)
-        if secret(subject) or secret(money) or secret(codAmount) or secret(hasItem) or subject==nil or subject=="" or tonumber(codAmount)==nil then
+        local _,_,sender,subject,money,codAmount,_,hasItem=_G.GetInboxHeaderInfo(index)
+        if secret(sender) or secret(subject) or secret(money) or secret(codAmount) or secret(hasItem) or subject==nil or subject=="" or tonumber(codAmount)==nil then
             return nil
         end
         local subjectPending=isRetrievingText(subject)
@@ -973,6 +998,29 @@ local function readMailboxOwnership(allowEmpty, allowPartial)
         if subjectPending then
             if (tonumber(money) or 0)~=0 or tonumber(codAmount)~=0 or not (hasItem==true or (declared and declared>0)) then
                 return nil
+            end
+        end
+        local moneyNum=tonumber(money) or 0
+        if moneyNum>0 and (tonumber(codAmount) or 0)==0 and sender~="Auction House" then
+            local invType=_G.GetInboxInvoiceInfo and _G.GetInboxInvoiceInfo(index)
+            if secret(invType) then return nil end
+            if invType==nil or invType=="" then
+                local subLow=type(subject)=="string" and string.lower(subject) or ""
+                local isAhSubject=(subLow:find("auction successful:",1,true)~=nil) or (subLow:find("outbid",1,true)~=nil)
+                if not isAhSubject and type(_G.AUCTION_SOLD_MAIL_SUBJECT)=="string" then
+                    local soldPfx=_G.AUCTION_SOLD_MAIL_SUBJECT:match("^(.-)%%s")
+                    if soldPfx and soldPfx~="" and subject:sub(1,#soldPfx)==soldPfx then isAhSubject=true end
+                end
+                if not isAhSubject and type(_G.AUCTION_OUTBID_MAIL_SUBJECT)=="string" then
+                    local outPfx=_G.AUCTION_OUTBID_MAIL_SUBJECT:match("^(.-)%%s")
+                    if outPfx and outPfx~="" then
+                        local outLow=string.lower(outPfx):gsub("%s+$","")
+                        if outLow~="" and subLow:find(outLow,1,true) then isAhSubject=true end
+                    end
+                end
+                if not isAhSubject then
+                    inboxPlayerMoney=inboxPlayerMoney+moneyNum
+                end
             end
         end
         if tonumber(codAmount)<=0 then
@@ -1046,6 +1094,7 @@ local function readMailboxOwnership(allowEmpty, allowPartial)
             end
         end
     end
+    snapshot.inboxPlayerMoney=inboxPlayerMoney
     return snapshot
 end
 app.readMailboxOwnership = readMailboxOwnership
@@ -1112,7 +1161,7 @@ local function hookMailboxTake(name)
         end
     end
 end
-for _,name in ipairs({"TakeInboxMoney","AutoLootMailItem","TakeInboxItem"}) do hookMailboxTake(name) end
+for _,name in ipairs({"TakeInboxMoney","AutoLootMailItem","TakeInboxItem","ReturnInboxItem"}) do hookMailboxTake(name) end
 
 local function scanBank()
 	local counts, boundCounts = bagCounts(app.getBankContainers())

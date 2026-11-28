@@ -58,14 +58,22 @@ function Inventory.RecordInTransitMail(toChar, items, money, at, fromChar, econ)
     Inventory.version=Inventory.version+1
     return entry
 end
-function Inventory.ReceiveTransitMail(toChar, items, opts)
-    if not writable() then return 0 end
-    local root = db(); local list = root.inTransitMail or {}; local want = counts(items); local removed = 0; local expired=false
-    local fullScan = type(opts) == "table" and opts.fullScan == true
-    local snapAt = type(opts) == "table" and tonumber(opts.snapshotAt) or now()
-    local aliasMap = type(opts) == "table" and opts.aliasMap or nil
-    local filterFrom = type(opts) == "table" and opts.fromChar or nil
-    if fullScan and not aliasMap and type(canonicalInventoryChars) == "function" then
+local function hasPositiveItems(tbl)
+    if type(tbl) ~= "table" then return false end
+    for _, qty in pairs(tbl) do
+        if (tonumber(qty) or 0) > 0 then return true end
+    end
+    return false
+end
+function Inventory.ReceiveTransitMoney(toChar, amount, fromChar)
+    if not writable() or type(toChar) ~= "string" or toChar == "" then return 0 end
+    local remaining = tonumber(amount) or 0
+    if remaining <= 0 then return 0 end
+    local root = db()
+    local list = root.inTransitMail
+    if type(list) ~= "table" or #list == 0 then return 0 end
+    local aliasMap
+    if type(canonicalInventoryChars) == "function" then
         local raw = { [toChar] = true }
         for _, e in ipairs(list) do
             if e and e.toChar then raw[e.toChar] = true end
@@ -73,33 +81,167 @@ function Inventory.ReceiveTransitMail(toChar, items, opts)
         local _, resolved = canonicalInventoryChars(raw, toChar)
         aliasMap = resolved
     end
+    local canonTarget = (aliasMap and aliasMap[toChar]) or toChar
     local function matchesRecipient(recChar)
-        if recChar == toChar then return true end
-        if aliasMap and recChar and aliasMap[recChar] == toChar then return true end
+        if not recChar then return false end
+        if recChar == toChar or recChar == canonTarget then return true end
+        if aliasMap and (aliasMap[recChar] == toChar or aliasMap[recChar] == canonTarget) then return true end
         return false
     end
+    local ts = now()
+    local cands = {}
+    for idx, e in ipairs(list) do
+        if type(e) == "table" and e.fromChar ~= "Auction House"
+            and matchesRecipient(e.toChar)
+            and (e.expiresAt == nil or (tonumber(e.expiresAt) or 0) > ts)
+            and (tonumber(e.money) or 0) > 0 then
+            cands[#cands + 1] = {
+                idx = idx,
+                entry = e,
+                fromMatch = (fromChar ~= nil and e.fromChar == fromChar) and 1 or 0,
+                sentAt = tonumber(e.sentAt) or 0,
+            }
+        end
+    end
+    if #cands == 0 then return 0 end
+    table.sort(cands, function(a, b)
+        if a.fromMatch ~= b.fromMatch then return a.fromMatch > b.fromMatch end
+        if a.sentAt ~= b.sentAt then return a.sentAt < b.sentAt end
+        return a.idx < b.idx
+    end)
+    local settled = 0
+    local touched = {}
+    for _, c in ipairs(cands) do
+        if remaining <= 0 then break end
+        local e = c.entry
+        local avail = tonumber(e.money) or 0
+        local take = math.min(remaining, avail)
+        if take > 0 then
+            e.money = avail - take
+            remaining = remaining - take
+            settled = settled + take
+            touched[e] = true
+        end
+    end
+    local removedCount = 0
     for i = #list, 1, -1 do
         local e = list[i]
-        if matchesRecipient(e.toChar) and (not filterFrom or e.fromChar == filterFrom) then
-            local sentAt = tonumber(e.sentAt) or 0
-            local retireFull = fullScan and (
-                (e.fromChar ~= "Auction House" and sentAt <= snapAt)
-                or (e.fromChar == "Auction House" and sentAt > 0 and (snapAt - sentAt) >= 3600)
-            )
-            if not items or retireFull then
-                table.remove(list, i); removed = removed + 1
-            else
-                for id, qty in pairs(want) do
-                    local n = math.min(qty, (e.items and e.items[id]) or 0)
-                    if n > 0 then e.items[id] = e.items[id] - n; want[id] = qty - n; removed = removed + n end
-                end
-                local remaining = false
-                for _, qty in pairs(e.items or {}) do if qty > 0 then remaining = true; break end end
-                if not remaining then table.remove(list, i) end
-            end
-        elseif (tonumber(e.expiresAt) or 0) <= now() then table.remove(list, i); expired=true end
+        if touched[e] and (tonumber(e.money) or 0) <= 0 and not hasPositiveItems(e.items) then
+            table.remove(list, i)
+            removedCount = removedCount + 1
+        end
     end
-    if removed>0 or expired then Inventory.version=Inventory.version+1 end
+    if settled > 0 or removedCount > 0 then Inventory.version = Inventory.version + 1 end
+    return settled
+end
+function Inventory.ReceiveTransitMail(toChar, items, opts)
+    if not writable() then return 0 end
+    local root = db(); local list = root.inTransitMail or {}; local want = counts(items); local removed = 0; local expired = false; local changed = false
+    local fullScan = type(opts) == "table" and opts.fullScan == true
+    local snapAt = type(opts) == "table" and tonumber(opts.snapshotAt) or now()
+    local aliasMap = type(opts) == "table" and opts.aliasMap or nil
+    local filterFrom = type(opts) == "table" and opts.fromChar or nil
+    local hasInboxMoney = type(opts) == "table" and opts.inboxPlayerMoney ~= nil
+    local inboxMoney = hasInboxMoney and math.max(0, tonumber(opts.inboxPlayerMoney) or 0) or nil
+    if not aliasMap and type(canonicalInventoryChars) == "function" then
+        local raw = { [toChar] = true }
+        for _, e in ipairs(list) do
+            if e and e.toChar then raw[e.toChar] = true end
+        end
+        local _, resolved = canonicalInventoryChars(raw, toChar)
+        aliasMap = resolved
+    end
+    local canonTarget = (aliasMap and aliasMap[toChar]) or toChar
+    local function matchesRecipient(recChar)
+        if not recChar then return false end
+        if recChar == toChar or recChar == canonTarget then return true end
+        if aliasMap and (aliasMap[recChar] == toChar or aliasMap[recChar] == canonTarget) then return true end
+        return false
+    end
+    local ts = now()
+    for i = #list, 1, -1 do
+        local e = list[i]
+        if e.expiresAt ~= nil and (tonumber(e.expiresAt) or 0) <= ts then
+            table.remove(list, i); expired = true
+        elseif matchesRecipient(e.toChar) and (not filterFrom or e.fromChar == filterFrom) then
+            local sentAt = tonumber(e.sentAt) or 0
+            local isAH = (e.fromChar == "Auction House")
+            if fullScan and hasInboxMoney and not isAH and sentAt <= snapAt then
+                if hasPositiveItems(e.items) then
+                    e.items = {}
+                    changed = true
+                else
+                    e.items = {}
+                end
+                local em = tonumber(e.money) or 0
+                if em > 0 and inboxMoney <= 0 then
+                    e.money = 0
+                    changed = true
+                end
+                if not hasPositiveItems(e.items) and (tonumber(e.money) or 0) <= 0 then
+                    table.remove(list, i); removed = removed + 1
+                end
+            else
+                local retireFull = fullScan and (
+                    (not isAH and sentAt <= snapAt)
+                    or (isAH and sentAt > 0 and (snapAt - sentAt) >= 3600)
+                )
+                if not items or retireFull then
+                    table.remove(list, i); removed = removed + 1
+                else
+                    for id, qty in pairs(want) do
+                        local n = math.min(qty, (e.items and e.items[id]) or 0)
+                        if n > 0 then e.items[id] = e.items[id] - n; want[id] = qty - n; removed = removed + n end
+                    end
+                    if not hasPositiveItems(e.items) and (tonumber(e.money) or 0) <= 0 then
+                        table.remove(list, i)
+                    end
+                end
+            end
+        end
+    end
+    if fullScan and hasInboxMoney and inboxMoney > 0 then
+        local survivors = {}
+        local totalMoney = 0
+        for idx, e in ipairs(list) do
+            if type(e) == "table" and e.fromChar ~= "Auction House"
+                and matchesRecipient(e.toChar)
+                and (not filterFrom or e.fromChar == filterFrom)
+                and (tonumber(e.sentAt) or 0) <= snapAt
+                and (tonumber(e.money) or 0) > 0 then
+                local em = tonumber(e.money) or 0
+                totalMoney = totalMoney + em
+                survivors[#survivors + 1] = { idx = idx, entry = e, sentAt = tonumber(e.sentAt) or 0 }
+            end
+        end
+        local excess = totalMoney - inboxMoney
+        if excess > 0 then
+            table.sort(survivors, function(a, b)
+                if a.sentAt ~= b.sentAt then return a.sentAt < b.sentAt end
+                return a.idx < b.idx
+            end)
+            local trimmedEntries = {}
+            for _, s in ipairs(survivors) do
+                if excess <= 0 then break end
+                local e = s.entry
+                local em = tonumber(e.money) or 0
+                local cut = math.min(excess, em)
+                if cut > 0 then
+                    e.money = em - cut
+                    excess = excess - cut
+                    changed = true
+                    trimmedEntries[e] = true
+                end
+            end
+            for i = #list, 1, -1 do
+                local e = list[i]
+                if trimmedEntries[e] and (tonumber(e.money) or 0) <= 0 and not hasPositiveItems(e.items) then
+                    table.remove(list, i); removed = removed + 1
+                end
+            end
+        end
+    end
+    if removed > 0 or expired or changed then Inventory.version = Inventory.version + 1 end
     return removed
 end
 local function charEconomy(char)
@@ -628,20 +770,32 @@ function Inventory.GetItemBreakdown(itemID, econFilter)
 end
 function Inventory.GetAllItems(filters)
     filters=filters or {}; local ids={}; local root=db(); local invs=root.inventory or {}; local hostChars=_G.MerchantMasterDB and _G.MerchantMasterDB.chars or {}
-    local allowedChars=nil
-    if not filters.char then
+    local allowedChars, aliasMap = nil, nil
+    do
         local rawChars={}
         for c in pairs(invs) do rawChars[c]=true end
         for c in pairs(hostChars) do rawChars[c]=true end
-        allowedChars=canonicalInventoryChars(rawChars)
+        for _, pending in ipairs(root.inTransitMail or {}) do
+            if type(pending)=="table" and pending.toChar then rawChars[pending.toChar]=true end
+        end
+        if filters.char then rawChars[filters.char]=true end
+        local canonSet, resolved = canonicalInventoryChars(rawChars, filters.char)
+        aliasMap = resolved
+        if not filters.char then allowedChars = canonSet end
+    end
+    local filterCanon = filters.char and ((aliasMap and aliasMap[filters.char]) or filters.char) or nil
+    local function matchesFilterChar(c)
+        if not filters.char then return true end
+        if c == filters.char or c == filterCanon then return true end
+        return aliasMap and (aliasMap[c] == filters.char or aliasMap[c] == filterCanon) or false
     end
     local function gather(t) for id, qty in pairs(type(t)=="table" and t or {}) do if tonumber(id) and (tonumber(qty) or 0)>0 then ids[tonumber(id)]=true end end end
-    for char, inv in pairs(invs) do if (not allowedChars or allowedChars[char]) and (not filters.econ or inv.econ==filters.econ) and (not filters.char or filters.char==char) then for _, k in ipairs({"bags","bank","mail","gear"}) do gather(inv[k]) end end end
-    if filters.includeOffline ~= false then for char in pairs(hostChars) do if (not allowedChars or allowedChars[char]) and (not filters.char or filters.char==char) then local old=legacySnapshot(char,charEconomy(char)); if old then for _,k in ipairs({"bags","bank","mail","gear"}) do gather(old[k]) end end end end end
-    for char in pairs(root.lots or {}) do if not filters.char or filters.char==char then for id in pairs(root.lots[char]) do ids[tonumber(id)]=true end end end
-    for _, pending in ipairs(root.inTransitMail or {}) do if (not filters.char or pending.toChar==filters.char) and (not filters.econ or pending.econ==filters.econ) then for id in pairs(pending.items or {}) do ids[tonumber(id)]=true end end end
+    for char, inv in pairs(invs) do if (not allowedChars or allowedChars[char]) and (not filters.econ or inv.econ==filters.econ) and matchesFilterChar(char) then for _, k in ipairs({"bags","bank","mail","gear"}) do gather(inv[k]) end end end
+    if filters.includeOffline ~= false then for char in pairs(hostChars) do if (not allowedChars or allowedChars[char]) and matchesFilterChar(char) then local old=legacySnapshot(char,charEconomy(char)); if old then for _,k in ipairs({"bags","bank","mail","gear"}) do gather(old[k]) end end end end end
+    for char in pairs(root.lots or {}) do if matchesFilterChar(char) then for id in pairs(root.lots[char]) do ids[tonumber(id)]=true end end end
+    for _, pending in ipairs(root.inTransitMail or {}) do if matchesFilterChar(pending.toChar) and (not filters.econ or pending.econ==filters.econ) then for id in pairs(pending.items or {}) do ids[tonumber(id)]=true end end end
     for _, guild in pairs(root.guildInventory or {}) do if not filters.econ or guild.econ==filters.econ then for id in pairs(guild.tabItems or {}) do ids[tonumber(id)]=true end end end
-    local out={}; for id in pairs(ids) do local d=Inventory.GetItemBreakdown(id,filters.econ); if filters.char and d then local kept={}; for _,b in ipairs(d.byChar) do if b.char==filters.char then kept[#kept+1]=b end end; d.byChar=kept; d.bags=0; d.bank=0; d.mail=0; d.inTransit=0; d.ah=0; d.gear=0; for _,b in ipairs(kept) do for _,k in ipairs({"bags","bank","mail","inTransit","ah","gear"}) do d[k]=d[k]+b[k] end end; d.total=d.bags+d.bank+d.mail+d.inTransit+d.ah+d.gear end; if filters.char and d then d.guild=0 end; if d and d.total>0 then
+    local out={}; for id in pairs(ids) do local d=Inventory.GetItemBreakdown(id,filters.econ); if filters.char and d then local kept={}; for _,b in ipairs(d.byChar) do if matchesFilterChar(b.char) then kept[#kept+1]=b end end; d.byChar=kept; d.bags=0; d.bank=0; d.mail=0; d.inTransit=0; d.ah=0; d.gear=0; for _,b in ipairs(kept) do for _,k in ipairs({"bags","bank","mail","inTransit","ah","gear"}) do d[k]=d[k]+b[k] end end; d.total=d.bags+d.bank+d.mail+d.inTransit+d.ah+d.gear end; if filters.char and d then d.guild=0 end; if d and d.total>0 then
         local name; local h=host
         if h and h.ItemName then local ok,v=pcall(h.ItemName,id); if ok and safe(v) then name=v end end
         name=name or ("Item #"..id); if not filters.search or name:lower():find(tostring(filters.search):lower(),1,true) then local updatedAt=0; for _,b in ipairs(d.byChar) do updatedAt=math.max(updatedAt,b.updatedAt or 0) end; out[#out+1]={itemID=id,name=name,bags=d.bags,bank=d.bank,mail=d.mail,inTransit=d.inTransit,ah=d.ah,gear=d.gear,guild=d.guild,total=d.total,byChar=d.byChar,updatedAt=updatedAt,guildUpdatedAt=d.guildUpdatedAt} end
@@ -657,6 +811,22 @@ end
 
 -- Portfolio Audit & Sync Engine (scoped to consume 0 top-level locals)
 do
+    local function buildTransitAliasMatcher(root, targetChar)
+        if type(canonicalInventoryChars) ~= "function" then
+            return function(c) return c == targetChar end
+        end
+        local raw = { [targetChar] = true }
+        for _, tr in ipairs(root.inTransitMail or {}) do
+            if type(tr) == "table" and tr.toChar then raw[tr.toChar] = true end
+        end
+        local _, aliasMap = canonicalInventoryChars(raw, targetChar)
+        local canonTarget = (aliasMap and aliasMap[targetChar]) or targetChar
+        return function(c)
+            if not c then return false end
+            if c == targetChar or c == canonTarget then return true end
+            return aliasMap and (aliasMap[c] == targetChar or aliasMap[c] == canonTarget) or false
+        end
+    end
     local function itemNameOf(id, fallback)
         if type(fallback) == "string" and fallback ~= "" then return fallback end
         local n = tonumber(id)
@@ -1253,10 +1423,11 @@ do
                 })
             end
         end
+        local matchesTransitChar = buildTransitAliasMatcher(root, char)
         for _, tr in ipairs(root.inTransitMail or {}) do
             if type(tr) == "table" and (not tr.econ or tr.econ == econ) then
                 local expired = (tonumber(tr.expiresAt) or 0) <= ts
-                local stuckAfterMail = tr.toChar == char and invSnap and (tonumber(invSnap.mailAt) or 0) > (tonumber(tr.sentAt) or 0)
+                local stuckAfterMail = matchesTransitChar(tr.toChar) and invSnap and (tonumber(invSnap.mailAt) or 0) > (tonumber(tr.sentAt) or 0)
                 if expired or stuckAfterMail then
                     for id, qty in pairs(tr.items or {}) do
                         if (tonumber(qty) or 0) > 0 then
@@ -1599,10 +1770,11 @@ do
         if opts.pruneTransit ~= false and type(root.inTransitMail) == "table" then
             local prunedTransit = 0
             local invSnap = root.inventory and root.inventory[char]
+            local matchesTransitChar = buildTransitAliasMatcher(root, char)
             for i = #root.inTransitMail, 1, -1 do
                 local tr = root.inTransitMail[i]
                 local expired = type(tr) == "table" and (tonumber(tr.expiresAt) or 0) <= ts
-                local stuck = type(tr) == "table" and tr.toChar == char and invSnap and (tonumber(invSnap.mailAt) or 0) > (tonumber(tr.sentAt) or 0)
+                local stuck = type(tr) == "table" and matchesTransitChar(tr.toChar) and invSnap and (tonumber(invSnap.mailAt) or 0) > (tonumber(tr.sentAt) or 0)
                 if expired then
                     table.remove(root.inTransitMail, i)
                     prunedTransit = prunedTransit + 1
@@ -1613,7 +1785,7 @@ do
                             anyStillInMail = true; break
                         end
                     end
-                    if not anyStillInMail then
+                    if not anyStillInMail and (tonumber(tr.money) or 0) <= 0 then
                         table.remove(root.inTransitMail, i)
                         prunedTransit = prunedTransit + 1
                     end

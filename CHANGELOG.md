@@ -2,6 +2,12 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.4.1] - 2026-11-28
+
+*   **Internal Alt-to-Alt Mail in Portfolio & Wealth:** Items and gold mailed between your own characters (including saved **Mail Recipients** and returned alt mail via `ReturnInboxItem`) stay tracked under Portfolio Mail and Liquid Gold until the recipient opens their mailbox, with exact wealth conservation and zero double-counting.
+*   **Deep Analysis Full-Width Initial Open:** Fixed first-open viewport sizing so **Deep Analysis** cards, 24h/7d trend charts, and heatmap timing drawers render across the full window width on 1440p and wide displays without needing to navigate back and forth.
+*   **Watchlist Recipe vs Standalone Item Separation:** Starring a craftable item from **All Items** now tracks the standalone item (market price, AH deals, and buy dips), while starring from recipes tracks the recipe (craft cost and net profit), so both can coexist and be searched by output item name.
+
 ## [3.4.0] - 2026-11-28
 
 *   **Goblin Baron Visual Overhaul & Smooth Charts:** Polished window chrome, typography, button skins, subtle micro-animations, smooth monotone price/profit curves with area gradients, 7x24 heatmaps, full-height sidebar vignette with gold section dividers, translucent Auction House scan halo, streamlined 6-tab Console layout, and compact tooltips by default.

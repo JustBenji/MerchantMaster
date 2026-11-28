@@ -2832,6 +2832,393 @@ test("Store.ListAmbiguousCharKeys & Store.MergeCharKey('The', 'The Endboss') res
 	Model.Invalidate()
 end)
 
+test("v3.4.1 Mail Transit End-to-End Portfolio & Wealth Conservation (existing alt + preset-only alt + mailbox settlement)", function()
+	local oldLedger = _G.MerchantMasterLedgerDB
+	local oldHostDB = _G.MerchantMasterDB
+	local oldCharKey = host.app.charKey
+	local oldAppChar = host.app.char
+	local oldScanGear = host.app.scanGear
+	local oldMoney = _G.GetMoney
+	local oldRealm = _G.GetRealmName
+	local oldGetMarket = host.GetItemMarketPrice
+	local oldGetVendor = host.GetVendorSellPrice
+	local oldIsSellable = host.IsItemSellable
+	local oldSendMoney = _G.GetSendMailMoney
+	local oldSendCOD = _G.GetSendMailCOD
+	local oldSendPrice = _G.GetSendMailPrice
+	local oldSendItem = _G.GetSendMailItem
+	local oldSendLink = _G.GetSendMailItemLink
+	local oldSendMail = _G.SendMail
+	local oldInboxNum = _G.GetInboxNumItems
+	local oldInboxHeader = _G.GetInboxHeaderInfo
+	local oldInboxInvoice = _G.GetInboxInvoiceInfo
+	local oldInboxItem = _G.GetInboxItem
+	local oldInboxLink = _G.GetInboxItemLink
+	local oldAttachSend = _G.ATTACHMENTS_MAX_SEND
+	local oldAttachRecv = _G.ATTACHMENTS_MAX_RECEIVE
+
+	local charA = "Normal-Horde-Forever-Orin Vale"
+	local charB = "Normal-Horde-Forever-Aldric Stone"
+	local charC = "Normal-Horde-Forever-Mira Frost"
+	local yday = Store.DayKey(mockNow - 86400)
+	local today = Store.DayKey(mockNow)
+
+	local curMoney = 100000
+	_G.GetMoney = function() return curMoney end
+	_G.GetRealmName = function() return "" end
+	_G.ATTACHMENTS_MAX_SEND = 12
+	_G.ATTACHMENTS_MAX_RECEIVE = 16
+	host.app.scanGear = nil
+
+	host.GetItemMarketPrice = function(id)
+		if id == 2447 then return 500, "Saved AH" end
+		return nil, nil
+	end
+	host.GetVendorSellPrice = function(id)
+		if id == 2447 then return 10 end
+		return 0
+	end
+	host.IsItemSellable = function() return true end
+
+	_G.MerchantMasterLedgerDB = { schema = 1 }
+	_G.MerchantMasterDB = {
+		economy = "Normal-Horde",
+		itemIDs = { ["Peacebloom"] = 2447 },
+		chars = {
+			[charA] = { name = "Orin Vale", economy = "Normal-Horde", faction = "Horde", bags = { ["Peacebloom"] = 10 }, bank = {}, mail = {}, gear = {} },
+			[charB] = { name = "Aldric Stone", economy = "Normal-Horde", faction = "Horde", bags = { ["Peacebloom"] = 2 }, bank = {}, mail = {}, gear = {} },
+		},
+		mailPresets = {
+			byEcon = {
+				["Normal-Horde"] = { bank = "Mira Frost" },
+			},
+		},
+	}
+	Store.Init()
+
+	-- Seed yesterday + today baseline snaps: A = 100000g + 5000 items = 105000; B = 20000g + 1000 items = 21000 -> Total 126000
+	host.app.charKey = charA
+	host.app.char = _G.MerchantMasterDB.chars[charA]
+	host.app.cachedBagCounts = { ["Peacebloom"] = 10 }
+	host.app.cachedBagCountsByID = { [2447] = 10 }
+	Store.SaveSnapshot(charA, yday, { gold = 100000, items = 5000, bags = 5000, bank = 0, mail = 0, gear = 0, listed = 0, econ = "Normal-Horde" })
+	Store.SaveSnapshot(charB, yday, { gold = 20000, items = 1000, bags = 1000, bank = 0, mail = 0, gear = 0, listed = 0, econ = "Normal-Horde" }, {
+		at = mockNow - 86400,
+		econ = "Normal-Horde",
+		cats = {
+			bags = { { id = 2447, name = "Peacebloom", qty = 2, unit = 500, total = 1000, basis = "Saved AH" } },
+			bank = {}, mail = {}, gear = {}, listed = {},
+		},
+	})
+	Capture._snapshotSignature = nil
+	Capture.QueueWealthSnapshot({ sync = true, force = true })
+
+	-- Also seed a <1h Auction House purchase that must NEVER inflate Portfolio or Overview
+	analytics.Inventory.RecordInTransitMail(charB, { { itemID = 2447, qty = 99 } }, 0, mockNow - 600, "Auction House", "Normal-Horde")
+
+	local ok, err = pcall(function()
+		Model.Invalidate()
+		local basePort = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
+		local baseOver = Model.Compute("overview", { char = "all", econ = "Normal-Horde", period = "7d" })
+		check(basePort.latestTotal == 126000, "baseline portfolio excludes <1h AH transit and totals 126000c, got " .. tostring(basePort.latestTotal))
+		check(baseOver.kpis.wealthChange == 0, "baseline overview wealthChange == 0, got " .. tostring(baseOver.kpis.wealthChange))
+
+		-- Setup SendMail compose mocks
+		local sMoney, sCOD, sPrice, sSlots = 0, 0, 30, {}
+		_G.GetSendMailMoney = function() return sMoney end
+		_G.GetSendMailCOD = function() return sCOD end
+		_G.GetSendMailPrice = function() return sPrice end
+		_G.GetSendMailItem = function(slot)
+			local s = sSlots[slot]
+			if not s then return nil end
+			return s.name, s.id, 134400, s.qty
+		end
+		_G.GetSendMailItemLink = function(slot)
+			local s = sSlots[slot]
+			if not s then return nil end
+			return "|Hitem:" .. tostring(s.id) .. "|h[" .. s.name .. "]|h"
+		end
+		_G.SendMail = function()
+			sMoney, sCOD, sPrice, sSlots = 0, 0, 0, {}
+		end
+		Capture.InstallHooks()
+
+		-- Step 1: Orin Vale sends 4x Peacebloom (2000c) + 30000c gold (postage 30c) to existing alt Aldric Stone
+		sMoney, sCOD, sPrice = 30000, 0, 30
+		sSlots = { [1] = { name = "Peacebloom", id = 2447, qty = 4 } }
+		Capture._SnapshotCompose()
+		curMoney = curMoney - 30000 - 30 -- 69970
+		_G.SendMail("Aldric Stone")
+		fire("MAIL_SEND_SUCCESS")
+
+		local p1 = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
+		local o1 = Model.Compute("overview", { char = "all", econ = "Normal-Horde", period = "7d" })
+		local byChar1, cat1 = {}, {}
+		for _, bc in ipairs(p1.byChar) do byChar1[bc.char] = bc end
+		for _, c in ipairs(p1.categories) do cat1[c.catKey] = c end
+		check(byChar1[charA].gold == 69970 and byChar1[charA].bags == 3000,
+			"Orin Vale gold=69970 and bags=3000 after send to Aldric Stone, got gold=" .. tostring(byChar1[charA] and byChar1[charA].gold) .. " bags=" .. tostring(byChar1[charA] and byChar1[charA].bags) .. " transitCount=" .. tostring(#(_G.MerchantMasterLedgerDB.inTransitMail or {})))
+		check(byChar1[charB].gold == 50000 and byChar1[charB].mail == 2000 and byChar1[charB].total == 53000,
+			"Aldric Stone gains 30000c gold + 2000c mail in transit (total=53000), got gold=" .. tostring(byChar1[charB].gold) .. " mail=" .. tostring(byChar1[charB].mail))
+		local foundBGoldRow, foundBMailRow = false, false
+		for _, r in ipairs(cat1.gold.items) do
+			if r.char == charB and r.basis == "In-Transit Mail" and r.isGoldRow and r.total == 30000 and r.name:find("(In Mail)", 1, true) then
+				foundBGoldRow = true
+			end
+		end
+		for _, r in ipairs(cat1.mail.items) do
+			if r.char == charB and r.itemID == 2447 and r.basis == "In-Transit Mail" and r.inTransit == true and r.total == 2000 then
+				foundBMailRow = true
+			end
+		end
+		check(foundBGoldRow, "Liquid Gold shows Aldric Stone (In Mail) child row with In-Transit Mail basis")
+		check(foundBMailRow, "Mail shows Aldric Stone 4x Peacebloom with In-Transit Mail basis and inTransit=true")
+		check(p1.latestTotal == 125970 and p1.series[#p1.series].total == 125970,
+			"Portfolio total conserved to exact copper (-30c postage): got " .. tostring(p1.latestTotal))
+		check(o1.kpis.wealthChange == -30,
+			"Overview wealthChange conserved to exact -30c postage: got " .. tostring(o1.kpis.wealthChange))
+
+		-- Step 2: Orin Vale sends 2x Peacebloom (1000c) + 10000c gold (postage 30c) to preset-only never-logged-in Mira Frost
+		sMoney, sCOD, sPrice = 10000, 0, 30
+		sSlots = { [1] = { name = "Peacebloom", id = 2447, qty = 2 } }
+		Capture._SnapshotCompose()
+		curMoney = curMoney - 10000 - 30 -- 59940
+		_G.SendMail("Mira Frost")
+		fire("MAIL_SEND_SUCCESS")
+
+		local p2 = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
+		local o2 = Model.Compute("overview", { char = "all", econ = "Normal-Horde", period = "7d" })
+		local byChar2, cat2 = {}, {}
+		for _, bc in ipairs(p2.byChar) do byChar2[bc.char] = bc end
+		for _, c in ipairs(p2.categories) do cat2[c.catKey] = c end
+		check(byChar2[charC] ~= nil and byChar2[charC].gold == 10000 and byChar2[charC].mail == 1000 and byChar2[charC].total == 11000,
+			"preset-only never-logged-in Mira Frost appears in Portfolio with gold=10000, mail=1000, total=11000")
+		local foundCGoldRow, foundCMailRow = false, false
+		for _, r in ipairs(cat2.gold.items) do
+			if r.char == charC and r.basis == "In-Transit Mail" and r.isGoldRow and r.total == 10000 and r.name:find("(In Mail)", 1, true) then
+				foundCGoldRow = true
+			end
+		end
+		for _, r in ipairs(cat2.mail.items) do
+			if r.char == charC and r.itemID == 2447 and r.basis == "In-Transit Mail" and r.inTransit == true and r.total == 1000 then
+				foundCMailRow = true
+			end
+		end
+		check(foundCGoldRow and foundCMailRow, "Mira Frost shows both (In Mail) gold row and In-Transit Mail item row")
+		check(p2.latestTotal == 125940 and p2.series[#p2.series].total == 125940,
+			"Portfolio total conserved after preset-only alt send (-60c total postage): got " .. tostring(p2.latestTotal))
+		check(o2.kpis.wealthChange == -60,
+			"Overview wealthChange conserved to exact -60c postage: got " .. tostring(o2.kpis.wealthChange))
+
+		-- Verify isRevalued == false path (Capture.ValueWealthItem unavailable) also preserves transitMailVal & transitGold
+		local savedValFn = Capture.ValueWealthItem
+		Capture.ValueWealthItem = nil
+		Model.Invalidate()
+		local pNoReval = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
+		Capture.ValueWealthItem = savedValFn
+		Model.Invalidate()
+		check(pNoReval.latestMail == 3000 and pNoReval.latestTotal == 125940 and pNoReval.series[#pNoReval.series].total == 125940,
+			"isRevalued==false path preserves latestMail=3000 and latestTotal=125940, got mail=" .. tostring(pNoReval.latestMail) .. " total=" .. tostring(pNoReval.latestTotal))
+
+		-- Step 3: Aldric Stone logs in and opens mailbox (4x Peacebloom + 30000c player mail + 5000c AH seller invoice)
+		advanceTime(5)
+		host.app.charKey = charB
+		host.app.char = _G.MerchantMasterDB.chars[charB]
+		curMoney = 20000
+		local bInbox = {
+			[1] = { sender = "Orin Vale", subject = "Supplies", money = 30000, cod = 0, hasItem = 1, invoice = nil, itemName = "Peacebloom", itemID = 2447, qty = 4 },
+			[2] = { sender = "Auction House", subject = "Auction successful: Peacebloom (10)", money = 5000, cod = 0, hasItem = 0, invoice = "seller" },
+		}
+		_G.GetInboxNumItems = function() return #bInbox, #bInbox end
+		_G.GetInboxHeaderInfo = function(idx)
+			local m = bInbox[idx]
+			if not m then return nil end
+			return nil, nil, m.sender, m.subject, m.money, m.cod, 30, m.hasItem, false, false
+		end
+		_G.GetInboxInvoiceInfo = function(idx)
+			local m = bInbox[idx]
+			if not m or not m.invoice then return nil end
+			return m.invoice, "Peacebloom", "BuyerOne", 5000, 5000, 0, 250, 0, 0, 0, 10
+		end
+		_G.GetInboxItem = function(idx, slot)
+			local m = bInbox[idx]
+			if not m or not m.itemID or slot ~= 1 then return nil end
+			return m.itemName, m.itemID, 134400, m.qty, 1, true
+		end
+		_G.GetInboxItemLink = function(idx, slot)
+			local m = bInbox[idx]
+			if not m or not m.itemID or slot ~= 1 then return nil end
+			return "|Hitem:" .. tostring(m.itemID) .. "|h[" .. m.itemName .. "]|h"
+		end
+
+		local mailSnap = host.app.readMailboxOwnership(true, false)
+		check(mailSnap ~= nil and mailSnap.inboxPlayerMoney == 30000,
+			"readMailboxOwnership computes inboxPlayerMoney=30000 excluding 5000c AH seller invoice")
+		host.app.CommitMailboxSnapshot(mailSnap)
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+
+		local p3 = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
+		local o3 = Model.Compute("overview", { char = "all", econ = "Normal-Horde", period = "7d" })
+		local byChar3 = {}
+		for _, bc in ipairs(p3.byChar) do byChar3[bc.char] = bc end
+		check(byChar3[charB].mail == 2000, "Aldric Stone opening mailbox has zero item double-count (mail==2000), got " .. tostring(byChar3[charB].mail))
+		check(byChar3[charB].gold == 50000, "Aldric Stone retains 30000c unlooted alt gold until TakeInboxMoney (gold==50000), got " .. tostring(byChar3[charB].gold))
+		check(p3.latestTotal == 125940 and o3.kpis.wealthChange == -60,
+			"Total wealth conserved when Aldric Stone opens mailbox before looting gold")
+
+		-- Step 4: Aldric Stone loots the 30000c gold from Orin Vale -> inTransitMail settles cleanly
+		advanceTime(2)
+		Capture._preTakeMail(1)
+		bInbox[1].money = 0
+		curMoney = 50000
+		fire("PLAYER_MONEY")
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+
+		local bTransitLeft = 0
+		for _, e in ipairs(_G.MerchantMasterLedgerDB.inTransitMail or {}) do
+			if e.toChar == charB and e.fromChar ~= "Auction House" then bTransitLeft = bTransitLeft + 1 end
+		end
+		check(bTransitLeft == 0, "Aldric Stone non-AH inTransitMail settles completely after gold loot")
+
+		local p4 = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
+		local o4 = Model.Compute("overview", { char = "all", econ = "Normal-Horde", period = "7d" })
+		local byChar4, cat4 = {}, {}
+		for _, bc in ipairs(p4.byChar) do byChar4[bc.char] = bc end
+		for _, c in ipairs(p4.categories) do cat4[c.catKey] = c end
+		local bHasInMailGold = false
+		for _, r in ipairs(cat4.gold.items) do
+			if r.char == charB and r.basis == "In-Transit Mail" then bHasInMailGold = true end
+		end
+		check(not bHasInMailGold, "Aldric Stone (In Mail) gold row disappears once gold is looted")
+		check(byChar4[charB].gold == 50000 and byChar4[charB].mail == 2000 and byChar4[charB].total == 53000,
+			"Aldric Stone post-loot totals stay exact (gold=50000, mail=2000, total=53000)")
+		check(p4.latestTotal == 125940 and o4.kpis.wealthChange == -60,
+			"Final total wealth and Overview wealthChange remain strictly conserved (-60c postage)")
+
+		-- Step 5 (Review #387 P1 #1 & P2 #3): ReturnInboxItem + MAIL_SUCCESS with extra cash mail + AH_OUTBID/invType==''
+		advanceTime(5)
+		host.app.charKey = charA
+		host.app.char = _G.MerchantMasterDB.chars[charA]
+		curMoney = 59940
+		sMoney, sCOD, sPrice = 12000, 0, 30
+		sSlots = { [1] = { name = "Peacebloom", id = 2447, qty = 2 } }
+		Capture._SnapshotCompose()
+		curMoney = curMoney - 12000 - 30 -- 47910
+		_G.SendMail("Aldric Stone")
+		fire("MAIL_SEND_SUCCESS")
+		-- Total now 125940 - 30 = 125910
+
+		advanceTime(3)
+		host.app.charKey = charB
+		host.app.char = _G.MerchantMasterDB.chars[charB]
+		curMoney = 50000
+		local retInbox = {
+			[1] = { sender = "Orin Vale", subject = "Return Test", money = 12000, cod = 0, hasItem = 1, invoice = "", itemName = "Peacebloom", itemID = 2447, qty = 2 },
+			[2] = { sender = "Aldric Friend", subject = "Extra Cash", money = 15000, cod = 0, hasItem = 0, invoice = "" },
+			[3] = { sender = "Auction House", subject = "Outbid on Peacebloom", money = 7000, cod = 0, hasItem = 0, invoice = nil },
+			[4] = { sender = "Auction House", subject = "Auction successful: Peacebloom (4)", money = 4000, cod = 0, hasItem = 0, invoice = "" },
+			[5] = { sender = "Orin Vale", subject = "Earlier Supplies", money = 0, cod = 0, hasItem = 1, invoice = nil, itemName = "Peacebloom", itemID = 2447, qty = 4 },
+		}
+		_G.GetInboxNumItems = function() return #retInbox, #retInbox end
+		_G.GetInboxHeaderInfo = function(idx)
+			local m = retInbox[idx]
+			if not m then return nil end
+			return nil, nil, m.sender, m.subject, m.money, m.cod, 30, m.hasItem, false, false
+		end
+		_G.GetInboxInvoiceInfo = function(idx)
+			local m = retInbox[idx]
+			return m and m.invoice or nil
+		end
+		_G.GetInboxItem = function(idx, slot)
+			local m = retInbox[idx]
+			if not m or not m.itemID or slot ~= 1 then return nil end
+			return m.itemName, m.itemID, 134400, m.qty, 1, true
+		end
+		_G.GetInboxItemLink = function(idx, slot)
+			local m = retInbox[idx]
+			if not m or not m.itemID or slot ~= 1 then return nil end
+			return "|Hitem:" .. tostring(m.itemID) .. "|h[" .. m.itemName .. "]|h"
+		end
+
+		local snapRetCheck = host.app.readMailboxOwnership(true, false)
+		check(snapRetCheck ~= nil and snapRetCheck.inboxPlayerMoney == 27000,
+			"readMailboxOwnership counts invType=='' player mails (12000+15000=27000) and excludes AH_OUTBID + sold-subject, got " .. tostring(snapRetCheck and snapRetCheck.inboxPlayerMoney))
+		host.app.CommitMailboxSnapshot(snapRetCheck)
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		local pBeforeRet = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
+		check(pBeforeRet.latestTotal == 125910, "pre-return portfolio conserved at 125910c, got " .. tostring(pBeforeRet.latestTotal))
+
+		-- Return slot 1 (Orin's 2x Peacebloom + 12000c) and fire MAIL_SUCCESS BEFORE delayed mailbox rescan
+		Capture.ScanMailboxSnapshot(true)
+		Capture._preReturnMail(1)
+		fire("MAIL_SUCCESS")
+		check(host.app.char.mail["Peacebloom"] == 4,
+			"ReturnInboxItem + MAIL_SUCCESS decrements returned 2x Peacebloom from app.char.mail (6 -> 4), got " .. tostring(host.app.char.mail["Peacebloom"]))
+		local pAfterRetImm = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
+		check(pAfterRetImm.latestTotal == 125910,
+			"ReturnInboxItem + MAIL_SUCCESS immediately preserves 125910c with zero double-count before rescan, got " .. tostring(pAfterRetImm.latestTotal))
+
+		-- Now remove slot 1 and commit full mailbox rescan (15000c extra cash mail still in inbox)
+		table.remove(retInbox, 1)
+		local snapPostRet = host.app.readMailboxOwnership(true, false)
+		check(snapPostRet ~= nil and snapPostRet.inboxPlayerMoney == 15000,
+			"post-return readMailboxOwnership inboxPlayerMoney==15000, got " .. tostring(snapPostRet and snapPostRet.inboxPlayerMoney))
+		host.app.CommitMailboxSnapshot(snapPostRet)
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		local pAfterRetScan = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
+		check(pAfterRetScan.latestTotal == 125910,
+			"ReturnInboxItem + MAIL_SUCCESS stays strictly 125910c after full rescan with extra 15000c cash mail in inbox, got " .. tostring(pAfterRetScan.latestTotal))
+
+		-- Step 6 (Review #387 P1 #2): Live Forever empty-realm '' Mira Frost single-char portfolio + inTransitItemsForTarget
+		local emptyMira = "Normal-Horde--Mira Frost"
+		_G.MerchantMasterDB.chars[emptyMira] = { name = "Mira Frost", economy = "Normal-Horde", faction = "Horde", realm = "", bags = {}, bank = {}, mail = {}, gear = {} }
+		Store.SaveSnapshot(emptyMira, today, { gold = 5000, items = 0, bags = 0, bank = 0, mail = 0, gear = 0, listed = 0, econ = "Normal-Horde" }, {
+			at = mockNow, econ = "Normal-Horde", cats = { bags = {}, bank = {}, mail = {}, gear = {}, listed = {} },
+		})
+		host.app.charKey = emptyMira
+		host.app.char = _G.MerchantMasterDB.chars[emptyMira]
+		Model.Invalidate()
+		-- Mira Frost already has 2x Peacebloom (1000c) + 10000c gold in transit recorded under Normal-Horde-Forever-Mira Frost!
+		local pMiraSingle = Model.Compute("portfolio", { char = emptyMira, econ = "Normal-Horde", period = "7d" })
+		check(#pMiraSingle.byChar == 1 and pMiraSingle.byChar[1].char == emptyMira and pMiraSingle.latestTotal == 16000,
+			"Single-char portfolio({ char = Normal-Horde--Mira Frost }) includes alias transit (5000+10000+1000=16000), got total=" .. tostring(pMiraSingle.latestTotal) .. " rows=" .. tostring(#pMiraSingle.byChar))
+		local ownBreak = host.app.getItemOwnershipBreakdown and host.app.getItemOwnershipBreakdown(2447, "Peacebloom")
+		check(ownBreak ~= nil and ownBreak.inTransit == 2,
+			"app.getItemOwnershipBreakdown(2447) via inTransitItemsForTarget sees 2x alias transit on Normal-Horde--Mira Frost, got " .. tostring(ownBreak and ownBreak.inTransit))
+	end)
+
+	_G.MerchantMasterLedgerDB = oldLedger
+	_G.MerchantMasterDB = oldHostDB
+	host.app.charKey = oldCharKey
+	host.app.char = oldAppChar
+	host.app.scanGear = oldScanGear
+	_G.GetMoney = oldMoney
+	_G.GetRealmName = oldRealm
+	host.GetItemMarketPrice = oldGetMarket
+	host.GetVendorSellPrice = oldGetVendor
+	host.IsItemSellable = oldIsSellable
+	_G.GetSendMailMoney = oldSendMoney
+	_G.GetSendMailCOD = oldSendCOD
+	_G.GetSendMailPrice = oldSendPrice
+	_G.GetSendMailItem = oldSendItem
+	_G.GetSendMailItemLink = oldSendLink
+	_G.SendMail = oldSendMail
+	_G.GetInboxNumItems = oldInboxNum
+	_G.GetInboxHeaderInfo = oldInboxHeader
+	_G.GetInboxInvoiceInfo = oldInboxInvoice
+	_G.GetInboxItem = oldInboxItem
+	_G.GetInboxItemLink = oldInboxLink
+	_G.ATTACHMENTS_MAX_SEND = oldAttachSend
+	_G.ATTACHMENTS_MAX_RECEIVE = oldAttachRecv
+	Store.Init()
+	Model.Invalidate()
+	check(ok, tostring(err))
+end)
+
 _G._MM_TEST_HOST = host
 print(string.format("Analytics suite: %d cases, %d assertions, %d failures", cases, assertions, #failures))
 if #failures > 0 then error(table.concat(failures, "\n\n"), 0) end

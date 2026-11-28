@@ -378,6 +378,15 @@ end
 function H.isWatchedStock(key, itemID, spellID)
     local WL = ns.Watchlist
     if type(WL) ~= "table" then return false end
+    local isExplicitKey = type(key) == "string"
+        and (key:sub(1, 5) == "item:" or key:sub(1, 7) == "recipe:")
+    if isExplicitKey then
+        if type(WL.IsFavorite) == "function" then
+            local ok, res = pcall(WL.IsFavorite, key)
+            return ok and res == true
+        end
+        return false
+    end
     if type(WL.IsFavorite) == "function" then
         local ok, res = pcall(WL.IsFavorite, key)
         if ok and res == true then return true end
@@ -392,6 +401,8 @@ function H.isWatchedStock(key, itemID, spellID)
     end
     return false
 end
+
+Model.IsWatchedStock = H.isWatchedStock
 
 function H.formatHeatmapSlot(slot)
     if type(slot) ~= "table" then return "--" end
@@ -1259,12 +1270,21 @@ function H.gatherCandidates(ledger, econKey)
     local candidates = {}
     local seenKey = {}
     local seenItem = {}
+    local seenRecipeOutput = {}
 
     local function addCandidate(key, kind, spellID, itemID, nameHint, isWatched, sourceRank)
         if not key or seenKey[key] then return end
         seenKey[key] = true
-        if itemID and not seenItem[itemID] then
-            seenItem[itemID] = key
+        if itemID then
+            if kind == "recipe" then
+                if not seenRecipeOutput[itemID] then
+                    seenRecipeOutput[itemID] = key
+                end
+            else
+                if not seenItem[itemID] then
+                    seenItem[itemID] = key
+                end
+            end
         end
         candidates[#candidates + 1] = {
             key = key,
@@ -1321,7 +1341,7 @@ function H.gatherCandidates(ledger, econKey)
         local recipe = H.lookupRecipeBySpell(sp)
         local oid = cr.itemID or (recipe and H.posInt(recipe.outputItemID))
         local key = "recipe:" .. tostring(sp)
-        if not seenKey[key] and (not oid or not seenItem[oid]) then
+        if not seenKey[key] and (not oid or not seenRecipeOutput[oid]) then
             addCandidate(key, "recipe", sp, oid, (recipe and recipe.name) or cr.name,
                 H.isWatchedStock(key, oid, sp), 2)
             craftAdded = craftAdded + 1
@@ -1341,18 +1361,21 @@ function H.gatherCandidates(ledger, econKey)
             if craftAdded >= C.MAX_LEDGER_CRAFTS then break end
             local cr = craftItems[i]
             local oid = cr.itemID
-            if oid and not seenItem[oid] then
+            if oid then
                 local recipe = (cr.spellID and H.lookupRecipeBySpell(cr.spellID)) or H.lookupRecipeByOutput(oid)
                 local sp = cr.spellID or (recipe and H.posInt(recipe.spellID))
                 if sp then
                     local key = "recipe:" .. tostring(sp)
-                    addCandidate(key, "recipe", sp, oid, (recipe and recipe.name) or cr.name,
-                        H.isWatchedStock(key, oid, sp), 2)
-                else
+                    if not seenKey[key] and not seenRecipeOutput[oid] then
+                        addCandidate(key, "recipe", sp, oid, (recipe and recipe.name) or cr.name,
+                            H.isWatchedStock(key, oid, sp), 2)
+                        craftAdded = craftAdded + 1
+                    end
+                elseif not seenItem[oid] and not seenRecipeOutput[oid] then
                     local key = "item:" .. tostring(oid)
                     addCandidate(key, "item", nil, oid, cr.name, H.isWatchedStock(key, oid, nil), 2)
+                    craftAdded = craftAdded + 1
                 end
-                craftAdded = craftAdded + 1
             end
         end
     end
@@ -1387,7 +1410,7 @@ function H.gatherCandidates(ledger, econKey)
         if tradeAdded >= C.MAX_LEDGER_ITEMS then break end
         local tr = tradeList[i]
         local oid = tr.itemID
-        if oid and not seenItem[oid] then
+        if oid and not seenItem[oid] and not seenRecipeOutput[oid] then
             local key = "item:" .. tostring(oid)
             addCandidate(key, "item", nil, oid, tr.name, H.isWatchedStock(key, oid, nil), 3)
             tradeAdded = tradeAdded + 1
@@ -1474,28 +1497,30 @@ end
 
 function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, memo)
     local key = cand.key
-    local spellID = cand.spellID
+    local isExplicitItem = (cand.kind == "item")
+    local spellID = isExplicitItem and nil or cand.spellID
     local itemID = cand.itemID
-    local recipe = spellID and H.lookupRecipeBySpell(spellID) or nil
-    if not recipe and itemID and cand.kind == "recipe" then
+    local recipe = (not isExplicitItem) and spellID and H.lookupRecipeBySpell(spellID) or nil
+    if not isExplicitItem and not recipe and itemID and cand.kind == "recipe" then
         recipe = H.lookupRecipeByOutput(itemID)
         if recipe and not spellID then spellID = H.posInt(recipe.spellID) end
     end
     if not itemID and recipe then
         itemID = H.posInt(recipe.outputItemID)
     end
-    if not recipe and itemID and ledger.craftByItem[itemID] then
+    if not isExplicitItem and not recipe and itemID and ledger.craftByItem[itemID] then
         local cr = ledger.craftByItem[itemID]
         recipe = (cr.spellID and H.lookupRecipeBySpell(cr.spellID)) or H.lookupRecipeByOutput(itemID)
         if recipe and not spellID then spellID = H.posInt(recipe.spellID) end
     end
 
-    local kind = (cand.kind == "recipe" or (spellID ~= nil and (ledger.craftBySpell[spellID] ~= nil))) and "recipe" or "item"
+    local kind = isExplicitItem and "item"
+        or ((cand.kind == "recipe" or (spellID ~= nil and (ledger.craftBySpell[spellID] ~= nil))) and "recipe" or "item")
     local isWatched = cand.isWatched or H.isWatchedStock(key, itemID, spellID)
 
     -- Ledger stats (combine spell + output item craft activity without double-counting)
     local crSpell = spellID and ledger.craftBySpell[spellID] or nil
-    local crItem = itemID and ledger.craftByItem[itemID] or nil
+    local crItem = ((not isExplicitItem) or cand.sourceRank == 2) and itemID and ledger.craftByItem[itemID] or nil
     local cr = crSpell or crItem
     local sr = itemID and ledger.sellByItem[itemID] or nil
     local br = itemID and ledger.buyByItem[itemID] or nil

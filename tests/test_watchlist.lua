@@ -44,6 +44,24 @@ check(W.NormalizeKey("4304") == "item:4304", "NormalizeKey normalizes numeric st
 check(W.NormalizeKey("recipe:2657") == "recipe:2657", "NormalizeKey preserves recipe:<id> string")
 check(W.NormalizeKey("item:7912") == "item:7912", "NormalizeKey preserves item:<id> string")
 check(W.NormalizeKey(nil) == nil and W.NormalizeKey("") == nil, "NormalizeKey returns nil for empty targets")
+do
+	local itemKey, itemMeta = W.NormalizeKey({
+		kind = "item",
+		itemID = 7082,
+		row = { recipe = { spellID = 17562, outputItemID = 7082 } },
+	})
+	check(itemKey == "item:7082" and itemMeta and itemMeta.kind == "item"
+		and itemMeta.itemID == 7082 and itemMeta.spellID == nil,
+		"NormalizeKey honors explicit kind='item' even when row.recipe.spellID is present")
+	local recKey, recMeta = W.NormalizeKey({
+		kind = "recipe",
+		spellID = 17562,
+		outputItemID = 7082,
+	})
+	check(recKey == "recipe:17562" and recMeta and recMeta.kind == "recipe"
+		and recMeta.spellID == 17562 and recMeta.itemID == 7082,
+		"NormalizeKey returns recipe:17562 for explicit kind='recipe'")
+end
 
 -- Safe behavior when MerchantMasterDB is temporarily nil
 do
@@ -652,6 +670,239 @@ check(W.GetCount() == 0 and #W.GetFilteredRows() == 0, "Clear removes all remain
 check(view.emptyText ~= nil and view.emptyText:IsShown()
 	and (view.emptyText:GetText() or ""):find("Watchlist is empty", 1, true) ~= nil,
 	"Clean empty state message displayed when 0 favorites saved")
+
+-- 11. Coexisting standalone item:7082 + recipe:17562 (Essence of Air / Transmute: Water to Air),
+-- search by outputItemName, tooltip Tracking/Output lines, and DashboardBloombergModel independence
+do
+	W.Clear()
+	local airSnap = {
+		[7082] = { minBuyout = 220000, marketValue = 210000, historical = 210000, qty = 9, dailySold = 12.0 },
+		[7080] = { minBuyout = 55000,  marketValue = 55000,  historical = 55000,  qty = 24, dailySold = 16.0 },
+	}
+	host.loadSyntheticSnapshots({ items = airSnap })
+	if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+
+	local okItem, keyItem = W.Add({
+		kind = "item",
+		itemID = 7082,
+		row = { recipe = { spellID = 17562, outputItemID = 7082 } },
+	})
+	local okRec, keyRec = W.Add({
+		kind = "recipe",
+		spellID = 17562,
+		outputItemID = 7082,
+	})
+	check(okItem ~= nil and keyItem == "item:7082", "Coexisting standalone item:7082 added cleanly")
+	check(okRec ~= nil and keyRec == "recipe:17562", "Coexisting recipe:17562 added cleanly")
+	check(W.GetCount() == 2, "Watchlist stores both item:7082 and recipe:17562 simultaneously")
+
+	W.Refresh(wlCtx)
+	local coRows = W.EvaluateRows(wlCtx)
+	check(#coRows == 2, "EvaluateRows returns both coexisting entries (got " .. tostring(#coRows) .. ")")
+	local byCoKey = {}
+	for _, r in ipairs(coRows) do byCoKey[r.key] = r end
+	local airItemRow = byCoKey["item:7082"]
+	local airRecRow = byCoKey["recipe:17562"]
+	check(airItemRow ~= nil and airItemRow.kind == "item" and airItemRow.kindLabel == "Item"
+		and airItemRow.craftCost == nil and airItemRow.profit == nil,
+		"Coexisting item:7082 evaluates as standalone Item with craftCost=nil, profit=nil, kindLabel='Item'")
+	check(airRecRow ~= nil and airRecRow.kind == "recipe" and airRecRow.kindLabel == "Alch"
+		and type(airRecRow.craftCost) == "number" and type(airRecRow.profit) == "number",
+		"Coexisting recipe:17562 evaluates as Alch recipe with numeric craftCost and profit")
+	check(type(airRecRow.outputItemName) == "string" and airRecRow.outputItemName == "Essence of Air",
+		"Evaluated recipe row resolves outputItemName to 'Essence of Air' (got " .. tostring(airRecRow.outputItemName) .. ")")
+
+	-- FilterSort pills: all=2, items=1, recipes=1
+	local fAll = W.FilterSort(coRows, { filter = "all" }, { key = "name", ascending = true })
+	local fItems = W.FilterSort(coRows, { filter = "items" }, { key = "name", ascending = true })
+	local fRecipes = W.FilterSort(coRows, { filter = "recipes" }, { key = "name", ascending = true })
+	check(#fAll == 2 and #fItems == 1 and fItems[1].key == "item:7082"
+		and #fRecipes == 1 and fRecipes[1].key == "recipe:17562",
+		string.format("FilterSort pills partition coexisting pair cleanly (all=%d, items=%d, recipes=%d)",
+			#fAll, #fItems, #fRecipes))
+
+	-- Search by output item name finds BOTH item:7082 and recipe:17562
+	local searchNeedle = airItemRow.name
+	local fSearch = W.FilterSort(coRows, { filter = "all", search = searchNeedle }, { key = "name", ascending = true })
+	check(#fSearch == 2,
+		string.format("Searching by output item name %q finds both standalone item and transmute recipe (got %d)",
+			tostring(searchNeedle), #fSearch))
+
+	-- Tooltip Tracking & Output lines for both item and recipe rows
+	local itemFrame, recFrame
+	for _, fr in ipairs(tbl.scrollBox._frames or {}) do
+		if fr:IsShown() and fr.data then
+			if fr.data.key == "item:7082" then itemFrame = fr end
+			if fr.data.key == "recipe:17562" then recFrame = fr end
+		end
+	end
+	check(itemFrame ~= nil and recFrame ~= nil, "Both coexisting rows bound in Watchlist table")
+
+	local function tooltipHasText(needle)
+		for _, line in ipairs(GameTooltip._lines or {}) do
+			local txt = stripColor(type(line) == "table"
+				and (tostring(line.left or "") .. " " .. tostring(line.right or ""))
+				or tostring(line or ""))
+			if txt:find(needle, 1, true) then return true end
+		end
+		return false
+	end
+
+	GameTooltip:Hide()
+	itemFrame._scripts.OnEnter(itemFrame)
+	check(GameTooltip:IsShown() and tooltipHasText("Standalone Item (AH Market Price)"),
+		"Standalone item tooltip shows Tracking: Standalone Item (AH Market Price)")
+	itemFrame._scripts.OnLeave(itemFrame)
+
+	GameTooltip:Hide()
+	recFrame._scripts.OnEnter(recFrame)
+	check(GameTooltip:IsShown() and tooltipHasText("Recipe (Craft Cost & Profit)"),
+		"Recipe tooltip shows Tracking: Recipe (Craft Cost & Profit)")
+	if airRecRow.outputItemName ~= airRecRow.name then
+		check(tooltipHasText("Output") and tooltipHasText(airRecRow.outputItemName),
+			"Recipe tooltip shows Output: " .. tostring(airRecRow.outputItemName))
+	end
+	recFrame._scripts.OnLeave(recFrame)
+
+	-- Uncached output item placeholder ("Item #<id>") is cleared and never printed in tooltip
+	do
+		local origItemName = ns.ItemName
+		local origGetCatalog = ns.AllItemsModel and ns.AllItemsModel.GetCatalog
+		local savedRecData = recFrame.data
+		ns.ItemName = function(id) return "Item #" .. tostring(id) end
+		if ns.AllItemsModel then
+			ns.AllItemsModel.GetCatalog = function() return {} end
+		end
+		-- Force fresh evaluation with placeholder outputItemName
+		local uncachedRows = W.EvaluateRows(wlCtx)
+		local uncachedRec
+		for _, r in ipairs(uncachedRows) do
+			if r.key == "recipe:17562" then uncachedRec = r; break end
+		end
+		check(uncachedRec ~= nil and uncachedRec.outputItemName == nil,
+			"Uncached placeholder 'Item #7082' cleared to nil on evaluated recipe row (got " .. tostring(uncachedRec and uncachedRec.outputItemName) .. ")")
+		recFrame.data = uncachedRec
+		GameTooltip:Hide()
+		recFrame._scripts.OnEnter(recFrame)
+		check(GameTooltip:IsShown() and not tooltipHasText("Item #7082") and not tooltipHasText("Output"),
+			"Recipe tooltip suppresses uncached 'Output: Item #7082' placeholder")
+		recFrame._scripts.OnLeave(recFrame)
+		-- Defensive guard even if a stale row carries placeholder outputItemName directly
+		local staleCopy = {}
+		for k, v in pairs(uncachedRec) do staleCopy[k] = v end
+		staleCopy.outputItemName = "Item #7082"
+		recFrame.data = staleCopy
+		GameTooltip:Hide()
+		recFrame._scripts.OnEnter(recFrame)
+		check(GameTooltip:IsShown() and not tooltipHasText("Item #7082") and not tooltipHasText("Output"),
+			"Recipe tooltip defensively suppresses direct 'Item #7082' placeholder")
+		recFrame._scripts.OnLeave(recFrame)
+		recFrame.data = savedRecData
+		ns.ItemName = origItemName
+		if ns.AllItemsModel and origGetCatalog then
+			ns.AllItemsModel.GetCatalog = origGetCatalog
+		end
+	end
+
+	-- DashboardBloombergModel.IsWatchedStock + BuildSnapshot explicit item: vs recipe: independence
+	if not ns.DashboardBloombergModel then
+		local bmChunk = assert(loadfile(host.addonDir .. "DashboardBloombergModel.lua"))
+		bmChunk("MerchantMaster", ns)
+	end
+	local BM = ns.DashboardBloombergModel
+	check(type(BM) == "table" and type(BM.IsWatchedStock) == "function",
+		"DashboardBloombergModel.IsWatchedStock available")
+	W.Clear()
+	W.Add({ kind = "item", itemID = 7082 })
+	check(BM.IsWatchedStock("item:7082", 7082, nil) == true,
+		"Bloomberg IsWatchedStock returns true for watched item:7082")
+	check(BM.IsWatchedStock("recipe:17562", 7082, 17562) == false,
+		"Watching item:7082 does NOT falsely mark recipe:17562 as watched in Bloomberg")
+	check(BM.IsWatchedStock(nil, 7082, nil) == true,
+		"Unprefixed fallback still resolves watched item via FindFavoriteForItem")
+
+	W.Clear()
+	W.Add({ kind = "recipe", spellID = 17562, outputItemID = 7082 })
+	check(BM.IsWatchedStock("recipe:17562", 7082, 17562) == true,
+		"Bloomberg IsWatchedStock returns true for watched recipe:17562")
+	check(BM.IsWatchedStock("item:7082", 7082, nil) == false,
+		"Watching recipe:17562 does NOT falsely mark item:7082 as watched in Bloomberg")
+	check(BM.IsWatchedStock(nil, 7082, nil) == true,
+		"Unprefixed fallback still resolves watched recipe via FindFavoriteForItem")
+
+	-- BuildSnapshot with ledger CRAFT (spellID=17562, itemID=7082): watched item:7082 stays standalone
+	-- and never suppresses crafted recipe:17562 or breaks Spotlight star toggling
+	if ns.Analytics and ns.Analytics.Store then
+		local Store = ns.Analytics.Store
+		local savedLedger = _G.MerchantMasterLedgerDB
+		local econ = (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey) or "Normal-Horde"
+		local nowTs = (host.getFixtureNow and host.getFixtureNow()) or time()
+		local priceBank = {
+			[7082] = { price = 220000, source = "AH Scan" },
+			[7080] = { price = 55000,  source = "AH Scan" },
+		}
+		_G.MerchantMasterLedgerDB = {}
+		Store.Init()
+		Store.Append({
+			time = nowTs - 1800,
+			type = "CRAFT",
+			char = econ .. "-Forever-Orin Vale",
+			econ = econ,
+			itemID = 7082,
+			qty = 5,
+			unit = 55000,
+			total = 0,
+			cogs = 275000,
+			extra = { spellID = 17562, name = "Transmute: Water to Air" },
+		})
+
+		-- Case A: ONLY item:7082 watched + ledger craft of recipe:17562
+		W.Clear()
+		W.Add({ kind = "item", itemID = 7082, name = "Essence of Air" })
+		if BM.InvalidateCache then BM.InvalidateCache() end
+		local snapItemOnly = BM.BuildSnapshot(econ, "7d", "all", "item:7082", nowTs, { priceBank = priceBank })
+		local stItemA = snapItemOnly.stocksByKey["item:7082"]
+		local stRecA = snapItemOnly.stocksByKey["recipe:17562"]
+		check(stItemA ~= nil and stItemA.kind == "item" and stItemA.spellID == nil
+			and stItemA.name == "Essence of Air" and stItemA.isWatched == true
+			and stItemA.craftCost == nil and stItemA.netProfit == nil,
+			"BuildSnapshot keeps watched item:7082 standalone ('Essence of Air', kind='item', spellID=nil) even with ledger craft")
+		check(stRecA ~= nil and stRecA.kind == "recipe" and stRecA.spellID == 17562
+			and stRecA.isWatched == false and stRecA.craftCount == 5,
+			"Watched standalone item:7082 does NOT suppress crafted ledger recipe:17562 (isWatched=false, craftCount=5)")
+
+		-- Case B: BOTH item:7082 and recipe:17562 watched + ledger craft of recipe:17562
+		W.Add({ kind = "recipe", spellID = 17562, outputItemID = 7082 })
+		if BM.InvalidateCache then BM.InvalidateCache() end
+		local snapBoth = BM.BuildSnapshot(econ, "7d", "all", "item:7082", nowTs, { priceBank = priceBank })
+		local stItemB = snapBoth.stocksByKey["item:7082"]
+		local stRecB = snapBoth.stocksByKey["recipe:17562"]
+		check(stItemB ~= nil and stItemB.kind == "item" and stItemB.spellID == nil
+			and stItemB.name == "Essence of Air" and stItemB.isWatched == true,
+			"Coexisting BuildSnapshot keeps item:7082 as standalone 'Essence of Air'")
+		check(stRecB ~= nil and stRecB.kind == "recipe" and stRecB.spellID == 17562
+			and stRecB.name == "Transmute: Water to Air" and stRecB.isWatched == true,
+			"Coexisting BuildSnapshot keeps recipe:17562 as 'Transmute: Water to Air'")
+
+		-- Case C: Spotlight star click payload on item:7082 toggles ONLY item:7082 without touching recipe:17562
+		local toggledOn, toggledKey = W.Toggle({
+			key = stItemB.key,
+			kind = stItemB.kind,
+			itemID = stItemB.itemID,
+			spellID = stItemB.spellID,
+			name = stItemB.name,
+		})
+		check(toggledOn == false and toggledKey == "item:7082"
+			and W.IsFavorite("item:7082") == false and W.IsFavorite("recipe:17562") == true,
+			"Spotlight star toggle on item:7082 unwatches item:7082 cleanly without touching recipe:17562")
+
+		_G.MerchantMasterLedgerDB = savedLedger
+		Store.Init()
+		if BM.InvalidateCache then BM.InvalidateCache() end
+	end
+
+	W.Clear()
+end
 
 -- Cleanup
 host.clearSyntheticSnapshots()
