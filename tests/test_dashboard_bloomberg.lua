@@ -881,4 +881,53 @@ do
 	app.syncDashboardMode()
 end
 
+---------------------------------------------------------------------------------------------------
+-- 8. Bloomberg 24h Wealth Slide Locks Past Hours to Frozen Intraday Snapshots
+---------------------------------------------------------------------------------------------------
+do
+	resetState(BASE_NOW)
+	local dkToday = Store.DayKey(BASE_NOW)
+	local baseDayStart = math.floor(BASE_NOW / DAY_SEC) * DAY_SEC
+	local t06 = baseDayStart + 6 * 3600 + 60
+	local t09 = baseDayStart + 9 * 3600 + 60
+	local t11 = baseDayStart + 11 * 3600 + 60
+
+	hostEnv.setFixtureNow(t06)
+	Store.SaveSnapshot(CHAR_MAIN, dkToday, { gold = 1000000, items = 200000, listed = 0, econ = ECON, time = t06 }) -- 120g
+	hostEnv.setFixtureNow(t09)
+	Store.SaveSnapshot(CHAR_MAIN, dkToday, { gold = 1200000, items = 300000, listed = 0, econ = ECON, time = t09 }) -- 150g
+	hostEnv.setFixtureNow(t11)
+	Store.SaveSnapshot(CHAR_MAIN, dkToday, { gold = 1200000, items = 500000, listed = 0, econ = ECON, time = t11 }) -- 170g
+
+	local tCur = baseDayStart + 13 * 3600 + 1800
+	hostEnv.setFixtureNow(tCur)
+	local priceBank1, priceMap1 = seedCommonMarket(tCur, { wildvineCur = 25800 })
+	installMarketHooks(priceMap1)
+	BModel.InvalidateCache()
+	local snapLow = BModel.BuildSnapshot(ECON, "24h", "all", nil, tCur, {
+		priceBank = priceBank1,
+		portfolio = { series = {}, latestTotal = 1800000 },
+	})
+	local wSlideLow = snapLow.slides[2]
+	check(wSlideLow and wSlideLow.id == "wealth" and #wSlideLow.points == 24,
+		"Bloomberg 24h wealth slide emits 24 hourly points")
+
+	-- Simulate sharp market price jump raising live portfolio latestTotal from 180g -> 420g
+	local priceBank2, priceMap2 = seedCommonMarket(tCur, { wildvineCur = 95000 })
+	installMarketHooks(priceMap2)
+	BModel.InvalidateCache()
+	local snapHigh = BModel.BuildSnapshot(ECON, "24h", "all", nil, tCur, {
+		priceBank = priceBank2,
+		portfolio = { series = {}, latestTotal = 4200000 },
+	})
+	local wSlideHigh = snapHigh.slides[2]
+	check(wSlideHigh.points[24].value == 4200000, "Bloomberg 24h current hour reflects live 420g jump")
+	for slot = 1, 23 do
+		check(wSlideHigh.points[slot].value == wSlideLow.points[slot].value,
+			"Bloomberg 24h past hour slot " .. slot .. " stays locked to intraday snapshots across price jump")
+	end
+
+	restoreMarketHooks()
+end
+
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

@@ -597,6 +597,40 @@ do
 	check(refresh.button:GetScript("OnUpdate") == nil, "AHRefresh button has nil OnUpdate when panel hidden")
 	app.panel:Show()
 
+	-- 6e. Scanning state keeps NineApple halo at 0.16 (never 1.0 opaque) with visible spinning icon
+	do
+		local plate = refresh.button._mmFreshnessPlate
+		local origPlateSetAlpha = plate.SetAlpha
+		local plateAlphas = {}
+		local maxPlateAlpha = 0
+		plate.SetAlpha = function(self, a)
+			plateAlphas[#plateAlphas + 1] = a
+			if a > maxPlateAlpha then maxPlateAlpha = a end
+			return origPlateSetAlpha(self, a)
+		end
+		local origIsScanning = MerchantMasterAPI.IsScanning
+		local origGetScanStatus = MerchantMasterAPI.GetScanStatus
+		MerchantMasterAPI.IsScanning = function() return true end
+		MerchantMasterAPI.GetScanStatus = function() return "Scanning page 1" end
+		refresh:Update()
+		local onUpd = refresh.button:GetScript("OnUpdate")
+		check(type(onUpd) == "function", "AHRefresh OnUpdate active while scanning")
+		for _ = 1, 3 do onUpd(refresh.button, 0.05) end
+		check(refresh.scanning == true, "AHRefresh entered scanning state")
+		check(maxPlateAlpha <= 0.16 + 1e-6 and maxPlateAlpha < 1.0,
+			"AHRefresh scanning plate alpha never reaches 1.0 opaque (max=" .. tostring(maxPlateAlpha) .. ")")
+		check(#plateAlphas > 0 and math.abs((plate._mmFadeAlpha or -1) - 0.16) < 1e-4,
+			"AHRefresh scanning plate alpha settles at 0.16, got " .. tostring(plate._mmFadeAlpha))
+		check(refresh.icon:IsShown() and refresh.icon._vertexColor and refresh.icon._vertexColor[4] == 1,
+			"AHRefresh icon stays visible at alpha 1 while scanning")
+		check(type(refresh.icon._rotation) == "number" and refresh.icon._rotation ~= 0,
+			"AHRefresh icon rotates cleanly while scanning")
+		MerchantMasterAPI.IsScanning = origIsScanning
+		MerchantMasterAPI.GetScanStatus = origGetScanStatus
+		plate.SetAlpha = origPlateSetAlpha
+		refresh:Update()
+	end
+
 	_G.time = origTime
 end
 

@@ -1430,6 +1430,111 @@ do
 	ns.InvalidatePriceCache()
 end
 
+---------------------------------------------------------------------------------------------------
+-- 25. Bounded Heatmap Cache (<= 256 per economy), Cold-Economy Eviction & TrimMemory()
+---------------------------------------------------------------------------------------------------
+do
+	local savedRaw = ns.snapshotRaw
+	local savedParsed = ns.snapshotParsed
+	local savedHeatmap = ns.snapshotHeatmapCache
+	ns.snapshotRaw = {}
+	ns.snapshotParsed = {}
+	ns.snapshotHeatmapCache = {}
+	ns.InvalidatePriceCache()
+
+	local econs = { "Normal-Horde", "Normal-Alliance", "PvP-Horde" }
+	local heatParts = {}
+	local latestParts = {}
+	for i = 1, 320 do
+		local id = 96000 + i
+		latestParts[i] = table.concat({
+			tostring(id) .. ":" .. encB32(1000 + i),
+			encB32(1100 + i),
+			encB32(1050 + i),
+			encB32(10 + (i % 5)),
+			encB32(3),
+			"0",
+		}, ",")
+		heatParts[i] = tostring(id) .. ":0=" .. table.concat({
+			encB32(1000 + i),
+			encB32(950 + i),
+			encB32(10),
+			"2",
+		}, ",")
+	end
+	local latestStr = table.concat(latestParts, ";") .. ";"
+	local heatStr = table.concat(heatParts, ";") .. ";"
+
+	for _, ek in ipairs(econs) do
+		_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", ek, string.format([[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=320,heatmapCount=320}]], nowTs - 60))
+		_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", ek, latestStr)
+		_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT7X24", ek, heatStr)
+	end
+
+	-- Query > 300 distinct hit items on Normal-Horde -> decoded hits capped at <= 256
+	for i = 1, 320 do
+		local hm = ns.Pricing.GetItemHeatmap(96000 + i, "Normal-Horde")
+		check(hm ~= nil and hm.itemID == 96000 + i, "GetItemHeatmap decoded item " .. tostring(96000 + i))
+	end
+	-- Query > 520 distinct missing items -> misses capped at <= 512
+	for i = 1, 560 do
+		local miss = ns.Pricing.GetItemHeatmap(97000 + i, "Normal-Horde")
+		check(miss == nil, "Missing heatmap item returns nil")
+	end
+
+	local econCache = ns.snapshotHeatmapCache["Normal-Horde"]
+	check(type(econCache) == "table", "Normal-Horde heatmap cache table created")
+	local hitCount, missCount = 0, 0
+	for _, v in pairs(econCache) do
+		if v == false then
+			missCount = missCount + 1
+		elseif type(v) == "table" then
+			hitCount = hitCount + 1
+		end
+	end
+	check(hitCount == 256, "snapshotHeatmapCache decoded grid entries capped at 256, got " .. tostring(hitCount))
+	check(missCount == 512, "snapshotHeatmapCache miss entries capped at 512, got " .. tostring(missCount))
+	check(econCache[96001] == nil and econCache[96064] == nil and econCache[96065] ~= nil and econCache[96320] ~= nil,
+		"FIFO/LRU eviction drops oldest decoded items (96001..96064) and keeps newest 256 (96065..96320)")
+
+	-- Touching oldest surviving item (96065) promotes it in LRU so adding 96001 evicts 96066 instead
+	local touched = ns.Pricing.GetItemHeatmap(96065, "Normal-Horde")
+	check(touched ~= nil and touched.itemID == 96065, "Touching 96065 hits LRU cache")
+	local redecoded = ns.Pricing.GetItemHeatmap(96001, "Normal-Horde")
+	check(redecoded ~= nil and redecoded.itemID == 96001, "Re-querying evicted 96001 re-decodes cleanly")
+	check(econCache[96065] ~= nil and econCache[96066] == nil,
+		"LRU touch keeps 96065 resident and evicts unreferenced 96066")
+
+	-- Querying > 2 economies evicts cold economies while keeping active Normal-Horde intact
+	ns.QueryLocalSnapshot(96001, "Normal-Horde")
+	ns.QueryLocalSnapshot(96001, "Normal-Alliance")
+	ns.QueryLocalSnapshot(96001, "PvP-Horde")
+	local parsedEcons = 0
+	for _ in pairs(ns.snapshotParsed) do parsedEcons = parsedEcons + 1 end
+	check(parsedEcons <= 2 and ns.snapshotParsed["Normal-Horde"] ~= nil,
+		"Cold-economy eviction caps parsed economies <= 2 while retaining active Normal-Horde (got " .. tostring(parsedEcons) .. ")")
+
+	-- TrimMemory() clears all heatmap caches and non-active parsed economies while preserving raw on-demand re-parse
+	local trimRes = ns.Pricing.TrimMemory()
+	check(type(trimRes) == "table" and trimRes.clearedHeatmaps >= 1,
+		"TrimMemory reports cleared heatmap economy count")
+	check(next(ns.snapshotHeatmapCache) == nil, "TrimMemory clears ns.snapshotHeatmapCache completely")
+	check(ns.snapshotParsed["Normal-Alliance"] == nil and ns.snapshotParsed["PvP-Horde"] == nil,
+		"TrimMemory evicts cold non-active snapshotParsed entries")
+	check(ns.snapshotRaw["Normal-Horde"] ~= nil and ns.snapshotRaw["PvP-Horde"] ~= nil,
+		"TrimMemory preserves compact raw snapshot strings for on-demand re-parse")
+
+	local postTrimHm = ns.Pricing.GetItemHeatmap(96320, "Normal-Horde")
+	local postTrimColdPrice = ns.QueryLocalSnapshot(96010, "PvP-Horde")
+	check(postTrimHm ~= nil and postTrimHm.itemID == 96320 and postTrimColdPrice == 1010,
+		"After TrimMemory(), active heatmaps and cold-economy prices re-parse cleanly on demand")
+
+	ns.snapshotRaw = savedRaw
+	ns.snapshotParsed = savedParsed
+	ns.snapshotHeatmapCache = savedHeatmap
+	ns.InvalidatePriceCache()
+end
+
 -- Restore globals/state
 _G.TSM_API = origTSM
 _G.Auctionator = origAuctionator

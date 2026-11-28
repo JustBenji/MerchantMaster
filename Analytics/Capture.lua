@@ -334,6 +334,48 @@ local function parseSoldSubject(subject)
     if itemNm and itemNm~="" then return itemNm,tonumber(qtyStr) or 1 end
     return body:gsub("%s+$",""),1
 end
+local function decodeInboxItem(nm,a2,a3,a4,a5,a6,lnk)
+    local linkID=itemID(lnk)
+    local sid,cnt
+    if linkID and linkID>0 then
+        sid=linkID
+        if a6==nil and type(a5)=="boolean" then
+            cnt=tonumber(a3)
+        elseif tonumber(a2)==linkID then
+            cnt=tonumber(a4)
+        else
+            cnt=tonumber(a3)
+            if cnt==nil then cnt=tonumber(a4) end
+        end
+    elseif a6~=nil then
+        -- 6-return WoW API: name, itemID, texture, count, quality, canUse
+        sid=tonumber(a2)
+        if sid and sid<=0 then sid=nil end
+        cnt=tonumber(a4)
+    elseif type(a2)=="number" and a2>0 and type(a3)~="number" and type(a4)=="number" then
+        -- 4-return synthetic mock or 6-return with string texture and nil canUse
+        sid=a2
+        cnt=a4
+    elseif type(a2)=="number" and a2>0 and type(a4)=="number" and type(a5)=="number" then
+        -- 6-return without canUse: name, itemID, textureFileID, count, quality
+        sid=a2
+        cnt=a4
+    else
+        -- 5-return Classic API without link: name, itemTexture, count, quality, canUse
+        sid=nil
+        cnt=tonumber(a3)
+        if type(nm)=="string" and nm~="" and not (_G.RETRIEVING_DATA and nm==_G.RETRIEVING_DATA) then
+            local instFn=(_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
+            if type(instFn)=="function" then
+                local okI,instID=pcall(instFn,lnk or nm)
+                if okI and not hasSecret(instID) and tonumber(instID) and tonumber(instID)>0 then
+                    sid=tonumber(instID)
+                end
+            end
+        end
+    end
+    return sid,cnt
+end
 local function readMail(index,subIndex,identityOnly)
     if not _G.GetInboxHeaderInfo then return end
     local pkgIcon,stationeryIcon,sender,subject,copper,cod,daysLeft,hasItem,wasRead,wasReturned,textCreated,canReply,isGM=_G.GetInboxHeaderInfo(index)
@@ -354,32 +396,35 @@ local function readMail(index,subIndex,identityOnly)
         local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or 12
         local firstNm,firstID,totalAttQty=nil,nil,0
         if subIndex and tonumber(subIndex) then
-            local nm,id,_,cnt=_G.GetInboxItem(index,tonumber(subIndex))
-            local lnk=_G.GetInboxItemLink and _G.GetInboxItemLink(index,tonumber(subIndex))
-            if hasSecret(nm,id,cnt,lnk) then return end
-            firstNm=nm; firstID=tonumber(id) or itemID(lnk); totalAttQty=tonumber(cnt) or 0
+            local slotIdx=tonumber(subIndex)
+            local nm,a2,a3,a4,a5,a6=_G.GetInboxItem(index,slotIdx)
+            local lnk=_G.GetInboxItemLink and _G.GetInboxItemLink(index,slotIdx)
+            if hasSecret(nm,a2,a3,a4,a5,a6,lnk) then return end
+            if _G.RETRIEVING_DATA and nm==_G.RETRIEVING_DATA then return end
+            local sid,cnt=decodeInboxItem(nm,a2,a3,a4,a5,a6,lnk)
+            firstNm=nm; firstID=(sid and sid>0) and sid or nil; totalAttQty=tonumber(cnt) or 0
         elseif hasItem==true or (tonumber(hasItem) or 0)>0 then
+            if tonumber(cod)==nil then return end
             local declared=tonumber(hasItem)
             local loaded=0
             for slot=1,maxAtt do
-                local nm,id,_,cnt=_G.GetInboxItem(index,slot)
+                local nm,a2,a3,a4,a5,a6=_G.GetInboxItem(index,slot)
                 local lnk=_G.GetInboxItemLink and _G.GetInboxItemLink(index,slot)
-                if hasSecret(nm,id,cnt,lnk) then return end
-                local sid=tonumber(id) or itemID(lnk)
-                if nm or sid then
-                    if not sid or not nm or nm==_G.RETRIEVING_DATA then return end
+                if hasSecret(nm,a2,a3,a4,a5,a6,lnk) then return end
+                local sid,cnt=decodeInboxItem(nm,a2,a3,a4,a5,a6,lnk)
+                if (nm~=nil and nm~="") or sid then
+                    if not sid or sid<=0 or type(nm)~="string" or nm=="" or (_G.RETRIEVING_DATA and nm==_G.RETRIEVING_DATA) then return end
                     loaded=loaded+1
                     local quantity=tonumber(cnt) or 1
                     m.items[sid]=(m.items[sid] or 0)+quantity
                     m.names[nm]=(m.names[nm] or 0)+quantity; m.itemIDs[nm]=sid
                     if not firstNm then firstNm=nm; firstID=sid end
                     if (firstID and sid==firstID) or (not firstID and nm==firstNm) then
-                        totalAttQty=totalAttQty+(tonumber(cnt) or 1)
+                        totalAttQty=totalAttQty+quantity
                     end
-                    if declared and loaded>=declared then break end
                 end
             end
-            if (declared and loaded~=declared) or (hasItem==true and loaded==0) then return end
+            if (declared and loaded<declared) or (hasItem==true and loaded==0) then return end
         end
         if not subIndex and hasItem==true and not firstNm and not firstID then return end
         if firstNm or firstID then
@@ -880,8 +925,9 @@ cacheMail=function(identityOnly,rejectEmpty)
                 new[i]=m; newList[#newList+1]=m
             end
         else
-            if (m.hasItem==true or (tonumber(m.hasItem) or 0)>0) and not next(m.items or {}) then ownershipComplete=false end
-            if (tonumber(m.cod) or 0)<=0 then
+            local codNum=tonumber(m.cod)
+            if (m.hasItem==true or (tonumber(m.hasItem) or 0)>0) and (not next(m.items or {}) or codNum==nil) then ownershipComplete=false end
+            if codNum~=nil and codNum<=0 then
                 for id,qty in pairs(m.items or {}) do ownership.items[id]=(ownership.items[id] or 0)+qty end
                 for name,qty in pairs(m.names or {}) do ownership.names[name]=(ownership.names[name] or 0)+qty end
                 for name,id in pairs(m.itemIDs or {}) do ownership.itemIDs[name]=id end

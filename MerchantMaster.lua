@@ -872,39 +872,65 @@ local function readMailboxOwnership(allowEmpty, allowPartial)
     local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or 12
     for index=1,count do
         local _,_,_,subject,_,codAmount,_,hasItem=_G.GetInboxHeaderInfo(index)
-        if secret(subject) or secret(codAmount) or secret(hasItem) or subject==nil or subject==_G.RETRIEVING_DATA then
+        if secret(subject) or secret(codAmount) or secret(hasItem) or subject==nil or subject=="" or subject==_G.RETRIEVING_DATA or tonumber(codAmount)==nil then
             return nil
-        elseif (tonumber(codAmount) or 0)<=0 then
+        elseif tonumber(codAmount)<=0 then
             local declared=tonumber(hasItem)
             local loaded=0
             local mailItems={}
-            local mailOK=true
             for slot=1,maxAtt do
-                local name,id,_,qty=_G.GetInboxItem(index,slot)
+                local name,a2,a3,a4,a5,a6=_G.GetInboxItem(index,slot)
                 local link=_G.GetInboxItemLink and _G.GetInboxItemLink(index,slot)
-                if secret(name) or secret(id) or secret(qty) or secret(link) then
+                if secret(name) or secret(a2) or secret(a3) or secret(a4) or secret(a5) or secret(a6) or secret(link) then
                     return nil
                 end
-                id=tonumber(id) or (type(link)=="string" and tonumber(link:match("item:(%d+)")))
-                if name or (id and (hasItem==true or (tonumber(hasItem) or 0)>0)) then
-                    if not id or not name or name==_G.RETRIEVING_DATA then
+                local linkID=(type(link)=="string") and tonumber(link:match("item:(%d+)")) or nil
+                local id,qty
+                if linkID and linkID>0 then
+                    id=linkID
+                    if a6==nil and type(a5)=="boolean" then
+                        qty=tonumber(a3) or 1
+                    elseif tonumber(a2)==linkID then
+                        qty=tonumber(a4)
+                    else
+                        qty=tonumber(a3)
+                    end
+                elseif a6~=nil or (type(a2)=="number" and type(a4)=="number" and type(a5)=="number") or (type(a2)=="number" and a2>0 and type(a3)~="number" and type(a4)=="number") then
+                    id=tonumber(a2)
+                    qty=tonumber(a4)
+                else
+                    qty=tonumber(a3)
+                end
+                if (not id or id<=0) and name and name~="" and name~=_G.RETRIEVING_DATA then
+                    local instFn=(_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
+                    if type(instFn)=="function" then
+                        local okI,instID=pcall(instFn, name)
+                        if okI and not secret(instID) and tonumber(instID) and tonumber(instID)>0 then
+                            id=math.floor(tonumber(instID))
+                        end
+                    end
+                    if (not id or id<=0) and app.itemIDs and tonumber(app.itemIDs[name]) and tonumber(app.itemIDs[name])>0 then
+                        id=math.floor(tonumber(app.itemIDs[name]))
+                    end
+                end
+                if (name and name~="") or (id and id>0 and (hasItem==true or (declared and declared>0))) then
+                    if not id or id<=0 or not name or name=="" or name==_G.RETRIEVING_DATA then
                         return nil
                     end
+                    id=math.floor(id)
                     loaded=loaded+1
-                    qty=tonumber(qty) or 1
+                    qty=math.max(1,math.floor(tonumber(qty) or 1))
                     mailItems[#mailItems+1]={id=id,name=name,qty=qty}
                 end
             end
-            if mailOK then
-                if (declared and loaded~=declared) or (hasItem==true and loaded==0) then
-                    if not allowPartial then return nil end
-                    snapshot.partial=true
-                else
-                    for _,att in ipairs(mailItems) do
-                        snapshot.items[att.id]=(snapshot.items[att.id] or 0)+att.qty
-                        snapshot.names[att.name]=(snapshot.names[att.name] or 0)+att.qty
-                        snapshot.itemIDs[att.name]=att.id
-                    end
+            if (declared and loaded<declared) or (hasItem==true and loaded==0) then
+                if not allowPartial then return nil end
+                snapshot.partial=true
+            else
+                for _,att in ipairs(mailItems) do
+                    snapshot.items[att.id]=(snapshot.items[att.id] or 0)+att.qty
+                    snapshot.names[att.name]=(snapshot.names[att.name] or 0)+att.qty
+                    snapshot.itemIDs[att.name]=att.id
                 end
             end
         end
@@ -3774,7 +3800,7 @@ do
 	ns._mmHostAnim.AttachPressFeedback(cartBtn, { target = cartSummaryFs })
 end
 
--- 84x48 Sun/Moon Appearance Switch (top-right floating capsule, 8px gap left of topCartBtn)
+-- Dark/Light mode lives in Console -> Addon UI; keep appearanceSwitch instantiated for internal/test hooks but always hidden.
 local appearanceSwitch = ns.Theme.CreateAppearanceSwitch(rightPane, {
 	onChange = function(mode)
 		if MerchantMasterDB then MerchantMasterDB.uiThemeMode = mode end
@@ -3782,8 +3808,9 @@ local appearanceSwitch = ns.Theme.CreateAppearanceSwitch(rightPane, {
 	end,
 })
 appearanceSwitch.frame:SetPoint("TOPRIGHT", app.ui.topCartBtn, "TOPLEFT", -8, 0)
+appearanceSwitch.frame:Hide()
 app.ui.appearanceSwitch = appearanceSwitch
-app.ui.topDisenchantBtn:SetPoint("TOPRIGHT", appearanceSwitch.frame, "TOPLEFT", -8, 0)
+app.ui.topDisenchantBtn:SetPoint("TOPRIGHT", app.ui.topCartBtn, "TOPLEFT", -8, 0)
 
 -- 48px Floating Glass Full-Pill Toolbar
 local toolbar = CreateFrame("Frame", nil, rightPane)
@@ -4895,8 +4922,13 @@ do
 			btn.labelFs:SetJustifyH("LEFT")
 			btn.labelFs:SetWordWrap(false)
 			btn.labelFs:SetText(item.label)
-			applySafeFont(btn.labelFs, 13, "regular")
-			do
+			local initCustom = ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin() or false
+			applySafeFont(btn.labelFs, initCustom and 12 or 13, "regular")
+			if initCustom then
+				btn.labelFs:SetTextColor(0.969, 0.953, 0.925, 1.0)
+				if btn.labelFs.SetShadowOffset then btn.labelFs:SetShadowOffset(1, -1) end
+				if btn.labelFs.SetShadowColor then btn.labelFs:SetShadowColor(0, 0, 0, 0.85) end
+			else
 				local tc = getPal().textSecondary
 				if tc then btn.labelFs:SetTextColor(tc[1], tc[2], tc[3], 1) end
 			end
@@ -5097,8 +5129,20 @@ do
 			end
 			local isAct = (nb.key == app.ui._activeNavKey)
 			if nb.labelFs then
-				local lc = isAct and pal.text or pal.textSecondary
-				if lc then nb.labelFs:SetTextColor(lc[1], lc[2], lc[3], 1) end
+				applySafeFont(nb.labelFs, customOn and 12 or 13, isAct and "semibold" or "regular")
+				if customOn then
+					if isAct then
+						nb.labelFs:SetTextColor(1, 1, 1, 1)
+					else
+						nb.labelFs:SetTextColor(0.969, 0.953, 0.925, 1.0)
+					end
+					if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(1, -1) end
+					if nb.labelFs.SetShadowColor then nb.labelFs:SetShadowColor(0, 0, 0, 0.85) end
+				else
+					local lc = isAct and pal.text or pal.textSecondary
+					if lc then nb.labelFs:SetTextColor(lc[1], lc[2], lc[3], 1) end
+					if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(0, 0) end
+				end
 			end
 			if nb.iconTex then
 				local ic = isAct and pal.text or pal.textSecondary
@@ -20160,7 +20204,7 @@ local function applyPanelLayout()
 		app.ui.sidebar:SetShown(true)
 		if app.ui.rightPane then app.ui.rightPane:SetShown(true) end
 		if app.ui.toolbar then app.ui.toolbar:SetShown(true) end
-		if app.ui.appearanceSwitch and app.ui.appearanceSwitch.frame then app.ui.appearanceSwitch.frame:SetShown(true) end
+		if app.ui.appearanceSwitch and app.ui.appearanceSwitch.frame then app.ui.appearanceSwitch.frame:SetShown(false) end
 		if app.ui.topCartBtn then app.ui.topCartBtn:SetShown(true) end
 		if app.ui.topTaskListBtn then app.ui.topTaskListBtn:SetShown(true) end
 		if app.ui.topSendAuctionatorBtn then app.ui.topSendAuctionatorBtn:SetShown(true) end
@@ -20223,7 +20267,7 @@ local function applyPanelLayout()
 	app.ui.sidebar:SetShown(t ~= "bags")
 	if app.ui.rightPane then app.ui.rightPane:SetShown(t ~= "bags") end
 	if app.ui.toolbar then app.ui.toolbar:SetShown(t ~= "bags") end
-	if app.ui.appearanceSwitch and app.ui.appearanceSwitch.frame then app.ui.appearanceSwitch.frame:SetShown(t ~= "bags") end
+	if app.ui.appearanceSwitch and app.ui.appearanceSwitch.frame then app.ui.appearanceSwitch.frame:SetShown(false) end
 	if app.ui.topCartBtn then app.ui.topCartBtn:SetShown(t ~= "bags") end
 	if app.ui.topTaskListBtn then app.ui.topTaskListBtn:SetShown(t ~= "bags") end
 	if app.ui.topSendAuctionatorBtn then app.ui.topSendAuctionatorBtn:SetShown(t ~= "bags") end
@@ -20293,13 +20337,25 @@ local function applyPanelLayout()
 	end
 	app.ui._activeNavKey = activeNav
 	local pal = getPal()
+	local isCustom = ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin() or false
 	for _, nb in ipairs(app.ui.navOrder or {}) do
 		local isAct = (nb.key == activeNav)
-		if nb.activeBg and nb.activeBg.SetShown then nb.activeBg:SetShown(isAct) end
+		if nb.activeBg and nb.activeBg.SetShown then nb.activeBg:SetShown((not isCustom) and isAct) end
 		if nb.labelFs and pal then
-			applySafeFont(nb.labelFs, 13, isAct and "semibold" or "regular")
-			local tc = isAct and pal.text or pal.textSecondary
-			if tc then nb.labelFs:SetTextColor(tc[1], tc[2], tc[3], 1) end
+			applySafeFont(nb.labelFs, isCustom and 12 or 13, isAct and "semibold" or "regular")
+			if isCustom then
+				if isAct then
+					nb.labelFs:SetTextColor(1, 1, 1, 1)
+				else
+					nb.labelFs:SetTextColor(0.969, 0.953, 0.925, 1.0)
+				end
+				if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(1, -1) end
+				if nb.labelFs.SetShadowColor then nb.labelFs:SetShadowColor(0, 0, 0, 0.85) end
+			else
+				local tc = isAct and pal.text or pal.textSecondary
+				if tc then nb.labelFs:SetTextColor(tc[1], tc[2], tc[3], 1) end
+				if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(0, 0) end
+			end
 		end
 		if nb.iconTex and pal then
 			local ic = isAct and pal.text or pal.textSecondary
@@ -20535,7 +20591,7 @@ function app.setMinimized(minState, skipRefresh)
 		if app.ui.walletCard then app.ui.walletCard:Hide() end
 
 		if app.ui.toolbar then app.ui.toolbar:Show() end
-		if app.ui.appearanceSwitch and app.ui.appearanceSwitch.frame then app.ui.appearanceSwitch.frame:Show() end
+		if app.ui.appearanceSwitch and app.ui.appearanceSwitch.frame then app.ui.appearanceSwitch.frame:Hide() end
 		if app.ui.topCartBtn then app.ui.topCartBtn:Show() end
 		if app.ui.topTaskListBtn then app.ui.topTaskListBtn:Show() end
 		if app.ui.topSendAuctionatorBtn then app.ui.topSendAuctionatorBtn:Show() end
@@ -20613,7 +20669,10 @@ do
 	basketNavLabel:SetJustifyH("LEFT")
 	basketNavLabel:SetWordWrap(false)
 	basketNavLabel:SetText("Shopping Basket")
-	applySafeFont(basketNavLabel, 11, "semibold")
+	applySafeFont(basketNavLabel, 12, "semibold")
+	basketNavLabel:SetTextColor(0.969, 0.953, 0.925, 1.0)
+	if basketNavLabel.SetShadowOffset then basketNavLabel:SetShadowOffset(1, -1) end
+	if basketNavLabel.SetShadowColor then basketNavLabel:SetShadowColor(0, 0, 0, 0.85) end
 	local basketNavCount = T.CreateBadgePill(basketNav, "0", "neutral", { height = 15, fontSize = 10, minWidth = 20, padX = 10 })
 	basketNavCount.frame:SetPoint("RIGHT", basketNav, "RIGHT", -8, 0)
 	ns._mmHostAnim.AttachPressFeedback(basketNav, { target = basketNavLabel, hoverTex = basketHov, hoverAlpha = 0.85, hoverDur = 0.085 })
@@ -20917,7 +20976,20 @@ do
 			material(nb, "skinActive", "nav_active", on and active)
 			perimeter(nb, on and active, pal.frameBorder)
 			nb.activeBg:SetShown(not on and active)
-			applySafeFont(nb.labelFs, on and 11 or 13, active and "semibold" or "regular")
+			applySafeFont(nb.labelFs, on and 12 or 13, active and "semibold" or "regular")
+			if on then
+				if active then
+					nb.labelFs:SetTextColor(1, 1, 1, 1)
+				else
+					nb.labelFs:SetTextColor(0.969, 0.953, 0.925, 1.0)
+				end
+				if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(1, -1) end
+				if nb.labelFs.SetShadowColor then nb.labelFs:SetShadowColor(0, 0, 0, 0.85) end
+			else
+				local tc = active and pal.text or pal.textSecondary
+				if tc then nb.labelFs:SetTextColor(tc[1], tc[2], tc[3], 1) end
+				if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(0, 0) end
+			end
 			if on and active and nb.skinActive and nb.skinActive.SetAlpha then
 				nb.skinActive:SetAlpha(0.35)
 				ns._mmHostAnim.Animate(nb.skinActive, 0.095, 0.35, 1.0, function(a)
@@ -20965,6 +21037,20 @@ do
 		end
 		sidebar.refractGlow:SetShown(not on)
 		material(sidebar, "skinBackground", "sidebar_bg", on)
+		if on and not compact and not isBags then
+			if not sidebar.skinNavScrim then
+				sidebar.skinNavScrim = sidebar:CreateTexture(nil, "BACKGROUND", nil, 3)
+			end
+			sidebar.skinNavScrim:ClearAllPoints()
+			sidebar.skinNavScrim:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 0, -60)
+			sidebar.skinNavScrim:SetPoint("BOTTOMRIGHT", sidebar, "BOTTOMRIGHT", 0, 124)
+			if not (T.SetGradientFill and pcall(T.SetGradientFill, sidebar.skinNavScrim, "HORIZONTAL", { 0.024, 0.012, 0.020, 0.74 }, { 0.024, 0.012, 0.020, 0.14 })) and sidebar.skinNavScrim.SetColorTexture then
+				sidebar.skinNavScrim:SetColorTexture(0.024, 0.012, 0.020, 0.44)
+			end
+			sidebar.skinNavScrim:Show()
+		elseif sidebar.skinNavScrim then
+			sidebar.skinNavScrim:Hide()
+		end
 		material(rightPane, "skinBackground", "surface", on)
 		material(mainArea, "skinBackground", "surface", on)
 		headerFrame:ClearAllPoints()
@@ -21047,10 +21133,10 @@ do
 			if app.ui.topDisenchantBtn then
 				app.ui.topDisenchantBtn:SetSize(48, 48)
 				app.ui.topDisenchantBtn:ClearAllPoints()
-				app.ui.topDisenchantBtn:SetPoint("TOPRIGHT", appearanceSwitch.frame, "TOPLEFT", -8, 0)
+				app.ui.topDisenchantBtn:SetPoint("TOPRIGHT", app.ui.topCartBtn, "TOPLEFT", -8, 0)
 				toolbar:SetPoint("TOPRIGHT", app.ui.topDisenchantBtn, "TOPLEFT", -8, 0)
 			else
-				toolbar:SetPoint("TOPRIGHT", appearanceSwitch.frame, "TOPLEFT", -8, 0)
+				toolbar:SetPoint("TOPRIGHT", app.ui.topCartBtn, "TOPLEFT", -8, 0)
 			end
 		end
 		if app.ui._paintTopRightControls then app.ui._paintTopRightControls() end
@@ -21140,9 +21226,22 @@ do
 				if tm then sec:SetTextColor(tm[1], tm[2], tm[3], tm[4] or 1) end
 				if sec.SetShadowOffset then sec:SetShadowOffset(0, 0) end
 			end
+			if on and not compact and not isBags then
+				if not sec._mmOpt4Divider then
+					sec._mmOpt4Divider = secLayer:CreateTexture(nil, "ARTWORK", nil, 2)
+					sec._mmOpt4Divider:SetHeight(1)
+					sec._mmOpt4Divider:SetColorTexture(212 / 255, 175 / 255, 92 / 255, 0.28)
+				end
+				sec._mmOpt4Divider:ClearAllPoints()
+				sec._mmOpt4Divider:SetPoint("TOPLEFT", sec, "TOPLEFT", 0, -14)
+				sec._mmOpt4Divider:SetPoint("TOPRIGHT", sec, "TOPRIGHT", 0, -14)
+				sec._mmOpt4Divider:Show()
+			elseif sec._mmOpt4Divider then
+				sec._mmOpt4Divider:Hide()
+			end
 		end
 		trafficLights.frame:SetShown(not on)
-		appearanceSwitch.frame:SetShown(not on and app.activeTab ~= "bags")
+		appearanceSwitch.frame:SetShown(false)
 		controls:SetShown(on and app.activeTab ~= "bags")
 		portrait:SetParent(on and headerFrame or sidebar)
 		brandTitleFs:SetParent(on and headerFrame or sidebar)
@@ -21214,7 +21313,20 @@ do
 			nb.labelFs:ClearAllPoints()
 			nb.labelFs:SetPoint("LEFT", on and nb or nb.iconTex, on and "LEFT" or "RIGHT", on and 12 or 9, 0)
 			nb.labelFs:SetPoint("RIGHT", nb, "RIGHT", nb.isBasket and -36 or -8, 0)
-			applySafeFont(nb.labelFs, on and 11 or 13, active and "semibold" or "regular")
+			applySafeFont(nb.labelFs, on and 12 or 13, active and "semibold" or "regular")
+			if on then
+				if active then
+					nb.labelFs:SetTextColor(1, 1, 1, 1)
+				else
+					nb.labelFs:SetTextColor(0.969, 0.953, 0.925, 1.0)
+				end
+				if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(1, -1) end
+				if nb.labelFs.SetShadowColor then nb.labelFs:SetShadowColor(0, 0, 0, 0.85) end
+			else
+				local tc = active and pal.text or pal.textSecondary
+				if tc then nb.labelFs:SetTextColor(tc[1], tc[2], tc[3], 1) end
+				if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(0, 0) end
+			end
 			material(nb, "skinBackground", nil, false)
 			material(nb, "skinActive", "nav_active", on and active)
 			perimeter(nb, on and active, pal.frameBorder)
@@ -21232,7 +21344,15 @@ do
 		if basketNav.hoverFrame and basketNav.hoverFrame.surface and basketNav.hoverFrame.surface.UpdateTheme then
 			basketNav.hoverFrame.surface:UpdateTheme(pal.glassHover or { 1, 1, 1, 0.08 }, false)
 		end
-		basketNavLabel:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], 1)
+		applySafeFont(basketNavLabel, 12, "semibold")
+		if on then
+			basketNavLabel:SetTextColor(0.969, 0.953, 0.925, 1.0)
+			if basketNavLabel.SetShadowOffset then basketNavLabel:SetShadowOffset(1, -1) end
+			if basketNavLabel.SetShadowColor then basketNavLabel:SetShadowColor(0, 0, 0, 0.85) end
+		else
+			basketNavLabel:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], 1)
+			if basketNavLabel.SetShadowOffset then basketNavLabel:SetShadowOffset(0, 0) end
+		end
 		basketNavCount:SetVariant("neutral", tostring((app.ui._basketSummary or {}).count or 0))
 		for _, key in ipairs({ "dashLeftCard", "dashRightCard", "dashTurninCard", "dashBasketCard" }) do
 			local card = app.ui[key]

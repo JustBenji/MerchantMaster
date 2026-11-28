@@ -2174,4 +2174,268 @@ do
     _G.ATTACHMENTS_MAX_RECEIVE = savedAttachMax
 end
 
+-- Section 12: Track D partial multi-item mail (slot 1 nil, slots 2-3 Heart of the Wild x20, stale Thick Leather subject)
+do
+    local savedMailFrame = _G.MailFrame
+    local savedInboxFrame = _G.InboxFrame
+    local savedSendFrame = _G.SendMailFrame
+    local savedOpenFrame = _G.OpenMailFrame
+    local savedGetNum = _G.GetInboxNumItems
+    local savedGetHdr = _G.GetInboxHeaderInfo
+    local savedGetInv = _G.GetInboxInvoiceInfo
+    local savedGetItem = _G.GetInboxItem
+    local savedGetLink = _G.GetInboxItemLink
+    local savedGetText = _G.GetInboxText
+    local savedTakeItem = _G.TakeInboxItem
+    local savedCont = _G.C_Container
+    local savedCItem = _G.C_Item
+    local savedAttachMax = _G.ATTACHMENTS_MAX_RECEIVE
+
+    _G.MailFrame = { IsShown = function() return true end }
+    _G.InboxFrame = { IsShown = function() return true end }
+    _G.SendMailFrame = { IsShown = function() return false end }
+    _G.OpenMailFrame = { IsShown = function() return false end }
+    _G.ATTACHMENTS_MAX_RECEIVE = 12
+    _G.C_Container = { GetContainerNumFreeSlots = function() return 24, 0 end }
+    _G.C_Item = {
+        GetItemInfoInstant = function(spec)
+            local id = tonumber(spec) or (type(spec) == "string" and tonumber(spec:match("item:(%d+)")))
+            if id == 8140 or spec == "Heart of the Wild" then return 8140, "Trade Goods", "Other", "", 134334, 7, 0 end
+            if id == 4304 or spec == "Thick Leather" then return 4304, "Trade Goods", "Leather", "", 134254, 7, 0 end
+            return nil
+        end,
+    }
+    _G.GetInboxText = function() return "Auction expired" end
+
+    local modes = {
+        { label = "5-return", sig5 = true, useLink = true, tex = 134334 },
+        { label = "5-return-nolink", sig5 = true, useLink = false, tex = "Interface\\Icons\\INV_Misc_Organ_03" },
+        { label = "6-return", sig5 = false, useLink = true, tex = 134334 },
+        { label = "6-return-nolink", sig5 = false, useLink = false, tex = 134334 },
+    }
+    local hasCases = { 2, 1, 3, true }
+
+    for _, mode in ipairs(modes) do
+        for _, hasVal in ipairs(hasCases) do
+            local inbox = {
+                [1] = {
+                    sender = "Auction House",
+                    subject = "Thick Leather (20)",
+                    money = 0,
+                    cod = 0,
+                    hasItem = hasVal,
+                    atts = {
+                        [1] = nil,
+                        [2] = { name = "Heart of the Wild", id = 8140, tex = mode.tex, count = 20, quality = 2, canUse = true },
+                        [3] = { name = "Heart of the Wild", id = 8140, tex = mode.tex, count = 20, quality = 2, canUse = true },
+                    },
+                },
+            }
+            _G.GetInboxNumItems = function() return #inbox, #inbox end
+            _G.GetInboxHeaderInfo = function(i)
+                local m = inbox[i]
+                if not m then return end
+                return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 29, m.hasItem, false, false
+            end
+            _G.GetInboxInvoiceInfo = function() return nil end
+            _G.GetInboxItem = function(i, slot)
+                local m = inbox[i]
+                local a = m and m.atts and m.atts[slot]
+                if not a then return nil end
+                if mode.sig5 then return a.name, a.tex, a.count, a.quality, a.canUse end
+                return a.name, a.id, a.tex, a.count, a.quality, a.canUse
+            end
+            _G.GetInboxItemLink = function(i, slot)
+                if not mode.useLink then return nil end
+                local m = inbox[i]
+                local a = m and m.atts and m.atts[slot]
+                return a and ("|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r") or nil
+            end
+
+            local groups, catCounts, meta = MH.ScanInboxItems()
+            eq(#groups, 1, "TrackD ScanInboxItems returns 1 item group (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+            eq(groups[1].itemID, 8140, "TrackD ScanInboxItems group is Heart of the Wild (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+            eq(groups[1].totalQty, 40, "TrackD ScanInboxItems Heart of the Wild totalQty=40 (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+            eq(groups[1].stackCount, 2, "TrackD ScanInboxItems Heart stackCount=2 (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+            eq(groups[1].mailCount, 1, "TrackD ScanInboxItems Heart mailCount=1 (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+            eq(catCounts.mats, 1, "TrackD ScanInboxItems mats count=1 (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+            eq(meta.totalUnits, 40, "TrackD ScanInboxItems meta totalUnits=40 (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+        end
+
+        -- Verify StartItemFetch loots both remaining slots (2 and 3) even when stale hasItem=1 never changes mid-loot
+        local fetchInbox = {
+            [1] = {
+                sender = "Auction House",
+                subject = "Thick Leather (20)",
+                money = 0,
+                cod = 0,
+                hasItem = 1,
+                atts = {
+                    [1] = nil,
+                    [2] = { name = "Heart of the Wild", id = 8140, tex = mode.tex, count = 20, quality = 2, canUse = true },
+                    [3] = { name = "Heart of the Wild", id = 8140, tex = mode.tex, count = 20, quality = 2, canUse = true },
+                },
+            },
+        }
+        local looted = {}
+        _G.GetInboxNumItems = function() return #fetchInbox, #fetchInbox end
+        _G.GetInboxHeaderInfo = function(i)
+            local m = fetchInbox[i]
+            if not m then return end
+            return nil, nil, m.sender, m.subject, 0, 0, 29, m.hasItem, false, false
+        end
+        _G.GetInboxInvoiceInfo = function() return nil end
+        _G.GetInboxItem = function(i, slot)
+            local m = fetchInbox[i]
+            local a = m and m.atts and m.atts[slot]
+            if not a then return nil end
+            if mode.sig5 then return a.name, a.tex, a.count, a.quality, a.canUse end
+            return a.name, a.id, a.tex, a.count, a.quality, a.canUse
+        end
+        _G.GetInboxItemLink = function(i, slot)
+            if not mode.useLink then return nil end
+            local m = fetchInbox[i]
+            local a = m and m.atts and m.atts[slot]
+            return a and ("|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r") or nil
+        end
+        _G.TakeInboxItem = function(mailIdx, attIdx)
+            local m = fetchInbox[mailIdx]
+            local a = m and m.atts and m.atts[attIdx]
+            if a then
+                looted[#looted + 1] = { slot = attIdx, id = a.id, count = a.count }
+                m.atts[attIdx] = nil
+                local hasLeft = false
+                for _ in pairs(m.atts) do hasLeft = true break end
+                if not hasLeft then table.remove(fetchInbox, mailIdx) end
+            end
+        end
+        clearTimers()
+        MH.OnEvent(nil, "MAIL_SHOW")
+        MH.StartItemFetch(8140, "Heart of the Wild", { totalUnits = 40 })
+        local guard = 0
+        while MH.IsActive() and guard < 20 do
+            guard = guard + 1
+            MH.OnEvent(nil, "BAG_UPDATE_DELAYED")
+            MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+        end
+        clearTimers()
+        MH.OnEvent(nil, "MAIL_CLOSED")
+        eq(#looted, 2, "TrackD StartItemFetch looted both slots 2 & 3 (" .. mode.label .. ")")
+        eq(MH.GetState().fetchedUnits, 40, "TrackD StartItemFetch fetched 40x Heart of the Wild (" .. mode.label .. ")")
+        eq(#fetchInbox, 0, "TrackD StartItemFetch emptied partial multi-item mail (" .. mode.label .. ")")
+    end
+
+    -- Wave 3: Classic 5-return a2 == linkID collision (textureFileID == 8140, count = 20, quality = 2, canUse = true)
+    do
+        local colBox = {
+            [1] = {
+                sender = "Auction House", subject = "Thick Leather (20)", money = 0, cod = 0, hasItem = 2,
+                atts = {
+                    [2] = { name = "Heart of the Wild", id = 8140, tex = 8140, count = 20, quality = 2, canUse = true },
+                    [3] = { name = "Heart of the Wild", id = 8140, tex = 8140, count = 20, quality = 2, canUse = true },
+                },
+            },
+        }
+        _G.GetInboxNumItems = function() return #colBox, #colBox end
+        _G.GetInboxHeaderInfo = function(i)
+            local m = colBox[i]; if not m then return end
+            return nil, nil, m.sender, m.subject, 0, 0, 29, m.hasItem, false, false
+        end
+        _G.GetInboxInvoiceInfo = function() return nil end
+        _G.GetInboxItem = function(i, slot)
+            local m = colBox[i]; local a = m and m.atts and m.atts[slot]
+            if not a then return nil end
+            return a.name, a.tex, a.count, a.quality, a.canUse
+        end
+        _G.GetInboxItemLink = function(i, slot)
+            local m = colBox[i]; local a = m and m.atts and m.atts[slot]
+            return a and ("|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r") or nil
+        end
+        local gCol = MH.ScanInboxItems()
+        eq(#gCol, 1, "Wave3 MailHelper 5-return a2==linkID collision returns 1 group")
+        eq(gCol[1].totalQty, 40, "Wave3 MailHelper 5-return a2==linkID collision reads count=20 (40 total), not quality=2")
+
+        -- Wave 3: item:0 / a2 == 0 guard never sets itemID=0
+        colBox[1].hasItem = 1
+        colBox[1].atts = {
+            [1] = { name = "Mystery", id = 0, tex = 134400, count = 5, quality = 1, canUse = true },
+        }
+        _G.GetInboxItem = function(i, slot)
+            local m = colBox[i]; local a = m and m.atts and m.atts[slot]
+            if not a then return nil end
+            return a.name, 0, a.tex, a.count, a.quality, a.canUse
+        end
+        local gZero = MH.ScanInboxItems()
+        eq(#gZero, 1, "Wave3 MailHelper item:0/a2=0 keeps group by name fallback")
+        check(gZero[1].itemID == nil and gZero[1].key == "name:mystery",
+            "Wave3 MailHelper item:0/a2=0 normalizes itemID=nil instead of 0")
+
+        -- Wave 3: reconcileLastAttTake distinct itemID (8140 vs 9999) with identical display name & count
+        local shiftBox = {
+            [1] = {
+                sender = "Bankalt", subject = "Mixed Hearts", money = 0, cod = 0, hasItem = 2,
+                atts = {
+                    [1] = { name = "Heart of the Wild", id = 8140, tex = 134334, count = 20, quality = 2, canUse = true },
+                    [2] = { name = "Heart of the Wild", id = 9999, tex = 134334, count = 20, quality = 2, canUse = true },
+                },
+            },
+        }
+        local shiftLooted = {}
+        _G.GetInboxNumItems = function() return #shiftBox, #shiftBox end
+        _G.GetInboxHeaderInfo = function(i)
+            local m = shiftBox[i]; if not m then return end
+            return nil, nil, m.sender, m.subject, 0, 0, 29, m.hasItem, false, false
+        end
+        _G.GetInboxItem = function(i, slot)
+            local m = shiftBox[i]; local a = m and m.atts and m.atts[slot]
+            if not a then return nil end
+            return a.name, a.id, a.tex, a.count, a.quality, a.canUse
+        end
+        _G.GetInboxItemLink = function(i, slot)
+            local m = shiftBox[i]; local a = m and m.atts and m.atts[slot]
+            return a and ("|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r") or nil
+        end
+        _G.TakeInboxItem = function(mailIdx, attIdx)
+            local m = shiftBox[mailIdx]
+            local a = m and m.atts and m.atts[attIdx]
+            if a then
+                shiftLooted[#shiftLooted + 1] = { slot = attIdx, id = a.id, count = a.count }
+                -- Shift slot 2 (itemID 9999, same name & count) into slot 1 immediately!
+                table.remove(m.atts, attIdx)
+                m.hasItem = #m.atts
+            end
+        end
+        clearTimers()
+        MH.OnEvent(nil, "MAIL_SHOW")
+        MH.StartItemFetch(8140, "Heart of the Wild", { totalUnits = 20 })
+        local guard = 0
+        while MH.IsActive() and guard < 10 do
+            guard = guard + 1
+            MH.OnEvent(nil, "BAG_UPDATE_DELAYED")
+            MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+        end
+        clearTimers()
+        MH.OnEvent(nil, "MAIL_CLOSED")
+        eq(#shiftLooted, 1, "Wave3 reconcileLastAttTake took only slot 1 (itemID=8140), not shifted 9999")
+        eq(shiftLooted[1].id, 8140, "Wave3 reconcileLastAttTake looted itemID=8140")
+        eq(MH.GetState().fetchedUnits, 20, "Wave3 reconcileLastAttTake credited 20x despite shifted slot having identical name & count")
+        eq(shiftBox[1].atts[1].id, 9999, "Wave3 reconcileLastAttTake left distinct itemID=9999 untouched")
+    end
+
+    _G.MailFrame = savedMailFrame
+    _G.InboxFrame = savedInboxFrame
+    _G.SendMailFrame = savedSendFrame
+    _G.OpenMailFrame = savedOpenFrame
+    _G.GetInboxNumItems = savedGetNum
+    _G.GetInboxHeaderInfo = savedGetHdr
+    _G.GetInboxInvoiceInfo = savedGetInv
+    _G.GetInboxItem = savedGetItem
+    _G.GetInboxItemLink = savedGetLink
+    _G.GetInboxText = savedGetText
+    _G.TakeInboxItem = savedTakeItem
+    _G.C_Container = savedCont
+    _G.C_Item = savedCItem
+    _G.ATTACHMENTS_MAX_RECEIVE = savedAttachMax
+end
+
 print(string.format("PASS test_mail_and_logging (%d assertions)", assertions))

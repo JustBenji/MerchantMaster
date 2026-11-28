@@ -66,6 +66,18 @@ do
 	app.togglePanel("console_overview")
 	assertCheck(app.activeTab == "console_overview" and UI.IsShown() and UI._state.built,
 		"Opening Console builds UI lazily and activates console_overview")
+	assertCheck(UI._state.subTabBar ~= nil and UI._state.systemSubBar ~= nil and UI._state.overviewView ~= nil,
+		"Lazy build creates subTabBar, systemSubBar, and overviewView on opening console_overview")
+	assertCheck(UI._state.databaseView == nil and UI._state.perfView == nil and UI._state.setupV2View == nil
+		and UI._state.settingsView == nil and UI._state.mailView == nil and UI._state.tooltipsView == nil
+		and UI._state.uiView == nil and UI._state.soundsView == nil and UI._state.dataView == nil,
+		"Opening console_overview builds ONLY overview + subTabBar, leaving the other 9 views unbuilt")
+	UI.ApplyTheme()
+	UI.Layout()
+	UI.Refresh("show")
+	UI.SyncSettings()
+	assertCheck(UI._state.databaseView == nil and UI._state.soundsView == nil and UI._state.perfView == nil,
+		"ApplyTheme/Layout/Refresh/SyncSettings work safely with partial built views without eager building")
 	local setupTabBtn = UI._state.subTabBar and UI._state.subTabBar.buttons.console_setup
 	assertCheck(setupTabBtn == nil and UI._state.setupView == nil,
 		"Standalone Console completely removes legacy Snapshot Builder sub-tab and view")
@@ -74,13 +86,18 @@ do
 		"Standalone Console exposes primary MerchantMasterSync sub-tab button")
 	-- Console -> Settings no longer exposes legacyBuilderCheck
 	app.setTab("console_settings")
+	assertCheck(UI._state.settingsView ~= nil and UI._state.soundsView == nil,
+		"Opening console_settings builds settingsView on demand without building soundsView")
 	assertCheck(UI._state.settingsControls and UI._state.settingsControls.legacyBuilderCheck == nil,
 		"Console -> Settings removes legacyBuilderCheck")
 	app.setTab("console_overview")
 	local ovStandalone = UI._state.overviewView
 	assertCheck(ovStandalone and ovStandalone.kpis and ovStandalone.kpis[2] and not ovStandalone.kpis[2].frame:IsShown(),
 		"Standalone Console Overview hides Snapshot Storage (Disk) KPI card")
+	assertCheck(UI._state.databaseView == nil, "databaseView stays nil until console_database is opened")
 	app.setTab("console_database")
+	assertCheck(UI._state.databaseView ~= nil and UI._state.soundsView == nil,
+		"Opening console_database builds databaseView on demand without building soundsView")
 	assertCheck(#UI._state.dbItems == 13,
 		"Standalone Database inspector lists strictly 13 SavedVariables tables (0 SQLite), got " .. tostring(#UI._state.dbItems))
 	local dbViewStandalone = UI._state.databaseView
@@ -663,8 +680,16 @@ do
 
 	app.setTab("dashboard")
 	app.setTab("console_overview")
-	assertCheck(memCalls == 2 and snapCalls == 2,
-		string.format("Opening Console after leaving updates once (memCalls=%d, snapCalls=%d)", memCalls, snapCalls))
+	assertCheck(memCalls == 1 and snapCalls == 2,
+		string.format("Opening Console within 60s cooldown skips UpdateAddOnMemoryUsage (memCalls=%d, snapCalls=%d)", memCalls, snapCalls))
+
+	local prevNow = hostEnv.getFixtureNow()
+	hostEnv.setFixtureNow(prevNow + 65)
+	app.setTab("dashboard")
+	app.setTab("console_overview")
+	assertCheck(memCalls == 2 and snapCalls == 3,
+		string.format("Opening Console after 60s cooldown refreshes UpdateAddOnMemoryUsage (memCalls=%d, snapCalls=%d)", memCalls, snapCalls))
+	hostEnv.setFixtureNow(prevNow)
 
 	_G.UpdateAddOnMemoryUsage = origUpdateMem
 	if _G.C_AddOns then _G.C_AddOns.UpdateAddOnMemoryUsage = origCUpdateMem end
@@ -1300,18 +1325,37 @@ do
 	_G.UpdateAddOnMemoryUsage = wrappedUpdateMem
 	if _G.C_AddOns then _G.C_AddOns.UpdateAddOnMemoryUsage = wrappedUpdateMem end
 
+	local prevNow = hostEnv.getFixtureNow()
 	local snapA = CE.CollectStorageSnapshot({ useCache = true })
 	local snapB = CE.CollectStorageSnapshot({ useCache = true })
 	assertCheck(snapA == snapB and snapA.savedTables == snapB.savedTables,
 		"CollectStorageSnapshot({ useCache = true }) reuses cached savedTables across rapid calls")
-	assertCheck(memCalls == 2,
-		"CollectStorageSnapshot({ useCache = true }) still refreshes live UpdateAddOnMemoryUsage every call, got "
+	assertCheck(memCalls == 0,
+		"CollectStorageSnapshot({ useCache = true }) skips UpdateAddOnMemoryUsage inside 60s cooldown, got "
 		.. tostring(memCalls))
 
 	CE.InvalidateStorageCache()
 	local snapC = CE.CollectStorageSnapshot({ useCache = true })
-	assertCheck(snapC.savedTables ~= snapA.savedTables and memCalls == 3,
-		"InvalidateStorageCache forces fresh CollectStorageSnapshot savedTables scan")
+	assertCheck(snapC.savedTables ~= snapA.savedTables and memCalls == 1,
+		"InvalidateStorageCache forces fresh CollectStorageSnapshot savedTables scan and memory sample, got " .. tostring(memCalls))
+
+	local snapD = CE.CollectStorageSnapshot({ useCache = true })
+	assertCheck(snapD == snapC and memCalls == 1,
+		"Subsequent useCache=true inside 60s keeps UpdateAddOnMemoryUsage skipped")
+
+	CE.CollectStorageSnapshot({ useCache = false })
+	assertCheck(memCalls == 2,
+		"useCache=false inside 60s cooldown calls UpdateAddOnMemoryUsage fresh, got " .. tostring(memCalls))
+
+	CE.CollectStorageSnapshot({ useCache = true, force = true })
+	assertCheck(memCalls == 3,
+		"force=true inside 60s cooldown calls UpdateAddOnMemoryUsage fresh, got " .. tostring(memCalls))
+
+	hostEnv.setFixtureNow(prevNow + 65)
+	CE.CollectStorageSnapshot({ useCache = true })
+	assertCheck(memCalls == 4,
+		"useCache=true after 60s cooldown calls UpdateAddOnMemoryUsage fresh, got " .. tostring(memCalls))
+	hostEnv.setFixtureNow(prevNow)
 
 	_G.UpdateAddOnMemoryUsage = origUpdateMem
 	if _G.C_AddOns then _G.C_AddOns.UpdateAddOnMemoryUsage = origCUpdateMem end
@@ -1319,6 +1363,35 @@ do
 	if not hadDays then ledgerDB.days = nil end
 	if not hadLedger then _G.MerchantMasterLedgerDB = nil end
 	CE.InvalidateStorageCache()
+end
+
+---------------------------------------------------------------------------------------------------
+-- 14. CE.EstimateTable Budget Extrapolation & Lazy console_sounds Build
+---------------------------------------------------------------------------------------------------
+do
+	local bigTbl = {}
+	for i = 1, 2000 do
+		bigTbl[i] = { price = 1000 + i, qty = 5, label = "item_entry_" .. tostring(i), active = true, meta = { a = i, b = i * 2 } }
+	end
+	local budgetState = { visited = 0, limit = 6000, truncated = false }
+	local entries, estBytes = CE.EstimateTable(bigTbl, 4, nil, budgetState)
+	assertCheck(entries == 2000, "CE.EstimateTable counts all 2000 top-level entries under node budget, got " .. tostring(entries))
+	assertCheck(budgetState.visited <= budgetState.limit and budgetState.truncated == true,
+		"CE.EstimateTable enforces MAX_ESTIMATE_NODES budget cleanly (visited=" .. tostring(budgetState.visited) .. ")")
+	assertCheck(estBytes > 100000 and estBytes < 2000000,
+		"CE.EstimateTable extrapolates reasonable byte estimate within budget (got " .. tostring(estBytes) .. ")")
+
+	-- Lazy build of console_sounds on demand
+	assertCheck(UI._state.soundsView == nil, "soundsView stays unbuilt until console_sounds is opened")
+	app.togglePanel("console_sounds")
+	assertCheck(UI._state.soundsView ~= nil and UI._state.soundsView.frame and UI._state.soundsView.frame:IsShown(),
+		"Opening console_sounds builds soundsView on demand and shows it")
+	UI.ApplyTheme()
+	UI.Layout()
+	UI.Refresh("show")
+	assertCheck(UI.IsShown() and UI.GetActiveSubTab() == "console_sounds",
+		"ApplyTheme/Layout/Refresh remain clean after lazy console_sounds build")
+	app.panel:Hide()
 end
 
 print(string.format("CONSOLE_TESTS: PASS (%d assertions)", assertions))

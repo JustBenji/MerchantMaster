@@ -1176,5 +1176,207 @@ do
     _G.MerchantMasterLedgerDB = oldLedger
     ns.Store.Init()
 end
+
+-- Track D: Partial multi-item mail (slot 1 nil, slots 2-3 Heart of the Wild x20, stale Thick Leather subject)
+-- across Capture.ScanMailboxSnapshot and Inventory.ScanMailbox under 5-return and 6-return GetInboxItem.
+do
+    local oldLedger = _G.MerchantMasterLedgerDB
+    local oldHostDB = _G.MerchantMasterDB
+    local oldCharKey = host.app.charKey
+    local oldInboxNum = _G.GetInboxNumItems
+    local oldInboxHeader = _G.GetInboxHeaderInfo
+    local oldInboxInvoice = _G.GetInboxInvoiceInfo
+    local oldInboxItem = _G.GetInboxItem
+    local oldInboxLink = _G.GetInboxItemLink
+    local oldAttachMax = _G.ATTACHMENTS_MAX_RECEIVE
+    local oldRetrieving = _G.RETRIEVING_DATA
+    local oldCItem = _G.C_Item
+    local oldInst = _G.GetItemInfoInstant
+
+    _G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {} } }
+    _G.MerchantMasterDB = { chars = { ["Normal-Horde-Forever-Hero"] = { name = "Hero", economy = "Normal-Horde" } }, itemIDs = {} }
+    host.app.charKey = "Normal-Horde-Forever-Hero"
+    ns.Store.Init()
+    _G.ATTACHMENTS_MAX_RECEIVE = 12
+    _G.RETRIEVING_DATA = "Retrieving data"
+    _G.C_Item = {
+        GetItemInfoInstant = function(spec)
+            if spec == "Heart of the Wild" or spec == 8140 then return 8140, "Trade Goods", "Other", "", 134334, 7, 0 end
+            if spec == "Thick Leather" or spec == 4304 then return 4304, "Trade Goods", "Leather", "", 134254, 7, 0 end
+            return nil
+        end,
+    }
+    _G.GetItemInfoInstant = _G.C_Item.GetItemInfoInstant
+
+    local modes = {
+        { label = "5-return", sig5 = true, useLink = true, tex = 134334 },
+        { label = "5-return-nolink", sig5 = true, useLink = false, tex = "Interface\\Icons\\INV_Misc_Organ_03" },
+        { label = "6-return", sig5 = false, useLink = true, tex = 134334 },
+        { label = "6-return-nolink", sig5 = false, useLink = false, tex = 134334 },
+    }
+    local hasCases = { 2, 1, true }
+
+    for _, mode in ipairs(modes) do
+        for _, hasVal in ipairs(hasCases) do
+            -- Seed prior stale Thick Leather (4304) in mail to confirm partial rescan clears it to 0.
+            inv.AcceptMailboxSnapshot({ items = { [4304] = 20, [8140] = 40 } })
+            local slots = {
+                [1] = nil,
+                [2] = { name = "Heart of the Wild", id = 8140, tex = mode.tex, count = 20, quality = 2, canUse = true },
+                [3] = { name = "Heart of the Wild", id = 8140, tex = mode.tex, count = 20, quality = 2, canUse = true },
+            }
+            _G.GetInboxNumItems = function() return 1, 1 end
+            _G.GetInboxHeaderInfo = function()
+                return nil, nil, "Auction House", "Thick Leather (20)", 0, 0, 30, hasVal, false, false
+            end
+            _G.GetInboxInvoiceInfo = function() return nil end
+            _G.GetInboxItem = function(_, slot)
+                local a = slots[slot]
+                if not a then return nil end
+                if mode.sig5 then
+                    return a.name, a.tex, a.count, a.quality, a.canUse
+                end
+                return a.name, a.id, a.tex, a.count, a.quality, a.canUse
+            end
+            _G.GetInboxItemLink = function(_, slot)
+                if not mode.useLink then return nil end
+                local a = slots[slot]
+                return a and ("|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r") or nil
+            end
+
+            local capSnap = ns.Capture.ScanMailboxSnapshot(true)
+            check(capSnap ~= nil, "TrackD Capture.ScanMailboxSnapshot non-nil (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+            eq(capSnap.items[8140], 40, "TrackD Capture Heart of the Wild=40 (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+            eq(capSnap.items[4304] or 0, 0, "TrackD Capture Thick Leather=0 (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+            eq(capSnap.names["Heart of the Wild"], 40, "TrackD Capture Heart name qty=40 (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+            eq(capSnap.names["Thick Leather"] or 0, 0, "TrackD Capture Thick Leather name qty=0 (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+
+            local invSnap = inv.ScanMailbox()
+            check(invSnap ~= nil and invSnap.mail ~= nil, "TrackD Inventory.ScanMailbox non-nil (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+            eq(invSnap.mail[8140], 40, "TrackD Inventory Heart of the Wild=40 (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+            eq(invSnap.mail[4304] or 0, 0, "TrackD Inventory Thick Leather=0 (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+        end
+
+        -- Stale over-reported hasItem=3 with only 2 loaded slots rejects snapshot as incomplete (guards prior totals).
+        inv.AcceptMailboxSnapshot({ items = { [8140] = 40 } })
+        local overSlots = {
+            [2] = { name = "Heart of the Wild", id = 8140, tex = mode.tex, count = 20, quality = 2, canUse = true },
+            [3] = { name = "Heart of the Wild", id = 8140, tex = mode.tex, count = 20, quality = 2, canUse = true },
+        }
+        _G.GetInboxNumItems = function() return 1, 1 end
+        _G.GetInboxHeaderInfo = function()
+            return nil, nil, "Auction House", "Thick Leather (20)", 0, 0, 30, 3, false, false
+        end
+        _G.GetInboxInvoiceInfo = function() return nil end
+        _G.GetInboxItem = function(_, slot)
+            local a = overSlots[slot]
+            if not a then return nil end
+            if mode.sig5 then return a.name, a.tex, a.count, a.quality, a.canUse end
+            return a.name, a.id, a.tex, a.count, a.quality, a.canUse
+        end
+        _G.GetInboxItemLink = function(_, slot)
+            if not mode.useLink then return nil end
+            local a = overSlots[slot]
+            return a and ("|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r") or nil
+        end
+        check(ns.Capture.ScanMailboxSnapshot(true) == nil, "TrackD Capture rejects over-declared hasItem=3 with 2 loaded (" .. mode.label .. ")")
+        check(inv.ScanMailbox() == nil, "TrackD Inventory rejects over-declared hasItem=3 with 2 loaded (" .. mode.label .. ")")
+        eq(inv.GetItemBreakdown(8140).mail, 40, "TrackD Inventory preserves prior 40x Heart on rejected snapshot (" .. mode.label .. ")")
+    end
+
+    -- Wave 3: Classic 5-return a2 == linkID collision (textureFileID == 8140, count = 20, quality = 2, canUse = true)
+    inv.AcceptMailboxSnapshot({ items = {} })
+    local colSlots = {
+        [2] = { name = "Heart of the Wild", id = 8140, tex = 8140, count = 20, quality = 2, canUse = true },
+        [3] = { name = "Heart of the Wild", id = 8140, tex = 8140, count = 20, quality = 2, canUse = true },
+    }
+    _G.GetInboxNumItems = function() return 1, 1 end
+    _G.GetInboxHeaderInfo = function() return nil, nil, "Auction House", "Thick Leather (20)", 0, 0, 30, 2, false, false end
+    _G.GetInboxInvoiceInfo = function() return nil end
+    _G.GetInboxItem = function(_, slot)
+        local a = colSlots[slot]
+        if not a then return nil end
+        return a.name, a.tex, a.count, a.quality, a.canUse
+    end
+    _G.GetInboxItemLink = function(_, slot)
+        local a = colSlots[slot]
+        return a and ("|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r") or nil
+    end
+    local capCol = ns.Capture.ScanMailboxSnapshot(true)
+    local invCol = inv.ScanMailbox()
+    check(capCol ~= nil and capCol.items[8140] == 40, "Wave3 Capture 5-return a2==linkID collision reads count=20 (40 total), not quality=2")
+    check(invCol ~= nil and invCol.mail[8140] == 40, "Wave3 Inventory 5-return a2==linkID collision reads count=20 (40 total), not quality=2")
+
+    -- Wave 3: item:0 / a2 == 0 guard (rejects unknown itemID=0; falls back cleanly to 6-return a2 > 0 when valid)
+    _G.GetInboxHeaderInfo = function() return nil, nil, "Sender", "Malformed zero item", 0, 0, 30, 1, false, false end
+    _G.GetInboxItem = function(_, slot)
+        if slot == 1 then return "Mystery", 0, 134400, 5, 1, true end
+        return nil
+    end
+    _G.GetInboxItemLink = function(_, slot)
+        if slot == 1 then return "|cffffffff|Hitem:0::::::::60:::::|h[Mystery]|h|r" end
+        return nil
+    end
+    check(ns.Capture.ScanMailboxSnapshot(true) == nil, "Wave3 Capture rejects item:0 + a2=0 without polluting items[0]")
+    check(inv.ScanMailbox() == nil, "Wave3 Inventory rejects item:0 + a2=0 without polluting mail[0]")
+    _G.GetInboxItem = function(_, slot)
+        if slot == 1 then return "Heart of the Wild", 8140, 134334, 20, 2, true end
+        return nil
+    end
+    _G.GetInboxItemLink = function(_, slot)
+        if slot == 1 then return "|cffffffff|Hitem:0::::::::60:::::|h[Heart of the Wild]|h|r" end
+        return nil
+    end
+    local capZeroFallback = ns.Capture.ScanMailboxSnapshot(true)
+    local invZeroFallback = inv.ScanMailbox()
+    check(capZeroFallback ~= nil and capZeroFallback.items[0] == nil and capZeroFallback.items[8140] == 20,
+        "Wave3 Capture item:0 falls back to valid 6-return a2=8140 without items[0]")
+    check(invZeroFallback ~= nil and invZeroFallback.mail[0] == nil and invZeroFallback.mail[8140] == 20,
+        "Wave3 Inventory item:0 falls back to valid 6-return a2=8140 without mail[0]")
+
+    -- Wave 3: Fail-closed cod == nil / subj == nil on mails with attachments (while cash-only cod == nil stays unaffected)
+    inv.AcceptMailboxSnapshot({ items = { [8140] = 20 } })
+    local badHeaders = {
+        { subj = "Unloaded COD", cod = nil, has = 1 },
+        { subj = nil, cod = 0, has = 1 },
+    }
+    _G.GetInboxItem = function(_, slot)
+        if slot == 1 then return "Heart of the Wild", 8140, 134334, 20, 2, true end
+        return nil
+    end
+    _G.GetInboxItemLink = function(_, slot)
+        if slot == 1 then return "|cffffffff|Hitem:8140::::::::60:::::|h[Heart of the Wild]|h|r" end
+        return nil
+    end
+    for bi, bh in ipairs(badHeaders) do
+        _G.GetInboxHeaderInfo = function() return nil, nil, "Auction House", bh.subj, 0, bh.cod, 30, bh.has, false, false end
+        check(ns.Capture.ScanMailboxSnapshot(true) == nil, "Wave3 Capture fail-closed on bad attachment header #" .. bi)
+        check(inv.ScanMailbox() == nil, "Wave3 Inventory fail-closed on bad attachment header #" .. bi)
+    end
+    _G.GetInboxHeaderInfo = function()
+        return nil, nil, "Auction House", "Auction successful: Copper Bar (5)", 500, nil, 30, false, false, false
+    end
+    _G.GetInboxInvoiceInfo = function() return "seller", "Copper Bar", "Buyer", 500, 500, 0, 25, 0, 0, 0, 5, true end
+    _G.GetInboxItem = function() return nil end
+    _G.GetInboxItemLink = function() return nil end
+    local capCash = ns.Capture.ScanMailboxSnapshot(true)
+    local invCash = inv.ScanMailbox()
+    check(capCash ~= nil and next(capCash.items) == nil, "Wave3 Capture cash-only hasItem=false with cod=nil stays non-nil")
+    check(invCash ~= nil and next(invCash.mail) == nil, "Wave3 Inventory cash-only hasItem=false with cod=nil stays non-nil")
+
+    _G.MerchantMasterLedgerDB = oldLedger
+    _G.MerchantMasterDB = oldHostDB
+    host.app.charKey = oldCharKey
+    _G.GetInboxNumItems = oldInboxNum
+    _G.GetInboxHeaderInfo = oldInboxHeader
+    _G.GetInboxInvoiceInfo = oldInboxInvoice
+    _G.GetInboxItem = oldInboxItem
+    _G.GetInboxItemLink = oldInboxLink
+    _G.ATTACHMENTS_MAX_RECEIVE = oldAttachMax
+    _G.RETRIEVING_DATA = oldRetrieving
+    _G.C_Item = oldCItem
+    _G.GetItemInfoInstant = oldInst
+    ns.Store.Init()
+end
 print(string.format("PASS: Random-enchant ledger capture (%d total assertions)",assertions))
 print("PASS: Inventory freshness generation")

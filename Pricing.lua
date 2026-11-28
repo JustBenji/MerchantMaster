@@ -948,6 +948,281 @@ local function findSnapshotRaw(econKey)
 	return nil, nil
 end
 
+local snapshotCacheCtl = {
+	HEATMAP_CACHE_MAX = 256,
+	HEATMAP_MISS_MAX = 512,
+	SNAPSHOT_PARSED_MAX_ECONS = 2,
+	heatmapState = setmetatable({}, { __mode = "k" }),
+	parsedOrder = {},
+	heatmapEconOrder = {},
+}
+
+function snapshotCacheCtl.clearRawDerived(raw, includeHot)
+	if type(raw) ~= "table" then return end
+	raw.heat7x24Index = nil
+	raw.heat24OverlayCache = nil
+	raw.depthDecoded = nil
+	if includeHot then
+		raw.heat24Index = nil
+		raw.heat24Decoded = nil
+		raw.depthIndex = nil
+		raw.velocityParsed = nil
+	end
+end
+
+function snapshotCacheCtl.touchOrder(orderList, econKey)
+	if type(econKey) ~= "string" or econKey == "" then return end
+	for i = 1, #orderList do
+		if orderList[i] == econKey then
+			if i < #orderList then
+				table.remove(orderList, i)
+				orderList[#orderList + 1] = econKey
+			end
+			return
+		end
+	end
+	orderList[#orderList + 1] = econKey
+end
+
+function snapshotCacheCtl.removeOrder(orderList, econKey)
+	for i = #orderList, 1, -1 do
+		if orderList[i] == econKey then
+			table.remove(orderList, i)
+		end
+	end
+end
+
+function snapshotCacheCtl.resolveActiveKey(overrideEcon)
+	local activeKey = resolveSnapshotEconomyKey(overrideEcon)
+	if activeKey then
+		local _, resolved = findSnapshotRaw(activeKey)
+		if resolved then activeKey = resolved end
+	end
+	return activeKey
+end
+
+function snapshotCacheCtl.evictColdEconomies(keepKey)
+	local maxEcons = snapshotCacheCtl.SNAPSHOT_PARSED_MAX_ECONS
+	local activeKey = snapshotCacheCtl.resolveActiveKey(nil)
+
+	if type(ns.snapshotParsed) == "table" then
+		local order = snapshotCacheCtl.parsedOrder
+		local inOrder = {}
+		for i = #order, 1, -1 do
+			local ek = order[i]
+			if ns.snapshotParsed[ek] == nil then
+				table.remove(order, i)
+			else
+				inOrder[ek] = true
+			end
+		end
+		for ek in pairs(ns.snapshotParsed) do
+			if not inOrder[ek] then
+				order[#order + 1] = ek
+				inOrder[ek] = true
+			end
+		end
+		if keepKey and ns.snapshotParsed[keepKey] ~= nil then
+			snapshotCacheCtl.touchOrder(order, keepKey)
+		end
+		while #order > maxEcons do
+			local evictIdx = nil
+			for i = 1, #order do
+				local ek = order[i]
+				if ek ~= keepKey and ek ~= activeKey then
+					evictIdx = i
+					break
+				end
+			end
+			if not evictIdx then
+				evictIdx = (order[1] ~= keepKey) and 1 or 2
+			end
+			local coldKey = table.remove(order, evictIdx)
+			if coldKey then
+				ns.snapshotParsed[coldKey] = nil
+				if type(ns.snapshotHeatmapCache) == "table" then
+					ns.snapshotHeatmapCache[coldKey] = nil
+				end
+				snapshotCacheCtl.removeOrder(snapshotCacheCtl.heatmapEconOrder, coldKey)
+				snapshotCacheCtl.clearRawDerived(ns.snapshotRaw and ns.snapshotRaw[coldKey], true)
+			else
+				break
+			end
+		end
+	end
+
+	if type(ns.snapshotHeatmapCache) == "table" then
+		local hOrder = snapshotCacheCtl.heatmapEconOrder
+		local inH = {}
+		for i = #hOrder, 1, -1 do
+			local ek = hOrder[i]
+			if ns.snapshotHeatmapCache[ek] == nil then
+				table.remove(hOrder, i)
+			else
+				inH[ek] = true
+			end
+		end
+		for ek in pairs(ns.snapshotHeatmapCache) do
+			if not inH[ek] then
+				hOrder[#hOrder + 1] = ek
+				inH[ek] = true
+			end
+		end
+		if keepKey and ns.snapshotHeatmapCache[keepKey] ~= nil then
+			snapshotCacheCtl.touchOrder(hOrder, keepKey)
+		end
+		while #hOrder > maxEcons do
+			local evictIdx = nil
+			for i = 1, #hOrder do
+				local ek = hOrder[i]
+				if ek ~= keepKey and ek ~= activeKey then
+					evictIdx = i
+					break
+				end
+			end
+			if not evictIdx then
+				evictIdx = (hOrder[1] ~= keepKey) and 1 or 2
+			end
+			local coldKey = table.remove(hOrder, evictIdx)
+			if coldKey then
+				ns.snapshotHeatmapCache[coldKey] = nil
+				local coldRaw = ns.snapshotRaw and ns.snapshotRaw[coldKey]
+				if type(coldRaw) == "table" then
+					coldRaw.heat7x24Index = nil
+				end
+			else
+				break
+			end
+		end
+	end
+end
+
+function snapshotCacheCtl.getHeatmapState(econCache)
+	local st = snapshotCacheCtl.heatmapState[econCache]
+	if not st or ((st.hitCount > 0 or st.missCount > 0) and next(econCache) == nil) then
+		st = {
+			hitPrev = {},
+			hitNext = {},
+			hitHead = nil,
+			hitTail = nil,
+			hitCount = 0,
+			missQueue = {},
+			missHead = 1,
+			missTail = 0,
+			missCount = 0,
+		}
+		snapshotCacheCtl.heatmapState[econCache] = st
+	end
+	return st
+end
+
+function snapshotCacheCtl.hitRemove(st, id)
+	local p = st.hitPrev[id]
+	local n = st.hitNext[id]
+	if p ~= nil then
+		st.hitNext[p] = n
+	elseif st.hitHead == id then
+		st.hitHead = n
+	end
+	if n ~= nil then
+		st.hitPrev[n] = p
+	elseif st.hitTail == id then
+		st.hitTail = p
+	end
+	st.hitPrev[id] = nil
+	st.hitNext[id] = nil
+end
+
+function snapshotCacheCtl.hitAppend(st, id)
+	st.hitPrev[id] = st.hitTail
+	st.hitNext[id] = nil
+	if st.hitTail ~= nil then
+		st.hitNext[st.hitTail] = id
+	else
+		st.hitHead = id
+	end
+	st.hitTail = id
+end
+
+function snapshotCacheCtl.touchHeatmapHit(econCache, id)
+	local st = snapshotCacheCtl.getHeatmapState(econCache)
+	if st.hitTail == id then return end
+	if st.hitHead == id or st.hitPrev[id] ~= nil or st.hitNext[id] ~= nil then
+		snapshotCacheCtl.hitRemove(st, id)
+		snapshotCacheCtl.hitAppend(st, id)
+	else
+		snapshotCacheCtl.hitAppend(st, id)
+		st.hitCount = st.hitCount + 1
+	end
+end
+
+function snapshotCacheCtl.storeHeatmapHit(econCache, id, base)
+	local st = snapshotCacheCtl.getHeatmapState(econCache)
+	local prev = econCache[id]
+	econCache[id] = base
+	if prev ~= nil and prev ~= false then
+		snapshotCacheCtl.touchHeatmapHit(econCache, id)
+		return
+	end
+	snapshotCacheCtl.hitAppend(st, id)
+	st.hitCount = st.hitCount + 1
+	local maxHits = snapshotCacheCtl.HEATMAP_CACHE_MAX
+	while st.hitCount > maxHits and st.hitHead ~= nil do
+		local oldId = st.hitHead
+		snapshotCacheCtl.hitRemove(st, oldId)
+		st.hitCount = st.hitCount - 1
+		if econCache[oldId] ~= false then
+			econCache[oldId] = nil
+		end
+	end
+end
+
+function snapshotCacheCtl.storeHeatmapMiss(econCache, id)
+	local st = snapshotCacheCtl.getHeatmapState(econCache)
+	if econCache[id] == false then return end
+	if econCache[id] ~= nil then
+		if st.hitHead == id or st.hitPrev[id] ~= nil or st.hitNext[id] ~= nil then
+			snapshotCacheCtl.hitRemove(st, id)
+			st.hitCount = st.hitCount - 1
+		end
+	end
+	econCache[id] = false
+	local tail = st.missTail + 1
+	st.missTail = tail
+	st.missQueue[tail] = id
+	st.missCount = st.missCount + 1
+	local maxMiss = snapshotCacheCtl.HEATMAP_MISS_MAX
+	while st.missCount > maxMiss and st.missHead <= st.missTail do
+		local oldId = st.missQueue[st.missHead]
+		st.missQueue[st.missHead] = nil
+		st.missHead = st.missHead + 1
+		if oldId ~= nil then
+			if econCache[oldId] == false then
+				econCache[oldId] = nil
+			end
+			st.missCount = st.missCount - 1
+		end
+	end
+	if st.missHead > st.missTail then
+		st.missHead = 1
+		st.missTail = 0
+		st.missCount = 0
+	elseif st.missHead > (maxMiss * 4) then
+		local newQ = {}
+		local n = 0
+		for i = st.missHead, st.missTail do
+			local k = st.missQueue[i]
+			if k ~= nil then
+				n = n + 1
+				newQ[n] = k
+			end
+		end
+		st.missQueue = newQ
+		st.missHead = 1
+		st.missTail = n
+	end
+end
+
 function ns.HasRawSnapshots(econOverride)
 	if next(ns.snapshotRaw) == nil then
 		ns.EnsureSnapshotsLoaded()
@@ -1128,9 +1403,11 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 	local hadHeatmap = ns.snapshotHeatmapCache[econKey] ~= nil
 	if tag == "META" or tag == "LATEST" then
 		ns.snapshotParsed[econKey] = nil
+		snapshotCacheCtl.removeOrder(snapshotCacheCtl.parsedOrder, econKey)
 	end
 	if tag == "META" or tag == "HEAT7X24" then
 		ns.snapshotHeatmapCache[econKey] = nil
+		snapshotCacheCtl.removeOrder(snapshotCacheCtl.heatmapEconOrder, econKey)
 	end
 	if (tag == "META" or hadParsed or hadHeatmap or hadBucketCache or ns._evalCache ~= nil or lastSnapshotIngestEpoch ~= ns.priceCacheEpoch)
 		and ns.InvalidatePriceCache then
@@ -1351,7 +1628,10 @@ local function getParsedSnapshotLatest(econKey)
 	local raw, resolvedKey = findSnapshotRaw(econKey)
 	if not raw then return nil, nil end
 	local cached = ns.snapshotParsed[resolvedKey]
-	if cached then return cached, resolvedKey end
+	if cached then
+		snapshotCacheCtl.touchOrder(snapshotCacheCtl.parsedOrder, resolvedKey)
+		return cached, resolvedKey
+	end
 
 	local meta = raw.meta
 	local metaUpdatedAt = (meta and meta.updatedAt) or 0
@@ -1370,6 +1650,8 @@ local function getParsedSnapshotLatest(econKey)
 		items = items,
 	}
 	ns.snapshotParsed[resolvedKey] = parsed
+	snapshotCacheCtl.touchOrder(snapshotCacheCtl.parsedOrder, resolvedKey)
+	snapshotCacheCtl.evictColdEconomies(resolvedKey)
 	return parsed, resolvedKey
 end
 
@@ -2201,21 +2483,25 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 	local econCache = ns.snapshotHeatmapCache[resolvedKey]
 	local base = nil
 	if econCache then
+		snapshotCacheCtl.touchOrder(snapshotCacheCtl.heatmapEconOrder, resolvedKey)
 		local hit = econCache[id]
 		if hit ~= nil then
-			base = hit ~= false and hit or nil
-			if not base then return nil end
+			if hit == false then return nil end
+			base = hit
+			snapshotCacheCtl.touchHeatmapHit(econCache, id)
 		end
 	else
 		econCache = {}
 		ns.snapshotHeatmapCache[resolvedKey] = econCache
+		snapshotCacheCtl.touchOrder(snapshotCacheCtl.heatmapEconOrder, resolvedKey)
+		snapshotCacheCtl.evictColdEconomies(resolvedKey)
 	end
 
 	if not base then
 		local idx = ensureHeat7x24Index(raw)
 		local payload = idx[id]
 		if not payload or payload == "" then
-			econCache[id] = false
+			snapshotCacheCtl.storeHeatmapMiss(econCache, id)
 			return nil
 		end
 
@@ -2245,10 +2531,10 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 
 		base = finalizeHeatmapGrid(cells, raw.meta, id, resolvedKey, nil)
 		if not base then
-			econCache[id] = false
+			snapshotCacheCtl.storeHeatmapMiss(econCache, id)
 			return nil
 		end
-		econCache[id] = base
+		snapshotCacheCtl.storeHeatmapHit(econCache, id, base)
 	end
 
 	local overlay, maxTs = collectLiveScanOverlay(id, resolvedKey, base.updatedAt or 0)
@@ -2299,6 +2585,62 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 	end
 
 	return finalizeHeatmapGrid(cellsCopy, raw.meta, id, resolvedKey, maxTs)
+end
+
+-- Release cold parsed snapshot caches (7x24 heatmap grids + non-active parsed economies)
+-- while keeping compact raw snapshot strings intact for instant on-demand re-parse.
+function ns.Pricing.TrimMemory(opts)
+	local includeActive = type(opts) == "table" and opts.includeActive == true
+	local aggressive = type(opts) == "table" and opts.aggressive == true
+	local activeEcon = type(opts) == "table" and opts.activeEconomy or nil
+	local activeKey = snapshotCacheCtl.resolveActiveKey(activeEcon)
+
+	local clearedHeatmaps = 0
+	if type(ns.snapshotHeatmapCache) == "table" then
+		for ek in pairs(ns.snapshotHeatmapCache) do
+			ns.snapshotHeatmapCache[ek] = nil
+			clearedHeatmaps = clearedHeatmaps + 1
+		end
+	end
+	for i = #snapshotCacheCtl.heatmapEconOrder, 1, -1 do
+		snapshotCacheCtl.heatmapEconOrder[i] = nil
+	end
+
+	local evictedParsed = 0
+	if type(ns.snapshotParsed) == "table" then
+		for ek in pairs(ns.snapshotParsed) do
+			if includeActive or ek ~= activeKey then
+				ns.snapshotParsed[ek] = nil
+				snapshotCacheCtl.removeOrder(snapshotCacheCtl.parsedOrder, ek)
+				evictedParsed = evictedParsed + 1
+			end
+		end
+	end
+
+	if type(ns.snapshotRaw) == "table" then
+		for ek, raw in pairs(ns.snapshotRaw) do
+			local isActive = (not includeActive) and (activeKey ~= nil and ek == activeKey)
+			snapshotCacheCtl.clearRawDerived(raw, (not isActive) or aggressive)
+		end
+	end
+
+	crateTooltipMemo = {}
+	tooltipCraftMemo = {}
+
+	local sellerCompacted = 0
+	if ns.SellerStats and type(ns.SellerStats.CompactAll) == "function" then
+		local ok, n = pcall(ns.SellerStats.CompactAll)
+		if ok and type(n) == "number" then
+			sellerCompacted = n
+		end
+	end
+
+	return {
+		clearedHeatmaps = clearedHeatmaps,
+		evictedParsed = evictedParsed,
+		sellerCompacted = sellerCompacted,
+		activeEconomy = activeKey,
+	}
 end
 
 local cachedDetectEcon = nil

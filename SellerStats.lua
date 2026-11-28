@@ -4,6 +4,11 @@ local SellerStats = {}
 ns.SellerStats = SellerStats
 -- Read-only missing-data result avoids per-recipe allocations during cold builds.
 local UNAVAILABLE = {status="unavailable", display="n/a", scope="Item variants", reason="No readable item seller search is available."}
+local MAX_SELLER_KEYS = 2500
+local SELLER_KEY_RETENTION_SEC = 30 * 86400
+local REAL_EPOCH_FLOOR = 1000000000
+local compactedBanks = setmetatable({}, {__mode="k"})
+local pendingTokenSeq = 0
 
 local function readable(value)
     return not (issecretvalue and issecretvalue(value))
@@ -15,6 +20,221 @@ end
 local function text(value)
     if not readable(value) or type(value) ~= "string" then return nil end
     return value:match("^%s*(.-)%s*$")
+end
+
+local function encodeVariantParts(l, s, p)
+    l = l or 0
+    s = s or 0
+    p = p or 0
+    if p ~= 0 then
+        return string.format("%d:%d:%d", l, s, p)
+    elseif s ~= 0 then
+        return string.format("%d:%d", l, s)
+    elseif l ~= 0 then
+        return tostring(l)
+    end
+    return "0"
+end
+
+local function encodeVariantToken(key)
+    return encodeVariantParts(key.itemLevel, key.itemSuffix, key.battlePetSpeciesID)
+end
+
+local function parseSignatureParts(signature)
+    if type(signature) ~= "string" then return nil end
+    local idS, lS, sS, pS = signature:match("^(%d+):(%-?%d+):(%-?%d+):(%-?%d+)$")
+    if not idS then return nil end
+    local id, l, s, p = tonumber(idS), tonumber(lS), tonumber(sS), tonumber(pS)
+    if not id or not l or not s or not p then return nil end
+    return id, l, s, p
+end
+
+local function decodeVariantToken(itemID, tok)
+    if type(tok) ~= "string" or tok == "" then return nil, nil end
+    local c1 = string.find(tok, ":", 1, true)
+    local l, s, p
+    if not c1 then
+        l = tonumber(tok)
+        if not l then return nil, nil end
+        s, p = 0, 0
+    else
+        l = tonumber(string.sub(tok, 1, c1 - 1))
+        local c2 = string.find(tok, ":", c1 + 1, true)
+        if not c2 then
+            s = tonumber(string.sub(tok, c1 + 1))
+            p = 0
+        else
+            s = tonumber(string.sub(tok, c1 + 1, c2 - 1))
+            p = tonumber(string.sub(tok, c2 + 1))
+        end
+        if not l or not s or not p then return nil, nil end
+    end
+    local sig = string.format("%d:%d:%d:%d", itemID, l, s, p)
+    return sig, {itemID=itemID, itemLevel=l, itemSuffix=s, battlePetSpeciesID=p}
+end
+
+local function packedHasToken(packed, tok)
+    if type(packed) ~= "string" or packed == "" or type(tok) ~= "string" or tok == "" then return false end
+    if packed == tok then return true end
+    local tlen, plen = #tok, #packed
+    if plen <= tlen then return false end
+    local pos = 1
+    while true do
+        local s, e = string.find(packed, tok, pos, true)
+        if not s then return false end
+        if (s == 1 or string.byte(packed, s - 1) == 124)
+            and (e == plen or string.byte(packed, e + 1) == 124) then
+            return true
+        end
+        pos = s + 1
+    end
+end
+
+local function compactCoverageEntry(raw)
+    if type(raw) == "string" then
+        return raw ~= "" and raw or nil
+    end
+    if type(raw) ~= "table" then return nil end
+    local parts, seen = {}, {}
+    for sig, val in pairs(raw) do
+        local tok
+        if type(val) == "table" then
+            tok = encodeVariantToken(val)
+        elseif val then
+            local _, l, s, p = parseSignatureParts(sig)
+            if l ~= nil then tok = encodeVariantParts(l, s, p) end
+        end
+        if tok and not seen[tok] then
+            seen[tok] = true
+            parts[#parts + 1] = tok
+        end
+    end
+    if #parts == 0 then return nil end
+    if #parts > 1 then table.sort(parts) end
+    return table.concat(parts, "|")
+end
+
+local function coverageHas(raw, signature, key)
+    if type(raw) == "string" then
+        if raw == "" then return false end
+        local tok
+        if type(key) == "table" then
+            tok = encodeVariantToken(key)
+        else
+            local _, l, s, p = parseSignatureParts(signature)
+            if l ~= nil then tok = encodeVariantParts(l, s, p) end
+        end
+        return tok ~= nil and packedHasToken(raw, tok)
+    elseif type(raw) == "table" then
+        return raw[signature] ~= nil
+    end
+    return false
+end
+
+local function decodeCoverageSet(itemID, raw)
+    if type(raw) == "string" then
+        if raw == "" then return nil end
+        local set = {}
+        for tok in string.gmatch(raw, "([^|]+)") do
+            local sig = decodeVariantToken(itemID, tok)
+            if sig then set[sig] = true end
+        end
+        return next(set) ~= nil and set or nil
+    elseif type(raw) == "table" then
+        return next(raw) ~= nil and raw or nil
+    end
+    return nil
+end
+
+local function nextPendingToken(saved, signature)
+    local existing = saved and saved.pendingBrowse and saved.pendingBrowse[signature]
+    if type(existing) == "number" and existing >= pendingTokenSeq then
+        pendingTokenSeq = existing
+    end
+    pendingTokenSeq = pendingTokenSeq + 1
+    return pendingTokenSeq
+end
+
+local function pruneStaleKeys(saved)
+    if type(saved) ~= "table" or type(saved.keys) ~= "table" then return 0 end
+    local now = type(time) == "function" and time() or 0
+    local useAge = type(now) == "number" and now > REAL_EPOCH_FLOOR
+    local cutoff = useAge and (now - SELLER_KEY_RETENTION_SEC) or 0
+    local kept, pruned = {}, 0
+    for sig, record in pairs(saved.keys) do
+        local at = type(record) == "table" and type(record.at) == "number" and record.at or 0
+        if type(record) ~= "table" or (useAge and at > REAL_EPOCH_FLOOR and at < cutoff) then
+            saved.keys[sig] = nil
+            pruned = pruned + 1
+        else
+            kept[#kept + 1] = {sig=sig, at=at}
+        end
+    end
+    if #kept > MAX_SELLER_KEYS then
+        table.sort(kept, function(a, b)
+            if a.at ~= b.at then return a.at < b.at end
+            return a.sig < b.sig
+        end)
+        local dropCount = #kept - MAX_SELLER_KEYS
+        for i = 1, dropCount do
+            saved.keys[kept[i].sig] = nil
+            pruned = pruned + 1
+        end
+    end
+    if pruned > 0 and type(saved.items) == "table" then
+        saved.items = nil
+    end
+    return pruned
+end
+
+local function compactBank(saved)
+    if type(saved) ~= "table" then return 0 end
+    local changed = 0
+    if type(saved.coverage) == "table" then
+        for itemID, raw in pairs(saved.coverage) do
+            if type(raw) == "table" then
+                saved.coverage[itemID] = compactCoverageEntry(raw)
+                changed = changed + 1
+            elseif raw == "" then
+                saved.coverage[itemID] = nil
+                changed = changed + 1
+            end
+        end
+    end
+    if type(saved.pendingBrowse) == "table" then
+        local hasAny = false
+        for sig, tok in pairs(saved.pendingBrowse) do
+            hasAny = true
+            if type(tok) ~= "number" then
+                pendingTokenSeq = pendingTokenSeq + 1
+                saved.pendingBrowse[sig] = pendingTokenSeq
+                changed = changed + 1
+            elseif tok > pendingTokenSeq then
+                pendingTokenSeq = tok
+            end
+        end
+        if not hasAny then
+            saved.pendingBrowse = nil
+            changed = changed + 1
+        end
+    end
+    if type(saved.keys) == "table" then
+        for _, record in pairs(saved.keys) do
+            if type(record) == "table" then
+                if record.count == 0 and type(record.names) == "table" and next(record.names) == nil then
+                    record.names = nil
+                    changed = changed + 1
+                end
+                if record.status == "complete" and record.reason ~= nil then
+                    record.reason = nil
+                    changed = changed + 1
+                end
+            end
+        end
+        changed = changed + pruneStaleKeys(saved)
+    end
+    compactedBanks[saved] = true
+    return changed
 end
 
 function SellerStats.Key(key)
@@ -40,15 +260,56 @@ local function bank(economy, create)
         MerchantMasterDB.sellerStats[economy].incompleteItems = MerchantMasterDB.sellerStats[economy].incompleteItems or {}
     end
     local saved = MerchantMasterDB.sellerStats and MerchantMasterDB.sellerStats[economy]
-    if saved and not saved.items then
-        saved.items = {}
-        for signature, record in pairs(saved.keys) do
-            local id = record.key.itemID
-            saved.items[id] = saved.items[id] or {}
-            saved.items[id][signature] = true
+    if saved then
+        if not compactedBanks[saved] then
+            compactBank(saved)
+        end
+        if not saved.items then
+            saved.items = {}
+            for signature, record in pairs(saved.keys or {}) do
+                local id = (type(record) == "table" and type(record.key) == "table" and record.key.itemID)
+                    or parseSignatureParts(signature)
+                if id then
+                    saved.items[id] = saved.items[id] or {}
+                    saved.items[id][signature] = true
+                end
+            end
         end
     end
     return saved
+end
+
+function SellerStats.Compact(economy)
+    local saved = bank(economy)
+    if not saved then return 0 end
+    compactedBanks[saved] = nil
+    local n = compactBank(saved)
+    if not saved.items then
+        saved.items = {}
+        for signature, record in pairs(saved.keys or {}) do
+            local id = (type(record) == "table" and type(record.key) == "table" and record.key.itemID)
+                or parseSignatureParts(signature)
+            if id then
+                saved.items[id] = saved.items[id] or {}
+                saved.items[id][signature] = true
+            end
+        end
+    end
+    return n
+end
+
+function SellerStats.CompactAll()
+    if type(MerchantMasterDB) ~= "table" or type(MerchantMasterDB.sellerStats) ~= "table" then
+        return 0
+    end
+    local total = 0
+    for econ, saved in pairs(MerchantMasterDB.sellerStats) do
+        if type(econ) == "string" and type(saved) == "table" then
+            compactedBanks[saved] = nil
+            total = total + compactBank(saved)
+        end
+    end
+    return total
 end
 
 local function unknown(value)
@@ -133,6 +394,67 @@ function SellerStats.Observe(observation, rows, full, hasSupply)
         or "Item search paging is incomplete."
 end
 
+local function mergeBrowseKey(coverage, signature, key)
+    local itemID = key.itemID
+    local cur = coverage[itemID]
+    if type(cur) == "table" then
+        cur = compactCoverageEntry(cur)
+        coverage[itemID] = cur
+    end
+    local tok = encodeVariantToken(key)
+    if type(cur) ~= "string" or cur == "" then
+        coverage[itemID] = tok
+        return true
+    end
+    if packedHasToken(cur, tok) then return false end
+    coverage[itemID] = cur .. "|" .. tok
+    return true
+end
+
+local function mergeBrowseKeys(coverage, keys)
+    local changed = false
+    local pendingByItem = nil
+    for _, key in pairs(keys) do
+        local signature, copy = SellerStats.Key(key)
+        if signature then
+            local itemID = copy.itemID
+            local cur = coverage[itemID]
+            if type(cur) == "table" then
+                cur = compactCoverageEntry(cur)
+                coverage[itemID] = cur
+            end
+            local tok = encodeVariantToken(copy)
+            if not packedHasToken(cur, tok) then
+                if not pendingByItem then pendingByItem = {} end
+                local bucket = pendingByItem[itemID]
+                if not bucket then
+                    bucket = {list={}, seen={}}
+                    pendingByItem[itemID] = bucket
+                end
+                if not bucket.seen[tok] then
+                    bucket.seen[tok] = true
+                    bucket.list[#bucket.list + 1] = tok
+                    changed = true
+                end
+            end
+        end
+    end
+    if pendingByItem then
+        for itemID, bucket in pairs(pendingByItem) do
+            local list = bucket.list
+            if #list > 1 then table.sort(list) end
+            local joined = table.concat(list, "|")
+            local cur = coverage[itemID]
+            if type(cur) == "string" and cur ~= "" then
+                coverage[itemID] = cur .. "|" .. joined
+            else
+                coverage[itemID] = joined
+            end
+        end
+    end
+    return changed
+end
+
 function SellerStats.Publish(observation, reason)
     if not observation then return end
     local saved = bank(observation.economy, true)
@@ -142,16 +464,22 @@ function SellerStats.Publish(observation, reason)
     local complete = observation.complete and not reason and observation.observed
     if complete and saved.pendingBrowse and saved.pendingBrowse[observation.signature] == observation.browseDiscovery then
         saved.pendingBrowse[observation.signature] = nil
+        if next(saved.pendingBrowse) == nil then saved.pendingBrowse = nil end
     end
-    local coverage = saved.coverage[observation.key.itemID]
-    if observation.hasSupply and coverage and not coverage[observation.signature] then
-        coverage[observation.signature] = observation.key
+    local rawCov = saved.coverage[observation.key.itemID]
+    if observation.hasSupply and rawCov ~= nil and not coverageHas(rawCov, observation.signature, observation.key) then
+        mergeBrowseKey(saved.coverage, observation.signature, observation.key)
         saved.incompleteItems[observation.key.itemID] = true
     end
+    local status = complete and "complete" or count > 0 and "partial" or "unavailable"
     saved.keys[observation.signature] = {
-        key=observation.key, names=names, count=count, at=time(),
-        status=complete and "complete" or count > 0 and "partial" or "unavailable",
-        reason=reason or observation.reason, scope="Item variant",
+        key=observation.key,
+        names=count > 0 and names or nil,
+        count=count,
+        at=time(),
+        status=status,
+        reason=(not complete) and (reason or observation.reason) or nil,
+        scope="Item variant",
     }
     local id = observation.key.itemID
     saved.items[id] = saved.items[id] or {}
@@ -164,30 +492,13 @@ function SellerStats.Commodity(key, economy)
     SellerStats.Publish(observation, "Commodity seller identities are unavailable.")
 end
 
-local function mergeBrowseKey(coverage, signature, key)
-    coverage[key.itemID] = coverage[key.itemID] or {}
-    local variants = coverage[key.itemID]
-    if variants[signature] then return false end
-    variants[signature] = key
-    return true
-end
-
-local function mergeBrowseKeys(coverage, keys)
-    local changed = false
-    for _, key in pairs(keys) do
-        local signature, copy = SellerStats.Key(key)
-        if signature and mergeBrowseKey(coverage, signature, copy) then changed = true end
-    end
-    return changed
-end
-
 local function markBrowsePending(saved, signature, activeVariant)
     local pending = saved.pendingBrowse and saved.pendingBrowse[signature]
     local record = saved.keys[signature]
     if activeVariant or pending or (record and record.status == "complete" and record.count == 0) then
         saved.pendingBrowse = saved.pendingBrowse or {}
-        -- Give each discovery its own token so an older observation cannot clear it.
-        saved.pendingBrowse[signature] = {}
+        -- Give each discovery its own monotonic token so an older observation cannot clear it.
+        saved.pendingBrowse[signature] = nextPendingToken(saved, signature)
         return true, not pending
     end
     return false, false
@@ -228,6 +539,17 @@ function SellerStats.RecordBrowse(economy, keys, complete, incompleteItems)
     saved.coverageComplete = complete == true
     if saved.coverageComplete then
         saved.incompleteItems = {}
+        if type(saved.pendingBrowse) == "table" then
+            for sig in pairs(saved.pendingBrowse) do
+                local id = parseSignatureParts(sig)
+                local inCov = id and coverageHas(coverage[id], sig)
+                if not inCov and not saved.keys[sig] then
+                    saved.pendingBrowse[sig] = nil
+                end
+            end
+            if next(saved.pendingBrowse) == nil then saved.pendingBrowse = nil end
+        end
+        pruneStaleKeys(saved)
     elseif incompleteItems then
         for itemID in pairs(incompleteItems) do
             saved.incompleteItems[itemID] = true
@@ -250,8 +572,25 @@ end
 
 function SellerStats.GetKeys(itemID, economy)
     local saved, result = bank(economy), {}
-    for signature, key in pairs(saved and saved.coverage[itemID] or {}) do
-        result[#result + 1] = {signature=signature, key=key}
+    local rawCov = saved and saved.coverage and saved.coverage[itemID]
+    if type(rawCov) == "string" and rawCov ~= "" then
+        for tok in string.gmatch(rawCov, "([^|]+)") do
+            local sig, key = decodeVariantToken(itemID, tok)
+            if sig then
+                result[#result + 1] = {signature=sig, key=key}
+            end
+        end
+    elseif type(rawCov) == "table" then
+        for signature, key in pairs(rawCov) do
+            if type(key) == "table" then
+                result[#result + 1] = {signature=signature, key=key}
+            elseif key then
+                local id, l, s, p = parseSignatureParts(signature)
+                if id then
+                    result[#result + 1] = {signature=signature, key={itemID=id, itemLevel=l, itemSuffix=s, battlePetSpeciesID=p}}
+                end
+            end
+        end
     end
     table.sort(result, function(a,b) return a.signature < b.signature end)
     local keys = {}
@@ -265,19 +604,22 @@ function SellerStats.Get(itemID, economy)
     local saved = bank(economy)
     local records = saved and saved.items[itemID]
     if not records then return UNAVAILABLE end
-    local coverage = saved.coverage[itemID]
+    local coverage = decodeCoverageSet(itemID, saved.coverage and saved.coverage[itemID])
     local names, count, at, found = {}, 0, nil, false
     local complete = saved.coverageComplete and coverage and next(coverage) ~= nil
         and not (saved.incompleteItems and saved.incompleteItems[itemID]) or false
     local reason = complete and nil or "Full item-variant coverage is unavailable."
     for signature in pairs(records) do
         local record = saved.keys[signature]
-        if record.key.itemID == itemID and (not coverage or coverage[signature]) then
+        local recItemID = record and ((type(record.key) == "table" and record.key.itemID) or parseSignatureParts(signature))
+        if record and recItemID == itemID and (not coverage or coverage[signature]) then
             found = true
             at = at and math.min(at, record.at) or record.at
             if record.status ~= "complete" then complete, reason = false, record.reason end
-            for name in pairs(record.names) do
-                if not names[name] then names[name], count = true, count + 1 end
+            if type(record.names) == "table" then
+                for name in pairs(record.names) do
+                    if not names[name] then names[name], count = true, count + 1 end
+                end
             end
         end
     end

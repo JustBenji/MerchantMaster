@@ -7425,4 +7425,576 @@ end)()
 	app.ownershipRev = (app.ownershipRev or 0) + 1
 end)()
 
+-- 27. Track D Regression: Partial multi-item mail across ALL 5 mail scanners (5-return & 6-return GetInboxItem)
+-- Scenario: Mail originally held Thick Leather + Heart of the Wild; slot 1 (Thick Leather) was looted -> nil,
+-- slots 2 & 3 hold Heart of the Wild x20 each (total 40), subject remains stale "Thick Leather (20)",
+-- and hasItem is stale/mismatched (2, 1, 3, true).
+;(function()
+	local of = app.orderFlow
+	local origCharKey = app.charKey
+	local origChar = app.char
+	local origMailboxItems = app.mailboxItems
+	local origAtBank, origAtMail = app.atBank, app.atMail
+	local origCharsDB = MerchantMasterDB.chars
+	local origOrderFlowState = MerchantMasterDB.orderFlowState
+	local origIncludeMail = MerchantMasterDB.includeMail
+	local origIncludeBank = MerchantMasterDB.includeBank
+	local origIncludeAlts = MerchantMasterDB.includeAlts
+	local origLedgerDB = _G.MerchantMasterLedgerDB
+	local origCCont = _G.C_Container
+	local origCItem = _G.C_Item
+	local origGetInst = _G.GetItemInfoInstant
+	local origMailF = _G.MailFrame
+	local origInboxF = _G.InboxFrame
+	local origSendF = _G.SendMailFrame
+	local origOpenF = _G.OpenMailFrame
+	local origGetInboxNum = _G.GetInboxNumItems
+	local origGetInboxHeader = _G.GetInboxHeaderInfo
+	local origGetInboxInvoice = _G.GetInboxInvoiceInfo
+	local origGetInboxItem = _G.GetInboxItem
+	local origGetInboxLink = _G.GetInboxItemLink
+	local origTakeInbox = _G.TakeInboxItem
+	local origAttachMax = _G.ATTACHMENTS_MAX_RECEIVE
+	local origRetrieving = _G.RETRIEVING_DATA
+	local origGetBag = app.getBagCountByID
+	local origUnitName = _G.UnitName
+	local origCapReady = ns.Analytics and ns.Analytics.Capture and ns.Analytics.Capture._testReady
+
+	local tracked = { [4304] = "Thick Leather", [8140] = "Heart of the Wild" }
+	local origNames, origIDs, origAppIDs = {}, {}, {}
+	for id, nm in pairs(tracked) do
+		origNames[id] = ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[id]
+		origIDs[nm] = ns.ITEM_IDS_BY_NAME and ns.ITEM_IDS_BY_NAME[nm]
+		origAppIDs[nm] = app.itemIDs[nm]
+		if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[id] = nm end
+		if ns.ITEM_IDS_BY_NAME then ns.ITEM_IDS_BY_NAME[nm] = id end
+		app.itemIDs[nm] = id
+	end
+
+	local bagCont = {}
+	local function clearBags()
+		bagCont = {}
+	end
+	local function setBagSlot(slot, itemID, qty)
+		if itemID and qty and qty > 0 then
+			local nm = tracked[itemID] or ("Item " .. tostring(itemID))
+			local lnk = "|cffffffff|Hitem:" .. tostring(itemID) .. "::::::::60:::::|h[" .. nm .. "]|h|r"
+			bagCont[slot] = { itemID = itemID, stackCount = qty, isLocked = false, hyperlink = lnk }
+		else
+			bagCont[slot] = nil
+		end
+	end
+	local function addToBags(itemID, qty)
+		for s = 1, 8 do
+			if bagCont[s] and bagCont[s].itemID == itemID then
+				bagCont[s].stackCount = bagCont[s].stackCount + qty
+				return true
+			end
+		end
+		for s = 1, 8 do
+			if not bagCont[s] then
+				setBagSlot(s, itemID, qty)
+				return true
+			end
+		end
+		return false
+	end
+	local function countInBags(itemID)
+		local tot = 0
+		for s = 1, 8 do
+			if bagCont[s] and bagCont[s].itemID == itemID then tot = tot + (bagCont[s].stackCount or 0) end
+		end
+		return tot
+	end
+
+	_G.C_Container = {
+		GetContainerNumSlots = function(b) return b == 0 and 8 or 0 end,
+		GetContainerItemInfo = function(b, s)
+			if b ~= 0 then return nil end
+			return bagCont[s]
+		end,
+		GetContainerItemID = function(b, s)
+			if b ~= 0 then return nil end
+			return bagCont[s] and bagCont[s].itemID or nil
+		end,
+		GetContainerNumFreeSlots = function() return 4, 0 end,
+	}
+	app.getBagCountByID = function(id) return countInBags(id) end
+
+	local function instLookup(spec)
+		local id = tonumber(spec) or (type(spec) == "string" and tonumber(spec:match("item:(%d+)")))
+		if id == 8140 or spec == "Heart of the Wild" then return 8140, "Trade Goods", "Other", "", 134334, 7, 0 end
+		if id == 4304 or spec == "Thick Leather" then return 4304, "Trade Goods", "Leather", "", 134254, 7, 0 end
+		return nil
+	end
+	_G.C_Item = { GetItemInfoInstant = instLookup }
+	_G.GetItemInfoInstant = instLookup
+
+	local mf = _G.CreateFrame("Frame")
+	mf:Show()
+	_G.MailFrame = mf
+	_G.InboxFrame = { IsShown = function() return true end }
+	_G.SendMailFrame = { IsShown = function() return false end }
+	_G.OpenMailFrame = { IsShown = function() return false end }
+	_G.ATTACHMENTS_MAX_RECEIVE = 12
+	_G.RETRIEVING_DATA = "Retrieving data"
+
+	_G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {} } }
+	if ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.Init then
+		ns.Analytics.Store.Init()
+	end
+	if ns.Analytics and ns.Analytics.Capture then
+		ns.Analytics.Capture._testReady = true
+	end
+
+	MerchantMasterDB.includeMail = true
+	MerchantMasterDB.includeBank = true
+	MerchantMasterDB.includeAlts = true
+	MerchantMasterDB.chars = {
+		["Benji Mongoose-Forever"] = {
+			name = "Benji Mongoose", firstName = "Benji", guid = "Player-99-0001",
+			realm = "Forever", faction = "Horde", economy = "EU|Horde|Forever|sc",
+			bags = {}, bank = {}, mail = { ["Thick Leather"] = 20, ["Heart of the Wild"] = 40 }, updatedAt = 100,
+		},
+	}
+	app.charKey = "Benji Mongoose-Forever"
+	app.char = MerchantMasterDB.chars["Benji Mongoose-Forever"]
+	_G.UnitName = function() return "Benji" end
+
+	local modes = {
+		{ label = "5-return", sig5 = true, useLink = true, tex = 134334 },
+		{ label = "5-return-nolink", sig5 = true, useLink = false, tex = "Interface\\Icons\\INV_Misc_Organ_03" },
+		{ label = "6-return", sig5 = false, useLink = true, tex = 134334 },
+		{ label = "6-return-nolink", sig5 = false, useLink = false, tex = 134334 },
+	}
+	local validHasCases = { 2, 1, true }
+
+	for _, mode in ipairs(modes) do
+		for _, hasVal in ipairs(validHasCases) do
+			clearBags()
+			app.char.bags = {}
+			app.char.mail = { ["Thick Leather"] = 20, ["Heart of the Wild"] = 40 }
+			app.mailboxItems = { [4304] = 20, [8140] = 40 }
+			app.bagsDirty = true
+			app.bagCountsDirty = true
+			app.ownershipRev = (app.ownershipRev or 0) + 1
+
+			local inbox = {
+				[1] = {
+					sender = "Auction House",
+					subject = "Thick Leather (20)",
+					cod = 0,
+					hasItem = hasVal,
+					attach = {
+						[1] = nil,
+						[2] = { name = "Heart of the Wild", itemID = 8140, tex = mode.tex, count = 20, quality = 2, canUse = true },
+						[3] = { name = "Heart of the Wild", itemID = 8140, tex = mode.tex, count = 20, quality = 2, canUse = true },
+					},
+				},
+			}
+			_G.GetInboxNumItems = function() return #inbox, #inbox end
+			_G.GetInboxHeaderInfo = function(idx)
+				local m = inbox[idx]
+				if not m then return nil end
+				return nil, nil, m.sender, m.subject, 0, m.cod or 0, 30, m.hasItem, false, false
+			end
+			_G.GetInboxInvoiceInfo = function() return nil end
+			_G.GetInboxItem = function(mailIdx, attachIdx)
+				local m = inbox[mailIdx]
+				local a = m and m.attach and m.attach[attachIdx]
+				if not a then return nil end
+				if mode.sig5 then return a.name, a.tex, a.count, a.quality, a.canUse end
+				return a.name, a.itemID, a.tex, a.count, a.quality, a.canUse
+			end
+			_G.GetInboxItemLink = function(mailIdx, attachIdx)
+				if not mode.useLink then return nil end
+				local m = inbox[mailIdx]
+				local a = m and m.attach and m.attach[attachIdx]
+				return a and ("|cffffffff|Hitem:" .. tostring(a.itemID) .. "::::::::60:::::|h[" .. a.name .. "]|h|r") or nil
+			end
+			_G.TakeInboxItem = function(mailIdx, attachIdx)
+				local m = inbox[mailIdx]
+				local a = m and m.attach and m.attach[attachIdx]
+				if a then
+					addToBags(a.itemID, a.count)
+					m.attach[attachIdx] = nil
+				end
+			end
+
+			-- 1) app.readMailboxOwnership
+			local ownSnap = app.readMailboxOwnership(true, false)
+			check(ownSnap ~= nil and ownSnap.items[8140] == 40 and ownSnap.items[4304] == nil
+				and ownSnap.names["Heart of the Wild"] == 40 and ownSnap.names["Thick Leather"] == nil,
+				"TrackD readMailboxOwnership reports 40x Heart / 0x Leather (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+
+			-- 2) Capture.ScanMailboxSnapshot
+			local capSnap = ns.Analytics.Capture.ScanMailboxSnapshot(true)
+			check(capSnap ~= nil and capSnap.items[8140] == 40 and capSnap.items[4304] == nil
+				and capSnap.names["Heart of the Wild"] == 40 and capSnap.names["Thick Leather"] == nil,
+				"TrackD Capture.ScanMailboxSnapshot reports 40x Heart / 0x Leather (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+
+			-- 3) Inventory.ScanMailbox
+			local invSnap = ns.Analytics.Inventory.ScanMailbox()
+			check(invSnap ~= nil and invSnap.mail[8140] == 40 and (invSnap.mail[4304] or 0) == 0,
+				"TrackD Inventory.ScanMailbox reports 40x Heart / 0x Leather (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+
+			-- 4) MailHelper.ScanInboxItems
+			local mhGroups = ns.MailHelper.ScanInboxItems()
+			check(#mhGroups == 1 and mhGroups[1].itemID == 8140 and mhGroups[1].totalQty == 40 and mhGroups[1].stackCount == 2,
+				"TrackD MailHelper.ScanInboxItems reports 40x Heart / 0x Leather (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+
+			-- 5) OrderFlow.ScanOpenMailbox + OrderFlow.RefreshCollectForCurrentChar
+			of.ClearSavedState()
+			of.LoadFromShoppingRows({
+				{ name = "Thick Leather", itemID = 4304, qty = 0, ownedUsed = 20, ahUnitPrice = 100 },
+				{ name = "Heart of the Wild", itemID = 8140, qty = 0, ownedUsed = 40, ahUnitPrice = 200 },
+			}, { title = "TrackD Partial Mail" })
+			of.SetActiveStage("collect")
+			app.atMailbox = true
+			mf:Show()
+			of.OnMailShow()
+			of.ScanOpenMailbox()
+
+			local leatherMailRow, heartRow
+			for _, it in ipairs(of.GetState().stages.collect.items) do
+				if it.itemID == 4304 and it.source == "mail" then leatherMailRow = it
+				elseif it.itemID == 8140 and it.source == "mail" then heartRow = it end
+			end
+			check(heartRow ~= nil and heartRow.availableHere == 40 and heartRow.status == "ready"
+				and leatherMailRow ~= nil and (leatherMailRow.availableHere or 0) == 0,
+				"TrackD ScanOpenMailbox sets availableHere=40 for Heart and 0 for Thick Leather mail row (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+
+			-- Simulate Thick Leather x20 already received in bags before Refresh re-syncs ownership
+			setBagSlot(1, 4304, 20)
+			app.bagsDirty = true
+			app.bagCountsDirty = true
+			of.RefreshCollectForCurrentChar()
+			check((app.char.mail["Heart of the Wild"] or 0) == 40 and (app.char.mail["Thick Leather"] or 0) == 0
+				and (app.mailboxItems[8140] or 0) == 40 and (app.mailboxItems[4304] or 0) == 0,
+				"TrackD RefreshCollectForCurrentChar commits 40x Heart and clears stale Thick Leather (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+
+			local heartMailRow, leatherBagDone = nil, false
+			for _, it in ipairs(of.GetState().stages.collect.items) do
+				if it.itemID == 8140 and it.source == "mail" then heartMailRow = it end
+				if it.itemID == 4304 and it.source == "bags" and it.status == "done" and (it.collected or 0) == 20 then leatherBagDone = true end
+			end
+			check(leatherBagDone and heartMailRow ~= nil and heartMailRow.remaining == 40
+				and heartMailRow.availableHere == 40 and heartMailRow.status == "ready",
+				"TrackD RefreshCollectForCurrentChar keeps 40x Heart ready in mail & marks looted Leather in bags (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+
+			-- Verify CollectFromMail loots sparse slots 3 & 2 cleanly without tripping on nil slot 1
+			local ok1 = of.CollectFromMail(1)
+			if not ok1 then
+				for ci, it in ipairs(of.GetState().stages.collect.items) do
+					if it == heartMailRow then ok1 = of.CollectFromMail(ci); break end
+				end
+			end
+			of.OnBagUpdateDelayed()
+			local ok2 = false
+			for ci, it in ipairs(of.GetState().stages.collect.items) do
+				if it == heartMailRow then ok2 = of.CollectFromMail(ci); break end
+			end
+			of.OnBagUpdateDelayed()
+			check(ok1 and ok2 and heartMailRow.collected == 40 and heartMailRow.remaining == 0 and heartMailRow.status == "done"
+				and countInBags(8140) == 40,
+				"TrackD CollectFromMail loots both remaining Heart slots (20+20=40) cleanly (" .. mode.label .. ", hasItem=" .. tostring(hasVal) .. ")")
+
+			mf:Hide()
+			app.atMailbox = false
+			of.OnMailClosed()
+		end
+
+		-- Also verify stale over-reported hasItem=3 (2 loaded slots) across MailHelper, OrderFlow, and readMailboxOwnership fallback
+		clearBags()
+		app.char.bags = {}
+		app.char.mail = { ["Thick Leather"] = 20, ["Heart of the Wild"] = 40 }
+		app.mailboxItems = { [4304] = 20, [8140] = 40 }
+		local overInbox = {
+			[1] = {
+				sender = "Auction House",
+				subject = "Thick Leather (20)",
+				cod = 0,
+				hasItem = 3,
+				attach = {
+					[1] = nil,
+					[2] = { name = "Heart of the Wild", itemID = 8140, tex = mode.tex, count = 20, quality = 2, canUse = true },
+					[3] = { name = "Heart of the Wild", itemID = 8140, tex = mode.tex, count = 20, quality = 2, canUse = true },
+				},
+			},
+		}
+		_G.GetInboxNumItems = function() return #overInbox, #overInbox end
+		_G.GetInboxHeaderInfo = function(idx)
+			local m = overInbox[idx]
+			if not m then return nil end
+			return nil, nil, m.sender, m.subject, 0, 0, 30, m.hasItem, false, false
+		end
+		_G.GetInboxInvoiceInfo = function() return nil end
+		_G.GetInboxItem = function(mailIdx, attachIdx)
+			local m = overInbox[mailIdx]
+			local a = m and m.attach and m.attach[attachIdx]
+			if not a then return nil end
+			if mode.sig5 then return a.name, a.tex, a.count, a.quality, a.canUse end
+			return a.name, a.itemID, a.tex, a.count, a.quality, a.canUse
+		end
+		_G.GetInboxItemLink = function(mailIdx, attachIdx)
+			if not mode.useLink then return nil end
+			local m = overInbox[mailIdx]
+			local a = m and m.attach and m.attach[attachIdx]
+			return a and ("|cffffffff|Hitem:" .. tostring(a.itemID) .. "::::::::60:::::|h[" .. a.name .. "]|h|r") or nil
+		end
+		local mhOver = ns.MailHelper.ScanInboxItems()
+		check(#mhOver == 1 and mhOver[1].itemID == 8140 and mhOver[1].totalQty == 40,
+			"TrackD MailHelper scans 40x Heart even when hasItem=3 over-declares (" .. mode.label .. ")")
+		of.ClearSavedState()
+		of.LoadFromShoppingRows({
+			{ name = "Thick Leather", itemID = 4304, qty = 0, ownedUsed = 20, ahUnitPrice = 100 },
+			{ name = "Heart of the Wild", itemID = 8140, qty = 0, ownedUsed = 40, ahUnitPrice = 200 },
+		}, { title = "TrackD OverDeclared Scan" })
+		of.SetActiveStage("collect")
+		app.atMailbox = true
+		mf:Show()
+		of.OnMailShow()
+		of.ScanOpenMailbox()
+		local heartOver, leatherOver
+		for _, it in ipairs(of.GetState().stages.collect.items) do
+			if it.itemID == 8140 then heartOver = it elseif it.itemID == 4304 then leatherOver = it end
+		end
+		check(heartOver and heartOver.availableHere == 40 and leatherOver and leatherOver.availableHere == 0,
+			"TrackD OrderFlow.ScanOpenMailbox finds 40x Heart / 0x Leather even when hasItem=3 (" .. mode.label .. ")")
+		check(app.readMailboxOwnership(true, false) == nil and ns.Analytics.Capture.ScanMailboxSnapshot(true) == nil
+			and ns.Analytics.Inventory.ScanMailbox() == nil,
+			"TrackD ownership snapshots guard unstreamed hasItem=3 with 2 loaded slots (" .. mode.label .. ")")
+		mf:Hide()
+		app.atMailbox = false
+		of.OnMailClosed()
+	end
+
+	-- Standalone fallback: when Capture.ScanMailboxSnapshot returns nil (readOnly Accounting), RefreshCollectForCurrentChar uses readMailboxOwnership
+	if ns.Analytics and ns.Analytics.Store then
+		local origRO = ns.Analytics.Store.readOnly
+		ns.Analytics.Store.readOnly = true
+		clearBags()
+		app.char.bags = {}
+		app.char.mail = { ["Thick Leather"] = 20, ["Heart of the Wild"] = 40 }
+		app.mailboxItems = { [4304] = 20, [8140] = 40 }
+		local standaloneInbox = {
+			[1] = {
+				sender = "Auction House",
+				subject = "Thick Leather (20)",
+				cod = 0,
+				hasItem = 2,
+				attach = {
+					[1] = nil,
+					[2] = { name = "Heart of the Wild", itemID = 8140, tex = 134334, count = 20, quality = 2, canUse = true },
+					[3] = { name = "Heart of the Wild", itemID = 8140, tex = 134334, count = 20, quality = 2, canUse = true },
+				},
+			},
+		}
+		_G.GetInboxNumItems = function() return #standaloneInbox, #standaloneInbox end
+		_G.GetInboxHeaderInfo = function(idx)
+			local m = standaloneInbox[idx]
+			if not m then return nil end
+			return nil, nil, m.sender, m.subject, 0, 0, 30, m.hasItem, false, false
+		end
+		_G.GetInboxInvoiceInfo = function() return nil end
+		_G.GetInboxItem = function(mailIdx, attachIdx)
+			local m = standaloneInbox[mailIdx]
+			local a = m and m.attach and m.attach[attachIdx]
+			if not a then return nil end
+			return a.name, a.tex, a.count, a.quality, a.canUse
+		end
+		_G.GetInboxItemLink = function(mailIdx, attachIdx)
+			local m = standaloneInbox[mailIdx]
+			local a = m and m.attach and m.attach[attachIdx]
+			return a and ("|cffffffff|Hitem:" .. tostring(a.itemID) .. "::::::::60:::::|h[" .. a.name .. "]|h|r") or nil
+		end
+		of.ClearSavedState()
+		of.LoadFromShoppingRows({
+			{ name = "Heart of the Wild", itemID = 8140, qty = 0, ownedUsed = 40, ahUnitPrice = 200 },
+		}, { title = "TrackD Standalone Fallback" })
+		of.SetActiveStage("collect")
+		app.atMailbox = true
+		mf:Show()
+		of.OnMailShow()
+		of.RefreshCollectForCurrentChar()
+		check((app.char.mail["Heart of the Wild"] or 0) == 40 and (app.char.mail["Thick Leather"] or 0) == 0
+			and (app.mailboxItems[8140] or 0) == 40 and (app.mailboxItems[4304] or 0) == 0,
+			"TrackD RefreshCollectForCurrentChar readMailboxOwnership fallback commits 40x Heart / 0x Leather (5-return)")
+		mf:Hide()
+		app.atMailbox = false
+		of.OnMailClosed()
+		ns.Analytics.Store.readOnly = origRO
+	end
+
+	-- Wave 3: 5-return a2==linkID collision, item:0/a2=0 guard, and fail-closed cod==nil/subj==nil/"" across ALL 5 scanners
+	do
+		clearBags()
+		app.char.bags = {}
+		app.char.mail = {}
+		app.mailboxItems = {}
+		local w3Inbox = {
+			[1] = {
+				sender = "Auction House",
+				subject = "Thick Leather (20)",
+				cod = 0,
+				hasItem = 2,
+				attach = {
+					[1] = nil,
+					[2] = { name = "Heart of the Wild", itemID = 8140, tex = 8140, count = 20, quality = 2, canUse = true },
+					[3] = { name = "Heart of the Wild", itemID = 8140, tex = 8140, count = 20, quality = 2, canUse = true },
+				},
+			},
+		}
+		_G.GetInboxNumItems = function() return #w3Inbox, #w3Inbox end
+		_G.GetInboxHeaderInfo = function(idx)
+			local m = w3Inbox[idx]
+			if not m then return nil end
+			return nil, nil, m.sender, m.subject, 0, m.cod, 30, m.hasItem, false, false
+		end
+		_G.GetInboxInvoiceInfo = function() return nil end
+		_G.GetInboxItem = function(mailIdx, attachIdx)
+			local m = w3Inbox[mailIdx]
+			local a = m and m.attach and m.attach[attachIdx]
+			if not a then return nil end
+			return a.name, a.tex, a.count, a.quality, a.canUse
+		end
+		_G.GetInboxItemLink = function(mailIdx, attachIdx)
+			local m = w3Inbox[mailIdx]
+			local a = m and m.attach and m.attach[attachIdx]
+			return a and ("|cffffffff|Hitem:" .. tostring(a.itemID) .. "::::::::60:::::|h[" .. a.name .. "]|h|r") or nil
+		end
+		local w3Own = app.readMailboxOwnership(true, false)
+		local w3Cap = ns.Analytics.Capture.ScanMailboxSnapshot(true)
+		local w3Inv = ns.Analytics.Inventory.ScanMailbox()
+		local w3Mh = ns.MailHelper.ScanInboxItems()
+		check(w3Own and w3Own.items[8140] == 40, "Wave3 readMailboxOwnership 5-return a2==linkID collision gives 40, not 4")
+		check(w3Cap and w3Cap.items[8140] == 40, "Wave3 Capture 5-return a2==linkID collision gives 40, not 4")
+		check(w3Inv and w3Inv.mail[8140] == 40, "Wave3 Inventory 5-return a2==linkID collision gives 40, not 4")
+		check(#w3Mh == 1 and w3Mh[1].totalQty == 40, "Wave3 MailHelper 5-return a2==linkID collision gives 40, not 4")
+		of.ClearSavedState()
+		of.LoadFromShoppingRows({
+			{ name = "Heart of the Wild", itemID = 8140, qty = 0, ownedUsed = 40, ahUnitPrice = 200 },
+		}, {
+			title = "Wave3 Collision",
+			ownershipProvider = function(id)
+				if id == 8140 then return { bags = 0, bank = 0, mail = 40, alts = {} } end
+				return { bags = 0, bank = 0, mail = 0, alts = {} }
+			end,
+		})
+		of.SetActiveStage("collect")
+		app.atMailbox = true
+		mf:Show()
+		of.OnMailShow()
+		of.ScanOpenMailbox()
+		local colHeart = of.GetState().stages.collect.items[1]
+		check(colHeart and colHeart.availableHere == 40, "Wave3 OrderFlow.ScanOpenMailbox 5-return a2==linkID collision gives 40, not 4")
+
+		-- item:0 + a2=0 guard across all 5 scanners
+		w3Inbox[1].subject = "Zero item"
+		w3Inbox[1].hasItem = 1
+		w3Inbox[1].attach = { [1] = { name = "Mystery", itemID = 0, tex = 134400, count = 5, quality = 1, canUse = true } }
+		_G.GetInboxItem = function(mailIdx, attachIdx)
+			local m = w3Inbox[mailIdx]
+			local a = m and m.attach and m.attach[attachIdx]
+			if not a then return nil end
+			return a.name, 0, a.tex, a.count, a.quality, a.canUse
+		end
+		check(app.readMailboxOwnership(true, false) == nil, "Wave3 readMailboxOwnership rejects item:0 + a2=0")
+		check(ns.Analytics.Capture.ScanMailboxSnapshot(true) == nil, "Wave3 Capture rejects item:0 + a2=0")
+		check(ns.Analytics.Inventory.ScanMailbox() == nil, "Wave3 Inventory rejects item:0 + a2=0")
+		local w3MhZero = ns.MailHelper.ScanInboxItems()
+		check(#w3MhZero == 1 and w3MhZero[1].itemID == nil, "Wave3 MailHelper item:0 + a2=0 normalizes itemID=nil")
+		of.ScanOpenMailbox()
+		check((of.GetState().liveMailSlots or {})[0] == nil, "Wave3 OrderFlow.ScanOpenMailbox never pollutes liveMailSlots[0]")
+
+		-- Fail-closed cod == nil / subj == nil / subj == "" on mails with attachments
+		local w3BadHdrs = {
+			{ subject = "Unloaded COD", cod = nil, hasItem = 1 },
+			{ subject = nil, cod = 0, hasItem = 1 },
+			{ subject = "", cod = 0, hasItem = 1 },
+		}
+		w3Inbox[1].attach = { [1] = { name = "Heart of the Wild", itemID = 8140, tex = 134334, count = 20, quality = 2, canUse = true } }
+		_G.GetInboxItem = function(mailIdx, attachIdx)
+			local m = w3Inbox[mailIdx]
+			local a = m and m.attach and m.attach[attachIdx]
+			if not a then return nil end
+			return a.name, a.itemID, a.tex, a.count, a.quality, a.canUse
+		end
+		for bi, bh in ipairs(w3BadHdrs) do
+			w3Inbox[1].subject = bh.subject
+			w3Inbox[1].cod = bh.cod
+			w3Inbox[1].hasItem = bh.hasItem
+			check(app.readMailboxOwnership(true, false) == nil, "Wave3 readMailboxOwnership fail-closed #" .. bi)
+			if bh.subject ~= "" then
+				check(ns.Analytics.Capture.ScanMailboxSnapshot(true) == nil, "Wave3 Capture fail-closed #" .. bi)
+				check(ns.Analytics.Inventory.ScanMailbox() == nil, "Wave3 Inventory fail-closed #" .. bi)
+			end
+			check(#ns.MailHelper.ScanInboxItems() == 0, "Wave3 MailHelper fail-closed #" .. bi)
+			of.ScanOpenMailbox()
+			check((of.GetState().stages.collect.items[1].availableHere or 0) == 0, "Wave3 OrderFlow.ScanOpenMailbox fail-closed #" .. bi)
+		end
+
+		-- Cash-only hasItem=false invoice with cod==nil stays unaffected
+		w3Inbox[1] = { sender = "Auction House", subject = "Auction successful: Copper Bar (5)", cod = nil, hasItem = false, attach = {} }
+		_G.GetInboxHeaderInfo = function(idx)
+			local m = w3Inbox[idx]; if not m then return nil end
+			return nil, nil, m.sender, m.subject, 500, m.cod, 30, m.hasItem, false, false
+		end
+		_G.GetInboxInvoiceInfo = function() return "seller", "Copper Bar", "Buyer", 500, 500, 0, 25, 0, 0, 0, 5, true end
+		check(ns.Analytics.Capture.ScanMailboxSnapshot(true) ~= nil, "Wave3 Capture allows cash-only hasItem=false with cod=nil")
+		check(ns.Analytics.Inventory.ScanMailbox() ~= nil, "Wave3 Inventory allows cash-only hasItem=false with cod=nil")
+
+		mf:Hide()
+		app.atMailbox = false
+		of.OnMailClosed()
+	end
+
+	of.ClearSavedState()
+	for id, nm in pairs(tracked) do
+		if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[id] = origNames[id] end
+		if ns.ITEM_IDS_BY_NAME then ns.ITEM_IDS_BY_NAME[nm] = origIDs[nm] end
+		app.itemIDs[nm] = origAppIDs[nm]
+	end
+	MerchantMasterDB.chars = origCharsDB
+	MerchantMasterDB.orderFlowState = origOrderFlowState
+	MerchantMasterDB.includeMail = origIncludeMail
+	MerchantMasterDB.includeBank = origIncludeBank
+	MerchantMasterDB.includeAlts = origIncludeAlts
+	_G.MerchantMasterLedgerDB = origLedgerDB
+	if ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.Init then
+		ns.Analytics.Store.Init()
+	end
+	if ns.Analytics and ns.Analytics.Capture then
+		ns.Analytics.Capture._testReady = origCapReady
+	end
+	app.charKey = origCharKey
+	app.char = origChar
+	app.mailboxItems = origMailboxItems
+	app.atBank, app.atMail = origAtBank, origAtMail
+	_G.C_Container = origCCont
+	_G.C_Item = origCItem
+	_G.GetItemInfoInstant = origGetInst
+	_G.MailFrame = origMailF
+	_G.InboxFrame = origInboxF
+	_G.SendMailFrame = origSendF
+	_G.OpenMailFrame = origOpenF
+	_G.GetInboxNumItems = origGetInboxNum
+	_G.GetInboxHeaderInfo = origGetInboxHeader
+	_G.GetInboxInvoiceInfo = origGetInboxInvoice
+	_G.GetInboxItem = origGetInboxItem
+	_G.GetInboxItemLink = origGetInboxLink
+	_G.TakeInboxItem = origTakeInbox
+	_G.ATTACHMENTS_MAX_RECEIVE = origAttachMax
+	_G.RETRIEVING_DATA = origRetrieving
+	app.getBagCountByID = origGetBag
+	_G.UnitName = origUnitName
+	app.cachedBagCounts = nil
+	app.cachedBagCountsByID = nil
+	app._cachedOwnedCounts = nil
+	app._cachedOwnedCountsByID = nil
+	app.bagsDirty = true
+	app.bagCountsDirty = true
+	app.ownershipRev = (app.ownershipRev or 0) + 1
+end)()
+
 print("PASS: test_cart_buyer (" .. n .. " assertions)")

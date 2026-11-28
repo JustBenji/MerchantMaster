@@ -55,4 +55,69 @@ econ={}; c:Update(); check(c.state.status=='red','secret economy ignored')
 local secretInfo=setmetatable({},{__index=function() error('indexed secret info') end})
 ns.CurrentEconomyInfo=function() return secretInfo end
 c:Update(); check(c.state.status=='red','secret economy info is guarded before indexing')
+
+-- Scanning state halo alpha (0.16, never 1.0 opaque) + visible rotating icon (texture fallback and NineApple plate)
+do
+	p:Hide()
+	issecretvalue=nil
+	ns.CurrentEconomyInfo=function() return {effectiveKey='A'} end
+	MerchantMasterAPI={IsScanning=function() return true end,GetScanStatus=function() return 'Scanning page 1' end,RefreshMarket=function() return true end}
+	AuctionHouseFrame:Show()
+	p:Show()
+	local fill=c.button._mmFreshnessFill
+	check(fill~=nil,'freshness fill target created')
+	local maxAlpha=0
+	fill.alpha=fill._mmFadeAlpha or 0
+	function fill:GetAlpha() return self.alpha or 0 end
+	function fill:SetAlpha(a) self.alpha=a; if a>maxAlpha then maxAlpha=a end end
+	c.icon.alpha=1
+	function c.icon:GetAlpha() return self.alpha end
+	function c.icon:SetAlpha(a) self.alpha=a end
+
+	c:Update()
+	for _=1,3 do c.button:Fire('OnUpdate',0.05) end
+	check(c.scanning==true,'scanning state active')
+	check(maxAlpha<=0.16+1e-6 and maxAlpha<1.0,'fallback fillTarget never set to 1.0 opaque during scan (max='..tostring(maxAlpha)..')')
+	check(math.abs(fill:GetAlpha()-0.16)<1e-4,'fallback fillTarget settles at 0.16 alpha during scan, got '..tostring(fill:GetAlpha()))
+	check(fill:IsShown(),'fallback fillTarget visible during scan')
+	check(c.icon:IsShown() and c.icon:GetAlpha()==1 and c.icon.color[4]==1,'icon remains visible at alpha 1 during scan')
+	check(type(c.icon.rotation)=='number' and c.icon.rotation~=0,'icon rotates cleanly during scan OnUpdate')
+
+	-- NineApple plate path
+	local plateMaxAlpha,lastFillAlpha=0,nil
+	local ns2={
+		CurrentEconomyInfo=function() return {effectiveKey='A'} end,
+		Theme={
+			ASSETS={icon_close='close',icon_refresh='refresh'},
+			CreatePlateButton=ns.Theme.CreatePlateButton,
+			NineApple=function(btn,kind)
+				local pl=F.widget(btn); pl.kind=kind; pl.alpha=0; pl.shown=false
+				function pl:SetFill(r,g,b,a) lastFillAlpha=a end
+				function pl:SetAlpha(a) self.alpha=a; if a>plateMaxAlpha then plateMaxAlpha=a end end
+				function pl:GetAlpha() return self.alpha or 0 end
+				return pl
+			end,
+		},
+	}
+	assert(loadfile(F.addon..'UI_AHRefresh.lua'))('MerchantMaster',ns2)
+	local p2=F.widget(UIParent); p2:Hide(); local c2=ns2.AHRefresh.Create(p2,F.widget(p2))
+	c2.icon.alpha=1; function c2.icon:GetAlpha() return self.alpha end
+	p2:Show()
+	c2:Update()
+	for _=1,3 do c2.button:Fire('OnUpdate',0.05) end
+	local plate=c2.button._mmFreshnessPlate
+	check(plate~=nil,'NineApple plate created')
+	check(lastFillAlpha==1,'NineApple SetFill uses base alpha 1 so plate SetAlpha controls 0.16')
+	check(plateMaxAlpha<=0.16+1e-6 and plateMaxAlpha<1.0,'NineApple plate never set to 1.0 opaque (max='..tostring(plateMaxAlpha)..')')
+	check(math.abs(plate:GetAlpha()-0.16)<1e-4,'NineApple plate settles at 0.16 alpha during scan, got '..tostring(plate:GetAlpha()))
+	check(plate:IsShown(),'NineApple plate visible during scan')
+	check(c2.icon:IsShown() and c2.icon:GetAlpha()==1 and c2.icon.color[4]==1,'NineApple scan icon stays visible at alpha 1')
+	check(type(c2.icon.rotation)=='number' and c2.icon.rotation~=0,'NineApple scan icon rotates cleanly')
+	p2:Hide()
+	check(math.abs(plate:GetAlpha()-0.16)<1e-4 and plate:IsShown(),'hidden panel while scanning snaps plate alpha to 0.16')
+	MerchantMasterAPI.IsScanning=function() return false end
+	c2:Update()
+	check(math.abs(plate:GetAlpha())<1e-4 and not plate:IsShown(),'hidden panel when scan stops snaps plate alpha to 0')
+end
+
 print('WP5 freshness: '..F.count..' assertions, 0 failures')

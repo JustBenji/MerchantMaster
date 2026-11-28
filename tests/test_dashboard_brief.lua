@@ -82,16 +82,23 @@ do
     local bytesWithIntraday = Store.EstimateBytes()
     check(bytesWithIntraday > bytesEmpty + 200, "EstimateBytes accounts for intradaySnaps")
 
-    -- Hourly wealth series is ledger-derived across all 24 rolling hours and excludes PvP-Alliance
+    -- Hourly wealth locks past recorded hours to frozen DB.intradaySnaps when >= 2 points exist
     check(Brief.ComputeWealthSeries == Brief.BuildWealthChartSeries, "Brief.ComputeWealthSeries alias exposed")
     local wHourly = Brief.BuildWealthChartSeries("hourly", "24h", ECON, nil, tDay0H14)
-    check(wHourly.mode == "hourly" and wHourly.usedFallback == false and wHourly.isLedgerDerived == true,
-        "hourly series uses strict 24-slot ledger cashflow math")
+    check(wHourly.mode == "hourly" and wHourly.usedFallback == false
+        and wHourly.isLedgerDerived == false and wHourly.usedIntradaySnaps == true,
+        "hourly series uses frozen intradaySnaps when >= 2 recorded points exist")
     check(#wHourly.points == 24, "hourly wealth always emits all 24 rolling hourly points (got " .. tostring(#wHourly.points) .. ")")
     check(wHourly.latestTotal == 1600000, "latestTotal = 160g (Main 120g + Alt 40g, excluding PvP-Alliance)")
     check(wHourly.points[24].value == 1600000, "slot 24 pinned to latestTotal (160g)")
-    check(wHourly.points[1].value == 1600000, "with zero ledger deltas, slot 1 equals latestTotal (160g)")
-    check(wHourly.change24h == 0, "zero ledger deltas -> change24h == 0")
+    check(wHourly.points[1].value == 1000000, "with zero ledger deltas, slot 1 anchors back to earliest frozen snap (100g)")
+    check(wHourly.change24h == 600000, "change24h reflects 160g - 100g = +60g from earliest frozen hour")
+    check(wHourly.points[20].value == 1400000 and wHourly.points[20].isSnapshot == true,
+        "hour 10 slot locked to 140g frozen snapshot")
+    check(wHourly.points[18].value == 1000000 and wHourly.points[18].isSnapshot == true,
+        "hour 08 slot locked to 100g frozen snapshot")
+    check(wHourly.points[19].value == 1000000 and wHourly.points[19].isSnapshot == false,
+        "quiet gap hour 09 carries forward frozen 100g")
 
     -- 7-day pruning: save 10 distinct days -> only newest 7 survive
     for dIdx = 1, 9 do
@@ -667,6 +674,111 @@ do
 
     if _G.MerchantMasterDB then _G.MerchantMasterDB.dashboardMode = prevMode end
     app.syncDashboardMode()
+end
+
+---------------------------------------------------------------------------------------------------
+-- 8. Net Worth History Locking (Frozen Intraday 24h Hours + Immutable Historical Daily Series)
+---------------------------------------------------------------------------------------------------
+do
+    resetLedger()
+    local function localTime(y, m, d, hr, mn)
+        return os.time({ year = y, month = m, day = d, hour = hr, min = mn or 0, sec = 0 })
+    end
+
+    -- 8a. 24h hourly mode locks past hour buckets to frozen DB.intradaySnaps when >= 2 points exist,
+    --     keeping slots 1..23 invariant when live market price crashes lower latestTotal!
+    local tNow = localTime(2026, 11, 15, 14, 30)
+    hostEnv.setFixtureNow(tNow)
+    local dkToday = Store.DayKey(tNow)
+
+    local t08 = localTime(2026, 11, 15, 8, 5)
+    local t10 = localTime(2026, 11, 15, 10, 5)
+    local t13 = localTime(2026, 11, 15, 13, 5)
+    hostEnv.setFixtureNow(t08)
+    Store.SaveSnapshot(CHAR_MAIN, dkToday, { gold = 700000, items = 300000, listed = 0, econ = ECON, time = t08 }) -- 100g
+    hostEnv.setFixtureNow(t10)
+    Store.SaveSnapshot(CHAR_MAIN, dkToday, { gold = 900000, items = 500000, listed = 0, econ = ECON, time = t10 }) -- 140g
+    hostEnv.setFixtureNow(t13)
+    Store.SaveSnapshot(CHAR_MAIN, dkToday, { gold = 1100000, items = 500000, listed = 0, econ = ECON, time = t13 }) -- 160g
+    hostEnv.setFixtureNow(tNow)
+
+    -- +20g AH_SELL profit at 06:00 (before earliest intraday snap at 08:00)
+    Store.Append({
+        char = CHAR_MAIN,
+        econ = ECON,
+        type = "AH_SELL",
+        itemID = 4304,
+        qty = 2,
+        total = 300000,
+        cogs = 100000,
+        time = localTime(2026, 11, 15, 6, 15),
+        extra = { gross = 315789, fee = 15789, name = "Thick Leather" },
+    })
+
+    local wBeforeCrash = Brief.BuildWealthChartSeries("hourly", "24h", ECON, { series = {}, latestTotal = 1800000 }, tNow)
+    check(wBeforeCrash.mode == "hourly" and wBeforeCrash.isLedgerDerived == false and wBeforeCrash.usedIntradaySnaps == true,
+        "24h hourly series uses intraday snapshots when >= 2 points exist")
+    check(wBeforeCrash.points[18].value == 1000000, "08:00 (slot 18) locked to 100g")
+    check(wBeforeCrash.points[20].value == 1400000, "10:00 (slot 20) locked to 140g")
+    check(wBeforeCrash.points[23].value == 1600000, "13:00 (slot 23) locked to 160g")
+    check(wBeforeCrash.points[24].value == 1800000, "14:00 (slot 24) shows live 180g")
+    check(wBeforeCrash.points[15].value == 800000, "pre-earliest 05:00 slot walks backwards from frozen 100g minus +20g = 80g")
+
+    -- Simulate live market price crash: latestTotal drops 180g -> 50g
+    local wAfterCrash = Brief.BuildWealthChartSeries("hourly", "24h", ECON, { series = {}, latestTotal = 500000 }, tNow)
+    check(wAfterCrash.points[24].value == 500000, "live slot 24 updates to 50g after market crash")
+    for slot = 1, 23 do
+        check(wAfterCrash.points[slot].value == wBeforeCrash.points[slot].value,
+            "historical hour slot " .. slot .. " stays locked when latestTotal crashes (before="
+            .. tostring(wBeforeCrash.points[slot].value) .. ", after=" .. tostring(wAfterCrash.points[slot].value) .. ")")
+    end
+
+    -- 8b. Analytics/Model.lua portfolio() never mutates historical days < todayKey in series
+    resetLedger()
+    hostEnv.setFixtureNow(tNow)
+    local dMinus2 = Store.DayKey(tNow - 2 * 86400)
+    local dMinus1 = Store.DayKey(tNow - 1 * 86400)
+    Store.SaveSnapshot(CHAR_MAIN, dMinus2, { gold = 1000000, items = 0, listed = 0, econ = ECON, time = tNow - 2 * 86400 })
+    Store.SaveSnapshot(CHAR_MAIN, dMinus1, { gold = 1200000, items = 0, listed = 0, econ = ECON, time = tNow - 1 * 86400 })
+    -- Add wealth detail items on CHAR_MAIN whose live market price revalues to 200g (triggers reconciledSynthetic)
+    Store.db.wealth = Store.db.wealth or {}
+    Store.db.wealth[CHAR_MAIN] = {
+        at = tNow - 60,
+        econ = ECON,
+        cats = {
+            bags = { { id = 4304, qty = 10, unit = 10000, total = 100000, name = "Thick Leather" } },
+            bank = {}, mail = {}, gear = {},
+        },
+    }
+    local savedAhPrices = _G.MerchantMasterDB and _G.MerchantMasterDB.ahPrices
+    _G.MerchantMasterDB.ahPrices = _G.MerchantMasterDB.ahPrices or {}
+    _G.MerchantMasterDB.ahPrices[ECON] = { [4304] = { price = 200000, qty = 50, at = tNow - 30 } }
+    if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+    if Model and Model.Invalidate then Model.Invalidate() end
+
+    local histFull = Model.Compute("portfolio", { char = "all", econ = ECON, period = "30d" })
+    check(#histFull.series == 2, "portfolio without today snapshot returns only the 2 historical days (got " .. tostring(#histFull.series) .. ")")
+    check(histFull.series[1].day == dMinus2 and histFull.series[1].total == 1000000,
+        "portfolio leaves historical day-2 snapshot at 100g")
+    check(histFull.series[2].day == dMinus1 and histFull.series[2].total == 1200000 and histFull.series[2].items == 0,
+        "portfolio NEVER mutates historical day-1 (< todayKey) via reconciledSynthetic, got total="
+        .. tostring(histFull.series[2].total) .. " items=" .. tostring(histFull.series[2].items))
+    check(histFull.latestTotal == 3200000 and histFull.latestItems == 2000000,
+        "portfolio latestTotal/latestItems still return live 320g / 200g valuation")
+
+    -- When todayKey snapshot DOES exist, today's point updates live while past days stay locked
+    Store.SaveSnapshot(CHAR_MAIN, dkToday, { gold = 1200000, items = 500000, listed = 0, econ = ECON, time = tNow })
+    if Model and Model.Invalidate then Model.Invalidate() end
+    local withToday = Model.Compute("portfolio", { char = "all", econ = ECON, period = "30d" })
+    check(#withToday.series == 3 and withToday.series[3].day == dkToday,
+        "portfolio with today snapshot includes today as series[3]")
+    check(withToday.series[1].total == 1000000 and withToday.series[2].total == 1200000,
+        "adding today snapshot keeps historical days-2 and -1 locked")
+    check(withToday.series[3].total == 3200000,
+        "today's series entry updates live to 320g (got " .. tostring(withToday.series[3].total) .. ")")
+
+    _G.MerchantMasterDB.ahPrices = savedAhPrices
+    if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 end
 
 print("PASS dashboard_brief: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

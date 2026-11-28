@@ -719,6 +719,147 @@ local function readPortfolio(econKey, rangeKey)
     return p
 end
 
+local function sumIntradayPointTotal(pt, econKey, Store)
+    if type(pt) ~= "table" then return nil end
+    local charsTbl = type(pt.chars) == "table" and pt.chars or nil
+    if not charsTbl then
+        if econKey and econKey ~= "all" and not matchesEcon(pt.econ, pt.char, econKey, Store) then
+            return nil
+        end
+        local explicit = safeNum(pt.total, nil) or safeNum(pt.wealth, nil)
+        if explicit ~= nil then
+            return max(0, floor(explicit + 0.5))
+        end
+        local g = safeNum(pt.gold, nil)
+        local it = safeNum(pt.items, nil)
+        local l = safeNum(pt.listed, nil)
+        if g == nil and it == nil and l == nil then return nil end
+        return max(0, floor((g or 0) + (it or 0) + (l or 0) + 0.5))
+    end
+
+    local matched = {}
+    local matchedKeys = {}
+    local hasRealNH = false
+    for charKey, snap in pairs(charsTbl) do
+        if type(charKey) == "string" and type(snap) == "table" and matchesEcon(snap.econ, charKey, econKey, Store) then
+            matched[charKey] = snap
+            matchedKeys[#matchedKeys + 1] = charKey
+            local effEcon = snap.econ or (Store and Store.DeriveEcon and Store.DeriveEcon(charKey)) or nil
+            if charKey ~= "Normal-Horde-Forever-Player" and effEcon == "Normal-Horde" then
+                hasRealNH = true
+            end
+        end
+    end
+    if #matchedKeys == 0 then return nil end
+
+    tsort(matchedKeys)
+    local hostChars = (_G.MerchantMasterDB and type(_G.MerchantMasterDB.chars) == "table") and _G.MerchantMasterDB.chars or {}
+    local activeKey = ns.app and ns.app.charKey or nil
+    local function resolveShort(c)
+        local hc = hostChars[c]
+        if type(hc) == "table" and type(hc.name) == "string" and hc.name ~= "" then
+            return hc.name
+        end
+        return c:match("%-([^%-]+)$") or c
+    end
+
+    local groups, groupMeta, twoWordByFirst = {}, {}, {}
+    for i = 1, #matchedKeys do
+        local c = matchedKeys[i]
+        if c == "Normal-Horde-Forever-Player" and hasRealNH then
+            -- Skip ghost placeholder alongside real Normal-Horde characters.
+        else
+            local snap = matched[c]
+            local short = resolveShort(c)
+            local effEcon = snap.econ or (Store and Store.DeriveEcon and Store.DeriveEcon(c)) or "unknown"
+            local econLow = string.lower(tostring(effEcon))
+            local shortLow = string.lower(tostring(short))
+            local gk = econLow .. "|" .. shortLow
+            if not groups[gk] then
+                groups[gk] = {}
+                local firstW, restW = shortLow:match("^([^%s]+)%s+(.+)$")
+                local isTwo = (firstW ~= nil and restW ~= nil and restW ~= "")
+                groupMeta[gk] = {
+                    econLow = econLow,
+                    shortLow = shortLow,
+                    firstLow = isTwo and firstW or shortLow,
+                    isTwoWord = isTwo,
+                }
+                if isTwo then
+                    local fk = econLow .. "|" .. firstW
+                    twoWordByFirst[fk] = twoWordByFirst[fk] or {}
+                    twoWordByFirst[fk][#twoWordByFirst[fk] + 1] = gk
+                end
+            end
+            groups[gk][#groups[gk] + 1] = c
+        end
+    end
+
+    -- Fold unambiguous single-word Forever legacy keys (<First>) into matching two-word (<First> <Last>) group.
+    for gk, meta in pairs(groupMeta) do
+        if not meta.isTwoWord and groups[gk] then
+            local cands = twoWordByFirst[meta.econLow .. "|" .. meta.shortLow]
+            if cands and #cands == 1 and groups[cands[1]] then
+                local dstList = groups[cands[1]]
+                local conflict = false
+                local dstGuid = nil
+                for j = 1, #dstList do
+                    local dh = hostChars[dstList[j]]
+                    if type(dh) == "table" and dh.guid then dstGuid = dh.guid; break end
+                end
+                if dstGuid then
+                    for j = 1, #groups[gk] do
+                        local sh = hostChars[groups[gk][j]]
+                        if type(sh) == "table" and sh.guid and sh.guid ~= dstGuid then conflict = true; break end
+                    end
+                end
+                if not conflict then
+                    for j = 1, #groups[gk] do
+                        dstList[#dstList + 1] = groups[gk][j]
+                    end
+                    groups[gk] = nil
+                end
+            end
+        end
+    end
+
+    local function snapTotal(c)
+        local s = matched[c]
+        if type(s) ~= "table" then return 0 end
+        local explicit = safeNum(s.total, nil) or safeNum(s.wealth, nil)
+        if explicit ~= nil then return max(0, floor(explicit + 0.5)) end
+        return max(0, floor((safeNum(s.gold, 0) or 0) + (safeNum(s.items, 0) or 0) + (safeNum(s.listed, 0) or 0) + 0.5))
+    end
+
+    local function rankChar(c)
+        local isActive = (activeKey and c == activeKey) and 1 or 0
+        local short = resolveShort(c)
+        local hasSpace = (type(short) == "string" and short:find("%s") ~= nil) and 1 or 0
+        local inHost = (type(hostChars[c]) == "table") and 1 or 0
+        return isActive, hasSpace, inHost, snapTotal(c)
+    end
+
+    local function betterChar(a, b)
+        local a1, a2, a3, a4 = rankChar(a)
+        local b1, b2, b3, b4 = rankChar(b)
+        if a1 ~= b1 then return a1 > b1 end
+        if a2 ~= b2 then return a2 > b2 end
+        if a3 ~= b3 then return a3 > b3 end
+        if a4 ~= b4 then return a4 > b4 end
+        return a < b
+    end
+
+    local total = 0
+    local countedGroups = 0
+    for _, list in pairs(groups) do
+        if #list > 1 then tsort(list, betterChar) end
+        total = total + snapTotal(list[1])
+        countedGroups = countedGroups + 1
+    end
+    if countedGroups == 0 then return nil end
+    return total
+end
+
 function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioData, nowOverride)
     local now = nowSec(nowOverride)
     local Store = ns.Analytics and ns.Analytics.Store
@@ -759,13 +900,15 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
             points = pts,
             usedFallback = false,
             isLedgerDerived = false,
+            usedIntradaySnaps = false,
             latestTotal = latestTotal,
             change24h = lastVal - prevVal,
             dailyCount = #dailySeries,
         }
     end
 
-    -- Hourly Wealth mode: compute all 24 rolling hourly slots strictly from ledger net-wealth deltas
+    -- Hourly Wealth mode: lock recorded past hours to frozen DB.intradaySnaps when >= 2 points exist,
+    -- otherwise fall back to 24-slot ledger net-wealth delta reconstruction.
     local todayKey = dayKeyFromSec(now)
     local yesterdayKey = dayKeyFromSec(now - 86400)
     local curHourFloor = floor(now / 3600) * 3600
@@ -798,10 +941,97 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
         end)
     end
 
+    local recordedSlot = {}
+    local recordedTime = {}
+    local recordedCount = 0
+    local earliestSlot = nil
+    local intraday = Store and Store.IntradaySnaps and Store.IntradaySnaps() or nil
+    if type(intraday) == "table" then
+        local slotLookup = {}
+        local scanDays = {}
+        local scanDaySeen = {}
+        for slot = 1, 24 do
+            local slotTs = start24h + (slot - 1) * 3600
+            local dk = dayKeyFromSec(slotTs)
+            local hk = format("%02d", hourFromSec(slotTs))
+            slotLookup[dk .. "|" .. hk] = slot
+            if not scanDaySeen[dk] then
+                scanDaySeen[dk] = true
+                scanDays[#scanDays + 1] = dk
+            end
+        end
+        if not scanDaySeen[yesterdayKey] then
+            scanDaySeen[yesterdayKey] = true
+            scanDays[#scanDays + 1] = yesterdayKey
+        end
+        if not scanDaySeen[todayKey] then
+            scanDaySeen[todayKey] = true
+            scanDays[#scanDays + 1] = todayKey
+        end
+        for dIdx = 1, #scanDays do
+            local dk = scanDays[dIdx]
+            local dayRec = intraday[dk]
+            local ptsMap = type(dayRec) == "table" and (type(dayRec.points) == "table" and dayRec.points or dayRec) or nil
+            if type(ptsMap) == "table" then
+                for k, pt in pairs(ptsMap) do
+                    if type(pt) == "table" then
+                        local slot = nil
+                        local ptTime = safeNum(pt.time, nil) or safeNum(pt.at, nil)
+                        if ptTime and ptTime > 0 then
+                            if ptTime >= start24h and ptTime < curHourFloor + 3600 then
+                                local s = floor((ptTime - start24h) / 3600) + 1
+                                if s >= 1 and s <= 24 then slot = s end
+                            end
+                        else
+                            local hrNum = safeNum(pt.hour, nil) or safeNum(k, nil)
+                            if hrNum ~= nil and hrNum >= 0 and hrNum <= 23 then
+                                slot = slotLookup[dk .. "|" .. format("%02d", floor(hrNum))]
+                            end
+                        end
+                        if slot then
+                            local val = sumIntradayPointTotal(pt, econKey, Store)
+                            if val ~= nil then
+                                local prevTime = recordedTime[slot]
+                                local curTime = ptTime or 0
+                                if recordedSlot[slot] == nil then
+                                    recordedCount = recordedCount + 1
+                                    recordedSlot[slot] = val
+                                    recordedTime[slot] = curTime
+                                    if not earliestSlot or slot < earliestSlot then
+                                        earliestSlot = slot
+                                    end
+                                elseif prevTime == nil or curTime >= prevTime then
+                                    recordedSlot[slot] = val
+                                    recordedTime[slot] = curTime
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local usedIntradaySnaps = (recordedCount >= 2 and earliestSlot ~= nil)
     local wealth = {}
-    wealth[24] = max(0, latestTotal)
-    for slot = 23, 1, -1 do
-        wealth[slot] = max(0, wealth[slot + 1] - deltaBySlot[slot + 1])
+    if usedIntradaySnaps then
+        wealth[earliestSlot] = max(0, recordedSlot[earliestSlot])
+        for slot = earliestSlot - 1, 1, -1 do
+            wealth[slot] = max(0, wealth[slot + 1] - deltaBySlot[slot + 1])
+        end
+        local lastVal = wealth[earliestSlot]
+        for slot = earliestSlot, 23 do
+            if recordedSlot[slot] ~= nil then
+                lastVal = max(0, recordedSlot[slot])
+            end
+            wealth[slot] = lastVal
+        end
+        wealth[24] = max(0, latestTotal)
+    else
+        wealth[24] = max(0, latestTotal)
+        for slot = 23, 1, -1 do
+            wealth[slot] = max(0, wealth[slot + 1] - deltaBySlot[slot + 1])
+        end
     end
 
     local pts = {}
@@ -814,7 +1044,8 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
             value = wealth[slot],
             delta = deltaBySlot[slot],
             sortKey = slotTs,
-            isLedgerDerived = true,
+            isLedgerDerived = not usedIntradaySnaps,
+            isSnapshot = (usedIntradaySnaps and slot < 24 and recordedSlot[slot] ~= nil) and true or false,
         }
     end
 
@@ -822,7 +1053,8 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
         mode = "hourly",
         points = pts,
         usedFallback = false,
-        isLedgerDerived = true,
+        isLedgerDerived = not usedIntradaySnaps,
+        usedIntradaySnaps = usedIntradaySnaps,
         latestTotal = latestTotal,
         change24h = wealth[24] - wealth[1],
         dailyCount = #dailySeries,

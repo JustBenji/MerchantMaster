@@ -7015,26 +7015,28 @@ do
 				if not ok then
 					skipMail = true
 				else
-					if not readable(codAmount) or not readable(subj) then
+					if not readable(codAmount) or not readable(subj) or not readable(hItem) then
 						skipMail = true
-					elseif RETRIEVING_DATA and subj == RETRIEVING_DATA then
+					elseif subj == nil or subj == "" or (RETRIEVING_DATA and subj == RETRIEVING_DATA) or safeNumber(codAmount) == nil then
 						skipMail = true
-					elseif (safeNumber(codAmount) or 0) > 0 then
+					elseif safeNumber(codAmount) > 0 then
 						-- Critical safety guard: never auto-take COD mail attachments
 						skipMail = true
 					else
 						sender = readable(sdr) and sdr or nil
 						subject = subj
-						if hItem ~= nil then
-							hasItem = (hItem == true) or (type(hItem) == "number" and hItem > 0)
+						if hItem == false or (type(hItem) == "number" and hItem <= 0) then
+							hasItem = false
 						end
 					end
 				end
 			end
 			if not skipMail and hasItem and GetInboxItem then
 				for attachIdx = 1, maxAttach do
-					local ok, r1, r2, r3, r4 = pcall(GetInboxItem, mailIdx, attachIdx)
-					if ok and readable(r1) and r1 ~= nil then
+					local ok, r1, r2, r3, r4, r5, r6 = pcall(GetInboxItem, mailIdx, attachIdx)
+					if ok and readable(r1) and r1 ~= nil and r1 ~= ""
+						and not (RETRIEVING_DATA and r1 == RETRIEVING_DATA)
+						and readable(r2) and readable(r3) and readable(r4) and readable(r5) and readable(r6) then
 						local linkID = nil
 						if GetInboxItemLink then
 							local lok, link = pcall(GetInboxItemLink, mailIdx, attachIdx)
@@ -7045,14 +7047,28 @@ do
 						local attItemID, attCount
 						if linkID and linkID > 0 then
 							attItemID = linkID
-							if safeNumber(r2) == linkID and safeNumber(r4) then
+							if r6 == nil and type(r5) == "boolean" then
+								attCount = safeNumber(r3) or 1
+							elseif safeNumber(r2) == linkID and safeNumber(r4) then
 								attCount = safeNumber(r4)
 							else
 								attCount = safeNumber(r3) or safeNumber(r4) or 1
 							end
-						elseif safeNumber(r2) and safeNumber(r2) > 0 and safeNumber(r4) then
+						elseif r6 ~= nil or (type(r2) == "number" and type(r4) == "number" and type(r5) == "number") then
 							attItemID = safeNumber(r2)
-							attCount = safeNumber(r4)
+							attCount = safeNumber(r4) or 1
+						else
+							attCount = safeNumber(r3) or safeNumber(r4) or 1
+							local instFn = (_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
+							if type(instFn) == "function" then
+								local okI, instID = pcall(instFn, r1)
+								if okI and readable(instID) then
+									attItemID = safeNumber(instID)
+								end
+							end
+							if (not attItemID or attItemID <= 0) and app and type(app.itemIDs) == "table" then
+								attItemID = safeNumber(app.itemIDs[r1])
+							end
 						end
 						if attItemID and attItemID > 0 and attCount and attCount > 0 then
 							local list = orderFlow.liveMailSlots[attItemID]
@@ -7681,11 +7697,15 @@ do
 		if (item.remaining or 0) <= 0 or item.status == "done" then
 			return false, "already_done"
 		end
-		local atts = item.itemID and orderFlow.liveMailSlots[item.itemID] or nil
-		if not atts or #atts == 0 then
-			OrderFlow.ScanOpenMailbox()
-			atts = item.itemID and orderFlow.liveMailSlots[item.itemID] or nil
+		orderFlow.env._mailDirty = false
+		OrderFlow.ScanOpenMailbox()
+		for i, it in ipairs(cSt.items or {}) do
+			if it == item then
+				idx = i
+				break
+			end
 		end
+		local atts = item.itemID and orderFlow.liveMailSlots[item.itemID] or nil
 		if not atts or #atts == 0 then
 			orderFlow.notice = tostring(item.name) .. " was not found in Mailbox."
 			orderFlow.noticeKind = "warning"
@@ -7698,12 +7718,12 @@ do
 		for _, cand in ipairs(atts) do
 			local cnt = tonumber(cand and cand.count) or 0
 			if cnt > 0 and cnt <= remNeed then
-				if cnt > bestFitCount then
+				if cnt > bestFitCount or (cnt == bestFitCount and att and cand.mailIdx == att.mailIdx and (cand.attachIdx or 0) > (att.attachIdx or 0)) then
 					bestFitCount = cnt
 					att = cand
 				end
 			elseif cnt > remNeed and bestFitCount < 0 then
-				if cnt < bestSmallOverCount then
+				if cnt < bestSmallOverCount or (cnt == bestSmallOverCount and att and cand.mailIdx == att.mailIdx and (cand.attachIdx or 0) > (att.attachIdx or 0)) then
 					bestSmallOverCount = cnt
 					att = cand
 				end
@@ -8253,7 +8273,11 @@ do
 			end
 			if opts.skipLiveScan ~= true then
 				local capture = ns.Analytics and ns.Analytics.Capture
-				local mailSnap = capture and capture.ScanMailboxSnapshot and capture.ScanMailboxSnapshot(true) or nil
+				local mailSnap = nil
+				if capture and type(capture.ScanMailboxSnapshot) == "function" then
+					local okS, snap = pcall(capture.ScanMailboxSnapshot, true)
+					if okS and type(snap) == "table" then mailSnap = snap end
+				end
 				if type(mailSnap) ~= "table" and type(app.readMailboxOwnership) == "function" then
 					local okR, fallbackSnap = pcall(app.readMailboxOwnership, true, false)
 					if okR and type(fallbackSnap) == "table" then mailSnap = fallbackSnap end

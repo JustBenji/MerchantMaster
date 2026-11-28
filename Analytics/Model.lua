@@ -683,6 +683,7 @@ local function resolveCanonicalPortfolioChars(charSet,f)
     return chars,charSnaps
 end
 local function portfolio(f,from,to,seriesOnly)
+    local todayKey=Store.DayKey()
     local days,rawCharSet={},{}
     for char,snaps in pairs(db().snaps or {}) do if charMatches(char,f) then rawCharSet[char]=true end end
     for char,byItem in pairs(db().lots or {}) do
@@ -691,7 +692,7 @@ local function portfolio(f,from,to,seriesOnly)
     local chars,charSnaps=resolveCanonicalPortfolioChars(rawCharSet,f)
     for _,canon in ipairs(chars) do
         for day in pairs(charSnaps[canon] or {}) do if day<=to then days[day]=true end end
-        if db().lots and db().lots[canon] and next(db().lots[canon])~=nil then days[Store.DayKey()]=true end
+        if todayKey<=to and db().lots and db().lots[canon] and next(db().lots[canon])~=nil then days[todayKey]=true end
     end
     local last,series,lastDay={},{},{}; local baseline
     for _,day in ipairs(sortedKeys(days)) do
@@ -723,7 +724,7 @@ local function portfolio(f,from,to,seriesOnly)
                 headTotal=headTotal+(s.gold or 0)+(s.items or 0)+lVal
             end
         end
-        if #series>0 then series[#series].total=headTotal end
+        if #series>0 and series[#series].day==todayKey then series[#series].total=headTotal end
         return {series=series,latestTotal=headTotal,firstTotal=first.total or 0}
     end
     local needle=strlower(f.search or "")
@@ -815,7 +816,9 @@ local function portfolio(f,from,to,seriesOnly)
         for _,bc in ipairs(byChar) do
             headGold=headGold+(bc.gold or 0); headItems=headItems+(bc.items or 0); headListed=headListed+(bc.listed or 0)
         end
-        latest.gold=headGold; latest.items=headItems; latest.listed=headListed; latest.total=headGold+headItems+headListed
+        if #series>0 and latest.day==todayKey then
+            latest.gold=headGold; latest.items=headItems; latest.listed=headListed; latest.total=headGold+headItems+headListed
+        end
     end
     return {
         series=series,byChar=byChar,categories=categories,

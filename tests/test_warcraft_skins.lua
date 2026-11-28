@@ -206,7 +206,7 @@ check(type(app.refreshSkinLayout) == "function", "live skin layout refresh must 
 local chrome = ui.winChrome.warcraftChrome
 check(chrome and chrome.frame and chrome.base and chrome.pools, "window exposes Warcraft chrome")
 local geometryNames = { "sidebar", "rightPane", "toolbar", "mainArea", "walletCard", "brandLogoTex", "brandTitleFs", "brandSubFs", "searchWrap",
-	"topCartBtn", "topTaskListBtn", "topSendAuctionatorBtn", "viewTitleFs", "scopeSeg", "charScopeSeg", "trafficLights", "appearanceSwitch",
+	"topCartBtn", "topDisenchantBtn", "topTaskListBtn", "topSendAuctionatorBtn", "viewTitleFs", "scopeSeg", "charScopeSeg", "trafficLights", "appearanceSwitch",
 	"dashBasketFooter", "dashBasketTotalBar", "dashBasketTotalLabel", "dashBasketTotalFs", "dashBasketHint" }
 for i = 1, 3 do
 	for _, field in ipairs({ "frame", "titleFs", "valueFs", "unitFs", "subFs", "iconTex" }) do geometryNames[#geometryNames + 1] = "kpi" .. i .. ":" .. field end
@@ -261,6 +261,17 @@ local function standardHidden()
 	check(ui.skinPortrait and not ui.skinPortrait:IsShown(), "Standard hides portrait")
 	check(ui.skinHeader and not ui.skinHeader:IsShown(), "Standard hides Warcraft header")
 	check(ui.skinWalletPortrait and not ui.skinWalletPortrait:IsShown(), "Standard hides wallet portrait")
+	check(ui.appearanceSwitch and ui.appearanceSwitch.frame and not ui.appearanceSwitch.frame:IsShown(),
+		"Standard permanently hides appearanceSwitch in top header")
+	local dePt, deRel, deRelPt, deX = ui.topDisenchantBtn:GetPoint(1)
+	check(ui.topDisenchantBtn:IsShown() and dePt == "TOPRIGHT" and deRel == ui.topCartBtn and deRelPt == "TOPLEFT" and deX < 0,
+		"Standard anchors topDisenchantBtn directly left of topCartBtn without overlap")
+	check(not ui.sidebar.skinNavScrim or not ui.sidebar.skinNavScrim:IsShown(),
+		"Standard hides Option 4 sidebar.skinNavScrim")
+	for _, sec in ipairs(ui.sidebarSections or {}) do
+		check(not sec._mmOpt4Divider or not sec._mmOpt4Divider:IsShown(),
+			"Standard hides Option 4 section gold divider")
+	end
 	for _, name in ipairs({ "sidebar", "rightPane", "walletCard", "searchWrap" }) do
 		check(ui[name].skinBackground and not ui[name].skinBackground:IsShown(), "Standard hides " .. name .. " custom substrate")
 	end
@@ -374,6 +385,13 @@ for _, mode in ipairs({ "dark", "light" }) do
 		local cbPt, cbRel, cbRelPt, cbX = ui.topCartBtn:GetPoint(1)
 		check(cbPt == "TOPRIGHT" and cbRel == ui.topSendAuctionatorBtn and cbRelPt == "TOPLEFT" and cbX == -6,
 			key .. " anchors topCartBtn -6 left of topSendAuctionatorBtn")
+		check(ui.appearanceSwitch and ui.appearanceSwitch.frame and not ui.appearanceSwitch.frame:IsShown(),
+			key .. " permanently hides appearanceSwitch in top header")
+		local dePt, deRel, deRelPt, deX = ui.topDisenchantBtn:GetPoint(1)
+		check(ui.topDisenchantBtn:IsShown() and dePt == "TOPRIGHT" and deRel == ui.topCartBtn and deRelPt == "TOPLEFT" and deX < 0,
+			key .. " anchors topDisenchantBtn directly left of topCartBtn without overlap")
+		check(ui.sidebar.skinNavScrim and ui.sidebar.skinNavScrim:IsShown(),
+			key .. " Option 4 shows horizontal sidebar.skinNavScrim")
 		check(ui.scopeSeg.frame.skinEdges and #ui.scopeSeg.frame.skinEdges == 4, key .. " frames scopeSeg with 4 perimeter edges")
 		for _, edge in ipairs(ui.scopeSeg.frame.skinEdges) do check(edge:IsShown(), key .. " shows scopeSeg perimeter edge") end
 		for _, ck in ipairs({ "minimize", "maximize", "close" }) do
@@ -406,6 +424,8 @@ for _, mode in ipairs({ "dark", "light" }) do
 			check(secLayer == "OVERLAY", key .. " sidebar section " .. si .. " uses OVERLAY draw layer")
 			local _, _, _, _, sy = sec:GetPoint(1)
 			check(sy > walletTopOffset, key .. " sidebar section " .. si .. " stays clear above walletCard")
+			check(sec._mmOpt4Divider ~= nil and sec._mmOpt4Divider:IsShown() and sec._mmOpt4Divider:GetHeight() == 1,
+				key .. " sidebar section " .. si .. " shows 1px gold Option 4 divider")
 			secBands[si] = { top = sy, bottom = sy - sec:GetHeight(), title = expectedSecTitles[si] }
 		end
 		local prevNavY, prevNavH
@@ -414,6 +434,8 @@ for _, mode in ipairs({ "dark", "light" }) do
 			local curH = nb:GetHeight()
 			check(type(curY) == "number" and type(curH) == "number" and curH > 0,
 				key .. " nav button " .. ni .. " has numeric Y and positive height")
+			local _, navFontSize = nb.labelFs:GetFont()
+			check(navFontSize == 12, key .. " nav button " .. ni .. " locked at 12px, got " .. tostring(navFontSize))
 			if prevNavY ~= nil then
 				check(prevNavY - prevNavH > curY,
 					string.format("%s nav button %d overlaps previous (prevY=%s, prevH=%s, curY=%s)",
@@ -539,6 +561,11 @@ panel:Hide(); panel:Show()
 check(chrome.frame:IsShown(), "OnShow restores custom chrome")
 app.setMinimized(true)
 check(app._minimized and not ui.mainArea:IsShown(), "minimized hides content")
+check(not ui.appearanceSwitch.frame:IsShown(), "minimized custom skin hides appearanceSwitch")
+check(not ui.sidebar.skinNavScrim or not ui.sidebar.skinNavScrim:IsShown(), "minimized custom skin hides sidebar.skinNavScrim")
+for _, sec in ipairs(ui.sidebarSections or {}) do
+	check(not sec._mmOpt4Divider or not sec._mmOpt4Divider:IsShown(), "minimized custom skin hides section gold divider")
+end
 for _, side in ipairs({ "bottom", "left", "right" }) do
 	for _, tile in ipairs(chrome.pools[side]) do check(not tile:IsShown(), "minimized hides " .. side .. " rails") end
 end
@@ -554,6 +581,7 @@ panel:Hide()
 API.SetSkin("standard")
 check(app._minimized and not chrome.frame:IsShown() and ui.sidebar:IsShown() and ui.rightPane:IsShown(),
 	"Standard restores minimized chrome and sidebar/rightPane even while closed")
+check(not ui.appearanceSwitch.frame:IsShown(), "minimized Standard skin hides appearanceSwitch")
 panel:Show()
 app.setMinimized(false)
 check(not app._minimized and ui.mainArea:IsShown(), "restore from minimized shows content")
@@ -563,10 +591,53 @@ for _, name in ipairs(geometryNames) do bags[name] = snapshot(geometryWidget(nam
 for _, key in ipairs(customSkins) do
 	API.SetSkin(key)
 	check(app.activeTab == "bags", "skin selection preserves compact Bags route")
+	check(not ui.appearanceSwitch.frame:IsShown(), key .. " Bags mode hides appearanceSwitch")
+	check(not ui.sidebar.skinNavScrim or not ui.sidebar.skinNavScrim:IsShown(), key .. " Bags mode hides sidebar.skinNavScrim")
+	for _, sec in ipairs(ui.sidebarSections or {}) do
+		check(not sec._mmOpt4Divider or not sec._mmOpt4Divider:IsShown(), key .. " Bags mode hides section gold divider")
+	end
 	API.SetSkin("standard")
 	for _, name in ipairs(geometryNames) do sameGeometry(geometryWidget(name), bags[name], "Bags " .. name) end
 end
 app.setTab("dashboard")
+do
+	local basketLabelFs
+	for _, r in ipairs({ ui.skinBasketNav:GetRegions() }) do
+		if r and r.GetObjectType and r:GetObjectType() == "FontString" then
+			basketLabelFs = r
+			break
+		end
+	end
+	check(basketLabelFs ~= nil, "skinBasketNav exposes basketNavLabel FontString")
+	local navTabs = { "dashboard", "recipes", "all_items", "console_overview", "watchlist" }
+	for _, key in ipairs(customSkins) do
+		API.SetSkin(key)
+		for _, tabKey in ipairs(navTabs) do
+			app.setTab(tabKey)
+			check(not ui.appearanceSwitch.frame:IsShown(), key .. " " .. tabKey .. " keeps appearanceSwitch hidden")
+			check(ui.sidebar.skinNavScrim and ui.sidebar.skinNavScrim:IsShown(), key .. " " .. tabKey .. " keeps skinNavScrim shown")
+			for ni, nb in ipairs(ui.navOrder) do
+				local _, navFontSz = nb.labelFs:GetFont()
+				check(navFontSz == 12,
+					string.format("%s tab=%s nav[%d] font locked at 12px (got %s)", key, tabKey, ni, tostring(navFontSz)))
+			end
+			local _, basketFontSz = basketLabelFs:GetFont()
+			check(basketFontSz == 12,
+				string.format("%s tab=%s basketNavLabel font locked at 12px (got %s)", key, tabKey, tostring(basketFontSz)))
+		end
+	end
+	API.SetSkin("standard")
+	for _, tabKey in ipairs(navTabs) do
+		app.setTab(tabKey)
+		check(not ui.appearanceSwitch.frame:IsShown(), "standard " .. tabKey .. " keeps appearanceSwitch hidden")
+		for ni, nb in ipairs(ui.navOrder) do
+			local _, navFontSz = nb.labelFs:GetFont()
+			check(navFontSz == 13,
+				string.format("standard tab=%s nav[%d] font is 13px (got %s)", tabKey, ni, tostring(navFontSz)))
+		end
+	end
+	app.setTab("dashboard")
+end
 -- The custom sidebar uses the compact Craftable Now toggle for character scope.
 local savedKnown, savedUnlock, savedAllChars = MerchantMasterDB.knownRecipesOnly, MerchantMasterDB.unlockFilter, MerchantMasterDB.craftableAllChars
 for _, key in ipairs(customSkins) do

@@ -394,6 +394,10 @@ local function readInboxAttachment(mailIdx, attachIdx)
     if not ok or hasSecret(aName, a2, a3, a4, a5, a6) or type(aName) ~= "string" or aName == "" then
         return nil
     end
+    local retrieving = (type(_G.RETRIEVING_DATA) == "string" and _G.RETRIEVING_DATA ~= "") and _G.RETRIEVING_DATA or nil
+    if retrieving and aName == retrieving then
+        return nil
+    end
     local link, linkID = nil, nil
     if type(_G.GetInboxItemLink) == "function" then
         local okL, rawL = pcall(_G.GetInboxItemLink, mailIdx, attachIdx)
@@ -403,9 +407,13 @@ local function readInboxAttachment(mailIdx, attachIdx)
         end
     end
     local itemID, icon, count, quality
-    if linkID then
+    if linkID and linkID > 0 then
         itemID = linkID
-        if tonumber(a2) == linkID then
+        if a6 == nil and type(a5) == "boolean" then
+            icon = a2
+            count = tonumber(a3) or 1
+            quality = tonumber(a4)
+        elseif tonumber(a2) == linkID then
             icon = a3
             count = tonumber(a4) or 1
             quality = tonumber(a5)
@@ -435,12 +443,13 @@ local function readInboxAttachment(mailIdx, attachIdx)
             quality = tonumber(a5)
         end
     end
+    if itemID and (tonumber(itemID) or 0) <= 0 then itemID = nil end
     if not itemID or not icon then
         local instFn = (_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
         if type(instFn) == "function" then
-            local okI, instID, _, _, _, instIcon = pcall(instFn, link or itemID or aName)
+            local okI, instID, _, _, _, instIcon = pcall(instFn, (linkID and linkID > 0 and link) or itemID or aName)
             if okI and not hasSecret(instID, instIcon) then
-                if not itemID and tonumber(instID) then itemID = tonumber(instID) end
+                if not itemID and tonumber(instID) and tonumber(instID) > 0 then itemID = tonumber(instID) end
                 if not icon and instIcon then icon = instIcon end
             end
         end
@@ -768,6 +777,18 @@ local function matchesItemTarget(att)
     return false
 end
 
+local function mailAttachmentFingerprint(mailIdx)
+    local maxAtt = maxAttachmentsReceive()
+    local parts = {}
+    for attIdx = 1, maxAtt do
+        local att = readInboxAttachment(mailIdx, attIdx)
+        if att then
+            parts[#parts + 1] = string.format("%d:%s:%d", attIdx, tostring(att.itemID or att.name), att.count)
+        end
+    end
+    return table.concat(parts, ";")
+end
+
 local function reconcileLastAttTake(numItems)
     local prev = state.lastAttTake
     if not prev then return end
@@ -776,7 +797,8 @@ local function reconcileLastAttTake(numItems)
     if numItems == prev.numItems and prev.mailIdx >= 1 and prev.mailIdx <= numItems then
         local curAtt = readInboxAttachment(prev.mailIdx, prev.attachIdx)
         if curAtt and curAtt.count == prev.count
-            and ((prev.itemID and curAtt.itemID == prev.itemID) or curAtt.name == prev.name) then
+            and (((prev.itemID and curAtt.itemID) and (curAtt.itemID == prev.itemID))
+                or ((not prev.itemID or not curAtt.itemID) and (curAtt.name == prev.name))) then
             unchanged = true
         end
     end
@@ -940,12 +962,9 @@ function MH.ScanInboxItems()
                 }
             end
             if info and (info.itemCount or 0) > 0 then
-                local foundAtts = 0
-                local exactAtts = info.itemCountExact
                 for attIdx = 1, maxAtt do
                     local att = readInboxAttachment(mailIdx, attIdx)
                     if att then
-                        foundAtts = foundAtts + 1
                         local gKey = att.itemID and ("id:" .. tostring(att.itemID)) or ("name:" .. string.lower(att.name))
                         local grp = byKey[gKey]
                         if not grp then
@@ -984,9 +1003,6 @@ function MH.ScanInboxItems()
                             attachIdx = attIdx,
                             count = att.count,
                         }
-                        if exactAtts and foundAtts >= exactAtts then
-                            break
-                        end
                     end
                 end
             end
@@ -1437,56 +1453,49 @@ function MH.Step()
             elseif kind == "skip_unloaded" then
                 state.hadUnloadedAboveCursor = true
             elseif kind ~= "empty" and info and (info.itemCount or 0) > 0 then
-                local seenAtts = 0
-                local exactAtts = info.itemCountExact
                 for attIdx = maxAtt, 1, -1 do
                     local att = readInboxAttachment(mailIdx, attIdx)
-                    if att then
-                        seenAtts = seenAtts + 1
-                        if matchesItemTarget(att) then
-                            local instKey = string.format("it:%d:%d:%s:%d", mailIdx, attIdx, tostring(att.itemID or att.name), att.count)
-                            local retries = state.slotRetries[instKey] or 0
-                            if retries >= MH.MAX_SLOT_RETRIES then
-                                if not state.seenBlocked[instKey] then
-                                    state.seenBlocked[instKey] = true
-                                    state.skippedBlocked = state.skippedBlocked + 1
-                                end
-                            else
-                                if freeSlots <= 0 then
-                                    state.skippedBagsFull = true
-                                    MH.Stop("done")
-                                    return false, "bags_full"
-                                end
-                                if type(_G.TakeInboxItem) ~= "function" then
-                                    MH.Stop("no_api")
-                                    return false, "no_api"
-                                end
-                                state.scanCursor = mailIdx
-                                state.waitingServer = true
-                                state.lastAttTake = {
-                                    mode = "item_type",
-                                    mailIdx = mailIdx,
-                                    attachIdx = attIdx,
-                                    numItems = numItems,
-                                    itemID = att.itemID,
-                                    name = att.name,
-                                    count = att.count,
-                                    instKey = instKey,
-                                }
-                                state.lootedCount = state.lootedCount + 1
-                                state.fetchedUnits = (state.fetchedUnits or 0) + att.count
-                                state.serial = state.serial + 1
-                                local stepSerial = state.serial
-                                pcall(_G.TakeInboxItem, mailIdx, attIdx)
-                                state.statusText = string.format("Fetching %s (%d/%d)...",
-                                    tostring(att.name or state.targetItemName), state.fetchedUnits, math.max(state.fetchedUnits, state.targetTotalUnits or state.fetchedUnits))
-                                state.statusKind = "blue"
-                                MH.UpdateUI()
-                                armStepWatchdog(stepSerial)
-                                return true, "item_type", mailIdx, attIdx
+                    if att and matchesItemTarget(att) then
+                        local instKey = string.format("it:%d:%d:%s:%d", mailIdx, attIdx, tostring(att.itemID or att.name), att.count)
+                        local retries = state.slotRetries[instKey] or 0
+                        if retries >= MH.MAX_SLOT_RETRIES then
+                            if not state.seenBlocked[instKey] then
+                                state.seenBlocked[instKey] = true
+                                state.skippedBlocked = state.skippedBlocked + 1
                             end
-                        elseif exactAtts and seenAtts >= exactAtts then
-                            break
+                        else
+                            if freeSlots <= 0 then
+                                state.skippedBagsFull = true
+                                MH.Stop("done")
+                                return false, "bags_full"
+                            end
+                            if type(_G.TakeInboxItem) ~= "function" then
+                                MH.Stop("no_api")
+                                return false, "no_api"
+                            end
+                            state.scanCursor = mailIdx
+                            state.waitingServer = true
+                            state.lastAttTake = {
+                                mode = "item_type",
+                                mailIdx = mailIdx,
+                                attachIdx = attIdx,
+                                numItems = numItems,
+                                itemID = att.itemID,
+                                name = att.name,
+                                count = att.count,
+                                instKey = instKey,
+                            }
+                            state.lootedCount = state.lootedCount + 1
+                            state.fetchedUnits = (state.fetchedUnits or 0) + att.count
+                            state.serial = state.serial + 1
+                            local stepSerial = state.serial
+                            pcall(_G.TakeInboxItem, mailIdx, attIdx)
+                            state.statusText = string.format("Fetching %s (%d/%d)...",
+                                tostring(att.name or state.targetItemName), state.fetchedUnits, math.max(state.fetchedUnits, state.targetTotalUnits or state.fetchedUnits))
+                            state.statusKind = "blue"
+                            MH.UpdateUI()
+                            armStepWatchdog(stepSerial)
+                            return true, "item_type", mailIdx, attIdx
                         end
                     end
                 end
@@ -1507,7 +1516,11 @@ function MH.Step()
             if curInfo and slotSignature(curInfo) == prev.sig
                 and (curInfo.money or 0) == (prev.money or 0)
                 and (curInfo.itemCount or 0) == (prev.itemCount or 0) then
-                unchanged = true
+                if prev.attSig ~= nil and prev.attSig ~= "" then
+                    unchanged = (mailAttachmentFingerprint(prev.index) == prev.attSig)
+                else
+                    unchanged = true
+                end
             end
         end
         if unchanged then
@@ -1683,6 +1696,7 @@ function MH.Step()
                         instKey = instKey,
                         money = info.money or 0,
                         itemCount = info.itemCount or 0,
+                        attSig = (action == "item") and mailAttachmentFingerprint(i) or nil,
                         action = action,
                         copper = expectedCopper or 0,
                     }

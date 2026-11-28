@@ -344,30 +344,84 @@ function Inventory.AcceptMailboxSnapshot(snapshot)
     if changed then Inventory.version=Inventory.version+1 end
     return snap,arrived
 end
+local function decodeInboxAttachment(name,a2,a3,a4,a5,a6,link)
+    local linkID=(type(link)=="string") and tonumber(link:match("item:(%d+)")) or nil
+    local id,qty
+    if linkID and linkID>0 then
+        id=linkID
+        if a6==nil and type(a5)=="boolean" then
+            qty=tonumber(a3)
+        elseif tonumber(a2)==linkID then
+            qty=tonumber(a4)
+        else
+            qty=tonumber(a3)
+            if qty==nil then qty=tonumber(a4) end
+        end
+    elseif a6~=nil then
+        -- 6-return WoW API: name, itemID, texture, count, quality, canUse
+        id=tonumber(a2)
+        if id and id<=0 then id=nil end
+        qty=tonumber(a4)
+    elseif type(a2)=="number" and a2>0 and type(a3)~="number" and type(a4)=="number" then
+        -- 4-return synthetic mock or 6-return with string texture and nil canUse
+        id=a2
+        qty=a4
+    elseif type(a2)=="number" and a2>0 and type(a4)=="number" and type(a5)=="number" then
+        -- 6-return without canUse: name, itemID, textureFileID, count, quality
+        id=a2
+        qty=a4
+    else
+        -- 5-return Classic API without link: name, itemTexture, count, quality, canUse
+        id=nil
+        qty=tonumber(a3)
+        if type(name)=="string" and name~="" and not (_G.RETRIEVING_DATA and name==_G.RETRIEVING_DATA) then
+            local instFn=(_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
+            if type(instFn)=="function" then
+                local okI,instID=pcall(instFn,link or name)
+                if okI and safe(instID) and tonumber(instID) and tonumber(instID)>0 then
+                    id=tonumber(instID)
+                end
+            end
+        end
+    end
+    return id,qty
+end
 function Inventory.ScanMailbox()
     local store=ns.Store; local char
     if store and store.CurrentCharAndEcon then char=store.CurrentCharAndEcon() end
     if not writable() or not char or not _G.GetInboxNumItems or not _G.GetInboxItem then return nil end
-    local mail={}; local n=_G.GetInboxNumItems(); if not safe(n) then return nil end
+    local mail={}; local n,total=_G.GetInboxNumItems(); if not safe(n) or not safe(total) then return nil end
+    if (tonumber(n) or 0)==0 and (tonumber(total) or 0)>0 then return nil end
     local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or 12
     for i=1,tonumber(n) or 0 do
         local skipMail = false
+        local declared = nil
+        local hasItemFlag = false
         if _G.GetInboxHeaderInfo then
             local _, _, _, subj, _, cod, _, hItem = _G.GetInboxHeaderInfo(i)
             if not safe(subj) or not safe(cod) or not safe(hItem) then return nil end
             if subj == nil or (_G.RETRIEVING_DATA and subj == _G.RETRIEVING_DATA) then return nil end
             if (tonumber(cod) or 0) > 0 then skipMail = true end
             if hItem == false or (type(hItem) == "number" and hItem <= 0) then skipMail = true end
+            if not skipMail and tonumber(cod) == nil then return nil end
+            if type(hItem) == "number" and hItem > 0 then declared = hItem
+            elseif hItem == true then hasItemFlag = true end
         end
         if not skipMail then
+            local loaded = 0
             for slot=1,maxAtt do
-                local name,id,_,qty=_G.GetInboxItem(i,slot)
+                local name,a2,a3,a4,a5,a6=_G.GetInboxItem(i,slot)
                 local link=_G.GetInboxItemLink and _G.GetInboxItemLink(i,slot)
-                if not safe(name) or not safe(id) or not safe(qty) or not safe(link) then return nil end
+                if not safe(name) or not safe(a2) or not safe(a3) or not safe(a4) or not safe(a5) or not safe(a6) or not safe(link) then return nil end
                 if _G.RETRIEVING_DATA and name == _G.RETRIEVING_DATA then return nil end
-                id=tonumber(id) or tonumber(type(link)=="string" and link:match("item:(%d+)"))
-                if id and id>0 then mail[id]=(mail[id] or 0)+(tonumber(qty) or 1) end
+                local id,qty=decodeInboxAttachment(name,a2,a3,a4,a5,a6,link)
+                if (name~=nil and name~="") and not (id and id>0) then return nil end
+                if id and id>0 then
+                    loaded=loaded+1
+                    mail[id]=(mail[id] or 0)+(tonumber(qty) or 1)
+                end
             end
+            if (declared and loaded < declared) or (hasItemFlag and loaded == 0) then return nil end
         end
     end
     return Inventory.AcceptMailboxSnapshot({items=mail})

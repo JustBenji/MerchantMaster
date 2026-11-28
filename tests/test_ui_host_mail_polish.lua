@@ -126,7 +126,7 @@ local activeNavCount, inactiveNavCount = 0, 0
 for idx, nb in ipairs(ui.navOrder) do
 	eq(nb:GetHeight(), 17, "Custom skin: nav row " .. idx .. " height is compact 17px")
 	local _, sz = nb.labelFs:GetFont()
-	eq(sz, 11, "Custom skin: nav row " .. idx .. " label is 11pt")
+	eq(sz, 12, "Custom skin: nav row " .. idx .. " label is 12px")
 	local isActive = (nb.skinActive ~= nil and nb.skinActive:IsShown() == true)
 	if isActive then activeNavCount = activeNavCount + 1 else inactiveNavCount = inactiveNavCount + 1 end
 	if nb.skinEdges then

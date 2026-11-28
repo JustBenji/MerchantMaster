@@ -21,13 +21,15 @@ local format, tostring, tonumber, type, pairs, ipairs = string.format, tostring,
 ---------------------------------------------------------------------------------------------------
 
 local function readable(v)
-	if type(_G.issecretvalue) == "function" then
-		local ok, sec = pcall(_G.issecretvalue, v)
-		if not ok or sec then return false end
+	local isSecVal = _G.issecretvalue
+	if type(isSecVal) == "function" and isSecVal(v) then
+		return false
 	end
-	if type(v) == "table" and type(_G.issecrettable) == "function" then
-		local ok, sec = pcall(_G.issecrettable, v)
-		if not ok or sec then return false end
+	if type(v) == "table" then
+		local isSecTbl = _G.issecrettable
+		if type(isSecTbl) == "function" and isSecTbl(v) then
+			return false
+		end
 	end
 	return true
 end
@@ -341,61 +343,176 @@ end
 -- On-Demand Storage, Tables, Fields & Memory Inspector
 ---------------------------------------------------------------------------------------------------
 
-function CE.EstimateTable(tbl, maxDepth, seen)
-	if type(tbl) ~= "table" or not readable(tbl) then
+local MAX_ESTIMATE_NODES = 6000
+local MEM_SAMPLE_COOLDOWN_SEC = 60
+local STORAGE_CACHE_TTL_SEC = 60
+
+local function estimateTableInner(tbl, depthLimit, seen, state, isSecretVal, isSecretTbl)
+	if type(tbl) ~= "table" then
 		return 0, 0
 	end
-	seen = seen or {}
+	if isSecretTbl and isSecretTbl(tbl) then
+		return 0, 0
+	end
 	if seen[tbl] then
 		return 0, 0
 	end
 	seen[tbl] = true
-	local depthLimit = maxDepth or 4
-	local entries = 0
-	local bytes = 32
-	for k, v in pairs(tbl) do
-		if readable(k) and readable(v) then
-			entries = entries + 1
-			local kt = type(k)
-			if kt == "string" then
-				bytes = bytes + #k + 8
+
+	local visited = state.visited
+	local limit = state.limit
+	local sampled = 0
+	local sampledBytes = 0
+	local remaining = 0
+
+	if not isSecretVal and not isSecretTbl then
+		for k, v in pairs(tbl) do
+			if visited >= limit then
+				remaining = remaining + 1
 			else
-				bytes = bytes + 8
-			end
-			local vt = type(v)
-			if vt == "string" then
-				bytes = bytes + #v + 8
-			elseif vt == "number" or vt == "boolean" then
-				bytes = bytes + 8
-			elseif vt == "table" then
-				if depthLimit > 1 then
-					local _, subBytes = CE.EstimateTable(v, depthLimit - 1, seen)
-					bytes = bytes + subBytes
+				visited = visited + 1
+				state.visited = visited
+				sampled = sampled + 1
+				local kt = type(k)
+				if kt == "string" then
+					sampledBytes = sampledBytes + #k + 8
 				else
-					bytes = bytes + 48
+					sampledBytes = sampledBytes + 8
+				end
+				local vt = type(v)
+				if vt == "string" then
+					sampledBytes = sampledBytes + #v + 8
+				elseif vt == "number" or vt == "boolean" then
+					sampledBytes = sampledBytes + 8
+				elseif vt == "table" then
+					if depthLimit > 1 and visited < limit then
+						local _, subBytes = estimateTableInner(v, depthLimit - 1, seen, state, nil, nil)
+						sampledBytes = sampledBytes + subBytes
+						visited = state.visited
+					else
+						if depthLimit > 1 then
+							state.truncated = true
+						end
+						sampledBytes = sampledBytes + 48
+					end
 				end
 			end
+		end
+	else
+		for k, v in pairs(tbl) do
+			if visited >= limit then
+				remaining = remaining + 1
+			elseif (not isSecretVal or (not isSecretVal(k) and not isSecretVal(v))) then
+				local vt = type(v)
+				if vt ~= "table" or not isSecretTbl or not isSecretTbl(v) then
+					visited = visited + 1
+					state.visited = visited
+					sampled = sampled + 1
+					local kt = type(k)
+					if kt == "string" then
+						sampledBytes = sampledBytes + #k + 8
+					else
+						sampledBytes = sampledBytes + 8
+					end
+					if vt == "string" then
+						sampledBytes = sampledBytes + #v + 8
+					elseif vt == "number" or vt == "boolean" then
+						sampledBytes = sampledBytes + 8
+					elseif vt == "table" then
+						if depthLimit > 1 and visited < limit then
+							local _, subBytes = estimateTableInner(v, depthLimit - 1, seen, state, isSecretVal, isSecretTbl)
+							sampledBytes = sampledBytes + subBytes
+							visited = state.visited
+						else
+							if depthLimit > 1 then
+								state.truncated = true
+							end
+							sampledBytes = sampledBytes + 48
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local entries = sampled + remaining
+	local bytes = 32 + sampledBytes
+	if remaining > 0 then
+		state.truncated = true
+		if sampled >= 4 or (sampled > 0 and remaining >= 8) then
+			local avgBytes = sampledBytes / sampled
+			bytes = bytes + floor(avgBytes * remaining + 0.5)
+		else
+			bytes = bytes + remaining * 48
 		end
 	end
 	return entries, bytes
 end
 
+function CE.EstimateTable(tbl, maxDepth, seen, state)
+	if type(tbl) ~= "table" then
+		return 0, 0
+	end
+	local isSecretVal = type(_G.issecretvalue) == "function" and _G.issecretvalue or nil
+	local isSecretTbl = type(_G.issecrettable) == "function" and _G.issecrettable or nil
+	if (isSecretVal and isSecretVal(tbl)) or (isSecretTbl and isSecretTbl(tbl)) then
+		return 0, 0
+	end
+	seen = seen or {}
+	if type(state) ~= "table" then
+		state = { visited = 0, limit = MAX_ESTIMATE_NODES, truncated = false }
+	else
+		if type(state.visited) ~= "number" then state.visited = 0 end
+		if type(state.limit) ~= "number" or state.limit <= 0 then state.limit = MAX_ESTIMATE_NODES end
+		if state.truncated == nil then state.truncated = false end
+	end
+	return estimateTableInner(tbl, maxDepth or 4, seen, state, isSecretVal, isSecretTbl)
+end
+
 local function countMapItems(tbl)
-	if type(tbl) ~= "table" or not readable(tbl) then return 0 end
+	if type(tbl) ~= "table" then return 0 end
+	local isSecretVal = type(_G.issecretvalue) == "function" and _G.issecretvalue or nil
+	local isSecretTbl = type(_G.issecrettable) == "function" and _G.issecrettable or nil
+	if (isSecretVal and isSecretVal(tbl)) or (isSecretTbl and isSecretTbl(tbl)) then
+		return 0
+	end
 	local n = 0
-	for k in pairs(tbl) do
-		if readable(k) then n = n + 1 end
+	if isSecretVal then
+		for k in pairs(tbl) do
+			if not isSecretVal(k) then n = n + 1 end
+		end
+		return n
+	end
+	for _ in pairs(tbl) do
+		n = n + 1
 	end
 	return n
 end
 
 local function countNestedEconomyItems(root)
-	if type(root) ~= "table" or not readable(root) then return 0 end
+	if type(root) ~= "table" then return 0 end
+	local isSecretVal = type(_G.issecretvalue) == "function" and _G.issecretvalue or nil
+	local isSecretTbl = type(_G.issecrettable) == "function" and _G.issecrettable or nil
+	if (isSecretVal and isSecretVal(root)) or (isSecretTbl and isSecretTbl(root)) then
+		return 0
+	end
 	local total = 0
+	if isSecretVal or isSecretTbl then
+		for _, econTbl in pairs(root) do
+			if type(econTbl) == "table" and (not isSecretVal or not isSecretVal(econTbl)) and (not isSecretTbl or not isSecretTbl(econTbl)) then
+				for k in pairs(econTbl) do
+					if type(k) == "number" and (not isSecretVal or not isSecretVal(k)) then
+						total = total + 1
+					end
+				end
+			end
+		end
+		return total
+	end
 	for _, econTbl in pairs(root) do
-		if type(econTbl) == "table" and readable(econTbl) then
+		if type(econTbl) == "table" then
 			for k in pairs(econTbl) do
-				if readable(k) and type(k) == "number" then
+				if type(k) == "number" then
 					total = total + 1
 				end
 			end
@@ -687,23 +804,43 @@ function CE.BuildSetupCommands(cfg)
 end
 
 local storageCache = nil
+local lastMemSample = nil
 
-function CE.InvalidateStorageCache()
-	storageCache = nil
-end
+local function sampleAddonMemory(now, useCache, force)
+	local snapLoaded = isAddonLoadedSafe("MerchantMaster_Snapshots")
+	local mapPinsLoaded = isAddonLoadedSafe("MerchantMaster_MapPins")
+	if useCache and not force and lastMemSample
+		and lastMemSample.snapLoaded == snapLoaded
+		and lastMemSample.mapPinsLoaded == mapPinsLoaded
+		and math.abs(now - (lastMemSample.at or 0)) < MEM_SAMPLE_COOLDOWN_SEC then
+		return lastMemSample.mmKB, lastMemSample.snapKB, lastMemSample.mapPinsKB
+	end
 
-function CE.CollectStorageSnapshot(opts)
 	local updateMem = (_G.C_AddOns and _G.C_AddOns.UpdateAddOnMemoryUsage) or _G.UpdateAddOnMemoryUsage
 	if type(updateMem) == "function" then
 		pcall(updateMem)
 	end
 
 	local mmMemKB = queryAddonMemoryKB(ADDON or "MerchantMaster") or 0
-	local snapMemKB = isAddonLoadedSafe("MerchantMaster_Snapshots")
-		and (queryAddonMemoryKB("MerchantMaster_Snapshots") or 0) or 0
-	local mapPinsMemKB = isAddonLoadedSafe("MerchantMaster_MapPins")
-		and (queryAddonMemoryKB("MerchantMaster_MapPins") or 0) or 0
+	local snapMemKB = snapLoaded and (queryAddonMemoryKB("MerchantMaster_Snapshots") or 0) or 0
+	local mapPinsMemKB = mapPinsLoaded and (queryAddonMemoryKB("MerchantMaster_MapPins") or 0) or 0
+	lastMemSample = {
+		at = now,
+		mmKB = mmMemKB,
+		snapKB = snapMemKB,
+		mapPinsKB = mapPinsMemKB,
+		snapLoaded = snapLoaded,
+		mapPinsLoaded = mapPinsLoaded,
+	}
+	return mmMemKB, snapMemKB, mapPinsMemKB
+end
 
+function CE.InvalidateStorageCache()
+	storageCache = nil
+	lastMemSample = nil
+end
+
+function CE.CollectStorageSnapshot(opts)
 	local mmDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
 	local cs = type(mmDB.consoleStats) == "table" and mmDB.consoleStats or {}
 	local storeMod = ns.Analytics and ns.Analytics.Store
@@ -718,13 +855,12 @@ function CE.CollectStorageSnapshot(opts)
 	local now = (_G.time and _G.time()) or 0
 	local addonState = CE.GetAddonState("MerchantMaster_Snapshots")
 	local useCache = (type(opts) == "table" and opts.useCache == true)
-	local cacheSig = format("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
-		tostring((ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0),
-		tostring(storeMod and storeMod.version or 0),
+	local force = (type(opts) == "table" and (opts.force == true or opts.forceFresh == true))
+	local cacheSig = format("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+		tostring(ns.priceCacheEpoch or 0),
 		tostring(storeMod and storeMod.accountingVersion or 0),
 		tostring(cs.fullScans or 0),
 		tostring(cs.partialScans or 0),
-		tostring(cs.singleRefreshes or 0),
 		tostring(cs.deepLotScans or 0),
 		tostring(hasSnap),
 		tostring(hasMapPins),
@@ -732,14 +868,17 @@ function CE.CollectStorageSnapshot(opts)
 		tostring(sysMeta and sysMeta.exportedAt or 0) .. ":" .. tostring(sysMeta and sysMeta.totalRuns or 0) .. ":" .. tostring(sysMeta and sysMeta.errRuns or 0),
 		tostring(type(mmDB.shoppingList) == "table" and #mmDB.shoppingList or 0),
 		tostring(sysMeta and sysMeta.exportBytes or 0))
-	if useCache and storageCache and storageCache.sig == cacheSig and math.abs(now - (storageCache.at or 0)) < 10 then
+	if useCache and not force and storageCache and storageCache.sig == cacheSig and math.abs(now - (storageCache.at or 0)) < STORAGE_CACHE_TTL_SEC then
 		local cached = storageCache.data
+		local mmMemKB, snapMemKB, mapPinsMemKB = sampleAddonMemory(now, true, false)
 		cached.ram.merchantMasterKB = mmMemKB
 		cached.ram.snapshotsKB = snapMemKB
 		cached.ram.mapPinsKB = mapPinsMemKB
 		cached.ram.totalKB = mmMemKB + snapMemKB + mapPinsMemKB
 		return cached
 	end
+
+	local mmMemKB, snapMemKB, mapPinsMemKB = sampleAddonMemory(now, useCache, force)
 
 	local profDB = type(mmDB.professor) == "table" and mmDB.professor or {}
 	local ledgerDB = type(_G.MerchantMasterLedgerDB) == "table" and _G.MerchantMasterLedgerDB or {}

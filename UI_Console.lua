@@ -128,6 +128,7 @@ local state = {
 	overviewView = nil,
 	databaseView = nil,
 	perfView = nil,
+	setupV2View = nil,
 	settingsView = nil,
 	mailView = nil,
 	tooltipsView = nil,
@@ -884,8 +885,8 @@ local function buildOverviewView(parent)
 		if not CE then return end
 		local showSnap = hasSnapshotExt()
 		local showMapPins = hasMapPinsExt()
-		local forceFresh = (reason == "manual_btn" or reason == "extension_changed" or reason == "clear_probe")
-		local storage = CE.CollectStorageSnapshot({ useCache = not forceFresh })
+		local isManual = (reason == "manual_btn")
+		local storage = CE.CollectStorageSnapshot(isManual and { useCache = false, force = true } or { useCache = true })
 		local ref = CE.GetRefreshSummary()
 		local perf = CE.GetPerfSnapshot()
 		local sys = showSnap and storage.sysMeta or nil
@@ -1354,8 +1355,8 @@ local function buildDatabaseView(parent)
 		local CE = getCE()
 		if not CE then return end
 		local showSnap = hasSnapshotExt()
-		local forceFresh = (reason == "manual_btn" or reason == "extension_changed" or reason == "clear_probe")
-		local storage = CE.CollectStorageSnapshot({ useCache = not forceFresh })
+		local isManual = (reason == "manual_btn")
+		local storage = CE.CollectStorageSnapshot(isManual and { useCache = false, force = true } or { useCache = true })
 		local ds = storage.diskSummary or {}
 		local sys = showSnap and storage.sysMeta or nil
 		local ref = type(CE.GetRefreshSummary) == "function" and CE.GetRefreshSummary() or {}
@@ -5656,22 +5657,110 @@ local function buildSubTabBar(root)
 	state.systemSubBar = sysBar
 end
 
+local VIEW_SPECS = {
+	console_overview = { field = "overviewView", builder = buildOverviewView },
+	console_database = { field = "databaseView", builder = buildDatabaseView },
+	console_perf = { field = "perfView", builder = buildPerfView },
+	console_setup2 = { field = "setupV2View", builder = buildSetupV2View },
+	console_settings = { field = "settingsView", builder = buildSettingsView },
+	console_mail = { field = "mailView", builder = buildMailView },
+	console_tooltips = { field = "tooltipsView", builder = buildTooltipsView },
+	console_ui = { field = "uiView", builder = buildAddonUIView },
+	console_sounds = { field = "soundsView", builder = buildSoundsView },
+	console_data = { field = "dataView", builder = buildDataView },
+}
+
+local function applyThemeSlice(startCard, startText, startSep, startAcc)
+	local pal = getPal()
+	for i = startCard, #state.styledCards do
+		paintSurfaceCard(state.styledCards[i], pal)
+	end
+	for i = startText, #state.themedText do
+		local item = state.themedText[i]
+		setFsColor(item.fs, pal[item.key] or pal.text)
+	end
+	local sep = pal.separator or { 0.4, 0.4, 0.4, 0.4 }
+	for i = startSep, #state.themedSeparators do
+		local tex = state.themedSeparators[i]
+		if tex and tex.SetColorTexture then
+			tex:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.4)
+		end
+	end
+	local accents = state.themedAccents or {}
+	for i = startAcc, #accents do
+		local acc = accents[i]
+		if acc and acc.tex and acc.tex.SetColorTexture then
+			local col = pal[acc.key] or pal.accentBlue or { 0.24, 0.64, 0.98 }
+			acc.tex:SetColorTexture(col[1], col[2], col[3], acc.alpha or 0.85)
+		end
+	end
+end
+
 local function ensureBuilt()
 	if state.built or not state.root then return end
 	state.built = true
 	buildSubTabBar(state.root)
-	state.overviewView = buildOverviewView(state.root)
-	state.databaseView = buildDatabaseView(state.root)
-	state.perfView = buildPerfView(state.root)
-	state.setupV2View = buildSetupV2View(state.root)
-	state.settingsView = buildSettingsView(state.root)
-	state.mailView = buildMailView(state.root)
-	state.tooltipsView = buildTooltipsView(state.root)
-	state.uiView = buildAddonUIView(state.root)
-	state.soundsView = buildSoundsView(state.root)
-	state.dataView = buildDataView(state.root)
 	UI.ApplyTheme()
 end
+
+local function ensureView(subTab, forShow)
+	if not state.root then return nil end
+	if not state.built then
+		ensureBuilt()
+	end
+	if subTab == "console_setup" then
+		subTab = "console_setup2"
+	end
+	local spec = VIEW_SPECS[subTab]
+	if not spec then return nil end
+	local existing = state[spec.field]
+	if existing then
+		return existing
+	end
+	local prevCards = #state.styledCards
+	local prevText = #state.themedText
+	local prevSep = #state.themedSeparators
+	local prevAcc = #(state.themedAccents or {})
+	local view = spec.builder(state.root)
+	state[spec.field] = view
+	if view and view.frame and view.frame.Hide then
+		view.frame:Hide()
+	end
+	applyThemeSlice(prevCards + 1, prevText + 1, prevSep + 1, prevAcc + 1)
+	if subTab == "console_data" and view and view.actionStatusFs then
+		setStatusMsg(state.actionStatus, state.actionStatusVariant)
+	end
+	if not forShow and view then
+		if type(view.retheme) == "function" then view.retheme() end
+		if type(view.layout) == "function" then view.layout() end
+		if type(view.sync) == "function" then view.sync() end
+	end
+	return view
+end
+
+local function makeLazyControlsProxy(subTab, viewField, ctrlField)
+	local proxy
+	proxy = setmetatable({}, {
+		__index = function(_, k)
+			if not state.built or not state.root then return nil end
+			if not state[viewField] then
+				ensureView(subTab, false)
+			end
+			local cur = state[ctrlField]
+			if type(cur) == "table" and cur ~= proxy then
+				return cur[k]
+			end
+			return nil
+		end,
+	})
+	return proxy
+end
+
+state.settingsControls = makeLazyControlsProxy("console_settings", "settingsView", "settingsControls")
+state.mailControls = makeLazyControlsProxy("console_mail", "mailView", "mailControls")
+state.tooltipControls = makeLazyControlsProxy("console_tooltips", "tooltipsView", "tooltipControls")
+state.uiControls = makeLazyControlsProxy("console_ui", "uiView", "uiControls")
+state.soundControls = makeLazyControlsProxy("console_sounds", "soundsView", "soundControls")
 
 ---------------------------------------------------------------------------------------------------
 -- Provider Public API
@@ -5738,9 +5827,16 @@ function UI.Show(subTab)
 	local prevTab = state.activeSubTab
 	local target = SUB_TABS[subTab] and subTab or "console_overview"
 	if wasShown and prevTab == target and not state.dirty then
+		if not viewMap()[target] then
+			local builtView = ensureView(target, true)
+			if builtView and builtView.frame then builtView.frame:Show() end
+			UI.Layout()
+			UI.Refresh("show")
+		end
 		return true
 	end
 	state.activeSubTab = target
+	ensureView(target, true)
 	state.root:Show()
 	local isSystemTab = SYSTEM_TABS[target] == true
 	if state.subTabBar and state.subTabBar.SetActiveKey then
@@ -5788,25 +5884,7 @@ end
 
 function UI.ApplyTheme()
 	if not state.built then return end
-	local pal = getPal()
-	for _, entry in ipairs(state.styledCards) do
-		paintSurfaceCard(entry, pal)
-	end
-	for _, item in ipairs(state.themedText) do
-		setFsColor(item.fs, pal[item.key] or pal.text)
-	end
-	local sep = pal.separator or { 0.4, 0.4, 0.4, 0.4 }
-	for _, tex in ipairs(state.themedSeparators) do
-		if tex and tex.SetColorTexture then
-			tex:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.4)
-		end
-	end
-	for _, acc in ipairs(state.themedAccents or {}) do
-		if acc and acc.tex and acc.tex.SetColorTexture then
-			local col = pal[acc.key] or pal.accentBlue or { 0.24, 0.64, 0.98 }
-			acc.tex:SetColorTexture(col[1], col[2], col[3], acc.alpha or 0.85)
-		end
-	end
+	applyThemeSlice(1, 1, 1, 1)
 	if state.dataView and state.dataView.actionStatusFs then
 		setStatusMsg(state.actionStatus, state.actionStatusVariant)
 	end
@@ -5858,6 +5936,10 @@ end
 
 function UI.SyncExtensions()
 	if not state.built then return end
+	local CE = getCE()
+	if CE and type(CE.InvalidateStorageCache) == "function" then
+		CE.InvalidateStorageCache()
+	end
 	if UI.IsShown() then
 		UI.Layout()
 		UI.Refresh("extension_changed")

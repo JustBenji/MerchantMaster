@@ -7,10 +7,8 @@ local lightColors = { red = { 0.839, 0.141, 0.161 }, orange = { 0.702, 0.290, 0.
 local SCAN_LABEL_WIDTH = 78
 local ICON_ONLY_WIDTH = 24
 
--- Zero-idle-OnUpdate 90ms hover fade helper (uses its own lazy driver so button OnUpdate stays strictly nil when hidden)
+-- Zero-idle-OnUpdate 90ms hover fade helper (driven by button OnUpdate while visible; snaps immediately when hidden)
 local activeHoverFades = {}
-local activeHoverCount = 0
-local hoverFadeDriver = nil
 local function setTargetShown(target, shown)
     if not target then return end
     if target.SetShown then
@@ -21,53 +19,42 @@ local function setTargetShown(target, shown)
         target:Hide()
     end
 end
-local function stepHoverFades(_, dt)
-    dt = tonumber(dt) or 0.016
-    if dt < 0 then dt = 0 elseif dt > 0.1 then dt = 0.1 end
-    local rem = 0
-    for target, anim in pairs(activeHoverFades) do
-        anim.elapsed = anim.elapsed + dt
-        local t = (anim.dur > 0) and (anim.elapsed / anim.dur) or 1
-        if t >= 1 then
-            if target.SetAlpha then target:SetAlpha(anim.to) end
-            target._mmFadeAlpha = anim.to
-            if anim.hideAtEnd and anim.to <= 0.001 then setTargetShown(target, false) end
-            activeHoverFades[target] = nil
-        else
-            local inv = 1 - t
-            local ease = 1 - (inv * inv * inv)
-            local a = anim.from + (anim.to - anim.from) * ease
-            if target.SetAlpha then target:SetAlpha(a) end
-            target._mmFadeAlpha = a
-            rem = rem + 1
-        end
-    end
-    activeHoverCount = rem
-    if rem == 0 and hoverFadeDriver and hoverFadeDriver.SetScript then
-        hoverFadeDriver:SetScript('OnUpdate', nil)
-    end
-end
 local function stopHoverFade(target)
     if target and activeHoverFades[target] then
         activeHoverFades[target] = nil
-        activeHoverCount = math.max(0, activeHoverCount - 1)
-        if activeHoverCount == 0 and hoverFadeDriver and hoverFadeDriver.SetScript then
-            hoverFadeDriver:SetScript('OnUpdate', nil)
-        end
     end
 end
-local function fadeHoverTarget(target, toAlpha, dur, hideAtEnd)
-    if not target then return end
-    if toAlpha > 0 then setTargetShown(target, true) end
-    if not hoverFadeDriver and type(_G.CreateFrame) == 'function' then
-        local ok, fr = pcall(_G.CreateFrame, 'Frame')
-        if ok and fr then hoverFadeDriver = fr end
+local function stepHoverFade(target, dt)
+    local anim = target and activeHoverFades[target]
+    if not anim then return end
+    dt = tonumber(dt) or 0.016
+    if dt < 0 then dt = 0 elseif dt > 0.1 then dt = 0.1 end
+    anim.elapsed = anim.elapsed + dt
+    local t = (anim.dur > 0) and (anim.elapsed / anim.dur) or 1
+    if t >= 1 then
+        if target.SetAlpha then target:SetAlpha(anim.to) end
+        target._mmFadeAlpha = anim.to
+        if anim.hideAtEnd and anim.to <= 0.001 then setTargetShown(target, false) end
+        activeHoverFades[target] = nil
+    else
+        local inv = 1 - t
+        local ease = 1 - (inv * inv * inv)
+        local a = anim.from + (anim.to - anim.from) * ease
+        if target.SetAlpha then target:SetAlpha(a) end
+        target._mmFadeAlpha = a
     end
-    if not hoverFadeDriver or not hoverFadeDriver.SetScript or not target.SetAlpha then
+end
+local function fadeHoverTarget(target, toAlpha, dur, hideAtEnd, canAnimate)
+    if not target then return end
+    if not canAnimate or not target.SetAlpha then
         stopHoverFade(target)
         if target.SetAlpha then target:SetAlpha(toAlpha) end
         target._mmFadeAlpha = toAlpha
-        if hideAtEnd and toAlpha <= 0.001 then setTargetShown(target, false) end
+        if toAlpha > 0 then
+            setTargetShown(target, true)
+        elseif hideAtEnd and toAlpha <= 0.001 then
+            setTargetShown(target, false)
+        end
         return
     end
     local cur = target._mmFadeAlpha
@@ -78,10 +65,20 @@ local function fadeHoverTarget(target, toAlpha, dur, hideAtEnd)
         stopHoverFade(target)
         target:SetAlpha(toAlpha)
         target._mmFadeAlpha = toAlpha
-        if hideAtEnd and toAlpha <= 0.001 then setTargetShown(target, false) end
+        if toAlpha > 0 then
+            setTargetShown(target, true)
+        elseif hideAtEnd and toAlpha <= 0.001 then
+            setTargetShown(target, false)
+        end
         return
     end
-    local isNew = activeHoverFades[target] == nil
+    target:SetAlpha(cur)
+    target._mmFadeAlpha = cur
+    if toAlpha > 0 then setTargetShown(target, true) end
+    local existing = activeHoverFades[target]
+    if existing and math.abs(existing.to - toAlpha) < 0.004 and existing.hideAtEnd == (hideAtEnd == true) then
+        return
+    end
     activeHoverFades[target] = {
         from = cur,
         to = toAlpha,
@@ -89,8 +86,6 @@ local function fadeHoverTarget(target, toAlpha, dur, hideAtEnd)
         elapsed = 0,
         hideAtEnd = hideAtEnd == true,
     }
-    if isNew then activeHoverCount = activeHoverCount + 1 end
-    if activeHoverCount == 1 then hoverFadeDriver:SetScript('OnUpdate', stepHoverFades) end
 end
 local function inCombat()
     if type(_G.InCombatLockdown) ~= 'function' then return false end
@@ -490,6 +485,9 @@ function Refresh.Create(panel, anchor)
                 if okPlate and plate then
                     button._mmFreshnessPlate = plate
                     button._mmFreshnessFill = plate
+                    if plate.GetAlpha == nil then
+                        function plate:GetAlpha() return self._mmFadeAlpha or 0 end
+                    end
                     if plate.SetAlpha then plate:SetAlpha(0) end
                     plate._mmFadeAlpha = 0
                     setTargetShown(plate, false)
@@ -507,28 +505,42 @@ function Refresh.Create(panel, anchor)
             end
         end
         local fillTarget = button._mmFreshnessPlate or button._mmFreshnessFill
+        local canAnimate = (self._onUpdateActive == true)
+            and (not button.IsShown or button:IsShown())
         if self.hovered or scanning then
             local hCol = (self.ahNotOpen and not scanning) and activeColors().red
                 or (scanning and scanBlue or ((self.state.status == 'red') and statusColor or (isLight and { 0, 0, 0 } or { 1, 1, 1 })))
             local hAlpha = (self.ahNotOpen and not scanning) and 0.14 or (scanning and 0.16 or ((self.state.status == 'red') and 0.14 or (isLight and 0.08 or 0.10)))
             if button._mmFreshnessPlate and button._mmFreshnessPlate.SetFill then
-                button._mmFreshnessPlate:SetFill(hCol[1], hCol[2], hCol[3], hAlpha)
-                fadeHoverTarget(button._mmFreshnessPlate, 1, 0.09, false)
-            elseif fillTarget then
-                if fillTarget.SetTexture and fillTarget.SetVertexColor then
-                    fillTarget:SetVertexColor(hCol[1], hCol[2], hCol[3], hAlpha)
-                elseif fillTarget.SetColorTexture then
-                    fillTarget:SetColorTexture(hCol[1], hCol[2], hCol[3], hAlpha)
+                local plate = button._mmFreshnessPlate
+                local plateAlpha = plate.SetAlpha and 1 or hAlpha
+                if plate._mmFillR ~= hCol[1] or plate._mmFillG ~= hCol[2] or plate._mmFillB ~= hCol[3] or plate._mmFillA ~= plateAlpha then
+                    plate:SetFill(hCol[1], hCol[2], hCol[3], plateAlpha)
+                    plate._mmFillR, plate._mmFillG, plate._mmFillB, plate._mmFillA = hCol[1], hCol[2], hCol[3], plateAlpha
                 end
-                fadeHoverTarget(fillTarget, 1, 0.09, false)
+                fadeHoverTarget(plate, hAlpha, 0.09, false, canAnimate)
+            elseif fillTarget then
+                local fillAlpha = fillTarget.SetAlpha and 1 or hAlpha
+                if fillTarget._mmFillR ~= hCol[1] or fillTarget._mmFillG ~= hCol[2] or fillTarget._mmFillB ~= hCol[3] or fillTarget._mmFillA ~= fillAlpha then
+                    if fillTarget.SetTexture and fillTarget.SetVertexColor then
+                        fillTarget:SetVertexColor(hCol[1], hCol[2], hCol[3], fillAlpha)
+                    elseif fillTarget.SetColorTexture then
+                        fillTarget:SetColorTexture(hCol[1], hCol[2], hCol[3], fillAlpha)
+                    end
+                    fillTarget._mmFillR, fillTarget._mmFillG, fillTarget._mmFillB, fillTarget._mmFillA = hCol[1], hCol[2], hCol[3], fillAlpha
+                end
+                fadeHoverTarget(fillTarget, hAlpha, 0.09, false, canAnimate)
             end
         elseif fillTarget then
             if fillTarget.SetAlpha then
-                fadeHoverTarget(fillTarget, 0, 0.095, true)
+                fadeHoverTarget(fillTarget, 0, 0.095, true, canAnimate)
             else
+                stopHoverFade(fillTarget)
+                fillTarget._mmFadeAlpha = 0
                 setTargetShown(fillTarget, false)
                 if fillTarget.SetVertexColor then
                     fillTarget:SetVertexColor(0, 0, 0, 0)
+                    fillTarget._mmFillR, fillTarget._mmFillG, fillTarget._mmFillB, fillTarget._mmFillA = 0, 0, 0, 0
                 end
             end
         end
@@ -587,9 +599,12 @@ function Refresh.Create(panel, anchor)
     end
     local function start()
         c:Update()
+        c._onUpdateActive = true
         local elapsed = 0
         button:SetScript('OnUpdate', function(_, dt)
             dt = dt or 0
+            local activeFill = button._mmFreshnessPlate or button._mmFreshnessFill
+            if activeFill then stepHoverFade(activeFill, dt) end
             if c.scanning then
                 c._spinAngle = ((c._spinAngle or 0) - dt * 6.2831853) % 6.2831853
                 if icon.SetRotation then icon:SetRotation(c._spinAngle) end
@@ -602,6 +617,7 @@ function Refresh.Create(panel, anchor)
     end
     panel:HookScript('OnShow', start)
     panel:HookScript('OnHide', function()
+        c._onUpdateActive = false
         button:SetScript('OnUpdate', nil)
         c.hovered = false
         local wasAhNotOpen = c.ahNotOpen == true

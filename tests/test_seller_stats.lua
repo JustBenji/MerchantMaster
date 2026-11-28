@@ -1101,4 +1101,163 @@ do
         "An item without observations has an empty trend")
 end
 
+-- Compaction and bounded retention preserve monopoly detection and concentration math while capping growth.
+do
+    local env = boot()
+    local stats = env.ns.SellerStats
+    local realEpoch = 1795000000
+    env.advance(realEpoch - time())
+
+    -- 1. Lossless legacy coverage compaction + GetKeys/Get parity + pendingBrowse token compaction
+    MerchantMasterDB.sellerStats = {
+        A = {
+            coverageComplete = true,
+            incompleteItems = {},
+            coverage = {
+                [200] = {
+                    ["200:60:-12:0"] = { itemID = 200, itemLevel = 60, itemSuffix = -12, battlePetSpeciesID = 0 },
+                    ["200:0:0:8"] = { itemID = 200, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 8 },
+                    ["200:0:0:0"] = { itemID = 200, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 },
+                },
+            },
+            pendingBrowse = {
+                ["200:0:0:0"] = {},
+            },
+            keys = {
+                ["200:60:-12:0"] = {
+                    key = key(200, 60, -12, 0),
+                    names = { ["alice-homerealm"] = true },
+                    count = 1,
+                    at = realEpoch - 60,
+                    status = "complete",
+                    reason = "stale complete reason",
+                    scope = "Item variant",
+                },
+                ["200:0:0:8"] = {
+                    key = key(200, 0, 0, 8),
+                    names = {},
+                    count = 0,
+                    at = realEpoch - 60,
+                    status = "complete",
+                    scope = "Item variant",
+                },
+            },
+        },
+    }
+
+    local compacted = stats.CompactAll()
+    check(compacted >= 4, "CompactAll migrates legacy coverage subtable, pendingBrowse table, empty names, and complete reason, got " .. tostring(compacted))
+    check(stats.Compact("A") == 0, "Compact on already-compacted economy is an idempotent no-op")
+    local savedA = MerchantMasterDB.sellerStats.A
+    check(type(savedA.coverage[200]) == "string", "Legacy coverage table compacted into pipe-delimited string")
+    check(type(savedA.pendingBrowse["200:0:0:0"]) == "number", "Legacy pendingBrowse empty table replaced by integer token")
+    check(savedA.keys["200:0:0:8"].names == nil, "Empty names table elided when count == 0")
+    check(savedA.keys["200:60:-12:0"].reason == nil, "Redundant reason string cleared on complete status")
+
+    local keys200 = stats.GetKeys(200, "A")
+    check(#keys200 == 3, "Compacted GetKeys returns all 3 variants")
+    check(keys200[1].itemLevel == 0 and keys200[1].itemSuffix == 0 and keys200[1].battlePetSpeciesID == 0,
+        "GetKeys preserves base variant 0:0:0")
+    check(keys200[2].itemLevel == 0 and keys200[2].battlePetSpeciesID == 8,
+        "GetKeys preserves battle pet variant 0:0:8")
+    check(keys200[3].itemLevel == 60 and keys200[3].itemSuffix == -12,
+        "GetKeys preserves signed suffix variant 60:-12:0")
+
+    local st200Before = stats.Get(200, "A")
+    check(st200Before.count == 1 and st200Before.status == "partial",
+        "Pending variant keeps multi-variant seller status partial until scanned")
+
+    -- Complete the pending base variant via real observation -> restores exact complete monopoly (count == 1)
+    env.rows = { row({ "Alice-HomeRealm" }, 1) }
+    env.start({ key(200, 0, 0, 0) })
+    env.items()
+    local st200After = stats.Get(200, "A")
+    check(st200After.count == 1 and st200After.status == "complete" and st200After.display == "1",
+        "Completing pending variant restores exact monopoly count=1 after compaction")
+
+    -- 2. Bounded retention (MAX_SELLER_KEYS=2500 & 30d window) preserves recent monopoly & concentration math
+    savedA.keys = {}
+    savedA.items = nil
+    savedA.coverage = {}
+    savedA.pendingBrowse = nil
+    savedA.coverageComplete = true
+    savedA.incompleteItems = {}
+
+    -- 15 stale keys (> 30d old) that must be pruned regardless of count
+    for i = 1, 15 do
+        local id = 2000 + i
+        local sig = string.format("%d:0:0:0", id)
+        savedA.keys[sig] = {
+            key = key(id),
+            names = { ["stale-homerealm"] = true },
+            count = 1,
+            at = realEpoch - 35 * 86400,
+            status = "complete",
+            scope = "Item variant",
+        }
+        savedA.coverage[id] = "0"
+    end
+
+    -- 2,580 recent filler keys (older than monopoly/concentrated targets)
+    for i = 1, 2580 do
+        local id = 3000 + i
+        local sig = string.format("%d:0:0:0", id)
+        savedA.keys[sig] = {
+            key = key(id),
+            names = { ["filler-homerealm"] = true },
+            count = 1,
+            at = realEpoch - 7200 + i,
+            status = "complete",
+            scope = "Item variant",
+        }
+        savedA.coverage[id] = "0"
+    end
+
+    -- Monopoly item (5001): 1 seller, newest timestamp
+    savedA.keys["5001:0:0:0"] = {
+        key = key(5001),
+        names = { ["monopolist-homerealm"] = true },
+        count = 1,
+        at = realEpoch,
+        status = "complete",
+        scope = "Item variant",
+    }
+    savedA.coverage[5001] = "0"
+
+    -- Multi-variant concentrated item (5002): 2 variants unioning 3 distinct sellers (Alice appears in both)
+    savedA.keys["5002:10:1:0"] = {
+        key = key(5002, 10, 1, 0),
+        names = { ["alice-homerealm"] = true, ["bob-homerealm"] = true },
+        count = 2,
+        at = realEpoch,
+        status = "complete",
+        scope = "Item variant",
+    }
+    savedA.keys["5002:10:2:0"] = {
+        key = key(5002, 10, 2, 0),
+        names = { ["alice-homerealm"] = true, ["carol-otherrealm"] = true },
+        count = 2,
+        at = realEpoch,
+        status = "complete",
+        scope = "Item variant",
+    }
+    savedA.coverage[5002] = "10:1|10:2"
+
+    stats.CompactAll()
+    local totalKeysAfter = 0
+    for _ in pairs(savedA.keys) do totalKeysAfter = totalKeysAfter + 1 end
+    check(totalKeysAfter == 2500, "Bounded retention caps saved.keys at 2500 (got " .. tostring(totalKeysAfter) .. ")")
+    check(savedA.keys["2001:0:0:0"] == nil and savedA.keys["2015:0:0:0"] == nil,
+        "Stale >30d seller keys are pruned")
+    check(savedA.keys["3001:0:0:0"] == nil,
+        "Oldest overflow keys evicted when total exceeds MAX_SELLER_KEYS")
+
+    local mono = stats.Get(5001, "A")
+    check(mono.count == 1 and mono.status == "complete" and mono.display == "1",
+        "Monopoly detection (count=1, complete) preserved after compaction and retention cap")
+    local conc = stats.Get(5002, "A")
+    check(conc.count == 3 and conc.status == "complete" and conc.display == "3",
+        "Multi-variant union concentration math (3 distinct sellers) preserved after compaction and retention cap")
+end
+
 print("WP4 sellers: "..checks.." assertions, 0 failures")

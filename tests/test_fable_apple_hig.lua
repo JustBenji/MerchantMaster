@@ -619,8 +619,19 @@ do
 	local sw = ui.appearanceSwitch
 	check(sw ~= nil and sw.frame ~= nil and sw.sunBtn ~= nil and sw.moonBtn ~= nil and sw.thumb ~= nil,
 		"Appearance switch exposed with frame, sunBtn, moonBtn, thumb")
+	check(not sw.frame:IsShown(), "Appearance switch frame stays hidden in top header")
 	check(math.floor((sw.frame:GetWidth() or 0) + 0.5) == 84 and math.floor((sw.frame:GetHeight() or 0) + 0.5) == 48,
 		string.format("Appearance switch is 84x48, got %sx%s", tostring(sw.frame:GetWidth()), tostring(sw.frame:GetHeight())))
+
+	check(ui.topDisenchantBtn ~= nil and ui.topDisenchantBtn:IsShown(), "Top-right Disenchant button exposed and visible")
+	local dePt, deRel, deRelPt, deX = ui.topDisenchantBtn:GetPoint(1)
+	check(dePt == "TOPRIGHT" and deRel == ui.topCartBtn and deRelPt == "TOPLEFT" and deX < 0,
+		"topDisenchantBtn anchored directly left of topCartBtn without overlap")
+	for _, checkTab in ipairs({ "dashboard", "recipes", "all_items", "console_overview", "watchlist", "bags" }) do
+		app.setTab(checkTab)
+		check(not sw.frame:IsShown(), "appearanceSwitch stays permanently hidden on tab " .. checkTab)
+	end
+	app.setTab("dashboard")
 
 	sw.sunBtn:Click("LeftButton")
 	check(Theme.GetMode() == "light", "Clicking Sun button switches to light mode")
@@ -1434,8 +1445,8 @@ do
 	for _, nb in ipairs(ui.navOrder or {}) do
 		check(not nb:IsShown(), "Minimized mode hides sidebar nav item")
 	end
-	check(ui.toolbar:IsShown() and ui.topCartBtn:IsShown() and ui.topTaskListBtn:IsShown() and ui.topSendAuctionatorBtn:IsShown() and ui.appearanceSwitch.frame:IsShown(),
-		"Minimized mode keeps toolbar, topCartBtn, topTaskListBtn, topSendAuctionatorBtn, and appearanceSwitch visible")
+	check(ui.toolbar:IsShown() and ui.topCartBtn:IsShown() and ui.topTaskListBtn:IsShown() and ui.topSendAuctionatorBtn:IsShown() and ui.topDisenchantBtn:IsShown() and not ui.appearanceSwitch.frame:IsShown(),
+		"Minimized mode keeps toolbar, topCartBtn, topTaskListBtn, topSendAuctionatorBtn, and topDisenchantBtn visible while hiding appearanceSwitch")
 	check(MerchantMasterDB.window.height == 730,
 		"Minimized mode preserves saved 730px full height, got " .. tostring(MerchantMasterDB.window.height))
 
