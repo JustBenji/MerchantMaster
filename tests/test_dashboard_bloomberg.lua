@@ -930,4 +930,120 @@ do
 	restoreMarketHooks()
 end
 
+---------------------------------------------------------------------------------------------------
+-- 9. Right Rail Staggered 50ms Ladder Slide-Out & Slide-In (Zero OnUpdate, Clipping & Pause Guards)
+---------------------------------------------------------------------------------------------------
+do
+	resetState(BASE_NOW)
+	local priceBank, priceMap = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMap)
+	-- Seed extra watched items from priceMap so #stocks reliably exceeds visibleRailTiles (multi-page rail)
+	for _, extraId in ipairs({ 13512, 13463, 13467, 13468, 13452, 8153, 10286, 1529, 7909 }) do
+		WL.Add({ kind = "item", itemID = extraId })
+	end
+
+	local app = ns.app
+	local origAppRefresh = app and app.refresh
+	local appRefreshCalls = 0
+	if app then
+		app.refresh = function(...)
+			appRefreshCalls = appRefreshCalls + 1
+			if origAppRefresh then return origAppRefresh(...) end
+		end
+	end
+
+	local host = CreateFrame("Frame", "MMTestBloombergRailAnimHost", UIParent)
+	host:SetSize(1080, 540)
+	local view = BUI.Create(host, {
+		getEconKey = function() return ECON end,
+		getPriceBank = function() return priceBank end,
+		getPlayerName = function() return "Thrall Ironfist" end,
+	})
+	view:Layout(1080, 540)
+	view:Show()
+	view:Refresh(true, BASE_NOW)
+
+	local rp = view._rail
+	local st = view:GetState()
+	local stocks = (st.snap and st.snap.stocks) or {}
+	local vis = st.visibleRailTiles
+	check(#stocks > vis, "Rail anim test has multiple pages (" .. tostring(#stocks) .. " > " .. tostring(vis) .. ")")
+	check(rp and rp.tileClip and rp.tileClip.DoesClipChildren and rp.tileClip:DoesClipChildren() == true,
+		"Rail tile container enables SetClipsChildren(true)")
+	check(rp.tiles[1] and rp.tiles[1]._canSlide == true and rp.tiles[1]._outAg and rp.tiles[1]._inAg,
+		"Rail tiles pre-allocate native C++ AnimationGroups (_outAg + _inAg)")
+
+	local zeroOnUpdate = 0
+	for i = 1, #createdFrames do
+		local f = createdFrames[i]
+		if f and isDescendantOf(f, view) and f:GetScript("OnUpdate") ~= nil then
+			zeroOnUpdate = zeroOnUpdate + 1
+		end
+	end
+	check(zeroOnUpdate == 0, "Staggered rail animation adds zero OnUpdate scripts (got " .. tostring(zeroOnUpdate) .. ")")
+
+	-- Hovering the rail pauses auto paging; leaving resumes
+	local firstTileKeyPage1 = rp.tiles[1]._stock and rp.tiles[1]._stock.key
+	rp.tiles[1]:GetScript("OnEnter")(rp.tiles[1])
+	check(st.railHovered == true and view:OnRailAutoTick() == false and st.railOffset == 0,
+		"OnRailAutoTick pauses while cursor hovers a rail tile")
+	rp.tiles[1]:GetScript("OnLeave")(rp.tiles[1])
+	check(st.railHovered == false, "OnLeave clears railHovered")
+
+	-- Auto tick slides visible tiles OUT to right (+dx) in 50ms ladder steps, then IN to left (-dx)
+	local okTick = view:OnRailAutoTick()
+	check(okTick == true and st.railOffset > 0, "OnRailAutoTick advances railOffset to next page (" .. tostring(st.railOffset) .. ")")
+	local slideDist = rp.tiles[1]._animSlideDist or 0
+	check(slideDist >= 140, "Rail slide distance covers full rail width (" .. tostring(slideDist) .. ")")
+	for i = 1, vis do
+		local t = rp.tiles[i]
+		local expectedDelay = (i - 1) * 0.05
+		check(t._outAg:IsPlaying() == true, "Tile " .. i .. " starts slide-out animation")
+		check(t._outTr._offsetX == slideDist and t._outTr._offsetY == 0,
+			"Tile " .. i .. " slides out horizontally to right (+dx)")
+		check(math.abs((t._outTr._startDelay or -1) - expectedDelay) < 0.001,
+			"Tile " .. i .. " uses 50ms ladder stagger delay (" .. tostring(t._outTr._startDelay) .. ")")
+	end
+
+	-- Finishing out-animation on tile 1 swaps in fresh stock at +dx and starts slide-in (-dx to left)
+	local page2FirstKey = stocks[st.railOffset + 1] and stocks[st.railOffset + 1].key
+	check(page2FirstKey ~= nil and page2FirstKey ~= firstTileKeyPage1, "Page 2 exposes fresh stock at slot 1")
+	rp.tiles[1]._outAg:_Finish()
+	local _, _, _, startX, _ = rp.tiles[1]:GetPoint(1)
+	check(rp.tiles[1]._stock and rp.tiles[1]._stock.key == page2FirstKey,
+		"Out OnFinished rebinds tile 1 to fresh Page 2 stock")
+	check(startX == slideDist and rp.tiles[1]:GetAlpha() == 0,
+		"Tile 1 stages off right edge (+dx, alpha=0) before sliding in left")
+	check(rp.tiles[1]._inAg:IsPlaying() == true and rp.tiles[1]._inTr._offsetX == -slideDist,
+		"Tile 1 starts slide-in animation to the left (-dx)")
+
+	-- Finishing in-animation lands cleanly at x=0, alpha=1
+	rp.tiles[1]._inAg:_Finish()
+	local _, _, _, landX, _ = rp.tiles[1]:GetPoint(1)
+	check(landX == 0 and rp.tiles[1]:GetAlpha() == 1 and not rp.tiles[1]._inAg:IsPlaying(),
+		"In OnFinished settles tile 1 back at x=0, alpha=1")
+	for i = 2, vis do
+		if rp.tiles[i]._outAg:IsPlaying() then rp.tiles[i]._outAg:_Finish() end
+		if rp.tiles[i]._inAg:IsPlaying() then rp.tiles[i]._inAg:_Finish() end
+	end
+
+	-- Wrapping past the end returns to page 1 (railOffset == 0), then Hide cancels safely
+	for _ = 1, 8 do
+		if st.railOffset == 0 then break end
+		view:NextRailPage(false)
+	end
+	check(st.railOffset == 0, "NextRailPage wraps cleanly back to railOffset=0")
+	check(view:OnRailAutoTick() == true and st.railOffset > 0, "Starts another slide cycle before Hide test")
+	view:Hide()
+	local pausedWhileHidden = view:OnRailAutoTick()
+	check(pausedWhileHidden == false and not rp.tiles[1]._outAg:IsPlaying() and rp.tiles[1]:GetAlpha() == 1,
+		"Hide cancels in-flight rail animations and OnRailAutoTick stays paused while hidden")
+
+	check(appRefreshCalls == 0,
+		"Rail page slide ticks NEVER call app.refresh() (got " .. tostring(appRefreshCalls) .. ")")
+
+	if app then app.refresh = origAppRefresh end
+	restoreMarketHooks()
+end
+
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

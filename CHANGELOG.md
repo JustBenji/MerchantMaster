@@ -2,6 +2,11 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.5.1] - 2026-11-29
+
+*   **Watchlist Price Direction Colors:** Standardized Watchlist price colors across both items and recipes so rising prices show in green and falling prices show in red on `AH Price`, `24h Chg`, `24h Trend`, `7d Trend`, `7d Chg`, and hover tooltips.
+*   **GoblinTV Staggered Stock Rail Transitions:** Added a zero-`OnUpdate`, native C++ `AnimationGroup` 50ms staggered ladder slide-out (right) and slide-in (left) transition to GoblinTV's right-hand stocks rail on auto-page rotation (`8s`) and filter switches, clipped cleanly to the rail frame and automatically paused while hovered.
+
 ## [3.5.0] - 2026-11-29
 
 *   **Ledger Services Tracking (Trades, Enchants/Lockpicking & Material Mail):** Tracks crafting, enchanting, and lockpicking services across player trades (including two-sided swaps and Slot 7 Will Not Be Traded enchants/Pick Lock) and customer material mail (`MAIL_ITEM`), with dynamic custody-pool cost accounting, automatic **Pending Services** detection and confirmation modal, manual **Link / Unlink Service** controls, and a dedicated **Services** Ledger filter.

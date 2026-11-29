@@ -71,7 +71,7 @@ C.COLUMNS = {
 	{ key = "listed",        label = "Listed",       width = 48,  minWidth = 36,  grow = 0.20, align = "RIGHT",  defaultAsc = false,
 	  hint = "Active Auction House listing quantity." },
 	{ key = "unitAH",        label = "AH Price",     width = 76,  minWidth = 62,  grow = 0.45, align = "RIGHT",  defaultAsc = false,
-	  hint = "Current Auction House unit buyout price." },
+	  hint = "Current Auction House unit buyout price. Green = price up, red = price down." },
 	{ key = "craftCost",     label = "Craft Cost",   width = 76,  minWidth = 62,  grow = 0.45, align = "RIGHT",  defaultAsc = true,
 	  hint = "Total reagent craft cost per output unit. Standalone items show -." },
 	{ key = "profit",        label = "Profit",       width = 80,  minWidth = 64,  grow = 0.50, align = "RIGHT",  defaultAsc = false,
@@ -83,14 +83,14 @@ C.COLUMNS = {
 	{ key = "demandSort",    label = "Demand",       width = 96,  minWidth = 74,  grow = 0.60, align = "LEFT",   defaultAsc = false, heatStrip = true,
 	  hint = "Market demand rating and 24-hour heat strip. Click when snapshot data exists for hourly timing." },
 	{ key = "trend24hDelta", label = "24h Chg",      width = 72,  minWidth = 56,  grow = 0.40, align = "RIGHT",  defaultAsc = true,
-	  hint = "Price change over the last 24 hours. Items: green = cheaper to buy; crafted recipes: green = higher AH sell price." },
+	  hint = "Price change over the last 24 hours. Green = price up, red = price down." },
 	{ key = "trend24hPct",   label = "24h Trend",    width = 62,  minWidth = 48,  grow = 0.25, align = "RIGHT",  defaultAsc = true,
-	  hint = "Current AH unit price vs 24h ago. Items: green = buy deal; crafted recipes: green = rising output price." },
+	  hint = "Current AH unit price vs 24h ago. Green = price up, red = price down." },
 	{ key = "trendPct",      label = "7d Trend",     width = 60,  minWidth = 48,  grow = 0.25, align = "RIGHT",  defaultAsc = true,
-	  hint = "Current AH unit price vs 7-day baseline. Items: green = buy dip; crafted recipes: green = rising output price." },
+	  hint = "Current AH unit price vs 7-day baseline. Green = price up, red = price down." },
 	-- 8 default hidden optional columns (toggleable in Cols popover)
 	{ key = "trend7dDelta",  label = "7d Chg",       width = 72,  minWidth = 56,  grow = 0.40, align = "RIGHT",  defaultAsc = true,  defaultHidden = true,
-	  hint = "Price change vs 7-day baseline. Items: green = cheaper to buy; crafted recipes: green = higher sell price." },
+	  hint = "Price change vs 7-day baseline. Green = price up, red = price down." },
 	{ key = "subCraftLabel", label = "Sub-Craft",    width = 72,  minWidth = 56,  grow = 0.30, align = "LEFT",   defaultAsc = true,  defaultHidden = true,
 	  hint = "Sub-craft reagent sourcing mode for recipes (Sub-Craft or Buy). Standalone items show -." },
 	{ key = "vendorSell",    label = "Vendor",       width = 70,  minWidth = 56,  grow = 0.35, align = "RIGHT",  defaultAsc = false, defaultHidden = true,
@@ -2033,6 +2033,26 @@ function H.styleHeaders()
 	if t.paintTableChrome then t.paintTableChrome() end
 end
 
+local function priceDirection(data)
+	if type(data) ~= "table" then return 0 end
+	local p24 = number(data.trend24hPct)
+	local d24 = number(data.trend24hDelta)
+	if p24 ~= nil or d24 ~= nil then
+		if p24 ~= nil then
+			return (p24 > 0.5 and 1) or (p24 < -0.5 and -1) or 0
+		end
+		return (d24 > 0 and 1) or (d24 < 0 and -1) or 0
+	end
+	local p7 = number(data.trendPct)
+	local d7 = number(data.trend7dDelta)
+	if p7 ~= nil then
+		return (p7 > 0.5 and 1) or (p7 < -0.5 and -1) or 0
+	elseif d7 ~= nil then
+		return (d7 > 0 and 1) or (d7 < 0 and -1) or 0
+	end
+	return 0
+end
+
 function H.formatCellValues(data, pal)
 	local cached = S.cellValueCache[data]
 	local priceVer = (ns.GetPriceDataRevision and ns.GetPriceDataRevision())
@@ -2062,7 +2082,18 @@ function H.formatCellValues(data, pal)
 	end
 	values.ownedQty = (number(data.ownedQty) and data.ownedQty > 0) and tostring(math.floor(data.ownedQty + 0.5)) or mutedDash
 	values.listed = (number(data.listed) and data.listed > 0) and tostring(math.floor(data.listed + 0.5)) or "0"
-	values.unitAH = number(data.unitAH) and moneyDense(data.unitAH) or ("|cff" .. mutedHex .. "n/a|r")
+	local ahDir = priceDirection(data)
+	if number(data.unitAH) then
+		local ahStr = moneyDense(data.unitAH)
+		if ahDir ~= 0 then
+			local plainAH = ahStr:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+			values.unitAH = "|cff" .. (ahDir > 0 and okHex or badHex) .. plainAH .. "|r"
+		else
+			values.unitAH = ahStr
+		end
+	else
+		values.unitAH = "|cff" .. mutedHex .. "n/a|r"
+	end
 
 	if number(data.craftCost) then
 		values.craftCost = moneyDense(data.craftCost)
@@ -2095,41 +2126,23 @@ function H.formatCellValues(data, pal)
 	values.demandHasBadge = (dmPlain ~= "" and dmPlain ~= "-" and dmPlain ~= "—" and dmPlain ~= "n/a")
 	values.demandSort = values.demandHasBadge and (themeText(dmBadge) or dmBadge) or mutedDash
 
-	-- Polarity: standalone items/reagents are bought (price drop = green buy deal),
-	-- while crafted recipes are sold (rising output AH price = green gain, drop = red).
-	local isCraftedOutput = (data.kind == "recipe")
-
+	-- Stock polarity: green when price goes up, red when price goes down.
 	local function formatSignedPct(val)
 		if not number(val) then return mutedDash end
 		local col
-		if isCraftedOutput then
-			if val > 0.5 then
-				col = okHex
-			elseif val < -0.5 then
-				col = badHex
-			else
-				col = mutedHex
-			end
+		if val > 0.5 then
+			col = okHex
+		elseif val < -0.5 then
+			col = badHex
 		else
-			if val <= C.PRICE_DROP_THRESHOLD or val < -0.5 then
-				col = okHex
-			elseif val > 0.5 then
-				col = badHex
-			else
-				col = mutedHex
-			end
+			col = mutedHex
 		end
 		return "|cff" .. col .. string.format("%+.0f%%", val) .. "|r"
 	end
 
 	local function formatSignedMoneyDelta(val)
 		if not number(val) then return mutedDash end
-		local col
-		if isCraftedOutput then
-			col = (val > 0 and okHex) or (val < 0 and badHex) or mutedHex
-		else
-			col = (val < 0 and okHex) or (val > 0 and badHex) or mutedHex
-		end
+		local col = (val > 0 and okHex) or (val < 0 and badHex) or mutedHex
 		local plain = moneyDense(val, "neutral"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 		return "|cff" .. col .. plain .. "|r"
 	end
@@ -2389,7 +2402,18 @@ function H.showRowTooltip(owner, data)
 		end
 		GameTooltip:AddDoubleLine("Known", data.known and "Yes" or "No", 0.72, 0.72, 0.76, data.known and 0.25 or 0.75, data.known and 0.9 or 0.75, data.known and 0.35 or 0.78)
 	end
-	GameTooltip:AddDoubleLine("AH Price", number(data.unitAH) and money(data.unitAH) or "n/a", 0.72, 0.72, 0.76, 1, 1, 1)
+	local ahDir = priceDirection(data)
+	local ahText = "n/a"
+	if number(data.unitAH) then
+		ahText = money(data.unitAH)
+		if ahDir ~= 0 then
+			ahText = ahText:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+		end
+	end
+	local ahR = (ahDir > 0 and 0.25) or (ahDir < 0 and 1.00) or 1.00
+	local ahG = (ahDir > 0 and 0.90) or (ahDir < 0 and 0.35) or 1.00
+	local ahB = (ahDir ~= 0 and 0.35) or 1.00
+	GameTooltip:AddDoubleLine("AH Price", ahText, 0.72, 0.72, 0.76, ahR, ahG, ahB)
 	if number(data.craftCost) then
 		GameTooltip:AddDoubleLine("Craft Cost", money(data.craftCost), 0.72, 0.72, 0.76, 1, 1, 1)
 	end
@@ -2399,7 +2423,6 @@ function H.showRowTooltip(owner, data)
 	if number(data.marginPct) then
 		GameTooltip:AddDoubleLine("Margin", string.format("%+.1f%%", data.marginPct), 0.72, 0.72, 0.76, data.marginPct >= 0 and 0.25 or 1, data.marginPct >= 0 and 0.9 or 0.35, 0.35)
 	end
-	local isCraftedOutput = (data.kind == "recipe")
 	if number(data.trend24hPct) then
 		local t24 = data.trend24hPct
 		local d24 = number(data.trend24hDelta)
@@ -2414,13 +2437,10 @@ function H.showRowTooltip(owner, data)
 		elseif d24 ~= nil then
 			detail = string.format(" (%s)", plainMoney(d24, "neutral"))
 		end
-		local good24
-		if isCraftedOutput then
-			good24 = (t24 >= 0)
-		else
-			good24 = (t24 <= 0)
-		end
-		GameTooltip:AddDoubleLine("24h Trend", string.format("%+.1f%%%s", t24, detail), 0.72, 0.72, 0.76, good24 and 0.25 or 1, good24 and 0.9 or 0.35, 0.35)
+		local tR = (t24 > 0.5 and 0.25) or (t24 < -0.5 and 1.00) or 0.72
+		local tG = (t24 > 0.5 and 0.90) or (t24 < -0.5 and 0.35) or 0.72
+		local tB = (t24 > 0.5 or t24 < -0.5) and 0.35 or 0.76
+		GameTooltip:AddDoubleLine("24h Trend", string.format("%+.1f%%%s", t24, detail), 0.72, 0.72, 0.76, tR, tG, tB)
 	end
 	if number(data.trendPct) then
 		local tp = data.trendPct
@@ -2437,13 +2457,10 @@ function H.showRowTooltip(owner, data)
 		elseif base then
 			extra = string.format(" (7d avg %s)", plainMoney(base))
 		end
-		local good7
-		if isCraftedOutput then
-			good7 = (tp >= 0)
-		else
-			good7 = (tp <= 0)
-		end
-		GameTooltip:AddDoubleLine("7d Trend", string.format("%+.1f%%%s", tp, extra), 0.72, 0.72, 0.76, good7 and 0.25 or 1, good7 and 0.9 or 0.35, 0.35)
+		local tR = (tp > 0.5 and 0.25) or (tp < -0.5 and 1.00) or 0.72
+		local tG = (tp > 0.5 and 0.90) or (tp < -0.5 and 0.35) or 0.72
+		local tB = (tp > 0.5 or tp < -0.5) and 0.35 or 0.76
+		GameTooltip:AddDoubleLine("7d Trend", string.format("%+.1f%%%s", tp, extra), 0.72, 0.72, 0.76, tR, tG, tB)
 	end
 	GameTooltip:AddDoubleLine("Listed / Owned", string.format("%d / %d", math.floor(tonumber(data.listed) or 0), math.floor(tonumber(data.ownedQty) or 0)), 0.72, 0.72, 0.76, 1, 1, 1)
 	GameTooltip:AddLine(" ", 1, 1, 1)

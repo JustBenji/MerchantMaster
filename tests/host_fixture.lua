@@ -160,7 +160,10 @@ local function makeWidget(frameType, name, parent)
 	function w:SetFrameLevel(lvl) self._frameLevel = tonumber(lvl) or 1 end
 	function w:SetFixedFrameLevel(...) end
 	function w:GetFrameLevel() return self._frameLevel or 1 end
-	function w:SetAlpha(...) end
+	function w:SetClipsChildren(b) self._clipsChildren = (b == true) end
+	function w:DoesClipChildren() return self._clipsChildren == true end
+	function w:SetAlpha(a) self._alpha = tonumber(a) or 1 end
+	function w:GetAlpha() return self._alpha ~= nil and self._alpha or 1 end
 	function w:SetScale(s) self._scale = tonumber(s) or 1.0 end
 	function w:GetScale() return self._scale end
 	function w:GetEffectiveScale() return self._scale end
@@ -278,19 +281,59 @@ local function makeWidget(frameType, name, parent)
 	function w:GetHighlightTexture() return makeWidget("Texture", nil, self) end
 	function w:GetThumbTexture() return makeWidget("Texture", nil, self) end
 	function w:CreateAnimationGroup()
-		local ag = {}
-		function ag:CreateAnimation()
-			local an = {}
-			function an:SetOrder(...) end
-			function an:SetDuration(...) end
-			function an:SetFromAlpha(...) end
-			function an:SetToAlpha(...) end
-			function an:SetStartDelay(...) end
+		local ag = {
+			_playing = false,
+			_toFinalAlpha = false,
+			_scripts = {},
+			_anims = {},
+		}
+		function ag:CreateAnimation(kind)
+			local an = {
+				_type = kind,
+				_order = 1,
+				_duration = 0,
+				_startDelay = 0,
+				_fromAlpha = 0,
+				_toAlpha = 1,
+				_offsetX = 0,
+				_offsetY = 0,
+				_smoothing = "NONE",
+			}
+			function an:SetOrder(o) self._order = o end
+			function an:SetDuration(d) self._duration = d end
+			function an:SetFromAlpha(a) self._fromAlpha = a end
+			function an:SetToAlpha(a) self._toAlpha = a end
+			function an:SetStartDelay(d) self._startDelay = d end
+			function an:SetOffset(dx, dy) self._offsetX, self._offsetY = dx or 0, dy or 0 end
+			function an:SetSmoothing(s) self._smoothing = s end
+			ag._anims[#ag._anims + 1] = an
 			return an
 		end
-		function ag:SetToFinalAlpha(...) end
-		function ag:Play() end
-		function ag:Stop() end
+		function ag:SetToFinalAlpha(b) self._toFinalAlpha = (b == true) end
+		function ag:SetScript(ev, fn) self._scripts[ev] = fn end
+		function ag:GetScript(ev) return self._scripts[ev] end
+		function ag:IsPlaying() return self._playing == true end
+		function ag:Play()
+			self._playing = true
+			if self._scripts.OnPlay then self._scripts.OnPlay(self) end
+		end
+		function ag:Stop()
+			self._playing = false
+		end
+		function ag:_Finish()
+			if not self._playing then return false end
+			self._playing = false
+			if self._toFinalAlpha then
+				for i = 1, #self._anims do
+					local an = self._anims[i]
+					if an._type == "Alpha" and w.SetAlpha then
+						w:SetAlpha(an._toAlpha)
+					end
+				end
+			end
+			if self._scripts.OnFinished then self._scripts.OnFinished(self) end
+			return true
+		end
 		return ag
 	end
 	function w:Click(btn)

@@ -575,28 +575,48 @@ do
 		end
 	end
 	check(dreamFrame ~= nil and dreamFrame.cellGroup ~= nil, "Dreamfoil row frame bound in Watchlist table")
+	local ahCell = dreamFrame.cellGroup.cellsByKey.unitAH
 	local d24Cell = dreamFrame.cellGroup.cellsByKey.trend24hDelta
 	local p24Cell = dreamFrame.cellGroup.cellsByKey.trend24hPct
-	check(d24Cell ~= nil and p24Cell ~= nil, "24h Chg and 24h Trend cells bound")
+	check(ahCell ~= nil and d24Cell ~= nil and p24Cell ~= nil, "AH Price, 24h Chg, and 24h Trend cells bound")
+	local ahRaw = ahCell.fs:GetText() or ""
 	local d24Raw = d24Cell.fs:GetText() or ""
+	local p24Raw = p24Cell.fs:GetText() or ""
 	local d24Txt = stripColor(d24Raw)
-	local p24Txt = stripColor(p24Cell.fs:GetText() or "")
+	local p24Txt = stripColor(p24Raw)
 	check(d24Txt:find("-40s", 1, true) ~= nil, "24h Chg cell displays '-40s', got: " .. tostring(d24Txt))
 	local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or {}
-	local d24Lower = d24Raw:lower()
-	local isGreenBuy = d24Lower:find("|cff34c759", 1, true) ~= nil
-		or d24Lower:find("|cff30d158", 1, true) ~= nil
-		or d24Lower:find("|cff007a2b", 1, true) ~= nil
-		or d24Lower:find("|cff5ff9ad", 1, true) ~= nil
-	for _, k in ipairs({ "hexPositive", "hexGreen", "hexSuccess" }) do
-		local hv = pal[k]
-		if type(hv) == "string" and hv ~= "" then
-			if d24Lower:find("|cff" .. hv:lower(), 1, true) ~= nil then
-				isGreenBuy = true
+	local function hasRedInk(rawStr)
+		local low = tostring(rawStr or ""):lower()
+		if low:find("|cffb8141a", 1, true) or low:find("|cffff453a", 1, true)
+			or low:find("|cffff8a9a", 1, true) or low:find("|cffff6165", 1, true) then
+			return true
+		end
+		for _, k in ipairs({ "hexDanger", "hexNegative", "hexRed" }) do
+			local hv = pal[k]
+			if type(hv) == "string" and hv ~= "" and low:find("|cff" .. hv:lower(), 1, true) then
+				return true
 			end
 		end
+		return false
 	end
-	check(isGreenBuy, "24h Chg price drop renders green buy-deal ink, got: " .. tostring(d24Raw))
+	local function hasGreenInk(rawStr)
+		local low = tostring(rawStr or ""):lower()
+		if low:find("|cff34c759", 1, true) or low:find("|cff30d158", 1, true)
+			or low:find("|cff007a2b", 1, true) or low:find("|cff5ff9ad", 1, true) then
+			return true
+		end
+		for _, k in ipairs({ "hexPositive", "hexGreen", "hexSuccess" }) do
+			local hv = pal[k]
+			if type(hv) == "string" and hv ~= "" and low:find("|cff" .. hv:lower(), 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	check(hasRedInk(ahRaw), "AH Price renders red when price drops, got: " .. tostring(ahRaw))
+	check(hasRedInk(d24Raw), "24h Chg renders red when price drops, got: " .. tostring(d24Raw))
+	check(hasRedInk(p24Raw), "24h Trend renders red when price drops, got: " .. tostring(p24Raw))
 	check(p24Txt == "-67%", "24h Trend cell displays '-67%', got: " .. tostring(p24Txt))
 
 	GameTooltip:Hide()
@@ -662,6 +682,69 @@ do
 	end
 	snapItems[dreamID] = nil
 	W.Remove(dreamID)
+
+	-- Positive price move renders green across AH Price, 24h Chg, 24h Trend, 7d Trend, and 7d Chg on live table rows
+	local riseID = 12363
+	snapItems[riseID] = { minBuyout = 420000, marketValue = 420000, historical = 420000, qty = 10, dailySold = 5.0 }
+	host.loadSyntheticSnapshots({ items = snapItems })
+	if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+	if ns.MarketScan then
+		ns.MarketScan.GetItemTrend24h = function(id)
+			if id == riseID then
+				return { source = "ahSnapshots", hoursCollected = 12, startPrice24h = 360000, currentPrice = 420000, trendPct = 16.6667 }
+			end
+			return origGetTrend24h and origGetTrend24h(id) or nil
+		end
+		ns.MarketScan.GetItemTrend7d = function(id)
+			if id == riseID then
+				return { source = "ahDaily", daysCollected = 5, startPrice7d = 330000, trendPct = 27.2727 }
+			end
+			return origGetTrend7d and origGetTrend7d(id) or nil
+		end
+	end
+	if type(MerchantMasterDB.watchlistColumns) == "table" and type(MerchantMasterDB.watchlistColumns.hidden) == "table" then
+		MerchantMasterDB.watchlistColumns.hidden.trend7dDelta = nil
+		if view._applyColumnConfig then view._applyColumnConfig(MerchantMasterDB) end
+	end
+	W.Add({ kind = "item", itemID = riseID })
+	W.Refresh(wlCtx)
+	local riseFrame
+	for _, fr in ipairs(tbl.scrollBox._frames or {}) do
+		if fr:IsShown() and fr.data and fr.data.key == ("item:" .. tostring(riseID)) then
+			riseFrame = fr
+			break
+		end
+	end
+	check(riseFrame ~= nil and riseFrame.cellGroup ~= nil, "Arcane Crystal row frame bound in Watchlist table")
+	local palUp = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or {}
+	local function checkUpGreen(cell, label)
+		check(cell ~= nil and cell.fs ~= nil, label .. " cell bound")
+		local rawStr = cell.fs:GetText() or ""
+		local low = tostring(rawStr):lower()
+		local ok = low:find("|cff34c759", 1, true) ~= nil
+			or low:find("|cff30d158", 1, true) ~= nil
+			or low:find("|cff007a2b", 1, true) ~= nil
+			or low:find("|cff5ff9ad", 1, true) ~= nil
+		for _, k in ipairs({ "hexPositive", "hexGreen", "hexSuccess" }) do
+			local hv = palUp[k]
+			if type(hv) == "string" and hv ~= "" and low:find("|cff" .. hv:lower(), 1, true) ~= nil then
+				ok = true
+			end
+		end
+		check(ok, label .. " renders green when price increases, got: " .. tostring(rawStr))
+	end
+	checkUpGreen(riseFrame.cellGroup.cellsByKey.unitAH, "Standalone AH Price")
+	checkUpGreen(riseFrame.cellGroup.cellsByKey.trend24hDelta, "Standalone 24h Chg")
+	checkUpGreen(riseFrame.cellGroup.cellsByKey.trend24hPct, "Standalone 24h Trend")
+	checkUpGreen(riseFrame.cellGroup.cellsByKey.trendPct, "Standalone 7d Trend")
+	checkUpGreen(riseFrame.cellGroup.cellsByKey.trend7dDelta, "Standalone 7d Chg")
+	if ns.MarketScan then
+		ns.MarketScan.GetItemTrend24h = origGetTrend24h
+		ns.MarketScan.GetItemTrend7d = origGetTrend7d
+	end
+	snapItems[riseID] = nil
+	W.Remove(riseID)
+	W.ResetColumns()
 end
 
 -- Clear remaining favorites to verify empty state

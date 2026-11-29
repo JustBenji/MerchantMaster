@@ -12,6 +12,10 @@ local unpack = unpack or table.unpack
 
 local C = {
     AUTO_ROTATE_SEC = 12,
+    RAIL_ROTATE_SEC = 8,
+    RAIL_STAGGER_SEC = 0.05,
+    RAIL_OUT_DUR_SEC = 0.18,
+    RAIL_IN_DUR_SEC = 0.22,
     MAX_STAGE_PTS = 40,
     MAX_REF_DOTS = 24,
     MAX_X_LABELS = 7,
@@ -342,6 +346,126 @@ function H.attachAlphaEase(region, durationSec, fromAlpha, toAlpha)
         if self.ag and self.ag.Stop then self.ag:Stop() end
     end
     return ctrl
+end
+
+function H.isRailHovered(ctx)
+    local s = ctx and ctx.state
+    if s and s.railHovered == true then return true end
+    local rp = ctx and ctx.rail and ctx.rail.panel
+    if rp and type(rp.IsMouseOver) == "function" then
+        local ok, over = pcall(rp.IsMouseOver, rp)
+        if ok and over == true then return true end
+    end
+    return false
+end
+
+function H.cancelRailAnim(ctx)
+    local s = ctx and ctx.state
+    local rp = ctx and ctx.rail
+    if s then
+        s.railAnimGen = (s.railAnimGen or 0) + 1
+        s.railEmptyGen = nil
+    end
+    if not (rp and rp.tiles) then return end
+    local clip = rp.tileClip or rp.body
+    for i = 1, #rp.tiles do
+        local tile = rp.tiles[i]
+        if tile then
+            if tile._outAg and tile._outAg.Stop then tile._outAg:Stop() end
+            if tile._inAg and tile._inAg.Stop then tile._inAg:Stop() end
+            if tile.SetAlpha then tile:SetAlpha(1.0) end
+            if tile:IsShown() and tile._animTileH and clip then
+                tile:ClearAllPoints()
+                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * tile._animTileH))
+            end
+        end
+    end
+end
+
+function H.attachRailTileAnims(tile, idx, ctx)
+    if not (tile and tile.CreateAnimationGroup) then return false end
+    local outAg = tile:CreateAnimationGroup()
+    local inAg = tile:CreateAnimationGroup()
+    if not (outAg and inAg and outAg.CreateAnimation and inAg.CreateAnimation) then return false end
+    if outAg.SetToFinalAlpha then outAg:SetToFinalAlpha(true) end
+    if inAg.SetToFinalAlpha then inAg:SetToFinalAlpha(true) end
+
+    local outTr = outAg:CreateAnimation("Translation")
+    local outAl = outAg:CreateAnimation("Alpha")
+    local inTr = inAg:CreateAnimation("Translation")
+    local inAl = inAg:CreateAnimation("Alpha")
+    if not (outTr and outTr.SetOffset and inTr and inTr.SetOffset and outAg.SetScript and inAg.SetScript) then
+        return false
+    end
+
+    outTr:SetOrder(1)
+    outTr:SetDuration(C.RAIL_OUT_DUR_SEC)
+    if outTr.SetSmoothing then outTr:SetSmoothing("IN") end
+    if outAl then
+        outAl:SetOrder(1)
+        outAl:SetDuration(C.RAIL_OUT_DUR_SEC - 0.02)
+        outAl:SetFromAlpha(1.0)
+        outAl:SetToAlpha(0.0)
+        if outAl.SetSmoothing then outAl:SetSmoothing("IN") end
+    end
+
+    inTr:SetOrder(1)
+    inTr:SetDuration(C.RAIL_IN_DUR_SEC)
+    if inTr.SetSmoothing then inTr:SetSmoothing("OUT") end
+    if inAl then
+        inAl:SetOrder(1)
+        inAl:SetDuration(C.RAIL_IN_DUR_SEC - 0.04)
+        inAl:SetFromAlpha(0.0)
+        inAl:SetToAlpha(1.0)
+        if inAl.SetSmoothing then inAl:SetSmoothing("OUT") end
+    end
+
+    tile._outAg, tile._outTr, tile._outAl = outAg, outTr, outAl
+    tile._inAg, tile._inTr, tile._inAl = inAg, inTr, inAl
+    tile._canSlide = true
+
+    outAg:SetScript("OnFinished", function()
+        local s = ctx and ctx.state
+        local rp = ctx and ctx.rail
+        if not (s and rp) or tile._animGen ~= s.railAnimGen then return end
+        local th = tile._animTileH or 68
+        local bw = tile._animBw or 200
+        local vis = tile._animVis or 6
+        local slideDist = tile._animSlideDist or max(140, bw)
+        local clip = rp.tileClip or rp.body
+        Render.bindRailTile(ctx, idx, tile._animTargetOffset or s.railOffset or 0, bw, th, vis, H.getPalette())
+        if tile._stock ~= nil then
+            tile:ClearAllPoints()
+            tile:SetPoint("TOPLEFT", clip, "TOPLEFT", slideDist, -((idx - 1) * th))
+            if tile.SetAlpha then tile:SetAlpha(0.0) end
+            inTr:SetOffset(-slideDist, 0)
+            if inTr.SetStartDelay then inTr:SetStartDelay(0) end
+            if inAl and inAl.SetStartDelay then inAl:SetStartDelay(0) end
+            inAg:Play()
+        else
+            tile:ClearAllPoints()
+            tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * th))
+            if tile.SetAlpha then tile:SetAlpha(1.0) end
+            tile:Hide()
+            if s.railEmptyGen == tile._animGen and tile._isLastOutTile and rp.emptyFs then
+                s.railEmptyGen = nil
+                rp.emptyFs:Show()
+            end
+        end
+    end)
+
+    inAg:SetScript("OnFinished", function()
+        local s = ctx and ctx.state
+        local rp = ctx and ctx.rail
+        if not (s and rp) or tile._animGen ~= s.railAnimGen then return end
+        local th = tile._animTileH or 68
+        local clip = rp.tileClip or rp.body
+        tile:ClearAllPoints()
+        tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * th))
+        if tile.SetAlpha then tile:SetAlpha(1.0) end
+    end)
+
+    return true
 end
 
 function H.setButtonLabelPressed(btn, down)
@@ -1890,9 +2014,13 @@ function Builders.buildRailPanel(ctx)
             ctx.state.filterKey = def.key
             ctx.state.railOffset = 0
             Render.paintRailFilters(ctx)
-            ctx.view:Refresh(false)
+            local canAnim = (ctx.view.IsVisible and ctx.view:IsVisible()) == true
+            ctx.view:Refresh(false, nil, canAnim and { animateRail = true } or nil)
+            if ctx.armRailTimer and ctx.state.autoRotate then ctx.armRailTimer() end
         end)
         b._filterKey = def.key
+        b:HookScript("OnEnter", function() ctx.state.railHovered = true end)
+        b:HookScript("OnLeave", function() ctx.state.railHovered = false end)
         filterBtns[idx] = b
     end
 
@@ -1913,9 +2041,15 @@ function Builders.buildRailPanel(ctx)
             if nextOff ~= ctx.state.railOffset then
                 ctx.state.railOffset = nextOff
                 Render.renderRail(ctx)
+                if ctx.armRailTimer and ctx.state.autoRotate then ctx.armRailTimer() end
             end
         end)
     end
+
+    local tileClip = CreateFrame("Frame", nil, body)
+    tileClip:SetPoint("TOPLEFT", body, "TOPLEFT", 0, 0)
+    tileClip:SetPoint("BOTTOMRIGHT", body, "BOTTOMRIGHT", -5, 0)
+    if tileClip.SetClipsChildren then tileClip:SetClipsChildren(true) end
 
     local sb = H.createScrollbar(body)
     local emptyFs = H.makeFS(body, 11, "regular", "CENTER")
@@ -1927,7 +2061,7 @@ function Builders.buildRailPanel(ctx)
 
     local tiles = {}
     for i = 1, C.MAX_RAIL_TILES do
-        local tile = CreateFrame("Button", nil, body)
+        local tile = CreateFrame("Button", nil, tileClip)
         tile:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
         tile.selBg = tile:CreateTexture(nil, "BACKGROUND")
@@ -1981,6 +2115,7 @@ function Builders.buildRailPanel(ctx)
         tile.sep:SetHeight(1)
 
         tile:SetScript("OnEnter", function(self)
+            ctx.state.railHovered = true
             local pal = H.getPalette()
             local hv = pal.rowHover or { 1, 1, 1, 0.07 }
             self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
@@ -1989,6 +2124,7 @@ function Builders.buildRailPanel(ctx)
             Render.showStockTooltip(ctx, self, self._stock, "Click: Spotlight | Double-click: Pin Stage | Right-click: Deep")
         end)
         tile:SetScript("OnLeave", function(self)
+            ctx.state.railHovered = false
             if self._hlEase then self._hlEase:Stop() end
             self.hl:Hide()
             if _G.GameTooltip then _G.GameTooltip:Hide() end
@@ -2011,13 +2147,14 @@ function Builders.buildRailPanel(ctx)
                 ctx.view:SelectStock(self._stock.key, true)
             end
         end)
+        H.attachRailTileAnims(tile, i, ctx)
         tile:Hide()
         tiles[i] = tile
     end
 
     ctx.rail = {
         panel = panel, filterBar = filterBar, filterBtns = filterBtns,
-        hdrSep = hdrSep, body = body, sb = sb, emptyFs = emptyFs, tiles = tiles,
+        hdrSep = hdrSep, body = body, tileClip = tileClip, sb = sb, emptyFs = emptyFs, tiles = tiles,
     }
     ctx.view.railPanel = panel
     ctx.view._rail = ctx.rail
@@ -3128,10 +3265,129 @@ function Render.paintRailFilters(ctx)
     end
 end
 
+function Render.bindRailTile(ctx, i, offset, bw, tileH, vis, pal)
+    local rp = ctx.rail
+    local tile = rp and rp.tiles and rp.tiles[i]
+    if not tile then return end
+    pal = pal or H.getPalette()
+    local isLight = (pal.mode == "light")
+    local list = (ctx.state.snap and ctx.state.snap.stocks) or {}
+    local sepCol = pal.glassSep or pal.separator or { 1, 1, 1, 0.14 }
+    local accCol = pal.accentOrange or { 1, 0.6, 0.18, 1 }
+    local gCol = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
+    local rCol = pal.accentRed or { 1.0, 0.32, 0.30, 1 }
+    local mCol = pal.textMuted or { 0.6, 0.62, 0.66, 0.6 }
+    local clip = rp.tileClip or rp.body
+
+    tile._animTileH = tileH
+    local st = (i <= vis) and list[(offset or 0) + i] or nil
+    if st then
+        tile._stock = st
+        tile:ClearAllPoints()
+        tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * tileH))
+        tile:SetSize(bw - 5, tileH)
+
+        local isSel = (ctx.state.selectedKey == st.key)
+        tile.selBar:SetColorTexture(accCol[1], accCol[2], accCol[3], 0.96)
+        tile.selBar:SetShown(isSel)
+        if isSel then
+            tile.selBg:SetColorTexture(accCol[1], accCol[2], accCol[3], isLight and 0.08 or 0.11)
+            tile.selBg:Show()
+        else
+            tile.selBg:Hide()
+        end
+
+        local naturalName = H.formatNaturalItemName(st)
+        tile.nameFs:SetText(naturalName)
+        H.setTextColor(tile.nameFs, isSel and accCol or pal.textSecondary)
+
+        local price = H.safeNum(st.primaryPrice, H.safeNum(st.ahPrice, 0)) or 0
+        local dCop = H.safeNum(st.deltaCopper, 0) or 0
+        local dPct = H.safeNum(st.deltaPct, 0) or 0
+        local dCol = H.deltaColor(dPct ~= 0 and dPct or dCop, pal, "textSecondary")
+
+        tile.priceFs:SetText(H.formatCopper(price, false))
+        H.setTextColor(tile.priceFs, pal.text)
+        tile.chgFs:SetText(H.formatCopper(dCop, true))
+        H.setTextColor(tile.chgFs, dCol)
+        tile.pctFs:SetText(H.formatPct(dPct))
+        H.setTextColor(tile.pctFs, dCol)
+
+        tile.sep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.25 or 0.16)
+        tile.sep:SetShown(i < vis and ((offset or 0) + i) < #list)
+
+        -- Mini sparkline: Fritsch-Carlson smooth curve with exact baseline crossing split
+        for s = 1, #tile.linePool do tile.linePool[s]:Hide() end
+        for d = 1, C.MAX_RAIL_BASE do tile.baseDots[d]:Hide() end
+        local sw = max(60, bw - 22)
+        local sh = max(14, tileH - 42)
+        tile.spark:SetHeight(sh)
+
+        local pts = H.samplePoints(st.points or {}, C.MAX_RAIL_SEGS + 1)
+        local pn = #pts
+        if pn >= 2 then
+            local lo, hi = nil, nil
+            for k = 1, pn do
+                local v = H.safeNum(pts[k].value, 0) or 0
+                lo = (lo == nil) and v or min(lo, v)
+                hi = (hi == nil) and v or max(hi, v)
+            end
+            local baseV = H.safeNum(st.baseline, (lo + hi) * 0.5) or lo
+            lo, hi = min(lo, baseV), max(hi, baseV)
+            local span = max(1, hi - lo)
+            local by = 2 + floor(((baseV - lo) / span) * (sh - 4) + 0.5)
+            local dStep = sw / C.MAX_RAIL_BASE
+            for d = 1, C.MAX_RAIL_BASE do
+                local dot = tile.baseDots[d]
+                dot:ClearAllPoints()
+                dot:SetPoint("BOTTOMLEFT", tile.spark, "BOTTOMLEFT", floor((d - 1) * dStep), by)
+                dot:SetSize(max(2, floor(dStep * 0.48)), 1)
+                dot:SetColorTexture(mCol[1], mCol[2], mCol[3], 0.45)
+                dot:Show()
+            end
+            local rawPts = {}
+            for k = 1, pn do
+                local v = H.safeNum(pts[k].value, 0) or 0
+                local cx = floor(((k - 1) / (pn - 1)) * sw + 0.5)
+                local cy = 2 + floor(((v - lo) / span) * (sh - 4) + 0.5)
+                rawPts[k] = { x = cx, y = cy }
+            end
+            local curvePts = (pn >= 3)
+                and H.subdivideMonotoneCubic(rawPts, 3, 2, sh - 2)
+                or rawPts
+            local segIdx = 0
+            for k = 1, #curvePts - 1 do
+                local a, b = curvePts[k], curvePts[k + 1]
+                local x1 = H.clamp(a.x, 0, sw)
+                local y1 = H.clamp(a.y, 2, sh - 2)
+                local x2 = H.clamp(b.x, 0, sw)
+                local y2 = H.clamp(b.y, 2, sh - 2)
+                local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
+                    H.splitSegmentAtThreshold(x1, y1, x2, y2, by)
+                segIdx = segIdx + 1
+                H.setSegmentLine(H.getPooledLine(tile.linePool, tile.spark, segIdx),
+                    tile.spark, ax1, ay1, ax2, ay2, 1.6, aAbove and gCol or rCol, 0.94)
+                if cnt == 2 then
+                    segIdx = segIdx + 1
+                    H.setSegmentLine(H.getPooledLine(tile.linePool, tile.spark, segIdx),
+                        tile.spark, bx1, by1, bx2, by2, 1.6, bAbove and gCol or rCol, 0.94)
+                end
+            end
+        else
+            local midY = floor(sh * 0.5)
+            H.setSegmentLine(H.getPooledLine(tile.linePool, tile.spark, 1), tile.spark, 0, midY, sw, midY, 1.4, dCol, 0.65)
+        end
+        tile:Show()
+    else
+        tile._stock = nil
+        tile:Hide()
+    end
+end
+
 function Render.renderRail(ctx)
+    H.cancelRailAnim(ctx)
     local rp = ctx.rail
     local pal = H.getPalette()
-    local isLight = (pal.mode == "light")
     local list = (ctx.state.snap and ctx.state.snap.stocks) or {}
 
     local vis = H.clamp(ctx.state.visibleRailTiles or 6, 1, C.MAX_RAIL_TILES)
@@ -3149,117 +3405,83 @@ function Render.renderRail(ctx)
     local bw = max(140, H.safeNum(rp.body:GetWidth(), 200) or 200)
     local bh = max(120, H.safeNum(rp.body:GetHeight(), 480) or 480)
     local tileH = H.clamp(floor(bh / vis), 62, 82)
-    local sepCol = pal.glassSep or pal.separator or { 1, 1, 1, 0.14 }
-    local accCol = pal.accentOrange or { 1, 0.6, 0.18, 1 }
-    local gCol = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
-    local rCol = pal.accentRed or { 1.0, 0.32, 0.30, 1 }
-    local mCol = pal.textMuted or { 0.6, 0.62, 0.66, 0.6 }
 
     for i = 1, C.MAX_RAIL_TILES do
-        local tile = rp.tiles[i]
-        local st = (i <= vis) and list[ctx.state.railOffset + i] or nil
-        if st then
-            tile._stock = st
-            tile:ClearAllPoints()
-            tile:SetPoint("TOPLEFT", rp.body, "TOPLEFT", 0, -((i - 1) * tileH))
-            tile:SetSize(bw - 5, tileH)
+        Render.bindRailTile(ctx, i, ctx.state.railOffset, bw, tileH, vis, pal)
+    end
+end
 
-            local isSel = (ctx.state.selectedKey == st.key)
-            tile.selBar:SetColorTexture(accCol[1], accCol[2], accCol[3], 0.96)
-            tile.selBar:SetShown(isSel)
-            if isSel then
-                tile.selBg:SetColorTexture(accCol[1], accCol[2], accCol[3], isLight and 0.08 or 0.11)
-                tile.selBg:Show()
-            else
-                tile.selBg:Hide()
-            end
+function Render.animateRailTransition(ctx, targetOffset)
+    local rp = ctx.rail
+    local s = ctx.state
+    local list = (s.snap and s.snap.stocks) or {}
+    local vis = H.clamp(s.visibleRailTiles or 6, 1, C.MAX_RAIL_TILES)
+    local maxOff = max(0, #list - vis)
+    local destOff = H.clamp(targetOffset or 0, 0, maxOff)
+    s.railOffset = destOff
+    rp.sb:Update(#list, vis, destOff)
 
-            local naturalName = H.formatNaturalItemName(st)
-            tile.nameFs:SetText(naturalName)
-            H.setTextColor(tile.nameFs, isSel and accCol or pal.textSecondary)
+    if (ctx.view and ctx.view.IsVisible and not ctx.view:IsVisible()) or not (rp.tiles[1] and rp.tiles[1]._canSlide) then
+        Render.renderRail(ctx)
+        return true
+    end
 
-            local price = H.safeNum(st.primaryPrice, H.safeNum(st.ahPrice, 0)) or 0
-            local dCop = H.safeNum(st.deltaCopper, 0) or 0
-            local dPct = H.safeNum(st.deltaPct, 0) or 0
-            local dCol = H.deltaColor(dPct ~= 0 and dPct or dCop, pal, "textSecondary")
+    H.cancelRailAnim(ctx)
+    local gen = s.railAnimGen
+    local bw = max(140, H.safeNum(rp.body:GetWidth(), 200) or 200)
+    local bh = max(120, H.safeNum(rp.body:GetHeight(), 480) or 480)
+    local tileH = H.clamp(floor(bh / vis), 62, 82)
+    local slideDist = max(140, bw)
+    local clip = rp.tileClip or rp.body
 
-            tile.priceFs:SetText(H.formatCopper(price, false))
-            H.setTextColor(tile.priceFs, pal.text)
-            tile.chgFs:SetText(H.formatCopper(dCop, true))
-            H.setTextColor(tile.chgFs, dCol)
-            tile.pctFs:SetText(H.formatPct(dPct))
-            H.setTextColor(tile.pctFs, dCol)
-
-            tile.sep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.25 or 0.16)
-            tile.sep:SetShown(i < vis and (ctx.state.railOffset + i) < #list)
-
-            -- Mini sparkline: Fritsch-Carlson smooth curve with exact baseline crossing split
-            for s = 1, #tile.linePool do tile.linePool[s]:Hide() end
-            for d = 1, C.MAX_RAIL_BASE do tile.baseDots[d]:Hide() end
-            local sw = max(60, bw - 22)
-            local sh = max(14, tileH - 42)
-            tile.spark:SetHeight(sh)
-
-            local pts = H.samplePoints(st.points or {}, C.MAX_RAIL_SEGS + 1)
-            local pn = #pts
-            if pn >= 2 then
-                local lo, hi = nil, nil
-                for k = 1, pn do
-                    local v = H.safeNum(pts[k].value, 0) or 0
-                    lo = (lo == nil) and v or min(lo, v)
-                    hi = (hi == nil) and v or max(hi, v)
-                end
-                local baseV = H.safeNum(st.baseline, (lo + hi) * 0.5) or lo
-                lo, hi = min(lo, baseV), max(hi, baseV)
-                local span = max(1, hi - lo)
-                local by = 2 + floor(((baseV - lo) / span) * (sh - 4) + 0.5)
-                local dStep = sw / C.MAX_RAIL_BASE
-                for d = 1, C.MAX_RAIL_BASE do
-                    local dot = tile.baseDots[d]
-                    dot:ClearAllPoints()
-                    dot:SetPoint("BOTTOMLEFT", tile.spark, "BOTTOMLEFT", floor((d - 1) * dStep), by)
-                    dot:SetSize(max(2, floor(dStep * 0.48)), 1)
-                    dot:SetColorTexture(mCol[1], mCol[2], mCol[3], 0.45)
-                    dot:Show()
-                end
-                local rawPts = {}
-                for k = 1, pn do
-                    local v = H.safeNum(pts[k].value, 0) or 0
-                    local cx = floor(((k - 1) / (pn - 1)) * sw + 0.5)
-                    local cy = 2 + floor(((v - lo) / span) * (sh - 4) + 0.5)
-                    rawPts[k] = { x = cx, y = cy }
-                end
-                local curvePts = (pn >= 3)
-                    and H.subdivideMonotoneCubic(rawPts, 3, 2, sh - 2)
-                    or rawPts
-                local segIdx = 0
-                for k = 1, #curvePts - 1 do
-                    local a, b = curvePts[k], curvePts[k + 1]
-                    local x1 = H.clamp(a.x, 0, sw)
-                    local y1 = H.clamp(a.y, 2, sh - 2)
-                    local x2 = H.clamp(b.x, 0, sw)
-                    local y2 = H.clamp(b.y, 2, sh - 2)
-                    local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
-                        H.splitSegmentAtThreshold(x1, y1, x2, y2, by)
-                    segIdx = segIdx + 1
-                    H.setSegmentLine(H.getPooledLine(tile.linePool, tile.spark, segIdx),
-                        tile.spark, ax1, ay1, ax2, ay2, 1.6, aAbove and gCol or rCol, 0.94)
-                    if cnt == 2 then
-                        segIdx = segIdx + 1
-                        H.setSegmentLine(H.getPooledLine(tile.linePool, tile.spark, segIdx),
-                            tile.spark, bx1, by1, bx2, by2, 1.6, bAbove and gCol or rCol, 0.94)
-                    end
-                end
-            else
-                local midY = floor(sh * 0.5)
-                H.setSegmentLine(H.getPooledLine(tile.linePool, tile.spark, 1), tile.spark, 0, midY, sw, midY, 1.4, dCol, 0.65)
-            end
-            tile:Show()
-        else
-            tile._stock = nil
-            tile:Hide()
+    local lastOutIdx = 0
+    for i = 1, C.MAX_RAIL_TILES do
+        if rp.tiles[i] and rp.tiles[i]:IsShown() then
+            lastOutIdx = i
         end
     end
+
+    if #list == 0 and lastOutIdx == 0 then
+        rp.emptyFs:Show()
+        return true
+    end
+    rp.emptyFs:Hide()
+    s.railEmptyGen = (#list == 0) and gen or nil
+
+    local pal = H.getPalette()
+    for i = 1, C.MAX_RAIL_TILES do
+        local tile = rp.tiles[i]
+        if tile then
+            local delay = (i - 1) * C.RAIL_STAGGER_SEC
+            tile._animGen = gen
+            tile._animTargetOffset = destOff
+            tile._animBw = bw
+            tile._animTileH = tileH
+            tile._animVis = vis
+            tile._animSlideDist = slideDist
+            tile._isLastOutTile = (i == lastOutIdx)
+            if tile:IsShown() then
+                tile:ClearAllPoints()
+                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * tileH))
+                if tile.SetAlpha then tile:SetAlpha(1.0) end
+                tile._outTr:SetOffset(slideDist, 0)
+                if tile._outTr.SetStartDelay then tile._outTr:SetStartDelay(delay) end
+                if tile._outAl and tile._outAl.SetStartDelay then tile._outAl:SetStartDelay(delay) end
+                tile._outAg:Play()
+            elseif i <= vis and list[destOff + i] ~= nil then
+                Render.bindRailTile(ctx, i, destOff, bw, tileH, vis, pal)
+                tile:ClearAllPoints()
+                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", slideDist, -((i - 1) * tileH))
+                if tile.SetAlpha then tile:SetAlpha(0.0) end
+                local inDelay = (lastOutIdx > 0) and (delay + C.RAIL_OUT_DUR_SEC) or delay
+                tile._inTr:SetOffset(-slideDist, 0)
+                if tile._inTr.SetStartDelay then tile._inTr:SetStartDelay(inDelay) end
+                if tile._inAl and tile._inAl.SetStartDelay then tile._inAl:SetStartDelay(inDelay) end
+                tile._inAg:Play()
+            end
+        end
+    end
+    return true
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -3399,6 +3621,9 @@ function Render.layoutView(ctx, w, h)
 
     local railBodyH = max(120, bodyH - 41)
     ctx.rail.body:SetSize(max(120, col3W - 8), railBodyH)
+    if ctx.rail.tileClip and ctx.rail.tileClip.SetSize then
+        ctx.rail.tileClip:SetSize(max(115, col3W - 13), railBodyH)
+    end
     st.visibleRailTiles = H.clamp(floor(railBodyH / 68), 4, C.MAX_RAIL_TILES)
 
     ctx.view._geometry = {
@@ -3574,6 +3799,8 @@ function UI.Create(parent, opts)
         activeSlide = nil,
         autoRotate = true,
         stageHovered = false,
+        railHovered = false,
+        railAnimGen = 0,
         newsOffset = 0,
         railOffset = 0,
         visibleNewsRows = 6,
@@ -3591,7 +3818,9 @@ function UI.Create(parent, opts)
         opts = opts,
         state = state,
         autoTimer = nil,
+        railTimer = nil,
         inTimerSchedule = false,
+        inRailTimerSchedule = false,
     }
 
     function ctx.openDeep(targetSpec)
@@ -3664,6 +3893,45 @@ function UI.Create(parent, opts)
         end
     end
 
+    local function cancelRailTimer()
+        if ctx.railTimer and type(ctx.railTimer.Cancel) == "function" then
+            ctx.railTimer:Cancel()
+        end
+        ctx.railTimer = nil
+    end
+
+    local function armRailTimer()
+        cancelRailTimer()
+        if not state.autoRotate then return end
+        if view.IsVisible and not view:IsVisible() then return end
+        if not _G.C_Timer then return end
+        if type(_G.C_Timer.NewTimer) == "function" then
+            ctx.railTimer = _G.C_Timer.NewTimer(C.RAIL_ROTATE_SEC, function()
+                ctx.railTimer = nil
+                if view.IsVisible and not view:IsVisible() then return end
+                view:OnRailAutoTick()
+                if state.autoRotate and (not view.IsVisible or view:IsVisible()) then
+                    armRailTimer()
+                end
+            end)
+        elseif type(_G.C_Timer.After) == "function" and not ctx.inRailTimerSchedule then
+            ctx.inRailTimerSchedule = true
+            local ranSync = false
+            _G.C_Timer.After(C.RAIL_ROTATE_SEC, function()
+                ranSync = true
+                if ctx.inRailTimerSchedule then return end
+                if view.IsVisible and not view:IsVisible() then return end
+                view:OnRailAutoTick()
+                if state.autoRotate and (not view.IsVisible or view:IsVisible()) then
+                    armRailTimer()
+                end
+            end)
+            ctx.inRailTimerSchedule = false
+            if ranSync then return end
+        end
+    end
+    ctx.armRailTimer = armRailTimer
+
     -- Build all UI panels once
     Builders.buildBanner(ctx)
     Builders.buildStagePanel(ctx)
@@ -3698,7 +3966,7 @@ function UI.Create(parent, opts)
         Render.applyThemeView(ctx)
     end
 
-    function view:Refresh(force, nowOverride)
+    function view:Refresh(force, nowOverride, refreshOpts)
         state.lastNowOverride = nowOverride
         local Model = ns.DashboardBloombergModel
         if force then
@@ -3746,6 +4014,7 @@ function UI.Create(parent, opts)
         if not force and nowOverride == nil and state.snap ~= nil and state.lastRenderSig == renderSig then
             if state.autoRotate and (not self.IsVisible or self:IsVisible()) then
                 armAutoTimer()
+                armRailTimer()
             end
             return
         end
@@ -3778,10 +4047,15 @@ function UI.Create(parent, opts)
         Render.renderSpotlight(ctx)
         Render.renderActive(ctx)
         Render.renderTiming(ctx)
-        Render.renderRail(ctx)
+        if refreshOpts and refreshOpts.animateRail == true then
+            Render.animateRailTransition(ctx, state.railOffset)
+        else
+            Render.renderRail(ctx)
+        end
 
         if state.autoRotate and (not self.IsVisible or self:IsVisible()) then
             armAutoTimer()
+            armRailTimer()
         end
     end
 
@@ -3853,11 +4127,39 @@ function UI.Create(parent, opts)
         state.autoRotate = not state.autoRotate
         if state.autoRotate then
             armAutoTimer()
+            armRailTimer()
         else
             cancelAutoTimer()
+            cancelRailTimer()
         end
         Render.renderStage(ctx)
         return state.autoRotate
+    end
+
+    function view:NextRailPage(animate)
+        local list = (state.snap and state.snap.stocks) or {}
+        local vis = H.clamp(state.visibleRailTiles or 6, 1, C.MAX_RAIL_TILES)
+        local maxOff = max(0, #list - vis)
+        if maxOff <= 0 then return false end
+        local curOff = H.clamp(state.railOffset or 0, 0, maxOff)
+        local nextOff = (curOff >= maxOff) and 0 or min(curOff + vis, maxOff)
+        if animate == false then
+            state.railOffset = nextOff
+            Render.renderRail(ctx)
+        else
+            Render.animateRailTransition(ctx, nextOff)
+        end
+        return true, nextOff
+    end
+
+    function view:OnRailAutoTick()
+        if not state.autoRotate or H.isRailHovered(ctx) then return false end
+        if self.IsVisible and not self:IsVisible() then return false end
+        local list = (state.snap and state.snap.stocks) or {}
+        local vis = H.clamp(state.visibleRailTiles or 6, 1, C.MAX_RAIL_TILES)
+        if #list <= vis then return false end
+        local ok = self:NextRailPage(true)
+        return ok == true
     end
 
     function view:SetChartStyle(style)
@@ -3904,10 +4206,15 @@ function UI.Create(parent, opts)
             view:Invalidate()
             view:Refresh(false, state.lastNowOverride)
         end
-        if state.autoRotate then armAutoTimer() end
+        if state.autoRotate then
+            armAutoTimer()
+            armRailTimer()
+        end
     end)
     view:HookScript("OnHide", function()
         cancelAutoTimer()
+        cancelRailTimer()
+        H.cancelRailAnim(ctx)
     end)
 
     local T = ns.Theme
