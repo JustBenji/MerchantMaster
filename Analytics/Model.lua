@@ -21,6 +21,7 @@ Model.TYPE_LABELS = {
     FAVOR_GAIN = "Favor Gain", FAVOR_SPEND = "Favor Spend",
     STANDING = "Standing", ADJUST = "Adjust",
     REPAIR = "Repair", POSTAGE = "Postage", MONEY_TRANSFER = "Transfer",
+    MAIL_ITEM = "Mail Item",
     COD_BUY = "COD Buy", COD_SELL = "COD Sell",
     TRADE_BUY = "Trade Buy", TRADE_SELL = "Trade Sell",
     LOOT = "Loot", GATHER = "Gather", MONEY_LOOT = "Loot Gold",
@@ -87,6 +88,41 @@ function Model.CharShort(char)
     local econ,_,player=char:match("^([^%-]+%-[^%-]+)%-(.-)%-([^%-]+)$")
     if player and econ then return player.." ("..econ:gsub("%-","/")..")" end
     return char
+end
+function Model.NormalizeCounterparty(name)
+    if (_G.issecretvalue and _G.issecretvalue(name)) or type(name)~="string" then return "" end
+    local t=name:match("^%s*(.-)%s*$")
+    if not t or t=="" then return "" end
+    local h=H()
+    local mh=(h and h.MailHelper) or ns.MailHelper
+    if mh and type(mh.NormalizeCharacterName)=="function" then
+        local okN,res=pcall(mh.NormalizeCharacterName,t)
+        if okN and not (_G.issecretvalue and _G.issecretvalue(res)) and type(res)=="string" and res~="" then
+            t=res:match("^%s*(.-)%s*$") or res
+        end
+    end
+    local base,suffix=t:match("^(.-)%-([^%-]+)$")
+    if base and base~="" and suffix and suffix~="" then
+        local rawRealm=(_G.GetRealmName and _G.GetRealmName()) or ""
+        if (_G.issecretvalue and _G.issecretvalue(rawRealm)) or type(rawRealm)~="string" then rawRealm="" end
+        rawRealm=rawRealm:match("^%s*(.-)%s*$") or ""
+        if rawRealm=="" and Store and Store.CurrentCharAndEcon then
+            local curChar=Store.CurrentCharAndEcon()
+            if type(curChar)=="string" then
+                local _,realmPart=curChar:match("^([^%-]+%-[^%-]+)%-(.-)%-([^%-]+)$")
+                if realmPart and realmPart~="" then rawRealm=realmPart:match("^%s*(.-)%s*$") or "" end
+            end
+        end
+        if rawRealm~="" then
+            local compactRealm=rawRealm:gsub("%s+","")
+            local sufLow=strlower(suffix:match("^%s*(.-)%s*$") or "")
+            local sufCompact=strlower(suffix:gsub("%s+",""))
+            if sufLow==strlower(rawRealm) or sufLow==strlower(compactRealm) or sufCompact==strlower(compactRealm) then
+                t=base:match("^%s*(.-)%s*$") or base
+            end
+        end
+    end
+    return strlower(t)
 end
 local function contains(s,needle) return needle=="" or strfind(strlower(tostring(s or "")),needle,1,true)~=nil end
 local function sortedKeys(t) local keys={}; for k in pairs(t) do keys[#keys+1]=k end; tsort(keys); return keys end
@@ -200,7 +236,7 @@ local function selectedSource(row,f)
         ["Vendor/Other"]={VENDOR_BUY=true,VENDOR_SELL=true,VENDOR_BUYBACK=true,REPAIR=true,TRAINER_FEE=true,OTHER_INCOME=true,OTHER_EXPENSE=true},
         Guild={GUILD_DEPOSIT=true,GUILD_WITHDRAW=true},
         Craft={CRAFT=true,DESTROY=true,DISENCHANT_BROKEN=true,DISENCHANT_RECEIVE=true}, COD={COD_BUY=true,COD_SELL=true},
-        Trade={TRADE_BUY=true,TRADE_SELL=true}, Mail={POSTAGE=true,MONEY_TRANSFER=true,AH_OUTBID=true},
+        Trade={TRADE_BUY=true,TRADE_SELL=true}, Mail={POSTAGE=true,MONEY_TRANSFER=true,AH_OUTBID=true,MAIL_ITEM=true},
         ["Quest/Loot"]={LOOT=true,GATHER=true,MONEY_LOOT=true,QUEST_MONEY=true,WRIT_TURNIN=true,CRATE_TURNIN=true,POUCH_MONEY=true},
     }
     for k,v in pairs(choices) do
@@ -1029,9 +1065,13 @@ local function overview(f,from,to)
         end end
     end
     -- Item KPIs stay complete even when estimated-cost rankings are hidden.
-    for day,econs in pairs(rollTbl) do
+    local overviewDays={}
+    for day in pairs(rollTbl) do overviewDays[day]=true end
+    for day in pairs(dayStatsTbl) do overviewDays[day]=true end
+    for day in pairs(overviewDays) do
+        local econs=rollTbl[day]
         if not minRollDay or day<minRollDay then minRollDay=day end
-        if activityDaySet[day] then
+        if econs and activityDaySet[day] then
             local acts=activityByDay[day]
             for ck,items in pairs(econs) do local a=acts[ck]; if a and (unrestrictedChars or selectedChar(ck,f)) then
                 for _,r in pairs(items) do
@@ -1042,6 +1082,7 @@ local function overview(f,from,to)
             end end
         end
         if day>=from and day<=to then
+        econs=econs or {}
         local p,sales,buys,deposits=0,0,0,0
         local summary=dayStatsTbl[day]
         local noDepositLoss=false
@@ -1511,6 +1552,16 @@ local function hydrateLedgerRow(r)
     c.icon=(tonumber(r.itemID) or 0)>0 and Model.ItemIcon(r.itemID) or nil; c.eid=extra.eid or r.eid; c.stackSize=extra.stackSize or r.qty; c.auctionsCount=extra.auctionsCount
     if r.type=="DISENCHANT_BROKEN" or r.type=="DISENCHANT_RECEIVE" then
         c.profit=0
+    elseif r.type=="MAIL_ITEM" then
+        if type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="output_out" and (tonumber(r.cogs) or 0)>0 then
+            c.profit=-(tonumber(r.cogs) or 0)
+        else
+            c.profit=0
+        end
+    elseif r.type=="MONEY_TRANSFER" and type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="fee" then
+        c.profit=tonumber(r.total) or 0
+    elseif r.type=="CRAFT" and type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="craft" then
+        c.profit=(extra.serviceExpensed==true) and -(tonumber(r.cogs) or 0) or 0
     elseif c.profit==nil and (r.type=="AH_SELL" or r.type=="VENDOR_SELL" or r.type=="COD_SELL" or r.type=="TRADE_SELL") then
         c.profit=(tonumber(r.total) or 0)-(tonumber(r.cogs) or 0)-(tonumber(r.depLost) or 0)
     end
@@ -1522,17 +1573,25 @@ local function ledgerRows(filters)
     local from,to=Model.PeriodBounds(filters.period); local rows={}; local needle=strlower(filters.search or "")
     local hasProfFilter=tostring(filters.prof or filters.group or "")
     local profNeedle=(hasProfFilter~="" and hasProfFilter~="all") and strlower(hasProfFilter) or nil
+    local isServicesPreset=(filters.ledgerPreset=="services" or filters.type=="services")
     local function add(r)
         local extra=r.extra or {}; local cp=extra.buyer or extra.seller or extra.counterparty or ""
         local sourceOK=selectedSource(r,filters)
         local isTradeGold=(filters.type=="trade" or filters.ledgerPreset=="trade") and r.type=="MONEY_TRANSFER" and r.where=="Trade"
-        local typeGroupOK=Store.MatchesTypeGroup(r.type,filters.type) or isTradeGold
-        local typeOK=not filters.types or filters.types[r.type]==true or isTradeGold
+        local hasServiceGroup=(type(extra.serviceGroup)=="string" and extra.serviceGroup~="")
+        local typeGroupOK,typeOK
+        if isServicesPreset then
+            typeGroupOK=hasServiceGroup
+            typeOK=hasServiceGroup
+        else
+            typeGroupOK=Store.MatchesTypeGroup(r.type,filters.type) or isTradeGold
+            typeOK=not filters.types or filters.types[r.type]==true or isTradeGold
+        end
         local match=selectedChar(r.char,filters) and (not filters.econ or (r.econ or Store.DeriveEcon(r.char))==filters.econ)
             and typeGroupOK and (not filters.zone or filters.zone=="all" or r.zone==filters.zone or r.where==filters.zone)
             and typeOK and sourceOK
         if match and needle~="" then
-            match=contains(Model.ItemName(r.itemID),needle) or contains(r.where,needle) or contains(r.type,needle) or contains(Model.TYPE_LABELS[r.type] or "",needle) or contains(r.char,needle) or contains(cp,needle) or contains(type(extra.deOrigin)=="table" and extra.deOrigin.srcName or "",needle)
+            match=contains(Model.ItemName(r.itemID),needle) or contains(r.where,needle) or contains(r.type,needle) or contains(Model.TYPE_LABELS[r.type] or "",needle) or contains(r.char,needle) or contains(cp,needle) or contains(type(extra.deOrigin)=="table" and extra.deOrigin.srcName or "",needle) or contains(extra.serviceGroup or "",needle) or contains(extra.serviceRole or "",needle) or contains(extra.mailSubject or "",needle) or contains(extra.serviceSpell or "",needle)
         end
         if match and profNeedle then
             if not professionMatches(r.itemID,profNeedle) then match=false end
@@ -1545,7 +1604,7 @@ local function ledgerRows(filters)
         if match then rows[#rows+1]=r end
     end
     Store.IterDays(from,to,function(_,list) for _,r in ipairs(list) do add(r) end end,{desc=true})
-    if not filters.type or filters.type=="all" or filters.type=="loot" then
+    if not isServicesPreset and (not filters.type or filters.type=="all" or filters.type=="loot") then
         for day,chars in pairs(db().loot or {}) do if day>=from and day<=to then for char,counters in pairs(chars) do
             if selectedChar(char,filters) then for keyStr,count in pairs(counters) do
                 local id,src,zone=keyStr:match("^(%d+)|([^|]+)|(.*)$"); id=tonumber(id)
@@ -1592,15 +1651,26 @@ function Model.QueryLedger(filters,cursor,limit)
             totals.qty=totals.qty+(tonumber(r.qty) or 0); totals.net=totals.net+amount; totals.fee=totals.fee+fee
             totals.cogs=totals.cogs+(tonumber(r.cogs) or 0)
             if amount>0 then totals.inflow=totals.inflow+amount else totals.outflow=totals.outflow-min(0,amount) end
+            local extra=r.extra
             local sale=r.type=="AH_SELL" or r.type=="VENDOR_SELL" or r.type=="COD_SELL" or r.type=="TRADE_SELL"
             local rowProfit
             if r.type=="DISENCHANT_BROKEN" or r.type=="DISENCHANT_RECEIVE" then
                 rowProfit=0
+            elseif r.type=="MAIL_ITEM" then
+                if extra and type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="output_out" and (tonumber(r.cogs) or 0)>0 then
+                    rowProfit=-(tonumber(r.cogs) or 0)
+                else
+                    rowProfit=0
+                end
+            elseif r.type=="MONEY_TRANSFER" and extra and type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="fee" then
+                rowProfit=tonumber(r.total) or 0
+            elseif r.type=="CRAFT" and extra and type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="craft" then
+                rowProfit=(extra.serviceExpensed==true) and -(tonumber(r.cogs) or 0) or 0
             else
                 rowProfit=tonumber(r.profit)
                 if rowProfit==nil then
                     if sale then rowProfit=amount-(tonumber(r.cogs) or 0)-(tonumber(r.depLost) or 0)
-                    elseif r.type=="AH_EXPIRE" or r.type=="AH_CANCEL" then rowProfit=-(tonumber(r.extra and r.extra.depLost) or tonumber(r.depLost) or 0)
+                    elseif r.type=="AH_EXPIRE" or r.type=="AH_CANCEL" then rowProfit=-(tonumber(extra and extra.depLost) or tonumber(r.depLost) or 0)
                     else rowProfit=0 end
                 end
             end
@@ -2131,6 +2201,588 @@ function Model.GetSaleHint(itemID)
     local _,econ=Store.CurrentCharAndEcon(); local s=Model.GetItemStats(itemID,{char="all",econ=econ,period="180d"}); if not s then return nil end
     local slow=s.isSlowing or (s.expSinceSale or 0)>=5; local action=slow and "liquidate" or ((s.saleRate or 1)<0.25 and "reprice" or "hold")
     return {action=action,reason=slow and "Repeated expires or slowing sales" or "Based on recent sale rate",expSinceSale=s.expSinceSale or 0,saleRate=s.saleRate,isSlowing=not not s.isSlowing}
+end
+do
+    local function parseReagents(extra)
+        local list, set = {}, {}
+        if type(extra) ~= "table" then return list, set end
+        if type(extra.reagents) == "table" and #extra.reagents > 0 then
+            for _, rg in ipairs(extra.reagents) do
+                local rid = tonumber(rg and rg.itemID) or 0
+                local rqty = tonumber(rg and rg.qty) or 0
+                if rid > 0 and rqty > 0 then
+                    list[#list + 1] = { itemID = rid, qty = rqty }
+                    set[rid] = (set[rid] or 0) + rqty
+                end
+            end
+        elseif type(extra.reagentInputs) == "string" and extra.reagentInputs ~= "" then
+            for idStr, qtyStr in extra.reagentInputs:gmatch("(%d+):([%d%.]+)") do
+                local rid = tonumber(idStr) or 0
+                local rqty = tonumber(qtyStr) or 0
+                if rid > 0 and rqty > 0 then
+                    list[#list + 1] = { itemID = rid, qty = rqty }
+                    set[rid] = (set[rid] or 0) + rqty
+                end
+            end
+        end
+        return list, set
+    end
+
+    local function registerOwnChar(ownByEcon, charKey, info)
+        if type(charKey) ~= "string" or charKey == "" then return end
+        local econ = (type(info) == "table" and (info.economy or info.econ)) or Store.DeriveEcon(charKey)
+        local econSet = ownByEcon[econ]
+        if not econSet then
+            econSet = {}
+            ownByEcon[econ] = econSet
+        end
+        local function addNorm(raw)
+            local norm = Model.NormalizeCounterparty(raw)
+            if norm ~= "" then econSet[norm] = true end
+        end
+        addNorm(charKey)
+        local tail = charKey:match("%-([^%-]+)$")
+        if tail and tail ~= "" then addNorm(tail) end
+        local _, realmPart, playerPart = charKey:match("^([^%-]+%-[^%-]+)%-(.-)%-([^%-]+)$")
+        if playerPart and playerPart ~= "" then
+            addNorm(playerPart)
+            if realmPart and realmPart ~= "" then
+                addNorm(playerPart .. "-" .. realmPart)
+                econSet[strlower(playerPart .. "-" .. realmPart)] = true
+            end
+        end
+        if type(info) == "table" then
+            addNorm(info.name)
+            addNorm(info.characterName)
+        end
+    end
+
+    local function buildOwnCharsByEcon(d)
+        local ownByEcon = {}
+        local function addTable(tbl)
+            if type(tbl) ~= "table" then return end
+            for charKey, info in pairs(tbl) do
+                registerOwnChar(ownByEcon, charKey, info)
+            end
+        end
+        addTable(d.stats and d.stats.chars)
+        addTable(_G.MerchantMasterDB and _G.MerchantMasterDB.chars)
+        addTable(d.inventory)
+        addTable(d.snaps)
+        addTable(d.wealth)
+        if Store and Store.CurrentCharAndEcon then
+            local curChar = Store.CurrentCharAndEcon()
+            if type(curChar) == "string" and curChar ~= "" then
+                registerOwnChar(ownByEcon, curChar, nil)
+            end
+        end
+        return ownByEcon
+    end
+
+    local function classifyCounterpartyLeg(r, extra)
+        local typ = r.type
+        local total = tonumber(r.total) or 0
+        if typ == "TRADE_BUY" then
+            if total == 0 then return "mat_in", "trade", false, false end
+            return nil
+        elseif typ == "MAIL_ITEM" then
+            if extra.direction == "in" then
+                return "mat_in", "mail", false, false
+            elseif extra.direction == "out" then
+                return "output_out", "mail", false, true
+            end
+            return nil
+        elseif typ == "TRADE_SELL" then
+            if total >= 0 then return "output_out", "trade", (total == 0), false end
+            return nil
+        elseif typ == "COD_SELL" then
+            return "output_out", "mail", false, false
+        elseif typ == "MONEY_TRANSFER" then
+            if total > 0 and (r.where == "Trade" or r.where == "Mail") then
+                return "fee", (r.where == "Mail" and "mail" or "trade"), false, false
+            end
+            return nil
+        end
+        return nil
+    end
+
+    local function compareLegs(a, b)
+        if a.time ~= b.time then return a.time < b.time end
+        if a.replayOrder ~= b.replayOrder then return a.replayOrder < b.replayOrder end
+        return a.eid < b.eid
+    end
+
+    local function scoreCraftCluster(craft, cl, allowIntermediate)
+        local ct = craft.time
+        local lo = cl.firstTime - 60
+        local hi
+        if cl.hasMailOrCod and not cl.hasOutputOut then
+            hi = max(cl.lastTime, cl.lastMatInTime or cl.firstTime) + 14 * 86400
+        else
+            hi = cl.lastTime + 1800
+        end
+        if ct < lo or ct > hi then return nil end
+        if craft.normCp ~= "" and craft.normCp ~= cl.normCp then return nil end
+
+        local explicitCp = (craft.normCp ~= "" and craft.normCp == cl.normCp)
+        local serviceSpellMatch = (craft.serviceSpell ~= "") and (craft.normCp == "" or explicitCp)
+        local outputMatch = (craft.itemID > 0 and cl.outputItemSet[craft.itemID] == true)
+        local matMatchCount = 0
+        local interMatchCount = 0
+        for rid in pairs(craft.reagentSet) do
+            if cl.matInItemSet[rid] then matMatchCount = matMatchCount + 1 end
+            if allowIntermediate and cl.craftOutputSet[rid] then interMatchCount = interMatchCount + 1 end
+        end
+        if not (serviceSpellMatch or outputMatch or matMatchCount > 0 or interMatchCount > 0) then
+            return nil
+        end
+
+        local score = 0
+        if explicitCp then score = score + 1000 end
+        if outputMatch then score = score + 200 end
+        if matMatchCount > 0 then score = score + 100 + min(50, matMatchCount * 10) end
+        if interMatchCount > 0 then score = score + 90 + min(40, interMatchCount * 10) end
+        if serviceSpellMatch then score = score + 80 end
+        if ct >= cl.firstTime and ct <= cl.lastTime then score = score + 50 end
+
+        local edgeDist = 0
+        if ct < cl.firstTime then edgeDist = cl.firstTime - ct
+        elseif ct > cl.lastTime then edgeDist = ct - cl.lastTime end
+        local midDist = abs(ct - ((cl.firstTime + cl.lastTime) * 0.5))
+
+        return {
+            craft = craft,
+            cluster = cl,
+            score = score,
+            edgeDist = edgeDist,
+            midDist = midDist,
+            outputMatch = outputMatch,
+        }
+    end
+
+    local function comparePairs(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        if a.edgeDist ~= b.edgeDist then return a.edgeDist < b.edgeDist end
+        if a.midDist ~= b.midDist then return a.midDist < b.midDist end
+        if a.craft.time ~= b.craft.time then return a.craft.time < b.craft.time end
+        return a.craft.eid < b.craft.eid
+    end
+
+    local function attachCraftToCluster(cl, craft)
+        cl.legs[#cl.legs + 1] = craft
+        cl.hasCraft = true
+        if craft.time < cl.firstTime then cl.firstTime = craft.time end
+        if craft.time > cl.lastTime then cl.lastTime = craft.time end
+        if craft.itemID > 0 then
+            cl.craftOutputSet[craft.itemID] = true
+            cl.claimedOutputQty[craft.itemID] = (cl.claimedOutputQty[craft.itemID] or 0) + max(1, craft.qty)
+        end
+    end
+
+    local function buildSummary(cl)
+        local nMat, nCraft, nOut, nFee = 0, 0, 0, 0
+        local primaryLabel
+        for _, leg in ipairs(cl.legs) do
+            if leg.role == "mat_in" then
+                nMat = nMat + 1
+            elseif leg.role == "craft" then
+                nCraft = nCraft + 1
+                if not primaryLabel and leg.serviceSpell ~= "" then primaryLabel = leg.serviceSpell end
+            elseif leg.role == "output_out" then
+                nOut = nOut + 1
+            elseif leg.role == "fee" then
+                nFee = nFee + 1
+            end
+        end
+        if not primaryLabel then
+            for _, leg in ipairs(cl.legs) do
+                if leg.role == "output_out" and leg.itemID > 0 then
+                    primaryLabel = Model.ItemName(leg.itemID); break
+                end
+            end
+        end
+        if not primaryLabel then
+            for _, leg in ipairs(cl.legs) do
+                if leg.role == "craft" and leg.itemID > 0 then
+                    primaryLabel = Model.ItemName(leg.itemID); break
+                end
+            end
+        end
+        if not primaryLabel then
+            for _, leg in ipairs(cl.legs) do
+                if leg.role == "mat_in" and leg.itemID > 0 then
+                    primaryLabel = Model.ItemName(leg.itemID); break
+                end
+            end
+        end
+        local parts = {}
+        if nMat > 0 then parts[#parts + 1] = tostring(nMat) .. (nMat == 1 and " mat" or " mats") end
+        if nCraft > 0 then parts[#parts + 1] = tostring(nCraft) .. (nCraft == 1 and " craft" or " crafts") end
+        if nOut > 0 then parts[#parts + 1] = tostring(nOut) .. " out" end
+        if nFee > 0 then parts[#parts + 1] = nFee == 1 and "fee" or (tostring(nFee) .. " fees") end
+        local counts = tconcat(parts, ", ")
+        if primaryLabel and primaryLabel ~= "" then
+            return counts ~= "" and (primaryLabel .. " (" .. counts .. ")") or primaryLabel
+        end
+        return counts ~= "" and counts or "Service"
+    end
+
+    function Model.FindPendingServices(opts)
+        opts = opts or {}
+        local d = db()
+        local days = tonumber(opts.days) or 14
+        if days < 1 then days = 1 end
+        local now = tonumber(opts.now) or nowSec()
+        local toDay = opts.toDay or Store.DayKey(now)
+        local fromDay = opts.fromDay or Store.DayKey(now - (days - 1) * 86400)
+        local prunedBefore = d.prunedBefore
+        if type(prunedBefore) == "string" and prunedBefore ~= "" and fromDay < prunedBefore then
+            fromDay = prunedBefore
+        end
+
+        local ownByEcon = buildOwnCharsByEcon(d)
+        local groupsByCharCp = {}
+        local craftsByChar = {}
+
+        Store.IterDays(fromDay, toDay, function(day, list)
+            if type(prunedBefore) == "string" and prunedBefore ~= "" and day < prunedBefore then return end
+            for idx, r in ipairs(list) do
+                local extra = r.extra or {}
+                if not (type(extra.serviceGroup) == "string" and extra.serviceGroup ~= "") and extra.internal ~= true then
+                    if selectedChar(r.char, opts) and (not opts.econ or (r.econ or Store.DeriveEcon(r.char)) == opts.econ) then
+                        local rowEcon = r.econ or Store.DeriveEcon(r.char)
+                        registerOwnChar(ownByEcon, r.char, nil)
+                        local ownSet = ownByEcon[rowEcon]
+                        local eid = tostring(extra.eid or r.eid or (Store.EventID and Store.EventID(r, day, idx)) or (tostring(day) .. ":" .. tostring(idx)))
+                        local ts = tonumber(r.time) or 0
+                        local repOrder = tonumber(extra.replayOrder or r.replayOrder) or idx
+                        local itemID = tonumber(r.itemID) or 0
+                        local qty = tonumber(r.qty) or 0
+
+                        if r.type == "CRAFT" then
+                            local craftNormCp = Model.NormalizeCounterparty(extra.counterparty)
+                            local skipCraft = (craftNormCp ~= "" and (craftNormCp == "auction house" or (ownSet and ownSet[craftNormCp])))
+                            if not skipCraft then
+                                local reagents, reagentSet = parseReagents(extra)
+                                local cList = craftsByChar[r.char]
+                                if not cList then cList = {}; craftsByChar[r.char] = cList end
+                                cList[#cList + 1] = {
+                                    eid = eid,
+                                    role = "craft",
+                                    row = r,
+                                    extra = extra,
+                                    char = r.char,
+                                    econ = rowEcon,
+                                    time = ts,
+                                    replayOrder = repOrder,
+                                    itemID = itemID,
+                                    qty = qty,
+                                    normCp = craftNormCp,
+                                    serviceSpell = type(extra.serviceSpell) == "string" and extra.serviceSpell or "",
+                                    reagents = reagents,
+                                    reagentSet = reagentSet,
+                                }
+                            end
+                        else
+                            local role, channel, outputTotal0, isMailOut = classifyCounterpartyLeg(r, extra)
+                            if role then
+                                local rawCp = extra.counterparty or extra.buyer or extra.seller or ""
+                                local normCp = Model.NormalizeCounterparty(rawCp)
+                                if normCp ~= "" and normCp ~= "auction house" and not (ownSet and ownSet[normCp]) then
+                                    local gk = tostring(r.char) .. "\0" .. normCp
+                                    local grp = groupsByCharCp[gk]
+                                    if not grp then
+                                        grp = { char = r.char, econ = rowEcon, normCp = normCp, legs = {} }
+                                        groupsByCharCp[gk] = grp
+                                    end
+                                    local displayCp = (type(rawCp) == "string" and rawCp:match("^%s*(.-)%s*$")) or normCp
+                                    grp.legs[#grp.legs + 1] = {
+                                        eid = eid,
+                                        role = role,
+                                        channel = channel,
+                                        outputTotal0 = outputTotal0,
+                                        isMailOut = isMailOut,
+                                        row = r,
+                                        extra = extra,
+                                        char = r.char,
+                                        econ = rowEcon,
+                                        time = ts,
+                                        replayOrder = repOrder,
+                                        itemID = itemID,
+                                        qty = qty,
+                                        displayCp = displayCp,
+                                    }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+
+        local clustersByChar = {}
+        local allClusters = {}
+
+        for _, grp in pairs(groupsByCharCp) do
+            tsort(grp.legs, compareLegs)
+            local cur = nil
+            local function startCluster(leg)
+                local cl = {
+                    char = grp.char,
+                    econ = grp.econ,
+                    normCp = grp.normCp,
+                    displayCp = leg.displayCp,
+                    legs = {},
+                    firstTime = leg.time,
+                    lastTime = leg.time,
+                    lastMatInTime = nil,
+                    hasMailOrCod = (leg.channel == "mail"),
+                    hasMatIn = false,
+                    hasCraft = false,
+                    hasOutputOut = false,
+                    hasFee = false,
+                    outputTotal0 = false,
+                    isMailOut = false,
+                    matInItemSet = {},
+                    outputItemSet = {},
+                    outputItemQty = {},
+                    claimedOutputQty = {},
+                    craftOutputSet = {},
+                }
+                allClusters[#allClusters + 1] = cl
+                local clist = clustersByChar[grp.char]
+                if not clist then clist = {}; clustersByChar[grp.char] = clist end
+                clist[#clist + 1] = cl
+                return cl
+            end
+            local function addLegToCluster(cl, leg)
+                cl.legs[#cl.legs + 1] = leg
+                if leg.time < cl.firstTime then cl.firstTime = leg.time end
+                if leg.time > cl.lastTime then cl.lastTime = leg.time end
+                if leg.channel == "mail" then cl.hasMailOrCod = true end
+                if leg.role == "mat_in" then
+                    cl.hasMatIn = true
+                    if not cl.lastMatInTime or leg.time > cl.lastMatInTime then cl.lastMatInTime = leg.time end
+                    if leg.itemID > 0 then cl.matInItemSet[leg.itemID] = true end
+                elseif leg.role == "output_out" then
+                    cl.hasOutputOut = true
+                    if leg.outputTotal0 then cl.outputTotal0 = true end
+                    if leg.isMailOut then cl.isMailOut = true end
+                    if leg.itemID > 0 then
+                        cl.outputItemSet[leg.itemID] = true
+                        cl.outputItemQty[leg.itemID] = (cl.outputItemQty[leg.itemID] or 0) + max(1, leg.qty)
+                    end
+                elseif leg.role == "fee" then
+                    cl.hasFee = true
+                end
+            end
+
+            for _, leg in ipairs(grp.legs) do
+                if not cur then
+                    cur = startCluster(leg)
+                    addLegToCluster(cur, leg)
+                else
+                    local gap = leg.time - cur.lastTime
+                    local usesMail = cur.hasMailOrCod or (leg.channel == "mail")
+                    local maxGap = usesMail and (14 * 86400) or 1800
+                    if gap > maxGap then
+                        cur = startCluster(leg)
+                    end
+                    addLegToCluster(cur, leg)
+                end
+            end
+        end
+
+        local claimedCraft = {}
+        for char, crafts in pairs(craftsByChar) do
+            local clist = clustersByChar[char]
+            if clist and #clist > 0 then
+                tsort(crafts, compareLegs)
+                local pairsPass1 = {}
+                for _, craft in ipairs(crafts) do
+                    for _, cl in ipairs(clist) do
+                        local p = scoreCraftCluster(craft, cl, false)
+                        if p then pairsPass1[#pairsPass1 + 1] = p end
+                    end
+                end
+                tsort(pairsPass1, comparePairs)
+                for _, p in ipairs(pairsPass1) do
+                    if not claimedCraft[p.craft.eid] then
+                        local cl = p.cluster
+                        local needsFill = true
+                        if p.outputMatch and p.craft.itemID > 0 then
+                            local needQty = cl.outputItemQty[p.craft.itemID] or 1
+                            local haveQty = cl.claimedOutputQty[p.craft.itemID] or 0
+                            if haveQty >= needQty then needsFill = false end
+                        end
+                        if needsFill then
+                            claimedCraft[p.craft.eid] = true
+                            attachCraftToCluster(cl, p.craft)
+                        end
+                    end
+                end
+
+                local maxRounds = #crafts
+                for _ = 1, maxRounds do
+                    local pairsPass2 = {}
+                    for _, craft in ipairs(crafts) do
+                        if not claimedCraft[craft.eid] then
+                            for _, cl in ipairs(clist) do
+                                local p = scoreCraftCluster(craft, cl, true)
+                                if p then pairsPass2[#pairsPass2 + 1] = p end
+                            end
+                        end
+                    end
+                    if #pairsPass2 == 0 then break end
+                    tsort(pairsPass2, comparePairs)
+                    local attachedAny = false
+                    for _, p in ipairs(pairsPass2) do
+                        if not claimedCraft[p.craft.eid] then
+                            claimedCraft[p.craft.eid] = true
+                            attachCraftToCluster(p.cluster, p.craft)
+                            attachedAny = true
+                            break
+                        end
+                    end
+                    if not attachedAny then break end
+                end
+            end
+        end
+
+        local dismissed = d.stats and d.stats.dismissedServices
+        local candidates = {}
+
+        for _, cl in ipairs(allClusters) do
+            local valid = (#cl.legs >= 2) and (
+                (cl.hasMatIn and (cl.hasCraft or cl.hasOutputOut or cl.hasFee))
+                or (cl.hasCraft and (cl.hasOutputOut or cl.hasFee))
+                or (cl.hasOutputOut and (cl.outputTotal0 or cl.isMailOut) and cl.hasFee)
+            )
+            if valid then
+                tsort(cl.legs, compareLegs)
+                local eids = {}
+                for i, leg in ipairs(cl.legs) do eids[i] = leg.eid end
+                tsort(eids)
+                local sig = tconcat(eids, ",")
+                if not (dismissed and dismissed[sig]) then
+                    local custody = {}
+                    local feeCopper = 0
+                    local ownCogsCopper = 0
+                    for _, leg in ipairs(cl.legs) do
+                        if leg.role == "mat_in" and leg.itemID > 0 and leg.qty > 0 then
+                            custody[leg.itemID] = (custody[leg.itemID] or 0) + leg.qty
+                        end
+                    end
+                    local entries = {}
+                    for _, leg in ipairs(cl.legs) do
+                        local r = leg.row
+                        local rowTotal = tonumber(r.total) or 0
+                        if leg.role == "fee" then
+                            if rowTotal > 0 then feeCopper = feeCopper + rowTotal end
+                        elseif leg.role == "output_out" then
+                            if (r.type == "COD_SELL" or r.type == "TRADE_SELL") and rowTotal > 0 then
+                                feeCopper = feeCopper + rowTotal
+                            end
+                            if leg.itemID > 0 and leg.qty > 0 then
+                                local avail = custody[leg.itemID] or 0
+                                local used = min(avail, leg.qty)
+                                if used > 0 then custody[leg.itemID] = avail - used end
+                                local rem = leg.qty - used
+                                if rem > 0 then
+                                    local bQty, bAvg = Store.Basis(cl.econ, leg.itemID)
+                                    local unit = (bQty > 0 and bAvg > 0) and bAvg or (Store.EstimateCraftOrMarketCost and Store.EstimateCraftOrMarketCost(leg.itemID) or 0)
+                                    local excess = floor(rem * unit + 0.5)
+                                    if excess == 0 and (tonumber(r.cogs) or 0) > 0 then
+                                        excess = floor((tonumber(r.cogs) or 0) + 0.5)
+                                    end
+                                    ownCogsCopper = ownCogsCopper + excess
+                                end
+                            end
+                        elseif leg.role == "craft" then
+                            local expensed = cl.hasOutputOut or (leg.itemID <= 0)
+                            local craftOwn = 0
+                            if #leg.reagents > 0 then
+                                local ownReagents = {}
+                                local usedAnyCustody = false
+                                for _, rg in ipairs(leg.reagents) do
+                                    local avail = custody[rg.itemID] or 0
+                                    local used = min(avail, rg.qty)
+                                    if used > 0 then
+                                        custody[rg.itemID] = avail - used
+                                        usedAnyCustody = true
+                                    end
+                                    local rem = rg.qty - used
+                                    if rem > 0 then
+                                        ownReagents[#ownReagents + 1] = { itemID = rg.itemID, qty = rem }
+                                    end
+                                end
+                                if #ownReagents > 0 then
+                                    local rawCogs = tonumber(r.cogs) or 0
+                                    if not usedAnyCustody and rawCogs > 0 then
+                                        craftOwn = floor(rawCogs + 0.5)
+                                    else
+                                        local est = 0
+                                        for _, rg in ipairs(ownReagents) do
+                                            local bQty, bAvg = Store.Basis(cl.econ, rg.itemID)
+                                            local unit = (bQty > 0 and bAvg > 0) and bAvg or (Store.EstimateCraftOrMarketCost and Store.EstimateCraftOrMarketCost(rg.itemID) or 0)
+                                            est = est + floor(rg.qty * unit + 0.5)
+                                        end
+                                        if est == 0 and rawCogs > 0 then est = floor(rawCogs + 0.5) end
+                                        craftOwn = est
+                                    end
+                                end
+                            else
+                                local rawCogs = tonumber(r.cogs) or tonumber(leg.extra and leg.extra.reagentCost) or 0
+                                if rawCogs > 0 then craftOwn = floor(rawCogs + 0.5) end
+                            end
+                            if expensed then
+                                ownCogsCopper = ownCogsCopper + craftOwn
+                                if leg.itemID > 0 then
+                                    custody[leg.itemID] = (custody[leg.itemID] or 0) + max(1, leg.qty)
+                                end
+                            end
+                        end
+                        entries[#entries + 1] = {
+                            eid = leg.eid,
+                            role = leg.role,
+                            row = r,
+                            type = r.type,
+                            itemID = leg.itemID,
+                            qty = leg.qty,
+                            total = rowTotal,
+                            time = leg.time,
+                        }
+                    end
+
+                    local latestTime = cl.lastTime
+                    candidates[#candidates + 1] = {
+                        sig = sig,
+                        char = cl.char,
+                        charShort = Model.CharShort(cl.char),
+                        econ = cl.econ,
+                        counterparty = cl.displayCp,
+                        normCounterparty = cl.normCp,
+                        firstTime = cl.firstTime,
+                        latestTime = latestTime,
+                        lastTime = latestTime,
+                        channel = cl.hasMailOrCod and "Mail" or "Trade",
+                        feeCopper = feeCopper,
+                        ownCogsCopper = ownCogsCopper,
+                        netProfitCopper = feeCopper - ownCogsCopper,
+                        summary = buildSummary(cl),
+                        entries = entries,
+                        legs = entries,
+                    }
+                end
+            end
+        end
+
+        tsort(candidates, function(a, b)
+            if a.latestTime ~= b.latestTime then return a.latestTime > b.latestTime end
+            return a.sig < b.sig
+        end)
+        return candidates
+    end
 end
 Model.GetAccountingPrice=Model.GetPriceSource
 ns.GetPriceSource=Model.GetPriceSource; ns.GetItemStats=Model.GetItemStats; ns.GetItemDetail=Model.GetItemDetail; ns.GetInventoryMatrix=Model.GetInventoryMatrix; ns.GetSaleHint=Model.GetSaleHint

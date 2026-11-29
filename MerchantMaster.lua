@@ -2932,11 +2932,61 @@ do
 				width = opts.width,
 				height = opts.height,
 				name = opts.name,
+				label = opts.label,
+				tooltip = opts.tooltip,
 				tooltipAnchor = "ANCHOR_BOTTOMLEFT",
 			})
 			if ok and res then
 				res.surface = res.surface or res.plate
 				res.glyphHost = res.glyphHost or res.glyph
+				if kind == "opacity" and res.glyph and res.glyph.GetObjectType and res.glyph:GetObjectType() == "Texture" then
+					local curTex = res.glyph.GetTexture and res.glyph:GetTexture()
+					if type(curTex) == "string" and curTex:find("icon_close", 1, true) then
+						res.glyph:Hide()
+						local gf = CreateFrame("Frame", nil, res)
+						gf:SetSize(10, 10)
+						gf:SetPoint("CENTER", res, "CENTER", 0, 0)
+						gf:EnableMouse(false)
+						local topB = gf:CreateTexture(nil, "OVERLAY", nil, 2)
+						topB:SetSize(10, 1.5); topB:SetPoint("TOPLEFT", 0, 0)
+						local botB = gf:CreateTexture(nil, "OVERLAY", nil, 2)
+						botB:SetSize(10, 1.5); botB:SetPoint("BOTTOMLEFT", 0, 0)
+						local lefB = gf:CreateTexture(nil, "OVERLAY", nil, 2)
+						lefB:SetSize(1.5, 10); lefB:SetPoint("TOPLEFT", 0, 0)
+						local rigB = gf:CreateTexture(nil, "OVERLAY", nil, 2)
+						rigB:SetSize(1.5, 10); rigB:SetPoint("TOPRIGHT", 0, 0)
+						local halfL = gf:CreateTexture(nil, "OVERLAY", nil, 2)
+						halfL:SetSize(4, 7); halfL:SetPoint("TOPLEFT", 1.5, -1.5)
+						local halfR = gf:CreateTexture(nil, "OVERLAY", nil, 2)
+						halfR:SetSize(3.5, 7); halfR:SetPoint("TOPRIGHT", -1.5, -1.5)
+						local parts = { topB, botB, lefB, rigB, halfL }
+						res._opacityFallbackParts = parts
+						res._opacityFallbackHalf = halfR
+						res.glyph = gf
+						res.glyphHost = gf
+						res._mmPressTarget = gf
+						local origUpdate = res.UpdateTheme
+						local function paintFallbackGlyph(inkCol)
+							local pal = (T and T.GetActivePalette and T.GetActivePalette()) or (T and T.PALETTE) or {}
+							local gc = inkCol or pal.text or { 1, 1, 1, 1 }
+							for _, part in ipairs(parts) do
+								if part.SetColorTexture then part:SetColorTexture(gc[1], gc[2], gc[3], gc[4] or 1) end
+							end
+							if halfR.SetColorTexture then
+								halfR:SetColorTexture(gc[1], gc[2], gc[3], (gc[4] or 1) * 0.30)
+							end
+						end
+						function res:UpdateTheme()
+							if origUpdate then origUpdate(self) end
+							paintFallbackGlyph()
+						end
+						function res:PaintControl(_, _, inkCol)
+							if origUpdate then origUpdate(self) end
+							paintFallbackGlyph(inkCol)
+						end
+						paintFallbackGlyph()
+					end
+				end
 				if not res.PaintControl then
 					function res:PaintControl()
 						if self.UpdateTheme then self:UpdateTheme() end
@@ -2998,6 +3048,21 @@ do
 				bar:SetPoint("CENTER", glyphHost, "CENTER", 0, -1)
 				bar:SetColorTexture(1, 1, 1, 1)
 				b._glyphParts[1] = bar
+			elseif kind == "opacity" then
+				local topB = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
+				topB:SetSize(10, 1.5); topB:SetPoint("TOP", glyphHost, "CENTER", 0, 5)
+				local botB = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
+				botB:SetSize(10, 1.5); botB:SetPoint("BOTTOM", glyphHost, "CENTER", 0, -5)
+				local lefB = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
+				lefB:SetSize(1.5, 10); lefB:SetPoint("LEFT", glyphHost, "CENTER", -5, 0)
+				local rigB = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
+				rigB:SetSize(1.5, 10); rigB:SetPoint("RIGHT", glyphHost, "CENTER", 5, 0)
+				local halfL = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
+				halfL:SetSize(4, 7); halfL:SetPoint("LEFT", glyphHost, "CENTER", -3.5, 0)
+				local halfR = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
+				halfR:SetSize(3.5, 7); halfR:SetPoint("RIGHT", glyphHost, "CENTER", 3.5, 0)
+				b._glyphParts = { topB, botB, lefB, rigB, halfL }
+				b._glyphHalfPart = halfR
 			else
 				-- Crisp 9x9 hollow vector frame (2px top title bar + 1px sides/bottom)
 				local topL = glyphHost:CreateTexture(nil, "OVERLAY", nil, 2)
@@ -3018,7 +3083,7 @@ do
 				hoverAlpha = (kind == "close") and 0.34 or 0.16,
 				hoverDur = 0.09,
 			})
-			local tipTitle = (kind == "close" and "Close") or (kind == "minimize" and "Minimize") or "Maximize / Restore"
+			local tipTitle = opts.tooltip or (kind == "close" and "Close") or (kind == "minimize" and "Minimize") or (kind == "opacity" and "Window Opacity") or "Maximize / Restore"
 			safeHook(b, "OnEnter", function(self)
 				if not GameTooltip then return end
 				GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
@@ -3040,6 +3105,9 @@ do
 					elseif part.SetColorTexture then
 						part:SetColorTexture(ic[1], ic[2], ic[3], ic[4] or 1)
 					end
+				end
+				if self._glyphHalfPart and self._glyphHalfPart.SetColorTexture then
+					self._glyphHalfPart:SetColorTexture(ic[1], ic[2], ic[3], (ic[4] or 1) * 0.30)
 				end
 			end
 		end
@@ -9752,10 +9820,14 @@ do
 		sb.activeBar = bar
 		sb:SetScript("OnClick", function(self)
 			if app.orderFlow and app.orderFlow.SetActiveStage then
+				local prevStage = app.orderFlow.GetActiveStage and app.orderFlow.GetActiveStage() or nil
 				cbScrollOffset = 0
 				app.orderFlow.SetActiveStage(self._stageKey)
 				if app.dockCartBuyerModal then app.dockCartBuyerModal() end
 				if cartBuyerModal.Render then cartBuyerModal.Render() end
+				if self._stageKey == "craft" and prevStage ~= "craft" and ns.Sounds and ns.Sounds.OnCraftTaskListOpen then
+					ns.Sounds.OnCraftTaskListOpen()
+				end
 			end
 		end)
 		cbStageBtns[meta.key] = sb
@@ -10569,10 +10641,14 @@ do
 			return
 		end
 		if app.orderFlow and app.orderFlow.AdvanceToNextStage then
+			local prevStage = app.orderFlow.GetActiveStage and app.orderFlow.GetActiveStage() or nil
 			cbScrollOffset = 0
-			app.orderFlow.AdvanceToNextStage()
+			local nextStage = app.orderFlow.AdvanceToNextStage()
 			if app.dockCartBuyerModal then app.dockCartBuyerModal() end
 			if cartBuyerModal.Render then cartBuyerModal.Render() end
+			if nextStage == "craft" and prevStage ~= "craft" and ns.Sounds and ns.Sounds.OnCraftTaskListOpen then
+				ns.Sounds.OnCraftTaskListOpen()
+			end
 		end
 	end)
 	cbNextStageBtn:Hide()
@@ -13164,7 +13240,7 @@ do
 		end
 	end
 
-	function app.enterOrderFlowMode(initialStage)
+	function app.enterOrderFlowMode(initialStage, prevStageHint)
 		if initialStage == "sell" then
 			if ns.AHSellTab and atAH() and ns.AHSellTab.SelectTab then
 				return ns.AHSellTab.SelectTab()
@@ -13177,6 +13253,8 @@ do
 		if app.orderFlow.SyncLiveEnvironment then
 			app.orderFlow.SyncLiveEnvironment()
 		end
+		local wasShownForSound = (cartBuyerModal and cartBuyerModal:IsShown()) == true
+		local prevStageForSound = prevStageHint or (app.orderFlow.GetActiveStage and app.orderFlow.GetActiveStage()) or nil
 		if initialStage and app.orderFlow.SetActiveStage then
 			app.orderFlow.SetActiveStage(initialStage)
 		end
@@ -13234,6 +13312,10 @@ do
 		elseif stKey == "craft" and app.orderFlow.OnTradeSkillShow then
 			local pk = app.orderFlow.GetOpenProfession and app.orderFlow.GetOpenProfession()
 			if pk then app.orderFlow.OnTradeSkillShow() end
+		end
+		if stKey == "craft" and (not wasShownForSound or prevStageForSound ~= "craft")
+			and ns.Sounds and ns.Sounds.OnCraftTaskListOpen then
+			ns.Sounds.OnCraftTaskListOpen()
 		end
 		return true
 	end
@@ -20727,6 +20809,7 @@ function app.setMinimized(minState, skipRefresh)
 		end
 		app._minimized = true
 		ns.Theme.CloseDropDown()
+		if app.ui.opacityControl and app.ui.opacityControl.Hide then app.ui.opacityControl:Hide() end
 		if app.ui.sidebarOptionsHost then app.ui.sidebarOptionsHost:Hide() end
 		if winChrome and winChrome.window and winChrome.window.SetCompact then
 			winChrome.window:SetCompact(true)
@@ -21087,11 +21170,16 @@ do
 		end
 	end
 	local controls = CreateFrame("Frame", nil, rightPane)
-	controls:SetSize(86, 36)
+	controls:SetSize(116, 36)
 	controls:SetPoint("TOPRIGHT", headerFrame, "TOPRIGHT", -42, -9)
 	controls:Hide()
 	app.ui.skinControls = controls
 	for i, spec in ipairs({
+		{ key = "opacity", label = "Window Opacity", tooltip = "Window Opacity", click = function()
+			if app.ui.opacityControl and app.ui.opacityControl.Toggle then
+				app.ui.opacityControl:Toggle()
+			end
+		end },
 		{ key = "minimize", click = function() app.setMinimized(not app._minimized) end },
 		{ key = "maximize", click = function()
 			if app._minimized then app.setMinimized(false, true) end
@@ -21101,12 +21189,22 @@ do
 		end },
 		{ key = "close", click = function() panel:Hide() end },
 	}) do
-		local b = ns._mmHostAnim.CreateWindowControlButton(controls, spec.key, spec.click, { size = 26 })
+		local b = ns._mmHostAnim.CreateWindowControlButton(controls, spec.key, spec.click, {
+			size = 26,
+			label = spec.label,
+			tooltip = spec.tooltip,
+		})
 		b:ClearAllPoints()
 		b:SetSize(26, 26)
 		b:SetPoint("LEFT", controls, "LEFT", (i - 1) * 30, 0)
 		perimeter(b, false)
 		controls[spec.key] = b
+	end
+	app.ui.topOpacityBtn = controls.opacity
+	if ns.Window and ns.Window.CreateOpacityControl then
+		app.ui.opacityControl = ns.Window.CreateOpacityControl(panel, controls.opacity, {
+			name = "MerchantMasterOpacityPopover",
+		})
 	end
 	local portrait = sidebar:CreateTexture(nil, "ARTWORK", nil, 3)
 	portrait:SetSize(34, 34)
@@ -21235,11 +21333,16 @@ do
 		if on then
 			local ctrlFill = pal.toolbarBg or pal.cardAltBg or pal.winBg
 			controls:ClearAllPoints()
-			controls:SetSize(86, 36)
+			controls:SetSize(116, 36)
 			controls:SetPoint("TOPRIGHT", headerFrame, "TOPRIGHT", -42, -9)
-			for _, ck in ipairs({ "minimize", "maximize", "close" }) do
+			for i, ck in ipairs({ "opacity", "minimize", "maximize", "close" }) do
 				local cb = controls[ck]
 				if cb then
+					if cb:GetParent() ~= controls then cb:SetParent(controls) end
+					cb:Show()
+					cb:ClearAllPoints()
+					cb:SetSize(26, 26)
+					cb:SetPoint("LEFT", controls, "LEFT", (i - 1) * 30, 0)
 					if cb.PaintControl then
 						cb:PaintControl(ctrlFill, pal.frameBorder, pal.text)
 					end
@@ -21271,8 +21374,24 @@ do
 				toolbar:SetPoint("TOPRIGHT", app.ui.topCartBtn, "TOPLEFT", -8, 8)
 			end
 		else
-			for _, ck in ipairs({ "minimize", "maximize", "close" }) do
-				if controls[ck] then perimeter(controls[ck], false) end
+			for _, ck in ipairs({ "opacity", "minimize", "maximize", "close" }) do
+				local cb = controls[ck]
+				if cb then
+					perimeter(cb, false)
+					if ck == "opacity" then
+						if cb:GetParent() ~= rightPane then cb:SetParent(rightPane) end
+						cb:ClearAllPoints()
+						cb:SetSize(26, 26)
+						cb:SetPoint("TOPRIGHT", rightPane, "TOPRIGHT", -12, -23)
+						cb:SetShown(not isBags)
+						if cb.PaintControl then
+							cb:PaintControl(pal.pillTrack or pal.toolbarBg, pal.borderStrong or pal.border, pal.text)
+						end
+					else
+						if cb:GetParent() ~= controls then cb:SetParent(controls) end
+						cb:Hide()
+					end
+				end
 			end
 			app.ui.topTaskListBtn:SetSize(48, 48)
 			app.ui.topSendAuctionatorBtn:SetSize(48, 48)
@@ -21283,7 +21402,7 @@ do
 			end
 			if app.ui._updateTopTaskListBadge then app.ui._updateTopTaskListBadge() end
 			app.ui.topTaskListBtn:ClearAllPoints()
-			app.ui.topTaskListBtn:SetPoint("TOPRIGHT", rightPane, "TOPRIGHT", -12, -12)
+			app.ui.topTaskListBtn:SetPoint("TOPRIGHT", rightPane, "TOPRIGHT", -46, -12)
 			app.ui.topSendAuctionatorBtn:ClearAllPoints()
 			app.ui.topSendAuctionatorBtn:SetPoint("TOPRIGHT", app.ui.topTaskListBtn, "TOPLEFT", -6, 0)
 			app.ui.topCartBtn:ClearAllPoints()
@@ -21298,6 +21417,11 @@ do
 			else
 				toolbar:SetPoint("TOPRIGHT", app.ui.topCartBtn, "TOPLEFT", -8, 0)
 			end
+		end
+		if app.ui.opacityControl then
+			if app.ui.opacityControl.SetAnchor then app.ui.opacityControl:SetAnchor(controls.opacity) end
+			if app.ui.opacityControl.SyncTheme then app.ui.opacityControl:SyncTheme() end
+			if isBags and app.ui.opacityControl.Hide then app.ui.opacityControl:Hide() end
 		end
 		if app.ui._paintTopRightControls then app.ui._paintTopRightControls() end
 		viewTitleFs:SetShown(not on)
@@ -24033,7 +24157,7 @@ do
 	checks[10]:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:AddLine("Master Sound Toggle", 1, 0.82, 0)
-		GameTooltip:AddLine("Turns all MerchantMaster race voice lines and UI sounds on or off. Open Console -> Sounds (/mm sounds) to choose race alignment, gender, and the rare Goblin Easter egg.", 1, 1, 1, true)
+		GameTooltip:AddLine("Turns all MerchantMaster race voice lines and UI sounds on or off. Open Console -> Sounds (/mm sounds) to choose race alignment, gender, and sound channel.", 1, 1, 1, true)
 		GameTooltip:Show()
 	end)
 	checks[10]:SetScript("OnLeave", GameTooltip_Hide)
@@ -24922,6 +25046,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 				end
 				MerchantMasterDB.window.widthVersion = 2
 			end
+			if ns.Window and ns.Window.ApplyOpacity and ns.Window.GetSavedOpacity then
+				ns.Window.ApplyOpacity(panel, ns.Window.GetSavedOpacity(), false)
+			end
+			if app.ui.opacityControl and app.ui.opacityControl.RefreshValue then
+				app.ui.opacityControl:RefreshValue()
+			end
 			MerchantMasterDB.itemIDs = MerchantMasterDB.itemIDs or {}
 			MerchantMasterDB.knownSpells = MerchantMasterDB.knownSpells or {}
 			MerchantMasterDB.learnedSchematics = MerchantMasterDB.learnedSchematics or {}
@@ -25228,11 +25358,19 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		end
 		if app.orderFlow then
 			if event == "TRADE_SKILL_SHOW" and app.orderFlow.OnTradeSkillShow then
+				local prevStage = app.orderFlow.GetActiveStage and app.orderFlow.GetActiveStage() or nil
 				app.orderFlow.OnTradeSkillShow()
 				syncOrderFlowDockAndRender()
+				if isOrderFlowVisible() and prevStage ~= "craft" and app.orderFlow.GetActiveStage and app.orderFlow.GetActiveStage() == "craft" and ns.Sounds and ns.Sounds.OnCraftTaskListOpen then
+					ns.Sounds.OnCraftTaskListOpen()
+				end
 			elseif event == "CRAFT_SHOW" and app.orderFlow.OnCraftShow then
+				local prevStage = app.orderFlow.GetActiveStage and app.orderFlow.GetActiveStage() or nil
 				app.orderFlow.OnCraftShow()
 				syncOrderFlowDockAndRender()
+				if isOrderFlowVisible() and prevStage ~= "craft" and app.orderFlow.GetActiveStage and app.orderFlow.GetActiveStage() == "craft" and ns.Sounds and ns.Sounds.OnCraftTaskListOpen then
+					ns.Sounds.OnCraftTaskListOpen()
+				end
 			elseif isOrderFlowVisible() and (event == "TRADE_SKILL_UPDATE" or event == "TRADE_SKILL_LIST_UPDATE" or event == "TRADE_SKILL_DATA_SOURCE_CHANGED" or event == "CRAFT_UPDATE") and app.orderFlow.OnTradeSkillUpdate then
 				app.orderFlow.OnTradeSkillUpdate()
 			end

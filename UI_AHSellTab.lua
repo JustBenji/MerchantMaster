@@ -47,6 +47,99 @@ local function isLightTheme()
 	return ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() == "light"
 end
 
+local function getGoblinSkinAsset(name)
+	if ns.Theme and type(ns.Theme.GetSkinAsset) == "function" then
+		return ns.Theme.GetSkinAsset("goblin", name)
+	end
+	return "Interface\\AddOns\\MerchantMaster\\Assets\\skins\\goblin\\" .. tostring(name)
+end
+
+local function applyVerticalGradient(tex, topCol, botCol)
+	if not (tex and topCol and botCol) then return end
+	if ns.Theme and type(ns.Theme.SetGradientFill) == "function" then
+		local ok = pcall(ns.Theme.SetGradientFill, tex, "VERTICAL", topCol, botCol)
+		if ok then return end
+	end
+	if tex.SetColorTexture then
+		tex:SetColorTexture(
+			((topCol[1] or 0) + (botCol[1] or 0)) * 0.5,
+			((topCol[2] or 0) + (botCol[2] or 0)) * 0.5,
+			((topCol[3] or 0) + (botCol[3] or 0)) * 0.5,
+			((topCol[4] or 1) + (botCol[4] or 1)) * 0.5
+		)
+	end
+end
+
+local function decorateObsidianWell(frame, kind, cornerSize)
+	if not frame then return end
+	local depthTex = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
+	depthTex:SetPoint("TOPLEFT", frame, "TOPLEFT", 2, -2)
+	depthTex:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2, 2)
+	frame.wellDepthTex = depthTex
+
+	local marbleTex = frame:CreateTexture(nil, "BACKGROUND", nil, 2)
+	marbleTex:SetPoint("TOPLEFT", frame, "TOPLEFT", 2, -2)
+	marbleTex:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2, 2)
+	if marbleTex.SetTexture then
+		pcall(marbleTex.SetTexture, marbleTex, "Interface\\FrameGeneral\\UI-Background-Marble", "REPEAT", "REPEAT")
+	end
+	if marbleTex.SetHorizTile then pcall(marbleTex.SetHorizTile, marbleTex, true) end
+	if marbleTex.SetVertTile then pcall(marbleTex.SetVertTile, marbleTex, true) end
+	marbleTex:SetVertexColor(0.22, 0.22, 0.24, 0.34)
+	frame.wellMarbleTex = marbleTex
+
+	frame.innerRim = ns.Theme.NineApple(frame, kind or "glass_r8", false,
+		{ 0.267, 0.278, 0.302, 0.60 },
+		{ layer = "BORDER", strokeLayer = "BORDER", sub = 2, inset = 1, cornerSize = math.max(3, (cornerSize or 8) - 1), noSpecular = true })
+end
+
+local WELL_GRAD_TOP = { 0.068, 0.070, 0.076, 0.44 }
+local WELL_GRAD_BOT = { 0.022, 0.023, 0.026, 0.70 }
+local SUMMARY_BRONZE_TOP = { 0.220, 0.152, 0.060, 0.54 }
+local SUMMARY_BRONZE_BOT = { 0.105, 0.072, 0.028, 0.50 }
+local HDR_METAL_TOP = { 0.165, 0.180, 0.212, 0.96 }
+local HDR_METAL_BOT = { 0.106, 0.118, 0.141, 0.96 }
+local DEPTH_DARK_BASE = { 0.96, 0.78, 0.34, 1 }
+local DEPTH_DARK_OWN = { 0.24, 0.92, 0.54, 1 }
+
+local function clearObsidianWell(frame)
+	if not frame then return end
+	frame._obsWellKey = nil
+	if frame.wellDepthTex then frame.wellDepthTex:Hide() end
+	if frame.wellMarbleTex then frame.wellMarbleTex:Hide() end
+	if frame.innerRim then frame.innerRim:SetShown(false) end
+end
+
+local function paintObsidianWell(frame, isLight, outerStroke, rimAlpha)
+	if not frame then return end
+	local rAlpha = rimAlpha or 0.60
+	local key = isLight and "L" or ("D:" .. tostring(rAlpha))
+	if frame._obsWellKey ~= key then
+		frame._obsWellKey = key
+		if isLight then
+			if frame.wellDepthTex then frame.wellDepthTex:Hide() end
+			if frame.wellMarbleTex then frame.wellMarbleTex:Hide() end
+			if frame.innerRim then frame.innerRim:SetShown(false) end
+		else
+			if frame.wellDepthTex then
+				applyVerticalGradient(frame.wellDepthTex, WELL_GRAD_TOP, WELL_GRAD_BOT)
+				frame.wellDepthTex:Show()
+			end
+			if frame.wellMarbleTex then
+				frame.wellMarbleTex:SetVertexColor(0.22, 0.22, 0.24, 0.34)
+				frame.wellMarbleTex:Show()
+			end
+			if frame.innerRim then
+				frame.innerRim:SetStroke(0.267, 0.278, 0.302, rAlpha)
+				frame.innerRim:SetShown(true)
+			end
+		end
+	end
+	if (not isLight) and frame.plate and outerStroke then
+		frame.plate:SetStroke(outerStroke[1], outerStroke[2], outerStroke[3], outerStroke[4] or 0.80)
+	end
+end
+
 local function palHex(key, fb)
 	local p = getPal()
 	return "|cff" .. tostring((p and p[key]) or fb or "ffffff")
@@ -151,11 +244,7 @@ local function formatUnitSummaryText(effUnit)
 	if not effUnit or effUnit <= 0 then
 		return palHex("hexMuted", "98989d") .. "-|r"
 	end
-	local netUnit = math.floor(effUnit * 0.95)
 	return formatSellCoinMoney(effUnit)
-		.. palHex("hexMuted", "98989d") .. " (Net |r"
-		.. formatSellCoinMoney(netUnit)
-		.. palHex("hexMuted", "98989d") .. ")|r"
 end
 
 local function setBtnLabelPressed(btn, down)
@@ -227,6 +316,7 @@ local function makeFramedBtn(parent, w, h, label, fontSize, opts)
 	opts = opts or {}
 	local b = CreateFrame("Button", opts.name, parent)
 	b:SetSize(w, h)
+	if b.SetPushedTextOffset then b:SetPushedTextOffset(0, 0) end
 	b._enabled = true
 	b._hovered = false
 	b._pressed = false
@@ -236,9 +326,17 @@ local function makeFramedBtn(parent, w, h, label, fontSize, opts)
 	b._labelDown = false
 	b._label = tostring(label or "")
 	b.plate = ns.Theme.NineApple(b, "glass_r8",
-		{ 0.06, 0.18, 0.12, 0.92 },
-		{ 0.83, 0.64, 0.24, 0.78 },
+		{ 0.062, 0.066, 0.074, 0.92 },
+		{ 0.725, 0.541, 0.180, 0.78 },
 		{ layer = "BACKGROUND", sub = 0, cornerSize = math.min(8, math.floor(h * 0.4)), noSpecular = true })
+
+	if opts.useSkinArt then
+		local skinArt = b:CreateTexture(nil, "ARTWORK", nil, 0)
+		skinArt:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1)
+		skinArt:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -1, 1)
+		skinArt:Hide()
+		b.skinArt = skinArt
+	end
 
 	local hoverTex = b:CreateTexture(nil, "OVERLAY", nil, 1)
 	hoverTex:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1)
@@ -267,8 +365,8 @@ local function makeFramedBtn(parent, w, h, label, fontSize, opts)
 	local origEnable, origDisable = b.Enable, b.Disable
 	local function applyStyle(self)
 		local en = (self._enabled ~= false)
-		local f = self._fill or { 0.06, 0.18, 0.12, 0.92 }
-		local s = self._stroke or { 0.83, 0.64, 0.24, 0.78 }
+		local f = self._fill or { 0.062, 0.066, 0.074, 0.92 }
+		local s = self._stroke or { 0.725, 0.541, 0.180, 0.78 }
 		local t = self._textCol or { 0.98, 0.96, 0.90, 1.0 }
 		if en then
 			self.plate:SetFill(f[1], f[2], f[3], f[4] or 0.92)
@@ -278,6 +376,16 @@ local function makeFramedBtn(parent, w, h, label, fontSize, opts)
 				self.plate:SetStroke(s[1], s[2], s[3], s[4] or 0.78)
 			end
 			fs:SetTextColor(t[1], t[2], t[3], t[4] or 1.0)
+			if self.skinArt then
+				if self._skinTexPath then
+					local st = self._skinTint or { 1.0, 1.0, 1.0, 0.92 }
+					self.skinArt:SetTexture(self._skinTexPath)
+					self.skinArt:SetVertexColor(st[1], st[2], st[3], st[4] or 0.92)
+					self.skinArt:Show()
+				else
+					self.skinArt:Hide()
+				end
+			end
 		else
 			self._hovered = false
 			self._pressed = false
@@ -289,6 +397,16 @@ local function makeFramedBtn(parent, w, h, label, fontSize, opts)
 			self.plate:SetFill(f[1] * 0.65, f[2] * 0.65, f[3] * 0.65, 0.60)
 			self.plate:SetStroke(s[1], s[2], s[3], 0.34)
 			fs:SetTextColor(t[1] * 0.72, t[2] * 0.72, t[3] * 0.72, 0.58)
+			if self.skinArt then
+				if self._skinTexPath then
+					local st = self._skinTint or { 1.0, 1.0, 1.0, 0.92 }
+					self.skinArt:SetTexture(self._skinTexPath)
+					self.skinArt:SetVertexColor(st[1] * 0.55, st[2] * 0.55, st[3] * 0.55, (st[4] or 0.92) * 0.55)
+					self.skinArt:Show()
+				else
+					self.skinArt:Hide()
+				end
+			end
 		end
 	end
 	b._pulseRestore = function()
@@ -318,10 +436,12 @@ local function makeFramedBtn(parent, w, h, label, fontSize, opts)
 			self._pulseRestore()
 		end
 	end
-	function b:PaintStyle(fill, stroke, textCol)
+	function b:PaintStyle(fill, stroke, textCol, skinTexPath, skinTint)
 		self._fill = fill
 		self._stroke = stroke
 		self._textCol = textCol
+		self._skinTexPath = skinTexPath
+		self._skinTint = skinTint
 		applyStyle(self)
 	end
 	function b:SetEnabled(en)
@@ -929,9 +1049,31 @@ local function isWidgetFrame(f)
 	return ((f.IsObjectType and f:IsObjectType("Frame")) or (f.GetObjectType and f:GetObjectType() == "Frame")) and true or false
 end
 
-local function getBagVisibleLayoutCount()
+local function getBagVisibleLayoutCount(startOff)
 	local gridH = (AHSellTab.sellBagGrid and AHSellTab.sellBagGrid.GetHeight and AHSellTab.sellBagGrid:GetHeight()) or 0
 	if gridH < 120 then gridH = BAG_VIEW_H end
+	local totalLay = #bagLayoutCache
+	if totalLay > 0 then
+		local totalH = 0
+		for idx = 1, totalLay do
+			totalH = totalH + ((bagLayoutCache[idx] and bagLayoutCache[idx].h) or BAG_TILE_ROW_H)
+		end
+		if totalH <= gridH then
+			return totalLay, gridH
+		end
+		local firstIdx = math.max(1, math.min(totalLay, (startOff or 0) + 1))
+		local usedH = 0
+		local fit = 0
+		for idx = firstIdx, totalLay do
+			local eh = (bagLayoutCache[idx] and bagLayoutCache[idx].h) or BAG_TILE_ROW_H
+			if usedH + eh > gridH then break end
+			usedH = usedH + eh
+			fit = fit + 1
+		end
+		if fit > 0 then
+			return fit, gridH
+		end
+	end
 	return math.max(4, math.floor(gridH / BAG_TILE_ROW_H)), gridH
 end
 
@@ -1007,12 +1149,16 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 	local lbl = AHSellTab.sellVendorLbl
 	local valFs = AHSellTab.sellVendorValFs
 	if not (row and lbl and valFs) then return end
+	local function paintNormalVendorRow()
+		if row.plate then
+			row.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
+			row.plate:SetStroke(isLight and 0.00 or 0.541, isLight and 0.00 or 0.451, isLight and 0.00 or 0.251, isLight and 0.18 or 0.74)
+		end
+		paintObsidianWell(row, isLight, nil, 0.54)
+	end
 	if not cur then
 		row._isBelowVendor = false
-		if row.plate then
-			row.plate:SetFill(isLight and 0.91 or 0.012, isLight and 0.93 or 0.016, isLight and 0.96 or 0.025, isLight and 0.95 or 0.94)
-			row.plate:SetStroke(isLight and 0.00 or 0.83, isLight and 0.00 or 0.64, isLight and 0.00 or 0.24, isLight and 0.18 or 0.42)
-		end
+		paintNormalVendorRow()
 		lbl:SetText(palHex("hexMuted", "98989d") .. "Vendor Value|r")
 		valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
 		return
@@ -1024,10 +1170,7 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 	end
 	if vUnit <= 0 then
 		row._isBelowVendor = false
-		if row.plate then
-			row.plate:SetFill(isLight and 0.91 or 0.012, isLight and 0.93 or 0.016, isLight and 0.96 or 0.025, isLight and 0.95 or 0.94)
-			row.plate:SetStroke(isLight and 0.00 or 0.83, isLight and 0.00 or 0.64, isLight and 0.00 or 0.24, isLight and 0.18 or 0.42)
-		end
+		paintNormalVendorRow()
 		lbl:SetText(palHex("hexMuted", "98989d") .. "Vendor Value|r")
 		valFs:SetText(palHex("hexMuted", "98989d") .. "No vendor|r")
 		return
@@ -1037,6 +1180,7 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 	local isBelowVendor = (eff > 0 and netUnit < vUnit)
 	row._isBelowVendor = isBelowVendor
 	if isBelowVendor then
+		clearObsidianWell(row)
 		if row.plate then
 			if isLight then
 				row.plate:SetFill(0.98, 0.90, 0.86, 1.0)
@@ -1049,10 +1193,7 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 		lbl:SetText(palHex("hexDanger", "ff453a") .. "Vendor Value|r")
 		valFs:SetText(formatSellCoinMoney(vUnit) .. " " .. palHex("hexDanger", "ff453a") .. "(> AH Net!)|r")
 	else
-		if row.plate then
-			row.plate:SetFill(isLight and 0.91 or 0.012, isLight and 0.93 or 0.016, isLight and 0.96 or 0.025, isLight and 0.95 or 0.94)
-			row.plate:SetStroke(isLight and 0.00 or 0.83, isLight and 0.00 or 0.64, isLight and 0.00 or 0.24, isLight and 0.18 or 0.42)
-		end
+		paintNormalVendorRow()
 		lbl:SetText(palHex("hexMuted", "98989d") .. "Vendor Value|r")
 		valFs:SetText(formatSellCoinMoney(vUnit))
 	end
@@ -1071,11 +1212,13 @@ local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight)
 
 	if AHSellTab.sellDepRow and AHSellTab.sellDepRow.plate then
 		if lowMoney then
+			clearObsidianWell(AHSellTab.sellDepRow)
 			AHSellTab.sellDepRow.plate:SetFill(isLight and 0.98 or 0.30, isLight and 0.90 or 0.09, isLight and 0.86 or 0.06, isLight and 1.0 or 0.94)
 			AHSellTab.sellDepRow.plate:SetStroke(0.96, 0.36, 0.24, 0.90)
 		else
-			AHSellTab.sellDepRow.plate:SetFill(isLight and 0.91 or 0.012, isLight and 0.93 or 0.016, isLight and 0.96 or 0.025, isLight and 0.95 or 0.94)
-			AHSellTab.sellDepRow.plate:SetStroke(isLight and 0.00 or 0.94, isLight and 0.00 or 0.60, isLight and 0.00 or 0.16, isLight and 0.18 or 0.48)
+			AHSellTab.sellDepRow.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
+			AHSellTab.sellDepRow.plate:SetStroke(isLight and 0.00 or 0.725, isLight and 0.00 or 0.541, isLight and 0.00 or 0.180, isLight and 0.18 or 0.74)
+			paintObsidianWell(AHSellTab.sellDepRow, isLight, nil, 0.54)
 		end
 	end
 
@@ -1144,8 +1287,8 @@ local function buildUI()
 	topBar:SetPoint("TOPLEFT", tabFrame, "TOPLEFT", 10, -10)
 	topBar:SetPoint("TOPRIGHT", tabFrame, "TOPRIGHT", -10, -10)
 	topBar.plate = ns.Theme.NineApple(topBar, "glass_r10",
-		{ 0.022, 0.028, 0.040, 0.94 },
-		{ 0.83, 0.64, 0.24, 0.60 },
+		{ 0.020, 0.018, 0.016, 0.22 },
+		{ 0.725, 0.541, 0.180, 0.72 },
 		{ layer = "BACKGROUND", sub = 0, cornerSize = 8, noSpecular = true })
 	local topAccent = topBar:CreateTexture(nil, "ARTWORK", nil, 2)
 	topAccent:SetPoint("TOPLEFT", topBar, "TOPLEFT", 2, -1)
@@ -1185,14 +1328,15 @@ local function buildUI()
 		zone1:SetPoint("BOTTOMLEFT", topBar, "BOTTOMLEFT", 12, 10)
 		zone1:SetWidth(282)
 		zone1.plate = ns.Theme.NineApple(zone1, "glass_r8",
-			{ 0.012, 0.016, 0.025, 0.88 },
-			{ 0.83, 0.64, 0.24, 0.34 },
-			{ layer = "BACKGROUND", sub = 1, cornerSize = 8, noSpecular = true })
+			{ 0.045, 0.045, 0.048, 0.94 },
+			{ 0.725, 0.541, 0.180, 0.88 },
+			{ layer = "BACKGROUND", sub = 0, cornerSize = 8, noSpecular = true })
+		decorateObsidianWell(zone1, "glass_r8", 8)
 		AHSellTab.sellZone1 = zone1
 
 		local zone1EyebrowFs = zone1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		zone1EyebrowFs:SetPoint("TOPLEFT", zone1, "TOPLEFT", 2, -2)
-		zone1EyebrowFs:SetWidth(278)
+		zone1EyebrowFs:SetPoint("TOPLEFT", zone1, "TOPLEFT", 8, -6)
+		zone1EyebrowFs:SetWidth(266)
 		zone1EyebrowFs:SetHeight(14)
 		zone1EyebrowFs:SetJustifyH("LEFT")
 		zone1EyebrowFs:SetJustifyV("MIDDLE")
@@ -1203,22 +1347,32 @@ local function buildUI()
 
 		local iconDropBtn = CreateFrame("Button", nil, zone1)
 		iconDropBtn:SetSize(56, 56)
-		iconDropBtn:SetPoint("TOPLEFT", zone1, "TOPLEFT", 2, -22)
+		iconDropBtn:SetPoint("TOPLEFT", zone1, "TOPLEFT", 8, -26)
 		iconDropBtn._hovered = false
 		iconDropBtn._pressed = false
 		iconDropBtn._pressGen = 0
 		iconDropBtn._pressPending = 0
 		iconDropBtn._texInset = 5
 		iconDropBtn.plate = ns.Theme.NineApple(iconDropBtn, "glass_r8",
-			{ 0.02, 0.07, 0.05, 0.98 },
-			{ 0.83, 0.64, 0.24, 0.90 },
+			{ 0.045, 0.045, 0.048, 0.98 },
+			{ 0.725, 0.541, 0.180, 0.90 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 8, noSpecular = true })
-		local dropTex = iconDropBtn:CreateTexture(nil, "ARTWORK")
+		local dropTex = iconDropBtn:CreateTexture(nil, "ARTWORK", nil, 0)
 		dropTex:SetPoint("TOPLEFT", iconDropBtn, "TOPLEFT", 5, -5)
 		dropTex:SetPoint("BOTTOMRIGHT", iconDropBtn, "BOTTOMRIGHT", -5, 5)
 		dropTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 		dropTex:SetTexture(ns.QUESTION_ICON or "Interface\\Icons\\INV_Misc_QuestionMark")
 		iconDropBtn.tex = dropTex
+		local qualRing = ns.Theme.NineApple(iconDropBtn, "glass_r8", false,
+			{ 1.0, 1.0, 1.0, 0.0 },
+			{ layer = "ARTWORK", strokeLayer = "ARTWORK", sub = 1, inset = 5, cornerSize = 3, noSpecular = true })
+		qualRing:SetShown(false)
+		iconDropBtn.qualRing = qualRing
+		local socketTex = iconDropBtn:CreateTexture(nil, "ARTWORK", nil, 3)
+		socketTex:SetAllPoints(iconDropBtn)
+		socketTex:SetTexture(getGoblinSkinAsset("socket"))
+		socketTex:SetVertexColor(1.0, 1.0, 1.0, 1.0)
+		iconDropBtn.socketTex = socketTex
 		local dropHoverTex = iconDropBtn:CreateTexture(nil, "OVERLAY", nil, 1)
 		dropHoverTex:SetPoint("TOPLEFT", iconDropBtn, "TOPLEFT", 2, -2)
 		dropHoverTex:SetPoint("BOTTOMRIGHT", iconDropBtn, "BOTTOMRIGHT", -2, 2)
@@ -1259,8 +1413,8 @@ local function buildUI()
 		AHSellTab.iconDropBtn = iconDropBtn
 
 		local activeFs = zone1:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		activeFs:SetPoint("TOPLEFT", zone1, "TOPLEFT", 68, -22)
-		activeFs:SetWidth(212)
+		activeFs:SetPoint("TOPLEFT", zone1, "TOPLEFT", 72, -26)
+		activeFs:SetWidth(202)
 		activeFs:SetHeight(40)
 		activeFs:SetJustifyH("LEFT")
 		activeFs:SetJustifyV("TOP")
@@ -1269,8 +1423,8 @@ local function buildUI()
 		AHSellTab.activeFs = activeFs
 
 		local spotSubFs = zone1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		spotSubFs:SetPoint("TOPLEFT", zone1, "TOPLEFT", 2, -88)
-		spotSubFs:SetWidth(278)
+		spotSubFs:SetPoint("TOPLEFT", zone1, "TOPLEFT", 8, -92)
+		spotSubFs:SetWidth(266)
 		spotSubFs:SetHeight(16)
 		spotSubFs:SetJustifyH("LEFT")
 		spotSubFs:SetJustifyV("MIDDLE")
@@ -1280,7 +1434,7 @@ local function buildUI()
 
 		local spotMetaFs = zone1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		spotMetaFs:SetPoint("TOPLEFT", spotSubFs, "BOTTOMLEFT", 0, -4)
-		spotMetaFs:SetWidth(278)
+		spotMetaFs:SetWidth(266)
 		spotMetaFs:SetHeight(16)
 		spotMetaFs:SetJustifyH("LEFT")
 		spotMetaFs:SetJustifyV("MIDDLE")
@@ -1320,11 +1474,18 @@ local function buildUI()
 				local sl = of and of.GetState and of.GetState().stages.sell
 				local cur = sl and sl.items and sl.items[sl.activeIndex]
 				local slotCur = (cur and cur.status ~= "done" and (cur.remaining or 0) > 0) and cur or nil
+				local postedCleared = (slotCur == nil and cur ~= nil and cur.itemID ~= nil
+					and (cur.status == "done" or (cur.remaining or 0) <= 0))
 				GameTooltip:SetOwner(self, "ANCHOR_TOP")
 				if slotCur and slotCur.itemLink and GameTooltip.SetHyperlink then
 					pcall(GameTooltip.SetHyperlink, GameTooltip, slotCur.itemLink)
 				elseif slotCur and slotCur.itemID and slotCur.itemID > 0 and GameTooltip.SetItemByID then
 					pcall(GameTooltip.SetItemByID, GameTooltip, slotCur.itemID)
+				elseif postedCleared then
+					local cleanName = (of and of.FormatSellItemTitle and of.FormatSellItemTitle(cur)) or tostring(cur.name or "Item")
+					cleanName = tostring(cleanName):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+					GameTooltip:AddLine(cleanName, 0.56, 0.57, 0.60)
+					GameTooltip:AddLine("0 left in bags - drag or click an item from Bags to stage.", 0.72, 0.74, 0.78, true)
 				else
 					GameTooltip:AddLine("MM Sell Item Slot", 1.0, 0.85, 0.35)
 					GameTooltip:AddLine("Drag a bag item here to stage it for sale.", 0.90, 0.92, 0.94, true)
@@ -1493,8 +1654,8 @@ local function buildUI()
 		if box.SetTextInsets then box:SetTextInsets(5, 5, 0, 0) end
 		applySafeFont(box, 11, "semibold")
 		box.plate = ns.Theme.NineApple(box, "glass_r8",
-			{ 0.02, 0.07, 0.05, 0.96 },
-			{ 0.83, 0.64, 0.24, 0.80 },
+			{ 0.042, 0.042, 0.046, 0.95 },
+			{ 0.541, 0.451, 0.251, 0.82 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 5, noSpecular = true })
 		if box.SetTextColor then box:SetTextColor(1, 1, 1, 1) end
 		if box.SetScript then
@@ -1620,6 +1781,8 @@ local function buildUI()
 		priceGBox:SetPoint("LEFT", priceLbl, "RIGHT", 8, 0)
 		local pGTag = priceRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		pGTag:SetPoint("LEFT", priceGBox, "RIGHT", 3, 0)
+		pGTag:SetWidth(13)
+		pGTag:SetJustifyH("CENTER")
 		applySafeFont(pGTag, 10, "bold")
 		AHSellTab.sellPriceGBox = priceGBox
 		AHSellTab.sellPriceGTag = pGTag
@@ -1629,6 +1792,8 @@ local function buildUI()
 		priceSBox:SetPoint("LEFT", pGTag, "RIGHT", 6, 0)
 		local pSTag = priceRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		pSTag:SetPoint("LEFT", priceSBox, "RIGHT", 3, 0)
+		pSTag:SetWidth(13)
+		pSTag:SetJustifyH("CENTER")
 		applySafeFont(pSTag, 10, "bold")
 		AHSellTab.sellPriceSBox = priceSBox
 		AHSellTab.sellPriceSTag = pSTag
@@ -1639,6 +1804,8 @@ local function buildUI()
 		priceCBox:SetPoint("LEFT", pSTag, "RIGHT", 6, 0)
 		local pCTag = priceRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		pCTag:SetPoint("LEFT", priceCBox, "RIGHT", 3, 0)
+		pCTag:SetWidth(13)
+		pCTag:SetJustifyH("CENTER")
 		applySafeFont(pCTag, 10, "bold")
 		AHSellTab.sellPriceCBox = priceCBox
 		AHSellTab.sellPriceCTag = pCTag
@@ -1742,6 +1909,8 @@ local function buildUI()
 		bidGBox:SetPoint("LEFT", bidLbl, "RIGHT", 8, 0)
 		local bGTag = bidRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		bGTag:SetPoint("LEFT", bidGBox, "RIGHT", 3, 0)
+		bGTag:SetWidth(13)
+		bGTag:SetJustifyH("CENTER")
 		applySafeFont(bGTag, 10, "bold")
 		AHSellTab.sellBidGBox = bidGBox
 		AHSellTab.sellBidGTag = bGTag
@@ -1751,6 +1920,8 @@ local function buildUI()
 		bidSBox:SetPoint("LEFT", bGTag, "RIGHT", 6, 0)
 		local bSTag = bidRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		bSTag:SetPoint("LEFT", bidSBox, "RIGHT", 3, 0)
+		bSTag:SetWidth(13)
+		bSTag:SetJustifyH("CENTER")
 		applySafeFont(bSTag, 10, "bold")
 		AHSellTab.sellBidSBox = bidSBox
 		AHSellTab.sellBidSTag = bSTag
@@ -1760,6 +1931,8 @@ local function buildUI()
 		bidCBox:SetPoint("LEFT", bSTag, "RIGHT", 6, 0)
 		local bCTag = bidRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		bCTag:SetPoint("LEFT", bidCBox, "RIGHT", 3, 0)
+		bCTag:SetWidth(13)
+		bCTag:SetJustifyH("CENTER")
 		applySafeFont(bCTag, 10, "bold")
 		AHSellTab.sellBidCBox = bidCBox
 		AHSellTab.sellBidCTag = bCTag
@@ -1772,7 +1945,7 @@ local function buildUI()
 		AHSellTab.sellBidHintFs = bidHintFs
 
 		-- Row 5: Clean action bar (Post | Refresh | context-only Cancel) flush with Zone 2 left rail
-		local postBtn = makeFramedBtn(topBar, 148, 30, "Post", 11.5, { name = "MerchantMasterSellPostBtn" })
+		local postBtn = makeFramedBtn(topBar, 148, 30, "Post", 11.5, { name = "MerchantMasterSellPostBtn", useSkinArt = true })
 		postBtn:SetPoint("BOTTOMLEFT", form, "BOTTOMLEFT", 0, 2)
 		postBtn:SetScript("OnClick", function()
 			commitSellInputsAndClearFocus()
@@ -1824,9 +1997,10 @@ local function buildUI()
 		vendorRow:SetHeight(22)
 		if vendorRow.EnableMouse then vendorRow:EnableMouse(true) end
 		vendorRow.plate = ns.Theme.NineApple(vendorRow, "glass_r8",
-			{ 0.012, 0.016, 0.025, 0.94 },
-			{ 0.83, 0.64, 0.24, 0.42 },
+			{ 0.045, 0.045, 0.048, 0.94 },
+			{ 0.541, 0.451, 0.251, 0.74 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
+		decorateObsidianWell(vendorRow, "glass_r8", 6)
 		addTip(vendorRow, "Vendor Sell Value", "Per-item NPC vendor price. Highlights red/amber whenever selling to a vendor beats your 95% AH net after the 5% AH cut.")
 		AHSellTab.sellVendorRow = vendorRow
 
@@ -1891,9 +2065,10 @@ local function buildUI()
 		depRow:SetHeight(22)
 		if depRow.EnableMouse then depRow:EnableMouse(true) end
 		depRow.plate = ns.Theme.NineApple(depRow, "glass_r8",
-			{ 0.012, 0.016, 0.025, 0.94 },
-			{ 0.94, 0.60, 0.16, 0.48 },
+			{ 0.045, 0.045, 0.048, 0.94 },
+			{ 0.725, 0.541, 0.180, 0.74 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
+		decorateObsidianWell(depRow, "glass_r8", 6)
 		addTip(depRow, "Auction Deposit", "Upfront deposit held while your auction is active. Refunded when sold; forfeited if canceled or expired.")
 		AHSellTab.sellDepRow = depRow
 
@@ -1924,16 +2099,26 @@ local function buildUI()
 		summaryCard:SetHeight(78)
 		if summaryCard.EnableMouse then summaryCard:EnableMouse(true) end
 		summaryCard.plate = ns.Theme.NineApple(summaryCard, "glass_r8",
-			{ 0.012, 0.016, 0.025, 0.94 },
-			{ 0.24, 0.68, 0.96, 0.46 },
+			{ 0.120, 0.086, 0.038, 0.96 },
+			{ 0.753, 0.565, 0.180, 0.92 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
+		local summaryKpiBg = summaryCard:CreateTexture(nil, "BACKGROUND", nil, 1)
+		summaryKpiBg:SetPoint("TOPLEFT", summaryCard, "TOPLEFT", 1, -1)
+		summaryKpiBg:SetPoint("BOTTOMRIGHT", summaryCard, "BOTTOMRIGHT", -1, 1)
+		summaryKpiBg:SetTexture(getGoblinSkinAsset("kpi_bg"))
+		summaryKpiBg:SetVertexColor(1.0, 0.90, 0.68, 0.92)
+		summaryCard.kpiBgTex = summaryKpiBg
+		local summaryBronzeGrad = summaryCard:CreateTexture(nil, "BACKGROUND", nil, 2)
+		summaryBronzeGrad:SetPoint("TOPLEFT", summaryCard, "TOPLEFT", 1, -4)
+		summaryBronzeGrad:SetPoint("BOTTOMRIGHT", summaryCard, "BOTTOMRIGHT", -1, 1)
+		summaryCard.bronzeGrad = summaryBronzeGrad
 		local summaryTopAccent = summaryCard:CreateTexture(nil, "ARTWORK", nil, 2)
 		summaryTopAccent:SetPoint("TOPLEFT", summaryCard, "TOPLEFT", 2, -1)
 		summaryTopAccent:SetPoint("TOPRIGHT", summaryCard, "TOPRIGHT", -2, -1)
 		summaryTopAccent:SetHeight(2)
 		AHSellTab.sellSummaryTopAccent = summaryTopAccent
 		addTip(summaryCard, "Cost & Payout Summary",
-			"Price / Item: Unit buyout and per-item net after the 5% AH fee.\n"
+			"Price / Item: Unit buyout price per item.\n"
 			.. "Total Price: Gross buyout (Quantity x Price).\n"
 			.. "AH Cut (5%): Auction House fee deducted when your auction sells.\n"
 			.. "Net Payout (95%): Gold mailed to you after the 5% AH cut.")
@@ -2054,9 +2239,10 @@ local function buildUI()
 	noticeBar:SetPoint("TOPLEFT", topBar, "BOTTOMLEFT", 0, -4)
 	noticeBar:SetPoint("TOPRIGHT", topBar, "BOTTOMRIGHT", 0, -4)
 	noticeBar.plate = ns.Theme.NineApple(noticeBar, "glass_r8",
-		{ 0.03, 0.08, 0.05, 0.72 },
-		{ 0.83, 0.64, 0.24, 0.20 },
+		{ 0.045, 0.045, 0.048, 0.94 },
+		{ 0.541, 0.451, 0.251, 0.72 },
 		{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
+	decorateObsidianWell(noticeBar, "glass_r8", 6)
 	local noticeFs = noticeBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	noticeFs:SetPoint("LEFT", noticeBar, "LEFT", 8, 0)
 	noticeFs:SetPoint("RIGHT", noticeBar, "RIGHT", -8, 0)
@@ -2074,9 +2260,10 @@ local function buildUI()
 	bagPane:SetPoint("TOPLEFT", noticeBar, "BOTTOMLEFT", 0, -6)
 	bagPane:SetPoint("BOTTOMLEFT", tabFrame, "BOTTOMLEFT", 10, 10)
 	bagPane.plate = ns.Theme.NineApple(bagPane, "glass_r10",
-		{ 0.020, 0.026, 0.038, 0.94 },
-		{ 0.83, 0.64, 0.24, 0.50 },
+		{ 0.045, 0.045, 0.048, 0.94 },
+		{ 0.725, 0.541, 0.180, 0.80 },
 		{ layer = "BACKGROUND", sub = 0, cornerSize = 8, noSpecular = true })
+	decorateObsidianWell(bagPane, "glass_r10", 8)
 	local bagTopAccent = bagPane:CreateTexture(nil, "ARTWORK", nil, 2)
 	bagTopAccent:SetPoint("TOPLEFT", bagPane, "TOPLEFT", 2, -1)
 	bagTopAccent:SetPoint("TOPRIGHT", bagPane, "TOPRIGHT", -2, -1)
@@ -2084,25 +2271,44 @@ local function buildUI()
 	AHSellTab.sellBagTopAccent = bagTopAccent
 	AHSellTab.sellBagPane = bagPane
 
+	local bagHdrBg = bagPane:CreateTexture(nil, "BACKGROUND", nil, 3)
+	bagHdrBg:SetPoint("TOPLEFT", bagPane, "TOPLEFT", 2, -2)
+	bagHdrBg:SetPoint("TOPRIGHT", bagPane, "TOPRIGHT", -2, -2)
+	bagHdrBg:SetHeight(22)
+	AHSellTab.sellBagHdrBg = bagHdrBg
+
+	local bagHdrBevel = bagPane:CreateTexture(nil, "ARTWORK", nil, 1)
+	bagHdrBevel:SetPoint("TOPLEFT", bagHdrBg, "TOPLEFT", 0, 0)
+	bagHdrBevel:SetPoint("TOPRIGHT", bagHdrBg, "TOPRIGHT", 0, 0)
+	bagHdrBevel:SetHeight(1)
+	bagHdrBevel:SetColorTexture(1.0, 1.0, 1.0, 0.09)
+	AHSellTab.sellBagHdrBevel = bagHdrBevel
+
+	local bagHdrSep = bagPane:CreateTexture(nil, "ARTWORK", nil, 2)
+	bagHdrSep:SetPoint("TOPLEFT", bagHdrBg, "BOTTOMLEFT", 0, 0)
+	bagHdrSep:SetPoint("TOPRIGHT", bagHdrBg, "BOTTOMRIGHT", 0, 0)
+	bagHdrSep:SetHeight(1)
+	AHSellTab.sellBagHdrSep = bagHdrSep
+
 	local bagHdrFs = bagPane:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	bagHdrFs:SetPoint("TOPLEFT", bagPane, "TOPLEFT", 10, -8)
+	bagHdrFs:SetPoint("LEFT", bagHdrBg, "LEFT", 8, 0)
 	applySafeFont(bagHdrFs, 10.5, "semibold")
 	bagHdrFs:SetText("BAGS")
 	AHSellTab.sellBagHdrFs = bagHdrFs
 
 	local bagCountFs = bagPane:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	bagCountFs:SetPoint("TOPRIGHT", bagPane, "TOPRIGHT", -10, -8)
+	bagCountFs:SetPoint("RIGHT", bagHdrBg, "RIGHT", -8, 0)
 	applySafeFont(bagCountFs, 9.5, "semibold")
 	AHSellTab.sellBagCountFs = bagCountFs
 	AHSellTab.sellBagHintFs = nil
 
 	local bagGrid = CreateFrame("Frame", nil, bagPane)
-	bagGrid:SetPoint("TOPLEFT", bagPane, "TOPLEFT", 8, -26)
+	bagGrid:SetPoint("TOPLEFT", bagPane, "TOPLEFT", 8, -28)
 	bagGrid:SetPoint("BOTTOMRIGHT", bagPane, "BOTTOMRIGHT", -6, 8)
 	AHSellTab.sellBagGrid = bagGrid
 
 	local function setBagScroll(newOff)
-		local visLayCount = getBagVisibleLayoutCount()
+		local visLayCount = getBagVisibleLayoutCount(bagScrollOffset)
 		local maxOff = math.max(0, #bagLayoutCache - visLayCount)
 		local clamped = math.max(0, math.min(maxOff, math.floor(newOff or 0)))
 		if clamped == bagScrollOffset then return end
@@ -2256,9 +2462,11 @@ local function buildUI()
 	pricesBox:SetPoint("TOPLEFT", bagPane, "TOPRIGHT", 10, 0)
 	pricesBox:SetPoint("BOTTOMRIGHT", tabFrame, "BOTTOMRIGHT", -10, 38)
 	local pricesPlate = ns.Theme.NineApple(pricesBox, "glass_r10",
-		{ 0.014, 0.020, 0.032, 0.95 },
-		{ 0.22, 0.66, 0.94, 0.48 },
+		{ 0.045, 0.045, 0.048, 0.95 },
+		{ 0.725, 0.541, 0.180, 0.80 },
 		{ layer = "BACKGROUND", sub = 0, cornerSize = 8, noSpecular = true })
+	pricesBox.plate = pricesPlate
+	decorateObsidianWell(pricesBox, "glass_r10", 8)
 	local pricesTopAccent = pricesBox:CreateTexture(nil, "ARTWORK", nil, 2)
 	pricesTopAccent:SetPoint("TOPLEFT", pricesBox, "TOPLEFT", 2, -1)
 	pricesTopAccent:SetPoint("TOPRIGHT", pricesBox, "TOPRIGHT", -2, -1)
@@ -2272,15 +2480,28 @@ local function buildUI()
 	pricesView:SetAllPoints(pricesBox)
 	AHSellTab.sellPricesView = pricesView
 
+	local pHdrBg = pricesView:CreateTexture(nil, "BACKGROUND", nil, 3)
+	pHdrBg:SetPoint("TOPLEFT", pricesView, "TOPLEFT", 2, -2)
+	pHdrBg:SetPoint("TOPRIGHT", pricesView, "TOPRIGHT", -2, -2)
+	pHdrBg:SetHeight(22)
+	AHSellTab.sellPricesHdrBg = pHdrBg
+
+	local pHdrBevel = pricesView:CreateTexture(nil, "ARTWORK", nil, 1)
+	pHdrBevel:SetPoint("TOPLEFT", pHdrBg, "TOPLEFT", 0, 0)
+	pHdrBevel:SetPoint("TOPRIGHT", pHdrBg, "TOPRIGHT", 0, 0)
+	pHdrBevel:SetHeight(1)
+	pHdrBevel:SetColorTexture(1.0, 1.0, 1.0, 0.09)
+	AHSellTab.sellPricesHdrBevel = pHdrBevel
+
 	local pHdr = CreateFrame("Frame", nil, pricesView)
-	pHdr:SetPoint("TOPLEFT", pricesView, "TOPLEFT", 10, -6)
-	pHdr:SetPoint("TOPRIGHT", pricesView, "TOPRIGHT", -10, -6)
-	pHdr:SetHeight(20)
+	pHdr:SetPoint("TOPLEFT", pricesView, "TOPLEFT", 10, -2)
+	pHdr:SetPoint("TOPRIGHT", pricesView, "TOPRIGHT", -10, -2)
+	pHdr:SetHeight(22)
 	AHSellTab.sellPricesHdr = pHdr
 
-	local pHdrSep = pricesView:CreateTexture(nil, "ARTWORK")
-	pHdrSep:SetPoint("TOPLEFT", pHdr, "BOTTOMLEFT", 0, 0)
-	pHdrSep:SetPoint("TOPRIGHT", pHdr, "BOTTOMRIGHT", 0, 0)
+	local pHdrSep = pricesView:CreateTexture(nil, "ARTWORK", nil, 2)
+	pHdrSep:SetPoint("TOPLEFT", pHdrBg, "BOTTOMLEFT", 0, 0)
+	pHdrSep:SetPoint("TOPRIGHT", pHdrBg, "BOTTOMRIGHT", 0, 0)
 	pHdrSep:SetHeight(1)
 	AHSellTab.sellPricesHdrSep = pHdrSep
 
@@ -2444,9 +2665,28 @@ local function buildUI()
 	queueView:Hide()
 	AHSellTab.sellQueueView = queueView
 
+	local qHdrBg = queueView:CreateTexture(nil, "BACKGROUND", nil, 3)
+	qHdrBg:SetPoint("TOPLEFT", queueView, "TOPLEFT", 2, -2)
+	qHdrBg:SetPoint("TOPRIGHT", queueView, "TOPRIGHT", -2, -2)
+	qHdrBg:SetHeight(24)
+	AHSellTab.sellQueueHdrBg = qHdrBg
+
+	local qHdrBevel = queueView:CreateTexture(nil, "ARTWORK", nil, 1)
+	qHdrBevel:SetPoint("TOPLEFT", qHdrBg, "TOPLEFT", 0, 0)
+	qHdrBevel:SetPoint("TOPRIGHT", qHdrBg, "TOPRIGHT", 0, 0)
+	qHdrBevel:SetHeight(1)
+	qHdrBevel:SetColorTexture(1.0, 1.0, 1.0, 0.09)
+	AHSellTab.sellQueueHdrBevel = qHdrBevel
+
+	local qHdrSep = queueView:CreateTexture(nil, "ARTWORK", nil, 2)
+	qHdrSep:SetPoint("TOPLEFT", qHdrBg, "BOTTOMLEFT", 0, 0)
+	qHdrSep:SetPoint("TOPRIGHT", qHdrBg, "BOTTOMRIGHT", 0, 0)
+	qHdrSep:SetHeight(1)
+	AHSellTab.sellQueueHdrSep = qHdrSep
+
 	local qHdr = CreateFrame("Frame", nil, queueView)
-	qHdr:SetPoint("TOPLEFT", queueView, "TOPLEFT", 10, -6)
-	qHdr:SetPoint("TOPRIGHT", queueView, "TOPRIGHT", -10, -6)
+	qHdr:SetPoint("TOPLEFT", queueView, "TOPLEFT", 10, -2)
+	qHdr:SetPoint("TOPRIGHT", queueView, "TOPRIGHT", -10, -2)
 	qHdr:SetHeight(24)
 
 	local qHdrFs = qHdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -2585,6 +2825,25 @@ local function buildUI()
 	histView:SetAllPoints(pricesBox)
 	histView:Hide()
 	AHSellTab.sellHistoryView = histView
+
+	local hHdrBg = histView:CreateTexture(nil, "BACKGROUND", nil, 3)
+	hHdrBg:SetPoint("TOPLEFT", histView, "TOPLEFT", 2, -2)
+	hHdrBg:SetPoint("TOPRIGHT", histView, "TOPRIGHT", -2, -2)
+	hHdrBg:SetHeight(24)
+	AHSellTab.sellHistoryHdrBg = hHdrBg
+
+	local hHdrBevel = histView:CreateTexture(nil, "ARTWORK", nil, 1)
+	hHdrBevel:SetPoint("TOPLEFT", hHdrBg, "TOPLEFT", 0, 0)
+	hHdrBevel:SetPoint("TOPRIGHT", hHdrBg, "TOPRIGHT", 0, 0)
+	hHdrBevel:SetHeight(1)
+	hHdrBevel:SetColorTexture(1.0, 1.0, 1.0, 0.09)
+	AHSellTab.sellHistoryHdrBevel = hHdrBevel
+
+	local hHdrSep = histView:CreateTexture(nil, "ARTWORK", nil, 2)
+	hHdrSep:SetPoint("TOPLEFT", hHdrBg, "BOTTOMLEFT", 0, 0)
+	hHdrSep:SetPoint("TOPRIGHT", hHdrBg, "BOTTOMRIGHT", 0, 0)
+	hHdrSep:SetHeight(1)
+	AHSellTab.sellHistoryHdrSep = hHdrSep
 
 	-- Compact mini trend sparkline header (16 pooled bar textures, zero per-render allocations)
 	local hSpark = CreateFrame("Frame", nil, histView)
@@ -2797,18 +3056,21 @@ layoutTopBar = function()
 	AHSellTab.sellZone1:SetWidth(z1W)
 
 	local iconSz = wide and 56 or 44
-	local txtX = iconSz + 10
-	local txtW = math.max(104, z1W - txtX - 2)
-	local fullZ1W = math.max(150, z1W - 4)
+	local z1Pad = wide and 8 or 6
+	local txtX = z1Pad + iconSz + 8
+	local txtW = math.max(96, z1W - txtX - z1Pad)
+	local fullZ1W = math.max(140, z1W - z1Pad * 2)
 	AHSellTab.iconDropBtn:SetSize(iconSz, iconSz)
+	AHSellTab.iconDropBtn:ClearAllPoints()
+	AHSellTab.iconDropBtn:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", z1Pad, -26)
 	AHSellTab.zone1EyebrowFs:ClearAllPoints()
-	AHSellTab.zone1EyebrowFs:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", 2, -2)
+	AHSellTab.zone1EyebrowFs:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", z1Pad, -6)
 	AHSellTab.zone1EyebrowFs:SetWidth(fullZ1W)
 	AHSellTab.activeFs:ClearAllPoints()
-	AHSellTab.activeFs:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", txtX, -22)
+	AHSellTab.activeFs:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", txtX, -26)
 	AHSellTab.activeFs:SetWidth(txtW)
 	AHSellTab.spotSubFs:ClearAllPoints()
-	AHSellTab.spotSubFs:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", 2, wide and -88 or -76)
+	AHSellTab.spotSubFs:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", z1Pad, wide and -92 or -78)
 	AHSellTab.spotSubFs:SetWidth(fullZ1W)
 	AHSellTab.spotMetaFs:SetWidth(fullZ1W)
 
@@ -2964,49 +3226,183 @@ local function paintStaticChrome(isLight)
 	lastChromeKey = chromeKey
 
 	local pal = getPal()
-	local goldBorder = { 0.83, 0.64, 0.24 }
-	local sepCol = isLight and { 0.00, 0.00, 0.00 } or goldBorder
-	local boxFill = isLight and { 0.98, 0.99, 1.00, 1.0 } or { 0.012, 0.016, 0.025, 0.96 }
-	local boxStroke = isLight and { 0.60, 0.65, 0.74, 0.90 } or { 0.83, 0.64, 0.24, 0.72 }
+	local brassFiligree = { 0.725, 0.541, 0.180 } -- #b98a2e
+	local bronzeBrass = { 0.541, 0.451, 0.251 }   -- #8a7340
+	local sepCol = isLight and { 0.00, 0.00, 0.00 } or { 0.659, 0.510, 0.212 } -- #a88236
+	local boxFill = isLight and { 0.98, 0.99, 1.00, 1.0 } or { 0.042, 0.042, 0.046, 0.95 }
+	local boxStroke = isLight and { 0.60, 0.65, 0.74, 0.90 } or { 0.541, 0.451, 0.251, 0.82 }
 	local boxInk = isLight and { 0.07, 0.09, 0.13, 1.0 } or { 1.0, 1.0, 1.0, 1.0 }
-	local topFill = isLight and { 0.95, 0.96, 0.98, 1.0 } or { 0.022, 0.028, 0.040, 0.94 }
-	local bagFill = isLight and { 0.96, 0.97, 0.99, 1.0 } or { 0.020, 0.026, 0.038, 0.94 }
-	local pricesFill = isLight and { 0.96, 0.97, 0.99, 1.0 } or { 0.014, 0.020, 0.032, 0.95 }
-	local pricesStroke = isLight and { 0.00, 0.00, 0.00, 0.16 } or { 0.22, 0.66, 0.94, 0.48 }
+	local topFill = isLight and { 0.95, 0.96, 0.98, 1.0 } or { 0.020, 0.018, 0.016, 0.22 }
+	local topStroke = isLight and { 0.00, 0.00, 0.00, 0.16 } or { brassFiligree[1], brassFiligree[2], brassFiligree[3], 0.72 }
+	local bagFill = isLight and { 0.96, 0.97, 0.99, 1.0 } or { 0.045, 0.045, 0.048, 0.94 }
+	local bagStroke = isLight and { 0.00, 0.00, 0.00, 0.16 } or { brassFiligree[1], brassFiligree[2], brassFiligree[3], 0.80 }
+	local pricesFill = isLight and { 0.96, 0.97, 0.99, 1.0 } or { 0.045, 0.045, 0.048, 0.95 }
+	local pricesStroke = isLight and { 0.00, 0.00, 0.00, 0.16 } or { brassFiligree[1], brassFiligree[2], brassFiligree[3], 0.80 }
 
-	tabFrame.bgPlate:SetFill(isLight and 0.91 or 0.018, isLight and 0.93 or 0.036, isLight and 0.96 or 0.032, 0.96)
+	-- Concept 4: open Blizzard AuctionHouseFrame warm mottled rock in dark/custom mode; opaque light plate in Light mode
+	if isLight then
+		tabFrame.bgPlate:SetFill(0.91, 0.93, 0.96, 0.96)
+		tabFrame.bgPlate:SetStroke(0.00, 0.00, 0.00, 0.18)
+		if tabFrame.bgPlate.SetAlpha then tabFrame.bgPlate:SetAlpha(1.0) end
+		if tabFrame.bgPlate.SetShown then tabFrame.bgPlate:SetShown(true) end
+	else
+		tabFrame.bgPlate:SetFill(0, 0, 0, 0)
+		tabFrame.bgPlate:SetStroke(0, 0, 0, 0)
+		if tabFrame.bgPlate.SetAlpha then tabFrame.bgPlate:SetAlpha(0) end
+		if tabFrame.bgPlate.SetShown then tabFrame.bgPlate:SetShown(false) end
+	end
+
 	AHSellTab.topBar.plate:SetFill(topFill[1], topFill[2], topFill[3], topFill[4])
+	AHSellTab.topBar.plate:SetStroke(topStroke[1], topStroke[2], topStroke[3], topStroke[4])
+
 	AHSellTab.sellBagPane.plate:SetFill(bagFill[1], bagFill[2], bagFill[3], bagFill[4])
+	AHSellTab.sellBagPane.plate:SetStroke(bagStroke[1], bagStroke[2], bagStroke[3], bagStroke[4])
+	paintObsidianWell(AHSellTab.sellBagPane, isLight, nil, 0.62)
+
 	AHSellTab.sellPricesPlate:SetFill(pricesFill[1], pricesFill[2], pricesFill[3], pricesFill[4])
 	AHSellTab.sellPricesPlate:SetStroke(pricesStroke[1], pricesStroke[2], pricesStroke[3], pricesStroke[4])
+	paintObsidianWell(AHSellTab.sellPricesBox, isLight, nil, 0.62)
+
 	if AHSellTab.topBarTopAccent then
-		AHSellTab.topBarTopAccent:SetColorTexture(isLight and 0.14 or 0.94, isLight and 0.42 or 0.72, isLight and 0.78 or 0.22, isLight and 0.45 or 0.85)
+		if isLight then
+			AHSellTab.topBarTopAccent:SetColorTexture(0.14, 0.42, 0.78, 0.45)
+			AHSellTab.topBarTopAccent:Show()
+		else
+			AHSellTab.topBarTopAccent:Hide()
+		end
 	end
 	if AHSellTab.sellBagTopAccent then
-		AHSellTab.sellBagTopAccent:SetColorTexture(isLight and 0.14 or 0.94, isLight and 0.42 or 0.72, isLight and 0.78 or 0.22, isLight and 0.40 or 0.80)
+		if isLight then
+			AHSellTab.sellBagTopAccent:SetColorTexture(0.14, 0.42, 0.78, 0.40)
+			AHSellTab.sellBagTopAccent:Show()
+		else
+			AHSellTab.sellBagTopAccent:Hide()
+		end
 	end
 	if AHSellTab.sellPricesTopAccent then
-		AHSellTab.sellPricesTopAccent:SetColorTexture(isLight and 0.06 or 0.24, isLight and 0.48 or 0.72, isLight and 0.88 or 0.98, isLight and 0.60 or 0.88)
+		if isLight then
+			AHSellTab.sellPricesTopAccent:SetColorTexture(0.06, 0.48, 0.88, 0.60)
+			AHSellTab.sellPricesTopAccent:Show()
+		else
+			AHSellTab.sellPricesTopAccent:Hide()
+		end
 	end
 
-	local divAlpha = isLight and 0.18 or 0.46
-	if AHSellTab.topDiv1 then AHSellTab.topDiv1:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], divAlpha) end
-	if AHSellTab.topDiv2 then AHSellTab.topDiv2:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], divAlpha) end
+	-- Concept 4 hides vertical topBar zone dividers in Dark mode so Zone 2 sits directly on open Blizzard stone
+	if AHSellTab.topDiv1 then
+		if isLight then
+			AHSellTab.topDiv1:SetColorTexture(0.00, 0.00, 0.00, 0.18)
+			AHSellTab.topDiv1:Show()
+		else
+			AHSellTab.topDiv1:Hide()
+		end
+	end
+	if AHSellTab.topDiv2 then
+		if isLight then
+			AHSellTab.topDiv2:SetColorTexture(0.00, 0.00, 0.00, 0.18)
+			AHSellTab.topDiv2:Show()
+		else
+			AHSellTab.topDiv2:Hide()
+		end
+	end
+
+	-- Zone 1: smoky-obsidian well + silver-iron inner rim + brass filigree outer border
 	if AHSellTab.sellZone1 and AHSellTab.sellZone1.plate then
-		AHSellTab.sellZone1.plate:SetFill(isLight and 0.92 or 0.012, isLight and 0.94 or 0.016, isLight and 0.97 or 0.025, isLight and 0.86 or 0.90)
-		AHSellTab.sellZone1.plate:SetStroke(isLight and 0.00 or 0.83, isLight and 0.00 or 0.64, isLight and 0.00 or 0.24, isLight and 0.14 or 0.38)
+		AHSellTab.sellZone1.plate:SetFill(isLight and 0.92 or 0.045, isLight and 0.94 or 0.045, isLight and 0.97 or 0.048, isLight and 0.86 or 0.94)
+		AHSellTab.sellZone1.plate:SetStroke(isLight and 0.00 or brassFiligree[1], isLight and 0.00 or brassFiligree[2], isLight and 0.00 or brassFiligree[3], isLight and 0.14 or 0.88)
+		paintObsidianWell(AHSellTab.sellZone1, isLight, nil, 0.58)
 	end
-	if AHSellTab.sellSummarySep then AHSellTab.sellSummarySep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.14 or 0.24) end
+
+	-- Zone 1 item drop socket: Goblin Baron socket.blp in dark/custom mode, clean Apple Glass in Light mode
+	if AHSellTab.iconDropBtn then
+		if AHSellTab.iconDropBtn.plate then
+			AHSellTab.iconDropBtn.plate:SetFill(isLight and 0.92 or 0.045, isLight and 0.94 or 0.045, isLight and 0.97 or 0.048, isLight and 1.0 or 0.98)
+		end
+		if AHSellTab.iconDropBtn.socketTex then
+			if isLight then
+				AHSellTab.iconDropBtn.socketTex:Hide()
+			else
+				AHSellTab.iconDropBtn.socketTex:SetTexture(getGoblinSkinAsset("socket"))
+				AHSellTab.iconDropBtn.socketTex:SetVertexColor(1.0, 1.0, 1.0, 1.0)
+				AHSellTab.iconDropBtn.socketTex:Show()
+			end
+		end
+	end
+
+	-- Zone 3 Summary Card: Goblin Baron dark bronze kpi_bg.blp plaque + #c0902e border in dark mode; clean card in Light mode
+	if AHSellTab.sellSummarySep then
+		AHSellTab.sellSummarySep:SetColorTexture(isLight and 0.00 or 0.753, isLight and 0.00 or 0.565, isLight and 0.00 or 0.180, isLight and 0.14 or 0.42)
+	end
 	if AHSellTab.sellSummaryTopAccent then
-		AHSellTab.sellSummaryTopAccent:SetColorTexture(isLight and 0.06 or 0.24, isLight and 0.48 or 0.72, isLight and 0.88 or 0.98, isLight and 0.55 or 0.85)
+		if isLight then
+			AHSellTab.sellSummaryTopAccent:SetColorTexture(0.06, 0.48, 0.88, 0.55)
+			AHSellTab.sellSummaryTopAccent:Show()
+		else
+			AHSellTab.sellSummaryTopAccent:Hide()
+		end
 	end
-	if AHSellTab.sellSummaryCard and AHSellTab.sellSummaryCard.plate then
-		AHSellTab.sellSummaryCard.plate:SetFill(isLight and 0.91 or 0.012, isLight and 0.93 or 0.016, isLight and 0.96 or 0.025, isLight and 0.95 or 0.94)
-		AHSellTab.sellSummaryCard.plate:SetStroke(isLight and 0.00 or 0.24, isLight and 0.00 or 0.68, isLight and 0.00 or 0.96, isLight and 0.18 or 0.46)
+	if AHSellTab.sellSummaryCard then
+		local sc = AHSellTab.sellSummaryCard
+		if sc.plate then
+			sc.plate:SetFill(isLight and 0.91 or 0.120, isLight and 0.93 or 0.086, isLight and 0.96 or 0.038, isLight and 0.95 or 0.96)
+			sc.plate:SetStroke(isLight and 0.00 or 0.753, isLight and 0.00 or 0.565, isLight and 0.00 or 0.180, isLight and 0.18 or 0.92)
+		end
+		if sc.bronzeGrad then
+			if isLight then
+				sc.bronzeGrad:Hide()
+			else
+				applyVerticalGradient(sc.bronzeGrad, SUMMARY_BRONZE_TOP, SUMMARY_BRONZE_BOT)
+				sc.bronzeGrad:Show()
+			end
+		end
+		if sc.kpiBgTex then
+			if isLight then
+				sc.kpiBgTex:Hide()
+			else
+				sc.kpiBgTex:SetTexture(getGoblinSkinAsset("kpi_bg"))
+				sc.kpiBgTex:SetVertexColor(1.0, 0.90, 0.68, 0.92)
+				sc.kpiBgTex:Show()
+			end
+		end
 	end
 	if AHSellTab.sellDepRow and AHSellTab.sellDepRow.plate then
-		AHSellTab.sellDepRow.plate:SetFill(isLight and 0.91 or 0.012, isLight and 0.93 or 0.016, isLight and 0.96 or 0.025, isLight and 0.95 or 0.94)
-		AHSellTab.sellDepRow.plate:SetStroke(isLight and 0.00 or 0.94, isLight and 0.00 or 0.60, isLight and 0.00 or 0.16, isLight and 0.18 or 0.48)
+		AHSellTab.sellDepRow.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
+		AHSellTab.sellDepRow.plate:SetStroke(isLight and 0.00 or brassFiligree[1], isLight and 0.00 or brassFiligree[2], isLight and 0.00 or brassFiligree[3], isLight and 0.18 or 0.74)
+		paintObsidianWell(AHSellTab.sellDepRow, isLight, nil, 0.54)
+	end
+	if AHSellTab.sellVendorRow and AHSellTab.sellVendorRow.plate then
+		AHSellTab.sellVendorRow.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
+		AHSellTab.sellVendorRow.plate:SetStroke(isLight and 0.00 or bronzeBrass[1], isLight and 0.00 or bronzeBrass[2], isLight and 0.00 or bronzeBrass[3], isLight and 0.18 or 0.74)
+		paintObsidianWell(AHSellTab.sellVendorRow, isLight, nil, 0.54)
+	end
+
+	-- Blizzard neutral silver-iron metallic gradient/bevel headers (#2a2e36 -> #1b1e24) + #a88236 brass bottom border
+	local function paintMetallicHdr(bgTex, bevelTex, sepTex)
+		if bgTex then
+			if isLight then
+				bgTex:Hide()
+			else
+				applyVerticalGradient(bgTex, HDR_METAL_TOP, HDR_METAL_BOT)
+				bgTex:Show()
+			end
+		end
+		if bevelTex then
+			if isLight then bevelTex:Hide() else bevelTex:Show() end
+		end
+		if sepTex then
+			sepTex:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.18 or 0.85)
+		end
+	end
+	paintMetallicHdr(AHSellTab.sellBagHdrBg, AHSellTab.sellBagHdrBevel, AHSellTab.sellBagHdrSep)
+	paintMetallicHdr(AHSellTab.sellPricesHdrBg, AHSellTab.sellPricesHdrBevel, AHSellTab.sellPricesHdrSep)
+	paintMetallicHdr(AHSellTab.sellQueueHdrBg, AHSellTab.sellQueueHdrBevel, AHSellTab.sellQueueHdrSep)
+	paintMetallicHdr(AHSellTab.sellHistoryHdrBg, AHSellTab.sellHistoryHdrBevel, AHSellTab.sellHistoryHdrSep)
+
+	if AHSellTab.sellBagHdrFs then
+		AHSellTab.sellBagHdrFs:SetText((isLight and palHex("hexText", "1c1c1e") or palHex("hexGold", "f7d57c")) .. "BAGS|r")
+	end
+	if AHSellTab.sellBagCountFs and bagScanCache then
+		AHSellTab.sellBagCountFs:SetText((isLight and palHex("hexMuted", "48484a") or palHex("hexSecondary", "d4d0c8")) .. string.format("%d Items|r", #bagScanCache))
 	end
 	if AHSellTab.zone1EyebrowFs then
 		AHSellTab.zone1EyebrowFs:SetText(palHex("hexGold", "d4b26a") .. "SELECTED ITEM|r")
@@ -3015,12 +3411,15 @@ local function paintStaticChrome(isLight)
 	AHSellTab.sellQtyLbl:SetText(palHex("hexSecondary", "ebebf5") .. "Quantity|r")
 	AHSellTab.sellBidLbl:SetText(palHex("hexSecondary", "ebebf5") .. "Starting Bid|r")
 	AHSellTab.sellRuleLbl:SetText(palHex("hexSecondary", "ebebf5") .. "Rule|r")
-	AHSellTab.sellPriceGTag:SetText(palHex("hexGold", "ffd60a") .. "g|r")
-	AHSellTab.sellPriceSTag:SetText(palHex("hexSilver", "c7c7cc") .. "s|r")
-	AHSellTab.sellPriceCTag:SetText(palHex("hexCopper", "e08a5e") .. "c|r")
-	AHSellTab.sellBidGTag:SetText(palHex("hexGold", "ffd60a") .. "g|r")
-	AHSellTab.sellBidSTag:SetText(palHex("hexSilver", "c7c7cc") .. "s|r")
-	AHSellTab.sellBidCTag:SetText(palHex("hexCopper", "e08a5e") .. "c|r")
+	local coinG = "|TInterface\\MoneyFrame\\UI-GoldIcon:12:12:0:0|t"
+	local coinS = "|TInterface\\MoneyFrame\\UI-SilverIcon:12:12:0:0|t"
+	local coinC = "|TInterface\\MoneyFrame\\UI-CopperIcon:12:12:0:0|t"
+	AHSellTab.sellPriceGTag:SetText(coinG)
+	AHSellTab.sellPriceSTag:SetText(coinS)
+	AHSellTab.sellPriceCTag:SetText(coinC)
+	AHSellTab.sellBidGTag:SetText(coinG)
+	AHSellTab.sellBidSTag:SetText(coinS)
+	AHSellTab.sellBidCTag:SetText(coinC)
 	AHSellTab.sellDurLbl:SetText(palHex("hexSecondary", "ebebf5") .. "Duration|r")
 	AHSellTab.sellUnitLbl:SetText(palHex("hexMuted", "98989d") .. "Price / Item|r")
 	AHSellTab.sellTotalLbl:SetText(palHex("hexMuted", "98989d") .. "Total Price|r")
@@ -3042,16 +3441,14 @@ local function paintStaticChrome(isLight)
 		end
 	end
 
-	if AHSellTab.sellPricesHdrSep then
-		AHSellTab.sellPricesHdrSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], 0.45)
-	end
-	local hdrCol = pal.textMuted or { 0.65, 0.72, 0.68, 1 }
+	local hdrCol = isLight and (pal.textMuted or { 0.35, 0.38, 0.44, 1 }) or { 0.84, 0.86, 0.90, 1 }
 	for _, cHdr in ipairs({ AHSellTab.sellPricesCol1, AHSellTab.sellPricesCol2, AHSellTab.sellPricesCol3, AHSellTab.sellPricesCol4, AHSellTab.sellPricesCol5 }) do
 		if cHdr then cHdr:SetTextColor(hdrCol[1], hdrCol[2], hdrCol[3], 1) end
 	end
-	local vDivAlpha = isLight and 0.12 or 0.22
+	local vDivCol = isLight and { 0.00, 0.00, 0.00 } or { 0.48, 0.50, 0.56 }
+	local vDivAlpha = isLight and 0.12 or 0.10
 	for _, vd in ipairs(AHSellTab.sellPricesVDivs or {}) do
-		vd:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], vDivAlpha)
+		vd:SetColorTexture(vDivCol[1], vDivCol[2], vDivCol[3], vDivAlpha)
 	end
 	lastPricesLayoutKey = nil
 end
@@ -3063,11 +3460,11 @@ renderBagGrid = function(forceRescan, isLight)
 		bagScanCache = (of and of.ScanSellableBags and of.ScanSellableBags()) or {}
 		bagLayoutCache = buildBagCategoryLayout(bagScanCache)
 		bagCacheDirty = false
-		AHSellTab.sellBagCountFs:SetText(palHex("hexGold", "f7d57c") .. string.format("%d Items|r", #bagScanCache))
+		AHSellTab.sellBagCountFs:SetText((isLight and palHex("hexMuted", "48484a") or palHex("hexSecondary", "d4d0c8")) .. string.format("%d Items|r", #bagScanCache))
 	end
 
 	local totalLay = #bagLayoutCache
-	local visLayCount, gridH = getBagVisibleLayoutCount()
+	local visLayCount, gridH = getBagVisibleLayoutCount(bagScrollOffset)
 	local maxBagOff = math.max(0, totalLay - visLayCount)
 	if bagScrollOffset > maxBagOff then bagScrollOffset = maxBagOff end
 	if bagScrollOffset < 0 then bagScrollOffset = 0 end
@@ -3132,7 +3529,7 @@ renderBagGrid = function(forceRescan, isLight)
 							tile.borderTex:SetColorTexture(0.24, 0.95, 0.56, tile._hovered and 1.0 or 0.95)
 						else
 							local r, g, b = getQualityRGB(q)
-							tile.fillTex:SetColorTexture(isLight and 0.92 or 0.014, isLight and 0.94 or 0.018, isLight and 0.97 or 0.028, 0.95)
+							tile.fillTex:SetColorTexture(isLight and 0.92 or 0.045, isLight and 0.94 or 0.045, isLight and 0.97 or 0.048, 0.95)
 							tile._br, tile._bg, tile._bb, tile._ba = r, g, b, 0.72
 							tile.borderTex:SetColorTexture(r, g, b, tile._hovered and 1.0 or 0.72)
 						end
@@ -3226,9 +3623,9 @@ renderPricesList = function(of, sl, cur, isLight)
 			local x5 = availW - w5 - 4
 			local w3 = 96
 			local x3 = x5 - w3 - 10
-			local w1 = math.max(120, x3 - 15)
+			local w1 = math.min(136, math.max(114, x3 - 15))
 
-			c1:ClearAllPoints(); c1:SetPoint("LEFT", pHdr, "LEFT", 6, 0); c1:SetWidth(w1); c1:SetText("Unit Price"); c1:Show()
+			c1:ClearAllPoints(); c1:SetPoint("LEFT", pHdr, "LEFT", 8, 0); c1:SetWidth(w1); c1:SetText("Unit Price"); c1:Show()
 			c2:Hide()
 			c3:ClearAllPoints(); c3:SetPoint("LEFT", pHdr, "LEFT", x3, 0); c3:SetWidth(w3); c3:SetText("Avail"); c3:Show()
 			c4:Hide()
@@ -3236,13 +3633,13 @@ renderPricesList = function(of, sl, cur, isLight)
 
 			if vDivs[1] then
 				vDivs[1]:ClearAllPoints()
-				vDivs[1]:SetPoint("TOP", pHdr, "TOPLEFT", x3 - 5, 0)
+				vDivs[1]:SetPoint("TOP", pListArea, "TOPLEFT", x3 - 5, 0)
 				vDivs[1]:SetPoint("BOTTOM", pListArea, "BOTTOMLEFT", x3 - 5, 0)
 				vDivs[1]:Show()
 			end
 			if vDivs[2] then
 				vDivs[2]:ClearAllPoints()
-				vDivs[2]:SetPoint("TOP", pHdr, "TOPLEFT", x5 - 5, 0)
+				vDivs[2]:SetPoint("TOP", pListArea, "TOPLEFT", x5 - 5, 0)
 				vDivs[2]:SetPoint("BOTTOM", pListArea, "BOTTOMLEFT", x5 - 5, 0)
 				vDivs[2]:Show()
 			end
@@ -3254,7 +3651,7 @@ renderPricesList = function(of, sl, cur, isLight)
 				pr:ClearAllPoints()
 				pr:SetPoint("TOPLEFT", pListArea, "TOPLEFT", 0, -((i - 1) * SELL_PRICES_ROW_H))
 				pr:SetPoint("TOPRIGHT", pListArea, "TOPRIGHT", pRightPad, -((i - 1) * SELL_PRICES_ROW_H))
-				pr.c1:ClearAllPoints(); pr.c1:SetPoint("LEFT", pr, "LEFT", 6, 0); pr.c1:SetWidth(w1)
+				pr.c1:ClearAllPoints(); pr.c1:SetPoint("LEFT", pr, "LEFT", 8, 0); pr.c1:SetWidth(w1)
 				pr.c2:Hide()
 				pr.c3:ClearAllPoints(); pr.c3:SetPoint("LEFT", pr, "LEFT", x3, 0); pr.c3:SetWidth(w3)
 				pr.c4:Hide()
@@ -3283,7 +3680,7 @@ renderPricesList = function(of, sl, cur, isLight)
 				local vd = vDivs[dIdx]
 				if vd then
 					vd:ClearAllPoints()
-					vd:SetPoint("TOP", pHdr, "TOPLEFT", divXs[dIdx], 0)
+					vd:SetPoint("TOP", pListArea, "TOPLEFT", divXs[dIdx], 0)
 					vd:SetPoint("BOTTOM", pListArea, "BOTTOMLEFT", divXs[dIdx], 0)
 					vd:Show()
 				end
@@ -3334,8 +3731,8 @@ renderPricesList = function(of, sl, cur, isLight)
 	end
 	local runningDepthQty = cumBeforeScroll
 	local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or {}
-	local depthBaseCol = pal.accentGold or pal.gold or pal.accentBlue or { 0.85, 0.68, 0.26, 1 }
-	local depthOwnCol = pal.accentGreen or { 0.18, 0.78, 0.42, 1 }
+	local depthBaseCol = isLight and (pal.accentGold or pal.gold or pal.accentBlue or { 0.85, 0.68, 0.26, 1 }) or DEPTH_DARK_BASE
+	local depthOwnCol = isLight and (pal.accentGreen or { 0.18, 0.78, 0.42, 1 }) or DEPTH_DARK_OWN
 
 	for i = 1, SELL_PRICES_VISIBLE_ROWS do
 		local pr = AHSellTab.sellPricesRows[i]
@@ -3399,9 +3796,9 @@ renderQueueList = function(of, sl, items, isLight)
 	local qListArea = AHSellTab.sellQueueListArea
 	if not qListArea then return end
 
-	local goldBorder = { 0.83, 0.64, 0.24 }
-	local btnInactFill = isLight and { 0.90, 0.92, 0.96, 1.0 } or { 0.05, 0.13, 0.09, 0.92 }
-	local btnInactText = isLight and { 0.12, 0.15, 0.19, 1.0 } or { 0.94, 0.92, 0.88, 1.0 }
+	local goldBorder = isLight and { 0.45, 0.48, 0.54, 0.65 } or { 0.725, 0.541, 0.180, 0.80 }
+	local btnInactFill = isLight and { 0.90, 0.92, 0.96, 1.0 } or { 0.062, 0.066, 0.074, 0.92 }
+	local btnInactText = isLight and { 0.12, 0.15, 0.19, 1.0 } or { 0.92, 0.91, 0.88, 1.0 }
 
 	local remTot = 0
 	for _, it in ipairs(items) do remTot = remTot + (tonumber(it.remaining) or 0) end
@@ -3727,12 +4124,12 @@ function AHSellTab.Render()
 	local inAH = isAHOpensafe()
 	local isLight = isLightTheme()
 
-	local goldBorder = { 0.83, 0.64, 0.24 }
-	local subtleBorder = isLight and { 0.00, 0.00, 0.00, 0.14 } or { 0.83, 0.64, 0.24, 0.35 }
-	local btnInactFill = isLight and { 0.90, 0.92, 0.96, 1.0 } or { 0.05, 0.13, 0.09, 0.92 }
-	local btnInactText = isLight and { 0.12, 0.15, 0.19, 1.0 } or { 0.94, 0.92, 0.88, 1.0 }
-	local btnActFill = isLight and { 0.00, 0.48, 0.22, 1.0 } or { 0.10, 0.40, 0.24, 0.98 }
-	local btnActStroke = isLight and { 0.00, 0.36, 0.16, 1.0 } or { 0.24, 0.95, 0.56, 0.95 }
+	local goldBorder = isLight and { 0.45, 0.48, 0.54, 0.65 } or { 0.725, 0.541, 0.180, 0.82 }
+	local subtleBorder = isLight and { 0.00, 0.00, 0.00, 0.14 } or { 0.541, 0.451, 0.251, 0.70 }
+	local btnInactFill = isLight and { 0.90, 0.92, 0.96, 1.0 } or { 0.062, 0.066, 0.074, 0.92 }
+	local btnInactText = isLight and { 0.12, 0.15, 0.19, 1.0 } or { 0.92, 0.91, 0.88, 1.0 }
+	local btnActFill = isLight and { 0.00, 0.48, 0.22, 1.0 } or { 0.09, 0.36, 0.21, 0.98 }
+	local btnActStroke = isLight and { 0.00, 0.36, 0.16, 1.0 } or { 0.24, 0.92, 0.54, 0.95 }
 	local btnActText = { 1.0, 1.0, 1.0, 1.0 }
 
 	paintStaticChrome(isLight)
@@ -3748,24 +4145,30 @@ function AHSellTab.Render()
 	end
 
 	-- Always-Shown Zero-Shift Notice Banner (never hides or re-anchors bottom panes)
-	local hasNotice = (type(st.notice) == "string" and st.notice ~= "")
+	local hasNotice = (type(sl.notice) == "string" and sl.notice ~= "")
 	if hasNotice then
-		local nk = st.noticeKind or "info"
+		local nk = sl.noticeKind or "info"
 		local nFill = isLight
 			and (nk == "danger" and { 0.98, 0.90, 0.90, 1.0 } or (nk == "positive" and { 0.88, 0.96, 0.90, 1.0 } or { 0.90, 0.94, 0.98, 1.0 }))
-			or (nk == "danger" and { 0.14, 0.03, 0.04, 0.95 } or (nk == "positive" and { 0.016, 0.028, 0.024, 0.94 } or { 0.016, 0.024, 0.036, 0.94 }))
+			or (nk == "danger" and { 0.14, 0.03, 0.04, 0.95 } or { 0.045, 0.045, 0.048, 0.94 })
 		local nStroke = isLight
 			and ((nk == "danger" and { 0.85, 0.24, 0.24, 0.85 }) or (nk == "positive" and { 0.12, 0.56, 0.28, 0.75 }) or { 0.10, 0.46, 0.82, 0.75 })
-			or ((nk == "danger" and { 0.94, 0.34, 0.34, 0.62 }) or (nk == "positive" and { 0.22, 0.80, 0.46, 0.48 }) or { 0.28, 0.74, 0.96, 0.52 })
+			or ((nk == "danger" and { 0.94, 0.34, 0.34, 0.76 }) or { 0.725, 0.541, 0.180, 0.74 })
 		local nHex = (nk == "danger" and palHex("hexDanger", "ff453a")) or (nk == "positive" and palHex("hexPositive", "30d158")) or palHex("hexInfo", "56d4e8")
 		AHSellTab.noticeBar.plate:SetFill(nFill[1], nFill[2], nFill[3], nFill[4])
 		AHSellTab.noticeBar.plate:SetStroke(nStroke[1], nStroke[2], nStroke[3], nStroke[4])
-		AHSellTab.noticeFs:SetText(nHex .. st.notice .. "|r")
+		if (not isLight) and nk == "danger" then
+			clearObsidianWell(AHSellTab.noticeBar)
+		else
+			paintObsidianWell(AHSellTab.noticeBar, isLight, nil, 0.56)
+		end
+		AHSellTab.noticeFs:SetText(nHex .. sl.notice .. "|r")
 	else
-		local idleFill = isLight and { 0.93, 0.94, 0.96, 0.85 } or { 0.016, 0.022, 0.032, 0.90 }
-		local idleStroke = isLight and { 0.00, 0.00, 0.00, 0.12 } or { 0.83, 0.64, 0.24, 0.26 }
+		local idleFill = isLight and { 0.93, 0.94, 0.96, 0.85 } or { 0.045, 0.045, 0.048, 0.94 }
+		local idleStroke = isLight and { 0.00, 0.00, 0.00, 0.12 } or { 0.541, 0.451, 0.251, 0.70 }
 		AHSellTab.noticeBar.plate:SetFill(idleFill[1], idleFill[2], idleFill[3], idleFill[4])
 		AHSellTab.noticeBar.plate:SetStroke(idleStroke[1], idleStroke[2], idleStroke[3], idleStroke[4])
+		paintObsidianWell(AHSellTab.noticeBar, isLight, nil, 0.56)
 		AHSellTab.noticeFs:SetText(palHex("hexMuted", "98989d") .. "Waiting for first action...|r")
 	end
 	AHSellTab.noticeBar:Show()
@@ -3786,21 +4189,43 @@ function AHSellTab.Render()
 		end
 	end
 
-	-- Active Item preview + Drop Slot (empty slot when fully posted while keeping Current Prices on posted item)
+	-- Active Item preview + Drop Slot (muted grayscale last item when 0 left in bags while keeping Current Prices on posted item)
 	local slotCur = (cur and cur.status ~= "done" and (cur.remaining or 0) > 0) and cur or nil
+	local postedCleared = (slotCur == nil and cur ~= nil and cur.itemID ~= nil
+		and (cur.status == "done" or (cur.remaining or 0) <= 0))
 	local titleStr, subStr = formatSellTitle(of, slotCur)
-	local postedCleared = (slotCur == nil and cur ~= nil and cur.status == "done")
-	if postedCleared then
-		subStr = "Posted! Select another item from Bags below."
-	end
-	AHSellTab.activeFs:SetText(titleStr)
-	AHSellTab.spotSubFs:SetText(palHex("hexMuted", "98989d") .. subStr .. "|r")
+	local iconTex = AHSellTab.iconDropBtn.tex
+	local sockTex = AHSellTab.iconDropBtn.socketTex
 	if slotCur and slotCur.itemID then
-		AHSellTab.iconDropBtn.tex:SetTexture(resolveIconTex(slotCur.itemID, slotCur.spellID))
+		iconTex:SetTexture(resolveIconTex(slotCur.itemID, slotCur.spellID))
+		if iconTex.SetDesaturated then iconTex:SetDesaturated(false) end
+		if iconTex.SetVertexColor then iconTex:SetVertexColor(1, 1, 1, 1) end
+		if sockTex and not isLight then
+			if sockTex.SetDesaturated then sockTex:SetDesaturated(false) end
+			sockTex:SetVertexColor(1.0, 1.0, 1.0, 1.0)
+		end
 		local r, g, b = getQualityRGB(slotCur.quality)
-		AHSellTab.iconDropBtn.plate:SetStroke(r, g, b, 0.95)
+		local qNum = tonumber(slotCur.quality) or 1
+		if not isLight then
+			AHSellTab.iconDropBtn.plate:SetStroke(0.725, 0.541, 0.180, 0.88)
+		else
+			AHSellTab.iconDropBtn.plate:SetStroke(r, g, b, 0.95)
+		end
+		if AHSellTab.iconDropBtn.qualRing then
+			if (not isLight) and qNum >= 2 then
+				AHSellTab.iconDropBtn.qualRing:SetStroke(r, g, b, 0.72)
+				AHSellTab.iconDropBtn.qualRing:SetShown(true)
+			else
+				AHSellTab.iconDropBtn.qualRing:SetShown(false)
+			end
+		end
 		local qDisp = (postQty > 0) and postQty or (slotCur.remaining or 0)
 		AHSellTab.iconDropBtn.countFs:SetText((qDisp and qDisp > 1) and tostring(qDisp) or "")
+		if AHSellTab.zone1EyebrowFs then
+			AHSellTab.zone1EyebrowFs:SetText(palHex("hexGold", "d4b26a") .. "SELECTED ITEM|r")
+		end
+		AHSellTab.activeFs:SetText(titleStr)
+		AHSellTab.spotSubFs:SetText(palHex("hexMuted", "98989d") .. subStr .. "|r")
 		if AHSellTab.spotMetaFs then
 			local kindTag = isCommItem and "Commodity" or "Equipment"
 			local scanTag = (sl.pendingSearch and sl.pendingSearch.itemID == slotCur.itemID)
@@ -3808,19 +4233,53 @@ function AHSellTab.Render()
 				or (palHex("hexPositive", "30d158") .. "AH Ready|r")
 			AHSellTab.spotMetaFs:SetText(palHex("hexSecondary", "c8d0ca") .. kindTag .. "  |  |r" .. scanTag)
 		end
-	else
-		AHSellTab.iconDropBtn.tex:SetTexture(ns.QUESTION_ICON or "Interface\\Icons\\INV_Misc_QuestionMark")
-		AHSellTab.iconDropBtn.plate:SetStroke(goldBorder[1], goldBorder[2], goldBorder[3], 0.65)
+	elseif postedCleared then
+		local grayHex = isLight and "|cff5e626a" or "|cff8e9299"
+		local cleanName = (of and of.FormatSellItemTitle and of.FormatSellItemTitle(cur)) or tostring(cur.name or "Item")
+		cleanName = tostring(cleanName):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+		iconTex:SetTexture(resolveIconTex(cur.itemID, cur.spellID))
+		if iconTex.SetDesaturated then iconTex:SetDesaturated(true) end
+		if iconTex.SetVertexColor then iconTex:SetVertexColor(0.62, 0.62, 0.62, 0.72) end
+		if sockTex and not isLight then
+			if sockTex.SetDesaturated then sockTex:SetDesaturated(true) end
+			sockTex:SetVertexColor(0.58, 0.58, 0.62, 0.78)
+		end
+		AHSellTab.iconDropBtn.plate:SetStroke(0.42, 0.43, 0.46, 0.68)
+		if AHSellTab.iconDropBtn.qualRing then
+			AHSellTab.iconDropBtn.qualRing:SetShown(false)
+		end
 		AHSellTab.iconDropBtn.countFs:SetText("")
+		if AHSellTab.zone1EyebrowFs then
+			AHSellTab.zone1EyebrowFs:SetText(grayHex .. "SELECTED ITEM (EMPTY)|r")
+		end
+		AHSellTab.activeFs:SetText(grayHex .. cleanName .. "|r")
+		AHSellTab.spotSubFs:SetText(grayHex .. "In Bags: 0  |  Empty (All Posted)|r")
 		if AHSellTab.spotMetaFs then
-			if postedCleared then
-				local scanTag = (sl.pendingSearch and sl.pendingSearch.itemID == cur.itemID)
-					and (palHex("hexInfo", "56d4e8") .. "Scanning AH...|r")
-					or (palHex("hexPositive", "30d158") .. "Posted  |  AH Ready|r")
-				AHSellTab.spotMetaFs:SetText(scanTag)
-			else
-				AHSellTab.spotMetaFs:SetText(palHex("hexMuted", "98989d") .. "Waiting for item|r")
-			end
+			local scanTag = (sl.pendingSearch and sl.pendingSearch.itemID == cur.itemID)
+				and "Scanning AH..."
+				or "Posted  |  AH Ready"
+			AHSellTab.spotMetaFs:SetText(grayHex .. scanTag .. "|r")
+		end
+	else
+		iconTex:SetTexture(ns.QUESTION_ICON or "Interface\\Icons\\INV_Misc_QuestionMark")
+		if iconTex.SetDesaturated then iconTex:SetDesaturated(false) end
+		if iconTex.SetVertexColor then iconTex:SetVertexColor(1, 1, 1, 1) end
+		if sockTex and not isLight then
+			if sockTex.SetDesaturated then sockTex:SetDesaturated(false) end
+			sockTex:SetVertexColor(1.0, 1.0, 1.0, 1.0)
+		end
+		AHSellTab.iconDropBtn.plate:SetStroke(goldBorder[1], goldBorder[2], goldBorder[3], 0.70)
+		if AHSellTab.iconDropBtn.qualRing then
+			AHSellTab.iconDropBtn.qualRing:SetShown(false)
+		end
+		AHSellTab.iconDropBtn.countFs:SetText("")
+		if AHSellTab.zone1EyebrowFs then
+			AHSellTab.zone1EyebrowFs:SetText(palHex("hexGold", "d4b26a") .. "SELECTED ITEM|r")
+		end
+		AHSellTab.activeFs:SetText(titleStr)
+		AHSellTab.spotSubFs:SetText(palHex("hexMuted", "98989d") .. subStr .. "|r")
+		if AHSellTab.spotMetaFs then
+			AHSellTab.spotMetaFs:SetText(palHex("hexMuted", "98989d") .. "Waiting for item|r")
 		end
 	end
 
@@ -3935,12 +4394,18 @@ function AHSellTab.Render()
 
 	-- Action row: Post | Refresh | context-only Cancel
 	local pa = (of and of.GetSellPrimaryAction) and of.GetSellPrimaryAction() or { label = "Post", enabled = false }
-	local postCol = (pa.action == "confirm" or pa.action == "confirm_warning")
+	local isConfirmAction = (pa.action == "confirm" or pa.action == "confirm_warning")
+	local postCol = isConfirmAction
 		and { 0.42, 0.28, 0.06, 0.96 }
-		or { 0.48, 0.09, 0.12, 0.96 }
+		or (isLight and { 0.74, 0.14, 0.18, 1.0 } or { 0.48, 0.09, 0.12, 0.96 })
+	local postStroke = isConfirmAction
+		and { 0.95, 0.78, 0.34, 0.94 }
+		or (isLight and { 0.58, 0.10, 0.14, 0.90 } or { 0.725, 0.541, 0.180, 0.92 })
+	local postSkinTex = (not isLight) and getGoblinSkinAsset("cta_bg") or nil
+	local postSkinTint = isConfirmAction and { 1.0, 0.80, 0.32, 0.48 } or { 1.0, 0.96, 0.94, 0.92 }
 	AHSellTab.postBtn:SetText(pa.label or "Post")
 	AHSellTab.postBtn:SetEnabled(pa.enabled == true)
-	AHSellTab.postBtn:PaintStyle(postCol, goldBorder, { 1.0, 0.96, 0.88, 1.0 })
+	AHSellTab.postBtn:PaintStyle(postCol, postStroke, { 1.0, 0.96, 0.88, 1.0 }, postSkinTex, postSkinTint)
 
 	AHSellTab.sellRefreshBtn:SetEnabled(inAH and (cur ~= nil or sl.lastItemInfo ~= nil) and sl.pendingPost == nil)
 	AHSellTab.sellRefreshBtn:PaintStyle(btnInactFill, goldBorder, btnInactText)

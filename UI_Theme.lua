@@ -2014,69 +2014,145 @@ local function applyPressHoverVisual(btn, state, t)
 	end
 end
 
-local function setPressShiftState(btn, state, on)
+local function snapshotRegionPoints(r)
+	if not (r and r.GetNumPoints and r.GetPoint) then return nil end
+	local num = r:GetNumPoints() or 0
+	if num <= 0 then return nil end
+	local pts = {}
+	for p = 1, num do
+		local pt, rel, relPt, x, y = r:GetPoint(p)
+		if pt then
+			pts[#pts + 1] = { pt, rel, relPt, tonumber(x) or 0, tonumber(y) or 0 }
+		end
+	end
+	return (#pts > 0) and pts or nil
+end
+
+local function sameAnchorTopology(r, pts)
+	if not (r and r.GetNumPoints and r.GetPoint and pts) then return false end
+	local num = r:GetNumPoints() or 0
+	if num ~= #pts then return false end
+	for p = 1, num do
+		local pt, rel, relPt = r:GetPoint(p)
+		local e = pts[p]
+		if pt ~= e[1] or rel ~= e[2] or relPt ~= e[3] then
+			return false
+		end
+	end
+	return true
+end
+
+local function regionMatchesCanon(r, pts)
+	if not (r and r.GetNumPoints and r.GetPoint and pts) then return true end
+	local num = r:GetNumPoints() or 0
+	if num ~= #pts then return false end
+	for p = 1, num do
+		local pt, rel, relPt, x, y = r:GetPoint(p)
+		local e = pts[p]
+		if pt ~= e[1] or rel ~= e[2] or relPt ~= e[3]
+			or math.abs((tonumber(x) or 0) - e[4]) > 1e-4
+			or math.abs((tonumber(y) or 0) - e[5]) > 1e-4 then
+			return false
+		end
+	end
+	return true
+end
+
+local function isRegionBlockedInCombat(r, inCombat)
+	if inCombat and r and r.IsProtected then
+		local ok, prot = pcall(r.IsProtected, r)
+		if ok and prot then return true end
+	end
+	return false
+end
+
+local function captureCanonPoints(btn, state)
+	local targets = collectPressShiftTargets(btn, state.opts)
+	local canon = {}
+	local canonSet = {}
+	for i = 1, #targets do
+		local r = targets[i]
+		local pts = snapshotRegionPoints(r)
+		if pts then
+			canon[#canon + 1] = { region = r, pts = pts }
+			canonSet[r] = true
+			r._mmCanonPts = pts
+		end
+	end
+	state._mmCanonPts = canon
+	state._mmCanonSet = canonSet
+	btn._mmCanonPts = canon
+	return canon
+end
+
+local function setPressShiftState(btn, state, on, forceRestore)
 	if on then
 		if state.pressed then return end
 		if isProtectedInCombat(btn) then return end
-		local targets = collectPressShiftTargets(btn, state.opts)
-		local saved = {}
+		local canon = state._mmCanonPts
+		if not canon or #canon == 0 then
+			canon = captureCanonPoints(btn, state)
+		end
+		local canonSet = state._mmCanonSet
 		local shiftY = state.pressOffset
-		for i = 1, #targets do
-			local r = targets[i]
-			local num = r:GetNumPoints() or 0
-			if num > 0 then
-				local pts = {}
-				for p = 1, num do
-					local pt, rel, relPt, x, y = r:GetPoint(p)
-					if pt then
-						pts[#pts + 1] = { pt, rel, relPt, x or 0, y or 0 }
+		local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
+		for i = 1, #canon do
+			local entry = canon[i]
+			local r = entry.region
+			local pts = entry.pts
+			if not isRegionBlockedInCombat(r, inCombat) and r and r.ClearAllPoints and r.SetPoint then
+				if not sameAnchorTopology(r, pts) then
+					local fresh = snapshotRegionPoints(r)
+					if fresh then
+						pts = fresh
+						entry.pts = fresh
+						r._mmCanonPts = fresh
 					end
 				end
-				if #pts > 0 then
-					saved[#saved + 1] = { region = r, pts = pts }
+				if pts and #pts > 0 then
 					r:ClearAllPoints()
 					for p = 1, #pts do
 						local e = pts[p]
-						r:SetPoint(e[1], e[2], e[3], e[4], e[5] - shiftY)
+						local dy = (canonSet and canonSet[e[2]]) and 0 or -shiftY
+						r:SetPoint(e[1], e[2], e[3], e[4], e[5] + dy)
 					end
 				end
 			end
 		end
-		state.savedPoints = saved
 		state.pressed = true
 		applyPressHoverVisual(btn, state, state.hoverProgress)
 	else
-		if not state.pressed then return end
+		local wasPressed = state.pressed == true
+		if not wasPressed and not forceRestore then return end
 		state.pressed = false
-		local saved = state.savedPoints
-		state.savedPoints = nil
-		if saved then
+		local canon = state._mmCanonPts
+		if canon and #canon > 0 then
 			local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
-			for i = 1, #saved do
-				local entry = saved[i]
+			for i = 1, #canon do
+				local entry = canon[i]
 				local r = entry.region
-				local blocked = false
-				if inCombat and r and r.IsProtected then
-					local ok, prot = pcall(r.IsProtected, r)
-					if ok and prot then blocked = true end
-				end
-				if not blocked and r and r.ClearAllPoints and r.SetPoint then
-					r:ClearAllPoints()
-					for p = 1, #entry.pts do
-						local e = entry.pts[p]
-						r:SetPoint(e[1], e[2], e[3], e[4], e[5])
+				local pts = entry.pts
+				if not isRegionBlockedInCombat(r, inCombat) and r and r.ClearAllPoints and r.SetPoint and pts and #pts > 0 then
+					if wasPressed or (sameAnchorTopology(r, pts) and not regionMatchesCanon(r, pts)) then
+						r:ClearAllPoints()
+						for p = 1, #pts do
+							local e = pts[p]
+							r:SetPoint(e[1], e[2], e[3], e[4], e[5])
+						end
 					end
 				end
 			end
 		end
-		applyPressHoverVisual(btn, state, state.hoverProgress)
+		if wasPressed then
+			applyPressHoverVisual(btn, state, state.hoverProgress)
+		end
 	end
 end
 
 local function resetPressFeedbackFor(btn)
 	local state = btn and btn._mmPressState
 	if not state then return end
-	setPressShiftState(btn, state, false)
+	setPressShiftState(btn, state, false, true)
 	state.hovered = false
 	Theme.StopAnimation(state)
 	if state.hoverProgress ~= 0 then
@@ -2086,7 +2162,18 @@ end
 
 local function releasePressShiftFor(btn)
 	local state = btn and btn._mmPressState
-	if state then setPressShiftState(btn, state, false) end
+	if state then setPressShiftState(btn, state, false, true) end
+end
+
+local function refreshPressBaseFor(btn)
+	local state = btn and btn._mmPressState
+	if not state then return end
+	if state.pressed then
+		setPressShiftState(btn, state, false, true)
+	end
+	if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
+	if isProtectedInCombat(btn) then return end
+	captureCanonPoints(btn, state)
 end
 
 local function onPressFeedbackMouseDown(self)
@@ -2097,7 +2184,7 @@ end
 
 local function onPressFeedbackMouseUp(self)
 	local state = self._mmPressState
-	if state then setPressShiftState(self, state, false) end
+	if state then setPressShiftState(self, state, false, true) end
 end
 
 local function onPressFeedbackEnter(self)
@@ -2115,7 +2202,7 @@ local function onPressFeedbackLeave(self)
 	local state = self._mmPressState
 	if not state then return end
 	state.hovered = false
-	setPressShiftState(self, state, false)
+	setPressShiftState(self, state, false, true)
 	local fromT = state.hoverProgress
 	Theme.Animate(state, state.hoverDur, { fromT, 0 }, function(v)
 		applyPressHoverVisual(self, state, v)
@@ -2123,34 +2210,46 @@ local function onPressFeedbackLeave(self)
 end
 
 function Theme.AttachButtonPressFeedback(btn, opts)
-	if not btn or btn._mmPressFeedbackAttached then return btn end
+	if not btn then return btn end
+	if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
+	if btn._mmPressFeedbackAttached then return btn end
 	btn._mmPressFeedbackAttached = true
 
 	local pressOffset = math.max(1, math.floor((tonumber(opts and opts.pressOffset) or 1) + 0.5))
 	local hoverDur = tonumber(opts and opts.hoverDuration) or 0.10
 	if hoverDur < 0.08 then hoverDur = 0.08 elseif hoverDur > 0.12 then hoverDur = 0.12 end
 
-	btn._mmPressState = {
+	local state = {
 		pressed = false,
 		hovered = false,
 		hoverProgress = 0,
-		savedPoints = nil,
+		_mmCanonPts = nil,
+		_mmCanonSet = nil,
 		pressOffset = pressOffset,
 		hoverDur = hoverDur,
 		opts = opts,
 		strokeBase = opts and type(opts.strokeBase) == "table" and opts.strokeBase or nil,
 		onHover = opts and type(opts.onHover) == "function" and opts.onHover or nil,
 	}
+	btn._mmPressState = state
+	captureCanonPoints(btn, state)
+
 	btn._mmResetPressFeedback = resetPressFeedbackFor
 	btn._mmReleasePressShift = releasePressShiftFor
+	btn._mmRefreshPressBase = refreshPressBaseFor
 
 	hookOrSetScript(btn, "OnMouseDown", onPressFeedbackMouseDown)
 	hookOrSetScript(btn, "OnMouseUp", onPressFeedbackMouseUp)
 	if not (opts and opts.noHoverHook) then
 		hookOrSetScript(btn, "OnEnter", onPressFeedbackEnter)
 		hookOrSetScript(btn, "OnLeave", onPressFeedbackLeave)
+	else
+		hookOrSetScript(btn, "OnLeave", releasePressShiftFor)
 	end
 	hookOrSetScript(btn, "OnHide", resetPressFeedbackFor)
+	if btn.HasScript and btn:HasScript("OnDisable") then
+		hookOrSetScript(btn, "OnDisable", resetPressFeedbackFor)
+	end
 
 	return btn
 end
@@ -2399,6 +2498,11 @@ function PlateMethods:_paint()
 	self.normal = s.normal
 	self.stroke = self.hasStroke and s.stroke or nil
 	self.hover = s.hover
+	self._paintedVariant = self.variant
+	self._paintedActive = self.active
+	self._paintedEnabled = self.enabled
+	self._paintedSkin = currentSkin
+	self._paintedMode = currentMode
 	self._baseFill[1], self._baseFill[2], self._baseFill[3], self._baseFill[4] = fc[1] or 0, fc[2] or 0, fc[3] or 0, (fc[4] ~= nil) and fc[4] or 1
 	self._baseStroke[1], self._baseStroke[2], self._baseStroke[3], self._baseStroke[4] = sc[1] or 0, sc[2] or 0, sc[3] or 0, (sc[4] ~= nil) and sc[4] or 1
 	self.fillColor = self._baseFill
@@ -2488,6 +2592,7 @@ function Theme.SkinButton(b, opts)
 		local t = b[fn] and b[fn](b)
 		if t and t.SetAlpha then t:SetAlpha(0) end
 	end
+	if b.SetPushedTextOffset then b:SetPushedTextOffset(0, 0) end
 
 	local h = (b.GetHeight and b:GetHeight()) or 22
 	local plate = attachApplePlate(b, h, opts)
@@ -2573,24 +2678,39 @@ function Theme.SkinButton(b, opts)
 
 	syncLabelColor()
 
-	if opts.icon and b.SetText then
+	if b.SetText then
 		local origSetText = b.SetText
 		function b:SetText(t)
 			if self._mmReleasePressShift then self._mmReleasePressShift(self) end
 			origSetText(self, t)
 			if fs and fs.SetText then fs:SetText(t) end
-			layoutIconAndText()
+			if b._mmIcon then
+				layoutIconAndText()
+				if self._mmRefreshPressBase then self._mmRefreshPressBase(self) end
+			end
 		end
 	end
 
 	function b:SetActive(on)
-		plate:SetActive(on)
+		local wantActive = on and true or false
+		if plate.active == wantActive and plate._paintedActive == wantActive and plate._paintedSkin == currentSkin and plate._paintedMode == currentMode then
+			return
+		end
+		plate:SetActive(wantActive)
 		syncLabelColor()
 	end
 	function b:SetVariant(v)
-		plate.variant = v or "secondary"
+		local nextVar = v or "secondary"
+		if self._mmReleasePressShift then self._mmReleasePressShift(self) end
+		if plate.variant == nextVar and plate._paintedVariant == nextVar and plate._paintedSkin == currentSkin and plate._paintedMode == currentMode and plate._paintedEnabled == plate.enabled and plate._paintedActive == plate.active then
+			return
+		end
+		plate.variant = nextVar
 		Theme.ApplyFont(fs, opts.fontSize or 12, opts.weight or (plate.variant == "primary" and "semibold" or "regular"))
-		layoutIconAndText()
+		if b._mmIcon then
+			layoutIconAndText()
+			if self._mmRefreshPressBase then self._mmRefreshPressBase(self) end
+		end
 		plate:UpdateTheme()
 		syncLabelColor()
 	end
@@ -2598,12 +2718,39 @@ function Theme.SkinButton(b, opts)
 	local origSetEnabled = b.SetEnabled
 	if origSetEnabled then
 		function b:SetEnabled(en)
-			origSetEnabled(self, en)
-			plate:SetEnabledLook(en and true or false)
-			if not en and self._mmResetPressFeedback then
+			local wantEn = en and true or false
+			if not wantEn and self._mmResetPressFeedback then
 				self._mmResetPressFeedback(self)
 			end
+			origSetEnabled(self, wantEn)
+			if plate.enabled == wantEn and plate._paintedEnabled == wantEn and plate._paintedSkin == currentSkin and plate._paintedMode == currentMode then
+				return
+			end
+			plate:SetEnabledLook(wantEn)
 			syncLabelColor()
+		end
+	end
+
+	local origDisable = b.Disable
+	if origDisable then
+		function b:Disable()
+			if self._mmResetPressFeedback then self._mmResetPressFeedback(self) end
+			origDisable(self)
+			if plate.enabled ~= false or plate._paintedEnabled ~= false then
+				plate:SetEnabledLook(false)
+				syncLabelColor()
+			end
+		end
+	end
+
+	local origEnable = b.Enable
+	if origEnable then
+		function b:Enable()
+			origEnable(self)
+			if plate.enabled ~= true or plate._paintedEnabled ~= true then
+				plate:SetEnabledLook(true)
+				syncLabelColor()
+			end
 		end
 	end
 
@@ -2630,6 +2777,7 @@ function Theme.CreatePlateButton(parent, text, w, h, opts)
 	fs:SetWordWrap(false)
 	fs:SetText(text or "")
 	if b.SetFontString then b:SetFontString(fs) end
+	if b.SetPushedTextOffset then b:SetPushedTextOffset(0, 0) end
 	b.fs = fs
 	return Theme.SkinButton(b, opts)
 end
@@ -3147,6 +3295,7 @@ function Theme.CreateSegmentedControl(parent, items, opts)
 		Theme.ApplyFont(fs, fontSize, "regular")
 		fs:SetText(def.label or tostring(def.key or ""))
 		if b.SetFontString then b:SetFontString(fs) end
+		if b.SetPushedTextOffset then b:SetPushedTextOffset(0, 0) end
 		b._label = fs
 
 		local strW = (fs.GetStringWidth and fs:GetStringWidth()) or (#(def.label or "") * 6.5)
@@ -3385,12 +3534,13 @@ function Theme.CreateTrafficLights(parent, onClose, onMin, onMax)
 	return out
 end
 
--- Shared 26x26 glass_r8 window control button with vector glyphs (minimize/maximize) & monochrome icons (close/gear/lock)
+-- Shared 26x26 glass_r8 window control button with vector glyphs (opacity/minimize/maximize) & monochrome icons (close/gear/lock)
 function Theme.CreateWindowControlButton(parent, kind, opts)
 	opts = opts or {}
 	local k = type(kind) == "string" and kind:lower() or "close"
 	if k == "min" then k = "minimize"
 	elseif k == "max" or k == "zoom" then k = "maximize"
+	elseif k == "alpha" or k == "transparency" then k = "opacity"
 	elseif k == "gear" then k = "settings"
 	elseif k == "lock" then k = "pin" end
 
@@ -3400,8 +3550,14 @@ function Theme.CreateWindowControlButton(parent, kind, opts)
 
 	local b = CreateFrame("Button", opts.name, parent)
 	b:SetSize(w, h)
+	if b.SetPushedTextOffset then b:SetPushedTextOffset(0, 0) end
 	b.kind = k
-	b.accessibilityLabel = opts.label or (k == "close" and "Close" or (k == "minimize" and "Minimize" or (k == "maximize" and "Toggle Full Window" or k)))
+	b.accessibilityLabel = opts.label
+		or (k == "close" and "Close"
+		or (k == "minimize" and "Minimize"
+		or (k == "maximize" and "Toggle Full Window"
+		or (k == "opacity" and "Window Opacity"
+		or k))))
 
 	local plate = Theme.NineApple(b, "glass_r8", "pillTrack", "borderStrong", { cornerSize = cornerSz, noSpecular = true })
 	b.plate = plate
@@ -3429,6 +3585,26 @@ function Theme.CreateWindowControlButton(parent, kind, opts)
 		rig:SetSize(1.5, 9); rig:SetPoint("TOPRIGHT", 0, 0)
 		glyphParts = { top, bot, lef, rig }
 		b.glyph = glyphFrame
+	elseif k == "opacity" then
+		glyphFrame = CreateFrame("Frame", nil, b)
+		glyphFrame:SetSize(10, 10)
+		glyphFrame:SetPoint("CENTER", b, "CENTER", 0, 0)
+		local top = glyphFrame:CreateTexture(nil, "OVERLAY", nil, 2)
+		top:SetSize(10, 1.5); top:SetPoint("TOPLEFT", 0, 0)
+		local bot = glyphFrame:CreateTexture(nil, "OVERLAY", nil, 2)
+		bot:SetSize(10, 1.5); bot:SetPoint("BOTTOMLEFT", 0, 0)
+		local lef = glyphFrame:CreateTexture(nil, "OVERLAY", nil, 2)
+		lef:SetSize(1.5, 10); lef:SetPoint("TOPLEFT", 0, 0)
+		local rig = glyphFrame:CreateTexture(nil, "OVERLAY", nil, 2)
+		rig:SetSize(1.5, 10); rig:SetPoint("TOPRIGHT", 0, 0)
+		local leftFill = glyphFrame:CreateTexture(nil, "OVERLAY", nil, 2)
+		leftFill:SetSize(3.5, 7); leftFill:SetPoint("TOPLEFT", 1.5, -1.5)
+		leftFill._alphaMul = 0.92
+		local rightTint = glyphFrame:CreateTexture(nil, "OVERLAY", nil, 2)
+		rightTint:SetSize(3.5, 7); rightTint:SetPoint("TOPRIGHT", -1.5, -1.5)
+		rightTint._alphaMul = 0.28
+		glyphParts = { top, bot, lef, rig, leftFill, rightTint }
+		b.glyph = glyphFrame
 	else
 		glyphTex = b:CreateTexture(nil, "OVERLAY", nil, 2)
 		local iconSz = opts.iconSize or (k == "close" and 11 or 12)
@@ -3438,9 +3614,11 @@ function Theme.CreateWindowControlButton(parent, kind, opts)
 		setTex(glyphTex, resolveIconPath(opts.icon or iconName))
 		b.glyph = glyphTex
 	end
+	b.glyphParts = glyphParts
 
 	local baseFill = { 0.24, 0.04, 0.08, 0.94 }
 	local baseStroke = { 0.78, 0.56, 0.20, 0.88 }
+	local baseGlyph = { 1, 1, 1, 1 }
 	local curHoverT = 0
 	local curPressed = false
 
@@ -3448,9 +3626,11 @@ function Theme.CreateWindowControlButton(parent, kind, opts)
 		local isLight = (Theme.GetMode() == "light")
 		local fr, fg, fb, fa = baseFill[1], baseFill[2], baseFill[3], baseFill[4] or 0.94
 		local sr, sg, sb, sa = baseStroke[1], baseStroke[2], baseStroke[3], baseStroke[4] or 0.85
+		local gr, gg, gb, ga = baseGlyph[1], baseGlyph[2], baseGlyph[3], baseGlyph[4] or 1
 		if curPressed then
 			local dim = isLight and 0.90 or 0.84
 			fr, fg, fb = fr * dim, fg * dim, fb * dim
+			ga = ga * 0.85
 		elseif curHoverT > 0 then
 			if k == "close" then
 				fr = math.min(1, fr + (0.68 - fr) * 0.45 * curHoverT)
@@ -3461,6 +3641,11 @@ function Theme.CreateWindowControlButton(parent, kind, opts)
 			else
 				fr, fg, fb = math.min(1, fr + 0.08 * curHoverT), math.min(1, fg + 0.08 * curHoverT), math.min(1, fb + 0.08 * curHoverT)
 			end
+			if not isLight then
+				gr = math.min(1, gr + (1 - gr) * 0.20 * curHoverT)
+				gg = math.min(1, gg + (1 - gg) * 0.20 * curHoverT)
+				gb = math.min(1, gb + (1 - gb) * 0.20 * curHoverT)
+			end
 		end
 		plate:SetFill(fr, fg, fb, fa)
 		if curHoverT > 0 then
@@ -3470,6 +3655,18 @@ function Theme.CreateWindowControlButton(parent, kind, opts)
 			sa = math.min(1, sa + (1 - sa) * curHoverT)
 		end
 		plate:SetStroke(sr, sg, sb, sa)
+		if glyphTex and glyphTex.SetVertexColor then
+			glyphTex:SetVertexColor(gr, gg, gb, ga)
+		end
+		for i = 1, #glyphParts do
+			local part = glyphParts[i]
+			local pa = ga * (part._alphaMul or 1)
+			if part.SetColorTexture then
+				part:SetColorTexture(gr, gg, gb, pa)
+			elseif part.SetVertexColor then
+				part:SetVertexColor(gr, gg, gb, pa)
+			end
+		end
 	end
 
 	local function paint()
@@ -3499,17 +3696,7 @@ function Theme.CreateWindowControlButton(parent, kind, opts)
 			baseStroke = { bs[1], bs[2], bs[3], bs[4] or 0.25 }
 		end
 		local gc = opts.glyphColor or pal.text
-		if glyphTex and glyphTex.SetVertexColor then
-			glyphTex:SetVertexColor(gc[1], gc[2], gc[3], gc[4] or 1)
-		end
-		for i = 1, #glyphParts do
-			local part = glyphParts[i]
-			if part.SetColorTexture then
-				part:SetColorTexture(gc[1], gc[2], gc[3], gc[4] or 1)
-			elseif part.SetVertexColor then
-				part:SetVertexColor(gc[1], gc[2], gc[3], gc[4] or 1)
-			end
-		end
+		baseGlyph = { gc[1] or 1, gc[2] or 1, gc[3] or 1, gc[4] or 1 }
 		applyColors()
 	end
 
@@ -4228,6 +4415,7 @@ end
 function Theme.CreateBrowserTab(parent, text, w, h, iconID)
 	local b = CreateFrame("Button", nil, parent)
 	b:SetSize(w or 110, (h or 29) + 1)
+	if b.SetPushedTextOffset then b:SetPushedTextOffset(0, 0) end
 
 	local inner = CreateFrame("Frame", nil, b)
 	inner:SetPoint("TOPLEFT", 0, 0)
@@ -4301,6 +4489,8 @@ function Theme.CreateBrowserTab(parent, text, w, h, iconID)
 	b:SetActive(false)
 	b:SetScript("OnMouseDown", function() place(1, -1) end)
 	b:SetScript("OnMouseUp", function() place(0, 0) end)
+	b:SetScript("OnLeave", function() place(0, 0) end)
+	b:SetScript("OnHide", function() place(0, 0) end)
 	Theme.RegisterWidget(b, paint)
 	return b
 end

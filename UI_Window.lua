@@ -5,6 +5,7 @@ ns.Window = Window
 local MIN_W, MIN_H, MAX_W, MAX_H = 1320, 730, 3840, 2160
 local LARGE_SCREEN_W, LARGE_SCREEN_H = 2200, 1200
 local LARGE_MAX_W, LARGE_MAX_H = 2240, 1300
+local MIN_OPACITY, MAX_OPACITY, DEFAULT_OPACITY = 5, 100, 100
 
 local function number(value, fallback)
     if issecretvalue and issecretvalue(value) then return fallback end
@@ -110,6 +111,9 @@ function Window.Attach(panel, grip, heightGrip, opts)
         end
         panel:SetSize(w, h)
         self.applying = false
+        if opts.restoreOpacity ~= false and Window.ApplyOpacity and Window.GetSavedOpacity then
+            Window.ApplyOpacity(panel, Window.GetSavedOpacity({ getWindowDB = opts.getWindowDB }), false, { getWindowDB = opts.getWindowDB })
+        end
     end
     function c:GetMinimumWidth() return minWidth end
     function c:SetMinimumWidth(width)
@@ -829,4 +833,499 @@ function Window.MakeDragHandle(handle, target, onStop, opts)
         end)
     end
     return true
+end
+
+---------------------------------------------------------------------------------------------------
+-- Window Opacity Persistence & Popover Slider Control (5% - 100%)
+---------------------------------------------------------------------------------------------------
+local OPACITY_PRESETS = { 25, 50, 100 }
+
+local function clampOpacity(pct)
+    return math.floor(clamp(pct, MIN_OPACITY, MAX_OPACITY, DEFAULT_OPACITY) + 0.5)
+end
+
+local function readOpacityDB(opts, createIfMissing)
+    if type(opts) == 'table' and type(opts.getWindowDB) == 'function' then
+        local wdb = opts.getWindowDB()
+        if type(wdb) == 'table' then return wdb end
+    end
+    if type(MerchantMasterDB) == 'table' then
+        if type(MerchantMasterDB.window) ~= 'table' then
+            if not createIfMissing then return nil end
+            MerchantMasterDB.window = {}
+        end
+        return MerchantMasterDB.window
+    end
+    return nil
+end
+
+local function inCombatSafe()
+    if type(InCombatLockdown) == 'function' then
+        local ok, inCombat = pcall(InCombatLockdown)
+        if ok and not (issecretvalue and issecretvalue(inCombat)) and inCombat == true then
+            return true
+        end
+    end
+    return false
+end
+
+function Window.GetSavedOpacity(opts)
+    local wdb = readOpacityDB(opts, false)
+    if type(wdb) ~= 'table' or wdb.opacity == nil then
+        return DEFAULT_OPACITY
+    end
+    return clampOpacity(wdb.opacity)
+end
+
+function Window.ApplyOpacity(panel, pct, persist, opts)
+    if pct == nil then
+        pct = Window.GetSavedOpacity(opts)
+    end
+    local clamped = clampOpacity(pct)
+    if persist ~= false then
+        local wdb = readOpacityDB(opts, true)
+        if type(wdb) == 'table' then
+            wdb.opacity = clamped
+        end
+    end
+    if isFrameObject(panel) then
+        panel._mmOpacityPct = clamped
+        if type(panel.SetAlpha) == 'function' then
+            panel:SetAlpha(clamped / 100)
+        end
+    end
+    return clamped
+end
+
+function Window.CreateOpacityControl(panel, anchorBtn, opts)
+    opts = type(opts) == 'table' and opts or {}
+    if isFrameObject(panel) and panel._mmOpacityControl then
+        local existing = panel._mmOpacityControl
+        existing._opts = opts
+        if anchorBtn ~= nil then
+            existing:SetAnchor(anchorBtn)
+        end
+        existing:SyncTheme()
+        existing:RefreshValue()
+        return existing
+    end
+
+    local T = ns.Theme
+    local ctrl = {
+        panel = panel,
+        anchorBtn = anchorBtn,
+        _opts = opts,
+        _value = Window.GetSavedOpacity(opts),
+        _syncing = false,
+        presets = {},
+        presetByPct = {},
+    }
+
+    local function applyStrataAndLevel(frame, strata, level)
+        if not isFrameObject(frame) then return end
+        if frame.SetFrameStrata then frame:SetFrameStrata(strata) end
+        if frame.SetFixedFrameStrata then frame:SetFixedFrameStrata(true) end
+        if frame.SetFrameLevel then frame:SetFrameLevel(level) end
+        if frame.SetFixedFrameLevel then frame:SetFixedFrameLevel(true) end
+    end
+
+    local catcher = CreateFrame('Button', nil, UIParent)
+    if catcher.SetAllPoints then catcher:SetAllPoints(UIParent) end
+    applyStrataAndLevel(catcher, 'FULLSCREEN_DIALOG', 1)
+    if catcher.RegisterForClicks then catcher:RegisterForClicks('AnyUp') end
+    catcher:Hide()
+    ctrl.catcher = catcher
+
+    local popW, popH = 216, 108
+    local trackW = popW - 24
+    local popover = CreateFrame('Frame', opts.name, UIParent)
+    popover:SetSize(popW, popH)
+    applyStrataAndLevel(popover, 'FULLSCREEN_DIALOG', 50)
+    if popover.SetClampedToScreen then popover:SetClampedToScreen(true) end
+    if popover.EnableMouse then popover:EnableMouse(true) end
+    if popover.EnableMouseWheel then popover:EnableMouseWheel(true) end
+    if popover.SetIgnoreParentAlpha then popover:SetIgnoreParentAlpha(true) end
+    if popover.SetAlpha then popover:SetAlpha(1) end
+    popover:Hide()
+    ctrl.popover = popover
+
+    if T and type(T.NineApple) == 'function' then
+        popover.surface = T.NineApple(popover, 'glass_r12', 'cardBg', 'borderStrong', { cornerSize = 10 })
+    else
+        local bg = popover:CreateTexture(nil, 'BACKGROUND')
+        bg:SetAllPoints(popover)
+        bg:SetColorTexture(0.08, 0.08, 0.10, 0.96)
+        popover._fallbackBg = bg
+    end
+
+    local readoutFs = popover:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
+    readoutFs:SetPoint('TOPLEFT', popover, 'TOPLEFT', 12, -11)
+    if readoutFs.SetJustifyH then readoutFs:SetJustifyH('LEFT') end
+    if readoutFs.SetWordWrap then readoutFs:SetWordWrap(false) end
+    if T and type(T.ApplyFont) == 'function' then
+        T.ApplyFont(readoutFs, 12, 'semibold')
+    end
+    ctrl.readoutFs = readoutFs
+
+    local rangeFs = popover:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
+    rangeFs:SetPoint('TOPRIGHT', popover, 'TOPRIGHT', -12, -12)
+    if rangeFs.SetJustifyH then rangeFs:SetJustifyH('RIGHT') end
+    if rangeFs.SetWordWrap then rangeFs:SetWordWrap(false) end
+    if T and type(T.ApplyFont) == 'function' then
+        T.ApplyFont(rangeFs, 10, 'regular')
+    end
+    rangeFs:SetText('5% - 100%')
+    ctrl.rangeFs = rangeFs
+
+    local slider = CreateFrame('Slider', nil, popover)
+    slider:SetSize(trackW, 20)
+    slider:SetPoint('TOPLEFT', popover, 'TOPLEFT', 12, -35)
+    applyStrataAndLevel(slider, 'FULLSCREEN_DIALOG', 55)
+    if slider.SetHitRectInsets then slider:SetHitRectInsets(0, 0, -6, -6) end
+    if slider.SetOrientation then slider:SetOrientation('HORIZONTAL') end
+    if slider.SetMinMaxValues then slider:SetMinMaxValues(MIN_OPACITY, MAX_OPACITY) end
+    if slider.SetValueStep then slider:SetValueStep(1) end
+    if slider.SetObeyStepOnDrag then slider:SetObeyStepOnDrag(true) end
+    if slider.EnableMouse then slider:EnableMouse(true) end
+    if slider.EnableMouseWheel then slider:EnableMouseWheel(true) end
+    ctrl.slider = slider
+
+    local trackBg = slider:CreateTexture(nil, 'ARTWORK', nil, 0)
+    trackBg:SetSize(trackW, 4)
+    trackBg:SetPoint('LEFT', slider, 'LEFT', 0, 0)
+    trackBg:SetPoint('RIGHT', slider, 'RIGHT', 0, 0)
+    ctrl.trackBg = trackBg
+
+    local trackFill = slider:CreateTexture(nil, 'ARTWORK', nil, 1)
+    trackFill:SetSize(trackW, 4)
+    trackFill:SetPoint('LEFT', trackBg, 'LEFT', 0, 0)
+    ctrl.trackFill = trackFill
+
+    local thumbTex = slider:CreateTexture(nil, 'OVERLAY', nil, 2)
+    thumbTex:SetSize(14, 14)
+    if T and T.ASSETS and T.ASSETS.circle_fill and thumbTex.SetTexture then
+        thumbTex:SetTexture(T.ASSETS.circle_fill)
+    elseif thumbTex.SetColorTexture then
+        thumbTex:SetColorTexture(1, 1, 1, 1)
+    end
+    if slider.SetThumbTexture then
+        slider:SetThumbTexture(thumbTex)
+    end
+    ctrl.thumbTex = thumbTex
+
+    local function getPalette()
+        local pal = (T and T.GetActivePalette and T.GetActivePalette())
+            or (T and T.GetPalette and T.GetPalette())
+            or (T and T.PALETTE)
+            or {}
+        local isCustom = (T and T.IsCustomSkin and T.IsCustomSkin()) and true or false
+        local isLight = (not isCustom) and ((T and T.GetMode and T.GetMode() == 'light') or pal.mode == 'light')
+        return pal, isCustom, isLight
+    end
+
+    local function paintPresetButton(btn)
+        local pal, isCustom, isLight = getPalette()
+        local active = (btn.pct == ctrl._value)
+        local hovered = (btn._hovered == true)
+        local accent = isCustom and (pal.gold or { 0.82, 0.64, 0.24, 1 }) or (pal.accentBlue or { 0.20, 0.56, 0.96, 1 })
+        local fill, stroke, txt
+        if active then
+            if isCustom then
+                fill = { accent[1] * 0.34, accent[2] * 0.28, accent[3] * 0.16, 0.96 }
+                stroke = { accent[1], accent[2], accent[3], 0.95 }
+                txt = { 1, 0.96, 0.84, 1 }
+            elseif isLight then
+                fill = { accent[1], accent[2], accent[3], 0.18 }
+                stroke = { accent[1], accent[2], accent[3], 0.85 }
+                txt = { accent[1] * 0.72, accent[2] * 0.72, accent[3] * 0.85, 1 }
+            else
+                fill = { accent[1], accent[2], accent[3], 0.28 }
+                stroke = { accent[1], accent[2], accent[3], 0.92 }
+                txt = { 1, 1, 1, 1 }
+            end
+        else
+            local baseFill = isCustom and (pal.toolbarBg or pal.cardAltBg or { 0.12, 0.08, 0.08, 0.92 })
+                or (pal.pillTrack or pal.toolbarBg or { 0.14, 0.15, 0.18, 0.86 })
+            local baseStroke = isCustom and (pal.frameBorder or pal.borderStrong or { 0.68, 0.50, 0.20, 0.72 })
+                or (pal.borderStrong or pal.border or { 0.35, 0.38, 0.44, 0.55 })
+            if hovered then
+                local bump = isLight and -0.05 or 0.07
+                fill = {
+                    clamp((baseFill[1] or 0.14) + bump, 0, 1, 0.18),
+                    clamp((baseFill[2] or 0.14) + bump, 0, 1, 0.18),
+                    clamp((baseFill[3] or 0.16) + bump, 0, 1, 0.20),
+                    math.max(baseFill[4] or 0.88, 0.88),
+                }
+                stroke = { accent[1], accent[2], accent[3], 0.82 }
+                txt = pal.text or { 0.95, 0.95, 0.97, 1 }
+            else
+                fill = { baseFill[1] or 0.14, baseFill[2] or 0.14, baseFill[3] or 0.16, baseFill[4] or 0.86 }
+                stroke = { baseStroke[1] or 0.4, baseStroke[2] or 0.4, baseStroke[3] or 0.45, baseStroke[4] or 0.65 }
+                txt = pal.textSecondary or pal.text or { 0.82, 0.84, 0.88, 1 }
+            end
+        end
+        if btn.surface and btn.surface.SetFill and btn.surface.SetStroke then
+            btn.surface:SetFill(fill[1], fill[2], fill[3], fill[4] or 0.92)
+            btn.surface:SetStroke(stroke[1], stroke[2], stroke[3], stroke[4] or 0.80)
+        elseif btn._fallbackBg and btn._fallbackBg.SetColorTexture then
+            btn._fallbackBg:SetColorTexture(fill[1], fill[2], fill[3], fill[4] or 0.92)
+        end
+        if btn.labelFs and btn.labelFs.SetTextColor then
+            btn.labelFs:SetTextColor(txt[1], txt[2], txt[3], txt[4] or 1)
+        end
+    end
+
+    local function syncVisuals(pct, fromSlider)
+        ctrl._value = pct
+        readoutFs:SetText('Opacity: ' .. tostring(pct) .. '%')
+        local frac = (pct - MIN_OPACITY) / (MAX_OPACITY - MIN_OPACITY)
+        local fillW = math.max(2, math.floor(trackW * frac + 0.5))
+        trackFill:SetWidth(fillW)
+        local curSliderVal = slider.GetValue and tonumber(slider:GetValue()) or nil
+        if slider.SetValue and ((not fromSlider) or curSliderVal == nil or math.abs(curSliderVal - pct) > 0.5) then
+            ctrl._syncing = true
+            slider:SetValue(pct)
+            ctrl._syncing = false
+        end
+        for i = 1, #ctrl.presets do
+            paintPresetButton(ctrl.presets[i])
+        end
+    end
+
+    local pillW, pillH, pillGap = 60, 24, 6
+    for i = 1, #OPACITY_PRESETS do
+        local presetPct = OPACITY_PRESETS[i]
+        local btn = CreateFrame('Button', nil, popover)
+        btn:SetSize(pillW, pillH)
+        btn:SetPoint('TOPLEFT', popover, 'TOPLEFT', 12 + (i - 1) * (pillW + pillGap), -70)
+        applyStrataAndLevel(btn, 'FULLSCREEN_DIALOG', 55)
+        if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
+        btn.pct = presetPct
+        if T and type(T.NineApple) == 'function' then
+            btn.surface = T.NineApple(btn, 'glass_r8', 'pillTrack', 'borderStrong', { cornerSize = 6, noSpecular = true })
+        else
+            local pbg = btn:CreateTexture(nil, 'BACKGROUND')
+            pbg:SetAllPoints(btn)
+            btn._fallbackBg = pbg
+        end
+        local lfs = btn:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
+        lfs:SetPoint('CENTER', btn, 'CENTER', 0, 0)
+        if lfs.SetJustifyH then lfs:SetJustifyH('CENTER') end
+        if lfs.SetWordWrap then lfs:SetWordWrap(false) end
+        if T and type(T.ApplyFont) == 'function' then
+            T.ApplyFont(lfs, 11, 'semibold')
+        end
+        lfs:SetText(tostring(presetPct) .. '%')
+        btn.labelFs = lfs
+        btn:SetScript('OnClick', function()
+            ctrl:SetOpacity(presetPct, true)
+        end)
+        btn:SetScript('OnEnter', function(self)
+            self._hovered = true
+            paintPresetButton(self)
+        end)
+        btn:SetScript('OnLeave', function(self)
+            self._hovered = false
+            paintPresetButton(self)
+        end)
+        ctrl.presets[i] = btn
+        ctrl.presetByPct[presetPct] = btn
+    end
+
+    local function positionPopover()
+        popover:ClearAllPoints()
+        local anchor = ctrl.anchorBtn
+        if isFrameObject(anchor) then
+            popover:SetPoint('TOPRIGHT', anchor, 'BOTTOMRIGHT', 0, -6)
+        elseif isFrameObject(panel) then
+            popover:SetPoint('TOPRIGHT', panel, 'TOPRIGHT', -12, -56)
+        else
+            popover:SetPoint('CENTER', UIParent, 'CENTER', 0, 0)
+        end
+    end
+
+    function ctrl:GetOpacity()
+        return clampOpacity(self._value)
+    end
+
+    function ctrl:SetOpacity(pct, persist, fromSlider)
+        local applied = Window.ApplyOpacity(panel, pct, persist ~= false, self._opts)
+        syncVisuals(applied, fromSlider)
+        if self._opts and type(self._opts.onChange) == 'function' then
+            self._opts.onChange(applied)
+        end
+        return applied
+    end
+
+    function ctrl:RefreshValue()
+        local saved = Window.GetSavedOpacity(self._opts)
+        local applied = Window.ApplyOpacity(panel, saved, false, self._opts)
+        syncVisuals(applied)
+        return applied
+    end
+
+    function ctrl:SyncTheme()
+        local pal, isCustom, isLight = getPalette()
+        if popover.surface and popover.surface.SetFill and popover.surface.SetStroke then
+            if isCustom then
+                local bg = pal.cardBg or pal.toolbarBg or { 0.11, 0.07, 0.08, 0.97 }
+                local fb = pal.frameBorder or pal.borderStrong or { 0.78, 0.56, 0.20, 0.90 }
+                popover.surface:SetFill(bg[1], bg[2], bg[3], 0.97)
+                popover.surface:SetStroke(fb[1], fb[2], fb[3], 0.92)
+            else
+                local bg = pal.cardBg or pal.toolbarBg or (isLight and { 0.96, 0.97, 0.99, 0.97 } or { 0.10, 0.11, 0.14, 0.96 })
+                local bd = pal.borderStrong or pal.border or (isLight and { 0.68, 0.72, 0.78, 0.85 } or { 0.32, 0.36, 0.44, 0.75 })
+                popover.surface:SetFill(bg[1], bg[2], bg[3], math.max(bg[4] or 0.96, 0.95))
+                popover.surface:SetStroke(bd[1], bd[2], bd[3], math.max(bd[4] or 0.80, 0.70))
+            end
+        elseif popover._fallbackBg and popover._fallbackBg.SetColorTexture then
+            local bg = pal.cardBg or { 0.10, 0.11, 0.14, 0.96 }
+            popover._fallbackBg:SetColorTexture(bg[1], bg[2], bg[3], 0.96)
+        end
+        local titleCol = isCustom and (pal.headGold or pal.text) or (pal.text or { 0.95, 0.95, 0.98, 1 })
+        if titleCol and readoutFs.SetTextColor then
+            readoutFs:SetTextColor(titleCol[1], titleCol[2], titleCol[3], titleCol[4] or 1)
+        end
+        local mutedCol = pal.textMuted or pal.textSecondary or { 0.62, 0.64, 0.70, 1 }
+        if mutedCol and rangeFs.SetTextColor then
+            rangeFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], mutedCol[4] or 0.9)
+        end
+        local trackCol = isLight and { 0.78, 0.80, 0.85, 0.95 } or { 0.24, 0.26, 0.30, 0.92 }
+        if isCustom then
+            trackCol = { 0.22, 0.16, 0.14, 0.95 }
+        end
+        if trackBg.SetColorTexture then
+            trackBg:SetColorTexture(trackCol[1], trackCol[2], trackCol[3], trackCol[4])
+        end
+        local accent = isCustom and (pal.gold or { 0.84, 0.66, 0.26, 1 }) or (pal.accentBlue or { 0.22, 0.58, 0.98, 1 })
+        if trackFill.SetColorTexture then
+            trackFill:SetColorTexture(accent[1], accent[2], accent[3], 0.95)
+        end
+        local thumbCol = isCustom and { 0.98, 0.86, 0.52, 1 } or (isLight and { 1, 1, 1, 1 } or { 0.96, 0.97, 1, 1 })
+        if thumbTex.SetVertexColor then
+            thumbTex:SetVertexColor(thumbCol[1], thumbCol[2], thumbCol[3], 1)
+        elseif thumbTex.SetColorTexture then
+            thumbTex:SetColorTexture(thumbCol[1], thumbCol[2], thumbCol[3], 1)
+        end
+        for i = 1, #self.presets do
+            paintPresetButton(self.presets[i])
+        end
+    end
+
+    function ctrl:SetAnchor(btn)
+        self.anchorBtn = btn
+        if popover:IsShown() then
+            positionPopover()
+        end
+    end
+
+    function ctrl:IsShown()
+        return popover:IsShown() and true or false
+    end
+
+    function ctrl:Hide()
+        if popover.EnableKeyboard and not inCombatSafe() then
+            popover:EnableKeyboard(false)
+        end
+        if popover:IsShown() then
+            popover:Hide()
+        end
+        if catcher:IsShown() then
+            catcher:Hide()
+        end
+    end
+
+    function ctrl:Show()
+        if T and type(T.CloseDropDown) == 'function' then
+            T.CloseDropDown()
+        end
+        self:SyncTheme()
+        self:RefreshValue()
+        positionPopover()
+        if popover.SetIgnoreParentAlpha then popover:SetIgnoreParentAlpha(true) end
+        if popover.SetAlpha then popover:SetAlpha(1) end
+        applyStrataAndLevel(catcher, 'FULLSCREEN_DIALOG', 1)
+        applyStrataAndLevel(popover, 'FULLSCREEN_DIALOG', 50)
+        applyStrataAndLevel(slider, 'FULLSCREEN_DIALOG', 55)
+        for i = 1, #self.presets do
+            applyStrataAndLevel(self.presets[i], 'FULLSCREEN_DIALOG', 55)
+        end
+        catcher:Show()
+        popover:Show()
+        if not inCombatSafe() then
+            if popover.EnableKeyboard then popover:EnableKeyboard(true) end
+            if popover.SetPropagateKeyboardInput then popover:SetPropagateKeyboardInput(true) end
+        end
+    end
+
+    function ctrl:Toggle()
+        if self:IsShown() then
+            self:Hide()
+        else
+            self:Show()
+        end
+    end
+
+    local function onWheel(_, delta)
+        local step = (delta and delta > 0) and 5 or -5
+        ctrl:SetOpacity(ctrl:GetOpacity() + step, true)
+    end
+    popover:SetScript('OnMouseWheel', onWheel)
+    slider:SetScript('OnMouseWheel', onWheel)
+
+    slider:SetScript('OnValueChanged', function(_, val)
+        if ctrl._syncing then return end
+        ctrl:SetOpacity(val, true, true)
+    end)
+
+    popover:SetScript('OnKeyDown', function(self, key)
+        if key == 'ESCAPE' then
+            if not inCombatSafe() and self.SetPropagateKeyboardInput then
+                self:SetPropagateKeyboardInput(false)
+            end
+            ctrl:Hide()
+        else
+            if not inCombatSafe() and self.SetPropagateKeyboardInput then
+                self:SetPropagateKeyboardInput(true)
+            end
+        end
+    end)
+
+    catcher:SetScript('OnClick', function()
+        if popover and popover.IsMouseOver and popover:IsMouseOver() then
+            return
+        end
+        ctrl:Hide()
+    end)
+
+    popover:HookScript('OnHide', function()
+        if popover.EnableKeyboard and not inCombatSafe() then
+            popover:EnableKeyboard(false)
+        end
+        if catcher:IsShown() then
+            catcher:Hide()
+        end
+    end)
+
+    if isFrameObject(panel) and type(panel.HookScript) == 'function' and not panel._mmOpacityHideHooked then
+        panel._mmOpacityHideHooked = true
+        panel:HookScript('OnHide', function()
+            if panel._mmOpacityControl then
+                panel._mmOpacityControl:Hide()
+            end
+        end)
+    end
+
+    if T and type(T.RegisterWidget) == 'function' then
+        T.RegisterWidget(popover, function()
+            ctrl:SyncTheme()
+        end)
+    end
+
+    ctrl:SyncTheme()
+    ctrl:RefreshValue()
+    if isFrameObject(panel) then
+        panel._mmOpacityControl = ctrl
+    end
+    return ctrl
 end

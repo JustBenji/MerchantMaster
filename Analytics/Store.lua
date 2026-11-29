@@ -69,7 +69,7 @@ for k in pairs(Store.TYPE_GROUPS.loot) do Store.TYPE_GROUPS.all[k] = true end
 local buyTypes={AH_BUY=true,VENDOR_BUY=true,COD_BUY=true,TRADE_BUY=true,VENDOR_BUYBACK=true}
 local sellTypes={AH_SELL=true,VENDOR_SELL=true,COD_SELL=true,TRADE_SELL=true}
 for group,types in pairs({buys={"COD_BUY","TRADE_BUY","VENDOR_BUYBACK"},sells={"COD_SELL","TRADE_SELL"},
-    vendor={"REPAIR","VENDOR_BUYBACK","TRAINER_FEE"},expenses={"REPAIR","POSTAGE","TRAINER_FEE"},mail={"POSTAGE","MONEY_TRANSFER","COD_BUY","COD_SELL","AH_OUTBID"},
+    vendor={"REPAIR","VENDOR_BUYBACK","TRAINER_FEE"},expenses={"REPAIR","POSTAGE","TRAINER_FEE"},mail={"POSTAGE","MONEY_TRANSFER","COD_BUY","COD_SELL","AH_OUTBID","MAIL_ITEM"},
     transfers={"MONEY_TRANSFER","GUILD_DEPOSIT","GUILD_WITHDRAW"},trade={"TRADE_BUY","TRADE_SELL"},craft={"DESTROY","DISENCHANT_BROKEN","DISENCHANT_RECEIVE"},other={"OTHER_INCOME","OTHER_EXPENSE","GUILD_DEPOSIT","GUILD_WITHDRAW"},auctions={"AUCTION_LOG","AH_BID","AH_OUTBID"}}) do
     for _,typ in ipairs(types) do Store.TYPES[typ]=true; Store.TYPE_GROUPS.all[typ]=true; ensure(Store.TYPE_GROUPS,group)[typ]=true end
 end
@@ -113,7 +113,7 @@ function Store.Init()
     DB.subSchema=2
     for _, k in ipairs({ "days", "roll", "loot", "basis", "deOriginPool", "lots", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "guildSnaps", "warbankSnaps", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
     DB.itemMeta=DB.itemStats
-    for _, k in ipairs({ "firstLive", "errors", "disabled", "recon", "lastStanding", "chars", "zones", "tsmSyncedSales", "importedOrigins" }) do ensure(DB.stats, k) end
+    for _, k in ipairs({ "firstLive", "errors", "disabled", "recon", "lastStanding", "chars", "zones", "tsmSyncedSales", "importedOrigins", "dismissedServices", "importedServiceGroups" }) do ensure(DB.stats, k) end
     DB.stats.favorCostSum = DB.stats.favorCostSum or 0; DB.stats.favorGainSum = DB.stats.favorGainSum or 0
     if DB.probe.enabled == nil then DB.probe.enabled = false end
     ensure(DB.probe, "log")
@@ -535,13 +535,29 @@ local function popPouch(char, econ, tier)
     if owner then return table.remove(owner, 1) end
 end
 local function dailyStats(row, day)
+    local typ, e = row.type, row.extra
+    if typ == "MAIL_ITEM" then
+        if e.serviceGroup and e.serviceRole == "output_out" and (row.cogs or 0) > 0 then
+            local d = ensure(ensure(DB.dayStats, day), row.char)
+            local cogs = tonumber(row.cogs) or 0
+            d.serviceCogs = (d.serviceCogs or 0) + cogs
+            d.profitDelta = (d.profitDelta or 0) - cogs
+        end
+        return
+    end
     local d = ensure(ensure(DB.dayStats, day), row.char)
     local function add(k, n) d[k] = (d[k] or 0) + (tonumber(n) or 0) end
-    local typ, e = row.type, row.extra
     if sellTypes[typ] then
         local fee = tonumber(e.fee) or 0; local gross = tonumber(e.gross) or max(0, row.total+fee)
         add("salesGross", gross); add("profitDelta", gross - fee - (row.cogs or 0))
-    elseif buyTypes[typ] then add("buySpent", math.abs(row.total))
+    elseif buyTypes[typ] then
+        if not (e.serviceGroup and e.serviceRole == "mat_in" and row.total == 0) then
+            add("buySpent", math.abs(row.total))
+        end
+    elseif typ == "MONEY_TRANSFER" and e.serviceGroup and e.serviceRole == "fee" and row.total > 0 then
+        add("serviceFee", row.total); add("salesGross", row.total); add("profitDelta", row.total)
+    elseif typ == "CRAFT" and e.serviceGroup and e.serviceRole == "craft" and e.serviceExpensed == true and (row.cogs or 0) > 0 then
+        add("serviceCogs", row.cogs); add("profitDelta", -(row.cogs or 0))
     elseif typ == "AH_CANCEL" or typ == "AH_EXPIRE" then add("depLost", e.depLost); add("profitDelta", -(e.depLost or 0))
     elseif typ == "ADJUST" then add("adjustTotal", row.total)
     elseif typ == "WRIT_TURNIN" then
@@ -559,7 +575,10 @@ local function dailyStats(row, day)
 end
 local function itemMeta(row)
     if row.itemID<=0 then return end
-    local e=row.extra; local meta=ensure(ensure(DB.itemStats,row.econ),row.itemID)
+    local e=row.extra or {}
+    if row.type=="MAIL_ITEM" then return end
+    if e.serviceGroup and (e.serviceRole=="mat_in" or e.serviceRole=="output_out") then return end
+    local meta=ensure(ensure(DB.itemStats,row.econ),row.itemID)
     local function update(m)
         if buyTypes[row.type] then
             local u=row.qty>0 and math.abs(row.total)/row.qty or row.unit
@@ -603,6 +622,33 @@ function Store.Append(row)
     if not e.eid then DB.stats.nextEventID=(DB.stats.nextEventID or 0)+1; e.eid=day..":e"..DB.stats.nextEventID end
     if not e.replayOrder then e.replayOrder=replayOrder() end
     if typ=="AUCTION_LOG" then e.nonCash=true; if total~=0 then e.logAmount=total end; row.total=0; total=0 end
+    if typ=="MAIL_ITEM" then e.nonCash=true; row.total=0; total=0; row.unit=0 end
+    if not Store._replaying and type(e.serviceGroup)=="string" and e.serviceGroup~="" then
+        local sgSalt, sgNum = e.serviceGroup:match("^svc:([^:]+):(%d+)$")
+        if e.imported==true then
+            local localSalt = DB.stats.serviceSalt
+            if not sgSalt or (localSalt and sgSalt == localSalt) then
+                local remoteOrigin=(type(e.originID)=="string" and e.originID:match("^([^/]+)/")) or "import"
+                local map=ensure(DB.stats,"importedServiceGroups")
+                local mapKey=remoteOrigin.."|"..e.serviceGroup
+                if map[mapKey] then
+                    e.serviceGroup=map[mapKey]
+                else
+                    local nextId=(DB.stats.nextServiceGroupID or 0)+1
+                    DB.stats.nextServiceGroupID=nextId
+                    local prefix = (type(localSalt)=="string" and localSalt~="") and ("svc:"..localSalt..":") or "svc:"
+                    local mapped=prefix..tostring(nextId)
+                    map[mapKey]=mapped
+                    e.serviceGroup=mapped
+                end
+            end
+        else
+            local sn=tonumber(sgNum or e.serviceGroup:match("^svc:(%d+)$"))
+            if sn and (not sgSalt or sgSalt == DB.stats.serviceSalt) and sn>(DB.stats.nextServiceGroupID or 0) then
+                DB.stats.nextServiceGroupID=sn
+            end
+        end
+    end
     Store._appending=true
     DB.stats.chars[char] = true
     if row.where ~= "" then DB.stats.zones[row.where] = true end
@@ -616,31 +662,98 @@ function Store.Append(row)
         firstChanged = (DB.stats.firstLive[char] ~= prevFirst)
         if typ ~= "ADJUST" and not skipRecon and not e.reconSkip and not e.nonCash then local recon=ensure(DB.stats.recon,char); recon.recorded=(recon.recorded or 0)+total end
     end
-    local r = roll(day,char,id)
+    local r = (typ ~= "MAIL_ITEM") and roll(day,char,id) or nil
     if not row.skipLifecycle then
+        local sg = (type(e.serviceGroup)=="string" and e.serviceGroup~="") and e.serviceGroup or nil
         if isHistorical then
-            if buyTypes[typ] then
+            if r then
+                if buyTypes[typ] then
+                    r.bought=r.bought+qty; r.spent=r.spent+math.abs(total)
+                elseif sellTypes[typ] then
+                    local fee=tonumber(e.fee) or 0; local gross=tonumber(e.gross) or max(0,total+fee)
+                    r.sold=r.sold+qty; r.gross=r.gross+gross; r.fee=r.fee+fee; r.cogs=r.cogs+(row.cogs or 0); r.estUnits=r.estUnits+(tonumber(e.estUnits) or 0)
+                    if typ=="AH_SELL" then r.ahSold=(r.ahSold or 0)+qty end
+                elseif typ == "AH_CANCEL" then r.cancelled=r.cancelled+qty
+                elseif typ == "AH_EXPIRE" then r.expired=r.expired+qty end
+            end
+        elseif sg and (buyTypes[typ] or typ=="MAIL_ITEM") and e.serviceRole=="mat_in" then
+            if id > 0 and qty > 0 and Store._replayCustody then
+                local pool=ensure(Store._replayCustody,sg)
+                pool[id]=(pool[id] or 0)+qty
+            end
+            if r and total ~= 0 then
                 r.bought=r.bought+qty; r.spent=r.spent+math.abs(total)
-            elseif sellTypes[typ] then
+            end
+        elseif sg and (sellTypes[typ] or typ=="MAIL_ITEM") and e.serviceRole=="output_out" then
+            local excessCost,excessMissing,excessDE=0,0,nil
+            if id > 0 and qty > 0 then
+                local pool=Store._replayCustody and Store._replayCustody[sg] or nil
+                local fromCustody=0
+                if pool and (pool[id] or 0) > 0 then
+                    fromCustody=min(qty,pool[id])
+                    pool[id]=pool[id]-fromCustody
+                    if pool[id] <= 0 then pool[id]=nil end
+                end
+                local rem=qty-fromCustody
+                if rem > 0 then
+                    excessCost,excessMissing,excessDE=consumeCost(econ,id,rem)
+                end
+            end
+            if sellTypes[typ] then
                 local fee=tonumber(e.fee) or 0; local gross=tonumber(e.gross) or max(0,total+fee)
-                r.sold=r.sold+qty; r.gross=r.gross+gross; r.fee=r.fee+fee; r.cogs=r.cogs+(row.cogs or 0); r.estUnits=r.estUnits+(tonumber(e.estUnits) or 0)
-                if typ=="AH_SELL" then r.ahSold=(r.ahSold or 0)+qty end
-            elseif typ == "AH_CANCEL" then r.cancelled=r.cancelled+qty
-            elseif typ == "AH_EXPIRE" then r.expired=r.expired+qty end
+                if typ=="AH_SELL" then
+                    local matched, _, dt=Store.CloseUnits(char,id,qty,"sell",tonumber(e.saleAt) or row.time,{unit=row.unit,name=e.name})
+                    if r then r.dtSum=r.dtSum+dt; r.dtUnits=r.dtUnits+matched end
+                end
+                if row.cogs==nil or e.recomputeCost or typ=="TRADE_SELL" or Store._replaying then
+                    row.cogs=excessCost
+                    e.autoCost=true; e.recomputeCost=nil
+                    if excessMissing > 0 then e.est=1; e.estUnits=excessMissing else e.est=nil; e.estUnits=nil end
+                    if excessDE and #excessDE > 0 then
+                        local totalDeQty,totalDeCost=0,0
+                        for _,orig in ipairs(excessDE) do
+                            totalDeQty=totalDeQty+(tonumber(orig.qty) or 0)
+                            totalDeCost=totalDeCost+(tonumber(orig.srcCost) or 0)
+                        end
+                        local primary=excessDE[1]
+                        e.deOrigin={
+                            srcItemID=primary.srcItemID,
+                            srcName=primary.srcName,
+                            qty=roundNearInt(totalDeQty),
+                            srcCost=totalDeCost,
+                            share=min(1,totalDeQty/max(1,qty)),
+                        }
+                        e.deOrigins=#excessDE>1 and excessDE or nil
+                        e.deOriginPack=encodeDeOrigins(excessDE)
+                    else
+                        e.deOrigin=nil; e.deOrigins=nil; e.deOriginPack=nil
+                    end
+                end
+                if r then
+                    r.sold=r.sold+qty; r.gross=r.gross+gross; r.fee=r.fee+fee; r.cogs=r.cogs+(row.cogs or 0); r.estUnits=r.estUnits+(tonumber(e.estUnits) or 0)
+                    if typ=="AH_SELL" then r.ahSold=(r.ahSold or 0)+qty end
+                end
+            else
+                row.cogs=excessCost
+                e.autoCost=true; e.recomputeCost=nil
+                if excessMissing > 0 then e.est=1; e.estUnits=excessMissing else e.est=nil; e.estUnits=nil end
+            end
+        elseif typ=="MAIL_ITEM" then
+            row.cogs=nil; e.autoCost=nil; e.recomputeCost=nil; e.est=nil; e.estUnits=nil
         elseif buyTypes[typ] then
             if id > 0 and qty > 0 then Store.AddBasis(econ,id,qty,math.abs(total)) end
-            r.bought=r.bought+qty; r.spent=r.spent+math.abs(total)
+            if r then r.bought=r.bought+qty; r.spent=r.spent+math.abs(total) end
         elseif typ == "AH_POST" then
             if id > 0 and qty > 0 then
                 local lotBase = (e.variant ~= nil and type(e.baseName) == "string" and e.baseName ~= "") and e.baseName or nil
                 local relisted, repriced, lot=Store.PostLot(char,econ,id,qty,row.unit,max(0,-total),row.time,e.name,e.auctionID,lotBase)
                 row._lot=lot
-                r.posted=r.posted+qty; r.relisted=r.relisted+relisted; r.repriced=r.repriced+repriced
+                if r then r.posted=r.posted+qty; r.relisted=r.relisted+relisted; r.repriced=r.repriced+repriced end
                 e.relisted=relisted>0 and relisted or nil; e.repriced=repriced>0 and repriced or nil
             end
         elseif sellTypes[typ] then
             local fee=tonumber(e.fee) or 0; local gross=tonumber(e.gross) or max(0,total+fee)
-            if typ=="AH_SELL" then local matched, _, dt=Store.CloseUnits(char,id,qty,"sell",tonumber(e.saleAt) or row.time,{unit=row.unit,name=e.name}); r.dtSum=r.dtSum+dt; r.dtUnits=r.dtUnits+matched end
+            if typ=="AH_SELL" then local matched, _, dt=Store.CloseUnits(char,id,qty,"sell",tonumber(e.saleAt) or row.time,{unit=row.unit,name=e.name}); if r then r.dtSum=r.dtSum+dt; r.dtUnits=r.dtUnits+matched end end
             if (row.cogs==nil or e.recomputeCost) and id>0 and qty>0 then
                 local cost,missing,deConsumed=consumeCost(econ,id,qty); row.cogs=cost
                 e.autoCost=true; e.recomputeCost=nil
@@ -665,22 +778,67 @@ function Store.Append(row)
                     e.deOrigin=nil; e.deOrigins=nil; e.deOriginPack=nil
                 end
             end
-            r.sold=r.sold+qty; r.gross=r.gross+gross; r.fee=r.fee+fee; r.cogs=r.cogs+(row.cogs or 0); r.estUnits=r.estUnits+(tonumber(e.estUnits) or 0)
-            if typ=="AH_SELL" then r.ahSold=(r.ahSold or 0)+qty end
+            if r then
+                r.sold=r.sold+qty; r.gross=r.gross+gross; r.fee=r.fee+fee; r.cogs=r.cogs+(row.cogs or 0); r.estUnits=r.estUnits+(tonumber(e.estUnits) or 0)
+                if typ=="AH_SELL" then r.ahSold=(r.ahSold or 0)+qty end
+            end
         elseif typ=="AH_CANCEL" or typ=="AH_EXPIRE" then
             local _,dep=Store.CloseUnits(char,id,qty,typ=="AH_CANCEL" and "cancel" or "expire",row.time,{auctionID=e.auctionID,unit=e.unitPrice or row.unit})
-            if typ=="AH_CANCEL" then dep=dep+max(0,-total); r.cancelled=r.cancelled+qty else r.expired=r.expired+qty end
-            e.depLost=dep; r.depLost=r.depLost+dep
+            if typ=="AH_CANCEL" then dep=dep+max(0,-total); if r then r.cancelled=r.cancelled+qty end elseif r then r.expired=r.expired+qty end
+            e.depLost=dep; if r then r.depLost=r.depLost+dep end
         elseif typ=="CRAFT" then
-            local cost=tonumber(e.reagentCost) or (not e.reagentInputs and tonumber(row.cogs))
-            if type(e.reagents)=="table" then
-                local encoded={}; for _,v in ipairs(e.reagents) do encoded[#encoded+1]=(v.itemID or v[1])..":"..(v.qty or v[2]) end
-                e.reagentInputs=table.concat(encoded,";")
-                cost=0
-                for _, reagent in ipairs(e.reagents) do cost=cost+consumeCost(econ,reagent.itemID or reagent[1],reagent.qty or reagent[2],true) end
-                e.reagents=nil
+            if sg and e.serviceRole=="craft" then
+                local cost=tonumber(e.reagentCost) or (not e.reagentInputs and tonumber(row.cogs))
+                if type(e.reagents)=="table" then
+                    local encoded={}; for _,v in ipairs(e.reagents) do encoded[#encoded+1]=(v.itemID or v[1])..":"..(v.qty or v[2]) end
+                    e.reagentInputs=table.concat(encoded,";")
+                    local pool=Store._replayCustody and ensure(Store._replayCustody,sg) or nil
+                    cost=0
+                    for _, reagent in ipairs(e.reagents) do
+                        local rid=tonumber(reagent.itemID or reagent[1]) or 0
+                        local rqty=tonumber(reagent.qty or reagent[2]) or 0
+                        if rid > 0 and rqty > 0 then
+                            local fromCustody=0
+                            if pool and (pool[rid] or 0) > 0 then
+                                fromCustody=min(rqty,pool[rid])
+                                pool[rid]=pool[rid]-fromCustody
+                                if pool[rid] <= 0 then pool[rid]=nil end
+                            end
+                            local rem=rqty-fromCustody
+                            if rem > 0 then
+                                cost=cost+consumeCost(econ,rid,rem,true)
+                            end
+                        end
+                    end
+                    e.reagents=nil
+                end
+                e.recomputeCost=nil
+                local ownCost=cost or 0
+                row.cogs=ownCost
+                local grp=Store._replayServiceGroups and Store._replayServiceGroups[sg] or nil
+                if (grp and grp.hasOutputOut) or id <= 0 then
+                    e.serviceExpensed=true
+                    if id > 0 and Store._replayCustody then
+                        local pool=ensure(Store._replayCustody,sg)
+                        pool[id]=(pool[id] or 0)+max(1,qty)
+                    end
+                else
+                    e.serviceExpensed=nil
+                    Store.AddBasis(econ,id,max(1,qty),ownCost)
+                end
+            else
+                e.serviceExpensed=nil
+                local cost=tonumber(e.reagentCost) or (not e.reagentInputs and tonumber(row.cogs))
+                if type(e.reagents)=="table" then
+                    local encoded={}; for _,v in ipairs(e.reagents) do encoded[#encoded+1]=(v.itemID or v[1])..":"..(v.qty or v[2]) end
+                    e.reagentInputs=table.concat(encoded,";")
+                    cost=0
+                    for _, reagent in ipairs(e.reagents) do cost=cost+consumeCost(econ,reagent.itemID or reagent[1],reagent.qty or reagent[2],true) end
+                    e.reagents=nil
+                end
+                e.recomputeCost=nil
+                if cost then Store.AddBasis(econ,id,max(1,qty),cost); row.cogs=cost end
             end
-            if cost then Store.AddBasis(econ,id,max(1,qty),cost); row.cogs=cost end
         elseif typ=="DESTROY" and id>0 and qty>0 then
             local cost=Store.ConsumeBasis(econ,id,qty); row.cogs=cost
             local outputs,weight={},0
@@ -1256,7 +1414,10 @@ function Store.CoalesceRows(rows,windowSec)
         local e=row.extra or {}; local party=e.counterparty or e.buyer or e.seller or ""
         local last=out[#out]; local le=last and last.extra or {}
         if last and row.char==last.char and row.type==last.type and row.itemID==last.itemID and row.unit==last.unit
-            and party==(le.counterparty or le.buyer or le.seller or "") and math.abs(row.time-last.time)<=window then
+            and party==(le.counterparty or le.buyer or le.seller or "")
+            and (e.serviceGroup or "")==(le.serviceGroup or "")
+            and (e.serviceRole or "")==(le.serviceRole or "")
+            and math.abs(row.time-last.time)<=window then
             last.qty=last.qty+row.qty; last.total=last.total+row.total
             last.cogs=(last.cogs or 0)+(row.cogs or 0); last.fee=last.fee+(tonumber(e.fee) or 0); last.extra.fee=last.fee
             last.rawEventIDs[#last.rawEventIDs+1]=Store.EventID(row)
@@ -1327,16 +1488,23 @@ function Store.EnsureReplayBase()
         local r=entry.row
         local e=r.extra
         if not e.tsm then
-            if buyTypes[r.type] then undo(r.econ,r.itemID,-r.qty,-math.abs(r.total))
+            if buyTypes[r.type] then
+                if not (e.serviceGroup and e.serviceGroup~="" and e.serviceRole=="mat_in") then
+                    undo(r.econ,r.itemID,-r.qty,-math.abs(r.total))
+                end
             elseif sellTypes[r.type] then
-                local known=max(0,r.qty-(tonumber(e.estUnits) or 0))
-                local cost=max(0,(r.cogs or 0)-(tonumber(e.estUnits) or 0)*Store.EstimateCraftOrMarketCost(r.itemID))
-                undo(r.econ,r.itemID,known,cost)
-                e.autoCost=true
+                if not (e.serviceGroup and e.serviceGroup~="" and e.serviceRole=="output_out") then
+                    local known=max(0,r.qty-(tonumber(e.estUnits) or 0))
+                    local cost=max(0,(r.cogs or 0)-(tonumber(e.estUnits) or 0)*Store.EstimateCraftOrMarketCost(r.itemID))
+                    undo(r.econ,r.itemID,known,cost)
+                    e.autoCost=true
+                end
             elseif r.type=="CRAFT" then
-                undo(r.econ,r.itemID,-r.qty,-(r.cogs or e.reagentCost or 0))
-                -- Older rows discarded reagent identities; retain their recorded craft cost.
-                if not e.reagentInputs then DB.stats.legacyCraftCosts=true end
+                if not (e.serviceGroup and e.serviceGroup~="" and e.serviceRole=="craft") then
+                    undo(r.econ,r.itemID,-r.qty,-(r.cogs or e.reagentCost or 0))
+                    -- Older rows discarded reagent identities; retain their recorded craft cost.
+                    if not e.reagentInputs then DB.stats.legacyCraftCosts=true end
+                end
             elseif r.type=="DISENCHANT_BROKEN" then
                 undo(r.econ,r.itemID,r.qty,r.cogs or 0)
             elseif r.type=="DISENCHANT_RECEIVE" then
@@ -1410,19 +1578,36 @@ local function replay(source,rows,events,base)
         return a.tie<b.tie
     end)
     local deGroupOutputs,deGroupResolved,repairedDEItems={},{},{}
+    local serviceGroups,custodyPool={},{}
     for _,entry in ipairs(timeline) do
         local row=entry.row
-        if row and row.type=="DISENCHANT_RECEIVE" then
+        if row then
             local e=row.extra or {}; row.extra=e
-            local gk=(type(e.deGroup)=="string" and e.deGroup~="") and e.deGroup or nil
-            if gk then
-                local grp=deGroupOutputs[gk]
-                if not grp then grp={}; deGroupOutputs[gk]=grp end
-                grp[#grp+1]={row=row,weight=max(0,tonumber(e.marketValue) or 0),qty=max(0,tonumber(row.qty) or 0)}
+            if row.type=="DISENCHANT_RECEIVE" then
+                local gk=(type(e.deGroup)=="string" and e.deGroup~="") and e.deGroup or nil
+                if gk then
+                    local grp=deGroupOutputs[gk]
+                    if not grp then grp={}; deGroupOutputs[gk]=grp end
+                    grp[#grp+1]={row=row,weight=max(0,tonumber(e.marketValue) or 0),qty=max(0,tonumber(row.qty) or 0)}
+                end
+            end
+            local sg=(type(e.serviceGroup)=="string" and e.serviceGroup~="") and e.serviceGroup or nil
+            if sg then
+                local sgrp=serviceGroups[sg]
+                if not sgrp then sgrp={hasOutputOut=false,hasFee=false,hasCraft=false,hasMatIn=false,roles={}}; serviceGroups[sg]=sgrp end
+                local sr=type(e.serviceRole)=="string" and e.serviceRole or nil
+                if sr and sr~="" then
+                    sgrp.roles[sr]=(sgrp.roles[sr] or 0)+1
+                    if sr=="output_out" then sgrp.hasOutputOut=true
+                    elseif sr=="fee" then sgrp.hasFee=true
+                    elseif sr=="craft" then sgrp.hasCraft=true
+                    elseif sr=="mat_in" then sgrp.hasMatIn=true end
+                end
             end
         end
     end
     DB=work; Store.db=work; Store._replaying=true
+    Store._replayCustody=custodyPool; Store._replayServiceGroups=serviceGroups
     local historicalBasis=copy(b.historicalBasis or {}); work.historicalBasis=historicalBasis
     local notify=Store.onChange; Store.onChange=nil
     local version,accountingVersion,ahSalesVersion,craftYieldVersion,craftYieldResetVersion,trackedAccountingVersion=Store.version,Store.accountingVersion,Store.ahSalesVersion,Store.craftYieldVersion,Store.craftYieldResetVersion,Store._trackedAccountingVersion
@@ -1452,7 +1637,9 @@ local function replay(source,rows,events,base)
                     end
                 end
                 if not e.tsm and (e.autoCost or e.recomputeCost or (sellTypes[row.type] and repairedDEItems[row.itemID] and not e.manualCost)) then
-                    row.cogs=nil; e.est=nil; e.estUnits=nil
+                    if row.type~="CRAFT" or e.reagentInputs or e.reagentCost then
+                        row.cogs=nil; e.est=nil; e.estUnits=nil
+                    end
                     if sellTypes[row.type] then e.deOrigin=nil; e.deOrigins=nil; e.deOriginPack=nil end
                 end
                 if row.type=="DISENCHANT_RECEIVE" and e.costCarryover~=true then
@@ -1514,7 +1701,7 @@ local function replay(source,rows,events,base)
             end end end
         end
     end)
-    DB=original; Store.db=originalStore; Store._replaying=nil; Store._appending=nil; Store.onChange=notify; Store.version=version; Store.accountingVersion=accountingVersion; Store.ahSalesVersion=ahSalesVersion; Store.craftYieldVersion=craftYieldVersion; Store.craftYieldResetVersion=craftYieldResetVersion; Store.craftYieldLog=craftYieldLog; Store._trackedAccountingVersion=trackedAccountingVersion
+    DB=original; Store.db=originalStore; Store._replaying=nil; Store._appending=nil; Store._replayCustody=nil; Store._replayServiceGroups=nil; Store.onChange=notify; Store.version=version; Store.accountingVersion=accountingVersion; Store.ahSalesVersion=ahSalesVersion; Store.craftYieldVersion=craftYieldVersion; Store.craftYieldResetVersion=craftYieldResetVersion; Store.craftYieldLog=craftYieldLog; Store._trackedAccountingVersion=trackedAccountingVersion
     if not ok then return nil,tostring(err) end
     return work
 end
@@ -1625,7 +1812,36 @@ function Store.Correct(eventID,correction)
         if r then local eid=Store.EventID(r,day,tonumber(idx)); for i,v in ipairs(rows) do if v.extra.eid==eid then target=i; break end end end
     end
     if not target then return {ok=false,err="event not found (raw history may have been pruned)"} end
-    if correction.action=="delete" then table.remove(rows,target)
+    if correction.action=="delete" then
+        local deletedRow=table.remove(rows,target)
+        local deletedGroup=deletedRow and deletedRow.extra and deletedRow.extra.serviceGroup
+        if type(deletedGroup)=="string" and deletedGroup~="" then
+            local siblings={}
+            local hasAnchor=false
+            for _,r in ipairs(rows) do
+                if r.extra and r.extra.serviceGroup==deletedGroup then
+                    siblings[#siblings+1]=r
+                    local sr=r.extra.serviceRole
+                    if sr=="fee" or sr=="output_out" or sr=="craft" then hasAnchor=true end
+                end
+            end
+            if #siblings<2 or not hasAnchor then
+                for _,r in ipairs(siblings) do
+                    r.extra.serviceGroup=nil
+                    r.extra.serviceRole=nil
+                    r.extra.serviceExpensed=nil
+                    if sellTypes[r.type] or r.type=="MAIL_ITEM" or (r.type=="CRAFT" and (r.extra.reagentInputs or r.extra.reagentCost)) then
+                        r.extra.recomputeCost=true
+                    end
+                end
+            else
+                for _,r in ipairs(siblings) do
+                    if sellTypes[r.type] or r.type=="MAIL_ITEM" or (r.type=="CRAFT" and (r.extra.reagentInputs or r.extra.reagentCost)) then
+                        r.extra.recomputeCost=true
+                    end
+                end
+            end
+        end
     else
         local row=rows[target]
         for _,k in ipairs({"qty","unit","total"}) do if correction[k]~=nil then row[k]=correction[k] end end
@@ -1636,6 +1852,201 @@ function Store.Correct(eventID,correction)
     if not work then return {ok=false,err=err} end
     -- Keep the SavedVariables root identity for existing consumers.
     publishReplay(work); return {ok=true,eid=eventID,action=correction.action}
+end
+
+do
+    local VALID_SERVICE_ROLES = { mat_in = true, craft = true, output_out = true, fee = true }
+    local MAX_DISMISSED_SERVICES = 200
+
+    local function serviceSaltHash(text)
+        local h = 5381
+        for i = 1, #text do
+            h = ((h * 33) + string.byte(text, i)) % 4294967296
+        end
+        return string.format("%08x", h)
+    end
+
+    local function ensureServiceSalt()
+        if type(DB.stats.serviceSalt) == "string" and DB.stats.serviceSalt ~= "" then
+            return DB.stats.serviceSalt
+        end
+        local seed = tostring(DB.stats.originID or "") .. ":" .. tostring(Store.Now()) .. ":" .. tostring(DB) .. ":" .. tostring(Store.CurrentCharAndEcon())
+        if type(_G.UnitGUID) == "function" then
+            local ok, guid = pcall(_G.UnitGUID, "player")
+            if ok and not secret(guid) and type(guid) == "string" then seed = seed .. ":" .. guid end
+        end
+        local randomFn = _G.random or (math and math.random)
+        if randomFn then
+            local ok, rv = pcall(randomFn, 1, 2147483646)
+            if ok and not secret(rv) and type(rv) == "number" and finite(rv) then seed = seed .. ":" .. tostring(rv) end
+        end
+        return serviceSaltHash(seed)
+    end
+
+    local function markRecomputeIfNeeded(r)
+        if sellTypes[r.type] or r.type == "MAIL_ITEM" or (r.type == "CRAFT" and (r.extra.reagentInputs or r.extra.reagentCost)) then
+            r.extra.recomputeCost = true
+        end
+    end
+
+    local function cleanupOrphanGroup(rows, groupID)
+        if type(groupID) ~= "string" or groupID == "" then return end
+        local siblings = {}
+        local hasAnchor = false
+        for _, r in ipairs(rows) do
+            if r.extra and r.extra.serviceGroup == groupID then
+                siblings[#siblings + 1] = r
+                local sr = r.extra.serviceRole
+                if sr == "fee" or sr == "output_out" or sr == "craft" then hasAnchor = true end
+            end
+        end
+        if #siblings < 2 or not hasAnchor then
+            for _, r in ipairs(siblings) do
+                r.extra.serviceGroup = nil
+                r.extra.serviceRole = nil
+                r.extra.serviceExpensed = nil
+                markRecomputeIfNeeded(r)
+            end
+        else
+            for _, r in ipairs(siblings) do
+                markRecomputeIfNeeded(r)
+            end
+        end
+    end
+
+    function Store.LinkServiceGroup(entries, roleMap)
+        if not writable() then return { ok = false, err = "store is read-only" } end
+        if type(entries) ~= "table" or #entries == 0 then return { ok = false, err = "entries required" } end
+        local normalized = {}
+        local seen = {}
+        for _, item in ipairs(entries) do
+            local eid, role
+            if type(item) == "table" then
+                eid = item.eid or item.eventID
+                role = item.role
+            elseif type(item) == "string" then
+                eid = item
+                role = type(roleMap) == "table" and roleMap[eid] or nil
+            end
+            if type(eid) ~= "string" or eid == "" then
+                return { ok = false, err = "invalid event id" }
+            end
+            if type(role) ~= "string" or not VALID_SERVICE_ROLES[role] then
+                return { ok = false, err = "invalid service role" }
+            end
+            if seen[eid] then
+                if seen[eid] ~= role then return { ok = false, err = "conflicting role for event" } end
+            else
+                seen[eid] = role
+                normalized[#normalized + 1] = { eid = eid, role = role }
+            end
+        end
+        local rows = allRows()
+        local byEid = {}
+        for _, r in ipairs(rows) do
+            if r.extra and r.extra.eid then byEid[r.extra.eid] = r end
+        end
+        local matchedRows = {}
+        local prunedBefore = DB.prunedBefore
+        for _, entry in ipairs(normalized) do
+            local r = byEid[entry.eid]
+            if not r then
+                return { ok = false, err = "event not found (raw history may have been pruned)" }
+            end
+            if prunedBefore and Store.DayKey(r.time) < prunedBefore then
+                return { ok = false, err = "cannot link event before pruned cutoff" }
+            end
+            matchedRows[#matchedRows + 1] = { row = r, role = entry.role }
+        end
+        local salt = ensureServiceSalt()
+        local maxId = DB.stats.nextServiceGroupID or 0
+        for _, r in ipairs(rows) do
+            local rsg = r.extra and r.extra.serviceGroup
+            if type(rsg) == "string" then
+                local rSalt, rNum = rsg:match("^svc:([^:]+):(%d+)$")
+                local n = (rSalt == salt and tonumber(rNum)) or tonumber(rsg:match("^svc:(%d+)$"))
+                if n and n > maxId then maxId = n end
+            end
+        end
+        local nextId = maxId + 1
+        local groupID = "svc:" .. salt .. ":" .. tostring(nextId)
+        local affectedOldGroups = {}
+        for _, item in ipairs(matchedRows) do
+            local r = item.row
+            local prevGroup = r.extra.serviceGroup
+            if type(prevGroup) == "string" and prevGroup ~= "" and prevGroup ~= groupID then
+                affectedOldGroups[prevGroup] = true
+            end
+            r.extra.serviceGroup = groupID
+            r.extra.serviceRole = item.role
+            markRecomputeIfNeeded(r)
+        end
+        for oldGroup in pairs(affectedOldGroups) do
+            cleanupOrphanGroup(rows, oldGroup)
+        end
+        local work, err = replay(DB, rows, DB.basisEvents, DB.replayBase)
+        if not work then return { ok = false, err = err } end
+        DB.stats.serviceSalt = salt
+        DB.stats.nextServiceGroupID = nextId
+        publishReplay(work)
+        return { ok = true, groupID = groupID, count = #matchedRows }
+    end
+
+    function Store.UnlinkServiceGroup(groupID)
+        if not writable() then return { ok = false, err = "store is read-only" } end
+        if type(groupID) ~= "string" or groupID == "" then return { ok = false, err = "invalid groupID" } end
+        local rows = allRows()
+        local cleared = 0
+        local prunedBefore = DB.prunedBefore
+        for _, r in ipairs(rows) do
+            if r.extra and r.extra.serviceGroup == groupID then
+                if prunedBefore and Store.DayKey(r.time) < prunedBefore then
+                    return { ok = false, err = "cannot unlink event before pruned cutoff" }
+                end
+                r.extra.serviceGroup = nil
+                r.extra.serviceRole = nil
+                r.extra.serviceExpensed = nil
+                markRecomputeIfNeeded(r)
+                cleared = cleared + 1
+            end
+        end
+        if cleared == 0 then return { ok = true, groupID = groupID, count = 0 } end
+        local work, err = replay(DB, rows, DB.basisEvents, DB.replayBase)
+        if not work then return { ok = false, err = err } end
+        publishReplay(work)
+        return { ok = true, groupID = groupID, count = cleared }
+    end
+
+    function Store.DismissServiceCandidate(sig)
+        if not writable() then return false end
+        if type(sig) ~= "string" or sig == "" then return false end
+        local dismissed = ensure(DB.stats, "dismissedServices")
+        dismissed[sig] = Store.Now()
+        local list = {}
+        for k, v in pairs(dismissed) do
+            list[#list + 1] = { key = k, ts = tonumber(v) or 0 }
+        end
+        if #list > MAX_DISMISSED_SERVICES then
+            table.sort(list, function(a, b)
+                if a.ts ~= b.ts then return a.ts < b.ts end
+                if a.key == sig then return false end
+                if b.key == sig then return true end
+                return tostring(a.key) < tostring(b.key)
+            end)
+            for i = 1, #list - MAX_DISMISSED_SERVICES do
+                dismissed[list[i].key] = nil
+            end
+        end
+        changed(nil, "accounting", false)
+        return true
+    end
+
+    function Store.ClearDismissedServices()
+        if not writable() then return false end
+        DB.stats.dismissedServices = {}
+        changed(nil, "accounting", false)
+        return true
+    end
 end
 
 local function validDay(day)
@@ -1665,8 +2076,19 @@ function Store.PruneBefore(beforeDay,options)
     if not writable() then return {ok=false,err="store is read-only"} end
     local preview=Store.PreviewPrune(beforeDay,options); if preview.ok==false then return preview end
     if DB.prunedBefore and beforeDay<DB.prunedBefore then return {ok=false,err="cutoff precedes archived checkpoint"} end
+    local rows=allRows()
+    local svcBefore,svcAfter={},{}
+    for _,r in ipairs(rows) do
+        local sg=r.extra and r.extra.serviceGroup
+        if type(sg)=="string" and sg~="" then
+            if Store.DayKey(r.time)<beforeDay then svcBefore[sg]=true else svcAfter[sg]=true end
+        end
+    end
+    for sg in pairs(svcBefore) do
+        if svcAfter[sg] then return {ok=false,err="cutoff splits active service group "..sg} end
+    end
     local oldRows,oldEvents,keepEvents={},{},{}
-    for _,r in ipairs(allRows()) do if Store.DayKey(r.time)<beforeDay then oldRows[#oldRows+1]=r end end
+    for _,r in ipairs(rows) do if Store.DayKey(r.time)<beforeDay then oldRows[#oldRows+1]=r end end
     for _,ev in ipairs(DB.basisEvents) do if Store.DayKey(ev.time)<beforeDay then oldEvents[#oldEvents+1]=ev else keepEvents[#keepEvents+1]=ev end end
     local checkpoint,err=replay(DB,oldRows,oldEvents,DB.replayBase)
     if not checkpoint then return {ok=false,err=err} end

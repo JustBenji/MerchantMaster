@@ -96,7 +96,6 @@ local function resetDefaults(keepReady)
 	MerchantMasterDB.soundVoiceMode = "theme"
 	MerchantMasterDB.soundRace = "goblin"
 	MerchantMasterDB.soundGender = "mixed"
-	MerchantMasterDB.soundPissedEnabled = true
 	MerchantMasterDB.soundChannel = "SFX"
 	MerchantMasterDB.soundVoiceCooldown = 30
 	if Theme and Theme.SetSkin then
@@ -213,6 +212,13 @@ do
 	local actualUiCount = 0
 	for _ in pairs(Sounds.UI_SOUNDS) do actualUiCount = actualUiCount + 1 end
 	assertCheck(actualUiCount == uiCount, "UI_SOUNDS has exact expected key set (" .. uiCount .. " keys)")
+
+	assertCheck(type(Sounds.PEON_CRAFT) == "table", "Sounds.PEON_CRAFT exists")
+	validateIdArray(Sounds.PEON_CRAFT.open, "PEON_CRAFT.open")
+	validateIdArray(Sounds.PEON_CRAFT.start, "PEON_CRAFT.start")
+	assertCheck(#Sounds.PEON_CRAFT.open == 6, "PEON_CRAFT.open has 6 voice lines")
+	assertCheck(#Sounds.PEON_CRAFT.start == 3, "PEON_CRAFT.start has 3 voice lines")
+	assertCheck(Sounds.PEON_CRAFT.complete == 558132, "PEON_CRAFT.complete == 558132")
 
 	-- Zero bundled audio files & pure ASCII Sounds.lua calling _G.PlaySoundFile
 	local tocSrc = readSource("MerchantMaster.toc"):lower()
@@ -338,12 +344,21 @@ do
 	-- Goblin pissed also respects male / female gender selection
 	local gobMaleP = toSet(Sounds.VOICES.goblin.male.pissed)
 	local gobFemP = toSet(Sounds.VOICES.goblin.female.pissed)
+	Sounds.SetVoiceMode("theme")
+	if Theme and Theme.SetSkin then Theme.SetSkin("goblin") end
+	Sounds.MarkReady()
+	setFixedRoll(1)
+	setClock(100)
 	Sounds.SetGender("male")
-	local okPM, idPM = Sounds.PreviewGoblinPissed()
-	assertCheck(okPM == true and gobMaleP[idPM] == true and not gobFemP[idPM], "Goblin pissed respects male gender")
+	local okPM, idPM, kPM = Sounds.OnMainWindowOpen()
+	assertCheck(okPM == true and kPM == "pissed" and gobMaleP[idPM] == true and not gobFemP[idPM],
+		"Goblin pissed respects male gender")
+	setClock(200)
 	Sounds.SetGender("female")
-	local okPF, idPF = Sounds.PreviewGoblinPissed()
-	assertCheck(okPF == true and gobFemP[idPF] == true and not gobMaleP[idPF], "Goblin pissed respects female gender")
+	local okPF, idPF, kPF = Sounds.OnMainWindowOpen()
+	assertCheck(okPF == true and kPF == "pissed" and gobFemP[idPF] == true and not gobMaleP[idPF],
+		"Goblin pissed respects female gender")
+	setFixedRoll(50)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -371,15 +386,15 @@ do
 	assertCheck(Sounds.OnCartCleared() == false, "Master=false blocks OnCartCleared")
 	assertCheck(Sounds.OnCollectAllDone(4) == false, "Master=false blocks OnCollectAllDone")
 	assertCheck(Sounds.OnCraftTaskStep() == false, "Master=false blocks OnCraftTaskStep")
+	assertCheck(Sounds.OnCraftTaskListOpen() == false, "Master=false blocks OnCraftTaskListOpen")
+	assertCheck(Sounds.OnCraftTaskStart() == false, "Master=false blocks OnCraftTaskStart")
 	assertCheck(Sounds.OnCraftCycleComplete() == false, "Master=false blocks OnCraftCycleComplete")
 	assertCheck(Sounds.OnAllPosted() == false, "Master=false blocks OnAllPosted")
 	local pOk1, _, pDesc1 = Sounds.PreviewGreeting()
 	local pOk2, _, pDesc2 = Sounds.PreviewFarewell()
-	local pOk3, _, pDesc3 = Sounds.PreviewGoblinPissed()
 	local pOk4, _, pDesc4 = Sounds.PreviewUiClick()
 	assertCheck(pOk1 == false and pDesc1 == "muted", "Master=false blocks PreviewGreeting with 'muted'")
 	assertCheck(pOk2 == false and pDesc2 == "muted", "Master=false blocks PreviewFarewell with 'muted'")
-	assertCheck(pOk3 == false and pDesc3 == "muted", "Master=false blocks PreviewGoblinPissed with 'muted'")
 	assertCheck(pOk4 == false and pDesc4 == "muted", "Master=false blocks PreviewUiClick with 'muted'")
 	assertCheck(#playCalls == 0, "Master=false produces strictly 0 PlaySoundFile calls everywhere")
 
@@ -399,6 +414,8 @@ do
 	clearAudioLog()
 	assertCheck(Sounds.OnMainWindowOpen() == false, "Voice=false blocks OnMainWindowOpen")
 	assertCheck(Sounds.OnMainWindowClose() == false, "Voice=false blocks OnMainWindowClose")
+	assertCheck(Sounds.OnCraftTaskListOpen() == false, "Voice=false blocks OnCraftTaskListOpen")
+	assertCheck(Sounds.OnCraftTaskStart() == false, "Voice=false blocks OnCraftTaskStart")
 	assertCheck(Sounds.OnCraftTaskStep() == false, "Voice=false blocks OnCraftTaskStep pissed")
 	assertCheck(#playCalls == 0, "Voice=false produces 0 voice calls")
 
@@ -433,15 +450,22 @@ do
 	assertCheck(Sounds.OnAllPosted() == false, "UI=false blocks OnAllPosted")
 	setFixedRoll(2)
 	assertCheck(Sounds.OnCartCleared() == false, "Voice=true + UI=false OnCartCleared falls silent when roll ~= 1")
-	assertCheck(Sounds.OnCraftCycleComplete() == false, "Voice=true + UI=false OnCraftCycleComplete silent when roll ~= 1")
-	assertCheck(#playCalls == 0, "UI=false blocked all UI clicks and non-pissed chimes")
+	assertCheck(#playCalls == 0, "UI=false blocked all UI clicks before craft completion")
 
-	-- Voices and Goblin pissed (roll==1) still play when Voice=true, UI=false
+	-- Voices, Peon craft lines, and Goblin pissed (roll==1) still play when Voice=true, UI=false
 	local gobPissed = unionSet(Sounds.VOICES.goblin.male.pissed, Sounds.VOICES.goblin.female.pissed)
+	local peonOpenSet = toSet(Sounds.PEON_CRAFT.open)
+	local peonStartSet = toSet(Sounds.PEON_CRAFT.start)
 	local okO, idO, kindO = Sounds.OnMainWindowOpen()
 	local okC, idC, kindC = Sounds.OnMainWindowClose()
+	local okPO, idPO, kindPO = Sounds.OnCraftTaskListOpen()
+	local okPS, idPS, kindPS = Sounds.OnCraftTaskStart()
 	assertCheck(okO and kindO == "greeting", "Voice=true + UI=false plays OnMainWindowOpen greeting")
 	assertCheck(okC and kindC == "farewell", "Voice=true + UI=false plays OnMainWindowClose farewell")
+	assertCheck(okPO and kindPO == "peon_open" and peonOpenSet[idPO] == true,
+		"Voice=true + UI=false plays OnCraftTaskListOpen Peon line")
+	assertCheck(okPS and kindPS == "peon_start" and peonStartSet[idPS] == true,
+		"Voice=true + UI=false plays OnCraftTaskStart Peon line")
 
 	setFixedRoll(1)
 	clearAudioLog()
@@ -456,8 +480,8 @@ do
 	clearAudioLog()
 	setClock(320)
 	local okCycP, cycUiId, cycVoiceId = Sounds.OnCraftCycleComplete()
-	assertCheck(okCycP and cycUiId == nil and gobPissed[cycVoiceId] == true and #playCalls == 1,
-		"Voice=true + UI=false OnCraftCycleComplete plays Goblin pissed only (no UI chime)")
+	assertCheck(okCycP and cycUiId == nil and cycVoiceId == 558132 and #playCalls == 1,
+		"Voice=true + UI=false OnCraftCycleComplete plays Peon Work complete (558132) only (no UI chime)")
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -476,6 +500,8 @@ do
 	assertCheck(Sounds.OnCartCleared() == false, "Pre-ready blocks OnCartCleared")
 	assertCheck(Sounds.OnCollectAllDone(2) == false, "Pre-ready blocks OnCollectAllDone")
 	assertCheck(Sounds.OnCraftTaskStep() == false, "Pre-ready blocks OnCraftTaskStep")
+	assertCheck(Sounds.OnCraftTaskListOpen() == false, "Pre-ready blocks OnCraftTaskListOpen")
+	assertCheck(Sounds.OnCraftTaskStart() == false, "Pre-ready blocks OnCraftTaskStart")
 	assertCheck(Sounds.OnCraftCycleComplete() == false, "Pre-ready blocks OnCraftCycleComplete")
 	assertCheck(Sounds.OnAllPosted() == false, "Pre-ready blocks OnAllPosted")
 	assertCheck(#playCalls == 0, "Zero runtime sounds played before Sounds.MarkReady()")
@@ -483,13 +509,11 @@ do
 	-- Preview* bypasses bootReady guard
 	local okPG, idPG = Sounds.PreviewGreeting()
 	local okPF, idPF = Sounds.PreviewFarewell()
-	local okPP, idPP = Sounds.PreviewGoblinPissed()
 	local okPU, idPU = Sounds.PreviewUiClick()
 	assertCheck(okPG and idPG ~= nil, "PreviewGreeting bypasses boot silence guard")
 	assertCheck(okPF and idPF ~= nil, "PreviewFarewell bypasses boot silence guard")
-	assertCheck(okPP and idPP ~= nil, "PreviewGoblinPissed bypasses boot silence guard")
 	assertCheck(okPU and idPU == 567422, "PreviewUiClick bypasses boot silence guard")
-	assertCheck(#playCalls == 4, "All 4 Preview* calls played while bootReady == false")
+	assertCheck(#playCalls == 3, "All 3 Preview* calls played while bootReady == false")
 
 	-- After MarkReady(), runtime triggers play normally
 	clearAudioLog()
@@ -676,11 +700,11 @@ do
 	assertCheck(okCS2 == false and #playCalls == 0,
 		"Craft task step respects 15s guard at t=610 (silent even with roll==1)")
 
-	-- Craft cycle complete during 15s guard plays craft_done (567413) only, no second pissed
+	-- Craft cycle complete during 15s craft-pissed guard still plays craft_done (567413) + Peon Work complete (558132), no Goblin pissed
 	clearAudioLog()
 	local okCycGuarded, uiGId, voiceGId = Sounds.OnCraftCycleComplete()
-	assertCheck(okCycGuarded and uiGId == 567413 and voiceGId == nil and #playCalls == 1,
-		"Craft cycle complete inside 15s guard plays 567413 only")
+	assertCheck(okCycGuarded and uiGId == 567413 and voiceGId == 558132 and not gobPissed[voiceGId] and #playCalls == 2,
+		"Craft cycle complete inside 15s guard plays 567413 + 558132 (Work complete)")
 
 	-- After 15s guard expires (t=615), Craft task step triggers again
 	setClock(615)
@@ -689,12 +713,12 @@ do
 	assertCheck(okCS3 and kindCS3 == "pissed" and gobPissed[idCS3] == true and #playCalls == 1,
 		"Craft task step triggers again at t=615 once 15s guard elapses")
 
-	-- After 15s guard expires (t=630), Craft cycle complete plays 567413 AND Goblin pissed
+	-- After 15s guard expires (t=630), Craft cycle complete still plays 567413 + Peon Work complete (558132)
 	setClock(630)
 	clearAudioLog()
 	local okCyc, uiCycId, voiceCycId = Sounds.OnCraftCycleComplete()
-	assertCheck(okCyc and uiCycId == 567413 and gobPissed[voiceCycId] == true and #playCalls == 2,
-		"Goblin roll==1 on Craft cycle complete plays 567413 + Goblin pissed")
+	assertCheck(okCyc and uiCycId == 567413 and voiceCycId == 558132 and #playCalls == 2,
+		"Craft cycle complete plays 567413 + 558132 (Work complete)")
 
 	-- 8B. Goblin + roll == 2 does NOT trigger pissed; Clear Cart plays 567501
 	forcedRoll = 2
@@ -715,8 +739,8 @@ do
 		"Goblin roll==2 on Craft task step is silent")
 	clearAudioLog()
 	local okCyc2, uiCyc2, voiceCyc2 = Sounds.OnCraftCycleComplete()
-	assertCheck(okCyc2 and uiCyc2 == 567413 and voiceCyc2 == nil and #playCalls == 1,
-		"Goblin roll==2 on Craft cycle complete plays 567413 only")
+	assertCheck(okCyc2 and uiCyc2 == 567413 and voiceCyc2 == 558132 and #playCalls == 2,
+		"Goblin roll==2 on Craft cycle complete plays 567413 + 558132 (Work complete)")
 
 	-- 8C. Non-Goblin resolved race + roll == 1 NEVER triggers Goblin pissed anywhere
 	forcedRoll = 1
@@ -748,25 +772,35 @@ do
 
 		clearAudioLog()
 		local okNCyc, nUiId, nVoiceId = Sounds.OnCraftCycleComplete()
-		assertCheck(okNCyc and nUiId == 567413 and nVoiceId == nil and #playCalls == 1,
-			nonGobRace .. " + roll==1 Craft cycle complete plays 567413 only, never Goblin pissed")
+		assertCheck(okNCyc and nUiId == 567413 and nVoiceId == 558132 and #playCalls == 2,
+			nonGobRace .. " + roll==1 Craft cycle complete plays 567413 + Work complete (558132), never Goblin pissed")
 	end
 
-	-- 8D. Pissed toggle disabled on Goblin blocks Easter egg even when roll == 1
+	-- 8D. Hidden Easter egg has no user toggle/preview API and respects Voice toggle
+	assertCheck(Sounds.IsPissedEnabled == nil and Sounds.SetPissedEnabled == nil and Sounds.PreviewGoblinPissed == nil,
+		"Hidden Goblin Easter egg exposes no toggle or preview tester APIs")
 	Sounds.SetVoiceMode("theme")
 	Theme.SetSkin("goblin")
-	Sounds.SetPissedEnabled(false)
+	MerchantMasterDB.soundPissedEnabled = false -- legacy SavedVariables flag ignored when hidden
 	setClock(3000)
 	clearAudioLog()
-	local okOffO, idOffO, kOffO = Sounds.OnMainWindowOpen()
-	assertCheck(okOffO and kOffO == "greeting" and gobGreet[idOffO] == true,
-		"Goblin with pissed disabled + roll==1 plays normal greeting")
+	local okLegO, idLegO, kLegO = Sounds.OnMainWindowOpen()
+	assertCheck(okLegO and kLegO == "pissed" and gobPissed[idLegO] == true,
+		"Legacy DB.soundPissedEnabled=false no longer blocks hidden Goblin Easter egg")
+
+	Sounds.SetVoiceEnabled(false)
+	setClock(3100)
+	clearAudioLog()
+	assertCheck(Sounds.OnMainWindowOpen() == false,
+		"Voice disabled blocks hidden Goblin Easter egg on Open")
 	clearAudioLog()
 	local okOffCC, idOffCC, kOffCC = Sounds.OnCartCleared()
 	assertCheck(okOffCC and idOffCC == 567501 and kOffCC == "ui",
-		"Goblin with pissed disabled + roll==1 Clear Cart plays 567501")
+		"Voice disabled on Goblin + roll==1 Clear Cart plays 567501")
 	assertCheck(Sounds.OnCraftTaskStep() == false,
-		"Goblin with pissed disabled + roll==1 Craft task step is silent")
+		"Voice disabled on Goblin + roll==1 Craft task step is silent")
+	Sounds.SetVoiceEnabled(true)
+	MerchantMasterDB.soundPissedEnabled = nil
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -856,22 +890,22 @@ do
 	assertCheck(matched2 == true and #playCalls == 1 and gobPissed[playCalls[1].id] == true,
 		"OnSpellcastSucceeded finishing non-final task triggers OnCraftTaskStep (Goblin pissed on roll==1)")
 
-	-- Final task finishes via OnSpellcastSucceeded -> plays 567413 (craft_done)
+	-- Final task finishes via OnSpellcastSucceeded -> plays 567413 (craft_done) + 558132 ("Work complete.")
 	setFixedRoll(50)
 	clearAudioLog()
 	local matched3 = OrderFlow.OnSpellcastSucceeded("player", 77702)
-	assertCheck(matched3 == true and #playCalls == 1 and playCalls[1].id == 567413,
-		"OnSpellcastSucceeded finishing final craft task plays 567413 (craft_done)")
+	assertCheck(matched3 == true and #playCalls == 2 and playCalls[1].id == 567413 and playCalls[2].id == 558132,
+		"OnSpellcastSucceeded finishing final craft task plays 567413 (craft_done) + 558132 (Work complete)")
 
-	-- MarkCraftDone completing last remaining task -> plays 567413 (craft_done)
+	-- MarkCraftDone completing last remaining task -> plays 567413 (craft_done) + 558132 ("Work complete.")
 	crSt.tasks = {
 		{ taskKey = "t3", spellID = 77703, name = "Mageweave Bag", profKey = "Tailoring", neededCrafts = 1, completedCrafts = 0, remainingCrafts = 1, status = "pending" },
 	}
 	crSt.activeIndex = 1
 	clearAudioLog()
 	local marked = OrderFlow.MarkCraftDone(1)
-	assertCheck(marked == true and #playCalls == 1 and playCalls[1].id == 567413,
-		"OrderFlow.MarkCraftDone finishing final task plays 567413 (craft_done)")
+	assertCheck(marked == true and #playCalls == 2 and playCalls[1].id == 567413 and playCalls[2].id == 558132,
+		"OrderFlow.MarkCraftDone finishing final task plays 567413 (craft_done) + 558132 (Work complete)")
 
 	-- 9E. Sell postAllActive finish -> 567413 (all_posted)
 	local sl = ofSt.stages.sell
@@ -1117,13 +1151,7 @@ do
 	clickCheck(snd.uiCheck, true)
 	assertCheck(MerchantMasterDB.soundUiEnabled == true and Sounds.IsUiEnabled() == true,
 		"soundControls.uiCheck updates DB.soundUiEnabled=true")
-
-	clickCheck(snd.pissedCheck, false)
-	assertCheck(MerchantMasterDB.soundPissedEnabled == false and Sounds.IsPissedEnabled() == false,
-		"soundControls.pissedCheck updates DB.soundPissedEnabled=false")
-	clickCheck(snd.pissedCheck, true)
-	assertCheck(MerchantMasterDB.soundPissedEnabled == true and Sounds.IsPissedEnabled() == true,
-		"soundControls.pissedCheck updates DB.soundPissedEnabled=true")
+	assertCheck(snd.pissedCheck == nil, "Hidden Goblin Easter egg has no toggle checkbox in Console -> Sounds")
 
 	-- Race Mode buttons (Fixed vs Theme) + Race Dropdown (left-click pick + right-click snap to theme)
 	snd.modeBtns.fixed:Click("LeftButton")
@@ -1158,10 +1186,10 @@ do
 	assertCheck(MerchantMasterDB.soundChannel == "Dialog" and Sounds.GetChannel() == "Dialog",
 		"channelBtns.Dialog sets DB.soundChannel='Dialog'")
 
-	-- Soundboard Preview buttons: Test Greeting, Test Farewell, Test Goblin Pissed, Test UI Click
+	-- Soundboard Preview buttons: Test Greeting, Test Farewell, Test UI Click (Easter egg preview removed)
 	local taurenFemG = toSet(Sounds.VOICES.tauren.female.greeting)
 	local taurenFemF = toSet(Sounds.VOICES.tauren.female.farewell)
-	local gobFemP = toSet(Sounds.VOICES.goblin.female.pissed)
+	assertCheck(snd.previewBtns.pissed == nil, "Hidden Goblin Easter egg has no Test Goblin Pissed preview button")
 
 	clearAudioLog()
 	snd.previewBtns.greeting:Click("LeftButton")
@@ -1175,11 +1203,6 @@ do
 	snd.previewBtns.farewell:Click("LeftButton")
 	assertCheck(#playCalls == 1 and taurenFemF[playCalls[1].id] == true and playCalls[1].channel == "Dialog",
 		"Test Farewell button plays Tauren female farewell on Dialog channel")
-
-	clearAudioLog()
-	snd.previewBtns.pissed:Click("LeftButton")
-	assertCheck(#playCalls == 1 and gobFemP[playCalls[1].id] == true and playCalls[1].channel == "Dialog",
-		"Test Goblin Pissed button plays Goblin female pissed even when resolved race is Tauren")
 	local handleBeforeUi = playCalls[1].handle
 
 	-- Switch channel to Master and test UI Click
@@ -1293,17 +1316,21 @@ do
 	assertCheck(sl.postAllActive == false and sl.items[1].status == "done" and #playCalls == 0,
 		"postAllActive stopping with atAH()==false and remaining AH items does NOT play 567413")
 
-	-- 12C. Compact OrderFlow (app._ahBuyingMode == true) hiding panel does NOT play Farewell voice
+	-- 12C. Compact OrderFlow (app._ahBuyingMode == true) hiding panel does NOT play Farewell voice; entering 'craft' plays Peon Open line
 	setClock(6000)
 	app.panel:Show()
 	clearAudioLog()
+	local peonOpenLookup = toSet(Sounds.PEON_CRAFT.open)
+	local gobFarewellLookup = unionSet(Sounds.VOICES.goblin.male.farewell, Sounds.VOICES.goblin.female.farewell)
 	local enteredCompact = app.enterOrderFlowMode("craft")
 	assertCheck(enteredCompact == true and app._ahBuyingMode == true and not app.panel:IsShown(),
 		"enterOrderFlowMode sets _ahBuyingMode=true and hides main panel")
-	assertCheck(#playCalls == 0,
-		"Hiding panel while entering Compact OrderFlow (_ahBuyingMode==true) does NOT play Farewell voice")
+	assertCheck(#playCalls == 1 and peonOpenLookup[playCalls[1].id] == true and not gobFarewellLookup[playCalls[1].id],
+		"enterOrderFlowMode('craft') plays Peon crafting task list open line and does NOT play Farewell voice")
+	clearAudioLog()
 	app.exitAHBuyingMode(false)
-	assertCheck(app._ahBuyingMode == false, "exitAHBuyingMode resets _ahBuyingMode=false")
+	assertCheck(app._ahBuyingMode == false and #playCalls == 0,
+		"exitAHBuyingMode resets _ahBuyingMode=false and plays no closing sound")
 
 	setClock(6100)
 	app.panel:Show()
@@ -1323,8 +1350,8 @@ do
 	clearAudioLog()
 	local matchedOofDone = OrderFlow.OnSpellcastSucceeded("player", 77711)
 	assertCheck(matchedOofDone == true and crSt.tasks[1].status == "done" and crSt.activeIndex == 2
-		and #playCalls == 1 and playCalls[1].id == 567413,
-		"OnSpellcastSucceeded finishing final craft while viewing another row plays 567413 without mutating activeIndex")
+		and #playCalls == 2 and playCalls[1].id == 567413 and playCalls[2].id == 558132,
+		"OnSpellcastSucceeded finishing final craft while viewing another row plays 567413 + 558132 without mutating activeIndex")
 
 	-- Out-of-focus non-final craft does NOT play 567413
 	crSt.tasks = {
@@ -1392,6 +1419,206 @@ do
 		assertCheck(lineTxt ~= "" and lineTxt:find("\n", 1, true) == nil,
 			"snd.triggerLines[" .. i .. "] is non-empty and single-line")
 	end
+
+	-- 13. Orc Peon Crafting Task List Voicelines (Open pool, Start pool, Complete 558132, no double-play/repeat)
+	resetDefaults(true)
+	Sounds.SetVoiceMode("fixed")
+	Sounds.SetFixedRace("human") -- Peon crafting lines apply directly regardless of greeting race
+
+	local openSet = toSet(Sounds.PEON_CRAFT.open)
+	local startSet = toSet(Sounds.PEON_CRAFT.start)
+	for _, id in ipairs({ 558147, 558135, 558137, 558143, 558141, 558134 }) do
+		assertCheck(openSet[id] == true, "PEON_CRAFT.open includes FileDataID " .. tostring(id))
+	end
+	for _, id in ipairs({ 558140, 558139, 558136 }) do
+		assertCheck(startSet[id] == true, "PEON_CRAFT.start includes FileDataID " .. tostring(id))
+	end
+
+	-- Shuffle-bag cycles through all 6 open lines with no back-to-back boundary repeat
+	local seenOpen = {}
+	local prevOpen = nil
+	for _ = 1, 12 do
+		local okO, idO, kindO = Sounds.OnCraftTaskListOpen()
+		assertCheck(okO == true and kindO == "peon_open" and openSet[idO] == true,
+			"OnCraftTaskListOpen plays valid Peon open ID")
+		if prevOpen ~= nil then
+			assertCheck(idO ~= prevOpen, "OnCraftTaskListOpen never repeats same line consecutively")
+		end
+		prevOpen = idO
+		seenOpen[idO] = true
+	end
+	local distinctOpen = 0
+	for _ in pairs(seenOpen) do distinctOpen = distinctOpen + 1 end
+	assertCheck(distinctOpen == 6, "OnCraftTaskListOpen cycles through all 6 Peon open lines")
+
+	-- Shuffle-bag cycles through all 3 start lines with no back-to-back boundary repeat
+	local seenStart = {}
+	local prevStart = nil
+	for _ = 1, 6 do
+		local okS, idS, kindS = Sounds.OnCraftTaskStart()
+		assertCheck(okS == true and kindS == "peon_start" and startSet[idS] == true,
+			"OnCraftTaskStart plays valid Peon start ID")
+		if prevStart ~= nil then
+			assertCheck(idS ~= prevStart, "OnCraftTaskStart never repeats same line consecutively")
+		end
+		prevStart = idS
+		seenStart[idS] = true
+	end
+	local distinctStart = 0
+	for _ in pairs(seenStart) do distinctStart = distinctStart + 1 end
+	assertCheck(distinctStart == 3, "OnCraftTaskStart cycles through all 3 Peon start lines")
+
+	-- Stage-pill click into 'craft' triggers OnCraftTaskListOpen once; re-clicking 'craft' does not spam
+	app.enterOrderFlowMode("ah")
+	clearAudioLog()
+	assertCheck(app.ui.cartBuyerModal and app.ui.cartBuyerModal.stageBtns and app.ui.cartBuyerModal.stageBtns.craft,
+		"cartBuyerModal.stageBtns.craft exists")
+	app.ui.cartBuyerModal.stageBtns.craft:Click("LeftButton")
+	assertCheck(#playCalls == 1 and openSet[playCalls[1].id] == true,
+		"Clicking craft stage pill switches to Crafting Task List and plays Peon open line")
+	clearAudioLog()
+	app.ui.cartBuyerModal.stageBtns.craft:Click("LeftButton")
+	assertCheck(#playCalls == 0, "Clicking craft stage pill when already on craft does not replay open line")
+	app.exitAHBuyingMode(false)
+
+	-- CraftActiveTask -> OnSpellcastStart -> 2x OnSpellcastSucceeded plays 1 start line per batch, 0 mid-batch, and Work complete on final craft
+	local ofSt2 = OrderFlow.GetState()
+	local cr2 = ofSt2.stages.craft
+	cr2.tasks = {
+		{ taskKey = "peon_t1", spellID = 77801, name = "Arcanite Bar", profKey = "Alchemy", profName = "Alchemy", neededCrafts = 2, completedCrafts = 0, remainingCrafts = 2, status = "pending", reagents = {} },
+	}
+	cr2.activeIndex = 1
+	cr2.activeCast = nil
+	cr2.craftingBatch = nil
+	cr2.pendingCraft = nil
+	local origGetOpenProf = OrderFlow.GetOpenProfession
+	local origFindRecipe = OrderFlow.FindRecipeIndexInOpenWindow
+	local origComputeReadiness = OrderFlow.ComputeTaskReadiness
+	local origSelectRecipe = OrderFlow.SelectCraftRecipe
+	local origDoTradeSkill = _G.DoTradeSkill
+	OrderFlow.GetOpenProfession = function() return "Alchemy", {} end
+	OrderFlow.FindRecipeIndexInOpenWindow = function() return { api = "tradeskill", index = 1 } end
+	OrderFlow.ComputeTaskReadiness = function() return { canCraftNow = 2, status = "ready" } end
+	OrderFlow.SelectCraftRecipe = function() end
+	_G.DoTradeSkill = function() end
+
+	clearAudioLog()
+	local okCraft, craftErr = OrderFlow.CraftActiveTask(1, 2)
+	assertCheck(okCraft == true and craftErr == nil, "OrderFlow.CraftActiveTask succeeds with mock profession window")
+	assertCheck(#playCalls == 1 and startSet[playCalls[1].id] == true,
+		"OrderFlow.CraftActiveTask plays 1 Peon start line")
+
+	clearAudioLog()
+	OrderFlow.OnSpellcastStart("player", 77801)
+	assertCheck(#playCalls == 0, "Immediate OnSpellcastStart after CraftActiveTask does not double-play start line")
+	OrderFlow.OnSpellcastSucceeded("player", 77801)
+	assertCheck(#playCalls == 0, "First craft of 2-craft batch stays silent mid-batch")
+	OrderFlow.OnSpellcastStart("player", 77801)
+	assertCheck(#playCalls == 0, "Second cast in same batch does not replay start line")
+	OrderFlow.OnSpellcastSucceeded("player", 77801)
+	assertCheck(#playCalls == 2 and playCalls[1].id == 567413 and playCalls[2].id == 558132,
+		"Final craft in batch plays 567413 (craft_done) + 558132 (Work complete)")
+
+	-- Native WoW profession button start (without CraftActiveTask) plays Peon start line once via OnSpellcastStart
+	cr2.tasks = {
+		{ taskKey = "peon_t2", spellID = 77802, name = "Arcanite Bar", profKey = "Alchemy", profName = "Alchemy", neededCrafts = 2, completedCrafts = 0, remainingCrafts = 2, status = "pending", reagents = {} },
+	}
+	cr2.activeIndex = 1
+	cr2.activeCast = nil
+	cr2.craftingBatch = nil
+	cr2.pendingCraft = nil
+	clearAudioLog()
+	OrderFlow.OnSpellcastStart("player", 77802)
+	assertCheck(#playCalls == 1 and startSet[playCalls[1].id] == true,
+		"Native craft start plays Peon start line once via OnSpellcastStart")
+
+	OrderFlow.GetOpenProfession = origGetOpenProf
+	OrderFlow.FindRecipeIndexInOpenWindow = origFindRecipe
+	OrderFlow.ComputeTaskReadiness = origComputeReadiness
+	OrderFlow.SelectCraftRecipe = origSelectRecipe
+	_G.DoTradeSkill = origDoTradeSkill
+
+	-- Separate Peon timer / zero shared cooldown with 30s main-window greeting
+	resetDefaults(true)
+	setClock(1000)
+	clearAudioLog()
+	local okGreet1, _, kindGreet1 = Sounds.OnMainWindowOpen()
+	assertCheck(okGreet1 == true and kindGreet1 == "greeting" and #playCalls == 1,
+		"OnMainWindowOpen plays 1 greeting at mockNow=1000")
+	local greetHandle = playCalls[1] and playCalls[1].handle
+
+	setClock(1001)
+	clearAudioLog()
+	local okGreetCd, idGreetCd = Sounds.OnMainWindowOpen()
+	assertCheck(okGreetCd == false and idGreetCd == nil and #playCalls == 0,
+		"OnMainWindowOpen is blocked by 30s main-window cooldown at mockNow=1001")
+
+	local okPeonOpen, idPeonOpen, kindPeonOpen = Sounds.OnCraftTaskListOpen()
+	assertCheck(okPeonOpen == true and kindPeonOpen == "peon_open" and openSet[idPeonOpen] == true,
+		"OnCraftTaskListOpen succeeds immediately inside 30s main-window cooldown at mockNow=1001")
+	assertCheck(#stopCalls == 1 and stopCalls[1] == greetHandle,
+		"OnCraftTaskListOpen StopSound stops prior greeting handle")
+
+	setClock(1002)
+	clearAudioLog()
+	local okPeonStart, idPeonStart, kindPeonStart = Sounds.OnCraftTaskStart()
+	assertCheck(okPeonStart == true and kindPeonStart == "peon_start" and startSet[idPeonStart] == true,
+		"OnCraftTaskStart succeeds immediately at mockNow=1002")
+
+	setClock(1003)
+	clearAudioLog()
+	local okPeonDone, uiDoneId, voiceDoneId = Sounds.OnCraftCycleComplete()
+	assertCheck(okPeonDone == true and uiDoneId == 567413 and voiceDoneId == 558132
+		and #playCalls == 2 and playCalls[1].id == 567413 and playCalls[2].id == 558132,
+		"OnCraftCycleComplete succeeds immediately at mockNow=1003 (567413 + 558132)")
+
+	setClock(1004)
+	clearAudioLog()
+	local okGreetStillCd = Sounds.OnMainWindowOpen()
+	assertCheck(okGreetStillCd == false and #playCalls == 0,
+		"OnMainWindowOpen still blocked at mockNow=1004 (Peon voicelines did not reset main cooldown)")
+
+	setClock(1031)
+	clearAudioLog()
+	local okGreetAfter30 = Sounds.OnMainWindowOpen()
+	assertCheck(okGreetAfter30 == true and #playCalls == 1,
+		"OnMainWindowOpen succeeds again at mockNow=1031 after 30s elapsed")
+
+	-- Pre-set active stage hint: enterOrderFlowMode("craft", "ah")
+	app.enterOrderFlowMode("ah")
+	OrderFlow.SetActiveStage("craft")
+	clearAudioLog()
+	app.enterOrderFlowMode("craft", "ah")
+	assertCheck(#playCalls == 1 and openSet[playCalls[1].id] == true,
+		"enterOrderFlowMode('craft', 'ah') plays Peon open line even when OrderFlow stage was pre-set to craft")
+	clearAudioLog()
+	app.enterOrderFlowMode("craft")
+	assertCheck(#playCalls == 0,
+		"enterOrderFlowMode('craft') while already shown on craft does not replay Peon open line")
+	app.exitAHBuyingMode(false)
+
+	-- cbNextStageBtn advancing from "ah" to "craft" triggers Peon open line once
+	ofSt.stages.ah.items = {}
+	ofSt.stages.collect.items = {}
+	ofSt.stages.vendor.items = {}
+	ofSt.stages.sell.items = {}
+	ofSt.stages.craft.tasks = {
+		{ taskKey = "peon_t3", spellID = 77803, name = "Arcanite Bar", profKey = "Alchemy", profName = "Alchemy", neededCrafts = 1, completedCrafts = 0, remainingCrafts = 1, status = "pending", reagents = {} },
+	}
+	ofSt.stages.craft.activeIndex = 1
+	ofSt.stages.craft.activeCast = nil
+	ofSt.stages.craft.craftingBatch = nil
+	ofSt.stages.craft.pendingCraft = nil
+	ofSt.stageCompletePrompt = nil
+
+	app.enterOrderFlowMode("ah")
+	clearAudioLog()
+	assertCheck(app.ui.cartBuyerModal and app.ui.cartBuyerModal.nextStageBtn ~= nil,
+		"cartBuyerModal.nextStageBtn exists")
+	app.ui.cartBuyerModal.nextStageBtn:Click("LeftButton")
+	assertCheck(OrderFlow.GetActiveStage() == "craft" and #playCalls == 1 and openSet[playCalls[1].id] == true,
+		"Clicking cbNextStageBtn advancing to craft switches stage and plays 1 Peon open line")
+	app.exitAHBuyingMode(false)
 end
 
 -- Restore original hooks

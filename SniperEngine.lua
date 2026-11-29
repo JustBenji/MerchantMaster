@@ -28,7 +28,7 @@ SE.FACTION_AH_CUT = 0.05
 SE.NEUTRAL_AH_CUT = 0.15
 SE.QUOTE_TIMEOUT = 30                 -- WoW Forever slow-house commodity quote timeout (s)
 SE.BUY_WATCHDOG_TIMEOUT = 15          -- Watchdog timeout for PlaceBid buyouts (s)
-SE.LIVE_CHECK_TTL = 15                -- Verified live vendor check lifetime (s)
+SE.LIVE_CHECK_TTL = 60                -- Verified live check lifetime (s), refreshed per lot buy
 SE.SEARCH_TIMEOUT = 10                -- Live item/commodity search timeout (s)
 SE.WEDGE_VALVE_SECONDS = 10           -- Release IsThrottledMessageSystemReady wedge after 10s
 SE.MAX_COMMODITY_PAGES = 1            -- Page 1 already holds cheapest 50-100 tiers/listings
@@ -164,6 +164,7 @@ local scanSeq = 0
 local unresolvedVendorByID = {}
 local vendorDealsDirty = false
 local unresolvedDEByID = {}
+local unresolvedDECount = 0
 local deDealsDirty = false
 
 -------------------------------------------------------------------------------
@@ -334,10 +335,7 @@ local function isCartBuyerConfirming()
 	return false
 end
 
-local function isCartBuyerActive(allowMarketScan)
-	if isAHBusyForSniper(allowMarketScan) then
-		return true
-	end
+local function isCartBuyerActive()
 	if isCartBuyerConfirming() then
 		return true
 	end
@@ -347,10 +345,33 @@ local function isCartBuyerActive(allowMarketScan)
 		local ok, st = pcall(cb.GetState)
 		if ok then
 			local stTbl = safeTable(st)
-			if stTbl and (safeBool(stTbl.active) == true
-				or stTbl.pendingExternal ~= nil
+			if stTbl and (stTbl.pendingExternal ~= nil
 				or stTbl.directBuy ~= nil
 				or safeString(stTbl.step) == "awaiting_confirm") then
+				return true
+			end
+			if stTbl and safeBool(stTbl.active) == true then
+				local of = safeTable(app.orderFlow)
+				if of then
+					local ui = safeTable(app.ui)
+					local modal = ui and safeTable(ui.cartBuyerModal)
+					local modalVisible = true
+					if modal and type(modal.IsShown) == "function" then
+						local okShown, shown = pcall(modal.IsShown, modal)
+						modalVisible = (safeBool(app._ahBuyingMode) == true) or (okShown and safeBool(shown) == true)
+					end
+					if not modalVisible then
+						return false
+					end
+					if type(of.GetState) == "function" then
+						local okOf, ofSt = pcall(of.GetState)
+						local ofTbl = okOf and safeTable(ofSt) or nil
+						local stage = ofTbl and safeString(ofTbl.activeStage) or nil
+						if stage ~= nil and stage ~= "ah" then
+							return false
+						end
+					end
+				end
 				return true
 			end
 		end
@@ -2311,10 +2332,12 @@ end
 
 local function sortDEDeals()
 	table.sort(SE.deDeals, function(a, b)
-		local tpA = safeNumber(a.totalProfit) or 0
-		local tpB = safeNumber(b.totalProfit) or 0
+		local tpA = a.totalProfit or 0
+		local tpB = b.totalProfit or 0
 		if tpA ~= tpB then return tpA > tpB end
-		if (a.profitPerUnit or 0) ~= (b.profitPerUnit or 0) then return (a.profitPerUnit or 0) > (b.profitPerUnit or 0) end
+		local pA = a.profitPerUnit or 0
+		local pB = b.profitPerUnit or 0
+		if pA ~= pB then return pA > pB end
 		return (a.itemID or 0) < (b.itemID or 0)
 	end)
 end
@@ -2342,6 +2365,7 @@ end
 
 local function queueUnresolvedEntry(mapTbl, byID, cacheKey, itemID, entry)
 	local id = math.floor(itemID)
+	local isNew = (mapTbl[cacheKey] == nil)
 	mapTbl[cacheKey] = entry
 	local bucket = byID[id]
 	if not bucket then
@@ -2349,6 +2373,7 @@ local function queueUnresolvedEntry(mapTbl, byID, cacheKey, itemID, entry)
 		byID[id] = bucket
 	end
 	bucket[cacheKey] = true
+	return isNew
 end
 
 local function queueUnresolvedVendor(cacheKey, itemID, entry)
@@ -2356,15 +2381,16 @@ local function queueUnresolvedVendor(cacheKey, itemID, entry)
 end
 
 local function queueUnresolvedDE(cacheKey, itemID, entry)
-	queueUnresolvedEntry(SE.unresolvedDE, unresolvedDEByID, cacheKey, itemID, entry)
+	if queueUnresolvedEntry(SE.unresolvedDE, unresolvedDEByID, cacheKey, itemID, entry) then
+		unresolvedDECount = unresolvedDECount + 1
+	end
 end
 
 local function countPendingDE()
-	local n = 0
-	for _ in pairs(SE.unresolvedDE) do
-		n = n + 1
+	if unresolvedDECount < 0 then
+		unresolvedDECount = 0
 	end
-	return n
+	return unresolvedDECount
 end
 
 local function resetDEScanStats(source, setTimestamp)
@@ -2451,6 +2477,7 @@ local function clearStaleModeDeals(modeKey)
 		SE.deDealsByKey = keptByKey
 		SE.unresolvedDE = {}
 		unresolvedDEByID = {}
+		unresolvedDECount = 0
 		deDealsDirty = false
 		resetDEScanStats(nil, false)
 		SE.deScanStats.profitable = #SE.deDeals
@@ -2474,7 +2501,7 @@ local function clearStaleDEDeals()
 end
 
 local function upsertModeDeal(list, byKey, prefix, counterKey, deal)
-	if deal and deal.itemID and deal.idKey then
+	if deal and deal.itemID and deal.idKey and deal.itemKey ~= nil and deal.source ~= "Snapshot" then
 		local baseKey = prefix .. ":" .. tostring(deal.itemID)
 		if deal.idKey ~= baseKey then
 			local baseOld = byKey[baseKey]
@@ -2489,12 +2516,15 @@ local function upsertModeDeal(list, byKey, prefix, counterKey, deal)
 			or (SE.pendingCheck and SE.pendingCheck.deal == existing) then
 			return false
 		end
-		for i = 1, #list do
-			if list[i] == existing then
-				list[i] = deal
-				break
+		for k in pairs(existing) do
+			if deal[k] == nil then
+				existing[k] = nil
 			end
 		end
+		for k, v in pairs(deal) do
+			existing[k] = v
+		end
+		return true
 	else
 		list[#list + 1] = deal
 		SE.session[counterKey] = (SE.session[counterKey] or 0) + 1
@@ -2790,63 +2820,97 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut)
 	local queue = safeTable(deal.buyQueue)
 	if not queue then return 0 end
 	local minP = math.max(0, safeNumber(minProfit) or 0)
+	local useASBool = (useAS == true)
 	local cutOn
 	if applyAHCut ~= nil then
 		cutOn = (applyAHCut == true)
 	else
 		cutOn = (SE.GetSettings().deApplyAHCut ~= false)
 	end
-	local kept = {}
-	for i = 1, #queue do
+	local sameSettings = (deal.usedArcaneSalvager ~= nil and deal.usedAHCut ~= nil)
+		and ((deal.usedArcaneSalvager == true) == useASBool)
+		and ((deal.usedAHCut ~= false) == cutOn)
+	local n = #queue
+	local writeIdx = 0
+	local dealBd = nil
+	if not sameSettings then
+		dealBd = safeTable(deal.deBreakdown)
+	end
+	for i = 1, n do
 		local e = safeTable(queue[i])
 		if e then
-			local eHasOwnNet = (safeNumber(e.deNet) ~= nil)
-			local eBd = safeTable(e.deBreakdown)
-			local rawNet = eHasOwnNet and e.deNet or deal.deNet
-			local rawAsNet = e.deAsNet ~= nil and e.deAsNet or ((not eHasOwnNet) and deal.deAsNet or nil)
-			local rawGross = (eBd and eBd.grossCopper) or e.deGross or ((not eHasOwnNet) and ((safeTable(deal.deBreakdown) and deal.deBreakdown.grossCopper) or deal.deGross) or nil)
-			local rawAsGross = (eBd and eBd.asGrossCopper) or e.deAsGross or ((not eHasOwnNet) and ((safeTable(deal.deBreakdown) and deal.deBreakdown.asGrossCopper) or deal.deAsGross) or nil)
-			local eDeVal, eDispVal, eNet, eAsNet, eGross, eAsGross = resolveDEEffectiveValues(rawNet, rawAsNet, rawGross, rawAsGross, useAS, cutOn)
-			if eDeVal then
-				e.deNet = eNet
-				e.deAsNet = eAsNet
-				e.deGross = eGross
-				e.deAsGross = eAsGross
-				e.deDisplayValue = eDispVal
-				e.deValue = eDeVal
-				e.profitPerUnit = math.floor(eDeVal - e.unitBuyout + 0.5)
-				e.totalProfit = math.floor(eDeVal * e.quantity + 0.5) - e.buyoutAmount
+			if sameSettings and e.deValue ~= nil and e.profitPerUnit ~= nil and e.totalProfit ~= nil then
 				if e.totalProfit > 0 and e.profitPerUnit >= minP then
-					kept[#kept + 1] = e
+					writeIdx = writeIdx + 1
+					if writeIdx ~= i then
+						queue[writeIdx] = e
+					end
+				end
+			else
+				local eHasOwnNet = (safeNumber(e.deNet) ~= nil)
+				local eBd = safeTable(e.deBreakdown)
+				local rawNet = eHasOwnNet and e.deNet or deal.deNet
+				local rawAsNet = e.deAsNet ~= nil and e.deAsNet or ((not eHasOwnNet) and deal.deAsNet or nil)
+				local rawGross = (eBd and eBd.grossCopper) or e.deGross or ((not eHasOwnNet) and ((dealBd and dealBd.grossCopper) or deal.deGross) or nil)
+				local rawAsGross = (eBd and eBd.asGrossCopper) or e.deAsGross or ((not eHasOwnNet) and ((dealBd and dealBd.asGrossCopper) or deal.deAsGross) or nil)
+				local eDeVal, eDispVal, eNet, eAsNet, eGross, eAsGross = resolveDEEffectiveValues(rawNet, rawAsNet, rawGross, rawAsGross, useASBool, cutOn)
+				if eDeVal then
+					e.deNet = eNet
+					e.deAsNet = eAsNet
+					e.deGross = eGross
+					e.deAsGross = eAsGross
+					e.deDisplayValue = eDispVal
+					e.deValue = eDeVal
+					e.profitPerUnit = math.floor(eDeVal - e.unitBuyout + 0.5)
+					e.totalProfit = math.floor(eDeVal * e.quantity + 0.5) - e.buyoutAmount
+					if e.totalProfit > 0 and e.profitPerUnit >= minP then
+						writeIdx = writeIdx + 1
+						if writeIdx ~= i then
+							queue[writeIdx] = e
+						end
+					end
 				end
 			end
 		end
 	end
-	deal.buyQueue = kept
-	deal.listingCount = #kept
-	deal.remainingListings = #kept
-	if #kept <= 0 then
+	for k = writeIdx + 1, n do
+		queue[k] = nil
+	end
+	deal.usedArcaneSalvager = useASBool
+	deal.usedAHCut = cutOn
+	deal.listingCount = writeIdx
+	deal.remainingListings = writeIdx
+	if writeIdx <= 0 then
+		deal.auctionID = nil
+		deal.buyoutAmount = nil
 		return 0
 	end
 	local profQty, totCost, totRev = 0, 0, 0
-	local tierMap, tiersOrder = {}, {}
-	for i = 1, #kept do
-		local e = kept[i]
+	local tiersOrder = {}
+	local tierCount = 0
+	for i = 1, writeIdx do
+		local e = queue[i]
 		profQty = profQty + e.quantity
 		totCost = totCost + e.buyoutAmount
 		totRev = totRev + math.floor((e.deValue or 0) * e.quantity + 0.5)
 		local pKey = e.unitBuyout
-		local tm = tierMap[pKey]
-		if not tm and #tiersOrder < 5 then
+		local tm = nil
+		for ti = 1, tierCount do
+			if tiersOrder[ti].price == pKey then
+				tm = tiersOrder[ti]
+				break
+			end
+		end
+		if not tm and tierCount < 5 then
 			tm = { price = pKey, qty = 0, profitPerUnit = e.profitPerUnit or 0 }
-			tierMap[pKey] = tm
-			tiersOrder[#tiersOrder + 1] = tm
+			tierCount = tierCount + 1
+			tiersOrder[tierCount] = tm
 		end
 		if tm then
 			tm.qty = tm.qty + e.quantity
 		end
 	end
-	local first = kept[1]
+	local first = queue[1]
 	deal.auctionID = first.auctionID
 	deal.buyoutAmount = first.buyoutAmount
 	deal.nextBuyQty = first.quantity
@@ -2869,8 +2933,6 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut)
 		deal.isEstimated = (first.isEstimated == true)
 		deal.estimateReason = first.estimateReason
 	end
-	deal.usedArcaneSalvager = useAS
-	deal.usedAHCut = cutOn
 	deal.linkVerified = (first.itemLink ~= nil)
 	deal.profitPerUnit = first.profitPerUnit
 	deal.profitableQty = profQty
@@ -2884,7 +2946,7 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut)
 	deal.roiPct = totCost > 0 and (((totRev - totCost) / totCost) * 100) or 0
 	deal.depthVerified = true
 	deal.moatTiers = tiersOrder
-	return #kept
+	return writeIdx
 end
 
 local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
@@ -2900,22 +2962,26 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 	end
 
 	local itemLink = extra and safeString(extra.itemLink) or nil
-	local cItem = safeTable(_G.C_Item)
-	local instantFn = (cItem and cItem.GetItemInfoInstant) or _G.GetItemInfoInstant
+	local instCid, instSid, instEloc = nil, nil, nil
+	local instantFn = extra and extra._instantFn
+	if instantFn == nil then
+		local cItem = safeTable(_G.C_Item)
+		instantFn = (cItem and cItem.GetItemInfoInstant) or _G.GetItemInfoInstant
+	end
 	if type(instantFn) == "function" then
 		local okInst, _, _, _, equipLoc, _, classID, subclassID = pcall(instantFn, itemLink or itemID)
 		if okInst then
-			local cid = safeNumber(classID)
-			local eloc = safeString(equipLoc)
-			local sid = safeNumber(subclassID)
-			if cid ~= nil and cid ~= 2 and cid ~= 4 then
+			instCid = safeNumber(classID)
+			instEloc = safeString(equipLoc)
+			instSid = safeNumber(subclassID)
+			if instCid ~= nil and instCid ~= 2 and instCid ~= 4 then
 				return nil, false
 			end
-			if eloc and DE_EXCLUDED_LOCS[eloc] then
+			if instEloc and DE_EXCLUDED_LOCS[instEloc] then
 				return nil, false
 			end
-			if cid == 2 and (sid == 20 or sid == 16) then return nil, false end
-			if cid == 4 and sid == 5 then return nil, false end
+			if instCid == 2 and (instSid == 20 or instSid == 16) then return nil, false end
+			if instCid == 4 and instSid == 5 then return nil, false end
 		end
 	end
 
@@ -2930,9 +2996,18 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 		if scratch then
 			scratch.quality = preQual
 			scratch.ilvl = hintIlvl
+			scratch.classID = instCid
+			scratch.subclassID = instSid
+			scratch.equipLoc = instEloc
 			hintMeta = scratch
 		else
-			hintMeta = { quality = preQual, ilvl = hintIlvl }
+			hintMeta = {
+				quality = preQual,
+				ilvl = hintIlvl,
+				classID = instCid,
+				subclassID = instSid,
+				equipLoc = instEloc,
+			}
 		end
 	end
 
@@ -3129,6 +3204,8 @@ function SE.IngestBrowseBatch(rows, econOverride, opts)
 	elseif optsTbl and optsTbl.applyAHCut ~= nil then
 		deApplyCut = (optsTbl.applyAHCut == true)
 	end
+	local cItem = safeTable(_G.C_Item)
+	local instantFn = (cItem and cItem.GetItemInfoInstant) or _G.GetItemInfoInstant
 	local deExtra = {
 		settings = settings,
 		econ = econ,
@@ -3141,6 +3218,7 @@ function SE.IngestBrowseBatch(rows, econOverride, opts)
 		isCommodity = nil,
 		statsBucket = autoDE and SE.deScanStats or nil,
 		_hintScratch = {},
+		_instantFn = instantFn,
 	}
 	if autoDE and (SE.deScanStats.source == nil or SE.deScanStats.source == "Snapshot") then
 		SE.deScanStats.source = "Browse"
@@ -3168,18 +3246,38 @@ function SE.IngestBrowseBatch(rows, econOverride, opts)
 				local id = math.floor(itemID)
 				local p = math.floor(minPrice)
 				local cacheKey = makeItemKeySignature(id, itemKey) or id
-				SE.browseCache[cacheKey] = {
-					sig = cacheKey,
-					itemID = id,
-					itemKey = itemKey,
-					minPrice = p,
-					totalQuantity = totalQty,
-					itemLink = itemLink,
-					quality = quality,
-					isCommodity = isComm,
-					economy = econ,
-					updatedAt = now,
-				}
+				local cachedRow = SE.browseCache[cacheKey]
+				if type(cachedRow) == "table" then
+					cachedRow.sig = cacheKey
+					cachedRow.itemID = id
+					cachedRow.itemKey = itemKey
+					cachedRow.minPrice = p
+					cachedRow.totalQuantity = totalQty
+					cachedRow.itemLink = itemLink
+					cachedRow.quality = quality
+					cachedRow.isCommodity = isComm
+					cachedRow.economy = econ
+					cachedRow.updatedAt = now
+					if isComm ~= true then
+						cachedRow.deKey = cachedRow.deKey or makeDEDealKey(id, itemKey)
+					else
+						cachedRow.deKey = nil
+					end
+				else
+					SE.browseCache[cacheKey] = {
+						sig = cacheKey,
+						itemID = id,
+						itemKey = itemKey,
+						minPrice = p,
+						totalQuantity = totalQty,
+						itemLink = itemLink,
+						quality = quality,
+						isCommodity = isComm,
+						economy = econ,
+						updatedAt = now,
+						deKey = (isComm ~= true) and makeDEDealKey(id, itemKey) or nil,
+					}
+				end
 				if autoVendor then
 					vendorExtra.itemKey = itemKey
 					vendorExtra.itemLink = itemLink
@@ -3426,6 +3524,7 @@ local function wipeModeDeals(modeKey)
 		SE.deDealsByKey = {}
 		SE.unresolvedDE = {}
 		unresolvedDEByID = {}
+		unresolvedDECount = 0
 		deDealsDirty = false
 		resetDEScanStats(nil, false)
 		notify("de_deals", SE.deDeals)
@@ -3477,6 +3576,7 @@ function SE.ScanSnapshotForDEDeals(econOverride, opts)
 	elseif opts.applyAHCut ~= nil then
 		applyAHCut = (opts.applyAHCut == true)
 	end
+	local cItem = safeTable(_G.C_Item)
 	local deExtra = {
 		settings = settings,
 		econ = econ,
@@ -3485,6 +3585,7 @@ function SE.ScanSnapshotForDEDeals(econOverride, opts)
 		applyAHCut = applyAHCut,
 		statsBucket = SE.deScanStats,
 		_hintScratch = {},
+		_instantFn = (cItem and cItem.GetItemInfoInstant) or _G.GetItemInfoInstant,
 	}
 
 	local found = 0
@@ -3573,11 +3674,17 @@ function SE.StartDEEquipmentBrowseScan(opts)
 		notify("de_status", { scope = "de", message = msg, code = "ah_closed" })
 		return false, "ah_closed"
 	end
-	if isCartBuyerActive(true) then
+	if isCartBuyerActive() then
 		local msg = "Finish or pause Cart Buyer before scanning equipment."
 		setStatusText(msg)
 		notify("de_status", { scope = "de", message = msg, code = "cart_buyer_busy" })
 		return false, "cart_buyer_busy"
+	end
+	if isAHBusyForSniper(true) then
+		local msg = "Auction House channel busy. Try again in a moment."
+		setStatusText(msg)
+		notify("de_status", { scope = "de", message = msg, code = "ah_busy" })
+		return false, "ah_busy"
 	end
 
 	local ms = safeTable(ns.MarketScan)
@@ -3701,6 +3808,7 @@ function SE.RefreshDEDealsFromCache(econOverride, opts)
 	end
 
 	-- Also promote any browseCache items that became profitable with the updated threshold / AS bonus / AH cut
+	local cItem = safeTable(_G.C_Item)
 	local deExtra = {
 		settings = settings,
 		econ = econ,
@@ -3712,12 +3820,17 @@ function SE.RefreshDEDealsFromCache(econOverride, opts)
 		quality = nil,
 		isCommodity = nil,
 		_hintScratch = {},
+		_instantFn = (cItem and cItem.GetItemInfoInstant) or _G.GetItemInfoInstant,
 	}
 	for ck, cached in pairs(SE.browseCache) do
 		local bt = safeTable(cached)
 		if bt and bt.isCommodity ~= true and (bt.economy == nil or bt.economy == econ)
 			and safeNumber(bt.itemID) and safeNumber(bt.minPrice) and bt.minPrice > 0 then
-			local existingKey = makeDEDealKey(bt.itemID, bt.itemKey)
+			local existingKey = bt.deKey
+			if not existingKey then
+				existingKey = makeDEDealKey(bt.itemID, bt.itemKey)
+				bt.deKey = existingKey
+			end
 			if not SE.deDealsByKey[existingKey] then
 				deExtra.itemKey = bt.itemKey
 				deExtra.itemLink = bt.itemLink
@@ -3809,7 +3922,7 @@ local function abortPurchase(reason, cancelServer)
 		p.deal.lastError = reason
 	end
 	setStatusText(reason or "Purchase cancelled.")
-	notify("purchase_cancelled", { purchase = p, reason = reason })
+	notify("purchase_cancelled", { purchase = p, reason = reason, scope = p.mode })
 end
 
 function SE.CancelActivePurchase(reason)
@@ -3840,10 +3953,6 @@ function SE.StartCommodityBuy(deal)
 	local ah = safeTable(_G.C_AuctionHouse)
 	if not (ah and type(ah.StartCommoditiesPurchase) == "function") then
 		return false, "api_unavailable"
-	end
-	if not isThrottledReady() then
-		setStatusText("Auction House busy. Click Buy again in a moment.")
-		return false, "throttled"
 	end
 
 	local itemID = safeNumber(deal.itemID)
@@ -3898,18 +4007,19 @@ function SE.StartCommodityBuy(deal)
 	SE.purchase = p
 	deal.status = "quoting"
 	deal.lastError = nil
-	setStatusText(string.format("Quoting %dx %s...", qty, deal.itemName or ("Item " .. tostring(itemID))))
-	notify("purchase_started", p)
 
 	-- EXACTLY 2 arguments (WoW Forever blocks a 3rd unitPrice argument!)
 	local ok, accepted = pcall(ah.StartCommoditiesPurchase, itemID, qty)
 	if SE.purchase ~= p then
-		return false, "aborted_during_call"
+		return p._completed == true, p._completed and nil or "aborted_during_call"
 	end
 	if not ok or accepted == false then
 		abortPurchase("Could not start commodity purchase.", false)
 		return false, "start_failed"
 	end
+
+	setStatusText(string.format("Quoting %dx %s...", qty, deal.itemName or ("Item " .. tostring(itemID))))
+	notify("purchase_started", p)
 
 	afterDelay(SE.QUOTE_TIMEOUT, function()
 		if SE.purchase == p and p.state == "quoting" then
@@ -4138,6 +4248,10 @@ local function applyDEItemRows(deal, rows)
 	local wallPrice = nil
 	local list = safeTable(rows) or {}
 	local rowHintScratch = {}
+	local rowBdMemo = {}
+	local getDEBD = ns.GetItemDEBreakdown
+	local hasDEBD = (type(getDEBD) == "function")
+	local isDefaultDEBD = hasDEBD and (getDEBD == ns._defaultGetItemDEBreakdown)
 	local dealKey = safeTable(deal.itemKey)
 	local dealKeyIlvl = dealKey and safeNumber(dealKey.itemLevel) or nil
 	if dealKeyIlvl and dealKeyIlvl <= 0 then dealKeyIlvl = nil end
@@ -4153,6 +4267,7 @@ local function applyDEItemRows(deal, rows)
 			local auctionID = safeNumber(info.auctionID)
 			if not owned and buyout and buyout > 0 and auctionID then
 				buyout = math.floor(buyout)
+				auctionID = math.floor(auctionID)
 				local qty = math.max(1, math.floor(safeNumber(info.quantity) or 1))
 				local unitBuyout = math.floor(buyout / qty)
 				listedQty = listedQty + qty
@@ -4170,8 +4285,24 @@ local function applyDEItemRows(deal, rows)
 					rowHint = rowHintScratch
 				end
 				local bd, bdErr = nil, nil
-				if type(ns.GetItemDEBreakdown) == "function" then
-					bd, bdErr = ns.GetItemDEBreakdown(deal.itemID, evalLink, true, rowHint)
+				if hasDEBD then
+					if isDefaultDEBD then
+						local lookupLink = evalLink
+						if type(evalLink) == "string" then
+							lookupLink = evalLink:gsub("(|Hitem:%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:)%-?%d+([:|])", "%10%2")
+						end
+						local memoKey = (lookupLink or "") .. "|" .. tostring(rowIlvl or "") .. "|" .. tostring(rowQual or "")
+						local cached = rowBdMemo[memoKey]
+						if cached then
+							bd = cached.bd
+							bdErr = cached.err
+						else
+							bd, bdErr = getDEBD(deal.itemID, lookupLink, true, rowHint)
+							rowBdMemo[memoKey] = { bd = bd, err = bdErr }
+						end
+					else
+						bd, bdErr = getDEBD(deal.itemID, evalLink, true, rowHint)
+					end
 				end
 				local liveDE, deDisplayValue, deNet, deAsNet, deGross, deAsGross, deMinNet, deMaxNet, deSummary
 				local deQuality, deIlvl
@@ -4197,9 +4328,10 @@ local function applyDEItemRows(deal, rows)
 					deSummary = deal.dePrimarySummary or ""
 					bd = deal.deBreakdown
 				end
-				local totalProfit = liveDE and (math.floor(liveDE * qty + 0.5) - buyout) or -1
+				local totalProceeds = liveDE and math.floor(liveDE * qty + 0.5) or 0
+				local totalProfit = liveDE and (totalProceeds - buyout) or -1
 				local profitPerUnit = liveDE and math.floor(liveDE - unitBuyout + 0.5) or -1
-				if liveDE and (liveDE * qty) > buyout and totalProfit >= minProfit and profitPerUnit >= minProfit then
+				if liveDE and totalProceeds > buyout and totalProfit >= minProfit and profitPerUnit >= minProfit then
 					queue[#queue + 1] = {
 						auctionID = auctionID,
 						buyoutAmount = buyout,
@@ -4245,6 +4377,9 @@ local function applyDEItemRows(deal, rows)
 		deal.boughtListings = 0
 		deal.listedQty = math.max(listedQty, 1)
 		deal.wallPrice = wallPrice
+		deal.usedArcaneSalvager = useAS
+		deal.usedAHCut = applyAHCut
+		deal._queueMinProfit = minProfit
 		recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut)
 		deal.verifiedAt = nowMono()
 		deal.status = "ready_to_buy"
@@ -4266,6 +4401,32 @@ local function applyDEItemRows(deal, rows)
 	end
 end
 
+local function popAuctionFromQueue(queue, auctionID)
+	if not safeTable(queue) or #queue == 0 then return false end
+	local removeIdx = 1
+	for i = 1, #queue do
+		local e = safeTable(queue[i])
+		if e and safeNumber(e.auctionID) == auctionID then
+			removeIdx = i
+			break
+		end
+	end
+	if #queue >= removeIdx then
+		table.remove(queue, removeIdx)
+		return true
+	end
+	return false
+end
+
+local function restorePreviousPendingCheck(nextDeal)
+	local prev = SE.pendingCheck
+	if prev and prev.deal and prev.deal ~= nextDeal and prev.deal.status == "checking" then
+		local prevDeal = prev.deal
+		local prevMode = prev.mode or prevDeal.mode
+		prevDeal.status = (prevMode == "gap" and "ready") or (prevDeal.verifiedAt and "ready_to_buy") or "unverified"
+	end
+end
+
 local function startLiveModeCheck(deal, modeKey, forceItem)
 	if not safeTable(deal) then return false, "no_deal" end
 	if not isAHOpen() then
@@ -4275,6 +4436,14 @@ local function startLiveModeCheck(deal, modeKey, forceItem)
 	if isCartBuyerActive() then
 		setStatusText("Finish or pause Cart Buyer before checking live auctions.")
 		return false, "cart_buyer_busy"
+	end
+	if isAHBusyForSniper(true) then
+		local busyMsg = "Auction House channel busy. Try again in a moment."
+		setStatusText(busyMsg)
+		if modeKey == "de" then
+			notify("de_status", { scope = "de", message = busyMsg, code = "ah_busy" })
+		end
+		return false, "ah_busy"
 	end
 	if SE.purchase then
 		return false, "purchase_in_flight"
@@ -4317,6 +4486,16 @@ local function startLiveModeCheck(deal, modeKey, forceItem)
 	local unavailEv = isDE and "de_unavailable" or "vendor_unavailable"
 	local failedEv = isDE and "de_check_failed" or "vendor_check_failed"
 
+	restorePreviousPendingCheck(deal)
+	local now = nowMono()
+	if deal.verifiedAt and (now - deal.verifiedAt) > SE.LIVE_CHECK_TTL then
+		deal.verifiedAt = nil
+		if isDE then
+			deal.buyQueue = nil
+			deal.listingCount = 0
+			deal.remainingListings = 0
+		end
+	end
 	checkSeq = checkSeq + 1
 	local seq = checkSeq
 	SE.pendingCheck = {
@@ -4328,7 +4507,7 @@ local function startLiveModeCheck(deal, modeKey, forceItem)
 		keySig = makeItemKeySignature(deal.itemID, itemKey),
 		kind = (isCommodity == true) and "commodity" or "item",
 		usingMarketScan = useMarketScan == true,
-		startedAt = nowMono(),
+		startedAt = now,
 	}
 	deal.status = "checking"
 	deal.lastError = nil
@@ -4339,6 +4518,13 @@ local function startLiveModeCheck(deal, modeKey, forceItem)
 		local okCall, started, err = pcall(ms.CheckItemLive, itemKey, function(res)
 			if not SE.pendingCheck or SE.pendingCheck.seq ~= seq then return end
 			local rt = safeTable(res)
+			if rt and rt.cancelled == true then
+				SE.pendingCheck = nil
+				deal.status = (deal.verifiedAt and "ready_to_buy") or "unverified"
+				setStatusText("Live check cancelled. Click Check again.")
+				notify(failedEv, deal)
+				return
+			end
 			if not rt or rt.failed then
 				SE.pendingCheck = nil
 				deal.status = "unavailable"
@@ -4411,9 +4597,21 @@ local function executeSingleItemBuy(deal, modeKey, proceedsPerUnit, unprofitable
 		return false, "purchase_in_flight"
 	end
 	if deal.verifiedAt and (nowMono() - deal.verifiedAt) > SE.LIVE_CHECK_TTL then
+		if modeKey == "de" then
+			deal.buyQueue = nil
+			deal.listingCount = 0
+			deal.remainingListings = 0
+		end
 		deal.status = "unverified"
 		deal.verifiedAt = nil
-		setStatusText("Live check expired. Click Check again.")
+		local expMsg = "Live check expired. Click Check again."
+		setStatusText(expMsg)
+		notify(modeKey == "de" and "de_status" or "vendor_status", {
+			scope = modeKey,
+			code = "expired",
+			message = expMsg,
+			error = expMsg,
+		})
 		notify(modeKey == "de" and "de_deals" or "vendor_deals", modeKey == "de" and SE.deDeals or SE.vendorDeals)
 		return false, "expired"
 	end
@@ -4426,19 +4624,18 @@ local function executeSingleItemBuy(deal, modeKey, proceedsPerUnit, unprofitable
 	if not (ah and type(ah.PlaceBid) == "function") then
 		return false, "api_unavailable"
 	end
-	if not isThrottledReady() then
-		setStatusText("Auction House busy. Click Buy again in a moment.")
-		return false, "throttled"
-	end
 
 	local auctionID = safeNumber(deal.auctionID)
+	auctionID = auctionID and math.floor(auctionID) or nil
 	local buyout = math.floor(safeNumber(deal.buyoutAmount) or 0)
 	local qty = math.max(1, math.floor((modeKey == "de" and safeNumber(deal.nextBuyQty)) or safeNumber(deal.buyQty) or safeNumber(deal.quantity) or 1))
 	local perUnit = safeNumber(proceedsPerUnit) or 0
 	local totalProceeds = math.floor(perUnit * qty + 0.5)
-	if not auctionID or buyout <= 0 or buyout >= totalProceeds then
+	if not auctionID or auctionID <= 0 or buyout <= 0 or buyout >= totalProceeds then
 		deal.status = "unverified"
+		deal.verifiedAt = nil
 		setStatusText(unprofitableMsg)
+		notify(modeKey == "de" and "de_deals" or "vendor_deals", modeKey == "de" and SE.deDeals or SE.vendorDeals)
 		return false, "unprofitable"
 	end
 
@@ -4471,23 +4668,52 @@ local function executeSingleItemBuy(deal, modeKey, proceedsPerUnit, unprofitable
 	}
 	SE.purchase = p
 	deal.status = "buying"
-	setStatusText("Submitting buyout...")
-	notify("purchase_started", p)
+	deal.lastError = nil
 
+	-- Dispatch PlaceBid synchronously FIRST with zero UI refresh work in between!
 	local ok, accepted = pcall(ah.PlaceBid, auctionID, buyout)
 	if SE.purchase ~= p then
-		return false, "aborted_during_call"
+		return p._completed == true, p._completed and nil or "aborted_during_call"
 	end
 	if not ok or accepted == false then
 		abortPurchase("PlaceBid failed.", false)
 		return false, "bid_failed"
 	end
 
-	-- Watchdog: on Forever, sniped auctions fire UI_ERROR_MESSAGE and never
-	-- AUCTION_HOUSE_PURCHASE_COMPLETED. Release SE.purchase after 15s.
+	setStatusText("Submitting buyout...")
+	notify("purchase_started", p)
+
+	-- Fallback watchdog (15s) in case neither AUCTION_HOUSE_PURCHASE_COMPLETED nor UI_ERROR_MESSAGE fires.
 	afterDelay(SE.BUY_WATCHDOG_TIMEOUT, function()
 		if SE.purchase == p and p.state == "buying" then
-			if p.deal then p.deal.verifiedAt = nil end
+			local d = p.deal
+			if d and d.mode == "de" and safeTable(d.buyQueue) and #d.buyQueue > 0 then
+				popAuctionFromQueue(d.buyQueue, p.auctionID)
+				local st = SE.GetSettings()
+				local left = recalcDEDealMoatFromQueue(d, st.deUseArcaneSalvager == true, st.deMinProfitCopper or 0, st.deApplyAHCut ~= false)
+				if left > 0 then
+					SE.purchase = nil
+					releaseSniperChannel()
+					d.status = "ready_to_buy"
+					d.verifiedAt = nowMono()
+					local timeoutMsg = string.format("Buyout timed out (15s) - lot sniped, %d listing(s) left. Click Buy!", left)
+					d.lastError = timeoutMsg
+					if #SE.deDeals > 1 then sortDEDeals() end
+					setStatusText(timeoutMsg)
+					notify("de_status", { scope = "de", message = timeoutMsg, variant = "warning" })
+					notify("de_deals", SE.deDeals)
+					notify("purchase_cancelled", { purchase = p, reason = timeoutMsg, scope = "de", snipedAdvance = true })
+					return
+				end
+				d.buyQueue = nil
+				d.listingCount = 0
+				d.remainingListings = 0
+				d.verifiedAt = nil
+				abortPurchase("Auction buyout timed out (15s) - listing may have been sniped.", false)
+				notify("de_deals", SE.deDeals)
+				return
+			end
+			if d then d.verifiedAt = nil end
 			abortPurchase("Auction buyout timed out (15s) - listing may have been sniped.", false)
 		end
 	end)
@@ -4508,29 +4734,54 @@ function SE.ExecuteDEBuy(deal)
 	local settings = SE.GetSettings()
 	local useAS = (settings.deUseArcaneSalvager == true)
 	local applyAHCut = (settings.deApplyAHCut ~= false)
-	local dealBd = safeTable(deal.deBreakdown)
-	local deVal = resolveDEEffectiveValues(
-		deal.deNet, deal.deAsNet,
-		(dealBd and dealBd.grossCopper) or deal.deGross,
-		(dealBd and dealBd.asGrossCopper) or deal.deAsGross,
-		useAS, applyAHCut
-	) or safeNumber(deal.deValue)
-	if safeTable(deal.buyQueue) and #deal.buyQueue > 0 then
-		local head = safeTable(deal.buyQueue[1])
+	local sameSettings = (deal.usedArcaneSalvager ~= nil and deal.usedAHCut ~= nil)
+		and ((deal.usedArcaneSalvager == true) == useAS)
+		and ((deal.usedAHCut ~= false) == applyAHCut)
+	local deVal = nil
+	local queue = safeTable(deal.buyQueue)
+	if queue and #queue > 0 then
+		if not sameSettings then
+			local left = recalcDEDealMoatFromQueue(deal, useAS, settings.deMinProfitCopper or 0, applyAHCut)
+			if left <= 0 then
+				deal.buyQueue = nil
+				deal.listingCount = 0
+				deal.remainingListings = 0
+				deal.status = "unverified"
+				deal.verifiedAt = nil
+				setStatusText("Listing no longer profitable below disenchant value.")
+				notify("de_deals", SE.deDeals)
+				return false, "unprofitable"
+			end
+			sameSettings = true
+		end
+		local head = safeTable(queue[1])
 		if head then
 			deal.auctionID = head.auctionID
 			deal.buyoutAmount = head.buyoutAmount
 			deal.nextBuyQty = head.quantity
-			local headBd = safeTable(head.deBreakdown)
-			local headVal = resolveDEEffectiveValues(
-				head.deNet, head.deAsNet,
-				(headBd and headBd.grossCopper) or head.deGross,
-				(headBd and headBd.asGrossCopper) or head.deAsGross,
-				useAS, applyAHCut
-			) or safeNumber(head.deValue)
-			if headVal then
-				deVal = headVal
+			if sameSettings and safeNumber(head.deValue) then
+				deVal = head.deValue
+			else
+				local headBd = safeTable(head.deBreakdown)
+				deVal = resolveDEEffectiveValues(
+					head.deNet, head.deAsNet,
+					(headBd and headBd.grossCopper) or head.deGross,
+					(headBd and headBd.asGrossCopper) or head.deAsGross,
+					useAS, applyAHCut
+				) or safeNumber(head.deValue)
 			end
+		end
+	else
+		if sameSettings and safeNumber(deal.deValue) then
+			deVal = deal.deValue
+		else
+			local dealBd = safeTable(deal.deBreakdown)
+			deVal = resolveDEEffectiveValues(
+				deal.deNet, deal.deAsNet,
+				(dealBd and dealBd.grossCopper) or deal.deGross,
+				(dealBd and dealBd.asGrossCopper) or deal.deAsGross,
+				useAS, applyAHCut
+			) or safeNumber(deal.deValue)
 		end
 	end
 	return executeSingleItemBuy(deal, "de", deVal or 0, "Listing no longer profitable below disenchant value.")
@@ -4617,10 +4868,6 @@ function SE.StartItemGapBuy(deal)
 	if not (ah and type(ah.PlaceBid) == "function") then
 		return false, "api_unavailable"
 	end
-	if not isThrottledReady() then
-		setStatusText("Auction House busy. Click Buy again in a moment.")
-		return false, "throttled"
-	end
 
 	local entry = safeTable(queue[1])
 	local auctionID = entry and safeNumber(entry.auctionID)
@@ -4663,18 +4910,20 @@ function SE.StartItemGapBuy(deal)
 	SE.purchase = p
 	deal.status = "buying"
 	deal.lastError = nil
-	setStatusText(string.format("Buying %s (%d listings left)...",
-		deal.itemName or ("Item " .. tostring(deal.itemID)), #queue))
-	notify("purchase_started", p)
 
+	-- Dispatch PlaceBid synchronously FIRST with zero UI refresh work in between!
 	local ok, accepted = pcall(ah.PlaceBid, p.auctionID, buyout)
 	if SE.purchase ~= p then
-		return false, "aborted_during_call"
+		return p._completed == true, p._completed and nil or "aborted_during_call"
 	end
 	if not ok or accepted == false then
 		abortPurchase("PlaceBid failed.", false)
 		return false, "bid_failed"
 	end
+
+	setStatusText(string.format("Buying %s (%d listings left)...",
+		deal.itemName or ("Item " .. tostring(deal.itemID)), #queue))
+	notify("purchase_started", p)
 
 	-- Watchdog: release SE.purchase after 15s if listing was sniped and no completion fires.
 	-- Pop the dead sniped auctionID from buyQueue so the next click tries lot #2 (or re-checks live).
@@ -4682,17 +4931,7 @@ function SE.StartItemGapBuy(deal)
 		if SE.purchase == p and p.state == "buying" then
 			local d = p.deal
 			if d and safeTable(d.buyQueue) then
-				local removeIdx = 1
-				for i = 1, #d.buyQueue do
-					local e = safeTable(d.buyQueue[i])
-					if e and safeNumber(e.auctionID) == p.auctionID then
-						removeIdx = i
-						break
-					end
-				end
-				if #d.buyQueue >= removeIdx then
-					table.remove(d.buyQueue, removeIdx)
-				end
+				popAuctionFromQueue(d.buyQueue, p.auctionID)
 				local left = recalcItemGapDealRemaining(d)
 				if left == 0 then
 					d.buyQueue = nil
@@ -4793,6 +5032,10 @@ function SE.CheckItemGapLive(deal)
 		setStatusText("Finish or pause Cart Buyer before checking live auctions.")
 		return false, "cart_buyer_busy"
 	end
+	if isAHBusyForSniper(true) then
+		setStatusText("Auction House channel busy. Try again in a moment.")
+		return false, "ah_busy"
+	end
 	if SE.purchase then
 		return false, "purchase_in_flight"
 	end
@@ -4819,6 +5062,7 @@ function SE.CheckItemGapLive(deal)
 		end
 	end
 
+	restorePreviousPendingCheck(deal)
 	checkSeq = checkSeq + 1
 	local seq = checkSeq
 	SE.pendingCheck = {
@@ -4842,6 +5086,14 @@ function SE.CheckItemGapLive(deal)
 		local okCall, started, err = pcall(ms.CheckItemLive, itemKey, function(res)
 			if not SE.pendingCheck or SE.pendingCheck.seq ~= seq then return end
 			local rt = safeTable(res)
+			if rt and rt.cancelled == true then
+				SE.pendingCheck = nil
+				deal.status = "ready"
+				setStatusText("Live check cancelled. Click Check again.")
+				notify("gap_check_failed", deal)
+				notify("gap_deals", SE.gapDeals)
+				return
+			end
 			if not rt or rt.failed then
 				SE.pendingCheck = nil
 				deal.status = "unavailable"
@@ -4915,9 +5167,25 @@ function SE.HandleVendorAction(deal, action)
 		if SE.purchase and (not deal or SE.purchase.deal == deal) then
 			return SE.CancelActivePurchase("Purchase cancelled by user.")
 		end
+		if SE.pendingCheck and (not deal or SE.pendingCheck.deal == deal) then
+			local d = SE.pendingCheck.deal
+			SE.pendingCheck = nil
+			if d then
+				if d.verifiedAt and (nowMono() - d.verifiedAt) > SE.LIVE_CHECK_TTL then
+					d.verifiedAt = nil
+				end
+				d.status = (d.verifiedAt and "ready_to_buy") or "unverified"
+			end
+			setStatusText("Check cancelled by user.")
+			notify("vendor_status", { scope = "vendor", message = "Check cancelled by user." })
+			return true
+		end
 		return false, "no_purchase"
 	end
 	if not safeTable(deal) then return false, "no_deal" end
+	if action == "check" then
+		return SE.StartVendorCheck(deal)
+	end
 	if SE.purchase and SE.purchase.deal == deal
 		and SE.purchase.kind == "commodity" and SE.purchase.state == "awaiting_confirm" then
 		return SE.ConfirmCommodityBuy(deal)
@@ -4936,13 +5204,25 @@ function SE.HandleDEAction(deal, action)
 		if SE.pendingCheck and (not deal or SE.pendingCheck.deal == deal) then
 			local d = SE.pendingCheck.deal
 			SE.pendingCheck = nil
-			if d then d.status = (d.verifiedAt and "ready_to_buy") or "unverified" end
+			if d then
+				if d.verifiedAt and (nowMono() - d.verifiedAt) > SE.LIVE_CHECK_TTL then
+					d.verifiedAt = nil
+					d.buyQueue = nil
+					d.listingCount = 0
+					d.remainingListings = 0
+				end
+				d.status = (d.verifiedAt and "ready_to_buy") or "unverified"
+			end
 			setStatusText("Check cancelled by user.")
+			notify("de_status", { scope = "de", message = "Check cancelled by user." })
 			return true
 		end
 		return false, "no_purchase"
 	end
 	if not safeTable(deal) then return false, "no_deal" end
+	if action == "check" then
+		return SE.StartDECheck(deal)
+	end
 	if deal.status == "ready_to_buy" then
 		return SE.ExecuteDEBuy(deal)
 	end
@@ -5278,9 +5558,13 @@ function SE.StartGapScan(opts)
 		setStatusText("Open the Auction House to run a live Gap Scan.")
 		return false, "ah_closed"
 	end
-	if isCartBuyerActive(true) then
+	if isCartBuyerActive() then
 		setStatusText("Finish or pause Cart Buyer before starting a live Gap Scan.")
 		return false, "cart_buyer_busy"
+	end
+	if isAHBusyForSniper(true) then
+		setStatusText("Auction House channel busy. Try again in a moment.")
+		return false, "ah_busy"
 	end
 
 	local scanOpts = {}
@@ -5540,6 +5824,7 @@ local function handleCommodityPurchaseSucceeded()
 	if isCartBuyerConfirming() then
 		return
 	end
+	p._completed = true
 	SE.purchase = nil
 	releaseSniperChannel()
 	local spent = p.verifiedTotalPrice or p.expectedTotal or 0
@@ -5549,7 +5834,9 @@ local function handleCommodityPurchaseSucceeded()
 	if p.deal then
 		p.deal.status = "bought"
 	end
-	setStatusText(string.format("Bought %dx %s.", p.qty, (p.deal and p.deal.itemName) or ("Item " .. tostring(p.itemID))))
+	local msg = string.format("Bought %dx %s.", p.qty, (p.deal and p.deal.itemName) or ("Item " .. tostring(p.itemID)))
+	p.statusText = msg
+	setStatusText(msg)
 	notify("purchase_succeeded", p)
 	if SE.scan.active and not SE.scan.usingMarketScan then
 		stepGapScan()
@@ -5561,10 +5848,22 @@ local function handleItemPurchaseCompleted(auctionID)
 	if not p or p.kind ~= "item" or p.state ~= "buying" then
 		return
 	end
+	if isCartBuyerConfirming() then
+		local ch = safeTable(ns.AHChannel)
+		local owner = nil
+		if ch and type(ch.GetOwner) == "function" then
+			local okO, own = pcall(ch.GetOwner)
+			if okO then owner = safeString(own) end
+		end
+		if owner ~= "sniper" then
+			return
+		end
+	end
 	local aid = safeNumber(auctionID)
-	if auctionID ~= nil and (not aid or aid ~= p.auctionID) then
+	if aid and aid > 0 and aid ~= p.auctionID then
 		return
 	end
+	p._completed = true
 	SE.purchase = nil
 	releaseSniperChannel()
 	local spent = p.buyoutAmount or 0
@@ -5575,17 +5874,7 @@ local function handleItemPurchaseCompleted(auctionID)
 	local deal = p.deal
 	if deal then
 		if deal.mode == "gap" and safeTable(deal.buyQueue) then
-			local removeIdx = 1
-			for i = 1, #deal.buyQueue do
-				local entry = safeTable(deal.buyQueue[i])
-				if entry and safeNumber(entry.auctionID) == p.auctionID then
-					removeIdx = i
-					break
-				end
-			end
-			if #deal.buyQueue >= removeIdx then
-				table.remove(deal.buyQueue, removeIdx)
-			end
+			popAuctionFromQueue(deal.buyQueue, p.auctionID)
 			local left = recalcItemGapDealRemaining(deal)
 			deal.boughtListings = (safeNumber(deal.boughtListings) or 0) + 1
 			deal.totalListings = safeNumber(deal.totalListings) or (left + deal.boughtListings)
@@ -5600,23 +5889,14 @@ local function handleItemPurchaseCompleted(auctionID)
 			end
 			notify("gap_deals", SE.gapDeals)
 		elseif deal.mode == "de" and safeTable(deal.buyQueue) then
-			local removeIdx = 1
-			for i = 1, #deal.buyQueue do
-				local entry = safeTable(deal.buyQueue[i])
-				if entry and safeNumber(entry.auctionID) == p.auctionID then
-					removeIdx = i
-					break
-				end
-			end
-			if #deal.buyQueue >= removeIdx then
-				table.remove(deal.buyQueue, removeIdx)
-			end
+			popAuctionFromQueue(deal.buyQueue, p.auctionID)
 			local settings = SE.GetSettings()
 			local left = recalcDEDealMoatFromQueue(deal, settings.deUseArcaneSalvager == true, settings.deMinProfitCopper or 0, settings.deApplyAHCut ~= false)
 			deal.boughtListings = (safeNumber(deal.boughtListings) or 0) + 1
 			deal.totalListings = safeNumber(deal.totalListings) or (left + deal.boughtListings)
 			if left > 0 then
 				deal.status = "ready_to_buy"
+				deal.verifiedAt = nowMono()
 				setStatusText(string.format("Bought %s (%d listings left - click Buy).",
 					deal.itemName or ("Item " .. tostring(p.itemID)), left))
 			else
@@ -5624,7 +5904,9 @@ local function handleItemPurchaseCompleted(auctionID)
 				setStatusText(string.format("Bought all profitable %s listings.",
 					deal.itemName or ("Item " .. tostring(p.itemID))))
 			end
-			notify("de_deals", SE.deDeals)
+			if #SE.deDeals > 1 then
+				sortDEDeals()
+			end
 		else
 			deal.status = "bought"
 			setStatusText(string.format("Bought %s for %dc.",
@@ -5633,6 +5915,7 @@ local function handleItemPurchaseCompleted(auctionID)
 	else
 		setStatusText(string.format("Bought Item %s for %dc.", tostring(p.itemID), spent))
 	end
+	p.statusText = SE.scan.statusText
 	notify("purchase_succeeded", p)
 	if SE.scan.active and not SE.scan.usingMarketScan and SE.scan.phase == "drill" then
 		stepGapScan()
@@ -5825,6 +6108,8 @@ local function resolveUnresolvedForItem(id, mapTbl, byID, evalFn, upsertFn, stat
 
 	local anyAdded = false
 	local anyResolved = false
+	local isDEMap = (mapTbl == SE.unresolvedDE)
+	local cItem = safeTable(_G.C_Item)
 	local extra = {
 		itemKey = nil,
 		itemLink = nil,
@@ -5832,6 +6117,7 @@ local function resolveUnresolvedForItem(id, mapTbl, byID, evalFn, upsertFn, stat
 		isCommodity = nil,
 		statsBucket = statsBucket,
 		_hintScratch = {},
+		_instantFn = (cItem and cItem.GetItemInfoInstant) or _G.GetItemInfoInstant,
 	}
 	for i = 1, #keysToCheck do
 		local ck = keysToCheck[i]
@@ -5844,6 +6130,9 @@ local function resolveUnresolvedForItem(id, mapTbl, byID, evalFn, upsertFn, stat
 			local deal, stillUncached = evalFn(id, pending.minPrice, pending.totalQuantity, pending.source, extra)
 			if not stillUncached then
 				mapTbl[ck] = nil
+				if isDEMap and unresolvedDECount > 0 then
+					unresolvedDECount = unresolvedDECount - 1
+				end
 				if bucket then bucket[ck] = nil end
 				anyResolved = true
 			end
@@ -5859,6 +6148,175 @@ local function resolveUnresolvedForItem(id, mapTbl, byID, evalFn, upsertFn, stat
 		byID[id] = nil
 	end
 	return anyAdded, anyResolved
+end
+
+local SNIPER_AH_UI_ERROR_GLOBALS = {
+	"ERR_AUCTION_HIGHER_BID",
+	"ERR_AUCTION_REMOVED",
+	"ERR_ITEM_NOT_FOUND",
+	"ERR_NOT_ENOUGH_MONEY",
+	"ERR_AUCTION_BID_OWN",
+	"ERR_AUCTION_DATABASE_ERROR",
+	"ERR_AUCTION_HOUSE_BUSY",
+	"ERR_AUCTION_HOUSE_UNAVAILABLE",
+	"ERR_AUCTION_MIN_BID",
+}
+
+local SNIPER_TRANSIENT_UI_ERROR_GLOBALS = {
+	"ERR_NOT_ENOUGH_MONEY",
+	"ERR_AUCTION_HOUSE_BUSY",
+	"ERR_AUCTION_HOUSE_UNAVAILABLE",
+	"ERR_AUCTION_DATABASE_ERROR",
+}
+
+local function isSniperAHUIError(msg)
+	if type(msg) ~= "string" or msg == "" then return false end
+	for i = 1, #SNIPER_AH_UI_ERROR_GLOBALS do
+		local val = _G[SNIPER_AH_UI_ERROR_GLOBALS[i]]
+		if safeString(val) and val ~= "" and msg == val then
+			return true
+		end
+	end
+	local lower = msg:lower()
+	return lower:find("auction", 1, true) ~= nil
+		or lower:find("no longer available", 1, true) ~= nil
+		or lower:find("higher bid", 1, true) ~= nil
+		or lower:find("item not found", 1, true) ~= nil
+		or lower:find("not enough money", 1, true) ~= nil
+		or lower:find("enough money", 1, true) ~= nil
+		or lower:find("already been sold", 1, true) ~= nil
+		or lower:find("cannot bid", 1, true) ~= nil
+end
+
+local function isTransientSniperAHUIError(msg)
+	if type(msg) ~= "string" or msg == "" then return false end
+	for i = 1, #SNIPER_TRANSIENT_UI_ERROR_GLOBALS do
+		local val = _G[SNIPER_TRANSIENT_UI_ERROR_GLOBALS[i]]
+		if safeString(val) and val ~= "" and msg == val then
+			return true
+		end
+	end
+	local lower = msg:lower()
+	return lower:find("not enough money", 1, true) ~= nil
+		or lower:find("enough money", 1, true) ~= nil
+		or lower:find("busy", 1, true) ~= nil
+		or lower:find("unavailable", 1, true) ~= nil
+		or lower:find("database", 1, true) ~= nil
+end
+
+local function handleSniperUIError(arg1, arg2)
+	local p = SE.purchase
+	if not p then return end
+	local msg = safeString(arg2) or safeString(arg1) or ""
+	if not isSniperAHUIError(msg) then
+		return
+	end
+	if p.kind == "commodity" then
+		abortPurchase(msg, true)
+		return
+	end
+	if p.kind ~= "item" or p.state ~= "buying" then
+		return
+	end
+
+	-- 0ms recovery: immediately release SE.purchase and AHChannel
+	SE.purchase = nil
+	releaseSniperChannel()
+
+	local deal = p.deal
+	if isTransientSniperAHUIError(msg) then
+		if deal then
+			if deal.verifiedAt then
+				deal.verifiedAt = nowMono()
+			end
+			if deal.status ~= "bought" then
+				if deal.mode == "vendor" or deal.mode == "de" then
+					deal.status = (deal.verifiedAt and "ready_to_buy") or "unverified"
+				else
+					deal.status = "ready"
+				end
+			end
+			deal.lastError = msg
+		end
+		setStatusText(msg)
+		if p.mode == "de" then
+			notify("de_status", { scope = "de", message = msg, error = msg, variant = "warning" })
+		elseif p.mode == "vendor" then
+			notify("vendor_status", { scope = "vendor", message = msg, error = msg, variant = "warning" })
+		end
+		notify("purchase_cancelled", { purchase = p, reason = msg, scope = p.mode, error = true })
+		return
+	end
+
+	-- Sniped / removed / higher bid / item not found: pop dead lot from buyQueue immediately
+	if deal and safeTable(deal.buyQueue) and #deal.buyQueue > 0 and (p.mode == "de" or p.mode == "gap") then
+		popAuctionFromQueue(deal.buyQueue, p.auctionID)
+		if p.mode == "de" then
+			local settings = SE.GetSettings()
+			local left = recalcDEDealMoatFromQueue(
+				deal,
+				settings.deUseArcaneSalvager == true,
+				settings.deMinProfitCopper or 0,
+				settings.deApplyAHCut ~= false
+			)
+			if left > 0 then
+				deal.status = "ready_to_buy"
+				deal.verifiedAt = nowMono()
+				deal.lastError = msg
+				local first = deal.buyQueue[1]
+				if first then
+					deal.auctionID = first.auctionID
+					deal.buyoutAmount = first.buyoutAmount
+					deal.nextBuyQty = first.quantity
+				end
+				if #SE.deDeals > 1 then
+					sortDEDeals()
+				end
+				local statusMsg = string.format("Lot sniped - %d profitable listing(s) left. Click Buy!", left)
+				setStatusText(statusMsg)
+				notify("de_status", { scope = "de", message = statusMsg, variant = "warning" })
+				notify("de_deals", SE.deDeals)
+				notify("purchase_cancelled", { purchase = p, reason = statusMsg, scope = "de", snipedAdvance = true })
+				return
+			end
+		else
+			local left = recalcItemGapDealRemaining(deal)
+			if left > 0 then
+				deal.status = "ready"
+				deal.lastError = msg
+				local statusMsg = string.format("Lot sniped - %d cheap listing(s) left. Click Buy!", left)
+				setStatusText(statusMsg)
+				notify("gap_deals", SE.gapDeals)
+				notify("purchase_cancelled", { purchase = p, reason = statusMsg, scope = "gap", snipedAdvance = true })
+				return
+			end
+		end
+	end
+
+	-- 0 lots remaining (or single-lot deal without buyQueue)
+	local emptyMsg = "Listing sniped - no profitable lots remaining."
+	if deal then
+		deal.buyQueue = nil
+		deal.listingCount = 0
+		deal.remainingListings = 0
+		deal.verifiedAt = nil
+		deal.status = "unavailable"
+		deal.lastError = msg
+		if p.mode == "gap" then
+			deal.needsLiveScan = true
+		end
+	end
+	setStatusText(emptyMsg)
+	if p.mode == "de" then
+		notify("de_status", { scope = "de", message = emptyMsg, error = emptyMsg, variant = "warning" })
+		notify("de_deals", SE.deDeals)
+	elseif p.mode == "vendor" then
+		notify("vendor_status", { scope = "vendor", message = emptyMsg, error = emptyMsg, variant = "warning" })
+		notify("vendor_deals", SE.vendorDeals)
+	else
+		notify("gap_deals", SE.gapDeals)
+	end
+	notify("purchase_cancelled", { purchase = p, reason = emptyMsg, scope = p.mode, error = true })
 end
 
 local function handleItemInfoReceived(itemID, success)
@@ -5914,6 +6372,24 @@ function SE.OnEvent(event, arg1, arg2)
 		if SE.scan.active and SE.scan.awaitingBrowse then
 			SE.StopGapScan("Browse scan interrupted.")
 		end
+		if event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" and SE.purchase then
+			local p = SE.purchase
+			if p.state == "quoting" or p.state == "confirming" or p.state == "buying" then
+				if p.deal and p.deal.verifiedAt then
+					p.deal.verifiedAt = nowMono()
+				end
+				abortPurchase("Auction House throttled - click Buy again.", p.kind == "commodity")
+			end
+		end
+	elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY"
+		or event == "AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED" then
+		notReadySince = nil
+		if SE.scan.active and not SE.scan.usingMarketScan
+			and SE.scan.phase == "drill" and not SE.scan.awaitingItemID then
+			stepGapScan()
+		end
+	elseif event == "UI_ERROR_MESSAGE" then
+		handleSniperUIError(arg1, arg2)
 	elseif event == "COMMODITY_PRICE_UPDATED" then
 		handleCommodityPriceUpdated(arg1, arg2)
 	elseif event == "COMMODITY_PRICE_UNAVAILABLE" then
@@ -5954,11 +6430,14 @@ local REGISTERED_EVENTS = {
 	"AUCTION_HOUSE_PURCHASE_COMPLETED",
 	"AUCTION_HOUSE_BROWSE_FAILURE",
 	"AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
+	"AUCTION_HOUSE_THROTTLED_SYSTEM_READY",
+	"AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED",
 	"AUCTION_HOUSE_SHOW",
 	"AUCTION_HOUSE_CLOSED",
 	"GET_ITEM_INFO_RECEIVED",
 	"COMMODITY_SEARCH_RESULTS_UPDATED",
 	"ITEM_SEARCH_RESULTS_UPDATED",
+	"UI_ERROR_MESSAGE",
 }
 
 -- Dedicated frame so MarketScan.HandleEvent can never swallow Sniper events.

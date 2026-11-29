@@ -4815,16 +4815,16 @@ if not cartAhOnly then
 
 		-- Seed OrderFlow Sell stage queue + live competitor listings on active item
 		local st = OF.GetState()
-		local priorNotice, priorNoticeKind = st.notice, st.noticeKind
+		local sl = st.stages.sell
+		local priorNotice, priorNoticeKind = sl.notice, sl.noticeKind
 		st.env.atAH = true
 		if withNotice then
-			st.notice = "Added [Elixir of the Mongoose] x12 to Sell Queue - undercut 1c ready"
-			st.noticeKind = "positive"
+			sl.notice = "Added [Elixir of the Mongoose] x12 to Sell Queue - undercut 1c ready"
+			sl.noticeKind = "positive"
 		else
-			st.notice = nil
-			st.noticeKind = nil
+			sl.notice = nil
+			sl.noticeKind = nil
 		end
-		local sl = st.stages.sell
 		sl.duration = 3
 		sl.undercutMode = "1c"
 		sl.activeIndex = 1
@@ -4899,8 +4899,8 @@ if not cartAhOnly then
 		_G.NUM_BAG_SLOTS = priorNumBags
 		_G.C_Item.GetItemInfo = priorGetItemInfo
 		_G.GetItemInfo = priorGetItemInfo
-		st.notice = priorNotice
-		st.noticeKind = priorNoticeKind
+		sl.notice = priorNotice
+		sl.noticeKind = priorNoticeKind
 		sl.items = {}
 		if priorPanelShown then app.panel:Show() end
 	end

@@ -13,6 +13,7 @@ ignore:
   - .gitattributes
   - .private_denylist.txt
   - AGENTS.md
+  - DESIGN_SYSTEM.md
   - "*.py"
   - "*.ps1"
   - "*.log"

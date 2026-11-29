@@ -63,6 +63,12 @@ Sounds.UI_SOUNDS = {
 	clear_cart = 567501,
 }
 
+Sounds.PEON_CRAFT = {
+	open = { 558147, 558135, 558137, 558143, 558141, 558134 },
+	start = { 558140, 558139, 558136 },
+	complete = 558132,
+}
+
 Sounds.VOICES = {
 	goblin = {
 		male = {
@@ -335,19 +341,6 @@ function Sounds.SetGender(gender)
 	return g
 end
 
-function Sounds.IsPissedEnabled()
-	local db = getDB()
-	return not (db and db.soundPissedEnabled == false)
-end
-
-function Sounds.SetPissedEnabled(on)
-	local db = ensureDB()
-	local flag = (on == true)
-	db.soundPissedEnabled = flag
-	syncUI()
-	return flag
-end
-
 function Sounds.GetChannel()
 	local db = getDB()
 	local ch = db and db.soundChannel
@@ -415,12 +408,10 @@ local function buildFlatPool(raceKey, genderMode, kind)
 	return out
 end
 
-local function pickFromPool(raceKey, genderMode, kind)
-	local bagKey = raceKey .. ":" .. genderMode .. ":" .. kind
+local function pickFromList(bagKey, flat)
 	local bag = state.bags[bagKey]
 	if type(bag) ~= "table" or #bag == 0 then
-		local flat = buildFlatPool(raceKey, genderMode, kind)
-		if not flat then return nil end
+		if type(flat) ~= "table" or #flat == 0 then return nil end
 		bag = {}
 		for i = 1, #flat do bag[i] = flat[i] end
 		for i = #bag, 2, -1 do
@@ -436,6 +427,13 @@ local function pickFromPool(raceKey, genderMode, kind)
 	local picked = tremove(bag)
 	state.lastPoolPick[bagKey] = picked
 	return picked
+end
+
+local function pickFromPool(raceKey, genderMode, kind)
+	local bagKey = raceKey .. ":" .. genderMode .. ":" .. kind
+	local bag = state.bags[bagKey]
+	local flat = (type(bag) ~= "table" or #bag == 0) and buildFlatPool(raceKey, genderMode, kind) or nil
+	return pickFromList(bagKey, flat)
 end
 
 local function playFile(fileID, isVoice)
@@ -462,7 +460,7 @@ local function playFile(fileID, isVoice)
 end
 
 local function tryRollGoblinPissed()
-	if not Sounds.IsEnabled() or not Sounds.IsVoiceEnabled() or not Sounds.IsPissedEnabled() then
+	if not Sounds.IsEnabled() or not Sounds.IsVoiceEnabled() then
 		return false, nil
 	end
 	if Sounds.GetResolvedRace() ~= "goblin" then
@@ -566,8 +564,28 @@ function Sounds.OnCollectAllDone(count)
 	return playFile(Sounds.UI_SOUNDS.collect_done, false)
 end
 
+function Sounds.OnCraftTaskListOpen()
+	if not state.bootReady or not Sounds.IsEnabled() or not Sounds.IsVoiceEnabled() then
+		return false, nil
+	end
+	local id = pickFromList("peon_craft:open", Sounds.PEON_CRAFT.open)
+	if not id then return false, nil end
+	local ok, playedId = playFile(id, true)
+	return ok, playedId, ok and "peon_open" or nil
+end
+
+function Sounds.OnCraftTaskStart()
+	if not state.bootReady or not Sounds.IsEnabled() or not Sounds.IsVoiceEnabled() then
+		return false, nil
+	end
+	local id = pickFromList("peon_craft:start", Sounds.PEON_CRAFT.start)
+	if not id then return false, nil end
+	local ok, playedId = playFile(id, true)
+	return ok, playedId, ok and "peon_start" or nil
+end
+
 function Sounds.OnCraftTaskStep()
-	if not state.bootReady or not Sounds.IsEnabled() or not Sounds.IsVoiceEnabled() or not Sounds.IsPissedEnabled() then
+	if not state.bootReady or not Sounds.IsEnabled() or not Sounds.IsVoiceEnabled() then
 		return false, nil
 	end
 	local now = getNow()
@@ -588,13 +606,9 @@ function Sounds.OnCraftCycleComplete()
 		local okUi, idUi = playFile(Sounds.UI_SOUNDS.craft_done, false)
 		if okUi then uiId = idUi end
 	end
-	local now = getNow()
-	if state.lastCraftPissedAt == nil or (now - state.lastCraftPissedAt) >= Sounds.CRAFT_PISSED_COOLDOWN then
-		local okV, idV = tryRollGoblinPissed()
-		if okV then
-			state.lastCraftPissedAt = now
-			voiceId = idV
-		end
+	if Sounds.IsVoiceEnabled() then
+		local okV, idV = playFile(Sounds.PEON_CRAFT.complete, true)
+		if okV then voiceId = idV end
 	end
 	return (uiId ~= nil or voiceId ~= nil), uiId, voiceId
 end
@@ -624,14 +638,6 @@ function Sounds.PreviewFarewell()
 	if not id then return false, nil, "empty" end
 	local ok, playedId = playFile(id, true)
 	return ok, playedId, Sounds.GetRaceLabel(raceKey) .. " Farewell"
-end
-
-function Sounds.PreviewGoblinPissed()
-	if not Sounds.IsEnabled() then return false, nil, "muted" end
-	local id = pickFromPool("goblin", Sounds.GetGender(), "pissed")
-	if not id then return false, nil, "empty" end
-	local ok, playedId = playFile(id, true)
-	return ok, playedId, "Goblin Annoyed"
 end
 
 function Sounds.PreviewUiClick()

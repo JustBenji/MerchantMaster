@@ -8,7 +8,7 @@
 --   6. Mail                (Saved mail recipients, mailbox quick-pick buttons & safety net)
 --   7. Tooltip Setup       (Item tooltip sections, price format, modifier & live example preview)
 --   8. Addon UI            (Theme/skin, table style & price format switcher with live preview)
---   9. Sounds              (Master mute, race/theme voices, gender, Goblin Easter egg & live soundboard)
+--   9. Sounds              (Master mute, race/theme voices, gender & live soundboard)
 --  10. Data & Maintenance  (Two-click cache/ledger cleanup with hover tooltips, CSV export, slash help)
 -- Pure ASCII only (BAD_GLYPHS=0).
 
@@ -5052,28 +5052,9 @@ local function buildSoundsView(parent)
 		end
 	end
 
-	snd.pissedCheck = createCheck(leftCard, "Rare Goblin annoyed Easter egg (1 in 100)", 11, function(_, on)
-		if S() and S().SetPissedEnabled then
-			S().SetPissedEnabled(on)
-		elseif _G.MerchantMasterDB then
-			_G.MerchantMasterDB.soundPissedEnabled = on
-			UI.SyncSettings()
-		end
-	end)
-	snd.pissedCheck:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -260)
-	attachTooltip(snd.pissedCheck, "Goblin Annoyed Easter Egg (1 in 100)", {
-		"Uniquely Goblin lines! When active voice is Goblin, gives a rare 1% (1 in 100) encounter on Main Window Open/Exit, Clear Cart, or Crafting.",
-	})
-
-	local pissedHint = makeFs(leftCard, 10, "regular", "textSecondary")
-	pissedHint:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 40, -282)
-	pissedHint:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -282)
-	if pissedHint.SetWordWrap then pissedHint:SetWordWrap(false) end
-	pissedHint:SetText("Goblin-only unique lines; rolls rarely (1/100) on Open, Exit, Clear Cart & Craft.")
-
 	local chanHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
-	chanHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -306)
-	chanHdr:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -306)
+	chanHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -264)
+	chanHdr:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -264)
 	if chanHdr.SetWordWrap then chanHdr:SetWordWrap(false) end
 	chanHdr:SetText("WoW Sound Channel")
 
@@ -5085,7 +5066,7 @@ local function buildSoundsView(parent)
 		}
 		for i, ch in ipairs(chans) do
 			local btn = createButton(leftCard, ch.label, 96, 24, { variant = "secondary", fontSize = 11 })
-			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 104, -324)
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 104, -282)
 			local cKey = ch.key
 			btn:SetScript("OnClick", function()
 				if S() and S().SetChannel then S().SetChannel(cKey) end
@@ -5145,7 +5126,7 @@ local function buildSoundsView(parent)
 			"Main Window Open / Exit: Race greeting & farewell (30s cooldown)",
 			"Sidebar Tabs & Helper Windows: Subtle UI tab click",
 			"Collect Refresh & Collect All: Filter click & coin completion chime",
-			"Clear Cart & Crafting: Soft purse / large coin chime + rare Goblin Easter egg",
+			"Crafting Task List & Clear Cart: Orc Peon craft voices (no cooldown) + coin chime",
 			"Skipped Intentionally: Mailbox (native audio), Sniper & Price alerts",
 		}
 		for i, text in ipairs(trigRows) do
@@ -5167,8 +5148,8 @@ local function buildSoundsView(parent)
 	testHdr:SetText("Live Soundboard Preview")
 
 	snd.previewStatusFs = makeFs(rightCard, 11, "regular", "textSecondary")
-	snd.previewStatusFs:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -314)
-	snd.previewStatusFs:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -314)
+	snd.previewStatusFs:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -284)
+	snd.previewStatusFs:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -284)
 	if snd.previewStatusFs.SetWordWrap then snd.previewStatusFs:SetWordWrap(true) end
 	snd.previewStatusFs:SetText("Click any test button above to audition sounds immediately.")
 
@@ -5190,16 +5171,13 @@ local function buildSoundsView(parent)
 
 	do
 		local tests = {
-			{ key = "greeting", label = "Test Greeting",      fn = "PreviewGreeting",     hint = "Plays a random greeting line for the currently resolved race & gender." },
-			{ key = "farewell", label = "Test Farewell",      fn = "PreviewFarewell",     hint = "Plays a random farewell line for the currently resolved race & gender." },
-			{ key = "pissed",   label = "Test Goblin Pissed", fn = "PreviewGoblinPissed", hint = "Auditions one of the unique Goblin annoyed Easter egg lines directly." },
-			{ key = "ui",       label = "Test UI Click",      fn = "PreviewUiClick",      hint = "Plays the subtle tab/helper UI click sound." },
+			{ key = "greeting", label = "Test Greeting", fn = "PreviewGreeting", hint = "Plays a random greeting line for the currently resolved race & gender." },
+			{ key = "farewell", label = "Test Farewell", fn = "PreviewFarewell", hint = "Plays a random farewell line for the currently resolved race & gender." },
+			{ key = "ui",       label = "Test UI Click", fn = "PreviewUiClick",  hint = "Plays the subtle tab/helper UI click sound." },
 		}
 		for i, t in ipairs(tests) do
-			local col = (i - 1) % 2
-			local row = floor((i - 1) / 2)
-			local btn = createButton(rightCard, t.label, 186, 26, { variant = "secondary", fontSize = 11 })
-			btn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14 + col * 196, -(248 + row * 32))
+			local btn = createButton(rightCard, t.label, 116, 26, { variant = "secondary", fontSize = 11 })
+			btn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14 + (i - 1) * 124, -248)
 			local fnName, tKey = t.fn, t.key
 			btn:SetScript("OnClick", function() runPreview(fnName, tKey) end)
 			attachTooltip(btn, t.label, { t.hint })
@@ -5225,12 +5203,10 @@ local function buildSoundsView(parent)
 			resolvedRace, _, skinKey = mod.GetResolvedRace()
 		end
 		local gender = (mod and mod.GetGender and mod.GetGender()) or "mixed"
-		local pissedOn = not mod or mod.IsPissedEnabled()
 		local ch = (mod and mod.GetChannel and mod.GetChannel()) or "SFX"
 
 		if snd.masterCheck.SetChecked then snd.masterCheck:SetChecked(enabled == true) end
 		if snd.voiceCheck.SetChecked then snd.voiceCheck:SetChecked(voiceOn == true) end
-		if snd.pissedCheck.SetChecked then snd.pissedCheck:SetChecked(pissedOn == true) end
 		if snd.uiCheck.SetChecked then snd.uiCheck:SetChecked(uiOn == true) end
 
 		for k, b in pairs(snd.modeBtns) do
@@ -5271,16 +5247,14 @@ local function buildSoundsView(parent)
 		local leftW = max(440, floor((w - 10) * 0.50))
 		leftCard:SetWidth(leftW)
 		local rightW = max(360, w - 10 - leftW)
-		local pw = max(140, floor((rightW - 36) / 2))
-		local order = { "greeting", "farewell", "pissed", "ui" }
+		local pw = max(104, floor((rightW - 44) / 3))
+		local order = { "greeting", "farewell", "ui" }
 		for i, k in ipairs(order) do
 			local btn = snd.previewBtns[k]
 			if btn then
-				local col = (i - 1) % 2
-				local row = floor((i - 1) / 2)
 				btn:SetWidth(pw)
 				btn:ClearAllPoints()
-				btn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14 + col * (pw + 8), -(248 + row * 32))
+				btn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14 + (i - 1) * (pw + 8), -248)
 			end
 		end
 	end

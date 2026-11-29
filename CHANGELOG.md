@@ -2,6 +2,14 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.5.0] - 2026-11-29
+
+*   **Ledger Services Tracking (Trades, Enchants/Lockpicking & Material Mail):** Tracks crafting, enchanting, and lockpicking services across player trades (including two-sided swaps and Slot 7 Will Not Be Traded enchants/Pick Lock) and customer material mail (`MAIL_ITEM`), with dynamic custody-pool cost accounting, automatic **Pending Services** detection and confirmation modal, manual **Link / Unlink Service** controls, and a dedicated **Services** Ledger filter.
+*   **MM Sell Polish, Orderbook Depth & Independent Status Bar:** Added subtle orderbook depth shading on the live listings table, gold/silver/copper coin icons on Unit Price and Starting Bid inputs, cleaner Price/Item summaries without redundant net labels, and separate status bars so MM Sell post confirmations and Buyer List alerts stay independent when switching tabs.
+*   **Window Opacity Control:** Added a live opacity slider and preset popover in the header bar with reliable click handling so you can adjust window transparency without losing focus.
+*   **Disenchant Sniper Reliability & Button Press Stability:** Improved Disenchant Sniper multi-lot buying, instant `UI_ERROR_MESSAGE` recovery, live-check refreshes, and browse throughput, and eliminated button label/icon drift across themes.
+*   **Orc Peon Crafting Task Sounds & Streamlined Sound Console:** Added Orc Peon voice lines for the Crafting Task List (open, craft start, and `"Work complete"` on finishing the final craft, with an independent cooldown) and streamlined **Console -> Sounds** to Race, Gender, Sound Channel, and the 3-button Live Soundboard.
+
 ## [3.4.1] - 2026-11-28
 
 *   **Internal Alt-to-Alt Mail in Portfolio & Wealth:** Items and gold mailed between your own characters (including saved **Mail Recipients** and returned alt mail via `ReturnInboxItem`) stay tracked under Portfolio Mail and Liquid Gold until the recipient opens their mailbox, with exact wealth conservation and zero double-counting.

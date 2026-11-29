@@ -1,0 +1,1005 @@
+-- Deterministic Pure-ASCII Regression & Micro-Benchmark Suite for:
+--   1. Button label/icon drift (CSimpleButton PushedTextOffset +1.6,-1.6 + 25 rapid click/disable/SetText/scroll cycles)
+--   2. DE Sniper End-to-End Check -> Multi-lot Buy (23), 0ms UI_ERROR_MESSAGE recovery, LIVE_CHECK_TTL refresh,
+--      AUCTION_HOUSE_PURCHASE_COMPLETED resilience, and blocked error surfacing
+--   3. Throughput & repaint micro-benchmarks (IngestBrowseBatch, applyDEItemRows uniqueID dedup, UI_Sniper sort/scroll)
+--
+-- Synthetic item/character names ONLY. Pure ASCII only.
+
+local testsDir = (debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./"
+local addonDir = testsDir .. "../"
+
+local count = 0
+local function check(ok, msg)
+	count = count + 1
+	if not ok then
+		error("SNIPER_DE_FIXES FAIL [" .. count .. "]: " .. tostring(msg), 2)
+	end
+end
+
+local function nearZero(v, label)
+	check(type(v) == "number" and math.abs(v) == 0,
+		string.format("%s expected 0.0px drift, got %.4f", tostring(label), tonumber(v) or -999))
+end
+
+local function stripColors(s)
+	return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+end
+
+local function readFirstPoint(region)
+	if not region or not region.GetPoint then return nil end
+	return region:GetPoint(1)
+end
+
+---------------------------------------------------------------------------------------------------
+-- 1. C++ CSimpleButton PushedTextOffset (+1.6, -1.6) + 25-Cycle Drift Stress Test
+---------------------------------------------------------------------------------------------------
+do
+	local savedGlobals = {
+		CreateFrame = _G.CreateFrame,
+		UIParent = _G.UIParent,
+		AuctionHouseFrame = _G.AuctionHouseFrame,
+		GameTooltip = _G.GameTooltip,
+		GetTime = _G.GetTime,
+		C_Timer = _G.C_Timer,
+		C_Item = _G.C_Item,
+		C_AuctionHouse = _G.C_AuctionHouse,
+		IsShiftKeyDown = _G.IsShiftKeyDown,
+		PlaySound = _G.PlaySound,
+		SOUNDKIT = _G.SOUNDKIT,
+		MerchantMasterDB = _G.MerchantMasterDB,
+		Enum = _G.Enum,
+	}
+
+	local nowSec = 1000
+	_G.GetTime = function() return nowSec end
+	_G.C_Timer = {
+		After = function(_, fn) if type(fn) == "function" then fn() end end,
+		NewTimer = function() return { Cancel = function() end } end,
+	}
+	_G.IsShiftKeyDown = function() return false end
+	_G.PlaySound = function() end
+	_G.SOUNDKIT = { IG_MAINMENU_OPEN = 1 }
+	_G.MerchantMasterDB = {}
+	_G.Enum = { AuctionHouseSortOrder = { Price = 0 } }
+	_G.C_Item = {
+		GetItemInfo = function(id)
+			return "Synthetic Plate " .. tostring(id), "|cff1eff00|Hitem:" .. tostring(id) .. "|h[Synthetic Plate]|h|r", 2, 52, 1, "Armor", "Plate", 1, "", 134400, 5000
+		end,
+		GetItemInfoInstant = function(id) return tonumber(id), "Armor", "Plate", "INVTYPE_CHEST", 134400, 4, 0 end,
+	}
+	_G.C_AuctionHouse = { IsThrottledMessageSystemReady = function() return true end }
+
+	-- C++-faithful widget factory simulating CSimpleButton native PushedTextOffset (+1.6, -1.6)
+	local function makeCppWidget(frameType, name, parent)
+		local w = {
+			_type = frameType or "Frame",
+			_name = name,
+			_parent = parent,
+			_shown = true,
+			_enabled = true,
+			_checked = false,
+			_text = "",
+			_width = (parent == nil) and 980 or 160,
+			_height = (parent == nil) and 620 or ((frameType == "Frame") and 480 or 24),
+			_scripts = {},
+			_events = {},
+			_points = {},
+			_regions = {},
+			_pushedOffX = (frameType == "Button") and 1.6 or 0,
+			_pushedOffY = (frameType == "Button") and -1.6 or 0,
+			_cppPushed = false,
+		}
+		function w:GetName() return self._name end
+		function w:GetObjectType() return self._type end
+		function w:GetParent() return self._parent end
+		function w:SetParent(p) self._parent = p end
+		function w:GetRegions() return unpack(self._regions) end
+		function w:Show() self._shown = true end
+		function w:Hide()
+			local wasShown = self._shown
+			self._shown = false
+			if wasShown and self._scripts.OnHide then self._scripts.OnHide(self) end
+		end
+		function w:SetShown(b) if b then self:Show() else self:Hide() end end
+		function w:IsShown() return self._shown == true end
+		function w:IsVisible() return self._shown == true end
+		function w:SetSize(x, y) self._width, self._height = x, y end
+		function w:SetWidth(x) self._width = x end
+		function w:SetHeight(y) self._height = y end
+		function w:GetWidth() return self._width end
+		function w:GetHeight() return self._height end
+		function w:SetPoint(...)
+			local entry = { ... }
+			for i, pt in ipairs(self._points) do
+				if pt[1] == entry[1] then self._points[i] = entry; return end
+			end
+			self._points[#self._points + 1] = entry
+		end
+		function w:SetAllPoints(rel)
+			self._points = { { "TOPLEFT", rel or self._parent, "TOPLEFT", 0, 0 }, { "BOTTOMRIGHT", rel or self._parent, "BOTTOMRIGHT", 0, 0 } }
+		end
+		function w:ClearAllPoints() self._points = {} end
+		function w:GetNumPoints() return #self._points end
+		function w:GetPoint(i)
+			local p = self._points[i or 1]
+			if not p then return end
+			local a, rel, relA, x, y = p[1], p[2], p[3], p[4], p[5]
+			if type(rel) == "number" then x, y, rel, relA = rel, relA, self._parent, a
+			else
+				rel = rel or self._parent
+				if type(relA) == "number" then x, y, relA = relA, x, a end
+			end
+			return a, rel, relA or a, x or 0, y or 0
+		end
+		function w:SetScript(k, fn) self._scripts[k] = fn end
+		function w:GetScript(k) return self._scripts[k] end
+		function w:HookScript(k, fn)
+			local prev = self._scripts[k]
+			self._scripts[k] = prev and function(...) prev(...); return fn(...) end or fn
+		end
+		function w:RegisterEvent(ev) self._events[ev] = true end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterForClicks() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel(l) self._level = l end
+		function w:GetFrameLevel() return self._level or 1 end
+		function w:SetAlpha(a) self._alpha = a end
+		function w:SetPushedTextOffset(x, y)
+			self._pushedOffX = tonumber(x) or 0
+			self._pushedOffY = tonumber(y) or 0
+		end
+		function w:SetFontString(fs) self._fs = fs end
+		function w:GetFontString() return self._fs end
+		function w:SetText(t) self._text = tostring(t or "") end
+		function w:GetText() return self._text end
+		function w:GetStringWidth() return #(self._text or "") * 6 end
+		function w:GetFont() return self._fp or "Fonts\\FRIZQT__.TTF", self._fsz or 11, "" end
+		function w:SetFont(fp, sz) self._fp, self._fsz = fp, sz; return true end
+		function w:SetTextColor(r, g, b, a) self._tc = { r, g, b, a } end
+		function w:SetColorTexture(r, g, b, a) self._ct = { r, g, b, a } end
+		function w:SetTexture(t) self._tex = t end
+		function w:GetTexture() return self._tex end
+		function w:SetTexCoord() end
+		function w:SetVertexColor(r, g, b, a) self._vertexColor = { r, g, b, a } end
+		function w:SetJustifyH() end
+		function w:SetJustifyV() end
+		function w:SetWordWrap() end
+		function w:SetMaxLines() end
+		function w:SetShadowOffset() end
+		function w:SetShadowColor() end
+		function w:SetAutoFocus() end
+		function w:SetMaxLetters() end
+		function w:SetOrientation() end
+		function w:SetMinMaxValues(lo, hi) self._minV, self._maxV = lo, hi end
+		function w:SetValueStep() end
+		function w:SetObeyStepOnDrag() end
+		function w:SetValue(v)
+			self._val = v
+			if self._scripts.OnValueChanged then self._scripts.OnValueChanged(self, v) end
+		end
+		function w:GetValue() return self._val or 0 end
+		function w:SetThumbTexture() end
+		function w:SetChecked(b) self._checked = (b == true) end
+		function w:GetChecked() return self._checked == true end
+		function w:SetEnabled(b)
+			local en = (b == true)
+			self._enabled = en
+			if not en and self._scripts.OnDisable then self._scripts.OnDisable(self) end
+			if not en and self._cppPushed and self._fs and self._fs:GetNumPoints() > 0 then
+				self._cppPushed = false
+				local pt, rel, relPt, x, y = self._fs:GetPoint(1)
+				self._fs:SetPoint(pt, rel, relPt, x - self._pushedOffX, y - self._pushedOffY)
+			end
+		end
+		function w:Disable() self:SetEnabled(false) end
+		function w:Enable() self._enabled = true end
+		function w:IsEnabled() return self._enabled ~= false end
+		function w:Click(mb)
+			if self._scripts.OnClick then self._scripts.OnClick(self, mb or "LeftButton") end
+		end
+		function w:CreateTexture(n)
+			local t = makeCppWidget("Texture", n, self)
+			self._regions[#self._regions + 1] = t
+			return t
+		end
+		function w:CreateFontString(n)
+			local fs = makeCppWidget("FontString", n, self)
+			self._regions[#self._regions + 1] = fs
+			return fs
+		end
+		return w
+	end
+
+	local function shiftFirstPoint(region, dx, dy)
+		if not region or region:GetNumPoints() == 0 then return end
+		local pt, rel, relPt, x, y = region:GetPoint(1)
+		region:SetPoint(pt, rel, relPt, x + dx, y + dy)
+	end
+
+	local function simCppMouseDown(btn)
+		if btn:IsEnabled() and btn._fs and not btn._cppPushed then
+			btn._cppPushed = true
+			shiftFirstPoint(btn._fs, btn._pushedOffX, btn._pushedOffY)
+		end
+		if btn:GetScript("OnMouseDown") then btn:GetScript("OnMouseDown")(btn, "LeftButton") end
+	end
+
+	local function simCppMouseUp(btn)
+		if btn:GetScript("OnMouseUp") then btn:GetScript("OnMouseUp")(btn, "LeftButton") end
+		if btn._cppPushed and btn._fs then
+			btn._cppPushed = false
+			shiftFirstPoint(btn._fs, -btn._pushedOffX, -btn._pushedOffY)
+		end
+	end
+
+	_G.CreateFrame = function(ft, nm, par) return makeCppWidget(ft, nm, par) end
+	_G.UIParent = makeCppWidget("Frame", "UIParent", nil)
+	_G.AuctionHouseFrame = makeCppWidget("Frame", "MockAHFrame", _G.UIParent)
+	_G.GameTooltip = makeCppWidget("GameTooltip", "GameTooltip", _G.UIParent)
+	_G.GameTooltip.SetOwner = function() end
+	_G.GameTooltip.ClearLines = function() end
+	_G.GameTooltip.AddLine = function() end
+	_G.GameTooltip.AddDoubleLine = function() end
+
+	-- Synthetic DE deals + minimal SniperEngine stub for UI_Sniper mounting
+	local stressDeals = {}
+	for i = 1, 30 do
+		local q = {}
+		local nLots = (i == 1) and 23 or ((i % 4) + 1)
+		for k = 1, nLots do
+			q[k] = { auctionID = 60000 + i * 100 + k, buyoutAmount = 15000, quantity = 1 }
+		end
+		stressDeals[i] = {
+			idKey = "de:" .. tostring(57500 + i),
+			mode = "de",
+			kind = "item",
+			itemID = 57500 + i,
+			itemName = "Synthetic Plate " .. tostring(i),
+			quality = 2,
+			ahPrice = 15000,
+			deNet = 32000,
+			deAsNet = 38400,
+			deValue = 32000,
+			deDisplayValue = 33684,
+			profitPerUnit = 17000 + (30 - i) * 100,
+			totalProfit = (17000 + (30 - i) * 100) * nLots,
+			profitableQty = nLots,
+			listedQty = nLots,
+			buyQueue = q,
+			verifiedAt = nowSec,
+			status = "ready_to_buy",
+			source = "Browse",
+		}
+	end
+
+	local isoNs = {
+		SniperEngine = {
+			LIVE_CHECK_TTL = 60,
+			GetDefaults = function()
+				return { deMinProfitCopper = 1000, deUseArcaneSalvager = false, deApplyAHCut = true, deQualityFilter = "all", deAutoFromBrowse = true }
+			end,
+			GetSettings = function()
+				return { deMinProfitCopper = 1000, deUseArcaneSalvager = false, deApplyAHCut = true, deQualityFilter = "all", deAutoFromBrowse = true }
+			end,
+			GetDEDeals = function() return stressDeals end,
+			GetVendorDeals = function() return {} end,
+			GetGapDeals = function() return {} end,
+			GetScanProgress = function() return { active = false, phase = "idle" } end,
+			GetDEScanStats = function() return { equipScanned = 30, profitable = 30, uncachedPending = 0 } end,
+			GetPurchaseState = function() return nil end,
+			SetListener = function() end,
+			HandleDEAction = function() return true end,
+		},
+	}
+
+	assert(loadfile(addonDir .. "UI_Theme.lua"))("MerchantMaster", isoNs)
+	assert(loadfile(addonDir .. "UI_Sniper.lua"))("MerchantMaster", isoNs)
+	local Theme = isoNs.Theme
+	local UIS = isoNs.UISniper
+	Theme.SetSkin("goblin", true)
+
+	-- 1a. Theme.CreatePlateButton text-only 25-cycle CSimpleButton stress test
+	local host = makeCppWidget("Frame", "DriftHost", _G.UIParent)
+	local txtBtn = Theme.CreatePlateButton(host, "Buy (23)", 92, 24, { variant = "primary", fontSize = 11, weight = "semibold" })
+	check(txtBtn._pushedOffX == 0 and txtBtn._pushedOffY == 0,
+		"Theme.CreatePlateButton calls SetPushedTextOffset(0, 0)")
+	local _, _, _, baseTxtX, baseTxtY = readFirstPoint(txtBtn._mmLabel)
+	for cyc = 1, 25 do
+		simCppMouseDown(txtBtn)
+		txtBtn:SetText("Buy (" .. tostring(23 - (cyc % 5)) .. ")")
+		txtBtn:SetVariant("secondary")
+		if cyc % 2 == 0 then
+			txtBtn:Disable()
+		else
+			simCppMouseUp(txtBtn)
+			if txtBtn:GetScript("OnLeave") then txtBtn:GetScript("OnLeave")(txtBtn) end
+		end
+		if cyc % 5 == 0 and txtBtn:GetScript("OnHide") then
+			txtBtn:GetScript("OnHide")(txtBtn)
+		end
+		txtBtn:SetEnabled(true)
+		txtBtn:SetVariant("primary")
+		txtBtn:SetText("Buy (23)")
+		if txtBtn._mmResetPressFeedback then txtBtn._mmResetPressFeedback(txtBtn) end
+		local _, _, _, cx, cy = readFirstPoint(txtBtn._mmLabel)
+		nearZero(cx - baseTxtX, "CreatePlateButton text-only X cycle " .. cyc)
+		nearZero(cy - baseTxtY, "CreatePlateButton text-only Y cycle " .. cyc)
+	end
+
+	-- 1b. Theme.CreatePlateButton icon+text dynamic label-width toggle (20 cycles)
+	local icoBtn = Theme.CreatePlateButton(host, "Start Gap Scan", 138, 26, { variant = "primary", icon = "search", iconSize = 12 })
+	check(icoBtn._pushedOffX == 0 and icoBtn._pushedOffY == 0,
+		"Theme.CreatePlateButton(icon) calls SetPushedTextOffset(0, 0)")
+	local _, _, _, baseIcoX, baseIcoY = readFirstPoint(icoBtn._mmIcon)
+	local _, _, _, baseIcoLblX, baseIcoLblY = readFirstPoint(icoBtn._mmLabel)
+	for cyc = 1, 20 do
+		simCppMouseDown(icoBtn)
+		icoBtn:SetText("Stop")
+		simCppMouseUp(icoBtn)
+		if icoBtn:GetScript("OnLeave") then icoBtn:GetScript("OnLeave")(icoBtn) end
+		icoBtn:SetText("Start Gap Scan")
+		if icoBtn._mmResetPressFeedback then icoBtn._mmResetPressFeedback(icoBtn) end
+		local _, _, _, ix, iy = readFirstPoint(icoBtn._mmIcon)
+		local _, _, _, lx, ly = readFirstPoint(icoBtn._mmLabel)
+		nearZero(ix - baseIcoX, "CreatePlateButton icon X cycle " .. cyc)
+		nearZero(iy - baseIcoY, "CreatePlateButton icon Y cycle " .. cyc)
+		nearZero(lx - baseIcoLblX, "CreatePlateButton icon label X cycle " .. cyc)
+		nearZero(ly - baseIcoLblY, "CreatePlateButton icon label Y cycle " .. cyc)
+	end
+
+	-- 1c. Mounted UI_Sniper DE action button 25-cycle click + disable + SetText + scroll/recycle stress test
+	local mountRoot = makeCppWidget("Frame", "DriftSniperRoot", _G.UIParent)
+	mountRoot:SetSize(980, 620)
+	UIS.Mount(mountRoot)
+	UIS.Show("sniper_de")
+	local deView = UIS.GetViews().de
+	check(deView ~= nil and deView.table ~= nil, "Mounted UI_Sniper deView created")
+
+	-- Verify CreatePlateButton header & row buttons are NOT double-hooked and enforce SetPushedTextOffset(0, 0)
+	for _, hBtn in ipairs({ deView.snapBtn, deView.browseBtn, deView.clearBtn }) do
+		check(hBtn._pushedOffX == 0 and hBtn._pushedOffY == 0, "DE top bar button enforces SetPushedTextOffset(0, 0)")
+		check(hBtn._microAttached ~= true, "CreatePlateButton is NOT double-hooked by state._micro.attachButton")
+	end
+
+	local row1 = deView.table.rows[1]
+	local actBtn1 = row1.actionBtn
+	check(actBtn1 ~= nil and actBtn1._pushedOffX == 0 and actBtn1._pushedOffY == 0,
+		"DE row actionBtn enforces SetPushedTextOffset(0, 0)")
+	check(actBtn1:GetText() == "Buy (23)", "First DE row shows 'Buy (23)', got " .. tostring(actBtn1:GetText()))
+	local _, _, _, r1BaseX, r1BaseY = readFirstPoint(actBtn1._mmLabel)
+	local wheelFn = deView.table.body:GetScript("OnMouseWheel")
+	check(type(wheelFn) == "function", "DE table body exposes OnMouseWheel handler")
+
+	for cyc = 1, 25 do
+		-- Press button while on row 1, then change text/disable/scroll-recycle while pressed!
+		simCppMouseDown(actBtn1)
+		actBtn1:SetText("Buying...")
+		actBtn1:SetEnabled(false)
+		wheelFn(deView.table.body, -1) -- scroll down 3 rows -> row 1 recycles to a different deal!
+		deView.table:RenderRows(false)
+		local _, _, _, midX, midY = readFirstPoint(actBtn1._mmLabel)
+		nearZero(midX - r1BaseX, "DE row actionBtn X after mid-press scroll recycle " .. cyc)
+		nearZero(midY - r1BaseY, "DE row actionBtn Y after mid-press scroll recycle " .. cyc)
+		simCppMouseUp(actBtn1)
+		wheelFn(deView.table.body, 1) -- scroll back to top
+		deView.table:RenderRows(false)
+		local _, _, _, restX, restY = readFirstPoint(actBtn1._mmLabel)
+		nearZero(restX - r1BaseX, "DE row actionBtn X after scroll-back cycle " .. cyc)
+		nearZero(restY - r1BaseY, "DE row actionBtn Y after scroll-back cycle " .. cyc)
+	end
+
+	-- Restore globals before loading full host_fixture.lua
+	for k, v in pairs(savedGlobals) do
+		_G[k] = v
+	end
+end
+
+---------------------------------------------------------------------------------------------------
+-- 2. End-to-End DE Sniper (Real MarketScan + SniperEngine + UI_Sniper + Disenchant via host_fixture)
+---------------------------------------------------------------------------------------------------
+local ns, frames, host = dofile(testsDir .. "host_fixture.lua")
+local SE = ns.SniperEngine
+local MS = ns.MarketScan
+local UIS = ns.UISniper
+local app = ns.app
+
+-- Save & install deterministic mock clock, timers, items, and AH state
+local mockNow = 5000
+local pendingTimers = {}
+_G.GetTime = function() return mockNow end
+_G.time = function() return 1794360000 + math.floor(mockNow) end
+
+_G.C_Timer.After = function(delay, fn)
+	if type(fn) ~= "function" then return end
+	pendingTimers[#pendingTimers + 1] = { at = mockNow + (tonumber(delay) or 0), fn = fn, fired = false }
+end
+_G.C_Timer.NewTimer = function(delay, fn)
+	local t = { at = mockNow + (tonumber(delay) or 0), fn = fn, fired = false, cancelled = false }
+	function t:Cancel() self.cancelled = true end
+	pendingTimers[#pendingTimers + 1] = t
+	return t
+end
+
+local function flushTimers(advanceSec)
+	mockNow = mockNow + (advanceSec or 0)
+	local prog = true
+	while prog do
+		prog = false
+		for i = 1, #pendingTimers do
+			local t = pendingTimers[i]
+			if t and not t.fired and not t.cancelled and t.at <= mockNow then
+				t.fired = true
+				t.fn()
+				prog = true
+			end
+		end
+	end
+end
+
+local function fireEvent(ev, ...)
+	for _, f in ipairs(frames) do
+		if f._events and f._events[ev] and f._scripts and f._scripts.OnEvent then
+			f._scripts.OnEvent(f, ev, ...)
+		end
+	end
+	if MS and type(MS.HandleEvent) == "function" then
+		local me = host.eventFrame
+		if not (me and me._events and me._events[ev]) then
+			MS.HandleEvent(ev, ...)
+		end
+	end
+end
+
+local SECRET_SENTINEL = newproxy and newproxy(false) or { __isSecret = true }
+local origIsSecret = _G.issecretvalue
+_G.issecretvalue = function(v)
+	if v == SECRET_SENTINEL then return true end
+	return origIsSecret and origIsSecret(v) or false
+end
+
+local mockMoney = 500000000 -- 50,000g
+_G.GetMoney = function() return mockMoney end
+local mockThrottledReady = true
+local mockItemSearch = {}
+local mockBrowseRows = {}
+local ahTrace = {}
+local hookRefreshCount = 0
+
+local synthItems = {
+	[57101] = { name = "Synthetic Arcanite Bracers", quality = 3, ilvl = 58, sell = 12000, equipLoc = "INVTYPE_WRIST", classID = 4, subID = 4 },
+	[57102] = { name = "Synthetic Valor Gauntlets", quality = 3, ilvl = 56, sell = 10000, equipLoc = "INVTYPE_HAND", classID = 4, subID = 4 },
+	[57201] = { name = "Synthetic Unique Seed Helm", quality = 2, ilvl = 54, sell = 8000, equipLoc = "INVTYPE_HEAD", classID = 4, subID = 3 },
+}
+local hiddenCache = {}
+
+local origGetItemInfo = _G.GetItemInfo
+_G.GetItemInfo = function(q)
+	local id = tonumber(q) or (type(q) == "string" and tonumber(q:match("item:(%d+)")))
+	if id and hiddenCache[id] then return nil end
+	local rec = id and synthItems[id]
+	if rec then
+		local lnk = (type(q) == "string" and q:find("|H", 1, true)) and q
+			or string.format("|cff0070dd|Hitem:%d::::::::60:::::::|h[%s]|h|r", id, rec.name)
+		return rec.name, lnk, rec.quality, rec.ilvl, 55, "Armor", "Plate", 1, rec.equipLoc, 134400, rec.sell, rec.classID, rec.subID, 0
+	end
+	if id and id >= 70000 and id < 75000 then
+		return "Synthetic Bench Gear " .. id,
+			string.format("|cff1eff00|Hitem:%d::::::::55:::::::|h[Synthetic Bench Gear %d]|h|r", id, id),
+			2, 50, 45, "Armor", "Mail", 1, "INVTYPE_CHEST", 134400, 5000, 4, 3, 0
+	end
+	return origGetItemInfo and origGetItemInfo(q) or nil
+end
+
+_G.C_Item.GetItemInfo = _G.GetItemInfo
+_G.C_Item.GetItemInfoInstant = function(q)
+	local id = tonumber(q) or (type(q) == "string" and tonumber(q:match("item:(%d+)")))
+	local rec = id and synthItems[id]
+	if rec then
+		return id, "Armor", "Plate", rec.equipLoc, 134400, rec.classID, rec.subID
+	end
+	if id and id >= 70000 and id < 75000 then
+		return id, "Armor", "Mail", "INVTYPE_CHEST", 134400, 4, 3
+	end
+	return nil
+end
+
+_G.C_AuctionHouse.IsThrottledMessageSystemReady = function() return mockThrottledReady end
+_G.C_AuctionHouse.SendBrowseQuery = function(params)
+	ahTrace[#ahTrace + 1] = { fn = "SendBrowseQuery", params = params }
+	return true
+end
+_G.C_AuctionHouse.GetBrowseResults = function() return mockBrowseRows end
+_G.C_AuctionHouse.HasFullBrowseResults = function() return true end
+_G.C_AuctionHouse.SendSearchQuery = function(itemKey)
+	ahTrace[#ahTrace + 1] = { fn = "SendSearchQuery", itemID = itemKey and itemKey.itemID, at = mockNow }
+	return true
+end
+_G.C_AuctionHouse.GetNumItemSearchResults = function(itemKey)
+	local id = type(itemKey) == "table" and itemKey.itemID or itemKey
+	local list = mockItemSearch[id]
+	return list and #list or 0
+end
+_G.C_AuctionHouse.GetItemSearchResultInfo = function(itemKey, idx)
+	local id = type(itemKey) == "table" and itemKey.itemID or itemKey
+	local list = mockItemSearch[id]
+	return list and list[idx] or nil
+end
+_G.C_AuctionHouse.HasFullItemSearchResults = function() return true end
+_G.C_AuctionHouse.GetItemKeyInfo = function(itemKey)
+	local id = type(itemKey) == "table" and itemKey.itemID or nil
+	return { itemID = id, itemName = (id and synthItems[id] and synthItems[id].name) or "Gear", isCommodity = false }
+end
+_G.C_AuctionHouse.PlaceBid = function(auctionID, amount)
+	ahTrace[#ahTrace + 1] = { fn = "PlaceBid", auctionID = auctionID, amount = amount, at = mockNow }
+	return true
+end
+
+local origDefaultDE = ns._defaultGetItemDEBreakdown
+local origGetDE = ns.GetItemDEBreakdown
+local origIsDE = ns.IsItemDisenchantable
+local origFastEV = ns.GetFastDEExpectedValue
+local origHasObs = ns.HasDEObservations
+
+local function installSynthDEModel()
+	local customFn = function(itemID, itemLink)
+		if hiddenCache[itemID] then return nil, "uncached" end
+		if itemID == 57101 or itemID == 57102 then
+			return {
+				quality = 3, ilvl = 58, className = "Armor",
+				grossCopper = 47368, netCopper = 45000, asGrossCopper = 56842, asNetCopper = 54000,
+				minNetCopper = 45000, maxNetCopper = 45000, primarySummary = "100% Large Brilliant Shard",
+				outcomes = { { matID = 14344, name = "Large Brilliant Shard", matRate = 1.0, amountOfMats = 1.0, evGross = 47368, evNet = 45000, evNetRounded = 45000 } },
+			}, nil
+		elseif itemID == 57201 then
+			return {
+				quality = 2, ilvl = 54, className = "Armor",
+				grossCopper = 36842, netCopper = 35000, asGrossCopper = 44211, asNetCopper = 42000,
+				minNetCopper = 35000, maxNetCopper = 35000, primarySummary = "80% Illusion Dust",
+				outcomes = {},
+			}, nil
+		elseif itemID and itemID >= 70000 and itemID < 75000 then
+			local profitable = ((itemID - 70000) % 10 == 0)
+			local net = profitable and 40000 or 5000
+			return {
+				quality = 2, ilvl = 50, className = "Armor",
+				grossCopper = math.floor(net / 0.95 + 0.5), netCopper = net,
+				asGrossCopper = math.floor((net * 1.2) / 0.95 + 0.5), asNetCopper = math.floor(net * 1.2 + 0.5),
+				primarySummary = "75% Dream Dust", outcomes = {},
+			}, nil
+		end
+		return nil, "ineligible"
+	end
+	ns._defaultGetItemDEBreakdown = customFn
+	ns.GetItemDEBreakdown = customFn
+	ns.IsItemDisenchantable = function(id)
+		if hiddenCache[id] then return nil, "uncached", nil end
+		if synthItems[id] or (id and id >= 70000 and id < 75000) then
+			return true, nil, { classID = 4, className = "Armor", quality = 2, ilvl = 50 }
+		end
+		return false, "ineligible", nil
+	end
+	ns.GetFastDEExpectedValue = function(_, _, ilvl, useAS, applyCut)
+		local base = (ilvl == 58) and 45000 or 35000
+		if useAS then base = math.floor(base * 1.2 + 0.5) end
+		if applyCut == false then base = math.floor(base / 0.95 + 0.5) end
+		return base, false
+	end
+	ns.HasDEObservations = function() return false end
+end
+installSynthDEModel()
+
+-- Open Auction House and Sniper DE tab via real host window
+_G.AuctionHouseFrame:Show()
+fireEvent("AUCTION_HOUSE_SHOW")
+app.panel:Show()
+_G.MerchantMasterAPI.SetTab("sniper_de")
+local deView = UIS.GetViews().de
+check(deView ~= nil and UIS.IsShown() == true and UIS.GetActiveSubTab() == "sniper_de",
+	"Real host mounted and displayed Disenchant Sniper tab")
+
+local function findVisibleDERow(itemID)
+	for _, r in ipairs(deView.table.rows) do
+		if r:IsShown() and r._deal and r._deal.itemID == itemID then
+			return r
+		end
+	end
+	return nil
+end
+
+-- 2a. Preemption of active Scan All Equipment + Hidden OrderFlow resilience + 0ms CheckItemLive
+SE.ClearDEDeals()
+SE.SetOption("deMinProfitCopper", 1000)
+SE.SetOption("deUseArcaneSalvager", false)
+SE.SetOption("deApplyAHCut", true)
+
+-- Simulate restored OrderFlow in "sell" stage while cartBuyerModal is hidden -> must NOT block Sniper!
+local ofState = app.orderFlow.GetState()
+ofState.active = true
+ofState.activeStage = "sell"
+if app.ui.cartBuyerModal then app.ui.cartBuyerModal:Hide() end
+app._ahBuyingMode = false
+
+-- Start Scan All Equipment so marketScan.active == true and AHChannel == "market_scan"
+deView.browseBtn:Click("LeftButton")
+check(MS.GetState().active == true, "Scan All Equipment activated marketScan.active == true")
+
+-- Inject unverified 57101 deal via browse batch
+SE.IngestBrowseBatch({
+	{ itemID = 57101, minPrice = 20000, totalQuantity = 24, quality = 3, isCommodity = false,
+		itemKey = { itemID = 57101, itemLevel = 58, itemSuffix = 0, battlePetSpeciesID = 0 } },
+}, ns.DetectActiveEconomy())
+UIS.Refresh("test_seed_57101")
+
+-- Set bagScan.lastSent = mockNow (0.0s ago!) and verify CheckItemLive still fires in 0ms without SNIPER_QUERY_GAP delay
+local row57101 = findVisibleDERow(57101)
+check(row57101 ~= nil and row57101.actionBtn:GetText() == "Check", "57101 row mounted with 'Check' CTA")
+ahTrace = {}
+local checkStartedAt = mockNow
+row57101.actionBtn:Click("LeftButton")
+check(MS.GetState().active == false, "Check preempted active Scan All Equipment immediately")
+check(row57101._deal.status == "checking" and row57101.actionBtn:GetText() == "Checking...",
+	"Check transitioned 57101 to 'checking' and 'Checking...' despite active marketScan & OrderFlow sell stage")
+check(#ahTrace == 1 and ahTrace[1].fn == "SendSearchQuery" and ahTrace[1].itemID == 57101 and ahTrace[1].at == checkStartedAt,
+	"CheckItemLive dispatched SendSearchQuery synchronously at 0ms without SNIPER_QUERY_GAP stall")
+check(deView.statusFs:GetText():find("Checking", 1, true) ~= nil,
+	"deView.statusFs preserves 'Checking...' message during active Check (not wiped by onActionClick)")
+
+-- Deliver 23 cheap listings @ 20,000c + 1 wall listing @ 60,000c
+local search57101 = {}
+for k = 1, 23 do
+	search57101[k] = {
+		auctionID = 71000 + k,
+		buyoutAmount = 20000,
+		quantity = 1,
+		containsOwnerItem = false,
+		quality = 3,
+		itemKey = { itemID = 57101, itemLevel = 58, itemSuffix = 0, battlePetSpeciesID = 0 },
+		itemLink = "|cff0070dd|Hitem:57101::::::::58:::::::|h[Synthetic Arcanite Bracers]|h|r",
+	}
+end
+search57101[24] = {
+	auctionID = 71999,
+	buyoutAmount = 60000,
+	quantity = 1,
+	containsOwnerItem = false,
+	quality = 3,
+	itemKey = { itemID = 57101, itemLevel = 58, itemSuffix = 0, battlePetSpeciesID = 0 },
+	itemLink = "|cff0070dd|Hitem:57101::::::::58:::::::|h[Synthetic Arcanite Bracers]|h|r",
+}
+mockItemSearch[57101] = search57101
+fireEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 57101, itemLevel = 58, itemSuffix = 0, battlePetSpeciesID = 0 })
+
+local d57101 = SE.deDealsByKey["de:57101"] or row57101._deal
+check(d57101.status == "ready_to_buy" and type(d57101.buyQueue) == "table" and #d57101.buyQueue == 23,
+	"applyDEItemRows populated 23-lot buyQueue and marked ready_to_buy")
+row57101 = findVisibleDERow(57101)
+check(row57101.actionBtn:GetText() == "Buy (23)" and stripColors(row57101.cells[9]:GetText()) == "Verified",
+	"Row CTA updated to 'Buy (23)' and Status cell to 'Verified'")
+
+-- 2b. Full 23-lot Buy sweep advancing 5s per lot (115s > 60s LIVE_CHECK_TTL!) + PlaceBid-before-Refresh order + arg1 resilience
+check(SE.LIVE_CHECK_TTL == 60, "SE.LIVE_CHECK_TTL raised to 60s")
+local origRefresh = UIS.Refresh
+local origPlaceBid = _G.C_AuctionHouse.PlaceBid
+local orderLog = {}
+UIS.Refresh = function(reason)
+	hookRefreshCount = hookRefreshCount + 1
+	orderLog[#orderLog + 1] = "Refresh:" .. tostring(reason)
+	return origRefresh(reason)
+end
+_G.C_AuctionHouse.PlaceBid = function(aid, amt)
+	orderLog[#orderLog + 1] = "PlaceBid:" .. tostring(aid)
+	return origPlaceBid(aid, amt)
+end
+
+for stepIdx = 1, 23 do
+	local expectedLeft = 24 - stepIdx
+	local expectedLabel = (expectedLeft > 1) and ("Buy (" .. expectedLeft .. ")") or "Buy"
+	check(row57101.actionBtn:GetText() == expectedLabel,
+		string.format("Lot %d/23 pre-click label '%s', got '%s'", stepIdx, expectedLabel, tostring(row57101.actionBtn:GetText())))
+
+	orderLog = {}
+	local refBefore = hookRefreshCount
+	row57101.actionBtn:Click("LeftButton")
+	check(orderLog[1] == ("PlaceBid:" .. tostring(71000 + stepIdx)),
+		"Lot " .. stepIdx .. ": PlaceBid executed FIRST before any UI.Refresh (got " .. tostring(orderLog[1]) .. ")")
+	local refDelta = hookRefreshCount - refBefore
+	check(refDelta <= 1, "Lot " .. stepIdx .. ": UI.Refresh executed at most 1 time on Buy click (got " .. refDelta .. ")")
+
+	mockNow = mockNow + 5 -- 5s per lot -> 115s total (> 60s LIVE_CHECK_TTL)!
+	local completedAt = mockNow
+	local compArg = 71000 + stepIdx
+	if stepIdx == 20 then compArg = nil
+	elseif stepIdx == 21 then compArg = 0
+	elseif stepIdx == 22 then compArg = SECRET_SENTINEL
+	end
+	fireEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", compArg)
+	flushTimers(0.2) -- drain coalesced refresh
+
+	if stepIdx < 23 then
+		check(d57101.status == "ready_to_buy" and #d57101.buyQueue == (23 - stepIdx),
+			"Lot " .. stepIdx .. " completed cleanly across LIVE_CHECK_TTL boundary; remaining=" .. tostring(23 - stepIdx))
+		check(d57101.verifiedAt == completedAt,
+			"Lot " .. stepIdx .. " refreshed deal.verifiedAt to " .. tostring(completedAt))
+	else
+		check(d57101.status == "bought" and #d57101.buyQueue == 0,
+			"Final lot 23/23 completed cleanly and transitioned deal to 'bought'")
+		check(row57101.actionBtn:GetText() == "Bought" and not row57101.actionBtn:IsEnabled(),
+			"Final lot updated button to disabled 'Bought'")
+	end
+end
+
+UIS.Refresh = origRefresh
+_G.C_AuctionHouse.PlaceBid = origPlaceBid
+
+-- 2c. Competing Sniper UI_ERROR_MESSAGE 0ms Recovery (Buy (4) -> sniped lot #1 -> immediate Buy (3) lot #2) + Throttle resilience
+SE.ClearDEDeals()
+SE.IngestBrowseBatch({
+	{ itemID = 57102, minPrice = 20000, totalQuantity = 4, quality = 3, isCommodity = false,
+		itemKey = { itemID = 57102, itemLevel = 56, itemSuffix = 0, battlePetSpeciesID = 0 } },
+}, ns.DetectActiveEconomy())
+UIS.Refresh("seed_57102")
+mockItemSearch[57102] = {
+	{ auctionID = 72001, buyoutAmount = 20000, quantity = 1, quality = 3, itemKey = { itemID = 57102, itemLevel = 56, itemSuffix = 0, battlePetSpeciesID = 0 }, itemLink = "|cff0070dd|Hitem:57102::::::::56:::::::|h[Synthetic Valor Gauntlets]|h|r" },
+	{ auctionID = 72002, buyoutAmount = 20000, quantity = 1, quality = 3, itemKey = { itemID = 57102, itemLevel = 56, itemSuffix = 0, battlePetSpeciesID = 0 }, itemLink = "|cff0070dd|Hitem:57102::::::::56:::::::|h[Synthetic Valor Gauntlets]|h|r" },
+	{ auctionID = 72003, buyoutAmount = 20000, quantity = 1, quality = 3, itemKey = { itemID = 57102, itemLevel = 56, itemSuffix = 0, battlePetSpeciesID = 0 }, itemLink = "|cff0070dd|Hitem:57102::::::::56:::::::|h[Synthetic Valor Gauntlets]|h|r" },
+	{ auctionID = 72004, buyoutAmount = 20000, quantity = 1, quality = 3, itemKey = { itemID = 57102, itemLevel = 56, itemSuffix = 0, battlePetSpeciesID = 0 }, itemLink = "|cff0070dd|Hitem:57102::::::::56:::::::|h[Synthetic Valor Gauntlets]|h|r" },
+}
+local row57102 = findVisibleDERow(57102)
+row57102.actionBtn:Click("LeftButton")
+fireEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 57102, itemLevel = 56, itemSuffix = 0, battlePetSpeciesID = 0 })
+flushTimers(0.2)
+row57102 = findVisibleDERow(57102)
+check(row57102.actionBtn:GetText() == "Buy (4)", "57102 verified with 'Buy (4)'")
+
+-- Click Buy (4) even while IsThrottledMessageSystemReady() == false -> must still dispatch PlaceBid!
+mockThrottledReady = false
+ahTrace = {}
+row57102.actionBtn:Click("LeftButton")
+check(#ahTrace == 1 and ahTrace[1].fn == "PlaceBid" and ahTrace[1].auctionID == 72001,
+	"Buy (4) dispatches PlaceBid synchronously even when IsThrottledMessageSystemReady() == false")
+mockThrottledReady = true
+
+-- Unrelated UI_ERROR_MESSAGE ("Out of range.") must be ignored
+fireEvent("UI_ERROR_MESSAGE", 1, "Out of range.")
+check(SE.GetPurchaseState() ~= nil and SE.GetPurchaseState().auctionID == 72001,
+	"Unrelated UI_ERROR_MESSAGE ('Out of range.') does not abort active Sniper purchase")
+
+-- Competing sniper took 72001 -> UI_ERROR_MESSAGE pops 72001 in 0ms (0s elapsed!) and frees AHChannel
+local errTime = mockNow
+fireEvent("UI_ERROR_MESSAGE", 1, "That item is no longer available.")
+check(mockNow == errTime and SE.GetPurchaseState() == nil and ns.AHChannel.GetOwner() == nil,
+	"Sniped UI_ERROR_MESSAGE cleared SE.purchase and AHChannel in 0ms")
+local d57102 = row57102._deal
+check(d57102.status == "ready_to_buy" and #d57102.buyQueue == 3 and d57102.buyQueue[1].auctionID == 72002,
+	"Sniped UI_ERROR_MESSAGE popped dead 72001 and promoted lot #2 (72002) with 3 remaining")
+flushTimers(0.2)
+row57102 = findVisibleDERow(57102)
+check(row57102.actionBtn:GetText() == "Buy (3)", "Button immediately updated to 'Buy (3)' after snipe")
+check(deView.statusFs:GetText():lower():find("sniped", 1, true) ~= nil,
+	"deView.statusFs displays actionable sniped-lot warning: " .. tostring(deView.statusFs:GetText()))
+
+-- Next click at +0s wait immediately bids lot #2 (72002)!
+ahTrace = {}
+row57102.actionBtn:Click("LeftButton")
+check(#ahTrace == 1 and ahTrace[1].fn == "PlaceBid" and ahTrace[1].auctionID == 72002,
+	"Next click after snipe immediately dispatched PlaceBid on lot #2 (72002) with 0s wait")
+fireEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 72002)
+flushTimers(0.2)
+
+-- AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED preserves remaining buyQueue and refreshes verifiedAt
+row57102.actionBtn:Click("LeftButton") -- bids 72003
+fireEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+check(SE.GetPurchaseState() == nil and #d57102.buyQueue == 2 and d57102.status == "ready_to_buy",
+	"AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED aborts cleanly while preserving remaining 2 lots")
+
+-- #435: LIVE_CHECK_TTL (>60s) expiry: stale Buy returns "expired", while refreshed Expired [Check] starts live check on Click 1
+mockNow = mockNow + 65
+local okExpBuy, errExpBuy = SE.ExecuteDEBuy(d57102)
+check(okExpBuy == false and errExpBuy == "expired",
+	"Expired SE.ExecuteDEBuy past LIVE_CHECK_TTL returns (false, 'expired')")
+-- Restore verified state temporarily to verify UI Expired -> Click 1 [Check] -> SendSearchQuery
+d57102.status = "ready_to_buy"
+d57102.verifiedAt = mockNow - 65
+d57102.buyQueue = {
+	{ auctionID = 72003, buyoutAmount = 20000, quantity = 1 },
+	{ auctionID = 72004, buyoutAmount = 20000, quantity = 1 },
+}
+UIS.Refresh("ttl_expired")
+row57102 = findVisibleDERow(57102)
+check(row57102.actionBtn:GetText() == "Check" and stripColors(row57102.cells[9]:GetText()) == "Expired",
+	"Expired LIVE_CHECK_TTL (>60s) transitions button back to 'Check' and Status to 'Expired'")
+ahTrace = {}
+row57102.actionBtn:Click("LeftButton")
+check(d57102.status == "checking" and #ahTrace == 1 and ahTrace[1].fn == "SendSearchQuery" and ahTrace[1].itemID == 57102,
+	"#435: Clicking Expired [Check] dispatches SendSearchQuery on Click 1 without wasted dead click")
+-- Complete check cleanly before next block
+fireEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 57102, itemLevel = 56, itemSuffix = 0, battlePetSpeciesID = 0 })
+flushTimers(0.2)
+
+-- Blocked error surfacing in deView.statusFs (even while marketScan.active == true!) & matWarn omitted on errors
+deView.browseBtn:Click("LeftButton") -- starts Scan All Equipment (marketScan.active = true)
+SE.IngestBrowseBatch({
+	{ itemID = 57102, minPrice = 20000, totalQuantity = 2, quality = 3, isCommodity = false,
+		itemKey = { itemID = 57102, itemLevel = 56, itemSuffix = 0, battlePetSpeciesID = 0 } },
+}, (ns.DetectActiveEconomy()))
+UIS.Refresh("reseed_while_browsing")
+row57102 = findVisibleDERow(57102)
+check(row57102 ~= nil and MS.GetState().active == true, "57102 visible while marketScan.active == true")
+local prevAT = SE.atAH
+SE.atAH = false
+_G.AuctionHouseFrame:Hide()
+row57102.actionBtn:Click("LeftButton")
+local errStatusTxt = deView.statusFs:GetText()
+check(errStatusTxt:lower():find("auction house", 1, true) ~= nil,
+	"Blocked click surfaces clear error in deView.statusFs even when ms.active was true: " .. tostring(errStatusTxt))
+check(errStatusTxt:find("DE mats unpriced", 1, true) == nil,
+	"#435: Urgent error status omits trailing DE matWarn suffix: " .. tostring(errStatusTxt))
+_G.AuctionHouseFrame:Show()
+SE.atAH = prevAT
+if MS.GetState().active then app.cancelMarketScan(true) end
+
+---------------------------------------------------------------------------------------------------
+-- 3. Performance Micro-Benchmarks (IngestBrowseBatch, applyDEItemRows Dedup, Sort & Scroll)
+---------------------------------------------------------------------------------------------------
+-- 3a. 2,000-row IngestBrowseBatch (85% unprofitable, 10% profitable, 5% uncached) + re-ingest cache reuse + O(1) count
+SE.ClearDEDeals()
+SE.PruneBrowseCache()
+local benchBatch = {}
+for i = 1, 2000 do
+	local id = 70000 + i
+	if i % 20 == 0 then
+		hiddenCache[id] = true -- 5% uncached (100 items)
+	end
+	local minP = (i % 10 == 0) and 15000 or 25000 -- 10% profitable vs 40k net, 85% unprofitable vs 5k net
+	benchBatch[i] = {
+		itemID = id,
+		minPrice = minP,
+		totalQuantity = 1,
+		quality = 2,
+		isCommodity = false,
+		itemKey = { itemID = id, itemLevel = 50, itemSuffix = 0, battlePetSpeciesID = 0 },
+	}
+end
+
+local tIng1 = os.clock()
+SE.IngestBrowseBatch(benchBatch, ns.DetectActiveEconomy())
+local ingest1Ms = (os.clock() - tIng1) * 1000.0
+local sampleCacheKey = "70010:50:0:0"
+local cachedTblBefore = SE.browseCache[sampleCacheKey]
+check(cachedTblBefore ~= nil, "Browse batch populated SE.browseCache")
+check(SE.GetDEScanStats().uncachedPending == 100,
+	"O(1) unresolvedDECount tracked 100 uncached items (got " .. tostring(SE.GetDEScanStats().uncachedPending) .. ")")
+
+local tIng2 = os.clock()
+SE.IngestBrowseBatch(benchBatch, ns.DetectActiveEconomy())
+local ingest2Ms = (os.clock() - tIng2) * 1000.0
+check(SE.browseCache[sampleCacheKey] == cachedTblBefore,
+	"Re-ingest reused existing SE.browseCache entry tables in place (zero per-item re-alloc)")
+
+for i = 1, 2000 do hiddenCache[70000 + i] = nil end
+
+-- 3b. Unique-Seed BoE applyDEItemRows dedup (50 listings with 50 unique field-8 IDs -> 1 breakdown build)
+local bdCalls57201 = 0
+local origModelFn = ns._defaultGetItemDEBreakdown
+local countedModelFn = function(itemID, itemLink, applyCut, hintMeta)
+	if itemID == 57201 then bdCalls57201 = bdCalls57201 + 1 end
+	return origModelFn(itemID, itemLink, applyCut, hintMeta)
+end
+ns._defaultGetItemDEBreakdown = countedModelFn
+ns.GetItemDEBreakdown = countedModelFn
+
+SE.ClearDEDeals()
+SE.IngestBrowseBatch({
+	{ itemID = 57201, minPrice = 12000, totalQuantity = 50, quality = 2, isCommodity = false,
+		itemKey = { itemID = 57201, itemLevel = 54, itemSuffix = 0, battlePetSpeciesID = 0 } },
+}, (ns.DetectActiveEconomy()))
+local seedRows = {}
+for k = 1, 50 do
+	seedRows[k] = {
+		auctionID = 85000 + k,
+		buyoutAmount = 12000 + k * 10,
+		quantity = 1,
+		containsOwnerItem = false,
+		quality = 2,
+		itemKey = { itemID = 57201, itemLevel = 54, itemSuffix = 0, battlePetSpeciesID = 0 },
+		itemLink = string.format("|cff1eff00|Hitem:57201:0:0:0:0:0:0:%d:54:::::::|h[Synthetic Unique Seed Helm]|h|r", 900000 + k),
+	}
+end
+mockItemSearch[57201] = seedRows
+local seedDeal = SE.deDealsByKey["de:57201:54:0:0"] or SE.deDealsByKey["de:57201"] or SE.deDeals[1]
+check(seedDeal ~= nil, "Seeded 57201 DE deal for uniqueID dedup benchmark")
+bdCalls57201 = 0
+local tApply0 = os.clock()
+SE.HandleDEAction(seedDeal)
+fireEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 57201, itemLevel = 54, itemSuffix = 0, battlePetSpeciesID = 0 })
+local apply50Ms = (os.clock() - tApply0) * 1000.0
+check(bdCalls57201 == 1,
+	"applyDEItemRows canonicalized 50 unique-seed BoE itemLinks to 1 GetItemDEBreakdown build (got " .. bdCalls57201 .. ")")
+check(seedDeal.buyQueue and #seedDeal.buyQueue == 50 and seedDeal.buyQueue[50].itemLink:find(":900050:", 1, true) ~= nil,
+	"applyDEItemRows preserved raw per-row auctionID and unique itemLink on all 50 buyQueue entries")
+
+-- 3c. 200-Deal UI_Sniper Sort & 50-Tick Scroll Repaint Benchmark
+SE.ClearDEDeals()
+local benchDeals = {}
+for i = 1, 200 do
+	benchDeals[i] = {
+		idKey = "de:bench:" .. i,
+		mode = "de",
+		kind = "item",
+		itemID = 70000 + (i * 10),
+		itemName = string.format("Synthetic Bench Item %03d", 201 - i),
+		quality = 2,
+		ahPrice = 15000,
+		deNet = 40000,
+		deAsNet = 48000,
+		deValue = 40000,
+		deDisplayValue = 42105,
+		profitPerUnit = 25000 + (i % 50) * 100,
+		totalProfit = 25000 + (i % 50) * 100,
+		profitableQty = 1,
+		listedQty = 1,
+		status = "unverified",
+		source = "Browse",
+	}
+end
+local origGetDEDeals = SE.GetDEDeals
+SE.GetDEDeals = function() return benchDeals end
+
+local getDefCalls = 0
+local origGetDefs = SE.GetDefaults
+SE.GetDefaults = function()
+	getDefCalls = getDefCalls + 1
+	return origGetDefs()
+end
+
+-- Prime UI once so mergedDefaults cache is warm, then measure sort refresh + 50 scroll ticks
+UIS.Refresh("prime_200")
+getDefCalls = 0
+local tSort0 = os.clock()
+UIS.Refresh("bench_200_sort")
+local sort200Ms = (os.clock() - tSort0) * 1000.0
+check(getDefCalls == 0,
+	"200-deal sort/refresh made 0 SE.GetDefaults calls (got " .. getDefCalls .. ")")
+
+-- Spy on tbl.Layout, tbl.PaintHeaders, and unchanged row actionBtn.SetVariant during 50 rapid scroll ticks
+local deTbl = deView.table
+local layoutCalls, hdrCalls, varCalls = 0, 0, 0
+local origLayout = deTbl.Layout
+local origHdrs = deTbl.PaintHeaders
+deTbl.Layout = function(...) layoutCalls = layoutCalls + 1; return origLayout(...) end
+deTbl.PaintHeaders = function(...) hdrCalls = hdrCalls + 1; return origHdrs(...) end
+for _, r in ipairs(deTbl.rows) do
+	if r.actionBtn and r.actionBtn.SetVariant then
+		local origSV = r.actionBtn.SetVariant
+		r.actionBtn.SetVariant = function(...) varCalls = varCalls + 1; return origSV(...) end
+	end
+end
+
+local wheelHandler = deTbl.body:GetScript("OnMouseWheel")
+local tScroll0 = os.clock()
+for tick = 1, 50 do
+	wheelHandler(deTbl.body, (tick <= 25) and -1 or 1)
+end
+local scroll50Ms = (os.clock() - tScroll0) * 1000.0
+check(layoutCalls == 0 and hdrCalls == 0,
+	string.format("50 scroll ticks triggered 0 Layout (%d) and 0 PaintHeaders (%d)", layoutCalls, hdrCalls))
+check(varCalls == 0,
+	"50 scroll ticks across uniform 'Check' rows triggered 0 redundant SetVariant calls (got " .. varCalls .. ")")
+
+deTbl.Layout = origLayout
+deTbl.PaintHeaders = origHdrs
+SE.GetDefaults = origGetDefs
+SE.GetDEDeals = origGetDEDeals
+SE.ClearDEDeals()
+ns._defaultGetItemDEBreakdown = origDefaultDE
+ns.GetItemDEBreakdown = origGetDE
+ns.IsItemDisenchantable = origIsDE
+ns.GetFastDEExpectedValue = origFastEV
+ns.HasDEObservations = origHasObs
+_G.issecretvalue = origIsSecret
+
+print(string.format("MEASURE SNIPER_DE_BENCH INGEST1_2K_MS=%.3f INGEST2_2K_MS=%.3f APPLY_50_SEED_MS=%.3f SORT_200_MS=%.3f SCROLL_50_MS=%.3f",
+	ingest1Ms, ingest2Ms, apply50Ms, sort200Ms, scroll50Ms))
+print(string.format("PASS: test_sniper_de_fixes (%d assertions)", count))

@@ -837,12 +837,12 @@ local function itemKeySignature(key)
 	if not readable(key) or type(key) ~= "table" then return nil end
 	local id = safeNumber(key.itemID)
 	if not id or id == 0 then return nil end
-	local parts = {id}
-	for _, field in ipairs({"itemLevel", "itemSuffix", "battlePetSpeciesID"}) do
-		if not readable(key[field]) then return nil end
-		parts[#parts + 1] = safeNumber(key[field], field == "itemSuffix") or 0
-	end
-	return table.concat(parts, ":"), key
+	local rawLvl, rawSuf, rawPet = key.itemLevel, key.itemSuffix, key.battlePetSpeciesID
+	if not readable(rawLvl) or not readable(rawSuf) or not readable(rawPet) then return nil end
+	local lvl = safeNumber(rawLvl) or 0
+	local suf = safeNumber(rawSuf, true) or 0
+	local pet = safeNumber(rawPet) or 0
+	return string.format("%d:%d:%d:%d", id, lvl, suf, pet), key
 end
 
 local function isBaseItemKey(key)
@@ -1484,8 +1484,9 @@ function app.sendShoppingRowsToBuyer(rows, callerLabel)
 				or ((counts.collect or 0) > 0 and "collect")
 				or "craft"
 		end
+		local prevStageBefore = MarketScan.OrderFlow.GetActiveStage and MarketScan.OrderFlow.GetActiveStage() or nil
 		MarketScan.OrderFlow.SetActiveStage(initialStage)
-		return app.enterOrderFlowMode(initialStage)
+		return app.enterOrderFlowMode(initialStage, prevStageBefore)
 	end
 	if #terms == 0 then
 		say("No Auction House items needed in this shopping list.")
@@ -1898,6 +1899,10 @@ local function handleMarketBrowseResults(addedBatch)
 	marketScan.seen = (marketScan.seen or 0) + #results
 	local stockedKeys = {}
 	local batchRows = {}
+	local isEquipmentOnly = (marketScan.equipmentOnly == true)
+	local getKeyInfo = readable(C_AuctionHouse) and type(C_AuctionHouse) == "table"
+		and readable(C_AuctionHouse.GetItemKeyInfo) and type(C_AuctionHouse.GetItemKeyInfo) == "function"
+		and C_AuctionHouse.GetItemKeyInfo or nil
 	for _, entry in ipairs(results) do
 		local key = tableValue(entry) and tableValue(entry.itemKey)
 		local sig, copy = itemKeySignature(key)
@@ -1911,25 +1916,24 @@ local function handleMarketBrowseResults(addedBatch)
 			if not quoteValid then marketScan.quoteIncomplete = true end
 			if id and id > 0 and qty and qty > 0 and minP and minP > 0 then
 				local rowLink = readable(entry.itemLink) and type(entry.itemLink) == "string" and entry.itemLink or nil
-				local rowQuality, rowIsCommodity
-				if readable(C_AuctionHouse) and type(C_AuctionHouse) == "table"
-					and readable(C_AuctionHouse.GetItemKeyInfo) and type(C_AuctionHouse.GetItemKeyInfo) == "function" then
-					local okInfo, rawInfo = pcall(C_AuctionHouse.GetItemKeyInfo, copy, true)
+				local rowQuality = (readable(entry.quality) and type(entry.quality) == "number") and entry.quality or nil
+				local rowIsCommodity
+				if readable(entry.isCommodity) and type(entry.isCommodity) == "boolean" then
+					rowIsCommodity = entry.isCommodity
+				elseif isEquipmentOnly then
+					rowIsCommodity = false
+				end
+				if getKeyInfo and (rowQuality == nil or rowIsCommodity == nil) then
+					local okInfo, rawInfo = pcall(getKeyInfo, copy, true)
 					local keyInfo = okInfo and tableValue(rawInfo) or nil
 					if keyInfo then
-						if readable(keyInfo.quality) and type(keyInfo.quality) == "number" then
+						if rowQuality == nil and readable(keyInfo.quality) and type(keyInfo.quality) == "number" then
 							rowQuality = keyInfo.quality
 						end
-						if readable(keyInfo.isCommodity) and type(keyInfo.isCommodity) == "boolean" then
+						if rowIsCommodity == nil and readable(keyInfo.isCommodity) and type(keyInfo.isCommodity) == "boolean" then
 							rowIsCommodity = keyInfo.isCommodity
 						end
 					end
-				end
-				if rowQuality == nil and readable(entry.quality) and type(entry.quality) == "number" then
-					rowQuality = entry.quality
-				end
-				if rowIsCommodity == nil and readable(entry.isCommodity) and type(entry.isCommodity) == "boolean" then
-					rowIsCommodity = entry.isCommodity
 				end
 				batchRows[#batchRows + 1] = {
 					itemID = id,
@@ -2119,9 +2123,10 @@ local function whenBagScanReady(fn, job)
 		app.cancelOrderBookScan()
 		return
 	end
+	local isCheck = (job and job.sniperKind == "check")
 	if ns.AHChannel and ns.AHChannel.IsBusy and ns.AHChannel.IsBusy("market_scan") then
 		if C_Timer and C_Timer.After then
-			C_Timer.After(0.25, function() whenBagScanReady(fn, job) end)
+			C_Timer.After(isCheck and 0.10 or 0.25, function() whenBagScanReady(fn, job) end)
 		end
 		return
 	end
@@ -2130,20 +2135,20 @@ local function whenBagScanReady(fn, job)
 		return
 	end
 	local now = GetTime and GetTime() or 0
-	local gap = (job and job.isSniper) and (bagScan.sniperGap or SNIPER_QUERY_GAP) or QUERY_GAP
-	local wait = (bagScan.lastSent or 0) + gap - now
+	local gap = isCheck and 0 or ((job and job.isSniper) and (bagScan.sniperGap or SNIPER_QUERY_GAP) or QUERY_GAP)
+	local wait = isCheck and 0 or ((bagScan.lastSent or 0) + gap - now)
 	if wait > 0 then
 		C_Timer.After(wait, function() whenBagScanReady(fn, job) end)
 	elseif not C_AuctionHouse.IsThrottledMessageSystemReady or C_AuctionHouse.IsThrottledMessageSystemReady() then
 		bagScan.lastSent = now
 		fn()
 	else
-		if job and job.isSniper then
+		if job and job.isSniper and not isCheck then
 			bagScan.sniperGap = math.min(SNIPER_MAX_GAP, (bagScan.sniperGap or SNIPER_QUERY_GAP) + 0.10)
 		end
 		local again = function() whenBagScanReady(fn, job) end
 		bagScan.onReady = again
-		local pollWait = (job and job.isSniper) and 0.25 or 0.5
+		local pollWait = isCheck and 0.10 or ((job and job.isSniper) and 0.25 or 0.5)
 		C_Timer.After(pollWait, function()
 			if bagScan.onReady == again then
 				bagScan.onReady = nil
@@ -2668,20 +2673,23 @@ local function scanCommodity(itemID)
 	finishBagJob(lots, false, nil, full and valid, marketMinPrice, marketQty, rawRows)
 end
 
-local function scanItems(itemKey)
+local function scanItems(itemKey, precomputedSig)
 	local job = bagScan.job
 	if not job or job.stage ~= "search" then return end
 	if job.economy ~= ns.DetectActiveEconomy() then app.cancelOrderBookScan(); return end
-	local signature = itemKeySignature(itemKey)
-	if not signature or signature ~= itemKeySignature(job.itemKey) then return end
-	local lots, rows, valid, marketQty, marketMinPrice = {}, {}, true, 0, nil
+	local signature = precomputedSig or itemKeySignature(itemKey)
+	local jobSig = job.keySig or itemKeySignature(job.itemKey)
+	if jobSig then job.keySig = jobSig end
+	if not signature or signature ~= jobSig then return end
+	local lots, valid, marketQty, marketMinPrice = {}, true, 0, nil
+	local rows = job.sellers and {} or nil
 	local rawRows = job.collectRawRows and {} or nil
 	local hasSupply = false
 	local num = C_AuctionHouse.GetNumItemSearchResults and safeNumber(C_AuctionHouse.GetNumItemSearchResults(itemKey))
 	if not num or not C_AuctionHouse.GetItemSearchResultInfo then finishBagJob(nil, nil, true); return end
 	for i = 1, num do
 		local row = tableValue(C_AuctionHouse.GetItemSearchResultInfo(itemKey, i))
-		rows[#rows + 1] = row or false
+		if rows then rows[#rows + 1] = row or false end
 		local lot, readableLot, qty, price = readSearchLot(row, false)
 		if not hasSupply then
 			local rowQty = qty or (row and safeNumber(row.quantity))
@@ -2704,6 +2712,8 @@ local function scanItems(itemKey)
 					buyoutAmount = buyout,
 					quantity = rQty or 1,
 					itemLink = rLink,
+					itemKey = tableValue(row.itemKey) or job.itemKey,
+					quality = safeNumber(row.quality),
 					containsOwnerItem = owned,
 				}
 			end
@@ -2893,12 +2903,13 @@ function MarketScan.StartSniperQueue(items, onResult, opts)
 		if not id then _, copy = itemKeySignature(value); id = copy and copy.itemID end
 		if id and id > 0 then
 			local key = copy or (C_AuctionHouse.MakeItemKey and C_AuctionHouse.MakeItemKey(id)) or { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
-			local _, fullKey = itemKeySignature(key)
+			local sig, fullKey = itemKeySignature(key)
 			if fullKey then
 				bagScan.queue[#bagScan.queue + 1] = {
 					item = ns.ItemName(id),
 					itemID = id,
 					itemKey = fullKey,
+					keySig = sig,
 					economy = economy,
 					targets = {},
 					orderBookQty = math.huge,
@@ -2928,12 +2939,56 @@ function MarketScan.CheckItemLive(itemIDOrKey, onResult)
 	if not id then _, copy = itemKeySignature(itemIDOrKey); id = copy and copy.itemID end
 	if not id or id <= 0 then return false, "invalid_item" end
 	local key = copy or (C_AuctionHouse.MakeItemKey and C_AuctionHouse.MakeItemKey(id)) or { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
-	local _, fullKey = itemKeySignature(key)
+	local sig, fullKey = itemKeySignature(key)
 	if not fullKey then return false, "invalid_key" end
+	-- Preempt active AH browse immediately so partial deals flush and AHChannel/throttle free up
+	if marketScan.active then
+		app.cancelMarketScan(true)
+	end
+	-- Purge stale queued interactive checks and preempt any active bagScan.job immediately
+	local cancelledChecks
+	for i = #bagScan.queue, 1, -1 do
+		local qJob = bagScan.queue[i]
+		if qJob and qJob.sniperKind == "check" then
+			table.remove(bagScan.queue, i)
+			if type(qJob.onResult) == "function" then
+				cancelledChecks = cancelledChecks or {}
+				cancelledChecks[#cancelledChecks + 1] = qJob
+			end
+		end
+	end
+	local prevJob = bagScan.job
+	if prevJob then
+		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
+		bagScan.onReady = nil
+		bagScan.job = nil
+		if prevJob.sniperKind == "check" then
+			if type(prevJob.onResult) == "function" then
+				cancelledChecks = cancelledChecks or {}
+				cancelledChecks[#cancelledChecks + 1] = prevJob
+			end
+		else
+			prevJob.stage = nil
+			prevJob.answered = nil
+			prevJob.received = nil
+			prevJob.morePending = nil
+			prevJob.browseToken = nil
+			prevJob.tries = nil
+			prevJob.pagesFetched = nil
+			table.insert(bagScan.queue, 1, prevJob)
+		end
+	end
+	if cancelledChecks then
+		for i = 1, #cancelledChecks do
+			local cJob = cancelledChecks[i]
+			pcall(cJob.onResult, { cancelled = true, itemID = cJob.itemID, itemKey = cJob.itemKey })
+		end
+	end
 	local job = {
 		item = ns.ItemName(id),
 		itemID = id,
 		itemKey = fullKey,
+		keySig = sig,
 		economy = ns.DetectActiveEconomy(),
 		targets = {},
 		orderBookQty = math.huge,
@@ -2944,7 +2999,7 @@ function MarketScan.CheckItemLive(itemIDOrKey, onResult)
 		onResult = onResult,
 	}
 	table.insert(bagScan.queue, 1, job)
-	if not bagScan.job then nextBagJob(true) end
+	nextBagJob(true)
 	return true
 end
 
@@ -2985,8 +3040,10 @@ local function handleSearchResult(value, commodity, received)
 				return
 			end
 			local signature = itemKeySignature(value)
-			if signature and signature == itemKeySignature(job.itemKey) then
-				scanItems(value)
+			local jobSig = job.keySig or itemKeySignature(job.itemKey)
+			if jobSig then job.keySig = jobSig end
+			if signature and signature == jobSig then
+				scanItems(value, signature)
 				return
 			end
 		end
@@ -3094,6 +3151,8 @@ local orderFlow = {
 			duration = 2,
 			undercutMode = "match",
 			undercutPct = 1,
+			notice = nil,
+			noticeKind = "info",
 			pendingPost = nil,
 			pendingSearch = nil,
 			pendingKeyPrime = nil,
@@ -3412,6 +3471,13 @@ do
 		return orderFlow.cartSig == sig
 	end
 
+	local function setSellNotice(msg, kind)
+		local sl = orderFlow.stages and orderFlow.stages.sell
+		if not sl then return end
+		sl.notice = msg
+		sl.noticeKind = kind or "info"
+	end
+
 	local function notifyOrderFlow(skipPersist)
 		orderFlow.destCache = nil
 		updateStageCompletePrompt()
@@ -3638,7 +3704,7 @@ do
 		return false
 	end
 
-	local function getSellableBagCount(itemID, forVendor, expectedLink)
+	local function getSellableBagCount(itemID, forVendor, expectedLink, includeLocked)
 		itemID = safeNumber(itemID)
 		if not itemID or itemID <= 0 then return 0 end
 		local ci = _G.C_Item
@@ -3663,7 +3729,7 @@ do
 				else
 					sid, cnt, locked = getContainerSlotInfoSafe(bag, slot)
 				end
-				if sid == itemID and not locked and cnt and cnt > 0 then
+				if sid == itemID and (includeLocked or not locked) and cnt and cnt > 0 then
 					local slotLink = (info and readable(info.hyperlink) and type(info.hyperlink) == "string") and info.hyperlink or nil
 					local linkOk = (not expectedLink) or expectedLink == "" or (slotLink == nil) or (slotLink == expectedLink)
 					if linkOk then
@@ -3678,7 +3744,7 @@ do
 								total = total + cnt
 							elseif not isSellSlotBound(loc, info) then
 								local sellable = true
-								if ah and type(ah.IsSellItemValid) == "function" then
+								if not (includeLocked and locked) and ah and type(ah.IsSellItemValid) == "function" then
 									local okV, v = pcall(ah.IsSellItemValid, loc, false)
 									if okV and readable(v) and v == false then sellable = false end
 								end
@@ -4281,6 +4347,8 @@ do
 			duration = 2,
 			undercutMode = "match",
 			undercutPct = 1,
+			notice = nil,
+			noticeKind = "info",
 			pendingPost = nil,
 			pendingSearch = nil,
 			pendingKeyPrime = nil,
@@ -4975,6 +5043,8 @@ do
 					undercutMode = st.sell.undercutMode,
 					undercutPct = st.sell.undercutPct,
 					totalEarnedCopper = st.sell.totalEarnedCopper,
+					notice = st.sell.notice,
+					noticeKind = st.sell.noticeKind,
 				} or nil,
 			}
 			if not prevDone then
@@ -6038,6 +6108,8 @@ do
 				sl.undercutMode = (prevSnap.sellMeta.undercutMode == "match" or prevSnap.sellMeta.undercutMode == "1c" or prevSnap.sellMeta.undercutMode == "1s" or prevSnap.sellMeta.undercutMode == "pct") and prevSnap.sellMeta.undercutMode or "match"
 				sl.undercutPct = tonumber(prevSnap.sellMeta.undercutPct) or 1
 				sl.totalEarnedCopper = tonumber(prevSnap.sellMeta.totalEarnedCopper) or 0
+				sl.notice = prevSnap.sellMeta.notice
+				sl.noticeKind = prevSnap.sellMeta.noticeKind or "info"
 			end
 			if prevSnap.pipelineComplete then
 				prevSnap.ah, prevSnap.collect, prevSnap.vendor, prevSnap.craft, prevSnap.craftBySpell = {}, {}, {}, {}, {}
@@ -9062,7 +9134,11 @@ do
 			spellID = task.spellID,
 			requestedQty = qty,
 			ts = (GetTime and GetTime()) or 0,
+			startSoundPlayed = true,
 		}
+		if ns.Sounds and ns.Sounds.OnCraftTaskStart then
+			ns.Sounds.OnCraftTaskStart()
+		end
 		orderFlow.notice = string.format("Crafting %dx %s...", qty, tostring(task.name))
 		orderFlow.noticeKind = "info"
 		notifyOrderFlow()
@@ -9329,6 +9405,8 @@ do
 			castMs = castMs,
 		}
 		local prevBatch = crSt.craftingBatch
+		local shouldPlayStart = (not prevBatch or prevBatch.taskKey ~= matchedTask.taskKey)
+			and not (crSt.pendingCraft and crSt.pendingCraft.taskKey == matchedTask.taskKey and crSt.pendingCraft.startSoundPlayed)
 		local compFrac = ((matchedTask.neededCrafts or 0) > 0) and ((matchedTask.completedCrafts or 0) / matchedTask.neededCrafts) or 0
 		local keepFrac = (prevBatch and prevBatch.taskKey == matchedTask.taskKey and safeNumber(prevBatch.lastFrac))
 			and math.max(prevBatch.lastFrac, compFrac) or compFrac
@@ -9339,6 +9417,12 @@ do
 			lastFrac = keepFrac,
 			graceUntilSec = nil,
 		}
+		if crSt.pendingCraft and crSt.pendingCraft.taskKey == matchedTask.taskKey then
+			crSt.pendingCraft.startSoundPlayed = true
+		end
+		if shouldPlayStart and ns.Sounds and ns.Sounds.OnCraftTaskStart then
+			ns.Sounds.OnCraftTaskStart()
+		end
 		notifyOrderFlow(true)
 		return true
 	end
@@ -9765,6 +9849,7 @@ do
 		if sl and type(sl.items) == "table" then
 			for _, it in ipairs(sl.items) do
 				if it.itemID and it.itemID > 0 then
+					it._bagLagCap = nil
 					it.inBags = getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink)
 				end
 			end
@@ -10245,8 +10330,21 @@ do
 			return cnt, nil
 		end
 		local bagInfo = findSellableBagSlot(it.itemID, 1, it.itemLink)
-		if not bagInfo then return 0, nil end
-		return bagInfo.maxPostQty or 0, bagInfo
+		if not bagInfo then
+			if it._bagLagCap and it._bagLagCap > 0 and it.status ~= "done" and it.status ~= "skipped" and (it.remaining or 0) > 0 then
+				return it._bagLagCap, nil
+			end
+			return 0, nil
+		end
+		local lim = bagInfo.maxPostQty or 0
+		if it._bagLagCap then
+			if (bagInfo.totalAvail or lim) <= it._bagLagCap then
+				it._bagLagCap = nil
+			elseif lim > it._bagLagCap then
+				lim = it._bagLagCap
+			end
+		end
+		return lim, bagInfo
 	end
 
 	local function resolveDefaultSellPostQty(it, limit)
@@ -11077,8 +11175,7 @@ do
 				if atAH() and it.channel == "ah" then
 					OrderFlow.ScanSellItemMarket(idx, "select")
 				end
-				orderFlow.notice = "Updated " .. tostring(it.name) .. " in Sell list."
-				orderFlow.noticeKind = "positive"
+				setSellNotice("Updated " .. tostring(it.name) .. " in Sell list.", "positive")
 				notifyOrderFlow()
 				return true, idx
 			end
@@ -11156,8 +11253,7 @@ do
 		if atAH() and entry.channel == "ah" then
 			OrderFlow.ScanSellItemMarket(newIdx, "select")
 		end
-		orderFlow.notice = "Added " .. tostring(dispName) .. " (" .. tostring(addQty) .. "x) to Sell list."
-		orderFlow.noticeKind = "positive"
+		setSellNotice("Added " .. tostring(dispName) .. " (" .. tostring(addQty) .. "x) to Sell list.", "positive")
 		notifyOrderFlow()
 		return true, newIdx
 	end
@@ -11203,8 +11299,7 @@ do
 				sl.activeIndex = sl.activeIndex - 1
 			end
 		end
-		orderFlow.notice = "Removed " .. tostring(removed and removed.name or "item") .. " from Sell list."
-		orderFlow.noticeKind = "info"
+		setSellNotice("Removed " .. tostring(removed and removed.name or "item") .. " from Sell list.", "info")
 		notifyOrderFlow()
 		return true
 	end
@@ -11233,8 +11328,7 @@ do
 		sl.postAllActive = false
 		sl.lastItemInfo = nil
 		sl.lastItemListings = nil
-		orderFlow.notice = "Cleared Sell Queue."
-		orderFlow.noticeKind = "info"
+		setSellNotice("Cleared Sell Queue.", "info")
 		notifyOrderFlow()
 		return true
 	end
@@ -11272,8 +11366,7 @@ do
 			end
 			if isSellSlotBound(loc, rawInfo) then
 				if type(_G.ClearCursor) == "function" then pcall(_G.ClearCursor) end
-				orderFlow.notice = "Cannot sell soulbound item."
-				orderFlow.noticeKind = "warning"
+				setSellNotice("Cannot sell soulbound item.", "warning")
 				notifyOrderFlow()
 				return false, "bound"
 			end
@@ -11281,8 +11374,7 @@ do
 				local okV, v = pcall(ah.IsSellItemValid, loc, false)
 				if okV and readable(v) and v == false then
 					if type(_G.ClearCursor) == "function" then pcall(_G.ClearCursor) end
-					orderFlow.notice = "Item cannot be sold on Auction House."
-					orderFlow.noticeKind = "warning"
+					setSellNotice("Item cannot be sold on Auction House.", "warning")
 					notifyOrderFlow()
 					return false, "not_sellable"
 				end
@@ -11302,8 +11394,7 @@ do
 			if loc then
 				if isSellSlotBound(loc, nil) then
 					if type(_G.ClearCursor) == "function" then pcall(_G.ClearCursor) end
-					orderFlow.notice = "Cannot sell soulbound item."
-					orderFlow.noticeKind = "warning"
+					setSellNotice("Cannot sell soulbound item.", "warning")
 					notifyOrderFlow()
 					return false, "bound"
 				end
@@ -11311,8 +11402,7 @@ do
 					local okV, v = pcall(ah.IsSellItemValid, loc, false)
 					if okV and readable(v) and v == false then
 						if type(_G.ClearCursor) == "function" then pcall(_G.ClearCursor) end
-						orderFlow.notice = "Item cannot be sold on Auction House."
-						orderFlow.noticeKind = "warning"
+						setSellNotice("Item cannot be sold on Auction House.", "warning")
 						notifyOrderFlow()
 						return false, "not_sellable"
 					end
@@ -11819,8 +11909,7 @@ do
 			ns.AHChannel.Release("orderflow_sell")
 		end
 		if hadPost or hadWarn then
-			orderFlow.notice = reason or "Post cancelled."
-			orderFlow.noticeKind = "info"
+			setSellNotice(reason or "Post cancelled.", "info")
 			notifyOrderFlow()
 		end
 		return true
@@ -11836,8 +11925,7 @@ do
 					if s.pendingSearch == nil and ns.AHChannel and ns.AHChannel.Release then
 						ns.AHChannel.Release("orderflow_sell")
 					end
-					orderFlow.notice = timeoutMsg or "Auction post timed out."
-					orderFlow.noticeKind = "warning"
+					setSellNotice(timeoutMsg or "Auction post timed out.", "warning")
 					notifyOrderFlow()
 				end
 			end)
@@ -11856,16 +11944,13 @@ do
 		if not canPost then
 			if blockReason == "not_in_bags" or blockReason == "missing_location" then
 				it.inBags = 0
-				orderFlow.notice = "No sellable " .. tostring(it.name) .. " found in bags."
-				orderFlow.noticeKind = "warning"
+				setSellNotice("No sellable " .. tostring(it.name) .. " found in bags.", "warning")
 				notifyOrderFlow()
 			elseif blockReason == "insufficient_money" then
-				orderFlow.notice = "Not enough gold for AH deposit (" .. ns.FormatMoneyCompact(depCost or 0) .. ")."
-				orderFlow.noticeKind = "warning"
+				setSellNotice("Not enough gold for AH deposit (" .. ns.FormatMoneyCompact(depCost or 0) .. ").", "warning")
 				notifyOrderFlow()
 			elseif blockReason == "bid_ge_buyout" then
-				orderFlow.notice = "Bid price must be lower than Buyout price."
-				orderFlow.noticeKind = "warning"
+				setSellNotice("Bid price must be lower than Buyout price.", "warning")
 				notifyOrderFlow()
 			end
 			return false, blockReason, depCost
@@ -11906,8 +11991,7 @@ do
 					qty = qty,
 					duration = dur,
 				}
-				orderFlow.notice = warnMsg
-				orderFlow.noticeKind = "warning"
+				setSellNotice(warnMsg, "warning")
 				notifyOrderFlow()
 				return false, "confirm_low_price", warnReason
 			end
@@ -11957,6 +12041,7 @@ do
 		sl.postSerial = (sl.postSerial or 0) + 1
 		local serial = sl.postSerial
 		sl.activeIndex = idx
+		local beforeBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, true) or bagInfo.totalAvail
 		sl.pendingPost = {
 			itemIndex = idx,
 			itemID = it.itemID,
@@ -11971,6 +12056,7 @@ do
 			bag = bagInfo.bag,
 			slot = bagInfo.slot,
 			qty = qty,
+			beforeBags = beforeBags,
 			unitPrice = effectiveUnit,
 			startBid = startBidArg,
 			buyout = buyoutArg,
@@ -11985,10 +12071,12 @@ do
 
 		armSellPostWatchdog(serial, "Auction post timed out.")
 
-		orderFlow.notice = confirmReq
-			and string.format("Click Confirm Post to list %dx %s @ %s.", qty, tostring(it.name), ns.FormatMoneyCompact(effectiveUnit))
-			or string.format("Posting %dx %s @ %s...", qty, tostring(it.name), ns.FormatMoneyCompact(effectiveUnit))
-		orderFlow.noticeKind = "info"
+		setSellNotice(
+			confirmReq
+				and string.format("Click Confirm Post to list %dx %s @ %s.", qty, tostring(it.name), ns.FormatMoneyCompact(effectiveUnit))
+				or string.format("Posting %dx %s @ %s...", qty, tostring(it.name), ns.FormatMoneyCompact(effectiveUnit)),
+			"info"
+		)
 		notifyOrderFlow()
 		return true, sl.pendingPost.state
 	end
@@ -12029,6 +12117,7 @@ do
 		p.location = bagInfo.location
 		p.bag = bagInfo.bag
 		p.slot = bagInfo.slot
+		p.beforeBags = p.itemID and getSellableBagCount(p.itemID, false, p.itemLink, true) or bagInfo.totalAvail
 		p.state = "confirming"
 		sl.postSerial = (sl.postSerial or 0) + 1
 		local serial = sl.postSerial
@@ -12054,8 +12143,7 @@ do
 			OrderFlow.CancelPendingSellPost("Confirm post failed.")
 			return false, "api_error"
 		end
-		orderFlow.notice = "Confirming post..."
-		orderFlow.noticeKind = "info"
+		setSellNotice("Confirming post...", "info")
 		notifyOrderFlow()
 		return true, "confirming"
 	end
@@ -12089,8 +12177,7 @@ do
 		end
 		if not idx then
 			sl.postAllActive = false
-			orderFlow.notice = "No remaining AH items in bags to post."
-			orderFlow.noticeKind = "info"
+			setSellNotice("No remaining AH items in bags to post.", "info")
 			notifyOrderFlow()
 			return false, "none_ready"
 		end
@@ -12102,8 +12189,7 @@ do
 		local sl = orderFlow.stages.sell
 		syncLiveEnvironmentInternal()
 		if not orderFlow.env.atVendor then
-			orderFlow.notice = "Please open a Vendor to sell."
-			orderFlow.noticeKind = "warning"
+			setSellNotice("Please open a Vendor to sell.", "warning")
 			notifyOrderFlow()
 			return false, "vendor_closed"
 		end
@@ -12116,8 +12202,7 @@ do
 
 		local beforeBags = getLiveBagCount(it.itemID)
 		if beforeBags <= 0 then
-			orderFlow.notice = "No " .. tostring(it.name) .. " in bags to vendor."
-			orderFlow.noticeKind = "warning"
+			setSellNotice("No " .. tostring(it.name) .. " in bags to vendor.", "warning")
 			notifyOrderFlow()
 			return false, "not_in_bags"
 		end
@@ -12150,9 +12235,8 @@ do
 		end
 		if soldSlots <= 0 then
 			if skippedOversize then
-				orderFlow.notice = string.format("Split %s stack (%dx > %d to sell) before vendoring.",
-					tostring(it.name), minOversizeCnt or 0, leftToSell)
-				orderFlow.noticeKind = "warning"
+				setSellNotice(string.format("Split %s stack (%dx > %d to sell) before vendoring.",
+					tostring(it.name), minOversizeCnt or 0, leftToSell), "warning")
 				notifyOrderFlow()
 				return false, "split_needed"
 			end
@@ -12175,10 +12259,12 @@ do
 		else
 			sl.pendingVendorSell = { { itemIndex = idx, itemID = it.itemID, beforeBags = beforeBags, expectedQty = soldEst, ts = nowSellMono() } }
 		end
-		orderFlow.notice = skippedOversize
-			and string.format("Sold %dx %s to vendor (split remaining %dx stack to finish).", math.min(soldEst, beforeBags), tostring(it.name), minOversizeCnt or 0)
-			or string.format("Sold %dx %s to vendor.", math.min(soldEst, beforeBags), tostring(it.name))
-		orderFlow.noticeKind = skippedOversize and "warning" or "positive"
+		setSellNotice(
+			skippedOversize
+				and string.format("Sold %dx %s to vendor (split remaining %dx stack to finish).", math.min(soldEst, beforeBags), tostring(it.name), minOversizeCnt or 0)
+				or string.format("Sold %dx %s to vendor.", math.min(soldEst, beforeBags), tostring(it.name)),
+			skippedOversize and "warning" or "positive"
+		)
 		notifyOrderFlow()
 		return true
 	end
@@ -12259,12 +12345,11 @@ do
 		if itemsSold > 0 then
 			selectNextPendingSellInternal(1, "vendor")
 			local suffix = (skippedOversizeItems > 0) and string.format(" (%d item(s) need stack split)", skippedOversizeItems) or ""
-			orderFlow.notice = string.format("Sold %d vendor item(s) (%d stack(s))%s.", itemsSold, totalSlots, suffix)
-			orderFlow.noticeKind = (skippedOversizeItems > 0) and "warning" or "positive"
+			setSellNotice(string.format("Sold %d vendor item(s) (%d stack(s))%s.", itemsSold, totalSlots, suffix),
+				(skippedOversizeItems > 0) and "warning" or "positive")
 			notifyOrderFlow()
 		elseif skippedOversizeItems > 0 then
-			orderFlow.notice = "Split oversized bag stack(s) before vendoring partial quantities."
-			orderFlow.noticeKind = "warning"
+			setSellNotice("Split oversized bag stack(s) before vendoring partial quantities.", "warning")
 			notifyOrderFlow()
 		end
 		return itemsSold
@@ -12384,24 +12469,58 @@ do
 		local postedQty = math.max(1, math.floor(p.qty or 1))
 		local stayOnItem = false
 		if it then
-			it.soldQty = math.min(it.totalQty or ((it.soldQty or 0) + postedQty), (it.soldQty or 0) + postedQty)
-			it.remaining = math.max(0, (it.totalQty or 0) - it.soldQty)
-			it.inBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink) or 0
+			local liveBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink) or 0
 			it.customPrice = nil
 			it.bidPrice = 0
 			sl.totalEarnedCopper = (sl.totalEarnedCopper or 0) + (postedQty * (p.unitPrice or 0))
-			if it.remaining <= 0 then
-				it.status = "done"
-				it.postQty = 0
-				it.customQty = false
-			else
-				local newLimit = OrderFlow.GetSellPostLimit(it)
-				if newLimit > 0 then
-					it.postQty = math.min(math.max(1, it.postQty or 1), it.remaining, newLimit)
-					stayOnItem = true
+			if p.beforeBags ~= nil then
+				it.soldQty = (it.soldQty or 0) + postedQty
+				local rawTotalBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, true) or 0
+				local unlockedBags = liveBags
+				local bagLagged = (rawTotalBags >= p.beforeBags)
+				local remainingBags = bagLagged and math.max(0, rawTotalBags - postedQty) or rawTotalBags
+				it.inBags = remainingBags
+				it._bagLagCap = ((bagLagged or unlockedBags < remainingBags) and remainingBags > 0) and remainingBags or nil
+				if remainingBags > 0 then
+					it.remaining = math.max(math.max(0, (it.totalQty or 0) - it.soldQty), remainingBags)
+					it.totalQty = math.max(it.totalQty or 0, it.soldQty + it.remaining)
+					local newLimit = OrderFlow.GetSellPostLimit(it)
+					local effectiveLimit = (newLimit > 0) and math.min(newLimit, remainingBags) or remainingBags
+					it.postQty = math.min(math.max(1, postedQty), it.remaining, effectiveLimit)
+					if it.status == "done" or it.status == "skipped" then
+						it.status = "pending"
+					end
+					local hasOther = sl.postAllActive and OrderFlow.HasOtherPendingSellItem(p.itemIndex)
+					stayOnItem = not hasOther
 				else
+					it.totalQty = math.max(it.totalQty or 0, it.soldQty)
+					it.remaining = 0
+					it.inBags = 0
+					it._bagLagCap = nil
+					it.status = "done"
 					it.postQty = 0
 					it.customQty = false
+					stayOnItem = false
+				end
+			else
+				it.soldQty = math.min(it.totalQty or ((it.soldQty or 0) + postedQty), (it.soldQty or 0) + postedQty)
+				it.remaining = math.max(0, (it.totalQty or 0) - it.soldQty)
+				it.inBags = liveBags
+				it._bagLagCap = nil
+				if it.remaining <= 0 then
+					it.status = "done"
+					it.postQty = 0
+					it.customQty = false
+					stayOnItem = false
+				else
+					local newLimit = OrderFlow.GetSellPostLimit(it)
+					if newLimit > 0 then
+						it.postQty = math.min(math.max(1, it.postQty or 1), it.remaining, newLimit)
+						stayOnItem = true
+					else
+						it.postQty = 0
+						it.customQty = false
+					end
 				end
 			end
 		end
@@ -12438,14 +12557,13 @@ do
 		if ns.AHSellTab and type(ns.AHSellTab.MarkBagsDirty) == "function" then
 			ns.AHSellTab.MarkBagsDirty()
 		end
-		orderFlow.notice = OrderFlow.FormatAuctionPostedMessage({
+		setSellNotice(OrderFlow.FormatAuctionPostedMessage({
 			name = p.name,
 			itemLink = p.name,
 			quantity = postedQty,
 			buyoutAmount = p.buyout or 0,
 			bidAmount = p.startBid or 0,
-		})
-		orderFlow.noticeKind = "positive"
+		}), "positive")
 		notifyOrderFlow()
 		return true
 	end
@@ -13387,6 +13505,9 @@ do
 			end
 			return false
 		elseif event == "COMMODITY_PURCHASE_SUCCEEDED" then
+			if ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner() == "sniper" then
+				return false
+			end
 			local d = ah.directBuy
 			local ext = ah.pendingExternal
 			ah.pendingExternal = nil
@@ -13419,6 +13540,9 @@ do
 			completePurchasedItem(ah, matchedIdx, ext.quantity, ext.verifiedTotal)
 			return false
 		elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
+			if ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner() == "sniper" then
+				return false
+			end
 			local aid = safeNumber(arg1)
 			local d = ah.directBuy
 			local extBid = ah.pendingExternalBid
@@ -13466,7 +13590,8 @@ do
 				return false
 			end
 			local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
-			if chOwner == "ah_seller" or chOwner == "ah_sell" or chOwner == "ah_undercut" then
+			if chOwner == "ah_seller" or chOwner == "ah_sell" or chOwner == "ah_undercut" or chOwner == "sniper"
+				or (bagScan.job and bagScan.job.sniperKind == "check") then
 				return false
 			end
 			if orderFlow.active and C_AuctionHouse and C_AuctionHouse.GetNumCommoditySearchResults and C_AuctionHouse.GetCommoditySearchResultInfo then
@@ -13562,7 +13687,8 @@ do
 				return false
 			end
 			local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
-			if chOwner == "ah_seller" or chOwner == "ah_sell" or chOwner == "ah_undercut" then
+			if chOwner == "ah_seller" or chOwner == "ah_sell" or chOwner == "ah_undercut" or chOwner == "sniper"
+				or (bagScan.job and bagScan.job.sniperKind == "check") then
 				return false
 			end
 			if orderFlow.active and C_AuctionHouse and C_AuctionHouse.GetNumItemSearchResults and C_AuctionHouse.GetItemSearchResultInfo then
@@ -13673,8 +13799,7 @@ do
 				p.serial = serial
 				p.startedAt = nowSellMono()
 				armSellPostWatchdog(serial, "Auction multisell timed out.")
-				orderFlow.notice = string.format("Posting 0/%d %s...", p.multisellTotal, tostring(p.name or "item"))
-				orderFlow.noticeKind = "info"
+				setSellNotice(string.format("Posting 0/%d %s...", p.multisellTotal, tostring(p.name or "item")), "info")
 				notifyOrderFlow(true)
 			end
 			return false
@@ -13698,8 +13823,7 @@ do
 					p.serial = serial
 					p.startedAt = nowSellMono()
 					armSellPostWatchdog(serial, "Auction multisell timed out.")
-					orderFlow.notice = string.format("Posting %d/%d %s...", created, total, tostring(p.name or "item"))
-					orderFlow.noticeKind = "info"
+					setSellNotice(string.format("Posting %d/%d %s...", created, total, tostring(p.name or "item")), "info")
 					notifyOrderFlow(true)
 				end
 			end
@@ -13733,12 +13857,10 @@ do
 					ns.AHChannel.Release("orderflow_sell")
 				end
 				if applied > 0 then
-					orderFlow.notice = string.format("Multisell stopped after %d/%d %s posted.",
-						applied, math.floor(p.qty or applied), tostring(p.name or "item"))
-					orderFlow.noticeKind = "warning"
+					setSellNotice(string.format("Multisell stopped after %d/%d %s posted.",
+						applied, math.floor(p.qty or applied), tostring(p.name or "item")), "warning")
 				else
-					orderFlow.notice = "Multisell auction failed."
-					orderFlow.noticeKind = "danger"
+					setSellNotice("Multisell auction failed.", "danger")
 				end
 				notifyOrderFlow()
 			end
@@ -13769,8 +13891,7 @@ do
 					if sl.pendingSearch == nil and ns.AHChannel and ns.AHChannel.Release then
 						ns.AHChannel.Release("orderflow_sell")
 					end
-					orderFlow.notice = msg
-					orderFlow.noticeKind = "danger"
+					setSellNotice(msg, "danger")
 					notifyOrderFlow()
 				end
 			end
@@ -13785,8 +13906,7 @@ do
 			if sl and sl.pendingPost and (sl.pendingPost.state == "posting" or sl.pendingPost.state == "confirming") then
 				sl.pendingPost = nil
 				sl.postAllActive = false
-				orderFlow.notice = "AH throttled - please click again."
-				orderFlow.noticeKind = "warning"
+				setSellNotice("AH throttled - please click again.", "warning")
 				changed = true
 			end
 			if sl and sl.pendingSearch then
@@ -13876,6 +13996,12 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 			if AuctionHouseFrame and AuctionHouseFrame:IsShown() and AuctionHouseFrame.SearchBar == b then
 				sendWantedWhenReady(app.wanted, b)
 			end
+		end
+		if bagScan.onReady and bagScan.job and bagScan.job.sniperKind == "check" then
+			local cfn = bagScan.onReady
+			bagScan.onReady = nil
+			cfn()
+			return true
 		end
 		if marketScan.onReady then
 			local mfn = marketScan.onReady

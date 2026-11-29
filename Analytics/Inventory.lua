@@ -1507,10 +1507,10 @@ do
             local recentBySig = {}
             store.IterDays(fromDay, toDay, function(day, dayRows)
                 for idx, r in ipairs(dayRows or {}) do
-                    if type(r) == "table" and r.type ~= "ADJUST" and (r.econ == econ or charEconomy(r.char) == econ) and (tonumber(r.itemID) or 0) > 0 then
+                    if type(r) == "table" and r.type ~= "ADJUST" and r.type ~= "MAIL_ITEM" and (r.econ == econ or charEconomy(r.char) == econ) and (tonumber(r.itemID) or 0) > 0 then
                         local e = r.extra or {}
                         local cp = tostring(e.buyer or e.seller or e.counterparty or "")
-                        local sig = table.concat({ tostring(r.char), tostring(r.type), tostring(r.itemID), tostring(r.qty), tostring(r.total), cp }, "|")
+                        local sig = table.concat({ tostring(r.char), tostring(r.type), tostring(r.itemID), tostring(r.qty), tostring(r.total), cp, tostring(e.direction or ""), tostring(e.serviceRole or "") }, "|")
                         local prev = recentBySig[sig]
                         local rTime = tonumber(r.time) or 0
                         if prev and math.abs(rTime - prev.time) <= 10 then

@@ -337,6 +337,11 @@ local function ledgerTypeBadge(r)
         return "|cff" .. purple .. lbl .. "|r"
     elseif r.type == "DISENCHANT_RECEIVE" then
         return "|cff" .. pal.hexGreen .. "+ " .. lbl .. "|r"
+    elseif r.type == "MAIL_ITEM" then
+        if r.extra and r.extra.direction == "in" then
+            return "|cff" .. pal.hexGreen .. "+ " .. lbl .. "|r"
+        end
+        return "|cff" .. pal.hexMuted .. "- " .. lbl .. "|r"
     end
     local t = r.total
     local isPos = (type(t) == "number" and t > 0) or r.type == "AH_SELL" or r.type == "VENDOR_SELL" or r.type == "COD_SELL" or r.type == "TRADE_SELL" or r.type == "LOOT" or r.type == "QUEST_MONEY" or r.type == "POUCH_MONEY" or r.type == "GUILD_WITHDRAW" or r.type == "AH_OUTBID"
@@ -364,19 +369,32 @@ local function renderLedgerTotal(r)
     elseif r.type == "DISENCHANT_RECEIVE" then
         local basis = (r.extra and r.extra.allocBasis ~= nil) and tonumber(r.extra.allocBasis) or 0
         return "|cff" .. pal.hexMuted .. "Cost|r " .. money(basis, false)
+    elseif r.type == "MAIL_ITEM" then
+        local mailCogs = tonumber(r.cogs) or 0
+        if mailCogs > 0 then
+            return "|cff" .. pal.hexMuted .. "Cost|r " .. money(mailCogs, false)
+        end
+        return "|cff" .. pal.hexMuted .. "Custody|r"
+    elseif r.type == "CRAFT" and r.extra and r.extra.serviceGroup and r.extra.serviceGroup ~= "" then
+        return "|cff" .. pal.hexMuted .. "Cost|r " .. money(r.cogs or 0, false)
     end
     return money(r.total, true)
 end
 
 local function renderLedgerWhere(r)
     local w = r.where or ""
+    local out = w ~= "" and w or "-"
     local deOrigin = r.extra and r.extra.deOrigin
     if type(deOrigin) == "table" and type(deOrigin.srcName) == "string" and deOrigin.srcName ~= "" then
         local pal = getPalette()
         local tag = "|cff" .. pal.hexMuted .. "via DE: " .. deOrigin.srcName .. "|r"
-        return (w ~= "" and (w .. " ") or "") .. tag
+        out = (w ~= "" and (w .. " ") or "") .. tag
     end
-    return w ~= "" and w or "-"
+    if r.extra and r.extra.serviceGroup and r.extra.serviceGroup ~= "" then
+        local pal = getPalette()
+        out = out .. " |cff" .. pal.hexBlue .. "[Service]|r"
+    end
+    return out
 end
 
 local TOP_COLS = {
@@ -503,6 +521,7 @@ function UI.Filters()
     elseif preset == "expired" then types = { AH_EXPIRE=true }
     elseif preset == "cancelled" then types = { AH_CANCEL=true }
     elseif preset == "expiredCancelled" then types = { AH_EXPIRE=true, AH_CANCEL=true }
+    elseif preset == "services" then types = nil
     elseif preset == "other" then types = { OTHER_INCOME=true, OTHER_EXPENSE=true, REPAIR=true, POSTAGE=true,
         MONEY_TRANSFER=true, QUEST_MONEY=true, POUCH_MONEY=true, MONEY_LOOT=true,
         TRAINER_FEE=true, GUILD_DEPOSIT=true, GUILD_WITHDRAW=true, AH_OUTBID=true } end
@@ -1045,6 +1064,8 @@ local function createTable(parent, y, key, cols, bottom, auxiliary, transparentC
                     refresh()
                 elseif r and isHistory then
                     if button == "RightButton" and IsShiftKeyDown and IsShiftKeyDown() then UI.ShowCorrection(r) end
+                elseif r and button == "RightButton" and tableUI.tabKey == "an_ledger" and IsShiftKeyDown and IsShiftKeyDown() then
+                    UI.pendingCorrection = r; UI.ShowCorrection(r)
                 elseif r and r.itemID and (tableUI.tabKey == "an_items" or tableUI.tabKey == "an_ledger") then
                     UI.OpenItemRow(r,tableUI.tabKey,button)
                 elseif r and r.itemID then
@@ -1447,6 +1468,7 @@ local LEDGER_PRESET_NAMES = {
     expired = "Expired",
     cancelled = "Cancelled",
     expiredCancelled = "Expired / Cancelled",
+    services = "Services",
 }
 
 local function stylePillToggle(btn, active, pal)
@@ -1814,11 +1836,25 @@ local function ensureView(tab)
         view.rarity = action(view.toolbar, "Rarity", 8, -31, function() UI.ShowRarityPicker(view.rarity) end, 54)
         view.chars = action(view.toolbar, "Characters", 8, -31, function() UI.ShowCharPicker(view.chars) end, 80)
         view.preset = action(view.toolbar, "Preset: All", 8, -31, function()
-            local modes={"all","sales","purchases","craft","trade","loot","other","expired","cancelled","expiredCancelled"}; local current=db().anLedgerPreset or "all"
+            local modes={"all","sales","purchases","craft","trade","loot","other","expired","cancelled","expiredCancelled","services"}; local current=db().anLedgerPreset or "all"
             for i,key in ipairs(modes) do if key==current then db().anLedgerPreset=modes[i%#modes+1]; break end end
-            db().anType="all"; db().anLedgerOffset=0; refresh()
+            db().anType="all"; db().anLedgerOffset=0
+            view.preset:SetText("Preset: " .. (LEDGER_PRESET_NAMES[db().anLedgerPreset or "all"] or "All"))
+            if view.servicesBtn then stylePillToggle(view.servicesBtn, db().anLedgerPreset == "services", getPalette()) end
+            refresh()
         end, 126)
-        local ledgerRow2 = { view.prev, view.next, view.group, view.csv, view.settings, view.prof, view.rarity, view.chars, view.preset }
+        view.servicesBtn = action(view.toolbar, "Services", 8, -31, function()
+            db().anLedgerPreset = (db().anLedgerPreset == "services") and "all" or "services"
+            db().anType = "all"
+            db().anLedgerOffset = 0
+            view.preset:SetText("Preset: " .. (LEDGER_PRESET_NAMES[db().anLedgerPreset or "all"] or "All"))
+            stylePillToggle(view.servicesBtn, db().anLedgerPreset == "services", getPalette())
+            refresh()
+        end, 68)
+        view.pendingServicesBtn = action(view.toolbar, "Pending Services (0)", 8, -31, function()
+            UI.ShowPendingServices()
+        end, 136)
+        local ledgerRow2 = { view.prev, view.next, view.group, view.csv, view.settings, view.prof, view.rarity, view.chars, view.preset, view.servicesBtn, view.pendingServicesBtn }
         for i, b in ipairs(ledgerRow2) do
             b:ClearAllPoints()
             if i == 1 then
@@ -2005,6 +2041,32 @@ function UI.ShowCorrection(row)
     end, 72)
     UI.correctionConfirm:SetEnabled(not grouped)
     UI.correctionCancel = action(box, "Cancel", 380, -200, function() box:Hide() end, 60)
+    UI.correctionCancel:SetEnabled(true)
+    UI.correctionUnlinkService = nil
+    UI.correctionLinkService = nil
+    if not grouped then
+        local svcGroup = row.extra and row.extra.serviceGroup
+        if svcGroup and svcGroup ~= "" then
+            UI.correctionUnlinkService = action(box, "Unlink Service", 160, -200, function()
+                if ns.Store and ns.Store.UnlinkServiceGroup then
+                    local res = ns.Store.UnlinkServiceGroup(svcGroup)
+                    if res and res.ok == false then
+                        box.edit:SetText(tostring(res.err or "Unlink failed"))
+                        return
+                    end
+                    box:Hide()
+                    refresh()
+                end
+            end, 128)
+            UI.correctionUnlinkService:SetEnabled(true)
+        else
+            UI.correctionLinkService = action(box, "Link as Service", 160, -200, function()
+                box:Hide()
+                if UI.ShowManualServiceLink then UI.ShowManualServiceLink(row) end
+            end, 128)
+            UI.correctionLinkService:SetEnabled(true)
+        end
+    end
 end
 
 local function openPooledDropDown(owner, options, currentKey, onPick, minWidth, ddOpts, forceOpen)
@@ -2627,6 +2689,20 @@ function UI.ApplyTheme()
         setTextColor(UI.modal.title, pal.text)
     end
     if UI.ApplyPortfolioAuditTheme then UI.ApplyPortfolioAuditTheme(pal) end
+    if UI.ApplyServiceModalsTheme then UI.ApplyServiceModalsTheme(pal) end
+    local ledView = UI.views.an_ledger
+    if ledView then
+        local activePreset = db().anLedgerPreset or "all"
+        for _, b in ipairs(ledView.presetBtns or {}) do
+            stylePillToggle(b, b._presetKey == activePreset, pal)
+        end
+        if ledView.servicesBtn then
+            stylePillToggle(ledView.servicesBtn, activePreset == "services", pal)
+        end
+        if ledView.pendingServicesBtn then
+            stylePillToggle(ledView.pendingServicesBtn, ledView.pendingServicesBtn._hasPending == true, pal)
+        end
+    end
     if UI._charPickerMenu then
         applySurface(UI._charPickerMenu, "glass_r12", pal.cardBg, pal.borderStrong)
         if UI._charPickerMenu._titleFs then setTextColor(UI._charPickerMenu._titleFs, pal.text) end
@@ -2923,6 +2999,15 @@ function UI.Refresh(tab, container, status)
                 stylePillToggle(b, b._presetKey == presetKey, pal)
             end
         end
+        local pending = (ns.Model and ns.Model.FindPendingServices) and ns.Model.FindPendingServices() or {}
+        if view.servicesBtn then
+            stylePillToggle(view.servicesBtn, presetKey == "services", pal)
+        end
+        if view.pendingServicesBtn then
+            view.pendingServicesBtn._hasPending = (#pending > 0)
+            view.pendingServicesBtn:SetText("Pending Services (" .. tostring(#pending) .. ")")
+            stylePillToggle(view.pendingServicesBtn, #pending > 0, pal)
+        end
         local goldHex = (pal.mode == "light") and "9a6700" or "ffd100"
         if presetKey == "sales" then
             view.footer:SetText("|cff" .. goldHex .. num(totals.qty) .. "|r Items Sold:  " .. money(inflow))
@@ -2933,6 +3018,9 @@ function UI.Refresh(tab, container, status)
         elseif presetKey == "trade" then
             view.footer:SetText("Trades: |cff" .. goldHex .. num(data.totalMatched) .. "|r  ·  Qty: " .. num(totals.qty) ..
                 "  ·  Inflow: " .. money(inflow, true) .. "  ·  Outflow: " .. money(-outflow, true) .. "  ·  Net: " .. money(netFlow, true))
+        elseif presetKey == "services" then
+            view.footer:SetText("Services: |cff" .. goldHex .. num(data.totalMatched) .. "|r  |  Fees: " .. money(inflow) ..
+                "  |  Costs: " .. money(totals.cogs or 0) .. "  |  Profit: " .. money(realized, true) .. "  |  Net: " .. money(netFlow, true))
         elseif presetKey == "loot" then
             view.footer:SetText("|cff" .. goldHex .. num(totals.qty) .. "|r Items Looted / Gathered")
         elseif presetKey == "expired" then
@@ -3281,6 +3369,595 @@ do
         renderAuditResult(box, report, nil)
         box:Show()
         return box, report
+    end
+end
+
+-- Pending Services & Manual Service Link Modals (scoped to consume 0 top-level locals)
+do
+    local ROLE_ORDER = { "mat_in", "craft", "output_out", "fee" }
+    local ROLE_LABELS = {
+        mat_in = "Mat In",
+        craft = "Craft",
+        output_out = "Output",
+        fee = "Fee",
+    }
+
+    local function inferServiceRole(r)
+        if type(r) ~= "table" then return "mat_in" end
+        local explicit = r.role or r.serviceRole or (r.extra and r.extra.serviceRole)
+        if explicit and ROLE_LABELS[explicit] then return explicit end
+        local typ = r.type
+        if typ == "CRAFT" then
+            return "craft"
+        elseif typ == "MONEY_TRANSFER" then
+            return "fee"
+        elseif typ == "MAIL_ITEM" then
+            if r.extra and r.extra.direction == "in" then return "mat_in" end
+            return "output_out"
+        elseif typ == "COD_SELL" then
+            return ((tonumber(r.itemID) or 0) > 0) and "output_out" or "fee"
+        elseif typ == "TRADE_BUY" or typ == "AH_BUY" or typ == "VENDOR_BUY" or typ == "COD_BUY" or typ == "VENDOR_BUYBACK" then
+            return "mat_in"
+        elseif typ == "TRADE_SELL" or typ == "AH_SELL" or typ == "VENDOR_SELL" then
+            return "output_out"
+        end
+        return ((tonumber(r.total) or 0) > 0) and "fee" or "mat_in"
+    end
+
+    local function resolveEventID(obj)
+        if type(obj) ~= "table" then return nil end
+        local eid = obj.eid or (obj.extra and obj.extra.eid)
+        if eid and eid ~= "" then return tostring(eid) end
+        if obj.row and type(obj.row) == "table" then
+            local reid = obj.row.eid or (obj.row.extra and obj.row.extra.eid)
+            if reid and reid ~= "" then return tostring(reid) end
+            if ns.Store and ns.Store.EventID then
+                local computed = ns.Store.EventID(obj.row)
+                if computed and computed ~= "" then return tostring(computed) end
+            end
+        end
+        if ns.Store and ns.Store.EventID and obj.type then
+            local computed = ns.Store.EventID(obj)
+            if computed and computed ~= "" then return tostring(computed) end
+        end
+        return nil
+    end
+
+    local function extractCandidateEntries(cand)
+        if type(cand) ~= "table" then return {}, "" end
+        local entries, seen, eids = {}, {}, {}
+        local roleMap = cand.roles or cand.roleByEid or {}
+        local sourceList = nil
+        for _, k in ipairs({ "entries", "legs", "members", "rows" }) do
+            if type(cand[k]) == "table" and #cand[k] > 0 then
+                sourceList = cand[k]
+                break
+            end
+        end
+        for _, itemObj in ipairs(sourceList or {}) do
+            local eid = resolveEventID(itemObj)
+            if eid and not seen[eid] then
+                seen[eid] = true
+                local rowRef = itemObj.row or itemObj
+                local role = itemObj.role or itemObj.serviceRole or roleMap[eid] or inferServiceRole(rowRef)
+                if not ROLE_LABELS[role] then role = inferServiceRole(rowRef) end
+                entries[#entries + 1] = { eid = eid, role = role }
+                eids[#eids + 1] = eid
+            end
+        end
+        local sig = cand.sig
+        if type(sig) ~= "string" or sig == "" then
+            table.sort(eids)
+            sig = table.concat(eids, ",")
+        end
+        return entries, sig
+    end
+
+    local function rowItemLabel(r)
+        if type(r) ~= "table" then return nil end
+        local extra = r.extra or {}
+        if type(extra.serviceSpell) == "string" and extra.serviceSpell ~= "" then
+            return extra.serviceSpell
+        end
+        local id = tonumber(r.itemID) or 0
+        local nm = r.itemName or r.name or (id > 0 and ns.Model and ns.Model.ItemName and ns.Model.ItemName(id)) or (id > 0 and ("Item #" .. tostring(id))) or nil
+        if nm and nm ~= "" then
+            local q = tonumber(r.qty) or 0
+            return q > 1 and (tostring(nm) .. " x" .. tostring(q)) or tostring(nm)
+        end
+        return nil
+    end
+
+    local function formatCandidateSummary(cand, entries)
+        if type(cand.summary) == "string" and cand.summary ~= "" then return cand.summary end
+        if type(cand.description) == "string" and cand.description ~= "" then return cand.description end
+        local list = cand.legs or cand.rows or cand.entries or cand.members or {}
+        local mats, crafts, outs = {}, {}, {}
+        for _, leg in ipairs(list) do
+            local r = leg.row or leg
+            local role = leg.role or leg.serviceRole or inferServiceRole(r)
+            local lbl = rowItemLabel(r)
+            if lbl then
+                if role == "mat_in" and #mats < 2 then mats[#mats + 1] = lbl
+                elseif role == "craft" and #crafts < 2 then crafts[#crafts + 1] = lbl
+                elseif role == "output_out" and #outs < 2 then outs[#outs + 1] = lbl end
+            end
+        end
+        local parts = {}
+        if #mats > 0 then parts[#parts + 1] = "In: " .. table.concat(mats, ", ") end
+        if #crafts > 0 then parts[#crafts + 1] = "Craft: " .. table.concat(crafts, ", ") end
+        if #outs > 0 then parts[#parts + 1] = "Out: " .. table.concat(outs, ", ") end
+        if #parts > 0 then return table.concat(parts, " -> ") end
+        return tostring(#(entries or {})) .. " service legs"
+    end
+
+    local function makeModalButton(parent, label, width, onClick)
+        local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+        b:SetSize(width or 84, 22)
+        b:SetText(label)
+        b:SetScript("OnClick", onClick)
+        UI._actionButtons[#UI._actionButtons + 1] = b
+        styleActionButton(b, getPalette())
+        return b
+    end
+
+    local function paintPendingModal(box, pal)
+        if not box then return end
+        pal = pal or getPalette()
+        applySurface(box, "glass_r16", pal.cardBg, pal.borderStrong)
+        if box.title then setTextColor(box.title, pal.text) end
+        if box.statusFs then setTextColor(box.statusFs, pal.textSecondary) end
+        if box.listCard then applySurface(box.listCard, "glass_r10", pal.cardAltBg or pal.cardBg, pal.border) end
+        if box.emptyFs then setTextColor(box.emptyFs, pal.textMuted) end
+        for _, rf in ipairs(box._rowPool or {}) do
+            applySurface(rf, "glass_r8", pal.cardBg, pal.border)
+            if rf.titleFs then setTextColor(rf.titleFs, pal.text) end
+            if rf.metricsFs then setTextColor(rf.metricsFs, pal.textSecondary) end
+            if rf.confirmBtn then styleActionButton(rf.confirmBtn, pal) end
+            if rf.dismissBtn then styleActionButton(rf.dismissBtn, pal) end
+        end
+    end
+
+    local renderPendingModal
+
+    local function ensurePendingRow(box, index)
+        box._rowPool = box._rowPool or {}
+        local rf = box._rowPool[index]
+        if rf then return rf end
+        local pal = getPalette()
+        rf = CreateFrame("Frame", nil, box.scrollChild or box.listCard)
+        rf:SetHeight(48)
+        applySurface(rf, "glass_r8", pal.cardBg, pal.border)
+
+        rf.titleFs = rf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        rf.titleFs:SetPoint("TOPLEFT", 10, -7)
+        rf.titleFs:SetWidth(450)
+        rf.titleFs:SetJustifyH("LEFT")
+        rf.titleFs:SetWordWrap(false)
+        applyFont(rf.titleFs, 12, "semibold")
+        setTextColor(rf.titleFs, pal.text)
+        rf.counterpartyFs = rf.titleFs
+
+        rf.metricsFs = rf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        rf.metricsFs:SetPoint("BOTTOMLEFT", 10, 7)
+        rf.metricsFs:SetWidth(450)
+        rf.metricsFs:SetJustifyH("LEFT")
+        rf.metricsFs:SetWordWrap(false)
+        applyFont(rf.metricsFs, 11, "regular")
+        setTextColor(rf.metricsFs, pal.textSecondary)
+
+        rf.dismissBtn = makeModalButton(rf, "Dismiss", 74, function()
+            local sig = rf.sig
+            if sig and sig ~= "" and ns.Store and ns.Store.DismissServiceCandidate then
+                ns.Store.DismissServiceCandidate(sig)
+            end
+            local rem = (ns.Model and ns.Model.FindPendingServices) and ns.Model.FindPendingServices() or {}
+            renderPendingModal(box, rem)
+            refresh()
+        end)
+        rf.dismissBtn:SetPoint("RIGHT", rf, "RIGHT", -8, 0)
+        rf.dismiss = rf.dismissBtn
+
+        rf.confirmBtn = makeModalButton(rf, "Confirm Service", 114, function()
+            local entries = rf.entries or {}
+            if #entries == 0 or not (ns.Store and ns.Store.LinkServiceGroup) then return end
+            local res = ns.Store.LinkServiceGroup(entries)
+            if res and res.ok == false then
+                box.statusFs:SetText("|cff" .. getPalette().hexRed .. tostring(res.err or "Failed to link service") .. "|r")
+                return
+            end
+            local rem = (ns.Model and ns.Model.FindPendingServices) and ns.Model.FindPendingServices() or {}
+            renderPendingModal(box, rem)
+            if #rem == 0 then box:Hide() end
+            refresh()
+        end)
+        rf.confirmBtn:SetPoint("RIGHT", rf.dismissBtn, "LEFT", -6, 0)
+        rf.confirm = rf.confirmBtn
+
+        box._rowPool[index] = rf
+        return rf
+    end
+
+    renderPendingModal = function(box, candidates)
+        local pal = getPalette()
+        candidates = type(candidates) == "table" and candidates or {}
+        box._candidates = candidates
+        box.rows = {}
+        local rowStep = 52
+        for i, cand in ipairs(candidates) do
+            local rf = ensurePendingRow(box, i)
+            local entries, sig = extractCandidateEntries(cand)
+            local cp = cand.counterparty or cand.customer or cand.partner or cand.normCp or "Customer"
+            local summary = formatCandidateSummary(cand, entries)
+            local feeVal = tonumber(cand.feeCopper) or tonumber(cand.fee) or 0
+            local cogsVal = tonumber(cand.ownCogsCopper) or tonumber(cand.ownCogs) or tonumber(cand.cogs) or 0
+            local netVal = cand.netProfitCopper ~= nil and tonumber(cand.netProfitCopper)
+                or (cand.netProfit ~= nil and tonumber(cand.netProfit) or (cand.profit ~= nil and tonumber(cand.profit) or (feeVal - cogsVal)))
+
+            rf.candidate = cand
+            rf.data = cand
+            rf.entries = entries
+            rf.sig = sig
+            rf:ClearAllPoints()
+            rf:SetPoint("TOPLEFT", box.scrollChild, "TOPLEFT", 4, -(i - 1) * rowStep - 4)
+            rf:SetWidth(654)
+            applySurface(rf, "glass_r8", pal.cardBg, pal.border)
+            rf.titleFs:SetText("|cff" .. pal.hexBlue .. tostring(cp) .. "|r  |cff" .. pal.hexMuted .. "|r " .. tostring(summary))
+            rf.metricsFs:SetText("Fee: " .. money(feeVal) .. "  |  Own COGS: " .. money(cogsVal) .. "  |  Net Profit: " .. money(netVal, true))
+            rf.confirmBtn:SetEnabled(#entries > 0)
+            rf.dismissBtn:SetEnabled(sig ~= "")
+            rf:Show()
+            box.rows[i] = rf
+        end
+        for i = #candidates + 1, #(box._rowPool or {}) do
+            box._rowPool[i]:Hide()
+        end
+        if box.scrollChild then
+            box.scrollChild:SetHeight(math.max(280, #candidates * rowStep + 8))
+        end
+        if #candidates == 0 then
+            box.statusFs:SetText("0 pending service candidates in the last 14 days.")
+            box.emptyFs:SetText("No pending player services detected.")
+            box.emptyFs:Show()
+        else
+            box.statusFs:SetText(tostring(#candidates) .. (#candidates == 1 and " pending service candidate ready for review." or " pending service candidates ready for review."))
+            box.emptyFs:Hide()
+        end
+        if box.confirmAllBtn then
+            box.confirmAllBtn:SetEnabled(#candidates > 0)
+        end
+        local ledView = UI.views.an_ledger
+        if ledView and ledView.pendingServicesBtn then
+            ledView.pendingServicesBtn._hasPending = (#candidates > 0)
+            ledView.pendingServicesBtn:SetText("Pending Services (" .. tostring(#candidates) .. ")")
+            stylePillToggle(ledView.pendingServicesBtn, #candidates > 0, pal)
+        end
+    end
+
+    function UI.ShowPendingServices()
+        local pal = getPalette()
+        local box = UI.pendingServiceModal
+        if not box then
+            box = CreateFrame("Frame", nil, UI.content or _G.UIParent, "BackdropTemplate")
+            UI.pendingServiceModal = box
+            box:SetFrameStrata("DIALOG")
+            box:SetSize(720, 420)
+            box:SetPoint("CENTER")
+            box.title = text(box, "Pending Services", -14, 14)
+            box.statusFs = text(box, "", -36, 11, true)
+            box.statusFs:SetWidth(688); box.statusFs:SetJustifyH("LEFT")
+
+            local card = CreateFrame("Frame", nil, box)
+            card:SetPoint("TOPLEFT", 14, -58)
+            card:SetPoint("BOTTOMRIGHT", -14, 48)
+            box.listCard = card
+
+            local scroll = CreateFrame("ScrollFrame", nil, card, "UIPanelScrollFrameTemplate")
+            scroll:SetPoint("TOPLEFT", 6, -6)
+            scroll:SetPoint("BOTTOMRIGHT", -24, 6)
+            box.scroll = scroll
+
+            local scrollChild = CreateFrame("Frame", nil, scroll)
+            scrollChild:SetSize(662, 280)
+            if scroll.SetScrollChild then scroll:SetScrollChild(scrollChild) end
+            box.scrollChild = scrollChild
+
+            local emptyFs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            emptyFs:SetPoint("CENTER", card, "CENTER", 0, 0)
+            emptyFs:SetWidth(480)
+            emptyFs:SetJustifyH("CENTER")
+            applyFont(emptyFs, 12, "regular")
+            setTextColor(emptyFs, pal.textMuted)
+            emptyFs:Hide()
+            box.emptyFs = emptyFs
+
+            box.rows = {}
+            box._rowPool = {}
+
+            box.confirmAllBtn = action(box, "Confirm All", 14, -384, function()
+                if not (ns.Store and ns.Store.LinkServiceGroup) then return end
+                local list = (ns.Model and ns.Model.FindPendingServices) and ns.Model.FindPendingServices() or (box._candidates or {})
+                local lastErr = nil
+                for _, cand in ipairs(list) do
+                    local entries = extractCandidateEntries(cand)
+                    if #entries > 0 then
+                        local res = ns.Store.LinkServiceGroup(entries)
+                        if res and res.ok == false then lastErr = res.err end
+                    end
+                end
+                local rem = (ns.Model and ns.Model.FindPendingServices) and ns.Model.FindPendingServices() or {}
+                renderPendingModal(box, rem)
+                if lastErr then
+                    box.statusFs:SetText("|cff" .. getPalette().hexRed .. tostring(lastErr) .. "|r")
+                elseif #rem == 0 then
+                    box:Hide()
+                end
+                refresh()
+            end, 104)
+
+            box.closeBtn = action(box, "Close", 634, -384, function() box:Hide() end, 72)
+        end
+        paintPendingModal(box, pal)
+        local candidates = (ns.Model and ns.Model.FindPendingServices) and ns.Model.FindPendingServices() or {}
+        renderPendingModal(box, candidates)
+        box:Show()
+        return box, candidates
+    end
+
+    local function normalizeCp(name)
+        if ns.Model and ns.Model.NormalizeCounterparty then
+            return ns.Model.NormalizeCounterparty(name)
+        end
+        if type(name) ~= "string" then return "" end
+        local trimmed = name:match("^%s*(.-)%s*$") or ""
+        local short = trimmed:match("^([^%-]+)") or trimmed
+        return short:lower()
+    end
+
+    local function rowCounterparty(r)
+        if type(r) ~= "table" then return "" end
+        local e = r.extra or {}
+        return r.counterparty or e.counterparty or e.buyer or e.seller or ""
+    end
+
+    local function isEligibleManualRow(r)
+        if type(r) ~= "table" then return false end
+        local e = r.extra or {}
+        if e.serviceGroup and e.serviceGroup ~= "" then return false end
+        if e.internal == true then return false end
+        local t = r.type
+        return t == "TRADE_BUY" or t == "TRADE_SELL" or t == "MAIL_ITEM"
+            or t == "COD_SELL" or t == "CRAFT"
+            or (t == "MONEY_TRANSFER" and (r.where == "Trade" or r.where == "Mail"))
+    end
+
+    local function collectManualCandidates(seedRow)
+        local out, seen = {}, {}
+        local seedEid = resolveEventID(seedRow)
+        local seedChar = type(seedRow) == "table" and seedRow.char or nil
+        local seedCpNorm = normalizeCp(rowCounterparty(seedRow))
+
+        local function tryAdd(r, isSeed)
+            if type(r) ~= "table" then return end
+            local e = r.extra or {}
+            if not isSeed and e.serviceGroup and e.serviceGroup ~= "" then return end
+            local eid = resolveEventID(r)
+            if not eid or seen[eid] then return end
+            if not isSeed then
+                if seedChar and r.char and r.char ~= seedChar then return end
+                if not isEligibleManualRow(r) then return end
+                if seedCpNorm ~= "" and r.type ~= "CRAFT" then
+                    if normalizeCp(rowCounterparty(r)) ~= seedCpNorm then return end
+                end
+            end
+            seen[eid] = true
+            out[#out + 1] = { row = r, eid = eid, isSeed = isSeed == true }
+        end
+
+        if seedRow then tryAdd(seedRow, true) end
+
+        if ns.Store and ns.Store.IterDays and ns.Store.DayKey and ns.Store.Now then
+            local nowTs = tonumber(seedRow and seedRow.time) or ns.Store.Now()
+            local fromDay = ns.Store.DayKey(nowTs - 14 * 86400)
+            local toDay = ns.Store.DayKey(math.max(nowTs, ns.Store.Now()) + 86400)
+            ns.Store.IterDays(fromDay, toDay, function(_, list)
+                for _, r in ipairs(list or {}) do
+                    tryAdd(r, resolveEventID(r) == seedEid)
+                end
+            end, { desc = true })
+        end
+        for _, r in ipairs(UI.lastLedgerRows or {}) do
+            tryAdd(r, resolveEventID(r) == seedEid)
+        end
+
+        table.sort(out, function(a, b)
+            if a.isSeed ~= b.isSeed then return a.isSeed end
+            local ta = tonumber(a.row.time) or 0
+            local tb = tonumber(b.row.time) or 0
+            if ta ~= tb then return ta > tb end
+            return tostring(a.eid) > tostring(b.eid)
+        end)
+        while #out > 24 do out[#out] = nil end
+        return out
+    end
+
+    local function paintManualModal(box, pal)
+        if not box then return end
+        pal = pal or getPalette()
+        applySurface(box, "glass_r16", pal.cardBg, pal.borderStrong)
+        if box.title then setTextColor(box.title, pal.text) end
+        if box.statusFs then setTextColor(box.statusFs, pal.textSecondary) end
+        if box.listCard then applySurface(box.listCard, "glass_r10", pal.cardAltBg or pal.cardBg, pal.border) end
+        if box.emptyFs then setTextColor(box.emptyFs, pal.textMuted) end
+        for _, rf in ipairs(box._rowPool or {}) do
+            applySurface(rf, "glass_r8", pal.cardBg, pal.border)
+            if rf.summaryFs then setTextColor(rf.summaryFs, pal.text) end
+            if rf.checkBtn then stylePillToggle(rf.checkBtn, rf.selected == true, pal) end
+            if rf.roleBtn then styleActionButton(rf.roleBtn, pal) end
+        end
+    end
+
+    local function ensureManualRow(box, index)
+        box._rowPool = box._rowPool or {}
+        local rf = box._rowPool[index]
+        if rf then return rf end
+        local pal = getPalette()
+        rf = CreateFrame("Frame", nil, box.scrollChild or box.listCard)
+        rf:SetHeight(32)
+        applySurface(rf, "glass_r8", pal.cardBg, pal.border)
+
+        rf.checkBtn = makeModalButton(rf, "[ ]", 38, function()
+            rf.selected = not rf.selected
+            rf.checkBtn:SetText(rf.selected and "[x]" or "[ ]")
+            stylePillToggle(rf.checkBtn, rf.selected, getPalette())
+        end)
+        rf.checkBtn:SetPoint("LEFT", rf, "LEFT", 6, 0)
+
+        rf.roleBtn = makeModalButton(rf, "Role: Mat In", 104, function()
+            local cur = rf.role or "mat_in"
+            local nextRole = ROLE_ORDER[1]
+            for i, rk in ipairs(ROLE_ORDER) do
+                if rk == cur then
+                    nextRole = ROLE_ORDER[(i % #ROLE_ORDER) + 1]
+                    break
+                end
+            end
+            rf.role = nextRole
+            rf.roleBtn:SetText("Role: " .. (ROLE_LABELS[nextRole] or nextRole))
+        end)
+        rf.roleBtn:SetPoint("RIGHT", rf, "RIGHT", -6, 0)
+
+        rf.summaryFs = rf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        rf.summaryFs:SetPoint("LEFT", rf.checkBtn, "RIGHT", 8, 0)
+        rf.summaryFs:SetPoint("RIGHT", rf.roleBtn, "LEFT", -8, 0)
+        rf.summaryFs:SetJustifyH("LEFT")
+        rf.summaryFs:SetWordWrap(false)
+        applyFont(rf.summaryFs, 11, "regular")
+        setTextColor(rf.summaryFs, pal.text)
+
+        box._rowPool[index] = rf
+        return rf
+    end
+
+    function UI.ShowManualServiceLink(seedRow)
+        local pal = getPalette()
+        local box = UI.manualServiceModal
+        if not box then
+            box = CreateFrame("Frame", nil, UI.content or _G.UIParent, "BackdropTemplate")
+            UI.manualServiceModal = box
+            box:SetFrameStrata("DIALOG")
+            box:SetSize(700, 420)
+            box:SetPoint("CENTER")
+            box.title = text(box, "Link Rows as Service", -14, 14)
+            box.statusFs = text(box, "", -36, 11, true)
+            box.statusFs:SetWidth(668); box.statusFs:SetJustifyH("LEFT")
+
+            local card = CreateFrame("Frame", nil, box)
+            card:SetPoint("TOPLEFT", 14, -58)
+            card:SetPoint("BOTTOMRIGHT", -14, 48)
+            box.listCard = card
+
+            local scroll = CreateFrame("ScrollFrame", nil, card, "UIPanelScrollFrameTemplate")
+            scroll:SetPoint("TOPLEFT", 6, -6)
+            scroll:SetPoint("BOTTOMRIGHT", -24, 6)
+            box.scroll = scroll
+
+            local scrollChild = CreateFrame("Frame", nil, scroll)
+            scrollChild:SetSize(642, 280)
+            if scroll.SetScrollChild then scroll:SetScrollChild(scrollChild) end
+            box.scrollChild = scrollChild
+
+            local emptyFs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            emptyFs:SetPoint("CENTER", card, "CENTER", 0, 0)
+            emptyFs:SetWidth(460)
+            emptyFs:SetJustifyH("CENTER")
+            applyFont(emptyFs, 12, "regular")
+            setTextColor(emptyFs, pal.textMuted)
+            emptyFs:Hide()
+            box.emptyFs = emptyFs
+
+            box.rows = {}
+            box._rowPool = {}
+
+            box.confirmBtn = action(box, "Confirm Link", 14, -384, function()
+                local entries = {}
+                for _, rf in ipairs(box.rows or {}) do
+                    if rf.selected and rf.eid and rf.eid ~= "" then
+                        entries[#entries + 1] = { eid = rf.eid, role = rf.role or "mat_in" }
+                    end
+                end
+                if #entries < 2 then
+                    box.statusFs:SetText("|cff" .. getPalette().hexRed .. "Select at least 2 unlinked rows to link as a service.|r")
+                    return
+                end
+                if not (ns.Store and ns.Store.LinkServiceGroup) then return end
+                local res = ns.Store.LinkServiceGroup(entries)
+                if res and res.ok == false then
+                    box.statusFs:SetText("|cff" .. getPalette().hexRed .. tostring(res.err or "Failed to link service") .. "|r")
+                    return
+                end
+                box:Hide()
+                refresh()
+            end, 110)
+
+            box.closeBtn = action(box, "Cancel", 614, -384, function() box:Hide() end, 72)
+            box.cancelBtn = box.closeBtn
+        end
+
+        paintManualModal(box, pal)
+        local items = collectManualCandidates(seedRow)
+        box.rows = {}
+        local rowStep = 36
+        for i, entry in ipairs(items) do
+            local rf = ensureManualRow(box, i)
+            local r = entry.row
+            local role = inferServiceRole(r)
+            local cp = rowCounterparty(r)
+            local itemTxt = rowItemLabel(r) or ((tonumber(r.total) or 0) ~= 0 and money(r.total, true) or (r.type or "-"))
+            local cashSuffix = ((tonumber(r.total) or 0) ~= 0 and rowItemLabel(r)) and ("  " .. money(r.total, true)) or ""
+            local cpSuffix = (cp ~= "") and ("  |cff" .. pal.hexBlue .. tostring(cp) .. "|r") or ""
+            rf.data = r
+            rf.eid = entry.eid
+            rf.role = role
+            rf.selected = entry.isSeed == true
+            rf:ClearAllPoints()
+            rf:SetPoint("TOPLEFT", box.scrollChild, "TOPLEFT", 4, -(i - 1) * rowStep - 4)
+            rf:SetWidth(634)
+            applySurface(rf, "glass_r8", pal.cardBg, pal.border)
+            rf.checkBtn:SetText(rf.selected and "[x]" or "[ ]")
+            stylePillToggle(rf.checkBtn, rf.selected, pal)
+            rf.roleBtn:SetText("Role: " .. (ROLE_LABELS[role] or role))
+            rf.summaryFs:SetText(when(r.time) .. "  [" .. tostring(r.type or "-") .. "]  " .. tostring(itemTxt) .. cashSuffix .. cpSuffix)
+            rf:Show()
+            box.rows[i] = rf
+        end
+        for i = #items + 1, #(box._rowPool or {}) do
+            box._rowPool[i]:Hide()
+        end
+        if box.scrollChild then
+            box.scrollChild:SetHeight(math.max(280, #items * rowStep + 8))
+        end
+        if #items == 0 then
+            box.statusFs:SetText("No unlinked rows found.")
+            box.emptyFs:SetText("No recent unlinked trade, mail, or craft rows available.")
+            box.emptyFs:Show()
+        else
+            box.statusFs:SetText("Check the service legs and verify each role, then click Confirm Link.")
+            box.emptyFs:Hide()
+        end
+        box.confirmBtn:SetEnabled(#items >= 2)
+        box:Show()
+        return box, items
+    end
+
+    function UI.ApplyServiceModalsTheme(pal)
+        pal = pal or getPalette()
+        paintPendingModal(UI.pendingServiceModal, pal)
+        if UI.pendingServiceModal and UI.pendingServiceModal:IsShown() then
+            local candidates = (ns.Model and ns.Model.FindPendingServices) and ns.Model.FindPendingServices() or (UI.pendingServiceModal._candidates or {})
+            renderPendingModal(UI.pendingServiceModal, candidates)
+        end
+        paintManualModal(UI.manualServiceModal, pal)
     end
 end
 

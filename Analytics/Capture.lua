@@ -387,7 +387,7 @@ local function readMail(index,subIndex,identityOnly)
     if subjectPending then
         if not ((tonumber(copper) or 0)==0 and tonumber(cod)==0 and (hasItem==true or (tonumber(hasItem) or 0)>0)) then return end
     end
-    local m={items={},names={},itemIDs={},sender=sender,subject=subject,money=copper,cod=cod,daysLeft=daysLeft,hasItem=hasItem,wasRead=wasRead,pkgIcon=pkgIcon,stationeryIcon=stationeryIcon}
+    local m={items={},names={},itemIDs={},sender=sender,subject=subject,money=copper,cod=cod,daysLeft=daysLeft,hasItem=hasItem,wasRead=wasRead,wasReturned=wasReturned,isGM=isGM,canReply=canReply,pkgIcon=pkgIcon,stationeryIcon=stationeryIcon}
     if _G.GetInboxInvoiceInfo then
         local typ,name,player,bid,buyout,deposit,fee,delay,hour,minute,count,commerce=_G.GetInboxInvoiceInfo(index)
         if hasSecret(typ,name,player,bid,buyout,deposit,fee,delay,hour,minute,count,commerce) then return end
@@ -673,57 +673,198 @@ local function confirmSellerMail(direct,beforeCall)
         end
     end
 end
-local function stageIncomingMail(index,subIndex,beforeMoney)
-    local live=readMail(index,subIndex)
-    local cached=mailCache[tonumber(index)]
-    local m=live
-    if not m or (m.invoiceType~="buyer" and (tonumber(m.money) or 0)<=0 and (tonumber(m.cod) or 0)<=0 and (tonumber(m.attachedID) or 0)<=0 and cached and ((tonumber(cached.money) or 0)>0 or (tonumber(cached.cod) or 0)>0 or cached.invoiceType=="buyer")) then
-        m=cached or live
+local stageIncomingMail
+do
+    local function isPlayerItemMail(m,resolvedID)
+        if not m or m.subjectPending or isRetrievingText(m.subject) then return false end
+        if mailCollectable(m) then return false end
+        if m.invoiceType=="buyer" or m.invoiceType=="seller" or m.invoiceType=="seller_temp_invoice" then return false end
+        if (tonumber(m.cod) or 0)>0 then return false end
+        if m.wasReturned==true or m.wasReturned==1 then return false end
+        if m.isGM==true or m.isGM==1 then return false end
+        if m.canReply==false or m.canReply==0 then return false end
+        if type(m.sender)~="string" then return false end
+        local sTrim=m.sender:match("^%s*(.-)%s*$") or ""
+        if sTrim=="" or sTrim:lower()=="auction house" then return false end
+        if ownAlt(m.sender)~=nil or ownAlt(sTrim)~=nil then return false end
+        if next(m.items or {})==nil and (tonumber(m.attachedID) or tonumber(resolvedID) or 0)<=0 then return false end
+        return true
     end
-    if not m then return end
-    if m.invoiceType=="seller" or m.invoiceType=="seller_temp_invoice" then return end
-    local id=tonumber(m.attachedID) or Store.ResolveItemIDByName(Store.CurrentCharAndEcon(),m.attachedName or m.itemName)
-    local isBuyer=m.invoiceType=="buyer"
-    if isBuyer and id and id>0 then
-        local qty=tonumber(m.count) or tonumber(m.attachedCount) or 1
-        local amount=tonumber(m.bid) or tonumber(m.buyout) or 0
-        local now=nowSec()
-        local idxNum=tonumber(index) or 0
+    stageIncomingMail=function(index,subIndex,beforeMoney)
+        local live=readMail(index,subIndex)
+        local cached=mailCache[tonumber(index)]
+        local m=live
+        local usedCached=false
+        if not m or (m.invoiceType~="buyer" and (tonumber(m.money) or 0)<=0 and (tonumber(m.cod) or 0)<=0 and (tonumber(m.attachedID) or 0)<=0 and next(m.items or {})==nil and cached and ((tonumber(cached.money) or 0)>0 or (tonumber(cached.cod) or 0)>0 or cached.invoiceType=="buyer" or (isPlayerItemMail(cached) and (not m or (m.sender==cached.sender and m.subject==cached.subject))))) then
+            if cached then m=cached; usedCached=true end
+        end
+        if not m then return end
+        if m.invoiceType=="seller" or m.invoiceType=="seller_temp_invoice" then return end
+        local id=tonumber(m.attachedID) or Store.ResolveItemIDByName(Store.CurrentCharAndEcon(),m.attachedName or m.itemName)
+        local isBuyer=m.invoiceType=="buyer"
+        if isBuyer and id and id>0 then
+            local qty=tonumber(m.count) or tonumber(m.attachedCount) or 1
+            local amount=tonumber(m.bid) or tonumber(m.buyout) or 0
+            local now=nowSec()
+            local idxNum=tonumber(index) or 0
+            local inboxNum=_G.GetInboxNumItems and _G.GetInboxNumItems()
+            inboxNum=(not hasSecret(inboxNum) and tonumber(inboxNum)) or 0
+            -- Build stable instance key excluding mutable wasRead/daysLeft so retries of the same slot dedupe cleanly.
+            local stableSig=table.concat({tostring(m.sender or ""),tostring(m.subject or ""),tostring(id),tostring(qty),tostring(amount),tostring(m.player or "")},"|")
+            local instanceKey=tostring(idxNum)..":"..tostring(inboxNum)..":"..stableSig
+            local bi=1
+            while bi<=#pendingBuyerInvoices do
+                if now-(pendingBuyerInvoices[bi].at or 0)>30 then table.remove(pendingBuyerInvoices,bi) else bi=bi+1 end
+            end
+            for _,existing in ipairs(pendingBuyerInvoices) do
+                if existing.instanceKey==instanceKey and now-(existing.at or 0)<=15 then return end
+            end
+            ws3.buyerInvoiceSeq=(ws3.buyerInvoiceSeq or 0)+1
+            pendingBuyerInvoices[#pendingBuyerInvoices+1]={
+                seq=ws3.buyerInvoiceSeq, instanceKey=instanceKey, index=idxNum,
+                id=id, qty=qty, amount=amount, seller=m.player, before=itemCount(id), at=now,
+            }
+            while #pendingBuyerInvoices>32 do table.remove(pendingBuyerInvoices,1) end
+            return
+        end
+        local moneyValue=tonumber(m.money) or 0; local cod=tonumber(m.cod) or 0
+        local playerItem=isPlayerItemMail(m,id)
+        if moneyValue<=0 and cod<=0 and not playerItem then return end
+        local itemsList,beforeItemsByID={},{}
+        local hasSubSlot=(subIndex~=nil and tonumber(subIndex)~=nil and not usedCached)
+        if playerItem and cod<=0 then
+            if hasSubSlot and id and id>0 then
+                local qQty=tonumber(m.attachedCount) or tonumber(m.count) or 1
+                if qQty>0 then
+                    itemsList[1]={itemID=id,qty=qQty,name=m.attachedName,recorded=0}
+                    beforeItemsByID[id]=itemCount(id)
+                end
+            else
+                local nameByID={}
+                if type(m.itemIDs)=="table" then
+                    for nm,iid in pairs(m.itemIDs) do
+                        local nid=tonumber(iid)
+                        if nid and nid>0 and type(nm)=="string" and nm~="" then nameByID[nid]=nm end
+                    end
+                end
+                for sid,q in pairs(m.items or {}) do
+                    local nid=tonumber(sid)
+                    local nq=tonumber(q) or 0
+                    if nid and nid>0 and nq>0 then
+                        itemsList[#itemsList+1]={itemID=nid,qty=nq,name=nameByID[nid],recorded=0}
+                        if beforeItemsByID[nid]==nil then beforeItemsByID[nid]=itemCount(nid) end
+                    end
+                end
+                if #itemsList>1 then
+                    table.sort(itemsList,function(a,b) return a.itemID<b.itemID end)
+                elseif #itemsList==0 and id and id>0 then
+                    local qQty=tonumber(m.attachedCount) or tonumber(m.count) or 1
+                    if qQty>0 then
+                        itemsList[1]={itemID=id,qty=qQty,name=m.attachedName,recorded=0}
+                        beforeItemsByID[id]=itemCount(id)
+                    end
+                end
+            end
+        end
+        local subjClean=nil
+        if type(m.subject)=="string" and not m.subjectPending and not isRetrievingText(m.subject) then
+            local sTrim=m.subject:match("^%s*(.-)%s*$")
+            if sTrim and sTrim~="" then subjClean=sTrim end
+        end
+        local now=nowSec(); local q=ws3.pendingMailTakeQueue
+        local qi=1
+        while qi<=#q do if now-(q[qi].at or 0)>15 then table.remove(q,qi) else qi=qi+1 end end
+        local idxNum=tonumber(index)
         local inboxNum=_G.GetInboxNumItems and _G.GetInboxNumItems()
         inboxNum=(not hasSecret(inboxNum) and tonumber(inboxNum)) or 0
-        -- Build stable instance key excluding mutable wasRead/daysLeft so retries of the same slot dedupe cleanly.
-        local stableSig=table.concat({tostring(m.sender or ""),tostring(m.subject or ""),tostring(id),tostring(qty),tostring(amount),tostring(m.player or "")},"|")
-        local instanceKey=tostring(idxNum)..":"..tostring(inboxNum)..":"..stableSig
-        local bi=1
-        while bi<=#pendingBuyerInvoices do
-            if now-(pendingBuyerInvoices[bi].at or 0)>30 then table.remove(pendingBuyerInvoices,bi) else bi=bi+1 end
+        local matchedEntry=nil
+        for k=#q,1,-1 do
+            local cand=q[k]
+            if cand and cand.index==idxNum and cand.inboxNum==inboxNum and cand.sender==m.sender and cand.rawSubject==m.subject and cand.cod==cod and now-(cand.at or 0)<15 then
+                local itemsCompatible=true
+                if not hasSubSlot and #itemsList>0 and cand.fromFullScan and cand.itemsList and #cand.itemsList>0 then
+                    local byID={}
+                    for _,oldIt in ipairs(cand.itemsList) do byID[oldIt.itemID]=oldIt.qty end
+                    for _,newIt in ipairs(itemsList) do
+                        if not byID[newIt.itemID] or newIt.qty>byID[newIt.itemID] then itemsCompatible=false; break end
+                    end
+                end
+                if itemsCompatible then matchedEntry=cand; break end
+            end
         end
-        for _,existing in ipairs(pendingBuyerInvoices) do
-            if existing.instanceKey==instanceKey and now-(existing.at or 0)<=15 then return end
+        if matchedEntry then
+            if moneyValue>0 and not matchedEntry.moneyDone and (matchedEntry.money or 0)<=0 then
+                matchedEntry.money=moneyValue
+                matchedEntry.before=beforeMoney or money()
+            end
+            if cod>0 and id and not matchedEntry.id then
+                matchedEntry.id=id
+                matchedEntry.qty=tonumber(m.attachedCount) or tonumber(m.count) or 1
+                matchedEntry.beforeItems=itemCount(id)
+            end
+            if playerItem and cod<=0 and #itemsList>0 then
+                matchedEntry.isPlayerItemMail=true
+                matchedEntry.itemsList=matchedEntry.itemsList or {}
+                matchedEntry.beforeItemsByID=matchedEntry.beforeItemsByID or {}
+                if not matchedEntry.fromFullScan then
+                    if not hasSubSlot then
+                        local byID={}
+                        for _,oldIt in ipairs(matchedEntry.itemsList) do byID[oldIt.itemID]=oldIt end
+                        for _,newIt in ipairs(itemsList) do
+                            local cur=byID[newIt.itemID]
+                            if cur then
+                                if newIt.qty>cur.qty then cur.qty=newIt.qty end
+                            else
+                                matchedEntry.itemsList[#matchedEntry.itemsList+1]=newIt
+                                if matchedEntry.beforeItemsByID[newIt.itemID]==nil then
+                                    matchedEntry.beforeItemsByID[newIt.itemID]=beforeItemsByID[newIt.itemID]
+                                end
+                            end
+                        end
+                        matchedEntry.fromFullScan=true
+                    else
+                        local slotKey=tonumber(subIndex)
+                        matchedEntry.subSlots=matchedEntry.subSlots or {}
+                        if slotKey and not matchedEntry.subSlots[slotKey] then
+                            matchedEntry.subSlots[slotKey]=true
+                            local newIt=itemsList[1]
+                            if newIt then
+                                local foundIt=nil
+                                for _,oldIt in ipairs(matchedEntry.itemsList) do
+                                    if oldIt.itemID==newIt.itemID then foundIt=oldIt; break end
+                                end
+                                if foundIt then foundIt.qty=foundIt.qty+newIt.qty
+                                else
+                                    matchedEntry.itemsList[#matchedEntry.itemsList+1]=newIt
+                                    if matchedEntry.beforeItemsByID[newIt.itemID]==nil then
+                                        matchedEntry.beforeItemsByID[newIt.itemID]=beforeItemsByID[newIt.itemID]
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            pendingMailTake=q[#q]
+            return
         end
-        ws3.buyerInvoiceSeq=(ws3.buyerInvoiceSeq or 0)+1
-        pendingBuyerInvoices[#pendingBuyerInvoices+1]={
-            seq=ws3.buyerInvoiceSeq, instanceKey=instanceKey, index=idxNum,
-            id=id, qty=qty, amount=amount, seller=m.player, before=itemCount(id), at=now,
+        local subSlots=nil
+        if hasSubSlot and tonumber(subIndex) then subSlots={[tonumber(subIndex)]=true} end
+        local entry={
+            index=idxNum,inboxNum=inboxNum,sender=m.sender,rawSubject=m.subject,subject=subjClean,
+            id=id,qty=tonumber(m.attachedCount) or tonumber(m.count) or 1,
+            cod=cod,money=moneyValue,moneyDone=false,
+            before=beforeMoney or money(),
+            beforeItems=id and itemCount(id) or 0,
+            isPlayerItemMail=playerItem and cod<=0 and #itemsList>0,
+            itemsList=itemsList,beforeItemsByID=beforeItemsByID,
+            fromFullScan=(not hasSubSlot and #itemsList>0),subSlots=subSlots,
+            invoiceType=m.invoiceType,at=now,
         }
-        while #pendingBuyerInvoices>32 do table.remove(pendingBuyerInvoices,1) end
-        return
-    end
-    local moneyValue=tonumber(m.money) or 0; local cod=tonumber(m.cod) or 0
-    if moneyValue<=0 and cod<=0 then return end
-    local now=nowSec(); local q=ws3.pendingMailTakeQueue
-    local qi=1
-    while qi<=#q do if now-(q[qi].at or 0)>15 then table.remove(q,qi) else qi=qi+1 end end
-    local idxNum=tonumber(index)
-    local prev=q[#q]
-    local same=prev and prev.index==idxNum and prev.sender==m.sender and prev.subject==m.subject and prev.id==id and prev.money==moneyValue and prev.cod==cod and now-prev.at<15
-    local entry={index=idxNum,sender=m.sender,subject=m.subject,id=id,qty=tonumber(m.attachedCount) or tonumber(m.count) or 1,cod=cod,money=moneyValue,before=same and prev.before or (beforeMoney or money()),beforeItems=same and prev.beforeItems or (id and itemCount(id) or 0),invoiceType=m.invoiceType,at=same and prev.at or now}
-    if same then q[#q]=entry
-    else
         q[#q+1]=entry
         while #q>ws3.maxPendingMailTake do table.remove(q,1) end
+        pendingMailTake=q[#q]
     end
-    pendingMailTake=q[#q]
 end
 local function confirmBuyerInvoices()
     local now=nowSec()
@@ -823,46 +964,90 @@ local function confirmIncomingMail()
             local curMoney=money()
             local delta=curMoney-(p.before or curMoney)
             local gained=p.id and math.max(0,itemCount(p.id)-(p.beforeItems or 0)) or 0
-            if p.cod>0 and delta<0 and gained>0 then
-                table.remove(q,i)
-                for _,other in ipairs(q) do
-                    other.before=math.min(other.before or curMoney,(p.before or curMoney)-p.cod)
-                    if other.id==p.id then other.beforeItems=math.max(other.beforeItems or 0,(p.beforeItems or 0)+gained) end
-                end
-                append("COD_BUY",p.id,gained,math.floor(p.cod/math.max(1,gained)+0.5),-p.cod,"Mail",{seller=p.sender,counterparty=p.sender})
-            elseif p.money>0 and delta>=p.money then
-                table.remove(q,i)
-                for _,other in ipairs(q) do
-                    other.before=math.max(other.before or 0,(p.before or 0)+p.money)
-                end
-                local isOutbid,outbidName=parseOutbidSubject(p.subject)
-                local subj=string.lower(p.subject or "")
-                if isOutbid then
-                    local oid=outbidName and Store.ResolveItemIDByName(Store.CurrentCharAndEcon(),outbidName) or 0
-                    append("AH_OUTBID",oid,1,p.money,p.money,"Auction House",{subject=p.subject,name=outbidName})
-                elseif subj:find("cod payment",1,true) or subj:find("cod",1,true) then
-                    local expectations=ensureTable(db().stats,"codExpectations"); local matched
-                    local buyer=ownAlt(p.sender) or (type(p.sender)=="string" and p.sender:lower())
-                    for ei,entry in ipairs(expectations) do if entry.sellerChar==Store.CurrentCharAndEcon() and entry.recipient==buyer and entry.cod==p.money then matched=table.remove(expectations,ei); break end end
-                    if matched then
-                        local quantity=0; for _,it in ipairs(matched.items) do quantity=quantity+it.qty end
-                        local remaining=p.money
-                        for mi,it in ipairs(matched.items) do
-                            local proceeds=mi==#matched.items and remaining or math.floor(p.money*it.qty/math.max(1,quantity))
-                            remaining=remaining-proceeds
-                            append("COD_SELL",it.itemID,it.qty,math.floor(proceeds/math.max(1,it.qty)+0.5),proceeds,"Mail",{buyer=p.sender,counterparty=p.sender})
+            if p.cod>0 then
+                if delta<0 and gained>0 then
+                    table.remove(q,i)
+                    lastMoney=curMoney
+                    if lootSession then lootSession.suppressMoney=true end
+                    for _,other in ipairs(q) do
+                        other.before=math.min(other.before or curMoney,(p.before or curMoney)-p.cod)
+                        if other.id==p.id then other.beforeItems=math.max(other.beforeItems or 0,(p.beforeItems or 0)+gained) end
+                        if other.beforeItemsByID and p.id and other.beforeItemsByID[p.id]~=nil then
+                            other.beforeItemsByID[p.id]=math.max(other.beforeItemsByID[p.id] or 0,(p.beforeItems or 0)+gained)
                         end
-                    else append("COD_SELL",p.id or 0,p.qty,math.floor(p.money/math.max(1,p.qty)+0.5),p.money,"Mail",{buyer=p.sender,counterparty=p.sender}) end
-                else
-                    local ownChar=ownAlt(p.sender); local internal=ownChar~=nil
-                    append("MONEY_TRANSFER",0,0,0,p.money,"Mail",{counterparty=p.sender,direction="in",internal=internal,pairKey=internal and pairForIncoming(p.sender,p.money) or nil})
-                    if internal and (p.money or 0)>0 and ns.Inventory and ns.Inventory.ReceiveTransitMoney then
-                        local curChar=Store.CurrentCharAndEcon()
-                        ns.Inventory.ReceiveTransitMoney(curChar,p.money,ownChar)
                     end
+                    append("COD_BUY",p.id,gained,math.floor(p.cod/math.max(1,gained)+0.5),-p.cod,"Mail",{seller=p.sender,counterparty=p.sender})
+                else
+                    i=i+1
                 end
             else
-                i=i+1
+                if p.money>0 and not p.moneyDone and delta>=p.money then
+                    p.moneyDone=true
+                    lastMoney=curMoney
+                    if lootSession then lootSession.suppressMoney=true end
+                    for _,other in ipairs(q) do
+                        if other~=p then
+                            other.before=math.max(other.before or 0,(p.before or 0)+p.money)
+                        end
+                    end
+                    local isOutbid,outbidName=parseOutbidSubject(p.subject)
+                    local subj=string.lower(p.subject or "")
+                    if isOutbid then
+                        local oid=outbidName and Store.ResolveItemIDByName(Store.CurrentCharAndEcon(),outbidName) or 0
+                        append("AH_OUTBID",oid,1,p.money,p.money,"Auction House",{subject=p.subject,name=outbidName})
+                    elseif subj:find("cod payment",1,true) or subj:find("cod",1,true) then
+                        local expectations=ensureTable(db().stats,"codExpectations"); local matched
+                        local buyer=ownAlt(p.sender) or (type(p.sender)=="string" and p.sender:lower())
+                        for ei,entry in ipairs(expectations) do if entry.sellerChar==Store.CurrentCharAndEcon() and entry.recipient==buyer and entry.cod==p.money then matched=table.remove(expectations,ei); break end end
+                        if matched then
+                            local quantity=0; for _,it in ipairs(matched.items) do quantity=quantity+it.qty end
+                            local remaining=p.money
+                            for mi,it in ipairs(matched.items) do
+                                local proceeds=mi==#matched.items and remaining or math.floor(p.money*it.qty/math.max(1,quantity))
+                                remaining=remaining-proceeds
+                                append("COD_SELL",it.itemID,it.qty,math.floor(proceeds/math.max(1,it.qty)+0.5),proceeds,"Mail",{buyer=p.sender,counterparty=p.sender,mailSubject=p.subject})
+                            end
+                        else append("COD_SELL",p.id or 0,p.qty,math.floor(p.money/math.max(1,p.qty)+0.5),p.money,"Mail",{buyer=p.sender,counterparty=p.sender,mailSubject=p.subject}) end
+                    else
+                        local ownChar=ownAlt(p.sender); local internal=ownChar~=nil
+                        append("MONEY_TRANSFER",0,0,0,p.money,"Mail",{counterparty=p.sender,direction="in",internal=internal,pairKey=internal and pairForIncoming(p.sender,p.money) or nil,mailSubject=p.subject})
+                        if internal and (p.money or 0)>0 and ns.Inventory and ns.Inventory.ReceiveTransitMoney then
+                            local curChar=Store.CurrentCharAndEcon()
+                            ns.Inventory.ReceiveTransitMoney(curChar,p.money,ownChar)
+                        end
+                    end
+                end
+                local itemsDone=true
+                if p.isPlayerItemMail and p.itemsList and #p.itemsList>0 then
+                    for _,it in ipairs(p.itemsList) do
+                        local baseCount=(p.beforeItemsByID and p.beforeItemsByID[it.itemID]) or 0
+                        local itemGained=math.max(0,itemCount(it.itemID)-baseCount)
+                        local rec=it.recorded or 0
+                        local itemDelta=math.min(it.qty-rec,itemGained-rec)
+                        if itemDelta>0 then
+                            rec=rec+itemDelta
+                            it.recorded=rec
+                            append("MAIL_ITEM",it.itemID,itemDelta,0,0,"Mail",{counterparty=p.sender,direction="in",mailSubject=p.subject,nonCash=true})
+                            for _,other in ipairs(q) do
+                                if other~=p then
+                                    if other.beforeItemsByID and other.beforeItemsByID[it.itemID]~=nil then
+                                        other.beforeItemsByID[it.itemID]=math.max(other.beforeItemsByID[it.itemID] or 0,baseCount+rec)
+                                    end
+                                    if other.id==it.itemID then
+                                        other.beforeItems=math.max(other.beforeItems or 0,baseCount+rec)
+                                    end
+                                end
+                            end
+                        end
+                        if (it.recorded or 0)<it.qty then itemsDone=false end
+                    end
+                end
+                local cashDone=(p.money<=0) or (p.moneyDone==true)
+                if cashDone and itemsDone then
+                    table.remove(q,i)
+                else
+                    i=i+1
+                end
             end
         end
     end
@@ -1518,11 +1703,13 @@ local function snapshotCompose()
     if _G.GetSendMailMoney then moneySent=_G.GetSendMailMoney() elseif stagedSendMoney then moneySent=stagedSendMoney end
     if _G.GetSendMailCOD then cod=_G.GetSendMailCOD() elseif stagedSendCOD then cod=stagedSendCOD end
     if _G.GetSendMailPrice then postage=_G.GetSendMailPrice() end
+    local subj=_G.SendMailSubjectEditBox and _G.SendMailSubjectEditBox.GetText and _G.SendMailSubjectEditBox:GetText() or nil
     if hasSecret(moneySent,cod,postage) then return end
-    stagedCompose={money=tonumber(moneySent) or 0,cod=tonumber(cod) or 0,postage=tonumber(postage) or 0,items=sendMailItems(),at=nowSec()}
+    if hasSecret(subj) or type(subj)~="string" then subj=nil else subj=subj:match("^%s*(.-)%s*$"); if subj=="" then subj=nil end end
+    stagedCompose={money=tonumber(moneySent) or 0,cod=tonumber(cod) or 0,postage=tonumber(postage) or 0,subject=subj,items=sendMailItems(),at=nowSec()}
 end
 Capture._SnapshotCompose=snapshotCompose
-local function stageSendMail(recipient)
+local function stageSendMail(recipient,subject)
     if hasSecret(recipient) then return end
     if type(recipient)~="string" or recipient=="" then return end
     local moneySent,cod,postage=0,0,0
@@ -1532,6 +1719,13 @@ local function stageSendMail(recipient)
     if hasSecret(moneySent,cod,postage) then return end
     local items=sendMailItems()
     local snap=stagedCompose and (nowSec()-(stagedCompose.at or 0)<=1800) and stagedCompose or nil
+    local subj=nil
+    if not hasSecret(subject) and type(subject)=="string" then
+        local trimmed=subject:match("^%s*(.-)%s*$")
+        if trimmed and trimmed~="" then subj=trimmed end
+    elseif subject==nil and snap and snap.subject then
+        subj=snap.subject
+    end
     local mVal=tonumber(moneySent) or 0
     local cVal=tonumber(cod) or 0
     local pVal=tonumber(postage) or 0
@@ -1539,7 +1733,7 @@ local function stageSendMail(recipient)
     if cVal<=0 then cVal=tonumber(stagedSendCOD) or (snap and snap.cod) or 0 end
     if pVal<=0 and snap and (snap.postage or 0)>0 then pVal=snap.postage end
     if #items==0 and snap and snap.items and #snap.items>0 then items=snap.items end
-    local p={recipient=recipient,money=mVal,cod=cVal,postage=pVal,items=items,at=nowSec()}
+    local p={recipient=recipient,subject=subj,money=mVal,cod=cVal,postage=pVal,items=items,at=nowSec()}
     pendingSendMail=p
     after(60,function() if pendingSendMail==p then pendingSendMail=nil; stagedSendMoney=nil; stagedSendCOD=nil; stagedCompose=nil end end)
 end
@@ -1594,10 +1788,17 @@ local function completeSendMail()
     end
     if p.postage>0 then append("POSTAGE",0,0,0,-p.postage,"Mail",{recipient=p.recipient}) end
     if p.money>0 then
-        append("MONEY_TRANSFER",0,0,0,-p.money,"Mail",{counterparty=p.recipient,direction="out",internal=internal,pairKey=pair})
+        append("MONEY_TRANSFER",0,0,0,-p.money,"Mail",{counterparty=p.recipient,direction="out",internal=internal,pairKey=pair,mailSubject=p.subject})
         if internal then local from=Store.CurrentCharAndEcon(); transferPairs()[#transferPairs()+1]={fromChar=from,toChar=ownChar,amount=p.money,at=p.at,pairKey=pair} end
     end
     if p.cod>0 and #p.items>0 then local cod=ensureTable(db().stats,"codExpectations"); cod[#cod+1]={sellerChar=Store.CurrentCharAndEcon(),recipient=ownChar or p.recipient:lower(),items=p.items,cod=p.cod,at=p.at} end
+    if not internal and p.cod<=0 and #p.items>0 then
+        for _,it in ipairs(p.items) do
+            if it.itemID and it.itemID>0 and (tonumber(it.qty) or 0)>0 then
+                append("MAIL_ITEM",it.itemID,it.qty,0,0,"Mail",{counterparty=p.recipient,direction="out",mailSubject=p.subject,nonCash=true})
+            end
+        end
+    end
     if internal and (#p.items>0 or (p.money or 0)>0) and p.cod<=0 and ns.Inventory then
         local char,econ=Store.CurrentCharAndEcon()
         ns.Inventory.RecordInTransitMail(ownChar,p.items,p.money,p.at,char,econ)
@@ -1696,119 +1897,278 @@ local function cacheBuybackItems()
         if entry then entry.beforeCount=itemCount(entry.itemID); buybackCache[index]=entry end
     end
 end
-local function tradeItems(which,prevItems)
-    local out,byID,prevBefore={},{},{}
-    for _,it in ipairs(prevItems or {}) do
-        if it.itemID and prevBefore[it.itemID]==nil then prevBefore[it.itemID]=it.before end
+local tradeItems,stageTrade,completeTrade
+do
+    local function readTradeEnchantSlot()
+        local tName,tTex,tNum,tQual,t5,t6
+        if _G.GetTradeTargetItemInfo then tName,tTex,tNum,tQual,t5,t6=_G.GetTradeTargetItemInfo(7) end
+        local tLink=_G.GetTradeTargetItemLink and _G.GetTradeTargetItemLink(7)
+        if hasSecret(tName,tTex,tNum,tQual,t5,t6,tLink) then return nil end
+        local pName,pTex,pNum,pQual,pUsable,pEnchant
+        if _G.GetTradePlayerItemInfo then pName,pTex,pNum,pQual,pUsable,pEnchant=_G.GetTradePlayerItemInfo(7) end
+        local pLink=_G.GetTradePlayerItemLink and _G.GetTradePlayerItemLink(7)
+        if hasSecret(pName,pTex,pNum,pQual,pUsable,pEnchant,pLink) then return nil end
+        local tEnch=(type(t5)=="string" and t5~="" and t5) or (type(t6)=="string" and t6~="" and t6) or nil
+        local pEnch=(type(pEnchant)=="string" and pEnchant~="" and pEnchant) or (type(pUsable)=="string" and pUsable~="" and pUsable) or nil
+        local tID=tonumber(type(tLink)=="string" and tLink:match("item:(%d+)"))
+        if (not tID or tID<=0) and type(tName)=="string" and tName~="" and not isRetrievingText(tName) and not hasSecret(tName) and Capture.ResolveItemID then
+            tID=Capture.ResolveItemID(H(),_G.MerchantMasterDB,tName)
+        end
+        local pID=tonumber(type(pLink)=="string" and pLink:match("item:(%d+)"))
+        if (not pID or pID<=0) and type(pName)=="string" and pName~="" and not isRetrievingText(pName) and not hasSecret(pName) and Capture.ResolveItemID then
+            pID=Capture.ResolveItemID(H(),_G.MerchantMasterDB,pName)
+        end
+        local cleanTName=(type(tName)=="string" and tName~="" and not isRetrievingText(tName)) and tName or nil
+        local cleanPName=(type(pName)=="string" and pName~="" and not isRetrievingText(pName)) and pName or nil
+        if not tID and not pID and not tEnch and not pEnch and not cleanTName and not cleanPName then return nil end
+        return {
+            targetItemID=tID,targetName=cleanTName,targetEnchant=tEnch,
+            playerItemID=pID,playerName=cleanPName,playerEnchant=pEnch,
+            enchantment=tEnch or pEnch,
+        }
     end
-    local countFn=_G.GetNumTradeSlots
-    local n=6; if countFn then n=countFn(which) end
-    if hasSecret(n) then return out end
-    for i=1,tonumber(n) or 6 do
-        local name,texture,num,quality,isUsable
-        local infoFn=_G[which==1 and "GetTradePlayerItemInfo" or "GetTradeTargetItemInfo"]
-        if infoFn then name,texture,num,quality,isUsable=infoFn(i) end
-        local link=_G[which==1 and "GetTradePlayerItemLink" or "GetTradeTargetItemLink"] and _G[which==1 and "GetTradePlayerItemLink" or "GetTradeTargetItemLink"](i)
-        if hasSecret(name,texture,num,quality,isUsable,link) then return {} end
-        local id=tonumber(type(link)=="string" and link:match("item:(%d+)"))
-        if id and id>0 then
-            local q=tonumber(num) or 1
-            local existing=byID[id]
-            if existing then
-                existing.qty=existing.qty+q
+    local function copyTradeList(list)
+        local out={}
+        for i,it in ipairs(list or {}) do
+            out[i]={itemID=it.itemID,qty=it.qty,before=it.before}
+        end
+        return out
+    end
+    local function copyEnchantSlot(es)
+        if type(es)~="table" then return nil end
+        local out={}
+        for k,v in pairs(es) do out[k]=v end
+        return out
+    end
+    local function makeFrozenTradeSnapshot(p,fallback)
+        local fb=fallback
+        local give=(#p.give>0 and p.give) or (fb and fb.give) or {}
+        local take=(#p.take>0 and p.take) or (fb and fb.take) or {}
+        local pGold=(p.playerGold>0 and p.playerGold) or (fb and fb.playerGold) or 0
+        local tGold=(p.targetGold>0 and p.targetGold) or (fb and fb.targetGold) or 0
+        local partner=(p.partner and p.partner~="" and p.partner) or (fb and fb.partner) or nil
+        local ench=p.enchantSlot or (fb and fb.enchantSlot) or nil
+        return {
+            partner=partner,
+            playerGold=pGold,
+            targetGold=tGold,
+            give=copyTradeList(give),
+            take=copyTradeList(take),
+            enchantSlot=copyEnchantSlot(ench),
+        }
+    end
+    local function hasNonEmptyTradeEdit(live,snap)
+        if not live or not snap then return false end
+        local liveHasData=(#live.give>0 or #live.take>0 or (live.playerGold or 0)>0 or (live.targetGold or 0)>0)
+        if not liveHasData then return false end
+        if (live.playerGold or 0)>0 and live.playerGold~=(snap.playerGold or 0) then return true end
+        if (live.targetGold or 0)>0 and live.targetGold~=(snap.targetGold or 0) then return true end
+        local function listEdited(curList,snapList)
+            if #curList==0 then return false end
+            if #curList>#snapList then return true end
+            local snapByID={}
+            for _,s in ipairs(snapList) do snapByID[s.itemID]=(snapByID[s.itemID] or 0)+s.qty end
+            for _,c in ipairs(curList) do
+                if not snapByID[c.itemID] or c.qty~=snapByID[c.itemID] then return true end
+            end
+            return false
+        end
+        if listEdited(live.give,snap.give or {}) then return true end
+        if listEdited(live.take,snap.take or {}) then return true end
+        return false
+    end
+    local function emitTradeItems(kind,items,total,negative,party)
+        local weights,sum={},0
+        for i,it in ipairs(items) do
+            local unit=Store.EstimateCraftOrMarketCost and Store.EstimateCraftOrMarketCost(it.itemID) or 0
+            weights[i]=math.max(1,math.floor((tonumber(unit) or 0)*it.qty+0.5)); sum=sum+weights[i]
+        end
+        local used=0
+        for i,it in ipairs(items) do
+            local amount=i==#items and total-used or math.floor(total*weights[i]/math.max(1,sum)+0.5); used=used+amount
+            local extra={}
+            for k,v in pairs(party) do extra[k]=v end
+            append(kind,it.itemID,it.qty,math.floor(amount/math.max(1,it.qty)+0.5),negative and -amount or amount,"Trade",extra)
+        end
+    end
+    tradeItems=function(which,prevItems)
+        local out,byID,prevBefore={},{},{}
+        for _,it in ipairs(prevItems or {}) do
+            if it.itemID and prevBefore[it.itemID]==nil then prevBefore[it.itemID]=it.before end
+        end
+        local countFn=_G.GetNumTradeSlots
+        local n=6; if countFn then n=countFn(which) end
+        if hasSecret(n) then return out end
+        for i=1,tonumber(n) or 6 do
+            local name,texture,num,quality,isUsable
+            local infoFn=_G[which==1 and "GetTradePlayerItemInfo" or "GetTradeTargetItemInfo"]
+            if infoFn then name,texture,num,quality,isUsable=infoFn(i) end
+            local link=_G[which==1 and "GetTradePlayerItemLink" or "GetTradeTargetItemLink"] and _G[which==1 and "GetTradePlayerItemLink" or "GetTradeTargetItemLink"](i)
+            if hasSecret(name,texture,num,quality,isUsable,link) then return {} end
+            local id=tonumber(type(link)=="string" and link:match("item:(%d+)"))
+            if (not id or id<=0) and type(name)=="string" and name~="" and not isRetrievingText(name) and not hasSecret(name) and Capture.ResolveItemID then
+                id=Capture.ResolveItemID(H(),_G.MerchantMasterDB,name)
+            end
+            if id and id>0 then
+                local q=tonumber(num) or 1
+                local existing=byID[id]
+                if existing then
+                    existing.qty=existing.qty+q
+                else
+                    local entry={itemID=id,qty=q,before=prevBefore[id]~=nil and prevBefore[id] or itemCount(id)}
+                    byID[id]=entry
+                    out[#out+1]=entry
+                end
+            end
+        end
+        return out
+    end
+    stageTrade=function(isNew)
+        local previous=not isNew and pendingTrade or nil
+        if previous and (previous.closed or previous.confirmed) then return end
+        local setting=(_G.MerchantMasterDB or {}).anTrackTrades or "auto"
+        if setting=="off" then pendingTrade=nil; return end
+        local partner=_G.UnitName and _G.UnitName("NPC")
+        local playerGold,targetGold=0,0
+        if _G.GetPlayerTradeMoney then playerGold=_G.GetPlayerTradeMoney() end
+        if _G.GetTargetTradeMoney then targetGold=_G.GetTargetTradeMoney() end
+        if hasSecret(partner,playerGold,targetGold) then return end
+        local prevSnap=previous and previous.frozenSnapshot or nil
+        if (not partner or partner=="") and previous then partner=previous.partner or (prevSnap and prevSnap.partner) end
+        playerGold=tonumber(playerGold) or 0; targetGold=tonumber(targetGold) or 0
+        local give=tradeItems(1,previous and (#previous.give>0 and previous.give or (prevSnap and prevSnap.give)))
+        local take=tradeItems(2,previous and (#previous.take>0 and previous.take or (prevSnap and prevSnap.take)))
+        local enchantSlot=readTradeEnchantSlot()
+        pendingTrade={
+            partner=partner,playerGold=playerGold,targetGold=targetGold,
+            give=give,take=take,enchantSlot=enchantSlot,
+            frozenSnapshot=prevSnap,
+            beforeMoney=previous and previous.beforeMoney or money(),
+            at=nowSec(),
+            accepted=previous and previous.accepted or false,
+            acceptSeen=previous and previous.acceptSeen or false,
+            confirmed=false,closed=false,closedAt=nil,
+        }
+    end
+    ws3.acceptTradeUpdate=function(player,target)
+        local pAcc,tAcc=tonumber(player)==1,tonumber(target)==1
+        if pAcc or tAcc then
+            local prevBefore=pendingTrade
+            if not pendingTrade or (not pendingTrade.closed and not pendingTrade.confirmed) then stageTrade(false) end
+            if pendingTrade then
+                pendingTrade.acceptSeen=true
+                pendingTrade.accepted=(pAcc and tAcc)
+                pendingTrade.at=nowSec()
+                if pAcc and tAcc then
+                    pendingTrade.frozenSnapshot=makeFrozenTradeSnapshot(pendingTrade,prevBefore and (prevBefore.frozenSnapshot or prevBefore) or nil)
+                elseif pendingTrade.frozenSnapshot and hasNonEmptyTradeEdit(pendingTrade,pendingTrade.frozenSnapshot) then
+                    pendingTrade.frozenSnapshot=nil
+                end
+            end
+        elseif pendingTrade and not pendingTrade.closed and not pendingTrade.confirmed then
+            if pendingTrade.frozenSnapshot then
+                stageTrade(false)
+                if pendingTrade and hasNonEmptyTradeEdit(pendingTrade,pendingTrade.frozenSnapshot) then
+                    pendingTrade.frozenSnapshot=nil
+                    pendingTrade.accepted=false
+                    pendingTrade.acceptSeen=false
+                end
             else
-                local entry={itemID=id,qty=q,before=prevBefore[id]~=nil and prevBefore[id] or itemCount(id)}
-                byID[id]=entry
-                out[#out+1]=entry
+                pendingTrade.accepted=false; pendingTrade.acceptSeen=false
             end
         end
     end
-    return out
-end
-local function stageTrade(isNew)
-    local previous=not isNew and pendingTrade or nil
-    if previous and (previous.closed or previous.confirmed) then return end
-    local setting=(_G.MerchantMasterDB or {}).anTrackTrades or "auto"
-    if setting=="off" then pendingTrade=nil; return end
-    local partner=_G.UnitName and _G.UnitName("NPC")
-    local playerGold,targetGold=0,0
-    if _G.GetPlayerTradeMoney then playerGold=_G.GetPlayerTradeMoney() end
-    if _G.GetTargetTradeMoney then targetGold=_G.GetTargetTradeMoney() end
-    if hasSecret(partner,playerGold,targetGold) then return end
-    if (not partner or partner=="") and previous then partner=previous.partner end
-    playerGold=tonumber(playerGold) or 0; targetGold=tonumber(targetGold) or 0
-    pendingTrade={partner=partner,playerGold=playerGold,targetGold=targetGold,give=tradeItems(1,previous and previous.give),take=tradeItems(2,previous and previous.take),beforeMoney=previous and previous.beforeMoney or money(),at=nowSec(),accepted=previous and previous.accepted or false,acceptSeen=previous and previous.acceptSeen or false,confirmed=false,closed=false,closedAt=nil}
-end
-local function completeTrade(force)
-    local p=pendingTrade
-    if not p then return end
-    local now=nowSec()
-    if p.closedAt and now-p.closedAt>15 then pendingTrade=nil; return end
-    if not p.closedAt and now-p.at>600 then pendingTrade=nil; return end
-    if force then p.confirmed=true end
-    if not p.confirmed and not (p.closed and p.accepted) then return end
-    local partner=p.partner or ""
-    local internal=ownAlt(partner); local delta=money()-p.beforeMoney
-    local netSpend=math.max(0,p.playerGold-p.targetGold)
-    local netReceive=math.max(0,p.targetGold-p.playerGold)
-    local function changedItems(items,gain)
-        for _,it in ipairs(items) do
-            local afterCount=itemCount(it.itemID)
-            if (gain and afterCount>(it.before or 0)) or (not gain and afterCount<(it.before or 0)) then return true end
+    completeTrade=function(force)
+        local p=pendingTrade
+        if not p then return end
+        local now=nowSec()
+        if p.closedAt and now-p.closedAt>15 then pendingTrade=nil; return end
+        if not p.closedAt and now-p.at>600 then pendingTrade=nil; return end
+        if force then p.confirmed=true end
+        if not p.confirmed and not (p.closed and p.accepted) then return end
+        local snap=p.frozenSnapshot
+        if snap then
+            if #p.give<#snap.give then p.give=copyTradeList(snap.give) end
+            if #p.take<#snap.take then p.take=copyTradeList(snap.take) end
+            if p.playerGold==0 and (snap.playerGold or 0)>0 then p.playerGold=snap.playerGold end
+            if p.targetGold==0 and (snap.targetGold or 0)>0 then p.targetGold=snap.targetGold end
+            if (not p.partner or p.partner=="") and snap.partner and snap.partner~="" then p.partner=snap.partner end
+            if not p.enchantSlot and snap.enchantSlot then p.enchantSlot=copyEnchantSlot(snap.enchantSlot) end
         end
-        return false
-    end
-    local kind,items,total,negative,party,transferDelta
-    if #p.take>0 and netSpend>0 then
-        if p.confirmed or delta<=-netSpend or changedItems(p.take,true) then
-            kind,items,total,negative,party="TRADE_BUY",p.take,netSpend,true,{seller=partner,counterparty=partner}
+        local partner=p.partner or ""
+        local internal=ownAlt(partner); local curMoney=money(); local delta=curMoney-p.beforeMoney
+        local netSpend=math.max(0,p.playerGold-p.targetGold)
+        local netReceive=math.max(0,p.targetGold-p.playerGold)
+        local function changedItems(items,gain)
+            for _,it in ipairs(items) do
+                local afterCount=itemCount(it.itemID)
+                if (gain and afterCount>(it.before or 0)) or (not gain and afterCount<(it.before or 0)) then return true end
+            end
+            return false
         end
-    elseif #p.give>0 and netReceive>0 then
-        if p.confirmed or delta>=netReceive or changedItems(p.give,false) then
-            kind,items,total,negative,party="TRADE_SELL",p.give,netReceive,false,{buyer=partner,counterparty=partner}
+        local function finishCashSync(cashMoved)
+            local latest=money()
+            if cashMoved or latest~=p.beforeMoney then
+                lastMoney=latest
+                if lootSession then lootSession.suppressMoney=true end
+            end
         end
-    elseif #p.take>0 and #p.give==0 and netReceive>0 then
-        if p.confirmed or delta>=netReceive or changedItems(p.take,true) then
+        if #p.give>0 and #p.take>0 then
+            local okSwap=false
+            if netSpend>0 then okSwap=p.confirmed or delta<=-netSpend or changedItems(p.take,true) or changedItems(p.give,false)
+            elseif netReceive>0 then okSwap=p.confirmed or delta>=netReceive or changedItems(p.give,false) or changedItems(p.take,true)
+            else okSwap=p.confirmed or changedItems(p.take,true) or changedItems(p.give,false) end
+            if not okSwap then return end
+            pendingTrade=nil
+            emitTradeItems("TRADE_BUY",p.take,netSpend,true,{seller=partner,counterparty=partner})
+            emitTradeItems("TRADE_SELL",p.give,netReceive,false,{buyer=partner,counterparty=partner})
+            finishCashSync(netSpend>0 or netReceive>0)
+            return
+        end
+        local kind,items,total,negative,party,transferDelta
+        if #p.take>0 and netSpend>0 then
+            if p.confirmed or delta<=-netSpend or changedItems(p.take,true) then
+                kind,items,total,negative,party="TRADE_BUY",p.take,netSpend,true,{seller=partner,counterparty=partner}
+            end
+        elseif #p.give>0 and netReceive>0 then
+            if p.confirmed or delta>=netReceive or changedItems(p.give,false) then
+                kind,items,total,negative,party="TRADE_SELL",p.give,netReceive,false,{buyer=partner,counterparty=partner}
+            end
+        elseif #p.take>0 and #p.give==0 and netReceive>0 then
+            if p.confirmed or delta>=netReceive or changedItems(p.take,true) then
+                kind,items,total,negative,party="TRADE_BUY",p.take,0,true,{seller=partner,counterparty=partner}
+                transferDelta=netReceive
+            end
+        elseif #p.give>0 and #p.take==0 and netSpend>0 then
+            if p.confirmed or delta<=-netSpend or changedItems(p.give,false) then
+                kind,items,total,negative,party="TRADE_SELL",p.give,0,false,{buyer=partner,counterparty=partner}
+                transferDelta=-netSpend
+            end
+        elseif #p.take>0 and p.playerGold==p.targetGold and (p.confirmed or changedItems(p.take,true)) then
             kind,items,total,negative,party="TRADE_BUY",p.take,0,true,{seller=partner,counterparty=partner}
-            transferDelta=netReceive
-        end
-    elseif #p.give>0 and #p.take==0 and netSpend>0 then
-        if p.confirmed or delta<=-netSpend or changedItems(p.give,false) then
+        elseif #p.give>0 and (p.confirmed or changedItems(p.give,false)) then
             kind,items,total,negative,party="TRADE_SELL",p.give,0,false,{buyer=partner,counterparty=partner}
-            transferDelta=-netSpend
+        elseif #p.give==0 and #p.take==0 then
+            local expected=p.targetGold-p.playerGold
+            if p.confirmed and expected~=0 then
+                pendingTrade=nil
+                append("MONEY_TRANSFER",0,0,0,expected,"Trade",{counterparty=partner,direction=expected<0 and "out" or "in",internal=internal,pairKey=internal and (tostring(Store.CurrentCharAndEcon())..":"..partner..":"..tostring(p.at)) or nil})
+                finishCashSync(true)
+                return
+            elseif delta~=0 and ((p.playerGold>p.targetGold and delta<0) or (p.targetGold>p.playerGold and delta>0)) then
+                pendingTrade=nil
+                append("MONEY_TRANSFER",0,0,0,delta,"Trade",{counterparty=partner,direction=delta<0 and "out" or "in",internal=internal,pairKey=internal and (tostring(Store.CurrentCharAndEcon())..":"..partner..":"..tostring(p.at)) or nil})
+                finishCashSync(true)
+                return
+            end
         end
-    elseif #p.take>0 and p.playerGold==p.targetGold and (p.confirmed or changedItems(p.take,true)) then
-        kind,items,total,negative,party="TRADE_BUY",p.take,0,true,{seller=partner,counterparty=partner}
-    elseif #p.give>0 and (p.confirmed or changedItems(p.give,false)) then
-        kind,items,total,negative,party="TRADE_SELL",p.give,0,false,{buyer=partner,counterparty=partner}
-    elseif #p.give==0 and #p.take==0 then
-        local expected=p.targetGold-p.playerGold
-        if p.confirmed and expected~=0 then
-            pendingTrade=nil
-            append("MONEY_TRANSFER",0,0,0,expected,"Trade",{counterparty=partner,direction=expected<0 and "out" or "in",internal=internal,pairKey=internal and (tostring(Store.CurrentCharAndEcon())..":"..partner..":"..tostring(p.at)) or nil})
-            return
-        elseif delta~=0 and ((p.playerGold>p.targetGold and delta<0) or (p.targetGold>p.playerGold and delta>0)) then
-            pendingTrade=nil
-            append("MONEY_TRANSFER",0,0,0,delta,"Trade",{counterparty=partner,direction=delta<0 and "out" or "in",internal=internal,pairKey=internal and (tostring(Store.CurrentCharAndEcon())..":"..partner..":"..tostring(p.at)) or nil})
-            return
+        if not kind then return end
+        pendingTrade=nil
+        emitTradeItems(kind,items,total,negative,party)
+        if transferDelta and transferDelta~=0 then
+            append("MONEY_TRANSFER",0,0,0,transferDelta,"Trade",{counterparty=partner,direction=transferDelta<0 and "out" or "in",internal=internal,pairKey=internal and (tostring(Store.CurrentCharAndEcon())..":"..partner..":"..tostring(p.at)) or nil})
         end
-    end
-    if not kind then return end
-    pendingTrade=nil
-    local weights,sum={},0
-    for i,it in ipairs(items) do
-        local unit=Store.EstimateCraftOrMarketCost and Store.EstimateCraftOrMarketCost(it.itemID) or 0
-        weights[i]=math.max(1,math.floor((tonumber(unit) or 0)*it.qty+0.5)); sum=sum+weights[i]
-    end
-    local used=0
-    for i,it in ipairs(items) do
-        local amount=i==#items and total-used or math.floor(total*weights[i]/math.max(1,sum)+0.5); used=used+amount
-        local extra={}
-        for k,v in pairs(party) do extra[k]=v end
-        append(kind,it.itemID,it.qty,math.floor(amount/math.max(1,it.qty)+0.5),negative and -amount or amount,"Trade",extra)
-    end
-    if transferDelta and transferDelta~=0 then
-        append("MONEY_TRANSFER",0,0,0,transferDelta,"Trade",{counterparty=partner,direction=transferDelta<0 and "out" or "in",internal=internal,pairKey=internal and (tostring(Store.CurrentCharAndEcon())..":"..partner..":"..tostring(p.at)) or nil})
+        finishCashSync(total>0 or (transferDelta~=nil and transferDelta~=0))
     end
 end
 local function snapshotGuildBank()
@@ -1918,7 +2278,7 @@ function Capture.GetCapabilities()
     return {craftingOrders=safeTable(_G.C_CraftingOrders) and type(_G.C_CraftingOrders)=="table",garrison=safeTable(_G.C_Garrison) and type(_G.C_Garrison)=="table",warbank=safeTable(bank) and type(bank)=="table" and safeTable(bankEnum) and not hasSecret(accountBank) and type(accountBank)=="number",guildBank=exists(_G,"CanGuildBankRepair") or exists(_G,"GetGuildBankMoney") or (type(_G.GetNumGuildBankTabs)=="function" and type(_G.GetGuildBankItemInfo)=="function")}
 end
 function Capture._CompleteSendMail() completeSendMail() end
-function Capture._StageSendMail(name) stageSendMail(name) end
+function Capture._StageSendMail(name,subject) stageSendMail(name,subject) end
 function Capture._StageRepair() stageRepair() end
 function Capture._ConfirmRepair(value) confirmRepair(value) end
 function Capture._StageTrade() stageTrade() end
@@ -2000,7 +2360,7 @@ function Capture.InstallHooks()
     end
     for _,name in ipairs({"TakeInboxMoney","AutoLootMailItem","TakeInboxItem"}) do installMailPreHook(name,"_preTakeMail") end
     installMailPreHook("ReturnInboxItem","_preReturnMail")
-    installBeforeHook(_G,"SendMail",function(recipient) stageSendMail(recipient) end)
+    installBeforeHook(_G,"SendMail",function(recipient,subject) stageSendMail(recipient,subject) end)
     hook(_G,"SetSendMailMoney","MAIL",function(amount) if not hasSecret(amount) then stagedSendMoney=tonumber(amount); snapshotCompose() end end)
     hook(_G,"SetSendMailCOD","MAIL",function(amount) if not hasSecret(amount) then stagedSendCOD=tonumber(amount); snapshotCompose() end end)
     hook(_G,"ClickSendMailItemButton","MAIL",function() snapshotCompose() end)
@@ -2165,9 +2525,26 @@ local function castSucceeded(unit,castGUID,spellID)
         pendingDestroy={spellID=spellID,before=snap and snap.bags or {},at=nowSec()}
         return
     end
-    local rec=Model.GetIndexes().RECIPE_BY_SPELL[spellID]
+    local activeTrade=pendingTrade and not pendingTrade.closed and (nowSec()-(pendingTrade.at or 0)<=600) and pendingTrade or nil
+    local tradePartner=activeTrade and ((activeTrade.partner and activeTrade.partner~="" and activeTrade.partner) or (activeTrade.frozenSnapshot and activeTrade.frozenSnapshot.partner)) or nil
+    if spellID==1804 then
+        if activeTrade then
+            append("CRAFT",0,0,0,0,"Lockpicking",{spellID=1804,serviceSpell="Pick Lock",counterparty=tradePartner,nonCash=true})
+        end
+        return
+    end
+    local idx=Model.GetIndexes and Model.GetIndexes()
+    local rec=idx and idx.RECIPE_BY_SPELL and idx.RECIPE_BY_SPELL[spellID]
     if rec then
         local id=rec.outputItemID or rec.itemID
+        local isTradeEnchant=activeTrade~=nil and type(rec.prof)=="string" and rec.prof:lower()=="enchanting"
+        if (not rec.outputItemID and not rec.itemID) or (tonumber(id)==0) or isTradeEnchant then
+            if pendingCraft and craftItems then craftItems() end
+            local reagents={}
+            for _,r in ipairs(rec.reagents or {}) do reagents[#reagents+1]={itemID=r.itemID or r[1],qty=(r.qty or r[2] or 0)} end
+            append("CRAFT",isTradeEnchant and 0 or (tonumber(id) or 0),0,0,0,rec.prof or "Enchanting",{reagents=reagents,spellID=spellID,casts=1,serviceSpell=rec.name,counterparty=tradePartner,nonCash=true})
+            return
+        end
         if id then
             if pendingCraft and pendingCraft.spellID==spellID and nowSec()-pendingCraft.at<=5 then
                 pendingCraft.casts=(pendingCraft.casts or 1)+1
@@ -2405,7 +2782,7 @@ local function playerMoney()
         end
         return
     end
-    if lootSession and delta>0 and not merchantOpen() and not pendingPouch and not pendingFavorBuy and not questContext and not pendingTrade and not (_G.MailFrame and _G.MailFrame.IsShown and _G.MailFrame:IsShown()) then lootMoney(delta) end
+    if lootSession and not lootSession.suppressMoney and delta>0 and not merchantOpen() and not pendingPouch and not pendingFavorBuy and not questContext and not pendingTrade and not (_G.MailFrame and _G.MailFrame.IsShown and _G.MailFrame:IsShown()) then lootMoney(delta) end
 end
 
 local POUCH_CASH_AVG={[284583]=1000,[284584]=3536,[284585]=7480,[284586]=7480}
@@ -2939,15 +3316,7 @@ handlers.TRADE_SHOW=function() stageTrade(true) end
 handlers.TRADE_PLAYER_ITEM_CHANGED=function() if pendingTrade and not pendingTrade.closed and not pendingTrade.confirmed then stageTrade(false) end end
 handlers.TRADE_TARGET_ITEM_CHANGED=function() if pendingTrade and not pendingTrade.closed and not pendingTrade.confirmed then stageTrade(false) end end
 handlers.TRADE_MONEY_CHANGED=function() if pendingTrade and not pendingTrade.closed and not pendingTrade.confirmed then stageTrade(false) end end
-handlers.TRADE_ACCEPT_UPDATE=function(player,target)
-    local pAcc,tAcc=tonumber(player)==1,tonumber(target)==1
-    if pAcc or tAcc then
-        if not pendingTrade or (not pendingTrade.closed and not pendingTrade.confirmed) then stageTrade(false) end
-        if pendingTrade then pendingTrade.acceptSeen=true; pendingTrade.accepted=(pAcc and tAcc); pendingTrade.at=nowSec() end
-    elseif pendingTrade and not pendingTrade.closed and not pendingTrade.confirmed then
-        pendingTrade.accepted=false; pendingTrade.acceptSeen=false
-    end
-end
+handlers.TRADE_ACCEPT_UPDATE=function(player,target) ws3.acceptTradeUpdate(player,target) end
 handlers.TRADE_CLOSED=function()
     if pendingTrade and (pendingTrade.confirmed or pendingTrade.accepted or pendingTrade.acceptSeen) then
         pendingTrade.closed=true; pendingTrade.closedAt=pendingTrade.closedAt or nowSec(); pendingTrade.at=nowSec(); completeTrade(false)
@@ -3016,7 +3385,7 @@ handlers.LOOT_CLOSED=function()
     lootItems(); local s=lootSession
     if s then
         local unrecorded=money()-s.beforeMoney-s.coinRecorded
-        if unrecorded>0 and not pendingPouch and not merchantOpen() and not questContext and not (_G.MailFrame and _G.MailFrame.IsShown and _G.MailFrame:IsShown()) then lootMoney(unrecorded) end
+        if unrecorded>0 and not pendingPouch and not merchantOpen() and not questContext and not pendingTrade and not s.suppressMoney and not (_G.MailFrame and _G.MailFrame.IsShown and _G.MailFrame:IsShown()) then lootMoney(unrecorded) end
         s.closedAt=nowSec(); after(2,function() if lootSession==s then safeCall("LOOT",lootItems); lootSession=nil end end)
     end
     local p=pendingPouch; if p then p.expires=nowSec()+2; after(2,function() if pendingPouch==p then pendingPouch=nil end end) end

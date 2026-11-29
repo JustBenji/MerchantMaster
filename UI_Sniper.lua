@@ -219,6 +219,32 @@ local function clamp(v, lo, hi)
 	return v
 end
 
+local uiCache = {
+	qualityColors = {},
+	mergedDefaults = nil,
+	mergedDefaultsSE = nil,
+	mergedDefaultsFn = nil,
+	sortCtx = {},
+}
+
+local function getNowMono()
+	if type(_G.GetTime) == "function" then
+		local ok, t = pcall(_G.GetTime)
+		local n = ok and safeNum(t) or nil
+		if n then return n end
+	end
+	if type(_G.time) == "function" then
+		local ok, t = pcall(_G.time)
+		local n = ok and safeNum(t) or nil
+		if n then return n end
+	end
+	if type(os) == "table" and type(os.clock) == "function" then
+		return os.clock()
+	end
+	return 0
+end
+uiCache.nowMono = getNowMono
+
 local function shiftDown()
 	if type(_G.IsShiftKeyDown) ~= "function" then return false end
 	local ok, val = pcall(_G.IsShiftKeyDown)
@@ -300,7 +326,55 @@ end
 
 local function setFsColor(fs, col, alphaOverride)
 	if not fs or type(fs.SetTextColor) ~= "function" or type(col) ~= "table" then return end
-	fs:SetTextColor(col[1] or 1, col[2] or 1, col[3] or 1, alphaOverride or col[4] or 1)
+	local r, g, b, a = col[1] or 1, col[2] or 1, col[3] or 1, alphaOverride or col[4] or 1
+	if fs._uiLastR == r and fs._uiLastG == g and fs._uiLastB == b and fs._uiLastA == a then
+		return
+	end
+	fs._uiLastR, fs._uiLastG, fs._uiLastB, fs._uiLastA = r, g, b, a
+	fs:SetTextColor(r, g, b, a)
+end
+
+function uiCache.setText(fs, txt)
+	if not fs or type(fs.SetText) ~= "function" then return end
+	local s = (txt == nil) and "" or tostring(txt)
+	if fs._uiLastText == s then return end
+	fs._uiLastText = s
+	fs:SetText(s)
+end
+
+function uiCache.setTex(tex, path)
+	if not tex or type(tex.SetTexture) ~= "function" then return end
+	if tex._uiLastTex == path then return end
+	tex._uiLastTex = path
+	tex:SetTexture(path)
+end
+
+function uiCache.setPill(pill, variant, text)
+	if not pill or type(pill.SetVariant) ~= "function" then return end
+	if pill._uiLastVar == variant and pill._uiLastText == text then return end
+	pill._uiLastVar = variant
+	pill._uiLastText = text
+	pill:SetVariant(variant, text)
+end
+
+function uiCache.setActionBtn(btn, label, variant, enabled)
+	if not btn then return end
+	local wantEnabled = (enabled ~= false)
+	if (not wantEnabled) and type(btn._mmResetPressFeedback) == "function" then
+		btn._mmResetPressFeedback(btn)
+	end
+	if btn._lastText ~= label then
+		btn._lastText = label
+		btn:SetText(label)
+	end
+	if btn.SetVariant and btn._lastVariant ~= variant then
+		btn._lastVariant = variant
+		btn:SetVariant(variant)
+	end
+	if btn.SetEnabled and btn._lastEnabled ~= wantEnabled then
+		btn._lastEnabled = wantEnabled
+		btn:SetEnabled(wantEnabled)
+	end
 end
 
 local function formatInt(n)
@@ -428,10 +502,25 @@ end
 local function getDealItemVisual(deal)
 	if type(deal) ~= "table" then return "Unknown Item", nil, 1, nil end
 	local id = safeNum(deal.itemID, 0)
-	local name = safeStr(deal.itemName or deal.name, "")
-	local link = safeStr(deal.itemLink, "")
-	local quality = safeNum(deal.quality)
-	local icon = readable(deal.icon) and deal.icon or nil
+	local rawName = safeStr(deal.itemName or deal.name, "")
+	local rawLink = safeStr(deal.itemLink, "")
+	local rawQual = safeNum(deal.quality)
+	local rawIcon = readable(deal.icon) and deal.icon or nil
+	if deal._uiVisName
+		and deal._uiVisId == id
+		and deal._uiVisRawName == rawName
+		and deal._uiVisRawLink == rawLink
+		and (rawQual == nil or deal._uiVisQual == rawQual)
+		and (rawIcon == nil or deal._uiVisIcon == rawIcon) then
+		if not deal._uiVisMissAt or (getNowMono() - deal._uiVisMissAt) < 2.0 then
+			return deal._uiVisName, deal._uiVisLink, deal._uiVisQual or 1, deal._uiVisIcon
+		end
+	end
+	local name = rawName
+	local link = rawLink
+	local quality = rawQual
+	local icon = rawIcon
+	local unresolvedName = false
 	if name == "" or not icon or quality == nil then
 		local rName, rLink, rQual, rIcon = resolveItemInfo(id, link ~= "" and link or nil)
 		if name == "" and rName then name = rName end
@@ -441,8 +530,20 @@ local function getDealItemVisual(deal)
 	end
 	if name == "" then
 		name = id > 0 and ("Item #" .. tostring(id)) or "Unknown Item"
+		unresolvedName = (id > 0)
 	end
-	return name, (link ~= "" and link or nil), quality or 1, icon
+	local outLink = (link ~= "" and link or nil)
+	local outQual = quality or 1
+	deal._uiVisId = id
+	deal._uiVisRawName = rawName
+	deal._uiVisRawLink = rawLink
+	deal._uiVisName = name
+	deal._uiVisLink = outLink
+	deal._uiVisQual = outQual
+	deal._uiVisIcon = icon
+	deal._uiVisMissAt = unresolvedName and getNowMono() or nil
+	deal._uiSortName = name:lower()
+	return name, outLink, outQual, icon
 end
 
 local function qualityColorForDeal(quality, pal)
@@ -458,7 +559,12 @@ local function qualityColorForDeal(quality, pal)
 			if pal.mode == "light" and q == 2 then
 				return pal.accentGreen
 			end
-			return { c.r, c.g, c.b, 1 }
+			local cached = uiCache.qualityColors[q]
+			if not cached or cached[1] ~= c.r or cached[2] ~= c.g or cached[3] ~= c.b then
+				cached = { c.r, c.g, c.b, 1 }
+				uiCache.qualityColors[q] = cached
+			end
+			return cached
 		end
 	end
 	if q == 2 then return pal.accentGreen end
@@ -486,26 +592,33 @@ end
 local fallbackConfig = {}
 
 local function getMergedDefaults()
+	local SE = getSE()
+	local defFn = (SE and type(SE.GetDefaults) == "function") and SE.GetDefaults or nil
+	if uiCache.mergedDefaults and uiCache.mergedDefaultsSE == SE and uiCache.mergedDefaultsFn == defFn then
+		return uiCache.mergedDefaults
+	end
 	local out = {}
 	for k, v in pairs(DEFAULT_CONFIG) do out[k] = v end
-	local SE = getSE()
-	if SE and type(SE.GetDefaults) == "function" then
-		local ok, engDef = pcall(SE.GetDefaults)
+	if defFn then
+		local ok, engDef = pcall(defFn)
 		if ok and type(engDef) == "table" then
 			for k, v in pairs(engDef) do
 				out[k] = v
 			end
 		end
 	end
+	uiCache.mergedDefaults = out
+	uiCache.mergedDefaultsSE = SE
+	uiCache.mergedDefaultsFn = defFn
 	return out
 end
 
 local function getConfig()
 	local SE = getSE()
+	local defs = getMergedDefaults()
 	if SE and type(SE.GetSettings) == "function" then
 		local ok, cfg = pcall(SE.GetSettings)
 		if ok and type(cfg) == "table" then
-			local defs = getMergedDefaults()
 			for k, v in pairs(defs) do
 				if cfg[k] == nil then cfg[k] = v end
 			end
@@ -514,7 +627,6 @@ local function getConfig()
 	elseif SE and type(SE.GetConfig) == "function" then
 		local ok, cfg = pcall(SE.GetConfig)
 		if ok and type(cfg) == "table" then
-			local defs = getMergedDefaults()
 			for k, v in pairs(defs) do
 				if cfg[k] == nil then cfg[k] = v end
 			end
@@ -529,7 +641,6 @@ local function getConfig()
 	else
 		cfg = fallbackConfig
 	end
-	local defs = getMergedDefaults()
 	for k, v in pairs(defs) do
 		if cfg[k] == nil then cfg[k] = v end
 	end
@@ -780,6 +891,10 @@ end
 
 local function resolveDealStep(deal, ps)
 	if type(deal) ~= "table" then return "ready" end
+	local SE = getSE()
+	if SE and type(SE.pendingCheck) == "table" and SE.pendingCheck.deal == deal then
+		return "checking"
+	end
 	local step = safeStr(deal.purchaseState or deal.actionState or deal.state or deal.status, "")
 	if ps and (ps.active or ps.step or ps.state) then
 		local psKey = (ps.idKey or ps.dealKey) and tostring(ps.idKey or ps.dealKey) or nil
@@ -793,12 +908,22 @@ local function resolveDealStep(deal, ps)
 		end
 	end
 	step = step:lower()
+	if (step == "ready_to_buy" or step == "verified")
+		and deal.verifiedAt and SE and SE.LIVE_CHECK_TTL then
+		local vAt = safeNum(deal.verifiedAt)
+		local ttl = safeNum(SE.LIVE_CHECK_TTL)
+		if vAt and ttl and ttl > 0 and (getNowMono() - vAt) > ttl then
+			return "expired"
+		end
+	end
 	if step == "" or step == "new" or step == "idle" then return "ready" end
 	return step
 end
 
 local BLOCKED_REASON_LABELS = {
 	ah_closed = { "Open AH", "Open the Auction House before buying or checking." },
+	ah_busy = { "AH Busy", "Auction House channel busy. Try again in a moment." },
+	bid_failed = { "Buy Failed", "Auction House buyout failed. Click Buy or Check again." },
 	cart_buyer_busy = { "Cart Buyer Busy", "Finish or pause Cart Buyer before starting a sniper action." },
 	insufficient_gold = { "Not Enough Gold", "Not enough gold for this purchase." },
 	throttled = { "AH Busy", "Auction House busy. Click again in a moment." },
@@ -880,7 +1005,8 @@ local function vendorActionPresentation(deal, ps)
 	elseif step == "awaiting_confirm" or step == "confirm" then
 		return "Confirm", "primary", true, "Confirm"
 	elseif step == "ready_to_buy" or step == "verified" then
-		return "Buy", "primary", true, "Verified"
+		local qn = (type(deal) == "table" and type(deal.buyQueue) == "table") and #deal.buyQueue or 0
+		return (qn > 1 and format("Buy (%d)", qn) or "Buy"), "primary", true, "Verified"
 	elseif step == "buying" or step == "confirming" or step == "purchasing" then
 		return "Buying...", "secondary", false, "Buying"
 	elseif step == "bought" or step == "purchased" or step == "done" then
@@ -889,6 +1015,8 @@ local function vendorActionPresentation(deal, ps)
 		return "Gone", "ghost", false, "Gone"
 	elseif step == "price_up" or step == "overpriced" or step == "not_profitable" then
 		return "Price Up", "ghost", false, "Price Up"
+	elseif step == "expired" then
+		return "Check", "secondary", true, "Expired"
 	elseif step == "unverified" then
 		return "Check", "secondary", true, "New"
 	elseif step == "failed" or step == "cancelled" or step == "canceled" then
@@ -905,6 +1033,7 @@ end
 ---------------------------------------------------------------------------------------------------
 
 local state = {
+	_h = uiCache,
 	parent = nil,
 	root = nil,
 	built = false,
@@ -914,6 +1043,7 @@ local state = {
 	dirty = true,
 	refreshTimerPending = false,
 	pendingRefreshReason = nil,
+	refreshSerial = 0,
 
 	gapView = nil,
 	vendorView = nil,
@@ -934,7 +1064,13 @@ local state = {
 	statusMessage = nil,
 	statusVariant = nil,
 	vendorStatusMsg = nil,
+	vendorStatusIsError = false,
+	vendorStatusAt = 0,
 	deStatusMsg = nil,
+	deStatusIsError = false,
+	deStatusAt = 0,
+	_deMatWarn = nil,
+	_deMatWarnAt = nil,
 
 	styledCards = {},
 	themedText = {},
@@ -1088,6 +1224,7 @@ do
 	function M.attachButton(btn, opts)
 		if not (btn and btn.HookScript) or btn._mmMicroUX then return end
 		btn._mmMicroUX = true
+		if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
 		opts = opts or {}
 		local hoverTex = opts.hoverTex
 		if not hoverTex and opts.addHover and btn.CreateTexture then
@@ -1099,13 +1236,42 @@ do
 			btn._mmHoverTint = hoverTex
 		end
 		local hoverMax = tonumber(opts.hoverAlpha) or 0.08
-		local function shiftTargets(dy)
-			local inCombat = inCombatSafe()
-			if inCombat and dy ~= 0 then return end
+		local function captureBasePts(reg)
+			if not (reg and reg.GetNumPoints and reg.GetPoint) then return nil end
+			if reg._mmBasePts then return reg._mmBasePts end
+			local pts = {}
+			local n = reg:GetNumPoints() or 0
+			for i = 1, n do
+				local p, rel, rp, ox, oy = reg:GetPoint(i)
+				if p then pts[#pts + 1] = { p, rel, rp, ox or 0, oy or 0 } end
+			end
+			if #pts > 0 then reg._mmBasePts = pts end
+			return reg._mmBasePts
+		end
+		local function regionDrifted(reg, basePts)
+			if not (reg and basePts and #basePts > 0 and reg.GetPoint) then return false end
+			local p, _, _, ox, oy = reg:GetPoint(1)
+			local b1 = basePts[1]
+			if not p or not b1 then return false end
+			return abs((ox or 0) - (b1[4] or 0)) > 0.01 or abs((oy or 0) - (b1[5] or 0)) > 0.01
+		end
+		local function collectTargets()
 			local targets = {}
 			local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
 			if fs and fs.GetPoint and fs.SetPoint then targets[#targets + 1] = fs end
 			if btn._mmIcon and btn._mmIcon.GetPoint and btn._mmIcon.SetPoint then targets[#targets + 1] = btn._mmIcon end
+			return targets
+		end
+		if not opts.skipPress then
+			local initTargets = collectTargets()
+			for _, reg in ipairs(initTargets) do
+				captureBasePts(reg)
+			end
+		end
+		local function shiftTargets(dy, forceCheck)
+			local inCombat = inCombatSafe()
+			if inCombat and dy ~= 0 then return end
+			local targets = collectTargets()
 			for _, reg in ipairs(targets) do
 				local blocked = false
 				if inCombat and reg and reg.IsProtected then
@@ -1113,47 +1279,52 @@ do
 					if ok and prot then blocked = true end
 				end
 				if (not blocked) and reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
-					if not reg._mmBasePts then
-						local pts = {}
-						local n = reg:GetNumPoints() or 0
-						for i = 1, n do
-							local p, rel, rp, ox, oy = reg:GetPoint(i)
-							if p then pts[#pts + 1] = { p, rel, rp, ox or 0, oy or 0 } end
-						end
-						if #pts > 0 then reg._mmBasePts = pts end
-					end
-					if reg._mmBasePts then
+					local basePts = captureBasePts(reg)
+					if basePts and (dy ~= 0 or not forceCheck or regionDrifted(reg, basePts)) then
 						reg:ClearAllPoints()
-						for _, pt in ipairs(reg._mmBasePts) do
+						for _, pt in ipairs(basePts) do
 							reg:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
 						end
 					end
 				end
 			end
 		end
+		local function resetPress(self)
+			if self and self._mmPressed then
+				self._mmPressed = false
+				shiftTargets(0, false)
+			elseif not opts.skipPress then
+				shiftTargets(0, true)
+			end
+			if hoverTex then
+				stopFade(hoverTex)
+				if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+				if hoverTex.Hide then hoverTex:Hide() end
+			end
+		end
+		if not btn._mmResetPressFeedback then
+			btn._mmResetPressFeedback = resetPress
+		end
 		if not opts.skipPress then
 			btn:HookScript("OnMouseDown", function(self)
+				if self._mmPressed then return end
 				if self.IsEnabled and not self:IsEnabled() then return end
 				self._mmPressed = true
-				shiftTargets(-1)
+				shiftTargets(-1, false)
 			end)
 			btn:HookScript("OnMouseUp", function(self)
 				if self._mmPressed then
 					self._mmPressed = false
-					shiftTargets(0)
+					shiftTargets(0, false)
 				end
 			end)
-			btn:HookScript("OnHide", function(self)
+			btn:HookScript("OnLeave", function(self)
 				if self._mmPressed then
 					self._mmPressed = false
-					shiftTargets(0)
-				end
-				if hoverTex then
-					stopFade(hoverTex)
-					if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-					if hoverTex.Hide then hoverTex:Hide() end
+					shiftTargets(0, false)
 				end
 			end)
+			btn:HookScript("OnHide", resetPress)
 		end
 		if hoverTex then
 			btn:HookScript("OnEnter", function(self)
@@ -1173,6 +1344,7 @@ local function createButton(parent, label, w, h, opts)
 	local b
 	if T and type(T.CreatePlateButton) == "function" then
 		b = T.CreatePlateButton(parent, label, w, h, opts)
+		if b.SetPushedTextOffset then b:SetPushedTextOffset(0, 0) end
 		b._sniperVariant = initVariant
 		if type(b.SetVariant) == "function" then
 			local origSetVar = b.SetVariant
@@ -1181,11 +1353,11 @@ local function createButton(parent, label, w, h, opts)
 				return origSetVar(self, v)
 			end
 		end
-		state._micro.attachButton(b, { skipPress = not (opts and opts.icon), addHover = true, hoverAlpha = 0.08 })
 		return b
 	end
 	b = CreateFrame("Button", nil, parent)
 	b:SetSize(w or 96, h or 24)
+	if b.SetPushedTextOffset then b:SetPushedTextOffset(0, 0) end
 	local bg = b:CreateTexture(nil, "BACKGROUND")
 	bg:SetAllPoints(b)
 	bg:SetColorTexture(0.24, 0.24, 0.28, 1)
@@ -1456,6 +1628,7 @@ local function createPooledTable(parent, columns, opts)
 	for idx, col in ipairs(columns) do
 		local hb = CreateFrame("Button", nil, header)
 		hb:SetHeight(HEADER_HEIGHT)
+		if hb.SetPushedTextOffset then hb:SetPushedTextOffset(0, 0) end
 		local fs = hb:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 		fs:SetPoint("LEFT", hb, "LEFT", 4, 0)
 		fs:SetPoint("RIGHT", hb, "RIGHT", -4, 0)
@@ -1495,12 +1668,20 @@ local function createPooledTable(parent, columns, opts)
 		tbl.headers[idx] = hb
 	end
 
+	local function resetRowButton(row)
+		local btn = row and row.actionBtn
+		if btn and type(btn._mmResetPressFeedback) == "function" then
+			btn._mmResetPressFeedback(btn)
+		end
+	end
+
 	-- Create fixed pool of ROW_POOL_SIZE reusable row frames
 	for i = 1, ROW_POOL_SIZE do
 		local row = CreateFrame("Button", nil, body)
 		row:SetHeight(ROW_HEIGHT)
 		row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		row._poolIndex = i
+		row._uiShown = false
 
 		local bg = row:CreateTexture(nil, "BACKGROUND", nil, 0)
 		bg:SetAllPoints(row)
@@ -1569,6 +1750,7 @@ local function createPooledTable(parent, columns, opts)
 					if _G.GameTooltip then _G.GameTooltip:Hide() end
 				end)
 				cell.btn = btn
+				row.actionBtn = btn
 				row.cells[idx] = cell
 			else
 				local fs = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -1609,7 +1791,7 @@ local function createPooledTable(parent, columns, opts)
 		tbl.rows[i] = row
 	end
 
-	function tbl:Layout()
+	function tbl:Layout(force)
 		local bodyW = (body.GetWidth and body:GetWidth()) or 0
 		if bodyW < 200 then
 			local cw = (container.GetWidth and container:GetWidth()) or 0
@@ -1619,15 +1801,19 @@ local function createPooledTable(parent, columns, opts)
 		if bodyH < ROW_HEIGHT then
 			bodyH = ROW_POOL_SIZE * ROW_HEIGHT
 		end
+		if (not force) and self._lastLayoutW == bodyW and self._lastLayoutH == bodyH then
+			self:UpdateScrollBounds()
+			return
+		end
+		self._lastLayoutW = bodyW
+		self._lastLayoutH = bodyH
+
 		local vis = clamp(floor(bodyH / ROW_HEIGHT), 1, ROW_POOL_SIZE)
 		self.visibleCount = vis
 
 		local fixedTotal = 0
-		local flexIdx = 1
-		for idx, col in ipairs(self.columns) do
-			if col.flex then
-				flexIdx = idx
-			else
+		for _, col in ipairs(self.columns) do
+			if not col.flex then
 				fixedTotal = fixedTotal + (col.width or 76)
 			end
 		end
@@ -1677,17 +1863,23 @@ local function createPooledTable(parent, columns, opts)
 		local maxOffset = max(0, total - self.visibleCount)
 		self.scrollOffset = clamp(self.scrollOffset, 0, maxOffset)
 		self._settingSlider = true
-		if scrollBar.SetMinMaxValues then
+		if scrollBar.SetMinMaxValues and self._lastMaxOffset ~= maxOffset then
+			self._lastMaxOffset = maxOffset
 			scrollBar:SetMinMaxValues(0, maxOffset)
 		end
-		if scrollBar.SetValue then
+		if scrollBar.SetValue and self._lastSliderVal ~= self.scrollOffset then
+			self._lastSliderVal = self.scrollOffset
 			scrollBar:SetValue(self.scrollOffset)
 		end
 		self._settingSlider = false
-		if maxOffset > 0 then
-			scrollBar:Show()
-		else
-			scrollBar:Hide()
+		local wantShow = maxOffset > 0
+		if self._lastBarShown ~= wantShow then
+			self._lastBarShown = wantShow
+			if wantShow then
+				scrollBar:Show()
+			else
+				scrollBar:Hide()
+			end
 		end
 	end
 
@@ -1698,7 +1890,7 @@ local function createPooledTable(parent, columns, opts)
 
 	function tbl:PaintHeaders(sortState)
 		local pal = getPal()
-		for idx, hb in ipairs(self.headers) do
+		for _, hb in ipairs(self.headers) do
 			local col = hb.col
 			local text = col.label
 			if sortState and sortState.col == col.key then
@@ -1707,7 +1899,7 @@ local function createPooledTable(parent, columns, opts)
 			else
 				setFsColor(hb.fs, pal.textSecondary)
 			end
-			hb.fs:SetText(text)
+			state._h.setText(hb.fs, text)
 		end
 	end
 
@@ -1725,8 +1917,23 @@ local function createPooledTable(parent, columns, opts)
 		else
 			headerBg:Hide()
 		end
+		for _, hb in ipairs(self.headers) do
+			if hb and hb.fs then hb.fs._uiLastR = nil end
+		end
 		for i = 1, ROW_POOL_SIZE do
 			local row = self.rows[i]
+			row._bgMode = nil
+			row._bgPalMode = nil
+			if row.actionBtn then
+				row.actionBtn._lastVariant = nil
+				row.actionBtn._lastEnabled = nil
+			end
+			for _, cell in ipairs(row.cells) do
+				if type(cell) == "table" then
+					if cell.fs then cell.fs._uiLastR = nil end
+					if cell._uiLastR ~= nil then cell._uiLastR = nil end
+				end
+			end
 			if row.hl and row.hl.SetColorTexture then
 				if pal.mode == "light" then
 					row.hl:SetColorTexture(0, 0, 0, 0.04)
@@ -1745,43 +1952,43 @@ local function createPooledTable(parent, columns, opts)
 		end
 	end
 
-	function tbl:Render(rowsData, sortState, emptyMsg)
-		self.data = rowsData or {}
-		self:PaintHeaders(sortState)
-		self:UpdateScrollBounds()
+	function tbl:RenderRows(fromSlider)
+		if not fromSlider and scrollBar.SetValue and self._lastSliderVal ~= self.scrollOffset then
+			self._settingSlider = true
+			self._lastSliderVal = self.scrollOffset
+			scrollBar:SetValue(self.scrollOffset)
+			self._settingSlider = false
+		end
 
 		local pal = getPal()
-		local total = #self.data
-		if total == 0 then
-			for i = 1, ROW_POOL_SIZE do
-				self.rows[i]._deal = nil
-				self.rows[i]._wasSelected = false
-				if state._micro and state._micro.stopFade then
-					state._micro.stopFade(self.rows[i].selBar)
-					state._micro.stopFade(self.rows[i].bg)
-				end
-				self.rows[i]:Hide()
-			end
-			emptyFs:SetText(emptyMsg or "No deals found.")
-			emptyFs:Show()
-			return
-		end
-		emptyFs:Hide()
-
+		local ps = getActivePurchaseState()
+		local cfg = getConfig()
 		local startIdx = self.scrollOffset
+		local vis = self.visibleCount
+		local data = self.data
 		for i = 1, ROW_POOL_SIZE do
 			local row = self.rows[i]
 			local dataIdx = startIdx + i
-			local deal = (i <= self.visibleCount) and self.data[dataIdx] or nil
+			local deal = (i <= vis) and data[dataIdx] or nil
 			if deal then
+				local dealKey = getDealKey(deal)
+				if row._boundDealKey ~= dealKey then
+					resetRowButton(row)
+					row._boundDealKey = dealKey
+				end
 				row._deal = deal
 				row._dataIndex = dataIdx
 				local isSelected = type(opts.isSelected) == "function" and opts.isSelected(deal) or false
 				local wasSelected = (row._wasSelected == true)
 				row._wasSelected = isSelected
+				local bgMode = isSelected and "sel" or (((dataIdx % 2) == 0) and "even" or "odd")
 				if isSelected then
-					local ac = pal.accentBlue
-					row.bg:SetColorTexture(ac[1], ac[2], ac[3], pal.mode == "light" and 0.12 or 0.16)
+					if row._bgMode ~= "sel" or row._bgPalMode ~= pal.mode then
+						local ac = pal.accentBlue
+						row.bg:SetColorTexture(ac[1], ac[2], ac[3], pal.mode == "light" and 0.12 or 0.16)
+						row._bgMode = "sel"
+						row._bgPalMode = pal.mode
+					end
 					if not wasSelected and state._micro and state._micro.fadeAlpha then
 						if row.selBar.SetAlpha then row.selBar:SetAlpha(0) end
 						row.selBar:Show()
@@ -1790,7 +1997,7 @@ local function createPooledTable(parent, columns, opts)
 							row.bg:SetAlpha(0.35)
 							state._micro.fadeAlpha(row.bg, 1, 0.095, false)
 						end
-					else
+					elseif not wasSelected then
 						if state._micro and state._micro.stopFade then
 							state._micro.stopFade(row.selBar)
 							state._micro.stopFade(row.bg)
@@ -1799,36 +2006,71 @@ local function createPooledTable(parent, columns, opts)
 						if row.bg.SetAlpha then row.bg:SetAlpha(1) end
 						row.selBar:Show()
 					end
-				elseif (dataIdx % 2) == 0 then
+				elseif row._bgMode ~= bgMode or row._bgPalMode ~= pal.mode or wasSelected then
 					if state._micro and state._micro.stopFade then
 						state._micro.stopFade(row.bg)
 						state._micro.stopFade(row.selBar)
 					end
 					if row.bg.SetAlpha then row.bg:SetAlpha(1) end
-					if pal.mode == "light" then
-						row.bg:SetColorTexture(0, 0, 0, 0.025)
+					if bgMode == "even" then
+						if pal.mode == "light" then
+							row.bg:SetColorTexture(0, 0, 0, 0.025)
+						else
+							row.bg:SetColorTexture(1, 1, 1, 0.025)
+						end
 					else
-						row.bg:SetColorTexture(1, 1, 1, 0.025)
+						row.bg:SetColorTexture(0, 0, 0, 0)
 					end
 					row.selBar:Hide()
-				else
-					if state._micro and state._micro.stopFade then
-						state._micro.stopFade(row.bg)
-						state._micro.stopFade(row.selBar)
-					end
-					if row.bg.SetAlpha then row.bg:SetAlpha(1) end
-					row.bg:SetColorTexture(0, 0, 0, 0)
-					row.selBar:Hide()
+					row._bgMode = bgMode
+					row._bgPalMode = pal.mode
 				end
 				if type(opts.bindRow) == "function" then
-					opts.bindRow(row, deal, pal)
+					opts.bindRow(row, deal, pal, ps, cfg)
 				end
-				row:Show()
+				if not row._uiShown then
+					row._uiShown = true
+					row:Show()
+				end
 			else
-				row._deal = nil
-				row:Hide()
+				if row._uiShown or row._deal ~= nil or row._boundDealKey ~= nil then
+					resetRowButton(row)
+					row._deal = nil
+					row._boundDealKey = nil
+					row._wasSelected = false
+					row._uiShown = false
+					row:Hide()
+				end
 			end
 		end
+	end
+
+	function tbl:Render(rowsData, sortState, emptyMsg)
+		self.data = rowsData or {}
+		self:PaintHeaders(sortState)
+		self:UpdateScrollBounds()
+
+		local total = #self.data
+		if total == 0 then
+			for i = 1, ROW_POOL_SIZE do
+				local row = self.rows[i]
+				resetRowButton(row)
+				row._deal = nil
+				row._boundDealKey = nil
+				row._wasSelected = false
+				row._uiShown = false
+				if state._micro and state._micro.stopFade then
+					state._micro.stopFade(row.selBar)
+					state._micro.stopFade(row.bg)
+				end
+				row:Hide()
+			end
+			state._h.setText(emptyFs, emptyMsg or "No deals found.")
+			emptyFs:Show()
+			return
+		end
+		emptyFs:Hide()
+		self:RenderRows(true)
 	end
 
 	-- Scroll events (ZERO OnUpdate!)
@@ -1837,7 +2079,12 @@ local function createPooledTable(parent, columns, opts)
 		local nextOff = floor(safeNum(value, 0) + 0.5)
 		if nextOff ~= tbl.scrollOffset then
 			tbl.scrollOffset = nextOff
-			if type(opts.onScroll) == "function" then opts.onScroll() end
+			tbl._lastSliderVal = nextOff
+			if type(opts.onScroll) == "function" then
+				opts.onScroll(true)
+			else
+				tbl:RenderRows(true)
+			end
 		end
 	end)
 	body:SetScript("OnMouseWheel", function(_, delta)
@@ -1848,14 +2095,22 @@ local function createPooledTable(parent, columns, opts)
 		local nextOff = clamp(tbl.scrollOffset + step, 0, maxOffset)
 		if nextOff ~= tbl.scrollOffset then
 			tbl.scrollOffset = nextOff
-			if type(opts.onScroll) == "function" then opts.onScroll() end
+			if type(opts.onScroll) == "function" then
+				opts.onScroll(false)
+			else
+				tbl:RenderRows(false)
+			end
 		end
 	end)
 	if container.HookScript then
 		container:HookScript("OnSizeChanged", function()
 			if state.built and UI.IsShown() then
 				tbl:Layout()
-				if type(opts.onScroll) == "function" then opts.onScroll() end
+				if #tbl.data > 0 then
+					tbl:RenderRows(true)
+				elseif type(opts.onScroll) == "function" then
+					opts.onScroll(true)
+				end
 			end
 		end)
 	end
@@ -1868,22 +2123,33 @@ end
 -- Sorting & Filtering
 ---------------------------------------------------------------------------------------------------
 
-local function sortDeals(list, sortState, getValFn)
+local function dealSortName(deal)
+	if type(deal) ~= "table" then return "" end
+	local sn = deal._uiSortName
+	if sn ~= nil then return sn end
+	local n = getDealItemVisual(deal)
+	sn = n:lower()
+	deal._uiSortName = sn
+	return sn
+end
+
+local function sortDeals(list, sortState, getValFn, ctx)
 	if #list <= 1 then return list end
 	local col = sortState.col
 	local asc = sortState.asc
+	local isNameCol = (col == "name")
 	table.sort(list, function(a, b)
-		local va = getValFn(a, col)
-		local vb = getValFn(b, col)
+		local va = getValFn(a, col, ctx)
+		local vb = getValFn(b, col, ctx)
 		if va == vb then
-			local na = getDealItemVisual(a)
-			local nb = getDealItemVisual(b)
+			local na = dealSortName(a)
+			local nb = dealSortName(b)
 			if na ~= nb then return na < nb end
 			return getDealKey(a) < getDealKey(b)
 		end
 		if va == nil then return false end
 		if vb == nil then return true end
-		if type(va) == "string" or type(vb) == "string" then
+		if (not isNameCol) and (type(va) == "string" or type(vb) == "string") then
 			va, vb = tostring(va):lower(), tostring(vb):lower()
 		end
 		if asc then return va < vb else return va > vb end
@@ -1891,46 +2157,51 @@ local function sortDeals(list, sortState, getValFn)
 	return list
 end
 
-local function gapSortValue(deal, col)
+local function gapSortValue(deal, col, ctx)
 	if col == "name" then
-		local n = getDealItemVisual(deal)
-		return n
+		return dealSortName(deal)
 	elseif col == "buyQty" then return getGapBuyQty(deal)
 	elseif col == "avgBuyPrice" then return getGapAvgBuy(deal)
 	elseif col == "nextTierPrice" then return getGapNextTier(deal)
 	elseif col == "gapPct" then return getGapPct(deal)
 	elseif col == "netProfit" then return getGapNetProfit(deal)
 	elseif col == "estHoursToSell" then return getGapEstHours(deal)
-	elseif col == "actionState" then return resolveDealStep(deal, getActivePurchaseState())
+	elseif col == "actionState" then return resolveDealStep(deal, ctx and ctx.ps or nil)
 	end
 	return getGapNetProfit(deal)
 end
 
-local function vendorSortValue(deal, col)
+local function vendorSortValue(deal, col, ctx)
 	if col == "name" then
-		local n = getDealItemVisual(deal)
-		return n
+		return dealSortName(deal)
 	elseif col == "ahPrice" then return getVendorAhPrice(deal)
 	elseif col == "vendorSell" then return getVendorSell(deal)
 	elseif col == "profitPerUnit" then return getVendorProfitUnit(deal)
 	elseif col == "source" then return safeStr(deal.source, "Snapshot")
 	elseif col == "status" then
-		local _, _, _, statusLbl = vendorActionPresentation(deal, getActivePurchaseState())
+		local _, _, _, statusLbl = vendorActionPresentation(deal, ctx and ctx.ps or nil)
 		return statusLbl
 	elseif col == "actionState" then
-		local lbl = vendorActionPresentation(deal, getActivePurchaseState())
+		local lbl = vendorActionPresentation(deal, ctx and ctx.ps or nil)
 		return lbl
 	end
 	return getVendorProfitUnit(deal)
 end
 
-local function deSortValue(deal, col)
-	local cfg = getConfig()
-	local useAS = (cfg.deUseArcaneSalvager == true)
-	local applyAHCut = (cfg.deApplyAHCut ~= false)
+local function deSortValue(deal, col, ctx)
+	local useAS, applyAHCut, ps
+	if ctx then
+		useAS = ctx.useAS
+		applyAHCut = ctx.applyAHCut
+		ps = ctx.ps
+	else
+		local cfg = getConfig()
+		useAS = (cfg.deUseArcaneSalvager == true)
+		applyAHCut = (cfg.deApplyAHCut ~= false)
+		ps = getActivePurchaseState()
+	end
 	if col == "name" then
-		local n = getDealItemVisual(deal)
-		return n
+		return dealSortName(deal)
 	elseif col == "qty" then return getDEProfitableQty(deal)
 	elseif col == "ahPrice" then return getDEAhPrice(deal)
 	elseif col == "deValue" then return getDEDisplayValue(deal, useAS)
@@ -1939,10 +2210,10 @@ local function deSortValue(deal, col)
 	elseif col == "yieldSummary" then return getDEYieldText(deal)
 	elseif col == "source" then return safeStr(deal.source, "Snapshot")
 	elseif col == "status" then
-		local _, _, _, statusLbl = vendorActionPresentation(deal, getActivePurchaseState())
+		local _, _, _, statusLbl = vendorActionPresentation(deal, ps)
 		return statusLbl
 	elseif col == "actionState" then
-		local lbl = vendorActionPresentation(deal, getActivePurchaseState())
+		local lbl = vendorActionPresentation(deal, ps)
 		return lbl
 	end
 	return getDEProfitUnit(deal, useAS, applyAHCut)
@@ -2003,7 +2274,9 @@ local function collectGapDeals()
 			end
 		end
 	end
-	return sortDeals(out, state.gapSort, gapSortValue)
+	local ctx = uiCache.sortCtx
+	ctx.ps = ps
+	return sortDeals(out, state.gapSort, gapSortValue, ctx)
 end
 
 local function collectVendorDeals()
@@ -2016,6 +2289,7 @@ local function collectVendorDeals()
 	local cfg = getConfig()
 	local minProfit = safeNum(cfg.vendorMinProfitCopper, 0)
 	local includeComm = cfg.vendorIncludeCommodities ~= false
+	local ps = getActivePurchaseState()
 
 	local out = {}
 	for _, d in ipairs(raw) do
@@ -2030,7 +2304,9 @@ local function collectVendorDeals()
 			end
 		end
 	end
-	return sortDeals(out, state.vendorSort, vendorSortValue)
+	local ctx = uiCache.sortCtx
+	ctx.ps = ps
+	return sortDeals(out, state.vendorSort, vendorSortValue, ctx)
 end
 
 local function collectDEDeals()
@@ -2063,7 +2339,11 @@ local function collectDEDeals()
 			end
 		end
 	end
-	return sortDeals(out, state.deSort, deSortValue)
+	local ctx = uiCache.sortCtx
+	ctx.useAS = useAS
+	ctx.applyAHCut = applyAHCut
+	ctx.ps = ps
+	return sortDeals(out, state.deSort, deSortValue, ctx)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -2633,6 +2913,8 @@ local function buildGapView(parent)
 				UI.Refresh("no_engine")
 				return
 			end
+			local preSerial = state.refreshSerial or 0
+			local okAct, errCode
 			if mouseButton == "RightButton" then
 				if type(SE.CancelActivePurchase) == "function" then
 					SE.CancelActivePurchase("Cancelled by user.")
@@ -2642,21 +2924,22 @@ local function buildGapView(parent)
 					SE.HandleRowAction(deal, "cancel")
 				end
 			else
+				state.statusOverride = nil
+				state.statusMessage = nil
 				if type(SE.HandleRowAction) == "function" then
-					local okAct, errCode = SE.HandleRowAction(deal)
+					okAct, errCode = SE.HandleRowAction(deal)
 					if okAct == false then
 						local engMsg = (type(SE.scan) == "table" and safeStr(SE.scan.statusText, "")) or ""
 						local shortMsg, fullMsg = describeBlockedReason(errCode, engMsg)
 						state.statusOverride = shortMsg
 						state.statusMessage = fullMsg
 						state.statusVariant = "warning"
-					else
-						state.statusOverride = nil
-						state.statusMessage = nil
 					end
 				end
 			end
-			UI.Refresh("gap_action")
+			if okAct == false or (state.refreshSerial or 0) == preSerial then
+				UI.Refresh("gap_action")
+			end
 		end,
 		onActionTooltip = function(owner, deal)
 			if not _G.GameTooltip then return end
@@ -2726,33 +3009,33 @@ local function buildGapView(parent)
 			_G.GameTooltip:AddLine("Click row to toggle Price Ladder.", 0.65, 0.65, 0.70)
 			_G.GameTooltip:Show()
 		end,
-		bindRow = function(row, deal, pal)
+		bindRow = function(row, deal, pal, ps)
 			local T = getTheme()
 			local name, _, quality, ic = getDealItemVisual(deal)
 			local itemCell = row.cells[1]
-			itemCell.icon:SetTexture(ic or (T and T.ASSETS and T.ASSETS.icon_coins) or "Interface\\Icons\\INV_Misc_QuestionMark")
-			itemCell.fs:SetText(name)
+			state._h.setTex(itemCell.icon, ic or (T and T.ASSETS and T.ASSETS.icon_coins) or "Interface\\Icons\\INV_Misc_QuestionMark")
+			state._h.setText(itemCell.fs, name)
 			setFsColor(itemCell.fs, qualityColorForDeal(quality, pal))
 
-			row.cells[2]:SetText(formatGapQty(deal))
+			state._h.setText(row.cells[2], formatGapQty(deal))
 			setFsColor(row.cells[2], deal.kind == "item" and pal.textSecondary or pal.text)
 
-			row.cells[3]:SetText(formatMoney(getGapAvgBuy(deal)))
+			state._h.setText(row.cells[3], formatMoney(getGapAvgBuy(deal)))
 			setFsColor(row.cells[3], pal.text)
 
-			row.cells[4]:SetText(formatMoney(getGapNextTier(deal)))
+			state._h.setText(row.cells[4], formatMoney(getGapNextTier(deal)))
 			setFsColor(row.cells[4], pal.textSecondary)
 
 			local gapPct = getGapPct(deal)
-			row.cells[5]:SetText(formatPercent(gapPct))
+			state._h.setText(row.cells[5], formatPercent(gapPct))
 			setFsColor(row.cells[5], gapPct >= 30 and pal.accentGreen or (pal.textBlue or pal.accentBlue))
 
 			local net = getGapNetProfit(deal)
-			row.cells[6]:SetText(formatMoney(net, true))
+			state._h.setText(row.cells[6], formatMoney(net, true))
 			setFsColor(row.cells[6], net >= 0 and pal.accentGreen or pal.accentRed)
 
 			local hrs = getGapEstHours(deal)
-			row.cells[7]:SetText(formatHours(hrs))
+			state._h.setText(row.cells[7], formatHours(hrs))
 			if hrs and hrs <= 12 then
 				setFsColor(row.cells[7], pal.accentGreen)
 			elseif hrs and hrs <= 36 then
@@ -2761,16 +3044,15 @@ local function buildGapView(parent)
 				setFsColor(row.cells[7], pal.textSecondary)
 			end
 
-			local ps = getActivePurchaseState()
+			local activePs = ps or getActivePurchaseState()
 			local isSel = state.ladderExpanded and state.selectedGapKey ~= nil and getDealKey(deal) == state.selectedGapKey
-			local btnLabel, variant, enabled = gapActionPresentation(deal, ps, isSel)
-			local btn = row.cells[8].btn
-			btn:SetText(btnLabel)
-			if btn.SetVariant then btn:SetVariant(variant) end
-			if btn.SetEnabled then btn:SetEnabled(enabled) end
+			local btnLabel, variant, enabled = gapActionPresentation(deal, activePs, isSel)
+			state._h.setActionBtn(row.cells[8].btn, btnLabel, variant, enabled)
 		end,
-		onScroll = function()
-			if state.gapView then
+		onScroll = function(fromSlider)
+			if #state.gapRows > 0 then
+				gapTable:RenderRows(fromSlider)
+			elseif state.gapView then
 				state.gapView.repaintRows()
 			end
 		end,
@@ -3051,7 +3333,7 @@ local function buildGapView(parent)
 				pillText, pillVar = "Open AH", "neutral"
 			end
 		end
-		statusPill:SetVariant(pillVar, pillText)
+		state._h.setPill(statusPill, pillVar, pillText)
 
 		gapTable:Layout()
 		repaintRows()
@@ -3104,13 +3386,15 @@ local function triggerFullBrowseScan(statusField, cfg, tag)
 end
 
 local function paintRowStatusCell(cell, statusLbl, pal)
-	cell:SetText(statusLbl)
+	state._h.setText(cell, statusLbl)
 	if statusLbl == "Verified" or statusLbl == "Confirm" or statusLbl == "Bought" then
 		setFsColor(cell, pal.accentGreen)
 	elseif statusLbl == "Checking" or statusLbl == "Quoting" or statusLbl == "Buying" then
 		setFsColor(cell, pal.textBlue or pal.accentBlue)
 	elseif statusLbl == "Gone" or statusLbl == "Price Up" then
 		setFsColor(cell, pal.accentRed)
+	elseif statusLbl == "Expired" or statusLbl == "Retry" then
+		setFsColor(cell, pal.warning or pal.accentAmber or pal.accentOrange or pal.accentRed)
 	else
 		setFsColor(cell, pal.textSecondary)
 	end
@@ -3245,34 +3529,57 @@ local function buildVendorView(parent)
 			UI.Refresh("vendor_sort")
 		end,
 		-- Strictly synchronous OnClick invocation for protected AH calls!
-		onActionClick = function(deal, mouseButton)
+		onActionClick = function(deal, mouseButton, _, btn)
 			local SE = getSE()
 			if not SE then
 				state.vendorStatusMsg = "SniperEngine not loaded"
+				state.vendorStatusIsError = true
+				state.vendorStatusAt = getNowMono()
 				UI.Refresh("no_engine")
 				return
 			end
+			local preSerial = state.refreshSerial or 0
+			local okAct, errCode
 			if mouseButton == "RightButton" then
-				if type(SE.CancelActivePurchase) == "function" then
-					SE.CancelActivePurchase("Cancelled by user.")
+				local cancelled = false
+				if type(SE.HandleVendorAction) == "function" then
+					cancelled = (SE.HandleVendorAction(deal, "cancel") ~= false)
+				elseif type(SE.CancelActivePurchase) == "function" then
+					cancelled = (SE.CancelActivePurchase("Cancelled by user.") ~= false)
 				elseif type(SE.CancelPurchase) == "function" then
-					SE.CancelPurchase(deal)
-				elseif type(SE.HandleVendorAction) == "function" then
-					SE.HandleVendorAction(deal, "cancel")
+					cancelled = (SE.CancelPurchase(deal) ~= false)
+				end
+				if cancelled and (not state.vendorStatusMsg or state.vendorStatusMsg == "") then
+					state.vendorStatusMsg = "Cancelled."
+					state.vendorStatusIsError = false
+					state.vendorStatusAt = getNowMono()
 				end
 			else
+				state.vendorStatusMsg = nil
+				state.vendorStatusIsError = false
+				state.vendorStatusAt = 0
 				if type(SE.HandleVendorAction) == "function" then
-					local okAct, errCode = SE.HandleVendorAction(deal)
+					local act = (btn and (btn._lastText == "Check" or (btn.GetText and btn:GetText() == "Check")) and deal.status == "ready_to_buy") and "check" or nil
+					okAct, errCode = SE.HandleVendorAction(deal, act)
 					if okAct == false then
 						local engMsg = (type(SE.scan) == "table" and safeStr(SE.scan.statusText, "")) or ""
 						local _, fullMsg = describeBlockedReason(errCode, engMsg)
 						state.vendorStatusMsg = fullMsg
-					else
-						state.vendorStatusMsg = nil
+						state.vendorStatusIsError = true
+						state.vendorStatusAt = getNowMono()
+					elseif not state.vendorStatusMsg then
+						local engMsg = (type(SE.scan) == "table" and safeStr(SE.scan.statusText, "")) or ""
+						if engMsg ~= "" and engMsg:lower() ~= "idle" then
+							state.vendorStatusMsg = engMsg
+							state.vendorStatusIsError = false
+							state.vendorStatusAt = getNowMono()
+						end
 					end
 				end
 			end
-			UI.Refresh("vendor_action")
+			if okAct == false or (state.refreshSerial or 0) == preSerial then
+				UI.Refresh("vendor_action")
+			end
 		end,
 		onActionTooltip = function(owner, deal)
 			if not _G.GameTooltip then return end
@@ -3315,39 +3622,38 @@ local function buildVendorView(parent)
 			_G.GameTooltip:AddDoubleLine("Source:", safeStr(deal.source, "Snapshot"), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
 			_G.GameTooltip:Show()
 		end,
-		bindRow = function(row, deal, pal)
+		bindRow = function(row, deal, pal, ps)
 			local T = getTheme()
 			local name, _, quality, ic = getDealItemVisual(deal)
 			local itemCell = row.cells[1]
-			itemCell.icon:SetTexture(ic or (T and T.ASSETS and T.ASSETS.icon_coins) or "Interface\\Icons\\INV_Misc_QuestionMark")
-			itemCell.fs:SetText(name)
+			state._h.setTex(itemCell.icon, ic or (T and T.ASSETS and T.ASSETS.icon_coins) or "Interface\\Icons\\INV_Misc_QuestionMark")
+			state._h.setText(itemCell.fs, name)
 			setFsColor(itemCell.fs, qualityColorForDeal(quality, pal))
 
-			row.cells[2]:SetText(formatMoney(getVendorAhPrice(deal)))
+			state._h.setText(row.cells[2], formatMoney(getVendorAhPrice(deal)))
 			setFsColor(row.cells[2], pal.text)
 
-			row.cells[3]:SetText(formatMoney(getVendorSell(deal)))
+			state._h.setText(row.cells[3], formatMoney(getVendorSell(deal)))
 			setFsColor(row.cells[3], pal.textSecondary)
 
 			local pUnit = getVendorProfitUnit(deal)
-			row.cells[4]:SetText(formatMoney(pUnit, true))
+			state._h.setText(row.cells[4], formatMoney(pUnit, true))
 			setFsColor(row.cells[4], pUnit > 0 and pal.accentGreen or pal.accentRed)
 
 			local src = safeStr(deal.source, "Snapshot")
-			row.cells[5]:SetText(src)
+			state._h.setText(row.cells[5], src)
 			setFsColor(row.cells[5], src:lower() == "browse" and (pal.textBlue or pal.accentBlue) or pal.accentPurple)
 
-			local ps = getActivePurchaseState()
-			local btnLabel, variant, enabled, statusLbl = vendorActionPresentation(deal, ps)
+			local activePs = ps or getActivePurchaseState()
+			local btnLabel, variant, enabled, statusLbl = vendorActionPresentation(deal, activePs)
 			paintRowStatusCell(row.cells[6], statusLbl, pal)
 
-			local btn = row.cells[7].btn
-			btn:SetText(btnLabel)
-			if btn.SetVariant then btn:SetVariant(variant) end
-			if btn.SetEnabled then btn:SetEnabled(enabled) end
+			state._h.setActionBtn(row.cells[7].btn, btnLabel, variant, enabled)
 		end,
-		onScroll = function()
-			if state.vendorView then
+		onScroll = function(fromSlider)
+			if #state.vendorRows > 0 then
+				vendorTable:RenderRows(fromSlider)
+			elseif state.vendorView then
 				state.vendorView.repaintRows()
 			end
 		end,
@@ -3439,22 +3745,33 @@ local function buildVendorView(parent)
 		local kpiText = activeCount > 0
 			and format("Guaranteed: %s (%d)", formatMoney(totalGuaranteed), activeCount)
 			or "Guaranteed: 0c"
-		kpiPill:SetVariant(totalGuaranteed > 0 and "positive" or "neutral", kpiText)
+		state._h.setPill(kpiPill, totalGuaranteed > 0 and "positive" or "neutral", kpiText)
 
+		local pal = getPal()
+		local nowT = getNowMono()
 		local ms = ns.MarketScan and ns.MarketScan.GetState and ns.MarketScan.GetState()
-		if ms and ms.active then
-			statusFs:SetText(format("Browse scanning page %d...", safeNum(ms.page, 1)))
+		local statusText = ""
+		local statusColor = pal.textSecondary
+		if state.vendorStatusMsg and state.vendorStatusMsg ~= "" and (state.vendorStatusIsError or ((nowT - (state.vendorStatusAt or 0)) < 8)) then
+			statusText = state.vendorStatusMsg
+			if state.vendorStatusIsError then
+				statusColor = pal.accentRed or pal.warning or pal.accentOrange
+			elseif state.vendorStatusMsg:find("^Bought ") then
+				statusColor = pal.accentGreen
+			end
+		elseif ms and ms.active then
+			statusText = format("Browse scanning page %d...", safeNum(ms.page, 1))
 		elseif state.vendorStatusMsg then
-			statusFs:SetText(state.vendorStatusMsg)
+			statusText = state.vendorStatusMsg
 		elseif not isAtAH() then
 			if hasSnapshotMode() then
-				statusFs:SetText("Snapshot preview mode (open AH to check and buy)")
+				statusText = "Snapshot preview mode (open AH to check and buy)"
 			else
-				statusFs:SetText("Open the Auction House to run Full AH Browse")
+				statusText = "Open the Auction House to run Full AH Browse"
 			end
-		else
-			statusFs:SetText("")
 		end
+		state._h.setText(statusFs, statusText)
+		setFsColor(statusFs, statusColor)
 
 		vendorTable:Layout()
 		repaintRows()
@@ -3675,32 +3992,55 @@ local function buildDEView(parent)
 			UI.Refresh("de_sort")
 		end,
 		-- Strictly synchronous OnClick invocation for protected AH calls!
-		onActionClick = function(deal, mouseButton)
+		onActionClick = function(deal, mouseButton, _, btn)
 			local SE = getSE()
 			if not SE then
 				state.deStatusMsg = "SniperEngine not loaded"
+				state.deStatusIsError = true
+				state.deStatusAt = getNowMono()
 				UI.Refresh("no_engine")
 				return
 			end
+			local preSerial = state.refreshSerial or 0
+			local okAct, errCode
 			if mouseButton == "RightButton" then
+				local cancelled = false
 				if type(SE.HandleDEAction) == "function" then
-					SE.HandleDEAction(deal, "cancel")
+					cancelled = (SE.HandleDEAction(deal, "cancel") ~= false)
 				elseif type(SE.CancelActivePurchase) == "function" then
-					SE.CancelActivePurchase("Cancelled by user.")
+					cancelled = (SE.CancelActivePurchase("Cancelled by user.") ~= false)
+				end
+				if cancelled and (not state.deStatusMsg or state.deStatusMsg == "") then
+					state.deStatusMsg = "Cancelled."
+					state.deStatusIsError = false
+					state.deStatusAt = getNowMono()
 				end
 			else
+				state.deStatusMsg = nil
+				state.deStatusIsError = false
+				state.deStatusAt = 0
 				if type(SE.HandleDEAction) == "function" then
-					local okAct, errCode = SE.HandleDEAction(deal)
+					local act = (btn and (btn._lastText == "Check" or (btn.GetText and btn:GetText() == "Check")) and deal.status == "ready_to_buy") and "check" or nil
+					okAct, errCode = SE.HandleDEAction(deal, act)
 					if okAct == false then
 						local engMsg = (type(SE.scan) == "table" and safeStr(SE.scan.statusText, "")) or ""
 						local _, fullMsg = describeBlockedReason(errCode, engMsg)
 						state.deStatusMsg = fullMsg
-					else
-						state.deStatusMsg = nil
+						state.deStatusIsError = true
+						state.deStatusAt = getNowMono()
+					elseif not state.deStatusMsg then
+						local engMsg = (type(SE.scan) == "table" and safeStr(SE.scan.statusText, "")) or ""
+						if engMsg ~= "" and engMsg:lower() ~= "idle" then
+							state.deStatusMsg = engMsg
+							state.deStatusIsError = false
+							state.deStatusAt = getNowMono()
+						end
 					end
 				end
 			end
-			UI.Refresh("de_action")
+			if okAct == false or (state.refreshSerial or 0) == preSerial then
+				UI.Refresh("de_action")
+			end
 		end,
 		onActionTooltip = function(owner, deal)
 			if not _G.GameTooltip then return end
@@ -3843,56 +4183,52 @@ local function buildDEView(parent)
 			_G.GameTooltip:AddDoubleLine("Source:", safeStr(deal.source, "Snapshot"), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
 			_G.GameTooltip:Show()
 		end,
-		bindRow = function(row, deal, pal)
+		bindRow = function(row, deal, pal, ps, cfg)
 			local T = getTheme()
-			local cfg = getConfig()
-			local useAS = (cfg.deUseArcaneSalvager == true)
-			local applyAHCut = (cfg.deApplyAHCut ~= false)
+			local activeCfg = cfg or getConfig()
+			local useAS = (activeCfg.deUseArcaneSalvager == true)
+			local applyAHCut = (activeCfg.deApplyAHCut ~= false)
 			local name, _, quality, ic = getDealItemVisual(deal)
 			local itemCell = row.cells[1]
-			itemCell.icon:SetTexture(ic or (T and T.ASSETS and T.ASSETS.icon_star) or "Interface\\Icons\\INV_Misc_QuestionMark")
-			itemCell.fs:SetText(name)
+			state._h.setTex(itemCell.icon, ic or (T and T.ASSETS and T.ASSETS.icon_star) or "Interface\\Icons\\INV_Misc_QuestionMark")
+			state._h.setText(itemCell.fs, name)
 			setFsColor(itemCell.fs, qualityColorForDeal(quality, pal))
 
 			local profQty = getDEProfitableQty(deal)
-			row.cells[2]:SetText(formatDEQty(deal))
+			state._h.setText(row.cells[2], formatDEQty(deal))
 			setFsColor(row.cells[2], (deal.depthVerified == true and profQty > 1) and (pal.accentBlue or pal.textBlue or pal.text) or pal.textSecondary)
 
-			row.cells[3]:SetText(formatMoney(getDEAhPrice(deal)))
+			state._h.setText(row.cells[3], formatMoney(getDEAhPrice(deal)))
 			setFsColor(row.cells[3], pal.text)
 
-			row.cells[4]:SetText(formatMoney(getDEDisplayValue(deal, useAS)))
+			state._h.setText(row.cells[4], formatMoney(getDEDisplayValue(deal, useAS)))
 			setFsColor(row.cells[4], pal.textSecondary)
 
 			local pUnit = getDEProfitUnit(deal, useAS, applyAHCut)
-			row.cells[5]:SetText(formatMoney(pUnit, true))
+			state._h.setText(row.cells[5], formatMoney(pUnit, true))
 			setFsColor(row.cells[5], pUnit > 0 and pal.accentGreen or pal.accentRed)
 
 			local maxProf = getDETotalProfit(deal, useAS, applyAHCut)
-			row.cells[6]:SetText(formatMoney(maxProf, true))
+			state._h.setText(row.cells[6], formatMoney(maxProf, true))
 			setFsColor(row.cells[6], maxProf > 0 and pal.accentGreen or pal.accentRed)
 
-			row.cells[7]:SetText(getDEYieldText(deal))
+			state._h.setText(row.cells[7], getDEYieldText(deal))
 			setFsColor(row.cells[7], pal.textSecondary)
 
 			local src = safeStr(deal.source, "Snapshot")
-			row.cells[8]:SetText(src)
+			state._h.setText(row.cells[8], src)
 			setFsColor(row.cells[8], src:lower() == "browse" and (pal.textBlue or pal.accentBlue) or pal.accentPurple)
 
-			local ps = getActivePurchaseState()
-			local btnLabel, variant, enabled, statusLbl = vendorActionPresentation(deal, ps)
-			if statusLbl == "Verified" and type(deal.buyQueue) == "table" and #deal.buyQueue > 1 then
-				btnLabel = format("Buy (%d)", #deal.buyQueue)
-			end
+			local activePs = ps or getActivePurchaseState()
+			local btnLabel, variant, enabled, statusLbl = vendorActionPresentation(deal, activePs)
 			paintRowStatusCell(row.cells[9], statusLbl, pal)
 
-			local btn = row.cells[10].btn
-			btn:SetText(btnLabel)
-			if btn.SetVariant then btn:SetVariant(variant) end
-			if btn.SetEnabled then btn:SetEnabled(enabled) end
+			state._h.setActionBtn(row.cells[10].btn, btnLabel, variant, enabled)
 		end,
-		onScroll = function()
-			if state.deView then
+		onScroll = function(fromSlider)
+			if #state.deRows > 0 then
+				deTable:RenderRows(fromSlider)
+			elseif state.deView then
 				state.deView.repaintRows()
 			end
 		end,
@@ -3907,10 +4243,15 @@ local function buildDEView(parent)
 		local SE = getSE()
 		if not SE then
 			state.deStatusMsg = "SniperEngine not loaded"
+			state.deStatusIsError = true
+			state.deStatusAt = getNowMono()
 			UI.Refresh("no_engine")
 			return
 		end
 		state.deStatusMsg = nil
+		state.deStatusIsError = false
+		state.deStatusAt = 0
+		state._deMatWarnAt = nil
 		if type(SE.ScanSnapshotForDEDeals) == "function" then
 			local cfg = getConfig()
 			SE.ScanSnapshotForDEDeals(nil, {
@@ -3933,8 +4274,12 @@ local function buildDEView(parent)
 				local engMsg = (type(SE.scan) == "table" and safeStr(SE.scan.statusText, "")) or ""
 				local _, fullMsg = describeBlockedReason(errCode, engMsg)
 				state.deStatusMsg = fullMsg
+				state.deStatusIsError = true
+				state.deStatusAt = getNowMono()
 			else
 				state.deStatusMsg = "Scanning all AH equipment..."
+				state.deStatusIsError = false
+				state.deStatusAt = 0
 			end
 			UI.Refresh("de_equipment_browse_scan")
 			return
@@ -3944,6 +4289,8 @@ local function buildDEView(parent)
 
 	clearBtn:SetScript("OnClick", function()
 		state.deStatusMsg = nil
+		state.deStatusIsError = false
+		state.deStatusAt = 0
 		local SE = getSE()
 		if SE and type(SE.ClearDEDeals) == "function" then
 			SE.ClearDEDeals()
@@ -4017,17 +4364,24 @@ local function buildDEView(parent)
 		local kpiText = activeCount > 0
 			and format("Est. DE Profit: %s (%d items, %d units)", formatMoney(totalProfit), activeCount, totalUnits)
 			or "Est. DE Profit: 0c"
-		kpiPill:SetVariant(totalProfit > 0 and "positive" or "neutral", kpiText)
+		state._h.setPill(kpiPill, totalProfit > 0 and "positive" or "neutral", kpiText)
 
 		local SE = getSE()
 		local deStats = (SE and type(SE.GetDEScanStats) == "function") and SE.GetDEScanStats() or nil
-		local matWarn = ""
-		if type(ns.GetDEMaterialPriceCoverage) == "function" then
-			local okCov, cov = pcall(ns.GetDEMaterialPriceCoverage)
-			if okCov and type(cov) == "table" and safeNum(cov.missing, 0) > 0 then
-				matWarn = format(" (%d/%d DE mats unpriced)", floor(safeNum(cov.missing, 0)), floor(safeNum(cov.total, 24)))
+		local nowT = getNowMono()
+		if state._deMatWarnAt == nil or (nowT - state._deMatWarnAt) >= 2.0 then
+			local mw = ""
+			if type(ns.GetDEMaterialPriceCoverage) == "function" then
+				local okCov, cov = pcall(ns.GetDEMaterialPriceCoverage)
+				if okCov and type(cov) == "table" and safeNum(cov.missing, 0) > 0 then
+					mw = format(" (%d/%d DE mats unpriced)", floor(safeNum(cov.missing, 0)), floor(safeNum(cov.total, 24)))
+				end
 			end
+			state._deMatWarn = mw
+			state._deMatWarnAt = nowT
 		end
+		local matWarn = state._deMatWarn or ""
+
 		local statsText = nil
 		if deStats and (safeNum(deStats.equipScanned, 0) > 0 or safeNum(deStats.uncachedPending, 0) > 0 or safeNum(deStats.profitable, 0) > 0) then
 			statsText = format(
@@ -4039,11 +4393,44 @@ local function buildDEView(parent)
 			)
 		end
 
+		local pal = getPal()
 		local ms = ns.MarketScan and ns.MarketScan.GetState and ns.MarketScan.GetState()
-		if ms and ms.active then
-			local liveProg
+		local hasActiveDEOp = SE and (
+			(type(SE.pendingCheck) == "table" and SE.pendingCheck.mode == "de")
+			or (type(SE.purchase) == "table" and SE.purchase.mode == "de")
+		)
+		local isGenericScanMsg = state.deStatusMsg and (
+			state.deStatusMsg == "Scanning all AH equipment..."
+			or state.deStatusMsg == "Scanning all AH equipment for disenchant deals..."
+			or state.deStatusMsg == "Scanning AH Browse..."
+			or state.deStatusMsg:find("^Disenchant snapshot scan:") ~= nil
+		)
+		local hasRecentDEFeedback = (state.deStatusMsg and state.deStatusMsg ~= "" and not isGenericScanMsg)
+			and (state.deStatusIsError == true or ((nowT - (state.deStatusAt or 0)) < 8))
+
+		local statusText = ""
+		local statusColor = pal.textSecondary
+		if hasActiveDEOp then
+			local activeMsg = (state.deStatusMsg and state.deStatusMsg ~= "" and not isGenericScanMsg) and state.deStatusMsg
+				or (type(SE.scan) == "table" and safeStr(SE.scan.statusText, ""))
+				or ""
+			if activeMsg == "" or activeMsg:lower() == "idle" then
+				activeMsg = (type(SE.purchase) == "table" and SE.purchase.mode == "de")
+					and "Submitting buyout..."
+					or "Checking live Auction House listing..."
+			end
+			statusText = activeMsg
+			statusColor = state.deStatusIsError and (pal.accentRed or pal.warning or pal.accentOrange) or (pal.textBlue or pal.accentBlue)
+		elseif hasRecentDEFeedback then
+			statusText = (state.deStatusIsError or state.deStatusMsg:find("^Bought ")) and state.deStatusMsg or (state.deStatusMsg .. matWarn)
+			if state.deStatusIsError then
+				statusColor = pal.accentRed or pal.warning or pal.accentOrange
+			elseif state.deStatusMsg:find("^Bought ") then
+				statusColor = pal.accentGreen
+			end
+		elseif ms and ms.active then
 			if deStats and safeNum(deStats.equipScanned, 0) > 0 then
-				liveProg = format(
+				statusText = format(
 					"Page %d | Scanned %s equip | %d profitable | %d uncached%s",
 					safeNum(ms.page, 1),
 					formatInt(safeNum(deStats.equipScanned, 0)),
@@ -4052,29 +4439,32 @@ local function buildDEView(parent)
 					matWarn
 				)
 			else
-				liveProg = format("Browse scanning page %d...%s", safeNum(ms.page, 1), matWarn)
+				statusText = format("Browse scanning page %d...%s", safeNum(ms.page, 1), matWarn)
 			end
-			statusFs:SetText(liveProg)
 		elseif state.deStatusMsg then
-			if statsText and (state.deStatusMsg == "Scanning all AH equipment..."
-				or state.deStatusMsg == "Scanning all AH equipment for disenchant deals..."
-				or state.deStatusMsg == "Scanning AH Browse..."
-				or state.deStatusMsg:find("^Disenchant snapshot scan:")) then
-				statusFs:SetText(statsText)
+			if statsText and isGenericScanMsg then
+				statusText = statsText
 			else
-				statusFs:SetText(state.deStatusMsg .. matWarn)
+				statusText = (state.deStatusIsError or state.deStatusMsg:find("^Bought ")) and state.deStatusMsg or (state.deStatusMsg .. matWarn)
+				if state.deStatusIsError then
+					statusColor = pal.accentRed or pal.warning or pal.accentOrange
+				elseif state.deStatusMsg:find("^Bought ") then
+					statusColor = pal.accentGreen
+				end
 			end
 		elseif statsText then
-			statusFs:SetText(statsText)
+			statusText = statsText
 		elseif not isAtAH() then
 			if hasSnapshotMode() then
-				statusFs:SetText("Snapshot preview mode (open AH to check and buy)" .. matWarn)
+				statusText = "Snapshot preview mode (open AH to check and buy)" .. matWarn
 			else
-				statusFs:SetText("Open the Auction House to run Scan All Equipment" .. matWarn)
+				statusText = "Open the Auction House to run Scan All Equipment" .. matWarn
 			end
 		else
-			statusFs:SetText(matWarn ~= "" and matWarn:gsub("^ ", "") or "")
+			statusText = matWarn ~= "" and matWarn:gsub("^ ", "") or ""
 		end
+		state._h.setText(statusFs, statusText)
+		setFsColor(statusFs, statusColor)
 
 		deTable:Layout()
 		repaintRows()
@@ -4107,7 +4497,9 @@ local function isWarningStatusText(msg)
 	return low:find("open the auction house", 1, true) ~= nil
 		or low:find("cart buyer", 1, true) ~= nil
 		or low:find("not enough gold", 1, true) ~= nil
+		or low:find("not enough money", 1, true) ~= nil
 		or low:find("busy", 1, true) ~= nil
+		or low:find("throttled", 1, true) ~= nil
 		or low:find("timed out", 1, true) ~= nil
 		or low:find("failed", 1, true) ~= nil
 		or low:find("cancelled", 1, true) ~= nil
@@ -4115,7 +4507,13 @@ local function isWarningStatusText(msg)
 		or low:find("expired", 1, true) ~= nil
 		or low:find("interrupted", 1, true) ~= nil
 		or low:find("unavailable", 1, true) ~= nil
+		or low:find("no longer available", 1, true) ~= nil
 		or low:find("no longer profitable", 1, true) ~= nil
+		or low:find("no profitable", 1, true) ~= nil
+		or low:find("sniped", 1, true) ~= nil
+		or low:find("higher bid", 1, true) ~= nil
+		or low:find("not found", 1, true) ~= nil
+		or low:find("already been sold", 1, true) ~= nil
 		or low:find("no listing", 1, true) ~= nil
 		or low:find("moved above", 1, true) ~= nil
 end
@@ -4149,6 +4547,19 @@ local function scheduleCoalescedRefresh(reason)
 end
 
 local function onEngineEvent(eventType, payload)
+	if eventType == "browse_complete" then
+		state._deMatWarnAt = nil
+	end
+	local pMode = nil
+	if type(payload) == "table" then
+		pMode = (type(payload.purchase) == "table" and payload.purchase.mode)
+			or (type(payload.deal) == "table" and payload.deal.mode)
+			or payload.mode
+			or payload.scope
+	end
+	local isDEEvent = (pMode == "de") or (type(eventType) == "string" and eventType:find("^de_") ~= nil)
+	local isVendorEvent = (pMode == "vendor") or (type(eventType) == "string" and eventType:find("^vendor_") ~= nil)
+
 	if eventType == "scan_started" or eventType == "scan_progress" or eventType == "scan_phase"
 		or eventType == "scan_complete" or eventType == "scan_stopped"
 		or eventType == "browse_progress" or eventType == "browse_complete"
@@ -4178,13 +4589,37 @@ local function onEngineEvent(eventType, payload)
 				state.lastEmptyReason = nil
 			end
 		end
+		if (isDEEvent or isVendorEvent)
+			and (eventType == "purchase_started" or eventType == "purchase_succeeded" or eventType == "purchase_done") then
+			local SE = getSE()
+			local msg = (type(payload) == "table" and safeStr(payload.message or payload.statusText, "")) or ""
+			if msg == "" and SE and type(SE.scan) == "table" then
+				msg = safeStr(SE.scan.statusText, "")
+			end
+			if msg ~= "" and msg:lower() ~= "idle" then
+				if isDEEvent then
+					state.deStatusMsg = msg
+					state.deStatusIsError = false
+					state.deStatusAt = getNowMono()
+				elseif isVendorEvent then
+					state.vendorStatusMsg = msg
+					state.vendorStatusIsError = false
+					state.vendorStatusAt = getNowMono()
+				end
+			end
+		end
 	elseif type(payload) == "string" then
 		local msg = safeStr(payload, "")
 		if msg ~= "" and msg:lower() ~= "idle" then
-			if eventType == "de_status" or state.activeSubTab == "sniper_de" then
+			local isErr = (eventType == "error") or isWarningStatusText(msg)
+			if isDEEvent or state.activeSubTab == "sniper_de" then
 				state.deStatusMsg = msg
-			elseif eventType == "vendor_status" or state.activeSubTab == "sniper_vendor" then
+				state.deStatusIsError = isErr
+				state.deStatusAt = getNowMono()
+			elseif isVendorEvent or state.activeSubTab == "sniper_vendor" then
 				state.vendorStatusMsg = msg
+				state.vendorStatusIsError = isErr
+				state.vendorStatusAt = getNowMono()
 			end
 			if eventType == "status" or eventType == "error" then
 				local SE = getSE()
@@ -4200,17 +4635,56 @@ local function onEngineEvent(eventType, payload)
 			end
 		end
 	elseif type(payload) == "table" then
-		local msg = safeStr(payload.error or payload.message or payload.reason or payload.statusText, "")
+		local msg = ""
+		if type(payload.error) == "string" and payload.error ~= "" then
+			msg = safeStr(payload.error, "")
+		elseif type(payload.message) == "string" and payload.message ~= "" then
+			msg = safeStr(payload.message, "")
+		elseif type(payload.reason) == "string" and payload.reason ~= "" then
+			msg = safeStr(payload.reason, "")
+		elseif type(payload.statusText) == "string" and payload.statusText ~= "" then
+			msg = safeStr(payload.statusText, "")
+		end
 		if msg ~= "" then
-			if eventType == "de_status" or payload.scope == "de" then
-				state.deStatusMsg = msg
-			elseif eventType == "vendor_status" or payload.scope == "vendor" then
-				state.vendorStatusMsg = msg
-			elseif payload.error or eventType == "error" or eventType == "purchase_cancelled" or eventType == "purchase_failed" then
-				local shortMsg, fullMsg = describeBlockedReason(payload.code, msg)
+			local isErr = (payload.error == true)
+				or (payload.variant == "warning")
+				or (payload.variant == "danger")
+				or (eventType == "error")
+				or (eventType == "purchase_cancelled")
+				or (eventType == "purchase_failed")
+				or (eventType == "de_check_failed")
+				or (eventType == "de_unavailable")
+				or isWarningStatusText(msg)
+			local fullMsg = msg
+			if payload.code then
+				local _, desc = describeBlockedReason(payload.code, msg)
+				fullMsg = desc
+			end
+			if isDEEvent then
+				state.deStatusMsg = fullMsg
+				state.deStatusIsError = isErr
+				state.deStatusAt = getNowMono()
+			elseif isVendorEvent then
+				state.vendorStatusMsg = fullMsg
+				state.vendorStatusIsError = isErr
+				state.vendorStatusAt = getNowMono()
+			end
+			if payload.error or eventType == "error" or eventType == "purchase_cancelled" or eventType == "purchase_failed" then
+				local shortMsg, desc = describeBlockedReason(payload.code, msg)
 				state.statusOverride = shortMsg
-				state.statusMessage = fullMsg
+				state.statusMessage = desc
 				state.statusVariant = (payload.error or eventType == "purchase_failed") and "danger" or (payload.variant or "warning")
+				if (not isDEEvent) and (not isVendorEvent) then
+					if state.activeSubTab == "sniper_de" then
+						state.deStatusMsg = desc
+						state.deStatusIsError = isErr
+						state.deStatusAt = getNowMono()
+					elseif state.activeSubTab == "sniper_vendor" then
+						state.vendorStatusMsg = desc
+						state.vendorStatusIsError = isErr
+						state.vendorStatusAt = getNowMono()
+					end
+				end
 			end
 		end
 	end
@@ -4315,6 +4789,7 @@ function UI.Show(subTab)
 		state.gapView.frame:Show()
 	end
 	state.dirty = false
+	state._deMatWarnAt = nil
 	UI.Refresh("show")
 	return true
 end
@@ -4363,8 +4838,12 @@ function UI.ApplyTheme()
 	end
 	for _, item in ipairs(state.themedText) do
 		local col = pal[item.key] or pal.text
+		if item.fs then item.fs._uiLastR = nil end
 		setFsColor(item.fs, col)
 	end
+	if state.gapView and state.gapView.statusPill then state.gapView.statusPill._uiLastVar = nil end
+	if state.vendorView and state.vendorView.kpiPill then state.vendorView.kpiPill._uiLastVar = nil end
+	if state.deView and state.deView.kpiPill then state.deView.kpiPill._uiLastVar = nil end
 	local sep = pal.separator
 	for _, tex in ipairs(state.themedSeparators) do
 		if tex and tex.SetColorTexture then
@@ -4385,8 +4864,12 @@ function UI.Refresh(reason)
 		return
 	end
 	attachEngineListener()
+	state.refreshSerial = (state.refreshSerial or 0) + 1
 	state.dirty = false
 	state.pendingRefreshReason = nil
+	if reason == "show" or reason == "de_snapshot_scan" or reason == "browse_complete" then
+		state._deMatWarnAt = nil
+	end
 	if state.activeSubTab == "sniper_vendor" then
 		if state.vendorView then state.vendorView.refresh(reason) end
 	elseif state.activeSubTab == "sniper_de" then

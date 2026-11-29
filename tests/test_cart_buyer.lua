@@ -3253,16 +3253,17 @@ local function runStage5AuctionatorParityTests()
 	check(sl.items[1].status == "done" and sl.items[1].remaining == 0 and sl.activeIndex == 1
 		and #searchCalls >= 1 and searchCalls[1].key.itemID == sl.items[1].itemID,
 		"AUCTION_HOUSE_AUCTION_CREATED marks item 1 done, stays on item 1, and refreshes same item")
-	check(stripColors(tab.activeFs:GetText()) == "No Item Selected"
+	check(stripColors(tab.activeFs:GetText()) == "Daily Potion A"
+		and stripColors(tab.zone1EyebrowFs:GetText()) == "SELECTED ITEM (EMPTY)"
 		and tab.iconDropBtn.countFs:GetText() == ""
-		and stripColors(tab.spotSubFs:GetText()):find("Posted!", 1, true) ~= nil
+		and stripColors(tab.spotSubFs:GetText()) == "In Bags: 0  |  Empty (All Posted)"
 		and tab.postBtn:GetText() == "Item Posted"
 		and not tab.postBtn:IsEnabled()
 		and tab.sellRefreshBtn:IsEnabled(),
-		"Single post clears top-left slot as posted confirmation while keeping Refresh enabled and 'Item Posted' when pending items remain")
-	check((of.GetState().notice or ""):find("Daily Potion Ax5", 1, true) ~= nil
-		and (of.GetState().notice or ""):find("each)", 1, true) ~= nil,
-		"Posted summary matches ComposeAuctionPostedMessage format for qty>1, got: " .. tostring(of.GetState().notice))
+		"Single post keeps last posted item name in grayscale empty state, 'Item Posted', and Refresh enabled")
+	check((sl.notice or ""):find("Daily Potion Ax5", 1, true) ~= nil
+		and (sl.notice or ""):find("each)", 1, true) ~= nil,
+		"Posted summary matches ComposeAuctionPostedMessage format for qty>1, got: " .. tostring(sl.notice))
 	mockNeedsConfirm = false
 
 	-- 6. Non-Commodity UI & all 4 Bid/Buyout combinations + Equipment (iLvl) + BattlePet (petLvl) + OnEnterPressed posts!
@@ -3329,7 +3330,7 @@ local function runStage5AuctionatorParityTests()
 	check(okBO == true and #postItemCalls == 1 and postItemCalls[1].bid == nil and postItemCalls[1].buyout == 90000,
 		"Non-commodity Buyout-only calls PostItem(loc, dur, 1, nil, 90000)")
 	ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 55601)
-	check((of.GetState().notice or ""):find("buyout at", 1, true) ~= nil and not (of.GetState().notice or ""):find("bidding at", 1, true),
+	check((sl.notice or ""):find("buyout at", 1, true) ~= nil and not (sl.notice or ""):find("bidding at", 1, true),
 		"Single-item buyout-only message formats 'buyout at <price>'")
 
 	-- Mode (c): Bid + Buyout (Buyout=90000, Bid=70000) -> PostItem(loc, dur, 1, 70000, 90000)
@@ -3343,7 +3344,7 @@ local function runStage5AuctionatorParityTests()
 	check(okBB == true and #postItemCalls == 2 and postItemCalls[2].bid == 70000 and postItemCalls[2].buyout == 90000,
 		"Non-commodity Bid+Buyout calls PostItem(loc, dur, 1, 70000, 90000)")
 	ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 55602)
-	check((of.GetState().notice or ""):find("bidding at", 1, true) ~= nil and (of.GetState().notice or ""):find("buyout at", 1, true) ~= nil,
+	check((sl.notice or ""):find("bidding at", 1, true) ~= nil and (sl.notice or ""):find("buyout at", 1, true) ~= nil,
 		"Single-item bid+buyout message includes both 'bidding at' and 'buyout at'")
 
 	-- Mode (d): Bid-only (Buyout=0, Bid=60000) via OnEnterPressed -> PostItem(loc, dur, 1, 60000, nil)
@@ -3475,7 +3476,7 @@ local function runStage5AuctionatorParityTests()
 	local okMs = of.PostSellItem(msIdx)
 	check(okMs == true and sl.pendingPost ~= nil, "Started qty=3 non-commodity multisell")
 	ns.MarketScan.HandleEvent("AUCTION_MULTISELL_START", 3)
-	check(sl.pendingPost.multisellActive == true and (of.GetState().notice or ""):find("0/3", 1, true) ~= nil,
+	check(sl.pendingPost.multisellActive == true and (sl.notice or ""):find("0/3", 1, true) ~= nil,
 		"AUCTION_MULTISELL_START activates multisell progress tracking")
 	ns.MarketScan.HandleEvent("AUCTION_MULTISELL_UPDATE", 2, 3)
 	bagState[0][5].stackCount = 1
@@ -3646,9 +3647,10 @@ local function runStage5AuctionatorParityTests()
 		"Fix #5: Post-completion Current Prices immediately displays player's new listing (Owned? = Yes)")
 	check(tab.postBtn:GetText() == "All Posted!" and of.GetSellPrimaryAction().label == "All Posted!"
 		and not tab.postBtn:IsEnabled()
-		and stripColors(tab.activeFs:GetText()) == "No Item Selected"
+		and stripColors(tab.activeFs:GetText()) == "Bag Herb D"
+		and stripColors(tab.spotSubFs:GetText()) == "In Bags: 0  |  Empty (All Posted)"
 		and stripColors(tab.spotMetaFs:GetText()):find("Posted", 1, true) ~= nil,
-		"Completing all items clears top-left slot, updates button to 'All Posted!', and keeps Current Prices on posted item")
+		"Completing all items renders grayscale empty state for last posted item, updates button to 'All Posted!', and keeps Current Prices")
 
 	-- Fix #8: Action row geometry (postBtn + sellRefreshBtn height 30 + context-only cancelBtn hidden) & non-clipped spotSubFs/activeFs
 	check(tab.sellRefreshBtn:GetWidth() >= 56 and tab.sellRefreshBtn:GetHeight() == 30
@@ -3725,6 +3727,105 @@ local function runStage5AuctionatorParityTests()
 	clearOverrideCalls = 0
 	tab.HideTab()
 	check(clearOverrideCalls >= 1 and not tab.IsShown(), "tab.HideTab clears SPACE override binding cleanly")
+
+	-- #418 + #429: Partial batch post keeps item staged, isLocked stack-split race preserved, final post grayscale clears, restage resets
+	do
+		tab.SelectTab()
+		local iconTex = tab.iconDropBtn.tex
+		local origDesat = iconTex.SetDesaturated
+		iconTex.SetDesaturated = function(self, flag)
+			self._desaturated = (flag == true)
+			if origDesat then origDesat(self, flag) end
+		end
+
+		sl.items = {}
+		sl.activeIndex = nil
+		sl.postAllActive = false
+		bagState[0][7] = { itemID = 81004, stackCount = 20, isLocked = false, isBound = false,
+			hyperlink = "|cffffffff|Hitem:81004::::::::60:::::::|h[Bag Herb D]|h|r" }
+		markBagsDirty()
+		of.AddBagItemToSell(81004, 5)
+		local pIdx = #sl.items
+		sl.activeIndex = pIdx
+		of.SetSellItemPrice(pIdx, 25000, 0)
+		tab.Render()
+
+		-- (a) Partial batch post: 20 in bags, post 5 -> stays staged with 15 left & postQty=5
+		check(of.PostSellItem(pIdx) == true, "#418(a): Started partial batch post (5 of 20)")
+		bagState[0][7].stackCount = 15
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 55901)
+		tab.Render()
+		check(sl.items[pIdx].status ~= "done" and sl.items[pIdx].remaining == 15 and sl.items[pIdx].inBags == 15
+			and sl.items[pIdx].postQty == 5 and sl.activeIndex == pIdx,
+			"#418(a): Partial batch post (5/20) kept item staged with remaining=15, inBags=15, postQty=5")
+		check(iconTex._desaturated == false and iconTex._vertexColor and iconTex._vertexColor[1] == 1,
+			"#418(a): Active partial-post item keeps full color icon (not desaturated)")
+		check(stripColors(tab.zone1EyebrowFs:GetText()) == "SELECTED ITEM",
+			"#418(a): Active partial-post item keeps 'SELECTED ITEM' eyebrow")
+
+		-- (b) #429 isLocked == true stack-split race during partial batch post (15 -> post 5 -> 10 remaining)
+		check(of.PostSellItem(pIdx) == true, "#429(b): Started second partial batch post (5 of 15)")
+		bagState[0][7].isLocked = true
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 55902)
+		tab.Render()
+		check(sl.items[pIdx].status ~= "done" and sl.items[pIdx].remaining == 10 and sl.items[pIdx].inBags == 10
+			and sl.items[pIdx].postQty == 5 and of.GetSellPostLimit(sl.items[pIdx]) == 10,
+			"#429(b): Locked stack split during AUCTION_HOUSE_AUCTION_CREATED keeps remaining=10, inBags=10, postQty=5, limit=10")
+		bagState[0][7].isLocked = false
+		bagState[0][7].stackCount = 10
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("BAG_UPDATE_DELAYED")
+
+		-- (c) Final post: 0 left in bags -> done + muted grayscale icon/name + tooltip
+		of.SetSellItemQty(pIdx, 10)
+		check(of.PostSellItem(pIdx) == true, "#418(c): Started final batch post (10 of 10)")
+		bagState[0][7] = nil
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 55903)
+		tab.Render()
+		check(sl.items[pIdx].status == "done" and sl.items[pIdx].remaining == 0 and sl.items[pIdx].inBags == 0,
+			"#418(c): Posting last 10 clears item to status='done', remaining=0, inBags=0")
+		check(iconTex:GetTexture() == 134400 and iconTex._desaturated == true
+			and iconTex._vertexColor and math.abs(iconTex._vertexColor[1] - 0.62) < 0.02
+			and math.abs(iconTex._vertexColor[4] - 0.72) < 0.02,
+			"#418(c): Grayscale cleared slot preserves real item icon with SetDesaturated(true) and muted gray vertex color")
+		check(stripColors(tab.activeFs:GetText()) == "Bag Herb D"
+			and (tab.activeFs:GetText():find("|cff8e9299", 1, true) ~= nil or tab.activeFs:GetText():find("|cff5e626a", 1, true) ~= nil)
+			and stripColors(tab.zone1EyebrowFs:GetText()) == "SELECTED ITEM (EMPTY)"
+			and stripColors(tab.spotSubFs:GetText()) == "In Bags: 0  |  Empty (All Posted)",
+			"#418(c): Grayscale cleared slot displays muted item name, SELECTED ITEM (EMPTY), and In Bags: 0 | Empty (All Posted)")
+		if _G.GameTooltip and tab.iconDropBtn:GetScript("OnEnter") then
+			_G.GameTooltip:ClearLines()
+			tab.iconDropBtn:GetScript("OnEnter")(tab.iconDropBtn)
+			local tipJoined = table.concat(_G.GameTooltip._lines or {}, "\n")
+			check(tipJoined:find("0 left in bags", 1, true) ~= nil,
+				"#418(c): Grayscale cleared slot tooltip explains '0 left in bags'")
+		end
+
+		-- (d) Re-staging a new item resets SetDesaturated(false) and SetVertexColor(1,1,1,1)
+		bagState[0][2] = { itemID = 81002, stackCount = 3, isLocked = false, isBound = false,
+			hyperlink = "|cff1eff00|Hitem:81002::::::::60:::::::|h[Daily Elixir B]|h|r" }
+		markBagsDirty()
+		of.AddBagItemToSell(81002, 3)
+		sl.activeIndex = #sl.items
+		tab.Render()
+		check(iconTex._desaturated == false and iconTex._vertexColor
+			and iconTex._vertexColor[1] == 1 and iconTex._vertexColor[2] == 1
+			and iconTex._vertexColor[3] == 1 and iconTex._vertexColor[4] == 1,
+			"#418(d): Re-staging item after grayscale clear resets SetDesaturated(false) and SetVertexColor(1,1,1,1)")
+		check(stripColors(tab.zone1EyebrowFs:GetText()) == "SELECTED ITEM"
+			and stripColors(tab.activeFs:GetText()) == "Daily Elixir B",
+			"#418(d): Re-staging item restores SELECTED ITEM eyebrow and new item title")
+
+		iconTex.SetDesaturated = origDesat
+		bagState[0][2] = nil
+		bagState[0][7] = nil
+		sl.items = {}
+		sl.activeIndex = nil
+		markBagsDirty()
+	end
 
 	-- Cleanup
 	tab.HideTab()
@@ -5388,16 +5489,16 @@ local function runSellAutoRefreshAndTopBarRedesignTests()
 	tab.topBar:SetWidth(1048)
 
 	-- 7a. Always-shown noticeBar ("Waiting for first action..." when nil) & zero layout shift on sellBagPane
-	st.notice = nil
-	st.noticeKind = nil
+	sl.notice = nil
+	sl.noticeKind = nil
 	tab.Render()
 	check(tab.noticeBar ~= nil and tab.noticeBar:IsShown() == true
 		and stripColors(tab.noticeFs:GetText()) == "Waiting for first action...",
-		"Sell UX: noticeBar stays visible with 'Waiting for first action...' when st.notice is nil")
+		"Sell UX: noticeBar stays visible with 'Waiting for first action...' when sl.notice is nil")
 	local bagP1, bagRel1, bagRp1, bagX1, bagY1 = tab.sellBagPane:GetPoint(1)
 
-	st.notice = "Added [Refresh Elixir] x12 to Sell Queue"
-	st.noticeKind = "positive"
+	sl.notice = "Added [Refresh Elixir] x12 to Sell Queue"
+	sl.noticeKind = "positive"
 	tab.Render()
 	check(tab.noticeBar:IsShown() == true
 		and stripColors(tab.noticeFs:GetText()):find("Added [Refresh Elixir]", 1, true) ~= nil,
@@ -5545,8 +5646,15 @@ local function runSellAutoRefreshAndTopBarRedesignTests()
 	local totalTxt = normCoin(tab.sellTotalValFs:GetText())
 	local cutTxt = normCoin(tab.sellCutValFs:GetText())
 	local netTxt = normCoin(tab.sellNetValFs:GetText())
-	check(unitTxt:find("10g", 1, true) ~= nil and unitTxt:find("9g 50s", 1, true) ~= nil,
-		"Sell UX: Price/Item summary updates live to 10g (Net 9g 50s), got: " .. unitTxt)
+	check(unitTxt:find("10g", 1, true) ~= nil and unitTxt:find("Net", 1, true) == nil and unitTxt:find("9g 50s", 1, true) == nil,
+		"Sell UX: Price/Item summary updates live to 10g without (Net ...), got: " .. unitTxt)
+	check(tostring(tab.sellPriceGTag:GetText() or ""):find("UI-GoldIcon", 1, true) ~= nil
+		and tostring(tab.sellPriceSTag:GetText() or ""):find("UI-SilverIcon", 1, true) ~= nil
+		and tostring(tab.sellPriceCTag:GetText() or ""):find("UI-CopperIcon", 1, true) ~= nil
+		and tostring(tab.sellBidGTag:GetText() or ""):find("UI-GoldIcon", 1, true) ~= nil
+		and tostring(tab.sellBidSTag:GetText() or ""):find("UI-SilverIcon", 1, true) ~= nil
+		and tostring(tab.sellBidCTag:GetText() or ""):find("UI-CopperIcon", 1, true) ~= nil,
+		"Sell UX: Unit Price and Starting Bid inputs use coin texture icons instead of g/s/c letters")
 	check(totalTxt:find("30g", 1, true) ~= nil,
 		"Sell UX: Total Price updates live to 30g, got: " .. totalTxt)
 	check(cutTxt:find("1g 50s", 1, true) ~= nil,
@@ -5580,6 +5688,68 @@ local function runSellAutoRefreshAndTopBarRedesignTests()
 		end
 		ahMMTab:Hide()
 	end
+
+	-- 7g. MM Sell vs Buyer List notice isolation across actions, tab switches, and LoadFromShoppingRows
+	of.LoadFromShoppingRows({
+		{ name = "Buyer Herb", itemID = 97010, qty = 2, ahUnitPrice = 10000 },
+	}, { title = "Notice Isolation Test" })
+	sl = st.stages.sell
+	st.notice = "PRICE JUMP! Cart expected 1g ea, live AH is 2g ea (+100%)."
+	st.noticeKind = "danger"
+	sl.notice = nil
+	sl.noticeKind = "info"
+	tab.SelectTab()
+	tab.Render()
+	check(stripColors(tab.noticeFs:GetText()) == "Waiting for first action...",
+		"Notice isolation: Buyer List danger alert never leaks into MM Sell noticeBar")
+
+	local origGetMoneyIso = _G.GetMoney
+	local origPostCommIso = _G.C_AuctionHouse.PostCommodity
+	_G.GetMoney = function() return 5000000 end
+	_G.C_AuctionHouse.PostCommodity = function() return false end
+	of.AddBagItemToSell(97001, nil, { useDefaultQty = true })
+	sl.pendingSearch = nil
+	if ns.AHChannel and ns.AHChannel.Release then ns.AHChannel.Release("orderflow_sell") end
+	of.SetSellItemPrice(1, 50000, 0)
+	local okPostIso = of.PostSellItem(1, { qty = 2, duration = 2, unitPrice = 50000 })
+	check(okPostIso == true, "Notice isolation: PostSellItem succeeds cleanly in Sell test harness")
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 97901)
+	_G.C_AuctionHouse.PostCommodity = origPostCommIso
+	_G.GetMoney = origGetMoneyIso
+
+	tab.Render()
+	check((sl.notice or ""):find("Posted Refresh Elixirx2", 1, true) ~= nil
+		and sl.noticeKind == "positive"
+		and stripColors(tab.noticeFs:GetText()):find("Posted Refresh Elixirx2", 1, true) ~= nil
+		and st.notice == "PRICE JUMP! Cart expected 1g ea, live AH is 2g ea (+100%)."
+		and st.noticeKind == "danger"
+		and cb.GetState().notice == "PRICE JUMP! Cart expected 1g ea, live AH is 2g ea (+100%).",
+		"Notice isolation: MM Sell post updates only sl.notice/tab.noticeFs while Buyer List alert stays intact")
+
+	-- Switch MM Sell -> Buyer List -> MM Sell and verify each keeps its own banner message
+	tab.HideTab()
+	of.SetActiveStage("ah")
+	modal.Render()
+	check(modal.noticeBar:IsShown() and stripColors(modal.noticeFs:GetText()):find("PRICE JUMP!", 1, true) ~= nil
+		and (sl.notice or ""):find("Posted Refresh Elixirx2", 1, true) ~= nil,
+		"Notice isolation: switching to Buyer List displays Buyer List alert without losing MM Sell notice")
+
+	tab.SelectTab()
+	tab.Render()
+	check(stripColors(tab.noticeFs:GetText()):find("Posted Refresh Elixirx2", 1, true) ~= nil
+		and stripColors(modal.noticeFs:GetText()):find("PRICE JUMP!", 1, true) ~= nil,
+		"Notice isolation: switching back to MM Sell restores MM Sell notice while Buyer List keeps its own")
+
+	-- LoadFromShoppingRows(preserveProgress=true) preserves MM Sell's notice cleanly
+	of.LoadFromShoppingRows({
+		{ name = "Buyer Herb", itemID = 97010, qty = 2, ahUnitPrice = 10000 },
+	}, { title = "Notice Isolation Test", preserveProgress = true })
+	sl = st.stages.sell
+	tab.Render()
+	check((sl.notice or ""):find("Posted Refresh Elixirx2", 1, true) ~= nil
+		and sl.noticeKind == "positive"
+		and st.notice == nil,
+		"Notice isolation: LoadFromShoppingRows(preserveProgress) keeps sl.notice while resetting Buyer List st.notice")
 
 	-- Cleanup
 	tab.HideTab()

@@ -987,6 +987,40 @@ def build_skin_canvas_html(skin: str, cw: int, ch: int) -> str:
     )
 
 
+@lru_cache(maxsize=1)
+def build_blizzard_rock_tile_uri() -> str:
+    """Generate a seamless 128x128 warm mottled Blizzard AH rock tile (#2b2724 base)."""
+    size = 128
+    tau = math.pi * 2.0
+    raw = bytearray(size * size * 4)
+    for y in range(size):
+        vy = tau * y / size
+        row_off = y * size * 4
+        for x in range(size):
+            vx = tau * x / size
+            warp_x = vx + 0.55 * math.sin(vy * 2.0 + 0.7) + 0.30 * math.cos(vx + vy * 3.0)
+            warp_y = vy + 0.55 * math.cos(vx * 2.0 - 0.4) + 0.30 * math.sin(vx * 3.0 - vy)
+            mottle = (
+                0.46 * math.sin(warp_x + warp_y)
+                + 0.30 * math.cos(2.0 * warp_x - warp_y + 1.1)
+                + 0.20 * math.sin(3.0 * vx + 2.0 * vy + 0.5)
+                + 0.14 * math.cos(5.0 * vx - 4.0 * vy)
+            )
+            h = ((x * 73856093) ^ (y * 19349663) ^ ((x + y) * 83492791)) & 0xFF
+            grain = (h / 255.0 - 0.5) * 6.5
+            delta = mottle * 9.5 + grain
+            r = max(18, min(72, int(round(43.0 + delta * 1.06))))
+            g = max(16, min(66, int(round(39.0 + delta * 0.96))))
+            b = max(14, min(60, int(round(36.0 + delta * 0.88))))
+            o = row_off + x * 4
+            raw[o] = r
+            raw[o + 1] = g
+            raw[o + 2] = b
+            raw[o + 3] = 255
+    png_bytes = encode_png_rgba(size, size, bytes(raw))
+    return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+
+
 def quad_css_matrix(quad: List[float]) -> Optional[Tuple[float, float, float, float, bool]]:
     """Rebuild the CSS matrix(a,b,c,d,0,0) for an 8-argument SetTexCoord quad (rotated/transposed pieces).
 
@@ -1077,13 +1111,32 @@ def build_scene_html(scene: dict, tex_cache: TextureCache, font_face_css: str = 
             y = float(item["y"]) - oy
             w = float(item["w"])
             h = float(item["h"])
-            bg = rgba_css(item.get("bgColor", [0, 0, 0, 0]), alpha)
-            bd = rgba_css(item.get("borderColor", [1, 1, 1, 0]), alpha)
-            es = float(item.get("edgeSize", 1))
-            el = (
-                f'<div style="position:absolute;left:{x:.2f}px;top:{y:.2f}px;width:{w:.2f}px;height:{h:.2f}px;'
-                f'background:{bg};border:{min(2.0, max(0.5, es * 0.1)):.1f}px solid {bd};box-sizing:border-box;"></div>'
-            )
+            item_name = str(item.get("name") or "")
+            if item_name.startswith("AuctionHouseFramePreviewSell_") and mode != "light":
+                rock_uri = build_blizzard_rock_tile_uri()
+                el = (
+                    f'<div style="position:absolute;left:{x:.2f}px;top:{y:.2f}px;width:{w:.2f}px;height:{h:.2f}px;'
+                    f'background:#2b2724;border:2px solid rgba(82,84,90,0.92);'
+                    f'box-shadow:inset 0 0 0 1px rgba(176,136,62,0.52),0 0 0 1px rgba(10,10,12,0.95);'
+                    f'box-sizing:border-box;overflow:hidden;opacity:{alpha:.3f};">'
+                    f'<div style="position:absolute;left:0;top:0;right:0;height:24px;'
+                    f'background:linear-gradient(180deg,#343740 0%,#1d1f24 100%);'
+                    f'border-bottom:1px solid rgba(168,130,54,0.72);"></div>'
+                    f'<div style="position:absolute;left:0;top:24px;right:0;bottom:0;'
+                    f'background-color:#2b2724;'
+                    f'background-image:radial-gradient(ellipse 85% 75% at 50% 45%,rgba(62,55,48,0.16) 0%,rgba(15,13,11,0.44) 100%),url({rock_uri});'
+                    f'background-repeat:no-repeat,repeat;background-size:100% 100%,160px 160px;'
+                    f'box-shadow:inset 0 0 28px rgba(0,0,0,0.42);"></div>'
+                    f'</div>'
+                )
+            else:
+                bg = rgba_css(item.get("bgColor", [0, 0, 0, 0]), alpha)
+                bd = rgba_css(item.get("borderColor", [1, 1, 1, 0]), alpha)
+                es = float(item.get("edgeSize", 1))
+                el = (
+                    f'<div style="position:absolute;left:{x:.2f}px;top:{y:.2f}px;width:{w:.2f}px;height:{h:.2f}px;'
+                    f'background:{bg};border:{min(2.0, max(0.5, es * 0.1)):.1f}px solid {bd};box-sizing:border-box;"></div>'
+                )
 
         elif kind == "texture":
             x = float(item["x"])

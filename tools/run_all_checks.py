@@ -44,10 +44,12 @@ SERIAL_TIMING_SUITES = {
     "wp3_superlist_model",
     "wp6_superlist_ui",
     "wp12_accounting_ui",
+    "test_analytics_services",
     "all_items",
     "perf_bench",
     "perf_slice_b",
     "professor_formulas",
+    "sniper_de_fixes",
 }
 
 SUMMARY_TAGS = (
@@ -144,6 +146,7 @@ def main() -> int:
         ("wp10_accounting_capture", [LUA, str(TESTS / "test_accounting_capture.lua")], TESTS),
         ("wp11_accounting_model", [LUA, str(TESTS / "test_accounting_model.lua")], TESTS),
         ("wp12_accounting_ui", [LUA, str(TESTS / "test_accounting_ui.lua")], TESTS),
+        ("test_analytics_services", [LUA, str(TESTS / "test_analytics_services.lua")], TESTS),
         ("perf_bench", [LUA, str(TESTS / "bench_mm_perf.lua")], TESTS),
         ("perf_slice_b", [LUA, str(TESTS / "test_perf_slice_b.lua")], TESTS),
         ("r4_fixes", [LUA, str(TESTS / "test_r4_fixes.lua")], TESTS),
@@ -168,6 +171,7 @@ def main() -> int:
         ("vendor_crafter", [LUA, str(TESTS / "test_vendor_crafter.lua")], TESTS),
         ("disenchant_crafter", [LUA, str(TESTS / "test_disenchant_crafter.lua")], TESTS),
         ("sniper", [LUA, str(TESTS / "test_sniper.lua")], TESTS),
+        ("sniper_de_fixes", [LUA, str(TESTS / "test_sniper_de_fixes.lua")], TESTS),
         ("standalone_gates", [LUA, str(TESTS / "test_standalone_gates.lua")], TESTS),
         ("tsm_light_mode", [LUA, str(TESTS / "test_tsm_light_mode.lua")], TESTS),
         ("price_sync_unified", [LUA, str(TESTS / "test_price_sync_unified.lua")], TESTS),
@@ -180,6 +184,7 @@ def main() -> int:
         ("ui_analytics_console_polish", [LUA, str(TESTS / "test_ui_analytics_console_polish.lua")], TESTS),
         ("ui_lists_polish", [LUA, str(TESTS / "test_ui_lists_polish.lua")], TESTS),
         ("ui_host_mail_polish", [LUA, str(TESTS / "test_ui_host_mail_polish.lua")], TESTS),
+        ("opacity_and_concept4", [LUA, str(TESTS / "test_opacity_and_concept4.lua")], TESTS),
         ("catalog_blizzard_audit", [PYTHON, "-m", "unittest", str(TOOLS / "test_audit_catalog_blizzard.py"), "-v"], MM),
     ]
 
