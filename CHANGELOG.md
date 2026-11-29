@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.5.2] - 2026-11-29
+
+*   **Watchlist Portfolio Columns:** Added **Portfolio Amount**, **Portfolio**, and **Portfolio Change** columns directly after **AH Price** on the Watchlist table and in row tooltips, tracking total units held across your portfolio (bags, bank, mail, in-transit alt mail, open AH lots, gear, and guild bank), total current AH holding value, and the 24-hour percentage impact on your overall Portfolio value in green/red.
+
 ## [3.5.1] - 2026-11-29
 
 *   **Watchlist Price Direction Colors:** Standardized Watchlist price colors across both items and recipes so rising prices show in green and falling prices show in red on `AH Price`, `24h Chg`, `24h Trend`, `7d Trend`, `7d Chg`, and hover tooltips.

@@ -342,23 +342,40 @@ check(view.shiftBadge:IsShown(), "SetShiftMode(true) reveals shiftBadge")
 W.SetShiftMode(false)
 check(not view.shiftBadge:IsShown(), "SetShiftMode(false) hides shiftBadge")
 
--- Verify 15 default visible columns + Cols popover toggle
-check(#tbl.columns == 15, "Watchlist defaults to 15 visible columns, got " .. tostring(#tbl.columns))
+-- Verify 18 default visible columns + minWidth budget <= 996 + Cols popover toggle
+check(#tbl.columns == 18, "Watchlist defaults to 18 visible columns, got " .. tostring(#tbl.columns))
 local expectedDefaultCols = {
 	"fav", "name", "kindLabel", "knownSort", "ownedQty", "listed",
-	"unitAH", "craftCost", "profit", "marginPct", "salesPerDay", "demandSort", "trend24hDelta", "trend24hPct", "trendPct",
+	"unitAH", "portfolioQty", "portfolioValue", "portfolioChangePct",
+	"craftCost", "profit", "marginPct", "salesPerDay", "demandSort", "trend24hDelta", "trend24hPct", "trendPct",
 }
+local minBudget = 4
 for i, k in ipairs(expectedDefaultCols) do
 	check(tbl.columns[i] and tbl.columns[i].key == k,
 		string.format("Default column #%d is %s (got %s)", i, k, tostring(tbl.columns[i] and tbl.columns[i].key)))
+	minBudget = minBudget + ((tbl.columns[i] and (tbl.columns[i].minWidth or tbl.columns[i].width)) or 0) + 5
 end
+check(minBudget <= 996,
+	string.format("18 default columns fit cleanly inside 1020px viewport (minBudget=%d <= 996)", minBudget))
 W.SetColumnVisible("vendorSell", true)
-check(#tbl.columns == 16 and MerchantMasterDB.watchlistColumns.hidden.vendorSell == nil,
+check(#tbl.columns == 19 and MerchantMasterDB.watchlistColumns.hidden.vendorSell == nil,
 	"SetColumnVisible('vendorSell', true) shows optional column and persists in watchlistColumns")
 check(W.ToggleColumnSettings(true) == true and view.colSettingsPopover:IsShown(), "Cols popover opens")
+do
+	local popLabels = {}
+	for _, r in ipairs((view.colSettingsPopover and view.colSettingsPopover.rows) or {}) do
+		if r.colKey and r.lbl then
+			popLabels[r.colKey] = r.lbl:GetText()
+		end
+	end
+	check(popLabels.portfolioQty == "Portfolio Amount"
+		and popLabels.portfolioValue == "Portfolio"
+		and popLabels.portfolioChangePct == "Portfolio Change",
+		"Cols popover labels portfolioQty='Portfolio Amount', portfolioValue='Portfolio', portfolioChangePct='Portfolio Change'")
+end
 check(W.ToggleColumnSettings(false) == false and not view.colSettingsPopover:IsShown(), "Cols popover closes")
 W.ResetColumns()
-check(#tbl.columns == 15, "ResetColumns restores 15 default columns")
+check(#tbl.columns == 18, "ResetColumns restores 18 default columns")
 
 -- Verify standalone Thick Leather renders muted "-" for craftCost, profit, marginPct, knownSort
 local tlFrame
@@ -655,7 +672,7 @@ do
 		end
 	end
 
-	-- Existing SavedVariables column order migration inserts trend24hDelta & trend24hPct right before trendPct
+	-- Existing SavedVariables column order migration inserts portfolio columns after unitAH and 24h trend before trendPct
 	MerchantMasterDB.watchlistColumns = {
 		order = {
 			"fav", "name", "kindLabel", "knownSort", "ownedQty", "listed",
@@ -664,12 +681,21 @@ do
 		hidden = {},
 	}
 	local migCfg = W.GetColumnConfig()
-	local trendIdx, chg24Idx, pct24Idx
+	local unitIdx, pQtyIdx, pValIdx, pChgIdx, trendIdx, chg24Idx, pct24Idx
 	for idx, k in ipairs(migCfg.order or {}) do
+		if k == "unitAH" then unitIdx = idx end
+		if k == "portfolioQty" then pQtyIdx = idx end
+		if k == "portfolioValue" then pValIdx = idx end
+		if k == "portfolioChangePct" then pChgIdx = idx end
 		if k == "trend24hDelta" then chg24Idx = idx end
 		if k == "trend24hPct" then pct24Idx = idx end
 		if k == "trendPct" then trendIdx = idx end
 	end
+	check(unitIdx and pQtyIdx and pValIdx and pChgIdx
+		and unitIdx + 1 == pQtyIdx and pQtyIdx + 1 == pValIdx and pValIdx + 1 == pChgIdx,
+		"Legacy SavedVariables order inserts Portfolio Amt, Portfolio, and Portfolio Chg immediately after AH Price")
+	check(migCfg.hidden.portfolioQty == nil and migCfg.hidden.portfolioValue == nil and migCfg.hidden.portfolioChangePct == nil,
+		"Migrated portfolio columns remain visible by default")
 	check(chg24Idx and pct24Idx and trendIdx and chg24Idx + 1 == pct24Idx and pct24Idx + 1 == trendIdx,
 		"Legacy SavedVariables order inserts 24h Chg & 24h Trend immediately before 7d Trend")
 	check(migCfg.hidden.trend24hDelta == nil and migCfg.hidden.trend24hPct == nil,
@@ -984,6 +1010,237 @@ do
 		if BM.InvalidateCache then BM.InvalidateCache() end
 	end
 
+	W.Clear()
+end
+
+-- 12. Watchlist Portfolio Columns: Amount, Value, and 24h Portfolio Change
+do
+	W.Clear()
+	local palP = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or {}
+	local function cellIsGreen(rawStr)
+		local low = tostring(rawStr or ""):lower()
+		if low:find("|cff34c759", 1, true) or low:find("|cff30d158", 1, true)
+			or low:find("|cff007a2b", 1, true) or low:find("|cff5ff9ad", 1, true) then
+			return true
+		end
+		for _, k in ipairs({ "hexPositive", "hexGreen", "hexSuccess" }) do
+			local hv = palP[k]
+			if type(hv) == "string" and hv ~= "" and low:find("|cff" .. hv:lower(), 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local function cellIsRed(rawStr)
+		local low = tostring(rawStr or ""):lower()
+		if low:find("|cffb8141a", 1, true) or low:find("|cffff453a", 1, true)
+			or low:find("|cffff8a9a", 1, true) or low:find("|cffff6165", 1, true) then
+			return true
+		end
+		for _, k in ipairs({ "hexDanger", "hexNegative", "hexRed" }) do
+			local hv = palP[k]
+			if type(hv) == "string" and hv ~= "" and low:find("|cff" .. hv:lower(), 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local function tooltipContains(needle)
+		for _, line in ipairs(GameTooltip._lines or {}) do
+			local txt = stripColor(type(line) == "table"
+				and (tostring(line.left or "") .. " " .. tostring(line.right or ""))
+				or tostring(line or ""))
+			if txt:find(needle, 1, true) then return true end
+		end
+		return false
+	end
+	local function findFrameByKey(key)
+		for _, fr in ipairs(tbl.scrollBox._frames or {}) do
+			if fr:IsShown() and fr.data and fr.data.key == key then
+				return fr
+			end
+		end
+		return nil
+	end
+
+	local stockItemID = 4304   -- Thick Leather: hold 100 @ 2g, +50s 24h change -> 200g, +50g impact
+	local dipItemID = 7912     -- Solid Stone: hold 40 @ 1g, -20s 24h change -> 40g, -8g impact
+	local unheldItemID = 7077  -- Elemental Fire: hold 0 -> muted '-'
+	local stockOutID = profRecipe.outputItemID
+
+	local pSnap = {
+		[stockItemID] = { minBuyout = 20000, marketValue = 15000, historical = 15000, qty = 20, dailySold = 12.0 },
+		[dipItemID] = { minBuyout = 10000, marketValue = 12000, historical = 12000, qty = 15, dailySold = 10.0 },
+		[unheldItemID] = { minBuyout = 30000, marketValue = 25000, historical = 25000, qty = 8, dailySold = 5.0 },
+		[stockOutID] = { minBuyout = 50000, marketValue = 40000, historical = 40000, qty = 5, dailySold = 3.0 },
+	}
+	for _, rg in ipairs(profRecipe.reagents or {}) do
+		local rid = rg[1] or rg.itemID or rg.id
+		if rid and not pSnap[rid] then
+			pSnap[rid] = { minBuyout = 500, marketValue = 500, historical = 500, qty = 50, dailySold = 15.0 }
+		end
+	end
+	host.loadSyntheticSnapshots({ items = pSnap })
+	if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+
+	local origTrend24 = ns.MarketScan and ns.MarketScan.GetItemTrend24h
+	local origGetBreakdown = ns.Analytics and ns.Analytics.Inventory and ns.Analytics.Inventory.GetItemBreakdown
+	if ns.MarketScan then
+		ns.MarketScan.GetItemTrend24h = function(id)
+			if id == stockItemID then
+				return { source = "ahSnapshots", hoursCollected = 12, startPrice24h = 15000, currentPrice = 20000, trendPct = 33.3333 }
+			elseif id == dipItemID then
+				return { source = "ahSnapshots", hoursCollected = 12, startPrice24h = 12000, currentPrice = 10000, trendPct = -16.6667 }
+			elseif id == unheldItemID then
+				return { source = "ahSnapshots", hoursCollected = 12, startPrice24h = 25000, currentPrice = 30000, trendPct = 20.0 }
+			elseif id == stockOutID then
+				return { source = "ahSnapshots", hoursCollected = 12, startPrice24h = 40000, currentPrice = 50000, trendPct = 25.0 }
+			end
+			return origTrend24 and origTrend24(id) or nil
+		end
+	end
+	if ns.Analytics and ns.Analytics.Inventory then
+		ns.Analytics.Inventory.GetItemBreakdown = function(itemID)
+			if itemID == stockOutID then
+				return { bags = 7, ah = 3, bank = 0, mail = 0, inTransit = 0, gear = 0, guild = 0, total = 10 }
+			end
+			return nil
+		end
+	end
+
+	W.Add({ kind = "item", itemID = stockItemID })
+	W.Add({ kind = "item", itemID = dipItemID })
+	W.Add({ kind = "item", itemID = unheldItemID })
+	W.Add({ kind = "recipe", recipe = profRecipe })
+
+	local pCtx = {}
+	for k, v in pairs(wlCtx) do pCtx[k] = v end
+	pCtx.ownedCountsByID = {
+		[stockItemID] = 100,
+		[dipItemID] = 40,
+		[unheldItemID] = 0,
+		[stockOutID] = 7,
+	}
+	pCtx.totalPortfolioValue = 100000000 -- 10,000g total portfolio
+
+	W.Refresh(pCtx)
+	local pRows = W.GetRows()
+	local pByKey = {}
+	for _, r in ipairs(pRows) do pByKey[r.key] = r end
+
+	-- 12a: User's 100 @ 2g = 200g example (+50s per item = +50g on 10,000g total portfolio)
+	-- Sum of 24h deltas across distinct held items: (100*5000) + (40*-2000) + (10*10000) = 520,000 -> base = 99,480,000
+	local expectedBase = 100000000 - ((100 * 5000) + (40 * -2000) + (10 * 10000))
+	local expectedStockPct = (500000 / expectedBase) * 100 -- +0.5026%
+	local stRow = pByKey["item:" .. tostring(stockItemID)]
+	check(stRow ~= nil and stRow.portfolioQty == 100 and stRow.portfolioValue == 2000000
+		and stRow.portfolioDelta24h == 500000
+		and approx(stRow.portfolioChangePct, expectedStockPct, 0.005),
+		string.format("100 owned @ 2g computes portfolioQty=100, portfolioValue=2000000 (200g), pct=%.4f%%",
+			tonumber(stRow and stRow.portfolioChangePct) or -999))
+
+	local stFr = findFrameByKey("item:" .. tostring(stockItemID))
+	check(stFr ~= nil, "Stock item frame bound for 100 @ 2g check")
+	local qtyTxt = stripColor(stFr.cellGroup.cellsByKey.portfolioQty.fs:GetText() or "")
+	local valTxt = stripColor(stFr.cellGroup.cellsByKey.portfolioValue.fs:GetText() or "")
+	local chgRaw = stFr.cellGroup.cellsByKey.portfolioChangePct.fs:GetText() or ""
+	local chgTxt = stripColor(chgRaw)
+	check(qtyTxt == "100", "Portfolio Amt cell renders '100', got: " .. tostring(qtyTxt))
+	check(valTxt:find("200g", 1, true) ~= nil, "Portfolio cell renders '200g', got: " .. tostring(valTxt))
+	check(chgTxt == "+0.50%" and cellIsGreen(chgRaw),
+		"Portfolio Chg cell renders '+0.50%' in green, got: " .. tostring(chgRaw))
+
+	GameTooltip:Hide()
+	stFr._scripts.OnEnter(stFr)
+	check(GameTooltip:IsShown()
+		and tooltipContains("Portfolio") and tooltipContains("200g") and tooltipContains("100 held")
+		and tooltipContains("Portfolio 24h Chg") and tooltipContains("+0.50%") and tooltipContains("+50g"),
+		"Row hover tooltip shows Portfolio (200g, 100 held) and Portfolio 24h Chg (+0.50%, +50g)")
+	stFr._scripts.OnLeave(stFr)
+
+	-- 12b: Negative 24h price move renders negative % in red
+	local dpRow = pByKey["item:" .. tostring(dipItemID)]
+	local dpFr = findFrameByKey("item:" .. tostring(dipItemID))
+	check(dpRow ~= nil and dpRow.portfolioQty == 40 and dpRow.portfolioValue == 400000
+		and dpRow.portfolioChangePct < 0,
+		"Negative 24h move yields negative portfolioChangePct")
+	local dpChgRaw = dpFr.cellGroup.cellsByKey.portfolioChangePct.fs:GetText() or ""
+	check(stripColor(dpChgRaw):sub(1, 1) == "-" and cellIsRed(dpChgRaw),
+		"Negative Portfolio Chg renders with '-' prefix in red, got: " .. tostring(dpChgRaw))
+
+	-- 12c: Recipe holding its output item via Analytics.Inventory sums bags + AH lots strictly for output item
+	local recKeyP = "recipe:" .. tostring(profRecipe.spellID)
+	local rpRow = pByKey[recKeyP]
+	local rpFr = findFrameByKey(recKeyP)
+	check(rpRow ~= nil and rpRow.portfolioQty == 10 and rpRow.portfolioValue == 500000
+		and rpRow.portfolioDelta24h == 100000,
+		string.format("Recipe uses output item Inventory breakdown (7 bags + 3 AH = 10 -> 50g portfolio, got qty=%s val=%s)",
+			tostring(rpRow and rpRow.portfolioQty), tostring(rpRow and rpRow.portfolioValue)))
+	local rpQtyTxt = stripColor(rpFr.cellGroup.cellsByKey.portfolioQty.fs:GetText() or "")
+	local rpValTxt = stripColor(rpFr.cellGroup.cellsByKey.portfolioValue.fs:GetText() or "")
+	local rpChgRaw = rpFr.cellGroup.cellsByKey.portfolioChangePct.fs:GetText() or ""
+	check(rpQtyTxt == "10" and rpValTxt:find("50g", 1, true) ~= nil and cellIsGreen(rpChgRaw),
+		string.format("Recipe row renders qty='10', val='50g', positive green Portfolio Chg (got %q, %q, %q)",
+			rpQtyTxt, rpValTxt, rpChgRaw))
+
+	-- 12d: Unheld item renders muted '-' for portfolioQty, portfolioValue, and portfolioChangePct
+	local uhRow = pByKey["item:" .. tostring(unheldItemID)]
+	local uhFr = findFrameByKey("item:" .. tostring(unheldItemID))
+	check(uhRow ~= nil and uhRow.portfolioQty == 0 and uhRow.portfolioValue == nil and uhRow.portfolioChangePct == nil,
+		"Unheld item keeps portfolioQty=0, portfolioValue=nil, portfolioChangePct=nil")
+	for _, pCol in ipairs({ "portfolioQty", "portfolioValue", "portfolioChangePct" }) do
+		local txt = stripColor(uhFr.cellGroup.cellsByKey[pCol].fs:GetText() or "")
+		check(txt == "-", string.format("Unheld item renders '-' for %s (got %q)", pCol, txt))
+	end
+
+	-- 12e: Nil-last numeric sorting on portfolioValue & portfolioChangePct (asc & desc), plus portfolioQty
+	for _, sKey in ipairs({ "portfolioValue", "portfolioChangePct" }) do
+		for _, asc in ipairs({ true, false }) do
+			local sorted = W.FilterSort(pRows, { filter = "all" }, { key = sKey, ascending = asc })
+			check(#sorted == 4 and sorted[4][sKey] == nil and sorted[1][sKey] ~= nil,
+				string.format("%s nil-last sorting (asc=%s) keeps unheld item at bottom", sKey, tostring(asc)))
+		end
+	end
+	local qDesc = W.FilterSort(pRows, { filter = "all" }, { key = "portfolioQty", ascending = false })
+	check(#qDesc == 4 and qDesc[1].portfolioQty == 100 and qDesc[4].portfolioQty == 0,
+		"portfolioQty descending sort orders 100 -> 40 -> 10 -> 0")
+
+	-- 12f: Single-stock -50% crash & coexisting item:7082 + recipe:17562 deduplication
+	W.Clear()
+	local crashID = 7082
+	local crashSnap = {
+		[crashID] = { minBuyout = 50000, marketValue = 100000, historical = 100000, qty = 4, dailySold = 6.0 },
+		[7080] = { minBuyout = 20000, marketValue = 20000, historical = 20000, qty = 10, dailySold = 10.0 },
+	}
+	host.loadSyntheticSnapshots({ items = crashSnap })
+	if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+	if ns.MarketScan then
+		ns.MarketScan.GetItemTrend24h = function(id)
+			if id == crashID then
+				return { source = "ahSnapshots", hoursCollected = 12, startPrice24h = 100000, currentPrice = 50000, trendPct = -50.0 }
+			end
+			return origTrend24 and origTrend24(id) or nil
+		end
+	end
+	if ns.Analytics and ns.Analytics.Inventory then
+		ns.Analytics.Inventory.GetItemBreakdown = function() return nil end
+	end
+	W.Add({ kind = "item", itemID = crashID })
+	W.Add({ kind = "recipe", spellID = 17562, outputItemID = crashID })
+	local crashRows = W.EvaluateRows({
+		db = MerchantMasterDB,
+		ownedCountsByID = { [crashID] = 1 },
+		totalPortfolioValue = 50000, -- 5g current value (was 10g 24h ago -> -50% crash)
+	})
+	check(#crashRows == 2, "Coexisting crash test returns both item:7082 and recipe:17562")
+	for _, r in ipairs(crashRows) do
+		check(approx(r.portfolioBase24h, 100000, 1) and approx(r.portfolioChangePct, -50.0, 0.05),
+			string.format("Coexisting %s deduplicates 24h baseline (base=%s, chg=%.2f%% vs -50%%)",
+				tostring(r.key), tostring(r.portfolioBase24h), tonumber(r.portfolioChangePct) or 0))
+	end
+
+	if ns.MarketScan then ns.MarketScan.GetItemTrend24h = origTrend24 end
+	if ns.Analytics and ns.Analytics.Inventory then ns.Analytics.Inventory.GetItemBreakdown = origGetBreakdown end
 	W.Clear()
 end
 

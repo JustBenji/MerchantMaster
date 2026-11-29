@@ -57,36 +57,42 @@ C.DEMAND_FILTERS_FALLBACK = {
 }
 
 C.COLUMNS = {
-	-- 15 default visible columns (minWidth sum = 824px + 70px gaps = 894px, fits inside 1020px viewport)
-	{ key = "fav",           label = "",             width = 26,  minWidth = 24,  grow = 0,    align = "CENTER", defaultAsc = true,  locked = true, noSort = true, isStar = true,
+	-- 18 default visible columns (minWidth sum = 880px + 94px gaps/pad = 974px, fits inside 1020px viewport)
+	{ key = "fav",                label = "",              popoverLabel = "Favorite Star",    width = 24,  minWidth = 22,  grow = 0,    align = "CENTER", defaultAsc = true,  locked = true, noSort = true, isStar = true,
 	  hint = "Favorite star: click to remove this recipe or item from your Watchlist." },
-	{ key = "name",          label = "Item / Recipe", width = 186, minWidth = 124, grow = 1.70, align = "LEFT",   defaultAsc = true,  locked = true, icon = true,
+	{ key = "name",               label = "Item / Recipe", popoverLabel = "Item / Recipe",    width = 176, minWidth = 104, grow = 1.60, align = "LEFT",   defaultAsc = true,  locked = true, icon = true,
 	  hint = "Item or recipe name. Left-click for Quick Look, Right-click for Deep Analysis, Shift-click to add to Shopping List." },
-	{ key = "kindLabel",     label = "Type",         width = 58,  minWidth = 42,  grow = 0.25, align = "LEFT",   defaultAsc = true,
+	{ key = "kindLabel",          label = "Type",          popoverLabel = "Type",             width = 52,  minWidth = 36,  grow = 0.20, align = "LEFT",   defaultAsc = true,
 	  hint = "Profession abbreviation for recipes (e.g. LW, Alch) or Item for standalone items." },
-	{ key = "knownSort",     label = "Known",        width = 48,  minWidth = 38,  grow = 0.15, align = "CENTER", defaultAsc = false,
+	{ key = "knownSort",          label = "Known",         popoverLabel = "Known",            width = 44,  minWidth = 34,  grow = 0.12, align = "CENTER", defaultAsc = false,
 	  hint = "Whether you (or an alt in All Chars mode) know the recipe. Standalone items show -." },
-	{ key = "ownedQty",      label = "Owned",        width = 48,  minWidth = 36,  grow = 0.20, align = "RIGHT",  defaultAsc = false,
+	{ key = "ownedQty",           label = "Owned",         popoverLabel = "Owned",            width = 44,  minWidth = 34,  grow = 0.15, align = "RIGHT",  defaultAsc = false,
 	  hint = "Quantity owned across bags, bank, and tracked alts." },
-	{ key = "listed",        label = "Listed",       width = 48,  minWidth = 36,  grow = 0.20, align = "RIGHT",  defaultAsc = false,
+	{ key = "listed",             label = "Listed",        popoverLabel = "Listed",           width = 44,  minWidth = 34,  grow = 0.15, align = "RIGHT",  defaultAsc = false,
 	  hint = "Active Auction House listing quantity." },
-	{ key = "unitAH",        label = "AH Price",     width = 76,  minWidth = 62,  grow = 0.45, align = "RIGHT",  defaultAsc = false,
+	{ key = "unitAH",             label = "AH Price",      popoverLabel = "AH Price",         width = 70,  minWidth = 54,  grow = 0.40, align = "RIGHT",  defaultAsc = false,
 	  hint = "Current Auction House unit buyout price. Green = price up, red = price down." },
-	{ key = "craftCost",     label = "Craft Cost",   width = 76,  minWidth = 62,  grow = 0.45, align = "RIGHT",  defaultAsc = true,
+	{ key = "portfolioQty",       label = "Portfolio Amt", popoverLabel = "Portfolio Amount", width = 72,  minWidth = 54,  grow = 0.30, align = "RIGHT",  defaultAsc = false,
+	  hint = "Portfolio Amount: total units of this item held across your portfolio (bags, bank, mail, in-transit, open AH lots, gear, and guild bank)." },
+	{ key = "portfolioValue",     label = "Portfolio",     popoverLabel = "Portfolio",        width = 76,  minWidth = 56,  grow = 0.45, align = "RIGHT",  defaultAsc = false,
+	  hint = "Portfolio: total current market value of your held item stock (Portfolio Amount x AH Price)." },
+	{ key = "portfolioChangePct", label = "Portfolio Chg", popoverLabel = "Portfolio Change", width = 76,  minWidth = 56,  grow = 0.35, align = "RIGHT",  defaultAsc = false,
+	  hint = "Portfolio Change: 24h percentage impact of this item's price move on your total portfolio value. Green = up, red = down." },
+	{ key = "craftCost",          label = "Craft Cost",    popoverLabel = "Craft Cost",       width = 70,  minWidth = 54,  grow = 0.35, align = "RIGHT",  defaultAsc = true,
 	  hint = "Total reagent craft cost per output unit. Standalone items show -." },
-	{ key = "profit",        label = "Profit",       width = 80,  minWidth = 64,  grow = 0.50, align = "RIGHT",  defaultAsc = false,
+	{ key = "profit",             label = "Profit",        popoverLabel = "Profit",           width = 74,  minWidth = 56,  grow = 0.45, align = "RIGHT",  defaultAsc = false,
 	  hint = "Net crafting profit per output unit after AH cut. Standalone items show -." },
-	{ key = "marginPct",     label = "Margin",       width = 56,  minWidth = 46,  grow = 0.25, align = "RIGHT",  defaultAsc = false,
+	{ key = "marginPct",          label = "Margin",        popoverLabel = "Margin",           width = 52,  minWidth = 42,  grow = 0.20, align = "RIGHT",  defaultAsc = false,
 	  hint = "Return on craft cost (Profit / Craft Cost). Standalone items show -." },
-	{ key = "salesPerDay",   label = "Sales/d",      width = 66,  minWidth = 54,  grow = 0.35, align = "RIGHT",  defaultAsc = false,
+	{ key = "salesPerDay",        label = "Sales/d",       popoverLabel = "Sales/d",          width = 60,  minWidth = 46,  grow = 0.25, align = "RIGHT",  defaultAsc = false,
 	  hint = "Estimated daily AH sales velocity." },
-	{ key = "demandSort",    label = "Demand",       width = 96,  minWidth = 74,  grow = 0.60, align = "LEFT",   defaultAsc = false, heatStrip = true,
+	{ key = "demandSort",         label = "Demand",        popoverLabel = "Demand",           width = 88,  minWidth = 62,  grow = 0.50, align = "LEFT",   defaultAsc = false, heatStrip = true,
 	  hint = "Market demand rating and 24-hour heat strip. Click when snapshot data exists for hourly timing." },
-	{ key = "trend24hDelta", label = "24h Chg",      width = 72,  minWidth = 56,  grow = 0.40, align = "RIGHT",  defaultAsc = true,
+	{ key = "trend24hDelta",      label = "24h Chg",       popoverLabel = "24h Chg",          width = 68,  minWidth = 48,  grow = 0.30, align = "RIGHT",  defaultAsc = true,
 	  hint = "Price change over the last 24 hours. Green = price up, red = price down." },
-	{ key = "trend24hPct",   label = "24h Trend",    width = 62,  minWidth = 48,  grow = 0.25, align = "RIGHT",  defaultAsc = true,
+	{ key = "trend24hPct",        label = "24h Trend",     popoverLabel = "24h Trend",        width = 58,  minWidth = 44,  grow = 0.20, align = "RIGHT",  defaultAsc = true,
 	  hint = "Current AH unit price vs 24h ago. Green = price up, red = price down." },
-	{ key = "trendPct",      label = "7d Trend",     width = 60,  minWidth = 48,  grow = 0.25, align = "RIGHT",  defaultAsc = true,
+	{ key = "trendPct",           label = "7d Trend",      popoverLabel = "7d Trend",         width = 56,  minWidth = 44,  grow = 0.20, align = "RIGHT",  defaultAsc = true,
 	  hint = "Current AH unit price vs 7-day baseline. Green = price up, red = price down." },
 	-- 8 default hidden optional columns (toggleable in Cols popover)
 	{ key = "trend7dDelta",  label = "7d Chg",       width = 72,  minWidth = 56,  grow = 0.40, align = "RIGHT",  defaultAsc = true,  defaultHidden = true,
@@ -112,6 +118,9 @@ C.NUMERIC_KEYS = {
 	ownedQty = true,
 	listed = true,
 	unitAH = true,
+	portfolioQty = true,
+	portfolioValue = true,
+	portfolioChangePct = true,
 	craftCost = true,
 	profit = true,
 	marginPct = true,
@@ -1071,6 +1080,71 @@ function H.ownedQty(context, id, name)
 	return qty or 0
 end
 
+function H.portfolioQtyForItem(context, id, name, ownedQty, econKey, breakdownCache)
+	local itemID = posInt(id)
+	if not itemID then return 0, nil end
+	local sc = type(context) == "table" and type(context.statsContext) == "table" and context.statsContext or nil
+	local explicit = nil
+	if type(context) == "table" and type(context.portfolioCountsByID) == "table" then
+		explicit = nonnegative(context.portfolioCountsByID[itemID])
+	end
+	if explicit == nil and sc and type(sc.portfolioCountsByID) == "table" then
+		explicit = nonnegative(sc.portfolioCountsByID[itemID])
+	end
+	if explicit ~= nil then
+		return explicit, nil
+	end
+	breakdownCache = type(breakdownCache) == "table" and breakdownCache or {}
+	local cached = breakdownCache[itemID]
+	if cached == nil then
+		local inv = ns.Analytics and ns.Analytics.Inventory
+		if inv and type(inv.GetItemBreakdown) == "function" then
+			local ok, bd = pcall(inv.GetItemBreakdown, itemID, econKey)
+			cached = (ok and type(bd) == "table") and bd or false
+		else
+			cached = false
+		end
+		breakdownCache[itemID] = cached
+	end
+	local bd = (type(cached) == "table") and cached or nil
+	local invTotal = (bd and nonnegative(bd.total)) or 0
+	local own = nonnegative(ownedQty)
+	if own == nil then
+		own = H.ownedQty(context, itemID, name)
+	end
+	return math.max(invTotal, own or 0), bd
+end
+
+function H.resolveTotalPortfolioValue(context, econKey)
+	if type(context) == "table" then
+		local explicit = nonnegative(context.totalPortfolioValue)
+		if explicit ~= nil then return explicit end
+	end
+	local Model = ns.Analytics and ns.Analytics.Model
+	if Model and type(Model.Compute) == "function" then
+		local ok, res = pcall(Model.Compute, "portfolio", { char = "all", econ = econKey, period = "7d" })
+		if ok and type(res) == "table" then
+			local lt = nonnegative(res.latestTotal)
+			if lt and lt > 0 then return lt end
+		end
+	end
+	if type(_G.GetMoney) == "function" then
+		local okG, g = pcall(_G.GetMoney)
+		local ng = okG and nonnegative(g) or nil
+		if ng and ng > 0 then return ng end
+	end
+	return 0
+end
+
+function H.evalPortfolioMetrics(context, itemID, name, ownedQty, unitAH, trend24hDelta, econKey, breakdownCache)
+	local portfolioQty = H.portfolioQtyForItem(context, itemID, name, ownedQty, econKey, breakdownCache)
+	local validUnit = number(unitAH) and unitAH > 0
+	local portfolioValue = (portfolioQty > 0 and validUnit) and math.floor(portfolioQty * unitAH + 0.5) or nil
+	local portfolioDelta24h = (portfolioQty > 0 and validUnit and number(trend24hDelta))
+		and math.floor(portfolioQty * trend24hDelta + 0.5) or nil
+	return portfolioQty, portfolioValue, portfolioDelta24h
+end
+
 function H.profShort(profKey)
 	if type(profKey) ~= "string" or profKey == "" then return "Recipe" end
 	if C.PROF_SHORT[profKey] then return C.PROF_SHORT[profKey] end
@@ -1230,6 +1304,14 @@ function H.buildStatsContext(context, econKey, db, now)
 		if ok and type(sc) == "table" then
 			if econKey and not sc.economy then sc.economy = econKey end
 			if number(now) then sc.now = now end
+			if type(context) == "table" then
+				if type(context.ownedCountsByID) == "table" then
+					sc.ownedCountsByID = context.ownedCountsByID
+				end
+				if type(context.counts) == "table" or type(context.ownedCounts) == "table" then
+					sc.ownedCounts = context.counts or context.ownedCounts
+				end
+			end
 			return sc
 		end
 	end
@@ -1266,7 +1348,7 @@ function H.deriveSubCraftLabel(rRow)
 	return "Buy"
 end
 
-function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, catByID)
+function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, catByID, breakdownCache)
 	local rRow
 	if ns.RecipeStats and type(ns.RecipeStats.Get) == "function" then
 		local ok, res = pcall(ns.RecipeStats.Get, recipe, statsCtx)
@@ -1316,8 +1398,9 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, c
 		listed = nonnegative(ns.GetNumListed(outID))
 	end
 	local ownedQty = nonnegative(rRow.ownedOutputQty)
-	if ownedQty == nil then
-		ownedQty = H.ownedQty(context, outID, name)
+	if ownedQty == nil or (type(context) == "table" and (type(context.ownedCountsByID) == "table" or type(context.counts) == "table" or type(context.ownedCounts) == "table")) then
+		local ctxOwned = H.ownedQty(context, outID, outputItemName or name)
+		ownedQty = math.max(ownedQty or 0, ctxOwned or 0)
 	end
 	local salesPerDay = nonnegative(rRow.salesPerDay) or nonnegative(rRow.dailySold)
 	local turnoverPerDay = nonnegative(rRow.turnoverPerDay)
@@ -1334,6 +1417,8 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, c
 	local trendPct, trendBaseline, trendSource = H.computeTrend7d(outID, unitAH, econKey, now)
 	local trend7dDelta = (number(unitAH) and number(trendBaseline)) and (unitAH - trendBaseline) or nil
 	local trend24hPct, trend24hDelta, trend24hStart, trend24hSource = H.computeTrend24h(outID, unitAH, econKey, now)
+	local portfolioQty, portfolioValue, portfolioDelta24h = H.evalPortfolioMetrics(
+		context, outID, outputItemName or name, ownedQty, unitAH, trend24hDelta, econKey, breakdownCache)
 	local kindLabel = H.profShort(recipe.prof)
 	local profInfo = ns.PROF_BY_KEY and recipe.prof and ns.PROF_BY_KEY[recipe.prof]
 	local categoryLabel = (type(profInfo) == "table" and text(profInfo.label) ~= "" and profInfo.label) or kindLabel
@@ -1359,6 +1444,10 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, c
 		knownSort = knownSort,
 		ownedQty = ownedQty,
 		ownedOutputQty = ownedQty,
+		portfolioQty = portfolioQty,
+		portfolioValue = portfolioValue,
+		portfolioDelta24h = portfolioDelta24h,
+		portfolioChangePct = nil,
 		listed = listed,
 		unitAH = unitAH,
 		ahSource = rRow.ahSource,
@@ -1400,7 +1489,7 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, c
 	}
 end
 
-function H.evaluateItemEntry(entry, context, econKey, now, catByID)
+function H.evaluateItemEntry(entry, context, econKey, now, catByID, breakdownCache)
 	local id = posInt(entry.itemID)
 	if not id then return nil end
 	local catEntry = catByID and catByID[id] or nil
@@ -1478,6 +1567,8 @@ function H.evaluateItemEntry(entry, context, econKey, now, catByID)
 	local trendPct, trendBaseline, trendSource = H.computeTrend7d(id, unitAH, econKey, now)
 	local trend7dDelta = (number(unitAH) and number(trendBaseline)) and (unitAH - trendBaseline) or nil
 	local trend24hPct, trend24hDelta, trend24hStart, trend24hSource = H.computeTrend24h(id, unitAH, econKey, now)
+	local portfolioQty, portfolioValue, portfolioDelta24h = H.evalPortfolioMetrics(
+		context, id, name, ownedQty, unitAH, trend24hDelta, econKey, breakdownCache)
 
 	-- Standalone items MUST keep craftCost, profit, marginPct, knownSort as nil (rendered as muted "-")
 	return {
@@ -1497,6 +1588,10 @@ function H.evaluateItemEntry(entry, context, econKey, now, catByID)
 		knownSort = nil,
 		ownedQty = ownedQty,
 		ownedOutputQty = ownedQty,
+		portfolioQty = portfolioQty,
+		portfolioValue = portfolioValue,
+		portfolioDelta24h = portfolioDelta24h,
+		portfolioChangePct = nil,
 		listed = listed,
 		unitAH = unitAH,
 		ahSource = ahSource,
@@ -1549,6 +1644,7 @@ function W.EvaluateRows(context)
 	local catByID = H.ensureCatalogByID()
 	local statsCtx = H.buildStatsContext(context, econKey, db, now)
 	local rows = {}
+	local breakdownCache = {}
 	local batchStarted = false
 	if ns.RecipeStats and type(ns.RecipeStats.BeginBatch) == "function" then
 		pcall(ns.RecipeStats.BeginBatch, statsCtx)
@@ -1568,9 +1664,9 @@ function W.EvaluateRows(context)
 			end
 			local row
 			if recipe then
-				row = H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, catByID)
+				row = H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, catByID, breakdownCache)
 			else
-				row = H.evaluateItemEntry(entry, context, econKey, now, catByID)
+				row = H.evaluateItemEntry(entry, context, econKey, now, catByID, breakdownCache)
 			end
 			if row then
 				rows[#rows + 1] = row
@@ -1583,6 +1679,35 @@ function W.EvaluateRows(context)
 	if not ok then
 		if ns.ResetEval then pcall(ns.ResetEval) end
 		error(err, 0)
+	end
+	local seenItem = {}
+	local watchedStockSum, watchedDelta24hSum, hasPortfolioDelta = 0, 0, false
+	for i = 1, #rows do
+		local r = rows[i]
+		local itemKey = r.outputItemID or r.itemID or r.key
+		local firstForItem = (itemKey ~= nil) and (not seenItem[itemKey])
+		if itemKey ~= nil then seenItem[itemKey] = true end
+		if firstForItem then
+			if number(r.portfolioValue) then watchedStockSum = watchedStockSum + r.portfolioValue end
+			if number(r.portfolioDelta24h) then watchedDelta24hSum = watchedDelta24hSum + r.portfolioDelta24h end
+		end
+		if (r.portfolioQty or 0) > 0 and number(r.portfolioDelta24h) then
+			hasPortfolioDelta = true
+		end
+	end
+	if hasPortfolioDelta then
+		local modelTotal = H.resolveTotalPortfolioValue(context, econKey)
+		local totalPortfolioValue = math.max(modelTotal, watchedStockSum)
+		local portfolioBase24h = totalPortfolioValue - watchedDelta24hSum
+		if portfolioBase24h <= 0 then portfolioBase24h = totalPortfolioValue end
+		for i = 1, #rows do
+			local r = rows[i]
+			r.portfolioTotalValue = (totalPortfolioValue > 0) and totalPortfolioValue or nil
+			r.portfolioBase24h = (portfolioBase24h > 0) and portfolioBase24h or nil
+			if (r.portfolioQty or 0) > 0 and number(r.portfolioDelta24h) and portfolioBase24h > 0 then
+				r.portfolioChangePct = (r.portfolioDelta24h / portfolioBase24h) * 100
+			end
+		end
 	end
 	S.rows = rows
 	return rows
@@ -1727,21 +1852,28 @@ function H.normalizeColumnConfig(db)
 			end
 		end
 	end
+	local function insertRelative(list, key, anchors, after)
+		for _, anchor in ipairs(anchors) do
+			for i, existingKey in ipairs(list) do
+				if existingKey == anchor then
+					table.insert(list, after and (i + 1) or i, key)
+					return
+				end
+			end
+		end
+		list[#list + 1] = key
+	end
 	for _, col in ipairs(C.COLUMNS) do
 		if not seen[col.key] then
 			seen[col.key] = true
 			if hadOrder and (col.key == "trend24hDelta" or col.key == "trend24hPct") then
-				local inserted = false
-				for i, existingKey in ipairs(cleanOrder) do
-					if existingKey == "trendPct" then
-						table.insert(cleanOrder, i, col.key)
-						inserted = true
-						break
-					end
-				end
-				if not inserted then
-					cleanOrder[#cleanOrder + 1] = col.key
-				end
+				insertRelative(cleanOrder, col.key, { "trendPct" }, false)
+			elseif hadOrder and col.key == "portfolioQty" then
+				insertRelative(cleanOrder, col.key, { "unitAH" }, true)
+			elseif hadOrder and col.key == "portfolioValue" then
+				insertRelative(cleanOrder, col.key, { "portfolioQty", "unitAH" }, true)
+			elseif hadOrder and col.key == "portfolioChangePct" then
+				insertRelative(cleanOrder, col.key, { "portfolioValue", "portfolioQty", "unitAH" }, true)
 			else
 				cleanOrder[#cleanOrder + 1] = col.key
 			end
@@ -2053,6 +2185,15 @@ local function priceDirection(data)
 	return 0
 end
 
+local function formatSignedImpactPctText(val)
+	if not number(val) then return nil end
+	local absVal = math.abs(val)
+	if absVal < 0.005 then return "0.0%" end
+	if absVal < 10 then return string.format("%+.2f%%", val) end
+	if absVal < 100 then return string.format("%+.1f%%", val) end
+	return string.format("%+.0f%%", val)
+end
+
 function H.formatCellValues(data, pal)
 	local cached = S.cellValueCache[data]
 	local priceVer = (ns.GetPriceDataRevision and ns.GetPriceDataRevision())
@@ -2093,6 +2234,26 @@ function H.formatCellValues(data, pal)
 		end
 	else
 		values.unitAH = "|cff" .. mutedHex .. "n/a|r"
+	end
+
+	values.portfolioQty = (number(data.portfolioQty) and data.portfolioQty > 0)
+		and commaInt(math.floor(data.portfolioQty + 0.5)) or mutedDash
+	values.portfolioValue = number(data.portfolioValue) and moneyDense(data.portfolioValue) or mutedDash
+	do
+		local pctTxt = formatSignedImpactPctText(data.portfolioChangePct)
+		if not pctTxt then
+			values.portfolioChangePct = mutedDash
+		else
+			local col
+			if data.portfolioChangePct > 0.005 then
+				col = okHex
+			elseif data.portfolioChangePct < -0.005 then
+				col = badHex
+			else
+				col = mutedHex
+			end
+			values.portfolioChangePct = "|cff" .. col .. pctTxt .. "|r"
+		end
 	end
 
 	if number(data.craftCost) then
@@ -2462,6 +2623,26 @@ function H.showRowTooltip(owner, data)
 		local tB = (tp > 0.5 or tp < -0.5) and 0.35 or 0.76
 		GameTooltip:AddDoubleLine("7d Trend", string.format("%+.1f%%%s", tp, extra), 0.72, 0.72, 0.76, tR, tG, tB)
 	end
+	if number(data.portfolioQty) and data.portfolioQty > 0 then
+		local pQty = math.floor(data.portfolioQty + 0.5)
+		if number(data.portfolioValue) then
+			GameTooltip:AddDoubleLine("Portfolio", string.format("%s (%s held)", money(data.portfolioValue), commaInt(pQty)), 0.72, 0.72, 0.76, 1, 1, 1)
+		else
+			GameTooltip:AddDoubleLine("Portfolio Amount", commaInt(pQty), 0.72, 0.72, 0.76, 1, 1, 1)
+		end
+		if number(data.portfolioChangePct) then
+			local pctTxt = formatSignedImpactPctText(data.portfolioChangePct) or "0.0%"
+			local impactText = pctTxt
+			if number(data.portfolioDelta24h) then
+				local plainDelta = money(data.portfolioDelta24h, "neutral"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+				impactText = string.format("%s (%s)", pctTxt, plainDelta)
+			end
+			local pR = (data.portfolioChangePct > 0.005 and 0.25) or (data.portfolioChangePct < -0.005 and 1.00) or 0.72
+			local pG = (data.portfolioChangePct > 0.005 and 0.90) or (data.portfolioChangePct < -0.005 and 0.35) or 0.72
+			local pB = (data.portfolioChangePct > 0.005 or data.portfolioChangePct < -0.005) and 0.35 or 0.76
+			GameTooltip:AddDoubleLine("Portfolio 24h Chg", impactText, 0.72, 0.72, 0.76, pR, pG, pB)
+		end
+	end
 	GameTooltip:AddDoubleLine("Listed / Owned", string.format("%d / %d", math.floor(tonumber(data.listed) or 0), math.floor(tonumber(data.ownedQty) or 0)), 0.72, 0.72, 0.76, 1, 1, 1)
 	GameTooltip:AddLine(" ", 1, 1, 1)
 	GameTooltip:AddLine("Left-Click: Quick Look | Right-Click: Deep Analysis", 0.60, 0.86, 1.00, true)
@@ -2784,7 +2965,7 @@ end
 function H.buildColumnPopover(v, T)
 	local pop = CreateFrame("Frame", nil, v)
 	local rowCount = #C.COLUMNS
-	pop:SetSize(288, math.max(300, 48 + rowCount * 20))
+	pop:SetSize(288, math.max(300, 44 + rowCount * 19))
 	pop:SetPoint("TOPRIGHT", v.colSettingsBtn, "BOTTOMRIGHT", 0, -6)
 	if pop.SetFrameStrata then pop:SetFrameStrata("DIALOG") end
 	if v.GetFrameLevel and pop.SetFrameLevel then pop:SetFrameLevel((v:GetFrameLevel() or 2) + 80) end
@@ -2813,8 +2994,8 @@ function H.buildColumnPopover(v, T)
 	pop.rows = {}
 	for idx = 1, rowCount do
 		local r = CreateFrame("Frame", nil, pop)
-		r:SetSize(264, 19)
-		r:SetPoint("TOPLEFT", pop, "TOPLEFT", 12, -38 - (idx - 1) * 20)
+		r:SetSize(264, 18)
+		r:SetPoint("TOPLEFT", pop, "TOPLEFT", 12, -36 - (idx - 1) * 19)
 		local cb = CreateFrame("CheckButton", nil, r, "UICheckButtonTemplate")
 		cb:SetSize(18, 18)
 		cb:SetPoint("LEFT", r, "LEFT", 0, 0)
@@ -2872,7 +3053,7 @@ function H.refreshColumnPopover()
 		if col then
 			r.colKey = key
 			r:Show()
-			r.lbl:SetText(col.key == "fav" and "Favorite Star" or col.label)
+			r.lbl:SetText(col.key == "fav" and "Favorite Star" or (col.popoverLabel or col.label))
 			local vis = col.locked or cfg.hidden[key] ~= true
 			r.cb:SetChecked(vis)
 			if r.cb.Enable and r.cb.Disable then
