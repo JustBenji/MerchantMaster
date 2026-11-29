@@ -8335,9 +8335,7 @@ do
             local asDE = hasNet and (deBD.asNetCopper or (baseNetDE and (asEligibleDE and math.floor(baseNetDE * 1.20 + 0.5) or baseNetDE))) or nil
             local netDE = (asActive and asDE) or baseNetDE
             local minDE = hasNet and (deBD.minNetCopper or deBD.minGrossCopper or (deRow and deRow.minDE) or baseNetDE) or nil
-            local baseMaxDE = hasNet and (deBD.maxNetCopper or deBD.maxGrossCopper or (deRow and deRow.maxDE) or baseNetDE) or nil
-            local asMaxDE = hasNet and (deBD.asMaxNetCopper or (baseMaxDE and (asEligibleDE and math.floor(baseMaxDE * 1.20 + 0.5) or baseMaxDE))) or nil
-            local maxDE = (asActive and asMaxDE) or baseMaxDE
+            local maxDE = hasNet and (deBD.maxNetCopper or deBD.maxGrossCopper or (deRow and deRow.maxDE) or baseNetDE) or nil
             local craftC = (deRow and tonumber(deRow.craftCost)) or (kind == "recipe" and tonumber(r.craftCost)) or (kind == "recipe" and qlData and qlData.cost and tonumber(qlData.cost.last)) or nil
             local deProfit = (craftC and netDE) and (netDE - craftC) or (deRow and tonumber(deRow.avgProfit)) or nil
             local deMargin = (deProfit and craftC and craftC > 0) and (deProfit / craftC * 100) or (deRow and tonumber(deRow.marginPct)) or nil

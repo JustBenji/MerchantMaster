@@ -47,6 +47,25 @@ do
 		return maxA > minA
 	end
 
+	function ns.GetDEOutcomeSalvagerAmount(row, asMult)
+		if type(row) ~= "table" then return 0 end
+		local baseAmt = tonumber(row.amountOfMats) or 0
+		if baseAmt <= 0 or not ns.IsDEOutcomeSalvagerEligible(row) then
+			return baseAmt
+		end
+		local mult = tonumber(asMult) or (1 + (ns.DE_ARCANE_SALVAGER_BONUS or 0.20))
+		local shifted = baseAmt * mult
+		local rate = tonumber(row.matRate or row.chance)
+		local maxA = tonumber(row.maxAmount or row.maxQty)
+		if type(rate) == "number" and rate > 0 and type(maxA) == "number" and maxA > 0 then
+			local maxExpected = rate * maxA
+			if shifted > maxExpected then
+				shifted = maxExpected
+			end
+		end
+		return shifted
+	end
+
 	function ns.IsArcaneSalvagerActive(explicitOverride)
 		if explicitOverride ~= nil then
 			return explicitOverride == true
@@ -1260,8 +1279,9 @@ do
 					if type(price) == "number" and price > 0 then
 						pricedCount = pricedCount + 1
 						local ev = row.amountOfMats * price
+						local asAmt = ns.GetDEOutcomeSalvagerAmount(row, asMult)
 						gross = gross + ev
-						asGross = asGross + (ns.IsDEOutcomeSalvagerEligible(row) and (ev * asMult) or ev)
+						asGross = asGross + (asAmt * price)
 					end
 				end
 				local netCopper, asNetCopper
@@ -1415,7 +1435,6 @@ do
 		local baselineGross = 0
 		local minRollGross = nil
 		local maxRollGross = nil
-		local maxAsRollGross = nil
 		local pricedCount = 0
 		local missingPriceCount = 0
 		local pricedOutcomes = {}
@@ -1428,7 +1447,7 @@ do
 			if asEligible then
 				hasSalvagerBonus = true
 			end
-			local rowAsMult = asEligible and asMult or 1
+			local asAmt = ns.GetDEOutcomeSalvagerAmount(row, asMult)
 			local price, srcLabel
 			if ns.GetItemMarketPrice then
 				price, srcLabel = ns.GetItemMarketPrice(matID)
@@ -1445,19 +1464,17 @@ do
 				evGross = row.amountOfMats * price
 				evNet = applyCut and (evGross * 0.95) or evGross
 				evNetRounded = math.floor(evNet + 0.5)
-				evAsGross = evGross * rowAsMult
+				evAsGross = asAmt * price
 				evAsNet = applyCut and (evAsGross * 0.95) or evAsGross
 				evAsGrossRounded = math.floor(evAsGross + 0.5)
 				evAsNetRounded = math.floor(evAsNet + 0.5)
 				minVal = row.minAmount * price
 				maxVal = row.maxAmount * price
-				local maxAsVal = maxVal * rowAsMult
 				gross = gross + evGross
 				asGross = asGross + evAsGross
 				baselineGross = baselineGross + (row.baselineAmountOfMats * price)
 				if minRollGross == nil or minVal < minRollGross then minRollGross = minVal end
 				if maxRollGross == nil or maxVal > maxRollGross then maxRollGross = maxVal end
-				if maxAsRollGross == nil or maxAsVal > maxAsRollGross then maxAsRollGross = maxAsVal end
 			else
 				missingPriceCount = missingPriceCount + 1
 				price = nil
@@ -1475,7 +1492,7 @@ do
 				maxAmount = row.maxAmount,
 				asEligible = asEligible,
 				amountOfMats = row.amountOfMats,
-				asAmountOfMats = row.amountOfMats * rowAsMult,
+				asAmountOfMats = asAmt,
 				baselineAmountOfMats = row.baselineAmountOfMats,
 				baselineMatRate = row.baselineMatRate,
 				observedAmountOfMats = row.observedAmountOfMats,
@@ -1512,8 +1529,8 @@ do
 			maxGrossCopper = math.floor((maxRollGross or 0) + 0.5)
 			minNetCopper = applyCut and math.floor(minGrossCopper * 0.95 + 0.5) or minGrossCopper
 			maxNetCopper = applyCut and math.floor(maxGrossCopper * 0.95 + 0.5) or maxGrossCopper
-			asMaxGrossCopper = math.floor((maxAsRollGross or 0) + 0.5)
-			asMaxNetCopper = applyCut and math.floor(asMaxGrossCopper * 0.95 + 0.5) or asMaxGrossCopper
+			asMaxGrossCopper = maxGrossCopper
+			asMaxNetCopper = maxNetCopper
 			for _, o in ipairs(pricedOutcomes) do
 				if o.evGross then
 					o.sharePct = (gross > 0) and ((o.evGross / gross) * 100) or 0

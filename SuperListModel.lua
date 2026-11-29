@@ -4265,21 +4265,16 @@ do
         if deEligible and bd and numeric(bd.netCopper) then
             minDE = y.min * (bd.minNetCopper or bd.netCopper)
             baseAvgDE = y.avg * bd.netCopper
-            local fallbackAsNet = (bd.hasSalvagerBonus == false)
-                and bd.netCopper
-                or math.floor(bd.netCopper * (1 + (ns.DE_ARCANE_SALVAGER_BONUS or 0.20)) + 0.5)
+            local fallbackAsNet = bd.netCopper
+            if bd.hasSalvagerBonus ~= false then
+                fallbackAsNet = math.floor(bd.netCopper * (1 + (ns.DE_ARCANE_SALVAGER_BONUS or 0.20)) + 0.5)
+                if numeric(bd.maxNetCopper) and fallbackAsNet > bd.maxNetCopper then
+                    fallbackAsNet = bd.maxNetCopper
+                end
+            end
             asAvgDE = y.avg * (bd.asNetCopper or fallbackAsNet)
             avgDE = asActive and asAvgDE or baseAvgDE
-            local maxBaseDE = y.max * (bd.maxNetCopper or bd.netCopper)
-            local maxAsDE
-            if numeric(bd.asMaxNetCopper) then
-                maxAsDE = y.max * bd.asMaxNetCopper
-            elseif bd.hasSalvagerBonus == false then
-                maxAsDE = maxBaseDE
-            else
-                maxAsDE = math.floor(maxBaseDE * (1 + (ns.DE_ARCANE_SALVAGER_BONUS or 0.20)) + 0.5)
-            end
-            maxDE = asActive and maxAsDE or maxBaseDE
+            maxDE = y.max * (bd.maxNetCopper or bd.netCopper)
         end
 
         local subCraftMode = context.subCraftMode or "smart"

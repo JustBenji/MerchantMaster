@@ -429,26 +429,26 @@ check(bd3 and bd3.learnedCasts == 3 and bd3.learnedBlended == true
 	and bd3.baselineNetCopper == 270 and bd3.grossCopper == 438,
 	"3 casts must apply Bayesian shrinkage w=3/13 (expected 438, got " .. tostring(bd3 and bd3.grossCopper) .. ")")
 
--- Arcane Salvager (+20%) normalization: 10 AS casts yielding 2.4x Essence each (= 2.0 base) must match 2.0 avgQty
+-- Arcane Salvager (+20%) normalization: 10 AS casts yielding 1.8x Essence each (= 1.5 base, within [1-2]) must match 1.5 avgQty
 MerchantMasterDB.deObservations = nil
 ns.ClearDECache()
 for _ = 1, 10 do
-	ns.RecordDEObservation(90001, { [10938] = 2.4 }, { arcaneSalvager = true, source = "helper" })
+	ns.RecordDEObservation(90001, { [10938] = 1.8 }, { arcaneSalvager = true, source = "helper" })
 end
 local stAS = ns.GetDEObservationStats(90001)
 check(stAS and stAS.casts == 10 and stAS.asCasts == 10
-	and math.abs(stAS.mats[10938].avgQty - 2.0) < 1e-6,
-	"AS casts must normalize qty / 1.20 so baseline avgQty stays 2.0, got " .. tostring(stAS and stAS.mats[10938] and stAS.mats[10938].avgQty))
--- At 10 casts, w = 10/20 = 0.50 -> blended gross = 0.5*270 + 0.5*1000 = 635; AS gross = 635 * 1.20 = 762 (no double-count)
+	and math.abs(stAS.mats[10938].avgQty - 1.5) < 1e-6,
+	"AS casts must normalize qty / 1.20 so baseline avgQty stays 1.5, got " .. tostring(stAS and stAS.mats[10938] and stAS.mats[10938].avgQty))
+-- At 10 casts, w = 10/20 = 0.50 -> blended gross = 0.5*270 + 0.5*750 = 510; AS gross = 510 * 1.20 = 612 (no double-count, within max roll)
 local bdAS = ns.GetItemDEBreakdown(90001, nil, false)
-check(bdAS and bdAS.learnedBlended == true and bdAS.grossCopper == 635 and bdAS.asGrossCopper == 762
+check(bdAS and bdAS.learnedBlended == true and bdAS.grossCopper == 510 and bdAS.asGrossCopper == 612
 	and bdAS.baselineNetCopper == 270,
-	"AS-normalized 10 casts must yield blended gross 635 and AS gross 762, got " .. tostring(bdAS and bdAS.grossCopper) .. "/" .. tostring(bdAS and bdAS.asGrossCopper))
+	"AS-normalized 10 casts must yield blended gross 510 and AS gross 612, got " .. tostring(bdAS and bdAS.grossCopper) .. "/" .. tostring(bdAS and bdAS.asGrossCopper))
 
 -- Bucket sharing: item 2300 (static meta: Armor Q=2 ilvl=12, same 4:2:12 bucket) inherits bucket observations
 local bdBucketShared = ns.GetItemDEBreakdown(2300, nil, false)
 check(bdBucketShared and bdBucketShared.learnedCasts == 10 and bdBucketShared.learnedBlended == true
-	and bdBucketShared.grossCopper == 635,
+	and bdBucketShared.grossCopper == 510,
 	"Items sharing c:q:ilvl bucket (4:2:12) must share learned bucket statistics")
 
 -- Defensive sanitization against corrupt SavedVariables entries
@@ -847,8 +847,26 @@ do
 	check(bdEpicFixed ~= nil and bdEpicFixed.hasSalvagerBonus == false
 		and bdEpicFixed.grossCopper == 100000 and bdEpicFixed.asGrossCopper == 100000,
 		"Epic ilvl 58 Armor (fixed 1x Nexus Crystal) gets zero AS bonus")
-	check(bdEpic.hasSalvagerBonus == true and bdEpic.asGrossCopper == math.floor(166600 * 1.20 + 0.5),
-		"Epic ilvl 62 Weapon (1-2x Nexus Crystal) gets +20% AS bonus")
+	check(bdEpic.hasSalvagerBonus == true and bdEpic.asGrossCopper == math.floor(166600 * 1.20 + 0.5)
+		and bdEpic.minGrossCopper == 100000 and bdEpic.maxGrossCopper == 200000
+		and bdEpic.asMaxGrossCopper == 200000 and bdEpic.asMaxNetCopper == bdEpic.maxNetCopper
+		and bdEpic.minGrossCopper <= bdEpic.grossCopper and bdEpic.grossCopper < bdEpic.asGrossCopper
+		and bdEpic.asGrossCopper <= bdEpic.maxGrossCopper,
+		"Epic ilvl 62 Weapon (1-2x Nexus Crystal) shifts avg with AS while keeping min/max bounds")
+
+	-- Clamping: Rare Armor ilvl 18 (Strange Dust 75% 3-4, base avg 2.625; 2.625 * 1.20 = 3.15 -> clamped to 0.75 * 4 = 3.00)
+	local clampedAmt = ns.GetDEOutcomeSalvagerAmount({ matRate = 0.75, minAmount = 3, maxAmount = 4, amountOfMats = 2.625 }, 1.20)
+	check(math.abs(clampedAmt - 3.0) < 1e-6,
+		"GetDEOutcomeSalvagerAmount clamps shifted average to matRate * maxAmount (expected 3.0, got " .. tostring(clampedAmt) .. ")")
+	stubItems[90022] = { "Synthetic Rare Clamped", nil, 3, 18, 13, "Armor", "Cloth", 1, "INVTYPE_CHEST", 1, 200, 4, 1 }
+	ns.InvalidatePriceCache()
+	local bdClamp = ns.GetItemDEBreakdown(90022, nil, true)
+	check(bdClamp ~= nil and bdClamp.asGrossCopper <= bdClamp.maxGrossCopper
+		and bdClamp.asMaxNetCopper == bdClamp.maxNetCopper
+		and ns.GetFastDEExpectedValue(4, 3, 18, true, true) == bdClamp.asNetCopper,
+		"Rare ilvl 18 AS average is clamped within max roll and matches GetFastDEExpectedValue")
+	stubItems[90022] = nil
+	ns.InvalidatePriceCache()
 
 	-- Mixed item: Weapon ilvl 24 (90011: 75% Essence 1-2 [1.10*900=990], 15% Dust 4-6 [0.75*100=75], 10% Shard 1-1 [0.10*10000=1000])
 	-- Ranged gets +20% ((990+75)*1.20 = 1278), fixed Shard stays 1000 -> total asGross = 2278 vs base 2065

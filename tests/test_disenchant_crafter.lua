@@ -228,6 +228,38 @@ local ctxASOn = { economy = econKey, applyAHCut = true, arcaneSalvager = true, s
 local rowAAS = DC.EvaluateRecipe(recArmor, ctxASOn, legacyBase, {})
 check(rowAAS and rowAAS.arcaneSalvager == true and rowAAS.avgDE == 2052 and rowAAS.avgProfit == 952,
 	"arcaneSalvager=true computes avgDE=2052 and avgProfit=952 (2052 - 1100)")
+check(rowAAS.minDE == rowA.minDE and rowAAS.maxDE == rowA.maxDE,
+	string.format("arcaneSalvager=true keeps minDE/maxDE invariant (%s/%s vs %s/%s)",
+		tostring(rowAAS.minDE), tostring(rowAAS.maxDE), tostring(rowA.minDE), tostring(rowA.maxDE)))
+
+-- Epic ranged craft (ilvl 61 Armor -> 1-2x Nexus Crystal): min/max stay invariant while avg shifts with AS
+do
+	stubItemInfo[997108] = { "Synthetic Epic Legs", nil, 4, 61, 56, "Armor", "Leather", 1, "INVTYPE_LEGS", 132624, 1000, 4, 2 }
+	setAHItem(20725, 100000, 100000, 20, { { price = 100000, qty = 20 } })
+	ns.InvalidatePriceCache()
+	local recEpicRanged = {
+		spellID = 997510,
+		outputItemID = 997108,
+		name = "Synthetic Epic Legs",
+		prof = "leatherworking",
+		skill = 300,
+		numMade = 1,
+		reagents = { { REAG_BOLT, 1 } },
+	}
+	local rowEpOff = DC.EvaluateRecipe(recEpicRanged, ctxCutOn, legacyBase, {})
+	local rowEpOn = DC.EvaluateRecipe(recEpicRanged, ctxASOn, legacyBase, {})
+	check(rowEpOff ~= nil and rowEpOff.minDE == 95000 and rowEpOff.maxDE == 190000,
+		"Epic ranged craft base minDE/maxDE expected 95000/190000, got "
+			.. tostring(rowEpOff and rowEpOff.minDE) .. "/" .. tostring(rowEpOff and rowEpOff.maxDE))
+	check(rowEpOn ~= nil and rowEpOn.minDE == 95000 and rowEpOn.maxDE == 190000
+		and rowEpOff.avgDE < rowEpOn.avgDE and rowEpOn.avgDE <= rowEpOn.maxDE,
+		string.format("Epic ranged craft AS keeps minDE/maxDE (%s/%s) while shifting avgDE (%s -> %s)",
+			tostring(rowEpOn and rowEpOn.minDE), tostring(rowEpOn and rowEpOn.maxDE),
+			tostring(rowEpOff and rowEpOff.avgDE), tostring(rowEpOn and rowEpOn.avgDE)))
+	stubItemInfo[997108] = nil
+	clearAHItem(20725)
+	ns.InvalidatePriceCache()
+end
 
 -- Weapon ilvl 24 Astral Essence fix:
 -- Gross = 1.10*5000 + 0.75*1000 + 0.10*8000 = 5500 + 750 + 800 = 7050 -> net 95% = 6698
@@ -1315,8 +1347,9 @@ do
 	local daASTxt = stripColors(ns.DeepAnalysis.deCard.summaryFs:GetText() or "")
 	local daExitTxt = stripColors(ns.DeepAnalysis.deCard.exitFs:GetText() or "")
 	check(daASTxt:find("20s 52c", 1, true) ~= nil and daASTxt:find("+9s 52c", 1, true) ~= nil
-		and daASTxt:find("86.5%", 1, true) ~= nil and daASTxt:find("AS (+20% Active", 1, true) ~= nil,
-		"DeepAnalysis with disenchantCrafterArcaneSalvager=true uses AS EV/profit/margin consistently: " .. daASTxt)
+		and daASTxt:find("86.5%", 1, true) ~= nil and daASTxt:find("AS (+20% Active", 1, true) ~= nil
+		and daASTxt:find("9s 50c .. 38s", 1, true) ~= nil and daASTxt:find("45s 60c", 1, true) == nil,
+		"DeepAnalysis with disenchantCrafterArcaneSalvager=true uses AS EV/profit/margin while keeping Roll min..max unscaled: " .. daASTxt)
 	check(daExitTxt:find("20s 52c", 1, true) ~= nil,
 		"DeepAnalysis Best Exit reflects active AS EV (20s 52c): " .. daExitTxt)
 	app.returnFromDeepAnalysis()
