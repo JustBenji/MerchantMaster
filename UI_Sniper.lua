@@ -385,18 +385,19 @@ local function formatInt(n)
 	return neg and ("-" .. out) or out
 end
 
-local function formatMoney(copper, signed)
+local function formatMoney(copper, signed, sectionKey)
 	local val = safeNum(copper)
 	if val == nil then return "--" end
+	local sec = sectionKey or "table_sniper"
 	local T = getTheme()
 	if T and type(T.FormatMoneyText) == "function" then
-		local ok, txt = pcall(T.FormatMoneyText, val, signed, true)
+		local ok, txt = pcall(T.FormatMoneyText, val, signed, true, nil, sec)
 		if ok and readable(txt) and type(txt) == "string" and txt ~= "" then
 			return txt
 		end
 	end
 	if type(ns.FormatMoneyCompact) == "function" then
-		local ok, txt = pcall(ns.FormatMoneyCompact, val, signed)
+		local ok, txt = pcall(ns.FormatMoneyCompact, val, signed, sec)
 		if ok and readable(txt) and type(txt) == "string" and txt ~= "" then
 			return txt
 		end
@@ -773,7 +774,9 @@ local function getDEGrossValue(d, useAS)
 	end
 	if useAS then
 		if asGross ~= nil then return asGross end
-		if gross ~= nil then return floor(gross * asMult + 0.5) end
+		if gross ~= nil then
+			return (bd and bd.hasSalvagerBonus == false) and gross or floor(gross * asMult + 0.5)
+		end
 		local asNet = safeNum(d.deAsNet)
 		if asNet ~= nil then return floor((asNet / 0.95) + 0.5) end
 	else
@@ -792,19 +795,23 @@ local function getDEEffectiveValue(d, useAS, applyAHCut)
 	if not cutOn then
 		return getDEGrossValue(d, useAS)
 	end
+	local bd = type(d.deBreakdown) == "table" and d.deBreakdown or nil
 	local net = safeNum(d.deNet)
 	local asNet = safeNum(d.deAsNet)
 	local asMult = 1 + (ns.DE_ARCANE_SALVAGER_BONUS or 0.20)
 	if useAS then
 		if asNet ~= nil then return asNet end
-		if net ~= nil then return floor(net * asMult + 0.5) end
+		if net ~= nil then
+			return (bd and bd.hasSalvagerBonus == false) and net or floor(net * asMult + 0.5)
+		end
 	else
 		if net ~= nil then return net end
 	end
 	local gross = safeNum(d.deGross)
 	if gross ~= nil then
 		local n = floor(gross * 0.95 + 0.5)
-		return useAS and floor(n * asMult + 0.5) or n
+		local eligible = not (bd and bd.hasSalvagerBonus == false)
+		return (useAS and eligible) and floor(n * asMult + 0.5) or n
 	end
 	return safeNum(d.deValue or d.vendorSell, 0)
 end
@@ -1801,27 +1808,56 @@ local function createPooledTable(parent, columns, opts)
 		if bodyH < ROW_HEIGHT then
 			bodyH = ROW_POOL_SIZE * ROW_HEIGHT
 		end
-		if (not force) and self._lastLayoutW == bodyW and self._lastLayoutH == bodyH then
+		local theme = ns.Theme
+		local curRev = (theme and theme.GetCurrencyRevision and theme.GetCurrencyRevision()) or 0
+		if (not force) and self._lastLayoutW == bodyW and self._lastLayoutH == bodyH and self._lastCurRev == curRev then
 			self:UpdateScrollBounds()
 			return
 		end
 		self._lastLayoutW = bodyW
 		self._lastLayoutH = bodyH
+		self._lastCurRev = curRev
 
 		local vis = clamp(floor(bodyH / ROW_HEIGHT), 1, ROW_POOL_SIZE)
 		self.visibleCount = vis
 
-		local fixedTotal = 0
-		for _, col in ipairs(self.columns) do
+		local getCurW = theme and theme.GetCurrencyColumnWidth
+		local hasCurW = type(getCurW) == "function"
+		local baseW, needs, needTotal, baseFixedTotal = {}, {}, 0, 0
+		for idx, col in ipairs(self.columns) do
 			if not col.flex then
-				fixedTotal = fixedTotal + (col.width or 76)
+				local bw = col.width or 76
+				local pw = col.prefWidth or 0
+				if col.money and hasCurW then
+					local cw = getCurW(col.currencySection or "table_sniper", col.moneySigned)
+					if cw > pw then pw = cw end
+				end
+				local need = max(0, pw - bw)
+				baseW[idx] = bw
+				needs[idx] = need
+				needTotal = needTotal + need
+				baseFixedTotal = baseFixedTotal + bw
+			end
+		end
+		local availExtra = max(0, bodyW - 140 - baseFixedTotal)
+		local pool1 = (needTotal > 0 and availExtra > 0) and min(availExtra, needTotal) or 0
+		local fixedTotal, used1, cumNeed = 0, 0, 0
+		local colWidths = {}
+		for idx, col in ipairs(self.columns) do
+			if not col.flex then
+				cumNeed = cumNeed + (needs[idx] or 0)
+				local share1 = needTotal > 0 and floor(pool1 * cumNeed / needTotal) or 0
+				local w = baseW[idx] + share1 - used1
+				used1 = share1
+				colWidths[idx] = w
+				fixedTotal = fixedTotal + w
 			end
 		end
 		local flexW = max(140, bodyW - fixedTotal)
 
 		local x = 0
 		for idx, col in ipairs(self.columns) do
-			local w = col.flex and flexW or (col.width or 76)
+			local w = col.flex and flexW or colWidths[idx]
 			self.colX[idx] = x
 			self.colW[idx] = w
 			local hb = self.headers[idx]
@@ -2620,10 +2656,10 @@ end
 local GAP_COLUMNS = {
 	{ key = "name",           label = "Item",       flex = true,  align = "LEFT",   kind = "item",   hint = "Item name. Click row to expand Price Ladder. Shift-click to link in chat." },
 	{ key = "buyQty",         label = "Buy Qty",    width = 84,   align = "RIGHT",  hint = "Total units (and lots for equipment) to buy across underpriced tiers." },
-	{ key = "avgBuyPrice",    label = "Avg Buy",    width = 86,   align = "RIGHT",  hint = "Weighted average purchase price per unit." },
-	{ key = "nextTierPrice",  label = "Next Tier",  width = 86,   align = "RIGHT",  hint = "Resale cliff wall unit price above the bought tiers." },
+	{ key = "avgBuyPrice",    label = "Avg Buy",    width = 86,   align = "RIGHT",  money = true, currencySection = "table_sniper", hint = "Weighted average purchase price per unit." },
+	{ key = "nextTierPrice",  label = "Next Tier",  width = 86,   align = "RIGHT",  money = true, currencySection = "table_sniper", hint = "Resale cliff wall unit price above the bought tiers." },
 	{ key = "gapPct",         label = "Gap %",      width = 58,   align = "RIGHT",  hint = "Percentage gap between average buy price and relist price." },
-	{ key = "netProfit",      label = "Net Profit", width = 94,   align = "RIGHT",  bold = true, hint = "Estimated net profit after dynamic AH cut (5% or 15%); Forever deposit is refunded on sale." },
+	{ key = "netProfit",      label = "Net Profit", width = 94,   align = "RIGHT",  bold = true, money = true, moneySigned = true, currencySection = "table_sniper", hint = "Estimated net profit after dynamic AH cut (5% or 15%); Forever deposit is refunded on sale." },
 	{ key = "estHoursToSell", label = "Est. Sell",  width = 64,   align = "RIGHT",  hint = "Estimated hours to sell buyQty based on multi-source daily sales velocity." },
 	{ key = "actionState",    label = "Action",     width = 88,   align = "CENTER", kind = "action", sortable = false, hint = "Left-click: Buy -> Confirm (commodities) or Buy (N) PlaceBid (equipment). Right-click: Cancel." },
 }
@@ -3406,9 +3442,9 @@ end
 
 local VENDOR_COLUMNS = {
 	{ key = "name",          label = "Item",          flex = true, align = "LEFT",   kind = "item",   hint = "Item listed below NPC vendor sell price. Shift-click to link in chat." },
-	{ key = "ahPrice",       label = "AH Price",      width = 88,  align = "RIGHT",  hint = "Cheapest Auction House buyout price per unit." },
-	{ key = "vendorSell",    label = "Vendor Sell",   width = 88,  align = "RIGHT",  hint = "NPC vendor sell value per unit (verified by itemLink on Check)." },
-	{ key = "profitPerUnit", label = "Profit / Unit", width = 94,  align = "RIGHT",  bold = true, hint = "Guaranteed risk-free profit per unit (Vendor Sell - AH Price)." },
+	{ key = "ahPrice",       label = "AH Price",      width = 88,  align = "RIGHT",  money = true, currencySection = "table_sniper", hint = "Cheapest Auction House buyout price per unit." },
+	{ key = "vendorSell",    label = "Vendor Sell",   width = 88,  align = "RIGHT",  money = true, currencySection = "table_sniper", hint = "NPC vendor sell value per unit (verified by itemLink on Check)." },
+	{ key = "profitPerUnit", label = "Profit / Unit", width = 94,  align = "RIGHT",  bold = true, money = true, moneySigned = true, currencySection = "table_sniper", hint = "Guaranteed risk-free profit per unit (Vendor Sell - AH Price)." },
 	{ key = "source",        label = "Source",        width = 74,  align = "CENTER", hint = "Where the deal was detected on the Auction House." },
 	{ key = "status",        label = "Status",        width = 82,  align = "CENTER", hint = "Live verification and purchase state." },
 	{ key = "actionState",   label = "Action",        width = 88,  align = "CENTER", kind = "action", sortable = false, hint = "Left-click: Check -> Buy (items) or Buy -> Confirm (commodities). Right-click: Cancel." },
@@ -3799,10 +3835,10 @@ end
 local DE_COLUMNS = {
 	{ key = "name",          label = "Item",          flex = true, align = "LEFT",   kind = "item",   hint = "Equipment listed below expected Disenchant value. Shift-click to link in chat." },
 	{ key = "qty",           label = "Qty",           width = 58,  align = "RIGHT",  hint = "Profitable Buy Moat / total listed (4/9 means 4 profitable out of 9 listed; <=N means Check needed for tiers)." },
-	{ key = "ahPrice",       label = "AH Price",      width = 82,  align = "RIGHT",  hint = "Cheapest Auction House buyout price per unit." },
-	{ key = "deValue",       label = "DE Value",      width = 82,  align = "RIGHT",  hint = "Expected gross Disenchant material value (+20% with AS)." },
-	{ key = "profitPerUnit", label = "Profit / Unit", width = 84,  align = "RIGHT",  hint = "Expected profit per unit (Effective DE Value - AH Price; applies 5% AH cut when toggled ON)." },
-	{ key = "totalProfit",   label = "Max Profit",    width = 90,  align = "RIGHT",  bold = true, hint = "Max potential Buy Moat profit across all profitable listings (Max DE Revenue - Total Buy Cost)." },
+	{ key = "ahPrice",       label = "AH Price",      width = 82,  align = "RIGHT",  money = true, currencySection = "disenchant", hint = "Cheapest Auction House buyout price per unit." },
+	{ key = "deValue",       label = "DE Value",      width = 82,  align = "RIGHT",  money = true, currencySection = "disenchant", hint = "Expected gross Disenchant material value (+20% with AS)." },
+	{ key = "profitPerUnit", label = "Profit / Unit", width = 84,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "disenchant", hint = "Expected profit per unit (Effective DE Value - AH Price; applies 5% AH cut when toggled ON)." },
+	{ key = "totalProfit",   label = "Max Profit",    width = 90,  align = "RIGHT",  bold = true, money = true, moneySigned = true, currencySection = "disenchant", hint = "Max potential Buy Moat profit across all profitable listings (Max DE Revenue - Total Buy Cost)." },
 	{ key = "yieldSummary",  label = "Expected Mat",  width = 104, align = "LEFT",   hint = "Primary expected Disenchant material and drop rate." },
 	{ key = "source",        label = "Source",        width = 62,  align = "CENTER", hint = "Where the deal was detected on the Auction House." },
 	{ key = "status",        label = "Status",        width = 68,  align = "CENTER", hint = "Live verification and purchase state." },
@@ -3917,7 +3953,7 @@ local function buildDEView(parent)
 	end)
 	filters.minProfit.wrap:SetPoint("LEFT", filterCard, "LEFT", 12, 0)
 
-	filters.useAS = createToggleField(filterCard, "AS +20%", "Apply Arcane Salvager +20% expected extra disenchant yield.", function(on)
+	filters.useAS = createToggleField(filterCard, "AS +20%", "Apply Arcane Salvager +20% expected extra yield on variable-range disenchant drops (not fixed 1x drops).", function(on)
 		updateConfig("deUseArcaneSalvager", on)
 		local SE = getSE()
 		if SE and type(SE.RefreshDEDealsFromCache) == "function" then
@@ -4100,16 +4136,16 @@ local function buildDEView(parent)
 				local note = (estReason ~= "") and ("Note: Estimated DE bracket (" .. estReason .. ")") or "Note: Estimated DE bracket"
 				_G.GameTooltip:AddLine(note, 1.0, 0.72, 0.22, true)
 			end
-			_G.GameTooltip:AddDoubleLine("AH Buyout:", formatMoney(ahP), 0.78, 0.78, 0.82, 1, 1, 1)
+			_G.GameTooltip:AddDoubleLine("AH Buyout:", formatMoney(ahP, nil, "disenchant"), 0.78, 0.78, 0.82, 1, 1, 1)
 			_G.GameTooltip:AddDoubleLine(
 				useAS and "Expected DE Value (AS +20%) (Gross):" or "Expected DE Value (Gross):",
-				formatMoney(deGrossVal),
+				formatMoney(deGrossVal, nil, "disenchant"),
 				0.78, 0.78, 0.82, 1, 0.82, 0.2
 			)
 			if applyAHCut then
 				_G.GameTooltip:AddDoubleLine(
 					useAS and "Expected DE Revenue (-5% AH, AS +20%):" or "Expected DE Revenue (-5% AH):",
-					formatMoney(deEffVal),
+					formatMoney(deEffVal, nil, "disenchant"),
 					0.78, 0.78, 0.82, 0.95, 0.76, 0.25
 				)
 			else
@@ -4119,15 +4155,15 @@ local function buildDEView(parent)
 					0.78, 0.78, 0.82, 0.65, 0.90, 1.0
 				)
 			end
-			_G.GameTooltip:AddDoubleLine("Expected Profit / Unit:", format("%s (%s ROI)", formatMoney(pUnit, true), formatPercent(roi)), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
+			_G.GameTooltip:AddDoubleLine("Expected Profit / Unit:", format("%s (%s ROI)", formatMoney(pUnit, true, "disenchant"), formatPercent(roi)), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
 			if deal.depthVerified == true then
 				_G.GameTooltip:AddDoubleLine("Buy Moat (Qty):", format("%d profitable / %d listed", profQty, listedQty), 0.78, 0.78, 0.82, 0.65, 0.90, 1.0)
 			else
 				_G.GameTooltip:AddDoubleLine("Buy Moat (Qty):", format("Up to %d listed (click Check for exact listings)", listedQty), 0.78, 0.78, 0.82, 0.95, 0.82, 0.35)
 			end
-			_G.GameTooltip:AddDoubleLine("Total Buy Cost:", formatMoney(totCost), 0.78, 0.78, 0.82, 1, 1, 1)
-			_G.GameTooltip:AddDoubleLine("Max DE Revenue:", formatMoney(totRev), 0.78, 0.78, 0.82, 1, 0.82, 0.2)
-			_G.GameTooltip:AddDoubleLine("Max Total Profit:", format("%s (%s ROI)", formatMoney(totProfit, true), formatPercent(totRoi)), 0.78, 0.78, 0.82, 0.2, 0.92, 0.45)
+			_G.GameTooltip:AddDoubleLine("Total Buy Cost:", formatMoney(totCost, nil, "disenchant"), 0.78, 0.78, 0.82, 1, 1, 1)
+			_G.GameTooltip:AddDoubleLine("Max DE Revenue:", formatMoney(totRev, nil, "disenchant"), 0.78, 0.78, 0.82, 1, 0.82, 0.2)
+			_G.GameTooltip:AddDoubleLine("Max Total Profit:", format("%s (%s ROI)", formatMoney(totProfit, true, "disenchant"), formatPercent(totRoi)), 0.78, 0.78, 0.82, 0.2, 0.92, 0.45)
 			if type(deal.moatTiers) == "table" and #deal.moatTiers > 0 then
 				_G.GameTooltip:AddLine("Profitable Price Tiers:", 0.78, 0.78, 0.82)
 				local shownT = min(#deal.moatTiers, 5)
@@ -4135,15 +4171,15 @@ local function buildDEView(parent)
 					local t = deal.moatTiers[idx]
 					if type(t) == "table" then
 						_G.GameTooltip:AddDoubleLine(
-							format("  %dx @ %s", safeNum(t.qty, 1), formatMoney(safeNum(t.price, 0))),
-							format("+%s/u", formatMoney(safeNum(t.profitPerUnit, 0))),
+							format("  %dx @ %s", safeNum(t.qty, 1), formatMoney(safeNum(t.price, 0), nil, "disenchant")),
+							format("+%s/u", formatMoney(safeNum(t.profitPerUnit, 0), nil, "disenchant")),
 							0.70, 0.85, 1.0, 0.25, 0.88, 0.45
 						)
 					end
 				end
 			end
 			if safeNum(deal.wallPrice) and safeNum(deal.wallPrice) > 0 then
-				_G.GameTooltip:AddDoubleLine("Next Wall:", formatMoney(deal.wallPrice), 0.78, 0.78, 0.82, 0.95, 0.55, 0.25)
+				_G.GameTooltip:AddDoubleLine("Next Wall:", formatMoney(deal.wallPrice, nil, "disenchant"), 0.78, 0.78, 0.82, 0.95, 0.55, 0.25)
 			end
 			if bd and type(bd.outcomes) == "table" and #bd.outcomes > 0 then
 				_G.GameTooltip:AddLine("Expected Disenchant Materials:", 0.78, 0.78, 0.82)
@@ -4164,14 +4200,18 @@ local function buildDEView(parent)
 								or 0
 						end
 						local dispEv
+						local eligible = (o.asEligible ~= nil) and (o.asEligible == true)
+							or (o.minAmount == nil and o.maxAmount == nil)
+							or ((o.maxAmount or 0) > (o.minAmount or 0))
+						local rowMult = eligible and asMult or 1
 						if applyAHCut then
-							dispEv = useAS and (o.evAsNetRounded or floor(baseEv * asMult + 0.5)) or baseEv
+							dispEv = useAS and (o.evAsNetRounded or floor(baseEv * rowMult + 0.5)) or baseEv
 						else
-							dispEv = useAS and (o.evAsGrossRounded or floor(baseEv * asMult + 0.5)) or baseEv
+							dispEv = useAS and (o.evAsGrossRounded or floor(baseEv * rowMult + 0.5)) or baseEv
 						end
 						_G.GameTooltip:AddDoubleLine(
 							format("  %s%% %s (x%s)", tostring(pctTxt), tostring(o.name or "Mat"), tostring(amtTxt)),
-							formatMoney(dispEv),
+							formatMoney(dispEv, nil, "disenchant"),
 							0.70, 0.85, 1.0, 1, 1, 1
 						)
 					end
@@ -4198,18 +4238,18 @@ local function buildDEView(parent)
 			state._h.setText(row.cells[2], formatDEQty(deal))
 			setFsColor(row.cells[2], (deal.depthVerified == true and profQty > 1) and (pal.accentBlue or pal.textBlue or pal.text) or pal.textSecondary)
 
-			state._h.setText(row.cells[3], formatMoney(getDEAhPrice(deal)))
+			state._h.setText(row.cells[3], formatMoney(getDEAhPrice(deal), nil, "disenchant"))
 			setFsColor(row.cells[3], pal.text)
 
-			state._h.setText(row.cells[4], formatMoney(getDEDisplayValue(deal, useAS)))
+			state._h.setText(row.cells[4], formatMoney(getDEDisplayValue(deal, useAS), nil, "disenchant"))
 			setFsColor(row.cells[4], pal.textSecondary)
 
 			local pUnit = getDEProfitUnit(deal, useAS, applyAHCut)
-			state._h.setText(row.cells[5], formatMoney(pUnit, true))
+			state._h.setText(row.cells[5], formatMoney(pUnit, true, "disenchant"))
 			setFsColor(row.cells[5], pUnit > 0 and pal.accentGreen or pal.accentRed)
 
 			local maxProf = getDETotalProfit(deal, useAS, applyAHCut)
-			state._h.setText(row.cells[6], formatMoney(maxProf, true))
+			state._h.setText(row.cells[6], formatMoney(maxProf, true, "disenchant"))
 			setFsColor(row.cells[6], maxProf > 0 and pal.accentGreen or pal.accentRed)
 
 			state._h.setText(row.cells[7], getDEYieldText(deal))
@@ -4362,8 +4402,8 @@ local function buildDEView(parent)
 		end
 
 		local kpiText = activeCount > 0
-			and format("Est. DE Profit: %s (%d items, %d units)", formatMoney(totalProfit), activeCount, totalUnits)
-			or "Est. DE Profit: 0c"
+			and format("Est. DE Profit: %s (%d items, %d units)", formatMoney(totalProfit, nil, "disenchant"), activeCount, totalUnits)
+			or format("Est. DE Profit: %s", formatMoney(0, nil, "disenchant"))
 		state._h.setPill(kpiPill, totalProfit > 0 and "positive" or "neutral", kpiText)
 
 		local SE = getSE()

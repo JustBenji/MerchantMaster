@@ -1394,4 +1394,189 @@ do
 	app.panel:Hide()
 end
 
+---------------------------------------------------------------------------------------------------
+-- 15. Console -> Currency Sub-Tab (console_currency), Shortcuts, Hover Preview, Patterns & Groups
+---------------------------------------------------------------------------------------------------
+do
+	-- Slash routing: /mm currency, /mm money, /mm units open console_currency
+	for _, cmd in ipairs({ "currency", "money", "units" }) do
+		app.setTab("dashboard")
+		SlashCmdList.MERCHANTMASTER(cmd)
+		assertCheck(app.activeTab == "console_currency" and UI.GetActiveSubTab() == "console_currency" and UI.IsShown(),
+			"/mm " .. cmd .. " opens Console -> Currency")
+	end
+
+	-- Sub-tab bar placement: console_currency sits right after console_ui while preserving bar.rightStart < 860
+	local bar = UI._state.subTabBar
+	assertCheck(bar and bar.buttons and bar.buttons.console_currency and bar.buttons.console_currency:IsShown(),
+		"Console sub-tab bar exposes visible Currency sub-tab button")
+	assertCheck((bar.rightStart or 9999) < 860,
+		"Console sub-tab bar keeps rightStart < 860 with Currency (rightStart=" .. tostring(bar.rightStart) .. ")")
+	local uiIdx, curIdx
+	for idx, d in ipairs(bar._defs or {}) do
+		if d.key == "console_ui" then uiIdx = idx end
+		if d.key == "console_currency" then curIdx = idx end
+	end
+	assertCheck(uiIdx and curIdx and curIdx == uiIdx + 1,
+		"Console -> Currency sits immediately after Addon UI")
+
+	-- Shortcuts from Settings and Addon UI jump to console_currency
+	app.setTab("console_settings")
+	local setBtn = UI._state.settingsControls and UI._state.settingsControls.currencyShortcutBtn
+	assertCheck(setBtn ~= nil, "Console -> Settings exposes Currency Display shortcut button")
+	setBtn:Click("LeftButton")
+	assertCheck(app.activeTab == "console_currency" and UI.GetActiveSubTab() == "console_currency",
+		"Settings Currency shortcut jumps to console_currency")
+
+	app.setTab("console_ui")
+	local uiCurBtn = UI._state.uiControls and UI._state.uiControls.currencyShortcutBtn
+	assertCheck(uiCurBtn ~= nil, "Console -> Addon UI exposes Customize Currency shortcut button")
+	uiCurBtn:Click("LeftButton")
+	assertCheck(app.activeTab == "console_currency" and UI.GetActiveSubTab() == "console_currency",
+		"Addon UI Currency shortcut jumps to console_currency")
+
+	-- Controls verification
+	local cc = UI._state.currencyControls
+	assertCheck(cc ~= nil and type(cc.catBtns) == "table" and cc.sectionBtn ~= nil and cc.sectionMenu ~= nil
+		and type(cc.selectSection) == "function" and type(cc.colorBtns) == "table"
+		and type(cc.unitBtns) == "table" and type(cc.formatBtns) == "table"
+		and cc.hideLeadingZerosBtn ~= nil and cc.hideLeadingZerosHintFs ~= nil
+		and cc.customPatternBox ~= nil and cc.applyPatternBtn ~= nil and cc.patternStatusFs ~= nil
+		and cc.inheritBtn ~= nil and cc.applyGroupBtn ~= nil
+		and cc.resetSectionBtn ~= nil and cc.resetAllBtn ~= nil
+		and type(cc.previewRows) == "table" and #cc.previewRows == 6,
+		"state.currencyControls exposes full Currency UI surface including hideLeadingZerosBtn and 6 preview rows")
+	assertCheck(cc.previewRows[3].valueFs:GetJustifyH() == "RIGHT",
+		"Live preview output column is right-aligned")
+
+	-- Hover preview changes preview text without mutating DB
+	cc.selectSection("global")
+	local beforeRaw = Theme.GetCurrencySectionRaw("global")
+	local beforeText = cc.previewRows[3].valueFs:GetText()
+	cc.unitBtns.icons._scripts.OnEnter(cc.unitBtns.icons)
+	local hoverText = cc.previewRows[3].valueFs:GetText()
+	assertCheck(hoverText:find("UI-GoldIcon", 1, true) ~= nil and Theme.GetCurrencySectionRaw("global") == beforeRaw,
+		"Hovering Coin Icons updates live preview without mutating SavedVariables")
+	cc.unitBtns.icons._scripts.OnLeave(cc.unitBtns.icons)
+	assertCheck(cc.previewRows[3].valueFs:GetText() == beforeText,
+		"Leaving Coin Icons restores original live preview")
+
+	-- Click pills update SavedVariables & live preview
+	cc.colorBtns.currency:Click("LeftButton")
+	cc.unitBtns.icons:Click("LeftButton")
+	cc.formatBtns.fixed_4g:Click("LeftButton")
+	local gState = Theme.GetCurrencySectionState("global")
+	assertCheck(gState.colorMode == "currency" and gState.unitStyle == "icons" and gState.formatMode == "fixed_4g",
+		"Clicking Color, Unit, and Format pills persists configuration to global section")
+	assertCheck((cc.previewRows[1].valueFs:GetText() or ""):find("0002", 1, true) ~= nil,
+		"Live preview reflects fixed_4g 4-digit gold formatting immediately")
+
+	-- Section dropdown menu opens & lists category items
+	cc.catBtns["Tables"]:Click("LeftButton")
+	assertCheck(UI._state.currencySection == "tables" and cc.applyGroupBtn:IsShown(),
+		"Selecting Tables category selects All Tables and shows group Apply button")
+	cc.sectionBtn:Click("LeftButton")
+	assertCheck(cc.sectionMenu:IsShown(), "Clicking sectionBtn opens section dropdown menu")
+	cc.sectionBtn:Click("LeftButton")
+	assertCheck(not cc.sectionMenu:IsShown(), "Clicking sectionBtn again closes section dropdown menu")
+
+	-- ApplyCurrencyToGroup propagates from Tables group to Watchlist
+	cc.colorBtns.mono:Click("LeftButton")
+	cc.unitBtns.text:Click("LeftButton")
+	cc.formatBtns.zero_padded:Click("LeftButton")
+	cc.applyGroupBtn:Click("LeftButton")
+	local wlAfterGroup = Theme.GetCurrencySectionState("table_watchlist")
+	assertCheck(wlAfterGroup.colorMode == "mono" and wlAfterGroup.unitStyle == "text"
+		and wlAfterGroup.formatMode == "zero_padded" and wlAfterGroup.inheritedFrom == "tables",
+		string.format("Clicking Apply to All Tables propagates settings to Watchlist via inheritance (got color=%s unit=%s fmt=%s inh=%s src=%s, tbl=%s)",
+			tostring(wlAfterGroup.colorMode), tostring(wlAfterGroup.unitStyle), tostring(wlAfterGroup.formatMode),
+			tostring(wlAfterGroup.inheritedFrom), tostring(wlAfterGroup.source),
+			tostring(Theme.GetCurrencySectionState("tables").formatMode)))
+
+	-- Custom pattern validation: invalid fails safely, valid saves
+	cc.selectSection("table_recipes")
+	local prevRec = Theme.GetCurrencySectionState("table_recipes")
+	cc.customPatternBox:SetText("not_valid")
+	cc.applyPatternBtn:Click("LeftButton")
+	local recAfterBad = Theme.GetCurrencySectionState("table_recipes")
+	assertCheck(recAfterBad.formatMode == prevRec.formatMode
+		and (cc.patternStatusFs:GetText() or ""):find("Invalid", 1, true) ~= nil,
+		"Invalid custom pattern shows feedback and does not overwrite section config")
+
+	cc.customPatternBox:SetText("0g 00s 00c")
+	cc.applyPatternBtn:Click("LeftButton")
+	local recAfterGood = Theme.GetCurrencySectionState("table_recipes")
+	assertCheck(recAfterGood.formatMode == "custom" and recAfterGood.customPattern == "0g 00s 00c"
+		and (cc.patternStatusFs:GetText() or ""):find("Applied", 1, true) ~= nil,
+		"Valid custom pattern saves customPattern='0g 00s 00c' and switches formatMode to custom")
+
+	-- inheritBtn clears override so section inherits parent again
+	cc.inheritBtn:Click("LeftButton")
+	local recInherited = Theme.GetCurrencySectionState("table_recipes")
+	assertCheck(recInherited.source == "inherited" and recInherited.inheritedFrom == "tables"
+		and recInherited.formatMode == "zero_padded",
+		"Clicking inheritBtn restores table_recipes inheritance from All Tables")
+
+	-- resetAllBtn restores clean defaults including Watchlist market+icons+zero_padded
+	cc.resetAllBtn:Click("LeftButton")
+	local wlDefault = Theme.GetCurrencySectionState("table_watchlist")
+	local sellDefault = Theme.GetCurrencySectionState("mm_sell")
+	assertCheck(wlDefault.colorMode == "market" and wlDefault.unitStyle == "icons" and wlDefault.formatMode == "zero_padded"
+		and wlDefault.hideLeadingZeros == false
+		and sellDefault.colorMode == "currency" and sellDefault.unitStyle == "icons" and sellDefault.formatMode == "compact"
+		and sellDefault.hideLeadingZeros == false,
+		"Reset All to Defaults restores Watchlist (market+icons+0g00s00c) and MM Sell (currency+icons+compact)")
+
+	-- Hide Leading Zeros (Indented Look) toggle across format policies, hover preview, and click persistence
+	cc.selectSection("global")
+	assertCheck((cc.hideLeadingZerosBtn.fs:GetText() or "") == "Hide Leading Zeros: Always On"
+		and cc.hideLeadingZerosBtn:IsEnabled() == false,
+		"compact format disables hideLeadingZerosBtn with 'Hide Leading Zeros: Always On'")
+	local rawBeforeDisabledClick = Theme.GetCurrencySectionRaw("global")
+	cc.hideLeadingZerosBtn:Click("LeftButton")
+	assertCheck(Theme.GetCurrencySectionRaw("global") == rawBeforeDisabledClick,
+		"Clicking hideLeadingZerosBtn on compact format does not mutate SavedVariables")
+
+	cc.formatBtns.fixed_4g:Click("LeftButton")
+	assertCheck((cc.hideLeadingZerosBtn.fs:GetText() or "") == "Hide Leading Zeros: Fixed Off"
+		and cc.hideLeadingZerosBtn:IsEnabled() == false,
+		"fixed_4g format disables hideLeadingZerosBtn with 'Hide Leading Zeros: Fixed Off'")
+
+	cc.formatBtns.zero_padded:Click("LeftButton")
+	assertCheck(cc.hideLeadingZerosBtn:IsEnabled() == true
+		and (cc.hideLeadingZerosBtn.fs:GetText() or "") == "Hide Leading Zeros: OFF",
+		"zero_padded enables hideLeadingZerosBtn showing 'Hide Leading Zeros: OFF'")
+
+	local rawBeforeHoverHide = Theme.GetCurrencySectionRaw("global")
+	local beforeRow4 = cc.previewRows[4].valueFs:GetText()
+	local beforeRow6 = cc.previewRows[6].valueFs:GetText()
+	cc.hideLeadingZerosBtn._scripts.OnEnter(cc.hideLeadingZerosBtn)
+	local hoverRow4 = (cc.previewRows[4].valueFs:GetText() or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+	local hoverRow6 = (cc.previewRows[6].valueFs:GetText() or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+	assertCheck(hoverRow4 == "-40s00c" and hoverRow6 == "85c"
+		and Theme.GetCurrencySectionRaw("global") == rawBeforeHoverHide,
+		"Hovering hideLeadingZerosBtn previews indented '-40s00c' and '85c' without mutating SavedVariables, got: " .. tostring(hoverRow4) .. " / " .. tostring(hoverRow6))
+	cc.hideLeadingZerosBtn._scripts.OnLeave(cc.hideLeadingZerosBtn)
+	assertCheck(cc.previewRows[4].valueFs:GetText() == beforeRow4 and cc.previewRows[6].valueFs:GetText() == beforeRow6,
+		"Leaving hideLeadingZerosBtn restores original live preview")
+
+	cc.hideLeadingZerosBtn:Click("LeftButton")
+	assertCheck(Theme.GetCurrencySectionState("global").hideLeadingZeros == true
+		and (cc.hideLeadingZerosBtn.fs:GetText() or "") == "Hide Leading Zeros: ON",
+		"Clicking hideLeadingZerosBtn persists hideLeadingZeros=true and updates label to ON")
+
+	cc.formatBtns.full_fixed:Click("LeftButton")
+	local row4FullIndented = (cc.previewRows[4].valueFs:GetText() or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+	assertCheck(row4FullIndented == "-40s 00c" and cc.hideLeadingZerosBtn:IsEnabled() == true,
+		"Switching to full_fixed with hideLeadingZeros=true previews '-40s 00c'")
+
+	cc.hideLeadingZerosBtn:Click("LeftButton")
+	assertCheck(Theme.GetCurrencySectionState("global").hideLeadingZeros == false
+		and (cc.hideLeadingZerosBtn.fs:GetText() or "") == "Hide Leading Zeros: OFF",
+		"Clicking hideLeadingZerosBtn again toggles hideLeadingZeros=false and label back to OFF")
+
+	cc.resetAllBtn:Click("LeftButton")
+	app.panel:Hide()
+end
+
 print(string.format("CONSOLE_TESTS: PASS (%d assertions)", assertions))

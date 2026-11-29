@@ -145,11 +145,65 @@ do
 		local nHi, nLo = string.byte(raw, 5, 6)
 		local numTables = nHi * 256 + nLo
 		check(#raw >= 12 + numTables * 16, fname .. " table directory complete")
+		local tables = {}
 		local hasFvar = false
 		for i = 0, numTables - 1 do
-			if raw:sub(13 + i * 16, 16 + i * 16) == "fvar" then hasFvar = true; break end
+			local rec = 12 + i * 16
+			local tag = raw:sub(rec + 1, rec + 4)
+			if tag == "fvar" then hasFvar = true end
+			local o1, o2, o3, o4 = string.byte(raw, rec + 9, rec + 12)
+			tables[tag] = ((o1 * 256 + o2) * 256 + o3) * 256 + o4
 		end
 		check(not hasFvar, fname .. " is a static TrueType font (no fvar table)")
+		-- Verify ASCII '0'..'9' in Unicode cmap format 4 share identical tabular advance widths
+		check(tables.cmap and tables.hhea and tables.hmtx, fname .. " exposes cmap, hhea, and hmtx tables")
+		local function u16(zeroOff)
+			local a, b = string.byte(raw, zeroOff + 1, zeroOff + 2)
+			return a * 256 + b
+		end
+		local function u32(zeroOff)
+			local a, b, c, d = string.byte(raw, zeroOff + 1, zeroOff + 4)
+			return ((a * 256 + b) * 256 + c) * 256 + d
+		end
+		local nhm = u16(tables.hhea + 34)
+		local nsub = u16(tables.cmap + 2)
+		local fmt4
+		for i = 0, nsub - 1 do
+			local subOff = tables.cmap + u32(tables.cmap + 4 + i * 8 + 4)
+			if u16(subOff) == 4 then fmt4 = subOff; break end
+		end
+		check(fmt4 ~= nil, fname .. " contains Unicode cmap format 4 subtable")
+		local segCount = math.floor(u16(fmt4 + 6) / 2)
+		local endOff = fmt4 + 14
+		local startOff = endOff + segCount * 2 + 2
+		local deltaOff = startOff + segCount * 2
+		local rangeOff = deltaOff + segCount * 2
+		local adv0
+		for cp = 0x30, 0x39 do
+			local gid = 0
+			for s = 0, segCount - 1 do
+				local sc = u16(startOff + s * 2)
+				local ec = u16(endOff + s * 2)
+				if cp >= sc and cp <= ec then
+					local ro = u16(rangeOff + s * 2)
+					if ro == 0 then
+						gid = (cp + u16(deltaOff + s * 2)) % 65536
+					else
+						gid = u16(rangeOff + s * 2 + ro + (cp - sc) * 2)
+					end
+					break
+				end
+			end
+			check(gid > 0, fname .. " maps digit " .. string.char(cp) .. " in default cmap")
+			local adv = (gid < nhm) and u16(tables.hmtx + gid * 4) or u16(tables.hmtx + (nhm - 1) * 4)
+			if not adv0 then
+				adv0 = adv
+				check(adv0 > 0, fname .. " digit '0' advance > 0 (" .. tostring(adv0) .. ")")
+			else
+				check(adv == adv0, string.format("%s tabular digit '%s' advance=%d equals '0' advance=%d",
+					fname, string.char(cp), adv, adv0))
+			end
+		end
 	end
 	local oflPath = addonDir .. "Assets/fonts/OFL.txt"
 	local oflFh = io.open(oflPath, "rb")

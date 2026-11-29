@@ -16,6 +16,68 @@ Theme.PRICE_DISPLAY_MODES = {
 	{ key = "full_fixed", short = "00g 00s 00c", label = "3. Full Fixed (00g 00s 00c)" },
 }
 ns.PRICE_DISPLAY_MODES = Theme.PRICE_DISPLAY_MODES
+
+Theme.CURRENCY_COLOR_MODES = {
+	{ key = "market",   short = "Market",   label = "Market (Green / Red)", hint = "Rising or positive prices show in green, falling or negative prices in red, and neutral values in theme text color." },
+	{ key = "currency", short = "Currency", label = "Currency Colors",      hint = "Colors gold digits in gold, silver digits in silver, and copper digits in copper." },
+	{ key = "mono",     short = "Mono",     label = "White / Black",        hint = "Displays all currency numbers in crisp white (dark/theme skins) or black (light mode)." },
+}
+ns.CURRENCY_COLOR_MODES = Theme.CURRENCY_COLOR_MODES
+
+Theme.CURRENCY_UNIT_STYLES = {
+	{ key = "text",  short = "g s c", label = "Letters (g s c)", hint = "Shows metallic g, s, and c letters next to each number." },
+	{ key = "icons", short = "Icons", label = "Coin Icons",      hint = "Shows WoW gold, silver, and copper coin icons next to each number." },
+}
+ns.CURRENCY_UNIT_STYLES = Theme.CURRENCY_UNIT_STYLES
+
+Theme.CURRENCY_FORMAT_MODES = {
+	{ key = "compact",      short = "Standard",     label = "Standard",    hint = "Drops leading zero units and uses compact spacing (e.g. 2g 00s)." },
+	{ key = "zero_padded",  short = "0g00s00c",     label = "0g00s00c",    hint = "Always shows gold plus 2-digit silver and copper (e.g. 2g00s00c, 0g05s02c)." },
+	{ key = "fixed_4g",     short = "0000g00s00c",  label = "0000g00s00c", hint = "Fixed 4-digit gold and 2-digit silver/copper for aligned columns (e.g. 0002g00s00c)." },
+	{ key = "unpadded_all", short = "0g0s0c",       label = "0g0s0c",      hint = "Always shows gold, silver, and copper without leading zeros (e.g. 1g5s10c)." },
+	{ key = "no_copper",    short = "Gold/Silver",  label = "Gold & Silver", hint = "Rounds to nearest silver and omits copper." },
+	{ key = "full_fixed",   short = "00g 00s 00c",  label = "00g 00s 00c", hint = "Spaced 2-digit gold, silver, and copper (e.g. 02g 05s 00c)." },
+	{ key = "custom",       short = "Custom",       label = "Custom",      hint = "Formats using your custom pattern (e.g. 0g 00s 00c, 000g00s00c, 0g)." },
+}
+ns.CURRENCY_FORMAT_MODES = Theme.CURRENCY_FORMAT_MODES
+
+Theme.CURRENCY_SECTIONS = {
+	{ key = "global",                   label = "Global Default",         group = "Global",      isGroup = true,  hint = "Default currency formatting used by every section unless overridden below." },
+	{ key = "mm_merchant",              label = "MM Merchant",            group = "Strips & AH", parent = "global", hint = "MerchantMaster top bar wallet, Shopping List, Buyer List, and Merchant steps." },
+	{ key = "crafting_strip",           label = "Crafting Strip",         group = "Strips & AH", parent = "global", hint = "Floating AH Trade / Crafting Task Strip costs and budgets." },
+	{ key = "mm_sell",                  label = "MM Sell",                group = "Strips & AH", parent = "global", hint = "Auction House MM Sell listings, total value, price/item, and AH cut." },
+	{ key = "disenchant",               label = "Disenchant",             group = "Strips & AH", parent = "global", hint = "Disenchant Helper window and Disenchant Sniper EV/profit values." },
+	{ key = "overviews",                label = "All Overviews",          group = "Overviews",   parent = "global", isGroup = true, hint = "Shared default for Today's Overview, GoblinTV, and Portfolio & Wealth." },
+	{ key = "overview_today",           label = "Today's Overview",       group = "Overviews",   parent = "overviews", hint = "Today's Overview wealth summary, KPIs, and mover/crate rows." },
+	{ key = "overview_goblintv",        label = "GoblinTV",               group = "Overviews",   parent = "overviews", hint = "GoblinTV ticker tape, Spotlight metrics, and right-side stock rail." },
+	{ key = "overview_portfolio",       label = "Portfolio & Wealth",     group = "Overviews",   parent = "overviews", hint = "Profit & Wealth overview cards, breakdowns, and trend charts." },
+	{ key = "tables",                   label = "All Tables",             group = "Tables",      parent = "global", isGroup = true, hint = "Shared default inherited by individual tables (can be applied to all tables)." },
+	{ key = "table_watchlist",          label = "Watchlist",              group = "Tables",      parent = "tables", hint = "Watchlist table (defaults to Market colors, Coin Icons, and 0g00s00c)." },
+	{ key = "table_recipes",            label = "All Recipes",            group = "Tables",      parent = "tables", hint = "All Recipes table (AH price, craft cost, profit, and turnover)." },
+	{ key = "table_all_items",          label = "All Items",              group = "Tables",      parent = "tables", hint = "All Items catalog and market values table." },
+	{ key = "table_vendor_crafter",     label = "Vendor Crafter",         group = "Tables",      parent = "tables", hint = "Vendor Crafter cost, vendor value, and profit columns." },
+	{ key = "table_disenchant_crafter", label = "Disenchantment Crafter", group = "Tables",      parent = "tables", hint = "Disenchantment Crafter expected DE value, cost, and profit columns." },
+	{ key = "table_daily_crafts",       label = "Daily Crafts",           group = "Tables",      parent = "tables", hint = "Daily Profit Spread crafts table." },
+	{ key = "table_monopolies",         label = "Monopolies",             group = "Tables",      parent = "tables", hint = "Outliers / Monopolies table." },
+	{ key = "table_crates",             label = "Waylaid Crates",         group = "Tables",      parent = "tables", hint = "Waylaid Crates material cost and cost per Favor token." },
+	{ key = "table_writs",              label = "Craftsman's Writs",      group = "Tables",      parent = "tables", hint = "Craftsman's Writs cost and reward breakdown." },
+	{ key = "table_forged",             label = "Forged Delivery",        group = "Tables",      parent = "tables", hint = "Forged Delivery crate cost and net reputation rate." },
+	{ key = "table_sniper",             label = "Sniper Tables",          group = "Tables",      parent = "tables", hint = "Gap Sniper and Vendor Sniper tables." },
+	{ key = "table_leveling",           label = "1-300 Leveling",         group = "Tables",      parent = "tables", hint = "Professor 1-300 Leveling step costs and trainer unlock fees." },
+	{ key = "table_analytics",          label = "Analytics Tables",       group = "Tables",      parent = "tables", hint = "Analytics Ledger, Items, and Inventory matrix tables." },
+	{ key = "tooltips",                 label = "Item Tooltips",          group = "Tooltips",    parent = "global", hint = "GameTooltip MerchantMaster price lines." },
+}
+Theme.CURRENCY_SECTION_BY_KEY = {}
+for _, sec in ipairs(Theme.CURRENCY_SECTIONS) do
+	Theme.CURRENCY_SECTION_BY_KEY[sec.key] = sec
+end
+ns.CURRENCY_SECTIONS = Theme.CURRENCY_SECTIONS
+
+Theme.CURRENCY_BUILTIN_DEFAULTS = {
+	global = { colorMode = "market", unitStyle = "text", formatMode = "compact", customPattern = "0g00s00c", hideLeadingZeros = false },
+	table_watchlist = { colorMode = "market", unitStyle = "icons", formatMode = "zero_padded", customPattern = "0g00s00c", hideLeadingZeros = false },
+	mm_sell = { colorMode = "currency", unitStyle = "icons", formatMode = "compact", customPattern = "0g00s00c", hideLeadingZeros = false },
+}
 local A_ROOT = Theme.ASSET_ROOT
 local APPLE_ROOT = A_ROOT .. "apple\\"
 Theme.APPLE_ASSET_ROOT = APPLE_ROOT
@@ -513,7 +575,14 @@ function Theme.GetUserMode()
 end
 
 function Theme.GetPriceDisplayMode()
+	if Theme._syncLegacyPriceMode then Theme._syncLegacyPriceMode() end
 	local db = MerchantMasterDB
+	if type(db) == "table" and type(db.currencyDisplay) == "table" and type(db.currencyDisplay.sections) == "table" then
+		local gCfg = db.currencyDisplay.sections.global
+		if type(gCfg) == "table" and (gCfg.formatMode == "compact" or gCfg.formatMode == "no_copper" or gCfg.formatMode == "full_fixed") then
+			return gCfg.formatMode
+		end
+	end
 	local mode = type(db) == "table" and db.priceDisplayMode or nil
 	if mode == "no_copper" or mode == "full_fixed" then return mode end
 	return "compact"
@@ -590,6 +659,7 @@ function Theme.ApplySavedSettings(mode, tableStyle, skinKey, deferRepaint)
 	moneyInkByMode = {}
 	themeHexMaps = {}
 	syncColorsTable(paletteKey())
+	if Theme._bumpCurrencyRevQuiet then Theme._bumpCurrencyRevQuiet() end
 	local nextSig = tostring(nextMode) .. "|" .. tostring(nextStyle) .. "|" .. tostring(nextSkin)
 	if nextSig == lastPaintedSig then
 		pendingRepaint = false
@@ -609,6 +679,7 @@ function Theme.SetMode(mode, silent)
 	local effMode = Theme.GetMode()
 	Theme.mode = effMode
 	syncColorsTable(paletteKey())
+	if Theme._bumpCurrencyRevQuiet then Theme._bumpCurrencyRevQuiet() end
 
 	repaintAll(effMode, Theme.GetActivePalette(), silent)
 	return nextMode
@@ -673,6 +744,7 @@ function Theme.SetSkin(skinKey, silent)
 	moneyInkByMode = {}
 	themeHexMaps = {}
 	syncColorsTable(paletteKey())
+	if Theme._bumpCurrencyRevQuiet then Theme._bumpCurrencyRevQuiet() end
 
 	local pal = Theme.GetActivePalette()
 	repaintAll(effMode, pal, silent)
@@ -919,112 +991,783 @@ function Theme.FormatGold(copper, opts)
 	end
 end
 
--- Per-appearance money ink: numerals in text / positive / negative ink, golden g, silver s, copper c.
--- Built once per mode (this runs for every money cell of every table row).
+-- Per-appearance money ink & unified currency formatting engine (scoped in do-block to consume 0 chunk locals).
 moneyInkByMode = {}
-local function moneyInk(mode)
-	local ink = moneyInkByMode[mode]
-	if not ink then
-		local pal = paletteByKey(mode)
-		ink = {
-			text = "|cff" .. (pal.hexText or "ffffff"),
-			pos  = "|cff" .. (pal.hexPositive or "30d158"),
-			neg  = "|cff" .. (pal.hexRed or "ff4245"),
-			g    = "|r|cff" .. (pal.hexGold or "ffd60a") .. "g|r",
-			s    = "|r|cff" .. (pal.hexSilver or "c7c7cc") .. "s|r",
-			c    = "|r|cff" .. (pal.hexCopper or "e08a5e") .. "c|r",
-			dash = "|cff" .. (pal.hexMuted or "98989d") .. "—|r",
+do
+	local VALID_COLOR_MODES = { market = true, currency = true, mono = true }
+	local VALID_UNIT_STYLES = { text = true, icons = true }
+	local VALID_FORMAT_MODES = {
+		compact = true,
+		zero_padded = true,
+		fixed_4g = true,
+		unpadded_all = true,
+		no_copper = true,
+		full_fixed = true,
+		custom = true,
+	}
+	local FORMAT_LEADING_ZERO_POLICY = {
+		compact = "always",
+		no_copper = "always",
+		fixed_4g = "fixed",
+		zero_padded = "toggle",
+		full_fixed = "toggle",
+		unpadded_all = "toggle",
+		custom = "toggle",
+	}
+	function Theme.GetCurrencyLeadingZeroPolicy(formatMode)
+		return FORMAT_LEADING_ZERO_POLICY[formatMode] or "toggle"
+	end
+	local DEFAULT_PATTERN_SPEC = {
+		showG = true, minG = 1, commas = true,
+		showS = true, minS = 2,
+		showC = true, minC = 2,
+		sepGS = "", sepSC = "",
+	}
+	local patternSpecCache = {}
+	local patternSpecCount = 0
+	local currencyRev = 0
+	local resolvedStyleCache = {}
+	local currencyCallbacks = {}
+	local lastLegacyMode = nil
+	local customInkCache = setmetatable({}, { __mode = "k" })
+
+	local function buildInk(pal)
+		local goldHex = pal.hexGold or "ffd60a"
+		local silverHex = pal.hexSilver or "c7c7cc"
+		local copperHex = pal.hexCopper or "e08a5e"
+		return {
+			text      = "|cff" .. (pal.hexText or "ffffff"),
+			pos       = "|cff" .. (pal.hexPositive or "30d158"),
+			neg       = "|cff" .. (pal.hexRed or "ff4245"),
+			goldNum   = "|cff" .. goldHex,
+			silverNum = "|cff" .. silverHex,
+			copperNum = "|cff" .. copperHex,
+			g         = "|r|cff" .. goldHex .. "g|r",
+			s         = "|r|cff" .. silverHex .. "s|r",
+			c         = "|r|cff" .. copperHex .. "c|r",
+			gIcon     = "|r|TInterface\\MoneyFrame\\UI-GoldIcon:10:10:0:0|t",
+			sIcon     = "|r|TInterface\\MoneyFrame\\UI-SilverIcon:10:10:0:0|t",
+			cIcon     = "|r|TInterface\\MoneyFrame\\UI-CopperIcon:10:10:0:0|t",
+			dash      = "|cff" .. (pal.hexMuted or "98989d") .. "—|r",
 		}
-		moneyInkByMode[mode] = ink
 	end
-	return ink
-end
-local TWO_DIGITS = {}
-for i = 0, 99 do TWO_DIGITS[i] = string.format("%02d", i) end
 
--- signed: true = +green / -red, "neutral" = signed in text ink,
--- "cost" = unsigned text ink (a negative cost is a gain: "-" in positive green).
--- Returns text, gold, silver, copper.
-local function formatMoneyText(copper, signed, noCopperWhenGold, modeOverride)
-	local ink = moneyInk(paletteKey())
-	if type(_G.issecretvalue) == "function" then
-		local ok, secret = pcall(_G.issecretvalue, copper)
-		if not ok or secret then return ink.dash, 0, 0, 0 end
+	local function moneyInk(mode)
+		local ink = moneyInkByMode[mode]
+		if not ink then
+			ink = buildInk(paletteByKey(mode))
+			moneyInkByMode[mode] = ink
+		end
+		return ink
 	end
-	if type(copper) ~= "number" or copper ~= copper or copper == math.huge or copper == -math.huge then
-		return ink.dash, 0, 0, 0
+
+	local TWO_DIGITS = {}
+	for i = 0, 99 do TWO_DIGITS[i] = string.format("%02d", i) end
+
+	local function formatGoldStr(g, minDigits, useCommas)
+		if minDigits and minDigits > 1 then
+			if g < 1000 then
+				return string.format("%0" .. tostring(minDigits) .. "d", g)
+			elseif useCommas then
+				return commaInt(g)
+			else
+				return string.format("%0" .. tostring(minDigits) .. "d", g)
+			end
+		end
+		return useCommas and commaInt(g) or tostring(g)
 	end
-	local neutralSign = (signed == "neutral")
-	local neg = copper < 0
-	local pos = (signed == true or neutralSign) and copper > 0
-	local absVal = math.floor(math.abs(copper) + 0.5)
-	local g = math.floor(absVal / 10000)
-	local s = math.floor((absVal % 10000) / 100)
-	local c = absVal % 100
-	local effMode = modeOverride or Theme.GetPriceDisplayMode()
-	local roundedS
-	if effMode == "no_copper" then
-		roundedS = math.floor((math.abs(copper) + 50) / 100)
-		if roundedS == 0 then
-			neg = false
-			pos = false
+
+	local function parseCurrencyPattern(raw)
+		if type(raw) ~= "string" then return DEFAULT_PATTERN_SPEC, false end
+		local s = raw:match("^%s*(.-)%s*$")
+		if s == "" then return DEFAULT_PATTERN_SPEC, false end
+		local hit = patternSpecCache[s]
+		if hit then
+			return hit.spec, hit.valid
+		end
+		local low = s:lower()
+		local gS, gE, gZeros = low:find("([0,]+)g")
+		local sS, sE, sZeros = low:find("(0+)s")
+		local cS, cE, cZeros = low:find("(0+)c")
+		if not gS and not sS and not cS then
+			patternSpecCache[s] = { spec = DEFAULT_PATTERN_SPEC, valid = false }
+			return DEFAULT_PATTERN_SPEC, false
+		end
+		if (gS and sS and sS < gE) or (sS and cS and cS < sE) or (gS and cS and cS < gE) then
+			patternSpecCache[s] = { spec = DEFAULT_PATTERN_SPEC, valid = false }
+			return DEFAULT_PATTERN_SPEC, false
+		end
+		local showG = (gS ~= nil)
+		local showS = (sS ~= nil)
+		local showC = (cS ~= nil)
+		local rawGD = gZeros and gZeros:gsub(",", "") or "0"
+		if rawGD == "" or not rawGD:match("^0+$") then
+			patternSpecCache[s] = { spec = DEFAULT_PATTERN_SPEC, valid = false }
+			return DEFAULT_PATTERN_SPEC, false
+		end
+		local minG = math.max(1, math.min(6, #rawGD))
+		local commas = (gZeros and gZeros:find(",", 1, true) ~= nil) or (minG <= 1)
+		local minS = showS and math.max(1, math.min(2, #sZeros)) or 2
+		local minC = showC and math.max(1, math.min(2, #cZeros)) or 2
+		local sepGS = ""
+		if showG and showS then
+			sepGS = s:sub(gE + 1, sS - 1):sub(1, 3)
+		elseif showG and not showS and showC then
+			sepGS = s:sub(gE + 1, cS - 1):sub(1, 3)
+		end
+		local sepSC = ""
+		if showS and showC then
+			sepSC = s:sub(sE + 1, cS - 1):sub(1, 3)
+		end
+		local spec = {
+			showG = showG, minG = minG, commas = commas,
+			showS = showS, minS = minS,
+			showC = showC, minC = minC,
+			sepGS = sepGS, sepSC = sepSC,
+		}
+		patternSpecCount = patternSpecCount + 1
+		if patternSpecCount > 128 then
+			patternSpecCache = {}
+			patternSpecCount = 1
+		end
+		patternSpecCache[s] = { spec = spec, valid = true }
+		return spec, true
+	end
+
+	function Theme.ParseCurrencyPattern(pattern)
+		return parseCurrencyPattern(pattern)
+	end
+
+	local function getSectionsTable(create)
+		local db = MerchantMasterDB
+		if type(db) ~= "table" then return nil end
+		if type(db.currencyDisplay) ~= "table" then
+			if not create then return nil end
+			db.currencyDisplay = { version = 1, sections = {} }
+		end
+		if type(db.currencyDisplay.sections) ~= "table" then
+			if not create then return nil end
+			db.currencyDisplay.sections = {}
+		end
+		return db.currencyDisplay.sections
+	end
+
+	local function syncLegacyMode()
+		local db = MerchantMasterDB
+		local cur = (type(db) == "table" and db.priceDisplayMode) or false
+		local prev = lastLegacyMode
+		if cur ~= prev then
+			lastLegacyMode = cur
+			currencyRev = currencyRev + 1
+			resolvedStyleCache = {}
+			if prev ~= nil then
+				local sections = getSectionsTable(false)
+				local gCfg = sections and sections.global
+				if type(gCfg) == "table" and (gCfg.formatMode == "compact" or gCfg.formatMode == "no_copper" or gCfg.formatMode == "full_fixed") then
+					gCfg.formatMode = (cur == "no_copper" or cur == "full_fixed") and cur or "compact"
+				end
+			end
+		end
+	end
+	Theme._syncLegacyPriceMode = syncLegacyMode
+
+	function Theme.GetCurrencyRevision()
+		syncLegacyMode()
+		return currencyRev
+	end
+
+	function Theme._bumpCurrencyRevQuiet()
+		currencyRev = currencyRev + 1
+		resolvedStyleCache = {}
+	end
+
+	function Theme.BumpCurrencyRevision()
+		currencyRev = currencyRev + 1
+		resolvedStyleCache = {}
+		for _, fn in ipairs(currencyCallbacks) do
+			pcall(fn, currencyRev)
+		end
+		return currencyRev
+	end
+
+	function Theme.OnCurrencyChanged(fn)
+		if type(fn) ~= "function" then return nil end
+		for _, existing in ipairs(currencyCallbacks) do
+			if existing == fn then return nil end
+		end
+		currencyCallbacks[#currencyCallbacks + 1] = fn
+		return function()
+			for i = #currencyCallbacks, 1, -1 do
+				if currencyCallbacks[i] == fn then
+					table.remove(currencyCallbacks, i)
+				end
+			end
 		end
 	end
 
-	local num = ink.text
-	if signed == "cost" then
-		if neg then num = ink.pos end
-	elseif not neutralSign then
-		if pos then
-			num = ink.pos
-		elseif neg then
-			num = ink.neg
-		end
+	function Theme.GetCurrencySectionRaw(sectionKey)
+		local sections = getSectionsTable(false)
+		local key = (type(sectionKey) == "string" and Theme.CURRENCY_SECTION_BY_KEY[sectionKey]) and sectionKey or "global"
+		return sections and sections[key] or nil
 	end
-	local sign = neg and "-" or (pos and "+" or "")
 
-	local text
-	if effMode == "no_copper" then
-		g = math.floor(roundedS / 100)
-		s = roundedS % 100
-		c = 0
-		if g > 0 then
-			text = num .. sign .. commaInt(g) .. ink.g .. " " .. num .. TWO_DIGITS[s] .. ink.s
+	local function legacyGlobalFormatMode()
+		local db = MerchantMasterDB
+		local m = type(db) == "table" and db.priceDisplayMode or nil
+		if m == "no_copper" or m == "full_fixed" then return m end
+		return nil
+	end
+
+	local function resolveCurrencyState(sectionKey)
+		local sections = getSectionsTable(false)
+		local key = (type(sectionKey) == "string" and Theme.CURRENCY_SECTION_BY_KEY[sectionKey]) and sectionKey or "global"
+		local gDef = Theme.CURRENCY_BUILTIN_DEFAULTS.global
+
+		-- Walk up parent chain to determine primary owning tier and source
+		local resolved = {}
+		local curKey = key
+		local source, inheritedFrom = "builtin", nil
+		local picked = false
+
+		for _ = 1, 6 do
+			local userCfg = sections and type(sections[curKey]) == "table" and sections[curKey] or nil
+			local bDef = Theme.CURRENCY_BUILTIN_DEFAULTS[curKey]
+			if userCfg and userCfg.inherit ~= true then
+				if not resolved.colorMode and userCfg.colorMode and VALID_COLOR_MODES[userCfg.colorMode] then resolved.colorMode = userCfg.colorMode end
+				if not resolved.unitStyle and userCfg.unitStyle and VALID_UNIT_STYLES[userCfg.unitStyle] then resolved.unitStyle = userCfg.unitStyle end
+				if not resolved.formatMode and userCfg.formatMode and VALID_FORMAT_MODES[userCfg.formatMode] then resolved.formatMode = userCfg.formatMode end
+				if not resolved.customPattern and type(userCfg.customPattern) == "string" and userCfg.customPattern ~= "" then resolved.customPattern = userCfg.customPattern end
+				if resolved.hideLeadingZeros == nil and type(userCfg.hideLeadingZeros) == "boolean" then resolved.hideLeadingZeros = userCfg.hideLeadingZeros end
+				if not picked then
+					picked = true
+					source = (curKey == key) and "custom" or "inherited"
+					inheritedFrom = (curKey == key) and nil or curKey
+				end
+			elseif bDef and (not userCfg or userCfg.inherit ~= true) then
+				if curKey == "global" and not resolved.formatMode then
+					local legFmt = legacyGlobalFormatMode()
+					if legFmt then resolved.formatMode = legFmt end
+				end
+				if not resolved.colorMode then resolved.colorMode = bDef.colorMode end
+				if not resolved.unitStyle then resolved.unitStyle = bDef.unitStyle end
+				if not resolved.formatMode then resolved.formatMode = bDef.formatMode end
+				if not resolved.customPattern then resolved.customPattern = bDef.customPattern end
+				if resolved.hideLeadingZeros == nil and type(bDef.hideLeadingZeros) == "boolean" then resolved.hideLeadingZeros = bDef.hideLeadingZeros end
+				if not picked then
+					picked = true
+					source = (curKey == key) and "builtin" or "inherited"
+					inheritedFrom = (curKey == key) and nil or curKey
+				end
+			end
+			if curKey == "global" then break end
+			local info = Theme.CURRENCY_SECTION_BY_KEY[curKey]
+			curKey = (info and info.parent) or "global"
+		end
+
+		resolved.colorMode = resolved.colorMode or gDef.colorMode
+		resolved.unitStyle = resolved.unitStyle or gDef.unitStyle
+		resolved.formatMode = resolved.formatMode or legacyGlobalFormatMode() or gDef.formatMode
+		resolved.customPattern = resolved.customPattern or gDef.customPattern
+		if resolved.hideLeadingZeros == nil then
+			resolved.hideLeadingZeros = (gDef.hideLeadingZeros == true)
+		end
+		resolved.source = source
+		resolved.inheritedFrom = inheritedFrom
+		resolved.sectionKey = key
+		return resolved
+	end
+
+	function Theme.GetCurrencySectionState(sectionKey)
+		return resolveCurrencyState(sectionKey)
+	end
+
+	function Theme.HasEffectiveCurrencyOverride(sectionKey)
+		local sections = getSectionsTable(false)
+		local key = (type(sectionKey) == "string" and Theme.CURRENCY_SECTION_BY_KEY[sectionKey]) and sectionKey or "global"
+		local gDef = Theme.CURRENCY_BUILTIN_DEFAULTS.global
+		local curKey = key
+		for _ = 1, 6 do
+			local userCfg = sections and type(sections[curKey]) == "table" and sections[curKey] or nil
+			if userCfg and userCfg.inherit ~= true then
+				if curKey == "global" then
+					local cM = userCfg.colorMode or gDef.colorMode
+					local uS = userCfg.unitStyle or gDef.unitStyle
+					local fM = userCfg.formatMode or gDef.formatMode
+					local hZ = (type(userCfg.hideLeadingZeros) == "boolean") and userCfg.hideLeadingZeros or (gDef.hideLeadingZeros == true)
+					if cM ~= gDef.colorMode or uS ~= gDef.unitStyle or fM ~= gDef.formatMode or hZ ~= (gDef.hideLeadingZeros == true) then
+						return true
+					end
+				else
+					return true
+				end
+			elseif curKey ~= "global" and Theme.CURRENCY_BUILTIN_DEFAULTS[curKey] and (not userCfg or userCfg.inherit ~= true) then
+				return true
+			end
+			if curKey == "global" then break end
+			local info = Theme.CURRENCY_SECTION_BY_KEY[curKey]
+			curKey = (info and info.parent) or "global"
+		end
+		if legacyGlobalFormatMode() ~= nil then
+			return true
+		end
+		return false
+	end
+
+	function Theme.SetCurrencySectionConfig(sectionKey, patch)
+		local key = (type(sectionKey) == "string" and Theme.CURRENCY_SECTION_BY_KEY[sectionKey]) and sectionKey or "global"
+		local sections = getSectionsTable(true)
+		if not sections or type(patch) ~= "table" then return nil end
+		local base = resolveCurrencyState(key)
+		local entry = type(sections[key]) == "table" and sections[key] or {}
+		entry.inherit = nil
+		if patch.colorMode ~= nil then
+			if VALID_COLOR_MODES[patch.colorMode] then entry.colorMode = patch.colorMode end
+		elseif entry.colorMode == nil then
+			entry.colorMode = base.colorMode
+		end
+		if patch.unitStyle ~= nil then
+			if VALID_UNIT_STYLES[patch.unitStyle] then entry.unitStyle = patch.unitStyle end
+		elseif entry.unitStyle == nil then
+			entry.unitStyle = base.unitStyle
+		end
+		if patch.formatMode ~= nil then
+			if VALID_FORMAT_MODES[patch.formatMode] then entry.formatMode = patch.formatMode end
+		elseif entry.formatMode == nil then
+			entry.formatMode = base.formatMode
+		end
+		if patch.customPattern ~= nil then
+			local trimmed = tostring(patch.customPattern):match("^%s*(.-)%s*$")
+			if trimmed ~= "" then
+				entry.customPattern = trimmed:sub(1, 24)
+			end
+		elseif entry.customPattern == nil and base.customPattern then
+			entry.customPattern = base.customPattern
+		end
+		if type(patch.hideLeadingZeros) == "boolean" then
+			entry.hideLeadingZeros = patch.hideLeadingZeros
+		elseif entry.hideLeadingZeros == nil then
+			entry.hideLeadingZeros = (base.hideLeadingZeros == true)
+		end
+		sections[key] = entry
+		if key == "global" and entry.formatMode then
+			if entry.formatMode == "compact" or entry.formatMode == "no_copper" or entry.formatMode == "full_fixed" then
+				MerchantMasterDB.priceDisplayMode = entry.formatMode
+				lastLegacyMode = MerchantMasterDB.priceDisplayMode
+			end
+		end
+		Theme.BumpCurrencyRevision()
+		return resolveCurrencyState(key)
+	end
+
+	function Theme.ClearCurrencySectionOverride(sectionKey, forceInherit)
+		local key = (type(sectionKey) == "string" and Theme.CURRENCY_SECTION_BY_KEY[sectionKey]) and sectionKey or "global"
+		local sections = getSectionsTable(forceInherit == true and key ~= "global")
+		if sections then
+			if forceInherit == true and key ~= "global" and Theme.CURRENCY_BUILTIN_DEFAULTS[key] then
+				sections[key] = { inherit = true }
+			else
+				sections[key] = nil
+			end
+		end
+		if key == "global" and type(MerchantMasterDB) == "table" then
+			MerchantMasterDB.priceDisplayMode = "compact"
+			lastLegacyMode = "compact"
+		end
+		Theme.BumpCurrencyRevision()
+		return resolveCurrencyState(key)
+	end
+
+	function Theme.ApplyCurrencyToGroup(groupKey)
+		local gk = (type(groupKey) == "string" and Theme.CURRENCY_SECTION_BY_KEY[groupKey]) and groupKey or "global"
+		local sections = getSectionsTable(true)
+		if not sections then return end
+		local eff = resolveCurrencyState(gk)
+		sections[gk] = {
+			colorMode = eff.colorMode,
+			unitStyle = eff.unitStyle,
+			formatMode = eff.formatMode,
+			customPattern = eff.customPattern,
+			hideLeadingZeros = (eff.hideLeadingZeros == true),
+		}
+		for _, sec in ipairs(Theme.CURRENCY_SECTIONS) do
+			if sec.key ~= gk then
+				local match = (gk == "global") or (sec.parent == gk)
+				if match then
+					if Theme.CURRENCY_BUILTIN_DEFAULTS[sec.key] then
+						sections[sec.key] = { inherit = true }
+					else
+						sections[sec.key] = nil
+					end
+				end
+			end
+		end
+		if gk == "global" and (eff.formatMode == "compact" or eff.formatMode == "no_copper" or eff.formatMode == "full_fixed") then
+			MerchantMasterDB.priceDisplayMode = eff.formatMode
+			lastLegacyMode = MerchantMasterDB.priceDisplayMode
+		end
+		Theme.BumpCurrencyRevision()
+	end
+
+	function Theme.ResetAllCurrencyConfig()
+		if type(MerchantMasterDB) == "table" then
+			MerchantMasterDB.currencyDisplay = nil
+			MerchantMasterDB.priceDisplayMode = "compact"
+			lastLegacyMode = "compact"
+		end
+		Theme.BumpCurrencyRevision()
+	end
+
+	local function getCachedStyle(sectionKey)
+		syncLegacyMode()
+		local cacheKey = sectionKey or "global"
+		local st = resolvedStyleCache[cacheKey]
+		if not st then
+			st = resolveCurrencyState(cacheKey)
+			resolvedStyleCache[cacheKey] = st
+		end
+		return st
+	end
+
+	local function measureSepWidth(sep)
+		if type(sep) ~= "string" or sep == "" then return 0 end
+		local w = 0
+		for i = 1, #sep do
+			local ch = sep:sub(i, i)
+			if ch == " " or ch == "." or ch == "," or ch == ":" then
+				w = w + 4
+			else
+				w = w + 7
+			end
+		end
+		return w
+	end
+
+	function Theme.GetCurrencyColumnWidth(sectionKey, isSigned)
+		local st = getCachedStyle(sectionKey)
+		local unitW = (st.unitStyle == "icons") and 11 or 7
+		local digitW = 7
+		local signW = isSigned and 7 or 0
+		local mode = st.formatMode or "compact"
+		local showG, showS, showC = true, true, true
+		local gDigits, sDigits, cDigits = 3, 2, 2
+		local sepGS, sepSC = "", ""
+
+		if mode == "no_copper" then
+			showC = false
+			sepGS = " "
+		elseif mode == "full_fixed" or mode == "compact" then
+			sepGS = " "
+			sepSC = " "
+		elseif mode == "fixed_4g" then
+			gDigits = 4
+		elseif mode == "custom" then
+			local patSpec = parseCurrencyPattern(st.customPattern)
+			showG = patSpec.showG
+			showS = patSpec.showS
+			showC = patSpec.showC
+			gDigits = math.max(3, patSpec.minG or 1)
+			if showG and patSpec.commas and gDigits >= 4 then
+				gDigits = gDigits + math.floor((gDigits - 1) / 3) * (4 / digitW)
+			end
+			if showG then
+				sDigits = 2
+			elseif showS then
+				sDigits = math.max(4, patSpec.minS or 1)
+			end
+			if showG or showS then
+				cDigits = 2
+			else
+				cDigits = math.max(6, patSpec.minC or 1)
+			end
+			sepGS = patSpec.sepGS or ""
+			sepSC = patSpec.sepSC or ""
+		end
+
+		local w = signW
+		if showG then
+			w = w + gDigits * digitW + unitW
+		end
+		if showS then
+			if showG and sepGS ~= "" then
+				w = w + measureSepWidth(sepGS)
+			end
+			w = w + sDigits * digitW + unitW
+		end
+		if showC then
+			local sep = showS and sepSC or (showG and sepGS or "")
+			if (showG or showS) and sep ~= "" then
+				w = w + measureSepWidth(sep)
+			end
+			w = w + cDigits * digitW + unitW
+		end
+		return math.ceil(w + 12)
+	end
+
+	-- signed: true = +green / -red, "neutral" = signed in text ink,
+	-- "cost" = unsigned text ink (a negative cost is a gain: "-" in positive green).
+	-- marketDir: > 0 up/green, < 0 down/red when colorMode == "market".
+	local function formatMoneyInternal(copper, signed, noCopperWhenGold, modeOverride, sectionKey, marketDir, styleOverride, paletteOverride)
+		local ink
+		if type(paletteOverride) == "table" then
+			ink = customInkCache[paletteOverride]
+			if not ink then
+				ink = buildInk(paletteOverride)
+				customInkCache[paletteOverride] = ink
+			end
 		else
-			text = num .. sign .. s .. ink.s
+			ink = moneyInk(paletteKey())
 		end
-	elseif effMode == "full_fixed" then
-		local gStr = g < 10 and TWO_DIGITS[g] or commaInt(g)
-		text = num .. sign .. gStr .. ink.g .. " " .. num .. TWO_DIGITS[s] .. ink.s .. " " .. num .. TWO_DIGITS[c] .. ink.c
-	elseif g > 0 then
-		if c > 0 and not noCopperWhenGold then
-			text = num .. sign .. commaInt(g) .. ink.g .. " " .. num .. TWO_DIGITS[s] .. ink.s .. " " .. num .. TWO_DIGITS[c] .. ink.c
+		local isSecret = _G.issecretvalue
+		if type(isSecret) == "function" then
+			local ok, secret = pcall(isSecret, copper)
+			if not ok or secret then return ink.dash, 0, 0, 0 end
+		end
+		if type(copper) ~= "number" or copper ~= copper or copper == math.huge or copper == -math.huge then
+			return ink.dash, 0, 0, 0
+		end
+
+		local st = (styleOverride == nil and modeOverride == nil) and getCachedStyle(sectionKey) or nil
+		local colorMode, unitStyle, effMode, customPattern, hideLead
+		if st then
+			colorMode, unitStyle, effMode, customPattern = st.colorMode, st.unitStyle, st.formatMode, st.customPattern
+			hideLead = (st.hideLeadingZeros == true)
 		else
-			text = num .. sign .. commaInt(g) .. ink.g .. " " .. num .. TWO_DIGITS[s] .. ink.s
+			local base = getCachedStyle(sectionKey)
+			colorMode = (styleOverride and styleOverride.colorMode) or base.colorMode
+			unitStyle = (styleOverride and styleOverride.unitStyle) or base.unitStyle
+			effMode = modeOverride or (styleOverride and styleOverride.formatMode) or base.formatMode
+			customPattern = (styleOverride and styleOverride.customPattern) or base.customPattern
+			if styleOverride and type(styleOverride.hideLeadingZeros) == "boolean" then
+				hideLead = styleOverride.hideLeadingZeros
+			else
+				hideLead = (base.hideLeadingZeros == true)
+			end
 		end
-	elseif s > 0 then
-		text = num .. sign .. s .. ink.s .. " " .. num .. TWO_DIGITS[c] .. ink.c
-	else
-		text = num .. sign .. c .. ink.c
+
+		local neutralSign = (signed == "neutral")
+		local neg = copper < 0
+		local pos = (signed == true or neutralSign) and copper > 0
+		local absVal = math.floor(math.abs(copper) + 0.5)
+		local g = math.floor(absVal / 10000)
+		local s = math.floor((absVal % 10000) / 100)
+		local c = absVal % 100
+
+		local patSpec = nil
+		if effMode == "no_copper" then
+			local roundedS = math.floor((math.abs(copper) + 50) / 100)
+			if roundedS == 0 then
+				neg = false
+				pos = false
+			end
+			g = math.floor(roundedS / 100)
+			s = roundedS % 100
+			c = 0
+		elseif effMode == "custom" then
+			patSpec = parseCurrencyPattern(customPattern)
+			if patSpec.showG and not patSpec.showS and not patSpec.showC then
+				local roundedG = math.floor((math.abs(copper) + 5000) / 10000)
+				if roundedG == 0 then neg, pos = false, false end
+				g, s, c = roundedG, 0, 0
+			elseif patSpec.showS and not patSpec.showC then
+				local roundedS = math.floor((math.abs(copper) + 50) / 100)
+				if roundedS == 0 then neg, pos = false, false end
+				g = math.floor(roundedS / 100)
+				s = roundedS % 100
+				c = 0
+			end
+		end
+
+		local numG, numS, numC
+		if colorMode == "currency" then
+			numG, numS, numC = ink.goldNum, ink.silverNum, ink.copperNum
+		elseif colorMode == "mono" then
+			numG, numS, numC = ink.text, ink.text, ink.text
+		else
+			local num = ink.text
+			local md = (type(marketDir) == "number") and marketDir or nil
+			if md and md ~= 0 then
+				num = (md > 0) and ink.pos or ink.neg
+			elseif signed == "cost" then
+				if neg then num = ink.pos end
+			elseif not neutralSign then
+				if pos then
+					num = ink.pos
+				elseif neg then
+					num = ink.neg
+				end
+			end
+			numG, numS, numC = num, num, num
+		end
+
+		local sign = neg and "-" or (pos and "+" or "")
+		local gTag = (unitStyle == "icons") and ink.gIcon or ink.g
+		local sTag = (unitStyle == "icons") and ink.sIcon or ink.s
+		local cTag = (unitStyle == "icons") and ink.cIcon or ink.c
+
+		local text
+		if effMode == "no_copper" then
+			if g > 0 then
+				text = numG .. sign .. commaInt(g) .. gTag .. " " .. numS .. TWO_DIGITS[s] .. sTag
+			else
+				text = numS .. sign .. s .. sTag
+			end
+		elseif effMode == "full_fixed" then
+			if hideLead then
+				if g > 0 then
+					text = numG .. sign .. commaInt(g) .. gTag .. " " .. numS .. TWO_DIGITS[s] .. sTag .. " " .. numC .. TWO_DIGITS[c] .. cTag
+				elseif s > 0 then
+					text = numS .. sign .. tostring(s) .. sTag .. " " .. numC .. TWO_DIGITS[c] .. cTag
+				else
+					text = numC .. sign .. tostring(c) .. cTag
+				end
+			else
+				local gStr = g < 10 and TWO_DIGITS[g] or commaInt(g)
+				text = numG .. sign .. gStr .. gTag .. " " .. numS .. TWO_DIGITS[s] .. sTag .. " " .. numC .. TWO_DIGITS[c] .. cTag
+			end
+		elseif effMode == "zero_padded" then
+			if hideLead then
+				if g > 0 then
+					text = numG .. sign .. commaInt(g) .. gTag .. numS .. TWO_DIGITS[s] .. sTag .. numC .. TWO_DIGITS[c] .. cTag
+				elseif s > 0 then
+					text = numS .. sign .. tostring(s) .. sTag .. numC .. TWO_DIGITS[c] .. cTag
+				else
+					text = numC .. sign .. tostring(c) .. cTag
+				end
+			else
+				text = numG .. sign .. commaInt(g) .. gTag .. numS .. TWO_DIGITS[s] .. sTag .. numC .. TWO_DIGITS[c] .. cTag
+			end
+		elseif effMode == "fixed_4g" then
+			local gStr = string.format("%04d", g)
+			text = numG .. sign .. gStr .. gTag .. numS .. TWO_DIGITS[s] .. sTag .. numC .. TWO_DIGITS[c] .. cTag
+		elseif effMode == "unpadded_all" then
+			if hideLead then
+				if g > 0 then
+					text = numG .. sign .. commaInt(g) .. gTag .. numS .. tostring(s) .. sTag .. numC .. tostring(c) .. cTag
+				elseif s > 0 then
+					text = numS .. sign .. tostring(s) .. sTag .. numC .. tostring(c) .. cTag
+				else
+					text = numC .. sign .. tostring(c) .. cTag
+				end
+			else
+				text = numG .. sign .. commaInt(g) .. gTag .. numS .. tostring(s) .. sTag .. numC .. tostring(c) .. cTag
+			end
+		elseif effMode == "custom" and patSpec then
+			local outParts = {}
+			local signUsed = false
+			local function emit(prefixInk, str, tag)
+				local pfx = (not signUsed) and sign or ""
+				signUsed = true
+				outParts[#outParts + 1] = prefixInk .. pfx .. str .. tag
+			end
+			if hideLead then
+				local emittedG, emittedS, emittedAny = false, false, false
+				if patSpec.showG then
+					local gVal = patSpec.showS and g or math.floor(absVal / 10000 + 0.5)
+					if not patSpec.showS and not patSpec.showC then gVal = g end
+					if gVal > 0 or (not patSpec.showS and not patSpec.showC) then
+						local gOut = patSpec.commas and commaInt(gVal) or tostring(gVal)
+						emit(numG, gOut, gTag)
+						emittedG = true
+						emittedAny = true
+					end
+				end
+				if patSpec.showS then
+					local sVal = patSpec.showG and s or math.floor(absVal / 100)
+					if emittedAny or sVal > 0 or (not patSpec.showC) then
+						if emittedG and patSpec.sepGS ~= "" then outParts[#outParts + 1] = patSpec.sepGS end
+						local sStr
+						if not emittedAny then
+							sStr = tostring(sVal)
+						else
+							sStr = (patSpec.minS >= 2 and sVal < 100) and TWO_DIGITS[sVal] or tostring(sVal)
+						end
+						emit(numS, sStr, sTag)
+						emittedS = true
+						emittedAny = true
+					end
+				end
+				if patSpec.showC then
+					local cVal = (patSpec.showG or patSpec.showS) and c or absVal
+					if emittedAny then
+						local sep = (emittedS and patSpec.sepSC) or (emittedG and patSpec.sepGS) or ""
+						if sep ~= "" then outParts[#outParts + 1] = sep end
+					end
+					local cStr
+					if not emittedAny then
+						cStr = tostring(cVal)
+					else
+						cStr = (patSpec.minC >= 2 and cVal < 100) and TWO_DIGITS[cVal] or tostring(cVal)
+					end
+					emit(numC, cStr, cTag)
+				end
+			else
+				if patSpec.showG then
+					local gVal = patSpec.showS and g or math.floor(absVal / 10000 + 0.5)
+					if not patSpec.showS and not patSpec.showC then gVal = g end
+					emit(numG, formatGoldStr(gVal, patSpec.minG, patSpec.commas), gTag)
+				end
+				if patSpec.showS then
+					if patSpec.showG and patSpec.sepGS ~= "" then outParts[#outParts + 1] = patSpec.sepGS end
+					local sVal = patSpec.showG and s or math.floor(absVal / 100)
+					local sStr = (patSpec.minS >= 2 and sVal < 100) and TWO_DIGITS[sVal] or tostring(sVal)
+					emit(numS, sStr, sTag)
+				end
+				if patSpec.showC then
+					local sep = patSpec.showS and patSpec.sepSC or (patSpec.showG and patSpec.sepGS or "")
+					if sep ~= "" then outParts[#outParts + 1] = sep end
+					local cVal = (patSpec.showG or patSpec.showS) and c or absVal
+					local cStr = (patSpec.minC >= 2 and cVal < 100) and TWO_DIGITS[cVal] or tostring(cVal)
+					emit(numC, cStr, cTag)
+				end
+			end
+			text = table.concat(outParts)
+		elseif g > 0 then
+			if c > 0 and not noCopperWhenGold then
+				text = numG .. sign .. commaInt(g) .. gTag .. " " .. numS .. TWO_DIGITS[s] .. sTag .. " " .. numC .. TWO_DIGITS[c] .. cTag
+			else
+				text = numG .. sign .. commaInt(g) .. gTag .. " " .. numS .. TWO_DIGITS[s] .. sTag
+			end
+		elseif s > 0 then
+			text = numS .. sign .. s .. sTag .. " " .. numC .. TWO_DIGITS[c] .. cTag
+		else
+			text = numC .. sign .. c .. cTag
+		end
+		return text, g, s, c
 	end
-	return text, g, s, c
-end
 
-function Theme.FormatMoneyParts(copper, signed, noCopperWhenGold, modeOverride)
-	local text, g, s, c = formatMoneyText(copper, signed, noCopperWhenGold, modeOverride)
-	return { text = text, g = g, s = s, c = c }
-end
+	function Theme.FormatMoneyParts(copper, signed, noCopperWhenGold, modeOverride, sectionKey, marketDir)
+		local text, g, s, c = formatMoneyInternal(copper, signed, noCopperWhenGold, modeOverride, sectionKey, marketDir)
+		return { text = text, g = g, s = s, c = c }
+	end
 
--- Same string as Theme.FormatMoneyParts(...).text without the per-call table (hot path for table cells).
-function Theme.FormatMoneyText(copper, signed, noCopperWhenGold, modeOverride)
-	return (formatMoneyText(copper, signed, noCopperWhenGold, modeOverride))
-end
+	-- Same string as Theme.FormatMoneyParts(...).text without the per-call table (hot path for table cells).
+	function Theme.FormatMoneyText(copper, signed, noCopperWhenGold, modeOverride, sectionKey, marketDir)
+		return (formatMoneyInternal(copper, signed, noCopperWhenGold, modeOverride, sectionKey, marketDir))
+	end
 
-function Theme.FormatMoneyFable(copper, signed, opts)
-	local effSigned = (opts and opts.neutral) and "neutral" or signed
-	local effMode = (opts and opts.priceDisplayMode) or Theme.GetPriceDisplayMode()
-	local noCop = (effMode == "compact") and true or false
-	return (formatMoneyText(copper, effSigned, noCop, effMode))
+	function Theme.FormatCurrency(copper, opts)
+		if type(opts) ~= "table" then
+			return (formatMoneyInternal(copper))
+		end
+		local effSigned = opts.neutral and "neutral" or opts.signed
+		return (formatMoneyInternal(copper, effSigned, opts.noCopperWhenGold == true, opts.modeOverride, opts.section, opts.marketDir, opts.styleOverride, opts.paletteOverride))
+	end
+
+	function Theme.FormatMoneyFable(copper, signed, opts)
+		local effSigned = (opts and opts.neutral) and "neutral" or signed
+		local sec = opts and opts.section or nil
+		local effMode = opts and opts.priceDisplayMode or nil
+		local effStyle = opts and opts.styleOverride or nil
+		local effPal = opts and opts.paletteOverride or nil
+		local mDir = opts and opts.marketDir or nil
+		local noCop = (effMode == "compact") and true or false
+		if not effMode and not effStyle and sec then
+			noCop = (getCachedStyle(sec).formatMode == "compact")
+		elseif not effMode and not effStyle then
+			noCop = (Theme.GetPriceDisplayMode() == "compact")
+		end
+		return (formatMoneyInternal(copper, effSigned, noCop, effMode, sec, mDir, effStyle, effPal))
+	end
 end
 
 ---------------------------------------------------------------------------------------------------

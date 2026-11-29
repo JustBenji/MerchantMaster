@@ -143,7 +143,7 @@ do local _ = (function()
 	local function zeroCopper(inkHex)
 		local pal = getProfPalette()
 		local ink = inkHex or colorHex(pal and pal.textMuted, "8e8e93")
-		local text = Theme and Theme.FormatMoneyText and Theme.FormatMoneyText(0, false, false)
+		local text = Theme and Theme.FormatMoneyText and Theme.FormatMoneyText(0, false, false, nil, "table_leveling")
 		if text then
 			local textHex = colorHex(pal and pal.hexText, "ffffff")
 			return (text:gsub("|cff" .. textHex, "|cff" .. ink, 1))
@@ -161,16 +161,16 @@ do local _ = (function()
 			return showZero and zeroCopper() or ("|cff" .. mutedHex .. "—|r")
 		end
 		if Theme and Theme.FormatMoneyFable then
-			return Theme.FormatMoneyFable(math.abs(n), false)
+			return Theme.FormatMoneyFable(math.abs(n), false, { section = "table_leveling" })
 		elseif Theme and Theme.FormatMoneyText then
-			return Theme.FormatMoneyText(math.abs(n), false, true)
+			return Theme.FormatMoneyText(math.abs(n), false, true, nil, "table_leveling")
 		elseif Theme and Theme.FormatMoneyParts then
-			local parts = Theme.FormatMoneyParts(math.abs(n), nil, true)
+			local parts = Theme.FormatMoneyParts(math.abs(n), nil, true, nil, "table_leveling")
 			if parts and parts.text then
 				return parts.text
 			end
 		end
-		return ns.FormatMoneyCompact(math.abs(n))
+		return ns.FormatMoneyCompact(math.abs(n), nil, "table_leveling")
 	end
 
 	-- Shared zero-idle-OnUpdate micro-UX & demand badge normalizer (stored on papp to avoid Lua 5.1 local cap).
@@ -625,8 +625,15 @@ do local _ = (function()
 			unitPrice = true, lineCost = true, craftCost = true, resaleUnit = true, profitCraft = true, salesValue = true }
 		for _, col in ipairs(columns) do
 			col.minWidth = col.minWidth or math.floor(col.width * 0.70)
-			if moneyColumns[col.key] then col.minWidth = math.max(col.minWidth, col.compactMoney and 54 or 90) end
-			if moneyColumns[col.key] then col.align = "RIGHT" end
+			if moneyColumns[col.key] then
+				col.minWidth = math.max(col.minWidth, col.compactMoney and 54 or 90)
+				col.align = "RIGHT"
+				if not col.compactMoney then
+					col.money = true
+					col.moneySigned = (col.key == "netCost" or col.key == "profitCraft") or nil
+					col.currencySection = "table_leveling"
+				end
+			end
 		end
 		local tbl = { columns = columns, colX = {}, resizeParent = parent, professor = true, proportional = true }
 		mmApp.ui.resizeTables = mmApp.ui.resizeTables or {}

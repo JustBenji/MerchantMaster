@@ -141,7 +141,13 @@ local function formatThousandsInt(n)
     return (rounded < 0) and ("-" .. out) or out
 end
 
-local function formatCopper(copper, signed)
+local function formatCopper(copper, signed, sectionKey, marketDir)
+    local sec = sectionKey or "overview_today"
+    local T = ns.Theme
+    if T and type(T.HasEffectiveCurrencyOverride) == "function" and T.HasEffectiveCurrencyOverride(sec)
+        and type(T.FormatCurrency) == "function" then
+        return T.FormatCurrency(copper, { section = sec, signed = signed, marketDir = marketDir })
+    end
     local v = safeNum(copper, 0) or 0
     local neg = v < 0
     local av = floor(abs(v) + 0.5)

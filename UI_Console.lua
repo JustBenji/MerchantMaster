@@ -34,6 +34,7 @@ local SUB_TABS = {
 	console_mail = true,
 	console_tooltips = true,
 	console_ui = true,
+	console_currency = true,
 	console_sounds = true,
 	console_data = true,
 }
@@ -133,6 +134,7 @@ local state = {
 	mailView = nil,
 	tooltipsView = nil,
 	uiView = nil,
+	currencyView = nil,
 	soundsView = nil,
 	dataView = nil,
 
@@ -158,6 +160,15 @@ local state = {
 		tableStyle = nil,
 		priceMode = nil,
 	},
+	currencySection = "global",
+	currencyCategory = "Global",
+	currencyPreview = {
+		colorMode = nil,
+		unitStyle = nil,
+		formatMode = nil,
+		customPattern = nil,
+		hideLeadingZeros = nil,
+	},
 	pruneDays = 30,
 	armedAction = nil,
 	actionStatus = "Ready.",
@@ -170,6 +181,7 @@ local state = {
 	mailControls = {},
 	tooltipControls = {},
 	uiControls = {},
+	currencyControls = {},
 	soundControls = {},
 }
 
@@ -2686,6 +2698,19 @@ local function buildSettingsView(parent)
 		"Configure WoW Classic race voice lines (align with theme or fixed race), gender, UI sounds, and audition the live soundboard.",
 	})
 
+	local currencyShortcutBtn = createButton(leftCard, "Currency Display ->", 168, 24, { variant = "secondary", fontSize = 11 })
+	currencyShortcutBtn:SetPoint("TOPLEFT", mailShortcutBtn, "BOTTOMLEFT", 0, -6)
+	currencyShortcutBtn:SetScript("OnClick", function()
+		if ns.app and type(ns.app.setTab) == "function" then
+			ns.app.setTab("console_currency")
+		else
+			UI.Show("console_currency")
+		end
+	end)
+	attachTooltip(currencyShortcutBtn, "Currency Display Settings", {
+		"Customize currency colors (Market Green/Red, Gold/Silver/Copper, White/Black), g/s/c vs coin icons, zero-padded formats, custom patterns, and per-section overrides.",
+	})
+
 	local leftNote = makeFs(leftCard, 11, "regular", "textSecondary")
 	leftNote:SetPoint("BOTTOMLEFT", leftCard, "BOTTOMLEFT", 14, 14)
 	leftNote:SetPoint("BOTTOMRIGHT", leftCard, "BOTTOMRIGHT", -14, 14)
@@ -2803,6 +2828,7 @@ local function buildSettingsView(parent)
 		mailShortcutBtn = mailShortcutBtn,
 		tooltipShortcutBtn = tooltipShortcutBtn,
 		soundsShortcutBtn = soundsShortcutBtn,
+		currencyShortcutBtn = currencyShortcutBtn,
 		checks = sv.checks,
 	}
 
@@ -2834,6 +2860,7 @@ local function buildSettingsView(parent)
 		mailShortcutBtn:SetWidth(mailW)
 		tooltipShortcutBtn:SetWidth(ttW)
 		soundsShortcutBtn:SetWidth(sndW)
+		currencyShortcutBtn:SetWidth(max(156, mailW))
 	end
 
 	function sv.refresh()
@@ -3451,7 +3478,7 @@ local TOOLTIP_SECTIONS = {
 			{ key = "tooltipCraftCost",   label = "Craft Cost (cheapest reagents)", tip = "Shows reagent crafting cost for known and catalog recipes on hover." },
 			{ key = "ttCraftProfit",      label = "Craft Profit & margin", indent = true, parentKey = "tooltipCraftCost", tip = "Shows expected net profit after AH fee when Craft Cost is enabled." },
 			{ key = "tooltipDEValue",     label = "Disenchant Value", tip = "Shows expected disenchant value for eligible gear inside tooltips." },
-			{ key = "ttDEArcaneSalvager", label = "Arcane Salvager (+20% bonus)", indent = true, parentKey = "tooltipDEValue", tip = "Shows boosted disenchant value with the +20% Arcane Salvager perk." },
+			{ key = "ttDEArcaneSalvager", label = "Arcane Salvager (+20% bonus)", indent = true, parentKey = "tooltipDEValue", tip = "Shows boosted disenchant value with the +20% Arcane Salvager perk on variable-range drops (no bonus on fixed 1x drops)." },
 			{ key = "tooltipDEBreakdown", label = "DE material breakdown", indent = true, parentKey = "tooltipDEValue", tip = "Lists individual dust, essence, and shard drop odds under Disenchant Value." },
 			{ key = "crateTooltips",      label = "Waylaid Crate fill cost & rep", tip = "Shows cheapest crate fill, Shopping List cost, and reputation/favor details." },
 		},
@@ -4565,6 +4592,20 @@ local function buildAddonUIView(parent)
 	})
 	uv.resetPosBtn = resetPosBtn
 
+	local currencyShortcutBtn = createButton(leftCard, "Customize Currency...", 176, 24, { variant = "secondary", fontSize = 11 })
+	currencyShortcutBtn:SetPoint("LEFT", resetPosBtn, "RIGHT", 8, 0)
+	currencyShortcutBtn:SetScript("OnClick", function()
+		if ns.app and type(ns.app.setTab) == "function" then
+			ns.app.setTab("console_currency")
+		else
+			UI.Show("console_currency")
+		end
+	end)
+	attachTooltip(currencyShortcutBtn, "Customize Currency Display", {
+		"Opens Console -> Currency (/mm currency) for text colors, coin icons vs g/s/c, zero-padded units, custom patterns, and per-section formats.",
+	})
+	uv.currencyShortcutBtn = currencyShortcutBtn
+
 	local uiNote = makeFs(leftCard, 11, "regular", "textSecondary")
 	uiNote:SetPoint("BOTTOMLEFT", leftCard, "BOTTOMLEFT", 14, 14)
 	uiNote:SetPoint("BOTTOMRIGHT", leftCard, "BOTTOMRIGHT", -14, 14)
@@ -4896,6 +4937,814 @@ local function buildAddonUIView(parent)
 
 	state.uiControls = uv
 	return uv
+end
+
+---------------------------------------------------------------------------------------------------
+-- Sub-View 8B: Currency Display Personalization (console_currency)
+---------------------------------------------------------------------------------------------------
+
+local function buildCurrencyView(parent)
+	local frame = CreateFrame("Frame", nil, parent)
+	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -34)
+	frame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+
+	local cv = {
+		frame = frame,
+		catBtns = {},
+		sectionMenuBtns = {},
+		colorBtns = {},
+		unitBtns = {},
+		formatBtns = {},
+		previewRows = {},
+		overrideRows = {},
+		_syncingPattern = false,
+	}
+
+	local CATEGORIES = {
+		{ key = "Global",      label = "Global",      w = 64, primary = "global" },
+		{ key = "Strips & AH", label = "Strips & AH", w = 88, primary = "mm_merchant" },
+		{ key = "Overviews",   label = "Overviews",   w = 80, primary = "overviews" },
+		{ key = "Tables",      label = "Tables",      w = 64, primary = "tables" },
+		{ key = "Tooltips",    label = "Tooltips",    w = 72, primary = "tooltips" },
+	}
+
+	local SAMPLE_ROWS = {
+		{ label = "AH Price (Rising)",     copper = 20000,    signed = false, marketDir = 1 },
+		{ label = "AH Price (Falling)",    copper = 10502,    signed = false, marketDir = -1 },
+		{ label = "Portfolio / High Gold", copper = 25641234, signed = false, marketDir = 0 },
+		{ label = "24h Change (Down)",     copper = -4000,    signed = true,  marketDir = -1 },
+		{ label = "Profit / Impact (Up)",  copper = 500000,   signed = true,  marketDir = 1 },
+		{ label = "Low Copper Value",      copper = 85,       signed = false, marketDir = 0 },
+	}
+
+	local COLOR_LABELS = { market = "Market (Green / Red)", currency = "Currency Colors", mono = "White / Black" }
+	local UNIT_LABELS = { text = "Letters (g s c)", icons = "Coin Icons" }
+	local FORMAT_LABELS = {
+		compact = "Standard",
+		zero_padded = "0g00s00c",
+		fixed_4g = "0000g00s00c",
+		unpadded_all = "0g0s0c",
+		no_copper = "Gold & Silver",
+		full_fixed = "00g 00s 00c",
+		custom = "Custom",
+	}
+
+	local function sectionInfo(secKey)
+		local T = getTheme()
+		local byKey = T and T.CURRENCY_SECTION_BY_KEY
+		return (byKey and byKey[secKey]) or { key = "global", label = "Global Default", group = "Global", hint = "" }
+	end
+
+	local function sectionStatusTag(secKey)
+		local T = getTheme()
+		if not T or type(T.GetCurrencySectionState) ~= "function" then return "Default", "textSecondary" end
+		local st = T.GetCurrencySectionState(secKey)
+		if st.source == "custom" then
+			return "Custom", "hexGreen"
+		elseif st.source == "builtin" then
+			return "Default", "hexGold"
+		elseif st.inheritedFrom then
+			local pInfo = sectionInfo(st.inheritedFrom)
+			return "Inherits: " .. (pInfo.label or st.inheritedFrom), "hexBlue"
+		end
+		return "Default", "hexSecondary"
+	end
+
+	local function clearHoverPreview()
+		state.currencyPreview.colorMode = nil
+		state.currencyPreview.unitStyle = nil
+		state.currencyPreview.formatMode = nil
+		state.currencyPreview.customPattern = nil
+		state.currencyPreview.hideLeadingZeros = nil
+	end
+
+	local function applySectionPatch(patch)
+		local T = getTheme()
+		local secKey = state.currencySection or "global"
+		clearHoverPreview()
+		if ns.app and type(ns.app.applyCurrencyConfig) == "function" then
+			ns.app.applyCurrencyConfig(secKey, patch)
+		elseif T and type(T.SetCurrencySectionConfig) == "function" then
+			T.SetCurrencySectionConfig(secKey, patch)
+		end
+		cv.sync()
+	end
+
+	local leftCard = createSurfaceCard(frame, "glass_r12", "cardBg")
+	leftCard:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+	leftCard:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
+	leftCard:SetWidth(478)
+	cv.leftCard = leftCard
+
+	local lTitle = makeFs(leftCard, 13, "semibold", "text")
+	lTitle:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -12)
+	lTitle:SetText("Currency Display Settings (Hover to Preview)")
+
+	local catHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
+	catHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -36)
+	catHdr:SetText("Category & Target Section")
+
+	do
+		local cx = 14
+		for _, cat in ipairs(CATEGORIES) do
+			local btn = createButton(leftCard, cat.label, cat.w, 22, { variant = "secondary", fontSize = 11 })
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", cx, -54)
+			btn:SetScript("OnClick", function()
+				cv.selectSection(cat.primary)
+			end)
+			cv.catBtns[cat.key] = btn
+			cx = cx + cat.w + 6
+		end
+	end
+
+	local sectionBtn = createButton(leftCard, "Section: Global Default", 252, 24, { dropdown = true, fontSize = 11 })
+	sectionBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -84)
+	cv.sectionBtn = sectionBtn
+
+	local sourceBadge = makeFs(leftCard, 10, "semibold", "textSecondary", "RIGHT")
+	sourceBadge:SetPoint("LEFT", sectionBtn, "RIGHT", 8, 0)
+	sourceBadge:SetPoint("RIGHT", leftCard, "TOPRIGHT", -14, -96)
+	sourceBadge:SetText("Built-in Default")
+	cv.sourceBadge = sourceBadge
+
+	local sectionHintFs = makeFs(leftCard, 10, "regular", "textSecondary", "LEFT")
+	sectionHintFs:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -112)
+	sectionHintFs:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -112)
+	if sectionHintFs.SetHeight then sectionHintFs:SetHeight(24) end
+	if sectionHintFs.SetWordWrap then sectionHintFs:SetWordWrap(true) end
+	cv.sectionHintFs = sectionHintFs
+
+	-- Section picker popup
+	local sectionMenu = createSurfaceCard(frame, "glass_r12", "cardAltBg")
+	sectionMenu:SetPoint("TOPLEFT", sectionBtn, "BOTTOMLEFT", 0, -4)
+	sectionMenu:SetWidth(332)
+	sectionMenu:SetHeight(80)
+	if frame.GetFrameLevel and sectionMenu.SetFrameLevel then
+		sectionMenu:SetFrameLevel(frame:GetFrameLevel() + 30)
+	end
+	sectionMenu:Hide()
+	cv.sectionMenu = sectionMenu
+
+	for idx = 1, 16 do
+		local mBtn = CreateFrame("Button", nil, sectionMenu)
+		mBtn:SetHeight(22)
+		mBtn:SetPoint("TOPLEFT", sectionMenu, "TOPLEFT", 6, -(6 + (idx - 1) * 23))
+		mBtn:SetPoint("TOPRIGHT", sectionMenu, "TOPRIGHT", -6, -(6 + (idx - 1) * 23))
+		local bg = mBtn:CreateTexture(nil, "BACKGROUND", nil, 1)
+		bg:SetAllPoints(mBtn)
+		bg:SetColorTexture(0, 0, 0, 0)
+		local lbl = makeFs(mBtn, 11, "regular", "text", "LEFT")
+		lbl:SetPoint("LEFT", mBtn, "LEFT", 8, 0)
+		local tag = makeFs(mBtn, 10, "semibold", "textSecondary", "RIGHT")
+		tag:SetPoint("RIGHT", mBtn, "RIGHT", -8, 0)
+		mBtn:SetScript("OnClick", function(self)
+			sectionMenu:Hide()
+			if self.secKey then
+				cv.selectSection(self.secKey)
+			end
+		end)
+		mBtn:Hide()
+		cv.sectionMenuBtns[idx] = { frame = mBtn, bg = bg, labelFs = lbl, tagFs = tag, secKey = nil }
+	end
+
+	sectionBtn:SetScript("OnClick", function()
+		if sectionMenu:IsShown() then
+			sectionMenu:Hide()
+			return
+		end
+		local T = getTheme()
+		local list = (T and T.CURRENCY_SECTIONS) or {}
+		local pal = getPal()
+		local cat = state.currencyCategory or "Global"
+		local count = 0
+		for _, sec in ipairs(list) do
+			if sec.group == cat and count < #cv.sectionMenuBtns then
+				count = count + 1
+				local row = cv.sectionMenuBtns[count]
+				row.secKey = sec.key
+				row.labelFs:SetText(sec.label or sec.key)
+				local tagText, tagHexKey = sectionStatusTag(sec.key)
+				row.tagFs:SetText(colorHex(tagHexKey, tagText, pal))
+				if sec.key == state.currencySection then
+					local ab = pal.accentBlue or { 0.24, 0.64, 0.98 }
+					row.bg:SetColorTexture(ab[1], ab[2], ab[3], 0.18)
+				else
+					row.bg:SetColorTexture(0, 0, 0, 0)
+				end
+				row.frame:Show()
+			end
+		end
+		for i = count + 1, #cv.sectionMenuBtns do
+			cv.sectionMenuBtns[i].frame:Hide()
+		end
+		sectionMenu:SetHeight(max(36, 12 + count * 23))
+		sectionMenu:Show()
+	end)
+
+	-- Inheritance & group actions
+	local inheritBtn = createButton(leftCard, "Inherit from Parent", 184, 22, { variant = "secondary", fontSize = 11 })
+	inheritBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -142)
+	inheritBtn:SetScript("OnClick", function()
+		local secKey = state.currencySection or "global"
+		if secKey == "global" then return end
+		local T = getTheme()
+		clearHoverPreview()
+		if ns.app and type(ns.app.clearCurrencySectionOverride) == "function" then
+			ns.app.clearCurrencySectionOverride(secKey, true)
+		elseif T and type(T.ClearCurrencySectionOverride) == "function" then
+			T.ClearCurrencySectionOverride(secKey, true)
+		end
+		cv.sync()
+	end)
+	attachTooltip(inheritBtn, "Inherit Parent Format", {
+		"Clears this section's custom override (or built-in Watchlist/MM Sell default) so it inherits from its parent group or Global Default.",
+	})
+	cv.inheritBtn = inheritBtn
+
+	local applyGroupBtn = createButton(leftCard, "Apply to All Sections", 184, 22, { variant = "secondary", fontSize = 11 })
+	applyGroupBtn:SetPoint("LEFT", inheritBtn, "RIGHT", 8, 0)
+	applyGroupBtn:SetScript("OnClick", function()
+		local secKey = state.currencySection or "global"
+		if secKey ~= "global" and secKey ~= "overviews" and secKey ~= "tables" then return end
+		local T = getTheme()
+		clearHoverPreview()
+		if ns.app and type(ns.app.applyCurrencyToGroup) == "function" then
+			ns.app.applyCurrencyToGroup(secKey)
+		elseif T and type(T.ApplyCurrencyToGroup) == "function" then
+			T.ApplyCurrencyToGroup(secKey)
+		end
+		cv.sync()
+	end)
+	attachTooltip(applyGroupBtn, "Apply Format to Group", {
+		"Applies the selected group settings to every child section inside this group and resets child overrides to inherit it.",
+	})
+	cv.applyGroupBtn = applyGroupBtn
+
+	-- Text Color selector
+	local colorHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
+	colorHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -174)
+	colorHdr:SetText("Text Color")
+
+	do
+		local T = getTheme()
+		local cModes = (T and T.CURRENCY_COLOR_MODES) or {
+			{ key = "market", short = "Market", label = "Market (Green / Red)", hint = "" },
+			{ key = "currency", short = "Currency", label = "Currency Colors", hint = "" },
+			{ key = "mono", short = "Mono", label = "White / Black", hint = "" },
+		}
+		for i, cm in ipairs(cModes) do
+			local btn = createButton(leftCard, cm.label, 140, 24, { variant = "secondary", fontSize = 11 })
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 146, -192)
+			attachTooltip(btn, cm.label, {
+				cm.hint or "",
+				"Hover to preview on the right without saving.",
+			})
+			if btn.HookScript then
+				btn:HookScript("OnEnter", function()
+					state.currencyPreview.colorMode = cm.key
+					cv.renderPreview()
+				end)
+				btn:HookScript("OnLeave", function()
+					state.currencyPreview.colorMode = nil
+					cv.renderPreview()
+				end)
+			end
+			btn:SetScript("OnClick", function()
+				applySectionPatch({ colorMode = cm.key })
+			end)
+			cv.colorBtns[cm.key] = btn
+		end
+	end
+
+	-- Unit Style selector (g s c vs Coin Icons)
+	local unitHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
+	unitHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -226)
+	unitHdr:SetText("Unit Display")
+
+	do
+		local T = getTheme()
+		local uStyles = (T and T.CURRENCY_UNIT_STYLES) or {
+			{ key = "text", short = "g s c", label = "Letters (g s c)", hint = "" },
+			{ key = "icons", short = "Icons", label = "Coin Icons", hint = "" },
+		}
+		for i, us in ipairs(uStyles) do
+			local btn = createButton(leftCard, us.label, 214, 24, { variant = "secondary", fontSize = 11 })
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 222, -244)
+			attachTooltip(btn, us.label, {
+				us.hint or "",
+				"Hover to preview on the right without saving.",
+			})
+			if btn.HookScript then
+				btn:HookScript("OnEnter", function()
+					state.currencyPreview.unitStyle = us.key
+					cv.renderPreview()
+				end)
+				btn:HookScript("OnLeave", function()
+					state.currencyPreview.unitStyle = nil
+					cv.renderPreview()
+				end)
+			end
+			btn:SetScript("OnClick", function()
+				applySectionPatch({ unitStyle = us.key })
+			end)
+			cv.unitBtns[us.key] = btn
+		end
+	end
+
+	-- Unit Format & Padding selector
+	local fmtHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
+	fmtHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -278)
+	fmtHdr:SetText("Unit Format & Padding")
+
+	do
+		local T = getTheme()
+		local fModes = (T and T.CURRENCY_FORMAT_MODES) or {
+			{ key = "compact", label = "Standard", hint = "" },
+			{ key = "zero_padded", label = "0g00s00c", hint = "" },
+			{ key = "fixed_4g", label = "0000g00s00c", hint = "" },
+			{ key = "unpadded_all", label = "0g0s0c", hint = "" },
+			{ key = "no_copper", label = "Gold & Silver", hint = "" },
+			{ key = "full_fixed", label = "00g 00s 00c", hint = "" },
+			{ key = "custom", label = "Custom", hint = "" },
+		}
+		for i, fm in ipairs(fModes) do
+			local isRow1 = (i <= 4)
+			local idxInRow = isRow1 and (i - 1) or (i - 5)
+			local btnW = isRow1 and 104 or 140
+			local stepX = isRow1 and 110 or 146
+			local yOff = isRow1 and -296 or -324
+			local btn = createButton(leftCard, fm.label, btnW, 24, { variant = "secondary", fontSize = 11 })
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + idxInRow * stepX, yOff)
+			attachTooltip(btn, fm.label, {
+				fm.hint or "",
+				"Hover to preview on the right without saving.",
+			})
+			if btn.HookScript then
+				btn:HookScript("OnEnter", function()
+					state.currencyPreview.formatMode = fm.key
+					cv.renderPreview()
+				end)
+				btn:HookScript("OnLeave", function()
+					state.currencyPreview.formatMode = nil
+					cv.renderPreview()
+				end)
+			end
+			btn:SetScript("OnClick", function()
+				applySectionPatch({ formatMode = fm.key })
+			end)
+			cv.formatBtns[fm.key] = btn
+		end
+	end
+
+	-- Hide Leading Zero Units (Indented Look) toggle
+	local hideLeadingZerosBtn = createButton(leftCard, "Hide Leading Zeros: OFF", 216, 24, { variant = "secondary", fontSize = 11 })
+	hideLeadingZerosBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -356)
+	attachTooltip(hideLeadingZerosBtn, "Hide Leading Zero Units (Indented Look)", {
+		"Drops unused leading units (0g, 00s) while keeping lower units padded so right-aligned columns stay stepped and aligned (e.g. 5g 00s 00c, 50s 00c, 85c).",
+		"Available for 0g00s00c, 00g 00s 00c, 0g0s0c, and Custom formats. Hover to preview without saving.",
+	})
+	if hideLeadingZerosBtn.HookScript then
+		hideLeadingZerosBtn:HookScript("OnEnter", function()
+			local T = getTheme()
+			local secKey = state.currencySection or "global"
+			local curSt = (T and type(T.GetCurrencySectionState) == "function" and T.GetCurrencySectionState(secKey)) or {}
+			local pol = (T and type(T.GetCurrencyLeadingZeroPolicy) == "function" and T.GetCurrencyLeadingZeroPolicy(curSt.formatMode)) or "toggle"
+			if pol ~= "toggle" then return end
+			state.currencyPreview.hideLeadingZeros = not (curSt.hideLeadingZeros == true)
+			cv.renderPreview()
+		end)
+		hideLeadingZerosBtn:HookScript("OnLeave", function()
+			state.currencyPreview.hideLeadingZeros = nil
+			cv.renderPreview()
+		end)
+	end
+	hideLeadingZerosBtn:SetScript("OnClick", function()
+		local T = getTheme()
+		local secKey = state.currencySection or "global"
+		local curSt = (T and type(T.GetCurrencySectionState) == "function" and T.GetCurrencySectionState(secKey)) or {}
+		local pol = (T and type(T.GetCurrencyLeadingZeroPolicy) == "function" and T.GetCurrencyLeadingZeroPolicy(curSt.formatMode)) or "toggle"
+		if pol ~= "toggle" then return end
+		applySectionPatch({ hideLeadingZeros = not (curSt.hideLeadingZeros == true) })
+	end)
+	cv.hideLeadingZerosBtn = hideLeadingZerosBtn
+
+	local hideLeadingZerosHintFs = makeFs(leftCard, 10, "regular", "textSecondary", "LEFT")
+	hideLeadingZerosHintFs:SetPoint("LEFT", hideLeadingZerosBtn, "RIGHT", 8, 0)
+	hideLeadingZerosHintFs:SetPoint("RIGHT", leftCard, "RIGHT", -12, 0)
+	hideLeadingZerosHintFs:SetText("")
+	cv.hideLeadingZerosHintFs = hideLeadingZerosHintFs
+
+	-- Custom Pattern editor
+	local patHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
+	patHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -392)
+	patHdr:SetText("Custom Pattern (e.g. 0g00s00c, 0000g00s00c, 0g 00s 00c)")
+
+	local customPatternBox, applyPatternBtn, patternStatusFs
+	local function validatePatternInput(txt, appliedMsg)
+		local T = getTheme()
+		local trimmed = tostring(txt or ""):match("^%s*(.-)%s*$")
+		local valid = false
+		if T and type(T.ParseCurrencyPattern) == "function" then
+			local _, ok = T.ParseCurrencyPattern(trimmed)
+			valid = (ok == true)
+		else
+			valid = trimmed:find("[0,]g") ~= nil or trimmed:find("0s") ~= nil or trimmed:find("0c") ~= nil
+		end
+		local pal = getPal()
+		if valid then
+			patternStatusFs:SetText(colorHex("hexGreen", appliedMsg or "Valid pattern", pal))
+		else
+			patternStatusFs:SetText(colorHex("hexRed", "Invalid: need 0g, 00s, or 00c", pal))
+		end
+		return trimmed, valid
+	end
+
+	local function applyCustomPattern()
+		local trimmed, valid = validatePatternInput(customPatternBox:GetText() or "")
+		if not valid then
+			return false
+		end
+		applySectionPatch({ formatMode = "custom", customPattern = trimmed })
+		validatePatternInput(trimmed, "Applied: " .. trimmed)
+		return true
+	end
+
+	customPatternBox = createSingleLineBox(leftCard, 152, 24, function(box)
+		if cv._syncingPattern then return end
+		cv._editingPattern = true
+		local trimmed, valid = validatePatternInput(box:GetText() or "")
+		if valid then
+			state.currencyPreview.customPattern = trimmed
+			state.currencyPreview.formatMode = "custom"
+		else
+			state.currencyPreview.customPattern = nil
+			state.currencyPreview.formatMode = nil
+		end
+		cv.renderPreview()
+		cv._editingPattern = false
+	end)
+	customPatternBox:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -410)
+	if customPatternBox.SetScript then
+		customPatternBox:SetScript("OnEnterPressed", function(self)
+			if self.ClearFocus then self:ClearFocus() end
+			applyCustomPattern()
+		end)
+	end
+	cv.customPatternBox = customPatternBox
+
+	applyPatternBtn = createButton(leftCard, "Apply Pattern", 106, 24, { variant = "secondary", fontSize = 11 })
+	applyPatternBtn:SetPoint("LEFT", customPatternBox, "RIGHT", 6, 0)
+	applyPatternBtn:SetScript("OnClick", applyCustomPattern)
+	attachTooltip(applyPatternBtn, "Apply Custom Currency Pattern", {
+		"Saves your custom pattern for the selected section and switches Unit Format to Custom.",
+	})
+	cv.applyPatternBtn = applyPatternBtn
+
+	patternStatusFs = makeFs(leftCard, 10, "regular", "textSecondary", "LEFT")
+	patternStatusFs:SetPoint("LEFT", applyPatternBtn, "RIGHT", 8, 0)
+	patternStatusFs:SetPoint("RIGHT", leftCard, "RIGHT", -12, 0)
+	patternStatusFs:SetText("")
+	cv.patternStatusFs = patternStatusFs
+
+	-- Reset actions footer
+	local resetSectionBtn = createButton(leftCard, "Reset Section", 144, 24, { variant = "secondary", fontSize = 11 })
+	resetSectionBtn:SetPoint("BOTTOMLEFT", leftCard, "BOTTOMLEFT", 14, 14)
+	resetSectionBtn:SetScript("OnClick", function()
+		local secKey = state.currencySection or "global"
+		local T = getTheme()
+		clearHoverPreview()
+		if ns.app and type(ns.app.clearCurrencySectionOverride) == "function" then
+			ns.app.clearCurrencySectionOverride(secKey, false)
+		elseif T and type(T.ClearCurrencySectionOverride) == "function" then
+			T.ClearCurrencySectionOverride(secKey, false)
+		end
+		patternStatusFs:SetText("")
+		cv.sync()
+	end)
+	attachTooltip(resetSectionBtn, "Reset Selected Section", {
+		"Clears your custom changes for the current section and restores its built-in default or parent format.",
+	})
+	cv.resetSectionBtn = resetSectionBtn
+
+	local resetAllBtn = createButton(leftCard, "Reset All to Defaults", 168, 24, { variant = "secondary", fontSize = 11 })
+	resetAllBtn:SetPoint("LEFT", resetSectionBtn, "RIGHT", 8, 0)
+	resetAllBtn:SetScript("OnClick", function()
+		local T = getTheme()
+		clearHoverPreview()
+		if ns.app and type(ns.app.resetAllCurrencyConfig) == "function" then
+			ns.app.resetAllCurrencyConfig()
+		elseif T and type(T.ResetAllCurrencyConfig) == "function" then
+			T.ResetAllCurrencyConfig()
+		end
+		patternStatusFs:SetText("")
+		cv.sync()
+	end)
+	attachTooltip(resetAllBtn, "Reset All Currency Settings", {
+		"Restores every section to MerchantMaster defaults (Watchlist: Market + Coin Icons + 0g00s00c; MM Sell: Currency + Coin Icons; Global: Market + g s c).",
+	})
+	cv.resetAllBtn = resetAllBtn
+
+	-- Right Card: Live Preview & Active Overrides
+	local rightCard = createSurfaceCard(frame, "glass_r12", "cardBg")
+	rightCard:SetPoint("TOPLEFT", leftCard, "TOPRIGHT", 10, 0)
+	rightCard:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+	cv.rightCard = rightCard
+
+	local rTitle = makeFs(rightCard, 13, "semibold", "text")
+	rTitle:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -12)
+	rTitle:SetText("Live Preview & Active Overrides")
+
+	local rMetaFs = makeFs(rightCard, 10, "regular", "textSecondary", "RIGHT")
+	rMetaFs:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -14)
+	rMetaFs:SetText("--")
+	cv.rMetaFs = rMetaFs
+
+	local previewBox = createSurfaceCard(rightCard, "glass_r8", "cardAltBg")
+	previewBox:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -38)
+	previewBox:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -38)
+	previewBox:SetHeight(192)
+	cv.previewBox = previewBox
+
+	local pColL = makeFs(previewBox, 10, "semibold", "textSecondary", "LEFT")
+	pColL:SetPoint("TOPLEFT", previewBox, "TOPLEFT", 12, -8)
+	pColL:SetText("SAMPLE CONTEXT")
+
+	local pColR = makeFs(previewBox, 10, "semibold", "textSecondary", "RIGHT")
+	pColR:SetPoint("TOPRIGHT", previewBox, "TOPRIGHT", -12, -8)
+	pColR:SetText("RIGHT-ALIGNED OUTPUT")
+
+	local pSep = createSeparator(previewBox)
+	pSep:SetPoint("TOPLEFT", previewBox, "TOPLEFT", 10, -24)
+	pSep:SetPoint("TOPRIGHT", previewBox, "TOPRIGHT", -10, -24)
+
+	for i, sample in ipairs(SAMPLE_ROWS) do
+		local rf = CreateFrame("Frame", nil, previewBox)
+		rf:SetHeight(24)
+		rf:SetPoint("TOPLEFT", previewBox, "TOPLEFT", 10, -(28 + (i - 1) * 26))
+		rf:SetPoint("TOPRIGHT", previewBox, "TOPRIGHT", -10, -(28 + (i - 1) * 26))
+		local stripe = rf:CreateTexture(nil, "BACKGROUND", nil, 1)
+		stripe:SetAllPoints(rf)
+		if (i % 2) == 0 then
+			stripe:SetColorTexture(1, 1, 1, 0.03)
+		else
+			stripe:SetColorTexture(0, 0, 0, 0)
+		end
+		local lFs = makeFs(rf, 11, "regular", "textSecondary", "LEFT")
+		lFs:SetPoint("LEFT", rf, "LEFT", 6, 0)
+		lFs:SetText(sample.label)
+
+		local vFs = makeFs(rf, 11, "semibold", "text", "RIGHT")
+		vFs:SetPoint("RIGHT", rf, "RIGHT", -6, 0)
+		vFs:SetPoint("LEFT", lFs, "RIGHT", 8, 0)
+		vFs:SetText("--")
+
+		cv.previewRows[i] = { frame = rf, stripe = stripe, labelFs = lFs, valueFs = vFs, sample = sample, rowIdx = i }
+	end
+
+	local ovHdr = makeFs(rightCard, 11, "semibold", "textSecondary")
+	ovHdr:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -242)
+	ovHdr:SetText("Customized & Built-in Section Rules (Click to Edit)")
+
+	local ovEmptyFs = makeFs(rightCard, 11, "regular", "textSecondary", "LEFT")
+	ovEmptyFs:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -264)
+	ovEmptyFs:SetText("All sections currently inherit Global Default.")
+	ovEmptyFs:Hide()
+	cv.ovEmptyFs = ovEmptyFs
+
+	for idx = 1, 16 do
+		local oBtn = CreateFrame("Button", nil, rightCard)
+		oBtn:SetHeight(19)
+		oBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -(260 + (idx - 1) * 20))
+		oBtn:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -(260 + (idx - 1) * 20))
+		local obg = oBtn:CreateTexture(nil, "BACKGROUND", nil, 1)
+		obg:SetAllPoints(oBtn)
+		local nFs = makeFs(oBtn, 11, "regular", "text", "LEFT")
+		nFs:SetPoint("LEFT", oBtn, "LEFT", 8, 0)
+		local sFs = makeFs(oBtn, 10, "regular", "textSecondary", "RIGHT")
+		sFs:SetPoint("RIGHT", oBtn, "RIGHT", -8, 0)
+		sFs:SetPoint("LEFT", nFs, "RIGHT", 8, 0)
+		oBtn:SetScript("OnClick", function(self)
+			if self.secKey then
+				cv.selectSection(self.secKey)
+			end
+		end)
+		oBtn:Hide()
+		cv.overrideRows[idx] = { frame = oBtn, bg = obg, labelFs = nFs, summaryFs = sFs, secKey = nil }
+	end
+
+	function cv.selectSection(secKey)
+		local T = getTheme()
+		local byKey = T and T.CURRENCY_SECTION_BY_KEY
+		local info = (byKey and byKey[secKey]) and byKey[secKey] or sectionInfo("global")
+		state.currencySection = info.key
+		state.currencyCategory = info.group or "Global"
+		clearHoverPreview()
+		sectionMenu:Hide()
+		cv.sync()
+	end
+
+	function cv.renderPreview()
+		local T = getTheme()
+		local secKey = state.currencySection or "global"
+		local base = (T and type(T.GetCurrencySectionState) == "function" and T.GetCurrencySectionState(secKey))
+			or { colorMode = "market", unitStyle = "text", formatMode = "compact", customPattern = "0g00s00c", hideLeadingZeros = false }
+		local effHide = (type(state.currencyPreview.hideLeadingZeros) == "boolean")
+			and state.currencyPreview.hideLeadingZeros
+			or (base.hideLeadingZeros == true)
+		local pStyle = {
+			colorMode = state.currencyPreview.colorMode or base.colorMode,
+			unitStyle = state.currencyPreview.unitStyle or base.unitStyle,
+			formatMode = state.currencyPreview.formatMode or base.formatMode,
+			customPattern = state.currencyPreview.customPattern or base.customPattern,
+			hideLeadingZeros = effHide,
+		}
+		local isHover = (state.currencyPreview.colorMode ~= nil
+			or state.currencyPreview.unitStyle ~= nil
+			or state.currencyPreview.formatMode ~= nil
+			or state.currencyPreview.customPattern ~= nil
+			or state.currencyPreview.hideLeadingZeros ~= nil)
+		local policy = (T and type(T.GetCurrencyLeadingZeroPolicy) == "function" and T.GetCurrencyLeadingZeroPolicy(pStyle.formatMode)) or "toggle"
+		local pal = getPal()
+		local metaTxt = format("%s  |  %s  |  %s%s%s",
+			COLOR_LABELS[pStyle.colorMode] or pStyle.colorMode,
+			UNIT_LABELS[pStyle.unitStyle] or pStyle.unitStyle,
+			(pStyle.formatMode == "custom" and (pStyle.customPattern or "Custom")) or (FORMAT_LABELS[pStyle.formatMode] or pStyle.formatMode),
+			(policy == "toggle" and effHide == true) and "  |  Indented" or "",
+			isHover and "  [Preview]" or "")
+		rMetaFs:SetText(metaTxt)
+
+		for _, row in ipairs(cv.previewRows) do
+			setFsColor(row.valueFs, pal.text)
+			local formatted
+			if T and type(T.FormatCurrency) == "function" then
+				formatted = T.FormatCurrency(row.sample.copper, {
+					section = secKey,
+					signed = row.sample.signed,
+					marketDir = row.sample.marketDir,
+					styleOverride = pStyle,
+				})
+			else
+				formatted = formatPreviewMoney(row.sample.copper, row.sample.signed, pStyle.formatMode, pal)
+			end
+			row.valueFs:SetText(formatted)
+			local stripeA = ((row.stripe and 1) and ((pal.mode == "light") and 0.04 or 0.03)) or 0.03
+			if row.rowIdx and (row.rowIdx % 2) == 0 then
+				row.stripe:SetColorTexture(pal.text[1], pal.text[2], pal.text[3], stripeA)
+			end
+		end
+	end
+
+	function cv.sync()
+		local T = getTheme()
+		local secKey = state.currencySection or "global"
+		local info = sectionInfo(secKey)
+		if info.key ~= secKey then
+			secKey = "global"
+			state.currencySection = secKey
+		end
+		state.currencyCategory = info.group or state.currencyCategory or "Global"
+
+		local st = (T and type(T.GetCurrencySectionState) == "function" and T.GetCurrencySectionState(secKey))
+			or { colorMode = "market", unitStyle = "text", formatMode = "compact", customPattern = "0g00s00c", source = "builtin" }
+		local raw = (T and type(T.GetCurrencySectionRaw) == "function" and T.GetCurrencySectionRaw(secKey)) or nil
+		local bDef = T and T.CURRENCY_BUILTIN_DEFAULTS and T.CURRENCY_BUILTIN_DEFAULTS[secKey]
+		local pal = getPal()
+
+		for catKey, btn in pairs(cv.catBtns) do
+			if btn.SetActive then btn:SetActive(catKey == state.currencyCategory) end
+		end
+		setButtonLabel(sectionBtn, "Section: " .. (info.label or secKey))
+		sectionHintFs:SetText(info.hint or "")
+
+		if st.source == "custom" then
+			sourceBadge:SetText(colorHex("hexGreen", "Custom Override", pal))
+		elseif st.source == "builtin" then
+			sourceBadge:SetText(colorHex("hexGold", "Built-in Default", pal))
+		elseif st.inheritedFrom then
+			local pInfo = sectionInfo(st.inheritedFrom)
+			sourceBadge:SetText(colorHex("hexBlue", "Inherits: " .. (pInfo.label or st.inheritedFrom), pal))
+		else
+			sourceBadge:SetText("Default")
+		end
+
+		local canInherit = (secKey ~= "global") and ((raw ~= nil and raw.inherit ~= true) or (bDef ~= nil and (raw == nil or raw.inherit ~= true)))
+		if secKey == "global" then
+			inheritBtn:Hide()
+			applyGroupBtn:ClearAllPoints()
+			applyGroupBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -142)
+			setButtonLabel(applyGroupBtn, "Apply to All Sections")
+			applyGroupBtn:Show()
+		else
+			local pInfo = sectionInfo(info.parent or "global")
+			setButtonLabel(inheritBtn, "Inherit from " .. (pInfo.label or "Global"))
+			inheritBtn:Show()
+			if inheritBtn.SetEnabled then inheritBtn:SetEnabled(canInherit) end
+			if secKey == "overviews" or secKey == "tables" then
+				applyGroupBtn:ClearAllPoints()
+				applyGroupBtn:SetPoint("LEFT", inheritBtn, "RIGHT", 8, 0)
+				setButtonLabel(applyGroupBtn, secKey == "overviews" and "Apply to All Overviews" or "Apply to All Tables")
+				applyGroupBtn:Show()
+			else
+				applyGroupBtn:Hide()
+			end
+		end
+
+		if resetSectionBtn.SetEnabled then
+			resetSectionBtn:SetEnabled(raw ~= nil)
+		end
+
+		for k, b in pairs(cv.colorBtns) do
+			if b.SetActive then b:SetActive(k == st.colorMode) end
+		end
+		for k, b in pairs(cv.unitBtns) do
+			if b.SetActive then b:SetActive(k == st.unitStyle) end
+		end
+		for k, b in pairs(cv.formatBtns) do
+			if b.SetActive then b:SetActive(k == st.formatMode) end
+		end
+
+		local policy = (T and type(T.GetCurrencyLeadingZeroPolicy) == "function" and T.GetCurrencyLeadingZeroPolicy(st.formatMode)) or "toggle"
+		if policy == "always" then
+			setButtonLabel(hideLeadingZerosBtn, "Hide Leading Zeros: Always On")
+			if hideLeadingZerosBtn.SetActive then hideLeadingZerosBtn:SetActive(true) end
+			if hideLeadingZerosBtn.SetEnabled then hideLeadingZerosBtn:SetEnabled(false) end
+			hideLeadingZerosHintFs:SetText("Built into this format")
+		elseif policy == "fixed" then
+			setButtonLabel(hideLeadingZerosBtn, "Hide Leading Zeros: Fixed Off")
+			if hideLeadingZerosBtn.SetActive then hideLeadingZerosBtn:SetActive(false) end
+			if hideLeadingZerosBtn.SetEnabled then hideLeadingZerosBtn:SetEnabled(false) end
+			hideLeadingZerosHintFs:SetText("Disabled for fixed 0000g width")
+		else
+			if hideLeadingZerosBtn.SetEnabled then hideLeadingZerosBtn:SetEnabled(true) end
+			local curHide = (st.hideLeadingZeros == true)
+			setButtonLabel(hideLeadingZerosBtn, curHide and "Hide Leading Zeros: ON" or "Hide Leading Zeros: OFF")
+			if hideLeadingZerosBtn.SetActive then hideLeadingZerosBtn:SetActive(curHide) end
+			hideLeadingZerosHintFs:SetText(curHide and "Indented (50s 00c, 5g 00s 00c)" or "Shows 0g / 00s prefixes")
+		end
+
+		if not cv._editingPattern then
+			cv._syncingPattern = true
+			if customPatternBox.SetText then
+				customPatternBox:SetText(st.customPattern or "0g00s00c")
+			end
+			cv._syncingPattern = false
+		end
+
+		-- Refresh Active Overrides list
+		local sections = (T and T.CURRENCY_SECTIONS) or {}
+		local ovCount = 0
+		for _, sec in ipairs(sections) do
+			if ovCount >= #cv.overrideRows then break end
+			local sRaw = (T and type(T.GetCurrencySectionRaw) == "function" and T.GetCurrencySectionRaw(sec.key)) or nil
+			local sDef = T and T.CURRENCY_BUILTIN_DEFAULTS and T.CURRENCY_BUILTIN_DEFAULTS[sec.key]
+			local isNotable = (sRaw ~= nil) or (sec.key ~= "global" and sDef ~= nil)
+			if isNotable then
+				ovCount = ovCount + 1
+				local row = cv.overrideRows[ovCount]
+				local eff = T.GetCurrencySectionState(sec.key)
+				row.secKey = sec.key
+				row.labelFs:SetText(sec.label or sec.key)
+				local tag, tagHexKey = sectionStatusTag(sec.key)
+				local fmtName = (eff.formatMode == "custom" and (eff.customPattern or "Custom")) or (FORMAT_LABELS[eff.formatMode] or eff.formatMode)
+				local effPolicy = (T and type(T.GetCurrencyLeadingZeroPolicy) == "function" and T.GetCurrencyLeadingZeroPolicy(eff.formatMode)) or "toggle"
+				if effPolicy == "toggle" and eff.hideLeadingZeros == true then
+					fmtName = fmtName .. " (Indented)"
+				end
+				row.summaryFs:SetText(format("%s | %s | %s  %s",
+					eff.colorMode or "market",
+					eff.unitStyle or "text",
+					fmtName,
+					colorHex(tagHexKey, "[" .. tag .. "]", pal)))
+				if sec.key == secKey then
+					local ab = pal.accentBlue or { 0.24, 0.64, 0.98 }
+					row.bg:SetColorTexture(ab[1], ab[2], ab[3], 0.14)
+				else
+					row.bg:SetColorTexture(pal.text[1], pal.text[2], pal.text[3], (ovCount % 2 == 0) and 0.04 or 0.02)
+				end
+				row.frame:Show()
+			end
+		end
+		for i = ovCount + 1, #cv.overrideRows do
+			cv.overrideRows[i].secKey = nil
+			cv.overrideRows[i].frame:Hide()
+		end
+		ovEmptyFs:SetShown(ovCount == 0)
+
+		cv.renderPreview()
+	end
+
+	function cv.layout()
+		local w = (frame.GetWidth and frame:GetWidth()) or 1000
+		if w <= 0 then w = 1000 end
+		leftCard:SetWidth(max(450, floor((w - 10) * 0.48)))
+	end
+
+	function cv.refresh()
+		cv.sync()
+	end
+
+	state.currencyControls = cv
+	return cv
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -5552,6 +6401,7 @@ local function buildSubTabBar(root)
 		{ key = "console_mail", label = "Mail", width = 42, hint = "Saved mail recipients, mailbox quick-pick buttons & send safety net" },
 		{ key = "console_tooltips", label = "Tooltip Setup", width = 88, hint = "Customize item tooltip sections, price format & live example preview" },
 		{ key = "console_ui", label = "Addon UI", width = 64, hint = "Window skins, dark/light mode, table styles & price formats with live preview" },
+		{ key = "console_currency", label = "Currency", width = 66, hint = "Customize currency text colors, g/s/c vs coin icons, padding & per-section formats" },
 		{ key = "console_sounds", label = "Sounds", width = 58, hint = "Master sound toggle, theme-aligned race voices, gender & UI sound controls" },
 		{ key = "console_setup2", label = "MerchantMasterSync", width = 132, hint = "MerchantMasterSync desktop app status & setup" },
 		{ key = "console_overview", label = "System & Data", width = 98, hint = "Overview, Database, Perf & Debug, and Data & Maintenance" },
@@ -5640,6 +6490,7 @@ local VIEW_SPECS = {
 	console_mail = { field = "mailView", builder = buildMailView },
 	console_tooltips = { field = "tooltipsView", builder = buildTooltipsView },
 	console_ui = { field = "uiView", builder = buildAddonUIView },
+	console_currency = { field = "currencyView", builder = buildCurrencyView },
 	console_sounds = { field = "soundsView", builder = buildSoundsView },
 	console_data = { field = "dataView", builder = buildDataView },
 }
@@ -5734,6 +6585,7 @@ state.settingsControls = makeLazyControlsProxy("console_settings", "settingsView
 state.mailControls = makeLazyControlsProxy("console_mail", "mailView", "mailControls")
 state.tooltipControls = makeLazyControlsProxy("console_tooltips", "tooltipsView", "tooltipControls")
 state.uiControls = makeLazyControlsProxy("console_ui", "uiView", "uiControls")
+state.currencyControls = makeLazyControlsProxy("console_currency", "currencyView", "currencyControls")
 state.soundControls = makeLazyControlsProxy("console_sounds", "soundsView", "soundControls")
 
 ---------------------------------------------------------------------------------------------------
@@ -5783,6 +6635,7 @@ local function viewMap()
 		console_mail = state.mailView,
 		console_tooltips = state.tooltipsView,
 		console_ui = state.uiView,
+		console_currency = state.currencyView,
 		console_sounds = state.soundsView,
 		console_data = state.dataView,
 	}
@@ -5877,6 +6730,8 @@ function UI.ApplyTheme()
 			state.tooltipsView.retheme()
 		elseif state.activeSubTab == "console_ui" and state.uiView and type(state.uiView.sync) == "function" then
 			state.uiView.sync()
+		elseif state.activeSubTab == "console_currency" and state.currencyView and type(state.currencyView.sync) == "function" then
+			state.currencyView.sync()
 		elseif state.activeSubTab == "console_sounds" and state.soundsView and type(state.soundsView.sync) == "function" then
 			state.soundsView.sync()
 		end
@@ -5899,6 +6754,9 @@ function UI.SyncSettings()
 	end
 	if state.uiView and type(state.uiView.sync) == "function" then
 		state.uiView.sync()
+	end
+	if state.currencyView and type(state.currencyView.sync) == "function" then
+		state.currencyView.sync()
 	end
 	if state.soundsView and type(state.soundsView.sync) == "function" then
 		state.soundsView.sync()
@@ -5936,6 +6794,7 @@ function UI.Refresh(reason)
 			or state.activeSubTab == "console_mail"
 			or state.activeSubTab == "console_tooltips"
 			or state.activeSubTab == "console_ui"
+			or state.activeSubTab == "console_currency"
 			or state.activeSubTab == "console_sounds"
 			or state.activeSubTab == "console_data" then
 			UI.SyncSettings()

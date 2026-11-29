@@ -122,17 +122,17 @@ local MASTER_COLUMNS = {
     {key='ownedOutputQty',label='Own',width=34,minWidth=32,grow=10,align='RIGHT',hint='Own: output quantity currently owned. Recipe scroll quantity and learned status are separate.'},
     {key='listed',label='Listed',width=40,minWidth=36,grow=12,align='RIGHT',defaultAsc=true,hint='Listed: active Auction House listings for the output item.'},
     {key='goodScore',label='Why It Sells',width=104,minWidth=104,grow=360,align='LEFT',defaultAsc=false,hint='Why It Sells: Best in Class, Writ Turn-In, Crate Mat, or regional buyer velocity.'},
-    {key='buyCostCopper',label='Buy',width=62,minWidth=90,grow=12,align='RIGHT',hint='Buy Cost: one-time recipe acquisition. * marks an estimated Favor equivalent.'},
-    {key='craftCost',label='Craft',width=62,minWidth=90,grow=12,align='RIGHT',hint='Craft Cost: per output unit, using existing reagent and subcraft valuation.'},
-    {key='unitAH',label='AH',width=62,minWidth=90,grow=12,align='RIGHT',hint='AH Price: per output unit in the selected economy. Listed quantity is in the Listed column.'},
+    {key='buyCostCopper',label='Buy',width=62,minWidth=90,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Buy Cost: one-time recipe acquisition. * marks an estimated Favor equivalent.'},
+    {key='craftCost',label='Craft',width=62,minWidth=90,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Craft Cost: per output unit, using existing reagent and subcraft valuation.'},
+    {key='unitAH',label='AH',width=62,minWidth=90,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='AH Price: per output unit in the selected economy. Listed quantity is in the Listed column.'},
     {key='salesPerDay',label='Sales/d',width=58,minWidth=54,grow=14,align='RIGHT',hint='Sales/day: Personal seven-day velocity when covered; otherwise live AH scan velocity. Row tooltip shows scope and window.'},
-    {key='turnoverPerDay',label='Turnover/d',width=66,minWidth=90,grow=12,align='RIGHT',hint='Turnover/day: estimated gross output revenue (Sales/day x AH Price), not realized ledger revenue.'},
+    {key='turnoverPerDay',label='Turnover/d',width=66,minWidth=90,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Turnover/day: estimated gross output revenue (Sales/day x AH Price), not realized ledger revenue.'},
     {key='demandSort',label='Heat',width=48,minWidth=48,grow=80,align='LEFT',hint='Heat: existing market demand classification. Personal slowing is a separate signal.'},
-    {key='profit',label='Profit',width=64,minWidth=90,grow=14,align='RIGHT',defaultAsc=false,hint='Profit: per output unit, with the configured AH cut. Acquisition cost is not deducted per craft.'},
+    {key='profit',label='Profit',width=64,minWidth=90,grow=14,align='RIGHT',money=true,moneySigned=true,currencySection='table_recipes',defaultAsc=false,hint='Profit: per output unit, with the configured AH cut. Acquisition cost is not deducted per craft.'},
     {key='requiredSkill',label='Level',width=54,minWidth=62,grow=14,align='LEFT',hint='Level: profession abbreviation and required profession skill, not character level.'},
     {key='skillupSort',label='Y/G/Gr',width=74,minWidth=72,grow=18,align='CENTER',hint='Skill-Up Levels: Yellow / Green / Gray profession skill thresholds from 1-300 Leveling.'},
     {key='sourceLabel',label='Source',width=48,minWidth=46,grow=14,align='LEFT',hint='Source: recipe acquisition (Merchant, Vendor, Trainer, AH, Quest, Drop, Starter). Writ overlaps sources without duplicating recipes.'},
-    {key='sourceCost',label='Src Cost',width=66,minWidth=90,grow=14,align='RIGHT',hint='Src Cost: actual copper or currency fee. Favor is Merchant Favor. Sorted by copper equivalent; unknown last.'},
+    {key='sourceCost',label='Src Cost',width=66,minWidth=90,grow=14,align='RIGHT',money=true,currencySection='table_recipes',hint='Src Cost: actual copper or currency fee. Favor is Merchant Favor. Sorted by copper equivalent; unknown last.'},
     {key='repSort',label='Rep',width=46,minWidth=46,grow=52,align='LEFT',defaultAsc=true,hint='Rep: required faction reputation standing, if any.'},
     {key='bisSort',label='Best',width=40,minWidth=40,grow=12,align='RIGHT',defaultAsc=false,hint='Best: strongest within the catalog effect class, not highest profit or character equipment. n/a means no comparison.'},
     {key='wowheadURL',label='WH',width=28,minWidth=26,grow=8,align='CENTER',hint='Wowhead: copy the recipe item or spell URL with the existing Ctrl+C window.'},
@@ -328,14 +328,14 @@ do
     end
     uiCache.addGoldCommas = addGoldCommas
     uiCache.formatMoneyFallback = formatMoneyFallback
-    function uiCache.moneyNoCopperGold(v, signed)
+    function uiCache.moneyNoCopperGold(v, signed, sectionKey, marketDir)
         if not number(v) then return 'n/a' end
         local T = ns.Theme
         if T and T.FormatMoneyText then
-            return addGoldCommas(T.FormatMoneyText(v, signed, true))
+            return T.FormatMoneyText(v, signed, true, nil, sectionKey, marketDir)
         elseif T and T.FormatMoneyParts then
-            local parts = T.FormatMoneyParts(v, signed, true)
-            if parts and parts.text then return addGoldCommas(parts.text) end
+            local parts = T.FormatMoneyParts(v, signed, true, nil, sectionKey, marketDir)
+            if parts and parts.text then return parts.text end
         end
         return formatMoneyFallback(v, signed, true)
     end
@@ -590,19 +590,19 @@ do
         end
     end
 end
-local function money(v,signed)
+local function money(v, signed, sectionKey, marketDir)
     if not number(v) then return 'n/a' end
-    local T=ns.Theme
+    local T = ns.Theme
     if T and T.FormatMoneyText then
-        return uiCache.addGoldCommas(T.FormatMoneyText(v,signed))
+        return T.FormatMoneyText(v, signed, nil, nil, sectionKey, marketDir)
     elseif T and T.FormatMoneyParts then
-        local parts=T.FormatMoneyParts(v,signed)
-        if parts and parts.text then return uiCache.addGoldCommas(parts.text) end
+        local parts = T.FormatMoneyParts(v, signed, nil, nil, sectionKey, marketDir)
+        if parts and parts.text then return parts.text end
     end
-    if ns.FormatMoneyCompact then return uiCache.addGoldCommas(ns.FormatMoneyCompact(v,signed)) end
-    return uiCache.formatMoneyFallback(v,signed,false)
+    if ns.FormatMoneyCompact then return ns.FormatMoneyCompact(v, signed, sectionKey, marketDir) end
+    return uiCache.formatMoneyFallback(v, signed, false)
 end
-local function moneyCompact(v,signed) return uiCache.moneyNoCopperGold(v,signed) end
+local function moneyCompact(v, signed, sectionKey, marketDir) return uiCache.moneyNoCopperGold(v, signed, sectionKey, marketDir) end
 local function quantity(v) return number(v) and string.format('%.2f',v) or 'n/a' end
 local function actualCost(row)
     local cost=row.sourceCost
@@ -1001,6 +1001,11 @@ local function paintSelection(r)
             r.sep:SetColorTexture(pal.separator[1],pal.separator[2],pal.separator[3],(pal.separator[4] or 0.45)*0.45)
         end
     end
+    if r.hl and pal and pal.glassHover and r._hlPal~=pal then
+        r._hlPal=pal
+        local hc=pal.glassHover
+        r.hl:SetColorTexture(hc[1],hc[2],hc[3],hc[4] or 0.06)
+    end
 end
 local function selectRow(row, button)
     if not row then return end
@@ -1320,6 +1325,15 @@ local function prepareCells()
     group.cells={}; group.cellsByKey={}; group:Hide()
     local T=ns.Theme
     local pal=getThemePalette()
+    group.stripe=group:CreateTexture(nil,'BACKGROUND')
+    group.stripe:SetAllPoints()
+    group.stripe:SetColorTexture(0,0,0,0)
+    group.sep=group:CreateTexture(nil,'BORDER')
+    group.sep:SetPoint('BOTTOMLEFT',group,'BOTTOMLEFT',16,0)
+    group.sep:SetPoint('BOTTOMRIGHT',group,'BOTTOMRIGHT',-16,0)
+    group.sep:SetHeight(1)
+    local sc=(pal and (pal.glassSep or pal.separator)) or { 1, 1, 1, 0.08 }
+    group.sep:SetColorTexture(sc[1],sc[2],sc[3],sc[4] or 0.08)
     for _,col in ipairs(MASTER_COLUMNS) do
             local cell=CreateFrame('Button',nil,group)
             cell:SetHeight(host.rowHeight)
@@ -1327,6 +1341,11 @@ local function prepareCells()
             cell.fs:SetPoint('LEFT',3,0); cell.fs:SetPoint('RIGHT',-3,0)
             cell.fs:SetJustifyH(col.align); cell.fs:SetWordWrap(false)
             applyFont(cell.fs,11,'regular')
+            cell._lastText=false
+            cell._textPalette=false
+            cell._pillKind=false
+            cell._pillPalette=false
+            cell._textColor=false
             if T and T.AutoThemeText then T.AutoThemeText(cell.fs) end
             if pal and pal.text then
                 local color=pal.text
@@ -1391,6 +1410,8 @@ local function prepareCells()
                 else selectRow(row,button) end
             end)
             if col.key=='name' then
+                cell._icon=false
+                cell._glyphAlpha=false
                 cell:SetScript('OnEnter',function(self) tooltip(self,self:GetParent().data) end)
                 cell:SetScript('OnLeave',leaveTooltip)
                 local circleTex=type(T)=='table' and type(T.ASSETS)=='table' and T.ASSETS.circle_fill
@@ -1485,12 +1506,14 @@ local function cellValues(data)
     local biFlag = bi and bi.isBiS
     local ca = type(data.craftAbility) == 'table' and data.craftAbility or nil
     local caActive = ca and ca.knownOnActive
+    local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
     local entry = cellValueCache[data]
     if entry
         and entry.pal == pal
         and entry.palMode == palMode
         and entry.palSkin == palSkin
         and entry.priceMode == priceMode
+        and entry.curRev == curRev
         and entry.epoch == cellCacheEpoch
         and entry.ver == data._ver
         and entry.profit == data.profit
@@ -1556,14 +1579,14 @@ local function cellValues(data)
     v.ownedOutputQty = tostring(number(data.ownedOutputQty) or 0)
     v.listed = number(data.listed) and tostring(data.listed) or 'n/a'
     v.goodScore = themeText(data.goodShort) or 'n/a'
-    v.buyCostCopper = money(data.buyCostCopper)..(data.buyCostEstimated and '*' or '')
-    v.craftCost = money(data.craftCost)
-    v.unitAH = money(data.unitAH)
+    v.buyCostCopper = money(data.buyCostCopper, false, 'table_recipes')..(data.buyCostEstimated and '*' or '')
+    v.craftCost = money(data.craftCost, false, 'table_recipes')
+    v.unitAH = money(data.unitAH, false, 'table_recipes')
     v.salesPerDay = formatSalesCell(data.salesPerDay, pal)
-    v.turnoverPerDay = uiCache.moneyNoCopperGold(data.turnoverPerDay)
+    v.turnoverPerDay = uiCache.moneyNoCopperGold(data.turnoverPerDay, false, 'table_recipes')
     local normDm = uiCache.normalizeDemandBadge(dm, dmText)
     v.demandSort = themeText(normDm) or ''
-    v.profit = money(data.profit, true)
+    v.profit = money(data.profit, true, 'table_recipes', number(data.profit) and ((data.profit > 0 and 1) or (data.profit < 0 and -1) or 0) or nil)
     v.requiredSkill = level
     v.skillupSort = formatSkillupCell(data, pal)
     v.sourceLabel = text(data.sourceLabel)
@@ -1579,6 +1602,7 @@ local function cellValues(data)
     entry.palMode = palMode
     entry.palSkin = palSkin
     entry.priceMode = priceMode
+    entry.curRev = curRev
     entry.epoch = cellCacheEpoch
     entry.ver = data._ver
     entry.profit = data.profit
@@ -1862,10 +1886,18 @@ local function paintRowCells(r,values,pal)
 end
 local function bindRow(r,data,t)
     if not r.cells then
-        host.applyRowHighlight(r)
         if #prepared==0 then prepareCells() end
         r.cellGroup=table.remove(prepared)
         r.cellGroup:SetParent(r); r.cellGroup:SetAllPoints(r); r.cellGroup:Show()
+        r.stripe=r.cellGroup.stripe
+        r.sep=r.cellGroup.sep
+        r._sepAnchored=true
+        local p=getThemePalette()
+        r.hl=r:CreateTexture(nil,'HIGHLIGHT')
+        r.hl:SetAllPoints()
+        local hc=(p and p.glassHover) or { 1, 1, 1, 0.06 }
+        r.hl:SetColorTexture(hc[1],hc[2],hc[3],hc[4] or 0.06)
+        r._hlPal=p
         r.cells=r.cellGroup.cells
         r._colEpoch=r.cellGroup._colEpoch
         r._layoutEpoch=r.cellGroup._layoutEpoch
@@ -2103,17 +2135,13 @@ local function present(sourceRows, warmTotal)
                 laterGuarded(commit); return
             end
             if #prepared<target then
-                local started=clockMS()
-                for _=1,2 do
-                    prepareCells()
-                    if #prepared>=target or clockMS()-started>=0.8 then break end
-                end
+                prepareCells()
                 laterGuarded(commit); return
             end
             local preTarget=math.min(#result,needed)
             if preformattedIdx<preTarget then
                 local started=clockMS()
-                for i=1,8 do
+                for i=1,4 do
                     preformattedIdx=preformattedIdx+1
                     local row=result[preformattedIdx]
                     preformatted[row]=cellValues(row)
@@ -3424,8 +3452,10 @@ function provider.Refresh(context)
         and uiCache.retainedFilterKey==fKey and uiCache.retainedMetaEpoch==uiCache.metaEpoch then
         presentSeq=presentSeq+1; uiCache.prewarmSeq=(uiCache.prewarmSeq or 0)+1; uiCache.inFlightPresent=nil
         local currentWidth=host.parent and host.parent:GetWidth() or view:GetWidth()
-        if uiCache.boundWidth~=currentWidth then
+        local curRev=(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+        if uiCache.boundWidth~=currentWidth or uiCache.boundCurRev~=curRev then
             uiCache.boundWidth=currentWidth
+            uiCache.boundCurRev=curRev
             provider.Layout(currentWidth)
             tbl.updateHeaders()
         end
@@ -3474,8 +3504,10 @@ function provider.Refresh(context)
         if uiCache.earlyPresentedFilterKey==fKey and uiCache.earlyBoundResult then
             presentSeq=presentSeq+1; uiCache.inFlightPresent=nil
             local currentWidth=host.parent and host.parent:GetWidth() or view:GetWidth()
-            if uiCache.boundWidth~=currentWidth then
+            local curRev=(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+            if uiCache.boundWidth~=currentWidth or uiCache.boundCurRev~=curRev then
                 uiCache.boundWidth=currentWidth
+                uiCache.boundCurRev=curRev
                 provider.Layout(currentWidth)
                 tbl.updateHeaders()
             end
@@ -5234,10 +5266,11 @@ do
     end
 
     local nilFallback = (spec.mode == 'disenchant') and '-' or 'n/a'
+    local crafterSec = (spec.mode == 'disenchant') and 'table_disenchant_crafter' or 'table_vendor_crafter'
 
-    function H.formatRoundedMoney(v, signed)
+    function H.formatRoundedMoney(v, signed, marketDir)
         if not number(v) then return nilFallback end
-        return money(math.floor(v + 0.5), signed)
+        return money(math.floor(v + 0.5), signed, crafterSec, marketDir)
     end
 
     function H.formatExactCopperNote(v)
@@ -5259,7 +5292,8 @@ do
             local redHex = (pal and pal.hexNegative) or colorHex(pal and pal.accentRed, 'ff453a')
             return '|cff' .. redHex .. '-<1c|r'
         end
-        return money(math.floor(val + 0.5), true)
+        local rounded = math.floor(val + 0.5)
+        return money(rounded, true, crafterSec, (rounded > 0 and 1) or (rounded < 0 and -1) or 0)
     end
 
     function H.formatMarginCell(val)
@@ -5274,7 +5308,8 @@ do
     function H.formatProfitCapCell(val)
         if val == math.huge then return 'Inf' end
         if not number(val) then return nilFallback end
-        return money(math.floor(val + 0.5), true)
+        local rounded = math.floor(val + 0.5)
+        return money(rounded, true, crafterSec, (rounded > 0 and 1) or (rounded < 0 and -1) or 0)
     end
 
     function H.formatCooldown(cdInfo)
@@ -5980,9 +6015,14 @@ do
             H.formatRoundedMoney(minRev) .. ' / ' .. H.formatRoundedMoney(avgRev) .. H.formatExactCopperNote(avgRev) .. ' / ' .. H.formatRoundedMoney(maxRev),
             0.85, 0.85, 0.85, 1, 1, 1)
         if spec.mode == 'disenchant' and number(row.avgDEAS) then
+            local asTag
+            if row.hasSalvagerBonus == false then
+                asTag = row.arcaneSalvager and ' (Active, fixed qty)' or ' (Fixed qty - no bonus)'
+            else
+                asTag = row.arcaneSalvager and ' (Active)' or ''
+            end
             GameTooltip:AddDoubleLine('Arcane Salvager EV (+20%)',
-                H.formatRoundedMoney(row.avgDEAS) .. H.formatExactCopperNote(row.avgDEAS)
-                    .. (row.arcaneSalvager and ' (Active)' or ''),
+                H.formatRoundedMoney(row.avgDEAS) .. H.formatExactCopperNote(row.avgDEAS) .. asTag,
                 0.78, 0.62, 1.0, 1, 1, 1)
         end
 
@@ -6300,6 +6340,7 @@ do
             and entry.palMode == palMode
             and entry.palSkin == palSkin
             and entry.priceMode == priceMode
+            and entry.curRev == ((ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0)
             and entry.epoch == S.cellCacheEpoch
             and entry.craftCost == data.craftCost
             and entry.minVendor == data.minVendor
@@ -6393,7 +6434,7 @@ do
         v.totalProfitCap = isNonDE and '-' or H.formatProfitCapCell(capVal)
         v.requiredSkill = level
         v.sourceLabel = text(data.sourceLabel)
-        v.buyCostCopper = money(data.buyCostCopper) .. (data.buyCostEstimated and '*' or '')
+        v.buyCostCopper = money(data.buyCostCopper, false, crafterSec) .. (data.buyCostEstimated and '*' or '')
         v.wowheadURL = data.wowheadURL and 'WH' or nilFallback
 
         if not entry then
@@ -6404,6 +6445,7 @@ do
         entry.palMode = palMode
         entry.palSkin = palSkin
         entry.priceMode = priceMode
+        entry.curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
         entry.epoch = S.cellCacheEpoch
         entry.craftCost = data.craftCost
         entry.minVendor = data.minVendor
@@ -8254,8 +8296,10 @@ do
             if S.view then S.view.activePlan = S.activePlan end
             H.syncPlanControls(context)
             local currentWidth = (S.host and S.host.parent and S.host.parent:GetWidth()) or S.view:GetWidth()
-            if S.boundWidth ~= currentWidth then
+            local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+            if S.boundWidth ~= currentWidth or S.boundCurRev ~= curRev then
                 S.boundWidth = currentWidth
+                S.boundCurRev = curRev
                 vcProvider.Layout(currentWidth)
                 S.tbl.updateHeaders()
             end
@@ -8321,8 +8365,10 @@ do
                 S.presentSeq = S.presentSeq + 1
                 S.inFlightPresent = nil
                 local currentWidth = (S.host and S.host.parent and S.host.parent:GetWidth()) or S.view:GetWidth()
-                if S.boundWidth ~= currentWidth then
+                local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+                if S.boundWidth ~= currentWidth or S.boundCurRev ~= curRev then
                     S.boundWidth = currentWidth
+                    S.boundCurRev = curRev
                     vcProvider.Layout(currentWidth)
                     S.tbl.updateHeaders()
                 end
@@ -8604,7 +8650,7 @@ do
             v.arcaneSalvagerBtn:SetScript('OnEnter', function(self)
                 GameTooltip:SetOwner(self, 'ANCHOR_BOTTOMRIGHT')
                 GameTooltip:AddLine('Arcane Salvager (+20% Bonus Loot)', 1, 0.82, 0)
-                GameTooltip:AddLine('Applies the ~20% expected extra disenchant loot from a deployed Arcane Salvager.', 1, 1, 1, true)
+                GameTooltip:AddLine('Applies the +20% expected extra disenchant loot from a deployed Arcane Salvager on variable quantity drops (e.g. 1-2, 2-5); no bonus on fixed 1x drops.', 1, 1, 1, true)
                 GameTooltip:AddLine('Right-click: turn Off.', 0.7, 0.9, 1)
                 H.liftAndShowTooltip()
             end)
@@ -9308,19 +9354,19 @@ do
                 {key='name',label='Name',width=128,minWidth=104,grow=450,align='LEFT',hint='Name: click to search AH, preview shopping, and pin Quick Look. Shift-click to quick-add.'},
                 {key='knownSort',label='Known',width=48,minWidth=46,grow=20,align='CENTER',defaultAsc=false,hint='Known: whether you (or an alt in All Chars mode) have learned the recipe.'},
                 {key='cdSort',label='CD',width=32,minWidth=26,grow=10,align='CENTER',defaultAsc=true,hint='CD: craft cooldown status. R = Ready, <H>h or <M>m = cooldown duration, - = no cooldown.'},
-                {key='craftCost',label='Craft Cost',width=66,minWidth=60,grow=14,align='RIGHT',hint='Craft Cost: total reagent cost per craft, applying Bartering, Honored, and sub-craft settings.'},
-                {key='minVendor',label='Min Vendor',width=66,minWidth=60,grow=14,align='RIGHT',hint='Min Vendor: guaranteed NPC vendor sell revenue per craft without Master Chef double-proc.'},
-                {key='avgVendor',label='Avg Vendor',width=68,minWidth=62,grow=14,align='RIGHT',hint='Avg Vendor: expected NPC vendor sell revenue per craft including Master Chef Cooking double-proc EV.'},
-                {key='maxVendor',label='Max Vendor',width=66,minWidth=60,grow=14,align='RIGHT',hint='Max Vendor: maximum NPC vendor sell revenue per craft on a Master Chef double-proc.'},
-                {key='avgProfit',label='Avg Profit',width=70,minWidth=64,grow=18,align='RIGHT',defaultAsc=false,hint='Avg Profit: expected net vendor profit per craft (Avg Vendor - Craft Cost). Only Avg Profit > 0 rows are shown.'},
+                {key='craftCost',label='Craft Cost',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_vendor_crafter',hint='Craft Cost: total reagent cost per craft, applying Bartering, Honored, and sub-craft settings.'},
+                {key='minVendor',label='Min Vendor',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_vendor_crafter',hint='Min Vendor: guaranteed NPC vendor sell revenue per craft without Master Chef double-proc.'},
+                {key='avgVendor',label='Avg Vendor',width=68,minWidth=62,grow=14,align='RIGHT',money=true,currencySection='table_vendor_crafter',hint='Avg Vendor: expected NPC vendor sell revenue per craft including Master Chef Cooking double-proc EV.'},
+                {key='maxVendor',label='Max Vendor',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_vendor_crafter',hint='Max Vendor: maximum NPC vendor sell revenue per craft on a Master Chef double-proc.'},
+                {key='avgProfit',label='Avg Profit',width=70,minWidth=64,grow=18,align='RIGHT',money=true,moneySigned=true,currencySection='table_vendor_crafter',defaultAsc=false,hint='Avg Profit: expected net vendor profit per craft (Avg Vendor - Craft Cost). Only Avg Profit > 0 rows are shown.'},
                 {key='marginPct',label='Margin',width=50,minWidth=46,grow=14,align='RIGHT',defaultAsc=false,hint='Margin: expected return on craft cost (Avg Profit / Craft Cost).'},
                 {key='moatScore',label='Buy Moat',width=82,minWidth=74,grow=45,align='CENTER',defaultAsc=false,hint='Buy Moat: how many profitable crafts exist in AH reagent depth before hitting supply or break-even walls.'},
                 {key='profitableCrafts',label='Max Crafts',width=60,minWidth=56,grow=16,align='RIGHT',defaultAsc=false,hint='Max Crafts: maximum profitable crafts supported by AH depth (Inf for unlimited vendor loops). Hover for safe/plan limits.'},
-                {key='buyCeiling',label='Buy Up To',width=70,minWidth=62,grow=14,align='RIGHT',defaultAsc=false,hint='Buy Up To: marginal craft cost of the last profitable craft before hitting the break-even price wall (Vendor if all-vendor).'},
-                {key='totalProfitCap',label='Profit Cap',width=70,minWidth=62,grow=14,align='RIGHT',defaultAsc=false,hint='Profit Cap: realizable profit in the active Top-N Plan (or standalone total profit cap across profitable reagent lots).'},
+                {key='buyCeiling',label='Buy Up To',width=70,minWidth=62,grow=14,align='RIGHT',money=true,currencySection='table_vendor_crafter',defaultAsc=false,hint='Buy Up To: marginal craft cost of the last profitable craft before hitting the break-even price wall (Vendor if all-vendor).'},
+                {key='totalProfitCap',label='Profit Cap',width=70,minWidth=62,grow=14,align='RIGHT',money=true,moneySigned=true,currencySection='table_vendor_crafter',defaultAsc=false,hint='Profit Cap: realizable profit in the active Top-N Plan (or standalone total profit cap across profitable reagent lots).'},
                 {key='requiredSkill',label='Level',width=54,minWidth=48,grow=14,align='LEFT',hint='Level: profession abbreviation and required profession skill.'},
                 {key='sourceLabel',label='Source',width=48,minWidth=44,grow=14,align='LEFT',hint='Source: recipe acquisition (Merchant, Vendor, Trainer, AH, Quest, Drop, Starter).'},
-                {key='buyCostCopper',label='Buy Recipe',width=64,minWidth=60,grow=12,align='RIGHT',hint='Buy Recipe: one-time recipe acquisition cost. * marks an estimated Favor equivalent.'},
+                {key='buyCostCopper',label='Buy Recipe',width=64,minWidth=60,grow=12,align='RIGHT',money=true,currencySection='table_vendor_crafter',hint='Buy Recipe: one-time recipe acquisition cost. * marks an estimated Favor equivalent.'},
                 {key='wowheadURL',label='WH',width=28,minWidth=26,grow=8,align='CENTER',hint='Wowhead: copy the recipe item or spell URL with the Ctrl+C window.'},
             },
         })
@@ -9349,21 +9395,21 @@ do
                 {key='name',label='Name',width=128,minWidth=104,grow=420,align='LEFT',hint='Name: click to search AH, preview shopping, and pin Quick Look. Shift-click to quick-add.'},
                 {key='knownSort',label='Known',width=48,minWidth=46,grow=20,align='CENTER',defaultAsc=false,hint='Known: whether you (or an alt in All Chars mode) have learned the recipe.'},
                 {key='cdSort',label='CD',width=32,minWidth=26,grow=10,align='CENTER',defaultAsc=true,hint='CD: craft cooldown status. R = Ready, <H>h or <M>m = cooldown duration, - = no cooldown.'},
-                {key='craftCost',label='Craft Cost',width=66,minWidth=60,grow=14,align='RIGHT',hint='Craft Cost: total reagent cost per craft, applying Bartering, Honored, and sub-craft settings.'},
+                {key='craftCost',label='Craft Cost',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Craft Cost: total reagent cost per craft, applying Bartering, Honored, and sub-craft settings.'},
                 {key='deSummary',label='Primary DE',width=112,minWidth=92,grow=160,align='LEFT',hint='Primary DE: highest-chance enchanting material received when disenchanting the crafted item.'},
-                {key='minDE',label='Min DE',width=66,minWidth=60,grow=14,align='RIGHT',hint='Min DE: worst-case net AH disenchant roll per craft after AH cut.'},
-                {key='avgDE',label='Avg DE',width=68,minWidth=62,grow=14,align='RIGHT',hint='Avg DE: expected net AH disenchant value per craft using built-in Forever disenchant probabilities and tracked prices.'},
-                {key='avgDEAS',label='Avg DE (AS)',width=72,minWidth=64,grow=14,align='RIGHT',hint='Avg DE (AS): expected net disenchant value per craft with Arcane Salvager (+20% bonus loot).'},
-                {key='maxDE',label='Max DE',width=66,minWidth=60,grow=14,align='RIGHT',hint='Max DE: best-case net AH disenchant roll per craft after AH cut.'},
-                {key='avgProfit',label='Avg Profit',width=70,minWidth=64,grow=18,align='RIGHT',defaultAsc=false,hint='Avg Profit: expected net disenchant profit per craft (Avg DE - Craft Cost).'},
+                {key='minDE',label='Min DE',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Min DE: worst-case net AH disenchant roll per craft after AH cut.'},
+                {key='avgDE',label='Avg DE',width=68,minWidth=62,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Avg DE: expected net AH disenchant value per craft using built-in Forever disenchant probabilities and tracked prices.'},
+                {key='avgDEAS',label='Avg DE (AS)',width=72,minWidth=64,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Avg DE (AS): expected net disenchant value per craft with Arcane Salvager (+20% on variable quantity drops e.g. 1-2, 2-5; no bonus on fixed 1x drops).'},
+                {key='maxDE',label='Max DE',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Max DE: best-case net AH disenchant roll per craft after AH cut.'},
+                {key='avgProfit',label='Avg Profit',width=70,minWidth=64,grow=18,align='RIGHT',money=true,moneySigned=true,currencySection='table_disenchant_crafter',defaultAsc=false,hint='Avg Profit: expected net disenchant profit per craft (Avg DE - Craft Cost).'},
                 {key='marginPct',label='Margin',width=50,minWidth=46,grow=14,align='RIGHT',defaultAsc=false,hint='Margin: expected return on craft cost (Avg Profit / Craft Cost).'},
                 {key='moatScore',label='Buy Moat',width=82,minWidth=74,grow=45,align='CENTER',defaultAsc=false,hint='Buy Moat: how many profitable crafts exist in AH reagent depth before hitting supply or break-even walls.'},
                 {key='profitableCrafts',label='Max Crafts',width=60,minWidth=56,grow=16,align='RIGHT',defaultAsc=false,hint='Max Crafts: maximum profitable crafts supported by AH depth (Inf for unlimited vendor loops).'},
-                {key='buyCeiling',label='Buy Up To',width=70,minWidth=62,grow=14,align='RIGHT',defaultAsc=false,hint='Buy Up To: marginal craft cost of the last profitable craft before hitting the break-even price wall.'},
-                {key='totalProfitCap',label='Profit Cap',width=70,minWidth=62,grow=14,align='RIGHT',defaultAsc=false,hint='Profit Cap: realizable profit in the active Top-N Plan (or standalone total profit cap across profitable reagent lots).'},
+                {key='buyCeiling',label='Buy Up To',width=70,minWidth=62,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',defaultAsc=false,hint='Buy Up To: marginal craft cost of the last profitable craft before hitting the break-even price wall.'},
+                {key='totalProfitCap',label='Profit Cap',width=70,minWidth=62,grow=14,align='RIGHT',money=true,moneySigned=true,currencySection='table_disenchant_crafter',defaultAsc=false,hint='Profit Cap: realizable profit in the active Top-N Plan (or standalone total profit cap across profitable reagent lots).'},
                 {key='requiredSkill',label='Level',width=54,minWidth=48,grow=14,align='LEFT',hint='Level: profession abbreviation and required profession skill.'},
                 {key='sourceLabel',label='Source',width=48,minWidth=44,grow=14,align='LEFT',hint='Source: recipe acquisition (Merchant, Vendor, Trainer, AH, Quest, Drop, Starter).'},
-                {key='buyCostCopper',label='Buy Recipe',width=64,minWidth=60,grow=12,align='RIGHT',hint='Buy Recipe: one-time recipe acquisition cost. * marks an estimated Favor equivalent.'},
+                {key='buyCostCopper',label='Buy Recipe',width=64,minWidth=60,grow=12,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Buy Recipe: one-time recipe acquisition cost. * marks an estimated Favor equivalent.'},
                 {key='wowheadURL',label='WH',width=28,minWidth=26,grow=8,align='CENTER',hint='Wowhead: copy the recipe item or spell URL with the Ctrl+C window.'},
             },
             numericKeys = {
@@ -9449,13 +9495,13 @@ do
           hint = 'Current live Auction House listing quantity.' },
         { key = 'goodScore',      label = 'Rating',       width = 86,  minWidth = 82,  grow = 0.45, align = 'LEFT',   defaultAsc = false,
           hint = 'Market demand rating and turn-in utility.' },
-        { key = 'unitAH',         label = 'AH Price',     width = 78,  minWidth = 62,  grow = 0.45, align = 'RIGHT',  defaultAsc = false,
+        { key = 'unitAH',         label = 'AH Price',     width = 78,  minWidth = 62,  grow = 0.45, align = 'RIGHT',  defaultAsc = false, money = true, currencySection = 'table_all_items',
           hint = 'Live Auction House unit buyout price.' },
-        { key = 'vendorSell',     label = 'Vendor',       width = 70,  minWidth = 56,  grow = 0.35, align = 'RIGHT',  defaultAsc = false,
+        { key = 'vendorSell',     label = 'Vendor',       width = 70,  minWidth = 56,  grow = 0.35, align = 'RIGHT',  defaultAsc = false, money = true, currencySection = 'table_all_items',
           hint = 'NPC vendor sell price.' },
         { key = 'salesPerDay',    label = 'Sales/d',      width = 76,  minWidth = 58,  grow = 0.40, align = 'RIGHT',  defaultAsc = false,
           hint = 'Estimated daily AH sales rate (scope tag appended).' },
-        { key = 'turnoverPerDay', label = 'Gold/d',       width = 78,  minWidth = 60,  grow = 0.45, align = 'RIGHT',  defaultAsc = false,
+        { key = 'turnoverPerDay', label = 'Gold/d',       width = 78,  minWidth = 60,  grow = 0.45, align = 'RIGHT',  defaultAsc = false, money = true, currencySection = 'table_all_items',
           hint = 'Estimated daily AH gold turnover (AH Price x Sales/d).' },
         { key = 'demandSort',     label = 'Demand',       width = 102, minWidth = 78,  grow = 0.65, align = 'LEFT',   defaultAsc = false, heatStrip = true,
           hint = 'Market demand tier based on active listings and estimated sales velocity.' },
@@ -9463,11 +9509,11 @@ do
           hint = 'Count of catalog crafting recipes that require this item.' },
         { key = 'sourceLabel',    label = 'Source',       width = 84,  minWidth = 64,  grow = 0.55, align = 'LEFT',   defaultAsc = true,
           hint = 'Acquisition source (Gathering, Crafted, Vendor, Waylaid Crate, Writ).' },
-        { key = 'marketValue',    label = 'Market Val',   width = 78,  minWidth = 60,  grow = 0.45, align = 'RIGHT',  defaultAsc = false, defaultHidden = true,
+        { key = 'marketValue',    label = 'Market Val',   width = 78,  minWidth = 60,  grow = 0.45, align = 'RIGHT',  defaultAsc = false, defaultHidden = true, money = true, currencySection = 'table_all_items',
           hint = 'Historical reference market value.' },
-        { key = 'craftCost',      label = 'Craft Cost',   width = 76,  minWidth = 58,  grow = 0.45, align = 'RIGHT',  defaultAsc = true,  defaultHidden = true,
+        { key = 'craftCost',      label = 'Craft Cost',   width = 76,  minWidth = 58,  grow = 0.45, align = 'RIGHT',  defaultAsc = true,  defaultHidden = true, money = true, currencySection = 'table_all_items',
           hint = 'Estimated reagent craft cost if craftable.' },
-        { key = 'profit',         label = 'Craft Profit', width = 80,  minWidth = 60,  grow = 0.45, align = 'RIGHT',  defaultAsc = false, defaultHidden = true,
+        { key = 'profit',         label = 'Craft Profit', width = 80,  minWidth = 60,  grow = 0.45, align = 'RIGHT',  defaultAsc = false, defaultHidden = true, money = true, moneySigned = true, currencySection = 'table_all_items',
           hint = 'Estimated net crafting profit after AH cut (if craftable).' },
         { key = 'requiredSkill',  label = 'Skill',        width = 46,  minWidth = 36,  grow = 0.20, align = 'RIGHT',  defaultAsc = true,  defaultHidden = true,
           hint = 'Minimum profession skill level for gathering or crafting.' },
@@ -9913,7 +9959,9 @@ do
 
     function H.formatCellValues(data, pal)
         local cached = S.cellValueCache[data]
+        local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
         if cached and cached.epoch == S.cellCacheEpoch and cached.pal == pal and cached.metaEpoch == S.metaEpoch
+            and cached.curRev == curRev
             and cached.priceVer == ((ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch) then
             return cached.values
         end
@@ -9924,10 +9972,10 @@ do
         values.listed = (number(data.listed) and data.listed > 0) and tostring(math.floor(data.listed + 0.5)) or '0'
         local gs = text(data.goodShort)
         values.goodScore = gs ~= '' and H.compactRatingBadge(gs) or '-'
-        values.unitAH = number(data.unitAH) and uiCache.moneyNoCopperGold(data.unitAH) or '|cff888888n/a|r'
-        values.vendorSell = number(data.vendorSell) and uiCache.moneyNoCopperGold(data.vendorSell) or '|cff888888n/a|r'
+        values.unitAH = number(data.unitAH) and uiCache.moneyNoCopperGold(data.unitAH, false, 'table_all_items') or '|cff888888n/a|r'
+        values.vendorSell = number(data.vendorSell) and uiCache.moneyNoCopperGold(data.vendorSell, false, 'table_all_items') or '|cff888888n/a|r'
         values.salesPerDay = formatSalesCell(data.salesPerDay, pal)
-        values.turnoverPerDay = number(data.turnoverPerDay) and uiCache.moneyNoCopperGold(data.turnoverPerDay) or '|cff888888n/a|r'
+        values.turnoverPerDay = number(data.turnoverPerDay) and uiCache.moneyNoCopperGold(data.turnoverPerDay, false, 'table_all_items') or '|cff888888n/a|r'
         local dm = type(data.demand) == 'table' and data.demand or nil
         local dmBadge = dm and (dm.shortBadge or dm.badge or dm.heatBadge or dm.label) or ''
         dmBadge = uiCache.normalizeDemandBadge(dm, dmBadge) or ''
@@ -9937,12 +9985,12 @@ do
         local uc = number(data.usedInCount) or 0
         values.usedInCount = uc > 0 and tostring(uc) or '-'
         values.sourceLabel = text(data.sourceLabel) ~= '' and data.sourceLabel or '-'
-        values.marketValue = number(data.marketValue) and uiCache.moneyNoCopperGold(data.marketValue) or '|cff888888n/a|r'
-        values.craftCost = number(data.craftCost) and uiCache.moneyNoCopperGold(data.craftCost) or '-'
+        values.marketValue = number(data.marketValue) and uiCache.moneyNoCopperGold(data.marketValue, false, 'table_all_items') or '|cff888888n/a|r'
+        values.craftCost = number(data.craftCost) and uiCache.moneyNoCopperGold(data.craftCost, false, 'table_all_items') or '-'
         if number(data.profit) then
             local p = data.profit
-            local col = (p > 0 and (pal and pal.hexSuccess or '34c759')) or (p < 0 and (pal and pal.hexDanger or 'ff453a')) or (pal and pal.hexMuted or '8e8e93')
-            values.profit = '|cff' .. col .. uiCache.moneyNoCopperGold(p, true) .. '|r'
+            local pDir = (p > 0 and 1) or (p < 0 and -1) or 0
+            values.profit = uiCache.moneyNoCopperGold(p, true, 'table_all_items', pDir)
         else
             values.profit = '-'
         end
@@ -9952,6 +10000,7 @@ do
             epoch = S.cellCacheEpoch,
             pal = pal,
             metaEpoch = S.metaEpoch,
+            curRev = curRev,
             priceVer = (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch,
             values = values,
         }
@@ -10826,8 +10875,10 @@ do
         if not (t and v) then return end
         S.filteredRows = filtered
         local currentWidth = (S.host and S.host.parent and S.host.parent:GetWidth()) or (v.GetWidth and v:GetWidth()) or 0
-        if currentWidth > 0 and S.boundWidth ~= currentWidth then
+        local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+        if currentWidth > 0 and (S.boundWidth ~= currentWidth or S.boundCurRev ~= curRev) then
             S.boundWidth = currentWidth
+            S.boundCurRev = curRev
             aiProvider.Layout(currentWidth)
             H.styleHeaders()
         end
@@ -10972,10 +11023,10 @@ do
                 if t.scrollBox and t.scrollBox.ForEachFrame then
                     t.scrollBox:ForEachFrame(function(r) if r.cellGroup then existing = existing + 1 end end)
                 end
-                local target = math.max(0, math.min(#filtered, needed) - existing)
+                local target = math.min(#filtered, needed)
                 if #S.prepared < target then
                     local started = clockMS()
-                    for _ = 1, 4 do
+                    for _ = 1, 2 do
                         S.prepared[#S.prepared + 1] = H.prepareCells()
                         if #S.prepared >= target or (clockMS() - started) >= 0.9 then break end
                     end

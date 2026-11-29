@@ -809,6 +809,94 @@ do
 	stubItems[998015] = nil
 end
 
+-- 12. Range-only Arcane Salvager (+20%): variable-range drops get +20%, fixed-1x drops do not
+do
+	check(ns.IsDEOutcomeSalvagerEligible({ minAmount = 1, maxAmount = 2 }) == true, "1-2 range is Salvager-eligible")
+	check(ns.IsDEOutcomeSalvagerEligible({ minAmount = 2, maxAmount = 5 }) == true, "2-5 range is Salvager-eligible")
+	check(ns.IsDEOutcomeSalvagerEligible({ minAmount = 1, maxAmount = 1 }) == false, "fixed 1-1 is NOT Salvager-eligible")
+	check(ns.IsDEOutcomeSalvagerEligible(nil) == false, "nil row is NOT Salvager-eligible")
+
+	-- Fixed-drop Rare Armor ilvl 58 (90003: 99.5% Large Brilliant [1-1], 0.5% Nexus [1-1]) -> NO Salvager bonus
+	local bdFixedRare = ns.GetItemDEBreakdown(90003, nil, false)
+	check(bdFixedRare ~= nil and bdFixedRare.hasSalvagerBonus == false
+		and bdFixedRare.asGrossCopper == bdFixedRare.grossCopper
+		and bdFixedRare.asNetCopper == bdFixedRare.netCopper
+		and bdFixedRare.asMaxNetCopper == bdFixedRare.maxNetCopper
+		and bdFixedRare.outcomes[1].asEligible == false
+		and bdFixedRare.outcomes[1].evAsNetRounded == bdFixedRare.outcomes[1].evNetRounded,
+		"Fixed-drop Rare armor (90003) receives zero Arcane Salvager bonus")
+	check(ns.GetFastDEExpectedValue(4, 3, 58, true, true) == ns.GetFastDEExpectedValue(4, 3, 58, false, true),
+		"GetFastDEExpectedValue gives identical net value with AS ON vs OFF for fixed-drop Rare bracket")
+
+	-- Fixed-drop Rare Armor ilvl 49 (Green Lens bracket: 100% 1x Large Radiant Shard 11178) -> NO Salvager bonus
+	matPrices[11178] = 20000
+	stubItems[90020] = { "Synthetic Green Lens", nil, 3, 49, 44, "Armor", "Cloth", 1, "INVTYPE_HEAD", 1, 500, 4, 1 }
+	stubItems[90021] = { "Synthetic Epic Chest", nil, 4, 58, 53, "Armor", "Cloth", 1, "INVTYPE_CHEST", 1, 800, 4, 1 }
+	ns.InvalidatePriceCache()
+
+	local bdLens = ns.GetItemDEBreakdown(90020, nil, true)
+	check(bdLens ~= nil and bdLens.hasSalvagerBonus == false
+		and bdLens.netCopper == 19000 and bdLens.asNetCopper == 19000 and bdLens.asMaxNetCopper == 19000,
+		"Green Lens bracket (Rare ilvl 49, 100% 1x shard) has hasSalvagerBonus=false and asNet==net==19000")
+	check(ns.GetFastDEExpectedValue(4, 3, 49, true, true) == 19000
+		and ns.GetFastDEExpectedValue(4, 3, 49, false, true) == 19000,
+		"GetFastDEExpectedValue (4:3:49) returns 19000 both with and without AS")
+
+	-- Epic ilvl 58 Armor (100% 1x Nexus Crystal) vs Epic ilvl 62 Weapon (90004, 1-2x Nexus Crystal)
+	local bdEpicFixed = ns.GetItemDEBreakdown(90021, nil, false)
+	check(bdEpicFixed ~= nil and bdEpicFixed.hasSalvagerBonus == false
+		and bdEpicFixed.grossCopper == 100000 and bdEpicFixed.asGrossCopper == 100000,
+		"Epic ilvl 58 Armor (fixed 1x Nexus Crystal) gets zero AS bonus")
+	check(bdEpic.hasSalvagerBonus == true and bdEpic.asGrossCopper == math.floor(166600 * 1.20 + 0.5),
+		"Epic ilvl 62 Weapon (1-2x Nexus Crystal) gets +20% AS bonus")
+
+	-- Mixed item: Weapon ilvl 24 (90011: 75% Essence 1-2 [1.10*900=990], 15% Dust 4-6 [0.75*100=75], 10% Shard 1-1 [0.10*10000=1000])
+	-- Ranged gets +20% ((990+75)*1.20 = 1278), fixed Shard stays 1000 -> total asGross = 2278 vs base 2065
+	matPrices[10978] = 10000
+	ns.InvalidatePriceCache()
+	local bdMixed = ns.GetItemDEBreakdown(90011, nil, false)
+	check(bdMixed ~= nil and bdMixed.hasSalvagerBonus == true
+		and bdMixed.grossCopper == 2065 and bdMixed.asGrossCopper == 2278
+		and bdMixed.asGrossCopper < math.floor(bdMixed.grossCopper * 1.20 + 0.5),
+		string.format("Mixed item applies +20%% only to ranged outcomes (got gross=%s, asGross=%s)",
+			tostring(bdMixed and bdMixed.grossCopper), tostring(bdMixed and bdMixed.asGrossCopper)))
+
+	-- Observation normalization: recording 1x Large Radiant Shard with arcaneSalvager=true must NOT divide 1 by 1.20
+	MerchantMasterDB.deObservations = nil
+	ns.ClearDECache()
+	for _ = 1, 5 do
+		ns.RecordDEObservation(90020, { [11178] = 1 }, { arcaneSalvager = true, source = "helper" })
+	end
+	local stLensObs = ns.GetDEObservationStats(90020)
+	check(stLensObs and stLensObs.mats[11178] and math.abs((stLensObs.mats[11178].avgQty or 0) - 1.0) < 1e-6,
+		"RecordDEObservation keeps fixed 1x drop avgQty=1.0 under AS instead of dividing by 1.20 (got "
+			.. tostring(stLensObs and stLensObs.mats[11178] and stLensObs.mats[11178].avgQty) .. ")")
+
+	-- Tooltip on fixed-drop item annotates (fixed qty)
+	MerchantMasterDB.ttDEArcaneSalvager = true
+	if ns.InvalidateEconTooltipCache then ns.InvalidateEconTooltipCache() end
+	local fixedTipLines = {}
+	local fixedTip = {
+		GetItem = function() return "Synthetic Green Lens", "|Hitem:90020|h[Synthetic Green Lens]|h" end,
+		AddDoubleLine = function(_, l, r) fixedTipLines[#fixedTipLines + 1] = { l, r } end,
+		NumLines = function() return #fixedTipLines end,
+	}
+	check(ns.AppendEconTooltip(fixedTip) == true, "AppendEconTooltip renders fixed-drop tooltip")
+	local sawFixedTag = false
+	for _, pair in ipairs(fixedTipLines) do
+		if pair[1] == "  DE Value (AS +20%)" and tostring(pair[2]):find("(fixed qty)", 1, true) ~= nil then
+			sawFixedTag = true
+			break
+		end
+	end
+	check(sawFixedTag, "DE tooltip on fixed-drop item annotates '(fixed qty)' on AS line")
+
+	matPrices[11178] = nil
+	matPrices[10978] = nil
+	stubItems[90020] = nil
+	stubItems[90021] = nil
+end
+
 -- Clean up learner state & restore stubs
 MerchantMasterDB.deObservations = nil
 MerchantMasterDB.deItemMetaCache = nil

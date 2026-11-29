@@ -623,7 +623,7 @@ function ns.ItemIcon(itemID, defaultIcon)
 	return defaultIcon or QUESTION_ICON
 end
 
-function ns.FormatMoneyCompact(copper, colorizeSign)
+function ns.FormatMoneyCompact(copper, colorizeSign, sectionKey, marketDir)
 	-- Themed golden g / silver s / copper c suffixes whenever the theme is loaded;
 	-- the Blizzard coin-texture path below only serves bare (theme-less) hosts.
 	local theme = ns.Theme
@@ -632,9 +632,9 @@ function ns.FormatMoneyCompact(copper, colorizeSign)
 			return "|cff" .. ((theme.PALETTE and theme.PALETTE.hexMuted) or "777777") .. "—|r"
 		end
 		if theme.FormatMoneyText then -- FormatMoneyParts(...).text without the per-call table
-			return theme.FormatMoneyText(copper, colorizeSign and true or "cost", false)
+			return theme.FormatMoneyText(copper, colorizeSign and true or "cost", false, nil, sectionKey, marketDir)
 		end
-		return theme.FormatMoneyParts(copper, colorizeSign and true or "cost", false).text
+		return theme.FormatMoneyParts(copper, colorizeSign and true or "cost", false, nil, sectionKey, marketDir).text
 	end
 	if copper == nil then
 		return "|cff777777—|r"

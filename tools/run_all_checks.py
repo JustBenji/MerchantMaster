@@ -178,6 +178,7 @@ def main() -> int:
         ("standalone_fallbacks", [LUA, str(TESTS / "test_standalone_fallbacks.lua")], TESTS),
         ("mail_and_logging", [LUA, str(TESTS / "test_mail_and_logging.lua")], TESTS),
         ("console", [LUA, str(TESTS / "test_console.lua")], TESTS),
+        ("currency_display", [LUA, str(TESTS / "test_currency_display.lua")], TESTS),
         ("sounds", [LUA, str(TESTS / "test_sounds.lua")], TESTS),
         ("ui_theme_polish", [LUA, str(TESTS / "test_ui_theme_polish.lua")], TESTS),
         ("ui_graphs_polish", [LUA, str(TESTS / "test_ui_graphs_polish.lua")], TESTS),

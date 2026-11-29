@@ -302,6 +302,10 @@ function TooltipPrefs.FormatMoney(copper, dimmed, signed)
         return dimmed and (DIM_HEX .. "-|r") or "|cff9ea8b8-|r"
     end
     local fmt = TooltipPrefs.Get("ttPriceFormat")
+    if not dimmed and host and host.Theme and type(host.Theme.HasEffectiveCurrencyOverride) == "function"
+        and host.Theme.HasEffectiveCurrencyOverride("tooltips") and type(host.Theme.FormatCurrency) == "function" then
+        return host.Theme.FormatCurrency(copper, { section = "tooltips", signed = signed })
+    end
     if not dimmed and fmt ~= "icons" and host and type(host.FormatMoneyCompact) == "function"
         and host.FormatMoneyCompact ~= origHostFormatMoney then
         local ok, result = pcall(host.FormatMoneyCompact, copper)

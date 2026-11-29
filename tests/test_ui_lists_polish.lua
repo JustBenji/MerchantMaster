@@ -287,10 +287,14 @@ do
 	check(t4:lower():find("|cff" .. okHex, 1, true) ~= nil,
 		"Watchlist standalone item +7D trend (price up) is GREEN (" .. okHex .. "), got " .. tostring(t4))
 
-	-- Thousands commas + omit copper >= 1g in Watchlist dense money columns
-	local mp1 = stripColors(wr1.cellGroup.cellsByKey.unitAH.fs:GetText() or "")
-	check(mp1:find("2,564g", 1, true) ~= nil and mp1:find("34c", 1, true) == nil,
-		"Watchlist unitAH formats commas and omits copper >= 1g, got '" .. mp1 .. "'")
+	-- Watchlist default (market + coin icons + 0g00s00c) formats thousands commas and padded silver/copper with icons
+	local mp1Raw = wr1.cellGroup.cellsByKey.unitAH.fs:GetText() or ""
+	local mp1Fmt = stripColors(mp1Raw)
+		:gsub("|TInterface\\MoneyFrame\\UI%-GoldIcon:[^|]+|t", "g")
+		:gsub("|TInterface\\MoneyFrame\\UI%-SilverIcon:[^|]+|t", "s")
+		:gsub("|TInterface\\MoneyFrame\\UI%-CopperIcon:[^|]+|t", "c")
+	check(mp1Raw:find("UI-GoldIcon", 1, true) ~= nil and mp1Fmt:find("2,564g12s34c", 1, true) ~= nil,
+		"Watchlist default unitAH renders '2,564g12s34c' with coin icons, got '" .. mp1Raw .. "'")
 
 	-- P0 #5 in Watchlist: empty badge clears fs text "" & centers 6px framed strip; badge splits TOP/BOTTOM
 	local wd1 = wr1.cellGroup.cellsByKey.demandSort
@@ -308,6 +312,16 @@ do
 	check((whp2 == "BOTTOMLEFT" or whp2 == "BOTTOM") and (wfp2 == "TOPLEFT" or wfp2 == "TOP"),
 		"Watchlist P0 #5: badge+heatstrip splits TOP label / BOTTOM heatstrip")
 	restoreFakeHeat()
+
+	-- Switching Watchlist section override to text + compact omits copper >= 1g and preserves commas
+	local rowDataCopy = wr1.data
+	Theme.SetCurrencySectionConfig("table_watchlist", { unitStyle = "text", formatMode = "compact" })
+	wt.setRows({ rowDataCopy })
+	local wr1Text = findBoundRow(wt, "recipe:99001")
+	local mp1Compact = stripColors(wr1Text.cellGroup.cellsByKey.unitAH.fs:GetText() or "")
+	check(mp1Compact:find("2,564g", 1, true) ~= nil and mp1Compact:find("12s", 1, true) ~= nil and mp1Compact:find("34c", 1, true) == nil,
+		"Watchlist text+compact override formats commas and omits copper >= 1g, got '" .. mp1Compact .. "'")
+	Theme.ClearCurrencySectionOverride("table_watchlist")
 end
 
 ---------------------------------------------------------------------------------------------------

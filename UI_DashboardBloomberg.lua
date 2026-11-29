@@ -134,10 +134,15 @@ function H.formatThousandsInt(n)
     return (rounded < 0) and ("-" .. out) or out
 end
 
-function H.formatCopper(copper, signed)
+function H.formatCopper(copper, signed, marketDir)
+    local T = ns.Theme
+    if T and type(T.HasEffectiveCurrencyOverride) == "function" and T.HasEffectiveCurrencyOverride("overview_goblintv")
+        and type(T.FormatCurrency) == "function" then
+        return T.FormatCurrency(copper, { section = "overview_goblintv", signed = signed, marketDir = marketDir })
+    end
     local Brief = ns.DashboardBrief
     if Brief and type(Brief.FormatCopper) == "function" then
-        return Brief.FormatCopper(copper, signed)
+        return Brief.FormatCopper(copper, signed, "overview_goblintv", marketDir)
     end
     local v = H.safeNum(copper, 0) or 0
     local neg = v < 0
@@ -2955,13 +2960,14 @@ function Render.renderSpotlight(ctx)
     local price = H.safeNum(st.primaryPrice, H.safeNum(st.ahPrice, 0)) or 0
     local dCop = H.safeNum(st.deltaCopper, 0) or 0
     local dPct = H.safeNum(st.deltaPct, 0) or 0
-    sp.priceFs:SetText(H.formatCopper(price, false))
+    local mDir = (dCop > 0 and 1) or (dCop < 0 and -1) or (dPct > 0 and 1) or (dPct < 0 and -1) or 0
+    sp.priceFs:SetText(H.formatCopper(price, false, mDir))
     H.setTextColor(sp.priceFs, pal.text)
 
     local dCol = H.deltaColor(dPct ~= 0 and dPct or dCop, pal, "textSecondary")
     sp.deltaFs:SetText(H.formatPct(dPct))
     H.setTextColor(sp.deltaFs, dCol)
-    sp.deltaSubFs:SetText(H.formatCopper(dCop, true))
+    sp.deltaSubFs:SetText(H.formatCopper(dCop, true, mDir))
     H.setTextColor(sp.deltaSubFs, dCol)
 
     local vol = floor(H.safeNum(st.vol, H.safeNum(st.listedQty, 0)) or 0)
@@ -3305,10 +3311,11 @@ function Render.bindRailTile(ctx, i, offset, bw, tileH, vis, pal)
         local dCop = H.safeNum(st.deltaCopper, 0) or 0
         local dPct = H.safeNum(st.deltaPct, 0) or 0
         local dCol = H.deltaColor(dPct ~= 0 and dPct or dCop, pal, "textSecondary")
+        local mDir = (dCop > 0 and 1) or (dCop < 0 and -1) or (dPct > 0 and 1) or (dPct < 0 and -1) or 0
 
-        tile.priceFs:SetText(H.formatCopper(price, false))
+        tile.priceFs:SetText(H.formatCopper(price, false, mDir))
         H.setTextColor(tile.priceFs, pal.text)
-        tile.chgFs:SetText(H.formatCopper(dCop, true))
+        tile.chgFs:SetText(H.formatCopper(dCop, true, mDir))
         H.setTextColor(tile.chgFs, dCol)
         tile.pctFs:SetText(H.formatPct(dPct))
         H.setTextColor(tile.pctFs, dCol)

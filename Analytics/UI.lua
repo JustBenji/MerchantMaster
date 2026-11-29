@@ -170,15 +170,16 @@ local function groupThousands(n)
     return formatted
 end
 
-local function formatMoneyApple(v, signed)
+local function formatMoneyApple(v, signed, sectionKey, marketDir)
     local pal = getPalette()
     if not readable(v) then return "-" end
     local copper = tonumber(v) or 0
     local h = H()
+    local sec = sectionKey or "overview_portfolio"
     if h and h.Theme and h.Theme.FormatMoneyFable then
-        return h.Theme.FormatMoneyFable(copper, signed)
+        return h.Theme.FormatMoneyFable(copper, signed, { section = sec, marketDir = marketDir })
     elseif h and h.Theme and h.Theme.FormatMoneyParts then
-        local parts = h.Theme.FormatMoneyParts(copper, signed, true)
+        local parts = h.Theme.FormatMoneyParts(copper, signed, true, nil, sec, marketDir)
         if type(parts) == "table" and parts.text then return parts.text end
     end
     local n = math.floor(copper + 0.5)
@@ -239,7 +240,7 @@ local PORTFOLIO_VIEWS = { { key = "breakdown", label = "View: Wealth Breakdown" 
 local function db() return _G.MerchantMasterDB or {} end
 local function ledger() return _G.MerchantMasterLedgerDB or {} end
 local function app() return H() and H().app end
-local function money(v, signed) return formatMoneyApple(v, signed) end
+local function money(v, signed, sectionKey, marketDir) return formatMoneyApple(v, signed, sectionKey, marketDir) end
 local function num(v) return groupThousands(math.floor((tonumber(v) or 0) + 0.5)) end
 local function decimal(v) return v ~= nil and string.format("%.2f", v) or "-" end
 local function percent(v) return v ~= nil and string.format("%.1f%%", v * 100) or "-" end
@@ -311,17 +312,21 @@ local function item(row, field)
     local text = row[field or "name"] or row.itemName or (row.itemID and ("Item " .. row.itemID)) or "-"
     return formatItemDisplay(row.itemID, text, row.icon or row.itemIcon, row.quality)
 end
-local function mfield(key, signed)
-    return function(row) return money(row[key], signed) end
+local function mfield(key, signed, sectionKey)
+    local sec = sectionKey or "table_analytics"
+    return function(row) return money(row[key], signed, sec) end
 end
-local function pricefield(key, signed)
-    return function(row) return row[key] ~= nil and money(row[key], signed) or "-" end
+local function pricefield(key, signed, sectionKey)
+    local sec = sectionKey or "table_analytics"
+    return function(row) return row[key] ~= nil and money(row[key], signed, sec) or "-" end
 end
 local function column(key, title, width, align, render)
     local coin={profit=true,unit=true,total=true,avgBuy=true,avgSell=true,avgCost=true,gold=true,bags=true,bank=true,mail=true,gear=true,listed=true,
         unitValue=true,totalValue=true,grossCost=true,refunds=true,pendingRefund=true,netCost=true,costPerRep=true,investCost=true,realizedProfit=true,netPayback=true,perRep=true,
         curBasis=true,avgProfit=true,market=true,craftCost=true}
-    return { key = key, label = title, width = width, minWidth = coin[key] and math.max(90,width) or width, align = coin[key] and "RIGHT" or (align or "RIGHT"), defaultAsc = false, render = render }
+    local isCoin = coin[key] == true
+    local signedCoin = isCoin and (key == "profit" or key == "realizedProfit" or key == "avgProfit" or key == "netPayback") or nil
+    return { key = key, label = title, width = width, minWidth = isCoin and math.max(90,width) or width, align = isCoin and "RIGHT" or (align or "RIGHT"), money = isCoin or nil, moneySigned = signedCoin, currencySection = isCoin and "table_analytics" or nil, defaultAsc = false, render = render }
 end
 local function slowing(r)
     local pal = getPalette()
@@ -365,20 +370,20 @@ local function renderLedgerTotal(r)
     local pal = getPalette()
     if r.type == "DISENCHANT_BROKEN" then
         local cost = tonumber(r.cogs) or tonumber(r.extra and r.extra.deSrcCost) or 0
-        return "|cff" .. pal.hexMuted .. "Cost|r " .. money(cost, false)
+        return "|cff" .. pal.hexMuted .. "Cost|r " .. money(cost, false, "table_analytics")
     elseif r.type == "DISENCHANT_RECEIVE" then
         local basis = (r.extra and r.extra.allocBasis ~= nil) and tonumber(r.extra.allocBasis) or 0
-        return "|cff" .. pal.hexMuted .. "Cost|r " .. money(basis, false)
+        return "|cff" .. pal.hexMuted .. "Cost|r " .. money(basis, false, "table_analytics")
     elseif r.type == "MAIL_ITEM" then
         local mailCogs = tonumber(r.cogs) or 0
         if mailCogs > 0 then
-            return "|cff" .. pal.hexMuted .. "Cost|r " .. money(mailCogs, false)
+            return "|cff" .. pal.hexMuted .. "Cost|r " .. money(mailCogs, false, "table_analytics")
         end
         return "|cff" .. pal.hexMuted .. "Custody|r"
     elseif r.type == "CRAFT" and r.extra and r.extra.serviceGroup and r.extra.serviceGroup ~= "" then
-        return "|cff" .. pal.hexMuted .. "Cost|r " .. money(r.cogs or 0, false)
+        return "|cff" .. pal.hexMuted .. "Cost|r " .. money(r.cogs or 0, false, "table_analytics")
     end
-    return money(r.total, true)
+    return money(r.total, true, "table_analytics")
 end
 
 local function renderLedgerWhere(r)
@@ -420,7 +425,7 @@ local ITEM_COLS = {
     column("saleRate", "Sale Rate", 66, nil, function(r) return percent(r.saleRate) end),
     column("expSinceSale", "Exp/Sale", 60), column("avgCost", "Avg Cost", 75, nil, function(r)
         local pal = getPalette()
-        return money(r.avgCost or ((r.sold or 0) > 0 and (r.cogs or 0) / r.sold or 0)) .. (r.est and (" |cff" .. pal.hexOrange .. "(est.)|r") or "")
+        return money(r.avgCost or ((r.sold or 0) > 0 and (r.cogs or 0) / r.sold or 0), false, "table_analytics") .. (r.est and (" |cff" .. pal.hexOrange .. "(est.)|r") or "")
     end),
     column("slowRatio", "Slowing", 72, "CENTER", slowing), column("relists", "Relists", 55),
 }
@@ -442,15 +447,15 @@ local WEALTH_COLS = {
     end),
     column("basis", "Source / Basis", 156, "LEFT", function(r) return r.basis or "-" end),
     column("qty", "Qty", 74, "RIGHT", function(r) return r.qty ~= nil and num(r.qty) or "-" end),
-    column("unit", "Unit Value", 140, "RIGHT", function(r) return r.unit ~= nil and money(r.unit) or "-" end),
-    column("total", "Total Value", 168, "RIGHT", mfield("total")),
+    column("unit", "Unit Value", 140, "RIGHT", function(r) return r.unit ~= nil and money(r.unit, false, "overview_portfolio") or "-" end),
+    column("total", "Total Value", 168, "RIGHT", mfield("total", false, "overview_portfolio")),
 }
 local PORTFOLIO_COLS = {
     column("char", "Character", 142, "LEFT", function(r) return r.charShort or r.char end),
-    column("gold", "Gold", 98, nil, mfield("gold")), column("bags", "Bags", 86, nil, mfield("bags")),
-    column("bank", "Bank", 86, nil, mfield("bank")), column("mail", "Mail", 86, nil, mfield("mail")),
-    column("gear", "Gear", 86, nil, mfield("gear")), column("listed", "Listed on AH", 102, nil, mfield("listed")),
-    column("total", "Total Wealth", 118, nil, mfield("total")), column("lastDay", "Last Seen", 76, nil, function(r) return r.lastDay or "-" end),
+    column("gold", "Gold", 98, nil, mfield("gold", false, "overview_portfolio")), column("bags", "Bags", 86, nil, mfield("bags", false, "overview_portfolio")),
+    column("bank", "Bank", 86, nil, mfield("bank", false, "overview_portfolio")), column("mail", "Mail", 86, nil, mfield("mail", false, "overview_portfolio")),
+    column("gear", "Gear", 86, nil, mfield("gear", false, "overview_portfolio")), column("listed", "Listed on AH", 102, nil, mfield("listed", false, "overview_portfolio")),
+    column("total", "Total Wealth", 118, nil, mfield("total", false, "overview_portfolio")), column("lastDay", "Last Seen", 76, nil, function(r) return r.lastDay or "-" end),
 }
 local INVENTORY_COLS = {
     column("name", "Item", 220, "LEFT", item), column("bags", "Bags", 62), column("bank", "Bank", 62),
@@ -470,15 +475,15 @@ local PUSH_COLS = {
     column("startedAt", "Standing Push", 168, "LEFT", function(r)
         return tostring(r.fromStanding or "-") .. " -> " .. tostring(r.toStanding or "-") .. (r.active and " (active)" or "")
     end), column("writsDone", "Writs", 58), column("grossCost", "Gross Cost", 104, nil, mfield("grossCost")),
-    column("refunds", "Quest + Pouch", 116, nil, function(r) return money((r.questCash or 0) + (r.pouchRefund or 0)) end),
+    column("refunds", "Quest + Pouch", 116, nil, function(r) return money((r.questCash or 0) + (r.pouchRefund or 0), false, "table_analytics") end),
     column("pendingRefund", "Pending Pouch", 104, nil, mfield("pendingRefund")), column("netCost", "Net Cost", 104, nil, mfield("netCost")),
     column("repGained", "Rep Gained", 84), column("costPerRep", "Net / Rep", 96, nil, mfield("costPerRep")),
 }
 local RECIPE_COLS = {
     column("recipeName", "Recipe", 214, "LEFT", function(r) return item(r, "recipeName") end),
     column("source", "Source", 96, "LEFT"), column("investCost", "Invest Cost", 108, nil, function(r)
-        if (r.favorSpent or 0)>0 then return tostring(r.favorSpent).." Favor"..((r.copperSpent or 0)>0 and (" + "..money(r.copperSpent)) or "") end
-        return money(r.investCost)
+        if (r.favorSpent or 0)>0 then return tostring(r.favorSpent).." Favor"..((r.copperSpent or 0)>0 and (" + "..money(r.copperSpent, false, "table_analytics")) or "") end
+        return money(r.investCost, false, "table_analytics")
     end),
     column("outputName", "Crafted Output", 190, "LEFT"), column("unitsSold", "Sold", 60),
     column("realizedProfit", "Realized Profit", 112, nil, mfield("realizedProfit", true)),
@@ -8326,12 +8331,13 @@ do
 
             local asActive = (db().disenchantCrafterArcaneSalvager == true)
             local baseNetDE = hasNet and (deBD.netCopper or deBD.grossCopper or (deRow and deRow.avgDE)) or nil
-            local asDE = hasNet and (deBD.asNetCopper or (baseNetDE and math.floor(baseNetDE * 1.20 + 0.5))) or nil
+            local asEligibleDE = (deBD.hasSalvagerBonus ~= false)
+            local asDE = hasNet and (deBD.asNetCopper or (baseNetDE and (asEligibleDE and math.floor(baseNetDE * 1.20 + 0.5) or baseNetDE))) or nil
             local netDE = (asActive and asDE) or baseNetDE
-            local baseMinDE = hasNet and (deBD.minNetCopper or deBD.minGrossCopper or (deRow and deRow.minDE) or baseNetDE) or nil
+            local minDE = hasNet and (deBD.minNetCopper or deBD.minGrossCopper or (deRow and deRow.minDE) or baseNetDE) or nil
             local baseMaxDE = hasNet and (deBD.maxNetCopper or deBD.maxGrossCopper or (deRow and deRow.maxDE) or baseNetDE) or nil
-            local minDE = (asActive and baseMinDE) and math.floor(baseMinDE * 1.20 + 0.5) or baseMinDE
-            local maxDE = (asActive and baseMaxDE) and math.floor(baseMaxDE * 1.20 + 0.5) or baseMaxDE
+            local asMaxDE = hasNet and (deBD.asMaxNetCopper or (baseMaxDE and (asEligibleDE and math.floor(baseMaxDE * 1.20 + 0.5) or baseMaxDE))) or nil
+            local maxDE = (asActive and asMaxDE) or baseMaxDE
             local craftC = (deRow and tonumber(deRow.craftCost)) or (kind == "recipe" and tonumber(r.craftCost)) or (kind == "recipe" and qlData and qlData.cost and tonumber(qlData.cost.last)) or nil
             local deProfit = (craftC and netDE) and (netDE - craftC) or (deRow and tonumber(deRow.avgProfit)) or nil
             local deMargin = (deProfit and craftC and craftC > 0) and (deProfit / craftC * 100) or (deRow and tonumber(deRow.marginPct)) or nil
@@ -8354,6 +8360,14 @@ do
             local learnedSuffix = (deBD.learnedCasts and deBD.learnedCasts > 0)
                 and ("  ·  Learned: " .. tostring(deBD.learnedCasts) .. " casts")
                 or ""
+            local asSuffix
+            if not asEligibleDE then
+                asSuffix = "  ·  AS (Fixed qty - no bonus)"
+            else
+                asSuffix = asActive
+                    and (baseNetDE and ("  ·  AS (+20% Active; Base " .. daMoney(baseNetDE, false) .. ")") or "  ·  AS (+20% Active)")
+                    or (asDE and ("  ·  AS (+20%) " .. daMoney(asDE, false)) or "")
+            end
             if not hasNet then
                 de.summaryFs:SetText("DE EV Unpriced  ·  Outcomes shown below (awaiting tracked material prices)" .. learnedSuffix)
             elseif craftC ~= nil and deProfit ~= nil then
@@ -8362,17 +8376,11 @@ do
                     local capCrafts = (deRow.profitableCrafts == math.huge) and "Inf" or (daNum(deRow.profitableCrafts) .. "x")
                     capSuffix = string.format("  ·  Optimal %s (%s)", capCrafts, daMoney(deRow.totalProfitCap, true))
                 end
-                local asSuffix = asActive
-                    and (baseNetDE and ("  ·  AS (+20% Active; Base " .. daMoney(baseNetDE, false) .. ")") or "  ·  AS (+20% Active)")
-                    or (asDE and ("  ·  AS (+20%) " .. daMoney(asDE, false)) or "")
                 de.summaryFs:SetText(string.format("Craft %s  ·  DE EV %s (%s%s)%s  ·  Roll %s .. %s%s%s",
                     daMoney(craftC, false), daMoney(netDE, false), daMoney(deProfit, true),
                     deMargin and (" · " .. daPct(deMargin, false)) or "",
                     asSuffix, daMoney(minDE, false), daMoney(maxDE, false), capSuffix, learnedSuffix))
             else
-                local asSuffix = asActive
-                    and (baseNetDE and ("  ·  AS (+20% Active; Base " .. daMoney(baseNetDE, false) .. ")") or "  ·  AS (+20% Active)")
-                    or (asDE and ("  ·  AS (+20%) " .. daMoney(asDE, false)) or "")
                 de.summaryFs:SetText(string.format("DE EV %s (%s)%s  ·  Min Roll %s  ·  Max Roll %s%s",
                     daMoney(netDE, false), applyAHCut and "net 5% AH" or "gross",
                     asSuffix, daMoney(minDE, false), daMoney(maxDE, false), learnedSuffix))

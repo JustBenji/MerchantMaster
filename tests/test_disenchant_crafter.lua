@@ -527,9 +527,11 @@ do
 	topDeBtn:Click("LeftButton")
 	local dst = DH.GetState()
 	local deActionBtn = dst.frame and dst.frame.deBtn
-	check(dst.shown == true and dst.itemCount == 2 and dst.selectedCount == 0 and dst.macrotext == "",
-		string.format("Clicking topDisenchantBtn opens Disenchant Helper with 2 eligible items, 0 pre-selected (got count=%s, sel=%s)",
-			tostring(dst.itemCount), tostring(dst.selectedCount)))
+	check(dst.shown == true and dst.itemCount == 2 and dst.selectedCount == 0
+		and dst.actionType == nil and dst.spell == nil and dst.targetBag == nil and dst.targetSlot == nil
+		and dst.macrotext == "",
+		string.format("Clicking topDisenchantBtn opens Disenchant Helper with 2 eligible items, 0 pre-selected (got count=%s, sel=%s, type=%s)",
+			tostring(dst.itemCount), tostring(dst.selectedCount), tostring(dst.actionType)))
 
 	local capturedClicks = {}
 	local origRegClicks = deActionBtn.RegisterForClicks
@@ -552,43 +554,169 @@ do
 	dst = DH.GetState()
 	check(dst.selectedCount == 2 and dst.totalEstCopper == (1710 + 6698),
 		"SelectByQuality(2) selects 2 items (totalEstCopper=" .. tostring(dst.totalEstCopper) .. ")")
-	check(dst.macrotext == "/cast Disenchant;\n/use 0 1"
-		and deActionBtn:GetAttribute("*type1") == "macro"
-		and deActionBtn:GetAttribute("type") == "macro"
-		and deActionBtn:GetAttribute("*macrotext1") == "/cast Disenchant;\n/use 0 1",
-		"Secure DISENCHANT button sets *type1/type=macro and *macrotext1/macrotext for bag 0 slot 1: " .. tostring(dst.macrotext))
+	check(dst.actionType == "spell" and dst.spell == "Disenchant"
+		and dst.targetBag == 0 and dst.targetSlot == 1 and dst.macrotext == ""
+		and deActionBtn:GetAttribute("*type1") == "spell"
+		and deActionBtn:GetAttribute("type") == "spell"
+		and deActionBtn:GetAttribute("*spell1") == "Disenchant"
+		and deActionBtn:GetAttribute("spell") == "Disenchant"
+		and deActionBtn:GetAttribute("*target-bag1") == 0
+		and deActionBtn:GetAttribute("target-bag") == 0
+		and deActionBtn:GetAttribute("*target-slot1") == 1
+		and deActionBtn:GetAttribute("target-slot") == 1
+		and deActionBtn:GetAttribute("*macrotext1") == nil
+		and deActionBtn:GetAttribute("macrotext") == nil,
+		"Secure DISENCHANT button sets native *type1/type=spell, spell=Disenchant, target-bag=0, target-slot=1 and clears macrotext")
 
-	-- PreClick refreshes localized spell macrotext right before SecureActionButton_OnClick runs
+	-- PreClick refreshes localized spell attribute right before SecureActionButton_OnClick runs
 	_G.C_Spell = { GetSpellName = function(id) return id == 13262 and "Entzaubern" or nil end }
 	local preClickFn = deActionBtn.GetScript and deActionBtn:GetScript("PreClick")
 	check(type(preClickFn) == "function", "Secure DISENCHANT button exposes PreClick script")
 	if preClickFn then preClickFn(deActionBtn, "LeftButton", true) end
-	check(deActionBtn:GetAttribute("*macrotext1") == "/cast Entzaubern;\n/use 0 1"
-		and deActionBtn:GetAttribute("macrotext") == "/cast Entzaubern;\n/use 0 1",
-		"PreClick refreshes localized *macrotext1 & macrotext ('/cast Entzaubern;\\n/use 0 1'), got: "
-			.. tostring(deActionBtn:GetAttribute("*macrotext1")))
+	check(deActionBtn:GetAttribute("*type1") == "spell"
+		and deActionBtn:GetAttribute("*spell1") == "Entzaubern"
+		and deActionBtn:GetAttribute("spell") == "Entzaubern"
+		and deActionBtn:GetAttribute("*target-bag1") == 0
+		and deActionBtn:GetAttribute("*target-slot1") == 1
+		and deActionBtn:GetAttribute("*macrotext1") == nil
+		and deActionBtn:GetAttribute("macrotext") == nil,
+		"PreClick refreshes localized *spell1/spell ('Entzaubern') on target-bag=0, target-slot=1 with no macrotext, got: "
+			.. tostring(deActionBtn:GetAttribute("*spell1")))
 	_G.C_Spell = origCSpell
 
+	-- Spam-click safety: active cast, locked bag slot, loot window, targeting cursor, or post-cast bag-update delay disarms deBtn safely
+	do
+		local origUnitCast = _G.UnitCastingInfo
+		local origUnitChan = _G.UnitChannelInfo
+		local origNumLoot = _G.GetNumLootItems
+		local origTargeting = _G.SpellIsTargeting
+		local origGetTime = _G.GetTime
+
+		local mockCast, mockChan, mockLoot, mockTargeting, mockTime = nil, nil, 0, false, 100
+		_G.UnitCastingInfo = function(u) return (u == "player") and mockCast or nil end
+		_G.UnitChannelInfo = function(u) return (u == "player") and mockChan or nil end
+		_G.GetNumLootItems = function() return mockLoot end
+		_G.SpellIsTargeting = function() return mockTargeting end
+		_G.GetTime = function() return mockTime end
+
+		local evWin
+		for _, fr in ipairs(frames) do
+			if fr._parent == dst.frame and fr._events and fr._events["UNIT_SPELLCAST_SUCCEEDED"] then
+				evWin = fr
+				break
+			end
+		end
+		check(evWin ~= nil and evWin._events["LOOT_CLOSED"] and evWin._events["ITEM_LOCK_CHANGED"],
+			"Disenchant Helper window event frame registers cast, loot, and item lock events")
+
+		local function assertDisarmed(expectedBtnLabel, contextMsg)
+			check(deActionBtn:GetAttribute("type") == nil
+				and deActionBtn:GetAttribute("*type1") == nil
+				and deActionBtn:GetAttribute("spell") == nil
+				and deActionBtn:GetAttribute("*spell1") == nil
+				and deActionBtn:GetAttribute("target-bag") == nil
+				and deActionBtn:GetAttribute("*target-bag1") == nil
+				and deActionBtn:GetAttribute("target-slot") == nil
+				and deActionBtn:GetAttribute("*target-slot1") == nil
+				and deActionBtn:GetAttribute("macrotext") == nil
+				and deActionBtn:GetAttribute("*macrotext1") == nil,
+				contextMsg .. " clears all secure spell/target/macro attributes")
+			if expectedBtnLabel then
+				check(deActionBtn.label:GetText() == expectedBtnLabel,
+					contextMsg .. " shows label '" .. expectedBtnLabel .. "', got: " .. tostring(deActionBtn.label:GetText()))
+			end
+		end
+
+		local function assertArmed(expBag, expSlot, contextMsg)
+			check(deActionBtn:GetAttribute("type") == "spell"
+				and deActionBtn:GetAttribute("*type1") == "spell"
+				and deActionBtn:GetAttribute("spell") == "Disenchant"
+				and deActionBtn:GetAttribute("target-bag") == expBag
+				and deActionBtn:GetAttribute("target-slot") == expSlot
+				and deActionBtn:GetAttribute("macrotext") == nil,
+				contextMsg .. " re-arms secure spell on bag " .. tostring(expBag) .. " slot " .. tostring(expSlot))
+		end
+
+		-- Active cast
+		mockCast = "Disenchant"
+		preClickFn(deActionBtn, "LeftButton", true)
+		check(deActionBtn:GetAttribute("type") == nil and deActionBtn:GetAttribute("macrotext") == nil,
+			"PreClick disarms secure attributes while UnitCastingInfo returns Disenchant")
+		DH.ScanBags()
+		assertDisarmed("DISENCHANTING...", "During active Disenchant cast")
+		mockCast = nil
+		preClickFn(deActionBtn, "LeftButton", true)
+		assertArmed(0, 1, "After active cast clears")
+
+		-- Locked bag slot
+		bagContents[1].isLocked = true
+		preClickFn(deActionBtn, "LeftButton", true)
+		check(deActionBtn:GetAttribute("type") == nil, "PreClick disarms when active bag slot is locked")
+		DH.ScanBags()
+		assertDisarmed("WAITING...", "During locked bag slot")
+		bagContents[1].isLocked = false
+		DH.ScanBags()
+		assertArmed(0, 1, "After bag slot unlocks")
+
+		-- Open loot window
+		mockLoot = 1
+		preClickFn(deActionBtn, "LeftButton", true)
+		check(deActionBtn:GetAttribute("type") == nil, "PreClick disarms while loot window has items")
+		evWin:GetScript("OnEvent")(evWin, "LOOT_OPENED")
+		assertDisarmed("LOOTING...", "During open loot window")
+		mockLoot = 0
+		evWin:GetScript("OnEvent")(evWin, "LOOT_CLOSED")
+		assertArmed(0, 1, "After loot closes with item still eligible")
+
+		-- Targeting cursor
+		mockTargeting = true
+		DH.ScanBags()
+		assertDisarmed("FINISH TARGETING", "During active spell targeting cursor")
+		mockTargeting = false
+		preClickFn(deActionBtn, "LeftButton", true)
+		assertArmed(0, 1, "After targeting cursor clears")
+
+		-- UNIT_SPELLCAST_SUCCEEDED before BAG_UPDATE_DELAYED removes item
+		evWin:GetScript("OnEvent")(evWin, "UNIT_SPELLCAST_SUCCEEDED", "player", "cast1", 13262)
+		assertDisarmed("WAITING...", "Immediately after UNIT_SPELLCAST_SUCCEEDED before bag update")
+		preClickFn(deActionBtn, "LeftButton", true)
+		check(deActionBtn:GetAttribute("type") == nil,
+			"PreClick keeps deBtn disarmed inside post-cast bag-update grace window")
+		evWin:GetScript("OnEvent")(evWin, "BAG_UPDATE_DELAYED")
+		assertArmed(0, 1, "After BAG_UPDATE_DELAYED clears pending window")
+
+		_G.UnitCastingInfo = origUnitCast
+		_G.UnitChannelInfo = origUnitChan
+		_G.GetNumLootItems = origNumLoot
+		_G.SpellIsTargeting = origTargeting
+		_G.GetTime = origGetTime
+	end
+
+-- Mix of ranged (Armor 1710 -> 2052) + mixed ranged/fixed (Astral Weapon: 5500+750 ranged * 1.2 + 800 fixed Shard = 8300 gross -> 7885 net)
 	DH.SetArcaneSalvager(true)
 	dst = DH.GetState()
-	local expAS = math.floor(1710 * 1.20 + 0.5) + math.floor(6698 * 1.20 + 0.5)
+	local expAS = math.floor(1710 * 1.20 + 0.5) + math.floor((5500 * 1.20 + 750 * 1.20 + 800) * 0.95 + 0.5)
 	check(dst.arcaneSalvager == true and dst.totalEstCopper == expAS,
-		"AS +20% toggle scales Disenchant Helper totalEstCopper to " .. tostring(expAS) .. ", got " .. tostring(dst.totalEstCopper))
+		"AS +20% toggle scales ranged DE drops only (totalEstCopper=" .. tostring(expAS) .. "), got " .. tostring(dst.totalEstCopper))
 	DH.SetArcaneSalvager(false)
 
 	DH.SkipCurrent()
 	dst = DH.GetState()
-	check(dst.selectedCount == 1 and dst.macrotext == "/cast Disenchant;\n/use 0 2"
-		and deActionBtn:GetAttribute("*macrotext1") == "/cast Disenchant;\n/use 0 2",
-		"SkipCurrent advances Secure button macrotext & *macrotext1 to bag 0 slot 2: " .. tostring(dst.macrotext))
+	check(dst.selectedCount == 1 and dst.actionType == "spell" and dst.spell == "Disenchant"
+		and dst.targetBag == 0 and dst.targetSlot == 2 and dst.macrotext == ""
+		and deActionBtn:GetAttribute("*target-bag1") == 0
+		and deActionBtn:GetAttribute("*target-slot1") == 2
+		and deActionBtn:GetAttribute("*macrotext1") == nil,
+		"SkipCurrent advances Secure spell target to bag 0 slot 2 with no macrotext")
 
-	-- Disenchanting slot 2 removes it from bags and ScanBags clears active macrotext
+	-- Disenchanting slot 2 removes it from bags and ScanBags clears active spell attributes
 	bagContents[2] = nil
 	DH.ScanBags()
 	dst = DH.GetState()
-	check(dst.itemCount == 1 and dst.selectedCount == 0 and dst.macrotext == ""
-		and deActionBtn:GetAttribute("*macrotext1") == "",
-		"Removing disenchanted bag slot updates checklist and resets macrotext/*macrotext1 cleanly")
+	check(dst.itemCount == 1 and dst.selectedCount == 0
+		and dst.actionType == nil and dst.spell == nil and dst.targetBag == nil and dst.targetSlot == nil
+		and deActionBtn:GetAttribute("*macrotext1") == nil and deActionBtn:GetAttribute("type") == nil,
+		"Removing disenchanted bag slot updates checklist and resets secure spell attributes cleanly")
 
 	-- Window alignment (spotCard anchored above footer), full random-enchant suffix name & >7 item scrolling
 	local helperF = dst.frame
@@ -1127,7 +1255,7 @@ do
 		local dp = tbl and tbl.scrollBox and tbl.scrollBox._dp
 		local rows = dp and dp.GetCollection and dp:GetCollection() or {}
 		for _, r in ipairs(rows) do
-			if r and r.deEligible == true and type(r.avgDE) == "number" and r.avgDE > 0 and type(r.avgDEAS) == "number" then
+			if r and r.deEligible == true and r.hasSalvagerBonus == true and type(r.avgDE) == "number" and r.avgDE > 0 and type(r.avgDEAS) == "number" then
 				return r
 			end
 		end
@@ -1149,6 +1277,29 @@ do
 	check(MerchantMasterDB.disenchantCrafterArcaneSalvager == false
 		and postOffRow ~= nil and postOffRow.arcaneSalvager == false and postOffRow.avgDE < postOffRow.avgDEAS,
 		"Right-clicking Salvager pill reverts bound table row back to baseline avgDE < avgDEAS")
+
+	-- Fixed-drop Rare armor craft (Green Lens ilvl 49, 100% 1x Large Radiant Shard 11178) ignores AS +20%
+	stubItemInfo[997107] = { "Synthetic Green Lens", nil, 3, 49, 44, "Armor", "Cloth", 1, "INVTYPE_HEAD", 133015, 500, 4, 1 }
+	setAHItem(11178, 20000, 20000, 50, { { price = 20000, qty = 50 } })
+	ns.InvalidatePriceCache()
+	local recLensFixed = {
+		spellID = 997509,
+		outputItemID = 997107,
+		name = "Synthetic Green Lens",
+		prof = "engineering",
+		skill = 245,
+		numMade = 1,
+		reagents = { { REAG_BOLT, 1 } },
+	}
+	local rowLensOff = DC.EvaluateRecipe(recLensFixed, ctxCutOn, legacyBase, {})
+	local rowLensOn = DC.EvaluateRecipe(recLensFixed, ctxASOn, legacyBase, {})
+	check(rowLensOff ~= nil and rowLensOff.hasSalvagerBonus == false and rowLensOff.avgDE == 19000 and rowLensOff.avgDEAS == 19000,
+		"Fixed-drop Rare craft has hasSalvagerBonus=false and avgDE==avgDEAS==19000")
+	check(rowLensOn ~= nil and rowLensOn.avgDE == 19000 and rowLensOn.maxDE == 19000,
+		"arcaneSalvager=true leaves fixed-drop Rare craft avgDE and maxDE unchanged at 19000")
+	stubItemInfo[997107] = nil
+	clearAHItem(11178)
+	ns.InvalidatePriceCache()
 
 	-- 7C. vendor_crafter parity (resetCurrentViewFilters + returnFromDeepAnalysis) & DeepAnalysis AS consistency
 	app.resetCurrentViewFilters()
@@ -1394,8 +1545,9 @@ do
 		local stPre = DH.GetState()
 		check(stPre.itemCount == 1 and stPre.selectedCount == 1,
 			"hasSecret guard skips secret bag slot without error and keeps 1 real item (got " .. tostring(stPre.itemCount) .. ")")
-		check(stPre.macrotext == "/cast Disenchant;\n/use 0 1",
-			"hasSecret guard falls back to 'Disenchant' when GetSpellName returns secret value: " .. tostring(stPre.macrotext))
+		check(stPre.actionType == "spell" and stPre.spell == "Disenchant"
+			and stPre.targetBag == 0 and stPre.targetSlot == 1 and stPre.macrotext == "",
+			"hasSecret guard falls back to 'Disenchant' spell target on bag 0 slot 1 with no macrotext, got spell=" .. tostring(stPre.spell))
 
 		local deActionBtn = stPre.frame.deBtn
 		local setEnabledCalls = 0
@@ -2039,6 +2191,568 @@ do
 		DH.Hide()
 		ns.Window.ClearSavedPosition(nil)
 	end
+
+	-- 8H. Enchantment Helper Button Beside Enchant (Forever ProfessionsFrame & Classic CraftFrame)
+	;(function()
+		local origEHPopups = { _G.StaticPopup1, _G.StaticPopup2, _G.StaticPopup3, _G.StaticPopup4 }
+		local origEHPopupBtns = {
+			_G.StaticPopup1Button1, _G.StaticPopup2Button1,
+			_G.StaticPopup3Button1, _G.StaticPopup4Button1,
+		}
+		local origNumDialogs = _G.STATICPOPUP_NUMDIALOGS
+		local origFindVisible = _G.StaticPopup_FindVisible
+		local origForEachShown = _G.StaticPopup_ForEachShownDialog
+		local origPopupShow = _G.StaticPopup_Show
+		local origPopupHide = _G.StaticPopup_Hide
+		local origPopupOnClick = _G.StaticPopup_OnClick
+		local origReplaceEnchant = _G.ReplaceEnchant
+		local origReplaceTradeSkillEnchant = _G.ReplaceTradeSkillEnchant
+		local origReplaceEnchantText = _G.REPLACE_ENCHANT
+		local origCTimer = _G.C_Timer
+		local origGetTime = _G.GetTime
+		local origUnitCastingInfo = _G.UnitCastingInfo
+		local origUnitChannelInfo = _G.UnitChannelInfo
+		local origCraftCreateBtn = _G.CraftCreateButton
+		local origEventRegistryEH = _G.EventRegistry
+
+		local erEHCallbacks = {}
+		_G.EventRegistry = {
+			RegisterCallback = function(_, eventName, fn, owner)
+				erEHCallbacks[eventName] = erEHCallbacks[eventName] or {}
+				erEHCallbacks[eventName][#erEHCallbacks[eventName] + 1] = { fn = fn, owner = owner }
+			end,
+			TriggerEvent = function(_, eventName, ...)
+				for _, rec in ipairs(erEHCallbacks[eventName] or {}) do
+					rec.fn(rec.owner, ...)
+				end
+			end,
+		}
+
+		sbProf:Hide()
+		craftF:Hide()
+		tsF:Hide()
+		profF:Hide()
+
+		-- Build Forever 16001 ProfessionsFrame + BookPage + CraftingPage footer controls
+		local fProfE = makeWidget("Frame", "ProfessionsFrame", UIParent)
+		fProfE:SetFrameLevel(1)
+		fProfE.GetFrameStrata = function() return "HIGH" end
+		fProfE.MaximizeMinimize = makeWidget("Button", "ForeverEHMaxMin", fProfE)
+		fProfE.MaximizeMinimize:SetFrameLevel(10)
+		setBoxX(fProfE, 100, 680)
+		fProfE:SetHeight(560)
+		fProfE:Hide()
+
+		local bookE = makeWidget("Frame", nil, fProfE)
+		bookE:SetFrameLevel(100)
+		bookE:Hide()
+		fProfE.BookPage = bookE
+
+		local craftPageE = makeWidget("Frame", nil, fProfE)
+		craftPageE:SetFrameLevel(100)
+		craftPageE.GetFrameStrata = function() return "HIGH" end
+		setBoxX(craftPageE, 110, 660)
+		craftPageE:SetHeight(500)
+		craftPageE:Hide()
+		fProfE.CraftingPage = craftPageE
+
+		local createBtnE = makeWidget("Button", nil, craftPageE)
+		createBtnE:SetSize(80, 22)
+		createBtnE:SetFrameLevel(105)
+		setBoxX(createBtnE, 660, 80)
+		createBtnE:Show()
+		craftPageE.CreateButton = createBtnE
+
+		local createAllBtnE = makeWidget("Button", nil, craftPageE)
+		createAllBtnE:SetSize(80, 22)
+		createAllBtnE:SetFrameLevel(105)
+		createAllBtnE:Hide()
+		craftPageE.CreateAllButton = createAllBtnE
+
+		local multiBoxE = makeWidget("Frame", nil, craftPageE)
+		multiBoxE:SetSize(48, 22)
+		multiBoxE:SetFrameLevel(105)
+		multiBoxE:Hide()
+		craftPageE.CreateMultipleInputBox = multiBoxE
+
+		local kProfE = snapshotKeys(fProfE)
+		local kPageE = snapshotKeys(craftPageE)
+		local kCreateE = snapshotKeys(createBtnE)
+		local kAllE = snapshotKeys(createAllBtnE)
+		local kMultiE = snapshotKeys(multiBoxE)
+
+		_G.ProfessionsFrame = fProfE
+		mockBaseProf = { professionID = 333, professionName = "Enchanting" }
+
+		local createClicks = 0
+		local onCreateAction = nil
+		createBtnE:SetScript("OnClick", function()
+			createClicks = createClicks + 1
+			if onCreateAction then onCreateAction() end
+		end)
+
+		local castingSpell = nil
+		local channelSpell = nil
+		_G.UnitCastingInfo = function(unit)
+			if unit == "player" then return castingSpell end
+			return nil
+		end
+		_G.UnitChannelInfo = function(unit)
+			if unit == "player" then return channelSpell end
+			return nil
+		end
+
+		local sp1 = makeWidget("Frame", "StaticPopup1", UIParent)
+		local sp1Btn = makeWidget("Button", "StaticPopup1Button1", sp1)
+		local sp1Clicks = 0
+		sp1Btn:SetScript("OnClick", function() sp1Clicks = sp1Clicks + 1 end)
+		sp1.GetButton1 = function() return sp1Btn end
+		sp1.which = "DELETE_ITEM"
+		sp1:Show()
+
+		local sp2 = makeWidget("Frame", "StaticPopup2", UIParent)
+		local sp2Btn = makeWidget("Button", "StaticPopup2Button1", sp2)
+		local sp2Clicks = 0
+		sp2Btn:SetScript("OnClick", function()
+			sp2Clicks = sp2Clicks + 1
+			sp2:Hide()
+		end)
+		sp2.GetButton1 = function() return sp2Btn end
+		sp2.which = "REPLACE_ENCHANT"
+		sp2:Hide()
+
+		local sp3 = makeWidget("Frame", "StaticPopup3", UIParent)
+		sp3.which = "REPLACE_ENCHANT"
+		sp3:Hide()
+
+		_G.STATICPOPUP_NUMDIALOGS = 4
+		_G.StaticPopup1, _G.StaticPopup1Button1 = sp1, sp1Btn
+		_G.StaticPopup2, _G.StaticPopup2Button1 = sp2, sp2Btn
+		_G.StaticPopup3, _G.StaticPopup3Button1 = sp3, nil
+		_G.StaticPopup4, _G.StaticPopup4Button1 = nil, nil
+
+		local replaceApiCalls = 0
+		local replaceTSApiCalls = 0
+		local popupOnClickCalls = 0
+		local hidePopupCalls = {}
+		local pooledDialogs = {}
+		local pendingTimers = {}
+		local mockTime = 100
+		_G.GetTime = function() return mockTime end
+		_G.REPLACE_ENCHANT = 'Do you want to replace "%s" with "%s"?'
+		_G.ReplaceEnchant = function() replaceApiCalls = replaceApiCalls + 1 end
+		_G.ReplaceTradeSkillEnchant = function() replaceTSApiCalls = replaceTSApiCalls + 1 end
+		_G.C_Timer = {
+			After = function(_, fn)
+				pendingTimers[#pendingTimers + 1] = fn
+			end,
+		}
+		_G.StaticPopup_ForEachShownDialog = function(visitor)
+			for _, d in ipairs(pooledDialogs) do
+				if d and d:IsShown() then
+					visitor(d)
+				end
+			end
+		end
+		_G.StaticPopup_OnClick = nil
+		_G.StaticPopup_Show = function(which, textArg1, textArg2, data, insertedFrame)
+			for _, d in ipairs({ sp2, sp3 }) do
+				if d and not d:IsShown() then
+					d.which = which
+					d:Show()
+					return d
+				end
+			end
+			return sp2
+		end
+		_G.StaticPopup_Hide = function(which)
+			hidePopupCalls[#hidePopupCalls + 1] = which
+			for _, d in ipairs({ sp1, sp2, sp3 }) do
+				if d and d:IsShown() and d.which == which then
+					d:Hide()
+				end
+			end
+		end
+		_G.StaticPopup_FindVisible = function(which)
+			for _, d in ipairs({ sp1, sp2, sp3 }) do
+				if d and d:IsShown() and d.which == which then
+					return d
+				end
+			end
+			return nil
+		end
+
+		local evF = DH.GetState().eventFrame
+		evF:GetScript("OnEvent")(evF, "ADDON_LOADED", "Blizzard_Professions")
+		fProfE:Show()
+		craftPageE:Show()
+		DH.RefreshProfessionButtons()
+
+		local stEH = DH.GetState()
+		local ehBtn = stEH.enchantHelperBtn
+		check(stEH.enchantHelperShown == true and ehBtn ~= nil and ns.EnchantHelper ~= nil,
+			"Enchantment Helper button shows beside Forever Enchant button and exports ns.EnchantHelper")
+		check(ehBtn:GetParent() == craftPageE and ehBtn:GetAttribute("type") == nil
+			and ehBtn:GetHeight() == 22 and ehBtn:GetFrameLevel() >= createBtnE:GetFrameLevel() + 5,
+			"Enchantment Helper button is a non-secure Button parented to CraftingPage matching 22px height and above CreateButton level")
+		local ehAnc, ehRel, ehRelAnc, ehX, ehY = ehBtn:GetPoint(1)
+		check(ehAnc == "RIGHT" and ehRel == createBtnE and ehRelAnc == "LEFT" and ehX == -6 and ehY == 0,
+			"Enchantment Helper button anchors RIGHT -> CreateButton LEFT (-6, 0)")
+		check(ehBtn.label:GetText() == "Auto-Enchant",
+			"Enchantment Helper initial label is 'Auto-Enchant'")
+
+		-- Zero new keys on Blizzard frames/controls
+		checkNoNewKeys(fProfE, kProfE, "EH ProfessionsFrame")
+		checkNoNewKeys(craftPageE, kPageE, "EH CraftingPage")
+		checkNoNewKeys(createBtnE, kCreateE, "EH CreateButton")
+		checkNoNewKeys(createAllBtnE, kAllE, "EH CreateAllButton")
+		checkNoNewKeys(multiBoxE, kMultiE, "EH CreateMultipleInputBox")
+
+		-- Hides automatically on stackable recipes (CreateAllButton / CreateMultipleInputBox shown)
+		createAllBtnE:Show()
+		check(DH.GetState().enchantHelperShown == false,
+			"Enchantment Helper hides automatically when CreateAllButton is shown (e.g., Dust to Motes / Wands)")
+		createAllBtnE:Hide()
+		check(DH.GetState().enchantHelperShown == true,
+			"Enchantment Helper restores when CreateAllButton hides")
+		multiBoxE:Show()
+		check(DH.GetState().enchantHelperShown == false,
+			"Enchantment Helper hides when CreateMultipleInputBox is shown")
+		multiBoxE:Hide()
+		check(DH.GetState().enchantHelperShown == true,
+			"Enchantment Helper restores when CreateMultipleInputBox hides")
+
+		-- Hides when switching to BookPage, switching to Alchemy, or closing ProfessionsFrame
+		craftPageE:Hide()
+		bookE:Show()
+		check(DH.GetState().enchantHelperShown == false,
+			"Enchantment Helper hides when switching to ProfessionsFrame.BookPage")
+		bookE:Hide()
+		craftPageE:Show()
+		check(DH.GetState().enchantHelperShown == true,
+			"Enchantment Helper shows when returning to CraftingPage")
+		mockBaseProf = { professionID = 171, professionName = "Alchemy" }
+		evF:GetScript("OnEvent")(evF, "TRADE_SKILL_DATA_SOURCE_CHANGED")
+		check(DH.GetState().enchantHelperShown == false,
+			"Enchantment Helper hides when profession changes to Alchemy (171)")
+		mockBaseProf = { professionID = 333, professionName = "Enchanting" }
+		evF:GetScript("OnEvent")(evF, "TRADE_SKILL_DATA_SOURCE_CHANGED")
+		check(DH.GetState().enchantHelperShown == true,
+			"Enchantment Helper shows again when profession returns to Enchanting (333)")
+		fProfE:Hide()
+		check(DH.GetState().enchantHelperShown == false,
+			"Enchantment Helper hides when ProfessionsFrame closes")
+		fProfE:Show()
+		DH.RefreshProfessionButtons()
+		check(DH.GetState().enchantHelperShown == true,
+			"Enchantment Helper restores when ProfessionsFrame reopens")
+
+		-- Theme repaint compatibility (dark, light, goblin)
+		Theme.SetMode("light")
+		check(ehBtn.label:GetText() == "Auto-Enchant", "Enchantment Helper survives Light theme repaint")
+		Theme.SetSkin("goblin", true)
+		check(ehBtn.label:GetText() == "Auto-Enchant", "Enchantment Helper survives Goblin skin repaint")
+		Theme.SetSkin("standard", true)
+		Theme.SetMode("dark")
+
+		-- 1-click Enchant + synchronous REPLACE_ENCHANT auto-accept (leaving unrelated StaticPopup1 DELETE_ITEM untouched!)
+		sp2.which = "REPLACE_ENCHANT"
+		sp2:Hide()
+		sp1:Show()
+		onCreateAction = function()
+			sp2.which = "REPLACE_ENCHANT"
+			sp2:Show()
+		end
+		ehBtn:Click("LeftButton")
+		check(createClicks == 1 and sp2Clicks == 1 and sp1Clicks == 0 and sp1:IsShown() == true and sp2:IsShown() == false,
+			"Clicking Auto-Enchant clicks CreateButton + accepts StaticPopup2 REPLACE_ENCHANT while leaving StaticPopup1 DELETE_ITEM untouched")
+		local trigOk, trigReason = DH.TriggerEnchantHelper()
+		check(trigOk == true and trigReason == "enchant_and_replace" and createClicks == 2 and sp2Clicks == 2,
+			"TriggerEnchantHelper returns ok=true, reason='enchant_and_replace' on synchronous popup")
+
+		-- Fallback path when REPLACE_ENCHANT popup has no clickable button1 -> calls ReplaceEnchant() + StaticPopup_Hide
+		onCreateAction = function()
+			sp3.which = "REPLACE_ENCHANT"
+			sp3:Show()
+		end
+		local fbOk, fbReason = DH.TriggerEnchantHelper()
+		check(fbOk == true and fbReason == "enchant_and_replace" and replaceApiCalls == 1
+			and hidePopupCalls[#hidePopupCalls] == "REPLACE_ENCHANT" and sp3:IsShown() == false,
+			"Fallback calls ReplaceEnchant() + StaticPopup_Hide('REPLACE_ENCHANT') when button1 is absent")
+
+		-- Safety guard: NEVER auto-confirm BIND_ENCHANT or TRADE_REPLACE_ENCHANT
+		sp2.which = "BIND_ENCHANT"
+		onCreateAction = function()
+			sp2.which = "BIND_ENCHANT"
+			sp2:Show()
+		end
+		local bindOk, bindReason = DH.TriggerEnchantHelper()
+		check(bindOk == true and bindReason == "enchant" and sp2Clicks == 2 and replaceApiCalls == 1 and sp2:IsShown() == true,
+			"BIND_ENCHANT popup is NEVER auto-confirmed")
+		sp2:Hide()
+
+		sp2.which = "TRADE_REPLACE_ENCHANT"
+		onCreateAction = function()
+			sp2.which = "TRADE_REPLACE_ENCHANT"
+			sp2:Show()
+		end
+		local trdOk, trdReason = DH.TriggerEnchantHelper()
+		check(trdOk == true and trdReason == "enchant" and sp2Clicks == 2 and replaceApiCalls == 1 and sp2:IsShown() == true,
+			"TRADE_REPLACE_ENCHANT popup is NEVER auto-confirmed")
+		sp2:Hide()
+		sp2.which = "REPLACE_ENCHANT"
+		onCreateAction = nil
+
+		-- Pre-existing REPLACE_ENCHANT popup shows 'Replace' highlight and accepts without double-clicking CreateButton
+		local clicksBeforePopup = createClicks
+		sp2:Show()
+		evF:GetScript("OnEvent")(evF, "REPLACE_ENCHANT")
+		check(ehBtn.label:GetText() == "Replace",
+			"Visible REPLACE_ENCHANT popup sets button label to 'Replace'")
+		local popOk, popReason = DH.TriggerEnchantHelper()
+		check(popOk == true and popReason == "accepted_popup" and createClicks == clicksBeforePopup
+			and sp2Clicks == 3 and ehBtn.label:GetText() == "Auto-Enchant",
+			"Clicking while REPLACE_ENCHANT popup is open accepts popup WITHOUT re-clicking CreateButton and restores 'Auto-Enchant'")
+
+		-- Casting guard blocks spam-clicks cleanly
+		castingSpell = "Enchant Chest - Inferior Stamina"
+		evF:GetScript("OnEvent")(evF, "UNIT_SPELLCAST_START", "player")
+		check(ehBtn.label:GetText() == "Enchanting...",
+			"Active cast updates Enchantment Helper label to 'Enchanting...'")
+		local castOk, castReason = DH.TriggerEnchantHelper()
+		check(castOk == false and castReason == "casting" and createClicks == clicksBeforePopup,
+			"Spam-click during active spellcast is blocked cleanly (reason='casting')")
+		castingSpell = nil
+		evF:GetScript("OnEvent")(evF, "UNIT_SPELLCAST_STOP", "player")
+		check(ehBtn.label:GetText() == "Auto-Enchant",
+			"Spellcast stop restores label to 'Auto-Enchant'")
+
+		-- Combat lockdown guard
+		inCombatFlag = true
+		local cbtOk, cbtReason = DH.TriggerEnchantHelper()
+		check(cbtOk == false and cbtReason == "in_combat" and createClicks == clicksBeforePopup
+			and ehBtn.label:GetText() == "In Combat",
+			"Combat lockdown blocks TriggerEnchantHelper cleanly with 'In Combat' label")
+		inCombatFlag = false
+		evF:GetScript("OnEvent")(evF, "PLAYER_REGEN_ENABLED")
+		check(ehBtn.label:GetText() == "Auto-Enchant",
+			"PLAYER_REGEN_ENABLED restores Enchantment Helper label to 'Auto-Enchant'")
+
+		-- Disabled CreateButton guard
+		createBtnE:SetEnabled(false)
+		local disOk, disReason = DH.TriggerEnchantHelper()
+		check(disOk == false and disReason == "not_ready" and createClicks == clicksBeforePopup,
+			"Disabled CreateButton blocks TriggerEnchantHelper with reason='not_ready'")
+		createBtnE:SetEnabled(true)
+
+		fProfE:Hide()
+		mockBaseProf = nil
+
+		-- Classic CraftFrame (CraftCreateButton) fallback
+		local cfClassic = makeWidget("Frame", "CraftFrame", UIParent)
+		cfClassic:SetFrameLevel(5)
+		cfClassic.CloseButton = makeWidget("Button", "CraftFrameCloseButton", cfClassic)
+		local cfCreateBtn = makeWidget("Button", "CraftCreateButton", cfClassic)
+		cfCreateBtn:SetSize(78, 22)
+		cfCreateBtn:SetFrameLevel(8)
+		local cfClicks = 0
+		cfCreateBtn:SetScript("OnClick", function()
+			cfClicks = cfClicks + 1
+			sp2.which = "REPLACE_ENCHANT"
+			sp2:Show()
+		end)
+		local kCF = snapshotKeys(cfClassic)
+		local kCFCreate = snapshotKeys(cfCreateBtn)
+
+		_G.CraftFrame = cfClassic
+		_G.CraftCreateButton = cfCreateBtn
+		mockCraftLine = "Enchanting"
+		cfClassic:Show()
+		DH.RefreshProfessionButtons()
+
+		local stCF = DH.GetState()
+		local cfEHBtn = stCF.enchantHelperBtn
+		check(stCF.enchantHelperShown == true and cfEHBtn ~= nil and cfEHBtn ~= ehBtn
+			and cfEHBtn:GetParent() == cfClassic,
+			"Classic CraftFrame Enchanting creates its own Enchantment Helper button parented to CraftFrame")
+		local cAnc, cRel, cRelAnc, cX = cfEHBtn:GetPoint(1)
+		check(cAnc == "RIGHT" and cRel == cfCreateBtn and cRelAnc == "LEFT" and cX == -6,
+			"Classic CraftFrame Enchantment Helper anchors RIGHT -> CraftCreateButton LEFT (-6, 0)")
+		checkNoNewKeys(cfClassic, kCF, "EH CraftFrame")
+		checkNoNewKeys(cfCreateBtn, kCFCreate, "EH CraftCreateButton")
+
+		local cfOk, cfReason = DH.TriggerEnchantHelper()
+		check(cfOk == true and cfReason == "enchant_and_replace" and cfClicks == 1 and sp2Clicks == 4,
+			"Classic CraftFrame Enchantment Helper triggers CraftCreateButton + accepts REPLACE_ENCHANT")
+
+		cfClassic:Hide()
+		sp1:Hide()
+		sp2:Hide()
+		sp3:Hide()
+
+		-- Expanded Forever 16001 / 11.2+ cases on ProfessionsFrame
+		_G.ProfessionsFrame = fProfE
+		mockBaseProf = { professionID = 333, professionName = "Enchanting" }
+		fProfE:Show()
+		craftPageE:Show()
+		createAllBtnE:Hide()
+		multiBoxE:Hide()
+		DH.RefreshProfessionButtons()
+		local ehBtn2 = DH.GetState().enchantHelperBtn
+
+		-- Case 1: Pooled dialog without StaticPopup1..4 globals (StaticPopup_ForEachShownDialog + ButtonContainer.Button1 + REPLACE_TRADESKILL_ENCHANT)
+		_G.StaticPopup1, _G.StaticPopup2, _G.StaticPopup3, _G.StaticPopup4 = nil, nil, nil, nil
+		_G.StaticPopup1Button1, _G.StaticPopup2Button1, _G.StaticPopup3Button1, _G.StaticPopup4Button1 = nil, nil, nil, nil
+		local pooledDlg = makeWidget("Frame", nil, UIParent)
+		pooledDlg.which = "REPLACE_TRADESKILL_ENCHANT"
+		local pooledBtn1 = makeWidget("Button", nil, pooledDlg)
+		local pooledClicks = 0
+		pooledBtn1:SetScript("OnClick", function()
+			pooledClicks = pooledClicks + 1
+			pooledDlg:Hide()
+		end)
+		pooledDlg.ButtonContainer = { Button1 = pooledBtn1 }
+		pooledDlg:Hide()
+		pooledDialogs = { pooledDlg }
+
+		onCreateAction = function()
+			pooledDlg.which = "REPLACE_TRADESKILL_ENCHANT"
+			pooledDlg:Show()
+		end
+		local poolOk, poolReason = DH.TriggerEnchantHelper()
+		check(poolOk == true and poolReason == "enchant_and_replace" and pooledClicks == 1 and pooledDlg:IsShown() == false,
+			"Pooled dialog via StaticPopup_ForEachShownDialog + ButtonContainer.Button1 + REPLACE_TRADESKILL_ENCHANT accepts in 1 click")
+		pooledDialogs = {}
+
+		-- Case 2: Text-match fallback for custom dialog key (GENERIC_CONFIRMATION) while deny-listing BIND/TRADE_REPLACE even with matching text
+		local textDlg = makeWidget("Frame", nil, UIParent)
+		textDlg.which = "GENERIC_CONFIRMATION"
+		textDlg.text = textDlg:CreateFontString(nil, "OVERLAY")
+		textDlg.text:SetText('Do you want to replace "Stamina +2" with "Stamina +2"?')
+		local textBtn1 = makeWidget("Button", nil, textDlg)
+		local textBtnClicks = 0
+		textBtn1:SetScript("OnClick", function()
+			textBtnClicks = textBtnClicks + 1
+			textDlg:Hide()
+		end)
+		textDlg.GetButton1 = function() return textBtn1 end
+		textDlg:Hide()
+		pooledDialogs = { textDlg }
+
+		onCreateAction = function()
+			textDlg.which = "GENERIC_CONFIRMATION"
+			textDlg:Show()
+		end
+		local txtOk, txtReason = DH.TriggerEnchantHelper()
+		check(txtOk == true and txtReason == "enchant_and_replace" and textBtnClicks == 1 and textDlg:IsShown() == false,
+			"Localized text-match accepts custom which='GENERIC_CONFIRMATION' replace-enchant prompt")
+
+		for _, forbidWhich in ipairs({ "BIND_ENCHANT", "TRADE_REPLACE_ENCHANT", "DELETE_ITEM" }) do
+			onCreateAction = function()
+				textDlg.which = forbidWhich
+				textDlg:Show()
+			end
+			local fOk, fReason = DH.TriggerEnchantHelper()
+			check(fOk == true and fReason == "enchant" and textBtnClicks == 1 and textDlg:IsShown() == true,
+				"Forbidden popup which='" .. forbidWhich .. "' is NEVER auto-confirmed even if text matches")
+			textDlg:Hide()
+		end
+
+		-- Case 3: StaticPopup_OnClick fallback when button1 has no Click() or fails to close dialog
+		local noClickDlg = makeWidget("Frame", nil, UIParent)
+		noClickDlg.which = "REPLACE_ENCHANT"
+		noClickDlg.button1 = makeWidget("Button", nil, noClickDlg)
+		noClickDlg.button1.Click = nil
+		noClickDlg:Hide()
+		pooledDialogs = { noClickDlg }
+		_G.StaticPopup_OnClick = function(dialog, index)
+			if index == 1 and dialog == noClickDlg then
+				popupOnClickCalls = popupOnClickCalls + 1
+				dialog:Hide()
+			end
+		end
+		onCreateAction = function()
+			noClickDlg:Show()
+		end
+		local ocOk, ocReason = DH.TriggerEnchantHelper()
+		check(ocOk == true and ocReason == "enchant_and_replace" and popupOnClickCalls == 1 and noClickDlg:IsShown() == false,
+			"Fallback calls StaticPopup_OnClick(popup, 1) when button1 has no Click")
+		_G.StaticPopup_OnClick = nil
+		pooledDialogs = {}
+
+		-- Case 4: Async REPLACE_TRADESKILL_ENCHANT + StaticPopup_Show armed flow, single-use disarm, and StaticPopup_Hide label reset
+		_G.StaticPopup1, _G.StaticPopup1Button1 = sp1, sp1Btn
+		_G.StaticPopup2, _G.StaticPopup2Button1 = sp2, sp2Btn
+		_G.StaticPopup3, _G.StaticPopup3Button1 = sp3, nil
+		sp2.which = "REPLACE_TRADESKILL_ENCHANT"
+		sp2:Hide()
+		onCreateAction = nil -- Click does NOT show popup synchronously
+		local armedOk, armedReason = DH.TriggerEnchantHelper()
+		check(armedOk == true and armedReason == "enchant" and sp2Clicks == 4,
+			"Async Click without immediate popup returns ok=true, reason='enchant' and arms window")
+
+		-- Now async REPLACE_TRADESKILL_ENCHANT fires before StaticPopup is open -> schedules C_Timer.After(0); then StaticPopup_Show opens sp2
+		pendingTimers = {}
+		evF:GetScript("OnEvent")(evF, "REPLACE_TRADESKILL_ENCHANT", "Stamina +2", "Stamina +2")
+		check(#pendingTimers == 1, "Async REPLACE_TRADESKILL_ENCHANT schedules single C_Timer.After(0) when popup opens next")
+		_G.StaticPopup_Show("REPLACE_TRADESKILL_ENCHANT", "Stamina +2", "Stamina +2")
+		check(sp2Clicks == 5 and sp2:IsShown() == false,
+			"Hooked StaticPopup_Show while armed automatically accepts REPLACE_TRADESKILL_ENCHANT popup (sp2Clicks=" .. tostring(sp2Clicks) .. ")")
+		if pendingTimers[1] then pendingTimers[1]() end
+
+		-- Armed state is now cleared, so manual StaticPopup_Show does NOT auto-accept and instead highlights 'Replace'
+		_G.StaticPopup_Show("REPLACE_ENCHANT", "Stamina +2", "Stamina +2")
+		check(sp2Clicks == 5 and sp2:IsShown() == true and ehBtn2.label:GetText() == "Replace",
+			"Unarmed manual StaticPopup_Show is NOT auto-accepted and turns button green with 'Replace' label")
+		_G.StaticPopup_Hide("REPLACE_ENCHANT")
+		check(sp2:IsShown() == false and ehBtn2.label:GetText() == "Auto-Enchant",
+			"Hooked StaticPopup_Hide restores button label back to 'Auto-Enchant'")
+
+		-- Case 5: Re-arm + UNIT_SPELLCAST_START disarms armed window
+		onCreateAction = nil
+		local arm2Ok, arm2Reason = DH.TriggerEnchantHelper()
+		check(arm2Ok == true and arm2Reason == "enchant", "Second async trigger arms window")
+		castingSpell = "Enchant Chest - Inferior Stamina"
+		evF:GetScript("OnEvent")(evF, "UNIT_SPELLCAST_START", "player")
+		castingSpell = nil
+		_G.StaticPopup_Show("REPLACE_ENCHANT", "Stamina +2", "Stamina +2")
+		check(sp2Clicks == 5 and sp2:IsShown() == true and ehBtn2.label:GetText() == "Replace",
+			"UNIT_SPELLCAST_START clears armed state so post-cast popup does not fire blindly")
+		_G.StaticPopup_Hide("REPLACE_ENCHANT")
+		evF:GetScript("OnEvent")(evF, "UNIT_SPELLCAST_STOP", "player")
+
+		-- Case 6: Armed window expires automatically after 2 seconds
+		onCreateAction = nil
+		local arm3Ok = DH.TriggerEnchantHelper()
+		check(arm3Ok == true, "Third async trigger arms window at mockTime=" .. tostring(mockTime))
+		mockTime = mockTime + 2.5
+		_G.StaticPopup_Show("REPLACE_ENCHANT", "Stamina +2", "Stamina +2")
+		check(sp2Clicks == 5 and sp2:IsShown() == true and ehBtn2.label:GetText() == "Replace",
+			"Armed auto-accept expires cleanly after 2 seconds without accepting stale popup")
+		_G.StaticPopup_Hide("REPLACE_ENCHANT")
+
+		fProfE:Hide()
+		sp1:Hide()
+		sp2:Hide()
+		sp3:Hide()
+		_G.StaticPopup1, _G.StaticPopup2, _G.StaticPopup3, _G.StaticPopup4 = origEHPopups[1], origEHPopups[2], origEHPopups[3], origEHPopups[4]
+		_G.StaticPopup1Button1, _G.StaticPopup2Button1, _G.StaticPopup3Button1, _G.StaticPopup4Button1 = origEHPopupBtns[1], origEHPopupBtns[2], origEHPopupBtns[3], origEHPopupBtns[4]
+		_G.STATICPOPUP_NUMDIALOGS = origNumDialogs
+		_G.StaticPopup_FindVisible = origFindVisible
+		_G.StaticPopup_ForEachShownDialog = origForEachShown
+		_G.StaticPopup_Show = origPopupShow
+		_G.StaticPopup_Hide = origPopupHide
+		_G.StaticPopup_OnClick = origPopupOnClick
+		_G.ReplaceEnchant = origReplaceEnchant
+		_G.ReplaceTradeSkillEnchant = origReplaceTradeSkillEnchant
+		_G.REPLACE_ENCHANT = origReplaceEnchantText
+		_G.C_Timer = origCTimer
+		_G.GetTime = origGetTime
+		_G.UnitCastingInfo = origUnitCastingInfo
+		_G.UnitChannelInfo = origUnitChannelInfo
+		_G.CraftCreateButton = origCraftCreateBtn
+		_G.EventRegistry = origEventRegistryEH
+	end)()
 
 	-- Restore ALL local mocks & theme cleanly
 	sbProf:Hide()

@@ -143,12 +143,12 @@ end
 local function money(value, signed)
     local h = H()
     if h and h.Theme and h.Theme.FormatMoneyFable then
-        return h.Theme.FormatMoneyFable(tonumber(value) or 0, signed == true)
+        return h.Theme.FormatMoneyFable(tonumber(value) or 0, signed == true, { section = "overview_portfolio" })
     elseif h and h.Theme and h.Theme.FormatMoneyParts then
-        local parts = h.Theme.FormatMoneyParts(tonumber(value) or 0, signed == true, true)
+        local parts = h.Theme.FormatMoneyParts(tonumber(value) or 0, signed == true, true, nil, "overview_portfolio")
         if type(parts) == "table" and parts.text then return parts.text end
     end
-    return h and h.FormatMoneyCompact and h.FormatMoneyCompact(value, signed == true) or tostring(value)
+    return h and h.FormatMoneyCompact and h.FormatMoneyCompact(value, signed == true, "overview_portfolio") or tostring(value)
 end
 
 local MONTH_NAMES = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
@@ -1647,7 +1647,7 @@ local function formatMoneyPartsText(copper, signed, pal)
     local h = H()
     local theme = h and h.Theme
     if theme and theme.FormatMoneyParts then
-        local parts = theme.FormatMoneyParts(copper, signed == true, true)
+        local parts = theme.FormatMoneyParts(copper, signed == true, true, nil, "overview_portfolio")
         if type(parts) == "table" and parts.text then
             return parts.text
         elseif type(parts) == "string" then

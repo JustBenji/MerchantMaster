@@ -280,14 +280,24 @@ function Window.LayoutTable(tbl, width, headerY, deferScrollRefresh)
         for i, col in ipairs(columns) do tbl.baseWidths[i] = col.width end
     end
     local nCols = #columns
+    local getCurW = ns.Theme and ns.Theme.GetCurrencyColumnWidth
+    local hasCurW = type(getCurW) == 'function'
+    local tblSec = tbl.currencySection
     local sigParts = {}
+    local prefWidths = {}
     for i = 1, nCols do
         local col = columns[i]
         local bw = tbl.baseWidths[i] or (col and col.width) or 0
         local mw = (col and col.minWidth) or bw
         local gw = (tbl.growWeights and tbl.growWeights[i]) or (col and col.grow) or bw
+        local pw = (col and col.prefWidth) or 0
+        if col and col.money and hasCurW then
+            local cw = getCurW(col.currencySection or tblSec, col.moneySigned)
+            if cw > pw then pw = cw end
+        end
+        prefWidths[i] = pw
         local key = (col and col.key) or i
-        sigParts[i] = tostring(key) .. ':' .. tostring(bw) .. ':' .. tostring(mw) .. ':' .. tostring(gw)
+        sigParts[i] = tostring(key) .. ':' .. tostring(bw) .. ':' .. tostring(mw) .. ':' .. tostring(gw) .. ':' .. tostring(pw)
     end
     local colSig = tostring(nCols) .. '|' .. table.concat(sigParts, ',')
     local firstCol = columns[1]
@@ -307,24 +317,39 @@ function Window.LayoutTable(tbl, width, headerY, deferScrollRefresh)
     end
     tbl._layoutDirty = nil
     tbl._lastLayoutW, tbl._lastLayoutHY, tbl._lastColSig, tbl._lastFirstCol, tbl._lastProp = width, hy, colSig, firstCol, prop
-    local budget, weight = 4, 0
+    local budget, weight, needTotal = 4, 0, 0
+    local baseWidthsCalc, needs = {}, {}
     for i = 1, nCols do
-        local w = tbl.baseWidths[i] or (columns[i] and columns[i].width) or 0
-        budget = budget + (tbl.proportional and (columns[i].minWidth or w) or w) + 5
-        local g = (tbl.growWeights and tbl.growWeights[i]) or columns[i].grow or w
+        local col = columns[i]
+        local w = tbl.baseWidths[i] or (col and col.width) or 0
+        local baseW = prop and ((col and col.minWidth) or w) or w
+        baseWidthsCalc[i] = baseW
+        local need = math.max(0, (prefWidths[i] or 0) - baseW)
+        needs[i] = need
+        needTotal = needTotal + need
+        budget = budget + baseW + 5
+        local g = (tbl.growWeights and tbl.growWeights[i]) or (col and col.grow) or w
         weight = weight + g
     end
     local extra = math.max(0, width - budget)
-    local x, used, cumulative = 4, 0, 0
+    local pass1Pool = (needTotal > 0 and extra > 0) and math.min(extra, needTotal) or 0
+    local remExtra = extra - pass1Pool
+    local x, used1, cumNeed, used2, cumGrow = 4, 0, 0, 0, 0
     local hdrList = tbl.headerBtns or tbl.hdrBtns or {}
     for i, col in ipairs(columns) do
-        if tbl.proportional then
+        cumNeed = cumNeed + (needs[i] or 0)
+        local share1 = needTotal > 0 and math.floor(pass1Pool * cumNeed / needTotal) or 0
+        local add1 = share1 - used1
+        used1 = share1
+        if prop then
             local g = (tbl.growWeights and tbl.growWeights[i]) or col.grow or tbl.baseWidths[i]
-            cumulative = cumulative + g
-            local share = weight > 0 and math.floor(extra * cumulative / weight) or 0
-            col.width = (col.minWidth or tbl.baseWidths[i]) + share - used
-            used = share
-        else col.width = tbl.baseWidths[i] + (i == 1 and extra or 0) end
+            cumGrow = cumGrow + g
+            local share2 = weight > 0 and math.floor(remExtra * cumGrow / weight) or 0
+            col.width = baseWidthsCalc[i] + add1 + share2 - used2
+            used2 = share2
+        else
+            col.width = baseWidthsCalc[i] + add1 + (i == 1 and remExtra or 0)
+        end
         tbl.colX[i] = x
         local header = hdrList[i]
         if header then

@@ -20,6 +20,15 @@ local function stripColor(s)
 	return (s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
 end
 
+local function stripFmt(s)
+	if type(s) ~= "string" then return "" end
+	local clean = stripColor(s)
+	clean = clean:gsub("|TInterface\\MoneyFrame\\UI%-GoldIcon:[^|]+|t", "g")
+	clean = clean:gsub("|TInterface\\MoneyFrame\\UI%-SilverIcon:[^|]+|t", "s")
+	clean = clean:gsub("|TInterface\\MoneyFrame\\UI%-CopperIcon:[^|]+|t", "c")
+	return clean
+end
+
 -- 1. Exports & NormalizeKey
 check(type(W) == "table", "ns.Watchlist exported")
 for _, fn in ipairs({
@@ -599,9 +608,12 @@ do
 	local ahRaw = ahCell.fs:GetText() or ""
 	local d24Raw = d24Cell.fs:GetText() or ""
 	local p24Raw = p24Cell.fs:GetText() or ""
-	local d24Txt = stripColor(d24Raw)
+	local d24Txt = stripFmt(d24Raw)
 	local p24Txt = stripColor(p24Raw)
-	check(d24Txt:find("-40s", 1, true) ~= nil, "24h Chg cell displays '-40s', got: " .. tostring(d24Txt))
+	check(ahRaw:find("UI-GoldIcon", 1, true) ~= nil and ahRaw:find("UI-SilverIcon", 1, true) ~= nil and ahRaw:find("UI-CopperIcon", 1, true) ~= nil,
+		"Watchlist default renders coin icons on AH Price, got: " .. tostring(ahRaw))
+	check(d24Txt:find("-0g40s00c", 1, true) ~= nil and d24Raw:find("UI-SilverIcon", 1, true) ~= nil,
+		"24h Chg cell displays '-0g40s00c' with coin icons, got: " .. tostring(d24Raw))
 	local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or {}
 	local function hasRedInk(rawStr)
 		local low = tostring(rawStr or ""):lower()
@@ -641,14 +653,16 @@ do
 	check(GameTooltip:IsShown(), "Hovering Dreamfoil row displays tooltip")
 	local found24hLine = false
 	for _, line in ipairs(GameTooltip._lines or {}) do
-		local txt = stripColor(type(line) == "table" and (tostring(line.left or "") .. " " .. tostring(line.right or "")) or tostring(line or ""))
-		if txt:find("24h Trend", 1, true) and txt:find("-66.7%", 1, true) and txt:find("-40s", 1, true)
-			and txt:find("60s", 1, true) and txt:find("->", 1, true) and txt:find("20s", 1, true) then
+		local rawLine = type(line) == "table" and (tostring(line.left or "") .. " " .. tostring(line.right or "")) or tostring(line or "")
+		local txt = stripFmt(rawLine)
+		if txt:find("24h Trend", 1, true) and txt:find("-66.7%", 1, true) and txt:find("-0g40s00c", 1, true)
+			and txt:find("0g60s00c", 1, true) and txt:find("->", 1, true) and txt:find("0g20s00c", 1, true)
+			and rawLine:find("UI-SilverIcon", 1, true) ~= nil then
 			found24hLine = true
 			break
 		end
 	end
-	check(found24hLine, "Hover tooltip includes '24h Trend' with '-66.7%', '-40s', and '60s -> 20s'")
+	check(found24hLine, "Hover tooltip includes '24h Trend' with '-66.7%', '-0g40s00c', and '0g60s00c -> 0g20s00c'")
 	dreamFrame._scripts.OnLeave(dreamFrame)
 
 	-- Price Drop pill catches 24h drop even when Dreamfoil 7d baseline is 0%
@@ -1142,20 +1156,33 @@ do
 	local stFr = findFrameByKey("item:" .. tostring(stockItemID))
 	check(stFr ~= nil, "Stock item frame bound for 100 @ 2g check")
 	local qtyTxt = stripColor(stFr.cellGroup.cellsByKey.portfolioQty.fs:GetText() or "")
-	local valTxt = stripColor(stFr.cellGroup.cellsByKey.portfolioValue.fs:GetText() or "")
+	local valRaw = stFr.cellGroup.cellsByKey.portfolioValue.fs:GetText() or ""
+	local valTxt = stripFmt(valRaw)
 	local chgRaw = stFr.cellGroup.cellsByKey.portfolioChangePct.fs:GetText() or ""
 	local chgTxt = stripColor(chgRaw)
 	check(qtyTxt == "100", "Portfolio Amt cell renders '100', got: " .. tostring(qtyTxt))
-	check(valTxt:find("200g", 1, true) ~= nil, "Portfolio cell renders '200g', got: " .. tostring(valTxt))
+	check(valTxt:find("200g00s00c", 1, true) ~= nil
+		and valRaw:find("UI-GoldIcon", 1, true) ~= nil
+		and valRaw:find("UI-SilverIcon", 1, true) ~= nil
+		and valRaw:find("UI-CopperIcon", 1, true) ~= nil,
+		"Portfolio cell renders '200g00s00c' with coin icons, got: " .. tostring(valRaw))
 	check(chgTxt == "+0.50%" and cellIsGreen(chgRaw),
 		"Portfolio Chg cell renders '+0.50%' in green, got: " .. tostring(chgRaw))
+
+	local function tooltipFmtContains(substr)
+		for _, line in ipairs(GameTooltip._lines or {}) do
+			local txt = stripFmt(type(line) == "table" and (tostring(line.left or "") .. " " .. tostring(line.right or "")) or tostring(line or ""))
+			if txt:find(substr, 1, true) then return true end
+		end
+		return false
+	end
 
 	GameTooltip:Hide()
 	stFr._scripts.OnEnter(stFr)
 	check(GameTooltip:IsShown()
-		and tooltipContains("Portfolio") and tooltipContains("200g") and tooltipContains("100 held")
-		and tooltipContains("Portfolio 24h Chg") and tooltipContains("+0.50%") and tooltipContains("+50g"),
-		"Row hover tooltip shows Portfolio (200g, 100 held) and Portfolio 24h Chg (+0.50%, +50g)")
+		and tooltipFmtContains("Portfolio") and tooltipFmtContains("200g00s00c") and tooltipFmtContains("100 held")
+		and tooltipFmtContains("Portfolio 24h Chg") and tooltipFmtContains("+0.50%") and tooltipFmtContains("+50g00s00c"),
+		"Row hover tooltip shows Portfolio (200g00s00c, 100 held) and Portfolio 24h Chg (+0.50%, +50g00s00c)")
 	stFr._scripts.OnLeave(stFr)
 
 	-- 12b: Negative 24h price move renders negative % in red
@@ -1177,11 +1204,13 @@ do
 		string.format("Recipe uses output item Inventory breakdown (7 bags + 3 AH = 10 -> 50g portfolio, got qty=%s val=%s)",
 			tostring(rpRow and rpRow.portfolioQty), tostring(rpRow and rpRow.portfolioValue)))
 	local rpQtyTxt = stripColor(rpFr.cellGroup.cellsByKey.portfolioQty.fs:GetText() or "")
-	local rpValTxt = stripColor(rpFr.cellGroup.cellsByKey.portfolioValue.fs:GetText() or "")
+	local rpValRaw = rpFr.cellGroup.cellsByKey.portfolioValue.fs:GetText() or ""
+	local rpValTxt = stripFmt(rpValRaw)
 	local rpChgRaw = rpFr.cellGroup.cellsByKey.portfolioChangePct.fs:GetText() or ""
-	check(rpQtyTxt == "10" and rpValTxt:find("50g", 1, true) ~= nil and cellIsGreen(rpChgRaw),
-		string.format("Recipe row renders qty='10', val='50g', positive green Portfolio Chg (got %q, %q, %q)",
-			rpQtyTxt, rpValTxt, rpChgRaw))
+	check(rpQtyTxt == "10" and rpValTxt:find("50g00s00c", 1, true) ~= nil
+		and rpValRaw:find("UI-GoldIcon", 1, true) ~= nil and cellIsGreen(rpChgRaw),
+		string.format("Recipe row renders qty='10', val='50g00s00c' with icons, positive green Portfolio Chg (got %q, %q, %q)",
+			rpQtyTxt, rpValRaw, rpChgRaw))
 
 	-- 12d: Unheld item renders muted '-' for portfolioQty, portfolioValue, and portfolioChangePct
 	local uhRow = pByKey["item:" .. tostring(unheldItemID)]

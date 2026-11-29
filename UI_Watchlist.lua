@@ -57,51 +57,51 @@ C.DEMAND_FILTERS_FALLBACK = {
 }
 
 C.COLUMNS = {
-	-- 18 default visible columns (minWidth sum = 880px + 94px gaps/pad = 974px, fits inside 1020px viewport)
+	-- 18 default visible columns (minWidth sum = 878px + 94px gaps/pad = 972px, fits inside 1020px viewport)
 	{ key = "fav",                label = "",              popoverLabel = "Favorite Star",    width = 24,  minWidth = 22,  grow = 0,    align = "CENTER", defaultAsc = true,  locked = true, noSort = true, isStar = true,
 	  hint = "Favorite star: click to remove this recipe or item from your Watchlist." },
-	{ key = "name",               label = "Item / Recipe", popoverLabel = "Item / Recipe",    width = 176, minWidth = 104, grow = 1.60, align = "LEFT",   defaultAsc = true,  locked = true, icon = true,
+	{ key = "name",               label = "Item / Recipe", popoverLabel = "Item / Recipe",    width = 172, minWidth = 94,  grow = 1.60, align = "LEFT",   defaultAsc = true,  locked = true, icon = true,
 	  hint = "Item or recipe name. Left-click for Quick Look, Right-click for Deep Analysis, Shift-click to add to Shopping List." },
-	{ key = "kindLabel",          label = "Type",          popoverLabel = "Type",             width = 52,  minWidth = 36,  grow = 0.20, align = "LEFT",   defaultAsc = true,
+	{ key = "kindLabel",          label = "Type",          popoverLabel = "Type",             width = 50,  minWidth = 34,  grow = 0.20, align = "LEFT",   defaultAsc = true,
 	  hint = "Profession abbreviation for recipes (e.g. LW, Alch) or Item for standalone items." },
-	{ key = "knownSort",          label = "Known",         popoverLabel = "Known",            width = 44,  minWidth = 34,  grow = 0.12, align = "CENTER", defaultAsc = false,
+	{ key = "knownSort",          label = "Known",         popoverLabel = "Known",            width = 42,  minWidth = 32,  grow = 0.12, align = "CENTER", defaultAsc = false,
 	  hint = "Whether you (or an alt in All Chars mode) know the recipe. Standalone items show -." },
-	{ key = "ownedQty",           label = "Owned",         popoverLabel = "Owned",            width = 44,  minWidth = 34,  grow = 0.15, align = "RIGHT",  defaultAsc = false,
+	{ key = "ownedQty",           label = "Owned",         popoverLabel = "Owned",            width = 42,  minWidth = 32,  grow = 0.15, align = "RIGHT",  defaultAsc = false,
 	  hint = "Quantity owned across bags, bank, and tracked alts." },
-	{ key = "listed",             label = "Listed",        popoverLabel = "Listed",           width = 44,  minWidth = 34,  grow = 0.15, align = "RIGHT",  defaultAsc = false,
+	{ key = "listed",             label = "Listed",        popoverLabel = "Listed",           width = 42,  minWidth = 32,  grow = 0.15, align = "RIGHT",  defaultAsc = false,
 	  hint = "Active Auction House listing quantity." },
-	{ key = "unitAH",             label = "AH Price",      popoverLabel = "AH Price",         width = 70,  minWidth = 54,  grow = 0.40, align = "RIGHT",  defaultAsc = false,
+	{ key = "unitAH",             label = "AH Price",      popoverLabel = "AH Price",         width = 74,  minWidth = 58,  grow = 0.40, align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_watchlist",
 	  hint = "Current Auction House unit buyout price. Green = price up, red = price down." },
-	{ key = "portfolioQty",       label = "Portfolio Amt", popoverLabel = "Portfolio Amount", width = 72,  minWidth = 54,  grow = 0.30, align = "RIGHT",  defaultAsc = false,
+	{ key = "portfolioQty",       label = "Portfolio Amt", popoverLabel = "Portfolio Amount", width = 68,  minWidth = 48,  grow = 0.25, align = "RIGHT",  defaultAsc = false,
 	  hint = "Portfolio Amount: total units of this item held across your portfolio (bags, bank, mail, in-transit, open AH lots, gear, and guild bank)." },
-	{ key = "portfolioValue",     label = "Portfolio",     popoverLabel = "Portfolio",        width = 76,  minWidth = 56,  grow = 0.45, align = "RIGHT",  defaultAsc = false,
+	{ key = "portfolioValue",     label = "Portfolio",     popoverLabel = "Portfolio",        width = 80,  minWidth = 60,  grow = 0.45, align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_watchlist",
 	  hint = "Portfolio: total current market value of your held item stock (Portfolio Amount x AH Price)." },
-	{ key = "portfolioChangePct", label = "Portfolio Chg", popoverLabel = "Portfolio Change", width = 76,  minWidth = 56,  grow = 0.35, align = "RIGHT",  defaultAsc = false,
+	{ key = "portfolioChangePct", label = "Portfolio Chg", popoverLabel = "Portfolio Change", width = 74,  minWidth = 54,  grow = 0.35, align = "RIGHT",  defaultAsc = false,
 	  hint = "Portfolio Change: 24h percentage impact of this item's price move on your total portfolio value. Green = up, red = down." },
-	{ key = "craftCost",          label = "Craft Cost",    popoverLabel = "Craft Cost",       width = 70,  minWidth = 54,  grow = 0.35, align = "RIGHT",  defaultAsc = true,
+	{ key = "craftCost",          label = "Craft Cost",    popoverLabel = "Craft Cost",       width = 74,  minWidth = 58,  grow = 0.35, align = "RIGHT",  defaultAsc = true, money = true, currencySection = "table_watchlist",
 	  hint = "Total reagent craft cost per output unit. Standalone items show -." },
-	{ key = "profit",             label = "Profit",        popoverLabel = "Profit",           width = 74,  minWidth = 56,  grow = 0.45, align = "RIGHT",  defaultAsc = false,
+	{ key = "profit",             label = "Profit",        popoverLabel = "Profit",           width = 78,  minWidth = 60,  grow = 0.45, align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_watchlist",
 	  hint = "Net crafting profit per output unit after AH cut. Standalone items show -." },
-	{ key = "marginPct",          label = "Margin",        popoverLabel = "Margin",           width = 52,  minWidth = 42,  grow = 0.20, align = "RIGHT",  defaultAsc = false,
+	{ key = "marginPct",          label = "Margin",        popoverLabel = "Margin",           width = 50,  minWidth = 42,  grow = 0.20, align = "RIGHT",  defaultAsc = false,
 	  hint = "Return on craft cost (Profit / Craft Cost). Standalone items show -." },
-	{ key = "salesPerDay",        label = "Sales/d",       popoverLabel = "Sales/d",          width = 60,  minWidth = 46,  grow = 0.25, align = "RIGHT",  defaultAsc = false,
+	{ key = "salesPerDay",        label = "Sales/d",       popoverLabel = "Sales/d",          width = 56,  minWidth = 42,  grow = 0.25, align = "RIGHT",  defaultAsc = false,
 	  hint = "Estimated daily AH sales velocity." },
-	{ key = "demandSort",         label = "Demand",        popoverLabel = "Demand",           width = 88,  minWidth = 62,  grow = 0.50, align = "LEFT",   defaultAsc = false, heatStrip = true,
+	{ key = "demandSort",         label = "Demand",        popoverLabel = "Demand",           width = 82,  minWidth = 56,  grow = 0.50, align = "LEFT",   defaultAsc = false, heatStrip = true,
 	  hint = "Market demand rating and 24-hour heat strip. Click when snapshot data exists for hourly timing." },
-	{ key = "trend24hDelta",      label = "24h Chg",       popoverLabel = "24h Chg",          width = 68,  minWidth = 48,  grow = 0.30, align = "RIGHT",  defaultAsc = true,
+	{ key = "trend24hDelta",      label = "24h Chg",       popoverLabel = "24h Chg",          width = 72,  minWidth = 54,  grow = 0.30, align = "RIGHT",  defaultAsc = true, money = true, moneySigned = true, currencySection = "table_watchlist",
 	  hint = "Price change over the last 24 hours. Green = price up, red = price down." },
 	{ key = "trend24hPct",        label = "24h Trend",     popoverLabel = "24h Trend",        width = 58,  minWidth = 44,  grow = 0.20, align = "RIGHT",  defaultAsc = true,
 	  hint = "Current AH unit price vs 24h ago. Green = price up, red = price down." },
 	{ key = "trendPct",           label = "7d Trend",      popoverLabel = "7d Trend",         width = 56,  minWidth = 44,  grow = 0.20, align = "RIGHT",  defaultAsc = true,
 	  hint = "Current AH unit price vs 7-day baseline. Green = price up, red = price down." },
 	-- 8 default hidden optional columns (toggleable in Cols popover)
-	{ key = "trend7dDelta",  label = "7d Chg",       width = 72,  minWidth = 56,  grow = 0.40, align = "RIGHT",  defaultAsc = true,  defaultHidden = true,
+	{ key = "trend7dDelta",  label = "7d Chg",       width = 72,  minWidth = 56,  grow = 0.40, align = "RIGHT",  defaultAsc = true,  defaultHidden = true, money = true, moneySigned = true, currencySection = "table_watchlist",
 	  hint = "Price change vs 7-day baseline. Green = price up, red = price down." },
 	{ key = "subCraftLabel", label = "Sub-Craft",    width = 72,  minWidth = 56,  grow = 0.30, align = "LEFT",   defaultAsc = true,  defaultHidden = true,
 	  hint = "Sub-craft reagent sourcing mode for recipes (Sub-Craft or Buy). Standalone items show -." },
-	{ key = "vendorSell",    label = "Vendor",       width = 70,  minWidth = 56,  grow = 0.35, align = "RIGHT",  defaultAsc = false, defaultHidden = true,
+	{ key = "vendorSell",    label = "Vendor",       width = 70,  minWidth = 56,  grow = 0.35, align = "RIGHT",  defaultAsc = false, defaultHidden = true, money = true, currencySection = "table_watchlist",
 	  hint = "NPC vendor sell price." },
-	{ key = "turnoverPerDay", label = "Gold/d",      width = 76,  minWidth = 58,  grow = 0.45, align = "RIGHT",  defaultAsc = false, defaultHidden = true,
+	{ key = "turnoverPerDay", label = "Gold/d",      width = 76,  minWidth = 58,  grow = 0.45, align = "RIGHT",  defaultAsc = false, defaultHidden = true, money = true, currencySection = "table_watchlist",
 	  hint = "Estimated daily AH gold turnover (AH Price x Sales/d)." },
 	{ key = "categoryLabel", label = "Category",     width = 88,  minWidth = 66,  grow = 0.50, align = "LEFT",   defaultAsc = true,  defaultHidden = true,
 	  hint = "Profession or item category label." },
@@ -364,23 +364,23 @@ local function formatMoneyFallback(v, signed, noCopperWhenGold)
 	return string.format("%s%dc", prefix, c)
 end
 
-local function money(v, signed, noCopperWhenGold)
+local function money(v, signed, noCopperWhenGold, marketDir)
 	if not number(v) then return "-" end
 	local T = ns.Theme
 	if T and type(T.FormatMoneyText) == "function" then
-		return addGoldCommas(T.FormatMoneyText(v, signed, noCopperWhenGold))
+		return T.FormatMoneyText(v, signed, noCopperWhenGold, nil, "table_watchlist", marketDir)
 	elseif T and type(T.FormatMoneyParts) == "function" then
-		local parts = T.FormatMoneyParts(v, signed, noCopperWhenGold)
-		if parts and parts.text then return addGoldCommas(parts.text) end
+		local parts = T.FormatMoneyParts(v, signed, noCopperWhenGold, nil, "table_watchlist", marketDir)
+		if parts and parts.text then return parts.text end
 	end
 	if not noCopperWhenGold and ns.FormatMoneyCompact then
-		return addGoldCommas(ns.FormatMoneyCompact(v, signed))
+		return ns.FormatMoneyCompact(v, signed, "table_watchlist", marketDir)
 	end
 	return formatMoneyFallback(v, signed, noCopperWhenGold == true)
 end
 
-local function moneyDense(v, signed)
-	return money(v, signed, true)
+local function moneyDense(v, signed, marketDir)
+	return money(v, signed, true, marketDir)
 end
 
 local function moneyCompact(v, signed)
@@ -2199,7 +2199,8 @@ function H.formatCellValues(data, pal)
 	local priceVer = (ns.GetPriceDataRevision and ns.GetPriceDataRevision())
 		or (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion())
 		or ns.priceCacheEpoch
-	if cached and cached.epoch == S.cellCacheEpoch and cached.pal == pal and cached.priceVer == priceVer then
+	local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+	if cached and cached.epoch == S.cellCacheEpoch and cached.pal == pal and cached.priceVer == priceVer and cached.curRev == curRev then
 		return cached.values
 	end
 	local isLight = pal and pal.mode == "light"
@@ -2225,20 +2226,14 @@ function H.formatCellValues(data, pal)
 	values.listed = (number(data.listed) and data.listed > 0) and tostring(math.floor(data.listed + 0.5)) or "0"
 	local ahDir = priceDirection(data)
 	if number(data.unitAH) then
-		local ahStr = moneyDense(data.unitAH)
-		if ahDir ~= 0 then
-			local plainAH = ahStr:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-			values.unitAH = "|cff" .. (ahDir > 0 and okHex or badHex) .. plainAH .. "|r"
-		else
-			values.unitAH = ahStr
-		end
+		values.unitAH = moneyDense(data.unitAH, false, ahDir)
 	else
 		values.unitAH = "|cff" .. mutedHex .. "n/a|r"
 	end
 
 	values.portfolioQty = (number(data.portfolioQty) and data.portfolioQty > 0)
 		and commaInt(math.floor(data.portfolioQty + 0.5)) or mutedDash
-	values.portfolioValue = number(data.portfolioValue) and moneyDense(data.portfolioValue) or mutedDash
+	values.portfolioValue = number(data.portfolioValue) and moneyDense(data.portfolioValue, false, 0) or mutedDash
 	do
 		local pctTxt = formatSignedImpactPctText(data.portfolioChangePct)
 		if not pctTxt then
@@ -2257,15 +2252,15 @@ function H.formatCellValues(data, pal)
 	end
 
 	if number(data.craftCost) then
-		values.craftCost = moneyDense(data.craftCost)
+		values.craftCost = moneyDense(data.craftCost, false, 0)
 	else
 		values.craftCost = mutedDash
 	end
 
 	if number(data.profit) then
 		local p = data.profit
-		local col = (p > 0 and okHex) or (p < 0 and badHex) or mutedHex
-		values.profit = "|cff" .. col .. moneyDense(p, true) .. "|r"
+		local pDir = (p > 0 and 1) or (p < 0 and -1) or 0
+		values.profit = moneyDense(p, true, pDir)
 	else
 		values.profit = mutedDash
 	end
@@ -2303,9 +2298,8 @@ function H.formatCellValues(data, pal)
 
 	local function formatSignedMoneyDelta(val)
 		if not number(val) then return mutedDash end
-		local col = (val > 0 and okHex) or (val < 0 and badHex) or mutedHex
-		local plain = moneyDense(val, "neutral"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-		return "|cff" .. col .. plain .. "|r"
+		local dDir = (val > 0 and 1) or (val < 0 and -1) or 0
+		return moneyDense(val, true, dDir)
 	end
 
 	values.trend24hDelta = formatSignedMoneyDelta(data.trend24hDelta)
@@ -2314,8 +2308,8 @@ function H.formatCellValues(data, pal)
 	values.trend7dDelta = formatSignedMoneyDelta(data.trend7dDelta)
 
 	values.subCraftLabel = text(data.subCraftLabel) ~= "" and data.subCraftLabel or mutedDash
-	values.vendorSell = number(data.vendorSell) and moneyDense(data.vendorSell) or ("|cff" .. mutedHex .. "n/a|r")
-	values.turnoverPerDay = number(data.turnoverPerDay) and moneyDense(data.turnoverPerDay) or mutedDash
+	values.vendorSell = number(data.vendorSell) and moneyDense(data.vendorSell, false, 0) or ("|cff" .. mutedHex .. "n/a|r")
+	values.turnoverPerDay = number(data.turnoverPerDay) and moneyDense(data.turnoverPerDay, false, 0) or mutedDash
 	values.categoryLabel = text(data.categoryLabel) ~= "" and data.categoryLabel or mutedDash
 	values.sourceLabel = text(data.sourceLabel) ~= "" and data.sourceLabel or mutedDash
 	values.requiredSkill = number(data.requiredSkill) and tostring(data.requiredSkill) or mutedDash
@@ -2325,6 +2319,7 @@ function H.formatCellValues(data, pal)
 		epoch = S.cellCacheEpoch,
 		pal = pal,
 		priceVer = priceVer,
+		curRev = curRev,
 		values = values,
 	}
 	return values
@@ -2566,20 +2561,18 @@ function H.showRowTooltip(owner, data)
 	local ahDir = priceDirection(data)
 	local ahText = "n/a"
 	if number(data.unitAH) then
-		ahText = money(data.unitAH)
-		if ahDir ~= 0 then
-			ahText = ahText:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-		end
+		ahText = money(data.unitAH, false, false, ahDir)
 	end
 	local ahR = (ahDir > 0 and 0.25) or (ahDir < 0 and 1.00) or 1.00
 	local ahG = (ahDir > 0 and 0.90) or (ahDir < 0 and 0.35) or 1.00
 	local ahB = (ahDir ~= 0 and 0.35) or 1.00
 	GameTooltip:AddDoubleLine("AH Price", ahText, 0.72, 0.72, 0.76, ahR, ahG, ahB)
 	if number(data.craftCost) then
-		GameTooltip:AddDoubleLine("Craft Cost", money(data.craftCost), 0.72, 0.72, 0.76, 1, 1, 1)
+		GameTooltip:AddDoubleLine("Craft Cost", money(data.craftCost, false, false, 0), 0.72, 0.72, 0.76, 1, 1, 1)
 	end
 	if number(data.profit) then
-		GameTooltip:AddDoubleLine("Craft Profit", money(data.profit, true), 0.72, 0.72, 0.76, data.profit >= 0 and 0.25 or 1, data.profit >= 0 and 0.9 or 0.35, 0.35)
+		local pDir = (data.profit > 0 and 1) or (data.profit < 0 and -1) or 0
+		GameTooltip:AddDoubleLine("Craft Profit", money(data.profit, true, false, pDir), 0.72, 0.72, 0.76, data.profit >= 0 and 0.25 or 1, data.profit >= 0 and 0.9 or 0.35, 0.35)
 	end
 	if number(data.marginPct) then
 		GameTooltip:AddDoubleLine("Margin", string.format("%+.1f%%", data.marginPct), 0.72, 0.72, 0.76, data.marginPct >= 0 and 0.25 or 1, data.marginPct >= 0 and 0.9 or 0.35, 0.35)
@@ -2590,13 +2583,12 @@ function H.showRowTooltip(owner, data)
 		local s24 = number(data.trend24hStart)
 		local curP = number(data.unitAH)
 		local detail = ""
-		local function plainMoney(v, sgn)
-			return (money(v, sgn):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
-		end
 		if d24 ~= nil and s24 and curP then
-			detail = string.format(" (%s: %s -> %s)", plainMoney(d24, "neutral"), plainMoney(s24), plainMoney(curP))
+			local dDir = (d24 > 0 and 1) or (d24 < 0 and -1) or 0
+			detail = string.format(" (%s: %s -> %s)", money(d24, true, false, dDir), money(s24, false, false, 0), money(curP, false, false, ahDir))
 		elseif d24 ~= nil then
-			detail = string.format(" (%s)", plainMoney(d24, "neutral"))
+			local dDir = (d24 > 0 and 1) or (d24 < 0 and -1) or 0
+			detail = string.format(" (%s)", money(d24, true, false, dDir))
 		end
 		local tR = (t24 > 0.5 and 0.25) or (t24 < -0.5 and 1.00) or 0.72
 		local tG = (t24 > 0.5 and 0.90) or (t24 < -0.5 and 0.35) or 0.72
@@ -2607,16 +2599,15 @@ function H.showRowTooltip(owner, data)
 		local tp = data.trendPct
 		local d7 = number(data.trend7dDelta)
 		local base = number(data.trendBaseline)
-		local function plainMoney(v, sgn)
-			return (money(v, sgn):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
-		end
 		local extra = ""
 		if d7 ~= nil and base then
-			extra = string.format(" (%s, 7d avg %s)", plainMoney(d7, "neutral"), plainMoney(base))
+			local dDir = (d7 > 0 and 1) or (d7 < 0 and -1) or 0
+			extra = string.format(" (%s, 7d avg %s)", money(d7, true, false, dDir), money(base, false, false, 0))
 		elseif d7 ~= nil then
-			extra = string.format(" (%s)", plainMoney(d7, "neutral"))
+			local dDir = (d7 > 0 and 1) or (d7 < 0 and -1) or 0
+			extra = string.format(" (%s)", money(d7, true, false, dDir))
 		elseif base then
-			extra = string.format(" (7d avg %s)", plainMoney(base))
+			extra = string.format(" (7d avg %s)", money(base, false, false, 0))
 		end
 		local tR = (tp > 0.5 and 0.25) or (tp < -0.5 and 1.00) or 0.72
 		local tG = (tp > 0.5 and 0.90) or (tp < -0.5 and 0.35) or 0.72
@@ -2626,7 +2617,7 @@ function H.showRowTooltip(owner, data)
 	if number(data.portfolioQty) and data.portfolioQty > 0 then
 		local pQty = math.floor(data.portfolioQty + 0.5)
 		if number(data.portfolioValue) then
-			GameTooltip:AddDoubleLine("Portfolio", string.format("%s (%s held)", money(data.portfolioValue), commaInt(pQty)), 0.72, 0.72, 0.76, 1, 1, 1)
+			GameTooltip:AddDoubleLine("Portfolio", string.format("%s (%s held)", money(data.portfolioValue, false, false, 0), commaInt(pQty)), 0.72, 0.72, 0.76, 1, 1, 1)
 		else
 			GameTooltip:AddDoubleLine("Portfolio Amount", commaInt(pQty), 0.72, 0.72, 0.76, 1, 1, 1)
 		end
@@ -2634,8 +2625,8 @@ function H.showRowTooltip(owner, data)
 			local pctTxt = formatSignedImpactPctText(data.portfolioChangePct) or "0.0%"
 			local impactText = pctTxt
 			if number(data.portfolioDelta24h) then
-				local plainDelta = money(data.portfolioDelta24h, "neutral"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-				impactText = string.format("%s (%s)", pctTxt, plainDelta)
+				local pDir = (data.portfolioDelta24h > 0 and 1) or (data.portfolioDelta24h < 0 and -1) or 0
+				impactText = string.format("%s (%s)", pctTxt, money(data.portfolioDelta24h, true, false, pDir))
 			end
 			local pR = (data.portfolioChangePct > 0.005 and 0.25) or (data.portfolioChangePct < -0.005 and 1.00) or 0.72
 			local pG = (data.portfolioChangePct > 0.005 and 0.90) or (data.portfolioChangePct < -0.005 and 0.35) or 0.72
@@ -3526,8 +3517,10 @@ function W.Refresh(context)
 	local t = S.tbl
 	local currentWidth = (S.host and S.host.parent and S.host.parent.GetWidth and S.host.parent:GetWidth())
 		or (v.GetWidth and v:GetWidth()) or 0
-	if currentWidth > 0 and S.boundWidth ~= currentWidth then
+	local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+	if currentWidth > 0 and (S.boundWidth ~= currentWidth or S.boundCurRev ~= curRev) then
 		S.boundWidth = currentWidth
+		S.boundCurRev = curRev
 		W.Layout(currentWidth)
 	end
 

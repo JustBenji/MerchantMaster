@@ -145,8 +145,33 @@ local function palHex(key, fb)
 	return "|cff" .. tostring((p and p[key]) or fb or "ffffff")
 end
 
-local function formatSellCoinMoney(copper, overrideHex)
+local sellCoinOvCache = {}
+local function formatSellCoinMoney(copper, overrideHex, signed)
 	if copper == nil then return palHex("hexMuted", "98989d") .. "-|r" end
+	if ns.Theme and ns.Theme.FormatCurrency then
+		if type(overrideHex) == "string" and overrideHex ~= "" then
+			local cleanHex = overrideHex:gsub("^|cff", ""):gsub("^|c%x%x", "")
+			local p = getPal()
+			local st = ns.Theme.GetCurrencySectionState and ns.Theme.GetCurrencySectionState("mm_sell")
+			local isCurCol = st and st.colorMode == "currency"
+			local cacheKey = cleanHex .. "|" .. (isCurCol and "1" or "0") .. "|" .. tostring((p and p.mode) or "")
+			local ovPal = sellCoinOvCache[cacheKey]
+			if not ovPal then
+				ovPal = {
+					hexText     = cleanHex,
+					hexPositive = cleanHex,
+					hexRed      = cleanHex,
+					hexGold     = isCurCol and cleanHex or ((p and p.hexGold) or "ffd60a"),
+					hexSilver   = isCurCol and cleanHex or ((p and p.hexSilver) or "c7c7cc"),
+					hexCopper   = isCurCol and cleanHex or ((p and p.hexCopper) or "e08a5e"),
+					hexMuted    = (p and p.hexMuted) or "98989d",
+				}
+				sellCoinOvCache[cacheKey] = ovPal
+			end
+			return ns.Theme.FormatCurrency(copper, { section = "mm_sell", signed = signed, paletteOverride = ovPal })
+		end
+		return ns.Theme.FormatCurrency(copper, { section = "mm_sell", signed = signed })
+	end
 	local num = tonumber(copper) or 0
 	local sign = num < 0 and "-" or ""
 	local v = math.floor(math.abs(num) + 0.5)

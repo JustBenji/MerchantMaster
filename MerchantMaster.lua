@@ -2449,7 +2449,11 @@ do
 			end
 			tooltip:AddDoubleLine("  DE Value (est.)", rightVal, 0.90, 0.92, 0.95, 0.96, 0.97, 0.99)
 			if showDEAS and deBD and deBD.asNetCopper then
-				tooltip:AddDoubleLine("  DE Value (AS +20%)", crateMoneyText(deBD.asNetCopper), 0.78, 0.64, 1.00, 0.78, 0.64, 1.00)
+				local asRight = crateMoneyText(deBD.asNetCopper)
+				if deBD.hasSalvagerBonus == false then
+					asRight = asRight .. " |cff98989d(fixed qty)|r"
+				end
+				tooltip:AddDoubleLine("  DE Value (AS +20%)", asRight, 0.78, 0.64, 1.00, 0.78, 0.64, 1.00)
 			end
 			if deBD and (deBD.learnedCasts or 0) > 0 then
 				tooltip:AddDoubleLine("  DE Learning", string.format("Learned: %d casts", deBD.learnedCasts), 0.90, 0.92, 0.95, 0.28, 0.88, 0.45)
@@ -3287,10 +3291,15 @@ local function themeText(str)
 	return ns.Theme.ThemeText(str)
 end
 
--- Themed zero-money literals ("0g" / "0c") with the metallic unit colour of the active appearance
-local function zeroMoney(unit)
-	if ns.Theme and ns.Theme.GetPriceDisplayMode and ns.Theme.GetPriceDisplayMode() ~= "compact" then
-		return ns.FormatMoneyCompact(0)
+-- Themed zero-money literals ("0g" / "0c") respecting active currency section or legacy display mode
+local function zeroMoney(unit, sectionKey)
+	local sec = sectionKey or (app._currencySectionByTab and app._currencySectionByTab[app.activeTab]) or "mm_merchant"
+	if ns.Theme and ns.Theme.FormatMoneyText then
+		local st = ns.Theme.GetCurrencySectionState and ns.Theme.GetCurrencySectionState(sec)
+		if (st and (st.formatMode ~= "compact" or st.unitStyle == "icons" or st.colorMode ~= "market"))
+			or (ns.Theme.GetPriceDisplayMode and ns.Theme.GetPriceDisplayMode() ~= "compact") then
+			return ns.FormatMoneyCompact(0, nil, sec)
+		end
 	end
 	local unitKey = (unit == "g" and "hexGold") or (unit == "s" and "hexSilver") or "hexCopper"
 	return palHex("hexText") .. "0|r" .. palHex(unitKey) .. (unit or "c") .. "|r"
@@ -3308,9 +3317,7 @@ local function updatePriceFormatButton(button)
 	if button then button:SetText("Price Format: " .. priceDisplayModeLabel()) end
 end
 
-local function applyPriceDisplayMode(mode)
-	if not MerchantMasterDB then return end
-	MerchantMasterDB.priceDisplayMode = mode
+function app.refreshCurrencyUI()
 	updatePriceFormatButton(app.ui.priceFmtBtn)
 	updatePriceFormatButton(app.ui.optPriceFmtBtn)
 	if app.consoleProvider and app.consoleProvider.SyncSettings then app.consoleProvider.SyncSettings() end
@@ -3318,10 +3325,55 @@ local function applyPriceDisplayMode(mode)
 	if app.vendorCrafterProvider and app.vendorCrafterProvider.Invalidate then app.vendorCrafterProvider.Invalidate("prices") end
 	if app.disenchantCrafterProvider and app.disenchantCrafterProvider.Invalidate then app.disenchantCrafterProvider.Invalidate("prices") end
 	if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate("prices") end
+	if ns.Watchlist and ns.Watchlist.Invalidate then ns.Watchlist.Invalidate() end
+	if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate() end
 	if ns.SuperList and ns.SuperList.RefreshQuickLook then ns.SuperList.RefreshQuickLook() end
+	if app.ui and app.ui.cartBuyerModal and app.ui.cartBuyerModal.Render then app.ui.cartBuyerModal.Render() end
+	if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown() and app.refreshShoppingWindow then app.refreshShoppingWindow() end
+	if ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown() and ns.AHSellTab.Render then ns.AHSellTab.Render() end
+	if ns.DisenchantHelper and ns.DisenchantHelper.Invalidate then ns.DisenchantHelper.Invalidate() end
+	if ns.SniperUI and ns.SniperUI.Refresh then ns.SniperUI.Refresh("currency") end
+	if ns.DashboardBrief and ns.DashboardBrief.Invalidate then ns.DashboardBrief.Invalidate() end
+	if ns.DashboardBloomberg and ns.DashboardBloomberg.Invalidate then ns.DashboardBloomberg.Invalidate() end
+	if app.analyticsProvider and app.analyticsProvider.Invalidate then app.analyticsProvider.Invalidate() end
 	if app.refresh then app.refresh() end
 end
+
+local function applyPriceDisplayMode(mode)
+	if not MerchantMasterDB then return end
+	MerchantMasterDB.priceDisplayMode = mode
+	if ns.Theme and ns.Theme.SetCurrencySectionConfig and (mode == "compact" or mode == "no_copper" or mode == "full_fixed") then
+		ns.Theme.SetCurrencySectionConfig("global", { formatMode = mode })
+	elseif ns.Theme and ns.Theme.BumpCurrencyRevision then
+		ns.Theme.BumpCurrencyRevision()
+	end
+	app.refreshCurrencyUI()
+end
 app.applyPriceDisplayMode = applyPriceDisplayMode
+
+function app.applyCurrencyConfig(sectionKey, patch)
+	if not (MerchantMasterDB and ns.Theme and ns.Theme.SetCurrencySectionConfig) then return end
+	ns.Theme.SetCurrencySectionConfig(sectionKey, patch)
+	app.refreshCurrencyUI()
+end
+
+function app.clearCurrencySectionOverride(sectionKey, forceInherit)
+	if not (MerchantMasterDB and ns.Theme and ns.Theme.ClearCurrencySectionOverride) then return end
+	ns.Theme.ClearCurrencySectionOverride(sectionKey, forceInherit)
+	app.refreshCurrencyUI()
+end
+
+function app.applyCurrencyToGroup(groupKey)
+	if not (MerchantMasterDB and ns.Theme and ns.Theme.ApplyCurrencyToGroup) then return end
+	ns.Theme.ApplyCurrencyToGroup(groupKey)
+	app.refreshCurrencyUI()
+end
+
+function app.resetAllCurrencyConfig()
+	if not (MerchantMasterDB and ns.Theme and ns.Theme.ResetAllCurrencyConfig) then return end
+	ns.Theme.ResetAllCurrencyConfig()
+	app.refreshCurrencyUI()
+end
 
 -- UI Theme (skin) switcher: Modern Glass + 5 Warcraft skins. Gear popover button, Blizzard
 -- Options button, /mm theme and MerchantMasterAPI.SetSkin all funnel through app.applyUiSkin.
@@ -3567,15 +3619,66 @@ end)
 trafficLights.frame:SetPoint("TOPLEFT", 16, -14)
 app.ui.trafficLights = trafficLights
 
+app._currencySectionByTab = {
+	dashboard          = "overview_today",
+	watchlist          = "table_watchlist",
+	profit_spread      = "table_daily_crafts",
+	outliers           = "table_monopolies",
+	recipes            = "table_recipes",
+	all_items          = "table_all_items",
+	vendor_crafter     = "table_vendor_crafter",
+	disenchant_crafter = "table_disenchant_crafter",
+	crates             = "table_crates",
+	writs              = "table_writs",
+	forged             = "table_forged",
+	rep                = "table_writs",
+	calc               = "table_crates",
+	calc_favor         = "table_crates",
+	calc_rep           = "table_writs",
+	an_overview        = "overview_portfolio",
+	an_portfolio       = "overview_portfolio",
+	an_ledger          = "table_analytics",
+	an_items           = "table_analytics",
+	an_invest          = "table_analytics",
+	an_writs           = "table_analytics",
+	prof_path          = "table_leveling",
+	prof_shop          = "table_leveling",
+	prof_browse        = "table_leveling",
+	sniper_gap         = "table_sniper",
+	sniper_vendor      = "table_sniper",
+	sniper_de          = "disenchant",
+}
+app._currencyOptsCache = {}
+
 local function moneyText(copper, signed, opts)
 	if _G.issecretvalue and _G.issecretvalue(copper) then return "--" end
 	if copper == nil then return "--" end
-	if ns.Theme and ns.Theme.FormatMoneyFable then
-		return ns.Theme.FormatMoneyFable(copper, signed, opts)
-	elseif ns.Theme and ns.Theme.FormatMoneyParts then
-		return ns.Theme.FormatMoneyParts(copper, signed).text
+	local sec = (type(opts) == "table" and opts.section) or app._currencySectionByTab[app.activeTab] or "mm_merchant"
+	local effOpts = opts
+	if type(opts) == "table" then
+		if not opts.section then
+			effOpts = {
+				section = sec,
+				neutral = opts.neutral,
+				priceDisplayMode = opts.priceDisplayMode,
+				marketDir = opts.marketDir,
+				styleOverride = opts.styleOverride,
+				paletteOverride = opts.paletteOverride,
+			}
+		end
+	else
+		effOpts = app._currencyOptsCache[sec]
+		if not effOpts then
+			effOpts = { section = sec }
+			app._currencyOptsCache[sec] = effOpts
+		end
 	end
-	return ns.FormatMoneyCompact(copper, signed)
+	if ns.Theme and ns.Theme.FormatMoneyFable then
+		return ns.Theme.FormatMoneyFable(copper, signed, effOpts)
+	elseif ns.Theme and ns.Theme.FormatMoneyParts then
+		return ns.Theme.FormatMoneyParts(copper, signed, false, nil, sec).text
+	end
+	return ns.FormatMoneyCompact(copper, signed, sec)
 end
 
 local brandLogoTex = sidebar:CreateTexture(nil, "ARTWORK", nil, 2)
@@ -3988,7 +4091,7 @@ do
 		local s = app.ui._basketSummary or { count = 0, spend = 0, unpriced = 0 }
 		local cnt = tonumber(s.count) or 0
 		local spend = tonumber(s.spend) or 0
-		local costTxt = (spend > 0) and moneyText(spend) or zeroMoney("g")
+		local costTxt = (spend > 0) and moneyText(spend, false, { section = "mm_merchant" }) or zeroMoney("g", "mm_merchant")
 		local txt = palHex("hexText", "ffffff") .. tostring(cnt) .. "|r" .. palHex("hexMuted", "98989d") .. " · |r" .. costTxt
 		cartSummaryFs:SetText(txt)
 		local plain = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
@@ -7204,7 +7307,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		if row.isMainRow then
 			GameTooltip:AddLine(" ")
 			GameTooltip:AddDoubleLine("Main Order Category:", string.format("%dx (%s)", row.qty or 1, tostring(row.sourceLabel or "Order")), 1, 0.82, 0, 1, 1, 1)
-			GameTooltip:AddDoubleLine("Total Order Cost:", ns.FormatMoneyCompact(row.groupTotalCost), 0.85, 0.85, 0.85, 0.4, 1, 0.6)
+			GameTooltip:AddDoubleLine("Total Order Cost:", ns.FormatMoneyCompact(row.groupTotalCost, false, "mm_merchant"), 0.85, 0.85, 0.85, 0.4, 1, 0.6)
 			if row.canRemoveMain then
 				GameTooltip:AddLine("Use [- / +] to adjust order count, or click × to remove this Main Order.", 1, 0.65, 0.65, true)
 			end
@@ -7222,20 +7325,20 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		end
 		local ahTag = row.isVendor and "NPC Vendor" or (row.ahSource or "AH")
 		GameTooltip:AddDoubleLine("Buy Option (" .. ahTag .. "):",
-			row.ahTotalPrice and (ns.FormatMoneyCompact(row.ahUnitPrice) .. " ea  ->  " .. ns.FormatMoneyCompact(row.ahTotalPrice)) or "Unlisted",
+			row.ahTotalPrice and (ns.FormatMoneyCompact(row.ahUnitPrice, false, "mm_merchant") .. " ea  ->  " .. ns.FormatMoneyCompact(row.ahTotalPrice, false, "mm_merchant")) or "Unlisted",
 			0.85, 0.85, 0.85, 1, 1, 1)
 		if row.craftUnitPrice then
 			local hasCraftCD = (row.craftCD or 0) >= 60
 			local cdPerStr = row.craftCDLabel or "CD"
 			GameTooltip:AddDoubleLine("Craft Option (" .. (row.craftProfLabel or "Recipe") .. (hasCraftCD and (", " .. cdPerStr .. " CD") or "") .. "):",
-				ns.FormatMoneyCompact(row.craftUnitPrice) .. " ea  ->  " .. ns.FormatMoneyCompact(row.craftTotalPrice),
+				ns.FormatMoneyCompact(row.craftUnitPrice, false, "crafting_strip") .. " ea  ->  " .. ns.FormatMoneyCompact(row.craftTotalPrice, false, "crafting_strip"),
 				0.85, 0.85, 0.85, 0.78, 0.62, 1)
 			if row.ahTotalPrice ~= nil and row.craftTotalPrice ~= nil and row.qty and row.qty > 0 then
 				local diff = row.ahTotalPrice - row.craftTotalPrice
 				if diff > 0 then
-					GameTooltip:AddDoubleLine("Best Price Option:", "Craft saves " .. ns.FormatMoneyCompact(diff), 0.85, 0.85, 0.85, 0.3, 1, 0.45)
+					GameTooltip:AddDoubleLine("Best Price Option:", "Craft saves " .. ns.FormatMoneyCompact(diff, false, "crafting_strip"), 0.85, 0.85, 0.85, 0.3, 1, 0.45)
 				elseif diff < 0 then
-					GameTooltip:AddDoubleLine("Best Price Option:", "Buy AH saves " .. ns.FormatMoneyCompact(-diff), 0.85, 0.85, 0.85, 1, 0.82, 0.3)
+					GameTooltip:AddDoubleLine("Best Price Option:", "Buy AH saves " .. ns.FormatMoneyCompact(-diff, false, "mm_merchant"), 0.85, 0.85, 0.85, 1, 0.82, 0.3)
 				end
 			end
 		end
@@ -7946,9 +8049,9 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		end
 		r.cells[4]:SetText(data.isVendor and (hWarn .. "Vendor|r") or (data.listed ~= nil and (hText .. tostring(data.listed) .. "|r") or (hMuted .. "—|r")))
 		r.cells[5]:SetText(data.isVendor and (hWarn .. "Unl.|r") or ns.Theme.FormatSalesPerDay(data.dailySold))
-		r.cells[6]:SetText(data.ahUnitPrice and ns.FormatMoneyCompact(data.ahUnitPrice) or (hMuted .. "—|r"))
+		r.cells[6]:SetText(data.ahUnitPrice and ns.FormatMoneyCompact(data.ahUnitPrice, false, "mm_merchant") or (hMuted .. "—|r"))
 		if data.isMainRow then
-			r.cells[7]:SetText(data.groupTotalCost and (hPos .. "Sum: |r" .. ns.FormatMoneyCompact(data.groupTotalCost)) or (hMuted .. "—|r"))
+			r.cells[7]:SetText(data.groupTotalCost and (hPos .. "Sum: |r" .. ns.FormatMoneyCompact(data.groupTotalCost, false, "mm_merchant")) or (hMuted .. "—|r"))
 		elseif data.craftUnitPrice ~= nil and data.craftTotalPrice ~= nil then
 			local canTag = ""
 			if (data.craftCD or 0) >= 60 then
@@ -7956,7 +8059,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			elseif data.craftProfLabel ~= nil then
 				canTag = data.craftCanDo and (" " .. hSub .. "[You]|r") or (" " .. hWarn .. "[Need]|r")
 			end
-			r.cells[7]:SetText(ns.FormatMoneyCompact(data.craftUnitPrice) .. canTag)
+			r.cells[7]:SetText(ns.FormatMoneyCompact(data.craftUnitPrice, false, "crafting_strip") .. canTag)
 		else
 			r.cells[7]:SetText(hMuted .. "—|r")
 		end
@@ -8187,9 +8290,9 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			costFs:ClearAllPoints()
 			costFs:SetPoint("RIGHT", card, "RIGHT", -10, 0)
 			if isCraft then
-				costFs:SetText(hSub .. "(|r" .. ns.FormatMoneyCompact(data.craftTotalPrice or data.lineCost or 0) .. hSub .. ")|r")
+				costFs:SetText(hSub .. "(|r" .. ns.FormatMoneyCompact(data.craftTotalPrice or data.lineCost or 0, false, "crafting_strip") .. hSub .. ")|r")
 			else
-				costFs:SetText(ns.FormatMoneyCompact(data.ahTotalPrice or data.lineCost or 0))
+				costFs:SetText(ns.FormatMoneyCompact(data.ahTotalPrice or data.lineCost or 0, false, "mm_merchant"))
 			end
 
 			-- Dimensional Toggle Pill: V7-parity 122x22 CRAFT / 96x22 BUY AH aligned on uniform 132px right action rail
@@ -8704,7 +8807,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		if ahCard.icon then ahCard.icon:SetVertexColor(posCol[1], posCol[2], posCol[3], 1) end
 		ahCard.labelFs:SetTextColor(posCol[1], posCol[2], posCol[3], 1)
 		ahCard.labelFs:SetText("BUY ON AUCTION HOUSE")
-		ahCard.valFs:SetText(ns.FormatMoneyCompact(b.ahCost or 0))
+		ahCard.valFs:SetText(ns.FormatMoneyCompact(b.ahCost or 0, false, "mm_merchant"))
 		ahCard.subFs:SetTextColor(secCol[1], secCol[2], secCol[3], 1)
 		ahCard.subFs:SetText(string.format("%d item%s · %d units", b.ahCount or 0, (b.ahCount == 1) and "" or "s", b.ahUnits or 0))
 		ahCard.tagFs:SetTextColor(posCol[1], posCol[2], posCol[3], 1)
@@ -8726,9 +8829,9 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		craftCard.labelFs:SetTextColor(subCol[1], subCol[2], subCol[3], 1)
 		craftCard.labelFs:SetText("CRAFT YOURSELF")
 		if (b.craftSavings or 0) > 0 then
-			craftCard.valFs:SetText(hSub .. "Saves |r" .. ns.FormatMoneyCompact(b.craftSavings))
+			craftCard.valFs:SetText(hSub .. "Saves |r" .. ns.FormatMoneyCompact(b.craftSavings, false, "crafting_strip"))
 		else
-			craftCard.valFs:SetText(hMuted .. "0c|r")
+			craftCard.valFs:SetText(zeroMoney("c", "crafting_strip"))
 		end
 		craftCard.subFs:SetTextColor(secCol[1], secCol[2], secCol[3], 1)
 		craftCard.subFs:SetText(string.format("%d sub-craft%s (%dx)", b.craftCount or 0, (b.craftCount == 1) and "" or "s", b.craftUnits or 0))
@@ -8755,7 +8858,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		vendorCard.valFs:SetText("")
 		vendorCard.subFs:SetTextColor(secCol[1], secCol[2], secCol[3], 1)
 		vendorCard.subFs:SetText(string.format("%d item%s", b.vendorCount or 0, (b.vendorCount == 1) and "" or "s"))
-		vendorCard.tagFs:SetText(ns.FormatMoneyCompact(b.vendorCost or 0))
+		vendorCard.tagFs:SetText(ns.FormatMoneyCompact(b.vendorCost or 0, false, "mm_merchant"))
 
 		-- 4. OWNED IN BAGS (Rounded Sage Bordered Card)
 		local oFill = isLight and { 0.93, 0.97, 0.94, 1 } or { 0.05, 0.14, 0.09, 0.92 }
@@ -8777,7 +8880,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		outlayCard.bar:Hide()
 		outlayCard.labelFs:SetTextColor(txtCol[1], txtCol[2], txtCol[3], 1)
 		outlayCard.labelFs:SetText("Total Cash Outlay")
-		outlayCard.valFs:SetText(ns.FormatMoneyCompact((b.ahCost or 0) + (b.vendorCost or 0)))
+		outlayCard.valFs:SetText(ns.FormatMoneyCompact((b.ahCost or 0) + (b.vendorCost or 0), false, "mm_merchant"))
 		outlayCard.subFs:SetTextColor(mutCol[1], mutCol[2], mutCol[3], 1)
 		outlayCard.subFs:SetText("Auction House + NPC Vendor")
 		outlayCard.tagFs:SetText("")
@@ -10136,22 +10239,22 @@ do
 		if not (it and it.maxBuyUnit and it.maxBuyUnit > 0 and GameTooltip) then return end
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:AddLine(tostring(it.name or "Material") .. " - Buy Cap", 1, 0.85, 0.25)
-		GameTooltip:AddDoubleLine("Safe Max Buy:", ns.FormatMoneyCompact(it.maxBuyUnit), 0.85, 0.85, 0.85, 0.25, 0.95, 0.45)
+		GameTooltip:AddDoubleLine("Safe Max Buy:", ns.FormatMoneyCompact(it.maxBuyUnit, false, "mm_merchant"), 0.85, 0.85, 0.85, 0.25, 0.95, 0.45)
 		if it.breakEvenUnit and it.breakEvenUnit > 0 then
-			GameTooltip:AddDoubleLine("Break-Even:", ns.FormatMoneyCompact(it.breakEvenUnit), 0.85, 0.85, 0.85, 1.0, 0.78, 0.22)
+			GameTooltip:AddDoubleLine("Break-Even:", ns.FormatMoneyCompact(it.breakEvenUnit, false, "mm_merchant"), 0.85, 0.85, 0.85, 1.0, 0.78, 0.22)
 		end
 		if it.liveUnit and it.liveUnit > 0 then
 			local margin = (it.buyCapMarginCopper ~= nil) and it.buyCapMarginCopper or (it.maxBuyUnit - it.liveUnit)
 			local isOver = (it.overBuyCap == true) or (margin < 0)
-			GameTooltip:AddDoubleLine("Live AH:", ns.FormatMoneyCompact(it.liveUnit), 0.85, 0.85, 0.85, isOver and 1.0 or 1.0, isOver and 0.35 or 1.0, isOver and 0.35 or 1.0)
+			GameTooltip:AddDoubleLine("Live AH:", ns.FormatMoneyCompact(it.liveUnit, false, "mm_merchant"), 0.85, 0.85, 0.85, isOver and 1.0 or 1.0, isOver and 0.35 or 1.0, isOver and 0.35 or 1.0)
 			local remQty = math.max(1, it.remaining or 1)
 			if isOver then
 				local overEA = -margin
-				GameTooltip:AddDoubleLine("Headroom:", "STOP: +" .. ns.FormatMoneyCompact(overEA) .. " ea OVER CAP", 0.85, 0.85, 0.85, 1.0, 0.32, 0.30)
-				GameTooltip:AddDoubleLine("Remaining Cost Impact:", "+" .. ns.FormatMoneyCompact(overEA * remQty) .. " over for " .. tostring(remQty) .. "x", 0.85, 0.85, 0.85, 1.0, 0.45, 0.42)
+				GameTooltip:AddDoubleLine("Headroom:", "STOP: +" .. ns.FormatMoneyCompact(overEA, false, "mm_merchant") .. " ea OVER CAP", 0.85, 0.85, 0.85, 1.0, 0.32, 0.30)
+				GameTooltip:AddDoubleLine("Remaining Cost Impact:", "+" .. ns.FormatMoneyCompact(overEA * remQty, false, "mm_merchant") .. " over for " .. tostring(remQty) .. "x", 0.85, 0.85, 0.85, 1.0, 0.45, 0.42)
 			else
-				GameTooltip:AddDoubleLine("Headroom:", "+" .. ns.FormatMoneyCompact(margin) .. " ea left under cap", 0.85, 0.85, 0.85, 0.25, 0.95, 0.45)
-				GameTooltip:AddDoubleLine("Remaining Cushion:", "+" .. ns.FormatMoneyCompact(margin * remQty) .. " across " .. tostring(remQty) .. "x", 0.85, 0.85, 0.85, 0.65, 0.90, 0.72)
+				GameTooltip:AddDoubleLine("Headroom:", "+" .. ns.FormatMoneyCompact(margin, false, "mm_merchant") .. " ea left under cap", 0.85, 0.85, 0.85, 0.25, 0.95, 0.45)
+				GameTooltip:AddDoubleLine("Remaining Cushion:", "+" .. ns.FormatMoneyCompact(margin * remQty, false, "mm_merchant") .. " across " .. tostring(remQty) .. "x", 0.85, 0.85, 0.85, 0.65, 0.90, 0.72)
 			end
 		else
 			GameTooltip:AddLine("Open in AH to compare live listing against cap.", 0.75, 0.78, 0.82, true)
@@ -11601,7 +11704,7 @@ do
 			local srcSub
 			if stageKey == "vendor" then
 				local up = cur and ((cur.liveUnit and cur.liveUnit > 0) and cur.liveUnit or cur.unitPrice) or 0
-				srcSub = "Buy at Vendor - " .. ((up > 0) and (ns.FormatMoneyCompact(up) .. " ea") or "-")
+				srcSub = "Buy at Vendor - " .. ((up > 0) and (ns.FormatMoneyCompact(up, false, "mm_merchant") .. " ea") or "-")
 			elseif stageKey == "collect" then
 				local srcLbl = (cur and cur.source == "bank" and "Withdraw from Bank")
 					or (cur and cur.source == "mail" and "Collect from Mailbox")
@@ -11610,7 +11713,7 @@ do
 				srcSub = srcLbl
 			else
 				local up = cur and ((cur.liveUnit and cur.liveUnit > 0) and cur.liveUnit or cur.targetUnit) or 0
-				srcSub = "Buy on AH - " .. ((up > 0) and (ns.FormatMoneyCompact(up) .. " ea") or "-")
+				srcSub = "Buy on AH - " .. ((up > 0) and (ns.FormatMoneyCompact(up, false, "mm_merchant") .. " ea") or "-")
 			end
 			if cur and provList then
 				local firstP = provList[1]
@@ -11824,10 +11927,10 @@ do
 					end
 					row.cells.name:SetText(nameHex .. tostring(it.name or "?") .. "|r")
 					row.cells.need:SetText(palHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.bought or 0, it.needed or 0) .. "|r")
-					local cartPriceText = (it.targetUnit and it.targetUnit > 0) and ns.FormatMoneyCompact(it.targetUnit) or (palHex("hexMuted", "98989d") .. "-|r")
+					local cartPriceText = (it.targetUnit and it.targetUnit > 0) and ns.FormatMoneyCompact(it.targetUnit, false, "mm_merchant") or (palHex("hexMuted", "98989d") .. "-|r")
 					row.cells.cart:SetText(cartPriceText)
 					if inAH and it.liveUnit and it.liveUnit > 0 then
-						row.cells.live:SetText(ns.FormatMoneyCompact(it.liveUnit))
+						row.cells.live:SetText(ns.FormatMoneyCompact(it.liveUnit, false, "mm_merchant"))
 					else
 						row.cells.live:SetText(cartPriceText)
 					end
@@ -11864,7 +11967,7 @@ do
 					row.cells.name:SetText(nameHex .. tostring(it.name or "?") .. "|r")
 					row.cells.need:SetText(palHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.bought or 0, it.needed or 0) .. "|r")
 					local uP = (it.liveUnit and it.liveUnit > 0) and it.liveUnit or (it.unitPrice or 0)
-					row.cells.live:SetText((uP > 0) and ns.FormatMoneyCompact(uP) or (palHex("hexMuted", "98989d") .. "-|r"))
+					row.cells.live:SetText((uP > 0) and ns.FormatMoneyCompact(uP, false, "mm_merchant") or (palHex("hexMuted", "98989d") .. "-|r"))
 				elseif stageKey == "collect" then
 					local srcTag
 					if it.source == "bank" then srcTag = palHex("hexInfo", "56d4e8") .. "Bank|r"
@@ -11982,9 +12085,9 @@ do
 				totalUnits = 0, boughtUnits = 0, remainingUnits = 0,
 				totalEstCopper = 0, spentCopper = 0, remainingEstCopper = 0,
 			}
-			local spentTxt = (ov.spentCopper > 0) and ns.FormatMoneyCompact(ov.spentCopper) or (palHex("hexMuted", "98989d") .. "0c|r")
-			local remTxt = (ov.remainingEstCopper > 0) and ns.FormatMoneyCompact(ov.remainingEstCopper) or (palHex("hexMuted", "98989d") .. "0c|r")
-			local totTxt = (ov.totalEstCopper > 0) and ns.FormatMoneyCompact(ov.totalEstCopper) or (palHex("hexMuted", "98989d") .. "0c|r")
+			local spentTxt = (ov.spentCopper > 0) and ns.FormatMoneyCompact(ov.spentCopper, false, "mm_merchant") or zeroMoney("c", "mm_merchant")
+			local remTxt = (ov.remainingEstCopper > 0) and ns.FormatMoneyCompact(ov.remainingEstCopper, false, "mm_merchant") or zeroMoney("c", "mm_merchant")
+			local totTxt = (ov.totalEstCopper > 0) and ns.FormatMoneyCompact(ov.totalEstCopper, false, "mm_merchant") or zeroMoney("c", "mm_merchant")
 			cbSummaryFs:SetText(string.format("%sBought:|r %s%d/%d (%d/%d qty)|r %s-|r %s",
 				palHex("hexPositive", "30d158"),
 				palHex("hexText", "ffffff"), ov.boughtItems, ov.totalItems, ov.boughtUnits, ov.totalUnits,
@@ -11995,9 +12098,9 @@ do
 				palHex("hexMuted", "98989d"), remTxt, palHex("hexMuted", "98989d"), totTxt))
 			progFrac = (ov.totalUnits > 0) and (ov.boughtUnits / ov.totalUnits) or ((ov.totalItems > 0) and (ov.boughtItems / ov.totalItems) or 0)
 		elseif stageKey == "vendor" and stats then
-			local spentTxt = (stats.spentCopper > 0) and ns.FormatMoneyCompact(stats.spentCopper) or (palHex("hexMuted", "98989d") .. "0c|r")
-			local remTxt = (stats.remainingEstCopper > 0) and ns.FormatMoneyCompact(stats.remainingEstCopper) or (palHex("hexMuted", "98989d") .. "0c|r")
-			local totTxt = (stats.totalEstCopper > 0) and ns.FormatMoneyCompact(stats.totalEstCopper) or (palHex("hexMuted", "98989d") .. "0c|r")
+			local spentTxt = (stats.spentCopper > 0) and ns.FormatMoneyCompact(stats.spentCopper, false, "mm_merchant") or zeroMoney("c", "mm_merchant")
+			local remTxt = (stats.remainingEstCopper > 0) and ns.FormatMoneyCompact(stats.remainingEstCopper, false, "mm_merchant") or zeroMoney("c", "mm_merchant")
+			local totTxt = (stats.totalEstCopper > 0) and ns.FormatMoneyCompact(stats.totalEstCopper, false, "mm_merchant") or zeroMoney("c", "mm_merchant")
 			cbSummaryFs:SetText(string.format("%sBought:|r %s%d/%d (%d/%d qty)|r %s-|r %s",
 				palHex("hexPositive", "30d158"),
 				palHex("hexText", "ffffff"), stats.done, stats.total, stats.doneUnits, stats.totalUnits,
@@ -12176,22 +12279,22 @@ do
 				ui.capTick:SetColorTexture(tickCol[1], tickCol[2], tickCol[3], tickCol[4])
 				ui.capLiveHalo:SetColorTexture(haloCol[1], haloCol[2], haloCol[3], haloCol[4])
 				ui.capLivePin:SetColorTexture(pinCol[1], pinCol[2], pinCol[3], pinCol[4])
-				capLeftFs:SetText(palHex("hexGold", "f7d57c") .. "MAX BUY |r" .. ns.FormatMoneyCompact(cur.maxBuyUnit))
+				capLeftFs:SetText(palHex("hexGold", "f7d57c") .. "MAX BUY |r" .. ns.FormatMoneyCompact(cur.maxBuyUnit, false, "mm_merchant"))
 				if cur.liveUnit and cur.liveUnit > 0 then
 					local margin = (cur.buyCapMarginCopper ~= nil) and cur.buyCapMarginCopper or (cur.maxBuyUnit - cur.liveUnit)
 					local isOver = (cur.overBuyCap == true) or (margin < 0)
 					if isOver then
-						capRightFs:SetText(palHex("hexDanger", "ff453a") .. "STOP +" .. ns.FormatMoneyCompact(-margin) .. " over|r")
+						capRightFs:SetText(palHex("hexDanger", "ff453a") .. "STOP +" .. ns.FormatMoneyCompact(-margin, false, "mm_merchant") .. " over|r")
 						spotStroke = isLight and { 0.78, 0.11, 0.15, 0.88 } or { 1.00, 0.34, 0.30, 0.95 }
 						spotStrokeA = spotStroke[4]
 					elseif margin == 0 or margin < math.max(1, math.floor(cur.maxBuyUnit * 0.10)) then
-						local tightTxt = (margin == 0) and "At cap (0c left)" or ("+" .. ns.FormatMoneyCompact(margin) .. " tight")
+						local tightTxt = (margin == 0) and "At cap (0c left)" or ("+" .. ns.FormatMoneyCompact(margin, false, "mm_merchant") .. " tight")
 						capRightFs:SetText(palHex("hexWarning", "ffd60a") .. tightTxt .. "|r")
 					else
-						capRightFs:SetText(palHex("hexPositive", "30d158") .. "+" .. ns.FormatMoneyCompact(margin) .. " left|r")
+						capRightFs:SetText(palHex("hexPositive", "30d158") .. "+" .. ns.FormatMoneyCompact(margin, false, "mm_merchant") .. " left|r")
 					end
 				else
-					capRightFs:SetText(palHex("hexMuted", "98989d") .. "Cap <= " .. ns.FormatMoneyCompact(cur.maxBuyUnit) .. "|r")
+					capRightFs:SetText(palHex("hexMuted", "98989d") .. "Cap <= " .. ns.FormatMoneyCompact(cur.maxBuyUnit, false, "mm_merchant") .. "|r")
 				end
 			elseif hasCraftBar and ui.craftTimerBar then
 				cbSpotlight:SetHeight(182)
@@ -12281,22 +12384,22 @@ do
 						end
 					end
 					local expUnit = cur.targetUnit or cur.unitPrice or 0
-					ui.mColExp.valFs:SetText((expUnit > 0) and ns.FormatMoneyCompact(expUnit) or (palHex("hexMuted", "98989d") .. "-|r"))
+					ui.mColExp.valFs:SetText((expUnit > 0) and ns.FormatMoneyCompact(expUnit, false, "mm_merchant") or (palHex("hexMuted", "98989d") .. "-|r"))
 					if inAH and cur.liveUnit and cur.liveUnit > 0 then
-						ui.mColLive.valFs:SetText(ns.FormatMoneyCompact(cur.liveUnit))
+						ui.mColLive.valFs:SetText(ns.FormatMoneyCompact(cur.liveUnit, false, "mm_merchant"))
 						if expUnit > 0 then
 							local diff = cur.priceDiffCopper
 							if diff == nil then diff = cur.liveUnit - expUnit end
 							local pct = cur.priceDiffPct
 							if pct == nil then pct = math.floor((diff / expUnit) * 100 + 0.5) end
 							if diff < 0 then
-								ui.mColDiff.valFs:SetText(palHex("hexPositive", "30d158") .. "-" .. ns.FormatMoneyCompact(-diff) .. string.format(" (%d%%)|r", pct))
+								ui.mColDiff.valFs:SetText(palHex("hexPositive", "30d158") .. "-" .. ns.FormatMoneyCompact(-diff, false, "mm_merchant") .. string.format(" (%d%%)|r", pct))
 							elseif diff == 0 then
 								ui.mColDiff.valFs:SetText(palHex("hexPositive", "30d158") .. "0c (0%)|r")
 							elseif pct >= 20 then
-								ui.mColDiff.valFs:SetText(palHex("hexDanger", "ff453a") .. "+" .. ns.FormatMoneyCompact(diff) .. string.format(" (+%d%%)|r", pct))
+								ui.mColDiff.valFs:SetText(palHex("hexDanger", "ff453a") .. "+" .. ns.FormatMoneyCompact(diff, false, "mm_merchant") .. string.format(" (+%d%%)|r", pct))
 							else
-								ui.mColDiff.valFs:SetText(palHex("hexWarning", "ffd60a") .. "+" .. ns.FormatMoneyCompact(diff) .. string.format(" (+%d%%)|r", pct))
+								ui.mColDiff.valFs:SetText(palHex("hexWarning", "ffd60a") .. "+" .. ns.FormatMoneyCompact(diff, false, "mm_merchant") .. string.format(" (+%d%%)|r", pct))
 							end
 						else
 							ui.mColDiff.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
@@ -12343,7 +12446,7 @@ do
 					ui.spotSubFs:Show()
 					local isCurDone = (cur.status == "done" or cur.status == "skipped" or (cur.remaining or 0) <= 0)
 					local uP = (cur.liveUnit and cur.liveUnit > 0) and cur.liveUnit or (cur.unitPrice or 0)
-					ui.mColExp.valFs:SetText((uP > 0) and ns.FormatMoneyCompact(uP) or (palHex("hexMuted", "98989d") .. "-|r"))
+					ui.mColExp.valFs:SetText((uP > 0) and ns.FormatMoneyCompact(uP, false, "mm_merchant") or (palHex("hexMuted", "98989d") .. "-|r"))
 					if not env.atVendor then
 						ui.mColLive.valFs:SetText(palHex("hexMuted", "98989d") .. "Closed|r")
 					elseif cur.hasExtendedCost then
@@ -12359,7 +12462,7 @@ do
 					local remUnits = math.max(0, math.floor(tonumber(cur.remaining) or 0))
 					local numPacks = (remUnits > 0) and math.ceil(remUnits / packSz) or 0
 					local remTot = (cur.packPrice and cur.packPrice > 0) and (numPacks * cur.packPrice) or (uP * numPacks * packSz)
-					ui.mColDiff.valFs:SetText((remTot > 0) and ns.FormatMoneyCompact(remTot) or (palHex("hexMuted", "98989d") .. "0c|r"))
+					ui.mColDiff.valFs:SetText((remTot > 0) and ns.FormatMoneyCompact(remTot, false, "mm_merchant") or zeroMoney("c", "mm_merchant"))
 					if isCurDone then
 						cbActiveFs:SetText(palHex("hexPositive", "30d158") .. tostring(cur.name or "") .. " - Done!|r")
 						ui.spotQtyPill:Show(); ui.spotQtyPill:Paint(qtyFill, qtyStroke, qtyHex, "Done")
@@ -16069,11 +16172,11 @@ do
 		{ key = "listedSort",          label = "AH",                width = 36,  minWidth = 34,  align = "RIGHT", groupBreak = true, defaultAsc = true, hint = "Current quantity listed on the Auction House" },
 		{ key = "dailySold",           label = "Sales/d",           width = 60,  minWidth = 56,  align = "RIGHT", defaultAsc = false, hint = "Average daily units sold (Local Velocity / Region)" },
 		{ key = "demandSort",          label = "Hot / Cold",        width = 72,  minWidth = 68,  align = "LEFT", defaultAsc = false, hint = "Hot / Cold demand tier & Sales Ratio (Sales/Day / Current AH Qty)" },
-		{ key = "craftCost",           label = "Craft",             width = 68,  minWidth = 64,  align = "RIGHT", groupBreak = true, hint = "Smart per-item crafting cost ((Sub) indicates cheaper sub-craft)" },
-		{ key = "ahPrice",             label = "AH Ea",             width = 64,  minWidth = 62,  align = "RIGHT", defaultAsc = false, hint = "Current Auction House unit price" },
-		{ key = "realizedProfit",      label = "Profit",            width = 68,  minWidth = 64,  align = "RIGHT", defaultAsc = false, hint = "Realistic net profit per item after 5% AH cut & deposit risk" },
+		{ key = "craftCost",           label = "Craft",             width = 68,  minWidth = 64,  align = "RIGHT", groupBreak = true, money = true, currencySection = "table_daily_crafts", hint = "Smart per-item crafting cost ((Sub) indicates cheaper sub-craft)" },
+		{ key = "ahPrice",             label = "AH Ea",             width = 64,  minWidth = 62,  align = "RIGHT", defaultAsc = false, money = true, currencySection = "table_daily_crafts", hint = "Current Auction House unit price" },
+		{ key = "realizedProfit",      label = "Profit",            width = 68,  minWidth = 64,  align = "RIGHT", defaultAsc = false, money = true, moneySigned = true, currencySection = "table_daily_crafts", hint = "Realistic net profit per item after 5% AH cut & deposit risk" },
 		{ key = "recDailyQty",         label = "Batch",             width = 50,  minWidth = 46,  align = "RIGHT", groupBreak = true, defaultAsc = false, hint = "Recommended daily batch quantity to capture turnover without flooding" },
-		{ key = "expectedDailyProfit", label = "Est./Day",          width = 72,  minWidth = 68,  align = "RIGHT", defaultAsc = false, hint = "Expected daily gold profit from this craft" },
+		{ key = "expectedDailyProfit", label = "Est./Day",          width = 72,  minWidth = 68,  align = "RIGHT", defaultAsc = false, money = true, moneySigned = true, currencySection = "table_daily_crafts", hint = "Expected daily gold profit from this craft" },
 		{ key = "queuedQty",           label = "Queue",             width = 50,  minWidth = 48,  align = "CENTER", groupBreak = true, defaultAsc = false, hint = "Left-Click: add batch to Spread Shopping List / Right-Click: remove" },
 		{ key = "bisSort",             label = "Best",              width = 46,  minWidth = 44,  align = "RIGHT", defaultAsc = false },
 	}
@@ -16464,11 +16567,11 @@ do
 		{ key = "listedSort", label = "AH Qty", width = 50, minWidth = 44, align = "RIGHT", groupBreak = true, defaultAsc = true, hint = "UNLISTED = 0 active AH listings (white bold); 1-2 = Thin Monopoly" },
 		{ key = "dailySold", label = "Sales/d", width = 64, minWidth = 58, align = "RIGHT", defaultAsc = false, hint = "Average daily units sold (Local Velocity / Region)" },
 		{ key = "demandSort", label = "Hot / Cold", width = 78, minWidth = 70, align = "LEFT", defaultAsc = false, hint = "UNLISTED (0) or Hot / Cold demand tier & Sales Ratio" },
-		{ key = "craftCost", label = "Craft Cost", width = 72, minWidth = 64, align = "RIGHT", groupBreak = true, hint = "Smart per-item crafting cost ((Sub) indicates cheaper sub-craft)" },
-		{ key = "lastKnownSort", label = "Last AH", width = 74, minWidth = 66, align = "RIGHT", defaultAsc = false, hint = "Last Known Auction House Price (Live AH history or Local Snapshot)" },
-		{ key = "targetPrice", label = "Your Price", width = 80, minWidth = 70, align = "RIGHT", groupBreak = true, defaultAsc = false, hint = "Your custom target AH price (or smart suggested monopoly price)" },
-		{ key = "profit", label = "Net Profit", width = 76, minWidth = 68, align = "RIGHT", defaultAsc = false, hint = "Net profit per item at Your Price (after 5% AH cut when checked)" },
-		{ key = "expectedDailyProfit", label = "Est. / Day", width = 74, minWidth = 68, align = "RIGHT", defaultAsc = false, hint = "Conservative expected daily profit from this monopoly/unlisted niche" },
+		{ key = "craftCost", label = "Craft Cost", width = 72, minWidth = 64, align = "RIGHT", groupBreak = true, money = true, currencySection = "table_monopolies", hint = "Smart per-item crafting cost ((Sub) indicates cheaper sub-craft)" },
+		{ key = "lastKnownSort", label = "Last AH", width = 74, minWidth = 66, align = "RIGHT", defaultAsc = false, money = true, currencySection = "table_monopolies", hint = "Last Known Auction House Price (Live AH history or Local Snapshot)" },
+		{ key = "targetPrice", label = "Your Price", width = 80, minWidth = 70, align = "RIGHT", groupBreak = true, defaultAsc = false, money = true, currencySection = "table_monopolies", hint = "Your custom target AH price (or smart suggested monopoly price)" },
+		{ key = "profit", label = "Net Profit", width = 76, minWidth = 68, align = "RIGHT", defaultAsc = false, money = true, moneySigned = true, currencySection = "table_monopolies", hint = "Net profit per item at Your Price (after 5% AH cut when checked)" },
+		{ key = "expectedDailyProfit", label = "Est. / Day", width = 74, minWidth = 68, align = "RIGHT", defaultAsc = false, money = true, moneySigned = true, currencySection = "table_monopolies", hint = "Conservative expected daily profit from this monopoly/unlisted niche" },
 	}
 
 	local function showOutlierTooltip(owner, row)
@@ -16735,14 +16838,14 @@ do
 		{ key = "reagentName",   label = "Reagent Name",  width = 128, minWidth = 128, align = "LEFT",   hint = "Required material bundle (Click to search reagent on AH)" },
 		{ key = "mode",          label = "Mode",          width = 44,  minWidth = 42,  align = "CENTER", hint = "Buy on AH vs Craft Yourself (Click on craftable items to toggle!)" },
 		{ key = "tokens",        label = "Tokens",        width = 48,  minWidth = 48,  align = "RIGHT",  groupBreak = true, defaultAsc = false, hint = "Merchant's Favor tokens granted on turn-in" },
-		{ key = "cratePrice",    label = "Crate Price",   width = 90,  minWidth = 68,  align = "RIGHT",  groupBreak = true, hint = "Empty Waylaid Crate price on AH" },
-		{ key = "reagentEach",   label = "Reagent Each",  width = 90,  minWidth = 68,  align = "RIGHT",  hint = "Unit cost per 1 reagent (using chosen Craft or Buy mode)" },
+		{ key = "cratePrice",    label = "Crate Price",   width = 90,  minWidth = 68,  align = "RIGHT",  groupBreak = true, money = true, currencySection = "table_crates", hint = "Empty Waylaid Crate price on AH" },
+		{ key = "reagentEach",   label = "Reagent Each",  width = 90,  minWidth = 68,  align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Unit cost per 1 reagent (using chosen Craft or Buy mode)" },
 		{ key = "reagentQty",    label = "Qty",           width = 30,  minWidth = 28,  align = "RIGHT",  hint = "Quantity of reagent needed to seal the crate" },
-		{ key = "reagentTotal",  label = "Reagent Total", width = 90,  minWidth = 70,  align = "RIGHT",  hint = "Reagent Each x Qty" },
-		{ key = "reward",        label = "Reward",        width = 90,  minWidth = 66,  align = "RIGHT",  defaultAsc = false, hint = "Silver/copper cashback returned on quest turn-in" },
-		{ key = "totalPrice",    label = "Price Total",   width = 90,  minWidth = 72,  align = "RIGHT",  groupBreak = true, hint = "Net Cost = Crate Price + Reagent Total - Reward" },
+		{ key = "reagentTotal",  label = "Reagent Total", width = 90,  minWidth = 70,  align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Reagent Each x Qty" },
+		{ key = "reward",        label = "Reward",        width = 90,  minWidth = 66,  align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_crates", hint = "Silver/copper cashback returned on quest turn-in" },
+		{ key = "totalPrice",    label = "Price Total",   width = 90,  minWidth = 72,  align = "RIGHT",  groupBreak = true, money = true, moneySigned = true, currencySection = "table_crates", hint = "Net Cost = Crate Price + Reagent Total - Reward" },
 		{ key = "dailySold",     label = "Sales / Day",   width = 64,  minWidth = 60,  align = "RIGHT",  defaultAsc = false, hint = "Average daily sales of this reagent" },
-		{ key = "pricePerToken", label = "Price / Token", width = 90,  minWidth = 74,  align = "RIGHT",  groupBreak = true, hint = "Net Cost divided by Merchant's Favor tokens" },
+		{ key = "pricePerToken", label = "Price / Token", width = 90,  minWidth = 74,  align = "RIGHT",  groupBreak = true, money = true, currencySection = "table_crates", hint = "Net Cost divided by Merchant's Favor tokens" },
 	}
 
 	local function showCrateTooltip(owner, row, focus)
@@ -17261,13 +17364,13 @@ do
 		{ key = "name",        label = "Empty Crate", width = 170, minWidth = 132, align = "LEFT" },
 		{ key = "tier",        label = "Tier",        width = 86,  align = "LEFT" },
 		{ key = "quality",     label = "Q",           width = 32,  align = "CENTER" },
-		{ key = "emptyPrice",  label = "Empty AH",    width = 84,  align = "RIGHT", groupBreak = true },
+		{ key = "emptyPrice",  label = "Empty AH",    width = 84,  align = "RIGHT", groupBreak = true, money = true, currencySection = "table_forged" },
 		{ key = "emptyAhQty",  label = "AH Qty",      width = 55,  align = "RIGHT", defaultAsc = false },
-		{ key = "favorCost",   label = "15F Feed",    width = 81,  align = "RIGHT", groupBreak = true, hint = "Net Favor sourcing cost after feeder cashback" },
-		{ key = "totalRefund", label = "Refund",      width = 81,  align = "RIGHT", defaultAsc = false, hint = "Combined feeder and Crate Return cashback" },
-		{ key = "netCost",     label = "Net Cost",    width = 86,  align = "RIGHT", hint = "Empty crate plus net Favor sourcing, minus Crate Return cashback" },
+		{ key = "favorCost",   label = "15F Feed",    width = 81,  align = "RIGHT", groupBreak = true, money = true, currencySection = "table_forged", hint = "Net Favor sourcing cost after feeder cashback" },
+		{ key = "totalRefund", label = "Refund",      width = 81,  align = "RIGHT", defaultAsc = false, money = true, currencySection = "table_forged", hint = "Combined feeder and Crate Return cashback" },
+		{ key = "netCost",     label = "Net Cost",    width = 86,  align = "RIGHT", money = true, moneySigned = true, currencySection = "table_forged", hint = "Empty crate plus net Favor sourcing, minus Crate Return cashback" },
 		{ key = "rep",         label = "Rep",         width = 44,  align = "RIGHT", groupBreak = true, defaultAsc = false },
-		{ key = "costPerRep",  label = "Cost/Rep",     width = 83,  align = "RIGHT" },
+		{ key = "costPerRep",  label = "Cost/Rep",     width = 83,  align = "RIGHT", money = true, moneySigned = true, currencySection = "table_forged" },
 		{ key = "source",      label = "Mode",        width = 90,  align = "CENTER" },
 		{ key = "queuedCount", label = "Action",      width = 76,  align = "CENTER", groupBreak = true, defaultAsc = false, hint = "Left-click to queue one turn-in. Right-click to remove one." },
 	}
@@ -17489,12 +17592,12 @@ do
 		{ key = "cdSort",        label = "CD",           width = 34,  minWidth = 32,              align = "CENTER", defaultAsc = true, hint = "Daily repeatable quest cooldown. R = Ready today · <H>h or <M>m = time until daily quest reset." },
 		{ key = "profSkillSort", label = "Prof / Skill", width = 78,  minWidth = 72,              align = "LEFT",   hint = "Profession & skill rank needed to craft the turn-in item yourself" },
 		{ key = "rep",           label = "Rep",          width = 38,  minWidth = 36,              align = "RIGHT",  defaultAsc = false, hint = "Reputation earned (+75 / +125 / +200)" },
-		{ key = "writPrice",     label = "Writ AH",      width = 66,  minWidth = 60,              align = "RIGHT",  groupBreak = true, hint = "AH price of the Craftsman's Writ scroll" },
-		{ key = "mode",          label = "Item Cost",    width = 74,  minWidth = 68,              align = "RIGHT",  hint = "Cheaper fulfillment method (Craft vs Buy) & item cost" },
-		{ key = "grossTotal",    label = "Gross",        width = 66,  minWidth = 60,              align = "RIGHT",  hint = "Upfront AH spend (Writ Scroll + Turn-In Item/Mats) before opening Coin Pouch" },
-		{ key = "pouchRefund",   label = "Pouch",        width = 60,  minWidth = 58,              align = "RIGHT",  defaultAsc = false, hint = "Tiered Coin Pouch cashback on turn-in (Journeyman +75: 35s 36c · Expert +125 / Artisan +200: 74s 80c)" },
-		{ key = "totalPrice",    label = "Net Total",    width = 72,  minWidth = 66,              align = "RIGHT",  groupBreak = true, hint = "Net Cost = Gross - Coin Pouch (<= 0 means Free or Net-Profitable Reputation!)" },
-		{ key = "pricePerRep",   label = "Net / Rep",    width = 74,  minWidth = 70,              align = "RIGHT",  hint = "Net Total divided by Reputation gained" },
+		{ key = "writPrice",     label = "Writ AH",      width = 66,  minWidth = 60,              align = "RIGHT",  groupBreak = true, money = true, currencySection = "table_writs", hint = "AH price of the Craftsman's Writ scroll" },
+		{ key = "mode",          label = "Item Cost",    width = 74,  minWidth = 68,              align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Cheaper fulfillment method (Craft vs Buy) & item cost" },
+		{ key = "grossTotal",    label = "Gross",        width = 66,  minWidth = 60,              align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Upfront AH spend (Writ Scroll + Turn-In Item/Mats) before opening Coin Pouch" },
+		{ key = "pouchRefund",   label = "Pouch",        width = 60,  minWidth = 58,              align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_writs", hint = "Tiered Coin Pouch cashback on turn-in (Journeyman +75: 35s 36c · Expert +125 / Artisan +200: 74s 80c)" },
+		{ key = "totalPrice",    label = "Net Total",    width = 72,  minWidth = 66,              align = "RIGHT",  groupBreak = true, money = true, moneySigned = true, currencySection = "table_writs", hint = "Net Cost = Gross - Coin Pouch (<= 0 means Free or Net-Profitable Reputation!)" },
+		{ key = "pricePerRep",   label = "Net / Rep",    width = 74,  minWidth = 70,              align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_writs", hint = "Net Total divided by Reputation gained" },
 		{ key = "queuedCount",   label = "+ Buy",        width = 62,  minWidth = 58,              align = "CENTER", groupBreak = true, defaultAsc = false, hint = "Left-Click: add Writ + Turn-In Item to Area Shopping List · Right-Click: remove" },
 	}
 
@@ -17752,28 +17855,28 @@ do
 		local pCol = (data.unlock.known or data.unlock.meetsSkill) and palHex("hexPositive", "30d158") or palHex("hexSecondary", "ebebf5")
 		r.cells[5]:SetText(pCol .. data.profSkillLabel .. "|r")
 		r.cells[6]:SetText(palHex("hexBlue", "0091ff") .. "+" .. tostring(data.rep) .. "|r")
-		r.cells[7]:SetText(ns.FormatMoneyCompact(data.writPrice))
+		r.cells[7]:SetText(ns.FormatMoneyCompact(data.writPrice, false, "table_writs"))
 
 		local chosenItemCost = (data.mode == "Craft") and data.craftCost or data.buyCost
 		local mPrefix = (data.mode == "Craft") and (palHex("hexBlue", "0091ff") .. "C:|r") or ((data.mode == "Buy") and (palHex("hexWarning", "ff9230") .. "B:|r") or "")
-		r.cells[8]:SetText((chosenItemCost ~= nil) and (mPrefix .. ns.FormatMoneyCompact(chosenItemCost)) or (palHex("hexMuted", "98989d") .. "—|r"))
+		r.cells[8]:SetText((chosenItemCost ~= nil) and (mPrefix .. ns.FormatMoneyCompact(chosenItemCost, false, "table_writs")) or (palHex("hexMuted", "98989d") .. "—|r"))
 
-		r.cells[9]:SetText(ns.FormatMoneyCompact(data.grossTotal))
+		r.cells[9]:SetText(ns.FormatMoneyCompact(data.grossTotal, false, "table_writs"))
 		if data.pouchRefund and data.pouchRefund > 0 then
-			r.cells[10]:SetText(palHex("hexPositive", "30d158") .. "-" .. ns.FormatMoneyCompact(data.pouchRefund) .. "|r")
+			r.cells[10]:SetText(palHex("hexPositive", "30d158") .. "-" .. ns.FormatMoneyCompact(data.pouchRefund, false, "table_writs") .. "|r")
 		else
-			r.cells[10]:SetText(zeroMoney("c"))
+			r.cells[10]:SetText(zeroMoney("c", "table_writs"))
 		end
 
 		if data.totalPrice ~= nil then
-			local netStr = ns.FormatMoneyCompact(data.totalPrice)
+			local netStr = ns.FormatMoneyCompact(data.totalPrice, false, "table_writs")
 			r.cells[11]:SetText((data.totalPrice <= 0) and (palHex("hexPositive", "30d158") .. netStr .. "|r") or netStr)
 		else
 			r.cells[11]:SetText(palHex("hexMuted", "98989d") .. "—|r")
 		end
 
 		if data.pricePerRep ~= nil then
-			local ppr = ns.FormatMoneyCompact(data.pricePerRep)
+			local ppr = ns.FormatMoneyCompact(data.pricePerRep, false, "table_writs")
 			r.cells[12]:SetText((isBest or isFree) and (palHex("hexPositive", "30d158") .. ppr .. "|r") or ppr)
 		else
 			r.cells[12]:SetText(palHex("hexMuted", "98989d") .. "—|r")
@@ -19898,11 +20001,11 @@ do
 		{ key = "reagentName",   label = "Material Bundle",width = 182, align = "LEFT",   hint = "Material bundle used to seal this crate" },
 		{ key = "mode",          label = "Mode",           width = 56,  align = "CENTER", hint = "Buy AH vs Craft Yourself" },
 		{ key = "tokensTotal",   label = "Tokens",         width = 62,  align = "RIGHT",  defaultAsc = false, hint = "Merchant's Favor earned from this combo" },
-		{ key = "grossTotal",    label = "Gross Cost",     width = 92, minWidth = 92,  align = "RIGHT",  hint = "Crate + Material spend before quest coin cashback" },
-		{ key = "rewardTotal",   label = "Reward",         width = 76, minWidth = 92,  align = "RIGHT",  defaultAsc = false, hint = "Quest silver/copper cashback returned" },
-		{ key = "netTotal",      label = "Net Cost",       width = 92, minWidth = 92,  align = "RIGHT",  hint = "Gross Cost minus Quest Reward" },
+		{ key = "grossTotal",    label = "Gross Cost",     width = 92, minWidth = 92,  align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Crate + Material spend before quest coin cashback" },
+		{ key = "rewardTotal",   label = "Reward",         width = 76, minWidth = 92,  align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_crates", hint = "Quest silver/copper cashback returned" },
+		{ key = "netTotal",      label = "Net Cost",       width = 92, minWidth = 92,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_crates", hint = "Gross Cost minus Quest Reward" },
 		{ key = "dailySold",     label = "Sales / Day",    width = 70,  align = "RIGHT",  defaultAsc = false, hint = "Average daily sales of this material" },
-		{ key = "pricePerToken", label = "Price / Token",  width = 92, minWidth = 92,  align = "RIGHT",  hint = "Effective copper per Merchant's Favor token on this leg" },
+		{ key = "pricePerToken", label = "Price / Token",  width = 92, minWidth = 92,  align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Effective copper per Merchant's Favor token on this leg" },
 	}
 
 	app.ui.favorPlanTable = createSortableTable(calcView, -63, "calc_favor", FAVOR_PLAN_COLS, function(r, data, tbl)
@@ -19954,11 +20057,11 @@ do
 		r.cells[3].fs:SetText(string.format("|cffffffff%s|r |cffaaaaaa(%dx ea)|r", data.reagentName, data.reagentQtyPerCrate))
 		r.cells[4]:SetText(data.mode == "Craft" and "|cff44ddffCraft|r" or "|cffffcc44Buy|r")
 		r.cells[5]:SetText("|cff33ff33+" .. tostring(data.tokensTotal) .. "|r")
-		r.cells[6]:SetText(ns.FormatMoneyCompact(data.grossTotal))
-		r.cells[7]:SetText(ns.FormatMoneyCompact(data.rewardTotal))
-		r.cells[8]:SetText(ns.FormatMoneyCompact(data.netTotal))
+		r.cells[6]:SetText(ns.FormatMoneyCompact(data.grossTotal, false, "table_crates"))
+		r.cells[7]:SetText(ns.FormatMoneyCompact(data.rewardTotal, false, "table_crates"))
+		r.cells[8]:SetText(ns.FormatMoneyCompact(data.netTotal, false, "table_crates"))
 		r.cells[9]:SetText(ns.Theme.FormatSalesPerDay(data.dailySold))
-		r.cells[10]:SetText(ns.FormatMoneyCompact(data.pricePerToken))
+		r.cells[10]:SetText(ns.FormatMoneyCompact(data.pricePerToken, false, "table_crates"))
 	end)
 
 	-- Full-Height Plan Table B: Reputation Writ Allocation Plan (11 Columns incl. Turn-In Area & Tiered Coin Pouch Refund: 4 + 958 + 10*5 = 1012px <= 1048px)
@@ -19970,10 +20073,10 @@ do
 		{ key = "profSkillLabel", label = "Prof / Skill",      width = 80,  align = "LEFT",   hint = "Crafting profession & skill rank" },
 		{ key = "mode",           label = "Mode",              width = 73, minWidth = 66, align = "CENTER", hint = "Writ acquisition or Forged Favor sourcing mode" },
 		{ key = "repTotal",       label = "Rep",               width = 64,  align = "RIGHT",  defaultAsc = false, hint = "Total reputation earned from the turn-ins" },
-		{ key = "grossCost",      label = "Gross",             width = 76, minWidth = 92,  align = "RIGHT",  hint = "Spend before cashback" },
-		{ key = "pouchRefund",    label = "Pouch",             width = 68, minWidth = 92,  align = "RIGHT",  defaultAsc = false, hint = "Coin Pouch and Forged turn-in cashback" },
-		{ key = "totalCost",      label = "Net Cost",          width = 80, minWidth = 92,  align = "RIGHT",  hint = "Net cost after deducting cashback" },
-		{ key = "pricePerRep",    label = "Net / Rep",         width = 76, minWidth = 92,  align = "RIGHT",  hint = "Effective net cost per 1 point of Reputation" },
+		{ key = "grossCost",      label = "Gross",             width = 76, minWidth = 92,  align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Spend before cashback" },
+		{ key = "pouchRefund",    label = "Pouch",             width = 68, minWidth = 92,  align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_writs", hint = "Coin Pouch and Forged turn-in cashback" },
+		{ key = "totalCost",      label = "Net Cost",          width = 80, minWidth = 92,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_writs", hint = "Net cost after deducting cashback" },
+		{ key = "pricePerRep",    label = "Net / Rep",         width = 76, minWidth = 92,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_writs", hint = "Effective net cost per 1 point of Reputation" },
 	}
 
 	app.ui.repPlanTable = createSortableTable(calcView, -63, "calc_rep", REP_PLAN_COLS, function(r, data, tbl)
@@ -20045,11 +20148,11 @@ do
 		local modeInk = data.mode == "Craft" and "hexBlue" or (data.mode == "Buy" and "hexWarning" or "hexSecondary")
 		r.cells[6]:SetText(palHex(modeInk) .. data.mode .. "|r")
 		r.cells[7]:SetText(palHex("hexBlue") .. "+" .. formatComma(data.repTotal) .. "|r")
-		r.cells[8]:SetText(ns.FormatMoneyCompact(data.grossCost or data.totalCost))
+		r.cells[8]:SetText(ns.FormatMoneyCompact(data.grossCost or data.totalCost, false, "table_writs"))
 		-- Cost-mode money colours itself: a refund / net-profit (negative cost) renders "-" in positive green
-		r.cells[9]:SetText((data.pouchRefund and data.pouchRefund > 0) and ns.FormatMoneyCompact(-data.pouchRefund) or zeroMoney("c"))
-		r.cells[10]:SetText(ns.FormatMoneyCompact(data.totalCost))
-		r.cells[11]:SetText(ns.FormatMoneyCompact(data.pricePerRep))
+		r.cells[9]:SetText((data.pouchRefund and data.pouchRefund > 0) and ns.FormatMoneyCompact(-data.pouchRefund, false, "table_writs") or zeroMoney("c", "table_writs"))
+		r.cells[10]:SetText(ns.FormatMoneyCompact(data.totalCost, false, "table_writs"))
+		r.cells[11]:SetText(ns.FormatMoneyCompact(data.pricePerRep, false, "table_writs"))
 	end)
 
 	function app.renderRepPlan(res, sourceMode)
@@ -20408,6 +20511,7 @@ local VIEW_TITLES = {
 	console_mail     = "Console - Mail",
 	console_tooltips = "Console - Tooltip Setup",
 	console_ui       = "Console - Addon UI",
+	console_currency = "Console - Currency",
 	console_sounds   = "Console - Sounds",
 	console_data     = "Console - Data & Maintenance",
 	deep_analysis = "Deep Analysis",
@@ -20787,6 +20891,7 @@ local VALID_LEAF_TABS = {
 	console_mail = true,
 	console_tooltips = true,
 	console_ui = true,
+	console_currency = true,
 	console_sounds = true,
 	console_data = true,
 	deep_analysis = true,
@@ -22265,7 +22370,7 @@ local function refreshPanelImpl()
 	if app.ui.walletGoldFs then
 		local copper = 0
 		if type(_G.GetMoney) == "function" then copper = _G.GetMoney() end
-		app.ui.walletGoldFs:SetText(moneyText(copper))
+		app.ui.walletGoldFs:SetText(moneyText(copper, false, { section = "mm_merchant" }))
 	end
 	do
 		local maxTier = math.max(1, tonumber(repState.inTierMax) or 3000)
@@ -22373,7 +22478,7 @@ local function refreshPanelImpl()
 	end
 
 	if type(app.activeTab) == "string" and app.activeTab:sub(1, 8) == "console_" then
-		if (app.activeTab == "console_settings" or app.activeTab == "console_mail" or app.activeTab == "console_tooltips" or app.activeTab == "console_ui" or app.activeTab == "console_sounds")
+		if (app.activeTab == "console_settings" or app.activeTab == "console_mail" or app.activeTab == "console_tooltips" or app.activeTab == "console_ui" or app.activeTab == "console_currency" or app.activeTab == "console_sounds")
 			and app.consoleProvider and app.consoleProvider.SyncSettings then
 			app.consoleProvider.SyncSettings()
 		end
@@ -24208,6 +24313,7 @@ do
 		{ cmd = "/mm options",  desc = "open Settings (/mm blizzoptions for Blizzard Options)" },
 		{ cmd = "/mm mail",     desc = "open Console -> Mail (saved recipients & send safety net)" },
 		{ cmd = "/mm tooltips", desc = "open Console -> Tooltip Setup (sections, price format & live preview)" },
+		{ cmd = "/mm currency", desc = "open Console -> Currency (colors, icons, unit format & per-section overrides)" },
 		{ cmd = "/mm sounds",   desc = "open Console -> Sounds (race voices, gender & UI sound controls)" },
 		{ cmd = "/mm console",  desc = "open Console diagnostics & maintenance" },
 		{ cmd = "/mm snapshots", desc = "open Console -> MerchantMasterSync (desktop app & auto-sync)" },
@@ -25979,6 +26085,8 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		app.togglePanel("console_setup2")
 	elseif msg == "ui" or msg == "appearance" then
 		app.togglePanel("console_ui")
+	elseif msg == "currency" or msg == "money" or msg == "units" then
+		app.togglePanel("console_currency")
 	elseif msg == "sounds" or msg == "sound" or msg == "audio" or msg == "voice" then
 		app.togglePanel("console_sounds")
 	elseif msg == "data" or msg == "maintenance" then

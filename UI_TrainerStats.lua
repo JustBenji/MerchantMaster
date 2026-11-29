@@ -18,7 +18,7 @@ local function read(fn,...)
 end
 local function money(v,signed)
     v=number(v); if not v then return "n/a" end
-    if type(ns.FormatMoneyCompact)=='function' then return ns.FormatMoneyCompact(v,signed) end
+    if type(ns.FormatMoneyCompact)=='function' then return ns.FormatMoneyCompact(v,signed,"table_leveling") end
     local amount=math.floor(math.abs(v)+0.5)
     return string.format("%s%dg %ds %dc",v<0 and "-" or "",math.floor(amount/10000),math.floor(amount/100)%100,amount%100)
 end

@@ -247,4 +247,45 @@ do
         'ClearSavedPosition(nil) resets saved positions and window modes back to snap')
     _G.MerchantMasterDB = nil
 end
+
+do
+    local curWidth = 104
+    local origTheme = ns.Theme
+    ns.Theme = {
+        GetCurrencyColumnWidth = function(_, isSigned)
+            return isSigned and (curWidth + 8) or curWidth
+        end,
+    }
+    local cols = {
+        { key = 'name', width = 120, minWidth = 100, grow = 420 },
+        { key = 'cost', width = 66, minWidth = 60, grow = 14, money = true },
+        { key = 'profit', width = 70, minWidth = 64, grow = 18, money = true, moneySigned = true },
+        { key = 'extra', width = 80, minWidth = 70, grow = 100, prefWidth = 96 },
+    }
+    local tbl = {
+        columns = cols, colX = {}, proportional = true,
+        headerBar = F.widget(), headerBtns = { F.widget(), F.widget(), F.widget(), F.widget() },
+    }
+    -- Narrow width at exact sum of minWidth + gaps (4 + 100+60+64+70 + 4*5 = 318): keeps minWidth
+    ns.Window.LayoutTable(tbl, 318, 1)
+    check(cols[1].width == 100 and cols[2].width == 60 and cols[3].width == 64 and cols[4].width == 70,
+        'LayoutTable preserves minWidth when viewport has zero extra space')
+
+    -- Medium width: extra space (90px) goes to prefWidth/money Pass 1 first (total need = 44+48+26 = 118)
+    ns.Window.LayoutTable(tbl, 408, 1)
+    check(cols[1].width == 100 and cols[2].width > 60 and cols[3].width > 64 and cols[4].width > 70,
+        'LayoutTable Priority Pass 1 feeds money and prefWidth cols before grow col')
+
+    -- Wide width (1000px): money and prefWidth cols reach full target, remaining extra goes to grow cols
+    ns.Window.LayoutTable(tbl, 1000, 1)
+    check(cols[2].width >= 104 and cols[3].width >= 112 and cols[4].width >= 96 and cols[1].width > 400,
+        'LayoutTable wide viewport satisfies all prefWidths then distributes remainder by grow')
+
+    -- Dynamic currency width change at same viewport width invalidates cached colSig
+    curWidth = 120
+    ns.Window.LayoutTable(tbl, 1000, 1)
+    check(cols[2].width >= 120 and cols[3].width >= 128,
+        'LayoutTable invalidates colSig when Theme.GetCurrencyColumnWidth changes at same width')
+    ns.Theme = origTheme
+end
 print('WP5 window: '..F.count..' assertions, 0 failures')
