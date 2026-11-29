@@ -273,7 +273,7 @@ do
 	local wr4 = findBoundRow(wt, "item:99004")
 	check(wr1 and wr2 and wr3 and wr4, "Watchlist bound all 4 synthetic rows")
 
-	-- P1 Watchlist 7D TREND polarity: recipe UP = green, recipe DOWN = red; item DOWN = green, item UP = red
+	-- Watchlist 7D TREND polarity: price UP = green, price DOWN = red across both recipes and items
 	local t1 = wr1.cellGroup.cellsByKey.trendPct.fs:GetText() or ""
 	local t2 = wr2.cellGroup.cellsByKey.trendPct.fs:GetText() or ""
 	local t3 = wr3.cellGroup.cellsByKey.trendPct.fs:GetText() or ""
@@ -282,10 +282,10 @@ do
 		"Watchlist crafted recipe +7D trend is GREEN (" .. okHex .. "), got " .. tostring(t1))
 	check(t2:lower():find("|cff" .. badHex, 1, true) ~= nil,
 		"Watchlist crafted recipe -7D trend is RED (" .. badHex .. "), got " .. tostring(t2))
-	check(t3:lower():find("|cff" .. okHex, 1, true) ~= nil,
-		"Watchlist standalone item -7D trend (buy dip) is GREEN (" .. okHex .. "), got " .. tostring(t3))
-	check(t4:lower():find("|cff" .. badHex, 1, true) ~= nil,
-		"Watchlist standalone item +7D trend (cost jump) is RED (" .. badHex .. "), got " .. tostring(t4))
+	check(t3:lower():find("|cff" .. badHex, 1, true) ~= nil,
+		"Watchlist standalone item -7D trend (price drop) is RED (" .. badHex .. "), got " .. tostring(t3))
+	check(t4:lower():find("|cff" .. okHex, 1, true) ~= nil,
+		"Watchlist standalone item +7D trend (price up) is GREEN (" .. okHex .. "), got " .. tostring(t4))
 
 	-- Thousands commas + omit copper >= 1g in Watchlist dense money columns
 	local mp1 = stripColors(wr1.cellGroup.cellsByKey.unitAH.fs:GetText() or "")

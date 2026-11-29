@@ -76,6 +76,76 @@ _G.hooksecurefunc = function(tblOrName, nameOrFn, maybeFn)
 	end
 end
 
+local ANIM_MT = {
+	__index = {
+		SetOrder = function(self, o) self._order = o end,
+		SetDuration = function(self, d) self._duration = d end,
+		SetFromAlpha = function(self, a) self._fromAlpha = a end,
+		SetToAlpha = function(self, a) self._toAlpha = a end,
+		SetStartDelay = function(self, d) self._startDelay = d end,
+		SetOffset = function(self, dx, dy) self._offsetX, self._offsetY = dx or 0, dy or 0 end,
+		SetSmoothing = function(self, s) self._smoothing = s end,
+	},
+}
+
+local ANIM_GROUP_MT = {
+	__index = {
+		CreateAnimation = function(self, kind)
+			local an = setmetatable({
+				_type = kind,
+				_order = 1,
+				_duration = 0,
+				_startDelay = 0,
+				_fromAlpha = 0,
+				_toAlpha = 1,
+				_offsetX = 0,
+				_offsetY = 0,
+				_smoothing = "NONE",
+			}, ANIM_MT)
+			self._anims[#self._anims + 1] = an
+			return an
+		end,
+		SetToFinalAlpha = function(self, b) self._toFinalAlpha = (b == true) end,
+		SetScript = function(self, ev, fn) self._scripts[ev] = fn end,
+		GetScript = function(self, ev) return self._scripts[ev] end,
+		IsPlaying = function(self) return self._playing == true end,
+		Play = function(self)
+			self._playing = true
+			if self._scripts.OnPlay then self._scripts.OnPlay(self) end
+		end,
+		Stop = function(self) self._playing = false end,
+		_Finish = function(self)
+			if not self._playing then return false end
+			self._playing = false
+			local owner = self._owner
+			if self._toFinalAlpha and owner and owner.SetAlpha then
+				for i = 1, #self._anims do
+					local an = self._anims[i]
+					if an._type == "Alpha" then
+						owner:SetAlpha(an._toAlpha)
+					end
+				end
+			end
+			if self._scripts.OnFinished then self._scripts.OnFinished(self) end
+			return true
+		end,
+	},
+}
+
+local function widgetSetClipsChildren(self, b) self._clipsChildren = (b == true) end
+local function widgetDoesClipChildren(self) return self._clipsChildren == true end
+local function widgetSetAlpha(self, a) self._alpha = tonumber(a) or 1 end
+local function widgetGetAlpha(self) return self._alpha ~= nil and self._alpha or 1 end
+local function widgetCreateAnimationGroup(self)
+	return setmetatable({
+		_owner = self,
+		_playing = false,
+		_toFinalAlpha = false,
+		_scripts = {},
+		_anims = {},
+	}, ANIM_GROUP_MT)
+end
+
 local function makeWidget(frameType, name, parent)
 	local w = {
 		_type = frameType or "Frame",
@@ -160,10 +230,10 @@ local function makeWidget(frameType, name, parent)
 	function w:SetFrameLevel(lvl) self._frameLevel = tonumber(lvl) or 1 end
 	function w:SetFixedFrameLevel(...) end
 	function w:GetFrameLevel() return self._frameLevel or 1 end
-	function w:SetClipsChildren(b) self._clipsChildren = (b == true) end
-	function w:DoesClipChildren() return self._clipsChildren == true end
-	function w:SetAlpha(a) self._alpha = tonumber(a) or 1 end
-	function w:GetAlpha() return self._alpha ~= nil and self._alpha or 1 end
+	w.SetClipsChildren = widgetSetClipsChildren
+	w.DoesClipChildren = widgetDoesClipChildren
+	w.SetAlpha = widgetSetAlpha
+	w.GetAlpha = widgetGetAlpha
 	function w:SetScale(s) self._scale = tonumber(s) or 1.0 end
 	function w:GetScale() return self._scale end
 	function w:GetEffectiveScale() return self._scale end
@@ -280,62 +350,7 @@ local function makeWidget(frameType, name, parent)
 	function w:GetDisabledCheckedTexture() return makeWidget("Texture", nil, self) end
 	function w:GetHighlightTexture() return makeWidget("Texture", nil, self) end
 	function w:GetThumbTexture() return makeWidget("Texture", nil, self) end
-	function w:CreateAnimationGroup()
-		local ag = {
-			_playing = false,
-			_toFinalAlpha = false,
-			_scripts = {},
-			_anims = {},
-		}
-		function ag:CreateAnimation(kind)
-			local an = {
-				_type = kind,
-				_order = 1,
-				_duration = 0,
-				_startDelay = 0,
-				_fromAlpha = 0,
-				_toAlpha = 1,
-				_offsetX = 0,
-				_offsetY = 0,
-				_smoothing = "NONE",
-			}
-			function an:SetOrder(o) self._order = o end
-			function an:SetDuration(d) self._duration = d end
-			function an:SetFromAlpha(a) self._fromAlpha = a end
-			function an:SetToAlpha(a) self._toAlpha = a end
-			function an:SetStartDelay(d) self._startDelay = d end
-			function an:SetOffset(dx, dy) self._offsetX, self._offsetY = dx or 0, dy or 0 end
-			function an:SetSmoothing(s) self._smoothing = s end
-			ag._anims[#ag._anims + 1] = an
-			return an
-		end
-		function ag:SetToFinalAlpha(b) self._toFinalAlpha = (b == true) end
-		function ag:SetScript(ev, fn) self._scripts[ev] = fn end
-		function ag:GetScript(ev) return self._scripts[ev] end
-		function ag:IsPlaying() return self._playing == true end
-		function ag:Play()
-			self._playing = true
-			if self._scripts.OnPlay then self._scripts.OnPlay(self) end
-		end
-		function ag:Stop()
-			self._playing = false
-		end
-		function ag:_Finish()
-			if not self._playing then return false end
-			self._playing = false
-			if self._toFinalAlpha then
-				for i = 1, #self._anims do
-					local an = self._anims[i]
-					if an._type == "Alpha" and w.SetAlpha then
-						w:SetAlpha(an._toAlpha)
-					end
-				end
-			end
-			if self._scripts.OnFinished then self._scripts.OnFinished(self) end
-			return true
-		end
-		return ag
-	end
+	w.CreateAnimationGroup = widgetCreateAnimationGroup
 	function w:Click(btn)
 		if self._scripts.OnClick then self._scripts.OnClick(self, btn or "LeftButton") end
 	end
