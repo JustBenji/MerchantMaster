@@ -1392,6 +1392,31 @@ local function action(parent, label, x, y, callback, width)
     return b
 end
 
+local function attachModalEscape(box, onHideExtra)
+    if not box then return end
+    if box.EnableMouse then box:EnableMouse(true) end
+    if box.SetClampedToScreen then box:SetClampedToScreen(true) end
+    local function inCombat()
+        return type(_G.InCombatLockdown) == "function" and _G.InCombatLockdown() == true
+    end
+    if box.SetScript then
+        box:SetScript("OnShow", function(self)
+            if self.EnableKeyboard and not inCombat() then self:EnableKeyboard(true) end
+        end)
+        box:SetScript("OnKeyDown", function(self, key)
+            local isEsc = readable(key) and key == "ESCAPE"
+            if self.SetPropagateKeyboardInput and not inCombat() then
+                self:SetPropagateKeyboardInput(not isEsc)
+            end
+            if isEsc then self:Hide() end
+        end)
+        box:SetScript("OnHide", function(self)
+            if onHideExtra then onHideExtra(self) end
+            if self.EnableKeyboard and not inCombat() then self:EnableKeyboard(false) end
+        end)
+    end
+end
+
 local function editModal(title, value)
     local pal = getPalette()
     local box = UI.modal
@@ -1999,9 +2024,10 @@ local function ensureView(tab)
             end
         end
         view.detail = CreateFrame("Frame", nil, view, "BackdropTemplate"); view.detail:SetPoint("TOPLEFT", 150, -42); view.detail:SetPoint("BOTTOMRIGHT", -20, 24)
-        view.detail:SetFrameStrata("DIALOG"); applySurface(view.detail, "glass_r16", pal.cardBg, pal.borderStrong); view.detail:Hide()
+        view.detail:SetFrameStrata("DIALOG"); attachModalEscape(view.detail); applySurface(view.detail, "glass_r16", pal.cardBg, pal.borderStrong); view.detail:Hide()
         view.detail.title = text(view.detail, "Item Detail", -12, 14)
         view.detail.body = text(view.detail, "", -36, 12, true); view.detail.body:SetSize(900, 164); view.detail.body:SetJustifyH("LEFT")
+        if view.detail.body.SetJustifyV then view.detail.body:SetJustifyV("TOP") end
         view.detail.body:SetWordWrap(true)
         action(view.detail, "Search AH", 12, -208, function() if UI.detailItem then _G.MerchantMasterAPI.SearchAH(UI.detailItem.name, 1, UI.detailItem.itemID) end end, 84)
         view.detail.deepAnalysisBtn = action(view.detail, "Deep Analysis >", 102, -208, function()
@@ -2059,19 +2085,19 @@ function UI.ShowItemDetail(itemKey)
     view.detail.title:SetText(detail.name or ("Item " .. tostring(detail.itemID)))
     local function windowLine(name, w)
         w = w or {}
-        return name .. ": Sold " .. num(w.sold) .. " @ " .. money(w.avgSell) .. " (" .. money(w.totalSales) ..
-            ") | Bought " .. num(w.bought) .. " @ " .. money(w.avgBuy) .. " (" .. money(w.totalSpent) ..
-            ") | Profit " .. money(w.profit, true) .. " / unit " .. money(w.avgProfit, true)
+        return name .. ": Sold " .. num(w.sold) .. " @ " .. money(w.avgSell, false, "table_analytics") .. " (" .. money(w.totalSales, false, "table_analytics") ..
+            ") | Bought " .. num(w.bought) .. " @ " .. money(w.avgBuy, false, "table_analytics") .. " (" .. money(w.totalSpent, false, "table_analytics") ..
+            ") | Profit " .. money(w.profit, true, "table_analytics") .. " / unit " .. money(w.avgProfit, true, "table_analytics")
     end
     local lines = { windowLine("7 Days", detail.windows and detail.windows.d7),
         windowLine("30 Days", detail.windows and detail.windows.d30),
         windowLine("All Time", detail.windows and detail.windows.all),
-        "Cur Basis " .. money(detail.curBasis or 0) .. " | Smart Avg Buy " .. money(detail.smartAvgBuy or 0),
-        "Buy " .. money(detail.minBuy or 0) .. " - " .. money(detail.maxBuy or 0) ..
-        " | Sell " .. money(detail.minSell or 0) .. " - " .. money(detail.maxSell or 0),
+        "Cur Basis " .. money(detail.curBasis or 0, false, "table_analytics") .. " | Smart Avg Buy " .. money(detail.smartAvgBuy or 0, false, "table_analytics"),
+        "Buy " .. money(detail.minBuy or 0, false, "table_analytics") .. " - " .. money(detail.maxBuy or 0, false, "table_analytics") ..
+        " | Sell " .. money(detail.minSell or 0, false, "table_analytics") .. " - " .. money(detail.maxSell or 0, false, "table_analytics"),
         "180d Sale Rate " .. percent(detail.saleRate) .. " | Expires " .. num(detail.expSinceSale) .. " | Cancels " .. num(detail.canSinceSale) }
     if (tonumber(detail.deBrokenQty) or 0) > 0 or (tonumber(detail.deIndirectProfit) or 0) ~= 0 then
-        lines[#lines + 1] = "Indirect via DE: " .. money(detail.deIndirectProfit or 0, true)
+        lines[#lines + 1] = "Indirect via DE: " .. money(detail.deIndirectProfit or 0, true, "table_analytics")
             .. " (DE'd " .. num(detail.deBrokenQty or 0) .. "x -> Sold mats: " .. formatDeQty(detail.deSoldMatsQty or 0)
             .. "x; already counted on sold mat, not double-counted)"
         if type(detail.deSoldOutputs) == "table" and #detail.deSoldOutputs > 0 then
@@ -2079,7 +2105,7 @@ function UI.ShowItemDetail(itemKey)
             for i, out in ipairs(detail.deSoldOutputs) do
                 if i > 3 then break end
                 outs[#outs + 1] = tostring(out.name or ("Item #" .. tostring(out.itemID or 0)))
-                    .. " x" .. formatDeQty(out.qty) .. ": " .. money(out.profit or 0, true)
+                    .. " x" .. formatDeQty(out.qty) .. ": " .. money(out.profit or 0, true, "table_analytics")
             end
             lines[#lines + 1] = "DE Sold Outputs: " .. table.concat(outs, ", ")
         end
@@ -2087,9 +2113,15 @@ function UI.ShowItemDetail(itemKey)
     local inv = detail.inventory or {}
     lines[#lines + 1] = "Cross-Alt Inventory: Bags " .. num(inv.bags) .. " | Bank " .. num(inv.bank) .. " | Mail " ..
         num(inv.mail) .. " | In-Transit " .. num(inv.inTransit) .. " | AH " .. num(inv.ah) .. " | Total " .. num(inv.total)
-    for _, alt in ipairs(inv.byChar or {}) do
+    local byChar = inv.byChar or {}
+    local maxAlts = math.min(3, #byChar)
+    for idx = 1, maxAlts do
+        local alt = byChar[idx]
         lines[#lines + 1] = tostring(alt.shortName or alt.char) .. ": Bags " .. num(alt.bags) .. " | Bank " .. num(alt.bank) ..
             " | Mail " .. num(alt.mail) .. " | Transit " .. num(alt.inTransit) .. " | AH " .. num(alt.ah) .. (alt.stale and " (stale)" or "")
+    end
+    if #byChar > 3 then
+        lines[#lines + 1] = "+" .. tostring(#byChar - 3) .. " more alts"
     end
     for _, old in ipairs(view.detail.txButtons or {}) do old:Hide() end
     view.detail.txButtons = view.detail.txButtons or {}
@@ -2514,30 +2546,10 @@ function UI.ShowCharPicker(anchor)
         box = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
         box:SetFrameStrata("FULLSCREEN_DIALOG")
         box:SetFrameLevel(25)
-        if box.EnableMouse then box:EnableMouse(true) end
-        if box.SetClampedToScreen then box:SetClampedToScreen(true) end
         box._titleFs = text(box, "Characters (multi-select)", -10, 12)
         box._actionPool = {}
         catcher:SetScript("OnClick", function() box:Hide() end)
-        local function inCombat()
-            return type(_G.InCombatLockdown) == "function" and _G.InCombatLockdown() == true
-        end
-        if box.SetScript then
-            box:SetScript("OnShow", function(self)
-                if self.EnableKeyboard and not inCombat() then self:EnableKeyboard(true) end
-            end)
-            box:SetScript("OnKeyDown", function(self, key)
-                local isEsc = readable(key) and key == "ESCAPE"
-                if self.SetPropagateKeyboardInput and not inCombat() then
-                    self:SetPropagateKeyboardInput(not isEsc)
-                end
-                if isEsc then self:Hide() end
-            end)
-        end
-        box:SetScript("OnHide", function(self)
-            catcher:Hide()
-            if self.EnableKeyboard and not inCombat() then self:EnableKeyboard(false) end
-        end)
+        attachModalEscape(box, function() catcher:Hide() end)
         UI._charPickerMenu = box
     end
     if anchor and box:IsShown() and box._owner == owner then
@@ -2882,6 +2894,13 @@ local function registerContentWidget()
             end
             if UI.pendingServiceModal and UI.pendingServiceModal.IsShown and UI.pendingServiceModal:IsShown() then
                 if UI.ShowPendingServices then UI.ShowPendingServices() end
+            end
+            if UI.manualServiceModal and UI.manualServiceModal.IsShown and UI.manualServiceModal:IsShown() then
+                if UI.ShowManualServiceLink then UI.ShowManualServiceLink(UI.manualServiceModal._seedRow) end
+            end
+            local itView = UI.views.an_items
+            if itView and itView.detail and itView.detail.IsShown and itView.detail:IsShown() and UI.detailKey then
+                if UI.ShowItemDetail then UI.ShowItemDetail(UI.detailKey) end
             end
         end)
     end
@@ -3496,8 +3515,7 @@ do
             box = CreateFrame("Frame", nil, UI.content or _G.UIParent, "BackdropTemplate")
             UI.portfolioAuditModal = box
             box:SetFrameStrata("DIALOG")
-            if box.EnableMouse then box:EnableMouse(true) end
-            if box.SetClampedToScreen then box:SetClampedToScreen(true) end
+            attachModalEscape(box)
             box:SetSize(680, 440)
             box:SetPoint("CENTER")
             box.title = text(box, "Portfolio Audit & Sync", -14, 14)
@@ -3514,6 +3532,9 @@ do
             local scroll = CreateFrame("ScrollFrame", nil, card, "UIPanelScrollFrameTemplate")
             scroll:SetPoint("TOPLEFT", 8, -8)
             scroll:SetPoint("BOTTOMRIGHT", -24, 8)
+            if scroll.ScrollBar and H() and H().Theme and H().Theme.SlimScrollBar then
+                H().Theme.SlimScrollBar(scroll.ScrollBar)
+            end
             box.scroll = scroll
 
             local edit = CreateFrame("EditBox", nil, scroll)
@@ -3833,8 +3854,7 @@ do
             box = CreateFrame("Frame", nil, UI.content or _G.UIParent, "BackdropTemplate")
             UI.pendingServiceModal = box
             box:SetFrameStrata("DIALOG")
-            if box.EnableMouse then box:EnableMouse(true) end
-            if box.SetClampedToScreen then box:SetClampedToScreen(true) end
+            attachModalEscape(box)
             box:SetSize(720, 420)
             box:SetPoint("CENTER")
             box.title = text(box, "Pending Services", -14, 14)
@@ -3849,6 +3869,9 @@ do
             local scroll = CreateFrame("ScrollFrame", nil, card, "UIPanelScrollFrameTemplate")
             scroll:SetPoint("TOPLEFT", 6, -6)
             scroll:SetPoint("BOTTOMRIGHT", -24, 6)
+            if scroll.ScrollBar and H() and H().Theme and H().Theme.SlimScrollBar then
+                H().Theme.SlimScrollBar(scroll.ScrollBar)
+            end
             box.scroll = scroll
 
             local scrollChild = CreateFrame("Frame", nil, scroll)
@@ -4040,8 +4063,7 @@ do
             box = CreateFrame("Frame", nil, UI.content or _G.UIParent, "BackdropTemplate")
             UI.manualServiceModal = box
             box:SetFrameStrata("DIALOG")
-            if box.EnableMouse then box:EnableMouse(true) end
-            if box.SetClampedToScreen then box:SetClampedToScreen(true) end
+            attachModalEscape(box)
             box:SetSize(700, 420)
             box:SetPoint("CENTER")
             box.title = text(box, "Link Rows as Service", -14, 14)
@@ -4056,6 +4078,9 @@ do
             local scroll = CreateFrame("ScrollFrame", nil, card, "UIPanelScrollFrameTemplate")
             scroll:SetPoint("TOPLEFT", 6, -6)
             scroll:SetPoint("BOTTOMRIGHT", -24, 6)
+            if scroll.ScrollBar and H() and H().Theme and H().Theme.SlimScrollBar then
+                H().Theme.SlimScrollBar(scroll.ScrollBar)
+            end
             box.scroll = scroll
 
             local scrollChild = CreateFrame("Frame", nil, scroll)
@@ -4100,6 +4125,7 @@ do
             box.cancelBtn = box.closeBtn
         end
 
+        box._seedRow = seedRow
         paintManualModal(box, pal)
         local items = collectManualCandidates(seedRow)
         box.rows = {}
@@ -4109,8 +4135,8 @@ do
             local r = entry.row
             local role = inferServiceRole(r)
             local cp = rowCounterparty(r)
-            local itemTxt = rowItemLabel(r) or ((tonumber(r.total) or 0) ~= 0 and money(r.total, true) or (r.type or "-"))
-            local cashSuffix = ((tonumber(r.total) or 0) ~= 0 and rowItemLabel(r)) and ("  " .. money(r.total, true)) or ""
+            local itemTxt = rowItemLabel(r) or ((tonumber(r.total) or 0) ~= 0 and money(r.total, true, "table_analytics") or (r.type or "-"))
+            local cashSuffix = ((tonumber(r.total) or 0) ~= 0 and rowItemLabel(r)) and ("  " .. money(r.total, true, "table_analytics")) or ""
             local cpSuffix = (cp ~= "") and ("  |cff" .. pal.hexBlue .. tostring(cp) .. "|r") or ""
             rf.data = r
             rf.eid = entry.eid

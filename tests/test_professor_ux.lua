@@ -1097,6 +1097,56 @@ do
 	local sbTest = papp._micro.createLightScrollbar(sbTestHolder, function() end, function() end, 28)
 	check(sbTest ~= nil and sbTest:Update(0, 10, 5, false) == false and sbTest:Update(0, 5, 20, false) == true,
 		"#601: papp._micro.createLightScrollbar delegates cleanly to Theme.CreateLightScrollbar")
+
+	-- 12h. Cycle 4 (UIUX-54: UI_Console console_ui / console_currency fixed_4g meta + 960x540 geometry)
+	if ns.UIConsole and ns.UIConsole._state and ns.Theme and ns.Theme.SetCurrencySectionConfig then
+		local prevGlobal = ns.Theme.GetCurrencySectionState and ns.Theme.GetCurrencySectionState("global")
+		local prevFmt = prevGlobal and prevGlobal.formatMode or "compact"
+		app.panel:Show()
+		app.setTab("console_ui")
+		local cs = ns.UIConsole._state
+		local uv = cs.uiView
+		check(uv ~= nil and uv.vscroll ~= nil, "UIUX-54: console_ui builds vscroll")
+		if uv then
+			ns.Theme.SetCurrencySectionConfig("global", { formatMode = "fixed_4g" })
+			uv.renderPreview()
+			local meta = uv.pMetaFs and uv.pMetaFs:GetText() or ""
+			check(meta:find("Price: fixed_4g", 1, true) ~= nil,
+				"UIUX-54: console_ui preview meta reflects global formatMode (got " .. tostring(meta) .. ")")
+			uv.leftCard:SetHeight(352)
+			uv.miniWin:SetWidth(224)
+			uv.layout()
+			check(not uv.miniSide:IsShown() and not uv.miniToolbar.statFs:IsShown() and not uv.tblHeaders[2]:IsShown()
+				and not uv.uiNote:IsShown() and uv.vscroll.maxOff > 0,
+				"UIUX-54: console_ui collapses miniSide/Cost/stat/uiNote and enables leftCard vscroll at 960x540")
+			uv.vscroll.scrollBy(-1)
+			local _, _, _, _, yScrolled = uv.resetPosBtn:GetPoint(1)
+			check(yScrolled == -362 + uv.vscroll.offset,
+				"UIUX-54: console_ui leftCard vscroll shifts resetPosBtn upward cleanly")
+			uv.leftCard:SetHeight(560)
+			uv.miniWin:SetWidth(480)
+			uv.layout()
+			check(uv.miniSide:IsShown() and uv.tblHeaders[2]:IsShown() and uv.uiNote:IsShown() and uv.vscroll.maxOff == 0,
+				"UIUX-54: console_ui restores full miniWin & clears vscroll when widened")
+		end
+		app.setTab("console_currency")
+		local cv = cs.currencyView
+		check(cv ~= nil and cv.vscroll ~= nil, "UIUX-54: console_currency builds vscroll")
+		if cv then
+			cv.leftCard:SetHeight(352)
+			cv.layout()
+			local rp1, _, _, _, ry1 = cv.resetSectionBtn:GetPoint(1)
+			check(cv.vscroll.maxOff > 0 and rp1 == "TOPLEFT" and ry1 == -452,
+				"UIUX-54: console_currency re-anchors reset footer into vertical scroll flow at 540px")
+			cv.leftCard:SetHeight(600)
+			cv.layout()
+			local rp2, _, _, _, ry2 = cv.resetSectionBtn:GetPoint(1)
+			check(cv.vscroll.maxOff == 0 and rp2 == "BOTTOMLEFT" and ry2 == 14,
+				"UIUX-54: console_currency restores BOTTOMLEFT reset footer at tall heights")
+		end
+		ns.Theme.SetCurrencySectionConfig("global", { formatMode = prevFmt })
+		app.setTab("prof_path")
+	end
 end
 
 print(string.format("PASS: Professor UX suite (%d assertions, 0 failures)", n))

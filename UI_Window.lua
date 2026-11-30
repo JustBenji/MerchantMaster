@@ -529,7 +529,14 @@ end
 
 local function isFrameObject(f)
     local t = type(f)
-    return t == 'table' or t == 'userdata'
+    if t == 'table' then
+        if issecrettable and issecrettable(f) then return false end
+        return true
+    elseif t == 'userdata' then
+        if issecretvalue and issecretvalue(f) then return false end
+        return true
+    end
+    return false
 end
 
 local function isFrameShownSafe(f)
@@ -728,7 +735,7 @@ function Window.PlaceBeside(frame, anchorFrame, fallbackPoint, fallbackX, fallba
         end
         return true
     end
-    local fp = (type(fallbackPoint) == 'string' and fallbackPoint) or 'CENTER'
+    local fp = (not (issecretvalue and issecretvalue(fallbackPoint)) and type(fallbackPoint) == 'string' and fallbackPoint) or 'CENTER'
     frame:SetPoint(fp, UIParent, fp, number(fallbackX, 0), number(fallbackY, 0))
     return false
 end
@@ -1368,6 +1375,7 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
     end)
 
     popover:SetScript('OnKeyDown', function(self, key)
+        if (issecretvalue and issecretvalue(key)) or type(key) ~= 'string' then return end
         if key == 'ESCAPE' then
             if not inCombatSafe() and self.SetPropagateKeyboardInput then
                 self:SetPropagateKeyboardInput(false)
@@ -1381,8 +1389,11 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
     end)
 
     catcher:SetScript('OnClick', function()
-        if popover and popover.IsMouseOver and popover:IsMouseOver() then
-            return
+        if popover and popover.IsMouseOver then
+            local okOver, over = pcall(popover.IsMouseOver, popover)
+            if okOver and not (issecretvalue and issecretvalue(over)) and over == true then
+                return
+            end
         end
         ctrl:Hide()
     end)

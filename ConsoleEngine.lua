@@ -107,13 +107,20 @@ end
 ---------------------------------------------------------------------------------------------------
 
 local MAX_RECENT_TX = 40
+local MAX_PERF_BUCKETS = 256
+local MAX_BOOT_PHASES = 64
+CE.MAX_PERF_BUCKETS = MAX_PERF_BUCKETS
+CE.MAX_BOOT_PHASES = MAX_BOOT_PHASES
+
 local perfState = {
 	txTotal = 0,
 	txSumMs = 0,
 	txMaxMs = 0,
 	txByKind = {},
+	txByKindCount = 0,
 	txRecent = {},
 	uiByTab = {},
+	uiByTabCount = 0,
 	bootPhases = {},
 }
 
@@ -145,8 +152,10 @@ function CE.ResetPerfMetrics()
 	perfState.txSumMs = 0
 	perfState.txMaxMs = 0
 	perfState.txByKind = {}
+	perfState.txByKindCount = 0
 	perfState.txRecent = {}
 	perfState.uiByTab = {}
+	perfState.uiByTabCount = 0
 	perfState.bootPhases = {}
 end
 
@@ -159,8 +168,17 @@ function CE.RecordTxTiming(kind, ms)
 	if dt > perfState.txMaxMs then perfState.txMaxMs = dt end
 	local bucket = perfState.txByKind[k]
 	if not bucket then
-		bucket = { count = 0, sumMs = 0, maxMs = 0, lastMs = 0 }
-		perfState.txByKind[k] = bucket
+		if (perfState.txByKindCount or 0) >= (MAX_PERF_BUCKETS - 1) then
+			k = "__overflow__"
+			bucket = perfState.txByKind[k]
+		end
+		if not bucket then
+			bucket = { count = 0, sumMs = 0, maxMs = 0, lastMs = 0 }
+			perfState.txByKind[k] = bucket
+			if k ~= "__overflow__" then
+				perfState.txByKindCount = (perfState.txByKindCount or 0) + 1
+			end
+		end
 	end
 	bucket.count = bucket.count + 1
 	bucket.sumMs = bucket.sumMs + dt
@@ -184,8 +202,17 @@ function CE.RecordUITiming(tab, ms)
 	local dt = max(0, safeNum(ms, 0) or 0)
 	local bucket = perfState.uiByTab[k]
 	if not bucket then
-		bucket = { count = 0, sumMs = 0, maxMs = 0, lastMs = 0, lastAt = 0 }
-		perfState.uiByTab[k] = bucket
+		if (perfState.uiByTabCount or 0) >= (MAX_PERF_BUCKETS - 1) then
+			k = "__overflow__"
+			bucket = perfState.uiByTab[k]
+		end
+		if not bucket then
+			bucket = { count = 0, sumMs = 0, maxMs = 0, lastMs = 0, lastAt = 0 }
+			perfState.uiByTab[k] = bucket
+			if k ~= "__overflow__" then
+				perfState.uiByTabCount = (perfState.uiByTabCount or 0) + 1
+			end
+		end
 	end
 	bucket.count = bucket.count + 1
 	bucket.sumMs = bucket.sumMs + dt
@@ -203,6 +230,9 @@ function CE.RecordBootPhase(phase, ms)
 		ms = dt,
 		at = (_G.time and _G.time()) or 0,
 	}
+	if #perfState.bootPhases > MAX_BOOT_PHASES then
+		table.remove(perfState.bootPhases, 1)
+	end
 end
 
 function CE.GetPerfSnapshot()

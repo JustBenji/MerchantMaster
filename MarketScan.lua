@@ -3180,6 +3180,8 @@ do
 	local STAGE_INDEX_BY_KEY = { ah = 1, collect = 2, vendor = 3, craft = 4 }
 	local STAGE_LABEL_BY_KEY = { ah = "1. AH", collect = "2. Collect", vendor = "3. Vendor", craft = "4. Craft" }
 
+	local matchProfKeyByName, resolveProfMeta
+	do -- Cycle 4: profession lookup tables scoped (frees 2 Initialize-level locals)
 	local PROF_META_MAP = {
 		alchemy        = { key = "alchemy",        name = "Alchemy",        badge = "ALCH" },
 		blacksmithing  = { key = "blacksmithing",  name = "Blacksmithing",  badge = "BS" },
@@ -3216,7 +3218,7 @@ do
 		["poison"] = "poisons",
 	}
 
-	local function matchProfKeyByName(raw)
+	function matchProfKeyByName(raw)
 		if not readable(raw) or type(raw) ~= "string" then return nil end
 		local norm = raw:match("^%s*(.-)%s*$"):lower()
 		if norm == "" then return nil end
@@ -3233,7 +3235,7 @@ do
 		return nil
 	end
 
-	local function resolveProfMeta(profKeyOrName)
+	function resolveProfMeta(profKeyOrName)
 		local pk = matchProfKeyByName(profKeyOrName)
 		if pk and PROF_META_MAP[pk] then
 			local m = PROF_META_MAP[pk]
@@ -3244,6 +3246,7 @@ do
 		local fallbackBadge = fallbackKey:sub(1, 4):upper()
 		return fallbackKey, fallbackName, fallbackBadge
 	end
+	end -- Cycle 4: end profession lookup scope
 
 	local function syncCartBuyerMirror()
 		local ah = orderFlow.stages.ah
@@ -3303,6 +3306,8 @@ do
 		return math.max(0, ms)
 	end
 
+	local clonePersistArray
+	do -- Cycle 4: persist-clone helpers scoped (frees 2 Initialize-level locals)
 	local PERSIST_SKIP_KEYS = {
 		inStockHere = true,
 		merchantSlot = true,
@@ -3350,7 +3355,7 @@ do
 		return out
 	end
 
-	local function clonePersistArray(list, normalizeFn)
+	function clonePersistArray(list, normalizeFn)
 		local out = {}
 		for _, entry in ipairs(type(list) == "table" and list or {}) do
 			if type(entry) == "table" then
@@ -3363,6 +3368,7 @@ do
 		end
 		return out
 	end
+	end -- Cycle 4: end persist-clone scope
 
 	function OrderFlow.SerializeState()
 		local ah = orderFlow.stages.ah or {}
@@ -3767,6 +3773,7 @@ do
 		return { bags = bags, bank = bank, mail = mail, alts = {} }
 	end
 
+	do -- Cycle 4: vendor pin index scoped (frees 2 Initialize-level locals)
 	local vendorPinIndex = nil
 	local function getVendorPinIndex()
 		if vendorPinIndex then return vendorPinIndex end
@@ -3842,6 +3849,7 @@ do
 		end
 		return "Trade Goods Vendor", nil
 	end
+	end -- Cycle 4: end vendor pin scope
 
 	local function isFrameShownSafe(frame)
 		if not (readable(frame) and frame and type(frame) == "table") then return false end
@@ -6634,6 +6642,7 @@ do
 		notifyOrderFlow()
 	end
 
+	do -- Cycle 4: vendor-chunk / collect-all / craft-open helpers scoped (frees 17 Initialize-level locals)
 	local function computeVendorBuyChunk(remaining, stackCount, maxStack, availUnits, slotPrice, unitCopper)
 		stackCount = math.max(1, tonumber(stackCount) or 1)
 		maxStack = math.max(1, tonumber(maxStack) or 20)
@@ -9933,6 +9942,7 @@ do
 		end
 		notifyOrderFlow()
 	end
+	end -- Cycle 4: end collect-all / craft-open scope
 
 	-----------------------------------------------------------------------------------------------
 	-- 4.5 Stage 5 (Sell: Auctionator-Parity AH Selling + Vendor Channel)

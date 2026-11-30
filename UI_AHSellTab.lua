@@ -102,6 +102,115 @@ local HDR_METAL_BOT = { 0.106, 0.118, 0.141, 0.96 }
 local DEPTH_DARK_BASE = { 0.96, 0.78, 0.34, 1 }
 local DEPTH_DARK_OWN = { 0.24, 0.92, 0.54, 1 }
 
+-- Hoisted constant color/option tables & scratch buffers to avoid per-Render GC churn
+local SELL_STATIC = {
+	emptyTbl = {},
+	emptySellState = { items = {}, activeIndex = 1, duration = 2, undercutMode = "match" },
+	emptyPA = { label = "Post", enabled = false },
+	subTabKeys = { "prices", "queue", "history" },
+	bagSigParts = {},
+	sparkPts = {},
+	fmtOptsUnsigned = { section = "mm_sell", signed = false },
+	fmtOptsSigned = { section = "mm_sell", signed = true },
+	qualLightText = { 0.10, 0.12, 0.16 },
+	qualLightGreen = { 0.10, 0.56, 0.24 },
+	qualFb = {
+		[0] = { 0.62, 0.62, 0.62 },
+		[1] = { 0.96, 0.96, 0.96 },
+		[2] = { 0.12, 1.00, 0.00 },
+		[3] = { 0.00, 0.44, 0.87 },
+		[4] = { 0.64, 0.21, 0.93 },
+		[5] = { 1.00, 0.50, 0.00 },
+	},
+	goldBorderL = { 0.45, 0.48, 0.54, 0.65 },
+	goldBorderD = { 0.725, 0.541, 0.180, 0.82 },
+	goldBorderQD = { 0.725, 0.541, 0.180, 0.80 },
+	subtleBorderL = { 0.00, 0.00, 0.00, 0.14 },
+	subtleBorderD = { 0.541, 0.451, 0.251, 0.70 },
+	btnInactFillL = { 0.90, 0.92, 0.96, 1.0 },
+	btnInactFillD = { 0.062, 0.066, 0.074, 0.92 },
+	btnInactTextL = { 0.12, 0.15, 0.19, 1.0 },
+	btnInactTextD = { 0.92, 0.91, 0.88, 1.0 },
+	btnActFillL = { 0.00, 0.48, 0.22, 1.0 },
+	btnActFillD = { 0.09, 0.36, 0.21, 0.98 },
+	btnActStrokeL = { 0.00, 0.36, 0.16, 1.0 },
+	btnActStrokeD = { 0.24, 0.92, 0.54, 0.95 },
+	btnActText = { 1.0, 1.0, 1.0, 1.0 },
+	noticeFillLDanger = { 0.98, 0.90, 0.90, 1.0 },
+	noticeFillLPos = { 0.88, 0.96, 0.90, 1.0 },
+	noticeFillLInfo = { 0.90, 0.94, 0.98, 1.0 },
+	noticeFillDDanger = { 0.14, 0.03, 0.04, 0.95 },
+	noticeFillDDef = { 0.045, 0.045, 0.048, 0.94 },
+	noticeStrokeLDanger = { 0.85, 0.24, 0.24, 0.85 },
+	noticeStrokeLPos = { 0.12, 0.56, 0.28, 0.75 },
+	noticeStrokeLInfo = { 0.10, 0.46, 0.82, 0.75 },
+	noticeStrokeDDanger = { 0.94, 0.34, 0.34, 0.76 },
+	noticeStrokeDDef = { 0.725, 0.541, 0.180, 0.74 },
+	idleFillL = { 0.93, 0.94, 0.96, 0.85 },
+	idleStrokeL = { 0.00, 0.00, 0.00, 0.12 },
+	postConfirmFill = { 0.42, 0.28, 0.06, 0.96 },
+	postLightFill = { 0.74, 0.14, 0.18, 1.0 },
+	postDarkFill = { 0.48, 0.09, 0.12, 0.96 },
+	postConfirmStroke = { 0.95, 0.78, 0.34, 0.94 },
+	postLightStroke = { 0.58, 0.10, 0.14, 0.90 },
+	postDarkStroke = { 0.725, 0.541, 0.180, 0.92 },
+	postText = { 1.0, 0.96, 0.88, 1.0 },
+	postConfirmTint = { 1.0, 0.80, 0.32, 0.48 },
+	postDefTint = { 1.0, 0.96, 0.94, 0.92 },
+	removeBtnFill = { 0.38, 0.08, 0.10, 0.92 },
+	removeBtnText = { 1, 0.92, 0.92, 1 },
+	depthLightBaseFb = { 0.85, 0.68, 0.26, 1 },
+	depthLightOwnFb = { 0.18, 0.78, 0.42, 1 },
+	bagMutedL = { 0.38, 0.40, 0.46, 1 },
+	bagMutedD = { 0.62, 0.64, 0.68, 1 },
+	txtL = { 0.08, 0.10, 0.14 },
+	txtD = { 1, 1, 1 },
+	secL = { 0.28, 0.32, 0.38 },
+	secD = { 0.84, 0.86, 0.90 },
+	sparkUpFb = { 0.19, 0.82, 0.35, 1 },
+	sparkDnFb = { 1.00, 0.27, 0.23, 1 },
+	sparkFlFb = { 0.35, 0.78, 0.98, 1 },
+	hdrInkLFb = { 0.35, 0.38, 0.44, 1 },
+	hdrInkD = { 0.78, 0.80, 0.86, 1 },
+	srcTags = {
+		custom = {
+			tip = "Manual price entered by you (overrides undercut rules until changed).",
+			fillL = { 0.98, 0.94, 0.84, 0.96 }, fillD = { 0.24, 0.18, 0.05, 0.90 },
+			strokeL = { 0.72, 0.52, 0.12, 0.78 }, strokeD = { 0.88, 0.70, 0.26, 0.75 },
+		},
+		live_own = {
+			tip = "You already hold the lowest live Auction House listing; matching your price.",
+			fillL = { 0.88, 0.96, 0.90, 0.96 }, fillD = { 0.05, 0.22, 0.12, 0.90 },
+			strokeL = { 0.14, 0.60, 0.28, 0.75 }, strokeD = { 0.24, 0.90, 0.50, 0.72 },
+		},
+		live_ah = {
+			tip = "Calculated from the current lowest live Auction House listing and your undercut rule.",
+			fillL = { 0.88, 0.95, 0.99, 0.96 }, fillD = { 0.06, 0.18, 0.24, 0.90 },
+			strokeL = { 0.14, 0.50, 0.72, 0.75 }, strokeD = { 0.34, 0.83, 0.91, 0.72 },
+		},
+		mkt_live = {
+			tip = "Suggested from recent live Auction House scan data.",
+			fillL = { 0.88, 0.95, 0.99, 0.96 }, fillD = { 0.06, 0.18, 0.24, 0.90 },
+			strokeL = { 0.14, 0.50, 0.72, 0.75 }, strokeD = { 0.34, 0.83, 0.91, 0.72 },
+		},
+		mkt_tsm = {
+			tip = "Suggested from TSM market price history.",
+			fillL = { 0.98, 0.94, 0.84, 0.96 }, fillD = { 0.22, 0.17, 0.06, 0.88 },
+			strokeL = { 0.72, 0.52, 0.12, 0.75 }, strokeD = { 0.83, 0.64, 0.24, 0.68 },
+		},
+		mkt_snap = {
+			tip = "Suggested from cached market snapshot data.",
+			fillL = { 0.92, 0.93, 0.95, 0.96 }, fillD = { 0.10, 0.14, 0.16, 0.85 },
+			strokeL = { 0.55, 0.60, 0.66, 0.65 }, strokeD = { 0.55, 0.62, 0.68, 0.55 },
+		},
+		vendor_fallback = {
+			tip = "Estimated fallback price (no live AH listings or market history found).",
+			fillL = { 0.92, 0.93, 0.95, 0.96 }, fillD = { 0.10, 0.14, 0.16, 0.85 },
+			strokeL = { 0.55, 0.60, 0.66, 0.65 }, strokeD = { 0.55, 0.62, 0.68, 0.55 },
+		},
+	},
+}
+
 local function clearObsidianWell(frame)
 	if not frame then return end
 	frame._obsWellKey = nil
@@ -157,10 +266,10 @@ local function formatSellCoinMoney(copper, overrideHex, signed)
 			local p = getPal()
 			local st = ns.Theme.GetCurrencySectionState and ns.Theme.GetCurrencySectionState("mm_sell")
 			local isCurCol = st and st.colorMode == "currency"
-			local cacheKey = cleanHex .. "|" .. (isCurCol and "1" or "0") .. "|" .. tostring((p and p.mode) or "")
-			local ovPal = sellCoinOvCache[cacheKey]
-			if not ovPal then
-				ovPal = {
+			local cacheKey = cleanHex .. "|" .. (isCurCol and "1" or "0") .. "|" .. (signed and "1" or "0") .. "|" .. tostring((p and p.mode) or "")
+			local fmtOpts = sellCoinOvCache[cacheKey]
+			if not fmtOpts then
+				local ovPal = {
 					hexText     = cleanHex,
 					hexPositive = cleanHex,
 					hexRed      = cleanHex,
@@ -169,11 +278,12 @@ local function formatSellCoinMoney(copper, overrideHex, signed)
 					hexCopper   = isCurCol and cleanHex or ((p and p.hexCopper) or "e08a5e"),
 					hexMuted    = (p and p.hexMuted) or "98989d",
 				}
-				sellCoinOvCache[cacheKey] = ovPal
+				fmtOpts = { section = "mm_sell", signed = signed and true or false, paletteOverride = ovPal }
+				sellCoinOvCache[cacheKey] = fmtOpts
 			end
-			return ns.Theme.FormatCurrency(copper, { section = "mm_sell", signed = signed, paletteOverride = ovPal })
+			return ns.Theme.FormatCurrency(copper, fmtOpts)
 		end
-		return ns.Theme.FormatCurrency(copper, { section = "mm_sell", signed = signed })
+		return ns.Theme.FormatCurrency(copper, signed and SELL_STATIC.fmtOptsSigned or SELL_STATIC.fmtOptsUnsigned)
 	end
 	local num = tonumber(copper) or 0
 	local sign = num < 0 and "-" or ""
@@ -239,10 +349,10 @@ local function getQualityRGB(q)
 	if isLightTheme() then
 		local p = getPal()
 		if (q or 1) == 1 then
-			local c = (p and p.text) or { 0.10, 0.12, 0.16 }
+			local c = (p and p.text) or SELL_STATIC.qualLightText
 			return c[1], c[2], c[3]
 		elseif q == 2 then
-			local c = (p and p.accentGreen) or { 0.10, 0.56, 0.24 }
+			local c = (p and p.accentGreen) or SELL_STATIC.qualLightGreen
 			return c[1], c[2], c[3]
 		end
 	end
@@ -254,15 +364,7 @@ local function getQualityRGB(q)
 		local c = _G.ITEM_QUALITY_COLORS[q or 1]
 		return c.r or 1, c.g or 1, c.b or 1
 	end
-	local fb = {
-		[0] = { 0.62, 0.62, 0.62 },
-		[1] = { 0.96, 0.96, 0.96 },
-		[2] = { 0.12, 1.00, 0.00 },
-		[3] = { 0.00, 0.44, 0.87 },
-		[4] = { 0.64, 0.21, 0.93 },
-		[5] = { 1.00, 0.50, 0.00 },
-	}
-	local c = fb[q or 1] or fb[1]
+	local c = SELL_STATIC.qualFb[q or 1] or SELL_STATIC.qualFb[1]
 	return c[1], c[2], c[3]
 end
 
@@ -727,13 +829,18 @@ local function buildBagCategoryLayout(items)
 end
 
 local function computeBagQueueSig(items)
-	local parts = {}
-	for i, it in ipairs(items or {}) do
+	if not items or #items == 0 then return "" end
+	local parts = SELL_STATIC.bagSigParts
+	local n = 0
+	for i = 1, #items do
+		local it = items[i]
 		if it and it.status ~= "done" and it.status ~= "skipped" then
-			parts[#parts + 1] = tostring(it.itemID or 0) .. ":" .. tostring(it.itemLink or "")
+			n = n + 1
+			parts[n] = tostring(it.itemID or 0) .. ":" .. tostring(it.itemLink or "")
 		end
 	end
-	return table.concat(parts, ";")
+	if n == 0 then return "" end
+	return table.concat(parts, ";", 1, n)
 end
 
 local function isWidgetFrame(f)
@@ -788,7 +895,7 @@ local function getCurrentSellListings()
 	if (not cur) and sl and type(sl.lastItemListings) == "table" then
 		return sl.lastItemListings, true
 	end
-	return {}, false
+	return SELL_STATIC.emptyTbl, false
 end
 
 local function finiteNum(v)
@@ -857,21 +964,22 @@ local function getHistoryRowsData(target)
 	return rows, t7, t24
 end
 
+local function paintNormalVendorRow(row, isLight)
+	if row.plate then
+		row.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
+		row.plate:SetStroke(isLight and 0.00 or 0.541, isLight and 0.00 or 0.451, isLight and 0.00 or 0.251, isLight and 0.18 or 0.74)
+	end
+	paintObsidianWell(row, isLight, nil, 0.54)
+end
+
 local function updateVendorValueReadout(of, cur, effUnit, isLight)
 	local row = AHSellTab.sellVendorRow
 	local lbl = AHSellTab.sellVendorLbl
 	local valFs = AHSellTab.sellVendorValFs
 	if not (row and lbl and valFs) then return end
-	local function paintNormalVendorRow()
-		if row.plate then
-			row.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
-			row.plate:SetStroke(isLight and 0.00 or 0.541, isLight and 0.00 or 0.451, isLight and 0.00 or 0.251, isLight and 0.18 or 0.74)
-		end
-		paintObsidianWell(row, isLight, nil, 0.54)
-	end
 	if not cur then
 		row._isBelowVendor = false
-		paintNormalVendorRow()
+		paintNormalVendorRow(row, isLight)
 		lbl:SetText(palHex("hexMuted", "98989d") .. "Vendor Value|r")
 		valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
 		return
@@ -883,7 +991,7 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 	end
 	if vUnit <= 0 then
 		row._isBelowVendor = false
-		paintNormalVendorRow()
+		paintNormalVendorRow(row, isLight)
 		lbl:SetText(palHex("hexMuted", "98989d") .. "Vendor Value|r")
 		valFs:SetText(palHex("hexMuted", "98989d") .. "No vendor|r")
 		return
@@ -906,7 +1014,7 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 		lbl:SetText(palHex("hexDanger", "ff453a") .. "Vendor Value|r")
 		valFs:SetText(formatSellCoinMoney(vUnit) .. " " .. palHex("hexDanger", "ff453a") .. "(> AH Net!)|r")
 	else
-		paintNormalVendorRow()
+		paintNormalVendorRow(row, isLight)
 		lbl:SetText(palHex("hexMuted", "98989d") .. "Vendor Value|r")
 		valFs:SetText(formatSellCoinMoney(vUnit))
 	end
@@ -2736,14 +2844,16 @@ function AHSellTab.HandleBagDrop(bag, slot)
 		or (_G.C_Cursor and _G.C_Cursor.GetCursorItem and _G.C_Cursor.GetCursorItem() ~= nil)
 	if b == nil or s == nil then
 		if (_G.C_Cursor and _G.C_Cursor.GetCursorItem) then
-			local loc = _G.C_Cursor.GetCursorItem()
-			if type(loc) == "table" and loc.GetBagAndSlot then
-				local okBS, lb, ls = pcall(loc.GetBagAndSlot, loc)
-				if okBS and lb ~= nil and ls ~= nil then
-					b, s = lb, ls
+			local okC, loc = pcall(_G.C_Cursor.GetCursorItem)
+			if okC and type(loc) == "table" and not (_G.issecrettable and _G.issecrettable(loc)) then
+				if loc.GetBagAndSlot then
+					local okBS, lb, ls = pcall(loc.GetBagAndSlot, loc)
+					if okBS and lb ~= nil and ls ~= nil and not (_G.issecretvalue and (_G.issecretvalue(lb) or _G.issecretvalue(ls))) then
+						b, s = lb, ls
+					end
+				elseif loc.bagID ~= nil and loc.slotIndex ~= nil and not (_G.issecretvalue and (_G.issecretvalue(loc.bagID) or _G.issecretvalue(loc.slotIndex))) then
+					b, s = loc.bagID, loc.slotIndex
 				end
-			elseif type(loc) == "table" and loc.bagID ~= nil and loc.slotIndex ~= nil then
-				b, s = loc.bagID, loc.slotIndex
 			end
 		end
 		if (b == nil or s == nil) and hasCursor and lastPickedBag ~= nil and lastPickedSlot ~= nil then
@@ -3250,7 +3360,7 @@ renderBagGrid = function(forceRescan, isLight)
 	end
 	if bagEmptyFs then
 		local bPal = getPal()
-		local mCol = (bPal and bPal.textMuted) or (isLight and { 0.38, 0.40, 0.46, 1 } or { 0.62, 0.64, 0.68, 1 })
+		local mCol = (bPal and bPal.textMuted) or (isLight and SELL_STATIC.bagMutedL or SELL_STATIC.bagMutedD)
 		if bagEmptyFs.SetTextColor then bagEmptyFs:SetTextColor(mCol[1], mCol[2], mCol[3], mCol[4] or 1) end
 		if bagEmptyFs.SetShown then
 			bagEmptyFs:SetShown(#bagScanCache == 0)
@@ -3526,9 +3636,9 @@ renderPricesList = function(of, sl, cur, isLight)
 		cumBeforeScroll = cumBeforeScroll + qn
 	end
 	local runningDepthQty = cumBeforeScroll
-	local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or {}
-	local depthBaseCol = isLight and (pal.accentGold or pal.gold or pal.accentBlue or { 0.85, 0.68, 0.26, 1 }) or DEPTH_DARK_BASE
-	local depthOwnCol = isLight and (pal.accentGreen or { 0.18, 0.78, 0.42, 1 }) or DEPTH_DARK_OWN
+	local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or SELL_STATIC.emptyTbl
+	local depthBaseCol = isLight and (pal.accentGold or pal.gold or pal.accentBlue or SELL_STATIC.depthLightBaseFb) or DEPTH_DARK_BASE
+	local depthOwnCol = isLight and (pal.accentGreen or SELL_STATIC.depthLightOwnFb) or DEPTH_DARK_OWN
 
 	for i = 1, SELL_PRICES_VISIBLE_ROWS do
 		local pr = AHSellTab.sellPricesRows[i]
@@ -3592,15 +3702,15 @@ renderQueueList = function(of, sl, items, isLight)
 	local qListArea = AHSellTab.sellQueueListArea
 	if not qListArea then return end
 
-	local goldBorder = isLight and { 0.45, 0.48, 0.54, 0.65 } or { 0.725, 0.541, 0.180, 0.80 }
-	local btnInactFill = isLight and { 0.90, 0.92, 0.96, 1.0 } or { 0.062, 0.066, 0.074, 0.92 }
-	local btnInactText = isLight and { 0.12, 0.15, 0.19, 1.0 } or { 0.92, 0.91, 0.88, 1.0 }
+	local goldBorder = isLight and SELL_STATIC.goldBorderL or SELL_STATIC.goldBorderQD
+	local btnInactFill = isLight and SELL_STATIC.btnInactFillL or SELL_STATIC.btnInactFillD
+	local btnInactText = isLight and SELL_STATIC.btnInactTextL or SELL_STATIC.btnInactTextD
 
 	local remTot = 0
 	for _, it in ipairs(items) do remTot = remTot + (tonumber(it.remaining) or 0) end
 	local qPal = getPal()
-	local qTxtCol = (qPal and qPal.text) or (isLight and { 0.08, 0.10, 0.14 } or { 1, 1, 1 })
-	local qSecCol = (qPal and qPal.textSecondary) or (isLight and { 0.28, 0.32, 0.38 } or { 0.84, 0.86, 0.90 })
+	local qTxtCol = (qPal and qPal.text) or (isLight and SELL_STATIC.txtL or SELL_STATIC.txtD)
+	local qSecCol = (qPal and qPal.textSecondary) or (isLight and SELL_STATIC.secL or SELL_STATIC.secD)
 	if AHSellTab.sellQueueHdrFs.SetTextColor then
 		AHSellTab.sellQueueHdrFs:SetTextColor(qTxtCol[1], qTxtCol[2], qTxtCol[3], 1)
 	end
@@ -3659,7 +3769,7 @@ renderQueueList = function(of, sl, items, isLight)
 			qr.qtyFs:SetText(string.format("%d/%d", tonumber(it.soldQty) or 0, tonumber(it.totalQty) or 0))
 			local up = (of and of.ComputeSellUnitPrice) and of.ComputeSellUnitPrice(it) or 0
 			qr.priceFs:SetText(up > 0 and formatSellCoinMoney(up) or (palHex("hexMuted", "98989d") .. "-|r"))
-			qr.removeBtn:PaintStyle({ 0.38, 0.08, 0.10, 0.92 }, goldBorder, { 1, 0.92, 0.92, 1 })
+			qr.removeBtn:PaintStyle(SELL_STATIC.removeBtnFill, goldBorder, SELL_STATIC.removeBtnText)
 			qr:Show()
 		else
 			qr._itemIndex = nil
@@ -3705,8 +3815,8 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 		trendStr = string.format("24h Trend: %s%.1f%%", arrow, t24Trend)
 	end
 	local hPal = getPal()
-	local hTxtCol = (hPal and hPal.text) or (isLight and { 0.08, 0.10, 0.14 } or { 1, 1, 1 })
-	local hSecCol = (hPal and hPal.textSecondary) or (isLight and { 0.28, 0.32, 0.38 } or { 0.84, 0.86, 0.90 })
+	local hTxtCol = (hPal and hPal.text) or (isLight and SELL_STATIC.txtL or SELL_STATIC.txtD)
+	local hSecCol = (hPal and hPal.textSecondary) or (isLight and SELL_STATIC.secL or SELL_STATIC.secD)
 	if AHSellTab.sellHistorySummaryFs.SetTextColor then
 		AHSellTab.sellHistorySummaryFs:SetTextColor(hTxtCol[1], hTxtCol[2], hTxtCol[3], 1)
 	end
@@ -3715,28 +3825,30 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	-- Paint compact mini trend sparkline header from chronological price points (pooled, zero allocations)
 	local hSpark = AHSellTab.sellHistorySparkline
 	if hSpark and hSpark.bars then
-		local pts = {}
+		local pts = SELL_STATIC.sparkPts
+		local ptCount = 0
 		local maxBars = #hSpark.bars
 		local startIdx = math.min(#rows, maxBars)
 		for ri = startIdx, 1, -1 do
 			local pVal = finiteNum(rows[ri] and rows[ri].price) or 0
 			if pVal > 0 then
-				pts[#pts + 1] = pVal
+				ptCount = ptCount + 1
+				pts[ptCount] = pVal
 			end
 		end
-		hSpark._pointCount = #pts
-		if #pts >= 2 then
+		hSpark._pointCount = ptCount
+		if ptCount >= 2 then
 			local minP, maxP = pts[1], pts[1]
-			for pi = 2, #pts do
+			for pi = 2, ptCount do
 				if pts[pi] < minP then minP = pts[pi] end
 				if pts[pi] > maxP then maxP = pts[pi] end
 			end
 			local span = maxP - minP
-			local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or {}
-			local upCol = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
-			local dnCol = pal.accentRed or { 1.00, 0.27, 0.23, 1 }
-			local flCol = pal.accentBlue or pal.gold or { 0.35, 0.78, 0.98, 1 }
-			local delta = pts[#pts] - pts[1]
+			local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or SELL_STATIC.emptyTbl
+			local upCol = pal.accentGreen or SELL_STATIC.sparkUpFb
+			local dnCol = pal.accentRed or SELL_STATIC.sparkDnFb
+			local flCol = pal.accentBlue or pal.gold or SELL_STATIC.sparkFlFb
+			local delta = pts[ptCount] - pts[1]
 			local col = (delta > 0 and upCol) or (delta < 0 and dnCol) or flCol
 			hSpark._trendDir = (delta > 0 and "up") or (delta < 0 and "down") or "flat"
 			if hSpark.baseline then
@@ -3745,7 +3857,7 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 			local sparkW = (hSpark.GetWidth and hSpark:GetWidth()) or 112
 			if sparkW <= 0 then sparkW = 112 end
 			local gap = 2
-			local count = #pts
+			local count = ptCount
 			local barW = math.max(3, math.floor((sparkW - gap * (count - 1)) / count))
 			local totalW = barW * count + gap * (count - 1)
 			local startX = math.max(0, sparkW - totalW)
@@ -3816,13 +3928,15 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 		AHSellTab.histColHeader = hColHdr
 	end
 	if hColHdr then
-		local hdrInk = isLight and ((hPal and hPal.textMuted) or { 0.35, 0.38, 0.44, 1 }) or { 0.78, 0.80, 0.86, 1 }
-		for _, cFs in ipairs({ hColHdr.c1, hColHdr.c2, hColHdr.c3, hColHdr.c4, hColHdr.c5 }) do
-			if cFs and cFs.SetTextColor then cFs:SetTextColor(hdrInk[1], hdrInk[2], hdrInk[3], 1) end
-		end
+		local hdrInk = isLight and ((hPal and hPal.textMuted) or SELL_STATIC.hdrInkLFb) or SELL_STATIC.hdrInkD
+		local r, g, b = hdrInk[1], hdrInk[2], hdrInk[3]
+		if hColHdr.c1 and hColHdr.c1.SetTextColor then hColHdr.c1:SetTextColor(r, g, b, 1) end
+		if hColHdr.c2 and hColHdr.c2.SetTextColor then hColHdr.c2:SetTextColor(r, g, b, 1) end
+		if hColHdr.c3 and hColHdr.c3.SetTextColor then hColHdr.c3:SetTextColor(r, g, b, 1) end
+		if hColHdr.c4 and hColHdr.c4.SetTextColor then hColHdr.c4:SetTextColor(r, g, b, 1) end
+		if hColHdr.c5 and hColHdr.c5.SetTextColor then hColHdr.c5:SetTextColor(r, g, b, 1) end
 		if hColHdr.sep and hColHdr.sep.SetColorTexture then
-			local sc = isLight and { 0, 0, 0, 0.12 } or { 1, 1, 1, 0.10 }
-			hColHdr.sep:SetColorTexture(sc[1], sc[2], sc[3], sc[4])
+			hColHdr.sep:SetColorTexture(isLight and 0 or 1, isLight and 0 or 1, isLight and 0 or 1, isLight and 0.12 or 0.10)
 		end
 	end
 
@@ -3993,6 +4107,10 @@ function AHSellTab.HideTab()
 end
 
 function AHSellTab.OnAuctionHouseClosed()
+	historyCacheKey = nil
+	historyCacheRows = SELL_STATIC.emptyTbl
+	historyCacheT7 = nil
+	historyCacheT24 = nil
 	AHSellTab.HideTab()
 end
 
@@ -4009,20 +4127,20 @@ function AHSellTab.Render()
 	if not tabFrame then return end
 
 	local of = getOrderFlow()
-	local st = of and of.GetState and of.GetState() or {}
-	local sl = st.stages and st.stages.sell or { items = {}, activeIndex = 1, duration = 2, undercutMode = "match" }
-	local items = sl.items or {}
+	local st = of and of.GetState and of.GetState() or SELL_STATIC.emptyTbl
+	local sl = st.stages and st.stages.sell or SELL_STATIC.emptySellState
+	local items = sl.items or SELL_STATIC.emptyTbl
 	local cur = items[sl.activeIndex]
 	local inAH = isAHOpensafe()
 	local isLight = isLightTheme()
 
-	local goldBorder = isLight and { 0.45, 0.48, 0.54, 0.65 } or { 0.725, 0.541, 0.180, 0.82 }
-	local subtleBorder = isLight and { 0.00, 0.00, 0.00, 0.14 } or { 0.541, 0.451, 0.251, 0.70 }
-	local btnInactFill = isLight and { 0.90, 0.92, 0.96, 1.0 } or { 0.062, 0.066, 0.074, 0.92 }
-	local btnInactText = isLight and { 0.12, 0.15, 0.19, 1.0 } or { 0.92, 0.91, 0.88, 1.0 }
-	local btnActFill = isLight and { 0.00, 0.48, 0.22, 1.0 } or { 0.09, 0.36, 0.21, 0.98 }
-	local btnActStroke = isLight and { 0.00, 0.36, 0.16, 1.0 } or { 0.24, 0.92, 0.54, 0.95 }
-	local btnActText = { 1.0, 1.0, 1.0, 1.0 }
+	local goldBorder = isLight and SELL_STATIC.goldBorderL or SELL_STATIC.goldBorderD
+	local subtleBorder = isLight and SELL_STATIC.subtleBorderL or SELL_STATIC.subtleBorderD
+	local btnInactFill = isLight and SELL_STATIC.btnInactFillL or SELL_STATIC.btnInactFillD
+	local btnInactText = isLight and SELL_STATIC.btnInactTextL or SELL_STATIC.btnInactTextD
+	local btnActFill = isLight and SELL_STATIC.btnActFillL or SELL_STATIC.btnActFillD
+	local btnActStroke = isLight and SELL_STATIC.btnActStrokeL or SELL_STATIC.btnActStrokeD
+	local btnActText = SELL_STATIC.btnActText
 
 	paintStaticChrome(isLight)
 	layoutTopBar()
@@ -4041,11 +4159,11 @@ function AHSellTab.Render()
 	if hasNotice then
 		local nk = sl.noticeKind or "info"
 		local nFill = isLight
-			and (nk == "danger" and { 0.98, 0.90, 0.90, 1.0 } or (nk == "positive" and { 0.88, 0.96, 0.90, 1.0 } or { 0.90, 0.94, 0.98, 1.0 }))
-			or (nk == "danger" and { 0.14, 0.03, 0.04, 0.95 } or { 0.045, 0.045, 0.048, 0.94 })
+			and (nk == "danger" and SELL_STATIC.noticeFillLDanger or (nk == "positive" and SELL_STATIC.noticeFillLPos or SELL_STATIC.noticeFillLInfo))
+			or (nk == "danger" and SELL_STATIC.noticeFillDDanger or SELL_STATIC.noticeFillDDef)
 		local nStroke = isLight
-			and ((nk == "danger" and { 0.85, 0.24, 0.24, 0.85 }) or (nk == "positive" and { 0.12, 0.56, 0.28, 0.75 }) or { 0.10, 0.46, 0.82, 0.75 })
-			or ((nk == "danger" and { 0.94, 0.34, 0.34, 0.76 }) or { 0.725, 0.541, 0.180, 0.74 })
+			and ((nk == "danger" and SELL_STATIC.noticeStrokeLDanger) or (nk == "positive" and SELL_STATIC.noticeStrokeLPos) or SELL_STATIC.noticeStrokeLInfo)
+			or ((nk == "danger" and SELL_STATIC.noticeStrokeDDanger) or SELL_STATIC.noticeStrokeDDef)
 		local nHex = (nk == "danger" and palHex("hexDanger", "ff453a")) or (nk == "positive" and palHex("hexPositive", "30d158")) or palHex("hexInfo", "56d4e8")
 		AHSellTab.noticeBar.plate:SetFill(nFill[1], nFill[2], nFill[3], nFill[4])
 		AHSellTab.noticeBar.plate:SetStroke(nStroke[1], nStroke[2], nStroke[3], nStroke[4])
@@ -4056,8 +4174,8 @@ function AHSellTab.Render()
 		end
 		AHSellTab.noticeFs:SetText(nHex .. sl.notice .. "|r")
 	else
-		local idleFill = isLight and { 0.93, 0.94, 0.96, 0.85 } or { 0.045, 0.045, 0.048, 0.94 }
-		local idleStroke = isLight and { 0.00, 0.00, 0.00, 0.12 } or { 0.541, 0.451, 0.251, 0.70 }
+		local idleFill = isLight and SELL_STATIC.idleFillL or SELL_STATIC.noticeFillDDef
+		local idleStroke = isLight and SELL_STATIC.idleStrokeL or SELL_STATIC.subtleBorderD
 		AHSellTab.noticeBar.plate:SetFill(idleFill[1], idleFill[2], idleFill[3], idleFill[4])
 		AHSellTab.noticeBar.plate:SetStroke(idleStroke[1], idleStroke[2], idleStroke[3], idleStroke[4])
 		paintObsidianWell(AHSellTab.noticeBar, isLight, nil, 0.56)
@@ -4219,68 +4337,45 @@ function AHSellTab.Render()
 	AHSellTab.sellMaxBtn:PaintStyle(btnInactFill, goldBorder, btnInactText)
 	AHSellTab.sellMaxInfoFs:SetText(palHex("hexMuted", "98989d") .. string.format("(max %d)|r", postLimit))
 
-	local refKind = cur and cur.marketRefSource or nil
-	if not refKind and cur and cur.itemID and ns.GetCanonicalItemPrice then
-		local can = ns.GetCanonicalItemPrice(cur.itemID)
-		refKind = can and can.kind or nil
+	local srcKey = priceSrc or "none"
+	local srcTag, srcTxt
+	if srcKey == "custom" then
+		srcTag = SELL_STATIC.srcTags.custom
+		srcTxt = palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "Custom|r"
+	elseif srcKey == "live_own" then
+		srcTag = SELL_STATIC.srcTags.live_own
+		srcTxt = palHex("hexPositive", "30d158") .. "Own Top|r"
+	elseif srcKey == "live_ah" then
+		srcTag = SELL_STATIC.srcTags.live_ah
+		srcTxt = palHex("hexInfo", "56d4e8") .. "Live AH|r"
+	elseif srcKey == "market_db" then
+		local refKind = cur and cur.marketRefSource or nil
+		if not refKind and cur and cur.itemID and ns.GetCanonicalItemPrice then
+			local can = ns.GetCanonicalItemPrice(cur.itemID)
+			refKind = can and can.kind or nil
+		end
+		if refKind == "live" then
+			srcTag = SELL_STATIC.srcTags.mkt_live
+			srcTxt = palHex("hexInfo", "56d4e8") .. "Live AH|r"
+		elseif refKind == "tsm" then
+			srcTag = SELL_STATIC.srcTags.mkt_tsm
+			srcTxt = palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "TSM|r"
+		else
+			srcTag = SELL_STATIC.srcTags.mkt_snap
+			srcTxt = palHex("hexMuted", "b8c0c8") .. "Snap|r"
+		end
+	elseif srcKey == "vendor_fallback" then
+		srcTag = SELL_STATIC.srcTags.vendor_fallback
+		srcTxt = palHex("hexMuted", "b8c0c8") .. "Est|r"
 	end
-	local mktDbTag
-	if refKind == "live" then
-		mktDbTag = {
-			txt = palHex("hexInfo", "56d4e8") .. "Live AH|r",
-			tip = "Suggested from recent live Auction House scan data.",
-			fill = isLight and { 0.88, 0.95, 0.99, 0.96 } or { 0.06, 0.18, 0.24, 0.90 },
-			stroke = isLight and { 0.14, 0.50, 0.72, 0.75 } or { 0.34, 0.83, 0.91, 0.72 },
-		}
-	elseif refKind == "tsm" then
-		mktDbTag = {
-			txt = palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "TSM|r",
-			tip = "Suggested from TSM market price history.",
-			fill = isLight and { 0.98, 0.94, 0.84, 0.96 } or { 0.22, 0.17, 0.06, 0.88 },
-			stroke = isLight and { 0.72, 0.52, 0.12, 0.75 } or { 0.83, 0.64, 0.24, 0.68 },
-		}
-	else
-		mktDbTag = {
-			txt = palHex("hexMuted", "b8c0c8") .. "Snap|r",
-			tip = "Suggested from cached market snapshot data.",
-			fill = isLight and { 0.92, 0.93, 0.95, 0.96 } or { 0.10, 0.14, 0.16, 0.85 },
-			stroke = isLight and { 0.55, 0.60, 0.66, 0.65 } or { 0.55, 0.62, 0.68, 0.55 },
-		}
-	end
-	local srcTagMap = {
-		custom = {
-			txt = palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "Custom|r",
-			tip = "Manual price entered by you (overrides undercut rules until changed).",
-			fill = isLight and { 0.98, 0.94, 0.84, 0.96 } or { 0.24, 0.18, 0.05, 0.90 },
-			stroke = isLight and { 0.72, 0.52, 0.12, 0.78 } or { 0.88, 0.70, 0.26, 0.75 },
-		},
-		live_own = {
-			txt = palHex("hexPositive", "30d158") .. "Own Top|r",
-			tip = "You already hold the lowest live Auction House listing; matching your price.",
-			fill = isLight and { 0.88, 0.96, 0.90, 0.96 } or { 0.05, 0.22, 0.12, 0.90 },
-			stroke = isLight and { 0.14, 0.60, 0.28, 0.75 } or { 0.24, 0.90, 0.50, 0.72 },
-		},
-		live_ah = {
-			txt = palHex("hexInfo", "56d4e8") .. "Live AH|r",
-			tip = "Calculated from the current lowest live Auction House listing and your undercut rule.",
-			fill = isLight and { 0.88, 0.95, 0.99, 0.96 } or { 0.06, 0.18, 0.24, 0.90 },
-			stroke = isLight and { 0.14, 0.50, 0.72, 0.75 } or { 0.34, 0.83, 0.91, 0.72 },
-		},
-		market_db = mktDbTag,
-		vendor_fallback = {
-			txt = palHex("hexMuted", "b8c0c8") .. "Est|r",
-			tip = "Estimated fallback price (no live AH listings or market history found).",
-			fill = isLight and { 0.92, 0.93, 0.95, 0.96 } or { 0.10, 0.14, 0.16, 0.85 },
-			stroke = isLight and { 0.55, 0.60, 0.66, 0.65 } or { 0.55, 0.62, 0.68, 0.55 },
-		},
-	}
-	local srcInfo = srcTagMap[priceSrc or "none"]
-	if srcInfo then
-		AHSellTab.sellPriceSrcFs:SetText(srcInfo.txt)
+	if srcTag then
+		AHSellTab.sellPriceSrcFs:SetText(srcTxt)
 		if AHSellTab.sellPriceSrcPill then
-			AHSellTab.sellPriceSrcPill._srcTip = srcInfo.tip
-			AHSellTab.sellPriceSrcPill.plate:SetFill(srcInfo.fill[1], srcInfo.fill[2], srcInfo.fill[3], srcInfo.fill[4])
-			AHSellTab.sellPriceSrcPill.plate:SetStroke(srcInfo.stroke[1], srcInfo.stroke[2], srcInfo.stroke[3], srcInfo.stroke[4])
+			local sf = isLight and srcTag.fillL or srcTag.fillD
+			local ss = isLight and srcTag.strokeL or srcTag.strokeD
+			AHSellTab.sellPriceSrcPill._srcTip = srcTag.tip
+			AHSellTab.sellPriceSrcPill.plate:SetFill(sf[1], sf[2], sf[3], sf[4])
+			AHSellTab.sellPriceSrcPill.plate:SetStroke(ss[1], ss[2], ss[3], ss[4])
 			AHSellTab.sellPriceSrcPill:Show()
 		end
 	else
@@ -4324,19 +4419,19 @@ function AHSellTab.Render()
 	end
 
 	-- Action row: Post | Refresh | context-only Cancel
-	local pa = (of and of.GetSellPrimaryAction) and of.GetSellPrimaryAction() or { label = "Post", enabled = false }
+	local pa = (of and of.GetSellPrimaryAction) and of.GetSellPrimaryAction() or SELL_STATIC.emptyPA
 	local isConfirmAction = (pa.action == "confirm" or pa.action == "confirm_warning")
 	local postCol = isConfirmAction
-		and { 0.42, 0.28, 0.06, 0.96 }
-		or (isLight and { 0.74, 0.14, 0.18, 1.0 } or { 0.48, 0.09, 0.12, 0.96 })
+		and SELL_STATIC.postConfirmFill
+		or (isLight and SELL_STATIC.postLightFill or SELL_STATIC.postDarkFill)
 	local postStroke = isConfirmAction
-		and { 0.95, 0.78, 0.34, 0.94 }
-		or (isLight and { 0.58, 0.10, 0.14, 0.90 } or { 0.725, 0.541, 0.180, 0.92 })
+		and SELL_STATIC.postConfirmStroke
+		or (isLight and SELL_STATIC.postLightStroke or SELL_STATIC.postDarkStroke)
 	local postSkinTex = (not isLight) and getGoblinSkinAsset("cta_bg") or nil
-	local postSkinTint = isConfirmAction and { 1.0, 0.80, 0.32, 0.48 } or { 1.0, 0.96, 0.94, 0.92 }
+	local postSkinTint = isConfirmAction and SELL_STATIC.postConfirmTint or SELL_STATIC.postDefTint
 	AHSellTab.postBtn:SetText(pa.label or "Post")
 	AHSellTab.postBtn:SetEnabled(pa.enabled == true)
-	AHSellTab.postBtn:PaintStyle(postCol, postStroke, { 1.0, 0.96, 0.88, 1.0 }, postSkinTex, postSkinTint)
+	AHSellTab.postBtn:PaintStyle(postCol, postStroke, SELL_STATIC.postText, postSkinTex, postSkinTint)
 
 	AHSellTab.sellRefreshBtn:SetEnabled(inAH and (cur ~= nil or sl.lastItemInfo ~= nil) and sl.pendingPost == nil)
 	AHSellTab.sellRefreshBtn:PaintStyle(btnInactFill, goldBorder, btnInactText)
@@ -4359,7 +4454,7 @@ function AHSellTab.Render()
 	renderBagGrid(needBagRescan, isLight)
 
 	-- Bottom-Right Tabbed View (Current Prices / Sell Queue / Price History)
-	for _, sKey in ipairs({ "prices", "queue", "history" }) do
+	for _, sKey in ipairs(SELL_STATIC.subTabKeys) do
 		local sb = AHSellTab.subTabBtns[sKey]
 		local isAct = (activeSubTab == sKey)
 		if sKey == "queue" then

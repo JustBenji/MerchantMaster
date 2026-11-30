@@ -3495,7 +3495,23 @@ local VENDOR_COLUMNS = {
 	{ key = "actionState",   label = "Action",        width = 88,  align = "CENTER", kind = "action", sortable = false, hint = "Left-click: Check -> Buy (items) or Buy -> Confirm (commodities). Right-click: Cancel." },
 }
 
+do
+	local H = state._h
+	H.VENDOR_COLUMNS = VENDOR_COLUMNS
+	H.getVendorAhPrice = getVendorAhPrice
+	H.getVendorSell = getVendorSell
+	H.getVendorProfitUnit = getVendorProfitUnit
+	H.getVendorQty = getVendorQty
+	H.getVendorTotalProfit = getVendorTotalProfit
+	H.collectVendorDeals = collectVendorDeals
+	H.vendorActionPresentation = vendorActionPresentation
+	H.triggerFullBrowseScan = triggerFullBrowseScan
+	H.resolveDealStep = resolveDealStep
+	H.paintRowStatusCell = paintRowStatusCell
+end
+
 local function buildVendorView(parent)
+	local H = state._h
 	local view = CreateFrame("Frame", nil, parent)
 	view:SetAllPoints(parent)
 
@@ -3563,8 +3579,8 @@ local function buildVendorView(parent)
 	-- 2. Filter Strip Card (1 clean row, persisted in MerchantMasterDB.sniper)
 	local filterCard = createSurfaceCard(view, "glass_r10", "cardBg")
 	filterCard:SetHeight(38)
-	filterCard:SetPoint("TOPLEFT", topCard, "BOTTOMLEFT", 0, -SECTION_GAP)
-	filterCard:SetPoint("TOPRIGHT", topCard, "BOTTOMRIGHT", 0, -SECTION_GAP)
+	filterCard:SetPoint("TOPLEFT", topCard, "BOTTOMLEFT", 0, -H.SECTION_GAP)
+	filterCard:SetPoint("TOPRIGHT", topCard, "BOTTOMRIGHT", 0, -H.SECTION_GAP)
 
 	local filters = {}
 	local vendorTable
@@ -3598,7 +3614,7 @@ local function buildVendorView(parent)
 	filters.autoBrowse:SetPoint("LEFT", filters.includeCommodities.label, "RIGHT", 22, 0)
 
 	-- 3. Sortable Deals Table
-	vendorTable = createPooledTable(view, VENDOR_COLUMNS, {
+	vendorTable = createPooledTable(view, H.VENDOR_COLUMNS, {
 		onHeaderClick = function(colKey)
 			if state.vendorSort.col == colKey then
 				state.vendorSort.asc = not state.vendorSort.asc
@@ -3665,7 +3681,7 @@ local function buildVendorView(parent)
 		onActionTooltip = function(owner, deal)
 			if not _G.GameTooltip then return end
 			local ps = getActivePurchaseState()
-			local lbl, _, _, statusLbl = vendorActionPresentation(deal, ps)
+			local lbl, _, _, statusLbl = H.vendorActionPresentation(deal, ps)
 			_G.GameTooltip:SetOwner(owner, "ANCHOR_TOP")
 			_G.GameTooltip:ClearLines()
 			_G.GameTooltip:AddLine("Vendor Action: " .. lbl, 1, 1, 1)
@@ -3694,12 +3710,12 @@ local function buildVendorView(parent)
 				_G.GameTooltip:AddLine(name, 1, 1, 1)
 			end
 			_G.GameTooltip:AddLine(" ")
-			_G.GameTooltip:AddDoubleLine("AH Buyout:", formatMoney(getVendorAhPrice(deal)), 0.78, 0.78, 0.82, 1, 1, 1)
-			_G.GameTooltip:AddDoubleLine("Vendor Sell:", formatMoney(getVendorSell(deal)), 0.78, 0.78, 0.82, 1, 0.82, 0.2)
-			_G.GameTooltip:AddDoubleLine("Guaranteed Profit / Unit:", formatMoney(getVendorProfitUnit(deal), true), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
-			local qty = getVendorQty(deal)
+			_G.GameTooltip:AddDoubleLine("AH Buyout:", formatMoney(H.getVendorAhPrice(deal)), 0.78, 0.78, 0.82, 1, 1, 1)
+			_G.GameTooltip:AddDoubleLine("Vendor Sell:", formatMoney(H.getVendorSell(deal)), 0.78, 0.78, 0.82, 1, 0.82, 0.2)
+			_G.GameTooltip:AddDoubleLine("Guaranteed Profit / Unit:", formatMoney(H.getVendorProfitUnit(deal), true), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
+			local qty = H.getVendorQty(deal)
 			if qty > 1 then
-				_G.GameTooltip:AddDoubleLine("Listed Qty / Total:", format("x%d  (%s)", qty, formatMoney(getVendorTotalProfit(deal), true)), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
+				_G.GameTooltip:AddDoubleLine("Listed Qty / Total:", format("x%d  (%s)", qty, formatMoney(H.getVendorTotalProfit(deal), true)), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
 			end
 			_G.GameTooltip:AddDoubleLine("Source:", safeStr(deal.source, "Snapshot"), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
 			UI._liftTooltip()
@@ -3709,29 +3725,29 @@ local function buildVendorView(parent)
 			local T = getTheme()
 			local name, _, quality, ic = getDealItemVisual(deal)
 			local itemCell = row.cells[1]
-			state._h.setTex(itemCell.icon, ic or (T and T.ASSETS and T.ASSETS.icon_coins) or "Interface\\Icons\\INV_Misc_QuestionMark")
-			state._h.setText(itemCell.fs, name)
+			H.setTex(itemCell.icon, ic or (T and T.ASSETS and T.ASSETS.icon_coins) or "Interface\\Icons\\INV_Misc_QuestionMark")
+			H.setText(itemCell.fs, name)
 			setFsColor(itemCell.fs, qualityColorForDeal(quality, pal))
 
-			state._h.setText(row.cells[2], formatMoney(getVendorAhPrice(deal)))
+			H.setText(row.cells[2], formatMoney(H.getVendorAhPrice(deal)))
 			setFsColor(row.cells[2], pal.text)
 
-			state._h.setText(row.cells[3], formatMoney(getVendorSell(deal)))
+			H.setText(row.cells[3], formatMoney(H.getVendorSell(deal)))
 			setFsColor(row.cells[3], pal.textSecondary)
 
-			local pUnit = getVendorProfitUnit(deal)
-			state._h.setText(row.cells[4], formatMoney(pUnit, true))
+			local pUnit = H.getVendorProfitUnit(deal)
+			H.setText(row.cells[4], formatMoney(pUnit, true))
 			setFsColor(row.cells[4], pUnit > 0 and pal.accentGreen or pal.accentRed)
 
 			local src = safeStr(deal.source, "Snapshot")
-			state._h.setText(row.cells[5], src)
+			H.setText(row.cells[5], src)
 			setFsColor(row.cells[5], src:lower() == "browse" and (pal.textBlue or pal.accentBlue) or pal.accentPurple)
 
 			local activePs = ps or getActivePurchaseState()
-			local btnLabel, variant, enabled, statusLbl = vendorActionPresentation(deal, activePs)
-			paintRowStatusCell(row.cells[6], statusLbl, pal)
+			local btnLabel, variant, enabled, statusLbl = H.vendorActionPresentation(deal, activePs)
+			H.paintRowStatusCell(row.cells[6], statusLbl, pal)
 
-			state._h.setActionBtn(row.cells[7].btn, btnLabel, variant, enabled)
+			H.setActionBtn(row.cells[7].btn, btnLabel, variant, enabled)
 		end,
 		onScroll = function(fromSlider)
 			if #state.vendorRows > 0 then
@@ -3741,8 +3757,8 @@ local function buildVendorView(parent)
 			end
 		end,
 	})
-	vendorTable.container:SetPoint("TOPLEFT", filterCard, "BOTTOMLEFT", 0, -SECTION_GAP)
-	vendorTable.container:SetPoint("TOPRIGHT", filterCard, "BOTTOMRIGHT", 0, -SECTION_GAP)
+	vendorTable.container:SetPoint("TOPLEFT", filterCard, "BOTTOMLEFT", 0, -H.SECTION_GAP)
+	vendorTable.container:SetPoint("TOPRIGHT", filterCard, "BOTTOMRIGHT", 0, -H.SECTION_GAP)
 	vendorTable.container:SetPoint("BOTTOMLEFT", view, "BOTTOMLEFT", 0, 0)
 	vendorTable.container:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", 0, 0)
 
@@ -3782,7 +3798,7 @@ local function buildVendorView(parent)
 	end
 
 	browseBtn:SetScript("OnClick", function()
-		triggerFullBrowseScan("vendorStatusMsg", getConfig(), "vendor")
+		H.triggerFullBrowseScan("vendorStatusMsg", getConfig(), "vendor")
 	end)
 	if browseBtn.HookScript then
 		browseBtn:HookScript("OnEnter", function(self)
@@ -3854,15 +3870,15 @@ local function buildVendorView(parent)
 	local function refreshVendorView()
 		syncVendorSnapshotLayout()
 		syncFilterInputs()
-		state.vendorRows = collectVendorDeals()
+		state.vendorRows = H.collectVendorDeals()
 
 		local totalGuaranteed = 0
 		local activeCount = 0
 		local ps = getActivePurchaseState()
 		for _, d in ipairs(state.vendorRows) do
-			local step = resolveDealStep(d, ps)
+			local step = H.resolveDealStep(d, ps)
 			if step ~= "bought" and step ~= "gone" and step ~= "price_up" then
-				totalGuaranteed = totalGuaranteed + max(0, getVendorTotalProfit(d))
+				totalGuaranteed = totalGuaranteed + max(0, H.getVendorTotalProfit(d))
 				activeCount = activeCount + 1
 			end
 		end
@@ -3870,7 +3886,7 @@ local function buildVendorView(parent)
 		local kpiText = activeCount > 0
 			and format("Guaranteed: %s (%d)", formatMoney(totalGuaranteed), activeCount)
 			or format("Guaranteed: %s", formatMoney(0))
-		state._h.setPill(kpiPill, totalGuaranteed > 0 and "positive" or "neutral", kpiText)
+		H.setPill(kpiPill, totalGuaranteed > 0 and "positive" or "neutral", kpiText)
 
 		local pal = getPal()
 		local nowT = getNowMono()
@@ -3952,9 +3968,6 @@ do
 	H.formatDEQty = formatDEQty
 	H.getDEYieldText = getDEYieldText
 	H.collectDEDeals = collectDEDeals
-	H.triggerFullBrowseScan = triggerFullBrowseScan
-	H.resolveDealStep = resolveDealStep
-	H.paintRowStatusCell = paintRowStatusCell
 end
 
 local function buildDEView(parent)

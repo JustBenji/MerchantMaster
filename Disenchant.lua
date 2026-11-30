@@ -569,23 +569,52 @@ do
 	-- Persistent Metadata Cache & Live DE Observations Store
 	-- -------------------------------------------------------------------------
 
+	local DE_DB_META_MAX = 4096
+	local DE_DB_META_EVICT = 512
+	local deMetaDBRef = nil
+	local deMetaDBCount = 0
+
 	local function cacheItemMetaInDB(itemID, quality, ilvl, classID, subclassID, equipLoc)
 		local db = _G.MerchantMasterDB
 		if type(db) ~= "table" then return end
-		if type(itemID) ~= "number" or itemID <= 0 then return end
+		if not isFiniteNumber(itemID) or itemID <= 0 or itemID ~= math.floor(itemID) then return end
 		if not isFiniteNumber(quality) or not isFiniteNumber(classID) then return end
 		local mc = db.deItemMetaCache
 		if type(mc) ~= "table" then
 			mc = {}
 			db.deItemMetaCache = mc
+			deMetaDBRef = mc
+			deMetaDBCount = 0
+		elseif mc ~= deMetaDBRef then
+			deMetaDBRef = mc
+			local n = 0
+			for _ in pairs(mc) do n = n + 1 end
+			deMetaDBCount = n
 		end
-		mc[itemID] = {
-			q = math.floor(quality),
-			ilvl = isFiniteNumber(ilvl) and math.max(0, math.floor(ilvl)) or 0,
-			c = math.floor(classID),
-			sc = isFiniteNumber(subclassID) and math.floor(subclassID) or 0,
-			eq = (readable(equipLoc) and type(equipLoc) == "string") and equipLoc or "",
-		}
+		local q = math.floor(quality)
+		local lv = isFiniteNumber(ilvl) and math.max(0, math.floor(ilvl)) or 0
+		local c = math.floor(classID)
+		local sc = isFiniteNumber(subclassID) and math.floor(subclassID) or 0
+		local eq = (readable(equipLoc) and type(equipLoc) == "string") and equipLoc or ""
+		local prev = mc[itemID]
+		if type(prev) == "table" then
+			if prev.q == q and prev.ilvl == lv and prev.c == c and prev.sc == sc and prev.eq == eq then
+				return
+			end
+			prev.q, prev.ilvl, prev.c, prev.sc, prev.eq = q, lv, c, sc, eq
+			return
+		end
+		if deMetaDBCount >= DE_DB_META_MAX then
+			local removed = 0
+			for k in pairs(mc) do
+				mc[k] = nil
+				removed = removed + 1
+				if removed >= DE_DB_META_EVICT then break end
+			end
+			deMetaDBCount = math.max(0, deMetaDBCount - removed)
+		end
+		mc[itemID] = { q = q, ilvl = lv, c = c, sc = sc, eq = eq }
+		deMetaDBCount = deMetaDBCount + 1
 	end
 
 	local INV_TO_EQUIPLOC = {

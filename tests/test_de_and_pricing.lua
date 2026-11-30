@@ -1031,6 +1031,62 @@ do
 		"#553: SortHierarchicalShoppingRows scope='sub' asc=false sorts descending (500 -> 250 -> 100)")
 end
 
+-- 12. Cycle 4 Regressions: Bounded deItemMetaCache (<= 4096) + 0-alloc reuse, Calculators serializeMapSig secret safety
+do
+	-- Disenchant db.deItemMetaCache bounded cap + in-place reuse
+	MerchantMasterDB.deItemMetaCache = {}
+	local origGetInfo = _G.GetItemInfo
+	local origCItemGetInfo = _G.C_Item and _G.C_Item.GetItemInfo
+	local function synthGetInfo(id)
+		if type(id) == "number" and id >= 800001 and id <= 804500 then
+			return "Synth Gear " .. tostring(id), nil, 2, 45, 40, "Armor", "Cloth", 1, "INVTYPE_CHEST", 132644, 500, 4, 1
+		end
+		return origGetInfo and origGetInfo(id)
+	end
+	_G.GetItemInfo = synthGetInfo
+	if _G.C_Item then _G.C_Item.GetItemInfo = synthGetInfo end
+	ns.ClearDECache()
+	ns.GetItemDEBreakdown(800001)
+	local firstRef = MerchantMasterDB.deItemMetaCache[800001]
+	check(type(firstRef) == "table" and firstRef.q == 2 and firstRef.ilvl == 45,
+		"Cycle 4 DE MetaCache: populates db.deItemMetaCache entry")
+	ns.ClearDECache()
+	ns.GetItemDEBreakdown(800001)
+	check(MerchantMasterDB.deItemMetaCache[800001] == firstRef,
+		"Cycle 4 DE MetaCache: reuses existing entry table in-place without reallocating")
+	for id = 800002, 804400 do
+		ns.GetItemDEBreakdown(id)
+	end
+	local metaCount = 0
+	for _ in pairs(MerchantMasterDB.deItemMetaCache) do metaCount = metaCount + 1 end
+	check(metaCount <= 4096 and metaCount >= 3000,
+		"Cycle 4 DE MetaCache: caps db.deItemMetaCache <= 4096 under 4,400 distinct items (got " .. tostring(metaCount) .. ")")
+	_G.GetItemInfo = origGetInfo
+	if _G.C_Item then _G.C_Item.GetItemInfo = origCItemGetInfo end
+	MerchantMasterDB.deItemMetaCache = nil
+	ns.ClearDECache()
+
+	-- Calculators serializeMapSig secret-table safety
+	local secretTbl = setmetatable({}, {
+		__index = function() error("attempt to index secret table") end,
+	})
+	local origIsSecretVal = _G.issecretvalue
+	local origIsSecretTbl = _G.issecrettable
+	_G.issecretvalue = function(v) return v == secretTbl end
+	_G.issecrettable = function(v) return v == secretTbl end
+	ns.BeginEval()
+	local okSec, costSec = pcall(ns.ComputeSmartCraftCost, { { 2996, 1 } }, 1, nil, {
+		profMap = secretTbl,
+		subCraftMode = "smart",
+		subCraftOverrides = secretTbl,
+	})
+	ns.EndEval()
+	_G.issecretvalue = origIsSecretVal
+	_G.issecrettable = origIsSecretTbl
+	check(okSec and (costSec == nil or type(costSec) == "number"),
+		"Cycle 4 Calculators: ComputeSmartCraftCost/serializeMapSig survives secret subCraftOverrides & profMap")
+end
+
 -- Clean up learner state & restore stubs
 MerchantMasterDB.deObservations = nil
 MerchantMasterDB.deItemMetaCache = nil

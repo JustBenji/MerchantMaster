@@ -45,8 +45,15 @@ do
 	end
 end
 
+local function isSafeTable(v)
+	if issecretvalue and issecretvalue(v) then return false end
+	if type(v) ~= "table" then return false end
+	if issecrettable and issecrettable(v) then return false end
+	return true
+end
+
 local function serializeMapSig(tbl, ec)
-	if not tbl or next(tbl) == nil then return "" end
+	if not isSafeTable(tbl) or next(tbl) == nil then return "" end
 	if ec then
 		local cache = ec._mapSig
 		if not cache then cache = {}; ec._mapSig = cache end
@@ -54,7 +61,11 @@ local function serializeMapSig(tbl, ec)
 		if hit ~= nil then return hit end
 	end
 	local keys = {}
-	for k in pairs(tbl) do keys[#keys + 1] = tostring(k) end
+	for k in pairs(tbl) do
+		if not (issecretvalue and issecretvalue(k)) then
+			keys[#keys + 1] = tostring(k)
+		end
+	end
 	table.sort(keys)
 	local parts = {}
 	for i = 1, #keys do
@@ -64,7 +75,8 @@ local function serializeMapSig(tbl, ec)
 			local nk = tonumber(k)
 			if nk ~= nil then v = tbl[nk] end
 		end
-		parts[i] = k .. "=" .. tostring(v)
+		local sv = (issecretvalue and issecretvalue(v)) and "" or tostring(v)
+		parts[i] = k .. "=" .. sv
 	end
 	local sig = table.concat(parts, ",")
 	if ec and ec._mapSig then ec._mapSig[tbl] = sig end
@@ -84,13 +96,6 @@ end
 local function isSafeItemID(v)
 	if issecretvalue and issecretvalue(v) then return false end
 	return type(v) == "number" and v == v and v > 0 and v < math.huge and v == math.floor(v)
-end
-
-local function isSafeTable(v)
-	if issecretvalue and issecretvalue(v) then return false end
-	if type(v) ~= "table" then return false end
-	if issecrettable and issecrettable(v) then return false end
-	return true
 end
 
 -- Queries the live WoW client for an item's current server vendor sell price (return #11 of GetItemInfo).
@@ -340,7 +345,7 @@ function ns.SelectBestRecipeForItem(itemID, parentProf, profMap, parentProfs)
 		local score = (rec.skill or 1)
 		if matchesParentProfession(rec.prof, parentProf, parentProfs, false) then
 			score = score - 10000
-		elseif profMap and profMap[rec.prof] then
+		elseif isSafeTable(profMap) and profMap[rec.prof] then
 			score = score - 5000
 		end
 		if rec.source == "trainer" then
@@ -361,7 +366,8 @@ local KNOWN_OPTS_CUR_CHAR = { currentCharOnly = true }
 
 function ns.GetRecipeCraftEligibility(recipe, profMap, parentProf, parentProfs, allChars)
 	local sameProf = recipe.anyChar == true or matchesParentProfession(recipe.prof, parentProf, parentProfs, false)
-	local skill = profMap and profMap[recipe.prof]
+	local skill = isSafeTable(profMap) and profMap[recipe.prof] or nil
+	if issecretvalue and issecretvalue(skill) then skill = nil end
 	local knownOpts
 	if allChars == true then
 		knownOpts = KNOWN_OPTS_ALL_CHARS
@@ -501,15 +507,18 @@ end
 
 -- Evaluates crafting 1 unit of `itemID` via its profession recipe (with cycle protection)
 function ns.GetItemCraftOption(itemID, opts, visited, depth)
-	if not itemID or itemID <= 0 then return nil end
+	if not isSafeItemID(itemID) then return nil end
 	local list = ns.RECIPES_BY_OUTPUT[itemID]
 	if not list or #list == 0 then return nil end
-	local hasOpts = type(opts) == "table"
-	local profMap = (hasOpts and opts.profMap) or ns.GetPlayerProfessions()
-	local parentProf = hasOpts and opts.parentProf or nil
-	local parentProfs = hasOpts and opts.parentProfs or nil
-	local subMode = (hasOpts and opts.subCraftMode) or "smart"
-	local overrides = hasOpts and opts.subCraftOverrides or nil
+	local hasOpts = isSafeTable(opts)
+	local rawProfMap = hasOpts and opts.profMap or nil
+	local profMap = isSafeTable(rawProfMap) and rawProfMap or ns.GetPlayerProfessions()
+	local parentProf = hasOpts and isSafeVendorString(opts.parentProf) and opts.parentProf or nil
+	local rawParentProfs = hasOpts and opts.parentProfs or nil
+	local parentProfs = isSafeTable(rawParentProfs) and rawParentProfs or nil
+	local subMode = (hasOpts and isSafeVendorString(opts.subCraftMode) and opts.subCraftMode) or "smart"
+	local rawOverrides = hasOpts and opts.subCraftOverrides or nil
+	local overrides = isSafeTable(rawOverrides) and rawOverrides or nil
 	local allChars = (ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(hasOpts and opts or nil)) and true or false
 	local result = getItemCraftOptionInner(itemID, parentProf, parentProfs, profMap, subMode, overrides, allChars, visited, depth or 0, nil)
 	return result
@@ -671,12 +680,14 @@ end
 
 -- Computes smart per-unit craft cost, comparing AH/Vendor price vs Sub-Craft price for every reagent
 function ns.ComputeSmartCraftCost(reagents, numMade, fallbackOutputID, opts, visited, depth)
-	local hasOpts = type(opts) == "table"
-	numMade = (type(numMade) == "number" and numMade > 0) and numMade or 1
-	local subMode = (hasOpts and opts.subCraftMode) or "smart" -- "smart" | "all_sub" | "buy_only"
-	local overrides = hasOpts and opts.subCraftOverrides or nil -- table: [itemID] = "craft" | "buy"
-	local profMap = (hasOpts and opts.profMap) or ns.GetPlayerProfessions()
-	local parentProf = hasOpts and opts.parentProf or nil
+	local hasOpts = isSafeTable(opts)
+	numMade = (isSafeVendorNumber(numMade) and numMade > 0) and numMade or 1
+	local subMode = (hasOpts and isSafeVendorString(opts.subCraftMode) and opts.subCraftMode) or "smart" -- "smart" | "all_sub" | "buy_only"
+	local rawOverrides = hasOpts and opts.subCraftOverrides or nil
+	local overrides = isSafeTable(rawOverrides) and rawOverrides or nil -- table: [itemID] = "craft" | "buy"
+	local rawProfMap = hasOpts and opts.profMap or nil
+	local profMap = isSafeTable(rawProfMap) and rawProfMap or ns.GetPlayerProfessions()
+	local parentProf = hasOpts and isSafeVendorString(opts.parentProf) and opts.parentProf or nil
 	local allChars = (ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(hasOpts and opts or nil)) and true or false
 	local smartUnit, breakdown, srcTag, directUnit, usedSubCraft =
 		computeSmartCraftCostInner(reagents, numMade, fallbackOutputID, parentProf, profMap, subMode, overrides, allChars, visited, depth)

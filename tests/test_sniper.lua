@@ -2680,6 +2680,160 @@ do
 	_G.MerchantMasterDB.sniper = origSniperDB
 end
 
+-- Cycle 4 Regression Tests: H-WF-27 (SE.MAX_DEALS=1000 cap) & SE.MAX_DRILL_CACHE=2000 bound
+do
+	check(SE.MAX_DEALS == 1000, "H-WF-27: SE.MAX_DEALS defaults to 1000")
+	check(SE.MAX_DRILL_CACHE == 2000, "Cycle 4: SE.MAX_DRILL_CACHE defaults to 2000")
+
+	local origSniperDB = _G.MerchantMasterDB.sniper
+	local origGetDE = ns.GetItemDEBreakdown
+	local origFastDE = ns.GetFastDEExpectedValue
+	local origIsDE = ns.IsItemDisenchantable
+	local origMaxDeals = SE.MAX_DEALS
+	local origPurchase = SE.purchase
+	local origPending = SE.pendingCheck
+
+	_G.MerchantMasterDB.sniper = {
+		vendorMinProfitCopper = 100,
+		vendorIncludeCommodities = true,
+		vendorAutoFromBrowse = true,
+		deMinProfitCopper = 100,
+		deMinRoiPct = 1,
+		deAutoFromBrowse = true,
+		deApplyAHCut = false,
+		deIncludeArcaneShatter = false,
+		deQualityFilter = "all",
+	}
+	ns.IsItemDisenchantable = function() return true end
+	ns.GetFastDEExpectedValue = function(id)
+		local idx = id - 910000
+		if idx >= 1 and idx <= 2000 then
+			local ev = 5000 + idx * 10
+			return ev, ev, ev, ev
+		end
+		return nil
+	end
+	ns.GetItemDEBreakdown = function(id)
+		local idx = id - 910000
+		if idx >= 1 and idx <= 2000 then
+			local ev = 5000 + idx * 10
+			return {
+				itemID = id, quality = 2, ilvl = 45, className = "Armor",
+				grossCopper = ev, netCopper = ev, asGrossCopper = ev, asNetCopper = ev,
+				primarySummary = "100% Strange Dust", outcomes = {},
+			}
+		end
+		return nil
+	end
+
+	SE.ClearDEDeals()
+	SE.ClearVendorDeals()
+	SE.PruneBrowseCache("Forever-EU")
+
+	-- Seed 1 low-profit DE deal + 1 low-profit Vendor deal as protected in-flight transactions
+	local protID = 910001
+	mockItemInfo[protID] = { "Protected Low Helm", "|cff1eff00|Hitem:910001|h[Protected Low Helm]|h|r", 2, 3000, 1 }
+	mockItemInstant[protID] = { "INVTYPE_HEAD", 4 }
+	SE.IngestBrowseBatch({
+		{ itemID = protID, itemKey = { itemID = protID, itemLevel = 45 }, minPrice = 2000, totalQuantity = 1, quality = 2, isCommodity = false },
+	}, "Forever-EU")
+	local protDE = SE.deDeals[1]
+	local protVendor = SE.vendorDeals[1]
+	check(protDE ~= nil and protVendor ~= nil, "H-WF-27: Protected seed DE & Vendor deals created")
+	SE.purchase = { mode = "de", deal = protDE, state = "buying" }
+	SE.pendingCheck = { mode = "vendor", deal = protVendor }
+
+	-- Ingest 40 batches x 50 profitable items (2,000 total)
+	for b = 0, 39 do
+		local batch = {}
+		for j = 1, 50 do
+			local idx = b * 50 + j
+			local id = 910000 + idx
+			if id ~= protID then
+				mockItemInfo[id] = { "Cap Helm " .. idx, "|cff1eff00|Hitem:" .. id .. "|h[Cap Helm " .. idx .. "]|h|r", 2, 3000 + idx * 10, 1 }
+				mockItemInstant[id] = { "INVTYPE_HEAD", 4 }
+				batch[#batch + 1] = {
+					itemID = id,
+					itemKey = { itemID = id, itemLevel = 45 },
+					minPrice = 2000,
+					totalQuantity = 1,
+					quality = 2,
+					isCommodity = false,
+				}
+			end
+		end
+		SE.IngestBrowseBatch(batch, "Forever-EU")
+	end
+	SE.OnBrowseScanComplete("Forever-EU")
+
+	local deKeyCount, vendorKeyCount = 0, 0
+	for _ in pairs(SE.deDealsByKey) do deKeyCount = deKeyCount + 1 end
+	for _ in pairs(SE.vendorDealsByKey) do vendorKeyCount = vendorKeyCount + 1 end
+	check(#SE.deDeals == 1000 and deKeyCount == 1000,
+		string.format("H-WF-27: 40x50 profitable batches cap SE.deDeals & deDealsByKey at 1000 (got %d / %d)", #SE.deDeals, deKeyCount))
+	check(#SE.vendorDeals == 1000 and vendorKeyCount == 1000,
+		string.format("H-WF-27: 40x50 profitable batches cap SE.vendorDeals & vendorDealsByKey at 1000 (got %d / %d)", #SE.vendorDeals, vendorKeyCount))
+	check(SE.deDealsByKey[protDE.idKey] == protDE,
+		"H-WF-27: Protected in-flight SE.purchase.deal survives DE cap eviction despite lowest profit")
+	check(SE.vendorDealsByKey[protVendor.idKey] == protVendor,
+		"H-WF-27: Protected SE.pendingCheck.deal survives Vendor cap eviction despite lowest profit")
+	check(SE.deDeals[1] and SE.deDeals[1].itemID == 912000,
+		"H-WF-27: Highest-profit DE deal (id=912000) retained at top after cap eviction (got " .. tostring(SE.deDeals[1] and SE.deDeals[1].itemID) .. ")")
+	check(SE.deDealsByKey["de:910002:45:0:0"] == nil,
+		"H-WF-27: Lowest-profit idle DE deal (id=910002) evicted cleanly from deDealsByKey")
+
+	-- Verify SE.gapDeals cap & protected purchase survival via small cap override
+	SE.purchase = nil
+	SE.pendingCheck = nil
+	SE.ClearGapDeals()
+	SE.MAX_DEALS = 3
+	local gapIds = { 920001, 920002, 920003, 920004, 920005 }
+	for k, gid in ipairs(gapIds) do
+		local highP = 25000 + k * 20000
+		mockItemInfo[gid] = { "Gap Herb " .. k, "|cffffffff|Hitem:" .. gid .. "|h[Gap Herb " .. k .. "]|h|r", 1, 100, 20 }
+		mockItemInstant[gid] = { "", 7 }
+		snapshotRawItems[gid] = { minBuyout = 10000, marketValue = highP, historical = highP, qty = 20 }
+		mockDemand[gid] = { dailySold = 50, effectiveDailySold = 50, demandSource = "Blizz", confidence = 3 }
+		mockRegSale[gid] = { regionSale = highP, soldPerDay = 50, saleRate = 0.50 }
+		mockDepth[gid] = {
+			{ price = 10000, qty = 5 },
+			{ price = highP, qty = 50 },
+		}
+	end
+	SE.ScanSnapshotForGapDeals("Forever-EU", { minGapPct = 10, minProfitCopper = 100, minDailySales = 1, maxSpendCopper = 0, gapScope = "all" })
+	local gapKeyCount = 0
+	for _ in pairs(SE.gapDealsByKey) do gapKeyCount = gapKeyCount + 1 end
+	check(#SE.gapDeals == 3 and gapKeyCount == 3,
+		string.format("H-WF-27: SE.gapDeals & gapDealsByKey bounded by SE.MAX_DEALS=3 (got %d / %d)", #SE.gapDeals, gapKeyCount))
+	check(SE.gapDeals[1] and SE.gapDeals[1].itemID == 920005,
+		"H-WF-27: Top-profit gap deal retained after eviction (got " .. tostring(SE.gapDeals[1] and SE.gapDeals[1].itemID) .. ")")
+
+	-- Cleanup
+	SE.MAX_DEALS = origMaxDeals
+	SE.purchase = origPurchase
+	SE.pendingCheck = origPending
+	for idx = 1, 2000 do
+		mockItemInfo[910000 + idx] = nil
+		mockItemInstant[910000 + idx] = nil
+	end
+	for _, gid in ipairs(gapIds) do
+		mockItemInfo[gid] = nil
+		mockItemInstant[gid] = nil
+		snapshotRawItems[gid] = nil
+		mockDemand[gid] = nil
+		mockRegSale[gid] = nil
+		mockDepth[gid] = nil
+	end
+	SE.ClearGapDeals()
+	SE.ClearDEDeals()
+	SE.ClearVendorDeals()
+	SE.PruneBrowseCache("Forever-EU")
+	ns.GetItemDEBreakdown = origGetDE
+	ns.GetFastDEExpectedValue = origFastDE
+	ns.IsItemDisenchantable = origIsDE
+	_G.MerchantMasterDB.sniper = origSniperDB
+end
+
 check(ledgerAppendCalls == 0, "Analytics.Store.Append still called 0 times across all regression & All-Items paths")
 
 print("PASS: test_sniper (" .. assertions .. " assertions)")

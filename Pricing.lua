@@ -95,7 +95,8 @@ local LEGACY_PRICE_SOURCES = {
 }
 
 function ns.GetDB()
-	return _G.MerchantMasterDB
+	local db = _G.MerchantMasterDB
+	return (readable(db) and type(db) == "table") and db or nil
 end
 
 function ns.IsLocalSnapshotSuppressed()
@@ -284,6 +285,8 @@ function ns.CurrentSourceInfo()
 end
 
 local requestedItemIDs = {}
+local requestedItemCount = 0
+local MAX_REQUESTED_ITEM_IDS = 4096
 ns.pendingItemLoads = {}
 ns.priceCacheEpoch = 1
 ns.priceItemRevision = ns.priceItemRevision or 1
@@ -558,6 +561,13 @@ end
 function ns.RequestItemDataLoad(itemID)
 	if not validItemID(itemID) then return false end
 	if not requestedItemIDs[itemID] and C_Item and C_Item.RequestLoadItemDataByID then
+		-- H-CORE-29: bound the never-resolving ID set (re-requests are idempotent)
+		requestedItemCount = requestedItemCount + 1
+		if requestedItemCount > MAX_REQUESTED_ITEM_IDS then
+			requestedItemIDs = {}
+			for k in pairs(ns.pendingItemLoads) do ns.pendingItemLoads[k] = nil end
+			requestedItemCount = 1
+		end
 		requestedItemIDs[itemID] = true
 		ns.pendingItemLoads[itemID] = true
 		pcall(C_Item.RequestLoadItemDataByID, itemID)
@@ -3243,8 +3253,9 @@ function ns.GetFallbackMarketPrice(itemID)
 		return nil, nil
 	end
 	if mode == "live_ah" then
-		if liveRec and type(liveRec.lastPrice) == "number" and liveRec.lastPrice > 0 then
-			return math.floor(liveRec.lastPrice + 0.5), "Last Seen AH"
+		local lp = (readable(liveRec) and type(liveRec) == "table") and finiteNumber(liveRec.lastPrice) or nil
+		if lp and lp > 0 then
+			return math.floor(lp + 0.5), "Last Seen AH"
 		end
 		return nil, nil
 	end
@@ -3254,7 +3265,7 @@ function ns.GetFallbackMarketPrice(itemID)
 		tsmRealAt = ns.GetTSMRealUpdateTime()
 		tsmVal, tsmSrc = ns.QueryTSMPrice(itemID)
 	end
-	local snapAt = (snapRec and type(snapRec.updatedAt) == "number" and snapRec.updatedAt > 0) and snapRec.updatedAt or 0
+	local snapAt = (readable(snapRec) and type(snapRec) == "table" and finiteNumber(snapRec.updatedAt)) or 0
 	if tsmVal and (not snapVal or (tsmRealAt and tsmRealAt > snapAt) or snapAt == 0) then
 		return tsmVal, tsmSrc
 	end
@@ -3265,8 +3276,9 @@ function ns.GetFallbackMarketPrice(itemID)
 		local _, liveIsRecent = extractTimestamps(liveRec, nil)
 		return liveVal, econ.isActive and (liveIsRecent and "Live AH" or "Saved AH Scan") or ("Saved AH (" .. econ.label .. ")")
 	end
-	if liveRec and type(liveRec.lastPrice) == "number" and liveRec.lastPrice > 0 then
-		return math.floor(liveRec.lastPrice + 0.5), "Last Seen AH"
+	local lp2 = (readable(liveRec) and type(liveRec) == "table") and finiteNumber(liveRec.lastPrice) or nil
+	if lp2 and lp2 > 0 then
+		return math.floor(lp2 + 0.5), "Last Seen AH"
 	end
 	return nil, nil
 end
@@ -3278,37 +3290,46 @@ local function computeLastKnownAHPrice(itemID)
 
 	local bestP, bestSrc, bestAt = nil, nil, -1
 	local function consider(p, src, ts)
-		if p and p > 0 then
-			local cmpAt = ts or 0
+		local fp = finiteNumber(p)
+		if fp and fp > 0 then
+			local cmpAt = finiteNumber(ts) or 0
 			if bestP == nil or cmpAt > bestAt then
-				bestP, bestSrc, bestAt = math.floor(p + 0.5), src, cmpAt
+				bestP, bestSrc, bestAt = math.floor(fp + 0.5), src, cmpAt
 			end
 		end
 	end
 
 	if mode == "auto" or mode == "live_ah" then
 		local db = ns.GetDB()
-		local pool = db and db.ahPrices and db.ahPrices[econ.effectiveKey]
-		local rec = type(pool) == "table" and pool[itemID] or db and db.ahPrices and db.ahPrices[itemID]
-		if type(rec) == "table" then
-			if not rec.absent and type(rec.price) == "number" and rec.price > 0 then
-				consider(rec.price, econ.isActive and "Live AH Scan" or ("Live AH (" .. econ.label .. ")"), (type(rec.at) == "number" and rec.at > 0) and rec.at or 0)
-			elseif type(rec.lastPrice) == "number" and rec.lastPrice > 0 then
-				local scanAt = (type(rec.at) == "number" and rec.at > 0) and rec.at or 0
-				local lastAt = (type(rec.lastAt) == "number" and rec.lastAt > 0) and rec.lastAt or 0
-				consider(rec.lastPrice, "Last Seen AH", math.max(lastAt, scanAt))
+		local ahPrices = (db and readable(db.ahPrices) and type(db.ahPrices) == "table") and db.ahPrices or nil
+		local pool = ahPrices and ahPrices[econ.effectiveKey]
+		local rec = (readable(pool) and type(pool) == "table") and pool[itemID] or (ahPrices and ahPrices[itemID])
+		if readable(rec) and type(rec) == "table" then
+			local isAbs = readable(rec.absent) and rec.absent == true
+			local rp = finiteNumber(rec.price)
+			if not isAbs and rp and rp > 0 then
+				consider(rp, econ.isActive and "Live AH Scan" or ("Live AH (" .. econ.label .. ")"), finiteNumber(rec.at) or 0)
+			else
+				local rlp = finiteNumber(rec.lastPrice)
+				if rlp and rlp > 0 then
+					local scanAt = finiteNumber(rec.at) or 0
+					local lastAt = finiteNumber(rec.lastAt) or 0
+					consider(rlp, "Last Seen AH", math.max(lastAt, scanAt))
+				end
 			end
 		end
 	end
 
 	if mode == "auto" or mode == "snapshot" then
 		local sv, srec = ns.QueryLocalSnapshot(itemID, econ.effectiveKey)
-		if not sv and srec and srec.historical and srec.historical > 0 then
-			sv = srec.historical
+		if not sv and readable(srec) and type(srec) == "table" then
+			local sh = finiteNumber(srec.historical)
+			if sh and sh > 0 then sv = sh end
 		end
-		if sv and sv > 0 then
-			local snapAt = (srec and type(srec.updatedAt) == "number" and srec.updatedAt > 0) and srec.updatedAt or 0
-			consider(sv, econ.isActive and "Snapshot" or ("Snapshot (" .. econ.label .. ")"), snapAt)
+		local fsv = finiteNumber(sv)
+		if fsv and fsv > 0 then
+			local snapAt = (readable(srec) and type(srec) == "table" and finiteNumber(srec.updatedAt)) or 0
+			consider(fsv, econ.isActive and "Snapshot" or ("Snapshot (" .. econ.label .. ")"), snapAt)
 		end
 	end
 
@@ -3317,13 +3338,17 @@ local function computeLastKnownAHPrice(itemID)
 		local tv, tsrc = ns.QueryTSMPrice(itemID)
 		if not tv then
 			local bundle = ns.QueryTSMMarketBundle(itemID)
-			if bundle and bundle.historical and bundle.historical > 0 then
-				tv, tsrc = bundle.historical, "TSM Historical"
+			if readable(bundle) and type(bundle) == "table" then
+				local bh = finiteNumber(bundle.historical)
+				if bh and bh > 0 then
+					tv, tsrc = bh, "TSM Historical"
+				end
 			end
 		end
-		if tv and tv > 0 then
+		local ftv = finiteNumber(tv)
+		if ftv and ftv > 0 then
 			if mode == "tsm" or bestP == nil or (tsmRealAt and tsmRealAt > bestAt) then
-				consider(tv, tsrc, tsmRealAt or 0)
+				consider(ftv, tsrc, tsmRealAt or 0)
 			end
 		end
 	end

@@ -512,6 +512,46 @@ do
         return table.concat(parts, ",")
     end
 
+    function H.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap)
+        local bart = legacy and legacy.bartering or 0
+        local hon = (legacy and legacy.honored) and true or false
+        local mc = legacy and legacy.masterChef or 0
+        local mode = subCraftMode or "smart"
+        if evalScratch._lastSubBucket
+            and evalScratch._lastSubBart == bart
+            and evalScratch._lastSubHon == hon
+            and evalScratch._lastSubMC == mc
+            and evalScratch._lastSubMode == mode
+            and evalScratch._lastSubOv == overrides
+            and evalScratch._lastSubProf == profMap then
+            return evalScratch._lastSubBucket
+        end
+        local subKey = tostring(bart)
+            .. "|" .. (hon and "1" or "0")
+            .. "|" .. tostring(mc)
+            .. "|" .. tostring(mode)
+            .. "|" .. H.serializeMap(overrides)
+            .. "|" .. H.serializeMap(profMap)
+        local subRoot = evalScratch.subCache
+        if not subRoot then
+            subRoot = {}
+            evalScratch.subCache = subRoot
+        end
+        local subBucket = subRoot[subKey]
+        if not subBucket then
+            subBucket = {}
+            subRoot[subKey] = subBucket
+        end
+        evalScratch._lastSubBucket = subBucket
+        evalScratch._lastSubBart = bart
+        evalScratch._lastSubHon = hon
+        evalScratch._lastSubMC = mc
+        evalScratch._lastSubMode = mode
+        evalScratch._lastSubOv = overrides
+        evalScratch._lastSubProf = profMap
+        return subBucket
+    end
+
     function H.resolveEconKey(context)
         local econ = context and text(context.economy)
         if econ and econ ~= "" then return econ end
@@ -1767,24 +1807,7 @@ do
         local overrides = context.subCraftOverrides
         local profMap = context.profMap or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()) or nil
 
-        local subKey = table.concat({
-            tostring(legacy.bartering),
-            legacy.honored and "1" or "0",
-            tostring(legacy.masterChef),
-            tostring(subCraftMode),
-            H.serializeMap(overrides),
-            H.serializeMap(profMap),
-        }, "|")
-        local subRoot = evalScratch.subCache
-        if not subRoot then
-            subRoot = {}
-            evalScratch.subCache = subRoot
-        end
-        local subBucket = subRoot[subKey]
-        if not subBucket then
-            subBucket = {}
-            subRoot[subKey] = subBucket
-        end
+        local subBucket = H.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap)
 
         local visited = { [outID] = true }
         local craftCost, craftBreakdown, leafReagents = H.evalReagentList(
@@ -3038,6 +3061,7 @@ do
         C = C,
         sortableNum = H.sortableNum,
         serializeMap = H.serializeMap,
+        resolveSubBucket = H.resolveSubBucket,
         resolveEconKey = H.resolveEconKey,
         itemName = H.itemName,
         evalReagentList = H.evalReagentList,
@@ -4336,24 +4360,7 @@ do
 
         local craftCost, craftBreakdown, leafReagents = nil, nil, nil
         if type(reagents) == "table" and #reagents > 0 then
-            local subKey = table.concat({
-                tostring(legacy.bartering),
-                legacy.honored and "1" or "0",
-                tostring(legacy.masterChef),
-                tostring(subCraftMode),
-                S.serializeMap(overrides),
-                S.serializeMap(profMap),
-            }, "|")
-            local subRoot = evalScratch.subCache
-            if not subRoot then
-                subRoot = {}
-                evalScratch.subCache = subRoot
-            end
-            local subBucket = subRoot[subKey]
-            if not subBucket then
-                subBucket = {}
-                subRoot[subKey] = subBucket
-            end
+            local subBucket = S.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap)
 
             local visited = (numeric(outID) and outID > 0) and { [outID] = true } or {}
             local cCost, cBreak, cLeaves = S.evalReagentList(

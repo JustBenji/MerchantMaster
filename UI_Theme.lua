@@ -6909,11 +6909,12 @@ end
 	local activeFadeCount = 0
 
 	local function stopFade(target)
-		if target ~= nil and activeFades[target] then
+		if target ~= nil and readable(target) and activeFades[target] then
 			activeFades[target] = nil
 			activeFadeCount = math.max(0, activeFadeCount - 1)
-			if activeFadeCount == 0 and fadeDriver and fadeDriver.SetScript then
-				fadeDriver:SetScript("OnUpdate", nil)
+			if activeFadeCount == 0 and fadeDriver then
+				if fadeDriver.SetScript then fadeDriver:SetScript("OnUpdate", nil) end
+				if fadeDriver.Hide then fadeDriver:Hide() end
 			end
 			return true
 		end
@@ -6930,7 +6931,7 @@ end
 			local inv = 1 - p
 			local eased = 1 - (inv * inv * inv)
 			local a = st.from + (st.to - st.from) * eased
-			if target.SetAlpha then target:SetAlpha(a) end
+			if target.SetAlpha then pcall(target.SetAlpha, target, a) end
 			if p >= 1 then
 				doneList = doneList or {}
 				doneList[#doneList + 1] = { target = target, st = st }
@@ -6943,7 +6944,7 @@ end
 				if activeFades[target] == st then
 					stopFade(target)
 					if st.hideAtZero and st.to <= 0.001 and target.Hide then
-						target:Hide()
+						pcall(target.Hide, target)
 					end
 					if type(st.onDone) == "function" then
 						pcall(st.onDone, target)
@@ -6966,40 +6967,50 @@ end
 	end
 
 	function Theme.FadeAlpha(target, toAlpha, duration, hideAtZeroOrDone, onDone)
-		if not target or not target.SetAlpha then return end
+		if not readable(target) or (type(target) ~= "table" and type(target) ~= "userdata") or not target.SetAlpha then return end
 		local hideAtZero = false
-		local doneFn = (type(onDone) == "function") and onDone or nil
-		if type(hideAtZeroOrDone) == "function" then
-			doneFn = hideAtZeroOrDone
-		elseif type(hideAtZeroOrDone) == "table" then
-			hideAtZero = (hideAtZeroOrDone.hideAtZero == true or hideAtZeroOrDone.hideAtEnd == true)
-			if type(hideAtZeroOrDone.onDone) == "function" then doneFn = hideAtZeroOrDone.onDone end
-		else
-			hideAtZero = (hideAtZeroOrDone == true)
+		local doneFn = (readable(onDone) and type(onDone) == "function") and onDone or nil
+		if readable(hideAtZeroOrDone) then
+			if type(hideAtZeroOrDone) == "function" then
+				doneFn = hideAtZeroOrDone
+			elseif type(hideAtZeroOrDone) == "table" then
+				hideAtZero = (hideAtZeroOrDone.hideAtZero == true or hideAtZeroOrDone.hideAtEnd == true)
+				if readable(hideAtZeroOrDone.onDone) and type(hideAtZeroOrDone.onDone) == "function" then
+					doneFn = hideAtZeroOrDone.onDone
+				end
+			else
+				hideAtZero = (hideAtZeroOrDone == true)
+			end
 		end
 		local dest = clampNum(safeFinite(toAlpha, 0) or 0, 0, 1)
 		local dur = safeFinite(duration, 0.095) or 0.095
-		if dest > 0 and target.Show then target:Show() end
-		local cur = (target.GetAlpha and safeFinite(target:GetAlpha(), nil)) or (dest > 0 and 0 or 1)
+		if dest > 0 and target.Show then pcall(target.Show, target) end
+		local cur = nil
+		if target.GetAlpha then
+			local okA, rawA = pcall(target.GetAlpha, target)
+			if okA then cur = safeFinite(rawA, nil) end
+		end
+		cur = cur or (dest > 0 and 0 or 1)
 		if Theme._animationsDisabled or dur <= 0 or math.abs(cur - dest) < 0.004 then
 			stopFade(target)
-			target:SetAlpha(dest)
-			if hideAtZero and dest <= 0.001 and target.Hide then target:Hide() end
+			pcall(target.SetAlpha, target, dest)
+			if hideAtZero and dest <= 0.001 and target.Hide then pcall(target.Hide, target) end
 			if doneFn then pcall(doneFn, target) end
 			return
 		end
 		if not fadeDriver and type(_G.CreateFrame) == "function" then
 			fadeDriver = _G.CreateFrame("Frame", nil, _G.UIParent)
+			if fadeDriver and fadeDriver.Hide then fadeDriver:Hide() end
 		end
 		if not (fadeDriver and fadeDriver.SetScript) then
 			stopFade(target)
-			target:SetAlpha(dest)
-			if hideAtZero and dest <= 0.001 and target.Hide then target:Hide() end
+			pcall(target.SetAlpha, target, dest)
+			if hideAtZero and dest <= 0.001 and target.Hide then pcall(target.Hide, target) end
 			if doneFn then pcall(doneFn, target) end
 			return
 		end
 		local immediate = cur + (dest - cur) * 0.30
-		target:SetAlpha(immediate)
+		pcall(target.SetAlpha, target, immediate)
 		local isNew = (activeFades[target] == nil)
 		activeFades[target] = {
 			from = immediate,
@@ -7010,17 +7021,18 @@ end
 			onDone = doneFn,
 		}
 		if isNew then activeFadeCount = activeFadeCount + 1 end
+		if fadeDriver.Show then fadeDriver:Show() end
 		fadeDriver:SetScript("OnUpdate", stepFades)
 	end
 
 	-- 3. Unified Tactile Micro-UX (1px Press Shift + Hover Fade, Combat/Protected Safe)
 	function Theme.AttachTactileMicroUX(btn, opts)
-		if not btn or btn._mmTactileMicroUX or not (btn.HookScript or btn.SetScript) then
+		if not readable(btn) or (type(btn) ~= "table" and type(btn) ~= "userdata") or btn._mmTactileMicroUX or not (btn.HookScript or btn.SetScript) then
 			return btn
 		end
 		btn._mmTactileMicroUX = true
 		if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
-		opts = opts or {}
+		opts = (readable(opts) and type(opts) == "table") and opts or {}
 
 		local hoverTex = opts.hoverTex
 		if not hoverTex and opts.addHover and btn.CreateTexture then
@@ -7191,17 +7203,20 @@ end
 
 	-- 4. Shared Scrollbar Drag Binder & Light 2-Texture Scrollbar
 	function Theme.BindScrollbarDrag(track, thumb, opts)
-		if not (track and thumb) then return nil end
-		opts = opts or {}
-		local onStep = opts.onStep
-		local onSetOffset = opts.onSetOffset
-		local getState = opts.getState
-		local onHoverChange = opts.onHoverChange
+		if not (readable(track) and readable(thumb) and (type(track) == "table" or type(track) == "userdata")
+			and (type(thumb) == "table" or type(thumb) == "userdata")) then
+			return nil
+		end
+		opts = (readable(opts) and type(opts) == "table") and opts or {}
+		local onStep = (readable(opts.onStep) and type(opts.onStep) == "function") and opts.onStep or nil
+		local onSetOffset = (readable(opts.onSetOffset) and type(opts.onSetOffset) == "function") and opts.onSetOffset or nil
+		local getState = (readable(opts.getState) and type(opts.getState) == "function") and opts.getState or nil
+		local onHoverChange = (readable(opts.onHoverChange) and type(opts.onHoverChange) == "function") and opts.onHoverChange or nil
 
 		local hovered, dragging = false, false
 
 		local function notifyHover()
-			if type(onHoverChange) == "function" then
+			if onHoverChange then
 				onHoverChange(hovered, dragging)
 			end
 		end
@@ -7214,22 +7229,31 @@ end
 		end
 
 		local function cursorToOffset()
-			if type(onSetOffset) ~= "function" then return end
+			if not onSetOffset then return end
 			local maxOff, trackH, thumbH = 0, 160, 24
-			if type(getState) == "function" then
-				maxOff, trackH, thumbH = getState()
+			if getState then
+				local okS, m, th, tbh = pcall(getState)
+				if okS then maxOff, trackH, thumbH = m, th, tbh end
 			end
 			maxOff = safeFinite(maxOff, 0) or 0
 			if maxOff <= 0 then return end
 			local getCur = _G.GetCursorPosition
 			if type(getCur) ~= "function" then return end
-			local _, cy = getCur()
-			cy = safeFinite(cy, nil)
+			local okC, _, cy = pcall(getCur)
+			cy = okC and safeFinite(cy, nil) or nil
 			if cy == nil then return end
-			local scale = (track.GetEffectiveScale and safeFinite(track:GetEffectiveScale(), 1)) or 1
+			local scale = 1
+			if track.GetEffectiveScale then
+				local okSc, rawSc = pcall(track.GetEffectiveScale, track)
+				if okSc then scale = safeFinite(rawSc, 1) or 1 end
+			end
 			if scale <= 0 then scale = 1 end
 			cy = cy / scale
-			local top = (track.GetTop and safeFinite(track:GetTop(), 0)) or 0
+			local top = 0
+			if track.GetTop then
+				local okT, rawT = pcall(track.GetTop, track)
+				if okT then top = safeFinite(rawT, 0) or 0 end
+			end
 			trackH = safeFinite(trackH, 160) or 160
 			thumbH = safeFinite(thumbH, 24) or 24
 			local travel = math.max(1, (trackH - 2) - thumbH)
@@ -7241,13 +7265,14 @@ end
 		if track.EnableMouseWheel then track:EnableMouseWheel(true) end
 		if track.EnableMouse then track:EnableMouse(true) end
 		track:SetScript("OnMouseWheel", function(_, delta)
-			if type(onStep) == "function" then onStep(delta) end
+			local d = safeFinite(delta, 0) or 0
+			if d ~= 0 and onStep then onStep(d) end
 		end)
 		track:SetScript("OnMouseDown", function(_, btn)
-			if btn ~= "LeftButton" then return end
-			if type(onSetOffset) == "function" and type(_G.GetCursorPosition) == "function" and track.GetTop then
+			if not readable(btn) or btn ~= "LeftButton" then return end
+			if onSetOffset and type(_G.GetCursorPosition) == "function" and track.GetTop then
 				cursorToOffset()
-			elseif type(onStep) == "function" then
+			elseif onStep then
 				onStep(-1)
 			end
 		end)
@@ -7260,7 +7285,7 @@ end
 			notifyHover()
 		end)
 		thumb:SetScript("OnMouseDown", function(_, btn)
-			if btn ~= "LeftButton" then return end
+			if not readable(btn) or btn ~= "LeftButton" then return end
 			dragging = true
 			notifyHover()
 			if track.SetScript then
@@ -7271,7 +7296,7 @@ end
 					end
 					if type(_G.IsMouseButtonDown) == "function" then
 						local ok, down = pcall(_G.IsMouseButtonDown, "LeftButton")
-						if ok and down == false then
+						if ok and readable(down) and down == false then
 							stopDrag()
 							return
 						end
@@ -7296,7 +7321,7 @@ end
 			stopDrag()
 		end)
 		thumb:SetScript("OnClick", function()
-			if (not dragging) and type(onStep) == "function" then
+			if (not dragging) and onStep then
 				onStep(-1)
 			end
 		end)
@@ -7313,14 +7338,16 @@ end
 		local thumbWidth = 4
 		local rightOffset = -3
 		local padY = 4
-		if type(opts) == "number" then
-			rowH = opts
-		elseif type(opts) == "table" then
-			rowH = safeFinite(opts.rowH, 34) or 34
-			width = safeFinite(opts.width, 6) or 6
-			thumbWidth = safeFinite(opts.thumbWidth, 4) or 4
-			rightOffset = safeFinite(opts.rightOffset, -3) or -3
-			padY = safeFinite(opts.padY, 4) or 4
+		if readable(opts) then
+			if type(opts) == "number" then
+				rowH = math.max(1, safeFinite(opts, 34) or 34)
+			elseif type(opts) == "table" then
+				rowH = math.max(1, safeFinite(opts.rowH, 34) or 34)
+				width = math.max(2, safeFinite(opts.width, 6) or 6)
+				thumbWidth = math.max(2, safeFinite(opts.thumbWidth, 4) or 4)
+				rightOffset = safeFinite(opts.rightOffset, -3) or -3
+				padY = safeFinite(opts.padY, 4) or 4
+			end
 		end
 
 		local track = CreateFrame("Frame", nil, parent)
@@ -7357,7 +7384,7 @@ end
 			end
 		end
 
-		Theme.BindScrollbarDrag(track, thumb, {
+		local dragCtrl = Theme.BindScrollbarDrag(track, thumb, {
 			onStep = onStep,
 			onSetOffset = onSetOffset,
 			getState = function()
@@ -7370,11 +7397,12 @@ end
 		})
 
 		function track:Update(offset, visibleCount, totalCount, isLight)
-			curLight = (isLight == true)
+			curLight = (readable(isLight) and isLight == true)
 			local tot = safeFinite(totalCount, 0) or 0
 			local vis = math.max(1, safeFinite(visibleCount, 1) or 1)
 			if tot <= vis then
 				curMaxOff = 0
+				if dragCtrl and dragCtrl.StopDrag then dragCtrl.StopDrag() end
 				if lastVisible then
 					lastVisible = false
 					self:Hide()
@@ -7386,7 +7414,11 @@ end
 				lastVisible = true
 				self:Show()
 			end
-			local th = (self.GetHeight and safeFinite(self:GetHeight(), 0)) or 0
+			local th = 0
+			if self.GetHeight then
+				local okH, rawH = pcall(self.GetHeight, self)
+				if okH then th = safeFinite(rawH, 0) or 0 end
+			end
 			if th < 24 then th = math.max(80, vis * rowH - 8) end
 			curTrackH = th
 			local usable = math.max(20, th - 2)
@@ -7409,7 +7441,7 @@ end
 		end
 
 		function track:PaintTheme(isLight)
-			curLight = (isLight == true)
+			curLight = (readable(isLight) and isLight == true)
 			paintThumb(true)
 		end
 
@@ -7419,7 +7451,7 @@ end
 
 	-- 5. Shared Framed Button (supports MerchantMaster & UI_AHSellTab styles)
 	function Theme.CreateFramedButton(parent, w, h, label, fontSize, opts)
-		opts = opts or {}
+		opts = (readable(opts) and type(opts) == "table") and opts or {}
 		local bw = math.max(1, safeFinite(w, 80) or 80)
 		local bh = math.max(1, safeFinite(h, 24) or 24)
 		local usePulse = (opts.pulse == true)
@@ -7626,22 +7658,22 @@ end
 		end
 
 		function b:PaintStyle(fill, stroke, textCol, opt4, opt5, opt6)
-			self._fill = fill
-			self._stroke = stroke
-			self._textCol = textCol
-			if type(opt4) == "table" then
-				self._specAlpha = opt4.specAlpha
-				self._skinTexPath = opt4.skinTexPath
-				self._skinTint = opt4.skinTint
-				self._dotCol = opt4.dotCol
-			elseif type(opt4) == "number" or ((not usePulse) and opt4 == nil) then
-				self._specAlpha = opt4
-				self._skinTexPath = opt5
+			self._fill = (readable(fill) and type(fill) == "table") and fill or nil
+			self._stroke = (readable(stroke) and type(stroke) == "table") and stroke or nil
+			self._textCol = (readable(textCol) and type(textCol) == "table") and textCol or nil
+			if readable(opt4) and type(opt4) == "table" then
+				self._specAlpha = safeFinite(opt4.specAlpha, nil)
+				self._skinTexPath = (readable(opt4.skinTexPath) and (type(opt4.skinTexPath) == "string" or type(opt4.skinTexPath) == "number")) and opt4.skinTexPath or nil
+				self._skinTint = (readable(opt4.skinTint) and type(opt4.skinTint) == "table") and opt4.skinTint or nil
+				self._dotCol = (readable(opt4.dotCol) and type(opt4.dotCol) == "table") and opt4.dotCol or nil
+			elseif (readable(opt4) and type(opt4) == "number") or ((not usePulse) and opt4 == nil) then
+				self._specAlpha = safeFinite(opt4, nil)
+				self._skinTexPath = (readable(opt5) and (type(opt5) == "string" or type(opt5) == "number")) and opt5 or nil
 				self._skinTint = nil
-				self._dotCol = opt6
+				self._dotCol = (readable(opt6) and type(opt6) == "table") and opt6 or nil
 			else
-				self._skinTexPath = opt4
-				self._skinTint = opt5
+				self._skinTexPath = (readable(opt4) and (type(opt4) == "string" or type(opt4) == "number")) and opt4 or nil
+				self._skinTint = (readable(opt5) and type(opt5) == "table") and opt5 or nil
 			end
 			applyStyle(self)
 		end
@@ -7670,7 +7702,7 @@ end
 		end
 		function b:IsEnabled() return self._enabled ~= false end
 		function b:SetText(txt)
-			self._label = tostring(txt or "")
+			self._label = (readable(txt) and txt ~= nil) and tostring(txt) or ""
 			fs:SetText(self._label)
 		end
 		function b:GetText() return self._label end

@@ -3517,6 +3517,10 @@ if ns.Theme and ns.Theme.OnTableStyleChanged then
 		if changed and panel:IsShown() and app.refresh then
 			app.refresh()
 		end
+		if changed and not panel:IsShown() and app.ui and app.ui.shopModal and app.ui.shopModal:IsShown()
+			and app.refreshUnifiedShoppingDisplay then
+			app.refreshUnifiedShoppingDisplay()
+		end
 	end)
 end
 
@@ -13185,6 +13189,16 @@ do
 				tab.iconTex:ClearAllPoints()
 				tab.iconTex:SetPoint("CENTER", tab, "CENTER", off, -off)
 			end
+			if tab.plate and tab.plate.SetFill and tab.plate.SetStroke then
+				local isLightTab = (getPal().mode == "light")
+				if isLightTab then
+					tab.plate:SetFill(0.93, 0.94, 0.97, 0.98)
+					tab.plate:SetStroke(0.55, 0.40, 0.08, 0.80)
+				else
+					tab.plate:SetFill(0.12, 0.10, 0.08, 0.96)
+					tab.plate:SetStroke(0.72, 0.56, 0.20, 0.95)
+				end
+			end
 			if tab.hoverTex and tab.hoverTex.SetShown then
 				tab.hoverTex:SetShown(tab._hovered == true or tab._pressed == true)
 			end
@@ -13266,6 +13280,11 @@ do
 						app.enterOrderFlowMode("craft")
 					end
 				end)
+				if ns.Theme and ns.Theme.RegisterWidget then
+					ns.Theme.RegisterWidget(tab, function()
+						syncProfMMTabVisuals(tab, tab.GetParent and tab:GetParent() or _G.ProfessionsFrame)
+					end)
+				end
 				app.ui.profMMTab = tab
 			end
 			app.ui.profMMTab = tab
@@ -13390,6 +13409,16 @@ do
 				tab.iconTex:ClearAllPoints()
 				tab.iconTex:SetPoint("CENTER", tab, "CENTER", off, -off)
 			end
+			if tab.plate and tab.plate.SetFill and tab.plate.SetStroke then
+				local isLightTab = (getPal().mode == "light")
+				if isLightTab then
+					tab.plate:SetFill(0.93, 0.94, 0.97, 0.98)
+					tab.plate:SetStroke(0.60, 0.44, 0.12, 0.80)
+				else
+					tab.plate:SetFill(0.08, 0.08, 0.10, 0.96)
+					tab.plate:SetStroke(0.83, 0.64, 0.24, 0.95)
+				end
+			end
 			if tab.hoverTex and tab.hoverTex.SetShown then
 				tab.hoverTex:SetShown(tab._hovered == true or tab._pressed == true)
 			end
@@ -13471,6 +13500,11 @@ do
 						app.enterOrderFlowMode("ah")
 					end
 				end)
+				if ns.Theme and ns.Theme.RegisterWidget then
+					ns.Theme.RegisterWidget(tab, function()
+						syncAHMMTabVisuals(tab, tab.GetParent and tab:GetParent() or _G.AuctionHouseFrame)
+					end)
+				end
 				app.ui.ahMMTab = tab
 			end
 			app.ui.ahMMTab = tab

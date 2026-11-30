@@ -1347,6 +1347,91 @@ do
         local okH21f = pcall(M.GetInventoryMatrix, { wealthMode = true })
         check(okH21d and okH21e and okH21f, "H-ANA-21 scalar DB.inventory=42 with host chars survives Inventory + Model")
     end)
+
+    -----------------------------------------------------------------------------------------------
+    -- Scenario 16: Cycle 4 Hardening Regressions (H-ANA-22, H-ANA-23, H-PERF-18)
+    -----------------------------------------------------------------------------------------------
+    runScenario("Cycle 4 Hardening: H-ANA-22, H-ANA-23, H-PERF-18", function()
+        -- H-ANA-22: Scalar row.extra in Store/Transfer export/import never crashes
+        local dk = S.DayKey(now)
+        S.Append({ type = "AH_SELL", itemID = 12363, qty = 1, unit = 1000, total = 950, time = now - 10, where = "AH", extra = { gross = 1000, fee = 50 } })
+        S.db.days[dk] = S.db.days[dk] or { r = {} }
+        local scalarExtraRow = { char = charKey, econ = econKey, type = "AH_SELL", itemID = 12363, qty = 1, unit = 500, total = 475, time = now, where = "AH", extra = 42 }
+        S.db.days[dk].r[#S.db.days[dk].r + 1] = scalarExtraRow
+        local okEid, eidVal = pcall(S.EventID, scalarExtraRow)
+        check(okEid and type(eidVal) == "string", "H-ANA-22 Store.EventID survives scalar row.extra")
+        local okSel, selRows = pcall(S.SelectRows, { char = "all", period = "all" })
+        check(okSel and type(selRows) == "table" and #selRows >= 2, "H-ANA-22 Store.SelectRows survives scalar row.extra")
+        local okExp, expText = pcall(S.Export, { period = "all" })
+        check(okExp and type(expText) == "string" and #expText > 0, "H-ANA-22 Store.Export survives scalar row.extra")
+        local okBun, bunText = pcall(T.ExportBundle, {})
+        check(okBun and type(bunText) == "string" and bunText:sub(1, 5) == "MMX1:", "H-ANA-22 Transfer.ExportBundle survives scalar row.extra")
+        resetState(100000)
+        local okImp, impRes = pcall(T.Import, bunText)
+        check(okImp and type(impRes) == "table" and impRes.ok, "H-ANA-22 Transfer.Import cleanly imports bundle exported with scalar row.extra")
+
+        -- H-ANA-23: Capture auctionCache cap + AUCTION_HOUSE_CLOSED wipe, liveSoldNoticeTime cap, pendingCancels TTL & close retention
+        resetState(100000)
+        local origAH = _G.C_AuctionHouse
+        _G.C_AuctionHouse = {
+            GetNumItemSearchResults = function() return 5000 end,
+            GetItemSearchResultInfo = function(ik, idx)
+                return { auctionID = idx, itemKey = ik, buyoutAmount = 1000 }
+            end,
+            GetOwnedAuctionInfo = function(id)
+                return { auctionID = id, itemKey = { itemID = 12363 }, quantity = 1, buyoutAmount = 2000 }
+            end,
+            GetCancelCost = function() return 50 end,
+            CancelAuction = function() end,
+        }
+        Cap.InstallHooks()
+        local origCacheRef = Cap.auctionCache
+        Cap.OnEvent(nil, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 12363 })
+        local cacheCount = 0
+        for _ in pairs(Cap.auctionCache) do cacheCount = cacheCount + 1 end
+        check(cacheCount > 0 and cacheCount <= 4000, "H-ANA-23 auctionCache capped <= 4000 after 5000 results (got " .. tostring(cacheCount) .. ")")
+        Cap.pendingCancels[999901] = { auctionID = 999901, itemID = 12363, qty = 1, unitPrice = 1000, cost = 50, at = now - 60 }
+        _G.C_AuctionHouse.CancelAuction(999902)
+        eq(Cap.pendingCancels[999901], nil, "H-ANA-23 stale pendingCancel (>30s) pruned on CancelAuction insert")
+        check(Cap.pendingCancels[999902] ~= nil, "H-ANA-23 fresh pendingCancel queued")
+        Cap.pendingCancels[999903] = { auctionID = 999903, itemID = 12363, qty = 1, unitPrice = 1000, cost = 50, at = now - 60 }
+        Cap.OnEvent(nil, "AUCTION_HOUSE_CLOSED")
+        eq(Cap.auctionCache, origCacheRef, "H-ANA-23 AUCTION_HOUSE_CLOSED wipes auctionCache in-place (preserves reference)")
+        eq(next(Cap.auctionCache), nil, "H-ANA-23 AUCTION_HOUSE_CLOSED empties auctionCache")
+        eq(Cap.pendingCancels[999903], nil, "H-ANA-23 AUCTION_HOUSE_CLOSED prunes stale >30s pendingCancel")
+        check(Cap.pendingCancels[999902] ~= nil, "H-ANA-23 AUCTION_HOUSE_CLOSED preserves fresh <=30s pendingCancel")
+        Cap.OnEvent(nil, "AUCTION_CANCELED", 999902)
+        local sawCancel = false
+        for _, r in ipairs(allRows()) do
+            if r.type == "AH_CANCEL" and r.extra and r.extra.auctionID == 999902 then sawCancel = true end
+        end
+        check(sawCancel, "H-ANA-23 trailing AUCTION_CANCELED after AUCTION_HOUSE_CLOSED still records AH_CANCEL")
+        for k in pairs(Cap.liveSoldNoticeTime) do Cap.liveSoldNoticeTime[k] = nil end
+        for i = 1, 500 do
+            Cap.OnEvent(nil, "CHAT_MSG_SYSTEM", "A buyer has been found for your auction of Synthetic Sold Item " .. i .. ".")
+        end
+        local soldCount = 0
+        for _ in pairs(Cap.liveSoldNoticeTime) do soldCount = soldCount + 1 end
+        check(soldCount > 0 and soldCount <= 256, "H-ANA-23 liveSoldNoticeTime capped <= 256 after 500 notices (got " .. tostring(soldCount) .. ")")
+        _G.C_AuctionHouse = origAH
+
+        -- H-PERF-18: Model.Invalidate("snapshot") filters dead cacheOrder entries so items cache is never evicted
+        resetState(100000)
+        S.Append({ type = "AH_SELL", itemID = 12363, qty = 1, unit = 1000, total = 950, time = now, where = "AH", extra = { gross = 1000, fee = 50 } })
+        M.Invalidate()
+        local items1 = M.Compute("items", { period = "all" })
+        for _ = 1, 35 do
+            M.Compute("overview", { period = "30d" })
+            M.Invalidate("snapshot")
+        end
+        local items2 = M.Compute("items", { period = "all" })
+        eq(items1, items2, "H-PERF-18 items cache reference preserved across 35 overview + snapshot invalidations")
+        local savedMMDB = _G.MerchantMasterDB
+        _G.MerchantMasterDB = 42
+        local okScalarDB = pcall(M.Compute, "overview", { period = "30d" })
+        _G.MerchantMasterDB = savedMMDB
+        check(okScalarDB, "H-PERF-18 Model.Compute survives scalar _G.MerchantMasterDB")
+    end)
 end
 
 -- Restore pristine global table before loading the full test_analytics.lua UI harness in Part 2
@@ -1567,6 +1652,78 @@ do
     else
         cpMenu:Hide()
     end
+
+    -- Cycle 4 UIUX-50: Item Detail alt cap (+N more alts), ESC dismissal (normal + combat/secret-safe), and OnCurrencyChanged refresh
+    local econKeyUI = select(2, S.CurrentCharAndEcon())
+    local savedInvUI = S.db.inventory
+    local savedAnChar = _G.MerchantMasterDB.anChar
+    _G.MerchantMasterDB.anChar = "all"
+    S.db.inventory = {}
+    for idx = 1, 5 do
+        S.db.inventory[econKeyUI .. "-RealmOne-AltCap" .. idx] = {
+            econ = econKeyUI, updatedAt = S.Now(),
+            bags = { [12363] = idx }, bank = {}, mail = {}, gear = {},
+        }
+    end
+    M.Invalidate()
+    hostNS.app.activeTab = "an_items"
+    ui.Refresh("an_items", ui.content)
+    ui.ShowItemDetail(12363)
+    local itView = ui.views.an_items
+    check(itView and itView.detail and itView.detail:IsShown(), "C4 UIUX-50 ShowItemDetail opens view.detail")
+    local detailBodyText = stripColor(itView.detail.body:GetText())
+    check(detailBodyText:find("%+%d+ more alts") ~= nil, "C4 UIUX-50 view.detail caps byChar to 3 alts + '+N more alts' (got: " .. detailBodyText .. ")")
+    local prevCurCfg = hostNS.Theme and hostNS.Theme.GetCurrencySectionState and hostNS.Theme.GetCurrencySectionState("table_analytics")
+    if hostNS.Theme and hostNS.Theme.SetCurrencySectionConfig then
+        local okCurDet = pcall(hostNS.Theme.SetCurrencySectionConfig, "table_analytics", { formatMode = "zero_padded", unitStyle = "text" })
+        check(okCurDet and itView.detail:IsShown(), "C4 UIUX-50 OnCurrencyChanged refreshes open view.detail without error")
+        local updatedDetailText = stripColor(itView.detail.body:GetText())
+        check(updatedDetailText:find("00s 00c", 1, true) ~= nil or updatedDetailText ~= detailBodyText, "C4 UIUX-50 view.detail live-updates formatting on currency change")
+    end
+    local detKeyDown = itView.detail.GetScript and itView.detail:GetScript("OnKeyDown")
+    check(type(detKeyDown) == "function", "C4 UIUX-50 view.detail has OnKeyDown ESC handler")
+    if detKeyDown then
+        local prevCombat = _G.InCombatLockdown
+        _G.InCombatLockdown = function() return true end
+        local okCombatEsc = pcall(detKeyDown, itView.detail, "ESCAPE")
+        _G.InCombatLockdown = prevCombat
+        check(okCombatEsc and not itView.detail:IsShown(), "C4 UIUX-50 view.detail dismisses cleanly on ESCAPE even in combat")
+    end
+    local pendModal = ui.ShowPendingServices()
+    if pendModal and pendModal.GetScript and pendModal:GetScript("OnKeyDown") then
+        pendModal:GetScript("OnKeyDown")(pendModal, "ESCAPE")
+        check(not pendModal:IsShown(), "C4 UIUX-50 pendingServiceModal dismisses on ESCAPE")
+    end
+    local auditModal = ui.ShowPortfolioAudit and ui.ShowPortfolioAudit()
+    if auditModal and auditModal.GetScript and auditModal:GetScript("OnKeyDown") then
+        auditModal:GetScript("OnKeyDown")(auditModal, "ESCAPE")
+        check(not auditModal:IsShown(), "C4 UIUX-50 portfolioAuditModal dismisses on ESCAPE")
+    end
+    hostNS.app.activeTab = "an_ledger"
+    ui.Refresh("an_ledger", ui.content)
+    local anyRow = M.QueryLedger({ period = "all" }, 0, 10).rows[1]
+    if anyRow and ui.ShowManualServiceLink then
+        ui.ShowManualServiceLink(anyRow)
+        local msm = ui.manualServiceModal
+        check(msm and msm:IsShown(), "C4 UIUX-50 ShowManualServiceLink opens manualServiceModal")
+        if hostNS.Theme and hostNS.Theme.SetCurrencySectionConfig then
+            local okCurMsm = pcall(hostNS.Theme.SetCurrencySectionConfig, "table_analytics", { formatMode = "compact", unitStyle = "text" })
+            check(okCurMsm and msm:IsShown(), "C4 UIUX-50 OnCurrencyChanged refreshes open manualServiceModal without error")
+        end
+        if msm.GetScript and msm:GetScript("OnKeyDown") then
+            msm:GetScript("OnKeyDown")(msm, "ESCAPE")
+            check(not msm:IsShown(), "C4 UIUX-50 manualServiceModal dismisses on ESCAPE")
+        end
+    end
+    if prevCurCfg and hostNS.Theme and hostNS.Theme.SetCurrencySectionConfig then
+        pcall(hostNS.Theme.SetCurrencySectionConfig, "table_analytics", {
+            formatMode = prevCurCfg.formatMode,
+            unitStyle = prevCurCfg.unitStyle,
+            colorMode = prevCurCfg.colorMode,
+        })
+    end
+    S.db.inventory = savedInvUI
+    _G.MerchantMasterDB.anChar = savedAnChar
 
     -- Restore globals cleanly
     _G.MerchantMasterLedgerDB = oldLedgerDB

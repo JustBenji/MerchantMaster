@@ -230,6 +230,7 @@ function Refresh.Create(panel, anchor)
         if c.ahNotOpen and not c.scanning then
             local red = activeColors().red
             GameTooltip:AddLine('AH not open', red[1], red[2], red[3])
+            GameTooltip:AddLine('Open the Auction House at an Auctioneer, then click to scan.', 0.75, 0.76, 0.80, true)
             liftTooltip()
             GameTooltip:Show()
             return
@@ -479,7 +480,7 @@ function Refresh.Create(panel, anchor)
         self.scanning, self.scanText, self.lotScanOnly = scanning, scanText, lotScanOnly
         local scanBlue = (pal and pal.accentBlue) or (isLight and { 0, 0.533, 1 } or { 0, 0.569, 1 })
         local iconColor = (self.ahNotOpen and not scanning) and activeColors().red
-            or (scanning and scanBlue or ((self.state.status == 'red' and not self.hovered) and statusColor or neutral))
+            or (scanning and scanBlue or ((self.state.status == 'red') and statusColor or neutral))
         if self.ahNotOpen and not scanning then
             if icon.SetTexture then icon:SetTexture(closeIconPath) end
             if icon.SetSize then icon:SetSize(14, 14) end

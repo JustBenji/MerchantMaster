@@ -38,6 +38,8 @@ SE.MAX_VENDOR_LOAD_PRICE = 500000     -- 50g ceiling above any Classic vendor se
 SE.MAX_DE_LOAD_PRICE = 5000000        -- 500g ceiling for uncached gear load requests
 SE.MAX_BROWSE_CACHE = 4000            -- Hard cap on passive browseCache entries (evicts oldest updatedAt)
 SE.MAX_UNRESOLVED = 1000              -- Hard cap per unresolved Vendor/DE pending map
+SE.MAX_DEALS = 1000                   -- Hard cap per active deal list (gapDeals / vendorDeals / deDeals)
+SE.MAX_DRILL_CACHE = 2000             -- Hard cap on live drillCache entries during long AH sessions
 
 local VALID_GAP_SCOPES = {
 	all = true,
@@ -176,6 +178,7 @@ local unresolvedDECount = 0
 local deDealsDirty = false
 local cacheTrack = {
 	browseCount = 0,
+	drillCount = 0,
 	unresVendorCount = 0,
 	unresSeq = 0,
 	lastIngestEcon = nil,
@@ -2202,6 +2205,50 @@ local function removeGapDealByKey(idKey)
 	end
 end
 
+local function isProtectedDeal(deal)
+	if not deal then return false end
+	if SE.purchase and SE.purchase.deal == deal then return true end
+	if SE.pendingCheck and SE.pendingCheck.deal == deal then return true end
+	return false
+end
+
+local function trimDealsList(list, byKey, prefix)
+	local cap = math.max(1, math.floor(safeNumber(SE.MAX_DEALS) or 1000))
+	while #list > cap do
+		local worstIdx = nil
+		local worstPrimary, worstSecondary = nil, nil
+		for i = 1, #list do
+			local d = list[i]
+			if d and not isProtectedDeal(d) then
+				local p, s
+				if prefix == "gap" then
+					p = safeNumber(d.netProfit) or 0
+					s = safeNumber(d.roiPct) or 0
+				elseif prefix == "vendor" then
+					p = safeNumber(d.profitPerUnit) or 0
+					s = safeNumber(d.totalProfit) or 0
+				else
+					p = safeNumber(d.totalProfit) or 0
+					s = safeNumber(d.profitPerUnit) or 0
+				end
+				if worstIdx == nil or p < worstPrimary or (p == worstPrimary and s < worstSecondary) then
+					worstIdx = i
+					worstPrimary = p
+					worstSecondary = s
+				end
+			end
+		end
+		if not worstIdx then break end
+		local n = #list
+		local victim = list[worstIdx]
+		list[worstIdx] = list[n]
+		list[n] = nil
+		if victim and victim.idKey ~= nil and byKey[victim.idKey] == victim then
+			byKey[victim.idKey] = nil
+		end
+	end
+end
+
 local function clearStaleGapDeals()
 	local kept = {}
 	local keptByKey = {}
@@ -2240,11 +2287,19 @@ local function upsertGapDeal(deal)
 				break
 			end
 		end
+		SE.gapDealsByKey[deal.idKey] = deal
 	else
 		SE.gapDeals[#SE.gapDeals + 1] = deal
+		SE.gapDealsByKey[deal.idKey] = deal
+		local cap = math.max(1, math.floor(safeNumber(SE.MAX_DEALS) or 1000))
+		if #SE.gapDeals > cap then
+			trimDealsList(SE.gapDeals, SE.gapDealsByKey, "gap")
+		end
+		if SE.gapDealsByKey[deal.idKey] ~= deal then
+			return
+		end
 		SE.session.gapDealsFound = SE.session.gapDealsFound + 1
 	end
-	SE.gapDealsByKey[deal.idKey] = deal
 	sortGapDeals()
 end
 
@@ -2254,6 +2309,7 @@ end
 
 function SE.ClearDrillCache()
 	SE.drillCache = {}
+	cacheTrack.drillCount = 0
 end
 
 function SE.ClearGapDeals()
@@ -2263,6 +2319,7 @@ function SE.ClearGapDeals()
 	SE.gapDeals = {}
 	SE.gapDealsByKey = {}
 	SE.drillCache = {}
+	cacheTrack.drillCount = 0
 	notify("gap_deals", SE.gapDeals)
 end
 
@@ -2467,6 +2524,35 @@ local function trimBrowseCache(maxEntries)
 	return target
 end
 
+local function trimDrillCache(maxEntries)
+	local cap = math.max(1, math.floor(safeNumber(maxEntries) or SE.MAX_DRILL_CACHE or 2000))
+	local ttl = safeNumber(SE.DRILL_CACHE_TTL) or 120
+	local now = nowMono()
+	local arr = {}
+	for k, v in pairs(SE.drillCache) do
+		local dt = safeTable(v)
+		local ts = dt and safeNumber(dt.drilledAt) or nil
+		if (not dt) or (not ts) or ((now - ts) >= ttl) then
+			SE.drillCache[k] = nil
+		else
+			arr[#arr + 1] = { k = k, ts = ts }
+		end
+	end
+	local total = #arr
+	if total <= cap then
+		cacheTrack.drillCount = total
+		return total
+	end
+	table.sort(arr, function(a, b) return a.ts < b.ts end)
+	local target = math.max(1, math.floor(cap * 0.80))
+	local toDrop = total - target
+	for i = 1, toDrop do
+		SE.drillCache[arr[i].k] = nil
+	end
+	cacheTrack.drillCount = target
+	return target
+end
+
 local function queueUnresolvedEntry(mapTbl, byID, cacheKey, itemID, entry)
 	local id = math.floor(itemID)
 	local isNew = (mapTbl[cacheKey] == nil)
@@ -2649,9 +2735,16 @@ local function upsertModeDeal(list, byKey, prefix, counterKey, deal)
 		return true
 	else
 		list[#list + 1] = deal
+		byKey[deal.idKey] = deal
+		local cap = math.max(1, math.floor(safeNumber(SE.MAX_DEALS) or 1000))
+		if #list > cap then
+			trimDealsList(list, byKey, prefix)
+		end
+		if byKey[deal.idKey] ~= deal then
+			return false
+		end
 		SE.session[counterKey] = (SE.session[counterKey] or 0) + 1
 	end
-	byKey[deal.idKey] = deal
 	return true
 end
 
@@ -5580,12 +5673,19 @@ local function recordDrillCompletion(itemID, itemKey, deal)
 		or nil
 	local cacheSig = (meta and meta.sig) or rSig
 	if meta and cacheSig ~= nil then
+		local isNew = (SE.drillCache[cacheSig] == nil)
 		SE.drillCache[cacheSig] = {
 			minPrice = meta.minPrice,
 			totalQuantity = meta.totalQuantity or 0,
 			drilledAt = nowMono(),
 			deal = deal,
 		}
+		if isNew then
+			cacheTrack.drillCount = cacheTrack.drillCount + 1
+			if cacheTrack.drillCount > (SE.MAX_DRILL_CACHE or 2000) then
+				trimDrillCache(SE.MAX_DRILL_CACHE)
+			end
+		end
 	end
 end
 
@@ -6578,6 +6678,7 @@ function SE.OnEvent(event, arg1, arg2)
 		neutralCache = nil
 		notReadySince = nil
 		SE.drillCache = {}
+		cacheTrack.drillCount = 0
 		SE.unresolvedVendor = {}
 		unresolvedVendorByID = {}
 		cacheTrack.unresVendorCount = 0

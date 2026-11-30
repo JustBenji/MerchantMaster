@@ -125,8 +125,8 @@ function Transfer.ExportBundle(filters)
     table.sort(ordered, function(a, b)
         local at, bt = tonumber(a.row.time) or 0, tonumber(b.row.time) or 0
         if at ~= bt then return at < bt end
-        local ao = tonumber(a.row.extra and a.row.extra.replayOrder)
-        local bo = tonumber(b.row.extra and b.row.extra.replayOrder)
+        local ao = tonumber(type(a.row.extra) == "table" and a.row.extra.replayOrder or nil)
+        local bo = tonumber(type(b.row.extra) == "table" and b.row.extra.replayOrder or nil)
         if ao and bo and ao ~= bo then return ao < bo end
         return a.index < b.index
     end)
@@ -141,8 +141,9 @@ function Transfer.ExportBundle(filters)
     if type(statsTbl.importedOrigins) ~= "table" then statsTbl.importedOrigins = {} end
     local origins = {}
     for i, row in ipairs(rows) do
-        local eid = row.eid or (row.extra and row.extra.eid) or (store.EventID and store.EventID(row)) or (tostring(store.DayKey(row.time)) .. ":" .. tostring(i))
-        origins[i] = (row.extra and row.extra.originID) or (origin .. "/" .. tostring(row.char or "") .. "/" .. tostring(eid))
+        local ex = type(row.extra) == "table" and row.extra or nil
+        local eid = row.eid or (ex and ex.eid) or (store.EventID and store.EventID(row)) or (tostring(store.DayKey(row.time)) .. ":" .. tostring(i))
+        origins[i] = (ex and ex.originID) or (origin .. "/" .. tostring(row.char or "") .. "/" .. tostring(eid))
         statsTbl.importedOrigins[origins[i]] = true
     end
     local body = field(origin) .. tostring(#rows) .. ":"
@@ -276,10 +277,13 @@ function Transfer.Import(payload)
     local originPrefix = type(origin) == "string" and origin ~= "" and (origin .. "/") or nil
     local iterOk = pcall(store.IterDays, "0000-00-00", "9999-99-99", function(day, dayRows)
         for index, row in ipairs(dayRows or {}) do
-            local eid = row.eid or (row.extra and row.extra.eid)
-                or (store.EventID and store.EventID(row, day, index)) or (tostring(day) .. ":" .. tostring(index))
-            local id = row.extra and row.extra.originID or (originPrefix and (originPrefix .. tostring(row.char or "") .. "/" .. tostring(eid)))
-            if id then currentOrigins[id] = true end
+            if type(row) == "table" then
+                local ex = type(row.extra) == "table" and row.extra or nil
+                local eid = row.eid or (ex and ex.eid)
+                    or (store.EventID and store.EventID(row, day, index)) or (tostring(day) .. ":" .. tostring(index))
+                local id = (ex and ex.originID) or (originPrefix and (originPrefix .. tostring(row.char or "") .. "/" .. tostring(eid)))
+                if id then currentOrigins[id] = true end
+            end
         end
     end)
     if not iterOk then

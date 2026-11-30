@@ -4333,6 +4333,110 @@ local function formatPreviewMoney(copper, signed, priceMode, pPal)
 	return format("%s%d%s", prefix, c, cTag)
 end
 
+-- UIUX-54: vertical overflow scroll for fixed-position left control cards (mouse wheel + light scrollbar).
+-- Shifts every child/region anchored to the card's TOP* edge; BOTTOMLEFT flow item is re-anchored while scrolling.
+function state.newCardVScroll(card, flow, extraFn)
+	local sc = { offset = 0, maxOff = 0, items = {}, captured = false, viewH = 0, contentH = 0, placed = nil }
+	local seen = {}
+	local function capturePoints(obj)
+		if not (obj and not seen[obj] and type(obj.GetNumPoints) == "function" and type(obj.GetPoint) == "function"
+			and type(obj.SetPoint) == "function" and type(obj.ClearAllPoints) == "function") then
+			return
+		end
+		seen[obj] = true
+		local n = obj:GetNumPoints() or 0
+		if n < 1 then return end
+		local pts, hasCard = {}, false
+		for i = 1, n do
+			local p, rel, rp, x, y = obj:GetPoint(i)
+			if type(p) ~= "string" then return end
+			local onCard = (rel == card)
+			if onCard then
+				if p:sub(1, 3) ~= "TOP" then return end
+				hasCard = true
+			end
+			pts[i] = { p, rel, rp, tonumber(x) or 0, tonumber(y) or 0, onCard }
+		end
+		if hasCard then
+			sc.items[#sc.items + 1] = { obj = obj, pts = pts }
+		end
+	end
+	local function capture()
+		sc.items = {}
+		seen = {}
+		if type(card.GetChildren) == "function" then
+			for _, ch in ipairs({ card:GetChildren() }) do capturePoints(ch) end
+		end
+		if type(card.GetRegions) == "function" then
+			for _, rg in ipairs({ card:GetRegions() }) do capturePoints(rg) end
+		end
+		if type(extraFn) == "function" then
+			for _, obj in ipairs(extraFn() or {}) do capturePoints(obj) end
+		end
+		sc.captured = true
+	end
+	local function place(active, off)
+		local key = active and off or false
+		if sc.placed == key then return end
+		sc.placed = key
+		local shift = active and off or 0
+		for _, it in ipairs(sc.items) do
+			it.obj:ClearAllPoints()
+			for _, pt in ipairs(it.pts) do
+				it.obj:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[6] and (pt[5] + shift) or pt[5])
+			end
+		end
+		if flow and flow.obj then
+			flow.obj:ClearAllPoints()
+			if active then
+				flow.obj:SetPoint("TOPLEFT", card, "TOPLEFT", flow.x, -flow.y + shift)
+			else
+				flow.obj:SetPoint(flow.restore[1], card, flow.restore[2], flow.restore[3], flow.restore[4])
+			end
+		end
+	end
+	function sc.apply(viewH, contentH)
+		viewH = tonumber(viewH) or 0
+		contentH = tonumber(contentH) or 0
+		sc.viewH, sc.contentH = viewH, contentH
+		if not sc.captured then capture() end
+		local need = viewH > 0 and contentH > viewH
+		sc.maxOff = need and floor(contentH - viewH) or 0
+		if sc.offset > sc.maxOff then sc.offset = sc.maxOff end
+		if card.SetClipsChildren then card:SetClipsChildren(need) end
+		place(need, sc.offset)
+		if need and not sc.bar then
+			local T = getTheme()
+			if T and type(T.CreateLightScrollbar) == "function" then
+				sc.bar = T.CreateLightScrollbar(card, function(delta) sc.scrollBy(delta) end,
+					function(v) sc.setOffset(v) end, 22)
+			end
+		end
+		if sc.bar then
+			local _, mode = getPal()
+			sc.bar:Update(sc.offset, need and viewH or 1, need and contentH or 1, mode == "light")
+		end
+		return need
+	end
+	function sc.setOffset(v)
+		v = max(0, min(sc.maxOff, floor((tonumber(v) or 0) + 0.5)))
+		if v ~= sc.offset then
+			sc.offset = v
+			sc.apply(sc.viewH, sc.contentH)
+		end
+	end
+	function sc.scrollBy(delta)
+		sc.setOffset(sc.offset - (tonumber(delta) or 0) * 36)
+	end
+	if card.EnableMouseWheel then card:EnableMouseWheel(true) end
+	if card.SetScript then
+		card:SetScript("OnMouseWheel", function(_, delta)
+			if sc.maxOff > 0 then sc.scrollBy(delta) end
+		end)
+	end
+	return sc
+end
+
 local function resolvePreviewPalette(skinKey, modeKey)
 	local T = getTheme()
 	if skinKey and skinKey ~= "standard" and T and T.SKIN_PALETTES and T.SKIN_PALETTES[skinKey] then
@@ -4578,6 +4682,14 @@ local function buildAddonUIView(parent)
 	uiNote:SetPoint("BOTTOMRIGHT", leftCard, "BOTTOMRIGHT", -14, 14)
 	if uiNote.SetWordWrap then uiNote:SetWordWrap(true) end
 	uiNote:SetText("Hover any option above to preview changes on the right without applying them. Click any button to save immediately.")
+	uv.uiNote = uiNote
+	uv.vscroll = state.newCardVScroll(leftCard, nil, function()
+		local list = { resetPosBtn }
+		for _, tbl in ipairs({ uv.skinBtns, uv.modeBtns, uv.tableBtns, uv.priceBtns }) do
+			for _, b in pairs(tbl) do list[#list + 1] = b end
+		end
+		return list
+	end)
 
 	-- Right Card: Live UI Preview Canvas
 	local rightCard = createSurfaceCard(frame, "glass_r12", "cardBg")
@@ -4780,7 +4892,7 @@ local function buildAddonUIView(parent)
 		local pPal = resolvePreviewPalette(pSkin, pMode)
 		local globalSt = (not isHoveringPrice) and T and type(T.GetCurrencySectionState) == "function"
 			and T.GetCurrencySectionState("global") or nil
-		local globalFmt = (globalSt and globalSt.style and globalSt.style.formatMode) or nil
+		local globalFmt = (globalSt and (globalSt.formatMode or (globalSt.style and globalSt.style.formatMode))) or nil
 		local pPriceLabel = (not isHoveringPrice and globalFmt) or pPrice
 		local function fmtPreviewAmt(copper, signed)
 			if (not isHoveringPrice) and T and type(T.FormatCurrency) == "function" then
@@ -4884,13 +4996,40 @@ local function buildAddonUIView(parent)
 		leftCard:SetWidth(max(450, floor((w - 10) * 0.47)))
 		local mw = (miniWin.GetWidth and miniWin:GetWidth()) or 480
 		if mw <= 0 then mw = 480 end
-		local kw = max(120, floor((mw - 120 - 24) / 2))
+
+		-- UIUX-54: narrow miniature window (< 360px) drops the sidebar and the Cost column
+		local narrow = (mw < 360)
+		miniSide:SetShown(not narrow)
+		miniToolbar:ClearAllPoints()
+		if narrow then
+			miniToolbar:SetPoint("TOPLEFT", miniWin, "TOPLEFT", 8, -8)
+		else
+			miniToolbar:SetPoint("TOPLEFT", miniSide, "TOPRIGHT", 8, -8)
+		end
+		miniToolbar:SetPoint("TOPRIGHT", miniWin, "TOPRIGHT", -8, -8)
+		local tbW = narrow and (mw - 16) or (mw - 136)
+		uv.miniToolbar.statFs:SetShown(tbW >= 250)
+		local showCost = (tbW >= 270)
+		uv.tblHeaders[2]:SetShown(showCost)
+		for _, row in ipairs(uv.sampleRows) do
+			row.buyFs:SetShown(showCost)
+			row.nameFs:ClearAllPoints()
+			row.nameFs:SetPoint("LEFT", row.frame, "LEFT", 6, 0)
+			row.nameFs:SetPoint("RIGHT", row.frame, "RIGHT", showCost and -182 or -96, 0)
+		end
+
+		local kw = max(narrow and 84 or 120, floor((tbW - 8) / 2))
 		uv.kpis[1].frame:ClearAllPoints()
 		uv.kpis[1].frame:SetPoint("TOPLEFT", miniToolbar, "BOTTOMLEFT", 0, -6)
 		uv.kpis[1].frame:SetWidth(kw)
 		uv.kpis[2].frame:ClearAllPoints()
 		uv.kpis[2].frame:SetPoint("TOPLEFT", uv.kpis[1].frame, "TOPRIGHT", 8, 0)
 		uv.kpis[2].frame:SetPoint("TOPRIGHT", miniToolbar, "BOTTOMRIGHT", 0, -6)
+
+		-- UIUX-54: leftCard vertical overflow at short heights (540px windows): scroll + hide footer note
+		local lcH = (leftCard.GetHeight and leftCard:GetHeight()) or 0
+		uiNote:SetShown(lcH <= 0 or lcH >= 440)
+		uv.vscroll.apply(lcH, 400)
 	end
 
 	function uv.sync()
@@ -5429,6 +5568,16 @@ local function buildCurrencyView(parent)
 		"Restores every section to MerchantMaster defaults (Watchlist: Market + Coin Icons + 0g00s00c; MM Sell: Currency + Coin Icons; Global: Market + g s c).",
 	})
 	cv.resetAllBtn = resetAllBtn
+	cv.vscroll = state.newCardVScroll(leftCard, {
+		obj = resetSectionBtn, x = 14, y = 452,
+		restore = { "BOTTOMLEFT", "BOTTOMLEFT", 14, 14 },
+	}, function()
+		local list = { cv.sectionBtn, cv.inheritBtn, cv.hideLeadingZerosBtn, cv.customPatternBox }
+		for _, tbl in ipairs({ cv.catBtns, cv.colorBtns, cv.unitBtns, cv.formatBtns }) do
+			for _, b in pairs(tbl) do list[#list + 1] = b end
+		end
+		return list
+	end)
 
 	-- Right Card: Live Preview & Active Overrides
 	local rightCard = createSurfaceCard(frame, "glass_r12", "cardBg")
@@ -5816,6 +5965,9 @@ local function buildCurrencyView(parent)
 		if w <= 0 then w = 1000 end
 		leftCard:SetWidth(max(450, floor((w - 10) * 0.48)))
 		updateOvScroll(cv._ovCount or 0)
+		-- UIUX-54: leftCard controls need ~490px; scroll them below that instead of overlapping the reset footer
+		local lcH = (leftCard.GetHeight and leftCard:GetHeight()) or 0
+		cv.vscroll.apply(lcH, 490)
 	end
 
 	if frame.HookScript then

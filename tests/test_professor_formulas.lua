@@ -1172,6 +1172,75 @@ do
 		_G.UnitName, _G.GetRealmName, _G.GetMoney = origUnitName, origRealm, origGetMoney
 		ns.GetPlayerFullName = origFullName
 	end
+
+	-- 9o. H-PERF-17: solvePathCache key honors resolveBool(mmdb.*, db.*) + smartFilterColdItems + scalar MerchantMasterDB
+	do
+		local db = MP.GetDB()
+		local origMM = _G.MerchantMasterDB
+		local origKnownMM, origKnownDB = origMM.knownRecipesOnly, db.knownRecipesOnly
+		local origCutMM, origCutDB = origMM.applyAHCut, db.applyAHCut
+
+		origMM.knownRecipesOnly = nil
+		origMM.applyAHCut = nil
+		db.knownRecipesOnly = false
+		db.applyAHCut = true
+		resetCaches()
+		local rAll = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 100 })
+		db.knownRecipesOnly = true
+		local rKnown = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 100 })
+		check(rAll ~= rKnown,
+			"H-PERF-17: toggling db.knownRecipesOnly when MerchantMasterDB.knownRecipesOnly==nil misses stale solvePathCache")
+
+		db.knownRecipesOnly = false
+		db.applyAHCut = true
+		resetCaches()
+		local rCutOn = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 100 })
+		db.applyAHCut = false
+		local rCutOff = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 100 })
+		check(rCutOn ~= rCutOff,
+			"H-PERF-17: toggling db.applyAHCut when MerchantMasterDB.applyAHCut==nil misses stale solvePathCache")
+
+		local rColdOv = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 100, smartFilterColdItems = false })
+		check(rColdOv ~= rCutOff,
+			"H-PERF-17: explicit opts.smartFilterColdItems bypasses solvePathCache")
+
+		_G.MerchantMasterDB = {}
+		resetCaches()
+		local rEmptyMM = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 55 })
+		_G.MerchantMasterDB = 42
+		local okScalar, rScalar = pcall(MP.SolveProfessionPath, "alchemy", { startSkill = 1, targetSkill = 55 })
+		_G.MerchantMasterDB = origMM
+		check(okScalar and rScalar == rEmptyMM,
+			"H-PERF-17: SolveProfessionPath cache header survives scalar _G.MerchantMasterDB without crashing")
+
+		origMM.knownRecipesOnly, db.knownRecipesOnly = origKnownMM, origKnownDB
+		origMM.applyAHCut, db.applyAHCut = origCutMM, origCutDB
+		resetCaches()
+	end
+
+	-- 9p. Cycle 4: ConsoleEngine perf bucket caps (txByKind <= 256, uiByTab <= 256, bootPhases <= 64)
+	if ns.ConsoleEngine and ns.ConsoleEngine.RecordTxTiming then
+		local CE = ns.ConsoleEngine
+		local prevPerf = CE.IsPerfEnabled()
+		CE.ResetPerfMetrics()
+		CE.SetPerfEnabled(true)
+		for i = 1, 320 do
+			CE.RecordTxTiming("kind_" .. i, 1.5)
+			CE.RecordUITiming("tab_" .. i, 2.0)
+		end
+		for i = 1, 90 do
+			CE.RecordBootPhase("phase_" .. i, 0.5)
+		end
+		local snap = CE.GetPerfSnapshot()
+		check(#(snap.txByKind or {}) <= 256,
+			"Cycle 4: ConsoleEngine txByKind unique keys bounded <= 256 (got " .. tostring(#(snap.txByKind or {})) .. ")")
+		check(#(snap.uiByTab or {}) <= 256,
+			"Cycle 4: ConsoleEngine uiByTab unique keys bounded <= 256 (got " .. tostring(#(snap.uiByTab or {})) .. ")")
+		check(#(snap.bootPhases or {}) <= 64,
+			"Cycle 4: ConsoleEngine bootPhases bounded <= 64 (got " .. tostring(#(snap.bootPhases or {})) .. ")")
+		CE.ResetPerfMetrics()
+		CE.SetPerfEnabled(prevPerf)
+	end
 end
 
 print(string.format("PASS: Professor formulas suite (%d assertions, 0 failures)", n))

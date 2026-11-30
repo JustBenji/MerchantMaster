@@ -1094,12 +1094,15 @@ do
 		app.panel:SetWidth(prevPanelW)
 		provider.Layout(1576, 730)
 	end
-	-- Cycle 3 (#601/#578 Theme consolidation, AllRecipes 1600px fit, AllItems 960/1024px 0-overflow, Light hover scrim)
-	local recMin = 4
+	-- Cycle 3/4 (#601/#578 Theme consolidation, #708 AllRecipes layoutTable20 <= 1332 at 1600px, AllItems 960/1024px 0-overflow, Light hover scrim)
+	local recMin19, recMin20 = 4, 4
 	for i, c in ipairs(app.ui.recipesTable.columns or {}) do
-		recMin = recMin + (c.minWidth or c.width) + (i > 1 and 5 or 0)
+		local mw = c.minWidth or c.width
+		recMin19 = recMin19 + mw + (i > 1 and 5 or 0)
+		recMin20 = recMin20 + mw + 5
 	end
-	check(recMin <= 1332, "Cycle 3 Geometry: All Recipes default minWidth fits 1600px (got " .. tostring(recMin) .. " <= 1332)")
+	check(recMin19 <= 1332 and recMin20 <= 1332,
+		"Cycle 4 #708: All Recipes default minWidth fits 1600px under UI_Window:350 +5 gap (19=" .. tostring(recMin19) .. ", 20=" .. tostring(recMin20) .. " <= 1332)")
 	local aiProv = app.allItemsProvider
 	local aiTbl = app.ui.allItemsTable
 	local aiView = app.ui.allItemsView

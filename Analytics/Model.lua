@@ -80,13 +80,15 @@ local function charMatches(char,f)
     if f.chars and f.chars[char]~=true then return false end
     if f.char and f.char~="all" and f.char~=char then return false end
     if f.econ then
-        local meta=_G.MerchantMasterDB and _G.MerchantMasterDB.chars and _G.MerchantMasterDB.chars[char]
+        local mmdb=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or nil
+        local meta=mmdb and type(mmdb.chars)=="table" and mmdb.chars[char]
         local econ=type(meta)=="table" and (meta.economy or meta.econ) or nil
         if char~=f.econ and econ~=f.econ and Store.DeriveEcon(char)~=f.econ then return false end
     end
     if f.faction and f.faction~="all" then
-        local meta=_G.MerchantMasterDB and _G.MerchantMasterDB.chars and _G.MerchantMasterDB.chars[char]
-        if not meta or meta.faction~=f.faction then return false end
+        local mmdb=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or nil
+        local meta=mmdb and type(mmdb.chars)=="table" and mmdb.chars[char]
+        if type(meta)~="table" or meta.faction~=f.faction then return false end
     end
     return true
 end
@@ -95,7 +97,8 @@ local function rollKeyMatches(key,f)
 end
 function Model.CharShort(char)
     if type(char)~="string" or char=="" then return "-" end
-    local hostChars=_G.MerchantMasterDB and _G.MerchantMasterDB.chars
+    local mmdb=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or nil
+    local hostChars=mmdb and type(mmdb.chars)=="table" and mmdb.chars
     local info=hostChars and hostChars[char]
     if type(info)=="table" and type(info.name)=="string" and info.name~="" then
         local econ=tostring(info.economy or Store.DeriveEcon(char) or ""):gsub("%-","/")
@@ -829,7 +832,7 @@ end
 local function valueTransitItems(charEcon,transitItems)
     if type(transitItems)~="table" or next(transitItems)==nil then return {},0 end
     local h=H()
-    local hostDB=_G.MerchantMasterDB or {}
+    local hostDB=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or {}
     local active=(h and h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
     local canValue=(ns.Capture and type(ns.Capture.ValueWealthItem)=="function" and h~=nil)
     local rows,totalVal={},0
@@ -1600,6 +1603,12 @@ local cache,cacheOrder={},{}; local ledgerCache,ledgerCacheOrder={},{}
 function Model.Invalidate(kind)
     if kind=="snapshot" or kind=="writs" then
         for sig,value in pairs(cache) do if value._view~="items" then cache[sig]=nil end end
+        local kept={}
+        for i=1,#cacheOrder do
+            local sig=cacheOrder[i]
+            if cache[sig]~=nil then kept[#kept+1]=sig end
+        end
+        cacheOrder=kept
         return
     end
     Model.generation=Model.generation+1
@@ -1622,8 +1631,9 @@ local function putLedgerCache(key,entry)
 end
 local function computeSig(view,filters)
     local h=H()
-    local priceSrc=_G.MerchantMasterDB and tostring(_G.MerchantMasterDB.priceSource or "auto") or "auto"
-    local bgMode=_G.MerchantMasterDB and tostring(_G.MerchantMasterDB.backgroundPriceMode or "local") or "local"
+    local mmdb=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or nil
+    local priceSrc=mmdb and tostring(mmdb.priceSource or "auto") or "auto"
+    local bgMode=mmdb and tostring(mmdb.backgroundPriceMode or "local") or "local"
     -- These views value synthetic/held items at current price; historical item ledgers do not.
     local marketView=view=="overview" or view=="ledger" or view=="portfolio"
     local priceRev=marketView and h and tostring((h.GetPriceDataRevision and h.GetPriceDataRevision()) or h.priceCacheEpoch or 0) or "0"
@@ -1662,8 +1672,12 @@ function Model.Compute(view,filters)
             end
         end
         local value={rows=filtered,totals=totals,byItemID=byItemID,_view="items"}
-        cache[sig]=value; cacheOrder[#cacheOrder+1]=sig
-        if #cacheOrder>32 then cache[table.remove(cacheOrder,1)]=nil end
+        if cache[sig]==nil then cacheOrder[#cacheOrder+1]=sig end
+        cache[sig]=value
+        while #cacheOrder>32 do
+            local evict=table.remove(cacheOrder,1)
+            if evict~=sig then cache[evict]=nil end
+        end
         return value
     end
     local from,to=Model.PeriodBounds(filters.period); local value
@@ -1679,8 +1693,12 @@ function Model.Compute(view,filters)
         value.byItemID={}
         for _,row in ipairs(value.rows or {}) do checkpoint(); local id=tonumber(row.itemID); if id and not value.byItemID[id] then value.byItemID[id]=row end end
     end
-    cache[sig]=value; cacheOrder[#cacheOrder+1]=sig
-    if #cacheOrder>32 then cache[table.remove(cacheOrder,1)]=nil end
+    if cache[sig]==nil then cacheOrder[#cacheOrder+1]=sig end
+    cache[sig]=value
+    while #cacheOrder>32 do
+        local evict=table.remove(cacheOrder,1)
+        if evict~=sig then cache[evict]=nil end
+    end
     return value
 end
 
@@ -2309,7 +2327,7 @@ function Model.GetInventoryMatrix(filters)
                 for _,c in ipairs(filteredChars) do for _,key in ipairs({"bags","bank","mail","inTransit","ah","gear"}) do src[key]=src[key]+(tonumber(c[key]) or 0) end end
             end
         end
-        local id=src.itemID; local unit=0; local h=H(); local source=filters.valSource or (_G.MerchantMasterDB and _G.MerchantMasterDB.anInvPriceSource) or "market"
+        local id=src.itemID; local unit=0; local h=H(); local mmdb=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or nil; local source=filters.valSource or (mmdb and mmdb.anInvPriceSource) or "market"
         if source=="vendor" then unit=h and h.GetVendorSellPrice and tonumber(h.GetVendorSellPrice(id)) or 0
         elseif source=="basis" then local basisEcon=filters.econ or (filters.char and filters.char~="all" and Store.DeriveEcon(filters.char)) or activeEconomy; local _,v=Store.Basis(basisEcon,id); unit=v or 0
         elseif source=="avgSell" then unit=tonumber(Model.GetPriceSource("AvgSell",id,filters)) or 0
@@ -2416,7 +2434,7 @@ do
             end
         end
         addTable(d.stats and d.stats.chars)
-        addTable(_G.MerchantMasterDB and _G.MerchantMasterDB.chars)
+        addTable(type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB.chars)
         addTable(d.inventory)
         addTable(d.snaps)
         addTable(d.wealth)

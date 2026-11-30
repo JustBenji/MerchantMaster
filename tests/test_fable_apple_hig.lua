@@ -1791,6 +1791,33 @@ do
 	Theme.CloseDropDown()
 	_G.issecretvalue, _G.issecrettable = origSecretVal, origSecretTbl
 
+	-- Cycle 4 Hardening: NaN/Inf/secret/mid-drag-shrink resilience across #578 shared helpers
+	local origSV4, origST4 = _G.issecretvalue, _G.issecrettable
+	local secTok4 = setmetatable({}, { __index = function() error("secret4 indexed") end })
+	_G.issecretvalue = function(v) return v == secTok4 end
+	_G.issecrettable = function(v) return v == secTok4 end
+	check(pcall(Theme.FadeAlpha, secTok4, 0 / 0, math.huge, secTok4) == true,
+		"Cycle 4: Theme.FadeAlpha ignores secret target and NaN/Inf bounds safely")
+	check(pcall(Theme.StopFade, secTok4) == true and Theme.GetActiveFadeCount() == 0,
+		"Cycle 4: Theme.StopFade ignores secret target cleanly with 0 active fades")
+	check(pcall(Theme.AttachTactileMicroUX, secTok4, secTok4) == true,
+		"Cycle 4: Theme.AttachTactileMicroUX ignores secret button/opts safely")
+	check(Theme.BindScrollbarDrag(secTok4, secTok4, secTok4) == nil,
+		"Cycle 4: Theme.BindScrollbarDrag returns nil for secret track/thumb safely")
+	local sb4 = Theme.CreateLightScrollbar(sbHost, function() end, function() end, 0 / 0)
+	sb4:Update(0, 5, 20, false)
+	sb4.thumb:GetScript("OnMouseDown")(sb4.thumb, "LeftButton")
+	check(sb4:GetScript("OnUpdate") ~= nil, "Cycle 4: Scrollbar drag starts OnUpdate cleanly")
+	check(sb4:Update(0, 20, 5, secTok4) == false and sb4:GetScript("OnUpdate") == nil,
+		"Cycle 4: Shrinking scrollbar below overflow mid-drag stops drag OnUpdate and returns false")
+	local okWheelNaN = pcall(function() sb4:GetScript("OnMouseWheel")(sb4, 0 / 0) end)
+	check(okWheelNaN == true, "Cycle 4: BindScrollbarDrag OnMouseWheel ignores NaN delta cleanly")
+	check(pcall(function() fbMM:PaintStyle(secTok4, 123, secTok4, secTok4, secTok4, secTok4) end) == true,
+		"Cycle 4: CreateFramedButton PaintStyle survives secret/scalar color arguments safely")
+	check(pcall(function() fbMM:SetText(secTok4) end) == true,
+		"Cycle 4: CreateFramedButton SetText guards secret text safely")
+	_G.issecretvalue, _G.issecrettable = origSV4, origST4
+
 	Theme.SetSkin(prevSkin, true)
 	Theme.SetMode(prevMode, true)
 end

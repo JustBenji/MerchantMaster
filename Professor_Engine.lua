@@ -1511,7 +1511,8 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 		end
 
 		isUnlisted = (listed == 0) or (rawAHUnit == nil)
-		local customPrice = (_G.MerchantMasterDB and _G.MerchantMasterDB.outlierPrices and tonumber(_G.MerchantMasterDB.outlierPrices[outID])) or nil
+		local mmdbOutliers = (type(_G.MerchantMasterDB) == "table" and type(_G.MerchantMasterDB.outlierPrices) == "table") and _G.MerchantMasterDB.outlierPrices or nil
+		local customPrice = mmdbOutliers and safeFiniteNum(mmdbOutliers[outID], nil) or nil
 		if isUnlisted then
 			if customPrice and customPrice > 0 then
 				ahGrossUnit, ahPriceSource = math_floor(customPrice + 0.5), "Custom Price"
@@ -5073,6 +5074,7 @@ function MP.SolveProfessionPath(profKey, opts)
 		and opts.useFullRange == nil and opts.activeSpec == nil
 		and opts.sellDays == nil and opts.subCraftMode == nil
 		and opts.knownRecipesOnly == nil and opts.applyAHCut == nil
+		and opts.smartFilterColdItems == nil
 		and opts.includeVendorSell == nil and opts.useOwned == nil
 		and opts.useDisenchantRecovery == nil and opts.playerKnowsEnchanting == nil
 		and opts.ignoreLearnedSpells == nil and opts.ignoreCharLevel == nil
@@ -5081,7 +5083,7 @@ function MP.SolveProfessionPath(profKey, opts)
 	local cacheKey
 	if canCache then
 		local db = MP.GetDB()
-		local mmdb = _G.MerchantMasterDB
+		local mmdb = (type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
 		local liveProfs = opts.liveProfs or MP.ScanPlayerProfessions()
 		local cp = liveProfs and liveProfs[profKey]
 		local sSkill = tonumber(opts.startSkill) or (cp and cp.rank) or profInfo.defaultStart or 1
@@ -5113,8 +5115,8 @@ function MP.SolveProfessionPath(profKey, opts)
 			tostring(getPlayerFactionCode()),
 			tostring(repState and repState.standingID or 4),
 			serializeOverrides(sharedSubOv),
-			tostring(mmdb and mmdb.knownRecipesOnly == true),
-			tostring(mmdb and mmdb.applyAHCut ~= false),
+			tostring(resolveBool(mmdb and mmdb.knownRecipesOnly, db.knownRecipesOnly == true)),
+			tostring(resolveBool(mmdb and mmdb.applyAHCut, db.applyAHCut ~= false)),
 			tostring(resolveBool(mmdb and mmdb.smartFilterColdItems, db.smartFilterColdItems ~= false)),
 			tostring(mmdb and mmdb.economy or "auto"),
 			tostring(mmdb and mmdb.priceSource or "auto"),

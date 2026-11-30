@@ -458,6 +458,103 @@ end
 		if ns.Theme and ns.Theme.SetSkin and prevSkin then ns.Theme.SetSkin(prevSkin) end
 	end
 
+	-- UIUX-53: detached shopModal refreshes on Table Style change; MM host tabs retint in Light mode
+	if app.ui.shopModal and ns.Theme and ns.Theme.SetTableStyle and app.refreshUnifiedShoppingDisplay then
+		local prevStyle = ns.Theme.GetTableStyle()
+		local nextStyle = (prevStyle == "t5_ruled") and "t3_strips" or "t5_ruled"
+		local origRefreshShop = app.refreshUnifiedShoppingDisplay
+		local shopRefreshes = 0
+		app.refreshUnifiedShoppingDisplay = function(...)
+			shopRefreshes = shopRefreshes + 1
+			return origRefreshShop(...)
+		end
+		local panelWasShown = app.panel and app.panel:IsShown()
+		if app.panel then app.panel:Hide() end
+		app.ui.shopModal:Show()
+		ns.Theme.SetTableStyle(nextStyle)
+		check(shopRefreshes >= 1, "UIUX-53: Table Style change refreshes shown shopModal while panel hidden (got " .. tostring(shopRefreshes) .. ")")
+		app.ui.shopModal:Hide()
+		ns.Theme.SetTableStyle(prevStyle)
+		app.refreshUnifiedShoppingDisplay = origRefreshShop
+		if app.panel and panelWasShown then app.panel:Show() end
+	end
+
+	-- UIUX-53(b): Prof & AH MerchantMaster tabs retint their plate fill in Light mode & live on mode toggle
+	if app.ensureProfessionsMMTab and app.ensureAuctionHouseMMTab and ns.Theme and ns.Theme.SetMode then
+		local prevSkin = ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
+		local prevMode = ns.Theme.GetMode()
+		local origPF = _G.ProfessionsFrame
+		_G.ProfessionsFrame = hostEnv.makeWidget("Frame", "ProfessionsFrame", UIParent)
+		if ns.Theme.SetSkin then ns.Theme.SetSkin("standard") end
+		ns.Theme.SetMode("dark")
+		local pTab = app.ensureProfessionsMMTab()
+		local aTab = app.ensureAuctionHouseMMTab()
+		local pLightR, aLightR = 0, 0
+		if pTab and pTab.plate and pTab.plate.SetFill then
+			local origPFill = pTab.plate.SetFill
+			pTab.plate.SetFill = function(self, r, g, b, a) pLightR = r or 0; return origPFill(self, r, g, b, a) end
+		end
+		if aTab and aTab.plate and aTab.plate.SetFill then
+			local origAFill = aTab.plate.SetFill
+			aTab.plate.SetFill = function(self, r, g, b, a) aLightR = r or 0; return origAFill(self, r, g, b, a) end
+		end
+		ns.Theme.SetMode("light")
+		check(pLightR > 0.85, "UIUX-53: Professions MM tab retints plate fill for Light mode (got r=" .. tostring(pLightR) .. ")")
+		check(aLightR > 0.85, "UIUX-53: AuctionHouse MM tab retints plate fill for Light mode (got r=" .. tostring(aLightR) .. ")")
+		ns.Theme.SetMode(prevMode)
+		if ns.Theme.SetSkin then ns.Theme.SetSkin(prevSkin) end
+		_G.ProfessionsFrame = origPF
+	end
+
+	-- H-CORE-29: RequestItemDataLoad bounds requestedItemIDs / ns.pendingItemLoads at <= 4096
+	local origCItem = _G.C_Item
+	_G.C_Item = { RequestLoadItemDataByID = function() end }
+	local pendingRefBefore = ns.pendingItemLoads
+	for id = 900001, 905500 do
+		ns.RequestItemDataLoad(id)
+	end
+	local pendingCount = 0
+	for _ in pairs(ns.pendingItemLoads) do pendingCount = pendingCount + 1 end
+	check(ns.pendingItemLoads == pendingRefBefore and pendingCount <= 4096,
+		"H-CORE-29: ns.pendingItemLoads preserves table ref and stays <= 4096 (got " .. tostring(pendingCount) .. ")")
+	for k in pairs(ns.pendingItemLoads) do ns.pendingItemLoads[k] = nil end
+	_G.C_Item = origCItem
+
+	-- H-CORE-30: computeFallbackMarketPrice & computeLastKnownAHPrice reject Inf and secret tables
+	local origAHP2 = MerchantMasterDB.ahPrices
+	local origPS = MerchantMasterDB.priceSource
+	MerchantMasterDB.priceSource = "live_ah"
+	MerchantMasterDB.ahPrices = {
+		["Normal-Horde"] = {
+			[2840] = { absent = true, lastPrice = inf, at = time() },
+			[2841] = secTbl,
+			[2842] = { price = inf, lastPrice = inf, at = 0 },
+			[2843] = { absent = true, lastPrice = 4321, at = time() },
+		},
+	}
+	ns.InvalidatePriceCache()
+	local okL1, pL1 = pcall(ns.GetLastKnownAHPrice, 2840)
+	local okL2, pL2 = pcall(ns.GetLastKnownAHPrice, 2841)
+	local okL3, pL3 = pcall(ns.GetLastKnownAHPrice, 2842)
+	local okL4, pL4 = pcall(ns.GetLastKnownAHPrice, 2843)
+	local okF1, pF1 = pcall(ns.GetFallbackMarketPrice, 2840)
+	check(okL1 and pL1 == nil and okL2 and pL2 == nil and okL3 and pL3 == nil and okL4 and pL4 == 4321
+		and okF1 and pF1 == nil,
+		"H-CORE-30: GetLastKnownAHPrice & GetFallbackMarketPrice reject Inf/secret and preserve valid lastPrice")
+	MerchantMasterDB.ahPrices = origAHP2
+	MerchantMasterDB.priceSource = origPS
+	ns.InvalidatePriceCache()
+
+	-- H-CORE-31: ns.GetDB() / ns.CurrentEconomyInfo() survive scalar or secret _G.MerchantMasterDB
+	local savedGlobalDB = _G.MerchantMasterDB
+	_G.MerchantMasterDB = 42
+	local okDB1, econ1 = pcall(ns.CurrentEconomyInfo)
+	_G.MerchantMasterDB = secTbl
+	local okDB2, econ2 = pcall(ns.CurrentEconomyInfo)
+	_G.MerchantMasterDB = savedGlobalDB
+	check(okDB1 and type(econ1) == "table" and okDB2 and type(econ2) == "table",
+		"H-CORE-31: CurrentEconomyInfo survives scalar and secret _G.MerchantMasterDB")
+
 	_G.issecrettable = prevSecT
 	_G.issecretvalue = prevSecV
 end)()

@@ -622,7 +622,8 @@ local function itemMeta(row)
     if variant then update(ensure(ensure(meta,"variants"),variant)) end
 end
 function Store.EventID(row,day,index)
-    return row.extra and row.extra.eid or ((day or Store.DayKey(row.time))..":"..tostring(index or 0))
+    local extra = type(row) == "table" and type(row.extra) == "table" and row.extra or nil
+    return (extra and extra.eid) or ((day or Store.DayKey(type(row) == "table" and row.time or nil))..":"..tostring(index or 0))
 end
 local positiveQtyTypes = {
     AH_BUY=true, AH_SELL=true, AH_CANCEL=true, AH_EXPIRE=true,
@@ -1485,7 +1486,9 @@ function Store.SelectRows(filters)
     table.sort(out,function(a,b)
         local ta,tb=tonumber(a.time) or 0,tonumber(b.time) or 0
         if ta~=tb then return ta<tb end
-        return tostring(a.extra and a.extra.eid or "")<tostring(b.extra and b.extra.eid or "")
+        local ae=type(a.extra)=="table" and a.extra.eid or ""
+        local be=type(b.extra)=="table" and b.extra.eid or ""
+        return tostring(ae)<tostring(be)
     end)
     return out
 end
@@ -1496,7 +1499,7 @@ end
 function Store.Export(filters)
     local lines={"time,date,char,econ,type,itemID,itemName,qty,unit,total,cogs,fee,counterparty,where,eid"}
     for _,r in ipairs(Store.SelectRows(filters)) do
-        local e=r.extra or {}; local fields={r.time,fmtDate("%Y-%m-%d %H:%M:%S",r.time),r.char,r.econ,r.type,r.itemID,rowName(r),r.qty,r.unit,r.total,r.cogs or "",e.fee or "",e.counterparty or e.buyer or e.seller or "",r.where,e.eid}
+        local e=type(r.extra)=="table" and r.extra or {}; local fields={r.time,fmtDate("%Y-%m-%d %H:%M:%S",r.time),r.char,r.econ,r.type,r.itemID,rowName(r),r.qty,r.unit,r.total,r.cogs or "",e.fee or "",e.counterparty or e.buyer or e.seller or "",r.where,e.eid}
         for i=1,15 do fields[i]=csvField(fields[i]) end; lines[#lines+1]=table.concat(fields,",")
     end
     return table.concat(lines,"\n")

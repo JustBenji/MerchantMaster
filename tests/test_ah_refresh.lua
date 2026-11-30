@@ -167,6 +167,18 @@ do
 	local fsCol = c3.button.fs and c3.button.fs.textColor
 	check(fsCol and fsCol[1] == c3.icon.color[1] and fsCol[2] == c3.icon.color[2] and fsCol[3] == c3.icon.color[3] and fsCol[4] == 1,
 		'UIUX-37: Scan AH button.fs text color and alpha=1 sync with iconColor')
+
+	-- Cycle 4 UIUX-52: red-status Scan AH ink stays red on hover (no inversion) + ahNotOpen tooltip gives actionable guidance
+	local redBeforeR, redBeforeG, redBeforeB = c3.icon.color[1], c3.icon.color[2], c3.icon.color[3]
+	c3.button:Fire('OnEnter')
+	check(c3.hovered == true and c3.icon.color[1] == redBeforeR and c3.icon.color[2] == redBeforeG and c3.icon.color[3] == redBeforeB,
+		'UIUX-52: Hovering red-status Scan AH keeps red ink stable without inverting to white/black')
+	c3.button:Fire('OnLeave')
+	AuctionHouseFrame:Hide()
+	MerchantMasterAPI = { RefreshMarket = function() return false end }
+	c3.button:Fire('OnClick')
+	check(c3.ahNotOpen == true and GameTooltip.lines[1] == 'AH not open' and type(GameTooltip.lines[2]) == 'string' and GameTooltip.lines[2]:find('Auctioneer', 1, true) ~= nil,
+		'UIUX-52: ahNotOpen tooltip keeps AH not open header and adds Auctioneer guidance line')
 end
 
 print('WP5 freshness: '..F.count..' assertions, 0 failures')

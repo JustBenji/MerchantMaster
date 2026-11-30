@@ -177,7 +177,7 @@ local sources = {
     {key='ah',label='AH / World'}, {key='quest_drop',label='Quest / BoP'},
 }
 local MASTER_COLUMNS = {
-    {key='name',label='Name',width=128,minWidth=104,grow=450,align='LEFT',hint='Name: click to search AH and preview shopping. Shift-click to quick-add. Click to pin the 7-day Quick Look.'},
+    {key='name',label='Name',width=128,minWidth=100,grow=450,align='LEFT',hint='Name: click to search AH and preview shopping. Shift-click to quick-add. Click to pin the 7-day Quick Look.'},
     {key='knownSort',label='Known',width=48,minWidth=40,grow=28,align='CENTER',defaultAsc=false,hint='Known: whether you (or an alt in All Chars mode) have learned the recipe.'},
     {key='cdSort',label='CD',width=34,minWidth=26,grow=10,align='CENTER',defaultAsc=true,hint='CD: craft cooldown status. R = Ready, <H>h or <M>m = cooldown duration, - = no cooldown.'},
     {key='ownedOutputQty',label='Own',width=34,minWidth=30,grow=10,align='RIGHT',hint='Own: output quantity currently owned. Recipe scroll quantity and learned status are separate.'},
@@ -192,7 +192,7 @@ local MASTER_COLUMNS = {
     {key='profit',label='Profit',width=64,minWidth=94,grow=14,align='RIGHT',money=true,moneySigned=true,currencySection='table_recipes',defaultAsc=false,hint='Profit: per output unit, with the configured AH cut. Acquisition cost is not deducted per craft.'},
     {key='requiredSkill',label='Level',width=54,minWidth=50,grow=14,align='LEFT',hint='Level: profession abbreviation and required profession skill, not character level.'},
     {key='skillupSort',label='Y/G/Gr',width=74,minWidth=58,grow=18,align='CENTER',hint='Skill-Up Levels: Yellow / Green / Gray profession skill thresholds from 1-300 Leveling.'},
-    {key='sourceLabel',label='Source',width=48,minWidth=42,grow=14,align='LEFT',hint='Source: recipe acquisition (Merchant, Vendor, Trainer, AH, Quest, Drop, Starter). Writ overlaps sources without duplicating recipes.'},
+    {key='sourceLabel',label='Source',width=48,minWidth=40,grow=14,align='LEFT',hint='Source: recipe acquisition (Merchant, Vendor, Trainer, AH, Quest, Drop, Starter). Writ overlaps sources without duplicating recipes.'},
     {key='sourceCost',label='Src Cost',width=66,minWidth=94,grow=14,align='RIGHT',money=true,currencySection='table_recipes',hint='Src Cost: actual copper or currency fee. Favor is Merchant Favor. Sorted by copper equivalent; unknown last.'},
     {key='repSort',label='Rep',width=46,minWidth=36,grow=52,align='LEFT',defaultAsc=true,hint='Rep: required faction reputation standing, if any.'},
     {key='bisSort',label='Best',width=40,minWidth=34,grow=12,align='RIGHT',defaultAsc=false,hint='Best: strongest within the catalog effect class, not highest profit or character equipment. n/a means no comparison.'},
@@ -1671,7 +1671,23 @@ local function measureCell(key,value,header,prefOnly)
         end
     end
     if minChanged then tbl._layoutDirty=true end
-    if rawW>0 then column[str]=true end
+    if rawW>0 then
+        local countsRoot=tbl._measuredCounts
+        if not countsRoot then countsRoot={}; tbl._measuredCounts=countsRoot end
+        local countsByCol=countsRoot[cacheName]
+        if not countsByCol or countsByCol._ref~=cache then
+            countsByCol={ _ref=cache }
+            countsRoot[cacheName]=countsByCol
+        end
+        local n=(countsByCol[key] or 0)+1
+        if n>512 then
+            column={}
+            cache[key]=column
+            n=1
+        end
+        countsByCol[key]=n
+        column[str]=true
+    end
 end
 local function measureRowsOnce(dataRows,yieldSlice)
     local visible=shown(view) or (view.measure:GetStringWidth() or 0)>0

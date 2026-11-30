@@ -371,6 +371,12 @@ do
         'UIUX-31: Light-mode opacity slider thumb tints to high-contrast textBlue instead of white-on-white')
     check(opCtrl.thumbRing ~= nil and opCtrl.thumbRing:GetWidth() == 16 and opCtrl.thumbRing:GetHeight() == 16,
         'UIUX-31: Opacity slider thumb includes 16x16 backing ring for crisp separation')
+    local origSVK = _G.issecretvalue
+    local secKey = { __secret = true }
+    _G.issecretvalue = function(v) return v == secKey end
+    check(pcall(function() opCtrl.popover.scripts.OnKeyDown(opCtrl.popover, secKey) end) == true,
+        'Cycle 4: Opacity popover OnKeyDown ignores secret key safely')
+    _G.issecretvalue = origSVK
     ns.Theme = origTheme
     _G.CreateFrame = origCF
 end
@@ -402,6 +408,16 @@ do
         and lastPts[1] == 'TOPLEFT' and lastPts[2] == UIParent and lastPts[3] == 'BOTTOMLEFT'
         and lastPts[4] == 8 and lastPts[5] == (520 + 8),
         'UIUX-45: PlaceBeside clamps left-preferring modal to x=8 and bottom-safe top when anchor is low')
+
+    -- Cycle 4 Hardening: secret frame/fallbackPoint in PlaceBeside and secret key in Opacity OnKeyDown
+    local origSVW, origSTW = _G.issecretvalue, _G.issecrettable
+    local secW = setmetatable({}, { __index = function() error('secret window indexed') end })
+    _G.issecretvalue = function(v) return v == secW end
+    _G.issecrettable = function(v) return v == secW end
+    check(ns.Window.PlaceBeside(secW, wideAnchor) == false, 'Cycle 4: PlaceBeside rejects secret target frame')
+    check(ns.Window.PlaceBeside(modal, secW, secW, 0 / 0, math.huge) == false and lastPts[1] == 'CENTER',
+        'Cycle 4: PlaceBeside falls back cleanly to CENTER on secret anchor/fallbackPoint and NaN/Inf offsets')
+    _G.issecretvalue, _G.issecrettable = origSVW, origSTW
     UIParent.width = 1920; UIParent.height = 1080
 end
 print('WP5 window: '..F.count..' assertions, 0 failures')

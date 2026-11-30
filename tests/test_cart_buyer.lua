@@ -9051,6 +9051,35 @@ end)()
 		check(AS.sellBagEmptyFs ~= nil and AS.sellBagEmptyFs:IsShown() == true,
 			"UIUX-27: Empty sell bag grid shows 'No auctionable items in bags' hint")
 
+		-- Cycle 4: Hot-path Render() GC check, secret cursor guard, and OnAuctionHouseClosed history wipe
+		AS.SetSubTab("prices")
+		AS.Render()
+		collectgarbage("collect")
+		local memBefore = collectgarbage("count")
+		for _ = 1, 50 do
+			AS.Render()
+		end
+		local memTransient = collectgarbage("count") - memBefore
+		collectgarbage("collect")
+		local memRetained = collectgarbage("count") - memBefore
+		check(memRetained < 8,
+			string.format("Cycle 4: 50x AHSellTab.Render() retained heap delta < 8KB (retained=%.2fKB, transient=%.2fKB)", memRetained, memTransient))
+
+		local origIsSecTbl = _G.issecrettable
+		local origCCursor = _G.C_Cursor
+		local secLoc = { bagID = 0, slotIndex = 1 }
+		_G.issecrettable = function(v) return v == secLoc end
+		_G.C_Cursor = { GetCursorItem = function() return secLoc end }
+		local okSecDrop, errSecDrop = pcall(AS.HandleBagDrop)
+		check(okSecDrop, "Cycle 4: AHSellTab.HandleBagDrop survives secret cursor table (" .. tostring(errSecDrop) .. ")")
+		_G.issecrettable = origIsSecTbl
+		_G.C_Cursor = origCCursor
+
+		AS.OnAuctionHouseClosed()
+		AS.SetSubTab("history")
+		local okPostClose, errPostClose = pcall(AS.Render)
+		check(okPostClose, "Cycle 4: AHSellTab.Render() cleanly rebuilds history after OnAuctionHouseClosed (" .. tostring(errPostClose) .. ")")
+
 		ns.MarketScan.GetItemTrend7d = origTrend7
 		ns.MarketScan.GetItemTrend24h = origTrend24
 		if of then of.ScanSellableBags = origScanBags end
