@@ -1598,6 +1598,441 @@ end
 	_G.issecrettable = prevSecT
 end)()
 
+---------------------------------------------------------------------------------------------------
+-- 26. Lazy HIST24 & HIST7D Ingestion, META Counts, Exact Timestamp Lookup & Cache Clearing
+---------------------------------------------------------------------------------------------------
+;(function()
+	local econKey = "Normal-Horde"
+	local savedNow = nowTs
+	local savedRaw = ns.snapshotRaw
+	local savedParsed = ns.snapshotParsed
+	local savedHeatmap = ns.snapshotHeatmapCache
+	ns.snapshotRaw = {}
+	ns.snapshotParsed = {}
+	ns.snapshotHeatmapCache = {}
+	db.economy = "auto"
+	db.priceSource = "auto"
+	db.ahPrices = { [econKey] = {} }
+	db.ahSnapshots = { [econKey] = {} }
+	db.ahDaily = { [econKey] = {} }
+	db.ahHistory = { [econKey] = {} }
+
+	local refTs = 1795362300 -- 2026-11-22 15:45:00 UTC
+	nowTs = refTs
+	local curHour = math.floor(refTs / 3600)
+	local startHour = curHour - 23
+	local curDay = math.floor(refTs / 86400)
+	local startDay = curDay - 6
+	local hugeHistPrice = 1073741824 + 55555
+
+	local h24Slots = {}
+	for i = 0, 23 do h24Slots[i + 1] = "" end
+	h24Slots[1] = encB32(80000)          -- startHour (curHour - 23)
+	h24Slots[6] = encB32(85000)          -- startHour + 5
+	h24Slots[24] = encB32(110000)        -- curHour
+	local h24Item2 = {}
+	for i = 0, 23 do h24Item2[i + 1] = "" end
+	h24Item2[10] = encB32(hugeHistPrice) -- startHour + 9
+
+	local h7dSlots = {}
+	for i = 0, 6 do h7dSlots[i + 1] = "" end
+	h7dSlots[1] = encB32(60000)          -- startDay (curDay - 6)
+	h7dSlots[4] = encB32(75000)          -- startDay + 3
+	h7dSlots[7] = encB32(110000)         -- curDay
+	local h7dItem2 = {}
+	for i = 0, 6 do h7dItem2[i + 1] = "" end
+	h7dItem2[2] = encB32(hugeHistPrice)  -- startDay + 1
+
+	local epochBefore = ns.priceCacheEpoch
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS(
+		"META",
+		econKey,
+		string.format(
+			[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=2,heatmapCount=0,hist24Count=2,hist7dCount=2}]],
+			refTs
+		)
+	)
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS(
+		"LATEST",
+		econKey,
+		table.concat({
+			"13468:" .. table.concat({ encB32(250000), encB32(250000), encB32(250000), encB32(20), encB32(5), "0" }, ","),
+			"95001:" .. table.concat({ encB32(99999), encB32(99999), encB32(99999), encB32(10), encB32(2), "0" }, ","),
+		}, ";")
+	)
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS(
+		"HIST24",
+		econKey,
+		table.concat({
+			"13468:" .. encB32(startHour) .. "," .. table.concat(h24Slots, ","),
+			"95001:" .. encB32(startHour) .. "," .. table.concat(h24Item2, ","),
+		}, ";")
+	)
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS(
+		"HIST7D",
+		econKey,
+		table.concat({
+			"13468:" .. encB32(startDay) .. "," .. table.concat(h7dSlots, ","),
+			"95001:" .. encB32(startDay) .. "," .. table.concat(h7dItem2, ","),
+		}, ";")
+	)
+
+	-- Zero startup overhead: batch bumps epoch once; HIST24/HIST7D indexes stay nil until queried
+	check(ns.priceCacheEpoch == epochBefore + 1,
+		"Batch ingest with HIST24+HIST7D must bump priceCacheEpoch once, got delta=" .. tostring(ns.priceCacheEpoch - epochBefore))
+	local raw = ns.snapshotRaw[econKey]
+	check(raw ~= nil and raw.hist24Index == nil and raw.hist24Decoded == nil
+		and raw.hist7dIndex == nil and raw.hist7dDecoded == nil,
+		"HIST24/HIST7D indexes and decoded tables must remain nil until lazily queried")
+
+	local meta = ns.Pricing.GetSnapshotMeta(econKey)
+	check(meta ~= nil and meta.hist24Count == 2 and meta.hist7dCount == 2,
+		"GetSnapshotMeta must expose hist24Count=2 and hist7dCount=2")
+
+	-- Lazy per-item decode for HIST24
+	local d24 = ns.Pricing.GetItemSnapshotHist24(13468, econKey)
+	check(d24 ~= nil and d24.startHour == startHour and d24.updatedAt == refTs,
+		"GetItemSnapshotHist24 returned unexpected metadata")
+	check(d24.prices[startHour] == 80000 and d24.prices[startHour + 5] == 85000
+		and d24.prices[curHour] == 110000 and d24.prices[startHour + 1] == nil,
+		"GetItemSnapshotHist24 decoded prices mismatch")
+	check(raw.hist24Decoded[95001] == nil,
+		"GetItemSnapshotHist24 must lazily decode only the requested item")
+
+	-- Lazy per-item decode for HIST7D + >2^30 price check
+	local d7 = ns.Pricing.GetItemSnapshotHist7d(13468, econKey)
+	check(d7 ~= nil and d7.startDay == startDay and d7.updatedAt == refTs,
+		"GetItemSnapshotHist7d returned unexpected metadata")
+	check(d7.prices[startDay] == 60000 and d7.prices[startDay + 3] == 75000
+		and d7.prices[curDay] == 110000 and d7.prices[startDay + 1] == nil,
+		"GetItemSnapshotHist7d decoded prices mismatch")
+	local d24Huge = ns.Pricing.GetItemSnapshotHist24(95001, econKey)
+	check(d24Huge ~= nil and d24Huge.prices[startHour + 9] == hugeHistPrice,
+		"HIST24 must decode >2^30 Base32 prices accurately")
+
+	-- Exact timestamp lookup via GetItemHistoricalPriceAt (NEVER falls back to LATEST=250000!)
+	local pH, srcH = ns.Pricing.GetItemHistoricalPriceAt(13468, (startHour + 5) * 3600 + 1234, econKey)
+	check(pH == 85000 and srcH == "hist24",
+		"GetItemHistoricalPriceAt must match exact epochHour from hist24, got " .. tostring(pH) .. " / " .. tostring(srcH))
+
+	local pD, srcD = ns.Pricing.GetItemHistoricalPriceAt(13468, (startDay + 3) * 86400 + 40000, econKey)
+	check(pD == 75000 and srcD == "hist7d",
+		"GetItemHistoricalPriceAt must match exact epochDay from hist7d when outside hist24, got " .. tostring(pD) .. " / " .. tostring(srcD))
+
+	local pUnobsDay, srcUnobsDay = ns.Pricing.GetItemHistoricalPriceAt(13468, (startDay + 1) * 86400 + 7200, econKey)
+	check(pUnobsDay == nil and srcUnobsDay == nil,
+		"GetItemHistoricalPriceAt must return nil for unobserved day (NEVER LATEST), got " .. tostring(pUnobsDay))
+
+	local pOld, srcOld = ns.Pricing.GetItemHistoricalPriceAt(13468, (startDay - 4) * 86400, econKey)
+	check(pOld == nil and srcOld == nil,
+		"GetItemHistoricalPriceAt must return nil for >7d past timestamp (NEVER LATEST), got " .. tostring(pOld))
+
+	local nanVal = 0 / 0
+	for _, badTs in ipairs({ nanVal, math.huge, -math.huge, 0, -100, "bad" }) do
+		local okBad, rBad = pcall(ns.Pricing.GetItemHistoricalPriceAt, 13468, badTs, econKey)
+		check(okBad and rBad == nil, "GetItemHistoricalPriceAt must safely reject invalid epochSec")
+	end
+
+	-- 27. MarketScan.GetItemTrend24h & GetItemTrend7d chronological HIST24/HIST7D fill + live wins
+	-- Load DIFFERENT HEAT24 (999999) and HEAT7X24 (888888) values to verify HIST24/HIST7D wins cleanly
+	local bogusH24 = {}
+	for i = 1, 24 do bogusH24[i] = encB32(999999) end
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS(
+		"HEAT24",
+		econKey,
+		"13468:" .. table.concat({ encB32(999999), encB32(999999), encB32(50), encB32(5), encB32(10), "-1", "0", "-1", "0" }, ",")
+			.. "|" .. table.concat(bogusH24, ",")
+	)
+	local bogusH7 = {}
+	for dow0 = 0, 6 do
+		bogusH7[#bogusH7 + 1] = tostring(dow0 * 24 + 12) .. "=" .. table.concat({ encB32(888888), encB32(888888), encB32(50), encB32(4) }, ",")
+	end
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT7X24", econKey, "13468:" .. table.concat(bogusH7, "|"))
+
+	-- Pure snapshot chronological 24h curve: ONLY the 3 HIST24 hours appear (no bogus 999999 HEAT24 fill!)
+	local t24Chron = ns.MarketScan.GetItemTrend24h(13468, econKey, refTs)
+	check(t24Chron ~= nil and t24Chron.source == "snapshot" and t24Chron.hoursCollected == 3,
+		"GetItemTrend24h with HIST24 must use exact chronological hours (3), got "
+			.. tostring(t24Chron and t24Chron.source) .. " / " .. tostring(t24Chron and t24Chron.hoursCollected))
+	check(t24Chron.startPrice24h == 80000 and t24Chron.currentPrice == 110000 and t24Chron.direction == "up",
+		"GetItemTrend24h chronological HIST24 prices mismatch: " .. tostring(t24Chron.startPrice24h) .. " -> " .. tostring(t24Chron.currentPrice))
+	check(t24Chron.points[1].h == startHour and t24Chron.points[1].source == "snapshot"
+		and t24Chron.points[2].h == startHour + 5 and t24Chron.points[2].price == 85000
+		and t24Chron.points[3].h == curHour and t24Chron.points[3].price == 110000,
+		"GetItemTrend24h chronological HIST24 point hours/prices mismatch")
+
+	-- Pure snapshot chronological 7d curve: ONLY the 3 HIST7D days appear (no bogus 888888 HEAT7X24 fill!)
+	local t7Chron = ns.MarketScan.GetItemTrend7d(13468, econKey, refTs)
+	check(t7Chron ~= nil and t7Chron.source == "snapshot" and t7Chron.daysCollected == 3,
+		"GetItemTrend7d with HIST7D must use exact chronological days (3), got "
+			.. tostring(t7Chron and t7Chron.source) .. " / " .. tostring(t7Chron and t7Chron.daysCollected))
+	check(t7Chron.startPrice7d == 60000 and t7Chron.currentPrice == 110000 and t7Chron.direction == "up",
+		"GetItemTrend7d chronological HIST7D prices mismatch: " .. tostring(t7Chron.startPrice7d) .. " -> " .. tostring(t7Chron.currentPrice))
+
+	-- Live ahSnapshots & ahDaily win on overlapping hour/day while HIST24/HIST7D fills missing slots
+	db.ahSnapshots[econKey][13468] = { (startHour + 5) * 3600 + 600, 92000, 7 }
+	local t24LiveWins = ns.MarketScan.GetItemTrend24h(13468, econKey, refTs)
+	check(t24LiveWins ~= nil and t24LiveWins.source == "merged" and t24LiveWins.hoursCollected == 3,
+		"GetItemTrend24h live+HIST24 must return source='merged' with 3 hours")
+	local byH = {}
+	for _, pt in ipairs(t24LiveWins.points) do byH[pt.h] = pt end
+	check(byH[startHour].price == 80000 and byH[startHour + 5].price == 92000 and byH[curHour].price == 110000,
+		"GetItemTrend24h live ahSnapshots must override HIST24 on overlapping hour while keeping snapshot hours")
+
+	db.ahDaily[econKey][13468] = {
+		{ d = curDay, lastP = 123000, obsP = 123000, lastQ = 9, at = refTs - 60 },
+	}
+	local t7LiveWins = ns.MarketScan.GetItemTrend7d(13468, econKey, refTs)
+	check(t7LiveWins ~= nil and t7LiveWins.source == "merged" and t7LiveWins.daysCollected == 3
+		and t7LiveWins.startPrice7d == 60000 and t7LiveWins.currentPrice == 123000,
+		"GetItemTrend7d live ahDaily must override HIST7D on today while keeping chronological HIST7D days")
+
+	-- META re-ingest and CLEARED invalidate HIST24/HIST7D caches cleanly
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS(
+		"META",
+		econKey,
+		string.format([[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=0,hist24Count=0,hist7dCount=0}]], refTs + 60)
+	)
+	check(ns.Pricing.GetItemSnapshotHist24(13468, econKey) == nil
+		and ns.Pricing.GetItemSnapshotHist7d(13468, econKey) == nil
+		and ns.Pricing.GetItemHistoricalPriceAt(13468, (startHour + 5) * 3600, econKey) == nil,
+		"Fresh META re-ingest must clear HIST24/HIST7D caches")
+
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HIST24", econKey, "13468:" .. encB32(startHour) .. "," .. table.concat(h24Slots, ","))
+	check(ns.Pricing.GetItemSnapshotHist24(13468, econKey) ~= nil, "HIST24 reloads cleanly after META")
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("CLEARED", "_global", "1")
+	check(ns.Pricing.GetItemSnapshotHist24(13468, econKey) == nil
+		and ns.Pricing.GetItemSnapshotHist7d(13468, econKey) == nil,
+		"CLEARED must wipe all HIST24/HIST7D data and caches")
+
+	db.ahSnapshots = {}
+	db.ahDaily = {}
+	db.ahHistory = {}
+	ns.snapshotRaw = savedRaw
+	ns.snapshotParsed = savedParsed
+	ns.snapshotHeatmapCache = savedHeatmap
+	nowTs = savedNow
+	ns.InvalidatePriceCache()
+end)()
+
+---------------------------------------------------------------------------------------------------
+-- 28. Shared Scoped Quick Refresh Engine (StartScopedQuickRefresh / CancelQuickRefresh / GetQuickRefreshState)
+---------------------------------------------------------------------------------------------------
+;(function()
+	local savedAHFrame = _G.AuctionHouseFrame
+	local savedCAH = _G.C_AuctionHouse
+	local savedGetTime = _G.GetTime
+	local savedTimerAfter = C_Timer and C_Timer.After
+	local savedTimerNew = C_Timer and C_Timer.NewTimer
+	local econKey = "Normal-Horde"
+	db.ahPrices = db.ahPrices or {}
+	db.ahPrices[econKey] = {}
+	db.ahLots = db.ahLots or {}
+	db.ahLots[econKey] = {}
+
+	local fakeMono = 5000
+	_G.GetTime = function() return fakeMono end
+	local pendingTimers = {}
+	C_Timer.After = function(_, fn) pendingTimers[#pendingTimers + 1] = fn end
+	C_Timer.NewTimer = function(_, fn)
+		local t = { cancelled = false, fn = fn }
+		function t:Cancel() self.cancelled = true end
+		return t
+	end
+
+	local ahShown = false
+	_G.AuctionHouseFrame = { IsShown = function() return ahShown end }
+
+	local sentQueries = {}
+	local requestedMore = 0
+	local mockCommResults = {
+		[13468] = { { unitPrice = 84500, quantity = 12, numOwnerItems = 0, timeLeftSeconds = 43200 } },
+		[14047] = { { unitPrice = 520, quantity = 40, numOwnerItems = 0, timeLeftSeconds = 43200 } },
+	}
+	local vendorKeepID, vendorSkipID
+	for vid in pairs(ns.VENDOR_REAGENTS or {}) do
+		if not vendorKeepID then vendorKeepID = vid
+		elseif not vendorSkipID then vendorSkipID = vid; break end
+	end
+	if vendorKeepID then
+		mockCommResults[vendorKeepID] = { { unitPrice = 150, quantity = 5, numOwnerItems = 0, timeLeftSeconds = 43200 } }
+	end
+
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return true end,
+		MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
+		GetItemKeyInfo = function(key) return { itemID = key.itemID, itemName = "Item " .. tostring(key.itemID), isCommodity = true } end,
+		HasSearchResults = function() return false end,
+		SendBrowseQuery = function() end,
+		SendSearchQuery = function(key)
+			sentQueries[#sentQueries + 1] = key.itemID
+		end,
+		GetNumCommoditySearchResults = function(id)
+			local rows = mockCommResults[id]
+			return rows and #rows or 0
+		end,
+		GetCommoditySearchResultInfo = function(id, idx)
+			local rows = mockCommResults[id]
+			return rows and rows[idx] or nil
+		end,
+		-- Intentionally return false to verify 1-page Quick Refresh NEVER calls RequestMore!
+		HasFullCommoditySearchResults = function() return false end,
+		RequestMoreCommoditySearchResults = function() requestedMore = requestedMore + 1 end,
+	}
+
+	-- 28a. Closed AH returns false, "ah_closed"
+	local okClosed, errClosed = ns.MarketScan.StartScopedQuickRefresh({ 13468 }, { scopeKey = "deep", label = "Deep Analysis" })
+	check(okClosed == false and errClosed == "ah_closed",
+		"StartScopedQuickRefresh with AH closed must return false, 'ah_closed', got " .. tostring(okClosed) .. " / " .. tostring(errClosed))
+	check(ns.MarketScan.GetQuickRefreshState("deep") == nil, "GetQuickRefreshState must be nil when inactive")
+
+	-- 28b. Open AH: preempts full browse, deduplicates, skips pure vendor reagent unless keepVendorTargets
+	ahShown = true
+	ns.app.refreshAllMarketValues()
+	check(ns.MarketScan.GetState().active == true, "Expected full browse active before Quick Refresh preemption")
+
+	local progressEvents = {}
+	local completedSummary = nil
+	local stateDuringComplete = "unset"
+	local inputList = { 13468, 13468, -5, 0, 14047 }
+	if vendorSkipID then inputList[#inputList + 1] = vendorSkipID end
+	local keepMap = nil
+	if vendorKeepID then
+		inputList[#inputList + 1] = vendorKeepID
+		keepMap = { [vendorKeepID] = true }
+	end
+	local expectedTotal = vendorKeepID and 3 or 2
+
+	local okStart, startedCount = ns.MarketScan.StartScopedQuickRefresh(inputList, {
+		scopeKey = "deep",
+		label = "Deep Analysis",
+		keepVendorTargets = keepMap,
+		onProgress = function(st) progressEvents[#progressEvents + 1] = st end,
+		onComplete = function(summary)
+			completedSummary = summary
+			stateDuringComplete = ns.MarketScan.GetQuickRefreshState("deep")
+		end,
+	})
+	check(okStart == true and startedCount == expectedTotal,
+		"StartScopedQuickRefresh must deduplicate & filter vendor reagents, expected " .. expectedTotal .. ", got " .. tostring(startedCount))
+	check(ns.MarketScan.GetState().active == false,
+		"StartScopedQuickRefresh must preempt active full browse scan")
+
+	local st0 = ns.MarketScan.GetQuickRefreshState("deep")
+	check(st0 ~= nil and st0.active == true and st0.scopeKey == "deep"
+		and st0.done == 0 and st0.total == expectedTotal and st0.label == "Deep Analysis",
+		"GetQuickRefreshState initial snapshot mismatch")
+	check(#sentQueries == 1 and sentQueries[1] == 13468,
+		"First queued Quick Refresh item must dispatch immediately")
+
+	-- Complete all queued items one by one
+	for step = 1, expectedTotal do
+		local curID = sentQueries[step]
+		ns.MarketScan.HandleEvent("COMMODITY_SEARCH_RESULTS_RECEIVED", curID)
+		fakeMono = fakeMono + 1
+		while #pendingTimers > 0 do
+			local fn = table.remove(pendingTimers, 1)
+			fn()
+		end
+	end
+
+	check(requestedMore == 0, "Quick Refresh must stay strictly 1-page (RequestMore calls=" .. tostring(requestedMore) .. ")")
+	check(completedSummary ~= nil and completedSummary.scopeKey == "deep"
+		and completedSummary.done == expectedTotal and completedSummary.total == expectedTotal
+		and completedSummary.updated == expectedTotal and completedSummary.failed == 0
+		and completedSummary.cancelled == false,
+		"Quick Refresh onComplete summary mismatch")
+	check(stateDuringComplete == nil and ns.MarketScan.GetQuickRefreshState("deep") == nil,
+		"GetQuickRefreshState must be nil before onComplete fires and after completion")
+	check(db.ahPrices[econKey][13468] and db.ahPrices[econKey][13468].price == 84500
+		and db.ahPrices[econKey][14047] and db.ahPrices[econKey][14047].price == 520,
+		"Quick Refresh must persist live AH prices for refreshed items")
+	if vendorSkipID then
+		check(db.ahPrices[econKey][vendorSkipID] == nil, "Skipped pure vendor reagent must not be scanned")
+	end
+	if vendorKeepID then
+		check(db.ahPrices[econKey][vendorKeepID] and db.ahPrices[econKey][vendorKeepID].price == 150,
+			"Vendor reagent in keepVendorTargets must be scanned")
+	end
+
+	-- 28c. Re-invoking same scopeKey toggles cancel cleanly and returns true, "cancelled"
+	fakeMono = fakeMono + 5
+	local okQL, cntQL = ns.MarketScan.StartScopedQuickRefresh({ 13468, 14047 }, { scopeKey = "quicklook", label = "Quick Look" })
+	check(okQL == true and cntQL == 2 and ns.MarketScan.GetQuickRefreshState("quicklook") ~= nil,
+		"Second scope 'quicklook' must start cleanly")
+	local okToggle, reasonToggle = ns.MarketScan.StartScopedQuickRefresh({ 13468, 14047 }, { scopeKey = "quicklook", label = "Quick Look" })
+	check(okToggle == true and reasonToggle == "cancelled" and ns.MarketScan.GetQuickRefreshState("quicklook") == nil,
+		"Calling StartScopedQuickRefresh on an active scopeKey must cancel and return true, 'cancelled'")
+
+	-- 28d. AUCTION_HOUSE_CLOSED cancels any remaining active quick refresh scope cleanly
+	fakeMono = fakeMono + 5
+	local okWL = ns.MarketScan.StartScopedQuickRefresh({ 13468, 14047 }, { scopeKey = "watchlist", label = "Watchlist" })
+	check(okWL == true and ns.MarketScan.GetQuickRefreshState("watchlist") ~= nil, "Watchlist scope active before AH close")
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_CLOSED")
+	check(ns.MarketScan.GetQuickRefreshState("watchlist") == nil, "AUCTION_HOUSE_CLOSED must cancel active quick refresh scope")
+
+	-- 28e. Secret-value / secret-table hardening on AuctionHouseFrame & C_AuctionHouse.MakeItemKey
+	local prevSecV, prevSecT = _G.issecretvalue, _G.issecrettable
+	local secretVal = {}
+	local secretTbl = setmetatable({}, {
+		__index = function() error("secret tbl index") end,
+		__call = function() error("secret fn call") end,
+	})
+	_G.issecretvalue = function(v) return v == secretVal or v == secretTbl end
+	_G.issecrettable = function(v) return v == secretTbl end
+
+	-- Secret AuctionHouseFrame table must return false, "ah_closed" without throwing
+	local savedMockAH = _G.AuctionHouseFrame
+	_G.AuctionHouseFrame = secretTbl
+	local okSecAH, resSecAH, errSecAH = pcall(ns.MarketScan.StartScopedQuickRefresh, { 13468 }, { scopeKey = "sec_ah" })
+	check(okSecAH and resSecAH == false and errSecAH == "ah_closed",
+		"Secret AuctionHouseFrame must safely return false, 'ah_closed'")
+
+	-- Secret IsShown() return value must be rejected as closed (not truthy)
+	_G.AuctionHouseFrame = { IsShown = function() return secretVal end }
+	local okSecSh, resSecSh, errSecSh = pcall(ns.MarketScan.StartScopedQuickRefresh, { 13468 }, { scopeKey = "sec_sh" })
+	check(okSecSh and resSecSh == false and errSecSh == "ah_closed",
+		"Secret IsShown() return value must safely return false, 'ah_closed'")
+	_G.AuctionHouseFrame = savedMockAH
+
+	-- Secret C_AuctionHouse.MakeItemKey value or secret key return must fall back to clean base key without throwing
+	local savedMakeKey = _G.C_AuctionHouse.MakeItemKey
+	_G.C_AuctionHouse.MakeItemKey = secretTbl
+	fakeMono = fakeMono + 5
+	local okSecMK, resSecMK, cntSecMK = pcall(ns.MarketScan.StartScopedQuickRefresh, { 13468 }, { scopeKey = "sec_mk1" })
+	check(okSecMK and resSecMK == true and cntSecMK == 1,
+		"Secret C_AuctionHouse.MakeItemKey field must fall back cleanly without throwing")
+	local secJob1 = ns.MarketScan.GetBagStatus()
+	check(secJob1 ~= nil and secJob1.itemKey ~= secretTbl and secJob1.itemKey.itemID == 13468,
+		"Fallback base itemKey must be queued when MakeItemKey is secret")
+	ns.MarketScan.CancelQuickRefresh("sec_mk1")
+
+	_G.C_AuctionHouse.MakeItemKey = function() return secretTbl end
+	fakeMono = fakeMono + 5
+	local okSecMK2, resSecMK2, cntSecMK2 = pcall(ns.MarketScan.StartScopedQuickRefresh, { 13468 }, { scopeKey = "sec_mk2" })
+	check(okSecMK2 and resSecMK2 == true and cntSecMK2 == 1,
+		"MakeItemKey returning secret table must fall back cleanly without queuing secret key")
+	local secJob2 = ns.MarketScan.GetBagStatus()
+	check(secJob2 ~= nil and secJob2.itemKey ~= secretTbl and secJob2.itemKey.itemID == 13468,
+		"Secret key returned by MakeItemKey must NEVER be queued on bagScan.job")
+	ns.MarketScan.CancelQuickRefresh("sec_mk2")
+
+	_G.C_AuctionHouse.MakeItemKey = savedMakeKey
+	_G.issecretvalue = prevSecV
+	_G.issecrettable = prevSecT
+
+	-- Restore mocks cleanly
+	_G.AuctionHouseFrame = savedAHFrame
+	_G.C_AuctionHouse = savedCAH
+	_G.GetTime = savedGetTime
+	if C_Timer then
+		C_Timer.After = savedTimerAfter
+		C_Timer.NewTimer = savedTimerNew
+	end
+	db.ahPrices[econKey] = {}
+	db.ahLots[econKey] = {}
+end)()
+
 -- Restore globals/state
 _G.TSM_API = origTSM
 _G.Auctionator = origAuctionator

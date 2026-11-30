@@ -1485,22 +1485,26 @@ do
 	app.sendShoppingRowsToBuyer = origSend
 	check(sentRows ~= nil and sentLabel == "Shopping List", "Clicking topSendAuctionatorBtn forwards Shopping List to active AH buyer")
 
-	-- Orange minimize button collapses window cleanly to 72px top row while preserving 730px height
+	-- Orange minimize button collapses window cleanly to compact UI_MinimizedBar (760x44 Strip / 450x46 Pill) while preserving 730px height
 	MerchantMasterDB.window = MerchantMasterDB.window or {}
 	MerchantMasterDB.window.height = 730
+	MerchantMasterDB.minimizedStyle = "strip"
 	app.setMinimized(false)
 	local orangeBtn = ui.trafficLights and ui.trafficLights.minBtn
 	check(orangeBtn ~= nil, "Orange traffic-light minimize button exposed")
 	orangeBtn:Click("LeftButton")
-	check(app._minimized == true and math.floor((app.panel:GetHeight() or 0) + 0.5) == 72,
-		"Clicking orange minimize button collapses panel height to 72px, got " .. tostring(app.panel:GetHeight()))
-	check(not ui.mainArea:IsShown() and not ui.walletCard:IsShown() and not ui.searchWrap:IsShown(),
-		"Minimized mode hides mainArea, walletCard, and searchWrap")
+	check(app._minimized == true and math.floor((app.panel:GetWidth() or 0) + 0.5) == 760
+		and math.floor((app.panel:GetHeight() or 0) + 0.5) == 44,
+		"Clicking orange minimize button collapses panel to 760x44 Strip HUD, got " .. tostring(app.panel:GetWidth()) .. "x" .. tostring(app.panel:GetHeight()))
+	check(not ui.mainArea:IsShown() and not ui.walletCard:IsShown() and not ui.searchWrap:IsShown()
+		and not ui.sidebar:IsShown() and not ui.rightPane:IsShown() and not ui.toolbar:IsShown(),
+		"Minimized mode hides full-window sidebar, rightPane, toolbar, mainArea, walletCard, and searchWrap")
 	for _, nb in ipairs(ui.navOrder or {}) do
 		check(not nb:IsShown(), "Minimized mode hides sidebar nav item")
 	end
-	check(ui.toolbar:IsShown() and ui.topCartBtn:IsShown() and ui.topTaskListBtn:IsShown() and ui.topSendAuctionatorBtn:IsShown() and ui.topDisenchantBtn:IsShown() and not ui.appearanceSwitch.frame:IsShown(),
-		"Minimized mode keeps toolbar, topCartBtn, topTaskListBtn, topSendAuctionatorBtn, and topDisenchantBtn visible while hiding appearanceSwitch")
+	local minBarFrame = ns.MinimizedBar and ns.MinimizedBar.GetFrame and ns.MinimizedBar.GetFrame()
+	check(minBarFrame ~= nil and minBarFrame:IsShown() and not ui.appearanceSwitch.frame:IsShown(),
+		"Minimized mode shows compact UI_MinimizedBar and hides appearanceSwitch")
 	check(MerchantMasterDB.window.height == 730,
 		"Minimized mode preserves saved 730px full height, got " .. tostring(MerchantMasterDB.window.height))
 

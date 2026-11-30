@@ -9138,6 +9138,17 @@ end)()
 		DH.Hide()
 		ns.Theme.SetMode(origMode, true)
 	end
+
+	-- 29d. Shopping Cart Header Scoped Quick Refresh (icon-only 26x26 button + recursive collector)
+	do
+		local sp = app.ui and app.ui.shopPanel
+		check(sp ~= nil and sp.quickRefreshBtn ~= nil, "Cart header exposes icon-only quickRefreshBtn")
+		check(sp.quickRefreshBtn:GetWidth() == 26 and sp.quickRefreshBtn:GetHeight() == 26
+			and (sp.quickRefreshBtn:GetText() or "") == "",
+			"Cart quickRefreshBtn is 26x26 icon-only with no text label")
+		check(type(app.collectCartQuickRefreshItems) == "function" and type(app.refreshCartQuickPrices) == "function",
+			"Cart quick refresh collector & runner exposed on app")
+	end
 end)()
 
 print("PASS: test_cart_buyer (" .. n .. " assertions)")

@@ -903,6 +903,201 @@ function W.GetCount()
 	return n
 end
 
+function W.CollectQuickRefreshItems()
+	local ids, seen = {}, {}
+	local entries = W.GetEntries()
+	if #entries == 0 then return ids end
+	local vendorTbl = ns.VENDOR_REAGENTS
+	local function addID(rawID)
+		local id = posInt(rawID)
+		if not id or seen[id] then return end
+		if vendorTbl and vendorTbl[id] ~= nil then return end
+		seen[id] = true
+		ids[#ids + 1] = id
+	end
+
+	local rIdx = H.ensureRecipeIndex()
+	local visitedRecs = {}
+	local function walkRecipe(recObj, depth)
+		if type(recObj) ~= "table" or visitedRecs[recObj] then return end
+		visitedRecs[recObj] = true
+		addID(recObj.outputItemID)
+		local rList = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(recObj)) or recObj.reagents
+		for _, rg in ipairs(rList or {}) do
+			if type(rg) == "table" and not rg.isVendor then
+				local rid = posInt(rg.itemID or rg.id or rg[1])
+				if rid then
+					addID(rid)
+					if depth < 4 and rIdx and rIdx.byOutput and rIdx.byOutput[rid] then
+						walkRecipe(rIdx.byOutput[rid], depth + 1)
+					end
+				end
+			end
+		end
+	end
+
+	for _, entry in ipairs(entries) do
+		if type(entry) == "table" then
+			if entry.kind == "recipe" then
+				addID(entry.itemID)
+				local rec = (entry.spellID and rIdx and rIdx.bySpell and rIdx.bySpell[posInt(entry.spellID)])
+					or (entry.itemID and rIdx and rIdx.byOutput and rIdx.byOutput[posInt(entry.itemID)])
+				if rec then
+					walkRecipe(rec, 0)
+				end
+			else
+				addID(entry.itemID)
+			end
+		end
+	end
+	return ids
+end
+
+function H.isQuickRefreshAHOpen()
+	if _G.C_AuctionHouse ~= nil and not readable(_G.C_AuctionHouse) then return false end
+	local ah = _G.AuctionHouseFrame
+	if ah ~= nil then
+		if not readable(ah) then return false end
+		if (type(ah) == "table" or type(ah) == "userdata") and type(ah.IsShown) == "function" then
+			local ok, vis = pcall(ah.IsShown, ah)
+			if not ok or not readable(vis) then return false end
+			if vis == true then return true end
+		end
+	end
+	local af = _G.AuctionFrame
+	if af ~= nil then
+		if not readable(af) then return false end
+		if (type(af) == "table" or type(af) == "userdata") and type(af.IsShown) == "function" then
+			local ok, vis = pcall(af.IsShown, af)
+			if not ok or not readable(vis) then return false end
+			if vis == true then return true end
+		end
+	end
+	local fn = (S.host and type(S.host.atAH) == "function" and S.host.atAH)
+		or (ns.app and type(ns.app.atAH) == "function" and ns.app.atAH)
+	if fn then
+		local ok, res = pcall(fn)
+		return ok and readable(res) and res == true
+	end
+	return false
+end
+
+function H.syncQuickRefreshBtn()
+	local v = S.view
+	local btn = v and v.quickRefreshBtn
+	if not btn then return nil, false, 0 end
+	local ms = ns.MarketScan
+	local st = (ms and type(ms.GetQuickRefreshState) == "function") and ms.GetQuickRefreshState("watchlist") or nil
+	local scanning = (type(st) == "table" and st.active == true)
+	local ahOpen = H.isQuickRefreshAHOpen()
+	local ids = W.CollectQuickRefreshItems()
+	local count = #ids
+	local pal = getThemePalette()
+	local ic = btn._mmIcon
+	btn._qrAHOpen = ahOpen
+	btn._qrItemCount = count
+	if scanning then
+		btn._qrState = "scanning"
+		if btn.SetAlpha then btn:SetAlpha(1.0) end
+		if btn.SetActive then btn:SetActive(true) end
+		if ic and ic.SetDesaturated then ic:SetDesaturated(false) end
+		if ic and ic.SetVertexColor then
+			local ac = (pal and (pal.accentBlue or pal.gold)) or C.FALLBACK.blue
+			ic:SetVertexColor(ac[1], ac[2], ac[3], 1.0)
+		end
+	elseif ahOpen and count > 0 then
+		btn._qrState = "ready"
+		if btn.SetAlpha then btn:SetAlpha(1.0) end
+		if btn.SetActive then btn:SetActive(false) end
+		if ic and ic.SetDesaturated then ic:SetDesaturated(false) end
+		if ic and ic.SetVertexColor then
+			local tc = (pal and pal.text) or C.FALLBACK.text
+			ic:SetVertexColor(tc[1], tc[2], tc[3], tc[4] or 1.0)
+		end
+	else
+		btn._qrState = ahOpen and "empty" or "ah_closed"
+		if btn.SetAlpha then btn:SetAlpha(0.55) end
+		if btn.SetActive then btn:SetActive(false) end
+		if ic and ic.SetDesaturated then ic:SetDesaturated(true) end
+		if ic and ic.SetVertexColor then
+			local mc = (pal and pal.textMuted) or C.FALLBACK.muted
+			ic:SetVertexColor(mc[1], mc[2], mc[3], 0.55)
+		end
+	end
+	return st, ahOpen, count
+end
+
+function H.showQuickRefreshTooltip(self)
+	if not GameTooltip or not self then return end
+	local st, ahOpen, count = H.syncQuickRefreshBtn()
+	local unitWord = (count == 1) and "item" or "items"
+	GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+	if type(st) == "table" and st.active then
+		local done = tonumber(st.done) or 0
+		local total = tonumber(st.total) or count
+		GameTooltip:AddLine("Quick Refresh (Watchlist)", 1, 0.85, 0.25)
+		GameTooltip:AddLine(string.format("Scanning %d/%d... (click to cancel)", done, total), 1, 1, 1, true)
+	elseif not ahOpen then
+		GameTooltip:AddLine(string.format("Quick Refresh (%d %s)", count, unitWord), 1, 0.85, 0.25)
+		GameTooltip:AddLine("Open the Auction House to scan these items.", 0.80, 0.80, 0.84, true)
+	elseif count <= 0 then
+		GameTooltip:AddLine("Quick Refresh (0 items)", 1, 0.85, 0.25)
+		GameTooltip:AddLine("Add recipes or items to your Watchlist to scan them.", 0.80, 0.80, 0.84, true)
+	else
+		GameTooltip:AddLine(string.format("Quick Refresh (%d %s)", count, unitWord), 1, 0.85, 0.25)
+		GameTooltip:AddLine(string.format("Scans live AH prices for all Watchlist favorites and reagents (%d %s).", count, unitWord), 1, 1, 1, true)
+	end
+	H.liftAndShowTooltip()
+end
+
+function H.onQuickRefreshClick(self)
+	local ms = ns.MarketScan
+	local st = (ms and type(ms.GetQuickRefreshState) == "function") and ms.GetQuickRefreshState("watchlist") or nil
+	if type(st) == "table" and st.active then
+		if ms and type(ms.CancelQuickRefresh) == "function" then
+			ms.CancelQuickRefresh("watchlist")
+		elseif ms and type(ms.StartScopedQuickRefresh) == "function" then
+			ms.StartScopedQuickRefresh({}, { scopeKey = "watchlist" })
+		end
+		H.syncQuickRefreshBtn()
+		if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+			H.showQuickRefreshTooltip(self)
+		end
+		return
+	end
+	if not H.isQuickRefreshAHOpen() then
+		H.syncQuickRefreshBtn()
+		if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+			H.showQuickRefreshTooltip(self)
+		end
+		return
+	end
+	local ids = W.CollectQuickRefreshItems()
+	if #ids > 0 and ms and type(ms.StartScopedQuickRefresh) == "function" then
+		ms.StartScopedQuickRefresh(ids, {
+			scopeKey = "watchlist",
+			label = "Watchlist",
+			onProgress = function()
+				H.syncQuickRefreshBtn()
+				if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+					H.showQuickRefreshTooltip(self)
+				end
+			end,
+			onComplete = function()
+				H.syncQuickRefreshBtn()
+				if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+					H.showQuickRefreshTooltip(self)
+				end
+				if W.Refresh then W.Refresh() end
+			end,
+		})
+	end
+	H.syncQuickRefreshBtn()
+	if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+		H.showQuickRefreshTooltip(self)
+	end
+end
+
 function W.GetVersion()
 	return S.version
 end
@@ -3137,6 +3332,8 @@ function H.updateShiftHeader()
 		end
 		if S.shiftActive and v.shiftBadge then
 			v.summary:SetPoint("RIGHT", v.shiftBadge, "LEFT", -8, 0)
+		elseif v.quickRefreshBtn then
+			v.summary:SetPoint("RIGHT", v.quickRefreshBtn, "LEFT", -8, 0)
 		elseif v.filtersButton then
 			v.summary:SetPoint("RIGHT", v.filtersButton, "LEFT", -8, 0)
 		elseif v.resetButton then
@@ -3147,7 +3344,7 @@ function H.updateShiftHeader()
 			vw = S.host.parent:GetWidth() or vw
 		end
 		if vw >= 400 and v.summary.SetShown then
-			v.summary:SetShown((vw - 324 - (286 + (S.shiftActive and 110 or 0))) >= 64)
+			v.summary:SetShown((vw - 324 - (318 + (S.shiftActive and 110 or 0))) >= 64)
 		end
 	end
 end
@@ -3174,6 +3371,7 @@ function H.applyTheme()
 	H.styleHeaders()
 	H.themeColumnSettingsPopover()
 	H.syncHoverTints()
+	H.syncQuickRefreshBtn()
 	W.RepaintVisible()
 	if S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame then
 		S.tbl.scrollBox:ForEachFrame(H.paintRowSep)
@@ -3285,6 +3483,17 @@ function H.buildHeader(v, T)
 	attachHeaderTooltip(v.filtersButton, "Watchlist Filters", "Filter watched entries by type, learned status, and market demand.", "ANCHOR_BOTTOMLEFT")
 	H.attachTactileMicroUX(v.filtersButton, { addHover = true, hoverAlpha = 0.08, skipPress = true })
 
+	v.quickRefreshBtn = T and T.CreatePlateButton and T.CreatePlateButton(bar, "", 26, 26, {
+		variant = "secondary", pill = true, border = true,
+		icon = (T and T.ASSETS and T.ASSETS.icon_refresh) or "refresh", iconSize = 13,
+	}) or CreateFrame("Button", nil, bar)
+	v.quickRefreshBtn:SetSize(26, 26)
+	v.quickRefreshBtn:SetPoint("RIGHT", v.filtersButton, "LEFT", -6, 0)
+	v.quickRefreshBtn:SetScript("OnClick", function(self) H.onQuickRefreshClick(self) end)
+	v.quickRefreshBtn:SetScript("OnEnter", function(self) H.showQuickRefreshTooltip(self) end)
+	v.quickRefreshBtn:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+	H.attachTactileMicroUX(v.quickRefreshBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
+
 	local badgePill = (type(T) == "table" and type(T.CreateBadgePill) == "function")
 		and T.CreateBadgePill(bar, "Quick-Add Mode", "blue", { height = 22, fontSize = 11, padX = 12 })
 		or nil
@@ -3301,7 +3510,7 @@ function H.buildHeader(v, T)
 	elseif badgePill.label and badgePill.label.SetJustifyV then
 		badgePill.label:SetJustifyV("MIDDLE")
 	end
-	shiftBadge:SetPoint("RIGHT", v.filtersButton, "LEFT", -8, 0)
+	shiftBadge:SetPoint("RIGHT", v.quickRefreshBtn, "LEFT", -8, 0)
 	shiftBadge:EnableMouse(true)
 	attachHeaderTooltip(shiftBadge, "Quick-Add Mode", "Hold Shift and left-click a row to add +1 to Shopping List, or right-click to remove -1.", "ANCHOR_BOTTOM")
 	shiftBadge:Hide()
@@ -3526,7 +3735,7 @@ function W.Layout(width, _, deferScrollRefresh)
 	if w <= 0 then return end
 	if w >= 400 and v.summary and v.summary.SetShown then
 		local leftUsed = 324
-		local rightUsed = 286 + (S.shiftActive and 110 or 0)
+		local rightUsed = 318 + (S.shiftActive and 110 or 0)
 		v.summary:SetShown((w - leftUsed - rightUsed) >= 64)
 	end
 	if ns.Window and ns.Window.LayoutTable then
@@ -3603,6 +3812,7 @@ function W.Layout(width, _, deferScrollRefresh)
 		H.repositionHeatPopover(pop, pop.ownerCell)
 	end
 	H.styleHeaders()
+	H.syncQuickRefreshBtn()
 end
 
 function W.Refresh(context)
@@ -3662,6 +3872,7 @@ function W.Refresh(context)
 		end
 	end
 	H.styleHeaders()
+	H.syncQuickRefreshBtn()
 end
 
 function W.Create(parent, context)
@@ -3680,8 +3891,16 @@ function W.Create(parent, context)
 	v:Hide()
 	S.view = v
 
-	if v.RegisterEvent then pcall(v.RegisterEvent, v, "MODIFIER_STATE_CHANGED") end
+	if v.RegisterEvent then
+		pcall(v.RegisterEvent, v, "MODIFIER_STATE_CHANGED")
+		pcall(v.RegisterEvent, v, "AUCTION_HOUSE_SHOW")
+		pcall(v.RegisterEvent, v, "AUCTION_HOUSE_CLOSED")
+	end
 	v:SetScript("OnEvent", function(_, event)
+		if event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_HOUSE_CLOSED" then
+			H.syncQuickRefreshBtn()
+			return
+		end
 		if event ~= "MODIFIER_STATE_CHANGED" or not H.active() then return end
 		local down = shiftKeyDown()
 		if down ~= S.lastShiftDown then
@@ -3693,6 +3912,7 @@ function W.Create(parent, context)
 		local down = shiftKeyDown()
 		S.lastShiftDown = down
 		if down ~= S.shiftActive then W.SetShiftMode(down) end
+		H.syncQuickRefreshBtn()
 	end)
 	v:SetScript("OnHide", function(self)
 		S.lastShiftDown = false

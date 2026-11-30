@@ -1121,8 +1121,10 @@ do
 				"UIUX-54: console_ui collapses miniSide/Cost/stat/uiNote and enables leftCard vscroll at 960x540")
 			uv.vscroll.scrollBy(-1)
 			local _, _, _, _, yScrolled = uv.resetPosBtn:GetPoint(1)
-			check(yScrolled == -362 + uv.vscroll.offset,
+			check(yScrolled == -414 + uv.vscroll.offset,
 				"UIUX-54: console_ui leftCard vscroll shifts resetPosBtn upward cleanly")
+			check(uv.minStyleBtns ~= nil and uv.minStyleBtns.strip ~= nil and uv.minStyleBtns.pill ~= nil,
+				"Minimized HUD Style selector mounted cleanly inside console_ui")
 			uv.leftCard:SetHeight(560)
 			uv.miniWin:SetWidth(480)
 			uv.layout()

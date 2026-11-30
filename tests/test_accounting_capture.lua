@@ -2198,5 +2198,342 @@ do
     _G.ReturnInboxItem = oldReturnInbox
     ns.Store.Init()
 end
+
+---------------------------------------------------------------------------------------------------
+-- Chunked <=7d Background Wealth History Backfill (Zero Future Leakage, Combat Deferral, Watermark)
+---------------------------------------------------------------------------------------------------
+do
+    local oldLedger = _G.MerchantMasterLedgerDB
+    local oldHostDB = _G.MerchantMasterDB
+    local oldCharKey = host.app.charKey
+    local oldDetect = host.DetectActiveEconomy
+    local oldPricing = host.Pricing
+    local oldBrief = host.DashboardBrief
+    local oldModel = ns.Model
+    local oldUI = ns.UI
+    local oldTime = _G.time
+    local oldMoney = _G.GetMoney
+    local oldCombat = _G.InCombatLockdown
+    local oldTimer = _G.C_Timer
+    local oldMarket = host.GetItemMarketPrice
+    local oldVendor = host.GetVendorSellPrice
+
+    local function localEpoch(y, m, d, hr, mn)
+        return os.time({ year = y, month = m, day = d, hour = hr, min = mn or 0, sec = 0 })
+    end
+
+    local ECON = "Normal-Horde"
+    local CHAR = "Normal-Horde-Forever-Thrall Ironfist"
+    local tNow = localEpoch(2026, 11, 15, 10, 30)
+    local t05 = localEpoch(2026, 11, 15, 5, 0)
+    local t06 = localEpoch(2026, 11, 15, 6, 0)
+    local t0715 = localEpoch(2026, 11, 15, 7, 15)
+    local t0830 = localEpoch(2026, 11, 15, 8, 30)
+    local t09 = localEpoch(2026, 11, 15, 9, 0)
+    local h05 = math.floor(t05 / 3600)
+    local h06 = math.floor(t06 / 3600)
+    local h09 = math.floor(t09 / 3600)
+    local h10 = math.floor(tNow / 3600)
+
+    local snapUpdatedAt = tNow - 300
+    local histCalls = 0
+    local briefInvalidated = 0
+    local modelInvalidated = 0
+    local livePrice5501 = 360000 -- 36g at 10:00 (doubled vs 18g, 3.6x vs 05:00's 10g!)
+    local hist24Map = {
+        [5501] = { [h05] = 100000, [h06] = 140000, [h09] = 180000, [h10] = livePrice5501 },
+        [5502] = { [h05] = 150000, [h06] = 150000, [h09] = 150000, [h10] = 300000 },
+    }
+    local todayNum = ns.Store.DayKeyToDayNum(ns.Store.DayKey(tNow))
+    local hist7dMap = {
+        [5501] = { [todayNum - 1] = 90000, [todayNum - 3] = 80000, [todayNum - 7] = 70000 },
+        [5502] = { [todayNum - 1] = 120000, [todayNum - 3] = 110000, [todayNum - 7] = 100000 },
+    }
+
+    _G.time = function() return tNow end
+    _G.GetMoney = function() return 400000 end -- 40g current liquid gold at 10:30
+    _G.MerchantMasterLedgerDB = {}
+    _G.MerchantMasterDB = {
+        chars = { [CHAR] = { name = "Thrall Ironfist", economy = ECON } },
+        itemIDs = {},
+        -- Future local snapshot at 09:00 for item 5503 (99g) MUST NEVER leak backward into 05:00!
+        ahSnapshots = { [ECON] = { [5503] = { t09, 990000, 10 } } },
+        -- Live current ahPrices MUST NEVER leak into past timestamps!
+        ahPrices = { [ECON] = { [5501] = { price = livePrice5501 }, [5502] = { price = 300000 }, [5503] = { price = 990000 } } },
+    }
+    host.app.charKey = CHAR
+    host.DetectActiveEconomy = function() return ECON end
+    host.GetItemMarketPrice = function(id)
+        if id == 5501 then return livePrice5501 end
+        if id == 5502 then return 300000 end
+        if id == 5503 then return 990000 end
+        return 0
+    end
+    host.GetVendorSellPrice = function() return 0 end
+    host.Pricing = {
+        GetSnapshotMeta = function() return { updatedAt = snapUpdatedAt } end,
+        GetItemSnapshotHist24 = function(id)
+            local m = hist24Map[id]
+            return m and { startHour = h10 - 23, prices = m, updatedAt = snapUpdatedAt } or nil
+        end,
+        GetItemSnapshotHist7d = function(id)
+            local m = hist7dMap[id]
+            return m and { startDay = todayNum - 6, prices = m, updatedAt = snapUpdatedAt } or nil
+        end,
+        GetItemHistoricalPriceAt = function(id, epochSec)
+            histCalls = histCalls + 1
+            local hr = math.floor(epochSec / 3600)
+            local m24 = hist24Map[id]
+            if m24 and m24[hr] then return m24[hr], "hist24" end
+            local d = math.floor(epochSec / 86400)
+            local m7 = hist7dMap[id]
+            if m7 and m7[d] then return m7[d], "hist7d" end
+            return nil, nil
+        end,
+    }
+    host.DashboardBrief = {
+        InvalidateCache = function() briefInvalidated = briefInvalidated + 1 end,
+    }
+    ns.Model = {
+        GetIndexes = function() return { RECIPE_BY_SCROLL = {} } end,
+        ItemName = function(id) return "Item " .. tostring(id) end,
+        Invalidate = function() modelInvalidated = modelInvalidated + 1 end,
+    }
+    ns.UI = nil
+    ns.Store.Init()
+    briefInvalidated = 0
+    modelInvalidated = 0
+
+    -- Seed >7d daily snap (today-10) and existing <=7d live daily snap (today-2)
+    local dkOld10 = ns.Store.DayNumToDayKey(todayNum - 10)
+    local dkLive2 = ns.Store.DayNumToDayKey(todayNum - 2)
+    ns.Store.db.snaps[CHAR] = {
+        [dkOld10] = { gold = 123456, items = 654321, listed = 0, econ = ECON },
+        [dkLive2] = { gold = 555000, items = 111000, listed = 0, econ = ECON },
+    }
+    -- Current inventory at 10:30: 15x 5501 (5 bought at 07:15 for -60g), 2x 5503 (basis 5g, unobserved at 05:00)
+    ns.Store.db.inventory = ns.Store.db.inventory or {}
+    ns.Store.db.inventory[CHAR] = {
+        updatedAt = tNow,
+        econ = ECON,
+        bags = { [5501] = 15, [5503] = 2 },
+        bank = {},
+        mail = {},
+        gear = {},
+    }
+    ns.Store.AddBasis(ECON, 5503, 2, 100000) -- 5g avg basis for item 5503
+    -- Ledger between 05:00 and 10:30:
+    -- 07:15 AH_BUY 5x 5501 for -60g; 08:30 AH_SELL 2x 5502 for +30g
+    ns.Store.Append({ char = CHAR, econ = ECON, type = "AH_BUY", itemID = 5501, qty = 5, unit = 120000, total = -600000, time = t0715 })
+    ns.Store.Append({ char = CHAR, econ = ECON, type = "AH_SELL", itemID = 5502, qty = 2, unit = 150000, total = 300000, cogs = 200000, time = t0830, extra = { gross = 315789, fee = 15789 } })
+
+    -- (c1) Combat deferral: InCombatLockdown() == true defers cleanly without writing anything
+    local inCombatNow = true
+    _G.InCombatLockdown = function() return inCombatNow end
+    local okDef, reasonDef = ns.Capture.ScheduleWealthHistoryBackfill({ immediate = true, now = tNow })
+    eq(okDef, false, "ScheduleWealthHistoryBackfill defers while InCombatLockdown() is true")
+    eq(reasonDef, "combat_deferred", "combat deferral returns combat_deferred reason")
+    eq(histCalls, 0, "combat deferral executes zero historical pricing work during combat")
+    eq(ns.Store.GetWealthBackfillWatermark(ECON), nil, "combat deferral does not advance watermark")
+
+    -- (c2) PLAYER_REGEN_ENABLED resumes deferred backfill cleanly
+    inCombatNow = false
+    ns.Capture.OnEvent(nil, "PLAYER_REGEN_ENABLED")
+
+    local dkToday = ns.Store.DayKey(tNow)
+    local hk05 = string.format("%02d", tonumber(os.date("%H", t05)) or 5)
+    local hk06 = string.format("%02d", tonumber(os.date("%H", t06)) or 6)
+    local pt05 = ns.Store.db.intradaySnaps[dkToday] and ns.Store.db.intradaySnaps[dkToday].points[hk05]
+    local pt06 = ns.Store.db.intradaySnaps[dkToday] and ns.Store.db.intradaySnaps[dkToday].points[hk06]
+    check(pt05 and pt05.frozen == true and pt05.chars[CHAR], "05:00 intraday point backfilled and marked frozen=true")
+    check(pt06 and pt06.frozen == true and pt06.chars[CHAR], "06:00 intraday point backfilled and marked frozen=true")
+
+    -- (b) Exact 05:00 & 06:00 wealth reconstruction (zero future leakage even as 10:00 live price doubled!)
+    -- At 05:00: gold = 40g - 30g (undo 08:30 sell) + 60g (undo 07:15 buy) = 70g (700,000c)
+    --           items = 10x 5501 @ 10g (100g) + 2x 5503 @ 5g basis (10g, NOT future 09:00 99g!) = 110g (1,100,000c)
+    --           listed = 2x 5502 @ 15g (30g, rewound from 08:30 AH_SELL) = 30g (300,000c)
+    eq(pt05.chars[CHAR].gold, 700000, "05:00 liquid gold rewinds 07:15 buy (+60g) and 08:30 sell (-30g) to 70g")
+    eq(pt05.chars[CHAR].items, 1100000, "05:00 items valued at 05:00 10g price + 5g basis with zero future 09:00/10:00 leakage")
+    eq(pt05.chars[CHAR].listed, 300000, "05:00 listed AH inventory rewinds 08:30 AH_SELL at 05:00 15g price")
+    -- At 06:00: item 5501 price moved 10g -> 14g (+40g wealth move at 06:00!)
+    eq(pt06.chars[CHAR].items, 1500000, "06:00 historical price rise (10g -> 14g) moves 06:00 item wealth accurately to 150g")
+
+    -- (a) <=7d daily snaps filled with frozen=true; existing live snap (today-2) and >7d snap (today-10) untouched!
+    local dk1 = ns.Store.DayNumToDayKey(todayNum - 1)
+    local dk7 = ns.Store.DayNumToDayKey(todayNum - 7)
+    local dk8 = ns.Store.DayNumToDayKey(todayNum - 8)
+    check(ns.Store.db.snaps[CHAR][dk1] and ns.Store.db.snaps[CHAR][dk1].frozen == true, "today-1 daily snap backfilled with frozen=true")
+    check(ns.Store.db.snaps[CHAR][dk7] and ns.Store.db.snaps[CHAR][dk7].frozen == true, "today-7 daily snap backfilled with frozen=true")
+    check(ns.Store.db.snaps[CHAR][dk8] == nil, "today-8 (>7d) daily snap is never created")
+    eq(ns.Store.db.snaps[CHAR][dkLive2].gold, 555000, "existing live daily snap (today-2) never overwritten")
+    check(ns.Store.db.snaps[CHAR][dkLive2].frozen == nil, "existing live daily snap keeps frozen=nil")
+    eq(ns.Store.db.snaps[CHAR][dkOld10].gold, 123456, ">7d daily snap (today-10) gold never mutated")
+    eq(ns.Store.db.snaps[CHAR][dkOld10].items, 654321, ">7d daily snap (today-10) items never mutated")
+    eq(briefInvalidated, 1, "DashboardBrief.InvalidateCache called exactly once on completion")
+    eq(modelInvalidated, 1, "Model.Invalidate called exactly once on completion")
+
+    -- (c3) Watermark idempotent early-exit (<0.05 ms, zero pricing queries)
+    local wm = ns.Store.GetWealthBackfillWatermark(ECON)
+    check(wm and wm.snapAt == snapUpdatedAt and wm.coveredTo == h09 * 3600, "watermark persisted with snapAt and coveredTo=09:00")
+    local callsBeforeRepeat = histCalls
+    local okRepeat, reasonRepeat = ns.Capture.ScheduleWealthHistoryBackfill({ immediate = true, now = tNow + 120 })
+    eq(okRepeat, false, "repeated backfill in same hour + same snapAt early-exits")
+    eq(reasonRepeat, "up_to_date", "repeated backfill returns up_to_date")
+    eq(histCalls, callsBeforeRepeat, "up_to_date early-exit makes zero historical price lookups")
+
+    -- (c4) Time-sliced C_Timer.After scheduling (4.0s initial delay + 0.05s ticks, <=2 hourly or <=1 daily per tick)
+    local timerQueue = {}
+    _G.C_Timer = {
+        After = function(delay, fn)
+            timerQueue[#timerQueue + 1] = { delay = delay, fn = fn }
+        end,
+    }
+    _G.MerchantMasterLedgerDB = {}
+    ns.Store.Init()
+    ns.Store.db.inventory = { [CHAR] = { updatedAt = tNow, econ = ECON, bags = { [5501] = 5 }, bank = {}, mail = {}, gear = {} } }
+    local okSched, reasonSched = ns.Capture.ScheduleWealthHistoryBackfill({ now = tNow })
+    eq(okSched, true, "non-immediate ScheduleWealthHistoryBackfill schedules delayed job")
+    eq(reasonSched, "scheduled", "returns scheduled status")
+    eq(#timerQueue, 1, "exactly one lazy startup timer queued")
+    eq(timerQueue[1].delay, 4.0, "initial backfill delay is 4.0s safe spot")
+    -- Run initial 4.0s callback -> executes tick 1 (<=2 hourly slots) and queues 0.05s continuation
+    local initialFn = table.remove(timerQueue, 1).fn
+    initialFn()
+    local tick1Hourly = 0
+    for _, dRec in pairs(ns.Store.db.intradaySnaps or {}) do
+        for _ in pairs(dRec.points or {}) do tick1Hourly = tick1Hourly + 1 end
+    end
+    check(tick1Hourly >= 1 and tick1Hourly <= 2, "chunked tick 1 writes at most 2 hourly slots (got " .. tostring(tick1Hourly) .. ")")
+    check(#timerQueue == 1 and timerQueue[1].delay == 0.05, "subsequent chunked ticks schedule at 0.05s")
+    local ticks = 1
+    while #timerQueue > 0 and ticks < 100 do
+        local nextEntry = table.remove(timerQueue, 1)
+        eq(nextEntry.delay, 0.05, "every continuation tick uses 0.05s interval")
+        local hBefore, dBefore = 0, 0
+        for _, dRec in pairs(ns.Store.db.intradaySnaps or {}) do for _ in pairs(dRec.points or {}) do hBefore = hBefore + 1 end end
+        for _ in pairs(ns.Store.db.snaps[CHAR] or {}) do dBefore = dBefore + 1 end
+        nextEntry.fn()
+        local hAfter, dAfter = 0, 0
+        for _, dRec in pairs(ns.Store.db.intradaySnaps or {}) do for _ in pairs(dRec.points or {}) do hAfter = hAfter + 1 end end
+        for _ in pairs(ns.Store.db.snaps[CHAR] or {}) do dAfter = dAfter + 1 end
+        local dh, dd = hAfter - hBefore, dAfter - dBefore
+        check((dh <= 2 and dd == 0) or (dd <= 1 and dh == 0),
+            "tick budget enforces <=2 hourly or <=1 daily slot per tick (dh=" .. tostring(dh) .. ", dd=" .. tostring(dd) .. ")")
+        ticks = ticks + 1
+    end
+    check(ns.Store.GetWealthBackfillWatermark(ECON) ~= nil, "chunked backfill completes and writes watermark")
+
+    -- (c5) Snapshot ingest listener schedules lazy 4.0s backfill (never synchronous)
+    local oldReg = host.RegisterPriceChangeListener
+    local registeredListener = nil
+    host.RegisterPriceChangeListener = function(fn) registeredListener = fn end
+    ns.Capture._wealthBackfillState.listenerRegistered = false
+    timerQueue = {}
+    _G.MerchantMasterLedgerDB = {}
+    ns.Store.Init()
+    ns.Store.db.inventory = { [CHAR] = { updatedAt = tNow, econ = ECON, bags = { [5501] = 5 }, bank = {}, mail = {}, gear = {} } }
+    ns.Capture.loggedIn = false
+    ns.Capture.OnEvent(nil, "PLAYER_LOGIN")
+    check(type(registeredListener) == "function", "PLAYER_LOGIN registers snapshot price-change backfill listener")
+    -- PLAYER_LOGIN scheduled delayed maintenance (3s) + lazy backfill (4.0s), never ran backfill synchronously!
+    eq(ns.Store.GetWealthBackfillWatermark(ECON), nil, "PLAYER_LOGIN never runs backfill synchronously")
+    local sawLoginBackfill4s = false
+    for _, tEntry in ipairs(timerQueue) do
+        if tEntry.delay == 4.0 then sawLoginBackfill4s = true end
+    end
+    check(sawLoginBackfill4s, "PLAYER_LOGIN schedules lazy 4.0s backfill timer")
+    timerQueue = {}
+    ns.Capture._wealthBackfillState.scheduled = false
+    ns.Capture._wealthBackfillState.scheduledKey = nil
+    registeredListener("snapshot")
+    eq(#timerQueue, 1, "snapshot ingest listener schedules one lazy backfill timer")
+    eq(timerQueue[1].delay, 4.0, "snapshot ingest schedules 4.0s delay")
+    eq(ns.Store.GetWealthBackfillWatermark(ECON), nil, "snapshot ingest never runs backfill synchronously")
+    host.RegisterPriceChangeListener = oldReg
+    ns.Capture.loggedIn = true
+
+    -- (c6) Non-UTC local midnight boundary tests: UTC-8 (evening 20:00 PST stays in Nov 28) & UTC+2 (00:30 CEST today does NOT leak into yesterday)
+    do
+        local oldDate = _G.date
+        local function makeTzDate(offsetSec)
+            return function(fmt, ts)
+                local t = (ts ~= nil and tonumber(ts)) or tNow
+                if type(fmt) == "string" and fmt:sub(1, 1) == "!" then
+                    return os.date(fmt, t)
+                end
+                return os.date("!" .. tostring(fmt or "%c"), t + offsetSec)
+            end
+        end
+
+        -- Case 1: UTC-8 (PST). Now = 2026-11-29 10:00 PST (18:00 UTC).
+        -- A +500g ledger entry at 2026-11-28 20:00 PST (2026-11-29 04:00 UTC > UTC Nov 28 23:59:59)
+        -- MUST stay inside 2026-11-28's frozen daily snap, and HIST7D must use Nov 28 (NOT UTC Nov 29)!
+        local dNov28 = ns.Store.DayKeyToDayNum("2026-11-28")
+        local dNov29 = ns.Store.DayKeyToDayNum("2026-11-29")
+        local tNowPST = dNov29 * 86400 + 18 * 3600       -- 2026-11-29 10:00 PST
+        local tEvePST = dNov29 * 86400 + 4 * 3600        -- 2026-11-28 20:00 PST
+        _G.date = makeTzDate(-8 * 3600)
+        _G.time = function() return tNowPST end
+        _G.GetMoney = function() return 6000000 end      -- 600g total gold at 10:00 PST Nov 29
+        _G.MerchantMasterLedgerDB = {}
+        host.Pricing = {
+            GetSnapshotMeta = function() return { updatedAt = tNowPST - 60 } end,
+            GetItemHistoricalPriceAt = function(id, epochSec)
+                local d = math.floor(epochSec / 86400)
+                if id == 5501 and d == dNov28 then return 100000, "hist7d" end
+                if id == 5501 and d == dNov29 then return 500000, "hist7d" end
+                return nil, nil
+            end,
+        }
+        ns.Store.Init()
+        ns.Store.db.inventory = { [CHAR] = { updatedAt = tNowPST, econ = ECON, bags = { [5501] = 2 }, bank = {}, mail = {}, gear = {} } }
+        ns.Store.Append({ char = CHAR, econ = ECON, type = "QUEST_MONEY", itemID = 0, qty = 1, total = 5000000, time = tEvePST })
+        ns.Store.AddLoot(5501, "Mob", "TestZone", 1, { char = CHAR, econ = ECON, time = tEvePST })
+        local okPst, reasonPst = ns.Capture.ScheduleWealthHistoryBackfill({ immediate = true, now = tNowPST })
+        eq(okPst, true, "UTC-8 daily backfill succeeds (" .. tostring(reasonPst) .. ")")
+        local snapNov28 = ns.Store.db.snaps[CHAR] and ns.Store.db.snaps[CHAR]["2026-11-28"]
+        local snapNov27 = ns.Store.db.snaps[CHAR] and ns.Store.db.snaps[CHAR]["2026-11-27"]
+        check(snapNov28 and snapNov28.frozen == true, "UTC-8 creates frozen daily snap for 2026-11-28")
+        eq(snapNov28.gold, 6000000, "UTC-8 keeps 20:00 PST (+500g) trade inside 2026-11-28 daily snap (600g)")
+        eq(snapNov28.items, 200000, "UTC-8 caps daily HIST7D pricing to 2026-11-28 (2x 10g=20g, never UTC Nov 29 50g)")
+        check(snapNov27 and snapNov27.gold == 1000000, "UTC-8 rewinds Nov 28 20:00 PST (+500g) out of 2026-11-27 daily snap (100g)")
+
+        -- Case 2: UTC+2 (CEST). Now = 2026-11-29 01:30 CEST (2026-11-28 23:30 UTC).
+        -- A +500g trade at 2026-11-29 00:30 CEST (2026-11-28 22:30 UTC < UTC Nov 28 23:59:59)
+        -- belongs to TODAY (2026-11-29) and MUST NOT leak into 2026-11-28's frozen daily snap!
+        local tNowCEST = dNov28 * 86400 + 23 * 3600 + 1800 -- 2026-11-29 01:30 CEST
+        local tEarlyTodayCEST = dNov28 * 86400 + 22 * 3600 + 1800 -- 2026-11-29 00:30 CEST
+        _G.date = makeTzDate(2 * 3600)
+        _G.time = function() return tNowCEST end
+        _G.GetMoney = function() return 6000000 end
+        _G.MerchantMasterLedgerDB = {}
+        ns.Store.Init()
+        ns.Store.db.inventory = { [CHAR] = { updatedAt = tNowCEST, econ = ECON, bags = {}, bank = {}, mail = {}, gear = {} } }
+        ns.Store.Append({ char = CHAR, econ = ECON, type = "QUEST_MONEY", itemID = 0, qty = 1, total = 5000000, time = tEarlyTodayCEST })
+        local okCest, reasonCest = ns.Capture.ScheduleWealthHistoryBackfill({ immediate = true, now = tNowCEST })
+        eq(okCest, true, "UTC+2 daily backfill succeeds (" .. tostring(reasonCest) .. ")")
+        local snapCestNov28 = ns.Store.db.snaps[CHAR] and ns.Store.db.snaps[CHAR]["2026-11-28"]
+        check(snapCestNov28 and snapCestNov28.frozen == true, "UTC+2 creates frozen daily snap for 2026-11-28")
+        eq(snapCestNov28.gold, 1000000, "UTC+2 rewinds 2026-11-29 00:30 CEST (+500g) out of 2026-11-28 snap (100g, zero today leak)")
+
+        _G.date = oldDate
+    end
+
+    _G.MerchantMasterLedgerDB = oldLedger
+    _G.MerchantMasterDB = oldHostDB
+    host.app.charKey = oldCharKey
+    host.DetectActiveEconomy = oldDetect
+    host.Pricing = oldPricing
+    host.DashboardBrief = oldBrief
+    ns.Model = oldModel
+    ns.UI = oldUI
+    _G.time = oldTime
+    _G.GetMoney = oldMoney
+    _G.InCombatLockdown = oldCombat
+    _G.C_Timer = oldTimer
+    host.GetItemMarketPrice = oldMarket
+    host.GetVendorSellPrice = oldVendor
+    ns.Store.Init()
+end
 print(string.format("PASS: Random-enchant ledger capture (%d total assertions)",assertions))
 print("PASS: Inventory freshness generation")

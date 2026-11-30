@@ -548,25 +548,64 @@ function MarketScan.GetItemTrend7d(itemID, econKey, nowOverride)
 		end
 	end
 	local snapAdded = 0
-	if liveCount < 7 and ns.Pricing and type(ns.Pricing.GetItemHeatmap) == "function" then
-		local ok, hm = pcall(ns.Pricing.GetItemHeatmap, itemID, econKey)
-		if ok and tableValue(hm) and tableValue(hm.daily) then
+	if liveCount < 7 and ns.Pricing then
+		local hist7d = nil
+		if type(ns.Pricing.GetItemSnapshotHist7d) == "function" then
+			local okH, resH = pcall(ns.Pricing.GetItemSnapshotHist7d, itemID, econKey)
+			if okH and tableValue(resH) and tableValue(resH.prices) then
+				hist7d = resH
+			end
+		end
+		local hasEconHist7d = (hist7d ~= nil)
+		if not hasEconHist7d then
+			if type(ns.Pricing.HasSnapshotHist7d) == "function" then
+				local okHas, hasFlag = pcall(ns.Pricing.HasSnapshotHist7d, econKey)
+				if okHas and hasFlag == true then hasEconHist7d = true end
+			end
+			if not hasEconHist7d and type(ns.Pricing.GetSnapshotMeta) == "function" then
+				local okM, meta = pcall(ns.Pricing.GetSnapshotMeta, econKey)
+				if okM and tableValue(meta) and (safeNumber(meta.hist7dCount) or 0) > 0 then
+					hasEconHist7d = true
+				end
+			end
+		end
+		if hist7d then
 			for d = curDay - 6, curDay do
 				if not liveDays[d] then
-					-- Unix day 0 (1970-01-01) was Thursday (ISO dow=4 in Mon=1..Sun=7).
-					local dow = ((d + 3) % 7) + 1
-					local dayRec = tableValue(hm.daily[dow])
-					local avgP = dayRec and safeNumber(dayRec.avgPrice)
-					if avgP and avgP > 0 then
-						local avgQ = safeNumber(dayRec.avgQty) or 0
+					local p = safeNumber(hist7d.prices[d])
+					if p and p > 0 then
 						points[#points + 1] = {
 							d = d,
-							lastP = avgP,
-							obsP = avgP,
-							lastQ = avgQ,
+							lastP = p,
+							obsP = p,
+							lastQ = 0,
 							at = math.min(now, d * 86400),
+							source = "snapshot",
 						}
 						snapAdded = snapAdded + 1
+					end
+				end
+			end
+		elseif not hasEconHist7d and type(ns.Pricing.GetItemHeatmap) == "function" then
+			local ok, hm = pcall(ns.Pricing.GetItemHeatmap, itemID, econKey)
+			if ok and tableValue(hm) and tableValue(hm.daily) then
+				for d = curDay - 6, curDay do
+					if not liveDays[d] then
+						-- Unix day 0 (1970-01-01) was Thursday (ISO dow=4 in Mon=1..Sun=7).
+						local dow = ((d + 3) % 7) + 1
+						local dayRec = tableValue(hm.daily[dow])
+						local avgP = dayRec and safeNumber(dayRec.avgPrice)
+						if avgP and avgP > 0 then
+							local avgQ = safeNumber(dayRec.avgQty) or 0
+							points[#points + 1] = {
+								d = d,
+								lastP = avgP,
+								obsP = avgP,
+								lastQ = avgQ,
+								at = math.min(now, d * 86400),
+							}
+							snapAdded = snapAdded + 1
+						end
 					end
 				end
 			end
@@ -641,54 +680,89 @@ function MarketScan.GetItemTrend24h(itemID, econKey, nowOverride)
 		end
 	end
 
-	-- Bidirectional merge: fill missing hours in [startHour, curHour] from SnapshotData.lua baseline
+	-- Bidirectional merge: fill missing hours in [startHour, curHour] from chronological HIST24
+	-- matched by exact epochHour (falling back to HEAT24 only when HIST24 is absent/empty for that economy),
 	-- while live scans always win on overlapping hours.
 	local snapAdded = 0
 	if liveHourCount < 24 and itemID and itemID > 0 and readable(econKey) and type(econKey) == "string" and ns.Pricing then
-		local hourlyPrices, fallbackQty = nil, 0
-		if type(ns.Pricing.GetItemHeatStrip24h) == "function" then
-			local ok, strip = pcall(ns.Pricing.GetItemHeatStrip24h, itemID, econKey)
-			if ok and tableValue(strip) and tableValue(strip.hourly) then
-				hourlyPrices = strip.hourly
-				fallbackQty = safeNumber(strip.avgQty) or 0
+		local hist24 = nil
+		if type(ns.Pricing.GetItemSnapshotHist24) == "function" then
+			local okH, resH = pcall(ns.Pricing.GetItemSnapshotHist24, itemID, econKey)
+			if okH and tableValue(resH) and tableValue(resH.prices) then
+				hist24 = resH
 			end
 		end
-		local hmHourly = nil
-		local needHeatmap = false
-		if not hourlyPrices then
-			needHeatmap = true
-		else
-			for h = startHour, curHour do
-				if not hourSource[h] then
-					local p = safeNumber(hourlyPrices[localClockHour(h * 3600)])
-					if not p or p <= 0 then needHeatmap = true; break end
+		local hasEconHist24 = (hist24 ~= nil)
+		if not hasEconHist24 then
+			if type(ns.Pricing.HasSnapshotHist24) == "function" then
+				local okHas, hasFlag = pcall(ns.Pricing.HasSnapshotHist24, econKey)
+				if okHas and hasFlag == true then hasEconHist24 = true end
+			end
+			if not hasEconHist24 and type(ns.Pricing.GetSnapshotMeta) == "function" then
+				local okM, meta = pcall(ns.Pricing.GetSnapshotMeta, econKey)
+				if okM and tableValue(meta) and (safeNumber(meta.hist24Count) or 0) > 0 then
+					hasEconHist24 = true
 				end
 			end
 		end
-		if needHeatmap and type(ns.Pricing.GetItemHeatmap) == "function" then
-			local ok, hm = pcall(ns.Pricing.GetItemHeatmap, itemID, econKey)
-			if ok and tableValue(hm) and tableValue(hm.hourly) then
-				hmHourly = hm.hourly
-			end
-		end
-		if hourlyPrices or hmHourly then
+		if hist24 then
 			for h = startHour, curHour do
 				if not hourSource[h] then
-					local clockHour = localClockHour(h * 3600)
-					local p = hourlyPrices and safeNumber(hourlyPrices[clockHour])
-					local q = fallbackQty
-					if (not p or p <= 0) and hmHourly then
-						local hRec = tableValue(hmHourly[clockHour])
-						if hRec then
-							p = safeNumber(hRec.avgPrice)
-							q = safeNumber(hRec.avgQty) or q
-						end
-					end
+					local p = safeNumber(hist24.prices[h])
 					if p and p > 0 then
 						local stamp = math.min(now, h * 3600)
-						byStamp[stamp] = { stamp = stamp, price = p, qty = q, fromSnapshot = true }
+						byStamp[stamp] = { stamp = stamp, price = p, qty = 0, fromSnapshot = true }
 						hourSource[h] = "snapshot"
 						snapAdded = snapAdded + 1
+					end
+				end
+			end
+		elseif not hasEconHist24 then
+			local hourlyPrices, fallbackQty = nil, 0
+			if type(ns.Pricing.GetItemHeatStrip24h) == "function" then
+				local ok, strip = pcall(ns.Pricing.GetItemHeatStrip24h, itemID, econKey)
+				if ok and tableValue(strip) and tableValue(strip.hourly) then
+					hourlyPrices = strip.hourly
+					fallbackQty = safeNumber(strip.avgQty) or 0
+				end
+			end
+			local hmHourly = nil
+			local needHeatmap = false
+			if not hourlyPrices then
+				needHeatmap = true
+			else
+				for h = startHour, curHour do
+					if not hourSource[h] then
+						local p = safeNumber(hourlyPrices[localClockHour(h * 3600)])
+						if not p or p <= 0 then needHeatmap = true; break end
+					end
+				end
+			end
+			if needHeatmap and type(ns.Pricing.GetItemHeatmap) == "function" then
+				local ok, hm = pcall(ns.Pricing.GetItemHeatmap, itemID, econKey)
+				if ok and tableValue(hm) and tableValue(hm.hourly) then
+					hmHourly = hm.hourly
+				end
+			end
+			if hourlyPrices or hmHourly then
+				for h = startHour, curHour do
+					if not hourSource[h] then
+						local clockHour = localClockHour(h * 3600)
+						local p = hourlyPrices and safeNumber(hourlyPrices[clockHour])
+						local q = fallbackQty
+						if (not p or p <= 0) and hmHourly then
+							local hRec = tableValue(hmHourly[clockHour])
+							if hRec then
+								p = safeNumber(hRec.avgPrice)
+								q = safeNumber(hRec.avgQty) or q
+							end
+						end
+						if p and p > 0 then
+							local stamp = math.min(now, h * 3600)
+							byStamp[stamp] = { stamp = stamp, price = p, qty = q, fromSnapshot = true }
+							hourSource[h] = "snapshot"
+							snapAdded = snapAdded + 1
+						end
 					end
 				end
 			end
@@ -711,6 +785,7 @@ function MarketScan.GetItemTrend24h(itemID, econKey, nowOverride)
 		end
 		point.at, point.qty, point.observedPrice = observation.stamp, observation.qty, observation.price
 		if observation.price > 0 then point.price = observation.price end
+		point.source = observation.fromSnapshot and "snapshot" or hourSource[hour]
 		previous = observation
 	end
 
@@ -878,7 +953,7 @@ function MarketScan.Initialize(app, context)
 	local ownedCounts, bagCrates, atAH = context.ownedCounts, context.bagCrates, context.atAH
 
 local marketScan = { economy = nil, partial = false, equipmentOnly = false, generation = 0, active = false, internal = false, hooked = false, matched = {}, matchedCount = 0, seenKeys = {}, itemKeys = {}, itemVariants = {}, incompleteItems = {}, page = 0, seen = 0, started = 0, timer = nil }
-local bagScan = { queue = {} }
+local bagScan = { queue = {}, quickScopes = {} }
 local pendingSearchSeq = 0
 local wantedDispatch, bagBrowseDispatch
 
@@ -2122,7 +2197,8 @@ local function whenBagScanReady(fn, job)
 		return
 	end
 	local now = GetTime and GetTime() or 0
-	local gap = isCheck and 0 or ((job and job.isSniper) and (bagScan.sniperGap or SNIPER_QUERY_GAP) or QUERY_GAP)
+	local fastGap = (job and (job.isSniper or job.isQuickRefresh)) and true or false
+	local gap = isCheck and 0 or (fastGap and (bagScan.sniperGap or SNIPER_QUERY_GAP) or QUERY_GAP)
 	local wait = isCheck and 0 or ((bagScan.lastSent or 0) + gap - now)
 	if wait > 0 then
 		C_Timer.After(wait, function() whenBagScanReady(fn, job) end)
@@ -2130,12 +2206,12 @@ local function whenBagScanReady(fn, job)
 		bagScan.lastSent = now
 		fn()
 	else
-		if job and job.isSniper and not isCheck then
+		if fastGap and not isCheck then
 			bagScan.sniperGap = math.min(SNIPER_MAX_GAP, (bagScan.sniperGap or SNIPER_QUERY_GAP) + 0.10)
 		end
 		local again = function() whenBagScanReady(fn, job) end
 		bagScan.onReady = again
-		local pollWait = isCheck and 0.10 or ((job and job.isSniper) and 0.25 or 0.5)
+		local pollWait = isCheck and 0.10 or (fastGap and 0.25 or 0.5)
 		C_Timer.After(pollWait, function()
 			if bagScan.onReady == again then
 				bagScan.onReady = nil
@@ -2361,13 +2437,81 @@ local function finishBagJob(lots, whole, failed, complete, marketMinPrice, marke
 			end
 			bagScan.recordedItemID, bagScan.recordedAt = job.itemID, GetTime()
 		end
+	elseif job.isQuickRefresh then
+		if job.itemID and not failed and isBaseItemKey(job.itemKey) then
+			if complete or #(lots or {}) > 0 then
+				recordOrderBookLots(job.itemID, lots or {}, whole, job.economy, complete, marketMinPrice, marketQty, job.itemKey)
+			elseif safeNumber(marketMinPrice) and marketMinPrice > 0 and job.economy == ns.DetectActiveEconomy() then
+				MarketScan.RecordLiveItemPrice(job.itemID, marketMinPrice, marketQty or 1, { itemWide = false })
+			end
+			bagScan.recordedItemID, bagScan.recordedAt = job.itemID, GetTime()
+		end
 	elseif job.itemID and not failed and not job.sellerOnly and isBaseItemKey(job.itemKey) then
 		recordOrderBookLots(job.itemID, lots or {}, whole, job.economy, complete, marketMinPrice, marketQty, job.itemKey)
 		if complete then bagScan.recordedItemID, bagScan.recordedAt = job.itemID, GetTime() end
 	end
-	if not failed and not job.isOrderBookScan and job.itemID and (job.sniperKind == "check" or not job.isSniper) then
+	if not failed and not job.isOrderBookScan and not job.isQuickRefresh and job.itemID and (job.sniperKind == "check" or not job.isSniper) then
 		if ns.ConsoleEngine and ns.ConsoleEngine.RecordAHScan then
 			ns.ConsoleEngine.RecordAHScan("single", { itemID = job.itemID, economy = job.economy })
+		end
+	end
+	if job.isQuickRefresh and job.quickRefreshScope and bagScan.quickScopes then
+		local scopeKey = job.quickRefreshScope
+		local scopeState = bagScan.quickScopes[scopeKey]
+		if scopeState and scopeState.active then
+			scopeState.done = (scopeState.done or 0) + 1
+			if failed then
+				scopeState.failed = (scopeState.failed or 0) + 1
+			else
+				scopeState.updated = (scopeState.updated or 0) + 1
+			end
+			local hasMoreForScope = false
+			for i = 1, #bagScan.queue do
+				local qj = bagScan.queue[i]
+				if qj and qj.isQuickRefresh and qj.quickRefreshScope == scopeKey then
+					hasMoreForScope = true
+					break
+				end
+			end
+			if hasMoreForScope then
+				if type(scopeState.onProgress) == "function" then
+					pcall(scopeState.onProgress, MarketScan.GetQuickRefreshState(scopeKey))
+				end
+			else
+				scopeState.active = false
+				bagScan.quickScopes[scopeKey] = nil
+				local summary = {
+					scopeKey = scopeKey,
+					label = scopeState.label,
+					total = scopeState.total,
+					done = scopeState.done,
+					updated = scopeState.updated,
+					failed = scopeState.failed,
+					cancelled = false,
+					economy = scopeState.economy,
+					itemIDs = scopeState.itemIDs,
+				}
+				if type(scopeState.onProgress) == "function" then
+					pcall(scopeState.onProgress, {
+						active = false,
+						scopeKey = scopeKey,
+						done = scopeState.done,
+						total = scopeState.total,
+						label = scopeState.label,
+					})
+				end
+				if ns.ConsoleEngine and ns.ConsoleEngine.RecordAHScan then
+					ns.ConsoleEngine.RecordAHScan("quick_refresh", {
+						scope = scopeKey,
+						items = scopeState.updated,
+						total = scopeState.total,
+						economy = scopeState.economy,
+					})
+				end
+				if type(scopeState.onComplete) == "function" then
+					pcall(scopeState.onComplete, summary)
+				end
+			end
 		end
 	end
 	if type(job.onResult) == "function" then
@@ -2429,8 +2573,8 @@ end
 
 local function armBagTimeout(job)
 	if bagScan.timer then bagScan.timer:Cancel() end
-	local answerWait = (job and job.isSniper) and SNIPER_ANSWER_WAIT or ANSWER_WAIT
-	local maxTries = (job and job.isSniper) and SNIPER_TRIES or TRIES
+	local answerWait = (job and (job.isSniper or job.isQuickRefresh)) and SNIPER_ANSWER_WAIT or ANSWER_WAIT
+	local maxTries = (job and job.isSniper) and SNIPER_TRIES or ((job and job.isQuickRefresh) and 2 or TRIES)
 	bagScan.timer = C_Timer.NewTimer(answerWait, function()
 		if bagScan.job ~= job then return end
 		job.tries = (job.tries or 1) + 1
@@ -2462,7 +2606,7 @@ sendBagJob = function(job)
 			local key = job.itemKey or C_AuctionHouse.MakeItemKey(job.itemID)
 			job.itemKey = key
 			job.isCommodity = commodityKind(key)
-			if ns.SellerStats and not job.sellers and not job.isSniper then job.sellers = ns.SellerStats.Begin(key, job.economy) end
+			if ns.SellerStats and not job.sellers and not job.isSniper and not job.isQuickRefresh then job.sellers = ns.SellerStats.Begin(key, job.economy) end
 			local hasResults = C_AuctionHouse.HasSearchResults and C_AuctionHouse.HasSearchResults(key)
 			if job.isSniper and job.isCommodity ~= true and C_AuctionHouse.SendSearchQuery then
 				C_AuctionHouse.SendSearchQuery(key, PRICE_SORT, true)
@@ -2518,6 +2662,12 @@ nextBagJob = function(prevWasSniper)
 			end
 		end
 		wipe(bagScan.queue)
+		if bagScan.quickScopes then
+			for k, st in pairs(bagScan.quickScopes) do
+				if type(st) == "table" then st.active = false end
+				bagScan.quickScopes[k] = nil
+			end
+		end
 		wipe(app.scanning)
 		if cancelledSniper then
 			for i = 1, #cancelledSniper do
@@ -2526,7 +2676,7 @@ nextBagJob = function(prevWasSniper)
 			end
 		end
 		if not job.isSniper then
-			say(L.openAH)
+			if not job.isQuickRefresh then say(L.openAH) end
 			if app.refresh then app.refresh() end
 		end
 		return
@@ -2788,6 +2938,12 @@ function app.cancelOrderBookScan()
 	end
 	bagScan.job, bagScan.onReady = nil, nil
 	wipe(bagScan.queue)
+	if bagScan.quickScopes then
+		for k, st in pairs(bagScan.quickScopes) do
+			if type(st) == "table" then st.active = false end
+			bagScan.quickScopes[k] = nil
+		end
+	end
 	wipe(app.scanning)
 	app.lotScanTotal, app.lotScanDone = 0, 0
 	if cancelledSniper then
@@ -2824,8 +2980,8 @@ function app.scanOrderBookItems(itemIDList, maxUnitsPerItem, options)
 	local economy = ns.DetectActiveEconomy()
 	for _, value in ipairs(itemIDList or {}) do
 		local id = safeNumber(value)
-		local signature, copy
-		if not id then signature, copy = itemKeySignature(value); id = copy and copy.itemID end
+		local _, copy
+		if not id then _, copy = itemKeySignature(value); id = copy and copy.itemID end
 		if id and id > 0 and not (ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[id]) then
 			local keys = copy and {copy} or countSellers and ns.SellerStats and ns.SellerStats.GetKeys(id, economy) or {}
 			if #keys == 0 then keys = {C_AuctionHouse.MakeItemKey(id)} end
@@ -2992,6 +3148,209 @@ function MarketScan.CheckItemLive(itemIDOrKey, onResult)
 	table.insert(bagScan.queue, 1, job)
 	nextBagJob(true)
 	return true
+end
+
+function MarketScan.GetQuickRefreshState(scopeKey)
+	local scopes = bagScan.quickScopes
+	if not scopes then return nil end
+	local st = nil
+	if readable(scopeKey) and type(scopeKey) == "string" and scopeKey ~= "" then
+		st = scopes[scopeKey]
+	else
+		local curJob = bagScan.job
+		if curJob and curJob.isQuickRefresh and curJob.quickRefreshScope then
+			st = scopes[curJob.quickRefreshScope]
+		end
+		if not st then
+			for _, candidate in pairs(scopes) do
+				if type(candidate) == "table" and candidate.active then
+					st = candidate
+					break
+				end
+			end
+		end
+	end
+	if not st or not st.active then return nil end
+	return {
+		active = true,
+		scopeKey = st.scopeKey,
+		done = st.done or 0,
+		total = st.total or 0,
+		label = st.label or st.scopeKey,
+	}
+end
+
+function MarketScan.CancelQuickRefresh(scopeKey)
+	local matchAll = (scopeKey == nil)
+	if not matchAll and (not readable(scopeKey) or type(scopeKey) ~= "string" or scopeKey == "") then
+		return false
+	end
+	local cancelled = false
+	for i = #bagScan.queue, 1, -1 do
+		local qJob = bagScan.queue[i]
+		if qJob and qJob.isQuickRefresh and (matchAll or qJob.quickRefreshScope == scopeKey) then
+			table.remove(bagScan.queue, i)
+			cancelled = true
+		end
+	end
+	local activeMatched = bagScan.job and bagScan.job.isQuickRefresh
+		and (matchAll or bagScan.job.quickRefreshScope == scopeKey)
+	if activeMatched then
+		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
+		bagScan.onReady = nil
+		if bagScan.job.sellers and ns.SellerStats then
+			ns.SellerStats.Publish(bagScan.job.sellers, "Item search was cancelled before completion.")
+		end
+		bagScan.job = nil
+		cancelled = true
+	end
+	local cancelledStates = nil
+	if bagScan.quickScopes then
+		for k, st in pairs(bagScan.quickScopes) do
+			if matchAll or k == scopeKey then
+				bagScan.quickScopes[k] = nil
+				if type(st) == "table" then
+					st.active = false
+					cancelledStates = cancelledStates or {}
+					cancelledStates[#cancelledStates + 1] = st
+				end
+				cancelled = true
+			end
+		end
+	end
+	if not cancelled then return false end
+	if cancelledStates then
+		for i = 1, #cancelledStates do
+			local st = cancelledStates[i]
+			if type(st.onProgress) == "function" then
+				pcall(st.onProgress, {
+					active = false,
+					cancelled = true,
+					scopeKey = st.scopeKey,
+					done = st.done or 0,
+					total = st.total or 0,
+					label = st.label or st.scopeKey,
+				})
+			end
+		end
+	end
+	if app.refresh then app.refresh() end
+	notifyScanProgress()
+	if activeMatched and #bagScan.queue > 0 then
+		nextBagJob(true)
+	end
+	return true
+end
+
+function MarketScan.StartScopedQuickRefresh(itemIDList, opts)
+	local o = tableValue(opts) or {}
+	local scopeKey = (readable(o.scopeKey) and type(o.scopeKey) == "string" and o.scopeKey ~= "")
+		and o.scopeKey or "quick_refresh"
+	local label = (readable(o.label) and type(o.label) == "string" and o.label ~= "")
+		and o.label or scopeKey
+	local keepVendor = tableValue(o.keepVendorTargets)
+	local onProgress = (type(o.onProgress) == "function") and o.onProgress or nil
+	local onComplete = (type(o.onComplete) == "function") and o.onComplete or nil
+
+	if MarketScan.GetQuickRefreshState(scopeKey) ~= nil then
+		MarketScan.CancelQuickRefresh(scopeKey)
+		return true, "cancelled"
+	end
+
+	local ahFrame = tableValue(AuctionHouseFrame)
+	local ahOpen = false
+	if ahFrame and readable(ahFrame.IsShown) and type(ahFrame.IsShown) == "function" then
+		local okS, shown = pcall(ahFrame.IsShown, ahFrame)
+		ahOpen = (okS and readable(shown) and shown == true) and true or false
+	end
+	local cah = tableValue(C_AuctionHouse)
+	if not (ahOpen and cah) then
+		return false, "ah_closed"
+	end
+
+	local seen = {}
+	local validIDs = {}
+	for _, rawVal in ipairs(tableValue(itemIDList) or {}) do
+		local id = safeNumber(rawVal)
+		if id and id > 0 and id == math.floor(id) then
+			-- valid integer itemID
+		elseif id and id > 0 then
+			id = math.floor(id)
+		else
+			local _, copy = itemKeySignature(rawVal)
+			id = copy and copy.itemID
+		end
+		if id and id > 0 and not seen[id] then
+			local isVendor = (ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[id] ~= nil) and true or false
+			if (not isVendor) or (keepVendor and keepVendor[id]) then
+				seen[id] = true
+				validIDs[#validIDs + 1] = id
+			end
+		end
+	end
+	if #validIDs == 0 then
+		return false, "empty"
+	end
+
+	invalidatePendingSearch()
+	if marketScan.active then
+		app.cancelMarketScan(true)
+	end
+
+	local economy = ns.DetectActiveEconomy()
+	bagScan.quickScopes = bagScan.quickScopes or {}
+	bagScan.quickScopes[scopeKey] = {
+		active = true,
+		scopeKey = scopeKey,
+		label = label,
+		total = #validIDs,
+		done = 0,
+		updated = 0,
+		failed = 0,
+		economy = economy,
+		onProgress = onProgress,
+		onComplete = onComplete,
+		itemIDs = validIDs,
+	}
+
+	local makeKeyFn = readable(cah.MakeItemKey) and type(cah.MakeItemKey) == "function" and cah.MakeItemKey or nil
+	for i = 1, #validIDs do
+		local id = validIDs[i]
+		local key = nil
+		if makeKeyFn then
+			local okK, made = pcall(makeKeyFn, id)
+			if okK then key = tableValue(made) end
+		end
+		local sig, fullKey = nil, nil
+		if key then
+			sig, fullKey = itemKeySignature(key)
+		end
+		if not fullKey then
+			local fallbackKey = { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+			sig, fullKey = itemKeySignature(fallbackKey)
+			if not fullKey then fullKey = fallbackKey end
+		end
+		bagScan.queue[#bagScan.queue + 1] = {
+			item = ns.ItemName(id),
+			itemID = id,
+			itemKey = fullKey,
+			keySig = sig,
+			economy = economy,
+			targets = {},
+			orderBookQty = 1,
+			maxPages = 1,
+			isQuickRefresh = true,
+			quickRefreshScope = scopeKey,
+		}
+	end
+
+	if onProgress then
+		pcall(onProgress, MarketScan.GetQuickRefreshState(scopeKey))
+	end
+	if app.refresh then app.refresh() end
+	notifyScanProgress()
+	if not bagScan.job then nextBagJob() end
+	return true, #validIDs
 end
 
 
@@ -13970,6 +14329,7 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 		return false
 	elseif event == "AUCTION_HOUSE_CLOSED" then
 		if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+		if MarketScan.CancelQuickRefresh then MarketScan.CancelQuickRefresh() end
 		invalidatePendingSearch()
 		return false
 	elseif cbHandled then

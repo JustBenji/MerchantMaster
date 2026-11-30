@@ -285,7 +285,14 @@ local function favorIconMarkup(knownIconID)
 end
 
 local function atAH()
-	return (AuctionHouseFrame and AuctionHouseFrame:IsShown()) or (AuctionFrame and AuctionFrame:IsShown()) or false
+	local function frameShownSafe(f)
+		if isSecretVal(f) or isSecretTbl(f) or (type(f) ~= "table" and type(f) ~= "userdata") then return false end
+		local fn = f.IsShown
+		if isSecretVal(fn) or type(fn) ~= "function" then return false end
+		local ok, shown = pcall(fn, f)
+		return ok and not isSecretVal(shown) and shown == true
+	end
+	return frameShownSafe(_G.AuctionHouseFrame) or frameShownSafe(_G.AuctionFrame)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -2672,7 +2679,7 @@ function app._finishPanelDrag(self)
 	panel.userMoved = true
 	if winChrome and winChrome.snapToPixels then winChrome.snapToPixels() end
 	if ns.Window and ns.Window.SavePosition then
-		ns.Window.SavePosition(panel, "main")
+		ns.Window.SavePosition(panel, app._minimized and "minimized" or "main")
 	end
 end
 
@@ -3394,6 +3401,7 @@ function app.refreshCurrencyUI()
 	if ns.DeepAnalysis and ns.DeepAnalysis.Invalidate then pcall(ns.DeepAnalysis.Invalidate) end
 	if app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then pcall(ns.DeepAnalysis.Refresh) end
 	if app.analyticsProvider and app.analyticsProvider.Invalidate then app.analyticsProvider.Invalidate() end
+	if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then ns.MinimizedBar.Refresh() end
 	if app.refresh then app.refresh() end
 end
 
@@ -4166,6 +4174,7 @@ do
 		textW = math.max(textW, 6.6 * #plain)
 		cartBtn:SetWidth(math.max(98, math.min(184, math.ceil(15 + 18 + 7 + textW + 15))))
 		if app.ui._updateTopTaskListBadge then app.ui._updateTopTaskListBadge() end
+		if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then ns.MinimizedBar.Refresh() end
 	end
 	app.ui._updateTopCartButton()
 
@@ -4825,6 +4834,12 @@ do
 				bar.indeterminate, bar.fraction, bar.shuttlePhase, bar.shuttlePos = false, nil, nil, nil
 				bar:Hide()
 			end
+		end
+		if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
+			app.ui.shopPanel.updateQuickRefreshButton()
+		end
+		if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then
+			ns.MinimizedBar.Refresh()
 		end
 	end
 end
@@ -7186,10 +7201,101 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 	ns._mmHostAnim.AttachPressFeedback(useOwnedBtn, { target = useOwnedBtn.fs })
 	wrap.useOwnedBtn = useOwnedBtn
 
+	-- Scoped Cart Quick Refresh (26x26 icon-only button, no text label)
+	local quickRefreshBtn = CreateFrame("Button", nil, hdrHost)
+	quickRefreshBtn:SetSize(26, 26)
+	quickRefreshBtn:SetPoint("RIGHT", useOwnedBtn, "LEFT", -6, 0)
+	quickRefreshBtn.plate = ns.Theme.NineApple(quickRefreshBtn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
+	quickRefreshBtn.icon = quickRefreshBtn:CreateTexture(nil, "ARTWORK", nil, 2)
+	quickRefreshBtn.icon:SetSize(14, 14)
+	quickRefreshBtn.icon:SetPoint("CENTER", quickRefreshBtn, "CENTER", 0, 0)
+	if ns.Theme and ns.Theme.ASSETS and ns.Theme.ASSETS.icon_refresh then
+		quickRefreshBtn.icon:SetTexture(ns.Theme.ASSETS.icon_refresh)
+	end
+	function quickRefreshBtn:GetText() return "" end
+	local function showCartQuickRefreshTooltip(btn)
+		if not _G.GameTooltip then return end
+		local ids = app.collectCartQuickRefreshItems and app.collectCartQuickRefreshItems() or {}
+		local n = #ids
+		local qrState = ns.MarketScan and ns.MarketScan.GetQuickRefreshState and ns.MarketScan.GetQuickRefreshState("cart") or nil
+		_G.GameTooltip:SetOwner(btn, "ANCHOR_TOP")
+		if qrState and qrState.active then
+			_G.GameTooltip:AddLine("Quick Refresh Cart", 0.35, 0.80, 1.0)
+			_G.GameTooltip:AddLine(string.format("Scanning %d/%d... (click to cancel)", qrState.done or 0, qrState.total or n), 1, 1, 1)
+		elseif not atAH() then
+			_G.GameTooltip:AddLine("Quick Refresh Cart", 1, 0.82, 0)
+			_G.GameTooltip:AddLine(string.format("Open the Auction House to scan these %d Cart items (including reagents).", n), 0.9, 0.9, 0.95, true)
+		else
+			_G.GameTooltip:AddLine(string.format("Quick Refresh Cart (%d items + reagents)", n), 0.35, 0.96, 0.65)
+			_G.GameTooltip:AddLine(n > 0 and "Click to scan live AH prices for every Cart item and underlying reagent." or "Add items to your Shopping Cart to quick refresh their AH prices.", 0.85, 0.88, 0.92, true)
+		end
+		ns._mmHostAnim.LiftTooltip(_G.GameTooltip)
+		_G.GameTooltip:Show()
+	end
+	function wrap.updateQuickRefreshButton()
+		local pal = getPal()
+		local isCustom = ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()
+		local isLight = (pal.mode == "light")
+		local lpFill = isLight and { 0.94, 0.95, 0.97, 0.96 } or { 0.03, 0.10, 0.07, 0.88 }
+		local fbCol = (isCustom and pal.frameBorder) or pal.borderStrong or { 0.75, 0.56, 0.18, 0.75 }
+		local posCol = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
+		local blueCol = pal.accentBlue or { 0, 0.57, 1, 1 }
+		local txtCol = pal.text or { 1, 1, 1, 1 }
+		local mutCol = pal.textMuted or { 0.6, 0.6, 0.65, 1 }
+		local qrState = ns.MarketScan and ns.MarketScan.GetQuickRefreshState and ns.MarketScan.GetQuickRefreshState("cart") or nil
+		local scanning = (qrState and qrState.active) and true or false
+		local ahOpen = atAH() and true or false
+		local ids = app.collectCartQuickRefreshItems and app.collectCartQuickRefreshItems() or {}
+		local hasItems = #ids > 0
+		quickRefreshBtn._ahOpen = ahOpen
+		quickRefreshBtn._scanning = scanning
+		quickRefreshBtn._itemCount = #ids
+		if scanning then
+			quickRefreshBtn.plate:SetFill(blueCol[1] * 0.25, blueCol[2] * 0.25, blueCol[3] * 0.25, isLight and 0.20 or 0.78)
+			quickRefreshBtn.plate:SetStroke(blueCol[1], blueCol[2], blueCol[3], 0.92)
+			if quickRefreshBtn.icon.SetDesaturated then quickRefreshBtn.icon:SetDesaturated(false) end
+			quickRefreshBtn.icon:SetVertexColor(blueCol[1], blueCol[2], blueCol[3], 1)
+			quickRefreshBtn:SetAlpha(1)
+		elseif ahOpen and hasItems then
+			local hoverFill = quickRefreshBtn._hovered and (pal.cardHover or lpFill) or lpFill
+			quickRefreshBtn.plate:SetFill(hoverFill[1], hoverFill[2], hoverFill[3], hoverFill[4] or 0.92)
+			quickRefreshBtn.plate:SetStroke(quickRefreshBtn._hovered and posCol[1] or fbCol[1], quickRefreshBtn._hovered and posCol[2] or fbCol[2], quickRefreshBtn._hovered and posCol[3] or fbCol[3], 0.80)
+			if quickRefreshBtn.icon.SetDesaturated then quickRefreshBtn.icon:SetDesaturated(false) end
+			local ic = quickRefreshBtn._hovered and posCol or txtCol
+			quickRefreshBtn.icon:SetVertexColor(ic[1], ic[2], ic[3], 1)
+			quickRefreshBtn:SetAlpha(1)
+		else
+			quickRefreshBtn.plate:SetFill(lpFill[1], lpFill[2], lpFill[3], isLight and 0.70 or 0.62)
+			quickRefreshBtn.plate:SetStroke(fbCol[1], fbCol[2], fbCol[3], 0.35)
+			if quickRefreshBtn.icon.SetDesaturated then quickRefreshBtn.icon:SetDesaturated(true) end
+			quickRefreshBtn.icon:SetVertexColor(mutCol[1], mutCol[2], mutCol[3], 0.48)
+			quickRefreshBtn:SetAlpha(0.72)
+		end
+	end
+	quickRefreshBtn:SetScript("OnClick", function(self)
+		if app.refreshCartQuickPrices then
+			app.refreshCartQuickPrices()
+		end
+		wrap.updateQuickRefreshButton()
+		if self._hovered then showCartQuickRefreshTooltip(self) end
+	end)
+	quickRefreshBtn:SetScript("OnEnter", function(self)
+		self._hovered = true
+		wrap.updateQuickRefreshButton()
+		showCartQuickRefreshTooltip(self)
+	end)
+	quickRefreshBtn:SetScript("OnLeave", function(self)
+		self._hovered = false
+		wrap.updateQuickRefreshButton()
+		GameTooltip_Hide()
+	end)
+	ns._mmHostAnim.AttachPressFeedback(quickRefreshBtn, { target = quickRefreshBtn.icon })
+	wrap.quickRefreshBtn = quickRefreshBtn
+
 	-- Rounded Bordered Legend Pill in Header (3 colored swatches: Main Order · Sub-Craft · Buy on AH)
 	local legendPill = CreateFrame("Frame", nil, hdrHost)
 	legendPill:SetSize(256, 26)
-	legendPill:SetPoint("RIGHT", useOwnedBtn, "LEFT", -10, 0)
+	legendPill:SetPoint("RIGHT", quickRefreshBtn, "LEFT", -8, 0)
 	legendPill.plate = ns.Theme.NineApple(legendPill, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	local sw1 = legendPill:CreateTexture(nil, "ARTWORK"); sw1:SetSize(8, 8); sw1:SetPoint("LEFT", 10, 0)
 	local sw1Fs = legendPill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -9008,6 +9114,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		sortScopeBtn.plate:SetFill(lpFill[1], lpFill[2], lpFill[3], lpFill[4])
 		sortScopeBtn.plate:SetStroke(fbCol[1], fbCol[2], fbCol[3], 0.72)
 		sortScopeBtn.fs:SetTextColor(txtCol[1], txtCol[2], txtCol[3], 1)
+		if wrap.updateQuickRefreshButton then wrap.updateQuickRefreshButton() end
 		subHintFs:SetTextColor(mutCol[1], mutCol[2], mutCol[3], 1)
 
 		local rows = wrap.rawRows or wrap.currentRows or {}
@@ -14526,6 +14633,176 @@ do
 		app.setActiveShoppingList(rawRows, sumStr, "Shopping List", app.activeTab, meta)
 		app._shoppingSyncSig = computeShoppingSyncSig(db)
 		return app.activeShoppingRows, totalCost, missingCount, meta, sumStr
+	end
+
+	function app.collectCartQuickRefreshItems()
+		local ids, seen, visited = {}, {}, {}
+		local vendorMap = ns.VENDOR_REAGENTS
+		local recipesByOutput = ns.RECIPES_BY_OUTPUT
+		local recipesBySpell = ns.MP and ns.MP.RECIPES_BY_SPELL or nil
+
+		local function cleanID(v)
+			if isSecretVal(v) or isSecretTbl(v) then return nil end
+			local n = tonumber(v)
+			if n and n > 0 and n == math.floor(n) and n < math.huge then return n end
+			return nil
+		end
+
+		local function addItemID(rawID)
+			local id = cleanID(rawID)
+			if not id then return nil end
+			if vendorMap and vendorMap[id] then return nil end
+			if not seen[id] then
+				seen[id] = true
+				ids[#ids + 1] = id
+			end
+			return id
+		end
+
+		local function walkReagents(list, depth)
+			if isSecretVal(list) or isSecretTbl(list) or type(list) ~= "table" then return end
+			for i = 1, #list do
+				local rg = list[i]
+				if type(rg) == "table" and not isSecretTbl(rg) then
+					local rid = addItemID(rg.itemID or rg.id or rg.reagentID)
+					if rid and depth < 6 and not visited[rid] then
+						visited[rid] = true
+						local recs = recipesByOutput and recipesByOutput[rid]
+						if type(recs) == "table" then
+							for rIdx = 1, #recs do
+								local rec = recs[rIdx]
+								if type(rec) == "table" and type(rec.reagents) == "table" then
+									walkReagents(rec.reagents, depth + 1)
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		local function walkItemAndCrafts(rawID, spellID, depth)
+			local id = addItemID(rawID)
+			local sp = cleanID(spellID)
+			if sp and recipesBySpell and type(recipesBySpell[sp]) == "table" then
+				local rec = recipesBySpell[sp]
+				addItemID(rec.outputItemID)
+				if type(rec.reagents) == "table" then
+					walkReagents(rec.reagents, depth + 1)
+				end
+			end
+			if id and depth < 6 and not visited[id] then
+				visited[id] = true
+				local recs = recipesByOutput and recipesByOutput[id]
+				if type(recs) == "table" then
+					for rIdx = 1, #recs do
+						local rec = recs[rIdx]
+						if type(rec) == "table" and type(rec.reagents) == "table" then
+							walkReagents(rec.reagents, depth + 1)
+						end
+					end
+				end
+			end
+		end
+
+		local function walkRows(rows)
+			if isSecretVal(rows) or isSecretTbl(rows) or type(rows) ~= "table" then return end
+			for i = 1, #rows do
+				local r = rows[i]
+				if type(r) == "table" and not isSecretTbl(r) then
+					if not r.isVendor then
+						walkItemAndCrafts(r.itemID, r.spellID, 0)
+						walkItemAndCrafts(r.outputItemID, nil, 0)
+						walkItemAndCrafts(r.targetItemID, nil, 0)
+						walkItemAndCrafts(r.crateID, nil, 0)
+						walkItemAndCrafts(r.reagentID, nil, 0)
+					end
+					walkReagents(r.reagents, 0)
+					walkReagents(r.craftBreakdown, 0)
+					walkReagents(r.demandList, 0)
+				end
+			end
+		end
+
+		walkRows(app.rawUnifiedShoppingRows)
+		walkRows(app.activeShoppingRows)
+
+		local db = type(MerchantMasterDB) == "table" and MerchantMasterDB or nil
+		if db then
+			walkRows(db.shoppingList)
+			walkRows(db.craftOrderQueue)
+			if type(db.writCraftQueue) == "table" then
+				for k, qty in pairs(db.writCraftQueue) do
+					if (tonumber(qty) or 0) > 0 then walkItemAndCrafts(k, nil, 0) end
+				end
+			end
+			if type(db.spreadQueue) == "table" then
+				for k, qty in pairs(db.spreadQueue) do
+					if (tonumber(qty) or 0) > 0 then walkItemAndCrafts(k, nil, 0) end
+				end
+			end
+		end
+		return ids
+	end
+
+	function app.refreshCartQuickPrices()
+		local ids = app.collectCartQuickRefreshItems()
+		if not (ns.MarketScan and type(ns.MarketScan.StartScopedQuickRefresh) == "function") then
+			return false, "unavailable"
+		end
+		local ok, reason = ns.MarketScan.StartScopedQuickRefresh(ids, {
+			scopeKey = "cart",
+			label = "Shopping Cart",
+			onProgress = function()
+				if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
+					app.ui.shopPanel.updateQuickRefreshButton()
+				end
+				if ns.MinimizedBar and ns.MinimizedBar.Refresh then
+					ns.MinimizedBar.Refresh()
+				end
+			end,
+			onComplete = function()
+				if app.refreshUnifiedShoppingDisplay then
+					app.refreshUnifiedShoppingDisplay()
+				elseif app.refresh then
+					app.refresh()
+				end
+				if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
+					app.ui.shopPanel.updateQuickRefreshButton()
+				end
+				if ns.MinimizedBar and ns.MinimizedBar.Refresh then
+					ns.MinimizedBar.Refresh()
+				end
+			end,
+		})
+		if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
+			app.ui.shopPanel.updateQuickRefreshButton()
+		end
+		if ns.MinimizedBar and ns.MinimizedBar.Refresh then
+			ns.MinimizedBar.Refresh()
+		end
+		return ok, reason
+	end
+
+	function app.getMinimizedStyle()
+		if ns.MinimizedBar and type(ns.MinimizedBar.GetStyle) == "function" then
+			return ns.MinimizedBar.GetStyle()
+		end
+		return (type(MerchantMasterDB) == "table" and MerchantMasterDB.minimizedStyle == "pill") and "pill" or "strip"
+	end
+
+	function app.setMinimizedStyle(styleKey)
+		local normalized = (styleKey == "pill") and "pill" or "strip"
+		if type(MerchantMasterDB) == "table" then
+			MerchantMasterDB.minimizedStyle = normalized
+		end
+		if ns.MinimizedBar and type(ns.MinimizedBar.SetStyle) == "function" then
+			return ns.MinimizedBar.SetStyle(normalized, app)
+		end
+		if app.consoleProvider and app.consoleProvider.SyncSettings then
+			app.consoleProvider.SyncSettings()
+		end
+		return normalized
 	end
 
 	function app.refreshUnifiedShoppingDisplay()
@@ -20906,6 +21183,8 @@ local function applyPanelLayout()
 			winChrome.window:SetCompact(true)
 		end
 		panel._mmCompactBackdrop = false
+		panel._mmMinimized = true
+		panel._mmHideCrest = true
 		if winChrome and winChrome.outerGlass then winChrome.outerGlass:SetAlpha(0) end
 		app.ui.bagHeaderTab:Hide()
 		app.ui.backFullBtn:Hide()
@@ -20919,16 +21198,18 @@ local function applyPanelLayout()
 		end
 		app.ui.headerInfo:SetShown(false)
 		app.ui.bagView:SetShown(false)
-		app.ui.sidebar:SetShown(true)
-		if app.ui.rightPane then app.ui.rightPane:SetShown(true) end
-		if app.ui.toolbar then app.ui.toolbar:SetShown(true) end
+		app.ui.sidebar:SetShown(false)
+		if app.ui.rightPane then app.ui.rightPane:SetShown(false) end
+		if app.ui.skinHeader then app.ui.skinHeader:SetShown(false) end
+		if app.ui.skinControls then app.ui.skinControls:SetShown(false) end
+		if app.ui.toolbar then app.ui.toolbar:SetShown(false) end
 		if app.ui.appearanceSwitch and app.ui.appearanceSwitch.frame then app.ui.appearanceSwitch.frame:SetShown(false) end
-		if app.ui.topCartBtn then app.ui.topCartBtn:SetShown(true) end
-		if app.ui.topTaskListBtn then app.ui.topTaskListBtn:SetShown(true) end
-		if app.ui.topSendAuctionatorBtn then app.ui.topSendAuctionatorBtn:SetShown(true) end
-		if app.ui.topDisenchantBtn then app.ui.topDisenchantBtn:SetShown(true) end
+		if app.ui.topCartBtn then app.ui.topCartBtn:SetShown(false) end
+		if app.ui.topTaskListBtn then app.ui.topTaskListBtn:SetShown(false) end
+		if app.ui.topSendAuctionatorBtn then app.ui.topSendAuctionatorBtn:SetShown(false) end
+		if app.ui.topDisenchantBtn then app.ui.topDisenchantBtn:SetShown(false) end
 		if winChrome and winChrome.ahRefresh and winChrome.ahRefresh.button then
-			winChrome.ahRefresh.button:SetShown(true)
+			winChrome.ahRefresh.button:SetShown(false)
 		end
 		if app.ui.mainArea then app.ui.mainArea:SetShown(false) end
 		if app.sniperProvider and app.sniperProvider.Hide then app.sniperProvider.Hide() end
@@ -20937,7 +21218,9 @@ local function applyPanelLayout()
 		if app.ui.viewTitleFs then
 			app.ui.viewTitleFs:SetText(VIEW_TITLES[t] or "MerchantMaster")
 		end
-		if app.ui._updateTopCartButton then app.ui._updateTopCartButton() end
+		if ns.MinimizedBar and ns.MinimizedBar.Show then
+			ns.MinimizedBar.Show(panel, app)
+		end
 		if app.refreshSkinLayout then app.refreshSkinLayout() end
 		return
 	end
@@ -21274,16 +21557,13 @@ function app.setMinimized(minState, skipRefresh)
 	if want then
 		if app.activeTab == "bags" then return end
 		if not app._minimized then
+			app._savedPreMinWidth = (MerchantMasterDB and MerchantMasterDB.window and tonumber(MerchantMasterDB.window.width))
+				or math.max(1320, math.floor((panel:GetWidth() or PANEL_W) + 0.5))
 			app._savedPreMinHeight = (MerchantMasterDB and MerchantMasterDB.window and tonumber(MerchantMasterDB.window.height))
-				or math.max(730, math.floor((panel:GetHeight() or 730) + 0.5))
-		end
-		local pinL = panel.GetLeft and panel:GetLeft()
-		local pinT = panel.GetTop and panel:GetTop()
-		if type(pinL) == "number" and type(pinT) == "number" then
-			panel:ClearAllPoints()
-			panel:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", pinL, pinT)
+				or math.max(730, math.floor((panel:GetHeight() or PANEL_H) + 0.5))
 		end
 		app._minimized = true
+		panel._mmHideCrest = true
 		ns.Theme.CloseDropDown()
 		if ns.SuperList and ns.SuperList.CloseQuickLook then ns.SuperList.CloseQuickLook() end
 		if app.ui.opacityControl and app.ui.opacityControl.Hide then app.ui.opacityControl:Hide() end
@@ -21291,32 +21571,41 @@ function app.setMinimized(minState, skipRefresh)
 		if winChrome and winChrome.window and winChrome.window.SetCompact then
 			winChrome.window:SetCompact(true)
 		end
-		panel:SetSize(panel:GetWidth() or PANEL_W, 72)
 
-		if app.ui.trafficLights and app.ui.trafficLights.frame then
-			app.ui.trafficLights.frame:ClearAllPoints()
-			app.ui.trafficLights.frame:SetPoint("LEFT", app.ui.sidebar, "LEFT", 16, 0)
+		local minW, minH = 760, 44
+		if ns.MinimizedBar and ns.MinimizedBar.GetDimensions then
+			minW, minH = ns.MinimizedBar.GetDimensions()
 		end
+		local restoredMinPos = (ns.Window and ns.Window.HasSavedPosition and ns.Window.HasSavedPosition("minimized"))
+			and ns.Window.RestorePosition(panel, "minimized") or false
+		if not restoredMinPos then
+			local pinL = panel.GetLeft and panel:GetLeft()
+			local pinT = panel.GetTop and panel:GetTop()
+			if type(pinL) == "number" and type(pinT) == "number" then
+				panel:ClearAllPoints()
+				panel:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", pinL, pinT)
+			end
+		end
+		panel:SetSize(minW, minH)
+
 		if app.ui.brandLogoTex then app.ui.brandLogoTex:Hide() end
-		if app.ui.brandTitleFs then
-			app.ui.brandTitleFs:ClearAllPoints()
-			app.ui.brandTitleFs:SetPoint("LEFT", app.ui.trafficLights.frame, "RIGHT", 10, 0)
-			app.ui.brandTitleFs:SetPoint("RIGHT", app.ui.sidebar, "RIGHT", -10, 0)
-			applySafeFont(app.ui.brandTitleFs, 14, "semibold")
-		end
 		if app.ui.brandSubFs then app.ui.brandSubFs:Hide() end
 		if app.ui.searchWrap then app.ui.searchWrap:Hide() end
 		for _, sec in ipairs(app.ui.sidebarSections or {}) do sec:Hide() end
 		for _, nb in ipairs(app.ui.navOrder or {}) do nb:Hide() end
 		if app.ui.walletCard then app.ui.walletCard:Hide() end
-
-		if app.ui.toolbar then app.ui.toolbar:Show() end
+		if app.ui.sidebar then app.ui.sidebar:Hide() end
+		if app.ui.rightPane then app.ui.rightPane:Hide() end
+		if app.ui.skinHeader then app.ui.skinHeader:Hide() end
+		if app.ui.skinControls then app.ui.skinControls:Hide() end
+		if app.ui.toolbar then app.ui.toolbar:Hide() end
 		if app.ui.appearanceSwitch and app.ui.appearanceSwitch.frame then app.ui.appearanceSwitch.frame:Hide() end
-		if app.ui.topCartBtn then app.ui.topCartBtn:Show() end
-		if app.ui.topTaskListBtn then app.ui.topTaskListBtn:Show() end
-		if app.ui.topSendAuctionatorBtn then app.ui.topSendAuctionatorBtn:Show() end
+		if app.ui.topCartBtn then app.ui.topCartBtn:Hide() end
+		if app.ui.topTaskListBtn then app.ui.topTaskListBtn:Hide() end
+		if app.ui.topSendAuctionatorBtn then app.ui.topSendAuctionatorBtn:Hide() end
+		if app.ui.topDisenchantBtn then app.ui.topDisenchantBtn:Hide() end
 		if winChrome and winChrome.ahRefresh and winChrome.ahRefresh.button then
-			winChrome.ahRefresh.button:Show()
+			winChrome.ahRefresh.button:Hide()
 		end
 		if app.ui.mainArea then app.ui.mainArea:Hide() end
 		if app.ui.subStrip then app.ui.subStrip:Hide() end
@@ -21325,6 +21614,11 @@ function app.setMinimized(minState, skipRefresh)
 		applyPanelLayout()
 	else
 		app._minimized = false
+		panel._mmMinimized = false
+		panel._mmHideCrest = false
+		if ns.MinimizedBar and ns.MinimizedBar.Hide then
+			ns.MinimizedBar.Hide()
+		end
 		if app.ui.trafficLights and app.ui.trafficLights.frame then
 			app.ui.trafficLights.frame:ClearAllPoints()
 			app.ui.trafficLights.frame:SetPoint("TOPLEFT", 16, -14)
@@ -21345,13 +21639,24 @@ function app.setMinimized(minState, skipRefresh)
 
 		if MerchantMasterDB then
 			MerchantMasterDB.window = MerchantMasterDB.window or {}
+			if app._savedPreMinWidth then
+				MerchantMasterDB.window.width = app._savedPreMinWidth
+			end
 			MerchantMasterDB.window.height = app._savedPreMinHeight or 730
 		end
 		if winChrome and winChrome.window and winChrome.window.SetCompact then
 			winChrome.window:SetCompact(false)
 		end
+		if app.ui.opacityControl and app.ui.opacityControl.SetAnchor and app.ui.topOpacityBtn then
+			app.ui.opacityControl:SetAnchor(app.ui.topOpacityBtn)
+		end
 		if not skipRefresh then
 			applyPanelLayout()
+			if ns.Window and ns.Window.HasSavedPosition and ns.Window.HasSavedPosition("main") then
+				ns.Window.RestorePosition(panel, "main")
+			elseif ns.Window and ns.Window.ClampToScreen then
+				ns.Window.ClampToScreen(panel)
+			end
 			if panel:IsShown() and app.refresh then app.refresh() end
 		end
 	end
@@ -21761,13 +22066,16 @@ end
 		local skinKey = (T.GetSkin and T.GetSkin()) or "goblin"
 		local modeKey = (T.GetMode and T.GetMode()) or "dark"
 		local tableStyleKey = (T.GetTableStyle and T.GetTableStyle()) or "t5_ruled"
-		local sig = skinKey .. "|" .. modeKey .. "|" .. tableStyleKey .. "|" .. tostring(on) .. "|" .. tostring(compact) .. "|" .. tostring(isBags)
+		local minStyleKey = (app.getMinimizedStyle and app.getMinimizedStyle()) or "strip"
+		local sig = skinKey .. "|" .. modeKey .. "|" .. tableStyleKey .. "|" .. minStyleKey .. "|" .. tostring(on) .. "|" .. tostring(compact) .. "|" .. tostring(isBags)
 		local forced = (force ~= nil and force ~= false)
 		if not forced and app._lastSkinLayoutSig == sig then
 			syncSkinNavHighlight(on)
 			if app.ui._syncSkinBasketCount then app.ui._syncSkinBasketCount() end
-			if on and compact then sidebar:Hide(); rightPane:Hide()
-			elseif compact and not isBags then sidebar:Show(); rightPane:Show() end
+			if compact then
+				sidebar:Hide(); rightPane:Hide(); headerFrame:Hide(); controls:Hide()
+				if ns.MinimizedBar and ns.MinimizedBar.ApplyTheme then ns.MinimizedBar.ApplyTheme() end
+			end
 			return
 		end
 		app._lastSkinLayoutSig = sig
@@ -21814,7 +22122,7 @@ end
 		if panel.GetFrameLevel and headerFrame.SetFrameLevel then
 			headerFrame:SetFrameLevel(panel:GetFrameLevel() + 4)
 		end
-		headerFrame:SetShown(on and app.activeTab ~= "bags")
+		headerFrame:SetShown(on and (not compact) and app.activeTab ~= "bags")
 		material(headerFrame, "skinHeaderTile", "header_tile", on, nil, "BACKGROUND", 1)
 		material(headerFrame, "skinBackground", "header_bg", on, nil, "BACKGROUND", 2)
 		material(sidebar, "skinHeader", "header_bg", false)
@@ -21915,7 +22223,8 @@ end
 			end
 		end
 		if app.ui.opacityControl then
-			if app.ui.opacityControl.SetAnchor then app.ui.opacityControl:SetAnchor(controls.opacity) end
+			local opTarget = (compact and ns.MinimizedBar and ns.MinimizedBar.GetActiveOpacityButton and ns.MinimizedBar.GetActiveOpacityButton()) or controls.opacity
+			if app.ui.opacityControl.SetAnchor then app.ui.opacityControl:SetAnchor(opTarget) end
 			if app.ui.opacityControl.SyncTheme then app.ui.opacityControl:SyncTheme() end
 			if isBags and app.ui.opacityControl.Hide then app.ui.opacityControl:Hide() end
 		end
@@ -22026,7 +22335,7 @@ end
 		end
 		trafficLights.frame:SetShown(not on)
 		appearanceSwitch.frame:SetShown(false)
-		controls:SetShown(on and app.activeTab ~= "bags")
+		controls:SetShown(on and (not compact) and app.activeTab ~= "bags")
 		portrait:SetParent(on and headerFrame or sidebar)
 		brandTitleFs:SetParent(on and headerFrame or sidebar)
 		brandSubFs:SetParent(on and headerFrame or sidebar)
@@ -22194,9 +22503,23 @@ end
 			material(button, "skinCTA", "cta_bg", on)
 		end
 		if app.refreshDashRowIcons then app.refreshDashRowIcons() end
-		if on and compact then sidebar:Hide(); rightPane:Hide()
-		elseif compact and app.activeTab ~= "bags" then sidebar:Show(); rightPane:Show() end
-		if winChrome.warcraftChrome and winChrome.warcraftChrome.Layout then winChrome.warcraftChrome:Layout() end
+		if compact then
+			sidebar:Hide()
+			rightPane:Hide()
+			headerFrame:Hide()
+			controls:Hide()
+		end
+		if winChrome.warcraftChrome and winChrome.warcraftChrome.Layout then
+			winChrome.warcraftChrome:Layout()
+			if compact and on and winChrome.warcraftChrome.pools and winChrome.warcraftChrome.pools.top then
+				for _, tile in ipairs(winChrome.warcraftChrome.pools.top) do
+					if tile.Hide then tile:Hide() end
+				end
+			end
+		end
+		if compact and ns.MinimizedBar and ns.MinimizedBar.ApplyTheme then
+			ns.MinimizedBar.ApplyTheme()
+		end
 		if app.syncSkinTiledCoords then app.syncSkinTiledCoords() end
 		if not compact and app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(0) end
 	end
@@ -23979,6 +24302,7 @@ end
 
 function app.refresh()
 	if winChrome.ahRefresh then winChrome.ahRefresh:Update() end
+	if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then ns.MinimizedBar.Refresh() end
 	local panelShown = panel:IsShown()
 	local shopShown = (app.ui.shopModal and app.ui.shopModal:IsShown()) and true or false
 	if not panelShown and not shopShown then
@@ -25560,6 +25884,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ensureTbl(MerchantMasterDB, "writCraftQueue")
 			ensureTbl(MerchantMasterDB, "spreadQueue")
 			if MerchantMasterDB.priceDisplayMode == nil then MerchantMasterDB.priceDisplayMode = "compact" end
+			if MerchantMasterDB.minimizedStyle ~= "pill" then MerchantMasterDB.minimizedStyle = "strip" end
 			ensureTbl(MerchantMasterDB, "outlierPrices")
 			ensureTbl(MerchantMasterDB, "writTurnInQueue")
 			ensureTbl(MerchantMasterDB, "forgedTurnInQueue")
@@ -26087,8 +26412,20 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		end
 	elseif event == "AUCTION_HOUSE_SHOW" then
 		if ns.EnsureSnapshotsLoaded then ns.EnsureSnapshotsLoaded() end
+		if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
+			app.ui.shopPanel.updateQuickRefreshButton()
+		end
+		if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then
+			ns.MinimizedBar.Refresh()
+		end
 		C_Timer.After(0, function()
 			if winChrome and winChrome.ahRefresh then winChrome.ahRefresh:Update() end
+			if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
+				app.ui.shopPanel.updateQuickRefreshButton()
+			end
+			if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then
+				ns.MinimizedBar.Refresh()
+			end
 		end)
 		if app.ensureCartBuyerBidHook then app.ensureCartBuyerBidHook() end
 		C_Timer.After(0, function()
@@ -26136,6 +26473,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 	elseif event == "AUCTION_HOUSE_CLOSED" then
 		app.cancelMarketScan(true)
 		app.cancelOrderBookScan()
+		if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
+			app.ui.shopPanel.updateQuickRefreshButton()
+		end
+		if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then
+			ns.MinimizedBar.Refresh()
+		end
 		if ns.AHSellTab and ns.AHSellTab.OnAuctionHouseClosed then ns.AHSellTab.OnAuctionHouseClosed() end
 		if app._ahBuyingMode and app.ui.cartBuyerModal and app.ui.cartBuyerModal:IsShown() then
 			if app.dockCartBuyerModal then app.dockCartBuyerModal() end

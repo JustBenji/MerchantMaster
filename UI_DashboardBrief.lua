@@ -6,7 +6,7 @@ local _, ns = ...
 local Brief = {}
 ns.DashboardBrief = Brief
 
-local floor, ceil, max, min, abs = math.floor, math.ceil, math.max, math.min, math.abs
+local floor, max, min, abs = math.floor, math.max, math.min, math.abs
 local format, tostring, tonumber, type = string.format, tostring, tonumber, type
 local tsort = table.sort
 
@@ -963,7 +963,9 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
 
     local recordedSlot = {}
     local recordedTime = {}
+    local recordedFrozen = {}
     local recordedCount = 0
+    local hasFrozenPast = false
     local earliestSlot = nil
     local intraday = Store and Store.IntradaySnaps and Store.IntradaySnaps() or nil
     if type(intraday) == "table" then
@@ -1013,16 +1015,21 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
                             if val ~= nil then
                                 local prevTime = recordedTime[slot]
                                 local curTime = ptTime or 0
+                                local isFrozenPt = (pt.frozen == true)
                                 if recordedSlot[slot] == nil then
                                     recordedCount = recordedCount + 1
                                     recordedSlot[slot] = val
                                     recordedTime[slot] = curTime
+                                    recordedFrozen[slot] = isFrozenPt
+                                    if isFrozenPt and slot < 24 then hasFrozenPast = true end
                                     if not earliestSlot or slot < earliestSlot then
                                         earliestSlot = slot
                                     end
                                 elseif prevTime == nil or curTime >= prevTime then
                                     recordedSlot[slot] = val
                                     recordedTime[slot] = curTime
+                                    recordedFrozen[slot] = isFrozenPt
+                                    if isFrozenPt and slot < 24 then hasFrozenPast = true end
                                 end
                             end
                         end
@@ -1032,7 +1039,7 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
         end
     end
 
-    local usedIntradaySnaps = (recordedCount >= 2 and earliestSlot ~= nil)
+    local usedIntradaySnaps = ((recordedCount >= 2 or hasFrozenPast) and earliestSlot ~= nil)
     local wealth = {}
     if usedIntradaySnaps then
         wealth[earliestSlot] = max(0, recordedSlot[earliestSlot])
@@ -1066,6 +1073,7 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
             sortKey = slotTs,
             isLedgerDerived = not usedIntradaySnaps,
             isSnapshot = (usedIntradaySnaps and slot < 24 and recordedSlot[slot] ~= nil) and true or false,
+            isFrozen = (usedIntradaySnaps and slot < 24 and recordedFrozen[slot] == true) and true or false,
         }
     end
 
@@ -2446,16 +2454,19 @@ function Brief.Create(parent, opts)
     local bestPanel = createBentoPanel(view, "Best AH Items")
     bestPanel.emptyFs:SetText("No AH sales in this period.")
     bestPanel.emptyFs:ClearAllPoints()
-    bestPanel.emptyFs:SetPoint("LEFT", bestPanel.body, "LEFT", 12, -24)
-    bestPanel.emptyFs:SetPoint("RIGHT", bestPanel.body, "RIGHT", -12, -24)
+    bestPanel.emptyFs:SetPoint("LEFT", bestPanel.body, "LEFT", 12, -26)
+    bestPanel.emptyFs:SetPoint("RIGHT", bestPanel.body, "RIGHT", -12, -26)
     bestPanel.rows = {}
     view.bestPanel = bestPanel
 
     local bestSaleStrip = CreateFrame("Button", nil, bestPanel.body)
     bestSaleStrip:SetPoint("TOPLEFT", bestPanel.body, "TOPLEFT", 2, -2)
     bestSaleStrip:SetPoint("TOPRIGHT", bestPanel.body, "TOPRIGHT", -2, -2)
-    bestSaleStrip:SetHeight(42)
-    bestSaleStrip.bg = bestSaleStrip:CreateTexture(nil, "BACKGROUND")
+    bestSaleStrip:SetHeight(44)
+    if bestSaleStrip.SetClipsChildren then bestSaleStrip:SetClipsChildren(true) end
+    bestSaleStrip.opaqueBg = bestSaleStrip:CreateTexture(nil, "BACKGROUND", nil, -1)
+    bestSaleStrip.opaqueBg:SetAllPoints()
+    bestSaleStrip.bg = bestSaleStrip:CreateTexture(nil, "BACKGROUND", nil, 0)
     bestSaleStrip.bg:SetAllPoints()
     bestSaleStrip.hl = bestSaleStrip:CreateTexture(nil, "OVERLAY", nil, 1)
     bestSaleStrip.hl:SetAllPoints()
@@ -2486,13 +2497,20 @@ function Brief.Create(parent, opts)
     end)
     bestSaleStrip.kickerFs = makeFS(bestSaleStrip, 9, "semibold", "LEFT")
     bestSaleStrip.kickerFs:SetPoint("TOPLEFT", bestSaleStrip, "TOPLEFT", 8, -5)
+    bestSaleStrip.kickerFs:SetPoint("TOPRIGHT", bestSaleStrip, "TOPRIGHT", -8, -5)
+    if bestSaleStrip.kickerFs.SetWordWrap then bestSaleStrip.kickerFs:SetWordWrap(false) end
+    if bestSaleStrip.kickerFs.SetMaxLines then bestSaleStrip.kickerFs:SetMaxLines(1) end
     bestSaleStrip.kickerFs:SetText("BEST SINGLE AH SALE")
     bestSaleStrip.profitFs = makeFS(bestSaleStrip, 12, "semibold", "RIGHT")
     bestSaleStrip.profitFs:SetPoint("BOTTOMRIGHT", bestSaleStrip, "BOTTOMRIGHT", -8, 6)
     bestSaleStrip.profitFs:SetWidth(84)
+    if bestSaleStrip.profitFs.SetWordWrap then bestSaleStrip.profitFs:SetWordWrap(false) end
+    if bestSaleStrip.profitFs.SetMaxLines then bestSaleStrip.profitFs:SetMaxLines(1) end
     bestSaleStrip.itemFs = makeFS(bestSaleStrip, 11, "semibold", "LEFT")
     bestSaleStrip.itemFs:SetPoint("BOTTOMLEFT", bestSaleStrip, "BOTTOMLEFT", 8, 6)
     bestSaleStrip.itemFs:SetPoint("BOTTOMRIGHT", bestSaleStrip.profitFs, "BOTTOMLEFT", -6, 0)
+    if bestSaleStrip.itemFs.SetWordWrap then bestSaleStrip.itemFs:SetWordWrap(false) end
+    if bestSaleStrip.itemFs.SetMaxLines then bestSaleStrip.itemFs:SetMaxLines(1) end
     bestSaleStrip:SetScript("OnClick", function()
         local bs = state.summary and state.summary.bestSingleSale
         if bs and bs.itemID and bs.itemID > 0 then
@@ -2512,13 +2530,15 @@ function Brief.Create(parent, opts)
         local fullBodyW = max(160, safeNum(bestPanel.body:GetWidth(), 290) or 290)
         local bodyW = max(160, fullBodyW - (maxOff > 0 and 8 or 0))
         local rowH = 30
-        local listTop = 48
+        local listTop = 50
         local stripProfitW = currencyColW("overview_today", true, 84, 0, max(84, floor((fullBodyW - 60) * 0.48)))
         local bestValW = currencyColW("overview_today", true, 94, 24, max(94, floor((bodyW - 44) * 0.50)))
         if bestSaleStrip.profitFs then bestSaleStrip.profitFs:SetWidth(stripProfitW) end
 
         bestPanel.badge:SetVariant("neutral", tostring(state.rangeKey))
 
+        local cardBg = pal.cardBg or { 0.11, 0.12, 0.14, 1 }
+        bestSaleStrip.opaqueBg:SetColorTexture(cardBg[1] or 0.11, cardBg[2] or 0.12, cardBg[3] or 0.14, 1)
         local accG = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
         bestSaleStrip.bg:SetColorTexture(accG[1], accG[2], accG[3], pal.mode == "light" and 0.12 or 0.14)
         setTextColor(bestSaleStrip.kickerFs, pal.textSecondary)
@@ -2737,7 +2757,7 @@ function Brief.Create(parent, opts)
         local bodyH = max(100, bottomH - 41)
         state.visibleAlertRows = clamp(floor(bodyH / 38), 4, MAX_POOL_ROWS)
         state.visibleSalesRows = clamp(floor(bodyH / 28), 4, MAX_POOL_ROWS)
-        state.visibleBestRows = clamp(floor(max(60, bodyH - 48) / 30), 4, MAX_POOL_ROWS)
+        state.visibleBestRows = clamp(floor(max(60, bodyH - 50) / 30), 4, MAX_POOL_ROWS)
 
         view._geometry = {
             W = W, H = H, gap = gap,

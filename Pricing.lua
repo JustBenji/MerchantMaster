@@ -1,7 +1,7 @@
 -- MerchantMaster: Unified Local Snapshot & Live AH Pricing,
 -- Crafting & Gathering Profitability, Unlock Logic & Reputation Progression Engine
 
-local ADDON, ns = ...
+local _, ns = ...
 local function readable(v)
 	return not (issecretvalue and issecretvalue(v))
 		and not (type(v) == "table" and issecrettable and issecrettable(v))
@@ -756,6 +756,8 @@ local function parseSnapshotMeta(rawData)
 		windowDays = finiteNumber(tonumber(tbl.windowDays)) or 30,
 		itemCount = finiteNumber(tonumber(tbl.itemCount)) or 0,
 		heatmapCount = finiteNumber(tonumber(tbl.heatmapCount)) or 0,
+		hist24Count = finiteNumber(tonumber(tbl.hist24Count)) or 0,
+		hist7dCount = finiteNumber(tonumber(tbl.hist7dCount)) or 0,
 		depthCount = finiteNumber(tonumber(tbl.depthCount)) or 0,
 		velocityCount = finiteNumber(tonumber(tbl.velocityCount)) or 0,
 		velocityObsHours = finiteNumber(tonumber(tbl.velocityObsHours)) or 0,
@@ -897,6 +899,8 @@ end
 local function bucketHasSnapshotItems(raw)
 	if not readable(raw) or type(raw) ~= "table" then return false end
 	if type(raw.latestChunks) == "table" and #raw.latestChunks > 0 then return true end
+	if type(raw.hist24Chunks) == "table" and #raw.hist24Chunks > 0 then return true end
+	if type(raw.hist7dChunks) == "table" and #raw.hist7dChunks > 0 then return true end
 	if type(raw.heat24Chunks) == "table" and #raw.heat24Chunks > 0 then return true end
 	if type(raw.heat7x24Chunks) == "table" and #raw.heat7x24Chunks > 0 then return true end
 	if type(raw.depthChunks) == "table" and #raw.depthChunks > 0 then return true end
@@ -905,6 +909,8 @@ local function bucketHasSnapshotItems(raw)
 	if readable(meta) and type(meta) == "table" then
 		if (tonumber(meta.itemCount) or 0) > 0
 			or (tonumber(meta.heatmapCount) or 0) > 0
+			or (tonumber(meta.hist24Count) or 0) > 0
+			or (tonumber(meta.hist7dCount) or 0) > 0
 			or (tonumber(meta.depthCount) or 0) > 0
 			or (tonumber(meta.velocityCount) or 0) > 0 then
 			return true
@@ -920,6 +926,8 @@ local function parsedHasSnapshotItems(parsed)
 	if readable(meta) and type(meta) == "table" then
 		if (tonumber(meta.itemCount) or 0) > 0
 			or (tonumber(meta.heatmapCount) or 0) > 0
+			or (tonumber(meta.hist24Count) or 0) > 0
+			or (tonumber(meta.hist7dCount) or 0) > 0
 			or (tonumber(meta.depthCount) or 0) > 0
 			or (tonumber(meta.velocityCount) or 0) > 0 then
 			return true
@@ -976,6 +984,10 @@ function snapshotCacheCtl.clearRawDerived(raw, includeHot)
 	if includeHot then
 		raw.heat24Index = nil
 		raw.heat24Decoded = nil
+		raw.hist24Index = nil
+		raw.hist24Decoded = nil
+		raw.hist7dIndex = nil
+		raw.hist7dDecoded = nil
 		raw.depthIndex = nil
 		raw.velocityParsed = nil
 	end
@@ -1347,6 +1359,7 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 		return
 	end
 	if tag ~= "META" and tag ~= "LATEST" and tag ~= "HEAT24" and tag ~= "HEAT7X24"
+		and tag ~= "HIST24" and tag ~= "HIST7D"
 		and tag ~= "DEPTH" and tag ~= "VELOCITY" then
 		return
 	end
@@ -1358,6 +1371,10 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 		or bucket.heat24Decoded ~= nil
 		or bucket.heat24OverlayCache ~= nil
 		or bucket.heat7x24Index ~= nil
+		or bucket.hist24Index ~= nil
+		or bucket.hist24Decoded ~= nil
+		or bucket.hist7dIndex ~= nil
+		or bucket.hist7dDecoded ~= nil
 		or bucket.depthIndex ~= nil
 		or bucket.depthDecoded ~= nil
 		or bucket.velocityParsed ~= nil
@@ -1369,6 +1386,12 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 			bucket = {
 				meta = meta,
 				latestChunks = {},
+				hist24Chunks = {},
+				hist24Index = nil,
+				hist24Decoded = nil,
+				hist7dChunks = {},
+				hist7dIndex = nil,
+				hist7dDecoded = nil,
 				heat24Chunks = {},
 				heat24Index = nil,
 				heat24Decoded = nil,
@@ -1384,6 +1407,8 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 			ns.snapshotRaw[econKey] = bucket
 		else
 			bucket.meta = meta
+			bucket.hist24Decoded = nil
+			bucket.hist7dDecoded = nil
 			bucket.heat24Decoded = nil
 			bucket.heat24OverlayCache = nil
 			bucket.velocityParsed = nil
@@ -1393,6 +1418,12 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 			bucket = {
 				meta = nil,
 				latestChunks = {},
+				hist24Chunks = {},
+				hist24Index = nil,
+				hist24Decoded = nil,
+				hist7dChunks = {},
+				hist7dIndex = nil,
+				hist7dDecoded = nil,
 				heat24Chunks = {},
 				heat24Index = nil,
 				heat24Decoded = nil,
@@ -1409,6 +1440,16 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 		end
 		if tag == "LATEST" then
 			bucket.latestChunks[#bucket.latestChunks + 1] = rawData
+		elseif tag == "HIST24" then
+			bucket.hist24Chunks = bucket.hist24Chunks or {}
+			bucket.hist24Chunks[#bucket.hist24Chunks + 1] = rawData
+			bucket.hist24Index = nil
+			bucket.hist24Decoded = nil
+		elseif tag == "HIST7D" then
+			bucket.hist7dChunks = bucket.hist7dChunks or {}
+			bucket.hist7dChunks[#bucket.hist7dChunks + 1] = rawData
+			bucket.hist7dIndex = nil
+			bucket.hist7dDecoded = nil
 		elseif tag == "HEAT24" then
 			bucket.heat24Chunks[#bucket.heat24Chunks + 1] = rawData
 			bucket.heat24Index = nil
@@ -1655,6 +1696,155 @@ local function getDecodedHeat24(raw, id)
 	return base
 end
 
+do
+	local function ensureHistIndex(raw, chunksKey, indexKey)
+		if raw[indexKey] then return raw[indexKey] end
+		local idx = {}
+		local chunks = raw[chunksKey]
+		if chunks then
+			for i = 1, #chunks do
+				local chunk = chunks[i]
+				if type(chunk) == "string" and chunk ~= "" then
+					for entry in string.gmatch(chunk, "([^;\r\n]+)") do
+						local idStr, rest = string.match(entry, "^%s*(%d+):(.*)$")
+						local id = idStr and tonumber(idStr)
+						if id and id > 0 and rest and rest ~= "" then
+							idx[id] = rest
+						end
+					end
+				end
+			end
+		end
+		raw[indexKey] = idx
+		return idx
+	end
+
+	local function parseHistSeriesEntry(rest, maxSlots, startKey, metaUpdatedAt)
+		local comma = string.find(rest, ",", 1, true)
+		if not comma then return nil end
+		local startTok = string.sub(rest, 1, comma - 1)
+		if startTok == "" then return nil end
+		local startBucket = decodeBase32(startTok)
+		if not startBucket or startBucket <= 0 then return nil end
+		local prices = {}
+		local count = 0
+		local pos = comma + 1
+		local len = #rest
+		local idx = 0
+		while idx < maxSlots do
+			local nextComma = string.find(rest, ",", pos, true)
+			local tok
+			if nextComma then
+				tok = string.sub(rest, pos, nextComma - 1)
+				pos = nextComma + 1
+			else
+				tok = string.sub(rest, pos, len)
+			end
+			if tok ~= "" then
+				local v = decodeBase32(tok)
+				if v > 0 then
+					prices[startBucket + idx] = v
+					count = count + 1
+				end
+			end
+			if not nextComma then break end
+			idx = idx + 1
+		end
+		if count == 0 then return nil end
+		return {
+			[startKey] = startBucket,
+			prices = prices,
+			updatedAt = metaUpdatedAt,
+		}
+	end
+
+	local function getDecodedHistSeries(itemID, econOverride, chunksKey, indexKey, decodedKey, maxSlots, startKey)
+		if ns.IsLocalSnapshotSuppressed() then return nil end
+		local id = validItemID(itemID)
+		if not id then return nil end
+		local econKey = resolveSnapshotEconomyKey(econOverride)
+		if not econKey then return nil end
+		local raw = findSnapshotRaw(econKey)
+		local chunks = raw and raw[chunksKey]
+		if not raw or not chunks or #chunks == 0 then return nil end
+
+		local decoded = raw[decodedKey]
+		if not decoded then
+			decoded = {}
+			raw[decodedKey] = decoded
+		end
+		local cached = decoded[id]
+		if cached ~= nil then
+			return cached ~= false and cached or nil
+		end
+		local idx = ensureHistIndex(raw, chunksKey, indexKey)
+		local rest = idx[id]
+		if not rest or rest == "" then
+			decoded[id] = false
+			return nil
+		end
+		local meta = raw.meta
+		local metaUpdatedAt = (meta and meta.updatedAt) or 0
+		local parsed = parseHistSeriesEntry(rest, maxSlots, startKey, metaUpdatedAt)
+		decoded[id] = parsed or false
+		return parsed
+	end
+
+	local function hasSnapshotHistKind(econOverride, chunksKey, countField)
+		if ns.IsLocalSnapshotSuppressed() then return false end
+		local econKey = resolveSnapshotEconomyKey(econOverride)
+		if not econKey then return false end
+		local raw = findSnapshotRaw(econKey)
+		if not raw then return false end
+		local chunks = raw[chunksKey]
+		if type(chunks) == "table" and #chunks > 0 then return true end
+		local meta = raw.meta
+		if type(meta) == "table" and (tonumber(meta[countField]) or 0) > 0 then return true end
+		return false
+	end
+
+	function ns.Pricing.HasSnapshotHist24(econOverride)
+		return hasSnapshotHistKind(econOverride, "hist24Chunks", "hist24Count")
+	end
+
+	function ns.Pricing.HasSnapshotHist7d(econOverride)
+		return hasSnapshotHistKind(econOverride, "hist7dChunks", "hist7dCount")
+	end
+
+	function ns.Pricing.GetItemSnapshotHist24(itemID, econOverride)
+		return getDecodedHistSeries(itemID, econOverride, "hist24Chunks", "hist24Index", "hist24Decoded", 24, "startHour")
+	end
+
+	function ns.Pricing.GetItemSnapshotHist7d(itemID, econOverride)
+		return getDecodedHistSeries(itemID, econOverride, "hist7dChunks", "hist7dIndex", "hist7dDecoded", 7, "startDay")
+	end
+
+	function ns.Pricing.GetItemHistoricalPriceAt(itemID, epochSec, econOverride)
+		if ns.IsLocalSnapshotSuppressed() then return nil, nil end
+		local id = validItemID(itemID)
+		if not id then return nil, nil end
+		local ts = finiteNumber(epochSec)
+		if not ts or ts <= 0 then return nil, nil end
+		local h24 = ns.Pricing.GetItemSnapshotHist24(id, econOverride)
+		if h24 and type(h24.prices) == "table" then
+			local epochHour = math.floor(ts / 3600)
+			local p24 = h24.prices[epochHour]
+			if type(p24) == "number" and p24 > 0 then
+				return p24, "hist24"
+			end
+		end
+		local h7 = ns.Pricing.GetItemSnapshotHist7d(id, econOverride)
+		if h7 and type(h7.prices) == "table" then
+			local epochDay = math.floor(ts / 86400)
+			local p7 = h7.prices[epochDay]
+			if type(p7) == "number" and p7 > 0 then
+				return p7, "hist7d"
+			end
+		end
+		return nil, nil
+	end
+end
+
 local function getParsedSnapshotLatest(econKey)
 	local raw, resolvedKey = findSnapshotRaw(econKey)
 	if not raw then return nil, nil end
@@ -1886,6 +2076,8 @@ function ns.Pricing.GetSnapshotMeta(econOverride)
 		windowDays = m.windowDays,
 		itemCount = m.itemCount,
 		heatmapCount = m.heatmapCount,
+		hist24Count = m.hist24Count or 0,
+		hist7dCount = m.hist7dCount or 0,
 		depthCount = m.depthCount or 0,
 		velocityCount = m.velocityCount or 0,
 		velocityObsHours = m.velocityObsHours or 0,

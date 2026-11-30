@@ -581,11 +581,14 @@ for _, edgeKey in ipairs({ "top", "bottom", "left", "right" }) do
 	check(chrome.shell[edgeKey]:IsShown() and chrome.shellInner[edgeKey]:IsShown(), "minimized keeps 4-side perimeter " .. edgeKey)
 end
 API.SetSkin("goblin")
-check(app._minimized and not ui.mainArea:IsShown(), "live skin selection preserves minimized state")
+check(app._minimized and not ui.mainArea:IsShown() and not ui.sidebar:IsShown() and not ui.rightPane:IsShown(),
+	"live skin selection preserves minimized state with compact UI_MinimizedBar")
 panel:Hide()
 API.SetSkin("standard")
-check(app._minimized and not chrome.frame:IsShown() and ui.sidebar:IsShown() and ui.rightPane:IsShown(),
-	"Standard restores minimized chrome and sidebar/rightPane even while closed")
+local minBarF = ns.MinimizedBar and ns.MinimizedBar.GetFrame and ns.MinimizedBar.GetFrame()
+check(app._minimized and not chrome.frame:IsShown() and not ui.sidebar:IsShown() and not ui.rightPane:IsShown()
+	and minBarF ~= nil and minBarF:IsShown(),
+	"Standard preserves compact UI_MinimizedBar while keeping legacy sidebar/rightPane hidden even while closed")
 check(not ui.appearanceSwitch.frame:IsShown(), "minimized Standard skin hides appearanceSwitch")
 panel:Show()
 app.setMinimized(false)

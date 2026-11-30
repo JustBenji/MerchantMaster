@@ -420,4 +420,30 @@ do
     _G.issecretvalue, _G.issecrettable = origSVW, origSTW
     UIParent.width = 1920; UIParent.height = 1080
 end
+
+-- Minimized HUD compact position persistence never corrupts saved full-window dimensions or main position
+do
+    _G.MerchantMasterDB = {}
+    UIParent.width = 1920; UIParent.height = 1080
+    local minDb = { width = 1640, height = 810, scale = 1 }
+    local mp = F.widget(UIParent)
+    local mc = ns.Window.Attach(mp, F.widget(mp), F.widget(mp), { getWindowDB = function() return minDb end })
+    mc:ApplyFull()
+    mp.left, mp.top = 120, 960
+    ns.Window.SavePosition(mp, 'main')
+    mc:SetCompact(true)
+    mp:SetSize(760, 44)
+    mp.left, mp.top = 560, 1020
+    ns.Window.SavePosition(mp, 'minimized')
+    check(minDb.width == 1640 and minDb.height == 810, 'Minimized 760x44 compact resize preserves full-window width/height')
+    check(ns.Window.HasSavedPosition('minimized') and ns.Window.HasSavedPosition('main'),
+        'Minimized HUD position saves under separate key alongside main position')
+    check(math.abs(MerchantMasterDB.windowPositions.main.x - 120) < 0.2
+        and math.abs(MerchantMasterDB.windowPositions.minimized.x - 560) < 0.2,
+        'Minimized saved position does not overwrite main window coordinates')
+    mc:SetCompact(false)
+    mc:ApplyFull()
+    check(mp.width == 1640 and mp.height == 810, 'Exiting compact minimized mode restores full 1640x810 dimensions')
+    _G.MerchantMasterDB = nil
+end
 print('WP5 window: '..F.count..' assertions, 0 failures')

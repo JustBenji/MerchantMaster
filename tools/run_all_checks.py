@@ -186,6 +186,7 @@ def main() -> int:
         ("ui_lists_polish", [LUA, str(TESTS / "test_ui_lists_polish.lua")], TESTS),
         ("ui_host_mail_polish", [LUA, str(TESTS / "test_ui_host_mail_polish.lua")], TESTS),
         ("opacity_and_concept4", [LUA, str(TESTS / "test_opacity_and_concept4.lua")], TESTS),
+        ("test_minimized_bar", [LUA, str(TESTS / "test_minimized_bar.lua")], TESTS),
         ("catalog_blizzard_audit", [PYTHON, "-m", "unittest", str(TOOLS / "test_audit_catalog_blizzard.py"), "-v"], MM),
     ]
 

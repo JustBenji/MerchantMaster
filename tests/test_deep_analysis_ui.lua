@@ -1435,7 +1435,7 @@ do
     viewA:Hide()
 
     -- 15b. No prior Layout() call: live deepAnalysisView:GetWidth() == 1840 sizes scrollChild, timingDrawer, and charts to full width immediately
-    local daB, viewB = loadFreshDeepAnalysis(1840, 1080, 100, 20)
+    local daB, viewB, _, nsB = loadFreshDeepAnalysis(1840, 1080, 100, 20)
     check(daB.GetState().built == false, "15b: fresh DeepAnalysis must start unbuilt")
     local okB = daB.ShowTarget({ kind = "recipe", itemID = 13512, name = "Flask of Supreme Power", row = flaskRow })
     check(okB == true and daB.GetState().built == true, "15b: first ShowTarget without prior Layout must build and render")
@@ -1565,6 +1565,195 @@ do
         "15e: UIUX-26 wide viewport restores wowheadBtn to 'Wowhead' (86px)")
     check(hdrB.searchBtn:GetText() == "Search AH" and hdrB.searchBtn:GetWidth() == 92,
         "15e: UIUX-26 wide viewport restores searchBtn to 'Search AH' (92px)")
+
+    -- 15f. Scoped Quick Refresh icon-only button in Deep Analysis header (scopeKey = "deep")
+    local origStart = nsB.MarketScan and nsB.MarketScan.StartScopedQuickRefresh
+    local origCancel = nsB.MarketScan and nsB.MarketScan.CancelQuickRefresh
+    local origGetState = nsB.MarketScan and nsB.MarketScan.GetQuickRefreshState
+    local origVendor = nsB.VENDOR_REAGENTS
+    local origDE = nsB.GetItemDEBreakdown
+    local origRecipes = nsB.RECIPES
+    local origAH = _G.AuctionHouseFrame
+    local origAHShown = origAH and origAH.IsShown and origAH:IsShown()
+
+    local qrBtn = hdrB and hdrB.quickRefreshBtn
+    check(qrBtn ~= nil and qrBtn:IsShown(), "15f: Deep Analysis hdr.quickRefreshBtn exists and is shown")
+    check(qrBtn:GetWidth() == 28 and qrBtn:GetHeight() == 28, "15f: hdr.quickRefreshBtn is 28x28")
+    check((qrBtn.fs and qrBtn.fs:GetText() or "") == "", "15f: hdr.quickRefreshBtn is icon-only (no text label)")
+    check(qrBtn._mmIcon ~= nil and tostring(qrBtn._mmIcon._texture or ""):find("icon_refresh", 1, true) ~= nil,
+        "15f: hdr.quickRefreshBtn uses T.ASSETS.icon_refresh")
+
+    -- Verify header anchor chain: favBtn -> quickRefreshBtn -> addBtn (zero overlap)
+    local qrAnchoredToAdd, favAnchoredToQR = false, false
+    for _, pt in ipairs(qrBtn._points or {}) do
+        if pt[1] == "RIGHT" and pt[2] == hdrB.addBtn and pt[3] == "LEFT" and pt[4] == -6 then
+            qrAnchoredToAdd = true
+        end
+    end
+    for _, pt in ipairs(hdrB.favBtn._points or {}) do
+        if pt[1] == "RIGHT" and pt[2] == qrBtn and pt[3] == "LEFT" and pt[4] == -6 then
+            favAnchoredToQR = true
+        end
+    end
+    check(qrAnchoredToAdd and favAnchoredToQR,
+        "15f: hdr.quickRefreshBtn anchors left of hdr.addBtn (-6,0) and hdr.favBtn anchors left of hdr.quickRefreshBtn (-6,0)")
+
+    -- Scope collection: target + tradeable scroll + direct & recursive sub-craft reagents + DE outputs + Used In recipes (output + companion) - vendor skipped
+    local tgtID, scrollID, directReagID, subCraftID, subRawID, vendorID, deOutID, usedInOutID, usedInCompID =
+        910001, 910002, 910003, 910004, 910005, 910006, 910007, 910008, 910009
+    local mainRec = {
+        spellID = 910901, name = "Deep QR Target Armor", prof = "blacksmithing", skill = 300,
+        outputItemID = tgtID, recipeItemID = scrollID, numMade = 1,
+        reagents = {
+            { itemID = directReagID, qty = 2 },
+            { itemID = subCraftID, qty = 1 },
+            { itemID = vendorID, qty = 1 },
+        },
+    }
+    local subRec = {
+        spellID = 910902, name = "Deep QR Sub Bar", prof = "blacksmithing", skill = 250,
+        outputItemID = subCraftID, numMade = 1,
+        reagents = {
+            { itemID = subRawID, qty = 3 },
+            { itemID = vendorID, qty = 1 },
+        },
+    }
+    local usedInRec = {
+        spellID = 910903, name = "Deep QR Used-In Upgrade", prof = "blacksmithing", skill = 300,
+        outputItemID = usedInOutID, numMade = 1,
+        reagents = {
+            { itemID = tgtID, qty = 1 },
+            { itemID = usedInCompID, qty = 2 },
+            { itemID = vendorID, qty = 1 },
+        },
+    }
+    nsB.VENDOR_REAGENTS = setmetatable({ [vendorID] = 250 }, { __index = origVendor or {} })
+    local testRecs = {}
+    for i, rec in ipairs(origRecipes or {}) do testRecs[i] = rec end
+    testRecs[#testRecs + 1] = mainRec
+    testRecs[#testRecs + 1] = subRec
+    testRecs[#testRecs + 1] = usedInRec
+    nsB.RECIPES = testRecs
+    nsB.GetItemDEBreakdown = function(id)
+        if id == tgtID then
+            return {
+                qualityName = "Uncommon", ilvl = 55, className = "Armor",
+                netCopper = 12000,
+                outcomes = { { matID = deOutID, matRate = 1.0, minAmount = 1, maxAmount = 2, unitPrice = 8000, evNet = 12000 } },
+            }
+        end
+        return origDE and origDE(id) or nil
+    end
+
+    local startCalls, cancelCalls, mockState = {}, {}, nil
+    nsB.MarketScan = nsB.MarketScan or {}
+    nsB.MarketScan.StartScopedQuickRefresh = function(ids, opts)
+        startCalls[#startCalls + 1] = { ids = ids, opts = opts }
+        mockState = { active = true, scopeKey = opts and opts.scopeKey, done = 1, total = #(ids or {}), label = opts and opts.label }
+        return true, "started"
+    end
+    nsB.MarketScan.CancelQuickRefresh = function(scopeKey)
+        cancelCalls[#cancelCalls + 1] = scopeKey
+        mockState = nil
+        return true
+    end
+    nsB.MarketScan.GetQuickRefreshState = function(scopeKey)
+        if mockState and mockState.scopeKey == scopeKey then return mockState end
+        return nil
+    end
+
+    if _G.AuctionHouseFrame then _G.AuctionHouseFrame:Hide() end
+    daB.ShowTarget({ kind = "recipe", itemID = tgtID, name = "Deep QR Target Armor", recipe = mainRec, row = { recipe = mainRec, outputItemID = tgtID, name = "Deep QR Target Armor" } })
+
+    local collected = daB.CollectQuickRefreshItems()
+    local cSet = {}
+    for _, id in ipairs(collected) do cSet[id] = (cSet[id] or 0) + 1 end
+    check(cSet[tgtID] == 1 and cSet[scrollID] == 1 and cSet[directReagID] == 1
+        and cSet[subCraftID] == 1 and cSet[subRawID] == 1 and cSet[deOutID] == 1
+        and cSet[usedInOutID] == 1 and cSet[usedInCompID] == 1 and cSet[vendorID] == nil
+        and #collected == 8,
+        "15f: DeepAnalysis.CollectQuickRefreshItems gathers target+scroll+direct+sub-craft+DE+UsedIn(output+companion) deduped & skips vendor (got " .. tostring(#collected) .. ")")
+
+    -- AH closed state & tooltip
+    check(qrBtn:IsShown() and qrBtn._qrState == "ah_closed" and (qrBtn:GetAlpha() or 1) < 0.8,
+        "15f: hdr.quickRefreshBtn stays visible & dimmed when AH is closed")
+    qrBtn:GetScript("OnEnter")(qrBtn)
+    local closedTip = table.concat(GameTooltip._lines or {}, "\n")
+    check(closedTip:find("Quick Refresh (8 items)", 1, true) ~= nil
+        and closedTip:find("Open the Auction House to scan these items.", 1, true) ~= nil,
+        "15f: AH-closed tooltip shows item count and AH prompt (got: " .. closedTip .. ")")
+    qrBtn:Click("LeftButton")
+    check(#startCalls == 0, "15f: clicking hdr.quickRefreshBtn while AH closed safely does not scan")
+
+    -- AH open -> start, progress tooltip, cancel, and onComplete refresh
+    if _G.AuctionHouseFrame then
+        _G.AuctionHouseFrame:Show()
+    else
+        _G.AuctionHouseFrame = { IsShown = function() return true end }
+    end
+    qrBtn:GetScript("OnEnter")(qrBtn)
+    local openTip = table.concat(GameTooltip._lines or {}, "\n")
+    check(qrBtn._qrState == "ready" and (qrBtn:GetAlpha() or 0) == 1
+        and openTip:find("Scans live AH prices for target, reagents, DE outputs, and Used In recipes (8 items).", 1, true) ~= nil,
+        "15f: AH-open tooltip explains full Deep Analysis scope & count")
+
+    qrBtn:Click("LeftButton")
+    check(#startCalls == 1 and startCalls[1].opts.scopeKey == "deep"
+        and startCalls[1].opts.label == "Deep Analysis" and #startCalls[1].ids == 8,
+        "15f: clicking hdr.quickRefreshBtn invokes StartScopedQuickRefresh with scopeKey='deep'")
+    check(qrBtn._qrState == "scanning", "15f: hdr.quickRefreshBtn enters scanning state")
+    mockState.done = 3
+    qrBtn:GetScript("OnEnter")(qrBtn)
+    local scanTip = table.concat(GameTooltip._lines or {}, "\n")
+    check(scanTip:find("Scanning 3/8... (click to cancel)", 1, true) ~= nil,
+        "15f: scanning tooltip displays progress and cancel hint (got: " .. scanTip .. ")")
+
+    qrBtn:Click("LeftButton")
+    check(#cancelCalls == 1 and cancelCalls[1] == "deep" and qrBtn._qrState == "ready",
+        "15f: clicking hdr.quickRefreshBtn while scanning cancels 'deep' scope")
+
+    local origDARefresh = daB.Refresh
+    local daRefreshed = 0
+    daB.Refresh = function(...)
+        daRefreshed = daRefreshed + 1
+        return origDARefresh(...)
+    end
+    startCalls[1].opts.onComplete()
+    daB.Refresh = origDARefresh
+    check(daRefreshed == 1, "15f: Deep Analysis onComplete triggers DeepAnalysis.Refresh() immediately")
+
+    -- Secret-value / secret-table AuctionHouseFrame regression (Bug #2a)
+    local origIsSecretVal, origIsSecretTbl = _G.issecretvalue, _G.issecrettable
+    local secretTbl = setmetatable({}, { __index = function() error("secret table indexed") end })
+    _G.issecrettable = function(v) return v == secretTbl end
+    _G.AuctionHouseFrame = secretTbl
+    local okSecTbl = pcall(function()
+        qrBtn:GetScript("OnEnter")(qrBtn)
+        qrBtn:Click("LeftButton")
+    end)
+    check(okSecTbl and qrBtn._qrState == "ah_closed" and qrBtn._qrAHOpen == false and #startCalls == 1,
+        "15f: Deep Analysis quickRefreshBtn handles secret-table AuctionHouseFrame without crashing or treating AH as open")
+
+    local secretBool = {}
+    _G.issecrettable = function() return false end
+    _G.issecretvalue = function(v) return v == secretBool end
+    _G.AuctionHouseFrame = { IsShown = function() return secretBool end }
+    local okSecVal = pcall(function()
+        qrBtn:GetScript("OnEnter")(qrBtn)
+        qrBtn:Click("LeftButton")
+    end)
+    check(okSecVal and qrBtn._qrState == "ah_closed" and qrBtn._qrAHOpen == false and #startCalls == 1,
+        "15f: Deep Analysis quickRefreshBtn handles secret IsShown() return without crashing or treating AH as open")
+    _G.issecretvalue, _G.issecrettable = origIsSecretVal, origIsSecretTbl
+
+    _G.AuctionHouseFrame = origAH
+    if origAH and origAH.SetShown then origAH:SetShown(origAHShown == true) end
+    nsB.RECIPES = origRecipes
+    nsB.VENDOR_REAGENTS = origVendor
+    nsB.GetItemDEBreakdown = origDE
+    nsB.MarketScan.StartScopedQuickRefresh = origStart
+    nsB.MarketScan.CancelQuickRefresh = origCancel
+    nsB.MarketScan.GetQuickRefreshState = origGetState
     viewB:Hide()
 end
 

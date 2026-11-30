@@ -115,7 +115,7 @@ function Store.Init()
     if (tonumber(DB.schema) or 0)>1 then Store.readOnly = true; return DB end
     DB.schema = 1
     DB.subSchema=2
-    for _, k in ipairs({ "days", "roll", "loot", "basis", "deOriginPool", "lots", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
+    for _, k in ipairs({ "days", "roll", "loot", "basis", "deOriginPool", "lots", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "wealthBackfill", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
     DB.itemMeta=DB.itemStats
     for _, k in ipairs({ "firstLive", "errors", "disabled", "recon", "lastStanding", "chars", "zones", "tsmSyncedSales", "importedOrigins", "dismissedServices", "importedServiceGroups" }) do ensure(DB.stats, k) end
     DB.stats.favorCostSum = DB.stats.favorCostSum or 0; DB.stats.favorGainSum = DB.stats.favorGainSum or 0
@@ -1360,6 +1360,164 @@ function Store.SaveSnapshot(char,day,snap,detail)
     pruneIntradaySnaps(intraday)
     changed(nil,"snapshot")
 end
+
+do
+    local function fin(v)
+        local n = tonumber(v)
+        return (n and n == n and n ~= math.huge and n ~= -math.huge) and n or 0
+    end
+    local function optFin(v)
+        if v == nil then return nil end
+        local n = tonumber(v)
+        return (n and n == n and n ~= math.huge and n ~= -math.huge) and max(0, floor(n + 0.5)) or nil
+    end
+    local function dayKeyToDayNum(dayKey)
+        if type(dayKey) ~= "string" then return nil end
+        local y, m, d = dayKey:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+        y, m, d = tonumber(y), tonumber(m), tonumber(d)
+        if not y or y < 1970 or not m or m < 1 or m > 12 or not d or d < 1 then return nil end
+        local lengths = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+        if y % 4 == 0 and (y % 100 ~= 0 or y % 400 == 0) then lengths[2] = 29 end
+        if d > lengths[m] then return nil end
+        if m <= 2 then y = y - 1 end
+        local era = floor(y / 400)
+        local yoe = y - era * 400
+        local mp = m + (m > 2 and -3 or 9)
+        local doy = floor((153 * mp + 2) / 5) + d - 1
+        local doe = yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy
+        return era * 146097 + doe - 719468
+    end
+    local function dayNumToDayKey(z)
+        local n = tonumber(z)
+        if not n or n ~= n or n == math.huge or n == -math.huge then return nil end
+        local zz = floor(n) + 719468
+        local era = floor(zz / 146097)
+        local doe = zz - era * 146097
+        local yoe = floor((doe - floor(doe / 1460) + floor(doe / 36524) - floor(doe / 146096)) / 365)
+        local y = yoe + era * 400
+        local doy = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100))
+        local mp = floor((5 * doy + 2) / 153)
+        local d = doy - floor((153 * mp + 2) / 5) + 1
+        local m = mp + (mp < 10 and 3 or -9)
+        if m <= 2 then y = y + 1 end
+        return string.format("%04d-%02d-%02d", y, m, d)
+    end
+    Store.DayKeyToDayNum = dayKeyToDayNum
+    Store.DayNumToDayKey = dayNumToDayKey
+
+    function Store.SaveHistoricalIntradayPoint(dayKey, hourTs, charsMap, opts)
+        if not writable() then return false end
+        local ts = tonumber(hourTs)
+        if not ts or ts ~= ts or ts == math.huge or ts == -math.huge or ts <= 0 then return false end
+        if type(charsMap) ~= "table" or next(charsMap) == nil then return false end
+        local now = (type(opts) == "table" and tonumber(opts.now)) or Store.Now()
+        if not now or now ~= now or now == math.huge or now == -math.huge or now <= 0 then return false end
+        if ts < (now - INTRADAY_RETENTION_DAYS * 86400) or ts > now then return false end
+        local dk = (type(dayKey) == "string" and dayKey ~= "") and dayKey or Store.DayKey(ts)
+        if not dayKeyToDayNum(dk) then return false end
+        local hr = tonumber(fmtDate("%H", ts)) or 0
+        if hr < 0 then hr = 0 elseif hr > 23 then hr = 23 end
+        local hourKey = string.format("%02d", hr)
+        local intraday = ensure(DB, "intradaySnaps")
+        local existingDay = intraday[dk]
+        local existingPt = type(existingDay) == "table" and type(existingDay.points) == "table" and existingDay.points[hourKey] or nil
+        if type(existingPt) == "table" and type(existingPt.chars) == "table" and next(existingPt.chars) ~= nil then
+            return false
+        end
+        local chars, count = {}, 0
+        for ck, snap in pairs(charsMap) do
+            if type(ck) == "string" and ck ~= "" and type(snap) == "table" then
+                chars[ck] = {
+                    gold = max(0, floor(fin(snap.gold) + 0.5)),
+                    items = max(0, floor(fin(snap.items) + 0.5)),
+                    listed = max(0, floor(fin(snap.listed) + 0.5)),
+                    econ = (type(snap.econ) == "string" and snap.econ ~= "") and snap.econ or Store.DeriveEcon(ck),
+                }
+                count = count + 1
+            end
+        end
+        if count == 0 then return false end
+        local dayRec = ensure(intraday, dk)
+        local pts = ensure(dayRec, "points")
+        pts[hourKey] = {
+            time = floor(ts / 3600) * 3600,
+            hour = hr,
+            chars = chars,
+            frozen = true,
+            backfilled = true,
+        }
+        local minKeepDay = Store.DayKey(now - INTRADAY_RETENTION_DAYS * 86400)
+        for existingDk in pairs(intraday) do
+            if type(existingDk) == "string" and existingDk < minKeepDay then
+                intraday[existingDk] = nil
+            end
+        end
+        if type(opts) == "table" and opts.silent == true then
+            Store.version = Store.version + 1
+        else
+            changed(nil, "snapshot")
+        end
+        return true
+    end
+
+    function Store.SaveHistoricalDailySnap(char, dayKey, snap, opts)
+        if not writable() or type(char) ~= "string" or char == "" or type(dayKey) ~= "string" or type(snap) ~= "table" then
+            return false
+        end
+        local dayNum = dayKeyToDayNum(dayKey)
+        if not dayNum then return false end
+        local now = (type(opts) == "table" and tonumber(opts.now)) or Store.Now()
+        if not now or now ~= now or now == math.huge or now == -math.huge or now <= 0 then return false end
+        local todayNum = (type(opts) == "table" and opts.utc == true)
+            and floor(now / 86400)
+            or dayKeyToDayNum(Store.DayKey(now))
+        if not todayNum or dayNum < (todayNum - 7) or dayNum >= todayNum then return false end
+        local charSnaps = type(DB.snaps) == "table" and DB.snaps[char] or nil
+        if type(charSnaps) == "table" and charSnaps[dayKey] ~= nil then
+            return false
+        end
+        ensure(DB.snaps, char)[dayKey] = {
+            gold = max(0, floor(fin(snap.gold) + 0.5)),
+            items = max(0, floor(fin(snap.items) + 0.5)),
+            listed = max(0, floor(fin(snap.listed) + 0.5)),
+            bags = optFin(snap.bags),
+            bank = optFin(snap.bank),
+            mail = optFin(snap.mail),
+            gear = optFin(snap.gear),
+            econ = (type(snap.econ) == "string" and snap.econ ~= "") and snap.econ or Store.DeriveEcon(char),
+            goldOnly = snap.goldOnly or nil,
+            frozen = true,
+            backfilled = true,
+        }
+        if type(opts) == "table" and opts.silent == true then
+            Store.version = Store.version + 1
+        else
+            changed(nil, "snapshot")
+        end
+        return true
+    end
+
+    function Store.GetWealthBackfillWatermark(econKey)
+        if type(DB) ~= "table" or type(DB.wealthBackfill) ~= "table" or type(econKey) ~= "string" or econKey == "" then
+            return nil
+        end
+        local rec = DB.wealthBackfill[econKey]
+        return type(rec) == "table" and rec or nil
+    end
+
+    function Store.SetWealthBackfillWatermark(econKey, wm)
+        if not writable() or type(econKey) ~= "string" or econKey == "" or type(wm) ~= "table" then
+            return false
+        end
+        local wb = ensure(DB, "wealthBackfill")
+        wb[econKey] = {
+            snapAt = floor(fin(wm.snapAt) + 0.5),
+            coveredTo = floor(fin(wm.coveredTo) + 0.5),
+            lastRunAt = floor(fin(wm.lastRunAt) + 0.5),
+        }
+        return true
+    end
+end
 function Store.InitRecon(char,currentGold)
     if not writable() then return end
     currentGold=tonumber(currentGold)
@@ -1426,6 +1584,7 @@ function Store.EstimateBytes()
         end
     end
     for fp in pairs(type(DB.seenMail)=="table" and DB.seenMail or {}) do n=n+#tostring(fp)+16 end
+    for ek in pairs(type(DB.wealthBackfill)=="table" and DB.wealthBackfill or {}) do n=n+#tostring(ek)+48 end
     for _,entry in ipairs(type(DB.probe)=="table" and type(DB.probe.log)=="table" and DB.probe.log or {}) do if type(entry)=="table" then n=n+#tostring(entry.msg or "")+48 end end
     Store._bytesCacheDB=DB; Store._bytesCacheVer=Store.version; Store._bytesCacheVal=n
     return n

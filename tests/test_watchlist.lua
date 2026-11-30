@@ -1468,6 +1468,179 @@ do
 		end
 		check(not hPop:IsShown(), "UIUX-51: Watchlist heatPopover dismisses on ESCAPE")
 	end
+
+	-- Scoped Quick Refresh icon-only button in Watchlist toolbar (scopeKey = "watchlist")
+	local origStart = ns.MarketScan and ns.MarketScan.StartScopedQuickRefresh
+	local origCancel = ns.MarketScan and ns.MarketScan.CancelQuickRefresh
+	local origGetState = ns.MarketScan and ns.MarketScan.GetQuickRefreshState
+	local origVendor = ns.VENDOR_REAGENTS
+	local origRecipes = ns.RECIPES
+	local origFilter = MerchantMasterDB.watchlistFilter
+	local origAHShown = AuctionHouseFrame and AuctionHouseFrame:IsShown()
+
+	local qrBtn = view.quickRefreshBtn
+	check(qrBtn ~= nil and qrBtn:IsShown(), "Watchlist view.quickRefreshBtn exists and is shown")
+	check(qrBtn:GetWidth() == 26 and qrBtn:GetHeight() == 26, "Watchlist view.quickRefreshBtn is 26x26")
+	check((qrBtn.fs and qrBtn.fs:GetText() or "") == "", "Watchlist view.quickRefreshBtn is icon-only (no text label)")
+	check(qrBtn._mmIcon ~= nil and tostring(qrBtn._mmIcon._texture or ""):find("icon_refresh", 1, true) ~= nil,
+		"Watchlist view.quickRefreshBtn uses T.ASSETS.icon_refresh")
+
+	local qrLeftOfFilters, badgeLeftOfQR = false, false
+	for _, pt in ipairs(qrBtn._points or {}) do
+		if pt[1] == "RIGHT" and pt[2] == view.filtersButton and pt[3] == "LEFT" and pt[4] == -6 then
+			qrLeftOfFilters = true
+		end
+	end
+	for _, pt in ipairs(view.shiftBadge._points or {}) do
+		if pt[1] == "RIGHT" and pt[2] == qrBtn and pt[3] == "LEFT" and pt[4] == -8 then
+			badgeLeftOfQR = true
+		end
+	end
+	check(qrLeftOfFilters and badgeLeftOfQR,
+		"Watchlist quickRefreshBtn sits left of filtersButton (-6,0) and shiftBadge anchors left of quickRefreshBtn (-8,0)")
+
+	-- Collect ALL Watchlist favorites (standalone items + recipe outputs + direct & sub-craft reagents), ignoring active filters!
+	W.Clear()
+	local wlStandaloneID, wlRecOutID, wlDirectReagID, wlSubCraftID, wlSubRawID, wlVendorID =
+		920001, 920002, 920003, 920004, 920005, 920006
+	local wlMainRec = {
+		spellID = 920901, name = "Watchlist QR Main Recipe", prof = "alchemy", skill = 300,
+		outputItemID = wlRecOutID, numMade = 1,
+		reagents = {
+			{ itemID = wlDirectReagID, qty = 2 },
+			{ itemID = wlSubCraftID, qty = 1 },
+			{ itemID = wlVendorID, qty = 1 },
+		},
+	}
+	local wlSubRec = {
+		spellID = 920902, name = "Watchlist QR Sub Recipe", prof = "alchemy", skill = 250,
+		outputItemID = wlSubCraftID, numMade = 1,
+		reagents = {
+			{ itemID = wlSubRawID, qty = 3 },
+			{ itemID = wlVendorID, qty = 1 },
+		},
+	}
+	ns.VENDOR_REAGENTS = setmetatable({ [wlVendorID] = 100 }, { __index = origVendor or {} })
+	local recCopy = {}
+	for i, r in ipairs(origRecipes or {}) do recCopy[i] = r end
+	recCopy[#recCopy + 1] = wlMainRec
+	recCopy[#recCopy + 1] = wlSubRec
+	ns.RECIPES = recCopy
+
+	W.Add({ kind = "item", itemID = wlStandaloneID })
+	W.Add({ kind = "item", itemID = wlVendorID }) -- pure vendor favorite must be skipped
+	W.Add({ kind = "recipe", spellID = 920901, itemID = wlRecOutID })
+	-- Apply restrictive filter ("items") so filtered view hides the recipe!
+	MerchantMasterDB.watchlistFilter = "items"
+	W.Refresh()
+	check(#W.GetFilteredRows() < W.GetCount(),
+		"Watchlist filter restricts visible rows before testing full-favorites Quick Refresh collection")
+
+	local wlIDs = W.CollectQuickRefreshItems()
+	local wlSet = {}
+	for _, id in ipairs(wlIDs) do wlSet[id] = (wlSet[id] or 0) + 1 end
+	check(wlSet[wlStandaloneID] == 1 and wlSet[wlRecOutID] == 1 and wlSet[wlDirectReagID] == 1
+		and wlSet[wlSubCraftID] == 1 and wlSet[wlSubRawID] == 1 and wlSet[wlVendorID] == nil
+		and #wlIDs == 5,
+		"W.CollectQuickRefreshItems collects ALL Watchlist favorites (incl. filtered-out recipes + sub-reagents) deduped & skips pure vendor (count=" .. tostring(#wlIDs) .. ")")
+
+	local startCalls, cancelCalls, mockState = {}, {}, nil
+	ns.MarketScan = ns.MarketScan or {}
+	ns.MarketScan.StartScopedQuickRefresh = function(ids, opts)
+		startCalls[#startCalls + 1] = { ids = ids, opts = opts }
+		mockState = { active = true, scopeKey = opts and opts.scopeKey, done = 1, total = #(ids or {}), label = opts and opts.label }
+		return true, "started"
+	end
+	ns.MarketScan.CancelQuickRefresh = function(scopeKey)
+		cancelCalls[#cancelCalls + 1] = scopeKey
+		mockState = nil
+		return true
+	end
+	ns.MarketScan.GetQuickRefreshState = function(scopeKey)
+		if mockState and mockState.scopeKey == scopeKey then return mockState end
+		return nil
+	end
+
+	-- AH closed -> visible, dimmed, informative tooltip, safe click
+	if AuctionHouseFrame then AuctionHouseFrame:Hide() end
+	W.Refresh()
+	check(qrBtn:IsShown() and qrBtn._qrState == "ah_closed" and (qrBtn:GetAlpha() or 1) < 0.8,
+		"Watchlist quickRefreshBtn stays visible & dimmed when AH is closed")
+	qrBtn:GetScript("OnEnter")(qrBtn)
+	local closedTip = table.concat(GameTooltip._lines or {}, "\n")
+	check(closedTip:find("Quick Refresh (5 items)", 1, true) ~= nil
+		and closedTip:find("Open the Auction House to scan these items.", 1, true) ~= nil,
+		"Watchlist AH-closed tooltip shows item count and AH prompt (got: " .. closedTip .. ")")
+	qrBtn:Click("LeftButton")
+	check(#startCalls == 0, "Clicking Watchlist quickRefreshBtn while AH closed is a safe no-op")
+
+	-- AH open -> ready tooltip, start scan, progress tooltip, cancel, onComplete refresh
+	if AuctionHouseFrame then AuctionHouseFrame:Show() end
+	qrBtn:GetScript("OnEnter")(qrBtn)
+	local openTip = table.concat(GameTooltip._lines or {}, "\n")
+	check(qrBtn._qrState == "ready" and (qrBtn:GetAlpha() or 0) == 1
+		and openTip:find("Scans live AH prices for all Watchlist favorites and reagents (5 items).", 1, true) ~= nil,
+		"Watchlist AH-open tooltip explains full Watchlist favorites scope and count")
+
+	qrBtn:Click("LeftButton")
+	check(#startCalls == 1 and startCalls[1].opts.scopeKey == "watchlist"
+		and startCalls[1].opts.label == "Watchlist" and #startCalls[1].ids == 5,
+		"Clicking Watchlist quickRefreshBtn calls StartScopedQuickRefresh with scopeKey='watchlist'")
+	check(qrBtn._qrState == "scanning", "Watchlist quickRefreshBtn enters scanning state")
+	mockState.done = 2
+	qrBtn:GetScript("OnEnter")(qrBtn)
+	local scanTip = table.concat(GameTooltip._lines or {}, "\n")
+	check(scanTip:find("Scanning 2/5... (click to cancel)", 1, true) ~= nil,
+		"Watchlist scanning tooltip shows progress and cancel hint (got: " .. scanTip .. ")")
+
+	qrBtn:Click("LeftButton")
+	check(#cancelCalls == 1 and cancelCalls[1] == "watchlist" and qrBtn._qrState == "ready",
+		"Second click on Watchlist quickRefreshBtn cancels 'watchlist' scope")
+
+	local origWRefresh = W.Refresh
+	local wlRefreshed = 0
+	W.Refresh = function(...)
+		wlRefreshed = wlRefreshed + 1
+		return origWRefresh(...)
+	end
+	startCalls[1].opts.onComplete()
+	W.Refresh = origWRefresh
+	check(wlRefreshed == 1, "Watchlist onComplete triggers W.Refresh() immediately")
+
+	-- Secret-value / secret-table AuctionHouseFrame regression (Bug #2a)
+	local origIsSecretVal, origIsSecretTbl = _G.issecretvalue, _G.issecrettable
+	local origAHFrame = _G.AuctionHouseFrame
+	local secretTbl = setmetatable({}, { __index = function() error("secret table indexed") end })
+	_G.issecrettable = function(v) return v == secretTbl end
+	_G.AuctionHouseFrame = secretTbl
+	local okSecTbl = pcall(function()
+		qrBtn:GetScript("OnEnter")(qrBtn)
+		qrBtn:Click("LeftButton")
+	end)
+	check(okSecTbl and qrBtn._qrState == "ah_closed" and qrBtn._qrAHOpen == false and #startCalls == 1,
+		"Watchlist quickRefreshBtn handles secret-table AuctionHouseFrame without crashing or treating AH as open")
+
+	local secretBool = {}
+	_G.issecrettable = function() return false end
+	_G.issecretvalue = function(v) return v == secretBool end
+	_G.AuctionHouseFrame = { IsShown = function() return secretBool end }
+	local okSecVal = pcall(function()
+		qrBtn:GetScript("OnEnter")(qrBtn)
+		qrBtn:Click("LeftButton")
+	end)
+	check(okSecVal and qrBtn._qrState == "ah_closed" and qrBtn._qrAHOpen == false and #startCalls == 1,
+		"Watchlist quickRefreshBtn handles secret IsShown() return without crashing or treating AH as open")
+
+	_G.AuctionHouseFrame = origAHFrame
+	_G.issecretvalue, _G.issecrettable = origIsSecretVal, origIsSecretTbl
+
+	if AuctionHouseFrame then AuctionHouseFrame:SetShown(origAHShown == true) end
+	MerchantMasterDB.watchlistFilter = origFilter
+	ns.RECIPES = origRecipes
+	ns.VENDOR_REAGENTS = origVendor
+	ns.MarketScan.StartScopedQuickRefresh = origStart
+	ns.MarketScan.CancelQuickRefresh = origCancel
+	ns.MarketScan.GetQuickRefreshState = origGetState
 end
 
 -- Cleanup

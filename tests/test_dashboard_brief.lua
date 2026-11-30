@@ -838,6 +838,77 @@ do
             "UIUX-36: wealthChart.summary widens past 116px under fixed_4g+icons at 960px (got " .. tostring(viewC1.wealthChart.summary:GetWidth()) .. ")")
         Theme.ResetAllCurrencyConfig()
     end
+
+    -- 10. Frozen Backfilled Hourly/Daily Wealth Immutability + bestSaleStrip Opaque Backing & Clearance
+    resetLedger()
+    local t10Now = localTime(2026, 11, 16, 10, 30)
+    local t10_05 = localTime(2026, 11, 16, 5, 0)
+    local t10_06 = localTime(2026, 11, 16, 6, 0)
+    hostEnv.setFixtureNow(t10Now)
+    local dk10Today = Store.DayKey(t10Now)
+    local dk10M1 = Store.DayKey(t10Now - 1 * 86400)
+    local dk10M2 = Store.DayKey(t10Now - 2 * 86400)
+    local dk10M3 = Store.DayKey(t10Now - 3 * 86400)
+
+    -- Backfill a single frozen 05:00 point first: even 1 frozen past point stays locked when 10:00 live doubles!
+    check(Store.SaveHistoricalIntradayPoint(dk10Today, t10_05, {
+        [CHAR_MAIN] = { gold = 700000, items = 1100000, listed = 300000, econ = ECON },
+    }, { now = t10Now }) == true, "SaveHistoricalIntradayPoint stores frozen 05:00 point")
+    local wSingleBefore = Brief.BuildWealthChartSeries("hourly", "24h", ECON, { series = {}, latestTotal = 2500000 }, t10Now)
+    local wSingleAfter = Brief.BuildWealthChartSeries("hourly", "24h", ECON, { series = {}, latestTotal = 5000000 }, t10Now)
+    check(wSingleBefore.usedIntradaySnaps == true and wSingleBefore.points[19].value == 2100000 and wSingleBefore.points[19].isFrozen == true,
+        "single frozen 05:00 point anchors hourly chart at 210g with isFrozen=true")
+    check(wSingleAfter.points[19].value == 2100000 and wSingleAfter.points[24].value == 5000000,
+        "frozen 05:00 point NEVER shifts retroactively when 10:00 latestTotal doubles to 500g")
+
+    -- Add frozen 06:00 point (250g) and verify multi-point frozen curve stays invariant under live price surge
+    check(Store.SaveHistoricalIntradayPoint(dk10Today, t10_06, {
+        [CHAR_MAIN] = { gold = 700000, items = 1500000, listed = 300000, econ = ECON },
+    }, { now = t10Now }) == true, "SaveHistoricalIntradayPoint stores frozen 06:00 point")
+    local wMultiAfter = Brief.BuildWealthChartSeries("hourly", "24h", ECON, { series = {}, latestTotal = 6000000 }, t10Now)
+    check(wMultiAfter.points[19].value == 2100000 and wMultiAfter.points[20].value == 2500000 and wMultiAfter.points[24].value == 6000000,
+        "frozen 05:00 (210g) and 06:00 (250g) remain immutable while slot 24 updates to 600g")
+
+    -- Backfill frozen <=7d daily snaps and verify daily series stays locked when latestTotal doubles
+    check(Store.SaveHistoricalDailySnap(CHAR_MAIN, dk10M3, { gold = 500000, items = 500000, listed = 0, econ = ECON }, { now = t10Now }) == true,
+        "SaveHistoricalDailySnap stores frozen day-3")
+    check(Store.SaveHistoricalDailySnap(CHAR_MAIN, dk10M2, { gold = 600000, items = 700000, listed = 0, econ = ECON }, { now = t10Now }) == true,
+        "SaveHistoricalDailySnap stores frozen day-2")
+    check(Store.SaveHistoricalDailySnap(CHAR_MAIN, dk10M1, { gold = 700000, items = 900000, listed = 0, econ = ECON }, { now = t10Now }) == true,
+        "SaveHistoricalDailySnap stores frozen day-1")
+    if Model and Model.Invalidate then Model.Invalidate() end
+    local port7d = Model.Compute("portfolio", { char = "all", econ = ECON, period = "7d" })
+    local dailyBefore = Brief.BuildWealthChartSeries("daily", "7d", ECON, port7d, t10Now)
+    local port7dSurge = { series = port7d.series, latestTotal = 9000000, latestGold = 700000, latestItems = 8300000, latestListed = 0 }
+    local dailyAfter = Brief.BuildWealthChartSeries("daily", "7d", ECON, port7dSurge, t10Now)
+    check(dailyBefore.mode == "daily" and #dailyBefore.points == 3, "frozen backfilled daily snaps render in 7d daily mode")
+    check(dailyAfter.points[1].value == 1000000 and dailyAfter.points[2].value == 1300000 and dailyAfter.points[3].value == 1600000,
+        "frozen backfilled daily points never shift retroactively when latestTotal surges")
+
+    -- bestSaleStrip geometry: opaqueBg at BACKGROUND sub -1 (alpha=1), height=44 at y=-2 (-2..-46), row 1 at y=-50 (>=4px clearance), emptyFs y=-26
+    local strip = viewC1.bestPanel.bestSaleStrip
+    check(strip and strip.opaqueBg ~= nil, "bestSaleStrip creates opaqueBg backing texture")
+    local opLayer, opSub = strip.opaqueBg:GetDrawLayer()
+    local bgLayer, bgSub = strip.bg:GetDrawLayer()
+    check(opLayer == "BACKGROUND" and opSub == -1,
+        "bestSaleStrip.opaqueBg sits on BACKGROUND sublevel -1 (got " .. tostring(opLayer) .. ", " .. tostring(opSub) .. ")")
+    check(bgLayer == "BACKGROUND" and bgSub >= 0 and opSub < bgSub,
+        "bestSaleStrip.opaqueBg sits strictly beneath bestSaleStrip.bg")
+    check(strip.opaqueBg._colorTexture and strip.opaqueBg._colorTexture[4] == 1,
+        "bestSaleStrip.opaqueBg is painted opaque (alpha == 1)")
+    local _, _, _, stripX, stripY = strip:GetPoint(1)
+    local stripH = strip:GetHeight()
+    check(stripX == 2 and stripY == -2 and stripH == 44,
+        "bestSaleStrip anchored TOPLEFT (2, -2) with height 44 (got x=" .. tostring(stripX) .. " y=" .. tostring(stripY) .. " h=" .. tostring(stripH) .. ")")
+    local stripBottomY = stripY - stripH -- -46
+    viewC1:Layout(1080, 680)
+    local _, _, _, _, row1Y = viewC1.bestPanel.rows[1]:GetPoint(1)
+    check(row1Y == -50 and (stripBottomY - row1Y) >= 4,
+        "bestPanel row 1 starts at y=-50 with >=4px clearance below bestSaleStrip bottom (-46) (got row1Y=" .. tostring(row1Y) .. ")")
+    local _, _, _, _, emptyY = viewC1.bestPanel.emptyFs:GetPoint(1)
+    check(emptyY == -26, "bestPanel.emptyFs uses y-offset -26 below strip (got " .. tostring(emptyY) .. ")")
+    check(strip.kickerFs ~= nil and strip.itemFs ~= nil and strip.profitFs ~= nil,
+        "bestSaleStrip single-line fontstrings present")
 end
 
 print("PASS dashboard_brief: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

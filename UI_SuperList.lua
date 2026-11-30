@@ -4507,6 +4507,235 @@ local function initQuickLook()
         return fav
     end
 
+    local qr={}
+
+    function qr.isAHOpen()
+        if _G.C_AuctionHouse~=nil and not readable(_G.C_AuctionHouse) then return false end
+        local ah=_G.AuctionHouseFrame
+        if ah~=nil then
+            if not readable(ah) then return false end
+            if (type(ah)=='table' or type(ah)=='userdata') and type(ah.IsShown)=='function' then
+                local ok,vis=pcall(ah.IsShown,ah)
+                if not ok or not readable(vis) then return false end
+                if vis==true then return true end
+            end
+        end
+        local af=_G.AuctionFrame
+        if af~=nil then
+            if not readable(af) then return false end
+            if (type(af)=='table' or type(af)=='userdata') and type(af.IsShown)=='function' then
+                local ok,vis=pcall(af.IsShown,af)
+                if not ok or not readable(vis) then return false end
+                if vis==true then return true end
+            end
+        end
+        local fn=(host and type(host.atAH)=='function' and host.atAH)
+            or (ns.app and type(ns.app.atAH)=='function' and ns.app.atAH)
+        if fn then
+            local ok,res=pcall(fn)
+            return ok and readable(res) and res==true
+        end
+        return false
+    end
+
+    function qr.collectItems()
+        local ids,seen={},{}
+        local row,data=hud and hud.row,hud and hud.data
+        if not row and not data then return ids end
+        local vendorTbl=ns.VENDOR_REAGENTS
+        local function addID(rawID)
+            local id=number(rawID)
+            if not id or id<=0 or id>=1e9 or math.floor(id)~=id then return end
+            if seen[id] then return end
+            if vendorTbl and vendorTbl[id]~=nil then return end
+            seen[id]=true
+            ids[#ids+1]=id
+        end
+        local recipe=row and row.recipe
+        local targetID=row and (row.outputItemID or row.writID or row.crateID or row.itemID)
+            or (recipe and recipe.outputItemID)
+        addID(targetID)
+        if recipe and recipe.outputItemID then addID(recipe.outputItemID) end
+        for _,mover in ipairs((data and data.movers) or {}) do
+            if type(mover)=='table' and not mover.pureVendor and not mover.fixed then
+                addID(mover.itemID or (mover.item and mover.item.itemID))
+            end
+        end
+        if type(recipe)=='table' then
+            local rList=(ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(recipe)) or recipe.reagents
+            for _,rg in ipairs(rList or {}) do
+                if type(rg)=='table' and not rg.isVendor then
+                    addID(rg.itemID or rg.id or rg[1])
+                end
+            end
+        end
+        if hud and hud.metrics and type(hud.metrics.overview)=='table' then
+            for _,spec in ipairs(hud.metrics.overview) do
+                if type(spec)=='table' and spec.itemID and not spec.pureVendor and not spec.fixed then
+                    addID(spec.itemID)
+                end
+            end
+        end
+        for _,deList in ipairs({row and row.deOutcomes,data and data.deOutcomes}) do
+            if type(deList)=='table' then
+                for _,oc in ipairs(deList) do
+                    if type(oc)=='table' then addID(oc.itemID or oc.matID or oc.id) end
+                end
+            end
+        end
+        if targetID and ns.GetItemDEBreakdown
+            and (hud.kind=='disenchant' or (row and (row.deEligible or row.minDE~=nil or row.avgDE~=nil))) then
+            local ok,deBD=pcall(ns.GetItemDEBreakdown,targetID,row and (row.outputLink or (recipe and recipe.outputLink)))
+            if ok and type(deBD)=='table' and type(deBD.outcomes)=='table' then
+                for _,oc in ipairs(deBD.outcomes) do
+                    if type(oc)=='table' then addID(oc.matID or oc.itemID or oc.id) end
+                end
+            end
+        end
+        local scrollSpec=hud and hud.scrollRow and hud.scrollRow.spec
+        local scrollID=(scrollSpec and scrollSpec.itemID)
+            or (data and data.scrollInfo and data.scrollInfo.itemID)
+            or (data and data.scrollID)
+            or (recipe and recipe.recipeItemID)
+        if scrollID then
+            local ability=(row and row.craftAbility) or {}
+            local locked=(data and data.canTradeScroll==false)
+                or (data and data.scrollFixed==true)
+                or (data and data.scrollInfo and data.scrollInfo.pureVendor==true)
+                or (scrollSpec and (scrollSpec.pureVendor==true or scrollSpec.tag=='VENDOR'
+                    or scrollSpec.tag=='FAVOR' or scrollSpec.tag=='TRAINER' or scrollSpec.tag=='BOP'))
+                or ability.vendorFavorCost~=nil
+                or (row and (row.sourceLabel=='Merchant' or row.sourceLabel=='Vendor'))
+                or ability.howCategory=='vendor' or ability.howCategory=='trainer'
+                or (ns.IsItemSellable and not ns.IsItemSellable(scrollID))
+            if not locked then addID(scrollID) end
+        end
+        return ids
+    end
+
+    function qr.syncButton()
+        local btn=hud and hud.refreshButton
+        if not btn then return nil,false,0 end
+        local ms=ns.MarketScan
+        local st=(ms and type(ms.GetQuickRefreshState)=='function') and ms.GetQuickRefreshState('quicklook') or nil
+        local scanning=(type(st)=='table' and st.active==true)
+        local ahOpen=qr.isAHOpen()
+        local ids=qr.collectItems()
+        local count=#ids
+        local pal=hud.palette or getThemePalette()
+        local ic=btn._mmIcon
+        btn._qrAHOpen=ahOpen
+        btn._qrItemCount=count
+        if scanning then
+            btn._qrState='scanning'
+            if btn.SetAlpha then btn:SetAlpha(1) end
+            if btn.SetActive then btn:SetActive(true) end
+            if ic and ic.SetDesaturated then ic:SetDesaturated(false) end
+            if ic and ic.SetVertexColor then
+                local ac=(pal and (pal.accentBlue or pal.gold)) or {0.36,0.72,1,1}
+                ic:SetVertexColor(ac[1],ac[2],ac[3],1)
+            end
+        elseif ahOpen and count>0 then
+            btn._qrState='ready'
+            if btn.SetAlpha then btn:SetAlpha(1) end
+            if btn.SetActive then btn:SetActive(false) end
+            if ic and ic.SetDesaturated then ic:SetDesaturated(false) end
+            if ic and ic.SetVertexColor then
+                local tc=(pal and pal.text) or {1,1,1,1}
+                ic:SetVertexColor(tc[1],tc[2],tc[3],tc[4] or 1)
+            end
+        else
+            btn._qrState=ahOpen and 'empty' or 'ah_closed'
+            if btn.SetAlpha then btn:SetAlpha(0.55) end
+            if btn.SetActive then btn:SetActive(false) end
+            if ic and ic.SetDesaturated then ic:SetDesaturated(true) end
+            if ic and ic.SetVertexColor then
+                local mc=(pal and pal.textMuted) or {0.60,0.60,0.65,1}
+                ic:SetVertexColor(mc[1],mc[2],mc[3],0.55)
+            end
+        end
+        return st,ahOpen,count
+    end
+
+    function qr.showTooltip(self)
+        if not GameTooltip or not self then return end
+        local st,ahOpen,count=qr.syncButton()
+        local unitWord=(count==1) and 'item' or 'items'
+        GameTooltip:SetOwner(self,'ANCHOR_TOP')
+        if type(st)=='table' and st.active then
+            local done=tonumber(st.done) or 0
+            local total=tonumber(st.total) or count
+            GameTooltip:AddLine('Quick Refresh (Quick Look)',1,0.85,0.25)
+            GameTooltip:AddLine(string.format('Scanning %d/%d... (click to cancel)',done,total),1,1,1,true)
+        elseif not ahOpen then
+            GameTooltip:AddLine(string.format('Quick Refresh (%d %s)',count,unitWord),1,0.85,0.25)
+            GameTooltip:AddLine('Open the Auction House to scan these items.',0.80,0.80,0.84,true)
+        elseif count<=0 then
+            GameTooltip:AddLine('Quick Refresh (0 items)',1,0.85,0.25)
+            GameTooltip:AddLine('No AH-scannable items in this Quick Look.',0.80,0.80,0.84,true)
+        else
+            GameTooltip:AddLine(string.format('Quick Refresh (%d %s)',count,unitWord),1,0.85,0.25)
+            GameTooltip:AddLine(string.format('Scans live AH prices for this Quick Look (%d %s).',count,unitWord),1,1,1,true)
+        end
+        if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
+        GameTooltip:Show()
+    end
+
+    function qr.onClick(self)
+        local ms=ns.MarketScan
+        local st=(ms and type(ms.GetQuickRefreshState)=='function') and ms.GetQuickRefreshState('quicklook') or nil
+        if type(st)=='table' and st.active then
+            if ms and type(ms.CancelQuickRefresh)=='function' then
+                ms.CancelQuickRefresh('quicklook')
+            elseif ms and type(ms.StartScopedQuickRefresh)=='function' then
+                ms.StartScopedQuickRefresh({},{scopeKey='quicklook'})
+            end
+            qr.syncButton()
+            if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+                qr.showTooltip(self)
+            end
+            return
+        end
+        if not qr.isAHOpen() then
+            qr.syncButton()
+            if hud.banner and hud.bannerText then
+                hud.bannerText:SetText('Open the Auction House to scan these items.')
+                if hud.bannerDot and hud.palette and hud.palette.textMuted then
+                    hud.bannerDot:SetVertexColor(unpack(hud.palette.textMuted))
+                end
+                hud.banner:Show()
+            end
+            if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+                qr.showTooltip(self)
+            end
+            return
+        end
+        local ids=qr.collectItems()
+        if #ids>0 and ms and type(ms.StartScopedQuickRefresh)=='function' then
+            ms.StartScopedQuickRefresh(ids,{
+                scopeKey='quicklook',
+                label='Quick Look',
+                onProgress=function()
+                    qr.syncButton()
+                    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+                        qr.showTooltip(self)
+                    end
+                end,
+                onComplete=function()
+                    qr.syncButton()
+                    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+                        qr.showTooltip(self)
+                    end
+                    if hud and shown(hud) then provider.RefreshQuickLook() end
+                end,
+            })
+        end
+        qr.syncButton()
+        if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+            qr.showTooltip(self)
+        end
+    end
+
     local function paintData()
         local data,row=hud.data,hud.row
         hud.window=hud.context.window
@@ -4551,6 +4780,7 @@ local function initQuickLook()
         for i,widgets in ipairs(hud.overviewRows) do paintMetric(widgets,hud.metrics.overview[i]) end
         paintMovers()
         paintScroll()
+        qr.syncButton()
         paintBanner()
         paintExpandChart()
         layoutSections()
@@ -4604,6 +4834,7 @@ local function initQuickLook()
         else
             paintWindowButtons()
             syncFavButton()
+            qr.syncButton()
         end
     end
 
@@ -4840,12 +5071,19 @@ local function initQuickLook()
             GameTooltip:Show()
         end)
         hud.favButton:SetScript('OnLeave',function(self) leaveTooltip(self) end)
-        local windowControl=inset(hud,516,20,90,25,'pill','glassFill')
+        hud.refreshButton=place(T.CreatePlateButton(hud,'',25,25,{
+            icon=(T and T.ASSETS and T.ASSETS.icon_refresh) or 'refresh',iconSize=13,
+            variant='secondary',pill=true,border=true}),hud,513,20,25,25)
+        if hud.refreshButton.SetFrameLevel then hud.refreshButton:SetFrameLevel(hud:GetFrameLevel()+4) end
+        hud.refreshButton:SetScript('OnClick',qr.onClick)
+        hud.refreshButton:SetScript('OnEnter',qr.showTooltip)
+        hud.refreshButton:SetScript('OnLeave',function(self) leaveTooltip(self) end)
+        local windowControl=inset(hud,542,20,68,25,'pill','glassFill')
         local pillOpts={variant='secondary',pill=true,fontSize=10,weight='semibold'}
-        hud.win24Btn=place(T.CreatePlateButton(windowControl,'24h',44,23,pillOpts),windowControl,1,1,44,23)
-        hud.win7dBtn=place(T.CreatePlateButton(windowControl,'7d',44,23,pillOpts),windowControl,45,1,44,23)
+        hud.win24Btn=place(T.CreatePlateButton(windowControl,'24h',33,23,pillOpts),windowControl,1,1,33,23)
+        hud.win7dBtn=place(T.CreatePlateButton(windowControl,'7d',33,23,pillOpts),windowControl,34,1,33,23)
         for _,button in ipairs({hud.win24Btn,hud.win7dBtn}) do
-            button.selection=place(button:CreateTexture(nil,'OVERLAY'),button,17,19,10,1)
+            button.selection=place(button:CreateTexture(nil,'OVERLAY'),button,12,19,10,1)
         end
         hud.win24Btn:SetScript('OnClick',function() setWindow('24h') end)
         hud.win7dBtn:SetScript('OnClick',function() setWindow('7d') end)
@@ -4988,6 +5226,8 @@ local function initQuickLook()
         hud:SetScript('OnEvent',function(self,event,button)
             if event=='PLAYER_REGEN_ENABLED' then
                 if not combatLocked() then uiCache.enableEscape(self) end
+            elseif event=='AUCTION_HOUSE_SHOW' or event=='AUCTION_HOUSE_CLOSED' then
+                qr.syncButton()
             else
                 local shiftValue=shiftKeyDown()
                 if shiftValue==nil then return end
@@ -5024,14 +5264,20 @@ local function initQuickLook()
         hud:SetScript('OnShow',function(self)
             self:RegisterEvent('GLOBAL_MOUSE_DOWN')
             self:RegisterEvent('PLAYER_REGEN_ENABLED')
+            self:RegisterEvent('AUCTION_HOUSE_SHOW')
+            self:RegisterEvent('AUCTION_HOUSE_CLOSED')
             if not combatLocked() then uiCache.enableEscape(self) end
+            qr.syncButton()
         end)
         hud:SetScript('OnHide',function(self)
             if self.titleHover then leaveTooltip(self.titleHover) end
             if self.favButton then leaveTooltip(self.favButton) end
+            if self.refreshButton then leaveTooltip(self.refreshButton) end
             for _,w in ipairs(self.metricWidgets or {}) do leaveTooltip(w) end
             self:UnregisterEvent('GLOBAL_MOUSE_DOWN')
             self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+            self:UnregisterEvent('AUCTION_HOUSE_SHOW')
+            self:UnregisterEvent('AUCTION_HOUSE_CLOSED')
             if self.EnableKeyboard then self:EnableKeyboard(false) end
             self:SetScript('OnUpdate',nil)
             self.expandChart.metric=nil
@@ -5043,6 +5289,8 @@ local function initQuickLook()
             self.window,self.wowheadCA=nil,nil
         end)
         hud.SyncFavButton=syncFavButton
+        hud.SyncRefreshButton=qr.syncButton
+        hud.CollectQuickRefreshItems=qr.collectItems
         if ns.Watchlist and type(ns.Watchlist.RegisterListener)=='function' then
             ns.Watchlist.RegisterListener(function() if hud and shown(hud) then syncFavButton() end end)
         end

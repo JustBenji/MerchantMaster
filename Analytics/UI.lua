@@ -5774,6 +5774,306 @@ end
         return true
     end
 
+    local QR = {}
+
+    function QR.isAHOpen()
+        if _G.C_AuctionHouse ~= nil and not readable(_G.C_AuctionHouse) then return false end
+        local ah = _G.AuctionHouseFrame
+        if ah ~= nil then
+            if not readable(ah) then return false end
+            if (type(ah) == "table" or type(ah) == "userdata") and type(ah.IsShown) == "function" then
+                local ok, vis = pcall(ah.IsShown, ah)
+                if not ok or not readable(vis) then return false end
+                if vis == true then return true end
+            end
+        end
+        local af = _G.AuctionFrame
+        if af ~= nil then
+            if not readable(af) then return false end
+            if (type(af) == "table" or type(af) == "userdata") and type(af.IsShown) == "function" then
+                local ok, vis = pcall(af.IsShown, af)
+                if not ok or not readable(vis) then return false end
+                if vis == true then return true end
+            end
+        end
+        local cur = app()
+        if cur and type(cur.atAH) == "function" then
+            local ok, res = pcall(cur.atAH)
+            return ok and readable(res) and res == true
+        end
+        return false
+    end
+
+    function DeepAnalysis.CollectQuickRefreshItems()
+        local ids, seen = {}, {}
+        local target = state.target
+        local data = state.data
+        if not target and not data then return ids end
+        local h = H() or host
+        local vendorTbl = h and h.VENDOR_REAGENTS
+        local function addID(rawID)
+            local id = tonumber(rawID)
+            if not id or id <= 0 or id >= 1e9 or id ~= id or math.floor(id) ~= id then return end
+            if seen[id] then return end
+            if vendorTbl and vendorTbl[id] ~= nil then return end
+            seen[id] = true
+            ids[#ids + 1] = id
+        end
+
+        local visitedRecs = {}
+        local function walkRecipeReagents(recObj, depth)
+            if type(recObj) ~= "table" or visitedRecs[recObj] then return end
+            visitedRecs[recObj] = true
+            local rList = (h and h.ResolveRecipeReagents and h.ResolveRecipeReagents(recObj)) or recObj.reagents
+            for _, rg in ipairs(rList or {}) do
+                if type(rg) == "table" and not rg.isVendor then
+                    local rid = tonumber(rg.itemID or rg.id or rg[1])
+                    if rid and rid > 0 then
+                        addID(rid)
+                        if depth < 4 then
+                            local subRec = chooseBestCraftRecipe(rid, nil)
+                            if subRec then walkRecipeReagents(subRec, depth + 1) end
+                        end
+                    end
+                end
+            end
+        end
+
+        local r = (target and target.row) or {}
+        local rec = (target and target.recipe) or r.recipe
+        local crec = state.craftRec or rec
+        local targetID = getTargetItemID(target)
+        addID(targetID)
+        if rec and rec.outputItemID then addID(rec.outputItemID) end
+        if crec and crec.outputItemID then addID(crec.outputItemID) end
+
+        -- Tradeable recipe scroll (skip pure vendor / favor / trainer / BoP)
+        local scrollID = (data and data.scrollInfo and data.scrollInfo.itemID)
+            or (data and data.scrollID)
+            or (rec and rec.recipeItemID)
+            or (crec and crec.recipeItemID)
+        if scrollID then
+            local ab = r.craftAbility or {}
+            local locked = (data and data.canTradeScroll == false)
+                or (data and data.scrollFixed == true)
+                or (data and data.scrollInfo and data.scrollInfo.pureVendor == true)
+                or ab.vendorFavorCost ~= nil
+                or r.sourceLabel == "Merchant" or r.sourceLabel == "Vendor"
+                or ab.howCategory == "vendor" or ab.howCategory == "trainer"
+                or (h and h.IsItemSellable and not h.IsItemSellable(scrollID))
+            if not locked then addID(scrollID) end
+        end
+
+        -- Direct & recursive sub-craft reagents shown in composition / cost breakdown
+        for _, m in ipairs((data and data.movers) or {}) do
+            if type(m) == "table" and not m.pureVendor and not m.fixed then
+                local mid = tonumber(m.itemID or (m.item and m.item.itemID))
+                if mid and mid > 0 then
+                    addID(mid)
+                    local subRec = chooseBestCraftRecipe(mid, nil)
+                    if subRec then walkRecipeReagents(subRec, 1) end
+                end
+            end
+        end
+        if crec then walkRecipeReagents(crec, 0) end
+        if rec and rec ~= crec then walkRecipeReagents(rec, 0) end
+        for i = 1, (state.reagentUsedCount or 0) do
+            local rRow = state.reagentRows and state.reagentRows[i]
+            if rRow and rRow.clickable and rRow.itemID then
+                addID(rRow.itemID)
+            end
+        end
+        if state.vcRow then
+            if type(state.vcRow.moat) == "table" and type(state.vcRow.moat.reagents) == "table" then
+                for _, rg in ipairs(state.vcRow.moat.reagents) do
+                    if type(rg) == "table" and not rg.isVendor then addID(rg.itemID) end
+                end
+            elseif type(state.vcRow.reagentBuyCaps) == "table" then
+                for rid in pairs(state.vcRow.reagentBuyCaps) do addID(rid) end
+            end
+        end
+
+        -- Disenchant output items shown in deCard
+        for i = 1, (state.deOutcomeUsed or 0) do
+            local drow = state.deOutcomeRows and state.deOutcomeRows[i]
+            if drow and drow.itemID then addID(drow.itemID) end
+        end
+        if state.deRow and type(state.deRow.deOutcomes) == "table" then
+            for _, oc in ipairs(state.deRow.deOutcomes) do
+                if type(oc) == "table" then addID(oc.matID or oc.itemID or oc.id) end
+            end
+        end
+        if targetID and h and h.GetItemDEBreakdown then
+            local deLink = (target and target.link) or r.outputLink or (rec and rec.outputLink)
+            local ok, deBD = pcall(h.GetItemDEBreakdown, targetID, deLink, true)
+            if ok and type(deBD) == "table" and type(deBD.outcomes) == "table" then
+                for _, oc in ipairs(deBD.outcomes) do
+                    if type(oc) == "table" then addID(oc.matID or oc.itemID or oc.id) end
+                end
+            end
+        end
+
+        -- Every recipe listed in "Used In" (output + companion reagents)
+        local function addUsedInRecipe(uRec, explicitOutID)
+            addID(explicitOutID or (type(uRec) == "table" and uRec.outputItemID))
+            if type(uRec) == "table" then
+                local rList = (h and h.ResolveRecipeReagents and h.ResolveRecipeReagents(uRec)) or uRec.reagents
+                for _, rg in ipairs(rList or {}) do
+                    if type(rg) == "table" and not rg.isVendor then
+                        addID(rg.itemID or rg.id or rg[1])
+                    end
+                end
+            end
+        end
+        if targetID and targetID > 0 then
+            local econKey = getActiveEcon()
+            for _, entry in ipairs(collectUsedInEntries(targetID, econKey) or {}) do
+                addUsedInRecipe(entry.recipe, entry.outID)
+            end
+            if h and type(h.GetUsedInRecipes) == "function" then
+                local ok, extList = pcall(h.GetUsedInRecipes, targetID)
+                if ok and type(extList) == "table" then
+                    for _, entry in ipairs(extList) do
+                        if type(entry) == "table" then
+                            addUsedInRecipe(entry.recipe or entry, entry.outID or entry.outputItemID)
+                        end
+                    end
+                end
+            end
+        end
+        for i = 1, (state.usedInShownCount or 0) do
+            local uRow = state.usedInRows and state.usedInRows[i]
+            if uRow then
+                addUsedInRecipe(uRow.drillRecipe, uRow.itemID)
+            end
+        end
+
+        return ids
+    end
+
+    function QR.syncBtn()
+        local btn = state.header and state.header.quickRefreshBtn
+        if not btn then return nil, false, 0 end
+        local h = H() or host
+        local ms = h and h.MarketScan
+        local st = (ms and type(ms.GetQuickRefreshState) == "function") and ms.GetQuickRefreshState("deep") or nil
+        local scanning = (type(st) == "table" and st.active == true)
+        local ahOpen = QR.isAHOpen()
+        local ids = DeepAnalysis.CollectQuickRefreshItems()
+        local count = #ids
+        local pal = daPal()
+        local ic = btn._mmIcon
+        btn._qrAHOpen = ahOpen
+        btn._qrItemCount = count
+        if scanning then
+            btn._qrState = "scanning"
+            if btn.SetAlpha then btn:SetAlpha(1.0) end
+            if btn.SetActive then btn:SetActive(true) end
+            if ic and ic.SetDesaturated then ic:SetDesaturated(false) end
+            if ic and ic.SetVertexColor then
+                local ac = (pal and (pal.accentBlue or pal.gold)) or { 0.36, 0.72, 1.0, 1.0 }
+                ic:SetVertexColor(ac[1], ac[2], ac[3], 1.0)
+            end
+        elseif ahOpen and count > 0 then
+            btn._qrState = "ready"
+            if btn.SetAlpha then btn:SetAlpha(1.0) end
+            if btn.SetActive then btn:SetActive(false) end
+            if ic and ic.SetDesaturated then ic:SetDesaturated(false) end
+            if ic and ic.SetVertexColor then
+                local tc = (pal and pal.text) or { 1.0, 1.0, 1.0, 1.0 }
+                ic:SetVertexColor(tc[1], tc[2], tc[3], tc[4] or 1.0)
+            end
+        else
+            btn._qrState = ahOpen and "empty" or "ah_closed"
+            if btn.SetAlpha then btn:SetAlpha(0.55) end
+            if btn.SetActive then btn:SetActive(false) end
+            if ic and ic.SetDesaturated then ic:SetDesaturated(true) end
+            if ic and ic.SetVertexColor then
+                local mc = (pal and pal.textMuted) or { 0.60, 0.60, 0.62, 1.0 }
+                ic:SetVertexColor(mc[1], mc[2], mc[3], 0.55)
+            end
+        end
+        return st, ahOpen, count
+    end
+
+    function QR.showTooltip(self)
+        local tip = _G.GameTooltip
+        if not tip or not self then return end
+        local st, ahOpen, count = QR.syncBtn()
+        local unitWord = (count == 1) and "item" or "items"
+        tip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+        if type(st) == "table" and st.active then
+            local done = tonumber(st.done) or 0
+            local total = tonumber(st.total) or count
+            tip:AddLine("Quick Refresh (Deep Analysis)", 1, 0.85, 0.25)
+            tip:AddLine(string.format("Scanning %d/%d... (click to cancel)", done, total), 1, 1, 1, true)
+        elseif not ahOpen then
+            tip:AddLine(string.format("Quick Refresh (%d %s)", count, unitWord), 1, 0.85, 0.25)
+            tip:AddLine("Open the Auction House to scan these items.", 0.80, 0.80, 0.84, true)
+        elseif count <= 0 then
+            tip:AddLine("Quick Refresh (0 items)", 1, 0.85, 0.25)
+            tip:AddLine("No AH-scannable items in Deep Analysis.", 0.80, 0.80, 0.84, true)
+        else
+            tip:AddLine(string.format("Quick Refresh (%d %s)", count, unitWord), 1, 0.85, 0.25)
+            tip:AddLine(string.format("Scans live AH prices for target, reagents, DE outputs, and Used In recipes (%d %s).", count, unitWord), 1, 1, 1, true)
+        end
+        local TT = daTheme()
+        if TT and TT.LiftTooltip then TT.LiftTooltip(tip) end
+        tip:Show()
+    end
+
+    function QR.onClick(self)
+        local h = H() or host
+        local ms = h and h.MarketScan
+        local st = (ms and type(ms.GetQuickRefreshState) == "function") and ms.GetQuickRefreshState("deep") or nil
+        if type(st) == "table" and st.active then
+            if ms and type(ms.CancelQuickRefresh) == "function" then
+                ms.CancelQuickRefresh("deep")
+            elseif ms and type(ms.StartScopedQuickRefresh) == "function" then
+                ms.StartScopedQuickRefresh({}, { scopeKey = "deep" })
+            end
+            QR.syncBtn()
+            if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
+                QR.showTooltip(self)
+            end
+            return
+        end
+        if not QR.isAHOpen() then
+            QR.syncBtn()
+            if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
+                QR.showTooltip(self)
+            end
+            return
+        end
+        local ids = DeepAnalysis.CollectQuickRefreshItems()
+        if #ids > 0 and ms and type(ms.StartScopedQuickRefresh) == "function" then
+            ms.StartScopedQuickRefresh(ids, {
+                scopeKey = "deep",
+                label = "Deep Analysis",
+                onProgress = function()
+                    QR.syncBtn()
+                    if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
+                        QR.showTooltip(self)
+                    end
+                end,
+                onComplete = function()
+                    QR.syncBtn()
+                    if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
+                        QR.showTooltip(self)
+                    end
+                    if isRootVisible() and state.target then
+                        state.qlDualCache = nil
+                        DeepAnalysis.Refresh()
+                    end
+                end,
+            })
+        end
+        QR.syncBtn()
+        if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
+            QR.showTooltip(self)
+        end
+    end
+
     local function resolveViewportSize(width, height)
         local a = app()
         local ui = a and a.ui
@@ -5846,6 +6146,7 @@ end
             paintFs(state.header.titleFs, pal.text)
             paintFs(state.header.subtitleFs, pal.textSecondary)
             syncFavButton()
+            QR.syncBtn()
         end
         for _, card in ipairs(state.kpiCards or {}) do
             paintFs(card.titleFs, pal.textMuted)
@@ -6088,6 +6389,22 @@ end
             end
         end)
 
+        hdr.quickRefreshBtn = mkBtn(hdr, "", 28, 28, {
+            icon = (T and T.ASSETS and T.ASSETS.icon_refresh) or "refresh",
+            iconSize = 13,
+            variant = "secondary",
+            pill = true,
+            border = true,
+        })
+        hdr.quickRefreshBtn:SetPoint("RIGHT", hdr.addBtn, "LEFT", -6, 0)
+        hdr.quickRefreshBtn:SetScript("OnClick", function(self)
+            QR.onClick(self)
+        end)
+        hdr.quickRefreshBtn:SetScript("OnEnter", function(self)
+            QR.showTooltip(self)
+        end)
+        hdr.quickRefreshBtn:SetScript("OnLeave", hideTooltip)
+
         hdr.favBtn = mkBtn(hdr, "", 28, 28, {
             icon = (T and T.ASSETS and T.ASSETS.icon_star) or "star",
             iconSize = 13,
@@ -6095,7 +6412,7 @@ end
             pill = true,
             border = true,
         })
-        hdr.favBtn:SetPoint("RIGHT", hdr.addBtn, "LEFT", -6, 0)
+        hdr.favBtn:SetPoint("RIGHT", hdr.quickRefreshBtn, "LEFT", -6, 0)
         hdr.favBtn:SetScript("OnClick", function()
             local h = H() or host
             local wl = h and h.Watchlist
@@ -6821,7 +7138,17 @@ end
                     DeepAnalysis.Layout(liveW, liveH, false)
                 end
             end
+            QR.syncBtn()
         end
+        if root.RegisterEvent then
+            pcall(root.RegisterEvent, root, "AUCTION_HOUSE_SHOW")
+            pcall(root.RegisterEvent, root, "AUCTION_HOUSE_CLOSED")
+        end
+        root:SetScript("OnEvent", function(_, ev)
+            if ev == "AUCTION_HOUSE_SHOW" or ev == "AUCTION_HOUSE_CLOSED" then
+                QR.syncBtn()
+            end
+        end)
         root:SetScript("OnShow", flushDirtyTheme)
         root:SetScript("OnSizeChanged", function(_, w, h)
             if state._inSizeChanged then return end
@@ -7991,6 +8318,7 @@ end
         paintReturnButton = paintReturnButton,
         buildSubtitle = buildSubtitle,
         syncFavButton = syncFavButton,
+        syncQuickRefreshBtn = QR.syncBtn,
         getOwnedTotal = getOwnedTotal,
         resolveDemandRate = resolveDemandRate,
         stripCodes = stripCodes,
@@ -8108,6 +8436,7 @@ end
 
         local cr = craftRow or r
         local crec = craftRec or rec
+        state.craftRec = crec
 
         local title = DA.getTargetTitle(target, qlData)
         local icon = DA.getTargetIcon(target, qlData)
@@ -8996,6 +9325,7 @@ end
         local preserveExpanded = (type(restoreOpts) == "table" and restoreOpts.usedInExpanded ~= nil)
             and (restoreOpts.usedInExpanded == true) or nil
         DA.renderUsedInSection(itemID, econKey, win, pal, preserveExpanded)
+        DA.syncQuickRefreshBtn()
 
         -- Row 3 Right Column Card 1: Competition, Velocity & Quality
         state.compCard._activeTier = DA.resolveHeatTier(heatLabel, demandInfo, liveSales)

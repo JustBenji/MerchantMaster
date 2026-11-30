@@ -159,6 +159,7 @@ local state = {
 		mode = nil,
 		tableStyle = nil,
 		priceMode = nil,
+		minimizedStyle = nil,
 	},
 	currencySection = "global",
 	currencyCategory = "Global",
@@ -4462,6 +4463,7 @@ local function buildAddonUIView(parent)
 		modeBtns = {},
 		tableBtns = {},
 		priceBtns = {},
+		minStyleBtns = {},
 		sampleRows = {},
 		kpis = {},
 		navItems = {},
@@ -4645,12 +4647,58 @@ local function buildAddonUIView(parent)
 		end
 	end
 
+	local minStyleHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
+	minStyleHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -344)
+	minStyleHdr:SetText("Minimized HUD Style")
+
+	do
+		local minStyles = {
+			{
+				key = "strip",
+				label = "Slim 3-Zone Strip (760x44)",
+				desc = "Always-visible 3-zone telemetry strip with Total Wealth, 24h delta + inline sparkline, quick tools, cart pill, AH age, and window controls.",
+			},
+			{
+				key = "pill",
+				label = "Minimal Pill + Drawer (450x46)",
+				desc = "Ultra-compact ticker pill with expandable pop-down drawer showing 24H Gain, Session P&L, 1-click tools, and Quick Refresh Cart.",
+			},
+		}
+		for i, ms in ipairs(minStyles) do
+			local btn = createButton(leftCard, ms.label, 212, 24, { variant = "secondary", fontSize = 11 })
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 220, -362)
+			if btn.HookScript then
+				btn:HookScript("OnEnter", function()
+					state.uiPreview.minimizedStyle = ms.key
+					uv.renderPreview()
+				end)
+				btn:HookScript("OnLeave", function()
+					state.uiPreview.minimizedStyle = nil
+					uv.renderPreview()
+				end)
+			end
+			btn:SetScript("OnClick", function()
+				state.uiPreview.minimizedStyle = nil
+				if ns.app and ns.app.setMinimizedStyle then
+					ns.app.setMinimizedStyle(ms.key)
+				elseif ns.MinimizedBar and ns.MinimizedBar.SetStyle then
+					ns.MinimizedBar.SetStyle(ms.key, ns.app)
+				elseif _G.MerchantMasterDB then
+					_G.MerchantMasterDB.minimizedStyle = ms.key
+				end
+				uv.sync()
+			end)
+			attachTooltip(btn, ms.label, { ms.desc, "Click to save and live-switch if currently minimized." })
+			uv.minStyleBtns[ms.key] = btn
+		end
+	end
+
 	local posHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
-	posHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -344)
+	posHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -396)
 	posHdr:SetText("Window Positions")
 
 	local resetPosBtn = createButton(leftCard, "Reset Window Positions", 188, 24, { variant = "secondary", fontSize = 11 })
-	resetPosBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -362)
+	resetPosBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -414)
 	resetPosBtn:SetScript("OnClick", function()
 		if ns.app and ns.app.resetWindowPositions then
 			ns.app.resetWindowPositions()
@@ -4684,8 +4732,8 @@ local function buildAddonUIView(parent)
 	uiNote:SetText("Hover any option above to preview changes on the right without applying them. Click any button to save immediately.")
 	uv.uiNote = uiNote
 	uv.vscroll = state.newCardVScroll(leftCard, nil, function()
-		local list = { resetPosBtn }
-		for _, tbl in ipairs({ uv.skinBtns, uv.modeBtns, uv.tableBtns, uv.priceBtns }) do
+		local list = { resetPosBtn, currencyShortcutBtn }
+		for _, tbl in ipairs({ uv.skinBtns, uv.modeBtns, uv.tableBtns, uv.priceBtns, uv.minStyleBtns }) do
 			for _, b in pairs(tbl) do list[#list + 1] = b end
 		end
 		return list
@@ -4880,14 +4928,18 @@ local function buildAddonUIView(parent)
 		local curMode = (T and T.GetMode and T.GetMode()) or "dark"
 		local curTbl = (T and T.GetTableStyle and T.GetTableStyle()) or "t5_ruled"
 		local curPrice = (T and T.GetPriceDisplayMode and T.GetPriceDisplayMode()) or "compact"
+		local curMinStyle = (ns.app and ns.app.getMinimizedStyle and ns.app.getMinimizedStyle())
+			or ((_G.MerchantMasterDB and _G.MerchantMasterDB.minimizedStyle == "pill") and "pill" or "strip")
 
 		local isHovering = (state.uiPreview.skin ~= nil) or (state.uiPreview.mode ~= nil)
 			or (state.uiPreview.tableStyle ~= nil) or (state.uiPreview.priceMode ~= nil)
+			or (state.uiPreview.minimizedStyle ~= nil)
 		local isHoveringPrice = (state.uiPreview.priceMode ~= nil)
 		local pSkin = state.uiPreview.skin or curSkin
 		local pMode = state.uiPreview.mode or curMode
 		local pTbl = state.uiPreview.tableStyle or curTbl
 		local pPrice = state.uiPreview.priceMode or curPrice
+		local pMinStyle = state.uiPreview.minimizedStyle or curMinStyle
 
 		local pPal = resolvePreviewPalette(pSkin, pMode)
 		local globalSt = (not isHoveringPrice) and T and type(T.GetCurrencySectionState) == "function"
@@ -4906,8 +4958,9 @@ local function buildAddonUIView(parent)
 		end
 
 		pHeaderFs:SetText(isHovering and "Live Preview (Hovering)" or "Live Preview (Active)")
-		pMetaFs:SetText(format("Skin: %s  |  Table: %s  |  Price: %s",
-			pSkin == "standard" and ("standard-" .. pMode) or pSkin, pTbl, pPriceLabel))
+		local minHudTag = (pMinStyle == "pill") and "Pill 450x46" or "Strip 760x44"
+		pMetaFs:SetText(format("Skin: %s  |  Table: %s  |  Price: %s  |  HUD: %s",
+			pSkin == "standard" and ("standard-" .. pMode) or pSkin, pTbl, pPriceLabel, minHudTag))
 
 		miniWinBg:SetColorTexture(solidColor(pPal.winBg))
 		miniSideBg:SetColorTexture(solidColor(pPal.sidebarBg))
@@ -5028,8 +5081,8 @@ local function buildAddonUIView(parent)
 
 		-- UIUX-54: leftCard vertical overflow at short heights (540px windows): scroll + hide footer note
 		local lcH = (leftCard.GetHeight and leftCard:GetHeight()) or 0
-		uiNote:SetShown(lcH <= 0 or lcH >= 440)
-		uv.vscroll.apply(lcH, 400)
+		uiNote:SetShown(lcH <= 0 or lcH >= 492)
+		uv.vscroll.apply(lcH, 452)
 	end
 
 	function uv.sync()
@@ -5038,6 +5091,8 @@ local function buildAddonUIView(parent)
 		local curMode = (T and T.GetMode and T.GetMode()) or "dark"
 		local curTbl = (T and T.GetTableStyle and T.GetTableStyle()) or "t5_ruled"
 		local curPrice = (T and T.GetPriceDisplayMode and T.GetPriceDisplayMode()) or "compact"
+		local curMinStyle = (ns.app and ns.app.getMinimizedStyle and ns.app.getMinimizedStyle())
+			or ((_G.MerchantMasterDB and _G.MerchantMasterDB.minimizedStyle == "pill") and "pill" or "strip")
 		for k, b in pairs(uv.skinBtns) do
 			if b.SetActive then b:SetActive(k == curSkin) end
 		end
@@ -5049,6 +5104,9 @@ local function buildAddonUIView(parent)
 		end
 		for k, b in pairs(uv.priceBtns) do
 			if b.SetActive then b:SetActive(k == curPrice) end
+		end
+		for k, b in pairs(uv.minStyleBtns) do
+			if b.SetActive then b:SetActive(k == curMinStyle) end
 		end
 		uv.renderPreview()
 	end
@@ -6992,6 +7050,7 @@ function UI.Hide()
 		state.uiPreview.mode = nil
 		state.uiPreview.tableStyle = nil
 		state.uiPreview.priceMode = nil
+		state.uiPreview.minimizedStyle = nil
 	end
 	if type(state.currencyPreview) == "table" then
 		state.currencyPreview.colorMode = nil

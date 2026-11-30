@@ -3326,5 +3326,206 @@ do
     drain()
 end
 
+-- Scoped Quick Refresh icon-only button in Quick Look HUD (scopeKey = 'quicklook')
+do
+    local origStart = ns.MarketScan and ns.MarketScan.StartScopedQuickRefresh
+    local origCancel = ns.MarketScan and ns.MarketScan.CancelQuickRefresh
+    local origGetState = ns.MarketScan and ns.MarketScan.GetQuickRefreshState
+    local origVendor = ns.VENDOR_REAGENTS
+    local origDE = ns.GetItemDEBreakdown
+    local origAHShown = AuctionHouseFrame and AuctionHouseFrame:IsShown()
+
+    local startCalls, cancelCalls, mockState = {}, {}, nil
+    ns.MarketScan = ns.MarketScan or {}
+    ns.MarketScan.StartScopedQuickRefresh = function(ids, opts)
+        startCalls[#startCalls + 1] = { ids = ids, opts = opts }
+        mockState = { active = true, scopeKey = opts and opts.scopeKey, done = 1, total = #(ids or {}), label = opts and opts.label }
+        return true, 'started'
+    end
+    ns.MarketScan.CancelQuickRefresh = function(scopeKey)
+        cancelCalls[#cancelCalls + 1] = scopeKey
+        mockState = nil
+        return true
+    end
+    ns.MarketScan.GetQuickRefreshState = function(scopeKey)
+        if mockState and mockState.scopeKey == scopeKey then return mockState end
+        return nil
+    end
+
+    local vendorReagID = 880001
+    local ahReag1, ahReag2, outID, scrollID, deMatID = 880002, 880003, 880004, 880005, 880006
+    ns.VENDOR_REAGENTS = setmetatable({ [vendorReagID] = 500 }, { __index = origVendor or {} })
+    ns.GetItemDEBreakdown = function(id)
+        if id == outID then
+            return { outcomes = { { matID = deMatID, matRate = 1.0, minAmount = 1, maxAmount = 2 } } }
+        end
+        return origDE and origDE(id) or nil
+    end
+
+    local testRecipe = {
+        spellID = 880901,
+        name = 'Quick Refresh Test Flask',
+        prof = 'alchemy',
+        skill = 300,
+        outputItemID = outID,
+        recipeItemID = scrollID,
+        numMade = 1,
+        reagents = {
+            { itemID = ahReag1, qty = 2 },
+            { itemID = ahReag2, qty = 1 },
+            { itemID = ahReag1, qty = 1 }, -- duplicate
+            { itemID = vendorReagID, qty = 1 }, -- pure vendor, must skip
+        },
+    }
+    local testRow = {
+        key = 'qr_test_recipe',
+        name = 'Quick Refresh Test Flask',
+        prof = 'alchemy',
+        skill = 300,
+        outputItemID = outID,
+        recipe = testRecipe,
+        deEligible = true,
+        deOutcomes = { { itemID = deMatID } },
+    }
+
+    if AuctionHouseFrame then AuctionHouseFrame:Hide() end
+    local hud = provider.OpenQuickLook(testRow, true, nil, { kind = 'recipe' })
+    check(hud ~= nil and hud:IsShown(), 'Quick Look opens for Scoped Quick Refresh checks')
+
+    local rb = hud.refreshButton
+    check(rb ~= nil and rb:IsShown(), 'hud.refreshButton exists and is visible')
+    check(rb:GetWidth() == 25 and rb:GetHeight() == 25, 'hud.refreshButton is 25x25')
+    check((rb.fs and rb.fs:GetText() or '') == '', 'hud.refreshButton is icon-only (no text label)')
+    check(rb._mmIcon ~= nil and tostring(rb._mmIcon._texture or ''):find('icon_refresh', 1, true) ~= nil,
+        'hud.refreshButton uses T.ASSETS.icon_refresh')
+
+    -- Zero header overlap check across title, favButton, refreshButton, windowControl, closeButton
+    local favX = hud.favButton._points[1][4]
+    local refX = rb._points[1][4]
+    local winCtrl = hud.win24Btn:GetParent()
+    local winX = winCtrl._points[1][4]
+    local closeX = hud.closeButton._points[1][4]
+    check(hud.title._points[1][4] + hud.title:GetWidth() < favX
+        and favX + hud.favButton:GetWidth() < refX
+        and refX + rb:GetWidth() < winX
+        and winX + winCtrl:GetWidth() < closeX
+        and closeX + hud.closeButton:GetWidth() <= hud:GetWidth(),
+        string.format('Quick Look header controls have zero overlap (fav=%d ref=%d win=%d close=%d)', favX, refX, winX, closeX))
+
+    -- Scope collection check: target + AH reagents + DE outcomes + tradeable scroll; deduped; vendor skipped
+    local ids = hud.CollectQuickRefreshItems()
+    local idSet = {}
+    for _, id in ipairs(ids) do idSet[id] = (idSet[id] or 0) + 1 end
+    check(idSet[outID] == 1 and idSet[ahReag1] == 1 and idSet[ahReag2] == 1
+        and idSet[deMatID] == 1 and idSet[scrollID] == 1 and idSet[vendorReagID] == nil and #ids == 5,
+        'Quick Look CollectQuickRefreshItems collects output+reagents+DE+scroll deduped & skips pure vendor (count=' .. tostring(#ids) .. ')')
+
+    -- Non-tradeable / favor-locked scroll must be excluded
+    local favorRow = {
+        key = 'qr_favor_recipe',
+        name = 'Favor Locked Test',
+        prof = 'alchemy',
+        skill = 300,
+        outputItemID = outID,
+        sourceLabel = 'Merchant',
+        craftAbility = { vendorFavorCost = 10 },
+        recipe = testRecipe,
+    }
+    provider.OpenQuickLook(favorRow, true, nil, { kind = 'recipe' })
+    local favorIds = hud.CollectQuickRefreshItems()
+    local favorSet = {}
+    for _, id in ipairs(favorIds) do favorSet[id] = true end
+    check(favorSet[scrollID] == nil and favorSet[outID] == true and favorSet[ahReag1] == true,
+        'Quick Look CollectQuickRefreshItems skips favor-locked recipe scroll')
+
+    -- Re-open tradeable recipe for AH-closed vs AH-open + click/cancel/complete checks
+    provider.OpenQuickLook(testRow, true, nil, { kind = 'recipe' })
+    check(rb:IsShown() and rb._qrState == 'ah_closed' and (rb:GetAlpha() or 1) < 0.8,
+        'Quick Look refreshButton stays visible but dimmed when AH is closed')
+    rb:GetScript('OnEnter')(rb)
+    local closedTip = table.concat(GameTooltip._lines or {}, '\n')
+    check(closedTip:find('Quick Refresh (5 items)', 1, true) ~= nil
+        and closedTip:find('Open the Auction House to scan these items.', 1, true) ~= nil,
+        'AH-closed hover tooltip shows item count and AH prompt (got: ' .. closedTip .. ')')
+    rb:Click('LeftButton')
+    check(#startCalls == 0 and hud.banner:IsShown(),
+        'Clicking Quick Look refreshButton while AH closed is safe, does not scan, and shows banner')
+
+    -- AH open: tooltip, start, scanning progress, cancel, and onComplete refresh
+    if AuctionHouseFrame then AuctionHouseFrame:Show() end
+    hud.SyncRefreshButton()
+    check(rb._qrState == 'ready' and (rb:GetAlpha() or 0) == 1,
+        'Quick Look refreshButton brightens to ready when AH opens')
+    rb:GetScript('OnEnter')(rb)
+    local openTip = table.concat(GameTooltip._lines or {}, '\n')
+    check(openTip:find('Quick Refresh (5 items)', 1, true) ~= nil
+        and openTip:find('Scans live AH prices for this Quick Look (5 items).', 1, true) ~= nil,
+        'AH-open hover tooltip explains Quick Look scope and item count')
+
+    rb:Click('LeftButton')
+    check(#startCalls == 1 and startCalls[1].opts.scopeKey == 'quicklook'
+        and startCalls[1].opts.label == 'Quick Look' and #startCalls[1].ids == 5,
+        'Clicking Quick Look refreshButton starts scoped quick refresh with scopeKey="quicklook"')
+    check(rb._qrState == 'scanning', 'Quick Look refreshButton enters scanning state while active')
+    mockState.done = 2
+    rb:GetScript('OnEnter')(rb)
+    local scanTip = table.concat(GameTooltip._lines or {}, '\n')
+    check(scanTip:find('Scanning 2/5... (click to cancel)', 1, true) ~= nil,
+        'Scanning tooltip shows live progress and cancel hint (got: ' .. scanTip .. ')')
+
+    -- Second click cancels cleanly
+    rb:Click('LeftButton')
+    check(#cancelCalls == 1 and cancelCalls[1] == 'quicklook' and rb._qrState == 'ready',
+        'Clicking Quick Look refreshButton while scanning calls CancelQuickRefresh("quicklook")')
+
+    -- Completion callback refreshes Quick Look immediately when visible
+    local origRefreshQL = provider.RefreshQuickLook
+    local qlRefreshed = 0
+    provider.RefreshQuickLook = function()
+        qlRefreshed = qlRefreshed + 1
+        return origRefreshQL()
+    end
+    startCalls[1].opts.onComplete()
+    provider.RefreshQuickLook = origRefreshQL
+    check(qlRefreshed == 1, 'Quick Look onComplete refreshes Quick Look HUD immediately')
+
+    -- Secret-value / secret-table AuctionHouseFrame regression (Bug #2a): never throws, never treats secret as open
+    local origIsSecretVal, origIsSecretTbl = _G.issecretvalue, _G.issecrettable
+    local origAHFrame = _G.AuctionHouseFrame
+    local secretTbl = setmetatable({}, { __index = function() error('secret table indexed') end })
+    _G.issecrettable = function(v) return v == secretTbl end
+    _G.AuctionHouseFrame = secretTbl
+    local okSecTbl = pcall(function()
+        hud.SyncRefreshButton()
+        rb:GetScript('OnEnter')(rb)
+        rb:Click('LeftButton')
+    end)
+    check(okSecTbl and rb._qrState == 'ah_closed' and rb._qrAHOpen == false and #startCalls == 1,
+        'Quick Look refreshButton handles secret-table AuctionHouseFrame without crashing or treating AH as open')
+
+    local secretBool = {}
+    _G.issecrettable = function() return false end
+    _G.issecretvalue = function(v) return v == secretBool end
+    _G.AuctionHouseFrame = { IsShown = function() return secretBool end }
+    local okSecVal = pcall(function()
+        hud.SyncRefreshButton()
+        rb:GetScript('OnEnter')(rb)
+        rb:Click('LeftButton')
+    end)
+    check(okSecVal and rb._qrState == 'ah_closed' and rb._qrAHOpen == false and #startCalls == 1,
+        'Quick Look refreshButton handles secret IsShown() return without crashing or treating AH as open')
+
+    _G.AuctionHouseFrame = origAHFrame
+    _G.issecretvalue, _G.issecrettable = origIsSecretVal, origIsSecretTbl
+
+    provider.CloseQuickLook()
+    if AuctionHouseFrame then AuctionHouseFrame:SetShown(origAHShown == true) end
+    ns.VENDOR_REAGENTS = origVendor
+    ns.GetItemDEBreakdown = origDE
+    ns.MarketScan.StartScopedQuickRefresh = origStart
+    ns.MarketScan.CancelQuickRefresh = origCancel
+    ns.MarketScan.GetQuickRefreshState = origGetState
+end
+
 print(string.format('WP6 MEASURE cold_ms=%.3f callback_max_ms=%.3f warm_ms=%.3f pool=%d rows=%d',cold,maxCallback,warm,#pool,#all))
 print('WP6 UI: '..n..' assertions, 0 failures')

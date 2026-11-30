@@ -822,4 +822,109 @@ test('MergeCharKey rejects cross-econ, active source, distinct GUIDs, rewrites f
     MerchantMasterDB=oldHostDB
     host.app.charKey=oldHostCharKey
 end)
+
+test('immutable <=7d historical intraday/daily snaps and wealthBackfill watermark persistence',function()
+    local dayToday = S.DayKey(now)
+    local day3 = S.DayKey(now - 3 * 86400)
+    local day7 = S.DayKey(now - 7 * 86400)
+    local day8 = S.DayKey(now - 8 * 86400)
+    local day10 = S.DayKey(now - 10 * 86400)
+    local dayTomorrow = S.DayKey(now + 86400)
+
+    -- Seed an existing >7d daily snap and a live <=7d snap
+    S.db.snaps[char] = S.db.snaps[char] or {}
+    S.db.snaps[char][day10] = { gold = 111000, items = 222000, listed = 0, econ = econ }
+    S.SaveSnapshot(char, day3, { gold = 500000, items = 100000, listed = 50000, econ = econ, time = now - 3 * 86400 })
+
+    -- SaveHistoricalDailySnap accepts <=7d missing days and marks frozen=true
+    local ok7 = S.SaveHistoricalDailySnap(char, day7, { gold = 300000, items = 400000, listed = 10000, econ = econ })
+    check(ok7 == true, 'SaveHistoricalDailySnap accepts exact 7d boundary day')
+    local snap7 = S.db.snaps[char][day7]
+    check(snap7 and snap7.frozen == true and snap7.gold == 300000 and snap7.items == 400000 and snap7.listed == 10000,
+        'saved historical daily snap stores exact amounts and frozen=true')
+
+    -- Refuses overwriting existing live or frozen snaps
+    check(S.SaveHistoricalDailySnap(char, day3, { gold = 999, items = 999, listed = 0, econ = econ }) == false,
+        'SaveHistoricalDailySnap never overwrites existing live daily snap')
+    check(S.db.snaps[char][day3].gold == 500000, 'existing live daily snap stays intact')
+    check(S.SaveHistoricalDailySnap(char, day7, { gold = 999, items = 999, listed = 0, econ = econ }) == false,
+        'SaveHistoricalDailySnap never overwrites existing frozen daily snap')
+    check(S.db.snaps[char][day7].gold == 300000, 'existing frozen daily snap stays intact')
+
+    -- Refuses today, future, and >7d days without touching existing >7d rows
+    check(S.SaveHistoricalDailySnap(char, dayToday, { gold = 1, items = 0, listed = 0, econ = econ }) == false,
+        'SaveHistoricalDailySnap refuses today')
+    check(S.SaveHistoricalDailySnap(char, dayTomorrow, { gold = 1, items = 0, listed = 0, econ = econ }) == false,
+        'SaveHistoricalDailySnap refuses future day')
+    check(S.SaveHistoricalDailySnap(char, day8, { gold = 1, items = 0, listed = 0, econ = econ }) == false,
+        'SaveHistoricalDailySnap refuses day older than 7d (today-8)')
+    check(S.db.snaps[char][day8] == nil, 'refused >7d day is not created')
+    check(S.SaveHistoricalDailySnap(char, day10, { gold = 1, items = 0, listed = 0, econ = econ }) == false,
+        'SaveHistoricalDailySnap refuses existing >7d day (today-10)')
+    check(S.db.snaps[char][day10].gold == 111000 and S.db.snaps[char][day10].items == 222000 and S.db.snaps[char][day10].frozen == nil,
+        '>7d daily snap is completely untouched')
+
+    -- SaveHistoricalIntradayPoint: <=7d accepted, >7d/future refused, existing points immutable
+    local tPast5h = math.floor(now / 3600) * 3600 - 5 * 3600
+    local dk5h = S.DayKey(tPast5h)
+    local hk5h = string.format('%02d', tonumber(date('%H', tPast5h)) or 0)
+    local okIntra = S.SaveHistoricalIntradayPoint(dk5h, tPast5h, {
+        [char] = { gold = 250000, items = 150000, listed = 25000, econ = econ },
+    })
+    check(okIntra == true, 'SaveHistoricalIntradayPoint accepts <=7d missing hourly slot')
+    local pt5h = S.db.intradaySnaps[dk5h] and S.db.intradaySnaps[dk5h].points[hk5h]
+    check(pt5h and pt5h.frozen == true and pt5h.chars[char].gold == 250000 and pt5h.chars[char].items == 150000,
+        'historical intraday point persisted with frozen=true and exact values')
+
+    -- Refuses overwriting an already-recorded intraday point
+    check(S.SaveHistoricalIntradayPoint(dk5h, tPast5h, {
+        [char] = { gold = 999999, items = 999999, listed = 0, econ = econ },
+    }) == false, 'SaveHistoricalIntradayPoint never overwrites already-recorded point')
+    check(S.db.intradaySnaps[dk5h].points[hk5h].chars[char].gold == 250000, 'recorded intraday point stays unchanged')
+
+    -- Allows filling an explicitly empty chars slot
+    local tPast4h = tPast5h + 3600
+    local dk4h = S.DayKey(tPast4h)
+    local hk4h = string.format('%02d', tonumber(date('%H', tPast4h)) or 0)
+    S.db.intradaySnaps[dk4h] = S.db.intradaySnaps[dk4h] or { points = {} }
+    S.db.intradaySnaps[dk4h].points[hk4h] = { time = tPast4h, hour = tonumber(hk4h), chars = {} }
+    check(S.SaveHistoricalIntradayPoint(dk4h, tPast4h, {
+        [char] = { gold = 260000, items = 140000, listed = 0, econ = econ },
+    }) == true, 'SaveHistoricalIntradayPoint fills explicitly missing empty chars slot')
+    check(S.db.intradaySnaps[dk4h].points[hk4h].frozen == true and S.db.intradaySnaps[dk4h].points[hk4h].chars[char].gold == 260000,
+        'empty chars slot backfilled with frozen=true')
+
+    -- Refuses timestamps older than 7d or in the future
+    local tOld8d = now - 8 * 86400
+    check(S.SaveHistoricalIntradayPoint(S.DayKey(tOld8d), tOld8d, {
+        [char] = { gold = 1, items = 0, listed = 0, econ = econ },
+    }) == false, 'SaveHistoricalIntradayPoint refuses >7d timestamp')
+    check(S.db.intradaySnaps[S.DayKey(tOld8d)] == nil, 'refused >7d intraday day is not created')
+    check(S.SaveHistoricalIntradayPoint(dayToday, now + 60, {
+        [char] = { gold = 1, items = 0, listed = 0, econ = econ },
+    }) == false, 'SaveHistoricalIntradayPoint refuses future timestamp')
+
+    -- Watermark persistence in DB.wealthBackfill + preservation across Init/MigrateForeverSurnames/EstimateBytes
+    check(type(S.db.wealthBackfill) == 'table', 'Store.Init ensures DB.wealthBackfill')
+    local bytesBeforeWm = S.EstimateBytes()
+    check(S.SetWealthBackfillWatermark(econ, { snapAt = 1794480000, coveredTo = tPast4h, lastRunAt = now }) == true,
+        'SetWealthBackfillWatermark saves watermark')
+    local wm = S.GetWealthBackfillWatermark(econ)
+    check(wm and wm.snapAt == 1794480000 and wm.coveredTo == tPast4h and wm.lastRunAt == now,
+        'GetWealthBackfillWatermark reads exact persisted watermark')
+    S.Init()
+    local wmAfterInit = S.GetWealthBackfillWatermark(econ)
+    check(wmAfterInit and wmAfterInit.snapAt == 1794480000 and wmAfterInit.coveredTo == tPast4h,
+        'DB.wealthBackfill survives Store.Init')
+    local oldShort = 'Normal-Horde-Forever-BackfillGuy'
+    local newFull = 'Normal-Horde-Forever-BackfillGuy Smith'
+    S.db.snaps[oldShort] = { [day7] = { gold = 1000, items = 0, listed = 0, econ = econ, frozen = true } }
+    S.MigrateForeverSurnames({ [newFull] = { name = 'BackfillGuy Smith', economy = econ } }, newFull)
+    check(S.db.snaps[newFull] and S.db.snaps[newFull][day7] and S.db.snaps[newFull][day7].frozen == true,
+        'MigrateForeverSurnames preserves frozen historical daily snaps')
+    check(S.GetWealthBackfillWatermark(econ) and S.GetWealthBackfillWatermark(econ).snapAt == 1794480000,
+        'MigrateForeverSurnames preserves DB.wealthBackfill watermark')
+    S.version = S.version + 1
+    check(S.EstimateBytes() >= bytesBeforeWm, 'EstimateBytes accounts for DB.wealthBackfill')
+end)
 print(string.format('Accounting store: %d cases, %d assertions, 0 failures',cases,assertions))

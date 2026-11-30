@@ -2650,11 +2650,12 @@ do
 	if ns.SuperList and ns.SuperList.RepaintVisible then ns.SuperList.RepaintVisible() end
 end
 
--- 6d. minimized-dark (Collapsed 72px top-bar mode via orange traffic light, with seeded cart pill)
+-- 6d. minimized-dark (Compact 760x44 UI_MinimizedBar Strip mode via orange traffic light, with seeded cart pill)
 do
 	setThemeMode("dark")
 	switchTab("dashboard")
 	if _G.MerchantMasterDB then
+		_G.MerchantMasterDB.minimizedStyle = "strip"
 		_G.MerchantMasterDB.craftOrderQueue = {
 			{ spellID = 7258, outputItemID = 6050, prof = "alchemy", qty = 4 },
 		}
@@ -2666,20 +2667,14 @@ do
 	elseif app.setMinimized then
 		app.setMinimized(true)
 	end
-	if app.ui and app.ui.trafficLights and app.ui.trafficLights.SetHovered then
-		app.ui.trafficLights.SetHovered(true)
-	end
 	drainTimers(500)
 	flushPendingLayout()
 	dumpScene("minimized-dark")
-	if app.ui and app.ui.trafficLights and app.ui.trafficLights.SetHovered then
-		app.ui.trafficLights.SetHovered(false)
-	end
 
-	if minBtn and minBtn.Click then
-		minBtn:Click("LeftButton")
-	elseif app.setMinimized then
+	if app.setMinimized then
 		app.setMinimized(false)
+	elseif minBtn and minBtn.Click then
+		minBtn:Click("LeftButton")
 	end
 	if _G.MerchantMasterDB and type(_G.MerchantMasterDB.craftOrderQueue) == "table" then
 		wipe(_G.MerchantMasterDB.craftOrderQueue)
