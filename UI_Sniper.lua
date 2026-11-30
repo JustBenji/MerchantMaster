@@ -96,15 +96,6 @@ local function nextGapScope(scope)
 	return "all"
 end
 
-local FALLBACK_QUALITY_HEX = {
-	[0] = "9d9d9d",
-	[1] = "ffffff",
-	[2] = "1eff00",
-	[3] = "0070dd",
-	[4] = "a335ee",
-	[5] = "ff8000",
-}
-
 local FALLBACK_PALETTES = {
 	dark = {
 		mode = "dark",
@@ -265,6 +256,13 @@ local function getTheme()
 	local t = ns.Theme
 	if type(t) == "table" then return t end
 	return nil
+end
+
+function UI._liftTooltip()
+	local T = getTheme()
+	if T and type(T.LiftTooltip) == "function" and _G.GameTooltip then
+		T.LiftTooltip(_G.GameTooltip)
+	end
 end
 
 local function getPal()
@@ -787,9 +785,6 @@ end
 local function getDEDisplayValue(d, useAS)
 	return getDEGrossValue(d, useAS)
 end
-local function getDEValue(d, useAS)
-	return getDEDisplayValue(d, useAS)
-end
 local function getDEEffectiveValue(d, useAS, applyAHCut)
 	local cutOn = (applyAHCut ~= false)
 	if not cutOn then
@@ -828,9 +823,6 @@ local function getDEProfitableQty(d)
 end
 local function getDEListedQty(d)
 	return max(getDEProfitableQty(d), floor(safeNum(d.listedQty or d.totalQuantity or d.quantity, 1)))
-end
-local function getDEQty(d)
-	return getDEProfitableQty(d)
 end
 local function getDETotalCost(d)
 	local c = safeNum(d.totalCost)
@@ -1131,7 +1123,6 @@ local function createSurfaceCard(parent, kind, fillKey)
 		skinEdges = skinEdges,
 	}
 	state.styledCards[#state.styledCards + 1] = entry
-	f._mmSniperCard = entry
 	return f, entry
 end
 
@@ -1497,6 +1488,7 @@ local function createNumericField(parent, labelText, boxW, tooltipText, onCommit
 			_G.GameTooltip:ClearLines()
 			_G.GameTooltip:AddLine(labelText, 1, 1, 1)
 			_G.GameTooltip:AddLine(tooltipText, 0.85, 0.85, 0.90, true)
+			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end
 		local function hideTip()
@@ -1509,7 +1501,6 @@ local function createNumericField(parent, labelText, boxW, tooltipText, onCommit
 	local lblW = fixedLblW or max(36, ceil((lbl.GetStringWidth and lbl:GetStringWidth()) or (#labelText * 6)))
 	wrap:SetWidth(lblW + 6 + effBoxW + 4)
 	wrap._railLabelW = lblW
-	wrap._railBoxW = effBoxW
 
 	return { wrap = wrap, label = lbl, box = box }
 end
@@ -1543,6 +1534,7 @@ local function createToggleField(parent, labelText, tooltipText, onToggle)
 			_G.GameTooltip:ClearLines()
 			_G.GameTooltip:AddLine(labelText, 1, 1, 1)
 			_G.GameTooltip:AddLine(tooltipText, 0.85, 0.85, 0.90, true)
+			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end)
 		cb:HookScript("OnLeave", function()
@@ -1666,6 +1658,7 @@ local function createPooledTable(parent, columns, opts)
 				_G.GameTooltip:ClearLines()
 				_G.GameTooltip:AddLine(col.label, 1, 1, 1)
 				_G.GameTooltip:AddLine(col.hint, 0.85, 0.85, 0.90, true)
+				UI._liftTooltip()
 				_G.GameTooltip:Show()
 			end)
 			hb:HookScript("OnLeave", function()
@@ -1839,7 +1832,47 @@ local function createPooledTable(parent, columns, opts)
 				baseFixedTotal = baseFixedTotal + bw
 			end
 		end
-		local availExtra = max(0, bodyW - 140 - baseFixedTotal)
+
+		local prefFlex = 140
+		local minFlexForCur = 90
+		local availExtra = max(0, bodyW - prefFlex - baseFixedTotal)
+		-- When currency columns need more space than spare room above prefFlex,
+		-- reclaim slack from non-money fixed columns (down to minWidth) and flex (down to minFlexForCur).
+		if needTotal > availExtra then
+			local deficit = needTotal - availExtra
+			local nmSlack, nmSlacks = 0, {}
+			for idx, col in ipairs(self.columns) do
+				if not col.flex and not col.money then
+					local floorW = col.minWidth or (col.kind == "action" and 72 or 48)
+					local sl = max(0, (baseW[idx] or 0) - floorW)
+					nmSlacks[idx] = sl
+					nmSlack = nmSlack + sl
+				end
+			end
+			if nmSlack > 0 then
+				local borrow = min(deficit, nmSlack)
+				local usedB, cumB = 0, 0
+				baseFixedTotal = 0
+				for idx, col in ipairs(self.columns) do
+					if not col.flex then
+						local sl = nmSlacks[idx] or 0
+						if sl > 0 then
+							cumB = cumB + sl
+							local share = floor(borrow * cumB / nmSlack)
+							local cut = share - usedB
+							usedB = share
+							baseW[idx] = baseW[idx] - cut
+						end
+						baseFixedTotal = baseFixedTotal + baseW[idx]
+					end
+				end
+				availExtra = max(0, bodyW - prefFlex - baseFixedTotal)
+			end
+			if needTotal > availExtra then
+				availExtra = max(availExtra, max(0, bodyW - minFlexForCur - baseFixedTotal))
+			end
+		end
+
 		local pool1 = (needTotal > 0 and availExtra > 0) and min(availExtra, needTotal) or 0
 		local fixedTotal, used1, cumNeed = 0, 0, 0
 		local colWidths = {}
@@ -1853,7 +1886,74 @@ local function createPooledTable(parent, columns, opts)
 				fixedTotal = fixedTotal + w
 			end
 		end
-		local flexW = max(140, bodyW - fixedTotal)
+
+		local flexW = bodyW - fixedTotal
+		local minFlex = (needTotal > 0) and minFlexForCur or 104
+		if flexW < minFlex then
+			local excess = minFlex - flexW
+			local totalSlack, slacks = 0, {}
+			for idx, col in ipairs(self.columns) do
+				if not col.flex and col.kind ~= "action" then
+					local floorW = col.money and 64 or (col.minWidth or 44)
+					local sl = max(0, (colWidths[idx] or 0) - floorW)
+					slacks[idx] = sl
+					totalSlack = totalSlack + sl
+				end
+			end
+			if totalSlack > 0 then
+				local trimPool = min(excess, totalSlack)
+				local usedTrim, cumSlack = 0, 0
+				fixedTotal = 0
+				for idx, col in ipairs(self.columns) do
+					if not col.flex then
+						local sl = slacks[idx] or 0
+						if sl > 0 then
+							cumSlack = cumSlack + sl
+							local share = floor(trimPool * cumSlack / totalSlack)
+							local cut = share - usedTrim
+							usedTrim = share
+							colWidths[idx] = colWidths[idx] - cut
+						end
+						fixedTotal = fixedTotal + colWidths[idx]
+					end
+				end
+				flexW = bodyW - fixedTotal
+			end
+
+			local hardMinFlex = 64
+			if flexW < hardMinFlex then
+				local needCut = hardMinFlex - flexW
+				local hardSlack, hSlacks = 0, {}
+				for idx, col in ipairs(self.columns) do
+					if not col.flex then
+						local hardW = (col.kind == "action") and 58 or 34
+						local sl = max(0, (colWidths[idx] or 0) - hardW)
+						hSlacks[idx] = sl
+						hardSlack = hardSlack + sl
+					end
+				end
+				if hardSlack > 0 then
+					local trimPool = min(needCut, hardSlack)
+					local usedTrim, cumSlack = 0, 0
+					fixedTotal = 0
+					for idx, col in ipairs(self.columns) do
+						if not col.flex then
+							local sl = hSlacks[idx] or 0
+							if sl > 0 then
+								cumSlack = cumSlack + sl
+								local share = floor(trimPool * cumSlack / hardSlack)
+								local cut = share - usedTrim
+								usedTrim = share
+								colWidths[idx] = colWidths[idx] - cut
+							end
+							fixedTotal = fixedTotal + colWidths[idx]
+						end
+					end
+					flexW = bodyW - fixedTotal
+				end
+			end
+			if flexW < 40 then flexW = max(24, bodyW - fixedTotal) end
+		end
 
 		local x = 0
 		for idx, col in ipairs(self.columns) do
@@ -1881,7 +1981,7 @@ local function createPooledTable(parent, columns, opts)
 					cell:SetPoint("TOPLEFT", row, "TOPLEFT", cx, 0)
 					cell:SetWidth(cw)
 					if col.kind == "action" and cell.btn then
-						cell.btn:SetWidth(max(62, cw - 8))
+						cell.btn:SetWidth(max(48, cw - 6))
 					end
 				else
 					cell:ClearAllPoints()
@@ -2450,9 +2550,45 @@ local function buildLadderPanel(parent, onClose)
 		rowBg:SetAllPoints(r)
 		r.bg = rowBg
 
+		local tagFs = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		tagFs:SetPoint("LEFT", r, "LEFT", 4, 0)
+		tagFs:SetWidth(48)
+		tagFs:SetJustifyH("LEFT")
+		if tagFs.SetWordWrap then tagFs:SetWordWrap(false) end
+		if tagFs.SetMaxLines then tagFs:SetMaxLines(1) end
+		applyFont(tagFs, 10, "semibold")
+		r.tagFs = tagFs
+
+		local priceFs = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		priceFs:SetPoint("LEFT", tagFs, "RIGHT", 4, 0)
+		priceFs:SetWidth(106)
+		priceFs:SetJustifyH("RIGHT")
+		if priceFs.SetWordWrap then priceFs:SetWordWrap(false) end
+		if priceFs.SetMaxLines then priceFs:SetMaxLines(1) end
+		applyFont(priceFs, 11, "regular")
+		r.priceFs = priceFs
+
+		local qtyFs = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		qtyFs:SetPoint("LEFT", priceFs, "RIGHT", 8, 0)
+		qtyFs:SetWidth(106)
+		qtyFs:SetJustifyH("LEFT")
+		if qtyFs.SetWordWrap then qtyFs:SetWordWrap(false) end
+		if qtyFs.SetMaxLines then qtyFs:SetMaxLines(1) end
+		applyFont(qtyFs, 11, "regular")
+		r.qtyFs = qtyFs
+
+		local noteFs = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		noteFs:SetPoint("RIGHT", r, "RIGHT", -4, 0)
+		noteFs:SetWidth(88)
+		noteFs:SetJustifyH("RIGHT")
+		if noteFs.SetWordWrap then noteFs:SetWordWrap(false) end
+		if noteFs.SetMaxLines then noteFs:SetMaxLines(1) end
+		applyFont(noteFs, 10, "regular")
+		r.noteFs = noteFs
+
 		local barTrack = r:CreateTexture(nil, "BACKGROUND", nil, 1)
-		barTrack:SetPoint("LEFT", r, "LEFT", 280, 0)
-		barTrack:SetPoint("RIGHT", r, "RIGHT", -96, 0)
+		barTrack:SetPoint("LEFT", qtyFs, "RIGHT", 8, 0)
+		barTrack:SetPoint("RIGHT", noteFs, "LEFT", -8, 0)
 		barTrack:SetHeight(6)
 		r.barTrack = barTrack
 
@@ -2461,34 +2597,6 @@ local function buildLadderPanel(parent, onClose)
 		barFill:SetHeight(6)
 		barFill:SetWidth(4)
 		r.barFill = barFill
-
-		local tagFs = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-		tagFs:SetPoint("LEFT", r, "LEFT", 4, 0)
-		tagFs:SetWidth(48)
-		tagFs:SetJustifyH("LEFT")
-		applyFont(tagFs, 10, "semibold")
-		r.tagFs = tagFs
-
-		local priceFs = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-		priceFs:SetPoint("LEFT", tagFs, "RIGHT", 4, 0)
-		priceFs:SetWidth(94)
-		priceFs:SetJustifyH("RIGHT")
-		applyFont(priceFs, 11, "regular")
-		r.priceFs = priceFs
-
-		local qtyFs = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-		qtyFs:SetPoint("LEFT", priceFs, "RIGHT", 10, 0)
-		qtyFs:SetWidth(112)
-		qtyFs:SetJustifyH("LEFT")
-		applyFont(qtyFs, 11, "regular")
-		r.qtyFs = qtyFs
-
-		local noteFs = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-		noteFs:SetPoint("RIGHT", r, "RIGHT", -4, 0)
-		noteFs:SetWidth(88)
-		noteFs:SetJustifyH("RIGHT")
-		applyFont(noteFs, 10, "regular")
-		r.noteFs = noteFs
 
 		r:Hide()
 		tierRows[i] = r
@@ -2583,7 +2691,20 @@ local function buildLadderPanel(parent, onClose)
 			if q > maxQty then maxQty = q end
 		end
 
-		local trackW = max(60, ((frame.GetWidth and frame:GetWidth()) or 680) - 396)
+		local priceW = 94
+		if T and type(T.GetCurrencyColumnWidth) == "function" then
+			priceW = max(94, T.GetCurrencyColumnWidth("table_sniper", false))
+		end
+		if ladder._lastPriceW ~= priceW then
+			ladder._lastPriceW = priceW
+			for i = 1, LADDER_ROW_COUNT do
+				if tierRows[i] and tierRows[i].priceFs then
+					tierRows[i].priceFs:SetWidth(priceW)
+				end
+			end
+		end
+		local barW = tierRows[1] and tierRows[1].barTrack and tierRows[1].barTrack.GetWidth and tierRows[1].barTrack:GetWidth() or 0
+		local trackW = (barW > 20) and barW or max(60, ((frame.GetWidth and frame:GetWidth()) or 680) - (priceW + 290))
 		local cum = 0
 		for i = 1, LADDER_ROW_COUNT do
 			local r = tierRows[i]
@@ -2820,6 +2941,7 @@ local function buildGapView(parent)
 				or "Applies to 2-Stage Gap Scan and visible deals.",
 			0.65, 0.65, 0.72, true
 		)
+		UI._liftTooltip()
 		_G.GameTooltip:Show()
 	end)
 	scopeBtn:HookScript("OnLeave", function()
@@ -2952,12 +3074,12 @@ local function buildGapView(parent)
 			local preSerial = state.refreshSerial or 0
 			local okAct, errCode
 			if mouseButton == "RightButton" then
-				if type(SE.CancelActivePurchase) == "function" then
+				if type(SE.HandleRowAction) == "function" then
+					SE.HandleRowAction(deal, "cancel")
+				elseif type(SE.CancelActivePurchase) == "function" then
 					SE.CancelActivePurchase("Cancelled by user.")
 				elseif type(SE.CancelPurchase) == "function" then
 					SE.CancelPurchase(deal)
-				elseif type(SE.HandleRowAction) == "function" then
-					SE.HandleRowAction(deal, "cancel")
 				end
 			else
 				state.statusOverride = nil
@@ -3011,6 +3133,7 @@ local function buildGapView(parent)
 			else
 				_G.GameTooltip:AddLine("Left-click: Request live AH commodity quote (2-step safe buy).", 0.85, 0.85, 0.90, true)
 			end
+			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end,
 		onRowTooltip = function(owner, deal)
@@ -3043,6 +3166,7 @@ local function buildGapView(parent)
 			_G.GameTooltip:AddDoubleLine("Net Profit / ROI:", format("%s (%s)", formatMoney(getGapNetProfit(deal), true), formatPercent(getGapRoiPct(deal))), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
 			_G.GameTooltip:AddDoubleLine("Est. Sell / Daily:", format("%s (%.1f/d)", formatHours(getGapEstHours(deal)), getGapDailySold(deal)), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
 			_G.GameTooltip:AddLine("Click row to toggle Price Ladder.", 0.65, 0.65, 0.70)
+			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end,
 		bindRow = function(row, deal, pal, ps)
@@ -3158,6 +3282,7 @@ local function buildGapView(parent)
 		_G.GameTooltip:AddLine("2-Stage Gap Scan (" .. (GAP_SCOPE_LABELS[cur] or "All AH Items") .. ")", 1, 1, 1)
 		_G.GameTooltip:AddLine("Stage 1/2: Sweeps all AH lowest prices.", 0.85, 0.85, 0.90, true)
 		_G.GameTooltip:AddLine("Stage 2/2: Drills only underpriced hits in selected scope.", 0.85, 0.85, 0.90, true)
+		UI._liftTooltip()
 		_G.GameTooltip:Show()
 	end)
 	scanBtn:HookScript("OnLeave", function()
@@ -3189,6 +3314,7 @@ local function buildGapView(parent)
 		_G.GameTooltip:ClearLines()
 		_G.GameTooltip:AddLine("Scan Snapshot (" .. (GAP_SCOPE_LABELS[cur] or "All AH Items") .. ")", 1, 1, 1)
 		_G.GameTooltip:AddLine("Instant offline/online gap preview from the 15-min snapshot for the selected scope.", 0.85, 0.85, 0.90, true)
+		UI._liftTooltip()
 		_G.GameTooltip:Show()
 	end)
 	snapBtn:HookScript("OnLeave", function()
@@ -3502,7 +3628,7 @@ local function buildVendorView(parent)
 	end
 	syncVendorSnapshotLayout()
 
-	local kpiPill = createBadgePill(topCard, "Guaranteed: 0c", "positive", { height = 22, fontSize = 11, weight = "semibold" })
+	local kpiPill = createBadgePill(topCard, format("Guaranteed: %s", formatMoney(0)), "positive", { height = 22, fontSize = 11, weight = "semibold" })
 	kpiPill.frame:SetPoint("RIGHT", topCard, "RIGHT", -12, 0)
 
 	local statusFs = topCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -3632,6 +3758,7 @@ local function buildVendorView(parent)
 				_G.GameTooltip:AddLine("Click Check to verify live buyout and exact itemLink vendor sell value before buying.", 0.85, 0.85, 0.90, true)
 			end
 			_G.GameTooltip:AddLine("Right-click: Cancel pending check or quote.", 0.70, 0.70, 0.76, true)
+			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end,
 		onRowTooltip = function(owner, deal)
@@ -3656,6 +3783,7 @@ local function buildVendorView(parent)
 				_G.GameTooltip:AddDoubleLine("Listed Qty / Total:", format("x%d  (%s)", qty, formatMoney(getVendorTotalProfit(deal), true)), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
 			end
 			_G.GameTooltip:AddDoubleLine("Source:", safeStr(deal.source, "Snapshot"), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
+			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end,
 		bindRow = function(row, deal, pal, ps)
@@ -3719,10 +3847,38 @@ local function buildVendorView(parent)
 		end
 		UI.Refresh("vendor_snapshot_scan")
 	end)
+	if snapBtn.HookScript then
+		snapBtn:HookScript("OnEnter", function(self)
+			if not _G.GameTooltip then return end
+			_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			_G.GameTooltip:ClearLines()
+			_G.GameTooltip:AddLine("Scan Snapshot", 1, 1, 1)
+			_G.GameTooltip:AddLine("Instant preview of items listed below NPC vendor sell value using the cached snapshot.", 0.85, 0.85, 0.90, true)
+			UI._liftTooltip()
+			_G.GameTooltip:Show()
+		end)
+		snapBtn:HookScript("OnLeave", function()
+			if _G.GameTooltip then _G.GameTooltip:Hide() end
+		end)
+	end
 
 	browseBtn:SetScript("OnClick", function()
 		triggerFullBrowseScan("vendorStatusMsg", getConfig(), "vendor")
 	end)
+	if browseBtn.HookScript then
+		browseBtn:HookScript("OnEnter", function(self)
+			if not _G.GameTooltip then return end
+			_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			_G.GameTooltip:ClearLines()
+			_G.GameTooltip:AddLine("Full AH Browse", 1, 1, 1)
+			_G.GameTooltip:AddLine("Sweeps live Auction House pages and collects items priced below NPC vendor sell value.", 0.85, 0.85, 0.90, true)
+			UI._liftTooltip()
+			_G.GameTooltip:Show()
+		end)
+		browseBtn:HookScript("OnLeave", function()
+			if _G.GameTooltip then _G.GameTooltip:Hide() end
+		end)
+	end
 
 	clearBtn:SetScript("OnClick", function()
 		state.vendorStatusMsg = nil
@@ -3734,6 +3890,20 @@ local function buildVendorView(parent)
 		if vendorTable then vendorTable:ResetScroll() end
 		UI.Refresh("vendor_clear")
 	end)
+	if clearBtn.HookScript then
+		clearBtn:HookScript("OnEnter", function(self)
+			if not _G.GameTooltip then return end
+			_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			_G.GameTooltip:ClearLines()
+			_G.GameTooltip:AddLine("Clear Vendor Snipes", 1, 1, 1)
+			_G.GameTooltip:AddLine("Clears the current list of vendor snipe results.", 0.85, 0.85, 0.90, true)
+			UI._liftTooltip()
+			_G.GameTooltip:Show()
+		end)
+		clearBtn:HookScript("OnLeave", function()
+			if _G.GameTooltip then _G.GameTooltip:Hide() end
+		end)
+	end
 
 	local function syncFilterInputs()
 		local cfg = getConfig()
@@ -3780,7 +3950,7 @@ local function buildVendorView(parent)
 
 		local kpiText = activeCount > 0
 			and format("Guaranteed: %s (%d)", formatMoney(totalGuaranteed), activeCount)
-			or "Guaranteed: 0c"
+			or format("Guaranteed: %s", formatMoney(0))
 		state._h.setPill(kpiPill, totalGuaranteed > 0 and "positive" or "neutral", kpiText)
 
 		local pal = getPal()
@@ -3834,15 +4004,15 @@ end
 
 local DE_COLUMNS = {
 	{ key = "name",          label = "Item",          flex = true, align = "LEFT",   kind = "item",   hint = "Equipment listed below expected Disenchant value. Shift-click to link in chat." },
-	{ key = "qty",           label = "Qty",           width = 58,  align = "RIGHT",  hint = "Profitable Buy Moat / total listed (4/9 means 4 profitable out of 9 listed; <=N means Check needed for tiers)." },
+	{ key = "qty",           label = "Qty",           width = 58,  minWidth = 44, align = "RIGHT",  hint = "Profitable Buy Moat / total listed (4/9 means 4 profitable out of 9 listed; <=N means Check needed for tiers)." },
 	{ key = "ahPrice",       label = "AH Price",      width = 82,  align = "RIGHT",  money = true, currencySection = "disenchant", hint = "Cheapest Auction House buyout price per unit." },
 	{ key = "deValue",       label = "DE Value",      width = 82,  align = "RIGHT",  money = true, currencySection = "disenchant", hint = "Expected gross Disenchant material value (+20% with AS)." },
 	{ key = "profitPerUnit", label = "Profit / Unit", width = 84,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "disenchant", hint = "Expected profit per unit (Effective DE Value - AH Price; applies 5% AH cut when toggled ON)." },
 	{ key = "totalProfit",   label = "Max Profit",    width = 90,  align = "RIGHT",  bold = true, money = true, moneySigned = true, currencySection = "disenchant", hint = "Max potential Buy Moat profit across all profitable listings (Max DE Revenue - Total Buy Cost)." },
-	{ key = "yieldSummary",  label = "Expected Mat",  width = 104, align = "LEFT",   hint = "Primary expected Disenchant material and drop rate." },
-	{ key = "source",        label = "Source",        width = 62,  align = "CENTER", hint = "Where the deal was detected on the Auction House." },
-	{ key = "status",        label = "Status",        width = 68,  align = "CENTER", hint = "Live verification and purchase state." },
-	{ key = "actionState",   label = "Action",        width = 84,  align = "CENTER", kind = "action", sortable = false, hint = "Left-click: Check -> Buy (PlaceBid). Right-click: Cancel." },
+	{ key = "yieldSummary",  label = "Expected Mat",  width = 104, minWidth = 74, align = "LEFT",   hint = "Primary expected Disenchant material and drop rate." },
+	{ key = "source",        label = "Source",        width = 62,  minWidth = 50, align = "CENTER", hint = "Where the deal was detected on the Auction House." },
+	{ key = "status",        label = "Status",        width = 68,  minWidth = 56, align = "CENTER", hint = "Live verification and purchase state." },
+	{ key = "actionState",   label = "Action",        width = 84,  minWidth = 72, align = "CENTER", kind = "action", sortable = false, hint = "Left-click: Check -> Buy (PlaceBid). Right-click: Cancel." },
 }
 
 local function buildDEView(parent)
@@ -3863,6 +4033,20 @@ local function buildDEView(parent)
 		weight = "semibold",
 	})
 	snapBtn:SetPoint("LEFT", topCard, "LEFT", 12, 0)
+	if snapBtn.HookScript then
+		snapBtn:HookScript("OnEnter", function(self)
+			if not _G.GameTooltip then return end
+			_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			_G.GameTooltip:ClearLines()
+			_G.GameTooltip:AddLine("Scan Snapshot", 1, 1, 1)
+			_G.GameTooltip:AddLine("Instant disenchant preview from the cached snapshot using current AS +20% and 5% AH Cut settings.", 0.85, 0.85, 0.90, true)
+			UI._liftTooltip()
+			_G.GameTooltip:Show()
+		end)
+		snapBtn:HookScript("OnLeave", function()
+			if _G.GameTooltip then _G.GameTooltip:Hide() end
+		end)
+	end
 
 	local browseBtn = createButton(topCard, "Scan All Equipment", 138, 26, {
 		variant = "secondary",
@@ -3878,6 +4062,7 @@ local function buildDEView(parent)
 			_G.GameTooltip:ClearLines()
 			_G.GameTooltip:AddLine("Scan All Equipment", 1, 1, 1)
 			_G.GameTooltip:AddLine("Runs a server-filtered AH scan of Weapons & Armor (Green, Blue, Epic) using an ultra-light 2-stage EV pre-filter.", 0.85, 0.85, 0.90, true)
+			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end)
 		browseBtn:HookScript("OnLeave", function()
@@ -3892,6 +4077,20 @@ local function buildDEView(parent)
 		fontSize = 11,
 	})
 	clearBtn:SetPoint("LEFT", browseBtn, "RIGHT", 6, 0)
+	if clearBtn.HookScript then
+		clearBtn:HookScript("OnEnter", function(self)
+			if not _G.GameTooltip then return end
+			_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			_G.GameTooltip:ClearLines()
+			_G.GameTooltip:AddLine("Clear Disenchant Snipes", 1, 1, 1)
+			_G.GameTooltip:AddLine("Clears the current list of disenchant snipe results.", 0.85, 0.85, 0.90, true)
+			UI._liftTooltip()
+			_G.GameTooltip:Show()
+		end)
+		clearBtn:HookScript("OnLeave", function()
+			if _G.GameTooltip then _G.GameTooltip:Hide() end
+		end)
+	end
 
 	local function syncDESnapshotLayout()
 		local showSnap = hasSnapshotMode()
@@ -3910,7 +4109,7 @@ local function buildDEView(parent)
 	end
 	syncDESnapshotLayout()
 
-	local kpiPill = createBadgePill(topCard, "Est. DE Profit: 0c", "positive", { height = 22, fontSize = 11, weight = "semibold" })
+	local kpiPill = createBadgePill(topCard, format("Est. DE Profit: %s", formatMoney(0, nil, "disenchant")), "positive", { height = 22, fontSize = 11, weight = "semibold" })
 	kpiPill.frame:SetPoint("RIGHT", topCard, "RIGHT", -12, 0)
 
 	local statusFs = topCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -3992,9 +4191,8 @@ local function buildDEView(parent)
 	applyFont(qualLbl, 11, "regular")
 	qualLbl:SetText("Quality")
 	registerThemedFs(qualLbl, "textSecondary")
-	filters.qualLabel = qualLbl
 
-	local qualBtn = createButton(filterCard, DE_QUALITY_LABELS.all, 90, 22, {
+	local qualBtn = createButton(filterCard, DE_QUALITY_LABELS.all, 102, 22, {
 		variant = "secondary",
 		pill = false,
 		border = true,
@@ -4007,6 +4205,21 @@ local function buildDEView(parent)
 		updateConfig("deQualityFilter", nextDEQuality(cur))
 		refreshAfterFilter()
 	end)
+	if qualBtn.HookScript then
+		qualBtn:HookScript("OnEnter", function(self)
+			if not _G.GameTooltip then return end
+			local cur = normalizeDEQuality(getConfig().deQualityFilter)
+			_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			_G.GameTooltip:ClearLines()
+			_G.GameTooltip:AddLine("Equipment Quality Filter: " .. (DE_QUALITY_LABELS[cur] or DE_QUALITY_LABELS.all), 1, 1, 1)
+			_G.GameTooltip:AddLine("Click to cycle: All (Green+) -> Green Only -> Blue Only -> Epic Only.", 0.85, 0.85, 0.90, true)
+			UI._liftTooltip()
+			_G.GameTooltip:Show()
+		end)
+		qualBtn:HookScript("OnLeave", function()
+			if _G.GameTooltip then _G.GameTooltip:Hide() end
+		end)
+	end
 	filters.qualBtn = qualBtn
 
 	filters.autoBrowse = createToggleField(filterCard, "Auto-browse", "Automatically capture disenchant snipes during every MarketScan AH browse.", function(on)
@@ -4091,6 +4304,7 @@ local function buildDEView(parent)
 				_G.GameTooltip:AddLine("Click Check to verify live buyout and exact itemLink DE value before buying.", 0.85, 0.85, 0.90, true)
 			end
 			_G.GameTooltip:AddLine("Right-click: Cancel pending check.", 0.70, 0.70, 0.76, true)
+			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end,
 		onRowTooltip = function(owner, deal)
@@ -4188,8 +4402,23 @@ local function buildDEView(parent)
 				for idx = 1, shownOut do
 					local o = bd.outcomes[idx]
 					if type(o) == "table" then
+						local eligible
+						if o.asEligible ~= nil then
+							eligible = (o.asEligible == true)
+						else
+							eligible = (o.minAmount == nil and o.maxAmount == nil) or ((o.maxAmount or 0) > (o.minAmount or 0))
+						end
+						local rowMult = eligible and asMult or 1
+						local dispAmt = o.amountOfMats
+						if useAS then
+							if o.asAmountOfMats ~= nil then
+								dispAmt = o.asAmountOfMats
+							elseif eligible and o.amountOfMats ~= nil then
+								dispAmt = o.amountOfMats * asMult
+							end
+						end
 						local pctTxt = (ns.FormatDEChancePct and ns.FormatDEChancePct(o.matRate)) or format("%.0f", (o.matRate or 0) * 100)
-						local amtTxt = (ns.FormatDEAmount and ns.FormatDEAmount(o.amountOfMats)) or format("%.2f", o.amountOfMats or 0)
+						local amtTxt = (ns.FormatDEAmount and ns.FormatDEAmount(dispAmt)) or format("%.2f", dispAmt or 0)
 						local baseEv
 						if applyAHCut then
 							baseEv = o.evNetRounded or (o.evNet and floor(o.evNet + 0.5)) or (o.evGross and floor(o.evGross * 0.95 + 0.5)) or 0
@@ -4200,10 +4429,6 @@ local function buildDEView(parent)
 								or 0
 						end
 						local dispEv
-						local eligible = (o.asEligible ~= nil) and (o.asEligible == true)
-							or (o.minAmount == nil and o.maxAmount == nil)
-							or ((o.maxAmount or 0) > (o.minAmount or 0))
-						local rowMult = eligible and asMult or 1
 						if applyAHCut then
 							dispEv = useAS and (o.evAsNetRounded or floor(baseEv * rowMult + 0.5)) or baseEv
 						else
@@ -4221,6 +4446,7 @@ local function buildDEView(parent)
 				end
 			end
 			_G.GameTooltip:AddDoubleLine("Source:", safeStr(deal.source, "Snapshot"), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
+			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end,
 		bindRow = function(row, deal, pal, ps, cfg)
@@ -4762,6 +4988,13 @@ local function hookThemeEvents()
 	if type(T.OnModeChanged) == "function" then T.OnModeChanged(onThemeChange) end
 	if type(T.OnSkinChanged) == "function" then T.OnSkinChanged(onThemeChange) end
 	if type(T.OnTableStyleChanged) == "function" then T.OnTableStyleChanged(onThemeChange) end
+	if type(T.OnCurrencyChanged) == "function" then
+		T.OnCurrencyChanged(function()
+			if state.built then
+				UI.Invalidate("currency")
+			end
+		end)
+	end
 end
 
 local function ensureBuilt()

@@ -149,7 +149,6 @@ do
 			ht:SetColorTexture(1, 1, 1, 1)
 			if ht.SetAlpha then ht:SetAlpha(0) end
 			ht:Hide()
-			btn._mmMicroHoverTex = ht
 			hoverTex = ht
 		end
 		local hoverMax = opts.hoverAlpha or 0.08
@@ -607,6 +606,9 @@ local function isDisenchantBusy(cur)
 			return true, "WAITING...", "Disenchanted - waiting for bag update..."
 		end
 		state.pendingRemovedKey = nil
+		state.pendingRemovedBag = nil
+		state.pendingRemovedSlot = nil
+		state.pendingRemovedItemID = nil
 	end
 	return false, nil, nil
 end
@@ -774,32 +776,56 @@ local function ensureBuilt()
 	bar:SetHeight(32)
 	f.filterBar = bar
 
+	local function addBtnTip(btn, title, bodyText)
+		if not (btn and btn.HookScript) then return end
+		btn:HookScript("OnEnter", function(self)
+			if not (_G.GameTooltip and _G.GameTooltip.SetOwner) then return end
+			_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			_G.GameTooltip:ClearLines()
+			_G.GameTooltip:AddLine(title, 1, 1, 1)
+			if bodyText and bodyText ~= "" then
+				_G.GameTooltip:AddLine(bodyText, 0.85, 0.85, 0.90, true)
+			end
+			if T and T.LiftTooltip then T.LiftTooltip(_G.GameTooltip) end
+			_G.GameTooltip:Show()
+		end)
+		btn:HookScript("OnLeave", function()
+			if _G.GameTooltip_Hide then _G.GameTooltip_Hide()
+			elseif _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+		end)
+	end
+
 	local btnAll = T.CreatePlateButton(bar, "All", 46, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	btnAll:SetPoint("LEFT", bar, "LEFT", 0, 0)
 	btnAll:SetScript("OnClick", function() DisenchantHelper.SelectAll() end)
 	state._micro.attachButton(btnAll, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
+	addBtnTip(btnAll, "Select All", "Queue all disenchantable items found in your bags.")
 
 	local btnGreen = T.CreatePlateButton(bar, "Green", 58, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	btnGreen:SetPoint("LEFT", btnAll, "RIGHT", 6, 0)
 	btnGreen:SetScript("OnClick", function() DisenchantHelper.SelectByQuality(2) end)
 	state._micro.attachButton(btnGreen, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
+	addBtnTip(btnGreen, "Select Uncommon (Green)", "Queue only Uncommon (green) gear in your bags.")
 
 	local btnBlue = T.CreatePlateButton(bar, "Blue", 50, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	btnBlue:SetPoint("LEFT", btnGreen, "RIGHT", 6, 0)
 	btnBlue:SetScript("OnClick", function() DisenchantHelper.SelectByQuality(3) end)
 	state._micro.attachButton(btnBlue, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
+	addBtnTip(btnBlue, "Select Rare (Blue)", "Queue only Rare (blue) gear in your bags.")
 
 	local btnNone = T.CreatePlateButton(bar, "None", 52, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	btnNone:SetPoint("LEFT", btnBlue, "RIGHT", 6, 0)
 	btnNone:SetScript("OnClick", function() DisenchantHelper.SelectNone() end)
 	state._micro.attachButton(btnNone, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
+	addBtnTip(btnNone, "Clear Selection", "Uncheck all queued items.")
 
-	local btnAS = T.CreatePlateButton(bar, "AS +20%", 76, 24, { variant = "secondary", pill = true, fontSize = 11 })
+	local btnAS = T.CreatePlateButton(bar, "AS +20%", 98, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	btnAS:SetPoint("LEFT", btnNone, "RIGHT", 6, 0)
 	btnAS:SetScript("OnClick", function()
 		DisenchantHelper.SetArcaneSalvager(not state.arcaneSalvager)
 	end)
 	state._micro.attachButton(btnAS, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
+	addBtnTip(btnAS, "Arcane Salvager (+20%)", "Toggle WoW Forever's Arcane Salvager bonus (+20% expected extra mats on variable-range disenchant rolls, not fixed 1x drops).")
 	f.asBtn = btnAS
 
 	local btnRefresh = T.CreatePlateButton(bar, "Scan", 54, 24, { variant = "secondary", pill = true, fontSize = 11 })
@@ -808,6 +834,7 @@ local function ensureBuilt()
 		DisenchantHelper.ScanBags()
 	end)
 	state._micro.attachButton(btnRefresh, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
+	addBtnTip(btnRefresh, "Rescan Bags", "Rescan your bags for disenchantable items and refresh expected material values.")
 
 	-- Summary strip
 	local summaryFs = body:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -832,6 +859,7 @@ local function ensureBuilt()
 		DisenchantHelper.SkipCurrent()
 	end)
 	state._micro.attachButton(skipBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
+	addBtnTip(skipBtn, "Skip Current Item", "Uncheck the active target and advance to the next selected item without disenchanting it.")
 	f.skipBtn = skipBtn
 
 	local deBtn = CreateFrame("Button", "MerchantMasterDEActionBtn", footer, "SecureActionButtonTemplate")
@@ -1158,6 +1186,9 @@ local function ensureBuilt()
 			if not hasSecret(arg1, spellID) and arg1 == "player" and spellID == DISENCHANT_SPELL_ID then
 				local cur = state.activeIndex and state.items[state.activeIndex] or nil
 				state.pendingRemovedKey = cur and cur.key or nil
+				state.pendingRemovedBag = cur and cur.bag or nil
+				state.pendingRemovedSlot = cur and cur.slot or nil
+				state.pendingRemovedItemID = cur and cur.itemID or nil
 				state.pendingRemovedAt = (_G.GetTime and _G.GetTime()) or 0
 				state.castingNotice = "Disenchanted - waiting for bag update..."
 				DisenchantHelper.ScanBags()
@@ -1170,10 +1201,24 @@ local function ensureBuilt()
 		end
 		if event == "LOOT_CLOSED" then
 			if state.pendingRemovedKey then
-				state.pendingRemovedKey = nil
-				state.pendingRemovedAt = 0
-				state.castingNotice = nil
-				DisenchantHelper.ScanBags()
+				local stillPresent = false
+				if state.pendingRemovedBag ~= nil and state.pendingRemovedSlot ~= nil and state.pendingRemovedItemID ~= nil then
+					local liveID = getBagSlotInfo(state.pendingRemovedBag, state.pendingRemovedSlot)
+					if liveID == state.pendingRemovedItemID then
+						stillPresent = true
+					end
+				end
+				if not stillPresent then
+					state.pendingRemovedKey = nil
+					state.pendingRemovedBag = nil
+					state.pendingRemovedSlot = nil
+					state.pendingRemovedItemID = nil
+					state.pendingRemovedAt = 0
+					state.castingNotice = nil
+					DisenchantHelper.ScanBags()
+				elseif updateUI then
+					updateUI()
+				end
 			elseif updateUI then
 				updateUI()
 			end
@@ -1188,6 +1233,9 @@ local function ensureBuilt()
 		end
 		if event == "BAG_UPDATE_DELAYED" or event == "PLAYER_REGEN_ENABLED" then
 			state.pendingRemovedKey = nil
+			state.pendingRemovedBag = nil
+			state.pendingRemovedSlot = nil
+			state.pendingRemovedItemID = nil
 			state.pendingRemovedAt = 0
 			state.castingNotice = nil
 			syncButtonClickEdge(f.deBtn)
@@ -1197,6 +1245,9 @@ local function ensureBuilt()
 
 	f:SetScript("OnShow", function()
 		state.pendingRemovedKey = nil
+		state.pendingRemovedBag = nil
+		state.pendingRemovedSlot = nil
+		state.pendingRemovedItemID = nil
 		state.pendingRemovedAt = 0
 		state.castingNotice = nil
 		syncButtonClickEdge(f.deBtn)
@@ -1212,6 +1263,13 @@ local function ensureBuilt()
 	T.RegisterWidget(f, function()
 		if updateUI then updateUI() end
 	end)
+	if type(T.OnCurrencyChanged) == "function" then
+		T.OnCurrencyChanged(function()
+			if state.frame and state.frame:IsShown() and updateUI then
+				updateUI()
+			end
+		end)
+	end
 
 	return f
 end
@@ -1229,9 +1287,31 @@ updateUI = function()
 	if f.asBtn then
 		if f.asBtn.SetVariant then f.asBtn:SetVariant(state.arcaneSalvager and "primary" or "secondary") end
 		if f.asBtn.SetActive then f.asBtn:SetActive(state.arcaneSalvager) end
-		local fs = f.asBtn.GetFontString and f.asBtn:GetFontString()
-		if fs and fs.SetText then
-			fs:SetText(state.arcaneSalvager and "AS +20%: ON" or "AS +20%")
+		local asLabel = state.arcaneSalvager and "AS +20%: ON" or "AS +20%"
+		if f.asBtn.SetText then
+			f.asBtn:SetText(asLabel)
+		else
+			local fs = f.asBtn.GetFontString and f.asBtn:GetFontString()
+			if fs and fs.SetText then fs:SetText(asLabel) end
+		end
+	end
+
+	local T = ns.Theme
+	local curRev = (T and T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
+	if state._lastEvCurRev ~= curRev then
+		state._lastEvCurRev = curRev
+		local evW = 92
+		if T and type(T.GetCurrencyColumnWidth) == "function" then
+			evW = math.max(92, math.min(136, T.GetCurrencyColumnWidth("disenchant", false)))
+		end
+		if state._lastEvColW ~= evW then
+			state._lastEvColW = evW
+			for i = 1, #state.rows do
+				local row = state.rows[i]
+				if row and row.evFs and row.evFs.SetWidth then
+					row.evFs:SetWidth(evW)
+				end
+			end
 		end
 	end
 
@@ -2165,6 +2245,20 @@ do
 		return false
 	end
 
+	local function isTradeWindowOpen()
+		return isFrameVisible(_G.TradeFrame)
+	end
+
+	local function hasSecretDialogWhich(p)
+		if hasSecret(p) or type(p) ~= "table" then return true end
+		if hasSecret(p.which) then return true end
+		if type(p.GetWhich) == "function" then
+			local ok, w = pcall(p.GetWhich, p)
+			if (not ok) or hasSecret(w) then return true end
+		end
+		return false
+	end
+
 	local function getDialogWhich(p)
 		if hasSecret(p) or type(p) ~= "table" then return nil end
 		if not hasSecret(p.which) and type(p.which) == "string" and p.which ~= "" then
@@ -2182,7 +2276,7 @@ do
 	local function isForbiddenWhich(w)
 		if type(w) ~= "string" or w == "" then return false end
 		if FORBIDDEN_ENCHANT_WHICHS[w] then return true end
-		if w:find("BIND", 1, true) or w:find("TRADE_REPLACE", 1, true) or w:find("DELETE", 1, true) then
+		if w:find("BIND", 1, true) or w:find("TRADE_", 1, true) or w:find("DELETE", 1, true) then
 			return true
 		end
 		return false
@@ -2244,7 +2338,13 @@ do
 	end
 
 	local function isReplaceEnchantPopup(p)
+		if isTradeWindowOpen() then
+			return false
+		end
 		if hasSecret(p) or type(p) ~= "table" or not isFrameVisible(p) then
+			return false
+		end
+		if hasSecretDialogWhich(p) then
 			return false
 		end
 		local w = getDialogWhich(p)
@@ -2295,7 +2395,7 @@ do
 			or w == "TRADE_POTENTIAL_BIND_ENCHANT"
 			or w == "CONFIRM_BINDER"
 			or w:find("BIND", 1, true) ~= nil
-			or w:find("TRADE_REPLACE", 1, true) ~= nil
+			or w:find("TRADE_", 1, true) ~= nil
 	end
 
 	local function findForbiddenEnchantPopup()
@@ -2386,6 +2486,9 @@ do
 	end
 
 	local function acceptReplaceEnchantPopup()
+		if isTradeWindowOpen() or findForbiddenEnchantPopup() ~= nil then
+			return false
+		end
 		local popup = findReplaceEnchantPopup()
 		if not popup then return false end
 		local which = getDialogWhich(popup)
@@ -2473,14 +2576,18 @@ do
 		if not btn then return end
 		local p = pal()
 		local inCombat = isInCombat()
-		local hasPopup = (findReplaceEnchantPopup() ~= nil)
+		local tradeOpen = isTradeWindowOpen()
+		local forbidden = (findForbiddenEnchantPopup() ~= nil)
+		local hasPopup = (not tradeOpen) and (not forbidden) and (findReplaceEnchantPopup() ~= nil)
 		local casting = isPlayerCastingEnchant()
 		local createBtn = btn._targetCreateBtn
-		local ready = (not inCombat) and (hasPopup or ((not casting) and isCreateButtonReady(createBtn)))
+		local ready = (not inCombat) and (not tradeOpen) and (not forbidden) and (hasPopup or ((not casting) and isCreateButtonReady(createBtn)))
 
 		local text
 		if inCombat then
 			text = "In Combat"
+		elseif tradeOpen then
+			text = "Trade Open"
 		elseif hasPopup then
 			text = "Replace"
 		elseif casting then
@@ -2528,7 +2635,13 @@ do
 	end
 
 	local function tryArmedAutoAccept()
-		if isInCombat() or not isAutoAcceptArmed() then return false end
+		if isInCombat() or isTradeWindowOpen() or findForbiddenEnchantPopup() ~= nil then
+			state.enchantAutoAcceptUntil = 0
+			local b = state.activeEnchantHelperBtn
+			if b and isFrameVisible(b) then paintEnchantHelperButton(b) end
+			return false
+		end
+		if not isAutoAcceptArmed() then return false end
 		local btn = state.activeEnchantHelperBtn
 		if not (btn and isFrameVisible(btn)) then
 			state.enchantAutoAcceptUntil = 0
@@ -2548,6 +2661,16 @@ do
 			state.enchantAutoAcceptUntil = 0
 			if btn then paintEnchantHelperButton(btn) end
 			return false, "in_combat"
+		end
+		if isTradeWindowOpen() then
+			state.enchantAutoAcceptUntil = 0
+			if btn then paintEnchantHelperButton(btn) end
+			return false, "trade_open"
+		end
+		if findForbiddenEnchantPopup() ~= nil then
+			state.enchantAutoAcceptUntil = 0
+			if btn then paintEnchantHelperButton(btn) end
+			return false, "forbidden_popup"
 		end
 		if findReplaceEnchantPopup() ~= nil then
 			state.enchantAutoAcceptUntil = 0
@@ -2580,10 +2703,12 @@ do
 		end
 		state._enchantReplacedDuringClick = false
 		state.enchantAutoAcceptUntil = nowSec() + 2.0
+		state._enchantClickingCreate = true
 		local ok = (pcall(createBtn.Click, createBtn, "LeftButton") == true)
+		state._enchantClickingCreate = false
 		local replaced = (state._enchantReplacedDuringClick == true)
 		if ok then
-			if findForbiddenEnchantPopup() ~= nil then
+			if isTradeWindowOpen() or findForbiddenEnchantPopup() ~= nil then
 				state.enchantAutoAcceptUntil = 0
 			elseif (not replaced) and (state.enchantAutoAcceptUntil or 0) > 0 then
 				if acceptReplaceEnchantPopup() then
@@ -2675,6 +2800,11 @@ do
 	end
 
 	onReplaceEnchantPopupEvent = function()
+		if isTradeWindowOpen() or findForbiddenEnchantPopup() ~= nil then
+			state.enchantAutoAcceptUntil = 0
+			paintActiveEnchantHelperButton()
+			return
+		end
 		local btn = state.activeEnchantHelperBtn
 		if not (btn and isFrameVisible(btn)) then
 			state.enchantAutoAcceptUntil = 0
@@ -2820,6 +2950,10 @@ local function installBlizzardHooks()
 	hookFrameOnce(_G.TradeSkillFrame, onBlizzProfessionUpdate, onBlizzProfessionUpdate)
 	hookFrameOnce(_G.TradeSkillCreateButton, onBlizzProfessionUpdate, onBlizzProfessionUpdate)
 	hookFrameOnce(_G.TradeSkillCreateAllButton, onBlizzProfessionUpdate, onBlizzProfessionUpdate)
+	hookFrameOnce(_G.TradeFrame, function()
+		state.enchantAutoAcceptUntil = 0
+		paintActiveEnchantHelperButton()
+	end, paintActiveEnchantHelperButton)
 	hookFrameOnce(_G.ProfessionsFrame, onBlizzProfessionUpdate, onBlizzProfessionUpdate)
 	if _G.ProfessionsFrame then
 		hookBookPageOnce(_G.ProfessionsFrame.BookPage, onBlizzProfessionUpdate, onBlizzProfessionUpdate)
@@ -2879,12 +3013,19 @@ local function handleIntegrationEvent(_, event, arg1)
 	end
 	if UNIT_SPELLCAST_EVENTS[event] then
 		if hasSecret(arg1) or arg1 ~= "player" then return end
-		if event == "UNIT_SPELLCAST_START" then
+		if event == "UNIT_SPELLCAST_START" and not state._enchantClickingCreate then
 			state.enchantAutoAcceptUntil = 0
 		end
 		if state.activeEnchantHelperBtn and state.activeEnchantHelperBtn:IsShown() then
 			paintActiveEnchantHelperButton()
 		end
+		return
+	end
+	if event == "TRADE_SHOW" or event == "TRADE_CLOSED" then
+		if event == "TRADE_SHOW" then
+			state.enchantAutoAcceptUntil = 0
+		end
+		paintActiveEnchantHelperButton()
 		return
 	end
 	if event == "REPLACE_ENCHANT" or event == "REPLACE_TRADESKILL_ENCHANT" then
@@ -2907,6 +3048,14 @@ local function handleIntegrationEvent(_, event, arg1)
 			paintActiveEnchantHelperButton()
 		end
 		return
+	end
+	if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_LOGIN" or event == "SPELLS_CHANGED" or event == "SKILL_LINES_CHANGED" then
+		syncSettingsFromDB()
+		if state.frame and state.frame:IsShown() then
+			DisenchantHelper.ScanBags()
+		elseif state.frame and updateUI then
+			updateUI()
+		end
 	end
 	DisenchantHelper.RefreshProfessionButtons()
 end
@@ -2933,6 +3082,8 @@ do
 		"UPDATE_TRADESKILL_CAST_STOPPED",
 		"REPLACE_ENCHANT",
 		"REPLACE_TRADESKILL_ENCHANT",
+		"TRADE_SHOW",
+		"TRADE_CLOSED",
 		"UNIT_SPELLCAST_START",
 		"UNIT_SPELLCAST_STOP",
 		"UNIT_SPELLCAST_SUCCEEDED",

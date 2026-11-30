@@ -19,16 +19,7 @@ end
 do
 	local activeOwner = nil
 	local activeKind = nil
-	local activeSince = 0
 	local preemptBrowseFn = nil
-
-	local function channelNow()
-		if type(GetTime) == "function" then
-			local ok, t = pcall(GetTime)
-			if ok and safeNumber(t) then return t end
-		end
-		return 0
-	end
 
 	local AHChannel = {}
 
@@ -42,10 +33,6 @@ do
 
 	function AHChannel.GetKind()
 		return activeKind
-	end
-
-	function AHChannel.GetAcquiredAt()
-		return activeSince
 	end
 
 	function AHChannel.IsBusy(exceptOwner)
@@ -73,7 +60,6 @@ do
 			if activeOwner == "market_scan" and (preemptScan or owner ~= "market_scan") then
 				activeOwner = nil
 				activeKind = nil
-				activeSince = 0
 				if preemptBrowseFn then
 					pcall(preemptBrowseFn)
 				end
@@ -86,7 +72,6 @@ do
 
 		activeOwner = owner
 		activeKind = kind or activeKind or "default"
-		activeSince = channelNow()
 		return true, nil
 	end
 
@@ -94,7 +79,6 @@ do
 		if owner == nil or activeOwner == owner then
 			activeOwner = nil
 			activeKind = nil
-			activeSince = 0
 			return true
 		end
 		return false
@@ -103,7 +87,6 @@ do
 	function AHChannel.Reset()
 		activeOwner = nil
 		activeKind = nil
-		activeSince = 0
 	end
 
 	ns.AHChannel = AHChannel
@@ -186,7 +169,7 @@ local function decodeHistoryFresh(str)
 	local out = {}
 	for rec in string.gmatch(body, "([^;]+)") do
 		local ts, ps, qs = rec:match("^([^,]+),([^,]+),([^,]+)$")
-		local t, p, q = tonumber(ts), tonumber(ps), tonumber(qs)
+		local t, p, q = safeNumber(tonumber(ts)), safeNumber(tonumber(ps)), safeNumber(tonumber(qs))
 		if t and p and q then
 			out[#out + 1] = { t = t, p = p, q = q }
 		end
@@ -201,7 +184,7 @@ local function decodeSnapshotsFresh(str)
 	local out = {}
 	for rec in string.gmatch(body, "([^;]+)") do
 		local ts, ps, qs = rec:match("^([^,]+),([^,]+),([^,]+)$")
-		local t, p, q = tonumber(ts), tonumber(ps), tonumber(qs)
+		local t, p, q = safeNumber(tonumber(ts)), safeNumber(tonumber(ps)), safeNumber(tonumber(qs))
 		if t and p and q then
 			local n = #out
 			out[n + 1], out[n + 2], out[n + 3] = t, p, q
@@ -222,7 +205,7 @@ local function decodeDailyFresh(str)
 			local comma = string.find(rec, ",", pos, true)
 			local rawField = comma and rec:sub(pos, comma - 1) or rec:sub(pos)
 			if rawField ~= "" then
-				f[idx] = tonumber(rawField)
+				f[idx] = safeNumber(tonumber(rawField))
 			end
 			if not comma then break end
 			pos = comma + 1
@@ -3853,11 +3836,11 @@ do
 	end
 
 	local function isFrameShownSafe(frame)
-		if not frame or type(frame) ~= "table" then return false end
+		if not (readable(frame) and frame and type(frame) == "table") then return false end
 		local fn = frame.IsShown
 		if type(fn) ~= "function" then return false end
 		local ok, shown = pcall(fn, frame)
-		return (ok and readable(shown) and shown) and true or false
+		return (ok and readable(shown) and shown == true) and true or false
 	end
 
 	local function readLiveVendorName()
@@ -4154,6 +4137,8 @@ do
 		end
 		return true
 	end
+
+	local selectNextPendingSellInternal
 
 	local function selectNextPendingCraftInternal(fromIndex, preferProfKey)
 		local crSt = orderFlow.stages.craft
@@ -6996,12 +6981,6 @@ do
 		notifyOrderFlow()
 	end
 
-	function OrderFlow.SelectNextPendingVendor()
-		local nextIdx = selectNextPendingVendorInternal((orderFlow.stages.vendor.activeIndex or 1) + 1, orderFlow.env.atVendor)
-		notifyOrderFlow()
-		return nextIdx
-	end
-
 	-----------------------------------------------------------------------------------------------
 	-- 4.4 Stage 3 (Collect Owned: Bags / Bank / Mail / Alts) API
 	-----------------------------------------------------------------------------------------------
@@ -8768,22 +8747,9 @@ do
 		notifyOrderFlow()
 	end
 
-	function OrderFlow.SelectNextPendingCollect()
-		local pref = (orderFlow.env.atBank and not orderFlow.env.atMail) and "bank" or "mail"
-		local nextIdx = selectNextPendingCollectInternal((orderFlow.stages.collect.activeIndex or 1) + 1, pref)
-		notifyOrderFlow()
-		return nextIdx
-	end
-
 	-----------------------------------------------------------------------------------------------
 	-- 4.5 Stage 4 (Crafting Task List) API
 	-----------------------------------------------------------------------------------------------
-	local function isFrameShownSafe(frame)
-		if not (readable(frame) and frame and type(frame.IsShown) == "function") then return false end
-		local ok, shown = pcall(frame.IsShown, frame)
-		return ok and readable(shown) and shown == true
-	end
-
 	function OrderFlow.GetOpenProfession()
 		if ns.IsForeignTradeSkill and ns.IsForeignTradeSkill() then
 			return nil, nil
@@ -9875,7 +9841,7 @@ do
 					end
 				end
 				sl.pendingVendorSell = nil
-				if vendDoneAny then
+				if vendDoneAny and selectNextPendingSellInternal then
 					selectNextPendingSellInternal(1, "vendor")
 				end
 			end
@@ -9945,18 +9911,6 @@ do
 			OrderFlow.SelectCraftRecipe(index, false)
 		end
 		notifyOrderFlow()
-	end
-
-	function OrderFlow.SelectNextPendingCraft()
-		local nextIdx = selectNextPendingCraftInternal((orderFlow.stages.craft.activeIndex or 1) + 1, orderFlow.env.openProfKey)
-		if nextIdx then
-			local task = orderFlow.stages.craft.tasks[nextIdx]
-			if task and orderFlow.env.openProfKey and task.profKey == orderFlow.env.openProfKey then
-				OrderFlow.SelectCraftRecipe(nextIdx, false)
-			end
-		end
-		notifyOrderFlow()
-		return nextIdx
 	end
 
 	-----------------------------------------------------------------------------------------------
@@ -10052,7 +10006,6 @@ do
 		if (oSuf ~= 0 or tSuf ~= 0) and oSuf ~= tSuf then return false end
 		return true
 	end
-	OrderFlow.DoesSellItemMatchFromKey = doesSellItemMatchFromKey
 
 	local function sellPriceSortSpec(isCommodity)
 		local enum = _G.Enum and _G.Enum.AuctionHouseSortOrder
@@ -10449,7 +10402,7 @@ do
 		return applySellUndercut(basePrice, mode, pct)
 	end
 
-	local function selectNextPendingSellInternal(fromIndex, channelFilter)
+	selectNextPendingSellInternal = function(fromIndex, channelFilter)
 		local sl = orderFlow.stages.sell
 		local n = #(sl.items or {})
 		if n == 0 then sl.activeIndex = 1; return nil end
@@ -10703,21 +10656,6 @@ do
 		return OrderFlow.NormalizeSellPrice(dep), false
 	end
 
-	function OrderFlow.ComputeSellTotalPrice(item, qtyOverride, buyoutOverride, bidOverride)
-		if not tableValue(item) then return 0 end
-		local qty = safeNumber(qtyOverride)
-		if qty == nil then
-			qty = OrderFlow.GetSellPostQty(item)
-		end
-		qty = math.max(0, math.floor(qty or 0))
-		if qty <= 0 then return 0 end
-		local buyout, _, bid = OrderFlow.ComputeSellUnitPrice(item)
-		if buyoutOverride ~= nil then buyout = math.max(0, math.floor(safeNumber(buyoutOverride) or 0)) end
-		if bidOverride ~= nil then bid = math.max(0, math.floor(safeNumber(bidOverride) or 0)) end
-		local eff = (buyout > 0) and buyout or bid
-		return qty * eff
-	end
-
 	-- Exact Auctionator PriceWarningThreshold.lua formula
 	function OrderFlow.ComputeCommodityPriceWarningThreshold(unitPrice)
 		local u = safeNumber(unitPrice) or 0
@@ -10906,19 +10844,6 @@ do
 		return it.channel
 	end
 
-	function OrderFlow.SetAllSellChannel(channel)
-		local sl = orderFlow.stages.sell
-		local ch = (channel == "vendor") and "vendor" or "ah"
-		sl.warningConfirm = nil
-		for _, it in ipairs(sl.items or {}) do
-			if it.status ~= "done" and it.status ~= "skipped" then
-				it.channel = ch
-			end
-		end
-		notifyOrderFlow()
-		return true
-	end
-
 	function OrderFlow.SkipSellItem(index)
 		local sl = orderFlow.stages.sell
 		local idx = index or sl.activeIndex
@@ -10937,25 +10862,6 @@ do
 		sl.warningConfirm = nil
 		OrderFlow.SelectSellItem(nextIdx)
 		return true, nextIdx
-	end
-
-	function OrderFlow.MarkSellDone(index)
-		local sl = orderFlow.stages.sell
-		local idx = index or sl.activeIndex
-		local it = sl.items[idx]
-		if not it then return false end
-		sl.warningConfirm = nil
-		it.soldQty = it.totalQty or it.needed or 1
-		it.remaining = 0
-		it.postQty = 0
-		it.status = "done"
-		local nextIdx = selectNextPendingSellInternal(idx + 1, nil)
-		if nextIdx and atAH() and sl.items[nextIdx] and sl.items[nextIdx].channel == "ah" then
-			sl.items[nextIdx].bidPrice = 0
-			OrderFlow.ScanSellItemMarket(nextIdx, "select")
-		end
-		notifyOrderFlow()
-		return true
 	end
 
 	local SELL_CATEGORY_META = {
@@ -11700,7 +11606,7 @@ do
 					local up = safeNumber(info.unitPrice)
 					local qty = math.max(1, math.floor(safeNumber(info.quantity) or 1))
 					local ownQty = math.max(0, math.floor(safeNumber(info.numOwnerItems) or 0))
-					local owners = type(info.owners) == "table" and info.owners or {}
+					local owners = tableValue(info.owners) or {}
 					local totalOwners = math.max(#owners, math.floor(safeNumber(info.totalNumberOfOwners) or #owners))
 					local isOwnRow = (readable(info.containsOwnerItem) and info.containsOwnerItem == true) or (ownQty > 0)
 					if up and up > 0 then
@@ -11736,7 +11642,7 @@ do
 				chosenPrice = r1.price
 				sellBuyoutMin = r1.price
 				-- Auctionator SaleItem.lua:524 self-match check
-				if r1.containsOwnerItem and ((type(r1.owners) == "table" and r1.owners[1] == "player")
+				if r1.containsOwnerItem and ((tableValue(r1.owners) and readable(r1.owners[1]) and r1.owners[1] == "player")
 					or ((r1.numOwnerItems or 0) >= (r1.quantity or 1))) then
 					chosenIsOwn = true
 				else
@@ -11771,7 +11677,7 @@ do
 						local bid = safeNumber(info.bidAmount) or safeNumber(info.minBid)
 						local qty = math.max(1, math.floor(safeNumber(info.quantity) or 1))
 						local isOwn = (readable(info.containsOwnerItem) and info.containsOwnerItem == true)
-						local owners = type(info.owners) == "table" and info.owners or {}
+						local owners = tableValue(info.owners) or {}
 						local totalOwners = math.max(#owners, math.floor(safeNumber(info.totalNumberOfOwners) or #owners))
 						local rowLvl = math.floor((tableValue(info.itemKey) and safeNumber(info.itemKey.itemLevel)) or safeNumber(info.itemLevel) or 0)
 						local boInt = (bo and bo > 0) and math.floor(bo) or nil
@@ -12077,8 +11983,9 @@ do
 				or string.format("Posting %dx %s @ %s...", qty, tostring(it.name), ns.FormatMoneyCompact(effectiveUnit)),
 			"info"
 		)
+		local postState = sl.pendingPost and sl.pendingPost.state
 		notifyOrderFlow()
-		return true, sl.pendingPost.state
+		return true, (sl.pendingPost and sl.pendingPost.state) or postState
 	end
 
 	function OrderFlow.ConfirmLowPriceSellPost()
@@ -12850,16 +12757,6 @@ do
 		return true
 	end
 
-	function CartBuyer.GetRemainingTerms()
-		local out = {}
-		for _, it in ipairs(orderFlow.stages.ah.items or {}) do
-			if it.remaining and it.remaining > 0 then
-				out[#out + 1] = { searchString = it.name, isExact = true, quantity = it.remaining, itemID = it.itemID }
-			end
-		end
-		return out
-	end
-
 	-- Synchronous hardware-click direct buy (Click 1 for commodity, 1-click for item buyout)
 	function CartBuyer.StartDirectBuy(index)
 		local ah = orderFlow.stages.ah
@@ -13598,7 +13495,7 @@ do
 				local id = safeNumber(arg1)
 				local cur = ah.items[ah.activeIndex]
 				if cur and cur.itemID and (id == cur.itemID or id == nil) and cur.remaining > 0 then
-					local count = C_AuctionHouse.GetNumCommoditySearchResults(cur.itemID) or 0
+					local count = safeNumber(C_AuctionHouse.GetNumCommoditySearchResults(cur.itemID)) or 0
 					local qtyLeft, total, filled = cur.remaining, 0, 0
 					local mktFirstUnit, mktTotalQty = nil, 0
 					for i = 1, count do
@@ -13695,7 +13592,7 @@ do
 				local key = tableValue(arg1)
 				local cur = ah.items[ah.activeIndex]
 				if cur and key and safeNumber(key.itemID) == cur.itemID and cur.remaining > 0 then
-					local count = C_AuctionHouse.GetNumItemSearchResults(key) or 0
+					local count = safeNumber(C_AuctionHouse.GetNumItemSearchResults(key)) or 0
 					local bestUnit, bestBuyout, bestQty, bestAuctionID = nil, nil, nil, nil
 					local mktMinUnit, mktTotalQty = nil, 0
 					for i = 1, count do
@@ -13708,8 +13605,12 @@ do
 								mktTotalQty = mktTotalQty + qtyAll
 								mktMinUnit = mktMinUnit and math.min(mktMinUnit, uAll) or uAll
 							end
-							if not info.containsOwnerItem and not info.containsAccountItem
-								and (safeNumber(info.numOwnerItems) or 0) <= 0 then
+							local isOwnAuction = (not readable(info.containsOwnerItem))
+								or (not readable(info.containsAccountItem))
+								or (info.containsOwnerItem == true)
+								or (info.containsAccountItem == true)
+								or ((safeNumber(info.numOwnerItems) or 0) > 0)
+							if not isOwnAuction then
 								local buyout = buyoutAll
 								if buyout and buyout > 0 then
 									local qty = qtyAll

@@ -317,12 +317,12 @@ local barSepPts = view.barSep._points or {}
 check(#barSepPts >= 2 and barSepPts[1][1] == "BOTTOMLEFT" and barSepPts[2][1] == "BOTTOMRIGHT",
 	"barSep spans BOTTOMLEFT to BOTTOMRIGHT of headerBar")
 
--- Verify 5 filter pills (22px)
+-- Verify 5 filter pills (24px per UIUX-03)
 check(type(view.filterOrder) == "table" and #view.filterOrder == 5,
 	"Header renders 5 filter pills, got " .. tostring(view.filterOrder and #view.filterOrder))
 for idx, key in ipairs({ "all", "recipes", "items", "profitable", "price_drop" }) do
 	local btn = view.filterBtns[key]
-	check(btn ~= nil and btn:GetHeight() == 22, "Filter pill '" .. key .. "' exists at 22px height")
+	check(btn ~= nil and btn:GetHeight() == 24, "Filter pill '" .. key .. "' exists at 24px height")
 	check(view.filterOrder[idx] == btn, "Filter pill order matches spec at index " .. idx)
 end
 
@@ -331,7 +331,7 @@ local rightBtns = {
 	{ btn = view.colSettingsBtn, w = 54, h = 26, name = "Cols" },
 	{ btn = view.shopButton,     w = 62, h = 26, name = "Shop" },
 	{ btn = view.resetButton,    w = 58, h = 26, name = "Reset" },
-	{ btn = view.filtersButton,  w = 66, h = 26, name = "Filters" },
+	{ btn = view.filtersButton,  w = 78, h = 26, name = "Filters" },
 }
 for _, spec in ipairs(rightBtns) do
 	check(spec.btn and spec.btn:GetWidth() == spec.w and spec.btn:GetHeight() == spec.h,

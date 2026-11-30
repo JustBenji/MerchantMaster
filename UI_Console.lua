@@ -1301,7 +1301,6 @@ local function buildDatabaseView(parent)
 	dv.fieldBody = fieldBody
 
 	function dv.renderRows()
-		local CE = getCE()
 		local pal = getPal()
 		local items = state.dbItems or {}
 		local maxOff = max(0, #items - DB_VISIBLE_ROWS)
@@ -1678,6 +1677,28 @@ local function buildPerfView(parent)
 	function pv.layout()
 		local w = (frame.GetWidth and frame:GetWidth()) or 1000
 		if w <= 0 then w = 1000 end
+		local stacked = w < 870
+		probeCheck:ClearAllPoints()
+		clearProbeBtn:ClearAllPoints()
+		reloadHintFs:ClearAllPoints()
+		metricsCard:ClearAllPoints()
+		if stacked then
+			probeCheck:SetPoint("TOPLEFT", ctrlCard, "TOPLEFT", 14, -80)
+			clearProbeBtn:SetPoint("TOPLEFT", ctrlCard, "TOPLEFT", 355, -79)
+			reloadHintFs:SetPoint("TOPLEFT", ctrlCard, "TOPLEFT", 14, -108)
+			reloadHintFs:SetPoint("TOPRIGHT", ctrlCard, "TOPRIGHT", -14, -108)
+			ctrlCard:SetHeight(136)
+			metricsCard:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -144)
+			metricsCard:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
+		else
+			probeCheck:SetPoint("TOPLEFT", ctrlCard, "TOPLEFT", 495, -54)
+			clearProbeBtn:SetPoint("TOPLEFT", ctrlCard, "TOPLEFT", 755, -53)
+			reloadHintFs:SetPoint("TOPLEFT", ctrlCard, "TOPLEFT", 14, -86)
+			reloadHintFs:SetPoint("TOPRIGHT", ctrlCard, "TOPRIGHT", -14, -86)
+			ctrlCard:SetHeight(114)
+			metricsCard:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -122)
+			metricsCard:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
+		end
 		metricsCard:SetWidth(max(340, floor((w - 10) * 0.44)))
 	end
 
@@ -4804,15 +4825,31 @@ local function buildAddonUIView(parent)
 
 		local isHovering = (state.uiPreview.skin ~= nil) or (state.uiPreview.mode ~= nil)
 			or (state.uiPreview.tableStyle ~= nil) or (state.uiPreview.priceMode ~= nil)
+		local isHoveringPrice = (state.uiPreview.priceMode ~= nil)
 		local pSkin = state.uiPreview.skin or curSkin
 		local pMode = state.uiPreview.mode or curMode
 		local pTbl = state.uiPreview.tableStyle or curTbl
 		local pPrice = state.uiPreview.priceMode or curPrice
 
 		local pPal = resolvePreviewPalette(pSkin, pMode)
+		local globalSt = (not isHoveringPrice) and T and type(T.GetCurrencySectionState) == "function"
+			and T.GetCurrencySectionState("global") or nil
+		local globalFmt = (globalSt and globalSt.style and globalSt.style.formatMode) or nil
+		local pPriceLabel = (not isHoveringPrice and globalFmt) or pPrice
+		local function fmtPreviewAmt(copper, signed)
+			if (not isHoveringPrice) and T and type(T.FormatCurrency) == "function" then
+				return T.FormatCurrency(copper, {
+					signed = signed,
+					section = "global",
+					paletteOverride = pPal,
+				})
+			end
+			return formatPreviewMoney(copper, signed, pPrice, pPal)
+		end
+
 		pHeaderFs:SetText(isHovering and "Live Preview (Hovering)" or "Live Preview (Active)")
 		pMetaFs:SetText(format("Skin: %s  |  Table: %s  |  Price: %s",
-			pSkin == "standard" and ("standard-" .. pMode) or pSkin, pTbl, pPrice))
+			pSkin == "standard" and ("standard-" .. pMode) or pSkin, pTbl, pPriceLabel))
 
 		miniWinBg:SetColorTexture(solidColor(pPal.winBg))
 		miniSideBg:SetColorTexture(solidColor(pPal.sidebarBg))
@@ -4831,7 +4868,7 @@ local function buildAddonUIView(parent)
 		uv.miniWallet.bg:SetColorTexture(solidColor(pPal.cardBg))
 		setFsColor(uv.miniWallet.lbl, pPal.textSecondary)
 		setFsColor(uv.miniWallet.val, pPal.text)
-		uv.miniWallet.val:SetText(formatPreviewMoney(12485670, false, pPrice, pPal))
+		uv.miniWallet.val:SetText(fmtPreviewAmt(12485670, false))
 
 		uv.miniToolbar.bg:SetColorTexture(solidColor(pPal.toolbarBg or pPal.cardBg))
 		uv.miniToolbar.pillBg:SetColorTexture(solidColor(pPal.accentBlue))
@@ -4842,12 +4879,12 @@ local function buildAddonUIView(parent)
 		uv.kpis[1].bg:SetColorTexture(solidColor(pPal.cardBg))
 		setFsColor(uv.kpis[1].titleFs, pPal.textSecondary)
 		setFsColor(uv.kpis[1].valFs, pPal.accentGreen or pPal.text)
-		uv.kpis[1].valFs:SetText(formatPreviewMoney(124580, true, pPrice, pPal))
+		uv.kpis[1].valFs:SetText(fmtPreviewAmt(124580, true))
 
 		uv.kpis[2].bg:SetColorTexture(solidColor(pPal.cardBg))
 		setFsColor(uv.kpis[2].titleFs, pPal.textSecondary)
 		setFsColor(uv.kpis[2].valFs, pPal.text)
-		uv.kpis[2].valFs:SetText(formatPreviewMoney(214850, false, pPrice, pPal))
+		uv.kpis[2].valFs:SetText(fmtPreviewAmt(214850, false))
 
 		-- Table container & style preview
 		if pTbl == "t5_well" then
@@ -4888,10 +4925,10 @@ local function buildAddonUIView(parent)
 			end
 			setFsColor(row.nameFs, pPal.text)
 			setFsColor(row.buyFs, pPal.textSecondary)
-			row.buyFs:SetText(formatPreviewMoney(row.sample.cost, false, pPrice, pPal))
+			row.buyFs:SetText(fmtPreviewAmt(row.sample.cost, false))
 			local isPos = row.sample.profit >= 0
 			setFsColor(row.profitFs, isPos and (pPal.accentGreen or pPal.text) or (pPal.accentRed or pPal.text))
-			row.profitFs:SetText(formatPreviewMoney(row.sample.profit, true, pPrice, pPal))
+			row.profitFs:SetText(fmtPreviewAmt(row.sample.profit, true))
 		end
 	end
 
@@ -4997,7 +5034,7 @@ local function buildCurrencyView(parent)
 
 	local function sectionStatusTag(secKey)
 		local T = getTheme()
-		if not T or type(T.GetCurrencySectionState) ~= "function" then return "Default", "textSecondary" end
+		if not T or type(T.GetCurrencySectionState) ~= "function" then return "Default", "hexSecondary" end
 		local st = T.GetCurrencySectionState(secKey)
 		if st.source == "custom" then
 			return "Custom", "hexGreen"
@@ -5097,6 +5134,9 @@ local function buildCurrencyView(parent)
 		lbl:SetPoint("LEFT", mBtn, "LEFT", 8, 0)
 		local tag = makeFs(mBtn, 10, "semibold", "textSecondary", "RIGHT")
 		tag:SetPoint("RIGHT", mBtn, "RIGHT", -8, 0)
+		lbl:SetPoint("RIGHT", tag, "LEFT", -6, 0)
+		if lbl.SetWordWrap then lbl:SetWordWrap(false) end
+		if tag.SetWordWrap then tag:SetWordWrap(false) end
 		mBtn:SetScript("OnClick", function(self)
 			sectionMenu:Hide()
 			if self.secKey then
@@ -5193,8 +5233,8 @@ local function buildCurrencyView(parent)
 			{ key = "mono", short = "Mono", label = "White / Black", hint = "" },
 		}
 		for i, cm in ipairs(cModes) do
-			local btn = createButton(leftCard, cm.label, 140, 24, { variant = "secondary", fontSize = 11 })
-			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 146, -192)
+			local btn = createButton(leftCard, cm.label, 136, 24, { variant = "secondary", fontSize = 11 })
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 143, -192)
 			attachTooltip(btn, cm.label, {
 				cm.hint or "",
 				"Hover to preview on the right without saving.",
@@ -5228,8 +5268,8 @@ local function buildCurrencyView(parent)
 			{ key = "icons", short = "Icons", label = "Coin Icons", hint = "" },
 		}
 		for i, us in ipairs(uStyles) do
-			local btn = createButton(leftCard, us.label, 214, 24, { variant = "secondary", fontSize = 11 })
-			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 222, -244)
+			local btn = createButton(leftCard, us.label, 207, 24, { variant = "secondary", fontSize = 11 })
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 215, -244)
 			attachTooltip(btn, us.label, {
 				us.hint or "",
 				"Hover to preview on the right without saving.",
@@ -5270,8 +5310,8 @@ local function buildCurrencyView(parent)
 		for i, fm in ipairs(fModes) do
 			local isRow1 = (i <= 4)
 			local idxInRow = isRow1 and (i - 1) or (i - 5)
-			local btnW = isRow1 and 104 or 140
-			local stepX = isRow1 and 110 or 146
+			local btnW = isRow1 and 101 or 136
+			local stepX = isRow1 and 107 or 143
 			local yOff = isRow1 and -296 or -324
 			local btn = createButton(leftCard, fm.label, btnW, 24, { variant = "secondary", fontSize = 11 })
 			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + idxInRow * stepX, yOff)
@@ -5354,7 +5394,7 @@ local function buildCurrencyView(parent)
 		if valid then
 			patternStatusFs:SetText(colorHex("hexGreen", appliedMsg or "Valid pattern", pal))
 		else
-			patternStatusFs:SetText(colorHex("hexRed", "Invalid: need 0g, 00s, or 00c", pal))
+			patternStatusFs:SetText(colorHex("hexDanger", "Invalid: need 0g, 00s, or 00c", pal))
 		end
 		return trimmed, valid
 	end
@@ -5450,14 +5490,18 @@ local function buildCurrencyView(parent)
 	rightCard:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
 	cv.rightCard = rightCard
 
-	local rTitle = makeFs(rightCard, 13, "semibold", "text")
-	rTitle:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -12)
-	rTitle:SetText("Live Preview & Active Overrides")
-
 	local rMetaFs = makeFs(rightCard, 10, "regular", "textSecondary", "RIGHT")
 	rMetaFs:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -14)
+	if rMetaFs.SetWordWrap then rMetaFs:SetWordWrap(false) end
 	rMetaFs:SetText("--")
 	cv.rMetaFs = rMetaFs
+
+	local rTitle = makeFs(rightCard, 13, "semibold", "text", "LEFT")
+	rTitle:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -12)
+	rTitle:SetPoint("RIGHT", rMetaFs, "LEFT", -8, 0)
+	if rTitle.SetWordWrap then rTitle:SetWordWrap(false) end
+	rTitle:SetText("Live Preview & Active Overrides")
+	cv.rTitle = rTitle
 
 	local previewBox = createSurfaceCard(rightCard, "glass_r8", "cardAltBg")
 	previewBox:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -38)
@@ -5511,18 +5555,77 @@ local function buildCurrencyView(parent)
 	ovEmptyFs:Hide()
 	cv.ovEmptyFs = ovEmptyFs
 
-	for idx = 1, 16 do
-		local oBtn = CreateFrame("Button", nil, rightCard)
+	local ovScroll = CreateFrame("ScrollFrame", nil, rightCard)
+	ovScroll:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -260)
+	ovScroll:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -20, 12)
+	cv.ovScroll = ovScroll
+
+	local ovChildParent = (ovScroll.SetScrollChild ~= nil) and ovScroll or rightCard
+	local ovChild = CreateFrame("Frame", nil, ovChildParent)
+	ovChild:SetPoint("TOPLEFT", ovChildParent, "TOPLEFT", 0, 0)
+	ovChild:SetSize(440, 20)
+	if ovScroll.SetScrollChild then
+		ovScroll:SetScrollChild(ovChild)
+	end
+	cv.ovChild = ovChild
+
+	local ovSb = CreateFrame("Slider", nil, rightCard)
+	ovSb:SetWidth(6)
+	ovSb:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -6, -260)
+	ovSb:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -6, 12)
+	if ovSb.SetOrientation then ovSb:SetOrientation("VERTICAL") end
+	if ovSb.SetMinMaxValues then ovSb:SetMinMaxValues(0, 0) end
+	if ovSb.SetValueStep then ovSb:SetValueStep(20) end
+	if ovSb.SetValue then ovSb:SetValue(0) end
+	local ovThumb = ovSb:CreateTexture(nil, "ARTWORK")
+	ovThumb:SetSize(4, 28)
+	ovThumb:SetColorTexture(1, 1, 1, 0.30)
+	if ovSb.SetThumbTexture then ovSb:SetThumbTexture(ovThumb) end
+	do
+		local T = getTheme()
+		if T and type(T.SlimScrollBar) == "function" then
+			T.SlimScrollBar(ovSb)
+		end
+	end
+	if ovSb.SetScript and ovScroll.SetVerticalScroll then
+		ovSb:SetScript("OnValueChanged", function(_, val)
+			if ovScroll.SetVerticalScroll then ovScroll:SetVerticalScroll(val or 0) end
+		end)
+	end
+	if ovScroll.EnableMouseWheel then ovScroll:EnableMouseWheel(true) end
+	if ovScroll.SetScript then
+		ovScroll:SetScript("OnMouseWheel", function(_, delta)
+			local cur = (ovSb.GetValue and ovSb:GetValue()) or 0
+			local maxS = ovScroll._maxScroll or 0
+			local nxt = max(0, min(maxS, cur - (delta or 0) * 40))
+			if ovSb.SetValue then ovSb:SetValue(nxt) end
+			if ovScroll.SetVerticalScroll then ovScroll:SetVerticalScroll(nxt) end
+		end)
+	end
+	ovSb:Hide()
+	cv.ovSb = ovSb
+
+	local maxOvRows = 28
+	do
+		local T = getTheme()
+		if T and type(T.CURRENCY_SECTIONS) == "table" and #T.CURRENCY_SECTIONS > maxOvRows then
+			maxOvRows = #T.CURRENCY_SECTIONS
+		end
+	end
+	for idx = 1, maxOvRows do
+		local oBtn = CreateFrame("Button", nil, ovChild)
 		oBtn:SetHeight(19)
-		oBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -(260 + (idx - 1) * 20))
-		oBtn:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -(260 + (idx - 1) * 20))
+		oBtn:SetPoint("TOPLEFT", ovChild, "TOPLEFT", 0, -((idx - 1) * 20))
+		oBtn:SetPoint("TOPRIGHT", ovChild, "TOPRIGHT", 0, -((idx - 1) * 20))
 		local obg = oBtn:CreateTexture(nil, "BACKGROUND", nil, 1)
 		obg:SetAllPoints(oBtn)
 		local nFs = makeFs(oBtn, 11, "regular", "text", "LEFT")
 		nFs:SetPoint("LEFT", oBtn, "LEFT", 8, 0)
+		if nFs.SetWordWrap then nFs:SetWordWrap(false) end
 		local sFs = makeFs(oBtn, 10, "regular", "textSecondary", "RIGHT")
 		sFs:SetPoint("RIGHT", oBtn, "RIGHT", -8, 0)
 		sFs:SetPoint("LEFT", nFs, "RIGHT", 8, 0)
+		if sFs.SetWordWrap then sFs:SetWordWrap(false) end
 		oBtn:SetScript("OnClick", function(self)
 			if self.secKey then
 				cv.selectSection(self.secKey)
@@ -5530,6 +5633,34 @@ local function buildCurrencyView(parent)
 		end)
 		oBtn:Hide()
 		cv.overrideRows[idx] = { frame = oBtn, bg = obg, labelFs = nFs, summaryFs = sFs, secKey = nil }
+	end
+
+	local function updateOvScroll(rowCount)
+		local nRows = tonumber(rowCount) or cv._ovCount or 0
+		cv._ovCount = nRows
+		local contentH = max(1, nRows * 20)
+		local viewW = (ovScroll.GetWidth and ovScroll:GetWidth()) or 0
+		if viewW <= 0 then
+			local rw = (rightCard.GetWidth and rightCard:GetWidth()) or 480
+			viewW = max(200, rw - 34)
+		end
+		ovChild:SetWidth(viewW)
+		ovChild:SetHeight(contentH)
+		local viewH = (ovScroll.GetHeight and ovScroll:GetHeight()) or 0
+		if viewH <= 0 then
+			local rh = (rightCard.GetHeight and rightCard:GetHeight()) or 580
+			viewH = max(120, rh - 272)
+		end
+		local maxS = max(0, contentH - viewH)
+		ovScroll._maxScroll = maxS
+		if ovSb.SetMinMaxValues then ovSb:SetMinMaxValues(0, maxS) end
+		local cur = (ovSb.GetValue and ovSb:GetValue()) or 0
+		if cur > maxS then
+			cur = maxS
+			if ovSb.SetValue then ovSb:SetValue(cur) end
+			if ovScroll.SetVerticalScroll then ovScroll:SetVerticalScroll(cur) end
+		end
+		if maxS > 0 then ovSb:Show() else ovSb:Hide() end
 	end
 
 	function cv.selectSection(secKey)
@@ -5729,6 +5860,7 @@ local function buildCurrencyView(parent)
 			cv.overrideRows[i].frame:Hide()
 		end
 		ovEmptyFs:SetShown(ovCount == 0)
+		updateOvScroll(ovCount)
 
 		cv.renderPreview()
 	end
@@ -5737,6 +5869,14 @@ local function buildCurrencyView(parent)
 		local w = (frame.GetWidth and frame:GetWidth()) or 1000
 		if w <= 0 then w = 1000 end
 		leftCard:SetWidth(max(450, floor((w - 10) * 0.48)))
+		updateOvScroll(cv._ovCount or 0)
+	end
+
+	if frame.HookScript then
+		frame:HookScript("OnHide", function()
+			clearHoverPreview()
+			sectionMenu:Hide()
+		end)
 	end
 
 	function cv.refresh()
@@ -6002,7 +6142,7 @@ local function buildSoundsView(parent)
 	if snd.previewStatusFs.SetWordWrap then snd.previewStatusFs:SetWordWrap(true) end
 	snd.previewStatusFs:SetText("Click any test button above to audition sounds immediately.")
 
-	local function runPreview(fnName, btnKey)
+	local function runPreview(fnName)
 		local mod = S()
 		if not (mod and type(mod[fnName]) == "function") then return end
 		local ok, playedId, desc = mod[fnName]()
@@ -6028,7 +6168,7 @@ local function buildSoundsView(parent)
 			local btn = createButton(rightCard, t.label, 116, 26, { variant = "secondary", fontSize = 11 })
 			btn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14 + (i - 1) * 124, -248)
 			local fnName, tKey = t.fn, t.key
-			btn:SetScript("OnClick", function() runPreview(fnName, tKey) end)
+			btn:SetScript("OnClick", function() runPreview(fnName) end)
 			attachTooltip(btn, t.label, { t.hint })
 			snd.previewBtns[tKey] = btn
 		end
@@ -6155,6 +6295,7 @@ local function buildDataView(parent)
 			if info.btn.SetVariant then info.btn:SetVariant("secondary") end
 		end
 	end
+	dv.resetArmed = resetArmedLabels
 
 	local function makeActionBtn(label, x, y, w, actionKey, argFn, destructive, tipTitle, tipLines)
 		local btn = createButton(leftCard, label, w or 224, 24, {
@@ -6677,6 +6818,12 @@ function UI.Show(subTab)
 			state.systemSubBar:Hide()
 		end
 	end
+	if target ~= "console_currency" and state.currencyView and state.currencyView.sectionMenu then
+		state.currencyView.sectionMenu:Hide()
+	end
+	if target ~= "console_data" and state.dataView and type(state.dataView.resetArmed) == "function" then
+		state.dataView.resetArmed()
+	end
 	for k, v in pairs(viewMap()) do
 		if v and v.frame then
 			if k == target then v.frame:Show() else v.frame:Hide() end
@@ -6689,6 +6836,25 @@ end
 
 function UI.Hide()
 	state.dirty = true
+	if state.currencyView and state.currencyView.sectionMenu then
+		state.currencyView.sectionMenu:Hide()
+	end
+	if state.dataView and type(state.dataView.resetArmed) == "function" then
+		state.dataView.resetArmed()
+	end
+	if type(state.uiPreview) == "table" then
+		state.uiPreview.skin = nil
+		state.uiPreview.mode = nil
+		state.uiPreview.tableStyle = nil
+		state.uiPreview.priceMode = nil
+	end
+	if type(state.currencyPreview) == "table" then
+		state.currencyPreview.colorMode = nil
+		state.currencyPreview.unitStyle = nil
+		state.currencyPreview.formatMode = nil
+		state.currencyPreview.customPattern = nil
+		state.currencyPreview.hideLeadingZeros = nil
+	end
 	if state.root then state.root:Hide() end
 	return true
 end

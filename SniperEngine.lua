@@ -229,13 +229,27 @@ local function nowMono()
 	return 0
 end
 
-local function nowEpoch()
-	if type(_G.time) == "function" then
-		local ok, t = pcall(_G.time)
-		local n = ok and safeNumber(t) or nil
-		if n then return n end
+local function formatCopperPlain(copper)
+	local n = math.max(0, math.floor((safeNumber(copper) or 0) + 0.5))
+	local g = math.floor(n / 10000)
+	local s = math.floor((n % 10000) / 100)
+	local c = n % 100
+	if g > 0 then
+		if s > 0 and c > 0 then
+			return string.format("%dg %02ds %02dc", g, s, c)
+		elseif s > 0 then
+			return string.format("%dg %02ds", g, s)
+		elseif c > 0 then
+			return string.format("%dg 00s %02dc", g, c)
+		end
+		return string.format("%dg", g)
+	elseif s > 0 then
+		if c > 0 then
+			return string.format("%ds %02dc", s, c)
+		end
+		return string.format("%ds", s)
 	end
-	return 0
+	return string.format("%dc", c)
 end
 
 local function afterDelay(seconds, fn)
@@ -774,17 +788,6 @@ local function hydrateSnapshotItems(econOverride)
 		return nil, resolvedKey, nil
 	end
 	return bucket.items, resolvedKey, safeTable(bucket.meta)
-end
-
-function SE.GetSnapshotFreshness(econOverride, maxAgeSec)
-	local pricing = safeTable(ns.Pricing)
-	if pricing and type(pricing.IsSnapshotFresh) == "function" then
-		local ok, fresh, ageSec, meta = pcall(pricing.IsSnapshotFresh, econOverride, maxAgeSec)
-		if ok then
-			return safeBool(fresh) == true, safeNumber(ageSec), safeTable(meta)
-		end
-	end
-	return false, nil, nil
 end
 
 function SE.GetItemDemand(itemID, econOverride)
@@ -2544,6 +2547,10 @@ end
 local function evaluateVendorCandidate(itemID, minPrice, qty, source, extra)
 	if minPrice <= 0 then return nil, false end
 	local settings = (extra and extra.settings) or SE.GetSettings()
+	local maxSpend = math.floor(safeNumber(extra and (extra.vendorMaxSpendCopper or extra.maxSpendCopper)) or settings.vendorMaxSpendCopper or 0)
+	if maxSpend > 0 and minPrice > maxSpend then
+		return nil, false
+	end
 	local minProfit = (extra and safeNumber(extra.minProfitCopper)) or settings.vendorMinProfitCopper or 0
 
 	local includeComm
@@ -2700,9 +2707,10 @@ local function getItemPriceLadder(itemID, econ)
 	return nil, nil
 end
 
-local function computeDEMoatFromLadder(ladder, deValue, minProfitPerUnit)
+local function computeDEMoatFromLadder(ladder, deValue, minProfitPerUnit, maxSpendCopper)
 	if not safeTable(ladder) or not deValue or deValue <= 0 then return nil end
 	local minP = math.max(0, safeNumber(minProfitPerUnit) or 0)
+	local cap = math.floor(safeNumber(maxSpendCopper) or 0)
 	local profitableQty, listedQty, totalCost = 0, 0, 0
 	local moatTiers = {}
 	local wallPrice = nil
@@ -2712,14 +2720,20 @@ local function computeDEMoatFromLadder(ladder, deValue, minProfitPerUnit)
 			listedQty = listedQty + t.qty
 			local unitProfit = deValue - t.price
 			if unitProfit > 0 and unitProfit >= minP then
-				profitableQty = profitableQty + t.qty
-				totalCost = totalCost + (t.price * t.qty)
-				if #moatTiers < 5 then
-					moatTiers[#moatTiers + 1] = {
-						price = t.price,
-						qty = t.qty,
-						profitPerUnit = unitProfit,
-					}
+				local take = t.qty
+				if cap > 0 then
+					take = math.min(take, math.floor((cap - totalCost) / t.price))
+				end
+				if take > 0 then
+					profitableQty = profitableQty + take
+					totalCost = totalCost + (t.price * take)
+					if #moatTiers < 5 then
+						moatTiers[#moatTiers + 1] = {
+							price = t.price,
+							qty = take,
+							profitPerUnit = unitProfit,
+						}
+					end
 				end
 			elseif not wallPrice then
 				wallPrice = t.price
@@ -2816,22 +2830,25 @@ local function resolveDEEffectiveValues(rawNet, rawAsNet, rawGross, rawAsGross, 
 	return deValue, deDisplayValue, deNet, deAsNet, deGross, deAsGross
 end
 
-local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut)
+local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut, maxSpendCopper)
 	local queue = safeTable(deal.buyQueue)
 	if not queue then return 0 end
 	local minP = math.max(0, safeNumber(minProfit) or 0)
+	local settings = SE.GetSettings()
+	local cap = math.floor(safeNumber(maxSpendCopper) or settings.deMaxSpendCopper or 0)
 	local useASBool = (useAS == true)
 	local cutOn
 	if applyAHCut ~= nil then
 		cutOn = (applyAHCut == true)
 	else
-		cutOn = (SE.GetSettings().deApplyAHCut ~= false)
+		cutOn = (settings.deApplyAHCut ~= false)
 	end
 	local sameSettings = (deal.usedArcaneSalvager ~= nil and deal.usedAHCut ~= nil)
 		and ((deal.usedArcaneSalvager == true) == useASBool)
 		and ((deal.usedAHCut ~= false) == cutOn)
 	local n = #queue
 	local writeIdx = 0
+	local spentSoFar = 0
 	local dealBd = nil
 	if not sameSettings then
 		dealBd = safeTable(deal.deBreakdown)
@@ -2839,9 +2856,12 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut)
 	for i = 1, n do
 		local e = safeTable(queue[i])
 		if e then
+			local buyAmt = math.floor(safeNumber(e.buyoutAmount) or 0)
+			local fitsCap = (cap <= 0) or (buyAmt > 0 and (spentSoFar + buyAmt) <= cap)
 			if sameSettings and e.deValue ~= nil and e.profitPerUnit ~= nil and e.totalProfit ~= nil then
-				if e.totalProfit > 0 and e.profitPerUnit >= minP then
+				if fitsCap and e.totalProfit > 0 and e.profitPerUnit >= minP then
 					writeIdx = writeIdx + 1
+					spentSoFar = spentSoFar + buyAmt
 					if writeIdx ~= i then
 						queue[writeIdx] = e
 					end
@@ -2863,8 +2883,9 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut)
 					e.deValue = eDeVal
 					e.profitPerUnit = math.floor(eDeVal - e.unitBuyout + 0.5)
 					e.totalProfit = math.floor(eDeVal * e.quantity + 0.5) - e.buyoutAmount
-					if e.totalProfit > 0 and e.profitPerUnit >= minP then
+					if fitsCap and e.totalProfit > 0 and e.profitPerUnit >= minP then
 						writeIdx = writeIdx + 1
+						spentSoFar = spentSoFar + buyAmt
 						if writeIdx ~= i then
 							queue[writeIdx] = e
 						end
@@ -3032,6 +3053,10 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 	end
 
 	local settings = (extra and extra.settings) or SE.GetSettings()
+	local maxSpend = math.floor(safeNumber(extra and (extra.deMaxSpendCopper or extra.maxSpendCopper)) or settings.deMaxSpendCopper or 0)
+	if maxSpend > 0 and minPrice > maxSpend then
+		return nil, false
+	end
 	local minProfit = (extra and safeNumber(extra.minProfitCopper))
 	if minProfit == nil then minProfit = settings.deMinProfitCopper or 0 end
 	local useAS
@@ -3119,7 +3144,7 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 	if not isScaledVariant then
 		local ladder = getItemPriceLadder(itemID, econ)
 		if ladder and (not ladder[1] or ladder[1].price >= minPrice) then
-			moat = computeDEMoatFromLadder(ladder, deValue, minProfit)
+			moat = computeDEMoatFromLadder(ladder, deValue, minProfit, maxSpend)
 		end
 	end
 
@@ -3758,6 +3783,7 @@ function SE.RefreshDEDealsFromCache(econOverride, opts)
 	local minProfit = safeNumber(opts.minProfitCopper)
 	if minProfit == nil then minProfit = safeNumber(opts.deMinProfitCopper) end
 	if minProfit == nil then minProfit = settings.deMinProfitCopper or 0 end
+	local maxSpend = math.floor(safeNumber(opts.deMaxSpendCopper or opts.maxSpendCopper) or settings.deMaxSpendCopper or 0)
 
 	-- Recompute DE values and Buy Moat cleanly on existing deals first (preserving Snapshot / verified rows)
 	for i = #SE.deDeals, 1, -1 do
@@ -3765,7 +3791,7 @@ function SE.RefreshDEDealsFromCache(econOverride, opts)
 		local inFlight = (SE.purchase and SE.purchase.deal == d) or (SE.pendingCheck and SE.pendingCheck.deal == d)
 		if d and not inFlight and d.status ~= "bought" then
 			if safeTable(d.buyQueue) and #d.buyQueue > 0 then
-				local left = recalcDEDealMoatFromQueue(d, useAS, minProfit, applyAHCut)
+				local left = recalcDEDealMoatFromQueue(d, useAS, minProfit, applyAHCut, maxSpend)
 				if left <= 0 and d.verifiedAt == nil then
 					removeModeDealByKey(SE.deDeals, SE.deDealsByKey, d.idKey)
 				end
@@ -3795,11 +3821,11 @@ function SE.RefreshDEDealsFromCache(econOverride, opts)
 					if not isScaled then
 						local ladder = getItemPriceLadder(d.itemID, econ)
 						if ladder and (not ladder[1] or ladder[1].price >= ahP) then
-							moat = computeDEMoatFromLadder(ladder, deValue, minProfit)
+							moat = computeDEMoatFromLadder(ladder, deValue, minProfit, maxSpend)
 						end
 					end
 					applyDEMoatFields(d, moat, ahP, qty, deValue, d.profitPerUnit)
-					if d.profitPerUnit <= 0 and d.verifiedAt == nil then
+					if (d.profitPerUnit <= 0 or d.profitPerUnit < minProfit or (maxSpend > 0 and ahP > maxSpend)) and d.verifiedAt == nil then
 						removeModeDealByKey(SE.deDeals, SE.deDealsByKey, d.idKey)
 					end
 				end
@@ -4011,7 +4037,7 @@ function SE.StartCommodityBuy(deal)
 	-- EXACTLY 2 arguments (WoW Forever blocks a 3rd unitPrice argument!)
 	local ok, accepted = pcall(ah.StartCommoditiesPurchase, itemID, qty)
 	if SE.purchase ~= p then
-		return p._completed == true, p._completed and nil or "aborted_during_call"
+		return p._completed == true, (not p._completed) and "aborted_during_call" or nil
 	end
 	if not ok or accepted == false then
 		abortPurchase("Could not start commodity purchase.", false)
@@ -4066,7 +4092,7 @@ function SE.ConfirmCommodityBuy(deal)
 	-- Blizzard / WoW Forever ConfirmCommoditiesPurchase takes (itemID, quantity)
 	local ok, accepted = pcall(ah.ConfirmCommoditiesPurchase, p.itemID, p.qty)
 	if SE.purchase ~= p then
-		return false, "aborted_during_call"
+		return p._completed == true, (not p._completed) and "aborted_during_call" or nil
 	end
 	if not ok or accepted == false then
 		abortPurchase("Commodity purchase confirmation failed.", true)
@@ -4379,8 +4405,17 @@ local function applyDEItemRows(deal, rows)
 		deal.wallPrice = wallPrice
 		deal.usedArcaneSalvager = useAS
 		deal.usedAHCut = applyAHCut
-		deal._queueMinProfit = minProfit
-		recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut)
+		local left = recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut)
+		if left <= 0 then
+			deal.buyQueue = nil
+			deal.listingCount = 0
+			deal.remainingListings = 0
+			deal.status = "unavailable"
+			deal.verifiedAt = nil
+			setStatusText("Live check: listings exceed max spend or no longer profitable.")
+			notify("de_unavailable", deal)
+			return
+		end
 		deal.verifiedAt = nowMono()
 		deal.status = "ready_to_buy"
 		if #queue > 1 then
@@ -4429,6 +4464,9 @@ end
 
 local function startLiveModeCheck(deal, modeKey, forceItem)
 	if not safeTable(deal) then return false, "no_deal" end
+	local dealItemID = safeNumber(deal.itemID)
+	if not dealItemID or dealItemID <= 0 then return false, "invalid_deal" end
+	dealItemID = math.floor(dealItemID)
 	if not isAHOpen() then
 		setStatusText("Open the Auction House before checking live auctions.")
 		return false, "ah_closed"
@@ -4452,14 +4490,19 @@ local function startLiveModeCheck(deal, modeKey, forceItem)
 	local ah = safeTable(_G.C_AuctionHouse)
 	local itemKey = safeTable(deal.itemKey)
 	if not itemKey and ah and type(ah.MakeItemKey) == "function" then
-		local okKey, k = pcall(ah.MakeItemKey, deal.itemID, 0, 0, 0)
+		local okKey, k = pcall(ah.MakeItemKey, dealItemID, 0, 0, 0)
 		if okKey then itemKey = safeTable(k) end
 	end
 	if not itemKey then
-		itemKey = { itemID = deal.itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+		itemKey = { itemID = dealItemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
 	end
 
-	local isCommodity = forceItem and false or deal.isCommodity
+	local isCommodity
+	if forceItem then
+		isCommodity = false
+	else
+		isCommodity = deal.isCommodity
+	end
 	if isCommodity == nil and ah and type(ah.GetItemKeyInfo) == "function" then
 		local okInfo, info = pcall(ah.GetItemKeyInfo, itemKey, true)
 		local it = okInfo and safeTable(info) or nil
@@ -4639,6 +4682,13 @@ local function executeSingleItemBuy(deal, modeKey, proceedsPerUnit, unprofitable
 		return false, "unprofitable"
 	end
 
+	local settings = SE.GetSettings()
+	local maxSpend = math.floor(safeNumber(modeKey == "de" and settings.deMaxSpendCopper or settings.vendorMaxSpendCopper) or 0)
+	if maxSpend > 0 and buyout > maxSpend then
+		setStatusText("Auction buyout exceeds max spend limit.")
+		return false, "exceeds_max_spend"
+	end
+
 	local playerMoney = getPlayerMoney()
 	if playerMoney ~= nil and buyout > playerMoney then
 		setStatusText("Not enough gold for this auction.")
@@ -4673,7 +4723,7 @@ local function executeSingleItemBuy(deal, modeKey, proceedsPerUnit, unprofitable
 	-- Dispatch PlaceBid synchronously FIRST with zero UI refresh work in between!
 	local ok, accepted = pcall(ah.PlaceBid, auctionID, buyout)
 	if SE.purchase ~= p then
-		return p._completed == true, p._completed and nil or "aborted_during_call"
+		return p._completed == true, (not p._completed) and "aborted_during_call" or nil
 	end
 	if not ok or accepted == false then
 		abortPurchase("PlaceBid failed.", false)
@@ -4877,6 +4927,13 @@ function SE.StartItemGapBuy(deal)
 		return false, "invalid_listing"
 	end
 
+	local settings = SE.GetSettings()
+	local maxSpend = math.floor(safeNumber(settings.maxSpendCopper) or 0)
+	if maxSpend > 0 and buyout > maxSpend then
+		setStatusText("Auction buyout exceeds max spend limit.")
+		return false, "exceeds_max_spend"
+	end
+
 	local playerMoney = getPlayerMoney()
 	if playerMoney ~= nil and buyout > playerMoney then
 		setStatusText("Not enough gold for this auction.")
@@ -4914,7 +4971,7 @@ function SE.StartItemGapBuy(deal)
 	-- Dispatch PlaceBid synchronously FIRST with zero UI refresh work in between!
 	local ok, accepted = pcall(ah.PlaceBid, p.auctionID, buyout)
 	if SE.purchase ~= p then
-		return p._completed == true, p._completed and nil or "aborted_during_call"
+		return p._completed == true, (not p._completed) and "aborted_during_call" or nil
 	end
 	if not ok or accepted == false then
 		abortPurchase("PlaceBid failed.", false)
@@ -5024,6 +5081,9 @@ end
 -- so Click 2 can execute PlaceBid synchronously inside OnClick.
 function SE.CheckItemGapLive(deal)
 	if not safeTable(deal) then return false, "no_deal" end
+	local dealItemID = safeNumber(deal.itemID)
+	if not dealItemID or dealItemID <= 0 then return false, "invalid_deal" end
+	dealItemID = math.floor(dealItemID)
 	if not isAHOpen() then
 		setStatusText("Open the Auction House before checking live auctions.")
 		return false, "ah_closed"
@@ -5043,11 +5103,11 @@ function SE.CheckItemGapLive(deal)
 	local ah = safeTable(_G.C_AuctionHouse)
 	local itemKey = safeTable(deal.itemKey)
 	if not itemKey and ah and type(ah.MakeItemKey) == "function" then
-		local okKey, k = pcall(ah.MakeItemKey, deal.itemID, 0, 0, 0)
+		local okKey, k = pcall(ah.MakeItemKey, dealItemID, 0, 0, 0)
 		if okKey then itemKey = safeTable(k) end
 	end
 	if not itemKey then
-		itemKey = { itemID = deal.itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+		itemKey = { itemID = dealItemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
 	end
 
 	local ms = safeTable(ns.MarketScan)
@@ -5145,6 +5205,16 @@ function SE.HandleRowAction(deal, action)
 	if action == "cancel" then
 		if SE.purchase and (not deal or SE.purchase.deal == deal) then
 			return SE.CancelActivePurchase("Purchase cancelled by user.")
+		end
+		if SE.pendingCheck and SE.pendingCheck.mode == "gap" and (not deal or SE.pendingCheck.deal == deal) then
+			local d = SE.pendingCheck.deal
+			SE.pendingCheck = nil
+			if d and d.status == "checking" then
+				d.status = "ready"
+			end
+			setStatusText("Check cancelled by user.")
+			notify("gap_deals", SE.gapDeals)
+			return true
 		end
 		return false, "no_purchase"
 	end
@@ -5791,11 +5861,9 @@ local function handleCommodityPriceUpdated(newUnitPrice, newTotalPrice)
 	p.quoteSerial = (p.quoteSerial or 0) + 1
 	if p.deal then
 		p.deal.status = "awaiting_confirm"
-		p.deal.quotedUnit = unit
-		p.deal.quotedTotal = total
 	end
 
-	setStatusText(string.format("Quote locked: %dx at %dc total. Click Confirm to buy.", p.qty, total))
+	setStatusText(string.format("Quote locked: %dx at %s total. Click Confirm to buy.", p.qty, formatCopperPlain(total)))
 	notify("purchase_quoted", p)
 
 	local window = SE.QUOTE_TIMEOUT
@@ -5909,11 +5977,11 @@ local function handleItemPurchaseCompleted(auctionID)
 			end
 		else
 			deal.status = "bought"
-			setStatusText(string.format("Bought %s for %dc.",
-				deal.itemName or ("Item " .. tostring(p.itemID)), spent))
+			setStatusText(string.format("Bought %s for %s.",
+				deal.itemName or ("Item " .. tostring(p.itemID)), formatCopperPlain(spent)))
 		end
 	else
-		setStatusText(string.format("Bought Item %s for %dc.", tostring(p.itemID), spent))
+		setStatusText(string.format("Bought Item %s for %s.", tostring(p.itemID), formatCopperPlain(spent)))
 	end
 	p.statusText = SE.scan.statusText
 	notify("purchase_succeeded", p)
@@ -6058,8 +6126,8 @@ local function handleGapScanCommodityResults(itemID)
 	SE.scan.awaitingKeySig = nil
 	SE.scan.awaitingItemKey = nil
 	SE.scan.scanned = SE.scan.scanned + 1
-	recordDrillCompletion(itemID, nil)
-	evaluateLiveGapResult(itemID, false, nil, tiers, nil)
+	local deal = evaluateLiveGapResult(itemID, false, nil, tiers, nil)
+	recordDrillCompletion(itemID, nil, deal)
 	setStatusText(string.format("Stage 2/2: Drilling %d / %d hits | Deals: %d",
 		SE.scan.scanned, SE.scan.total, SE.scan.dealsFound))
 	notify("scan_progress", SE.GetScanProgress())
@@ -6085,8 +6153,8 @@ local function handleGapScanItemResults(itemKey)
 	SE.scan.awaitingKeySig = nil
 	SE.scan.awaitingItemKey = nil
 	SE.scan.scanned = SE.scan.scanned + 1
-	recordDrillCompletion(keyID, kt)
-	evaluateLiveGapResult(keyID, true, rows, nil, kt)
+	local deal = evaluateLiveGapResult(keyID, true, rows, nil, kt)
+	recordDrillCompletion(keyID, kt, deal)
 	setStatusText(string.format("Stage 2/2: Drilling %d / %d hits | Deals: %d",
 		SE.scan.scanned, SE.scan.total, SE.scan.dealsFound))
 	notify("scan_progress", SE.GetScanProgress())

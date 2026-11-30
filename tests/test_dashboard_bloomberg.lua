@@ -1046,4 +1046,54 @@ do
 	restoreMarketHooks()
 end
 
+---------------------------------------------------------------------------------------------------
+-- 10. Cycle 1 Polish: Escape-safe Headline Truncation, Plain Axis Formatting, Currency Live Refresh & OnHide Reset
+---------------------------------------------------------------------------------------------------
+do
+	local H = BUI._H
+	local Theme = ns.Theme
+	-- Escape-safe headline truncation never splits |T...|t coin icons or leaves unclosed |cff tags
+	local iconTag = "|TInterface\\MoneyFrame\\UI-GoldIcon:10:10:0:0|t"
+	local rawIconTitle = "|cff32d964Arcane Crystal Flask of Supreme Power|r dipped -25% (100" .. iconTag .. " -> 75" .. iconTag .. ") across 45 auctions"
+	local trunc = H.truncateSafe(rawIconTitle, 38)
+	local openT = select(2, trunc:gsub("|T", ""))
+	local closeT = select(2, trunc:gsub("|t", ""))
+	check(openT == closeT, "H.truncateSafe never splits |T...|t texture tags (" .. tostring(trunc) .. ")")
+	local openC = select(2, trunc:gsub("|c%x%x%x%x%x%x%x%x", ""))
+	local closeR = select(2, trunc:gsub("|r", ""))
+	check(openC == closeR, "H.truncateSafe balances |cff...|r color spans (" .. tostring(trunc) .. ")")
+
+	-- H.formatAxisCopper stays compact plain notation under <1000g even when overview_goblintv uses coin icons
+	if Theme and Theme.SetCurrencySectionConfig and Theme.ResetAllCurrencyConfig then
+		Theme.SetCurrencySectionConfig("overview_goblintv", { colorMode = "currency", unitStyle = "icons", formatMode = "fixed_4g" })
+		local ax = H.formatAxisCopper(1250000, false)
+		check(ax == "125g" and not ax:find("|T", 1, true),
+			"H.formatAxisCopper keeps plain axis label '125g' without coin icon bloat (got " .. tostring(ax) .. ")")
+
+		-- Live currency change refreshes visible Bloomberg view + UI.Invalidate clears renderSig
+		local hostC1 = CreateFrame("Frame", nil, UIParent)
+		hostC1:SetSize(1080, 620)
+		local viewC1 = BUI.Create(hostC1, { getEconKey = function() return ECON end })
+		viewC1:Show()
+		viewC1:Refresh(false)
+		local stC1 = viewC1:GetState()
+		local revBefore = stC1.lastCurrencyRev
+		Theme.SetCurrencySectionConfig("overview_goblintv", { colorMode = "market", unitStyle = "text", formatMode = "zero_padded" })
+		check(stC1.lastCurrencyRev and stC1.lastCurrencyRev ~= revBefore,
+			"Theme.OnCurrencyChanged live-refreshes visible Bloomberg dashboard")
+		check(type(BUI.Invalidate) == "function", "DashboardBloomberg.Invalidate module entrypoint exported")
+		BUI.Invalidate()
+		check(stC1.lastRenderSig == nil, "DashboardBloomberg.Invalidate clears active view renderSig")
+
+		-- OnHide clears hovered/crosshair state so auto-rotate never freezes
+		stC1.stageHovered = true
+		stC1.railHovered = true
+		stC1.stageCrosshairActive = true
+		viewC1:Hide()
+		check(stC1.stageHovered == false and stC1.railHovered == false and stC1.stageCrosshairActive == false,
+			"Bloomberg OnHide resets stageHovered, railHovered, and stageCrosshairActive")
+		Theme.ResetAllCurrencyConfig()
+	end
+end
+
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

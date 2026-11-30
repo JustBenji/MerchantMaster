@@ -632,7 +632,7 @@ do
 		{ btn = view.colSettingsBtn, w = 54, h = 26, name = "Cols" },
 		{ btn = view.shopButton,     w = 62, h = 26, name = "Shop" },
 		{ btn = view.resetButton,    w = 58, h = 26, name = "Reset" },
-		{ btn = view.filtersButton,  w = 66, h = 26, name = "Filters" },
+		{ btn = view.filtersButton,  w = 78, h = 26, name = "Filters" },
 	}
 	for _, spec in ipairs(rightBtns) do
 		check(spec.btn and spec.btn:GetWidth() == spec.w and spec.btn:GetHeight() == spec.h,

@@ -1530,7 +1530,7 @@ local function patchRowMeta(row,context,fees)
     row.knownSort=row.known and 1 or 0
     row.sourceLabel=cleanSourceLabel(r,ability,row.sourceBucket)
     applyRepFields(row,r,context)
-    applyCooldownFields(row,r,context and context.now)
+    applyCooldownFields(row,r,number(context and context.now))
     if row.sourceBucket=="trainer" then
         local fee=fees and (nonnegative(fees[r.spellID]) or nonnegative(fees[r.name]))
         row.buyCostCopper=fee; row.buyCostEstimated=false

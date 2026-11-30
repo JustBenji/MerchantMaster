@@ -281,8 +281,8 @@ end
 local function themeText(str)
 	if type(str) ~= "string" then return str end
 	local T = ns.Theme
-	if type(T) == "table" and type(T.TransformText) == "function" then
-		return T.TransformText(str)
+	if type(T) == "table" and type(T.ThemeText) == "function" then
+		return T.ThemeText(str)
 	end
 	return str
 end
@@ -334,17 +334,6 @@ local function commaInt(n)
 	return table.concat(out, ",")
 end
 
-local function addGoldCommas(str)
-	if type(str) ~= "string" then return str end
-	local out = str:gsub("(%d%d%d%d+)(|r|cff%x%x%x%x%x%x%x%xg|r)", function(digits, suffix)
-		return commaInt(digits) .. suffix
-	end)
-	out = out:gsub("(%d%d%d%d+)(g)", function(digits, suffix)
-		return commaInt(digits) .. suffix
-	end)
-	return out
-end
-
 local function formatMoneyFallback(v, signed, noCopperWhenGold)
 	local neg = v < 0
 	local absVal = math.floor(math.abs(v) + 0.5)
@@ -381,10 +370,6 @@ end
 
 local function moneyDense(v, signed, marketDir)
 	return money(v, signed, true, marketDir)
-end
-
-local function moneyCompact(v, signed)
-	return moneyDense(v, signed)
 end
 
 function H.normalizeDemandBadge(dm, rawText)
@@ -459,6 +444,7 @@ do
 	function H.attachTactileMicroUX(btn, opts)
 		if not (btn and btn.HookScript) or btn._mmMicroUX then return end
 		btn._mmMicroUX = true
+		if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
 		opts = opts or {}
 		local hoverTex = opts.hoverTex
 		if not hoverTex and opts.addHover and btn.CreateTexture then
@@ -927,7 +913,7 @@ function W.Toggle(target)
 	local store = H.ensureStore()
 	if store.items[key] ~= nil then
 		local removed = W.Remove(key)
-		return false, key, removed and nil or store.items[key]
+		return false, key, (not removed) and store.items[key] or nil
 	end
 	local entry = W.Add(target)
 	return entry ~= nil, key, entry
@@ -1316,12 +1302,17 @@ function H.buildStatsContext(context, econKey, db, now)
 		end
 	end
 	db = db or H.getDB(context) or {}
+	local applyAHCut
+	if type(context) == "table" and context.applyAHCut ~= nil then
+		applyAHCut = (context.applyAHCut == true)
+	else
+		applyAHCut = (db.applyAHCut ~= false)
+	end
 	return {
 		db = db,
 		economy = econKey,
 		now = now,
-		applyAHCut = (type(context) == "table" and context.applyAHCut ~= nil)
-			and (context.applyAHCut == true) or (db.applyAHCut ~= false),
+		applyAHCut = applyAHCut,
 		ownedCounts = (type(context) == "table" and (context.counts or context.ownedCounts))
 			or (S.host and S.host.getOwnedCounts and S.host.getOwnedCounts()) or nil,
 		ownedCountsByID = (type(context) == "table" and context.ownedCountsByID) or nil,
@@ -1338,7 +1329,7 @@ function H.deriveSubCraftLabel(rRow)
 	local subCount = 0
 	for i = 1, #bd do
 		local b = bd[i]
-		if type(b) == "table" and (b.useCraft == true or b.mode == "craft" or b.subCraft == true or b.isSubCraft == true) then
+		if type(b) == "table" and (b.makeMyself == true or b.useCraft == true or b.mode == "craft" or b.subCraft == true or b.isSubCraft == true) then
 			subCount = subCount + 1
 		end
 	end
@@ -1375,9 +1366,14 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, c
 			or ("Recipe #" .. tostring(recipe.spellID or 0))
 	end
 	local icon = rRow.icon or (outID and ns.ItemIcon and ns.ItemIcon(outID, ns.QUESTION_ICON)) or ns.QUESTION_ICON
-	local sellable = (rRow.sellable ~= nil) and (rRow.sellable == true)
-		or (outID and ns.IsItemSellable and ns.IsItemSellable(outID, recipe.sellable, recipe.isEnchant))
-		or true
+	local sellable
+	if rRow.sellable ~= nil then
+		sellable = (rRow.sellable == true)
+	elseif outID and ns.IsItemSellable then
+		sellable = (ns.IsItemSellable(outID, recipe.sellable, recipe.isEnchant) == true)
+	else
+		sellable = (recipe.sellable ~= false)
+	end
 	local unitAH = nonnegative(rRow.unitAH)
 	if unitAH == nil and sellable and outID and ns.GetItemMarketPrice then
 		unitAH = nonnegative(ns.GetItemMarketPrice(outID))
@@ -1498,7 +1494,12 @@ function H.evaluateItemEntry(entry, context, econKey, now, catByID, breakdownCac
 		or ("Item #" .. tostring(id))
 	local icon = (ns.ItemIcon and ns.ItemIcon(id, ns.QUESTION_ICON)) or ns.QUESTION_ICON
 	local bop = catEntry and catEntry.bop == true or false
-	local sellable = (ns.IsItemSellable and ns.IsItemSellable(id, not bop, false)) or (not bop)
+	local sellable
+	if ns.IsItemSellable then
+		sellable = (ns.IsItemSellable(id, not bop, false) == true)
+	else
+		sellable = not bop
+	end
 	local vendorSell = (ns.GetVendorSellPrice and nonnegative(ns.GetVendorSellPrice(id)))
 		or (catEntry and nonnegative(catEntry.sell))
 		or nil
@@ -3170,9 +3171,9 @@ function H.buildHeader(v, T)
 	local prevPill
 	for idx, spec in ipairs(C.FILTER_PILLS) do
 		local pw = math.max(36, #spec.label * 6 + 16)
-		local btn = T and T.CreatePlateButton and T.CreatePlateButton(bar, spec.label, pw, 22, { variant = "secondary", pill = true, fontSize = 10, weight = "semibold" })
+		local btn = T and T.CreatePlateButton and T.CreatePlateButton(bar, spec.label, pw, 24, { variant = "secondary", pill = true, fontSize = 10, weight = "semibold" })
 			or CreateFrame("Button", nil, bar)
-		btn:SetSize(pw, 22)
+		btn:SetSize(pw, 24)
 		local pfs = (btn.GetFontString and btn:GetFontString()) or btn.fs
 		if pfs and pfs.SetJustifyV then pfs:SetJustifyV("MIDDLE") end
 		if idx == 1 then
@@ -3229,9 +3230,9 @@ function H.buildHeader(v, T)
 	attachHeaderTooltip(v.resetButton, "Reset Filters", "Clear active Watchlist filter pills, dropdowns, and search text.", "ANCHOR_BOTTOMLEFT")
 	H.attachTactileMicroUX(v.resetButton, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
-	v.filtersButton = T and T.CreatePlateButton and T.CreatePlateButton(bar, "Filters", 66, 26, { variant = "secondary", pill = true, fontSize = 11, icon = T and T.ASSETS and T.ASSETS.icon_bars, iconSize = 11 })
+	v.filtersButton = T and T.CreatePlateButton and T.CreatePlateButton(bar, "Filters", 78, 26, { variant = "secondary", pill = true, fontSize = 11, icon = T and T.ASSETS and T.ASSETS.icon_bars, iconSize = 11 })
 		or CreateFrame("Button", nil, bar)
-	v.filtersButton:SetSize(66, 26)
+	v.filtersButton:SetSize(78, 26)
 	v.filtersButton:SetPoint("RIGHT", v.resetButton, "LEFT", -6, 0)
 	if v.filtersButton.fs and v.filtersButton.fs.SetJustifyV then v.filtersButton.fs:SetJustifyV("MIDDLE") end
 	v.filtersButton:SetScript("OnClick", function(self)

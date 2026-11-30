@@ -141,14 +141,16 @@ local function setColor(fs, col, fallbackA)
 end
 
 local function money(value, signed)
+    local n = tonumber(value)
+    if not n or n ~= n or n == math.huge or n == -math.huge then return "-" end
     local h = H()
     if h and h.Theme and h.Theme.FormatMoneyFable then
-        return h.Theme.FormatMoneyFable(tonumber(value) or 0, signed == true, { section = "overview_portfolio" })
+        return h.Theme.FormatMoneyFable(n, signed == true, { section = "overview_portfolio" })
     elseif h and h.Theme and h.Theme.FormatMoneyParts then
-        local parts = h.Theme.FormatMoneyParts(tonumber(value) or 0, signed == true, true, nil, "overview_portfolio")
+        local parts = h.Theme.FormatMoneyParts(n, signed == true, true, nil, "overview_portfolio")
         if type(parts) == "table" and parts.text then return parts.text end
     end
-    return h and h.FormatMoneyCompact and h.FormatMoneyCompact(value, signed == true, "overview_portfolio") or tostring(value)
+    return h and h.FormatMoneyCompact and h.FormatMoneyCompact(n, signed == true, "overview_portfolio") or tostring(n)
 end
 
 local MONTH_NAMES = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
@@ -168,7 +170,8 @@ local function trimCompactDecimal(val, decimals)
 end
 
 local function formatAxisMoney(copper, step, pal)
-    copper = tonumber(copper) or 0
+    copper = tonumber(copper)
+    if not copper or copper ~= copper or copper == math.huge or copper == -math.huge then copper = 0 end
     local neg = copper < 0
     local absV = math.abs(copper)
     local isLight = pal and pal.mode == "light"
@@ -209,10 +212,26 @@ Chart.FormatAxisMoney = formatAxisMoney
 -- Fritsch-Carlson (1980) monotone cubic Hermite curve subdivision with alpha/beta
 -- circle clamping (alpha^2 + beta^2 <= 9) so interpolated curves never overshoot extrema.
 function Chart.SubdivideMonotoneCubic(points, stepsPerSeg, minY, maxY)
-    local n = type(points) == "table" and #points or 0
-    if n <= 2 then
-        return points or {}
+    if type(points) ~= "table" then return {} end
+    local clean = {}
+    for i = 1, #points do
+        local pt = points[i]
+        if type(pt) == "table" then
+            local px, py = tonumber(pt.x), tonumber(pt.y)
+            if px and py and px == px and py == py
+                and px ~= math.huge and px ~= -math.huge
+                and py ~= math.huge and py ~= -math.huge then
+                clean[#clean + 1] = { x = px, y = py }
+            end
+        end
     end
+    local n = #clean
+    if n <= 2 then
+        return clean
+    end
+    points = clean
+    if minY ~= nil and (type(minY) ~= "number" or minY ~= minY or minY == math.huge or minY == -math.huge) then minY = nil end
+    if maxY ~= nil and (type(maxY) ~= "number" or maxY ~= maxY or maxY == math.huge or maxY == -math.huge) then maxY = nil end
     local steps = math.max(1, math.min(6, math.floor(tonumber(stepsPerSeg) or (n <= 24 and 4 or 3))))
     local h, delta, m = {}, {}, {}
     for i = 1, n - 1 do
@@ -439,7 +458,12 @@ end
 -- TSM-inspired nice-step Y-axis calculation: chooses clean round tick intervals
 -- (1, 2, 2.5, 5, 7, 10 * 10^k) so gridlines land on readable numbers like 0g, 7g, 14g, 21g, 28g, 35g.
 local function computeNiceYAxis(lo, hi, plotHeight, isMoney)
-    if lo == nil or hi == nil then return 0, 1, { 0, 1 }, 1 end
+    if lo == nil or hi == nil
+        or lo ~= lo or hi ~= hi
+        or lo == math.huge or lo == -math.huge
+        or hi == math.huge or hi == -math.huge then
+        return 0, 1, { 0, 1 }, 1
+    end
     local maxAbs = math.max(math.abs(lo), math.abs(hi))
     if lo == hi then
         local pad = isMoney and math.max(10000, maxAbs * 0.1) or math.max(1, maxAbs * 0.1)
@@ -1130,6 +1154,8 @@ local function base(parent, width, height, opts)
                 self._tooltipOwner = button
                 GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
                 button.tooltip(GameTooltip)
+                local h = H()
+                if h and h.Theme and h.Theme.LiftTooltip then h.Theme.LiftTooltip(GameTooltip) end
                 GameTooltip:Show()
             end)
             hit:SetScript("OnLeave", function()
@@ -1519,7 +1545,13 @@ function Chart.CreateBarChart(parent, width, height, opts)
                 barSlotW = step,
             })
         end
-        self._summaryPositive = total > 0 and true or (total < 0 and false or nil)
+        if total > 0 then
+            self._summaryPositive = true
+        elseif total < 0 then
+            self._summaryPositive = false
+        else
+            self._summaryPositive = nil
+        end
         self.summary:SetText(settings.summary or formatSignedVal(total))
         if self._summaryPositive == true then
             setColor(self.summary, pal.accentGreen)
@@ -1658,7 +1690,7 @@ local function formatMoneyPartsText(copper, signed, pal)
 end
 
 local function formatCompactQty(qty)
-    if type(qty) ~= "number" or qty ~= qty then return "—" end
+    if type(qty) ~= "number" or qty ~= qty or qty == math.huge or qty == -math.huge then return "—" end
     if qty >= 10000 then
         return string.format("%.0fk", qty / 1000)
     elseif qty >= 1000 then
@@ -1668,7 +1700,7 @@ local function formatCompactQty(qty)
 end
 
 local function formatSignedPct(pct)
-    if type(pct) ~= "number" or pct ~= pct then return "—" end
+    if type(pct) ~= "number" or pct ~= pct or pct == math.huge or pct == -math.huge then return "—" end
     if math.abs(pct) < 0.05 then return "0.0%" end
     return string.format("%+.1f%%", pct)
 end
@@ -1877,7 +1909,7 @@ local function buildFallbackSeries(fallbackQuickLook)
             local startSlot = tonumber(fallbackQuickLook.startSlot)
             for i = 1, maxIdx do
                 local v = tonumber(entry.values[i])
-                if v ~= nil and v == v then
+                if v ~= nil and v == v and v ~= math.huge and v ~= -math.huge then
                     local dayKey, lbl, sk
                     if is24h and startSlot then
                         local ts = (startSlot + i - 1) * 3600
@@ -2277,7 +2309,6 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             drawer:SimulateHover(nil, nil)
         end
     end
-    drawer._syncMatrixCursor = syncMatrixCursor
 
     if drawer.hitOverlay.CreateAnimationGroup then
         local ag = drawer.hitOverlay:CreateAnimationGroup()
@@ -2868,9 +2899,10 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         -- Hour header ticks + green Now pill
         local colW24 = gridW / 24
         local nowCenterX = (is12 and (math.floor(nowHour / 2) + 0.5) * (gridW / 12) or (nowHour + 0.5) * colW24)
+        local nowClampedX = math.max(12, math.min(math.max(12, gridW - 12), nowCenterX))
         self.nowHourPill:Set("positive", string.format("%02d", nowHour), p, 8, 22)
         self.nowHourPill.frame:ClearAllPoints()
-        self.nowHourPill.frame:SetPoint("BOTTOM", self.gridArea, "TOPLEFT", nowCenterX, 2)
+        self.nowHourPill.frame:SetPoint("BOTTOM", self.gridArea, "TOPLEFT", nowClampedX, 2)
         self.nowHourPill.frame:Show()
 
         for _, hTick in ipairs(HOUR_TICKS) do
@@ -2879,7 +2911,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             hl:ClearAllPoints()
             hl:SetPoint("BOTTOM", self.gridArea, "TOPLEFT", hx, 3)
             setColor(hl, p.textMuted)
-            hl:SetShown(math.abs(hx - nowCenterX) >= 22)
+            hl:SetShown(math.abs(hx - nowClampedX) >= 22)
         end
 
         -- Paint 168 pooled quads (hiding odd columns in 12x2h mode while widening even columns)
@@ -3303,9 +3335,13 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
                 self.curveTitle:ClearAllPoints()
                 self.curveTitle:SetPoint("TOPLEFT", self.curveFrame, "TOPLEFT", gridLeft, -1)
+                self.curveTitle:SetWidth(math.max(60, math.floor(gridW * 0.46)))
+                self.curveTitle:SetWordWrap(false)
 
                 self.curveHoverReadout:ClearAllPoints()
                 self.curveHoverReadout:SetPoint("TOPRIGHT", self.curveFrame, "TOPLEFT", gridLeft + gridW, -1)
+                self.curveHoverReadout:SetWidth(math.max(60, math.floor(gridW * 0.52)))
+                self.curveHoverReadout:SetWordWrap(false)
 
                 self.curvePlot:ClearAllPoints()
                 self.curvePlot:SetPoint("TOPLEFT", self.curveFrame, "TOPLEFT", gridLeft, -curveTitleH)

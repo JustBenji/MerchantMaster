@@ -19,7 +19,6 @@ local tremove = table.remove
 Sounds.PISSED_CHANCE_DENOM = 100
 Sounds.DEFAULT_VOICE_COOLDOWN = 30
 Sounds.CRAFT_PISSED_COOLDOWN = 15
-Sounds.CHANNELS = { "SFX", "Master", "Dialog" }
 
 Sounds.RACES = {
 	{ key = "goblin", label = "Goblin" },
@@ -197,10 +196,10 @@ end
 local function syncUI()
 	local app = ns.app
 	if app and app.ui and app.ui.optMasterSoundCheck and app.ui.optMasterSoundCheck.SetChecked then
-		app.ui.optMasterSoundCheck:SetChecked(Sounds.IsEnabled())
+		pcall(app.ui.optMasterSoundCheck.SetChecked, app.ui.optMasterSoundCheck, Sounds.IsEnabled())
 	end
 	if app and app.consoleProvider and type(app.consoleProvider.SyncSettings) == "function" then
-		app.consoleProvider.SyncSettings()
+		pcall(app.consoleProvider.SyncSettings)
 	end
 end
 
@@ -361,25 +360,17 @@ end
 function Sounds.GetVoiceCooldown()
 	local db = getDB()
 	local cd = db and tonumber(db.soundVoiceCooldown)
-	if cd == nil or cd < 0 then
+	if cd == nil or cd ~= cd or cd < 0 or cd == math.huge then
 		return Sounds.DEFAULT_VOICE_COOLDOWN
 	end
 	return floor(cd + 0.5)
 end
 
-function Sounds.SetVoiceCooldown(seconds)
-	local db = ensureDB()
-	local cd = tonumber(seconds)
-	if cd == nil or cd < 0 then cd = Sounds.DEFAULT_VOICE_COOLDOWN end
-	db.soundVoiceCooldown = floor(cd + 0.5)
-	return db.soundVoiceCooldown
-end
-
 local function getRand(maxVal)
 	if maxVal <= 1 then return 1 end
 	local fn = Sounds._random or math.random
-	local r = tonumber(fn(1, maxVal)) or 1
-	if r < 1 then r = 1 elseif r > maxVal then r = maxVal end
+	local r = tonumber(fn(1, maxVal))
+	if r == nil or r ~= r or r < 1 then r = 1 elseif r > maxVal then r = maxVal end
 	return floor(r)
 end
 
@@ -437,8 +428,11 @@ local function pickFromPool(raceKey, genderMode, kind)
 end
 
 local function playFile(fileID, isVoice)
+	if _G.issecretvalue and _G.issecretvalue(fileID) then
+		return false, nil
+	end
 	local id = tonumber(fileID)
-	if not id or not Sounds.IsEnabled() then
+	if not id or id ~= id or id <= 0 or id == math.huge or not Sounds.IsEnabled() then
 		return false, nil
 	end
 	local psf = _G.PlaySoundFile
@@ -481,8 +475,11 @@ function Sounds.OnMainWindowOpen()
 	if not Sounds.IsEnabled() or not Sounds.IsVoiceEnabled() then return false, nil end
 	local cd = Sounds.GetVoiceCooldown()
 	local now = getNow()
-	if state.lastOpenVoiceAt ~= nil and (now - state.lastOpenVoiceAt) < cd then
-		return false, nil
+	if state.lastOpenVoiceAt ~= nil then
+		local dt = now - state.lastOpenVoiceAt
+		if dt >= 0 and dt < cd then
+			return false, nil
+		end
 	end
 	local pissedOk, pissedId = tryRollGoblinPissed()
 	if pissedOk then
@@ -502,8 +499,11 @@ function Sounds.OnMainWindowClose()
 	if not Sounds.IsEnabled() or not Sounds.IsVoiceEnabled() then return false, nil end
 	local cd = Sounds.GetVoiceCooldown()
 	local now = getNow()
-	if state.lastExitVoiceAt ~= nil and (now - state.lastExitVoiceAt) < cd then
-		return false, nil
+	if state.lastExitVoiceAt ~= nil then
+		local dt = now - state.lastExitVoiceAt
+		if dt >= 0 and dt < cd then
+			return false, nil
+		end
 	end
 	local pissedOk, pissedId = tryRollGoblinPissed()
 	if pissedOk then
@@ -589,8 +589,11 @@ function Sounds.OnCraftTaskStep()
 		return false, nil
 	end
 	local now = getNow()
-	if state.lastCraftPissedAt ~= nil and (now - state.lastCraftPissedAt) < Sounds.CRAFT_PISSED_COOLDOWN then
-		return false, nil
+	if state.lastCraftPissedAt ~= nil then
+		local dt = now - state.lastCraftPissedAt
+		if dt >= 0 and dt < Sounds.CRAFT_PISSED_COOLDOWN then
+			return false, nil
+		end
 	end
 	local ok, playedId = tryRollGoblinPissed()
 	if ok then state.lastCraftPissedAt = now end

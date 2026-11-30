@@ -17,7 +17,7 @@ do
 	end
 
 	local function isFiniteNumber(v)
-		return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+		return readable(v) and type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 	end
 
 	local QUALITY_HEX = {
@@ -39,25 +39,29 @@ do
 	ns.DE_ARCANE_SALVAGER_BONUS = 0.20
 
 	function ns.IsDEOutcomeSalvagerEligible(row)
-		if type(row) ~= "table" then return false end
-		local minA = tonumber(row.minAmount or row.minQty)
-		local maxA = tonumber(row.maxAmount or row.maxQty)
-		if type(minA) ~= "number" or minA ~= minA or minA == math.huge or minA == -math.huge then return false end
-		if type(maxA) ~= "number" or maxA ~= maxA or maxA == math.huge or maxA == -math.huge then return false end
+		if not readable(row) or type(row) ~= "table" then return false end
+		local rawMin = row.minAmount or row.minQty
+		local rawMax = row.maxAmount or row.maxQty
+		local minA = readable(rawMin) and tonumber(rawMin) or nil
+		local maxA = readable(rawMax) and tonumber(rawMax) or nil
+		if not isFiniteNumber(minA) or not isFiniteNumber(maxA) then return false end
 		return maxA > minA
 	end
 
 	function ns.GetDEOutcomeSalvagerAmount(row, asMult)
-		if type(row) ~= "table" then return 0 end
-		local baseAmt = tonumber(row.amountOfMats) or 0
-		if baseAmt <= 0 or not ns.IsDEOutcomeSalvagerEligible(row) then
-			return baseAmt
+		if not readable(row) or type(row) ~= "table" then return 0 end
+		local baseAmt = readable(row.amountOfMats) and tonumber(row.amountOfMats) or 0
+		if not isFiniteNumber(baseAmt) or baseAmt <= 0 or not ns.IsDEOutcomeSalvagerEligible(row) then
+			return isFiniteNumber(baseAmt) and baseAmt or 0
 		end
-		local mult = tonumber(asMult) or (1 + (ns.DE_ARCANE_SALVAGER_BONUS or 0.20))
+		local rawMult = readable(asMult) and tonumber(asMult) or nil
+		local mult = (isFiniteNumber(rawMult) and rawMult > 0) and rawMult or (1 + (ns.DE_ARCANE_SALVAGER_BONUS or 0.20))
 		local shifted = baseAmt * mult
-		local rate = tonumber(row.matRate or row.chance)
-		local maxA = tonumber(row.maxAmount or row.maxQty)
-		if type(rate) == "number" and rate > 0 and type(maxA) == "number" and maxA > 0 then
+		local rawRate = row.matRate or row.chance
+		local rawMax = row.maxAmount or row.maxQty
+		local rate = readable(rawRate) and tonumber(rawRate) or nil
+		local maxA = readable(rawMax) and tonumber(rawMax) or nil
+		if isFiniteNumber(rate) and rate > 0 and isFiniteNumber(maxA) and maxA > 0 then
 			local maxExpected = rate * maxA
 			if shifted > maxExpected then
 				shifted = maxExpected
@@ -501,15 +505,55 @@ do
 		20725,
 	}
 
+	local DE_MEMO_MAX = 1024
 	local deBreakdownMemo = {}
+	local deBreakdownCount = 0
 	local deProfileMemo = {}
+	local deProfileCount = 0
 	local deFastValMemo = {}
+	local deFastValCount = 0
 	local deObsVersion = 0
+
+	local function setBreakdownMemo(k, v)
+		if deBreakdownMemo[k] == nil then
+			if deBreakdownCount >= DE_MEMO_MAX then
+				deBreakdownMemo = {}
+				deBreakdownCount = 0
+			end
+			deBreakdownCount = deBreakdownCount + 1
+		end
+		deBreakdownMemo[k] = v
+	end
+
+	local function setProfileMemo(k, v)
+		if deProfileMemo[k] == nil then
+			if deProfileCount >= DE_MEMO_MAX then
+				deProfileMemo = {}
+				deProfileCount = 0
+			end
+			deProfileCount = deProfileCount + 1
+		end
+		deProfileMemo[k] = v
+	end
+
+	local function setFastValMemo(k, v)
+		if deFastValMemo[k] == nil then
+			if deFastValCount >= DE_MEMO_MAX then
+				deFastValMemo = {}
+				deFastValCount = 0
+			end
+			deFastValCount = deFastValCount + 1
+		end
+		deFastValMemo[k] = v
+	end
 
 	function ns.ClearDECache()
 		deBreakdownMemo = {}
+		deBreakdownCount = 0
 		deProfileMemo = {}
+		deProfileCount = 0
 		deFastValMemo = {}
+		deFastValCount = 0
 	end
 
 	function ns.GetDEObservationVersion()
@@ -803,12 +847,14 @@ do
 	end
 
 	function ns.IsItemDisenchantable(itemID, itemLink, hintMeta)
-		if not itemID or type(itemID) ~= "number" or itemID <= 0 then
+		if not isFiniteNumber(itemID) or itemID <= 0 or itemID ~= math.floor(itemID) then
 			return false, "invalid", nil
 		end
 		if ns.DE_NON_DISENCHANTABLE[itemID] then
 			return false, "blacklisted", nil
 		end
+		local safeLink = (readable(itemLink) and type(itemLink) == "string" and itemLink ~= "") and itemLink or nil
+		local safeHint = (readable(hintMeta) and type(hintMeta) == "table") and hintMeta or nil
 
 		local name, quality, ilvl, equipLoc, classID, subclassID
 		local metaSource = nil
@@ -818,8 +864,8 @@ do
 		if getInfo then
 			local lName, _, lQuality, lIlvl, _, _, _, _, lEquipLoc, _, _, lClassID, lSubclassID = getInfo(itemID)
 			local fromBareID = (readable(lName) and lName and readable(lClassID) and lClassID and readable(lQuality) and lQuality) and true or false
-			if not fromBareID and itemLink then
-				lName, _, lQuality, lIlvl, _, _, _, _, lEquipLoc, _, _, lClassID, lSubclassID = getInfo(itemLink)
+			if not fromBareID and safeLink then
+				lName, _, lQuality, lIlvl, _, _, _, _, lEquipLoc, _, _, lClassID, lSubclassID = getInfo(safeLink)
 			end
 			if readable(lName) and lName and readable(lClassID) and lClassID and readable(lQuality) and lQuality then
 				name = lName
@@ -853,11 +899,11 @@ do
 		end
 
 		-- 3. Synthesize from GetItemInfoInstant + hintMeta when live & static/packed/DB fallbacks all miss
-		if not metaSource and type(hintMeta) == "table" then
+		if not metaSource and safeHint then
 			local instClassID, instSubclassID, instEquipLoc
 			local getInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
 			if type(getInstant) == "function" then
-				local okI, _, _, _, iEquipLoc, _, iClassID, iSubclassID = pcall(getInstant, itemLink or itemID)
+				local okI, _, _, _, iEquipLoc, _, iClassID, iSubclassID = pcall(getInstant, safeLink or itemID)
 				if okI then
 					if readable(iClassID) and isFiniteNumber(iClassID) then
 						instClassID = math.floor(iClassID)
@@ -872,17 +918,17 @@ do
 			end
 
 			local hClassID = instClassID
-			if hClassID == nil and isFiniteNumber(hintMeta.classID) then
-				hClassID = math.floor(hintMeta.classID)
+			if hClassID == nil and isFiniteNumber(safeHint.classID) then
+				hClassID = math.floor(safeHint.classID)
 			end
 			local hSubclassID = instSubclassID
 			if hSubclassID == nil then
-				hSubclassID = isFiniteNumber(hintMeta.subclassID) and math.floor(hintMeta.subclassID) or 0
+				hSubclassID = isFiniteNumber(safeHint.subclassID) and math.floor(safeHint.subclassID) or 0
 			end
 			local hEquipLoc = (instEquipLoc and instEquipLoc ~= "") and instEquipLoc
-				or (type(hintMeta.equipLoc) == "string" and hintMeta.equipLoc or "")
-			local hQuality = isFiniteNumber(hintMeta.quality) and math.floor(hintMeta.quality) or nil
-			local hIlvl = isFiniteNumber(hintMeta.ilvl) and math.floor(hintMeta.ilvl) or nil
+				or ((readable(safeHint.equipLoc) and type(safeHint.equipLoc) == "string") and safeHint.equipLoc or "")
+			local hQuality = isFiniteNumber(safeHint.quality) and math.floor(safeHint.quality) or nil
+			local hIlvl = isFiniteNumber(safeHint.ilvl) and math.floor(safeHint.ilvl) or nil
 
 			if hClassID ~= nil and hClassID ~= ARMOR and hClassID ~= WEAPON then
 				return false, "ineligible", nil
@@ -896,7 +942,7 @@ do
 				equipLoc = hEquipLoc
 				quality = hQuality
 				ilvl = hIlvl
-				name = (type(hintMeta.name) == "string" and hintMeta.name ~= "" and hintMeta.name)
+				name = (readable(safeHint.name) and type(safeHint.name) == "string" and safeHint.name ~= "" and safeHint.name)
 					or (ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[itemID])
 					or (ns.ITEMS and ns.ITEMS[itemID] and ns.ITEMS[itemID].name)
 					or ("Item #" .. tostring(itemID))
@@ -931,10 +977,10 @@ do
 
 		-- Preserve itemLink detailed item level override regardless of live vs static/cache metadata source
 		local appliedDetailedIlvl = false
-		if itemLink then
+		if safeLink then
 			local getDetailed = (C_Item and C_Item.GetDetailedItemLevelInfo) or GetDetailedItemLevelInfo
 			if getDetailed then
-				local ok, detailed = pcall(getDetailed, itemLink)
+				local ok, detailed = pcall(getDetailed, safeLink)
 				if ok and readable(detailed) and type(detailed) == "number" and detailed > 0 then
 					ilvl = detailed
 					appliedDetailedIlvl = true
@@ -942,8 +988,8 @@ do
 			end
 		end
 		-- Apply scaled Browse hintMeta.ilvl override when no itemLink detailed ilvl was read
-		if not appliedDetailedIlvl and type(hintMeta) == "table" and isFiniteNumber(hintMeta.ilvl) and hintMeta.ilvl > 0 then
-			ilvl = math.floor(hintMeta.ilvl)
+		if not appliedDetailedIlvl and safeHint and isFiniteNumber(safeHint.ilvl) and safeHint.ilvl > 0 then
+			ilvl = math.floor(safeHint.ilvl)
 		end
 		if not readable(ilvl) or type(ilvl) ~= "number" or ilvl <= 0 then
 			return false, "ineligible", nil
@@ -972,16 +1018,16 @@ do
 	--   Each AS cast stores raw loot in totalQty/minQty/maxQty while contributing qty / (1 + DE_ARCANE_SALVAGER_BONUS)
 	--   to baseQty, so AS (+20%) observations combine cleanly with non-AS casts without inflating the non-AS baseline.
 	function ns.RecordDEObservation(sourceItemID, lootedMats, opts)
-		opts = type(opts) == "table" and opts or {}
-		local itemLink = type(opts.itemLink) == "string" and opts.itemLink or nil
-		local srcID = tonumber(sourceItemID)
-		if (not srcID or srcID <= 0) and itemLink then
+		opts = (readable(opts) and type(opts) == "table") and opts or {}
+		local itemLink = (readable(opts.itemLink) and type(opts.itemLink) == "string") and opts.itemLink or nil
+		local srcID = readable(sourceItemID) and tonumber(sourceItemID) or nil
+		if (not srcID or not isFiniteNumber(srcID) or srcID <= 0) and itemLink then
 			srcID = tonumber(itemLink:match("item:(%d+)"))
 		end
 		if not srcID or not isFiniteNumber(srcID) or srcID <= 0 or srcID ~= math.floor(srcID) then
 			return false, "invalid"
 		end
-		if type(lootedMats) ~= "table" then
+		if not readable(lootedMats) or type(lootedMats) ~= "table" then
 			return false, "empty_loot"
 		end
 
@@ -990,9 +1036,11 @@ do
 		local matCount = 0
 		if #lootedMats > 0 then
 			for _, row in ipairs(lootedMats) do
-				if type(row) == "table" then
-					local mid = tonumber(row.itemID or row.id)
-					local qty = tonumber(row.qty or row.count)
+				if readable(row) and type(row) == "table" then
+					local rawMid = row.itemID or row.id
+					local rawQty = row.qty or row.count
+					local mid = readable(rawMid) and tonumber(rawMid) or nil
+					local qty = readable(rawQty) and tonumber(rawQty) or nil
 					if mid and isFiniteNumber(mid) and mid > 0 and mid == math.floor(mid)
 						and qty and isFiniteNumber(qty) and qty > 0 then
 						if not castQty[mid] then matCount = matCount + 1 end
@@ -1003,8 +1051,8 @@ do
 		end
 		if matCount == 0 then
 			for k, v in pairs(lootedMats) do
-				local mid = tonumber(k)
-				local qty = tonumber(v)
+				local mid = readable(k) and tonumber(k) or nil
+				local qty = readable(v) and tonumber(v) or nil
 				if mid and isFiniteNumber(mid) and mid > 0 and mid == math.floor(mid)
 					and qty and isFiniteNumber(qty) and qty > 0 then
 					if not castQty[mid] then matCount = matCount + 1 end
@@ -1064,7 +1112,7 @@ do
 		local obs = (type(db) == "table") and db.deObservations or nil
 		if type(obs) ~= "table" then return false end
 		local minCasts = ns.DE_LEARN_MIN_CASTS or 3
-		if type(itemID) == "number" and itemID > 0 and type(obs.byItem) == "table" then
+		if isFiniteNumber(itemID) and itemID > 0 and type(obs.byItem) == "table" then
 			local ie = obs.byItem[itemID]
 			if type(ie) == "table" and isFiniteNumber(ie.casts) and math.floor(ie.casts) >= minCasts then
 				return true
@@ -1083,7 +1131,7 @@ do
 
 	-- Returns sanitized observation stats for an item (preferring its c:q:ilvl bucket unless byItem has more/newer casts), or nil.
 	function ns.GetDEObservationStats(itemID, itemLink, hintMeta)
-		if not itemID or type(itemID) ~= "number" or itemID <= 0 then
+		if not isFiniteNumber(itemID) or itemID <= 0 then
 			return nil
 		end
 		local db = _G.MerchantMasterDB
@@ -1208,7 +1256,7 @@ do
 		end
 
 		if #out == 0 then
-			deProfileMemo[profKey] = { err = "out_of_band" }
+			setProfileMemo(profKey, { err = "out_of_band" })
 			return nil, "out_of_band", false, nil
 		end
 
@@ -1217,11 +1265,11 @@ do
 			return a.matID < b.matID
 		end)
 
-		deProfileMemo[profKey] = {
+		setProfileMemo(profKey, {
 			rows = out,
 			isEstimated = isEstimated,
 			estimateReason = estimateReason,
-		}
+		})
 		return out, nil, isEstimated, estimateReason
 	end
 
@@ -1293,7 +1341,7 @@ do
 				end
 				entry = { net = netCopper, asNet = asNetCopper, isEst = isEstimated == true }
 			end
-			deFastValMemo[key] = entry
+			setFastValMemo(key, entry)
 		end
 		return (useAS and entry.asNet or entry.net), entry.isEst
 	end
@@ -1333,37 +1381,52 @@ do
 	-- with Bayesian shrinkage blending from live observed DE casts once casts >= 3.
 	-- Returns breakdownTable (or nil), errOrNil.
 	function ns.GetItemDEBreakdown(itemID, itemLink, applyAHCut, hintMeta)
-		if not itemID or type(itemID) ~= "number" or itemID <= 0 then
+		if not isFiniteNumber(itemID) or itemID <= 0 or itemID ~= math.floor(itemID) then
 			return nil, "invalid"
 		end
+		local safeLink = (readable(itemLink) and type(itemLink) == "string" and itemLink ~= "") and itemLink or nil
 		local applyCut = (applyAHCut ~= false)
 		local cutFlag = applyCut and "1" or "0"
 		local hintSuffix = ""
-		if type(hintMeta) == "table" then
+		if readable(hintMeta) and type(hintMeta) == "table" then
 			local hi = isFiniteNumber(hintMeta.ilvl) and math.floor(hintMeta.ilvl) or 0
 			local hq = isFiniteNumber(hintMeta.quality) and math.floor(hintMeta.quality) or 0
 			local hc = isFiniteNumber(hintMeta.classID) and math.floor(hintMeta.classID) or 0
-			if hi > 0 or hq > 0 or hc > 0 then
-				hintSuffix = ":h" .. tostring(hi) .. ":" .. tostring(hq) .. ":" .. tostring(hc)
+			local hs = isFiniteNumber(hintMeta.subclassID) and math.floor(hintMeta.subclassID) or -1
+			local hl = (readable(hintMeta.equipLoc) and type(hintMeta.equipLoc) == "string") and hintMeta.equipLoc or ""
+			if hi > 0 or hq > 0 or hc > 0 or hs >= 0 or hl ~= "" then
+				hintSuffix = ":h" .. tostring(hi) .. ":" .. tostring(hq) .. ":" .. tostring(hc) .. ":" .. tostring(hs) .. ":" .. hl
 			end
 		end
-		local cacheKey = tostring(itemLink or itemID) .. ":" .. cutFlag .. hintSuffix
+		local cacheKey = tostring(safeLink or itemID) .. ":" .. cutFlag .. hintSuffix
 		local hit = deBreakdownMemo[cacheKey]
 		if hit then
-			if hit.err then return nil, hit.err end
-			return hit.bd, nil
+			local staleHint = false
+			if hit.fromBrowseHint then
+				local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+				if getInfo then
+					local lName, _, lQuality, _, _, _, _, _, _, _, _, lClassID = getInfo(itemID)
+					if readable(lName) and lName and readable(lClassID) and lClassID and readable(lQuality) and lQuality then
+						staleHint = true
+					end
+				end
+			end
+			if not staleHint then
+				if hit.err then return nil, hit.err end
+				return hit.bd, nil
+			end
 		end
 
-		local mats, err, meta, isEstimated, estimateReason = ns.GetItemDEProfile(itemID, itemLink, hintMeta)
+		local mats, err, meta, isEstimated, estimateReason = ns.GetItemDEProfile(itemID, safeLink, hintMeta)
 		if err == "uncached" then
 			return nil, "uncached"
 		end
 		if not mats then
-			deBreakdownMemo[cacheKey] = { err = err or "ineligible" }
+			setBreakdownMemo(cacheKey, { err = err or "ineligible" })
 			return nil, err or "ineligible"
 		end
 
-		local obs = ns.GetDEObservationStats(itemID, itemLink, hintMeta)
+		local obs = ns.GetDEObservationStats(itemID, safeLink, hintMeta)
 		local learnedCasts = (obs and obs.casts) or 0
 		local minCasts = ns.DE_LEARN_MIN_CASTS or 3
 		local priorW = ns.DE_LEARN_PRIOR_WEIGHT or 10
@@ -1574,7 +1637,10 @@ do
 			primarySummary = primarySummary,
 			outcomes = pricedOutcomes,
 		}
-		deBreakdownMemo[cacheKey] = { bd = bd }
+		setBreakdownMemo(cacheKey, {
+			bd = bd,
+			fromBrowseHint = (meta and meta.metaSource == "browse_hint") == true,
+		})
 		return bd, nil
 	end
 	ns._defaultGetItemDEBreakdown = ns.GetItemDEBreakdown

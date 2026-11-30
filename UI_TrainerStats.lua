@@ -20,7 +20,8 @@ local function money(v,signed)
     v=number(v); if not v then return "n/a" end
     if type(ns.FormatMoneyCompact)=='function' then return ns.FormatMoneyCompact(v,signed,"table_leveling") end
     local amount=math.floor(math.abs(v)+0.5)
-    return string.format("%s%dg %ds %dc",v<0 and "-" or "",math.floor(amount/10000),math.floor(amount/100)%100,amount%100)
+    local sign = v<0 and "-" or ((signed and v>0) and "+" or "")
+    return string.format("%s%dg %ds %dc",sign,math.floor(amount/10000),math.floor(amount/100)%100,amount%100)
 end
 local function getPalette()
     local T = ns.Theme
@@ -83,6 +84,10 @@ local function applyTheme()
             frame._mmGlass:SetFill(bg)
         elseif frame._mmGlass.fill and frame._mmGlass.fill.SetColor then
             frame._mmGlass.fill:SetColor(bg[1], bg[2], bg[3], bg[4] or 0.98)
+        end
+        local stroke = pal.borderStrong or pal.separator
+        if stroke and frame._mmGlass.SetStroke then
+            frame._mmGlass:SetStroke(stroke)
         end
     end
     if UI.hdrSep and UI.hdrSep.SetColorTexture and pal.separator then
@@ -181,15 +186,15 @@ local function render(service,stats)
     if note then lines[#lines+1]="";lines[#lines+1]=note end
     UI.title:SetText(text(service.statsRecipe.name) or text(service.name) or "Recipe economics")
     UI.body:SetText(table.concat(lines,"\n"))
-    if UI.learnPill and UI.learnPill.SetVariant then
-        local st = text(service.status)
-        if not st then
-            local idx = number(read(GetTrainerSelectionIndex))
-            if idx then
-                local _, _, sType = read(GetTrainerServiceInfo, idx)
-                st = text(sType)
-            end
+    local st = text(service.category) or text(service.status)
+    if not st and type(GetTrainerServiceInfo) == "function" then
+        local idx = number(read(GetTrainerSelectionIndex))
+        if idx then
+            local ok, _, _, sType = pcall(GetTrainerServiceInfo, idx)
+            if ok then st = text(sType) end
         end
+    end
+    if UI.learnPill and UI.learnPill.SetVariant then
         if st == "used" then
             UI.learnPill.SetVariant("info", "Learned")
         elseif st == "unavailable" then
@@ -199,12 +204,64 @@ local function render(service,stats)
         end
         if UI.learnPill.frame and UI.learnPill.frame.Show then UI.learnPill.frame:Show() end
     end
+    local costWrapped = false
     if UI.costPill and UI.costPill.SetVariant then
-        local c = number(service.cost)
-        local costLbl = (c and c > 0) and ("Gold Needed: " .. money(c)) or "Gold Needed: Free"
-        local cVar = (c and c > 0) and "warning" or "neutral"
-        UI.costPill.SetVariant(cVar, costLbl)
-        if UI.costPill.frame and UI.costPill.frame.Show then UI.costPill.frame:Show() end
+        if st == "used" then
+            if UI.costPill.frame and UI.costPill.frame.Hide then UI.costPill.frame:Hide() end
+        else
+            local c = number(service.cost)
+            local costLbl = (c and c > 0) and ("Cost: " .. money(c)) or "Cost: Free"
+            local cVar = (c and c > 0) and "warning" or "neutral"
+            UI.costPill.SetVariant(cVar, costLbl)
+            local cf = UI.costPill.frame
+            local lf = UI.learnPill and UI.learnPill.frame
+            if cf then
+                local maxInner = WIDTH - 28
+                local lw = (lf and lf.GetWidth and number(read(lf.GetWidth, lf))) or 0
+                local cw = (cf.GetWidth and number(read(cf.GetWidth, cf))) or 0
+                if cf.ClearAllPoints and cf.SetPoint then
+                    cf:ClearAllPoints()
+                    if lf and lw > 0 and cw > 0 and (lw + 6 + cw) > maxInner then
+                        cf:SetPoint("TOPLEFT", lf, "BOTTOMLEFT", 0, -4)
+                        costWrapped = true
+                    elseif lf then
+                        cf:SetPoint("LEFT", lf, "RIGHT", 6, 0)
+                    else
+                        cf:SetPoint("TOPLEFT", UI.title, "BOTTOMLEFT", 0, -6)
+                    end
+                end
+                if cw > maxInner and cf.SetWidth then cf:SetWidth(maxInner) end
+                if cf.Show then cf:Show() end
+            end
+        end
+    end
+    local anchorEl = UI.title
+    if costWrapped and UI.costPill and UI.costPill.frame then
+        anchorEl = UI.costPill.frame
+    elseif UI.learnPill and UI.learnPill.frame then
+        anchorEl = UI.learnPill.frame
+    elseif UI.costPill and UI.costPill.frame and st ~= "used" then
+        anchorEl = UI.costPill.frame
+    end
+    if UI.hdrSep and UI.hdrSep.ClearAllPoints and UI.hdrSep.SetPoint then
+        UI.hdrSep:ClearAllPoints()
+        UI.hdrSep:SetPoint("TOPLEFT", anchorEl, "BOTTOMLEFT", 0, -8)
+        UI.hdrSep:SetPoint("RIGHT", UI.frame, "RIGHT", -14, 0)
+    end
+    if UI.body and UI.body.ClearAllPoints and UI.body.SetPoint then
+        UI.body:ClearAllPoints()
+        if UI.hdrSep then
+            UI.body:SetPoint("TOPLEFT", UI.hdrSep, "BOTTOMLEFT", 0, -8)
+        else
+            UI.body:SetPoint("TOPLEFT", anchorEl, "BOTTOMLEFT", 0, -10)
+        end
+    end
+    if UI.frame and UI.frame.SetHeight then
+        local titleH = (UI.title and UI.title.GetStringHeight and number(read(UI.title.GetStringHeight, UI.title))) or 18
+        if titleH < 16 then titleH = 16 end
+        local pillsH = (UI.learnPill and UI.learnPill.frame) and (costWrapped and 54 or 28) or 0
+        local bodyH = (UI.body and UI.body.GetStringHeight and number(read(UI.body.GetStringHeight, UI.body))) or (#lines * 14)
+        UI.frame:SetHeight(math.max(HEIGHT, math.ceil(27 + titleH + pillsH + 18 + bodyH + 16)))
     end
 end
 function UI.Refresh()
@@ -250,7 +307,8 @@ local function attach()
     local pal=getPalette()
     if T and T.NineApple and pal then
         local bg=pal.cardBg or pal.winBg or {0.173,0.173,0.180,0.98}
-        frame._mmGlass=T.NineApple(frame,"glass_r12",bg,false,{noSpecular=true})
+        local stroke=pal.borderStrong or pal.separator or false
+        frame._mmGlass=T.NineApple(frame,"glass_r12",bg,stroke,{noSpecular=true})
     else
         local fill=frame:CreateTexture(nil,"BACKGROUND");fill:SetAllPoints()
         fill:SetColorTexture(0.173,0.173,0.180,0.98)
@@ -274,17 +332,17 @@ local function attach()
     if T and T.CreateBadgePill then
         local learnPill=T.CreateBadgePill(frame,"Learnable","positive")
         if learnPill and learnPill.frame then
-            learnPill.frame:SetPoint("TOPLEFT",frame,"TOPLEFT",14,-56)
+            learnPill.frame:SetPoint("TOPLEFT",title,"BOTTOMLEFT",0,-6)
             learnPill.frame:Hide()
         end
         UI.learnPill=learnPill
 
-        local costPill=T.CreateBadgePill(frame,"Gold Needed","warning")
+        local costPill=T.CreateBadgePill(frame,"Cost: Free","warning")
         if costPill and costPill.frame then
             if learnPill and learnPill.frame then
                 costPill.frame:SetPoint("LEFT",learnPill.frame,"RIGHT",6,0)
             else
-                costPill.frame:SetPoint("TOPLEFT",frame,"TOPLEFT",14,-56)
+                costPill.frame:SetPoint("TOPLEFT",title,"BOTTOMLEFT",0,-6)
             end
             costPill.frame:Hide()
         end
@@ -293,7 +351,8 @@ local function attach()
 
     if pal and frame.CreateTexture then
         local sep=frame:CreateTexture(nil,"BORDER")
-        if sep.SetPoint then sep:SetPoint("TOPLEFT",14,-82); sep:SetPoint("TOPRIGHT",-14,-82) end
+        local sepAnchor=(UI.learnPill and UI.learnPill.frame) or title
+        if sep.SetPoint then sep:SetPoint("TOPLEFT",sepAnchor,"BOTTOMLEFT",0,-8); sep:SetPoint("RIGHT",frame,"RIGHT",-14,0) end
         if sep.SetHeight then sep:SetHeight(1) end
         if sep.SetColorTexture and pal.separator then
             sep:SetColorTexture(pal.separator[1],pal.separator[2],pal.separator[3],(pal.separator[4] or 0.45)*0.65)
@@ -303,11 +362,26 @@ local function attach()
 
     local body=frame:CreateFontString(nil,"OVERLAY")
     applyFont(body,12,"regular")
-    body:SetPoint("TOPLEFT",14,pal and -92 or -48);body:SetWidth(WIDTH-28);body:SetJustifyH("LEFT")
+    if UI.hdrSep then
+        body:SetPoint("TOPLEFT",UI.hdrSep,"BOTTOMLEFT",0,-8)
+    else
+        body:SetPoint("TOPLEFT",(UI.learnPill and UI.learnPill.frame) or title,"BOTTOMLEFT",0,-10)
+    end
+    body:SetWidth(WIDTH-28);body:SetJustifyH("LEFT")
     body:SetTextColor(0.922,0.922,0.961)
+    if T and T.AutoThemeText then T.AutoThemeText(body) end
     UI.title,UI.body=title,body
-    if T and T.OnModeChanged then
+    if T and T.RegisterWidget then
+        T.RegisterWidget(frame, applyTheme)
+    elseif T and T.OnModeChanged then
         T.OnModeChanged(applyTheme)
+    end
+    if T and T.OnCurrencyChanged then
+        T.OnCurrencyChanged(function()
+            if UI.frame and UI.frame.IsShown and UI.frame:IsShown() then
+                UI.Refresh()
+            end
+        end)
     end
     applyTheme()
     if ClassTrainerFrame.HookScript then

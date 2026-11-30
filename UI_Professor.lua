@@ -145,7 +145,7 @@ do local _ = (function()
 		local ink = inkHex or colorHex(pal and pal.textMuted, "8e8e93")
 		local text = Theme and Theme.FormatMoneyText and Theme.FormatMoneyText(0, false, false, nil, "table_leveling")
 		if text then
-			local textHex = colorHex(pal and pal.hexText, "ffffff")
+			local textHex = (pal and type(pal.hexText) == "string" and pal.hexText) or colorHex(pal and pal.text, "ffffff")
 			return (text:gsub("|cff" .. textHex, "|cff" .. ink, 1))
 		end
 		return "|cff" .. ink .. "0|r|cff" .. ((pal and pal.hexCopper) or "e08a5e") .. "c|r"
@@ -237,6 +237,7 @@ do local _ = (function()
 		function M.attachButton(btn, opts)
 			if not (btn and btn.HookScript) or btn._mmMicroUX then return end
 			btn._mmMicroUX = true
+			if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
 			opts = opts or {}
 			local hoverTex = opts.hoverTex
 			if not hoverTex and opts.addHover and btn.CreateTexture then
@@ -628,11 +629,9 @@ do local _ = (function()
 			if moneyColumns[col.key] then
 				col.minWidth = math.max(col.minWidth, col.compactMoney and 54 or 90)
 				col.align = "RIGHT"
-				if not col.compactMoney then
-					col.money = true
-					col.moneySigned = (col.key == "netCost" or col.key == "profitCraft") or nil
-					col.currencySection = "table_leveling"
-				end
+				col.money = true
+				col.moneySigned = (col.key == "netCost" or col.key == "profitCraft") or nil
+				col.currencySection = "table_leveling"
 			end
 		end
 		local tbl = { columns = columns, colX = {}, resizeParent = parent, professor = true, proportional = true }
@@ -1074,8 +1073,6 @@ do local _ = (function()
 		if isBookMilestone(d) then
 			if mouseBtn == "RightButton" then
 				adjustProfRowShiftQty(d, -math.max(1, getProfRowQueuedQty(d)))
-			elseif getProfRowQueuedQty(d) == 0 then
-				adjustProfRowShiftQty(d, 1)
 			else
 				adjustProfRowShiftQty(d, 1)
 			end
@@ -1334,10 +1331,6 @@ do local _ = (function()
 			papp.ui.pathLockBtn:SetText(label)
 			if papp.ui.pathLockBtn.SetActive then papp.ui.pathLockBtn:SetActive(locked) end
 		end
-		if papp.ui.shopLockBtn then
-			papp.ui.shopLockBtn:SetText(label)
-			if papp.ui.shopLockBtn.SetActive then papp.ui.shopLockBtn:SetActive(locked) end
-		end
 		if papp.ui.pathLockBadge then
 			papp.ui.pathLockBadge:SetShown(locked)
 		end
@@ -1467,6 +1460,8 @@ do local _ = (function()
 		if modal.Raise then modal:Raise() end
 		return modal
 	end
+
+	local cacheOpenTradeSkills, cacheOpenTrainerCosts
 
 	function papp.optimizeForMe(profKey)
 		local db = getProfDB()
@@ -1935,8 +1930,6 @@ do local _ = (function()
 		return false
 	end
 
-	local cacheOpenTradeSkills, cacheOpenTrainerCosts
-
 	-- Build Sidebar Contextual Controls for Professor inside MerchantMaster's Sidebar
 	local sidebar = mmApp.ui.sidebar
 	local SB_W = 194
@@ -2322,6 +2315,7 @@ do local _ = (function()
 					GameTooltip:AddDoubleLine("Funded Through:", string.format("%d / %d steps (short %s at #%d %s)", rw.coveredSteps or 0, rw.totalSteps, formatMoney(rw.shortfallCopper, true), rw.shortfallStepNum or 1, stName), 0.82, 0.82, 0.86, 1, 0.55, 0.25)
 				end
 			end
+			if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 			GameTooltip:Show()
 		end)
 		c:SetScript("OnLeave", GameTooltip_Hide)
@@ -2559,7 +2553,6 @@ do local _ = (function()
 		papp.sendShoppingToBuyer()
 	end)
 	papp._micro.attachButton(queueBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
-	papp.ui.pathQueueBtn = queueBtn
 
 	local lockViewBtn = Theme.CreatePlateButton(pathHead, "Lock View", 84, 30, { variant = "secondary" })
 	lockViewBtn:SetPoint("RIGHT", queueBtn, "LEFT", -6, 0)
@@ -2853,6 +2846,7 @@ do local _ = (function()
 			GameTooltip:AddDoubleLine("Step Net Result:", formatNetCostOrProfit(st.netCost), 1, 0.82, 0, 1, 1, 1)
 		end
 		GameTooltip:AddLine("Left-Click: Quick View  ·  [+ Cart]: Add Step  ·  Hold Shift: Manual +/-  ·  Right-Click: Craft / AH", 0.65, 0.85, 1)
+		if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
 	end
 
@@ -3011,7 +3005,8 @@ do local _ = (function()
 		if r.cells[3].dot and r.cells[3].dot.SetVertexColor then
 			r.cells[3].dot:SetVertexColor(dc[1], dc[2], dc[3], 1)
 		end
-		r.cells[3].icon:SetTexture(getItemIcon(d.itemID, d.isMilestone and "Interface\\Icons\\INV_Misc_Book_11" or MP.PROFESSIONS[getProfDB().selectedProf].icon))
+		local selProfMeta = MP.PROFESSIONS[getProfDB().selectedProf] or MP.PROFESSIONS.alchemy
+		r.cells[3].icon:SetTexture(getItemIcon(d.itemID, d.isMilestone and "Interface\\Icons\\INV_Misc_Book_11" or (selProfMeta and selProfMeta.icon)))
 		r.cells[3].fs:SetText(
 			d.isMilestone and ("|cff" .. blueHex .. d.name .. "|r")
 			or ((d.isRod or d.isSubCraftStep) and ("|cff" .. blueHex .. d.name .. "|r")
@@ -3082,11 +3077,11 @@ do local _ = (function()
 			vendTot = d.resale
 		end
 		local activeResale = (d.resale and d.resale > 0 and d.resale)
-			or ((sellChan == "AH" or sellChan == "AH+V") and ahTot)
+			or ((sellChan == "AH" or sellChan == "AH+V" or sellChan == "AH+DE") and ahTot)
 			or (vendTot and vendTot > 0 and vendTot)
 			or ahTot
 		if activeResale and activeResale > 0 then
-			local ownSuffix = (stepCustom and (sellChan == "AH" or sellChan == "AH+V")) and (" |cff" .. blueHex .. "[Own]|r") or ""
+			local ownSuffix = (stepCustom and (sellChan == "AH" or sellChan == "AH+V" or sellChan == "AH+DE")) and (" |cff" .. blueHex .. "[Own]|r") or ""
 			r.cells[7]:SetText(formatMoney(activeResale, true) .. ownSuffix)
 		else
 			r.cells[7]:SetText("|cff" .. mutedHex .. "-|r")
@@ -3095,8 +3090,10 @@ do local _ = (function()
 		local chanHex
 		if sellChan == "AH" then
 			chanHex = greenHex
-		elseif sellChan == "AH+V" then
+		elseif sellChan == "AH+V" or sellChan == "AH+DE" then
 			chanHex = orangeHex
+		elseif sellChan == "DE" then
+			chanHex = colorHex(pal and pal.accentPurple, "bf5af2")
 		elseif sellChan:sub(1, 1) == "V" then
 			chanHex = secHex
 		elseif sellChan:find("->", 1, true) or sellChan == "Kept" then
@@ -3210,12 +3207,19 @@ do local _ = (function()
 						if not row.isVendor then
 							GameTooltip:AddLine("Click to search " .. tostring(math.max(1, row.buyQty)) .. "x on Auction House", 0.65, 0.85, 1)
 						end
+						if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 						GameTooltip:Show()
 					end)
 					b:SetScript("OnLeave", GameTooltip_Hide)
 					b:SetScript("OnClick", function(self)
 						local row = self:GetParent().data
-						if row and not row.isVendor and MM.SearchAH then MM.SearchAH(row.name, math.max(1, row.buyQty), row.itemID) end
+						if row and not row.isVendor then
+							if MM and MM.SearchAH then
+								MM.SearchAH(row.name, math.max(1, row.buyQty), row.itemID)
+							elseif mmApp and mmApp.searchAH then
+								mmApp.searchAH(row.name, math.max(1, row.buyQty), row.itemID)
+							end
+						end
 					end)
 					r.cells[i] = b
 				else
@@ -3230,7 +3234,13 @@ do local _ = (function()
 			end
 			r:SetScript("OnClick", function(self)
 				local row = self.data
-				if row and not row.isVendor and MM.SearchAH then MM.SearchAH(row.name, math.max(1, row.buyQty), row.itemID) end
+				if row and not row.isVendor then
+					if MM and MM.SearchAH then
+						MM.SearchAH(row.name, math.max(1, row.buyQty), row.itemID)
+					elseif mmApp and mmApp.searchAH then
+						mmApp.searchAH(row.name, math.max(1, row.buyQty), row.itemID)
+					end
+				end
 			end)
 		end
 		if d.favorCost and d.favorCost > 0 then
@@ -3482,6 +3492,7 @@ do local _ = (function()
 				GameTooltip:AddDoubleLine("NPC Vendor Floor:", formatMoney(ev.vendorUnit, true), 0.75, 0.75, 0.75, 0.85, 0.85, 0.85)
 			end
 		end
+		if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
 	end
 
@@ -3580,7 +3591,8 @@ do local _ = (function()
 		local bPurpleHex = colorHex(bPal and bPal.accentPurple, "bf5af2")
 		r.cells[1]:SetText("|cff" .. bTextHex .. tostring(d.reqStr or d.req or 1) .. "|r")
 		r.cells[2]:SetText(d.thresholds or ("|cff" .. bMutedHex .. "—|r"))
-		r.cells[3].icon:SetTexture(getItemIcon(d.itemID, MP.PROFESSIONS[getProfDB().selectedProf].icon))
+		local bProfMeta = MP.PROFESSIONS[getProfDB().selectedProf] or MP.PROFESSIONS.alchemy
+		r.cells[3].icon:SetTexture(getItemIcon(d.itemID, bProfMeta and bProfMeta.icon))
 		r.cells[3].fs:SetText("|cff" .. bTextHex .. tostring(d.name or "") .. "|r")
 		local srcOut = d.sourceLabel or "—"
 		if d.srcType == "camp" then
@@ -3614,7 +3626,11 @@ do local _ = (function()
 			r.cells[9]:SetText("|cff" .. bMutedHex .. "-|r")
 		end
 		local bChan = d.sellChannel or "-"
-		local bChanHex = (bChan == "AH" and bGreenHex) or (bChan == "V" and bSecHex) or bMutedHex
+		local bChanHex = (bChan == "AH" and bGreenHex)
+			or ((bChan == "AH+V" or bChan == "AH+DE") and bOrangeHex)
+			or (bChan == "DE" and bPurpleHex)
+			or (bChan == "V" and bSecHex)
+			or bMutedHex
 		r.cells[10]:SetText("|cff" .. bChanHex .. bChan .. "|r")
 		local bHeat = papp._micro.normalizeHeatBadge(d.heatBadge, d.demand or (d.ev and d.ev.demand))
 		r.cells[11]:SetText(bHeat or ("|cff" .. bMutedHex .. "—|r"))
@@ -3733,6 +3749,9 @@ do local _ = (function()
 		papp.ui.recFilterBtn:SetText(findOptLabel(RECIPE_FILTER_OPTIONS, effectiveFilter))
 		papp.ui.horizonBtn:SetText(findOptLabel(SELL_DAYS_OPTIONS, db.sellDays or 3))
 		papp.ui.ownedChk:SetChecked(db.useOwned ~= false)
+		if papp.ui.deRecoveryChk and papp.ui.deRecoveryChk.SetChecked then
+			papp.ui.deRecoveryChk:SetChecked(db.useDisenchantRecovery == true)
+		end
 
 		local fromSkill, targetSkill = getProfBounds(profKey)
 		if not (papp.ui.fromBox.HasFocus and papp.ui.fromBox:HasFocus()) then
@@ -3872,7 +3891,6 @@ do local _ = (function()
 			local pal = getProfPalette()
 			local textHex = colorHex(pal and pal.text, "ffffff")
 			local mutedHex = colorHex(pal and pal.textMuted, "8e8e93")
-			local greenHex = colorHex(pal and pal.accentGreen, "30d158")
 			local orangeHex = colorHex(pal and pal.accentOrange, "ff9230")
 			local redHex = colorHex(pal and pal.accentRed, "ff453a")
 
@@ -4012,9 +4030,9 @@ do local _ = (function()
 					if cards[2].unit then cards[2].unit:SetText("|cff" .. mutedHex .. "net cost" .. favorSuffix .. "|r") end
 				end
 			end
-			local copperMoney = (GetMoney and GetMoney()) or 0
+			local rawMoney = GetMoney and GetMoney() or 0
+			local copperMoney = (readable(rawMoney) and tonumber(rawMoney)) or 0
 			local runway = MP.ComputeGoldRunway and MP.ComputeGoldRunway(stepRows, copperMoney) or nil
-			papp.lastGoldRunway = runway
 			cards[2]._runway = runway
 			local runwaySuffix = ""
 			if runway and copperMoney > 0 and #stepRows > 0 then
@@ -4528,9 +4546,6 @@ do local _ = (function()
 	-- Live WoW Event Scanner (Professions, Known Recipes & Trainer Spell Fees/SkillReqs)
 	cacheOpenTradeSkills = function()
 		if ns.IsForeignTradeSkill and ns.IsForeignTradeSkill() then return false end
-		local function readable(v)
-			return not ((_G.issecretvalue and _G.issecretvalue(v)) or (type(v) == "table" and _G.issecrettable and _G.issecrettable(v)))
-		end
 		local profMap = ns.GetPlayerProfessions and ns.GetPlayerProfessions() or {}
 		local hasAnyProf = next(profMap) ~= nil
 		local db, ck = getProfDB(), MP.GetCharKey()

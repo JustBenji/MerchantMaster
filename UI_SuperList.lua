@@ -223,7 +223,7 @@ local function getThemePalette()
     return nil
 end
 local function applyFont(fs, size, weight, flags)
-    if type(fs) ~= 'table' then return end
+    if type(fs) ~= 'table' and type(fs) ~= 'userdata' then return end
     local T = ns.Theme
     if type(T) == 'table' and type(T.ApplyFont) == 'function' then
         T.ApplyFont(fs, size, weight, flags)
@@ -299,16 +299,6 @@ do
         for i = pos + 1, #s, 3 do out[#out + 1] = s:sub(i, i + 2) end
         return table.concat(out, ',')
     end
-    local function addGoldCommas(str)
-        if type(str) ~= 'string' then return str end
-        local out = str:gsub('(%d%d%d%d+)(|r|cff%x%x%x%x%x%x%x%xg|r)', function(digits, suffix)
-            return commaInt(digits) .. suffix
-        end)
-        out = out:gsub('(%d%d%d%d+)(g)', function(digits, suffix)
-            return commaInt(digits) .. suffix
-        end)
-        return out
-    end
     local function formatMoneyFallback(v, signed, noCopperWhenGold)
         local neg = v < 0
         local absVal = math.floor(math.abs(v) + 0.5)
@@ -326,7 +316,6 @@ do
         end
         return string.format('%s%dc', prefix, c)
     end
-    uiCache.addGoldCommas = addGoldCommas
     uiCache.formatMoneyFallback = formatMoneyFallback
     function uiCache.moneyNoCopperGold(v, signed, sectionKey, marketDir)
         if not number(v) then return 'n/a' end
@@ -412,6 +401,7 @@ do
     function uiCache.attachTactileMicroUX(btn, opts)
         if not (btn and btn.HookScript) or btn._mmMicroUX then return end
         btn._mmMicroUX = true
+        if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
         opts = opts or {}
         local hoverTex = opts.hoverTex
         if not hoverTex and opts.addHover and btn.CreateTexture then
@@ -608,7 +598,7 @@ local function actualCost(row)
     local cost=row.sourceCost
     if type(cost)~='table' or not cost.known then return 'n/a' end
     local parts,currencies={},{}
-    if number(cost.copper) then parts[#parts+1]=moneyCompact(cost.copper) end
+    if number(cost.copper) then parts[#parts+1]=moneyCompact(cost.copper,false,'table_recipes') end
     for id,amount in pairs(cost.currencies or {}) do
         if number(id) and number(amount) then currencies[#currencies+1]={id,amount} end
     end
@@ -1637,9 +1627,9 @@ local function cellValues(data)
     entry.qty = qty
     return v
 end
-local function measureCell(key,value,header)
+local function measureCell(key,value,header,prefOnly)
     local str=tostring(value or '')
-    local cacheName=header and 'measuredHeaders' or 'measuredStrings'
+    local cacheName=header and 'measuredHeaders' or (prefOnly and 'measuredPrefStrings' or 'measuredStrings')
     local cache=tbl[cacheName]
     if not cache then cache={}; tbl[cacheName]=cache end
     local column=cache[key]
@@ -1663,14 +1653,28 @@ local function measureCell(key,value,header)
     local padding=header and 4 or (key=='name' and 23 or 4)
     local need=math.ceil(w+padding)
     local masterCol=MASTER_BY_KEY[key]
-    if masterCol then masterCol.minWidth=math.max(masterCol.minWidth or masterCol.width,need) end
+    if masterCol then
+        if prefOnly then
+            masterCol.prefWidth=math.max(masterCol.prefWidth or masterCol.minWidth or masterCol.width,need)
+        else
+            masterCol.minWidth=math.max(masterCol.minWidth or masterCol.width,need)
+        end
+    end
     local minChanged=false
     for _,col in ipairs(tbl.columns or {}) do
         if col.key==key then
-            local prevMin=col.minWidth or col.width
-            if need>prevMin then
-                col.minWidth=need
-                minChanged=true
+            if prefOnly then
+                local prevPref=col.prefWidth or col.minWidth or col.width
+                if need>prevPref then
+                    col.prefWidth=need
+                    minChanged=true
+                end
+            else
+                local prevMin=col.minWidth or col.width
+                if need>prevMin then
+                    col.minWidth=need
+                    minChanged=true
+                end
             end
             break
         end
@@ -1744,17 +1748,17 @@ local function measureRowsOnce(dataRows,yieldSlice)
     end
     if prevDone<total or ms.mark~=mark then
         if ms.maxOwned then measureCell('ownedOutputQty',tostring(ms.maxOwned)) end
-        if ms.maxBuy then measureCell('buyCostCopper',moneyCompact(ms.maxBuy)) end
-        if ms.maxBuyEst then measureCell('buyCostCopper',moneyCompact(ms.maxBuyEst)..'*') end
-        if ms.maxCraft then measureCell('craftCost',moneyCompact(ms.maxCraft)) end
-        if ms.maxAH then measureCell('unitAH',moneyCompact(ms.maxAH)) end
+        if ms.maxBuy then measureCell('buyCostCopper',money(ms.maxBuy,false,'table_recipes'),false,true) end
+        if ms.maxBuyEst then measureCell('buyCostCopper',money(ms.maxBuyEst,false,'table_recipes')..'*',false,true) end
+        if ms.maxCraft then measureCell('craftCost',money(ms.maxCraft,false,'table_recipes'),false,true) end
+        if ms.maxAH then measureCell('unitAH',money(ms.maxAH,false,'table_recipes'),false,true) end
         if ms.maxSales then measureCell('salesPerDay',formatSalesCell(ms.maxSales)) end
-        if ms.maxTurn then measureCell('turnoverPerDay',moneyCompact(ms.maxTurn)) end
-        if ms.maxProfit then measureCell('profit',moneyCompact(ms.maxProfit,true)) end
-        if ms.minProfit then measureCell('profit',moneyCompact(ms.minProfit,true)) end
-        if ms.maxSrcCopper then measureCell('sourceCost',moneyCompact(ms.maxSrcCopper)) end
-        if ms.maxSrcFavor then measureCell('sourceCost',tostring(ms.maxSrcFavor)..' Favor') end
-        if ms.maxSrcMixC and ms.maxSrcMixF then measureCell('sourceCost',moneyCompact(ms.maxSrcMixC)..' + '..tostring(ms.maxSrcMixF)..' Favor') end
+        if ms.maxTurn then measureCell('turnoverPerDay',moneyCompact(ms.maxTurn,false,'table_recipes'),false,true) end
+        if ms.maxProfit then measureCell('profit',money(ms.maxProfit,true,'table_recipes'),false,true) end
+        if ms.minProfit then measureCell('profit',money(ms.minProfit,true,'table_recipes'),false,true) end
+        if ms.maxSrcCopper then measureCell('sourceCost',moneyCompact(ms.maxSrcCopper,false,'table_recipes'),false,true) end
+        if ms.maxSrcFavor then measureCell('sourceCost',tostring(ms.maxSrcFavor)..' Favor',false,true) end
+        if ms.maxSrcMixC and ms.maxSrcMixF then measureCell('sourceCost',moneyCompact(ms.maxSrcMixC,false,'table_recipes')..' + '..tostring(ms.maxSrcMixF)..' Favor',false,true) end
         for profKey,skill in pairs(maxSkillByProf) do
             local prof=(ns.PROF_BY_KEY or {})[profKey]
             measureCell('requiredSkill',(prof and (prof.short or prof.label) or text(profKey):sub(1,3))..' '..tostring(skill))
@@ -1779,24 +1783,20 @@ local function runGuarded(fn)
     error(err,0)
 end
 local function laterGuarded(fn) later(function() runGuarded(fn) end) end
-local fallbackText={1,1,1}
-local fallbackMuted={0.6,0.6,0.6}
-local fallbackSecondary={0.82,0.82,0.85}
-local fallbackPillText={0.88,0.88,0.90}
-local fallbackGreen={0.20,0.78,0.35}
-local fallbackOrange={1,0.55,0.16}
-local fallbackRed={1,0.26,0.27}
-local lightRed={0.722,0.078,0.102}
+local FB={
+    text={1,1,1}, muted={0.6,0.6,0.6}, secondary={0.82,0.82,0.85}, pillText={0.88,0.88,0.90},
+    green={0.20,0.78,0.35}, orange={1,0.55,0.16}, red={1,0.26,0.27}, lightRed={0.722,0.078,0.102},
+}
 local function paintRowCells(r,values,pal)
-    local textCol=(pal and pal.text) or fallbackText
-    local mutedCol=(pal and pal.textMuted) or fallbackMuted
-    local secCol=(pal and pal.textSecondary) or fallbackSecondary
-    local pillMutedCol=(pal and pal.text) or fallbackPillText
-    local greenCol=(pal and pal.accentGreen) or fallbackGreen
-    local orangeCol=(pal and pal.accentOrange) or fallbackOrange
+    local textCol=(pal and pal.text) or FB.text
+    local mutedCol=(pal and pal.textMuted) or FB.muted
+    local secCol=(pal and pal.textSecondary) or FB.secondary
+    local pillMutedCol=(pal and pal.text) or FB.pillText
+    local greenCol=(pal and pal.accentGreen) or FB.green
+    local orangeCol=(pal and pal.accentOrange) or FB.orange
     local data=r.data
     local isLight=(pal and pal.mode=='light')
-    local redCol=isLight and lightRed or ((pal and pal.accentRed) or fallbackRed)
+    local redCol=isLight and FB.lightRed or ((pal and pal.accentRed) or FB.red)
     for i,cell in ipairs(r.cells) do
         local key=tbl.columns[i].key
         local txt=values[key]
@@ -2751,22 +2751,53 @@ function provider.Create(parent,context)
     view.cellFont=view:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
     applyFont(view.cellFont,12,'regular')
     view.cellFont:Hide()
-    local formatMoney=ns.Theme.FormatMoneyText or ns.FormatMoneyCompact
-    local sample=formatMoney(99999999,false,false,'full_fixed')
     local floorMin={buyCostCopper=90,craftCost=90,unitAH=90,turnoverPerDay=90,profit=90,sourceCost=90}
-    for _,col in ipairs(MASTER_COLUMNS) do
-        col.minWidth=math.max(col.minWidth or col.width,floorMin[col.key] or 0)
-        measureCell(col.key,col.label,true)
-        if col.key=='buyCostCopper' then measureCell(col.key,sample..'*')
-        elseif col.key=='profit' then
-            measureCell(col.key,formatMoney(99999999,true,false,'full_fixed'))
-            measureCell(col.key,formatMoney(-99999999,true,false,'full_fixed'))
-        elseif col.key=='craftCost' or col.key=='unitAH' or col.key=='turnoverPerDay' or col.key=='sourceCost' then measureCell(col.key,sample) end
+    function uiCache.remeasureRecipeMoneySamples()
+        if not (view and view.measure and tbl) then return end
+        tbl.measuredPrefStrings={}
+        local fmtFF=(ns.Theme and ns.Theme.FormatMoneyText) or money
+        local sampleFF=fmtFF(99999999,false,false,'full_fixed')
+        local sampleFFPos=fmtFF(99999999,true,false,'full_fixed')
+        local sampleFFNeg=fmtFF(-99999999,true,false,'full_fixed')
+        local sampleFull=money(99999999,false,'table_recipes')
+        local sampleCompact=moneyCompact(99999999,false,'table_recipes')
+        local samplePos=money(99999999,true,'table_recipes',1)
+        local sampleNeg=money(-99999999,true,'table_recipes',-1)
+        local curW=(ns.Theme and ns.Theme.GetCurrencyColumnWidth)
+        for _,col in ipairs(MASTER_COLUMNS) do
+            local fm=floorMin[col.key]
+            if fm then
+                local cw=(curW and curW('table_recipes', col.moneySigned)) or 0
+                col.minWidth=fm
+                col.prefWidth=math.max(fm, cw)
+            end
+            measureCell(col.key,col.label,true)
+            if col.key=='buyCostCopper' then
+                measureCell(col.key,sampleFF..'*')
+                measureCell(col.key,sampleFull..'*',false,true)
+            elseif col.key=='profit' then
+                measureCell(col.key,sampleFFPos)
+                measureCell(col.key,sampleFFNeg)
+                measureCell(col.key,samplePos,false,true)
+                measureCell(col.key,sampleNeg,false,true)
+            elseif col.key=='craftCost' or col.key=='unitAH' then
+                measureCell(col.key,sampleFF)
+                measureCell(col.key,sampleFull,false,true)
+            elseif col.key=='turnoverPerDay' or col.key=='sourceCost' then
+                measureCell(col.key,sampleFF)
+                measureCell(col.key,sampleCompact,false,true)
+            end
+        end
+        for _,col in ipairs(tbl.columns or {}) do
+            local m=MASTER_BY_KEY[col.key]
+            if m then
+                col.minWidth=m.minWidth
+                col.prefWidth=m.prefWidth
+            end
+        end
+        tbl._layoutDirty=true
     end
-    for _,col in ipairs(tbl.columns) do
-        local m=MASTER_BY_KEY[col.key]
-        if m then col.minWidth=m.minWidth end
-    end
+    uiCache.remeasureRecipeMoneySamples()
 
     local pop=CreateFrame('Frame',nil,view)
     pop:SetSize(264,38+20+#MASTER_COLUMNS*24)
@@ -3453,9 +3484,15 @@ function provider.Refresh(context)
         presentSeq=presentSeq+1; uiCache.prewarmSeq=(uiCache.prewarmSeq or 0)+1; uiCache.inFlightPresent=nil
         local currentWidth=host.parent and host.parent:GetWidth() or view:GetWidth()
         local curRev=(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
-        if uiCache.boundWidth~=currentWidth or uiCache.boundCurRev~=curRev then
+        local curChanged=(uiCache.boundCurRev~=curRev)
+        if uiCache.boundWidth~=currentWidth or curChanged then
             uiCache.boundWidth=currentWidth
             uiCache.boundCurRev=curRev
+            if curChanged and tbl then
+                tbl.measuredStrings={}
+                tbl.measuredDataset=setmetatable({},{__mode='k'})
+                if uiCache.remeasureRecipeMoneySamples then uiCache.remeasureRecipeMoneySamples() end
+            end
             provider.Layout(currentWidth)
             tbl.updateHeaders()
         end
@@ -3470,6 +3507,7 @@ function provider.Refresh(context)
         else
             uiCache.viewWasHidden=false
             rebindStaleRows()
+            if curChanged then provider.RepaintVisible() end
         end
         view.summary:SetText(string.format('%d / %d recipes',#uiCache.retainedResult,#rows))
         host.statusText:SetText(context.scanBanner or string.format('%d recipes - %s',#uiCache.retainedResult,context.econInfo and context.econInfo.label or 'selected economy'))
@@ -3505,9 +3543,15 @@ function provider.Refresh(context)
             presentSeq=presentSeq+1; uiCache.inFlightPresent=nil
             local currentWidth=host.parent and host.parent:GetWidth() or view:GetWidth()
             local curRev=(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
-            if uiCache.boundWidth~=currentWidth or uiCache.boundCurRev~=curRev then
+            local curChanged=(uiCache.boundCurRev~=curRev)
+            if uiCache.boundWidth~=currentWidth or curChanged then
                 uiCache.boundWidth=currentWidth
                 uiCache.boundCurRev=curRev
+                if curChanged and tbl then
+                    tbl.measuredStrings={}
+                    tbl.measuredDataset=setmetatable({},{__mode='k'})
+                    if uiCache.remeasureRecipeMoneySamples then uiCache.remeasureRecipeMoneySamples() end
+                end
                 provider.Layout(currentWidth)
                 tbl.updateHeaders()
             end
@@ -3515,6 +3559,7 @@ function provider.Refresh(context)
                 uiCache.viewWasHidden=false
                 rebindStaleRows()
             end
+            if curChanged then provider.RepaintVisible() end
             local doneNow=#(buildState.rows or {})
             local totalNow=#(buildState.order or {})
             view.summary:SetText(string.format('%d / %d recipes (warming %d/%d)',#uiCache.earlyBoundResult,uiCache.earlyTier1Done or doneNow,doneNow,totalNow))
@@ -3580,7 +3625,7 @@ function provider.Refresh(context)
     laterGuarded(kickoff)
     return provider.bestProfit
 end
-do
+local function initQuickLook()
     local hud
     local WIDTH, INSET, CARD_WIDTH, ROW_WIDTH = 654, 15, 624, 598
     local DAY_COUNT, MAX_SLOTS, CHART_HEIGHT = 7, 24, 118
@@ -3643,22 +3688,50 @@ do
 
     local function coins(value, signed)
         if not number(value) then return '-' end
-        local mode=(ns.Theme.GetPriceDisplayMode and ns.Theme.GetPriceDisplayMode()) or 'compact'
-        if mode~='compact' or (hud and hud.data and hud.data.kind~='recipe') then
-            return ns.Theme.FormatMoneyText(value,signed,false,mode)
+        local isRec = (hud and hud.data and hud.data.kind == 'recipe')
+        local sec = isRec and 'table_recipes' or 'tables'
+        local T = ns.Theme
+        local st = (T and T.GetCurrencySectionState and T.GetCurrencySectionState(sec)) or nil
+        if not isRec then
+            if T and T.FormatMoneyText then
+                return T.FormatMoneyText(value, signed, false, nil, sec)
+            end
+            return (ns.FormatMoneyCompact and ns.FormatMoneyCompact(value, signed, sec)) or tostring(value)
         end
-        if math.abs(value)>=10000 then
-            value=math.floor(math.abs(value)/100+0.5)*(value<0 and -100 or 100)
+        local isCompact = (not st) or (st.formatMode == 'compact')
+        if isCompact and math.abs(value) >= 10000 then
+            value = math.floor(math.abs(value) / 100 + 0.5) * (value < 0 and -100 or 100)
         end
-        local parts=ns.Theme.FormatMoneyParts(value,signed,true)
-        if (parts.g>0 and parts.s==0) or (parts.g==0 and parts.s>0 and parts.c==0) then
-            return parts.text:match('^(.*) ')
+        local parts = T and T.FormatMoneyParts and T.FormatMoneyParts(value, signed, isCompact, nil, sec)
+        if not parts or type(parts.text) ~= 'string' then
+            return (T and T.FormatMoneyText and T.FormatMoneyText(value, signed, isCompact, nil, sec))
+                or (ns.FormatMoneyCompact and ns.FormatMoneyCompact(value, signed, sec))
+                or tostring(value)
+        end
+        if isCompact and ((parts.g > 0 and parts.s == 0) or (parts.g == 0 and parts.s > 0 and parts.c == 0)) then
+            return parts.text:match('^(.*) ') or parts.text
         end
         return parts.text
     end
 
     local function impactCoins(value, ink)
-        return (coins(value,'neutral'):gsub('|cff'..hud.palette.hexText,'|cff'..colorHex(quickLookInk(ink))))
+        local targetHex = colorHex(quickLookInk(ink))
+        local raw = coins(value, 'neutral')
+        if type(raw) ~= 'string' then return '-' end
+        local pal = hud and hud.palette
+        local out = raw
+        if pal and pal.hexText then
+            out = out:gsub('|cff' .. pal.hexText, '|cff' .. targetHex)
+        end
+        if out == raw and pal then
+            for _, hKey in ipairs({ 'hexGold', 'hexSilver', 'hexCopper' }) do
+                local hx = pal[hKey]
+                if type(hx) == 'string' and hx ~= '' then
+                    out = out:gsub('(|cff)' .. hx .. '([%+%-]?%d)', '%1' .. targetHex .. '%2')
+                end
+            end
+        end
+        return out
     end
 
     local function formatValue(value, kind, badgeText)
@@ -3689,7 +3762,8 @@ do
     local function formatAxisValue(value, kind)
         if not number(value) then return '-' end
         if kind=='money' or kind=='signed_money' or kind=='cost_money' then
-            return ns.Theme.FormatMoneyText(value,false,false)
+            local sec = (hud and hud.data and hud.data.kind == 'recipe') and 'table_recipes' or 'tables'
+            return ns.Theme.FormatMoneyText(value,false,false,nil,sec)
         end
         return formatValue(value,kind)
     end
@@ -4848,11 +4922,12 @@ do
         end
         if not row or (not acquisition and not catalogItem and not row.recipe) then return end
         local pal=getThemePalette()
-        local priceVer=(ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch
+        local priceVer=uiCache.curPriceRev()
+        local curRev=(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
         local openedTab=host.getActiveTab and host.getActiveTab() or 'recipes'
         if shown(hud) and hud.pinned==(keepPinned==true) and hud.row==row and hud.kind==kind
             and hud.window==context.window and hud.openedTab==openedTab
-            and hud._evalPriceVer==priceVer and hud._evalCtx==evaluation then
+            and hud._evalPriceVer==priceVer and hud._evalCurRev==curRev and hud._evalCtx==evaluation then
             hud.owner=owner
             if owner then hideRowTooltip(owner) end
             reposition()
@@ -4869,7 +4944,7 @@ do
         hud.row,hud.data,hud.owner,hud.pinned=row,data,owner,keepPinned==true
         hud.context=context
         hud.openedTab=openedTab
-        hud._evalPriceVer,hud._evalCtx=priceVer,evaluation
+        hud._evalPriceVer,hud._evalCurRev,hud._evalCtx=priceVer,curRev,evaluation
         if owner then
             hideRowTooltip(owner)
             if hud.pinned and not acquisition and not simpleRecipe and not catalogItem then
@@ -4921,11 +4996,15 @@ do
             hud.expandedKey,hud.expandedSection=nil,nil
         end
         hud.row,hud.context,hud.data=row,context,data
+        hud._evalPriceVer=uiCache.curPriceRev()
+        hud._evalCurRev=(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+        hud._evalCtx=evaluation
         paintData()
         reposition()
         return true
     end
 end
+initQuickLook()
 
 function provider.Layout(width,height,deferScrollRefresh)
     if not view then return end
@@ -5289,7 +5368,7 @@ do
             return '|cff' .. greenHex .. '+<1c|r'
         end
         if val < 0 and val > -0.5 then
-            local redHex = (pal and pal.hexNegative) or colorHex(pal and pal.accentRed, 'ff453a')
+            local redHex = (pal and (pal.hexDanger or pal.hexRed)) or colorHex(pal and pal.accentRed, 'ff453a')
             return '|cff' .. redHex .. '-<1c|r'
         end
         local rounded = math.floor(val + 0.5)
@@ -5393,7 +5472,7 @@ do
         if hasInf then
             capTxt = 'Inf'
         elseif hasFinite then
-            capTxt = money(math.floor(sumCap + 0.5), true)
+            capTxt = money(math.floor(sumCap + 0.5), true, crafterSec)
         else
             capTxt = nilFallback
         end
@@ -5497,7 +5576,12 @@ do
             or ((db[dbPrefix .. 'TopN'] ~= nil) and db[dbPrefix .. 'TopN'] or 10)
         local maxCrafts = tonumber((context and context.maxCraftsPerRecipe ~= nil) and context.maxCraftsPerRecipe or db[dbPrefix .. 'MaxCrafts']) or 0
         local budget = tonumber((context and context.budgetCopper ~= nil) and context.budgetCopper or db[dbPrefix .. 'Budget']) or 0
-        local topOnly = (context and context.topOnly ~= nil) and (context.topOnly == true) or (db[dbPrefix .. 'TopOnly'] == true)
+        local topOnly
+        if context and context.topOnly ~= nil then
+            topOnly = (context.topOnly == true)
+        else
+            topOnly = (db[dbPrefix .. 'TopOnly'] == true)
+        end
         return topN, maxCrafts, budget, topOnly
     end
 
@@ -5979,9 +6063,7 @@ do
         GameTooltip:AddLine(spec.econHeader, 1, 0.82, 0)
         local leg = row.legacy or {}
         local discParts = {}
-        if spec.showMasterChef ~= false and number(leg.bartering) and leg.bartering > 0 then
-            discParts[#discParts + 1] = string.format('Bartering %d/2 (-%d%%)', leg.bartering, leg.bartering * 5)
-        elseif spec.showMasterChef == false and number(leg.bartering) and leg.bartering > 0 then
+        if number(leg.bartering) and leg.bartering > 0 then
             discParts[#discParts + 1] = string.format('Bartering %d/2 (-%d%%)', leg.bartering, leg.bartering * 5)
         end
         if leg.honored then
@@ -6104,7 +6186,7 @@ do
         GameTooltip:AddDoubleLine('Profession / Skill', (prof and prof.full or text(row.prof)) .. ' ' .. tostring(number(row.requiredSkill) or 'n/a'), 0.85, 0.85, 0.85, 1, 1, 1)
         GameTooltip:AddDoubleLine('Source', text(row.sourceLabel), 0.85, 0.85, 0.85, 0.80, 0.90, 1)
         if number(row.buyCostCopper) then
-            GameTooltip:AddDoubleLine('Buy Recipe' .. (row.buyCostEstimated and ' (est. Favor)' or ''), money(row.buyCostCopper), 0.85, 0.85, 0.85, 1, 1, 1)
+            GameTooltip:AddDoubleLine('Buy Recipe' .. (row.buyCostEstimated and ' (est. Favor)' or ''), money(row.buyCostCopper, false, crafterSec), 0.85, 0.85, 0.85, 1, 1, 1)
         end
         if row.wowheadURL then
             GameTooltip:AddLine(row.wowheadURL, 0.6, 0.9, 1, true)
@@ -7506,8 +7588,9 @@ do
             local function commit()
                 if not isCurrent() then clearInFlight(); return end
                 local rowH = (S.host and S.host.rowHeight) or 22
-                local boxH = (S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.GetHeight and S.tbl.scrollBox:GetHeight()) or 400
-                local needed = math.ceil(math.max(1, boxH) / rowH) + 4
+                local rawH = S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.GetHeight and S.tbl.scrollBox:GetHeight()
+                local boxH = (type(rawH) == 'number' and rawH > 0) and rawH or 400
+                local needed = math.max(18, math.ceil(boxH / rowH) + 4)
                 local existing = 0
                 if S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame then
                     S.tbl.scrollBox:ForEachFrame(function(r) if r.cells then existing = existing + 1 end end)
@@ -8072,18 +8155,74 @@ do
         -- Vendor Crafter has no heat popover; safe no-op for host tab-switch contract.
     end
 
+    function H.layoutRow1(rowWidth)
+        local v = S.view
+        if not v or not v.headerBar or not v.profPills or #v.profPills == 0 then return 40 end
+        local w = tonumber(rowWidth) or (v.headerBar.GetWidth and v.headerBar:GetWidth()) or 0
+        if w < 400 then return v._row1Height or 40 end
+        local pillsW = 0
+        for i, pb in ipairs(v.profPills) do
+            local pw = (pb.GetWidth and pb:GetWidth()) or 30
+            pillsW = pillsW + pw + (i > 1 and 3 or 0)
+        end
+        local titleW = (v.hdrTitle and v.hdrTitle.GetStringWidth and v.hdrTitle:GetStringWidth()) or 0
+        if titleW <= 0 then titleW = #(spec.title or '') * 8 + 16 end
+        local needSingleRowW = 16 + titleW + 10 + pillsW + 16 + 366
+        local wrapPills = (w < needSingleRowW)
+        local row1H = wrapPills and 66 or 40
+        if v._row1Wrap ~= wrapPills or v._row1Height ~= row1H then
+            v._row1Wrap = wrapPills
+            v._row1Height = row1H
+            v.headerBar:SetHeight(row1H)
+            if v.hdrTitle then
+                v.hdrTitle:ClearAllPoints()
+                if wrapPills then
+                    v.hdrTitle:SetPoint('TOPLEFT', v.headerBar, 'TOPLEFT', 16, -11)
+                else
+                    v.hdrTitle:SetPoint('LEFT', v.headerBar, 'LEFT', 16, 0)
+                end
+            end
+            if v.colSettingsBtn then
+                v.colSettingsBtn:ClearAllPoints()
+                if wrapPills then
+                    v.colSettingsBtn:SetPoint('TOPRIGHT', v.headerBar, 'TOPRIGHT', -12, -7)
+                else
+                    v.colSettingsBtn:SetPoint('RIGHT', v.headerBar, 'RIGHT', -12, 0)
+                end
+            end
+            local prevPill = nil
+            for _, pb in ipairs(v.profPills) do
+                pb:ClearAllPoints()
+                if not prevPill then
+                    if wrapPills then
+                        pb:SetPoint('TOPLEFT', v.headerBar, 'TOPLEFT', 16, -38)
+                    else
+                        pb:SetPoint('LEFT', v.hdrTitle, 'RIGHT', 10, 0)
+                    end
+                else
+                    pb:SetPoint('LEFT', prevPill, 'RIGHT', 3, 0)
+                end
+                prevPill = pb
+            end
+            v.summaryLeftAnchor = wrapPills and v.hdrTitle or prevPill
+            H.updateShiftHeader()
+        end
+        return row1H
+    end
+
     function H.layoutRow2(rowWidth)
         local v = S.view
         if not v or not v.legacyBar or not v.row2LeftBtns then return end
         local w = tonumber(rowWidth) or (v.legacyBar.GetWidth and v.legacyBar:GetWidth()) or 0
         if w < 400 then return end
+        local row1H = H.layoutRow1(w)
         local row2 = v.legacyBar
         local infoBtn = v.legacyInfoBtn
         local infoW = (infoBtn and infoBtn._pillW) or 82
         if infoBtn then
             infoBtn:ClearAllPoints()
             infoBtn:SetPoint('TOPRIGHT', row2, 'TOPRIGHT', -12, -6)
-            infoBtn._layoutBox = { row = 1, left = w - 12 - infoW, right = w - 12, top = -46, bottom = -70 }
+            infoBtn._layoutBox = { row = 1, left = w - 12 - infoW, right = w - 12, top = -row1H - 6, bottom = -row1H - 30 }
         end
         local sub1MaxRight = infoBtn and (w - 12 - infoW - 8) or (w - 12)
         local subrow = 1
@@ -8099,15 +8238,19 @@ do
             local y = -6 - (subrow - 1) * 28
             btn:ClearAllPoints()
             btn:SetPoint('TOPLEFT', row2, 'TOPLEFT', x, y)
-            btn._layoutBox = { row = subrow, left = x, right = x + bw, top = -40 + y, bottom = -40 + y - 24 }
+            btn._layoutBox = { row = subrow, left = x, right = x + bw, top = -row1H + y, bottom = -row1H + y - 24 }
             x = x + bw + gap
         end
         local row2H = (subrow == 1) and 36 or (12 + subrow * 24 + (subrow - 1) * 4)
         v._row2Subrows = subrow
-        if v._row2Height ~= row2H then
+        if v._row2Height ~= row2H or v._row2Top ~= -row1H then
             v._row2Height = row2H
+            v._row2Top = -row1H
+            row2:ClearAllPoints()
+            row2:SetPoint('TOPLEFT', 0, -row1H)
+            row2:SetPoint('TOPRIGHT', 0, -row1H)
             row2:SetHeight(row2H)
-            local planTop = -40 - row2H
+            local planTop = -row1H - row2H
             if v.planBar then
                 v.planBar:ClearAllPoints()
                 v.planBar:SetPoint('TOPLEFT', 0, planTop)
@@ -8297,7 +8440,8 @@ do
             H.syncPlanControls(context)
             local currentWidth = (S.host and S.host.parent and S.host.parent:GetWidth()) or S.view:GetWidth()
             local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
-            if S.boundWidth ~= currentWidth or S.boundCurRev ~= curRev then
+            local curChanged = (S.boundCurRev ~= curRev)
+            if S.boundWidth ~= currentWidth or curChanged then
                 S.boundWidth = currentWidth
                 S.boundCurRev = curRev
                 vcProvider.Layout(currentWidth)
@@ -8311,9 +8455,12 @@ do
                 S.boundDatasetSig = sig
                 S.boundFilterKey = fKey
                 S.boundMetaEpoch = S.metaEpoch
-            elseif S.viewWasHidden then
-                S.viewWasHidden = false
-                H.rebindStaleRows()
+            else
+                if S.viewWasHidden then
+                    S.viewWasHidden = false
+                    H.rebindStaleRows()
+                end
+                if curChanged then vcProvider.RepaintVisible() end
             end
             if S.view.emptyText and S.view.emptyText.SetShown then
                 S.view.emptyText:SetShown(#S.retainedResult == 0)
@@ -8366,7 +8513,8 @@ do
                 S.inFlightPresent = nil
                 local currentWidth = (S.host and S.host.parent and S.host.parent:GetWidth()) or S.view:GetWidth()
                 local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
-                if S.boundWidth ~= currentWidth or S.boundCurRev ~= curRev then
+                local curChanged = (S.boundCurRev ~= curRev)
+                if S.boundWidth ~= currentWidth or curChanged then
                     S.boundWidth = currentWidth
                     S.boundCurRev = curRev
                     vcProvider.Layout(currentWidth)
@@ -8376,6 +8524,7 @@ do
                     S.viewWasHidden = false
                     H.rebindStaleRows()
                 end
+                if curChanged then vcProvider.RepaintVisible() end
                 local doneNow = S.buildState.scanned or #(S.buildState.rows or {})
                 local totalNow = #(S.buildState.order or {})
                 if S.view and S.view.summary then
@@ -8483,13 +8632,13 @@ do
         v.profPills = {}
         local prevPill = nil
         for _, pd in ipairs(PROF_PILLS) do
-            local pw = math.max(28, #pd.label * 7 + 14)
+            local pw = math.max(26, #pd.label * 6 + 12)
             local pb = CreateFrame('Button', nil, bar)
             pb:SetSize(pw, 22)
             if not prevPill then
-                pb:SetPoint('LEFT', hdrTitle, 'RIGHT', 12, 0)
+                pb:SetPoint('LEFT', hdrTitle, 'RIGHT', 10, 0)
             else
-                pb:SetPoint('LEFT', prevPill, 'RIGHT', 4, 0)
+                pb:SetPoint('LEFT', prevPill, 'RIGHT', 3, 0)
             end
             pb.key = pd.key
             if type(T) == 'table' and type(T.RoundRect) == 'function' and type(T.ASSETS) == 'table' and T.ASSETS.pill_fill then
@@ -8530,19 +8679,40 @@ do
         end)
         v.colSettingsBtn:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
 
-        v.shopButton = T.CreatePlateButton(bar, 'Shopping List', 116, 26, {variant='secondary', pill=true})
+        v.shopButton = T.CreatePlateButton(bar, 'Shop', 62, 26, {variant='secondary', pill=true})
         v.shopButton:SetPoint('RIGHT', v.colSettingsBtn, 'LEFT', -6, 0)
         v.shopButton:SetScript('OnClick', function() if S.host and S.host.toggleShoppingWindow then S.host.toggleShoppingWindow(true) end end)
+        v.shopButton:SetScript('OnEnter', function(self)
+            GameTooltip:SetOwner(self, 'ANCHOR_BOTTOMLEFT')
+            GameTooltip:AddLine('Shopping List', 1, 0.82, 0)
+            GameTooltip:AddLine('Open or close the Shopping List window.', 1, 1, 1, true)
+            H.liftAndShowTooltip()
+        end)
+        v.shopButton:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
 
-        v.resetButton = T.CreatePlateButton(bar, 'Reset Filters', 92, 26, {variant='secondary', pill=true})
+        v.resetButton = T.CreatePlateButton(bar, 'Reset', 58, 26, {variant='secondary', pill=true})
         v.resetButton:SetPoint('RIGHT', v.shopButton, 'LEFT', -6, 0)
         v.resetButton:SetScript('OnClick', H.resetFilters)
+        v.resetButton:SetScript('OnEnter', function(self)
+            GameTooltip:SetOwner(self, 'ANCHOR_BOTTOMLEFT')
+            GameTooltip:AddLine('Reset Filters', 1, 0.82, 0)
+            GameTooltip:AddLine('Clear active ' .. spec.title .. ' filters and search text.', 1, 1, 1, true)
+            H.liftAndShowTooltip()
+        end)
+        v.resetButton:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
 
         v.filtersButton = T.CreatePlateButton(bar, 'Filters', 78, 26, {variant='secondary', pill=true, icon=T.ASSETS and T.ASSETS.icon_bars, iconSize=11})
         v.filtersButton:SetPoint('RIGHT', v.resetButton, 'LEFT', -6, 0)
         v.filtersButton:SetScript('OnClick', function(self)
             if S.host and S.host.toggleScreenFilters then S.host.toggleScreenFilters(self) end
         end)
+        v.filtersButton:SetScript('OnEnter', function(self)
+            GameTooltip:SetOwner(self, 'ANCHOR_BOTTOMLEFT')
+            GameTooltip:AddLine(spec.title .. ' Filters', 1, 0.82, 0)
+            GameTooltip:AddLine('Open sidebar filter options for ' .. spec.title .. '.', 1, 1, 1, true)
+            H.liftAndShowTooltip()
+        end)
+        v.filtersButton:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
 
         local badgePill = (type(T) == 'table' and type(T.CreateBadgePill) == 'function')
             and T.CreateBadgePill(bar, 'Quick-Add Mode', 'blue', {height=22, fontSize=11, padX=14}) or nil
@@ -10256,7 +10426,6 @@ do
     function H.prepareCells()
         local t = S.tbl
         local parent = (t and t.scrollBox) or S.view
-        local T = ns.Theme
         local Chart = ns.Analytics and ns.Analytics.Chart
         local rowH = (t and t.rowHeight) or (S.host and S.host.rowHeight) or 22
         local cells, byKey = {}, {}
@@ -10295,16 +10464,20 @@ do
             end
             cell._colKey = col.key
             cell:SetScript('OnClick', function(self, button)
+                if not readable(button) or type(button) ~= 'string' then return end
                 local row = self._ownerRow
                 if not (row and row.data) then return end
                 local data = row.data
-                if shiftKeyDown() and button == 'LeftButton' then
+                local shiftValue = shiftKeyDown()
+                if shiftValue == nil then return end
+                local shiftHeld = shiftValue or S.shiftActive
+                if shiftHeld and button == 'LeftButton' then
                     if S.host and S.host.adjustItemShoppingQty then
                         S.host.adjustItemShoppingQty(data, 1)
                     end
                     return
                 end
-                if shiftKeyDown() and button == 'RightButton' then
+                if shiftHeld and button == 'RightButton' then
                     local cur = (S.host and S.host.getItemShoppingQty and S.host.getItemShoppingQty(data)) or 0
                     if cur > 0 and S.host and S.host.adjustItemShoppingQty then
                         S.host.adjustItemShoppingQty(data, -1)
@@ -10452,14 +10625,18 @@ do
             r._aiHooked = true
             r:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
             r:SetScript('OnClick', function(self, button)
+                if not readable(button) or type(button) ~= 'string' then return end
                 if not self.data then return end
-                if shiftKeyDown() and button == 'LeftButton' then
+                local shiftValue = shiftKeyDown()
+                if shiftValue == nil then return end
+                local shiftHeld = shiftValue or S.shiftActive
+                if shiftHeld and button == 'LeftButton' then
                     if S.host and S.host.adjustItemShoppingQty then
                         S.host.adjustItemShoppingQty(self.data, 1)
                     end
                     return
                 end
-                if shiftKeyDown() and button == 'RightButton' then
+                if shiftHeld and button == 'RightButton' then
                     local cur = (S.host and S.host.getItemShoppingQty and S.host.getItemShoppingQty(self.data)) or 0
                     if cur > 0 and S.host and S.host.adjustItemShoppingQty then
                         S.host.adjustItemShoppingQty(self.data, -1)
@@ -10694,14 +10871,6 @@ do
         return s.col or 'turnoverPerDay', s.asc == true
     end
 
-    function H.sortFromHost()
-        local col, asc = H.resolveSort()
-        return {
-            key = col,
-            ascending = asc,
-        }
-    end
-
     function H.buildFilterKey(context, col, asc)
         local f = H.filtersFromDB(context)
         return fingerprint({
@@ -10722,12 +10891,22 @@ do
         local c = context or S.latest or {}
         local db = H.getDB(c) or {}
         local sortCol = col or H.resolveSort()
+        local profFilter = (type(db) == 'table' and db.allItemsProfFilter) or c.profFilter or 'all'
+        local itemTypes = db.allItemsTypes
+        local skillMin = db.allItemsSkillMin
+        local skillMax = db.allItemsSkillMax
         return {
-            profFilter = (type(db) == 'table' and db.allItemsProfFilter) or c.profFilter or 'all',
-            itemTypes = db.allItemsTypes,
-            skillMin = db.allItemsSkillMin,
-            skillMax = db.allItemsSkillMax,
-            key = sortCol,
+            profFilter = profFilter,
+            itemTypes = itemTypes,
+            skillMin = skillMin,
+            skillMax = skillMax,
+            key = fingerprint({
+                prof = profFilter,
+                types = itemTypes,
+                smin = skillMin,
+                smax = skillMax,
+                col = sortCol,
+            }),
         }
     end
 
@@ -10876,9 +11055,12 @@ do
         S.filteredRows = filtered
         local currentWidth = (S.host and S.host.parent and S.host.parent:GetWidth()) or (v.GetWidth and v:GetWidth()) or 0
         local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
-        if currentWidth > 0 and (S.boundWidth ~= currentWidth or S.boundCurRev ~= curRev) then
-            S.boundWidth = currentWidth
+        local curChanged = (S.boundCurRev ~= curRev)
+        if curChanged then
             S.boundCurRev = curRev
+        end
+        if currentWidth > 0 and (S.boundWidth ~= currentWidth or curChanged) then
+            S.boundWidth = currentWidth
             aiProvider.Layout(currentWidth)
             H.styleHeaders()
         end
@@ -10893,9 +11075,14 @@ do
             S.boundDatasetSig = sig
             S.boundFilterKey = fKey
             S.boundMetaEpoch = S.metaEpoch
-        elseif S.viewWasHidden then
-            S.viewWasHidden = false
-            H.rebindStaleRows()
+        else
+            if S.viewWasHidden then
+                S.viewWasHidden = false
+                H.rebindStaleRows()
+            end
+            if curChanged then
+                aiProvider.RepaintVisible()
+            end
         end
         if v.summary then
             v.summary:SetText(string.format('%d / %d items', #filtered, tonumber(totalCount or #filtered) or 0))
@@ -11017,12 +11204,9 @@ do
             local function commit()
                 if not isCurrent() then clearInFlight(); return end
                 local rowH = (S.host and S.host.rowHeight) or 22
-                local boxH = (t.scrollBox and t.scrollBox.GetHeight and t.scrollBox:GetHeight()) or 400
-                local needed = math.ceil(math.max(1, boxH) / rowH) + 4
-                local existing = 0
-                if t.scrollBox and t.scrollBox.ForEachFrame then
-                    t.scrollBox:ForEachFrame(function(r) if r.cellGroup then existing = existing + 1 end end)
-                end
+                local rawH = t.scrollBox and t.scrollBox.GetHeight and t.scrollBox:GetHeight()
+                local boxH = (type(rawH) == 'number' and rawH > 0) and rawH or 400
+                local needed = math.max(18, math.ceil(boxH / rowH) + 4)
                 local target = math.min(#filtered, needed)
                 if #S.prepared < target then
                     local started = clockMS()
@@ -11160,6 +11344,7 @@ do
             db.allItemsDemandFilter = 'all'
             db.allItemsSkillMin = nil
             db.allItemsSkillMax = nil
+            db.allItemsSearch = ''
         end
         if S.latest then
             S.latest.profFilter = 'all'
@@ -11333,9 +11518,9 @@ do
         attachHeaderTooltip(v.resetButton, 'Reset Filters', 'Clear active profession, type, role, skill, and search filters.', 'ANCHOR_BOTTOMLEFT')
         uiCache.attachTactileMicroUX(v.resetButton, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
-        v.filtersButton = T and T.CreatePlateButton and T.CreatePlateButton(bar, 'Filters', 66, 26, { variant = 'secondary', pill = true, fontSize = 11, icon = T and T.ASSETS and T.ASSETS.icon_bars, iconSize = 11 })
+        v.filtersButton = T and T.CreatePlateButton and T.CreatePlateButton(bar, 'Filters', 78, 26, { variant = 'secondary', pill = true, fontSize = 11, icon = T and T.ASSETS and T.ASSETS.icon_bars, iconSize = 11 })
             or CreateFrame('Button', nil, bar)
-        v.filtersButton:SetSize(66, 26)
+        v.filtersButton:SetSize(78, 26)
         v.filtersButton:SetPoint('RIGHT', v.resetButton, 'LEFT', -6, 0)
         if v.filtersButton.fs and v.filtersButton.fs.SetJustifyV then v.filtersButton.fs:SetJustifyV('MIDDLE') end
         v.filtersButton:SetScript('OnClick', function(self)
@@ -11485,11 +11670,12 @@ do
             aiProvider.Refresh()
         end
         for _, box in ipairs({ minBox, maxBox }) do
-            if T and T.SkinEditBox then T.SkinEditBox(box) end
+            if box.SetNumeric then box:SetNumeric(true) end
+            if T and T.StyleEditBox then T.StyleEditBox(box) end
             box:SetScript('OnEditFocusGained', function() skillWrap._editing = true end)
             box:SetScript('OnEnterPressed', function(self) if self.ClearFocus then self:ClearFocus() end; commitSkill() end)
             box:SetScript('OnEditFocusLost', commitSkill)
-            box:SetScript('OnEscapePressed', function(self) if self.ClearFocus then self:ClearFocus() end; H.updateFilterControls() end)
+            box:SetScript('OnEscapePressed', function(self) skillWrap._editing = false; H.updateFilterControls(); if self.ClearFocus then self:ClearFocus() end end)
         end
         skillWrap.lbl, skillWrap.minBox, skillWrap.dash, skillWrap.maxBox = lbl, minBox, dash, maxBox
         v.skillControl = skillWrap
@@ -11949,15 +12135,27 @@ do
         v:Hide()
         S.view = v
 
-        v:SetScript('OnUpdate', function()
+        local function syncShiftModifier()
             if not H.active() then return end
-            local down = shiftKeyDown()
+            local state = shiftKeyDown()
+            if state == nil then return end
+            local down = (state == true)
             if down ~= S.lastShiftDown then
                 S.lastShiftDown = down
                 aiProvider.SetShiftMode(down)
             end
+        end
+        v:RegisterEvent('MODIFIER_STATE_CHANGED')
+        v:SetScript('OnEvent', function(self, event)
+            if event == 'MODIFIER_STATE_CHANGED' and shown(self) then
+                syncShiftModifier()
+            end
+        end)
+        v:SetScript('OnShow', function()
+            syncShiftModifier()
         end)
         v:SetScript('OnHide', function(self)
+            self:SetScript('OnUpdate', nil)
             S.lastShiftDown = false
             if S.shiftActive then aiProvider.SetShiftMode(false) end
             if self.colSettingsPopover and self.colSettingsPopover.Hide then self.colSettingsPopover:Hide() end

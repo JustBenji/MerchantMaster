@@ -9,6 +9,14 @@ end
 local function demandNumber(v)
 	if readable(v) and type(v) == "number" and v == v and v >= 0 and v < math.huge then return v end
 end
+local function validItemID(v)
+	if readable(v) and type(v) == "number" and v == v and v > 0 and v < math.huge then return v end
+end
+local function finiteNumber(v, signed)
+	if readable(v) and type(v) == "number" and v == v and v < math.huge and v > -math.huge and (signed or v >= 0) then
+		return v
+	end
+end
 
 -- WoW Forever (16001) Regional Unique Names helper: returns (fullName, firstName).
 -- Captures UnitName("player")'s 2nd surname return value when RegionalUniqueNamesEnabled() is active.
@@ -75,12 +83,6 @@ ns.PRICE_SOURCES = {
 	{ key = "snapshot",    label = "Local Snapshot", short = "Snapshot" },
 	{ key = "live_ah",     label = "Live AH",        short = "Saved AH" },
 	{ key = "tsm",         label = "TSM (Light)",    short = "TSM" },
-}
-
-ns.BACKGROUND_PRICE_MODES = {
-	{ key = "local", label = "Local Snapshot" },
-	{ key = "tsm",   label = "TSM Light" },
-	{ key = "none",  label = "None (Manual AH)" },
 }
 
 local LEGACY_PRICE_SOURCES = {
@@ -550,7 +552,7 @@ function ns.ResetEval()
 end
 
 function ns.RequestItemDataLoad(itemID)
-	if not itemID or itemID <= 0 then return false end
+	if not validItemID(itemID) then return false end
 	if not requestedItemIDs[itemID] and C_Item and C_Item.RequestLoadItemDataByID then
 		requestedItemIDs[itemID] = true
 		ns.pendingItemLoads[itemID] = true
@@ -562,7 +564,7 @@ end
 
 function ns.ItemName(itemID, fallback)
 	if not readable(fallback) then fallback = nil end
-	if not readable(itemID) or type(itemID) ~= "number" or itemID <= 0 then
+	if not validItemID(itemID) then
 		return fallback or "Unknown"
 	end
 	local ec = ns._evalCache
@@ -600,7 +602,7 @@ function ns.GetRecipeDisplayName(recipe)
 end
 
 function ns.ItemIcon(itemID, defaultIcon)
-	if itemID and itemID > 0 then
+	if validItemID(itemID) then
 		local ec = ns._evalCache
 		if ec and ec.itemIcons[itemID] then
 			return ec.itemIcons[itemID]
@@ -627,18 +629,20 @@ function ns.FormatMoneyCompact(copper, colorizeSign, sectionKey, marketDir)
 	-- Themed golden g / silver s / copper c suffixes whenever the theme is loaded;
 	-- the Blizzard coin-texture path below only serves bare (theme-less) hosts.
 	local theme = ns.Theme
+	local validCopper = finiteNumber(copper, true)
 	if theme and theme.FormatMoneyParts then
-		if copper == nil then
+		if validCopper == nil then
 			return "|cff" .. ((theme.PALETTE and theme.PALETTE.hexMuted) or "777777") .. "—|r"
 		end
 		if theme.FormatMoneyText then -- FormatMoneyParts(...).text without the per-call table
-			return theme.FormatMoneyText(copper, colorizeSign and true or "cost", false, nil, sectionKey, marketDir)
+			return theme.FormatMoneyText(validCopper, colorizeSign and true or "cost", false, nil, sectionKey, marketDir)
 		end
-		return theme.FormatMoneyParts(copper, colorizeSign and true or "cost", false, nil, sectionKey, marketDir).text
+		return theme.FormatMoneyParts(validCopper, colorizeSign and true or "cost", false, nil, sectionKey, marketDir).text
 	end
-	if copper == nil then
+	if validCopper == nil then
 		return "|cff777777—|r"
 	end
+	copper = validCopper
 	local sign = copper < 0 and "-" or ""
 	local val = math.floor(math.abs(copper) + 0.5)
 	local gold = math.floor(val / 10000)
@@ -732,15 +736,15 @@ local function parseSnapshotMeta(rawData)
 	local tbl = evalSnapshotLuaTable(rawData)
 	if not tbl then return nil end
 	return {
-		v = tonumber(tbl.v) or 1,
-		updatedAt = tonumber(tbl.updatedAt) or 0,
+		v = finiteNumber(tonumber(tbl.v)) or 1,
+		updatedAt = finiteNumber(tonumber(tbl.updatedAt)) or 0,
 		source = type(tbl.source) == "string" and tbl.source or "",
-		windowDays = tonumber(tbl.windowDays) or 30,
-		itemCount = tonumber(tbl.itemCount) or 0,
-		heatmapCount = tonumber(tbl.heatmapCount) or 0,
-		depthCount = tonumber(tbl.depthCount) or 0,
-		velocityCount = tonumber(tbl.velocityCount) or 0,
-		velocityObsHours = tonumber(tbl.velocityObsHours) or 0,
+		windowDays = finiteNumber(tonumber(tbl.windowDays)) or 30,
+		itemCount = finiteNumber(tonumber(tbl.itemCount)) or 0,
+		heatmapCount = finiteNumber(tonumber(tbl.heatmapCount)) or 0,
+		depthCount = finiteNumber(tonumber(tbl.depthCount)) or 0,
+		velocityCount = finiteNumber(tonumber(tbl.velocityCount)) or 0,
+		velocityObsHours = finiteNumber(tonumber(tbl.velocityObsHours)) or 0,
 	}
 end
 
@@ -845,13 +849,6 @@ local function recordSnapshotApiMismatch(actualVer, expectedVer, contextTag)
 		"Snapshot data schema mismatch (%s): got apiVersion=%s, expected %d.",
 		tostring(contextTag or "ingest"), tostring(actualVer), expectedVer
 	)
-	ns.snapshotApiMismatch = {
-		expected = expectedVer,
-		actual = actualVer,
-		tag = contextTag,
-		message = msg,
-		at = (type(time) == "function" and time()) or 0,
-	}
 	if snapshotApiMismatchWarned then return end
 	snapshotApiMismatchWarned = true
 	if ns.ConsoleEngine and type(ns.ConsoleEngine.RecordWarning) == "function" then
@@ -1299,7 +1296,26 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 		return
 	end
 	if tag == "CLEARED" then
-		ns.snapshotCleared = true
+		local lowerKey = econKey:lower()
+		if lowerKey == "_global" or lowerKey == "*" or lowerKey == "all" then
+			ns.snapshotRaw = {}
+			ns.snapshotParsed = {}
+			ns.snapshotHeatmapCache = {}
+			snapshotCacheCtl.parsedOrder = {}
+			snapshotCacheCtl.heatmapEconOrder = {}
+		else
+			local _, resolvedKey = findSnapshotRaw(econKey)
+			local targetKey = resolvedKey or econKey
+			ns.snapshotRaw[targetKey] = nil
+			ns.snapshotParsed[targetKey] = nil
+			ns.snapshotHeatmapCache[targetKey] = nil
+			snapshotCacheCtl.removeOrder(snapshotCacheCtl.parsedOrder, targetKey)
+			snapshotCacheCtl.removeOrder(snapshotCacheCtl.heatmapEconOrder, targetKey)
+		end
+		ns.snapshotCleared = (next(ns.snapshotRaw) == nil)
+		if ns.InvalidatePriceCache then
+			ns.InvalidatePriceCache({ reason = "snapshot" })
+		end
 		return true
 	end
 	if tag == "SYSTEM" then
@@ -1440,13 +1456,14 @@ local function decodeLatestEntry(rest, metaUpdatedAt, metaSource)
 	local qty = decodeBase32(f4)
 	local numA = decodeBase32(f5)
 	local tsDelta = decodeBase32(f6)
+	local baseAt = finiteNumber(metaUpdatedAt) or 0
 	return {
 		minBuyout = (minB > 0 and qty > 0) and minB or nil,
 		marketValue = mkt > 0 and mkt or nil,
 		historical = hist > 0 and hist or nil,
 		qty = qty,
 		numAuctions = numA,
-		updatedAt = metaUpdatedAt - tsDelta,
+		updatedAt = (baseAt > 0) and math.max(0, baseAt - tsDelta) or 0,
 		source = metaSource,
 	}
 end
@@ -2808,7 +2825,8 @@ end
 
 local function extractTimestamps(liveRec, snapRec)
 	local liveAt = (liveRec and type(liveRec.at) == "number" and liveRec.at > 0) and liveRec.at or 0
-	local liveIsRecent = (liveAt > 0 and (time() - liveAt) <= RECENT_LIVE_AH_SECONDS)
+	local now = (type(time) == "function" and time()) or 0
+	local liveIsRecent = (liveAt > 0 and now > 0 and (now - liveAt) <= RECENT_LIVE_AH_SECONDS)
 	local snapAt = (snapRec and type(snapRec.updatedAt) == "number" and snapRec.updatedAt > 0) and snapRec.updatedAt or 0
 	return liveAt, liveIsRecent, snapAt
 end
@@ -3134,7 +3152,7 @@ local function computeCanonicalItemPrice(itemID, econ)
 end
 
 function ns.GetCanonicalItemPrice(itemID, econOverride)
-	if not itemID or itemID <= 0 then return nil end
+	if not validItemID(itemID) then return nil end
 	local ec = ns._evalCache
 	if not econOverride then
 		if ec and ec.canonicalPrice then
@@ -3165,7 +3183,7 @@ function ns.GetCanonicalItemPrice(itemID, econOverride)
 end
 
 function ns.GetItemMarketValue7d(itemID, econOverride)
-	if not itemID or itemID <= 0 then return nil, nil end
+	if not validItemID(itemID) then return nil, nil end
 	local econ = resolveEconomyForPricing(econOverride)
 	if not econ or not econ.effectiveKey then return nil, nil end
 	local _, snapRec = ns.QueryLocalSnapshot(itemID, econ.effectiveKey)
@@ -3191,54 +3209,8 @@ function ns.GetItemMarketValue7d(itemID, econOverride)
 	return nil, nil
 end
 
-function ns.GetCanonicalPriceFreshness(econOverride)
-	local econ = resolveEconomyForPricing(econOverride)
-	local econKey = econ and econ.effectiveKey
-	local db = ns.GetDB()
-	local liveAt = 0
-	local pool = db and db.ahPrices and econKey and db.ahPrices[econKey]
-	if type(pool) == "table" and type(pool._scannedAt) == "number" and pool._scannedAt > 0 then
-		liveAt = math.floor(pool._scannedAt)
-	end
-	local bgMode = ns.GetBackgroundPriceMode and ns.GetBackgroundPriceMode() or "local"
-	local snapAt = 0
-	if bgMode == "local" and ns.Pricing and ns.Pricing.GetSnapshotMeta then
-		local meta = ns.Pricing.GetSnapshotMeta(econKey)
-		if meta and type(meta.updatedAt) == "number" and meta.updatedAt > 0 then
-			snapAt = math.floor(meta.updatedAt)
-		end
-	end
-	local tsmAt = 0
-	if econ and econ.isActive and ns.IsTSMAvailable() then
-		tsmAt = ns.GetTSMRealUpdateTime() or ns._tsmLastSeenAt or 0
-	end
-	local mode = ns.GetEffectivePriceSource()
-	local newestAt, newestSource = 0, nil
-	if mode == "live_ah" then
-		newestAt, newestSource = liveAt, (liveAt > 0 and "Live AH" or nil)
-	elseif mode == "snapshot" then
-		newestAt, newestSource = snapAt, (snapAt > 0 and "Snapshot" or nil)
-	elseif mode == "tsm" then
-		newestAt, newestSource = tsmAt, (tsmAt > 0 and "TSM (Light)" or nil)
-	else
-		if liveAt > 0 then newestAt, newestSource = liveAt, "Live AH" end
-		if snapAt > newestAt then newestAt, newestSource = snapAt, "Snapshot" end
-		if tsmAt > newestAt then newestAt, newestSource = tsmAt, "TSM (Light)" end
-	end
-	return {
-		economy = econKey,
-		mode = mode,
-		bgMode = bgMode,
-		liveAt = liveAt,
-		snapAt = snapAt,
-		tsmAt = tsmAt,
-		newestAt = newestAt,
-		newestSource = newestSource,
-	}
-end
-
 function ns.GetItemMarketPrice(itemID)
-	if not itemID or itemID <= 0 then return nil, nil, nil end
+	if not validItemID(itemID) then return nil, nil, nil end
 	local ec = ns._evalCache
 	if ec then
 		local hit = ec.mktPrice[itemID]
@@ -3260,7 +3232,7 @@ end
 
 -- Fallback price lookup skipping fresh Live AH 'absent' short-circuit (for leveling solver stability)
 function ns.GetFallbackMarketPrice(itemID)
-	if not itemID or itemID <= 0 then return nil, nil end
+	if not validItemID(itemID) then return nil, nil end
 	local can = ns.GetCanonicalItemPrice(itemID)
 	if can and can.price and can.price > 0 then
 		return can.price, can.source
@@ -3361,7 +3333,7 @@ local function computeLastKnownAHPrice(itemID)
 end
 
 function ns.GetLastKnownAHPrice(itemID)
-	if not itemID or itemID <= 0 then return nil, nil end
+	if not validItemID(itemID) then return nil, nil end
 	local ec = ns._evalCache
 	if ec and ec.lastKnownAH then
 		local hit = ec.lastKnownAH[itemID]
@@ -3377,7 +3349,7 @@ function ns.GetLastKnownAHPrice(itemID)
 end
 
 function ns.ResolveOutputSaleValuation(itemID, listed, sellable, craftCost, applyAHCut, outlierPrices)
-	if not sellable or not itemID or itemID <= 0 then
+	if not sellable or not validItemID(itemID) then
 		return {
 			isUnlisted = false,
 			unitAH = nil,
@@ -3398,7 +3370,8 @@ function ns.ResolveOutputSaleValuation(itemID, listed, sellable, craftCost, appl
 	local isUnlisted = (listed == 0) or (rawAH == nil and listed == nil)
 	local db = ns.GetDB()
 	local ovMap = outlierPrices or (db and db.outlierPrices) or nil
-	local customPrice = ovMap and tonumber(ovMap[itemID]) or nil
+	local rawCustom = (readable(ovMap) and type(ovMap) == "table") and ovMap[itemID] or nil
+	local customPrice = readable(rawCustom) and finiteNumber(tonumber(rawCustom)) or nil
 	if customPrice and customPrice <= 0 then customPrice = nil end
 
 	local unitAH, ahValue, ahSource = nil, nil, nil
@@ -3486,15 +3459,25 @@ function ns.GetBarteringRank()
 				local found = false
 				for _, nodeID in ipairs(nodes) do
 					local okN, node = pcall(C_Traits.GetNodeInfo, configID, nodeID)
-					if okN and readable(node) and type(node) == "table" and type(node.entryIDs) == "table" then
+					if okN and readable(node) and type(node) == "table" and readable(node.entryIDs) and type(node.entryIDs) == "table" then
 						for _, entryID in ipairs(node.entryIDs) do
 							local okE, entry = pcall(C_Traits.GetEntryInfo, configID, entryID)
-							local defID = okE and readable(entry) and type(entry) == "table" and entry.definitionID
+							local defID = okE and readable(entry) and type(entry) == "table" and readable(entry.definitionID) and entry.definitionID
 							if defID and C_Traits.GetDefinitionInfo then
 								local okD, def = pcall(C_Traits.GetDefinitionInfo, defID)
-								local sid = okD and readable(def) and type(def) == "table" and (def.spellID or def.overriddenSpellID)
+								local sid = nil
+								if okD and readable(def) and type(def) == "table" then
+									if readable(def.spellID) and def.spellID ~= nil then
+										sid = def.spellID
+									elseif readable(def.overriddenSpellID) and def.overriddenSpellID ~= nil then
+										sid = def.overriddenSpellID
+									end
+								end
 								if sid == BARTERING_SPELL_ID then
-									local r = tonumber(node.activeRank) or tonumber(node.ranksPurchased) or tonumber(node.currentRank) or 0
+									local rawR = (readable(node.activeRank) and node.activeRank)
+										or (readable(node.ranksPurchased) and node.ranksPurchased)
+										or (readable(node.currentRank) and node.currentRank)
+									local r = finiteNumber(tonumber(rawR)) or 0
 									rank = math.max(0, math.min(2, math.floor(r)))
 									found = true
 									break
@@ -3650,7 +3633,7 @@ function ns.GetVendorBuyPrice(itemID, staticCopper, allowLimited, barteringRankO
 	local effBarter
 	if barteringRankOverride == false then
 		effBarter = 0
-	elseif type(barteringRankOverride) == "number" then
+	elseif finiteNumber(barteringRankOverride, true) then
 		effBarter = math.max(0, math.min(2, math.floor(barteringRankOverride)))
 	else
 		effBarter = ns.GetBarteringRank()
@@ -3664,9 +3647,10 @@ function ns.GetVendorBuyPrice(itemID, staticCopper, allowLimited, barteringRankO
 	end
 	local combinedMult = barterMult * repMult
 
-	if not itemID or itemID <= 0 then
-		if type(staticCopper) == "number" and staticCopper > 0 then
-			return math.max(1, math.floor(staticCopper * combinedMult + 0.5)), false
+	if not validItemID(itemID) then
+		local sc = finiteNumber(staticCopper)
+		if sc and sc > 0 then
+			return math.max(1, math.floor(sc * combinedMult + 0.5)), false
 		end
 		return nil, false
 	end
@@ -3700,7 +3684,7 @@ end
 
 -- Tooltip helper delegating to Calculators.lua (ns.GetItemCraftOption) with persistent epoch-cleared memo.
 function ns.GetTooltipCraftCost(itemID)
-	if not itemID or itemID <= 0 then return nil end
+	if not validItemID(itemID) then return nil end
 	local hit = tooltipCraftMemo[itemID]
 	if hit ~= nil then
 		return hit ~= false and hit or nil
@@ -3717,7 +3701,7 @@ end
 
 -- Returns unitCost (copper or nil), sourceLabel, isVendor (bool)
 function ns.GetReagentUnitCost(itemID)
-	if not itemID or itemID <= 0 then return nil, nil, false end
+	if not validItemID(itemID) then return nil, nil, false end
 	local ec = ns._evalCache
 	if ec then
 		local hit = ec.reagentCost[itemID]
@@ -3776,7 +3760,7 @@ local function computeNumListed(itemID)
 end
 
 function ns.GetNumListed(itemID)
-	if not itemID or itemID <= 0 then return nil end
+	if not validItemID(itemID) then return nil end
 	local ec = ns._evalCache
 	if ec then
 		local hit = ec.numListed[itemID]
@@ -3830,7 +3814,7 @@ local function computeDailySold(itemID, economy)
 end
 
 function ns.GetDailySold(itemID)
-	if not itemID or itemID <= 0 then return nil end
+	if not validItemID(itemID) then return nil end
 	local ec = ns._evalCache
 	if ec then
 		local hit = ec.dailySold[itemID]
@@ -3847,7 +3831,7 @@ end
 
 -- Single-realm daily sales rate from Blizzard Local Snapshot hourly velocity (share = 1.0)
 function ns.GetRealmAdjustedDailySold(itemID)
-	if not itemID or itemID <= 0 then return nil, nil, 1.0 end
+	if not validItemID(itemID) then return nil, nil, 1.0 end
 	local ec = ns._evalCache
 	if ec and ec.realmDailySold then
 		local hit = ec.realmDailySold[itemID]
@@ -4195,7 +4179,7 @@ end
 
 -- Returns isSellable (boolean), bindReason (string)
 function ns.IsItemSellable(outputItemID, staticSellable, isEnchant)
-	if isEnchant or not outputItemID or outputItemID <= 0 then
+	if isEnchant or not validItemID(outputItemID) then
 		return false, "Direct Enchant (Cannot list directly on AH)"
 	end
 	local ec = ns._evalCache
@@ -4514,7 +4498,7 @@ end
 
 -- Computes total per-unit crafting cost for a recipe or writ
 function ns.ComputeCraftCost(reagents, numMade, fallbackOutputID)
-	numMade = (type(numMade) == "number" and numMade > 0) and numMade or 1
+	numMade = (finiteNumber(numMade) and numMade > 0) and numMade or 1
 	if reagents and #reagents > 0 then
 		local sum = 0
 		local breakdown = {}
@@ -5577,7 +5561,7 @@ function ns.GetRecipeWowheadURL(obj)
 end
 
 function ns.EvaluateCraftAbility(obj, profMap, repState)
-	if not obj then
+	if not readable(obj) or type(obj) ~= "table" then
 		return {
 			ableToCraft = false,
 			sortScore = 0,
@@ -7618,7 +7602,7 @@ function ns.GetRacialRepMultiplier(humanDiplomacy)
 end
 
 function ns.EvalEfficiency(netCost, rep)
-	if type(netCost) ~= "number" or type(rep) ~= "number" or rep <= 0 then return nil end
+	if not finiteNumber(netCost, true) or not finiteNumber(rep) or rep <= 0 then return nil end
 
 	local cpr = netCost / rep
 	local tier, label, hex
@@ -8242,8 +8226,10 @@ local function sortCrateTooltipBundles(a, b)
 end
 
 function ns.BuildCrateTooltipData(target, opts)
+	if not readable(target) then return nil end
 	local crate, sealed, dynamic
 	if type(target) == "number" then
+		if not validItemID(target) then return nil end
 		crate = ns.CRATE_BY_ID[target]
 		if not crate then
 			sealed = ns.SEALED_CRATE_BY_ID[target]
@@ -8252,17 +8238,19 @@ function ns.BuildCrateTooltipData(target, opts)
 			return nil
 		end
 	elseif type(target) == "table" then
-		if target.sealed and target.itemID and ns.SEALED_CRATE_BY_ID[target.itemID] then
-			sealed = ns.SEALED_CRATE_BY_ID[target.itemID]
-		elseif target.sealed and target.tier then
+		local tID = validItemID(target.itemID)
+		local tBundles = readable(target.bundles) and type(target.bundles) == "table" and target.bundles or nil
+		if readable(target.sealed) and target.sealed and tID and ns.SEALED_CRATE_BY_ID[tID] then
+			sealed = ns.SEALED_CRATE_BY_ID[tID]
+		elseif readable(target.sealed) and target.sealed and readable(target.tier) and target.tier then
 			sealed = target
-		elseif target.itemID and ns.CRATE_BY_ID[target.itemID]
-			and (target == ns.CRATE_BY_ID[target.itemID] or type(target.bundles) ~= "table") then
-			crate = ns.CRATE_BY_ID[target.itemID]
-		elseif type(target.bundles) == "table" and #target.bundles > 0 then
+		elseif tID and ns.CRATE_BY_ID[tID]
+			and (target == ns.CRATE_BY_ID[tID] or not tBundles) then
+			crate = ns.CRATE_BY_ID[tID]
+		elseif tBundles and #tBundles > 0 then
 			dynamic = target
-		elseif target.itemID and ns.SEALED_CRATE_BY_ID[target.itemID] then
-			sealed = ns.SEALED_CRATE_BY_ID[target.itemID]
+		elseif tID and ns.SEALED_CRATE_BY_ID[tID] then
+			sealed = ns.SEALED_CRATE_BY_ID[tID]
 		else
 			return nil
 		end
@@ -8270,7 +8258,7 @@ function ns.BuildCrateTooltipData(target, opts)
 		return nil
 	end
 
-	opts = opts or {}
+	opts = (readable(opts) and type(opts) == "table") and opts or {}
 	local db = ns.GetDB()
 	local crateMode = opts.crateMode or "cheapest"
 	local subCraftMode = opts.subCraftMode or "smart"

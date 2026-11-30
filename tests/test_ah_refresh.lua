@@ -118,6 +118,24 @@ do
 	MerchantMasterAPI.IsScanning=function() return false end
 	c2:Update()
 	check(math.abs(plate:GetAlpha())<1e-4 and not plate:IsShown(),'hidden panel when scan stops snaps plate alpha to 0')
+
+	-- Cycle 1 defensive guards: NaN/negative/inf dt, button OnHide hover reset, huge timestamp tooltip safety
+	MerchantMasterAPI.IsScanning=function() return true end
+	p2:Show()
+	c2:Update()
+	c2.button:Fire('OnUpdate', 0/0)
+	c2.button:Fire('OnUpdate', -5)
+	c2.button:Fire('OnUpdate', math.huge)
+	local ang = c2._spinAngle or 0
+	check(ang == ang and ang >= 0 and ang < 6.3, 'OnUpdate guards NaN, negative, and infinite dt safely')
+	c2.hovered = true
+	c2.button:Fire('OnHide')
+	check(c2.hovered == false, 'button OnHide clears hovered state')
+	MerchantMasterAPI.IsScanning=function() return false end
+	c2.state = { status = 'green', text = 'Fresh', at = 1e18 }
+	local okTip = pcall(function() c2.button:Fire('OnEnter') end)
+	check(okTip == true, 'tooltip safely handles out-of-range huge timestamps without date() error')
+	c2.button:Fire('OnLeave')
 end
 
 print('WP5 freshness: '..F.count..' assertions, 0 failures')

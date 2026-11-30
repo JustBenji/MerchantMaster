@@ -99,7 +99,6 @@ function Theme.GetCartMedallionAsset(skinKey)
 		or ns.ADDON_ICON_SMALL
 end
 
-Theme.DEFAULT_SKIN = "goblin"
 Theme.UI_SKINS = {
 	{ key = "goblin",    label = "Goblin (Trade Baron)",   short = "Goblin" },
 	{ key = "human",     label = "Human (Stormwind)",      short = "Human" },
@@ -935,10 +934,6 @@ local function commaInt(n)
 	return (neg and "-" or "") .. table.concat(out, ",")
 end
 
-function Theme.CommaInt(n)
-	return commaInt(n)
-end
-
 function Theme.FormatNumber(n, decimals)
 	local v = tonumber(n)
 	if not v or v ~= v or v == math.huge or v == -math.huge then return "0" end
@@ -1077,6 +1072,16 @@ do
 		return useCommas and commaInt(g) or tostring(g)
 	end
 
+	local function cachePatternSpec(key, spec, isValid)
+		patternSpecCount = patternSpecCount + 1
+		if patternSpecCount > 128 then
+			patternSpecCache = {}
+			patternSpecCount = 1
+		end
+		patternSpecCache[key] = { spec = spec, valid = isValid }
+		return spec, isValid
+	end
+
 	local function parseCurrencyPattern(raw)
 		if type(raw) ~= "string" then return DEFAULT_PATTERN_SPEC, false end
 		local s = raw:match("^%s*(.-)%s*$")
@@ -1090,20 +1095,17 @@ do
 		local sS, sE, sZeros = low:find("(0+)s")
 		local cS, cE, cZeros = low:find("(0+)c")
 		if not gS and not sS and not cS then
-			patternSpecCache[s] = { spec = DEFAULT_PATTERN_SPEC, valid = false }
-			return DEFAULT_PATTERN_SPEC, false
+			return cachePatternSpec(s, DEFAULT_PATTERN_SPEC, false)
 		end
 		if (gS and sS and sS < gE) or (sS and cS and cS < sE) or (gS and cS and cS < gE) then
-			patternSpecCache[s] = { spec = DEFAULT_PATTERN_SPEC, valid = false }
-			return DEFAULT_PATTERN_SPEC, false
+			return cachePatternSpec(s, DEFAULT_PATTERN_SPEC, false)
 		end
 		local showG = (gS ~= nil)
 		local showS = (sS ~= nil)
 		local showC = (cS ~= nil)
 		local rawGD = gZeros and gZeros:gsub(",", "") or "0"
 		if rawGD == "" or not rawGD:match("^0+$") then
-			patternSpecCache[s] = { spec = DEFAULT_PATTERN_SPEC, valid = false }
-			return DEFAULT_PATTERN_SPEC, false
+			return cachePatternSpec(s, DEFAULT_PATTERN_SPEC, false)
 		end
 		local minG = math.max(1, math.min(6, #rawGD))
 		local commas = (gZeros and gZeros:find(",", 1, true) ~= nil) or (minG <= 1)
@@ -1125,13 +1127,7 @@ do
 			showC = showC, minC = minC,
 			sepGS = sepGS, sepSC = sepSC,
 		}
-		patternSpecCount = patternSpecCount + 1
-		if patternSpecCount > 128 then
-			patternSpecCache = {}
-			patternSpecCount = 1
-		end
-		patternSpecCache[s] = { spec = spec, valid = true }
-		return spec, true
+		return cachePatternSpec(s, spec, true)
 	end
 
 	function Theme.ParseCurrencyPattern(pattern)
@@ -1241,7 +1237,7 @@ do
 				if not picked then
 					picked = true
 					source = (curKey == key) and "custom" or "inherited"
-					inheritedFrom = (curKey == key) and nil or curKey
+					inheritedFrom = (curKey ~= key) and curKey or nil
 				end
 			elseif bDef and (not userCfg or userCfg.inherit ~= true) then
 				if curKey == "global" and not resolved.formatMode then
@@ -1256,7 +1252,7 @@ do
 				if not picked then
 					picked = true
 					source = (curKey == key) and "builtin" or "inherited"
-					inheritedFrom = (curKey == key) and nil or curKey
+					inheritedFrom = (curKey ~= key) and curKey or nil
 				end
 			end
 			if curKey == "global" then break end
@@ -1353,6 +1349,9 @@ do
 			if entry.formatMode == "compact" or entry.formatMode == "no_copper" or entry.formatMode == "full_fixed" then
 				MerchantMasterDB.priceDisplayMode = entry.formatMode
 				lastLegacyMode = MerchantMasterDB.priceDisplayMode
+			else
+				MerchantMasterDB.priceDisplayMode = "compact"
+				lastLegacyMode = "compact"
 			end
 		end
 		Theme.BumpCurrencyRevision()
@@ -1449,7 +1448,8 @@ do
 		local signW = isSigned and 7 or 0
 		local mode = st.formatMode or "compact"
 		local showG, showS, showC = true, true, true
-		local gDigits, sDigits, cDigits = 3, 2, 2
+		local gDigits, sDigits, cDigits = 4, 2, 2
+		local gCommas = true
 		local sepGS, sepSC = "", ""
 
 		if mode == "no_copper" then
@@ -1459,16 +1459,15 @@ do
 			sepGS = " "
 			sepSC = " "
 		elseif mode == "fixed_4g" then
-			gDigits = 4
+			gDigits = 5
+			gCommas = false
 		elseif mode == "custom" then
 			local patSpec = parseCurrencyPattern(st.customPattern)
 			showG = patSpec.showG
 			showS = patSpec.showS
 			showC = patSpec.showC
-			gDigits = math.max(3, patSpec.minG or 1)
-			if showG and patSpec.commas and gDigits >= 4 then
-				gDigits = gDigits + math.floor((gDigits - 1) / 3) * (4 / digitW)
-			end
+			gDigits = math.max(4, patSpec.minG or 1)
+			gCommas = (patSpec.commas == true)
 			if showG then
 				sDigits = 2
 			elseif showS then
@@ -1485,7 +1484,8 @@ do
 
 		local w = signW
 		if showG then
-			w = w + gDigits * digitW + unitW
+			local commaW = (gCommas and gDigits >= 4) and (math.floor((gDigits - 1) / 3) * 4) or 0
+			w = w + gDigits * digitW + commaW + unitW
 		end
 		if showS then
 			if showG and sepGS ~= "" then
@@ -1500,7 +1500,7 @@ do
 			end
 			w = w + cDigits * digitW + unitW
 		end
-		return math.ceil(w + 12)
+		return math.ceil(w + 14)
 	end
 
 	-- signed: true = +green / -red, "neutral" = signed in text ink,
@@ -1949,8 +1949,13 @@ do
 	end
 	Theme.LiftTooltip = liftTooltip
 	for _, tip in ipairs({ GameTooltip, ItemRefTooltip }) do
-		if type(tip) == "table" and tip.HookScript then
-			tip:HookScript("OnShow", liftTooltip)
+		if type(tip) == "table" then
+			if tip.HookScript then
+				tip:HookScript("OnShow", liftTooltip)
+			end
+			if type(_G.hooksecurefunc) == "function" and type(tip.Show) == "function" then
+				_G.hooksecurefunc(tip, "Show", liftTooltip)
+			end
 		end
 	end
 end
@@ -2470,13 +2475,6 @@ Theme.EASINGS = {
 	easeOutCubic = function(t)
 		local u = 1 - t
 		return 1 - u * u * u
-	end,
-	easeInOut = function(t)
-		if t < 0.5 then
-			return 4 * t * t * t
-		end
-		local u = -2 * t + 2
-		return 1 - (u * u * u) * 0.5
 	end,
 }
 
@@ -4653,22 +4651,6 @@ function Theme.CreateGlyphBadge(parent, iconName, size, iconSize, opts)
 		end
 		paint()
 	end
-	function badge:SetBgColor(r, g, b, a)
-		if r == false or r == nil then
-			self._customBg = nil
-		else
-			self._customBg = { unpackColor(r, g, b, a) }
-		end
-		paint()
-	end
-	function badge:SetIconColor(r, g, b, a)
-		if r == false or r == nil then
-			self._customIconCol = nil
-		else
-			self._customIconCol = { unpackColor(r, g, b, a) }
-		end
-		paint()
-	end
 	function badge:SetShown(v)
 		if frame.SetShown then frame:SetShown(v) elseif v then frame:Show() else frame:Hide() end
 	end
@@ -4677,7 +4659,6 @@ function Theme.CreateGlyphBadge(parent, iconName, size, iconSize, opts)
 	Theme.RegisterWidget(badge, paint)
 	return badge
 end
-Theme.CreateCircularGlyph = Theme.CreateGlyphBadge
 
 function Theme.CreateProgressBar(parent, h, opts)
 	opts = opts or {}
@@ -4764,13 +4745,13 @@ function Theme.CreateProgressBar(parent, h, opts)
 		end
 		bar._frac = math.max(0, math.min(1, tonumber(frac) or 0))
 		if colorTbl ~= nil then
-			bar._color = (colorTbl == false) and nil or colorTbl
+			bar._color = (colorTbl ~= false) and colorTbl or nil
 		end
 		paint(true)
 		layoutFill()
 	end
 	function bar:SetColor(col)
-		self._color = (col == false) and nil or col
+		self._color = (col ~= false) and col or nil
 		paint()
 	end
 
@@ -4920,24 +4901,53 @@ function Theme.CreateKpiCard(parent, opts)
 		else
 			tagPill.frame:Hide()
 		end
+		local unitW = hasUnit and (((unitFs.GetUnboundedStringWidth and unitFs:GetUnboundedStringWidth()) or (unitFs.GetStringWidth and unitFs:GetStringWidth()) or 0) + (custom and 4 or 10)) or 0
+		local tagW = hasTag and (((tagPill.frame.GetWidth and tagPill.frame:GetWidth()) or 0) + (custom and 8 or 10)) or 0
+		local frameW = (frame.GetWidth and frame:GetWidth()) or 0
+		local maxValW = (frameW > 40) and math.max(32, math.floor(frameW - 32 - unitW - tagW)) or 0
 		if custom then
-			if valueFs.SetWidth then valueFs:SetWidth(0) end
+			if not card._skinTitle then
+				valueFs:ClearAllPoints()
+				valueFs:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -36)
+			end
+			if valueFs.SetWidth then
+				if maxValW > 0 then
+					local natW = (valueFs.GetUnboundedStringWidth and valueFs:GetUnboundedStringWidth()) or (valueFs.GetStringWidth and valueFs:GetStringWidth()) or 0
+					valueFs:SetWidth(natW > maxValW and maxValW or 0)
+				else
+					valueFs:SetWidth(0)
+				end
+			end
 			unitFs:ClearAllPoints()
 			unitFs:SetPoint("BOTTOMLEFT", valueFs, "BOTTOMRIGHT", 4, 1)
 		elseif opts.alignValue == "RIGHT" then
-			local accessories = (hasUnit and (10 + unitFs:GetStringWidth()) or 0)
-				+ (hasTag and (10 + tagPill.frame:GetWidth()) or 0)
+			local accessories = unitW + tagW
 			valueFs:ClearAllPoints()
 			valueFs:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -36)
 			valueFs:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16 - accessories, -36)
 			unitFs:ClearAllPoints()
 			unitFs:SetPoint("BOTTOMLEFT", valueFs, "BOTTOMRIGHT", 10, 4)
 		else
+			if not card._skinTitle then
+				valueFs:ClearAllPoints()
+				valueFs:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -36)
+			end
+			if valueFs.SetWidth then
+				if maxValW > 0 then
+					local natW = (valueFs.GetUnboundedStringWidth and valueFs:GetUnboundedStringWidth()) or (valueFs.GetStringWidth and valueFs:GetStringWidth()) or 0
+					valueFs:SetWidth(natW > maxValW and maxValW or 0)
+				else
+					valueFs:SetWidth(0)
+				end
+			end
 			unitFs:ClearAllPoints()
 			unitFs:SetPoint("BOTTOMLEFT", valueFs, "BOTTOMRIGHT", 10, 4)
 		end
 	end
 	card.syncInlineLayout = syncInlineLayout
+	if frame.HookScript then
+		frame:HookScript("OnSizeChanged", syncInlineLayout)
+	end
 
 	local function paint()
 		local pal = Theme.GetActivePalette()
@@ -4995,7 +5005,11 @@ function Theme.CreateKpiCard(parent, opts)
 			s = titleOrTbl.sub
 			vc = titleOrTbl.valueColor
 			u = titleOrTbl.unit
-			tg = (titleOrTbl.tag ~= nil) and titleOrTbl.tag or titleOrTbl.pill
+			if titleOrTbl.tag ~= nil then
+				tg = titleOrTbl.tag
+			else
+				tg = titleOrTbl.pill
+			end
 			tgv = titleOrTbl.tagVariant or titleOrTbl.pillVariant
 			ucFlag = titleOrTbl.uppercase
 		else
@@ -5003,7 +5017,12 @@ function Theme.CreateKpiCard(parent, opts)
 		end
 		if t ~= nil then
 			local str = tostring(t)
-			local wantUpper = (ucFlag ~= nil) and (ucFlag == true) or (opts.uppercase == true)
+			local wantUpper
+			if ucFlag ~= nil then
+				wantUpper = (ucFlag == true)
+			else
+				wantUpper = (opts.uppercase == true)
+			end
 			if wantUpper then str = str:upper() end
 			if Theme.IsCustomSkin and Theme.IsCustomSkin() then
 				card._skinTitle = str
@@ -5066,6 +5085,7 @@ function Theme.CreateToast(parent)
 
 	local textFs = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	textFs:SetPoint("LEFT", icon, "RIGHT", 8, 0)
+	textFs:SetPoint("RIGHT", frame, "RIGHT", -14, 0)
 	textFs:SetJustifyH("LEFT")
 	textFs:SetWordWrap(false)
 	Theme.ApplyFont(textFs, 13, "regular")
@@ -5107,8 +5127,12 @@ function Theme.CreateToast(parent)
 		end
 		toast.variant = variant or "success"
 		textFs:SetText(tostring(msg or ""))
-		local strW = (textFs.GetStringWidth and textFs:GetStringWidth()) or (#(tostring(msg or "")) * 6)
-		frame:SetWidth(math.max(140, math.ceil(strW) + 52))
+		local strW = (textFs.GetUnboundedStringWidth and textFs:GetUnboundedStringWidth())
+			or (textFs.GetStringWidth and textFs:GetStringWidth())
+			or (#(tostring(msg or "")) * 6)
+		local pW = (parent and parent.GetWidth and parent:GetWidth()) or 560
+		local maxW = math.max(240, math.min(560, math.floor(pW) - 32))
+		frame:SetWidth(math.min(maxW, math.max(140, math.ceil(strW) + 52)))
 		paint()
 		frame:Show()
 		token = token + 1
@@ -5221,10 +5245,6 @@ function Theme.CreateBrowserTab(parent, text, w, h, iconID)
 		label:SetText(t or "")
 		place(0, 0)
 	end
-	function b:ContentWidth()
-		local strW = label.GetStringWidth and label:GetStringWidth() or 64
-		return (b.glyph and 20 or 0) + math.ceil(strW)
-	end
 	function b:SetActive(on)
 		isActive = on and true or false
 		paint()
@@ -5256,6 +5276,7 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 		ddMenu:SetFrameStrata("FULLSCREEN_DIALOG")
 		ddMenu:SetFrameLevel(25)
 		ddMenu:EnableMouse(true)
+		if ddMenu.SetClampedToScreen then ddMenu:SetClampedToScreen(true) end
 		ddMenu:Hide()
 		ddMenu._appleBg = Theme.NineApple(ddMenu, "glass_r12", "toolbarBg", "borderStrong")
 		ddMenu.rows = {}
@@ -5269,6 +5290,10 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 	end
 
 	if ddMenu:IsShown() and ddMenu.owner == owner then
+		ddMenu:Hide()
+		return
+	end
+	if type(options) ~= "table" or #options == 0 then
 		ddMenu:Hide()
 		return
 	end
@@ -5325,6 +5350,7 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 			r.text = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 			Theme.ApplyFont(r.text, 12, "regular")
 			r.text:SetPoint("LEFT", 26, 0)
+			r.text:SetPoint("RIGHT", -10, 0)
 			r.text:SetJustifyH("LEFT")
 			r.text:SetWordWrap(false)
 			ddMenu.rows[i] = r
@@ -5332,7 +5358,8 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 		r:ClearAllPoints()
 		r:SetPoint("TOPLEFT", 6, -6 - (i - 1) * 24)
 		r.text:SetText(opt.label or tostring(opt.key or ""))
-		local need = (r.text.GetStringWidth and r.text:GetStringWidth() or 120) + 42
+		local need = ((r.text.GetUnboundedStringWidth and r.text:GetUnboundedStringWidth())
+			or (r.text.GetStringWidth and r.text:GetStringWidth()) or 120) + 42
 		if need > w then w = math.ceil(need) end
 		local pickedKey, pickedIdx = opt.key, i
 		r:SetScript("OnClick", function()
@@ -5353,9 +5380,13 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 	for i = 1, #(options or {}) do
 		ddMenu.rows[i]:SetWidth(w - 12)
 	end
-	ddMenu:SetSize(w, #(options or {}) * 24 + 12)
+	ddMenu:SetSize(w, #options * 24 + 12)
 	ddMenu:ClearAllPoints()
-	ddMenu:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -4)
+	if owner then
+		ddMenu:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -4)
+	else
+		ddMenu:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+	end
 	ddMenu.owner = owner
 	if ddMenu._appleBg then
 		local pal = Theme.GetActivePalette()
@@ -5516,8 +5547,6 @@ function Theme.CreateWarcraftFrameChrome(panel)
 	chrome.crest = f:CreateTexture(nil, "OVERLAY", nil, 5)
 	chrome.bannerL = f:CreateTexture(nil, "OVERLAY", nil, 0)
 	chrome.bannerR = f:CreateTexture(nil, "OVERLAY", nil, 0)
-	chrome.chainL = f:CreateTexture(nil, "OVERLAY", nil, 0)
-	chrome.chainR = f:CreateTexture(nil, "OVERLAY", nil, 0)
 
 	local function allHide()
 		f:Hide()
@@ -5654,20 +5683,6 @@ function Theme.CreateWarcraftFrameChrome(panel)
 				t:Hide()
 			end
 		end
-		local ch = art.chain
-		for _, side in ipairs({ "chainL", "chainR" }) do
-			local t = chrome[side]
-			if ch and not compact and not hideCrest and W > 900 then
-				t:SetTexture(skinTex(skin, "chain"))
-				t:ClearAllPoints()
-				local x = math.min(ch[5], W / 2 - 60)
-				t:SetPoint("BOTTOM", panel, "TOP", (side == "chainL") and -x or x, -2)
-				t:SetSize(ch[3], ch[4])
-				t:Show()
-			else
-				t:Hide()
-			end
-		end
 	end
 
 	function chrome:Paint(pal)
@@ -5747,12 +5762,6 @@ function Theme.DecorateMainWindow(panel, opts)
 	local warcraftChrome = isFable and Theme.CreateWarcraftFrameChrome(panel) or nil
 	panel.warcraftChrome = warcraftChrome
 
-	local bannerWash = panel:CreateTexture(nil, "BORDER", nil, 0)
-	bannerWash:SetPoint("TOPLEFT", 2, -2)
-	bannerWash:SetPoint("TOPRIGHT", -2, -2)
-	bannerWash:SetHeight(bannerH)
-	bannerWash:Hide()
-
 	-- Legacy header controls kept hidden in fableShell mode while preserving returned API refs
 	local crestBox = CreateFrame("Frame", nil, panel)
 	crestBox:SetSize(44, 44)
@@ -5785,24 +5794,31 @@ function Theme.DecorateMainWindow(panel, opts)
 	closeBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -12)
 	if panel.GetFrameLevel and closeBtn.SetFrameLevel then closeBtn:SetFrameLevel(panel:GetFrameLevel() + 25) end
 	closeBtn:SetScript("OnClick", function() panel:Hide() end)
+	local function hideWinTooltip()
+		if GameTooltip_Hide then GameTooltip_Hide() elseif GameTooltip then GameTooltip:Hide() end
+	end
 	closeBtn:SetScript("OnEnter", function(self)
+		if not GameTooltip then return end
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:SetText(CLOSE or "Close")
+		if Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
 	end)
-	closeBtn:SetScript("OnLeave", GameTooltip_Hide)
+	closeBtn:SetScript("OnLeave", hideWinTooltip)
 
 	local gearBtn = Theme.CreatePlateButton(panel, "", 28, 24, { icon = Theme.ASSETS.icon_gear, iconSize = 14, variant = "ghost", pill = true })
 	gearBtn:SetPoint("RIGHT", closeBtn, "LEFT", -5, 0)
 	if panel.GetFrameLevel and gearBtn.SetFrameLevel then gearBtn:SetFrameLevel(panel:GetFrameLevel() + 25) end
 	if opts.onSettings then gearBtn:SetScript("OnClick", opts.onSettings) end
 	gearBtn:SetScript("OnEnter", function(self)
+		if not GameTooltip then return end
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:AddLine(opts.settingsTitle or "MerchantMaster Settings", 1, 1, 1)
 		GameTooltip:AddLine(opts.settingsDesc or "Open Options (Economy, Price Source, Mail/Bank/Alt Inventory & Minimap).", 0.85, 0.85, 0.88, true)
+		if Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
 	end)
-	gearBtn:SetScript("OnLeave", GameTooltip_Hide)
+	gearBtn:SetScript("OnLeave", hideWinTooltip)
 
 	local rightAnchor = gearBtn
 	local ahRefresh
@@ -5818,12 +5834,14 @@ function Theme.DecorateMainWindow(panel, opts)
 		if panel.GetFrameLevel and companionBtn.SetFrameLevel then companionBtn:SetFrameLevel(panel:GetFrameLevel() + 25) end
 		if cb.onClick then companionBtn:SetScript("OnClick", cb.onClick) end
 		companionBtn:SetScript("OnEnter", function(self)
+			if not GameTooltip then return end
 			GameTooltip:SetOwner(self, "ANCHOR_TOP")
 			GameTooltip:AddLine(cb.tooltipTitle or cb.label or "Companion Addon", 1, 1, 1)
 			if cb.tooltipBody then GameTooltip:AddLine(cb.tooltipBody, 0.85, 0.85, 0.88, true) end
+			if Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 			GameTooltip:Show()
 		end)
-		companionBtn:SetScript("OnLeave", GameTooltip_Hide)
+		companionBtn:SetScript("OnLeave", hideWinTooltip)
 		rightAnchor = companionBtn
 	end
 
@@ -5967,7 +5985,6 @@ function Theme.DecorateMainWindow(panel, opts)
 		resizeGrip  = resizeGrip,
 		heightGrip  = heightGrip,
 		verFs       = verFs,
-		bannerWash  = bannerWash,
 		snapToPixels = snapToPixels,
 		window      = window,
 		ahRefresh   = ahRefresh,
@@ -5975,40 +5992,7 @@ function Theme.DecorateMainWindow(panel, opts)
 end
 
 ---------------------------------------------------------------------------------------------------
--- Shared Sidebar Section Header, Sub-Panel Switcher & Floating Modal Helpers
-
-function Theme.CreateSidebarSection(parent, title, topY, opts)
-	opts = opts or {}
-	local hdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	hdr:SetPoint("TOPLEFT", parent, "TOPLEFT", opts.leftPad or 10, topY)
-	hdr:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -(opts.rightPad or 10), topY)
-	hdr:SetJustifyH("LEFT")
-	hdr:SetWordWrap(false)
-	Theme.ApplyFont(hdr, 11, "semibold")
-	hdr:SetText(tostring(title or ""):upper())
-
-	local line = parent:CreateTexture(nil, "BORDER")
-	line:SetPoint("TOPLEFT", parent, "TOPLEFT", opts.leftPad or 10, topY - 14)
-	line:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -(opts.rightPad or 10), topY - 14)
-	line:SetHeight(1)
-	if opts.noLine then line:Hide() end
-
-	local function paint(_, pal)
-		pal = pal or Theme.GetActivePalette()
-		if hdr.SetTextColor then
-			local mc = pal.textGlassSecondary or pal.textMuted
-			hdr:SetTextColor(mc[1], mc[2], mc[3], mc[4] or 1)
-		end
-		if line.SetColorTexture then
-			local sep = pal.separator
-			line:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.4) * 0.6)
-		end
-	end
-	paint(Theme.GetMode(), Theme.GetActivePalette())
-	Theme.RegisterWidget(hdr, paint)
-
-	return topY - 18, hdr, line
-end
+-- Shared Sub-Panel Switcher & Floating Modal Helpers
 
 function Theme.CreateSubTabBar(parent, defs, onSelect)
 	local bar = CreateFrame("Frame", nil, parent)
@@ -6517,6 +6501,7 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 			end
 			if btn ~= "LeftButton" or not GetCursorPosition then return end
 			local startX, startY = GetCursorPosition()
+			if type(startX) ~= "number" or type(startY) ~= "number" then return end
 			local startW = (f.GetWidth and f:GetWidth()) or defaultW
 			local startH = (f.GetHeight and f:GetHeight()) or defaultH
 			local effScale = (f.GetEffectiveScale and f:GetEffectiveScale()) or (f.GetScale and f:GetScale()) or 1
@@ -6531,9 +6516,13 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 			paintResizeGrip(Theme.GetActivePalette(), wantWarcraft and Theme.IsCustomSkin())
 			updateSizePill(startW, startH)
 			if resizeSizePill then resizeSizePill:Show() end
-			self:SetScript("OnUpdate", function()
+			self:SetScript("OnUpdate", function(frame)
+				if type(_G.IsMouseButtonDown) == "function" then
+					local ok, down = pcall(_G.IsMouseButtonDown, "LeftButton")
+					if ok and down == false then stopResize(frame); return end
+				end
 				local cx, cy = GetCursorPosition()
-				if not cx or not cy then return end
+				if type(cx) ~= "number" or type(cy) ~= "number" then return end
 				local nw = startW + (cx - startX) / effScale
 				local nh = startH + (startY - cy) / effScale
 				applyDragSize(nw, nh, true)

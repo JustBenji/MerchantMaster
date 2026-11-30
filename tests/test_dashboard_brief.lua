@@ -779,6 +779,34 @@ do
 
     _G.MerchantMasterDB.ahPrices = savedAhPrices
     if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+
+    -- 9. Cycle 1 Polish: compact 960x540 row bounds, module Brief.Invalidate, live OnCurrencyChanged refresh & bestPanel tooltip
+    local hostC1 = CreateFrame("Frame", nil, UIParent)
+    hostC1:SetSize(960, 540)
+    local viewC1 = Brief.Create(hostC1, {
+        getEconKey = function() return ECON end,
+        getFreshnessText = function() return "Live" end,
+        getPlayerName = function() return "Gazlowe" end,
+    })
+    viewC1:Layout(960, 540)
+    local stC1 = viewC1:GetState()
+    check(stC1.visibleAlertRows == 4 and stC1.visibleBestRows == 4,
+        "960x540 clamps alert/best visible rows to 4 to fit bodyH without overflow")
+    viewC1:Show()
+    viewC1:Refresh(true, tNow)
+    local Theme = ns.Theme
+    if Theme and Theme.SetCurrencySectionConfig and Theme.ResetAllCurrencyConfig then
+        Theme.ResetAllCurrencyConfig()
+        viewC1:Refresh(false)
+        local revBefore = stC1.lastCurrencyRev
+        Theme.SetCurrencySectionConfig("overview_today", { colorMode = "currency", unitStyle = "icons", formatMode = "fixed_4g" })
+        check(stC1.lastCurrencyRev and stC1.lastCurrencyRev ~= revBefore,
+            "Theme.OnCurrencyChanged live-refreshes visible Brief dashboard on currency change")
+        check(type(Brief.Invalidate) == "function", "Brief.Invalidate module entrypoint exported")
+        Brief.Invalidate()
+        check(stC1.lastRenderSig == nil, "Brief.Invalidate clears active view renderSig")
+        Theme.ResetAllCurrencyConfig()
+    end
 end
 
 print("PASS dashboard_brief: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

@@ -110,6 +110,14 @@ end
 local function valid(value)
     return safe(value) and type(value) == 'number' and value == value and value > 0 and value < math.huge
 end
+local function fmtTimestamp(ts)
+    if not valid(ts) then return 'unavailable' end
+    if type(date) == 'function' then
+        local ok, str = pcall(date, '%Y-%m-%d %H:%M:%S', ts)
+        if ok and type(str) == 'string' then return str end
+    end
+    return tostring(ts)
+end
 -- A live browse scan or a deep order-book lot scan is running right now.
 -- knownActive / knownText: browse-scan state the caller already read (skips the API round trip).
 local function scanStatus(knownActive, knownText)
@@ -227,31 +235,32 @@ function Refresh.Create(panel, anchor)
             return
         end
         GameTooltip:AddLine('Refresh AH', 1, 1, 1)
+        local state = c.state or { text = 'Never scanned' }
         if c.scanning then
             GameTooltip:AddLine(c.scanText or 'Scanning the Auction House...', 0.35, 0.78, 0.98)
         else
-            GameTooltip:AddLine(c.state.text, 0.90, 0.90, 0.94)
+            GameTooltip:AddLine(state.text or 'Never scanned', 0.90, 0.90, 0.94)
         end
-        local stamp = c.state.at
+        local stamp = state.at
         local suppressed = safe(ns.IsLocalSnapshotSuppressed) and type(ns.IsLocalSnapshotSuppressed) == 'function' and ns.IsLocalSnapshotSuppressed()
         local showSnapInfo = hasSnapshotCapability() and not suppressed
-        if c.state.isTSM then
-            GameTooltip:AddLine('Last TSM update: ' .. (stamp and (date and date('%Y-%m-%d %H:%M:%S', stamp) or tostring(stamp)) or 'unavailable'), 0.75, 0.76, 0.80)
-            if c.state.manualAt then
-                GameTooltip:AddLine('Last full scan: ' .. (date and date('%Y-%m-%d %H:%M:%S', c.state.manualAt) or tostring(c.state.manualAt)), 0.75, 0.76, 0.80)
+        if state.isTSM then
+            GameTooltip:AddLine('Last TSM update: ' .. fmtTimestamp(stamp), 0.75, 0.76, 0.80)
+            if state.manualAt then
+                GameTooltip:AddLine('Last full scan: ' .. fmtTimestamp(state.manualAt), 0.75, 0.76, 0.80)
             end
-            if showSnapInfo and c.state.snapAt then
-                GameTooltip:AddLine('Last snapshot: ' .. (date and date('%Y-%m-%d %H:%M:%S', c.state.snapAt) or tostring(c.state.snapAt)), 0.75, 0.76, 0.80)
+            if showSnapInfo and state.snapAt then
+                GameTooltip:AddLine('Last snapshot: ' .. fmtTimestamp(state.snapAt), 0.75, 0.76, 0.80)
             end
-        elseif showSnapInfo and c.state.isSnapshot then
-            GameTooltip:AddLine('Last snapshot: ' .. (stamp and (date and date('%Y-%m-%d %H:%M:%S', stamp) or tostring(stamp)) or 'unavailable'), 0.75, 0.76, 0.80)
-            if c.state.manualAt then
-                GameTooltip:AddLine('Last full scan: ' .. (date and date('%Y-%m-%d %H:%M:%S', c.state.manualAt) or tostring(c.state.manualAt)), 0.75, 0.76, 0.80)
+        elseif showSnapInfo and state.isSnapshot then
+            GameTooltip:AddLine('Last snapshot: ' .. fmtTimestamp(stamp), 0.75, 0.76, 0.80)
+            if state.manualAt then
+                GameTooltip:AddLine('Last full scan: ' .. fmtTimestamp(state.manualAt), 0.75, 0.76, 0.80)
             end
         else
-            GameTooltip:AddLine(stamp and ('Last full scan: ' .. (date and date('%Y-%m-%d %H:%M:%S', stamp) or tostring(stamp))) or 'Last full scan: unavailable', 0.75, 0.76, 0.80)
-            if showSnapInfo and c.state.snapAt then
-                GameTooltip:AddLine('Last snapshot: ' .. (date and date('%Y-%m-%d %H:%M:%S', c.state.snapAt) or tostring(c.state.snapAt)), 0.75, 0.76, 0.80)
+            GameTooltip:AddLine('Last full scan: ' .. fmtTimestamp(stamp), 0.75, 0.76, 0.80)
+            if showSnapInfo and state.snapAt then
+                GameTooltip:AddLine('Last snapshot: ' .. fmtTimestamp(state.snapAt), 0.75, 0.76, 0.80)
             end
         end
         if c.scanning then
@@ -314,7 +323,8 @@ function Refresh.Create(panel, anchor)
             or (fs.GetStringWidth and fs:GetStringWidth())
             or 0
         if mw < 16 and type(txt) == 'string' and #txt > 0 then
-            mw = 7.2 * #txt
+            local plain = txt:gsub('|c%x%x%x%x%x%x%x%x', ''):gsub('|r', ''):gsub('|T.-|t', '')
+            mw = 7.2 * #plain
         end
         return mw
     end
@@ -367,6 +377,9 @@ function Refresh.Create(panel, anchor)
                 end
                 c._expandedCapsule = false
             end
+        elseif c._lastCapsuleBtnW ~= w then
+            c._lastCapsuleBtnW = w
+            pcall(ui._updateStatusCapsuleWidth)
         end
 
         -- Hook app.updateScanChrome once so capsule width & syncFs anchor stay aligned after scan chrome updates
@@ -544,7 +557,6 @@ function Refresh.Create(panel, anchor)
                 end
             end
         end
-        button.freshnessStatus = self.state.status
         button.scanning = scanning
         button.ahNotOpen = self.ahNotOpen == true
         c.iconPath = self.ahNotOpen and closeIconPath or iconPath
@@ -562,6 +574,8 @@ function Refresh.Create(panel, anchor)
         attachScript(button, 'OnMouseUp', function() setPressed(false) end)
         attachScript(button, 'OnHide', function()
             setPressed(false)
+            c.hovered = false
+            hideOwnedTooltip()
             local fillTarget = button._mmFreshnessPlate or button._mmFreshnessFill
             if fillTarget then
                 stopHoverFade(fillTarget)
@@ -593,7 +607,11 @@ function Refresh.Create(panel, anchor)
         if c.ahNotOpen and not c.scanning then tooltip() end
     end)
     button:SetScript('OnEnter', function() c.hovered = true; c:Update() end)
-    button:SetScript('OnLeave', function() c.hovered = false; c:Update(); if GameTooltip_Hide then GameTooltip_Hide() end end)
+    button:SetScript('OnLeave', function()
+        c.hovered = false
+        c:Update()
+        if GameTooltip_Hide then GameTooltip_Hide() else hideOwnedTooltip() end
+    end)
     if ns.Theme and ns.Theme.OnModeChanged then
         ns.Theme.OnModeChanged(function() c:Update() end)
     end
@@ -602,7 +620,8 @@ function Refresh.Create(panel, anchor)
         c._onUpdateActive = true
         local elapsed = 0
         button:SetScript('OnUpdate', function(_, dt)
-            dt = dt or 0
+            dt = tonumber(dt) or 0
+            if dt ~= dt or dt < 0 or dt == math.huge then dt = 0 end
             local activeFill = button._mmFreshnessPlate or button._mmFreshnessFill
             if activeFill then stepHoverFade(activeFill, dt) end
             if c.scanning then

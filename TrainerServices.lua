@@ -140,8 +140,10 @@ function TrainerServices.Initialize(getProfDB)
                     if cost then
                         db.trainerCosts[service.name]=cost
                         if rec then
-                            db.trainerCosts[rec.n or rec.name]=cost
-                            db.trainerCosts[rec.s or rec.spellID]=cost
+                            local rName=rec.n or rec.name
+                            local rSid=rec.s or rec.spellID
+                            if rName then db.trainerCosts[rName]=cost end
+                            if rSid then db.trainerCosts[rSid]=cost end
                         end
                     end
                     if pk and ((req and req>0) or (level and level>0)) then
@@ -149,9 +151,11 @@ function TrainerServices.Initialize(getProfDB)
                         local cleanLevel=(level and level>0) and math.floor(level) or nil
                         if rec then
                             local sid=rec.s or rec.spellID
-                            db.trainerReqs[pk]=db.trainerReqs[pk] or {}
-                            local prev=db.trainerReqs[pk][sid] or {}
-                            db.trainerReqs[pk][sid]={req=cleanReq or prev.req,rlv=cleanLevel or prev.rlv}
+                            if sid then
+                                db.trainerReqs[pk]=db.trainerReqs[pk] or {}
+                                local prev=db.trainerReqs[pk][sid] or {}
+                                db.trainerReqs[pk][sid]={req=cleanReq or prev.req,rlv=cleanLevel or prev.rlv}
+                            end
                         end
                         local key=pk .. "|" .. ((rec and (rec.n or rec.name)) or service.normalizedName)
                         local prev=db.trainerReqsByName[key] or {}

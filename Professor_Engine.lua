@@ -575,42 +575,63 @@ function MP.InitPricingBridge()
 	return true
 end
 
+local function isReadableVal(v)
+	if issecretvalue and issecretvalue(v) then return false end
+	if type(v) == "table" and issecrettable and issecrettable(v) then return false end
+	return true
+end
+
+local function isFinitePositive(v)
+	return isReadableVal(v) and type(v) == "number" and v == v and v > 0 and v < math.huge
+end
+
+local function isFiniteNonNeg(v)
+	return isReadableVal(v) and type(v) == "number" and v == v and v >= 0 and v < math.huge
+end
+
 function MP.ItemName(itemID)
-	if not itemID or itemID <= 0 then return "" end
+	if not isFinitePositive(itemID) then return "" end
 	local mns = resolveMns()
 	if mns and mns.ItemName then
-		local nm = mns.ItemName(itemID)
-		if nm and not nm:find("^Item #") then return nm end
+		local ok, nm = pcall(mns.ItemName, itemID)
+		if ok and isReadableVal(nm) and type(nm) == "string" and nm ~= "" and not nm:find("^Item #") then
+			return nm
+		end
 	end
 	local info = MP.ITEM_INFO and MP.ITEM_INFO[itemID]
 	if info and info.name and info.name ~= "" then return info.name end
-	if GetItemInfo then
-		local nm = GetItemInfo(itemID)
-		if nm then return nm end
+	if C_Item and C_Item.GetItemInfo then
+		local ok, nm = pcall(C_Item.GetItemInfo, itemID)
+		if ok and isReadableVal(nm) and type(nm) == "string" and nm ~= "" then return nm end
+	elseif GetItemInfo then
+		local ok, nm = pcall(GetItemInfo, itemID)
+		if ok and isReadableVal(nm) and type(nm) == "string" and nm ~= "" then return nm end
 	end
 	return "Item #" .. tostring(itemID)
 end
 
 function MP.GetVendorSell(itemID)
-	if not itemID or itemID <= 0 then return 0 end
+	if not isFinitePositive(itemID) then return 0 end
 	local mns = resolveMns()
 	if mns and mns.GetVendorSellPrice then
-		local liveSell = mns.GetVendorSellPrice(itemID)
-		if type(liveSell) == "number" and liveSell >= 0 then
+		local ok, liveSell = pcall(mns.GetVendorSellPrice, itemID)
+		if ok and isFiniteNonNeg(liveSell) then
 			return liveSell
 		end
 	end
 	local sellPrice
 	if C_Item and C_Item.GetItemInfo then
-		sellPrice = select(11, C_Item.GetItemInfo(itemID))
+		local ok, _, _, _, _, _, _, _, _, _, _, sp = pcall(C_Item.GetItemInfo, itemID)
+		if ok then sellPrice = sp end
 	elseif GetItemInfo then
-		sellPrice = select(11, GetItemInfo(itemID))
+		local ok, _, _, _, _, _, _, _, _, _, _, sp = pcall(GetItemInfo, itemID)
+		if ok then sellPrice = sp end
 	end
-	if type(sellPrice) == "number" and sellPrice >= 0 then
+	if isFiniteNonNeg(sellPrice) then
 		return math_floor(sellPrice + 0.5)
 	end
 	local info = MP.ITEM_INFO and MP.ITEM_INFO[itemID]
-	if info and type(info.sell) == "number" and info.sell >= 0 then
+	if info and isFiniteNonNeg(info.sell) then
 		return info.sell
 	end
 	return 0
@@ -889,9 +910,17 @@ end
 function MP.GetEffectiveThresholds(rec, db)
 	if not rec then return 1, 1, 1, 1, 1 end
 	local effReq, effRlv = MP.GetEffectiveRecipeReqs(rec, db ~= false and db or nil, rec.prof)
+	local rawGr = tonumber(rec.gr)
 	local y = math_max(effReq, tonumber(rec.y) or effReq)
 	local g = math_max(y, tonumber(rec.g) or y)
-	local gr = math_max(g, tonumber(rec.gr) or g)
+	local gr
+	if rawGr then
+		gr = math_max(effReq, rawGr)
+		y = math_max(effReq, math_min(y, gr))
+		g = math_max(y, math_min(g, gr))
+	else
+		gr = g
+	end
 	local ltDb = (db ~= false) and (db or MP.GetDB()) or nil
 	local lt = (type(ltDb) == "table" and type(ltDb.liveThresholds) == "table" and rec.s) and ltDb.liveThresholds[rec.s] or nil
 	if type(lt) == "table" then
@@ -915,7 +944,9 @@ end
 function MP.RecordLiveRecipeColor(spellID, skillRank, difficulty, exactGrey, db)
 	local sid = tonumber(spellID)
 	local rk = tonumber(skillRank)
-	if not sid or sid <= 0 or not rk or rk < 1 or rk > 350 or type(difficulty) ~= "string" then
+	if not sid or sid ~= sid or sid == math.huge or sid == -math.huge or sid <= 0
+		or not rk or rk ~= rk or rk == math.huge or rk == -math.huge or rk < 1 or rk > 350
+		or type(difficulty) ~= "string" then
 		return false
 	end
 	local d = difficulty:lower()
@@ -976,7 +1007,7 @@ function MP.RecordLiveRecipeColor(spellID, skillRank, difficulty, exactGrey, db)
 	end
 
 	local eg = tonumber(exactGrey)
-	if eg and eg > 0 then
+	if eg and eg == eg and eg > 0 and eg < math.huge then
 		cur.gr = math_floor(eg)
 	end
 
@@ -1418,7 +1449,7 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 	local spotAHGrossUnit = nil
 	local conservativeCapped, conservativeAnchorSrc = false, nil
 	local lastKnownAHUnit, lastKnownAHSource = nil, nil
-	local rawDailySold, realmDailySold, listed, saleRate, saleAvg = nil, nil, nil, nil, nil
+	local rawDailySold, realmDailySold, listed, saleRate = nil, nil, nil, nil
 	local isUnlisted, isCustomPrice = false, false
 	if canAH and mns then
 		rawAHUnit, rawAHSource = mns.GetItemMarketPrice(outID)
@@ -1754,6 +1785,7 @@ local function buildSolverContext(profKey, opts)
 	local rawSubMode = opts.subCraftMode or (mmdb and mmdb.subCraftMode) or db.subCraftMode or "smart"
 	if rawSubMode == "cheapest" then rawSubMode = "smart" end
 	local sharedSubOverrides = opts.subCraftOverrides or (mmdb and mmdb.subCraftOverrides) or db.subCraftOverrides
+	local mmApi = MP.GetMM()
 	local explicitByID = type(opts.ownedCountsByID) == "table"
 	local explicitByName = type(opts.ownedCounts) == "table"
 	local ownedByID = nil
@@ -1774,8 +1806,8 @@ local function buildSolverContext(profKey, opts)
 				end
 			end
 		end
-	elseif MM and MM.GetOwnedCountsByID then
-		ownedByID = MM.GetOwnedCountsByID()
+	elseif mmApi and type(mmApi.GetOwnedCountsByID) == "function" then
+		ownedByID = mmApi.GetOwnedCountsByID()
 	end
 
 	return {
@@ -1797,7 +1829,7 @@ local function buildSolverContext(profKey, opts)
 		useDisenchantRecovery = (opts.useDisenchantRecovery ~= nil) and (opts.useDisenchantRecovery == true) or (db.useDisenchantRecovery == true),
 		playerKnowsEnchanting = (opts.playerKnowsEnchanting ~= nil) and (opts.playerKnowsEnchanting == true) or ((opts.liveProfs or MP.ScanPlayerProfessions() or {}).enchanting ~= nil),
 		useOwned = useOwned,
-		ownedCounts = opts.ownedCounts or (MM and MM.GetOwnedCounts and MM.GetOwnedCounts()) or {},
+		ownedCounts = opts.ownedCounts or (mmApi and type(mmApi.GetOwnedCounts) == "function" and mmApi.GetOwnedCounts()) or {},
 		ownedByID = ownedByID,
 		_ownedIDsExclusive = explicitByID,
 		_allowOwnedExtra = (not explicitByID and not explicitByName),
@@ -1816,40 +1848,6 @@ local function buildSolverContext(profKey, opts)
 		itemOptionCache = {},
 		subEvCache = {},
 	}
-end
-
-local function hasUnlockedInChain(prevNode, checkSpellID, checkRodCat)
-	local cur = prevNode
-	while cur do
-		if checkSpellID and cur.unlockedSpells and cur.unlockedSpells[checkSpellID] then
-			return true
-		end
-		if checkRodCat and cur.rodCat == checkRodCat then
-			return true
-		end
-		cur = cur.prev
-	end
-	return false
-end
-
-local function collectSubUnlockCosts(ev, prevNode, unlockedSpells, seen)
-	local extra = 0
-	seen = seen or {}
-	for _, rg in ipairs(ev.reagentDetails or {}) do
-		local subEv = rg.sameProfSubEv
-		if subEv and subEv.rec and not seen[subEv.rec.s] then
-			seen[subEv.rec.s] = true
-			if not subEv.known and not hasUnlockedInChain(prevNode, subEv.rec.s, nil) then
-				extra = extra + (subEv.baseUnlockCost or 0)
-				unlockedSpells = unlockedSpells or {}
-				unlockedSpells[subEv.rec.s] = true
-			end
-			local childExtra
-			childExtra, unlockedSpells = collectSubUnlockCosts(subEv, prevNode, unlockedSpells, seen)
-			extra = extra + childExtra
-		end
-	end
-	return extra, unlockedSpells
 end
 
 local function collectUnlearnedSubNodes(subEv, outList, seen)
@@ -3165,7 +3163,7 @@ local function analyzeSkillCoverage(candidates, startSkill, targetSkill)
 		local ev = candidates[i]
 		local rec = ev.rec
 		local aStart = math_max(startSkill, ev.effReq or rec.req or 1)
-		local aEnd = math_min(targetSkill, rec.gr or 0)
+		local aEnd = math_min(targetSkill, ev.effGr or rec.gr or 0)
 		for s = aStart, aEnd - 1 do
 			covered[s] = true
 		end
@@ -3192,6 +3190,157 @@ end
 local solvePathCache = {}
 function MP.InvalidateSolveCache()
 	solvePathCache = {}
+end
+
+-----------------------------------------------------------------------------------------------
+-- Trainer locations for rank milestones (Apprentice 75, Journeyman 150, Expert 225, Artisan 300)
+do
+	local CAP_TRAINERS = {
+		A = { short = "Capital Cities", detail = "Capital City Trainers (Stormwind / Ironforge / Darnassus)" },
+		H = { short = "Capital Cities", detail = "Capital City Trainers (Orgrimmar / Undercity / Thunder Bluff)" },
+	}
+	local MINING_TRAINERS = {
+		A = { short = "Capital Cities", detail = "Any Capital Mining Trainer (Ironforge / Stormwind)" },
+		H = { short = "Capital Cities", detail = "Any Capital Mining Trainer (Orgrimmar / Undercity / Thunder Bluff)" },
+	}
+	MP.RANK_TRAINERS = MP.RANK_TRAINERS or {
+		alchemy = {
+			[75]  = CAP_TRAINERS,
+			[150] = CAP_TRAINERS,
+			[225] = {
+				A = { short = "Ainethil, Darnassus (54.9, 24.0)", detail = "Ainethil - Darnassus, Craftsmen's Terrace (54.9, 24.0)" },
+				H = { short = "Doctor Herbert Halsey, Undercity (47.8, 73.3)", detail = "Doctor Herbert Halsey - Undercity, Apothecarium (47.8, 73.3)" },
+			},
+			[300] = {
+				A = { short = "Kylanna Windwhisper, Feralas (32.6, 43.8)", detail = "Kylanna Windwhisper - Feralas, Feathermoon Stronghold (32.6, 43.8)" },
+				H = { short = "Rogvar, Swamp of Sorrows (48.5, 55.9)", detail = "Rogvar - Swamp of Sorrows, Stonard (48.5, 55.9)" },
+			},
+		},
+		blacksmithing = {
+			[75]  = CAP_TRAINERS,
+			[150] = CAP_TRAINERS,
+			[225] = {
+				A = { short = "Bengus Deepforge, Ironforge (52.5, 41.5)", detail = "Bengus Deepforge - Ironforge, The Great Forge (52.5, 41.5)" },
+				H = { short = "Saru Steelfury, Orgrimmar (82.3, 23.0)", detail = "Saru Steelfury - Orgrimmar, Valley of Honor (82.3, 23.0)" },
+			},
+			[300] = {
+				AH = { short = "Brikk Keencraft, Booty Bay (29.0, 75.6)", detail = "Brikk Keencraft - Stranglethorn Vale, Booty Bay (29.0, 75.6)" },
+			},
+		},
+		enchanting = {
+			[75]  = CAP_TRAINERS,
+			[150] = CAP_TRAINERS,
+			[225] = {
+				A = { short = "Kitta Firewind, Elwynn Forest (64.9, 70.7)", detail = "Kitta Firewind - Elwynn Forest, Tower of Azora (64.9, 70.7)" },
+				H = { short = "Hgarth, Stonetalon Mtns (49.2, 57.2)", detail = "Hgarth - Stonetalon Mountains, Sun Rock Retreat (49.2, 57.2)" },
+			},
+			[300] = {
+				AH = { short = "Annora, Uldaman (Badlands)", detail = "Annora - Uldaman (inside dungeon, Badlands)" },
+			},
+		},
+		engineering = {
+			[75]  = CAP_TRAINERS,
+			[150] = CAP_TRAINERS,
+			[225] = {
+				A = { short = "Springspindle Fizzlegear, Ironforge (68.5, 43.5)", detail = "Springspindle Fizzlegear - Ironforge, Tinker Town (68.5, 43.5)" },
+				H = { short = "Roxxik, Orgrimmar (76.2, 25.2)", detail = "Roxxik - Orgrimmar, Valley of Honor (76.2, 25.2)" },
+			},
+			[300] = {
+				AH = { short = "Buzzek Bracketswing, Gadgetzan (52.3, 27.7)", detail = "Buzzek Bracketswing - Tanaris, Gadgetzan (52.3, 27.7)" },
+			},
+		},
+		leatherworking = {
+			[75]  = CAP_TRAINERS,
+			[150] = CAP_TRAINERS,
+			[225] = {
+				A = { short = "Telonis, Darnassus (64.4, 21.5)", detail = "Telonis - Darnassus, Craftsmen's Terrace (64.4, 21.5)" },
+				H = { short = "Una, Thunder Bluff (41.5, 42.6)", detail = "Una - Thunder Bluff, Middle Rise (41.5, 42.6)" },
+			},
+			[300] = {
+				A = { short = "Drakk Stonehand, The Hinterlands (13.4, 43.5)", detail = "Drakk Stonehand - The Hinterlands, Aerie Peak (13.4, 43.5)" },
+				H = { short = "Hahrana Ironhide, Feralas (74.4, 43.1)", detail = "Hahrana Ironhide - Feralas, Camp Mojache (74.4, 43.1)" },
+			},
+		},
+		tailoring = {
+			[75]  = CAP_TRAINERS,
+			[150] = CAP_TRAINERS,
+			[225] = {
+				A = { short = "Georgio Bolero, Stormwind (53.1, 81.3)", detail = "Georgio Bolero - Stormwind City, Mage Quarter (53.1, 81.3)" },
+				H = { short = "Josef Gregorian, Undercity (70.8, 30.7)", detail = "Josef Gregorian - Undercity, Magic Quarter (70.8, 30.7)" },
+			},
+			[300] = {
+				A = { short = "Timothy Worthington, Theramore (66.2, 51.8)", detail = "Timothy Worthington - Dustwallow Marsh, Theramore Isle (66.2, 51.8)" },
+				H = { short = "Daryl Stack, Tarren Mill (63.7, 20.8)", detail = "Daryl Stack - Hillsbrad Foothills, Tarren Mill (63.7, 20.8)" },
+			},
+		},
+		mining = {
+			[75]  = MINING_TRAINERS,
+			[150] = MINING_TRAINERS,
+			[225] = MINING_TRAINERS,
+			[300] = MINING_TRAINERS,
+		},
+		cooking = {
+			[75]  = CAP_TRAINERS,
+			[150] = CAP_TRAINERS,
+			[225] = {
+				A = { short = "Shandrina, Ashenvale (49.5, 67.1)", detail = "Shandrina - Ashenvale, Silverwind Refuge (49.5, 67.1) [Book]" },
+				H = { short = "Wulan, Desolace (26.2, 69.7)", detail = "Wulan - Desolace, Shadowprey Village (26.2, 69.7) [Book]" },
+			},
+			[300] = {
+				AH = { short = "Dirge Quikcleave, Gadgetzan (52.6, 28.1)", detail = "Dirge Quikcleave - Tanaris, Gadgetzan (52.6, 28.1) [Quest: Clamlette Surprise]" },
+			},
+		},
+		firstaid = {
+			[75]  = CAP_TRAINERS,
+			[150] = CAP_TRAINERS,
+			[225] = {
+				A = { short = "Deneb Walker, Arathi Highlands (27.0, 58.8)", detail = "Deneb Walker - Arathi Highlands, Stromgarde Keep (27.0, 58.8) [Book]" },
+				H = { short = "Balai Lok'Wein, Dustwallow Marsh (36.5, 30.4)", detail = "Balai Lok'Wein - Dustwallow Marsh, Brackenwall Village (36.5, 30.4) [Book]" },
+			},
+			[300] = {
+				A = { short = "Dr. Gustaf VanHowzen, Theramore (67.8, 49.0)", detail = "Doctor Gustaf VanHowzen - Dustwallow Marsh, Theramore Isle (67.8, 49.0) [Quest: Triage]" },
+				H = { short = "Dr. Gregory Victor, Hammerfall (73.4, 36.9)", detail = "Doctor Gregory Victor - Arathi Highlands, Hammerfall (73.4, 36.9) [Quest: Triage]" },
+			},
+		},
+	}
+
+	function MP.GetRankTrainerInfo(pKey, rankCap, playerFaction)
+		local pTbl = MP.RANK_TRAINERS and MP.RANK_TRAINERS[pKey]
+		local entry = pTbl and pTbl[rankCap]
+		if not entry then return nil end
+		local facCode = (playerFaction == "Alliance" or playerFaction == "A") and "A"
+			or ((playerFaction == "Horde" or playerFaction == "H") and "H") or nil
+		if entry.AH then
+			return {
+				short = entry.AH.short,
+				detail = entry.AH.detail,
+				faction = "AH",
+				all = entry,
+			}
+		end
+		local chosen = (facCode and entry[facCode]) or nil
+		if chosen then
+			local otherCode = (facCode == "A") and "H" or "A"
+			return {
+				short = chosen.short,
+				detail = chosen.detail,
+				faction = facCode,
+				otherDetail = entry[otherCode] and entry[otherCode].detail or nil,
+				otherFaction = otherCode,
+				all = entry,
+			}
+		end
+		local aShort = entry.A and ("[A] " .. entry.A.short) or nil
+		local hShort = entry.H and ("[H] " .. entry.H.short) or nil
+		local aDet = entry.A and ("[A] " .. entry.A.detail) or nil
+		local hDet = entry.H and ("[H] " .. entry.H.detail) or nil
+		return {
+			short = (aShort and hShort) and (aShort .. " / " .. hShort) or (aShort or hShort or ""),
+			detail = (aDet and hDet) and (aDet .. " / " .. hDet) or (aDet or hDet or ""),
+			faction = "BOTH",
+			all = entry,
+		}
+	end
 end
 
 local function solveProfessionPathImpl(profKey, opts)
@@ -3402,155 +3551,6 @@ local function solveProfessionPathImpl(profKey, opts)
 		}
 	end
 
-	-----------------------------------------------------------------------------------------------
-	-- Trainer locations for rank milestones (Apprentice 75, Journeyman 150, Expert 225, Artisan 300)
-	local CAP_TRAINERS = {
-		A = { short = "Capital Cities", detail = "Capital City Trainers (Stormwind / Ironforge / Darnassus)" },
-		H = { short = "Capital Cities", detail = "Capital City Trainers (Orgrimmar / Undercity / Thunder Bluff)" },
-	}
-	local MINING_TRAINERS = {
-		A = { short = "Capital Cities", detail = "Any Capital Mining Trainer (Ironforge / Stormwind)" },
-		H = { short = "Capital Cities", detail = "Any Capital Mining Trainer (Orgrimmar / Undercity / Thunder Bluff)" },
-	}
-	MP.RANK_TRAINERS = MP.RANK_TRAINERS or {
-		alchemy = {
-			[75]  = CAP_TRAINERS,
-			[150] = CAP_TRAINERS,
-			[225] = {
-				A = { short = "Ainethil, Darnassus (54.9, 24.0)", detail = "Ainethil - Darnassus, Craftsmen's Terrace (54.9, 24.0)" },
-				H = { short = "Doctor Herbert Halsey, Undercity (47.8, 73.3)", detail = "Doctor Herbert Halsey - Undercity, Apothecarium (47.8, 73.3)" },
-			},
-			[300] = {
-				A = { short = "Kylanna Windwhisper, Feralas (32.6, 43.8)", detail = "Kylanna Windwhisper - Feralas, Feathermoon Stronghold (32.6, 43.8)" },
-				H = { short = "Rogvar, Swamp of Sorrows (48.5, 55.9)", detail = "Rogvar - Swamp of Sorrows, Stonard (48.5, 55.9)" },
-			},
-		},
-		blacksmithing = {
-			[75]  = CAP_TRAINERS,
-			[150] = CAP_TRAINERS,
-			[225] = {
-				A = { short = "Bengus Deepforge, Ironforge (52.5, 41.5)", detail = "Bengus Deepforge - Ironforge, The Great Forge (52.5, 41.5)" },
-				H = { short = "Saru Steelfury, Orgrimmar (82.3, 23.0)", detail = "Saru Steelfury - Orgrimmar, Valley of Honor (82.3, 23.0)" },
-			},
-			[300] = {
-				AH = { short = "Brikk Keencraft, Booty Bay (29.0, 75.6)", detail = "Brikk Keencraft - Stranglethorn Vale, Booty Bay (29.0, 75.6)" },
-			},
-		},
-		enchanting = {
-			[75]  = CAP_TRAINERS,
-			[150] = CAP_TRAINERS,
-			[225] = {
-				A = { short = "Kitta Firewind, Elwynn Forest (64.9, 70.7)", detail = "Kitta Firewind - Elwynn Forest, Tower of Azora (64.9, 70.7)" },
-				H = { short = "Hgarth, Stonetalon Mtns (49.2, 57.2)", detail = "Hgarth - Stonetalon Mountains, Sun Rock Retreat (49.2, 57.2)" },
-			},
-			[300] = {
-				AH = { short = "Annora, Uldaman (Badlands)", detail = "Annora - Uldaman (inside dungeon, Badlands)" },
-			},
-		},
-		engineering = {
-			[75]  = CAP_TRAINERS,
-			[150] = CAP_TRAINERS,
-			[225] = {
-				A = { short = "Springspindle Fizzlegear, Ironforge (68.5, 43.5)", detail = "Springspindle Fizzlegear - Ironforge, Tinker Town (68.5, 43.5)" },
-				H = { short = "Roxxik, Orgrimmar (76.2, 25.2)", detail = "Roxxik - Orgrimmar, Valley of Honor (76.2, 25.2)" },
-			},
-			[300] = {
-				AH = { short = "Buzzek Bracketswing, Gadgetzan (52.3, 27.7)", detail = "Buzzek Bracketswing - Tanaris, Gadgetzan (52.3, 27.7)" },
-			},
-		},
-		leatherworking = {
-			[75]  = CAP_TRAINERS,
-			[150] = CAP_TRAINERS,
-			[225] = {
-				A = { short = "Telonis, Darnassus (64.4, 21.5)", detail = "Telonis - Darnassus, Craftsmen's Terrace (64.4, 21.5)" },
-				H = { short = "Una, Thunder Bluff (41.5, 42.6)", detail = "Una - Thunder Bluff, Middle Rise (41.5, 42.6)" },
-			},
-			[300] = {
-				A = { short = "Drakk Stonehand, The Hinterlands (13.4, 43.5)", detail = "Drakk Stonehand - The Hinterlands, Aerie Peak (13.4, 43.5)" },
-				H = { short = "Hahrana Ironhide, Feralas (74.4, 43.1)", detail = "Hahrana Ironhide - Feralas, Camp Mojache (74.4, 43.1)" },
-			},
-		},
-		tailoring = {
-			[75]  = CAP_TRAINERS,
-			[150] = CAP_TRAINERS,
-			[225] = {
-				A = { short = "Georgio Bolero, Stormwind (53.1, 81.3)", detail = "Georgio Bolero - Stormwind City, Mage Quarter (53.1, 81.3)" },
-				H = { short = "Josef Gregorian, Undercity (70.8, 30.7)", detail = "Josef Gregorian - Undercity, Magic Quarter (70.8, 30.7)" },
-			},
-			[300] = {
-				A = { short = "Timothy Worthington, Theramore (66.2, 51.8)", detail = "Timothy Worthington - Dustwallow Marsh, Theramore Isle (66.2, 51.8)" },
-				H = { short = "Daryl Stack, Tarren Mill (63.7, 20.8)", detail = "Daryl Stack - Hillsbrad Foothills, Tarren Mill (63.7, 20.8)" },
-			},
-		},
-		mining = {
-			[75]  = MINING_TRAINERS,
-			[150] = MINING_TRAINERS,
-			[225] = MINING_TRAINERS,
-			[300] = MINING_TRAINERS,
-		},
-		cooking = {
-			[75]  = CAP_TRAINERS,
-			[150] = CAP_TRAINERS,
-			[225] = {
-				A = { short = "Shandrina, Ashenvale (49.5, 67.1)", detail = "Shandrina - Ashenvale, Silverwind Refuge (49.5, 67.1) [Book]" },
-				H = { short = "Wulan, Desolace (26.2, 69.7)", detail = "Wulan - Desolace, Shadowprey Village (26.2, 69.7) [Book]" },
-			},
-			[300] = {
-				AH = { short = "Dirge Quikcleave, Gadgetzan (52.6, 28.1)", detail = "Dirge Quikcleave - Tanaris, Gadgetzan (52.6, 28.1) [Quest: Clamlette Surprise]" },
-			},
-		},
-		firstaid = {
-			[75]  = CAP_TRAINERS,
-			[150] = CAP_TRAINERS,
-			[225] = {
-				A = { short = "Deneb Walker, Arathi Highlands (27.0, 58.8)", detail = "Deneb Walker - Arathi Highlands, Stromgarde Keep (27.0, 58.8) [Book]" },
-				H = { short = "Balai Lok'Wein, Dustwallow Marsh (36.5, 30.4)", detail = "Balai Lok'Wein - Dustwallow Marsh, Brackenwall Village (36.5, 30.4) [Book]" },
-			},
-			[300] = {
-				A = { short = "Dr. Gustaf VanHowzen, Theramore (67.8, 49.0)", detail = "Doctor Gustaf VanHowzen - Dustwallow Marsh, Theramore Isle (67.8, 49.0) [Quest: Triage]" },
-				H = { short = "Dr. Gregory Victor, Hammerfall (73.4, 36.9)", detail = "Doctor Gregory Victor - Arathi Highlands, Hammerfall (73.4, 36.9) [Quest: Triage]" },
-			},
-		},
-	}
-
-	function MP.GetRankTrainerInfo(pKey, rankCap, playerFaction)
-		local pTbl = MP.RANK_TRAINERS and MP.RANK_TRAINERS[pKey]
-		local entry = pTbl and pTbl[rankCap]
-		if not entry then return nil end
-		local facCode = (playerFaction == "Alliance" or playerFaction == "A") and "A"
-			or ((playerFaction == "Horde" or playerFaction == "H") and "H") or nil
-		if entry.AH then
-			return {
-				short = entry.AH.short,
-				detail = entry.AH.detail,
-				faction = "AH",
-				all = entry,
-			}
-		end
-		local chosen = (facCode and entry[facCode]) or nil
-		if chosen then
-			local otherCode = (facCode == "A") and "H" or "A"
-			return {
-				short = chosen.short,
-				detail = chosen.detail,
-				faction = facCode,
-				otherDetail = entry[otherCode] and entry[otherCode].detail or nil,
-				otherFaction = otherCode,
-				all = entry,
-			}
-		end
-		local aShort = entry.A and ("[A] " .. entry.A.short) or nil
-		local hShort = entry.H and ("[H] " .. entry.H.short) or nil
-		local aDet = entry.A and ("[A] " .. entry.A.detail) or nil
-		local hDet = entry.H and ("[H] " .. entry.H.detail) or nil
-		return {
-			short = (aShort and hShort) and (aShort .. " / " .. hShort) or (aShort or hShort or ""),
-			detail = (aDet and hDet) and (aDet .. " / " .. hDet) or (aDet or hDet or ""),
-			faction = "BOTH",
-			all = entry,
-		}
-	end
-
 	-- Build Chronological Steps (Rank Milestones + Rods + Same-Prof Sub-Crafts + Self-Feeding Pool)
 
 	local pendingRanks = {}
@@ -3576,7 +3576,6 @@ local function solveProfessionPathImpl(profKey, opts)
 	local craftedPool = {}       -- [itemID] = { { avail = N, step = stepTable }, ... }
 	local ahSoldSoFar = {}       -- [itemID] = cumulative AH units sold across steps
 	local unlockedInSteps = {}   -- [spellID] = true once unlockCost is charged on a step
-	local scrollNeedList = {}
 	local rodRecipesInserted = {}
 	local ownedIntermSavings = 0
 	local ownedPoolByID = {}
@@ -3667,7 +3666,6 @@ local function solveProfessionPathImpl(profKey, opts)
 				usedIn = title,
 			}
 			steps[stepIndex].scrollNeed = sc
-			scrollNeedList[#scrollNeedList + 1] = sc
 		end
 	end
 
@@ -3683,7 +3681,7 @@ local function solveProfessionPathImpl(profKey, opts)
 			if rk.triggerAt > curS1 and rk.triggerAt < seg.s2 then
 				local sumInv = 0
 				for s = curS1, rk.triggerAt - 1 do
-					local p = MP.GetSkillUpChance(rec, s, ctx.legacy.overtime, effReq)
+					local p = MP.GetSkillUpChance(rec, s, ctx.legacy.overtime, effReq, ctx.db)
 					sumInv = sumInv + ((p > 0) and (1.0 / p) or 1.0)
 				end
 				local c1 = math_max(rk.triggerAt - curS1, math_ceil(sumInv - 1e-9))
@@ -3702,7 +3700,7 @@ local function solveProfessionPathImpl(profKey, opts)
 
 		local remInv = 0
 		for s = curS1, seg.s2 - 1 do
-			local p = MP.GetSkillUpChance(rec, s, ctx.legacy.overtime, effReq)
+			local p = MP.GetSkillUpChance(rec, s, ctx.legacy.overtime, effReq, ctx.db)
 			remInv = remInv + ((p > 0) and (1.0 / p) or 1.0)
 		end
 		local cRem = (curS1 == seg.s1) and seg.crafts or math_max(seg.s2 - curS1, math_ceil(remInv - 1e-9))
@@ -3946,7 +3944,6 @@ local function solveProfessionPathImpl(profKey, opts)
 									favorTokens = subEv.favorTokens,
 									usedIn = subRec.n,
 								}
-								scrollNeedList[#scrollNeedList + 1] = subScrollNeed
 							end
 						end
 
@@ -4120,7 +4117,6 @@ local function solveProfessionPathImpl(profKey, opts)
 						usedIn = rodMeta.name,
 					}
 					steps[stepIndex].scrollNeed = sc
-					scrollNeedList[#scrollNeedList + 1] = sc
 				end
 			end
 		end
@@ -4142,7 +4138,6 @@ local function solveProfessionPathImpl(profKey, opts)
 					favorTokens = ev.favorTokens,
 					usedIn = rec.n,
 				}
-				scrollNeedList[#scrollNeedList + 1] = segScrollNeed
 			end
 		end
 		if (rec.pre or 0) > 0 then
@@ -4160,8 +4155,8 @@ local function solveProfessionPathImpl(profKey, opts)
 		end
 
 		-- Compute start/end skill-up chances for display
-		local pStart = MP.GetSkillUpChance(rec, seg.s1, ctx.legacy.overtime, ev.effReq)
-		local pEnd = MP.GetSkillUpChance(rec, seg.s2 - 1, ctx.legacy.overtime, ev.effReq)
+		local pStart = MP.GetSkillUpChance(rec, seg.s1, ctx.legacy.overtime, ev.effReq, ctx.db)
+		local pEnd = MP.GetSkillUpChance(rec, seg.s2 - 1, ctx.legacy.overtime, ev.effReq, ctx.db)
 		local chanceStr
 		if math.abs(pStart - pEnd) < 0.005 then
 			chanceStr = string.format("%d%%", math_floor(pStart * 100 + 0.5))

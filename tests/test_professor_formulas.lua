@@ -1048,6 +1048,58 @@ do
 		check(stops and stops.stopCount == 2 and stops.vendorItemCount == 3,
 			"BuildVendorStops groups 2 generic supplies into 1 stop + 1 recipe vendor stop (stops=" .. tostring(stops and stops.stopCount) .. ")")
 	end
+
+	-- 9k. Live owned inventory pickup via MerchantMasterAPI.GetOwnedCountsByID & MP.GetRankTrainerInfo standalone
+	do
+		local trainer300 = MP.GetRankTrainerInfo and MP.GetRankTrainerInfo("alchemy", 300, "A")
+		check(trainer300 ~= nil and tostring(trainer300.short):find("Kylanna", 1, true) ~= nil,
+			"MP.GetRankTrainerInfo is exposed at module scope and resolves Alliance Artisan Alchemy trainer")
+
+		local baseRes = MP.SolveProfessionPath("alchemy", {
+			startSkill = 1, targetSkill = 55, charLevel = 60,
+			goalMode = "cheapest", recipeFilter = "trainer_vendor",
+			overtimeRank = 0, useOwned = false, forceRecompute = true,
+		})
+		local firstShop = baseRes and baseRes.shoppingList and baseRes.shoppingList[1]
+		check(firstShop ~= nil and (firstShop.itemID or 0) > 0 and (firstShop.buyQty or 0) > 0,
+			"Found shopping item for live owned stock pickup test")
+		local origMM = _G.MerchantMasterAPI
+		local fakeOwned = { [firstShop.itemID] = firstShop.buyQty }
+		_G.MerchantMasterAPI = {
+			GetOwnedCountsByID = function() return fakeOwned end,
+			GetOwnedCounts = function() return {} end,
+		}
+		resetCaches()
+		local ownRes = MP.SolveProfessionPath("alchemy", {
+			startSkill = 1, targetSkill = 55, charLevel = 60,
+			goalMode = "cheapest", recipeFilter = "trainer_vendor",
+			overtimeRank = 0, useOwned = true, forceRecompute = true,
+		})
+		_G.MerchantMasterAPI = origMM
+		resetCaches()
+		check(ownRes ~= nil and (ownRes.ownedSavings or 0) > 0,
+			"SolveProfessionPath(useOwned=true) reads live inventory from MerchantMasterAPI.GetOwnedCountsByID()")
+	end
+
+	-- 9l. MP.RecordLiveRecipeColor rejects NaN/Inf inputs cleanly
+	do
+		local db = MP.GetDB()
+		db.liveThresholds = db.liveThresholds or {}
+		local okNanID, resNanID = pcall(MP.RecordLiveRecipeColor, 0/0, 50, "yellow", nil, db)
+		check(okNanID and resNanID == false, "RecordLiveRecipeColor rejects NaN spellID without error")
+		local okNanRk, resNanRk = pcall(MP.RecordLiveRecipeColor, 999887, 0/0, "yellow", nil, db)
+		check(okNanRk and resNanRk == false and db.liveThresholds[999887] == nil,
+			"RecordLiveRecipeColor rejects NaN skillRank without poisoning liveThresholds")
+		MP.RecordLiveRecipeColor(999887, 50, "yellow", math.huge, db)
+		check(db.liveThresholds[999887] ~= nil and db.liveThresholds[999887].gr == nil,
+			"RecordLiveRecipeColor ignores non-finite exactGrey=inf")
+		db.liveThresholds[999887] = nil
+
+		-- H-PERF-10: ItemName / GetVendorSell reject NaN/Inf/non-number and secret values cleanly
+		check(MP.ItemName(0/0) == "" and MP.ItemName("bad") == "", "MP.ItemName rejects NaN and string itemIDs")
+		check(MP.GetVendorSell(0/0) == 0 and MP.GetVendorSell(math.huge) == 0 and MP.GetVendorSell("bad") == 0,
+			"MP.GetVendorSell rejects NaN/Inf/string itemIDs")
+	end
 end
 
 print(string.format("PASS: Professor formulas suite (%d assertions, 0 failures)", n))

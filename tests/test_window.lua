@@ -288,4 +288,27 @@ do
         'LayoutTable invalidates colSig when Theme.GetCurrencyColumnWidth changes at same width')
     ns.Theme = origTheme
 end
+
+-- Cycle 1 defensive guards: zero-scale SetSize, narrow LayoutAnalytics, NaN wheel delta
+do
+    local p = F.widget(UIParent)
+    p.scale = 0
+    p.w, p.h = 1000, 620
+    local db = {}
+    local win = ns.Window.Attach(p, F.widget(p), F.widget(p), {
+        getWindowDB = function() return db end,
+        defaultW = 1000, defaultH = 620,
+    })
+    p.scale = 0
+    win:SetSize(1100, 650)
+    check(p:GetWidth() == p:GetWidth() and p:GetWidth() >= 960 and p:GetHeight() >= 540,
+        'SetSize guards scale <= 0 without NaN or division by zero')
+
+    local kTitle, kVal = F.widget(), F.widget()
+    local card = F.widget(); card.title, card.value = kTitle, kVal
+    local view = F.widget(); view.shown = true; view.kpis = { card }
+    ns.Window.LayoutAnalytics({ UI = { views = { main = view } } }, 10, 10)
+    check(card:GetWidth() >= 1 and kTitle:GetWidth() >= 1 and kVal:GetWidth() >= 1,
+        'LayoutAnalytics clamps narrow card and label widths to >= 1')
+end
 print('WP5 window: '..F.count..' assertions, 0 failures')

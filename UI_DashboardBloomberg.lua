@@ -4,7 +4,22 @@
 local addonName, ns = ...
 
 local UI = {}
+UI._instances = setmetatable({}, { __mode = "k" })
 ns.DashboardBloomberg = UI
+
+function UI.Invalidate()
+    if ns.DashboardBloombergModel and type(ns.DashboardBloombergModel.InvalidateCache) == "function" then
+        ns.DashboardBloombergModel.InvalidateCache()
+    end
+    if ns.DashboardBrief and type(ns.DashboardBrief.InvalidateCache) == "function" then
+        ns.DashboardBrief.InvalidateCache()
+    end
+    for v in pairs(UI._instances) do
+        if v and type(v.Invalidate) == "function" then
+            v:Invalidate()
+        end
+    end
+end
 
 local floor, ceil, max, min, abs = math.floor, math.ceil, math.max, math.min, math.abs
 local format, tostring, tonumber, type = string.format, tostring, tonumber, type
@@ -116,8 +131,6 @@ function H.makeFS(parent, size, weight, justifyH)
     fs:SetWordWrap(false)
     if fs.SetMaxLines then fs:SetMaxLines(1) end
     H.applyFont(fs, size or 12, weight or "regular")
-    fs._mmSize = size or 12
-    fs._mmWeight = weight or "regular"
     return fs
 end
 
@@ -176,7 +189,15 @@ function H.formatAxisCopper(copper, signed)
     elseif g >= 1000 then
         return pfx .. H.formatThousandsInt(floor(g + 0.5)) .. "g"
     end
-    return H.formatCopper(copper, signed)
+    local gi = floor(av / 10000)
+    local si = floor((av % 10000) / 100)
+    local ci = av % 100
+    if gi > 0 then
+        return (si > 0) and format("%s%dg %ds", pfx, gi, si) or format("%s%dg", pfx, gi)
+    elseif si > 0 then
+        return (ci > 0 and si < 10) and format("%s%ds %dc", pfx, si, ci) or format("%s%ds", pfx, si)
+    end
+    return format("%s%dc", pfx, ci)
 end
 
 function H.applyVerticalGradient(tex, botCol, topCol, fallbackCol)
@@ -503,6 +524,156 @@ function H.formatNaturalItemName(st)
     return (s ~= "") and s or "Item"
 end
 
+function H.liftTooltip()
+    if ns.Theme and type(ns.Theme.LiftTooltip) == "function" and _G.GameTooltip then
+        pcall(ns.Theme.LiftTooltip, _G.GameTooltip)
+    end
+end
+
+function H.attachTooltip(btn, titleOrFn, bodyOrFn)
+    if not btn then return end
+    local function onEnter(self)
+        if not _G.GameTooltip then return end
+        local title = (type(titleOrFn) == "function") and titleOrFn(self) or titleOrFn
+        if not title or title == "" then return end
+        local body = (type(bodyOrFn) == "function") and bodyOrFn(self) or bodyOrFn
+        _G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        _G.GameTooltip:ClearLines()
+        _G.GameTooltip:AddLine(tostring(title), 1, 0.82, 0.2)
+        if body and body ~= "" then
+            _G.GameTooltip:AddLine(tostring(body), 0.88, 0.90, 0.94, true)
+        end
+        H.liftTooltip()
+        _G.GameTooltip:Show()
+    end
+    local function onLeave()
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
+    end
+    if btn.HookScript then
+        btn:HookScript("OnEnter", onEnter)
+        btn:HookScript("OnLeave", onLeave)
+    else
+        local prevEnter = btn.GetScript and btn:GetScript("OnEnter")
+        local prevLeave = btn.GetScript and btn:GetScript("OnLeave")
+        btn:SetScript("OnEnter", function(self, ...)
+            if prevEnter then prevEnter(self, ...) end
+            onEnter(self)
+        end)
+        btn:SetScript("OnLeave", function(self, ...)
+            if prevLeave then prevLeave(self, ...) end
+            onLeave()
+        end)
+    end
+end
+
+function H.currencyColW(sectionKey, signed, minW, extraW, maxW)
+    local w = minW or 66
+    if ns.Theme and type(ns.Theme.GetCurrencyColumnWidth) == "function" then
+        local cw = H.safeNum(ns.Theme.GetCurrencyColumnWidth(sectionKey or "overview_goblintv", signed == true), nil)
+        if cw and cw > 0 then
+            w = max(w, cw + (extraW or 0))
+        end
+    end
+    if maxW and w > maxW then w = maxW end
+    return floor(w + 0.5)
+end
+
+function H.truncateSafe(str, maxVisible)
+    local s = tostring(str or "")
+    local lim = max(4, floor(maxVisible or 60))
+    if not s:find("|", 1, true) then
+        if #s <= lim then return s end
+        local trimmed = s:sub(1, lim - 3)
+        local lastSpace = trimmed:match("^.*()%s")
+        if lastSpace and lastSpace >= floor(lim * 0.65) then
+            trimmed = trimmed:sub(1, lastSpace - 1)
+        end
+        return trimmed:gsub("[%s%-%(%.,;:]+$", "") .. "..."
+    end
+    local tokens = {}
+    local totalVis = 0
+    local i, len = 1, #s
+    while i <= len do
+        local ch = s:sub(i, i)
+        if ch == "|" and i < len then
+            local nxt = s:sub(i + 1, i + 1)
+            if (nxt == "c" or nxt == "C") and i + 9 <= len then
+                tokens[#tokens + 1] = { text = s:sub(i, i + 9), vis = 0, kind = "color_open" }
+                i = i + 10
+            elseif nxt == "r" or nxt == "R" then
+                tokens[#tokens + 1] = { text = s:sub(i, i + 1), vis = 0, kind = "color_close" }
+                i = i + 2
+            elseif nxt == "T" then
+                local _, closeEnd = s:find("|t", i + 2, true)
+                if closeEnd then
+                    tokens[#tokens + 1] = { text = s:sub(i, closeEnd), vis = 2, kind = "icon" }
+                    totalVis = totalVis + 2
+                    i = closeEnd + 1
+                else
+                    tokens[#tokens + 1] = { text = ch, vis = 1, kind = "char" }
+                    totalVis = totalVis + 1
+                    i = i + 1
+                end
+            elseif nxt == "|" then
+                tokens[#tokens + 1] = { text = "||", vis = 1, kind = "char" }
+                totalVis = totalVis + 1
+                i = i + 2
+            else
+                tokens[#tokens + 1] = { text = ch, vis = 1, kind = "char" }
+                totalVis = totalVis + 1
+                i = i + 1
+            end
+        else
+            tokens[#tokens + 1] = { text = ch, vis = 1, kind = "char" }
+            totalVis = totalVis + 1
+            i = i + 1
+        end
+    end
+    if totalVis <= lim then return s end
+    local budget = lim - 3
+    local outParts = {}
+    local usedVis = 0
+    local openColors = 0
+    local lastSpaceIdx, lastSpaceVis, lastSpaceColors = nil, 0, 0
+    for k = 1, #tokens do
+        local tok = tokens[k]
+        if tok.vis > 0 and usedVis + tok.vis > budget then break end
+        outParts[#outParts + 1] = tok.text
+        usedVis = usedVis + tok.vis
+        if tok.kind == "color_open" then
+            openColors = openColors + 1
+        elseif tok.kind == "color_close" and openColors > 0 then
+            openColors = openColors - 1
+        elseif tok.kind == "char" and tok.text:match("%s") then
+            lastSpaceIdx = #outParts
+            lastSpaceVis = usedVis
+            lastSpaceColors = openColors
+        end
+    end
+    if lastSpaceIdx and lastSpaceVis >= floor(lim * 0.65) then
+        while #outParts >= lastSpaceIdx do
+            outParts[#outParts] = nil
+        end
+        openColors = lastSpaceColors
+    end
+    while #outParts > 0 do
+        local tail = outParts[#outParts]
+        if tail:match("^[%s%-%(%.,;:]$") then
+            outParts[#outParts] = nil
+        elseif tail:match("^|[cC]%x%x%x%x%x%x%x%x$") then
+            outParts[#outParts] = nil
+            if openColors > 0 then openColors = openColors - 1 end
+        else
+            break
+        end
+    end
+    if openColors > 0 then
+        outParts[#outParts + 1] = "|r"
+    end
+    outParts[#outParts + 1] = "..."
+    return table.concat(outParts)
+end
+
 function H.formatHeadlineTitle(story, availWidthPx)
     if type(story) ~= "table" then return "" end
     local id = tostring(story.id or "")
@@ -547,15 +718,7 @@ function H.formatHeadlineTitle(story, availWidthPx)
         end
     end
     local maxChars = availWidthPx and max(28, floor(availWidthPx / 6.2)) or 60
-    if #out > maxChars then
-        local trimmed = out:sub(1, maxChars - 3)
-        local lastSpace = trimmed:match("^.*()%s")
-        if lastSpace and lastSpace >= floor(maxChars * 0.65) then
-            trimmed = trimmed:sub(1, lastSpace - 1)
-        end
-        out = trimmed:gsub("[%s%-%(%.,;:]+$", "") .. "..."
-    end
-    return out
+    return H.truncateSafe(out, maxChars)
 end
 
 function H.formatPct(pct)
@@ -1311,11 +1474,13 @@ function Builders.buildStagePanel(ctx)
         ctx.view:ToggleAutoRotate()
     end)
     autoBtn:SetPoint("RIGHT", hdr, "RIGHT", -8, 0)
+    H.attachTooltip(autoBtn, "Auto-Rotate Broadcast Stage", "Click to pause or resume automatic slide and ticker rail rotation.")
 
     local nextBtn = H.createMiniButton(hdr, ">", 20, 20, 10, function()
         ctx.view:NextSlide(true)
     end)
     nextBtn:SetPoint("RIGHT", autoBtn, "LEFT", -4, 0)
+    H.attachTooltip(nextBtn, "Next Slide", "Advance Broadcast Stage to the next market chart.")
 
     local counterFs = H.makeFS(hdr, 10, "semibold", "CENTER")
     counterFs:SetWidth(28)
@@ -1326,12 +1491,14 @@ function Builders.buildStagePanel(ctx)
         ctx.view:PrevSlide(true)
     end)
     prevBtn:SetPoint("RIGHT", counterFs, "LEFT", -2, 0)
+    H.attachTooltip(prevBtn, "Previous Slide", "Go back to the previous Broadcast Stage chart.")
 
     local styleBtn = H.createMiniButton(hdr, "Candles", 54, 20, 10, function()
         ctx.view:ToggleChartStyle()
     end)
     styleBtn:SetPoint("RIGHT", prevBtn, "LEFT", -4, 0)
     styleBtn._active = true
+    H.attachTooltip(styleBtn, "Toggle Chart Style", "Switch Broadcast Stage and Spotlight between Candlestick and Smooth Line charts.")
 
     local unpinBtn = H.createMiniButton(hdr, "Unpin", 44, 20, 10, function()
         ctx.state.pinnedKey = nil
@@ -1341,6 +1508,7 @@ function Builders.buildStagePanel(ctx)
     unpinBtn._accent = true
     unpinBtn._active = true
     unpinBtn:Hide()
+    H.attachTooltip(unpinBtn, "Unpin Broadcast Stage", "Resume normal Broadcast Stage slide lineup.")
 
     local titleFs = H.makeFS(hdr, 12, "semibold", "LEFT")
     titleFs:SetPoint("LEFT", slideBadge, "RIGHT", 8, 0)
@@ -1365,13 +1533,14 @@ function Builders.buildStagePanel(ctx)
 
     local volMaxFs = H.makeFS(canvas, 9, "semibold", "LEFT")
     volMaxFs:SetPoint("TOPLEFT", canvas, "TOPLEFT", 8, -2)
-    volMaxFs:SetPoint("RIGHT", legendFs, "LEFT", -8, 0)
+    volMaxFs:SetPoint("TOPRIGHT", legendFs, "TOPLEFT", -8, 0)
 
     local refLabelFs = H.makeFS(canvas, 10, "semibold", "LEFT")
     refLabelFs:Hide()
 
     local emptyFs = H.makeFS(canvas, 11, "regular", "CENTER")
-    emptyFs:SetPoint("CENTER", canvas, "CENTER", 0, 4)
+    emptyFs:SetPoint("LEFT", canvas, "LEFT", 12, 4)
+    emptyFs:SetPoint("RIGHT", canvas, "RIGHT", -12, 4)
     emptyFs:SetWordWrap(true)
     if emptyFs.SetMaxLines then emptyFs:SetMaxLines(2) end
     emptyFs:SetText("No chart data yet - scan the AH or record ledger activity")
@@ -1495,6 +1664,13 @@ function Builders.buildStagePanel(ctx)
                 end
             end)
         end
+        H.attachTooltip(cell, kpiTitles[idx], function(self)
+            local valTxt = self._fullTip or ((self.kVal and self.kVal.GetText) and self.kVal:GetText()) or "--"
+            if idx == 3 then
+                return tostring(valTxt) .. "\nClick to focus in Market Spotlight."
+            end
+            return tostring(valTxt)
+        end)
         kpiCells[idx] = cell
 
         if idx < 3 then
@@ -1586,7 +1762,10 @@ function Builders.buildNewsPanel(ctx)
 
     local sb = H.createScrollbar(body)
     local emptyFs = H.makeFS(body, 11, "regular", "CENTER")
-    emptyFs:SetPoint("CENTER", body, "CENTER", 0, 0)
+    emptyFs:SetPoint("LEFT", body, "LEFT", 12, 0)
+    emptyFs:SetPoint("RIGHT", body, "RIGHT", -12, 0)
+    emptyFs:SetWordWrap(true)
+    if emptyFs.SetMaxLines then emptyFs:SetMaxLines(2) end
     emptyFs:SetText("No market headlines for this filter")
     emptyFs:Hide()
 
@@ -1687,6 +1866,7 @@ function Builders.buildSpotlightPanel(ctx)
         end
     end)
     deepBtn:SetPoint("RIGHT", hdr, "RIGHT", -8, 0)
+    H.attachTooltip(deepBtn, "Open Deep Analysis", "Inspect full price history, supply trends, and crafting breakdown.")
 
     local pinBtn = H.createMiniButton(hdr, "Pin", 38, 20, 10, function()
         local st = ctx.state.selectedStock
@@ -1700,6 +1880,10 @@ function Builders.buildSpotlightPanel(ctx)
     end)
     pinBtn:SetPoint("RIGHT", deepBtn, "LEFT", -3, 0)
     pinBtn._accent = true
+    H.attachTooltip(pinBtn, function()
+        local st = ctx.state.selectedStock
+        return (st and ctx.state.pinnedKey == st.key) and "Unpin from Broadcast Stage" or "Pin to Broadcast Stage"
+    end, "Lock or release this stock on the primary Broadcast Stage chart.")
 
     local starBtn = CreateFrame("Button", nil, hdr)
     starBtn:SetSize(22, 22)
@@ -1732,6 +1916,7 @@ function Builders.buildSpotlightPanel(ctx)
         _G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
         _G.GameTooltip:ClearLines()
         _G.GameTooltip:AddLine(st.isWatched and "Remove from Watchlist" or "Add to Watchlist", 1, 0.82, 0.2)
+        H.liftTooltip()
         _G.GameTooltip:Show()
     end)
     starBtn:SetScript("OnLeave", function()
@@ -1754,24 +1939,30 @@ function Builders.buildSpotlightPanel(ctx)
     priceFs:SetText("--")
 
     local deltaFs = H.makeFS(panel, 11, "semibold", "RIGHT")
+    deltaFs:SetWidth(86)
     deltaFs:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -44)
     deltaFs:SetText("")
 
     local deltaSubFs = H.makeFS(panel, 10, "regular", "RIGHT")
+    deltaSubFs:SetWidth(86)
     deltaSubFs:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -58)
     deltaSubFs:SetText("")
 
-    priceFs:SetPoint("RIGHT", deltaFs, "LEFT", -6, 0)
+    priceFs:SetPoint("TOPRIGHT", deltaFs, "TOPLEFT", -6, 2)
 
     -- Compact 2x2 Stat Matrix (40px)
     local stat1L = H.makeFS(panel, 10, "regular", "LEFT")
     stat1L:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -76)
+    stat1L:SetPoint("TOPRIGHT", panel, "TOP", -4, -76)
     local stat1R = H.makeFS(panel, 10, "regular", "RIGHT")
+    stat1R:SetPoint("TOPLEFT", panel, "TOP", 4, -76)
     stat1R:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -76)
 
     local stat2L = H.makeFS(panel, 10, "regular", "LEFT")
     stat2L:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -92)
+    stat2L:SetPoint("TOPRIGHT", panel, "TOP", -4, -92)
     local stat2R = H.makeFS(panel, 10, "regular", "RIGHT")
+    stat2R:SetPoint("TOPLEFT", panel, "TOP", 4, -92)
     stat2R:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -92)
 
     local statSep = panel:CreateTexture(nil, "BORDER")
@@ -1804,7 +1995,7 @@ function Builders.buildSpotlightPanel(ctx)
     end)
     styleChip:SetPoint("TOPRIGHT", canvas, "TOPRIGHT", -2, 0)
     styleChip._active = true
-    legendFs:SetPoint("RIGHT", styleChip, "LEFT", -6, 0)
+    legendFs:SetPoint("TOPRIGHT", styleChip, "TOPLEFT", -6, 0)
 
     local midGrid = canvas:CreateTexture(nil, "BACKGROUND", nil, 3)
     midGrid:SetHeight(1)
@@ -1821,7 +2012,10 @@ function Builders.buildSpotlightPanel(ctx)
     xEndFs:SetPoint("BOTTOMRIGHT", canvas, "BOTTOMRIGHT", -60, 3)
 
     local emptyFs = H.makeFS(canvas, 10, "regular", "CENTER")
-    emptyFs:SetPoint("CENTER", canvas, "CENTER", 0, 0)
+    emptyFs:SetPoint("LEFT", canvas, "LEFT", 10, 0)
+    emptyFs:SetPoint("RIGHT", canvas, "RIGHT", -10, 0)
+    emptyFs:SetWordWrap(true)
+    if emptyFs.SetMaxLines then emptyFs:SetMaxLines(2) end
     emptyFs:SetText("Select a stock on the right rail")
     emptyFs:Hide()
 
@@ -1864,7 +2058,6 @@ function Builders.buildSpotlightPanel(ctx)
         baseDots = baseDots, areaPool = areaPool, wickPool = wickPool, glowPool = glowPool, linePool = linePool,
     }
     ctx.view.spotlightPanel = panel
-    ctx.view._spot = ctx.spot
 end
 
 function Builders.buildActivePanel(ctx)
@@ -1893,7 +2086,10 @@ function Builders.buildActivePanel(ctx)
     body:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -4, 4)
 
     local emptyFs = H.makeFS(body, 10, "regular", "CENTER")
-    emptyFs:SetPoint("CENTER", body, "CENTER", 0, 0)
+    emptyFs:SetPoint("LEFT", body, "LEFT", 10, 0)
+    emptyFs:SetPoint("RIGHT", body, "RIGHT", -10, 0)
+    emptyFs:SetWordWrap(true)
+    if emptyFs.SetMaxLines then emptyFs:SetMaxLines(2) end
     emptyFs:SetText("No ledger activity yet")
     emptyFs:Hide()
 
@@ -1993,6 +2189,37 @@ function Builders.buildTimingPanel(ctx)
     line2:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -10, 8)
     line2:SetText("Normal-Horde")
 
+    if panel.EnableMouse then panel:EnableMouse(true) end
+    panel:SetScript("OnEnter", function(self)
+        if not _G.GameTooltip then return end
+        local tt = _G.GameTooltip
+        local tm = (ctx.state.snap and ctx.state.snap.timing) or {}
+        local st = ctx.state.selectedStock
+        local sellTxt = (st and st.bestSellText and st.bestSellText ~= "--" and st.bestSellText)
+            or (tm.bestSellText and tm.bestSellText ~= "--" and tm.bestSellText)
+            or "Open AH to scan"
+        local buyTxt = (st and st.bestBuyText and st.bestBuyText ~= "--" and st.bestBuyText)
+            or (tm.bestBuyText and tm.bestBuyText ~= "--" and tm.bestBuyText)
+            or "Open AH to scan"
+        tt:SetOwner(self, "ANCHOR_TOP")
+        tt:ClearLines()
+        tt:AddLine("Market Windows", 1, 0.82, 0.2)
+        if st and st.name then
+            tt:AddDoubleLine("Selected", tostring(st.name), 0.75, 0.78, 0.84, 1, 1, 1)
+        end
+        tt:AddDoubleLine("Best Sell", tostring(sellTxt), 0.75, 0.78, 0.84, 0.35, 0.9, 0.5)
+        tt:AddDoubleLine("Best Buy", tostring(buyTxt), 0.75, 0.78, 0.84, 0.45, 0.8, 1.0)
+        tt:AddDoubleLine("Economy", tostring(tm.econKey or "Normal-Horde"), 0.75, 0.78, 0.84, 0.92, 0.94, 0.98)
+        tt:AddDoubleLine("Tracked", format("%d watched | %d crafts",
+            floor(H.safeNum(tm.watchlistCount, 0) or 0),
+            floor(H.safeNum(tm.trackedCraftsCount, 0) or 0)), 0.75, 0.78, 0.84, 0.92, 0.94, 0.98)
+        H.liftTooltip()
+        tt:Show()
+    end)
+    panel:SetScript("OnLeave", function()
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
+    end)
+
     ctx.timing = {
         panel = panel, badge = badge, watchBtn = watchBtn, line1 = line1, line2 = line2,
     }
@@ -2058,7 +2285,8 @@ function Builders.buildRailPanel(ctx)
 
     local sb = H.createScrollbar(body)
     local emptyFs = H.makeFS(body, 11, "regular", "CENTER")
-    emptyFs:SetPoint("CENTER", body, "CENTER", 0, 0)
+    emptyFs:SetPoint("LEFT", body, "LEFT", 10, 0)
+    emptyFs:SetPoint("RIGHT", body, "RIGHT", -10, 0)
     emptyFs:SetWordWrap(true)
     if emptyFs.SetMaxLines then emptyFs:SetMaxLines(3) end
     emptyFs:SetText("No stocks in this filter.\nStar items in Watchlist.")
@@ -2090,7 +2318,7 @@ function Builders.buildRailPanel(ctx)
 
         tile.nameFs = H.makeFS(tile, 10, "semibold", "LEFT")
         tile.nameFs:SetPoint("TOPLEFT", tile, "TOPLEFT", 8, -5)
-        tile.nameFs:SetPoint("RIGHT", tile.chgFs, "LEFT", -4, 0)
+        tile.nameFs:SetPoint("TOPRIGHT", tile.chgFs, "TOPLEFT", -4, 0)
 
         tile.pctFs = H.makeFS(tile, 10, "semibold", "RIGHT")
         tile.pctFs:SetWidth(58)
@@ -2098,7 +2326,7 @@ function Builders.buildRailPanel(ctx)
 
         tile.priceFs = H.makeFS(tile, 13, "semibold", "LEFT")
         tile.priceFs:SetPoint("TOPLEFT", tile, "TOPLEFT", 8, -19)
-        tile.priceFs:SetPoint("RIGHT", tile.pctFs, "LEFT", -4, 0)
+        tile.priceFs:SetPoint("TOPRIGHT", tile.pctFs, "TOPLEFT", -4, 1)
 
         tile.spark = CreateFrame("Frame", nil, tile)
         tile.spark:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 8, 5)
@@ -2223,11 +2451,12 @@ function Render.showStageTooltip(ctx, hitBtn)
     end
 
     local rv = H.safeNum(slide.refValue, nil)
-    if rv and rv > 0 then
-        local diffPct = ((val - rv) / rv) * 100
-        tt:AddDoubleLine(slide.refLabel or "Reference", format("%s (%s)", H.formatCopper(rv, false), H.formatPct(diffPct)),
+    if rv and (isProfit and rv ~= 0 or (not isProfit and rv > 0)) then
+        local diffPct = (rv ~= 0) and (((val - rv) / abs(rv)) * 100) or 0
+        tt:AddDoubleLine(slide.refLabel or "Reference", format("%s (%s)", H.formatCopper(rv, isProfit), H.formatPct(diffPct)),
             0.75, 0.78, 0.84, 1, 0.82, 0.35)
     end
+    H.liftTooltip()
     tt:Show()
 end
 
@@ -2245,6 +2474,7 @@ function Render.showNewsTooltip(ctx, row)
         and "Left-click: Deep Analysis | Shift-click: Add to Cart"
         or "Left-click: Inspect / Deep Analysis"
     tt:AddLine(hint, 0.6, 0.7, 0.82, true)
+    H.liftTooltip()
     tt:Show()
 end
 
@@ -2285,6 +2515,7 @@ function Render.showStockTooltip(ctx, owner, st, hintText)
     if hintText then
         tt:AddLine(hintText, 0.6, 0.7, 0.82, true)
     end
+    H.liftTooltip()
     tt:Show()
 end
 
@@ -2407,7 +2638,7 @@ function Render.renderStage(ctx)
         end
     end
 
-    if refVal and refVal > 0 and not isProfit then
+    if refVal and (isProfit and refVal ~= 0 or (not isProfit and refVal > 0)) then
         minV = min(minV, refVal)
         maxV = max(maxV, refVal)
     end
@@ -2567,6 +2798,26 @@ function Render.renderStage(ctx)
             hb:SetSize(max(4, ceil(slotW)), plotH)
             hb:Show()
         end
+        if refVal and refVal ~= 0 then
+            local ry = mapY(refVal)
+            local dashCol = pal.accentOrange or { 1.0, 0.62, 0.18, 1 }
+            local dashStep = plotW / C.MAX_REF_DOTS
+            local dashW = max(3, floor(dashStep * 0.56))
+            for d = 1, C.MAX_REF_DOTS do
+                local dot = s.refDots[d]
+                dot:ClearAllPoints()
+                dot:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", padL + floor((d - 1) * dashStep), ry)
+                dot:SetSize(dashW, 1)
+                dot:SetColorTexture(dashCol[1], dashCol[2], dashCol[3], 0.82)
+                dot:Show()
+            end
+            s.refLabelFs:ClearAllPoints()
+            s.refLabelFs:SetPoint("TOPLEFT", s.canvas, "TOPLEFT", padL, -16)
+            s.refLabelFs:SetPoint("TOPRIGHT", s.canvas, "TOPRIGHT", -padR, -16)
+            s.refLabelFs:SetText(format("-- %s: %s", slide.refLabel or "Avg", H.formatCopper(refVal, true)))
+            H.setTextColor(s.refLabelFs, dashCol)
+            s.refLabelFs:Show()
+        end
         return
     end
 
@@ -2611,7 +2862,7 @@ function Render.renderStage(ctx)
         end
         s.refLabelFs:ClearAllPoints()
         s.refLabelFs:SetPoint("TOPLEFT", s.canvas, "TOPLEFT", padL, -16)
-        s.refLabelFs:SetPoint("RIGHT", s.canvas, "TOPRIGHT", -padR, -16)
+        s.refLabelFs:SetPoint("TOPRIGHT", s.canvas, "TOPRIGHT", -padR, -16)
         s.refLabelFs:SetText(format("-- %s: %s", slide.refLabel or "Avg", H.formatCopper(refVal, false)))
         H.setTextColor(s.refLabelFs, dashCol)
         s.refLabelFs:Show()
@@ -2767,34 +3018,45 @@ function Render.renderTickerStrip(ctx)
     local s = ctx.stage
     local pal = H.getPalette()
     local k = (ctx.state.snap and ctx.state.snap.kpis) or {}
+    local cellW = H.safeNum(s.kpiCells[1]:GetWidth(), 180) or 180
+    local compactCell = (cellW < 168)
 
     -- Cell 1: TODAY PROFIT
     local tp = H.safeNum(k.todayProfit, 0) or 0
     local tc = floor(H.safeNum(k.todaySalesCount, 0) or 0)
-    s.kpiCells[1].kVal:SetText(format("%s | %d %s", H.formatCopper(tp, true), tc, tc == 1 and "sale" or "sales"))
+    local full1 = format("%s | %d %s", H.formatCopper(tp, true), tc, tc == 1 and "sale" or "sales")
+    s.kpiCells[1]._fullTip = full1
+    s.kpiCells[1].kVal:SetText(compactCell and format("%s (%d)", H.formatCopper(tp, true), tc) or full1)
     H.setTextColor(s.kpiCells[1].kVal, H.deltaColor(tp, pal, "text"))
 
     -- Cell 2: NET WORTH
     local nw = H.safeNum(k.netWorth, 0) or 0
     local nwp = H.safeNum(k.netWorthDeltaPct, nil)
     if nwp ~= nil then
-        s.kpiCells[2].kVal:SetText(format("%s | %s", H.formatCopper(nw, false), H.formatPct(nwp)))
+        local full2 = format("%s | %s", H.formatCopper(nw, false), H.formatPct(nwp))
+        s.kpiCells[2]._fullTip = full2
+        s.kpiCells[2].kVal:SetText(compactCell and format("%s %s", H.formatCopper(nw, false), H.formatPct(nwp)) or full2)
     else
-        s.kpiCells[2].kVal:SetText(H.formatCopper(nw, false))
+        local full2 = H.formatCopper(nw, false)
+        s.kpiCells[2]._fullTip = full2
+        s.kpiCells[2].kVal:SetText(full2)
     end
     H.setTextColor(s.kpiCells[2].kVal, pal.text)
 
     -- Cell 3: TOP MOVER
     local tm = k.topMover
     if type(tm) == "table" and (tm.shortName or tm.name) then
-        local nm = H.formatNaturalItemName(tm)
-        if #nm > 16 then nm = nm:sub(1, 14):gsub("%s+$", "") .. ".." end
+        local rawNm = H.formatNaturalItemName(tm)
+        local maxNm = compactCell and 11 or 16
+        local nm = (#rawNm > maxNm) and (rawNm:sub(1, maxNm - 2):gsub("%s+$", "") .. "..") or rawNm
         local chg = (tm.deltaPct ~= nil and tm.deltaPct ~= 0)
             and H.formatPct(tm.deltaPct)
             or H.formatCopper(tm.deltaCopper or 0, true)
+        s.kpiCells[3]._fullTip = rawNm .. " " .. chg
         s.kpiCells[3].kVal:SetText(nm .. " " .. chg)
         H.setTextColor(s.kpiCells[3].kVal, H.deltaColor(tm.deltaPct or tm.deltaCopper or 0, pal, "text"))
     else
+        s.kpiCells[3]._fullTip = "No movers yet"
         s.kpiCells[3].kVal:SetText("No movers yet")
         H.setTextColor(s.kpiCells[3].kVal, pal.textMuted)
     end
@@ -2956,6 +3218,11 @@ function Render.renderSpotlight(ctx)
     sp.pinBtn._active = isPinned
     sp.pinBtn.label:SetText(isPinned and "Pinned" or "Pin")
     sp.pinBtn:Paint(pal)
+
+    local panelW = max(180, H.safeNum(sp.panel:GetWidth(), 260) or 260)
+    local deltaW = H.currencyColW("overview_goblintv", true, 78, 0, max(78, floor(panelW * 0.44)))
+    if sp.deltaFs then sp.deltaFs:SetWidth(deltaW) end
+    if sp.deltaSubFs then sp.deltaSubFs:SetWidth(deltaW) end
 
     local price = H.safeNum(st.primaryPrice, H.safeNum(st.ahPrice, 0)) or 0
     local dCop = H.safeNum(st.deltaCopper, 0) or 0
@@ -3204,6 +3471,7 @@ function Render.renderActive(ctx)
     local bh = max(90, H.safeNum(ap.body:GetHeight(), 140) or 140)
     local rowCount = min(C.MAX_ACT_ROWS, #list)
     local rowH = H.clamp(floor(bh / C.MAX_ACT_ROWS), 22, 42)
+    local priceW = H.currencyColW("overview_goblintv", false, 56, 0, max(56, floor(bw * 0.34)))
     local sepCol = pal.glassSep or pal.separator or { 1, 1, 1, 0.14 }
     local accCol = pal.accentOrange or { 1, 0.6, 0.18, 1 }
 
@@ -3215,6 +3483,7 @@ function Render.renderActive(ctx)
             row:ClearAllPoints()
             row:SetPoint("TOPLEFT", ap.body, "TOPLEFT", 0, -((i - 1) * rowH))
             row:SetSize(bw, rowH)
+            if row.priceFs then row.priceFs:SetWidth(priceW) end
 
             local actCount = floor(H.safeNum(st.activityScore, 0) or 0)
             row.nameFs:SetText(H.formatNaturalItemName(st))
@@ -3292,6 +3561,8 @@ function Render.bindRailTile(ctx, i, offset, bw, tileH, vis, pal)
         tile:ClearAllPoints()
         tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * tileH))
         tile:SetSize(bw - 5, tileH)
+        local chgW = H.currencyColW("overview_goblintv", true, 66, 0, max(66, floor((bw - 16) * 0.44)))
+        if tile.chgFs then tile.chgFs:SetWidth(chgW) end
 
         local isSel = (ctx.state.selectedKey == st.key)
         tile.selBar:SetColorTexture(accCol[1], accCol[2], accCol[3], 0.96)
@@ -3657,6 +3928,7 @@ function Render.layoutView(ctx, w, h)
 
     if st.snap then
         Render.renderStage(ctx)
+        Render.renderTickerStrip(ctx)
         Render.renderNews(ctx)
         Render.renderSpotlight(ctx)
         Render.renderActive(ctx)
@@ -3994,9 +4266,13 @@ function UI.Create(parent, opts)
         local accVer = (Store and Store.accountingVersion) or 0
         local gold = (_G.GetMoney and H.safeNum(_G.GetMoney(), 0)) or 0
         local dbRef = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or nil
-        local themeKey = ((ns.Theme and type(ns.Theme.GetKey) == "function") and tostring(ns.Theme.GetKey()))
-            or (dbRef and (tostring(dbRef.theme or "") .. ":" .. tostring(dbRef.uiSkin or "")))
-            or ""
+        local T = ns.Theme
+        local themeMode = (T and type(T.GetMode) == "function" and tostring(T.GetMode()))
+            or (dbRef and tostring(dbRef.theme or "")) or ""
+        local themeSkin = (T and type(T.GetSkin) == "function" and tostring(T.GetSkin()))
+            or (dbRef and tostring(dbRef.uiSkin or "")) or ""
+        local themeKey = themeMode .. ":" .. themeSkin
+        local currencyRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
         local nowSecVal = (Store and type(Store.Now) == "function" and H.safeNum(Store.Now(), nil)) or (_G.time and _G.time()) or 0
         local renderSig = table.concat({
             tostring(econKey),
@@ -4017,6 +4293,7 @@ function UI.Create(parent, opts)
             tostring(state.height),
             tostring(floor(nowSecVal / 86400)),
             themeKey,
+            tostring(currencyRev),
         }, "|")
         if not force and nowOverride == nil and state.snap ~= nil and state.lastRenderSig == renderSig then
             if state.autoRotate and (not self.IsVisible or self:IsVisible()) then
@@ -4042,6 +4319,7 @@ function UI.Create(parent, opts)
         end
         state.snap = snap or H.emptySnapshot(econKey, state.rangeKey, state.filterKey, freshness)
         state.lastPriceRev = priceRev
+        state.lastCurrencyRev = currencyRev
         state.lastRenderSig = (nowOverride == nil) and renderSig or nil
 
         local sel = H.findStock(state.snap, state.selectedKey)
@@ -4209,8 +4487,10 @@ function UI.Create(parent, opts)
 
     view:HookScript("OnShow", function()
         local curRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
-        if state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev then
-            view:Invalidate()
+        local curCurRev = (ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" and ns.Theme.GetCurrencyRevision()) or 0
+        if (state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev)
+            or (state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev) then
+            if state.lastPriceRev ~= curRev then view:Invalidate() else state.lastRenderSig = nil end
             view:Refresh(false, state.lastNowOverride)
         end
         if state.autoRotate then
@@ -4222,11 +4502,22 @@ function UI.Create(parent, opts)
         cancelAutoTimer()
         cancelRailTimer()
         H.cancelRailAnim(ctx)
+        state.stageHovered = false
+        state.railHovered = false
+        state.stageCrosshairActive = false
+        if ctx.stage and ctx.stage.crosshair then ctx.stage.crosshair:Hide() end
     end)
 
     local T = ns.Theme
     if T and type(T.RegisterWidget) == "function" then
         T.RegisterWidget(view, function() view:ApplyTheme() end)
+    end
+
+    if T and type(T.OnCurrencyChanged) == "function" then
+        T.OnCurrencyChanged(function()
+            state.lastRenderSig = nil
+            if view:IsShown() then view:Refresh(false, state.lastNowOverride) end
+        end)
     end
 
     if ns.Watchlist and type(ns.Watchlist.RegisterListener) == "function" then
@@ -4236,6 +4527,7 @@ function UI.Create(parent, opts)
         end)
     end
 
+    UI._instances[view] = true
     view:Layout(state.width, state.height)
     view:ApplyTheme()
     return view

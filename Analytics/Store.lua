@@ -34,7 +34,11 @@ end
 local floor, max, min = math.floor, math.max, math.min
 local type, tostring, tonumber = type, tostring, tonumber
 local strsub, strfind, tconcat = string.sub, string.find, table.concat
-local function ensure(t, k) if not t[k] then t[k] = {} end; return t[k] end
+local function ensure(t, k)
+    if type(t) ~= "table" then return {} end
+    if type(t[k]) ~= "table" then t[k] = {} end
+    return t[k]
+end
 local function copy(t)
     if type(t)~="table" then return t end
     local out={}; for k,v in pairs(t) do if k~="_lot" then out[k]=copy(v) end end; return out
@@ -111,7 +115,7 @@ function Store.Init()
     if (tonumber(DB.schema) or 0)>1 then Store.readOnly = true; return DB end
     DB.schema = 1
     DB.subSchema=2
-    for _, k in ipairs({ "days", "roll", "loot", "basis", "deOriginPool", "lots", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "guildSnaps", "warbankSnaps", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
+    for _, k in ipairs({ "days", "roll", "loot", "basis", "deOriginPool", "lots", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
     DB.itemMeta=DB.itemStats
     for _, k in ipairs({ "firstLive", "errors", "disabled", "recon", "lastStanding", "chars", "zones", "tsmSyncedSales", "importedOrigins", "dismissedServices", "importedServiceGroups" }) do ensure(DB.stats, k) end
     DB.stats.favorCostSum = DB.stats.favorCostSum or 0; DB.stats.favorGainSum = DB.stats.favorGainSum or 0
@@ -287,23 +291,32 @@ local function consumeOriginPool(econ, itemID, takeQty, clearAll)
     return consumedDE
 end
 function Store.AddBasis(econ, itemID, addQty, paid, deMeta)
-    if not writable() or itemID <= 0 or addQty <= 0 then return end
+    if not writable() then return end
+    itemID, addQty, paid = tonumber(itemID), tonumber(addQty), tonumber(paid)
+    if not itemID or itemID <= 0 or not addQty or addQty <= 0 or addQty ~= addQty or addQty == math.huge then return end
+    if not paid or paid ~= paid or paid == math.huge or paid == -math.huge then return end
     if not Store._appending and not Store._replaying then DB.basisEvents[#DB.basisEvents+1]={time=Store._basisTime or Store.Now(),econ=econ,itemID=itemID,qty=addQty,paid=paid,order=replayOrder()} end
     local b = ensure(ensure(DB.basis, econ), itemID)
-    local old = b.qty or 0; local qty = old + addQty
-    b.avg = ((b.avg or 0) * old + paid) / qty; b.qty = qty
+    local old = (type(b.qty) == "number" and b.qty == b.qty and b.qty ~= math.huge and b.qty ~= -math.huge) and b.qty or 0
+    local oldAvg = (type(b.avg) == "number" and b.avg == b.avg and b.avg ~= math.huge and b.avg ~= -math.huge) and b.avg or 0
+    local qty = old + addQty
+    b.avg = (oldAvg * old + paid) / qty; b.qty = qty
     addOriginPool(econ, itemID, addQty, paid, deMeta)
     if not Store._appending and not Store._replaying then changed(nil,"basis") end
 end
 function Store.ConsumeBasis(econ, itemID, takeQty)
+    takeQty = tonumber(takeQty)
+    if not takeQty or takeQty ~= takeQty or takeQty == math.huge or takeQty == -math.huge or takeQty <= 0 then return 0, 0 end
     if not writable() then return 0, takeQty end
     local event
     if not Store._appending and not Store._replaying then event={time=Store.Now(),econ=econ,itemID=itemID,qty=-takeQty,order=replayOrder()}; DB.basisEvents[#DB.basisEvents+1]=event end
     local b = ensure(ensure(DB.basis, econ), itemID)
-    local known = min(max(0, takeQty), b.qty or 0)
-    local cost = floor(known * (b.avg or 0) + 0.5)
+    local curQty = (type(b.qty) == "number" and b.qty == b.qty and b.qty ~= math.huge and b.qty ~= -math.huge) and b.qty or 0
+    local curAvg = (type(b.avg) == "number" and b.avg == b.avg and b.avg ~= math.huge and b.avg ~= -math.huge) and b.avg or 0
+    local known = min(max(0, takeQty), curQty)
+    local cost = floor(known * curAvg + 0.5)
     if event then event.paid=-cost; event.known=known end
-    b.qty = (b.qty or 0) - known; if b.qty <= 0 then b.avg = 0 end
+    b.qty = curQty - known; if b.qty <= 0 then b.avg = 0 end
     local deConsumed = consumeOriginPool(econ, itemID, known, b.qty <= 0)
     if not Store._appending and not Store._replaying and known>0 then changed(nil,"basis") end
     return cost, max(0, takeQty - known), deConsumed
@@ -326,6 +339,8 @@ function Store.UpdateTodayListedSnap(char)
 end
 function Store.PostLot(char, econ, itemID, qty, unitBuyout, deposit, postedAt, name, auctionID, baseName)
     if not writable() then return 0, 0 end
+    qty = tonumber(qty)
+    if not qty or qty ~= qty or qty == math.huge or qty == -math.huge or qty <= 0 then return 0, 0 end
     postedAt = postedAt or Store.Now()
     local pool = ensure(ensure(DB.ret, char), itemID)
     local left, relisted, repriced = qty, 0, 0
@@ -603,6 +618,13 @@ end
 function Store.EventID(row,day,index)
     return row.extra and row.extra.eid or ((day or Store.DayKey(row.time))..":"..tostring(index or 0))
 end
+local positiveQtyTypes = {
+    AH_BUY=true, AH_SELL=true, AH_CANCEL=true, AH_EXPIRE=true,
+    VENDOR_BUY=true, VENDOR_SELL=true, VENDOR_BUYBACK=true,
+    COD_BUY=true, COD_SELL=true, TRADE_BUY=true, TRADE_SELL=true,
+    DESTROY=true, DISENCHANT_BROKEN=true, DISENCHANT_RECEIVE=true,
+    MAIL_ITEM=true, LOOT=true, GATHER=true,
+}
 function Store.Append(row)
     if not writable() or type(row) ~= "table" or not Store.TYPES[row.type] then return nil end
     for _,k in ipairs({"time","itemID","qty","unit","total","cogs"}) do
@@ -612,6 +634,10 @@ function Store.Append(row)
     if type(row.extra)=="table" then for _,k in ipairs({"rep","gross","fee","deposit","depositReturned","saleAt","estUnits","unitPrice","reagentCost","bundleCost","favor","favorCopperValue","reqItemID","reqQty","replayOrder","spellID","casts"}) do
         local v=row.extra[k]; if v~=nil and (type(v)~="number" or v~=v or v==math.huge or v==-math.huge) then return nil end
     end end
+    local checkQty = tonumber(row.qty) or 0
+    if checkQty < 0 then return nil end
+    if positiveQtyTypes[row.type] and checkQty <= 0 then return nil end
+    if row.type == "CRAFT" and checkQty <= 0 and (tonumber(row.itemID) or 0) > 0 and not (type(row.extra) == "table" and row.extra.serviceSpell ~= nil) then return nil end
     local perfT0 = (host._consolePerfOn == true and _G.debugprofilestop) and _G.debugprofilestop() or nil
     local curChar, curEcon = Store.CurrentCharAndEcon()
     row.time = tonumber(row.time) or Store.Now(); row.char = row.char or curChar; row.econ = row.econ or Store.DeriveEcon(row.char, curEcon)
@@ -973,8 +999,9 @@ function Store.PackRows(rows)
     local parts={"MM1:",#rows,":",#fields-#packedFields,":"}; local encoded={}
     local function field(v)
         if v==nil then return "z:" end
+        local typ=type(v)
+        if typ=="number" and (v~=v or v==math.huge or v==-math.huge) then return "z:" end
         if encoded[v]==nil then
-            local typ=type(v)
             encoded[v]=(typ=="number" and "n"..numberString(v)..":") or (typ=="boolean" and (v and "t:" or "f:")) or (typ=="string" and "s"..lengthPrefix(#v)..v) or "z:"
         end
         return encoded[v]
@@ -992,6 +1019,7 @@ function Store.PackRows(rows)
             for i=1,nRows do
                 local value=source[i][key]; values[i]=value
                 if type(value)~=kind then numeric=false; strings=false; integers=false
+                elseif numeric and (value~=value or value==math.huge or value==-math.huge) then numeric=false; integers=false
                 elseif integers then
                     if value~=floor(value) or value < -9007199254740992 or value > 9007199254740992 then integers=false
                     elseif value<=-100000000000000 or value>=100000000000000 then large=true end
@@ -1054,13 +1082,19 @@ function Store.UnpackDayString(str)
     local work=Store._prepareCheckpoint
     local numberCache,numberCount=decodedNumbers,decodedCount
     local rows,decoded,scalars={},{},{}
-    if str and str:sub(1,4)=="MM1:" then
+    if type(str)=="string" and str:sub(1,4)=="MM1:" then
         local count,extras,pos=str:match("^MM1:(%d+):(%d+):()")
         count,extras=tonumber(count),tonumber(extras)
+        if not count or not extras or not pos or count<0 or extras<0 then return rows end
         local function scalar()
+            if not pos then return nil end
             local typ,value,nextPos=str:match("^([snzft])([^:]*):()",pos)
+            if not nextPos then pos=nil; return nil end
             pos=nextPos
-            if typ=="s" then local finish=pos+tonumber(value); value=str:sub(pos,finish-1); pos=finish
+            if typ=="s" then
+                local len=tonumber(value)
+                if not len or len<0 then pos=nil; return nil end
+                local finish=pos+len; value=str:sub(pos,finish-1); pos=finish
             elseif typ=="n" then value=tonumber(value)
             elseif typ=="t" then value=true elseif typ=="f" then value=false else value=nil end
             return value
@@ -1088,7 +1122,9 @@ function Store.UnpackDayString(str)
         else
             for i=1,count do rows[i]={extra={},time=nil,char=nil,econ=nil,type=nil,where=nil,itemID=nil,qty=nil,unit=nil,total=nil,cogs=nil,ref=nil} end
         end
+        local strLen=#str
         for col,key in ipairs(fields) do
+            if not pos or pos>strLen then break end
             local targets=col<=#packedFields and rows or extraRows
             local mode=strsub(str,pos,pos); pos=pos+1
             if mode=="c" then
@@ -1103,6 +1139,7 @@ function Store.UnpackDayString(str)
                     for i=1,count do
                         if i%40==0 then work() end
                         local comma=strfind(str,",",pos,true)
+                        if not comma then pos=nil; break end
                         local token=strsub(str,pos,comma-1)
                         local value=numberCache[token]
                         if value==nil then
@@ -1115,6 +1152,7 @@ function Store.UnpackDayString(str)
                 else
                     for i=1,count do
                         local comma=strfind(str,",",pos,true)
+                        if not comma then pos=nil; break end
                         local token=strsub(str,pos,comma-1)
                         local value=numberCache[token]
                         if value==nil then
@@ -1125,34 +1163,42 @@ function Store.UnpackDayString(str)
                         targets[i][key]=value; pos=comma+1
                     end
                 end
-                pos=pos+1
+                if pos then pos=pos+1 end
             elseif mode=="s" then
                 if work then
                     for i=1,count do
                         if i%40==0 then work() end
                         local len=0; local b=strbyte(str,pos)
                         while b and b~=58 do
+                            if b<48 or b>57 then b=nil; break end
                             len=len*10+(b-48); pos=pos+1; b=strbyte(str,pos)
                         end
+                        if not b then pos=nil; break end
                         local nextPos=pos+1+len
+                        if nextPos>strLen+1 then pos=nil; break end
                         targets[i][key]=strsub(str,pos+1,nextPos-1); pos=nextPos
                     end
                 else
                     for i=1,count do
                         local len=0; local b=strbyte(str,pos)
                         while b and b~=58 do
+                            if b<48 or b>57 then b=nil; break end
                             len=len*10+(b-48); pos=pos+1; b=strbyte(str,pos)
                         end
+                        if not b then pos=nil; break end
                         local nextPos=pos+1+len
+                        if nextPos>strLen+1 then pos=nil; break end
                         targets[i][key]=strsub(str,pos+1,nextPos-1); pos=nextPos
                     end
                 end
-            else
+            elseif mode=="v" then
                 if work then
-                    for i=1,count do if i%40==0 then work() end; targets[i][key]=scalar() end
+                    for i=1,count do if i%40==0 then work() end; if not pos then break end; targets[i][key]=scalar() end
                 else
-                    for i=1,count do targets[i][key]=scalar() end
+                    for i=1,count do if not pos then break end; targets[i][key]=scalar() end
                 end
+            else
+                break
             end
         end
         decodedNumbers,decodedCount=numberCache,numberCount
@@ -1205,19 +1251,24 @@ function Store.PackOldDays(maxDays)
     table.sort(days); Store.Chunk(days,maxDays or 1,Store.PackDay)
 end
 function Store.IterDays(fromDay,toDay,fn,opts)
-    if not DB or not DB.days then return end
+    if not DB or type(DB.days)~="table" then return end
     opts=opts or {}; local keys={}
     for day in pairs(DB.days) do if day>=(fromDay or "0000-00-00") and day<=(toDay or "9999-99-99") then keys[#keys+1]=day end end
     table.sort(keys,function(a,b) if opts.desc then return a>b end; return a<b end)
     for _,day in ipairs(keys) do
-        local d=DB.days[day]; local rows=d.r
-        if rows then unpackedCache[day]=nil
-        else
-            local entry=unpackedCache[day]
-            if not entry or entry.raw~=d.s then entry={raw=d.s,rows=Store.UnpackDayString(d.s)}; unpackedCache[day]=entry end
-            rows=entry.rows
+        local d=DB.days[day]
+        if type(d)=="table" then
+            local rows=type(d.r)=="table" and d.r or nil
+            if rows then unpackedCache[day]=nil
+            elseif type(d.s)=="string" then
+                local entry=unpackedCache[day]
+                if not entry or entry.raw~=d.s then entry={raw=d.s,rows=Store.UnpackDayString(d.s)}; unpackedCache[day]=entry end
+                rows=entry.rows
+            else
+                rows={}
+            end
+            if fn(day,rows)==false then break end
         end
-        if fn(day,rows)==false then break end
     end
 end
 local INTRADAY_RETENTION_DAYS = 7
@@ -1253,14 +1304,20 @@ function Store.IntradaySnaps()
 end
 
 function Store.SaveSnapshot(char,day,snap,detail)
-    if not writable() then return end
+    if not writable() or type(char)~="string" or char=="" or type(day)~="string" or type(snap)~="table" then return end
+    local function fin(v)
+        local n=tonumber(v)
+        return (n and n==n and n~=math.huge and n~=-math.huge) and n or 0
+    end
+    local sGold,sItems,sListed=fin(snap.gold),fin(snap.items),fin(snap.listed)
     ensure(DB.snaps,char)[day]={
-        gold=snap.gold or 0,items=snap.items or 0,listed=snap.listed or 0,
+        gold=sGold,items=sItems,listed=sListed,
         bags=snap.bags,bank=snap.bank,mail=snap.mail,gear=snap.gear,
         econ=snap.econ,goldOnly=snap.goldOnly or nil,
     }
     if detail then ensure(DB,"wealth")[char]=detail end
-    local snapTime = tonumber(snap.time or snap.at) or Store.Now()
+    local snapTime = tonumber(snap.time or snap.at)
+    if not snapTime or snapTime ~= snapTime or snapTime == math.huge or snapTime == -math.huge then snapTime = Store.Now() end
     local hr = tonumber(fmtDate("%H", snapTime)) or 0
     if hr < 0 then hr = 0 elseif hr > 23 then hr = 23 end
     local hourKey = string.format("%02d", hr)
@@ -1271,18 +1328,18 @@ function Store.SaveSnapshot(char,day,snap,detail)
     for oc, ocSnaps in pairs(DB.snaps or {}) do
         if oc == char then
             chars[oc] = {
-                gold = snap.gold or 0,
-                items = snap.items or 0,
-                listed = snap.listed or 0,
+                gold = sGold,
+                items = sItems,
+                listed = sListed,
                 econ = snap.econ or Store.DeriveEcon(oc),
             }
         else
             local carried = latestSnapUpTo(ocSnaps, day)
             if carried then
                 chars[oc] = {
-                    gold = carried.gold or 0,
-                    items = carried.items or 0,
-                    listed = carried.listed or 0,
+                    gold = fin(carried.gold),
+                    items = fin(carried.items),
+                    listed = fin(carried.listed),
                     econ = carried.econ or Store.DeriveEcon(oc),
                 }
             end
@@ -1298,39 +1355,52 @@ function Store.SaveSnapshot(char,day,snap,detail)
 end
 function Store.InitRecon(char,currentGold)
     if not writable() then return end
+    currentGold=tonumber(currentGold)
+    if not currentGold or currentGold~=currentGold or currentGold==math.huge or currentGold==-math.huge then return end
     if not DB.stats.recon[char] or DB.stats.recon[char].gold==nil then DB.stats.recon[char]={gold=currentGold,recorded=0,at=Store.Now(),order=DB.stats.nextReplayOrder or 0} end
 end
 function Store.ReconcileGold(char,currentGold,whereLabel)
     if not writable() then return end
+    currentGold=tonumber(currentGold)
+    if not currentGold or currentGold~=currentGold or currentGold==math.huge or currentGold==-math.huge then return end
     local r=DB.stats.recon[char]; if not r or r.gold==nil then Store.InitRecon(char,currentGold); return end
     local diff=currentGold-r.gold-(r.recorded or 0); DB.stats.recon[char]={gold=currentGold,recorded=0,at=Store.Now(),order=DB.stats.nextReplayOrder or 0}
     if diff~=0 then return Store.Append({char=char,type="ADJUST",total=diff,where=whereLabel or "Session Reconciliation"}) end
 end
 
-function Store.NetUnitToGrossFee(netUnit,qty)
-    local net=netUnit*qty; local gross=floor(net/0.95+0.5)
-    return net,gross,max(0,gross-net)
-end
 function Store.EstimateBytes()
-    if not DB then return 0 end
+    if type(DB)~="table" then return 0 end
     if Store._bytesCacheDB==DB and Store._bytesCacheVer==Store.version then return Store._bytesCacheVal end
     local n=256
-    for day,d in pairs(DB.days or {}) do
-        n=n+#day+16+(d.s and #d.s or (d.r and #d.r*140 or 0))
-    end
-    for day,chars in pairs(DB.roll or {}) do
-        n=n+#day+16
-        for ck,items in pairs(chars) do
-            n=n+#tostring(ck)+16
-            for _ in pairs(items) do n=n+180 end
+    for day,d in pairs(type(DB.days)=="table" and DB.days or {}) do
+        if type(d)=="table" then
+            n=n+#tostring(day)+16+(type(d.s)=="string" and #d.s or (type(d.r)=="table" and #d.r*140 or 0))
         end
     end
-    for day,chars in pairs(DB.loot or {}) do
-        n=n+#day+16
-        for ck,counters in pairs(chars) do n=n+#tostring(ck)+16; for k in pairs(counters) do n=n+#k+16 end end
+    for day,chars in pairs(type(DB.roll)=="table" and DB.roll or {}) do
+        n=n+#tostring(day)+16
+        if type(chars)=="table" then
+            for ck,items in pairs(chars) do
+                n=n+#tostring(ck)+16
+                if type(items)=="table" then
+                    for _ in pairs(items) do n=n+180 end
+                end
+            end
+        end
     end
-    for _,snaps in pairs(DB.snaps or {}) do for _ in pairs(snaps) do n=n+112 end end
-    for day,dayRec in pairs(DB.intradaySnaps or {}) do
+    for day,chars in pairs(type(DB.loot)=="table" and DB.loot or {}) do
+        n=n+#tostring(day)+16
+        if type(chars)=="table" then
+            for ck,counters in pairs(chars) do
+                n=n+#tostring(ck)+16
+                if type(counters)=="table" then
+                    for k in pairs(counters) do n=n+#tostring(k)+16 end
+                end
+            end
+        end
+    end
+    for _,snaps in pairs(type(DB.snaps)=="table" and DB.snaps or {}) do if type(snaps)=="table" then for _ in pairs(snaps) do n=n+112 end end end
+    for day,dayRec in pairs(type(DB.intradaySnaps)=="table" and DB.intradaySnaps or {}) do
         n=n+#tostring(day)+24
         local pts=type(dayRec)=="table" and dayRec.points
         if type(pts)=="table" then
@@ -1342,33 +1412,43 @@ function Store.EstimateBytes()
             end
         end
     end
-    for _,w in pairs(DB.wealth or {}) do
+    for _,w in pairs(type(DB.wealth)=="table" and DB.wealth or {}) do
         n=n+128
-        for _,list in pairs(w.cats or {}) do n=n+(#list)*88 end
+        if type(w)=="table" and type(w.cats)=="table" then
+            for _,list in pairs(w.cats) do if type(list)=="table" then n=n+(#list)*88 end end
+        end
     end
-    for fp in pairs(DB.seenMail or {}) do n=n+#tostring(fp)+16 end
-    for _,entry in ipairs(DB.probe and DB.probe.log or {}) do n=n+#tostring(entry.msg or "")+48 end
+    for fp in pairs(type(DB.seenMail)=="table" and DB.seenMail or {}) do n=n+#tostring(fp)+16 end
+    for _,entry in ipairs(type(DB.probe)=="table" and type(DB.probe.log)=="table" and DB.probe.log or {}) do if type(entry)=="table" then n=n+#tostring(entry.msg or "")+48 end end
     Store._bytesCacheDB=DB; Store._bytesCacheVer=Store.version; Store._bytesCacheVal=n
     return n
 end
 function Store.RecordError(kind,err)
     if not writable() then return end
-    DB.stats.errors[kind]=(DB.stats.errors[kind] or 0)+1
-    if DB.stats.errors[kind]>=5 then DB.stats.disabled[kind]=true end
+    local stats=ensure(DB,"stats")
+    local errors=ensure(stats,"errors")
+    local disabled=ensure(stats,"disabled")
+    errors[kind]=(errors[kind] or 0)+1
+    if errors[kind]>=5 then disabled[kind]=true end
     Store.ProbeLog(kind,tostring(err)); changed()
 end
-function Store.IsDisabled(kind) return Store.readOnly or (DB and DB.stats and DB.stats.disabled and DB.stats.disabled[kind]) or false end
-function Store.ResetErrors() if writable() then DB.stats.errors={}; DB.stats.disabled={}; changed() end end
+function Store.IsDisabled(kind) return Store.readOnly or (type(DB)=="table" and type(DB.stats)=="table" and type(DB.stats.disabled)=="table" and DB.stats.disabled[kind]) or false end
+function Store.ResetErrors()
+    if writable() then
+        local stats=ensure(DB,"stats")
+        stats.errors={}; stats.disabled={}; changed()
+    end
+end
 function Store.ProbeLog(tag,msg)
-    if not writable() or not DB.probe.enabled then return end
-    local log=DB.probe.log; log[#log+1]={at=Store.Now(),tag=tostring(tag),msg=tostring(msg)}; if #log>500 then table.remove(log,1) end
+    if not writable() or type(DB.probe)~="table" or not DB.probe.enabled then return end
+    local log=ensure(DB.probe,"log"); log[#log+1]={at=Store.Now(),tag=tostring(tag),msg=tostring(msg)}; if #log>500 then table.remove(log,1) end
 end
 
 local function rowName(row)
-    local h=H(); local name=row.extra and row.extra.name
-    if not name and h and h.ItemName then name=h.ItemName(row.itemID) end
+    local h=H(); local name=type(row.extra)=="table" and row.extra.name or nil
+    if not name and h and h.ItemName and row.itemID then name=h.ItemName(row.itemID) end
     if secret(name) then return "" end
-    return name or ("Item "..row.itemID)
+    return name or ("Item "..tostring(row.itemID or 0))
 end
 function Store.SelectRows(filters)
     filters=filters or {}; local from,to=filters.from,filters.to
@@ -1380,20 +1460,27 @@ function Store.SelectRows(filters)
     local toDay=type(to)=="number" and Store.DayKey(to) or to
     local out={}; local needle=string.lower(filters.search or "")
     Store.IterDays(fromDay,toDay,function(day,rows)
-        for idx,row in ipairs(rows) do
-            local e=row.extra or {}
-            local searchable=table.concat({rowName(row),row.type,row.char,row.where or "",e.counterparty or e.buyer or e.seller or ""}," "):lower()
-            if (not filters.char or filters.char=="all" or filters.char==row.char)
-                and (not filters.econ or filters.econ==row.econ)
-                and (not filters.itemID or tonumber(filters.itemID)==row.itemID)
-                and (not filters.type or filters.type=="all" or row.type==filters.type or Store.MatchesTypeGroup(row.type,filters.type))
-                and (type(from)~="number" or row.time>=from) and (type(to)~="number" or row.time<=to)
-                and (needle=="" or searchable:find(needle,1,true)) then
-                local r=copy(row); r.extra=r.extra or {}; r.extra.eid=Store.EventID(row,day,idx); out[#out+1]=r
+        for idx,row in ipairs(rows or {}) do
+            if type(row)=="table" then
+                local e=type(row.extra)=="table" and row.extra or {}
+                local rTime=tonumber(row.time) or 0
+                local searchable=table.concat({tostring(rowName(row) or ""),tostring(row.type or ""),tostring(row.char or ""),tostring(row.where or ""),tostring(e.counterparty or e.buyer or e.seller or "")}," "):lower()
+                if (not filters.char or filters.char=="all" or filters.char==row.char)
+                    and (not filters.econ or filters.econ==row.econ)
+                    and (not filters.itemID or tonumber(filters.itemID)==row.itemID)
+                    and (not filters.type or filters.type=="all" or row.type==filters.type or Store.MatchesTypeGroup(row.type,filters.type))
+                    and (type(from)~="number" or rTime>=from) and (type(to)~="number" or rTime<=to)
+                    and (needle=="" or searchable:find(needle,1,true)) then
+                    local r=copy(row); r.extra=type(r.extra)=="table" and r.extra or {}; r.extra.eid=Store.EventID(row,day,idx); out[#out+1]=r
+                end
             end
         end
     end)
-    table.sort(out,function(a,b) if a.time~=b.time then return a.time<b.time end; return a.extra.eid<b.extra.eid end)
+    table.sort(out,function(a,b)
+        local ta,tb=tonumber(a.time) or 0,tonumber(b.time) or 0
+        if ta~=tb then return ta<tb end
+        return tostring(a.extra and a.extra.eid or "")<tostring(b.extra and b.extra.eid or "")
+    end)
     return out
 end
 local function csvField(v)
@@ -1723,7 +1810,6 @@ function Store.Rebuild()
     if not work then return {ok=false,err=err} end
     publishReplay(work); return {ok=true}
 end
-Store.Replay = Store.Rebuild
 function Store.RecordCraftYield(spellID, itemID, madeQty, castsCount, rolls)
     if not writable() then return nil end
     local sid = tonumber(spellID)

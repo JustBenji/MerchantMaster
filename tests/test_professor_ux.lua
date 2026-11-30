@@ -1019,6 +1019,33 @@ do
 	check(pdb2.liveThresholds and pdb2.liveThresholds[tsRec.s] and (pdb2.liveThresholds[tsRec.s].maxGr or 999) <= 120,
 		"cacheOpenTradeSkills records live color bounds via MP.RecordLiveRecipeColor")
 	if pdb2.liveThresholds then pdb2.liveThresholds[tsRec.s] = nil end
+
+	-- 12e. optimizeForMe invokes trainer/tradeskill scanners and refreshProfessor syncs deRecoveryChk
+	local trainerChecks = 0
+	local origCTFrame = _G.ClassTrainerFrame
+	local origNumTrn = _G.GetNumTrainerServices
+	_G.ClassTrainerFrame = { IsShown = function() return true end }
+	_G.GetNumTrainerServices = function()
+		trainerChecks = trainerChecks + 1
+		return 0
+	end
+	papp.optimizeForMe("alchemy")
+	_G.ClassTrainerFrame = origCTFrame
+	_G.GetNumTrainerServices = origNumTrn
+	check(trainerChecks > 0, "papp.optimizeForMe invokes open trainer cost scanner (checks=" .. tostring(trainerChecks) .. ")")
+
+	local origDE = pdb2.useDisenchantRecovery
+	pdb2.useDisenchantRecovery = true
+	app.refresh()
+	if papp.ui.deRecoveryChk and papp.ui.deRecoveryChk.GetChecked then
+		check(papp.ui.deRecoveryChk:GetChecked() == true, "refreshProfessor syncs deRecoveryChk to db.useDisenchantRecovery=true")
+	end
+	pdb2.useDisenchantRecovery = false
+	app.refresh()
+	if papp.ui.deRecoveryChk and papp.ui.deRecoveryChk.GetChecked then
+		check(papp.ui.deRecoveryChk:GetChecked() == false, "refreshProfessor syncs deRecoveryChk to db.useDisenchantRecovery=false")
+	end
+	pdb2.useDisenchantRecovery = origDE
 end
 
 print(string.format("PASS: Professor UX suite (%d assertions, 0 failures)", n))

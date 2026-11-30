@@ -97,6 +97,8 @@ function app.invalidateRecipeStats(reason, itemIDs)
 		if reason ~= "rep" then app.uiPriceBank.craftOpt, app.uiPriceBank.smartCraft = {}, {} end
 	end
 	if reason == "items" then
+		ns.priceItemRevision = (ns.priceItemRevision or 1) + 1
+		if ns.InvalidateTooltipEconCache then ns.InvalidateTooltipEconCache() end
 		ns.InvalidateEvalCrafts(app.uiPriceBank)
 		for key, value in pairs(itemIDs or {}) do
 			local id = type(value) == "number" and value or (value and key)
@@ -110,7 +112,6 @@ function app.invalidateRecipeStats(reason, itemIDs)
 		if ns._evalCache and ns._evalCache ~= app.uiPriceBank then
 			ns.InvalidateEvalCrafts(ns._evalCache)
 		end
-		app._detachedCraftShopSig = nil
 	end
 	if (reason == "skills" or reason == "professions" or reason == "known" or reason == "rep" or reason == "items") and ns.InvalidateCrateTooltipCache then
 		ns.InvalidateCrateTooltipCache()
@@ -1845,7 +1846,7 @@ end
 local function safeTipNum(value)
 	if isSecretVal(value) then return nil end
 	local n = tonumber(value)
-	return n and n == n and n or nil
+	return (n and n == n and n < math.huge and n > -math.huge) and n or nil
 end
 
 local function safeTipStr(value)
@@ -1972,22 +1973,22 @@ local function ensureCrateClearHook(tooltip)
 end
 
 local function crateMoneyText(val, signed)
+	if isSecretVal(val) or type(val) ~= "number" or val ~= val or val >= math.huge or val <= -math.huge then
+		local pal = (ns.Theme and ns.Theme.PALETTE) or {}
+		return "|cff" .. (pal.hexMuted or "98989d") .. "-|r"
+	end
 	if ns.TooltipPrefs and ns.TooltipPrefs.FormatMoney then
 		return ns.TooltipPrefs.FormatMoney(val, false, signed == true)
 	end
-	local pal = (ns.Theme and ns.Theme.PALETTE) or {}
-	if type(val) ~= "number" or val ~= val then
-		return "|cff" .. (pal.hexMuted or "98989d") .. "-|r"
-	end
 	if ns.Theme and ns.Theme.FormatMoneyText then
-		return ns.Theme.FormatMoneyText(val, signed or "cost")
+		return ns.Theme.FormatMoneyText(val, signed or "cost", false, nil, "tooltips")
 	end
-	return ns.FormatMoneyCompact(val, signed)
+	return ns.FormatMoneyCompact(val, signed, "tooltips")
 end
 
 local function crateRateText(val)
 	local pal = (ns.Theme and ns.Theme.PALETTE) or {}
-	if type(val) ~= "number" or val ~= val then
+	if isSecretVal(val) or type(val) ~= "number" or val ~= val or val >= math.huge or val <= -math.huge then
 		return "|cff" .. (pal.hexMuted or "98989d") .. "-|r"
 	end
 	if val ~= 0 and math.abs(val) < 10 then
@@ -1999,7 +2000,9 @@ local function crateRateText(val)
 end
 
 local function formatEquivRep(val)
+	if isSecretVal(val) then return "0" end
 	local eq = tonumber(val) or 0
+	if eq ~= eq or eq >= math.huge or eq <= -math.huge then eq = 0 end
 	local rounded = math.floor(eq + 0.5)
 	if math.abs(eq - rounded) < 1e-6 then return tostring(rounded) end
 	return string.format("%.1f", eq)
@@ -2146,8 +2149,10 @@ do
 
 		local priceFmt = ttPref("ttPriceFormat", "colored")
 		local priceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+		local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
 		local dedupKey = tostring(link or ("item:" .. tostring(itemID)))
 			.. ":" .. tostring(priceRev)
+			.. ":" .. tostring(curRev)
 			.. ":" .. tostring(priceFmt)
 			.. ":" .. (showMin and "1" or "0")
 			.. ":" .. (showMkt and "1" or "0")
@@ -2397,8 +2402,10 @@ do
 		local priceFmt = ttPref("ttPriceFormat", "colored")
 		local obsVer = (ns.GetDEObservationVersion and ns.GetDEObservationVersion()) or 0
 		local priceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+		local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
 		local dedupKey = tostring(link or ("item:" .. tostring(itemID)))
 			.. ":" .. tostring(priceRev)
+			.. ":" .. tostring(curRev)
 			.. ":" .. tostring(obsVer)
 			.. ":" .. tostring(priceFmt)
 			.. ":" .. (showCraft and "1" or "0")
@@ -3150,14 +3157,6 @@ end
 
 -- Legacy top menu compatibility objects (hidden under Fable shell; Compact Bag header still active)
 do
-	local tabLine = panel:CreateTexture(nil, "BORDER", nil, 1)
-	tabLine:SetPoint("TOPLEFT", 14, -105)
-	tabLine:SetPoint("TOPRIGHT", -14, -105)
-	tabLine:SetHeight(1)
-	tabLine:SetColorTexture(0.50, 0.38, 0.19, 1)
-	tabLine:Hide()
-	app.ui.tabLine = tabLine
-
 	local menuDefs = {
 		{ key = "dashboard",  label = "Dashboard",           w = 128, icon = 133784 },
 		{ key = "profit",     label = "Market & Crafts",     w = 152, icon = 134941 },
@@ -3306,6 +3305,13 @@ local function zeroMoney(unit, sectionKey)
 end
 
 local function priceDisplayModeLabel()
+	local st = ns.Theme and ns.Theme.GetCurrencySectionState and ns.Theme.GetCurrencySectionState("global")
+	local fmtMode = st and st.formatMode
+	if fmtMode then
+		for _, item in ipairs(ns.CURRENCY_FORMAT_MODES or (ns.Theme and ns.Theme.CURRENCY_FORMAT_MODES) or {}) do
+			if item.key == fmtMode then return item.short or item.label or "Standard" end
+		end
+	end
 	local mode = ns.Theme.GetPriceDisplayMode and ns.Theme.GetPriceDisplayMode() or "compact"
 	for _, item in ipairs(ns.PRICE_DISPLAY_MODES or {}) do
 		if item.key == mode then return item.short or "Standard" end
@@ -3329,12 +3335,18 @@ function app.refreshCurrencyUI()
 	if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate() end
 	if ns.SuperList and ns.SuperList.RefreshQuickLook then ns.SuperList.RefreshQuickLook() end
 	if app.ui and app.ui.cartBuyerModal and app.ui.cartBuyerModal.Render then app.ui.cartBuyerModal.Render() end
-	if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown() and app.refreshShoppingWindow then app.refreshShoppingWindow() end
+	app._shoppingSyncSig = nil
+	if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown() and app.refreshUnifiedShoppingDisplay then app.refreshUnifiedShoppingDisplay() end
 	if ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown() and ns.AHSellTab.Render then ns.AHSellTab.Render() end
 	if ns.DisenchantHelper and ns.DisenchantHelper.Invalidate then ns.DisenchantHelper.Invalidate() end
 	if ns.SniperUI and ns.SniperUI.Refresh then ns.SniperUI.Refresh("currency") end
 	if ns.DashboardBrief and ns.DashboardBrief.Invalidate then ns.DashboardBrief.Invalidate() end
+	if app.ui and app.ui.dashBriefView and app.ui.dashBriefView.Invalidate then app.ui.dashBriefView:Invalidate() end
 	if ns.DashboardBloomberg and ns.DashboardBloomberg.Invalidate then ns.DashboardBloomberg.Invalidate() end
+	if app.ui and app.ui.dashBloombergView and app.ui.dashBloombergView.Invalidate then app.ui.dashBloombergView:Invalidate() end
+	if ns.Analytics and ns.Analytics.Tooltips and ns.Analytics.Tooltips.InvalidateAll then ns.Analytics.Tooltips.InvalidateAll() end
+	if ns.DeepAnalysis and ns.DeepAnalysis.Invalidate then pcall(ns.DeepAnalysis.Invalidate) end
+	if app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then pcall(ns.DeepAnalysis.Refresh) end
 	if app.analyticsProvider and app.analyticsProvider.Invalidate then app.analyticsProvider.Invalidate() end
 	if app.refresh then app.refresh() end
 end
@@ -3651,8 +3663,8 @@ app._currencySectionByTab = {
 app._currencyOptsCache = {}
 
 local function moneyText(copper, signed, opts)
-	if _G.issecretvalue and _G.issecretvalue(copper) then return "--" end
-	if copper == nil then return "--" end
+	if (_G.issecretvalue and _G.issecretvalue(copper)) or (type(copper) == "table" and _G.issecrettable and _G.issecrettable(copper)) then return "--" end
+	if type(copper) ~= "number" or copper ~= copper or copper >= math.huge or copper <= -math.huge then return "--" end
 	local sec = (type(opts) == "table" and opts.section) or app._currencySectionByTab[app.activeTab] or "mm_merchant"
 	local effOpts = opts
 	if type(opts) == "table" then
@@ -4114,7 +4126,7 @@ do
 		GameTooltip:AddLine("Shopping Cart", 1, 1, 1)
 		local s = app.ui._basketSummary or { count = 0, spend = 0, unpriced = 0 }
 		GameTooltip:AddDoubleLine("Items:", tostring(s.count or 0), 0.85, 0.85, 0.85, 1, 1, 1)
-		local spendLine = (s.spend and s.spend > 0) and ns.FormatMoneyCompact(s.spend) or "0g"
+		local spendLine = (s.spend and s.spend > 0) and ns.FormatMoneyCompact(s.spend, false, "mm_merchant") or zeroMoney("g", "mm_merchant")
 		if (s.unpriced or 0) > 0 then
 			spendLine = spendLine .. string.format(" (+%d unpriced)", s.unpriced)
 		end
@@ -5012,13 +5024,14 @@ function app.showEconomyTooltip(owner)
 	if MerchantMasterDB and MerchantMasterDB.ahPrices then
 		local hasAH = false
 		for k, tbl in pairs(MerchantMasterDB.ahPrices) do
-			if type(tbl) == "table" and tbl._scannedAt then
+			if type(tbl) == "table" and type(tbl._scannedAt) == "number" and tbl._scannedAt == tbl._scannedAt then
 				if not hasAH then
 					GameTooltip:AddLine(" ")
 					GameTooltip:AddLine("Saved Live AH Scans:", 1, 0.82, 0)
 					hasAH = true
 				end
-				local age = SecondsToTime and (SecondsToTime(math.max(0, time() - tbl._scannedAt)) .. " ago") or "saved"
+				local nowTs = (type(time) == "function" and time()) or 0
+				local age = (SecondsToTime and nowTs > 0) and (SecondsToTime(math.max(0, nowTs - tbl._scannedAt)) .. " ago") or "saved"
 				GameTooltip:AddDoubleLine("  " .. k, age, 0.9, 0.9, 0.9, 0.65, 0.85, 1)
 			end
 		end
@@ -5026,6 +5039,7 @@ function app.showEconomyTooltip(owner)
 	GameTooltip:AddLine(" ")
 	GameTooltip:AddLine("WoW: Forever splits AH economies by Ruleset x Faction (Normal, PvP, Roleplay, Roleplay PvP, Hardcore x Horde/Alliance).", 0.75, 0.75, 0.75, true)
 	GameTooltip:AddLine("Left-Click: open dropdown menu  ·  Shift-Click: cycle  ·  Right-Click: Auto", 0.65, 0.85, 1)
+	ns._mmHostAnim.LiftTooltip(GameTooltip)
 	GameTooltip:Show()
 end
 
@@ -5679,10 +5693,13 @@ do
 		GameTooltip:AddDoubleLine("Active Source:", cur.label or "Auto (Best)", 0.85, 0.85, 0.85, 0.2, 1, 0.2)
 		if ns.HasSnapshots and ns.HasSnapshots() then
 			GameTooltip:AddLine("Auto uses the most recent data from Blizzard Local Snapshot and Live AH scans.", 0.85, 0.85, 0.85, true)
+		elseif ns.IsTSMAvailable and ns.IsTSMAvailable() then
+			GameTooltip:AddLine("Auto uses the most recent data from TSM (Light) and Live AH scans.", 0.85, 0.85, 0.85, true)
 		else
 			GameTooltip:AddLine("Auto uses your most recent Live AH scan data.", 0.85, 0.85, 0.85, true)
 		end
 		GameTooltip:AddLine("Right-click to reset to Auto.", 0.65, 0.65, 0.65)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	sourceBtn:SetScript("OnLeave", GameTooltip_Hide)
@@ -5880,6 +5897,7 @@ do
 				GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 				GameTooltip:AddLine(tipTitle, 1, 0.82, 0)
 				if tipBody then GameTooltip:AddLine(tipBody, 1, 1, 1, true) end
+				ns._mmHostAnim.LiftTooltip(GameTooltip)
 				GameTooltip:Show()
 			end)
 			b:SetScript("OnLeave", GameTooltip_Hide)
@@ -5903,6 +5921,7 @@ do
 				GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 				GameTooltip:AddLine(tipTitle, 1, 0.82, 0)
 				if tipBody then GameTooltip:AddLine(tipBody, 1, 1, 1, true) end
+				ns._mmHostAnim.LiftTooltip(GameTooltip)
 				GameTooltip:Show()
 			end)
 			chk:SetScript("OnLeave", GameTooltip_Hide)
@@ -5923,6 +5942,7 @@ do
 				GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 				GameTooltip:AddLine(tipTitle, 1, 0.82, 0)
 				if tipBody then GameTooltip:AddLine(tipBody, 1, 1, 1, true) end
+				ns._mmHostAnim.LiftTooltip(GameTooltip)
 				GameTooltip:Show()
 			end)
 			b:SetScript("OnLeave", GameTooltip_Hide)
@@ -6084,6 +6104,7 @@ do
 		GameTooltip:AddLine("Recipe Sources Filter (Multi-Select)", 1, 0.82, 0)
 		GameTooltip:AddLine("Select All Sources or check multiple recipe origins simultaneously:\n· Merchant Recipes (Merchant's Favor & Reputation vendor)\n· Vendor Recipes (NPC gold scroll recipes)\n· Trainer Recipes (Profession Trainer & Starter spells)\n· AH / World Drop Recipes (BoE recipe scrolls)\n· Quest & BoP Drop Recipes\n· Gathering Nodes (Herbalism, Mining & Skinning)", 1, 1, 1, true)
 		GameTooltip:AddLine("Left-Click: toggle multiple sources  ·  Right-Click: reset to All", 0.65, 0.85, 1)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	recipeSourcesBtn:SetScript("OnLeave", GameTooltip_Hide)
@@ -6096,7 +6117,6 @@ do
 		function() MerchantMasterDB.craftableFilter = "all" end,
 		"Able to Craft & Recipe Source Filter",
 		"Filter by whether you can craft right now, or by how to obtain unlearned recipes (Trainer, Vendor, or AH).")
-	app.ui.writCraftFilterBtn = app.ui.recCraftFilterBtn
 
 	app.ui.recDemandFilterBtn = makeSidebarDrop(ns.DEMAND_FILTERS,
 		function() return MerchantMasterDB.demandFilter or "all" end,
@@ -6292,11 +6312,6 @@ do
 		end
 	end)
 
-	-- Hidden compat FontString for legacy sidebarShopFs callers (basket card removed from Filters & Tools)
-	local shopCardFs = sidebarOptionsHost:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	shopCardFs:Hide()
-	shopCardFs:SetText("Basket: 0 items")
-	app.ui.sidebarShopFs = shopCardFs
 	app.ui.makeSidebarDrop = makeSidebarDrop
 	app.ui.makeSidebarCheck = makeSidebarCheck
 	app.ui.makeSidebarBtn = makeSidebarBtn
@@ -7294,9 +7309,9 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
 		suppressCratePostCall = true
 		if row.itemID and GameTooltip.SetItemByID then
-			GameTooltip:SetItemByID(row.itemID)
+			pcall(GameTooltip.SetItemByID, GameTooltip, row.itemID)
 		elseif row.itemID then
-			GameTooltip:SetHyperlink("item:" .. row.itemID)
+			pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. row.itemID)
 		else
 			GameTooltip:AddLine(row.name, 1, 1, 1)
 		end
@@ -7678,6 +7693,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 				if GameTooltip then
 					GameTooltip:SetOwner(self, "ANCHOR_TOP")
 					GameTooltip:SetText("Click to enter an exact quantity (Enter to apply, Esc to cancel)", 1, 1, 1, 1, true)
+					ns._mmHostAnim.LiftTooltip(GameTooltip)
 					GameTooltip:Show()
 				end
 			end)
@@ -7795,7 +7811,6 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		local isCustom = ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()
 		local skinKey = isCustom and ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
 		local isLight = (pal.mode == "light")
-		local sortScope = (MerchantMasterDB and MerchantMasterDB.shoppingSortScope == "sub") and "sub" or "main"
 
 		local hText, hSec, hMuted = palHex("hexText"), palHex("hexSecondary", "ebebf5"), palHex("hexMuted", "98989d")
 		local hPos, hBlue = palHex("hexPositive", "30d158"), palHex("hexBlue", "5ac8fa")
@@ -8155,7 +8170,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			r.costLblFs:Show()
 			costFs:ClearAllPoints()
 			costFs:SetPoint("TOPRIGHT", r.costLblFs, "BOTTOMRIGHT", 0, -1)
-			costFs:SetText(data.groupTotalCost ~= nil and ns.FormatMoneyCompact(data.groupTotalCost) or (hMuted .. "—|r"))
+			costFs:SetText(data.groupTotalCost ~= nil and ns.FormatMoneyCompact(data.groupTotalCost, false, "mm_merchant") or (hMuted .. "—|r"))
 
 			-- Optically Centered [-  qty  +] Stepper Pill anchored directly to card vertical centerline (r.cells[3])
 			local canStep = (data.removeRef ~= nil)
@@ -8674,7 +8689,6 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		local skinKey = isCustom and ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
 		local isLight = (pal.mode == "light")
 		local hSub = palHex("hexCartSub", isLight and "6b24a8" or "d4b3ff")
-		local hMuted = palHex("hexMuted", isLight and "5e626a" or "98989d")
 
 		local posCol = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
 		local subCol = pal.cartSubInk or pal.accentPurple or { 0.83, 0.70, 1, 1 }
@@ -9291,6 +9305,7 @@ end
 -- Detachable Floating Shopping List Window + Unified Active Shopping List Controller
 do
 	local EMPTY_SHOPPING_SUMMARY = "|cffaaaaaaShopping List is empty. Click [+ Add to List] or [+ Queue] on any screen.|r"
+	app.EMPTY_SHOPPING_SUMMARY = EMPTY_SHOPPING_SUMMARY
 	local SHOP_DEFAULT_W, SHOP_DEFAULT_H = 1160, 720
 	local SHOP_MIN_W, SHOP_MIN_H = 960, 660
 	local SHOP_MAX_W, SHOP_MAX_H = 1440, 920
@@ -11351,10 +11366,6 @@ do
 		if cartBuyerModal.Render then cartBuyerModal.Render() end
 	end
 
-	function cartBuyerModal.IsExtended()
-		return cbExtended == true
-	end
-
 	cbExtendBtn:SetScript("OnClick", function()
 		cartBuyerModal.SetExtended(not cbExtended)
 	end)
@@ -13072,6 +13083,7 @@ do
 						GameTooltip:AddLine("MerchantMaster Crafting", 1.0, 0.84, 0.24)
 						GameTooltip:AddLine("Left-click: Open Crafting Task Strip", 0.92, 0.92, 0.94)
 						GameTooltip:AddLine("Right-click: Open MerchantMaster Recipes", 0.68, 0.78, 0.92)
+						ns._mmHostAnim.LiftTooltip(GameTooltip)
 						GameTooltip:Show()
 					end
 				end)
@@ -13276,6 +13288,7 @@ do
 						GameTooltip:AddLine("MerchantMaster Buying List", 1.0, 0.84, 0.24)
 						GameTooltip:AddLine("Left-click: Open AH Buying Task Strip", 0.92, 0.92, 0.94)
 						GameTooltip:AddLine("Right-click: Open Shopping Basket", 0.68, 0.78, 0.92)
+						ns._mmHostAnim.LiftTooltip(GameTooltip)
 						GameTooltip:Show()
 					end
 				end)
@@ -13585,7 +13598,7 @@ do
 			app.ui._updateTopTaskListBadge()
 		end
 		if app.setActiveShoppingList then
-			app.setActiveShoppingList({}, themeText(EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
+			app.setActiveShoppingList({}, themeText(app.EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
 		end
 		if app.superListProvider and app.superListProvider.RepaintVisible then
 			app.superListProvider.RepaintVisible()
@@ -14063,17 +14076,6 @@ do
 			app.ui.navBasketCount:SetVariant("neutral", tostring(dispCount))
 			if app.ui.navBasketCount.frame then app.ui.navBasketCount.frame:SetShown(dispCount > 0) end
 		end
-		if app.ui.sidebarShopFs then
-			if dispCount > 0 then
-				local spendLbl = (unpricedCount > 0)
-					and string.format("%s (+%d unpriced)", ns.FormatMoneyCompact(totalSpend), unpricedCount)
-					or ns.FormatMoneyCompact(totalSpend)
-				app.ui.sidebarShopFs:SetText(string.format("Basket: %d item%s · %s",
-					dispCount, dispCount == 1 and "" or "s", spendLbl))
-			else
-				app.ui.sidebarShopFs:SetText("Basket: 0 items")
-			end
-		end
 		if app.syncDashboardBasketCard then
 			app.syncDashboardBasketCard()
 		end
@@ -14095,10 +14097,11 @@ do
 		if includeVolatile then
 			parts[#parts + 1] = tostring(db.priceSource or "auto")
 			parts[#parts + 1] = tostring(db.lastRefreshAt or 0)
-			parts[#parts + 1] = tostring(ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion() or ns.priceCacheEpoch or 1)
+			parts[#parts + 1] = tostring((ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch or 1)
 			parts[#parts + 1] = tostring(app._subCraftOverrideEpoch or 0)
 			parts[#parts + 1] = tostring(app._ownedCountsEpoch or 0)
 			parts[#parts + 1] = tostring(ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() or "")
+			parts[#parts + 1] = tostring(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision() or 0)
 		end
 		local function addQueueMap(tag, tbl)
 			if type(tbl) ~= "table" then return end
@@ -14936,8 +14939,6 @@ do
 			for _, row in ipairs(rows or {}) do dashSkin.setIcon(row, dashSkin.rowIcon(row)) end
 		end
 	end
-	app.setDashRowIcon = dashSkin.setIcon
-	app.applyDashRowSkin = dashSkin.applyRow
 
 	local function createBentoCard(titleText, seeAllTab, seeAllLabel)
 		local card = CreateFrame("Frame", nil, dashClassicBody)
@@ -15125,12 +15126,6 @@ do
 		local hc = getPal().glassHover or { 1, 1, 1, 0.05 }
 		row.hl:SetColorTexture(hc[1], hc[2], hc[3], hc[4] or 0.05)
 
-		-- Compatibility hidden handles preserved for test contracts
-		row.rankFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		row.rankFs:SetPoint("LEFT", row, "LEFT", 0, 0)
-		row.rankFs:SetText("#" .. idx)
-		row.rankFs:Hide()
-
 		row.icon = row:CreateTexture(nil, "ARTWORK")
 		row.icon:SetSize(22, 22)
 		row.icon:SetPoint("LEFT", row, "LEFT", 16, 0)
@@ -15198,6 +15193,7 @@ do
 			GameTooltip:AddDoubleLine("Recipe / Spell:", ca.wowheadLabel or ca.recipeName or d.name or "Recipe", 0.85, 0.85, 0.85, 1, 1, 1)
 			GameTooltip:AddDoubleLine("Where to Get:", ca.howDetail or ca.howShort or "—", 0.85, 0.85, 0.85, 0.55, 0.9, 1)
 			GameTooltip:AddDoubleLine("Wowhead URL:", ca.wowheadURL, 0.85, 0.85, 0.85, 0.45, 1, 0.65)
+			ns._mmHostAnim.LiftTooltip(GameTooltip)
 			GameTooltip:Show()
 		end)
 		row.whBtn:SetScript("OnLeave", GameTooltip_Hide)
@@ -15215,12 +15211,6 @@ do
 		row.metricBig:SetJustifyH("RIGHT")
 		row.metricBig:SetWordWrap(false)
 		applySafeFont(row.metricBig, 12, "semibold")
-
-		row.metricSub = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		row.metricSub:SetPoint("TOPRIGHT", row, "TOPRIGHT", -16, -24)
-		row.metricSub:SetWidth(92)
-		row.metricSub:SetJustifyH("RIGHT")
-		row.metricSub:Hide()
 
 		if not isOutlier then
 			row.velFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -15290,10 +15280,6 @@ do
 		row.subFs:SetPoint("RIGHT", row, "RIGHT", textRight, 0)
 		row.subFs:Hide()
 
-		row.callFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		row.callFs:SetPoint("TOPLEFT", row, "TOPLEFT", 54, -22)
-		row.callFs:Hide()
-
 		function row.setMetaCheck(shown)
 			if shown then
 				row.metaFs:ClearAllPoints()
@@ -15316,10 +15302,6 @@ do
 				row.metaFs:SetPoint("TOPLEFT", row, "TOPLEFT", 54, -22)
 				row.metaFs:SetPoint("RIGHT", row, "RIGHT", textRight, 0)
 			end
-		end
-
-		function row.updateWhLayout(_)
-			row.whBtn:Hide()
 		end
 
 		ns.Theme.RegisterWidget(row, function()
@@ -15385,6 +15367,7 @@ do
 			GameTooltip:AddDoubleLine("Profit / Item:", ns.FormatMoneyCompact(d.profit, true), 0.85, 0.85, 0.85, 0.3, 1, 0.4)
 			GameTooltip:AddDoubleLine("Expected Profit / Day:", ns.FormatMoneyCompact(d.expectedDailyProfit, true), 1, 0.82, 0, 0.3, 1, 0.4)
 			GameTooltip:AddLine("Left-click for Quick Look · Shift-click to search the AH", 0.65, 0.85, 1)
+			ns._mmHostAnim.LiftTooltip(GameTooltip)
 			GameTooltip:Show()
 		end)
 		row:SetScript("OnClick", app.clickRecipeQuickLook)
@@ -15405,17 +15388,6 @@ do
 	turninCard:SetPoint("BOTTOMLEFT", dashClassicBody, "BOTTOMLEFT", 0, 0)
 	turninCard:SetWidth(532)
 	app.ui.dashTurninCard = turninCard
-
-	-- Hidden compat handles preserved
-	local h3Pulse1 = turninCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	h3Pulse1:SetPoint("TOPLEFT", turninCard, "TOPLEFT", 16, -2)
-	h3Pulse1:Hide()
-	app.ui.dashCratePulseFs = h3Pulse1
-
-	local h3Pulse2 = turninCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	h3Pulse2:SetPoint("TOPLEFT", turninCard, "TOPLEFT", 16, -2)
-	h3Pulse2:Hide()
-	app.ui.dashWritPulseFs = h3Pulse2
 
 	local turninColLabels = {}
 	local turninSeps = {}
@@ -15555,9 +15527,9 @@ do
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 			suppressCratePostCall = true
 			if id and GameTooltip.SetItemByID then
-				GameTooltip:SetItemByID(id)
+				pcall(GameTooltip.SetItemByID, GameTooltip, id)
 			elseif id then
-				GameTooltip:SetHyperlink("item:" .. id)
+				pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. id)
 			else
 				GameTooltip:AddLine(tr.nameFs:GetText())
 			end
@@ -15657,14 +15629,15 @@ do
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 			suppressCratePostCall = true
 			if id and GameTooltip.SetItemByID then
-				GameTooltip:SetItemByID(id)
+				pcall(GameTooltip.SetItemByID, GameTooltip, id)
 			elseif id then
-				GameTooltip:SetHyperlink("item:" .. id)
+				pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. id)
 			else
 				GameTooltip:AddLine(d.name or br.nameFs:GetText(), 1, 1, 1)
 			end
 			suppressCratePostCall = false
 			if id and ns.AppendCrateTooltip then ns.AppendCrateTooltip(GameTooltip, id) end
+			ns._mmHostAnim.LiftTooltip(GameTooltip)
 			GameTooltip:Show()
 		end)
 		br.nameHover:SetScript("OnLeave", GameTooltip_Hide)
@@ -15908,9 +15881,6 @@ do
 			end,
 			onOpenWatchlist = function()
 				if app.setTab then app.setTab("watchlist") end
-			end,
-			onScanAH = function()
-				if app.refreshAllMarketValues then return app.refreshAllMarketValues() end
 			end,
 			getPriceBank = function()
 				return app.getUIPriceBank and app.getUIPriceBank() or nil
@@ -16853,9 +16823,9 @@ do
 		local itemID = (focus == "crate") and row.crateID or (focus == "reagent" and row.reagentID or nil)
 		suppressCratePostCall = true
 		if itemID and GameTooltip.SetItemByID then
-			GameTooltip:SetItemByID(itemID)
+			pcall(GameTooltip.SetItemByID, GameTooltip, itemID)
 		elseif itemID then
-			GameTooltip:SetHyperlink("item:" .. itemID)
+			pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. itemID)
 		else
 			GameTooltip:AddLine(row.crateFullName, row.crateQuality == 2 and 0.12 or 1, 1, row.crateQuality == 2 and 0 or 1)
 		end
@@ -17404,10 +17374,11 @@ do
 							if not (row and row.crateID) then return end
 							GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 							suppressCratePostCall = true
-							if GameTooltip.SetItemByID then GameTooltip:SetItemByID(row.crateID)
-							else GameTooltip:SetHyperlink("item:" .. row.crateID) end
+							if GameTooltip.SetItemByID then pcall(GameTooltip.SetItemByID, GameTooltip, row.crateID)
+							else pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. row.crateID) end
 							suppressCratePostCall = false
 							if ns.AppendCrateTooltip then ns.AppendCrateTooltip(GameTooltip, row.crateID) end
+							ns._mmHostAnim.LiftTooltip(GameTooltip)
 							GameTooltip:Show()
 						end)
 						btn:SetScript("OnLeave", GameTooltip_Hide)
@@ -17903,7 +17874,7 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Profit Sub-View 3: recipes provider context (registered after the host).
 local function recipeContextSnapshot(value, previous)
-	if issecretvalue and issecretvalue(value) then return nil end
+	if (issecretvalue and issecretvalue(value)) or (type(value) == "table" and issecrettable and issecrettable(value)) then return nil end
 	if type(value) ~= "table" then return value end
 	local copy, same = {}, type(previous) == "table"
 	for key, item in pairs(value) do
@@ -18073,7 +18044,7 @@ function app.adjustItemShoppingQty(rowOrID, delta)
 	if not app.hasUnifiedShoppingItems() then
 		app._profPreviewCleared = true
 		if app.setActiveShoppingList then
-			app.setActiveShoppingList({}, themeText(EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
+			app.setActiveShoppingList({}, themeText(app.EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
 		end
 	else
 		app._profPreviewCleared = nil
@@ -18103,6 +18074,7 @@ function app.resetAllItemsFilters()
 	db.allItemsDemandFilter = "all"
 	db.allItemsSkillMin = nil
 	db.allItemsSkillMax = nil
+	db.allItemsSearch = ""
 	app.resetSearchBox(app.ui and app.ui.searchBox)
 	if app.allItemsProvider and app.allItemsProvider.Refresh then
 		app.allItemsProvider.Refresh(app.buildAllItemsContext())
@@ -18123,6 +18095,7 @@ function app.resetWatchlistFilters()
 	db.watchlistFilter = "all"
 	db.watchlistKnownFilter = "all"
 	db.watchlistDemandFilter = "all"
+	db.watchlistSearch = ""
 	app.resetSearchBox(app.ui and app.ui.searchBox)
 	if app.watchlistProvider and app.watchlistProvider.Refresh then
 		app.watchlistProvider.Refresh(app.buildWatchlistContext())
@@ -18445,7 +18418,7 @@ do
 			app._profPreviewCleared = true
 
 			if app.setActiveShoppingList then
-				app.setActiveShoppingList({}, themeText(EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
+				app.setActiveShoppingList({}, themeText(app.EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
 			end
 		else
 			app._profPreviewCleared = nil
@@ -18909,19 +18882,31 @@ function app.addQuickLookItem(kind, row)
 end
 
 local function normalizeDeepAnalysisSpec(targetSpec)
+	if isSecretVal(targetSpec) or isSecretTbl(targetSpec) then return nil end
+	local validKinds = { item = true, recipe = true, writ = true, crate = true, forged = true }
+	local function validPosID(v)
+		if isSecretVal(v) then return nil end
+		local n = tonumber(v)
+		if n and n == n and n > 0 and n < math.huge then return math.floor(n) end
+		return nil
+	end
 	if type(targetSpec) == "number" then
-		return { kind = "item", itemID = targetSpec }
+		local id = validPosID(targetSpec)
+		if not id then return nil end
+		return { kind = "item", itemID = id }
 	end
 	if type(targetSpec) ~= "table" then return nil end
 	local spec
 	if targetSpec.row ~= nil or targetSpec.kind ~= nil
 		or (targetSpec.itemID ~= nil and targetSpec.recipe == nil and targetSpec.writ == nil and targetSpec.crate == nil and not targetSpec.forged) then
+		if targetSpec.kind ~= nil and not validKinds[targetSpec.kind] then return nil end
+		local ctx = (type(targetSpec.context) == "table" and not isSecretTbl(targetSpec.context)) and targetSpec.context or nil
 		spec = {
 			kind = targetSpec.kind,
-			row = targetSpec.row,
-			itemID = tonumber(targetSpec.itemID),
-			recipe = targetSpec.recipe,
-			context = targetSpec.context,
+			row = (type(targetSpec.row) == "table" and not isSecretTbl(targetSpec.row)) and targetSpec.row or nil,
+			itemID = validPosID(targetSpec.itemID),
+			recipe = (type(targetSpec.recipe) == "table" and not isSecretTbl(targetSpec.recipe)) and targetSpec.recipe or nil,
+			context = ctx,
 			window = targetSpec.window,
 			name = targetSpec.name,
 			icon = targetSpec.icon,
@@ -18943,6 +18928,7 @@ local function normalizeDeepAnalysisSpec(targetSpec)
 			spec.kind = "item"
 		end
 	end
+	if not validKinds[spec.kind] then return nil end
 	if spec.kind == "recipe" then
 		local ctx = spec.context or (app.getRecipeStatsContext and app.getRecipeStatsContext()) or {}
 		if spec.row and not spec.row.recipe and app.buildRecipeQuickLookRow then
@@ -18966,8 +18952,13 @@ local function normalizeDeepAnalysisSpec(targetSpec)
 	end
 	if not spec.itemID then
 		local r = spec.row
-		spec.itemID = tonumber((r and (r.outputItemID or r.writID or r.crateID or r.itemID))
+		spec.itemID = validPosID((r and (r.outputItemID or r.writID or r.crateID or r.itemID))
 			or (spec.recipe and spec.recipe.outputItemID))
+	end
+	local hasRowTarget = type(spec.row) == "table"
+		and (spec.row.forged or spec.row.writ or spec.row.writID or spec.row.crate or spec.row.crateID or spec.row.recipe or spec.row.outputItemID or spec.row.itemID)
+	if not spec.itemID and not spec.recipe and not hasRowTarget then
+		return nil
 	end
 	if not spec.window then
 		spec.window = (MerchantMasterDB and MerchantMasterDB.quickLookWindow) or "7d"
@@ -18979,7 +18970,7 @@ function app.openDeepAnalysis(targetSpec, returnContext)
 	local spec = normalizeDeepAnalysisSpec(targetSpec)
 	if not spec then return false end
 	local provider = app.superListProvider
-	if not spec.context then
+	if type(spec.context) ~= "table" then
 		local ctx = {}
 		if app.getRecipeStatsContext then
 			for k, v in pairs(app.getRecipeStatsContext()) do ctx[k] = v end
@@ -19599,6 +19590,7 @@ do
 								d.bisInfo.isBiS and ("* YES (#1 of " .. tostring(d.bisInfo.total) .. ")") or string.format("#%d of %d (Best: %s)", d.bisInfo.rank, d.bisInfo.total, d.bisInfo.bestName or "#1"),
 								0.85, 0.85, 0.85, d.bisInfo.isBiS and 1 or 0.8, d.bisInfo.isBiS and 0.84 or 0.85, d.bisInfo.isBiS and 0 or 0.85)
 						end
+						ns._mmHostAnim.LiftTooltip(GameTooltip)
 						GameTooltip:Show()
 					end)
 					btn:SetScript("OnLeave", GameTooltip_Hide)
@@ -20027,10 +20019,11 @@ do
 						if not itemID then return end
 						GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 						suppressCratePostCall = true
-						if GameTooltip.SetItemByID then GameTooltip:SetItemByID(itemID)
-						else GameTooltip:SetHyperlink("item:" .. itemID) end
+						if GameTooltip.SetItemByID then pcall(GameTooltip.SetItemByID, GameTooltip, itemID)
+						else pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. itemID) end
 						suppressCratePostCall = false
 						if ns.AppendCrateTooltip then ns.AppendCrateTooltip(GameTooltip, itemID) end
+						ns._mmHostAnim.LiftTooltip(GameTooltip)
 						GameTooltip:Show()
 					end)
 					btn:SetScript("OnLeave", GameTooltip_Hide)
@@ -20104,10 +20097,11 @@ do
 						if not itemID then return end
 						GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 						suppressCratePostCall = true
-						if GameTooltip.SetItemByID then GameTooltip:SetItemByID(itemID)
-						else GameTooltip:SetHyperlink("item:" .. itemID) end
+						if GameTooltip.SetItemByID then pcall(GameTooltip.SetItemByID, GameTooltip, itemID)
+						else pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. itemID) end
 						suppressCratePostCall = false
 						if ns.AppendCrateTooltip then ns.AppendCrateTooltip(GameTooltip, itemID) end
+						ns._mmHostAnim.LiftTooltip(GameTooltip)
 						GameTooltip:Show()
 					end)
 					btn:SetScript("OnLeave", GameTooltip_Hide)
@@ -20198,8 +20192,6 @@ do
 		tbl.updateHeaders()
 		tbl.setRows(rows)
 	end
-
-	app.ui.calcShop = app.ui.shopPanel
 
 	function app.runCalculatorDeepScan()
 		local db = MerchantMasterDB or {}
@@ -20303,24 +20295,29 @@ do
 				r:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
 			end
 			r:SetScript("OnClick", function(self)
-				if self.data.search then
-					app.searchAH(self.data.search, self.data.qty, lookupID(self.data.search))
-				elseif self.data.toggle then
-					app.folded[self.data.toggle] = not app.folded[self.data.toggle] or nil
+				local d = self.data
+				if not d then return end
+				if d.search then
+					app.searchAH(d.search, d.qty, lookupID(d.search))
+				elseif d.toggle then
+					app.folded[d.toggle] = not app.folded[d.toggle] or nil
 					app.refresh()
 				end
 			end)
 			r.linkHit = CreateFrame("Button", nil, r)
 			r.linkHit:SetHeight(BAG_ROW)
 			r.linkHit:SetScript("OnEnter", function(self)
-				local link = self:GetParent().data.link
-				if link then
+				local parent = self:GetParent()
+				local d = parent and parent.data
+				local link = d and d.link
+				if type(link) == "string" and link ~= "" and not isSecretVal(link) then
 					GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 					suppressCratePostCall = true
-					GameTooltip:SetHyperlink(link)
+					pcall(GameTooltip.SetHyperlink, GameTooltip, link)
 					suppressCratePostCall = false
 					local id = tonumber(link:match("item:(%d+)"))
 					if ns.AppendCrateTooltip then ns.AppendCrateTooltip(GameTooltip, id) end
+					ns._mmHostAnim.LiftTooltip(GameTooltip)
 					GameTooltip:Show()
 				end
 			end)
@@ -20330,7 +20327,11 @@ do
 			r.scan:SetSize(56, 18)
 			ns.Theme.SkinButton(r.scan, { readableDisabled = true })
 			r.scan:SetScript("OnClick", function(self)
-				ns.MarketScan.ScanBagCrates({ self:GetParent().data.crate })
+				local parent = self:GetParent()
+				local d = parent and parent.data
+				if d and d.crate then
+					ns.MarketScan.ScanBagCrates({ d.crate })
+				end
 			end)
 		end
 		r.data = data
@@ -20544,7 +20545,6 @@ local function applyPanelLayout()
 		for _, md in ipairs(app.ui.menuDefs) do
 			app.ui.menuBtns[md.key]:Hide()
 		end
-		app.ui.tabLine:Hide()
 		app.ui.headerInfo:SetShown(false)
 		app.ui.bagView:SetShown(false)
 		app.ui.sidebar:SetShown(true)
@@ -20606,7 +20606,6 @@ local function applyPanelLayout()
 		if app.ui.sidebarOptionsHost then app.ui.sidebarOptionsHost:Hide() end
 	end
 
-	app.ui.tabLine:Hide()
 	-- Compact bags layout hides both glass panes: give it the opaque window backdrop instead of see-through chrome
 	panel._mmCompactBackdrop = (t == "bags")
 	if winChrome and winChrome.outerGlass then winChrome.outerGlass:SetAlpha(t == "bags" and 1 or 0) end
@@ -20914,6 +20913,7 @@ function app.setMinimized(minState, skipRefresh)
 		end
 		app._minimized = true
 		ns.Theme.CloseDropDown()
+		if ns.SuperList and ns.SuperList.CloseQuickLook then ns.SuperList.CloseQuickLook() end
 		if app.ui.opacityControl and app.ui.opacityControl.Hide then app.ui.opacityControl:Hide() end
 		if app.ui.sidebarOptionsHost then app.ui.sidebarOptionsHost:Hide() end
 		if winChrome and winChrome.window and winChrome.window.SetCompact then
@@ -21971,7 +21971,7 @@ function app.resetPageFilters(defaults)
 end
 
 function app.resetCurrentViewFilters()
-	local methods = { dashboard = "resetDashboardFilters", watchlist = "resetWatchlistFilters", profit_spread = "resetSpreadFilters",
+	local methods = { dashboard = "resetDashboardFilters", recipes = "resetSuperListFilters", watchlist = "resetWatchlistFilters", profit_spread = "resetSpreadFilters",
 		outliers = "resetOutliersFilters", all_items = "resetAllItemsFilters", vendor_crafter = "resetVendorCrafterFilters", disenchant_crafter = "resetDisenchantCrafterFilters", crates = "resetCratesFilters", writs = "resetWritsFilters", forged = "resetForgedFilters",
 		rep = "resetRepViewFilters", calc_favor = "resetFavorCalcFilters", calc_rep = "resetRepCalcFilters" }
 	local method = methods[app.activeTab]
@@ -22337,7 +22337,6 @@ local function refreshPanelImpl()
 		end
 		app.ui._statusUsingTSM = usingTSM
 		app.ui._statusNoScanYet = noScanYet
-		app.ui._statusSource = usingTSM and "tsm" or (useSnap and "snap" or (liveAt and "ah" or nil))
 		app.ui._statusSnapAt = snapAt
 		app.ui._statusLiveAt = liveAt
 		app.ui._statusTsmAt = tsmTs
@@ -22636,21 +22635,6 @@ local function refreshPanelImpl()
 		end
 		if app.refreshDashKpiLayout then app.refreshDashKpiLayout() end
 
-		local maxTier = math.max(1, tonumber(repState.inTierMax) or 3000)
-		local curTier = math.max(0, math.min(maxTier, tonumber(repState.inTierCurrent) or 0))
-		if ins.bestCrate and ins.bestCrate.pricePerToken then
-			app.ui.dashCratePulseFs:SetText(string.format("%s (%d/%d)  ·  Best Favor: %s (%s/tok)",
-				repState.standingName or "Neutral", curTier, maxTier, ins.bestCrate.crateName, moneyText(ins.bestCrate.pricePerToken)))
-		else
-			app.ui.dashCratePulseFs:SetText(string.format("%s (%d/%d)  ·  Best Favor: --",
-				repState.standingName or "Neutral", curTier, maxTier))
-		end
-		if ins.bestWrit and ins.bestWrit.pricePerRep then
-			app.ui.dashWritPulseFs:SetText(string.format("Best Rep Writ: %s (%s/rep)", ins.bestWrit.writName, moneyText(ins.bestWrit.pricePerRep)))
-		else
-			app.ui.dashWritPulseFs:SetText("Best Rep Writ: --")
-		end
-
 		if app.ui.dashTurninRows then
 			local c1 = (ins.topCrates and ins.topCrates[1]) or ins.bestCrate
 			local c2 = ins.topCrates and ins.topCrates[2]
@@ -22765,7 +22749,6 @@ local function refreshPanelImpl()
 				end
 				cRow.subFs:SetText(string.format("%s · %s · %s (%s · %s)",
 					profLbl, d.adviceBadge or "", cHeat, cQty, cSold))
-				cRow.callFs:SetText(string.format("Cost %s -> AH %s", moneyText(d.craftCost), moneyText(d.ahPrice)))
 				if cRow.demandPill and cRow.demandPill.SetVariant then
 					local lowH = tostring(cHeat):lower()
 					local hv = (lowH:find("hot") or lowH:find("surge") or lowH:find("fast")) and "hot" or "neutral"
@@ -22777,7 +22760,6 @@ local function refreshPanelImpl()
 				end
 				cRow.metricBig:SetText(moneyText(d.profit or d.expectedDailyProfit, true))
 				if pal.accentGreen then cRow.metricBig:SetTextColor(pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], 1) end
-				cRow.metricSub:SetText(moneyText(d.profit, true) .. " ea")
 			else
 				cRow.whBtn:Hide()
 				cRow:Hide()
@@ -22811,8 +22793,6 @@ local function refreshPanelImpl()
 				end
 				oRow.subFs:SetText(string.format("%s · %s · %s · %s",
 					oProf, oAble, oQty, oSold))
-				local priceLabel = od.isBestKnownOption and "AH" or (od.isCustomPrice and "Custom" or "Suggested")
-				oRow.callFs:SetText(string.format("Cost %s -> %s %s", moneyText(od.craftCost), priceLabel, moneyText(od.targetPrice)))
 				oRow.actBtn:SetText(od.isBestKnownOption and "Buy Mats" or "Set Price")
 				if oRow.demandPill and oRow.demandPill.SetVariant then
 					local lNum = tonumber(od.listed) or 0
@@ -22821,7 +22801,6 @@ local function refreshPanelImpl()
 				end
 				oRow.metricBig:SetText(moneyText(od.profit, true))
 				if pal.accentGreen then oRow.metricBig:SetTextColor(pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], 1) end
-				oRow.metricSub:SetText(moneyText(od.expectedDailyProfit, true) .. "/d")
 			else
 				oRow.whBtn:Hide()
 				oRow:Hide()
@@ -23101,7 +23080,6 @@ local function refreshPanelImpl()
 			profMap = profMap,
 			repState = repState,
 		})
-		app.lastWritRows = rows
 		app.lastVisibleWritRows = rows
 		app.bestWritPPR = bestWrit and bestWrit.pricePerRep or nil
 		local st = app.sortState.writs
@@ -23168,7 +23146,7 @@ local function refreshPanelImpl()
 	elseif t == "vendor_crafter" then
 		if app.cancelWarmVendorCrafterCache then app.cancelWarmVendorCrafterCache() end
 		if app.vendorCrafterProvider then
-			app.bestVendorCrafterProfit = app.vendorCrafterProvider.Refresh(app.buildVendorCrafterContext({
+			app.vendorCrafterProvider.Refresh(app.buildVendorCrafterContext({
 				counts = counts, profMap = profMap, repState = repState,
 				econInfo = econInfo, scanBanner = scanBanner, search = search, profFilter = profFilter,
 			}))
@@ -23177,7 +23155,7 @@ local function refreshPanelImpl()
 	elseif t == "disenchant_crafter" then
 		if app.cancelWarmDisenchantCrafterCache then app.cancelWarmDisenchantCrafterCache() end
 		if app.disenchantCrafterProvider then
-			app.bestDisenchantCrafterProfit = app.disenchantCrafterProvider.Refresh(app.buildDisenchantCrafterContext({
+			app.disenchantCrafterProvider.Refresh(app.buildDisenchantCrafterContext({
 				counts = counts, profMap = profMap, repState = repState,
 				econInfo = econInfo, scanBanner = scanBanner, search = search, profFilter = profFilter,
 			}))
@@ -23892,6 +23870,7 @@ panel:HookScript("OnHide", function()
 		end
 	end
 	ns.Theme.CloseDropDown()
+	if ns.SuperList and ns.SuperList.CloseQuickLook then ns.SuperList.CloseQuickLook() end
 	app.openedByAH = false
 	app.cancelMarketScan(false)
 	if app.tellHowToUndo and isAutoOpenAtAHDisabled() then
@@ -23950,14 +23929,10 @@ local function addAHSearchBarButton()
 		GameTooltip:AddLine("Left-Click: Open or close MerchantMaster", 0.9, 0.9, 0.92)
 		GameTooltip:AddLine("Shift-Click: Open MM Sell tab", 0.72, 0.96, 0.78)
 		GameTooltip:AddLine("Right-Click: Open and refresh Auction House market values", 0.72, 0.86, 1)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	btn:SetScript("OnLeave", GameTooltip_Hide)
-	if hooksecurefunc and barFrame.SetSearchText then
-		hooksecurefunc(barFrame, "SetSearchText", function()
-			if type(resetModernFilters) == "function" then resetModernFilters(AuctionHouseFrame) end
-		end)
-	end
 	app.ui.ahBtn = btn
 end
 
@@ -24245,6 +24220,7 @@ do
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:AddLine("Smart filter not to use cold items", 1, 0.82, 0)
 		GameTooltip:AddLine("When checked, Leveling Smart mode blocks Cold (< 0.05x Hotness) items from AH resale and falls back to Vendor/DE. Uncheck to allow a small demand-capped AH quantity on Cold items.", 1, 1, 1, true)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	checks[9]:SetScript("OnLeave", GameTooltip_Hide)
@@ -24263,6 +24239,7 @@ do
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:AddLine("Master Sound Toggle", 1, 0.82, 0)
 		GameTooltip:AddLine("Turns all MerchantMaster race voice lines and UI sounds on or off. Open Console -> Sounds (/mm sounds) to choose race alignment, gender, and sound channel.", 1, 1, 1, true)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
 	checks[10]:SetScript("OnLeave", GameTooltip_Hide)
@@ -24513,6 +24490,7 @@ app.scheduleRefresh = scheduleRefresh
 if ns.RegisterPriceChangeListener then
 	ns.RegisterPriceChangeListener(function(reason, itemIDs)
 		app.uiPriceBank = nil
+		app._shoppingSyncSig = nil
 		app.recipeStatsRevision = (app.recipeStatsRevision or 0) + 1
 		if ns.ClearDECache then ns.ClearDECache() end
 		if ns.MP and ns.MP.InvalidateSolveCache then ns.MP.InvalidateSolveCache() end
@@ -24854,12 +24832,14 @@ local function getBagSlotLinkAndID(bag, slot)
 end
 
 function ns.NotifyDisenchantTarget(bag, slot, itemID, itemLink, source, arcaneSalvager)
-	local id = tonumber(itemID)
-	local link = (type(itemLink) == "string" and itemLink ~= "") and itemLink or nil
-	if (not id or id <= 0) and link then
+	local id = (not isSecretVal(itemID)) and tonumber(itemID) or nil
+	if id and (id ~= id or id <= 0 or id >= math.huge) then id = nil end
+	local link = (not isSecretVal(itemLink) and type(itemLink) == "string" and itemLink ~= "") and itemLink or nil
+	if not id and link then
 		id = tonumber(link:match("item:(%d+)"))
+		if id and (id ~= id or id <= 0 or id >= math.huge) then id = nil end
 	end
-	if not id or id <= 0 then return false end
+	if not id then return false end
 	local now = (GetTime and GetTime()) or 0
 	deCapture.lastBagTarget = {
 		bag = bag,
@@ -25109,8 +25089,11 @@ local function commitDELootSession()
 		if app.activeTab == "disenchant_crafter" and app.scheduleRecipeRefresh then
 			app.scheduleRecipeRefresh("de_obs")
 		end
-		if ns.DeepAnalysis and ns.DeepAnalysis.Refresh and app.ui and app.ui.deepAnalysisFrame and app.ui.deepAnalysisFrame:IsShown() then
-			pcall(ns.DeepAnalysis.Refresh)
+		if ns.DeepAnalysis then
+			if ns.DeepAnalysis.Invalidate then pcall(ns.DeepAnalysis.Invalidate) end
+			if ns.DeepAnalysis.Refresh and app.ui and app.ui.deepAnalysisView and app.ui.deepAnalysisView:IsShown() then
+				pcall(ns.DeepAnalysis.Refresh)
+			end
 		end
 	end
 	return ok == true
@@ -25413,6 +25396,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		end
 		local isCatalogItem = arg1 and ns.ALL_CATALOG_IDS and ns.ALL_CATALOG_IDS[arg1] or false
 		if arg2 == true and (wasPending or isCatalogItem) then
+			if ns.InvalidateTooltipEconCache then ns.InvalidateTooltipEconCache() end
 			local liveSell, vendorChanged = nil, false
 			if ns.SyncLiveVendorSell then
 				liveSell, vendorChanged = ns.SyncLiveVendorSell(arg1)
@@ -25819,7 +25803,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			end
 		end
 	elseif event == "UNIT_SPELLCAST_STOP" or event == "UNIT_SPELLCAST_INTERRUPTED" or event == "UNIT_SPELLCAST_FAILED" then
-		if _G.issecretvalue and (_G.issecretvalue(arg1) or _G.issecretvalue(arg3)) then return end
+		if _G.issecretvalue and (_G.issecretvalue(arg1) or _G.issecretvalue(arg2) or _G.issecretvalue(arg3)) then return end
 		if arg1 == "player" then
 			if event ~= "UNIT_SPELLCAST_STOP" then
 				local spID = type(arg3) == "number" and arg3 or nil
@@ -25839,7 +25823,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			end
 		end
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-		if _G.issecretvalue and (_G.issecretvalue(arg1) or _G.issecretvalue(arg3)) then return end
+		if _G.issecretvalue and (_G.issecretvalue(arg1) or _G.issecretvalue(arg2) or _G.issecretvalue(arg3)) then return end
 		if arg1 == "player" and type(arg3) == "number" and arg3 > 0 then
 			app._lastCraftEventTime = GetTime and GetTime() or 0
 			local spID = arg3

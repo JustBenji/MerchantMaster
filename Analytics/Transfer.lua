@@ -67,7 +67,7 @@ local function readField(payload, pos, maxLength)
 end
 
 local function accountID(database)
-    local stats = database.stats or {}
+    local stats = type(database.stats) == "table" and database.stats or {}
     database.stats = stats
     if type(stats.originID) == "string" and stats.originID ~= "" then return stats.originID end
     local now = 0
@@ -136,11 +136,14 @@ function Transfer.ExportBundle(filters)
     local ok, packed = pcall(store.PackRows, rows)
     if not ok or type(packed) ~= "string" or packed:sub(1, 4) ~= "MM1:" then return nil, "row packing failed" end
     local origin = accountID(database)
+    local statsTbl = type(database.stats) == "table" and database.stats or {}
+    database.stats = statsTbl
+    if type(statsTbl.importedOrigins) ~= "table" then statsTbl.importedOrigins = {} end
     local origins = {}
     for i, row in ipairs(rows) do
         local eid = row.eid or (row.extra and row.extra.eid) or (store.EventID and store.EventID(row)) or (tostring(store.DayKey(row.time)) .. ":" .. tostring(i))
         origins[i] = (row.extra and row.extra.originID) or (origin .. "/" .. tostring(row.char or "") .. "/" .. tostring(eid))
-        database.stats.importedOrigins[origins[i]]=true
+        statsTbl.importedOrigins[origins[i]] = true
     end
     local body = field(origin) .. tostring(#rows) .. ":"
     for _, id in ipairs(origins) do body = body .. field(id) end
@@ -208,11 +211,19 @@ local function validatePacked(packed, expectedRows)
     return pos == #packed + 1
 end
 
+local POSITIVE_QTY_IMPORT_TYPES = {
+    AH_BUY = true, AH_SELL = true, AH_CANCEL = true, AH_EXPIRE = true,
+    VENDOR_BUY = true, VENDOR_SELL = true, VENDOR_BUYBACK = true,
+    COD_BUY = true, COD_SELL = true, TRADE_BUY = true, TRADE_SELL = true,
+    DESTROY = true, DISENCHANT_BROKEN = true, DISENCHANT_RECEIVE = true,
+    MAIL_ITEM = true, LOOT = true, GATHER = true,
+}
+
 function Transfer.Import(payload)
     local store, database = ns.Store, db()
     if not store or not database then return { ok = false, err = "store unavailable" } end
     if store.readOnly then return { ok = false, err = "store is read-only" } end
-    if type(payload) ~= "string" or #payload > 16777216 then return { ok = false, err = "invalid payload" } end
+    if (_G.issecretvalue and _G.issecretvalue(payload)) or type(payload) ~= "string" or #payload > 16777216 then return { ok = false, err = "invalid payload" } end
     local digest, length, start = payload:match("^MMX1:([%da-fA-F]+):(%d+):()")
     length = tonumber(length)
     if not digest or #digest ~= 8 or not length or length > 16777180 or start + length - 1 ~= #payload then
@@ -246,6 +257,8 @@ function Transfer.Import(payload)
             or not finite(row.time) or row.time < 0 or row.time > 4102444800
             or not finite(row.total) or not finite(row.itemID) or row.itemID < 0 or row.itemID ~= math.floor(row.itemID)
             or not finite(row.qty) or row.qty < 0 or row.qty ~= math.floor(row.qty)
+            or (POSITIVE_QTY_IMPORT_TYPES[row.type] and row.qty <= 0)
+            or (row.type == "CRAFT" and row.qty <= 0 and row.itemID > 0 and not (type(row.extra) == "table" and row.extra.serviceSpell ~= nil))
             or not finite(row.unit) or (row.cogs ~= nil and not finite(row.cogs)) then
             return { ok = false, err = "invalid event row" }
         end
@@ -255,6 +268,7 @@ function Transfer.Import(payload)
                 or (type(value) == "number" and not finite(value)) then return { ok = false, err = "unsupported event metadata" } end
         end
     end
+    if type(database.stats) ~= "table" then database.stats = {} end
     local importedOrigins = database.stats.importedOrigins
     if type(importedOrigins) ~= "table" then importedOrigins = {} end
     local currentOrigins = {}

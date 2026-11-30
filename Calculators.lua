@@ -17,12 +17,6 @@ ns.SUBCRAFT_MODES = {
 	{ key = "buy_only", label = "Sub-Mats: Buy Direct Only" },
 }
 
-ns.CRATE_MAT_FILTERS = {
-	{ key = "all",     label = "Type: All Crate Mats" },
-	{ key = "gather",  label = "Type: Gather / Farm Only" },
-	{ key = "crafted", label = "Type: Crafted Mats Only" },
-}
-
 ---------------------------------------------------------------------------------------------------
 -- 1. Output-Item -> Recipe Index & Vendor Sell / AH Listing Deposit Cost
 ---------------------------------------------------------------------------------------------------
@@ -65,7 +59,11 @@ local function serializeMapSig(tbl, ec)
 	local parts = {}
 	for i = 1, #keys do
 		local k = keys[i]
-		local v = tbl[k] or tbl[tonumber(k)]
+		local v = tbl[k]
+		if v == nil then
+			local nk = tonumber(k)
+			if nk ~= nil then v = tbl[nk] end
+		end
 		parts[i] = k .. "=" .. tostring(v)
 	end
 	local sig = table.concat(parts, ",")
@@ -83,10 +81,15 @@ local function isSafeVendorString(v)
 	return type(v) == "string" and v ~= ""
 end
 
+local function isSafeItemID(v)
+	if issecretvalue and issecretvalue(v) then return false end
+	return type(v) == "number" and v == v and v > 0 and v < math.huge and v == math.floor(v)
+end
+
 -- Queries the live WoW client for an item's current server vendor sell price (return #11 of GetItemInfo).
 -- Returns liveCopper (or nil if uncached), changed (true if it differs from prior cached/static price).
 function ns.SyncLiveVendorSell(itemID)
-	if not itemID or itemID <= 0 then return nil, false end
+	if not isSafeItemID(itemID) then return nil, false end
 	local itemName, _, _, _, _, _, _, itemStackCount, _, _, sellPrice
 	if C_Item and C_Item.GetItemInfo then
 		itemName, _, _, _, _, _, _, itemStackCount, _, _, sellPrice = C_Item.GetItemInfo(itemID)
@@ -131,7 +134,7 @@ function ns.SyncLiveVendorSell(itemID)
 end
 
 function ns.GetVendorSellPrice(itemID)
-	if not itemID or itemID <= 0 then return nil end
+	if not isSafeItemID(itemID) then return nil end
 	local ec = ns._evalCache
 	if ec then
 		local hit = ec.vendorSell[itemID]
@@ -213,7 +216,7 @@ function ns.WarmLiveVendorPrices(itemIDs)
 	if type(itemIDs) ~= "table" or not (C_Item and C_Item.RequestLoadItemDataByID) then return 0 end
 	local added = 0
 	for _, id in ipairs(itemIDs) do
-		if type(id) == "number" and id > 0 and not vendorWarmQueued[id] then
+		if isSafeItemID(id) and not vendorWarmQueued[id] then
 			vendorWarmQueued[id] = true
 			local live = ns.SyncLiveVendorSell(id)
 			if live == nil then
@@ -231,9 +234,11 @@ end
 
 -- Returns depositCopper (number), isExact (boolean), vendorSell (number or nil)
 function ns.GetAHListingDeposit(itemID, durationIdx, qty, itemLocation)
-	if not itemID or itemID <= 0 then return nil, false, nil end
-	durationIdx = tonumber(durationIdx) or 1
-	qty = tonumber(qty) or 1
+	if not isSafeItemID(itemID) then return nil, false, nil end
+	durationIdx = tonumber(durationIdx)
+	if not (durationIdx and durationIdx == durationIdx) then durationIdx = 1 end
+	qty = tonumber(qty)
+	if not (qty and qty == qty and qty > 0 and qty < math.huge) then qty = 1 end
 	local dur = ns.POST_DURATIONS[durationIdx] or ns.POST_DURATIONS[1]
 
 	-- Live C_AuctionHouse deposit check when at the Auction House
@@ -262,10 +267,12 @@ end
 
 -- Per-unit AH deposit using realistic auction stack size (avoids 10x ammo floor distortion and 20x c=1 stackable inflation)
 function ns.GetAHUnitDeposit(itemID, durationIdx, craftYield)
-	if not itemID or itemID <= 0 then return 5 end
-	durationIdx = tonumber(durationIdx) or 1
+	if not isSafeItemID(itemID) then return 5 end
+	durationIdx = tonumber(durationIdx)
+	if not (durationIdx and durationIdx == durationIdx) then durationIdx = 1 end
 	local dur = ns.POST_DURATIONS[durationIdx] or ns.POST_DURATIONS[1]
-	local yieldN = math.max(1, math.floor(tonumber(craftYield) or 1))
+	local rawYield = tonumber(craftYield)
+	local yieldN = (rawYield and rawYield == rawYield and rawYield > 0 and rawYield < math.huge) and math.max(1, math.floor(rawYield)) or 1
 	local vendorSell = ns.GetVendorSellPrice(itemID) or 0
 	local maxStack = nil
 	local ec = ns._evalCache
@@ -1528,13 +1535,13 @@ local function buildShoppingListRowsImpl(demandList, opts)
 	-- Recursively evaluates rounded batch counts + owned/surplus deductions before route selection
 	evalCraftBranch = function(craftOpt, neededQty, depth, ownPool, surpPool, curTopIdx, sibStack, allowLookahead, parentID, costOnly)
 		if not craftOpt or depth > 6 then return nil, false, nil, ownPool, surpPool end
-		if neededQty <= 0 then return 0, true, costOnly and nil or {}, clonePool(ownPool), clonePool(surpPool) end
+		if neededQty <= 0 then return 0, true, (not costOnly) and {} or nil, clonePool(ownPool), clonePool(surpPool) end
 		local subMade = math.max(1, tonumber(craftOpt.numMade) or 1)
 		local batches = math.ceil(neededQty / subMade)
 		local parentExtra = (batches * subMade) - neededQty
 		if not craftOpt.breakdown or #craftOpt.breakdown == 0 then
 			if craftOpt.unitCraftCost ~= nil then
-				return craftOpt.unitCraftCost * (batches * subMade), true, costOnly and nil or {}, clonePool(ownPool), clonePool(surpPool)
+				return craftOpt.unitCraftCost * (batches * subMade), true, (not costOnly) and {} or nil, clonePool(ownPool), clonePool(surpPool)
 			end
 			return nil, false, nil, ownPool, surpPool
 		end
@@ -1567,7 +1574,7 @@ local function buildShoppingListRowsImpl(demandList, opts)
 			}
 		end
 
-		local outRows = costOnly and nil or {}
+		local outRows = (not costOnly) and {} or nil
 		local subSum, subComplete = 0, true
 		if allowLookahead then sibStack = sibStack or {} end
 		for stIdx, st in ipairs(staged) do
@@ -1586,8 +1593,8 @@ local function buildShoppingListRowsImpl(demandList, opts)
 				subQty = subQty - extraSurp
 			end
 
-			local subListed = (costOnly or sub.isVendor) and nil or ns.GetNumListed(sub.itemID)
-			local subDailySold = (costOnly or sub.isVendor) and nil or ns.GetDailySold(sub.itemID)
+			local subListed = (not costOnly and not sub.isVendor) and ns.GetNumListed(sub.itemID) or nil
+			local subDailySold = (not costOnly) and ns.GetDailySold(sub.itemID) or nil
 			local subAHUnit = sub.ahUnitCost
 			local subAHTotal = subAHUnit and (subAHUnit * subQty) or nil
 			local subSrc = sub.ahSource
@@ -1955,8 +1962,8 @@ local function buildShoppingListRowsImpl(demandList, opts)
 		else
 			ahTotal = ahUnit and (ahUnit * qty) or nil
 		end
-		local listed = isVendor and nil or ns.GetNumListed(id)
-		local dailySold = isVendor and nil or ns.GetDailySold(id)
+		local listed = (not isVendor) and ns.GetNumListed(id) or nil
+		local dailySold = ns.GetDailySold(id)
 
 		-- Check if this shopping list item itself can be crafted (e.g. Cured Medium Hide, Bolt of Silk Cloth, Copper Bar, or a Turn-In item!)
 		local craftOpt = (not isVendor and item.role ~= "Crate" and item.role ~= "Writ") and ns.GetItemCraftOption(id, {
@@ -2458,7 +2465,10 @@ function ns.SortHierarchicalShoppingRows(rows, sortCol, sortAsc, sortScope)
 			end
 		end
 		local effCol = col or "name"
-		local effAsc = col and asc or true
+		local effAsc = true
+		if col then
+			effAsc = (asc == true)
+		end
 		table.sort(branches, function(a, b)
 			return compareHierarchyRows(a.subRow, b.subRow, effCol, effAsc, a.order, b.order)
 		end)
@@ -2763,7 +2773,6 @@ function ns.BuildHierarchicalShoppingList(groups, opts)
 			r.categoryName = mainName
 			r.sourceKind = mainRow.sourceKind
 			r.sourceLabel = mainRow.sourceLabel
-			r.mainRemoveRef = grp.removeRef
 			if r.itemID then
 				r.overrideKey = groupKey .. ":" .. tostring(r.itemID)
 			end
@@ -3592,7 +3601,6 @@ local function buildCraftingOrderPlanImpl(activeRef, targetQty, orderQueue, opts
 	local deductOwned = (opts.deductOwned == true)
 	local applyAHCut = (opts.applyAHCut ~= false)
 
-	local queueDemand = {}
 	local queueEntries = {}
 	if type(orderQueue) == "table" then
 		for _, q in ipairs(orderQueue) do
@@ -3603,17 +3611,6 @@ local function buildCraftingOrderPlanImpl(activeRef, targetQty, orderQueue, opts
 					local qMade = math.max(1, tonumber(qRec.numMade) or 1)
 					local qBatches = math.ceil(qQty / qMade)
 					local qOut = qBatches * qMade
-					local qReagents = (type(q.reagentOverride) == "table" and #q.reagentOverride > 0) and q.reagentOverride or (ns.ResolveRecipeReagents(qRec) or {})
-					for _, pair in ipairs(qReagents) do
-						if pair[1] and pair[2] and pair[2] > 0 then
-							queueDemand[#queueDemand + 1] = {
-								itemID = pair[1],
-								qty = pair[2] * qBatches,
-								role = "Reagent",
-								parentProf = qRec.prof,
-							}
-						end
-					end
 					local qReused = tonumber(q.reusedQty) or 0
 					queueEntries[#queueEntries + 1] = {
 						recipe = qRec,
@@ -6557,10 +6554,11 @@ function ns.BuildDashboardInsights(opts)
 					baseOpts.applyAHCut,
 					baseOpts.outlierPrices
 				)
-				local saleRate = nil
+				local saleRate, saleAvg = nil, nil
 				if val and not val.usedVendorFloor then
 					local saleUnit = val.unitAH or val.ahValue
-					local realistic = ns.GetRealisticSaleUnitPrice(id, saleUnit)
+					local realistic, _, _, anchorAvg = ns.GetRealisticSaleUnitPrice(id, saleUnit)
+					saleAvg = anchorAvg
 					if realistic and realistic > 0 then
 						val.ahValue = realistic
 						val.profit = (baseOpts.applyAHCut and math.floor(realistic * 0.95 + 0.5) or realistic) - cand.craftCost

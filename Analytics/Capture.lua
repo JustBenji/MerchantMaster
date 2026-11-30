@@ -19,7 +19,6 @@ hasSecret=function(...)
     end
     return false
 end
-Capture.HasSecret=hasSecret
 local function safeTable(v) return type(v)=="table" and not hasSecret(v) end
 local function ready()
     local h=H()
@@ -29,7 +28,6 @@ local function safeCall(kind,fn,...)
     if Store.IsDisabled(kind) then return end
     local ok,err=pcall(fn,...); if not ok then Store.RecordError(kind,err) end
 end
-Capture.SafeCall=safeCall
 local function money() local v=_G.GetMoney and _G.GetMoney(); return not hasSecret(v) and (tonumber(v) or 0) or 0 end
 local function zone() local v=_G.GetRealZoneText and _G.GetRealZoneText(); return not hasSecret(v) and type(v)=="string" and v or "Unknown" end
 local function after(delay,fn) if _G.C_Timer and _G.C_Timer.After then _G.C_Timer.After(delay,fn) end end
@@ -883,8 +881,9 @@ local function confirmBuyerInvoices()
                     end
                 end
                 local char=Store.CurrentCharAndEcon(); local found
-                for dayKey,day in pairs(Store.db.days or {}) do
-                    local rows=day.r or (day.s and Store.UnpackDayString(day.s)) or {}
+                local daysTbl=Store.db and Store.db.days or {}
+                for dayKey,day in pairs(daysTbl) do
+                    local rows=type(day)=="table" and (day.r or (day.s and Store.UnpackDayString(day.s))) or {}
                     for _,row in ipairs(rows) do
                         if row.char==char and row.type=="AH_BUY" and row.itemID==p.id and row.qty==p.qty and math.abs(math.abs(row.total or 0)-p.amount)<=1 and math.abs((row.time or 0)-p.at)<=86400 and not (row.extra and row.extra.seller) then found={row=row,dayKey=dayKey,packed=day.s~=nil,rows=rows}; break end
                     end
@@ -892,8 +891,8 @@ local function confirmBuyerInvoices()
                 end
                 if found then
                     found.row.extra=found.row.extra or {}; found.row.extra.seller=p.seller; found.row.extra.counterparty=p.seller
-                    if found.packed then local day=Store.db.days[found.dayKey]; day.s=Store.PackRows(found.rows); day.r=nil end
-                    local meta=Store.db.itemStats[found.row.econ] and Store.db.itemStats[found.row.econ][p.id]
+                    if found.packed and daysTbl[found.dayKey] then local day=daysTbl[found.dayKey]; day.s=Store.PackRows(found.rows); day.r=nil end
+                    local meta=Store.db and Store.db.itemStats and Store.db.itemStats[found.row.econ] and Store.db.itemStats[found.row.econ][p.id]
                     if meta and meta.lastBuyTs==found.row.time then meta.lastBuyFrom=p.seller end
                 else
                     local matchedBid,matchedBidRow
@@ -904,8 +903,8 @@ local function confirmBuyerInvoices()
                             matchedBid=table.remove(ws3.recentAHBids,bi); break
                         end
                     end
-                    for dayKey,day in pairs(Store.db.days or {}) do
-                        local rows=day.r or (day.s and Store.UnpackDayString(day.s)) or {}
+                    for dayKey,day in pairs(daysTbl) do
+                        local rows=type(day)=="table" and (day.r or (day.s and Store.UnpackDayString(day.s))) or {}
                         for _,row in ipairs(rows) do
                             if row.char==char and row.type=="AH_BID" and row.itemID==p.id and row.qty==p.qty and math.abs(math.abs(row.total or 0)-p.amount)<=1 and math.abs((row.time or 0)-p.at)<=172800 and not (row.extra and row.extra.won) then
                                 matchedBidRow={row=row,dayKey=dayKey,packed=day.s~=nil,rows=rows}; break
@@ -917,7 +916,7 @@ local function confirmBuyerInvoices()
                         local bidAid=matchedBid and matchedBid.auctionID or (matchedBidRow and matchedBidRow.row.extra and matchedBidRow.row.extra.auctionID)
                         if matchedBidRow then
                             matchedBidRow.row.extra=matchedBidRow.row.extra or {}; matchedBidRow.row.extra.won=true
-                            if matchedBidRow.packed then local day=Store.db.days[matchedBidRow.dayKey]; day.s=Store.PackRows(matchedBidRow.rows); day.r=nil end
+                            if matchedBidRow.packed and daysTbl[matchedBidRow.dayKey] then local day=daysTbl[matchedBidRow.dayKey]; day.s=Store.PackRows(matchedBidRow.rows); day.r=nil end
                         end
                         if p.amount>0 then
                             Store.Append({type="AH_BUY",char=char,itemID=p.id,qty=p.qty,unit=math.floor(p.amount/math.max(1,p.qty)+0.5),total=-p.amount,time=p.at,where="Auction House Mail",extra={seller=p.seller,counterparty=p.seller,fromBid=true,auctionID=bidAid},skipRecon=true})
@@ -2277,12 +2276,8 @@ function Capture.GetCapabilities()
     local accountBank=bankEnum and bankEnum.Account
     return {craftingOrders=safeTable(_G.C_CraftingOrders) and type(_G.C_CraftingOrders)=="table",garrison=safeTable(_G.C_Garrison) and type(_G.C_Garrison)=="table",warbank=safeTable(bank) and type(bank)=="table" and safeTable(bankEnum) and not hasSecret(accountBank) and type(accountBank)=="number",guildBank=exists(_G,"CanGuildBankRepair") or exists(_G,"GetGuildBankMoney") or (type(_G.GetNumGuildBankTabs)=="function" and type(_G.GetGuildBankItemInfo)=="function")}
 end
-function Capture._CompleteSendMail() completeSendMail() end
 function Capture._StageSendMail(name,subject) stageSendMail(name,subject) end
 function Capture._StageRepair() stageRepair() end
-function Capture._ConfirmRepair(value) confirmRepair(value) end
-function Capture._StageTrade() stageTrade() end
-function Capture._CompleteTrade() completeTrade() end
 function Capture.InstallHooks()
     lastMoney=lastMoney or money()
     local ah=_G.C_AuctionHouse
@@ -2521,6 +2516,8 @@ end
 local function castSucceeded(unit,castGUID,spellID)
     if unit~="player" or hasSecret(spellID) then return end
     if spellID==13262 or spellID==51005 or spellID==31252 then
+        if pendingCraft and craftItems then craftItems() end
+        if lootItems then lootItems() end
         local snap=ns.Inventory and ns.Inventory.ScanCurrentChar() or nil
         pendingDestroy={spellID=spellID,before=snap and snap.bags or {},at=nowSec()}
         return
@@ -2659,6 +2656,9 @@ craftItems = function()
     local made=itemCount(p.itemID)-p.before
     if made>0 then
         pendingCraft=nil
+        if pendingDestroy and type(pendingDestroy.before)=="table" then
+            pendingDestroy.before[p.itemID]=(pendingDestroy.before[p.itemID] or 0)+made
+        end
         local rec=p.recipe
         local casts=math.max(1,tonumber(p.casts) or 1)
         if type(p.rolls)=="table" and #p.rolls>casts then casts=#p.rolls end
@@ -2948,6 +2948,8 @@ function Capture.QueueWealthSnapshot(opts)
         local ok,err=Capture.WithCharEconomy(h,hostDB,charEcon,function()
             for _,entry in ipairs(entries) do
                 local unit,basis=Capture.ValueWealthItem(h,hostDB,charEcon,active,entry.id,entry.bound,entry.cat)
+                unit=tonumber(unit)
+                if not unit or unit~=unit or unit==math.huge or unit==-math.huge then unit=0 end
                 local total=math.floor(entry.qty*unit+0.5)
                 itemsVal=itemsVal+total
                 catTotals[entry.cat]=(catTotals[entry.cat] or 0)+total
@@ -3086,7 +3088,6 @@ local function indexOwnedAuctionNames()
     end
     return indexed
 end
-Capture.IndexOwnedAuctionNames=indexOwnedAuctionNames
 handlers.OWNED_AUCTIONS_UPDATED=function()
     indexOwnedAuctionNames()
     local ah=_G.C_AuctionHouse
@@ -3368,7 +3369,7 @@ handlers.PLAYER_MONEY=function()
 end
 handlers.BAG_UPDATE_DELAYED=function()
     if pendingTrade and (pendingTrade.confirmed or pendingTrade.closed) then completeTrade(false) end
-    destroyItems(); lootItems(); craftItems(); confirmBuyerInvoices(); confirmIncomingMail()
+    craftItems(); destroyItems(); lootItems(); confirmBuyerInvoices(); confirmIncomingMail()
     if pendingBuyback and nowSec()-pendingBuyback.at<=10 and itemCount(pendingBuyback.itemID)>pendingBuyback.beforeCount then local b=pendingBuyback; if b.before-money()>=b.cost then pendingBuyback=nil; append("VENDOR_BUYBACK",b.itemID,b.qty,math.floor(b.cost/math.max(1,b.qty)+0.5),-b.cost,"Buyback",{}) end end
     if ns.Inventory then
         if isBankOpen() then ns.Inventory.ScanBank() end
@@ -3397,7 +3398,8 @@ handlers.PLAYER_LOGOUT=function()
     local char,econ=Store.CurrentCharAndEcon(); Store.ReconcileGold(char,money(),"Logout Reconciliation")
     local h=H()
     if h and h.app and h.app.char then pcall(Capture.QueueWealthSnapshot,{sync=true}) end
-    local snap=db().snaps[char] and db().snaps[char][Store.DayKey()] or {items=0,listed=0,econ=econ,goldOnly=true}
+    local d=db(); local charSnaps=d and type(d.snaps)=="table" and d.snaps[char]
+    local snap=type(charSnaps)=="table" and charSnaps[Store.DayKey()] or {items=0,listed=0,econ=econ,goldOnly=true}
     snap.gold=money(); Store.SaveSnapshot(char,Store.DayKey(),snap)
 end
 local eventKinds={COMMODITY_PRICE_UPDATED="AH_BUY",COMMODITY_PURCHASE_SUCCEEDED="AH_BUY",COMMODITY_PURCHASE_FAILED="AH_BUY",AUCTION_HOUSE_PURCHASE_COMPLETED="AH_BUY",AUCTION_HOUSE_AUCTION_CREATED="AH_POST",OWNED_AUCTIONS_UPDATED="AH_POST",AUCTION_CANCELED="AH_CANCEL",CLOSE_INBOX_ITEM="MAIL",MAIL_INBOX_UPDATE="MAIL",MAIL_SHOW="MAIL",LOOT_READY="LOOT",LOOT_OPENED="LOOT",LOOT_CLOSED="LOOT",LOOT_SLOT_CLEARED="LOOT",QUEST_TURNED_IN="QUEST",CURRENCY_DISPLAY_UPDATE="FAVOR",UPDATE_FACTION="STANDING"}

@@ -102,10 +102,10 @@ function Window.Attach(panel, grip, heightGrip, opts)
         local preferred = clamp(saved.scale, 0.65, 1.35, 1)
         local scale = math.max(0.1, math.min(preferred, (sw - 24) / w, (sh - 24) / h))
         self.applying = true
-        local oldScale = panel:GetScale()
-        local left, top = panel:GetLeft(), panel:GetTop()
+        local oldScale = number(panel:GetScale(), scale)
+        local left, top = number(panel:GetLeft(), nil), number(panel:GetTop(), nil)
         panel:SetScale(scale)
-        if oldScale ~= scale and left and top then
+        if oldScale > 0 and oldScale ~= scale and left and top then
             panel:ClearAllPoints()
             panel:SetPoint('TOPLEFT', UIParent, 'BOTTOMLEFT', left * oldScale / scale, top * oldScale / scale)
         end
@@ -115,7 +115,6 @@ function Window.Attach(panel, grip, heightGrip, opts)
             Window.ApplyOpacity(panel, Window.GetSavedOpacity({ getWindowDB = opts.getWindowDB }), false, { getWindowDB = opts.getWindowDB })
         end
     end
-    function c:GetMinimumWidth() return minWidth end
     function c:SetMinimumWidth(width)
         width = math.ceil(math.max(MIN_W, number(width, MIN_W)))
         if width == minWidth then return end
@@ -183,6 +182,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
         if self.compact then return end
         local sw, sh = screen()
         local scale = number(panel:GetScale(), 1)
+        if scale <= 0 then scale = 1 end
         local left = math.max(0, number(panel:GetLeft(), 0))
         local top = number(panel:GetTop(), sh / scale)
         local maxW = math.max(minWidth, math.min(math.max(MAX_W, minWidth), (sw - 24) / scale, (sw - 12) / scale - left))
@@ -222,18 +222,29 @@ function Window.Attach(panel, grip, heightGrip, opts)
                 c:SetSize(heightOnly and panel:GetWidth() or defW, defaultH); c:Flush(); return
             end
             if button ~= 'LeftButton' or not GetCursorPosition then return end
-            c._zoomed = false; c._preZoom = nil
-            self._resizing = true
             local startX, startY = GetCursorPosition()
-            local w, h = panel:GetWidth(), panel:GetHeight()
+            startX, startY = number(startX, nil), number(startY, nil)
+            if not startX or not startY then return end
+            local defW = math.max(minWidth, defaultW)
+            local w, h = number(panel:GetWidth(), defW), number(panel:GetHeight(), defaultH)
             local scale = number(panel:GetEffectiveScale(), 1)
             if scale <= 0 then return end
-            local left, top = panel:GetLeft(), panel:GetTop()
-            panel:ClearAllPoints()
-            panel:SetPoint('TOPLEFT', UIParent, 'BOTTOMLEFT', left, top)
+            c._zoomed = false; c._preZoom = nil
+            self._resizing = true
+            local left, top = number(panel:GetLeft(), nil), number(panel:GetTop(), nil)
+            if left and top then
+                panel:ClearAllPoints()
+                panel:SetPoint('TOPLEFT', UIParent, 'BOTTOMLEFT', left, top)
+            end
             panel.userMoved = true
-            self:SetScript('OnUpdate', function()
+            self:SetScript('OnUpdate', function(frame)
+                if type(_G.IsMouseButtonDown) == 'function' then
+                    local ok, down = pcall(_G.IsMouseButtonDown, 'LeftButton')
+                    if ok and down == false then stop(frame); return end
+                end
                 local x, y = GetCursorPosition()
+                x, y = number(x, nil), number(y, nil)
+                if not x or not y then return end
                 c:SetSize(heightOnly and w or w + (x - startX) / scale, h + (startY - y) / scale)
             end)
         end)
@@ -244,16 +255,25 @@ function Window.Attach(panel, grip, heightGrip, opts)
             GameTooltip:SetOwner(self, 'ANCHOR_RIGHT')
             GameTooltip:AddLine(heightOnly and 'Stretch Window Height' or 'Resize Window', 1, 1, 1)
             GameTooltip:AddLine('Drag to resize. Right-click to restore default dimensions.', 0.85, 0.85, 0.88, true)
+            if ns.Theme and type(ns.Theme.LiftTooltip) == 'function' then
+                pcall(ns.Theme.LiftTooltip, GameTooltip)
+            end
             GameTooltip:Show()
         end)
-        handle:SetScript('OnLeave', GameTooltip_Hide)
+        handle:SetScript('OnLeave', function()
+            if GameTooltip_Hide then
+                GameTooltip_Hide()
+            elseif GameTooltip and GameTooltip.Hide then
+                GameTooltip:Hide()
+            end
+        end)
     end
     bind(grip, false); bind(heightGrip, true)
     panel:HookScript('OnHide', function()
         c.pending, c.waiting = false, false
         c.pulse:SetScript('OnUpdate', nil)
-        if grip then grip:SetScript('OnUpdate', nil) end
-        if heightGrip then heightGrip:SetScript('OnUpdate', nil) end
+        if grip then grip._resizing = false; grip:SetScript('OnUpdate', nil) end
+        if heightGrip then heightGrip._resizing = false; heightGrip:SetScript('OnUpdate', nil) end
     end)
     return c
 end
@@ -393,23 +413,23 @@ function Window.LayoutAnalytics(analytics, width, height)
     for _, view in pairs(ui.views or {}) do
         if (view.IsVisible and view:IsVisible()) or (not view.IsVisible and view:IsShown()) then
             local cards = view.kpis or {}
-            local cardWidth = #cards > 0 and (width - (#cards - 1) * 6) / #cards or 0
+            local cardWidth = #cards > 0 and math.max(1, (width - (#cards - 1) * 6) / #cards) or 0
             for i, card in ipairs(cards) do
                 card:SetWidth(cardWidth); card:ClearAllPoints(); card:SetPoint('TOPLEFT', (i - 1) * (cardWidth + 6), -4)
-                card.title:SetWidth(cardWidth - 16); card.value:SetWidth(cardWidth - 16)
+                card.title:SetWidth(math.max(1, cardWidth - 16)); card.value:SetWidth(math.max(1, cardWidth - 16))
             end
             -- Chart's retained points are already evaluated; a redraw uses no ledger queries.
             for _, key in ipairs({ 'profit', 'wealth', 'trend' }) do
                 local chart = view[key]
                 if chart then
                     local half = view.profit ~= nil
-                    local chartWidth = half and (width - 12) / 2 or width
+                    local chartWidth = math.max(1, half and (width - 12) / 2 or width)
                     local height = chart:GetHeight()
                     chart:SetWidth(chartWidth)
                     if half and key == 'wealth' then chart:ClearAllPoints(); chart:SetPoint('TOPLEFT', chartWidth + 12, -64) end
                     chart.plotWidth, chart.plotHeight = math.max(1, chartWidth - 94), math.max(1, height - 66)
                     chart.plot:SetSize(chart.plotWidth, chart.plotHeight)
-                    chart.title:SetWidth(chartWidth * 0.66); chart.summary:SetWidth(chartWidth * 0.28)
+                    chart.title:SetWidth(math.max(1, chartWidth * 0.66)); chart.summary:SetWidth(math.max(1, chartWidth * 0.28))
                     for i = 1, 3 do
                         local fraction = (i - 1) / 2
                         chart.yLabels[i]:ClearAllPoints()
@@ -1292,7 +1312,9 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
     end
 
     local function onWheel(_, delta)
-        local step = (delta and delta > 0) and 5 or -5
+        local d = number(delta, 0)
+        if d == 0 then return end
+        local step = (d > 0) and 5 or -5
         ctrl:SetOpacity(ctrl:GetOpacity() + step, true)
     end
     popover:SetScript('OnMouseWheel', onWheel)

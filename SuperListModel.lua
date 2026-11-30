@@ -2,7 +2,10 @@
 local _, ns = ...
 local Model={}; ns.SuperListModel=Model
 local states=setmetatable({}, {__mode='kv'})
-local function readable(v) return not (issecretvalue and issecretvalue(v)) end
+local function readable(v)
+    return not (issecretvalue and issecretvalue(v))
+        and not (type(v) == "table" and issecrettable and issecrettable(v))
+end
 local function numeric(v)
     return readable(v) and type(v)=="number" and v==v and v~=math.huge and v~=-math.huge
 end
@@ -209,7 +212,9 @@ function Model.Start(context, onProgress, onComplete, resumeState, onTierReady)
             state.onTierReady(state.rows,#state.rows,#state.order)
             if not current() then return end
         end
+        local ranBatch=false
         if state.index<=#state.order then
+            ranBatch=true
             local started=clockMS()
             if stats.BeginBatch then batchOpen=true; stats.BeginBatch(context) end
             runBatch(started)
@@ -227,6 +232,7 @@ function Model.Start(context, onProgress, onComplete, resumeState, onTierReady)
             end
         end
         if state.index>#state.order then
+            if defer and ranBatch then defer(step); return end
             state.running=false; state.cancel=nil; state.completed=true
             if state.onComplete then state.onComplete(state.rows) end
         elseif defer then defer(step) end
@@ -2159,7 +2165,10 @@ do
         end
         state.cancel = cancel
 
-        local defer = context.defer == false and nil or (context.defer or (C_Timer and C_Timer.After and function(fn) C_Timer.After(0, fn) end))
+        local defer = nil
+        if context.defer ~= false then
+            defer = context.defer or (C_Timer and C_Timer.After and function(fn) C_Timer.After(0, fn) end)
+        end
         local stats = ns.RecipeStats
         local total = #catalog
         state.total = total
@@ -3643,7 +3652,12 @@ do
         local id = entry.itemID
         local name = (ns.ItemName and ns.ItemName(id, entry.name)) or entry.name or ("Item #" .. tostring(id))
         local icon = (ns.ItemIcon and ns.ItemIcon(id, ns.QUESTION_ICON)) or ns.QUESTION_ICON
-        local sellable = (ns.IsItemSellable and ns.IsItemSellable(id, not entry.bop, false)) or (not entry.bop)
+        local sellable
+        if ns.IsItemSellable then
+            sellable = (ns.IsItemSellable(id, not entry.bop, false) == true)
+        else
+            sellable = not entry.bop
+        end
         local vendorSell = (ns.GetVendorSellPrice and H.nonnegative(ns.GetVendorSellPrice(id))) or H.nonnegative(entry.sell)
         local vendorBuy = (ns.VENDOR_REAGENTS and H.nonnegative(ns.VENDOR_REAGENTS[id])) or nil
         local ownedQty = H.ownedQty(context, id, name)
@@ -3885,7 +3899,10 @@ do
             end
         end
         state.cancel = cancel
-        local defer = context.defer == false and nil or (context.defer or (C_Timer and C_Timer.After and function(fn) C_Timer.After(0, fn) end))
+        local defer = nil
+        if context.defer ~= false then
+            defer = context.defer or (C_Timer and C_Timer.After and function(fn) C_Timer.After(0, fn) end)
+        end
 
         local function runBatch(started)
             local count = 0
@@ -4010,6 +4027,65 @@ do
 
     function AI.RepairItems(rows, context, itemIDs)
         if type(rows) ~= "table" or type(itemIDs) ~= "table" or not next(itemIDs) then return false end
+        local expanded, queue = {}, {}
+        local function enqueue(id)
+            if numeric(id) and id > 0 and not expanded[id] then
+                expanded[id] = true
+                queue[#queue + 1] = id
+            end
+        end
+        for k, v in pairs(itemIDs) do
+            if type(v) == "number" then
+                enqueue(v)
+            elseif v ~= false and v ~= nil and type(k) == "number" then
+                enqueue(k)
+            end
+        end
+        if #queue == 0 then return false end
+
+        -- Expand transitive sub-craft dependencies across RECIPES_BY_OUTPUT and current rows
+        local outputsByReagent = {}
+        local function indexRecipeReagents(rec)
+            if type(rec) ~= "table" then return end
+            local outID = rec.outputItemID
+            if not numeric(outID) or outID <= 0 then return end
+            local reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
+            if type(reags) ~= "table" then return end
+            for i = 1, #reags do
+                local rg = reags[i]
+                local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
+                if numeric(rid) and rid > 0 then
+                    local list = outputsByReagent[rid]
+                    if not list then
+                        list = {}
+                        outputsByReagent[rid] = list
+                    end
+                    list[#list + 1] = outID
+                end
+            end
+        end
+        if type(ns.RECIPES_BY_OUTPUT) == "table" then
+            for _, list in pairs(ns.RECIPES_BY_OUTPUT) do
+                if type(list) == "table" then
+                    for i = 1, #list do indexRecipeReagents(list[i]) end
+                end
+            end
+        end
+        for i = 1, #rows do
+            local r = rows[i]
+            if type(r) == "table" and type(r.recipe) == "table" then
+                indexRecipeReagents(r.recipe)
+            end
+        end
+        local head = 1
+        while head <= #queue do
+            local outs = outputsByReagent[queue[head]]
+            if outs then
+                for i = 1, #outs do enqueue(outs[i]) end
+            end
+            head = head + 1
+        end
+
         context = context or {}
         local catalog = AI.GetCatalog()
         local byID = {}
@@ -4019,19 +4095,25 @@ do
         local state = states[context] or { econ = H.resolveEconKey(context), now = numeric(context.now) and context.now or (time and time()) or 0 }
         local changed = false
         if ns.BeginEval then state.bank = ns.BeginEval(state.bank) end
-        if ns.InvalidateEvalItem and state.bank then
-            for id, on in pairs(itemIDs) do
-                if on then ns.InvalidateEvalItem(state.bank, id) end
+        if state.bank then
+            if ns.InvalidateEvalItem then
+                for id in pairs(expanded) do
+                    ns.InvalidateEvalItem(state.bank, id)
+                end
+            end
+            if ns.InvalidateEvalCrafts then
+                ns.InvalidateEvalCrafts(state.bank)
             end
         end
         local ok, err = pcall(function()
             for i = 1, #rows do
                 local row = rows[i]
-                local hit = itemIDs[row.itemID] == true
+                local hit = expanded[row.itemID] == true
                 if not hit and type(row.recipe) == "table" then
-                    for _, rg in ipairs(row.recipe.reagents or {}) do
-                        local rid = rg[1] or rg.itemID or rg.id
-                        if rid and itemIDs[rid] then hit = true; break end
+                    local reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(row.recipe)) or row.recipe.reagents
+                    for _, rg in ipairs(reags or {}) do
+                        local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
+                        if rid and expanded[rid] then hit = true; break end
                     end
                 end
                 if hit then
@@ -4707,7 +4789,10 @@ do
         end
         state.cancel = cancel
 
-        local defer = context.defer == false and nil or (context.defer or (C_Timer and C_Timer.After and function(fn) C_Timer.After(0, fn) end))
+        local defer = nil
+        if context.defer ~= false then
+            defer = context.defer or (C_Timer and C_Timer.After and function(fn) C_Timer.After(0, fn) end)
+        end
         local stats = ns.RecipeStats
         local total = #catalog
         state.total = total

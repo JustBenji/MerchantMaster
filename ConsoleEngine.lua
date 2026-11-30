@@ -56,7 +56,7 @@ local function asciiSafe(text)
 end
 
 function CE.FormatInt(n)
-	local v = floor(tonumber(n) or 0)
+	local v = floor(safeNum(n, 0) or 0)
 	local sign = v < 0 and "-" or ""
 	local s = tostring(math.abs(v))
 	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
@@ -64,7 +64,7 @@ function CE.FormatInt(n)
 end
 
 function CE.FormatBytes(bytes)
-	local b = max(0, tonumber(bytes) or 0)
+	local b = max(0, safeNum(bytes, 0) or 0)
 	if b >= 1024 * 1024 then
 		return format("%.2f MB", b / (1024 * 1024))
 	elseif b >= 1024 then
@@ -153,7 +153,7 @@ end
 function CE.RecordTxTiming(kind, ms)
 	if ns._consolePerfOn ~= true then return end
 	local k = safeStr(kind, "UNKNOWN")
-	local dt = max(0, tonumber(ms) or 0)
+	local dt = max(0, safeNum(ms, 0) or 0)
 	perfState.txTotal = perfState.txTotal + 1
 	perfState.txSumMs = perfState.txSumMs + dt
 	if dt > perfState.txMaxMs then perfState.txMaxMs = dt end
@@ -181,7 +181,7 @@ end
 function CE.RecordUITiming(tab, ms)
 	if ns._consolePerfOn ~= true then return end
 	local k = safeStr(tab, "unknown")
-	local dt = max(0, tonumber(ms) or 0)
+	local dt = max(0, safeNum(ms, 0) or 0)
 	local bucket = perfState.uiByTab[k]
 	if not bucket then
 		bucket = { count = 0, sumMs = 0, maxMs = 0, lastMs = 0, lastAt = 0 }
@@ -197,7 +197,7 @@ end
 function CE.RecordBootPhase(phase, ms)
 	if ns._consolePerfOn ~= true then return end
 	local p = safeStr(phase, "PHASE")
-	local dt = max(0, tonumber(ms) or 0)
+	local dt = max(0, safeNum(ms, 0) or 0)
 	perfState.bootPhases[#perfState.bootPhases + 1] = {
 		phase = p,
 		ms = dt,
@@ -700,9 +700,9 @@ local function buildFallbackSetupCommands(cfg)
 		end
 	end
 
-	local intervalMin = max(1, min(1439, floor(tonumber(opts.intervalMin) or 15)))
-	local retentionDays = max(7, min(365, floor(tonumber(opts.retentionDays) or 30)))
-	local maxExportMB = max(2, min(64, floor(tonumber(opts.maxExportMB) or 8)))
+	local intervalMin = max(1, min(1439, floor(safeNum(opts.intervalMin, 15) or 15)))
+	local retentionDays = max(7, min(365, floor(safeNum(opts.retentionDays, 30) or 30)))
+	local maxExportMB = max(2, min(64, floor(safeNum(opts.maxExportMB, 8) or 8)))
 	local dbPath = safeStr(opts.dbPath, ""):match("^%s*(.-)%s*$")
 	local outDir = safeStr(opts.outDir, ""):match("^%s*(.-)%s*$")
 
@@ -955,7 +955,9 @@ function CE.CollectStorageSnapshot(opts)
 	for k, v in pairs(mmDB) do
 		if readable(k) and not excludedKeys[k] then
 			miscRows = miscRows + 1
-			if type(v) == "table" then
+			if not readable(v) then
+				miscBytes = miscBytes + #tostring(k) + 12
+			elseif type(v) == "table" then
 				local _, eb = CE.EstimateTable(v, 3)
 				miscBytes = miscBytes + eb + #tostring(k)
 			else
@@ -991,7 +993,6 @@ function CE.CollectStorageSnapshot(opts)
 			end
 		end
 	end
-	local storeMod = ns.Analytics and ns.Analytics.Store
 	local ledgerBytes = (storeMod and type(storeMod.EstimateBytes) == "function")
 		and storeMod.EstimateBytes() or select(2, CE.EstimateTable(ledgerDB, 3))
 	savedTables[#savedTables + 1] = {
@@ -1058,7 +1059,6 @@ function CE.CollectStorageSnapshot(opts)
 		npcPins = npcPinCount,
 	}
 
-	local addonState = CE.GetAddonState("MerchantMaster_Snapshots")
 	local dbBytes = sysMeta and (tonumber(sysMeta.dbBytes) or 0) or 0
 	local walBytes = sysMeta and (tonumber(sysMeta.walBytes) or 0) or 0
 	local shmBytes = sysMeta and (tonumber(sysMeta.shmBytes) or 0) or 0
@@ -1170,18 +1170,19 @@ end
 
 local function appendSortedScalars(lines, prefix, tbl, redactCtx)
 	if type(tbl) ~= "table" or not readable(tbl) then return end
-	local keys = {}
+	local items = {}
 	for k, v in pairs(tbl) do
 		if readable(k) and readable(v) and not isSensitiveKey(k) and not SKIP_SETTINGS_SUBTABLES[k] then
 			local vt = type(v)
 			if vt == "string" or vt == "number" or vt == "boolean" then
-				keys[#keys + 1] = tostring(k)
+				items[#items + 1] = { key = k, str = tostring(k) }
 			end
 		end
 	end
-	table.sort(keys)
-	for _, k in ipairs(keys) do
-		local rawVal = tbl[k]
+	table.sort(items, function(a, b) return a.str < b.str end)
+	for _, item in ipairs(items) do
+		local k = item.str
+		local rawVal = tbl[item.key]
 		local valStr = asciiSafe(tostring(rawVal))
 		if redactCtx and redactCtx.enabled then
 			if type(rawVal) == "string" and isRedactedIdentityKey(k) then
@@ -1215,10 +1216,10 @@ function CE.BuildDebugBundle(opts)
 	if type(_G.GetBuildInfo) == "function" then
 		local ok, v1, v2, v3, v4 = pcall(_G.GetBuildInfo)
 		if ok then
-			buildVer = asciiSafe(v1 ~= nil and tostring(v1) or "")
-			buildNum = asciiSafe(v2 ~= nil and tostring(v2) or "")
-			buildDate = asciiSafe(v3 ~= nil and tostring(v3) or "")
-			ifaceVer = asciiSafe(v4 ~= nil and tostring(v4) or "")
+			buildVer = asciiSafe((v1 ~= nil and readable(v1)) and tostring(v1) or "")
+			buildNum = asciiSafe((v2 ~= nil and readable(v2)) and tostring(v2) or "")
+			buildDate = asciiSafe((v3 ~= nil and readable(v3)) and tostring(v3) or "")
+			ifaceVer = asciiSafe((v4 ~= nil and readable(v4)) and tostring(v4) or "")
 		end
 	end
 	local addonVer = asciiSafe((type(ns.GetAddonVersion) == "function" and ns.GetAddonVersion()) or "dev")
@@ -1432,7 +1433,7 @@ end
 ---------------------------------------------------------------------------------------------------
 
 function CE.PreviewPruneLedger(days)
-	local d = max(7, floor(tonumber(days) or 30))
+	local d = max(7, floor(safeNum(days, 30) or 30))
 	local storeMod = ns.Analytics and ns.Analytics.Store
 	if not storeMod or type(storeMod.PreviewPrune) ~= "function" then
 		return { ok = false, err = "Analytics Store unavailable" }
@@ -1445,6 +1446,17 @@ function CE.PreviewPruneLedger(days)
 		res.days = d
 	end
 	return res
+end
+
+local function wipeTable(t)
+	if type(t) ~= "table" then return end
+	if type(_G.wipe) == "function" then
+		_G.wipe(t)
+		return
+	end
+	for k in pairs(t) do
+		t[k] = nil
+	end
 end
 
 function CE.RunAction(actionKey, arg)
@@ -1460,13 +1472,13 @@ function CE.RunAction(actionKey, arg)
 		return { ok = false, message = "MarketScan.PackHistoryForSave unavailable." }
 	elseif actionKey == "forget_live_ah" then
 		if app then
-			if type(app.costs) == "table" then wipe(app.costs) end
-			if type(app.ahPrices) == "table" then wipe(app.ahPrices) end
+			if type(app.costs) == "table" then wipeTable(app.costs) end
+			if type(app.ahPrices) == "table" then wipeTable(app.ahPrices) end
 		end
 		if mmDB and type(mmDB.ahLots) == "table" and ns.MarketScan and ns.MarketScan.ActiveEconomyPrices then
 			local _, activeEcon = ns.MarketScan.ActiveEconomyPrices()
 			if activeEcon and type(mmDB.ahLots[activeEcon]) == "table" then
-				wipe(mmDB.ahLots[activeEcon])
+				wipeTable(mmDB.ahLots[activeEcon])
 			end
 		end
 		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
@@ -1474,7 +1486,7 @@ function CE.RunAction(actionKey, arg)
 		return { ok = true, message = "Cleared saved Live AH prices for active economy." }
 	elseif actionKey == "clear_seller_stats" then
 		if mmDB and type(mmDB.sellerStats) == "table" then
-			wipe(mmDB.sellerStats)
+			wipeTable(mmDB.sellerStats)
 		end
 		if app and app.invalidateRecipeStats then app.invalidateRecipeStats("sellers") end
 		return { ok = true, message = "Cleared SellerStats cache." }
@@ -1496,7 +1508,7 @@ function CE.RunAction(actionKey, arg)
 		if not storeMod or type(storeMod.PruneBefore) ~= "function" then
 			return { ok = false, message = "Analytics Store unavailable." }
 		end
-		local days = max(7, floor(tonumber(arg) or 30))
+		local days = max(7, floor(safeNum(arg, 30) or 30))
 		local cutoffTs = ((_G.time and _G.time()) or 0) - days * 86400
 		local cutoffDay = storeMod.DayKey and storeMod.DayKey(cutoffTs) or "1970-01-01"
 		local res = storeMod.PruneBefore(cutoffDay)

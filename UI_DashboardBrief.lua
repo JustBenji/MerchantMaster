@@ -10,12 +10,6 @@ local floor, ceil, max, min, abs = math.floor, math.ceil, math.max, math.min, ma
 local format, tostring, tonumber, type = string.format, tostring, tonumber, type
 local tsort, tconcat = table.sort, table.concat
 
-local RANGE_OPTIONS = {
-    { key = "24h", label = "24h", days = 1 },
-    { key = "7d",  label = "7d",  days = 7 },
-    { key = "14d", label = "14d", days = 14 },
-    { key = "30d", label = "30d", days = 30 },
-}
 local RANGE_DAYS = { ["24h"] = 1, ["7d"] = 7, ["14d"] = 14, ["30d"] = 30 }
 
 local MAX_POOL_ROWS = 18
@@ -132,6 +126,24 @@ local function applyFont(fs, size, weight)
     if T and T.ApplyFont then
         T.ApplyFont(fs, size or 12, weight or "regular")
     end
+end
+
+local function liftTooltip()
+    if ns.Theme and type(ns.Theme.LiftTooltip) == "function" and _G.GameTooltip then
+        pcall(ns.Theme.LiftTooltip, _G.GameTooltip)
+    end
+end
+
+local function currencyColW(sectionKey, signed, minW, extraW, maxW)
+    local w = minW or 80
+    if ns.Theme and type(ns.Theme.GetCurrencyColumnWidth) == "function" then
+        local cw = safeNum(ns.Theme.GetCurrencyColumnWidth(sectionKey or "overview_today", signed == true), nil)
+        if cw and cw > 0 then
+            w = max(w, cw + (extraW or 0))
+        end
+    end
+    if maxW and w > maxW then w = maxW end
+    return floor(w + 0.5)
 end
 
 local function formatThousandsInt(n)
@@ -367,10 +379,20 @@ end
 -- Single-Pass Cached AH_SELL Aggregator (Strict AH_SELL Only)
 ---------------------------------------------------------------------------------------------------
 local ahCache = { sig = nil, base = nil }
+local activeBriefViews = setmetatable({}, { __mode = "k" })
 
 function Brief.InvalidateCache()
     ahCache.sig = nil
     ahCache.base = nil
+end
+
+function Brief.Invalidate()
+    Brief.InvalidateCache()
+    for v in pairs(activeBriefViews) do
+        if v and type(v.Invalidate) == "function" then
+            v:Invalidate()
+        end
+    end
 end
 
 local function matchesEcon(rowEcon, rowChar, targetEcon, Store)
@@ -1508,8 +1530,6 @@ local function makeFS(parent, size, weight, justifyH)
     fs:SetWordWrap(false)
     if fs.SetMaxLines then fs:SetMaxLines(1) end
     applyFont(fs, size or 12, weight or "regular")
-    fs._briefSize = size or 12
-    fs._briefWeight = weight or "regular"
     return fs
 end
 
@@ -1760,7 +1780,8 @@ local function createBentoPanel(parent, titleText)
     card.body = body
 
     local emptyFs = makeFS(body, 11, "regular", "CENTER")
-    emptyFs:SetPoint("CENTER", body, "CENTER", 0, 0)
+    emptyFs:SetPoint("LEFT", body, "LEFT", 12, 0)
+    emptyFs:SetPoint("RIGHT", body, "RIGHT", -12, 0)
     emptyFs:SetWordWrap(true)
     if emptyFs.SetMaxLines then emptyFs:SetMaxLines(3) end
     emptyFs:Hide()
@@ -2009,6 +2030,7 @@ function Brief.Create(parent, opts)
             _G.GameTooltip:AddDoubleLine("Best Single Sale", format("%s x%d (%s)", tostring(bs.name), bs.qty or 1, formatCopper(bs.profit, true)))
         end
         _G.GameTooltip:AddLine("Click to open Deep Analysis.", 0.65, 0.72, 0.80)
+        liftTooltip()
         _G.GameTooltip:Show()
     end)
     bestClickBtn:SetScript("OnLeave", function(self)
@@ -2104,6 +2126,7 @@ function Brief.Create(parent, opts)
         state.alertsOffset = clamp(state.alertsOffset or 0, 0, maxOff)
         local bodyW = max(180, (safeNum(alertsPanel.body:GetWidth(), 340) or 340) - (maxOff > 0 and 8 or 0))
         local rowH = 38
+        local saveW = currencyColW("overview_today", false, 92, 28, max(92, floor(bodyW * 0.44)))
 
         alertsPanel.emptyFs:SetShown(#list == 0)
         alertsPanel.badge:SetVariant(#list > 0 and "positive" or "neutral",
@@ -2118,6 +2141,7 @@ function Brief.Create(parent, opts)
                 r:ClearAllPoints()
                 r:SetPoint("TOPLEFT", alertsPanel.body, "TOPLEFT", 0, -(i - 1) * rowH)
                 r:SetSize(bodyW, rowH - 2)
+                if r.saveFs then r.saveFs:SetWidth(saveW) end
                 if item.reagentIcon and r.icon then
                     r.icon:SetTexture(item.reagentIcon)
                     r.icon:Show()
@@ -2131,7 +2155,7 @@ function Brief.Create(parent, opts)
                     formatCopper(item.curUnit, false),
                     item.dropPct or 0,
                     item.reagentQty or 1))
-                r.saveFs:SetText("-" .. formatCopper(item.craftSaved, false) .. " cost")
+                r.saveFs:SetText("-" .. formatCopper(item.craftSaved, false, nil, 1) .. " cost")
                 setTextColor(r.topFs, pal.text)
                 setTextColor(r.subFs, pal.textSecondary)
                 setTextColor(r.saveFs, pal.accentGreen)
@@ -2166,7 +2190,7 @@ function Brief.Create(parent, opts)
 
         local topFs = makeFS(row, 11, "semibold", "LEFT")
         topFs:SetPoint("TOPLEFT", row, "TOPLEFT", 32, -3)
-        topFs:SetPoint("TOPRIGHT", saveFs, "TOPLEFT", -6, -3)
+        topFs:SetPoint("TOPRIGHT", saveFs, "TOPLEFT", -6, 1)
         row.topFs = topFs
 
         local subFs = makeFS(row, 10, "regular", "LEFT")
@@ -2197,6 +2221,7 @@ function Brief.Create(parent, opts)
             _G.GameTooltip:AddLine("Left-Click: Recipe Deep Analysis", 0.65, 0.78, 0.95)
             _G.GameTooltip:AddLine("Right-Click: Reagent Deep Analysis", 0.65, 0.78, 0.95)
             _G.GameTooltip:AddLine("Shift-Click: Add Reagent to Cart", 0.45, 0.90, 0.55)
+            liftTooltip()
             _G.GameTooltip:Show()
         end)
         row:SetScript("OnLeave", function(self)
@@ -2256,6 +2281,7 @@ function Brief.Create(parent, opts)
         state.salesOffset = clamp(state.salesOffset or 0, 0, maxOff)
         local bodyW = max(180, (safeNum(salesPanel.body:GetWidth(), 320) or 320) - (maxOff > 0 and 8 or 0))
         local rowH = 28
+        local profitW = currencyColW("overview_today", true, 74, 0, max(74, floor((bodyW - 90) * 0.45)))
         local todayKey = state.summary and state.summary.todayKey or dayKeyFromSec(nowSec(state.lastNowOverride))
 
         salesPanel.emptyFs:SetShown(#list == 0)
@@ -2278,6 +2304,7 @@ function Brief.Create(parent, opts)
                 r:ClearAllPoints()
                 r:SetPoint("TOPLEFT", salesPanel.body, "TOPLEFT", 0, -(i - 1) * rowH)
                 r:SetSize(bodyW, rowH - 1)
+                if r.profitFs then r.profitFs:SetWidth(profitW) end
                 if sale.icon and r.icon then
                     r.icon:SetTexture(sale.icon)
                     r.icon:Show()
@@ -2381,6 +2408,7 @@ function Brief.Create(parent, opts)
             _G.GameTooltip:AddDoubleLine("COGS", "-" .. formatCopper(s.cogs, false))
             _G.GameTooltip:AddDoubleLine("Net Profit", formatCopper(s.profit, true))
             _G.GameTooltip:AddLine("Click to open Deep Analysis.", 0.65, 0.78, 0.95)
+            liftTooltip()
             _G.GameTooltip:Show()
         end)
         row:SetScript("OnLeave", function(self)
@@ -2417,6 +2445,9 @@ function Brief.Create(parent, opts)
     -- Panel 3: Best Items & Best Single Sale
     local bestPanel = createBentoPanel(view, "Best AH Items")
     bestPanel.emptyFs:SetText("No AH sales in this period.")
+    bestPanel.emptyFs:ClearAllPoints()
+    bestPanel.emptyFs:SetPoint("LEFT", bestPanel.body, "LEFT", 12, -24)
+    bestPanel.emptyFs:SetPoint("RIGHT", bestPanel.body, "RIGHT", -12, -24)
     bestPanel.rows = {}
     view.bestPanel = bestPanel
 
@@ -2436,10 +2467,22 @@ function Brief.Create(parent, opts)
         self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
         self.hl:Show()
         self._hlEase:Play(false)
+        local bs = state.summary and state.summary.bestSingleSale
+        if not (_G.GameTooltip and bs) then return end
+        _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        _G.GameTooltip:AddLine(format("%s x%d", tostring(bs.name or "Item"), bs.qty or 1), 1, 1, 1)
+        if bs.gross ~= nil then _G.GameTooltip:AddDoubleLine("Gross", formatCopper(bs.gross, false)) end
+        if bs.fee ~= nil then _G.GameTooltip:AddDoubleLine("AH Cut", "-" .. formatCopper(bs.fee, false)) end
+        if bs.cogs ~= nil then _G.GameTooltip:AddDoubleLine("COGS", "-" .. formatCopper(bs.cogs, false)) end
+        _G.GameTooltip:AddDoubleLine("Net Profit", formatCopper(bs.profit, true))
+        _G.GameTooltip:AddLine("Click to open Deep Analysis.", 0.65, 0.78, 0.95)
+        liftTooltip()
+        _G.GameTooltip:Show()
     end)
     bestSaleStrip:SetScript("OnLeave", function(self)
         self._hlEase:Stop()
         self.hl:Hide()
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
     end)
     bestSaleStrip.kickerFs = makeFS(bestSaleStrip, 9, "semibold", "LEFT")
     bestSaleStrip.kickerFs:SetPoint("TOPLEFT", bestSaleStrip, "TOPLEFT", 8, -5)
@@ -2449,7 +2492,7 @@ function Brief.Create(parent, opts)
     bestSaleStrip.profitFs:SetWidth(84)
     bestSaleStrip.itemFs = makeFS(bestSaleStrip, 11, "semibold", "LEFT")
     bestSaleStrip.itemFs:SetPoint("BOTTOMLEFT", bestSaleStrip, "BOTTOMLEFT", 8, 6)
-    bestSaleStrip.itemFs:SetPoint("BOTTOMRIGHT", bestSaleStrip.profitFs, "BOTTOMLEFT", -6, 6)
+    bestSaleStrip.itemFs:SetPoint("BOTTOMRIGHT", bestSaleStrip.profitFs, "BOTTOMLEFT", -6, 0)
     bestSaleStrip:SetScript("OnClick", function()
         local bs = state.summary and state.summary.bestSingleSale
         if bs and bs.itemID and bs.itemID > 0 then
@@ -2467,6 +2510,9 @@ function Brief.Create(parent, opts)
         local bodyW = max(160, safeNum(bestPanel.body:GetWidth(), 290) or 290)
         local rowH = 30
         local listTop = 48
+        local stripProfitW = currencyColW("overview_today", true, 84, 0, max(84, floor((bodyW - 60) * 0.48)))
+        local bestValW = currencyColW("overview_today", true, 94, 24, max(94, floor((bodyW - 44) * 0.50)))
+        if bestSaleStrip.profitFs then bestSaleStrip.profitFs:SetWidth(stripProfitW) end
 
         bestPanel.badge:SetVariant("neutral", tostring(state.rangeKey))
 
@@ -2496,6 +2542,7 @@ function Brief.Create(parent, opts)
                 r:ClearAllPoints()
                 r:SetPoint("TOPLEFT", bestPanel.body, "TOPLEFT", 0, -listTop - (i - 1) * rowH)
                 r:SetSize(bodyW, rowH - 2)
+                if r.valFs then r.valFs:SetWidth(bestValW) end
                 if it.icon and r.icon then
                     r.icon:SetTexture(it.icon)
                     r.icon:Show()
@@ -2544,7 +2591,7 @@ function Brief.Create(parent, opts)
 
         local nameFs = makeFS(row, 11, "regular", "LEFT")
         nameFs:SetPoint("TOPLEFT", row, "TOPLEFT", 26, -4)
-        nameFs:SetPoint("TOPRIGHT", valFs, "TOPLEFT", -6, -4)
+        nameFs:SetPoint("TOPRIGHT", valFs, "TOPLEFT", -6, 0)
         row.nameFs = nameFs
 
         local barTrack = row:CreateTexture(nil, "BORDER")
@@ -2564,10 +2611,23 @@ function Brief.Create(parent, opts)
             self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
             self.hl:Show()
             if self._hlEase then self._hlEase:Play(false) end
+            local it = self._item
+            if not (_G.GameTooltip and it) then return end
+            _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            _G.GameTooltip:AddLine(tostring(it.name or "Item"), 1, 1, 1)
+            _G.GameTooltip:AddDoubleLine("Net Profit", formatCopper(it.profit, true))
+            _G.GameTooltip:AddDoubleLine("Units Sold", tostring(it.qty or 0))
+            if it.salesCount and it.salesCount > 0 then
+                _G.GameTooltip:AddDoubleLine("AH Sales", tostring(it.salesCount))
+            end
+            _G.GameTooltip:AddLine("Click to open Deep Analysis.", 0.65, 0.78, 0.95)
+            liftTooltip()
+            _G.GameTooltip:Show()
         end)
         row:SetScript("OnLeave", function(self)
             if self._hlEase then self._hlEase:Stop() end
             self.hl:Hide()
+            if _G.GameTooltip then _G.GameTooltip:Hide() end
         end)
         row:SetScript("OnClick", function(self)
             local it = self._item
@@ -2654,9 +2714,9 @@ function Brief.Create(parent, opts)
         bestPanel.body:SetSize(max(120, col3W - 12), max(100, bottomH - 41))
 
         local bodyH = max(100, bottomH - 41)
-        state.visibleAlertRows = clamp(floor(bodyH / 38), 6, MAX_POOL_ROWS)
-        state.visibleSalesRows = clamp(floor(bodyH / 28), 6, MAX_POOL_ROWS)
-        state.visibleBestRows = clamp(floor(max(60, bodyH - 48) / 30), 6, MAX_POOL_ROWS)
+        state.visibleAlertRows = clamp(floor(bodyH / 38), 4, MAX_POOL_ROWS)
+        state.visibleSalesRows = clamp(floor(bodyH / 28), 4, MAX_POOL_ROWS)
+        state.visibleBestRows = clamp(floor(max(60, bodyH - 48) / 30), 4, MAX_POOL_ROWS)
 
         view._geometry = {
             W = W, H = H, gap = gap,
@@ -2716,9 +2776,12 @@ function Brief.Create(parent, opts)
         local accVer = (Store and Store.accountingVersion) or 0
         local gold = (_G.GetMoney and safeNum(_G.GetMoney(), 0)) or 0
         local dbRef = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or nil
-        local themeKey = ((ns.Theme and type(ns.Theme.GetKey) == "function") and tostring(ns.Theme.GetKey()))
-            or (dbRef and (tostring(dbRef.theme or "") .. ":" .. tostring(dbRef.uiSkin or "")))
-            or ""
+        local themeMode = (T and type(T.GetMode) == "function" and tostring(T.GetMode()))
+            or (dbRef and tostring(dbRef.theme or "")) or ""
+        local themeSkin = (T and type(T.GetSkin) == "function" and tostring(T.GetSkin()))
+            or (dbRef and tostring(dbRef.uiSkin or "")) or ""
+        local themeKey = themeMode .. ":" .. themeSkin
+        local currencyRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
         local renderSig = table.concat({
             tostring(econKey),
             tostring(freshness),
@@ -2734,6 +2797,7 @@ function Brief.Create(parent, opts)
             tostring(state.height),
             tostring(floor(now / 86400)),
             themeKey,
+            tostring(currencyRev),
         }, "|")
         if not force and nowOverride == nil and state.summary ~= nil and state.lastRenderSig == renderSig then
             return
@@ -2755,6 +2819,7 @@ function Brief.Create(parent, opts)
         state.effectiveWealthMode = wealthSeries.mode
         state.alerts = alerts
         state.lastPriceRev = priceRev
+        state.lastCurrencyRev = currencyRev
         state.lastRenderSig = (nowOverride == nil) and renderSig or nil
 
         -- Sync wealth toggle silently
@@ -2798,8 +2863,11 @@ function Brief.Create(parent, opts)
         local gPct = floor((latestGold / totForPct) * 100 + 0.5)
         local iPct = floor((latestItems / totForPct) * 100 + 0.5)
         local lPct = max(0, 100 - gPct - iPct)
-        kpiWealth.subFs:SetText(format("24h %s | G %d%% / Inv %d%% / AH %d%%",
-            formatCopper(wealthSeries.change24h or 0, true), gPct, iPct, lPct))
+        local kpiW = floor((state.width - 3 * ((state.height >= 900) and 12 or ((state.height >= 750) and 10 or 8))) / 4)
+        local compactKpi = (kpiW < 250)
+        kpiWealth.subFs:SetText(compactKpi
+            and format("24h %s | %d/%d/%d%%", formatCopper(wealthSeries.change24h or 0, true), gPct, iPct, lPct)
+            or format("24h %s | G %d%% / Inv %d%% / AH %d%%", formatCopper(wealthSeries.change24h or 0, true), gPct, iPct, lPct))
         kpiWealth._subColorKey = (wealthSeries.change24h or 0) > 0 and "accentGreen"
             or ((wealthSeries.change24h or 0) < 0 and "accentRed" or "textSecondary")
 
@@ -2809,7 +2877,7 @@ function Brief.Create(parent, opts)
             kpiBest.valueFs:SetText(tostring(summary.bestItem.name))
             kpiBest._valueColorKey = "text"
             local bsPart = summary.bestSingleSale
-                and (" | Top: " .. formatCopper(summary.bestSingleSale.profit, true))
+                and ((compactKpi and " (Top " or " | Top: ") .. formatCopper(summary.bestSingleSale.profit, true) .. (compactKpi and ")" or ""))
                 or ""
             kpiBest.subFs:SetText(formatCopper(summary.bestItem.profit, true) .. bsPart)
             kpiBest._subColorKey = (summary.bestItem.profit or 0) >= 0 and "accentGreen" or "accentRed"
@@ -2878,16 +2946,6 @@ function Brief.Create(parent, opts)
         end
     end
 
-    function view:SetWealthMode(mode, silent)
-        state.wealthMode = (mode == "daily" or mode == "hourly") and mode or "auto"
-        state.lastRenderSig = nil
-        if wealthToggle and wealthToggle.SetActive and (mode == "daily" or mode == "hourly") then
-            wealthToggle:SetActive(mode, silent == true)
-        elseif not silent then
-            self:Refresh(true)
-        end
-    end
-
     function view:Invalidate()
         state.lastRenderSig = nil
         Brief.InvalidateCache()
@@ -2895,8 +2953,11 @@ function Brief.Create(parent, opts)
 
     view:HookScript("OnShow", function()
         local curRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
-        if state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev then
-            Brief.InvalidateCache()
+        local curCurRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
+        if (state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev)
+            or (state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev) then
+            if state.lastPriceRev ~= curRev then Brief.InvalidateCache() end
+            state.lastRenderSig = nil
             view:Refresh(false, state.lastNowOverride)
         end
     end)
@@ -2909,6 +2970,13 @@ function Brief.Create(parent, opts)
         T.RegisterWidget(view, function() view:ApplyTheme() end)
     end
 
+    if T and type(T.OnCurrencyChanged) == "function" then
+        T.OnCurrencyChanged(function()
+            state.lastRenderSig = nil
+            if view:IsShown() then view:Refresh(false, state.lastNowOverride) end
+        end)
+    end
+
     if ns.Watchlist and type(ns.Watchlist.RegisterListener) == "function" then
         ns.Watchlist.RegisterListener(function()
             Brief.InvalidateCache()
@@ -2916,6 +2984,7 @@ function Brief.Create(parent, opts)
         end)
     end
 
+    activeBriefViews[view] = true
     view:Layout(state.width, state.height)
     view:ApplyTheme()
     return view

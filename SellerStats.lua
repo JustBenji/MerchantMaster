@@ -12,6 +12,7 @@ local pendingTokenSeq = 0
 
 local function readable(value)
     return not (issecretvalue and issecretvalue(value))
+        and not (type(value) == "table" and issecrettable and issecrettable(value))
 end
 local function number(value, signed)
     return readable(value) and type(value) == "number" and value == value and value < math.huge
@@ -256,8 +257,15 @@ local function bank(economy, create)
     if not economy or economy == "" or type(MerchantMasterDB) ~= "table" then return nil end
     if create then
         MerchantMasterDB.sellerStats = MerchantMasterDB.sellerStats or {}
-        MerchantMasterDB.sellerStats[economy] = MerchantMasterDB.sellerStats[economy] or {keys={}, coverage={}, incompleteItems={}}
-        MerchantMasterDB.sellerStats[economy].incompleteItems = MerchantMasterDB.sellerStats[economy].incompleteItems or {}
+        local s = MerchantMasterDB.sellerStats[economy]
+        if type(s) ~= "table" then
+            s = {keys={}, coverage={}, incompleteItems={}}
+            MerchantMasterDB.sellerStats[economy] = s
+        else
+            if type(s.keys) ~= "table" then s.keys = {} end
+            if type(s.coverage) ~= "table" then s.coverage = {} end
+            if type(s.incompleteItems) ~= "table" then s.incompleteItems = {} end
+        end
     end
     local saved = MerchantMasterDB.sellerStats and MerchantMasterDB.sellerStats[economy]
     if saved then
@@ -363,27 +371,29 @@ end
 function SellerStats.Observe(observation, rows, full, hasSupply)
     if not observation then return end
     observation.names, observation.observed = {}, true
-    observation.hasSupply = observation.hasSupply or hasSupply
-    local exposed = true
-    for _, row in ipairs(rows) do
-        local owners = readable(row) and type(row) == "table" and row.owners
-        local total = readable(row) and type(row) == "table" and number(row.totalNumberOfOwners)
-        local bucket, count = {}, 0
-        if readable(owners) and type(owners) == "table" then
-            for _, owner in pairs(owners) do
-                local name = identity(owner)
-                if name then
-                    if not bucket[name] then bucket[name], count = true, count + 1 end
-                    observation.names[name] = true
-                else exposed = false end
-            end
-        else exposed = false end
-        if not total or total < 1 or count ~= total then exposed = false end
-        if readable(row) and type(row) == "table" then
-            if not readable(row.containsOwnerItem) then exposed = false
-            elseif row.containsOwnerItem then
-                local player = identity("player")
-                if not player or not bucket[player] then exposed = false end
+    if readable(hasSupply) and hasSupply then observation.hasSupply = true end
+    local exposed = readable(rows) and type(rows) == "table"
+    if exposed then
+        for _, row in ipairs(rows) do
+            local owners = readable(row) and type(row) == "table" and row.owners
+            local total = readable(row) and type(row) == "table" and number(row.totalNumberOfOwners)
+            local bucket, count = {}, 0
+            if readable(owners) and type(owners) == "table" then
+                for _, owner in pairs(owners) do
+                    local name = identity(owner)
+                    if name then
+                        if not bucket[name] then bucket[name], count = true, count + 1 end
+                        observation.names[name] = true
+                    else exposed = false end
+                end
+            else exposed = false end
+            if not total or total < 1 or count ~= total then exposed = false end
+            if readable(row) and type(row) == "table" then
+                if not readable(row.containsOwnerItem) then exposed = false
+                elseif row.containsOwnerItem then
+                    local player = identity("player")
+                    if not player or not bucket[player] then exposed = false end
+                end
             end
         end
     end
@@ -412,6 +422,7 @@ local function mergeBrowseKey(coverage, signature, key)
 end
 
 local function mergeBrowseKeys(coverage, keys)
+    if not readable(keys) or type(keys) ~= "table" then return false end
     local changed = false
     local pendingByItem = nil
     for _, key in pairs(keys) do
@@ -476,7 +487,7 @@ function SellerStats.Publish(observation, reason)
         key=observation.key,
         names=count > 0 and names or nil,
         count=count,
-        at=time(),
+        at=type(time) == "function" and time() or 0,
         status=status,
         reason=(not complete) and (reason or observation.reason) or nil,
         scope="Item variant",
@@ -517,12 +528,12 @@ end
 
 function SellerStats.NoteBrowseSupply(economy, stockedKeys, scanKeys)
     local saved = bank(economy)
-    if not saved then return end
+    if not saved or not readable(stockedKeys) or type(stockedKeys) ~= "table" then return end
     local changed = false
     for signature, key in pairs(stockedKeys) do
         local pending, isNew = markBrowsePending(saved, signature)
         if pending then
-            scanKeys[signature] = key
+            if type(scanKeys) == "table" then scanKeys[signature] = key end
             if mergeBrowseKey(saved.coverage, signature, key) or isNew then changed = true end
         end
     end
@@ -602,19 +613,22 @@ function SellerStats.Get(itemID, economy)
     itemID = number(itemID)
     if not itemID or itemID == 0 then return UNAVAILABLE end
     local saved = bank(economy)
-    local records = saved and saved.items[itemID]
-    if not records then return UNAVAILABLE end
+    local records = saved and saved.items and saved.items[itemID]
+    if not records or type(saved.keys) ~= "table" then return UNAVAILABLE end
     local coverage = decodeCoverageSet(itemID, saved.coverage and saved.coverage[itemID])
     local names, count, at, found = {}, 0, nil, false
     local complete = saved.coverageComplete and coverage and next(coverage) ~= nil
         and not (saved.incompleteItems and saved.incompleteItems[itemID]) or false
-    local reason = complete and nil or "Full item-variant coverage is unavailable."
+    local reason = (not complete) and "Full item-variant coverage is unavailable." or nil
     for signature in pairs(records) do
         local record = saved.keys[signature]
         local recItemID = record and ((type(record.key) == "table" and record.key.itemID) or parseSignatureParts(signature))
         if record and recItemID == itemID and (not coverage or coverage[signature]) then
             found = true
-            at = at and math.min(at, record.at) or record.at
+            local recAt = number(record.at)
+            if recAt then
+                at = at and math.min(at, recAt) or recAt
+            end
             if record.status ~= "complete" then complete, reason = false, record.reason end
             if type(record.names) == "table" then
                 for name in pairs(record.names) do

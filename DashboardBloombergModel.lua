@@ -120,7 +120,7 @@ end
 
 function H.formatCopper(copper, signed)
     if ns.DashboardBrief and type(ns.DashboardBrief.FormatCopper) == "function" then
-        local ok, s = pcall(ns.DashboardBrief.FormatCopper, copper, signed)
+        local ok, s = pcall(ns.DashboardBrief.FormatCopper, copper, signed, "overview_goblintv")
         if ok and type(s) == "string" and s ~= "" then return s end
     end
     local v = H.safeNum(copper, 0) or 0
@@ -1498,7 +1498,7 @@ end
 function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, memo)
     local key = cand.key
     local isExplicitItem = (cand.kind == "item")
-    local spellID = isExplicitItem and nil or cand.spellID
+    local spellID = (not isExplicitItem) and cand.spellID or nil
     local itemID = cand.itemID
     local recipe = (not isExplicitItem) and spellID and H.lookupRecipeBySpell(spellID) or nil
     if not isExplicitItem and not recipe and itemID and cand.kind == "recipe" then

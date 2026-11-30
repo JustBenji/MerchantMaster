@@ -233,6 +233,16 @@ local function resolveIconTex(itemID, spellID)
 end
 
 local function getQualityRGB(q)
+	if isLightTheme() then
+		local p = getPal()
+		if (q or 1) == 1 then
+			local c = (p and p.text) or { 0.10, 0.12, 0.16 }
+			return c[1], c[2], c[3]
+		elseif q == 2 then
+			local c = (p and p.accentGreen) or { 0.10, 0.56, 0.24 }
+			return c[1], c[2], c[3]
+		end
+	end
 	if ns.GetItemQualityColor then
 		local r, g, b = ns.GetItemQualityColor(q or 1)
 		if r and g and b then return r, g, b end
@@ -641,6 +651,17 @@ local function makeLightScrollbar(parent, onStep, onSetOffset)
 		dragging = false
 		if track.SetScript then track:SetScript("OnUpdate", nil) end
 		paintThumb(false)
+	end)
+	thumb:SetScript("OnHide", function()
+		dragging = false
+		hovered = false
+		if track.SetScript then track:SetScript("OnUpdate", nil) end
+		paintThumb(false)
+	end)
+	track:SetScript("OnHide", function()
+		dragging = false
+		hovered = false
+		if track.SetScript then track:SetScript("OnUpdate", nil) end
 	end)
 	thumb:SetScript("OnClick", function()
 		if not dragging and onStep then onStep(-1) end
@@ -1232,7 +1253,13 @@ local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight)
 	local cut = gross - netTotal
 	local dur = curDur or 2
 	local dep = (cur and q > 0 and of and of.ComputeSellDeposit) and of.ComputeSellDeposit(cur, dur, q) or 0
-	local playerMoney = (type(_G.GetMoney) == "function") and tonumber(_G.GetMoney()) or nil
+	local playerMoney = nil
+	if type(_G.GetMoney) == "function" then
+		local okM, rawM = pcall(_G.GetMoney)
+		if okM and not (type(_G.issecretvalue) == "function" and _G.issecretvalue(rawM)) then
+			playerMoney = tonumber(rawM)
+		end
+	end
 	local lowMoney = (playerMoney ~= nil and dep > playerMoney)
 
 	if AHSellTab.sellDepRow and AHSellTab.sellDepRow.plate then
@@ -1304,7 +1331,6 @@ local function buildUI()
 
 	AHSellTab.frame = tabFrame
 	app.ui = app.ui or {}
-	app.ui.ahSellTab = AHSellTab
 
 	-- Top Sale Bar (3-Zone Aligned Workstation: Selected Item | Pricing & Rules & Actions | Vendor, Duration & Cost Summary)
 	local topBar = CreateFrame("Frame", nil, tabFrame)
@@ -1468,7 +1494,6 @@ local function buildUI()
 		AHSellTab.spotMetaFs = spotMetaFs
 
 		AHSellTab.dropHintBox = nil
-		AHSellTab.dropHintFs = nil
 
 		if iconDropBtn.SetScript then
 			iconDropBtn:SetScript("OnReceiveDrag", function(self)
@@ -1726,7 +1751,6 @@ local function buildUI()
 		qtyRow:SetHeight(24)
 		qtyRow:SetPoint("TOPLEFT", form, "TOPLEFT", 0, -2)
 		qtyRow:SetPoint("TOPRIGHT", form, "TOPRIGHT", 0, -2)
-		AHSellTab.sellQtyRow = qtyRow
 
 		local qtyLbl = qtyRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		qtyLbl:SetPoint("LEFT", qtyRow, "LEFT", 0, 0)
@@ -1838,10 +1862,22 @@ local function buildUI()
 		local priceSrcPill = CreateFrame("Frame", nil, priceRow)
 		priceSrcPill:SetSize(64, 20)
 		priceSrcPill:SetPoint("LEFT", pCTag, "RIGHT", 10, 0)
+		if priceSrcPill.EnableMouse then priceSrcPill:EnableMouse(true) end
 		priceSrcPill.plate = ns.Theme.NineApple(priceSrcPill, "pill",
 			{ 0.06, 0.17, 0.22, 0.90 },
 			{ 0.34, 0.83, 0.91, 0.65 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
+		priceSrcPill:SetScript("OnEnter", function(self)
+			if not (_G.GameTooltip and _G.GameTooltip.SetOwner) then return end
+			_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			_G.GameTooltip:AddLine("Price Source", 1, 0.85, 0.35)
+			_G.GameTooltip:AddLine(self._srcTip or "Active pricing source used for the current Unit Price.", 0.86, 0.86, 0.90, true)
+			if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(_G.GameTooltip) end
+			_G.GameTooltip:Show()
+		end)
+		priceSrcPill:SetScript("OnLeave", function()
+			if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+		end)
 		AHSellTab.sellPriceSrcPill = priceSrcPill
 
 		local priceSrcFs = priceSrcPill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -2067,6 +2103,11 @@ local function buildUI()
 		AHSellTab.sellDurLbl = durLbl
 
 		local durBtns = {}
+		local durTips = {
+			"Short duration (2 hours). Lowest deposit cost; ideal for fast-moving items.",
+			"Medium duration (8 hours). Balanced deposit cost and visibility.",
+			"Long duration (24 hours). Highest deposit cost; best for slow-moving gear.",
+		}
 		for dIdx = 1, 3 do
 			local db = makeFramedBtn(durRow, 82, 22, SELL_DUR_LABELS[dIdx], 9.5)
 			if dIdx == 1 then
@@ -2079,6 +2120,7 @@ local function buildUI()
 				local of = getOrderFlow()
 				if of and of.SetSellDuration then of.SetSellDuration(dIdx) end
 			end)
+			addTip(db, "Auction Duration: " .. tostring(SELL_DUR_LABELS[dIdx]), durTips[dIdx])
 			durBtns[dIdx] = db
 		end
 		AHSellTab.sellDurBtns = durBtns
@@ -2727,6 +2769,7 @@ local function buildUI()
 		local of = getOrderFlow()
 		if of and of.ClearSellQueue then of.ClearSellQueue() end
 	end)
+	addTip(qClearBtn, "Clear Sell Queue", "Remove all queued items from the Sell Queue.")
 	AHSellTab.sellQueueClearBtn = qClearBtn
 
 	local qListArea = CreateFrame("Frame", nil, queueView)
@@ -2979,6 +3022,11 @@ local function buildUI()
 	if ns.Theme and ns.Theme.RegisterWidget then
 		ns.Theme.RegisterWidget(tabFrame, function()
 			lastChromeKey = nil
+			if AHSellTab.IsShown() then AHSellTab.Render() end
+		end)
+	end
+	if ns.Theme and type(ns.Theme.OnCurrencyChanged) == "function" then
+		ns.Theme.OnCurrencyChanged(function()
 			if AHSellTab.IsShown() then AHSellTab.Render() end
 		end)
 	end
@@ -3630,7 +3678,9 @@ renderPricesList = function(of, sl, cur, isLight)
 	if rawW < 240 then rawW = 520 end
 	local areaW = math.floor(rawW + 0.5)
 	local availW = math.max(320, areaW - (hasPScroll and 9 or 0))
-	local layoutKey = (listIsComm and "C:" or "I:") .. tostring(areaW) .. ":" .. (hasPScroll and "1:" or "0:") .. tostring(visPRows)
+	local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+	local curColW = (ns.Theme and ns.Theme.GetCurrencyColumnWidth and ns.Theme.GetCurrencyColumnWidth("mm_sell", false)) or 114
+	local layoutKey = (listIsComm and "C:" or "I:") .. tostring(areaW) .. ":" .. (hasPScroll and "1:" or "0:") .. tostring(visPRows) .. ":" .. tostring(curRev)
 
 	if layoutKey ~= lastPricesLayoutKey then
 		lastPricesLayoutKey = layoutKey
@@ -3648,7 +3698,7 @@ renderPricesList = function(of, sl, cur, isLight)
 			local x5 = availW - w5 - 4
 			local w3 = 96
 			local x3 = x5 - w3 - 10
-			local w1 = math.min(136, math.max(114, x3 - 15))
+			local w1 = math.min(math.max(136, curColW), math.max(114, x3 - 15))
 
 			c1:ClearAllPoints(); c1:SetPoint("LEFT", pHdr, "LEFT", 8, 0); c1:SetWidth(w1); c1:SetText("Unit Price"); c1:Show()
 			c2:Hide()
@@ -3683,16 +3733,21 @@ renderPricesList = function(of, sl, cur, isLight)
 				pr.c5:ClearAllPoints(); pr.c5:SetPoint("LEFT", pr, "LEFT", x5, 0); pr.c5:SetWidth(w5)
 			end
 		else
-			local w5 = 62
+			local tight = (availW - 190) < (curColW * 2 + 20)
+			local gap = tight and 6 or 10
+			local w5 = tight and 52 or 62
 			local x5 = availW - w5 - 4
-			local w4 = 44
-			local x4 = x5 - w4 - 10
-			local w3 = 48
-			local x3 = x4 - w3 - 10
-			local rem = math.max(150, x3 - 16)
+			local w4 = tight and 34 or 44
+			local x4 = x5 - w4 - gap
+			local w3 = tight and 38 or 48
+			local x3 = x4 - w3 - gap
+			local rem = math.max(150, x3 - (6 + gap))
 			local w1 = math.floor(rem * 0.52)
-			local x2 = 6 + w1 + 10
-			local w2 = math.max(60, x3 - x2 - 10)
+			if w1 < curColW and (rem - curColW - gap) >= 72 then
+				w1 = curColW
+			end
+			local x2 = 6 + w1 + gap
+			local w2 = math.max(60, x3 - x2 - gap)
 
 			c1:ClearAllPoints(); c1:SetPoint("LEFT", pHdr, "LEFT", 6, 0); c1:SetWidth(w1); c1:SetText("Buyout Price"); c1:Show()
 			c2:ClearAllPoints(); c2:SetPoint("LEFT", pHdr, "LEFT", x2, 0); c2:SetWidth(w2); c2:SetText("Bid Price"); c2:Show()
@@ -3827,6 +3882,12 @@ renderQueueList = function(of, sl, items, isLight)
 
 	local remTot = 0
 	for _, it in ipairs(items) do remTot = remTot + (tonumber(it.remaining) or 0) end
+	local qPal = getPal()
+	local qTxtCol = (qPal and qPal.text) or (isLight and { 0.08, 0.10, 0.14 } or { 1, 1, 1 })
+	local qSecCol = (qPal and qPal.textSecondary) or (isLight and { 0.28, 0.32, 0.38 } or { 0.84, 0.86, 0.90 })
+	if AHSellTab.sellQueueHdrFs.SetTextColor then
+		AHSellTab.sellQueueHdrFs:SetTextColor(qTxtCol[1], qTxtCol[2], qTxtCol[3], 1)
+	end
 	AHSellTab.sellQueueHdrFs:SetText(string.format("Sell Queue: %d items (%d remaining)", #items, remTot))
 	AHSellTab.sellQueueClearBtn:SetEnabled(#items > 0)
 	AHSellTab.sellQueueClearBtn:PaintStyle(btnInactFill, goldBorder, btnInactText)
@@ -3837,8 +3898,10 @@ renderQueueList = function(of, sl, items, isLight)
 	if queueScrollOffset < 0 then queueScrollOffset = 0 end
 	local hasQScroll = AHSellTab.sellQueueScroll:Update(queueScrollOffset, visQRows, #items, isLight)
 	local qRightPad = hasQScroll and -9 or 0
+	local qCurRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+	local qPriceW = math.max(116, math.min(168, (ns.Theme and ns.Theme.GetCurrencyColumnWidth and ns.Theme.GetCurrencyColumnWidth("mm_sell", false)) or 116))
 
-	local qLayoutKey = (hasQScroll and "1:" or "0:") .. tostring(visQRows)
+	local qLayoutKey = (hasQScroll and "1:" or "0:") .. tostring(visQRows) .. ":" .. tostring(qCurRev)
 	if qLayoutKey ~= lastQueueLayoutKey then
 		lastQueueLayoutKey = qLayoutKey
 		for i = 1, SELL_QUEUE_VISIBLE_ROWS do
@@ -3846,6 +3909,9 @@ renderQueueList = function(of, sl, items, isLight)
 			qr:ClearAllPoints()
 			qr:SetPoint("TOPLEFT", qListArea, "TOPLEFT", 0, -((i - 1) * SELL_QUEUE_ROW_H))
 			qr:SetPoint("TOPRIGHT", qListArea, "TOPRIGHT", qRightPad, -((i - 1) * SELL_QUEUE_ROW_H))
+			if qr.priceFs and qr.priceFs.SetWidth then
+				qr.priceFs:SetWidth(qPriceW)
+			end
 		end
 	end
 
@@ -3854,6 +3920,7 @@ renderQueueList = function(of, sl, items, isLight)
 	else
 		AHSellTab.sellQueueEmptyFs:Hide()
 	end
+	local qStripeC = isLight and 0 or 1
 	for i = 1, SELL_QUEUE_VISIBLE_ROWS do
 		local qr = AHSellTab.sellQueueRows[i]
 		local realIdx = queueScrollOffset + i
@@ -3864,7 +3931,7 @@ renderQueueList = function(of, sl, items, isLight)
 			if isSel then
 				qr.bg:SetColorTexture(isLight and 0.00 or 0.08, isLight and 0.45 or 0.28, isLight and 0.22 or 0.18, isLight and 0.14 or 0.65)
 			elseif (i % 2) == 0 then
-				qr.bg:SetColorTexture(1, 1, 1, 0.03)
+				qr.bg:SetColorTexture(qStripeC, qStripeC, qStripeC, isLight and 0.04 or 0.03)
 			else
 				qr.bg:SetColorTexture(0, 0, 0, 0)
 			end
@@ -3872,6 +3939,7 @@ renderQueueList = function(of, sl, items, isLight)
 			local r, g, b = getQualityRGB(it.quality)
 			local hex = string.format("|cff%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
 			qr.nameFs:SetText(hex .. tostring(it.name or "Item") .. "|r")
+			if qr.qtyFs.SetTextColor then qr.qtyFs:SetTextColor(qSecCol[1], qSecCol[2], qSecCol[3], 1) end
 			qr.qtyFs:SetText(string.format("%d/%d", tonumber(it.soldQty) or 0, tonumber(it.totalQty) or 0))
 			local up = (of and of.ComputeSellUnitPrice) and of.ComputeSellUnitPrice(it) or 0
 			qr.priceFs:SetText(up > 0 and formatSellCoinMoney(up) or (palHex("hexMuted", "98989d") .. "-|r"))
@@ -3915,6 +3983,12 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	elseif t24 and t24.trendPct ~= nil then
 		local arrow = (t24.trendPct > 0 and "+") or ""
 		trendStr = string.format("24h Trend: %s%.1f%%", arrow, t24.trendPct)
+	end
+	local hPal = getPal()
+	local hTxtCol = (hPal and hPal.text) or (isLight and { 0.08, 0.10, 0.14 } or { 1, 1, 1 })
+	local hSecCol = (hPal and hPal.textSecondary) or (isLight and { 0.28, 0.32, 0.38 } or { 0.84, 0.86, 0.90 })
+	if AHSellTab.sellHistorySummaryFs.SetTextColor then
+		AHSellTab.sellHistorySummaryFs:SetTextColor(hTxtCol[1], hTxtCol[2], hTxtCol[3], 1)
 	end
 	AHSellTab.sellHistorySummaryFs:SetText(string.format("%s  |  Current: %s  |  %s", nameTxt, curTxt, trendStr))
 
@@ -3986,15 +4060,35 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	if historyScrollOffset < 0 then historyScrollOffset = 0 end
 	local hasHScroll = AHSellTab.sellHistoryScroll:Update(historyScrollOffset, visHRows, #rows, isLight)
 	local hRightPad = hasHScroll and -9 or 0
+	local hRawW = (hListArea.GetWidth and hListArea:GetWidth()) or 0
+	if hRawW < 240 then hRawW = 496 end
+	local hAreaW = math.floor(hRawW + 0.5)
+	local hAvailW = math.max(320, hAreaW - (hasHScroll and 9 or 0))
+	local hCurRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+	local hCurW = math.max(114, math.min(164, (ns.Theme and ns.Theme.GetCurrencyColumnWidth and ns.Theme.GetCurrencyColumnWidth("mm_sell", false)) or 120))
 
-	local hLayoutKey = (hasHScroll and "1:" or "0:") .. tostring(visHRows)
+	local hLayoutKey = tostring(hAreaW) .. ":" .. (hasHScroll and "1:" or "0:") .. tostring(visHRows) .. ":" .. tostring(hCurRev)
 	if hLayoutKey ~= lastHistoryLayoutKey then
 		lastHistoryLayoutKey = hLayoutKey
+		local hw5 = math.max(52, math.min(72, math.floor(hAvailW * 0.14)))
+		local hw4 = math.max(66, math.min(96, math.floor(hAvailW * 0.18)))
+		local hw3 = math.max(54, math.min(76, math.floor(hAvailW * 0.15)))
+		local hw1 = math.max(58, math.min(76, math.floor(hAvailW * 0.14)))
+		local hx5 = hAvailW - hw5 - 4
+		local hx4 = hx5 - hw4 - 8
+		local hx3 = hx4 - hw3 - 8
+		local hx2 = 4 + hw1 + 6
+		local hw2 = math.max(96, math.min(hCurW + 16, hx3 - hx2 - 8))
 		for i = 1, SELL_HISTORY_VISIBLE_ROWS do
 			local hr = AHSellTab.sellHistoryRows[i]
 			hr:ClearAllPoints()
 			hr:SetPoint("TOPLEFT", hListArea, "TOPLEFT", 0, -((i - 1) * SELL_HISTORY_ROW_H))
 			hr:SetPoint("TOPRIGHT", hListArea, "TOPRIGHT", hRightPad, -((i - 1) * SELL_HISTORY_ROW_H))
+			hr.c1:ClearAllPoints(); hr.c1:SetPoint("LEFT", hr, "LEFT", 4, 0); hr.c1:SetWidth(hw1)
+			hr.c2:ClearAllPoints(); hr.c2:SetPoint("LEFT", hr, "LEFT", hx2, 0); hr.c2:SetWidth(hw2)
+			hr.c3:ClearAllPoints(); hr.c3:SetPoint("LEFT", hr, "LEFT", hx3, 0); hr.c3:SetWidth(hw3)
+			hr.c4:ClearAllPoints(); hr.c4:SetPoint("LEFT", hr, "LEFT", hx4, 0); hr.c4:SetWidth(hw4)
+			hr.c5:ClearAllPoints(); hr.c5:SetPoint("LEFT", hr, "LEFT", hx5, 0); hr.c5:SetWidth(hw5)
 		end
 	end
 
@@ -4004,11 +4098,15 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	else
 		AHSellTab.sellHistoryEmptyFs:Hide()
 	end
+	local hStripeC = isLight and 0 or 1
 	for i = 1, SELL_HISTORY_VISIBLE_ROWS do
 		local hr = AHSellTab.sellHistoryRows[i]
 		local rec = (i <= visHRows) and rows[historyScrollOffset + i] or nil
 		if rec then
-			hr.bg:SetColorTexture(1, 1, 1, (i % 2 == 0) and 0.03 or 0.0)
+			hr.bg:SetColorTexture(hStripeC, hStripeC, hStripeC, (i % 2 == 0) and (isLight and 0.04 or 0.03) or 0.0)
+			if hr.c1.SetTextColor then hr.c1:SetTextColor(hTxtCol[1], hTxtCol[2], hTxtCol[3], 1) end
+			if hr.c3.SetTextColor then hr.c3:SetTextColor(hSecCol[1], hSecCol[2], hSecCol[3], 1) end
+			if hr.c4.SetTextColor then hr.c4:SetTextColor(hSecCol[1], hSecCol[2], hSecCol[3], 1) end
 			hr.c1:SetText(tostring(rec.when or ""))
 			hr.c2:SetText(rec.price > 0 and formatSellCoinMoney(rec.price) or "-")
 			hr.c3:SetText(string.format("Qty: %d", tonumber(rec.qty) or 0))
@@ -4359,30 +4457,69 @@ function AHSellTab.Render()
 	end
 	local mktDbTag
 	if refKind == "live" then
-		mktDbTag = { txt = palHex("hexInfo", "56d4e8") .. "Live AH|r", fill = { 0.06, 0.18, 0.24, 0.90 }, stroke = { 0.34, 0.83, 0.91, 0.72 } }
+		mktDbTag = {
+			txt = palHex("hexInfo", "56d4e8") .. "Live AH|r",
+			tip = "Suggested from recent live Auction House scan data.",
+			fill = isLight and { 0.88, 0.95, 0.99, 0.96 } or { 0.06, 0.18, 0.24, 0.90 },
+			stroke = isLight and { 0.14, 0.50, 0.72, 0.75 } or { 0.34, 0.83, 0.91, 0.72 },
+		}
 	elseif refKind == "tsm" then
-		mktDbTag = { txt = palHex("hexGold", "f7d57c") .. "TSM|r", fill = { 0.22, 0.17, 0.06, 0.88 }, stroke = { 0.83, 0.64, 0.24, 0.68 } }
+		mktDbTag = {
+			txt = palHex("hexGold", "f7d57c") .. "TSM|r",
+			tip = "Suggested from TSM market price history.",
+			fill = isLight and { 0.98, 0.94, 0.84, 0.96 } or { 0.22, 0.17, 0.06, 0.88 },
+			stroke = isLight and { 0.72, 0.52, 0.12, 0.75 } or { 0.83, 0.64, 0.24, 0.68 },
+		}
 	else
-		mktDbTag = { txt = palHex("hexMuted", "b8c0c8") .. "Snap|r", fill = { 0.10, 0.14, 0.16, 0.85 }, stroke = { 0.55, 0.62, 0.68, 0.55 } }
+		mktDbTag = {
+			txt = palHex("hexMuted", "b8c0c8") .. "Snap|r",
+			tip = "Suggested from cached market snapshot data.",
+			fill = isLight and { 0.92, 0.93, 0.95, 0.96 } or { 0.10, 0.14, 0.16, 0.85 },
+			stroke = isLight and { 0.55, 0.60, 0.66, 0.65 } or { 0.55, 0.62, 0.68, 0.55 },
+		}
 	end
 	local srcTagMap = {
-		custom = { txt = palHex("hexGold", "f7d57c") .. "Custom|r", fill = { 0.24, 0.18, 0.05, 0.90 }, stroke = { 0.88, 0.70, 0.26, 0.75 } },
-		live_own = { txt = palHex("hexPositive", "30d158") .. "Own Top|r", fill = { 0.05, 0.22, 0.12, 0.90 }, stroke = { 0.24, 0.90, 0.50, 0.72 } },
-		live_ah = { txt = palHex("hexInfo", "56d4e8") .. "Live AH|r", fill = { 0.06, 0.18, 0.24, 0.90 }, stroke = { 0.34, 0.83, 0.91, 0.72 } },
+		custom = {
+			txt = palHex("hexGold", "f7d57c") .. "Custom|r",
+			tip = "Manual price entered by you (overrides undercut rules until changed).",
+			fill = isLight and { 0.98, 0.94, 0.84, 0.96 } or { 0.24, 0.18, 0.05, 0.90 },
+			stroke = isLight and { 0.72, 0.52, 0.12, 0.78 } or { 0.88, 0.70, 0.26, 0.75 },
+		},
+		live_own = {
+			txt = palHex("hexPositive", "30d158") .. "Own Top|r",
+			tip = "You already hold the lowest live Auction House listing; matching your price.",
+			fill = isLight and { 0.88, 0.96, 0.90, 0.96 } or { 0.05, 0.22, 0.12, 0.90 },
+			stroke = isLight and { 0.14, 0.60, 0.28, 0.75 } or { 0.24, 0.90, 0.50, 0.72 },
+		},
+		live_ah = {
+			txt = palHex("hexInfo", "56d4e8") .. "Live AH|r",
+			tip = "Calculated from the current lowest live Auction House listing and your undercut rule.",
+			fill = isLight and { 0.88, 0.95, 0.99, 0.96 } or { 0.06, 0.18, 0.24, 0.90 },
+			stroke = isLight and { 0.14, 0.50, 0.72, 0.75 } or { 0.34, 0.83, 0.91, 0.72 },
+		},
 		market_db = mktDbTag,
-		vendor_fallback = { txt = palHex("hexMuted", "b8c0c8") .. "Est|r", fill = { 0.10, 0.14, 0.16, 0.85 }, stroke = { 0.55, 0.62, 0.68, 0.55 } },
+		vendor_fallback = {
+			txt = palHex("hexMuted", "b8c0c8") .. "Est|r",
+			tip = "Estimated fallback price (no live AH listings or market history found).",
+			fill = isLight and { 0.92, 0.93, 0.95, 0.96 } or { 0.10, 0.14, 0.16, 0.85 },
+			stroke = isLight and { 0.55, 0.60, 0.66, 0.65 } or { 0.55, 0.62, 0.68, 0.55 },
+		},
 	}
 	local srcInfo = srcTagMap[priceSrc or "none"]
 	if srcInfo then
 		AHSellTab.sellPriceSrcFs:SetText(srcInfo.txt)
 		if AHSellTab.sellPriceSrcPill then
+			AHSellTab.sellPriceSrcPill._srcTip = srcInfo.tip
 			AHSellTab.sellPriceSrcPill.plate:SetFill(srcInfo.fill[1], srcInfo.fill[2], srcInfo.fill[3], srcInfo.fill[4])
 			AHSellTab.sellPriceSrcPill.plate:SetStroke(srcInfo.stroke[1], srcInfo.stroke[2], srcInfo.stroke[3], srcInfo.stroke[4])
 			AHSellTab.sellPriceSrcPill:Show()
 		end
 	else
 		AHSellTab.sellPriceSrcFs:SetText("")
-		if AHSellTab.sellPriceSrcPill then AHSellTab.sellPriceSrcPill:Hide() end
+		if AHSellTab.sellPriceSrcPill then
+			AHSellTab.sellPriceSrcPill._srcTip = nil
+			AHSellTab.sellPriceSrcPill:Hide()
+		end
 	end
 
 	if AHSellTab.sellUnitRow then

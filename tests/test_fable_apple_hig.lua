@@ -1594,6 +1594,37 @@ do
 	MerchantMasterDB.craftableAllChars = prevAllChars
 	if app.invalidateCraftableScope then app.invalidateCraftableScope() end
 	app.refresh()
+
+	-- Cycle 1 Theme regression checks: Lua ternary fixes, global legacy sync, currency column width & dropdown clamp
+	Theme.ResetAllCurrencyConfig()
+	local gState = Theme.GetCurrencySectionState("global")
+	check(gState.inheritedFrom == nil, "Non-inherited global currency section has inheritedFrom == nil")
+	Theme.SetCurrencySectionConfig("global", { formatMode = "full_fixed" })
+	check(Theme.GetPriceDisplayMode() == "full_fixed", "Global full_fixed syncs legacy priceDisplayMode")
+	Theme.SetCurrencySectionConfig("global", { formatMode = "zero_padded" })
+	check(Theme.GetPriceDisplayMode() == "compact", "Global zero_padded resets stale legacy priceDisplayMode to compact")
+	Theme.SetCurrencySectionConfig("table_recipes", { unitStyle = "icons", formatMode = "full_fixed" })
+	check(Theme.GetCurrencyColumnWidth("table_recipes", false) >= 110,
+		"GetCurrencyColumnWidth allocates >= 110px for icons + full_fixed (5-digit gold safety)")
+	Theme.ResetAllCurrencyConfig()
+
+	local pBar = Theme.CreateProgressBar(app.panel, 6, { width = 120 })
+	pBar:SetColor({ 1, 0, 0, 1 })
+	check(type(pBar._color) == "table", "ProgressBar SetColor stores custom color")
+	pBar:SetColor(false)
+	check(pBar._color == nil, "ProgressBar SetColor(false) clears _color to nil")
+
+	local okEmptyDD = pcall(Theme.OpenDropDown, app.panel, {}, nil, function() end, 140)
+	check(okEmptyDD == true, "OpenDropDown handles empty options list cleanly")
+
+	local prevSkin = Theme.GetSkin()
+	Theme.SetSkin("standard", true)
+	local kpiTest = Theme.CreateKpiCard(app.panel, { width = 200, height = 88, title = "Net", value = "10g", uppercase = true, tag = "UP" })
+	check(kpiTest.titleFs:GetText() == "NET" and kpiTest._tagText == "UP", "CreateKpiCard respects opts.uppercase=true and initial tag")
+	kpiTest:SetData({ title = "MixedCase", uppercase = false, tag = false })
+	check(kpiTest.titleFs:GetText() == "MixedCase" and kpiTest._tagText == nil,
+		"CreateKpiCard SetData honors uppercase=false and tag=false without Lua ternary fallback")
+	Theme.SetSkin(prevSkin, true)
 end
 
 print(string.format("Fable Apple HIG suite: %d assertions, 0 failures", count))

@@ -27,7 +27,7 @@ end
 local function number(value)
     if secret(value) then return nil end
     local n = tonumber(value)
-    return n and n == n and n or nil
+    return (n and n == n and n ~= math.huge and n ~= -math.huge) and n or nil
 end
 
 local function field(tbl, name)
@@ -164,6 +164,7 @@ function TooltipPrefs.Get(key)
             TooltipPrefs.EnsureNewInstallDefaults(db)
         end
         raw = db[key]
+        if secret(raw) then raw = nil end
     end
     if key == "ttPriceFormat" then
         if raw == "icons" then return "icons" end
@@ -298,7 +299,7 @@ function TooltipPrefs.IsModifierSatisfied()
 end
 
 function TooltipPrefs.FormatMoney(copper, dimmed, signed)
-    if type(copper) ~= "number" or copper ~= copper then
+    if secret(copper) or type(copper) ~= "number" or copper ~= copper or copper == math.huge or copper == -math.huge then
         return dimmed and (DIM_HEX .. "-|r") or "|cff9ea8b8-|r"
     end
     local fmt = TooltipPrefs.Get("ttPriceFormat")
@@ -644,6 +645,7 @@ local function signature()
         tostring(ns.Model),
         tostring(ns.Model and ns.Model.generation),
         tostring((host.GetPriceDataRevision and host.GetPriceDataRevision()) or host.priceCacheEpoch or 0),
+        tostring((host.Theme and host.Theme.GetCurrencyRevision and host.Theme.GetCurrencyRevision()) or 0),
         tostring(host.GetBackgroundPriceMode and host.GetBackgroundPriceMode() or ""),
         tostring(inv),
         tostring(store.accountingVersion or store.version or 0),
@@ -666,7 +668,7 @@ local function signature()
         tostring(TooltipPrefs.Get("ttInvByChar")),
         tostring(TooltipPrefs.Get("ttInvHideZero")),
         tostring(TooltipPrefs.Get("ttInvCompact")),
-        tostring(math.floor((_G.time and _G.time() or 0) / 86400)),
+        tostring(math.floor((number(_G.time and _G.time()) or 0) / 86400)),
     }, "|")
 end
 
@@ -855,7 +857,7 @@ local function prepare(id, qty, shift)
             local invCompact = TooltipPrefs.Get("ttInvCompact") ~= false
             local charLines = {}
             local hasCharDetails = false
-            local now = _G.time and _G.time() or 0
+            local now = number(_G.time and _G.time()) or 0
             for _, entry in ipairs(byChar) do
                 if type(entry) == "table" and not secret(entry) and not secretTable(entry) then
                     local shortName, fullName = field(entry, "shortName"), field(entry, "char")

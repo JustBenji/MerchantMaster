@@ -10,9 +10,9 @@ ns.ITEM_NAMES_BY_ID = {}
 ns.ALL_CATALOG_IDS = {}
 
 function ns.RegisterItem(id, name)
-	if not id or id <= 0 then return end
+	if (issecretvalue and issecretvalue(id)) or type(id) ~= "number" or id ~= id or id <= 0 or id >= math.huge then return end
 	ns.ALL_CATALOG_IDS[id] = true
-	if name and name ~= "" then
+	if not (issecretvalue and issecretvalue(name)) and type(name) == "string" and name ~= "" then
 		if not ns.ITEM_NAMES_BY_ID[id] then ns.ITEM_NAMES_BY_ID[id] = name end
 		if not ns.ITEM_IDS_BY_NAME[name] then ns.ITEM_IDS_BY_NAME[name] = id end
 	end
@@ -177,7 +177,7 @@ ns.GATHER_ITEMS = {
 	{ itemID = 3356,  name = "Kingsblood",          prof = "herbalism", skill = 125, yellow = 150, gray = 225, note = "Hillsbrad, Stranglethorn, Wetlands" },
 	{ itemID = 3357,  name = "Liferoot",            prof = "herbalism", skill = 150, yellow = 175, gray = 250, note = "River & lake banks" },
 	{ itemID = 3818,  name = "Fadeleaf",            prof = "herbalism", skill = 160, yellow = 185, gray = 260, note = "Swamp of Sorrows, Arathi" },
-	{ itemID = 3821,  name = "Goldthorn",           prof = "herbalism", skill = 170, yellow = 195, gray = 270, note = "Arathi, Ferelas, Hinterlands" },
+	{ itemID = 3821,  name = "Goldthorn",           prof = "herbalism", skill = 170, yellow = 195, gray = 270, note = "Arathi, Feralas, Hinterlands" },
 	{ itemID = 3358,  name = "Khadgar's Whisker",   prof = "herbalism", skill = 185, yellow = 210, gray = 285, note = "Stranglethorn, Hinterlands" },
 	{ itemID = 3819,  name = "Wintersbite",         prof = "herbalism", skill = 195, yellow = 220, gray = 295, note = "Alterac Mountains" },
 	{ itemID = 4625,  name = "Firebloom",           prof = "herbalism", skill = 205, yellow = 230, gray = 305, note = "Tanaris, Searing Gorge, Badlands" },

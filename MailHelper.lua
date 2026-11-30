@@ -156,9 +156,6 @@ do
         if ns._mmHostAnim and type(ns._mmHostAnim.Animate) == "function" then
             return ns._mmHostAnim.Animate(key, durationSec, fromVal, toVal, setter, onDone)
         end
-        if type(setter) ~= "function" then return false end
-        local f0 = tonumber(fromVal) or 0
-        local target = tonumber(toVal) or 0
         local dur = tonumber(durationSec) or 0.09
         if dur <= 0 or math.abs(target - f0) < 0.001 or type(_G.CreateFrame) ~= "function" then
             mailCancelAnim(key)
@@ -274,19 +271,6 @@ do
         end)
         return btn
     end
-
-    MH._anim = {
-        IsRunning = function()
-            if ns._mmHostAnim and ns._mmHostAnim.IsRunning then
-                return ns._mmHostAnim.IsRunning() or localRunning
-            end
-            return localRunning
-        end,
-        Step = function(dt)
-            if ns._mmHostAnim and ns._mmHostAnim.Step then ns._mmHostAnim.Step(dt) end
-            stepLocalTweens(dt)
-        end,
-    }
 end
 
 local function matchSubjectPrefix(subject, globalTmpl, fallbackSubstr)
@@ -307,6 +291,13 @@ end
 
 local function formatCopperSimple(copper)
     local n = math.max(0, math.floor((tonumber(copper) or 0) + 0.5))
+    local theme = ns.Theme
+    if theme and type(theme.FormatCurrency) == "function" then
+        local ok, formatted = pcall(theme.FormatCurrency, n, { section = "global" })
+        if ok and not hasSecret(formatted) and type(formatted) == "string" and formatted ~= "" then
+            return formatted
+        end
+    end
     local g = math.floor(n / 10000)
     local s = math.floor((n % 10000) / 100)
     local c = n % 100
@@ -383,6 +374,24 @@ local QUALITY_COLORS = {
     [5] = { 1.00, 0.50, 0.00 },
 }
 
+local QUALITY_COLORS_LIGHT = {
+    [0] = { 0.38, 0.38, 0.40 },
+    [2] = { 0.06, 0.50, 0.12 },
+    [3] = { 0.00, 0.36, 0.76 },
+    [4] = { 0.50, 0.14, 0.76 },
+    [5] = { 0.78, 0.36, 0.00 },
+}
+
+local function qualityRGB(q, pal)
+    if pal and pal.mode == "light" then
+        if q == 1 then
+            return pal.text or { 0.10, 0.12, 0.16 }
+        end
+        return QUALITY_COLORS_LIGHT[q] or pal.text or { 0.10, 0.12, 0.16 }
+    end
+    return QUALITY_COLORS[q] or (pal and pal.text) or { 1, 1, 1 }
+end
+
 local function maxAttachmentsReceive()
     local n = tonumber(_G.ATTACHMENTS_MAX_RECEIVE)
     if not (n and n > 0) then
@@ -392,14 +401,20 @@ local function maxAttachmentsReceive()
 end
 
 local function readInboxAttachment(mailIdx, attachIdx)
-    if type(_G.GetInboxItem) ~= "function" then return nil end
+    if type(_G.GetInboxItem) ~= "function" then return nil, false end
     local ok, aName, a2, a3, a4, a5, a6 = pcall(_G.GetInboxItem, mailIdx, attachIdx)
-    if not ok or hasSecret(aName, a2, a3, a4, a5, a6) or type(aName) ~= "string" or aName == "" then
-        return nil
+    if not ok then
+        return nil, false
+    end
+    if hasSecret(aName, a2, a3, a4, a5, a6) then
+        return nil, true
+    end
+    if type(aName) ~= "string" or aName == "" then
+        return nil, false
     end
     local retrieving = (type(_G.RETRIEVING_DATA) == "string" and _G.RETRIEVING_DATA ~= "") and _G.RETRIEVING_DATA or nil
     if (retrieving and aName == retrieving) or aName == "Retrieving data" or aName == "Retrieving data..." then
-        return nil
+        return nil, true
     end
     local link, linkID = nil, nil
     if type(_G.GetInboxItemLink) == "function" then
@@ -561,9 +576,11 @@ function MH.ClassifySlot(index)
     end
     -- Fail-CLOSED COD and unloaded header guard.
     local retrieving = (type(_G.RETRIEVING_DATA) == "string" and _G.RETRIEVING_DATA ~= "") and _G.RETRIEVING_DATA or "Retrieving data..."
+    local hasAttRaw = (not hasSecret(hasItem)) and ((hasItem == true) or ((tonumber(hasItem) or 0) > 0))
+    local blankUnloaded = (subject == "" and (hasAttRaw or (sender == nil or sender == "") or daysLeft == nil))
     if hasSecret(packageIcon, stationeryIcon, sender, subject, money, codAmount, daysLeft, hasItem, wasRead, wasReturned, textCreated, canReply, isGM, invoiceType)
         or subject == nil
-        or subject == ""
+        or blankUnloaded
         or codAmount == nil then
         return "skip_unloaded", { index = index, reason = "unloaded" }
     end
@@ -604,10 +621,14 @@ function MH.ClassifySlot(index)
 
     if isRetrieving then
         if cod == 0 and moneyAmt == 0 and itemCount > 0 then
-            local found, firstAtt = 0, nil
+            local found, firstAtt, anyPending = 0, nil, false
             local maxAtt = maxAttachmentsReceive()
             for a = 1, maxAtt do
-                local att = readInboxAttachment(index, a)
+                local att, isPending = readInboxAttachment(index, a)
+                if isPending then
+                    anyPending = true
+                    break
+                end
                 if att then
                     found = found + 1
                     if not firstAtt then
@@ -615,7 +636,7 @@ function MH.ClassifySlot(index)
                     end
                 end
             end
-            if found > 0 and (not itemCountExact or found >= itemCountExact) then
+            if (not anyPending) and found > 0 and (not itemCountExact or found >= itemCountExact) then
                 info.subjectPending = true
                 info.subject = (firstAtt and firstAtt.name) or subject
                 return "items", info
@@ -836,8 +857,29 @@ local function reconcileLastAttTake(numItems)
         state.fetchedUnits = math.max(0, (state.fetchedUnits or 0) - (prev.count or 0))
     else
         state.slotRetries[prev.instKey] = nil
-        if prev.mode == "open_mail" and numItems < (prev.numItems or 0) then
+        local removedDelta = (prev.numItems or 0) - numItems
+        if prev.mode == "open_mail" and removedDelta > 0 then
             state.openMailFinished = true
+        elseif prev.mode == "item_type" and removedDelta > 0 then
+            local function shiftItemTypeMap(tbl)
+                local updated = {}
+                for k, v in pairs(tbl) do
+                    local mIdx, rest = k:match("^it:(%d+):(.*)$")
+                    local j = tonumber(mIdx)
+                    if j and rest then
+                        if j > prev.mailIdx then
+                            updated["it:" .. tostring(math.max(1, j - removedDelta)) .. ":" .. rest] = v
+                        elseif j < prev.mailIdx then
+                            updated[k] = v
+                        end
+                    else
+                        updated[k] = v
+                    end
+                end
+                return updated
+            end
+            state.slotRetries = shiftItemTypeMap(state.slotRetries)
+            state.seenBlocked = shiftItemTypeMap(state.seenBlocked)
         end
     end
 end
@@ -1161,6 +1203,8 @@ function MH.StartOpenMailLoot(mailID)
     state.mode = "open_mail"
     state.targetMailID = mid
     state.targetMailSig = hdrInfo and (tostring(hdrInfo.sender or "") .. "|" .. tostring(hdrInfo.subject or "")) or nil
+    state.targetMailSender = hdrInfo and tostring(hdrInfo.sender or "") or nil
+    state.targetMailSubjectPending = (hdrInfo and hdrInfo.subjectPending == true) or false
     state.openMailFinished = false
     state.targetItemID = nil
     state.targetItemName = nil
@@ -1405,14 +1449,23 @@ function MH.Step()
         if state.targetMailSig and info then
             local curSig = tostring(info.sender or "") .. "|" .. tostring(info.subject or "")
             if curSig ~= state.targetMailSig then
-                MH.Stop("done")
-                return false, "done"
+                if state.targetMailSubjectPending and info.subjectPending ~= true
+                    and tostring(info.sender or "") == tostring(state.targetMailSender or "") then
+                    state.targetMailSig = curSig
+                    state.targetMailSubjectPending = false
+                else
+                    MH.Stop("done")
+                    return false, "done"
+                end
             end
         end
         local maxAtt = maxAttachmentsReceive()
+        local sawPending = false
         for attIdx = maxAtt, 1, -1 do
-            local att = readInboxAttachment(mid, attIdx)
-            if att then
+            local att, isPending = readInboxAttachment(mid, attIdx)
+            if isPending then
+                sawPending = true
+            elseif att then
                 local instKey = string.format("om:%d:%d:%s:%d", mid, attIdx, tostring(att.itemID or att.name), att.count)
                 local retries = state.slotRetries[instKey] or 0
                 if retries >= MH.MAX_SLOT_RETRIES then
@@ -1452,6 +1505,13 @@ function MH.Step()
                     armStepWatchdog(stepSerial)
                     return true, "open_mail_item", mid, attIdx
                 end
+            end
+        end
+        if sawPending then
+            local pKey = "om_pending:" .. tostring(mid)
+            if not state.seenBlocked[pKey] then
+                state.seenBlocked[pKey] = true
+                state.skippedBlocked = state.skippedBlocked + 1
             end
         end
         MH.Stop("done")
@@ -1539,8 +1599,10 @@ function MH.Step()
         local prev = state.lastSlot
         state.lastSlot = nil
         local unchanged = false
+        local curInfo = nil
         if numItems == prev.numItems and prev.index >= 1 and prev.index <= numItems then
-            local _, curInfo = MH.ClassifySlot(prev.index)
+            local _, ci = MH.ClassifySlot(prev.index)
+            curInfo = ci
             if curInfo and slotSignature(curInfo) == prev.sig
                 and (curInfo.money or 0) == (prev.money or 0)
                 and (curInfo.itemCount or 0) == (prev.itemCount or 0) then
@@ -1557,6 +1619,11 @@ function MH.Step()
             state.lootedCopper = math.max(0, state.lootedCopper - (prev.copper or 0))
         else
             state.slotRetries[prev.instKey] = nil
+            if prev.action == "item" and (prev.copper or 0) > 0 and curInfo
+                and slotSignature(curInfo) == prev.sig and (curInfo.money or 0) > 0 then
+                local stillOnMail = math.min(prev.copper, curInfo.money)
+                state.lootedCopper = math.max(0, state.lootedCopper - stillOnMail)
+            end
             local removedDelta = (prev.numItems or 0) - numItems
             if removedDelta > 0 then
                 -- Shift tracked retry/blocked indices above the removed slot so shifted blocked mails are not retried or double-counted.
@@ -2001,9 +2068,7 @@ end
 MH.UNSAVED_CONFIRM_POPUP = "MERCHANTMASTER_CONFIRM_UNSAVED_MAIL"
 MH.PRESET_PAGE_SIZE = 8
 MH.INBOX_RECIPIENT_CAP = 6
-MH.INBOX_MAX_TOTAL_HEIGHT = 340
 MH.DOCK_PANEL_WIDTH = 280
-MH.HELPER_PANEL_HEIGHT = 124
 MH.STATUS_PILL_MAX_WIDTH = 260
 MH.DOCK_GAP_X = 6
 MH.DOCK_GAP_Y = 6
@@ -2780,7 +2845,6 @@ local function createPresetsPanel(mf)
         if hov.SetAllPoints then hov:SetAllPoints(b) else hov:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0) end
         hov:SetColorTexture(1, 1, 1, 0.08)
         hov:Hide()
-        b._hovTex = hov
 
         local iconTex = b:CreateTexture(nil, "ARTWORK", nil, 1)
         iconTex:SetSize(18, 18)
@@ -3080,7 +3144,6 @@ local function createItemPickerPanel(mf)
             MH.SetItemCategory(cat.key)
         end, { fontSize = 10, radius = 6 })
         cb:SetPoint("TOPLEFT", panel, "TOPLEFT", cx, -54)
-        cb._catKey = cat.key
         panel.catButtons[cat.key] = cb
         cx = cx + cw + 4
     end
@@ -3311,6 +3374,13 @@ local function createItemPickerPanel(mf)
     if theme and type(theme.RegisterWidget) == "function" then
         theme.RegisterWidget(panel, paintPicker)
     end
+    if theme and type(theme.OnCurrencyChanged) == "function" then
+        theme.OnCurrencyChanged(function()
+            if state.mailOpen and MH.itemPickerPanel and MH.itemPickerPanel.IsShown and MH.itemPickerPanel:IsShown() then
+                MH.RefreshItemPickerUI()
+            end
+        end)
+    end
     return panel
 end
 
@@ -3459,7 +3529,9 @@ function MH.RefreshItemPickerUI()
     local startIdx = (state.itemPage - 1) * pageSize + 1
     local visibleCount = 0
 
-    local goldCol = pal.gold or { 1.0, 0.82, 0.20, 1 }
+    local goldCol = (pal and pal.mode == "light")
+        and { 0.54, 0.35, 0.00, 1 }
+        or (pal.gold or { 1.0, 0.82, 0.20, 1 })
     for i = 1, pageSize do
         local row = picker.rows and picker.rows[i]
         if row then
@@ -3491,7 +3563,7 @@ function MH.RefreshItemPickerUI()
                     if row.iconTex then row.iconTex:SetTexture(grp.icon or 134400) end
                     if row.nameFs then
                         row.nameFs:SetText(grp.name or "")
-                        local qc = QUALITY_COLORS[grp.quality] or pal.text or { 1, 1, 1 }
+                        local qc = qualityRGB(grp.quality, pal)
                         if row.nameFs.SetTextColor then
                             row.nameFs:SetTextColor(qc[1], qc[2], qc[3], 1)
                         end
@@ -3976,7 +4048,10 @@ function MH.OnEvent(self, event, arg1, arg2)
         MH.MountOnMailFrame()
         MH.UpdateUI()
         MH.RefreshPresetsUI()
-    elseif event == "MAIL_CLOSED" then
+    elseif event == "MAIL_CLOSED"
+        or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
+            and (arg1 == ((_G.Enum and _G.Enum.PlayerInteractionType and _G.Enum.PlayerInteractionType.MailInfo) or 17)
+                or (_G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown()))) then
         state.mailOpen = false
         state.refreshPending = false
         clearUnsavedConfirm()
@@ -4041,7 +4116,8 @@ if not MH.frame and type(_G.CreateFrame) == "function" then
     MH.frame = f
     f:SetScript("OnEvent", MH.OnEvent)
     for _, ev in ipairs({
-        "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE", "BAG_UPDATE_DELAYED",
+        "MAIL_SHOW", "MAIL_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
+        "MAIL_INBOX_UPDATE", "BAG_UPDATE_DELAYED",
         "MAIL_SEND_INFO_UPDATE", "MAIL_FAILED", "MAIL_SEND_SUCCESS",
         "ADDON_ACTION_BLOCKED", "PLAYER_REGEN_ENABLED",
     }) do

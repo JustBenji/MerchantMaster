@@ -173,7 +173,8 @@ end
 local function formatMoneyApple(v, signed, sectionKey, marketDir)
     local pal = getPalette()
     if not readable(v) then return "-" end
-    local copper = tonumber(v) or 0
+    local copper = tonumber(v)
+    if not copper or copper ~= copper or copper == math.huge or copper == -math.huge then return "-" end
     local h = H()
     local sec = sectionKey or "overview_portfolio"
     if h and h.Theme and h.Theme.FormatMoneyFable then
@@ -241,9 +242,21 @@ local function db() return _G.MerchantMasterDB or {} end
 local function ledger() return _G.MerchantMasterLedgerDB or {} end
 local function app() return H() and H().app end
 local function money(v, signed, sectionKey, marketDir) return formatMoneyApple(v, signed, sectionKey, marketDir) end
-local function num(v) return groupThousands(math.floor((tonumber(v) or 0) + 0.5)) end
-local function decimal(v) return v ~= nil and string.format("%.2f", v) or "-" end
-local function percent(v) return v ~= nil and string.format("%.1f%%", v * 100) or "-" end
+local function num(v)
+    local n = tonumber(v)
+    if not n or n ~= n or n == math.huge or n == -math.huge then return "0" end
+    return groupThousands(math.floor(n + 0.5))
+end
+local function decimal(v)
+    local n = tonumber(v)
+    if not n or n ~= n or n == math.huge or n == -math.huge then return "-" end
+    return string.format("%.2f", n)
+end
+local function percent(v)
+    local n = tonumber(v)
+    if not n or n ~= n or n == math.huge or n == -math.huge then return "-" end
+    return string.format("%.1f%%", n * 100)
+end
 local function when(t) return t and dateFn and dateFn("%m/%d %H:%M", t) or "-" end
 
 local function formatRelativeTime(t)
@@ -718,6 +731,8 @@ local function tooltip(owner, row)
     if not title or title == "" or title == "-" then return end
     local pal = getPalette()
     local extra = row.extra or {}
+    local h = H()
+    local liftTip = h and h.Theme and h.Theme.LiftTooltip
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     GameTooltip:AddLine(title, pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3])
     if row.isCategory then
@@ -725,6 +740,7 @@ local function tooltip(owner, row)
         GameTooltip:AddDoubleLine("Entries", num(row.itemCount or 0))
         if row.sharePct ~= nil then GameTooltip:AddDoubleLine("Portfolio Share", percent(row.sharePct)) end
         GameTooltip:AddLine(row.expanded and "Click to collapse this category." or "Click to expand individual items.", 0.72, 0.86, 1)
+        if liftTip then liftTip(GameTooltip) end
         GameTooltip:Show()
         return
     end
@@ -736,6 +752,7 @@ local function tooltip(owner, row)
         GameTooltip:AddDoubleLine("Total Value", money(row.total or 0))
         if row.bound then GameTooltip:AddLine("Soulbound item: strictly valued at vendor sell price.", 1, 0.80, 0.33) end
         if row.itemID then GameTooltip:AddLine("Click to search on Auction House.", 0.72, 0.86, 1) end
+        if liftTip then liftTip(GameTooltip) end
         GameTooltip:Show()
         return
     end
@@ -785,6 +802,7 @@ local function tooltip(owner, row)
     if row.unconfirmed or extra.unconfirmed then GameTooltip:AddLine("Unconfirmed money change", 1, 0.60, 0.33) end
     if row.tsm or extra.tsm or extra.source == "tsm" then GameTooltip:AddLine("TSM history import", 0.70, 0.70, 0.70) end
     if row.where then GameTooltip:AddLine(row.where) end
+    if liftTip then liftTip(GameTooltip) end
     GameTooltip:Show()
 end
 
@@ -1285,9 +1303,11 @@ local function kpis(parent, specs, height, valueSize)
         styleKpiCard(card, pal)
         card:SetScript("OnEnter", function(self)
             local p = getPalette()
+            local h = H()
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:AddLine(title, p.accentBlue[1], p.accentBlue[2], p.accentBlue[3])
             if self.tip then GameTooltip:AddLine(self.tip, 1, 1, 1, true) end
+            if h and h.Theme and h.Theme.LiftTooltip then h.Theme.LiftTooltip(GameTooltip) end
             GameTooltip:Show()
         end)
         card:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1399,7 +1419,7 @@ end
 
 local function copyCsv(kind)
     local filters = UI.Filters()
-    local rows, cols, body
+    local rows, cols
     if kind == "ledger" then
         cols = LEDGER_COLS
         -- QueryLedger is the canonical filtered source: Store.Export does not
@@ -1415,13 +1435,6 @@ local function copyCsv(kind)
             if (mode ~= "slowing" or row.isSlowing) and (mode ~= "relists" or (row.expired or 0) + (row.cancelled or 0) > 0)
                 and (mode ~= "sales" or (row.sold or 0) > 0) and (mode ~= "purchases" or (row.bought or 0) > 0) then rows[#rows + 1] = row end
         end
-    end
-    if body then
-        local box, edit = editModal("Copy CSV", body)
-        if edit.HighlightText then edit:HighlightText() end
-        if edit.SetFocus then edit:SetFocus() end
-        UI.lastModalEdit = edit
-        return box
     end
     local lines = {}
     for i, col in ipairs(cols) do lines[i] = '"' .. tostring(col.label):gsub('"', '""') .. '"' end
@@ -1674,7 +1687,7 @@ local function createTsmOverviewSummary(parent)
 
         local function trendTag(deltaPct, invert)
             if deltaPct == nil or deltaPct == 0 then return "" end
-            local good = invert and (deltaPct < 0) or (deltaPct > 0)
+            local good = (invert and (deltaPct < 0)) or ((not invert) and (deltaPct > 0))
             local hex = good and p.hexGreen or p.hexRed
             local arrow = deltaPct > 0 and "+" or ""
             return "|cff" .. hex .. "(" .. arrow .. string.format("%.0f%%", deltaPct) .. ")|r  "
@@ -2171,7 +2184,8 @@ end
 
 function UI.RebuildItemColumns(silent)
     local view = UI.views.an_items; if not view then return end
-    local targetWidth=math.max(1048,view._layoutWidth or (view.GetWidth and view:GetWidth()) or 0)
+    local availW = tonumber(view._layoutWidth) or (view.GetWidth and tonumber(view:GetWidth())) or 0
+    local targetWidth = (availW > 0) and math.max(520, availW) or 1048
     local old = UI.tables.an_items
     if old then
         old.headerBar:Hide(); old.inset:Hide()
@@ -2194,14 +2208,33 @@ function UI.RebuildItemColumns(silent)
         lastBuyTs=column("lastBuyTs", "Last Buy", 90, "LEFT", function(r) return when(r.lastBuyTs) end),
     }
     local selected = db().anItemOptional or {}
+    local optBudget = math.max(1048, targetWidth)
     for key, col in pairs(extras) do
         local width = 4 + (#cols - 1) * 5; for _, c in ipairs(cols) do width = width + c.width end
-        if selected[key] and width + col.width + 5 <= targetWidth then cols[#cols + 1] = col end
+        if selected[key] and width + col.width + 5 <= optBudget then cols[#cols + 1] = col end
     end
     local factor=({Narrow=0.85,Normal=1,Wide=1.12})[db().anItemWidthMode or "Normal"] or 1
-    local totalWidth=0; for _, col in ipairs(cols) do totalWidth=totalWidth+col.width+5 end
-    factor=math.min(factor,targetWidth/math.max(totalWidth,1))
-    if factor~=1 then for _, col in ipairs(cols) do col.width=math.max(36,math.floor(col.width*factor)) end end
+    local gaps=4+math.max(0,#cols-1)*5
+    local colSum=0; for _, col in ipairs(cols) do colSum=colSum+col.width end
+    local availCols=math.max(1,targetWidth-gaps)
+    factor=math.min(factor,availCols/math.max(colSum,1))
+    if factor~=1 then
+        local minColW=(targetWidth<900) and 28 or 36
+        for _, col in ipairs(cols) do col.width=math.max(minColW,math.floor(col.width*factor)) end
+        local afterSum=0; for _, col in ipairs(cols) do afterSum=afterSum+col.width end
+        if afterSum>availCols then
+            local excess=afterSum-availCols
+            for _, col in ipairs(cols) do
+                if excess<=0 then break end
+                local spare=math.max(0,col.width-minColW)
+                if spare>0 then
+                    local cut=math.min(spare,excess)
+                    col.width=col.width-cut
+                    excess=excess-cut
+                end
+            end
+        end
+    end
     view.table = createTable(view, -66, "an_items", cols, 32)
     if silent then setRows(view.table,UI.lastItemRows or {}) else refresh() end
 end
@@ -2521,11 +2554,6 @@ function UI.ShowSettings()
     end, 144)
 end
 
-function UI.ToggleColumn(tab, key)
-    local visible = db().anOptionalColumns or {}; db().anOptionalColumns = visible
-    visible[tab .. ":" .. key] = not visible[tab .. ":" .. key]; refresh()
-end
-
 local function series(rows, field, name, colorKey)
     local points = {}
     for _, row in ipairs(rows or {}) do
@@ -2732,6 +2760,10 @@ local function registerContentWidget()
         UI._widgetRegistered = true
         h.Theme.RegisterWidget(UI.content, function() UI.ApplyTheme() end)
     end
+    if not UI._currencyHooked and h and h.Theme and type(h.Theme.OnCurrencyChanged) == "function" then
+        UI._currencyHooked = true
+        h.Theme.OnCurrencyChanged(function() UI.ScheduleRefresh() end)
+    end
 end
 
 local function notice()
@@ -2798,6 +2830,11 @@ function UI.Refresh(tab, container, status)
     styleSubBar(pal)
     local warning = notice()
     if UI.portfolioAuditBtn then UI.portfolioAuditBtn:SetShown(tab == "an_portfolio") end
+    if tab ~= "an_ledger" then
+        if UI.modal and UI.modal.Hide then UI.modal:Hide() end
+        if UI.pendingServiceModal and UI.pendingServiceModal.Hide then UI.pendingServiceModal:Hide() end
+        if UI.manualServiceModal and UI.manualServiceModal.Hide then UI.manualServiceModal:Hide() end
+    end
     for key, view in pairs(UI.views) do view:SetShown(key == tab) end
     if not ({ an_overview = true, an_ledger = true, an_items = true, an_portfolio = true, an_invest = true, an_writs = true })[tab] then return end
     local wasNew = (UI.views[tab] == nil)
@@ -3246,8 +3283,8 @@ end
 _G.SLASH_MERCHANTMASTERANALYTICS1 = "/mma"
 SlashCmdList.MERCHANTMASTERANALYTICS = UI.Slash
 local events = CreateFrame("Frame")
-events:RegisterEvent("ADDON_LOADED"); events:RegisterEvent("PLAYER_LOGIN")
-events:SetScript("OnEvent", function(_, event, name)
+events:RegisterEvent("PLAYER_LOGIN")
+events:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_LOGIN" then UI.Register() end
 end)
 
@@ -3536,7 +3573,7 @@ do
 
         rf.titleFs = rf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         rf.titleFs:SetPoint("TOPLEFT", 10, -7)
-        rf.titleFs:SetWidth(450)
+        rf.titleFs:SetWidth(434)
         rf.titleFs:SetJustifyH("LEFT")
         rf.titleFs:SetWordWrap(false)
         applyFont(rf.titleFs, 12, "semibold")
@@ -3545,7 +3582,7 @@ do
 
         rf.metricsFs = rf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         rf.metricsFs:SetPoint("BOTTOMLEFT", 10, 7)
-        rf.metricsFs:SetWidth(450)
+        rf.metricsFs:SetWidth(434)
         rf.metricsFs:SetJustifyH("LEFT")
         rf.metricsFs:SetWordWrap(false)
         applyFont(rf.metricsFs, 11, "regular")
@@ -3607,7 +3644,7 @@ do
             rf:SetPoint("TOPLEFT", box.scrollChild, "TOPLEFT", 4, -(i - 1) * rowStep - 4)
             rf:SetWidth(654)
             applySurface(rf, "glass_r8", pal.cardBg, pal.border)
-            rf.titleFs:SetText("|cff" .. pal.hexBlue .. tostring(cp) .. "|r  |cff" .. pal.hexMuted .. "|r " .. tostring(summary))
+            rf.titleFs:SetText("|cff" .. pal.hexBlue .. tostring(cp) .. "|r  |cff" .. pal.hexMuted .. "·|r " .. tostring(summary))
             rf.metricsFs:SetText("Fee: " .. money(feeVal) .. "  |  Own COGS: " .. money(cogsVal) .. "  |  Net Profit: " .. money(netVal, true))
             rf.confirmBtn:SetEnabled(#entries > 0)
             rf.dismissBtn:SetEnabled(sig ~= "")
@@ -4091,18 +4128,19 @@ do
         return "|cff" .. tostring(v or "ffffff")
     end
 
-    local function daMoney(copper, signed)
+    local function daMoney(copper, signed, sectionKey)
         if not readable(copper) or copper == nil then return "-" end
         local n = tonumber(copper)
-        if not n then return "-" end
+        if not n or n ~= n or n == math.huge or n == -math.huge then return "-" end
+        local sec = sectionKey or "table_analytics"
         local T = daTheme()
         if T and T.FormatMoneyParts then
-            local parts = T.FormatMoneyParts(n, signed, true)
+            local parts = T.FormatMoneyParts(n, signed, true, nil, sec)
             if type(parts) == "table" and parts.text then return parts.text end
         end
         local h = H() or host
         if h and h.FormatMoneyCompact then
-            local s = h.FormatMoneyCompact(math.abs(n))
+            local s = h.FormatMoneyCompact(math.abs(n), false, sec)
             if signed then
                 local pal = daPal()
                 if n > 0 then return daHex(pal, "hexGreen") .. "+|r" .. s
@@ -4113,28 +4151,28 @@ do
             end
             return s
         end
-        return formatMoneyApple(n, signed)
+        return formatMoneyApple(n, signed, sec)
     end
 
     local function daNum(v)
         local n = tonumber(v)
-        if not n then return "-" end
+        if not n or n ~= n or n == math.huge or n == -math.huge then return "-" end
         return groupThousands(math.floor(n + 0.5))
     end
 
     local function daRate(v)
         local n = tonumber(v)
-        if not n then return "-" end
+        if not n or n ~= n or n == math.huge or n == -math.huge then return "-" end
         local T = daTheme()
         if T and T.FormatSalesPerDay then return T.FormatSalesPerDay(n) end
-        if n >= 10 then return string.format("%.0f/d", n) end
-        if n >= 1 then return string.format("%.1f/d", n) end
-        return string.format("%.2f/d", n)
+        if n >= 10 then return string.format("%.0f", n) end
+        if n >= 1 then return string.format("%.1f", n) end
+        return string.format("%.2f", n)
     end
 
     local function daPct(v, showPlus)
         local n = tonumber(v)
-        if not n then return "-" end
+        if not n or n ~= n or n == math.huge or n == -math.huge then return "-" end
         if showPlus then return string.format("%+.1f%%", n) end
         return string.format("%.1f%%", n)
     end
@@ -4292,7 +4330,6 @@ do
 
     local function paintMutedFs(fs, color, mutedFlag, alphaFactor)
         if not fs then return end
-        local a = mutedFlag and (alphaFactor or 0.60) or (color and color[4] or 1)
         if color then
             setTextColor(fs, { color[1], color[2], color[3], (color[4] or 1) * (mutedFlag and (alphaFactor or 0.60) or 1) })
         end
@@ -4474,13 +4511,21 @@ do
         for k, v in pairs(target.context or {}) do ctx[k] = v end
         ctx.kind = "recipe"
         local priceVer = (h and h.GetPriceDataRevision and h.GetPriceDataRevision()) or (h and h.priceCacheEpoch) or 0
+        local d = db()
+        local tCtx = target.context
+        local craftRouteSig = tostring((tCtx and tCtx.subCraftMode) or d.subCraftMode or "smart") .. "|"
+            .. tostring((a and a._subCraftOverrideEpoch) or 0) .. "|"
+            .. tostring((tCtx and tCtx.crateMode) or d.crateMode or "cheapest") .. "|"
+            .. tostring((tCtx and tCtx.writMode) or d.writMode or "cheapest") .. "|"
+            .. tostring((tCtx and tCtx.forgedMode) or d.forgedMode or "self_funded")
         if not craftRow or not craftRow.recipe then
             if h and h.RecipeStats and h.RecipeStats.Get then
                 craftRow = h.RecipeStats.Get(craftRec, ctx)
             elseif h and h.BuildRecipeRow then
                 craftRow = h.BuildRecipeRow(craftRec, ctx)
             end
-        elseif craftRow._daPriceVer ~= nil and craftRow._daPriceVer ~= priceVer then
+        elseif (craftRow._daPriceVer ~= nil and craftRow._daPriceVer ~= priceVer)
+            or (craftRow._daRouteSig ~= nil and craftRow._daRouteSig ~= craftRouteSig) then
             local rebuilt = nil
             if h and h.RecipeStats and h.RecipeStats.Get then
                 rebuilt = h.RecipeStats.Get(craftRec, ctx)
@@ -4489,13 +4534,16 @@ do
             end
             if rebuilt then craftRow = rebuilt end
         end
-        if craftRow then craftRow._daPriceVer = priceVer end
+        if craftRow then
+            craftRow._daPriceVer = priceVer
+            craftRow._daRouteSig = craftRouteSig
+        end
         if not craftRow or not (h and h.RecipeStats and h.RecipeStats.BuildQuickLook) then
             return nil, craftRow, craftRec, nil
         end
         local cacheKey = tostring(kind) .. "|" .. tostring(itemID or 0) .. "|"
             .. tostring(craftRec.spellID or 0) .. "|" .. tostring(econKey or "") .. "|"
-            .. tostring(priceVer) .. "|" .. tostring(applyAHCut)
+            .. tostring(priceVer) .. "|" .. tostring(applyAHCut) .. "|" .. craftRouteSig
         local function buildWin(w)
             local wCtx = {}
             for k, v in pairs(ctx) do wCtx[k] = v end
@@ -5025,7 +5073,6 @@ do
         for _, r in ipairs(filtered) do
             used = used + 1
             local row = ensureAllAhRow(used)
-            row._isHome = r.isHome == true
             row._qtyRatio = (r.listed and r.qty > 0) and math.max(0.04, math.min(1, r.qty / maxQty)) or 0
             row.nameFs:SetText(r.economy .. (r.isHome and "  [HOME]" or ""))
             row.minFs:SetText(r.listed and daMoney(r.minBuyout, false) or "-")
@@ -5042,7 +5089,6 @@ do
                     diffColKey = "accentRed"
                 end
             end
-            row._diffColKey = diffColKey
             row.diffFs:SetText(diffTxt)
             row.qtyFs:SetText(r.listed and daNum(r.qty) or "0")
 
@@ -6567,11 +6613,19 @@ do
         DeepAnalysis.allAhCard = allAh
 
         if T and T.RegisterWidget then T.RegisterWidget(root, applyTheme) end
+        if not state._currencyHooked and T and type(T.OnCurrencyChanged) == "function" then
+            state._currencyHooked = true
+            T.OnCurrencyChanged(function()
+                state.dirtyThemeRender = true
+                if isRootVisible() and state.target then DeepAnalysis.Refresh() end
+            end)
+        end
         local function flushDirtyTheme()
             if not isRootVisible() then return end
             local cur = app()
             if cur and cur._openingDeepAnalysis then return end
-            if state.dirtyThemeRender and state.target then
+            local curRev = (T and T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
+            if (state.dirtyThemeRender or state.lastCurrencyRev ~= curRev) and state.target then
                 state.dirtyThemeRender = false
                 DeepAnalysis.Render(state.target, true)
                 return
@@ -7721,6 +7775,7 @@ do
         local econKey, econInfo = getActiveEcon()
 
         state.dirtyThemeRender = false
+        state.lastCurrencyRev = (h and h.Theme and h.Theme.GetCurrencyRevision and h.Theme.GetCurrencyRevision()) or 0
         state.lastDrillSection = nil
         state.sectionAnchorY = {}
         local win = (db().quickLookWindow == "24h") and "24h" or "7d"
@@ -7733,9 +7788,16 @@ do
         local rec = target.recipe or r.recipe
         local applyAHCut = not _G.MerchantMasterDB or _G.MerchantMasterDB.applyAHCut ~= false
         local priceVer = (h and h.GetPriceDataRevision and h.GetPriceDataRevision()) or (h and h.priceCacheEpoch) or 0
+        local dRef = db()
+        local tCtx = target.context
+        local routeSig = tostring((tCtx and tCtx.subCraftMode) or dRef.subCraftMode or "smart") .. "|"
+            .. tostring((a and a._subCraftOverrideEpoch) or 0) .. "|"
+            .. tostring((tCtx and tCtx.crateMode) or dRef.crateMode or "cheapest") .. "|"
+            .. tostring((tCtx and tCtx.writMode) or dRef.writMode or "cheapest") .. "|"
+            .. tostring((tCtx and tCtx.forgedMode) or dRef.forgedMode or "self_funded")
         local dualCacheKey = tostring(kind) .. "|" .. tostring(itemID or 0) .. "|"
             .. tostring(rec and rec.spellID or 0) .. "|" .. tostring(econKey or "") .. "|"
-            .. tostring(priceVer) .. "|" .. tostring(applyAHCut)
+            .. tostring(priceVer) .. "|" .. tostring(applyAHCut) .. "|" .. routeSig
 
         local qlData, ql24, ql7d
         local craftRow, craftRec, hasCraftBreakdown = nil, nil, false
@@ -8424,11 +8486,12 @@ do
                 local maxA = tonumber(oc.maxAmount) or minA
                 local amtSpan = (minA == maxA) and (tostring(minA) .. "x") or (tostring(minA) .. "-" .. tostring(maxA) .. "x")
                 local pctStr = (h and h.FormatDEChancePct) and h.FormatDEChancePct(oc.matRate) or string.format("%.1f", (tonumber(oc.matRate) or 0) * 100)
-                drow.chanceFs:SetText(string.format("%s%%  ·  %s (%.2f)", pctStr, amtSpan, tonumber(oc.amountOfMats) or minA))
+                local matAmt = (asActive and tonumber(oc.asAmountOfMats)) or tonumber(oc.amountOfMats) or minA
+                drow.chanceFs:SetText(string.format("%s%%  ·  %s (%.2f)", pctStr, amtSpan, matAmt))
                 setTextColor(drow.chanceFs, pal.textSecondary)
                 drow.unitFs:SetText("@ " .. daMoney(oc.unitPrice, false))
                 setTextColor(drow.unitFs, pal.text)
-                local evVal = oc.evNet or oc.evGross
+                local evVal = asActive and (oc.evAsNet or oc.evAsGross or oc.evNet or oc.evGross) or (oc.evNet or oc.evGross)
                 drow.evFs:SetText(evVal and ("EV " .. daMoney(evVal, false)) or "-")
                 setTextColor(drow.evFs, pal.text)
                 if drow.sep then
@@ -8744,8 +8807,6 @@ do
         local mutedHex = daHex(pal, "hexMuted")
         local textHex = daHex(pal, "hexText")
         local blueHex = daHex(pal, "hexBlue")
-        local greenHex = daHex(pal, "hexGreen")
-        local orangeHex = daHex(pal, "hexOrange", "hexWarning")
 
         local whyText = stripCodes(r.goodFull or r.goodPlain or (rec and (rec.goodFull or rec.good)) or "")
         if whyText ~= "" then
@@ -9008,7 +9069,6 @@ do
 
     function DeepAnalysis.Invalidate()
         state.qlDualCache = nil
-        state.lastCraftPriceVer = nil
         state.dirtyThemeRender = true
     end
 
