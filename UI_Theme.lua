@@ -198,7 +198,6 @@ Theme.ASSETS.icons = {
 }
 
 local RR_TEX   = A_ROOT .. "rr_fill"
-local RING_TEX = A_ROOT .. "window_ring"
 local PILL_TEX = Theme.ASSETS.pill_fill
 
 Theme.PALETTES = {
@@ -2084,7 +2083,7 @@ function Theme.RoundRect(owner, anchor, layer, sub, c, inset, cr, cg, cb, ca, te
 			useTex = Theme.ASSETS.glass_r22_openleft_fill
 		end
 	end
-	local isRing = (useTex == RING_TEX) or (type(useTex) == "string" and useTex:find("_stroke", 1, true) ~= nil)
+	local isRing = (type(useTex) == "string" and useTex:find("_stroke", 1, true) ~= nil)
 	local A, B = 0.25, 0.75
 	local tlU0, tlU1, tlV0, tlV1 = 0, A, 0, A
 	local trU0, trU1, trV0, trV1 = B, 1, 0, A
@@ -7539,12 +7538,23 @@ end
 			local f = self._fill or { 0.062, 0.066, 0.074, 0.92 }
 			local s = self._stroke or { 0.725, 0.541, 0.180, 0.78 }
 			local t = self._textCol or { 0.98, 0.96, 0.90, 1.0 }
-			if en then
-				self.plate:SetFill(f[1], f[2], f[3], f[4] or 0.92)
-				if self._hovered and usePulse then
+			if not en then
+				self._hovered = false
+				self._pressed = false
+				stopFade(hoverTex)
+				if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+				hoverTex:Hide()
+				if not self._pulsing then
+					pressTex:Hide()
+					setLabelPressed(false)
+				end
+			end
+			if en or (not usePulse) then
+				self.plate:SetFill(f[1], f[2], f[3], f[4] or (usePulse and 0.92 or 0.95))
+				if en and self._hovered and usePulse then
 					self.plate:SetStroke(math.min(1, s[1] + 0.14), math.min(1, s[2] + 0.14), math.min(1, s[3] + 0.14), 1.0)
 				else
-					self.plate:SetStroke(s[1], s[2], s[3], s[4] or 0.78)
+					self.plate:SetStroke(s[1], s[2], s[3], s[4] or (usePulse and 0.78 or 0.88))
 				end
 				fs:SetTextColor(t[1], t[2], t[3], t[4] or 1.0)
 				if self.spec and self.spec.SetVertexColor then
@@ -7552,7 +7562,8 @@ end
 				end
 				if self.skinArt then
 					if self._skinTexPath then
-						local st = self._skinTint or (usePulse and { 1.0, 1.0, 1.0, 0.92 } or { 1.0, 1.0, 1.0, 0.42 })
+						local st = (type(self._skinTint) == "table") and self._skinTint
+							or (usePulse and { 1.0, 1.0, 1.0, 0.92 } or { 1.0, 1.0, 1.0, 0.42 })
 						self.skinArt:SetTexture(self._skinTexPath)
 						if self.skinArt.SetVertexColor then
 							self.skinArt:SetVertexColor(st[1], st[2], st[3], st[4] or 0.92)
@@ -7567,30 +7578,19 @@ end
 					self.dot:SetVertexColor(dc[1], dc[2], dc[3], dc[4] or 1)
 				end
 			else
-				self._hovered = false
-				self._pressed = false
-				stopFade(hoverTex)
-				if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-				hoverTex:Hide()
-				if not self._pulsing then
-					pressTex:Hide()
-					setLabelPressed(false)
-				end
-				if usePulse then
-					self.plate:SetFill(f[1] * 0.65, f[2] * 0.65, f[3] * 0.65, 0.60)
-					self.plate:SetStroke(s[1], s[2], s[3], 0.34)
-					fs:SetTextColor(t[1] * 0.72, t[2] * 0.72, t[3] * 0.72, 0.58)
-					if self.skinArt then
-						if self._skinTexPath then
-							local st = self._skinTint or { 1.0, 1.0, 1.0, 0.92 }
-							self.skinArt:SetTexture(self._skinTexPath)
-							if self.skinArt.SetVertexColor then
-								self.skinArt:SetVertexColor(st[1] * 0.55, st[2] * 0.55, st[3] * 0.55, (st[4] or 0.92) * 0.55)
-							end
-							self.skinArt:Show()
-						else
-							self.skinArt:Hide()
+				self.plate:SetFill(f[1] * 0.65, f[2] * 0.65, f[3] * 0.65, 0.60)
+				self.plate:SetStroke(s[1], s[2], s[3], 0.34)
+				fs:SetTextColor(t[1] * 0.72, t[2] * 0.72, t[3] * 0.72, 0.58)
+				if self.skinArt then
+					if self._skinTexPath then
+						local st = (type(self._skinTint) == "table") and self._skinTint or { 1.0, 1.0, 1.0, 0.92 }
+						self.skinArt:SetTexture(self._skinTexPath)
+						if self.skinArt.SetVertexColor then
+							self.skinArt:SetVertexColor(st[1] * 0.55, st[2] * 0.55, st[3] * 0.55, (st[4] or 0.92) * 0.55)
 						end
+						self.skinArt:Show()
+					else
+						self.skinArt:Hide()
 					end
 				end
 			end
@@ -7634,7 +7634,7 @@ end
 				self._skinTexPath = opt4.skinTexPath
 				self._skinTint = opt4.skinTint
 				self._dotCol = opt4.dotCol
-			elseif type(opt4) == "number" then
+			elseif type(opt4) == "number" or ((not usePulse) and opt4 == nil) then
 				self._specAlpha = opt4
 				self._skinTexPath = opt5
 				self._skinTint = nil

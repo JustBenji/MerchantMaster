@@ -8,7 +8,7 @@ ns.DashboardBloombergModel = Model
 
 local floor, max, min, abs = math.floor, math.max, math.min, math.abs
 local format, tostring, tonumber, type = string.format, tostring, tonumber, type
-local tsort, tconcat = table.sort, table.concat
+local tsort = table.sort
 local pcall, ipairs, pairs = pcall, ipairs, pairs
 
 local C = {

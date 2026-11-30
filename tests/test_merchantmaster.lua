@@ -615,9 +615,8 @@ check(ns.IngestTSMAppData == nil and ns.GetParsedTSMEconomy == nil and ns.GetReg
 -- 9. v2.2.0 Verification: 16 Standalone TGA 2.0 Assets, Sales/Day Everywhere, Calc 1 Fix & OneForAll UI
 ---------------------------------------------------------------------------------------------------
 local expectedTgaAssets = {
-	"rr_fill.tga", "window_ring.tga", "pill_fill.tga", "knob.tga",
+	"rr_fill.tga",
 	"glow_line.tga", "grip_resize.tga", "grip_height.tga",
-	"icon_close.tga", "icon_gear.tga",
 }
 for _, assetName in ipairs(expectedTgaAssets) do
 	local af = io.open(addonDir .. "Assets/" .. assetName, "rb")

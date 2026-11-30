@@ -1094,6 +1094,54 @@ do
 		app.panel:SetWidth(prevPanelW)
 		provider.Layout(1576, 730)
 	end
+	-- Cycle 3 (#601/#578 Theme consolidation, AllRecipes 1600px fit, AllItems 960/1024px 0-overflow, Light hover scrim)
+	local recMin = 4
+	for i, c in ipairs(app.ui.recipesTable.columns or {}) do
+		recMin = recMin + (c.minWidth or c.width) + (i > 1 and 5 or 0)
+	end
+	check(recMin <= 1332, "Cycle 3 Geometry: All Recipes default minWidth fits 1600px (got " .. tostring(recMin) .. " <= 1332)")
+	local aiProv = app.allItemsProvider
+	local aiTbl = app.ui.allItemsTable
+	local aiView = app.ui.allItemsView
+	if aiProv and aiTbl and aiView then
+		check(aiView.shopButton and aiView.shopButton._mmTactileMicroUX == true and aiView.shopButton._mmHoverTint ~= nil,
+			"Cycle 3 #601: UI_SuperList buttons adopt shared Theme.AttachTactileMicroUX")
+		if ns.Theme and ns.Theme.SetMode and ns.Theme.GetMode then
+			local prevSkin = ns.Theme.GetSkin and ns.Theme.GetSkin()
+			local prevMode = ns.Theme.GetMode()
+			if ns.Theme.SetSkin then ns.Theme.SetSkin("standard") end
+			ns.Theme.SetMode("light")
+			local lc = aiView.shopButton._mmHoverTint and aiView.shopButton._mmHoverTint._colorTexture
+			check(type(lc) == "table" and lc[1] == 0 and lc[2] == 0 and lc[3] == 0,
+				"Cycle 3 Light Mode: UI_SuperList hover tint switches to dark scrim (0,0,0)")
+			if ns.Theme.SetSkin and prevSkin then ns.Theme.SetSkin(prevSkin) end
+			ns.Theme.SetMode(prevMode)
+		end
+		local prevAIW = aiView:GetWidth()
+		local prevAIHB = aiTbl.headerBar and aiTbl.headerBar:GetWidth()
+		for _, spec in ipairs({ { mainW = 716, tblW = 692, tag = "960px" }, { mainW = 780, tblW = 756, tag = "1024px" } }) do
+			aiView:SetWidth(spec.mainW)
+			if aiTbl.headerBar then aiTbl.headerBar:SetWidth(spec.tblW) end
+			aiProv.Layout(spec.mainW, 540)
+			local sumW = 4
+			for i, col in ipairs(aiTbl.columns or {}) do
+				sumW = sumW + (col.width or 0) + (i > 1 and 5 or 0)
+			end
+			check(sumW <= spec.tblW,
+				"Cycle 3 Geometry: All Items fits " .. spec.tag .. " with 0px overflow (got " .. tostring(sumW) .. " <= " .. tostring(spec.tblW) .. ")")
+			if spec.tag == "1024px" then
+				for _, mKey in ipairs({ "unitAH", "vendorSell", "turnoverPerDay" }) do
+					local foundCol
+					for _, col in ipairs(aiTbl.columns or {}) do if col.key == mKey then foundCol = col; break end end
+					check(foundCol and foundCol.minWidth == foundCol._baseMinW,
+						"Cycle 3 Geometry: All Items 1024px preserves money col '" .. mKey .. "' full base minWidth (got " .. tostring(foundCol and foundCol.minWidth) .. " vs " .. tostring(foundCol and foundCol._baseMinW) .. ")")
+				end
+			end
+		end
+		aiView:SetWidth(prevAIW or 1076)
+		if aiTbl.headerBar and prevAIHB then aiTbl.headerBar:SetWidth(prevAIHB) end
+		aiProv.Layout(prevAIW or 1076, 730)
+	end
 end
 
 print("PASS: Super List priority + warm cache suite (" .. n .. " assertions, 0 failures)")

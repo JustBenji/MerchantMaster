@@ -119,14 +119,6 @@ do local _ = (function()
 		return nil
 	end
 
-	local function colorHex(col, fallback)
-		if type(col) ~= "table" then return fallback or "ffffff" end
-		local r = math.max(0, math.min(255, math.floor((col[1] or 1) * 255 + 0.5)))
-		local g = math.max(0, math.min(255, math.floor((col[2] or 1) * 255 + 0.5)))
-		local b = math.max(0, math.min(255, math.floor((col[3] or 1) * 255 + 0.5)))
-		return string.format("%02x%02x%02x", r, g, b)
-	end
-
 	-- Zero amount with the themed copper "c" unit (ink defaults to muted)
 	local function readable(value)
 		if type(_G.issecretvalue) == "function" then
@@ -142,10 +134,10 @@ do local _ = (function()
 
 	local function zeroCopper(inkHex)
 		local pal = getProfPalette()
-		local ink = inkHex or colorHex(pal and pal.textMuted, "8e8e93")
+		local ink = inkHex or Theme.ColorHex(pal and pal.textMuted, "8e8e93")
 		local text = Theme and Theme.FormatMoneyText and Theme.FormatMoneyText(0, false, false, nil, "table_leveling")
 		if text then
-			local textHex = (pal and type(pal.hexText) == "string" and pal.hexText) or colorHex(pal and pal.text, "ffffff")
+			local textHex = (pal and type(pal.hexText) == "string" and pal.hexText) or Theme.ColorHex(pal and pal.text, "ffffff")
 			return (text:gsub("|cff" .. textHex, "|cff" .. ink, 1))
 		end
 		return "|cff" .. ink .. "0|r|cff" .. ((pal and pal.hexCopper) or "e08a5e") .. "c|r"
@@ -153,7 +145,7 @@ do local _ = (function()
 
 	local function formatMoney(copper, showZero)
 		local pal = getProfPalette()
-		local mutedHex = colorHex(pal and pal.textMuted, "8e8e93")
+		local mutedHex = Theme.ColorHex(pal and pal.textMuted, "8e8e93")
 		if not readable(copper) then return "|cff" .. mutedHex .. "—|r" end
 		if copper == nil then return "|cff" .. mutedHex .. "—|r" end
 		local n = math.floor(tonumber(copper) or 0)
@@ -173,149 +165,24 @@ do local _ = (function()
 		return ns.FormatMoneyCompact(math.abs(n), nil, "table_leveling")
 	end
 
-	-- Shared zero-idle-OnUpdate micro-UX & demand badge normalizer (stored on papp to avoid Lua 5.1 local cap).
-	papp._micro = {}
-	do
-		local M = papp._micro
-		local fadeDriver, activeFades, activeFadeCount = nil, {}, 0
-		local function inCombatSafe()
-			if type(_G.InCombatLockdown) ~= "function" then return false end
-			local ok, val = pcall(_G.InCombatLockdown)
-			return (not ok) or (not readable(val)) or val == true
-		end
-		local function stopFade(tex)
-			if tex and activeFades[tex] then
-				activeFades[tex] = nil
-				activeFadeCount = activeFadeCount - 1
-				if activeFadeCount <= 0 then
-					activeFadeCount = 0
-					if fadeDriver and fadeDriver.SetScript then fadeDriver:SetScript("OnUpdate", nil) end
-				end
+	-- Shared zero-idle-OnUpdate micro-UX & demand badge normalizer (delegates to UI_Theme.lua).
+	papp._micro = {
+		stopFade = function(tex)
+			if Theme and Theme.StopFade then return Theme.StopFade(tex) end
+		end,
+		fadeAlpha = function(tex, toAlpha, duration, hideAtZero)
+			if Theme and Theme.FadeAlpha then return Theme.FadeAlpha(tex, toAlpha, duration, hideAtZero) end
+		end,
+		attachButton = function(btn, opts)
+			if Theme and Theme.AttachTactileMicroUX then return Theme.AttachTactileMicroUX(btn, opts) end
+			return btn
+		end,
+		createLightScrollbar = function(parent, onStep, onSetOffset, rowH)
+			if Theme and Theme.CreateLightScrollbar then
+				return Theme.CreateLightScrollbar(parent, onStep, onSetOffset, rowH)
 			end
-		end
-		local function stepFades(_, dt)
-			dt = tonumber(dt) or 0.016
-			for tex, st in pairs(activeFades) do
-				st.elapsed = st.elapsed + dt
-				local p = (st.dur > 0) and math.min(1, st.elapsed / st.dur) or 1
-				local eased = 1 - (1 - p) * (1 - p) * (1 - p)
-				local a = st.from + (st.to - st.from) * eased
-				if tex.SetAlpha then tex:SetAlpha(a) end
-				if p >= 1 then
-					if st.hideAtZero and st.to <= 0.001 and tex.Hide then tex:Hide() end
-					stopFade(tex)
-				end
-			end
-		end
-		M.stopFade = stopFade
-		function M.fadeAlpha(tex, toAlpha, duration, hideAtZero)
-			if not (tex and tex.SetAlpha) then return end
-			local target = math.max(0, math.min(1, tonumber(toAlpha) or 0))
-			local dur = tonumber(duration) or 0.095
-			if target > 0 and tex.Show then tex:Show() end
-			local cur = (tex.GetAlpha and tonumber(tex:GetAlpha())) or (target > 0 and 0 or 1)
-			if math.abs(cur - target) < 0.01 or dur <= 0 then
-				stopFade(tex)
-				tex:SetAlpha(target)
-				if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
-				return
-			end
-			local immediate = cur + (target - cur) * 0.30
-			tex:SetAlpha(immediate)
-			if not fadeDriver and type(CreateFrame) == "function" then
-				fadeDriver = CreateFrame("Frame", nil, UIParent)
-			end
-			if not (fadeDriver and fadeDriver.SetScript) then
-				tex:SetAlpha(target)
-				if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
-				return
-			end
-			if not activeFades[tex] then activeFadeCount = activeFadeCount + 1 end
-			activeFades[tex] = { from = immediate, to = target, elapsed = 0, dur = dur, hideAtZero = hideAtZero == true }
-			fadeDriver:SetScript("OnUpdate", stepFades)
-		end
-		function M.attachButton(btn, opts)
-			if not (btn and btn.HookScript) or btn._mmMicroUX then return end
-			btn._mmMicroUX = true
-			if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
-			opts = opts or {}
-			local hoverTex = opts.hoverTex
-			if not hoverTex and opts.addHover and btn.CreateTexture then
-				hoverTex = btn:CreateTexture(nil, "ARTWORK", nil, 1)
-				if hoverTex.SetAllPoints then hoverTex:SetAllPoints(btn) end
-				if hoverTex.SetColorTexture then hoverTex:SetColorTexture(1, 1, 1, 1) end
-				if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-				if hoverTex.Hide then hoverTex:Hide() end
-				btn._mmHoverTint = hoverTex
-			end
-			local hoverMax = tonumber(opts.hoverAlpha) or 0.08
-			local function shiftTargets(dy)
-				local inCombat = inCombatSafe()
-				if inCombat and dy ~= 0 then return end
-				local targets = {}
-				local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
-				if fs and fs.GetPoint and fs.SetPoint then targets[#targets + 1] = fs end
-				if btn._mmIcon and btn._mmIcon.GetPoint and btn._mmIcon.SetPoint then targets[#targets + 1] = btn._mmIcon end
-				for _, reg in ipairs(targets) do
-					local blocked = false
-					if inCombat and reg and reg.IsProtected then
-						local ok, prot = pcall(reg.IsProtected, reg)
-						if ok and prot then blocked = true end
-					end
-					if (not blocked) and reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
-						if not reg._mmBasePts then
-							local pts = {}
-							local n = reg:GetNumPoints() or 0
-							for i = 1, n do
-								local p, rel, rp, ox, oy = reg:GetPoint(i)
-								if p then pts[#pts + 1] = { p, rel, rp, ox or 0, oy or 0 } end
-							end
-							if #pts > 0 then reg._mmBasePts = pts end
-						end
-						if reg._mmBasePts then
-							reg:ClearAllPoints()
-							for _, pt in ipairs(reg._mmBasePts) do
-								reg:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
-							end
-						end
-					end
-				end
-			end
-			if not opts.skipPress then
-				btn:HookScript("OnMouseDown", function(self)
-					if self.IsEnabled and not self:IsEnabled() then return end
-					self._mmPressed = true
-					shiftTargets(-1)
-				end)
-				btn:HookScript("OnMouseUp", function(self)
-					if self._mmPressed then
-						self._mmPressed = false
-						shiftTargets(0)
-					end
-				end)
-				btn:HookScript("OnHide", function(self)
-					if self._mmPressed then
-						self._mmPressed = false
-						shiftTargets(0)
-					end
-					if hoverTex then
-						stopFade(hoverTex)
-						if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-						if hoverTex.Hide then hoverTex:Hide() end
-					end
-				end)
-			end
-			if hoverTex then
-				btn:HookScript("OnEnter", function(self)
-					if self.IsEnabled and not self:IsEnabled() then return end
-					M.fadeAlpha(hoverTex, hoverMax, 0.09, false)
-				end)
-				btn:HookScript("OnLeave", function()
-					M.fadeAlpha(hoverTex, 0, 0.095, true)
-				end)
-			end
-		end
-		function M.normalizeHeatBadge(rawBadge, demand)
+		end,
+		normalizeHeatBadge = function(rawBadge, demand)
 			if type(rawBadge) ~= "string" or rawBadge == "" then return rawBadge end
 			local ratio = type(demand) == "table" and tonumber(demand.salesRatio) or nil
 			if not ratio then
@@ -328,145 +195,12 @@ do local _ = (function()
 				return (rawBadge:gsub("Hot", lbl, 1))
 			end
 			return rawBadge
-		end
-		-- Visible Classic fallback scrollbar (wheel + track-click + draggable thumb, zero idle OnUpdate).
-		function M.createLightScrollbar(parent, onStep, onSetOffset, rowH)
-			rowH = tonumber(rowH) or 34
-			local track = CreateFrame("Frame", nil, parent)
-			track:SetWidth(6)
-			track:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -3, -4)
-			track:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -3, 4)
-			local trackTex = track:CreateTexture(nil, "BACKGROUND")
-			trackTex:SetAllPoints(track)
-			track.trackTex = trackTex
-
-			local thumb = CreateFrame("Button", nil, track)
-			thumb:SetWidth(4)
-			thumb:SetPoint("TOP", track, "TOP", 0, -1)
-			thumb:SetHeight(24)
-			local thumbTex = thumb:CreateTexture(nil, "ARTWORK")
-			thumbTex:SetAllPoints(thumb)
-			thumb.thumbTex = thumbTex
-			track.thumb = thumb
-
-			local hovered, dragging = false, false
-			local curLight, curMaxOff, curThumbH, curTrackH = false, 0, 24, 160
-			local lastH, lastTop, lastVisible, lastLight, lastActive = -1, -1, false, nil, nil
-
-			local function paintThumb(force)
-				local active = hovered or dragging
-				if (not force) and lastLight == curLight and lastActive == active then return end
-				lastLight = curLight
-				lastActive = active
-				if curLight then
-					trackTex:SetColorTexture(0.0, 0.0, 0.0, 0.09)
-					thumbTex:SetColorTexture(0.18, 0.22, 0.28, active and 0.68 or 0.40)
-				else
-					trackTex:SetColorTexture(1.0, 1.0, 1.0, 0.12)
-					thumbTex:SetColorTexture(0.84, 0.86, 0.88, active and 0.68 or 0.40)
-				end
-			end
-
-			local function cursorToOffset()
-				if not (onSetOffset and curMaxOff > 0) then return end
-				local getCur = _G.GetCursorPosition
-				if type(getCur) ~= "function" then return end
-				local _, cy = getCur()
-				local scale = (track.GetEffectiveScale and track:GetEffectiveScale()) or 1
-				if scale <= 0 then scale = 1 end
-				cy = (cy or 0) / scale
-				local top = (track.GetTop and track:GetTop()) or 0
-				local travel = math.max(1, (curTrackH - 2) - curThumbH)
-				local relY = (top - 1) - cy - (curThumbH * 0.5)
-				local frac = math.max(0, math.min(1, relY / travel))
-				onSetOffset(math.floor(frac * curMaxOff + 0.5))
-			end
-
-			if track.EnableMouseWheel then track:EnableMouseWheel(true) end
-			if track.EnableMouse then track:EnableMouse(true) end
-			track:SetScript("OnMouseWheel", function(_, delta)
-				if onStep then onStep(delta) end
-			end)
-			track:SetScript("OnMouseDown", function(_, btn)
-				if btn ~= "LeftButton" then return end
-				if onSetOffset and type(_G.GetCursorPosition) == "function" and track.GetTop then
-					cursorToOffset()
-				elseif onStep then
-					onStep(-1)
-				end
-			end)
-			thumb:SetScript("OnEnter", function() hovered = true; paintThumb(false) end)
-			thumb:SetScript("OnLeave", function() hovered = false; paintThumb(false) end)
-			thumb:SetScript("OnMouseDown", function(_, btn)
-				if btn ~= "LeftButton" then return end
-				dragging = true
-				paintThumb(false)
-				if track.SetScript then
-					track:SetScript("OnUpdate", function()
-						if dragging then cursorToOffset() else track:SetScript("OnUpdate", nil) end
-					end)
-				end
-			end)
-			thumb:SetScript("OnMouseUp", function()
-				dragging = false
-				if track.SetScript then track:SetScript("OnUpdate", nil) end
-				paintThumb(false)
-			end)
-			track:SetScript("OnHide", function()
-				dragging = false
-				hovered = false
-				if track.SetScript then track:SetScript("OnUpdate", nil) end
-			end)
-
-			function track:Update(offset, visibleCount, totalCount, isLight)
-				curLight = (isLight == true)
-				if not totalCount or totalCount <= visibleCount then
-					curMaxOff = 0
-					if lastVisible then
-						lastVisible = false
-						self:Hide()
-					end
-					return
-				end
-				curMaxOff = math.max(1, totalCount - visibleCount)
-				if not lastVisible then
-					lastVisible = true
-					self:Show()
-				end
-				local th = (self.GetHeight and self:GetHeight()) or 0
-				if th < 24 then th = math.max(80, visibleCount * rowH - 8) end
-				curTrackH = th
-				local usable = math.max(20, th - 2)
-				local thumbH = math.max(20, math.floor(usable * (visibleCount / totalCount) + 0.5))
-				if thumbH > usable then thumbH = usable end
-				curThumbH = thumbH
-				local frac = math.max(0, math.min(1, (offset or 0) / curMaxOff))
-				local topOff = math.floor(frac * math.max(0, usable - thumbH) + 0.5)
-				if lastH ~= thumbH then
-					lastH = thumbH
-					thumb:SetHeight(thumbH)
-				end
-				if lastTop ~= topOff then
-					lastTop = topOff
-					thumb:ClearAllPoints()
-					thumb:SetPoint("TOP", self, "TOP", 0, -(1 + topOff))
-				end
-				paintThumb(false)
-			end
-
-			function track:PaintTheme(isLight)
-				curLight = (isLight == true)
-				paintThumb(true)
-			end
-
-			track:Hide()
-			return track
-		end
-	end
+		end,
+	}
 
 	local function formatSalesPerDay(val)
 		local pal = getProfPalette()
-		local mutedHex = colorHex(pal and pal.textMuted, "8e8e93")
+		local mutedHex = Theme.ColorHex(pal and pal.textMuted, "8e8e93")
 		if not val then return "|cff" .. mutedHex .. "—|r" end
 		local raw = (Theme and Theme.FormatSalesPerDay) and Theme.FormatSalesPerDay(val) or tostring(val)
 		if pal and pal.mode == "light" and type(raw) == "string" then
@@ -477,10 +211,10 @@ do local _ = (function()
 
 	local function formatNetCostOrProfit(netCopper)
 		local pal = getProfPalette()
-		local mutedHex = colorHex(pal and pal.textMuted, "8e8e93")
+		local mutedHex = Theme.ColorHex(pal and pal.textMuted, "8e8e93")
 		if netCopper == nil then return "|cff" .. mutedHex .. "—|r" end
-		local greenHex = colorHex(pal and pal.accentGreen, "30d158")
-		local orangeHex = colorHex(pal and pal.accentOrange, "ff9230")
+		local greenHex = Theme.ColorHex(pal and pal.accentGreen, "30d158")
+		local orangeHex = Theme.ColorHex(pal and pal.accentOrange, "ff9230")
 		local n = math.floor(tonumber(netCopper) or 0)
 		if n < 0 then
 			return "|cff" .. greenHex .. "+|r" .. formatMoney(-n, true) .. "  |cff" .. greenHex .. "Profit|r"
@@ -719,7 +453,7 @@ do local _ = (function()
 			local pal = getProfPalette()
 			local mutedCol = (pal and pal.textMuted) or { 0.60, 0.60, 0.65 }
 			local activeCol = (pal and (pal.textBlue or pal.accentBlue)) or { 0.04, 0.52, 1.0 }
-			local activeHex = colorHex(activeCol, "0a84ff")
+			local activeHex = Theme.ColorHex(activeCol, "0a84ff")
 			if hUnderline and pal and pal.separator then
 				hUnderline:SetColorTexture(pal.separator[1], pal.separator[2], pal.separator[3], pal.separator[4] or 0.08)
 			end
@@ -1694,9 +1428,9 @@ do local _ = (function()
 		local n = r and r.cells and #r.cells or 0
 		local act = (n > 0) and r.cells[n] or nil
 		if not (d and act and act.fs) then return end
-		local greenHex = colorHex(pal and pal.accentGreen, "30d158")
-		local blueHex = colorHex(pal and (pal.textBlue or pal.accentBlue), "0a84ff")
-		local secHex = colorHex(pal and pal.textSecondary, "aeaeb2")
+		local greenHex = Theme.ColorHex(pal and pal.accentGreen, "30d158")
+		local blueHex = Theme.ColorHex(pal and (pal.textBlue or pal.accentBlue), "0a84ff")
+		local secHex = Theme.ColorHex(pal and pal.textSecondary, "aeaeb2")
 		local actBg, actTxt
 		if (d.isMilestone and not isBookMilestone(d)) or d.srcType == "gather" then
 			actBg = (pal and pal.pillTrack) or { 0.47, 0.47, 0.50, 0.16 }
@@ -1816,9 +1550,28 @@ do local _ = (function()
 		end
 	end
 
+	local function getProfContentWidth()
+		local pw = (papp.ui.body and papp.ui.body.GetWidth and papp.ui.body:GetWidth()) or 0
+		if pw <= 200 then
+			local vw = (papp.ui.pathView and papp.ui.pathView.GetWidth and papp.ui.pathView:GetWidth()) or 0
+			if vw > pw then pw = vw end
+		end
+		if pw <= 200 then
+			local winW = (mmApp and mmApp.panel and mmApp.panel.GetWidth and mmApp.panel:GetWidth()) or 0
+			if winW > 200 then
+				local sbW = (mmApp.ui and mmApp.ui.sidebar and mmApp.ui.sidebar.IsShown and mmApp.ui.sidebar:IsShown()
+					and mmApp.ui.sidebar.GetWidth and mmApp.ui.sidebar:GetWidth()) or 0
+				pw = math.max(300, winW - sbW - 24)
+			end
+		end
+		if pw <= 200 then pw = 1080 end
+		return pw
+	end
+
 	function papp.SetShiftMode(on)
 		papp.shiftActive = (on == true)
-		if papp.ui.pathShiftBadge then papp.ui.pathShiftBadge:SetShown(papp.shiftActive) end
+		local pw = getProfContentWidth()
+		if papp.ui.pathShiftBadge then papp.ui.pathShiftBadge:SetShown(papp.shiftActive and pw >= 1040) end
 		if papp.ui.browseShiftBadge then papp.ui.browseShiftBadge:SetShown(papp.shiftActive) end
 		papp.RepaintShoppingQty()
 		return papp.shiftActive
@@ -2497,9 +2250,7 @@ do local _ = (function()
 	papp.selectedStepData = nil
 
 	function papp.layoutProfessorBars()
-		local pw = (profBody and profBody.GetWidth and profBody:GetWidth()) or 0
-		if pw <= 0 then pw = (pathView and pathView.GetWidth and pathView:GetWidth()) or 0 end
-		if pw <= 0 then pw = 1080 end
+		local pw = getProfContentWidth()
 
 		-- 1. Profession Pill Strip: compact proportionally when narrower than 810px
 		local pills = papp.ui.profPills or {}
@@ -2565,8 +2316,8 @@ do local _ = (function()
 			if papp.ui.pathAddCartBtn then
 				papp.ui.pathAddCartBtn:SetWidth(narrowHead and 112 or 148)
 			end
-			if papp.ui.pathShiftBadge and narrowHead then
-				papp.ui.pathShiftBadge:Hide()
+			if papp.ui.pathShiftBadge then
+				papp.ui.pathShiftBadge:SetShown(papp.shiftActive == true and not narrowHead)
 			end
 		end
 
@@ -2976,7 +2727,7 @@ do local _ = (function()
 		end
 		if st.isPureInvestment then
 			local ttPal = getProfPalette()
-			local ttMuted = colorHex(ttPal and ttPal.textMuted, "8e8e93")
+			local ttMuted = Theme.ColorHex(ttPal and ttPal.textMuted, "8e8e93")
 			local destTag = formatKeptDestTag(st, false) or "later step"
 			GameTooltip:AddDoubleLine("Step Net Result:", "|cff" .. ttMuted .. "— (Invested " .. destTag .. ")|r", 1, 0.82, 0, 1, 1, 1)
 		elseif (st.rolledOutCost or 0) > 0 then
@@ -3132,12 +2883,12 @@ do local _ = (function()
 			end
 		end
 
-		local textHex = colorHex(pal and pal.text, "ffffff")
-		local mutedHex = colorHex(pal and pal.textMuted, "8e8e93")
-		local blueHex = colorHex(pal and (pal.textBlue or pal.accentBlue), "0a84ff")
-		local greenHex = colorHex(pal and pal.accentGreen, "30d158")
-		local orangeHex = colorHex(pal and pal.accentOrange, "ff9230")
-		local secHex = colorHex(pal and pal.textSecondary, "aeaeb2")
+		local textHex = Theme.ColorHex(pal and pal.text, "ffffff")
+		local mutedHex = Theme.ColorHex(pal and pal.textMuted, "8e8e93")
+		local blueHex = Theme.ColorHex(pal and (pal.textBlue or pal.accentBlue), "0a84ff")
+		local greenHex = Theme.ColorHex(pal and pal.accentGreen, "30d158")
+		local orangeHex = Theme.ColorHex(pal and pal.accentOrange, "ff9230")
+		local secHex = Theme.ColorHex(pal and pal.textSecondary, "aeaeb2")
 
 		-- 1. Step #, 2. Skill, 3. Recipe / Milestone
 		r.cells[1]:SetText("|cff" .. mutedHex .. tostring(d.stepNum or "") .. "|r")
@@ -3235,7 +2986,7 @@ do local _ = (function()
 		elseif sellChan == "AH+V" or sellChan == "AH+DE" then
 			chanHex = orangeHex
 		elseif sellChan == "DE" then
-			chanHex = colorHex(pal and pal.accentPurple, "bf5af2")
+			chanHex = Theme.ColorHex(pal and pal.accentPurple, "bf5af2")
 		elseif sellChan:sub(1, 1) == "V" then
 			chanHex = secHex
 		elseif sellChan:find("->", 1, true) or sellChan == "Kept" then
@@ -3402,12 +3153,12 @@ do local _ = (function()
 			end
 		end
 		local sPal = getProfPalette()
-		local sTextHex = colorHex(sPal and sPal.text, "ffffff")
-		local sSecHex = colorHex(sPal and sPal.textSecondary, "aeaeb2")
-		local sMutedHex = colorHex(sPal and sPal.textMuted, "8e8e93")
-		local sGreenHex = colorHex(sPal and sPal.accentGreen, "30d158")
-		local sBlueHex = colorHex(sPal and (sPal.textBlue or sPal.accentBlue), "0a84ff")
-		local sOrangeHex = colorHex(sPal and sPal.accentOrange, "ff9230")
+		local sTextHex = Theme.ColorHex(sPal and sPal.text, "ffffff")
+		local sSecHex = Theme.ColorHex(sPal and sPal.textSecondary, "aeaeb2")
+		local sMutedHex = Theme.ColorHex(sPal and sPal.textMuted, "8e8e93")
+		local sGreenHex = Theme.ColorHex(sPal and sPal.accentGreen, "30d158")
+		local sBlueHex = Theme.ColorHex(sPal and (sPal.textBlue or sPal.accentBlue), "0a84ff")
+		local sOrangeHex = Theme.ColorHex(sPal and sPal.accentOrange, "ff9230")
 		if r.sep and r.sep.SetColorTexture and sPal and sPal.separator then
 			r.sep:SetColorTexture(sPal.separator[1], sPal.separator[2], sPal.separator[3], (sPal.separator[4] or 0.25) * 0.45)
 		end
@@ -3728,14 +3479,14 @@ do local _ = (function()
 		if r.sep and r.sep.SetColorTexture and bPal and bPal.separator then
 			r.sep:SetColorTexture(bPal.separator[1], bPal.separator[2], bPal.separator[3], (bPal.separator[4] or 0.25) * 0.45)
 		end
-		local bTextHex = colorHex(bPal and bPal.text, "ffffff")
-		local bMutedHex = colorHex(bPal and bPal.textMuted, "8e8e93")
-		local bSecHex = colorHex(bPal and bPal.textSecondary, "aeaeb2")
-		local bGreenHex = colorHex(bPal and bPal.accentGreen, "30d158")
-		local bBlueHex = colorHex(bPal and (bPal.textBlue or bPal.accentBlue), "0a84ff")
-		local bOrangeHex = colorHex(bPal and bPal.accentOrange, "ff9230")
-		local bRedHex = colorHex(bPal and bPal.accentRed, "ff453a")
-		local bPurpleHex = colorHex(bPal and bPal.accentPurple, "bf5af2")
+		local bTextHex = Theme.ColorHex(bPal and bPal.text, "ffffff")
+		local bMutedHex = Theme.ColorHex(bPal and bPal.textMuted, "8e8e93")
+		local bSecHex = Theme.ColorHex(bPal and bPal.textSecondary, "aeaeb2")
+		local bGreenHex = Theme.ColorHex(bPal and bPal.accentGreen, "30d158")
+		local bBlueHex = Theme.ColorHex(bPal and (bPal.textBlue or bPal.accentBlue), "0a84ff")
+		local bOrangeHex = Theme.ColorHex(bPal and bPal.accentOrange, "ff9230")
+		local bRedHex = Theme.ColorHex(bPal and bPal.accentRed, "ff453a")
+		local bPurpleHex = Theme.ColorHex(bPal and bPal.accentPurple, "bf5af2")
 		r.cells[1]:SetText("|cff" .. bTextHex .. tostring(d.reqStr or d.req or 1) .. "|r")
 		r.cells[2]:SetText(d.thresholds or ("|cff" .. bMutedHex .. "—|r"))
 		local bProfMeta = MP.PROFESSIONS[getProfDB().selectedProf] or MP.PROFESSIONS.alchemy
@@ -3826,9 +3577,9 @@ do local _ = (function()
 		local modeTag = isByLevel and "By Level" or "Consolidated"
 		local pName = (MP.PROFESSIONS[profKey] and MP.PROFESSIONS[profKey].name) or profKey
 		local sPal = getProfPalette()
-		local sTextHex = colorHex(sPal and sPal.text, "ffffff")
-		local sMutedHex = colorHex(sPal and sPal.textMuted, "8e8e93")
-		local sGreenHex = colorHex(sPal and sPal.accentGreen, "30d158")
+		local sTextHex = Theme.ColorHex(sPal and sPal.text, "ffffff")
+		local sMutedHex = Theme.ColorHex(sPal and sPal.textMuted, "8e8e93")
+		local sGreenHex = Theme.ColorHex(sPal and sPal.accentGreen, "30d158")
 		local summaryStr = string.format(
 			"|cff%s%s Leveling (%d -> %d · %s):|r  %d items to buy  ·  Total Spend: %s  ·  Est. Resale: |cff%s+%s|r",
 			sTextHex, pName, fromSkill, effTarget, modeTag, needBuyCount,
@@ -3946,11 +3697,11 @@ do local _ = (function()
 		local palStatus = getProfPalette()
 		local capNote = ""
 		if pathRes.levelLocked and pathRes.levelCapInfo then
-			capNote = string.format("  ·  |cff%sRequires Char Lv %d (%s)|r", colorHex(palStatus and palStatus.accentOrange, "ff9230"), pathRes.levelCapInfo.nextReqLv or 5, pathRes.levelCapInfo.nextRankName or "Rank")
+			capNote = string.format("  ·  |cff%sRequires Char Lv %d (%s)|r", Theme.ColorHex(palStatus and palStatus.accentOrange, "ff9230"), pathRes.levelCapInfo.nextReqLv or 5, pathRes.levelCapInfo.nextRankName or "Rank")
 		elseif pathRes.knownCapSkill then
-			capNote = string.format("  ·  |cff%sKnown Cap %d|r", colorHex(palStatus and palStatus.accentGreen, "30d158"), pathRes.knownCapSkill)
+			capNote = string.format("  ·  |cff%sKnown Cap %d|r", Theme.ColorHex(palStatus and palStatus.accentGreen, "30d158"), pathRes.knownCapSkill)
 		elseif pathRes.levelCapInfo then
-			capNote = string.format("  ·  |cff%sLv %d Cap %d (%s at Lv %d)|r", colorHex(palStatus and palStatus.textSecondary, "aeaeb2"), effCharLv, pathRes.levelCapInfo.cappedTarget, pathRes.levelCapInfo.nextRankName or "Next Rank", pathRes.levelCapInfo.nextReqLv or 60)
+			capNote = string.format("  ·  |cff%sLv %d Cap %d (%s at Lv %d)|r", Theme.ColorHex(palStatus and palStatus.textSecondary, "aeaeb2"), effCharLv, pathRes.levelCapInfo.cappedTarget, pathRes.levelCapInfo.nextRankName or "Next Rank", pathRes.levelCapInfo.nextReqLv or 60)
 		end
 		if statusFs then
 			applyFont(statusFs, 11, "regular")
@@ -4039,10 +3790,10 @@ do local _ = (function()
 
 		if subKey == "path" then
 			local pal = getProfPalette()
-			local textHex = colorHex(pal and pal.text, "ffffff")
-			local mutedHex = colorHex(pal and pal.textMuted, "8e8e93")
-			local orangeHex = colorHex(pal and pal.accentOrange, "ff9230")
-			local redHex = colorHex(pal and pal.accentRed, "ff453a")
+			local textHex = Theme.ColorHex(pal and pal.text, "ffffff")
+			local mutedHex = Theme.ColorHex(pal and pal.textMuted, "8e8e93")
+			local orangeHex = Theme.ColorHex(pal and pal.accentOrange, "ff9230")
+			local redHex = Theme.ColorHex(pal and pal.accentRed, "ff453a")
 
 			local cards = papp.ui.kpiCards
 			local craftSteps = 0
@@ -4261,8 +4012,8 @@ do local _ = (function()
 				and string.format(" (%d %s)", vendorStops.stopCount, vendorStops.stopCount == 1 and "stop" or "stops")
 				or ""
 			local sPal = getProfPalette()
-			local sTextHex = colorHex(sPal and sPal.text, "ffffff")
-			local sGreenHex = colorHex(sPal and sPal.accentGreen, "30d158")
+			local sTextHex = Theme.ColorHex(sPal and sPal.text, "ffffff")
+			local sGreenHex = Theme.ColorHex(sPal and sPal.accentGreen, "30d158")
 			papp.ui.shopHdrFs:SetText(string.format(
 				"|cff%s%s (%d -> %d) %s:|r  %d AH + %d Vendor%s  ·  Total Spend: %s  ·  Est. Resale: |cff%s+%s|r",
 				sTextHex, MP.PROFESSIONS[profKey].name, fromSkill, effTarget, modeTag, ahLines, vendorLines, stopSuffix,
@@ -4283,13 +4034,13 @@ do local _ = (function()
 			local subCraftMode = (MerchantMasterDB and MerchantMasterDB.subCraftMode) or db.subCraftMode or "smart"
 			local subCraftOverrides = (MerchantMasterDB and MerchantMasterDB.subCraftOverrides) or db.subCraftOverrides or {}
 			local bPal = getProfPalette()
-			local brTextHex = colorHex(bPal and bPal.text, "ffffff")
-			local brSecHex = colorHex(bPal and bPal.textSecondary, "aeaeb2")
-			local brMutedHex = colorHex(bPal and bPal.textMuted, "8e8e93")
-			local brGreenHex = colorHex(bPal and bPal.accentGreen, "30d158")
-			local brBlueHex = colorHex(bPal and (bPal.textBlue or bPal.accentBlue), "0a84ff")
-			local brOrangeHex = colorHex(bPal and bPal.accentOrange, "ff9230")
-			local brRedHex = colorHex(bPal and bPal.accentRed, "ff453a")
+			local brTextHex = Theme.ColorHex(bPal and bPal.text, "ffffff")
+			local brSecHex = Theme.ColorHex(bPal and bPal.textSecondary, "aeaeb2")
+			local brMutedHex = Theme.ColorHex(bPal and bPal.textMuted, "8e8e93")
+			local brGreenHex = Theme.ColorHex(bPal and bPal.accentGreen, "30d158")
+			local brBlueHex = Theme.ColorHex(bPal and (bPal.textBlue or bPal.accentBlue), "0a84ff")
+			local brOrangeHex = Theme.ColorHex(bPal and bPal.accentOrange, "ff9230")
+			local brRedHex = Theme.ColorHex(bPal and bPal.accentRed, "ff453a")
 			local priceRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
 			local playerFaction = (MP.GetPlayerFactionCode and MP.GetPlayerFactionCode()) or "AH"
 			local playerKnowsEnchanting = (MP.ScanPlayerProfessions and (MP.ScanPlayerProfessions().enchanting ~= nil)) or false

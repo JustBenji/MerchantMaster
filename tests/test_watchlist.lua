@@ -1405,6 +1405,71 @@ do
 	W.Clear()
 end
 
+-- 14. Cycle 3 Regressions: #601/#578 Theme consolidation, Light-mode hover scrim, 960/1024px 0-overflow geometry
+do
+	check(view.shopButton and view.shopButton._mmTactileMicroUX == true and view.shopButton._mmHoverTint ~= nil,
+		"Cycle 3 #601: Watchlist buttons adopt shared Theme.AttachTactileMicroUX")
+
+	if Theme and Theme.SetMode and Theme.GetMode then
+		local prevSkin = Theme.GetSkin and Theme.GetSkin()
+		local prevMode = Theme.GetMode()
+		if Theme.SetSkin then Theme.SetSkin("standard") end
+		Theme.SetMode("light")
+		local lc = view.shopButton._mmHoverTint and view.shopButton._mmHoverTint._colorTexture
+		check(type(lc) == "table" and lc[1] == 0 and lc[2] == 0 and lc[3] == 0,
+			"Cycle 3 Light Mode: Watchlist hover tint switches to dark scrim (0,0,0)")
+		Theme.SetMode("dark")
+		local dc = view.shopButton._mmHoverTint and view.shopButton._mmHoverTint._colorTexture
+		check(type(dc) == "table" and dc[1] == 1 and dc[2] == 1 and dc[3] == 1,
+			"Cycle 3 Dark Mode: Watchlist hover tint restores white lift (1,1,1)")
+		if Theme.SetSkin and prevSkin then Theme.SetSkin(prevSkin) end
+		Theme.SetMode(prevMode)
+	end
+
+	local prevVW = view:GetWidth()
+	local prevHBW = tbl.headerBar and tbl.headerBar:GetWidth()
+	for _, spec in ipairs({ { mainW = 716, tblW = 692, tag = "960px" }, { mainW = 780, tblW = 756, tag = "1024px" } }) do
+		view:SetWidth(spec.mainW)
+		if tbl.headerBar then tbl.headerBar:SetWidth(spec.tblW) end
+		W.Layout(spec.mainW, 540)
+		local sumW = 4
+		for i, col in ipairs(tbl.columns or {}) do
+			sumW = sumW + (col.width or 0) + (i > 1 and 5 or 0)
+		end
+		check(sumW <= spec.tblW,
+			string.format("Cycle 3 Geometry: Watchlist fits %s with 0px overflow (sumW=%d <= %d)", spec.tag, sumW, spec.tblW))
+	end
+
+	view:SetWidth(716)
+	W.Layout(716, 540)
+	W.SetShiftMode(true)
+	check(view.summary and not view.summary:IsShown(),
+		"Cycle 3 Geometry: Watchlist hides summary under Shift Quick-Add at 960px to prevent overlap")
+	W.SetShiftMode(false)
+	check(view.summary and view.summary:IsShown(),
+		"Cycle 3 Geometry: Watchlist restores summary when Shift Quick-Add releases at 960px")
+
+	view:SetWidth(prevVW or 1076)
+	if tbl.headerBar and prevHBW then tbl.headerBar:SetWidth(prevHBW) end
+	W.Layout(prevVW or 1076, 730)
+	for _, mKey in ipairs({ "unitAH", "portfolioValue", "craftCost", "profit", "trend24hDelta" }) do
+		local foundCol
+		for _, c in ipairs(tbl.columns or {}) do if c.key == mKey then foundCol = c; break end end
+		check(foundCol and (foundCol.minWidth or 0) >= 70,
+			"Cycle 3 Geometry: Watchlist restores money col '" .. mKey .. "' minWidth >= 70 after wide relayout")
+	end
+
+	-- UIUX-51(a): Watchlist heatPopover clamps to screen and closes cleanly on ESCAPE
+	local hPop = W.GetHeatPopover and W.GetHeatPopover()
+	if hPop then
+		hPop:Show()
+		if hPop._scripts and hPop._scripts.OnKeyDown then
+			hPop._scripts.OnKeyDown(hPop, "ESCAPE")
+		end
+		check(not hPop:IsShown(), "UIUX-51: Watchlist heatPopover dismisses on ESCAPE")
+	end
+end
+
 -- Cleanup
 host.clearSyntheticSnapshots()
 MerchantMasterDB.shoppingList = {}

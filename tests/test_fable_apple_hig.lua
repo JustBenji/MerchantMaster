@@ -1768,6 +1768,13 @@ do
 	check(fbSell:IsEnabled() == false, "CreateFramedButton pulse mode treats SetEnabled(nil) as disabled (UI_AHSellTab compat)")
 	fbMM:SetEnabled(nil)
 	check(fbMM:IsEnabled() == true, "CreateFramedButton standard mode treats SetEnabled(nil) as enabled (MerchantMaster compat)")
+	-- TRIAGE-SEAM-14: disabled non-pulse button still repaints fill/stroke/text/skinArt/dot and unpacks nil specAlpha cleanly
+	fbMM:SetEnabled(false)
+	fbMM:PaintStyle({ 0.22, 0.33, 0.44, 0.90 }, { 0.55, 0.66, 0.77, 0.85 }, { 0.88, 0.77, 0.66, 1.0 }, nil, Theme.ASSETS.glass_r8_fill, { 0.9, 0.2, 0.3, 1.0 })
+	local mmR, mmG, mmB = fbMM.fs:GetTextColor()
+	check(math.abs(mmR - 0.88) < 0.01 and math.abs(mmG - 0.77) < 0.01 and math.abs(mmB - 0.66) < 0.01
+		and fbMM.skinArt:IsShown() and fbMM._dotCol and fbMM._dotCol[1] == 0.9,
+		"TRIAGE-SEAM-14: Disabled non-pulse CreateFramedButton still paints style & unpacks (nil, skinTex, dotCol)")
 
 	-- H-LIST-21: Theme.OpenDropDown guards non-table ddOpts and secret opt/label/key safely
 	local origSecretVal, origSecretTbl = _G.issecretvalue, _G.issecrettable

@@ -1708,6 +1708,11 @@ local function fullPalette(palOverride)
 end
 
 local function palHex(key, pal, fbHex)
+    local h = H()
+    local theme = h and h.Theme
+    if theme and theme.PalHex then
+        return theme.PalHex(key, fbHex, pal)
+    end
     local hex = (pal and pal[key]) or fbHex or "ffffff"
     return "|cff" .. tostring(hex)
 end

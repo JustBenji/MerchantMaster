@@ -4,6 +4,22 @@
 
 local ADDON, ns = ...
 
+local function isSecretVal(value)
+	if _G.issecretvalue then
+		local ok, result = pcall(_G.issecretvalue, value)
+		return not ok or result == true
+	end
+	return false
+end
+
+local function isSecretTbl(value)
+	if _G.issecrettable then
+		local ok, result = pcall(_G.issecrettable, value)
+		return not ok or result == true
+	end
+	return false
+end
+
 function ns.GetAddonVersion()
 	local v = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version"))
 		or (GetAddOnMetadata and GetAddOnMetadata(ADDON, "Version"))
@@ -639,13 +655,14 @@ end
 
 local function inTransitItemsForTarget(targetKey, targetChar, outByID, outByName, excludeOrderFlowAH)
 	local ldb = _G.MerchantMasterLedgerDB
-	local list = ldb and ldb.inTransitMail
+	local list = (not isSecretTbl(ldb) and type(ldb) == "table" and not isSecretTbl(ldb.inTransitMail)) and ldb.inTransitMail or nil
 	if type(list) ~= "table" then return end
 	local nowT = nowEpochSafe()
-	local tName = type(targetChar) == "table" and targetChar.name or nil
-	local tFirst = type(targetChar) == "table" and targetChar.firstName or (type(tName) == "string" and tName:match("^([^%s]+)%s+") or nil)
-	local tEcon = (type(targetChar) == "table" and targetChar.economy) or (app.char and app.char.economy) or nil
-	local tRealm = (type(targetChar) == "table" and targetChar.realm) or (GetRealmName and GetRealmName()) or nil
+	local hasTargetChar = (not isSecretTbl(targetChar) and type(targetChar) == "table")
+	local tName = hasTargetChar and not isSecretVal(targetChar.name) and targetChar.name or nil
+	local tFirst = hasTargetChar and not isSecretVal(targetChar.firstName) and targetChar.firstName or (type(tName) == "string" and tName:match("^([^%s]+)%s+") or nil)
+	local tEcon = (hasTargetChar and not isSecretVal(targetChar.economy) and targetChar.economy) or (app.char and app.char.economy) or nil
+	local tRealm = (hasTargetChar and not isSecretVal(targetChar.realm) and targetChar.realm) or (GetRealmName and GetRealmName()) or nil
 	local firstKey = (tEcon and tRealm and tFirst and tFirst ~= "") and (tostring(tEcon) .. "-" .. tostring(tRealm) .. "-" .. tostring(tFirst)) or nil
 	local tNameStr = (type(tName) == "string" and tName ~= "" and tName)
 		or (type(targetKey) == "string" and (targetKey:match("%-([^%-]+)$") or targetKey))
@@ -653,39 +670,46 @@ local function inTransitItemsForTarget(targetKey, targetChar, outByID, outByName
 	local tNameLow = tNameStr and (tNameStr:match("^%s*(.-)%s*$") or tNameStr):lower() or nil
 	local tFirstLow = (type(tFirst) == "string" and tFirst ~= "") and tFirst:lower() or nil
 	local tEconKey = tEcon or (type(targetKey) == "string" and targetKey:match("^([^%-]+%-[^%-]+)%-")) or nil
-	local tGuid = type(targetChar) == "table" and targetChar.guid or nil
-	local hostChars = _G.MerchantMasterDB and _G.MerchantMasterDB.chars
+	local tGuid = hasTargetChar and not isSecretVal(targetChar.guid) and targetChar.guid or nil
+	local mdb = _G.MerchantMasterDB
+	local hostChars = (not isSecretTbl(mdb) and type(mdb) == "table" and not isSecretTbl(mdb.chars) and type(mdb.chars) == "table") and mdb.chars or nil
 	for _, e in ipairs(list) do
-		local eTo = type(e) == "table" and e.toChar or nil
-		local eEcon = (type(e) == "table" and e.econ) or (type(eTo) == "string" and eTo:match("^([^%-]+%-[^%-]+)%-")) or nil
-		if type(e) == "table" and (tonumber(e.expiresAt) or 0) > nowT and (not tEconKey or not eEcon or eEcon == tEconKey) then
-			local matched = (targetKey and eTo == targetKey) or (firstKey and eTo == firstKey)
-			if not matched and type(eTo) == "string" and eTo ~= "" and tNameLow then
-				local eShort = (eTo:match("%-([^%-]+)$") or eTo):lower()
-				if eShort == tNameLow then
-					matched = true
-				elseif tFirstLow and eShort == tFirstLow then
-					local eRec = hostChars and hostChars[eTo]
-					local eGuid = type(eRec) == "table" and eRec.guid or nil
-					if not (tGuid and eGuid and tGuid ~= eGuid) then
+		if not isSecretTbl(e) and type(e) == "table" then
+			local eTo = (not isSecretVal(e.toChar)) and e.toChar or nil
+			local eEcon = ((not isSecretVal(e.econ)) and e.econ) or (type(eTo) == "string" and eTo:match("^([^%-]+%-[^%-]+)%-")) or nil
+			local expAt = (not isSecretVal(e.expiresAt)) and tonumber(e.expiresAt) or 0
+			if expAt and expAt == expAt and expAt > nowT and (not tEconKey or not eEcon or eEcon == tEconKey) then
+				local matched = (targetKey and eTo == targetKey) or (firstKey and eTo == firstKey)
+				if not matched and type(eTo) == "string" and eTo ~= "" and tNameLow then
+					local eShort = (eTo:match("%-([^%-]+)$") or eTo):lower()
+					if eShort == tNameLow then
 						matched = true
+					elseif tFirstLow and eShort == tFirstLow then
+						local eRec = hostChars and hostChars[eTo]
+						local eGuid = (not isSecretTbl(eRec) and type(eRec) == "table" and not isSecretVal(eRec.guid)) and eRec.guid or nil
+						if not (tGuid and eGuid and tGuid ~= eGuid) then
+							matched = true
+						end
 					end
 				end
-			end
-			if matched then
-				local isAHTransit = (e.fromChar == "Auction House")
-				for id, q in pairs(e.items or {}) do
-					local nid = tonumber(id)
-					local qty = tonumber(q) or 0
-					if nid and nid > 0 and qty > 0 then
-						local nm = (ns.ItemName and ns.ItemName(nid))
-							or (_G.GetItemInfo and _G.GetItemInfo(nid))
-							or (app.itemIDs_reverse and app.itemIDs_reverse[nid])
-							or ("Item #" .. tostring(nid))
-						if not (excludeOrderFlowAH and isAHTransit and hasOrderFlowTrackedAHPurchase(nid, nm)) then
-							if outByID then outByID[nid] = (outByID[nid] or 0) + qty end
-							if outByName then
-								outByName[nm] = (outByName[nm] or 0) + qty
+				if matched and not isSecretTbl(e.items) and type(e.items) == "table" then
+					local isAHTransit = (not isSecretVal(e.fromChar) and e.fromChar == "Auction House")
+					for id, q in pairs(e.items) do
+						if not isSecretVal(id) and not isSecretVal(q) then
+							local nid = tonumber(id)
+							local qty = tonumber(q) or 0
+							if nid and nid == nid and nid > 0 and nid < math.huge and nid == math.floor(nid)
+								and qty == qty and qty > 0 and qty < math.huge then
+								local nm = (ns.ItemName and ns.ItemName(nid))
+									or (_G.GetItemInfo and _G.GetItemInfo(nid))
+									or (app.itemIDs_reverse and app.itemIDs_reverse[nid])
+									or ("Item #" .. tostring(nid))
+								if not (excludeOrderFlowAH and isAHTransit and hasOrderFlowTrackedAHPurchase(nid, nm)) then
+									if outByID then outByID[nid] = (outByID[nid] or 0) + qty end
+									if outByName then
+										outByName[nm] = (outByName[nm] or 0) + qty
+									end
+								end
 							end
 						end
 					end
@@ -696,7 +720,8 @@ local function inTransitItemsForTarget(targetKey, targetChar, outByID, outByName
 end
 
 local function findCharKeyByTable(targetTbl)
-	if not (targetTbl and MerchantMasterDB and MerchantMasterDB.chars) then return nil end
+	if not (targetTbl and not isSecretTbl(MerchantMasterDB) and type(MerchantMasterDB) == "table"
+		and not isSecretTbl(MerchantMasterDB.chars) and type(MerchantMasterDB.chars) == "table") then return nil end
 	for k, v in pairs(MerchantMasterDB.chars) do
 		if v == targetTbl then return k end
 	end
@@ -1661,7 +1686,7 @@ end -- end inventory/tradeskill helpers scope
 ---------------------------------------------------------------------------------------------------
 -- Waylaid Crates in Player's Bags + Tooltip Enhancer
 
-local bagCrates, rankBundles, bundleText, suppressCratePostCall, isSecretVal, isSecretTbl
+local bagCrates, rankBundles, bundleText, suppressCratePostCall
 local crateMoneyText, crateRateText, buildCrateTooltipInfo, appendCrateBundleLines, appendCrateRepLines
 do
 local BUNDLE_LINE = "^%s*%-%s*(%d+)%s*[xX]?%s+(.-)%s*$"
@@ -1866,22 +1891,6 @@ function app.setCrateTooltips(on)
 			GameTooltip:Hide()
 		end
 	end
-end
-
-function isSecretVal(value)
-	if _G.issecretvalue then
-		local ok, result = pcall(_G.issecretvalue, value)
-		return not ok or result == true
-	end
-	return false
-end
-
-function isSecretTbl(value)
-	if _G.issecrettable then
-		local ok, result = pcall(_G.issecrettable, value)
-		return not ok or result == true
-	end
-	return false
 end
 
 local function safeTipNum(value)
@@ -3302,17 +3311,12 @@ local function getPal()
 	return (ns.Theme and (ns.Theme.PALETTE or ns.Theme.COLORS)) or {}
 end
 
-local function palHex(key, fb)
-	local p = getPal()
-	return "|cff" .. tostring((p and p[key]) or fb or "ffffff")
-end
-
 local function formatRepColumnCell(data)
 	if (tonumber(data and data.reqRep) or 0) > 0 then
 		local color = data.repMet == false and "hexDanger" or "hexPositive"
-		return palHex(color, data.repMet == false and "ff453a" or "30d158") .. tostring(data.repLabel or "Rep") .. "|r"
+		return ns.Theme.PalHex(color, data.repMet == false and "ff453a" or "30d158") .. tostring(data.repLabel or "Rep") .. "|r"
 	end
-	return palHex("hexMuted", "98989d") .. "-|r"
+	return ns.Theme.PalHex("hexMuted", "98989d") .. "-|r"
 end
 
 local function addRecipeRepTooltipLine(row)
@@ -3343,7 +3347,7 @@ local function zeroMoney(unit, sectionKey)
 		end
 	end
 	local unitKey = (unit == "g" and "hexGold") or (unit == "s" and "hexSilver") or "hexCopper"
-	return palHex("hexText") .. "0|r" .. palHex(unitKey) .. (unit or "c") .. "|r"
+	return ns.Theme.PalHex("hexText") .. "0|r" .. ns.Theme.PalHex(unitKey) .. (unit or "c") .. "|r"
 end
 
 local function priceDisplayModeLabel()
@@ -4149,7 +4153,7 @@ do
 		local cnt = tonumber(s.count) or 0
 		local spend = tonumber(s.spend) or 0
 		local costTxt = (spend > 0) and moneyText(spend, false, { section = "mm_merchant" }) or zeroMoney("g", "mm_merchant")
-		local txt = palHex("hexText", "ffffff") .. tostring(cnt) .. "|r" .. palHex("hexMuted", "98989d") .. " · |r" .. costTxt
+		local txt = ns.Theme.PalHex("hexText", "ffffff") .. tostring(cnt) .. "|r" .. ns.Theme.PalHex("hexMuted", "98989d") .. " · |r" .. costTxt
 		cartSummaryFs:SetText(txt)
 		local plain = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 		local textW = (cartSummaryFs.GetUnboundedStringWidth and cartSummaryFs:GetUnboundedStringWidth())
@@ -4559,14 +4563,22 @@ end
 
 function statusCapsule._detachSyncRight()
 	if statusSyncFs.ClearAllPoints then statusSyncFs:ClearAllPoints() end
-	statusSyncFs:SetPoint("LEFT", statusVDiv, "RIGHT", 8, 0)
+	if statusCapsule._compactEcon then
+		statusSyncFs:SetPoint("LEFT", statusDot, "RIGHT", 7, 0)
+	else
+		statusSyncFs:SetPoint("LEFT", statusVDiv, "RIGHT", 8, 0)
+	end
 end
 
 function statusCapsule._attachSyncRight(rbW)
 	local rw = tonumber(rbW) or statusCapsule._getRefreshButtonWidth()
 	local rightOff = -(rw + 13) -- exact 8px clearance left of ahRefresh.button (anchored RIGHT -5)
 	if statusSyncFs.ClearAllPoints then statusSyncFs:ClearAllPoints() end
-	statusSyncFs:SetPoint("LEFT", statusVDiv, "RIGHT", 8, 0)
+	if statusCapsule._compactEcon then
+		statusSyncFs:SetPoint("LEFT", statusDot, "RIGHT", 7, 0)
+	else
+		statusSyncFs:SetPoint("LEFT", statusVDiv, "RIGHT", 8, 0)
+	end
 	statusSyncFs:SetPoint("RIGHT", statusCapsule, "RIGHT", rightOff, 0)
 	statusSyncFs._rightClearance = -rightOff
 	statusSyncFs._rightAnchorBtn = winChrome and winChrome.ahRefresh and winChrome.ahRefresh.button or nil
@@ -4598,6 +4610,7 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 	local w = math.ceil(STATUS_LEAD_W + w1 + STATUS_MID_W + w2 + STATUS_TAIL_W) + 8
 	local customSkin = (ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()) and true or false
 	local maxAvailW
+	local compactEcon = false
 	if customSkin then
 		local hdr = app.ui and app.ui.skinHeader
 		local titleFs = app.ui and app.ui.brandTitleFs
@@ -4635,29 +4648,57 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 			and app.canFitToolbarCharScope and not app.canFitToolbarCharScope() and app.syncToolbarCharScope then
 			app.syncToolbarCharScope(true)
 		end
-		local tbW = (toolbar.GetWidth and toolbar:GetWidth()) or 0
-		if tbW <= 200 then
+		local rawTbW = (toolbar.GetWidth and toolbar:GetWidth()) or 0
+		local hasRealTbW = (rawTbW > 200)
+		local tbW = rawTbW
+		if not hasRealTbW then
 			local cartW = (app.ui and app.ui.topCartBtn and app.ui.topCartBtn.GetWidth and app.ui.topCartBtn:GetWidth()) or 184
 			local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1840
 			tbW = math.max(760, pw - 216 - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 84 + 8))
 		end
+		local scopeFrame = app.ui and app.ui.scopeSeg and app.ui.scopeSeg.frame
+		if hasRealTbW and scopeFrame then
+			if tbW < (486 + rbW + 96) then
+				if scopeFrame:IsShown() then
+					scopeFrame._mmCompactHidden = true
+					scopeFrame:Hide()
+				end
+			elseif scopeFrame._mmCompactHidden then
+				scopeFrame._mmCompactHidden = nil
+				scopeFrame:Show()
+			end
+		end
+		local scopeShown = (scopeFrame and scopeFrame:IsShown()) and true or false
 		local charShown = (app.ui and app.ui.charScopeSeg and app.ui.charScopeSeg.frame and app.ui.charScopeSeg.frame:IsShown()) and true or false
-		local leftUsed = charShown and 648 or 486
+		local leftUsed = charShown and 648 or (scopeShown and 486 or 240)
 		local rawAvail = math.floor(tbW - leftUsed)
-		if charShown then
+		if hasRealTbW then
+			maxAvailW = math.max(rbW + 24, rawAvail)
+		elseif charShown then
 			maxAvailW = math.max(176, rawAvail)
 		else
 			maxAvailW = math.max(256 + extraBtnW, rawAvail)
 		end
+		if hasRealTbW and maxAvailW < (210 + extraBtnW) then
+			compactEcon = true
+			w = math.ceil(STATUS_LEAD_W + w2 + STATUS_TAIL_W) + 8
+		end
 	end
+	statusCapsule._compactEcon = compactEcon
+	if statusEconFs then statusEconFs:SetShown(not compactEcon) end
+	if statusVDiv then statusVDiv:SetShown(not compactEcon) end
 	local hardCap = (customSkin and (minSyncW and 400 or 330) or 440) + extraBtnW
 	local cap = math.min(hardCap, maxAvailW)
-	if w < 176 then
-		w = 176
+	local minW = math.min(176, cap)
+	if w < minW then
+		w = minW
 	elseif w > cap then
 		w = cap
 	end
-	if floorW and w < floorW then w = floorW end
+	if floorW then
+		local effFloor = math.min(floorW, cap)
+		if w < effFloor then w = effFloor end
+	end
 	statusCapsule:SetWidth(w)
 	statusCapsule._attachSyncRight(rbW)
 	return w
@@ -5673,8 +5714,12 @@ end
 	if panel.GetFrameStrata and sidebarOptionsHost.SetFrameStrata then
 		sidebarOptionsHost:SetFrameStrata("DIALOG")
 	end
-	if panel.GetFrameLevel and sidebarOptionsHost.SetFrameLevel then
-		sidebarOptionsHost:SetFrameLevel(panel:GetFrameLevel() + 40)
+	local popLevel = (panel.GetFrameLevel and (panel:GetFrameLevel() + 40)) or 42
+	if sidebarOptionsHost.SetFrameLevel then
+		sidebarOptionsHost:SetFrameLevel(popLevel)
+	end
+	if sidebarOptionsHost.SetClampedToScreen then
+		sidebarOptionsHost:SetClampedToScreen(true)
 	end
 	sidebarOptionsHost:EnableMouse(true)
 	sidebarOptionsHost.surface = ns.Theme.NineApple(sidebarOptionsHost, "glass_r16", ns.Theme.COLORS.toolbarBg, ns.Theme.COLORS.borderStrong, {
@@ -5683,10 +5728,49 @@ end
 	})
 	sidebarOptionsHost:Hide()
 	app.ui.sidebarOptionsHost = sidebarOptionsHost
-	ns.Theme.RegisterWidget(sidebarOptionsHost, function()
-		local pal = ns.Theme.PALETTE
-		if sidebarOptionsHost.surface and sidebarOptionsHost.surface.UpdateTheme then
-			sidebarOptionsHost.surface:UpdateTheme(pal.toolbarBg, pal.borderStrong)
+
+	local function isPopCombatLocked()
+		return (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
+	end
+	local function isPopMouseOver(f)
+		if not (f and f.IsShown and f:IsShown()) then return false end
+		if f.IsMouseOver then
+			local ok, over = pcall(f.IsMouseOver, f)
+			if ok and over then return true end
+		end
+		return false
+	end
+	local popCatcher = CreateFrame("Button", nil, UIParent)
+	popCatcher:SetAllPoints(UIParent)
+	if popCatcher.SetFrameStrata then popCatcher:SetFrameStrata("DIALOG") end
+	if popCatcher.SetFrameLevel then popCatcher:SetFrameLevel(math.max(1, popLevel - 1)) end
+	popCatcher:EnableMouse(true)
+	popCatcher:Hide()
+	popCatcher:SetScript("OnClick", function()
+		if isPopMouseOver(sidebarOptionsHost) then return end
+		sidebarOptionsHost:Hide()
+	end)
+	sidebarOptionsHost._catcher = popCatcher
+	sidebarOptionsHost:SetScript("OnEvent", function(self, ev)
+		if ev == "PLAYER_REGEN_ENABLED" and self:IsShown() and not isPopCombatLocked() then
+			if self.EnableKeyboard then self:EnableKeyboard(true) end
+			if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+		end
+	end)
+	sidebarOptionsHost:SetScript("OnKeyDown", function(self, key)
+		if isSecretVal(key) or type(key) ~= "string" then
+			if not isPopCombatLocked() and self.SetPropagateKeyboardInput then
+				self:SetPropagateKeyboardInput(true)
+			end
+			return
+		end
+		if key == "ESCAPE" then
+			if not isPopCombatLocked() and self.SetPropagateKeyboardInput then
+				self:SetPropagateKeyboardInput(false)
+			end
+			self:Hide()
+		elseif not isPopCombatLocked() and self.SetPropagateKeyboardInput then
+			self:SetPropagateKeyboardInput(true)
 		end
 	end)
 
@@ -5712,6 +5796,18 @@ end
 	local pCloseIcon = ns.Theme.AppleIcon(popCloseBtn, "close", 11, ns.Theme.COLORS.textMuted)
 	pCloseIcon:SetPoint("CENTER")
 	popCloseBtn:SetScript("OnClick", function() sidebarOptionsHost:Hide() end)
+	sidebarOptionsHost.closeIcon = pCloseIcon
+
+	ns.Theme.RegisterWidget(sidebarOptionsHost, function()
+		local pal = getPal()
+		if sidebarOptionsHost.surface and sidebarOptionsHost.surface.UpdateTheme then
+			sidebarOptionsHost.surface:UpdateTheme(pal.toolbarBg, pal.borderStrong)
+		end
+		if pCloseIcon and pCloseIcon.SetVertexColor then
+			local ic = pal.textMuted or pal.textSecondary or { 0.60, 0.62, 0.66, 1 }
+			pCloseIcon:SetVertexColor(ic[1], ic[2], ic[3], ic[4] or 1)
+		end
+	end)
 
 	local y = -32
 
@@ -5855,10 +5951,21 @@ end
 	end)
 	app.ui.priceFmtBtn = priceFmtBtn
 	updatePriceFormatButton(priceFmtBtn)
-	sidebarOptionsHost:SetScript("OnShow", function()
+	sidebarOptionsHost:SetScript("OnShow", function(self)
 		updatePriceFormatButton(priceFmtBtn)
 		updateUiSkinButton(app.ui.uiSkinBtn)
 		if app.ui.tableStyleBtn then updateTableStyleButton(app.ui.tableStyleBtn) end
+		if self._catcher then
+			if self.GetFrameLevel and self._catcher.SetFrameLevel then
+				self._catcher:SetFrameLevel(math.max(1, (self:GetFrameLevel() or 42) - 1))
+			end
+			self._catcher:Show()
+		end
+		if self.RegisterEvent then self:RegisterEvent("PLAYER_REGEN_ENABLED") end
+		if not isPopCombatLocked() then
+			if self.EnableKeyboard then self:EnableKeyboard(true) end
+			if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+		end
 	end)
 
 	local optionsBtn = CreateFrame("Button", nil, sidebarOptionsHost, "UIPanelButtonTemplate")
@@ -6440,7 +6547,14 @@ end
 		return true
 	end
 
-	sidebarOptionsHost:HookScript("OnHide", function()
+	sidebarOptionsHost:HookScript("OnHide", function(self)
+		if self.UnregisterEvent then self:UnregisterEvent("PLAYER_REGEN_ENABLED") end
+		if self.EnableKeyboard and not isPopCombatLocked() then
+			self:EnableKeyboard(false)
+		end
+		if self._catcher and self._catcher.Hide then
+			self._catcher:Hide()
+		end
 		if sidebarOptionsHost._mode == "filters" then
 			sidebarOptionsHost._mode = "tools"
 			sidebarOptionsHost._anchorBtn = nil
@@ -6912,8 +7026,33 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 	end)
 	ScrollUtil.InitScrollBoxListWithScrollBar(scrollBox, scrollBar, linearView)
 
+	local emptyFs = scrollBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	emptyFs:SetPoint("CENTER", scrollBox, "CENTER", 0, 0)
+	emptyFs:SetPoint("LEFT", scrollBox, "LEFT", 24, 0)
+	emptyFs:SetPoint("RIGHT", scrollBox, "RIGHT", -24, 0)
+	emptyFs:SetJustifyH("CENTER")
+	if emptyFs.SetWordWrap then emptyFs:SetWordWrap(true) end
+	emptyFs:SetText((opts and opts.emptyText) or "No matching items found. Try adjusting filters or scanning the Auction House.")
+	themeLabel(emptyFs, 12, "regular", "textMuted")
+	emptyFs:Hide()
+	tbl.emptyFs = emptyFs
+
+	function tbl.setTopOffset(newTop)
+		if type(newTop) ~= "number" then return end
+		headerBar:ClearAllPoints()
+		headerBar:SetPoint("TOPLEFT", 6, newTop)
+		headerBar:SetPoint("TOPRIGHT", -18, newTop)
+		inset:ClearAllPoints()
+		inset:SetPoint("TOPLEFT", 0, newTop - headerGap)
+		inset:SetPoint("BOTTOMRIGHT", 0, padBottom)
+	end
+
 	function tbl.setRows(rows)
+		rows = rows or {}
 		for idx, r in ipairs(rows) do r.rowIndex = idx end
+		if tbl.emptyFs then
+			tbl.emptyFs:SetShown(#rows == 0)
+		end
 		scrollBox:SetDataProvider(CreateDataProvider(rows), ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition or true)
 	end
 
@@ -7948,12 +8087,12 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		local skinKey = isCustom and ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
 		local isLight = (pal.mode == "light")
 
-		local hText, hSec, hMuted = palHex("hexText"), palHex("hexSecondary", "ebebf5"), palHex("hexMuted", "98989d")
-		local hPos, hBlue = palHex("hexPositive", "30d158"), palHex("hexBlue", "5ac8fa")
-		local hWarn = palHex("hexWarning", "ff9230")
-		local hSub = palHex("hexCartSub", isLight and "6b24a8" or "d4b3ff")
-		local hTeal = palHex("hexCartTeal", isLight and "0a6b82" or "56d4e8")
-		local hGold = palHex("hexGold", isLight and "8a5a00" or "f7d57c")
+		local hText, hSec, hMuted = ns.Theme.PalHex("hexText"), ns.Theme.PalHex("hexSecondary", "ebebf5"), ns.Theme.PalHex("hexMuted", "98989d")
+		local hPos, hBlue = ns.Theme.PalHex("hexPositive", "30d158"), ns.Theme.PalHex("hexBlue", "5ac8fa")
+		local hWarn = ns.Theme.PalHex("hexWarning", "ff9230")
+		local hSub = ns.Theme.PalHex("hexCartSub", isLight and "6b24a8" or "d4b3ff")
+		local hTeal = ns.Theme.PalHex("hexCartTeal", isLight and "0a6b82" or "56d4e8")
+		local hGold = ns.Theme.PalHex("hexGold", isLight and "8a5a00" or "f7d57c")
 
 		local isSubCraftHeader = (not data.isMainRow) and (data.makeMyself or data.canToggleCraft)
 		local isNestedLeaf = (not data.isMainRow) and (not isSubCraftHeader) and (data.isSubRow == true or (tonumber(data.indent) or 0) >= 2)
@@ -8568,7 +8707,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			if isCraft then
 				local diff = (data.ahTotalPrice and data.craftTotalPrice) and (data.ahTotalPrice - data.craftTotalPrice) or 0
 				if diff > 0 then
-					subTxt = hTeal .. "Saves |r" .. ns.FormatMoneyCompact(diff) .. hTeal .. " · Not sent to AH|r"
+					subTxt = hTeal .. "Saves |r" .. ns.FormatMoneyCompact(diff, false, "crafting_strip") .. hTeal .. " · Not sent to AH|r"
 				else
 					subTxt = hTeal .. "Crafted locally · Not sent to AH|r"
 				end
@@ -8624,9 +8763,9 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			if isOwnedCovered then
 				costFs:SetText(hMuted .. "0c|r")
 			elseif data.isSubRow then
-				costFs:SetText(hSub .. "(|r" .. ns.FormatMoneyCompact(data.lineCost or 0) .. hSub .. ")|r")
+				costFs:SetText(hSub .. "(|r" .. ns.FormatMoneyCompact(data.lineCost or 0, false, "crafting_strip") .. hSub .. ")|r")
 			else
-				costFs:SetText((data.lineFavor and data.lineFavor > 0) and (hText .. tostring(data.lineFavor) .. " Favor|r") or ns.FormatMoneyCompact(data.lineCost or 0))
+				costFs:SetText((data.lineFavor and data.lineFavor > 0) and (hText .. tostring(data.lineFavor) .. " Favor|r") or ns.FormatMoneyCompact(data.lineCost or 0, false, "mm_merchant"))
 			end
 
 			-- Dimensional Semantic Pill: V7-parity 96x22 (BUY AH / VENDOR / OWNED) aligned on uniform 132px right action rail
@@ -8743,7 +8882,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			local mktLine
 			if data.isVendor then
 				local vParts = { "NPC Vendor", "Unl." }
-				if data.ahUnitPrice then vParts[#vParts + 1] = ns.FormatMoneyCompact(data.ahUnitPrice) .. " ea" end
+				if data.ahUnitPrice then vParts[#vParts + 1] = ns.FormatMoneyCompact(data.ahUnitPrice, false, "mm_merchant") .. " ea" end
 				if data.owned and data.owned > 0 and not isOwnedCovered then
 					vParts[#vParts + 1] = string.format("%d own", data.owned)
 				end
@@ -8759,7 +8898,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 					mktParts[#mktParts + 1] = string.format("%.1f/d", data.dailySold)
 				end
 				if data.ahUnitPrice ~= nil then
-					mktParts[#mktParts + 1] = ns.FormatMoneyCompact(data.ahUnitPrice) .. " ea"
+					mktParts[#mktParts + 1] = ns.FormatMoneyCompact(data.ahUnitPrice, false, "mm_merchant") .. " ea"
 				end
 				if data.owned and data.owned > 0 and not isOwnedCovered then
 					mktParts[#mktParts + 1] = string.format("%d own", data.owned)
@@ -8825,7 +8964,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		local isCustom = ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()
 		local skinKey = isCustom and ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
 		local isLight = (pal.mode == "light")
-		local hSub = palHex("hexCartSub", isLight and "6b24a8" or "d4b3ff")
+		local hSub = ns.Theme.PalHex("hexCartSub", isLight and "6b24a8" or "d4b3ff")
 
 		local posCol = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
 		local subCol = pal.cartSubInk or pal.accentPurple or { 0.83, 0.70, 1, 1 }
@@ -9725,98 +9864,6 @@ do
 	local cbDestScrollOffset = 0
 
 	-- Reusable visual primitives (real NineApple 9-slices, socket.blp gold sockets, rounded pills)
-	local function makeFramedBtn(parent, w, h, label, fontSize, opts)
-		opts = opts or {}
-		local b = CreateFrame("Button", opts.name, parent)
-		b:SetSize(w, h)
-		b._enabled = true
-		b._label = tostring(label or "")
-		b.plate = ns.Theme.NineApple(b, "glass_r8",
-			{ 0.08, 0.20, 0.14, 0.94 },
-			{ 0.78, 0.56, 0.20, 0.85 },
-			{ layer = "BACKGROUND", sub = 0, cornerSize = 8, noSpecular = true })
-		if opts.useSkinArt then
-			local sa = b:CreateTexture(nil, "ARTWORK", nil, 0)
-			sa:SetPoint("TOPLEFT", 2, -2)
-			sa:SetPoint("BOTTOMRIGHT", -2, 2)
-			sa:Hide()
-			b.skinArt = sa
-		end
-		local spec = b:CreateTexture(nil, "ARTWORK", nil, 1)
-		spec:SetTexture(ns.Theme.ASSETS.specular_top)
-		spec:SetPoint("TOPLEFT", 4, -1)
-		spec:SetPoint("TOPRIGHT", -4, -1)
-		spec:SetHeight(2)
-		spec:SetVertexColor(1, 0.95, 0.80, 0.22)
-		b.spec = spec
-		local hov = b:CreateTexture(nil, "ARTWORK", nil, 2)
-		hov:SetTexture(ns.Theme.ASSETS.glass_r8_fill)
-		hov:SetPoint("TOPLEFT", 1, -1)
-		hov:SetPoint("BOTTOMRIGHT", -1, 1)
-		hov:SetVertexColor(1, 0.96, 0.85, 1)
-		hov:SetAlpha(0)
-		hov:Hide()
-		b.hov = hov
-
-		local fs = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-		fs:SetJustifyH("CENTER")
-		fs:SetJustifyV("MIDDLE")
-		fs:SetWordWrap(false)
-		applySafeFont(fs, fontSize or 11, "semibold")
-		if opts.withDot then
-			local dot = b:CreateTexture(nil, "OVERLAY", nil, 2)
-			dot:SetTexture(ns.Theme.ASSETS.circle)
-			dot:SetSize(7, 7)
-			dot:SetPoint("LEFT", b, "LEFT", 12, 0)
-			dot:SetVertexColor(0.18, 0.95, 0.56, 1)
-			b.dot = dot
-			fs:SetPoint("LEFT", dot, "RIGHT", 5, 0)
-			fs:SetPoint("RIGHT", b, "RIGHT", -8, 0)
-		else
-			fs:SetPoint("LEFT", b, "LEFT", 6, 0)
-			fs:SetPoint("RIGHT", b, "RIGHT", -6, 0)
-		end
-		fs:SetText(b._label)
-		b.fs = fs
-
-		function b:SetText(txt)
-			self._label = tostring(txt or "")
-			self.fs:SetText(self._label)
-		end
-		function b:GetText()
-			return self._label
-		end
-		local rawSetEnabled = b.SetEnabled
-		function b:SetEnabled(en)
-			self._enabled = (en ~= false)
-			if rawSetEnabled then rawSetEnabled(self, self._enabled) end
-			self:SetAlpha(self._enabled and 1.0 or 0.55)
-		end
-		function b:IsEnabled()
-			return self._enabled ~= false
-		end
-		function b:PaintStyle(fill, stroke, textCol, specAlpha, skinTexPath, dotCol)
-			self.plate:SetFill(fill[1], fill[2], fill[3], fill[4] or 0.95)
-			self.plate:SetStroke(stroke[1], stroke[2], stroke[3], stroke[4] or 0.88)
-			self.fs:SetTextColor(textCol[1], textCol[2], textCol[3], textCol[4] or 1)
-			self.spec:SetVertexColor(1, 0.96, 0.84, specAlpha or 0.20)
-			if self.skinArt then
-				if skinTexPath then
-					self.skinArt:SetTexture(skinTexPath)
-					self.skinArt:SetVertexColor(1, 1, 1, 0.42)
-					self.skinArt:Show()
-				else
-					self.skinArt:Hide()
-				end
-			end
-			if self.dot and dotCol then
-				self.dot:SetVertexColor(dotCol[1], dotCol[2], dotCol[3], dotCol[4] or 1)
-			end
-		end
-		ns._mmHostAnim.AttachPressFeedback(b, { target = fs, hoverTex = hov, hoverAlpha = 0.14, hoverDur = 0.09 })
-		return b
-	end
-
 	local function makeSocket(parent, size)
 		local f = CreateFrame("Frame", nil, parent)
 		f:SetSize(size, size)
@@ -9895,14 +9942,14 @@ do
 	end
 
 	-- Header: framed gold-bordered "Clear", "Restore Full", and Close buttons
-	local cbRestoreBtn = makeFramedBtn(cbHdr, 88, 26, "Restore Full", 10)
+	local cbRestoreBtn = ns.Theme.CreateFramedButton(cbHdr, 88, 26, "Restore Full", 10)
 	cbRestoreBtn:SetPoint("RIGHT", cartBuyerModal.closeBtn, "LEFT", -6, 0)
 	cbRestoreBtn:SetScript("OnClick", function()
 		if app.exitAHBuyingMode then app.exitAHBuyingMode(true) end
 	end)
 	cartBuyerModal.restoreBtn = cbRestoreBtn
 
-	local cbClearBtn = makeFramedBtn(cbHdr, 48, 26, "Clear", 10)
+	local cbClearBtn = ns.Theme.CreateFramedButton(cbHdr, 48, 26, "Clear", 10)
 	cbClearBtn:SetPoint("RIGHT", cbRestoreBtn, "LEFT", -4, 0)
 	cbClearBtn:SetScript("OnClick", function()
 		cbScrollOffset = 0
@@ -9919,7 +9966,7 @@ do
 		if cartBuyerModal.Render then cartBuyerModal.Render() end
 	end)
 	cartBuyerModal.clearBtn = cbClearBtn
-	local cbDockModeBtn = makeFramedBtn(cbHdr, 48, 26, "Snap", 10)
+	local cbDockModeBtn = ns.Theme.CreateFramedButton(cbHdr, 48, 26, "Snap", 10)
 	cbDockModeBtn:SetPoint("RIGHT", cbClearBtn, "LEFT", -4, 0)
 	cartBuyerModal.dockModeBtn = cbDockModeBtn
 	ui.dockModeBtn = cbDockModeBtn
@@ -9948,8 +9995,7 @@ do
 			{ 0.18, 0.72, 0.44, 0.92 },
 			{ initBd[1], initBd[2], initBd[3], 0.88 },
 			{ layer = "ARTWORK", sub = 1, cornerSize = 3, noSpecular = true })
-		local dragging = false
-		local hovered = false
+		local activeThumb = false
 		local curMaxOff = 0
 		local curTrackH = 160
 		local curThumbH = 32
@@ -9957,90 +10003,37 @@ do
 		local lastStroke = { initBd[1], initBd[2], initBd[3], 0.85 }
 
 		local function paintThumbState()
-			local boost = (dragging or hovered) and 0.12 or 0
+			local boost = activeThumb and 0.12 or 0
 			thumb.plate:SetFill(
 				math.min(1, lastFill[1] + boost),
 				math.min(1, lastFill[2] + boost),
 				math.min(1, lastFill[3] + boost),
-				(dragging or hovered) and 1.0 or (lastFill[4] or 0.92)
+				activeThumb and 1.0 or (lastFill[4] or 0.92)
 			)
 			thumb.plate:SetStroke(
 				math.min(1, lastStroke[1] + boost),
 				math.min(1, lastStroke[2] + boost),
 				math.min(1, lastStroke[3] + boost),
-				(dragging or hovered) and 1.0 or (lastStroke[4] or 0.85)
+				activeThumb and 1.0 or (lastStroke[4] or 0.85)
 			)
 		end
 
-		local function cursorToOffset()
-			if not (onSetOffset and curMaxOff > 0) then return end
-			local getCur = _G.GetCursorPosition
-			if type(getCur) ~= "function" then return end
-			local _, cy = getCur()
-			local scale = (track.GetEffectiveScale and track:GetEffectiveScale()) or 1
-			if scale <= 0 then scale = 1 end
-			cy = (cy or 0) / scale
-			local top = (track.GetTop and track:GetTop()) or 0
-			local travel = math.max(1, (curTrackH - 4) - curThumbH)
-			local relY = (top - 2) - cy - (curThumbH * 0.5)
-			local frac = math.max(0, math.min(1, relY / travel))
-			onSetOffset(math.floor(frac * curMaxOff + 0.5))
-		end
-
-		local function stopDrag()
-			if not dragging then return end
-			dragging = false
-			if track.SetScript then track:SetScript("OnUpdate", nil) end
-			paintThumbState()
-		end
-
-		if track.EnableMouseWheel then track:EnableMouseWheel(true) end
-		if track.EnableMouse then track:EnableMouse(true) end
-		track:SetScript("OnMouseWheel", function(_, delta)
-			if onStep then onStep(delta) end
-		end)
-		track:SetScript("OnMouseDown", function(_, btn)
-			if btn ~= "LeftButton" then return end
-			if onSetOffset and type(_G.GetCursorPosition) == "function" and track.GetTop then
-				cursorToOffset()
-			elseif onStep then
-				onStep(-1)
-			end
-		end)
-		track:SetScript("OnHide", stopDrag)
-
-		thumb:SetScript("OnEnter", function()
-			hovered = true
-			paintThumbState()
-		end)
-		thumb:SetScript("OnLeave", function()
-			hovered = false
-			paintThumbState()
-		end)
-		thumb:SetScript("OnMouseDown", function(_, btn)
-			if btn ~= "LeftButton" then return end
-			if onSetOffset and curMaxOff > 0 then
-				dragging = true
+		local dragBinder = ns.Theme.BindScrollbarDrag(track, thumb, {
+			onStep = onStep,
+			onSetOffset = onSetOffset,
+			getState = function() return curMaxOff, curTrackH, curThumbH end,
+			onHoverChange = function(hov, drag)
+				activeThumb = (hov or drag) and true or false
 				paintThumbState()
-				if track.SetScript then
-					track:SetScript("OnUpdate", function()
-						if dragging then cursorToOffset() end
-					end)
-				end
-			end
-		end)
-		thumb:SetScript("OnMouseUp", stopDrag)
-		thumb:SetScript("OnHide", stopDrag)
-		thumb:SetScript("OnClick", function()
-			if not onSetOffset and onStep then onStep(-1) end
-		end)
+			end,
+		})
 		track.thumb = thumb
 		track._draggable = true
 		track:Hide()
 
 		function track:Update(offset, visible, total, isLight, goldBorder, accentCol)
 			if total <= visible or visible <= 0 then
-				stopDrag()
+				if dragBinder and dragBinder.StopDrag then dragBinder.StopDrag() end
 				self:Hide()
 				return false
 			end
@@ -10089,7 +10082,7 @@ do
 	}
 	local cbStageBtns = {}
 	for _, meta in ipairs(STAGE_ORDER) do
-		local sb = makeFramedBtn(cbStageBar, 68, 28, meta.label, 8.5)
+		local sb = ns.Theme.CreateFramedButton(cbStageBar, 68, 28, meta.label, 8.5)
 		sb._stageKey = meta.key
 		local bar = sb:CreateTexture(nil, "OVERLAY", nil, 2)
 		bar:SetHeight(2)
@@ -10145,7 +10138,7 @@ do
 	cbRibbon:SetPoint("TOPRIGHT", cbStageBar, "BOTTOMRIGHT", 0, -4)
 	cbRibbon:SetHeight(64)
 
-	local cbExtendBtn = makeFramedBtn(cbRibbon, 94, 26, "Buying For >", 10)
+	local cbExtendBtn = ns.Theme.CreateFramedButton(cbRibbon, 94, 26, "Buying For >", 10)
 	cbExtendBtn:SetPoint("TOPRIGHT", cbRibbon, "TOPRIGHT", -2, -8)
 	cartBuyerModal.extendBtn = cbExtendBtn
 
@@ -10702,7 +10695,7 @@ do
 
 	cartBuyerModal.spotSubFs = ui.spotSubFs
 
-	local cbOpenAHBtn = makeFramedBtn(cbSpotlight, 114, 30, "Open in AH", 11, { name = "MerchantMasterTaskActionBtn", useSkinArt = true, withDot = false })
+	local cbOpenAHBtn = ns.Theme.CreateFramedButton(cbSpotlight, 114, 30, "Open in AH", 11, { name = "MerchantMasterTaskActionBtn", useSkinArt = true, withDot = false })
 	cbOpenAHBtn:SetPoint("BOTTOMLEFT", cbSpotlight, "BOTTOMLEFT", 10, 10)
 	cbOpenAHBtn:SetScript("OnClick", function()
 		local sk = getFlowStage()
@@ -10767,7 +10760,7 @@ do
 	end)
 	cartBuyerModal.buyBtn = cbOpenAHBtn
 
-	local cbMarkBtn = makeFramedBtn(cbSpotlight, 108, 30, "Mark Bought", 11)
+	local cbMarkBtn = ns.Theme.CreateFramedButton(cbSpotlight, 108, 30, "Mark Bought", 11)
 	cbMarkBtn:SetPoint("LEFT", cbOpenAHBtn, "RIGHT", 6, 0)
 	cbMarkBtn:SetScript("OnClick", function()
 		local sk = getFlowStage()
@@ -10821,7 +10814,7 @@ do
 	end)
 	cartBuyerModal.markBtn = cbMarkBtn
 
-	local cbNextBtn = makeFramedBtn(cbSpotlight, 96, 30, "Next ->", 11)
+	local cbNextBtn = ns.Theme.CreateFramedButton(cbSpotlight, 96, 30, "Next ->", 11)
 	cbNextBtn:SetPoint("LEFT", cbMarkBtn, "RIGHT", 6, 0)
 	cbNextBtn:SetScript("OnClick", function()
 		local sk = getFlowStage()
@@ -10839,7 +10832,7 @@ do
 	end)
 	cartBuyerModal.nextBtn = cbNextBtn
 
-	local cbExtraBtn = makeFramedBtn(cbSpotlight, 62, 30, "Skip", 10)
+	local cbExtraBtn = ns.Theme.CreateFramedButton(cbSpotlight, 62, 30, "Skip", 10)
 	cbExtraBtn:SetPoint("LEFT", cbNextBtn, "RIGHT", 6, 0)
 	cbExtraBtn:SetScript("OnClick", function()
 		local sk = getFlowStage()
@@ -10898,7 +10891,7 @@ do
 		end
 	end
 
-	local cbNextStageBtn = makeFramedBtn(cbSpotlight, 332, 30, "Next Stage ->", 11, { useSkinArt = true, withDot = false })
+	local cbNextStageBtn = ns.Theme.CreateFramedButton(cbSpotlight, 332, 30, "Next Stage ->", 11, { useSkinArt = true, withDot = false })
 	cbNextStageBtn:SetPoint("BOTTOMLEFT", cbSpotlight, "BOTTOMLEFT", 10, 10)
 	cbNextStageBtn:SetPoint("BOTTOMRIGHT", cbSpotlight, "BOTTOMRIGHT", -10, 10)
 	cbNextStageBtn:SetScript("OnClick", function()
@@ -10963,7 +10956,7 @@ do
 		{ 0.14, 0.24, 0.18, 0.94 },
 		{ 0.97, 0.84, 0.49, 0.85 },
 		{ layer = "BACKGROUND", sub = 0, cornerSize = 8, noSpecular = true })
-	local cbFilterClearBtn = makeFramedBtn(cbFilterBar, 60, 18, "Clear x", 9)
+	local cbFilterClearBtn = ns.Theme.CreateFramedButton(cbFilterBar, 60, 18, "Clear x", 9)
 	cbFilterClearBtn:SetPoint("RIGHT", cbFilterBar, "RIGHT", -4, 0)
 	cbFilterClearBtn:SetScript("OnClick", function()
 		if app.cartBuyer and app.cartBuyer.SetDestinationFilter then
@@ -10982,7 +10975,7 @@ do
 	cartBuyerModal.filterClearBtn = cbFilterClearBtn
 
 	-- Big Bottom-Left General Collect All Button + Refresh Button (Stage 2 Overview footer)
-	local cbCollectRefreshBtn = makeFramedBtn(cbStripPane, 82, 34, "Refresh", 11, { useSkinArt = true, withDot = false })
+	local cbCollectRefreshBtn = ns.Theme.CreateFramedButton(cbStripPane, 82, 34, "Refresh", 11, { useSkinArt = true, withDot = false })
 	cbCollectRefreshBtn:SetPoint("BOTTOMRIGHT", cbStripPane, "BOTTOMRIGHT", -2, 2)
 	cbCollectRefreshBtn:SetSize(82, 34)
 	cbCollectRefreshBtn:SetScript("OnClick", function()
@@ -11005,7 +10998,7 @@ do
 	ui.collectRefreshBtn = cbCollectRefreshBtn
 	cartBuyerModal.collectRefreshBtn = cbCollectRefreshBtn
 
-	local cbCollectAllBtn = makeFramedBtn(cbStripPane, 264, 34, "Collect All", 12, { useSkinArt = true, withDot = false })
+	local cbCollectAllBtn = ns.Theme.CreateFramedButton(cbStripPane, 264, 34, "Collect All", 12, { useSkinArt = true, withDot = false })
 	cbCollectAllBtn:SetPoint("BOTTOMLEFT", cbStripPane, "BOTTOMLEFT", 2, 2)
 	cbCollectAllBtn:SetPoint("RIGHT", cbCollectRefreshBtn, "LEFT", -6, 0)
 	cbCollectAllBtn:SetHeight(34)
@@ -11234,13 +11227,13 @@ do
 				GameTooltip:AddLine(string.format("Bought: %d / %d (Remaining: %d)",
 					tonumber(it.bought) or 0, tonumber(it.needed) or 0, tonumber(it.remaining) or 0), 0.90, 0.92, 0.94, true)
 				if it.expectedUnit and it.expectedUnit > 0 then
-					GameTooltip:AddLine("Expected: " .. ns.FormatMoneyCompact(it.expectedUnit), 0.82, 0.86, 0.90, true)
+					GameTooltip:AddLine("Expected: " .. ns.FormatMoneyCompact(it.expectedUnit, false, "mm_merchant"), 0.82, 0.86, 0.90, true)
 				end
 				if it.liveUnit and it.liveUnit > 0 then
-					GameTooltip:AddLine("Live AH: " .. ns.FormatMoneyCompact(it.liveUnit), 0.30, 0.92, 0.50, true)
+					GameTooltip:AddLine("Live AH: " .. ns.FormatMoneyCompact(it.liveUnit, false, "mm_merchant"), 0.30, 0.92, 0.50, true)
 				end
 				if it.maxBuyUnit and it.maxBuyUnit > 0 then
-					GameTooltip:AddLine("Max Buy Cap: " .. ns.FormatMoneyCompact(it.maxBuyUnit), 1.00, 0.84, 0.40, true)
+					GameTooltip:AddLine("Max Buy Cap: " .. ns.FormatMoneyCompact(it.maxBuyUnit, false, "mm_merchant"), 1.00, 0.84, 0.40, true)
 				end
 				GameTooltip:AddLine("Click: Select & search in Auction House", 0.55, 0.90, 1.00, true)
 			elseif sk == "collect" and app.orderFlow then
@@ -11769,7 +11762,7 @@ do
 		ui.destCountPill:Show()
 		cbDestList:Show()
 
-		ui.treeItemPill:Paint(pTagFill, pTagStroke, palHex("hexCartSub", "d4b3ff"), cur and tostring(cur.name or "None") or "None")
+		ui.treeItemPill:Paint(pTagFill, pTagStroke, ns.Theme.PalHex("hexCartSub", "d4b3ff"), cur and tostring(cur.name or "None") or "None")
 
 		local boxFill = isLight and { 1.0, 1.0, 1.0, 0.98 } or (isCustom and { 0.03, 0.09, 0.06, 0.95 } or { 0.12, 0.13, 0.16, 0.95 })
 		ui.chainPlate:SetFill(boxFill[1], boxFill[2], boxFill[3], boxFill[4])
@@ -11800,7 +11793,7 @@ do
 			c:ClearAllPoints()
 			c:SetPoint("TOPLEFT", cbTreeChainBox, "TOPLEFT", 18 + indentPx, yOff)
 			c:SetPoint("TOPRIGHT", cbTreeChainBox, "TOPRIGHT", -10, yOff)
-			c:SetText(palHex("hexGold", "f7d57c") .. label .. "|r")
+			c:SetText(ns.Theme.PalHex("hexGold", "f7d57c") .. label .. "|r")
 			c:Show()
 			yOff = yOff - 14
 		end
@@ -11834,17 +11827,17 @@ do
 					local rg = rList[idxR]
 					local bCol, fCol, statHex
 					if (rg.have or 0) >= (rg.needTotal or 1) then
-						bCol, fCol, statHex = matBorder, matBg, palHex("hexPositive", "30d158")
+						bCol, fCol, statHex = matBorder, matBg, ns.Theme.PalHex("hexPositive", "30d158")
 					elseif (rg.have or 0) >= (rg.needPerCraft or 1) then
-						bCol, fCol, statHex = warnBorder, warnBg, palHex("hexWarning", "ffd60a")
+						bCol, fCol, statHex = warnBorder, warnBg, ns.Theme.PalHex("hexWarning", "ffd60a")
 					else
-						bCol, fCol, statHex = redBorder, redBg, palHex("hexDanger", "ff453a")
+						bCol, fCol, statHex = redBorder, redBg, ns.Theme.PalHex("hexDanger", "ff453a")
 					end
 					pushNode(0, bCol, fCol, rg.itemID,
-						palHex("hexText", "ffffff") .. tostring(rg.name or "Reagent") .. "|r",
+						ns.Theme.PalHex("hexText", "ffffff") .. tostring(rg.name or "Reagent") .. "|r",
 						string.format("%sIn Bags: %d / %d|r %s(%d/craft)|r",
 							statHex, rg.have or 0, rg.needTotal or 0,
-							palHex("hexMuted", "98989d"), rg.needPerCraft or 1))
+							ns.Theme.PalHex("hexMuted", "98989d"), rg.needPerCraft or 1))
 				end
 			end
 			local overflowCnt = math.max(0, #rList - 6)
@@ -11852,7 +11845,7 @@ do
 				ui.chainOverflowFs:ClearAllPoints()
 				ui.chainOverflowFs:SetPoint("TOPLEFT", cbTreeChainBox, "TOPLEFT", 10, yOff)
 				ui.chainOverflowFs:SetPoint("TOPRIGHT", cbTreeChainBox, "TOPRIGHT", -10, yOff)
-				ui.chainOverflowFs:SetText(palHex("hexGold", "f7d57c") .. string.format("+%d more reagent%s", overflowCnt, overflowCnt == 1 and "" or "s") .. "|r")
+				ui.chainOverflowFs:SetText(ns.Theme.PalHex("hexGold", "f7d57c") .. string.format("+%d more reagent%s", overflowCnt, overflowCnt == 1 and "" or "s") .. "|r")
 				ui.chainOverflowFs:Show()
 				cbTreeChainBox:SetHeight(256)
 			elseif #rList > 4 then
@@ -11891,40 +11884,40 @@ do
 				local firstP = provList[1]
 				if #provList == 1 or (firstP.subCraftName and firstP.subCraftName ~= "") then
 					pushNode(0, matBorder, matBg, cur.itemID,
-						palHex("hexText", "ffffff") .. string.format("%dx %s|r", firstP.qty or cur.needed or 1, tostring(cur.name or "")),
-						palHex("hexSecondary", "ebebf5") .. srcSub .. "|r")
+						ns.Theme.PalHex("hexText", "ffffff") .. string.format("%dx %s|r", firstP.qty or cur.needed or 1, tostring(cur.name or "")),
+						ns.Theme.PalHex("hexSecondary", "ebebf5") .. srcSub .. "|r")
 					if firstP.subCraftName and firstP.subCraftName ~= "" then
 						pushConn(0, "v feeds sub-craft")
 						local profTxt = (firstP.subCraftProf and firstP.subCraftProf ~= "") and ("Sub-Craft - " .. tostring(firstP.subCraftProf)) or "Sub-Craft"
 						pushNode(10, subBorder, subBg, firstP.subCraftItemID or cur.itemID,
-							palHex("hexText", "ffffff") .. tostring(firstP.subCraftName) .. "|r",
-							palHex("hexCartSub", "d4b3ff") .. profTxt .. "|r")
+							ns.Theme.PalHex("hexText", "ffffff") .. tostring(firstP.subCraftName) .. "|r",
+							ns.Theme.PalHex("hexCartSub", "d4b3ff") .. profTxt .. "|r")
 						pushConn(10, "v crafts goal")
 						pushNode(20, goalBorder, goalBg, firstP.targetItemID or cur.itemID,
-							palHex("hexText", "ffffff") .. tostring(firstP.targetName or "Shopping List") .. "|r",
-							palHex("hexGold", "f7d57c") .. tostring(firstP.sourceLabel or "Crafting Order") .. "|r")
+							ns.Theme.PalHex("hexText", "ffffff") .. tostring(firstP.targetName or "Shopping List") .. "|r",
+							ns.Theme.PalHex("hexGold", "f7d57c") .. tostring(firstP.sourceLabel or "Crafting Order") .. "|r")
 					else
 						pushConn(0, "v crafts goal")
 						pushNode(10, goalBorder, goalBg, firstP.targetItemID or cur.itemID,
-							palHex("hexText", "ffffff") .. tostring(firstP.targetName or "Shopping List") .. "|r",
-							palHex("hexGold", "f7d57c") .. tostring(firstP.sourceLabel or "Crafting Order") .. "|r")
+							ns.Theme.PalHex("hexText", "ffffff") .. tostring(firstP.targetName or "Shopping List") .. "|r",
+							ns.Theme.PalHex("hexGold", "f7d57c") .. tostring(firstP.sourceLabel or "Crafting Order") .. "|r")
 					end
 				else
 					pushNode(0, matBorder, matBg, cur.itemID,
-						palHex("hexText", "ffffff") .. string.format("%dx %s|r", cur.needed or 1, tostring(cur.name or "")),
-						palHex("hexSecondary", "ebebf5") .. "Shared across " .. tostring(#provList) .. " goals|r")
+						ns.Theme.PalHex("hexText", "ffffff") .. string.format("%dx %s|r", cur.needed or 1, tostring(cur.name or "")),
+						ns.Theme.PalHex("hexSecondary", "ebebf5") .. "Shared across " .. tostring(#provList) .. " goals|r")
 					for pIdx = 1, math.min(2, #provList) do
 						local p = provList[pIdx]
 						pushConn(0, string.format("v %dx for goal", p.qty or 1))
 						pushNode(10, goalBorder, goalBg, p.targetItemID or cur.itemID,
-							palHex("hexText", "ffffff") .. tostring(p.targetName or "Order") .. "|r",
-							palHex("hexGold", "f7d57c") .. tostring(p.sourceLabel or "Crafting Order") .. "|r")
+							ns.Theme.PalHex("hexText", "ffffff") .. tostring(p.targetName or "Order") .. "|r",
+							ns.Theme.PalHex("hexGold", "f7d57c") .. tostring(p.sourceLabel or "Crafting Order") .. "|r")
 					end
 				end
 			elseif cur then
 				pushNode(0, matBorder, matBg, cur.itemID,
-					palHex("hexText", "ffffff") .. string.format("%dx %s|r", cur.needed or 1, tostring(cur.name or "")),
-					palHex("hexSecondary", "ebebf5") .. srcSub .. "|r")
+					ns.Theme.PalHex("hexText", "ffffff") .. string.format("%dx %s|r", cur.needed or 1, tostring(cur.name or "")),
+					ns.Theme.PalHex("hexSecondary", "ebebf5") .. srcSub .. "|r")
 			end
 		end
 		for i = nodeIdx + 1, #cbChainNodes do cbChainNodes[i]:Hide() end
@@ -11933,7 +11926,7 @@ do
 		-- Scrollable & Selectable All Cart Destinations (cross-stage filter)
 		local dests = (app.orderFlow and app.orderFlow.GetAllDestinations) and app.orderFlow.GetAllDestinations()
 			or ((app.cartBuyer and app.cartBuyer.GetAllDestinations) and app.cartBuyer.GetAllDestinations() or {})
-		ui.destCountPill:Paint(pTagFill, pTagStroke, palHex("hexCartSub", "d4b3ff"),
+		ui.destCountPill:Paint(pTagFill, pTagStroke, ns.Theme.PalHex("hexCartSub", "d4b3ff"),
 			string.format("%d %s", #dests, #dests == 1 and "Goal" or "Goals"))
 
 		local maxDestOff = math.max(0, #dests - CB_VISIBLE_DESTS)
@@ -11966,10 +11959,10 @@ do
 					dr.accent:SetColorTexture(dAcc[1], dAcc[2], dAcc[3], 0.92)
 				end
 
-				dr.nameFs:SetText(palHex("hexGold", "f7d57c") .. tostring(d.targetName or "Order") .. "|r")
+				dr.nameFs:SetText(ns.Theme.PalHex("hexGold", "f7d57c") .. tostring(d.targetName or "Order") .. "|r")
 				local bCnt = d.boughtItems or d.boughtMats or 0
 				local tCnt = d.totalItems or d.totalMats or 0
-				local pHex = allDone and palHex("hexPositive", "30d158") or palHex("hexSecondary", "ebebf5")
+				local pHex = allDone and ns.Theme.PalHex("hexPositive", "30d158") or ns.Theme.PalHex("hexSecondary", "ebebf5")
 				dr.progFs:SetText(pHex .. string.format("%d/%d|r", bCnt, tCnt))
 
 				local parts = {}
@@ -11977,7 +11970,7 @@ do
 					local prefix = (m.subCraftName and m.subCraftName ~= "") and ("Via " .. tostring(m.subCraftName) .. " <- ") or ""
 					parts[#parts + 1] = string.format("%s%dx %s%s", prefix, m.qty or 1, tostring(m.name or ""), m.done and " [OK]" or "")
 				end
-				dr.matsFs:SetText(palHex("hexSecondary", "ebebf5") .. table.concat(parts, " + ") .. "|r")
+				dr.matsFs:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. table.concat(parts, " + ") .. "|r")
 				dr:Show()
 			else
 				dr._destKey = nil
@@ -12066,40 +12059,40 @@ do
 				row.icon:Show()
 
 				local pFill, pStroke, statusHex, statusLbl
-				local nameHex = isDone and palHex("hexMuted", "98989d") or palHex("hexText", "ffffff")
+				local nameHex = isDone and ns.Theme.PalHex("hexMuted", "98989d") or ns.Theme.PalHex("hexText", "ffffff")
 				if stageKey == "ah" then
 					if isDone then
 						pFill = isLight and { 0.00, 0.48, 0.18, 0.12 } or { 0.06, 0.28, 0.16, 0.82 }
 						pStroke = isLight and { 0.00, 0.48, 0.18, 0.55 } or { 0.18, 0.95, 0.56, 0.68 }
-						statusHex = palHex("hexPositive", "30d158"); statusLbl = "Bought"
+						statusHex = ns.Theme.PalHex("hexPositive", "30d158"); statusLbl = "Bought"
 					elseif not inAH then
 						pFill = isLight and { 0.00, 0.00, 0.00, 0.06 } or { 0.04, 0.10, 0.07, 0.86 }
 						pStroke = subtleBorder
-						statusHex = palHex("hexSecondary", "ebebf5"); statusLbl = "Waiting"
+						statusHex = ns.Theme.PalHex("hexSecondary", "ebebf5"); statusLbl = "Waiting"
 					elseif it.overBuyCap == true then
 						pFill = isLight and { 0.78, 0.11, 0.15, 0.14 } or { 0.52, 0.07, 0.10, 0.92 }
 						pStroke = isLight and { 0.72, 0.08, 0.10, 0.75 } or { 1.00, 0.36, 0.32, 0.95 }
-						statusHex = isLight and palHex("hexDanger", "b8141a") or "|cffffffff"; statusLbl = "OVER!"
+						statusHex = isLight and ns.Theme.PalHex("hexDanger", "b8141a") or "|cffffffff"; statusLbl = "OVER!"
 					elseif it.priceAlert == "high" then
 						pFill = isLight and { 0.78, 0.11, 0.15, 0.12 } or { 0.48, 0.07, 0.09, 0.88 }
 						pStroke = isLight and { 0.72, 0.08, 0.10, 0.65 } or { 1.00, 0.38, 0.34, 0.88 }
-						statusHex = palHex("hexDanger", "ff453a"); statusLbl = string.format("+%d%%!", it.priceDeltaPct or 0)
+						statusHex = ns.Theme.PalHex("hexDanger", "ff453a"); statusLbl = string.format("+%d%%!", it.priceDeltaPct or 0)
 					elseif it.priceAlert == "up" then
 						pFill = isLight and { 0.68, 0.34, 0.00, 0.12 } or { 0.42, 0.28, 0.04, 0.86 }
 						pStroke = isLight and { 0.68, 0.34, 0.00, 0.65 } or { 1.00, 0.82, 0.36, 0.88 }
-						statusHex = palHex("hexWarning", "ffd60a"); statusLbl = string.format("+%d%%", it.priceDeltaPct or 0)
+						statusHex = ns.Theme.PalHex("hexWarning", "ffd60a"); statusLbl = string.format("+%d%%", it.priceDeltaPct or 0)
 					elseif it.status == "active" then
 						pFill = isLight and { 0.00, 0.48, 0.18, 0.14 } or { 0.08, 0.44, 0.25, 0.88 }
 						pStroke = isLight and { 0.00, 0.48, 0.18, 0.72 } or { 0.18, 0.95, 0.56, 0.95 }
-						statusHex = isLight and palHex("hexPositive", "007a2b") or "|cffffffff"; statusLbl = "In AH"
+						statusHex = isLight and ns.Theme.PalHex("hexPositive", "007a2b") or "|cffffffff"; statusLbl = "In AH"
 					else
 						pFill = isLight and { 0.00, 0.00, 0.00, 0.06 } or { 0.04, 0.10, 0.07, 0.86 }
 						pStroke = subtleBorder
-						statusHex = palHex("hexSecondary", "ebebf5"); statusLbl = "Queued"
+						statusHex = ns.Theme.PalHex("hexSecondary", "ebebf5"); statusLbl = "Queued"
 					end
 					row.cells.name:SetText(nameHex .. tostring(it.name or "?") .. "|r")
-					row.cells.need:SetText(palHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.bought or 0, it.needed or 0) .. "|r")
-					local cartPriceText = (it.targetUnit and it.targetUnit > 0) and ns.FormatMoneyCompact(it.targetUnit, false, "mm_merchant") or (palHex("hexMuted", "98989d") .. "-|r")
+					row.cells.need:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.bought or 0, it.needed or 0) .. "|r")
+					local cartPriceText = (it.targetUnit and it.targetUnit > 0) and ns.FormatMoneyCompact(it.targetUnit, false, "mm_merchant") or (ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
 					row.cells.cart:SetText(cartPriceText)
 					if inAH and it.liveUnit and it.liveUnit > 0 then
 						row.cells.live:SetText(ns.FormatMoneyCompact(it.liveUnit, false, "mm_merchant"))
@@ -12110,97 +12103,97 @@ do
 					if it.status == "done" or (it.remaining or 0) <= 0 then
 						pFill = isLight and { 0.00, 0.48, 0.18, 0.12 } or { 0.06, 0.28, 0.16, 0.82 }
 						pStroke = isLight and { 0.00, 0.48, 0.18, 0.55 } or { 0.18, 0.95, 0.56, 0.68 }
-						statusHex = palHex("hexPositive", "30d158"); statusLbl = "Bought"
+						statusHex = ns.Theme.PalHex("hexPositive", "30d158"); statusLbl = "Bought"
 					elseif it.status == "skipped" then
 						pFill = isLight and { 0.00, 0.00, 0.00, 0.05 } or { 0.06, 0.08, 0.07, 0.80 }
 						pStroke = subtleBorder
-						statusHex = palHex("hexMuted", "98989d"); statusLbl = "Skipped"
+						statusHex = ns.Theme.PalHex("hexMuted", "98989d"); statusLbl = "Skipped"
 					elseif not env.atVendor then
 						pFill = isLight and { 0.00, 0.00, 0.00, 0.06 } or { 0.04, 0.10, 0.07, 0.86 }
 						pStroke = subtleBorder
-						statusHex = palHex("hexSecondary", "ebebf5"); statusLbl = "Waiting"
+						statusHex = ns.Theme.PalHex("hexSecondary", "ebebf5"); statusLbl = "Waiting"
 					elseif it.hasExtendedCost then
 						pFill = isLight and { 0.68, 0.34, 0.00, 0.12 } or { 0.40, 0.24, 0.04, 0.86 }
 						pStroke = isLight and { 0.68, 0.34, 0.00, 0.65 } or { 1.00, 0.82, 0.36, 0.88 }
-						statusHex = palHex("hexWarning", "ffd60a"); statusLbl = "Token"
+						statusHex = ns.Theme.PalHex("hexWarning", "ffd60a"); statusLbl = "Token"
 					elseif it.numAvailable == 0 then
 						pFill = isLight and { 0.78, 0.11, 0.15, 0.12 } or { 0.48, 0.07, 0.09, 0.88 }
 						pStroke = isLight and { 0.72, 0.08, 0.10, 0.65 } or { 1.00, 0.38, 0.34, 0.88 }
-						statusHex = palHex("hexDanger", "ff453a"); statusLbl = "SoldOut"
+						statusHex = ns.Theme.PalHex("hexDanger", "ff453a"); statusLbl = "SoldOut"
 					elseif it.inStockHere then
 						pFill = isLight and { 0.00, 0.48, 0.18, 0.14 } or { 0.08, 0.44, 0.25, 0.88 }
 						pStroke = isLight and { 0.00, 0.48, 0.18, 0.72 } or { 0.18, 0.95, 0.56, 0.95 }
-						statusHex = isLight and palHex("hexPositive", "007a2b") or "|cffffffff"; statusLbl = "InStock"
+						statusHex = isLight and ns.Theme.PalHex("hexPositive", "007a2b") or "|cffffffff"; statusLbl = "InStock"
 					else
 						pFill = isLight and { 0.00, 0.00, 0.00, 0.06 } or { 0.04, 0.10, 0.07, 0.86 }
 						pStroke = subtleBorder
-						statusHex = palHex("hexMuted", "98989d"); statusLbl = "Other"
+						statusHex = ns.Theme.PalHex("hexMuted", "98989d"); statusLbl = "Other"
 					end
 					row.cells.name:SetText(nameHex .. tostring(it.name or "?") .. "|r")
-					row.cells.need:SetText(palHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.bought or 0, it.needed or 0) .. "|r")
+					row.cells.need:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.bought or 0, it.needed or 0) .. "|r")
 					local uP = (it.liveUnit and it.liveUnit > 0) and it.liveUnit or (it.unitPrice or 0)
-					row.cells.live:SetText((uP > 0) and ns.FormatMoneyCompact(uP, false, "mm_merchant") or (palHex("hexMuted", "98989d") .. "-|r"))
+					row.cells.live:SetText((uP > 0) and ns.FormatMoneyCompact(uP, false, "mm_merchant") or (ns.Theme.PalHex("hexMuted", "98989d") .. "-|r"))
 				elseif stageKey == "collect" then
 					local srcTag
-					if it.source == "bank" then srcTag = palHex("hexInfo", "56d4e8") .. "Bank|r"
-					elseif it.source == "mail" then srcTag = palHex("hexGold", "f7d57c") .. "Mail|r"
-					elseif it.source == "alt" then srcTag = palHex("hexCartSub", "d4b3ff") .. "Alt|r"
-					else srcTag = palHex("hexPositive", "30d158") .. "Bags|r" end
+					if it.source == "bank" then srcTag = ns.Theme.PalHex("hexInfo", "56d4e8") .. "Bank|r"
+					elseif it.source == "mail" then srcTag = ns.Theme.PalHex("hexGold", "f7d57c") .. "Mail|r"
+					elseif it.source == "alt" then srcTag = ns.Theme.PalHex("hexCartSub", "d4b3ff") .. "Alt|r"
+					else srcTag = ns.Theme.PalHex("hexPositive", "30d158") .. "Bags|r" end
 					if it.status == "done" or it.source == "bags" or (it.remaining or 0) <= 0 then
 						pFill = isLight and { 0.00, 0.48, 0.18, 0.12 } or { 0.06, 0.28, 0.16, 0.82 }
 						pStroke = isLight and { 0.00, 0.48, 0.18, 0.55 } or { 0.18, 0.95, 0.56, 0.68 }
-						statusHex = palHex("hexPositive", "30d158"); statusLbl = "[OK]"
+						statusHex = ns.Theme.PalHex("hexPositive", "30d158"); statusLbl = "[OK]"
 					elseif it.status == "skipped" then
 						pFill = isLight and { 0.00, 0.00, 0.00, 0.05 } or { 0.06, 0.08, 0.07, 0.80 }
 						pStroke = subtleBorder
-						statusHex = palHex("hexMuted", "98989d"); statusLbl = "Skipped"
+						statusHex = ns.Theme.PalHex("hexMuted", "98989d"); statusLbl = "Skipped"
 					elseif it.source == "alt" or it.status == "alt_info" then
 						pFill = isLight and { 0.44, 0.16, 0.70, 0.12 } or { 0.24, 0.10, 0.42, 0.86 }
 						pStroke = isLight and { 0.44, 0.16, 0.70, 0.62 } or { 0.79, 0.63, 1.00, 0.80 }
-						statusHex = palHex("hexCartSub", "d4b3ff"); statusLbl = "Alt"
+						statusHex = ns.Theme.PalHex("hexCartSub", "d4b3ff"); statusLbl = "Alt"
 					elseif it.status == "ready" then
 						pFill = isLight and { 0.00, 0.48, 0.18, 0.14 } or { 0.08, 0.44, 0.25, 0.88 }
 						pStroke = isLight and { 0.00, 0.48, 0.18, 0.72 } or { 0.18, 0.95, 0.56, 0.95 }
-						statusHex = isLight and palHex("hexPositive", "007a2b") or "|cffffffff"; statusLbl = "Ready"
+						statusHex = isLight and ns.Theme.PalHex("hexPositive", "007a2b") or "|cffffffff"; statusLbl = "Ready"
 					else
 						pFill = isLight and { 0.68, 0.34, 0.00, 0.10 } or { 0.22, 0.16, 0.04, 0.86 }
 						pStroke = subtleBorder
-						statusHex = palHex("hexGold", "f7d57c"); statusLbl = (it.source == "bank") and "Bank" or "Mail"
+						statusHex = ns.Theme.PalHex("hexGold", "f7d57c"); statusLbl = (it.source == "bank") and "Bank" or "Mail"
 					end
 					row.cells.name:SetText(nameHex .. tostring(it.name or "?") .. "|r")
-					row.cells.need:SetText(palHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.collected or 0, it.needed or 0) .. "|r")
+					row.cells.need:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.collected or 0, it.needed or 0) .. "|r")
 					row.cells.live:SetText(srcTag)
 				elseif stageKey == "craft" then
 					local rd = (app.orderFlow and app.orderFlow.ComputeTaskReadiness) and app.orderFlow.ComputeTaskReadiness(it) or { canCraftNow = 0 }
 					if it.status == "done" or (it.remainingCrafts or 0) <= 0 then
 						pFill = isLight and { 0.00, 0.48, 0.18, 0.12 } or { 0.06, 0.28, 0.16, 0.82 }
 						pStroke = isLight and { 0.00, 0.48, 0.18, 0.55 } or { 0.18, 0.95, 0.56, 0.68 }
-						statusHex = palHex("hexPositive", "30d158"); statusLbl = "[OK]"
+						statusHex = ns.Theme.PalHex("hexPositive", "30d158"); statusLbl = "[OK]"
 					elseif it.status == "skipped" then
 						pFill = isLight and { 0.00, 0.00, 0.00, 0.05 } or { 0.06, 0.08, 0.07, 0.80 }
 						pStroke = subtleBorder
-						statusHex = palHex("hexMuted", "98989d"); statusLbl = "Skipped"
+						statusHex = ns.Theme.PalHex("hexMuted", "98989d"); statusLbl = "Skipped"
 					elseif isRowCrafting then
 						pFill = isLight and { 0.04, 0.44, 0.56, 0.16 } or { 0.06, 0.36, 0.44, 0.96 }
 						pStroke = isLight and { 0.04, 0.44, 0.56, 0.85 } or { 0.34, 0.88, 0.98, 0.98 }
-						statusHex = isLight and palHex("hexInfo", "005570") or "|cffffffff"; statusLbl = "CRAFTING"
+						statusHex = isLight and ns.Theme.PalHex("hexInfo", "005570") or "|cffffffff"; statusLbl = "CRAFTING"
 					elseif (rd.canCraftNow or 0) > 0 and env.openProfKey == it.profKey then
 						pFill = isLight and { 0.00, 0.48, 0.18, 0.14 } or { 0.08, 0.44, 0.25, 0.88 }
 						pStroke = isLight and { 0.00, 0.48, 0.18, 0.72 } or { 0.18, 0.95, 0.56, 0.95 }
-						statusHex = isLight and palHex("hexPositive", "007a2b") or "|cffffffff"; statusLbl = "Ready"
+						statusHex = isLight and ns.Theme.PalHex("hexPositive", "007a2b") or "|cffffffff"; statusLbl = "Ready"
 					elseif (rd.canCraftNow or 0) > 0 then
 						pFill = isLight and { 0.68, 0.34, 0.00, 0.10 } or { 0.24, 0.16, 0.04, 0.86 }
 						pStroke = isLight and { 0.68, 0.34, 0.00, 0.65 } or { 0.97, 0.84, 0.49, 0.82 }
-						statusHex = palHex("hexGold", "f7d57c"); statusLbl = tostring(it.profBadge or "Open")
+						statusHex = ns.Theme.PalHex("hexGold", "f7d57c"); statusLbl = tostring(it.profBadge or "Open")
 					else
 						pFill = isLight and { 0.78, 0.11, 0.15, 0.12 } or { 0.44, 0.07, 0.09, 0.86 }
 						pStroke = isLight and { 0.72, 0.08, 0.10, 0.65 } or { 0.95, 0.34, 0.32, 0.85 }
-						statusHex = palHex("hexDanger", "ff453a"); statusLbl = "No Mats"
+						statusHex = ns.Theme.PalHex("hexDanger", "ff453a"); statusLbl = "No Mats"
 					end
-					local tierPref = it.isSubCraft and (palHex("hexCartSub", "d4b3ff") .. "[Sub] |r") or ""
+					local tierPref = it.isSubCraft and (ns.Theme.PalHex("hexCartSub", "d4b3ff") .. "[Sub] |r") or ""
 					row.cells.name:SetText(tierPref .. nameHex .. tostring(it.name or "?") .. "|r")
-					row.cells.need:SetText(palHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.completedCrafts or 0, it.neededCrafts or 0) .. "|r")
-					row.cells.live:SetText((it.isSubCraft and palHex("hexCartSub", "d4b3ff") or palHex("hexGold", "f7d57c")) .. tostring(it.profBadge or "CRAFT") .. "|r")
+					row.cells.need:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.completedCrafts or 0, it.neededCrafts or 0) .. "|r")
+					row.cells.live:SetText((it.isSubCraft and ns.Theme.PalHex("hexCartSub", "d4b3ff") or ns.Theme.PalHex("hexGold", "f7d57c")) .. tostring(it.profBadge or "CRAFT") .. "|r")
 				end
 				row.statusPill:ClearAllPoints()
 				row.statusPill:SetPoint("RIGHT", row, "RIGHT", -7, 0)
@@ -12261,43 +12254,43 @@ do
 			local remTxt = (ov.remainingEstCopper > 0) and ns.FormatMoneyCompact(ov.remainingEstCopper, false, "mm_merchant") or zeroMoney("c", "mm_merchant")
 			local totTxt = (ov.totalEstCopper > 0) and ns.FormatMoneyCompact(ov.totalEstCopper, false, "mm_merchant") or zeroMoney("c", "mm_merchant")
 			cbSummaryFs:SetText(string.format("%sBought:|r %s%d/%d (%d/%d qty)|r %s-|r %s",
-				palHex("hexPositive", "30d158"),
-				palHex("hexText", "ffffff"), ov.boughtItems, ov.totalItems, ov.boughtUnits, ov.totalUnits,
-				palHex("hexMuted", "98989d"), spentTxt))
+				ns.Theme.PalHex("hexPositive", "30d158"),
+				ns.Theme.PalHex("hexText", "ffffff"), ov.boughtItems, ov.totalItems, ov.boughtUnits, ov.totalUnits,
+				ns.Theme.PalHex("hexMuted", "98989d"), spentTxt))
 			cbToBuyFs:SetText(string.format("%sTo Buy:|r %s%d (%d qty)|r %s-|r %s %s/|r %s",
-				palHex("hexGold", "f7d57c"),
-				palHex("hexSecondary", "ebebf5"), ov.remainingItems, ov.remainingUnits,
-				palHex("hexMuted", "98989d"), remTxt, palHex("hexMuted", "98989d"), totTxt))
+				ns.Theme.PalHex("hexGold", "f7d57c"),
+				ns.Theme.PalHex("hexSecondary", "ebebf5"), ov.remainingItems, ov.remainingUnits,
+				ns.Theme.PalHex("hexMuted", "98989d"), remTxt, ns.Theme.PalHex("hexMuted", "98989d"), totTxt))
 			progFrac = (ov.totalUnits > 0) and (ov.boughtUnits / ov.totalUnits) or ((ov.totalItems > 0) and (ov.boughtItems / ov.totalItems) or 0)
 		elseif stageKey == "vendor" and stats then
 			local spentTxt = (stats.spentCopper > 0) and ns.FormatMoneyCompact(stats.spentCopper, false, "mm_merchant") or zeroMoney("c", "mm_merchant")
 			local remTxt = (stats.remainingEstCopper > 0) and ns.FormatMoneyCompact(stats.remainingEstCopper, false, "mm_merchant") or zeroMoney("c", "mm_merchant")
 			local totTxt = (stats.totalEstCopper > 0) and ns.FormatMoneyCompact(stats.totalEstCopper, false, "mm_merchant") or zeroMoney("c", "mm_merchant")
 			cbSummaryFs:SetText(string.format("%sBought:|r %s%d/%d (%d/%d qty)|r %s-|r %s",
-				palHex("hexPositive", "30d158"),
-				palHex("hexText", "ffffff"), stats.done, stats.total, stats.doneUnits, stats.totalUnits,
-				palHex("hexMuted", "98989d"), spentTxt))
+				ns.Theme.PalHex("hexPositive", "30d158"),
+				ns.Theme.PalHex("hexText", "ffffff"), stats.done, stats.total, stats.doneUnits, stats.totalUnits,
+				ns.Theme.PalHex("hexMuted", "98989d"), spentTxt))
 			cbToBuyFs:SetText(string.format("%sAt Vendor:|r %s%d (%d qty)|r %s-|r %s %s/|r %s",
-				palHex("hexGold", "f7d57c"),
-				palHex("hexSecondary", "ebebf5"), stats.remaining, stats.remainingUnits,
-				palHex("hexMuted", "98989d"), remTxt, palHex("hexMuted", "98989d"), totTxt))
+				ns.Theme.PalHex("hexGold", "f7d57c"),
+				ns.Theme.PalHex("hexSecondary", "ebebf5"), stats.remaining, stats.remainingUnits,
+				ns.Theme.PalHex("hexMuted", "98989d"), remTxt, ns.Theme.PalHex("hexMuted", "98989d"), totTxt))
 			progFrac = (stats.totalUnits > 0) and (stats.doneUnits / stats.totalUnits) or ((stats.total > 0) and (stats.done / stats.total) or 0)
 		elseif stageKey == "collect" and stats then
-			local altSuffix = ((stats.altCount or 0) > 0) and string.format(" %s| %d Alt|r", palHex("hexCartSub", "d4b3ff"), stats.altCount) or ""
+			local altSuffix = ((stats.altCount or 0) > 0) and string.format(" %s| %d Alt|r", ns.Theme.PalHex("hexCartSub", "d4b3ff"), stats.altCount) or ""
 			cbSummaryFs:SetText(string.format("%sCollected:|r %s%d/%d (%d/%d qty)|r",
-				palHex("hexPositive", "30d158"),
-				palHex("hexText", "ffffff"), stats.done, stats.total, stats.doneUnits, stats.totalUnits))
+				ns.Theme.PalHex("hexPositive", "30d158"),
+				ns.Theme.PalHex("hexText", "ffffff"), stats.done, stats.total, stats.doneUnits, stats.totalUnits))
 			cbToBuyFs:SetText(string.format("%sTo Collect:|r %s%d (%d qty)|r%s",
-				palHex("hexGold", "f7d57c"),
-				palHex("hexSecondary", "ebebf5"), stats.remaining, stats.remainingUnits, altSuffix))
+				ns.Theme.PalHex("hexGold", "f7d57c"),
+				ns.Theme.PalHex("hexSecondary", "ebebf5"), stats.remaining, stats.remainingUnits, altSuffix))
 			progFrac = (stats.totalUnits > 0) and (stats.doneUnits / stats.totalUnits) or ((stats.total > 0) and (stats.done / stats.total) or 0)
 		elseif stageKey == "craft" and stats then
 			cbSummaryFs:SetText(string.format("%sCrafted:|r %s%d/%d tasks (%d/%d crafts)|r",
-				palHex("hexPositive", "30d158"),
-				palHex("hexText", "ffffff"), stats.done, stats.total, stats.doneUnits, stats.totalUnits))
+				ns.Theme.PalHex("hexPositive", "30d158"),
+				ns.Theme.PalHex("hexText", "ffffff"), stats.done, stats.total, stats.doneUnits, stats.totalUnits))
 			cbToBuyFs:SetText(string.format("%sTo Craft:|r %s%d tasks (%d crafts)|r",
-				palHex("hexGold", "f7d57c"),
-				palHex("hexSecondary", "ebebf5"), stats.remaining, stats.remainingUnits))
+				ns.Theme.PalHex("hexGold", "f7d57c"),
+				ns.Theme.PalHex("hexSecondary", "ebebf5"), stats.remaining, stats.remainingUnits))
 			progFrac = (stats.totalUnits > 0) and (stats.doneUnits / stats.totalUnits) or ((stats.total > 0) and (stats.done / stats.total) or 0)
 		end
 
@@ -12451,22 +12444,22 @@ do
 				ui.capTick:SetColorTexture(tickCol[1], tickCol[2], tickCol[3], tickCol[4])
 				ui.capLiveHalo:SetColorTexture(haloCol[1], haloCol[2], haloCol[3], haloCol[4])
 				ui.capLivePin:SetColorTexture(pinCol[1], pinCol[2], pinCol[3], pinCol[4])
-				capLeftFs:SetText(palHex("hexGold", "f7d57c") .. "MAX BUY |r" .. ns.FormatMoneyCompact(cur.maxBuyUnit, false, "mm_merchant"))
+				capLeftFs:SetText(ns.Theme.PalHex("hexGold", "f7d57c") .. "MAX BUY |r" .. ns.FormatMoneyCompact(cur.maxBuyUnit, false, "mm_merchant"))
 				if cur.liveUnit and cur.liveUnit > 0 then
 					local margin = (cur.buyCapMarginCopper ~= nil) and cur.buyCapMarginCopper or (cur.maxBuyUnit - cur.liveUnit)
 					local isOver = (cur.overBuyCap == true) or (margin < 0)
 					if isOver then
-						capRightFs:SetText(palHex("hexDanger", "ff453a") .. "STOP +" .. ns.FormatMoneyCompact(-margin, false, "mm_merchant") .. " over|r")
+						capRightFs:SetText(ns.Theme.PalHex("hexDanger", "ff453a") .. "STOP +" .. ns.FormatMoneyCompact(-margin, false, "mm_merchant") .. " over|r")
 						spotStroke = isLight and { 0.78, 0.11, 0.15, 0.88 } or { 1.00, 0.34, 0.30, 0.95 }
 						spotStrokeA = spotStroke[4]
 					elseif margin == 0 or margin < math.max(1, math.floor(cur.maxBuyUnit * 0.10)) then
 						local tightTxt = (margin == 0) and "At cap (0c left)" or ("+" .. ns.FormatMoneyCompact(margin, false, "mm_merchant") .. " tight")
-						capRightFs:SetText(palHex("hexWarning", "ffd60a") .. tightTxt .. "|r")
+						capRightFs:SetText(ns.Theme.PalHex("hexWarning", "ffd60a") .. tightTxt .. "|r")
 					else
-						capRightFs:SetText(palHex("hexPositive", "30d158") .. "+" .. ns.FormatMoneyCompact(margin, false, "mm_merchant") .. " left|r")
+						capRightFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "+" .. ns.FormatMoneyCompact(margin, false, "mm_merchant") .. " left|r")
 					end
 				else
-					capRightFs:SetText(palHex("hexMuted", "98989d") .. "Cap <= " .. ns.FormatMoneyCompact(cur.maxBuyUnit, false, "mm_merchant") .. "|r")
+					capRightFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "Cap <= " .. ns.FormatMoneyCompact(cur.maxBuyUnit, false, "mm_merchant") .. "|r")
 				end
 			elseif hasCraftBar and ui.craftTimerBar then
 				cbSpotlight:SetHeight(182)
@@ -12504,7 +12497,7 @@ do
 
 			local qtyFill = isLight and { 0.00, 0.48, 0.18, 0.14 } or { 0.08, 0.44, 0.25, 0.88 }
 			local qtyStroke = isLight and { 0.00, 0.48, 0.18, 0.72 } or { 0.18, 0.95, 0.56, 0.95 }
-			local qtyHex = isLight and palHex("hexPositive", "007a2b") or "|cffffffff"
+			local qtyHex = isLight and ns.Theme.PalHex("hexPositive", "007a2b") or "|cffffffff"
 
 			if stageKey == "ah" then
 				ui.mColExp.lblFs:SetText("EXPECTED")
@@ -12513,11 +12506,11 @@ do
 				local primaryAct = (app.cartBuyer and app.cartBuyer.GetPrimaryAction) and app.cartBuyer.GetPrimaryAction() or nil
 				local cancelAct = (app.cartBuyer and app.cartBuyer.GetCancelAction) and app.cartBuyer.GetCancelAction() or nil
 				if not cur then
-					cbActiveFs:SetText(palHex("hexMuted", "98989d") .. "No AH items in cart|r")
+					cbActiveFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "No AH items in cart|r")
 					ui.spotQtyPill:Hide()
-					ui.mColExp.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
-					ui.mColLive.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
-					ui.mColDiff.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
+					ui.mColExp.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
+					ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
+					ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
 					cbOpenAHBtn:SetText("Open in AH")
 					cbMarkBtn:SetText("Mark Bought")
 					cbNextBtn:SetText("Next ->")
@@ -12530,14 +12523,14 @@ do
 					cbNextBtn:SetText("Next ->")
 					cbNextBtn:SetEnabled(true)
 					if isCurDone then
-						cbActiveFs:SetText(palHex("hexPositive", "30d158") .. tostring(cur.name or "") .. " - Bought!|r")
+						cbActiveFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. tostring(cur.name or "") .. " - Bought!|r")
 						ui.spotQtyPill:Show()
 						ui.spotQtyPill:Paint(qtyFill, qtyStroke, qtyHex, "Done")
 						cbOpenAHBtn:SetText((stats and stats.complete) and "All Bought!" or "Open in AH")
 						cbOpenAHBtn:SetEnabled(false)
 						cbMarkBtn:SetEnabled(false)
 					else
-						cbActiveFs:SetText(palHex("hexText", "ffffff") .. tostring(cur.name or "") .. "|r")
+						cbActiveFs:SetText(ns.Theme.PalHex("hexText", "ffffff") .. tostring(cur.name or "") .. "|r")
 						ui.spotQtyPill:Show()
 						ui.spotQtyPill:Paint(qtyFill, qtyStroke, qtyHex, string.format("%dx", cur.remaining or 0))
 						if primaryAct then
@@ -12556,7 +12549,7 @@ do
 						end
 					end
 					local expUnit = cur.targetUnit or cur.unitPrice or 0
-					ui.mColExp.valFs:SetText((expUnit > 0) and ns.FormatMoneyCompact(expUnit, false, "mm_merchant") or (palHex("hexMuted", "98989d") .. "-|r"))
+					ui.mColExp.valFs:SetText((expUnit > 0) and ns.FormatMoneyCompact(expUnit, false, "mm_merchant") or (ns.Theme.PalHex("hexMuted", "98989d") .. "-|r"))
 					if inAH and cur.liveUnit and cur.liveUnit > 0 then
 						ui.mColLive.valFs:SetText(ns.FormatMoneyCompact(cur.liveUnit, false, "mm_merchant"))
 						if expUnit > 0 then
@@ -12565,24 +12558,24 @@ do
 							local pct = cur.priceDiffPct
 							if pct == nil then pct = math.floor((diff / expUnit) * 100 + 0.5) end
 							if diff < 0 then
-								ui.mColDiff.valFs:SetText(palHex("hexPositive", "30d158") .. "-" .. ns.FormatMoneyCompact(-diff, false, "mm_merchant") .. string.format(" (%d%%)|r", pct))
+								ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "-" .. ns.FormatMoneyCompact(-diff, false, "mm_merchant") .. string.format(" (%d%%)|r", pct))
 							elseif diff == 0 then
-								ui.mColDiff.valFs:SetText(palHex("hexPositive", "30d158") .. "0c (0%)|r")
+								ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "0c (0%)|r")
 							elseif pct >= 20 then
-								ui.mColDiff.valFs:SetText(palHex("hexDanger", "ff453a") .. "+" .. ns.FormatMoneyCompact(diff, false, "mm_merchant") .. string.format(" (+%d%%)|r", pct))
+								ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexDanger", "ff453a") .. "+" .. ns.FormatMoneyCompact(diff, false, "mm_merchant") .. string.format(" (+%d%%)|r", pct))
 							else
-								ui.mColDiff.valFs:SetText(palHex("hexWarning", "ffd60a") .. "+" .. ns.FormatMoneyCompact(diff, false, "mm_merchant") .. string.format(" (+%d%%)|r", pct))
+								ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexWarning", "ffd60a") .. "+" .. ns.FormatMoneyCompact(diff, false, "mm_merchant") .. string.format(" (+%d%%)|r", pct))
 							end
 						else
-							ui.mColDiff.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
+							ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
 						end
 					else
-						ui.mColLive.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
-						ui.mColDiff.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
+						ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
+						ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
 					end
 				end
 				if stageDonePrompt then
-					cbActiveFs:SetText(palHex("hexPositive", "30d158") .. "AH Complete!|r")
+					cbActiveFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "AH Complete!|r")
 					cbNextStageBtn:SetText(stageDonePrompt.label or "Next Stage ->")
 					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal)
 				else
@@ -12603,32 +12596,32 @@ do
 				cbNextBtn:SetText("Done")
 				cbExtraBtn:SetText("Skip")
 				if not cur then
-					cbActiveFs:SetText(palHex("hexMuted", "98989d") .. "No Vendor items in cart|r")
+					cbActiveFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "No Vendor items in cart|r")
 					ui.spotQtyPill:Hide()
-					ui.mColExp.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
-					ui.mColLive.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
-					ui.mColDiff.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
+					ui.mColExp.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
+					ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
+					ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
 					cbOpenAHBtn:SetEnabled(false); cbMarkBtn:SetEnabled(false); cbNextBtn:SetEnabled(false); cbExtraBtn:SetEnabled(false)
 				else
 					positionSpotlightTitle(true)
 					ui.spotSubFs:ClearAllPoints()
 					ui.spotSubFs:SetPoint("TOPLEFT", ui.spotSocket, "TOPRIGHT", 9, -22)
 					ui.spotSubFs:SetPoint("RIGHT", cbSpotlight, "TOPRIGHT", -10, -34)
-					ui.spotSubFs:SetText(palHex("hexMuted", "98989d") .. "Vendor: |r" .. palHex("hexGold", "f7d57c") .. tostring(cur.vendorHint or "Trade Goods Vendor") .. "|r")
+					ui.spotSubFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "Vendor: |r" .. ns.Theme.PalHex("hexGold", "f7d57c") .. tostring(cur.vendorHint or "Trade Goods Vendor") .. "|r")
 					ui.spotSubFs:Show()
 					local isCurDone = (cur.status == "done" or cur.status == "skipped" or (cur.remaining or 0) <= 0)
 					local uP = (cur.liveUnit and cur.liveUnit > 0) and cur.liveUnit or (cur.unitPrice or 0)
-					ui.mColExp.valFs:SetText((uP > 0) and ns.FormatMoneyCompact(uP, false, "mm_merchant") or (palHex("hexMuted", "98989d") .. "-|r"))
+					ui.mColExp.valFs:SetText((uP > 0) and ns.FormatMoneyCompact(uP, false, "mm_merchant") or (ns.Theme.PalHex("hexMuted", "98989d") .. "-|r"))
 					if not env.atVendor then
-						ui.mColLive.valFs:SetText(palHex("hexMuted", "98989d") .. "Closed|r")
+						ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "Closed|r")
 					elseif cur.hasExtendedCost then
-						ui.mColLive.valFs:SetText(palHex("hexWarning", "ffd60a") .. "Token Cost|r")
+						ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexWarning", "ffd60a") .. "Token Cost|r")
 					elseif cur.numAvailable == 0 then
-						ui.mColLive.valFs:SetText(palHex("hexDanger", "ff453a") .. "Sold Out|r")
+						ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexDanger", "ff453a") .. "Sold Out|r")
 					elseif cur.inStockHere then
-						ui.mColLive.valFs:SetText(palHex("hexPositive", "30d158") .. "In Stock|r")
+						ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "In Stock|r")
 					else
-						ui.mColLive.valFs:SetText(palHex("hexWarning", "ffd60a") .. "Not Here|r")
+						ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexWarning", "ffd60a") .. "Not Here|r")
 					end
 					local packSz = math.max(1, math.floor(tonumber(cur.stackCount or cur.stackSize) or 1))
 					local remUnits = math.max(0, math.floor(tonumber(cur.remaining) or 0))
@@ -12636,11 +12629,11 @@ do
 					local remTot = (cur.packPrice and cur.packPrice > 0) and (numPacks * cur.packPrice) or (uP * numPacks * packSz)
 					ui.mColDiff.valFs:SetText((remTot > 0) and ns.FormatMoneyCompact(remTot, false, "mm_merchant") or zeroMoney("c", "mm_merchant"))
 					if isCurDone then
-						cbActiveFs:SetText(palHex("hexPositive", "30d158") .. tostring(cur.name or "") .. " - Done!|r")
+						cbActiveFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. tostring(cur.name or "") .. " - Done!|r")
 						ui.spotQtyPill:Show(); ui.spotQtyPill:Paint(qtyFill, qtyStroke, qtyHex, "Done")
 						cbOpenAHBtn:SetEnabled(false); cbNextBtn:SetEnabled(false); cbExtraBtn:SetEnabled(false)
 					else
-						cbActiveFs:SetText(palHex("hexText", "ffffff") .. tostring(cur.name or "") .. "|r")
+						cbActiveFs:SetText(ns.Theme.PalHex("hexText", "ffffff") .. tostring(cur.name or "") .. "|r")
 						ui.spotQtyPill:Show(); ui.spotQtyPill:Paint(qtyFill, qtyStroke, qtyHex, string.format("%dx", cur.remaining or 0))
 						local canBuy = (env.atVendor and cur.inStockHere == true and not cur.hasExtendedCost and cur.numAvailable ~= 0 and cur.isPurchasable ~= false)
 						cbOpenAHBtn:SetEnabled(canBuy)
@@ -12659,7 +12652,7 @@ do
 					cbMarkBtn:SetEnabled(env.atVendor == true and hasStockedHere)
 				end
 				if stageDonePrompt then
-					cbActiveFs:SetText(palHex("hexPositive", "30d158") .. "Vendor Complete!|r")
+					cbActiveFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "Vendor Complete!|r")
 					cbNextStageBtn:SetText(stageDonePrompt.label or "Next Stage ->")
 					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal)
 				else
@@ -12674,11 +12667,11 @@ do
 				cbNextBtn:SetText("Mark Done")
 				cbExtraBtn:SetText("Skip")
 				if not cur then
-					cbActiveFs:SetText(palHex("hexMuted", "98989d") .. "No Owned items to collect|r")
+					cbActiveFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "No Owned items to collect|r")
 					ui.spotQtyPill:Hide()
-					ui.mColExp.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
-					ui.mColLive.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
-					ui.mColDiff.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
+					ui.mColExp.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
+					ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
+					ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
 					cbOpenAHBtn:SetText("Collect 1x")
 					cbOpenAHBtn:SetEnabled(false); cbMarkBtn:SetEnabled(false); cbNextBtn:SetEnabled(false); cbExtraBtn:SetEnabled(false)
 				else
@@ -12702,39 +12695,39 @@ do
 						or (cur.source == "mail" and "Take from Mailbox")
 						or (cur.source == "alt" and (cur.altLabel or "On Alt"))
 						or "Already in Bags"
-					ui.spotSubFs:SetText(palHex("hexSecondary", "ebebf5") .. locDesc .. "|r")
+					ui.spotSubFs:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. locDesc .. "|r")
 					ui.spotSubFs:Show()
 
-					local locVal = (cur.source == "bank" and (palHex("hexInfo", "56d4e8") .. "Bank|r"))
-						or (cur.source == "mail" and (palHex("hexGold", "f7d57c") .. "Mailbox|r"))
-						or (cur.source == "alt" and (palHex("hexCartSub", "d4b3ff") .. "Alt|r"))
-						or (palHex("hexPositive", "30d158") .. "Bags|r")
+					local locVal = (cur.source == "bank" and (ns.Theme.PalHex("hexInfo", "56d4e8") .. "Bank|r"))
+						or (cur.source == "mail" and (ns.Theme.PalHex("hexGold", "f7d57c") .. "Mailbox|r"))
+						or (cur.source == "alt" and (ns.Theme.PalHex("hexCartSub", "d4b3ff") .. "Alt|r"))
+						or (ns.Theme.PalHex("hexPositive", "30d158") .. "Bags|r")
 					ui.mColExp.valFs:SetText(locVal)
 					if cur.source == "bank" then
 						local avB = cur.availableHere or 0
-						local avBHex = (avB > 0) and palHex("hexPositive", "30d158") or palHex("hexWarning", "ffd60a")
-						ui.mColLive.valFs:SetText(env.atBank and (avBHex .. tostring(avB) .. " in Bank|r") or (palHex("hexMuted", "98989d") .. "Bank Closed|r"))
+						local avBHex = (avB > 0) and ns.Theme.PalHex("hexPositive", "30d158") or ns.Theme.PalHex("hexWarning", "ffd60a")
+						ui.mColLive.valFs:SetText(env.atBank and (avBHex .. tostring(avB) .. " in Bank|r") or (ns.Theme.PalHex("hexMuted", "98989d") .. "Bank Closed|r"))
 						cbOpenAHBtn:SetText("Take 1x")
 					elseif cur.source == "mail" then
 						local avM = cur.availableHere or 0
-						local avMHex = (avM > 0) and palHex("hexPositive", "30d158") or palHex("hexWarning", "ffd60a")
-						ui.mColLive.valFs:SetText(env.atMail and (avMHex .. tostring(avM) .. " in Mail|r") or (palHex("hexMuted", "98989d") .. "Mail Closed|r"))
+						local avMHex = (avM > 0) and ns.Theme.PalHex("hexPositive", "30d158") or ns.Theme.PalHex("hexWarning", "ffd60a")
+						ui.mColLive.valFs:SetText(env.atMail and (avMHex .. tostring(avM) .. " in Mail|r") or (ns.Theme.PalHex("hexMuted", "98989d") .. "Mail Closed|r"))
 						cbOpenAHBtn:SetText("Collect 1x")
 					elseif cur.source == "alt" then
-						ui.mColLive.valFs:SetText(palHex("hexCartSub", "d4b3ff") .. "On Alt|r")
+						ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexCartSub", "d4b3ff") .. "On Alt|r")
 						cbOpenAHBtn:SetText("On Alt")
 					else
-						ui.mColLive.valFs:SetText(palHex("hexPositive", "30d158") .. "In Bags|r")
+						ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "In Bags|r")
 						cbOpenAHBtn:SetText("In Bags")
 					end
 					local isCurDone = (cur.status == "done" or cur.status == "skipped" or (cur.remaining or 0) <= 0)
-					ui.mColDiff.valFs:SetText(isCurDone and (palHex("hexPositive", "30d158") .. "Done|r") or (palHex("hexText", "ffffff") .. string.format("%dx|r", cur.remaining or 0)))
+					ui.mColDiff.valFs:SetText(isCurDone and (ns.Theme.PalHex("hexPositive", "30d158") .. "Done|r") or (ns.Theme.PalHex("hexText", "ffffff") .. string.format("%dx|r", cur.remaining or 0)))
 					if isCurDone then
-						cbActiveFs:SetText(palHex("hexPositive", "30d158") .. tostring(cur.name or "") .. " - Ready!|r")
+						cbActiveFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. tostring(cur.name or "") .. " - Ready!|r")
 						ui.spotQtyPill:Show(); ui.spotQtyPill:Paint(qtyFill, qtyStroke, qtyHex, "[OK]")
 						cbOpenAHBtn:SetEnabled(false); cbMarkBtn:SetEnabled(collectAllMode == "item"); cbNextBtn:SetEnabled(false); cbExtraBtn:SetEnabled(false)
 					else
-						cbActiveFs:SetText(palHex("hexText", "ffffff") .. tostring(cur.name or "") .. "|r")
+						cbActiveFs:SetText(ns.Theme.PalHex("hexText", "ffffff") .. tostring(cur.name or "") .. "|r")
 						ui.spotQtyPill:Show(); ui.spotQtyPill:Paint(qtyFill, qtyStroke, qtyHex, string.format("%dx", cur.remaining or 0))
 						local canAct = (cur.source == "bank" and env.atBank and (cur.availableHere or 0) > 0)
 							or (cur.source == "mail" and env.atMail and (cur.availableHere or 0) > 0)
@@ -12745,7 +12738,7 @@ do
 					end
 				end
 				if stageDonePrompt then
-					cbActiveFs:SetText(palHex("hexPositive", "30d158") .. "Collect Complete!|r")
+					cbActiveFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "Collect Complete!|r")
 					cbNextStageBtn:SetText(stageDonePrompt.label or "Next Stage ->")
 					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal)
 				else
@@ -12759,11 +12752,11 @@ do
 				cbNextBtn:SetText("Done")
 				cbExtraBtn:SetText("Skip")
 				if not cur then
-					cbActiveFs:SetText(palHex("hexMuted", "98989d") .. "No Crafting tasks in cart|r")
+					cbActiveFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "No Crafting tasks in cart|r")
 					ui.spotQtyPill:Hide()
-					ui.mColExp.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
-					ui.mColLive.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
-					ui.mColDiff.valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
+					ui.mColExp.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
+					ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
+					ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
 					cbOpenAHBtn:SetText("Craft")
 					cbOpenAHBtn:SetEnabled(false); cbMarkBtn:SetEnabled(false); cbNextBtn:SetEnabled(false); cbExtraBtn:SetEnabled(false)
 				else
@@ -12773,42 +12766,42 @@ do
 					if isSub then
 						local sf = isLight and { 0.44, 0.16, 0.70, 0.14 } or { 0.34, 0.14, 0.58, 0.94 }
 						local ss = isLight and { 0.44, 0.16, 0.70, 0.75 } or { 0.79, 0.63, 1.00, 0.92 }
-						ui.spotTierPill:Paint(sf, ss, isLight and palHex("hexCartSub", "6b24a8") or "|cffffffff", "SUB-CRAFT")
+						ui.spotTierPill:Paint(sf, ss, isLight and ns.Theme.PalHex("hexCartSub", "6b24a8") or "|cffffffff", "SUB-CRAFT")
 					else
 						local mf = isLight and { 0.76, 0.52, 0.06, 0.14 } or { 0.36, 0.24, 0.05, 0.94 }
 						local ms = isLight and { 0.68, 0.45, 0.02, 0.78 } or { 0.97, 0.84, 0.49, 0.94 }
-						ui.spotTierPill:Paint(mf, ms, isLight and palHex("hexGold", "8a5a00") or "|cffffffff", "MAIN ORDER")
+						ui.spotTierPill:Paint(mf, ms, isLight and ns.Theme.PalHex("hexGold", "8a5a00") or "|cffffffff", "MAIN ORDER")
 					end
 					ui.spotTierPill:Show()
 					local pf = isLight and { 0.04, 0.46, 0.58, 0.14 } or { 0.06, 0.22, 0.28, 0.94 }
 					local ps = isLight and { 0.04, 0.46, 0.58, 0.75 } or { 0.34, 0.83, 0.91, 0.92 }
-					ui.spotProfPill:Paint(pf, ps, isLight and palHex("hexInfo", "086e8a") or "|cffffffff", tostring(cur.profBadge or "CRAFT"))
+					ui.spotProfPill:Paint(pf, ps, isLight and ns.Theme.PalHex("hexInfo", "086e8a") or "|cffffffff", tostring(cur.profBadge or "CRAFT"))
 					ui.spotProfPill:Show()
 
 					local rd = (app.orderFlow and app.orderFlow.ComputeTaskReadiness) and app.orderFlow.ComputeTaskReadiness(cur)
 						or { matsReadyCount = 0, totalReagents = 0, canCraftNow = 0 }
 					local isCurDone = (cur.status == "done" or cur.status == "skipped" or (cur.remainingCrafts or 0) <= 0)
-					ui.mColExp.valFs:SetText(palHex("hexText", "ffffff") .. string.format("%d/%d|r", cur.completedCrafts or 0, cur.neededCrafts or 0))
+					ui.mColExp.valFs:SetText(ns.Theme.PalHex("hexText", "ffffff") .. string.format("%d/%d|r", cur.completedCrafts or 0, cur.neededCrafts or 0))
 					local mHex
 					if rd.totalReagents == 0 or rd.matsReadyCount >= rd.totalReagents then
-						mHex = palHex("hexPositive", "30d158")
+						mHex = ns.Theme.PalHex("hexPositive", "30d158")
 					elseif rd.matsReadyCount > 0 then
-						mHex = palHex("hexWarning", "ffd60a")
+						mHex = ns.Theme.PalHex("hexWarning", "ffd60a")
 					else
-						mHex = palHex("hexDanger", "ff453a")
+						mHex = ns.Theme.PalHex("hexDanger", "ff453a")
 					end
 					ui.mColLive.valFs:SetText(mHex .. string.format("%d/%d|r", rd.matsReadyCount or 0, rd.totalReagents or 0))
 					local canNow = rd.canCraftNow or 0
-					local cHex = (canNow > 0) and palHex("hexPositive", "30d158") or palHex("hexDanger", "ff453a")
+					local cHex = (canNow > 0) and ns.Theme.PalHex("hexPositive", "30d158") or ns.Theme.PalHex("hexDanger", "ff453a")
 					ui.mColDiff.valFs:SetText(cHex .. string.format("%dx|r", canNow))
 
 					if isCurDone then
-						cbActiveFs:SetText(palHex("hexPositive", "30d158") .. tostring(cur.name or "") .. " - Crafted!|r")
+						cbActiveFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. tostring(cur.name or "") .. " - Crafted!|r")
 						ui.spotQtyPill:Show(); ui.spotQtyPill:Paint(qtyFill, qtyStroke, qtyHex, "Done")
 						cbOpenAHBtn:SetText((stats and stats.complete) and "All Crafted!" or "Craft")
 						cbOpenAHBtn:SetEnabled(false); cbMarkBtn:SetEnabled(false); cbNextBtn:SetEnabled(false); cbExtraBtn:SetEnabled(false)
 					else
-						cbActiveFs:SetText(palHex("hexText", "ffffff") .. tostring(cur.name or "") .. "|r")
+						cbActiveFs:SetText(ns.Theme.PalHex("hexText", "ffffff") .. tostring(cur.name or "") .. "|r")
 						ui.spotQtyPill:Show(); ui.spotQtyPill:Paint(qtyFill, qtyStroke, qtyHex, string.format("%dx", cur.remainingCrafts or 0))
 						local profMatches = (env.openProfKey ~= nil and env.openProfKey == cur.profKey)
 						local isClassicCraftFrame = (_G.CraftFrame and _G.CraftFrame.IsShown and _G.CraftFrame:IsShown())
@@ -12824,7 +12817,7 @@ do
 					end
 				end
 				if stageDonePrompt then
-					cbActiveFs:SetText(palHex("hexPositive", "30d158") .. "Crafting Complete!|r")
+					cbActiveFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "Crafting Complete!|r")
 					cbNextStageBtn:SetText(stageDonePrompt.label or "Next Stage ->")
 					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal)
 				else
@@ -12849,19 +12842,19 @@ do
 			if noticeKind == "danger" or noticeKind == "error" then
 				nFill = isLight and { 0.99, 0.92, 0.92, 0.98 } or { 0.30, 0.06, 0.08, 0.94 }
 				nStroke = isLight and { 0.78, 0.12, 0.16, 0.75 } or { 0.96, 0.32, 0.30, 0.88 }
-				nHex = palHex("hexDanger", isLight and "b01c1c" or "ff453a")
+				nHex = ns.Theme.PalHex("hexDanger", isLight and "b01c1c" or "ff453a")
 			elseif noticeKind == "warning" then
 				nFill = isLight and { 0.99, 0.96, 0.89, 0.98 } or { 0.26, 0.18, 0.04, 0.94 }
 				nStroke = isLight and { 0.76, 0.46, 0.00, 0.78 } or { 0.96, 0.78, 0.20, 0.88 }
-				nHex = palHex("hexWarning", isLight and "8a4f00" or "ffd60a")
+				nHex = ns.Theme.PalHex("hexWarning", isLight and "8a4f00" or "ffd60a")
 			elseif noticeKind == "positive" or noticeKind == "success" then
 				nFill = isLight and { 0.90, 0.97, 0.92, 0.98 } or { 0.06, 0.22, 0.14, 0.94 }
 				nStroke = isLight and { 0.00, 0.48, 0.18, 0.72 } or { 0.18, 0.95, 0.56, 0.85 }
-				nHex = palHex("hexPositive", isLight and "0d6e2d" or "30d158")
+				nHex = ns.Theme.PalHex("hexPositive", isLight and "0d6e2d" or "30d158")
 			else
 				nFill = isLight and { 0.90, 0.95, 0.99, 0.98 } or { 0.06, 0.16, 0.22, 0.94 }
 				nStroke = isLight and { 0.04, 0.46, 0.58, 0.68 } or { 0.34, 0.83, 0.91, 0.80 }
-				nHex = palHex("hexInfo", isLight and "085a73" or "56d4e8")
+				nHex = ns.Theme.PalHex("hexInfo", isLight and "085a73" or "56d4e8")
 			end
 			ui.noticePlate:SetFill(nFill[1], nFill[2], nFill[3], nFill[4])
 			ui.noticePlate:SetStroke(nStroke[1], nStroke[2], nStroke[3], nStroke[4])
@@ -12883,7 +12876,7 @@ do
 			local fBg = isLight and { 0.91, 0.97, 0.93, 0.98 } or (isCustom and { 0.10, 0.24, 0.16, 0.95 } or { 0.16, 0.20, 0.24, 0.95 })
 			ui.filterPlate:SetFill(fBg[1], fBg[2], fBg[3], fBg[4])
 			ui.filterPlate:SetStroke(goldBorder[1], goldBorder[2], goldBorder[3], 0.88)
-			cbFilterFs:SetText(palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "Craft: |r" .. palHex("hexText", isLight and "1c1c1e" or "ffffff") .. tostring(activeDestKey) .. "|r")
+			cbFilterFs:SetText(ns.Theme.PalHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "Craft: |r" .. ns.Theme.PalHex("hexText", isLight and "1c1c1e" or "ffffff") .. tostring(activeDestKey) .. "|r")
 			local cfFill = isLight and { 0.96, 0.96, 0.98, 1 } or { 0.26, 0.06, 0.10, 0.94 }
 			local cfTxt = isLight and (pal.text or { 0, 0, 0, 1 }) or { 1.0, 0.92, 0.78, 1 }
 			cbFilterClearBtn:PaintStyle(cfFill, goldBorder, cfTxt, 0.12)
@@ -13868,7 +13861,7 @@ do
 				app._profPreviewCleared = true
 
 				if app.setActiveShoppingList then
-					app.setActiveShoppingList({}, EMPTY_SHOPPING_SUMMARY, "Shopping List", app.activeTab)
+					app.setActiveShoppingList({}, themeText(EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
 				end
 			elseif app.syncUnifiedShoppingList then
 				app.syncUnifiedShoppingList()
@@ -14493,7 +14486,7 @@ do
 		-- Heading stays in primary ink (the title label is semibold); only the caption and warning are tinted.
 		local sumStr = themeText(string.format(
 			"Shopping List (%d Main Item%s):  %sEst. Spend:|r %s%s",
-			mc, mc == 1 and "" or "s", palHex("hexSecondary", "ebebf5"),
+			mc, mc == 1 and "" or "s", ns.Theme.PalHex("hexSecondary", "ebebf5"),
 			ns.FormatMoneyCompact(totalCost or 0),
 			(missingCount and missingCount > 0) and string.format(" |cffff6644(+%d unpriced)|r", missingCount) or ""))
 		app.setActiveShoppingList(rawRows, sumStr, "Shopping List", app.activeTab, meta)
@@ -14788,7 +14781,7 @@ do
 		cBtn.fs:ClearAllPoints()
 		cBtn.fs:SetPoint("LEFT", cBtn, "LEFT", 0, 0)
 		cBtn.fs:SetPoint("RIGHT", cBtn, "RIGHT", showWH and -32 or 0, 0)
-		cBtn.fs:SetText(themeText(fallbackText or (ca and ca.cellText) or (palHex("hexMuted", "98989d") .. "—|r")))
+		cBtn.fs:SetText(themeText(fallbackText or (ca and ca.cellText) or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r")))
 	end
 end
 
@@ -16443,6 +16436,7 @@ end)()
 					btn.icon = btn:CreateTexture(nil, "ARTWORK")
 					btn.icon:SetSize(16, 16)
 					btn.icon:SetPoint("LEFT", 0, 0)
+					if btn.icon.SetTexCoord then btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 					btn.fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 					btn.fs:SetPoint("LEFT", btn.icon, "RIGHT", 4, 0)
 					btn.fs:SetPoint("RIGHT", 0, 0)
@@ -16484,10 +16478,10 @@ end)()
 		local p = getPal()
 		r.stripe:SetColorTexture(0, 0, 0, 0)
 
-		local rankPrefix = data.inSpreadPlan and (palHex("hexMuted", "98989d") .. string.format("#%d |r", data.spreadRank or 1)) or ""
+		local rankPrefix = data.inSpreadPlan and (ns.Theme.PalHex("hexMuted", "98989d") .. string.format("#%d |r", data.spreadRank or 1)) or ""
 		r.cells[1].icon:SetTexture(data.icon)
-		r.cells[1].fs:SetText(rankPrefix .. palHex("hexText", "ffffff") .. data.name .. "|r")
-		local abilityText = data.craftAbility and data.craftAbility.cellText or (palHex("hexMuted", "98989d") .. "—|r")
+		r.cells[1].fs:SetText(rankPrefix .. ns.Theme.PalHex("hexText", "ffffff") .. data.name .. "|r")
+		local abilityText = data.craftAbility and data.craftAbility.cellText or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r")
 		if data.cdInfo then
 			if data.cdInfo.onCooldown then
 				abilityText = "|cffff4245CD: No (" .. tostring(data.cdInfo.remainingLabel or data.cdInfo.windowLabel) .. ")|r"
@@ -16497,17 +16491,17 @@ end)()
 		end
 		bindAbleCell(r.cells[2], data.craftAbility, abilityText)
 		r.cells[3]:SetText(formatRepColumnCell(data))
-		r.cells[4]:SetText(themeText(data.goodShort or (palHex("hexMuted", "98989d") .. "-|r")))
-		r.cells[5]:SetText(data.listed ~= nil and (data.listed == 0 and (palHex("hexWarning", "ff9230") .. "0|r") or (palHex("hexText", "ffffff") .. tostring(data.listed) .. "|r")) or (palHex("hexMuted", "98989d") .. "-|r"))
+		r.cells[4]:SetText(themeText(data.goodShort or (ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")))
+		r.cells[5]:SetText(data.listed ~= nil and (data.listed == 0 and (ns.Theme.PalHex("hexWarning", "ff9230") .. "0|r") or (ns.Theme.PalHex("hexText", "ffffff") .. tostring(data.listed) .. "|r")) or (ns.Theme.PalHex("hexMuted", "98989d") .. "-|r"))
 		r.cells[6]:SetText(themeText(ns.Theme.FormatSalesPerDay(data.dailySold)))
-		r.cells[7]:SetText(themeText(data.demand and data.demand.heatBadge or (palHex("hexMuted", "98989d") .. "-|r")))
-		local subBadge = data.usedSubCraft and (" " .. palHex("hexPositive", "30d158") .. "(Sub)|r") or ""
+		r.cells[7]:SetText(themeText(data.demand and data.demand.heatBadge or (ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")))
+		local subBadge = data.usedSubCraft and (" " .. ns.Theme.PalHex("hexPositive", "30d158") .. "(Sub)|r") or ""
 		r.cells[8]:SetText(moneyText(data.craftCost) .. subBadge)
 		r.cells[9]:SetText(moneyText(data.ahPrice))
 		r.cells[10]:SetText(moneyText(data.realizedProfit, true))
 		local isLongCD = data.cdInfo and (data.cdInfo.nominalSeconds or 0) >= 82800
 		local batchLabel = isLongCD and ("1/" .. tostring(data.cdInfo.windowLabel or "24h")) or (tostring(data.recDailyQty or 1) .. "x")
-		r.cells[11]:SetText(palHex("hexSecondary", "ebebf5") .. batchLabel .. "|r")
+		r.cells[11]:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. batchLabel .. "|r")
 		r.cells[12]:SetText(moneyText(data.expectedDailyProfit, true))
 
 		r.cells[14]:SetText(themeText(data.bisInfo and data.bisInfo.hasEval and data.bisInfo.cellText or "-"))
@@ -16515,10 +16509,10 @@ end)()
 		local qBg = (p and p.glassFill) or { 1, 1, 1, 0.06 }
 		if data.queuedQty and data.queuedQty > 0 then
 			r.cells[13].bg:SetColorTexture(qBg[1], qBg[2], qBg[3], qBg[4] or 0.08)
-			r.cells[13].fs:SetText(palHex("hexPositive", "30d158") .. "[" .. tostring(data.queuedQty) .. "x]|r")
+			r.cells[13].fs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "[" .. tostring(data.queuedQty) .. "x]|r")
 		else
 			r.cells[13].bg:SetColorTexture(qBg[1], qBg[2], qBg[3], (qBg[4] or 0.06) * 0.7)
-			r.cells[13].fs:SetText(palHex("hexMuted", "98989d") .. "[+" .. tostring(data.recDailyQty or 1) .. "]|r")
+			r.cells[13].fs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "[+" .. tostring(data.recDailyQty or 1) .. "]|r")
 		end
 		if tbl._hideRepCol and r.cells[3] and r.cells[3].Hide then
 			r.cells[3]:Hide()
@@ -16592,8 +16586,10 @@ end)()
 	local selIcon = priceBar:CreateTexture(nil, "ARTWORK")
 	selIcon:SetSize(20, 20)
 	selIcon:SetPoint("LEFT", 12, 0)
+	if selIcon.SetTexCoord then selIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 	selIcon:SetTexture(ns.QUESTION_ICON)
 	app.ui.outlierSelectedIcon = selIcon
+	app.ui.outliersPriceBar = priceBar
 
 	local selLabelFs = priceBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	selLabelFs:SetPoint("LEFT", selIcon, "RIGHT", 8, 0)
@@ -16803,14 +16799,14 @@ end)()
 			app.selectedOutlierItemID = row.itemID
 			selIcon:SetTexture(row.icon)
 			local lastTag = row.lastKnownPrice and (" · Last AH " .. ns.FormatMoneyCompact(row.lastKnownPrice)) or ""
-			selLabelFs:SetText(string.format("%s%s|r %s(Cost %s%s)|r", palHex("hexText", "ffffff"), row.name, palHex("hexMuted", "98989d"), ns.FormatMoneyCompact(row.craftCost), lastTag))
+			selLabelFs:SetText(string.format("%s%s|r %s(Cost %s%s)|r", ns.Theme.PalHex("hexText", "ffffff"), row.name, ns.Theme.PalHex("hexMuted", "98989d"), ns.FormatMoneyCompact(row.craftCost), lastTag))
 			lastAHBtn:SetEnabled(row.lastKnownPrice ~= nil and row.lastKnownPrice > 0)
 			if changed or not (priceEdit.HasFocus and priceEdit:HasFocus()) then
 				priceEdit:SetText(ns.FormatMoneyEdit(row.targetPrice))
 			end
 		else
 			selIcon:SetTexture(ns.QUESTION_ICON)
-			selLabelFs:SetText(palHex("hexMuted", "98989d") .. "Click any Outlier row below to set your price|r")
+			selLabelFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "Click any Outlier row below to set your price|r")
 			lastAHBtn:SetEnabled(false)
 		end
 		if changed then
@@ -16832,6 +16828,7 @@ end)()
 					btn.icon = btn:CreateTexture(nil, "ARTWORK")
 					btn.icon:SetSize(16, 16)
 					btn.icon:SetPoint("LEFT", 0, 0)
+					if btn.icon.SetTexCoord then btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 					btn.fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 					btn.fs:SetPoint("LEFT", btn.icon, "RIGHT", 4, 0)
 					btn.fs:SetPoint("RIGHT", 0, 0)
@@ -16869,30 +16866,74 @@ end)()
 
 		local isUnl = (data.isUnlisted == true) or (data.listed == 0)
 		r.cells[1].icon:SetTexture(data.icon)
-		r.cells[1].fs:SetText(palHex("hexText", "ffffff") .. data.name .. "|r")
-		local abilityText = data.craftAbility and data.craftAbility.cellText or (palHex("hexMuted", "98989d") .. "—|r")
+		r.cells[1].fs:SetText(ns.Theme.PalHex("hexText", "ffffff") .. data.name .. "|r")
+		local abilityText = data.craftAbility and data.craftAbility.cellText or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r")
 		local cd = data.cdInfo
 		if cd and (cd.onCooldown or cd.available) then
-			local ink = cd.onCooldown and palHex("hexDanger", "ff4245") or palHex("hexPositive", "30d158")
+			local ink = cd.onCooldown and ns.Theme.PalHex("hexDanger", "ff4245") or ns.Theme.PalHex("hexPositive", "30d158")
 			abilityText = ink .. (cd.isShared and "Shared CD: " or "CD: ") .. (cd.remainingLabel or cd.windowLabel) .. "|r"
 		end
 		bindAbleCell(r.cells[2], data.craftAbility, abilityText)
 		r.cells[3]:SetText(formatRepColumnCell(data))
-		r.cells[4]:SetText(themeText(data.goodShort or (palHex("hexMuted", "98989d") .. "—|r")))
-		r.cells[5]:SetText(isUnl and (palHex("hexWarning", "ff9230") .. "UNLISTED|r") or (palHex("hexText", "ffffff") .. tostring(data.listed or "—") .. "|r"))
+		r.cells[4]:SetText(themeText(data.goodShort or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r")))
+		r.cells[5]:SetText(isUnl and (ns.Theme.PalHex("hexWarning", "ff9230") .. "UNLISTED|r") or (ns.Theme.PalHex("hexText", "ffffff") .. tostring(data.listed or "—") .. "|r"))
 		setCellBold(r.cells[5], isUnl)
 		r.cells[6]:SetText(themeText(ns.Theme.FormatSalesPerDay(data.dailySold)))
-		r.cells[7]:SetText(themeText(data.demand and data.demand.heatBadge or (palHex("hexMuted", "98989d") .. "—|r")))
+		r.cells[7]:SetText(themeText(data.demand and data.demand.heatBadge or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r")))
 		setCellBold(r.cells[7], isUnl)
-		local subBadge = data.usedSubCraft and (" " .. palHex("hexPositive", "30d158") .. "(Sub)|r") or ""
+		local subBadge = data.usedSubCraft and (" " .. ns.Theme.PalHex("hexPositive", "30d158") .. "(Sub)|r") or ""
 		r.cells[8]:SetText(moneyText(data.craftCost) .. subBadge)
 		r.cells[9]:SetText(data.lastKnownPrice and moneyText(data.lastKnownPrice) or "")
-		local pPrefix = data.isCustomPrice and (palHex("hexWarning", "ff9230") .. "[Own] ") or ""
+		local pPrefix = data.isCustomPrice and (ns.Theme.PalHex("hexWarning", "ff9230") .. "[Own] ") or ""
 		local pSuffix = data.isCustomPrice and "|r" or ""
 		r.cells[10]:SetText(pPrefix .. moneyText(data.targetPrice) .. pSuffix)
 		r.cells[11]:SetText(moneyText(data.profit, true))
-		r.cells[12]:SetText(data.expectedDailyProfit and moneyText(data.expectedDailyProfit, true) or (palHex("hexMuted", "98989d") .. "—|r"))
+		r.cells[12]:SetText(data.expectedDailyProfit and moneyText(data.expectedDailyProfit, true) or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r"))
 	end)
+
+	local function layoutOutliersPriceBar()
+		local w = (outliersView.GetWidth and outliersView:GetWidth()) or 0
+		if w < 200 then
+			w = (mainArea.GetWidth and mainArea:GetWidth()) or 1060
+		end
+		local wrapSummary = (w < 1260)
+		local tight = (w < 960)
+		selIcon:ClearAllPoints()
+		outliersResetBtn:ClearAllPoints()
+		outlierSummaryFs:ClearAllPoints()
+		if wrapSummary then
+			priceBar:SetHeight(64)
+			selIcon:SetPoint("TOPLEFT", priceBar, "TOPLEFT", 12, -10)
+			selLabelFs:SetWidth(tight and 112 or 156)
+			priceEdit:SetWidth(tight and 72 or 88)
+			outlierAddListBtn:SetWidth(tight and 82 or 96)
+			outliersResetBtn:SetPoint("TOPRIGHT", priceBar, "TOPRIGHT", -8, -8)
+			outlierSummaryFs:SetPoint("BOTTOMLEFT", priceBar, "BOTTOMLEFT", 12, 8)
+			outlierSummaryFs:SetPoint("BOTTOMRIGHT", priceBar, "BOTTOMRIGHT", -12, 8)
+			outlierSummaryFs:SetJustifyH("LEFT")
+			if app.ui.outliersTable and app.ui.outliersTable.setTopOffset then
+				app.ui.outliersTable.setTopOffset(-66)
+			end
+		else
+			priceBar:SetHeight(42)
+			selIcon:SetPoint("LEFT", 12, 0)
+			selLabelFs:SetWidth(194)
+			priceEdit:SetWidth(88)
+			outlierAddListBtn:SetWidth(96)
+			outliersResetBtn:SetPoint("RIGHT", priceBar, "RIGHT", -8, 0)
+			outlierSummaryFs:SetPoint("LEFT", outlierAddListBtn, "RIGHT", 8, 0)
+			outlierSummaryFs:SetPoint("RIGHT", outliersFiltersBtn, "LEFT", -8, 0)
+			outlierSummaryFs:SetJustifyH("RIGHT")
+			if app.ui.outliersTable and app.ui.outliersTable.setTopOffset then
+				app.ui.outliersTable.setTopOffset(-42)
+			end
+		end
+	end
+	app.layoutOutliersPriceBar = layoutOutliersPriceBar
+	if outliersView.HookScript then
+		outliersView:HookScript("OnSizeChanged", layoutOutliersPriceBar)
+	end
+	layoutOutliersPriceBar()
 end)()
 
 ---------------------------------------------------------------------------------------------------
@@ -17216,6 +17257,7 @@ end)()
 					btn.icon = btn:CreateTexture(nil, "ARTWORK")
 					btn.icon:SetSize(16, 16)
 					btn.icon:SetPoint("LEFT", 0, 0)
+					if btn.icon.SetTexCoord then btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 					btn.fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 					btn.fs:SetPoint("LEFT", btn.icon, "RIGHT", 4, 0)
 					btn.fs:SetPoint("RIGHT", 0, 0)
@@ -17289,28 +17331,28 @@ end)()
 		r.data = data
 		r.stripe:SetColorTexture(0, 0, 0, 0)
 
-		local cCol = (data.crateQuality == 2) and palHex("hexPositive", "30d158") or palHex("hexText", "ffffff")
+		local cCol = (data.crateQuality == 2) and ns.Theme.PalHex("hexPositive", "30d158") or ns.Theme.PalHex("hexText", "ffffff")
 		r.cells[1].icon:SetTexture(data.crateIcon)
 		r.cells[1].fs:SetText(cCol .. data.crateName .. "|r")
 
 		local badge = ""
 		if data.reagentOwned >= data.reagentQty then
-			badge = " " .. palHex("hexPositive", "30d158") .. "(Ready)|r"
+			badge = " " .. ns.Theme.PalHex("hexPositive", "30d158") .. "(Ready)|r"
 		elseif data.reagentOwned > 0 then
-			badge = " " .. palHex("hexMuted", "98989d") .. string.format("(%d)|r", data.reagentOwned)
+			badge = " " .. ns.Theme.PalHex("hexMuted", "98989d") .. string.format("(%d)|r", data.reagentOwned)
 		end
 		r.cells[2].icon:SetTexture(data.reagentIcon)
-		r.cells[2].fs:SetText(palHex("hexText", "ffffff") .. data.reagentName .. "|r" .. badge)
+		r.cells[2].fs:SetText(ns.Theme.PalHex("hexText", "ffffff") .. data.reagentName .. "|r" .. badge)
 
-		local modeTxt = (data.mode == "Craft") and (palHex("hexBlue", "0091ff") .. "Craft|r")
-			or ((data.mode == "Buy") and (data.hasCraft and (palHex("hexWarning", "ff9230") .. "Buy*|r") or (palHex("hexWarning", "ff9230") .. "Buy|r")) or (palHex("hexMuted", "98989d") .. "—|r"))
+		local modeTxt = (data.mode == "Craft") and (ns.Theme.PalHex("hexBlue", "0091ff") .. "Craft|r")
+			or ((data.mode == "Buy") and (data.hasCraft and (ns.Theme.PalHex("hexWarning", "ff9230") .. "Buy*|r") or (ns.Theme.PalHex("hexWarning", "ff9230") .. "Buy|r")) or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r"))
 		r.cells[3].fs:SetText(modeTxt)
 
 		local fIcon = favorIconMarkup()
-		r.cells[4]:SetText(tostring(data.tokens) .. (data.unconfirmed and (palHex("hexMuted", "98989d") .. "*|r") or "") .. (fIcon ~= "" and (" " .. fIcon) or ""))
+		r.cells[4]:SetText(tostring(data.tokens) .. (data.unconfirmed and (ns.Theme.PalHex("hexMuted", "98989d") .. "*|r") or "") .. (fIcon ~= "" and (" " .. fIcon) or ""))
 		r.cells[5]:SetText(moneyText(data.cratePrice, nil, "table_crates"))
 		r.cells[6]:SetText(moneyText(data.reagentEach, nil, "table_crates"))
-		r.cells[7]:SetText(palHex("hexText", "ffffff") .. tostring(data.reagentQty) .. "|r")
+		r.cells[7]:SetText(ns.Theme.PalHex("hexText", "ffffff") .. tostring(data.reagentQty) .. "|r")
 		r.cells[8]:SetText(moneyText(data.reagentTotal, nil, "table_crates"))
 		if data.reward and data.reward > 0 then
 			r.cells[9]:SetText(moneyText(data.reward, nil, "table_crates"))
@@ -17323,7 +17365,7 @@ end)()
 			local ppt = moneyText(data.pricePerToken, nil, "table_crates")
 			r.cells[12]:SetText(ppt)
 		else
-			r.cells[12]:SetText(palHex("hexMuted", "98989d") .. "—|r")
+			r.cells[12]:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "—|r")
 		end
 	end, nil, { transparentInset = true, bottomPad = 10 })
 end)()
@@ -17545,7 +17587,7 @@ end)()
 	}
 
 	local function forgedMoney(copper, signed)
-		return copper ~= nil and moneyText(copper, signed, "table_forged") or (palHex("hexMuted") .. "—|r")
+		return copper ~= nil and moneyText(copper, signed, "table_forged") or (ns.Theme.PalHex("hexMuted") .. "—|r")
 	end
 
 	app.ui.forgedTable = createSortableTable(forgedCard, -82, "forged", FORGED_COLS, function(r, data, tbl)
@@ -17565,6 +17607,7 @@ end)()
 						btn.icon = btn:CreateTexture(nil, "ARTWORK")
 						btn.icon:SetSize(16, 16)
 						btn.icon:SetPoint("LEFT", 0, 0)
+						if btn.icon.SetTexCoord then btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 						btn.fs:SetPoint("LEFT", btn.icon, "RIGHT", 4, 0)
 						btn.fs:SetPoint("RIGHT", 0, 0)
 						btn:SetScript("OnClick", forwardRowClick)
@@ -17603,7 +17646,7 @@ end)()
 
 		r.data = data
 		setRowStripe(r, "zebra", data.rowIndex)
-		local dash = palHex("hexMuted") .. "—|r"
+		local dash = ns.Theme.PalHex("hexMuted") .. "—|r"
 		r.cells[1].icon:SetTexture(data.icon or data.crateIcon or ns.CRATE_ICON)
 		r.cells[1].fs:SetText(data.shortName or data.crateName or data.name or "Empty Crate")
 		r.cells[2]:SetText(data.tier or dash)
@@ -17613,11 +17656,11 @@ end)()
 		r.cells[6]:SetText(forgedMoney(data.forgedMode == "banked" and 0 or data.favorCost, "cost"))
 		r.cells[7]:SetText(forgedMoney(data.totalRefund))
 		r.cells[8]:SetText(forgedMoney(data.netCost, "cost"))
-		r.cells[9]:SetText(data.rep and (palHex("hexBlue") .. "+" .. formatComma(data.rep) .. "|r") or dash)
+		r.cells[9]:SetText(data.rep and (ns.Theme.PalHex("hexBlue") .. "+" .. formatComma(data.rep) .. "|r") or dash)
 		r.cells[10]:SetText(forgedMoney(data.costPerRep, "cost"))
 		r.cells[11]:SetText(data.source or dash)
 		local queued = data.queuedCount or 0
-		r.cells[12].fs:SetText(palHex(queued > 0 and "hexPositive" or "hexBlue")
+		r.cells[12].fs:SetText(ns.Theme.PalHex(queued > 0 and "hexPositive" or "hexBlue")
 			.. (queued > 0 and string.format("[%dx]", queued) or "+ Queue") .. "|r")
 	end, nil, { transparentInset = true, bottomPad = 10 })
 
@@ -17886,6 +17929,7 @@ end)()
 					btn.icon = btn:CreateTexture(nil, "ARTWORK")
 					btn.icon:SetSize(16, 16)
 					btn.icon:SetPoint("LEFT", 0, 0)
+					if btn.icon.SetTexCoord then btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 					btn.fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 					btn.fs:SetPoint("LEFT", btn.icon, "RIGHT", 4, 0)
 					btn.fs:SetPoint("RIGHT", 0, 0)
@@ -18006,30 +18050,30 @@ end)()
 		end
 
 		r.cells[1].icon:SetTexture(data.writIcon)
-		r.cells[1].fs:SetText(palHex("hexPositive", "30d158") .. data.writName .. "|r")
+		r.cells[1].fs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. data.writName .. "|r")
 
 		local qtyPrefix = (data.reqQty > 1) and (tostring(data.reqQty) .. "x ") or ""
-		local ownTag = (data.reqOwned >= data.reqQty) and (" " .. palHex("hexPositive", "30d158") .. "(Own)|r") or ""
+		local ownTag = (data.reqOwned >= data.reqQty) and (" " .. ns.Theme.PalHex("hexPositive", "30d158") .. "(Own)|r") or ""
 		r.cells[2].icon:SetTexture(data.reqItemIcon)
-		r.cells[2].fs:SetText(palHex("hexText", "ffffff") .. qtyPrefix .. data.reqItemName .. "|r" .. ownTag)
+		r.cells[2].fs:SetText(ns.Theme.PalHex("hexText", "ffffff") .. qtyPrefix .. data.reqItemName .. "|r" .. ownTag)
 
-		r.cells[3].fs:SetText(themeText(data.areaDisplay or (palHex("hexMuted", "98989d") .. "Unmapped|r")))
+		r.cells[3].fs:SetText(themeText(data.areaDisplay or (ns.Theme.PalHex("hexMuted", "98989d") .. "Unmapped|r")))
 
 		if data.cdAvailable then
-			r.cells[4]:SetText(palHex("hexPositive", "30d158") .. "R|r")
+			r.cells[4]:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "R|r")
 		elseif data.onCooldown then
-			r.cells[4]:SetText(palHex("hexDanger", "ff4245") .. tostring(data.cdText or "24h") .. "|r")
+			r.cells[4]:SetText(ns.Theme.PalHex("hexDanger", "ff4245") .. tostring(data.cdText or "24h") .. "|r")
 		else
-			r.cells[4]:SetText(palHex("hexText", "ffffff") .. "-|r")
+			r.cells[4]:SetText(ns.Theme.PalHex("hexText", "ffffff") .. "-|r")
 		end
-		local pCol = (data.unlock.known or data.unlock.meetsSkill) and palHex("hexPositive", "30d158") or palHex("hexSecondary", "ebebf5")
+		local pCol = (data.unlock.known or data.unlock.meetsSkill) and ns.Theme.PalHex("hexPositive", "30d158") or ns.Theme.PalHex("hexSecondary", "ebebf5")
 		r.cells[5]:SetText(pCol .. data.profSkillLabel .. "|r")
-		r.cells[6]:SetText(palHex("hexBlue", "0091ff") .. "+" .. tostring(data.rep) .. "|r")
+		r.cells[6]:SetText(ns.Theme.PalHex("hexBlue", "0091ff") .. "+" .. tostring(data.rep) .. "|r")
 		r.cells[7]:SetText(ns.FormatMoneyCompact(data.writPrice, false, "table_writs"))
 
 		local chosenItemCost = (data.mode == "Craft") and data.craftCost or data.buyCost
-		local mPrefix = (data.mode == "Craft") and (palHex("hexBlue", "0091ff") .. "C:|r") or ((data.mode == "Buy") and (palHex("hexWarning", "ff9230") .. "B:|r") or "")
-		r.cells[8]:SetText((chosenItemCost ~= nil) and (mPrefix .. ns.FormatMoneyCompact(chosenItemCost, false, "table_writs")) or (palHex("hexMuted", "98989d") .. "—|r"))
+		local mPrefix = (data.mode == "Craft") and (ns.Theme.PalHex("hexBlue", "0091ff") .. "C:|r") or ((data.mode == "Buy") and (ns.Theme.PalHex("hexWarning", "ff9230") .. "B:|r") or "")
+		r.cells[8]:SetText((chosenItemCost ~= nil) and (mPrefix .. ns.FormatMoneyCompact(chosenItemCost, false, "table_writs")) or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r"))
 
 		local function tintMoney(hex, moneyStr)
 			local plain = tostring(moneyStr or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
@@ -18037,23 +18081,23 @@ end)()
 		end
 		r.cells[9]:SetText(ns.FormatMoneyCompact(data.grossTotal, false, "table_writs"))
 		if data.pouchRefund and data.pouchRefund > 0 then
-			r.cells[10]:SetText(tintMoney(palHex("hexPositive", "30d158"), "-" .. ns.FormatMoneyCompact(data.pouchRefund, false, "table_writs")))
+			r.cells[10]:SetText(tintMoney(ns.Theme.PalHex("hexPositive", "30d158"), "-" .. ns.FormatMoneyCompact(data.pouchRefund, false, "table_writs")))
 		else
 			r.cells[10]:SetText(zeroMoney("c", "table_writs"))
 		end
 
 		if data.totalPrice ~= nil then
 			local netStr = ns.FormatMoneyCompact(data.totalPrice, false, "table_writs")
-			r.cells[11]:SetText((data.totalPrice <= 0) and tintMoney(palHex("hexPositive", "30d158"), netStr) or netStr)
+			r.cells[11]:SetText((data.totalPrice <= 0) and tintMoney(ns.Theme.PalHex("hexPositive", "30d158"), netStr) or netStr)
 		else
-			r.cells[11]:SetText(palHex("hexMuted", "98989d") .. "—|r")
+			r.cells[11]:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "—|r")
 		end
 
 		if data.pricePerRep ~= nil then
 			local ppr = ns.FormatMoneyCompact(data.pricePerRep, false, "table_writs")
-			r.cells[12]:SetText((isBest or isFree) and tintMoney(palHex("hexPositive", "30d158"), ppr) or ppr)
+			r.cells[12]:SetText((isBest or isFree) and tintMoney(ns.Theme.PalHex("hexPositive", "30d158"), ppr) or ppr)
 		else
-			r.cells[12]:SetText(palHex("hexMuted", "98989d") .. "—|r")
+			r.cells[12]:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "—|r")
 		end
 
 		local qBtn = r.cells[13]
@@ -18063,13 +18107,13 @@ end)()
 			local qFill = (p and p.pillBuyBg) or { 0.07, 0.36, 0.21, 0.90 }
 			local qStroke = (p and p.pillBuyBorder) or (p and p.accentGreen) or { 0.18, 0.95, 0.56, 0.90 }
 			if qBtn.plate and qBtn.plate.UpdateTheme then qBtn.plate:UpdateTheme(qFill, qStroke) end
-			qBtn.fs:SetText(palHex("hexPositive", "30d158") .. tostring(data.queuedCount) .. "x|r")
+			qBtn.fs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. tostring(data.queuedCount) .. "x|r")
 		else
 			local qFill = isLight and { 0.92, 0.93, 0.96, 1 }
 				or (isCustom and (p and (p.cardAltBg or p.winBg)) or (p and p.pillTrack) or { 0.10, 0.14, 0.12, 0.92 })
 			local qStroke = (isCustom and p and p.frameBorder) or (p and p.borderStrong) or (p and p.border) or { 0.78, 0.58, 0.22, 0.75 }
 			if qBtn.plate and qBtn.plate.UpdateTheme then qBtn.plate:UpdateTheme(qFill, qStroke) end
-			qBtn.fs:SetText(palHex("hexText", "ffffff") .. "+ Buy|r")
+			qBtn.fs:SetText(ns.Theme.PalHex("hexText", "ffffff") .. "+ Buy|r")
 		end
 	end)
 end)()
@@ -19671,19 +19715,20 @@ local superListContext = {
 
 	-- Rank Filter Plates above Unlocks Table
 	local rankFilterDefs = {
-		{ rank = 0, label = "All Ranks (316)" },
-		{ rank = 4, label = "Neutral (131)" },
-		{ rank = 5, label = "Friendly (83)" },
-		{ rank = 6, label = "Honored (99)" },
-		{ rank = 7, label = "Revered (1)" },
-		{ rank = 8, label = "Exalted (2)" },
+		{ rank = 0, label = "All Ranks (316)", w = 106 },
+		{ rank = 4, label = "Neutral (131)",   w = 94 },
+		{ rank = 5, label = "Friendly (83)",   w = 94 },
+		{ rank = 6, label = "Honored (99)",    w = 98 },
+		{ rank = 7, label = "Revered (1)",     w = 92 },
+		{ rank = 8, label = "Exalted (2)",     w = 88 },
 	}
 	app.ui.rankBtns = {}
+	local repFiltersBtn
 	do
 		local rx = 0
 		for _, rd in ipairs(rankFilterDefs) do
 			local b = CreateFrame("Button", nil, repView, "UIPanelButtonTemplate")
-			b:SetSize(112, 24)
+			b:SetSize(rd.w, 24)
 			b:SetPoint("TOPLEFT", rx, -180)
 			b:SetText(rd.label)
 			ns.Theme.SkinButton(b, { variant = "secondary", pill = true, fontSize = 11 })
@@ -19693,11 +19738,11 @@ local superListContext = {
 				app.refresh()
 			end)
 			app.ui.rankBtns[rd.rank] = b
-			rx = rx + 116
+			rx = rx + rd.w + 4
 		end
 		local repResetBtn = app.createResetFiltersButton(repView, "repResetBtn", "resetRepViewFilters")
 		repResetBtn:SetPoint("TOPLEFT", rx, -180)
-		local repFiltersBtn = app.createFiltersButton(repView, "repFiltersBtn", repResetBtn, true)
+		repFiltersBtn = app.createFiltersButton(repView, "repFiltersBtn", repResetBtn, true)
 		app.ui.repHintFs = repView:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 		app.ui.repHintFs:SetPoint("LEFT", repFiltersBtn, "RIGHT", 8, 0)
 		app.ui.repHintFs:SetPoint("RIGHT", repView, "TOPRIGHT", -4, -192)
@@ -19773,6 +19818,7 @@ local superListContext = {
 					btn.icon = btn:CreateTexture(nil, "ARTWORK")
 					btn.icon:SetSize(16, 16)
 					btn.icon:SetPoint("LEFT", 0, 0)
+					if btn.icon.SetTexCoord then btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 					btn.fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 					btn.fs:SetPoint("LEFT", btn.icon, "RIGHT", 4, 0)
 					btn.fs:SetPoint("RIGHT", 0, 0)
@@ -19825,27 +19871,55 @@ local superListContext = {
 		r.data = data
 		r.stripe:SetColorTexture(0, 0, 0, 0)
 
-		local nCol = data.isSpecial and palHex("hexBlue", "0091ff") or palHex("hexPositive", "30d158")
+		local nCol = data.isSpecial and ns.Theme.PalHex("hexBlue", "0091ff") or ns.Theme.PalHex("hexPositive", "30d158")
 		r.cells[1].icon:SetTexture(data.icon)
 		r.cells[1].fs:SetText(nCol .. data.name .. "|r")
-		r.cells[2]:SetText(palHex("hexSecondary", "ebebf5") .. data.category .. "|r")
+		r.cells[2]:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. data.category .. "|r")
 		local rColors = {
-			[4] = palHex("hexText", "ffffff"),
-			[5] = palHex("hexPositive", "30d158"),
-			[6] = palHex("hexBlue", "0091ff"),
-			[7] = palHex("hexPurple", "bf5af2"),
-			[8] = palHex("hexWarning", "ff9230"),
+			[4] = ns.Theme.PalHex("hexText", "ffffff"),
+			[5] = ns.Theme.PalHex("hexPositive", "30d158"),
+			[6] = ns.Theme.PalHex("hexBlue", "0091ff"),
+			[7] = ns.Theme.PalHex("hexPurple", "bf5af2"),
+			[8] = ns.Theme.PalHex("hexWarning", "ff9230"),
 		}
-		r.cells[3]:SetText((rColors[data.rep] or palHex("hexText", "ffffff")) .. data.repName .. "|r")
-		r.cells[4]:SetText(data.skill and tostring(data.skill) or (palHex("hexMuted", "98989d") .. "—|r"))
-		r.cells[5]:SetText(data.sellable and (palHex("hexPositive", "30d158") .. "Yes|r") or (palHex("hexMuted", "98989d") .. "No|r"))
+		r.cells[3]:SetText((rColors[data.rep] or ns.Theme.PalHex("hexText", "ffffff")) .. data.repName .. "|r")
+		r.cells[4]:SetText(data.skill and tostring(data.skill) or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r"))
+		r.cells[5]:SetText(data.sellable and (ns.Theme.PalHex("hexPositive", "30d158") .. "Yes|r") or (ns.Theme.PalHex("hexMuted", "98989d") .. "No|r"))
 		local fIcon = favorIconMarkup()
-		r.cells[6]:SetText((data.favorCost and data.favorCost > 0) and (tostring(data.favorCost) .. (fIcon ~= "" and (" " .. fIcon) or " F")) or (palHex("hexPositive", "30d158") .. "Free|r"))
-		r.cells[7]:SetText(data.favorGoldCost ~= nil and ns.FormatMoneyCompact(data.favorGoldCost, false, "table_writs") or (palHex("hexMuted", "98989d") .. "—|r"))
-		r.cells[8]:SetText(data.craftProfit ~= nil and ns.FormatMoneyCompact(data.craftProfit, true, "table_writs") or (palHex("hexMuted", "98989d") .. "—|r"))
+		r.cells[6]:SetText((data.favorCost and data.favorCost > 0) and (tostring(data.favorCost) .. (fIcon ~= "" and (" " .. fIcon) or " F")) or (ns.Theme.PalHex("hexPositive", "30d158") .. "Free|r"))
+		r.cells[7]:SetText(data.favorGoldCost ~= nil and ns.FormatMoneyCompact(data.favorGoldCost, false, "table_writs") or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r"))
+		r.cells[8]:SetText(data.craftProfit ~= nil and ns.FormatMoneyCompact(data.craftProfit, true, "table_writs") or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r"))
 		r.cells[9]:SetText(themeText(ns.Theme.FormatSalesPerDay(data.dailySold)))
 		r.cells[10]:SetText(themeText(data.statusText or ""))
 	end)
+
+	local function layoutRepFilterBar()
+		local w = (repView.GetWidth and repView:GetWidth()) or 0
+		if w < 200 then
+			w = (mainArea.GetWidth and mainArea:GetWidth()) or 1060
+		end
+		local wrapHint = (w < 1180)
+		if app.ui.repHintFs then
+			app.ui.repHintFs:ClearAllPoints()
+			if wrapHint then
+				app.ui.repHintFs:SetPoint("TOPLEFT", repView, "TOPLEFT", 4, -209)
+				app.ui.repHintFs:SetPoint("TOPRIGHT", repView, "TOPRIGHT", -4, -209)
+				app.ui.repHintFs:SetJustifyH("LEFT")
+			else
+				app.ui.repHintFs:SetPoint("LEFT", repFiltersBtn, "RIGHT", 8, 0)
+				app.ui.repHintFs:SetPoint("RIGHT", repView, "TOPRIGHT", -4, -192)
+				app.ui.repHintFs:SetJustifyH("RIGHT")
+			end
+		end
+		if app.ui.repTable and app.ui.repTable.setTopOffset then
+			app.ui.repTable.setTopOffset(wrapHint and -228 or -210)
+		end
+	end
+	app.layoutRepFilterBar = layoutRepFilterBar
+	if repView.HookScript then
+		repView:HookScript("OnSizeChanged", layoutRepFilterBar)
+	end
+	layoutRepFilterBar()
 end)()
 
 ---------------------------------------------------------------------------------------------------
@@ -20257,7 +20331,7 @@ end)()
 		r.data = data
 		setRowStripe(r, "zebra", data.rowIndex)
 		local cCol = (data.crateQuality == 2) and "|cff1eff00" or "|cffffffff"
-		r.cells[1]:SetText(palHex("hexText") .. tostring(data.count) .. "x|r")
+		r.cells[1]:SetText(ns.Theme.PalHex("hexText") .. tostring(data.count) .. "x|r")
 		r.cells[2].fs:SetText(cCol .. data.crateName .. "|r")
 		r.cells[3].fs:SetText(string.format("|cffffffff%s|r |cffaaaaaa(%dx ea)|r", data.reagentName, data.reagentQtyPerCrate))
 		r.cells[4]:SetText(data.mode == "Craft" and "|cff44ddffCraft|r" or "|cffffcc44Buy|r")
@@ -20340,20 +20414,20 @@ end)()
 		end
 		r.data = data
 		setRowStripe(r, "zebra", data.rowIndex)
-		r.cells[1]:SetText(palHex("hexText") .. tostring(data.count) .. "x|r")
-		r.cells[2].fs:SetText(palHex(data.forged and "hexText" or "hexPositive") .. data.writName .. "|r")
+		r.cells[1]:SetText(ns.Theme.PalHex("hexText") .. tostring(data.count) .. "x|r")
+		r.cells[2].fs:SetText(ns.Theme.PalHex(data.forged and "hexText" or "hexPositive") .. data.writName .. "|r")
 		r.cells[3].fs:SetText(string.format("%dx %s", data.reqQtyEach, data.reqItemName))
-		local zCol = palHex((data.zone and data.zone ~= "Unmapped") and "hexBlue" or "hexMuted")
+		local zCol = ns.Theme.PalHex((data.zone and data.zone ~= "Unmapped") and "hexBlue" or "hexMuted")
 		local zoneText = zCol .. tostring(data.zone or "Unmapped") .. "|r"
 		if (not data.zone or data.zone == "Unmapped") and data.writ then
 			local iz, zs = ns.GetWritZoneInfo(data.writ)
-			if zs == "hint" then zoneText = palHex("hexMuted") .. iz .. " (likely)|r" end
+			if zs == "hint" then zoneText = ns.Theme.PalHex("hexMuted") .. iz .. " (likely)|r" end
 		end
 		r.cells[4]:SetText(zoneText)
-		r.cells[5]:SetText(palHex("hexSecondary") .. data.profSkillLabel .. "|r")
+		r.cells[5]:SetText(ns.Theme.PalHex("hexSecondary") .. data.profSkillLabel .. "|r")
 		local modeInk = data.mode == "Craft" and "hexBlue" or (data.mode == "Buy" and "hexWarning" or "hexSecondary")
-		r.cells[6]:SetText(palHex(modeInk) .. data.mode .. "|r")
-		r.cells[7]:SetText(palHex("hexBlue") .. "+" .. formatComma(data.repTotal) .. "|r")
+		r.cells[6]:SetText(ns.Theme.PalHex(modeInk) .. data.mode .. "|r")
+		r.cells[7]:SetText(ns.Theme.PalHex("hexBlue") .. "+" .. formatComma(data.repTotal) .. "|r")
 		r.cells[8]:SetText(ns.FormatMoneyCompact(data.grossCost or data.totalCost, false, "table_writs"))
 		-- Cost-mode money colours itself: a refund / net-profit (negative cost) renders "-" in positive green
 		r.cells[9]:SetText((data.pouchRefund and data.pouchRefund > 0) and ns.FormatMoneyCompact(-data.pouchRefund, false, "table_writs") or zeroMoney("c", "table_writs"))
@@ -20444,6 +20518,57 @@ end)()
 		end
 		app.scanOrderBookItems(ids, 500)
 	end
+
+	local function layoutCalcControls()
+		local w = (calcView.GetWidth and calcView:GetWidth()) or 0
+		if w < 200 then
+			w = (mainArea.GetWidth and mainArea:GetWidth()) or 1060
+		end
+		local compact = (w < 1040)
+		local wrapRow3 = (w < 860)
+		favorInput:SetWidth(compact and 60 or 74)
+		calcRunBtn:SetWidth(compact and 68 or 78)
+		for _, pb in pairs(app.ui.favorPresetBtns or {}) do
+			pb:SetWidth(compact and 38 or 46)
+		end
+		calcCrateModeBtn:SetWidth(compact and 144 or 164)
+		calcSimBtn:SetWidth(compact and 126 or 144)
+		for _, sb in pairs(app.ui.calcRepTargetBtns or {}) do
+			sb:SetWidth(compact and 54 or 66)
+		end
+		calcWritModeBtn:SetWidth(compact and 126 or 144)
+
+		fLbl:ClearAllPoints()
+		calcCrateModeBtn:ClearAllPoints()
+		calcSimBtn:ClearAllPoints()
+		calcWritModeBtn:ClearAllPoints()
+		repSourceSeg.frame:ClearAllPoints()
+		if wrapRow3 then
+			banner:SetHeight(86)
+			fLbl:SetPoint("TOPLEFT", favorCtrl, "TOPLEFT", 10, -8)
+			calcCrateModeBtn:SetPoint("TOPLEFT", favorCtrl, "TOPLEFT", 10, -32)
+			calcSimBtn:SetPoint("TOPLEFT", repCtrl, "TOPLEFT", 8, -5)
+			calcWritModeBtn:SetPoint("TOPLEFT", repCtrl, "TOPLEFT", 8, -31)
+			repSourceSeg.frame:SetPoint("LEFT", calcWritModeBtn, "RIGHT", 6, 0)
+			if app.ui.favorPlanTable and app.ui.favorPlanTable.setTopOffset then app.ui.favorPlanTable.setTopOffset(-91) end
+			if app.ui.repPlanTable and app.ui.repPlanTable.setTopOffset then app.ui.repPlanTable.setTopOffset(-91) end
+		else
+			banner:SetHeight(58)
+			fLbl:SetPoint("LEFT", 10, 0)
+			calcCrateModeBtn:SetPoint("LEFT", deductCheck.label, "RIGHT", compact and 6 or 10, 0)
+			calcSimBtn:SetPoint("LEFT", 8, 0)
+			calcWritModeBtn:SetPoint("LEFT", calcShipCheck.label, "RIGHT", compact and 6 or 10, 0)
+			repSourceSeg.frame:SetPoint("LEFT", calcWritModeBtn, "RIGHT", compact and 4 or 8, 0)
+			if app.ui.favorPlanTable and app.ui.favorPlanTable.setTopOffset then app.ui.favorPlanTable.setTopOffset(-63) end
+			if app.ui.repPlanTable and app.ui.repPlanTable.setTopOffset then app.ui.repPlanTable.setTopOffset(-63) end
+		end
+	end
+	app.ui.calcBanner = banner
+	app.layoutCalcControls = layoutCalcControls
+	if calcView.HookScript then
+		calcView:HookScript("OnSizeChanged", layoutCalcControls)
+	end
+	layoutCalcControls()
 end)()
 
 ---------------------------------------------------------------------------------------------------
@@ -20489,6 +20614,7 @@ end)()
 		if not r.text then
 			r.icon = r:CreateTexture(nil, "ARTWORK")
 			r.icon:SetSize(16, 16)
+			if r.icon.SetTexCoord then r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 			r.text = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 			r.text:SetJustifyH("LEFT")
 			r.text:SetWordWrap(false)
@@ -22913,7 +23039,7 @@ local function refreshPanelImpl()
 					tr.subFs:SetText(string.format("%s · %s", matPart, modePart))
 					if tr.badge and tr.badge.SetVariant then
 						tr.badge:SetVariant("plain", string.format("%s+%d|r %sFavor|r",
-							palHex("hexText", "ffffff"), tonumber(cr.tokens) or 10, palHex("hexMuted", "98989d")))
+							ns.Theme.PalHex("hexText", "ffffff"), tonumber(cr.tokens) or 10, ns.Theme.PalHex("hexMuted", "98989d")))
 					end
 					if tr.valFs then
 						tr.valFs:SetText(cr.pricePerToken and moneyText(cr.pricePerToken) or "--")
@@ -22946,7 +23072,7 @@ local function refreshPanelImpl()
 					end
 					if tr.badge and tr.badge.SetVariant then
 						tr.badge:SetVariant("plain", string.format("%s+%d|r %sRep|r",
-							palHex("hexText", "ffffff"), tonumber(wr.rep) or 125, palHex("hexMuted", "98989d")))
+							ns.Theme.PalHex("hexText", "ffffff"), tonumber(wr.rep) or 125, ns.Theme.PalHex("hexMuted", "98989d")))
 					end
 					if tr.valFs then
 						local net = (wr.totalPrice ~= nil) and (-wr.totalPrice) or nil
@@ -23154,15 +23280,15 @@ local function refreshPanelImpl()
 		end
 		app.ui.spreadSummaryFs:SetText(string.format(
 			"%s%s:|r  Expected %s+%s / day|r  ·  Daily Spend: %s  ·  ROI: %s%+.0f%%|r  ·  %d crafts",
-			palHex("hexText", "ffffff"), planTag, palHex("hexPositive", "30d158"),
+			ns.Theme.PalHex("hexText", "ffffff"), planTag, ns.Theme.PalHex("hexPositive", "30d158"),
 			moneyText(summary.totalExpectedDailyProfit or 0), moneyText(summary.totalDailySpend or 0),
-			palHex("hexPositive", "30d158"), math.min(9999, summary.roiPct or 0), summary.totalMatched or #rows))
+			ns.Theme.PalHex("hexPositive", "30d158"), math.min(9999, summary.roiPct or 0), summary.totalMatched or #rows))
 
 		if scanBanner then
 			app.ui.statusText:SetText(themeText(scanBanner))
 		elseif summary.bestRow then
 			app.ui.statusText:SetText(string.format("Top Daily Seller: %s%s|r (+%s/day · %.1f sold/d) · Spread: +%s/day",
-				palHex("hexPositive", "30d158"), summary.bestRow.name, ns.FormatMoneyCompact(summary.bestRow.expectedDailyProfit), summary.bestRow.dailySold or 0, ns.FormatMoneyCompact(summary.totalExpectedDailyProfit or 0)))
+				ns.Theme.PalHex("hexPositive", "30d158"), summary.bestRow.name, ns.FormatMoneyCompact(summary.bestRow.expectedDailyProfit), summary.bestRow.dailySold or 0, ns.FormatMoneyCompact(summary.totalExpectedDailyProfit or 0)))
 		else
 			app.ui.statusText:SetText("No high-velocity crafts matched in " .. econInfo.label)
 		end
@@ -23204,16 +23330,16 @@ local function refreshPanelImpl()
 
 		app.ui.outlierSummaryFs:SetText(string.format(
 			"%sUNLISTED: %d|r  ·  %sMonopoly (<=2): %d|r  ·  %s* BiS: %d|r  ·  %sCustom: %d|r",
-			palHex("hexText", "ffffff"), summary.unlistedCount,
-			palHex("hexWarning", "ff9230"), summary.monopolyCount,
-			palHex("hexWarning", "ff9230"), summary.bisCount,
-			palHex("hexBlue", "0091ff"), summary.customCount))
+			ns.Theme.PalHex("hexText", "ffffff"), summary.unlistedCount,
+			ns.Theme.PalHex("hexWarning", "ff9230"), summary.monopolyCount,
+			ns.Theme.PalHex("hexWarning", "ff9230"), summary.bisCount,
+			ns.Theme.PalHex("hexBlue", "0091ff"), summary.customCount))
 
 		if scanBanner then
 			app.ui.statusText:SetText(themeText(scanBanner))
 		elseif summary.bestRow then
 			app.ui.statusText:SetText(string.format("Top Outlier: %s%s|r (%s profit @ %s) · %d outliers",
-				palHex("hexWarning", "ff9230"), summary.bestRow.name, ns.FormatMoneyCompact(summary.bestRow.profit, true), ns.FormatMoneyCompact(summary.bestRow.targetPrice), summary.totalMatched))
+				ns.Theme.PalHex("hexWarning", "ff9230"), summary.bestRow.name, ns.FormatMoneyCompact(summary.bestRow.profit, true), ns.FormatMoneyCompact(summary.bestRow.targetPrice), summary.totalMatched))
 		else
 			app.ui.statusText:SetText("No outliers matched in " .. econInfo.label)
 		end
@@ -23272,14 +23398,14 @@ local function refreshPanelImpl()
 			end
 		end
 
-		local fbNote = profFallbackFrom and (" · " .. palHex("hexWarning", "ff9230") .. "All Crates shown|r") or ""
+		local fbNote = profFallbackFrom and (" · " .. ns.Theme.PalHex("hexWarning", "ff9230") .. "All Crates shown|r") or ""
 		if scanBanner then
 			app.ui.statusText:SetText(themeText(scanBanner))
 		elseif bestRow and bestRow.pricePerToken then
 			app.ui.statusText:SetText(string.format("Best Favor: %s%s|r + %dx %s [%s] (%s/tok) · %d/%d%s",
-				palHex("hexPositive", "30d158"), bestRow.crateName, bestRow.reagentQty, bestRow.reagentName, bestRow.mode or "Buy", ns.FormatMoneyCompact(bestRow.pricePerToken), pricedCount, totalCombos, fbNote))
+				ns.Theme.PalHex("hexPositive", "30d158"), bestRow.crateName, bestRow.reagentQty, bestRow.reagentName, bestRow.mode or "Buy", ns.FormatMoneyCompact(bestRow.pricePerToken), pricedCount, totalCombos, fbNote))
 		else
-			app.ui.statusText:SetText(palHex("hexWarning", "ff9230") .. "No prices in " .. econInfo.label .. " (" .. srcInfo.label .. ")|r" .. fbNote)
+			app.ui.statusText:SetText(ns.Theme.PalHex("hexWarning", "ff9230") .. "No prices in " .. econInfo.label .. " (" .. srcInfo.label .. ")|r" .. fbNote)
 		end
 
 	elseif t == "forged" then
@@ -23347,20 +23473,20 @@ local function refreshPanelImpl()
 			subCraftOverrides = subCraftOverrides,
 			ownedCounts = counts,
 		})
-		local pouchBadge = includePouch and (palHex("hexPositive", "30d158") .. "Coin Pouch ON (35s 36c / 74s 80c)|r") or (palHex("hexMuted", "98989d") .. "Coin Pouch OFF|r")
+		local pouchBadge = includePouch and (ns.Theme.PalHex("hexPositive", "30d158") .. "Coin Pouch ON (35s 36c / 74s 80c)|r") or (ns.Theme.PalHex("hexMuted", "98989d") .. "Coin Pouch OFF|r")
 		local areaLbl = (zoneFilter == "all") and "All Zones" or ((zoneFilter == "mapped") and "Known Areas" or tostring(zoneFilter))
 		local queueText = shopData.hasQueue
-			and string.format("Queued: %s%d|r (+%d Rep, Net %s)", palHex("hexText", "ffffff"), shopData.writCount or 0, shopData.totalRep or 0, ns.FormatMoneyCompact(shopData.netCost))
-			or ("Queued: " .. palHex("hexMuted", "98989d") .. "0|r")
+			and string.format("Queued: %s%d|r (+%d Rep, Net %s)", ns.Theme.PalHex("hexText", "ffffff"), shopData.writCount or 0, shopData.totalRep or 0, ns.FormatMoneyCompact(shopData.netCost))
+			or ("Queued: " .. ns.Theme.PalHex("hexMuted", "98989d") .. "0|r")
 		app.ui.writsSummaryFs:SetText(string.format(
 			"%sArea:|r %s%s|r  ·  %s  ·  %sNear-Zero / Free Writs: %d|r  ·  %s",
-			palHex("hexMuted", "98989d"), palHex("hexBlue", "0091ff"), areaLbl, pouchBadge,
-			palHex("hexPositive", "30d158"), nearZeroCount or 0, queueText))
+			ns.Theme.PalHex("hexMuted", "98989d"), ns.Theme.PalHex("hexBlue", "0091ff"), areaLbl, pouchBadge,
+			ns.Theme.PalHex("hexPositive", "30d158"), nearZeroCount or 0, queueText))
 
 		if scanBanner then
 			app.ui.statusText:SetText(themeText(scanBanner))
 		elseif bestWrit and bestWrit.pricePerRep then
-			local pCol = palHex("hexPositive", "30d158")
+			local pCol = ns.Theme.PalHex("hexPositive", "30d158")
 			app.ui.statusText:SetText(string.format("Best Rep: %s%s|r [%s, %s, +%d] (%s/rep) · %d near-free · %d/%d",
 				pCol, bestWrit.writName, bestWrit.zone or "Unmapped", bestWrit.mode, bestWrit.rep,
 				ns.FormatMoneyCompact(bestWrit.pricePerRep), nearZeroCount or 0, pricedCount, totalWrits))
@@ -23465,11 +23591,11 @@ local function refreshPanelImpl()
 		end
 
 		local rColors = {
-			[4] = palHex("hexText", "ffffff"),
-			[5] = palHex("hexPositive", "30d158"),
-			[6] = palHex("hexBlue", "0091ff"),
-			[7] = palHex("hexPurple", "bf5af2"),
-			[8] = palHex("hexWarning", "ff9230"),
+			[4] = ns.Theme.PalHex("hexText", "ffffff"),
+			[5] = ns.Theme.PalHex("hexPositive", "30d158"),
+			[6] = ns.Theme.PalHex("hexBlue", "0091ff"),
+			[7] = ns.Theme.PalHex("hexPurple", "bf5af2"),
+			[8] = ns.Theme.PalHex("hexWarning", "ff9230"),
 		}
 		for i, m in ipairs(ov.milestones) do
 			local rowBtn = app.ui.milestoneRows[i]
@@ -23482,9 +23608,9 @@ local function refreshPanelImpl()
 				else
 					rowBtn.bg:SetColorTexture(0, 0, 0, 0)
 				end
-				rowBtn.cells[1]:SetText((rColors[m.standing] or palHex("hexText", "ffffff")) .. m.rankName .. (m.reached and " · Reached" or "") .. "|r")
+				rowBtn.cells[1]:SetText((rColors[m.standing] or ns.Theme.PalHex("hexText", "ffffff")) .. m.rankName .. (m.reached and " · Reached" or "") .. "|r")
 				rowBtn.cells[2]:SetText(formatComma(m.totalRep))
-				rowBtn.cells[3]:SetText(m.repNeeded == 0 and (palHex("hexPositive", "30d158") .. "Done|r") or string.format("%s", formatComma(m.repNeeded)))
+				rowBtn.cells[3]:SetText(m.repNeeded == 0 and (ns.Theme.PalHex("hexPositive", "30d158") .. "Done|r") or string.format("%s", formatComma(m.repNeeded)))
 				if m.repNeeded == 0 then
 					rowBtn.cells[4]:SetText("0 writs")
 				else
@@ -23493,7 +23619,7 @@ local function refreshPanelImpl()
 				if m.repNeeded == 0 then
 					rowBtn.cells[5]:SetText("--")
 				elseif m.estGoldCost ~= nil and m.estGoldCost <= 0 then
-					rowBtn.cells[5]:SetText(palHex("hexPositive", "30d158") .. ns.FormatMoneyCompact(m.estGoldCost) .. "|r")
+					rowBtn.cells[5]:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. ns.FormatMoneyCompact(m.estGoldCost) .. "|r")
 				else
 					rowBtn.cells[5]:SetText(ns.FormatMoneyCompact(m.estGoldCost))
 				end
@@ -23510,7 +23636,7 @@ local function refreshPanelImpl()
 		local avgs = getAnalyticsAverages()
 		if avgs and avgs.perRep then writInfo = writInfo .. "  ·  My Avg: " .. ns.FormatMoneyCompact(avgs.perRep) .. "/rep" end
 		if avgs and avgs.favorPrice then crateInfo = crateInfo .. "  ·  My Avg: " .. ns.FormatMoneyCompact(avgs.favorPrice) .. "/F" end
-		app.ui.repHintFs:SetText(palHex("hexSecondary", "ebebf5") .. writInfo .. "  ·  " .. crateInfo .. "|r")
+		app.ui.repHintFs:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. writInfo .. "  ·  " .. crateInfo .. "|r")
 		app.ui.statusText:SetText(scanBanner or string.format("%s: %d / 42,000 Rep (%s)", ov.repState.factionName, ov.currentTotalRep, econInfo.label))
 
 		local st = app.sortState.rep
@@ -23654,12 +23780,12 @@ local function refreshPanelImpl()
 				end
 				local avgs = getAnalyticsAverages()
 				if avgs and avgs.perRep then
-					costsLabel = costsLabel .. " · " .. palHex("hexBlue") .. "My Avg:|r " .. ns.FormatMoneyCompact(avgs.perRep) .. "/rep"
+					costsLabel = costsLabel .. " · " .. ns.Theme.PalHex("hexBlue") .. "My Avg:|r " .. ns.FormatMoneyCompact(avgs.perRep) .. "/rep"
 				end
 				app.ui.repSummaryFs:SetText(string.format("Need %s Rep -> %s+%s|r (%s)\n%s",
-					formatComma(res.repNeeded), palHex("hexBlue"), formatComma(res.repFulfilled), countsLabel, costsLabel))
+					formatComma(res.repNeeded), ns.Theme.PalHex("hexBlue"), formatComma(res.repFulfilled), countsLabel, costsLabel))
 				local shortfall = (res.shortfallRep or 0) > 0 and string.format(" · %sAH stock short %s Rep|r",
-					palHex("hexDanger"), formatComma(res.shortfallRep)) or ""
+					ns.Theme.PalHex("hexDanger"), formatComma(res.shortfallRep)) or ""
 				app.ui.statusText:SetText(scanBanner or string.format("Rep Calc -> %s: +%s/%s Rep · Net %s (%s)%s",
 					res.targetName, formatComma(res.repFulfilled), formatComma(res.repNeeded), net, econInfo.label, shortfall))
 			end
@@ -25655,6 +25781,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ns.ConsoleEngine.RecordBootPhase("PLAYER_LOGIN", _G.debugprofilestop() - loginT0)
 		end
 	elseif event == "GET_ITEM_INFO_RECEIVED" then
+		if isSecretVal(arg1) or isSecretVal(arg2) then return end
+		if arg2 == true and type(arg1) == "number" and arg1 > 0 and ns.ClearDECache then
+			ns.ClearDECache()
+		end
 		local wasPending = arg1 and ns.pendingItemLoads and ns.pendingItemLoads[arg1] or false
 		if wasPending then
 			ns.pendingItemLoads[arg1] = nil

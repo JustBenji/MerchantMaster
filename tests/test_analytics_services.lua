@@ -1329,6 +1329,23 @@ do
             { char = charKey, type = "AH_SELL", itemID = 12363, unit = 100 },
         }, 0/0)
         eq(#cMissing, 2, "H-ANA-20 CoalesceRows handles missing time/qty/total and NaN windowSec without error")
+
+        -- H-ANA-21: canonicalInventoryChars & transitFor survive scalar DB.inventory / DB.inventory[c] / DB.inTransitMail
+        S.db.inventory = { [charKey] = 42 }
+        S.db.inTransitMail = { "bad_entry", { toChar = charKey, expiresAt = now + 3600, items = "bad_items" } }
+        M.Invalidate()
+        local okH21a = pcall(Inv.GetItemBreakdown, 12363, econKey)
+        local okH21b = pcall(Inv.GetAllItems, { econ = econKey })
+        local okH21c = pcall(M.GetInventoryMatrix, { wealthMode = true })
+        check(okH21a and okH21b and okH21c, "H-ANA-21 DB.inventory[c]=42 & corrupt inTransitMail survive Inventory + Model")
+        S.db.inventory = 42
+        _G.MerchantMasterDB = _G.MerchantMasterDB or {}
+        _G.MerchantMasterDB.chars = { [charKey] = { name = "CrafterOne", bags = { ["Arcane Crystal"] = 2 } } }
+        M.Invalidate()
+        local okH21d = pcall(Inv.GetItemBreakdown, 12363, econKey)
+        local okH21e = pcall(Inv.GetAllItems, { econ = econKey })
+        local okH21f = pcall(M.GetInventoryMatrix, { wealthMode = true })
+        check(okH21d and okH21e and okH21f, "H-ANA-21 scalar DB.inventory=42 with host chars survives Inventory + Model")
     end)
 end
 
@@ -1535,6 +1552,21 @@ do
     check(wealthLabelCol ~= nil, "C2 UIUX-26 wealth label column exists")
     local renderedChild = wealthLabelCol.render({ isCategory = false, icon = 134400, label = "Arcane Crystal" })
     check(renderedChild:find(":15:15:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "C2 UIUX-26 renderWealthLabel crops icon texcoords")
+
+    -- Cycle 3 polish: UI.Slash non-string/secret safety + modal clamping & charPicker ESC dismissal
+    local okSlashNum = pcall(ui.Slash, 12345)
+    local okSlashNil = pcall(ui.Slash, nil)
+    check(okSlashNum and okSlashNil, "C3 UI.Slash safely handles non-string and nil inputs")
+    ui.ShowCharPicker()
+    local cpMenu = ui._charPickerMenu
+    check(cpMenu ~= nil and cpMenu:IsShown(), "C3 ShowCharPicker opens charPicker menu")
+    local cpKeyDown = cpMenu.GetScript and cpMenu:GetScript("OnKeyDown")
+    if cpKeyDown then
+        cpKeyDown(cpMenu, "ESCAPE")
+        check(not cpMenu:IsShown(), "C3 charPicker menu dismisses cleanly on ESCAPE")
+    else
+        cpMenu:Hide()
+    end
 
     -- Restore globals cleanly
     _G.MerchantMasterLedgerDB = oldLedgerDB

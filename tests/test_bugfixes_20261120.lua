@@ -271,4 +271,195 @@ do
 	_G.issecretvalue = prevSecV
 end
 
+-- Cycle 3 regressions: UIUX-46..49, #601 Theme adoption, #626 safeCastMs, #663 ClearDECache, H-CORE-25..27
+;(function()
+	local nan = 0 / 0
+	local inf = math.huge
+	local secTbl = setmetatable({}, {
+		__index = function() error("secret tbl index") end,
+		__newindex = function() error("secret tbl newindex") end,
+	})
+	local secVal = {}
+	local prevSecT = _G.issecrettable
+	local prevSecV = _G.issecretvalue
+	_G.issecrettable = function(v) return v == secTbl end
+	_G.issecretvalue = function(v) return v == secVal end
+
+	-- #626: GetRecipeCastTimeMs rejects math.huge and secret values cleanly
+	local origCSpell = _G.C_Spell
+	local origGetSpellInfo = _G.GetSpellInfo
+	_G.C_Spell = { GetSpellInfo = function() return { castTime = inf } end }
+	_G.GetSpellInfo = function() return "Test", nil, nil, inf end
+	local castInf = ns.GetRecipeCastTimeMs(999991)
+	check(castInf ~= inf and (castInf == nil or castInf < inf), "#626: GetRecipeCastTimeMs rejects math.huge castTime")
+	local okSecCast = pcall(ns.GetRecipeCastTimeMs, secVal, secTbl)
+	check(okSecCast, "#626: GetRecipeCastTimeMs survives secret spellID and recipe table")
+	_G.C_Spell = origCSpell
+	_G.GetSpellInfo = origGetSpellInfo
+
+	-- #663: GET_ITEM_INFO_RECEIVED calls ns.ClearDECache even for non-catalog/non-pending items
+	local origClearDE = ns.ClearDECache
+	local deClearCount = 0
+	ns.ClearDECache = function()
+		deClearCount = deClearCount + 1
+		if origClearDE then origClearDE() end
+	end
+	hostEnv.eventFrame._scripts.OnEvent(hostEnv.eventFrame, "GET_ITEM_INFO_RECEIVED", 987654, true)
+	check(deClearCount >= 1, "#663: GET_ITEM_INFO_RECEIVED(id, true) invokes ns.ClearDECache()")
+	local prevCount = deClearCount
+	hostEnv.eventFrame._scripts.OnEvent(hostEnv.eventFrame, "GET_ITEM_INFO_RECEIVED", 987654, false)
+	check(deClearCount == prevCount, "#663: GET_ITEM_INFO_RECEIVED(id, false) does not wipe DE cache")
+	ns.ClearDECache = origClearDE
+
+	-- UIUX-46: createSortableTable emptyFs toggles on empty vs populated rows
+	local ct = app.ui.cratesTable
+	check(ct and ct.emptyFs ~= nil, "UIUX-46: core tables expose emptyFs")
+	ct.setRows({})
+	check(ct.emptyFs:IsShown() == true, "UIUX-46: emptyFs shown when setRows({})")
+	local crateRows = ns.BuildCrateRows({})
+	check(crateRows and #crateRows > 0, "UIUX-46: BuildCrateRows produces sample rows")
+	ct.setRows({ crateRows[1] })
+	check(ct.emptyFs:IsShown() == false, "UIUX-46: emptyFs hidden when rows non-empty")
+
+	-- UIUX-47: Outliers priceBar, repView filter bar, and calcView controls adapt cleanly to narrow widths
+	if app.ui.outliersView and app.layoutOutliersPriceBar then
+		app.ui.outliersView:SetWidth(900)
+		app.layoutOutliersPriceBar()
+		check(app.ui.outliersPriceBar:GetHeight() == 64, "UIUX-47: outliers priceBar wraps to 64px at 900px")
+		app.ui.outliersView:SetWidth(1300)
+		app.layoutOutliersPriceBar()
+		check(app.ui.outliersPriceBar:GetHeight() == 42, "UIUX-47: outliers priceBar restores 42px at 1300px")
+	end
+	if app.ui.repView and app.layoutRepFilterBar then
+		app.ui.repView:SetWidth(1000)
+		app.layoutRepFilterBar()
+		check(app.ui.repHintFs and app.ui.repHintFs._justifyH ~= "RIGHT", "UIUX-47: repHintFs wraps below rank buttons at 1000px")
+		app.ui.repView:SetWidth(1240)
+		app.layoutRepFilterBar()
+	end
+	if app.ui.calcView and app.layoutCalcControls then
+		app.ui.calcView:SetWidth(940)
+		app.layoutCalcControls()
+		check(app.ui.calcCrateModeBtn:GetWidth() == 144 and app.ui.calcSimBtn:GetWidth() == 126 and app.ui.calcWritModeBtn:GetWidth() == 126,
+			"UIUX-47: calc dropdowns compact at 940px")
+		app.ui.calcView:SetWidth(800)
+		app.layoutCalcControls()
+		check(app.ui.calcBanner:GetHeight() == 86, "UIUX-47: calc banner wraps to 86px at 800px")
+		app.ui.calcView:SetWidth(1100)
+		app.layoutCalcControls()
+		check(app.ui.calcBanner:GetHeight() == 58 and app.ui.calcCrateModeBtn:GetWidth() == 164, "UIUX-47: calc banner restores wide widths at 1100px")
+	end
+
+	-- UIUX-48: sidebarOptionsHost click-outside catcher & secret-safe ESCAPE dismissal
+	local pop = app.ui.sidebarOptionsHost
+	check(pop and pop._catcher ~= nil and pop.closeIcon ~= nil, "UIUX-48: sidebarOptionsHost has catcher and closeIcon")
+	pop:Show()
+	check(pop:IsShown() and pop._catcher:IsShown(), "UIUX-48: showing sidebarOptionsHost shows catcher")
+	local onKey = pop:GetScript("OnKeyDown")
+	check(type(onKey) == "function", "UIUX-48: sidebarOptionsHost has OnKeyDown")
+	local okSecKey = pcall(onKey, pop, secVal)
+	check(okSecKey and pop:IsShown(), "UIUX-48: secret key does not crash or close popover")
+	onKey(pop, "ESCAPE")
+	check(not pop:IsShown() and not pop._catcher:IsShown(), "UIUX-48: ESCAPE closes sidebarOptionsHost and hides catcher")
+	pop:Show()
+	pop._catcher:Click("LeftButton")
+	check(not pop:IsShown(), "UIUX-48: clicking outside catcher closes sidebarOptionsHost")
+
+	-- UIUX-49: outlierSelectedIcon cropped to 0.08..0.92
+	local tc = app.ui.outlierSelectedIcon and app.ui.outlierSelectedIcon._texCoord
+	if tc then
+		check(math.abs(tc[1] - 0.08) < 0.001 and math.abs(tc[2] - 0.92) < 0.001, "UIUX-49: outlierSelectedIcon cropped to 0.08..0.92")
+	end
+
+	-- H-CORE-25: BuildWritRows / BuildRecipeRow / BuildForgedDeliveryRows sanitize secTbl opts & zero evalDepth leak
+	ns.ResetEval()
+	local okBW = pcall(ns.BuildWritRows, secTbl)
+	check(okBW and ns._evalCache == nil, "H-CORE-25: BuildWritRows(secTbl) succeeds with zero evalDepth leak")
+	ns.ResetEval()
+	ns.BeginEval()
+	pcall(ns.BuildWritRows, secTbl)
+	ns.EndEval()
+	check(ns._evalCache == nil, "H-CORE-25: nested BuildWritRows(secTbl) unwinds evalDepth cleanly")
+	local sampleRec = ns.RECIPES and ns.RECIPES[1]
+	if sampleRec then
+		ns.ResetEval()
+		local okBR = pcall(ns.BuildRecipeRow, sampleRec, secTbl, secTbl)
+		check(okBR and ns._evalCache == nil, "H-CORE-25: BuildRecipeRow(rec, secTbl, secTbl) succeeds with zero evalDepth leak")
+	end
+	ns.ResetEval()
+	local okBF = pcall(ns.BuildForgedDeliveryRows, secTbl)
+	check(okBF and ns._evalCache == nil, "H-CORE-25: BuildForgedDeliveryRows(secTbl) succeeds with zero evalDepth leak")
+
+	-- H-CORE-26: QueryLiveAH guards scalar, secret, and math.huge entries
+	local origAHP = MerchantMasterDB.ahPrices
+	MerchantMasterDB.ahPrices = {
+		["Normal-Horde"] = {
+			[2840] = 500,
+			[2841] = secTbl,
+			[2770] = { price = inf, at = time() },
+			[2771] = { price = 1234, at = time() },
+		},
+	}
+	local okQ1, pQ1 = pcall(ns.QueryLiveAH, 2840, "Normal-Horde")
+	local okQ2, pQ2 = pcall(ns.QueryLiveAH, 2841, "Normal-Horde")
+	local okQ3, pQ3 = pcall(ns.QueryLiveAH, 2770, "Normal-Horde")
+	local okQ4, pQ4 = pcall(ns.QueryLiveAH, 2771, "Normal-Horde")
+	check(okQ1 and pQ1 == nil and okQ2 and pQ2 == nil and okQ3 and pQ3 == nil and okQ4 and pQ4 == 1234,
+		"H-CORE-26: QueryLiveAH rejects scalar/secret/Inf and returns valid finite prices")
+	MerchantMasterDB.ahPrices = origAHP
+
+	-- H-CORE-27: SortRows handles mixed types, NaN, Inf, and secret values without crashing
+	local sortRows = {
+		{ name = "A", val = nan, tie = 5 },
+		{ name = "B", val = 20, tie = "str" },
+		{ name = "C", val = 10, tie = 2 },
+		{ name = "D", val = "bad", tie = secVal },
+		{ name = "E", val = secVal, tie = inf },
+		{ name = "F", val = 10, tie = 1 },
+	}
+	local okSort = pcall(ns.SortRows, sortRows, "val", true, "tie", { name = true })
+	check(okSort and sortRows[1].name == "F" and sortRows[2].name == "C" and sortRows[3].name == "B",
+		"H-CORE-27: SortRows orders finite numbers first with strict weak ordering and survives NaN/mixed/secret values")
+
+	-- H-CORE-28: inTransitItemsForTarget survives scalar e.items / corrupt inTransitMail
+	local origLedgerDB = _G.MerchantMasterLedgerDB
+	local curCharKey = (app.charKey) or "Normal-Horde-TestRealm-Player"
+	_G.MerchantMasterLedgerDB = {
+		inTransitMail = {
+			"scalar_entry",
+			{ toChar = curCharKey, items = 42, expiresAt = time() + 600 },
+			{ toChar = curCharKey, items = secTbl, expiresAt = time() + 600 },
+			{ toChar = curCharKey, items = { [2447] = inf, [2449] = 3 }, expiresAt = time() + 600 },
+		},
+	}
+	local okOwn, ownRes = pcall(MerchantMasterAPI.GetOwnedCountByID, 2447)
+	check(okOwn and type(ownRes) == "number", "H-CORE-28: GetOwnedCountByID survives scalar/secret inTransitMail.items")
+	_G.MerchantMasterLedgerDB = origLedgerDB
+
+	-- H-LIST-22: statusCapsule never overlaps scopeSeg at 1320px/1280px/960px
+	if app.ui.toolbar and app.ui._updateStatusCapsuleWidth then
+		local prevSkin = ns.Theme and ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
+		if ns.Theme and ns.Theme.SetSkin then ns.Theme.SetSkin("standard") end
+		local prevTab = app.activeTab
+		if app.setTab then app.setTab("crates") end
+		if app.ui.scopeSeg and app.ui.scopeSeg.frame then app.ui.scopeSeg.frame:Show() end
+		local prevTbW = app.ui.toolbar:GetWidth()
+		app.ui.toolbar:SetWidth(724)
+		local w724 = app.ui._updateStatusCapsuleWidth("Normal - Horde", "AH Ready")
+		check(w724 <= (724 - 486), "H-LIST-22: statusCapsule <= 238px at tbW=724 (got " .. tostring(w724) .. ")")
+		app.ui.toolbar:SetWidth(450)
+		local w450 = app.ui._updateStatusCapsuleWidth("Normal - Horde", "AH Ready")
+		check(not app.ui.scopeSeg.frame:IsShown() and w450 <= (450 - 240),
+			"H-LIST-22: narrow toolbar hides scopeSeg and clamps statusCapsule (got " .. tostring(w450) .. ")")
+		app.ui.toolbar:SetWidth(prevTbW > 200 and prevTbW or 920)
+		app.ui._updateStatusCapsuleWidth("Normal - Horde", "AH Ready")
+		check(app.ui.scopeSeg.frame:IsShown(), "H-LIST-22: widening toolbar restores scopeSeg")
+		if app.setTab and prevTab then app.setTab(prevTab) end
+		if ns.Theme and ns.Theme.SetSkin and prevSkin then ns.Theme.SetSkin(prevSkin) end
+	end
+
+	_G.issecrettable = prevSecT
+	_G.issecretvalue = prevSecV
+end)()
+
 print(string.format("PASS: bugfixes_20261120 (%d assertions, 0 failures)", n))

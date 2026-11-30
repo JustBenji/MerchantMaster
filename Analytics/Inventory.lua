@@ -630,33 +630,38 @@ end
 local function transitFor(char, id, econFilter, aliasMap)
     local qty = 0
     for _, e in ipairs(type(db().inTransitMail) == "table" and db().inTransitMail or {}) do
-        local matchChar = (e.toChar == char) or (aliasMap and e.toChar and aliasMap[e.toChar] == char)
-        if matchChar and (tonumber(e.expiresAt) or 0)>now() and (not econFilter or e.econ == econFilter) then qty = qty + ((e.items and e.items[id]) or 0) end
+        if type(e) == "table" then
+            local matchChar = (e.toChar == char) or (aliasMap and e.toChar and aliasMap[e.toChar] == char)
+            if matchChar and (tonumber(e.expiresAt) or 0) > now() and (not econFilter or e.econ == econFilter) then
+                qty = qty + ((type(e.items) == "table" and tonumber(e.items[id])) or 0)
+            end
+        end
     end
     return qty
 end
 canonicalInventoryChars = function(rawChars, explicitChar)
     local root = db()
-    local inventories = root.inventory or {}
-    local hostChars = _G.MerchantMasterDB and _G.MerchantMasterDB.chars or {}
+    local inventories = type(root.inventory) == "table" and root.inventory or {}
+    local hostChars = (type(_G.MerchantMasterDB) == "table" and type(_G.MerchantMasterDB.chars) == "table") and _G.MerchantMasterDB.chars or {}
     local h = host
     local activeKey = h and h.app and h.app.charKey
     local hasRealNH = false
-    for c in pairs(rawChars or {}) do
+    for c in pairs(type(rawChars) == "table" and rawChars or {}) do
         if c ~= "Normal-Horde-Forever-Player" then
-            local econ = (inventories[c] and inventories[c].econ) or charEconomy(c)
+            local inv = type(inventories[c]) == "table" and inventories[c] or nil
+            local econ = (inv and type(inv.econ) == "string" and inv.econ) or charEconomy(c)
             if econ == "Normal-Horde" then hasRealNH = true; break end
         end
     end
     local groups, groupMeta, twoWordByFirst, aliasToTarget = {}, {}, {}, {}
-    for c in pairs(rawChars or {}) do
+    for c in pairs(type(rawChars) == "table" and rawChars or {}) do
         if c == "Normal-Horde-Forever-Player" and hasRealNH and explicitChar ~= "Normal-Horde-Forever-Player" then
             -- Skip fallback placeholder when real Normal-Horde characters exist.
         else
-            local inv = inventories[c]
-            local econ = (inv and inv.econ) or charEconomy(c)
-            local legacy = hostChars[c]
-            local short = (type(legacy) == "table" and safe(legacy.name) and legacy.name ~= "" and legacy.name)
+            local inv = type(inventories[c]) == "table" and inventories[c] or nil
+            local econ = (inv and type(inv.econ) == "string" and inv.econ) or charEconomy(c)
+            local legacy = type(hostChars[c]) == "table" and hostChars[c] or nil
+            local short = (legacy and safe(legacy.name) and type(legacy.name) == "string" and legacy.name ~= "" and legacy.name)
                 or tostring(c):match("%-([^%-]+)$") or tostring(c)
             local econLow, shortLow = tostring(econ):lower(), tostring(short):lower()
             local gk = econLow .. "|" .. shortLow

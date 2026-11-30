@@ -8,7 +8,7 @@ ns.DashboardBrief = Brief
 
 local floor, ceil, max, min, abs = math.floor, math.ceil, math.max, math.min, math.abs
 local format, tostring, tonumber, type = string.format, tostring, tonumber, type
-local tsort, tconcat = table.sort, table.concat
+local tsort = table.sort
 
 local RANGE_DAYS = { ["24h"] = 1, ["7d"] = 7, ["14d"] = 14, ["30d"] = 30 }
 
@@ -110,17 +110,6 @@ end
 local function setTextColor(fs, col)
     if not (fs and fs.SetTextColor and type(col) == "table") then return end
     fs:SetTextColor(col[1] or 1, col[2] or 1, col[3] or 1, col[4] or 1)
-end
-
-local function rgbToHex(col, fallback)
-    if ns.Theme and type(ns.Theme.ColorHex) == "function" then
-        return ns.Theme.ColorHex(col, fallback or "8c919e")
-    end
-    if type(col) ~= "table" then return fallback or "8c919e" end
-    local r = clamp(floor((safeNum(col[1], 0.55) or 0.55) * 255 + 0.5), 0, 255)
-    local g = clamp(floor((safeNum(col[2], 0.57) or 0.57) * 255 + 0.5), 0, 255)
-    local b = clamp(floor((safeNum(col[3], 0.62) or 0.62) * 255 + 0.5), 0, 255)
-    return format("%02x%02x%02x", r, g, b)
 end
 
 local function applyFont(fs, size, weight)
@@ -2324,7 +2313,8 @@ function Brief.Create(parent, opts)
                 local qtySuffix = (sale.qty and sale.qty > 1) and (" x" .. tostring(sale.qty)) or ""
                 local deSrc = (type(sale.deOrigin) == "table" and type(sale.deOrigin.srcName) == "string" and sale.deOrigin.srcName ~= "")
                     and sale.deOrigin.srcName or nil
-                local deSuffix = deSrc and ("  |cff" .. rgbToHex(pal.textMuted, "8c919e") .. "via DE: " .. deSrc .. "|r") or ""
+                local mutedHex = (ns.Theme and type(ns.Theme.ColorHex) == "function" and ns.Theme.ColorHex(pal.textMuted, "8c919e")) or "8c919e"
+                local deSuffix = deSrc and ("  |cff" .. mutedHex .. "via DE: " .. deSrc .. "|r") or ""
                 r.nameFs:SetText(tostring(sale.name or "Item") .. qtySuffix .. deSuffix)
                 local whenText
                 if sale.day == todayKey and (sale.time or 0) > 0 then

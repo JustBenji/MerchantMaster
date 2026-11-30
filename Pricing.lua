@@ -459,7 +459,7 @@ end
 local evalOptStack = {}
 
 function ns.PushEvalOpts(opts)
-	if type(opts) == "table" and (opts.craftableAllChars ~= nil or opts.knownRecipesOnly ~= nil or opts.unlockFilter ~= nil) then
+	if readable(opts) and type(opts) == "table" and (opts.craftableAllChars ~= nil or opts.knownRecipesOnly ~= nil or opts.unlockFilter ~= nil) then
 		evalOptStack[#evalOptStack + 1] = opts
 		return #evalOptStack
 	end
@@ -475,12 +475,14 @@ function ns.PopEvalOpts(token)
 end
 
 function ns.IsAllCharsCraftableActive(opts)
-	if type(opts) == "table" and opts.currentCharOnly == true then return false end
-	if type(opts) == "table" and opts.craftableAllChars ~= nil then
-		return opts.craftableAllChars == true
+	if readable(opts) and type(opts) == "table" then
+		if opts.currentCharOnly == true then return false end
+		if opts.craftableAllChars ~= nil then
+			return opts.craftableAllChars == true
+		end
 	end
 	local top = evalOptStack[#evalOptStack]
-	if top and top.craftableAllChars ~= nil then
+	if readable(top) and type(top) == "table" and top.craftableAllChars ~= nil then
 		return top.craftableAllChars == true
 	end
 	local db = ns.GetDB()
@@ -2793,23 +2795,29 @@ function ns.CurrentEconomyInfo()
 end
 
 function ns.QueryLiveAH(itemID, econOverride)
+	if not readable(itemID) then return nil, nil end
+	if econOverride ~= nil and not readable(econOverride) then return nil, nil end
 	local db = ns.GetDB()
+	local ahPrices = (readable(db) and type(db) == "table" and readable(db.ahPrices) and type(db.ahPrices) == "table") and db.ahPrices or nil
 	local ahTable = nil
-	if econOverride and db and db.ahPrices and db.ahPrices[econOverride] then
-		ahTable = db.ahPrices[econOverride]
+	if econOverride and ahPrices then
+		local t = ahPrices[econOverride]
+		if readable(t) and type(t) == "table" then ahTable = t end
 	elseif not econOverride then
 		local econ = ns.CurrentEconomyInfo()
-		if db and db.ahPrices and db.ahPrices[econ.effectiveKey] then
-			ahTable = db.ahPrices[econ.effectiveKey]
-		elseif econ.isActive then
+		local t = (ahPrices and econ and readable(econ.effectiveKey)) and ahPrices[econ.effectiveKey] or nil
+		if readable(t) and type(t) == "table" then
+			ahTable = t
+		elseif econ and econ.isActive and readable(ns.ahPrices) and type(ns.ahPrices) == "table" then
 			ahTable = ns.ahPrices
 		end
 	end
 	local rec = ahTable and ahTable[itemID]
-	if not rec then return nil, nil end
-	if rec.absent then return nil, rec end
-	if type(rec.price) == "number" and rec.price > 0 then
-		return rec.price, rec
+	if not readable(rec) or type(rec) ~= "table" then return nil, nil end
+	if readable(rec.absent) and rec.absent == true then return nil, rec end
+	local p = finiteNumber(rec.price)
+	if p and p > 0 then
+		return p, rec
 	end
 	return nil, rec
 end
@@ -6490,31 +6498,59 @@ end
 -- Generic Multi-Column Sorter (nil values always sorted last regardless of direction)
 
 function ns.SortRows(rows, sortCol, sortAsc, tieCol, stringCols)
-	local isString = stringCols and stringCols[sortCol] or false
+	if not readable(rows) or type(rows) ~= "table" or #rows <= 1 then return end
+	local isString = (readable(stringCols) and type(stringCols) == "table" and readable(sortCol) and sortCol ~= nil) and (stringCols[sortCol] and true or false) or false
+	local hasSortCol = readable(sortCol) and sortCol ~= nil
+	local hasTieCol = readable(tieCol) and tieCol ~= nil
+	local function safeStr(v)
+		if not readable(v) or v == nil then return "" end
+		return tostring(v)
+	end
+	local function normVal(v, wantString)
+		if not readable(v) or v == nil then return nil, nil end
+		if wantString then
+			return 2, tostring(v):lower()
+		end
+		local tv = type(v)
+		if tv == "number" then
+			if v ~= v or v == math.huge or v == -math.huge then return nil, nil end
+			return 1, v
+		elseif tv == "string" then
+			return 2, v
+		elseif tv == "boolean" then
+			return 3, v and 1 or 0
+		end
+		return nil, nil
+	end
+	local function cmpNormalized(ka, va, kb, vb, asc)
+		if ka == nil and kb == nil then return nil end
+		if ka == nil then return false end
+		if kb == nil then return true end
+		if ka ~= kb then return ka < kb end
+		if va ~= vb then
+			if asc then return va < vb else return va > vb end
+		end
+		return nil
+	end
 	table.sort(rows, function(a, b)
-		local va, vb = a[sortCol], b[sortCol]
-		if va == nil and vb ~= nil then return false end
-		if va ~= nil and vb == nil then return true end
-		if va ~= nil and vb ~= nil then
-			if isString then
-				local sa, sb = tostring(va):lower(), tostring(vb):lower()
-				if sa ~= sb then
-					if sortAsc then return sa < sb else return sa > sb end
-				end
-			else
-				if va ~= vb then
-					if sortAsc then return va < vb else return va > vb end
-				end
-			end
+		if not readable(a) or type(a) ~= "table" then return false end
+		if not readable(b) or type(b) ~= "table" then return true end
+		if hasSortCol then
+			local ka, va = normVal(a[sortCol], isString)
+			local kb, vb = normVal(b[sortCol], isString)
+			local res = cmpNormalized(ka, va, kb, vb, sortAsc)
+			if res ~= nil then return res end
 		end
-		if tieCol and a[tieCol] ~= b[tieCol] then
-			if a[tieCol] == nil then return false end
-			if b[tieCol] == nil then return true end
-			return a[tieCol] < b[tieCol]
+		if hasTieCol then
+			local ta, tva = normVal(a[tieCol], false)
+			local tb, tvb = normVal(b[tieCol], false)
+			local res = cmpNormalized(ta, tva, tb, tvb, true)
+			if res ~= nil then return res end
 		end
-		local na, nb = tostring(a.name or a.crateName or a.writName or ""), tostring(b.name or b.crateName or b.writName or "")
+		local na = safeStr(a.name or a.crateName or a.writName)
+		local nb = safeStr(b.name or b.crateName or b.writName)
 		if na ~= nb then return na < nb end
-		return tostring(a.reagentName or a.idx or "") < tostring(b.reagentName or b.idx or "")
+		return safeStr(a.reagentName or a.idx) < safeStr(b.reagentName or b.idx)
 	end)
 end
 
@@ -7085,7 +7121,8 @@ end
 
 local function buildWritRowsImpl(opts)
 	opts = opts or {}
-	local needle = (opts.search or ""):lower():match("^%s*(.-)%s*$")
+	local rawSearch = (readable(opts.search) and type(opts.search) == "string") and opts.search or ""
+	local needle = rawSearch:lower():match("^%s*(.-)%s*$")
 	local writMode = opts.writMode or "cheapest" -- "cheapest" | "craft" | "buy"
 	local profFilter = opts.profFilter or "all"
 	local unlockFilter = opts.unlockFilter or "all"
@@ -7271,11 +7308,18 @@ local function buildWritRowsImpl(opts)
 end
 
 function ns.BuildWritRows(opts)
-	ns.BeginEval()
-	local evalTok = ns.PushEvalOpts(opts)
-	local ok, r1, r2, r3, r4, r5 = pcall(buildWritRowsImpl, opts)
+	local safeOpts = (readable(opts) and type(opts) == "table") and opts or {}
+	local parentDepth = evalDepth
+	local evalTok = nil
+	local ok, r1, r2, r3, r4, r5 = pcall(function()
+		ns.BeginEval()
+		evalTok = ns.PushEvalOpts(safeOpts)
+		return buildWritRowsImpl(safeOpts)
+	end)
 	ns.PopEvalOpts(evalTok)
-	ns.EndEval()
+	while evalDepth > parentDepth do
+		ns.EndEval()
+	end
 	if not ok then error(r1, 0) end
 	return r1, r2, r3, r4, r5
 end
@@ -7380,12 +7424,20 @@ local function buildRecipeRowImpl(recipe, opts, evaluated)
 end
 
 function ns.BuildRecipeRow(recipe, opts, evaluated)
-	opts = opts or {}
-	ns.BeginEval(opts.priceBank)
-	local evalTok = ns.PushEvalOpts(opts)
-	local ok, row = pcall(buildRecipeRowImpl, recipe, opts, evaluated)
+	local safeOpts = (readable(opts) and type(opts) == "table") and opts or {}
+	local safeEval = (readable(evaluated) and type(evaluated) == "table") and evaluated or nil
+	local parentDepth = evalDepth
+	local evalTok = nil
+	local ok, row = pcall(function()
+		local pb = (readable(safeOpts.priceBank) and type(safeOpts.priceBank) == "table") and safeOpts.priceBank or nil
+		ns.BeginEval(pb)
+		evalTok = ns.PushEvalOpts(safeOpts)
+		return buildRecipeRowImpl(recipe, safeOpts, safeEval)
+	end)
 	ns.PopEvalOpts(evalTok)
-	ns.EndEval()
+	while evalDepth > parentDepth do
+		ns.EndEval()
+	end
 	if not ok then error(row, 0) end
 	return row
 end
@@ -7897,7 +7949,8 @@ local function buildForgedDeliveryRowsImpl(opts)
 end
 
 function ns.BuildForgedDeliveryRows(opts)
-	local priceSource = opts and opts.priceSource
+	opts = (readable(opts) and type(opts) == "table") and opts or {}
+	local priceSource = readable(opts.priceSource) and opts.priceSource or nil
 	local db = priceSource ~= nil and ns.GetDB() or nil
 	local previousSource = db and db.priceSource
 	local sourceChanged = db and priceSource ~= previousSource

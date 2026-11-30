@@ -253,20 +253,6 @@ local function getPal()
 	return pal, mode
 end
 
-local function palHex(key, pal)
-	local p = pal or getPal()
-	if type(p) == "table" then
-		local v = p[key]
-		if type(v) == "string" and #v == 6 then return v end
-		if type(p.hexText) == "string" and #p.hexText == 6 then return p.hexText end
-	end
-	return "ffffff"
-end
-
-local function colorHex(hexKey, text, pal)
-	return "|cff" .. palHex(hexKey, pal) .. tostring(text or "") .. "|r"
-end
-
 local function setFsColor(fs, col)
 	if not fs or type(col) ~= "table" then return end
 	if type(fs.SetTextColor) == "function" then
@@ -340,77 +326,17 @@ local function makeFs(parent, size, weight, colorKey, justifyH)
 	return fs
 end
 
-local function attachMicroFeedback(btn)
+function state.attachMicro(btn)
 	if not btn or btn._consoleMicroFeedback then return btn end
-	local T = getTheme()
-	if T and type(T.AttachButtonPressFeedback) == "function" then
-		btn._consoleMicroFeedback = true
-		T.AttachButtonPressFeedback(btn)
-		return btn
-	end
 	btn._consoleMicroFeedback = true
-	local hasExistingPress = (btn._mmPressFeedbackAttached == true)
-		or (btn.GetScript and btn:GetScript("OnMouseDown") ~= nil)
-	local basePt = nil
-	if not hasExistingPress then
-		local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
-		if fs and fs.GetNumPoints and fs.GetPoint and fs:GetNumPoints() >= 1 then
-			local p, rel, rp, x, y = fs:GetPoint(1)
-			if type(rel) == "number" then
-				basePt = { p or "CENTER", btn, p or "CENTER", tonumber(rel) or 0, tonumber(rp) or 0 }
-			else
-				basePt = { p or "CENTER", rel or btn, rp or p or "CENTER", tonumber(x) or 0, tonumber(y) or 0 }
-			end
-		else
-			basePt = { "CENTER", btn, "CENTER", 0, 0 }
+	local T = getTheme()
+	if T and type(T.AttachTactileMicroUX) == "function" then
+		if not btn._mmPressFeedbackAttached then
+			T.AttachTactileMicroUX(btn, { addHover = true, hoverLayer = "HIGHLIGHT", hoverAlpha = 0.06 })
 		end
+	elseif T and type(T.AttachButtonPressFeedback) == "function" then
+		T.AttachButtonPressFeedback(btn)
 	end
-	local function setPressed(self, down)
-		if hasExistingPress then return end
-		if self.IsEnabled and not self:IsEnabled() then down = false end
-		if self._consolePressed == down then return end
-		self._consolePressed = down
-		local fs = self.fs or (self.GetFontString and self:GetFontString())
-		if fs and fs.SetPoint and basePt then
-			fs:ClearAllPoints()
-			fs:SetPoint(basePt[1], basePt[2], basePt[3], basePt[4], basePt[5] + (down and -1 or 0))
-		end
-	end
-	local function setHover(self, over)
-		if self.IsEnabled and not self:IsEnabled() then over = false end
-		if self._consoleHovered == over then return end
-		self._consoleHovered = over
-		if not self._consoleHoverWash and self.CreateTexture then
-			local wash = self:CreateTexture(nil, "HIGHLIGHT")
-			wash:SetPoint("TOPLEFT", self, "TOPLEFT", 1, -1)
-			wash:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -1, 1)
-			wash:SetColorTexture(1, 1, 1, 0.06)
-			self._consoleHoverWash = wash
-		end
-		if self._consoleHoverWash and self._consoleHoverWash.SetAlpha then
-			self._consoleHoverWash:SetAlpha(over and 1 or 0)
-		end
-	end
-	local function hook(ev, fn)
-		if btn.HookScript then
-			btn:HookScript(ev, fn)
-		elseif btn.SetScript then
-			local prev = btn.GetScript and btn:GetScript(ev)
-			btn:SetScript(ev, function(self, ...)
-				if prev then prev(self, ...) end
-				fn(self, ...)
-			end)
-		end
-	end
-	if not hasExistingPress then
-		hook("OnMouseDown", function(self) setPressed(self, true) end)
-		hook("OnMouseUp", function(self) setPressed(self, false) end)
-	end
-	hook("OnEnter", function(self) setHover(self, true) end)
-	hook("OnLeave", function(self)
-		setPressed(self, false)
-		setHover(self, false)
-	end)
 	return btn
 end
 
@@ -443,7 +369,7 @@ local function createButton(parent, label, w, h, opts)
 		function b:SetVariant() end
 		function b:SetActive() end
 	end
-	return attachMicroFeedback(b)
+	return state.attachMicro(b)
 end
 
 local function setButtonLabel(btn, text)
@@ -606,7 +532,7 @@ local function setStatusMsg(msg, variant)
 			or ((state.actionStatusVariant == "warning") and "hexWarning"
 			or ((state.actionStatusVariant == "green") and "hexGreen"
 			or ((state.actionStatusVariant == "blue") and "hexBlue" or "hexSecondary")))
-		fs:SetText(colorHex(hk, state.actionStatus, pal))
+		fs:SetText(ns.Theme.WrapPalColor(hk, state.actionStatus, pal))
 	end
 end
 
@@ -1050,7 +976,7 @@ local function buildOverviewView(parent)
 		local sm = ref.snapMeta
 		if sm then
 			sLines[#sLines + 1] = format("Active Economy: %s  |  Source: %s",
-				colorHex("hexBlue", ref.activeEcon, pal), tostring(sm.source or "?"))
+				ns.Theme.WrapPalColor("hexBlue", ref.activeEcon, pal), tostring(sm.source or "?"))
 			sLines[#sLines + 1] = format("Snapshot Updated: %s (%s)",
 				CE.FormatTimestamp(sm.updatedAt), CE.FormatAge(sm.updatedAt))
 			sLines[#sLines + 1] = format("Catalog Coverage: %s items | %s heatmaps | %s depth | %s velocity (%dh)",
@@ -1058,7 +984,7 @@ local function buildOverviewView(parent)
 				CE.FormatInt(sm.depthCount or 0), CE.FormatInt(sm.velocityCount or 0),
 				tonumber(sm.velocityObsHours) or 0)
 		else
-			sLines[#sLines + 1] = "Active Economy: " .. colorHex("hexWarning", ref.activeEcon .. " (No snapshot loaded)", pal)
+			sLines[#sLines + 1] = "Active Economy: " .. ns.Theme.WrapPalColor("hexWarning", ref.activeEcon .. " (No snapshot loaded)", pal)
 		end
 		sLines[#sLines + 1] = ""
 		if sys then
@@ -1066,7 +992,7 @@ local function buildOverviewView(parent)
 				tostring(sys.taskStatus), tostring(sys.taskEnabled), sys.intervalMin or 15, sys.retentionDays or 30)
 			sLines[#sLines + 1] = format("Region: %s  |  API Credentials: %s  |  Houses: %s",
 				tostring(sys.region),
-				sys.credsSet and colorHex("hexGreen", "SET", pal) or colorHex("hexWarning", "MISSING", pal),
+				sys.credsSet and ns.Theme.WrapPalColor("hexGreen", "SET", pal) or ns.Theme.WrapPalColor("hexWarning", "MISSING", pal),
 				tostring(sys.houseMap or ""))
 			sLines[#sLines + 1] = format("SQLite Sync Runs: %d total (%d Blizz, %d Errors)",
 				sys.totalRuns or 0, sys.blizzRuns or 0, sys.errRuns or 0)
@@ -1074,10 +1000,10 @@ local function buildOverviewView(parent)
 				CE.FormatBytes(sys.logBytes or 0), sys.logPolls or 0, sys.log304 or 0,
 				sys.logExports or 0, sys.logErrors or 0)
 			if sys.lastError and sys.lastError ~= "" then
-				sLines[#sLines + 1] = colorHex("hexDanger", "Last Runner Error: " .. sys.lastError, pal)
+				sLines[#sLines + 1] = ns.Theme.WrapPalColor("hexDanger", "Last Runner Error: " .. sys.lastError, pal)
 			end
 		else
-			sLines[#sLines + 1] = colorHex("hexMuted", "SYSTEM telemetry unavailable from snapshot companion. Open Snapshot Settings tab or run export.", pal)
+			sLines[#sLines + 1] = ns.Theme.WrapPalColor("hexMuted", "SYSTEM telemetry unavailable from snapshot companion. Open Snapshot Settings tab or run export.", pal)
 		end
 		ov.snapDetailFs:SetText(table.concat(sLines, "\n"))
 	end
@@ -1231,9 +1157,15 @@ local function buildDatabaseView(parent)
 		dv.rows[i] = r
 	end
 
+	local function getDbVisibleRows()
+		local lcH = (leftCard.GetHeight and leftCard:GetHeight()) or 0
+		if lcH <= 0 then lcH = 402 end
+		return max(6, min(DB_VISIBLE_ROWS, floor((lcH - 72) / 22)))
+	end
+
 	if leftCard.EnableMouseWheel then leftCard:EnableMouseWheel(true) end
 	leftCard:SetScript("OnMouseWheel", function(_, delta)
-		local maxOff = max(0, #state.dbItems - DB_VISIBLE_ROWS)
+		local maxOff = max(0, #state.dbItems - getDbVisibleRows())
 		state.dbScrollOffset = max(0, min(maxOff, state.dbScrollOffset - (delta > 0 and 2 or -2)))
 		if sb.SetValue then sb:SetValue(state.dbScrollOffset) end
 		dv.renderRows()
@@ -1252,12 +1184,6 @@ local function buildDatabaseView(parent)
 		if sb.SetValue then sb:SetValue(state.dbScrollOffset) end
 		dv.renderRows()
 	end)
-
-	local function getDbVisibleRows()
-		local lcH = (leftCard.GetHeight and leftCard:GetHeight()) or 0
-		if lcH <= 0 then lcH = 402 end
-		return max(6, min(DB_VISIBLE_ROWS, floor((lcH - 72) / 22)))
-	end
 
 	local nextBtn = createButton(leftCard, "Next", 74, 22, { variant = "secondary", fontSize = 11 })
 	nextBtn:SetPoint("LEFT", prevBtn, "RIGHT", 8, 0)
@@ -1878,7 +1804,7 @@ local function buildSetupV2View(parent)
 	downloadCopyBtn:SetScript("OnClick", function()
 		selectAllInBox(downloadUrlBox)
 		if v2.stFeed then
-			v2.stFeed:SetText(colorHex("hexBlue", "Link highlighted - press Ctrl+C, open in your browser, run MerchantMasterSync, then /reload.", getPal()))
+			v2.stFeed:SetText(ns.Theme.WrapPalColor("hexBlue", "Link highlighted - press Ctrl+C, open in your browser, run MerchantMasterSync, then /reload.", getPal()))
 		end
 	end)
 	v2.downloadCopyBtn = downloadCopyBtn
@@ -1894,7 +1820,7 @@ local function buildSetupV2View(parent)
 		v2.retheme()
 		selectAllInBox(v2.downloadUrlBox)
 		if v2.stFeed then
-			v2.stFeed:SetText(colorHex("hexBlue", "Link highlighted - press Ctrl+C, open in your browser, run MerchantMasterSync, then /reload.", getPal()))
+			v2.stFeed:SetText(ns.Theme.WrapPalColor("hexBlue", "Link highlighted - press Ctrl+C, open in your browser, run MerchantMasterSync, then /reload.", getPal()))
 		end
 	end
 
@@ -2009,7 +1935,7 @@ local function buildSetupV2View(parent)
 		selBtn:SetScript("OnClick", function()
 			selectAllInBox(box)
 			if v2.stFeed then
-				v2.stFeed:SetText(colorHex("hexBlue", "Command highlighted - press Ctrl+C, then paste once into PowerShell / Terminal.", getPal()))
+				v2.stFeed:SetText(ns.Theme.WrapPalColor("hexBlue", "Command highlighted - press Ctrl+C, then paste once into PowerShell / Terminal.", getPal()))
 			end
 		end)
 		return box, selBtn, lbl
@@ -2201,36 +2127,36 @@ local function buildSetupV2View(parent)
 			v2.installBtn:SetWidth(168)
 			if ns.snapshotCleared == true then
 				tintOrb("accentBlue", pal)
-				v2.stTitle:SetText(colorHex("hexBlue", "Database Cleared", pal))
+				v2.stTitle:SetText(ns.Theme.WrapPalColor("hexBlue", "Database Cleared", pal))
 				v2.stBody:SetText("Price data was cleared (add-on kept intact). Open MerchantMasterSync and click Sync Now, then type /reload in WoW.")
 				setButtonLabel(v2.installBtn, "Download App")
 				if v2.installBtn.SetVariant then v2.installBtn:SetVariant("secondary") end
-				statusTag = colorHex("hexBlue", "Cleared - Click Sync Now", pal)
+				statusTag = ns.Theme.WrapPalColor("hexBlue", "Cleared - Click Sync Now", pal)
 			elseif addonState == "unloaded" then
 				tintOrb("accentOrange", pal)
-				v2.stTitle:SetText(colorHex("hexWarning", "Restart WoW to Load", pal))
+				v2.stTitle:SetText(ns.Theme.WrapPalColor("hexWarning", "Restart WoW to Load", pal))
 				v2.stBody:SetText("MerchantMaster_Snapshots is enabled on disk, but WoW needs a full game restart (not just /reload) to load a newly added pack.")
 				setButtonLabel(v2.installBtn, "Download App")
 				if v2.installBtn.SetVariant then v2.installBtn:SetVariant("secondary") end
-				statusTag = colorHex("hexWarning", "Restart WoW Required", pal)
+				statusTag = ns.Theme.WrapPalColor("hexWarning", "Restart WoW Required", pal)
 			elseif addonState == "disabled" then
 				tintOrb("accentOrange", pal)
-				v2.stTitle:SetText(colorHex("hexWarning", "Enable Pack in WoW", pal))
+				v2.stTitle:SetText(ns.Theme.WrapPalColor("hexWarning", "Enable Pack in WoW", pal))
 				v2.stBody:SetText("SnapshotData.lua is on disk, but MerchantMaster_Snapshots is unchecked in Esc -> AddOns. Check it and click Reload UI.")
 				setButtonLabel(v2.installBtn, "Download App")
 				if v2.installBtn.SetVariant then v2.installBtn:SetVariant("secondary") end
-				statusTag = colorHex("hexWarning", "Unchecked in Esc -> AddOns", pal)
+				statusTag = ns.Theme.WrapPalColor("hexWarning", "Unchecked in Esc -> AddOns", pal)
 			else
 				tintOrb("accentBlue", pal)
 				v2.stTitle:SetText("MerchantMasterSync")
 				v2.stBody:SetText("Hourly Auction House snapshots via GitHub (desktop app checks every 15m) - no API key, no terminal needed.")
 				setButtonLabel(v2.installBtn, "Install")
 				if v2.installBtn.SetVariant then v2.installBtn:SetVariant("primary") end
-				statusTag = colorHex("hexBlue", "Ready to Install", pal)
+				statusTag = ns.Theme.WrapPalColor("hexBlue", "Ready to Install", pal)
 			end
 		else
 			tintOrb("accentGreen", pal)
-			v2.stTitle:SetText(colorHex("hexGreen", "In-Sync", pal))
+			v2.stTitle:SetText(ns.Theme.WrapPalColor("hexGreen", "In-Sync", pal))
 			local sys = v2._lastSys
 			local pollMin = (sys and tonumber(sys.intervalMin)) or 15
 			local diskTotal = 0
@@ -2245,12 +2171,12 @@ local function buildSetupV2View(parent)
 				v2.installBtn:SetWidth(214)
 				setButtonLabel(v2.installBtn, "Use as Active Price Source")
 				if v2.installBtn.SetVariant then v2.installBtn:SetVariant("primary") end
-				statusTag = colorHex("hexGreen", "In-Sync", pal) .. "  |  " .. colorHex("hexWarning", "Click above to activate", pal)
+				statusTag = ns.Theme.WrapPalColor("hexGreen", "In-Sync", pal) .. "  |  " .. ns.Theme.WrapPalColor("hexWarning", "Click above to activate", pal)
 			else
 				v2.installBtn:SetWidth(196)
 				setButtonLabel(v2.installBtn, "Active Price Source")
 				if v2.installBtn.SetVariant then v2.installBtn:SetVariant("secondary") end
-				statusTag = colorHex("hexGreen", "In-Sync (Active)", pal)
+				statusTag = ns.Theme.WrapPalColor("hexGreen", "In-Sync (Active)", pal)
 			end
 			if not v2.advExpanded then
 				v2.updateAppBtn:Show()
@@ -2263,7 +2189,7 @@ local function buildSetupV2View(parent)
 			local meta = ns.Pricing and type(ns.Pricing.GetSnapshotMeta) == "function" and ns.Pricing.GetSnapshotMeta(econ) or nil
 			if v2.healthCards and #v2.healthCards == 3 then
 				local c1, c2, c3 = v2.healthCards[1], v2.healthCards[2], v2.healthCards[3]
-				c1.valueFs:SetText(bgMode == "local" and colorHex("hexGreen", "Active Source", pal) or colorHex("hexWarning", "Standby", pal))
+				c1.valueFs:SetText(bgMode == "local" and ns.Theme.WrapPalColor("hexGreen", "Active Source", pal) or ns.Theme.WrapPalColor("hexWarning", "Standby", pal))
 				c1.subFs:SetText(format("Hourly GitHub feed | Checks every %dm\nLast export: %s",
 					pollMin, sys and CE.FormatTimestamp(sys.exportedAt) or (meta and CE.FormatTimestamp(meta.updatedAt) or "Loaded")))
 				local itemCount = (meta and tonumber(meta.itemCount)) or 0
@@ -2402,25 +2328,25 @@ local function buildSettingsView(parent)
 		end
 		if mode == "local" then
 			if isSyncInSync() then
-				dbPriceStatusFs:SetText(colorHex("hexGreen", "Active: MerchantMasterSync", pal))
+				dbPriceStatusFs:SetText(ns.Theme.WrapPalColor("hexGreen", "Active: MerchantMasterSync", pal))
 			else
-				dbPriceStatusFs:SetText(colorHex("hexWarning", "MerchantMasterSync (Not Synced)", pal))
+				dbPriceStatusFs:SetText(ns.Theme.WrapPalColor("hexWarning", "MerchantMasterSync (Not Synced)", pal))
 			end
 		elseif mode == "tsm" then
 			if isTSMToolInstalled() then
-				dbPriceStatusFs:SetText(colorHex("hexGreen", "Active: TSM Tool Sync", pal))
+				dbPriceStatusFs:SetText(ns.Theme.WrapPalColor("hexGreen", "Active: TSM Tool Sync", pal))
 			else
-				dbPriceStatusFs:SetText(colorHex("hexWarning", "Error: TSM Tool Missing", pal))
+				dbPriceStatusFs:SetText(ns.Theme.WrapPalColor("hexWarning", "Error: TSM Tool Missing", pal))
 			end
 		else
-			dbPriceStatusFs:SetText(colorHex("hexMuted", "Active: Manual", pal))
+			dbPriceStatusFs:SetText(ns.Theme.WrapPalColor("hexMuted", "Active: Manual", pal))
 		end
 
 		if sv._dbFeedback then
 			local hk = (sv._dbFeedback.kind == "danger" and "hexDanger")
 				or (sv._dbFeedback.kind == "warning" and "hexWarning")
 				or "hexGreen"
-			dbPriceFeedbackFs:SetText(colorHex(hk, sv._dbFeedback.text, pal))
+			dbPriceFeedbackFs:SetText(ns.Theme.WrapPalColor(hk, sv._dbFeedback.text, pal))
 			if sv._dbFeedback.showSyncLink then
 				openSyncTabBtn:Show()
 			else
@@ -3325,9 +3251,9 @@ local function buildMailView(parent)
 		end
 		if mv.prevStatusFs then
 			if disp.warnUnsaved then
-				mv.prevStatusFs:SetText("Safety Net: " .. colorHex("hexGreen", "ON", pal) .. "  |  Unsaved items prompt before send")
+				mv.prevStatusFs:SetText("Safety Net: " .. ns.Theme.WrapPalColor("hexGreen", "ON", pal) .. "  |  Unsaved items prompt before send")
 			else
-				mv.prevStatusFs:SetText("Safety Net: " .. colorHex("hexWarning", "OFF", pal) .. "  |  No popup on unsaved recipients")
+				mv.prevStatusFs:SetText("Safety Net: " .. ns.Theme.WrapPalColor("hexWarning", "OFF", pal) .. "  |  No popup on unsaved recipients")
 			end
 		end
 
@@ -5184,7 +5110,7 @@ local function buildCurrencyView(parent)
 				row.secKey = sec.key
 				row.labelFs:SetText(sec.label or sec.key)
 				local tagText, tagHexKey = sectionStatusTag(sec.key)
-				row.tagFs:SetText(colorHex(tagHexKey, tagText, pal))
+				row.tagFs:SetText(ns.Theme.WrapPalColor(tagHexKey, tagText, pal))
 				if sec.key == state.currencySection then
 					local ab = pal.accentBlue or { 0.24, 0.64, 0.98 }
 					row.bg:SetColorTexture(ab[1], ab[2], ab[3], 0.18)
@@ -5412,9 +5338,9 @@ local function buildCurrencyView(parent)
 		end
 		local pal = getPal()
 		if valid then
-			patternStatusFs:SetText(colorHex("hexGreen", appliedMsg or "Valid pattern", pal))
+			patternStatusFs:SetText(ns.Theme.WrapPalColor("hexGreen", appliedMsg or "Valid pattern", pal))
 		else
-			patternStatusFs:SetText(colorHex("hexDanger", "Invalid: need 0g, 00s, or 00c", pal))
+			patternStatusFs:SetText(ns.Theme.WrapPalColor("hexDanger", "Invalid: need 0g, 00s, or 00c", pal))
 		end
 		return trimmed, valid
 	end
@@ -5768,12 +5694,12 @@ local function buildCurrencyView(parent)
 		sectionHintFs:SetText(info.hint or "")
 
 		if st.source == "custom" then
-			sourceBadge:SetText(colorHex("hexGreen", "Custom Override", pal))
+			sourceBadge:SetText(ns.Theme.WrapPalColor("hexGreen", "Custom Override", pal))
 		elseif st.source == "builtin" then
-			sourceBadge:SetText(colorHex("hexGold", "Built-in Default", pal))
+			sourceBadge:SetText(ns.Theme.WrapPalColor("hexGold", "Built-in Default", pal))
 		elseif st.inheritedFrom then
 			local pInfo = sectionInfo(st.inheritedFrom)
-			sourceBadge:SetText(colorHex("hexBlue", "Inherits: " .. (pInfo.label or st.inheritedFrom), pal))
+			sourceBadge:SetText(ns.Theme.WrapPalColor("hexBlue", "Inherits: " .. (pInfo.label or st.inheritedFrom), pal))
 		else
 			sourceBadge:SetText("Default")
 		end
@@ -5865,7 +5791,7 @@ local function buildCurrencyView(parent)
 					eff.colorMode or "market",
 					eff.unitStyle or "text",
 					fmtName,
-					colorHex(tagHexKey, "[" .. tag .. "]", pal)))
+					ns.Theme.WrapPalColor(tagHexKey, "[" .. tag .. "]", pal)))
 				if sec.key == secKey then
 					local ab = pal.accentBlue or { 0.24, 0.64, 0.98 }
 					row.bg:SetColorTexture(ab[1], ab[2], ab[3], 0.14)
@@ -6611,7 +6537,7 @@ local function buildSubTabBar(root)
 		end
 		b._defs = tabDefs
 		for _, btn in pairs(b.buttons or {}) do
-			attachMicroFeedback(btn)
+			state.attachMicro(btn)
 		end
 		return b
 	end

@@ -234,7 +234,6 @@ local function getNowMono()
 	end
 	return 0
 end
-uiCache.nowMono = getNowMono
 
 local function shiftDown()
 	if type(_G.IsShiftKeyDown) ~= "function" then return false end
@@ -1162,181 +1161,34 @@ local function createSeparator(parent)
 	return tex
 end
 
--- Zero-idle-OnUpdate micro-UX helper (80-110ms hover/selection fades + 1px combat-safe tactile press).
+-- Zero-idle-OnUpdate micro-UX delegate (backed by shared ns.Theme helpers, 0 extra upvalues).
 state._micro = {}
 do
 	local M = state._micro
-	local fadeDriver, activeFades, activeFadeCount = nil, {}, 0
-	local function inCombatSafe()
-		if type(_G.InCombatLockdown) ~= "function" then return false end
-		local ok, val = pcall(_G.InCombatLockdown)
-		return (not ok) or (not readable(val)) or val == true
-	end
-	local function stopFade(tex)
-		if tex and activeFades[tex] then
-			activeFades[tex] = nil
-			activeFadeCount = activeFadeCount - 1
-			if activeFadeCount <= 0 then
-				activeFadeCount = 0
-				if fadeDriver and fadeDriver.SetScript then fadeDriver:SetScript("OnUpdate", nil) end
-			end
+	function M.stopFade(tex)
+		local T = getTheme()
+		if T and type(T.StopFade) == "function" then
+			return T.StopFade(tex)
 		end
 	end
-	local function stepFades(_, dt)
-		dt = tonumber(dt) or 0.016
-		for tex, st in pairs(activeFades) do
-			st.elapsed = st.elapsed + dt
-			local p = (st.dur > 0) and min(1, st.elapsed / st.dur) or 1
-			local eased = 1 - (1 - p) * (1 - p) * (1 - p)
-			local a = st.from + (st.to - st.from) * eased
-			if tex.SetAlpha then tex:SetAlpha(a) end
-			if p >= 1 then
-				if st.hideAtZero and st.to <= 0.001 and tex.Hide then tex:Hide() end
-				stopFade(tex)
-			end
-		end
-	end
-	M.stopFade = stopFade
 	function M.fadeAlpha(tex, toAlpha, duration, hideAtZero)
-		if not (tex and tex.SetAlpha) then return end
-		local target = clamp(tonumber(toAlpha) or 0, 0, 1)
-		local dur = tonumber(duration) or 0.095
-		if target > 0 and tex.Show then tex:Show() end
-		local cur = (tex.GetAlpha and tonumber(tex:GetAlpha())) or (target > 0 and 0 or 1)
-		if abs(cur - target) < 0.01 or dur <= 0 then
-			stopFade(tex)
+		local T = getTheme()
+		if T and type(T.FadeAlpha) == "function" then
+			return T.FadeAlpha(tex, toAlpha, duration, hideAtZero)
+		end
+		if tex and tex.SetAlpha then
+			local target = clamp(tonumber(toAlpha) or 0, 0, 1)
+			if target > 0 and tex.Show then tex:Show() end
 			tex:SetAlpha(target)
 			if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
-			return
 		end
-		local immediate = cur + (target - cur) * 0.30
-		tex:SetAlpha(immediate)
-		if not fadeDriver and type(CreateFrame) == "function" then
-			fadeDriver = CreateFrame("Frame", nil, _G.UIParent)
-		end
-		if not (fadeDriver and fadeDriver.SetScript) then
-			tex:SetAlpha(target)
-			if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
-			return
-		end
-		if not activeFades[tex] then activeFadeCount = activeFadeCount + 1 end
-		activeFades[tex] = { from = immediate, to = target, elapsed = 0, dur = dur, hideAtZero = hideAtZero == true }
-		fadeDriver:SetScript("OnUpdate", stepFades)
 	end
 	function M.attachButton(btn, opts)
-		if not (btn and btn.HookScript) or btn._mmMicroUX then return end
-		btn._mmMicroUX = true
-		if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
-		opts = opts or {}
-		local hoverTex = opts.hoverTex
-		if not hoverTex and opts.addHover and btn.CreateTexture then
-			hoverTex = btn:CreateTexture(nil, "ARTWORK", nil, 1)
-			if hoverTex.SetAllPoints then hoverTex:SetAllPoints(btn) end
-			if hoverTex.SetColorTexture then hoverTex:SetColorTexture(1, 1, 1, 1) end
-			if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-			if hoverTex.Hide then hoverTex:Hide() end
-			btn._mmHoverTint = hoverTex
+		local T = getTheme()
+		if T and type(T.AttachTactileMicroUX) == "function" then
+			return T.AttachTactileMicroUX(btn, opts)
 		end
-		local hoverMax = tonumber(opts.hoverAlpha) or 0.08
-		local function captureBasePts(reg)
-			if not (reg and reg.GetNumPoints and reg.GetPoint) then return nil end
-			if reg._mmBasePts then return reg._mmBasePts end
-			local pts = {}
-			local n = reg:GetNumPoints() or 0
-			for i = 1, n do
-				local p, rel, rp, ox, oy = reg:GetPoint(i)
-				if p then pts[#pts + 1] = { p, rel, rp, ox or 0, oy or 0 } end
-			end
-			if #pts > 0 then reg._mmBasePts = pts end
-			return reg._mmBasePts
-		end
-		local function regionDrifted(reg, basePts)
-			if not (reg and basePts and #basePts > 0 and reg.GetPoint) then return false end
-			local p, _, _, ox, oy = reg:GetPoint(1)
-			local b1 = basePts[1]
-			if not p or not b1 then return false end
-			return abs((ox or 0) - (b1[4] or 0)) > 0.01 or abs((oy or 0) - (b1[5] or 0)) > 0.01
-		end
-		local function collectTargets()
-			local targets = {}
-			local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
-			if fs and fs.GetPoint and fs.SetPoint then targets[#targets + 1] = fs end
-			if btn._mmIcon and btn._mmIcon.GetPoint and btn._mmIcon.SetPoint then targets[#targets + 1] = btn._mmIcon end
-			return targets
-		end
-		if not opts.skipPress then
-			local initTargets = collectTargets()
-			for _, reg in ipairs(initTargets) do
-				captureBasePts(reg)
-			end
-		end
-		local function shiftTargets(dy, forceCheck)
-			local inCombat = inCombatSafe()
-			if inCombat and dy ~= 0 then return end
-			local targets = collectTargets()
-			for _, reg in ipairs(targets) do
-				local blocked = false
-				if inCombat and reg and reg.IsProtected then
-					local ok, prot = pcall(reg.IsProtected, reg)
-					if ok and prot then blocked = true end
-				end
-				if (not blocked) and reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
-					local basePts = captureBasePts(reg)
-					if basePts and (dy ~= 0 or not forceCheck or regionDrifted(reg, basePts)) then
-						reg:ClearAllPoints()
-						for _, pt in ipairs(basePts) do
-							reg:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
-						end
-					end
-				end
-			end
-		end
-		local function resetPress(self)
-			if self and self._mmPressed then
-				self._mmPressed = false
-				shiftTargets(0, false)
-			elseif not opts.skipPress then
-				shiftTargets(0, true)
-			end
-			if hoverTex then
-				stopFade(hoverTex)
-				if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-				if hoverTex.Hide then hoverTex:Hide() end
-			end
-		end
-		if not btn._mmResetPressFeedback then
-			btn._mmResetPressFeedback = resetPress
-		end
-		if not opts.skipPress then
-			btn:HookScript("OnMouseDown", function(self)
-				if self._mmPressed then return end
-				if self.IsEnabled and not self:IsEnabled() then return end
-				self._mmPressed = true
-				shiftTargets(-1, false)
-			end)
-			btn:HookScript("OnMouseUp", function(self)
-				if self._mmPressed then
-					self._mmPressed = false
-					shiftTargets(0, false)
-				end
-			end)
-			btn:HookScript("OnLeave", function(self)
-				if self._mmPressed then
-					self._mmPressed = false
-					shiftTargets(0, false)
-				end
-			end)
-			btn:HookScript("OnHide", resetPress)
-		end
-		if hoverTex then
-			btn:HookScript("OnEnter", function(self)
-				if self.IsEnabled and not self:IsEnabled() then return end
-				M.fadeAlpha(hoverTex, hoverMax, 0.09, false)
-			end)
-			btn:HookScript("OnLeave", function()
-				M.fadeAlpha(hoverTex, 0, 0.095, true)
-			end)
-		end
+		return btn
 	end
 end
 

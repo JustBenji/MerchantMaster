@@ -59,15 +59,19 @@ local function getPalette()
 end
 
 local function palHex(key, fb)
+    local T = ns.Theme
+    if T and type(T.PalHex) == "function" then
+        return T.PalHex(key, fb)
+    end
     local p = getPalette()
     local hex = (type(p) == "table" and type(p[key]) == "string" and p[key] ~= "") and p[key] or (fb or "ffffff")
     return "|cff" .. hex
 end
 
 -- Combat-safe, zero-idle-OnUpdate micro-animation & tooltip helpers.
--- Defensively delegates to ns.Theme.Animate / AttachButtonPressFeedback / LiftTooltip,
--- then ns._mmHostAnim, then a minimal local fallback for standalone MailHelper loads.
-local mailAnimate, mailAttachPressFeedback, mailLiftTooltip, mailCancelAnim
+-- Delegates to shared ns.Theme (FadeAlpha/StopFade/AttachTactileMicroUX/LiftTooltip),
+-- with minimal instant fallback for standalone MailHelper tests without UI_Theme.
+local mailAttachPressFeedback, mailLiftTooltip
 do
     local function safeHook(frame, eventName, fn)
         if not (frame and fn) then return end
@@ -86,97 +90,6 @@ do
                 frame:SetScript(eventName, fn)
             end
         end
-    end
-
-    local localDriver, localTweens, localCount, localRunning = nil, {}, 0, false
-    local function stopLocalIfIdle()
-        if localCount <= 0 then
-            localCount = 0
-            if localRunning then
-                localRunning = false
-                if localDriver and localDriver.SetScript then
-                    localDriver:SetScript("OnUpdate", nil)
-                end
-            end
-        end
-    end
-
-    local function stepLocalTweens(dt)
-        local step = tonumber(dt) or 0.016
-        if step < 0 then step = 0 end
-        if step > 0.1 then step = 0.1 end
-        local doneKeys
-        for k, tw in pairs(localTweens) do
-            tw.elapsed = tw.elapsed + step
-            local p = (tw.dur > 0) and math.min(1, tw.elapsed / tw.dur) or 1
-            local inv = 1 - p
-            local e = 1 - inv * inv * inv
-            pcall(tw.setter, tw.from + (tw.to - tw.from) * e)
-            if p >= 1 then
-                doneKeys = doneKeys or {}
-                doneKeys[#doneKeys + 1] = k
-            end
-        end
-        if doneKeys then
-            for i = 1, #doneKeys do
-                local k = doneKeys[i]
-                local tw = localTweens[k]
-                localTweens[k] = nil
-                localCount = localCount - 1
-                if tw and type(tw.done) == "function" then pcall(tw.done) end
-            end
-        end
-        stopLocalIfIdle()
-    end
-
-    mailCancelAnim = function(key)
-        local T = ns.Theme
-        if key ~= nil and T and type(T.StopAnimation) == "function" then
-            pcall(T.StopAnimation, key)
-        end
-        if ns._mmHostAnim and type(ns._mmHostAnim.Cancel) == "function" then
-            ns._mmHostAnim.Cancel(key)
-        end
-        if key ~= nil and localTweens[key] then
-            localTweens[key] = nil
-            localCount = localCount - 1
-            stopLocalIfIdle()
-        end
-    end
-
-    mailAnimate = function(key, durationSec, fromVal, toVal, setter, onDone)
-        if type(setter) ~= "function" then return false end
-        local f0 = tonumber(fromVal) or 0
-        local target = tonumber(toVal) or 0
-        local T = ns.Theme
-        if T and type(T.Animate) == "function" then
-            local ok = pcall(T.Animate, key, durationSec, { f0, target }, setter, onDone)
-            if ok then return true end
-        end
-        if ns._mmHostAnim and type(ns._mmHostAnim.Animate) == "function" then
-            return ns._mmHostAnim.Animate(key, durationSec, fromVal, toVal, setter, onDone)
-        end
-        local dur = tonumber(durationSec) or 0.09
-        if dur <= 0 or math.abs(target - f0) < 0.001 or type(_G.CreateFrame) ~= "function" then
-            mailCancelAnim(key)
-            pcall(setter, target)
-            if type(onDone) == "function" then pcall(onDone) end
-            return true
-        end
-        if not localDriver then
-            localDriver = _G.CreateFrame("Frame")
-        end
-        if not localTweens[key] then
-            localCount = localCount + 1
-        end
-        localTweens[key] = { elapsed = 0, dur = dur, from = f0, to = target, setter = setter, done = onDone }
-        if not localRunning then
-            localRunning = true
-            if localDriver.SetScript then
-                localDriver:SetScript("OnUpdate", function(_, dt) stepLocalTweens(dt) end)
-            end
-        end
-        return true
     end
 
     mailLiftTooltip = function(tip)
@@ -238,23 +151,32 @@ do
             if opts.noShift then return nil end
             return opts.target or btn._mmPressTarget or btn.fs or btn._mmLabel or btn.nameFs
         end
-        local function setHov(a)
+        local function setHovInstant(a)
             if not hoverTex then return end
-            btn._mmHovAlpha = a
             if hoverTex.SetAlpha then hoverTex:SetAlpha(a) end
             if hoverTex.SetShown then hoverTex:SetShown(a > 0.005)
             elseif a > 0.005 and hoverTex.Show then hoverTex:Show()
             elseif a <= 0.005 and hoverTex.Hide then hoverTex:Hide() end
         end
-        if hoverTex then setHov(0) end
+        if hoverTex then setHovInstant(0) end
         if hoverTex and not opts.noHoverHook then
             safeHook(btn, "OnEnter", function(self)
                 if self._enabled == false or (self.IsEnabled and not self:IsEnabled()) then return end
-                mailAnimate(self, hoverDur, self._mmHovAlpha or 0, hoverAlpha, setHov)
+                local th = ns.Theme
+                if th and type(th.FadeAlpha) == "function" then
+                    th.FadeAlpha(hoverTex, hoverAlpha, hoverDur, false)
+                else
+                    setHovInstant(hoverAlpha)
+                end
             end)
             safeHook(btn, "OnLeave", function(self)
                 shiftY(getTarget(), false)
-                mailAnimate(self, hoverDur, self._mmHovAlpha or 0, 0, setHov)
+                local th = ns.Theme
+                if th and type(th.FadeAlpha) == "function" then
+                    th.FadeAlpha(hoverTex, 0, hoverDur, true)
+                else
+                    setHovInstant(0)
+                end
             end)
         end
         safeHook(btn, "OnMouseDown", function(self)
@@ -266,8 +188,11 @@ do
         end)
         safeHook(btn, "OnHide", function(self)
             shiftY(getTarget(), false)
-            mailCancelAnim(self)
-            if hoverTex then setHov(0) end
+            if hoverTex then
+                local th = ns.Theme
+                if th and type(th.StopFade) == "function" then th.StopFade(hoverTex) end
+                setHovInstant(0)
+            end
         end)
         return btn
     end

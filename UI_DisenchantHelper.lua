@@ -58,176 +58,39 @@ local state = {
 local SPOT_HEIGHT_EMPTY = 78
 local SPOT_HEIGHT_ACTIVE = 144
 
--- Crisp zero-idle-OnUpdate micro-interactions (90ms hover/selection fades + combat-safe 1px press shift)
+-- Crisp zero-idle-OnUpdate micro-interactions delegating to shared ns.Theme helpers
 do
 	local M = {}
-	local activeFades = {}
-	local fadeCount = 0
-	local fadeDriver = nil
-
-	local function ensureFadeDriver()
-		if fadeDriver then return fadeDriver end
-		if type(_G.CreateFrame) ~= "function" then return nil end
-		local ok, fr = pcall(_G.CreateFrame, "Frame")
-		if ok and fr then fadeDriver = fr end
-		return fadeDriver
-	end
-
-	local function stepFades(_, dt)
-		dt = tonumber(dt) or 0.016
-		if dt < 0 then dt = 0 elseif dt > 0.1 then dt = 0.1 end
-		local remaining = 0
-		for tex, anim in pairs(activeFades) do
-			anim.elapsed = anim.elapsed + dt
-			local t = (anim.dur > 0) and (anim.elapsed / anim.dur) or 1
-			if t >= 1 then
-				if tex.SetAlpha then tex:SetAlpha(anim.to) end
-				if anim.hideAtEnd and anim.to <= 0.001 and tex.Hide then tex:Hide() end
-				activeFades[tex] = nil
-			else
-				local inv = 1 - t
-				local ease = 1 - (inv * inv * inv)
-				local a = anim.from + (anim.to - anim.from) * ease
-				if tex.SetAlpha then tex:SetAlpha(a) end
-				remaining = remaining + 1
-			end
-		end
-		fadeCount = remaining
-		if remaining == 0 and fadeDriver and fadeDriver.SetScript then
-			fadeDriver:SetScript("OnUpdate", nil)
-		end
-	end
-
 	function M.stopFade(tex)
-		if tex and activeFades[tex] then
-			activeFades[tex] = nil
-			fadeCount = math.max(0, fadeCount - 1)
-			if fadeCount == 0 and fadeDriver and fadeDriver.SetScript then
-				fadeDriver:SetScript("OnUpdate", nil)
-			end
+		local T = ns.Theme
+		if T and type(T.StopFade) == "function" then
+			return T.StopFade(tex)
 		end
 	end
-
 	function M.fadeAlpha(tex, toAlpha, duration, hideAtEnd)
-		if not tex then return end
-		if toAlpha > 0 and tex.Show then tex:Show() end
-		local drv = ensureFadeDriver()
-		if not drv or not drv.SetScript or not tex.SetAlpha then
-			M.stopFade(tex)
-			if tex.SetAlpha then tex:SetAlpha(toAlpha) end
-			if hideAtEnd and toAlpha <= 0.001 and tex.Hide then tex:Hide() end
-			return
+		local T = ns.Theme
+		if T and type(T.FadeAlpha) == "function" then
+			return T.FadeAlpha(tex, toAlpha, duration, hideAtEnd)
 		end
-		local cur = (tex.GetAlpha and tex:GetAlpha()) or (toAlpha > 0 and 0 or 1)
-		if math.abs(cur - toAlpha) < 0.004 then
-			M.stopFade(tex)
-			tex:SetAlpha(toAlpha)
-			if hideAtEnd and toAlpha <= 0.001 and tex.Hide then tex:Hide() end
-			return
+		if tex and tex.SetAlpha then
+			local a = tonumber(toAlpha) or 0
+			if a > 0 and tex.Show then tex:Show() end
+			tex:SetAlpha(a)
+			if hideAtEnd and a <= 0.001 and tex.Hide then tex:Hide() end
 		end
-		local wasNew = activeFades[tex] == nil
-		activeFades[tex] = {
-			from = cur,
-			to = toAlpha,
-			dur = duration or 0.095,
-			elapsed = 0,
-			hideAtEnd = hideAtEnd == true,
-		}
-		if wasNew then fadeCount = fadeCount + 1 end
-		if fadeCount == 1 then drv:SetScript("OnUpdate", stepFades) end
 	end
-
 	function M.attachButton(btn, opts)
-		if not btn or btn._mmDEMicroAttached or not btn.HookScript then return end
-		btn._mmDEMicroAttached = true
-		opts = opts or {}
-		local targets = opts.targets
-		local hoverTex = opts.hoverTex
-		if not hoverTex and opts.addHover and btn.CreateTexture then
-			local ht = btn:CreateTexture(nil, "HIGHLIGHT")
-			ht:SetAllPoints(btn)
-			ht:SetColorTexture(1, 1, 1, 1)
-			if ht.SetAlpha then ht:SetAlpha(0) end
-			ht:Hide()
-			hoverTex = ht
-		end
-		local hoverMax = opts.hoverAlpha or 0.08
-		local function getShiftTargets()
-			if targets then return targets end
-			local list = {}
-			if btn.label then list[#list + 1] = btn.label end
-			if btn.iconTex then list[#list + 1] = btn.iconTex end
-			if btn.fs then list[#list + 1] = btn.fs end
-			if #list == 0 and btn.GetFontString then
-				local fs = btn:GetFontString()
-				if fs then list[#list + 1] = fs end
+		local T = ns.Theme
+		if T and type(T.AttachTactileMicroUX) == "function" then
+			local merged = {}
+			if type(opts) == "table" then
+				for k, v in pairs(opts) do merged[k] = v end
 			end
-			return list
+			if merged.hoverLayer == nil then merged.hoverLayer = "HIGHLIGHT" end
+			return T.AttachTactileMicroUX(btn, merged)
 		end
-		local function shiftTargets(dy)
-			local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
-			if inCombat and dy ~= 0 then return end
-			for _, region in ipairs(getShiftTargets()) do
-				local blocked = false
-				if inCombat and region and region.IsProtected then
-					local ok, prot = pcall(region.IsProtected, region)
-					if ok and prot then blocked = true end
-				end
-				if (not blocked) and region and region.GetNumPoints and region.GetPoint and region.ClearAllPoints and region.SetPoint then
-					if not region._mmDEBasePts then
-						local pts = {}
-						local n = region:GetNumPoints() or 0
-						for idx = 1, n do
-							local p, rel, rp, x, y = region:GetPoint(idx)
-							if p then pts[#pts + 1] = { p, rel, rp, x or 0, y or 0 } end
-						end
-						if #pts > 0 then region._mmDEBasePts = pts end
-					end
-					local base = region._mmDEBasePts
-					if base and #base > 0 then
-						region:ClearAllPoints()
-						for _, pt in ipairs(base) do
-							region:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
-						end
-					end
-				end
-			end
-		end
-		if not opts.skipPress then
-			btn:HookScript("OnMouseDown", function(self)
-				if self.IsEnabled and not self:IsEnabled() then return end
-				self._mmPressed = true
-				shiftTargets(-1)
-			end)
-			btn:HookScript("OnMouseUp", function(self)
-				if self._mmPressed then
-					self._mmPressed = false
-					shiftTargets(0)
-				end
-			end)
-			btn:HookScript("OnHide", function(self)
-				if self._mmPressed then
-					self._mmPressed = false
-					shiftTargets(0)
-				end
-				if hoverTex then
-					M.stopFade(hoverTex)
-					if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-					if hoverTex.Hide then hoverTex:Hide() end
-				end
-			end)
-		end
-		if hoverTex then
-			btn:HookScript("OnEnter", function(self)
-				if self.IsEnabled and not self:IsEnabled() then return end
-				M.fadeAlpha(hoverTex, hoverMax, 0.09, false)
-			end)
-			btn:HookScript("OnLeave", function()
-				M.fadeAlpha(hoverTex, 0, 0.095, true)
-			end)
-		end
+		return btn
 	end
-
 	state._micro = M
 end
 local hookedGlobals = {}
@@ -391,10 +254,9 @@ local function scrollListBy(delta)
 	return false
 end
 
-local function scrollListToRatio(ratio)
+local function scrollListToOffset(newOff)
 	local maxOff = math.max(0, #state.items - 7)
-	local r = math.max(0, math.min(1, tonumber(ratio) or 0))
-	local nextOff = math.floor(r * maxOff + 0.5)
+	local nextOff = math.max(0, math.min(maxOff, math.floor(tonumber(newOff) or 0)))
 	if nextOff ~= state.scrollOffset then
 		state.scrollOffset = nextOff
 		if updateUI then updateUI() end
@@ -926,18 +788,6 @@ local function ensureBuilt()
 	scrollTrack.bg = scrollTrack:CreateTexture(nil, "BACKGROUND")
 	scrollTrack.bg:SetAllPoints(scrollTrack)
 	scrollTrack.bg:SetColorTexture(1, 1, 1, 0.08)
-	if scrollTrack.EnableMouse then scrollTrack:EnableMouse(true) end
-	scrollTrack:SetScript("OnMouseDown", function(self)
-		if #state.items <= 7 then return end
-		local top = self.GetTop and self:GetTop()
-		local h = self.GetHeight and self:GetHeight()
-		local _, cy = _G.GetCursorPosition and _G.GetCursorPosition()
-		local sc = (self.GetEffectiveScale and self:GetEffectiveScale()) or 1
-		if type(top) == "number" and type(h) == "number" and h > 0 and type(cy) == "number" then
-			local ratio = (top - (cy / sc)) / h
-			scrollListToRatio(ratio)
-		end
-	end)
 	scrollTrack:Hide()
 	f.scrollTrack = scrollTrack
 
@@ -949,32 +799,19 @@ local function ensureBuilt()
 	scrollThumb.tex:SetAllPoints(scrollThumb)
 	scrollThumb.tex:SetColorTexture(0.75, 0.65, 0.95, 0.55)
 	if scrollThumb.EnableMouse then scrollThumb:EnableMouse(true) end
-	scrollThumb:SetScript("OnMouseDown", function(self)
-		if #state.items <= 7 then return end
-		self._dragging = true
-		self:SetScript("OnUpdate", function(s)
-			if not s._dragging or (_G.IsMouseButtonDown and not _G.IsMouseButtonDown("LeftButton")) then
-				s._dragging = false
-				s:SetScript("OnUpdate", nil)
-				return
-			end
-			local top = scrollTrack.GetTop and scrollTrack:GetTop()
-			local h = scrollTrack.GetHeight and scrollTrack:GetHeight()
-			local _, cy = _G.GetCursorPosition and _G.GetCursorPosition()
-			local sc = (scrollTrack.GetEffectiveScale and scrollTrack:GetEffectiveScale()) or 1
-			if type(top) == "number" and type(h) == "number" and h > 0 and type(cy) == "number" then
-				scrollListToRatio((top - (cy / sc)) / h)
-			end
-		end)
-	end)
-	scrollThumb:SetScript("OnMouseUp", function(self)
-		self._dragging = false
-		self:SetScript("OnUpdate", nil)
-	end)
-	scrollThumb:SetScript("OnHide", function(self)
-		self._dragging = false
-		self:SetScript("OnUpdate", nil)
-	end)
+	if T and type(T.BindScrollbarDrag) == "function" then
+		f._scrollBind = T.BindScrollbarDrag(scrollTrack, scrollThumb, {
+			onStep = scrollListBy,
+			onSetOffset = scrollListToOffset,
+			getState = function()
+				local maxOff = math.max(0, #state.items - 7)
+				local trackH = (scrollTrack.GetHeight and scrollTrack:GetHeight()) or 0
+				if trackH <= 0 then trackH = 206 end
+				local thumbH = (scrollThumb.GetHeight and scrollThumb:GetHeight()) or 40
+				return maxOff, trackH, thumbH
+			end,
+		})
+	end
 	f.scrollThumb = scrollThumb
 
 	local emptyFs = listCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -1256,9 +1093,8 @@ local function ensureBuilt()
 		DisenchantHelper.ScanBags()
 	end)
 	f:HookScript("OnHide", function()
-		if f.scrollThumb then
-			f.scrollThumb._dragging = false
-			f.scrollThumb:SetScript("OnUpdate", nil)
+		if f._scrollBind and f._scrollBind.StopDrag then
+			f._scrollBind.StopDrag()
 		end
 	end)
 

@@ -255,14 +255,6 @@ local function snapshotsAvailable()
 	return (ns.app and ns.app.snapshotExtension ~= nil) and true or false
 end
 
-local function colorHex(col, fallback)
-	if type(col) ~= "table" then return fallback or "ffffff" end
-	local r = math.max(0, math.min(255, math.floor((col[1] or 1) * 255 + 0.5)))
-	local g = math.max(0, math.min(255, math.floor((col[2] or 1) * 255 + 0.5)))
-	local b = math.max(0, math.min(255, math.floor((col[3] or 1) * 255 + 0.5)))
-	return string.format("%02x%02x%02x", r, g, b)
-end
-
 local function getThemePalette()
 	local T = ns.Theme
 	if type(T) == "table" then
@@ -388,140 +380,51 @@ function H.normalizeDemandBadge(dm, rawText)
 	return rawText
 end
 
--- Shared zero-idle-OnUpdate micro-interaction driver (80-110ms hover/selection fades + 1px tactile press)
+-- Delegate micro-interaction fades & 1px combat-safe tactile press to shared ns.Theme helpers (#578/#601)
 do
-	local fadeDriver, activeFades, activeFadeCount = nil, {}, 0
-	local function stopFade(tex)
-		if tex and activeFades[tex] then
-			activeFades[tex] = nil
-			activeFadeCount = activeFadeCount - 1
-			if activeFadeCount <= 0 then
-				activeFadeCount = 0
-				if fadeDriver and fadeDriver.SetScript then fadeDriver:SetScript("OnUpdate", nil) end
-			end
-		end
+	local hoverTintButtons = setmetatable({}, { __mode = "k" })
+	function H.stopFade(tex)
+		local T = ns.Theme
+		if T and T.StopFade then return T.StopFade(tex) end
 	end
-	local function stepFades(_, dt)
-		dt = tonumber(dt) or 0.016
-		for tex, st in pairs(activeFades) do
-			st.elapsed = st.elapsed + dt
-			local p = (st.dur > 0) and math.min(1, st.elapsed / st.dur) or 1
-			local eased = 1 - (1 - p) * (1 - p) * (1 - p)
-			local a = st.from + (st.to - st.from) * eased
-			if tex.SetAlpha then tex:SetAlpha(a) end
-			if p >= 1 then
-				if st.hideAtZero and st.to <= 0.001 and tex.Hide then tex:Hide() end
-				stopFade(tex)
-			end
-		end
-	end
-	function H.stopFade(tex) stopFade(tex) end
 	function H.fadeTextureAlpha(tex, toAlpha, duration, hideAtZero)
-		if not (tex and tex.SetAlpha) then return end
-		local target = math.max(0, math.min(1, tonumber(toAlpha) or 0))
-		local dur = tonumber(duration) or 0.095
-		if target > 0 and tex.Show then tex:Show() end
-		local cur = (tex.GetAlpha and tonumber(tex:GetAlpha())) or (target > 0 and 0 or 1)
-		if math.abs(cur - target) < 0.01 or dur <= 0 then
-			stopFade(tex)
+		local T = ns.Theme
+		if T and T.FadeAlpha then return T.FadeAlpha(tex, toAlpha, duration, hideAtZero) end
+		if tex and tex.SetAlpha then
+			local target = math.max(0, math.min(1, tonumber(toAlpha) or 0))
+			if target > 0 and tex.Show then tex:Show() end
 			tex:SetAlpha(target)
 			if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
-			return
 		end
-		local immediate = cur + (target - cur) * 0.30
-		tex:SetAlpha(immediate)
-		if not fadeDriver and type(CreateFrame) == "function" then
-			fadeDriver = CreateFrame("Frame", nil, UIParent)
+	end
+	function H.syncHoverTints()
+		local T = ns.Theme
+		local isLight = (T and T.GetMode and T.GetMode() == "light") == true
+		local rgb = isLight and 0 or 1
+		for btn in pairs(hoverTintButtons) do
+			local ht = btn and btn._mmHoverTint
+			if ht and ht.SetColorTexture then
+				ht:SetColorTexture(rgb, rgb, rgb, 1)
+			end
 		end
-		if not (fadeDriver and fadeDriver.SetScript) then
-			tex:SetAlpha(target)
-			if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
-			return
-		end
-		if not activeFades[tex] then activeFadeCount = activeFadeCount + 1 end
-		activeFades[tex] = { from = immediate, to = target, elapsed = 0, dur = dur, hideAtZero = hideAtZero == true }
-		fadeDriver:SetScript("OnUpdate", stepFades)
 	end
 	function H.attachTactileMicroUX(btn, opts)
-		if not (btn and btn.HookScript) or btn._mmMicroUX then return end
-		btn._mmMicroUX = true
-		if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
-		opts = opts or {}
-		local hoverTex = opts.hoverTex
-		if not hoverTex and opts.addHover and btn.CreateTexture then
-			hoverTex = btn:CreateTexture(nil, "ARTWORK", nil, 1)
-			if hoverTex.SetAllPoints then hoverTex:SetAllPoints(btn) end
-			if hoverTex.SetColorTexture then hoverTex:SetColorTexture(1, 1, 1, 1) end
-			if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-			if hoverTex.Hide then hoverTex:Hide() end
-			btn._mmHoverTint = hoverTex
-		end
-		local hoverMax = tonumber(opts.hoverAlpha) or 0.08
-		local function shiftTargets(dy)
-			local inCombat = combatLocked()
-			if inCombat and dy ~= 0 then return end
-			local targets = {}
-			local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
-			if fs and fs.GetPoint and fs.SetPoint then targets[#targets + 1] = fs end
-			if btn._mmIcon and btn._mmIcon.GetPoint and btn._mmIcon.SetPoint then targets[#targets + 1] = btn._mmIcon end
-			for _, reg in ipairs(targets) do
-				local blocked = false
-				if inCombat and reg and reg.IsProtected then
-					local ok, prot = pcall(reg.IsProtected, reg)
-					if ok and prot then blocked = true end
-				end
-				if (not blocked) and reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
-					if not reg._mmBasePts then
-						local pts = {}
-						local n = reg:GetNumPoints() or 0
-						for i = 1, n do
-							local p, rel, rp, ox, oy = reg:GetPoint(i)
-							if p then pts[#pts + 1] = { p, rel, rp, ox or 0, oy or 0 } end
-						end
-						if #pts > 0 then reg._mmBasePts = pts end
-					end
-					if reg._mmBasePts then
-						reg:ClearAllPoints()
-						for _, pt in ipairs(reg._mmBasePts) do
-							reg:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
-						end
-					end
-				end
+		local T = ns.Theme
+		if T and T.AttachTactileMicroUX then
+			local useAutoTint = type(opts) == "table" and opts.addHover and not opts.hoverTex and not opts.hoverColor
+			if useAutoTint and T.GetMode and T.GetMode() == "light" then
+				local copy = {}
+				for k, v in pairs(opts) do copy[k] = v end
+				copy.hoverColor = { 0, 0, 0, 1 }
+				opts = copy
 			end
+			local res = T.AttachTactileMicroUX(btn, opts)
+			if useAutoTint and btn and btn._mmHoverTint then
+				hoverTintButtons[btn] = true
+			end
+			return res
 		end
-		if not opts.skipPress then
-			btn:HookScript("OnMouseDown", function(self)
-				if self.IsEnabled and not self:IsEnabled() then return end
-				self._mmPressed = true
-				shiftTargets(-1)
-			end)
-			btn:HookScript("OnMouseUp", function(self)
-				if self._mmPressed then
-					self._mmPressed = false
-					shiftTargets(0)
-				end
-			end)
-			btn:HookScript("OnHide", function(self)
-				if self._mmPressed then
-					self._mmPressed = false
-					shiftTargets(0)
-				end
-				if hoverTex then
-					stopFade(hoverTex)
-					if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-					if hoverTex.Hide then hoverTex:Hide() end
-				end
-			end)
-		end
-		if hoverTex then
-			btn:HookScript("OnEnter", function(self)
-				if self.IsEnabled and not self:IsEnabled() then return end
-				H.fadeTextureAlpha(hoverTex, hoverMax, 0.09, false)
-			end)
-			btn:HookScript("OnLeave", function()
-				H.fadeTextureAlpha(hoverTex, 0, 0.095, true)
-			end)
-		end
+		return btn
 	end
 end
 
@@ -2054,6 +1957,7 @@ function H.ensureHeatPopover()
 	if parent and parent.GetFrameLevel and pop.SetFrameLevel then
 		pop:SetFrameLevel((parent:GetFrameLevel() or 2) + 80)
 	end
+	if pop.SetClampedToScreen then pop:SetClampedToScreen(true) end
 	pop:EnableMouse(true)
 	pop:Hide()
 	pop.drawer = Chart.CreateHeatmapTimingDrawer(pop, HEAT_POPOVER_W, HEAT_POPOVER_H, {
@@ -2066,7 +1970,44 @@ function H.ensureHeatPopover()
 		pop.drawer:SetPoint("TOPLEFT", pop, "TOPLEFT", 0, 0)
 		pop.drawer:Show()
 	end
+	pop:SetScript("OnEvent", function(self, event)
+		if event == "PLAYER_REGEN_ENABLED" then
+			if not combatLocked() and self.EnableKeyboard then
+				self:EnableKeyboard(true)
+				if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+			end
+		elseif event == "GLOBAL_MOUSE_DOWN" then
+			if not isMouseOverFrame(self) and not (self.ownerCell and isMouseOverFrame(self.ownerCell)) then
+				H.closeHeatPopover()
+			end
+		end
+	end)
+	pop:SetScript("OnKeyDown", function(self, key)
+		if not readable(key) or type(key) ~= "string" then
+			if not combatLocked() and self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+			return
+		end
+		if not combatLocked() and self.SetPropagateKeyboardInput then
+			self:SetPropagateKeyboardInput(key ~= "ESCAPE")
+		end
+		if key == "ESCAPE" then H.closeHeatPopover() end
+	end)
+	pop:SetScript("OnShow", function(self)
+		if self.RegisterEvent then
+			self:RegisterEvent("GLOBAL_MOUSE_DOWN")
+			self:RegisterEvent("PLAYER_REGEN_ENABLED")
+		end
+		if not combatLocked() and self.EnableKeyboard then
+			self:EnableKeyboard(true)
+			if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+		end
+	end)
 	pop:SetScript("OnHide", function(self)
+		if self.UnregisterEvent then
+			self:UnregisterEvent("GLOBAL_MOUSE_DOWN")
+			self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+		end
+		if self.EnableKeyboard and not combatLocked() then self:EnableKeyboard(false) end
 		self.ownerCell = nil
 		self.itemID = nil
 		if self.drawer and self.drawer.SimulateHover then self.drawer:SimulateHover(nil, nil) end
@@ -2121,7 +2062,7 @@ function H.styleHeaders()
 	local tStyle = (T and T.IsCustomSkin and T.IsCustomSkin() and T.GetTableStyle and T.GetTableStyle()) or "standard"
 	local styled = (tStyle == "t5_ruled" or tStyle == "t5_well" or tStyle == "t3_strips")
 	local chevPath = (T and T.ASSETS and T.ASSETS.icon_chevron_down) or (APPLE_ROOT .. "icon_chevron_down")
-	local activeHex = colorHex(pal and (pal.textBlue or pal.accentBlue), "0091ff")
+	local activeHex = (T and T.ColorHex and T.ColorHex(pal and (pal.textBlue or pal.accentBlue), "0091ff")) or "0091ff"
 	local mutedCol = styled and (pal and (pal.gold or pal.text)) or (pal and pal.textMuted) or C.FALLBACK.muted
 	local activeCol = (pal and (pal.textBlue or pal.accentBlue)) or C.FALLBACK.blue
 	if type(t.headerBar) == "table" and type(t.headerBar.GetRegions) == "function" then
@@ -2490,18 +2431,36 @@ function H.paintRowShiftUI(r, pal)
 			local rowW = (rawRowW >= math.max(200, tblRight * 0.5)) and rawRowW or tblRight
 			if rowW > 80 then
 				local cutoff = rowW - 80
+				local hidAny = false
 				for i = 1, n do
 					local col = activeCols[i]
 					local c = col and cellsByKey[col.key]
 					local cx = colX[i] or 0
 					local cw = (col and col.width) or 0
 					local overlap = (cx + cw > cutoff)
+					if overlap then hidAny = true end
 					if c and c.SetShown then c:SetShown(not overlap) end
+				end
+				local nameCell = cellsByKey.name
+				if not hidAny and nameCell and nameCell.fs and nameCell.fs.ClearAllPoints and nameCell.fs.SetPoint then
+					nameCell.fs:ClearAllPoints()
+					nameCell.fs:SetPoint("LEFT", nameCell, "LEFT", 22, 0)
+					nameCell.fs:SetPoint("RIGHT", stepper, "LEFT", -4, 0)
+					r._shiftClampedName = true
 				end
 			end
 		end
 	else
 		if r.shiftStepper then r.shiftStepper:Hide() end
+		if r._shiftClampedName then
+			r._shiftClampedName = false
+			local nameCell = cellsByKey and cellsByKey.name
+			if nameCell and nameCell.fs and nameCell.fs.ClearAllPoints and nameCell.fs.SetPoint then
+				nameCell.fs:ClearAllPoints()
+				nameCell.fs:SetPoint("LEFT", nameCell, "LEFT", 22, 0)
+				nameCell.fs:SetPoint("RIGHT", nameCell, "RIGHT", -3, 0)
+			end
+		end
 		if r._shiftHidden then
 			r._shiftHidden = false
 			if activeCols and cellsByKey then
@@ -3183,6 +3142,13 @@ function H.updateShiftHeader()
 		elseif v.resetButton then
 			v.summary:SetPoint("RIGHT", v.resetButton, "LEFT", -8, 0)
 		end
+		local vw = (v.GetWidth and v:GetWidth()) or 0
+		if vw < 400 and S.host and S.host.parent and S.host.parent.GetWidth then
+			vw = S.host.parent:GetWidth() or vw
+		end
+		if vw >= 400 and v.summary.SetShown then
+			v.summary:SetShown((vw - 324 - (286 + (S.shiftActive and 110 or 0))) >= 64)
+		end
 	end
 end
 
@@ -3207,6 +3173,7 @@ function H.applyTheme()
 	H.clearInsetChrome()
 	H.styleHeaders()
 	H.themeColumnSettingsPopover()
+	H.syncHoverTints()
 	W.RepaintVisible()
 	if S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame then
 		S.tbl.scrollBox:ForEachFrame(H.paintRowSep)
@@ -3539,7 +3506,9 @@ function W.Layout(width, _, deferScrollRefresh)
 	if not (t and v) then return end
 	local minimum = 4
 	for _, col in ipairs(t.columns or {}) do
-		minimum = minimum + (col.minWidth or col.width) + 5
+		if not col._baseMinW then col._baseMinW = col.minWidth or col.width end
+		col.minWidth = col._baseMinW
+		minimum = minimum + col.minWidth + 5
 	end
 	if H.active() and S.host and S.host.setMinimumWidth then
 		local reqMin = minimum + (S.host.windowPadding or 0)
@@ -3549,11 +3518,70 @@ function W.Layout(width, _, deferScrollRefresh)
 		end
 		S.host.setMinimumWidth(reqMin)
 	end
-	local w = tonumber(width) or (v.GetWidth and v:GetWidth()) or 0
+	local w = tonumber(width) or 0
+	if w <= 0 then
+		w = (S.host and S.host.parent and S.host.parent.GetWidth and S.host.parent:GetWidth()) or 0
+		if w <= 0 and v.GetWidth then w = v:GetWidth() or 0 end
+	end
 	if w <= 0 then return end
+	if w >= 400 and v.summary and v.summary.SetShown then
+		local leftUsed = 324
+		local rightUsed = 286 + (S.shiftActive and 110 or 0)
+		v.summary:SetShown((w - leftUsed - rightUsed) >= 64)
+	end
 	if ns.Window and ns.Window.LayoutTable then
 		local hdrW = (t.headerBar and t.headerBar.GetWidth and t.headerBar:GetWidth()) or 0
-		ns.Window.LayoutTable(t, math.max(hdrW, w - 24), 1, deferScrollRefresh)
+		local tblW = math.max(hdrW, w - 24)
+		if tblW >= 400 and tblW < minimum and t.columns and #t.columns > 0 then
+			local cols = t.columns
+			local gapBudget = 4 + #cols * 5
+			local targetColsW = math.max(#cols * 18, math.floor(tblW - gapBudget))
+			local overflow = math.floor(minimum - gapBudget) - targetColsW
+			if overflow > 0 then
+				local nonMoneySlack = 0
+				for _, col in ipairs(cols) do
+					if not col.money then
+						local floorW = math.max(18, math.floor(col._baseMinW * 0.58))
+						nonMoneySlack = nonMoneySlack + math.max(0, col.minWidth - floorW)
+					end
+				end
+				if nonMoneySlack > 0 then
+					local take = math.min(overflow, nonMoneySlack)
+					for _, col in ipairs(cols) do
+						if not col.money and overflow > 0 then
+							local floorW = math.max(18, math.floor(col._baseMinW * 0.58))
+							local slack = math.max(0, col.minWidth - floorW)
+							if slack > 0 then
+								local trim = math.min(overflow, slack, math.ceil(take * (slack / nonMoneySlack)))
+								col.minWidth = col.minWidth - trim
+								overflow = overflow - trim
+							end
+						end
+					end
+				end
+				if overflow > 0 then
+					local curColsW = 0
+					for _, col in ipairs(cols) do curColsW = curColsW + col.minWidth end
+					local scale = targetColsW / math.max(1, curColsW)
+					local used = 0
+					for _, col in ipairs(cols) do
+						local mw = math.max(18, math.floor(col.minWidth * scale))
+						col.minWidth = mw
+						used = used + mw
+					end
+					local rem = used - targetColsW
+					for i = #cols, 1, -1 do
+						if rem <= 0 then break end
+						local trim = math.min(rem, math.max(0, cols[i].minWidth - 18))
+						if trim > 0 then
+							cols[i].minWidth = cols[i].minWidth - trim
+							rem = rem - trim
+						end
+					end
+				end
+			end
+		end
+		ns.Window.LayoutTable(t, tblW, 1, deferScrollRefresh)
 	end
 	if t.scrollBox and t.scrollBox.ForEachFrame then
 		local demandW

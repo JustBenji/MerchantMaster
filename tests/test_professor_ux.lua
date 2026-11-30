@@ -1073,6 +1073,30 @@ do
 
 	local okSlashNum = pcall(SlashCmdList.MERCHANTPROFESSOR, 123)
 	check(okSlashNum, "TRIAGE-SEAM-12: SlashCmdList.MERCHANTPROFESSOR guards non-string arguments")
+
+	-- 12g. Cycle 3 (#601 / #578 Theme consolidation & #640 SetShiftMode narrow guard)
+	app.setTab("prof_path")
+	local origPW = papp.ui.pathView and papp.ui.pathView.GetWidth and papp.ui.pathView:GetWidth() or 100
+	if papp.ui.pathView and papp.ui.pathView.SetWidth then
+		papp.ui.pathView:SetWidth(960)
+		papp.SetShiftMode(true)
+		check(papp.ui.pathShiftBadge ~= nil and not papp.ui.pathShiftBadge:IsShown(),
+			"#640: SetShiftMode(true) keeps pathShiftBadge hidden when pw < 1040")
+		papp.ui.pathView:SetWidth(1200)
+		papp.layoutProfessorBars()
+		check(papp.ui.pathShiftBadge ~= nil and papp.ui.pathShiftBadge:IsShown(),
+			"#640: layoutProfessorBars restores pathShiftBadge when widened >= 1040 while Shift active")
+		papp.SetShiftMode(false)
+		check(papp.ui.pathShiftBadge ~= nil and not papp.ui.pathShiftBadge:IsShown(),
+			"#640: SetShiftMode(false) hides pathShiftBadge cleanly")
+		papp.ui.pathView:SetWidth(origPW)
+		papp.layoutProfessorBars()
+	end
+	local sbTestHolder = CreateFrame("Frame", nil, app.panel)
+	sbTestHolder:SetSize(200, 120)
+	local sbTest = papp._micro.createLightScrollbar(sbTestHolder, function() end, function() end, 28)
+	check(sbTest ~= nil and sbTest:Update(0, 10, 5, false) == false and sbTest:Update(0, 5, 20, false) == true,
+		"#601: papp._micro.createLightScrollbar delegates cleanly to Theme.CreateLightScrollbar")
 end
 
 print(string.format("PASS: Professor UX suite (%d assertions, 0 failures)", n))

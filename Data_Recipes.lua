@@ -4769,12 +4769,20 @@ local function R(t)
 end
 
 function ns.GetRecipeCastTimeMs(spellID, rec)
-	local spID = tonumber(spellID) or (type(rec) == 'table' and (tonumber(rec.spellID) or tonumber(rec.s))) or nil
 	local function safeCastMs(v)
 		if _G.issecretvalue and _G.issecretvalue(v) then return nil end
-		if type(v) == 'number' and v >= 0 and v == v then return v end
+		if type(v) == 'number' and v >= 0 and v == v and v < math.huge then return v end
 		return nil
 	end
+	local rawSp = (not (_G.issecretvalue and _G.issecretvalue(spellID))) and tonumber(spellID) or nil
+	if not rawSp and type(rec) == 'table' and not (_G.issecrettable and _G.issecrettable(rec)) then
+		local rSp = rec.spellID
+		if _G.issecretvalue and _G.issecretvalue(rSp) then rSp = nil end
+		local rS = rec.s
+		if _G.issecretvalue and _G.issecretvalue(rS) then rS = nil end
+		rawSp = tonumber(rSp) or tonumber(rS)
+	end
+	local spID = (rawSp and rawSp == rawSp and rawSp < math.huge and rawSp > 0) and rawSp or nil
 	if spID and spID > 0 then
 		if _G.C_Spell and type(_G.C_Spell.GetSpellInfo) == 'function' then
 			local ok, info = pcall(_G.C_Spell.GetSpellInfo, spID)
@@ -4793,7 +4801,7 @@ function ns.GetRecipeCastTimeMs(spellID, rec)
 		local staticMs = safeCastMs(ns.RECIPE_CAST_TIME_MS and ns.RECIPE_CAST_TIME_MS[spID])
 		if staticMs ~= nil then return staticMs end
 	end
-	if type(rec) == 'table' then
+	if type(rec) == 'table' and not (_G.issecrettable and _G.issecrettable(rec)) then
 		local recMs = safeCastMs(rec.castTimeMs)
 		if recMs ~= nil then return recMs end
 		recMs = safeCastMs(rec.ct)

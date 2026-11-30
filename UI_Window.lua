@@ -687,10 +687,11 @@ function Window.PlaceBeside(frame, anchorFrame, fallbackPoint, fallbackX, fallba
     if frame.ClearAllPoints then frame:ClearAllPoints() end
     if isFrameShownSafe(anchorFrame) then
         local gapPx = number(gap, 12)
-        local sw = screen()
+        local sw, sh = screen()
         local scale = frame.GetScale and number(frame:GetScale(), 1) or 1
         if scale <= 0 then scale = 1 end
         local modalW = (frame.GetWidth and number(frame:GetWidth(), 400) or 400) * scale
+        local modalH = (frame.GetHeight and number(frame:GetHeight(), 300) or 300) * scale
         local uiEffScale = number(UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale(), 1)
         if uiEffScale <= 0 then uiEffScale = 1 end
         local anchorEff = anchorFrame.GetEffectiveScale and number(anchorFrame:GetEffectiveScale(), uiEffScale) or uiEffScale
@@ -698,12 +699,32 @@ function Window.PlaceBeside(frame, anchorFrame, fallbackPoint, fallbackX, fallba
         if anchorScale <= 0 then anchorScale = 1 end
         local rawRight = anchorFrame.GetRight and number(anchorFrame:GetRight(), nil) or nil
         local rawLeft = anchorFrame.GetLeft and number(anchorFrame:GetLeft(), nil) or nil
+        local rawTop = anchorFrame.GetTop and number(anchorFrame:GetTop(), nil) or nil
         local anchorRight = rawRight and (rawRight * anchorScale) or nil
         local anchorLeft = rawLeft and (rawLeft * anchorScale) or nil
-        if anchorRight and (anchorRight + modalW + gapPx) > sw and (anchorLeft == nil or (anchorLeft - modalW - gapPx) >= 0) then
+        local anchorTop = rawTop and (rawTop * anchorScale) or nil
+        local fitsRight = (anchorRight == nil) or ((anchorRight + modalW + gapPx) <= sw)
+        local fitsLeft = (anchorLeft == nil) or ((anchorLeft - modalW - gapPx) >= 0)
+        if fitsRight then
+            frame:SetPoint('TOPLEFT', anchorFrame, 'TOPRIGHT', gapPx / scale, 0)
+        elseif fitsLeft then
             frame:SetPoint('TOPRIGHT', anchorFrame, 'TOPLEFT', -gapPx / scale, 0)
         else
-            frame:SetPoint('TOPLEFT', anchorFrame, 'TOPRIGHT', gapPx / scale, 0)
+            local pad = 8
+            local spaceRight = sw - (anchorRight or sw)
+            local spaceLeft = anchorLeft or 0
+            local desiredX
+            if spaceRight >= spaceLeft then
+                desiredX = (anchorRight or (sw - modalW)) + gapPx
+            else
+                desiredX = (anchorLeft or 0) - modalW - gapPx
+            end
+            local maxX = math.max(pad, sw - modalW - pad)
+            local targetX = clamp(desiredX, pad, maxX, pad)
+            local minTop = math.min(sh - pad, modalH + pad)
+            local desiredTop = anchorTop or (sh - pad)
+            local targetTop = clamp(desiredTop, minTop, sh - pad, sh - pad)
+            frame:SetPoint('TOPLEFT', UIParent, 'BOTTOMLEFT', targetX / scale, targetTop / scale)
         end
         return true
     end

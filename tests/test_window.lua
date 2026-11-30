@@ -374,4 +374,34 @@ do
     ns.Theme = origTheme
     _G.CreateFrame = origCF
 end
+
+-- Cycle 3 UIUX-45: Window.PlaceBeside clamps cleanly on-screen when neither side of anchorFrame fits
+do
+    UIParent.width = 1366; UIParent.height = 768; UIParent.scale = 1
+    local modal = F.widget(UIParent); modal:SetSize(706, 520); modal.scale = 1
+    local lastPts = nil
+    modal.ClearAllPoints = function() lastPts = nil end
+    modal.SetPoint = function(self, pt, rel, relPt, x, y) lastPts = { pt, rel, relPt, x, y } end
+
+    -- Right has more room (spaceRight=366 > spaceLeft=100), neither side fits 706px outside anchor
+    local wideAnchor = F.widget(UIParent); wideAnchor:Show()
+    wideAnchor.GetLeft = function() return 100 end
+    wideAnchor.GetRight = function() return 1000 end
+    wideAnchor.GetTop = function() return 700 end
+    check(ns.Window.PlaceBeside(modal, wideAnchor, 'CENTER', 0, 0, 12) == true
+        and lastPts[1] == 'TOPLEFT' and lastPts[2] == UIParent and lastPts[3] == 'BOTTOMLEFT'
+        and lastPts[4] >= 8 and (lastPts[4] + 706) <= (1366 - 8)
+        and lastPts[5] <= (768 - 8) and (lastPts[5] - 520) >= 8,
+        'UIUX-45: PlaceBeside clamps right-preferring modal inside [8..sw-w-8] when neither side fits')
+
+    -- Left has more room (spaceLeft=400 > spaceRight=66), clamps to x=8 and lifts low anchor top >= modalH+8
+    wideAnchor.GetLeft = function() return 400 end
+    wideAnchor.GetRight = function() return 1300 end
+    wideAnchor.GetTop = function() return 300 end
+    check(ns.Window.PlaceBeside(modal, wideAnchor, 'CENTER', 0, 0, 12) == true
+        and lastPts[1] == 'TOPLEFT' and lastPts[2] == UIParent and lastPts[3] == 'BOTTOMLEFT'
+        and lastPts[4] == 8 and lastPts[5] == (520 + 8),
+        'UIUX-45: PlaceBeside clamps left-preferring modal to x=8 and bottom-safe top when anchor is low')
+    UIParent.width = 1920; UIParent.height = 1080
+end
 print('WP5 window: '..F.count..' assertions, 0 failures')

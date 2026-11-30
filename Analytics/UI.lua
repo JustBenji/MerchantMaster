@@ -1395,7 +1395,12 @@ end
 local function editModal(title, value)
     local pal = getPalette()
     local box = UI.modal
-    if not box then box = CreateFrame("Frame", nil, UI.content, "BackdropTemplate"); UI.modal = box end
+    if not box then
+        box = CreateFrame("Frame", nil, UI.content, "BackdropTemplate")
+        UI.modal = box
+        if box.EnableMouse then box:EnableMouse(true) end
+        if box.SetClampedToScreen then box:SetClampedToScreen(true) end
+    end
     box._actionUsed = 0
     for _, b in ipairs(box._actionPool or {}) do b:Hide() end
     box:SetFrameStrata("DIALOG"); box:SetSize(600, 236); box:ClearAllPoints(); box:SetPoint("CENTER")
@@ -1408,6 +1413,12 @@ local function editModal(title, value)
         edit = CreateFrame("EditBox", nil, box, "InputBoxTemplate")
         box.edit = edit
         if H() and H().Theme and H().Theme.StyleEditBox then H().Theme.StyleEditBox(edit) end
+        if edit.SetScript then
+            edit:SetScript("OnEscapePressed", function(self)
+                if self.ClearFocus then self:ClearFocus() end
+                box:Hide()
+            end)
+        end
     end
     edit:SetAutoFocus(false); if edit.SetMultiLine then edit:SetMultiLine(true) end
     edit:ClearAllPoints(); edit:SetSize(560, 126); edit:SetPoint("TOPLEFT", 18, -42)
@@ -2504,10 +2515,29 @@ function UI.ShowCharPicker(anchor)
         box:SetFrameStrata("FULLSCREEN_DIALOG")
         box:SetFrameLevel(25)
         if box.EnableMouse then box:EnableMouse(true) end
+        if box.SetClampedToScreen then box:SetClampedToScreen(true) end
         box._titleFs = text(box, "Characters (multi-select)", -10, 12)
         box._actionPool = {}
         catcher:SetScript("OnClick", function() box:Hide() end)
-        box:SetScript("OnHide", function() catcher:Hide() end)
+        local function inCombat()
+            return type(_G.InCombatLockdown) == "function" and _G.InCombatLockdown() == true
+        end
+        if box.SetScript then
+            box:SetScript("OnShow", function(self)
+                if self.EnableKeyboard and not inCombat() then self:EnableKeyboard(true) end
+            end)
+            box:SetScript("OnKeyDown", function(self, key)
+                local isEsc = readable(key) and key == "ESCAPE"
+                if self.SetPropagateKeyboardInput and not inCombat() then
+                    self:SetPropagateKeyboardInput(not isEsc)
+                end
+                if isEsc then self:Hide() end
+            end)
+        end
+        box:SetScript("OnHide", function(self)
+            catcher:Hide()
+            if self.EnableKeyboard and not inCombat() then self:EnableKeyboard(false) end
+        end)
         UI._charPickerMenu = box
     end
     if anchor and box:IsShown() and box._owner == owner then
@@ -3379,7 +3409,8 @@ local function say(message)
 end
 
 function UI.Slash(message)
-    local command = (message or ""):lower():match("^%s*(%S+)") or ""
+    local rawMsg = (readable(message) and type(message) == "string") and message or ""
+    local command = rawMsg:lower():match("^%s*(%S+)") or ""
     if command == "probe" then
         local d = ledger(); d.probe = d.probe or { log = {} }; d.probe.enabled = not d.probe.enabled
         say("Probe " .. (d.probe.enabled and "on" or "off") .. "; " .. #(d.probe.log or {}) .. " entries")
@@ -3465,6 +3496,8 @@ do
             box = CreateFrame("Frame", nil, UI.content or _G.UIParent, "BackdropTemplate")
             UI.portfolioAuditModal = box
             box:SetFrameStrata("DIALOG")
+            if box.EnableMouse then box:EnableMouse(true) end
+            if box.SetClampedToScreen then box:SetClampedToScreen(true) end
             box:SetSize(680, 440)
             box:SetPoint("CENTER")
             box.title = text(box, "Portfolio Audit & Sync", -14, 14)
@@ -3800,6 +3833,8 @@ do
             box = CreateFrame("Frame", nil, UI.content or _G.UIParent, "BackdropTemplate")
             UI.pendingServiceModal = box
             box:SetFrameStrata("DIALOG")
+            if box.EnableMouse then box:EnableMouse(true) end
+            if box.SetClampedToScreen then box:SetClampedToScreen(true) end
             box:SetSize(720, 420)
             box:SetPoint("CENTER")
             box.title = text(box, "Pending Services", -14, 14)
@@ -4005,6 +4040,8 @@ do
             box = CreateFrame("Frame", nil, UI.content or _G.UIParent, "BackdropTemplate")
             UI.manualServiceModal = box
             box:SetFrameStrata("DIALOG")
+            if box.EnableMouse then box:EnableMouse(true) end
+            if box.SetClampedToScreen then box:SetClampedToScreen(true) end
             box:SetSize(700, 420)
             box:SetPoint("CENTER")
             box.title = text(box, "Link Rows as Service", -14, 14)
@@ -4124,7 +4161,7 @@ end
 -- Unified Deep Analysis Screen (host.DeepAnalysis)
 -- Lazy-built on first open; supports recipe, writ, crate, forged, and market item drill-downs.
 ---------------------------------------------------------------------------------------------------
-do
+;(function()
     local DeepAnalysis = {}
     host.DeepAnalysis = DeepAnalysis
     ns.DeepAnalysis = DeepAnalysis
@@ -4241,6 +4278,11 @@ do
     end
 
     local function daHex(pal, key, fallbackKey)
+        local T = daTheme()
+        if T and T.PalHex then
+            local fb = (fallbackKey and pal and pal[fallbackKey]) or nil
+            return T.PalHex(key, fb, pal)
+        end
         local v = pal and (pal[key] or (fallbackKey and pal[fallbackKey]) or pal.hexText)
         return "|cff" .. tostring(v or "ffffff")
     end
@@ -9317,4 +9359,4 @@ do
             stackDepth = (a and a._deepAnalysisStack) and #a._deepAnalysisStack or 0,
         }
     end
-end
+end)()

@@ -110,6 +110,58 @@ function uiCache.safeSetMinWidth(setMinFn, minimum, pad)
     end
     setMinFn(reqMin)
 end
+function uiCache.squeezeNarrowColumns(cols, tblW, minimum)
+    if type(cols) ~= 'table' or #cols == 0 then return end
+    local w = tonumber(tblW) or 0
+    if w < 400 or w >= (tonumber(minimum) or 0) then return end
+    local gapBudget = 4 + #cols * 5
+    local targetColsW = math.max(#cols * 18, math.floor(w - gapBudget))
+    local overflow = math.floor((tonumber(minimum) or 0) - gapBudget) - targetColsW
+    if overflow <= 0 then return end
+    -- Pass 1: Trim non-money columns proportionally first so currency cells stay legible at 960..1024px.
+    local nonMoneySlack = 0
+    for _, col in ipairs(cols) do
+        if not col.money then
+            local floorW = math.max(18, math.floor(col._baseMinW * 0.58))
+            nonMoneySlack = nonMoneySlack + math.max(0, col.minWidth - floorW)
+        end
+    end
+    if nonMoneySlack > 0 then
+        local take = math.min(overflow, nonMoneySlack)
+        for _, col in ipairs(cols) do
+            if not col.money and overflow > 0 then
+                local floorW = math.max(18, math.floor(col._baseMinW * 0.58))
+                local slack = math.max(0, col.minWidth - floorW)
+                if slack > 0 then
+                    local trim = math.min(overflow, slack, math.ceil(take * (slack / nonMoneySlack)))
+                    col.minWidth = col.minWidth - trim
+                    overflow = overflow - trim
+                end
+            end
+        end
+    end
+    -- Pass 2: If viewport is still tighter than remaining budget, scale all columns proportionally down to 18px floor.
+    if overflow > 0 then
+        local curColsW = 0
+        for _, col in ipairs(cols) do curColsW = curColsW + col.minWidth end
+        local scale = targetColsW / math.max(1, curColsW)
+        local used = 0
+        for _, col in ipairs(cols) do
+            local mw = math.max(18, math.floor(col.minWidth * scale))
+            col.minWidth = mw
+            used = used + mw
+        end
+        local rem = used - targetColsW
+        for i = #cols, 1, -1 do
+            if rem <= 0 then break end
+            local trim = math.min(rem, math.max(0, cols[i].minWidth - 18))
+            if trim > 0 then
+                cols[i].minWidth = cols[i].minWidth - trim
+                rem = rem - trim
+            end
+        end
+    end
+end
 uiCache.filterLRU = uiCache.createFilterLRU(8)
 local changes, itemChanges = {}, {}
 local prepared={}
@@ -130,7 +182,7 @@ local MASTER_COLUMNS = {
     {key='cdSort',label='CD',width=34,minWidth=26,grow=10,align='CENTER',defaultAsc=true,hint='CD: craft cooldown status. R = Ready, <H>h or <M>m = cooldown duration, - = no cooldown.'},
     {key='ownedOutputQty',label='Own',width=34,minWidth=30,grow=10,align='RIGHT',hint='Own: output quantity currently owned. Recipe scroll quantity and learned status are separate.'},
     {key='listed',label='Listed',width=40,minWidth=36,grow=12,align='RIGHT',defaultAsc=true,hint='Listed: active Auction House listings for the output item.'},
-    {key='goodScore',label='Why It Sells',width=104,minWidth=80,grow=360,align='LEFT',defaultAsc=false,hint='Why It Sells: Best in Class, Writ Turn-In, Crate Mat, or regional buyer velocity.'},
+    {key='goodScore',label='Why It Sells',width=104,minWidth=76,grow=360,align='LEFT',defaultAsc=false,hint='Why It Sells: Best in Class, Writ Turn-In, Crate Mat, or regional buyer velocity.'},
     {key='buyCostCopper',label='Buy',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Buy Cost: one-time recipe acquisition. * marks an estimated Favor equivalent.'},
     {key='craftCost',label='Craft',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Craft Cost: per output unit, using existing reagent and subcraft valuation.'},
     {key='unitAH',label='AH',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='AH Price: per output unit in the selected economy. Listed quantity is in the Listed column.'},
@@ -139,7 +191,7 @@ local MASTER_COLUMNS = {
     {key='demandSort',label='Heat',width=48,minWidth=40,grow=80,align='LEFT',hint='Heat: existing market demand classification. Personal slowing is a separate signal.'},
     {key='profit',label='Profit',width=64,minWidth=94,grow=14,align='RIGHT',money=true,moneySigned=true,currencySection='table_recipes',defaultAsc=false,hint='Profit: per output unit, with the configured AH cut. Acquisition cost is not deducted per craft.'},
     {key='requiredSkill',label='Level',width=54,minWidth=50,grow=14,align='LEFT',hint='Level: profession abbreviation and required profession skill, not character level.'},
-    {key='skillupSort',label='Y/G/Gr',width=74,minWidth=60,grow=18,align='CENTER',hint='Skill-Up Levels: Yellow / Green / Gray profession skill thresholds from 1-300 Leveling.'},
+    {key='skillupSort',label='Y/G/Gr',width=74,minWidth=58,grow=18,align='CENTER',hint='Skill-Up Levels: Yellow / Green / Gray profession skill thresholds from 1-300 Leveling.'},
     {key='sourceLabel',label='Source',width=48,minWidth=42,grow=14,align='LEFT',hint='Source: recipe acquisition (Merchant, Vendor, Trainer, AH, Quest, Drop, Starter). Writ overlaps sources without duplicating recipes.'},
     {key='sourceCost',label='Src Cost',width=66,minWidth=94,grow=14,align='RIGHT',money=true,currencySection='table_recipes',hint='Src Cost: actual copper or currency fee. Favor is Merchant Favor. Sorted by copper equivalent; unknown last.'},
     {key='repSort',label='Rep',width=46,minWidth=36,grow=52,align='LEFT',defaultAsc=true,hint='Rep: required faction reputation standing, if any.'},
@@ -208,13 +260,6 @@ local function getActiveColumnDefs(db)
     end
     return active,cfg
 end
-local function colorHex(col,fallback)
-    if type(col)~='table' then return fallback or 'ffffff' end
-    local r=math.max(0,math.min(255,math.floor((col[1] or 1)*255+0.5)))
-    local g=math.max(0,math.min(255,math.floor((col[2] or 1)*255+0.5)))
-    local b=math.max(0,math.min(255,math.floor((col[3] or 1)*255+0.5)))
-    return string.format('%02x%02x%02x',r,g,b)
-end
 local cachedMode, cachedPal, cachedGreenHex
 local function getThemePalette()
     local T=ns.Theme
@@ -225,7 +270,7 @@ local function getThemePalette()
         if key~=cachedMode then
             cachedMode=key
             cachedPal=active or T.PALETTES[m] or T.PALETTES.dark
-            cachedGreenHex=colorHex(cachedPal and cachedPal.accentGreen,'30d158')
+            cachedGreenHex=(T.ColorHex and T.ColorHex(cachedPal and cachedPal.accentGreen,'30d158')) or '30d158'
         end
         return cachedPal
     end
@@ -352,144 +397,50 @@ do
         return rawText
     end
 
-    -- Shared zero-idle-OnUpdate micro-interaction driver (80-110ms ease-out alpha fades & 1px combat-safe tactile press).
-    local fadeDriver, activeFades, activeFadeCount = nil, {}, 0
-    local function stopFade(tex)
-        if tex and activeFades[tex] then
-            activeFades[tex] = nil
-            activeFadeCount = activeFadeCount - 1
-            if activeFadeCount <= 0 then
-                activeFadeCount = 0
-                if fadeDriver and fadeDriver.SetScript then fadeDriver:SetScript('OnUpdate', nil) end
+    -- Delegate micro-interaction fades & 1px combat-safe tactile press to shared ns.Theme helpers (#578/#601).
+    local hoverTintButtons = setmetatable({}, { __mode = 'k' })
+    function uiCache.stopFade(tex)
+        local T = ns.Theme
+        if T and T.StopFade then return T.StopFade(tex) end
+    end
+    function uiCache.fadeTextureAlpha(tex, toAlpha, duration, hideAtZero)
+        local T = ns.Theme
+        if T and T.FadeAlpha then return T.FadeAlpha(tex, toAlpha, duration, hideAtZero) end
+        if tex and tex.SetAlpha then
+            local target = math.max(0, math.min(1, tonumber(toAlpha) or 0))
+            if target > 0 and tex.Show then tex:Show() end
+            tex:SetAlpha(target)
+            if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
+        end
+    end
+    function uiCache.syncHoverTints()
+        local T = ns.Theme
+        local isLight = (T and T.GetMode and T.GetMode() == 'light') == true
+        local rgb = isLight and 0 or 1
+        for btn in pairs(hoverTintButtons) do
+            local ht = btn and btn._mmHoverTint
+            if ht and ht.SetColorTexture then
+                ht:SetColorTexture(rgb, rgb, rgb, 1)
             end
         end
     end
-    local function stepFades(_, dt)
-        dt = tonumber(dt) or 0.016
-        for tex, st in pairs(activeFades) do
-            st.elapsed = st.elapsed + dt
-            local p = (st.dur > 0) and math.min(1, st.elapsed / st.dur) or 1
-            local eased = 1 - (1 - p) * (1 - p) * (1 - p)
-            local a = st.from + (st.to - st.from) * eased
-            if tex.SetAlpha then tex:SetAlpha(a) end
-            if p >= 1 then
-                if st.hideAtZero and st.to <= 0.001 and tex.Hide then tex:Hide() end
-                stopFade(tex)
-            end
-        end
-    end
-    local function fadeTextureAlpha(tex, toAlpha, duration, hideAtZero)
-        if not (tex and tex.SetAlpha) then return end
-        local target = math.max(0, math.min(1, tonumber(toAlpha) or 0))
-        local dur = tonumber(duration) or 0.095
-        if target > 0 and tex.Show then tex:Show() end
-        local cur = (tex.GetAlpha and tonumber(tex:GetAlpha())) or (target > 0 and 0 or 1)
-        if math.abs(cur - target) < 0.01 or dur <= 0 then
-            stopFade(tex)
-            tex:SetAlpha(target)
-            if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
-            return
-        end
-        local immediate = cur + (target - cur) * 0.30
-        tex:SetAlpha(immediate)
-        if not fadeDriver and type(CreateFrame) == 'function' then
-            fadeDriver = CreateFrame('Frame', nil, UIParent)
-        end
-        if not (fadeDriver and fadeDriver.SetScript) then
-            tex:SetAlpha(target)
-            if hideAtZero and target <= 0.001 and tex.Hide then tex:Hide() end
-            return
-        end
-        if not activeFades[tex] then activeFadeCount = activeFadeCount + 1 end
-        activeFades[tex] = { from = immediate, to = target, elapsed = 0, dur = dur, hideAtZero = hideAtZero == true }
-        fadeDriver:SetScript('OnUpdate', stepFades)
-    end
-    uiCache.stopFade = stopFade
-    uiCache.fadeTextureAlpha = fadeTextureAlpha
-
     function uiCache.attachTactileMicroUX(btn, opts)
-        if not (btn and btn.HookScript) or btn._mmMicroUX then return end
-        btn._mmMicroUX = true
-        if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
-        opts = opts or {}
-        local hoverTex = opts.hoverTex
-        if not hoverTex and opts.addHover and btn.CreateTexture then
-            hoverTex = btn:CreateTexture(nil, 'ARTWORK', nil, 1)
-            if hoverTex.SetAllPoints then hoverTex:SetAllPoints(btn) end
-            if hoverTex.SetColorTexture then hoverTex:SetColorTexture(1, 1, 1, 1) end
-            if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-            if hoverTex.Hide then hoverTex:Hide() end
-            btn._mmHoverTint = hoverTex
-        end
-        local hoverMax = tonumber(opts.hoverAlpha) or 0.08
-        local function shiftTargets(dy)
-            local inCombat = combatLocked()
-            if inCombat and dy ~= 0 then return end
-            local targets = opts.targets
-            if not targets then
-                targets = {}
-                local fs = btn.fs or (btn.GetFontString and btn:GetFontString())
-                if fs and fs.GetPoint and fs.SetPoint then targets[#targets + 1] = fs end
-                if btn._mmIcon and btn._mmIcon.GetPoint and btn._mmIcon.SetPoint then targets[#targets + 1] = btn._mmIcon end
+        local T = ns.Theme
+        if T and T.AttachTactileMicroUX then
+            local useAutoTint = type(opts) == 'table' and opts.addHover and not opts.hoverTex and not opts.hoverColor
+            if useAutoTint and T.GetMode and T.GetMode() == 'light' then
+                local copy = {}
+                for k, v in pairs(opts) do copy[k] = v end
+                copy.hoverColor = { 0, 0, 0, 1 }
+                opts = copy
             end
-            for _, reg in ipairs(targets) do
-                local blocked = false
-                if inCombat and reg and reg.IsProtected then
-                    local ok, prot = pcall(reg.IsProtected, reg)
-                    if ok and prot then blocked = true end
-                end
-                if (not blocked) and reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
-                    if not reg._mmBasePts then
-                        local pts = {}
-                        local n = reg:GetNumPoints() or 0
-                        for i = 1, n do
-                            local p, rel, rp, ox, oy = reg:GetPoint(i)
-                            if p then pts[#pts + 1] = { p, rel, rp, ox or 0, oy or 0 } end
-                        end
-                        if #pts > 0 then reg._mmBasePts = pts end
-                    end
-                    if reg._mmBasePts then
-                        reg:ClearAllPoints()
-                        for _, pt in ipairs(reg._mmBasePts) do
-                            reg:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
-                        end
-                    end
-                end
+            local res = T.AttachTactileMicroUX(btn, opts)
+            if useAutoTint and btn and btn._mmHoverTint then
+                hoverTintButtons[btn] = true
             end
+            return res
         end
-        if not opts.skipPress then
-            btn:HookScript('OnMouseDown', function(self)
-                if self.IsEnabled and not self:IsEnabled() then return end
-                self._mmPressed = true
-                shiftTargets(-1)
-            end)
-            btn:HookScript('OnMouseUp', function(self)
-                if self._mmPressed then
-                    self._mmPressed = false
-                    shiftTargets(0)
-                end
-            end)
-            btn:HookScript('OnHide', function(self)
-                if self._mmPressed then
-                    self._mmPressed = false
-                    shiftTargets(0)
-                end
-                if hoverTex then
-                    stopFade(hoverTex)
-                    if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-                    if hoverTex.Hide then hoverTex:Hide() end
-                end
-            end)
-        end
-        if hoverTex then
-            btn:HookScript('OnEnter', function(self)
-                if self.IsEnabled and not self:IsEnabled() then return end
-                fadeTextureAlpha(hoverTex, hoverMax, 0.09, false)
-            end)
-            btn:HookScript('OnLeave', function()
-                fadeTextureAlpha(hoverTex, 0, 0.095, true)
-            end)
-        end
+        return btn
     end
 
     local function ensureHeatStripBorder(hs)
@@ -2873,7 +2824,7 @@ function provider.Create(parent,context)
         local st=host.getSort and host.getSort() or nil
         local tStyle=(T and T.IsCustomSkin and T.IsCustomSkin() and T.GetTableStyle and T.GetTableStyle()) or 'standard'
         local styled=(tStyle=='t5_ruled' or tStyle=='t5_well' or tStyle=='t3_strips')
-        local activeHex=colorHex(pal and (pal.textBlue or pal.accentBlue),'0091ff')
+        local activeHex=(T and T.ColorHex and T.ColorHex(pal and (pal.textBlue or pal.accentBlue),'0091ff')) or '0091ff'
         local mutedCol=styled and (pal and (pal.gold or pal.text)) or (pal and pal.textMuted) or {0.60,0.60,0.65}
         local activeCol=(pal and (pal.textBlue or pal.accentBlue)) or {0.00,0.569,1.0}
         if type(tbl.headerBar)=='table' and type(tbl.headerBar.GetRegions)=='function' then
@@ -3329,6 +3280,7 @@ function provider.Create(parent,context)
         styleHeaders()
         updateShiftHeader()
         themeColumnSettingsPopover()
+        uiCache.syncHoverTints()
         if tbl and tbl.scrollBox and tbl.scrollBox.ForEachFrame then
             tbl.scrollBox:ForEachFrame(function(r)
                 if r.data then
@@ -3928,7 +3880,7 @@ local function initQuickLook()
     end
 
     local function impactCoins(value, ink)
-        local targetHex = colorHex(quickLookInk(ink))
+        local targetHex = (ns.Theme and ns.Theme.ColorHex and ns.Theme.ColorHex(quickLookInk(ink))) or 'ffffff'
         local raw = coins(value, 'neutral')
         if type(raw) ~= 'string' then return '-' end
         local pal = hud and hud.palette
@@ -4607,8 +4559,8 @@ local function initQuickLook()
             hud.inks.textMuted=brightenInk(pal.textMuted,pal.text,0.10)
             hud.inks.accentRed=brightenInk(pal.accentRed,pal.text,0.32)
             hud.inlineInks={
-                [pal.hexMuted]='|cff'..colorHex(hud.inks.textMuted),
-                [pal.hexDanger]='|cff'..colorHex(hud.inks.accentRed),
+                [pal.hexMuted]='|cff'..((ns.Theme and ns.Theme.ColorHex and ns.Theme.ColorHex(hud.inks.textMuted)) or 'ffffff'),
+                [pal.hexDanger]='|cff'..((ns.Theme and ns.Theme.ColorHex and ns.Theme.ColorHex(hud.inks.accentRed)) or 'ffffff'),
             }
         end
         hud.surface:UpdateTheme(pal.mode=='dark' and pal.toolbarBg or pal.winBg,
@@ -5590,12 +5542,12 @@ do
 
     function H.formatAvgProfitCell(val, pal)
         if not number(val) then return nilFallback end
-        local greenHex = (pal and pal.hexPositive) or colorHex(pal and pal.accentGreen, '30d158')
+        local greenHex = (pal and pal.hexPositive) or (ns.Theme and ns.Theme.ColorHex and ns.Theme.ColorHex(pal and pal.accentGreen, '30d158')) or '30d158'
         if val > 0 and val < 0.5 then
             return '|cff' .. greenHex .. '+<1c|r'
         end
         if val < 0 and val > -0.5 then
-            local redHex = (pal and (pal.hexDanger or pal.hexRed)) or colorHex(pal and pal.accentRed, 'ff453a')
+            local redHex = (pal and (pal.hexDanger or pal.hexRed)) or (ns.Theme and ns.Theme.ColorHex and ns.Theme.ColorHex(pal and pal.accentRed, 'ff453a')) or 'ff453a'
             return '|cff' .. redHex .. '-<1c|r'
         end
         local rounded = math.floor(val + 0.5)
@@ -6647,10 +6599,10 @@ do
         local planEntry = S.activePlan and S.activePlan.byKey and S.activePlan.byKey[data.key] or nil
         local planCrafts = planEntry and planEntry.crafts or nil
         local planProfit = planEntry and planEntry.profit or nil
-        local greenHex = (pal and pal.hexPositive) or colorHex(pal and pal.accentGreen, '30d158')
+        local greenHex = (pal and pal.hexPositive) or (ns.Theme and ns.Theme.ColorHex and ns.Theme.ColorHex(pal and pal.accentGreen, '30d158')) or '30d158'
         local yieldBadge = ''
         if data.isVariableYield and number(data.minMade) and number(data.maxMade) and data.maxMade > data.minMade then
-            local mutedHex = (pal and pal.hexMuted) or colorHex(pal and pal.textMuted, '98989d')
+            local mutedHex = (pal and pal.hexMuted) or (ns.Theme and ns.Theme.ColorHex and ns.Theme.ColorHex(pal and pal.textMuted, '98989d')) or '98989d'
             if data.yieldSource == 'measured' then
                 local mAvg = data.yieldAvg or data.yieldMeasuredAvg or 0
                 yieldBadge = string.format(' |cff%s[%d-%dx %.2fx (%d)]|r', greenHex, data.minMade, data.maxMade, mAvg, tonumber(data.yieldSamples) or 0)
@@ -7007,7 +6959,7 @@ do
         local st = S.host and S.host.getSort and S.host.getSort() or nil
         local tStyle = (T and T.IsCustomSkin and T.IsCustomSkin() and T.GetTableStyle and T.GetTableStyle()) or 'standard'
         local styled = (tStyle == 't5_ruled' or tStyle == 't5_well' or tStyle == 't3_strips')
-        local activeHex = colorHex(pal and (pal.textBlue or pal.accentBlue), '0091ff')
+        local activeHex = (T and T.ColorHex and T.ColorHex(pal and (pal.textBlue or pal.accentBlue), '0091ff')) or '0091ff'
         local mutedCol = styled and (pal and (pal.gold or pal.text)) or (pal and pal.textMuted) or {0.60, 0.60, 0.65}
         local activeCol = (pal and (pal.textBlue or pal.accentBlue)) or C.FALLBACK.blue
         local chevPath = (T and T.ASSETS and T.ASSETS.icon_chevron_down) or (uiCache.appleRoot .. 'icon_chevron_down')
@@ -7236,6 +7188,7 @@ do
         H.styleHeaders()
         H.updateShiftHeader()
         H.themeColumnSettingsPopover()
+        uiCache.syncHoverTints()
         if S.boundResult and S.buildState and S.buildState.completed and v.summary then
             v.summary:SetText(H.formatSummary(S.boundResult))
         end
@@ -8543,30 +8496,7 @@ do
         end
         local hdrW = (S.tbl.headerBar and S.tbl.headerBar.GetWidth and S.tbl.headerBar:GetWidth()) or 0
         local tblW = math.max(hdrW, w - 24)
-        if tblW > 0 and tblW < minimum and S.tbl.columns and #S.tbl.columns > 0 then
-            local cols = S.tbl.columns
-            local gapBudget = 4 + #cols * 5
-            local targetColsW = math.max(#cols * 18, tblW - gapBudget)
-            local rawColsW = minimum - gapBudget
-            local scale = targetColsW / math.max(1, rawColsW)
-            local used = 0
-            for _, col in ipairs(cols) do
-                local mw = math.max(18, math.floor(col._baseMinW * scale))
-                col.minWidth = mw
-                used = used + mw
-            end
-            local overflow = used - targetColsW
-            if overflow > 0 then
-                for i = #cols, 1, -1 do
-                    if overflow <= 0 then break end
-                    local trim = math.min(overflow, math.max(0, cols[i].minWidth - 18))
-                    if trim > 0 then
-                        cols[i].minWidth = cols[i].minWidth - trim
-                        overflow = overflow - trim
-                    end
-                end
-            end
-        end
+        uiCache.squeezeNarrowColumns(S.tbl.columns, tblW, minimum)
         ns.Window.LayoutTable(S.tbl, tblW, 1, deferScrollRefresh)
         local quickLook = ns.SuperList and ns.SuperList.GetQuickLookFrame and ns.SuperList.GetQuickLookFrame()
         if shown(quickLook) and quickLook.Reposition then quickLook.Reposition() end
@@ -10366,7 +10296,7 @@ do
         local tStyle = (T and T.IsCustomSkin and T.IsCustomSkin() and T.GetTableStyle and T.GetTableStyle()) or 'standard'
         local styled = (tStyle == 't5_ruled' or tStyle == 't5_well' or tStyle == 't3_strips')
         local chevPath = (T and T.ASSETS and T.ASSETS.icon_chevron_down) or (uiCache.appleRoot .. 'icon_chevron_down')
-        local activeHex = colorHex(pal and (pal.textBlue or pal.accentBlue), '0091ff')
+        local activeHex = (T and T.ColorHex and T.ColorHex(pal and (pal.textBlue or pal.accentBlue), '0091ff')) or '0091ff'
         local mutedCol = styled and (pal and (pal.gold or pal.text)) or (pal and pal.textMuted) or C.FALLBACK.muted
         local activeCol = (pal and (pal.textBlue or pal.accentBlue)) or C.FALLBACK.blue
         if type(t.headerBar) == 'table' and type(t.headerBar.GetRegions) == 'function' then
@@ -10445,7 +10375,7 @@ do
             and cached.priceVer == ((ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch) then
             return cached.values
         end
-        local mutedHex = (pal and pal.hexMuted) or colorHex(pal and pal.textMuted, '888888')
+        local mutedHex = (pal and pal.hexMuted) or (ns.Theme and ns.Theme.ColorHex and ns.Theme.ColorHex(pal and pal.textMuted, '888888')) or '888888'
         local naTag = '|cff' .. mutedHex .. 'n/a|r'
         local values = {}
         values.name = data.name or ''
@@ -11723,6 +11653,7 @@ do
         H.clearInsetChrome()
         H.styleHeaders()
         H.themeColumnSettingsPopover()
+        uiCache.syncHoverTints()
         aiProvider.RepaintVisible()
         if S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame then
             S.tbl.scrollBox:ForEachFrame(H.paintRowSep)
@@ -11746,6 +11677,13 @@ do
                 v.summary:SetPoint('RIGHT', v.filtersButton, 'LEFT', -8, 0)
             elseif v.resetButton then
                 v.summary:SetPoint('RIGHT', v.resetButton, 'LEFT', -8, 0)
+            end
+            local vw = (v.GetWidth and v:GetWidth()) or 0
+            if vw < 400 and S.host and S.host.parent and S.host.parent.GetWidth then
+                vw = S.host.parent:GetWidth() or vw
+            end
+            if vw >= 400 and v.summary.SetShown then
+                v.summary:SetShown((vw - 168 - (286 + (S.shiftActive and 110 or 0))) >= 64)
             end
         end
     end
@@ -12305,16 +12243,29 @@ do
         if not (t and v) then return end
         local minimum = 4
         for _, col in ipairs(t.columns or {}) do
-            minimum = minimum + (col.minWidth or col.width) + 5
+            if not col._baseMinW then col._baseMinW = col.minWidth or col.width end
+            col.minWidth = col._baseMinW
+            minimum = minimum + col.minWidth + 5
         end
         if H.active() and S.host and S.host.setMinimumWidth then
             uiCache.safeSetMinWidth(S.host.setMinimumWidth, minimum, S.host.windowPadding or 0)
         end
-        local w = tonumber(width) or (v.GetWidth and v:GetWidth()) or 0
+        local w = tonumber(width) or 0
+        if w <= 0 then
+            w = (S.host and S.host.parent and S.host.parent.GetWidth and S.host.parent:GetWidth()) or 0
+            if w <= 0 and v.GetWidth then w = v:GetWidth() or 0 end
+        end
         if w <= 0 then return end
+        if w >= 400 and v.summary and v.summary.SetShown then
+            local leftUsed = 168
+            local rightUsed = 286 + (S.shiftActive and 110 or 0)
+            v.summary:SetShown((w - leftUsed - rightUsed) >= 64)
+        end
         if ns.Window and ns.Window.LayoutTable then
             local hdrW = (t.headerBar and t.headerBar.GetWidth and t.headerBar:GetWidth()) or 0
-            ns.Window.LayoutTable(t, math.max(hdrW, w - 24), 1, deferScrollRefresh)
+            local tblW = math.max(hdrW, w - 24)
+            uiCache.squeezeNarrowColumns(t.columns, tblW, minimum)
+            ns.Window.LayoutTable(t, tblW, 1, deferScrollRefresh)
         end
         if t.scrollBox and t.scrollBox.ForEachFrame then
             local demandW
