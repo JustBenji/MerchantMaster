@@ -1816,7 +1816,7 @@ do
 	end
 
 	function ns.Pricing.GetItemSnapshotHist7d(itemID, econOverride)
-		return getDecodedHistSeries(itemID, econOverride, "hist7dChunks", "hist7dIndex", "hist7dDecoded", 7, "startDay")
+		return getDecodedHistSeries(itemID, econOverride, "hist7dChunks", "hist7dIndex", "hist7dDecoded", 8, "startDay")
 	end
 
 	function ns.Pricing.GetItemHistoricalPriceAt(itemID, epochSec, econOverride)
@@ -1825,9 +1825,9 @@ do
 		if not id then return nil, nil end
 		local ts = finiteNumber(epochSec)
 		if not ts or ts <= 0 then return nil, nil end
+		local epochHour = math.floor(ts / 3600)
 		local h24 = ns.Pricing.GetItemSnapshotHist24(id, econOverride)
 		if h24 and type(h24.prices) == "table" then
-			local epochHour = math.floor(ts / 3600)
 			local p24 = h24.prices[epochHour]
 			if type(p24) == "number" and p24 > 0 then
 				return p24, "hist24"
@@ -1835,10 +1835,25 @@ do
 		end
 		local h7 = ns.Pricing.GetItemSnapshotHist7d(id, econOverride)
 		if h7 and type(h7.prices) == "table" then
+			local refTs = finiteNumber(h7.updatedAt)
+			if not refTs or refTs <= 0 then
+				refTs = h24 and finiteNumber(h24.updatedAt) or nil
+			end
+			if not refTs or refTs <= 0 then
+				refTs = (time and finiteNumber(time())) or (os and os.time and finiteNumber(os.time())) or 0
+			end
+			local refDay = math.floor(refTs / 86400)
 			local epochDay = math.floor(ts / 86400)
-			local p7 = h7.prices[epochDay]
-			if type(p7) == "number" and p7 > 0 then
-				return p7, "hist7d"
+			local inHist24Window = (h24 ~= nil and type(h24.startHour) == "number"
+				and epochHour >= h24.startHour and epochHour <= h24.startHour + 23)
+			-- Only return hist7d for strictly completed prior UTC days (< refDay) so today's
+			-- MAX(ts) / LATEST never leaks into earlier hours, and never leak a prior day's
+			-- closing price backward into an earlier gap hour covered by hist24.
+			if epochDay < refDay and (not inHist24Window or (epochHour % 24) == 23) then
+				local p7 = h7.prices[epochDay]
+				if type(p7) == "number" and p7 > 0 then
+					return p7, "hist7d"
+				end
 			end
 		end
 		return nil, nil

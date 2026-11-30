@@ -746,15 +746,17 @@ local function sumIntradayPointTotal(pt, econKey, Store)
         if econKey and econKey ~= "all" and not matchesEcon(pt.econ, pt.char, econKey, Store) then
             return nil
         end
+        local ptBf = (pt.backfilled == true)
+        local ptFr = (pt.frozen == true)
         local explicit = safeNum(pt.total, nil) or safeNum(pt.wealth, nil)
         if explicit ~= nil then
-            return max(0, floor(explicit + 0.5))
+            return max(0, floor(explicit + 0.5)), ptBf, ptFr
         end
         local g = safeNum(pt.gold, nil)
         local it = safeNum(pt.items, nil)
         local l = safeNum(pt.listed, nil)
         if g == nil and it == nil and l == nil then return nil end
-        return max(0, floor((g or 0) + (it or 0) + (l or 0) + 0.5))
+        return max(0, floor((g or 0) + (it or 0) + (l or 0) + 0.5)), ptBf, ptFr
     end
 
     local matched = {}
@@ -871,13 +873,25 @@ local function sumIntradayPointTotal(pt, econKey, Store)
 
     local total = 0
     local countedGroups = 0
+    local anyBackfilled = false
+    local anyFrozen = (pt.frozen == true)
     for _, list in pairs(groups) do
         if #list > 1 then tsort(list, betterChar) end
-        total = total + snapTotal(list[1])
+        local winner = list[1]
+        local ws = matched[winner]
+        total = total + snapTotal(winner)
+        if type(ws) == "table" then
+            if ws.backfilled == true or (ws.backfilled == nil and pt.backfilled == true) then
+                anyBackfilled = true
+            end
+            if ws.frozen == true then
+                anyFrozen = true
+            end
+        end
         countedGroups = countedGroups + 1
     end
     if countedGroups == 0 then return nil end
-    return total
+    return total, anyBackfilled, anyFrozen
 end
 
 function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioData, nowOverride)
@@ -900,10 +914,35 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
     end
 
     if effectiveMode == "daily" and #dailySeries >= 2 then
+        local todayKey = dayKeyFromSec(now)
+        local snapsRoot = Store and Store.db and type(Store.db.snaps) == "table" and Store.db.snaps or nil
+        local anyDailyBackfilled = false
         local pts = {}
         for i, pt in ipairs(dailySeries) do
+            local dayStr = pt.day or tostring(i)
+            local isToday = (dayStr == todayKey)
+            local dayBackfilled, dayFrozen, dayHasLive = false, false, false
+            if snapsRoot and not isToday then
+                for ck, byDay in pairs(snapsRoot) do
+                    if type(byDay) == "table" then
+                        local s = byDay[dayStr]
+                        if type(s) == "table" and matchesEcon(s.econ, ck, econKey, Store) then
+                            if s.backfilled == true then dayBackfilled = true else dayHasLive = true end
+                            if s.frozen == true then dayFrozen = true end
+                        end
+                    end
+                end
+            end
+            if dayBackfilled then anyDailyBackfilled = true end
+            local kind = isToday and "live" or (dayBackfilled and "backfilled" or "snapshot")
+            local note = (kind == "live" and "Live current wealth")
+                or (kind == "backfilled" and (dayHasLive and "Mixed live + backfilled snapshot" or "Backfilled (historical AH + ledger)"))
+                or "Live recorded snapshot"
+            local tag = (kind == "live" and "Live")
+                or (kind == "backfilled" and "Backfill")
+                or "Snapshot"
             pts[#pts + 1] = {
-                day = pt.day or tostring(i),
+                day = dayStr,
                 label = (type(pt.day) == "string" and #pt.day >= 10) and pt.day:sub(6) or (pt.label or tostring(i)),
                 value = safeNum(pt.total, 0) or 0,
                 gold = safeNum(pt.gold, 0) or 0,
@@ -911,6 +950,12 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
                 listed = safeNum(pt.listed, 0) or 0,
                 sortKey = i,
                 isReconstructed = false,
+                isSnapshot = (kind == "snapshot"),
+                isFrozen = dayFrozen,
+                isBackfilled = dayBackfilled,
+                pointKind = kind,
+                hoverNote = note,
+                hoverTag = tag,
             }
         end
         local lastVal = pts[#pts] and pts[#pts].value or latestTotal
@@ -921,6 +966,7 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
             usedFallback = false,
             isLedgerDerived = false,
             usedIntradaySnaps = false,
+            isBackfilled = anyDailyBackfilled,
             latestTotal = latestTotal,
             change24h = lastVal - prevVal,
             dailyCount = #dailySeries,
@@ -938,6 +984,7 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
     for slot = 1, 24 do
         deltaBySlot[slot] = 0
     end
+    local hasDeltas = false
 
     if Store and Store.IterDays then
         Store.IterDays(yesterdayKey, todayKey, function(day, rows)
@@ -951,9 +998,11 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
                             local slot = floor((ts - start24h) / 3600) + 1
                             if slot >= 1 and slot <= 24 then
                                 deltaBySlot[slot] = deltaBySlot[slot] + d
+                                hasDeltas = true
                             end
                         elseif day == todayKey and ts == 0 then
                             deltaBySlot[24] = deltaBySlot[24] + d
+                            hasDeltas = true
                         end
                     end
                 end
@@ -964,6 +1013,7 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
     local recordedSlot = {}
     local recordedTime = {}
     local recordedFrozen = {}
+    local recordedBackfilled = {}
     local recordedCount = 0
     local hasFrozenPast = false
     local earliestSlot = nil
@@ -1011,16 +1061,18 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
                             end
                         end
                         if slot then
-                            local val = sumIntradayPointTotal(pt, econKey, Store)
+                            local val, ptBackfilled, ptFrozen = sumIntradayPointTotal(pt, econKey, Store)
                             if val ~= nil then
                                 local prevTime = recordedTime[slot]
                                 local curTime = ptTime or 0
-                                local isFrozenPt = (pt.frozen == true)
+                                local isFrozenPt = (pt.frozen == true or ptFrozen == true)
+                                local isBfPt = (ptBackfilled == true)
                                 if recordedSlot[slot] == nil then
                                     recordedCount = recordedCount + 1
                                     recordedSlot[slot] = val
                                     recordedTime[slot] = curTime
                                     recordedFrozen[slot] = isFrozenPt
+                                    recordedBackfilled[slot] = isBfPt
                                     if isFrozenPt and slot < 24 then hasFrozenPast = true end
                                     if not earliestSlot or slot < earliestSlot then
                                         earliestSlot = slot
@@ -1029,6 +1081,7 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
                                     recordedSlot[slot] = val
                                     recordedTime[slot] = curTime
                                     recordedFrozen[slot] = isFrozenPt
+                                    recordedBackfilled[slot] = isBfPt
                                     if isFrozenPt and slot < 24 then hasFrozenPast = true end
                                 end
                             end
@@ -1050,6 +1103,8 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
         for slot = earliestSlot, 23 do
             if recordedSlot[slot] ~= nil then
                 lastVal = max(0, recordedSlot[slot])
+            elseif slot > earliestSlot then
+                lastVal = max(0, lastVal + deltaBySlot[slot])
             end
             wealth[slot] = lastVal
         end
@@ -1062,9 +1117,29 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
     end
 
     local pts = {}
+    local anyBackfilled = false
+    local hasLiveSnaps = false
     for slot = 1, 24 do
         local slotTs = start24h + (slot - 1) * 3600
         local label = format("%02d:00", hourFromSec(slotTs))
+        local isSnap = (usedIntradaySnaps and slot < 24 and recordedSlot[slot] ~= nil) and true or false
+        local isPtBackfilled = (isSnap and recordedBackfilled[slot] == true) and true or false
+        local isPtFrozen = (isSnap and recordedFrozen[slot] == true) and true or false
+        local isPtEstimated = (slot < 24 and not isSnap) and true or false
+        if isPtBackfilled then anyBackfilled = true end
+        if isSnap and not isPtBackfilled then hasLiveSnaps = true end
+        local kind = (slot == 24 and "live")
+            or (isPtBackfilled and "backfilled")
+            or (isSnap and "snapshot")
+            or "estimated"
+        local note = (kind == "live" and "Live current wealth")
+            or (kind == "backfilled" and "Backfilled (historical AH + ledger)")
+            or (kind == "snapshot" and "Live recorded snapshot")
+            or "Estimated from ledger deltas"
+        local tag = (kind == "live" and "Live")
+            or (kind == "backfilled" and "Backfill")
+            or (kind == "snapshot" and "Snapshot")
+            or "Est."
         pts[slot] = {
             day = dayKeyFromSec(slotTs) .. " " .. label,
             label = label,
@@ -1072,17 +1147,25 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
             delta = deltaBySlot[slot],
             sortKey = slotTs,
             isLedgerDerived = not usedIntradaySnaps,
-            isSnapshot = (usedIntradaySnaps and slot < 24 and recordedSlot[slot] ~= nil) and true or false,
-            isFrozen = (usedIntradaySnaps and slot < 24 and recordedFrozen[slot] == true) and true or false,
+            isSnapshot = isSnap,
+            isFrozen = isPtFrozen,
+            isBackfilled = isPtBackfilled,
+            isEstimated = isPtEstimated,
+            pointKind = kind,
+            hoverNote = note,
+            hoverTag = tag,
         }
     end
 
+    local usedFallback = (not usedIntradaySnaps and hasDeltas)
     return {
         mode = "hourly",
         points = pts,
-        usedFallback = false,
+        usedFallback = usedFallback,
         isLedgerDerived = not usedIntradaySnaps,
         usedIntradaySnaps = usedIntradaySnaps,
+        isBackfilled = anyBackfilled,
+        hasLiveSnaps = hasLiveSnaps,
         latestTotal = latestTotal,
         change24h = wealth[24] - wealth[1],
         dailyCount = #dailySeries,
@@ -2066,6 +2149,44 @@ function Brief.Create(parent, opts)
     end
     view.profitChart = profitChart
 
+    local function decorateWealthChartHover(chart)
+        if type(chart) ~= "table" or type(chart._hits) ~= "table" then return end
+        local primary = chart._lastSeries and chart._lastSeries[1]
+        local renderedPts = primary and primary.points
+        if type(renderedPts) ~= "table" then return end
+        local pal = getPalette()
+        for i = 1, #renderedPts do
+            local pt = renderedPts[i]
+            local hit = chart._hits[i]
+            if type(pt) == "table" and type(hit) == "table" and type(pt.hoverNote) == "string" and pt.hoverNote ~= "" then
+                if type(hit.hoverMeta) == "table" and type(pt.hoverTag) == "string" and pt.hoverTag ~= "" then
+                    local baseLbl = tostring(hit.hoverMeta.label or "")
+                    local suffix = "  [" .. pt.hoverTag .. "]"
+                    if baseLbl ~= "" and baseLbl:sub(-#suffix) ~= suffix then
+                        hit.hoverMeta.label = baseLbl .. suffix
+                    end
+                end
+                if type(hit.tooltip) == "function" and hit._wealthTipFn ~= hit.tooltip then
+                    local origTip = hit.tooltip
+                    local noteText = pt.hoverNote
+                    local kind = pt.pointKind
+                    local wrapped = function(tip)
+                        origTip(tip)
+                        if tip and tip.AddLine then
+                            local col = (kind == "backfilled" and pal.accentOrange)
+                                or (kind == "live" and pal.accentGreen)
+                                or (kind == "estimated" and pal.textMuted)
+                                or pal.textSecondary
+                            tip:AddLine(noteText, col[1], col[2], col[3])
+                        end
+                    end
+                    hit.tooltip = wrapped
+                    hit._wealthTipFn = wrapped
+                end
+            end
+        end
+    end
+
     if Chart and type(Chart.CreateLineChart) == "function" then
         wealthChart = Chart.CreateLineChart(view, 500, 176, {
             title = "Total Wealth (Hourly)",
@@ -2073,6 +2194,13 @@ function Brief.Create(parent, opts)
             emptyText = "No wealth snapshots yet",
             preserveOrder = true,
         })
+        if type(wealthChart._redraw) == "function" then
+            local origRedraw = wealthChart._redraw
+            wealthChart._redraw = function(...)
+                origRedraw(...)
+                decorateWealthChartHover(wealthChart)
+            end
+        end
     else
         wealthChart = createCardFrame(view, false)
         function wealthChart:SetData() end
@@ -2944,9 +3072,18 @@ function Brief.Create(parent, opts)
         })
 
         -- Right Chart: Wealth Line Chart (Hourly or Daily)
-        local wealthTitle = (wealthSeries.mode == "hourly")
-            and (wealthSeries.usedFallback and "Total Wealth (Hourly Est.)" or "Total Wealth (Hourly)")
-            or ("Total Wealth (" .. tostring(state.rangeKey) .. ")")
+        local wealthTitle
+        if wealthSeries.mode == "hourly" then
+            if wealthSeries.usedFallback then
+                wealthTitle = "Total Wealth (Hourly Est.)"
+            elseif wealthSeries.isBackfilled and not wealthSeries.hasLiveSnaps then
+                wealthTitle = "Total Wealth (Hourly Backfill)"
+            else
+                wealthTitle = "Total Wealth (Hourly)"
+            end
+        else
+            wealthTitle = "Total Wealth (" .. tostring(state.rangeKey) .. ")"
+        end
         wealthChart:SetData({
             {
                 name = "Total Wealth",
@@ -2958,6 +3095,7 @@ function Brief.Create(parent, opts)
             preserveOrder = true,
             summary = formatCopper(wealthSeries.change24h or 0, true),
         })
+        decorateWealthChartHover(wealthChart)
         anchorWealthChartHeader()
 
         paintAlertsRows()

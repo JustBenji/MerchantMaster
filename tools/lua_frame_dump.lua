@@ -2650,7 +2650,7 @@ do
 	if ns.SuperList and ns.SuperList.RepaintVisible then ns.SuperList.RepaintVisible() end
 end
 
--- 6d. minimized-dark (Compact 760x44 UI_MinimizedBar Strip mode via orange traffic light, with seeded cart pill)
+-- 6d. minimized-dark (Compact 792x46 UI_MinimizedBar Strip mode via orange traffic light, with seeded cart pill)
 do
 	setThemeMode("dark")
 	switchTab("dashboard")

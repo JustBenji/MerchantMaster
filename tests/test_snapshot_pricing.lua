@@ -2033,6 +2033,872 @@ end)()
 	db.ahLots[econKey] = {}
 end)()
 
+---------------------------------------------------------------------------------------------------
+-- 29. Scoped Quick Refresh Batch Fast Path (SearchForItemKeys <= 50/query), Chunking, Fallback,
+--     Hook Self-Cancel Guard & Secret BrowseResult Hardening
+---------------------------------------------------------------------------------------------------
+;(function()
+	local savedAHFrame = _G.AuctionHouseFrame
+	local savedCAH = _G.C_AuctionHouse
+	local savedGetTime = _G.GetTime
+	local savedTimerAfter = C_Timer and C_Timer.After
+	local savedTimerNew = C_Timer and C_Timer.NewTimer
+	local savedAppRefresh = ns.app and ns.app.refresh
+	local savedVariants = db.ahVariants
+	local econKey = "Normal-Horde"
+
+	db.ahPrices = db.ahPrices or {}
+	db.ahPrices[econKey] = {}
+	db.ahLots = db.ahLots or {}
+	db.ahLots[econKey] = {}
+	db.ahDaily = db.ahDaily or {}
+	db.ahDaily[econKey] = {}
+	db.ahHistory = db.ahHistory or {}
+	db.ahHistory[econKey] = {}
+	db.ahSnapshots = db.ahSnapshots or {}
+	db.ahSnapshots[econKey] = {}
+	db.ahVariants = {}
+
+	local fakeMono = 6000
+	_G.GetTime = function() return fakeMono end
+	local pendingAfter = {}
+	local activeTimers = {}
+	local lastTimeoutWait = nil
+	C_Timer.After = function(delay, fn)
+		pendingAfter[#pendingAfter + 1] = { delay = delay, fn = fn }
+	end
+	C_Timer.NewTimer = function(wait, fn)
+		lastTimeoutWait = wait
+		local t = { cancelled = false, wait = wait, fn = fn }
+		function t:Cancel() self.cancelled = true end
+		activeTimers[#activeTimers + 1] = t
+		return t
+	end
+
+	local refreshCalls = 0
+	ns.app.refresh = function()
+		refreshCalls = refreshCalls + 1
+	end
+	_G.AuctionHouseFrame = { IsShown = function() return true end }
+
+	-- 29a. 6-item Green Lens batch fast path via C_AuctionHouse.SearchForItemKeys
+	local searchKeysCalls = {}
+	local sendSearchCalls = {}
+	local requestMoreCalls = 0
+	local mockBrowseRows = {}
+	local mockBrowseFull = true
+	local origSearchKeysFn = function(keys, sorts)
+		searchKeysCalls[#searchKeysCalls + 1] = { keys = keys, sorts = sorts }
+	end
+
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return true end,
+		MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
+		GetItemKeyInfo = function(key) return { itemID = key.itemID, itemName = "Item " .. tostring(key.itemID), isCommodity = true } end,
+		HasSearchResults = function() return false end,
+		SendBrowseQuery = function() end,
+		SearchForItemKeys = origSearchKeysFn,
+		SearchForFavorites = function() end,
+		SendSearchQuery = function(key) sendSearchCalls[#sendSearchCalls + 1] = key.itemID end,
+		GetBrowseResults = function() return mockBrowseRows end,
+		HasFullBrowseResults = function() return mockBrowseFull end,
+		RequestMoreBrowseResults = function() requestMoreCalls = requestMoreCalls + 1 end,
+	}
+
+	local greenLensIDs = { 10504, 7910, 3864, 7909, 7972, 7068 }
+	for _, gid in ipairs(greenLensIDs) do
+		check(not (ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[gid]),
+			"Green Lens test item " .. tostring(gid) .. " must not be a vendor reagent")
+	end
+	-- Pre-seed 7972 with a prior live quote to verify lastPrice/lastAt preservation when absent
+	db.ahPrices[econKey][7972] = { price = 12500, lastPrice = 12500, lastAt = nowTs - 600, qty = 4, absent = false, at = nowTs - 600 }
+	-- Pre-seed stale ahLots on 7910 to verify stale lots clear on fresher browse batch
+	db.ahLots[econKey][7910] = { at = nowTs - 600, lots = { { price = 99999, qty = 1 } } }
+
+	mockBrowseRows = {
+		-- Two suffix variants of Green Lens (10504): must aggregate lowest positive minPrice (42000) and summed qty (5)
+		{ itemKey = { itemID = 10504, itemLevel = 49, itemSuffix = 10, battlePetSpeciesID = 0 }, minPrice = 50000, totalQuantity = 2 },
+		{ itemKey = { itemID = 10504, itemLevel = 49, itemSuffix = 20, battlePetSpeciesID = 0 }, minPrice = 42000, totalQuantity = 3 },
+		-- Standard commodities / reagents
+		{ itemKey = { itemID = 7910, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 3400, totalQuantity = 18 },
+		{ itemKey = { itemID = 3864, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 1250, totalQuantity = 44 },
+		-- Bid-only listing (qty > 0, minPrice = 0): price=nil, qty=3, absent=false
+		{ itemKey = { itemID = 7068, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 0, totalQuantity = 3 },
+		-- Unrelated row outside batchIDSet (must be ignored)
+		{ itemKey = { itemID = 999111, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 100, totalQuantity = 5 },
+		-- 7909 and 7972 intentionally absent from full results!
+	}
+	mockBrowseFull = true
+
+	local progressGL = {}
+	local summaryGL = nil
+	local okGL, cntGL = ns.MarketScan.StartScopedQuickRefresh(greenLensIDs, {
+		scopeKey = "green_lens",
+		label = "Green Lens",
+		onProgress = function(st) progressGL[#progressGL + 1] = st end,
+		onComplete = function(s) summaryGL = s end,
+	})
+	check(okGL == true and cntGL == 6,
+		"29a: 6-item Green Lens StartScopedQuickRefresh must return true, 6, got " .. tostring(okGL) .. " / " .. tostring(cntGL))
+	check(#searchKeysCalls == 1 and #searchKeysCalls[1].keys == 6,
+		"29a: 6-item Green Lens refresh must dispatch 1 single SearchForItemKeys call with 6 keys (got " .. tostring(#searchKeysCalls) .. ")")
+	check(#sendSearchCalls == 0,
+		"29a: batch fast path must make 0 SendSearchQuery calls (got " .. tostring(#sendSearchCalls) .. ")")
+	check(refreshCalls == 0,
+		"29a: app.refresh() must not fire before batch results arrive (got " .. tostring(refreshCalls) .. ")")
+	check(lastTimeoutWait == 2.5,
+		"29a: batch quick refresh timeout must be 2.5s (got " .. tostring(lastTimeoutWait) .. ")")
+
+	-- 29d (part 1): ensureMarketScanHooks hooked SearchForItemKeys AND internal dispatch guard preserved job.browseToken
+	check(_G.C_AuctionHouse.SearchForItemKeys ~= origSearchKeysFn,
+		"29d: ensureMarketScanHooks must wrap C_AuctionHouse.SearchForItemKeys via hooksecurefunc")
+	local activeBatchJob = ns.MarketScan.GetBagStatus()
+	check(activeBatchJob ~= nil and activeBatchJob.isQuickRefreshBatch == true and activeBatchJob.browseToken ~= nil,
+		"29d: internal SearchForItemKeys dispatch guard must NOT self-cancel job.browseToken")
+
+	-- Deliver single AUCTION_HOUSE_BROWSE_RESULTS_UPDATED event
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+
+	check(db.ahPrices[econKey][10504] and db.ahPrices[econKey][10504].price == 42000
+		and db.ahPrices[econKey][10504].qty == 5 and db.ahPrices[econKey][10504].absent == false,
+		"29a: Green Lens must aggregate lowest minPrice (42000) and summed qty (5)")
+	check(db.ahPrices[econKey][7910] and db.ahPrices[econKey][7910].price == 3400
+		and db.ahPrices[econKey][7910].qty == 18 and db.ahPrices[econKey][7910].absent == false
+		and db.ahPrices[econKey][7910].itemWide == true,
+		"29a: Star Ruby (7910) must persist live price=3400, qty=18, itemWide=true")
+	check(db.ahLots[econKey][7910] == nil,
+		"29a: stale ahLots on 7910 must be cleared when fresher browse price is written")
+	check(db.ahDaily[econKey][7910] ~= nil and db.ahHistory[econKey][7910] ~= nil and db.ahSnapshots[econKey][7910] ~= nil,
+		"29a: itemWide batch update must record history snapshot & daily bucket for 7910")
+	check(db.ahPrices[econKey][3864] and db.ahPrices[econKey][3864].price == 1250 and db.ahPrices[econKey][3864].qty == 44,
+		"29a: Citrine (3864) price/qty mismatch")
+	check(db.ahPrices[econKey][7068] and db.ahPrices[econKey][7068].price == nil
+		and db.ahPrices[econKey][7068].qty == 3 and db.ahPrices[econKey][7068].absent == false,
+		"29a: bid-only item (7068) with writeQty>0 must record price=nil, qty=3, absent=false")
+	check(db.ahPrices[econKey][7972] and db.ahPrices[econKey][7972].price == nil
+		and db.ahPrices[econKey][7972].qty == 0 and db.ahPrices[econKey][7972].absent == true
+		and db.ahPrices[econKey][7972].lastPrice == 12500 and db.ahPrices[econKey][7972].lastAt == nowTs - 600,
+		"29a: absent item 7972 must mark qty=0, absent=true while preserving lastPrice/lastAt")
+	check(db.ahPrices[econKey][7909] and db.ahPrices[econKey][7909].price == nil
+		and db.ahPrices[econKey][7909].qty == 0 and db.ahPrices[econKey][7909].absent == true,
+		"29a: absent item 7909 must mark qty=0, absent=true")
+	check(db.ahPrices[econKey][999111] == nil,
+		"29a: unrelated browse row outside batchIDSet must not be written")
+	check(refreshCalls == 1,
+		"29a: app.refresh() must fire ONCE on batch completion (got " .. tostring(refreshCalls) .. ")")
+	check(summaryGL ~= nil and summaryGL.scopeKey == "green_lens"
+		and summaryGL.total == 6 and summaryGL.done == 6 and summaryGL.updated == 6
+		and summaryGL.failed == 0 and summaryGL.cancelled == false,
+		"29a: onComplete summary must report exact 6/6 updated count")
+	check(ns.MarketScan.GetQuickRefreshState("green_lens") == nil,
+		"29a: scope state must be nil after completion")
+
+	-- 29b. 55 items chunk cleanly into 2 batches (50 + 5), with multi-page RequestMoreBrowseResults on batch 1
+	searchKeysCalls = {}
+	sendSearchCalls = {}
+	requestMoreCalls = 0
+	refreshCalls = 0
+	local ids55 = {}
+	for i = 1, 55 do ids55[i] = 98100 + i end
+
+	local page1Rows, page2Rows, batch2Rows = {}, {}, {}
+	for i = 1, 25 do
+		page1Rows[i] = { itemKey = { itemID = 98100 + i, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 1000 + i, totalQuantity = 2 }
+	end
+	for i = 26, 50 do
+		page2Rows[#page2Rows + 1] = { itemKey = { itemID = 98100 + i, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 1000 + i, totalQuantity = 4 }
+	end
+	for i = 51, 55 do
+		batch2Rows[#batch2Rows + 1] = { itemKey = { itemID = 98100 + i, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 2000 + i, totalQuantity = 7 }
+	end
+
+	mockBrowseRows = page1Rows
+	mockBrowseFull = false
+	local progress55 = {}
+	local summary55 = nil
+	local ok55, cnt55 = ns.MarketScan.StartScopedQuickRefresh(ids55, {
+		scopeKey = "bulk55",
+		label = "Bulk 55",
+		onProgress = function(st) progress55[#progress55 + 1] = st end,
+		onComplete = function(s) summary55 = s end,
+	})
+	check(ok55 == true and cnt55 == 55, "29b: 55-item refresh must return true, 55")
+	check(#searchKeysCalls == 1 and #searchKeysCalls[1].keys == 50,
+		"29b: Batch 1 must dispatch first 50 itemKeys immediately (got " .. tostring(searchKeysCalls[1] and #searchKeysCalls[1].keys) .. ")")
+	local _, qLeft = ns.MarketScan.GetBagStatus()
+	check(qLeft == 1, "29b: exactly 1 remaining batch job (5 items) must sit in queue, got " .. tostring(qLeft))
+
+	-- Page 1 of Batch 1 arrives with HasFullBrowseResults() == false -> must call RequestMoreBrowseResults()
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(requestMoreCalls == 1, "29b: incomplete browse results must trigger RequestMoreBrowseResults (got " .. tostring(requestMoreCalls) .. ")")
+	check(refreshCalls == 0, "29b: app.refresh() must remain 0 while paginating Batch 1")
+	check(#searchKeysCalls == 1, "29b: Batch 2 must wait until Batch 1 completes")
+
+	-- Page 2 of Batch 1 arrives via AUCTION_HOUSE_BROWSE_RESULTS_ADDED with HasFullBrowseResults() == true
+	mockBrowseFull = true
+	mockBrowseRows = batch2Rows
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", page2Rows)
+
+	check(refreshCalls == 0,
+		"29b: app.refresh() must stay suppressed after Batch 1 while Batch 2 is still queued (got " .. tostring(refreshCalls) .. ")")
+	check(#searchKeysCalls == 2 and #searchKeysCalls[2].keys == 5,
+		"29b: Batch 2 must dispatch immediately with remaining 5 itemKeys (got calls=" .. tostring(#searchKeysCalls)
+			.. " len=" .. tostring(searchKeysCalls[2] and #searchKeysCalls[2].keys) .. ")")
+	check(summary55 == nil, "29b: onComplete must not fire before final batch finishes")
+	local stMid = ns.MarketScan.GetQuickRefreshState("bulk55")
+	check(stMid ~= nil and stMid.done == 50 and stMid.total == 55,
+		"29b: mid-scope progress must report done=50, total=55 (got " .. tostring(stMid and stMid.done) .. ")")
+
+	-- Deliver Batch 2 results
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(#sendSearchCalls == 0, "29b: 55-item batch refresh must make 0 SendSearchQuery calls")
+	check(refreshCalls == 1, "29b: app.refresh() must fire ONCE after final batch completes (got " .. tostring(refreshCalls) .. ")")
+	check(summary55 ~= nil and summary55.total == 55 and summary55.done == 55 and summary55.updated == 55 and summary55.failed == 0,
+		"29b: 55-item onComplete summary mismatch")
+	check(db.ahPrices[econKey][98101] and db.ahPrices[econKey][98101].price == 1001
+		and db.ahPrices[econKey][98150] and db.ahPrices[econKey][98150].price == 1050
+		and db.ahPrices[econKey][98155] and db.ahPrices[econKey][98155].price == 2055,
+		"29b: items across both batches and pages must all persist exact prices")
+
+	-- 29d (part 2): External SearchForItemKeys call MUST cancel active job.browseToken so foreign rows are ignored
+	searchKeysCalls = {}
+	db.ahPrices[econKey][98101] = { price = 1001, qty = 2, at = nowTs - 10 }
+	local okExt = ns.MarketScan.StartScopedQuickRefresh({ 98101 }, { scopeKey = "ext_guard", label = "Guard" })
+	check(okExt == true, "29d: ext_guard batch started")
+	local jobBeforeExt = ns.MarketScan.GetBagStatus()
+	check(jobBeforeExt ~= nil and jobBeforeExt.browseToken ~= nil, "29d: job.browseToken active before external call")
+	-- Simulate external addon calling C_AuctionHouse.SearchForItemKeys while our batch is waiting
+	_G.C_AuctionHouse.SearchForItemKeys({ { itemID = 98101, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } }, {})
+	check(jobBeforeExt.browseToken == nil,
+		"29d: external SearchForItemKeys call must wipe active job.browseToken")
+	mockBrowseRows = { { itemKey = { itemID = 98101, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 1, totalQuantity = 999 } }
+	mockBrowseFull = true
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(db.ahPrices[econKey][98101].price == 1001,
+		"29d: foreign browse results after external SearchForItemKeys must NOT poison saved price")
+	ns.MarketScan.CancelQuickRefresh("ext_guard")
+
+	-- 29c. Missing SearchForItemKeys falls back cleanly to SendSearchQuery per-item, maxTries=1, 1.5s timeout, 1x app.refresh()
+	local fbSendCalls = {}
+	local fbCommRows = {
+		[98161] = { { unitPrice = 4100, quantity = 6, numOwnerItems = 0, timeLeftSeconds = 43200 } },
+		[98162] = { { unitPrice = 5200, quantity = 8, numOwnerItems = 0, timeLeftSeconds = 43200 } },
+		[98163] = { { unitPrice = 6300, quantity = 10, numOwnerItems = 0, timeLeftSeconds = 43200 } },
+	}
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return true end,
+		MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
+		GetItemKeyInfo = function(key) return { itemID = key.itemID, itemName = "Item " .. tostring(key.itemID), isCommodity = true } end,
+		HasSearchResults = function() return false end,
+		SendBrowseQuery = function() end,
+		SendSearchQuery = function(key) fbSendCalls[#fbSendCalls + 1] = key.itemID end,
+		GetNumCommoditySearchResults = function(id) return fbCommRows[id] and #fbCommRows[id] or 0 end,
+		GetCommoditySearchResultInfo = function(id, idx) return fbCommRows[id] and fbCommRows[id][idx] or nil end,
+		HasFullCommoditySearchResults = function() return true end,
+	}
+	refreshCalls = 0
+	pendingAfter = {}
+	activeTimers = {}
+	local summaryFB = nil
+	local okFB, cntFB = ns.MarketScan.StartScopedQuickRefresh({ 98161, 98162, 98163 }, {
+		scopeKey = "fallback3",
+		label = "Fallback 3",
+		onComplete = function(s) summaryFB = s end,
+	})
+	check(okFB == true and cntFB == 3, "29c: fallback StartScopedQuickRefresh must queue 3 items")
+	check(#fbSendCalls == 1 and fbSendCalls[1] == 98161, "29c: first fallback item must dispatch immediately via SendSearchQuery")
+	check(lastTimeoutWait == 1.5, "29c: per-item fallback timeout must be 1.5s (got " .. tostring(lastTimeoutWait) .. ")")
+	check(refreshCalls == 0, "29c: fallback must not call app.refresh() before final item completes")
+
+	for step = 1, 3 do
+		local curID = fbSendCalls[step]
+		ns.MarketScan.HandleEvent("COMMODITY_SEARCH_RESULTS_RECEIVED", curID)
+		if step < 3 then
+			check(refreshCalls == 0, "29c: fallback must suppress app.refresh() on item " .. tostring(step))
+			check(#pendingAfter > 0 and math.abs(pendingAfter[#pendingAfter].delay - 0.05) < 1e-6,
+				"29c: per-item fallback inter-item gap must be 0.05s (got " .. tostring(pendingAfter[#pendingAfter] and pendingAfter[#pendingAfter].delay) .. ")")
+			fakeMono = fakeMono + 0.1
+			while #pendingAfter > 0 do
+				local entry = table.remove(pendingAfter, 1)
+				entry.fn()
+			end
+		end
+	end
+	check(#fbSendCalls == 3 and refreshCalls == 1,
+		"29c: fallback must dispatch 3 SendSearchQuery calls and fire app.refresh() ONCE (refresh=" .. tostring(refreshCalls) .. ")")
+	check(summaryFB ~= nil and summaryFB.updated == 3 and summaryFB.failed == 0,
+		"29c: fallback onComplete summary must report 3/3 updated")
+	check(db.ahPrices[econKey][98161].price == 4100 and db.ahPrices[econKey][98163].price == 6300,
+		"29c: fallback must persist live prices for all 3 items")
+
+	-- Verify maxTries = 1 on unthrottled fallback timeout (fails cleanly on first timeout without retry)
+	fbSendCalls = {}
+	activeTimers = {}
+	local summaryTimeout = nil
+	ns.MarketScan.StartScopedQuickRefresh({ 98161 }, {
+		scopeKey = "fb_timeout",
+		onComplete = function(s) summaryTimeout = s end,
+	})
+	check(#fbSendCalls == 1 and #activeTimers == 1, "29c: timeout test dispatched 1 query and armed 1 timer")
+	activeTimers[1].fn()
+	check(#fbSendCalls == 1 and summaryTimeout ~= nil and summaryTimeout.failed == 1 and summaryTimeout.updated == 0,
+		"29c: unthrottled per-item fallback must use maxTries=1 and fail cleanly on first timeout")
+
+	-- 29e. Secret BrowseResult fields/tables & secret SearchForItemKeys never crash
+	local prevSecV, prevSecT = _G.issecretvalue, _G.issecrettable
+	local secretVal = { __secret = true }
+	local secretTbl = setmetatable({}, {
+		__index = function() error("secret browse table indexed") end,
+		__newindex = function() error("secret browse table mutated") end,
+		__call = function() error("secret browse fn called") end,
+	})
+	_G.issecretvalue = function(v) return v == secretVal or v == secretTbl end
+	_G.issecrettable = function(v) return v == secretTbl end
+
+	db.ahPrices[econKey][98201] = { price = 7777, lastPrice = 7777, lastAt = nowTs - 60, qty = 2, absent = false, at = nowTs - 60 }
+	db.ahPrices[econKey][98202] = { price = 8888, lastPrice = 8888, lastAt = nowTs - 60, qty = 3, absent = false, at = nowTs - 60 }
+	db.ahPrices[econKey][98204] = { price = 6666, lastPrice = 6666, lastAt = nowTs - 60, qty = 4, absent = false, at = nowTs - 60 }
+
+	local secBrowseRows = {
+		secretTbl,
+		{ itemKey = secretTbl, minPrice = 100, totalQuantity = 5 },
+		{ itemKey = { itemID = secretVal }, minPrice = 200, totalQuantity = 5 },
+		{ itemKey = { itemID = 98201, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = secretVal, totalQuantity = 5 },
+		{ itemKey = { itemID = 98202, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 3000, totalQuantity = secretVal },
+		{ itemKey = { itemID = 98203, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 4500, totalQuantity = 9 },
+	}
+	local secFullReturn = true
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return true end,
+		MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
+		SendBrowseQuery = function() end,
+		SearchForItemKeys = function() end,
+		GetBrowseResults = function() return secBrowseRows end,
+		HasFullBrowseResults = function() return secFullReturn end,
+	}
+
+	local summarySec = nil
+	local okSec1 = pcall(function()
+		ns.MarketScan.StartScopedQuickRefresh({ 98201, 98202, 98203, 98204 }, {
+			scopeKey = "sec_browse",
+			onComplete = function(s) summarySec = s end,
+		})
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	end)
+	check(okSec1 == true and summarySec ~= nil,
+		"29e: secret BrowseResult rows and fields must never throw")
+	check(db.ahPrices[econKey][98203] and db.ahPrices[econKey][98203].price == 4500 and db.ahPrices[econKey][98203].qty == 9,
+		"29e: clean row 98203 in mixed secret batch must still update cleanly")
+	check(db.ahPrices[econKey][98201].price == 7777 and db.ahPrices[econKey][98202].price == 8888,
+		"29e: rows with secret minPrice/totalQuantity must preserve prior saved prices")
+	check(db.ahPrices[econKey][98204].price == 6666 and db.ahPrices[econKey][98204].absent == false,
+		"29e: unseen item 98204 must NOT be marked absent when an unknown secret row was present")
+
+	-- GetBrowseResults() returning a secret table directly + HasFullBrowseResults() returning secretVal must never throw
+	secBrowseRows = secretTbl
+	secFullReturn = secretVal
+	local okSec2 = pcall(function()
+		ns.MarketScan.StartScopedQuickRefresh({ 98204 }, { scopeKey = "sec_ret" })
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	end)
+	check(okSec2 == true and db.ahPrices[econKey][98204].price == 6666,
+		"29e: secret GetBrowseResults table and secret HasFullBrowseResults must never throw or corrupt prices")
+
+	-- Secret C_AuctionHouse.SearchForItemKeys field must safely fall back to SendSearchQuery
+	local secFallbackSent = 0
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return true end,
+		MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
+		GetItemKeyInfo = function(key) return { itemID = key.itemID, isCommodity = true } end,
+		HasSearchResults = function() return false end,
+		SearchForItemKeys = secretTbl,
+		SendSearchQuery = function() secFallbackSent = secFallbackSent + 1 end,
+	}
+	local okSec3 = pcall(function()
+		ns.MarketScan.StartScopedQuickRefresh({ 98204 }, { scopeKey = "sec_fn" })
+	end)
+	check(okSec3 == true and secFallbackSent == 1,
+		"29e: secret SearchForItemKeys field must fall back cleanly to SendSearchQuery without throwing")
+	ns.MarketScan.CancelQuickRefresh("sec_fn")
+
+	-- Restore mocks cleanly
+	_G.issecretvalue = prevSecV
+	_G.issecrettable = prevSecT
+	_G.AuctionHouseFrame = savedAHFrame
+	_G.C_AuctionHouse = savedCAH
+	_G.GetTime = savedGetTime
+	if ns.app then ns.app.refresh = savedAppRefresh end
+	if C_Timer then
+		C_Timer.After = savedTimerAfter
+		C_Timer.NewTimer = savedTimerNew
+	end
+	db.ahVariants = savedVariants
+	db.ahPrices[econKey] = {}
+	db.ahLots[econKey] = {}
+	db.ahDaily[econKey] = {}
+	db.ahHistory[econKey] = {}
+	db.ahSnapshots[econKey] = {}
+end)()
+
+---------------------------------------------------------------------------------------------------
+-- 30. Cycle 1 Scoped Quick Refresh Hardening: Variant Expansion, Preserving HasKnownVariants,
+--     Abort Callbacks, Immediate Throttle Reschedule, IsAHOpen(), AHChannel Priority, maxPages Fallback
+---------------------------------------------------------------------------------------------------
+;(function()
+	local savedAHFrame = _G.AuctionHouseFrame
+	local savedAF = _G.AuctionFrame
+	local savedCAH = _G.C_AuctionHouse
+	local savedGetTime = _G.GetTime
+	local savedTimerAfter = C_Timer and C_Timer.After
+	local savedTimerNew = C_Timer and C_Timer.NewTimer
+	local savedAppRefresh = ns.app and ns.app.refresh
+	local savedVariants = db.ahVariants
+	local savedSellerStats = ns.SellerStats
+	local econKey = "Normal-Horde"
+
+	db.ahPrices = db.ahPrices or {}
+	db.ahPrices[econKey] = {}
+	db.ahLots = db.ahLots or {}
+	db.ahLots[econKey] = {}
+	db.ahDaily = db.ahDaily or {}
+	db.ahDaily[econKey] = {}
+	db.ahHistory = db.ahHistory or {}
+	db.ahHistory[econKey] = {}
+	db.ahSnapshots = db.ahSnapshots or {}
+	db.ahSnapshots[econKey] = {}
+	db.ahVariants = { [econKey] = {} }
+
+	local fakeMono = 7000
+	_G.GetTime = function() return fakeMono end
+	local pendingAfter = {}
+	local activeTimers = {}
+	C_Timer.After = function(delay, fn)
+		pendingAfter[#pendingAfter + 1] = { delay = delay, fn = fn }
+	end
+	C_Timer.NewTimer = function(wait, fn)
+		local t = { cancelled = false, wait = wait, fn = fn }
+		function t:Cancel() self.cancelled = true end
+		activeTimers[#activeTimers + 1] = t
+		return t
+	end
+
+	local refreshCalls = 0
+	ns.app.refresh = function() refreshCalls = refreshCalls + 1 end
+	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+
+	-- 30e. MarketScan.IsAHOpen() across modern, Classic, and secret frames
+	local ahShown = true
+	_G.AuctionHouseFrame = { IsShown = function() return ahShown end }
+	_G.AuctionFrame = nil
+	_G.C_AuctionHouse = { MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end }
+	local o1, m1 = ns.MarketScan.IsAHOpen()
+	check(o1 == true and m1 == true, "30e: MarketScan.IsAHOpen returns true, true on open modern AH")
+	ahShown = false
+	local o2, m2 = ns.MarketScan.IsAHOpen()
+	check(o2 == false and m2 == true, "30e: MarketScan.IsAHOpen returns false, true on closed modern AH")
+	_G.AuctionHouseFrame = nil
+	_G.C_AuctionHouse = nil
+	_G.AuctionFrame = { IsShown = function() return true end }
+	local o3, m3 = ns.MarketScan.IsAHOpen()
+	check(o3 == true and m3 == false, "30e: MarketScan.IsAHOpen returns true, false on Classic AuctionFrame without C_AuctionHouse")
+	local okClassic, errClassic = ns.MarketScan.StartScopedQuickRefresh({ 10504 }, { scopeKey = "classic_check" })
+	check(okClassic == false and errClassic == "ah_closed",
+		"30e: StartScopedQuickRefresh returns false, 'ah_closed' on Classic AH without C_AuctionHouse")
+	_G.AuctionFrame = nil
+	ahShown = true
+	_G.AuctionHouseFrame = { IsShown = function() return ahShown end }
+
+	-- 30a & 30b. Green Lens variant expansion via SellerStats.GetKeys + supplied key preservation + <=50 key chunking
+	--            + unseen HasKnownVariants(10504) preserving prior quote instead of overwriting to absent=true
+	local searchKeysCalls = {}
+	local sendSearchCalls = {}
+	local mockBrowseRows = {}
+	local mockBrowseFull = true
+	local mockReady = true
+	local mockCommRows = {}
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return mockReady end,
+		MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
+		GetItemKeyInfo = function(key) return { itemID = key.itemID, itemName = "Item " .. tostring(key.itemID), isCommodity = true } end,
+		HasSearchResults = function() return false end,
+		SendBrowseQuery = function() end,
+		SearchForItemKeys = function(keys, sorts) searchKeysCalls[#searchKeysCalls + 1] = { keys = keys, sorts = sorts } end,
+		SendSearchQuery = function(key) sendSearchCalls[#sendSearchCalls + 1] = key end,
+		GetBrowseResults = function() return mockBrowseRows end,
+		HasFullBrowseResults = function() return mockBrowseFull end,
+		RequestMoreBrowseResults = function() end,
+		GetNumCommoditySearchResults = function(id) return mockCommRows[id] and #mockCommRows[id] or 0 end,
+		GetCommoditySearchResultInfo = function(id, idx) return mockCommRows[id] and mockCommRows[id][idx] or nil end,
+		HasFullCommoditySearchResults = function() return true end,
+	}
+
+	local mockVariantKeys = {
+		[10504] = {
+			{ itemID = 10504, itemLevel = 49, itemSuffix = 10, battlePetSpeciesID = 0 },
+			{ itemID = 10504, itemLevel = 49, itemSuffix = 20, battlePetSpeciesID = 0 },
+		},
+	}
+	-- Also add 20 items with 3 variants each (60 total keys) + 1 item with 55 variants for <=50 chunk verification
+	for i = 1, 20 do
+		local vid = 99000 + i
+		mockVariantKeys[vid] = {
+			{ itemID = vid, itemLevel = 40, itemSuffix = 1, battlePetSpeciesID = 0 },
+			{ itemID = vid, itemLevel = 40, itemSuffix = 2, battlePetSpeciesID = 0 },
+		}
+	end
+	mockVariantKeys[99500] = {}
+	for s = 1, 54 do
+		mockVariantKeys[99500][s] = { itemID = 99500, itemLevel = 50, itemSuffix = s, battlePetSpeciesID = 0 }
+	end
+
+	ns.SellerStats = setmetatable({
+		GetKeys = function(id)
+			return mockVariantKeys[id] or {}
+		end,
+		HasIncompleteCoverage = function() return false end,
+		Key = savedSellerStats and savedSellerStats.Key or function(k)
+			if type(k) ~= "table" or not k.itemID then return nil end
+			return string.format("%d:%d:%d:%d", k.itemID, k.itemLevel or 0, k.itemSuffix or 0, k.battlePetSpeciesID or 0), k
+		end,
+	}, { __index = savedSellerStats or {} })
+
+	-- Seed prior live price on Green Lens (10504) and non-variant item (7909)
+	db.ahPrices[econKey][10504] = { price = 42000, lastPrice = 42000, lastAt = nowTs - 120, qty = 5, absent = false, at = nowTs - 120 }
+	db.ahPrices[econKey][7909] = { price = 1500, lastPrice = 1500, lastAt = nowTs - 120, qty = 2, absent = false, at = nowTs - 120 }
+	local suppliedLensKey = { itemID = 10504, itemLevel = 49, itemSuffix = 15, battlePetSpeciesID = 0 }
+
+	searchKeysCalls = {}
+	mockBrowseRows = {} -- empty exact browse result
+	mockBrowseFull = true
+	local okLens, cntLens = ns.MarketScan.StartScopedQuickRefresh({ suppliedLensKey, 7909 }, { scopeKey = "lens_variants" })
+	check(okLens == true and cntLens == 2, "30a: Green Lens + 7909 quick refresh started with 2 unique items")
+	check(#searchKeysCalls == 1 and #searchKeysCalls[1].keys == 5,
+		"30a: Green Lens must expand supplied(15) + SellerStats(10,20) + base(0) + 7909 base = 5 keys (got "
+			.. tostring(searchKeysCalls[1] and #searchKeysCalls[1].keys) .. ")")
+	local sawSuf10, sawSuf15, sawSuf20, sawBase = false, false, false, false
+	for _, k in ipairs(searchKeysCalls[1].keys) do
+		if k.itemID == 10504 then
+			if k.itemSuffix == 10 then sawSuf10 = true
+			elseif k.itemSuffix == 15 then sawSuf15 = true
+			elseif k.itemSuffix == 20 then sawSuf20 = true
+			elseif k.itemSuffix == 0 then sawBase = true end
+		end
+	end
+	check(sawSuf10 and sawSuf15 and sawSuf20 and sawBase,
+		"30a: SearchForItemKeys received supplied suffix 15, SellerStats suffixes 10 & 20, and base key")
+
+	-- Empty browse arrives: 10504 has HasKnownVariants()==true -> MUST preserve prior 42000/qty 5/absent=false!
+	-- 7909 has HasKnownVariants()==false -> MUST mark qty=0, absent=true!
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(db.ahPrices[econKey][10504].price == 42000 and db.ahPrices[econKey][10504].qty == 5
+		and db.ahPrices[econKey][10504].absent == false,
+		"30b: Unseen variant-key Green Lens (HasKnownVariants=true) must preserve prior quote, never overwrite to absent=true")
+	check(db.ahPrices[econKey][7909].price == nil and db.ahPrices[econKey][7909].qty == 0
+		and db.ahPrices[econKey][7909].absent == true,
+		"30b: Unseen non-variant item (7909) still marks qty=0, absent=true")
+	check(ns.AHChannel.GetOwner() == nil, "30f: AHChannel released cleanly after quick refresh finishes")
+
+	-- 20 variant items x 3 keys = 60 keys must chunk strictly <= 50 keys per SearchForItemKeys call (48 + 12)
+	searchKeysCalls = {}
+	local ids20 = {}
+	for i = 1, 20 do ids20[i] = 99000 + i end
+	local ok20, cnt20 = ns.MarketScan.StartScopedQuickRefresh(ids20, { scopeKey = "chunk60" })
+	check(ok20 == true and cnt20 == 20, "30a: 20 variant items queued")
+	check(#searchKeysCalls == 1 and #searchKeysCalls[1].keys == 48,
+		"30a: 20x3 keys chunk 1 must stay strictly <= 50 (16 items * 3 = 48 keys, got "
+			.. tostring(searchKeysCalls[1] and #searchKeysCalls[1].keys) .. ")")
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(#searchKeysCalls == 2 and #searchKeysCalls[2].keys == 12,
+		"30a: 20x3 keys chunk 2 must dispatch remaining 12 keys (got "
+			.. tostring(searchKeysCalls[2] and #searchKeysCalls[2].keys) .. ")")
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+
+	-- Single item with 55 keys (54 variants + base) must split <= 50 (50 + 5), merge minPrice/qty, and report done=1/1
+	searchKeysCalls = {}
+	local splitSummary = nil
+	mockBrowseRows = {
+		{ itemKey = { itemID = 99500, itemLevel = 50, itemSuffix = 1, battlePetSpeciesID = 0 }, minPrice = 50000, totalQuantity = 2 },
+	}
+	ns.MarketScan.StartScopedQuickRefresh({ 99500 }, { scopeKey = "split55", onComplete = function(s) splitSummary = s end })
+	check(#searchKeysCalls == 1 and #searchKeysCalls[1].keys == 50,
+		"30a: 55-key single item slice 1 strictly <= 50 keys")
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(#searchKeysCalls == 2 and #searchKeysCalls[2].keys == 5,
+		"30a: 55-key single item slice 2 dispatches remaining 5 keys")
+	mockBrowseRows = {
+		{ itemKey = { itemID = 99500, itemLevel = 50, itemSuffix = 52, battlePetSpeciesID = 0 }, minPrice = 38000, totalQuantity = 4 },
+	}
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(splitSummary ~= nil and splitSummary.done == 1 and splitSummary.total == 1
+		and db.ahPrices[econKey][99500].price == 38000 and db.ahPrices[econKey][99500].qty == 6,
+		"30a: 55-key split item merges lowest minPrice (38000), summed qty (6), and counts done=1/1")
+
+	-- 30c. app.cancelOrderBookScan() & nextBagJob() AH-closed abort fire st.onProgress(active=false, cancelled=true) + app.refresh()
+	local progEvents1 = {}
+	refreshCalls = 0
+	ns.MarketScan.StartScopedQuickRefresh({ 7909, 7910 }, {
+		scopeKey = "cancel_ob",
+		label = "Cancel OB",
+		onProgress = function(st) progEvents1[#progEvents1 + 1] = st end,
+	})
+	check(ns.AHChannel.GetOwner() == "market_scan", "30f: StartScopedQuickRefresh acquires market_scan AHChannel lease")
+	ns.app.cancelOrderBookScan()
+	local lastEv1 = progEvents1[#progEvents1]
+	check(#progEvents1 == 2 and lastEv1.active == false and lastEv1.cancelled == true
+		and lastEv1.scopeKey == "cancel_ob" and lastEv1.total == 2 and refreshCalls >= 1,
+		"30c: app.cancelOrderBookScan must fire st.onProgress(active=false, cancelled=true) and app.refresh()")
+	check(ns.MarketScan.GetQuickRefreshState("cancel_ob") == nil and ns.AHChannel.GetOwner() == nil,
+		"30c: app.cancelOrderBookScan clears quickScopes and releases AHChannel")
+
+	-- nextBagJob() AH-closed abort between batch 1 and batch 2
+	local progEvents2 = {}
+	local ids52 = {}
+	for i = 1, 52 do ids52[i] = 98300 + i end
+	mockBrowseRows = {}
+	mockBrowseFull = true
+	refreshCalls = 0
+	ns.MarketScan.StartScopedQuickRefresh(ids52, {
+		scopeKey = "ah_close_next",
+		label = "Close Next",
+		onProgress = function(st) progEvents2[#progEvents2 + 1] = st end,
+	})
+	ahShown = false -- AH closes right before batch 1 completes and transitions into nextBagJob() for batch 2!
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	local lastEv2 = progEvents2[#progEvents2]
+	check(lastEv2 ~= nil and lastEv2.active == false and lastEv2.cancelled == true
+		and lastEv2.scopeKey == "ah_close_next" and refreshCalls >= 1,
+		"30c: nextBagJob() AH-closed abort must fire st.onProgress(active=false, cancelled=true) and app.refresh()")
+	check(ns.MarketScan.GetQuickRefreshState("ah_close_next") == nil and ns.AHChannel.GetOwner() == nil,
+		"30c: nextBagJob() AH-closed abort clears quickScopes and releases AHChannel")
+	ahShown = true
+
+	-- 30d. AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED cancels bagScan.timer immediately & reschedules via whenBagScanReady
+	searchKeysCalls = {}
+	activeTimers = {}
+	pendingAfter = {}
+	mockReady = true
+	mockBrowseRows = {
+		{ itemKey = { itemID = 7910, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 2900, totalQuantity = 10 },
+	}
+	mockBrowseFull = true
+	ns.MarketScan.StartScopedQuickRefresh({ 7910 }, { scopeKey = "throttle_retry" })
+	check(#searchKeysCalls == 1 and #activeTimers == 1 and activeTimers[1].cancelled == false,
+		"30d: initial batch dispatched and armed 2.5s timeout")
+	mockReady = false
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+	check(activeTimers[1].cancelled == true,
+		"30d: AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED must cancel active 2.5s bagScan.timer immediately")
+	check(#pendingAfter >= 1 and pendingAfter[#pendingAfter].delay < 1.0,
+		"30d: throttled quick refresh schedules short whenBagScanReady retry (<1s) instead of waiting 2.5s")
+	-- Advance mono time past short gap so whenBagScanReady registers bagScan.onReady (mockReady still false),
+	-- then signal AUCTION_HOUSE_THROTTLED_SYSTEM_READY
+	fakeMono = fakeMono + 0.5
+	local gapCount = #pendingAfter
+	for _ = 1, gapCount do
+		local entry = table.remove(pendingAfter, 1)
+		entry.fn()
+	end
+	mockReady = true
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+	check(#searchKeysCalls == 2,
+		"30d: rescheduled batch dispatches immediately on AUCTION_HOUSE_THROTTLED_SYSTEM_READY (calls=" .. tostring(#searchKeysCalls) .. ")")
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(db.ahPrices[econKey][7910].price == 2900 and ns.MarketScan.GetQuickRefreshState("throttle_retry") == nil,
+		"30d: rescheduled batch completes and persists live price")
+
+	-- 30f. ns.AHChannel arbitration (cart_buyer busy blocks StartScopedQuickRefresh) + priority ahead of background lot scans
+	local okLease = ns.AHChannel.TryAcquire("cart_buyer", "commodity")
+	check(okLease == true, "30f: cart_buyer acquired AHChannel")
+	local okBusy, errBusy = ns.MarketScan.StartScopedQuickRefresh({ 7910 }, { scopeKey = "busy_test" })
+	check(okBusy == false and errBusy == "busy",
+		"30f: StartScopedQuickRefresh must respect cart_buyer AHChannel lease and return false, 'busy'")
+	ns.AHChannel.Release("cart_buyer")
+
+	-- Queue a background deep order-book lot scan sitting on QUERY_GAP wait (stage == nil), then start Quick Refresh
+	searchKeysCalls = {}
+	sendSearchCalls = {}
+	pendingAfter = {}
+	fakeMono = fakeMono + 0.01 -- right after lastSent so 1s QUERY_GAP holds the lot scan in stage==nil
+	ns.app.scanOrderBookItems({ 98401, 98402, 98403 }, 100)
+	local lotJob, lotQ = ns.MarketScan.GetBagStatus()
+	check(lotJob ~= nil and lotJob.isOrderBookScan == true and lotQ == 2,
+		"30f: background order-book lot scan active with 2 queued lots")
+	local okPrio = ns.MarketScan.StartScopedQuickRefresh({ 7910 }, { scopeKey = "prio_over_lots" })
+	local activeAfterPrio = ns.MarketScan.GetBagStatus()
+	check(okPrio == true and activeAfterPrio ~= nil and activeAfterPrio.isQuickRefreshBatch == true and #searchKeysCalls == 1,
+		"30f: Quick Refresh jumps ahead of idle background lot scan and dispatches immediately")
+	ns.app.cancelOrderBookScan()
+
+	-- 30g. maxPages truncation with full == false commits pages 1-4 hits AND requeues remaining unseen items cleanly
+	searchKeysCalls = {}
+	sendSearchCalls = {}
+	pendingAfter = {}
+	mockReady = true
+	local reqMoreCount = 0
+	_G.C_AuctionHouse.RequestMoreBrowseResults = function() reqMoreCount = reqMoreCount + 1 end
+	local truncIDs = { 98501, 98502, 98503, 98504 }
+	-- Pages 1..4 only return 98501 & 98502 with full == false (hits maxPages=4)
+	mockBrowseRows = {
+		{ itemKey = { itemID = 98501, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 1100, totalQuantity = 5 },
+	}
+	mockBrowseFull = false
+	local truncSummary = nil
+	ns.MarketScan.StartScopedQuickRefresh(truncIDs, {
+		scopeKey = "trunc_requeue",
+		onComplete = function(s) truncSummary = s end,
+	})
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") -- page 1
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", {
+		{ itemKey = { itemID = 98502, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 2200, totalQuantity = 6 },
+	}) -- page 2
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", {
+		{ itemKey = { itemID = 98501, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 1100, totalQuantity = 5 },
+	}) -- page 3 (duplicate sig grows #results so not stalled)
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", {
+		{ itemKey = { itemID = 98502, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 2200, totalQuantity = 6 },
+	}) -- page 4 -> hits maxPages=4 with full=false!
+
+	check(db.ahPrices[econKey][98501] and db.ahPrices[econKey][98501].price == 1100
+		and db.ahPrices[econKey][98502] and db.ahPrices[econKey][98502].price == 2200,
+		"30g: pages 1-4 hits (98501, 98502) committed immediately when maxPages hit")
+	check(truncSummary == nil and ns.MarketScan.GetQuickRefreshState("trunc_requeue") ~= nil
+		and #searchKeysCalls == 2 and #searchKeysCalls[2].keys < 4,
+		"30g: remaining unseen items (98503, 98504) requeued into smaller batch instead of silently dropped")
+
+	-- Now simulate the smaller chunk ALSO hitting maxPages with full=false (or single item fallback) -> falls back to SendSearchQuery!
+	mockBrowseRows = {}
+	mockBrowseFull = false
+	mockCommRows[98503] = { { unitPrice = 3300, quantity = 7, numOwnerItems = 0, timeLeftSeconds = 43200 } }
+	mockCommRows[98504] = { { unitPrice = 4400, quantity = 8, numOwnerItems = 0, timeLeftSeconds = 43200 } }
+	-- Finish smaller chunk #1 (98503) via 4 pages with full=false -> should fall back to SendSearchQuery for 98503!
+	for p = 1, 4 do
+		if p == 1 then
+			ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+		else
+			ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", {
+				{ itemKey = { itemID = 999999, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 1, totalQuantity = 1 },
+			})
+		end
+	end
+	-- Complete SendSearchQuery for 98503
+	fakeMono = fakeMono + 0.5
+	while #pendingAfter > 0 do local e = table.remove(pendingAfter, 1); e.fn() end
+	check(#sendSearchCalls >= 1 and sendSearchCalls[1].itemID == 98503,
+		"30g: depth-1 truncated chunk falls back cleanly to SendSearchQuery for unseen 98503")
+	ns.MarketScan.HandleEvent("COMMODITY_SEARCH_RESULTS_RECEIVED", 98503)
+	-- Complete smaller chunk #2 (98504) cleanly with full=true
+	fakeMono = fakeMono + 0.5
+	while #pendingAfter > 0 do local e = table.remove(pendingAfter, 1); e.fn() end
+	mockBrowseRows = {
+		{ itemKey = { itemID = 98504, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 4400, totalQuantity = 8 },
+	}
+	mockBrowseFull = true
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(db.ahPrices[econKey][98503] and db.ahPrices[econKey][98503].price == 3300
+		and db.ahPrices[econKey][98504] and db.ahPrices[econKey][98504].price == 4400,
+		"30g: all requeued unseen items (98503 via SendSearchQuery, 98504 via smaller chunk) persisted exact prices")
+	check(truncSummary ~= nil and truncSummary.done == 4 and truncSummary.total == 4 and truncSummary.updated == 4,
+		"30g: truncated+requeued scope completes with exact done=4/4, updated=4 (got done="
+			.. tostring(truncSummary and truncSummary.done) .. ", updated=" .. tostring(truncSummary and truncSummary.updated) .. ")")
+
+	-- 30h. Cycle 2 Finding #1: Split item (>50 keys) Slice 1 failure & Slice 1 incomplete must NOT double-count done or commit partial quote
+	db.ahPrices[econKey][99500] = { price = 41000, lastPrice = 41000, lastAt = nowTs - 60, qty = 3, absent = false, at = nowTs - 60 }
+	searchKeysCalls = {}
+	local splitFailSummary = nil
+	mockBrowseRows = {
+		{ itemKey = { itemID = 99500, itemLevel = 50, itemSuffix = 52, battlePetSpeciesID = 0 }, minPrice = 25000, totalQuantity = 2 },
+	}
+	mockBrowseFull = true
+	ns.MarketScan.StartScopedQuickRefresh({ 99500 }, {
+		scopeKey = "split55_fail",
+		onComplete = function(s) splitFailSummary = s end,
+	})
+	check(#searchKeysCalls == 1 and #searchKeysCalls[1].keys == 50, "30h: Slice 1 dispatched (50 keys)")
+	-- Fail Slice 1 via AUCTION_HOUSE_BROWSE_FAILURE
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_FAILURE")
+	local stMidSplit = ns.MarketScan.GetQuickRefreshState("split55_fail")
+	check(stMidSplit ~= nil and stMidSplit.done == 0 and stMidSplit.total == 1,
+		"30h: Slice 1 failure must keep done=0/1 so Slice 2 does not double-count (got done=" .. tostring(stMidSplit and stMidSplit.done) .. ")")
+	check(#searchKeysCalls == 2 and #searchKeysCalls[2].keys == 5, "30h: Slice 2 dispatched (5 keys) after Slice 1 failure")
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(splitFailSummary ~= nil and splitFailSummary.done == 1 and splitFailSummary.total == 1
+		and splitFailSummary.failed == 1 and splitFailSummary.updated == 0,
+		"30h: Slice 1 failure + Slice 2 arrival must report done=1/1, failed=1, updated=0 (got done="
+			.. tostring(splitFailSummary and splitFailSummary.done) .. " failed=" .. tostring(splitFailSummary and splitFailSummary.failed) .. ")")
+	check(db.ahPrices[econKey][99500].price == 41000 and db.ahPrices[econKey][99500].qty == 3,
+		"30h: Split Slice 1 failure must preserve prior quote on 99500 instead of writing partial Slice 2 price")
+
+	-- Slice 1 incomplete (full=false without RequestMore) must mark acc.incomplete=true and preserve prior quote
+	local savedReqMore = _G.C_AuctionHouse.RequestMoreBrowseResults
+	_G.C_AuctionHouse.RequestMoreBrowseResults = nil
+	searchKeysCalls = {}
+	local splitIncSummary = nil
+	mockBrowseRows = {
+		{ itemKey = { itemID = 99500, itemLevel = 50, itemSuffix = 1, battlePetSpeciesID = 0 }, minPrice = 29000, totalQuantity = 1 },
+	}
+	mockBrowseFull = false
+	ns.MarketScan.StartScopedQuickRefresh({ 99500 }, {
+		scopeKey = "split55_inc",
+		onComplete = function(s) splitIncSummary = s end,
+	})
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") -- Slice 1 incomplete (full=false)
+	mockBrowseRows = {
+		{ itemKey = { itemID = 99500, itemLevel = 50, itemSuffix = 52, battlePetSpeciesID = 0 }, minPrice = 27000, totalQuantity = 2 },
+	}
+	mockBrowseFull = true
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") -- Slice 2 complete
+	_G.C_AuctionHouse.RequestMoreBrowseResults = savedReqMore
+	check(splitIncSummary ~= nil and splitIncSummary.done == 1 and splitIncSummary.total == 1
+		and splitIncSummary.failed == 1 and db.ahPrices[econKey][99500].price == 41000,
+		"30h: Incomplete Slice 1 must propagate acc.incomplete=true to Slice 2 and preserve prior quote")
+
+	-- 30i. Cycle 2 Finding #3: Duplicate DROPPED events during RequestMoreBrowseResults pagination never double-dispatch
+	local reqMoreCallsDedup = 0
+	_G.C_AuctionHouse.RequestMoreBrowseResults = function() reqMoreCallsDedup = reqMoreCallsDedup + 1 end
+	searchKeysCalls = {}
+	pendingAfter = {}
+	mockReady = true
+	mockBrowseRows = {
+		{ itemKey = { itemID = 7910, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 3100, totalQuantity = 5 },
+	}
+	mockBrowseFull = false
+	ns.MarketScan.StartScopedQuickRefresh({ 7910, 3864 }, { scopeKey = "dedup_more" })
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") -- dispatches initial RequestMoreBrowseResults (#1)
+	check(reqMoreCallsDedup == 1, "30i: initial incomplete page dispatches 1 RequestMoreBrowseResults call")
+	-- Fire TWO AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED events back-to-back BEFORE timers drain!
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+	ns.MarketScan.HandleEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+	fakeMono = fakeMono + 1.0
+	local drainN = #pendingAfter
+	for _ = 1, drainN do
+		local entry = table.remove(pendingAfter, 1)
+		entry.fn()
+	end
+	check(reqMoreCallsDedup == 2,
+		"30i: 1 initial RequestMore + 2 DROPPED events before timer drain must dispatch exactly 2 calls total (got "
+			.. tostring(reqMoreCallsDedup) .. ")")
+	ns.MarketScan.CancelQuickRefresh("dedup_more")
+
+	-- Restore mocks cleanly
+	ns.SellerStats = savedSellerStats
+	_G.AuctionHouseFrame = savedAHFrame
+	_G.AuctionFrame = savedAF
+	_G.C_AuctionHouse = savedCAH
+	_G.GetTime = savedGetTime
+	if ns.app then ns.app.refresh = savedAppRefresh end
+	if C_Timer then
+		C_Timer.After = savedTimerAfter
+		C_Timer.NewTimer = savedTimerNew
+	end
+	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+	db.ahVariants = savedVariants
+	db.ahPrices[econKey] = {}
+	db.ahLots[econKey] = {}
+	db.ahDaily[econKey] = {}
+	db.ahHistory[econKey] = {}
+	db.ahSnapshots[econKey] = {}
+end)()
+
 -- Restore globals/state
 _G.TSM_API = origTSM
 _G.Auctionator = origAuctionator

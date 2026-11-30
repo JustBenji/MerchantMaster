@@ -1405,6 +1405,13 @@ do
     Store.DayKeyToDayNum = dayKeyToDayNum
     Store.DayNumToDayKey = dayNumToDayKey
 
+    local function isCharEntryBackfilled(pt, entry)
+        if type(entry) ~= "table" then return false end
+        if entry.backfilled == true then return true end
+        if entry.backfilled == false then return false end
+        return type(pt) == "table" and pt.backfilled == true
+    end
+
     function Store.SaveHistoricalIntradayPoint(dayKey, hourTs, charsMap, opts)
         if not writable() then return false end
         local ts = tonumber(hourTs)
@@ -1418,34 +1425,47 @@ do
         local hr = tonumber(fmtDate("%H", ts)) or 0
         if hr < 0 then hr = 0 elseif hr > 23 then hr = 23 end
         local hourKey = string.format("%02d", hr)
+        local allowUpgrade = not (type(opts) == "table" and opts.upgradeBackfilled == false)
         local intraday = ensure(DB, "intradaySnaps")
         local existingDay = intraday[dk]
         local existingPt = type(existingDay) == "table" and type(existingDay.points) == "table" and existingDay.points[hourKey] or nil
-        if type(existingPt) == "table" and type(existingPt.chars) == "table" and next(existingPt.chars) ~= nil then
-            return false
-        end
-        local chars, count = {}, 0
+        local hasExisting = (type(existingPt) == "table" and type(existingPt.chars) == "table" and next(existingPt.chars) ~= nil)
+        local toWrite, count = {}, 0
         for ck, snap in pairs(charsMap) do
             if type(ck) == "string" and ck ~= "" and type(snap) == "table" then
-                chars[ck] = {
-                    gold = max(0, floor(fin(snap.gold) + 0.5)),
-                    items = max(0, floor(fin(snap.items) + 0.5)),
-                    listed = max(0, floor(fin(snap.listed) + 0.5)),
-                    econ = (type(snap.econ) == "string" and snap.econ ~= "") and snap.econ or Store.DeriveEcon(ck),
-                }
-                count = count + 1
+                local prev = hasExisting and existingPt.chars[ck] or nil
+                local canWrite = (prev == nil) or (allowUpgrade and isCharEntryBackfilled(existingPt, prev))
+                if canWrite then
+                    toWrite[ck] = {
+                        gold = max(0, floor(fin(snap.gold) + 0.5)),
+                        items = max(0, floor(fin(snap.items) + 0.5)),
+                        listed = max(0, floor(fin(snap.listed) + 0.5)),
+                        econ = (type(snap.econ) == "string" and snap.econ ~= "") and snap.econ or Store.DeriveEcon(ck),
+                        frozen = true,
+                        backfilled = true,
+                    }
+                    count = count + 1
+                end
             end
         end
         if count == 0 then return false end
-        local dayRec = ensure(intraday, dk)
-        local pts = ensure(dayRec, "points")
-        pts[hourKey] = {
-            time = floor(ts / 3600) * 3600,
-            hour = hr,
-            chars = chars,
-            frozen = true,
-            backfilled = true,
-        }
+        if hasExisting then
+            for ck, entry in pairs(toWrite) do
+                existingPt.chars[ck] = entry
+            end
+            if existingPt.time == nil then existingPt.time = floor(ts / 3600) * 3600 end
+            if existingPt.hour == nil then existingPt.hour = hr end
+        else
+            local dayRec = ensure(intraday, dk)
+            local pts = ensure(dayRec, "points")
+            pts[hourKey] = {
+                time = floor(ts / 3600) * 3600,
+                hour = hr,
+                chars = toWrite,
+                frozen = true,
+                backfilled = true,
+            }
+        end
         local minKeepDay = Store.DayKey(now - INTRADAY_RETENTION_DAYS * 86400)
         for existingDk in pairs(intraday) do
             if type(existingDk) == "string" and existingDk < minKeepDay then
@@ -1472,9 +1492,13 @@ do
             and floor(now / 86400)
             or dayKeyToDayNum(Store.DayKey(now))
         if not todayNum or dayNum < (todayNum - 7) or dayNum >= todayNum then return false end
+        local allowUpgrade = not (type(opts) == "table" and opts.upgradeBackfilled == false)
         local charSnaps = type(DB.snaps) == "table" and DB.snaps[char] or nil
-        if type(charSnaps) == "table" and charSnaps[dayKey] ~= nil then
-            return false
+        local existing = type(charSnaps) == "table" and charSnaps[dayKey] or nil
+        if existing ~= nil then
+            if not (allowUpgrade and type(existing) == "table" and existing.backfilled == true) then
+                return false
+            end
         end
         ensure(DB.snaps, char)[dayKey] = {
             gold = max(0, floor(fin(snap.gold) + 0.5)),

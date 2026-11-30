@@ -843,13 +843,17 @@ test('immutable <=7d historical intraday/daily snaps and wealthBackfill watermar
     check(snap7 and snap7.frozen == true and snap7.gold == 300000 and snap7.items == 400000 and snap7.listed == 10000,
         'saved historical daily snap stores exact amounts and frozen=true')
 
-    -- Refuses overwriting existing live or frozen snaps
+    -- Refuses overwriting existing live snaps, while allowing upgrade of backfilled==true snaps (unless upgradeBackfilled=false)
     check(S.SaveHistoricalDailySnap(char, day3, { gold = 999, items = 999, listed = 0, econ = econ }) == false,
         'SaveHistoricalDailySnap never overwrites existing live daily snap')
     check(S.db.snaps[char][day3].gold == 500000, 'existing live daily snap stays intact')
-    check(S.SaveHistoricalDailySnap(char, day7, { gold = 999, items = 999, listed = 0, econ = econ }) == false,
-        'SaveHistoricalDailySnap never overwrites existing frozen daily snap')
-    check(S.db.snaps[char][day7].gold == 300000, 'existing frozen daily snap stays intact')
+    check(S.SaveHistoricalDailySnap(char, day7, { gold = 999, items = 999, listed = 0, econ = econ }, { upgradeBackfilled = false }) == false,
+        'SaveHistoricalDailySnap respects upgradeBackfilled=false on existing backfilled daily snap')
+    check(S.db.snaps[char][day7].gold == 300000, 'backfilled daily snap stays intact when upgradeBackfilled=false')
+    check(S.SaveHistoricalDailySnap(char, day7, { gold = 305000, items = 410000, listed = 10000, econ = econ }) == true,
+        'SaveHistoricalDailySnap allows upgrading existing backfilled==true daily snap')
+    check(S.db.snaps[char][day7].gold == 305000 and S.db.snaps[char][day7].items == 410000 and S.db.snaps[char][day7].backfilled == true,
+        'upgraded backfilled daily snap persists new values with backfilled=true')
 
     -- Refuses today, future, and >7d days without touching existing >7d rows
     check(S.SaveHistoricalDailySnap(char, dayToday, { gold = 1, items = 0, listed = 0, econ = econ }) == false,
@@ -864,7 +868,7 @@ test('immutable <=7d historical intraday/daily snaps and wealthBackfill watermar
     check(S.db.snaps[char][day10].gold == 111000 and S.db.snaps[char][day10].items == 222000 and S.db.snaps[char][day10].frozen == nil,
         '>7d daily snap is completely untouched')
 
-    -- SaveHistoricalIntradayPoint: <=7d accepted, >7d/future refused, existing points immutable
+    -- SaveHistoricalIntradayPoint: <=7d accepted, >7d/future refused, live entries immutable, multi-economy merge & backfilled upgrade
     local tPast5h = math.floor(now / 3600) * 3600 - 5 * 3600
     local dk5h = S.DayKey(tPast5h)
     local hk5h = string.format('%02d', tonumber(date('%H', tPast5h)) or 0)
@@ -873,14 +877,44 @@ test('immutable <=7d historical intraday/daily snaps and wealthBackfill watermar
     })
     check(okIntra == true, 'SaveHistoricalIntradayPoint accepts <=7d missing hourly slot')
     local pt5h = S.db.intradaySnaps[dk5h] and S.db.intradaySnaps[dk5h].points[hk5h]
-    check(pt5h and pt5h.frozen == true and pt5h.chars[char].gold == 250000 and pt5h.chars[char].items == 150000,
-        'historical intraday point persisted with frozen=true and exact values')
+    check(pt5h and pt5h.frozen == true and pt5h.chars[char].gold == 250000 and pt5h.chars[char].items == 150000 and pt5h.chars[char].backfilled == true,
+        'historical intraday point persisted with frozen=true, backfilled=true, and exact values')
 
-    -- Refuses overwriting an already-recorded intraday point
+    -- Respects upgradeBackfilled=false, upgrades backfilled==true by default, and merges missing second-economy chars
     check(S.SaveHistoricalIntradayPoint(dk5h, tPast5h, {
         [char] = { gold = 999999, items = 999999, listed = 0, econ = econ },
-    }) == false, 'SaveHistoricalIntradayPoint never overwrites already-recorded point')
-    check(S.db.intradaySnaps[dk5h].points[hk5h].chars[char].gold == 250000, 'recorded intraday point stays unchanged')
+    }, { upgradeBackfilled = false }) == false, 'SaveHistoricalIntradayPoint respects upgradeBackfilled=false on backfilled char')
+    check(S.db.intradaySnaps[dk5h].points[hk5h].chars[char].gold == 250000, 'backfilled char unchanged when upgradeBackfilled=false')
+    check(S.SaveHistoricalIntradayPoint(dk5h, tPast5h, {
+        [char] = { gold = 255000, items = 165000, listed = 25000, econ = econ },
+    }) == true, 'SaveHistoricalIntradayPoint upgrades existing backfilled==true char entry')
+    check(S.db.intradaySnaps[dk5h].points[hk5h].chars[char].items == 165000, 'upgraded backfilled intraday char stores richer item valuation')
+
+    -- Live intraday point (SaveSnapshot): refuses overwriting live char, merges missing second-economy char, and only upgrades backfilled char
+    local tPast6h = tPast5h - 3600
+    local dk6h = S.DayKey(tPast6h)
+    local hk6h = string.format('%02d', tonumber(date('%H', tPast6h)) or 0)
+    local allyChar = 'Normal-Alliance-Forever-Jaina Proudmoore'
+    S.SaveSnapshot(char, dk6h, { gold = 420000, items = 80000, listed = 0, econ = econ, time = tPast6h })
+    check(S.SaveHistoricalIntradayPoint(dk6h, tPast6h, {
+        [char] = { gold = 999999, items = 999999, listed = 0, econ = econ },
+    }) == false, 'SaveHistoricalIntradayPoint NEVER overwrites live recorded intraday char')
+    check(S.db.intradaySnaps[dk6h].points[hk6h].chars[char].gold == 420000, 'live intraday char gold remains 420000')
+    check(S.SaveHistoricalIntradayPoint(dk6h, tPast6h, {
+        [char] = { gold = 999999, items = 999999, listed = 0, econ = econ },
+        [allyChar] = { gold = 180000, items = 90000, listed = 0, econ = 'Normal-Alliance' },
+    }) == true, 'SaveHistoricalIntradayPoint merges missing second-economy char into existing live point')
+    local pt6h = S.db.intradaySnaps[dk6h].points[hk6h]
+    check(pt6h.backfilled == nil and pt6h.chars[char].gold == 420000 and pt6h.chars[char].backfilled == nil,
+        'merging second-economy char keeps existing live char intact and non-backfilled')
+    check(pt6h.chars[allyChar] and pt6h.chars[allyChar].gold == 180000 and pt6h.chars[allyChar].backfilled == true and pt6h.chars[allyChar].frozen == true,
+        'merged second-economy char is tagged backfilled=true and frozen=true')
+    check(S.SaveHistoricalIntradayPoint(dk6h, tPast6h, {
+        [char] = { gold = 111, items = 111, listed = 0, econ = econ },
+        [allyChar] = { gold = 180000, items = 125000, listed = 0, econ = 'Normal-Alliance' },
+    }) == true, 'subsequent upgrade updates only backfilled second-economy char without touching live char')
+    check(pt6h.chars[char].gold == 420000 and pt6h.chars[allyChar].items == 125000,
+        'mixed live+backfilled point protects live char while upgrading backfilled char')
 
     -- Allows filling an explicitly empty chars slot
     local tPast4h = tPast5h + 3600

@@ -1627,7 +1627,7 @@ do
             { itemID = vendorID, qty = 1 },
         },
     }
-    nsB.VENDOR_REAGENTS = setmetatable({ [vendorID] = 250 }, { __index = origVendor or {} })
+    nsB.VENDOR_REAGENTS = setmetatable({ [vendorID] = 250, [910998] = 100 }, { __index = origVendor or {} })
     local testRecs = {}
     for i, rec in ipairs(origRecipes or {}) do testRecs[i] = rec end
     testRecs[#testRecs + 1] = mainRec
@@ -1674,16 +1674,35 @@ do
         and #collected == 8,
         "15f: DeepAnalysis.CollectQuickRefreshItems gathers target+scroll+direct+sub-craft+DE+UsedIn(output+companion) deduped & skips vendor (got " .. tostring(#collected) .. ")")
 
-    -- AH closed state & tooltip
+    -- AH closed state, tooltip scope & chat notice on click
+    local origChat = _G.DEFAULT_CHAT_FRAME
+    local chatMsgs = {}
+    _G.DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) chatMsgs[#chatMsgs + 1] = tostring(m) end }
     check(qrBtn:IsShown() and qrBtn._qrState == "ah_closed" and (qrBtn:GetAlpha() or 1) < 0.8,
         "15f: hdr.quickRefreshBtn stays visible & dimmed when AH is closed")
     qrBtn:GetScript("OnEnter")(qrBtn)
     local closedTip = table.concat(GameTooltip._lines or {}, "\n")
     check(closedTip:find("Quick Refresh (8 items)", 1, true) ~= nil
+        and closedTip:find("target, reagents, DE outputs, and Used In recipes", 1, true) ~= nil
         and closedTip:find("Open the Auction House to scan these items.", 1, true) ~= nil,
-        "15f: AH-closed tooltip shows item count and AH prompt (got: " .. closedTip .. ")")
+        "15f: AH-closed tooltip shows item count, scope, and AH prompt (got: " .. closedTip .. ")")
     qrBtn:Click("LeftButton")
-    check(#startCalls == 0, "15f: clicking hdr.quickRefreshBtn while AH closed safely does not scan")
+    check(#startCalls == 0 and #chatMsgs == 1 and chatMsgs[1]:find("Open the Auction House", 1, true) ~= nil,
+        "15f: clicking hdr.quickRefreshBtn while AH closed does not scan and emits chat notice")
+
+    -- Classic AH (AuctionFrame open without C_AuctionHouse) stays dimmed & emits modern-AH notice
+    local origCAH = _G.C_AuctionHouse
+    local origAF = _G.AuctionFrame
+    _G.C_AuctionHouse = nil
+    _G.AuctionFrame = { IsShown = function() return true end }
+    qrBtn:GetScript("OnEnter")(qrBtn)
+    check(qrBtn._qrState == "ah_closed" and qrBtn._qrAHOpen == false,
+        "15f: Classic AuctionFrame without C_AuctionHouse stays dimmed matching MarketScan.IsAHOpen()")
+    qrBtn:Click("LeftButton")
+    check(#startCalls == 0 and #chatMsgs == 2 and chatMsgs[2]:find("modern Auction House", 1, true) ~= nil,
+        "15f: Classic AH click emits modern-AH notice")
+    _G.C_AuctionHouse = origCAH
+    _G.AuctionFrame = origAF
 
     -- AH open -> start, progress tooltip, cancel, and onComplete refresh
     if _G.AuctionHouseFrame then
@@ -1696,6 +1715,14 @@ do
     check(qrBtn._qrState == "ready" and (qrBtn:GetAlpha() or 0) == 1
         and openTip:find("Scans live AH prices for target, reagents, DE outputs, and Used In recipes (8 items).", 1, true) ~= nil,
         "15f: AH-open tooltip explains full Deep Analysis scope & count")
+
+    -- Empty target click while AH open emits clear notice instead of silent no-op
+    daB.ShowTarget({ kind = "item", itemID = 910998, name = "Vendor Only Item" })
+    qrBtn:Click("LeftButton")
+    check(#startCalls == 0 and qrBtn._qrState == "empty" and #chatMsgs == 3
+        and chatMsgs[3]:find("No AH-scannable items", 1, true) ~= nil,
+        "15f: clicking hdr.quickRefreshBtn when empty emits clear notice")
+    daB.ShowTarget({ kind = "recipe", itemID = tgtID, name = "Deep QR Target Armor", recipe = mainRec, row = { recipe = mainRec, outputItemID = tgtID, name = "Deep QR Target Armor" } })
 
     qrBtn:Click("LeftButton")
     check(#startCalls == 1 and startCalls[1].opts.scopeKey == "deep"
@@ -1722,10 +1749,42 @@ do
     daB.Refresh = origDARefresh
     check(daRefreshed == 1, "15f: Deep Analysis onComplete triggers DeepAnalysis.Refresh() immediately")
 
-    -- Secret-value / secret-table AuctionHouseFrame regression (Bug #2a)
+    -- Secret-value / secret-table hardening across AuctionHouseFrame, CollectQuickRefreshItems & QR.showTooltip
     local origIsSecretVal, origIsSecretTbl = _G.issecretvalue, _G.issecrettable
     local secretTbl = setmetatable({}, { __index = function() error("secret table indexed") end })
+    local secretNum = setmetatable({}, { __tostring = function() error("secret val tostring") end })
     _G.issecrettable = function(v) return v == secretTbl end
+    _G.issecretvalue = function(v) return v == secretNum or v == secretTbl end
+
+    -- Secret reagent / mover / st.done / st.total values never throw in CollectQuickRefreshItems & QR.showTooltip
+    daB.ShowTarget({ kind = "recipe", itemID = tgtID, name = "Deep QR Target Armor", recipe = mainRec, row = { recipe = mainRec, outputItemID = tgtID, name = "Deep QR Target Armor" } })
+    local origReagents = mainRec.reagents
+    mainRec.reagents = {
+        secretTbl,
+        { itemID = secretNum, qty = 1 },
+        { itemID = directReagID, qty = 1 },
+    }
+    local stData = daB.GetState and daB.GetState().data
+    local origMovers = stData and stData.movers
+    if stData then
+        stData.movers = { secretTbl, { itemID = secretNum }, { itemID = subCraftID } }
+    end
+    local okSecCollect, secCollected = pcall(daB.CollectQuickRefreshItems)
+    mainRec.reagents = origReagents
+    if stData then stData.movers = origMovers end
+    local secHasDirect, secHasSub = false, false
+    for _, id in ipairs(secCollected or {}) do
+        if id == directReagID then secHasDirect = true
+        elseif id == subCraftID then secHasSub = true end
+    end
+    check(okSecCollect and secHasDirect and (not stData or secHasSub),
+        "15f: CollectQuickRefreshItems safely skips secret reagent/mover tables & itemIDs without throwing")
+    mockState = { active = true, scopeKey = "deep", done = secretNum, total = secretNum, label = "Deep Analysis" }
+    local okSecTip = pcall(function() qrBtn:GetScript("OnEnter")(qrBtn) end)
+    mockState = nil
+    check(okSecTip, "15f: QR.showTooltip safely handles secret st.done / st.total without throwing")
+
+    _G.issecretvalue = origIsSecretVal
     _G.AuctionHouseFrame = secretTbl
     local okSecTbl = pcall(function()
         qrBtn:GetScript("OnEnter")(qrBtn)
@@ -1745,6 +1804,7 @@ do
     check(okSecVal and qrBtn._qrState == "ah_closed" and qrBtn._qrAHOpen == false and #startCalls == 1,
         "15f: Deep Analysis quickRefreshBtn handles secret IsShown() return without crashing or treating AH as open")
     _G.issecretvalue, _G.issecrettable = origIsSecretVal, origIsSecretTbl
+    _G.DEFAULT_CHAT_FRAME = origChat
 
     _G.AuctionHouseFrame = origAH
     if origAH and origAH.SetShown then origAH:SetShown(origAHShown == true) end

@@ -909,6 +909,149 @@ do
     check(emptyY == -26, "bestPanel.emptyFs uses y-offset -26 below strip (got " .. tostring(emptyY) .. ")")
     check(strip.kickerFs ~= nil and strip.itemFs ~= nil and strip.profitFs ~= nil,
         "bestSaleStrip single-line fontstrings present")
+
+    -- 11. Cycle 1 Regressions: interior hourly gap stepping, usedFallback, isBackfilled, hover notes & real Pricing.GetItemHistoricalPriceAt 8d + no curDay leak
+    resetLedger()
+    local t11Now = localTime(2026, 11, 17, 14, 30)
+    local t11_08 = localTime(2026, 11, 17, 8, 0)  -- slot 18 (live recorded snapshot)
+    local t11_09 = localTime(2026, 11, 17, 9, 0)  -- slot 19 (unrecorded interior gap with +15g AH profit)
+    local t11_10 = localTime(2026, 11, 17, 10, 0) -- slot 20 (backfilled snapshot)
+    local t11_11 = localTime(2026, 11, 17, 11, 0) -- slot 21 (unrecorded interior gap with -5g postage)
+    local t11_12 = localTime(2026, 11, 17, 12, 0) -- slot 22 (live recorded snapshot)
+    local dk11Today = Store.DayKey(t11Now)
+
+    -- (a) usedFallback == false when no intraday snaps & no deltas; true when no intraday snaps & deltas exist
+    hostEnv.setFixtureNow(t11Now)
+    local wEmpty = Brief.BuildWealthChartSeries("hourly", "24h", ECON, { series = {}, latestTotal = 1000000 }, t11Now)
+    check(wEmpty.usedIntradaySnaps == false and wEmpty.usedFallback == false and wEmpty.isLedgerDerived == true,
+        "no intraday snaps + zero deltas sets usedFallback=false, isLedgerDerived=true")
+    Store.Append({
+        char = CHAR_MAIN, econ = ECON, type = "AH_SELL", itemID = 4304, qty = 1,
+        total = 250000, cogs = 100000, time = t11_09 + 900,
+        extra = { gross = 263158, fee = 13158, name = "Thick Leather" },
+    }) -- +15g profit in slot 19
+    Store.Append({
+        char = CHAR_MAIN, econ = ECON, type = "POSTAGE", itemID = 0, qty = 1,
+        total = -50000, time = t11_11 + 900,
+    }) -- -5g postage in slot 21
+    local wFallback = Brief.BuildWealthChartSeries("hourly", "24h", ECON, { series = {}, latestTotal = 1000000 }, t11Now)
+    check(wFallback.usedIntradaySnaps == false and wFallback.usedFallback == true and wFallback.isBackfilled == false,
+        "no intraday snaps + non-zero deltas sets usedFallback=true")
+
+    -- (b) Interior unrecorded hourly slots step cleanly with deltaBySlot instead of flat-carrying lastVal
+    hostEnv.setFixtureNow(t11_08)
+    Store.SaveSnapshot(CHAR_MAIN, dk11Today, { gold = 1000000, items = 0, listed = 0, econ = ECON, time = t11_08 }) -- 100g live
+    hostEnv.setFixtureNow(t11_12)
+    Store.SaveSnapshot(CHAR_MAIN, dk11Today, { gold = 1400000, items = 0, listed = 0, econ = ECON, time = t11_12 }) -- 140g live
+    hostEnv.setFixtureNow(t11Now)
+    check(Store.SaveHistoricalIntradayPoint(dk11Today, t11_10, {
+        [CHAR_MAIN] = { gold = 1250000, items = 0, listed = 0, econ = ECON },
+    }, { now = t11Now }) == true, "save backfilled 10:00 point (125g)")
+
+    local wMixed = Brief.BuildWealthChartSeries("hourly", "24h", ECON, { series = {}, latestTotal = 1600000 }, t11Now)
+    check(wMixed.usedIntradaySnaps == true and wMixed.usedFallback == false and wMixed.isBackfilled == true and wMixed.hasLiveSnaps == true,
+        "mixed live+backfilled hourly series sets usedFallback=false, isBackfilled=true, hasLiveSnaps=true")
+    check(wMixed.points[18].value == 1000000 and wMixed.points[18].pointKind == "snapshot" and wMixed.points[18].isBackfilled == false,
+        "slot 18 (08:00) is live recorded snapshot at 100g")
+    check(wMixed.points[19].value == 1150000 and wMixed.points[19].pointKind == "estimated" and wMixed.points[19].isEstimated == true,
+        "interior gap slot 19 (09:00) steps 100g + 15g = 115g via deltaBySlot instead of flat 100g (got " .. tostring(wMixed.points[19].value) .. ")")
+    check(wMixed.points[20].value == 1250000 and wMixed.points[20].pointKind == "backfilled" and wMixed.points[20].isBackfilled == true,
+        "slot 20 (10:00) is backfilled snapshot at 125g")
+    check(wMixed.points[21].value == 1200000 and wMixed.points[21].pointKind == "estimated",
+        "interior gap slot 21 (11:00) steps 125g - 5g = 120g via deltaBySlot instead of flat 125g (got " .. tostring(wMixed.points[21].value) .. ")")
+    check(wMixed.points[22].value == 1400000 and wMixed.points[22].pointKind == "snapshot",
+        "slot 22 (12:00) snaps to live recorded snapshot at 140g")
+    check(wMixed.points[24].value == 1600000 and wMixed.points[24].pointKind == "live",
+        "slot 24 (14:00) is live current wealth at 160g")
+
+    -- (c) Chart hover tooltip & hoverMeta label distinguish live snapshot vs backfilled vs estimated vs live points
+    viewC1:Show()
+    viewC1:GetState().wealthMode = "hourly"
+    viewC1:Refresh(true, t11Now)
+    local wChart = viewC1.wealthChart
+    local function readHitTip(slotIdx)
+        local lines = {}
+        local mockTip = {
+            AddLine = function(_, txt) lines[#lines + 1] = tostring(txt) end,
+            AddDoubleLine = function(_, l, r) lines[#lines + 1] = tostring(l) .. "=" .. tostring(r) end,
+        }
+        local hit = wChart._hits and wChart._hits[slotIdx]
+        if hit and type(hit.tooltip) == "function" then hit.tooltip(mockTip) end
+        return table.concat(lines, " | "), (hit and hit.hoverMeta and hit.hoverMeta.label) or ""
+    end
+    local tip18, lbl18 = readHitTip(18)
+    local tip19, lbl19 = readHitTip(19)
+    local tip20, lbl20 = readHitTip(20)
+    local tip24, lbl24 = readHitTip(24)
+    check(tip18:find("Live recorded snapshot", 1, true) ~= nil and lbl18:find("[Snapshot]", 1, true) ~= nil,
+        "live snapshot hit hover clearly labels Live recorded snapshot (got " .. tip18 .. " / " .. lbl18 .. ")")
+    check(tip19:find("Estimated from ledger deltas", 1, true) ~= nil and lbl19:find("[Est.]", 1, true) ~= nil,
+        "estimated interior hit hover clearly labels Estimated from ledger deltas (got " .. tip19 .. " / " .. lbl19 .. ")")
+    check(tip20:find("Backfilled", 1, true) ~= nil and lbl20:find("[Backfill]", 1, true) ~= nil,
+        "backfilled hit hover clearly labels Backfilled (got " .. tip20 .. " / " .. lbl20 .. ")")
+    check(tip24:find("Live current wealth", 1, true) ~= nil and lbl24:find("[Live]", 1, true) ~= nil,
+        "live slot 24 hit hover clearly labels Live current wealth (got " .. tip24 .. " / " .. lbl24 .. ")")
+
+    -- (d) Real Pricing.GetItemHistoricalPriceAt & 8-day GetItemSnapshotHist7d (no curDay/LATEST leak + no yesterday 23:00 leak into hist24 gap)
+    if ns.Pricing and type(ns.Pricing.GetItemHistoricalPriceAt) == "function" and type(_G.MERCHANTMASTER_LOAD_SNAPSHOTS) == "function" then
+        local B32 = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+        local function encB32(num)
+            num = math.floor(num or 0)
+            if num <= 0 then return "0" end
+            local out = {}
+            while num > 0 do
+                local rem = num % 32
+                out[#out + 1] = B32:sub(rem + 1, rem + 1)
+                num = math.floor(num / 32)
+            end
+            for i = 1, math.floor(#out / 2) do out[i], out[#out - i + 1] = out[#out - i + 1], out[i] end
+            return table.concat(out)
+        end
+        local savedRaw = ns.snapshotRaw
+        local savedParsed = ns.snapshotParsed
+        ns.snapshotRaw = {}
+        ns.snapshotParsed = {}
+        local refUtc = 1795341600 -- 2026-11-22 10:00:00 UTC
+        local curHr = math.floor(refUtc / 3600)
+        local startHr = curHr - 23 -- Nov 21 11:00 UTC
+        local curDay = math.floor(refUtc / 86400)
+        local startDay8 = curDay - 7 -- full 8 UTC days!
+        local h24Arr = {}
+        for i = 1, 24 do h24Arr[i] = "" end
+        h24Arr[13] = encB32(85000) -- Nov 21 23:00 UTC
+        h24Arr[24] = encB32(500000) -- Nov 22 10:00 UTC (LATEST)
+        local h7dArr = {}
+        for i = 1, 8 do h7dArr[i] = "" end
+        h7dArr[1] = encB32(41000)  -- curDay - 7 (dOff=7!)
+        h7dArr[5] = encB32(62000)  -- curDay - 3
+        h7dArr[7] = encB32(85000)  -- curDay - 1 (yesterday 23:00 close)
+        h7dArr[8] = encB32(500000) -- curDay (today LATEST!)
+        _G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", ECON, string.format('return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=1,hist24Count=1,hist7dCount=1}', refUtc))
+        _G.MERCHANTMASTER_LOAD_SNAPSHOTS("HIST24", ECON, "13468:" .. encB32(startHr) .. "," .. table.concat(h24Arr, ","))
+        _G.MERCHANTMASTER_LOAD_SNAPSHOTS("HIST7D", ECON, "13468:" .. encB32(startDay8) .. "," .. table.concat(h7dArr, ","))
+
+        local d7Real = ns.Pricing.GetItemSnapshotHist7d(13468, ECON)
+        check(d7Real and d7Real.prices[curDay - 7] == 41000 and d7Real.prices[curDay] == 500000,
+            "GetItemSnapshotHist7d decodes all 8 UTC days including curDay-7 (41000) and curDay (500000)")
+        local pGapToday, srcGapToday = ns.Pricing.GetItemHistoricalPriceAt(13468, (curDay * 86400) + 5 * 3600, ECON)
+        check(pGapToday == nil and srcGapToday == nil,
+            "GetItemHistoricalPriceAt NEVER leaks hist7d[curDay] (LATEST=500000) into earlier gap hour today (got " .. tostring(pGapToday) .. ")")
+        local pGapYest, srcGapYest = ns.Pricing.GetItemHistoricalPriceAt(13468, ((curDay - 1) * 86400) + 14 * 3600, ECON)
+        check(pGapYest == nil and srcGapYest == nil,
+            "GetItemHistoricalPriceAt NEVER leaks yesterday 23:00 closing price into earlier hist24 gap hour (got " .. tostring(pGapYest) .. ")")
+        local pCloseYest, srcCloseYest = ns.Pricing.GetItemHistoricalPriceAt(13468, ((curDay - 1) * 86400) + 23 * 3600 + 3599, ECON)
+        check(pCloseYest == 85000 and srcCloseYest == "hist24",
+            "GetItemHistoricalPriceAt matches exact yesterday 23:00 hour via hist24 (got " .. tostring(pCloseYest) .. "/" .. tostring(srcCloseYest) .. ")")
+        local pDay7, srcDay7 = ns.Pricing.GetItemHistoricalPriceAt(13468, (curDay - 7) * 86400 + 43200, ECON)
+        check(pDay7 == 41000 and srcDay7 == "hist7d",
+            "GetItemHistoricalPriceAt resolves completed curDay-7 via 8-day hist7d (got " .. tostring(pDay7) .. "/" .. tostring(srcDay7) .. ")")
+        local pDay3, srcDay3 = ns.Pricing.GetItemHistoricalPriceAt(13468, (curDay - 3) * 86400 + 43200, ECON)
+        check(pDay3 == 62000 and srcDay3 == "hist7d",
+            "GetItemHistoricalPriceAt resolves completed curDay-3 via hist7d (got " .. tostring(pDay3) .. "/" .. tostring(srcDay3) .. ")")
+
+        ns.snapshotRaw = savedRaw
+        ns.snapshotParsed = savedParsed
+    end
 end
 
 print("PASS dashboard_brief: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

@@ -1,4 +1,4 @@
--- Verification suite for Dual Minimized HUD (Concept 3 Strip 760x44 + Concept 5 Pill 450x46 + Drawer),
+-- Verification suite for Dual Minimized HUD (Concept 3 Strip 792x46 + Concept 5 Pill 496x48 + Drawer),
 -- Console Appearance HUD Style picker, and Shopping Cart Scoped Quick Refresh button.
 
 local S = ((debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./")
@@ -62,17 +62,26 @@ local function fireEvent(ev, ...)
 	end
 end
 
--- Wrap GameTooltip AddLine / AddDoubleLine so tooltip text assertions are deterministic
+-- Wrap GameTooltip SetOwner / Hide / IsOwned / AddLine / AddDoubleLine so tooltip assertions are deterministic
 do
 	local gt = _G.GameTooltip
 	if gt and not gt._mmMinBarTipTracked then
 		gt._mmMinBarTipTracked = true
 		local origSetOwner = gt.SetOwner
+		local origHide = gt.Hide
 		local origAddLine = gt.AddLine
 		local origAddDouble = gt.AddDoubleLine
-		function gt:SetOwner(...)
+		function gt:SetOwner(owner, ...)
+			self._owner = owner
 			self._lines = {}
-			if origSetOwner then return origSetOwner(self, ...) end
+			if origSetOwner then return origSetOwner(self, owner, ...) end
+		end
+		function gt:Hide(...)
+			self._owner = nil
+			if origHide then return origHide(self, ...) end
+		end
+		function gt:IsOwned(owner)
+			return self._owner == owner
 		end
 		function gt:AddLine(txt, ...)
 			self._lines = self._lines or {}
@@ -125,7 +134,7 @@ check(app.setMinimizedStyle("strip") == "strip" and MerchantMasterDB.minimizedSt
 	"setMinimizedStyle('strip') persists to MerchantMasterDB.minimizedStyle")
 
 ---------------------------------------------------------------------------------------------------
--- 2. Concept 3 ("strip" 760x44): Layout, Telemetry, Sparkline, Tools & Restore
+-- 2. Concept 3 ("strip" 792x46): Layout, Telemetry, Sparkline, Tools & Restore
 ---------------------------------------------------------------------------------------------------
 MerchantMasterDB.window = MerchantMasterDB.window or {}
 MerchantMasterDB.window.width = 1680
@@ -142,8 +151,8 @@ check(app._minimized == true and panel._mmMinimized == true, "setMinimized(true)
 check(not ui.sidebar:IsShown() and not ui.rightPane:IsShown() and not ui.mainArea:IsShown() and not ui.toolbar:IsShown(),
 	"setMinimized(true) hides legacy full-window sidebar, rightPane, mainArea, and toolbar")
 check(not ui.skinHeader or not ui.skinHeader:IsShown(), "setMinimized(true) hides legacy skinHeader")
-check(math.floor((panel:GetWidth() or 0) + 0.5) == 760 and math.floor((panel:GetHeight() or 0) + 0.5) == 44,
-	"Concept 3 strip resizes panel to 760x44, got " .. tostring(panel:GetWidth()) .. "x" .. tostring(panel:GetHeight()))
+check(math.floor((panel:GetWidth() or 0) + 0.5) == 792 and math.floor((panel:GetHeight() or 0) + 0.5) == 46,
+	"Concept 3 strip resizes panel to 792x46, got " .. tostring(panel:GetWidth()) .. "x" .. tostring(panel:GetHeight()))
 check(MerchantMasterDB.window.width == 1680 and MerchantMasterDB.window.height == 820,
 	"Minimizing preserves saved full-window width=1680 and height=820 without corruption")
 check(app._savedPreMinWidth == 1680 and app._savedPreMinHeight == 820,
@@ -151,6 +160,24 @@ check(app._savedPreMinWidth == 1680 and app._savedPreMinHeight == 820,
 
 local st = MB.GetState()
 check(st.root and st.root:IsShown(), "MinimizedBar root frame shown")
+-- Fix #3: Background frame stays silent on hover (zero root OnEnter/OnLeave tooltip)
+check(st.root:GetScript("OnEnter") == nil and st.root:GetScript("OnLeave") == nil,
+	"MinimizedBar root background has NO OnEnter/OnLeave hover tooltip")
+-- Fix #2: Strip X close button sits strictly inside root right edge with >=10px margin (exact 12px)
+do
+	local _, _, _, stripCloseX = st.strip.closeBtn:GetPoint(1)
+	local stripCloseW = st.strip.closeBtn:GetWidth() or 0
+	local stripRightMargin = MB.STRIP_W - ((stripCloseX or 0) + stripCloseW)
+	check(stripRightMargin >= 10,
+		"Strip close button sits inside root right edge with >=10px margin, got " .. tostring(stripRightMargin))
+	-- Cycle 1: Strip sparkTag ("24H") clears sparkHost left edge with zero overlap
+	local _, _, _, tagX = st.strip.sparkTag:GetPoint(1)
+	local tagRight = (tagX or 0) + (st.strip.sparkTag:GetWidth() or 0)
+	local _, _, _, sparkRightOff = st.strip.sparkHost:GetPoint(1)
+	local sparkLeft = (st.strip.wealthBox:GetWidth() or 0) + (sparkRightOff or 0) - (st.strip.sparkHost:GetWidth() or 0)
+	check(tagRight < sparkLeft,
+		string.format("Strip 24H tag right (%d) clears sparkHost left (%d) with zero overlap", tagRight, sparkLeft))
+end
 check(st.strip and st.strip:IsShown() and st.pill and not st.pill:IsShown(),
 	"Strip view shown and Pill view hidden when style='strip'")
 check(stripColors(st.strip.wealthFs:GetText()):find("783", 1, true) ~= nil,
@@ -164,9 +191,41 @@ end
 check(visibleSparkSegs >= 10 and st.strip.sparkHost.endDot:IsShown(),
 	"Strip 24h inline sparkline renders line segments (" .. visibleSparkSegs .. ") and endpoint dot")
 check(st.strip.taskBadge:IsShown() and st.strip.taskBadge.fs:GetText() == "3",
-	"Strip Mail/Tasks badge shows live count 3")
+	"Strip Crafting Task List badge shows live count 3")
 check(st.strip.cartBtn.cntPill.fs:GetText() == "2", "Strip Cart pill shows live item count 2")
 check(st.strip.ahBox.fs:GetText() == "AH 44m", "Strip AH status shows AH 44m")
+
+-- Strip ahBox hover explains Snap vs AH age and right-click style toggle
+st.strip.ahBox:GetScript("OnEnter")(st.strip.ahBox)
+check(tooltipContains("Snap <age>") and tooltipContains("AH <age>") and tooltipContains("Right-click header/pill"),
+	"Strip ahBox tooltip explains Snap vs AH age and right-click switch hint")
+st.strip.ahBox:GetScript("OnLeave")(st.strip.ahBox)
+
+-- CollectTelemetry skips redundant collectCartQuickRefreshItems() when style='strip' and updates topTaskListBtn badge
+do
+	local origCollect = app.collectCartQuickRefreshItems
+	local collectCalls = 0
+	app.collectCartQuickRefreshItems = function()
+		collectCalls = collectCalls + 1
+		return origCollect()
+	end
+	app.orderFlow.GetTaskListBadgeCount = function() return 5 end
+	local stripTel = MB.CollectTelemetry(app)
+	check(collectCalls == 0, "CollectTelemetry skips collectCartQuickRefreshItems() in strip style")
+	check(stripTel.taskCount == 5 and ui.topTaskListBtn._badgeCount == 5,
+		"CollectTelemetry refreshes topTaskListBtn._badgeCount accurately to 5")
+	app.orderFlow.GetTaskListBadgeCount = function() return 3 end
+	app.collectCartQuickRefreshItems = origCollect
+	MB.Refresh()
+end
+
+-- Individual Strip tool tooltips use official addon names
+st.strip.buyerBtn:GetScript("OnEnter")(st.strip.buyerBtn)
+check(tooltipContains("Buy Shopping List on AH"), "Strip buyer button tooltip uses official 'Buy Shopping List on AH'")
+st.strip.buyerBtn:GetScript("OnLeave")(st.strip.buyerBtn)
+st.strip.taskBtn:GetScript("OnEnter")(st.strip.taskBtn)
+check(tooltipContains("Crafting Task List"), "Strip task button tooltip uses official 'Crafting Task List'")
+st.strip.taskBtn:GetScript("OnLeave")(st.strip.taskBtn)
 
 -- Wealth hover tooltip shows 24h breakdown and right-click style hint
 st.strip.wealthBox:GetScript("OnEnter")(st.strip.wealthBox)
@@ -194,38 +253,91 @@ app.ui._basketSummary = { count = 2, spend = 45000, unpriced = 0 }
 app.ui.topTaskListBtn._badgeCount = 3
 
 ---------------------------------------------------------------------------------------------------
--- 3. Live Switch Strip <-> Pill & Concept 5 (450x46 + Pop-Down Drawer)
+-- 3. Live Switch Strip <-> Pill & Concept 5 (496x48 + Pop-Down Drawer 496x206)
 ---------------------------------------------------------------------------------------------------
 -- Right-click on root header toggles Strip -> Pill immediately while minimized!
 st.root:GetScript("OnMouseUp")(st.root, "RightButton")
 check(app.getMinimizedStyle() == "pill", "Right-clicking minimized header toggles style Strip -> Pill")
-check(app._minimized == true and math.floor((panel:GetWidth() or 0) + 0.5) == 450
-	and math.floor((panel:GetHeight() or 0) + 0.5) == 46,
-	"Live switch to Pill resizes panel immediately to 450x46, got " .. tostring(panel:GetWidth()) .. "x" .. tostring(panel:GetHeight()))
+check(app._minimized == true and math.floor((panel:GetWidth() or 0) + 0.5) == 496
+	and math.floor((panel:GetHeight() or 0) + 0.5) == 48,
+	"Live switch to Pill resizes panel immediately to 496x48, got " .. tostring(panel:GetWidth()) .. "x" .. tostring(panel:GetHeight()))
+-- Fix #2: Pill X close button sits strictly inside root right edge with >=10px margin (exact 16px)
+do
+	local _, _, _, pillCloseX = st.pill.closeBtn:GetPoint(1)
+	local pillCloseW = st.pill.closeBtn:GetWidth() or 0
+	local pillRightMargin = MB.PILL_W - ((pillCloseX or 0) + pillCloseW)
+	check(pillRightMargin >= 10,
+		"Pill close button sits inside root right edge with >=10px margin, got " .. tostring(pillRightMargin))
+end
 check(st.pill:IsShown() and not st.strip:IsShown(), "Pill view shown and Strip view hidden")
-check(stripColors(st.pill.pctFs:GetText()) == "+30.4%", "Pill shows 24h +30.4% badge")
+check(stripColors(st.pill.pctFs:GetText()) == "+30.4% 24h",
+	"Pill shows 24h +30.4% 24h badge, got: " .. tostring(st.pill.pctFs:GetText()))
 check(st.pill.cartBtn.cntPill.fs:GetText() == "2", "Pill shows compact Cart count 2")
 check(st.pill.toolsBtn.badge:IsShown() and st.pill.toolsBtn.badge.fs:GetText() == "3",
 	"Pill Tools button shows live task badge 3")
 check(not MB.IsDrawerShown(), "Drawer starts closed in resting Pill state")
 
+-- Pill ahBox, refreshBtn, and toolsBtn tooltips explain Snap vs AH, click hint, Today's Profit, and task badge
+st.pill.ahBox:GetScript("OnEnter")(st.pill.ahBox)
+check(tooltipContains("Snap <age>") and tooltipContains("AH <age>") and tooltipContains("Right-click header/pill"),
+	"Pill ahBox tooltip explains Snap vs AH age and right-click switch hint")
+st.pill.ahBox:GetScript("OnLeave")(st.pill.ahBox)
+st.pill.refreshBtn:GetScript("OnEnter")(st.pill.refreshBtn)
+check(tooltipContains("Click to refresh AH prices."),
+	"Pill refreshBtn tooltip includes matching 'Click to refresh AH prices.' hint")
+st.pill.refreshBtn:GetScript("OnLeave")(st.pill.refreshBtn)
+st.pill.toolsBtn:GetScript("OnEnter")(st.pill.toolsBtn)
+check(tooltipContains("Today's Profit") and tooltipContains("Badge (3): 3 pending Crafting Tasks"),
+	"Pill toolsBtn tooltip explains Today's Profit and Crafting Task badge count")
+st.pill.toolsBtn:GetScript("OnLeave")(st.pill.toolsBtn)
+
 -- Open Pop-Down Drawer (normal downward anchor when panel has room below)
 panel.GetBottom = function() return 600 end
 st.pill.toolsBtn:Click("LeftButton")
 check(MB.IsDrawerShown() == true, "Clicking Tools opens Pop-Down Tool Drawer")
+check(math.floor((st.drawer:GetWidth() or 0) + 0.5) == 496,
+	"Pop-Down Drawer widened to 496px matching Pill, got " .. tostring(st.drawer:GetWidth()))
+check(st.drawer.deBtn:GetWidth() == 231 and st.drawer.buyerBtn:GetWidth() == 231
+	and st.drawer.taskBtn:GetWidth() == 231 and st.drawer.sniperBtn:GetWidth() == 231
+	and st.drawer.quickRefreshCartBtn:GetWidth() == 472,
+	"Drawer 2x2 grid buttons are 231px wide and bottom CTA is 472px wide")
 check(st.drawer._flippedUp == false, "Drawer anchors below pill when sufficient screen bottom clearance exists")
 check(st.drawer.metrics.wealth.labelFs:GetText() == "TOTAL WEALTH", "Drawer column 1 labeled TOTAL WEALTH")
 check(st.drawer.metrics.gain24h.labelFs:GetText() == "24H GAIN",
 	"Drawer column 2 explicitly labeled 24H GAIN (NOT All-Time Gain!)")
-check(st.drawer.metrics.sessionPnL.labelFs:GetText() == "SESSION P&L", "Drawer column 3 labeled SESSION P&L")
+check(st.drawer.metrics.sessionPnL.labelFs:GetText() == "TODAY'S PROFIT",
+	"Drawer column 3 labeled TODAY'S PROFIT, got: " .. tostring(st.drawer.metrics.sessionPnL.labelFs:GetText()))
 check(stripColors(st.drawer.metrics.gain24h.valueFs:GetText()):find("+182", 1, true) ~= nil,
 	"Drawer 24H GAIN shows +182g 70s")
 check(stripColors(st.drawer.metrics.sessionPnL.valueFs:GetText()):find("+16", 1, true) ~= nil,
-	"Drawer SESSION P&L shows today's profit +16g 61s")
+	"Drawer TODAY'S PROFIT shows today's profit +16g 61s")
+-- Fix #4: Official Addon Names & Tooltips on Drawer Buttons
 check(st.drawer.deBtn:IsShown() and st.drawer.buyerBtn:IsShown() and st.drawer.taskBtn:IsShown()
 	and st.drawer.sniperBtn:IsShown() and st.drawer.quickRefreshCartBtn:IsShown(),
-	"Drawer exposes Disenchant Helper, Send to Buyer, Mail/Tasks, Gap Sniper, and Quick Refresh Cart")
-check(st.drawer.taskBtn.fs:GetText() == "Mail/Tasks (3)", "Drawer Mail/Tasks label reflects count (3)")
+	"Drawer exposes Disenchant Helper, Buy Shopping List, Crafting Task List, Gap Sniper, and Quick Refresh Shopping List")
+check(st.drawer.deBtn.fs:GetText() == "Disenchant Helper", "Drawer button 1 labeled 'Disenchant Helper'")
+check(st.drawer.buyerBtn.fs:GetText() == "Buy Shopping List", "Drawer button 2 labeled 'Buy Shopping List'")
+check(st.drawer.taskBtn.fs:GetText() == "Crafting Task List"
+	and st.drawer.taskBtn.badge:IsShown() and st.drawer.taskBtn.badge.fs:GetText() == "3",
+	"Drawer button 3 labeled 'Crafting Task List' with pill badge '3' (not 'Mail/Tasks')")
+check(st.drawer.sniperBtn.fs:GetText() == "Gap Sniper", "Drawer button 4 labeled 'Gap Sniper'")
+check(st.drawer.quickRefreshCartBtn.fs:GetText() == "Quick Refresh Shopping List",
+	"Drawer bottom CTA labeled 'Quick Refresh Shopping List', got: " .. tostring(st.drawer.quickRefreshCartBtn.fs:GetText()))
+st.drawer.buyerBtn:GetScript("OnEnter")(st.drawer.buyerBtn)
+check(tooltipContains("Buy Shopping List on AH"), "Drawer Buy Shopping List tooltip shows full 'Buy Shopping List on AH'")
+st.drawer.buyerBtn:GetScript("OnLeave")(st.drawer.buyerBtn)
+st.drawer.taskBtn:GetScript("OnEnter")(st.drawer.taskBtn)
+check(tooltipContains("Crafting Task List") and tooltipContains("3 pending craft tasks"),
+	"Drawer Crafting Task List tooltip shows title and live pending count")
+st.drawer.taskBtn:GetScript("OnLeave")(st.drawer.taskBtn)
+st.drawer.sniperBtn:GetScript("OnEnter")(st.drawer.sniperBtn)
+check(tooltipContains("Gap Sniper (opens main window)"),
+	"Drawer Gap Sniper tooltip clearly indicates '(opens main window)'")
+st.drawer.sniperBtn:GetScript("OnLeave")(st.drawer.sniperBtn)
+st.drawer.quickRefreshCartBtn:GetScript("OnEnter")(st.drawer.quickRefreshCartBtn)
+check(tooltipContains("Active Cart / Latest Scan:"),
+	"Drawer Quick Refresh tooltip explains Active Cart count + Latest Scan age")
+st.drawer.quickRefreshCartBtn:GetScript("OnLeave")(st.drawer.quickRefreshCartBtn)
 
 -- Dismiss via Esc key
 st.drawer:GetScript("OnKeyDown")(st.drawer, "ESCAPE")
@@ -243,16 +355,51 @@ st.pill.toolsBtn.IsMouseOver = function() return false end
 st.mouseWatcher:GetScript("OnEvent")(st.mouseWatcher, "GLOBAL_MOUSE_DOWN")
 check(not MB.IsDrawerShown(), "Outside GLOBAL_MOUSE_DOWN dismisses Pop-Down Tool Drawer")
 
--- Switching to Gap Sniper from Drawer restores window and opens sniper_gap tab
-st.pill.toolsBtn:Click("LeftButton")
-check(MB.IsDrawerShown(), "Drawer re-opened for Gap Sniper action")
-st.drawer.sniperBtn:Click("LeftButton")
-check(not MB.IsDrawerShown() and not app._minimized and app.activeTab == "sniper_gap",
-	"Drawer Gap Sniper closes drawer, restores window, and switches to sniper_gap")
+-- Switching to Gap Sniper from Drawer restores window size AND saved 'main' position (#825 Finding #5)
+do
+	app.setMinimized(false)
+	ns.Window.ClearSavedPosition(nil)
+	local origGetLeft, origGetTop = panel.GetLeft, panel.GetTop
+	panel.GetLeft = function() return 100 end
+	panel.GetTop = function() return 940 end
+	-- Minimize WITHOUT prior saved 'main' -> auto-saves pre-minimized 'main' position at (100, 940)!
+	app.setMinimized(true)
+	check(ns.Window.HasSavedPosition("main"),
+		"setMinimized(true) auto-saves pre-minimized 'main' position when none was saved")
+	-- Drag minimized Pill to (1400, 120)
+	panel.GetLeft = function() return 1400 end
+	panel.GetTop = function() return 120 end
+	st.onMinDragStop()
+	check(ns.Window.HasSavedPosition("minimized"), "Dragging minimized Pill saves separate 'minimized' position")
+	-- Open Drawer and click Gap Sniper -> must restore saved 'main' x=100 (NOT Pill x=1400) + full 1680x820!
+	st.pill.toolsBtn:Click("LeftButton")
+	check(MB.IsDrawerShown(), "Drawer re-opened for Gap Sniper action")
+	st.drawer.sniperBtn:Click("LeftButton")
+	check(not MB.IsDrawerShown() and not app._minimized and app.activeTab == "sniper_gap",
+		"Drawer Gap Sniper closes drawer, restores window, and switches to sniper_gap")
+	local _, _, _, restoredX = panel:GetPoint(1)
+	check(type(restoredX) == "number" and math.abs(restoredX - 100) < 1.0,
+		"Drawer Gap Sniper restores saved 'main' x=100 instead of leaving Pill corner, got " .. tostring(restoredX))
+	check(math.floor((panel:GetWidth() or 0) + 0.5) == 1680 and math.floor((panel:GetHeight() or 0) + 0.5) == 820,
+		"Drawer Gap Sniper restores full 1680x820 dimensions")
+	panel.GetLeft, panel.GetTop = origGetLeft, origGetTop
+end
+
+-- Switching to 'bags' tab while minimized hides MinimizedBar.root and clears _mmMinimized (#825 Finding #4)
+do
+	app.setMinimized(true)
+	check(st.root:IsShown() and panel._mmMinimized == true, "Minimized before switching to bags")
+	app.setTab("bags")
+	check(not st.root:IsShown() and panel._mmMinimized == false and ui.bagView:IsShown(),
+		"#825 Finding #4: switching to 'bags' while minimized hides MinimizedBar.root so bagView is clickable")
+	app.setTab("dashboard")
+	check(not app._minimized and not st.root:IsShown() and ui.mainArea:IsShown(),
+		"Returning from bags to dashboard restores full main window cleanly")
+end
 
 -- Re-minimize to Pill, test dragging saves separate 'minimized' position without corrupting full size
 app.setMinimized(true)
-check(app._minimized and math.floor((panel:GetWidth() or 0) + 0.5) == 450, "Re-minimized in Pill mode")
+check(app._minimized and math.floor((panel:GetWidth() or 0) + 0.5) == 496, "Re-minimized in Pill mode (496px)")
 panel.GetLeft = function() return 420 end
 panel.GetTop = function() return 880 end
 st.onMinDragStop()
@@ -261,8 +408,49 @@ check(MerchantMasterDB.window.width == 1680 and MerchantMasterDB.window.height =
 	"Dragging minimized bar never corrupts saved full-window width/height")
 
 ---------------------------------------------------------------------------------------------------
--- 4. All 6 Skins & Dark/Light Mode Parity while Minimized + Full Restore
+-- 4. All 6 Skins & Dark/Light Mode Parity (Borderless Chrome + Dynamic Icons + WCAG Contrast) + Restore
 ---------------------------------------------------------------------------------------------------
+local function srgbLum(c)
+	local function lin(v)
+		v = math.max(0, math.min(1, v or 0))
+		return (v <= 0.03928) and (v / 12.92) or (((v + 0.055) / 1.055) ^ 2.4)
+	end
+	return 0.2126 * lin(c[1]) + 0.7152 * lin(c[2]) + 0.0722 * lin(c[3])
+end
+local function contrastRatio(fg, bg)
+	local l1, l2 = srgbLum(fg), srgbLum(bg)
+	if l1 < l2 then l1, l2 = l2, l1 end
+	return (l1 + 0.05) / (l2 + 0.05)
+end
+local function trackPlateFill(plate)
+	if plate._mmFillTracked then return end
+	plate._mmFillTracked = true
+	local origSetFill = plate.SetFill
+	function plate:SetFill(r, g, b, a)
+		self._lastFill = { r or 0, g or 0, b or 0, a or 1 }
+		if origSetFill then return origSetFill(self, r, g, b, a) end
+	end
+end
+trackPlateFill(st.pill.toolsBtn.plate)
+trackPlateFill(st.pill.cartBtn.cntPill.plate)
+
+local function assertPillContrast(label)
+	MB.OpenDrawer()
+	local tr, tg, tb = st.pill.toolsBtn.fs:GetTextColor()
+	local tf = st.pill.toolsBtn.plate._lastFill
+	check(tf ~= nil, label .. ": Pill active Tools fill recorded")
+	local toolsCR = contrastRatio({ tr, tg, tb }, tf)
+	check(toolsCR >= 4.5,
+		string.format("#825 Finding #2 (%s): Pill active Tools contrast %.2f:1 >= 4.5:1", label, toolsCR))
+	local cr, cg, cb = st.pill.cartBtn.cntPill.fs:GetTextColor()
+	local cf = st.pill.cartBtn.cntPill.plate._lastFill
+	check(cf ~= nil, label .. ": Pill cart cntPill fill recorded")
+	local cntCR = contrastRatio({ cr, cg, cb }, cf)
+	check(cntCR >= 4.5,
+		string.format("#825 Finding #3 (%s): Pill cart cntPill contrast %.2f:1 >= 4.5:1", label, cntCR))
+	MB.CloseDrawer()
+end
+
 local allSkins = { "goblin", "human", "night_elf", "orc", "undead", "standard" }
 for _, sk in ipairs(allSkins) do
 	app.applyUiSkin(sk)
@@ -270,13 +458,50 @@ for _, sk in ipairs(allSkins) do
 		Theme.SetMode("light")
 		check(app._minimized and st.root:IsShown() and not ui.sidebar:IsShown() and not ui.rightPane:IsShown(),
 			"Standard Light preserves minimized bar without legacy sidebar/rightPane")
+		if panel._mmWindowFrameRing then
+			for _, piece in ipairs(panel._mmWindowFrameRing.pieces or {}) do
+				check(not piece:IsShown(), "Standard Light hides outer WindowFrame ring while minimized")
+			end
+		end
+		check(st.drawer.deBtn.icon:GetTexture() == Theme.ASSETS.icon_flask
+			and st.drawer.buyerBtn.icon:GetTexture() == Theme.ASSETS.icon_send
+			and st.drawer.taskBtn.icon:GetTexture() == Theme.ASSETS.icon_doc
+			and st.drawer.sniperBtn.icon:GetTexture() == Theme.ASSETS.icon_bolt
+			and st.drawer.quickRefreshCartBtn.icon:GetTexture() == Theme.ASSETS.icon_basket,
+			"Standard Light swaps Drawer buttons cleanly to Apple monochrome icons")
+		assertPillContrast("standard-light")
 		Theme.SetMode("dark")
 		check(app._minimized and st.root:IsShown() and not ui.sidebar:IsShown() and not ui.rightPane:IsShown(),
 			"Standard Dark preserves minimized bar without legacy sidebar/rightPane")
+		if panel._mmWindowFrameRing then
+			for _, piece in ipairs(panel._mmWindowFrameRing.pieces or {}) do
+				check(not piece:IsShown(), "Standard Dark hides outer WindowFrame ring while minimized")
+			end
+		end
+		assertPillContrast("standard-dark")
 	else
 		check(app._minimized and st.root:IsShown() and not ui.sidebar:IsShown() and not ui.rightPane:IsShown()
 			and (not ui.skinHeader or not ui.skinHeader:IsShown()),
 			sk .. " skin preserves minimized bar cleanly without legacy chrome")
+		-- Fix #1: Zero outer square chrome frame (shell, shellInner, base, rails, corners, crest all hidden)
+		local ch = panel.warcraftChrome
+		check(ch ~= nil and not ch.frame:IsShown() and not ch.base:IsShown() and not ch.crest:IsShown(),
+			sk .. " hides outer warcraftChrome frame, base, and crest when minimized")
+		for _, edgeKey in ipairs({ "top", "bottom", "left", "right" }) do
+			check(not ch.shell[edgeKey]:IsShown() and not ch.shellInner[edgeKey]:IsShown(),
+				sk .. " hides outer square shell/shellInner edge " .. edgeKey .. " when minimized")
+			for _, tile in ipairs(ch.pools[edgeKey] or {}) do
+				check(not tile:IsShown(), sk .. " hides outer rail pool " .. edgeKey .. " when minimized")
+			end
+		end
+		-- Fix #4: Dynamic Warcraft skin icons on Drawer & Strip buttons
+		check(st.drawer.deBtn.icon:GetTexture() == Theme.GetSkinAsset(sk, "de_btn")
+			and st.drawer.buyerBtn.icon:GetTexture() == Theme.GetSkinAsset(sk, "send_btn")
+			and st.drawer.taskBtn.icon:GetTexture() == Theme.GetSkinAsset(sk, "task_btn")
+			and st.drawer.sniperBtn.icon:GetTexture() == Theme.ASSETS.icon_bolt
+			and st.drawer.quickRefreshCartBtn.icon:GetTexture() == Theme.GetSkinAsset(sk, "cart_medallion"),
+			sk .. " dynamically binds official Warcraft skin icons on Pill Drawer buttons")
+		assertPillContrast(sk)
 	end
 end
 
@@ -291,6 +516,11 @@ check(MB.IsDrawerShown(), "Drawer open before restore")
 st.pill.restoreBtn:Click("LeftButton")
 check(not app._minimized and not panel._mmMinimized and not st.root:IsShown() and not MB.IsDrawerShown(),
 	"Restore button exits minimized mode, hides MinimizedBar, and closes Drawer")
+if panel._mmWindowFrameRing then
+	for _, piece in ipairs(panel._mmWindowFrameRing.pieces or {}) do
+		check(piece:IsShown(), "Standard mode restores WindowFrame ring after exiting minimized HUD")
+	end
+end
 check(math.floor((panel:GetWidth() or 0) + 0.5) == 1680 and math.floor((panel:GetHeight() or 0) + 0.5) == 820,
 	"Restore button restores exact saved 1680x820 full window size, got " .. tostring(panel:GetWidth()) .. "x" .. tostring(panel:GetHeight()))
 check(ui.sidebar:IsShown() and ui.rightPane:IsShown() and ui.mainArea:IsShown(),
@@ -304,8 +534,8 @@ local uv = ns.UIConsole and ns.UIConsole._state and ns.UIConsole._state.uiView
 check(uv ~= nil and uv.minStyleBtns ~= nil and uv.minStyleBtns.strip ~= nil and uv.minStyleBtns.pill ~= nil,
 	"Console Appearance exposes Minimized HUD Style strip and pill buttons")
 uv.minStyleBtns.strip:GetScript("OnEnter")(uv.minStyleBtns.strip)
-check((uv.pMetaFs:GetText() or ""):find("Strip 760x44", 1, true) ~= nil,
-	"Hovering Strip button previews Strip 760x44 in Live Preview meta")
+check((uv.pMetaFs:GetText() or ""):find("Strip 792x46", 1, true) ~= nil,
+	"Hovering Strip button previews Strip 792x46 in Live Preview meta")
 uv.minStyleBtns.strip:GetScript("OnLeave")(uv.minStyleBtns.strip)
 uv.minStyleBtns.strip:Click("LeftButton")
 check(app.getMinimizedStyle() == "strip", "Clicking Strip button in Console Appearance saves 'strip'")
@@ -400,10 +630,13 @@ check(#qrCalls == 1 and qrCalls[1].opts and qrCalls[1].opts.scopeKey == "cart"
 	and type(qrCalls[1].opts.onComplete) == "function",
 	"Clicking quickRefreshBtn invokes MarketScan.StartScopedQuickRefresh with scopeKey='cart'")
 
--- While scanning: tooltip reports Scanning 2/6... (click to cancel)
+-- While scanning: tooltip reports Scanning 2/6... (click to cancel) and onProgress(st) live-updates hovered tooltip
 sp.quickRefreshBtn:GetScript("OnEnter")(sp.quickRefreshBtn)
 check(tooltipContains("Scanning 2/6... (click to cancel)"),
 	"Active scan tooltip shows exact Scanning i/N... (click to cancel)")
+qrCalls[1].opts.onProgress({ active = true, scopeKey = "cart", done = 4, total = 6, label = "Shopping Cart" })
+check(tooltipContains("Scanning 4/6... (click to cancel)"),
+	"onProgress(st) updates hovered Cart quickRefreshBtn GameTooltip live to 4/6")
 sp.quickRefreshBtn:GetScript("OnLeave")(sp.quickRefreshBtn)
 
 -- Drawer Quick Refresh Cart button also triggers app.refreshCartQuickPrices()
@@ -419,6 +652,81 @@ app.setMinimized(false)
 if app.orderFlow and origTaskBadgeFn then app.orderFlow.GetTaskListBadgeCount = origTaskBadgeFn end
 ns.MarketScan.StartScopedQuickRefresh = origStartQR
 ns.MarketScan.GetQuickRefreshState = origGetQR
+
+-- Real-catalog tuple, MP.RECIPES_BY_SPELL ({i,r}), writTurnInQueue, spreadQueue "spell:", & secret qty regressions (#827 #1)
+do
+	ns.VENDOR_REAGENTS = origVendorReagents
+	ns.RECIPES_BY_OUTPUT = origRecipesByOutput
+	app.rawUnifiedShoppingRows = {}
+	app.activeShoppingRows = {}
+	MerchantMasterDB.shoppingList = { { itemID = 250516, qty = 1 } } -- Acolyte's Chain Belt -> 2840 Copper Bar -> 2770 Copper Ore
+	MerchantMasterDB.craftOrderQueue = { { spellID = 7156, qty = 1 } } -- MP.RECIPES_BY_SPELL compact {i, r}
+	MerchantMasterDB.writTurnInQueue = { [264049] = 1, [22600] = 2 } -- Azure Silk Hood writ (264049 -> 7048 + reagents) & raw 22600
+	MerchantMasterDB.spreadQueue = { ["spell:7156"] = 1 }
+	local realIDs = app.collectCartQuickRefreshItems()
+	local realSet = {}
+	for _, id in ipairs(realIDs) do realSet[id] = true end
+	check(realSet[250516] and realSet[2840] and realSet[2770],
+		"#827 #1: real { itemID, qty } tuple catalog resolves 250516 -> 2840 (Copper Bar) -> 2770 (Copper Ore)")
+	check(realSet[264049] and realSet[7048] and realSet[22600],
+		"#827 #1: writTurnInQueue resolves writ scroll (264049), required item (7048), and direct ID (22600)")
+	local spRec = ns.MP and ns.MP.RECIPES_BY_SPELL and ns.MP.RECIPES_BY_SPELL[7156]
+	if spRec and spRec.i then
+		check(realSet[spRec.i], "#827 #1: spellID-only craftOrderQueue / spreadQueue 'spell:7156' resolves compact MP rec.i")
+	end
+	if spRec and type(spRec.r) == "table" and spRec.r[1] and spRec.r[1][1] and not (ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[spRec.r[1][1]]) then
+		check(realSet[spRec.r[1][1]], "#827 #1: spellID-only craftOrderQueue / spreadQueue resolves compact MP rec.r[1][1]")
+	end
+
+	-- Secret qty guard in writCraftQueue / writTurnInQueue / spreadQueue
+	local origIsSecV, origIsSecT = _G.issecretvalue, _G.issecrettable
+	local secQty = setmetatable({}, { __tostring = function() error("secret qty touched") end })
+	_G.issecretvalue = function(v) return v == secQty end
+	_G.issecrettable = function(v) return v == secQty end
+	MerchantMasterDB.writCraftQueue = { [2840] = secQty }
+	MerchantMasterDB.writTurnInQueue = { [22600] = secQty }
+	MerchantMasterDB.spreadQueue = { ["spell:7156"] = secQty }
+	MerchantMasterDB.shoppingList = {}
+	MerchantMasterDB.craftOrderQueue = {}
+	local okSecQ, secOut = pcall(app.collectCartQuickRefreshItems)
+	check(okSecQ and type(secOut) == "table" and #secOut == 0,
+		"#827 #1: secret qty values in writCraftQueue/writTurnInQueue/spreadQueue never throw and are skipped")
+	_G.issecretvalue, _G.issecrettable = origIsSecV, origIsSecT
+	MerchantMasterDB.writCraftQueue = {}
+	MerchantMasterDB.writTurnInQueue = {}
+	MerchantMasterDB.spreadQueue = {}
+
+	-- Clear chat feedback when clicked while AH closed or Cart empty
+	local chatMsgs = {}
+	local origPrint = _G.print
+	_G.print = function(msg) chatMsgs[#chatMsgs + 1] = tostring(msg or "") end
+	_G.AuctionHouseFrame:Hide()
+	local okClosedEmpty, errCE = app.refreshCartQuickPrices()
+	check(okClosedEmpty == false and (errCE == "ah_closed" or errCE == "empty")
+		and #chatMsgs >= 1 and chatMsgs[#chatMsgs]:find("Open the Auction House", 1, true) ~= nil,
+		"Clicking Quick Refresh while AH closed prints clear AH guidance")
+	_G.AuctionHouseFrame:Show()
+	local okEmptyOpen, errEO = app.refreshCartQuickPrices()
+	check(okEmptyOpen == false and errEO == "empty"
+		and #chatMsgs >= 2 and chatMsgs[#chatMsgs]:find("Shopping Cart is empty", 1, true) ~= nil,
+		"Clicking Quick Refresh with empty Cart while AH open prints clear empty-cart guidance")
+	_G.print = origPrint
+
+	-- Restore 6-item synthetic cart for live integration checks below
+	ns.VENDOR_REAGENTS = setmetatable({ [993371] = 5 }, { __index = origVendorReagents })
+	ns.RECIPES_BY_OUTPUT = setmetatable({
+		[990020] = { { outputItemID = 990020, reagents = { { itemID = 990030, qty = 2 }, { itemID = 993371, qty = 1 } } } },
+		[990030] = { { outputItemID = 990030, reagents = { { itemID = 990040, qty = 3 } } } },
+	}, { __index = origRecipesByOutput })
+	app.rawUnifiedShoppingRows = {
+		{ isMainRow = true, itemID = 990010, name = "Test Elixir", reagents = { { itemID = 990020, qty = 1 }, { itemID = 993371, qty = 1 } } },
+		{ isSubRow = true, itemID = 990020, name = "Sub Oil" },
+		{ isSubRow = true, itemID = 990010, name = "Dup Output" },
+	}
+	MerchantMasterDB.shoppingList = {
+		{ itemID = 990050, demandList = { { itemID = 990060, qty = 4 }, { itemID = 993371, qty = 2 } } },
+	}
+end
 
 -- Live unmocked integration check against Builder 1's MarketScan.StartScopedQuickRefresh
 if type(ns.MarketScan.StartScopedQuickRefresh) == "function" then
@@ -481,20 +789,23 @@ do
 	_G.issecretvalue = origIsSecV
 	_G.issecrettable = origIsSecT
 
-	-- Bug #3: Pop-Down Drawer combat keyboard lifecycle (never swallows WASD/1-9 in combat)
+	-- Bug #3 + #825 Finding #1: Pop-Down Drawer combat keyboard lifecycle (STRICTLY 0 combat EnableKeyboard/SetPropagateKeyboardInput calls)
 	local origInCombat = _G.InCombatLockdown
 	local mockCombat = false
 	_G.InCombatLockdown = function() return mockCombat end
 
 	local dr = st.drawer
 	local kbEnabled, propInput = false, true
+	local combatKbCalls, combatPropCalls = 0, 0
 	local origEnKB = dr.EnableKeyboard
 	local origSetProp = dr.SetPropagateKeyboardInput
 	dr.EnableKeyboard = function(self, flag)
+		if mockCombat then combatKbCalls = combatKbCalls + 1 end
 		kbEnabled = (flag == true)
 		if origEnKB then origEnKB(self, flag) end
 	end
 	dr.SetPropagateKeyboardInput = function(self, flag)
+		if mockCombat then combatPropCalls = combatPropCalls + 1 end
 		propInput = (flag == true)
 		if origSetProp then origSetProp(self, flag) end
 	end
@@ -509,28 +820,54 @@ do
 	check(kbEnabled == true and propInput == true,
 		"#810 Bug 3: OpenDrawer out of combat enables keyboard with SetPropagateKeyboardInput(true)")
 
-	-- Press ESCAPE -> closes drawer, disables keyboard, resets propagate=true
+	-- PLAYER_REGEN_DISABLED pre-closes drawer & disables keyboard before combat starts
+	st.mouseWatcher:GetScript("OnEvent")(st.mouseWatcher, "PLAYER_REGEN_DISABLED")
+	check(not MB.IsDrawerShown() and kbEnabled == false and propInput == true,
+		"#825 Finding #1: PLAYER_REGEN_DISABLED pre-closes drawer and disables keyboard before combat lockdown")
+
+	-- Re-open out of combat, press ESCAPE -> closes drawer, disables keyboard, resets propagate=true
+	MB.OpenDrawer()
 	dr:GetScript("OnKeyDown")(dr, "ESCAPE")
 	check(not MB.IsDrawerShown() and kbEnabled == false and propInput == true,
 		"#810 Bug 3: ESCAPE closes drawer, disables keyboard, and resets SetPropagateKeyboardInput(true)")
 
-	-- Re-open out of combat, then enter combat and press W -> never swallows movement keys
+	-- Re-open out of combat, then enter combat: W, ESCAPE, CloseDrawer, and triggerAHRefresh make 0 combat keyboard/scan calls!
 	MB.OpenDrawer()
 	check(kbEnabled == true and propInput == true, "#810 Bug 3: Re-opened drawer preserves propagate=true")
 	mockCombat = true
 	dr:GetScript("OnKeyDown")(dr, "W")
-	check(propInput == true, "#810 Bug 3: Non-ESCAPE key in combat keeps SetPropagateKeyboardInput(true)")
+	check(propInput == true and combatKbCalls == 0 and combatPropCalls == 0,
+		"#825 Finding #1: Non-ESCAPE key in combat makes 0 keyboard calls and keeps propagate=true")
+	dr:GetScript("OnKeyDown")(dr, "ESCAPE")
+	check(not MB.IsDrawerShown() and st.pendingKeyboardDisable == true and combatKbCalls == 0 and combatPropCalls == 0,
+		"#825 Finding #1: ESCAPE in combat hides drawer, sets pendingKeyboardDisable, and makes 0 EnableKeyboard/SetPropagateKeyboardInput calls")
 	MB.CloseDrawer()
-	check(kbEnabled == false, "#810 Bug 3: Closing drawer in combat still calls EnableKeyboard(false)")
+	check(combatKbCalls == 0 and combatPropCalls == 0,
+		"#825 Finding #1: CloseDrawer() in combat never calls EnableKeyboard or SetPropagateKeyboardInput")
 
-	-- Open while already in combat -> defers EnableKeyboard(true) until PLAYER_REGEN_ENABLED
-	MB.OpenDrawer()
-	check(MB.IsDrawerShown() and kbEnabled == false,
-		"#810 Bug 3: Opening drawer during combat leaves EnableKeyboard(false) so hotkeys cannot be swallowed")
+	-- Combat guard on triggerAHRefresh
+	local origToggleScan = app.toggleScanOrPrompt
+	local scanCallsInCombat = 0
+	app.toggleScanOrPrompt = function() scanCallsInCombat = scanCallsInCombat + 1 end
+	st.pill.refreshBtn:Click("LeftButton")
+	check(scanCallsInCombat == 0, "Pill refreshBtn guards triggerAHRefresh during combat lockdown")
+	app.toggleScanOrPrompt = origToggleScan
+
+	-- Leaving combat flushes deferred EnableKeyboard(false) + SetPropagateKeyboardInput(true)
 	mockCombat = false
 	st.mouseWatcher:GetScript("OnEvent")(st.mouseWatcher, "PLAYER_REGEN_ENABLED")
-	check(kbEnabled == true and propInput == true,
-		"#810 Bug 3: PLAYER_REGEN_ENABLED arms Escape with SetPropagateKeyboardInput(true)")
+	check(kbEnabled == false and propInput == true and st.pendingKeyboardDisable == false,
+		"#825 Finding #1: PLAYER_REGEN_ENABLED flushes deferred EnableKeyboard(false) cleanly")
+
+	-- Open while already in combat -> defers EnableKeyboard(true) until PLAYER_REGEN_ENABLED (0 combat calls)
+	mockCombat = true
+	MB.OpenDrawer()
+	check(MB.IsDrawerShown() and kbEnabled == false and combatKbCalls == 0 and combatPropCalls == 0,
+		"#810 Bug 3: Opening drawer during combat leaves EnableKeyboard(false) with 0 combat keyboard calls")
+	mockCombat = false
+	st.mouseWatcher:GetScript("OnEvent")(st.mouseWatcher, "PLAYER_REGEN_ENABLED")
+	check(kbEnabled == true and propInput == true and combatKbCalls == 0 and combatPropCalls == 0,
+		"#810 Bug 3: PLAYER_REGEN_ENABLED arms Escape with SetPropagateKeyboardInput(true) and strictly 0 combat calls total")
 
 	MB.CloseDrawer()
 	dr.EnableKeyboard = origEnKB

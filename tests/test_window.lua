@@ -432,10 +432,10 @@ do
     mp.left, mp.top = 120, 960
     ns.Window.SavePosition(mp, 'main')
     mc:SetCompact(true)
-    mp:SetSize(760, 44)
+    mp:SetSize(792, 46)
     mp.left, mp.top = 560, 1020
     ns.Window.SavePosition(mp, 'minimized')
-    check(minDb.width == 1640 and minDb.height == 810, 'Minimized 760x44 compact resize preserves full-window width/height')
+    check(minDb.width == 1640 and minDb.height == 810, 'Minimized 792x46 compact resize preserves full-window width/height')
     check(ns.Window.HasSavedPosition('minimized') and ns.Window.HasSavedPosition('main'),
         'Minimized HUD position saves under separate key alongside main position')
     check(math.abs(MerchantMasterDB.windowPositions.main.x - 120) < 0.2

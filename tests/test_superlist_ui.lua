@@ -3445,11 +3445,27 @@ do
     rb:GetScript('OnEnter')(rb)
     local closedTip = table.concat(GameTooltip._lines or {}, '\n')
     check(closedTip:find('Quick Refresh (5 items)', 1, true) ~= nil
+        and closedTip:find('reagents, and DE outputs', 1, true) ~= nil
         and closedTip:find('Open the Auction House to scan these items.', 1, true) ~= nil,
-        'AH-closed hover tooltip shows item count and AH prompt (got: ' .. closedTip .. ')')
+        'AH-closed hover tooltip shows item count, scope (reagents + DE), and AH prompt (got: ' .. closedTip .. ')')
     rb:Click('LeftButton')
     check(#startCalls == 0 and hud.banner:IsShown(),
         'Clicking Quick Look refreshButton while AH closed is safe, does not scan, and shows banner')
+
+    -- Classic AH (AuctionFrame shown without C_AuctionHouse): matches MarketScan.IsAHOpen() readiness
+    local origCAH = _G.C_AuctionHouse
+    local origAF = _G.AuctionFrame
+    _G.C_AuctionHouse = nil
+    _G.AuctionFrame = { IsShown = function() return true end }
+    hud.SyncRefreshButton()
+    check(rb._qrState == 'ah_closed' and rb._qrAHOpen == false,
+        'Classic AuctionFrame without C_AuctionHouse stays dimmed (ah_closed) matching engine readiness')
+    rb:Click('LeftButton')
+    check(#startCalls == 0 and hud.banner:IsShown()
+        and tostring(hud.bannerText:GetText() or ''):find('modern Auction House', 1, true) ~= nil,
+        'Clicking Quick Look refreshButton on Classic AH without C_AuctionHouse shows modern-AH banner')
+    _G.C_AuctionHouse = origCAH
+    _G.AuctionFrame = origAF
 
     -- AH open: tooltip, start, scanning progress, cancel, and onComplete refresh
     if AuctionHouseFrame then AuctionHouseFrame:Show() end
@@ -3459,8 +3475,21 @@ do
     rb:GetScript('OnEnter')(rb)
     local openTip = table.concat(GameTooltip._lines or {}, '\n')
     check(openTip:find('Quick Refresh (5 items)', 1, true) ~= nil
-        and openTip:find('Scans live AH prices for this Quick Look (5 items).', 1, true) ~= nil,
-        'AH-open hover tooltip explains Quick Look scope and item count')
+        and openTip:find('Scans live AH prices for target, reagents, and DE outputs (5 items).', 1, true) ~= nil,
+        'AH-open hover tooltip explains Quick Look scope (reagents + DE) and item count (got: ' .. openTip .. ')')
+
+    -- Empty scope click while AH open shows clear banner notice instead of silent no-op
+    local emptyRec = { spellID = 880909, name = 'Pure Vendor Test', prof = 'alchemy', skill = 1, outputItemID = vendorReagID, numMade = 1, reagents = { { itemID = vendorReagID, qty = 1 } } }
+    local emptyRow = { key = 'qr_empty_vendor', name = 'Pure Vendor Test', prof = 'alchemy', skill = 1, outputItemID = vendorReagID, recipe = emptyRec }
+    provider.OpenQuickLook(emptyRow, true, nil, { kind = 'recipe' })
+    hud.banner:Hide()
+    check(rb._qrState == 'empty', 'Quick Look refreshButton enters empty state when 0 scannable items')
+    rb:Click('LeftButton')
+    check(#startCalls == 0 and hud.banner:IsShown()
+        and tostring(hud.bannerText:GetText() or ''):find('No AH-scannable items', 1, true) ~= nil,
+        'Clicking Quick Look refreshButton when empty shows clear banner notice')
+    provider.OpenQuickLook(testRow, true, nil, { kind = 'recipe' })
+    hud.SyncRefreshButton()
 
     rb:Click('LeftButton')
     check(#startCalls == 1 and startCalls[1].opts.scopeKey == 'quicklook'

@@ -5777,31 +5777,43 @@ end
     local QR = {}
 
     function QR.isAHOpen()
-        if _G.C_AuctionHouse ~= nil and not readable(_G.C_AuctionHouse) then return false end
+        local h = H() or host
+        local ms = h and h.MarketScan
+        if ms and type(ms.IsAHOpen) == "function" then
+            local ok, open, hasModern = pcall(ms.IsAHOpen)
+            if not ok then return false, false, false end
+            local rawOpen = (readable(open) and open == true) and true or false
+            local modern = (readable(hasModern) and hasModern == true) and true or false
+            return rawOpen and modern, rawOpen, modern
+        end
+        local rawCAH = _G.C_AuctionHouse
+        if rawCAH ~= nil and not readable(rawCAH) then return false, false, false end
+        local modern = (type(rawCAH) == "table") and true or false
         local ah = _G.AuctionHouseFrame
         if ah ~= nil then
-            if not readable(ah) then return false end
-            if (type(ah) == "table" or type(ah) == "userdata") and type(ah.IsShown) == "function" then
+            if not readable(ah) then return false, false, false end
+            if (type(ah) == "table" or type(ah) == "userdata") and readable(ah.IsShown) and type(ah.IsShown) == "function" then
                 local ok, vis = pcall(ah.IsShown, ah)
-                if not ok or not readable(vis) then return false end
-                if vis == true then return true end
+                if ok and readable(vis) and vis == true then return modern, true, modern end
             end
         end
-        local af = _G.AuctionFrame
-        if af ~= nil then
-            if not readable(af) then return false end
-            if (type(af) == "table" or type(af) == "userdata") and type(af.IsShown) == "function" then
-                local ok, vis = pcall(af.IsShown, af)
-                if not ok or not readable(vis) then return false end
-                if vis == true then return true end
-            end
+        return false, false, modern
+    end
+
+    function QR.notify(msg)
+        local textMsg = tostring(msg or "")
+        if textMsg == "" then return end
+        local btn = state.header and state.header.quickRefreshBtn
+        if btn then btn._qrLastNotice = textMsg end
+        local a = app()
+        local toast = a and a.ui and a.ui.toast
+        if toast and type(toast.ShowToast) == "function" then
+            pcall(toast.ShowToast, textMsg, "info", 2.8)
         end
-        local cur = app()
-        if cur and type(cur.atAH) == "function" then
-            local ok, res = pcall(cur.atAH)
-            return ok and readable(res) and res == true
+        local chat = _G.DEFAULT_CHAT_FRAME
+        if chat and readable(chat) and type(chat) == "table" and readable(chat.AddMessage) and type(chat.AddMessage) == "function" then
+            pcall(chat.AddMessage, chat, "|cffffd200MerchantMaster:|r " .. textMsg)
         end
-        return false
     end
 
     function DeepAnalysis.CollectQuickRefreshItems()
@@ -5812,6 +5824,7 @@ end
         local h = H() or host
         local vendorTbl = h and h.VENDOR_REAGENTS
         local function addID(rawID)
+            if not readable(rawID) then return end
             local id = tonumber(rawID)
             if not id or id <= 0 or id >= 1e9 or id ~= id or math.floor(id) ~= id then return end
             if seen[id] then return end
@@ -5822,12 +5835,20 @@ end
 
         local visitedRecs = {}
         local function walkRecipeReagents(recObj, depth)
-            if type(recObj) ~= "table" or visitedRecs[recObj] then return end
+            if not readable(recObj) or type(recObj) ~= "table" or visitedRecs[recObj] then return end
             visitedRecs[recObj] = true
-            local rList = (h and h.ResolveRecipeReagents and h.ResolveRecipeReagents(recObj)) or recObj.reagents
-            for _, rg in ipairs(rList or {}) do
-                if type(rg) == "table" and not rg.isVendor then
-                    local rid = tonumber(rg.itemID or rg.id or rg[1])
+            local rList = nil
+            if h and type(h.ResolveRecipeReagents) == "function" then
+                local okR, resR = pcall(h.ResolveRecipeReagents, recObj)
+                if okR and readable(resR) and type(resR) == "table" then rList = resR end
+            end
+            if not rList then rList = recObj.reagents end
+            for _, rg in ipairs(readable(rList) and type(rList) == "table" and rList or {}) do
+                if readable(rg) and type(rg) == "table" and readable(rg.isVendor) and not rg.isVendor then
+                    local rawRid = (readable(rg.itemID) and rg.itemID)
+                        or (readable(rg.id) and rg.id)
+                        or (readable(rg[1]) and rg[1])
+                    local rid = readable(rawRid) and tonumber(rawRid) or nil
                     if rid and rid > 0 then
                         addID(rid)
                         if depth < 4 then
@@ -5865,9 +5886,13 @@ end
         end
 
         -- Direct & recursive sub-craft reagents shown in composition / cost breakdown
-        for _, m in ipairs((data and data.movers) or {}) do
-            if type(m) == "table" and not m.pureVendor and not m.fixed then
-                local mid = tonumber(m.itemID or (m.item and m.item.itemID))
+        for _, m in ipairs((data and readable(data.movers) and type(data.movers) == "table" and data.movers) or {}) do
+            if readable(m) and type(m) == "table"
+                and readable(m.pureVendor) and not m.pureVendor
+                and readable(m.fixed) and not m.fixed then
+                local rawMid = (readable(m.itemID) and m.itemID)
+                    or (readable(m.item) and type(m.item) == "table" and readable(m.item.itemID) and m.item.itemID)
+                local mid = readable(rawMid) and tonumber(rawMid) or nil
                 if mid and mid > 0 then
                     addID(mid)
                     local subRec = chooseBestCraftRecipe(mid, nil)
@@ -5886,7 +5911,7 @@ end
         if state.vcRow then
             if type(state.vcRow.moat) == "table" and type(state.vcRow.moat.reagents) == "table" then
                 for _, rg in ipairs(state.vcRow.moat.reagents) do
-                    if type(rg) == "table" and not rg.isVendor then addID(rg.itemID) end
+                    if readable(rg) and type(rg) == "table" and readable(rg.isVendor) and not rg.isVendor then addID(rg.itemID) end
                 end
             elseif type(state.vcRow.reagentBuyCaps) == "table" then
                 for rid in pairs(state.vcRow.reagentBuyCaps) do addID(rid) end
@@ -5900,41 +5925,55 @@ end
         end
         if state.deRow and type(state.deRow.deOutcomes) == "table" then
             for _, oc in ipairs(state.deRow.deOutcomes) do
-                if type(oc) == "table" then addID(oc.matID or oc.itemID or oc.id) end
+                if readable(oc) and type(oc) == "table" then
+                    addID((readable(oc.matID) and oc.matID) or (readable(oc.itemID) and oc.itemID) or (readable(oc.id) and oc.id))
+                end
             end
         end
         if targetID and h and h.GetItemDEBreakdown then
             local deLink = (target and target.link) or r.outputLink or (rec and rec.outputLink)
             local ok, deBD = pcall(h.GetItemDEBreakdown, targetID, deLink, true)
-            if ok and type(deBD) == "table" and type(deBD.outcomes) == "table" then
+            if ok and readable(deBD) and type(deBD) == "table" and readable(deBD.outcomes) and type(deBD.outcomes) == "table" then
                 for _, oc in ipairs(deBD.outcomes) do
-                    if type(oc) == "table" then addID(oc.matID or oc.itemID or oc.id) end
+                    if readable(oc) and type(oc) == "table" then
+                        addID((readable(oc.matID) and oc.matID) or (readable(oc.itemID) and oc.itemID) or (readable(oc.id) and oc.id))
+                    end
                 end
             end
         end
 
         -- Every recipe listed in "Used In" (output + companion reagents)
         local function addUsedInRecipe(uRec, explicitOutID)
-            addID(explicitOutID or (type(uRec) == "table" and uRec.outputItemID))
-            if type(uRec) == "table" then
-                local rList = (h and h.ResolveRecipeReagents and h.ResolveRecipeReagents(uRec)) or uRec.reagents
-                for _, rg in ipairs(rList or {}) do
-                    if type(rg) == "table" and not rg.isVendor then
-                        addID(rg.itemID or rg.id or rg[1])
+            addID(explicitOutID or (readable(uRec) and type(uRec) == "table" and uRec.outputItemID))
+            if readable(uRec) and type(uRec) == "table" then
+                local rList = nil
+                if h and type(h.ResolveRecipeReagents) == "function" then
+                    local okR, resR = pcall(h.ResolveRecipeReagents, uRec)
+                    if okR and readable(resR) and type(resR) == "table" then rList = resR end
+                end
+                if not rList then rList = uRec.reagents end
+                for _, rg in ipairs(readable(rList) and type(rList) == "table" and rList or {}) do
+                    if readable(rg) and type(rg) == "table" and readable(rg.isVendor) and not rg.isVendor then
+                        addID((readable(rg.itemID) and rg.itemID) or (readable(rg.id) and rg.id) or (readable(rg[1]) and rg[1]))
                     end
                 end
             end
         end
         if targetID and targetID > 0 then
             local econKey = getActiveEcon()
-            for _, entry in ipairs(collectUsedInEntries(targetID, econKey) or {}) do
-                addUsedInRecipe(entry.recipe, entry.outID)
+            local okUI, usedInEntries = pcall(collectUsedInEntries, targetID, econKey)
+            if okUI and readable(usedInEntries) and type(usedInEntries) == "table" then
+                for _, entry in ipairs(usedInEntries) do
+                    if readable(entry) and type(entry) == "table" then
+                        addUsedInRecipe(entry.recipe, entry.outID)
+                    end
+                end
             end
             if h and type(h.GetUsedInRecipes) == "function" then
                 local ok, extList = pcall(h.GetUsedInRecipes, targetID)
-                if ok and type(extList) == "table" then
+                if ok and readable(extList) and type(extList) == "table" then
                     for _, entry in ipairs(extList) do
-                        if type(entry) == "table" then
+                        if readable(entry) and type(entry) == "table" then
                             addUsedInRecipe(entry.recipe or entry, entry.outID or entry.outputItemID)
                         end
                     end
@@ -5953,12 +5992,12 @@ end
 
     function QR.syncBtn()
         local btn = state.header and state.header.quickRefreshBtn
-        if not btn then return nil, false, 0 end
+        if not btn then return nil, false, 0, false, false end
         local h = H() or host
         local ms = h and h.MarketScan
         local st = (ms and type(ms.GetQuickRefreshState) == "function") and ms.GetQuickRefreshState("deep") or nil
-        local scanning = (type(st) == "table" and st.active == true)
-        local ahOpen = QR.isAHOpen()
+        local scanning = (readable(st) and type(st) == "table" and readable(st.active) and st.active == true)
+        local ahOpen, rawOpen, hasModern = QR.isAHOpen()
         local ids = DeepAnalysis.CollectQuickRefreshItems()
         local count = #ids
         local pal = daPal()
@@ -5993,23 +6032,24 @@ end
                 ic:SetVertexColor(mc[1], mc[2], mc[3], 0.55)
             end
         end
-        return st, ahOpen, count
+        return st, ahOpen, count, rawOpen, hasModern
     end
 
     function QR.showTooltip(self)
         local tip = _G.GameTooltip
         if not tip or not self then return end
-        local st, ahOpen, count = QR.syncBtn()
+        local st, ahOpen, count, rawOpen, hasModern = QR.syncBtn()
         local unitWord = (count == 1) and "item" or "items"
         tip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-        if type(st) == "table" and st.active then
-            local done = tonumber(st.done) or 0
-            local total = tonumber(st.total) or count
+        if readable(st) and type(st) == "table" and readable(st.active) and st.active then
+            local done = (readable(st.done) and tonumber(st.done)) or 0
+            local total = (readable(st.total) and tonumber(st.total)) or count
             tip:AddLine("Quick Refresh (Deep Analysis)", 1, 0.85, 0.25)
             tip:AddLine(string.format("Scanning %d/%d... (click to cancel)", done, total), 1, 1, 1, true)
         elseif not ahOpen then
             tip:AddLine(string.format("Quick Refresh (%d %s)", count, unitWord), 1, 0.85, 0.25)
-            tip:AddLine("Open the Auction House to scan these items.", 0.80, 0.80, 0.84, true)
+            tip:AddLine("Scans live AH prices for target, reagents, DE outputs, and Used In recipes.", 0.80, 0.80, 0.84, true)
+            tip:AddLine((rawOpen and not hasModern) and "Quick Refresh requires the modern Auction House." or "Open the Auction House to scan these items.", 0.80, 0.80, 0.84, true)
         elseif count <= 0 then
             tip:AddLine("Quick Refresh (0 items)", 1, 0.85, 0.25)
             tip:AddLine("No AH-scannable items in Deep Analysis.", 0.80, 0.80, 0.84, true)
@@ -6026,7 +6066,7 @@ end
         local h = H() or host
         local ms = h and h.MarketScan
         local st = (ms and type(ms.GetQuickRefreshState) == "function") and ms.GetQuickRefreshState("deep") or nil
-        if type(st) == "table" and st.active then
+        if readable(st) and type(st) == "table" and readable(st.active) and st.active then
             if ms and type(ms.CancelQuickRefresh) == "function" then
                 ms.CancelQuickRefresh("deep")
             elseif ms and type(ms.StartScopedQuickRefresh) == "function" then
@@ -6038,16 +6078,26 @@ end
             end
             return
         end
-        if not QR.isAHOpen() then
+        local ahOpen, rawOpen, hasModern = QR.isAHOpen()
+        if not ahOpen then
             QR.syncBtn()
+            QR.notify((rawOpen and not hasModern) and "Quick Refresh requires the modern Auction House." or "Open the Auction House to run Quick Refresh.")
             if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
                 QR.showTooltip(self)
             end
             return
         end
         local ids = DeepAnalysis.CollectQuickRefreshItems()
-        if #ids > 0 and ms and type(ms.StartScopedQuickRefresh) == "function" then
-            ms.StartScopedQuickRefresh(ids, {
+        if #ids == 0 then
+            QR.syncBtn()
+            QR.notify("No AH-scannable items in Deep Analysis.")
+            if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
+                QR.showTooltip(self)
+            end
+            return
+        end
+        if ms and type(ms.StartScopedQuickRefresh) == "function" then
+            local okStart, reason = ms.StartScopedQuickRefresh(ids, {
                 scopeKey = "deep",
                 label = "Deep Analysis",
                 onProgress = function()
@@ -6067,6 +6117,9 @@ end
                     end
                 end,
             })
+            if okStart == false and reason == "busy" then
+                QR.notify("Auction House channel is busy. Try again shortly.")
+            end
         end
         QR.syncBtn()
         if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then

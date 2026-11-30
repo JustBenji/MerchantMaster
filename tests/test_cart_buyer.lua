@@ -9139,7 +9139,7 @@ end)()
 		ns.Theme.SetMode(origMode, true)
 	end
 
-	-- 29d. Shopping Cart Header Scoped Quick Refresh (icon-only 26x26 button + recursive collector)
+	-- 29d. Shopping Cart Header Scoped Quick Refresh (icon-only 26x26 button + recursive real-catalog collector)
 	do
 		local sp = app.ui and app.ui.shopPanel
 		check(sp ~= nil and sp.quickRefreshBtn ~= nil, "Cart header exposes icon-only quickRefreshBtn")
@@ -9148,6 +9148,52 @@ end)()
 			"Cart quickRefreshBtn is 26x26 icon-only with no text label")
 		check(type(app.collectCartQuickRefreshItems) == "function" and type(app.refreshCartQuickPrices) == "function",
 			"Cart quick refresh collector & runner exposed on app")
+		local prevRaw, prevAct = app.rawUnifiedShoppingRows, app.activeShoppingRows
+		local prevSL, prevWT, prevSP = MerchantMasterDB.shoppingList, MerchantMasterDB.writTurnInQueue, MerchantMasterDB.spreadQueue
+		app.rawUnifiedShoppingRows, app.activeShoppingRows = {}, {}
+		MerchantMasterDB.shoppingList = { { itemID = 250516, qty = 1 } }
+		MerchantMasterDB.writTurnInQueue = { [264049] = 1 }
+		MerchantMasterDB.spreadQueue = { ["spell:7156"] = 1 }
+		local ids = app.collectCartQuickRefreshItems()
+		local seen = {}
+		for _, id in ipairs(ids) do seen[id] = true end
+		check(seen[250516] and seen[2840] and seen[2770] and seen[264049] and seen[7048],
+			"Cart quick refresh collector walks real {itemID,qty} tuple catalog, writTurnInQueue, and spreadQueue 'spell:' keys")
+
+		-- Cycle 2 Finding #2: Classic AuctionFrame (hasModern=false) dims Cart quickRefreshBtn & explains modern AH requirement
+		local prevCAH, prevAHF, prevAF = _G.C_AuctionHouse, _G.AuctionHouseFrame, _G.AuctionFrame
+		local prevPrint = _G.print
+		local classicMsgs, classicTip = {}, {}
+		local gt = _G.GameTooltip
+		local prevSetOwner, prevAddLine = gt and gt.SetOwner, gt and gt.AddLine
+		if gt then
+			function gt:SetOwner(...) classicTip = {}; if prevSetOwner then return prevSetOwner(self, ...) end end
+			function gt:AddLine(txt, ...) classicTip[#classicTip + 1] = tostring(txt or ""); if prevAddLine then return prevAddLine(self, txt, ...) end end
+		end
+		_G.print = function(msg) classicMsgs[#classicMsgs + 1] = tostring(msg or "") end
+		_G.C_AuctionHouse = nil
+		if prevAHF and prevAHF.Hide then prevAHF:Hide() end
+		_G.AuctionFrame = { IsShown = function() return true end }
+		sp.updateQuickRefreshButton()
+		check(sp.quickRefreshBtn._ahOpen == false and sp.quickRefreshBtn:GetAlpha() < 0.9,
+			"Cycle 2 #2: Classic AuctionFrame (hasModern=false) dims Cart quickRefreshBtn and marks _ahOpen=false")
+		sp.quickRefreshBtn:GetScript("OnEnter")(sp.quickRefreshBtn)
+		local hasModernTip = false
+		for _, ln in ipairs(classicTip) do
+			if ln:find("Quick Refresh requires the modern Auction House.", 1, true) then hasModernTip = true end
+		end
+		check(hasModernTip, "Cycle 2 #2: Classic AuctionFrame tooltip explains 'Quick Refresh requires the modern Auction House.'")
+		sp.quickRefreshBtn:GetScript("OnLeave")(sp.quickRefreshBtn)
+		local okClassic, errClassic = app.refreshCartQuickPrices()
+		check(okClassic == false and errClassic == "ah_closed"
+			and #classicMsgs >= 1 and classicMsgs[#classicMsgs]:find("Quick Refresh requires the modern Auction House.", 1, true) ~= nil,
+			"Cycle 2 #2: Clicking Cart Quick Refresh on Classic AuctionFrame prints 'Quick Refresh requires the modern Auction House.'")
+		if gt then gt.SetOwner, gt.AddLine = prevSetOwner, prevAddLine end
+		_G.print = prevPrint
+		_G.C_AuctionHouse, _G.AuctionHouseFrame, _G.AuctionFrame = prevCAH, prevAHF, prevAF
+
+		app.rawUnifiedShoppingRows, app.activeShoppingRows = prevRaw, prevAct
+		MerchantMasterDB.shoppingList, MerchantMasterDB.writTurnInQueue, MerchantMasterDB.spreadQueue = prevSL, prevWT, prevSP
 	end
 end)()
 

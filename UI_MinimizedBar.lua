@@ -1,7 +1,7 @@
 -- MerchantMaster UI_MinimizedBar.lua
 -- Dual Minimized HUD concepts:
---   "strip" (Concept 3): 760x44 Slim 3-Zone Telemetry Strip with inline 24h sparkline
---   "pill"  (Concept 5): 450x46 Minimal Ticker Pill + Pop-Down Tool Drawer
+--   "strip" (Concept 3): 792x46 Slim 3-Zone Telemetry Strip with inline 24h sparkline
+--   "pill"  (Concept 5): 496x48 Minimal Ticker Pill + Pop-Down Tool Drawer
 -- Works across all 6 skins (goblin, human, night_elf, orc, undead, standard) and dark/light modes.
 
 local _, ns = ...
@@ -10,9 +10,9 @@ ns = ns or {}
 local MinimizedBar = {}
 ns.MinimizedBar = MinimizedBar
 
-local STRIP_W, STRIP_H = 760, 44
-local PILL_W, PILL_H = 450, 46
-local DRAWER_W, DRAWER_H = 450, 206
+local STRIP_W, STRIP_H = 792, 46
+local PILL_W, PILL_H = 496, 48
+local DRAWER_W, DRAWER_H = 496, 206
 local SPARK_SEGMENTS = 23
 
 MinimizedBar.STRIP_W = STRIP_W
@@ -38,6 +38,7 @@ local state = {
 	drawer = nil,
 	mouseWatcher = nil,
 	drawerOpen = false,
+	pendingKeyboardDisable = false,
 	lastTelemetry = nil,
 	lastStyle = nil,
 }
@@ -195,6 +196,10 @@ local function formatMoney(copper, signed, section)
 end
 
 local function isAHOpen()
+	if ns.MarketScan and type(ns.MarketScan.IsAHOpen) == "function" then
+		local ok, open = pcall(ns.MarketScan.IsAHOpen)
+		if ok and not isSecret(open) then return open == true end
+	end
 	local function shownSafe(f)
 		if isSecret(f) or (type(f) ~= "table" and type(f) ~= "userdata") then return false end
 		local fn = f.IsShown
@@ -339,19 +344,27 @@ function MinimizedBar.CollectTelemetry(appRef)
 	end
 
 	local ui = app and app.ui or {}
+	local style = MinimizedBar.GetStyle()
 	local basket = (type(ui._basketSummary) == "table") and ui._basketSummary or { count = 0, spend = 0, unpriced = 0 }
 	local cartCount = safeNum(basket.count, 0) or 0
 	local cartSpend = safeNum(basket.spend, 0) or 0
-	local cartRefreshIDs = (app and type(app.collectCartQuickRefreshItems) == "function")
-		and app.collectCartQuickRefreshItems() or {}
-	local cartRefreshCount = type(cartRefreshIDs) == "table" and #cartRefreshIDs or 0
+	local cartRefreshCount = 0
+	if style == "pill" and app and type(app.collectCartQuickRefreshItems) == "function" then
+		local cartRefreshIDs = app.collectCartQuickRefreshItems()
+		cartRefreshCount = type(cartRefreshIDs) == "table" and #cartRefreshIDs or 0
+	end
 
 	local taskCount = 0
-	if ui.topTaskListBtn and safeNum(ui.topTaskListBtn._badgeCount, nil) ~= nil then
-		taskCount = safeNum(ui.topTaskListBtn._badgeCount, 0) or 0
+	if type(ui._updateTopTaskListBadge) == "function" then
+		local okT, tc = pcall(ui._updateTopTaskListBadge)
+		if okT and safeNum(tc, nil) ~= nil then
+			taskCount = safeNum(tc, 0) or 0
+		end
 	elseif app and app.orderFlow and type(app.orderFlow.GetTaskListBadgeCount) == "function" then
 		local okT, tc = pcall(app.orderFlow.GetTaskListBadgeCount)
 		if okT then taskCount = safeNum(tc, 0) or 0 end
+	elseif ui.topTaskListBtn and safeNum(ui.topTaskListBtn._badgeCount, nil) ~= nil then
+		taskCount = safeNum(ui.topTaskListBtn._badgeCount, 0) or 0
 	end
 
 	local marketState = (ns.MarketScan and type(ns.MarketScan.GetState) == "function")
@@ -451,6 +464,7 @@ local function triggerToggleCart()
 end
 
 local function triggerAHRefresh()
+	if inCombat() then return end
 	local app = state.app or ns.app
 	if app and type(app.toggleScanOrPrompt) == "function" then
 		app.toggleScanOrPrompt()
@@ -521,10 +535,50 @@ local function showWealthTooltip(owner)
 		signCol[1], signCol[2], signCol[3]
 	)
 	local pnlCol = (data.sessionPnL >= 0) and { 0.30, 0.92, 0.56 } or { 1.0, 0.42, 0.45 }
-	_G.GameTooltip:AddDoubleLine("Session P&L (Today):", formatMoney(data.sessionPnL, true), 0.82, 0.86, 0.90, pnlCol[1], pnlCol[2], pnlCol[3])
+	_G.GameTooltip:AddDoubleLine("Today's Profit:", formatMoney(data.sessionPnL, true), 0.82, 0.86, 0.90, pnlCol[1], pnlCol[2], pnlCol[3])
 	_G.GameTooltip:AddDoubleLine("Liquid Gold:", formatMoney(data.latestGold, false), 0.72, 0.76, 0.82, 1, 0.92, 0.65)
 	_G.GameTooltip:AddDoubleLine("Inventory + Listed:", formatMoney((data.latestItems or 0) + (data.latestListed or 0), false), 0.72, 0.76, 0.82, 0.88, 0.92, 0.98)
 	_G.GameTooltip:AddLine("Drag to move · Right-click header to switch Strip / Pill", 0.60, 0.78, 0.95, true)
+	liftTooltip()
+	_G.GameTooltip:Show()
+end
+
+local function showAHStatusTooltip(owner)
+	if not _G.GameTooltip then return end
+	local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
+	_G.GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+	_G.GameTooltip:AddLine("Auction House Price Status", 1, 0.88, 0.45)
+	_G.GameTooltip:AddDoubleLine("Latest Data:", d.ahFullText or "AH Ready", 0.82, 0.86, 0.90, 1, 1, 1)
+	_G.GameTooltip:AddLine("Snap <age> = automated SnapshotData export · AH <age> = live in-game AH scan.", 0.82, 0.86, 0.90, true)
+	_G.GameTooltip:AddLine("Click the refresh icon to scan live AH prices.", 0.65, 0.85, 1, true)
+	_G.GameTooltip:AddLine("Right-click header/pill to switch Strip / Pill", 0.60, 0.78, 0.95, true)
+	liftTooltip()
+	_G.GameTooltip:Show()
+end
+
+local function showDrawerCartQRTooltip(owner)
+	if not _G.GameTooltip then return end
+	local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
+	local n = d.cartRefreshCount or 0
+	_G.GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+	if d.cartQR and d.cartQR.active then
+		_G.GameTooltip:AddLine("Quick Refresh Shopping List", 0.35, 0.80, 1.0)
+		_G.GameTooltip:AddLine(format("Scanning %d/%d... (click to cancel)", d.cartQR.done or 0, d.cartQR.total or n), 1, 1, 1)
+	elseif not d.ahOpen then
+		_G.GameTooltip:AddLine("Quick Refresh Shopping List", 1, 0.82, 0)
+		_G.GameTooltip:AddLine(format("Open the Auction House to scan these %d Shopping List items (including reagents).", n), 0.9, 0.9, 0.92, true)
+	elseif n <= 0 then
+		_G.GameTooltip:AddLine("Quick Refresh Shopping List (0 items)", 0.85, 0.88, 0.92)
+		_G.GameTooltip:AddLine("Add items to your Shopping Cart to quick refresh their live AH prices.", 0.82, 0.86, 0.90, true)
+	else
+		_G.GameTooltip:AddLine(format("Quick Refresh Shopping List (%d items + reagents)", n), 0.35, 0.96, 0.65)
+		_G.GameTooltip:AddLine("Click to scan live AH prices for all active Shopping Cart items and reagents.", 0.85, 0.88, 0.92, true)
+	end
+	_G.GameTooltip:AddDoubleLine(
+		"Active Cart / Latest Scan:",
+		format("%d %s \194\183 %s", n, n == 1 and "item" or "items", d.ahFullText or d.ahText or "AH Ready"),
+		0.72, 0.76, 0.82, 0.92, 0.94, 0.98
+	)
 	liftTooltip()
 	_G.GameTooltip:Show()
 end
@@ -693,7 +747,7 @@ local function updateSparkline(sparkHost, points, col)
 end
 
 ---------------------------------------------------------------------------------------------------
--- Concept 3 Builder: Slim 3-Zone Telemetry Strip (760x44px)
+-- Concept 3 Builder: Slim 3-Zone Telemetry Strip (792x46px)
 ---------------------------------------------------------------------------------------------------
 local function buildStripView(root)
 	local s = CreateFrame("Frame", nil, root)
@@ -706,7 +760,7 @@ local function buildStripView(root)
 		for col = 0, 1 do
 			local d = s:CreateTexture(nil, "ARTWORK", nil, 2)
 			d:SetSize(2, 2)
-			d:SetPoint("LEFT", s, "LEFT", 6 + col * 3, (1 - row) * 4)
+			d:SetPoint("LEFT", s, "LEFT", 8 + col * 3, (1 - row) * 4)
 			s.gripDots[#s.gripDots + 1] = d
 		end
 	end
@@ -714,7 +768,7 @@ local function buildStripView(root)
 	-- Addon Crest (26x26)
 	local crest = CreateFrame("Frame", nil, s)
 	crest:SetSize(26, 26)
-	crest:SetPoint("LEFT", s, "LEFT", 14, 0)
+	crest:SetPoint("LEFT", s, "LEFT", 17, 0)
 	crest.ring = crest:CreateTexture(nil, "BACKGROUND", nil, 2)
 	crest.ring:SetAllPoints(crest)
 	local cFill = getAsset("circle_fill")
@@ -725,10 +779,10 @@ local function buildStripView(root)
 	crest.icon:SetTexture(ns.ADDON_ICON_SMALL or ns.ADDON_ICON or ns.CRATE_ICON)
 	s.crest = crest
 
-	-- Zone 1: Wealth + 24h Delta + Inline Sparkline (46..308 -> 262px)
+	-- Zone 1: Wealth + 24h Delta + Inline Sparkline (49..307 -> 258px)
 	local wealthBox = CreateFrame("Button", nil, s)
-	wealthBox:SetSize(262, 32)
-	wealthBox:SetPoint("LEFT", s, "LEFT", 46, 0)
+	wealthBox:SetSize(258, 34)
+	wealthBox:SetPoint("LEFT", s, "LEFT", 49, 0)
 	wealthBox.plate = makeSurface(wealthBox, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	wealthBox:RegisterForClicks("RightButtonUp")
 	wealthBox:SetScript("OnClick", function(_, btn)
@@ -744,23 +798,24 @@ local function buildStripView(root)
 	s.wealthBox = wealthBox
 
 	local wealthFs = wealthBox:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	wealthFs:SetPoint("TOPLEFT", wealthBox, "TOPLEFT", 8, -3)
-	wealthFs:SetWidth(164)
+	wealthFs:SetPoint("TOPLEFT", wealthBox, "TOPLEFT", 8, -4)
+	wealthFs:SetWidth(148)
 	wealthFs:SetJustifyH("LEFT")
 	wealthFs:SetWordWrap(false)
 	applyFont(wealthFs, 12, "semibold")
 	s.wealthFs = wealthFs
 
 	local deltaFs = wealthBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	deltaFs:SetPoint("BOTTOMLEFT", wealthBox, "BOTTOMLEFT", 8, 3)
-	deltaFs:SetWidth(164)
+	deltaFs:SetPoint("BOTTOMLEFT", wealthBox, "BOTTOMLEFT", 8, 4)
+	deltaFs:SetWidth(148)
 	deltaFs:SetJustifyH("LEFT")
 	deltaFs:SetWordWrap(false)
 	applyFont(deltaFs, 10, "semibold")
 	s.deltaFs = deltaFs
 
 	local sparkTag = wealthBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	sparkTag:SetPoint("TOPLEFT", wealthBox, "TOPLEFT", 174, -3)
+	sparkTag:SetPoint("TOPLEFT", wealthBox, "TOPLEFT", 160, -4)
+	sparkTag:SetWidth(22)
 	sparkTag:SetJustifyH("LEFT")
 	sparkTag:SetWordWrap(false)
 	applyFont(sparkTag, 8, "semibold")
@@ -768,8 +823,8 @@ local function buildStripView(root)
 	s.sparkTag = sparkTag
 
 	local sparkHost = CreateFrame("Frame", nil, wealthBox)
-	sparkHost:SetSize(78, 22)
-	sparkHost:SetPoint("RIGHT", wealthBox, "RIGHT", -6, -1)
+	sparkHost:SetSize(66, 24)
+	sparkHost:SetPoint("RIGHT", wealthBox, "RIGHT", -6, 0)
 	sparkHost:EnableMouse(false)
 	sparkHost.segments = {}
 	for i = 1, SPARK_SEGMENTS do
@@ -792,37 +847,38 @@ local function buildStripView(root)
 	sparkHost.endDot = endDot
 	s.sparkHost = sparkHost
 
-	-- Divider 1 (x = 316)
+	-- Divider 1 (x = 315)
 	local div1 = s:CreateTexture(nil, "ARTWORK", nil, 2)
 	div1:SetSize(1, 26)
-	div1:SetPoint("LEFT", s, "LEFT", 316, 0)
+	div1:SetPoint("LEFT", s, "LEFT", 315, 0)
 	s.div1 = div1
 
-	-- Zone 2: Tools & Cart (317..549 -> 232px)
+	-- Zone 2: Tools & Cart (324..558 -> 234px)
 	s.deBtn = createIconToolButton(s, 28, getAsset("icon_flask"), "de_btn", triggerDisenchant,
-		"Disenchant Helper", "Open bag gear Disenchant Helper.")
-	s.deBtn:SetPoint("LEFT", s, "LEFT", 326, 0)
+		"Disenchant Helper", "Select bag gear and keep clicking DISENCHANT without navigating menus.")
+	s.deBtn:SetPoint("LEFT", s, "LEFT", 324, 0)
 
 	s.buyerBtn = createIconToolButton(s, 28, getAsset("icon_send"), "send_btn", triggerSendToBuyer,
-		"Send to Buyer", "Send Shopping List to the built-in AH Buyer.")
-	s.buyerBtn:SetPoint("LEFT", s, "LEFT", 359, 0)
+		"Buy Shopping List on AH", "Send Shopping List to the built-in AH Buyer.")
+	s.buyerBtn:SetPoint("LEFT", s, "LEFT", 358, 0)
 
 	s.taskBtn = createIconToolButton(s, 28, getAsset("icon_doc"), "task_btn", triggerMailTasks,
-		"Mail & Tasks Helper", "Open Crafting Task List and order workflow.")
+		"Crafting Task List", "Open Crafting Task List and order workflow.")
 	s.taskBtn:SetPoint("LEFT", s, "LEFT", 392, 0)
 	s.taskBadge = createCountBadge(s.taskBtn, 15)
 	s.taskBadge:SetPoint("TOPRIGHT", s.taskBtn, "TOPRIGHT", 3, 3)
 
-	-- Cart Pill (114x28 at 427..541)
+	-- Cart Pill (130x28 at 428..558)
 	local cartBtn = CreateFrame("Button", nil, s)
-	cartBtn:SetSize(114, 28)
-	cartBtn:SetPoint("LEFT", s, "LEFT", 427, 0)
+	cartBtn:SetSize(130, 28)
+	cartBtn:SetPoint("LEFT", s, "LEFT", 428, 0)
 	cartBtn.plate = makeSurface(cartBtn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	cartBtn.icon = cartBtn:CreateTexture(nil, "ARTWORK", nil, 2)
 	cartBtn.icon:SetSize(13, 13)
-	cartBtn.icon:SetPoint("LEFT", cartBtn, "LEFT", 8, 0)
+	cartBtn.icon:SetPoint("LEFT", cartBtn, "LEFT", 7, 0)
 	local bTex = getAsset("icon_basket")
 	if bTex then cartBtn.icon:SetTexture(bTex) end
+	cartBtn._iconPath = bTex
 
 	local cntPill = CreateFrame("Frame", nil, cartBtn)
 	cntPill:SetSize(18, 16)
@@ -864,16 +920,22 @@ local function buildStripView(root)
 	end)
 	s.cartBtn = cartBtn
 
-	-- Divider 2 (x = 550)
+	-- Divider 2 (x = 566)
 	local div2 = s:CreateTexture(nil, "ARTWORK", nil, 2)
 	div2:SetSize(1, 26)
-	div2:SetPoint("LEFT", s, "LEFT", 550, 0)
+	div2:SetPoint("LEFT", s, "LEFT", 566, 0)
 	s.div2 = div2
 
-	-- Zone 3: AH Status + Quick Refresh + Window Controls (551..760 -> 209px)
+	-- Zone 3: AH Status + Quick Refresh + Window Controls (574..780 -> 12px right padding to 792)
 	local ahBox = CreateFrame("Frame", nil, s)
-	ahBox:SetSize(110, 28)
-	ahBox:SetPoint("LEFT", s, "LEFT", 558, 0)
+	ahBox:SetSize(116, 28)
+	ahBox:SetPoint("LEFT", s, "LEFT", 574, 0)
+	if ahBox.EnableMouse then ahBox:EnableMouse(true) end
+	ahBox:SetScript("OnEnter", function(self) showAHStatusTooltip(self) end)
+	ahBox:SetScript("OnLeave", hideTooltip)
+	ahBox:SetScript("OnMouseUp", function(_, button)
+		if button == "RightButton" then toggleStyleRightClick() end
+	end)
 	ahBox.plate = makeSurface(ahBox, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	ahBox.dot = ahBox:CreateTexture(nil, "ARTWORK", nil, 2)
 	ahBox.dot:SetSize(6, 6)
@@ -919,23 +981,23 @@ local function buildStripView(root)
 
 	s.opacityBtn = makeWindowControl(s, "opacity", 24, function(self) triggerOpacity(self) end, "Window Opacity")
 	s.opacityBtn:ClearAllPoints()
-	s.opacityBtn:SetPoint("LEFT", s, "LEFT", 675, 0)
+	s.opacityBtn:SetPoint("LEFT", s, "LEFT", 698, 0)
 
 	s.restoreBtn = makeWindowControl(s, "maximize", 24, triggerRestore, "Restore Full Window")
 	s.restoreBtn:ClearAllPoints()
-	s.restoreBtn:SetPoint("LEFT", s, "LEFT", 703, 0)
+	s.restoreBtn:SetPoint("LEFT", s, "LEFT", 727, 0)
 
 	s.closeBtn = makeWindowControl(s, "close", 24, triggerClose, "Close")
 	s.closeBtn:ClearAllPoints()
-	s.closeBtn:SetPoint("LEFT", s, "LEFT", 731, 0)
+	s.closeBtn:SetPoint("LEFT", s, "LEFT", 756, 0)
 
 	return s
 end
 
 ---------------------------------------------------------------------------------------------------
--- Concept 5 Builder: Minimal Ticker Pill (450x46px) + Pop-Down Tool Drawer
+-- Concept 5 Builder: Minimal Ticker Pill (496x48px) + Pop-Down Tool Drawer (496x206px)
 ---------------------------------------------------------------------------------------------------
-local function buildDrawerActionBtn(parent, w, h, iconPath, label, hasBadge, onClick)
+local function buildDrawerActionBtn(parent, w, h, iconPath, skinAssetKey, label, hasBadge, onClick, tooltipFn)
 	local btn = CreateFrame("Button", nil, parent)
 	btn:SetSize(w, h)
 	btn.plate = makeSurface(btn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
@@ -943,16 +1005,18 @@ local function buildDrawerActionBtn(parent, w, h, iconPath, label, hasBadge, onC
 	btn.icon:SetSize(14, 14)
 	btn.icon:SetPoint("LEFT", btn, "LEFT", 10, 0)
 	if iconPath then btn.icon:SetTexture(iconPath) end
+	btn._iconPath = iconPath
+	btn._skinAssetKey = skinAssetKey
 	btn.fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	btn.fs:SetPoint("LEFT", btn.icon, "RIGHT", 8, 0)
-	btn.fs:SetPoint("RIGHT", btn, "RIGHT", hasBadge and -34 or -18, 0)
+	btn.fs:SetPoint("RIGHT", btn, "RIGHT", hasBadge and -40 or -18, 0)
 	btn.fs:SetJustifyH("LEFT")
 	btn.fs:SetWordWrap(false)
 	applyFont(btn.fs, 11, "semibold")
 	btn.fs:SetText(label or "")
 	if hasBadge then
 		btn.badge = createCountBadge(btn, 16)
-		btn.badge:SetPoint("RIGHT", btn, "RIGHT", -18, 0)
+		btn.badge:SetPoint("RIGHT", btn, "RIGHT", -20, 0)
 	end
 	btn.arrowFs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	btn.arrowFs:SetPoint("RIGHT", btn, "RIGHT", -8, 0)
@@ -962,10 +1026,14 @@ local function buildDrawerActionBtn(parent, w, h, iconPath, label, hasBadge, onC
 	btn:SetScript("OnEnter", function(self)
 		self._hovered = true
 		MinimizedBar.ApplyTheme()
+		if type(tooltipFn) == "function" then
+			tooltipFn(self)
+		end
 	end)
 	btn:SetScript("OnLeave", function(self)
 		self._hovered = false
 		MinimizedBar.ApplyTheme()
+		hideTooltip()
 	end)
 	return btn
 end
@@ -991,9 +1059,9 @@ local function buildPillDrawer()
 		end
 	end)
 
-	-- Top Telemetry Card (3 columns: TOTAL WEALTH | 24H GAIN | SESSION P&L)
+	-- Top Telemetry Card (3 columns: TOTAL WEALTH | 24H GAIN | TODAY'S PROFIT)
 	local telCard = CreateFrame("Frame", nil, drawer)
-	telCard:SetSize(426, 54)
+	telCard:SetSize(472, 54)
 	telCard:SetPoint("TOPLEFT", drawer, "TOPLEFT", 12, -12)
 	telCard.plate = makeSurface(telCard, "glass_r10", "cardAltBg", "frameBorder", { cornerSize = 10, noSpecular = true })
 	drawer.telCard = telCard
@@ -1001,11 +1069,11 @@ local function buildPillDrawer()
 	local colDefs = {
 		{ key = "wealth", title = "TOTAL WEALTH" },
 		{ key = "gain24h", title = "24H GAIN" },
-		{ key = "sessionPnL", title = "SESSION P&L" },
+		{ key = "sessionPnL", title = "TODAY'S PROFIT" },
 	}
 	drawer.metrics = {}
 	for i, cd in ipairs(colDefs) do
-		local x0 = (i - 1) * 142
+		local x0 = (i - 1) * 157
 		if i > 1 then
 			local sep = telCard:CreateTexture(nil, "ARTWORK", nil, 2)
 			sep:SetSize(1, 34)
@@ -1014,7 +1082,7 @@ local function buildPillDrawer()
 		end
 		local lbl = telCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		lbl:SetPoint("TOPLEFT", telCard, "TOPLEFT", x0 + 12, -10)
-		lbl:SetWidth(120)
+		lbl:SetWidth(134)
 		lbl:SetJustifyH("LEFT")
 		lbl:SetWordWrap(false)
 		applyFont(lbl, 9, "semibold")
@@ -1022,7 +1090,7 @@ local function buildPillDrawer()
 
 		local val = telCard:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 		val:SetPoint("BOTTOMLEFT", telCard, "BOTTOMLEFT", x0 + 12, 10)
-		val:SetWidth(122)
+		val:SetWidth(136)
 		val:SetJustifyH("LEFT")
 		val:SetWordWrap(false)
 		applyFont(val, 12, "semibold")
@@ -1043,23 +1111,69 @@ local function buildPillDrawer()
 	secHint:SetText("1-click actions")
 	drawer.secHint = secHint
 
-	-- 2x2 Action Grid
-	local gridW, gridH = 208, 30
-	drawer.deBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_flask"), "Disenchant Helper", false, triggerDisenchant)
+	-- 2x2 Action Grid (231x30 buttons: 12..243 + 10px gap + 253..484 + 12px right pad = 496)
+	local gridW, gridH = 231, 30
+	drawer.deBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_flask"), "de_btn",
+		"Disenchant Helper", false, triggerDisenchant, function(self)
+			if not _G.GameTooltip then return end
+			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:AddLine("Disenchant Helper", 1, 1, 1)
+			_G.GameTooltip:AddLine("Select bag gear and keep clicking DISENCHANT without navigating menus.", 0.85, 0.85, 0.88, true)
+			_G.GameTooltip:AddLine("Click to toggle Disenchant Helper", 0.78, 0.62, 1)
+			liftTooltip()
+			_G.GameTooltip:Show()
+		end)
 	drawer.deBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 12, -92)
 
-	drawer.buyerBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_send"), "Send to Buyer", false, triggerSendToBuyer)
-	drawer.buyerBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 230, -92)
+	drawer.buyerBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_send"), "send_btn",
+		"Buy Shopping List", false, triggerSendToBuyer, function(self)
+			if not _G.GameTooltip then return end
+			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
+			local cnt = d.cartCount or 0
+			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:AddLine("Buy Shopping List on AH", 1, 1, 1)
+			if cnt > 0 then
+				_G.GameTooltip:AddLine(format("%d item%s ready in Shopping List", cnt, cnt == 1 and "" or "s"), 0.85, 0.85, 0.88)
+			else
+				_G.GameTooltip:AddLine("Queue crafts, crates, or writs to buy reagents on the AH.", 0.85, 0.85, 0.88, true)
+			end
+			liftTooltip()
+			_G.GameTooltip:Show()
+		end)
+	drawer.buyerBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 253, -92)
 
-	drawer.taskBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_doc"), "Mail/Tasks", true, triggerMailTasks)
+	drawer.taskBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_doc"), "task_btn",
+		"Crafting Task List", true, triggerMailTasks, function(self)
+			if not _G.GameTooltip then return end
+			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
+			local cnt = d.taskCount or 0
+			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:AddLine("Crafting Task List", 1, 1, 1)
+			if cnt > 0 then
+				_G.GameTooltip:AddLine(format("%d pending craft task%s", cnt, cnt == 1 and "" or "s"), 0.97, 0.84, 0.49)
+			else
+				_G.GameTooltip:AddLine("No pending craft tasks queued.", 0.85, 0.85, 0.88)
+			end
+			_G.GameTooltip:AddLine("Click to open Crafting Task List", 0.65, 0.85, 1)
+			liftTooltip()
+			_G.GameTooltip:Show()
+		end)
 	drawer.taskBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 12, -128)
 
-	drawer.sniperBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_bolt"), "Gap Sniper", false, triggerGapSniper)
-	drawer.sniperBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 230, -128)
+	drawer.sniperBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_bolt"), nil,
+		"Gap Sniper", false, triggerGapSniper, function(self)
+			if not _G.GameTooltip then return end
+			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:AddLine("Gap Sniper (opens main window)", 1, 1, 1)
+			_G.GameTooltip:AddLine("Restores the full MerchantMaster window and opens Gap Sniper.", 0.85, 0.85, 0.88, true)
+			liftTooltip()
+			_G.GameTooltip:Show()
+		end)
+	drawer.sniperBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 253, -128)
 
-	-- Full-Width Bottom CTA: Quick Refresh Cart
+	-- Full-Width Bottom CTA: Quick Refresh Shopping List (472x30)
 	local qrBtn = CreateFrame("Button", nil, drawer)
-	qrBtn:SetSize(426, 30)
+	qrBtn:SetSize(472, 30)
 	qrBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 12, -166)
 	qrBtn.plate = makeSurface(qrBtn, "glass_r8", "pillBuyBg", "pillBuyBorder", { cornerSize = 8, noSpecular = true })
 	qrBtn.icon = qrBtn:CreateTexture(nil, "ARTWORK", nil, 2)
@@ -1067,13 +1181,7 @@ local function buildPillDrawer()
 	qrBtn.icon:SetPoint("LEFT", qrBtn, "LEFT", 10, 0)
 	local bTex = getAsset("icon_basket")
 	if bTex then qrBtn.icon:SetTexture(bTex) end
-	qrBtn.fs = qrBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	qrBtn.fs:SetPoint("LEFT", qrBtn.icon, "RIGHT", 8, 0)
-	qrBtn.fs:SetWidth(210)
-	qrBtn.fs:SetJustifyH("LEFT")
-	qrBtn.fs:SetWordWrap(false)
-	applyFont(qrBtn.fs, 11, "semibold")
-	qrBtn.fs:SetText("Quick Refresh Cart (0 items)")
+	qrBtn._iconPath = bTex
 
 	qrBtn.refIcon = qrBtn:CreateTexture(nil, "ARTWORK", nil, 2)
 	qrBtn.refIcon:SetSize(13, 13)
@@ -1087,29 +1195,21 @@ local function buildPillDrawer()
 	qrBtn.metaFs:SetJustifyH("RIGHT")
 	qrBtn.metaFs:SetWordWrap(false)
 	applyFont(qrBtn.metaFs, 10, "regular")
-	qrBtn.metaFs:SetText("AH --")
+	qrBtn.metaFs:SetText("0 items \194\183 AH --")
+
+	qrBtn.fs = qrBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	qrBtn.fs:SetPoint("LEFT", qrBtn.icon, "RIGHT", 8, 0)
+	qrBtn.fs:SetPoint("RIGHT", qrBtn.metaFs, "LEFT", -8, 0)
+	qrBtn.fs:SetJustifyH("LEFT")
+	qrBtn.fs:SetWordWrap(false)
+	applyFont(qrBtn.fs, 11, "semibold")
+	qrBtn.fs:SetText("Quick Refresh Shopping List")
 
 	qrBtn:SetScript("OnClick", triggerCartQuickRefresh)
 	qrBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
 		MinimizedBar.ApplyTheme()
-		if _G.GameTooltip then
-			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
-			local n = d.cartRefreshCount or 0
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-			if d.cartQR and d.cartQR.active then
-				_G.GameTooltip:AddLine("Quick Refresh Cart", 0.35, 0.80, 1.0)
-				_G.GameTooltip:AddLine(format("Scanning %d/%d... (click to cancel)", d.cartQR.done or 0, d.cartQR.total or n), 1, 1, 1)
-			elseif not d.ahOpen then
-				_G.GameTooltip:AddLine("Quick Refresh Cart", 1, 0.82, 0)
-				_G.GameTooltip:AddLine(format("Open the Auction House to scan these %d Cart items (including reagents).", n), 0.9, 0.9, 0.92, true)
-			else
-				_G.GameTooltip:AddLine(format("Quick Refresh Cart (%d items + reagents)", n), 0.35, 0.96, 0.65)
-				_G.GameTooltip:AddLine("Click to scan live AH prices for all Cart items and reagents.", 0.85, 0.88, 0.92, true)
-			end
-			liftTooltip()
-			_G.GameTooltip:Show()
-		end
+		showDrawerCartQRTooltip(self)
 	end)
 	qrBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
@@ -1128,10 +1228,10 @@ local function buildPillView(root)
 
 	local cFill = getAsset("circle_fill")
 
-	-- Crest (24x24 at LEFT 10)
+	-- Crest (24x24 at LEFT 12..36)
 	local crest = CreateFrame("Frame", nil, p)
 	crest:SetSize(24, 24)
-	crest:SetPoint("LEFT", p, "LEFT", 10, 0)
+	crest:SetPoint("LEFT", p, "LEFT", 12, 0)
 	crest.ring = crest:CreateTexture(nil, "BACKGROUND", nil, 2)
 	crest.ring:SetAllPoints(crest)
 	if cFill then crest.ring:SetTexture(cFill) end
@@ -1141,10 +1241,10 @@ local function buildPillView(root)
 	crest.icon:SetTexture(ns.ADDON_ICON_SMALL or ns.ADDON_ICON or ns.CRATE_ICON)
 	p.crest = crest
 
-	-- Wealth Ticker Block (LEFT 39..136)
+	-- Wealth Ticker Block (LEFT 42..140 -> 98px)
 	local wealthHit = CreateFrame("Button", nil, p)
-	wealthHit:SetSize(97, 36)
-	wealthHit:SetPoint("LEFT", p, "LEFT", 39, 0)
+	wealthHit:SetSize(98, 36)
+	wealthHit:SetPoint("LEFT", p, "LEFT", 42, 0)
 	wealthHit:RegisterForClicks("RightButtonUp")
 	wealthHit:SetScript("OnClick", function(_, btn)
 		if btn == "RightButton" then toggleStyleRightClick() end
@@ -1160,7 +1260,7 @@ local function buildPillView(root)
 
 	local wealthFs = wealthHit:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	wealthFs:SetPoint("TOPLEFT", wealthHit, "TOPLEFT", 0, -4)
-	wealthFs:SetWidth(97)
+	wealthFs:SetWidth(98)
 	wealthFs:SetJustifyH("LEFT")
 	wealthFs:SetWordWrap(false)
 	applyFont(wealthFs, 11, "semibold")
@@ -1168,28 +1268,29 @@ local function buildPillView(root)
 
 	local pctFs = wealthHit:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	pctFs:SetPoint("BOTTOMLEFT", wealthHit, "BOTTOMLEFT", 0, 4)
-	pctFs:SetWidth(97)
+	pctFs:SetWidth(98)
 	pctFs:SetJustifyH("LEFT")
 	pctFs:SetWordWrap(false)
 	applyFont(pctFs, 10, "semibold")
 	p.pctFs = pctFs
 
-	-- Divider (LEFT 139)
+	-- Divider (LEFT 145)
 	local div1 = p:CreateTexture(nil, "ARTWORK", nil, 2)
 	div1:SetSize(1, 26)
-	div1:SetPoint("LEFT", p, "LEFT", 139, 0)
+	div1:SetPoint("LEFT", p, "LEFT", 145, 0)
 	p.div1 = div1
 
-	-- Compact Cart Badge (46x26 at LEFT 145..191)
+	-- Compact Cart Badge (50x28 at LEFT 151..201)
 	local cartBtn = CreateFrame("Button", nil, p)
-	cartBtn:SetSize(46, 26)
-	cartBtn:SetPoint("LEFT", p, "LEFT", 145, 0)
+	cartBtn:SetSize(50, 28)
+	cartBtn:SetPoint("LEFT", p, "LEFT", 151, 0)
 	cartBtn.plate = makeSurface(cartBtn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	cartBtn.icon = cartBtn:CreateTexture(nil, "ARTWORK", nil, 2)
 	cartBtn.icon:SetSize(12, 12)
-	cartBtn.icon:SetPoint("LEFT", cartBtn, "LEFT", 7, 0)
+	cartBtn.icon:SetPoint("LEFT", cartBtn, "LEFT", 6, 0)
 	local bTex = getAsset("icon_basket")
 	if bTex then cartBtn.icon:SetTexture(bTex) end
+	cartBtn._iconPath = bTex
 	local cntPill = CreateFrame("Frame", nil, cartBtn)
 	cntPill:SetSize(18, 16)
 	cntPill:SetPoint("RIGHT", cartBtn, "RIGHT", -5, 0)
@@ -1222,18 +1323,24 @@ local function buildPillView(root)
 	end)
 	p.cartBtn = cartBtn
 
-	-- AH Status + Refresh Pill (88x26 at LEFT 196..284)
+	-- AH Status + Refresh Pill (100x28 at LEFT 207..307)
 	local ahBox = CreateFrame("Frame", nil, p)
-	ahBox:SetSize(88, 26)
-	ahBox:SetPoint("LEFT", p, "LEFT", 196, 0)
+	ahBox:SetSize(100, 28)
+	ahBox:SetPoint("LEFT", p, "LEFT", 207, 0)
+	if ahBox.EnableMouse then ahBox:EnableMouse(true) end
+	ahBox:SetScript("OnEnter", function(self) showAHStatusTooltip(self) end)
+	ahBox:SetScript("OnLeave", hideTooltip)
+	ahBox:SetScript("OnMouseUp", function(_, button)
+		if button == "RightButton" then toggleStyleRightClick() end
+	end)
 	ahBox.plate = makeSurface(ahBox, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	ahBox.dot = ahBox:CreateTexture(nil, "ARTWORK", nil, 2)
 	ahBox.dot:SetSize(5, 5)
-	ahBox.dot:SetPoint("LEFT", ahBox, "LEFT", 6, 0)
+	ahBox.dot:SetPoint("LEFT", ahBox, "LEFT", 7, 0)
 	if cFill then ahBox.dot:SetTexture(cFill) end
 	ahBox.fs = ahBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	ahBox.fs:SetPoint("LEFT", ahBox.dot, "RIGHT", 4, 0)
-	ahBox.fs:SetPoint("RIGHT", ahBox, "RIGHT", -24, 0)
+	ahBox.fs:SetPoint("RIGHT", ahBox, "RIGHT", -26, 0)
 	ahBox.fs:SetJustifyH("LEFT")
 	ahBox.fs:SetWordWrap(false)
 	applyFont(ahBox.fs, 9, "semibold")
@@ -1257,6 +1364,7 @@ local function buildPillView(root)
 			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 			_G.GameTooltip:AddLine("Refresh Auction House", 1, 1, 1)
 			_G.GameTooltip:AddLine(d.ahFullText or "AH Ready", 0.85, 0.88, 0.92)
+			_G.GameTooltip:AddLine(d.ahScanning and "Click to stop scan." or "Click to refresh AH prices.", 0.65, 0.85, 1)
 			liftTooltip()
 			_G.GameTooltip:Show()
 		end
@@ -1268,13 +1376,13 @@ local function buildPillView(root)
 	end)
 	p.refreshBtn = refBtn
 
-	-- Tools [N] Toggle Button (74x26 at LEFT 289..363)
+	-- Tools [N] Toggle Button (84x28 at LEFT 313..397)
 	local toolsBtn = CreateFrame("Button", nil, p)
-	toolsBtn:SetSize(74, 26)
-	toolsBtn:SetPoint("LEFT", p, "LEFT", 289, 0)
+	toolsBtn:SetSize(84, 28)
+	toolsBtn:SetPoint("LEFT", p, "LEFT", 313, 0)
 	toolsBtn.plate = makeSurface(toolsBtn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	toolsBtn.fs = toolsBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	toolsBtn.fs:SetPoint("LEFT", toolsBtn, "LEFT", 7, 0)
+	toolsBtn.fs:SetPoint("LEFT", toolsBtn, "LEFT", 8, 0)
 	toolsBtn.fs:SetJustifyH("LEFT")
 	toolsBtn.fs:SetWordWrap(false)
 	applyFont(toolsBtn.fs, 10, "semibold")
@@ -1293,9 +1401,16 @@ local function buildPillView(root)
 		self._hovered = true
 		MinimizedBar.ApplyTheme()
 		if _G.GameTooltip then
+			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
+			local tc = d.taskCount or 0
 			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 			_G.GameTooltip:AddLine("Tools & Telemetry Drawer", 1, 1, 1)
-			_G.GameTooltip:AddLine("Click to expand 24h Gain, Session P&L, and 1-click trade helpers.", 0.82, 0.86, 0.90, true)
+			_G.GameTooltip:AddLine("Click to expand 24h Gain, Today's Profit, and 1-click trade helpers.", 0.82, 0.86, 0.90, true)
+			if tc > 0 then
+				_G.GameTooltip:AddLine(format("Badge (%d): %d pending Crafting Task%s queued.", tc, tc, tc == 1 and "" or "s"), 0.97, 0.84, 0.49, true)
+			else
+				_G.GameTooltip:AddLine("Badge shows pending Crafting Tasks when orders are queued.", 0.72, 0.76, 0.82, true)
+			end
 			liftTooltip()
 			_G.GameTooltip:Show()
 		end
@@ -1307,18 +1422,18 @@ local function buildPillView(root)
 	end)
 	p.toolsBtn = toolsBtn
 
-	-- Window Controls (22x22 at 369, 394, 419 -> ends at 441 <= 450)
+	-- Window Controls (22x22 at 406, 433, 460 -> ends at 482 -> 14px right padding to 496)
 	p.opacityBtn = makeWindowControl(p, "opacity", 22, function(self) triggerOpacity(self) end, "Window Opacity")
 	p.opacityBtn:ClearAllPoints()
-	p.opacityBtn:SetPoint("LEFT", p, "LEFT", 369, 0)
+	p.opacityBtn:SetPoint("LEFT", p, "LEFT", 406, 0)
 
 	p.restoreBtn = makeWindowControl(p, "maximize", 22, triggerRestore, "Restore Full Window")
 	p.restoreBtn:ClearAllPoints()
-	p.restoreBtn:SetPoint("LEFT", p, "LEFT", 394, 0)
+	p.restoreBtn:SetPoint("LEFT", p, "LEFT", 433, 0)
 
 	p.closeBtn = makeWindowControl(p, "close", 22, triggerClose, "Close")
 	p.closeBtn:ClearAllPoints()
-	p.closeBtn:SetPoint("LEFT", p, "LEFT", 419, 0)
+	p.closeBtn:SetPoint("LEFT", p, "LEFT", 460, 0)
 
 	return p
 end
@@ -1351,6 +1466,7 @@ end
 
 local function enableDrawerEscape(drawer)
 	if not drawer or inCombat() then return end
+	state.pendingKeyboardDisable = false
 	if type(drawer.SetPropagateKeyboardInput) == "function" then
 		pcall(drawer.SetPropagateKeyboardInput, drawer, true)
 	end
@@ -1359,22 +1475,38 @@ local function enableDrawerEscape(drawer)
 	end
 end
 
+local function disableDrawerEscape(drawer)
+	if not drawer then return end
+	if inCombat() then
+		state.pendingKeyboardDisable = true
+		if state.mouseWatcher and state.mouseWatcher.RegisterEvent then
+			state.mouseWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
+		end
+		return
+	end
+	state.pendingKeyboardDisable = false
+	if type(drawer.EnableKeyboard) == "function" then
+		pcall(drawer.EnableKeyboard, drawer, false)
+	end
+	if type(drawer.SetPropagateKeyboardInput) == "function" then
+		pcall(drawer.SetPropagateKeyboardInput, drawer, true)
+	end
+end
+
 function MinimizedBar.CloseDrawer()
 	state.drawerOpen = false
 	if state.drawer then
-		if type(state.drawer.EnableKeyboard) == "function" then
-			pcall(state.drawer.EnableKeyboard, state.drawer, false)
-		end
-		if not inCombat() and type(state.drawer.SetPropagateKeyboardInput) == "function" then
-			pcall(state.drawer.SetPropagateKeyboardInput, state.drawer, true)
-		end
+		disableDrawerEscape(state.drawer)
 		if state.drawer.Hide then
 			state.drawer:Hide()
 		end
 	end
 	if state.mouseWatcher and state.mouseWatcher.UnregisterEvent then
 		state.mouseWatcher:UnregisterEvent("GLOBAL_MOUSE_DOWN")
-		state.mouseWatcher:UnregisterEvent("PLAYER_REGEN_ENABLED")
+		state.mouseWatcher:UnregisterEvent("PLAYER_REGEN_DISABLED")
+		if not state.pendingKeyboardDisable then
+			state.mouseWatcher:UnregisterEvent("PLAYER_REGEN_ENABLED")
+		end
 	end
 	if state.pill and state.pill.toolsBtn and state.pill.toolsBtn.chevron and state.pill.toolsBtn.chevron.SetTexCoord then
 		state.pill.toolsBtn.chevron:SetTexCoord(0, 1, 0, 1)
@@ -1399,6 +1531,7 @@ function MinimizedBar.OpenDrawer()
 	if state.mouseWatcher and state.mouseWatcher.RegisterEvent then
 		state.mouseWatcher:RegisterEvent("GLOBAL_MOUSE_DOWN")
 		state.mouseWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
+		state.mouseWatcher:RegisterEvent("PLAYER_REGEN_DISABLED")
 	end
 	if state.pill and state.pill.toolsBtn and state.pill.toolsBtn.chevron and state.pill.toolsBtn.chevron.SetTexCoord then
 		state.pill.toolsBtn.chevron:SetTexCoord(0, 1, 1, 0)
@@ -1449,11 +1582,14 @@ local function paintToolBtn(btn, pal, custom, isLight)
 	if custom and btn._skinAssetKey and T and type(T.GetSkinAsset) == "function" then
 		local texPath = T.GetSkinAsset(T.GetSkin(), btn._skinAssetKey)
 		if texPath then
+			btn.icon:SetSize(22, 22)
 			btn.icon:SetTexture(texPath)
-			setVertCol(btn.icon, { 1, 1, 1, 1 }, btn._hovered and 1.0 or 0.94)
+			local boost = btn._hovered and 1.0 or 0.95
+			setVertCol(btn.icon, { boost, boost, boost, 1 }, 1)
 			return
 		end
 	end
+	btn.icon:SetSize(16, 16)
 	if btn._iconPath then btn.icon:SetTexture(btn._iconPath) end
 	local icCol = btn._hovered and pal.text or (isLight and pal.text or pal.textSecondary)
 	setVertCol(btn.icon, icCol, 1)
@@ -1469,15 +1605,21 @@ function MinimizedBar.ApplyTheme()
 	local p = state.pill
 	local dr = state.drawer
 	local style = MinimizedBar.GetStyle()
+	local T = getTheme()
+	local activeSkin = (T and type(T.GetSkin) == "function") and T.GetSkin() or "standard"
+	local cartSkinTex = (custom and T and type(T.GetSkinAsset) == "function")
+		and T.GetSkinAsset(activeSkin, "cart_medallion") or nil
 
-	-- Root inset & outer surface (3px inset on Warcraft skins leaves 2px shell + 1px bevel crisp!)
-	local inset = custom and 3 or 0
+	-- Full-bleed rounded HUD surface (zero inset; outer square panel chrome is hidden while minimized)
 	root:ClearAllPoints()
-	root:SetPoint("TOPLEFT", state.panel, "TOPLEFT", inset, -inset)
-	root:SetPoint("BOTTOMRIGHT", state.panel, "BOTTOMRIGHT", -inset, inset)
+	root:SetAllPoints(state.panel)
+	if state.panel and state.panel._mmWindowFrameRing and state.panel._mmWindowFrameRing.SyncShown then
+		state.panel._mmWindowFrameRing:SyncShown()
+	end
 
-	local barFill = custom and (pal.toolbarBg or pal.winBg) or (pal.toolbarBg or pal.winBg)
-	local barStroke = custom and false or (pal.borderStrong or pal.glassBorder or pal.border)
+	local barFill = pal.toolbarBg or pal.winBg
+	local barStroke = custom and (pal.frameBorder or pal.gold or pal.borderStrong)
+		or (pal.borderStrong or pal.glassBorder or pal.border)
 	if style == "pill" then
 		root.stripPlate:SetShown(false)
 		root.pillPlate:SetShown(true)
@@ -1520,7 +1662,15 @@ function MinimizedBar.ApplyTheme()
 		local cFill = s.cartBtn._hovered and (pal.cardHover or wellFill) or wellFill
 		local cStroke = s.cartBtn._hovered and (pal.gold or pal.accentGreen or wellStroke) or wellStroke
 		paintPlate(s.cartBtn.plate, cFill, cStroke)
-		setVertCol(s.cartBtn.icon, custom and (pal.gold or pal.text) or pal.textSecondary, 1)
+		if cartSkinTex then
+			s.cartBtn.icon:SetSize(16, 16)
+			s.cartBtn.icon:SetTexture(cartSkinTex)
+			setVertCol(s.cartBtn.icon, { 1, 1, 1, 1 }, 1)
+		else
+			s.cartBtn.icon:SetSize(13, 13)
+			if s.cartBtn._iconPath then s.cartBtn.icon:SetTexture(s.cartBtn._iconPath) end
+			setVertCol(s.cartBtn.icon, pal.textSecondary, 1)
+		end
 		local cntBg = custom and (pal.pillThumb or pal.accentGreen) or (pal.accentGreen or { 0.19, 0.82, 0.35, 1 })
 		paintPlate(s.cartBtn.cntPill.plate, cntBg, false)
 		setColor(s.cartBtn.cntPill.fs, isLight and { 1, 1, 1, 1 } or (custom and { 1, 1, 1, 1 } or { 0.04, 0.08, 0.06, 1 }))
@@ -1530,7 +1680,8 @@ function MinimizedBar.ApplyTheme()
 		setColor(s.ahBox.fs, pal.text)
 		paintPlate(s.refreshBtn.plate, s.refreshBtn._hovered and (pal.cardHover or pal.cardBg) or (pal.cardBg or wellFill),
 			s.refreshBtn._hovered and (pal.accentGreen or wellStroke) or (pal.border or wellStroke))
-		setVertCol(s.refreshBtn.icon, s.refreshBtn._hovered and (pal.accentGreen or pal.text) or (pal.accentGreen or pal.text), 1)
+		local refIdle = isLight and pal.text or (pal.textSecondary or pal.text)
+		setVertCol(s.refreshBtn.icon, s.refreshBtn._hovered and (pal.accentGreen or pal.text) or refIdle, 1)
 
 		paintControlBtn(s.opacityBtn, pal, custom)
 		paintControlBtn(s.restoreBtn, pal, custom)
@@ -1545,23 +1696,45 @@ function MinimizedBar.ApplyTheme()
 
 		paintPlate(p.cartBtn.plate, p.cartBtn._hovered and (pal.cardHover or wellFill) or wellFill,
 			p.cartBtn._hovered and (pal.gold or wellStroke) or wellStroke)
-		setVertCol(p.cartBtn.icon, custom and (pal.gold or pal.text) or pal.textSecondary, 1)
+		if cartSkinTex then
+			p.cartBtn.icon:SetSize(16, 16)
+			p.cartBtn.icon:SetTexture(cartSkinTex)
+			setVertCol(p.cartBtn.icon, { 1, 1, 1, 1 }, 1)
+		else
+			p.cartBtn.icon:SetSize(12, 12)
+			if p.cartBtn._iconPath then p.cartBtn.icon:SetTexture(p.cartBtn._iconPath) end
+			setVertCol(p.cartBtn.icon, pal.textSecondary, 1)
+		end
 		local cntBg = custom and (pal.pillThumb or pal.accentGreen) or (pal.accentGreen or { 0.19, 0.82, 0.35, 1 })
 		paintPlate(p.cartBtn.cntPill.plate, cntBg, false)
-		setColor(p.cartBtn.cntPill.fs, { 1, 1, 1, 1 })
+		setColor(p.cartBtn.cntPill.fs, (isLight or custom) and { 1, 1, 1, 1 } or { 0.04, 0.08, 0.06, 1 })
 
 		paintPlate(p.ahBox.plate, wellFill, wellStroke)
 		setColor(p.ahBox.fs, pal.text)
 		paintPlate(p.refreshBtn.plate, p.refreshBtn._hovered and (pal.cardHover or pal.cardBg) or (pal.cardBg or wellFill),
 			p.refreshBtn._hovered and (pal.accentGreen or wellStroke) or (pal.border or wellStroke))
-		setVertCol(p.refreshBtn.icon, pal.accentGreen or pal.text, 1)
+		local pRefIdle = isLight and pal.text or (pal.textSecondary or pal.text)
+		setVertCol(p.refreshBtn.icon, p.refreshBtn._hovered and (pal.accentGreen or pal.text) or pRefIdle, 1)
 
 		local toolsActive = (state.drawerOpen == true)
-		local toolsFill = toolsActive and (pal.pillThumb or pal.accentGreen or pal.accentBlue)
-			or (p.toolsBtn._hovered and (pal.cardHover or wellFill) or wellFill)
+		local toolsFill, toolsInk
+		if toolsActive then
+			if custom then
+				toolsFill = pal.pillThumb or pal.accentGreen or pal.accentBlue
+				toolsInk = { 1, 1, 1, 1 }
+			elseif isLight then
+				toolsFill = pal.accentGreen or { 0.0, 0.478, 0.169, 1 }
+				toolsInk = { 1, 1, 1, 1 }
+			else
+				toolsFill = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
+				toolsInk = { 0.04, 0.08, 0.06, 1 }
+			end
+		else
+			toolsFill = p.toolsBtn._hovered and (pal.cardHover or wellFill) or wellFill
+			toolsInk = pal.text
+		end
 		local toolsStroke = toolsActive and (pal.accentGreen or pal.gold or wellStroke) or wellStroke
 		paintPlate(p.toolsBtn.plate, toolsFill, toolsStroke)
-		local toolsInk = toolsActive and (isLight and { 1, 1, 1, 1 } or { 1, 1, 1, 1 }) or pal.text
 		setColor(p.toolsBtn.fs, toolsInk)
 		setVertCol(p.toolsBtn.chevron, toolsInk, 1)
 		setVertCol(p.toolsBtn.badge.bg, badgeBgCol, 1)
@@ -1596,7 +1769,18 @@ function MinimizedBar.ApplyTheme()
 			local af = b._hovered and (pal.cardHover or pal.cardBg) or wellFill
 			local as = b._hovered and (pal.gold or pal.accentGreen or wellStroke) or wellStroke
 			paintPlate(b.plate, af, as)
-			setVertCol(b.icon, entry.col, 1)
+			local skinIcon = (custom and b._skinAssetKey and T and type(T.GetSkinAsset) == "function")
+				and T.GetSkinAsset(activeSkin, b._skinAssetKey) or nil
+			if skinIcon then
+				b.icon:SetSize(18, 18)
+				b.icon:SetTexture(skinIcon)
+				local boost = b._hovered and 1.0 or 0.95
+				setVertCol(b.icon, { boost, boost, boost, 1 }, 1)
+			else
+				b.icon:SetSize(14, 14)
+				if b._iconPath then b.icon:SetTexture(b._iconPath) end
+				setVertCol(b.icon, entry.col, 1)
+			end
 			setColor(b.fs, pal.text)
 			setColor(b.arrowFs, pal.textMuted)
 			if b.badge then
@@ -1614,7 +1798,18 @@ function MinimizedBar.ApplyTheme()
 			or (pal.pillBuyBorder or pal.accentGreen or wellStroke)
 		paintPlate(qr.plate, qrFill, qrStroke)
 		local qrAlpha = qrDim and 0.55 or 1.0
-		setVertCol(qr.icon, pal.accentGreen or pal.text, qrAlpha)
+		if cartSkinTex then
+			qr.icon:SetSize(18, 18)
+			qr.icon:SetTexture(cartSkinTex)
+			setVertCol(qr.icon, { 1, 1, 1, 1 }, qrAlpha)
+		else
+			qr.icon:SetSize(14, 14)
+			if qr._iconPath then qr.icon:SetTexture(qr._iconPath) end
+			setVertCol(qr.icon, pal.accentGreen or pal.text, qrAlpha)
+		end
+		if qr.icon and qr.icon.SetDesaturated then
+			qr.icon:SetDesaturated(qrDim == true)
+		end
 		setVertCol(qr.refIcon, pal.accentGreen or pal.text, qrAlpha)
 		if qr.refIcon and qr.refIcon.SetDesaturated then
 			qr.refIcon:SetDesaturated(qrDim == true)
@@ -1674,9 +1869,10 @@ function MinimizedBar.Refresh()
 	local p = state.pill
 	if p then
 		p.wealthFs:SetText(wealthStr)
-		p.pctFs:SetText(pctStr)
+		p.pctFs:SetText(format("%s 24h", pctStr))
 		setColor(p.pctFs, gainCol)
 		p.cartBtn.cntPill.fs:SetText(cartCountText)
+		p.cartBtn.cntPill:SetWidth((d.cartCount >= 10) and 20 or 18)
 		setVertCol(p.ahBox.dot, dotCol, 1)
 		p.ahBox.fs:SetText(d.ahText)
 		if (d.taskCount or 0) > 0 then
@@ -1695,17 +1891,16 @@ function MinimizedBar.Refresh()
 		dr.metrics.gain24h.labelFs:SetText("24H GAIN")
 		dr.metrics.gain24h.valueFs:SetText(gainStr)
 		setColor(dr.metrics.gain24h.valueFs, gainCol)
-		dr.metrics.sessionPnL.labelFs:SetText("SESSION P&L")
+		dr.metrics.sessionPnL.labelFs:SetText("TODAY'S PROFIT")
 		dr.metrics.sessionPnL.valueFs:SetText(pnlStr)
 		setColor(dr.metrics.sessionPnL.valueFs, pnlCol)
 
+		dr.taskBtn.fs:SetText("Crafting Task List")
 		if (d.taskCount or 0) > 0 then
-			dr.taskBtn.fs:SetText(format("Mail/Tasks (%d)", d.taskCount))
 			dr.taskBtn.badge.fs:SetText(taskBadgeText)
 			dr.taskBtn.badge:SetSize((d.taskCount >= 10) and 20 or 16, 16)
 			dr.taskBtn.badge:Show()
 		else
-			dr.taskBtn.fs:SetText("Mail/Tasks")
 			dr.taskBtn.badge:Hide()
 		end
 
@@ -1715,8 +1910,11 @@ function MinimizedBar.Refresh()
 			qr.fs:SetText(format("Scanning %d/%d... (cancel)", d.cartQR.done or 0, d.cartQR.total or qn))
 			qr.metaFs:SetText("Live AH Scan")
 		else
-			qr.fs:SetText(format("Quick Refresh Cart (%d %s)", qn, qn == 1 and "item" or "items"))
+			qr.fs:SetText("Quick Refresh Shopping List")
 			qr.metaFs:SetText(format("%d %s \194\183 %s", qn, qn == 1 and "item" or "items", d.ahText))
+		end
+		if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(qr) then
+			showDrawerCartQRTooltip(qr)
 		end
 	end
 
@@ -1748,7 +1946,7 @@ function MinimizedBar.Ensure(panel, appRef)
 	state.root = root
 
 	root.stripPlate = makeSurface(root, "glass_r12", "toolbarBg", "borderStrong", { cornerSize = 12, noSpecular = true, layer = "BACKGROUND", sub = 0 })
-	root.pillPlate = makeSurface(root, "pill", "toolbarBg", "borderStrong", { cornerSize = 16, noSpecular = true, layer = "BACKGROUND", sub = 0 })
+	root.pillPlate = makeSurface(root, "pill", "toolbarBg", "borderStrong", { cornerSize = 18, noSpecular = true, layer = "BACKGROUND", sub = 0 })
 
 	state.onMinDragStop = function()
 		if state.panel and state.panel.StopMovingOrSizing then
@@ -1776,16 +1974,6 @@ function MinimizedBar.Ensure(panel, appRef)
 			toggleStyleRightClick()
 		end
 	end)
-	root:SetScript("OnEnter", function(self)
-		if _G.GameTooltip then
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-			_G.GameTooltip:AddLine("MerchantMaster Minimized HUD", 1, 0.88, 0.45)
-			_G.GameTooltip:AddLine("Drag to reposition · Right-click header to switch Strip / Pill", 0.78, 0.84, 0.92, true)
-			liftTooltip()
-			_G.GameTooltip:Show()
-		end
-	end)
-	root:SetScript("OnLeave", hideTooltip)
 
 	state.strip = buildStripView(root)
 	state.pill = buildPillView(root)
@@ -1793,8 +1981,21 @@ function MinimizedBar.Ensure(panel, appRef)
 
 	local watcher = CreateFrame("Frame", nil, _G.UIParent)
 	watcher:SetScript("OnEvent", function(_, ev)
-		if ev == "PLAYER_REGEN_ENABLED" and state.drawerOpen then
-			enableDrawerEscape(state.drawer)
+		if ev == "PLAYER_REGEN_DISABLED" then
+			if state.drawerOpen then
+				MinimizedBar.CloseDrawer()
+			elseif state.drawer and not inCombat() then
+				disableDrawerEscape(state.drawer)
+			end
+		elseif ev == "PLAYER_REGEN_ENABLED" then
+			if state.drawerOpen then
+				enableDrawerEscape(state.drawer)
+			elseif state.pendingKeyboardDisable then
+				disableDrawerEscape(state.drawer)
+				if watcher.UnregisterEvent then
+					watcher:UnregisterEvent("PLAYER_REGEN_ENABLED")
+				end
+			end
 		elseif ev == "GLOBAL_MOUSE_DOWN" and state.drawerOpen then
 			if not isMouseOverFrame(state.drawer)
 				and not isMouseOverFrame(state.pill and state.pill.toolsBtn) then
@@ -1841,7 +2042,9 @@ function MinimizedBar.Sync(panel, appRef)
 	if state.strip then state.strip:SetShown(style == "strip") end
 	if state.pill then state.pill:SetShown(style == "pill") end
 	if state.panel and state.panel.SetSize then
+		state.panel._mmSuppressResizeLayout = true
 		state.panel:SetSize(w, h)
+		state.panel._mmSuppressResizeLayout = false
 	end
 	if state.panel and state.panel.SetClampedToScreen then
 		state.panel:SetClampedToScreen(true)
@@ -1849,13 +2052,11 @@ function MinimizedBar.Sync(panel, appRef)
 	if ns.Window and ns.Window.ClampToScreen and state.panel then
 		ns.Window.ClampToScreen(state.panel)
 	end
-	if state.panel and state.panel.warcraftChrome and isCustomSkin() then
-		if state.panel.warcraftChrome.Layout then state.panel.warcraftChrome:Layout() end
-		if state.panel.warcraftChrome.pools and state.panel.warcraftChrome.pools.top then
-			for _, tile in ipairs(state.panel.warcraftChrome.pools.top) do
-				if tile.Hide then tile:Hide() end
-			end
-		end
+	if state.panel and state.panel.warcraftChrome and state.panel.warcraftChrome.Layout and isCustomSkin() then
+		state.panel.warcraftChrome:Layout()
+	end
+	if state.panel and state.panel._mmWindowFrameRing and state.panel._mmWindowFrameRing.SyncShown then
+		state.panel._mmWindowFrameRing:SyncShown()
 	end
 	state.lastStyle = style
 	MinimizedBar.Refresh()
@@ -1879,9 +2080,21 @@ function MinimizedBar.Show(panel, appRef)
 end
 
 function MinimizedBar.Hide()
-	MinimizedBar.CloseDrawer()
+	local wasOpen = (state.drawerOpen == true)
+	local wasShown = (state.root and state.root.IsShown and state.root:IsShown()) and true or false
+	if wasOpen then
+		MinimizedBar.CloseDrawer()
+	end
 	if state.root and state.root.Hide then
 		state.root:Hide()
+	end
+	if wasShown or wasOpen then
+		if state.panel and state.panel._mmWindowFrameRing and state.panel._mmWindowFrameRing.SyncShown then
+			state.panel._mmWindowFrameRing:SyncShown()
+		end
+		if state.panel and state.panel.warcraftChrome and state.panel.warcraftChrome.Layout and isCustomSkin() then
+			state.panel.warcraftChrome:Layout()
+		end
 	end
 end
 

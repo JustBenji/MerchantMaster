@@ -285,6 +285,10 @@ local function favorIconMarkup(knownIconID)
 end
 
 local function atAH()
+	if ns.MarketScan and type(ns.MarketScan.IsAHOpen) == "function" then
+		local ok, open = pcall(ns.MarketScan.IsAHOpen)
+		if ok and not isSecretVal(open) then return open == true end
+	end
 	local function frameShownSafe(f)
 		if isSecretVal(f) or isSecretTbl(f) or (type(f) ~= "table" and type(f) ~= "userdata") then return false end
 		local fn = f.IsShown
@@ -7213,16 +7217,35 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		quickRefreshBtn.icon:SetTexture(ns.Theme.ASSETS.icon_refresh)
 	end
 	function quickRefreshBtn:GetText() return "" end
-	local function showCartQuickRefreshTooltip(btn)
+	local function getCartQRAHState()
+		if ns.MarketScan and type(ns.MarketScan.IsAHOpen) == "function" then
+			local ok, rawOpen, hasModern = pcall(ns.MarketScan.IsAHOpen)
+			if ok and not isSecretVal(rawOpen) and not isSecretVal(hasModern) then
+				return rawOpen == true, hasModern == true
+			end
+			return false, false
+		end
+		local rawOpen = atAH() and true or false
+		local rawCAH = _G.C_AuctionHouse
+		local hasModern = (rawCAH ~= nil and not isSecretVal(rawCAH) and not isSecretTbl(rawCAH) and type(rawCAH) == "table")
+		return rawOpen, hasModern
+	end
+	local function showCartQuickRefreshTooltip(btn, stOverride)
 		if not _G.GameTooltip then return end
 		local ids = app.collectCartQuickRefreshItems and app.collectCartQuickRefreshItems() or {}
 		local n = #ids
-		local qrState = ns.MarketScan and ns.MarketScan.GetQuickRefreshState and ns.MarketScan.GetQuickRefreshState("cart") or nil
+		local qrState = (type(stOverride) == "table") and stOverride
+			or (ns.MarketScan and ns.MarketScan.GetQuickRefreshState and ns.MarketScan.GetQuickRefreshState("cart"))
+			or nil
+		local rawOpen, hasModern = getCartQRAHState()
 		_G.GameTooltip:SetOwner(btn, "ANCHOR_TOP")
 		if qrState and qrState.active then
 			_G.GameTooltip:AddLine("Quick Refresh Cart", 0.35, 0.80, 1.0)
 			_G.GameTooltip:AddLine(string.format("Scanning %d/%d... (click to cancel)", qrState.done or 0, qrState.total or n), 1, 1, 1)
-		elseif not atAH() then
+		elseif rawOpen and not hasModern then
+			_G.GameTooltip:AddLine("Quick Refresh Cart", 1, 0.82, 0)
+			_G.GameTooltip:AddLine("Quick Refresh requires the modern Auction House.", 0.9, 0.9, 0.95, true)
+		elseif not rawOpen then
 			_G.GameTooltip:AddLine("Quick Refresh Cart", 1, 0.82, 0)
 			_G.GameTooltip:AddLine(string.format("Open the Auction House to scan these %d Cart items (including reagents).", n), 0.9, 0.9, 0.95, true)
 		else
@@ -7232,7 +7255,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		ns._mmHostAnim.LiftTooltip(_G.GameTooltip)
 		_G.GameTooltip:Show()
 	end
-	function wrap.updateQuickRefreshButton()
+	function wrap.updateQuickRefreshButton(stOverride)
 		local pal = getPal()
 		local isCustom = ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()
 		local isLight = (pal.mode == "light")
@@ -7242,9 +7265,12 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		local blueCol = pal.accentBlue or { 0, 0.57, 1, 1 }
 		local txtCol = pal.text or { 1, 1, 1, 1 }
 		local mutCol = pal.textMuted or { 0.6, 0.6, 0.65, 1 }
-		local qrState = ns.MarketScan and ns.MarketScan.GetQuickRefreshState and ns.MarketScan.GetQuickRefreshState("cart") or nil
+		local qrState = (type(stOverride) == "table") and stOverride
+			or (ns.MarketScan and ns.MarketScan.GetQuickRefreshState and ns.MarketScan.GetQuickRefreshState("cart"))
+			or nil
 		local scanning = (qrState and qrState.active) and true or false
-		local ahOpen = atAH() and true or false
+		local rawOpen, hasModern = getCartQRAHState()
+		local ahOpen = (rawOpen and hasModern) and true or false
 		local ids = app.collectCartQuickRefreshItems and app.collectCartQuickRefreshItems() or {}
 		local hasItems = #ids > 0
 		quickRefreshBtn._ahOpen = ahOpen
@@ -7270,6 +7296,9 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			if quickRefreshBtn.icon.SetDesaturated then quickRefreshBtn.icon:SetDesaturated(true) end
 			quickRefreshBtn.icon:SetVertexColor(mutCol[1], mutCol[2], mutCol[3], 0.48)
 			quickRefreshBtn:SetAlpha(0.72)
+		end
+		if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(quickRefreshBtn) then
+			showCartQuickRefreshTooltip(quickRefreshBtn, qrState)
 		end
 	end
 	quickRefreshBtn:SetScript("OnClick", function(self)
@@ -14648,6 +14677,12 @@ do
 			return nil
 		end
 
+		local function positiveQty(v)
+			if isSecretVal(v) or isSecretTbl(v) then return false end
+			local n = tonumber(v)
+			return (n ~= nil and n == n and n > 0 and n < math.huge)
+		end
+
 		local function addItemID(rawID)
 			local id = cleanID(rawID)
 			if not id then return nil end
@@ -14659,20 +14694,38 @@ do
 			return id
 		end
 
+		local function getRecipeReagents(rec)
+			if isSecretVal(rec) or isSecretTbl(rec) or type(rec) ~= "table" then return nil end
+			if type(ns.ResolveRecipeReagents) == "function"
+				and (rec.reagents ~= nil or rec.spellID ~= nil or rec.recipeItemID ~= nil) then
+				local ok, resolved = pcall(ns.ResolveRecipeReagents, rec)
+				if ok and type(resolved) == "table" and not isSecretTbl(resolved) and #resolved > 0 then
+					return resolved
+				end
+			end
+			local r = rec.reagents or rec.r
+			if type(r) == "table" and not isSecretTbl(r) then return r end
+			return nil
+		end
+
 		local function walkReagents(list, depth)
 			if isSecretVal(list) or isSecretTbl(list) or type(list) ~= "table" then return end
 			for i = 1, #list do
 				local rg = list[i]
 				if type(rg) == "table" and not isSecretTbl(rg) then
-					local rid = addItemID(rg.itemID or rg.id or rg.reagentID)
-					if rid and depth < 6 and not visited[rid] then
-						visited[rid] = true
-						local recs = recipesByOutput and recipesByOutput[rid]
-						if type(recs) == "table" then
-							for rIdx = 1, #recs do
-								local rec = recs[rIdx]
-								if type(rec) == "table" and type(rec.reagents) == "table" then
-									walkReagents(rec.reagents, depth + 1)
+					local isVend = rg.isVendor
+					if isSecretVal(isVend) then isVend = false end
+					if not isVend then
+						local rid = addItemID(rg.itemID or rg.id or rg.reagentID or rg[1])
+						if rid and depth < 6 and not visited[rid] then
+							visited[rid] = true
+							local recs = recipesByOutput and recipesByOutput[rid]
+							if type(recs) == "table" and not isSecretTbl(recs) then
+								for rIdx = 1, #recs do
+									local rList = getRecipeReagents(recs[rIdx])
+									if rList then
+										walkReagents(rList, depth + 1)
+									end
 								end
 							end
 						end
@@ -14684,21 +14737,31 @@ do
 		local function walkItemAndCrafts(rawID, spellID, depth)
 			local id = addItemID(rawID)
 			local sp = cleanID(spellID)
-			if sp and recipesBySpell and type(recipesBySpell[sp]) == "table" then
-				local rec = recipesBySpell[sp]
-				addItemID(rec.outputItemID)
-				if type(rec.reagents) == "table" then
-					walkReagents(rec.reagents, depth + 1)
+			if sp then
+				local rec = (ns.RECIPES_BY_SPELL and type(ns.RECIPES_BY_SPELL[sp]) == "table" and ns.RECIPES_BY_SPELL[sp])
+					or (recipesBySpell and type(recipesBySpell[sp]) == "table" and recipesBySpell[sp])
+					or nil
+				if not rec and type(ns.ResolveCraftingOrderRecipe) == "function" then
+					local okR, resolvedRec = pcall(ns.ResolveCraftingOrderRecipe, { spellID = sp }, nil, false)
+					if okR and type(resolvedRec) == "table" and not isSecretTbl(resolvedRec) then rec = resolvedRec end
+				end
+				if rec and not isSecretTbl(rec) then
+					local outID = addItemID(rec.outputItemID or rec.i)
+					local rList = getRecipeReagents(rec)
+					if rList then
+						walkReagents(rList, depth + 1)
+					end
+					if outID and not id then id = outID end
 				end
 			end
 			if id and depth < 6 and not visited[id] then
 				visited[id] = true
 				local recs = recipesByOutput and recipesByOutput[id]
-				if type(recs) == "table" then
+				if type(recs) == "table" and not isSecretTbl(recs) then
 					for rIdx = 1, #recs do
-						local rec = recs[rIdx]
-						if type(rec) == "table" and type(rec.reagents) == "table" then
-							walkReagents(rec.reagents, depth + 1)
+						local rList = getRecipeReagents(recs[rIdx])
+						if rList then
+							walkReagents(rList, depth + 1)
 						end
 					end
 				end
@@ -14710,7 +14773,9 @@ do
 			for i = 1, #rows do
 				local r = rows[i]
 				if type(r) == "table" and not isSecretTbl(r) then
-					if not r.isVendor then
+					local isVend = r.isVendor
+					if isSecretVal(isVend) then isVend = false end
+					if not isVend then
 						walkItemAndCrafts(r.itemID, r.spellID, 0)
 						walkItemAndCrafts(r.outputItemID, nil, 0)
 						walkItemAndCrafts(r.targetItemID, nil, 0)
@@ -14718,6 +14783,7 @@ do
 						walkItemAndCrafts(r.reagentID, nil, 0)
 					end
 					walkReagents(r.reagents, 0)
+					walkReagents(r.reagentOverride, 0)
 					walkReagents(r.craftBreakdown, 0)
 					walkReagents(r.demandList, 0)
 				end
@@ -14731,14 +14797,44 @@ do
 		if db then
 			walkRows(db.shoppingList)
 			walkRows(db.craftOrderQueue)
-			if type(db.writCraftQueue) == "table" then
+			if type(db.writCraftQueue) == "table" and not isSecretTbl(db.writCraftQueue) then
 				for k, qty in pairs(db.writCraftQueue) do
-					if (tonumber(qty) or 0) > 0 then walkItemAndCrafts(k, nil, 0) end
+					if positiveQty(qty) then walkItemAndCrafts(k, nil, 0) end
 				end
 			end
-			if type(db.spreadQueue) == "table" then
+			if type(db.writTurnInQueue) == "table" and not isSecretTbl(db.writTurnInQueue) and next(db.writTurnInQueue) ~= nil then
+				local writByID = {}
+				if type(ns.WRITS) == "table" then
+					for i = 1, #ns.WRITS do
+						local w = ns.WRITS[i]
+						if type(w) == "table" and w.itemID then
+							writByID[w.itemID] = w
+						end
+					end
+				end
+				for wid, qty in pairs(db.writTurnInQueue) do
+					if positiveQty(qty) then
+						local cleanW = addItemID(wid)
+						local w = cleanW and writByID[cleanW] or nil
+						if w then
+							walkItemAndCrafts(w.requiredItemID, w.spellID, 0)
+							if type(w.reagents) == "table" then
+								walkReagents(w.reagents, 0)
+							end
+						end
+					end
+				end
+			end
+			if type(db.spreadQueue) == "table" and not isSecretTbl(db.spreadQueue) then
 				for k, qty in pairs(db.spreadQueue) do
-					if (tonumber(qty) or 0) > 0 then walkItemAndCrafts(k, nil, 0) end
+					if positiveQty(qty) then
+						local spKey = (not isSecretVal(k) and type(k) == "string") and k:match("^spell:(%d+)$") or nil
+						if spKey then
+							walkItemAndCrafts(nil, spKey, 0)
+						else
+							walkItemAndCrafts(k, nil, 0)
+						end
+					end
 				end
 			end
 		end
@@ -14748,33 +14844,56 @@ do
 	function app.refreshCartQuickPrices()
 		local ids = app.collectCartQuickRefreshItems()
 		if not (ns.MarketScan and type(ns.MarketScan.StartScopedQuickRefresh) == "function") then
+			say("Quick Refresh is unavailable right now.")
 			return false, "unavailable"
 		end
 		local ok, reason = ns.MarketScan.StartScopedQuickRefresh(ids, {
 			scopeKey = "cart",
 			label = "Shopping Cart",
-			onProgress = function()
+			onProgress = function(st)
 				if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
-					app.ui.shopPanel.updateQuickRefreshButton()
+					app.ui.shopPanel.updateQuickRefreshButton(st)
 				end
 				if ns.MinimizedBar and ns.MinimizedBar.Refresh then
 					ns.MinimizedBar.Refresh()
 				end
 			end,
-			onComplete = function()
+			onComplete = function(st)
 				if app.refreshUnifiedShoppingDisplay then
 					app.refreshUnifiedShoppingDisplay()
 				elseif app.refresh then
 					app.refresh()
 				end
 				if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
-					app.ui.shopPanel.updateQuickRefreshButton()
+					app.ui.shopPanel.updateQuickRefreshButton(st)
 				end
 				if ns.MinimizedBar and ns.MinimizedBar.Refresh then
 					ns.MinimizedBar.Refresh()
 				end
 			end,
 		})
+		if not ok then
+			local rawOpen, hasModern = false, false
+			if ns.MarketScan and type(ns.MarketScan.IsAHOpen) == "function" then
+				local okAH, o, m = pcall(ns.MarketScan.IsAHOpen)
+				if okAH and not isSecretVal(o) and not isSecretVal(m) then
+					rawOpen, hasModern = (o == true), (m == true)
+				end
+			else
+				rawOpen = atAH() and true or false
+				local rawCAH = _G.C_AuctionHouse
+				hasModern = (rawCAH ~= nil and not isSecretVal(rawCAH) and not isSecretTbl(rawCAH) and type(rawCAH) == "table")
+			end
+			if rawOpen and not hasModern then
+				say("Quick Refresh requires the modern Auction House.")
+			elseif reason == "ah_closed" or not rawOpen then
+				say("Open the Auction House to Quick Refresh Shopping Cart prices.")
+			elseif reason == "empty" or #ids == 0 then
+				say("Your Shopping Cart is empty - add items to Quick Refresh their AH prices.")
+			elseif reason == "busy" then
+				say("Wait for the active Auction House operation to finish before Quick Refreshing.")
+			end
+		end
 		if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
 			app.ui.shopPanel.updateQuickRefreshButton()
 		end
@@ -21225,6 +21344,12 @@ local function applyPanelLayout()
 		return
 	end
 
+	panel._mmMinimized = false
+	panel._mmHideCrest = false
+	if ns.MinimizedBar and ns.MinimizedBar.Hide then
+		ns.MinimizedBar.Hide()
+	end
+
 	if t ~= "bags" then
 		winChrome.window:SetCompact(false)
 		if t ~= "recipes" and t ~= "all_items" and t ~= "watchlist" and t ~= "vendor_crafter" and t ~= "disenchant_crafter" and winChrome.window.SetMinimumWidth then winChrome.window:SetMinimumWidth(1320) end
@@ -21561,6 +21686,10 @@ function app.setMinimized(minState, skipRefresh)
 				or math.max(1320, math.floor((panel:GetWidth() or PANEL_W) + 0.5))
 			app._savedPreMinHeight = (MerchantMasterDB and MerchantMasterDB.window and tonumber(MerchantMasterDB.window.height))
 				or math.max(730, math.floor((panel:GetHeight() or PANEL_H) + 0.5))
+			if ns.Window and ns.Window.HasSavedPosition and ns.Window.SavePosition
+				and not ns.Window.HasSavedPosition("main") then
+				ns.Window.SavePosition(panel, "main")
+			end
 		end
 		app._minimized = true
 		panel._mmHideCrest = true
@@ -21572,7 +21701,7 @@ function app.setMinimized(minState, skipRefresh)
 			winChrome.window:SetCompact(true)
 		end
 
-		local minW, minH = 760, 44
+		local minW, minH = 792, 46
 		if ns.MinimizedBar and ns.MinimizedBar.GetDimensions then
 			minW, minH = ns.MinimizedBar.GetDimensions()
 		end
@@ -21586,7 +21715,9 @@ function app.setMinimized(minState, skipRefresh)
 				panel:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", pinL, pinT)
 			end
 		end
+		panel._mmSuppressResizeLayout = true
 		panel:SetSize(minW, minH)
+		panel._mmSuppressResizeLayout = false
 
 		if app.ui.brandLogoTex then app.ui.brandLogoTex:Hide() end
 		if app.ui.brandSubFs then app.ui.brandSubFs:Hide() end
@@ -21650,14 +21781,14 @@ function app.setMinimized(minState, skipRefresh)
 		if app.ui.opacityControl and app.ui.opacityControl.SetAnchor and app.ui.topOpacityBtn then
 			app.ui.opacityControl:SetAnchor(app.ui.topOpacityBtn)
 		end
-		if not skipRefresh then
-			applyPanelLayout()
-			if ns.Window and ns.Window.HasSavedPosition and ns.Window.HasSavedPosition("main") then
-				ns.Window.RestorePosition(panel, "main")
-			elseif ns.Window and ns.Window.ClampToScreen then
-				ns.Window.ClampToScreen(panel)
-			end
-			if panel:IsShown() and app.refresh then app.refresh() end
+		applyPanelLayout()
+		if ns.Window and ns.Window.HasSavedPosition and ns.Window.HasSavedPosition("main") then
+			ns.Window.RestorePosition(panel, "main")
+		elseif ns.Window and ns.Window.ClampToScreen then
+			ns.Window.ClampToScreen(panel)
+		end
+		if not skipRefresh and panel:IsShown() and app.refresh then
+			app.refresh()
 		end
 	end
 end
@@ -22524,7 +22655,10 @@ end
 		if not compact and app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(0) end
 	end
 	T.RegisterWidget(controls, function() if app.refreshSkinLayout then app.refreshSkinLayout(true) end end)
-	panel:HookScript("OnSizeChanged", function() if app.refreshSkinLayout then app.refreshSkinLayout(true) end end)
+	panel:HookScript("OnSizeChanged", function()
+		if panel._mmSuppressResizeLayout then return end
+		if app.refreshSkinLayout then app.refreshSkinLayout(true) end
+	end)
 end)()
 
 if winChrome and winChrome.maximizeBtn and winChrome.maximizeBtn.HookScript then

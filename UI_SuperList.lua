@@ -4510,32 +4510,44 @@ local function initQuickLook()
     local qr={}
 
     function qr.isAHOpen()
-        if _G.C_AuctionHouse~=nil and not readable(_G.C_AuctionHouse) then return false end
+        local ms=ns.MarketScan
+        if ms and type(ms.IsAHOpen)=='function' then
+            local ok,open,hasModern=pcall(ms.IsAHOpen)
+            if not ok then return false,false,false end
+            local rawOpen=(readable(open) and open==true) and true or false
+            local modern=(readable(hasModern) and hasModern==true) and true or false
+            return rawOpen and modern,rawOpen,modern
+        end
+        local rawCAH=_G.C_AuctionHouse
+        if rawCAH~=nil and not readable(rawCAH) then return false,false,false end
+        local modern=(type(rawCAH)=='table') and true or false
         local ah=_G.AuctionHouseFrame
         if ah~=nil then
-            if not readable(ah) then return false end
-            if (type(ah)=='table' or type(ah)=='userdata') and type(ah.IsShown)=='function' then
+            if not readable(ah) then return false,false,false end
+            if (type(ah)=='table' or type(ah)=='userdata') and readable(ah.IsShown) and type(ah.IsShown)=='function' then
                 local ok,vis=pcall(ah.IsShown,ah)
-                if not ok or not readable(vis) then return false end
-                if vis==true then return true end
+                if ok and readable(vis) and vis==true then return modern,true,modern end
             end
         end
-        local af=_G.AuctionFrame
-        if af~=nil then
-            if not readable(af) then return false end
-            if (type(af)=='table' or type(af)=='userdata') and type(af.IsShown)=='function' then
-                local ok,vis=pcall(af.IsShown,af)
-                if not ok or not readable(vis) then return false end
-                if vis==true then return true end
+        return false,false,modern
+    end
+
+    function qr.notify(msg)
+        local textMsg=tostring(msg or '')
+        if textMsg=='' then return end
+        if hud and hud.refreshButton then hud.refreshButton._qrLastNotice=textMsg end
+        if hud and hud.banner and hud.bannerText then
+            hud.bannerText:SetText(textMsg)
+            if hud.bannerDot and hud.palette and hud.palette.textMuted then
+                hud.bannerDot:SetVertexColor(unpack(hud.palette.textMuted))
             end
+            hud.banner:Show()
+            return
         end
-        local fn=(host and type(host.atAH)=='function' and host.atAH)
-            or (ns.app and type(ns.app.atAH)=='function' and ns.app.atAH)
-        if fn then
-            local ok,res=pcall(fn)
-            return ok and readable(res) and res==true
+        local chat=_G.DEFAULT_CHAT_FRAME
+        if chat and readable(chat) and type(chat)=='table' and readable(chat.AddMessage) and type(chat.AddMessage)=='function' then
+            pcall(chat.AddMessage,chat,'|cffffd200MerchantMaster:|r '..textMsg)
         end
-        return false
     end
 
     function qr.collectItems()
@@ -4615,11 +4627,11 @@ local function initQuickLook()
 
     function qr.syncButton()
         local btn=hud and hud.refreshButton
-        if not btn then return nil,false,0 end
+        if not btn then return nil,false,0,false,false end
         local ms=ns.MarketScan
         local st=(ms and type(ms.GetQuickRefreshState)=='function') and ms.GetQuickRefreshState('quicklook') or nil
-        local scanning=(type(st)=='table' and st.active==true)
-        local ahOpen=qr.isAHOpen()
+        local scanning=(readable(st) and type(st)=='table' and readable(st.active) and st.active==true)
+        local ahOpen,rawOpen,hasModern=qr.isAHOpen()
         local ids=qr.collectItems()
         local count=#ids
         local pal=hud.palette or getThemePalette()
@@ -4654,28 +4666,29 @@ local function initQuickLook()
                 ic:SetVertexColor(mc[1],mc[2],mc[3],0.55)
             end
         end
-        return st,ahOpen,count
+        return st,ahOpen,count,rawOpen,hasModern
     end
 
     function qr.showTooltip(self)
         if not GameTooltip or not self then return end
-        local st,ahOpen,count=qr.syncButton()
+        local st,ahOpen,count,rawOpen,hasModern=qr.syncButton()
         local unitWord=(count==1) and 'item' or 'items'
         GameTooltip:SetOwner(self,'ANCHOR_TOP')
-        if type(st)=='table' and st.active then
-            local done=tonumber(st.done) or 0
-            local total=tonumber(st.total) or count
+        if readable(st) and type(st)=='table' and readable(st.active) and st.active then
+            local done=(readable(st.done) and tonumber(st.done)) or 0
+            local total=(readable(st.total) and tonumber(st.total)) or count
             GameTooltip:AddLine('Quick Refresh (Quick Look)',1,0.85,0.25)
             GameTooltip:AddLine(string.format('Scanning %d/%d... (click to cancel)',done,total),1,1,1,true)
         elseif not ahOpen then
             GameTooltip:AddLine(string.format('Quick Refresh (%d %s)',count,unitWord),1,0.85,0.25)
-            GameTooltip:AddLine('Open the Auction House to scan these items.',0.80,0.80,0.84,true)
+            GameTooltip:AddLine('Scans live AH prices for target, reagents, and DE outputs.',0.80,0.80,0.84,true)
+            GameTooltip:AddLine((rawOpen and not hasModern) and 'Quick Refresh requires the modern Auction House.' or 'Open the Auction House to scan these items.',0.80,0.80,0.84,true)
         elseif count<=0 then
             GameTooltip:AddLine('Quick Refresh (0 items)',1,0.85,0.25)
             GameTooltip:AddLine('No AH-scannable items in this Quick Look.',0.80,0.80,0.84,true)
         else
             GameTooltip:AddLine(string.format('Quick Refresh (%d %s)',count,unitWord),1,0.85,0.25)
-            GameTooltip:AddLine(string.format('Scans live AH prices for this Quick Look (%d %s).',count,unitWord),1,1,1,true)
+            GameTooltip:AddLine(string.format('Scans live AH prices for target, reagents, and DE outputs (%d %s).',count,unitWord),1,1,1,true)
         end
         if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
         GameTooltip:Show()
@@ -4684,7 +4697,7 @@ local function initQuickLook()
     function qr.onClick(self)
         local ms=ns.MarketScan
         local st=(ms and type(ms.GetQuickRefreshState)=='function') and ms.GetQuickRefreshState('quicklook') or nil
-        if type(st)=='table' and st.active then
+        if readable(st) and type(st)=='table' and readable(st.active) and st.active then
             if ms and type(ms.CancelQuickRefresh)=='function' then
                 ms.CancelQuickRefresh('quicklook')
             elseif ms and type(ms.StartScopedQuickRefresh)=='function' then
@@ -4696,23 +4709,26 @@ local function initQuickLook()
             end
             return
         end
-        if not qr.isAHOpen() then
+        local ahOpen,rawOpen,hasModern=qr.isAHOpen()
+        if not ahOpen then
             qr.syncButton()
-            if hud.banner and hud.bannerText then
-                hud.bannerText:SetText('Open the Auction House to scan these items.')
-                if hud.bannerDot and hud.palette and hud.palette.textMuted then
-                    hud.bannerDot:SetVertexColor(unpack(hud.palette.textMuted))
-                end
-                hud.banner:Show()
-            end
+            qr.notify((rawOpen and not hasModern) and 'Quick Refresh requires the modern Auction House.' or 'Open the Auction House to scan these items.')
             if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
                 qr.showTooltip(self)
             end
             return
         end
         local ids=qr.collectItems()
-        if #ids>0 and ms and type(ms.StartScopedQuickRefresh)=='function' then
-            ms.StartScopedQuickRefresh(ids,{
+        if #ids==0 then
+            qr.syncButton()
+            qr.notify('No AH-scannable items in this Quick Look.')
+            if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+                qr.showTooltip(self)
+            end
+            return
+        end
+        if ms and type(ms.StartScopedQuickRefresh)=='function' then
+            local okStart,reason=ms.StartScopedQuickRefresh(ids,{
                 scopeKey='quicklook',
                 label='Quick Look',
                 onProgress=function()
@@ -4729,6 +4745,9 @@ local function initQuickLook()
                     if hud and shown(hud) then provider.RefreshQuickLook() end
                 end,
             })
+            if okStart==false and reason=='busy' then
+                qr.notify('Auction House channel is busy. Try again shortly.')
+            end
         end
         qr.syncButton()
         if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then

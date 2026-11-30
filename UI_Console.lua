@@ -4655,13 +4655,13 @@ local function buildAddonUIView(parent)
 		local minStyles = {
 			{
 				key = "strip",
-				label = "Slim 3-Zone Strip (760x44)",
+				label = "Slim 3-Zone Strip (792x46)",
 				desc = "Always-visible 3-zone telemetry strip with Total Wealth, 24h delta + inline sparkline, quick tools, cart pill, AH age, and window controls.",
 			},
 			{
 				key = "pill",
-				label = "Minimal Pill + Drawer (450x46)",
-				desc = "Ultra-compact ticker pill with expandable pop-down drawer showing 24H Gain, Session P&L, 1-click tools, and Quick Refresh Cart.",
+				label = "Minimal Pill + Drawer (496x48)",
+				desc = "Ultra-compact ticker pill with expandable pop-down drawer showing 24H Gain, Today's Profit, 1-click tools, and Quick Refresh Shopping List.",
 			},
 		}
 		for i, ms in ipairs(minStyles) do
@@ -4688,7 +4688,7 @@ local function buildAddonUIView(parent)
 				end
 				uv.sync()
 			end)
-			attachTooltip(btn, ms.label, { ms.desc, "Click to save and live-switch if currently minimized." })
+			attachTooltip(btn, ms.label, { ms.desc, "Click to save and live-switch if currently minimized. Tip: Right-click the minimized bar anytime to swap styles." })
 			uv.minStyleBtns[ms.key] = btn
 		end
 	end
@@ -4920,7 +4920,8 @@ local function buildAddonUIView(parent)
 	local pFooterFs = makeFs(rightCard, 11, "regular", "textSecondary")
 	pFooterFs:SetPoint("BOTTOMLEFT", rightCard, "BOTTOMLEFT", 16, 14)
 	pFooterFs:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -16, 14)
-	pFooterFs:SetText("Hover any Skin, Mode, Table Style, or Price Format button on the left to preview before applying.")
+	pFooterFs:SetText("Hover Skin, Mode, Table Style, or Price Format to preview above - Minimized HUD switches live or via right-click.")
+	uv.pFooterFs = pFooterFs
 
 	function uv.renderPreview()
 		local T = getTheme()
@@ -4958,9 +4959,16 @@ local function buildAddonUIView(parent)
 		end
 
 		pHeaderFs:SetText(isHovering and "Live Preview (Hovering)" or "Live Preview (Active)")
-		local minHudTag = (pMinStyle == "pill") and "Pill 450x46" or "Strip 760x44"
+		local minHudTag = (pMinStyle == "pill") and "Pill 496x48 (Drawer)" or "Strip 792x46"
 		pMetaFs:SetText(format("Skin: %s  |  Table: %s  |  Price: %s  |  HUD: %s",
 			pSkin == "standard" and ("standard-" .. pMode) or pSkin, pTbl, pPriceLabel, minHudTag))
+		if state.uiPreview.minimizedStyle == "pill" then
+			pFooterFs:SetText("Minimized HUD: Minimal Pill (496x48) + Pop-Down Drawer (24H Gain, Today's Profit, 1-click tools, Cart Refresh).")
+		elseif state.uiPreview.minimizedStyle == "strip" then
+			pFooterFs:SetText("Minimized HUD: Slim 3-Zone Strip (792x46) with inline 24h sparkline, quick tools, cart pill, and AH age.")
+		else
+			pFooterFs:SetText("Hover Skin, Mode, Table Style, or Price Format to preview above - Minimized HUD switches live or via right-click.")
+		end
 
 		miniWinBg:SetColorTexture(solidColor(pPal.winBg))
 		miniSideBg:SetColorTexture(solidColor(pPal.sidebarBg))

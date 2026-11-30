@@ -1485,7 +1485,7 @@ do
 	app.sendShoppingRowsToBuyer = origSend
 	check(sentRows ~= nil and sentLabel == "Shopping List", "Clicking topSendAuctionatorBtn forwards Shopping List to active AH buyer")
 
-	-- Orange minimize button collapses window cleanly to compact UI_MinimizedBar (760x44 Strip / 450x46 Pill) while preserving 730px height
+	-- Orange minimize button collapses window cleanly to compact UI_MinimizedBar (792x46 Strip / 496x48 Pill) while preserving 730px height
 	MerchantMasterDB.window = MerchantMasterDB.window or {}
 	MerchantMasterDB.window.height = 730
 	MerchantMasterDB.minimizedStyle = "strip"
@@ -1493,12 +1493,17 @@ do
 	local orangeBtn = ui.trafficLights and ui.trafficLights.minBtn
 	check(orangeBtn ~= nil, "Orange traffic-light minimize button exposed")
 	orangeBtn:Click("LeftButton")
-	check(app._minimized == true and math.floor((app.panel:GetWidth() or 0) + 0.5) == 760
-		and math.floor((app.panel:GetHeight() or 0) + 0.5) == 44,
-		"Clicking orange minimize button collapses panel to 760x44 Strip HUD, got " .. tostring(app.panel:GetWidth()) .. "x" .. tostring(app.panel:GetHeight()))
+	check(app._minimized == true and math.floor((app.panel:GetWidth() or 0) + 0.5) == 792
+		and math.floor((app.panel:GetHeight() or 0) + 0.5) == 46,
+		"Clicking orange minimize button collapses panel to 792x46 Strip HUD, got " .. tostring(app.panel:GetWidth()) .. "x" .. tostring(app.panel:GetHeight()))
 	check(not ui.mainArea:IsShown() and not ui.walletCard:IsShown() and not ui.searchWrap:IsShown()
 		and not ui.sidebar:IsShown() and not ui.rightPane:IsShown() and not ui.toolbar:IsShown(),
 		"Minimized mode hides full-window sidebar, rightPane, toolbar, mainArea, walletCard, and searchWrap")
+	if app.panel._mmWindowFrameRing then
+		for _, piece in ipairs(app.panel._mmWindowFrameRing.pieces or {}) do
+			check(not piece:IsShown(), "Minimized Standard mode hides outer WindowFrame ring")
+		end
+	end
 	for _, nb in ipairs(ui.navOrder or {}) do
 		check(not nb:IsShown(), "Minimized mode hides sidebar nav item")
 	end
@@ -1511,6 +1516,11 @@ do
 	orangeBtn:Click("LeftButton")
 	check(app._minimized == false and math.floor((app.panel:GetHeight() or 0) + 0.5) == 730,
 		"Second orange click restores 730px window height, got " .. tostring(app.panel:GetHeight()))
+	if app.panel._mmWindowFrameRing then
+		for _, piece in ipairs(app.panel._mmWindowFrameRing.pieces or {}) do
+			check(piece:IsShown(), "Restore re-shows outer Standard WindowFrame ring")
+		end
+	end
 	check(ui.mainArea:IsShown() and ui.walletCard:IsShown() and ui.searchWrap:IsShown() and ui.navOrder[1]:IsShown(),
 		"Restore reveals mainArea, walletCard, searchWrap, and sidebar nav")
 

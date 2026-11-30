@@ -2348,15 +2348,15 @@ do
     check(pt05 and pt05.frozen == true and pt05.chars[CHAR], "05:00 intraday point backfilled and marked frozen=true")
     check(pt06 and pt06.frozen == true and pt06.chars[CHAR], "06:00 intraday point backfilled and marked frozen=true")
 
-    -- (b) Exact 05:00 & 06:00 wealth reconstruction (zero future leakage even as 10:00 live price doubled!)
+    -- (b) Exact 05:00 & 06:00 wealth reconstruction (zero future leakage AND zero live Store.Basis leakage!)
     -- At 05:00: gold = 40g - 30g (undo 08:30 sell) + 60g (undo 07:15 buy) = 70g (700,000c)
-    --           items = 10x 5501 @ 10g (100g) + 2x 5503 @ 5g basis (10g, NOT future 09:00 99g!) = 110g (1,100,000c)
+    --           items = 10x 5501 @ 10g (100g) + 2x 5503 @ 0c vendor (NOT future 09:00 99g and NOT live 5g Store.Basis!) = 100g (1,000,000c)
     --           listed = 2x 5502 @ 15g (30g, rewound from 08:30 AH_SELL) = 30g (300,000c)
     eq(pt05.chars[CHAR].gold, 700000, "05:00 liquid gold rewinds 07:15 buy (+60g) and 08:30 sell (-30g) to 70g")
-    eq(pt05.chars[CHAR].items, 1100000, "05:00 items valued at 05:00 10g price + 5g basis with zero future 09:00/10:00 leakage")
+    eq(pt05.chars[CHAR].items, 1000000, "05:00 items valued at 05:00 10g price with zero future 09:00/10:00 or live Store.Basis leakage")
     eq(pt05.chars[CHAR].listed, 300000, "05:00 listed AH inventory rewinds 08:30 AH_SELL at 05:00 15g price")
     -- At 06:00: item 5501 price moved 10g -> 14g (+40g wealth move at 06:00!)
-    eq(pt06.chars[CHAR].items, 1500000, "06:00 historical price rise (10g -> 14g) moves 06:00 item wealth accurately to 150g")
+    eq(pt06.chars[CHAR].items, 1400000, "06:00 historical price rise (10g -> 14g) moves 06:00 item wealth accurately to 140g")
 
     -- (a) <=7d daily snaps filled with frozen=true; existing live snap (today-2) and >7d snap (today-10) untouched!
     local dk1 = ns.Store.DayNumToDayKey(todayNum - 1)
@@ -2517,6 +2517,262 @@ do
         eq(snapCestNov28.gold, 1000000, "UTC+2 rewinds 2026-11-29 00:30 CEST (+500g) out of 2026-11-28 snap (100g, zero today leak)")
 
         _G.date = oldDate
+    end
+
+    -- (c7) Cycle 1 Regressions: HIST7D[curDay] no-leak, multi-econ merge + snapAt upgrade, todayKey loot,
+    --      inTransitMail gold rewind, AH_BUY(fromBid), soulbound DE/DESTROY, POUCH_MONEY, staticItems alt,
+    --      and combat pause/resume token + deferredOpts chaining!
+    do
+        local oldSellable = host.IsItemSellable
+        local oldGetItemInfo = _G.GetItemInfo
+        local oldCItem = _G.C_Item
+
+        local curUtcDay = math.floor(tNow / 86400)
+        local t07 = localEpoch(2026, 11, 15, 7, 0)
+        local t08 = localEpoch(2026, 11, 15, 8, 0)
+        local hk05 = string.format("%02d", tonumber(os.date("%H", t05)) or 5)
+        local hk07 = string.format("%02d", tonumber(os.date("%H", t07)) or 7)
+        local hk09 = string.format("%02d", tonumber(os.date("%H", t09)) or 9)
+        local dkToday = ns.Store.DayKey(tNow)
+        local dkYesterday = ns.Store.DayNumToDayKey(todayNum - 1)
+
+        -- 1. ValueItemAt hourly strictly caps hist7d to nd < floor(t/86400) (NEVER curDay=500g LATEST!) and never reads Store.Basis
+        _G.time = function() return tNow end
+        _G.GetMoney = function() return 100000 end
+        _G.InCombatLockdown = function() return false end
+        _G.C_Timer = nil
+        _G.MerchantMasterLedgerDB = {}
+        _G.MerchantMasterDB = { chars = { [CHAR] = { name = "Thrall Ironfist", economy = ECON } }, itemIDs = {} }
+        host.app.charKey = CHAR
+        host.DetectActiveEconomy = function() return ECON end
+        host.GetVendorSellPrice = function(id)
+            if id == 7702 then return 20000 end -- 2g vendor
+            if id == 7703 then return 30000 end -- 3g soulbound gear vendor
+            return 0
+        end
+        host.IsItemSellable = function(id)
+            if id == 7703 then return false end
+            return true
+        end
+        _G.C_Item = {
+            GetItemInfo = function(id)
+                if id == 7704 then
+                    return "BoP Helm", nil, 3, 60, 60, "Armor", "Plate", 1, "INVTYPE_HEAD", 0, 40000, 4, 4, 1
+                end
+            end,
+        }
+        local snapCur = tNow - 60
+        host.Pricing = {
+            GetSnapshotMeta = function() return { updatedAt = snapCur } end,
+            GetItemSnapshotHist24 = function() return nil end,
+            GetItemSnapshotHist7d = function(id)
+                if id == 7701 then
+                    return {
+                        startDay = curUtcDay - 7,
+                        updatedAt = snapCur,
+                        prices = { [curUtcDay - 1] = 80000, [curUtcDay] = 5000000 }, -- today LATEST=500g, yesterday=8g
+                    }
+                end
+                if id == 7703 or id == 7704 then
+                    return { startDay = curUtcDay - 7, updatedAt = snapCur, prices = { [curUtcDay - 1] = 9000000 } }
+                end
+                return nil
+            end,
+            GetItemHistoricalPriceAt = function(id, epochSec)
+                -- Even if a mock mistakenly returns hist7d for curUtcDay, Capture.lua hourly path MUST reject it!
+                if id == 7701 and math.floor(epochSec / 86400) == curUtcDay then
+                    return 5000000, "hist7d"
+                end
+                return nil, nil
+            end,
+        }
+        ns.Store.Init()
+        ns.Store.db.inventory = {
+            [CHAR] = { updatedAt = tNow, econ = ECON, bags = { [7701] = 2, [7702] = 1 }, bank = {}, mail = {}, gear = {} },
+        }
+        ns.Store.AddBasis(ECON, 7702, 1, 500000) -- 50g live basis MUST NOT leak
+        local okH7, rH7 = ns.Capture.ScheduleWealthHistoryBackfill({ immediate = true, now = tNow })
+        eq(okH7, true, "Cycle1 hist7d no-leak backfill succeeds (" .. tostring(rH7) .. ")")
+        local pt05c1 = ns.Store.db.intradaySnaps[dkToday].points[hk05]
+        -- 2x 7701 @ 8g (yesterday hist7d, NOT today's 500g!) + 1x 7702 @ 2g vendor (NOT 50g basis!) = 18g (180,000c)
+        eq(pt05c1.chars[CHAR].items, 180000, "hourly backfill uses strictly prior UTC day hist7d (8g) + vendor (2g), zero curDay/basis leak")
+
+        -- 2. Multi-economy intradaySnaps non-starvation + wm.snapAt upgrade (backfilled upgraded, live preserved!)
+        local ALLY_ECON = "Normal-Alliance"
+        local ALLY_CHAR = "Normal-Alliance-Forever-Jaina Proudmoore"
+        _G.MerchantMasterDB.chars[ALLY_CHAR] = { name = "Jaina Proudmoore", economy = ALLY_ECON }
+        ns.Store.db.inventory[ALLY_CHAR] = { updatedAt = tNow, econ = ALLY_ECON, bags = { [7701] = 3 }, bank = {}, mail = {}, gear = {} }
+        ns.Store.db.snaps[ALLY_CHAR] = { [dkToday] = { gold = 250000, items = 0, listed = 0, econ = ALLY_ECON } }
+        local okAlly, rAlly, stAlly = ns.Capture.ScheduleWealthHistoryBackfill({ econ = ALLY_ECON, immediate = true, now = tNow })
+        eq(okAlly, true, "Normal-Alliance backfill succeeds after Normal-Horde already populated intradaySnaps (" .. tostring(rAlly) .. ")")
+        check(stAlly and stAlly.hourlyWritten >= 20, "Normal-Alliance writes its own hourly slots without starvation (got " .. tostring(stAlly and stAlly.hourlyWritten) .. ")")
+        local pt05Mix = ns.Store.db.intradaySnaps[dkToday].points[hk05]
+        eq(pt05Mix.chars[CHAR].items, 180000, "Normal-Horde char preserved when Normal-Alliance merges into 05:00 slot")
+        eq(pt05Mix.chars[ALLY_CHAR].gold, 250000, "Normal-Alliance char gold merged cleanly into 05:00 slot")
+        eq(pt05Mix.chars[ALLY_CHAR].items, 240000, "Normal-Alliance char items (3x 8g=24g) merged cleanly into 05:00 slot")
+
+        -- Upgrade backfilled==true slots when wm.snapAt advances with richer HIST24/HIST7D, while keeping live snaps locked!
+        local dkLive3 = ns.Store.DayNumToDayKey(todayNum - 3)
+        ns.Store.SaveSnapshot(ALLY_CHAR, dkLive3, { gold = 777000, items = 111000, listed = 0, econ = ALLY_ECON, time = tNow - 3 * 86400 })
+        snapCur = tNow - 10 -- newer SnapshotData.lua updatedAt!
+        host.Pricing.GetItemSnapshotHist24 = function(id)
+            if id == 7701 then return { startHour = h10 - 23, updatedAt = snapCur, prices = { [h05] = 150000 } } end
+            return nil
+        end
+        host.Pricing.GetItemHistoricalPriceAt = function(id, epochSec)
+            if id == 7701 and math.floor(epochSec / 3600) == h05 then return 150000, "hist24" end
+            if id == 7701 and math.floor(epochSec / 86400) < curUtcDay then return 120000, "hist7d" end
+            return nil, nil
+        end
+        local okUp, rUp = ns.Capture.ScheduleWealthHistoryBackfill({ econ = ALLY_ECON, immediate = true, now = tNow })
+        eq(okUp, true, "wm.snapAt change triggers upgrade of backfilled slots (" .. tostring(rUp) .. ")")
+        eq(ns.Store.db.intradaySnaps[dkToday].points[hk05].chars[ALLY_CHAR].items, 450000, "backfilled 05:00 slot upgraded from 24g to 45g (3x 15g HIST24)")
+        eq(ns.Store.db.snaps[ALLY_CHAR][dkYesterday].items, 360000, "backfilled yesterday daily snap upgraded from 24g to 36g (3x 12g HIST7D)")
+        eq(ns.Store.db.snaps[ALLY_CHAR][dkLive3].gold, 777000, "live non-backfilled daily snap (today-3) stays immutable during snapAt upgrade")
+        eq(ns.Store.db.intradaySnaps[dkToday].points[hk05].chars[CHAR].items, 180000, "Normal-Horde char untouched during Normal-Alliance snapAt upgrade")
+
+        -- 3. Ledger rewind accuracy: todayKey loot, inTransitMail gold, AH_BUY(fromBid), soulbound DE/DESTROY, POUCH_MONEY, staticItems alt
+        local CHAR_ALT = "Normal-Horde-Forever-Baine Bloodhoof"
+        local CHAR_STATIC = "Normal-Horde-Forever-Voljin Static"
+        _G.MerchantMasterLedgerDB = {}
+        _G.MerchantMasterDB = {
+            chars = {
+                [CHAR] = { name = "Thrall Ironfist", economy = ECON },
+                [CHAR_ALT] = { name = "Baine Bloodhoof", economy = ECON },
+                [CHAR_STATIC] = { name = "Voljin Static", economy = ECON },
+            },
+            itemIDs = {},
+        }
+        host.Pricing = {
+            GetSnapshotMeta = function() return { updatedAt = tNow - 60 } end,
+            GetItemSnapshotHist24 = function(id)
+                if id == 7701 then return { startHour = h10 - 23, updatedAt = tNow - 60, prices = { [h05] = 100000, [h06] = 100000, [math.floor(t07 / 3600)] = 100000, [h09] = 100000 } } end
+                if id == 7704 then return { startHour = h10 - 23, updatedAt = tNow - 60, prices = { [h05] = 5000000, [math.floor(t07 / 3600)] = 5000000 } } end
+                return nil
+            end,
+            GetItemSnapshotHist7d = function(id)
+                if id == 7701 then return { startDay = curUtcDay - 7, updatedAt = tNow - 60, prices = { [curUtcDay - 1] = 100000 } } end
+                return nil
+            end,
+            GetItemHistoricalPriceAt = function(id, epochSec)
+                if id == 7701 then return 100000, "hist24" end
+                if id == 7704 then return 5000000, "hist24" end
+                return nil, nil
+            end,
+        }
+        _G.GetMoney = function() return 200000 end -- Thrall current gold = 20g
+        ns.Store.Init()
+        ns.Store.db.inventory = {
+            -- Thrall holds 5x 7701 (3 looted today!), 0x 7703 (DE'd at 08:00), 0x 7704 (destroyed at 08:00), 0x pouch 284583 (opened at 08:00)
+            [CHAR] = { updatedAt = tNow, econ = ECON, bags = { [7701] = 5 }, bank = {}, mail = {}, gear = {} },
+            [CHAR_ALT] = { updatedAt = tNow, econ = ECON, bags = {}, bank = {}, mail = {}, gear = {} },
+        }
+        ns.Store.db.snaps[CHAR_ALT] = { [dkToday] = { gold = 100000, items = 0, listed = 0, econ = ECON } }
+        -- Static-only alt (no inventory/wealth detail): current gold=50g, staticItems=100g (bought 30g item at 08:00 -> pre-08:00 gold=80g, items=70g!)
+        ns.Store.db.snaps[CHAR_STATIC] = { [dkToday] = { gold = 500000, items = 1000000, listed = 0, econ = ECON } }
+        -- (a) Today's item loot: 3x 7701 looted today -> must be rewound out of yesterday & earlier today!
+        ns.Store.AddLoot(7701, "Mob", "Zone", 3, { char = CHAR, econ = ECON, time = tNow - 300 })
+        -- (b) Internal alt mail gold at 08:00: Thrall sent 50g to Baine (inTransitMail + MONEY_TRANSFER -50g on Thrall)
+        ns.Store.Append({ char = CHAR, econ = ECON, type = "MONEY_TRANSFER", itemID = 0, qty = 0, total = -500000, time = t08, extra = { direction = "out", internal = true } })
+        ns.Inventory.RecordInTransitMail(CHAR_ALT, {}, 500000, t08, CHAR, ECON)
+        -- (c) Won AH_BID (-40g at 06:00) + AH_BUY(fromBid=true, -40g at 08:00, 1x 7701) -> must NOT double-rewind gold!
+        ns.Store.Append({ char = CHAR, econ = ECON, type = "AH_BID", itemID = 7701, qty = 1, unit = 400000, total = -400000, time = t06 })
+        ns.Store.Append({ char = CHAR, econ = ECON, type = "AH_BUY", itemID = 7701, qty = 1, unit = 400000, total = -400000, time = t08, extra = { fromBid = true } })
+        -- (d) Soulbound DISENCHANT_BROKEN (7703, IsItemSellable=false, vendor=3g) + BoP DESTROY (7704, bindType=1, vendor=0, AH=500g) at 08:00
+        ns.Store.Append({ char = CHAR, econ = ECON, type = "DISENCHANT_BROKEN", itemID = 7703, qty = 1, total = 0, time = t08, extra = { nonCash = true } })
+        ns.Store.Append({ char = CHAR, econ = ECON, type = "DESTROY", itemID = 7704, qty = 1, total = 0, time = t08, extra = { nonCash = true } })
+        -- (e) POUCH_MONEY (+1000c, itemID=284583) at 08:00 -> rewind reduces gold -1000c and restores 1x pouch (+1000c)
+        ns.Store.Append({ char = CHAR, econ = ECON, type = "POUCH_MONEY", itemID = 284583, qty = 1, unit = 1000, total = 1000, time = t08 })
+        -- (f) Static alt AH_BUY (-30g at 08:00) -> must reduce staticItems by 30g when restoring +30g gold!
+        ns.Store.Append({ char = CHAR_STATIC, econ = ECON, type = "AH_BUY", itemID = 7701, qty = 3, unit = 100000, total = -300000, time = t08 })
+
+        local okRw, rRw = ns.Capture.ScheduleWealthHistoryBackfill({ immediate = true, now = tNow })
+        eq(okRw, true, "Cycle1 ledger rewind backfill succeeds (" .. tostring(rRw) .. ")")
+        local pt09rw = ns.Store.db.intradaySnaps[dkToday].points[hk09]
+        local pt07rw = ns.Store.db.intradaySnaps[dkToday].points[hk07]
+        local pt05rw = ns.Store.db.intradaySnaps[dkToday].points[hk05]
+        local ySnapThrall = ns.Store.db.snaps[CHAR][dkYesterday]
+
+        -- At 09:00 (after 08:00 mail): Thrall=20g, Baine=10g+50g(inTransit)=60g -> sum=80g
+        eq(pt09rw.chars[CHAR].gold + pt09rw.chars[CHAR_ALT].gold, 800000, "09:00 post-mail Thrall+Baine gold = 80g")
+        -- At 07:00 (before 08:00 mail & AH_BUY(fromBid), after 06:00 AH_BID):
+        --   Thrall gold = 20g + 50g (undo mail) - 1000c (undo pouch) = 699,000c (AH_BUY fromBid skipped!)
+        --   Baine gold = 60g - 50g (rewind inTransitMail) = 10g (100,000c) -> sum = 799,000c (ZERO 2x phantom mail/bid gold!)
+        eq(pt07rw.chars[CHAR].gold, 699000, "07:00 Thrall gold skips AH_BUY(fromBid) rewind and undoes mail (+50g) + pouch (-1000c)")
+        eq(pt07rw.chars[CHAR_ALT].gold, 100000, "07:00 Baine gold rewinds inTransitMail (-50g) cleanly with zero 2x phantom gold")
+        -- At 05:00 (before 06:00 AH_BID): Thrall gold restores +40g ONCE -> 699,000 + 400,000 = 1,099,000c!
+        eq(pt05rw.chars[CHAR].gold, 1099000, "05:00 Thrall gold rewinds AH_BID (+40g) exactly once (not +80g)")
+        -- At 07:00 Thrall items:
+        --   5x 7701 - 3x (todayKey loot) - 1x (08:00 AH_BUY) = 1x 7701 @ 10g = 100,000c
+        --   + 1x 7703 (bound DE) @ 3g vendor = 30,000c
+        --   + 1x 7704 (bound DESTROY, bindType=1) @ 0c vendor (NOT 500g AH!) = 0c
+        --   + 1x 284583 (pouch restored) @ 1000c = 1,000c -> total = 131,000c!
+        eq(pt07rw.chars[CHAR].items, 131000, "07:00 Thrall items rewind todayKey loot, route soulbound DE/DESTROY to bound (vendor), and restore pouch")
+        eq(ySnapThrall.items, 131000, "yesterday daily snap never includes today's looted 3x 7701")
+        -- Static alt at 07:00: gold = 50g + 30g = 80g, staticItems = 100g - 30g = 70g -> total = 150g (zero double-counted spent gold!)
+        eq(pt07rw.chars[CHAR_STATIC].gold, 800000, "07:00 static-only alt gold rewinds AH_BUY (+30g) to 80g")
+        eq(pt07rw.chars[CHAR_STATIC].items, 700000, "07:00 static-only alt reduces staticItems (-30g) to 70g so spent gold is never double-counted")
+
+        -- 4. Combat pause/resume FSM: token mismatch never deadlocks bf.running, force clears pausedJob, deferredOpts chains after pausedJob!
+        local tQueue = {}
+        _G.C_Timer = {
+            After = function(delay, fn) tQueue[#tQueue + 1] = { delay = delay, fn = fn } end,
+        }
+        local combatFlag = false
+        _G.InCombatLockdown = function() return combatFlag end
+        _G.MerchantMasterLedgerDB = {}
+        ns.Store.Init()
+        ns.Store.db.inventory = {
+            [CHAR] = { updatedAt = tNow, econ = ECON, bags = { [7701] = 2 }, bank = {}, mail = {}, gear = {} },
+            [ALLY_CHAR] = { updatedAt = tNow, econ = ALLY_ECON, bags = { [7701] = 2 }, bank = {}, mail = {}, gear = {} },
+        }
+        ns.Store.db.snaps[ALLY_CHAR] = { [dkToday] = { gold = 100000, items = 0, listed = 0, econ = ALLY_ECON } }
+        -- Start chunked backfill for Normal-Horde -> run initial timer (tick 1) -> enter combat so tick 2 pauses job1 in bf.pausedJob!
+        local okS1 = ns.Capture.ScheduleWealthHistoryBackfill({ econ = ECON, now = tNow, delay = 0 })
+        eq(okS1, true, "chunked Normal-Horde backfill schedules")
+        eq(#tQueue, 1, "initial delay=0 timer queued")
+        table.remove(tQueue, 1).fn() -- executes tick 1 out of combat and queues tick 2!
+        eq(#tQueue, 1, "continuation tick queued after tick 1")
+        combatFlag = true
+        table.remove(tQueue, 1).fn() -- tick 2 sees combat -> pauses job1!
+        check(ns.Capture._wealthBackfillState.pausedJob ~= nil and ns.Capture._wealthBackfillState.running == false,
+            "entering combat mid-job saves pausedJob and clears running")
+        local stalePaused = ns.Capture._wealthBackfillState.pausedJob
+        -- Simulate a non-force deferred request for Normal-Alliance arriving during combat
+        local okDefA, reasonDefA = ns.Capture.ScheduleWealthHistoryBackfill({ econ = ALLY_ECON, immediate = true, now = tNow })
+        eq(okDefA, false, "Normal-Alliance request during combat defers")
+        eq(reasonDefA, "combat_deferred", "returns combat_deferred")
+        -- Exit combat -> PLAYER_REGEN_ENABLED resumes pausedJob, drains it to completion, AND chains deferred Normal-Alliance!
+        combatFlag = false
+        ns.Capture.OnEvent(nil, "PLAYER_REGEN_ENABLED")
+        local guard = 0
+        while #tQueue > 0 and guard < 100 do
+            table.remove(tQueue, 1).fn()
+            guard = guard + 1
+        end
+        eq(ns.Capture._wealthBackfillState.running, false, "running is false after pausedJob + chained deferred job finish")
+        check(ns.Store.GetWealthBackfillWatermark(ECON) ~= nil, "paused Normal-Horde job completed after combat")
+        check(ns.Store.GetWealthBackfillWatermark(ALLY_ECON) ~= nil, "deferred Normal-Alliance backfill chained automatically after pausedJob completed")
+
+        -- Verify stale pausedJob token mismatch NEVER deadlocks bf.running == true!
+        ns.Capture._wealthBackfillState.pausedJob = stalePaused -- old token!
+        ns.Capture._wealthBackfillState.runToken = stalePaused.token + 5
+        ns.Capture._wealthBackfillState.running = false
+        ns.Capture.OnEvent(nil, "PLAYER_REGEN_ENABLED")
+        eq(ns.Capture._wealthBackfillState.running, false, "stale pausedJob with mismatched token never sets bf.running=true deadlock")
+        eq(ns.Capture._wealthBackfillState.pausedJob, nil, "stale pausedJob cleared on resume")
+
+        -- Force schedule clears pausedJob & running so subsequent ticks never deadlock
+        ns.Capture._wealthBackfillState.pausedJob = stalePaused
+        ns.Capture._wealthBackfillState.running = true
+        local okForce = ns.Capture.ScheduleWealthHistoryBackfill({ econ = ECON, force = true, now = tNow })
+        eq(okForce, true, "force schedule succeeds even when pausedJob/running were set")
+        eq(ns.Capture._wealthBackfillState.pausedJob, nil, "force schedule clears stale pausedJob")
+        eq(ns.Capture._wealthBackfillState.running, false, "force schedule clears running until delayed timer fires")
+
+        host.IsItemSellable = oldSellable
+        _G.GetItemInfo = oldGetItemInfo
+        _G.C_Item = oldCItem
     end
 
     _G.MerchantMasterLedgerDB = oldLedger

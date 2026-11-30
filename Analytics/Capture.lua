@@ -3021,6 +3021,7 @@ do
         deferredByCombat = false,
         deferredOpts = nil,
         pausedJob = nil,
+        activeJob = nil,
         listenerRegistered = false,
         lastDB = nil,
     }
@@ -3035,6 +3036,7 @@ do
             bf.deferredByCombat = false
             bf.deferredOpts = nil
             bf.pausedJob = nil
+            bf.activeJob = nil
             bf.lastDB = root
         end
     end
@@ -3395,6 +3397,10 @@ do
                 local np = finNum(p)
                 if np and np > 0 then mkt, src = np, s end
             end
+            -- Hourly backfill (maxDayNum == nil) must NEVER accept same-day hist7d closing/LATEST prices.
+            if src == "hist7d" and maxDayNum == nil then
+                mkt, src = nil, nil
+            end
             -- In negative UTC offsets (e.g. UTC-8), local 23:59:59 falls in UTC day+1; never leak day+1 hist7d.
             if src == "hist7d" and maxDayNum and math.floor(t / 86400) > maxDayNum then
                 mkt, src = nil, nil
@@ -3430,8 +3436,8 @@ do
             mkt = latestLocalSameHour
         end
 
-        -- Unobserved at exact t: fall back ONLY to prior <= t historical quote, local <= t quote, or cost basis/0.
-        -- NEVER read LATEST / current live price or any future (> t) quote!
+        -- Unobserved at exact t: fall back ONLY to prior <= t historical quote, local <= t quote, or vendor/0.
+        -- NEVER read LATEST / current live price, live cost basis, or any future (> t) quote!
         if not mkt then
             if h and h.Pricing and type(h.Pricing.GetItemSnapshotHist24) == "function" then
                 local h24 = job.hist24Cache[itemID]
@@ -3462,11 +3468,17 @@ do
                     job.hist7dCache[itemID] = h7
                 end
                 if h7 then
+                    local refTs = (job.snapAt and job.snapAt > 0) and job.snapAt or job.now
+                    local refDay = (refTs and refTs > 0) and math.floor(refTs / 86400) or nil
+                    local maxHist7dDay = maxDayNum and targetDay or (math.floor(t / 86400) - 1)
+                    if refDay and maxHist7dDay >= refDay then
+                        maxHist7dDay = refDay - 1
+                    end
                     local bestD, bestP = nil, nil
                     for d, p in pairs(h7) do
                         local nd = finNum(d)
                         local np = finNum(p)
-                        if nd and nd <= targetDay and np and np > 0 then
+                        if nd and nd <= maxHist7dDay and np and np > 0 then
                             if not bestD or nd > bestD then bestD, bestP = nd, np end
                         end
                     end
@@ -3476,11 +3488,6 @@ do
         end
         if not mkt and latestLocalPrice then
             mkt = latestLocalPrice
-        end
-        if not mkt then
-            local _, avgBasis = Store.Basis(job.econKey, itemID)
-            local nb = finNum(avgBasis)
-            if nb and nb > 0 then mkt = nb end
         end
 
         if mkt and mkt > 0 and mkt >= vendor then return mkt end
@@ -3535,10 +3542,10 @@ do
         local todayKey = Store.DayKey(toTs)
         if type(root.loot) == "table" and Store.DayKeyToDayNum then
             for day, byChar in pairs(root.loot) do
-                if type(day) == "string" and day ~= Store.ARCHIVE_DAY and day >= fromDay and day < todayKey and type(byChar) == "table" then
+                if type(day) == "string" and day ~= Store.ARCHIVE_DAY and day >= fromDay and day <= todayKey and type(byChar) == "table" then
                     local dNum = Store.DayKeyToDayNum(day)
                     if dNum then
-                        local lootTs = math.min(toTs, bf.localDayEndTs(day, dNum))
+                        local lootTs = (day == todayKey) and toTs or math.min(toTs, bf.localDayEndTs(day, dNum))
                         for char, counters in pairs(byChar) do
                             if econMatches(nil, char, econKey) and type(counters) == "table" then
                                 for key, q in pairs(counters) do
@@ -3564,6 +3571,30 @@ do
                 end
             end
         end
+        if type(root.inTransitMail) == "table" then
+            for _, m in ipairs(root.inTransitMail) do
+                if type(m) == "table" and m.fromChar ~= "Auction House"
+                    and type(m.toChar) == "string" and econMatches(m.econ, m.toChar, econKey)
+                    and (m.expiresAt == nil or (finNum(m.expiresAt) or 0) > toTs) then
+                    local sentAt = finNum(m.sentAt)
+                    local mg = finNum(m.money) or 0
+                    local hasItems = (type(m.items) == "table" and next(m.items) ~= nil)
+                    if sentAt and sentAt > 0 and sentAt >= fromTs - 86400 and sentAt <= toTs and (mg > 0 or hasItems) then
+                        seq = seq + 1
+                        events[#events + 1] = {
+                            kind = "in_transit_mail",
+                            time = sentAt,
+                            order = seq,
+                            tie = seq,
+                            toChar = m.toChar,
+                            fromChar = m.fromChar,
+                            money = mg,
+                            items = hasItems and m.items or nil,
+                        }
+                    end
+                end
+            end
+        end
         table.sort(events, function(a, b)
             if a.time ~= b.time then return a.time > b.time end
             if a.order ~= b.order then return a.order > b.order end
@@ -3572,7 +3603,31 @@ do
         return events
     end
 
-    local function rewindEvent(stateByChar, ev)
+    local function isItemKnownBound(job, id, extra)
+        if type(extra) == "table" and (extra.bound == true or extra.soulbound == true or extra.wasEquipped == true) then
+            return true
+        end
+        if not id or id <= 0 then return false end
+        local cache = job and job.boundCache
+        if cache and cache[id] ~= nil then return cache[id] end
+        local h = job and job.h
+        local bound = false
+        if h and type(h.IsItemSellable) == "function" and h.IsItemSellable(id) == false then
+            bound = true
+        else
+            local getInfo = (_G.C_Item and _G.C_Item.GetItemInfo) or _G.GetItemInfo
+            if type(getInfo) == "function" then
+                local ok, _, _, _, _, _, _, _, _, _, _, _, _, _, bindType = pcall(getInfo, id)
+                if ok and not hasSecret(bindType) and (bindType == 1 or bindType == 4) then
+                    bound = true
+                end
+            end
+        end
+        if cache then cache[id] = bound end
+        return bound
+    end
+
+    local function rewindEvent(stateByChar, ev, job)
         if ev.kind == "cash_loot" then
             local st = ev.char and stateByChar[ev.char]
             if st then st.gold = math.max(0, st.gold - (ev.cash or 0)) end
@@ -3580,6 +3635,23 @@ do
         elseif ev.kind == "item_loot" then
             local st = ev.char and stateByChar[ev.char]
             if st then addQty(st.held, ev.itemID, -(ev.qty or 0)) end
+            return
+        elseif ev.kind == "in_transit_mail" then
+            local toSt = ev.toChar and stateByChar[ev.toChar]
+            if toSt then
+                if (ev.money or 0) > 0 then
+                    toSt.gold = math.max(0, toSt.gold - ev.money)
+                end
+                if type(ev.items) == "table" and toSt.hasItemDetail then
+                    local fromSt = ev.fromChar and stateByChar[ev.fromChar]
+                    if fromSt and fromSt.hasItemDetail then
+                        for iid, q in pairs(ev.items) do
+                            addQty(toSt.held, iid, -q)
+                            addQty(fromSt.held, iid, q)
+                        end
+                    end
+                end
+            end
             return
         end
         local row = ev.row
@@ -3592,23 +3664,41 @@ do
         local qty = finNum(row.qty) or 0
         local total = finNum(row.total) or 0
 
-        if not e.nonCash and typ ~= "AUCTION_LOG" and typ ~= "MAIL_ITEM" and total ~= 0 then
+        if not e.nonCash and typ ~= "AUCTION_LOG" and typ ~= "MAIL_ITEM"
+            and not (typ == "AH_BUY" and e.fromBid == true) and total ~= 0 then
             st.gold = math.max(0, st.gold - total)
         end
 
         if BUY_TYPES[typ] or (typ == "FAVOR_SPEND" and id > 0 and qty > 0) then
-            addQty(st.held, id, -qty)
+            if st.hasItemDetail then
+                addQty(st.held, id, -qty)
+            elseif BUY_TYPES[typ] and total < 0 and not e.nonCash then
+                st.staticItems = math.max(0, (st.staticItems or 0) - (-total))
+            end
         elseif SELL_TYPES[typ] then
             if typ == "AH_SELL" then
                 addQty(st.listed, id, qty)
-            else
+            elseif st.hasItemDetail then
                 addQty(st.held, id, qty)
+            else
+                local cogsVal = finNum(row.cogs)
+                local restoreVal = (cogsVal and cogsVal > 0) and cogsVal or math.max(0, total)
+                if restoreVal > 0 then
+                    st.staticItems = (st.staticItems or 0) + restoreVal
+                end
             end
         elseif typ == "AH_POST" then
             local take = math.min(st.listed[id] or 0, qty)
             if take > 0 then
                 addQty(st.listed, id, -take)
-                addQty(st.held, id, take)
+                if st.hasItemDetail then
+                    addQty(st.held, id, take)
+                else
+                    local unitVal = finNum(row.unit) or 0
+                    if unitVal > 0 then
+                        st.staticItems = (st.staticItems or 0) + math.floor(take * unitVal + 0.5)
+                    end
+                end
             end
         elseif typ == "AH_CANCEL" or typ == "AH_EXPIRE" then
             local take = math.min(st.held[id] or 0, qty)
@@ -3630,11 +3720,19 @@ do
                 end
             end
         elseif typ == "DISENCHANT_BROKEN" then
-            addQty(st.held, id, qty)
+            if isItemKnownBound(job, id, e) then
+                addQty(st.bound, id, qty)
+            else
+                addQty(st.held, id, qty)
+            end
         elseif typ == "DISENCHANT_RECEIVE" then
             addQty(st.held, id, -qty)
         elseif typ == "DESTROY" then
-            addQty(st.held, id, qty)
+            if isItemKnownBound(job, id, e) then
+                addQty(st.bound, id, qty)
+            else
+                addQty(st.held, id, qty)
+            end
             if type(e.outputs) == "string" and e.outputs ~= "" then
                 for oid, oq in e.outputs:gmatch("(%d+):(%d+):%d+") do
                     addQty(st.held, tonumber(oid), -(tonumber(oq) or 0))
@@ -3657,6 +3755,10 @@ do
                 addQty(st.held, id, qty)
             elseif e.direction == "in" then
                 addQty(st.held, id, -qty)
+            end
+        elseif typ == "POUCH_MONEY" then
+            if id > 0 and POUCH_CASH_AVG[id] then
+                addQty(st.held, id, math.max(1, qty))
             end
         elseif typ == "LOOT" or typ == "GATHER" then
             addQty(st.held, id, -qty)
@@ -3701,19 +3803,20 @@ do
     local function processTask(job, task)
         local events = job.events
         while job.evIdx <= #events and events[job.evIdx].time > task.t do
-            rewindEvent(job.stateByChar, events[job.evIdx])
+            rewindEvent(job.stateByChar, events[job.evIdx], job)
             job.evIdx = job.evIdx + 1
         end
         local charsMap = evaluateCharsAt(job, task.t, task.kind == "daily" and task.dayNum or nil)
+        local saveOpts = { now = job.now, silent = true, upgradeBackfilled = job.allowUpgrade }
         if task.kind == "hourly" then
-            if Store.SaveHistoricalIntradayPoint(task.dayKey, task.t, charsMap, { now = job.now, silent = true }) then
+            if Store.SaveHistoricalIntradayPoint(task.dayKey, task.t, charsMap, saveOpts) then
                 job.hourlyWritten = job.hourlyWritten + 1
                 job.writtenCount = job.writtenCount + 1
             end
         else
             for _, c in ipairs(job.charList) do
                 local snap = charsMap[c]
-                if snap and Store.SaveHistoricalDailySnap(c, task.dayKey, snap, { now = job.now, silent = true }) then
+                if snap and Store.SaveHistoricalDailySnap(c, task.dayKey, snap, saveOpts) then
                     job.dailyWritten = job.dailyWritten + 1
                     job.writtenCount = job.writtenCount + 1
                 end
@@ -3722,6 +3825,7 @@ do
     end
 
     local function finishJob(job)
+        if bf.activeJob == job then bf.activeJob = nil end
         bf.running = false
         bf.pausedJob = nil
         Store.SetWealthBackfillWatermark(job.econKey, {
@@ -3745,16 +3849,31 @@ do
                 pcall(ns.UI.ScheduleRefresh)
             end
         end
+        if bf.deferredByCombat and not inCombat() then
+            local pending = bf.deferredOpts
+            bf.deferredByCombat = false
+            bf.deferredOpts = nil
+            Capture.ScheduleWealthHistoryBackfill(pending)
+        end
     end
 
     local function stepJob(job)
-        if job.token ~= bf.runToken then return end
+        if job.token ~= bf.runToken then
+            if bf.activeJob == job or bf.activeJob == nil then
+                bf.activeJob = nil
+                bf.running = false
+            end
+            return
+        end
         if not ready() or Store.IsDisabled("SNAPSHOT") then
+            bf.activeJob = nil
+            bf.pausedJob = nil
             bf.running = false
             return
         end
         if inCombat() then
             bf.pausedJob = job
+            bf.activeJob = nil
             bf.running = false
             return
         end
@@ -3792,6 +3911,7 @@ do
         if type(root) ~= "table" then return false, "no_db" end
         syncBackfillDB(root)
         if inCombat() then
+            if type(opts) == "table" and opts.force == true then bf.pausedJob = nil end
             bf.deferredByCombat = true
             bf.deferredOpts = opts
             return false, "combat_deferred"
@@ -3810,11 +3930,14 @@ do
 
         -- O(1) watermark early-exit (< 0.05 ms)
         local wm = Store.GetWealthBackfillWatermark and Store.GetWealthBackfillWatermark(econKey) or nil
+        local wmSnapAt = (type(wm) == "table" and tonumber(wm.snapAt)) or 0
+        local wmCoveredTo = (type(wm) == "table" and tonumber(wm.coveredTo)) or 0
         if not force and type(wm) == "table"
-            and (tonumber(wm.snapAt) or 0) == snapAt
-            and (tonumber(wm.coveredTo) or 0) >= targetEndHour then
+            and wmSnapAt == snapAt
+            and wmCoveredTo >= targetEndHour then
             return false, "up_to_date"
         end
+        local allowUpgrade = force or (snapAt > 0 and snapAt ~= wmSnapAt)
 
         local charList = collectEconChars(root, hostDB, econKey, curChar)
         if #charList == 0 then
@@ -3824,13 +3947,13 @@ do
             return false, "no_chars"
         end
 
-        -- Scan missing hourly (<=24h within 7d window) and daily (<=7d) slots
+        -- Scan missing (or upgradeable backfilled) hourly (<=24h within 7d window) and daily (<=7d) slots for THIS economy
         local tasks = {}
         local minTs7d = now - BACKFILL_DAYS * 86400
         local hourlyFloor = math.max(minTs7d, curHourFloor - BACKFILL_HOURS * 3600)
         local scanHourlyStart = hourlyFloor
-        if not force and type(wm) == "table" and (tonumber(wm.snapAt) or 0) == snapAt and (tonumber(wm.coveredTo) or 0) > 0 then
-            scanHourlyStart = math.max(hourlyFloor, (tonumber(wm.coveredTo) or 0) + 3600)
+        if not force and type(wm) == "table" and wmSnapAt == snapAt and wmCoveredTo > 0 then
+            scanHourlyStart = math.max(hourlyFloor, wmCoveredTo + 3600)
         end
         local intraday = type(root.intradaySnaps) == "table" and root.intradaySnaps or {}
         local df = _G.date or (os and os.date)
@@ -3841,7 +3964,19 @@ do
             local hk = string.format("%02d", hrVal)
             local dayRec = intraday[dk]
             local pt = type(dayRec) == "table" and type(dayRec.points) == "table" and dayRec.points[hk] or nil
-            if not (type(pt) == "table" and type(pt.chars) == "table" and next(pt.chars) ~= nil) then
+            local ptChars = type(pt) == "table" and type(pt.chars) == "table" and pt.chars or nil
+            local needsSlot = false
+            for _, c in ipairs(charList) do
+                local existing = ptChars and ptChars[c] or nil
+                if type(existing) ~= "table" then
+                    needsSlot = true
+                    break
+                elseif allowUpgrade and (existing.backfilled == true or (existing.backfilled == nil and pt.backfilled == true)) then
+                    needsSlot = true
+                    break
+                end
+            end
+            if needsSlot then
                 tasks[#tasks + 1] = { kind = "hourly", t = slotTs, dayKey = dk, hourKey = hk }
             end
         end
@@ -3854,15 +3989,19 @@ do
                 local dNum = todayNum - dOff
                 local dk = Store.DayNumToDayKey(dNum)
                 if dk then
-                    local missingAny = false
+                    local needsDay = false
                     for _, c in ipairs(charList) do
                         local cs = snapsRoot[c]
-                        if not (type(cs) == "table" and cs[dk] ~= nil) then
-                            missingAny = true
+                        local existing = type(cs) == "table" and cs[dk] or nil
+                        if existing == nil then
+                            needsDay = true
+                            break
+                        elseif allowUpgrade and type(existing) == "table" and existing.backfilled == true then
+                            needsDay = true
                             break
                         end
                     end
-                    if missingAny then
+                    if needsDay then
                         local dayCloseTs = math.min(now, bf.localDayEndTs(dk, dNum))
                         tasks[#tasks + 1] = { kind = "daily", t = dayCloseTs, dayKey = dk, dayNum = dNum }
                     end
@@ -3892,6 +4031,7 @@ do
             econKey = econKey,
             now = now,
             snapAt = snapAt,
+            allowUpgrade = allowUpgrade,
             targetEndHour = targetEndHour,
             charList = charList,
             stateByChar = buildCurrentEconState(h, hostDB, root, econKey, curChar, charList, now),
@@ -3904,10 +4044,12 @@ do
             dailyWritten = 0,
             vendorCache = {},
             sellableCache = {},
+            boundCache = {},
             localObsCache = {},
             hist24Cache = {},
             hist7dCache = {},
         }
+        bf.activeJob = job
 
         if type(opts) == "table" and opts.immediate == true then
             while job.idx <= #job.tasks do
@@ -3927,6 +4069,7 @@ do
         if not ready() or Store.IsDisabled("SNAPSHOT") then return false, "not_ready" end
         syncBackfillDB(db())
         if inCombat() then
+            if opts.force == true then bf.pausedJob = nil end
             bf.deferredByCombat = true
             bf.deferredOpts = opts
             return false, "combat_deferred"
@@ -3934,6 +4077,11 @@ do
         if opts.immediate == true then
             bf.scheduled = false
             bf.scheduledKey = nil
+            bf.pausedJob = nil
+            if opts.force == true then
+                bf.activeJob = nil
+                bf.running = false
+            end
             return executeBackfill(opts)
         end
         local delay = finNum(opts.delay)
@@ -3956,6 +4104,9 @@ do
         if _G.C_Timer and _G.C_Timer.After then
             bf.scheduled = true
             bf.scheduledKey = schedKey
+            bf.pausedJob = nil
+            bf.activeJob = nil
+            bf.running = false
             local schedToken = bf.runToken + 1
             bf.runToken = schedToken
             _G.C_Timer.After(delay, function()
@@ -3967,6 +4118,7 @@ do
             return true, "scheduled"
         end
         if delay == 0 then
+            bf.pausedJob = nil
             return executeBackfill(opts)
         end
         return false, "no_timer"
@@ -3974,18 +4126,22 @@ do
 
     resumeWealthBackfillAfterCombat = function()
         if inCombat() or not ready() or Store.IsDisabled("SNAPSHOT") then return end
+        local forceDeferred = (bf.deferredByCombat and type(bf.deferredOpts) == "table" and bf.deferredOpts.force == true)
         if bf.pausedJob then
             local job = bf.pausedJob
             bf.pausedJob = nil
-            bf.running = true
-            if _G.C_Timer and _G.C_Timer.After then
-                _G.C_Timer.After(BACKFILL_TICK_SEC, function()
-                    safeCall("SNAPSHOT", stepJob, job)
-                end)
-            else
-                stepJob(job)
+            if not forceDeferred and job.token == bf.runToken then
+                bf.activeJob = job
+                bf.running = true
+                if _G.C_Timer and _G.C_Timer.After then
+                    _G.C_Timer.After(BACKFILL_TICK_SEC, function()
+                        safeCall("SNAPSHOT", stepJob, job)
+                    end)
+                else
+                    stepJob(job)
+                end
+                return
             end
-            return
         end
         if bf.deferredByCombat then
             local pending = bf.deferredOpts

@@ -2429,13 +2429,24 @@ end
 function Theme.WindowFrame(deco, frame)
 	local pCol = Theme.COLORS.windowEdge or Theme.COLORS.perimeter
 	local ring = Theme.RoundRect(deco, frame, "OVERLAY", 0, 22, 0, pCol[1], pCol[2], pCol[3], pCol[4] or 0.14, Theme.ASSETS.glass_r22_stroke)
+	local function syncShown()
+		if ring.SetShown then
+			ring:SetShown(not Theme.IsCustomSkin() and not (frame and frame._mmMinimized == true))
+		end
+	end
+	ring.SyncShown = syncShown
+	if frame then frame._mmWindowFrameRing = ring end
 	Theme.RegisterWidget(ring, function(_, pal)
 		local pe = pal.windowEdge or pal.perimeter
 		ring:SetColor(pe[1], pe[2], pe[3], pe[4] or 0.14)
-		-- Warcraft skins draw their own metallic frame chrome instead of the Modern Glass ring.
-		if ring.SetShown then ring:SetShown(not Theme.IsCustomSkin()) end
+		-- Warcraft skins draw their own metallic frame chrome; minimized HUD draws its own rounded plate.
+		syncShown()
 	end)
-	if ring.SetShown and Theme.IsCustomSkin() then ring:SetShown(false) end
+	if frame and frame.HookScript then
+		frame:HookScript("OnSizeChanged", syncShown)
+		frame:HookScript("OnShow", syncShown)
+	end
+	syncShown()
 	return ring
 end
 
@@ -5579,12 +5590,28 @@ function Theme.CreateWarcraftFrameChrome(panel)
 		local skin = currentSkin
 		local art = SKIN_ART[skin]
 		if not art or panel._mmCompactBackdrop then allHide(); return end
+		local minimized = panel._mmMinimized == true
+		if minimized then
+			-- Minimized HUD draws its own rounded skin plate (UI_MinimizedBar); hide all square outer chrome.
+			allHide()
+			for _, e in ipairs({ "top", "bottom", "left", "right" }) do
+				chrome.shell[e]:Hide()
+				chrome.shellInner[e]:Hide()
+				for _, t in ipairs(chrome.pools[e]) do t:Hide() end
+			end
+			for _, k in ipairs(cornerKeys) do
+				chrome.corners[k]:Hide()
+			end
+			chrome.crest:Hide()
+			chrome.bannerL:Hide()
+			chrome.bannerR:Hide()
+			return
+		end
 		f:Show()
 		chrome.base:Show()
 		local W = (panel.GetWidth and panel:GetWidth()) or 0
 		local H = (panel.GetHeight and panel:GetHeight()) or 0
 		if W <= 0 or H <= 0 then return end
-		local minimized = panel._mmMinimized == true
 		local compact = panel._mmCompactChrome == true
 
 		-- Shell edges
@@ -5598,7 +5625,6 @@ function Theme.CreateWarcraftFrameChrome(panel)
 		si.left:ClearAllPoints();   si.left:SetPoint("TOPLEFT", panel, "TOPLEFT", 2, -2);      si.left:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 2, 2);   si.left:SetWidth(1)
 		si.right:ClearAllPoints();  si.right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -2, -2);  si.right:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -2, 2); si.right:SetWidth(1)
 		for _, e in ipairs({ "top", "bottom", "left", "right" }) do
-			-- Keep the 1px/2px perimeter shell on all 4 sides even when minimized.
 			s[e]:SetShown(true); si[e]:SetShown(true)
 		end
 
@@ -5623,8 +5649,7 @@ function Theme.CreateWarcraftFrameChrome(panel)
 			t:SetPoint(key, panel, key, x, y)
 			t:SetSize(cw, ch)
 			t:SetTexCoord(unpack(coords))
-			-- Hide tall corner clasps on the 72px minimized header strip so they never dangle below it.
-			t:SetShown(not minimized)
+			t:SetShown(true)
 		end
 		corner("TOPLEFT", -cox, coy, { 0, 1, 0, 1 })
 		corner("TOPRIGHT", cox, coy, { 1, 0, 0, 1 })
@@ -5639,7 +5664,7 @@ function Theme.CreateWarcraftFrameChrome(panel)
 		local tileVH = rvThick * (rv[4] or (rv[2] / rv[1]))   -- on-screen height of one vertical tile
 		local railTex = skinTex(skin, "rail_h")
 		local railVTex = skinTex(skin, "rail_v")
-		local x0 = minimized and 0 or (compact and math.min(art.railInset or 14, 10) or (art.railInset or (cw - cox)))
+		local x0 = compact and math.min(art.railInset or 14, 10) or (art.railInset or (cw - cox))
 		local spanX = math.max(0, W - 2 * x0)
 		local function runPool(pool, span, tileLen, horizontal, flip, place, texPath, thick)
 			layoutTilePool(f, pool, span, tileLen, thick, texPath, horizontal, flip, place, horizontal and art.railHCrop)
@@ -5650,29 +5675,20 @@ function Theme.CreateWarcraftFrameChrome(panel)
 		runPool(chrome.pools.top, spanX, tileHW, true, false, function(t, off)
 			t:SetPoint("TOPLEFT", panel, "TOPLEFT", x0 + off, outH)
 		end, railTex, rhThick)
-		if minimized then
-			for _, t in ipairs(chrome.pools.bottom) do t:Hide() end
-		else
-			runPool(chrome.pools.bottom, spanX, tileHW, true, true, function(t, off)
-				t:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", x0 + off, -outH)
-			end, railTex, rhThick)
-		end
+		runPool(chrome.pools.bottom, spanX, tileHW, true, true, function(t, off)
+			t:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", x0 + off, -outH)
+		end, railTex, rhThick)
 		local y0 = compact and math.min(art.railInset or 14, 10) or (art.railInset or (ch - coy))
 		local spanY = math.max(0, H - 2 * y0)
-		if minimized then
-			for _, t in ipairs(chrome.pools.left) do t:Hide() end
-			for _, t in ipairs(chrome.pools.right) do t:Hide() end
-		else
-			runPool(chrome.pools.left, spanY, tileVH, false, false, function(t, off)
-				t:SetPoint("TOPLEFT", panel, "TOPLEFT", -outV, -(y0 + off))
-			end, railVTex, rvThick)
-			runPool(chrome.pools.right, spanY, tileVH, false, true, function(t, off)
-				t:SetPoint("TOPRIGHT", panel, "TOPRIGHT", outV, -(y0 + off))
-			end, railVTex, rvThick)
-		end
+		runPool(chrome.pools.left, spanY, tileVH, false, false, function(t, off)
+			t:SetPoint("TOPLEFT", panel, "TOPLEFT", -outV, -(y0 + off))
+		end, railVTex, rvThick)
+		runPool(chrome.pools.right, spanY, tileVH, false, true, function(t, off)
+			t:SetPoint("TOPRIGHT", panel, "TOPRIGHT", outV, -(y0 + off))
+		end, railVTex, rvThick)
 
 		-- Crest (centered, protruding above the top rail) + skin extras
-		local hideCrest = panel._mmHideCrest == true
+		local hideCrest = (panel._mmHideCrest == true) or minimized
 		if hideCrest then
 			chrome.crest:Hide()
 		else
@@ -5747,7 +5763,6 @@ end
 
 function Theme.DecorateMainWindow(panel, opts)
 	opts = opts or {}
-	local bannerH = opts.bannerH or 70
 	local isFable = opts.fableShell == true
 
 	-- Hide Blizzard template square/portrait borders
@@ -5904,7 +5919,7 @@ function Theme.DecorateMainWindow(panel, opts)
 		pal = pal or Theme.GetActivePalette()
 		outerGlass:UpdateTheme()
 		-- The split-pane shell paints its own panes; only the compact (bags) layout needs this backdrop.
-		if isFable then outerGlass:SetAlpha(panel._mmCompactBackdrop and 1 or 0) end
+		if isFable then outerGlass:SetAlpha((panel._mmCompactBackdrop and not panel._mmMinimized) and 1 or 0) end
 		outerShadow:SetColor(0, 0, 0, (pal.mode == "light") and 0.28 or 0.50)
 		if brandTitle.SetTextColor then brandTitle:SetTextColor(pal.text[1], pal.text[2], pal.text[3], pal.text[4] or 1) end
 		if brandSub.SetTextColor then brandSub:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], pal.textSecondary[4] or 1) end

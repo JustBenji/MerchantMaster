@@ -1561,7 +1561,10 @@ do
 		return nil
 	end
 
-	-- AH closed -> visible, dimmed, informative tooltip, safe click
+	-- AH closed -> visible, dimmed, informative tooltip (incl. favorites + reagents scope), chat notice on click
+	local origChat = _G.DEFAULT_CHAT_FRAME
+	local chatMsgs = {}
+	_G.DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) chatMsgs[#chatMsgs + 1] = tostring(m) end }
 	if AuctionHouseFrame then AuctionHouseFrame:Hide() end
 	W.Refresh()
 	check(qrBtn:IsShown() and qrBtn._qrState == "ah_closed" and (qrBtn:GetAlpha() or 1) < 0.8,
@@ -1569,10 +1572,26 @@ do
 	qrBtn:GetScript("OnEnter")(qrBtn)
 	local closedTip = table.concat(GameTooltip._lines or {}, "\n")
 	check(closedTip:find("Quick Refresh (5 items)", 1, true) ~= nil
+		and closedTip:find("all Watchlist favorites and reagents", 1, true) ~= nil
 		and closedTip:find("Open the Auction House to scan these items.", 1, true) ~= nil,
-		"Watchlist AH-closed tooltip shows item count and AH prompt (got: " .. closedTip .. ")")
+		"Watchlist AH-closed tooltip shows item count, scope (all favorites + reagents), and AH prompt (got: " .. closedTip .. ")")
 	qrBtn:Click("LeftButton")
-	check(#startCalls == 0, "Clicking Watchlist quickRefreshBtn while AH closed is a safe no-op")
+	check(#startCalls == 0 and #chatMsgs == 1 and chatMsgs[1]:find("Open the Auction House", 1, true) ~= nil,
+		"Clicking Watchlist quickRefreshBtn while AH closed does not scan and emits chat notice")
+
+	-- Classic AH (AuctionFrame open without C_AuctionHouse) stays dimmed & emits modern-AH notice
+	local origCAH = _G.C_AuctionHouse
+	local origAF = _G.AuctionFrame
+	_G.C_AuctionHouse = nil
+	_G.AuctionFrame = { IsShown = function() return true end }
+	qrBtn:GetScript("OnEnter")(qrBtn)
+	check(qrBtn._qrState == "ah_closed" and qrBtn._qrAHOpen == false,
+		"Watchlist quickRefreshBtn stays dimmed on Classic AuctionFrame without C_AuctionHouse")
+	qrBtn:Click("LeftButton")
+	check(#startCalls == 0 and #chatMsgs == 2 and chatMsgs[2]:find("modern Auction House", 1, true) ~= nil,
+		"Clicking Watchlist quickRefreshBtn on Classic AH emits modern-AH notice")
+	_G.C_AuctionHouse = origCAH
+	_G.AuctionFrame = origAF
 
 	-- AH open -> ready tooltip, start scan, progress tooltip, cancel, onComplete refresh
 	if AuctionHouseFrame then AuctionHouseFrame:Show() end
@@ -1581,6 +1600,17 @@ do
 	check(qrBtn._qrState == "ready" and (qrBtn:GetAlpha() or 0) == 1
 		and openTip:find("Scans live AH prices for all Watchlist favorites and reagents (5 items).", 1, true) ~= nil,
 		"Watchlist AH-open tooltip explains full Watchlist favorites scope and count")
+
+	-- Empty Watchlist click while AH open emits clear notice instead of silent no-op
+	W.Clear()
+	qrBtn:Click("LeftButton")
+	check(#startCalls == 0 and qrBtn._qrState == "empty" and #chatMsgs == 3
+		and chatMsgs[3]:find("Add recipes or items to your Watchlist", 1, true) ~= nil,
+		"Clicking Watchlist quickRefreshBtn when empty emits clear notice")
+	W.Add({ kind = "item", itemID = wlStandaloneID })
+	W.Add({ kind = "item", itemID = wlVendorID })
+	W.Add({ kind = "recipe", spellID = 920901, itemID = wlRecOutID })
+	W.Refresh()
 
 	qrBtn:Click("LeftButton")
 	check(#startCalls == 1 and startCalls[1].opts.scopeKey == "watchlist"
@@ -1633,6 +1663,7 @@ do
 
 	_G.AuctionHouseFrame = origAHFrame
 	_G.issecretvalue, _G.issecrettable = origIsSecretVal, origIsSecretTbl
+	_G.DEFAULT_CHAT_FRAME = origChat
 
 	if AuctionHouseFrame then AuctionHouseFrame:SetShown(origAHShown == true) end
 	MerchantMasterDB.watchlistFilter = origFilter
