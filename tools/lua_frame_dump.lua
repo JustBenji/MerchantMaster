@@ -3080,14 +3080,14 @@ do
 	assert(hud.movers[1].name and hud.movers[1].qty and hud.movers[1].price and not hud.craftButton,
 		"Quick Look must have separate reagent, quantity and price fields")
 	local scrollListed = assert(hud.scrollListedRow, "recipe Quick Look must have a scroll listing row")
-	local function checkScrollListings(delta, pct, coverage, lastSlot)
+	local function checkScrollListings(delta, pct, lastSlot)
 		assert(scrollListed:IsShown() and scrollListed.name:GetText() == "Scroll AH listed"
 			and scrollListed.price:GetText() == "2" and scrollListed.impact:GetText() == delta
-			and scrollListed.pct:GetText() == pct and scrollListed.coverage:GetText() == coverage
+			and scrollListed.pct:GetText() == pct and scrollListed.coverage == nil
 			and scrollListed.spark:IsShown() and scrollListed.trace.lines[lastSlot]:IsShown(),
-			"scroll listings must paint the live count, change, coverage and sparkline for " .. hud.window)
+			"scroll listings must paint the live count, change and sparkline for " .. hud.window)
 	end
-	checkScrollListings("-6", "-75.0%", "7/7d", 7)
+	checkScrollListings("-6", "-75.0%", 7)
 	dumpScene("quicklook-dark")
 	setThemeMode("light")
 	dumpScene("quicklook-light")
@@ -3096,7 +3096,7 @@ do
 	hud.overviewRows[1]:Click("LeftButton")
 	assert(hud.window == "24h" and hud.expandChart:IsShown() and hud.data.net.count == #hourOffsets,
 		"Quick Look must expand Profit with the sparse hourly samples")
-	checkScrollListings("-4", "-66.7%", "5/24h", 24)
+	checkScrollListings("-4", "-66.7%", 24)
 	-- Resolve the chart's new height before Quick Look clamps the HUD to the window.
 	solveLayout(false)
 	hud.Reposition()
