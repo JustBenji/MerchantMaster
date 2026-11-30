@@ -5264,6 +5264,7 @@ local function initQuickLook()
             if sFrame.SetFrameLevel then sFrame:SetFrameLevel(hud:GetFrameLevel()) end
             if sFrame.EnableMouse then sFrame:EnableMouse(false) end
             sFrame._mmCompactChrome=true
+            sFrame._mmHideCrest=true
             hud.skinFrame=sFrame
             if T.CreateWarcraftFrameChrome then
                 hud.warcraftChrome=T.CreateWarcraftFrameChrome(sFrame)

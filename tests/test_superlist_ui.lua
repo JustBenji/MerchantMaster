@@ -3652,9 +3652,8 @@ do
     check(opened and opened:IsShown(), 'Quick Look opens cleanly in Goblin (Trade Baron) skin')
     local goblinPath = function(asset) return ns.Theme.GetSkinAsset('goblin', asset) end
     check(opened.warcraftChrome ~= nil and opened.warcraftChrome.frame:IsShown()
-        and opened.warcraftChrome.crest:IsShown()
-        and opened.warcraftChrome.crest:GetTexture() == goblinPath('crest'),
-        'Goblin Quick Look shows compact jeweled chrome and Baron mini crest')
+        and not opened.warcraftChrome.crest:IsShown(),
+        'Goblin Quick Look shows compact jeweled chrome while hiding top crest ornament')
     check(opened.skinHdrTile:IsShown() and opened.skinHdrTile:GetTexture() == goblinPath('header_tile')
         and opened.skinHdrBg:IsShown() and opened.skinHdrBg:GetTexture() == goblinPath('header_bg'),
         'Goblin Quick Look renders tufted crimson header_tile + header_bg banner')
