@@ -1,7 +1,7 @@
 -- MerchantMaster UI_MinimizedBar.lua
 -- Dual Minimized HUD concepts:
 --   "strip" (Concept 3): 792x46 Slim 3-Zone Telemetry Strip with inline 24h sparkline
---   "pill"  (Concept 5): 496x48 Minimal Ticker Pill + Pop-Down Tool Drawer
+--   "pill"  (Concept 5): 512x48 Minimal Ticker Pill + Pop-Down Tool Drawer
 -- Works across all 6 skins (goblin, human, night_elf, orc, undead, standard) and dark/light modes.
 
 local _, ns = ...
@@ -11,8 +11,8 @@ local MinimizedBar = {}
 ns.MinimizedBar = MinimizedBar
 
 local STRIP_W, STRIP_H = 792, 46
-local PILL_W, PILL_H = 496, 48
-local DRAWER_W, DRAWER_H = 496, 206
+local PILL_W, PILL_H = 512, 48
+local DRAWER_W, DRAWER_H = 512, 206
 local SPARK_SEGMENTS = 23
 
 MinimizedBar.STRIP_W = STRIP_W
@@ -747,6 +747,56 @@ local function updateSparkline(sparkHost, points, col)
 end
 
 ---------------------------------------------------------------------------------------------------
+-- Shared Unit-Frame Medallion Portrait (Strip & Pill)
+---------------------------------------------------------------------------------------------------
+local function createUnitMedallion(parent, size)
+	local crest = CreateFrame("Frame", nil, parent)
+	crest:SetSize(size, size)
+	crest:SetPoint("LEFT", parent, "LEFT", -2, 0)
+	local lvlHost = state.root or parent
+	if lvlHost and lvlHost.GetFrameLevel and crest.SetFrameLevel then
+		crest:SetFrameLevel((lvlHost:GetFrameLevel() or 1) + 8)
+	end
+	if crest.EnableMouse then crest:EnableMouse(true) end
+	local cFill = getAsset("circle_fill")
+
+	crest.shadow = crest:CreateTexture(nil, "BACKGROUND", nil, 0)
+	crest.shadow:SetSize(size + 4, size + 4)
+	crest.shadow:SetPoint("CENTER", crest, "CENTER", 0, -1)
+	if cFill then crest.shadow:SetTexture(cFill) end
+
+	crest.outerRim = crest:CreateTexture(nil, "BACKGROUND", nil, 1)
+	crest.outerRim:SetSize(size, size)
+	crest.outerRim:SetPoint("CENTER", crest, "CENTER", 0, 0)
+	if cFill then crest.outerRim:SetTexture(cFill) end
+
+	crest.ring = crest:CreateTexture(nil, "BACKGROUND", nil, 2)
+	crest.ring:SetSize(size - 3, size - 3)
+	crest.ring:SetPoint("CENTER", crest, "CENTER", 0, 0)
+	if cFill then crest.ring:SetTexture(cFill) end
+
+	crest.innerRim = crest:CreateTexture(nil, "ARTWORK", nil, 0)
+	crest.innerRim:SetSize(size - 8, size - 8)
+	crest.innerRim:SetPoint("CENTER", crest, "CENTER", 0, 0)
+	if cFill then crest.innerRim:SetTexture(cFill) end
+
+	crest.icon = crest:CreateTexture(nil, "ARTWORK", nil, 2)
+	crest.icon:SetSize(size - 10, size - 10)
+	crest.icon:SetPoint("CENTER", crest, "CENTER", 0, 0)
+	crest.icon:SetTexture(ns.ADDON_ICON or ns.ADDON_ICON_SMALL or ns.CRATE_ICON)
+
+	if ns.Window and ns.Window.MakeDragHandle and state.panel then
+		ns.Window.MakeDragHandle(crest, state.panel, function()
+			if state.onMinDragStop then state.onMinDragStop() end
+		end)
+	end
+	crest:SetScript("OnMouseUp", function(_, btn)
+		if btn == "RightButton" then toggleStyleRightClick() end
+	end)
+	return crest
+end
+
+---------------------------------------------------------------------------------------------------
 -- Concept 3 Builder: Slim 3-Zone Telemetry Strip (792x46px)
 ---------------------------------------------------------------------------------------------------
 local function buildStripView(root)
@@ -754,35 +804,15 @@ local function buildStripView(root)
 	s:SetAllPoints(root)
 	s:Hide()
 
-	-- Drag grip dots (far left)
-	s.gripDots = {}
-	for row = 0, 2 do
-		for col = 0, 1 do
-			local d = s:CreateTexture(nil, "ARTWORK", nil, 2)
-			d:SetSize(2, 2)
-			d:SetPoint("LEFT", s, "LEFT", 8 + col * 3, (1 - row) * 4)
-			s.gripDots[#s.gripDots + 1] = d
-		end
-	end
-
-	-- Addon Crest (26x26)
-	local crest = CreateFrame("Frame", nil, s)
-	crest:SetSize(26, 26)
-	crest:SetPoint("LEFT", s, "LEFT", 17, 0)
-	crest.ring = crest:CreateTexture(nil, "BACKGROUND", nil, 2)
-	crest.ring:SetAllPoints(crest)
 	local cFill = getAsset("circle_fill")
-	if cFill then crest.ring:SetTexture(cFill) end
-	crest.icon = crest:CreateTexture(nil, "ARTWORK", nil, 3)
-	crest.icon:SetSize(20, 20)
-	crest.icon:SetPoint("CENTER", crest, "CENTER", 0, 0)
-	crest.icon:SetTexture(ns.ADDON_ICON_SMALL or ns.ADDON_ICON or ns.CRATE_ICON)
-	s.crest = crest
 
-	-- Zone 1: Wealth + 24h Delta + Inline Sparkline (49..307 -> 258px)
+	-- Unit-frame circular medallion portrait (56x56 overhanging left edge of 46px strip)
+	s.crest = createUnitMedallion(s, 56)
+
+	-- Zone 1: Wealth + 24h Delta + Inline Sparkline (60..310 -> 250px)
 	local wealthBox = CreateFrame("Button", nil, s)
-	wealthBox:SetSize(258, 34)
-	wealthBox:SetPoint("LEFT", s, "LEFT", 49, 0)
+	wealthBox:SetSize(250, 34)
+	wealthBox:SetPoint("LEFT", s, "LEFT", 60, 0)
 	wealthBox.plate = makeSurface(wealthBox, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	wealthBox:RegisterForClicks("RightButtonUp")
 	wealthBox:SetScript("OnClick", function(_, btn)
@@ -799,7 +829,7 @@ local function buildStripView(root)
 
 	local wealthFs = wealthBox:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	wealthFs:SetPoint("TOPLEFT", wealthBox, "TOPLEFT", 8, -4)
-	wealthFs:SetWidth(148)
+	wealthFs:SetWidth(144)
 	wealthFs:SetJustifyH("LEFT")
 	wealthFs:SetWordWrap(false)
 	applyFont(wealthFs, 12, "semibold")
@@ -807,14 +837,14 @@ local function buildStripView(root)
 
 	local deltaFs = wealthBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	deltaFs:SetPoint("BOTTOMLEFT", wealthBox, "BOTTOMLEFT", 8, 4)
-	deltaFs:SetWidth(148)
+	deltaFs:SetWidth(144)
 	deltaFs:SetJustifyH("LEFT")
 	deltaFs:SetWordWrap(false)
 	applyFont(deltaFs, 10, "semibold")
 	s.deltaFs = deltaFs
 
 	local sparkTag = wealthBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	sparkTag:SetPoint("TOPLEFT", wealthBox, "TOPLEFT", 160, -4)
+	sparkTag:SetPoint("TOPLEFT", wealthBox, "TOPLEFT", 154, -4)
 	sparkTag:SetWidth(22)
 	sparkTag:SetJustifyH("LEFT")
 	sparkTag:SetWordWrap(false)
@@ -995,7 +1025,7 @@ local function buildStripView(root)
 end
 
 ---------------------------------------------------------------------------------------------------
--- Concept 5 Builder: Minimal Ticker Pill (496x48px) + Pop-Down Tool Drawer (496x206px)
+-- Concept 5 Builder: Minimal Ticker Pill (512x48px) + Pop-Down Tool Drawer (512x206px)
 ---------------------------------------------------------------------------------------------------
 local function buildDrawerActionBtn(parent, w, h, iconPath, skinAssetKey, label, hasBadge, onClick, tooltipFn)
 	local btn = CreateFrame("Button", nil, parent)
@@ -1061,7 +1091,7 @@ local function buildPillDrawer()
 
 	-- Top Telemetry Card (3 columns: TOTAL WEALTH | 24H GAIN | TODAY'S PROFIT)
 	local telCard = CreateFrame("Frame", nil, drawer)
-	telCard:SetSize(472, 54)
+	telCard:SetSize(488, 54)
 	telCard:SetPoint("TOPLEFT", drawer, "TOPLEFT", 12, -12)
 	telCard.plate = makeSurface(telCard, "glass_r10", "cardAltBg", "frameBorder", { cornerSize = 10, noSpecular = true })
 	drawer.telCard = telCard
@@ -1073,7 +1103,7 @@ local function buildPillDrawer()
 	}
 	drawer.metrics = {}
 	for i, cd in ipairs(colDefs) do
-		local x0 = (i - 1) * 157
+		local x0 = (i - 1) * 162
 		if i > 1 then
 			local sep = telCard:CreateTexture(nil, "ARTWORK", nil, 2)
 			sep:SetSize(1, 34)
@@ -1082,7 +1112,7 @@ local function buildPillDrawer()
 		end
 		local lbl = telCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		lbl:SetPoint("TOPLEFT", telCard, "TOPLEFT", x0 + 12, -10)
-		lbl:SetWidth(134)
+		lbl:SetWidth(140)
 		lbl:SetJustifyH("LEFT")
 		lbl:SetWordWrap(false)
 		applyFont(lbl, 9, "semibold")
@@ -1090,7 +1120,7 @@ local function buildPillDrawer()
 
 		local val = telCard:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 		val:SetPoint("BOTTOMLEFT", telCard, "BOTTOMLEFT", x0 + 12, 10)
-		val:SetWidth(136)
+		val:SetWidth(142)
 		val:SetJustifyH("LEFT")
 		val:SetWordWrap(false)
 		applyFont(val, 12, "semibold")
@@ -1111,8 +1141,8 @@ local function buildPillDrawer()
 	secHint:SetText("1-click actions")
 	drawer.secHint = secHint
 
-	-- 2x2 Action Grid (231x30 buttons: 12..243 + 10px gap + 253..484 + 12px right pad = 496)
-	local gridW, gridH = 231, 30
+	-- 2x2 Action Grid (239x30 buttons: 12..251 + 10px gap + 261..500 + 12px right pad = 512)
+	local gridW, gridH = 239, 30
 	drawer.deBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_flask"), "de_btn",
 		"Disenchant Helper", false, triggerDisenchant, function(self)
 			if not _G.GameTooltip then return end
@@ -1140,7 +1170,7 @@ local function buildPillDrawer()
 			liftTooltip()
 			_G.GameTooltip:Show()
 		end)
-	drawer.buyerBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 253, -92)
+	drawer.buyerBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 261, -92)
 
 	drawer.taskBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_doc"), "task_btn",
 		"Crafting Task List", true, triggerMailTasks, function(self)
@@ -1169,11 +1199,11 @@ local function buildPillDrawer()
 			liftTooltip()
 			_G.GameTooltip:Show()
 		end)
-	drawer.sniperBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 253, -128)
+	drawer.sniperBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 261, -128)
 
-	-- Full-Width Bottom CTA: Quick Refresh Shopping List (472x30)
+	-- Full-Width Bottom CTA: Quick Refresh Shopping List (488x30)
 	local qrBtn = CreateFrame("Button", nil, drawer)
-	qrBtn:SetSize(472, 30)
+	qrBtn:SetSize(488, 30)
 	qrBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 12, -166)
 	qrBtn.plate = makeSurface(qrBtn, "glass_r8", "pillBuyBg", "pillBuyBorder", { cornerSize = 8, noSpecular = true })
 	qrBtn.icon = qrBtn:CreateTexture(nil, "ARTWORK", nil, 2)
@@ -1228,23 +1258,13 @@ local function buildPillView(root)
 
 	local cFill = getAsset("circle_fill")
 
-	-- Crest (24x24 at LEFT 12..36)
-	local crest = CreateFrame("Frame", nil, p)
-	crest:SetSize(24, 24)
-	crest:SetPoint("LEFT", p, "LEFT", 12, 0)
-	crest.ring = crest:CreateTexture(nil, "BACKGROUND", nil, 2)
-	crest.ring:SetAllPoints(crest)
-	if cFill then crest.ring:SetTexture(cFill) end
-	crest.icon = crest:CreateTexture(nil, "ARTWORK", nil, 3)
-	crest.icon:SetSize(18, 18)
-	crest.icon:SetPoint("CENTER", crest, "CENTER", 0, 0)
-	crest.icon:SetTexture(ns.ADDON_ICON_SMALL or ns.ADDON_ICON or ns.CRATE_ICON)
-	p.crest = crest
+	-- Unit-frame circular medallion portrait (58x58 overhanging left edge of 48px pill)
+	p.crest = createUnitMedallion(p, 58)
 
-	-- Wealth Ticker Block (LEFT 42..140 -> 98px)
+	-- Wealth Ticker Block (LEFT 61..159 -> 98px)
 	local wealthHit = CreateFrame("Button", nil, p)
 	wealthHit:SetSize(98, 36)
-	wealthHit:SetPoint("LEFT", p, "LEFT", 42, 0)
+	wealthHit:SetPoint("LEFT", p, "LEFT", 61, 0)
 	wealthHit:RegisterForClicks("RightButtonUp")
 	wealthHit:SetScript("OnClick", function(_, btn)
 		if btn == "RightButton" then toggleStyleRightClick() end
@@ -1274,16 +1294,16 @@ local function buildPillView(root)
 	applyFont(pctFs, 10, "semibold")
 	p.pctFs = pctFs
 
-	-- Divider (LEFT 145)
+	-- Divider (LEFT 164)
 	local div1 = p:CreateTexture(nil, "ARTWORK", nil, 2)
 	div1:SetSize(1, 26)
-	div1:SetPoint("LEFT", p, "LEFT", 145, 0)
+	div1:SetPoint("LEFT", p, "LEFT", 164, 0)
 	p.div1 = div1
 
-	-- Compact Cart Badge (50x28 at LEFT 151..201)
+	-- Compact Cart Badge (50x28 at LEFT 170..220)
 	local cartBtn = CreateFrame("Button", nil, p)
 	cartBtn:SetSize(50, 28)
-	cartBtn:SetPoint("LEFT", p, "LEFT", 151, 0)
+	cartBtn:SetPoint("LEFT", p, "LEFT", 170, 0)
 	cartBtn.plate = makeSurface(cartBtn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	cartBtn.icon = cartBtn:CreateTexture(nil, "ARTWORK", nil, 2)
 	cartBtn.icon:SetSize(12, 12)
@@ -1323,10 +1343,10 @@ local function buildPillView(root)
 	end)
 	p.cartBtn = cartBtn
 
-	-- AH Status + Refresh Pill (100x28 at LEFT 207..307)
+	-- AH Status + Refresh Pill (100x28 at LEFT 226..326)
 	local ahBox = CreateFrame("Frame", nil, p)
 	ahBox:SetSize(100, 28)
-	ahBox:SetPoint("LEFT", p, "LEFT", 207, 0)
+	ahBox:SetPoint("LEFT", p, "LEFT", 226, 0)
 	if ahBox.EnableMouse then ahBox:EnableMouse(true) end
 	ahBox:SetScript("OnEnter", function(self) showAHStatusTooltip(self) end)
 	ahBox:SetScript("OnLeave", hideTooltip)
@@ -1376,10 +1396,10 @@ local function buildPillView(root)
 	end)
 	p.refreshBtn = refBtn
 
-	-- Tools [N] Toggle Button (84x28 at LEFT 313..397)
+	-- Tools [N] Toggle Button (84x28 at LEFT 332..416)
 	local toolsBtn = CreateFrame("Button", nil, p)
 	toolsBtn:SetSize(84, 28)
-	toolsBtn:SetPoint("LEFT", p, "LEFT", 313, 0)
+	toolsBtn:SetPoint("LEFT", p, "LEFT", 332, 0)
 	toolsBtn.plate = makeSurface(toolsBtn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	toolsBtn.fs = toolsBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	toolsBtn.fs:SetPoint("LEFT", toolsBtn, "LEFT", 8, 0)
@@ -1422,18 +1442,18 @@ local function buildPillView(root)
 	end)
 	p.toolsBtn = toolsBtn
 
-	-- Window Controls (22x22 at 406, 433, 460 -> ends at 482 -> 14px right padding to 496)
+	-- Window Controls (22x22 at 423, 450, 477 -> ends at 499 -> 13px right padding to 512)
 	p.opacityBtn = makeWindowControl(p, "opacity", 22, function(self) triggerOpacity(self) end, "Window Opacity")
 	p.opacityBtn:ClearAllPoints()
-	p.opacityBtn:SetPoint("LEFT", p, "LEFT", 406, 0)
+	p.opacityBtn:SetPoint("LEFT", p, "LEFT", 423, 0)
 
 	p.restoreBtn = makeWindowControl(p, "maximize", 22, triggerRestore, "Restore Full Window")
 	p.restoreBtn:ClearAllPoints()
-	p.restoreBtn:SetPoint("LEFT", p, "LEFT", 433, 0)
+	p.restoreBtn:SetPoint("LEFT", p, "LEFT", 450, 0)
 
 	p.closeBtn = makeWindowControl(p, "close", 22, triggerClose, "Close")
 	p.closeBtn:ClearAllPoints()
-	p.closeBtn:SetPoint("LEFT", p, "LEFT", 460, 0)
+	p.closeBtn:SetPoint("LEFT", p, "LEFT", 477, 0)
 
 	return p
 end
@@ -1451,15 +1471,15 @@ local function positionDrawer()
 	local flipUp = false
 	if bottom ~= nil then
 		local uiBottom = bottom * scale
-		if (uiBottom - DRAWER_H - 8) < 8 then
+		if (uiBottom - DRAWER_H - 12) < 8 then
 			flipUp = true
 		end
 	end
 	drawer:ClearAllPoints()
 	if flipUp then
-		drawer:SetPoint("BOTTOMLEFT", panel, "TOPLEFT", 0, 6)
+		drawer:SetPoint("BOTTOMLEFT", panel, "TOPLEFT", 0, 10)
 	else
-		drawer:SetPoint("TOPLEFT", panel, "BOTTOMLEFT", 0, -6)
+		drawer:SetPoint("TOPLEFT", panel, "BOTTOMLEFT", 0, -10)
 	end
 	drawer._flippedUp = flipUp
 end
@@ -1595,6 +1615,24 @@ local function paintToolBtn(btn, pal, custom, isLight)
 	setVertCol(btn.icon, icCol, 1)
 end
 
+local function paintUnitMedallion(crest, pal, custom, isLight)
+	if not crest then return end
+	if crest.shadow then
+		setVertCol(crest.shadow, { 0, 0, 0, 1 }, isLight and 0.30 or 0.55)
+	end
+	if crest.outerRim then
+		setVertCol(crest.outerRim, isLight and { 0.28, 0.22, 0.14, 1 } or { 0.16, 0.12, 0.08, 1 }, 0.96)
+	end
+	if crest.ring then
+		local ringCol = custom and (pal.frameBorder or pal.gold)
+			or (pal.gold or pal.borderStrong or pal.frameBorder or { 0.78, 0.58, 0.22, 1 })
+		setVertCol(crest.ring, ringCol, 0.96)
+	end
+	if crest.innerRim then
+		setVertCol(crest.innerRim, { 0.05, 0.04, 0.03, 1 }, 1)
+	end
+end
+
 function MinimizedBar.ApplyTheme()
 	if not state.built then return end
 	local pal = getPalette()
@@ -1643,10 +1681,7 @@ function MinimizedBar.ApplyTheme()
 
 	-- Concept 3 Strip Theme
 	if s then
-		for _, dot in ipairs(s.gripDots or {}) do
-			setTexCol(dot, pal.textMuted, 0.45)
-		end
-		setVertCol(s.crest.ring, custom and (pal.frameBorder or pal.gold) or (pal.borderStrong or pal.cardAltBg), custom and 0.38 or 0.55)
+		paintUnitMedallion(s.crest, pal, custom, isLight)
 		paintPlate(s.wealthBox.plate, wellFill, wellStroke)
 		setColor(s.wealthFs, pal.text)
 		setColor(s.sparkTag, pal.textMuted)
@@ -1690,7 +1725,7 @@ function MinimizedBar.ApplyTheme()
 
 	-- Concept 5 Pill Theme
 	if p then
-		setVertCol(p.crest.ring, custom and (pal.frameBorder or pal.gold) or (pal.borderStrong or pal.cardAltBg), custom and 0.40 or 0.55)
+		paintUnitMedallion(p.crest, pal, custom, isLight)
 		setColor(p.wealthFs, pal.text)
 		setTexCol(p.div1, hairlineCol, hairlineAlpha)
 
@@ -1945,8 +1980,17 @@ function MinimizedBar.Ensure(panel, appRef)
 	root:Hide()
 	state.root = root
 
-	root.stripPlate = makeSurface(root, "glass_r12", "toolbarBg", "borderStrong", { cornerSize = 12, noSpecular = true, layer = "BACKGROUND", sub = 0 })
-	root.pillPlate = makeSurface(root, "pill", "toolbarBg", "borderStrong", { cornerSize = 18, noSpecular = true, layer = "BACKGROUND", sub = 0 })
+	local barBg = CreateFrame("Frame", nil, root)
+	barBg:SetPoint("TOPLEFT", root, "TOPLEFT", 26, 0)
+	barBg:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", 0, 0)
+	if panel.GetFrameLevel and barBg.SetFrameLevel then
+		barBg:SetFrameLevel(root:GetFrameLevel())
+	end
+	if barBg.EnableMouse then barBg:EnableMouse(false) end
+	root.barBg = barBg
+
+	root.stripPlate = makeSurface(barBg, "glass_r12", "toolbarBg", "borderStrong", { cornerSize = 12, noSpecular = true, layer = "BACKGROUND", sub = 0 })
+	root.pillPlate = makeSurface(barBg, "pill", "toolbarBg", "borderStrong", { cornerSize = 18, noSpecular = true, layer = "BACKGROUND", sub = 0 })
 
 	state.onMinDragStop = function()
 		if state.panel and state.panel.StopMovingOrSizing then

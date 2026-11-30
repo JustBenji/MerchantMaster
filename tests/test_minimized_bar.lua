@@ -253,14 +253,14 @@ app.ui._basketSummary = { count = 2, spend = 45000, unpriced = 0 }
 app.ui.topTaskListBtn._badgeCount = 3
 
 ---------------------------------------------------------------------------------------------------
--- 3. Live Switch Strip <-> Pill & Concept 5 (496x48 + Pop-Down Drawer 496x206)
+-- 3. Live Switch Strip <-> Pill & Concept 5 (512x48 + Pop-Down Drawer 512x206)
 ---------------------------------------------------------------------------------------------------
 -- Right-click on root header toggles Strip -> Pill immediately while minimized!
 st.root:GetScript("OnMouseUp")(st.root, "RightButton")
 check(app.getMinimizedStyle() == "pill", "Right-clicking minimized header toggles style Strip -> Pill")
-check(app._minimized == true and math.floor((panel:GetWidth() or 0) + 0.5) == 496
+check(app._minimized == true and math.floor((panel:GetWidth() or 0) + 0.5) == 512
 	and math.floor((panel:GetHeight() or 0) + 0.5) == 48,
-	"Live switch to Pill resizes panel immediately to 496x48, got " .. tostring(panel:GetWidth()) .. "x" .. tostring(panel:GetHeight()))
+	"Live switch to Pill resizes panel immediately to 512x48, got " .. tostring(panel:GetWidth()) .. "x" .. tostring(panel:GetHeight()))
 -- Fix #2: Pill X close button sits strictly inside root right edge with >=10px margin (exact 16px)
 do
 	local _, _, _, pillCloseX = st.pill.closeBtn:GetPoint(1)
@@ -295,12 +295,12 @@ st.pill.toolsBtn:GetScript("OnLeave")(st.pill.toolsBtn)
 panel.GetBottom = function() return 600 end
 st.pill.toolsBtn:Click("LeftButton")
 check(MB.IsDrawerShown() == true, "Clicking Tools opens Pop-Down Tool Drawer")
-check(math.floor((st.drawer:GetWidth() or 0) + 0.5) == 496,
-	"Pop-Down Drawer widened to 496px matching Pill, got " .. tostring(st.drawer:GetWidth()))
-check(st.drawer.deBtn:GetWidth() == 231 and st.drawer.buyerBtn:GetWidth() == 231
-	and st.drawer.taskBtn:GetWidth() == 231 and st.drawer.sniperBtn:GetWidth() == 231
-	and st.drawer.quickRefreshCartBtn:GetWidth() == 472,
-	"Drawer 2x2 grid buttons are 231px wide and bottom CTA is 472px wide")
+check(math.floor((st.drawer:GetWidth() or 0) + 0.5) == 512,
+	"Pop-Down Drawer widened to 512px matching Pill, got " .. tostring(st.drawer:GetWidth()))
+check(st.drawer.deBtn:GetWidth() == 239 and st.drawer.buyerBtn:GetWidth() == 239
+	and st.drawer.taskBtn:GetWidth() == 239 and st.drawer.sniperBtn:GetWidth() == 239
+	and st.drawer.quickRefreshCartBtn:GetWidth() == 488,
+	"Drawer 2x2 grid buttons are 239px wide and bottom CTA is 488px wide")
 check(st.drawer._flippedUp == false, "Drawer anchors below pill when sufficient screen bottom clearance exists")
 check(st.drawer.metrics.wealth.labelFs:GetText() == "TOTAL WEALTH", "Drawer column 1 labeled TOTAL WEALTH")
 check(st.drawer.metrics.gain24h.labelFs:GetText() == "24H GAIN",
@@ -399,7 +399,7 @@ end
 
 -- Re-minimize to Pill, test dragging saves separate 'minimized' position without corrupting full size
 app.setMinimized(true)
-check(app._minimized and math.floor((panel:GetWidth() or 0) + 0.5) == 496, "Re-minimized in Pill mode (496px)")
+check(app._minimized and math.floor((panel:GetWidth() or 0) + 0.5) == 512, "Re-minimized in Pill mode (512px)")
 panel.GetLeft = function() return 420 end
 panel.GetTop = function() return 880 end
 st.onMinDragStop()
@@ -947,6 +947,40 @@ do
 
 	Model.Compute = origCompute
 	_G.GetMoney = origGetMoney
+	app.setMinimized(false)
+end
+
+-- 12. Unit-Frame Circular Medallion Silhouette & Removed Strip Drag Dots
+do
+	app.setMinimizedStyle("strip")
+	app.setMinimized(true)
+	local st = MB.Ensure(panel, app)
+	check(st.strip.gripDots == nil, "Strip view omits legacy drag grip dots completely")
+	check(st.root.barBg ~= nil and st.root.barBg._points and st.root.barBg._points[1][4] == 26,
+		"Minimized bar frame background starts inset at x=26 behind circular medallion")
+	local baseLvl = st.root.barBg:GetFrameLevel() or 0
+	for _, spec in ipairs({
+		{ name = "Strip", cr = st.strip.crest, minSz = 56, barH = MB.STRIP_H, hit = st.strip.wealthBox },
+		{ name = "Pill",  cr = st.pill.crest,  minSz = 58, barH = MB.PILL_H,  hit = st.pill.wealthHit },
+	}) do
+		local cr = spec.cr
+		check(cr ~= nil and (cr:GetWidth() or 0) == spec.minSz and (cr:GetHeight() or 0) == spec.minSz
+			and (cr:GetHeight() or 0) > spec.barH,
+			spec.name .. " unit-frame medallion overhangs bar height cleanly")
+		check(cr.outerRim ~= nil and cr.ring ~= nil and cr.innerRim ~= nil and cr.shadow ~= nil and cr.icon ~= nil,
+			spec.name .. " medallion builds multi-ring unit-frame bezel and portrait icon")
+		check(cr.icon:GetTexture() == ns.ADDON_ICON,
+			spec.name .. " medallion uses high-res ns.ADDON_ICON logo")
+		check((cr:GetFrameLevel() or 0) > baseLvl,
+			spec.name .. " medallion sits at higher FrameLevel above barBg")
+		check(cr:GetScript("OnEnter") == nil and cr:GetScript("OnLeave") == nil,
+			spec.name .. " medallion leaves hover silent without background tooltip")
+		local crX = (cr._points and cr._points[1] and cr._points[1][4]) or 0
+		local crRight = crX + (cr:GetWidth() or 0)
+		local hitX = (spec.hit and spec.hit._points and spec.hit._points[1] and spec.hit._points[1][4]) or 0
+		check(hitX > crRight,
+			string.format("%s wealth block (%d) clears medallion right edge (%d)", spec.name, hitX, crRight))
+	end
 	app.setMinimized(false)
 end
 

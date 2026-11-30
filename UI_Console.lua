@@ -4660,7 +4660,7 @@ local function buildAddonUIView(parent)
 			},
 			{
 				key = "pill",
-				label = "Minimal Pill + Drawer (496x48)",
+				label = "Minimal Pill + Drawer (512x48)",
 				desc = "Ultra-compact ticker pill with expandable pop-down drawer showing 24H Gain, Today's Profit, 1-click tools, and Quick Refresh Shopping List.",
 			},
 		}
@@ -4959,11 +4959,11 @@ local function buildAddonUIView(parent)
 		end
 
 		pHeaderFs:SetText(isHovering and "Live Preview (Hovering)" or "Live Preview (Active)")
-		local minHudTag = (pMinStyle == "pill") and "Pill 496x48 (Drawer)" or "Strip 792x46"
+		local minHudTag = (pMinStyle == "pill") and "Pill 512x48 (Drawer)" or "Strip 792x46"
 		pMetaFs:SetText(format("Skin: %s  |  Table: %s  |  Price: %s  |  HUD: %s",
 			pSkin == "standard" and ("standard-" .. pMode) or pSkin, pTbl, pPriceLabel, minHudTag))
 		if state.uiPreview.minimizedStyle == "pill" then
-			pFooterFs:SetText("Minimized HUD: Minimal Pill (496x48) + Pop-Down Drawer (24H Gain, Today's Profit, 1-click tools, Cart Refresh).")
+			pFooterFs:SetText("Minimized HUD: Minimal Pill (512x48) + Pop-Down Drawer (24H Gain, Today's Profit, 1-click tools, Cart Refresh).")
 		elseif state.uiPreview.minimizedStyle == "strip" then
 			pFooterFs:SetText("Minimized HUD: Slim 3-Zone Strip (792x46) with inline 24h sparkline, quick tools, cart pill, and AH age.")
 		else
