@@ -1309,13 +1309,13 @@ local function checkQuickLookWindow(hud, window)
     check(hud.win24Btn:IsShown() and hud.win24Btn.fs:GetText() == '24h' and hud.win24Btn._mmPlate.active == hourly
         and hud.win7dBtn:IsShown() and hud.win7dBtn.fs:GetText() == '7d' and hud.win7dBtn._mmPlate.active == not hourly
         and hud.win24Btn:GetParent() == hud.win7dBtn:GetParent(), 'the header pills show the selected history window')
-    local offsets, widths = {10,202,254,364,430,522,572}, {188,48,104,62,88,48,36}
-    local trend, impact, coverage = window:upper()..' TREND', window:upper()..' IMPACT', hourly and 'HRS' or 'DAYS'
+    local offsets, widths = {10,226,278,394,460,558}, {212,48,110,62,94,50}
+    local trend, impact = window:upper()..' TREND', window:upper()..' IMPACT'
     for _, section in ipairs({{hud.overviewHeaders, 'OVERVIEW', 'VALUE'}, {hud.moverHeaders, 'REAGENT', 'PRICE'},
             {hud.scrollHeaders, 'RECIPE SCROLL', 'PRICE'}}) do
         local headers, title = section[1], section[2]
-        local labels = {title, 'QTY', section[3], trend, impact, '%', coverage}
-        check(#headers == 7, title..' has seven columns')
+        local labels = {title, 'QTY', section[3], trend, impact, '%'}
+        check(#headers == 6, title..' has six columns')
         for i, label in ipairs(labels) do
             local header = headers[i]
             local alignment = i == 1 and 'LEFT' or (i == 4 and 'CENTER' or 'RIGHT')
@@ -1329,8 +1329,9 @@ local function checkQuickLookWindow(hud, window)
 end
 
 local function checkMetricColumns(widgets, label)
-    local columns = {{widgets.name,24,164}, {widgets.qty,192,48}, {widgets.price,244,104},
-        {widgets.spark,354,62}, {widgets.impact,420,88}, {widgets.pct,512,48}, {widgets.coverage,562,36}}
+    local columns = {{widgets.name,24,188}, {widgets.qty,216,48}, {widgets.price,268,110},
+        {widgets.spark,384,62}, {widgets.impact,450,94}, {widgets.pct,548,50}}
+    check(widgets.coverage == nil, label..' omits legacy HRS/DAYS coverage column')
     check(widgets:GetWidth() == 598 and widgets.name.wordWrap == false and widgets.name.nonSpaceWrap == false
         and widgets.name.maxLines == 1, label..' keeps its name on one line')
     check(widgets.rule._points[1][4] == 24 and widgets.rule:GetWidth() == widgets:GetWidth() - 24
@@ -1389,8 +1390,8 @@ local function checkUnavailableScroll(hud, source)
         and (not data.scrollListed or data.scrollListed.count == 0), source..' has no AH quantity or listing history')
     check(hud.scrollRow.fixed:IsShown() and hud.scrollRow.fixed:GetText() == source
         and listings:IsShown() and listings.fixed:IsShown() and listings.fixed:GetText() == source
-        and listings.coverage:GetText() == 'N/A' and not listings.spark:IsShown(),
-        source..' displays its source tag and N/A listing coverage')
+        and not listings.spark:IsShown(),
+        source..' displays its source tag without sparkline')
 end
 
 local function checkQuickLookWowhead(hud, url)
@@ -1654,10 +1655,10 @@ local function checkRecipeQuickLook()
     provider.RefreshQuickLook()
 
     local vial=frame.movers[4]
-    check(#frame.movers==4 and frame.movers[3].coverage:GetText()=='4/7d' and vial.name:GetText()=='Crystal Vial'
+    check(#frame.movers==4 and vial.name:GetText()=='Crystal Vial'
         and vial.fixed:IsShown() and vial.fixed:GetText()=='VENDOR' and not vial.spark:IsShown()
-        and vial.pct:GetText()=='0.0%' and vial.coverage:GetText()=='N/A' and frame.data.movers[4].pureVendor,
-        'Crystal Vial displays VENDOR, zero percent, and N/A coverage')
+        and vial.pct:GetText()=='0.0%' and frame.data.movers[4].pureVendor,
+        'Crystal Vial displays VENDOR and zero percent')
     check(frame.craftButton==nil and frame.more==nil,'Quick Look has no full crafting action or hidden-reagent summary')
     check(frame.overviewPanel._points[1][4]==15 and frame.overviewPanel:GetWidth()==624 and frame.overviewPanel:GetHeight()==172,
         'the overview card is inset evenly inside the HUD')
@@ -1680,11 +1681,11 @@ local function checkRecipeQuickLook()
     check(frame.scrollPanel:GetWidth()==624 and frame.scrollPanel:GetHeight()==96 and scroll._points[1][5]==-22
         and listings._points[1][5]==-46, 'the recipe scroll panel reserves two metric rows')
     check(scroll:IsShown() and scroll.name:GetText()=='Recipe scroll' and scroll.qty:GetText()=='1x'
-        and plain(scroll.price:GetText())=='122g' and scroll.pct:GetText()=='-17.6%' and scroll.coverage:GetText()=='7/7d'
-        and frame.scrollHeaders[1]:IsShown(), 'the recipe scroll has its own seven-column metric row')
+        and plain(scroll.price:GetText())=='122g' and scroll.pct:GetText()=='-17.6%'
+        and frame.scrollHeaders[1]:IsShown(), 'the recipe scroll has its own six-column metric row')
     check(listings:IsShown() and listings.name:GetText()=='Scroll AH listed' and listings.qty:GetText()=='AH'
         and listings.price:GetText()=='2' and listings.impact:GetText()=='-6' and listings.pct:GetText()=='-75.0%'
-        and listings.coverage:GetText()=='7/7d' and sameColor(listings.impact._lastColor,quickLookInk(frame,'accentRed'))
+        and sameColor(listings.impact._lastColor,quickLookInk(frame,'accentRed'))
         and sameColor(listings.pct._lastColor,quickLookInk(frame,'accentRed')), 'the weekly scroll listing row paints the live count and red decline')
     check(listings.spark:IsShown() and listings.trace.dots[1]:IsShown() and listings.trace.dots[7]:IsShown()
         and listings.trace.lines[7]:IsShown(), 'the weekly listing sparkline connects its observed counts')
@@ -1711,7 +1712,7 @@ local function checkRecipeQuickLook()
             and look.scrollInfo.canTrade and look.scrollInfo.liveListed==2 and look.scrollInfo.listed==look.scrollListed,
             'a copper vendor leaves the same scroll tradeable with independently tracked AH quantities')
         check(scroll.fixed:IsShown() and scroll.fixed:GetText()=='VENDOR' and plain(scroll.price:GetText())=='25g'
-            and listings.price:GetText()=='2' and listings.coverage:GetText()=='7/7d',
+            and listings.price:GetText()=='2',
             'vendor scroll price and observed AH listings appear together on separate rows')
         local scrollQuote=livePrices[13521]
         livePrices[13521]={qty=0,at=time()-300,itemWide=true,absent=true}
@@ -1755,9 +1756,6 @@ local function checkRecipeQuickLook()
         frame.win24Btn:Click('LeftButton')
         check(MerchantMasterDB.quickLookWindow=='24h','the 24h pill saves the hourly window')
         checkQuickLookWindow(frame,'24h')
-        check(overview[2].coverage:GetText()=='4/24h' and overview[4].coverage:GetText()=='3/24h'
-            and frame.movers[1].coverage:GetText()=='4/24h' and scroll.coverage:GetText()=='4/24h',
-            'hourly coverage counts observed hours for the overview, reagents, and recipe scroll')
         check(frame.data.output.values[2]==615000 and frame.data.output.values[7]==640000
             and overview[2].pct:GetText()=='+10.6%', 'hourly sell price uses the latest snapshot in each observed hour')
         checkTraceGap(overview[2].trace,frame.data.output.values,2,7,'Sell price sparkline')
@@ -1765,8 +1763,8 @@ local function checkRecipeQuickLook()
         checkTraceGap(frame.movers[1].trace,frame.data.movers[1].series.values,2,7,'Black Lotus sparkline')
 
         local closedHeight=frame:GetHeight()
-        check(listings.price:GetText()=='2' and listings.impact:GetText()=='-4' and listings.pct:GetText()=='-66.7%'
-            and listings.coverage:GetText()=='4/24h', 'the listing row uses observed hours and an exact signed count')
+        check(listings.price:GetText()=='2' and listings.impact:GetText()=='-4' and listings.pct:GetText()=='-66.7%',
+            'the listing row uses an exact signed count')
         checkTraceGap(listings.trace,frame.data.scrollListed.values,2,7,'hourly scroll listing sparkline')
         listings:Click('LeftButton')
         check(chart:IsShown() and chart.title:GetText()=='Scroll AH listed — 24h' and listings.active:IsShown()
@@ -1965,7 +1963,7 @@ local function checkRecipeQuickLook()
             assertColor(widgets.rule._colorTexture,{pal.textMuted[1],pal.textMuted[2],pal.textMuted[3],0.78},label..' rule')
             assertColor(widgets.active._colorTexture,pal.glassHover,label..' selection')
             if widgets.active:IsShown() then background=blend(widgets.active._colorTexture,background) end
-            for _, key in ipairs({'name','qty','price','impact','pct','coverage','fixed'}) do
+            for _, key in ipairs({'name','qty','price','impact','pct','fixed'}) do
                 if widgets[key]:IsShown() then assertTextContrast(widgets[key],background,label..' '..key) end
             end
         end
@@ -2244,8 +2242,8 @@ do
         local frame = provider.OpenQuickLook(vialRow, true)
         local mover = frame.movers[1]
         check(frame.data.movers[1].pureVendor and mover.fixed:IsShown() and mover.fixed:GetText() == 'VENDOR'
-            and mover.pct:GetText() == '0.0%' and mover.coverage:GetText() == 'N/A',
-            theme .. ' empty Browse market keeps Crystal Vial VENDOR, 0.0%, N/A')
+            and mover.pct:GetText() == '0.0%',
+            theme .. ' empty Browse market keeps Crystal Vial VENDOR and 0.0%')
         check(frame.data.cost.days == 7, theme .. ' Crystal Vial craft cost uses all seven days')
         for i = 1, 7 do
             check(frame.data.cost.values[i] == 2 * vendor, theme .. ' Crystal Vial keeps the vendor cost on day ' .. i)
@@ -2266,9 +2264,9 @@ do
                 end
             end
             check(threadData and not threadData.pureVendor and threadWidgets.fixed:IsShown()
-                and threadWidgets.fixed:GetText() == 'VENDOR' and threadWidgets.coverage:GetText() == '2/7d'
+                and threadWidgets.fixed:GetText() == 'VENDOR'
                 and threadWidgets.impact:GetText():gsub('|c%x%x%x%x%x%x%x%x', ''):gsub('|r', '') == '+99c',
-                theme .. ' Fine Thread ' .. label .. ' renders VENDOR, 2/7d, and +99c')
+                theme .. ' Fine Thread ' .. label .. ' renders VENDOR and +99c')
             provider.CloseQuickLook()
         end
         checkThreadQuote('legacy quote with a yesterday observation')
@@ -2478,7 +2476,7 @@ do
         checkQuickLookWindow(frame, '7d')
         checkOverview(frame, expect.labels)
         check(overview[2].pct:GetText() == expect.pricePct and overview[4].pct:GetText() == '0.0%'
-            and overview[4].coverage:GetText() == 'Fixed' and overview[4].fixed:GetText() == 'FIXED',
+            and overview[4].fixed:GetText() == 'FIXED',
             kind .. ' shows the acquisition price change and fixed reward')
         check(overview[5].price:GetText() == '12' and overview[5].pct:GetText() == '-33.3%'
             and plain(overview[6].price:GetText()) == expect.demand and overview[6].pct:GetText() == '+50.0%'
@@ -2508,13 +2506,12 @@ do
         check(db.quickLookWindow == '24h', kind .. ' saves the hourly window')
         checkQuickLookWindow(frame, '24h')
         check(chart:IsShown() and chart.title:GetText() == label .. ' — 24h' and chart.trace.dots[24]:IsShown()
-            and not chart.trace.dots[1]:IsShown() and overview[1].coverage:GetText() == '2/24h'
-            and overview[5].coverage:GetText() == '2/24h' and overview[6].coverage:GetText() == '2/24h',
-            kind .. ' keeps the chart open and paints observed hours for net cost, listings, and demand')
+            and not chart.trace.dots[1]:IsShown(),
+            kind .. ' keeps the chart open and plots the 24h timeline')
         frame.win7dBtn:Click('LeftButton')
         check(db.quickLookWindow == '7d' and chart:IsShown() and chart.title:GetText() == label .. ' — 7d'
-            and overview[1].coverage:GetText() == '7/7d' and not chart.hits[24]:IsShown(),
-            kind .. ' restores the weekly chart and coverage')
+            and not chart.hits[24]:IsShown(),
+            kind .. ' restores the weekly chart')
         overview[1]:Click('LeftButton')
         check(not chart:IsShown() and frame:GetHeight() == collapsedHeight, kind .. ' collapses the inline chart on a second click')
     end
@@ -2648,9 +2645,8 @@ do
             end
         end
         check(threadWidgets and threadWidgets.fixed:IsShown()
-            and threadWidgets.impact:GetText():gsub('|c%x%x%x%x%x%x%x%x', ''):gsub('|r', '') == '+99c'
-            and threadWidgets.coverage:GetText() == '7/7d',
-            theme .. ' Fine Thread keeps VENDOR and displays its 99c weekly impact and coverage')
+            and threadWidgets.impact:GetText():gsub('|c%x%x%x%x%x%x%x%x', ''):gsub('|r', '') == '+99c',
+            theme .. ' Fine Thread keeps VENDOR and displays its 99c weekly impact')
         provider.CloseQuickLook()
         interiorThread = { [2] = 1, [5] = 100 }
         local interiorRecipe = ns.RecipeStats.BuildQuickLook(row, opts, now)
@@ -2672,9 +2668,8 @@ do
             end
         end
         check(threadWidgets and threadWidgets.fixed:IsShown()
-            and threadWidgets.impact:GetText():gsub('|c%x%x%x%x%x%x%x%x', ''):gsub('|r', '') == '+99c'
-            and threadWidgets.coverage:GetText() == '2/7d',
-            theme .. ' Fine Thread keeps VENDOR with 2/7d coverage and +99c impact')
+            and threadWidgets.impact:GetText():gsub('|c%x%x%x%x%x%x%x%x', ''):gsub('|r', '') == '+99c',
+            theme .. ' Fine Thread keeps VENDOR with +99c impact')
         provider.CloseQuickLook()
         interiorThread = nil
         threadToday = nil

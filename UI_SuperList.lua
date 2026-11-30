@@ -4201,8 +4201,6 @@ local function initQuickLook()
         local series,value,delta,pct,kind=metricValues(spec)
         local lowerIsBetter=spec.lowerIsBetter==true
         local ink=changeInk(delta,lowerIsBetter)
-        local days=series.days or 0
-        local coverageInk=days==hud.slotCount and 'accentGreen' or (days>0 and 'accentOrange' or 'textMuted')
         local fixedTag=spec.tag or (spec.fixed and 'FIXED' or nil)
         local isFixed=spec.pureVendor==true or spec.fixed==true
         widgets.icon:SetTexture(spec.icon)
@@ -4219,9 +4217,6 @@ local function initQuickLook()
         paintSpark(widgets,series,ink)
         colorText(widgets.impact,formatImpact(delta,kind,ink),ink)
         colorText(widgets.pct,percent(pct,isFixed),changeInk(pct,lowerIsBetter))
-        local covText=spec.pureVendor and 'N/A' or (spec.fixed and 'Fixed' or (days..'/'..hud.window))
-        local covInk=isFixed and 'textMuted' or coverageInk
-        colorText(widgets.coverage,covText,covInk)
     end
 
     local function layoutPanel(panel, y, height, section)
@@ -4460,7 +4455,6 @@ local function initQuickLook()
         local timeLabel=hud.window:upper()
         headers[4]:SetText(timeLabel..' TREND')
         headers[5]:SetText(timeLabel..' IMPACT')
-        headers[7]:SetText(hud.window=='24h' and 'HRS' or 'DAYS')
     end
 
     local function quickLookWatchTarget()
@@ -4657,8 +4651,8 @@ local function initQuickLook()
 
     local function makeHeaders(panel, name, value)
         local columns={
-            {name,10,188,'LEFT'},{'QTY',202,48,'RIGHT'},{value,254,104,'RIGHT'},
-            {'',364,62,'CENTER'},{'',430,88,'RIGHT'},{'%',522,48,'RIGHT'},{'',572,36,'RIGHT'},
+            {name,10,212,'LEFT'},{'QTY',226,48,'RIGHT'},{value,278,110,'RIGHT'},
+            {'',394,62,'CENTER'},{'',460,94,'RIGHT'},{'%',558,50,'RIGHT'},
         }
         local headers={}
         for i,col in ipairs(columns) do
@@ -4695,17 +4689,16 @@ local function initQuickLook()
         row.active:SetAllPoints(row)
         row.active:Hide()
         row.icon=icon(row,0,(height-18)/2,18)
-        row.name=label(row,24,0,164,height,11,'text',nil,'LEFT','semibold')
+        row.name=label(row,24,0,188,height,11,'text',nil,'LEFT','semibold')
         if row.name.SetNonSpaceWrap then row.name:SetNonSpaceWrap(false) end
         if row.name.SetMaxLines then row.name:SetMaxLines(1) end
-        row.qty=label(row,192,0,48,height,11,'textSecondary',nil,'RIGHT','semibold')
-        row.price=label(row,244,0,104,height,11,'text',nil,'RIGHT','semibold')
-        row.spark=place(CreateFrame('Frame',nil,row),row,354,(height-18)/2,62,18)
+        row.qty=label(row,216,0,48,height,11,'textSecondary',nil,'RIGHT','semibold')
+        row.price=label(row,268,0,110,height,11,'text',nil,'RIGHT','semibold')
+        row.spark=place(CreateFrame('Frame',nil,row),row,384,(height-18)/2,62,18)
         row.trace=makeTrace(row.spark,2.2)
-        row.fixed=label(row,354,0,62,height,10,'textMuted',nil,'CENTER','semibold')
-        row.impact=label(row,420,0,88,height,11,'textMuted',nil,'RIGHT','semibold')
-        row.pct=label(row,512,0,48,height,11,'textMuted',nil,'RIGHT','semibold')
-        row.coverage=label(row,562,0,36,height,11,'textMuted',nil,'RIGHT','semibold')
+        row.fixed=label(row,384,0,62,height,10,'textMuted',nil,'CENTER','semibold')
+        row.impact=label(row,450,0,94,height,11,'textMuted',nil,'RIGHT','semibold')
+        row.pct=label(row,548,0,50,height,11,'textMuted',nil,'RIGHT','semibold')
         hud.metricWidgets[#hud.metricWidgets+1]=row
         return row
     end
