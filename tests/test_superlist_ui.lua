@@ -1309,7 +1309,7 @@ local function checkQuickLookWindow(hud, window)
     check(hud.win24Btn:IsShown() and hud.win24Btn.fs:GetText() == '24h' and hud.win24Btn._mmPlate.active == hourly
         and hud.win7dBtn:IsShown() and hud.win7dBtn.fs:GetText() == '7d' and hud.win7dBtn._mmPlate.active == not hourly
         and hud.win24Btn:GetParent() == hud.win7dBtn:GetParent(), 'the header pills show the selected history window')
-    local offsets, widths = {10,226,278,394,460,558}, {212,48,110,62,94,50}
+    local offsets, widths = {10,206,258,374,440,534}, {192,48,110,62,92,50}
     local trend, impact = window:upper()..' TREND', window:upper()..' IMPACT'
     for _, section in ipairs({{hud.overviewHeaders, 'OVERVIEW', 'VALUE'}, {hud.moverHeaders, 'REAGENT', 'PRICE'},
             {hud.scrollHeaders, 'RECIPE SCROLL', 'PRICE'}}) do
@@ -1329,9 +1329,11 @@ local function checkQuickLookWindow(hud, window)
 end
 
 local function checkMetricColumns(widgets, label)
-    local columns = {{widgets.name,24,188}, {widgets.qty,216,48}, {widgets.price,268,110},
-        {widgets.spark,384,62}, {widgets.impact,450,94}, {widgets.pct,548,50}}
+    local columns = {{widgets.name,24,168}, {widgets.qty,196,48}, {widgets.price,248,110},
+        {widgets.spark,364,62}, {widgets.impact,430,92}, {widgets.pct,524,50}}
     check(widgets.coverage == nil, label..' omits legacy HRS/DAYS coverage column')
+    check(widgets.expandBtn ~= nil and widgets.expandBtn._points[1][4] == 578 and widgets.expandBtn:GetWidth() == 20,
+        label..' places dedicated expandBtn at right end')
     check(widgets:GetWidth() == 598 and widgets.name.wordWrap == false and widgets.name.nonSpaceWrap == false
         and widgets.name.maxLines == 1, label..' keeps its name on one line')
     check(widgets.rule._points[1][4] == 24 and widgets.rule:GetWidth() == widgets:GetWidth() - 24
@@ -1766,17 +1768,17 @@ local function checkRecipeQuickLook()
         check(listings.price:GetText()=='2' and listings.impact:GetText()=='-4' and listings.pct:GetText()=='-66.7%',
             'the listing row uses an exact signed count')
         checkTraceGap(listings.trace,frame.data.scrollListed.values,2,7,'hourly scroll listing sparkline')
-        listings:Click('LeftButton')
+        listings.expandBtn:Click('LeftButton')
         check(chart:IsShown() and chart.title:GetText()=='Scroll AH listed — 24h' and listings.active:IsShown()
             and chart.value:GetText()=='2' and chart.impact:GetText()=='-4' and chart.pct:GetText()=='-66.7%'
             and chart.axis[1]:GetText()=='6' and chart.axis[3]:GetText()=='2'
-            and frame:GetHeight()==closedHeight+chart:GetHeight()+6, 'the listing row expands its own integer chart')
+            and frame:GetHeight()==closedHeight+chart:GetHeight()+6, 'the listing expandBtn expands its own integer chart')
         checkBelow(frame,chart,frame.scrollPanel,'the listing chart opens directly below the scroll panel')
         checkBelow(frame,frame.footer,chart,'the footer follows the expanded listing chart')
         checkTraceGap(chart.trace,frame.data.scrollListed.values,2,7,'expanded scroll listing chart')
-        listings:Click('LeftButton')
+        listings.expandBtn:Click('LeftButton')
         check(not chart:IsShown() and not listings.active:IsShown() and frame:GetHeight()==closedHeight,
-            'clicking the listing row again collapses its chart and restores the HUD height')
+            'clicking the listing expandBtn again collapses its chart and restores the HUD height')
         checkBelow(frame,frame.footer,frame.scrollPanel,'the footer returns below the scroll panel')
 
         local firstCount=3 -- AH snapshots are stored as timestamp, price, quantity triples.
@@ -1788,9 +1790,9 @@ local function checkRecipeQuickLook()
         snapshots[13521][firstCount]=scrollCounts[1]
         provider.RefreshQuickLook()
 
-        overview[4]:Click('LeftButton')
+        overview[4].expandBtn:Click('LeftButton')
         check(chart:IsShown() and chart.title:GetText()=='Sales per day — 24h' and overview[4].active:IsShown()
-            and frame:GetHeight()==closedHeight+chart:GetHeight()+6, 'Sales per day expands the hourly chart')
+            and frame:GetHeight()==closedHeight+chart:GetHeight()+6, 'Sales per day expandBtn expands the hourly chart')
         checkBelow(frame,chart,frame.overviewPanel,'the chart opens directly below the overview')
         checkBelow(frame,frame.moverPanel,chart,'the reagent panel moves below the expanded overview chart')
         checkTraceGap(chart.trace,frame.data.sales.values,2,7,'expanded Sales per day chart')
@@ -1804,16 +1806,16 @@ local function checkRecipeQuickLook()
             'hover displays the observed UTC hour and sales rate')
         hit:GetScript('OnLeave')(hit)
         check(not frame.readout:IsShown(),'leaving the chart point hides the readout')
-        overview[4]:Click('LeftButton')
+        overview[4].expandBtn:Click('LeftButton')
         check(not chart:IsShown() and not overview[4].active:IsShown() and frame:GetHeight()==closedHeight,
-            'clicking Sales per day again collapses the chart and restores the height')
+            'clicking Sales per day expandBtn again collapses the chart and restores the height')
         checkBelow(frame,frame.moverPanel,frame.overviewPanel,'collapsing the chart restores the reagent panel position')
 
-        overview[1]:Click('LeftButton')
-        check(chart:IsShown() and chart.title:GetText()=='Profit — 24h','Profit opens its own hourly series')
+        overview[1].expandBtn:Click('LeftButton')
+        check(chart:IsShown() and chart.title:GetText()=='Profit — 24h','Profit expandBtn opens its own hourly series')
         checkBelow(frame,chart,frame.overviewPanel,'the Profit chart follows the overview')
         local expandedHeight=frame:GetHeight()
-        frame.movers[1]:Click('LeftButton')
+        frame.movers[1].expandBtn:Click('LeftButton')
         check(chart:IsShown() and chart.title:GetText()=='Black Lotus — 24h' and frame.movers[1].active:IsShown()
             and not overview[1].active:IsShown() and frame:GetHeight()==expandedHeight,
             'selecting the first reagent moves the one expanded chart without stacking a second chart')
@@ -2037,9 +2039,9 @@ local function checkRecipeQuickLook()
         end
         ns.Theme.SetSkin(prevQlSkin,true)
     end
-    scroll:Click('LeftButton')
+    scroll.expandBtn:Click('LeftButton')
     check(chart:IsShown() and chart.title:GetText()=='Recipe scroll — 7d' and chart.trace.dots[7]:IsShown(),
-        'the recipe scroll expands its own weekly price chart')
+        'the recipe scroll expandBtn expands its own weekly price chart')
     checkBelow(frame,chart,frame.scrollPanel,'the recipe scroll chart opens directly below the source panel')
     checkBelow(frame,frame.footer,chart,'the footer moves below the recipe scroll chart')
     frame.mouseOver=true
@@ -2496,10 +2498,10 @@ do
         checkQuickLookWowhead(frame, expect.url)
 
         local collapsedHeight, label = frame:GetHeight(), expect.labels[1]
-        overview[1]:Click('LeftButton')
+        overview[1].expandBtn:Click('LeftButton')
         check(chart:IsShown() and chart.title:GetText() == label .. ' — 7d' and chart.pct:GetText() == dailyPct
             and chart.trace.dots[1]:IsShown() and chart.trace.dots[7]:IsShown()
-            and frame:GetHeight() == collapsedHeight + chart:GetHeight() + 6, kind .. ' expands the weekly net cost chart')
+            and frame:GetHeight() == collapsedHeight + chart:GetHeight() + 6, kind .. ' expandBtn expands the weekly net cost chart')
         checkBelow(frame, chart, frame.overviewPanel, kind .. ' chart follows the overview panel')
         checkBannerLayout(frame)
         frame.win24Btn:Click('LeftButton')
@@ -2512,8 +2514,8 @@ do
         check(db.quickLookWindow == '7d' and chart:IsShown() and chart.title:GetText() == label .. ' — 7d'
             and not chart.hits[24]:IsShown(),
             kind .. ' restores the weekly chart')
-        overview[1]:Click('LeftButton')
-        check(not chart:IsShown() and frame:GetHeight() == collapsedHeight, kind .. ' collapses the inline chart on a second click')
+        overview[1].expandBtn:Click('LeftButton')
+        check(not chart:IsShown() and frame:GetHeight() == collapsedHeight, kind .. ' collapses the inline chart on a second expandBtn click')
     end
 
     local frame = openFromRow('writs', writ, ui.writsTable)
@@ -2832,25 +2834,25 @@ do
             'Hovering a Quick Look crate mover row shows item tooltip and compact crate breakdown')
         feederMoverWidget:GetScript('OnLeave')(feederMoverWidget)
         check(not GameTooltip:IsShown(), 'Leaving Quick Look mover row hides tooltip cleanly')
-        feederMoverWidget:Click('LeftButton')
-        check(hud.expandChart:IsShown(), 'Clicking a Quick Look mover row still expands its chart')
-        feederMoverWidget:Click('LeftButton')
-        check(not hud.expandChart:IsShown(), 'Clicking the Quick Look mover row again collapses its chart')
+        feederMoverWidget.expandBtn:Click('LeftButton')
+        check(hud.expandChart:IsShown(), 'Clicking a Quick Look mover expandBtn expands its chart')
+        feederMoverWidget.expandBtn:Click('LeftButton')
+        check(not hud.expandChart:IsShown(), 'Clicking the Quick Look mover expandBtn again collapses its chart')
         for i, label in ipairs(labels) do
             check(hud.overviewRows[i]:IsShown() and plain(hud.overviewRows[i].name:GetText()):upper() == label,
                 'Forged Quick Look displays ' .. label)
         end
         local crateMetric = hud.overviewRows[2]
         check(not hud.expandChart:IsShown(), 'Forged Quick Look opens with its chart collapsed')
-        crateMetric:Click('LeftButton')
-        check(hud.expandChart:IsShown(), 'Clicking the crate price expands its inline chart')
+        crateMetric.expandBtn:Click('LeftButton')
+        check(hud.expandChart:IsShown(), 'Clicking the crate expandBtn expands its inline chart')
         for _, window in ipairs({ { '24h', hud.win24Btn }, { '7d', hud.win7dBtn } }) do
             window[2]:Click('LeftButton')
             check(db.quickLookWindow == window[1] and hud.data.window == window[1] and hud.expandChart:IsShown(),
                 'Forged inline chart switches to ' .. window[1])
         end
-        crateMetric:Click('LeftButton')
-        check(not hud.expandChart:IsShown(), 'Clicking the same metric collapses the chart')
+        crateMetric.expandBtn:Click('LeftButton')
+        check(not hud.expandChart:IsShown(), 'Clicking the same expandBtn collapses the chart')
 
         local priceKeys = { emptyPrice = true, costPerRep = true, netCost = true, favorCost = true, totalRefund = true }
         for mode, expected in pairs({ compact = '4s 00c', no_copper = '4s', full_fixed = '00g 04s 00c' }) do
@@ -3554,6 +3556,84 @@ do
     ns.MarketScan.StartScopedQuickRefresh = origStart
     ns.MarketScan.CancelQuickRefresh = origCancel
     ns.MarketScan.GetQuickRefreshState = origGetState
+end
+
+-- Quick Look stable anchor on refresh/Reposition + row-body click disabled vs dedicated expandBtn
+do
+    local ownerBtn = CreateFrame('Button', nil, app.panel)
+    ownerBtn:ClearAllPoints()
+    ownerBtn:SetPoint('TOPLEFT', app.panel, 'TOPLEFT', 220, -240)
+    ownerBtn:SetSize(280, 26)
+    ownerBtn:Show()
+
+    local stableRow = {
+        key = 'item:250516',
+        name = 'Green Lens',
+        itemID = 250516,
+        outputItemID = 250516,
+        unitAH = 20245,
+        qty = 4,
+    }
+    ownerBtn.data = stableRow
+
+    local prevResolve = app.resolveQuickLookRow
+    local prevBuild = ns.RecipeStats and ns.RecipeStats.BuildQuickLook
+    app.resolveQuickLookRow = function(kind, prev)
+        if kind == 'item' and prev and prev.itemID == 250516 then
+            return stableRow
+        end
+        return prevResolve and prevResolve(kind, prev) or prev
+    end
+    ns.RecipeStats.BuildQuickLook = function(row, ctx)
+        local vals = { 20100, 20200, 20245, 20300, 20400, 20500, 20600 }
+        return {
+            kind = 'item',
+            title = 'Green Lens',
+            badge = 'ITEM',
+            subtitle = 'Quick Look Anchor Test',
+            window = (ctx and ctx.window) or '7d',
+            now = 1796050000,
+            overviewRows = {
+                { key = 'sell', name = 'Sell price', value = 20245, valueKind = 'money', series = { values = vals, last = 20600, change = 500, pct = 2.5 } },
+            },
+            movers = {},
+        }
+    end
+
+    app.openQuickLook('item', stableRow, { owner = ownerBtn, toggle = false })
+    local hud = assert(provider.GetQuickLookFrame(), 'Quick Look HUD must be open')
+    check(hud:IsShown() and hud._points and hud._points[1], 'Quick Look opened with owner anchor')
+    local x0, y0 = hud._points[1][4], hud._points[1][5]
+
+    -- Simulate background table re-sort mutating ownerBtn.data to a different object before RefreshQuickLook / Reposition
+    ownerBtn.data = { key = 'item:999999', itemID = 999999, name = 'Other Row' }
+    provider.RefreshQuickLook()
+    hud.Reposition()
+    check(math.abs((hud._points[1][4] or 0) - x0) < 0.01 and math.abs((hud._points[1][5] or 0) - y0) < 0.01,
+        string.format('Quick Look does not hop when owner.data mutates before RefreshQuickLook/Reposition (got %.2f,%.2f expected %.2f,%.2f)',
+            hud._points[1][4] or -1, hud._points[1][5] or -1, x0, y0))
+
+    -- Clicking row bar body does NOT expand/collapse chart; dedicated expandBtn at right end toggles chart and restores anchor
+    local ovRow = hud.overviewRows[1]
+    check(ovRow:GetScript('OnClick') == nil, 'Quick Look metric row body has no OnClick script')
+    ovRow:Click('LeftButton')
+    check(not hud.expandChart:IsShown(), 'Clicking Quick Look metric row body does not open expandChart')
+
+    check(ovRow.expandBtn ~= nil and ovRow.expandBtn._expanded == false, 'Metric row exposes dedicated collapsed expandBtn')
+    ovRow.expandBtn:Click('LeftButton')
+    check(hud.expandChart:IsShown() and ovRow.expandBtn._expanded == true, 'Clicking row.expandBtn expands chart and flips state')
+    ovRow.expandBtn:GetScript('OnEnter')(ovRow.expandBtn)
+    check(GameTooltip:IsShown(), 'Hovering row.expandBtn shows tooltip')
+    ovRow.expandBtn:GetScript('OnLeave')(ovRow.expandBtn)
+    ovRow.expandBtn:Click('LeftButton')
+    check(not hud.expandChart:IsShown() and ovRow.expandBtn._expanded == false, 'Clicking row.expandBtn again collapses chart')
+    check(math.abs((hud._points[1][4] or 0) - x0) < 0.01 and math.abs((hud._points[1][5] or 0) - y0) < 0.01,
+        'Collapsing expandChart restores original Quick Look TOPLEFT position without drift')
+
+    provider.CloseQuickLook()
+    ownerBtn:Hide()
+    app.resolveQuickLookRow = prevResolve
+    if prevBuild then ns.RecipeStats.BuildQuickLook = prevBuild end
 end
 
 print(string.format('WP6 MEASURE cold_ms=%.3f callback_max_ms=%.3f warm_ms=%.3f pool=%d rows=%d',cold,maxCallback,warm,#pool,#all))

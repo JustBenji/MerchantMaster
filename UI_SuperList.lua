@@ -4189,6 +4189,24 @@ local function initQuickLook()
             and hud.expandedSection==widgets.section
         widgets.active:SetShown(selected)
         widgets.hover:SetShown(not selected)
+        local btn=widgets.expandBtn
+        if btn then
+            btn._expanded=selected
+            local pal=hud.palette or getThemePalette()
+            local ac=(pal and (pal.accentBlue or pal.gold)) or {0.36,0.72,1,1}
+            local mc=(pal and (pal.textMuted or pal.textSecondary)) or {0.62,0.66,0.72,1}
+            if btn.bg then
+                local src=selected and ac or mc
+                btn.bg:SetColorTexture(src[1],src[2],src[3],selected and 0.20 or 0.08)
+            end
+            if btn.icon then
+                if btn.icon.SetTexCoord then
+                    btn.icon:SetTexCoord(0,1,selected and 1 or 0,selected and 0 or 1)
+                end
+                local ic=selected and ac or mc
+                btn.icon:SetVertexColor(ic[1],ic[2],ic[3],selected and 1 or 0.85)
+            end
+        end
     end
 
     local function paintMetric(widgets, spec)
@@ -4832,6 +4850,10 @@ local function initQuickLook()
             widgets.rule:SetColorTexture(unpack(rule))
             widgets.hover:SetColorTexture(unpack(pal.glassHover))
             widgets.active:SetColorTexture(unpack(pal.glassHover))
+            if widgets.expandBtn and widgets.expandBtn.hover then
+                widgets.expandBtn.hover:SetColorTexture(unpack(pal.glassHover))
+            end
+            paintRowState(widgets)
         end
         for _,grid in ipairs(hud.expandChart.grid) do grid:SetColorTexture(rule[1],rule[2],rule[3],(rule[4] or 0.4)*0.45) end
         if hud.expandChart.plotBg then
@@ -4849,7 +4871,7 @@ local function initQuickLook()
         hud.addButton.fs:SetTextColor(unpack(addCol))
         if hud.data then
             paintData()
-            if shown(hud) then hud.Reposition() end
+            if shown(hud) then hud.Reposition(true) end
         else
             paintWindowButtons()
             syncFavButton()
@@ -4857,7 +4879,7 @@ local function initQuickLook()
         end
     end
 
-    local function reposition()
+    local function reposition(preservePos)
         local parent=hud:GetParent()
         local scale=parent.GetEffectiveScale and parent:GetEffectiveScale() or 1
         local left,top,right,bottom=uiCache.frameBounds(parent,scale)
@@ -4868,18 +4890,26 @@ local function initQuickLook()
         if maxX<=minX or maxY<=minY then return end
         local height=hud:GetHeight()
         local fit=math.min(1,(maxX-minX)/WIDTH,(maxY-minY)/height)
-        hud:SetScale(fit)
-        local owner=hud.owner
-        local ownerRow=owner and owner.data
-        local _,ownerTop,ownerRight,ownerBottom
-        if ownerRow and (ownerRow==hud.row or ownerRow._orig==hud.row) then
-            _,ownerTop,ownerRight,ownerBottom=uiCache.frameBounds(owner,scale)
-        end
         local w,h=WIDTH*fit,height*fit
-        local x=math.max(minX,math.min(maxX-w,(ownerRight or maxX)-w))
-        local y=ownerBottom and ownerBottom-6 or maxY-63
-        if y-h<minY and ownerTop and ownerTop+6+h<=maxY then y=ownerTop+6+h end
-        y=math.max(minY+h,math.min(maxY,y))
+        hud:SetScale(fit)
+        local x,y
+        if preservePos==true and hud._anchorLeftOff~=nil and hud._anchorTopOff~=nil then
+            x=math.max(minX,math.min(maxX-w,left+hud._anchorLeftOff))
+            y=math.max(minY+h,math.min(maxY,top+hud._anchorTopOff))
+        else
+            local owner=hud.owner
+            local ownerRow=owner and (owner.data or owner.rowData)
+            local _,ownerTop,ownerRight,ownerBottom
+            if ownerRow and (ownerRow==hud.row or ownerRow._orig==hud.row or sameQuickLookTarget(ownerRow,hud.row,hud.kind)) then
+                _,ownerTop,ownerRight,ownerBottom=uiCache.frameBounds(owner,scale)
+            end
+            x=math.max(minX,math.min(maxX-w,(ownerRight or maxX)-w))
+            y=ownerBottom and ownerBottom-6 or maxY-63
+            if y-h<minY and ownerTop and ownerTop+6+h<=maxY then y=ownerTop+6+h end
+            y=math.max(minY+h,math.min(maxY,y))
+            hud._anchorLeftOff=x-left
+            hud._anchorTopOff=y-top
+        end
         hud:ClearAllPoints()
         hud:SetPoint('TOPLEFT',parent,'TOPLEFT',(x-left)/fit,(y-top)/fit)
     end
@@ -4896,13 +4926,13 @@ local function initQuickLook()
         paintExpandChart()
         for _,row in ipairs(hud.metricWidgets) do paintRowState(row) end
         layoutSections()
-        reposition()
+        reposition(true)
     end
 
     local function makeHeaders(panel, name, value)
         local columns={
-            {name,10,212,'LEFT'},{'QTY',226,48,'RIGHT'},{value,278,110,'RIGHT'},
-            {'',394,62,'CENTER'},{'',460,94,'RIGHT'},{'%',558,50,'RIGHT'},
+            {name,10,192,'LEFT'},{'QTY',206,48,'RIGHT'},{value,258,110,'RIGHT'},
+            {'',374,62,'CENTER'},{'',440,92,'RIGHT'},{'%',534,50,'RIGHT'},
         }
         local headers={}
         for i,col in ipairs(columns) do
@@ -4915,8 +4945,6 @@ local function initQuickLook()
         local row=place(CreateFrame('Button',nil,panel),panel,10,22+(index-1)*height,ROW_WIDTH,height)
         row.section=section
         row:EnableMouse(true)
-        row:RegisterForClicks('LeftButtonUp')
-        row:SetScript('OnClick',toggleExpanded)
         row:SetScript('OnEnter',function(self)
             local spec=self.spec
             local itemID=spec and tonumber(spec.itemID or (spec.item and spec.item.itemID))
@@ -4939,16 +4967,39 @@ local function initQuickLook()
         row.active:SetAllPoints(row)
         row.active:Hide()
         row.icon=icon(row,0,(height-18)/2,18)
-        row.name=label(row,24,0,188,height,11,'text',nil,'LEFT','semibold')
+        row.name=label(row,24,0,168,height,11,'text',nil,'LEFT','semibold')
         if row.name.SetNonSpaceWrap then row.name:SetNonSpaceWrap(false) end
         if row.name.SetMaxLines then row.name:SetMaxLines(1) end
-        row.qty=label(row,216,0,48,height,11,'textSecondary',nil,'RIGHT','semibold')
-        row.price=label(row,268,0,110,height,11,'text',nil,'RIGHT','semibold')
-        row.spark=place(CreateFrame('Frame',nil,row),row,384,(height-18)/2,62,18)
+        row.qty=label(row,196,0,48,height,11,'textSecondary',nil,'RIGHT','semibold')
+        row.price=label(row,248,0,110,height,11,'text',nil,'RIGHT','semibold')
+        row.spark=place(CreateFrame('Frame',nil,row),row,364,(height-18)/2,62,18)
         row.trace=makeTrace(row.spark,2.2)
-        row.fixed=label(row,384,0,62,height,10,'textMuted',nil,'CENTER','semibold')
-        row.impact=label(row,450,0,94,height,11,'textMuted',nil,'RIGHT','semibold')
-        row.pct=label(row,548,0,50,height,11,'textMuted',nil,'RIGHT','semibold')
+        row.fixed=label(row,364,0,62,height,10,'textMuted',nil,'CENTER','semibold')
+        row.impact=label(row,430,0,92,height,11,'textMuted',nil,'RIGHT','semibold')
+        row.pct=label(row,524,0,50,height,11,'textMuted',nil,'RIGHT','semibold')
+        local btn=place(CreateFrame('Button',nil,row),row,578,(height-18)/2,20,18)
+        btn:EnableMouse(true)
+        btn:RegisterForClicks('LeftButtonUp')
+        btn:SetScript('OnClick',function() toggleExpanded(row) end)
+        btn.bg=btn:CreateTexture(nil,'BACKGROUND')
+        btn.bg:SetAllPoints(btn)
+        btn.hover=btn:CreateTexture(nil,'HIGHLIGHT')
+        btn.hover:SetAllPoints(btn)
+        btn.icon=btn:CreateTexture(nil,'OVERLAY')
+        btn.icon:SetSize(10,10)
+        btn.icon:SetPoint('CENTER',btn,'CENTER',0,0)
+        btn.icon:SetTexture(ns.Theme and ns.Theme.ASSETS and ns.Theme.ASSETS.icon_chevron_down)
+        btn:SetScript('OnEnter',function(self)
+            if not GameTooltip then return end
+            GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
+            GameTooltip:AddLine(self._expanded and 'Collapse chart' or 'Expand chart',1,0.85,0.25)
+            local T=ns.Theme
+            if T and T.LiftTooltip then T.LiftTooltip(GameTooltip) end
+            GameTooltip:Show()
+            tooltipOwner,tooltipRow=self,nil
+        end)
+        btn:SetScript('OnLeave',leaveTooltip)
+        row.expandBtn=btn
         hud.metricWidgets[#hud.metricWidgets+1]=row
         return row
     end
@@ -5025,7 +5076,7 @@ local function initQuickLook()
         T.Nine(hud,hud,T.ASSETS.shadow_r22,24,12,'BACKGROUND',-3):SetColor(0,0,0,0.45)
         local hudShellFill=T.GetMode()=='dark' and 'toolbarBg' or 'winBg'
         hud.surface=T.NineApple(hud,'glass_r22',hudShellFill,'glassBorder',{cornerSize=22,sub=-1,noSpecular=true})
-        hud.Reposition=reposition
+        hud.Reposition=function(preservePos) reposition(preservePos~=false) end
         hud.outputIcon=icon(hud,INSET,20,34)
         hud.heading=label(hud,58,12,418,13,10,'textMuted',nil,nil,'semibold')
         hud.title=label(hud,58,25,418,22,18,'text',nil,nil,'semibold')
@@ -5124,6 +5175,7 @@ local function initQuickLook()
         for i=1,4 do
             local mover=makeMetricRow(moverPanel,'mover',i,26)
             enableMoverWheel(mover)
+            if mover.expandBtn then enableMoverWheel(mover.expandBtn) end
             hud.movers[i]=mover
         end
         hud.moverEmpty=label(moverPanel,10,22,ROW_WIDTH,104,11,'textMuted','No reagents listed','CENTER')
@@ -5237,7 +5289,7 @@ local function initQuickLook()
         local function bannerVisibilityChanged()
             if not hud.data or not shown(hud) then return end
             layoutSections()
-            reposition()
+            reposition(true)
         end
         hud.banner:SetScript('OnShow',bannerVisibilityChanged)
         hud.banner:SetScript('OnHide',bannerVisibilityChanged)
@@ -5292,7 +5344,10 @@ local function initQuickLook()
             if self.titleHover then leaveTooltip(self.titleHover) end
             if self.favButton then leaveTooltip(self.favButton) end
             if self.refreshButton then leaveTooltip(self.refreshButton) end
-            for _,w in ipairs(self.metricWidgets or {}) do leaveTooltip(w) end
+            for _,w in ipairs(self.metricWidgets or {}) do
+                leaveTooltip(w)
+                if w.expandBtn then leaveTooltip(w.expandBtn) end
+            end
             self:UnregisterEvent('GLOBAL_MOUSE_DOWN')
             self:UnregisterEvent('PLAYER_REGEN_ENABLED')
             self:UnregisterEvent('AUCTION_HOUSE_SHOW')
@@ -5305,7 +5360,7 @@ local function initQuickLook()
             self.banner:Hide()
             self.expandedKey,self.expandedSection,self.metrics=nil,nil,nil
             self.owner,self.row,self.data,self.pinned,self.context,self.openedTab=nil,nil,nil,nil,nil,nil
-            self.window,self.wowheadCA=nil,nil
+            self.window,self.wowheadCA,self._anchorLeftOff,self._anchorTopOff=nil,nil,nil,nil
         end)
         hud.SyncFavButton=syncFavButton
         hud.SyncRefreshButton=qr.syncButton
@@ -5381,16 +5436,18 @@ local function initQuickLook()
             and hud._evalPriceVer==priceVer and hud._evalCurRev==curRev and hud._evalCtx==evaluation then
             hud.owner=owner
             if owner then hideRowTooltip(owner) end
-            reposition()
+            reposition(true)
             return hud
         end
         local data=ns.RecipeStats.BuildQuickLook(row,context)
         if not data then return end
         if not hud then createQuickLook() end
         closeHeatPopover()
-        if hud.kind~=kind or not sameQuickLookTarget(hud.row,row,kind) then
+        local preservePos=shown(hud) and hud.kind==kind and sameQuickLookTarget(hud.row,row,kind)
+        if not preservePos then
             hud.moverOffset=0
             hud.expandedKey,hud.expandedSection=nil,nil
+            hud._anchorLeftOff,hud._anchorTopOff=nil,nil
         end
         hud.row,hud.data,hud.owner,hud.pinned=row,data,owner,keepPinned==true
         hud.context=context
@@ -5408,7 +5465,7 @@ local function initQuickLook()
         hud.banner:Hide()
         showChartPoint(nil)
         if hud._appliedPalette~=pal then applyQuickLookTheme(nil,pal) else paintData() end
-        reposition()
+        reposition(preservePos)
         hud:Show()
         local outside=0
         hud:SetScript('OnUpdate',not hud.pinned and function(self,elapsed)
@@ -5452,7 +5509,7 @@ local function initQuickLook()
         hud._evalCurRev=(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
         hud._evalCtx=evaluation
         paintData()
-        reposition()
+        reposition(true)
         return true
     end
 end
