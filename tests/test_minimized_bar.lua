@@ -984,6 +984,45 @@ do
 	app.setMinimized(false)
 end
 
+-- 13. Frameless Strip Tool Icons (Goblin 28x28 skin medallions & Standard hover-only plate)
+do
+	local function plateShown(plate)
+		if not plate then return false end
+		if plate.fill and plate.fill.pieces and plate.fill.pieces[1] and plate.fill.pieces[1].IsShown then
+			return plate.fill.pieces[1]:IsShown() == true
+		end
+		if plate._bg and plate._bg.IsShown then return plate._bg:IsShown() == true end
+		return false
+	end
+
+	local prevSkin = Theme.GetSkin()
+	app.setMinimizedStyle("strip")
+	app.setMinimized(true)
+	local st = MB.Ensure(panel, app)
+
+	Theme.SetSkin("goblin", true)
+	for _, btn in ipairs({ st.strip.deBtn, st.strip.buyerBtn, st.strip.taskBtn }) do
+		check((btn:GetWidth() or 0) == 30 and not plateShown(btn.plate),
+			"Goblin Strip tool icon hides square plate frame at rest")
+		check((btn.icon:GetWidth() or 0) == 28 and (btn.icon:GetHeight() or 0) == 28
+			and btn.skinHover and btn.skinHover:IsShown(),
+			"Goblin Strip tool icon renders frameless 28x28 painted medallion")
+	end
+
+	Theme.SetSkin("standard", true)
+	for _, btn in ipairs({ st.strip.deBtn, st.strip.buyerBtn, st.strip.taskBtn }) do
+		check(not plateShown(btn.plate) and (btn.icon:GetWidth() or 0) == 18 and not btn.skinHover:IsShown(),
+			"Standard Strip tool icon hides square plate at rest with 18x18 crisp icon")
+		btn:GetScript("OnEnter")(btn)
+		check(plateShown(btn.plate), "Standard Strip tool icon shows hover highlight plate on mouseover")
+		btn:GetScript("OnLeave")(btn)
+		check(not plateShown(btn.plate), "Standard Strip tool icon hides plate again on mouseleave")
+	end
+
+	Theme.SetSkin(prevSkin, true)
+	app.setMinimized(false)
+end
+
 ns.VENDOR_REAGENTS = origVendorReagents
 ns.RECIPES_BY_OUTPUT = origRecipesByOutput
 if ns.DashboardBrief then

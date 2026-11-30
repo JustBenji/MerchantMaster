@@ -620,17 +620,26 @@ local function createIconToolButton(parent, size, iconPath, skinAssetKey, onClic
 	local btn = CreateFrame("Button", nil, parent)
 	btn:SetSize(size, size)
 	btn.plate = makeSurface(btn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 6, noSpecular = true })
+	if btn.plate and btn.plate.SetShown then btn.plate:SetShown(false) end
 	local ic = btn:CreateTexture(nil, "ARTWORK", nil, 2)
-	ic:SetSize(size - 10, size - 10)
+	ic:SetSize(size - 6, size - 6)
 	ic:SetPoint("CENTER", btn, "CENTER", 0, 0)
 	if iconPath then ic:SetTexture(iconPath) end
 	btn.icon = ic
 	btn._iconPath = iconPath
 	btn._skinAssetKey = skinAssetKey
+	local skinHover = btn:CreateTexture(nil, "HIGHLIGHT", nil, 4)
+	skinHover:SetAllPoints(ic)
+	if skinHover.SetBlendMode then skinHover:SetBlendMode("ADD") end
+	skinHover:SetAlpha(0.24)
+	skinHover:Hide()
+	btn.skinHover = skinHover
 	btn:SetScript("OnClick", onClick)
 	btn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		MinimizedBar.ApplyTheme()
+		if not (ns.Window and ns.Window.IsDragging and ns.Window.IsDragging(state.panel)) then
+			MinimizedBar.ApplyTheme()
+		end
 		if _G.GameTooltip then
 			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 			_G.GameTooltip:AddLine(tooltipTitle or "", 1, 1, 1)
@@ -643,7 +652,9 @@ local function createIconToolButton(parent, size, iconPath, skinAssetKey, onClic
 	end)
 	btn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		MinimizedBar.ApplyTheme()
+		if not (ns.Window and ns.Window.IsDragging and ns.Window.IsDragging(state.panel)) then
+			MinimizedBar.ApplyTheme()
+		end
 		hideTooltip()
 	end)
 	return btn
@@ -883,20 +894,20 @@ local function buildStripView(root)
 	div1:SetPoint("LEFT", s, "LEFT", 315, 0)
 	s.div1 = div1
 
-	-- Zone 2: Tools & Cart (324..558 -> 234px)
-	s.deBtn = createIconToolButton(s, 28, getAsset("icon_flask"), "de_btn", triggerDisenchant,
+	-- Zone 2: Tools & Cart (322..558 -> 236px)
+	s.deBtn = createIconToolButton(s, 30, getAsset("icon_flask"), "de_btn", triggerDisenchant,
 		"Disenchant Helper", "Select bag gear and keep clicking DISENCHANT without navigating menus.")
-	s.deBtn:SetPoint("LEFT", s, "LEFT", 324, 0)
+	s.deBtn:SetPoint("LEFT", s, "LEFT", 322, 0)
 
-	s.buyerBtn = createIconToolButton(s, 28, getAsset("icon_send"), "send_btn", triggerSendToBuyer,
+	s.buyerBtn = createIconToolButton(s, 30, getAsset("icon_send"), "send_btn", triggerSendToBuyer,
 		"Buy Shopping List on AH", "Send Shopping List to the built-in AH Buyer.")
 	s.buyerBtn:SetPoint("LEFT", s, "LEFT", 358, 0)
 
-	s.taskBtn = createIconToolButton(s, 28, getAsset("icon_doc"), "task_btn", triggerMailTasks,
+	s.taskBtn = createIconToolButton(s, 30, getAsset("icon_doc"), "task_btn", triggerMailTasks,
 		"Crafting Task List", "Open Crafting Task List and order workflow.")
-	s.taskBtn:SetPoint("LEFT", s, "LEFT", 392, 0)
+	s.taskBtn:SetPoint("LEFT", s, "LEFT", 394, 0)
 	s.taskBadge = createCountBadge(s.taskBtn, 15)
-	s.taskBadge:SetPoint("TOPRIGHT", s.taskBtn, "TOPRIGHT", 3, 3)
+	s.taskBadge:SetPoint("TOPRIGHT", s.taskBtn, "TOPRIGHT", 2, 2)
 
 	-- Cart Pill (130x28 at 428..558)
 	local cartBtn = CreateFrame("Button", nil, s)
@@ -1594,22 +1605,28 @@ end
 
 local function paintToolBtn(btn, pal, custom, isLight)
 	if not btn then return end
-	local fill = btn._hovered and (pal.cardHover or pal.cardBg) or (pal.cardAltBg or pal.cardBg)
-	local border = btn._hovered and (pal.gold or pal.frameBorder or pal.borderStrong)
-		or (custom and pal.frameBorder or pal.borderStrong or pal.border)
-	paintPlate(btn.plate, fill, border)
 	local T = getTheme()
 	if custom and btn._skinAssetKey and T and type(T.GetSkinAsset) == "function" then
 		local texPath = T.GetSkinAsset(T.GetSkin(), btn._skinAssetKey)
 		if texPath then
-			btn.icon:SetSize(22, 22)
+			if btn.plate and btn.plate.SetShown then btn.plate:SetShown(false) end
+			btn.icon:SetSize(28, 28)
 			btn.icon:SetTexture(texPath)
 			local boost = btn._hovered and 1.0 or 0.95
 			setVertCol(btn.icon, { boost, boost, boost, 1 }, 1)
+			if btn.skinHover then
+				btn.skinHover:SetTexture(texPath)
+				btn.skinHover:Show()
+			end
 			return
 		end
 	end
-	btn.icon:SetSize(16, 16)
+	if btn.skinHover then btn.skinHover:Hide() end
+	if btn.plate and btn.plate.SetShown then btn.plate:SetShown(btn._hovered == true) end
+	if btn._hovered then
+		paintPlate(btn.plate, pal.cardHover or pal.cardBg, pal.gold or pal.borderStrong or pal.border)
+	end
+	btn.icon:SetSize(18, 18)
 	if btn._iconPath then btn.icon:SetTexture(btn._iconPath) end
 	local icCol = btn._hovered and pal.text or (isLight and pal.text or pal.textSecondary)
 	setVertCol(btn.icon, icCol, 1)

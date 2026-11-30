@@ -833,11 +833,15 @@ function Window.MakeDragHandle(handle, target, onStop, opts)
 
             local isClamped = (not target.IsClampedToScreen) or (target:IsClampedToScreen() ~= false)
             local sw, sh = screen()
-            local fw = (target.GetWidth and number(target:GetWidth(), 0) or 0) * scale
+            local invEffScale = 1 / effScale
+            local invScale = 1 / scale
+            local curW = (target.GetWidth and number(target:GetWidth(), 0) or 0) * scale
+            local hiX = math.max(math.max(0, sw - math.min(curW, sw)), left0 * scale)
             local minX = math.min(0, left0 * scale)
-            local maxX = math.max(math.max(0, sw - math.min(fw, sw)), left0 * scale)
             local minY = math.min(math.min(40, sh), top0 * scale)
-            local maxY = math.max(sh, top0 * scale)
+            local hiY = math.max(sh, top0 * scale)
+            local lastCx, lastCy = cx0, cy0
+            local lastL, lastT = left0, top0
 
             if not target._mmDragDriver and type(_G.CreateFrame) == 'function' then
                 target._mmDragDriver = _G.CreateFrame('Frame', nil, target)
@@ -863,19 +867,18 @@ function Window.MakeDragHandle(handle, target, onStop, opts)
                     if type(cur) ~= 'function' then return end
                     local cx, cy = cur()
                     cx, cy = number(cx, nil), number(cy, nil)
-                    if cx == nil or cy == nil then return end
-                    local rawL = left0 + (cx - cx0) / effScale
-                    local rawT = top0 + (cy - cy0) / effScale
+                    if cx == nil or cy == nil or (cx == lastCx and cy == lastCy) then return end
+                    lastCx, lastCy = cx, cy
+                    local rawL = left0 + (cx - cx0) * invEffScale
+                    local rawT = top0 + (cy - cy0) * invEffScale
                     if isClamped then
-                        local curW = (target.GetWidth and number(target:GetWidth(), 0) or 0) * scale
-                        local curSw, curSh = screen()
-                        local hiX = math.max(maxX, math.max(0, curSw - math.min(curW, curSw)))
                         local uiX = clamp(rawL * scale, minX, hiX, rawL * scale)
-                        local uiY = clamp(rawT * scale, minY, math.max(maxY, curSh), rawT * scale)
-                        rawL = uiX / scale
-                        rawT = uiY / scale
+                        local uiY = clamp(rawT * scale, minY, hiY, rawT * scale)
+                        rawL = uiX * invScale
+                        rawT = uiY * invScale
                     end
-                    target:ClearAllPoints()
+                    if rawL == lastL and rawT == lastT then return end
+                    lastL, lastT = rawL, rawT
                     target:SetPoint('TOPLEFT', UIParent, 'BOTTOMLEFT', rawL, rawT)
                 end)
             end

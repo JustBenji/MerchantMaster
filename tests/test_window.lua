@@ -176,6 +176,10 @@ do
     -- Zero-hop cursor-delta dragging when GetCursorPosition + GetLeft/GetTop are available
     local fDrag = F.widget(UIParent)
     fDrag:SetSize(400, 300)
+    local clearCalls, setPtCalls = 0, 0
+    local origClear, origSetPt = fDrag.ClearAllPoints, fDrag.SetPoint
+    fDrag.ClearAllPoints = function(self) clearCalls = clearCalls + 1; return origClear(self) end
+    fDrag.SetPoint = function(self, ...) setPtCalls = setPtCalls + 1; return origSetPt(self, ...) end
     local dragStopped = false
     local hdr = F.widget(fDrag)
     fDrag.left, fDrag.top = 150, 720
@@ -189,10 +193,15 @@ do
     hdr:Fire('OnDragStart')
     check(ns.Window.IsDragging(fDrag) and fDrag.left == 150 and fDrag.top == 720,
         'MakeDragHandle starts cursor-delta drag with zero hop (left=150, top=720)')
+    check(clearCalls == 1 and setPtCalls == 1, 'OnDragStart pins initial corner once cleanly')
+    -- Stationary cursor on OnUpdate does zero SetPoint/ClearAllPoints calls
+    fDrag._mmDragDriver:Fire('OnUpdate', 0.016)
+    check(clearCalls == 1 and setPtCalls == 1, 'Stationary cursor OnUpdate skips redundant anchor work')
     F.cursor(420, 640)
     fDrag._mmDragDriver:Fire('OnUpdate', 0.016)
     check(math.abs(fDrag.left - 270) < 0.01 and math.abs(fDrag.top - 660) < 0.01,
         'Cursor-delta drag moves target smoothly by exact cursor delta')
+    check(clearCalls == 1 and setPtCalls == 2, 'Cursor-delta OnUpdate moves anchor in-place with zero ClearAllPoints')
     hdr:Fire('OnDragStop')
     check(dragStopped and not ns.Window.IsDragging(fDrag) and ns.Window.HasSavedPosition('drag_key')
         and math.abs(MerchantMasterDB.windowPositions.drag_key.x - 270) < 0.2,

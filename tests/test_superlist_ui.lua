@@ -3636,5 +3636,50 @@ do
     if prevBuild then ns.RecipeStats.BuildQuickLook = prevBuild end
 end
 
+-- Option C Baron Quick Look skin art: jeweled chrome + mini crest + tufted velvet header + socket + panel_hdr ribbons + cta_bg
+do
+    local prevSkin = ns.Theme.GetSkin()
+    ns.Theme.SetSkin('goblin', true)
+    local baronRow = {
+        key = 'baron_skin_recipe',
+        name = 'Green Lens',
+        prof = 'engineering',
+        skill = 245,
+        outputItemID = 250516,
+        recipe = { outputItemID = 250516, spellID = 12345, reagents = {} },
+    }
+    local opened = provider.OpenQuickLook(baronRow, true, nil, { kind = 'recipe' })
+    check(opened and opened:IsShown(), 'Quick Look opens cleanly in Goblin (Trade Baron) skin')
+    local goblinPath = function(asset) return ns.Theme.GetSkinAsset('goblin', asset) end
+    check(opened.warcraftChrome ~= nil and opened.warcraftChrome.frame:IsShown()
+        and opened.warcraftChrome.crest:IsShown()
+        and opened.warcraftChrome.crest:GetTexture() == goblinPath('crest'),
+        'Goblin Quick Look shows compact jeweled chrome and Baron mini crest')
+    check(opened.skinHdrTile:IsShown() and opened.skinHdrTile:GetTexture() == goblinPath('header_tile')
+        and opened.skinHdrBg:IsShown() and opened.skinHdrBg:GetTexture() == goblinPath('header_bg'),
+        'Goblin Quick Look renders tufted crimson header_tile + header_bg banner')
+    check(opened.skinSurface:IsShown() and opened.skinSurface:GetTexture() == goblinPath('surface')
+        and opened.outputSocket:IsShown() and opened.outputSocket:GetTexture() == goblinPath('socket'),
+        'Goblin Quick Look renders felt surface and painted item socket')
+    for _, sect in ipairs({ opened.overviewPanel, opened.moverPanel, opened.scrollPanel }) do
+        check(sect.skinBg:IsShown() and sect.skinBg:GetTexture() == goblinPath('kpi_bg')
+            and sect.skinHdrBar:IsShown() and sect.skinHdrBar:GetTexture() == goblinPath('panel_hdr'),
+            'Goblin Quick Look section renders kpi_bg card and panel_hdr section bar')
+    end
+    check(opened.addButton.skinCta:IsShown() and opened.addButton.skinCta:GetTexture() == goblinPath('cta_bg'),
+        'Goblin Quick Look renders painted crimson-gold cta_bg on + Add to Cart button')
+
+    ns.Theme.SetSkin('standard', true)
+    check(not opened.warcraftChrome.frame:IsShown() and not opened.skinHdrTile:IsShown()
+        and not opened.outputSocket:IsShown() and not opened.addButton.skinCta:IsShown(),
+        'Switching back to Standard hides all Warcraft Option C skin layers cleanly')
+    for _, sect in ipairs({ opened.overviewPanel, opened.moverPanel, opened.scrollPanel }) do
+        check(not sect.skinBg:IsShown() and not sect.skinHdrBar:IsShown(),
+            'Switching back to Standard hides section kpi_bg and panel_hdr overlays cleanly')
+    end
+    provider.CloseQuickLook()
+    ns.Theme.SetSkin(prevSkin, true)
+end
+
 print(string.format('WP6 MEASURE cold_ms=%.3f callback_max_ms=%.3f warm_ms=%.3f pool=%d rows=%d',cold,maxCallback,warm,#pool,#all))
 print('WP6 UI: '..n..' assertions, 0 failures')

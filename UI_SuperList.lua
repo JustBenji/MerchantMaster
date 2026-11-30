@@ -3837,10 +3837,30 @@ local function initQuickLook()
         return fs
     end
 
-    local function inset(parent, x, y, width, height, kind, fill)
+    local function inset(parent, x, y, width, height, kind, fill, withHeaderBar)
         local frame=place(CreateFrame('Frame',nil,parent),parent,x,y,width,height)
         local surface=ns.Theme.NineApple(frame,kind or 'glass_r12',fill or 'cardBg','border',{noSpecular=true})
+        local skinBg=frame:CreateTexture(nil,'BACKGROUND',nil,1)
+        skinBg:SetPoint('TOPLEFT',frame,'TOPLEFT',1,-1)
+        skinBg:SetPoint('BOTTOMRIGHT',frame,'BOTTOMRIGHT',-1,1)
+        skinBg:Hide()
+        frame.skinBg=skinBg
+        if withHeaderBar then
+            local hb=frame:CreateTexture(nil,'BACKGROUND',nil,3)
+            hb:SetPoint('TOPLEFT',frame,'TOPLEFT',1,-1)
+            hb:SetPoint('TOPRIGHT',frame,'TOPRIGHT',-1,-1)
+            hb:SetHeight(20)
+            hb:Hide()
+            frame.skinHdrBar=hb
+            local hl=frame:CreateTexture(nil,'BORDER',nil,2)
+            hl:SetPoint('TOPLEFT',frame,'TOPLEFT',1,-21)
+            hl:SetPoint('TOPRIGHT',frame,'TOPRIGHT',-1,-21)
+            hl:SetHeight(1)
+            hl:Hide()
+            frame.skinHdrLine=hl
+        end
         hud.surfaces[#hud.surfaces+1]=surface
+        frame.surface=surface
         return frame
     end
 
@@ -4258,6 +4278,9 @@ local function initQuickLook()
         end
         place(hud.footer,hud,INSET,y,CARD_WIDTH,30)
         hud:SetHeight(y+30+12)
+        if hud.warcraftChrome and ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin() then
+            hud.warcraftChrome:Layout()
+        end
     end
 
     local function paintMovers()
@@ -4413,6 +4436,13 @@ local function initQuickLook()
         local info=data.scrollInfo or data.sourceInfo or {}
         local recipe=hud.kind=='recipe'
         for _,fs in ipairs(hud.scrollHeaders) do fs:SetShown(recipe) end
+        local isCustom=ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()
+        if hud.scrollPanel and hud.scrollPanel.skinHdrBar then
+            hud.scrollPanel.skinHdrBar:SetShown(isCustom and recipe)
+        end
+        if hud.scrollPanel and hud.scrollPanel.skinHdrLine then
+            hud.scrollPanel.skinHdrLine:SetShown(isCustom and recipe)
+        end
         for i,widgets in ipairs(hud.scrollMetricRows) do paintMetric(widgets,hud.metrics.scroll[i]) end
 
         local detail=text(info.whereToBuy)
@@ -4828,6 +4858,12 @@ local function initQuickLook()
             ink[3]+(textInk[3]-ink[3])*amount,1}
     end
 
+    local function paintSkinSectionHeaders(headers, isCustom, pal)
+        if not headers then return end
+        local col=(isCustom and (pal.gold or pal.titleCream or pal.text)) or quickLookInk('textMuted')
+        for _,fs in ipairs(headers) do fs:SetTextColor(unpack(col)) end
+    end
+
     local function applyQuickLookTheme(_,pal)
         hud._appliedPalette=pal
         hud.palette=pal
@@ -4840,10 +4876,99 @@ local function initQuickLook()
                 [pal.hexDanger]='|cff'..((ns.Theme and ns.Theme.ColorHex and ns.Theme.ColorHex(hud.inks.accentRed)) or 'ffffff'),
             }
         end
+        local T=ns.Theme
+        local isCustom=T and T.IsCustomSkin and T.IsCustomSkin() or false
+        local skinKey=isCustom and T.GetSkin and T.GetSkin() or 'standard'
+        if hud.surface and hud.surface.SetAlpha then hud.surface:SetAlpha(isCustom and 0 or 1) end
         hud.surface:UpdateTheme(pal.mode=='dark' and pal.toolbarBg or pal.winBg,
             pal.mode=='dark' and pal.glassBorder or pal.borderStrong)
-        for _,surface in ipairs(hud.surfaces) do surface:UpdateTheme() end
+
+        if isCustom and hud.skinBaseBg and T.GetSkinAsset then
+            local wb=pal.winBg or {0.05,0.15,0.10,1}
+            hud.skinBaseBg:SetColorTexture(wb[1],wb[2],wb[3],1)
+            hud.skinBaseBg:Show()
+            if hud.skinSurface then
+                hud.skinSurface:SetTexture(T.GetSkinAsset(skinKey,'surface'),'CLAMP','CLAMP')
+                hud.skinSurface:SetVertexColor(1,1,1,skinKey=='goblin' and 0.88 or 0.92)
+                hud.skinSurface:Show()
+            end
+            if hud.skinHdrTile then
+                hud.skinHdrTile:SetTexture(T.GetSkinAsset(skinKey,'header_tile'),'REPEAT','REPEAT')
+                if hud.skinHdrTile.SetTexCoord then
+                    hud.skinHdrTile:SetTexCoord(0,(WIDTH-16)/128,0,55/128)
+                end
+                hud.skinHdrTile:SetVertexColor(1,1,1,1)
+                hud.skinHdrTile:Show()
+            end
+            if hud.skinHdrBg then
+                hud.skinHdrBg:SetTexture(T.GetSkinAsset(skinKey,'header_bg'))
+                hud.skinHdrBg:SetVertexColor(1,1,1,skinKey=='goblin' and 0.78 or 0.86)
+                hud.skinHdrBg:Show()
+            end
+            if hud.skinHdrRule then
+                local fb=pal.frameBorder or pal.gold or pal.borderStrong
+                hud.skinHdrRule:SetColorTexture(fb[1],fb[2],fb[3],0.75)
+                hud.skinHdrRule:Show()
+            end
+            if hud.outputSocket then
+                hud.outputSocket:SetTexture(T.GetSkinAsset(skinKey,'socket'))
+                hud.outputSocket:SetVertexColor(1,1,1,1)
+                hud.outputSocket:Show()
+            end
+            if hud.outputIcon then place(hud.outputIcon,hud,INSET+2,22,30,30) end
+        else
+            for _,tex in ipairs({hud.skinBaseBg,hud.skinSurface,hud.skinHdrTile,hud.skinHdrBg,hud.skinHdrRule,hud.outputSocket}) do
+                if tex then tex:Hide() end
+            end
+            if hud.outputIcon then place(hud.outputIcon,hud,INSET,20,34,34) end
+        end
+
+        local fb=pal.frameBorder or pal.border
+        for _,surface in ipairs(hud.surfaces) do
+            if isCustom then
+                surface:UpdateTheme(pal.cardBg,fb)
+            else
+                surface:UpdateTheme()
+            end
+        end
+        local kpiTex=isCustom and T and T.GetSkinAsset and T.GetSkinAsset(skinKey,'kpi_bg') or nil
+        local hdrTex=isCustom and T and T.GetSkinAsset and T.GetSkinAsset(skinKey,'panel_hdr') or nil
+        for _,card in ipairs({hud.overviewPanel,hud.moverPanel,hud.scrollPanel,hud.expandChart,hud.banner}) do
+            if card and card.skinBg then
+                if isCustom and kpiTex then
+                    card.skinBg:SetTexture(kpiTex)
+                    card.skinBg:SetVertexColor(1,1,1,0.55)
+                    card.skinBg:Show()
+                else
+                    card.skinBg:Hide()
+                end
+            end
+            if card and card.skinHdrBar then
+                local showHdr=isCustom and hdrTex and (card~=hud.scrollPanel or not hud.kind or hud.kind=='recipe')
+                if showHdr then
+                    card.skinHdrBar:SetTexture(hdrTex)
+                    card.skinHdrBar:SetVertexColor(1,1,1,0.90)
+                    card.skinHdrBar:Show()
+                    if card.skinHdrLine then
+                        card.skinHdrLine:SetColorTexture(fb[1],fb[2],fb[3],0.60)
+                        card.skinHdrLine:Show()
+                    end
+                else
+                    card.skinHdrBar:Hide()
+                    if card.skinHdrLine then card.skinHdrLine:Hide() end
+                end
+            end
+        end
+
         for _,entry in ipairs(hud.labels) do entry[1]:SetTextColor(unpack(quickLookInk(entry[2]))) end
+        if isCustom then
+            if hud.title then hud.title:SetTextColor(unpack(pal.titleCream or pal.gold or pal.text)) end
+            if hud.heading then hud.heading:SetTextColor(unpack(pal.gold or pal.textMuted)) end
+            paintSkinSectionHeaders(hud.overviewHeaders,true,pal)
+            paintSkinSectionHeaders(hud.moverHeaders,true,pal)
+            paintSkinSectionHeaders(hud.scrollHeaders,true,pal)
+        end
+
         local muted=pal.textMuted
         local rule={muted[1],muted[2],muted[3],0.78}
         for _,widgets in ipairs(hud.metricWidgets) do
@@ -4857,7 +4982,10 @@ local function initQuickLook()
         end
         for _,grid in ipairs(hud.expandChart.grid) do grid:SetColorTexture(rule[1],rule[2],rule[3],(rule[4] or 0.4)*0.45) end
         if hud.expandChart.plotBg then
-            if ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode()=='light' then
+            if isCustom then
+                local ca=pal.cardAltBg or {0.03,0.08,0.05,0.88}
+                hud.expandChart.plotBg:SetColorTexture(ca[1],ca[2],ca[3],0.88)
+            elseif ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode()=='light' then
                 hud.expandChart.plotBg:SetColorTexture(0.955,0.955,0.968,0.85)
             else
                 hud.expandChart.plotBg:SetColorTexture(0.055,0.059,0.067,0.78)
@@ -4867,8 +4995,36 @@ local function initQuickLook()
         hud.moverScrollThumb:SetColorTexture(unpack(pal.text))
         hud.win24Btn.selection:SetColorTexture(unpack(pal.text))
         hud.win7dBtn.selection:SetColorTexture(unpack(pal.text))
-        local addCol=pal.textOnAccent or (pal.mode=='dark' and pal.winBg or pal.text)
-        hud.addButton.fs:SetTextColor(unpack(addCol))
+        local ctaTex=isCustom and T and T.GetSkinAsset and T.GetSkinAsset(skinKey,'cta_bg') or nil
+        if isCustom and ctaTex and hud.addButton and hud.addButton.skinCta then
+            if hud.addButton._mmPlate and hud.addButton._mmPlate.SetShown then hud.addButton._mmPlate:SetShown(false)
+            elseif hud.addButton._mmPlate and hud.addButton._mmPlate.SetAlpha then hud.addButton._mmPlate:SetAlpha(0) end
+            hud.addButton.skinCta:SetTexture(ctaTex)
+            hud.addButton.skinCta:SetVertexColor(1,1,1,1)
+            hud.addButton.skinCta:Show()
+            for _,e in ipairs(hud.addButton.skinCtaEdges or {}) do
+                e:SetColorTexture(fb[1],fb[2],fb[3],0.85)
+                e:Show()
+            end
+            hud.addButton.fs:SetTextColor(unpack(pal.titleCream or pal.text))
+        else
+            if hud.addButton and hud.addButton.skinCta then hud.addButton.skinCta:Hide() end
+            for _,e in ipairs((hud.addButton and hud.addButton.skinCtaEdges) or {}) do e:Hide() end
+            if hud.addButton and hud.addButton._mmPlate then
+                if hud.addButton._mmPlate.SetShown then hud.addButton._mmPlate:SetShown(true)
+                elseif hud.addButton._mmPlate.SetAlpha then hud.addButton._mmPlate:SetAlpha(1) end
+            end
+            local addCol=pal.textOnAccent or (pal.mode=='dark' and pal.winBg or pal.text)
+            hud.addButton.fs:SetTextColor(unpack(addCol))
+        end
+        if hud.warcraftChrome then
+            if isCustom then
+                hud.warcraftChrome:Paint(pal)
+                hud.warcraftChrome:Layout()
+            else
+                hud.warcraftChrome:Layout()
+            end
+        end
         if hud.data then
             paintData()
             if shown(hud) then hud.Reposition(true) end
@@ -5073,11 +5229,52 @@ local function initQuickLook()
             hud.moverOffset=offset
             paintMovers()
         end
-        T.Nine(hud,hud,T.ASSETS.shadow_r22,24,12,'BACKGROUND',-3):SetColor(0,0,0,0.45)
+        T.Nine(hud,hud,T.ASSETS.shadow_r22,24,12,'BACKGROUND',-5):SetColor(0,0,0,0.45)
         local hudShellFill=T.GetMode()=='dark' and 'toolbarBg' or 'winBg'
         hud.surface=T.NineApple(hud,'glass_r22',hudShellFill,'glassBorder',{cornerSize=22,sub=-1,noSpecular=true})
+        do
+            local sbBg=hud:CreateTexture(nil,'BACKGROUND',nil,-4)
+            sbBg:SetPoint('TOPLEFT',hud,'TOPLEFT',8,-6)
+            sbBg:SetPoint('BOTTOMRIGHT',hud,'BOTTOMRIGHT',-8,6)
+            sbBg:Hide()
+            hud.skinBaseBg=sbBg
+            local sSurf=hud:CreateTexture(nil,'BACKGROUND',nil,-3)
+            sSurf:SetAllPoints(sbBg)
+            sSurf:Hide()
+            hud.skinSurface=sSurf
+            local hTile=hud:CreateTexture(nil,'BACKGROUND',nil,-2)
+            hTile:SetPoint('TOPLEFT',hud,'TOPLEFT',8,-6)
+            hTile:SetPoint('TOPRIGHT',hud,'TOPRIGHT',-8,-6)
+            hTile:SetHeight(55)
+            hTile:Hide()
+            hud.skinHdrTile=hTile
+            local hBg=hud:CreateTexture(nil,'BACKGROUND',nil,-1)
+            hBg:SetAllPoints(hTile)
+            hBg:Hide()
+            hud.skinHdrBg=hBg
+            local hRule=hud:CreateTexture(nil,'ARTWORK',nil,0)
+            hRule:SetPoint('TOPLEFT',hud,'TOPLEFT',8,-61)
+            hRule:SetPoint('TOPRIGHT',hud,'TOPRIGHT',-8,-61)
+            hRule:SetHeight(1)
+            hRule:Hide()
+            hud.skinHdrRule=hRule
+            local sFrame=CreateFrame('Frame',nil,hud)
+            sFrame:SetPoint('TOPLEFT',hud,'TOPLEFT',-4,6)
+            sFrame:SetPoint('BOTTOMRIGHT',hud,'BOTTOMRIGHT',4,-6)
+            if sFrame.SetFrameLevel then sFrame:SetFrameLevel(hud:GetFrameLevel()) end
+            if sFrame.EnableMouse then sFrame:EnableMouse(false) end
+            sFrame._mmCompactChrome=true
+            hud.skinFrame=sFrame
+            if T.CreateWarcraftFrameChrome then
+                hud.warcraftChrome=T.CreateWarcraftFrameChrome(sFrame)
+            end
+        end
         hud.Reposition=function(preservePos) reposition(preservePos~=false) end
         hud.outputIcon=icon(hud,INSET,20,34)
+        hud.outputSocket=hud:CreateTexture(nil,'OVERLAY',nil,1)
+        hud.outputSocket:SetSize(40,40)
+        hud.outputSocket:SetPoint('CENTER',hud.outputIcon,'CENTER',0,0)
+        hud.outputSocket:Hide()
         hud.heading=label(hud,58,12,418,13,10,'textMuted',nil,nil,'semibold')
         hud.title=label(hud,58,25,418,22,18,'text',nil,nil,'semibold')
         hud.subtitle=label(hud,58,47,580,13,11,'textSecondary')
@@ -5161,13 +5358,13 @@ local function initQuickLook()
             variant='secondary',pill=true,border=true}),hud,614,20,25,25)
         hud.closeButton:SetScript('OnClick',provider.CloseQuickLook)
 
-        local overview=inset(hud,INSET,66,CARD_WIDTH,172)
+        local overview=inset(hud,INSET,66,CARD_WIDTH,172,nil,nil,true)
         hud.overviewPanel=overview
         hud.overviewHeaders=makeHeaders(overview,'OVERVIEW','VALUE')
         hud.overviewRows={}
         for i=1,6 do hud.overviewRows[i]=makeMetricRow(overview,'overview',i,24) end
 
-        local moverPanel=inset(hud,INSET,0,CARD_WIDTH,132)
+        local moverPanel=inset(hud,INSET,0,CARD_WIDTH,132,nil,nil,true)
         hud.moverPanel=moverPanel
         hud.moverHeaders=makeHeaders(moverPanel,'REAGENT','PRICE')
         hud.movers={}
@@ -5193,7 +5390,7 @@ local function initQuickLook()
             elseif y>hud.moverThumbY+hud.moverScrollThumb:GetHeight() then hud.SetMoverScroll(hud.moverOffset+1) end
         end)
 
-        local scroll=inset(hud,INSET,0,CARD_WIDTH,96)
+        local scroll=inset(hud,INSET,0,CARD_WIDTH,96,nil,nil,true)
         hud.scrollPanel=scroll
         hud.scrollHeaders=makeHeaders(scroll,'RECIPE SCROLL','PRICE')
         hud.scrollRow=makeMetricRow(scroll,'scroll',1,24)
@@ -5214,6 +5411,22 @@ local function initQuickLook()
         hud.footer=footer
         hud.addButton=place(T.CreatePlateButton(footer,'+ Add to Cart',132,29,
             {variant='primary',fontSize=11}),footer,0,0,132,29)
+        do
+            local cta=hud.addButton
+            cta.skinCta=cta:CreateTexture(nil,'BACKGROUND',nil,2)
+            cta.skinCta:SetAllPoints(cta)
+            cta.skinCta:Hide()
+            local eTop=cta:CreateTexture(nil,'OVERLAY',nil,0)
+            eTop:SetPoint('TOPLEFT',cta,'TOPLEFT',0,0); eTop:SetPoint('TOPRIGHT',cta,'TOPRIGHT',0,0); eTop:SetHeight(1)
+            local eBot=cta:CreateTexture(nil,'OVERLAY',nil,0)
+            eBot:SetPoint('BOTTOMLEFT',cta,'BOTTOMLEFT',0,0); eBot:SetPoint('BOTTOMRIGHT',cta,'BOTTOMRIGHT',0,0); eBot:SetHeight(1)
+            local eL=cta:CreateTexture(nil,'OVERLAY',nil,0)
+            eL:SetPoint('TOPLEFT',cta,'TOPLEFT',0,0); eL:SetPoint('BOTTOMLEFT',cta,'BOTTOMLEFT',0,0); eL:SetWidth(1)
+            local eR=cta:CreateTexture(nil,'OVERLAY',nil,0)
+            eR:SetPoint('TOPRIGHT',cta,'TOPRIGHT',0,0); eR:SetPoint('BOTTOMRIGHT',cta,'BOTTOMRIGHT',0,0); eR:SetWidth(1)
+            for _,ed in ipairs({eTop,eBot,eL,eR}) do ed:Hide() end
+            cta.skinCtaEdges={eTop,eBot,eL,eR}
+        end
         hud.deepAnalysisButton=place(T.CreatePlateButton(footer,'Deep Analysis >',138,29,
             {variant='secondary',pill=true,border=true,fontSize=11,icon=T.ASSETS.icon_trend,iconSize=11}),footer,389,0,138,29)
         hud.searchButton=place(T.CreatePlateButton(footer,'Search AH',89,29,

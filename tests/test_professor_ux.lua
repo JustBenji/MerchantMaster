@@ -1126,7 +1126,7 @@ do
 			check(uv.minStyleBtns ~= nil and uv.minStyleBtns.strip ~= nil and uv.minStyleBtns.pill ~= nil,
 				"Minimized HUD Style selector mounted cleanly inside console_ui")
 			uv.minStyleBtns.pill:GetScript("OnEnter")(uv.minStyleBtns.pill)
-			check(uv.pMetaFs and (uv.pMetaFs:GetText() or ""):find("Pill 496x48", 1, true) ~= nil
+			check(uv.pMetaFs and (uv.pMetaFs:GetText() or ""):find("Pill 512x48", 1, true) ~= nil
 				and uv.pFooterFs and (uv.pFooterFs:GetText() or ""):find("Today's Profit", 1, true) ~= nil,
 				"Hovering Pill HUD Style updates preview meta and Today's Profit footer caption")
 			uv.minStyleBtns.pill:GetScript("OnLeave")(uv.minStyleBtns.pill)
