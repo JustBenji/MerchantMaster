@@ -312,8 +312,8 @@ function MinimizedBar.CollectTelemetry(appRef)
 	end
 
 	local Model = ns.Analytics and ns.Analytics.Model
-	if Model and type(Model.GetPortfolio) == "function" then
-		local okP, pf = pcall(Model.GetPortfolio, { econ = econKey, period = "7d" })
+	if Model and type(Model.Compute) == "function" then
+		local okP, pf = pcall(Model.Compute, "portfolio", { char = "all", econ = econKey, period = "7d" })
 		if okP and type(pf) == "table" then
 			latestGold = safeNum(pf.latestGold, 0) or 0
 			latestItems = safeNum(pf.latestItems, 0) or 0
@@ -323,8 +323,9 @@ function MinimizedBar.CollectTelemetry(appRef)
 			end
 		end
 	end
-	if latestGold == 0 and latestItems == 0 and latestListed == 0 and wealthTotal > 0 then
-		latestGold = wealthTotal
+	if latestGold == 0 and latestItems == 0 and latestListed == 0 and type(_G.GetMoney) == "function" then
+		local okM, money = pcall(_G.GetMoney)
+		if okM then latestGold = safeNum(money, 0) or 0 end
 	end
 
 	if Brief and type(Brief.ComputeAHSalesSummary) == "function" then
@@ -538,7 +539,7 @@ local function showWealthTooltip(owner)
 	_G.GameTooltip:AddDoubleLine("Today's Profit:", formatMoney(data.sessionPnL, true), 0.82, 0.86, 0.90, pnlCol[1], pnlCol[2], pnlCol[3])
 	_G.GameTooltip:AddDoubleLine("Liquid Gold:", formatMoney(data.latestGold, false), 0.72, 0.76, 0.82, 1, 0.92, 0.65)
 	_G.GameTooltip:AddDoubleLine("Inventory + Listed:", formatMoney((data.latestItems or 0) + (data.latestListed or 0), false), 0.72, 0.76, 0.82, 0.88, 0.92, 0.98)
-	_G.GameTooltip:AddLine("Drag to move · Right-click header to switch Strip / Pill", 0.60, 0.78, 0.95, true)
+	_G.GameTooltip:AddLine("Right-click to switch UI style", 0.60, 0.78, 0.95, true)
 	liftTooltip()
 	_G.GameTooltip:Show()
 end
@@ -551,7 +552,6 @@ local function showAHStatusTooltip(owner)
 	_G.GameTooltip:AddDoubleLine("Latest Data:", d.ahFullText or "AH Ready", 0.82, 0.86, 0.90, 1, 1, 1)
 	_G.GameTooltip:AddLine("Snap <age> = automated SnapshotData export · AH <age> = live in-game AH scan.", 0.82, 0.86, 0.90, true)
 	_G.GameTooltip:AddLine("Click the refresh icon to scan live AH prices.", 0.65, 0.85, 1, true)
-	_G.GameTooltip:AddLine("Right-click header/pill to switch Strip / Pill", 0.60, 0.78, 0.95, true)
 	liftTooltip()
 	_G.GameTooltip:Show()
 end

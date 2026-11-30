@@ -195,10 +195,10 @@ check(st.strip.taskBadge:IsShown() and st.strip.taskBadge.fs:GetText() == "3",
 check(st.strip.cartBtn.cntPill.fs:GetText() == "2", "Strip Cart pill shows live item count 2")
 check(st.strip.ahBox.fs:GetText() == "AH 44m", "Strip AH status shows AH 44m")
 
--- Strip ahBox hover explains Snap vs AH age and right-click style toggle
+-- Strip ahBox hover explains Snap vs AH age without style-switch or drag hint
 st.strip.ahBox:GetScript("OnEnter")(st.strip.ahBox)
-check(tooltipContains("Snap <age>") and tooltipContains("AH <age>") and tooltipContains("Right-click header/pill"),
-	"Strip ahBox tooltip explains Snap vs AH age and right-click switch hint")
+check(tooltipContains("Snap <age>") and tooltipContains("AH <age>") and not tooltipContains("switch UI style") and not tooltipContains("Right-click") and not tooltipContains("Drag to move"),
+	"Strip ahBox tooltip explains Snap vs AH age without style-switch or drag text")
 st.strip.ahBox:GetScript("OnLeave")(st.strip.ahBox)
 
 -- CollectTelemetry skips redundant collectCartQuickRefreshItems() when style='strip' and updates topTaskListBtn badge
@@ -227,10 +227,10 @@ st.strip.taskBtn:GetScript("OnEnter")(st.strip.taskBtn)
 check(tooltipContains("Crafting Task List"), "Strip task button tooltip uses official 'Crafting Task List'")
 st.strip.taskBtn:GetScript("OnLeave")(st.strip.taskBtn)
 
--- Wealth hover tooltip shows 24h breakdown and right-click style hint
+-- Wealth hover tooltip shows 24h breakdown and clean right-click hint without drag text
 st.strip.wealthBox:GetScript("OnEnter")(st.strip.wealthBox)
-check(tooltipContains("24h Gain") and tooltipContains("Right-click header to switch Strip / Pill"),
-	"Strip wealth hover tooltip shows 24h breakdown and right-click switch hint")
+check(tooltipContains("24h Gain") and tooltipContains("Right-click to switch UI style") and not tooltipContains("Drag to move"),
+	"Strip wealth hover tooltip shows 24h breakdown and 'Right-click to switch UI style'")
 st.strip.wealthBox:GetScript("OnLeave")(st.strip.wealthBox)
 
 -- Clicking Strip Cart pill toggles Shopping Cart modal
@@ -277,10 +277,10 @@ check(st.pill.toolsBtn.badge:IsShown() and st.pill.toolsBtn.badge.fs:GetText() =
 	"Pill Tools button shows live task badge 3")
 check(not MB.IsDrawerShown(), "Drawer starts closed in resting Pill state")
 
--- Pill ahBox, refreshBtn, and toolsBtn tooltips explain Snap vs AH, click hint, Today's Profit, and task badge
+-- Pill ahBox, refreshBtn, and toolsBtn tooltips explain Snap vs AH (no style-switch text), click hint, Today's Profit, and task badge
 st.pill.ahBox:GetScript("OnEnter")(st.pill.ahBox)
-check(tooltipContains("Snap <age>") and tooltipContains("AH <age>") and tooltipContains("Right-click header/pill"),
-	"Pill ahBox tooltip explains Snap vs AH age and right-click switch hint")
+check(tooltipContains("Snap <age>") and tooltipContains("AH <age>") and not tooltipContains("switch UI style") and not tooltipContains("Right-click") and not tooltipContains("Drag to move"),
+	"Pill ahBox tooltip explains Snap vs AH age without style-switch or drag text")
 st.pill.ahBox:GetScript("OnLeave")(st.pill.ahBox)
 st.pill.refreshBtn:GetScript("OnEnter")(st.pill.refreshBtn)
 check(tooltipContains("Click to refresh AH prices."),
@@ -873,6 +873,80 @@ do
 	dr.EnableKeyboard = origEnKB
 	dr.SetPropagateKeyboardInput = origSetProp
 	_G.InCombatLockdown = origInCombat
+	app.setMinimized(false)
+end
+
+-- 11. Portfolio Liquid Gold vs Inventory + Listed breakdown via Model.Compute("portfolio", ...)
+do
+	local Model = assert(ns.Analytics and ns.Analytics.Model, "ns.Analytics.Model must exist")
+	local origCompute = Model.Compute
+	local origGetMoney = _G.GetMoney
+	local sawPortfolioCall = false
+	local portfolioFilters = nil
+
+	Model.Compute = function(viewName, filters)
+		if viewName == "portfolio" then
+			sawPortfolioCall = true
+			portfolioFilters = filters
+			return {
+				latestTotal = 6211637,
+				latestGold = 443739,
+				latestItems = 5400000,
+				latestListed = 367898,
+			}
+		end
+		if origCompute then return origCompute(viewName, filters) end
+		return nil
+	end
+
+	app.setMinimizedStyle("pill")
+	app.setMinimized(true)
+	local tel = MB.CollectTelemetry(app)
+	check(sawPortfolioCall and portfolioFilters and portfolioFilters.char == "all" and portfolioFilters.period == "7d",
+		"CollectTelemetry queries Model.Compute('portfolio', { char = 'all', period = '7d' })")
+	check(tel.latestGold == 443739 and tel.latestItems == 5400000 and tel.latestListed == 367898,
+		"CollectTelemetry keeps Liquid Gold (44g 37s 39c) distinct from Total Wealth (621g 16s 37c)")
+
+	local st = MB.Ensure(panel, app)
+	st.lastTelemetry = tel
+	local gt = _G.GameTooltip
+	local function findDoubleRight(labelNeedle)
+		for _, entry in ipairs(gt._lines or {}) do
+			if type(entry) == "table" and stripColors(entry.left or ""):find(labelNeedle, 1, true) then
+				return stripColors(entry.right or ""):gsub("|T.-|t", " ")
+			end
+		end
+		return ""
+	end
+	for _, ownerBtn in ipairs({ st.pill.wealthBtn, st.strip.wealthBtn }) do
+		ownerBtn:GetScript("OnEnter")(ownerBtn)
+		local liqStr = findDoubleRight("Liquid Gold:")
+		local invStr = findDoubleRight("Inventory + Listed:")
+		check(liqStr:find("44", 1, true) ~= nil and liqStr:find("37", 1, true) ~= nil and liqStr:find("39", 1, true) ~= nil
+			and liqStr:find("621", 1, true) == nil,
+			"Wealth tooltip Liquid Gold shows 44g 37s 39c instead of Total Wealth 621g, got: " .. liqStr)
+		check(invStr:find("576", 1, true) ~= nil and invStr:find("78", 1, true) ~= nil and invStr:find("98", 1, true) ~= nil,
+			"Wealth tooltip Inventory + Listed shows combined non-zero value 576g 78s 98c, got: " .. invStr)
+		check(tooltipContains("Right-click to switch UI style") and not tooltipContains("Drag to move"),
+			"Wealth tooltip shows only 'Right-click to switch UI style' without drag text")
+		ownerBtn:GetScript("OnLeave")(ownerBtn)
+	end
+
+	-- Fallback when portfolio snapshot values are all zero: Liquid Gold uses GetMoney(), not wealthTotal
+	Model.Compute = function(viewName)
+		if viewName == "portfolio" then
+			return { latestTotal = 0, latestGold = 0, latestItems = 0, latestListed = 0 }
+		end
+		if origCompute then return origCompute(viewName) end
+		return nil
+	end
+	_G.GetMoney = function() return 421509 end
+	local telFallback = MB.CollectTelemetry(app)
+	check(telFallback.wealthTotal == 7836180 and telFallback.latestGold == 421509,
+		"CollectTelemetry falls back to GetMoney() instead of wealthTotal when portfolio fields are zero")
+
+	Model.Compute = origCompute
+	_G.GetMoney = origGetMoney
 	app.setMinimized(false)
 end
 
