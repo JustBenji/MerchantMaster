@@ -1058,6 +1058,16 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
     end
     ctrl.thumbTex = thumbTex
 
+    local thumbRing = slider:CreateTexture(nil, 'OVERLAY', nil, 1)
+    thumbRing:SetSize(16, 16)
+    thumbRing:SetPoint('CENTER', thumbTex, 'CENTER', 0, 0)
+    if T and T.ASSETS and T.ASSETS.circle_fill and thumbRing.SetTexture then
+        thumbRing:SetTexture(T.ASSETS.circle_fill)
+    elseif thumbRing.SetColorTexture then
+        thumbRing:SetColorTexture(0, 0, 0, 0.35)
+    end
+    ctrl.thumbRing = thumbRing
+
     local function getPalette()
         local pal = (T and T.GetActivePalette and T.GetActivePalette())
             or (T and T.GetPalette and T.GetPalette())
@@ -1246,11 +1256,22 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
         if trackFill.SetColorTexture then
             trackFill:SetColorTexture(accent[1], accent[2], accent[3], 0.95)
         end
-        local thumbCol = isCustom and { 0.98, 0.86, 0.52, 1 } or (isLight and { 1, 1, 1, 1 } or { 0.96, 0.97, 1, 1 })
+        local lightThumb = pal.textBlue or accent
+        local thumbCol = isCustom and { 0.98, 0.86, 0.52, 1 }
+            or (isLight and { lightThumb[1], lightThumb[2], lightThumb[3], 1 } or { 0.96, 0.97, 1, 1 })
         if thumbTex.SetVertexColor then
             thumbTex:SetVertexColor(thumbCol[1], thumbCol[2], thumbCol[3], 1)
         elseif thumbTex.SetColorTexture then
             thumbTex:SetColorTexture(thumbCol[1], thumbCol[2], thumbCol[3], 1)
+        end
+        if thumbRing then
+            local ringCol = isCustom and { 0.12, 0.08, 0.06, 0.65 }
+                or (isLight and { 1, 1, 1, 0.94 } or { 0, 0, 0, 0.42 })
+            if thumbRing.SetVertexColor then
+                thumbRing:SetVertexColor(ringCol[1], ringCol[2], ringCol[3], ringCol[4])
+            elseif thumbRing.SetColorTexture then
+                thumbRing:SetColorTexture(ringCol[1], ringCol[2], ringCol[3], ringCol[4])
+            end
         end
         for i = 1, #self.presets do
             paintPresetButton(self.presets[i])

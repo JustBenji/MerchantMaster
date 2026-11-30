@@ -1620,7 +1620,10 @@ function MH.Step()
         else
             state.slotRetries[prev.instKey] = nil
             if prev.action == "item" and (prev.copper or 0) > 0 and curInfo
-                and slotSignature(curInfo) == prev.sig and (curInfo.money or 0) > 0 then
+                and numItems == (prev.numItems or 0)
+                and (curInfo.sender or "") == (prev.sender or "")
+                and (curInfo.subject or "") == (prev.subject or "")
+                and (curInfo.money or 0) > 0 then
                 local stillOnMail = math.min(prev.copper, curInfo.money)
                 state.lootedCopper = math.max(0, state.lootedCopper - stillOnMail)
             end
@@ -1789,6 +1792,8 @@ function MH.Step()
                         numItems = numItems,
                         sig = sig,
                         instKey = instKey,
+                        sender = info.sender or "",
+                        subject = info.subject or "",
                         money = info.money or 0,
                         itemCount = info.itemCount or 0,
                         attSig = (action == "item") and mailAttachmentFingerprint(i) or nil,
@@ -2776,7 +2781,7 @@ local function createPresetsPanel(mf)
     headerToggleBtn:Hide()
     panel.headerToggleBtn = headerToggleBtn
 
-    local gearIcon = theme and theme.ASSETS and (theme.ASSETS.icon_gear or theme.ASSETS.icon_settings) or nil
+    local gearIcon = theme and theme.ASSETS and theme.ASSETS.icon_gear or nil
     local gearBtn
     if theme and type(theme.CreatePlateButton) == "function" then
         gearBtn = theme.CreatePlateButton(panel, "", 22, 22, {
@@ -2843,8 +2848,16 @@ local function createPresetsPanel(mf)
 
         local hov = b:CreateTexture(nil, "ARTWORK", nil, 0)
         if hov.SetAllPoints then hov:SetAllPoints(b) else hov:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0) end
-        hov:SetColorTexture(1, 1, 1, 0.08)
+        do
+            local p = getPalette()
+            if p and p.mode == "light" then
+                hov:SetColorTexture(0, 0, 0, 0.06)
+            else
+                hov:SetColorTexture(1, 1, 1, 0.08)
+            end
+        end
         hov:Hide()
+        b.hov = hov
 
         local iconTex = b:CreateTexture(nil, "ARTWORK", nil, 1)
         iconTex:SetSize(18, 18)
@@ -2975,6 +2988,18 @@ local function createPresetsPanel(mf)
     safeHide(safetyCaption)
     panel.safetyCaption = safetyCaption
 
+    if panel.EnableMouseWheel then panel:EnableMouseWheel(true) end
+    if panel.SetScript then
+        panel:SetScript("OnMouseWheel", function(_, delta)
+            if (delta or 0) > 0 then
+                state.presetPage = math.max(1, (state.presetPage or 1) - 1)
+            elseif (delta or 0) < 0 then
+                state.presetPage = (state.presetPage or 1) + 1
+            end
+            MH.RefreshPresetsUI()
+        end)
+    end
+
     local function paintPanel()
         paintSurfaceFallback(panel._bgSurf)
         local p = getPalette()
@@ -2998,6 +3023,12 @@ local function createPresetsPanel(mf)
         end
         if safetyCaption.SetTextColor and p.textMuted then
             safetyCaption:SetTextColor(p.textMuted[1], p.textMuted[2], p.textMuted[3], 0.90)
+        end
+        local hovCol = (p and p.mode == "light") and { 0, 0, 0, 0.06 } or { 1, 1, 1, 0.08 }
+        for _, b in ipairs(panel.buttons or {}) do
+            if b.hov and b.hov.SetColorTexture then
+                b.hov:SetColorTexture(hovCol[1], hovCol[2], hovCol[3], hovCol[4])
+            end
         end
         MH.RefreshPresetsUI()
     end
@@ -3132,6 +3163,21 @@ local function createItemPickerPanel(mf)
         MH.SetInboxTab("recipients")
     end, { fontSize = 10, radius = 6, weight = "semibold" })
     tabRecipientsBtn:SetPoint("LEFT", tabItemsBtn, "RIGHT", 4, 0)
+    if tabRecipientsBtn.SetMotionScriptsWhileDisabled then
+        tabRecipientsBtn:SetMotionScriptsWhileDisabled(true)
+    end
+    attachMailTooltip(tabRecipientsBtn, "Saved Mail Recipients", function()
+        local count = #(MH.BuildPresetRecipientEntries() or {})
+        if count == 0 then
+            return {
+                "No saved mail recipients yet.",
+                "Open Console -> Mail (or click the gear icon) to add alts or bank characters.",
+            }
+        end
+        return {
+            string.format("Show %d saved mail recipient%s for quick Send Mail fill.", count, count == 1 and "" or "s"),
+        }
+    end)
     panel.tabRecipientsBtn = tabRecipientsBtn
 
     -- Category filter pills: All | Mats | Gear | Cons | Other
@@ -3142,7 +3188,7 @@ local function createItemPickerPanel(mf)
         local cw = catWidths[cat.key] or 48
         local cb = makeBarButton(panel, cat.label, cw, 18, "secondary", function()
             MH.SetItemCategory(cat.key)
-        end, { fontSize = 10, radius = 6 })
+        end, { fontSize = 9.5, radius = 6 })
         cb:SetPoint("TOPLEFT", panel, "TOPLEFT", cx, -54)
         panel.catButtons[cat.key] = cb
         cx = cx + cw + 4
@@ -3161,7 +3207,14 @@ local function createItemPickerPanel(mf)
         end
         local hl = row:CreateTexture(nil, "ARTWORK", nil, 0)
         if hl.SetAllPoints then hl:SetAllPoints(row) else hl:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0) end
-        hl:SetColorTexture(1, 1, 1, 0.08)
+        do
+            local p = getPalette()
+            if p and p.mode == "light" then
+                hl:SetColorTexture(0, 0, 0, 0.06)
+            else
+                hl:SetColorTexture(1, 1, 1, 0.08)
+            end
+        end
         hl:Hide()
         row.hl = hl
 
@@ -3369,6 +3422,12 @@ local function createItemPickerPanel(mf)
             local mc = p.accentBlue or p.gold or p.textSecondary or { 0.35, 0.75, 1.0, 1 }
             moreBadge:SetTextColor(mc[1], mc[2], mc[3], mc[4] or 1)
         end
+        local hlCol = (p and p.mode == "light") and { 0, 0, 0, 0.06 } or { 1, 1, 1, 0.08 }
+        for _, row in ipairs(panel.rows or {}) do
+            if row.hl and row.hl.SetColorTexture then
+                row.hl:SetColorTexture(hlCol[1], hlCol[2], hlCol[3], hlCol[4])
+            end
+        end
         MH.RefreshItemPickerUI()
     end
     if theme and type(theme.RegisterWidget) == "function" then
@@ -3508,7 +3567,8 @@ function MH.RefreshItemPickerUI()
         local cb = picker.catButtons and picker.catButtons[cat.key]
         if cb then
             local cnt = (catCounts and catCounts[cat.key]) or 0
-            local lbl = (cnt > 0 and cat.key ~= "all") and string.format("%s %d", cat.label, cnt) or cat.label
+            local baseLbl = (cat.key == "other" and cnt >= 10) and "Oth" or cat.label
+            local lbl = (cnt > 0 and cat.key ~= "all") and string.format("%s %d", baseLbl, cnt) or cat.label
             if cb.SetText then cb:SetText(lbl) end
             if cb.SetActive then cb:SetActive(activeCat == cat.key) end
             if collapsedForRecipients then safeHide(cb) else safeShow(cb) end

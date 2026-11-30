@@ -199,7 +199,7 @@ function Refresh.GetSnapshotFreshness(meta, now, manualAt)
 end
 function Refresh.Create(panel, anchor)
     local c = {}
-    local button = ns.Theme.CreatePlateButton(panel, 'AH', 24, 24, { variant = 'ghost', pill = true })
+    local button = ns.Theme.CreatePlateButton(panel, 'AH', 24, 24, { variant = 'ghost', pill = true, fontSize = 11, weight = 'semibold' })
     c.button = button
     button:SetSize(24, 24)
     if anchor then button:SetPoint('RIGHT', anchor, 'LEFT', -6, 0) end
@@ -289,7 +289,7 @@ function Refresh.Create(panel, anchor)
             if button.fs and button.fs.ClearAllPoints and button.fs.SetPoint then
                 button.fs:ClearAllPoints()
                 button.fs:SetPoint('LEFT', icon, 'RIGHT', 4, 0)
-                button.fs:SetPoint('RIGHT', button, 'RIGHT', -6, 0)
+                button.fs:SetPoint('RIGHT', button, 'RIGHT', -4, 0)
                 if button.fs.SetJustifyH then button.fs:SetJustifyH('LEFT') end
                 if button.fs.SetWordWrap then button.fs:SetWordWrap(false) end
             end
@@ -488,6 +488,9 @@ function Refresh.Create(panel, anchor)
             if icon.SetSize then icon:SetSize(15, 15) end
         end
         if icon.SetVertexColor then icon:SetVertexColor(iconColor[1], iconColor[2], iconColor[3], 1) end
+        if button.fs and button.fs.SetTextColor then
+            button.fs:SetTextColor(iconColor[1], iconColor[2], iconColor[3], 1)
+        end
         if not scanning and (self._spinAngle or 0) ~= 0 then
             self._spinAngle = 0
             if icon.SetRotation then icon:SetRotation(0) end
@@ -614,6 +617,9 @@ function Refresh.Create(panel, anchor)
     end)
     if ns.Theme and ns.Theme.OnModeChanged then
         ns.Theme.OnModeChanged(function() c:Update() end)
+    end
+    if ns.Theme and ns.Theme.OnSkinChanged then
+        ns.Theme.OnSkinChanged(function() c:Update() end)
     end
     local function start()
         c:Update()

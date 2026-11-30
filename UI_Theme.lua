@@ -857,10 +857,13 @@ function Theme.ApplyFont(fs, size, weight, flags)
 	end
 	local n = tonumber(rawSize)
 	if rawSize ~= nil then
-		if not n or n <= 0 then return end
+		if not n or n ~= n or n == math.huge or n == -math.huge or n <= 0 then return end
 	elseif fs.GetFont then
 		local _, curSize = fs:GetFont()
-		n = tonumber(curSize) or Theme.TYPE_SCALE.title
+		n = tonumber(curSize)
+		if not n or n ~= n or n == math.huge or n == -math.huge or n <= 0 then
+			n = Theme.TYPE_SCALE.title
+		end
 	else
 		n = Theme.TYPE_SCALE.title
 	end
@@ -5263,7 +5266,18 @@ end
 
 local ddMenu, ddCatcher
 function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts)
-	ddOpts = ddOpts or {}
+	local function isReadableVal(v)
+		if type(_G.issecretvalue) == "function" then
+			local ok, sec = pcall(_G.issecretvalue, v)
+			if not ok or sec then return false end
+		end
+		if type(v) == "table" and type(_G.issecrettable) == "function" then
+			local ok, sec = pcall(_G.issecrettable, v)
+			if not ok or sec then return false end
+		end
+		return true
+	end
+	ddOpts = (isReadableVal(ddOpts) and type(ddOpts) == "table") and ddOpts or {}
 	if not ddMenu then
 		ddCatcher = CreateFrame("Button", nil, UIParent)
 		ddCatcher:SetAllPoints(UIParent)
@@ -5293,20 +5307,22 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 		ddMenu:Hide()
 		return
 	end
-	if type(options) ~= "table" or #options == 0 then
+	if (not isReadableVal(options)) or type(options) ~= "table" or #options == 0 then
 		ddMenu:Hide()
 		return
 	end
 
 	local function isOptSelected(opt)
+		if (not isReadableVal(opt)) or type(opt) ~= "table" then return false end
+		local okKey = isReadableVal(opt.key) and opt.key or nil
 		if type(ddOpts.isSelected) == "function" then
-			return ddOpts.isSelected(opt.key, opt) == true
-		elseif type(opt.checked) == "function" then
+			return ddOpts.isSelected(okKey, opt) == true
+		elseif isReadableVal(opt.checked) and type(opt.checked) == "function" then
 			return opt.checked(opt) == true
-		elseif opt.checked ~= nil then
+		elseif isReadableVal(opt.checked) and opt.checked ~= nil then
 			return opt.checked == true
 		end
-		return opt.key == currentKey
+		return isReadableVal(currentKey) and okKey == currentKey
 	end
 
 	local function syncRowStates()
@@ -5332,10 +5348,12 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 		end
 	end
 
-	local w = math.max(minWidth or 176, (owner and owner.GetWidth and owner:GetWidth()) or 176)
+	local minW = (isReadableVal(minWidth) and tonumber(minWidth)) or 176
+	local w = math.max(minW, (owner and owner.GetWidth and owner:GetWidth()) or 176)
 	for _, r in ipairs(ddMenu.rows) do r:Hide() end
 
 	for i, opt in ipairs(options or {}) do
+		local validOpt = (isReadableVal(opt) and type(opt) == "table") and opt or {}
 		local r = ddMenu.rows[i]
 		if not r then
 			r = CreateFrame("Button", nil, ddMenu)
@@ -5357,17 +5375,22 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 		end
 		r:ClearAllPoints()
 		r:SetPoint("TOPLEFT", 6, -6 - (i - 1) * 24)
-		r.text:SetText(opt.label or tostring(opt.key or ""))
-		local need = ((r.text.GetUnboundedStringWidth and r.text:GetUnboundedStringWidth())
-			or (r.text.GetStringWidth and r.text:GetStringWidth()) or 120) + 42
+		local rawLbl = validOpt.label
+		local rawKey = validOpt.key
+		local lblText = (isReadableVal(rawLbl) and rawLbl ~= nil and tostring(rawLbl))
+			or (isReadableVal(rawKey) and rawKey ~= nil and tostring(rawKey))
+			or ""
+		r.text:SetText(lblText)
+		local need = ((r.text.GetUnboundedStringWidth and tonumber(r.text:GetUnboundedStringWidth()))
+			or (r.text.GetStringWidth and tonumber(r.text:GetStringWidth())) or 120) + 42
 		if need > w then w = math.ceil(need) end
-		local pickedKey, pickedIdx = opt.key, i
+		local pickedKey, pickedIdx = (isReadableVal(rawKey) and rawKey or nil), i
 		r:SetScript("OnClick", function()
-			local keepOpen = (ddOpts.multiSelect == true or opt.keepOpen == true) and (opt.closeOnPick ~= true)
+			local keepOpen = (ddOpts.multiSelect == true or validOpt.keepOpen == true) and (validOpt.closeOnPick ~= true)
 			if not keepOpen then
 				ddMenu:Hide()
 			end
-			if onPick then onPick(pickedKey, pickedIdx, opt) end
+			if onPick then onPick(pickedKey, pickedIdx, validOpt) end
 			if keepOpen and ddMenu:IsShown() then
 				syncRowStates()
 			end
@@ -6768,7 +6791,941 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 		end
 	end
 	paintModal(Theme.GetMode(), Theme.GetActivePalette())
-	Theme.RegisterWidget(f, paintModal)
+	-- Register modal chrome repaint on a private token so callers using
+	-- Theme.RegisterWidget(f, ...) can never clobber floating-window chrome (H-LIST-19).
+	f._mmModalChromeToken = {}
+	Theme.RegisterWidget(f._mmModalChromeToken, paintModal)
 
 	return f
 end
+
+---------------------------------------------------------------------------------------------------
+-- Shared UI Helpers (#578 / #601): Palette Hex, Zero-Idle Fade, Tactile Micro-UX,
+-- Light Scrollbar & Framed Button (scoped in IIFE for 0 chunk-level locals)
+---------------------------------------------------------------------------------------------------
+(function()
+	local function readable(v)
+		if type(_G.issecretvalue) == "function" then
+			local ok, isSec = pcall(_G.issecretvalue, v)
+			if not ok or isSec then return false end
+		end
+		if type(v) == "table" and type(_G.issecrettable) == "function" then
+			local ok, isSec = pcall(_G.issecrettable, v)
+			if not ok or isSec then return false end
+		end
+		return true
+	end
+
+	local function safeFinite(v, fallback)
+		if not readable(v) then return fallback end
+		local n = tonumber(v)
+		if n == nil or n ~= n or n == math.huge or n == -math.huge then
+			return fallback
+		end
+		return n
+	end
+
+	local function clampNum(v, lo, hi)
+		if v < lo then return lo end
+		if v > hi then return hi end
+		return v
+	end
+
+	local function inCombatSafe()
+		if type(_G.InCombatLockdown) ~= "function" then return false end
+		local ok, val = pcall(_G.InCombatLockdown)
+		return (not ok) or (not readable(val)) or val == true
+	end
+
+	local function hookScript(frame, scriptName, fn)
+		if not (frame and type(fn) == "function") then return end
+		if frame.HookScript then
+			frame:HookScript(scriptName, fn)
+		elseif frame.SetScript then
+			local prev = frame.GetScript and frame:GetScript(scriptName)
+			if prev then
+				frame:SetScript(scriptName, function(...)
+					prev(...)
+					fn(...)
+				end)
+			else
+				frame:SetScript(scriptName, fn)
+			end
+		end
+	end
+
+	-- 1. Palette & RGB Hex helpers
+	function Theme.ColorHex(col, fallback)
+		local fb = (type(fallback) == "string" and #fallback == 6) and fallback or "ffffff"
+		if not readable(col) or type(col) ~= "table" then return fb end
+		local r = clampNum(math.floor((safeFinite(col[1], 1) or 1) * 255 + 0.5), 0, 255)
+		local g = clampNum(math.floor((safeFinite(col[2], 1) or 1) * 255 + 0.5), 0, 255)
+		local b = clampNum(math.floor((safeFinite(col[3], 1) or 1) * 255 + 0.5), 0, 255)
+		return string.format("%02x%02x%02x", r, g, b)
+	end
+	Theme.RgbToHex = Theme.ColorHex
+
+	function Theme.PalRawHex(key, fallback, pal)
+		if type(fallback) == "table" and pal == nil then
+			pal = fallback
+			fallback = nil
+		end
+		local p = (readable(pal) and type(pal) == "table" and pal) or Theme.GetActivePalette()
+		if readable(p) and type(p) == "table" then
+			local v = (key ~= nil) and p[key] or nil
+			if readable(v) then
+				if type(v) == "string" and #v == 6 then
+					return v
+				elseif type(v) == "table" then
+					return Theme.ColorHex(v, fallback)
+				end
+			end
+		end
+		if type(fallback) == "string" and fallback ~= "" then
+			local stripped = fallback:gsub("^|cff", "")
+			if #stripped == 6 then return stripped end
+		end
+		if readable(p) and type(p) == "table" and type(p.hexText) == "string" and #p.hexText == 6 then
+			return p.hexText
+		end
+		return "ffffff"
+	end
+
+	function Theme.PalHex(key, fallback, pal)
+		return "|cff" .. Theme.PalRawHex(key, fallback, pal)
+	end
+
+	function Theme.WrapPalColor(key, text, fallback, pal)
+		if type(fallback) == "table" and pal == nil then
+			pal = fallback
+			fallback = nil
+		end
+		local s = readable(text) and text ~= nil and tostring(text) or ""
+		return Theme.PalHex(key, fallback, pal) .. s .. "|r"
+	end
+
+	-- 2. Shared Zero-Idle-OnUpdate Alpha Fade Driver
+	local fadeDriver = nil
+	local activeFades = {}
+	local activeFadeCount = 0
+
+	local function stopFade(target)
+		if target ~= nil and activeFades[target] then
+			activeFades[target] = nil
+			activeFadeCount = math.max(0, activeFadeCount - 1)
+			if activeFadeCount == 0 and fadeDriver and fadeDriver.SetScript then
+				fadeDriver:SetScript("OnUpdate", nil)
+			end
+			return true
+		end
+		return false
+	end
+
+	local function stepFades(_, dt)
+		dt = safeFinite(dt, 0.016) or 0.016
+		if dt < 0 then dt = 0 elseif dt > 0.1 then dt = 0.1 end
+		local doneList = nil
+		for target, st in pairs(activeFades) do
+			st.elapsed = st.elapsed + dt
+			local p = (st.dur > 0) and math.min(1, st.elapsed / st.dur) or 1
+			local inv = 1 - p
+			local eased = 1 - (inv * inv * inv)
+			local a = st.from + (st.to - st.from) * eased
+			if target.SetAlpha then target:SetAlpha(a) end
+			if p >= 1 then
+				doneList = doneList or {}
+				doneList[#doneList + 1] = { target = target, st = st }
+			end
+		end
+		if doneList then
+			for i = 1, #doneList do
+				local item = doneList[i]
+				local target, st = item.target, item.st
+				if activeFades[target] == st then
+					stopFade(target)
+					if st.hideAtZero and st.to <= 0.001 and target.Hide then
+						target:Hide()
+					end
+					if type(st.onDone) == "function" then
+						pcall(st.onDone, target)
+					end
+				end
+			end
+		end
+	end
+
+	Theme.StopFade = stopFade
+
+	function Theme.GetActiveFadeCount()
+		return activeFadeCount
+	end
+
+	function Theme.StepFades(dt)
+		if activeFadeCount > 0 then
+			stepFades(fadeDriver, dt)
+		end
+	end
+
+	function Theme.FadeAlpha(target, toAlpha, duration, hideAtZeroOrDone, onDone)
+		if not target or not target.SetAlpha then return end
+		local hideAtZero = false
+		local doneFn = (type(onDone) == "function") and onDone or nil
+		if type(hideAtZeroOrDone) == "function" then
+			doneFn = hideAtZeroOrDone
+		elseif type(hideAtZeroOrDone) == "table" then
+			hideAtZero = (hideAtZeroOrDone.hideAtZero == true or hideAtZeroOrDone.hideAtEnd == true)
+			if type(hideAtZeroOrDone.onDone) == "function" then doneFn = hideAtZeroOrDone.onDone end
+		else
+			hideAtZero = (hideAtZeroOrDone == true)
+		end
+		local dest = clampNum(safeFinite(toAlpha, 0) or 0, 0, 1)
+		local dur = safeFinite(duration, 0.095) or 0.095
+		if dest > 0 and target.Show then target:Show() end
+		local cur = (target.GetAlpha and safeFinite(target:GetAlpha(), nil)) or (dest > 0 and 0 or 1)
+		if Theme._animationsDisabled or dur <= 0 or math.abs(cur - dest) < 0.004 then
+			stopFade(target)
+			target:SetAlpha(dest)
+			if hideAtZero and dest <= 0.001 and target.Hide then target:Hide() end
+			if doneFn then pcall(doneFn, target) end
+			return
+		end
+		if not fadeDriver and type(_G.CreateFrame) == "function" then
+			fadeDriver = _G.CreateFrame("Frame", nil, _G.UIParent)
+		end
+		if not (fadeDriver and fadeDriver.SetScript) then
+			stopFade(target)
+			target:SetAlpha(dest)
+			if hideAtZero and dest <= 0.001 and target.Hide then target:Hide() end
+			if doneFn then pcall(doneFn, target) end
+			return
+		end
+		local immediate = cur + (dest - cur) * 0.30
+		target:SetAlpha(immediate)
+		local isNew = (activeFades[target] == nil)
+		activeFades[target] = {
+			from = immediate,
+			to = dest,
+			elapsed = 0,
+			dur = dur,
+			hideAtZero = hideAtZero,
+			onDone = doneFn,
+		}
+		if isNew then activeFadeCount = activeFadeCount + 1 end
+		fadeDriver:SetScript("OnUpdate", stepFades)
+	end
+
+	-- 3. Unified Tactile Micro-UX (1px Press Shift + Hover Fade, Combat/Protected Safe)
+	function Theme.AttachTactileMicroUX(btn, opts)
+		if not btn or btn._mmTactileMicroUX or not (btn.HookScript or btn.SetScript) then
+			return btn
+		end
+		btn._mmTactileMicroUX = true
+		if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
+		opts = opts or {}
+
+		local hoverTex = opts.hoverTex
+		if not hoverTex and opts.addHover and btn.CreateTexture then
+			local layer = (type(opts.hoverLayer) == "string" and opts.hoverLayer ~= "") and opts.hoverLayer or "ARTWORK"
+			if layer == "HIGHLIGHT" and opts.hoverSubLevel == nil then
+				hoverTex = btn:CreateTexture(nil, "HIGHLIGHT")
+			else
+				hoverTex = btn:CreateTexture(nil, layer, nil, opts.hoverSubLevel or 1)
+			end
+			if hoverTex.SetAllPoints then hoverTex:SetAllPoints(btn) end
+			if hoverTex.SetColorTexture then
+				local hc = type(opts.hoverColor) == "table" and opts.hoverColor or nil
+				hoverTex:SetColorTexture(
+					(hc and hc[1]) or 1,
+					(hc and hc[2]) or 1,
+					(hc and hc[3]) or 1,
+					(hc and hc[4]) or 1
+				)
+			end
+			if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+			if hoverTex.Hide then hoverTex:Hide() end
+		end
+		if hoverTex and not btn._mmHoverTint then
+			btn._mmHoverTint = hoverTex
+		end
+
+		local hoverMax = clampNum(safeFinite(opts.hoverAlpha, 0.08) or 0.08, 0, 1)
+		local hoverInDur = safeFinite(opts.hoverInDur, 0.09) or 0.09
+		local hoverOutDur = safeFinite(opts.hoverOutDur, 0.095) or 0.095
+		local explicitTargets = (type(opts.targets) == "table" and opts.targets)
+			or (type(opts.shiftRegions) == "table" and opts.shiftRegions)
+			or nil
+
+		local function captureBasePts(reg)
+			if not (reg and reg.GetNumPoints and reg.GetPoint) then return nil end
+			if reg._mmBasePts then return reg._mmBasePts end
+			local pts = {}
+			local n = safeFinite(reg:GetNumPoints(), 0) or 0
+			for i = 1, n do
+				local p, rel, rp, ox, oy = reg:GetPoint(i)
+				if p then pts[#pts + 1] = { p, rel, rp, safeFinite(ox, 0) or 0, safeFinite(oy, 0) or 0 } end
+			end
+			if #pts > 0 then reg._mmBasePts = pts end
+			return reg._mmBasePts
+		end
+
+		local function regionDrifted(reg, basePts)
+			if not (reg and basePts and #basePts > 0 and reg.GetPoint) then return false end
+			local p, _, _, ox, oy = reg:GetPoint(1)
+			local b1 = basePts[1]
+			if not p or not b1 then return false end
+			return math.abs((safeFinite(ox, 0) or 0) - (b1[4] or 0)) > 0.01
+				or math.abs((safeFinite(oy, 0) or 0) - (b1[5] or 0)) > 0.01
+		end
+
+		local function collectTargets()
+			if explicitTargets then return explicitTargets end
+			local targets, seen = {}, {}
+			local function add(reg)
+				if reg and not seen[reg] and reg.GetPoint and reg.SetPoint then
+					seen[reg] = true
+					targets[#targets + 1] = reg
+				end
+			end
+			add(btn.label)
+			add(btn.fs or (btn.GetFontString and btn:GetFontString()))
+			add(btn._mmIcon)
+			add(btn.iconTex)
+			return targets
+		end
+
+		if not opts.skipPress then
+			local initTargets = collectTargets()
+			for i = 1, #initTargets do
+				captureBasePts(initTargets[i])
+			end
+		end
+
+		local function shiftTargets(dy, forceCheck)
+			local inCombat = inCombatSafe()
+			if inCombat and dy ~= 0 then return end
+			local targets = collectTargets()
+			for i = 1, #targets do
+				local reg = targets[i]
+				local blocked = false
+				if inCombat and reg and reg.IsProtected then
+					local ok, prot = pcall(reg.IsProtected, reg)
+					if ok and prot then blocked = true end
+				end
+				if (not blocked) and reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
+					local basePts = captureBasePts(reg)
+					if basePts and (dy ~= 0 or not forceCheck or regionDrifted(reg, basePts)) then
+						reg:ClearAllPoints()
+						for j = 1, #basePts do
+							local pt = basePts[j]
+							reg:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
+						end
+					end
+				end
+			end
+		end
+
+		local function resetPress(self)
+			local targetBtn = self or btn
+			if targetBtn and targetBtn._mmPressed then
+				targetBtn._mmPressed = false
+				shiftTargets(0, false)
+			elseif not opts.skipPress then
+				shiftTargets(0, true)
+			end
+			if hoverTex then
+				stopFade(hoverTex)
+				if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+				if hoverTex.Hide then hoverTex:Hide() end
+			end
+		end
+
+		local prevReset = btn._mmResetPressFeedback
+		if type(prevReset) == "function" then
+			btn._mmResetPressFeedback = function(self)
+				prevReset(self)
+				resetPress(self)
+			end
+		else
+			btn._mmResetPressFeedback = resetPress
+		end
+
+		local function isInteractive(self)
+			if self._enabled == false then return false end
+			if self.IsEnabled and not self:IsEnabled() then return false end
+			return true
+		end
+
+		if not opts.skipPress then
+			hookScript(btn, "OnMouseDown", function(self)
+				if self._mmPressed or not isInteractive(self) then return end
+				self._mmPressed = true
+				shiftTargets(-1, false)
+			end)
+			hookScript(btn, "OnMouseUp", function(self)
+				if self._mmPressed then
+					self._mmPressed = false
+					shiftTargets(0, false)
+				end
+			end)
+			hookScript(btn, "OnLeave", function(self)
+				if self._mmPressed then
+					self._mmPressed = false
+					shiftTargets(0, false)
+				end
+			end)
+			hookScript(btn, "OnHide", resetPress)
+		elseif hoverTex then
+			hookScript(btn, "OnHide", resetPress)
+		end
+
+		if hoverTex then
+			hookScript(btn, "OnEnter", function(self)
+				if not isInteractive(self) then return end
+				Theme.FadeAlpha(hoverTex, hoverMax, hoverInDur, false)
+			end)
+			hookScript(btn, "OnLeave", function()
+				Theme.FadeAlpha(hoverTex, 0, hoverOutDur, true)
+			end)
+		end
+		return btn
+	end
+
+	-- 4. Shared Scrollbar Drag Binder & Light 2-Texture Scrollbar
+	function Theme.BindScrollbarDrag(track, thumb, opts)
+		if not (track and thumb) then return nil end
+		opts = opts or {}
+		local onStep = opts.onStep
+		local onSetOffset = opts.onSetOffset
+		local getState = opts.getState
+		local onHoverChange = opts.onHoverChange
+
+		local hovered, dragging = false, false
+
+		local function notifyHover()
+			if type(onHoverChange) == "function" then
+				onHoverChange(hovered, dragging)
+			end
+		end
+
+		local function stopDrag()
+			local changed = dragging or hovered
+			dragging = false
+			if track.SetScript then track:SetScript("OnUpdate", nil) end
+			if changed then notifyHover() end
+		end
+
+		local function cursorToOffset()
+			if type(onSetOffset) ~= "function" then return end
+			local maxOff, trackH, thumbH = 0, 160, 24
+			if type(getState) == "function" then
+				maxOff, trackH, thumbH = getState()
+			end
+			maxOff = safeFinite(maxOff, 0) or 0
+			if maxOff <= 0 then return end
+			local getCur = _G.GetCursorPosition
+			if type(getCur) ~= "function" then return end
+			local _, cy = getCur()
+			cy = safeFinite(cy, nil)
+			if cy == nil then return end
+			local scale = (track.GetEffectiveScale and safeFinite(track:GetEffectiveScale(), 1)) or 1
+			if scale <= 0 then scale = 1 end
+			cy = cy / scale
+			local top = (track.GetTop and safeFinite(track:GetTop(), 0)) or 0
+			trackH = safeFinite(trackH, 160) or 160
+			thumbH = safeFinite(thumbH, 24) or 24
+			local travel = math.max(1, (trackH - 2) - thumbH)
+			local relY = (top - 1) - cy - (thumbH * 0.5)
+			local frac = clampNum(relY / travel, 0, 1)
+			onSetOffset(math.floor(frac * maxOff + 0.5))
+		end
+
+		if track.EnableMouseWheel then track:EnableMouseWheel(true) end
+		if track.EnableMouse then track:EnableMouse(true) end
+		track:SetScript("OnMouseWheel", function(_, delta)
+			if type(onStep) == "function" then onStep(delta) end
+		end)
+		track:SetScript("OnMouseDown", function(_, btn)
+			if btn ~= "LeftButton" then return end
+			if type(onSetOffset) == "function" and type(_G.GetCursorPosition) == "function" and track.GetTop then
+				cursorToOffset()
+			elseif type(onStep) == "function" then
+				onStep(-1)
+			end
+		end)
+		thumb:SetScript("OnEnter", function()
+			hovered = true
+			notifyHover()
+		end)
+		thumb:SetScript("OnLeave", function()
+			hovered = false
+			notifyHover()
+		end)
+		thumb:SetScript("OnMouseDown", function(_, btn)
+			if btn ~= "LeftButton" then return end
+			dragging = true
+			notifyHover()
+			if track.SetScript then
+				track:SetScript("OnUpdate", function()
+					if not dragging then
+						track:SetScript("OnUpdate", nil)
+						return
+					end
+					if type(_G.IsMouseButtonDown) == "function" then
+						local ok, down = pcall(_G.IsMouseButtonDown, "LeftButton")
+						if ok and down == false then
+							stopDrag()
+							return
+						end
+					end
+					cursorToOffset()
+				end)
+			end
+		end)
+		thumb:SetScript("OnMouseUp", function()
+			if dragging then
+				dragging = false
+				if track.SetScript then track:SetScript("OnUpdate", nil) end
+				notifyHover()
+			end
+		end)
+		thumb:SetScript("OnHide", function()
+			hovered = false
+			stopDrag()
+		end)
+		track:SetScript("OnHide", function()
+			hovered = false
+			stopDrag()
+		end)
+		thumb:SetScript("OnClick", function()
+			if (not dragging) and type(onStep) == "function" then
+				onStep(-1)
+			end
+		end)
+
+		return {
+			StopDrag = stopDrag,
+			IsActive = function() return hovered or dragging end,
+		}
+	end
+
+	function Theme.CreateLightScrollbar(parent, onStep, onSetOffset, opts)
+		local rowH = 34
+		local width = 6
+		local thumbWidth = 4
+		local rightOffset = -3
+		local padY = 4
+		if type(opts) == "number" then
+			rowH = opts
+		elseif type(opts) == "table" then
+			rowH = safeFinite(opts.rowH, 34) or 34
+			width = safeFinite(opts.width, 6) or 6
+			thumbWidth = safeFinite(opts.thumbWidth, 4) or 4
+			rightOffset = safeFinite(opts.rightOffset, -3) or -3
+			padY = safeFinite(opts.padY, 4) or 4
+		end
+
+		local track = CreateFrame("Frame", nil, parent)
+		track:SetWidth(width)
+		track:SetPoint("TOPRIGHT", parent, "TOPRIGHT", rightOffset, -padY)
+		track:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", rightOffset, padY)
+		local trackTex = track:CreateTexture(nil, "BACKGROUND")
+		trackTex:SetAllPoints(track)
+		track.trackTex = trackTex
+
+		local thumb = CreateFrame("Button", nil, track)
+		thumb:SetWidth(thumbWidth)
+		thumb:SetPoint("TOP", track, "TOP", 0, -1)
+		thumb:SetHeight(24)
+		local thumbTex = thumb:CreateTexture(nil, "ARTWORK")
+		thumbTex:SetAllPoints(thumb)
+		thumb.thumbTex = thumbTex
+		track.thumb = thumb
+
+		local curLight, curMaxOff, curThumbH, curTrackH = false, 0, 24, 160
+		local lastH, lastTop, lastVisible, lastLight, lastActive = -1, -1, false, nil, nil
+		local isActive = false
+
+		local function paintThumb(force)
+			if (not force) and lastLight == curLight and lastActive == isActive then return end
+			lastLight = curLight
+			lastActive = isActive
+			if curLight then
+				trackTex:SetColorTexture(0.0, 0.0, 0.0, 0.09)
+				thumbTex:SetColorTexture(0.18, 0.22, 0.28, isActive and 0.68 or 0.40)
+			else
+				trackTex:SetColorTexture(1.0, 1.0, 1.0, 0.12)
+				thumbTex:SetColorTexture(0.84, 0.86, 0.88, isActive and 0.68 or 0.40)
+			end
+		end
+
+		Theme.BindScrollbarDrag(track, thumb, {
+			onStep = onStep,
+			onSetOffset = onSetOffset,
+			getState = function()
+				return curMaxOff, curTrackH, curThumbH
+			end,
+			onHoverChange = function(hov, drag)
+				isActive = (hov or drag) and true or false
+				paintThumb(false)
+			end,
+		})
+
+		function track:Update(offset, visibleCount, totalCount, isLight)
+			curLight = (isLight == true)
+			local tot = safeFinite(totalCount, 0) or 0
+			local vis = math.max(1, safeFinite(visibleCount, 1) or 1)
+			if tot <= vis then
+				curMaxOff = 0
+				if lastVisible then
+					lastVisible = false
+					self:Hide()
+				end
+				return false
+			end
+			curMaxOff = math.max(1, tot - vis)
+			if not lastVisible then
+				lastVisible = true
+				self:Show()
+			end
+			local th = (self.GetHeight and safeFinite(self:GetHeight(), 0)) or 0
+			if th < 24 then th = math.max(80, vis * rowH - 8) end
+			curTrackH = th
+			local usable = math.max(20, th - 2)
+			local thumbH = math.max(20, math.floor(usable * (vis / tot) + 0.5))
+			if thumbH > usable then thumbH = usable end
+			curThumbH = thumbH
+			local frac = clampNum((safeFinite(offset, 0) or 0) / curMaxOff, 0, 1)
+			local topOff = math.floor(frac * math.max(0, usable - thumbH) + 0.5)
+			if lastH ~= thumbH then
+				lastH = thumbH
+				thumb:SetHeight(thumbH)
+			end
+			if lastTop ~= topOff then
+				lastTop = topOff
+				thumb:ClearAllPoints()
+				thumb:SetPoint("TOP", self, "TOP", 0, -(1 + topOff))
+			end
+			paintThumb(false)
+			return true
+		end
+
+		function track:PaintTheme(isLight)
+			curLight = (isLight == true)
+			paintThumb(true)
+		end
+
+		track:Hide()
+		return track
+	end
+
+	-- 5. Shared Framed Button (supports MerchantMaster & UI_AHSellTab styles)
+	function Theme.CreateFramedButton(parent, w, h, label, fontSize, opts)
+		opts = opts or {}
+		local bw = math.max(1, safeFinite(w, 80) or 80)
+		local bh = math.max(1, safeFinite(h, 24) or 24)
+		local usePulse = (opts.pulse == true)
+		local wantSpecular = (opts.withSpecular == true) or (opts.withSpecular == nil and not usePulse)
+		local cornerSize = safeFinite(opts.cornerSize, nil) or math.min(8, math.floor(bh * 0.4))
+
+		local b = CreateFrame("Button", opts.name, parent)
+		b:SetSize(bw, bh)
+		if b.SetPushedTextOffset then b:SetPushedTextOffset(0, 0) end
+		b._enabled = true
+		b._hovered = false
+		b._pressed = false
+		b._pulsing = false
+		b._pulseGen = 0
+		b._pulsePending = 0
+		b._labelDown = false
+		b._label = tostring(label or "")
+
+		b.plate = Theme.NineApple(b, "glass_r8",
+			{ 0.062, 0.066, 0.074, 0.92 },
+			{ 0.725, 0.541, 0.180, 0.78 },
+			{ layer = "BACKGROUND", sub = 0, cornerSize = cornerSize, noSpecular = true })
+
+		if opts.useSkinArt then
+			local sa = b:CreateTexture(nil, "ARTWORK", nil, 0)
+			local pad = usePulse and 1 or 2
+			sa:SetPoint("TOPLEFT", b, "TOPLEFT", pad, -pad)
+			sa:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -pad, pad)
+			sa:Hide()
+			b.skinArt = sa
+		end
+
+		if wantSpecular then
+			local spec = b:CreateTexture(nil, "ARTWORK", nil, 1)
+			if Theme.ASSETS and Theme.ASSETS.specular_top and spec.SetTexture then
+				spec:SetTexture(Theme.ASSETS.specular_top)
+			elseif spec.SetColorTexture then
+				spec:SetColorTexture(1, 0.95, 0.80, 0.22)
+			end
+			spec:SetPoint("TOPLEFT", b, "TOPLEFT", 4, -1)
+			spec:SetPoint("TOPRIGHT", b, "TOPRIGHT", -4, -1)
+			spec:SetHeight(2)
+			if spec.SetVertexColor then spec:SetVertexColor(1, 0.95, 0.80, 0.22) end
+			b.spec = spec
+		end
+
+		local hoverTex = b:CreateTexture(nil, usePulse and "OVERLAY" or "ARTWORK", nil, usePulse and 1 or 2)
+		hoverTex:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1)
+		hoverTex:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -1, 1)
+		if (not usePulse) and Theme.ASSETS and Theme.ASSETS.glass_r8_fill and hoverTex.SetTexture then
+			hoverTex:SetTexture(Theme.ASSETS.glass_r8_fill)
+			if hoverTex.SetVertexColor then hoverTex:SetVertexColor(1, 0.96, 0.85, 1) end
+		elseif hoverTex.SetColorTexture then
+			hoverTex:SetColorTexture(1.0, 0.98, 0.92, usePulse and 0.12 or 1.0)
+		end
+		if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+		hoverTex:Hide()
+		b.hoverTex = hoverTex
+		b.hov = hoverTex
+		b._mmHoverTint = hoverTex
+
+		local pressTex = b:CreateTexture(nil, "OVERLAY", nil, 2)
+		pressTex:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1)
+		pressTex:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -1, 1)
+		pressTex:SetColorTexture(0.0, 0.0, 0.0, 0.16)
+		pressTex:Hide()
+		b.pressTex = pressTex
+
+		local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		fs:SetJustifyH("CENTER")
+		if fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
+		if fs.SetWordWrap then fs:SetWordWrap(false) end
+		Theme.ApplyFont(fs, fontSize or (usePulse and 10 or 11), "semibold")
+
+		local padL = usePulse and 4 or 6
+		local padR = usePulse and -4 or -6
+		if opts.withDot then
+			local dot = b:CreateTexture(nil, "OVERLAY", nil, 2)
+			if Theme.ASSETS and Theme.ASSETS.circle and dot.SetTexture then
+				dot:SetTexture(Theme.ASSETS.circle)
+			elseif dot.SetColorTexture then
+				dot:SetColorTexture(0.18, 0.95, 0.56, 1)
+			end
+			dot:SetSize(7, 7)
+			dot:SetPoint("LEFT", b, "LEFT", 12, 0)
+			if dot.SetVertexColor then dot:SetVertexColor(0.18, 0.95, 0.56, 1) end
+			b.dot = dot
+			fs:SetPoint("LEFT", dot, "RIGHT", 5, 0)
+			fs:SetPoint("RIGHT", b, "RIGHT", -8, 0)
+		else
+			fs:SetPoint("LEFT", b, "LEFT", padL, 0)
+			fs:SetPoint("RIGHT", b, "RIGHT", padR, 0)
+		end
+		fs:SetText(b._label)
+		b.fs = fs
+
+		local function setLabelPressed(down)
+			if b._labelDown == down then return end
+			if inCombatSafe() and down then return end
+			b._labelDown = down
+			fs:ClearAllPoints()
+			if b.dot then
+				fs:SetPoint("LEFT", b.dot, "RIGHT", down and 6 or 5, down and -1 or 0)
+				fs:SetPoint("RIGHT", b, "RIGHT", down and -7 or -8, down and -1 or 0)
+			elseif down then
+				fs:SetPoint("LEFT", b, "LEFT", padL + 1, -1)
+				fs:SetPoint("RIGHT", b, "RIGHT", padR + 1, -1)
+			else
+				fs:SetPoint("LEFT", b, "LEFT", padL, 0)
+				fs:SetPoint("RIGHT", b, "RIGHT", padR, 0)
+			end
+		end
+
+		local function applyStyle(self)
+			local en = (self._enabled ~= false)
+			local f = self._fill or { 0.062, 0.066, 0.074, 0.92 }
+			local s = self._stroke or { 0.725, 0.541, 0.180, 0.78 }
+			local t = self._textCol or { 0.98, 0.96, 0.90, 1.0 }
+			if en then
+				self.plate:SetFill(f[1], f[2], f[3], f[4] or 0.92)
+				if self._hovered and usePulse then
+					self.plate:SetStroke(math.min(1, s[1] + 0.14), math.min(1, s[2] + 0.14), math.min(1, s[3] + 0.14), 1.0)
+				else
+					self.plate:SetStroke(s[1], s[2], s[3], s[4] or 0.78)
+				end
+				fs:SetTextColor(t[1], t[2], t[3], t[4] or 1.0)
+				if self.spec and self.spec.SetVertexColor then
+					self.spec:SetVertexColor(1, 0.96, 0.84, self._specAlpha or 0.20)
+				end
+				if self.skinArt then
+					if self._skinTexPath then
+						local st = self._skinTint or (usePulse and { 1.0, 1.0, 1.0, 0.92 } or { 1.0, 1.0, 1.0, 0.42 })
+						self.skinArt:SetTexture(self._skinTexPath)
+						if self.skinArt.SetVertexColor then
+							self.skinArt:SetVertexColor(st[1], st[2], st[3], st[4] or 0.92)
+						end
+						self.skinArt:Show()
+					else
+						self.skinArt:Hide()
+					end
+				end
+				if self.dot and self._dotCol and self.dot.SetVertexColor then
+					local dc = self._dotCol
+					self.dot:SetVertexColor(dc[1], dc[2], dc[3], dc[4] or 1)
+				end
+			else
+				self._hovered = false
+				self._pressed = false
+				stopFade(hoverTex)
+				if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+				hoverTex:Hide()
+				if not self._pulsing then
+					pressTex:Hide()
+					setLabelPressed(false)
+				end
+				if usePulse then
+					self.plate:SetFill(f[1] * 0.65, f[2] * 0.65, f[3] * 0.65, 0.60)
+					self.plate:SetStroke(s[1], s[2], s[3], 0.34)
+					fs:SetTextColor(t[1] * 0.72, t[2] * 0.72, t[3] * 0.72, 0.58)
+					if self.skinArt then
+						if self._skinTexPath then
+							local st = self._skinTint or { 1.0, 1.0, 1.0, 0.92 }
+							self.skinArt:SetTexture(self._skinTexPath)
+							if self.skinArt.SetVertexColor then
+								self.skinArt:SetVertexColor(st[1] * 0.55, st[2] * 0.55, st[3] * 0.55, (st[4] or 0.92) * 0.55)
+							end
+							self.skinArt:Show()
+						else
+							self.skinArt:Hide()
+						end
+					end
+				end
+			end
+		end
+
+		b._pulseRestore = function()
+			b._pulsePending = math.max(0, (b._pulsePending or 1) - 1)
+			if b._pulsePending > 0 then return end
+			b._pulsing = false
+			if b._pressed and b._enabled ~= false then
+				pressTex:SetColorTexture(0.0, 0.0, 0.0, 0.16)
+				pressTex:Show()
+				setLabelPressed(true)
+			else
+				pressTex:Hide()
+				setLabelPressed(false)
+			end
+			applyStyle(b)
+		end
+
+		function b:PlayPressPulse()
+			self._pulseGen = (self._pulseGen or 0) + 1
+			self._pulsePending = (self._pulsePending or 0) + 1
+			self._pulsing = true
+			setLabelPressed(true)
+			pressTex:SetColorTexture(1.0, 0.96, 0.82, 0.18)
+			pressTex:Show()
+			if _G.C_Timer and type(_G.C_Timer.After) == "function" then
+				_G.C_Timer.After(0.09, self._pulseRestore)
+			else
+				self._pulseRestore()
+			end
+		end
+
+		function b:PaintStyle(fill, stroke, textCol, opt4, opt5, opt6)
+			self._fill = fill
+			self._stroke = stroke
+			self._textCol = textCol
+			if type(opt4) == "table" then
+				self._specAlpha = opt4.specAlpha
+				self._skinTexPath = opt4.skinTexPath
+				self._skinTint = opt4.skinTint
+				self._dotCol = opt4.dotCol
+			elseif type(opt4) == "number" then
+				self._specAlpha = opt4
+				self._skinTexPath = opt5
+				self._skinTint = nil
+				self._dotCol = opt6
+			else
+				self._skinTexPath = opt4
+				self._skinTint = opt5
+			end
+			applyStyle(self)
+		end
+
+		local origEnable, origDisable, origSetEnabled = b.Enable, b.Disable, b.SetEnabled
+		function b:SetEnabled(en)
+			if usePulse then
+				self._enabled = (en == true)
+			else
+				self._enabled = (en ~= false)
+			end
+			if usePulse then
+				if self._enabled then
+					if origEnable then pcall(origEnable, self) end
+				else
+					if origDisable then pcall(origDisable, self) end
+				end
+				applyStyle(self)
+			else
+				if origSetEnabled then pcall(origSetEnabled, self, self._enabled) end
+				if self.SetAlpha then self:SetAlpha(self._enabled and 1.0 or 0.55) end
+				if not self._enabled then
+					if self._mmResetPressFeedback then self._mmResetPressFeedback(self) end
+				end
+			end
+		end
+		function b:IsEnabled() return self._enabled ~= false end
+		function b:SetText(txt)
+			self._label = tostring(txt or "")
+			fs:SetText(self._label)
+		end
+		function b:GetText() return self._label end
+
+		if usePulse then
+			local function resetPulseVisual(self)
+				self._hovered = false
+				self._pressed = false
+				stopFade(hoverTex)
+				if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+				hoverTex:Hide()
+				if not self._pulsing then
+					pressTex:Hide()
+					setLabelPressed(false)
+				end
+			end
+			b._mmResetPressFeedback = resetPulseVisual
+			b:SetScript("OnEnter", function(self)
+				if self._enabled == false then return end
+				self._hovered = true
+				Theme.FadeAlpha(hoverTex, 1.0, 0.09, false)
+				local s = self._stroke or { 0.83, 0.64, 0.24, 0.78 }
+				self.plate:SetStroke(math.min(1, s[1] + 0.14), math.min(1, s[2] + 0.14), math.min(1, s[3] + 0.14), 1.0)
+			end)
+			b:SetScript("OnLeave", function(self)
+				resetPulseVisual(self)
+				applyStyle(self)
+			end)
+			b:SetScript("OnHide", resetPulseVisual)
+			b:SetScript("OnMouseDown", function(self)
+				if self._enabled == false then return end
+				self._pressed = true
+				setLabelPressed(true)
+				pressTex:SetColorTexture(0.0, 0.0, 0.0, 0.16)
+				pressTex:Show()
+			end)
+			b:SetScript("OnMouseUp", function(self)
+				self._pressed = false
+				if not self._pulsing then
+					pressTex:Hide()
+					setLabelPressed(false)
+				end
+				applyStyle(self)
+			end)
+			b:SetScript("PostClick", function(self)
+				self:PlayPressPulse()
+			end)
+		else
+			Theme.AttachTactileMicroUX(b, {
+				hoverTex = hoverTex,
+				hoverAlpha = 0.14,
+				hoverInDur = 0.09,
+				targets = { fs },
+			})
+		end
+		return b
+	end
+end)()

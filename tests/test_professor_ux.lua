@@ -1046,6 +1046,33 @@ do
 		check(papp.ui.deRecoveryChk:GetChecked() == false, "refreshProfessor syncs deRecoveryChk to db.useDisenchantRecovery=false")
 	end
 	pdb2.useDisenchantRecovery = origDE
+
+	-- 12f. UIUX-22 / UIUX-23 / UIUX-38 / TRIAGE-SEAM-12
+	papp.ui.pathTable.updateHeaders()
+	local activeHdrTxt = papp.ui.pathTable.hdrBtns[2] and papp.ui.pathTable.hdrBtns[2].fs and papp.ui.pathTable.hdrBtns[2].fs:GetText() or ""
+	check(activeHdrTxt:find(":%d+:%d+:%d+|t") ~= nil,
+		"UIUX-22: active Professor sort chevron embeds :r:g:b tint for Light Mode visibility")
+
+	papp.ui.pathTable.setRows({})
+	check(papp.ui.pathTable.emptyFs ~= nil and papp.ui.pathTable.emptyFs:IsShown(),
+		"UIUX-22: Professor table shows emptyFs when 0 rows")
+
+	app.setTab("prof_shop")
+	check(papp.ui.profPillBar ~= nil and papp.ui.profPillBar:GetParent() == papp.ui.body and papp.ui.profPillBar:GetParent() ~= papp.ui.pathView,
+		"UIUX-38: profPillBar is parented to profBody so it stays visible across Path, Leveling List, and Browse")
+	check(papp.ui.shopResetBtn ~= nil and btnText(papp.ui.shopResetBtn) == "Reset Filters",
+		"UIUX-38: shopResetBtn preserves 'Reset Filters' label across compact widths")
+
+	local origFrom = papp.ui.fromBox:GetText()
+	papp.ui.fromBox:SetText("999")
+	local onEsc = papp.ui.fromBox:GetScript("OnEscapePressed")
+	check(type(onEsc) == "function", "UIUX-38: fromBox registers OnEscapePressed")
+	if onEsc then onEsc(papp.ui.fromBox) end
+	check(papp.ui.fromBox:GetText() == origFrom,
+		"UIUX-38: fromBox OnEscapePressed restores saved bound (" .. tostring(origFrom) .. ")")
+
+	local okSlashNum = pcall(SlashCmdList.MERCHANTPROFESSOR, 123)
+	check(okSlashNum, "TRIAGE-SEAM-12: SlashCmdList.MERCHANTPROFESSOR guards non-string arguments")
 end
 
 print(string.format("PASS: Professor UX suite (%d assertions, 0 failures)", n))

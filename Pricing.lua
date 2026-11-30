@@ -10,7 +10,9 @@ local function demandNumber(v)
 	if readable(v) and type(v) == "number" and v == v and v >= 0 and v < math.huge then return v end
 end
 local function validItemID(v)
-	if readable(v) and type(v) == "number" and v == v and v > 0 and v < math.huge then return v end
+	if not readable(v) then return nil end
+	local n = (type(v) == "number") and v or (type(v) == "string" and tonumber(v) or nil)
+	if n and n == n and n > 0 and n < math.huge and n == math.floor(n) then return n end
 end
 local function finiteNumber(v, signed)
 	if readable(v) and type(v) == "number" and v == v and v < math.huge and v > -math.huge and (signed or v >= 0) then
@@ -1734,9 +1736,8 @@ end
 
 function ns.Pricing.GetAllAuctionHousesForItem(itemID, homeEconOverride)
 	if ns.IsLocalSnapshotSuppressed() then return nil end
-	if not readable(itemID) then return nil end
-	local id = tonumber(itemID)
-	if not id or id <= 0 then return nil end
+	local id = validItemID(itemID)
+	if not id then return nil end
 	ns.EnsureSnapshotsLoaded()
 
 	local homeEcon = resolveSnapshotEconomyKey(homeEconOverride)
@@ -1920,9 +1921,8 @@ end
 
 function ns.Pricing.GetItemSnapshotDepth(itemID, econOverride)
 	if ns.IsLocalSnapshotSuppressed() then return nil end
-	if not readable(itemID) then return nil end
-	local id = tonumber(itemID)
-	if not id or id <= 0 then return nil end
+	local id = validItemID(itemID)
+	if not id then return nil end
 	local econKey = resolveSnapshotEconomyKey(econOverride)
 	if not econKey then return nil end
 	local raw = findSnapshotRaw(econKey)
@@ -2015,9 +2015,8 @@ end
 
 local function getItemSnapshotVelocityRaw(itemID, econOverride)
 	if ns.IsLocalSnapshotSuppressed() then return nil end
-	if not readable(itemID) then return nil end
-	local id = tonumber(itemID)
-	if not id or id <= 0 then return nil end
+	local id = validItemID(itemID)
+	if not id then return nil end
 	local econKey = resolveSnapshotEconomyKey(econOverride)
 	if not econKey then return nil end
 	local raw = findSnapshotRaw(econKey)
@@ -2117,15 +2116,8 @@ end
 
 function ns.Pricing.GetItemHeatStrip24h(itemID, econOverride)
 	if ns.IsLocalSnapshotSuppressed() then return nil end
-	local id
-	if type(itemID) == "number" then
-		if not readable(itemID) or itemID <= 0 then return nil end
-		id = itemID
-	else
-		if not readable(itemID) then return nil end
-		id = tonumber(itemID)
-		if not id or id <= 0 then return nil end
-	end
+	local id = validItemID(itemID)
+	if not id then return nil end
 	local econKey = resolveSnapshotEconomyKey(econOverride)
 	if not econKey then return nil end
 	local raw, resolvedKey = findSnapshotRaw(econKey)
@@ -2489,9 +2481,8 @@ end
 
 function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 	if ns.IsLocalSnapshotSuppressed() then return nil end
-	if not readable(itemID) then return nil end
-	local id = tonumber(itemID)
-	if not id or id <= 0 then return nil end
+	local id = validItemID(itemID)
+	if not id then return nil end
 	local econKey = resolveSnapshotEconomyKey(econOverride)
 	if not econKey then return nil end
 	local raw, resolvedKey = findSnapshotRaw(econKey)
@@ -4224,21 +4215,21 @@ function ns.IsItemSellable(outputItemID, staticSellable, isEnchant)
 end
 
 local function sameReagentList(a, b)
-	if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then return false end
+	if not readable(a) or not readable(b) or type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then return false end
 	local mapA = {}
 	for i = 1, #a do
 		local pair = a[i]
-		if type(pair) ~= "table" then return false end
-		local id, qty = tonumber(pair[1]), tonumber(pair[2])
-		if not id or not qty then return false end
+		if not readable(pair) or type(pair) ~= "table" then return false end
+		local id, qty = validItemID(pair[1]), finiteNumber(pair[2])
+		if not id or not qty or qty <= 0 then return false end
 		mapA[id] = (mapA[id] or 0) + qty
 	end
 	local mapB = {}
 	for i = 1, #b do
 		local pair = b[i]
-		if type(pair) ~= "table" then return false end
-		local id, qty = tonumber(pair[1]), tonumber(pair[2])
-		if not id or not qty then return false end
+		if not readable(pair) or type(pair) ~= "table" then return false end
+		local id, qty = validItemID(pair[1]), finiteNumber(pair[2])
+		if not id or not qty or qty <= 0 then return false end
 		mapB[id] = (mapB[id] or 0) + qty
 	end
 	for id, qty in pairs(mapA) do
@@ -4265,16 +4256,19 @@ end
 
 -- Applies live server reagents captured from an open profession window when they differ from catalog data.
 function ns.SyncLiveRecipeReagents(spellID, liveReagents, bank)
-	spellID = tonumber(spellID)
-	if not spellID or spellID <= 0 or type(liveReagents) ~= "table" or #liveReagents == 0 then
+	spellID = validItemID(spellID)
+	if not spellID or not readable(liveReagents) or type(liveReagents) ~= "table" or #liveReagents == 0 then
 		return false
 	end
 	local clean = {}
 	for i = 1, #liveReagents do
 		local pair = liveReagents[i]
-		local id = type(pair) == "table" and tonumber(pair[1]) or nil
-		local qty = type(pair) == "table" and tonumber(pair[2]) or nil
-		if not id or id <= 0 or not qty or qty <= 0 then
+		if not readable(pair) or type(pair) ~= "table" then
+			return false
+		end
+		local id = validItemID(pair[1])
+		local qty = finiteNumber(pair[2])
+		if not id or not qty or qty <= 0 then
 			return false
 		end
 		clean[i] = { id, qty }
@@ -4300,8 +4294,8 @@ function ns.SyncLiveRecipeReagents(spellID, liveReagents, bank)
 			ns.ALL_CATALOG_IDS[clean[i][1]] = true
 		end
 		local db = ns.GetDB()
-		if db then
-			db.liveRecipeReagents = db.liveRecipeReagents or {}
+		if type(db) == "table" then
+			if type(db.liveRecipeReagents) ~= "table" then db.liveRecipeReagents = {} end
 			db.liveRecipeReagents[spellID] = clean
 		end
 		if ns.InvalidateCraftDecisionCache then
@@ -4312,15 +4306,16 @@ function ns.SyncLiveRecipeReagents(spellID, liveReagents, bank)
 end
 
 function ns.RecordRecipeYieldRange(spellID, minMade, maxMade)
-	spellID = tonumber(spellID)
-	local lo = tonumber(minMade)
-	local hi = tonumber(maxMade or minMade)
-	if not spellID or spellID <= 0 or not lo or lo <= 0 then return false end
+	spellID = validItemID(spellID)
+	local lo = finiteNumber(minMade)
+	local hi = (maxMade ~= nil) and finiteNumber(maxMade) or lo
+	if not spellID or not lo or lo <= 0 then return false end
+	if maxMade ~= nil and (not hi or hi <= 0) then return false end
 	if not hi or hi <= 0 then hi = lo end
 	lo = math.floor(lo + 0.5)
 	hi = math.floor(hi + 0.5)
+	if lo <= 0 or hi <= 0 then return false end
 	if lo > hi then lo, hi = hi, lo end
-	spellID = math.floor(spellID + 0.5)
 	local bySpell = ensureRecipesBySpellIndex()
 	local rec = bySpell[spellID]
 	local updated = false
@@ -4331,9 +4326,9 @@ function ns.RecordRecipeYieldRange(spellID, minMade, maxMade)
 		end
 	end
 	local db = ns.GetDB()
-	local baseNum = (rec and tonumber(rec.numMade)) or 1
+	local baseNum = (rec and finiteNumber(rec.numMade)) or 1
 	if type(db) == "table" and (lo ~= hi or lo ~= baseNum) then
-		db.learnedRecipeYields = db.learnedRecipeYields or {}
+		if type(db.learnedRecipeYields) ~= "table" then db.learnedRecipeYields = {} end
 		local prev = db.learnedRecipeYields[spellID]
 		if type(prev) ~= "table" or prev.min ~= lo or prev.max ~= hi then
 			db.learnedRecipeYields[spellID] = { min = lo, max = hi }
@@ -4852,7 +4847,7 @@ local function charOwnsToolItem(toolID, ch, isActive)
 	if not toolID or toolID <= 0 then return false end
 	local tName = ns.ItemName and ns.ItemName(toolID) or nil
 	if type(ch) == "table" and type(tName) == "string" and tName ~= "" then
-		for _, k in ipairs({ "bags", "boundBags", "bank", "mail", "bought" }) do
+		for _, k in ipairs({ "bags", "boundBags", "bank", "mail" }) do
 			local tbl = ch[k]
 			if type(tbl) == "table" and (tonumber(tbl[tName]) or 0) > 0 then
 				return true
@@ -6535,13 +6530,11 @@ function ns.GetCrateReward(crate)
 	return tokens, copper, def and def.unconfirmed and not (custom and custom.tokens)
 end
 
-function ns.BuildCrateRows(opts)
-	ns.BeginEval()
-	opts = opts or {}
-	local evalTok = ns.PushEvalOpts(opts)
+local function buildCrateRowsImpl(opts, evalState)
 	local yieldBudget = type(opts.yieldBudget) == "function" and opts.yieldBudget or nil
 	local minimalBest = opts.minimalBest == true
-	local needle = (opts.search or ""):lower():match("^%s*(.-)%s*$")
+	local rawSearch = (readable(opts.search) and type(opts.search) == "string") and opts.search or ""
+	local needle = rawSearch:lower():match("^%s*(.-)%s*$")
 	local bestOnly = opts.bestOnly and true or false
 	local crateMode = opts.crateMode or "cheapest" -- "cheapest" | "craft" | "buy"
 	local subCraftMode = opts.subCraftMode or "smart"
@@ -6605,8 +6598,6 @@ function ns.BuildCrateRows(opts)
 			end
 		end
 		if lastIdx < #ns.CRATES then opts.outNextIndex = lastIdx + 1 else opts.outDone = true end
-		ns.PopEvalOpts(evalTok)
-		ns.EndEval()
 		local best = bestToken and {pricePerToken=bestToken} or nil
 		if opts.outNextIndex then return nil, best end
 		return {}, best
@@ -6747,13 +6738,13 @@ function ns.BuildCrateRows(opts)
 			end
 				end
 			end
-			if opts.yieldBudget and not opts._isFallback and coroutine.running()
-				and opts.yieldBudget() then
-				ns.PopEvalOpts(evalTok)
+			if yieldBudget and not opts._isFallback and coroutine.running()
+				and yieldBudget() then
+				ns.PopEvalOpts(evalState.tok)
 				ns.EndEval()
 				coroutine.yield()
 				ns.BeginEval()
-				evalTok = ns.PushEvalOpts(opts)
+				evalState.tok = ns.PushEvalOpts(opts)
 			end
 		end
 
@@ -6771,8 +6762,6 @@ function ns.BuildCrateRows(opts)
 		fbOpts.unlockFilter = "all"
 		fbOpts._isFallback = true
 		local fbRows, fbBest, fbPriced, fbTotal = ns.BuildCrateRows(fbOpts)
-		ns.PopEvalOpts(evalTok)
-		ns.EndEval()
 		return fbRows, fbBest, fbPriced, fbTotal, profFilter
 	end
 
@@ -6788,9 +6777,25 @@ function ns.BuildCrateRows(opts)
 		end
 	end
 
-	ns.PopEvalOpts(evalTok)
-	ns.EndEval()
 	return filtered, bestOverallRow, pricedCount, totalCombos, nil
+end
+
+function ns.BuildCrateRows(opts)
+	opts = (readable(opts) and type(opts) == "table") and opts or {}
+	local parentDepth = evalDepth
+	ns.BeginEval()
+	local evalState = { tok = ns.PushEvalOpts(opts) }
+	if type(opts.yieldBudget) == "function" and not opts._isFallback and coroutine.running() then
+		local r1, r2, r3, r4, r5 = buildCrateRowsImpl(opts, evalState)
+		ns.PopEvalOpts(evalState.tok)
+		while evalDepth > parentDepth do ns.EndEval() end
+		return r1, r2, r3, r4, r5
+	end
+	local ok, r1, r2, r3, r4, r5 = pcall(buildCrateRowsImpl, opts, evalState)
+	ns.PopEvalOpts(evalState.tok)
+	while evalDepth > parentDepth do ns.EndEval() end
+	if not ok then error(r1, 0) end
+	return r1, r2, r3, r4, r5
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -6954,53 +6959,54 @@ function ns.GetDailyQuestResetSeconds(nowEpoch)
 	local liveReset = _G.C_DateAndTime
 	if readable(liveReset) and type(liveReset) == "table" and type(liveReset.GetSecondsUntilDailyReset) == "function" then
 		local ok, value = pcall(liveReset.GetSecondsUntilDailyReset)
-		if ok and readable(value) and type(value) == "number" and value > 0 and value <= 172800 then return value, true end
+		local fv = ok and finiteNumber(value) or nil
+		if fv and fv > 0 and fv <= 172800 then return fv, true end
 	end
 	if type(_G.GetQuestResetTime) == "function" then
 		local ok, value = pcall(_G.GetQuestResetTime)
-		if ok and readable(value) and type(value) == "number" and value > 0 and value <= 172800 then return value, true end
+		local fv = ok and finiteNumber(value) or nil
+		if fv and fv > 0 and fv <= 172800 then return fv, true end
 	end
-	local now = tonumber(nowEpoch) or (time and time()) or 0
+	local now = finiteNumber(nowEpoch, true) or (type(time) == "function" and finiteNumber(time(), true)) or 0
 	local rem = 86400 - (now % 86400)
 	return math.max(60, math.min(86400, rem)), false
 end
 
 function ns.FormatWritCooldownShort(sec)
-	sec = tonumber(sec) or 0
+	sec = finiteNumber(sec) or 0
 	if sec >= 3600 then return string.format("%dh", math.max(1, math.floor(sec / 3600 + 0.5))) end
 	return string.format("%dm", math.min(59, math.max(1, math.ceil(sec / 60))))
 end
 
 function ns.RecordWritTurnInCooldown(questID, nowEpoch)
-	if not readable(questID) then return false end
-	local qid = tonumber(questID)
-	if not qid or qid <= 0 then return false end
+	local qid = validItemID(questID)
+	if not qid then return false end
 	local char = ns.activeChar or (ns.app and ns.app.char)
 	if not readable(char) or type(char) ~= "table" then return false end
 	char.writCooldowns = readable(char.writCooldowns) and type(char.writCooldowns) == "table"
-		and not (_G.issecrettable and _G.issecrettable(char.writCooldowns)) and char.writCooldowns or {}
-	local now = tonumber(nowEpoch) or (time and time()) or 0
+		and char.writCooldowns or {}
+	local now = finiteNumber(nowEpoch, true) or (type(time) == "function" and finiteNumber(time(), true)) or 0
 	local rem = ns.GetDailyQuestResetSeconds(now)
 	char.writCooldowns[qid] = now + rem
 	return true
 end
 
 function ns.GetWritCooldownInfo(writ, opts)
-	opts = opts or {}
+	opts = (readable(opts) and type(opts) == "table") and opts or {}
 	local qid
-	if type(writ) == "table" and readable(writ) then
-		if readable(writ.questID) then qid = tonumber(writ.questID) end
-	elseif readable(writ) then
-		qid = tonumber(writ)
+	if readable(writ) and type(writ) == "table" then
+		qid = validItemID(writ.questID)
+	else
+		qid = validItemID(writ)
+	end
+	if not qid then
+		return { hasCooldown = false, available = false, onCooldown = false, remainingSeconds = 0, shortText = "-", sortValue = 999999 }
 	end
 	local allChars = (opts.char == nil) and ns.IsAllCharsCraftableActive(opts) or false
 	local ec = ns._evalCache
 	local cdBucket = ec and ec.writCdByMode and (allChars and ec.writCdByMode.all or ec.writCdByMode.self)
-	if qid and cdBucket and opts.now == nil and opts.char == nil and cdBucket[qid] then
+	if cdBucket and opts.now == nil and opts.char == nil and cdBucket[qid] then
 		return cdBucket[qid]
-	end
-	if not qid or qid <= 0 then
-		return { hasCooldown = false, available = false, onCooldown = false, remainingSeconds = 0, shortText = "-", sortValue = 999999 }
 	end
 	if allChars and type(writ) == "table" then
 		local activeCh = ns.activeChar or (ns.app and ns.app.char)
@@ -7030,13 +7036,13 @@ function ns.GetWritCooldownInfo(writ, opts)
 			end
 		end
 	end
-	local now = (readable(opts.now) and tonumber(opts.now)) or (time and time()) or 0
+	local now = finiteNumber(opts.now, true) or (type(time) == "function" and finiteNumber(time(), true)) or 0
 	local defaultChar = ns.activeChar or (ns.app and ns.app.char)
 	local char = (readable(opts.char) and opts.char) or defaultChar
 	local savedMap = readable(char) and type(char) == "table" and readable(char.writCooldowns)
-		and type(char.writCooldowns) == "table" and not (_G.issecrettable and _G.issecrettable(char.writCooldowns))
+		and type(char.writCooldowns) == "table"
 		and char.writCooldowns or nil
-	local savedExp = savedMap and readable(savedMap[qid]) and tonumber(savedMap[qid]) or nil
+	local savedExp = savedMap and finiteNumber(savedMap[qid], true) or nil
 	if savedExp and savedExp <= now then savedMap[qid] = nil; savedExp = nil end
 	local questLog = _G.C_QuestLog
 	local liveFn
@@ -7384,11 +7390,9 @@ function ns.BuildRecipeRow(recipe, opts, evaluated)
 	return row
 end
 
-function ns.BuildRecipeRows(opts)
-	ns.BeginEval()
-	opts = opts or {}
-	local evalTok = ns.PushEvalOpts(opts)
-	local needle = (opts.search or ""):lower():match("^%s*(.-)%s*$")
+local function buildRecipeRowsImpl(opts)
+	local rawSearch = (readable(opts.search) and type(opts.search) == "string") and opts.search or ""
+	local needle = rawSearch:lower():match("^%s*(.-)%s*$")
 	local profFilter = opts.profFilter or "all"
 	local unlockFilter = opts.knownRecipesOnly and "known" or (opts.unlockFilter or "all")
 	local sellableFilter = opts.sellableFilter or "all" -- "all" | "yes" | "no"
@@ -7576,9 +7580,19 @@ function ns.BuildRecipeRows(opts)
 		end
 	end
 
-	ns.PopEvalOpts(evalTok)
-	ns.EndEval()
 	return rows, bestProfitRow, profitableCount, totalMatched, summary
+end
+
+function ns.BuildRecipeRows(opts)
+	opts = (readable(opts) and type(opts) == "table") and opts or {}
+	local parentDepth = evalDepth
+	ns.BeginEval()
+	local evalTok = ns.PushEvalOpts(opts)
+	local ok, r1, r2, r3, r4, r5 = pcall(buildRecipeRowsImpl, opts)
+	ns.PopEvalOpts(evalTok)
+	while evalDepth > parentDepth do ns.EndEval() end
+	if not ok then error(r1, 0) end
+	return r1, r2, r3, r4, r5
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -7920,17 +7934,15 @@ function ns.BuildForgedDeliveryRows(opts)
 	return result
 end
 
-function ns.BuildReputationOverview(opts)
-	ns.BeginEval()
-	opts = opts or {}
-	local evalTok = ns.PushEvalOpts(opts)
+local function buildReputationOverviewImpl(opts)
 	local repState = opts.repState or ns.GetMerchantReputation()
 	local profMap = opts.profMap or ns.GetPlayerProfessions()
 	local profFilter = opts.profFilter or "all"
 	local unlockFilter = opts.unlockFilter or "all"
-	local rankFilter = opts.rankFilter or 0 -- 0=All, 4=Neutral, 5=Friendly, 6=Honored, 7=Revered, 8=Exalted
-	local needle = (opts.search or ""):lower():match("^%s*(.-)%s*$")
-	local simStartRep = opts.simStartRep -- nil = live standing, or integer total rep from Neutral 0
+	local rankFilter = finiteNumber(opts.rankFilter) or 0 -- 0=All, 4=Neutral, 5=Friendly, 6=Honored, 7=Revered, 8=Exalted
+	local rawSearch = (readable(opts.search) and type(opts.search) == "string") and opts.search or ""
+	local needle = rawSearch:lower():match("^%s*(.-)%s*$")
+	local simStartRep = finiteNumber(opts.simStartRep, true) -- nil = live standing, or integer total rep from Neutral 0
 	local includeShippingLabel = opts.includeShippingLabel and true or false
 
 	local currentTotalRep = (simStartRep ~= nil) and simStartRep or repState.totalFromNeutral
@@ -8129,7 +8141,7 @@ function ns.BuildReputationOverview(opts)
 		milestones = milestones,
 		unlocks = unlocks,
 	}
-	local ok, forgedRes = pcall(ns.BuildForgedDeliveryRows, {
+	local forgedRes = ns.BuildForgedDeliveryRows({
 		forgedMode = opts.forgedMode,
 		humanDiplomacy = opts.humanDiplomacy,
 		favorCrateKey = opts.favorCrateKey,
@@ -8143,9 +8155,6 @@ function ns.BuildReputationOverview(opts)
 		profMap = profMap,
 		repState = repState,
 	})
-	ns.PopEvalOpts(evalTok)
-	ns.EndEval()
-	if not ok then error(forgedRes, 0) end
 	repOut.forgedSummary = {
 		bestSelfFundedRow = forgedRes.bestSelfFunded,
 		bestBankedRow = forgedRes.bestBanked,
@@ -8166,6 +8175,18 @@ function ns.BuildReputationOverview(opts)
 		totalCrates = forgedRes.meta and forgedRes.meta.totalCrates or 0,
 		rows = forgedRes.rows,
 	}
+	return repOut
+end
+
+function ns.BuildReputationOverview(opts)
+	opts = (readable(opts) and type(opts) == "table") and opts or {}
+	local parentDepth = evalDepth
+	ns.BeginEval()
+	local evalTok = ns.PushEvalOpts(opts)
+	local ok, repOut = pcall(buildReputationOverviewImpl, opts)
+	ns.PopEvalOpts(evalTok)
+	while evalDepth > parentDepth do ns.EndEval() end
+	if not ok then error(repOut, 0) end
 	return repOut
 end
 

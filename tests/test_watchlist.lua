@@ -1273,6 +1273,138 @@ do
 	W.Clear()
 end
 
+-- 13. Cycle 2 Regressions: UIUX-28 (chevron tint, icon texcoord, 2-col Esc popover), H-LIST-05, #553 ternaries
+do
+	W.Clear()
+	W.Add({ kind = "item", itemID = 4304 })
+	W.Add({ kind = "recipe", spellID = profRecipe.spellID })
+	W.Refresh(wlCtx)
+
+	-- UIUX-28(1): Active sort header chevron includes :r:g:b vertex tint
+	local sawTintedChev = false
+	for _, hbtn in ipairs(tbl.headerBtns or {}) do
+		local txt = hbtn and hbtn.fs and hbtn.fs:GetText() or ""
+		if txt:find("icon_chevron_down", 1, true) and txt:match(":%d+:%d+:%d+|t") then
+			sawTintedChev = true
+			break
+		end
+	end
+	check(sawTintedChev, "UIUX-28: Active Watchlist sort header chevron includes :r:g:b vertex tint")
+
+	-- UIUX-28(2): Column popover uses 2-column compact height <= 360px, clamps to screen, closes on ESC
+	W.ToggleColumnSettings(true)
+	local pop = view.colSettingsPopover
+	check(pop and pop:IsShown() and pop:GetHeight() <= 360,
+		"UIUX-28: Watchlist 2-col column popover fits <= 360px height (got " .. tostring(pop and pop:GetHeight()) .. ")")
+	check(pop._catcher ~= nil and pop._catcher:IsShown(), "UIUX-28: Click-outside catcher shows when popover opens")
+	if pop._scripts and pop._scripts.OnKeyDown then
+		pop._scripts.OnKeyDown(pop, "ESCAPE")
+	end
+	check(not pop:IsShown() and not pop._catcher:IsShown(), "UIUX-28: ESC dismisses Watchlist column popover and catcher")
+
+	-- UIUX-28(3): Row name icon uses cropped texcoords (0.08, 0.92, 0.08, 0.92)
+	local capturedCrop
+	local origCreateFrame = _G.CreateFrame
+	_G.CreateFrame = function(...)
+		local fr = origCreateFrame(...)
+		local origCT = fr and fr.CreateTexture
+		if type(origCT) == "function" then
+			fr.CreateTexture = function(self, ...)
+				local tex = origCT(self, ...)
+				local origTC = tex and tex.SetTexCoord
+				if type(origTC) == "function" then
+					tex.SetTexCoord = function(t, l, r, top, bot)
+						t._capturedTexCoord = { l, r, top, bot }
+						if approx(l, 0.08, 0.001) and approx(r, 0.92, 0.001)
+							and approx(top, 0.08, 0.001) and approx(bot, 0.92, 0.001) then
+							capturedCrop = t._capturedTexCoord
+						end
+						return origTC(t, l, r, top, bot)
+					end
+				end
+				return tex
+			end
+		end
+		return fr
+	end
+	local existingFrames = #(tbl.scrollBox._frames or {})
+	for idx = 1, existingFrames + 2 do
+		W.Add({ kind = "item", itemID = 900000 + idx })
+	end
+	W.Refresh(wlCtx)
+	_G.CreateFrame = origCreateFrame
+	check(capturedCrop ~= nil, "UIUX-28: Watchlist row icon applies (0.08, 0.92, 0.08, 0.92) texcoords")
+
+	-- H-LIST-20: Secret-table & secret-value safety in posInt, parseKeyString, and W.NormalizeKey / Add / Toggle / Contains
+	local secretTbl = setmetatable({}, {
+		__index = function() error("attempt to index secret table") end,
+		__newindex = function() error("attempt to index secret table") end,
+	})
+	local secretVal = setmetatable({}, {
+		__tostring = function() error("attempt to stringify secret value") end,
+	})
+	local origIsSecretVal = _G.issecretvalue
+	local origIsSecretTbl = _G.issecrettable
+	_G.issecretvalue = function(v) return v == secretVal or v == secretTbl end
+	_G.issecrettable = function(v) return v == secretTbl end
+	local okS1, kS1 = pcall(W.Add, secretTbl)
+	local okS2, kS2 = pcall(W.NormalizeKey, { recipe = secretTbl })
+	local okS3, kS3 = pcall(W.NormalizeKey, { row = secretTbl })
+	local okS4, kS4 = pcall(W.NormalizeKey, { row = { recipe = secretTbl } })
+	local okS5, kS5 = pcall(W.NormalizeKey, { itemID = secretVal, spellID = secretVal, key = secretVal, kind = secretVal })
+	local okS6, kS6 = pcall(W.NormalizeKey, { kind = secretVal, itemID = 4304 })
+	local okS7, rS7 = pcall(W.Contains, secretTbl)
+	local okS8, rS8 = pcall(W.Toggle, secretTbl)
+	_G.issecretvalue = origIsSecretVal
+	_G.issecrettable = origIsSecretTbl
+	check(okS1 and kS1 == nil, "H-LIST-20: W.Add(SECRET_TBL) returns nil safely without crashing")
+	check(okS2 and kS2 == nil, "H-LIST-20: W.NormalizeKey({ recipe = SECRET_TBL }) returns nil safely")
+	check(okS3 and kS3 == nil, "H-LIST-20: W.NormalizeKey({ row = SECRET_TBL }) returns nil safely")
+	check(okS4 and kS4 == nil, "H-LIST-20: W.NormalizeKey({ row = { recipe = SECRET_TBL } }) returns nil safely")
+	check(okS5 and kS5 == nil, "H-LIST-20: W.NormalizeKey with secret scalar fields returns nil safely")
+	check(okS6 and kS6 == "item:4304", "H-LIST-20: W.NormalizeKey with secret kind still resolves safe itemID")
+	check(okS7 and rS7 == false, "H-LIST-20: W.Contains(SECRET_TBL) returns false safely")
+	check(okS8 and rS8 == false, "H-LIST-20: W.Toggle(SECRET_TBL) returns false safely")
+
+	-- H-LIST-05: Watchlist default money columns have >= 70px minWidth inside <= 996px budget
+	for _, mKey in ipairs({ "unitAH", "portfolioValue", "craftCost", "profit", "trend24hDelta" }) do
+		local foundCol
+		for _, c in ipairs(tbl.columns or {}) do
+			if c.key == mKey then foundCol = c; break end
+		end
+		check(foundCol and (foundCol.minWidth or 0) >= 70,
+			"H-LIST-05: Watchlist money column '" .. mKey .. "' has minWidth >= 70 (got " .. tostring(foundCol and foundCol.minWidth) .. ")")
+	end
+
+	-- #553: W.Toggle removal returns (false, key, nil) and applyAHCut=false overrides db.applyAHCut=true
+	local togAdded, togKey, togEntry = W.Toggle({ kind = "item", itemID = 4304 })
+	check(togAdded == false and togKey == "item:4304" and togEntry == nil,
+		"#553: W.Toggle removal returns (false, key, nil) without stale entry")
+	local cutSnap = {
+		[profRecipe.outputItemID] = { minBuyout = 100000, marketValue = 100000, historical = 100000, qty = 5, dailySold = 5.0 },
+	}
+	for _, rg in ipairs(profRecipe.reagents or {}) do
+		local rgID = rg and (rg[1] or rg.itemID or rg.id)
+		if rgID then
+			cutSnap[rgID] = { minBuyout = 5000, marketValue = 5000, historical = 5000, qty = 20, dailySold = 10.0 }
+		end
+	end
+	host.loadSyntheticSnapshots({ items = cutSnap })
+	if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+	local prevCut = MerchantMasterDB.applyAHCut
+	MerchantMasterDB.applyAHCut = true
+	local rowsNoCut = W.EvaluateRows({ db = MerchantMasterDB, applyAHCut = false })
+	local rowsWithCut = W.EvaluateRows({ db = MerchantMasterDB, applyAHCut = true })
+	MerchantMasterDB.applyAHCut = prevCut
+	local pNoCut, pWithCut
+	for _, r in ipairs(rowsNoCut) do if r.kind == "recipe" then pNoCut = r.profit end end
+	for _, r in ipairs(rowsWithCut) do if r.kind == "recipe" then pWithCut = r.profit end end
+	check(pNoCut ~= nil and pWithCut ~= nil and pNoCut > pWithCut,
+		"#553: Watchlist EvaluateRows honors explicit context.applyAHCut=false over db.applyAHCut=true (noCut="
+		.. tostring(pNoCut) .. ", withCut=" .. tostring(pWithCut) .. ")")
+	W.Clear()
+end
+
 -- Cleanup
 host.clearSyntheticSnapshots()
 MerchantMasterDB.shoppingList = {}

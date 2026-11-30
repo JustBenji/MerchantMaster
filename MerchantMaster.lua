@@ -353,20 +353,54 @@ function app.getBankContainers()
 	return bank
 end
 
-local BAGS, BANK = app.getBagContainers(), app.getBankContainers()
-
 local function forEachBagItem(fn, containers)
-	for _, bag in ipairs(containers or app.getBagContainers()) do
-		local slots = C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(bag)
-			or (GetContainerNumSlots and GetContainerNumSlots(bag)) or 0
+	local isSecV = _G.issecretvalue
+	local isSecT = _G.issecrettable
+	local function safeVal(v)
+		if isSecV and isSecV(v) then return false end
+		if type(v) == "table" and isSecT and isSecT(v) then return false end
+		return true
+	end
+	local function finitePos(v)
+		if not safeVal(v) then return nil end
+		local n = (type(v) == "number") and v or (type(v) == "string" and tonumber(v) or nil)
+		if n and n == n and n > 0 and n < math.huge then return n end
+		return nil
+	end
+	local list = (safeVal(containers) and type(containers) == "table") and containers or app.getBagContainers()
+	for _, bag in ipairs(list) do
+		local slotsRaw = 0
+		if C_Container and type(C_Container.GetContainerNumSlots) == "function" then
+			local ok, s = pcall(C_Container.GetContainerNumSlots, bag)
+			if ok then slotsRaw = s end
+		elseif type(GetContainerNumSlots) == "function" then
+			local ok, s = pcall(GetContainerNumSlots, bag)
+			if ok then slotsRaw = s end
+		end
+		local slots = finitePos(slotsRaw)
+		slots = slots and math.floor(slots) or 0
 		for slot = 1, slots do
 			local link, stack, icon, isBound, itemID
-			if C_Container and C_Container.GetContainerItemInfo then
-				local info = C_Container.GetContainerItemInfo(bag, slot)
-				if info then link, stack, icon, isBound, itemID = info.hyperlink, info.stackCount, info.iconFileID, info.isBound == true, tonumber(info.itemID) end
-			elseif GetContainerItemInfo then
-				local tex, count, _, _, _, _, l, _, _, id, bound = GetContainerItemInfo(bag, slot)
-				link, stack, icon, isBound, itemID = l, count, tex, bound == true, tonumber(id)
+			if C_Container and type(C_Container.GetContainerItemInfo) == "function" then
+				local ok, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
+				if ok and safeVal(info) and type(info) == "table" then
+					if safeVal(info.hyperlink) and type(info.hyperlink) == "string" then link = info.hyperlink end
+					stack = finitePos(info.stackCount)
+					if safeVal(info.iconFileID) then icon = info.iconFileID end
+					isBound = safeVal(info.isBound) and (info.isBound == true) or false
+					local id = finitePos(info.itemID)
+					if id and id == math.floor(id) then itemID = id end
+				end
+			elseif type(GetContainerItemInfo) == "function" then
+				local ok, tex, count, _, _, _, _, l, _, _, idRaw, bound = pcall(GetContainerItemInfo, bag, slot)
+				if ok then
+					if safeVal(l) and type(l) == "string" then link = l end
+					stack = finitePos(count)
+					if safeVal(tex) then icon = tex end
+					isBound = safeVal(bound) and (bound == true) or false
+					local id = finitePos(idRaw)
+					if id and id == math.floor(id) then itemID = id end
+				end
 			end
 			if link or (itemID and itemID > 0) then fn(bag, slot, link, stack or 1, icon, isBound, itemID) end
 		end
@@ -567,6 +601,9 @@ local function alts()
 end
 app.getAlts = alts
 
+local mailCount, bankCount, altCount, ownedCounts, ownedCountsByID, sameCounts, sameProfKeys
+local readMailboxOwnership, scanBank, scanGear, matchProfKeyByName, syncActiveCharProfs, sanitizeKnownRecipes, scanTradeSkillWindow
+do
 local function nowEpochSafe()
 	local v = _G.time and _G.time()
 	if type(v) == "number" then return v end
@@ -666,15 +703,15 @@ local function findCharKeyByTable(targetTbl)
 	return nil
 end
 
-local function mailCount(name)
+function mailCount(name)
 	return (app.char.mail and app.char.mail[name]) or 0
 end
 
-local function bankCount(name)
+function bankCount(name)
 	return (app.char.bank and app.char.bank[name]) or 0
 end
 
-local function altCount(name)
+function altCount(name)
 	local n = 0
 	for _, c in ipairs(alts()) do
 		n = n + ((c.bags or {})[name] or 0)
@@ -688,7 +725,7 @@ local function altCount(name)
 	return n
 end
 
-local function ownedCounts()
+function ownedCounts()
 	local rev = app.ownershipRev or 0
 	if app._cachedOwnedCounts and app._cachedOwnedCountsRev == rev then return app._cachedOwnedCounts end
 	local counts = {}
@@ -718,7 +755,7 @@ local function ownedCounts()
 	return counts
 end
 
-local function ownedCountsByID()
+function ownedCountsByID()
 	local rev = app.ownershipRev or 0
 	if app._cachedOwnedCountsByID and app._cachedOwnedCountsByIDRev == rev then
 		return app._cachedOwnedCountsByID
@@ -841,12 +878,12 @@ function app.getItemOwnershipBreakdown(itemID, name)
 	return { bags = math.max(0, bags), bank = math.max(0, bank), mail = math.max(0, mail), inTransit = math.max(0, transitHere), alts = altEntries }
 end
 
-local function sameCounts(a,b)
+function sameCounts(a,b)
     for key,value in pairs(a or {}) do if value~=((b or {})[key] or 0) then return false end end
     for key,value in pairs(b or {}) do if value~=((a or {})[key] or 0) then return false end end
     return true
 end
-local function sameProfKeys(a,b)
+function sameProfKeys(a,b)
     for key in pairs(a or {}) do if not (b and b[key]) then return false end end
     for key in pairs(b or {}) do if not (a and a[key]) then return false end end
     return true
@@ -973,7 +1010,7 @@ function app.CommitMailboxSnapshot(snapshot)
     if analytics and analytics.Capture and analytics.Capture.MailboxSnapshotCommitted then analytics.Capture.MailboxSnapshotCommitted() end
     return changed
 end
-local function readMailboxOwnership(allowEmpty, allowPartial)
+function readMailboxOwnership(allowEmpty, allowPartial)
     if not _G.GetInboxNumItems or not _G.GetInboxHeaderInfo or not _G.GetInboxItem then return end
     local count,total=_G.GetInboxNumItems()
     local function secret(v)
@@ -1164,7 +1201,7 @@ local function hookMailboxTake(name)
 end
 for _,name in ipairs({"TakeInboxMoney","AutoLootMailItem","TakeInboxItem","ReturnInboxItem"}) do hookMailboxTake(name) end
 
-local function scanBank()
+function scanBank()
 	local counts, boundCounts = bagCounts(app.getBankContainers())
 	local changed = not sameCounts(app.char.bank, counts)
 	if changed then app.ownershipRev = (app.ownershipRev or 0) + 1 end
@@ -1180,7 +1217,7 @@ end
 app.scanBags = bagCounts
 app.scanBank = scanBank
 
-local function scanGear()
+function scanGear()
 	if not GetInventoryItemLink then return end
 	local gear = {}
 	for slot = 1, 19 do
@@ -1201,7 +1238,7 @@ local function scanGear()
 end
 app.scanGear = scanGear
 
-local function matchProfKeyByName(profName)
+function matchProfKeyByName(profName)
 	if type(profName) ~= "string" or profName == "" then return nil end
 	local low = profName:lower()
 	for _, p in ipairs(ns.PROFESSIONS) do
@@ -1263,7 +1300,7 @@ local function rebuildKnownDerivedFromSpells(ch)
 	end
 end
 
-local function syncActiveCharProfs()
+function syncActiveCharProfs()
 	local ch = app.char
 	if type(ch) ~= "table" then return end
 	local liveMap = ns.GetLivePlayerProfessions and ns.GetLivePlayerProfessions()
@@ -1278,7 +1315,7 @@ local function syncActiveCharProfs()
 	end
 end
 
-local function sanitizeKnownRecipes(ch)
+function sanitizeKnownRecipes(ch)
 	if not ch or not MerchantMasterDB then return false end
 	ch.knownSpells = ch.knownSpells or {}
 	ch.knownOutputs = ch.knownOutputs or {}
@@ -1361,7 +1398,7 @@ local function sanitizeKnownRecipes(ch)
 	return changed
 end
 
-local function scanTradeSkillWindow()
+function scanTradeSkillWindow()
 	if not MerchantMasterDB then return false end
 	if ns.IsForeignTradeSkill and ns.IsForeignTradeSkill() then return false end
 	MerchantMasterDB.knownSpells = MerchantMasterDB.knownSpells or {}
@@ -1619,10 +1656,14 @@ if C_AuctionHouse and C_AuctionHouse.ConfirmCommoditiesPurchase and hooksecurefu
 		end
 	end)
 end
+end -- end inventory/tradeskill helpers scope
 
 ---------------------------------------------------------------------------------------------------
 -- Waylaid Crates in Player's Bags + Tooltip Enhancer
 
+local bagCrates, rankBundles, bundleText, suppressCratePostCall, isSecretVal, isSecretTbl
+local crateMoneyText, crateRateText, buildCrateTooltipInfo, appendCrateBundleLines, appendCrateRepLines
+do
 local BUNDLE_LINE = "^%s*%-%s*(%d+)%s*[xX]?%s+(.-)%s*$"
 local function parseBundles(text, out)
 	for line in (text .. "\n"):gmatch("(.-)\r?\n") do
@@ -1649,7 +1690,7 @@ local function tooltipBundles(tooltip)
 	return bundles
 end
 
-local function bagCrates()
+function bagCrates()
 	if not app.bagsDirty and app.cachedBagCrates then
 		return app.cachedBagCrates
 	end
@@ -1709,7 +1750,7 @@ local function lotsFor(lots, qty)
 	return kept
 end
 
-local function rankBundles(bundles, counts, crateName)
+function rankBundles(bundles, counts, crateName)
 	local ranked = {}
 	local scanned = crateName and app.costs[crateName]
 	for _, b in ipairs(bundles) do
@@ -1753,7 +1794,7 @@ local function missingFor(name)
 	return total
 end
 
-local function bundleText(b)
+function bundleText(b)
 	local text = string.format("%d/%d %s", math.min(b.have, b.count), b.count, b.name)
 	local where = {}
 	local mail = (not MerchantMasterDB or MerchantMasterDB.includeMail ~= false) and mailCount(b.name) or 0
@@ -1788,7 +1829,7 @@ local seenCrateTooltip = setmetatable({}, { __mode = "k" })
 local clearHookedCrateTooltip = setmetatable({}, { __mode = "k" })
 local seenEconTooltip = setmetatable({}, { __mode = "k" })
 local clearHookedEconTooltip = setmetatable({}, { __mode = "k" })
-local suppressCratePostCall = false
+suppressCratePostCall = false
 
 function app.setTooltipCraftCost(on)
 	if not MerchantMasterDB then return end
@@ -1827,7 +1868,7 @@ function app.setCrateTooltips(on)
 	end
 end
 
-local function isSecretVal(value)
+function isSecretVal(value)
 	if _G.issecretvalue then
 		local ok, result = pcall(_G.issecretvalue, value)
 		return not ok or result == true
@@ -1835,7 +1876,7 @@ local function isSecretVal(value)
 	return false
 end
 
-local function isSecretTbl(value)
+function isSecretTbl(value)
 	if _G.issecrettable then
 		local ok, result = pcall(_G.issecrettable, value)
 		return not ok or result == true
@@ -1972,7 +2013,7 @@ local function ensureCrateClearHook(tooltip)
 	if ok then clearHookedCrateTooltip[tooltip] = true end
 end
 
-local function crateMoneyText(val, signed)
+function crateMoneyText(val, signed)
 	if isSecretVal(val) or type(val) ~= "number" or val ~= val or val >= math.huge or val <= -math.huge then
 		local pal = (ns.Theme and ns.Theme.PALETTE) or {}
 		return "|cff" .. (pal.hexMuted or "98989d") .. "-|r"
@@ -1986,7 +2027,7 @@ local function crateMoneyText(val, signed)
 	return ns.FormatMoneyCompact(val, signed, "tooltips")
 end
 
-local function crateRateText(val)
+function crateRateText(val)
 	local pal = (ns.Theme and ns.Theme.PALETTE) or {}
 	if isSecretVal(val) or type(val) ~= "number" or val ~= val or val >= math.huge or val <= -math.huge then
 		return "|cff" .. (pal.hexMuted or "98989d") .. "-|r"
@@ -2008,7 +2049,7 @@ local function formatEquivRep(val)
 	return string.format("%.1f", eq)
 end
 
-local function buildCrateTooltipInfo(target, opts)
+function buildCrateTooltipInfo(target, opts)
 	if not ns.BuildCrateTooltipData then return nil end
 	local db = MerchantMasterDB
 	local callOpts = {
@@ -2030,7 +2071,7 @@ local function buildCrateTooltipInfo(target, opts)
 	return ns.BuildCrateTooltipData(target, callOpts)
 end
 
-local function appendCrateBundleLines(tooltip, info, skipFillTotal)
+function appendCrateBundleLines(tooltip, info, skipFillTotal)
 	for _, b in ipairs(info.bundles or {}) do
 		local readySuffix = ((b.owned or 0) > 0 and (b.missing or 0) == 0) and " (Ready)" or ""
 		local left = string.format("%s%dx %s%s%s",
@@ -2056,7 +2097,7 @@ local function appendCrateBundleLines(tooltip, info, skipFillTotal)
 	end
 end
 
-local function appendCrateRepLines(tooltip, info)
+function appendCrateRepLines(tooltip, info)
 	tooltip:AddDoubleLine("  Reputation", string.format("+%d Rep", info.forgedRep or 50), 0.90, 0.92, 0.95, 0.40, 0.85, 1.00)
 	local incLabel = (info.forgedMode == "banked") and "  Cost / Rep (inc. crate, Banked)" or "  Cost / Rep (inc. crate)"
 	local exLabel = (info.forgedMode == "banked") and "  Cost / Rep (ex. crate, Banked)" or "  Cost / Rep (ex. crate)"
@@ -2537,6 +2578,7 @@ ns.MarketScan.Initialize(app, {
 	lotsPrice = lotsPrice, lotsFor = lotsFor, ownedCounts = ownedCounts,
 	bagCrates = bagCrates, atAH = atAH,
 })
+end -- end bag-crates & tooltip enhancer scope
 app.lookupID = lookupID
 
 function app.ensureCartBuyerBidHook()
@@ -3665,7 +3707,10 @@ app._currencyOptsCache = {}
 local function moneyText(copper, signed, opts)
 	if (_G.issecretvalue and _G.issecretvalue(copper)) or (type(copper) == "table" and _G.issecrettable and _G.issecrettable(copper)) then return "--" end
 	if type(copper) ~= "number" or copper ~= copper or copper >= math.huge or copper <= -math.huge then return "--" end
-	local sec = (type(opts) == "table" and opts.section) or app._currencySectionByTab[app.activeTab] or "mm_merchant"
+	local sec = (type(opts) == "string" and opts ~= "" and opts)
+		or (type(opts) == "table" and opts.section)
+		or app._currencySectionByTab[app.activeTab]
+		or "mm_merchant"
 	local effOpts = opts
 	if type(opts) == "table" then
 		if not opts.section then
@@ -4198,7 +4243,10 @@ function app.canFitToolbarCharScope()
 		local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1840
 		tw = pw - 216 - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 84 + 8)
 	end
-	return tw >= 910
+	local rbW = (app.ui and app.ui.statusCapsule and app.ui.statusCapsule._getRefreshButtonWidth)
+		and app.ui.statusCapsule._getRefreshButtonWidth() or 24
+	local extraBtnW = math.max(0, rbW - 24)
+	return tw >= (910 + extraBtnW)
 end
 
 function app.setCraftableAllChars(on)
@@ -4397,6 +4445,8 @@ statusCapsule:SetScript("OnLeave", function(self)
 end)
 app.ui.statusCapsule = statusCapsule
 
+local statusEconFs, statusVDiv, statusSyncFs, statusServerFs
+do
 local statusDot = statusCapsule:CreateTexture(nil, "ARTWORK")
 statusDot:SetSize(6, 6)
 statusDot:SetPoint("LEFT", statusCapsule, "LEFT", 12, 0)
@@ -4407,7 +4457,7 @@ local initGreen = getPal().accentGreen or { 0.19, 0.82, 0.35, 1 }
 statusDot:SetVertexColor(initGreen[1], initGreen[2], initGreen[3], 1)
 app.ui.statusDot = statusDot
 
-local statusEconFs = statusCapsule:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+statusEconFs = statusCapsule:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 statusEconFs:SetPoint("LEFT", statusDot, "RIGHT", 7, 0)
 statusEconFs:SetJustifyH("LEFT")
 statusEconFs:SetWordWrap(false)
@@ -4419,7 +4469,7 @@ do
 end
 app.ui.statusEconFs = statusEconFs
 
-local statusVDiv = statusCapsule:CreateTexture(nil, "ARTWORK")
+statusVDiv = statusCapsule:CreateTexture(nil, "ARTWORK")
 statusVDiv:SetSize(1, 14)
 statusVDiv:SetPoint("LEFT", statusEconFs, "RIGHT", 8, 0)
 do
@@ -4428,7 +4478,7 @@ do
 end
 app.ui.statusVDiv = statusVDiv
 
-local statusSyncFs = statusCapsule:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+statusSyncFs = statusCapsule:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 statusSyncFs:SetPoint("LEFT", statusVDiv, "RIGHT", 8, 0)
 -- Hard right clearance (12 gap + 24 refresh + 5 pad): the label truncates before it can run under the button
 statusSyncFs:SetPoint("RIGHT", statusCapsule, "RIGHT", -41, 0)
@@ -4442,7 +4492,7 @@ do
 end
 app.ui.statusSyncFs = statusSyncFs
 
-local statusServerFs = statusCapsule:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+statusServerFs = statusCapsule:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 statusServerFs:SetPoint("LEFT", statusDot, "RIGHT", 6, 0)
 statusServerFs:SetText("Normal · Horde  |  AH --")
 statusServerFs:Hide()
@@ -4539,6 +4589,7 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 		return mw
 	end
 	local rbW = statusCapsule._getRefreshButtonWidth()
+	local extraBtnW = math.max(0, rbW - 24)
 	local STATUS_LEAD_W, STATUS_MID_W, STATUS_TAIL_W = 12 + 6 + 7, 8 + 1 + 8, 8 + rbW + 5 + 4
 	local w1 = measureFs(statusEconFs, econStr, false)
 	local w2 = measureFs(statusSyncFs, syncStr, true)
@@ -4568,7 +4619,7 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 				if subLeft < hdrLeft then subLeft = hdrLeft + 316 end
 				safeLeft = math.max(safeLeft, subLeft + subW + 12)
 			end
-			maxAvailW = math.max(300, math.floor(capsuleRight - safeLeft))
+			maxAvailW = math.max(300 + extraBtnW, math.floor(capsuleRight - safeLeft))
 		else
 			local tw = (toolbar.GetWidth and toolbar:GetWidth()) or 0
 			if tw <= 0 then
@@ -4577,13 +4628,28 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 				tw = math.max(200, pw - 588 - (306 + cartW))
 			end
 			local leftSlack = math.max(0, 588 - (316 + subW + 12))
-			maxAvailW = math.max(300, math.floor((tw - 46) + leftSlack))
+			maxAvailW = math.max(300 + extraBtnW, math.floor((tw - 46) + leftSlack))
 		end
 	else
-		local leftUsed = (app.ui and app.ui.charScopeSeg and app.ui.charScopeSeg.frame and app.ui.charScopeSeg.frame:IsShown()) and 648 or 486
-		maxAvailW = math.max(256, ((toolbar.GetWidth and toolbar:GetWidth()) or 760) - leftUsed)
+		if app.ui and app.ui.charScopeSeg and app.ui.charScopeSeg.frame and app.ui.charScopeSeg.frame:IsShown()
+			and app.canFitToolbarCharScope and not app.canFitToolbarCharScope() and app.syncToolbarCharScope then
+			app.syncToolbarCharScope(true)
+		end
+		local tbW = (toolbar.GetWidth and toolbar:GetWidth()) or 0
+		if tbW <= 200 then
+			local cartW = (app.ui and app.ui.topCartBtn and app.ui.topCartBtn.GetWidth and app.ui.topCartBtn:GetWidth()) or 184
+			local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1840
+			tbW = math.max(760, pw - 216 - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 84 + 8))
+		end
+		local charShown = (app.ui and app.ui.charScopeSeg and app.ui.charScopeSeg.frame and app.ui.charScopeSeg.frame:IsShown()) and true or false
+		local leftUsed = charShown and 648 or 486
+		local rawAvail = math.floor(tbW - leftUsed)
+		if charShown then
+			maxAvailW = math.max(176, rawAvail)
+		else
+			maxAvailW = math.max(256 + extraBtnW, rawAvail)
+		end
 	end
-	local extraBtnW = math.max(0, rbW - 24)
 	local hardCap = (customSkin and (minSyncW and 400 or 330) or 440) + extraBtnW
 	local cap = math.min(hardCap, maxAvailW)
 	if w < 176 then
@@ -4601,6 +4667,7 @@ updateStatusCapsuleWidth("Normal \194\183 Horde", "AH Ready")
 
 if toolbar.HookScript then
 	toolbar:HookScript("OnSizeChanged", function()
+		if app.syncToolbarCharScope then app.syncToolbarCharScope(true) end
 		if app.updateScanChrome then app.updateScanChrome() end
 	end)
 end
@@ -4728,6 +4795,7 @@ toolbar:HookScript("OnShow", function(self)
 		end)
 	end
 end)
+end -- end statusCapsule internals scope
 
 
 -- Main Workspace below floating toolbar (12px outer padding, 16px gap below 48px toolbar)
@@ -5045,7 +5113,7 @@ end
 
 -- Fable 5.2 Design 1 Sidebar (Search Capsule, 4 Grouped Nav Sections, Pinned Rep & Wallet Card)
 -- + Floating Filters & Tools Popover (`sidebarOptionsHost`) hosting all legacy/advanced panel controls
-do
+;(function()
 	local SB_SIDEBAR_W = 192
 	local searchWrap = CreateFrame("Frame", nil, sidebar)
 	searchWrap:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -74)
@@ -5216,6 +5284,7 @@ do
 		if gi > 1 then navY = navY - 3 end
 		local secFs = secHeaderLayer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		secFs._mmTitle = grp.title
+		secFs._mmBaseY = navY
 		secFs:SetPoint("TOPLEFT", secHeaderLayer, "TOPLEFT", 16, navY)
 		secFs:SetPoint("TOPRIGHT", secHeaderLayer, "TOPRIGHT", -14, navY)
 		secFs:SetHeight(14)
@@ -5234,6 +5303,7 @@ do
 			local btn = CreateFrame("Button", nil, sidebar)
 			btn:SetSize(SB_SIDEBAR_W, 21)
 			btn:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, navY)
+			btn._mmBaseY = navY
 			btn.key = item.key
 			btn.targetTab = item.tab
 			btn.isBasket = item.isBasket
@@ -5310,6 +5380,72 @@ do
 	})
 	walletCard:SetScript("OnClick", function() app.setTab("rep") end)
 	app.ui.walletCard = walletCard
+
+	sidebar._navScroll = 0
+	function app.layoutSidebarNavScroll(wheelDelta)
+		if app._minimized or (panel and panel._mmMinimized) then return end
+		local isCustom = ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin() and true or false
+		local pH = (panel and panel.GetHeight and panel:GetHeight()) or PANEL_H
+		if pH < 200 then return end
+		local rawSbH = (sidebar.GetHeight and sidebar:GetHeight()) or 0
+		local sbH = (rawSbH >= 200) and rawSbH or (isCustom and math.max(0, pH - 82) or pH)
+		local walletH = (walletCard.GetHeight and walletCard:GetHeight()) or 114
+		local walletBottomPad = isCustom and 24 or 12
+		local clipBottom = -(sbH - walletH - walletBottomPad - 6)
+		local clipTop = isCustom and -62 or -106
+		local lowestBottom = 0
+		for _, nb in ipairs(app.ui.navOrder or {}) do
+			local by = nb._mmActiveBaseY or nb._mmBaseY or 0
+			local nh = (nb.GetHeight and nb:GetHeight()) or (isCustom and 17 or 21)
+			if (by - nh) < lowestBottom then lowestBottom = by - nh end
+		end
+		local maxScroll = math.max(0, math.ceil(clipBottom - lowestBottom))
+		local prev = sidebar._navScroll or 0
+		if maxScroll <= 0 then
+			sidebar._navScroll = 0
+			if prev == 0 then
+				for _, sec in ipairs(app.ui.sidebarSections or {}) do sec:Show() end
+				for _, nb in ipairs(app.ui.navOrder or {}) do nb:Show() end
+				return
+			end
+		else
+			local step = (type(wheelDelta) == "number" and wheelDelta == wheelDelta) and (-wheelDelta * 24) or 0
+			sidebar._navScroll = math.max(0, math.min(maxScroll, prev + step))
+		end
+		local off = sidebar._navScroll or 0
+		for _, sec in ipairs(app.ui.sidebarSections or {}) do
+			local by = sec._mmActiveBaseY or sec._mmBaseY
+			if by then
+				local y = by + off
+				local sh = (sec.GetHeight and sec:GetHeight()) or 14
+				sec:ClearAllPoints()
+				sec:SetPoint("TOPLEFT", secHeaderLayer, "TOPLEFT", sec._mmActiveLeftX or 16, y)
+				sec:SetPoint("TOPRIGHT", secHeaderLayer, "TOPRIGHT", -14, y)
+				local showSec = (maxScroll <= 0 or (y <= clipTop + 2 and (y - sh) >= clipBottom))
+				sec:SetShown(showSec)
+				if sec._mmOpt4Divider and not showSec then sec._mmOpt4Divider:Hide() end
+			end
+		end
+		for _, nb in ipairs(app.ui.navOrder or {}) do
+			local by = nb._mmActiveBaseY or nb._mmBaseY
+			if by then
+				local y = by + off
+				local nh = (nb.GetHeight and nb:GetHeight()) or (isCustom and 17 or 21)
+				nb:ClearAllPoints()
+				nb:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, y)
+				nb:SetShown(maxScroll <= 0 or (y <= clipTop + 2 and (y - nh) >= clipBottom))
+			end
+		end
+	end
+	if sidebar.EnableMouseWheel then sidebar:EnableMouseWheel(true) end
+	if sidebar.HookScript then
+		sidebar:HookScript("OnMouseWheel", function(_, delta)
+			if app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(delta) end
+		end)
+		sidebar:HookScript("OnSizeChanged", function()
+			if app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(0) end
+		end)
+	end
 
 	local walletTierFs = walletCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	walletTierFs:SetPoint("TOPLEFT", walletCard, "TOPLEFT", 12, -10)
@@ -6315,7 +6451,7 @@ do
 	app.ui.makeSidebarDrop = makeSidebarDrop
 	app.ui.makeSidebarCheck = makeSidebarCheck
 	app.ui.makeSidebarBtn = makeSidebarBtn
-end
+end)()
 
 local function setCellBold(fs, isBold)
 	if not fs or not fs.GetFont or not fs.SetFont then return end
@@ -7814,7 +7950,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 
 		local hText, hSec, hMuted = palHex("hexText"), palHex("hexSecondary", "ebebf5"), palHex("hexMuted", "98989d")
 		local hPos, hBlue = palHex("hexPositive", "30d158"), palHex("hexBlue", "5ac8fa")
-		local hWarn, hDanger = palHex("hexWarning", "ff9230"), palHex("hexDanger", "ff4245")
+		local hWarn = palHex("hexWarning", "ff9230")
 		local hSub = palHex("hexCartSub", isLight and "6b24a8" or "d4b3ff")
 		local hTeal = palHex("hexCartTeal", isLight and "0a6b82" or "56d4e8")
 		local hGold = palHex("hexGold", isLight and "8a5a00" or "f7d57c")
@@ -8312,7 +8448,8 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 
 			-- Dimensional Toggle Pill: V7-parity 122x22 CRAFT / 96x22 BUY AH aligned on uniform 132px right action rail
 			local showSwap = (data.canToggleCraft == true)
-			actBtn:SetSize(isCraft and 122 or 96, 22)
+			local cdTag = (isCraft and (data.craftCD or 0) >= 60) and (" (" .. tostring(data.craftCDLabel or "CD") .. ")") or ""
+			actBtn:SetSize(isCraft and (cdTag ~= "" and 142 or 122) or 96, 22)
 			if actBtn.plate.SetCapWidth then actBtn.plate:SetCapWidth(11) end
 			actBtn:ClearAllPoints()
 			actBtn:SetPoint("RIGHT", costFs, "LEFT", -10, 0)
@@ -8355,11 +8492,11 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 					actBtn.fs:SetPoint("RIGHT", actBtn, "RIGHT", -6, 0)
 				end
 				actBtn.fs:SetJustifyH("CENTER")
-				local cdTag = ((data.craftCD or 0) >= 60) and (" (" .. tostring(data.craftCDLabel or "CD") .. ")") or ""
+				local profSep = (cdTag ~= "") and " " or " · "
 				if isLight then
-					actBtn.fs:SetText(hSub .. "CRAFT|r" .. (profTag and (hTeal .. " · " .. profTag .. "|r") or "") .. cdTag)
+					actBtn.fs:SetText(hSub .. "CRAFT|r" .. (profTag and (hTeal .. profSep .. profTag .. "|r") or "") .. cdTag)
 				else
-					actBtn.fs:SetText("|cffffffffCRAFT|r" .. (profTag and ("|cff56d4e8 · " .. profTag .. "|r") or "") .. cdTag)
+					actBtn.fs:SetText("|cffffffffCRAFT|r" .. (profTag and ("|cff56d4e8" .. profSep .. profTag .. "|r") or "") .. cdTag)
 				end
 				actBtn._actionTag = "Craft"
 			else
@@ -9190,7 +9327,31 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		end)
 	end
 
+	function wrap.layoutShopHeader()
+		if not modal then return end
+		local mw = (modal.GetWidth and modal:GetWidth()) or 1160
+		local showLegend = (mw <= 0 or mw >= 1040)
+		if legendPill and legendPill.SetShown then
+			legendPill:SetShown(showLegend)
+		end
+		local rightAnchor = (showLegend and legendPill) or useOwnedBtn
+		if rightAnchor then
+			if modal.titleFs and modal.titleFs.SetPoint then
+				modal.titleFs:SetPoint("RIGHT", rightAnchor, "LEFT", -10, 0)
+			end
+			if modal.hdrSubFs and modal.hdrSubFs.SetPoint then
+				modal.hdrSubFs:SetPoint("RIGHT", rightAnchor, "LEFT", -10, 0)
+			end
+		end
+	end
+	if modal and modal.HookScript then
+		modal:HookScript("OnSizeChanged", function()
+			if wrap.layoutShopHeader then wrap.layoutShopHeader() end
+		end)
+	end
+
 	function wrap.layoutColumns()
+		wrap.layoutShopHeader()
 		wrap.layoutSummaryRail()
 		if wrap.table and wrap.table.updateHeaders then
 			wrap.table.updateHeaders()
@@ -12686,21 +12847,21 @@ do
 			cbNoticeBar:SetPoint("TOPRIGHT", cbStripPane, "TOPRIGHT", -2, topBelowCard)
 			local nFill, nStroke, nHex
 			if noticeKind == "danger" or noticeKind == "error" then
-				nFill = isLight and { 0.82, 0.14, 0.18, 0.14 } or { 0.30, 0.06, 0.08, 0.94 }
+				nFill = isLight and { 0.99, 0.92, 0.92, 0.98 } or { 0.30, 0.06, 0.08, 0.94 }
 				nStroke = isLight and { 0.78, 0.12, 0.16, 0.75 } or { 0.96, 0.32, 0.30, 0.88 }
-				nHex = palHex("hexDanger", "ff453a")
+				nHex = palHex("hexDanger", isLight and "b01c1c" or "ff453a")
 			elseif noticeKind == "warning" then
-				nFill = isLight and { 0.86, 0.56, 0.04, 0.14 } or { 0.26, 0.18, 0.04, 0.94 }
+				nFill = isLight and { 0.99, 0.96, 0.89, 0.98 } or { 0.26, 0.18, 0.04, 0.94 }
 				nStroke = isLight and { 0.76, 0.46, 0.00, 0.78 } or { 0.96, 0.78, 0.20, 0.88 }
-				nHex = palHex("hexWarning", "ffd60a")
+				nHex = palHex("hexWarning", isLight and "8a4f00" or "ffd60a")
 			elseif noticeKind == "positive" or noticeKind == "success" then
-				nFill = isLight and { 0.00, 0.48, 0.18, 0.13 } or { 0.06, 0.22, 0.14, 0.94 }
+				nFill = isLight and { 0.90, 0.97, 0.92, 0.98 } or { 0.06, 0.22, 0.14, 0.94 }
 				nStroke = isLight and { 0.00, 0.48, 0.18, 0.72 } or { 0.18, 0.95, 0.56, 0.85 }
-				nHex = palHex("hexPositive", "30d158")
+				nHex = palHex("hexPositive", isLight and "0d6e2d" or "30d158")
 			else
-				nFill = isLight and { 0.04, 0.46, 0.58, 0.12 } or { 0.06, 0.16, 0.22, 0.94 }
+				nFill = isLight and { 0.90, 0.95, 0.99, 0.98 } or { 0.06, 0.16, 0.22, 0.94 }
 				nStroke = isLight and { 0.04, 0.46, 0.58, 0.68 } or { 0.34, 0.83, 0.91, 0.80 }
-				nHex = palHex("hexInfo", "56d4e8")
+				nHex = palHex("hexInfo", isLight and "085a73" or "56d4e8")
 			end
 			ui.noticePlate:SetFill(nFill[1], nFill[2], nFill[3], nFill[4])
 			ui.noticePlate:SetStroke(nStroke[1], nStroke[2], nStroke[3], nStroke[4])
@@ -12719,10 +12880,10 @@ do
 			cbFilterBar:ClearAllPoints()
 			cbFilterBar:SetPoint("TOPLEFT", cbStripPane, "TOPLEFT", 2, topBelowCard)
 			cbFilterBar:SetPoint("TOPRIGHT", cbStripPane, "TOPRIGHT", -2, topBelowCard)
-			local fBg = isLight and { 0.78, 0.58, 0.08, 0.14 } or (isCustom and { 0.10, 0.24, 0.16, 0.95 } or { 0.16, 0.20, 0.24, 0.95 })
+			local fBg = isLight and { 0.91, 0.97, 0.93, 0.98 } or (isCustom and { 0.10, 0.24, 0.16, 0.95 } or { 0.16, 0.20, 0.24, 0.95 })
 			ui.filterPlate:SetFill(fBg[1], fBg[2], fBg[3], fBg[4])
 			ui.filterPlate:SetStroke(goldBorder[1], goldBorder[2], goldBorder[3], 0.88)
-			cbFilterFs:SetText(palHex("hexGold", "f7d57c") .. "Craft: |r" .. palHex("hexText", "ffffff") .. tostring(activeDestKey) .. "|r")
+			cbFilterFs:SetText(palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "Craft: |r" .. palHex("hexText", isLight and "1c1c1e" or "ffffff") .. tostring(activeDestKey) .. "|r")
 			local cfFill = isLight and { 0.96, 0.96, 0.98, 1 } or { 0.26, 0.06, 0.10, 0.94 }
 			local cfTxt = isLight and (pal.text or { 0, 0, 0, 1 }) or { 1.0, 0.92, 0.78, 1 }
 			cbFilterClearBtn:PaintStyle(cfFill, goldBorder, cfTxt, 0.12)
@@ -13397,17 +13558,22 @@ do
 
 		local stKey = getFlowStage()
 		if stKey == "ah" and atAH() and app.cartBuyer then
-			local firstPending = 1
 			local ahSt = app.cartBuyer.GetState and app.cartBuyer.GetState()
-			if ahSt and ahSt.items then
-				for i, it in ipairs(ahSt.items) do
-					if (it.remaining or 0) > 0 and it.status ~= "done" and it.status ~= "skipped" then
-						firstPending = i
-						break
+			local db = ahSt and ahSt.directBuy
+			local dbState = db and db.state
+			local hasActiveDirectBuy = db and (dbState == "quoting" or dbState == "awaiting_confirm" or dbState == "confirming" or dbState == "buying")
+			if not hasActiveDirectBuy then
+				local firstPending = 1
+				if ahSt and ahSt.items then
+					for i, it in ipairs(ahSt.items) do
+						if (it.remaining or 0) > 0 and it.status ~= "done" and it.status ~= "skipped" then
+							firstPending = i
+							break
+						end
 					end
 				end
+				app.cartBuyer.OpenInAH(firstPending)
 			end
-			app.cartBuyer.OpenInAH(firstPending)
 		elseif stKey == "vendor" and app.orderFlow.GetState then
 			local env = app.orderFlow.GetState().env
 			if ((MerchantFrame and MerchantFrame:IsShown()) or (env and env.atVendor)) and app.orderFlow.OnMerchantShow then
@@ -13941,77 +14107,109 @@ do
 		return changed
 	end
 
+	local function safeFiniteShopNum(v, signed)
+		if isSecretVal(v) or isSecretTbl(v) then return nil end
+		local n = (type(v) == "number") and v or (type(v) == "string" and tonumber(v) or nil)
+		if n and n == n and n < math.huge and n > -math.huge and (signed or n >= 0) then return n end
+		return nil
+	end
+	local function safeShopIntID(v)
+		local n = safeFiniteShopNum(v, false)
+		if n and n > 0 and n == math.floor(n) then return n end
+		return nil
+	end
 	local function cloneDemandList(src)
-		if type(src) ~= "table" then return nil end
+		if isSecretVal(src) or isSecretTbl(src) or type(src) ~= "table" then return nil end
 		local out = {}
-		for i, d in ipairs(src) do
-			if type(d) == "table" then
-				out[i] = cloneEntryShallow(d)
-			else
-				out[i] = d
+		for _, d in ipairs(src) do
+			if not isSecretVal(d) and not isSecretTbl(d) then
+				if type(d) == "table" then
+					local did = safeShopIntID(d.itemID)
+					local dqty = safeFiniteShopNum(d.qty, false)
+					if did and dqty and dqty > 0 then
+						local cp = cloneEntryShallow(d)
+						cp.itemID = did
+						cp.qty = dqty
+						out[#out + 1] = cp
+					end
+				else
+					out[#out + 1] = d
+				end
 			end
 		end
 		return out
 	end
 
 	function app.addUnifiedShoppingItem(entry, suppressRefresh)
-		if not (MerchantMasterDB and type(entry) == "table") then return false end
-		MerchantMasterDB.shoppingList = MerchantMasterDB.shoppingList or {}
+		if not (MerchantMasterDB and not isSecretVal(entry) and not isSecretTbl(entry) and type(entry) == "table") then return false end
+		if type(MerchantMasterDB.shoppingList) ~= "table" then MerchantMasterDB.shoppingList = {} end
 		local list = MerchantMasterDB.shoppingList
-		local qty = math.max(1, math.floor((tonumber(entry.qty) or 1) + 0.5))
+		local rawQty = safeFiniteShopNum(entry.qty, false)
+		local qty = math.max(1, math.floor((rawQty or 1) + 0.5))
 		local matched = nil
-		if entry.key then
+		local entryKey = (not isSecretVal(entry.key) and not isSecretTbl(entry.key)) and entry.key or nil
+		if entryKey ~= nil then
 			for _, cur in ipairs(list) do
-				if cur.key == entry.key then
+				if type(cur) == "table" and cur.key == entryKey then
 					matched = cur
 					break
 				end
 			end
 		end
 		if matched then
-			matched.qty = (tonumber(matched.qty) or 0) + qty
-			if type(entry.demandList) == "table" and #entry.demandList > 0 then
-				matched.demandList = matched.demandList or {}
+			local curQty = safeFiniteShopNum(matched.qty, false) or 0
+			matched.qty = curQty + qty
+			if not isSecretVal(entry.demandList) and not isSecretTbl(entry.demandList) and type(entry.demandList) == "table" and #entry.demandList > 0 then
+				if type(matched.demandList) ~= "table" then matched.demandList = {} end
 				for _, d in ipairs(entry.demandList) do
-					local did = tonumber(d and d.itemID) or 0
-					local dqty = tonumber(d and d.qty) or 0
-					if did > 0 and dqty > 0 then
-						local dProf = d.parentProf or ""
-						local existing = nil
-						for _, curD in ipairs(matched.demandList) do
-							if curD and tonumber(curD.itemID) == did and (curD.parentProf or "") == dProf then
-								existing = curD
-								break
+					if not isSecretVal(d) and not isSecretTbl(d) and type(d) == "table" then
+						local did = safeShopIntID(d.itemID)
+						local dqty = safeFiniteShopNum(d.qty, false)
+						if did and dqty and dqty > 0 then
+							local dProf = (not isSecretVal(d.parentProf) and type(d.parentProf) == "string") and d.parentProf or ""
+							local existing = nil
+							for _, curD in ipairs(matched.demandList) do
+								if type(curD) == "table" and safeShopIntID(curD.itemID) == did and (curD.parentProf or "") == dProf then
+									existing = curD
+									break
+								end
 							end
-						end
-						if existing then
-							existing.qty = (tonumber(existing.qty) or 0) + dqty
-						else
-							matched.demandList[#matched.demandList + 1] = cloneEntryShallow(d)
+							if existing then
+								existing.qty = (safeFiniteShopNum(existing.qty, false) or 0) + dqty
+							else
+								local cp = cloneEntryShallow(d)
+								cp.itemID = did
+								cp.qty = dqty
+								matched.demandList[#matched.demandList + 1] = cp
+							end
 						end
 					end
 				end
-			elseif entry.reagents then
+			elseif not isSecretVal(entry.reagents) and not isSecretTbl(entry.reagents) and entry.reagents then
 				matched.reagents = entry.reagents
 			end
-			if matched.numMade and matched.numMade > 0 then
-				matched.batches = math.ceil(matched.qty / math.max(1, matched.numMade))
+			local mMade = safeFiniteShopNum(matched.numMade, false)
+			if mMade and mMade > 0 then
+				matched.batches = math.ceil(matched.qty / math.max(1, mMade))
 			end
 		else
-			local made = math.max(1, tonumber(entry.numMade) or 1)
+			local made = math.max(1, safeFiniteShopNum(entry.numMade, false) or 1)
+			local rawBatches = safeFiniteShopNum(entry.batches, false)
+			local cleanID = safeShopIntID(entry.itemID)
+			local cleanSpellID = safeShopIntID(entry.spellID)
 			local copy = {
-				key = entry.key,
-				name = entry.name,
-				itemID = entry.itemID,
-				spellID = entry.spellID,
-				prof = entry.prof,
+				key = entryKey,
+				name = (not isSecretVal(entry.name) and type(entry.name) == "string") and entry.name or nil,
+				itemID = cleanID,
+				spellID = cleanSpellID,
+				prof = (not isSecretVal(entry.prof) and type(entry.prof) == "string") and entry.prof or nil,
 				qty = qty,
 				numMade = made,
-				batches = entry.batches or math.ceil(qty / made),
-				isBundle = entry.isBundle == true,
-				asCraft = entry.asCraft == true,
-				sourceLabel = entry.sourceLabel or "Shopping",
-				reagents = entry.reagents,
+				batches = (rawBatches and rawBatches > 0) and math.ceil(rawBatches) or math.ceil(qty / made),
+				isBundle = not isSecretVal(entry.isBundle) and entry.isBundle == true,
+				asCraft = not isSecretVal(entry.asCraft) and entry.asCraft == true,
+				sourceLabel = (not isSecretVal(entry.sourceLabel) and type(entry.sourceLabel) == "string") and entry.sourceLabel or "Shopping",
+				reagents = (not isSecretVal(entry.reagents) and not isSecretTbl(entry.reagents)) and entry.reagents or nil,
 				demandList = cloneDemandList(entry.demandList),
 			}
 			list[#list + 1] = copy
@@ -14542,6 +14740,7 @@ do
 			GameTooltip:AddDoubleLine("Wowhead URL:", ca.wowheadURL, 0.85, 0.85, 0.85, 0.45, 1, 0.65)
 			GameTooltip:AddLine(" ")
 			GameTooltip:AddLine("Click: open Wowhead Forever link to copy (Ctrl+C)", 1, 0.82, 0.35)
+			ns._mmHostAnim.LiftTooltip(GameTooltip)
 			GameTooltip:Show()
 		end)
 		whBtn:SetScript("OnLeave", GameTooltip_Hide)
@@ -14646,7 +14845,7 @@ end
 
 -- Menu 1: Executive Profit-Maximizing Dashboard (Top 5 Guaranteed Sellers + Top 5 Outliers + Advice)
 
-do
+;(function()
 	local dashboardView = CreateFrame("Frame", nil, mainArea)
 	dashboardView:SetPoint("TOPLEFT", 0, 0)
 	dashboardView:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -16031,12 +16230,12 @@ do
 			if fs and fs.SetTextColor and sc then fs:SetTextColor(sc[1], sc[2], sc[3], sc[4] or 0.72) end
 		end
 	end)
-end
+end)()
 
 ---------------------------------------------------------------------------------------------------
 -- Profit Sub-View 1: Profit Spread (Guaranteed-Turnover Daily Sellers + Diversified Batch Plan)
 
-do
+;(function()
 	local profitSpreadView = CreateFrame("Frame", nil, mainArea)
 	profitSpreadView:SetPoint("TOPLEFT", 0, 0)
 	profitSpreadView:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -16372,12 +16571,12 @@ do
 			return rawSetRows(rows)
 		end
 	end
-end
+end)()
 
 ---------------------------------------------------------------------------------------------------
 -- Profit Sub-View 2: Outliers (Monopolies 1-2 Listed & Unlisted 0 Listed + Set Your Own Price Bar)
 
-do
+;(function()
 	local outliersView = CreateFrame("Frame", nil, mainArea)
 	outliersView:SetPoint("TOPLEFT", 0, 0)
 	outliersView:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -16694,12 +16893,12 @@ do
 		r.cells[11]:SetText(moneyText(data.profit, true))
 		r.cells[12]:SetText(data.expectedDailyProfit and moneyText(data.expectedDailyProfit, true) or (palHex("hexMuted", "98989d") .. "—|r"))
 	end)
-end
+end)()
 
 ---------------------------------------------------------------------------------------------------
 -- Token Sub-View 1: Waylaid Crates (Merchant's Favor Optimizer — 12 Sortable Columns <= 1,048px)
 
-do
+;(function()
 	local cratesView = CreateFrame("Frame", nil, mainArea)
 	cratesView:SetPoint("TOPLEFT", 0, 0)
 	cratesView:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -16804,18 +17003,18 @@ do
 
 	-- 12 cols: 4 + (170+162+46+52+64+68+32+74+54+74+68+78) + 11*5 = 1001 <= 1056
 	local CRATE_COLS = {
-		{ key = "crateName",     label = "Crate Name",    width = 134, minWidth = 132, align = "LEFT",   hint = "Waylaid Crate tier & category (Click to search crate on AH)" },
-		{ key = "reagentName",   label = "Reagent Name",  width = 128, minWidth = 128, align = "LEFT",   hint = "Required material bundle (Click to search reagent on AH)" },
-		{ key = "mode",          label = "Mode",          width = 44,  minWidth = 42,  align = "CENTER", hint = "Buy on AH vs Craft Yourself (Click on craftable items to toggle!)" },
-		{ key = "tokens",        label = "Tokens",        width = 48,  minWidth = 48,  align = "RIGHT",  groupBreak = true, defaultAsc = false, hint = "Merchant's Favor tokens granted on turn-in" },
-		{ key = "cratePrice",    label = "Crate Price",   width = 90,  minWidth = 68,  align = "RIGHT",  groupBreak = true, money = true, currencySection = "table_crates", hint = "Empty Waylaid Crate price on AH" },
-		{ key = "reagentEach",   label = "Reagent Each",  width = 90,  minWidth = 68,  align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Unit cost per 1 reagent (using chosen Craft or Buy mode)" },
-		{ key = "reagentQty",    label = "Qty",           width = 30,  minWidth = 28,  align = "RIGHT",  hint = "Quantity of reagent needed to seal the crate" },
-		{ key = "reagentTotal",  label = "Reagent Total", width = 90,  minWidth = 70,  align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Reagent Each x Qty" },
-		{ key = "reward",        label = "Reward",        width = 90,  minWidth = 66,  align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_crates", hint = "Silver/copper cashback returned on quest turn-in" },
-		{ key = "totalPrice",    label = "Price Total",   width = 90,  minWidth = 72,  align = "RIGHT",  groupBreak = true, money = true, moneySigned = true, currencySection = "table_crates", hint = "Net Cost = Crate Price + Reagent Total - Reward" },
-		{ key = "dailySold",     label = "Sales / Day",   width = 64,  minWidth = 60,  align = "RIGHT",  defaultAsc = false, hint = "Average daily sales of this reagent" },
-		{ key = "pricePerToken", label = "Price / Token", width = 90,  minWidth = 74,  align = "RIGHT",  groupBreak = true, money = true, currencySection = "table_crates", hint = "Net Cost divided by Merchant's Favor tokens" },
+		{ key = "crateName",     label = "Crate Name",    width = 134, minWidth = 88, align = "LEFT",   hint = "Waylaid Crate tier & category (Click to search crate on AH)" },
+		{ key = "reagentName",   label = "Reagent Name",  width = 128, minWidth = 88, align = "LEFT",   hint = "Required material bundle (Click to search reagent on AH)" },
+		{ key = "mode",          label = "Mode",          width = 44,  minWidth = 36, align = "CENTER", hint = "Buy on AH vs Craft Yourself (Click on craftable items to toggle!)" },
+		{ key = "tokens",        label = "Tokens",        width = 48,  minWidth = 38, align = "RIGHT",  groupBreak = true, defaultAsc = false, hint = "Merchant's Favor tokens granted on turn-in" },
+		{ key = "cratePrice",    label = "Crate Price",   width = 90,  minWidth = 58, align = "RIGHT",  groupBreak = true, money = true, currencySection = "table_crates", hint = "Empty Waylaid Crate price on AH" },
+		{ key = "reagentEach",   label = "Reagent Each",  width = 90,  minWidth = 58, align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Unit cost per 1 reagent (using chosen Craft or Buy mode)" },
+		{ key = "reagentQty",    label = "Qty",           width = 30,  minWidth = 24, align = "RIGHT",  hint = "Quantity of reagent needed to seal the crate" },
+		{ key = "reagentTotal",  label = "Reagent Total", width = 90,  minWidth = 60, align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Reagent Each x Qty" },
+		{ key = "reward",        label = "Reward",        width = 90,  minWidth = 58, align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_crates", hint = "Silver/copper cashback returned on quest turn-in" },
+		{ key = "totalPrice",    label = "Price Total",   width = 90,  minWidth = 62, align = "RIGHT",  groupBreak = true, money = true, moneySigned = true, currencySection = "table_crates", hint = "Net Cost = Crate Price + Reagent Total - Reward" },
+		{ key = "dailySold",     label = "Sales / Day",   width = 64,  minWidth = 48, align = "RIGHT",  defaultAsc = false, hint = "Average daily sales of this reagent" },
+		{ key = "pricePerToken", label = "Price / Token", width = 90,  minWidth = 64, align = "RIGHT",  groupBreak = true, money = true, currencySection = "table_crates", hint = "Net Cost divided by Merchant's Favor tokens" },
 	}
 
 	local function showCrateTooltip(owner, row, focus)
@@ -17109,30 +17308,30 @@ do
 
 		local fIcon = favorIconMarkup()
 		r.cells[4]:SetText(tostring(data.tokens) .. (data.unconfirmed and (palHex("hexMuted", "98989d") .. "*|r") or "") .. (fIcon ~= "" and (" " .. fIcon) or ""))
-		r.cells[5]:SetText(moneyText(data.cratePrice))
-		r.cells[6]:SetText(moneyText(data.reagentEach))
+		r.cells[5]:SetText(moneyText(data.cratePrice, nil, "table_crates"))
+		r.cells[6]:SetText(moneyText(data.reagentEach, nil, "table_crates"))
 		r.cells[7]:SetText(palHex("hexText", "ffffff") .. tostring(data.reagentQty) .. "|r")
-		r.cells[8]:SetText(moneyText(data.reagentTotal))
+		r.cells[8]:SetText(moneyText(data.reagentTotal, nil, "table_crates"))
 		if data.reward and data.reward > 0 then
-			r.cells[9]:SetText(moneyText(data.reward))
+			r.cells[9]:SetText(moneyText(data.reward, nil, "table_crates"))
 		else
-			r.cells[9]:SetText(zeroMoney("c"))
+			r.cells[9]:SetText(zeroMoney("c", "table_crates"))
 		end
-		r.cells[10]:SetText(moneyText(data.totalPrice))
+		r.cells[10]:SetText(moneyText(data.totalPrice, nil, "table_crates"))
 		r.cells[11]:SetText(themeText(ns.Theme.FormatSalesPerDay(data.dailySold)))
 		if data.pricePerToken ~= nil then
-			local ppt = moneyText(data.pricePerToken)
+			local ppt = moneyText(data.pricePerToken, nil, "table_crates")
 			r.cells[12]:SetText(ppt)
 		else
 			r.cells[12]:SetText(palHex("hexMuted", "98989d") .. "—|r")
 		end
 	end, nil, { transparentInset = true, bottomPad = 10 })
-end
+end)()
 
 ---------------------------------------------------------------------------------------------------
 -- Forged Deliveries
 
-do
+;(function()
 	local tierOptions = {
 		{ key = "all", label = "All" },
 		{ key = "Apprentice", label = "Apprentice" },
@@ -17272,7 +17471,7 @@ do
 		return btn
 	end
 
-	local tier = createFilterButton(human, tierOptions, "forgedTierFilter", 126, "Tier: ")
+	local tier = createFilterButton(human, tierOptions, "forgedTierFilter", 140, "Tier: ")
 	local quality = createFilterButton(tier, qualityOptions, "forgedQualityFilter", 114, "")
 	app.ui.forgedTierBtn, app.ui.forgedQualityBtn = tier, quality
 
@@ -17346,7 +17545,7 @@ do
 	}
 
 	local function forgedMoney(copper, signed)
-		return copper ~= nil and moneyText(copper, signed) or (palHex("hexMuted") .. "—|r")
+		return copper ~= nil and moneyText(copper, signed, "table_forged") or (palHex("hexMuted") .. "—|r")
 	end
 
 	app.ui.forgedTable = createSortableTable(forgedCard, -82, "forged", FORGED_COLS, function(r, data, tbl)
@@ -17478,12 +17677,12 @@ do
 			or "Forged delivery pricing is unavailable"))
 		return rowsByID
 	end
-end
+end)()
 
 ---------------------------------------------------------------------------------------------------
 -- Reputation Sub-View 1: Craftsman's Writs (~40s Writ Pouch Refund + Turn-In Area Filtering & Multi-Buy)
 
-do
+;(function()
 	local writsView = CreateFrame("Frame", nil, mainArea)
 	writsView:SetPoint("TOPLEFT", 0, 0)
 	writsView:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -17557,19 +17756,19 @@ do
 
 	-- 13 cols: widened Writ Name / Turn-In Item (>=160) / Turn-In Area (>=130) + sane 58-74px money minWidths + framed + Buy CTA
 	local WRIT_COLS = {
-		{ key = "writName",      label = "Writ Name",    width = 152, minWidth = 136, grow = 180, align = "LEFT",   hint = "Craftsman's Writ quest item (Click to search Writ on AH)" },
+		{ key = "writName",      label = "Writ Name",    width = 152, minWidth = 96,  grow = 180, align = "LEFT",   hint = "Craftsman's Writ quest item (Click to search Writ on AH)" },
 		{ key = "reqItemName",   label = "Turn-In Item", width = 166, minWidth = 160, grow = 200, align = "LEFT",   hint = "Crafted/bought item required to complete the Writ (Click to search on AH)" },
 		{ key = "zone",          label = "Turn-In Area", width = 134, minWidth = 130, grow = 150, align = "LEFT",   hint = "Turn-In Zone & NPC (Left-Click cell to filter to this Area · Right-Click to reset to All Zones)" },
-		{ key = "cdSort",        label = "CD",           width = 34,  minWidth = 32,              align = "CENTER", defaultAsc = true, hint = "Daily repeatable quest cooldown. R = Ready today · <H>h or <M>m = time until daily quest reset." },
-		{ key = "profSkillSort", label = "Prof / Skill", width = 78,  minWidth = 72,              align = "LEFT",   hint = "Profession & skill rank needed to craft the turn-in item yourself" },
-		{ key = "rep",           label = "Rep",          width = 38,  minWidth = 36,              align = "RIGHT",  defaultAsc = false, hint = "Reputation earned (+75 / +125 / +200)" },
-		{ key = "writPrice",     label = "Writ AH",      width = 66,  minWidth = 60,              align = "RIGHT",  groupBreak = true, money = true, currencySection = "table_writs", hint = "AH price of the Craftsman's Writ scroll" },
-		{ key = "mode",          label = "Item Cost",    width = 74,  minWidth = 68,              align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Cheaper fulfillment method (Craft vs Buy) & item cost" },
-		{ key = "grossTotal",    label = "Gross",        width = 66,  minWidth = 60,              align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Upfront AH spend (Writ Scroll + Turn-In Item/Mats) before opening Coin Pouch" },
+		{ key = "cdSort",        label = "CD",           width = 34,  minWidth = 26,              align = "CENTER", defaultAsc = true, hint = "Daily repeatable quest cooldown. R = Ready today · <H>h or <M>m = time until daily quest reset." },
+		{ key = "profSkillSort", label = "Prof / Skill", width = 78,  minWidth = 56,              align = "LEFT",   hint = "Profession & skill rank needed to craft the turn-in item yourself" },
+		{ key = "rep",           label = "Rep",          width = 38,  minWidth = 32,              align = "RIGHT",  defaultAsc = false, hint = "Reputation earned (+75 / +125 / +200)" },
+		{ key = "writPrice",     label = "Writ AH",      width = 66,  minWidth = 58,              align = "RIGHT",  groupBreak = true, money = true, currencySection = "table_writs", hint = "AH price of the Craftsman's Writ scroll" },
+		{ key = "mode",          label = "Item Cost",    width = 74,  minWidth = 60,              align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Cheaper fulfillment method (Craft vs Buy) & item cost" },
+		{ key = "grossTotal",    label = "Gross",        width = 66,  minWidth = 58,              align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Upfront AH spend (Writ Scroll + Turn-In Item/Mats) before opening Coin Pouch" },
 		{ key = "pouchRefund",   label = "Pouch",        width = 60,  minWidth = 58,              align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_writs", hint = "Tiered Coin Pouch cashback on turn-in (Journeyman +75: 35s 36c · Expert +125 / Artisan +200: 74s 80c)" },
-		{ key = "totalPrice",    label = "Net Total",    width = 72,  minWidth = 66,              align = "RIGHT",  groupBreak = true, money = true, moneySigned = true, currencySection = "table_writs", hint = "Net Cost = Gross - Coin Pouch (<= 0 means Free or Net-Profitable Reputation!)" },
-		{ key = "pricePerRep",   label = "Net / Rep",    width = 74,  minWidth = 70,              align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_writs", hint = "Net Total divided by Reputation gained" },
-		{ key = "queuedCount",   label = "+ Buy",        width = 62,  minWidth = 58,              align = "CENTER", groupBreak = true, defaultAsc = false, hint = "Left-Click: add Writ + Turn-In Item to Area Shopping List · Right-Click: remove" },
+		{ key = "totalPrice",    label = "Net Total",    width = 72,  minWidth = 60,              align = "RIGHT",  groupBreak = true, money = true, moneySigned = true, currencySection = "table_writs", hint = "Net Cost = Gross - Coin Pouch (<= 0 means Free or Net-Profitable Reputation!)" },
+		{ key = "pricePerRep",   label = "Net / Rep",    width = 74,  minWidth = 60,              align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_writs", hint = "Net Total divided by Reputation gained" },
+		{ key = "queuedCount",   label = "+ Buy",        width = 62,  minWidth = 48,              align = "CENTER", groupBreak = true, defaultAsc = false, hint = "Left-Click: add Writ + Turn-In Item to Area Shopping List · Right-Click: remove" },
 	}
 
 	local function showWritTooltip(owner, row, focus)
@@ -17832,23 +18031,27 @@ do
 		local mPrefix = (data.mode == "Craft") and (palHex("hexBlue", "0091ff") .. "C:|r") or ((data.mode == "Buy") and (palHex("hexWarning", "ff9230") .. "B:|r") or "")
 		r.cells[8]:SetText((chosenItemCost ~= nil) and (mPrefix .. ns.FormatMoneyCompact(chosenItemCost, false, "table_writs")) or (palHex("hexMuted", "98989d") .. "—|r"))
 
+		local function tintMoney(hex, moneyStr)
+			local plain = tostring(moneyStr or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+			return hex .. plain .. "|r"
+		end
 		r.cells[9]:SetText(ns.FormatMoneyCompact(data.grossTotal, false, "table_writs"))
 		if data.pouchRefund and data.pouchRefund > 0 then
-			r.cells[10]:SetText(palHex("hexPositive", "30d158") .. "-" .. ns.FormatMoneyCompact(data.pouchRefund, false, "table_writs") .. "|r")
+			r.cells[10]:SetText(tintMoney(palHex("hexPositive", "30d158"), "-" .. ns.FormatMoneyCompact(data.pouchRefund, false, "table_writs")))
 		else
 			r.cells[10]:SetText(zeroMoney("c", "table_writs"))
 		end
 
 		if data.totalPrice ~= nil then
 			local netStr = ns.FormatMoneyCompact(data.totalPrice, false, "table_writs")
-			r.cells[11]:SetText((data.totalPrice <= 0) and (palHex("hexPositive", "30d158") .. netStr .. "|r") or netStr)
+			r.cells[11]:SetText((data.totalPrice <= 0) and tintMoney(palHex("hexPositive", "30d158"), netStr) or netStr)
 		else
 			r.cells[11]:SetText(palHex("hexMuted", "98989d") .. "—|r")
 		end
 
 		if data.pricePerRep ~= nil then
 			local ppr = ns.FormatMoneyCompact(data.pricePerRep, false, "table_writs")
-			r.cells[12]:SetText((isBest or isFree) and (palHex("hexPositive", "30d158") .. ppr .. "|r") or ppr)
+			r.cells[12]:SetText((isBest or isFree) and tintMoney(palHex("hexPositive", "30d158"), ppr) or ppr)
 		else
 			r.cells[12]:SetText(palHex("hexMuted", "98989d") .. "—|r")
 		end
@@ -17869,7 +18072,7 @@ do
 			qBtn.fs:SetText(palHex("hexText", "ffffff") .. "+ Buy|r")
 		end
 	end)
-end
+end)()
 
 ---------------------------------------------------------------------------------------------------
 -- Profit Sub-View 3: recipes provider context (registered after the host).
@@ -18008,23 +18211,31 @@ local function findDirectShoppingEntry(list, itemID)
 end
 
 function app.getItemShoppingQty(rowOrID)
-	local itemID = type(rowOrID) == "table" and tonumber(rowOrID.itemID or rowOrID.outputItemID) or tonumber(rowOrID)
-	if not (itemID and itemID > 0 and MerchantMasterDB and type(MerchantMasterDB.shoppingList) == "table") then return 0 end
+	if isSecretVal(rowOrID) or isSecretTbl(rowOrID) then return 0 end
+	local rawID = type(rowOrID) == "table" and (rowOrID.itemID or rowOrID.outputItemID) or rowOrID
+	if isSecretVal(rawID) or isSecretTbl(rawID) then return 0 end
+	local itemID = tonumber(rawID)
+	if not (itemID and itemID == itemID and itemID > 0 and itemID < math.huge and itemID == math.floor(itemID) and MerchantMasterDB and type(MerchantMasterDB.shoppingList) == "table") then return 0 end
 	local entry = findDirectShoppingEntry(MerchantMasterDB.shoppingList, itemID)
-	return entry and math.max(0, math.floor((tonumber(entry.qty) or 0) + 0.5)) or 0
+	local q = entry and not isSecretVal(entry.qty) and tonumber(entry.qty) or nil
+	return (q and q == q and q > 0 and q < math.huge) and math.max(0, math.floor(q + 0.5)) or 0
 end
 
 local itemQtySyncPending
 function app.adjustItemShoppingQty(rowOrID, delta)
-	if not MerchantMasterDB then return 0 end
-	local itemID = type(rowOrID) == "table" and tonumber(rowOrID.itemID or rowOrID.outputItemID) or tonumber(rowOrID)
-	if not (itemID and itemID > 0) then return 0 end
-	MerchantMasterDB.shoppingList = MerchantMasterDB.shoppingList or {}
+	if not MerchantMasterDB or isSecretVal(rowOrID) or isSecretTbl(rowOrID) then return 0 end
+	local rawID = type(rowOrID) == "table" and (rowOrID.itemID or rowOrID.outputItemID) or rowOrID
+	if isSecretVal(rawID) or isSecretTbl(rawID) then return 0 end
+	local itemID = tonumber(rawID)
+	if not (itemID and itemID == itemID and itemID > 0 and itemID < math.huge and itemID == math.floor(itemID)) then return 0 end
+	if type(MerchantMasterDB.shoppingList) ~= "table" then MerchantMasterDB.shoppingList = {} end
 	local list = MerchantMasterDB.shoppingList
-	local numDelta = tonumber(delta) or 0
+	local numDelta = (not isSecretVal(delta) and not isSecretTbl(delta)) and tonumber(delta) or nil
+	if not (numDelta and numDelta == numDelta and numDelta < math.huge and numDelta > -math.huge) then numDelta = 0 end
 	local d = numDelta >= 0 and math.floor(numDelta + 0.5) or -math.floor(-numDelta + 0.5)
 	local entry, idx = findDirectShoppingEntry(list, itemID)
-	local cur = entry and math.max(0, math.floor((tonumber(entry.qty) or 0) + 0.5)) or 0
+	local rawCur = entry and not isSecretVal(entry.qty) and tonumber(entry.qty) or nil
+	local cur = (rawCur and rawCur == rawCur and rawCur > 0 and rawCur < math.huge) and math.max(0, math.floor(rawCur + 0.5)) or 0
 	if d == 0 then return cur end
 	local nextQty = math.max(0, cur + d)
 	if nextQty == 0 then
@@ -18032,7 +18243,8 @@ function app.adjustItemShoppingQty(rowOrID, delta)
 	elseif entry then
 		entry.qty = nextQty
 	else
-		local name = (type(rowOrID) == "table" and rowOrID.name) or (ns.ItemName and ns.ItemName(itemID)) or ("Item #" .. tostring(itemID))
+		local rName = (type(rowOrID) == "table" and not isSecretVal(rowOrID.name) and type(rowOrID.name) == "string") and rowOrID.name or nil
+		local name = rName or (ns.ItemName and ns.ItemName(itemID)) or ("Item #" .. tostring(itemID))
 		list[#list + 1] = {
 			key = "item:" .. tostring(itemID),
 			name = name,
@@ -19255,7 +19467,7 @@ local superListContext = {
 ---------------------------------------------------------------------------------------------------
 -- Reputation Sub-View 2: Reputation Progression Cost Calculator & Rank Unlocks Overview
 
-do
+;(function()
 	local repView = CreateFrame("Frame", nil, mainArea)
 	repView:SetPoint("TOPLEFT", 0, 0)
 	repView:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -19535,18 +19747,18 @@ do
 		end
 	end)
 
-	-- 10 Columns: 4 + (214+98+76+46+56+72+90+90+68+142) + 9*5 = 1001px <= 1048px
+	-- 10 Columns: 4 + (214+98+76+46+56+72+90+90+68+142) + 9*5 = 1001px <= 1048px (minSum 733px <= 756px at 1024px)
 	local UNLOCK_COLS = {
-		{ key = "name",          label = "Unlocked Reward / Recipe", width = 214, align = "LEFT",   hint = "Camp vendor recipe, mount, pet, toy or tabard" },
-		{ key = "category",      label = "Type / Prof",              width = 98,  align = "LEFT",   hint = "Profession or reward category" },
-		{ key = "repSort",       label = "Rep Rank",                 width = 76,  align = "LEFT",   hint = "Required Merchant Reputation standing" },
-		{ key = "skill",         label = "Skill",                    width = 46,  align = "RIGHT",  hint = "Required Profession Skill rank" },
-		{ key = "sellableSort",  label = "Sellable",                 width = 56,  align = "CENTER", defaultAsc = false, hint = "Whether crafted output can be sold on AH" },
-		{ key = "favorCost",     label = "Favor Cost",               width = 72,  align = "RIGHT",  hint = "Merchant's Favor currency needed to buy from camp vendor" },
-		{ key = "favorGoldCost", label = "Est. Favor Gold",          width = 90, minWidth = 92,  align = "RIGHT",  hint = "Estimated gold cost of those Favor tokens using #1 Waylaid Crate" },
-		{ key = "craftProfit",   label = "Craft Profit",             width = 90, minWidth = 98,  align = "RIGHT",  defaultAsc = false, hint = "Per-craft net AH profit once learned (for sellable recipes)" },
-		{ key = "dailySold",     label = "Sales / Day",              width = 68,  align = "RIGHT",  defaultAsc = false, hint = "Average daily sales of crafted output" },
-		{ key = "statusSort",    label = "Status",                   width = 142, align = "LEFT",   hint = "Current unlock state on your character" },
+		{ key = "name",          label = "Unlocked Reward / Recipe", width = 214, minWidth = 128, align = "LEFT",   hint = "Camp vendor recipe, mount, pet, toy or tabard" },
+		{ key = "category",      label = "Type / Prof",              width = 98,  minWidth = 64,  align = "LEFT",   hint = "Profession or reward category" },
+		{ key = "repSort",       label = "Rep Rank",                 width = 76,  minWidth = 54,  align = "LEFT",   hint = "Required Merchant Reputation standing" },
+		{ key = "skill",         label = "Skill",                    width = 46,  minWidth = 36,  align = "RIGHT",  hint = "Required Profession Skill rank" },
+		{ key = "sellableSort",  label = "Sellable",                 width = 56,  minWidth = 44,  align = "CENTER", defaultAsc = false, hint = "Whether crafted output can be sold on AH" },
+		{ key = "favorCost",     label = "Favor Cost",               width = 72,  minWidth = 54,  align = "RIGHT",  hint = "Merchant's Favor currency needed to buy from camp vendor" },
+		{ key = "favorGoldCost", label = "Est. Favor Gold",          width = 90,  minWidth = 78,  align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Estimated gold cost of those Favor tokens using #1 Waylaid Crate" },
+		{ key = "craftProfit",   label = "Craft Profit",             width = 90,  minWidth = 82,  align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_writs", hint = "Per-craft net AH profit once learned (for sellable recipes)" },
+		{ key = "dailySold",     label = "Sales / Day",              width = 68,  minWidth = 52,  align = "RIGHT",  defaultAsc = false, hint = "Average daily sales of crafted output" },
+		{ key = "statusSort",    label = "Status",                   width = 142, minWidth = 92,  align = "LEFT",   hint = "Current unlock state on your character" },
 	}
 
 	app.ui.repTable = createSortableTable(repView, -210, "rep", UNLOCK_COLS, function(r, data, tbl)
@@ -19629,17 +19841,17 @@ do
 		r.cells[5]:SetText(data.sellable and (palHex("hexPositive", "30d158") .. "Yes|r") or (palHex("hexMuted", "98989d") .. "No|r"))
 		local fIcon = favorIconMarkup()
 		r.cells[6]:SetText((data.favorCost and data.favorCost > 0) and (tostring(data.favorCost) .. (fIcon ~= "" and (" " .. fIcon) or " F")) or (palHex("hexPositive", "30d158") .. "Free|r"))
-		r.cells[7]:SetText(data.favorGoldCost ~= nil and ns.FormatMoneyCompact(data.favorGoldCost) or (palHex("hexMuted", "98989d") .. "—|r"))
-		r.cells[8]:SetText(data.craftProfit ~= nil and ns.FormatMoneyCompact(data.craftProfit, true) or (palHex("hexMuted", "98989d") .. "—|r"))
+		r.cells[7]:SetText(data.favorGoldCost ~= nil and ns.FormatMoneyCompact(data.favorGoldCost, false, "table_writs") or (palHex("hexMuted", "98989d") .. "—|r"))
+		r.cells[8]:SetText(data.craftProfit ~= nil and ns.FormatMoneyCompact(data.craftProfit, true, "table_writs") or (palHex("hexMuted", "98989d") .. "—|r"))
 		r.cells[9]:SetText(themeText(ns.Theme.FormatSalesPerDay(data.dailySold)))
 		r.cells[10]:SetText(themeText(data.statusText or ""))
 	end)
-end
+end)()
 
 ---------------------------------------------------------------------------------------------------
 -- Calculators View (Calc 1: Favor Tokens & Calc 2: Reputation Target + Stock-Aware Shopping Lists)
 
-do
+;(function()
 	local calcView = CreateFrame("Frame", nil, mainArea)
 	calcView:SetPoint("TOPLEFT", 0, -30)
 	calcView:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -20232,12 +20444,12 @@ do
 		end
 		app.scanOrderBookItems(ids, 500)
 	end
-end
+end)()
 
 ---------------------------------------------------------------------------------------------------
 -- Tab 8: My Bag Crates (Missing-Reagent Bag/Mail/Bank/Alt Tracker & Quick AH Buyer)
 
-do
+;(function()
 	local bagView = CreateFrame("Frame", nil, panel)
 	bagView:SetPoint("TOPLEFT", 12, -112)
 	bagView:SetPoint("BOTTOMRIGHT", -12, 14)
@@ -20438,7 +20650,7 @@ do
 	app.ui.nextBtn = nextBtn
 	local bagsResetBtn = app.createResetFiltersButton(bagView, "bagsResetBtn", "resetBagsFilters")
 	bagsResetBtn:SetPoint("BOTTOMRIGHT", nextBtn, "TOPRIGHT", 0, 4)
-end
+end)()
 
 ---------------------------------------------------------------------------------------------------
 -- Master Layout, Refresh & Tab Controller
@@ -20986,7 +21198,7 @@ function app.setMinimized(minState, skipRefresh)
 end
 
 -- Skin geometry is kept in one reversible pass; Standard uses its original anchors.
-do
+;(function()
 	local T = ns.Theme
 	local headerFrame = CreateFrame("Frame", nil, panel)
 	headerFrame:Hide()
@@ -21242,7 +21454,26 @@ do
 						applySafeFont(kpi.valueFs, 22, "semibold")
 						applySafeFont(kpi.unitFs, 12, "regular")
 						applySafeFont(kpi.subFs, 12, "regular")
+						local cardW = (kpi.frame.GetWidth and kpi.frame:GetWidth()) or 300
+						if cardW < 180 then cardW = 300 end
+						local unitShown = kpi.unitFs and kpi.unitFs:IsShown() and ((kpi.unitFs.GetText and kpi.unitFs:GetText()) or "") ~= ""
+						local unitW = 0
+						if unitShown then
+							unitW = (kpi.unitFs.GetStringWidth and kpi.unitFs:GetStringWidth()) or 0
+							if unitW < 1 then unitW = math.ceil(#(kpi.unitFs:GetText() or "") * 7) end
+							unitW = math.ceil(unitW) + 8
+						end
+						local pillW = 0
+						if kpi.tagPill and kpi.tagPill.frame and kpi.tagPill.frame:IsShown() then
+							pillW = ((kpi.tagPill.frame.GetWidth and kpi.tagPill.frame:GetWidth()) or 56) + 8
+						end
+						local maxValW = math.max(60, math.floor(cardW - 28 - unitW - pillW))
+						kpi.valueFs:SetWidth(0)
+						local valW = (kpi.valueFs.GetStringWidth and kpi.valueFs:GetStringWidth()) or 0
 						kpi.valueFs:SetPoint("TOPLEFT", kpi.frame, "TOPLEFT", 14, -36)
+						if valW > maxValW then
+							kpi.valueFs:SetWidth(maxValW)
+						end
 						kpi.unitFs:SetPoint("BOTTOMLEFT", kpi.valueFs, "BOTTOMRIGHT", 8, 2)
 						if kpi.tagPill.frame:IsShown() then
 							kpi.tagPill.frame:ClearAllPoints()
@@ -21603,6 +21834,8 @@ do
 			sec:SetText(sec._mmTitle or sec:GetText() or "")
 			if on then
 				local sy = customSectionY[i] or (-70 - (i - 1) * 84)
+				sec._mmActiveBaseY = sy
+				sec._mmActiveLeftX = 14
 				sec:SetPoint("TOPLEFT", secLayer, "TOPLEFT", 14, sy)
 				sec:SetPoint("TOPRIGHT", secLayer, "TOPRIGHT", -14, sy)
 				local sc = pal.headGold or pal.textSecondary or pal.text
@@ -21610,6 +21843,8 @@ do
 				if sec.SetShadowOffset then sec:SetShadowOffset(1, -1) end
 				if sec.SetShadowColor then sec:SetShadowColor(0, 0, 0, 0.90) end
 			else
+				sec._mmActiveBaseY = sec._mmBaseY
+				sec._mmActiveLeftX = 16
 				for _, pt in ipairs(originalSectionPoints[i] or {}) do sec:SetPoint(unpack(pt)) end
 				local tm = pal.textTertiary or pal.textMuted
 				if tm then sec:SetTextColor(tm[1], tm[2], tm[3], tm[4] or 1) end
@@ -21687,14 +21922,21 @@ do
 			for i, fs in ipairs({ app.ui.walletFavorLbl, app.ui.walletGoldLbl }) do
 				fs:ClearAllPoints()
 				fs:SetPoint("TOPLEFT", wallet, "TOPLEFT", on and 58 or 12, i == 1 and -71 or -90)
+				fs:SetWidth(i == 1 and (on and 44 or 72) or (on and 34 or 54))
 			end
 		end
 		local customNavY = { -79, -97, -146, -164, -182, -200, -218, -236, -266, -284, -302, -320, -350, -368, -398, -416, -434, -468 }
 		for i, nb in ipairs(app.ui.navOrder or {}) do
 			local active = nb.key == app.ui._activeNavKey
 			nb:ClearAllPoints()
-			if on then nb:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, customNavY[i] or (-79 - (i - 1) * 18))
-			else nb:SetPoint(unpack(originalNavPoints[nb])) end
+			if on then
+				local cy = customNavY[i] or (-79 - (i - 1) * 18)
+				nb._mmActiveBaseY = cy
+				nb:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, cy)
+			else
+				nb._mmActiveBaseY = nb._mmBaseY
+				nb:SetPoint(unpack(originalNavPoints[nb]))
+			end
 			nb:SetSize(on and 196 or 192, on and 17 or 21)
 			nb.iconTex:SetShown(not on)
 			nb.labelFs._mmRestPts = nil
@@ -21796,10 +22038,11 @@ do
 		elseif compact and app.activeTab ~= "bags" then sidebar:Show(); rightPane:Show() end
 		if winChrome.warcraftChrome and winChrome.warcraftChrome.Layout then winChrome.warcraftChrome:Layout() end
 		if app.syncSkinTiledCoords then app.syncSkinTiledCoords() end
+		if not compact and app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(0) end
 	end
 	T.RegisterWidget(controls, function() if app.refreshSkinLayout then app.refreshSkinLayout(true) end end)
 	panel:HookScript("OnSizeChanged", function() if app.refreshSkinLayout then app.refreshSkinLayout(true) end end)
-end
+end)()
 
 if winChrome and winChrome.maximizeBtn and winChrome.maximizeBtn.HookScript then
 	winChrome.maximizeBtn:HookScript("OnClick", function()
@@ -23730,8 +23973,10 @@ function app.togglePanel(forceTab)
 	panel:Show()
 end
 
+local getCooldownCatalog, addAHSearchBarButton, toggleMinimap, registerMinimap
+;(function()
 local cooldownRecipes, cooldownBySpell
-local function getCooldownCatalog()
+function getCooldownCatalog()
 	if cooldownRecipes then return cooldownRecipes, cooldownBySpell end
 	cooldownRecipes, cooldownBySpell = {}, {}
 	for _, r in ipairs(ns.RECIPES or {}) do
@@ -23880,7 +24125,7 @@ panel:HookScript("OnHide", function()
 	if not app._ahBuyingMode and ns.Sounds and ns.Sounds.OnMainWindowClose then ns.Sounds.OnMainWindowClose() end
 end)
 
-local function addAHSearchBarButton()
+function addAHSearchBarButton()
 	if InCombatLockdown and InCombatLockdown() then return end
 	local barFrame = AuctionHouseFrame and AuctionHouseFrame.SearchBar
 	if app.ui.ahBtn or not (barFrame and barFrame.FilterButton) then return end
@@ -23942,7 +24187,7 @@ end
 local LDB = LibStub("LibDataBroker-1.1")
 local DBIcon = LibStub("LibDBIcon-1.0")
 
-local function toggleMinimap()
+function toggleMinimap()
 	if not MerchantMasterDB then return end
 	MerchantMasterDB.minimap = MerchantMasterDB.minimap or {}
 	MerchantMasterDB.minimap.hide = not MerchantMasterDB.minimap.hide
@@ -23989,7 +24234,7 @@ app.launcher = LDB:NewDataObject(ADDON, {
 	end,
 })
 
-local function registerMinimap()
+function registerMinimap()
 	MerchantMasterDB.minimap = MerchantMasterDB.minimap or {}
 	bagCrates()
 	app.launcher.icon = ns.ADDON_ICON_SMALL
@@ -24374,10 +24619,13 @@ openOptions = function()
 		InterfaceOptionsFrame_OpenToCategory(optionsFrame)
 	end
 end
+end)() -- end cooldown/minimap/options scope
 
 ---------------------------------------------------------------------------------------------------
 -- Event Handler & SavedVariables Migration (from WaylaidCratesDB if present)
 
+local scheduleRefresh
+;(function()
 local events = CreateFrame("Frame")
 local writByQuestID
 for _, ev in ipairs({
@@ -24453,7 +24701,7 @@ local function isRecentlyCrafting()
 	return last > 0 and now > 0 and (now - last) < 2.2
 end
 
-local function scheduleRefresh(reason)
+function scheduleRefresh(reason)
 	if reason == "items" and (
 		(app.activeTab == "recipes" and app.superListProvider)
 		or (app.activeTab == "vendor_crafter" and app.vendorCrafterProvider)
@@ -25111,24 +25359,28 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 	if ns.MarketScan.HandleEvent(event, arg1, arg2) then return end
 	if event == "ADDON_LOADED" then
 		if arg1 == ADDON then
-			MerchantMasterDB = MerchantMasterDB or {}
+			local function ensureTbl(t, k)
+				if type(t[k]) ~= "table" then t[k] = {} end
+				return t[k]
+			end
+			if type(MerchantMasterDB) ~= "table" then MerchantMasterDB = {} end
 			-- Migrate previous WaylaidCratesDB data once if present
 			if not MerchantMasterDB.migratedFromWaylaid and type(_G.WaylaidCratesDB) == "table" then
 				local old = _G.WaylaidCratesDB
-				MerchantMasterDB.chars = MerchantMasterDB.chars or old.chars
-				MerchantMasterDB.costs = MerchantMasterDB.costs or old.costs
-				MerchantMasterDB.ahPrices = MerchantMasterDB.ahPrices or old.ahPrices
-				MerchantMasterDB.rewards = MerchantMasterDB.rewards or old.rewards
-				MerchantMasterDB.minimap = MerchantMasterDB.minimap or old.minimap
+				if type(MerchantMasterDB.chars) ~= "table" and type(old.chars) == "table" then MerchantMasterDB.chars = old.chars end
+				if type(MerchantMasterDB.costs) ~= "table" and type(old.costs) == "table" then MerchantMasterDB.costs = old.costs end
+				if type(MerchantMasterDB.ahPrices) ~= "table" and type(old.ahPrices) == "table" then MerchantMasterDB.ahPrices = old.ahPrices end
+				if type(MerchantMasterDB.rewards) ~= "table" and type(old.rewards) == "table" then MerchantMasterDB.rewards = old.rewards end
+				if type(MerchantMasterDB.minimap) ~= "table" and type(old.minimap) == "table" then MerchantMasterDB.minimap = old.minimap end
 				MerchantMasterDB.migratedFromWaylaid = true
 			end
-			MerchantMasterDB.chars = MerchantMasterDB.chars or {}
-			MerchantMasterDB.costs = MerchantMasterDB.costs or {}
-			MerchantMasterDB.ahPrices = MerchantMasterDB.ahPrices or {}
-			MerchantMasterDB.ahLots = MerchantMasterDB.ahLots or {}
-			MerchantMasterDB.econSnapshots = MerchantMasterDB.econSnapshots or {}
-			MerchantMasterDB.regionSalesCache = MerchantMasterDB.regionSalesCache or {}
-			MerchantMasterDB.window = MerchantMasterDB.window or {}
+			ensureTbl(MerchantMasterDB, "chars")
+			ensureTbl(MerchantMasterDB, "costs")
+			ensureTbl(MerchantMasterDB, "ahPrices")
+			ensureTbl(MerchantMasterDB, "ahLots")
+			ensureTbl(MerchantMasterDB, "econSnapshots")
+			ensureTbl(MerchantMasterDB, "regionSalesCache")
+			ensureTbl(MerchantMasterDB, "window")
 			if (tonumber(MerchantMasterDB.window.widthVersion) or 0) < 2 then
 				if (tonumber(MerchantMasterDB.window.width) or 0) < PANEL_W then
 					MerchantMasterDB.window.width = PANEL_W
@@ -25141,31 +25393,31 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			if app.ui.opacityControl and app.ui.opacityControl.RefreshValue then
 				app.ui.opacityControl:RefreshValue()
 			end
-			MerchantMasterDB.itemIDs = MerchantMasterDB.itemIDs or {}
-			MerchantMasterDB.knownSpells = MerchantMasterDB.knownSpells or {}
-			MerchantMasterDB.learnedSchematics = MerchantMasterDB.learnedSchematics or {}
-			MerchantMasterDB.subCraftOverrides = MerchantMasterDB.subCraftOverrides or {}
-			MerchantMasterDB.writCraftQueue = MerchantMasterDB.writCraftQueue or {}
-			MerchantMasterDB.spreadQueue = MerchantMasterDB.spreadQueue or {}
+			ensureTbl(MerchantMasterDB, "itemIDs")
+			ensureTbl(MerchantMasterDB, "knownSpells")
+			ensureTbl(MerchantMasterDB, "learnedSchematics")
+			ensureTbl(MerchantMasterDB, "subCraftOverrides")
+			ensureTbl(MerchantMasterDB, "writCraftQueue")
+			ensureTbl(MerchantMasterDB, "spreadQueue")
 			if MerchantMasterDB.priceDisplayMode == nil then MerchantMasterDB.priceDisplayMode = "compact" end
-			MerchantMasterDB.outlierPrices = MerchantMasterDB.outlierPrices or {}
-			MerchantMasterDB.writTurnInQueue = MerchantMasterDB.writTurnInQueue or {}
-			MerchantMasterDB.forgedTurnInQueue = MerchantMasterDB.forgedTurnInQueue or {}
-			MerchantMasterDB.craftOrderQueue = MerchantMasterDB.craftOrderQueue or {}
-			MerchantMasterDB.shoppingList = MerchantMasterDB.shoppingList or {}
+			ensureTbl(MerchantMasterDB, "outlierPrices")
+			ensureTbl(MerchantMasterDB, "writTurnInQueue")
+			ensureTbl(MerchantMasterDB, "forgedTurnInQueue")
+			ensureTbl(MerchantMasterDB, "craftOrderQueue")
+			ensureTbl(MerchantMasterDB, "shoppingList")
 			if MerchantMasterDB.shoppingSortScope ~= "sub" then MerchantMasterDB.shoppingSortScope = "main" end
 			if MerchantMasterDB.craftOrderDeductOwned == nil or not MerchantMasterDB.migratedShoppingUseOwned then
 				MerchantMasterDB.craftOrderDeductOwned = true
 				MerchantMasterDB.migratedShoppingUseOwned = true
 			end
-			MerchantMasterDB.learnedWritZones = MerchantMasterDB.learnedWritZones or {}
+			ensureTbl(MerchantMasterDB, "learnedWritZones")
 			if ns.SanitizeLearnedWritZones then ns.SanitizeLearnedWritZones(MerchantMasterDB.learnedWritZones) end
-			MerchantMasterDB.recipeSources = MerchantMasterDB.recipeSources or {}
-			MerchantMasterDB.liveVendorSell = MerchantMasterDB.liveVendorSell or {}
-			MerchantMasterDB.liveVendorBuy = MerchantMasterDB.liveVendorBuy or {}
-			MerchantMasterDB.liveVendorBuyGlobal = MerchantMasterDB.liveVendorBuyGlobal or {}
-			MerchantMasterDB.sort = MerchantMasterDB.sort or {}
-			if type(MerchantMasterDB.sniper) ~= "table" then MerchantMasterDB.sniper = {} end
+			ensureTbl(MerchantMasterDB, "recipeSources")
+			ensureTbl(MerchantMasterDB, "liveVendorSell")
+			ensureTbl(MerchantMasterDB, "liveVendorBuy")
+			ensureTbl(MerchantMasterDB, "liveVendorBuyGlobal")
+			ensureTbl(MerchantMasterDB, "sort")
+			ensureTbl(MerchantMasterDB, "sniper")
 			if ns.SniperEngine and type(ns.SniperEngine.GetDefaults) == "function" then
 				for k, v in pairs(ns.SniperEngine.GetDefaults()) do
 					if MerchantMasterDB.sniper[k] == nil then
@@ -25321,8 +25573,21 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		local newKey = activeEcon .. "-" .. realm .. "-" .. player
 		local prevCharKey = app.charKey
 		app.charKey = newKey
-		app.char = MerchantMasterDB.chars[app.charKey] or ((prevCharKey == nil) and app.char or { mail = {}, bought = {}, bank = {}, bags = {} })
+		if type(MerchantMasterDB) ~= "table" then MerchantMasterDB = {} end
+		if type(MerchantMasterDB.chars) ~= "table" then MerchantMasterDB.chars = {} end
+		local existingChar = MerchantMasterDB.chars[app.charKey]
+		if type(existingChar) == "table" then
+			app.char = existingChar
+		elseif prevCharKey == nil and type(app.char) == "table" then
+			app.char = app.char
+		else
+			app.char = { mail = {}, bought = {}, bank = {}, bags = {} }
+		end
 		MerchantMasterDB.chars[app.charKey] = app.char
+		if type(app.char.mail) ~= "table" then app.char.mail = {} end
+		if type(app.char.bought) ~= "table" then app.char.bought = {} end
+		if type(app.char.bank) ~= "table" then app.char.bank = {} end
+		if type(app.char.bags) ~= "table" then app.char.bags = {} end
 		app.char.name = player
 		app.char.firstName = firstName
 		app.char.guid = playerGuid
@@ -25334,13 +25599,13 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ns.Analytics.Store.MigrateForeverSurnames(MerchantMasterDB and MerchantMasterDB.chars, app.charKey)
 		end
 		purgeStaleSingleWordSelfChars(activeEcon, realm, playerFaction, player, firstName, playerGuid, newKey)
-		app.char.knownSpells = app.char.knownSpells or {}
-		app.char.knownOutputs = app.char.knownOutputs or {}
-		app.char.knownNames = app.char.knownNames or {}
-		app.char.scannedProfs = app.char.scannedProfs or {}
-		app.char.cooldowns = app.char.cooldowns or {}
-		app.char.cooldownGroups = app.char.cooldownGroups or {}
-		app.char.writCooldowns = app.char.writCooldowns or {}
+		if type(app.char.knownSpells) ~= "table" then app.char.knownSpells = {} end
+		if type(app.char.knownOutputs) ~= "table" then app.char.knownOutputs = {} end
+		if type(app.char.knownNames) ~= "table" then app.char.knownNames = {} end
+		if type(app.char.scannedProfs) ~= "table" then app.char.scannedProfs = {} end
+		if type(app.char.cooldowns) ~= "table" then app.char.cooldowns = {} end
+		if type(app.char.cooldownGroups) ~= "table" then app.char.cooldownGroups = {} end
+		if type(app.char.writCooldowns) ~= "table" then app.char.writCooldowns = {} end
 		-- Purge legacy phantom AH-purchase cache (real bags/bank/mail snapshots are authoritative).
 		for _, c in pairs(MerchantMasterDB.chars or {}) do
 			if type(c) == "table" and type(c.bought) == "table" and next(c.bought) ~= nil then
@@ -26024,6 +26289,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		flushBagResync(false)
 	end
 end)
+end)() -- end event handler scope
 
 SLASH_MERCHANTMASTER1 = "/mm"
 local UI_SKIN_ALIASES = {
@@ -26038,7 +26304,7 @@ SLASH_MERCHANTMASTER2 = "/merchantmaster"
 SLASH_MERCHANTMASTER3 = "/crates"
 SLASH_MERCHANTMASTER4 = "/waylaid"
 SlashCmdList.MERCHANTMASTER = function(msg)
-	local raw = (msg or ""):match("^%s*(.-)%s*$")
+	local raw = (not isSecretVal(msg) and type(msg) == "string") and msg:match("^%s*(.-)%s*$") or ""
 	msg = raw:lower()
 	if msg == "" then
 		app.togglePanel()

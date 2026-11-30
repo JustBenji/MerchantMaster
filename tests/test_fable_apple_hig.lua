@@ -1627,4 +1627,165 @@ do
 	Theme.SetSkin(prevSkin, true)
 end
 
+---------------------------------------------------------------------------------------------------
+-- 26. Cycle 2 Polish: H-LIST-18, H-LIST-19, and #578/#601 Shared UI Helpers
+---------------------------------------------------------------------------------------------------
+do
+	local prevMode = Theme.GetMode()
+	local prevSkin = Theme.GetSkin()
+
+	-- H-LIST-18: Theme.ApplyFont rejects NaN / +/-Inf sizes without corrupting existing font size
+	local testFs = app.panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	Theme.ApplyFont(testFs, 14, "semibold")
+	local _, szBefore = testFs:GetFont()
+	check(szBefore == 14, "ApplyFont sets valid size 14 cleanly")
+	Theme.ApplyFont(testFs, 0 / 0, "semibold")
+	local _, szNaN = testFs:GetFont()
+	check(szNaN == 14, "H-LIST-18: ApplyFont ignores NaN (0/0) instead of clamping to 1pt, got " .. tostring(szNaN))
+	Theme.ApplyFont(testFs, math.huge, "semibold")
+	local _, szInf = testFs:GetFont()
+	check(szInf == 14, "H-LIST-18: ApplyFont ignores +Inf without passing inf to SetFont, got " .. tostring(szInf))
+	Theme.ApplyFont(testFs, -math.huge, "semibold")
+	local _, szNegInf = testFs:GetFont()
+	check(szNegInf == 14, "H-LIST-18: ApplyFont ignores -Inf safely, got " .. tostring(szNegInf))
+
+	-- H-LIST-19: CreateFloatingWindow chrome repaint survives caller Theme.RegisterWidget(f, ...)
+	Theme.SetSkin("standard", true)
+	Theme.SetMode("dark", true)
+	local fw = Theme.CreateFloatingWindow("MMCycle2FloatTest", "Cycle 2 Modal", 360, 260, { warcraftChrome = true })
+	local callerRepaints = 0
+	Theme.RegisterWidget(fw, function()
+		callerRepaints = callerRepaints + 1
+	end)
+	Theme.SetMode("light", true)
+	local tr, tg, tb = fw.titleFs:GetTextColor()
+	check(callerRepaints >= 1, "H-LIST-19: Caller Theme.RegisterWidget(f, ...) still fires on mode switch")
+	check(tr < 0.2 and tg < 0.2 and tb < 0.2,
+		string.format("H-LIST-19: Floating window titleFs repaints to dark ink in Light mode (got %.2f,%.2f,%.2f)", tr or -1, tg or -1, tb or -1))
+	Theme.SetSkin("goblin", true)
+	local gr, gg, gb = fw.titleFs:GetTextColor()
+	local gobGold = Theme.GetActivePalette().headGold
+	check(math.abs(gr - gobGold[1]) < 0.02 and math.abs(gg - gobGold[2]) < 0.02 and math.abs(gb - gobGold[3]) < 0.02,
+		"H-LIST-19: Floating window titleFs repaints to Goblin headGold on skin switch")
+	fw:Hide()
+
+	-- #578/#601 Palette & RGB Hex helpers
+	Theme.SetSkin("standard", true)
+	Theme.SetMode("dark", true)
+	check(Theme.ColorHex({ 1, 0.5, 0 }) == "ff8000" and Theme.RgbToHex({ 0, 1, 0 }) == "00ff00",
+		"Theme.ColorHex & Theme.RgbToHex convert RGB tables to 6-char hex")
+	check(Theme.ColorHex(nil, "123456") == "123456", "Theme.ColorHex falls back safely on nil")
+	local darkPal = Theme.PALETTES.dark
+	local lightPal = Theme.PALETTES.light
+	check(Theme.PalRawHex("hexGold", lightPal) == lightPal.hexGold and #Theme.PalRawHex("hexGold", lightPal) == 6,
+		"Theme.PalRawHex returns raw 6-char hex and accepts 2-arg (key, pal) signature")
+	check(Theme.PalHex("hexMuted", "98989d", darkPal) == "|cff" .. darkPal.hexMuted,
+		"Theme.PalHex returns WoW |cffRRGGBB prefix")
+	check(Theme.WrapPalColor("hexGold", "42g", lightPal) == "|cff" .. lightPal.hexGold .. "42g|r",
+		"Theme.WrapPalColor wraps text cleanly in |cff...|r")
+
+	-- #578/#601 Zero-idle FadeAlpha / StopFade
+	local fadeTex = app.panel:CreateTexture(nil, "ARTWORK")
+	fadeTex:SetAlpha(0)
+	fadeTex:Hide()
+	local prevAnimDisabled = Theme._animationsDisabled
+	Theme._animationsDisabled = false
+	local fadeDone = false
+	Theme.FadeAlpha(fadeTex, 0.5, 0.10, { onDone = function() fadeDone = true end })
+	check(fadeTex:IsShown() and Theme.GetActiveFadeCount() >= 1, "FadeAlpha shows texture and activates shared driver")
+	Theme.StepFades(0 / 0) -- NaN dt guard
+	Theme.StepFades(0.05)
+	Theme.StepFades(0.06)
+	check(fadeDone == true and math.abs((fadeTex:GetAlpha() or 0) - 0.5) < 0.01 and Theme.GetActiveFadeCount() == 0,
+		"FadeAlpha completes smoothly and returns activeFadeCount to 0")
+	Theme.FadeAlpha(fadeTex, 0, 0.10, true)
+	Theme.StopFade(fadeTex)
+	check(Theme.GetActiveFadeCount() == 0, "StopFade cancels active fade cleanly")
+	Theme._animationsDisabled = prevAnimDisabled
+
+	-- #578/#601 AttachTactileMicroUX (hoverLayer HIGHLIGHT, _mmHoverTint, _mmResetPressFeedback, combat safe)
+	local uxBtn = CreateFrame("Button", nil, app.panel)
+	uxBtn:SetSize(80, 24)
+	uxBtn.label = uxBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	uxBtn.label:SetPoint("CENTER", uxBtn, "CENTER", 0, 0)
+	Theme.AttachTactileMicroUX(uxBtn, { addHover = true, hoverLayer = "HIGHLIGHT", hoverAlpha = 0.10 })
+	check(uxBtn._mmHoverTint ~= nil and uxBtn._mmHoverTint._layer == "HIGHLIGHT",
+		"AttachTactileMicroUX honors opts.hoverLayer='HIGHLIGHT' and exposes _mmHoverTint")
+	check(type(uxBtn._mmResetPressFeedback) == "function",
+		"AttachTactileMicroUX exposes _mmResetPressFeedback")
+	uxBtn:GetScript("OnMouseDown")(uxBtn)
+	local _, _, _, _, downY = uxBtn.label:GetPoint(1)
+	check(downY == -1, "AttachTactileMicroUX shifts label down 1px on press, got " .. tostring(downY))
+	uxBtn._mmResetPressFeedback(uxBtn)
+	local _, _, _, _, resetY = uxBtn.label:GetPoint(1)
+	check(resetY == 0 and uxBtn._mmPressed == false,
+		"AttachTactileMicroUX _mmResetPressFeedback restores label anchor and clears _mmPressed")
+	local origCombat = _G.InCombatLockdown
+	_G.InCombatLockdown = function() return true end
+	uxBtn:GetScript("OnMouseDown")(uxBtn)
+	local _, _, _, _, combatY = uxBtn.label:GetPoint(1)
+	check(combatY == 0, "AttachTactileMicroUX skips press shift during InCombatLockdown")
+	_G.InCombatLockdown = origCombat
+
+	-- #578/#601 CreateLightScrollbar & BindScrollbarDrag
+	local sbHost = CreateFrame("Frame", nil, app.panel)
+	sbHost:SetSize(200, 160)
+	local stepCalls, setOffVal = 0, nil
+	local sb = Theme.CreateLightScrollbar(sbHost, function(d) stepCalls = stepCalls + (d or 0) end, function(o) setOffVal = o end, 28)
+	local hasScroll0 = sb:Update(0, 10, 8, false)
+	check(hasScroll0 == false and not sb:IsShown(), "CreateLightScrollbar returns false and stays hidden when totalCount <= visibleCount")
+	local hasScroll1 = sb:Update(0, 5, 20, true)
+	check(hasScroll1 == true and sb:IsShown() and sb.thumb and sb.thumb:IsShown(), "CreateLightScrollbar returns true and shows track and thumb on overflow")
+	sb:GetScript("OnMouseWheel")(sb, -1)
+	check(stepCalls == -1, "CreateLightScrollbar forwards wheel delta to onStep")
+	sb.thumb:GetScript("OnClick")(sb.thumb)
+	check(stepCalls == -2, "BindScrollbarDrag thumb OnClick steps -1 when not dragging")
+	local origMouseDown = _G.IsMouseButtonDown
+	_G.IsMouseButtonDown = function() return false end
+	sb.thumb:GetScript("OnMouseDown")(sb.thumb, "LeftButton")
+	if sb:GetScript("OnUpdate") then sb:GetScript("OnUpdate")(sb, 0.016) end
+	check(sb:GetScript("OnUpdate") == nil, "BindScrollbarDrag auto-releases stuck drag when LeftButton is up")
+	_G.IsMouseButtonDown = origMouseDown
+	sb:Hide()
+
+	-- #578/#601 CreateFramedButton (MerchantMaster numeric PaintStyle + withDot AND AHSellTab pulse + string PaintStyle)
+	local fbMM = Theme.CreateFramedButton(app.panel, 120, 28, "Collect All", 11, { useSkinArt = true, withDot = true })
+	fbMM:PaintStyle({ 0.1, 0.2, 0.15, 0.94 }, { 0.8, 0.6, 0.2, 0.9 }, { 1, 0.96, 0.88, 1 }, 0.24, Theme.ASSETS.glass_r8_fill, { 0.2, 0.9, 0.5, 1 })
+	check(fbMM.spec ~= nil and fbMM.dot ~= nil and fbMM.skinArt ~= nil and fbMM.skinArt:IsShown() and type(fbMM._mmResetPressFeedback) == "function",
+		"CreateFramedButton supports MerchantMaster withDot, specular, skinArt, and numeric PaintStyle")
+	local fbSell = Theme.CreateFramedButton(app.panel, 96, 26, "Post", 10, { useSkinArt = true, pulse = true })
+	fbSell:PaintStyle({ 0.08, 0.09, 0.10, 0.92 }, { 0.72, 0.54, 0.18, 0.80 }, { 0.98, 0.96, 0.90, 1 }, Theme.ASSETS.glass_r8_fill, { 1, 1, 1, 0.85 })
+	check(fbSell.skinArt ~= nil and fbSell.skinArt:IsShown() and type(fbSell.PlayPressPulse) == "function",
+		"CreateFramedButton supports AHSellTab pulse mode and string PaintStyle")
+	local prevCTimer = _G.C_Timer
+	_G.C_Timer = nil
+	fbSell:PlayPressPulse()
+	check(fbSell._pulseGen == 1 and fbSell._pulsing == false, "CreateFramedButton PlayPressPulse restores cleanly without C_Timer")
+	_G.C_Timer = prevCTimer
+	fbSell:SetEnabled(false)
+	check(fbSell:IsEnabled() == false, "CreateFramedButton SetEnabled(false) disables button cleanly")
+	fbSell:SetEnabled(nil)
+	check(fbSell:IsEnabled() == false, "CreateFramedButton pulse mode treats SetEnabled(nil) as disabled (UI_AHSellTab compat)")
+	fbMM:SetEnabled(nil)
+	check(fbMM:IsEnabled() == true, "CreateFramedButton standard mode treats SetEnabled(nil) as enabled (MerchantMaster compat)")
+
+	-- H-LIST-21: Theme.OpenDropDown guards non-table ddOpts and secret opt/label/key safely
+	local origSecretVal, origSecretTbl = _G.issecretvalue, _G.issecrettable
+	local secLabel = { __secret = true }
+	local secOpt = setmetatable({}, { __index = function() error("secret opt indexed") end })
+	_G.issecretvalue = function(v) return v == secLabel or v == secOpt end
+	_G.issecrettable = function(v) return v == secOpt end
+	local okDD21 = pcall(Theme.OpenDropDown, app.panel, {
+		{ key = "ok", label = secLabel },
+		secOpt,
+		"bad_scalar_opt",
+	}, "ok", function() end, 140, 123)
+	check(okDD21 == true, "H-LIST-21: OpenDropDown handles numeric ddOpts=123, secret label, and secret/scalar option cleanly")
+	Theme.CloseDropDown()
+	_G.issecretvalue, _G.issecrettable = origSecretVal, origSecretTbl
+
+	Theme.SetSkin(prevSkin, true)
+	Theme.SetMode(prevMode, true)
+end
+
 print(string.format("Fable Apple HIG suite: %d assertions, 0 failures", count))

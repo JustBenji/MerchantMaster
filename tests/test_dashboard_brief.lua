@@ -805,6 +805,37 @@ do
         check(type(Brief.Invalidate) == "function", "Brief.Invalidate module entrypoint exported")
         Brief.Invalidate()
         check(stC1.lastRenderSig == nil, "Brief.Invalidate clears active view renderSig")
+
+        -- Cycle 2 UIUX-36: bestPanel wheel/offset scrolling + wide wealthChart.summary width
+        local manyTop = {}
+        for idx = 1, 10 do
+            manyTop[idx] = {
+                itemID = 9000 + idx,
+                name = "Top Item " .. tostring(idx),
+                profit = (11 - idx) * 50000,
+                qty = idx,
+                salesCount = idx,
+                shareRatio = (11 - idx) / 10,
+            }
+        end
+        stC1.summary = stC1.summary or {}
+        stC1.summary.topItems = manyTop
+        viewC1:Layout(960, 540)
+        check(viewC1.bestPanel:GetScrollOffset() == 0 and viewC1.bestPanel.rows[1].nameFs:GetText() == "1. Top Item 1",
+            "UIUX-36: bestPanel starts at offset 0 showing Top Item 1")
+        check(viewC1.bestPanel.scrollThumb:IsShown(), "UIUX-36: bestPanel shows scroll thumb when #topItems > visibleBestRows")
+        local _, _, _, _, trackTopY = viewC1.bestPanel.scrollTrack:GetPoint(1)
+        check(trackTopY and trackTopY <= -48, "UIUX-36: bestPanel scroll track starts below bestSaleStrip (y=" .. tostring(trackTopY) .. ")")
+        viewC1.bestPanel.body:GetScript("OnMouseWheel")(viewC1.bestPanel.body, -2)
+        check(viewC1.bestPanel:GetScrollOffset() == 2 and viewC1.bestPanel.rows[1].nameFs:GetText() == "3. Top Item 3",
+            "UIUX-36: bestPanel OnMouseWheel scrolls down to Top Item 3 (got offset=" .. tostring(viewC1.bestPanel:GetScrollOffset()) .. ")")
+        viewC1.bestPanel:SetScrollOffset(99)
+        check(viewC1.bestPanel:GetScrollOffset() == 6 and viewC1.bestPanel.rows[4].nameFs:GetText() == "10. Top Item 10",
+            "UIUX-36: bestPanel clamps maxOffset and reaches Top Item 10")
+        Theme.SetCurrencySectionConfig("overview_today", { colorMode = "currency", unitStyle = "icons", formatMode = "fixed_4g" })
+        viewC1:Layout(960, 540)
+        check(viewC1.wealthChart.summary:GetWidth() > 116,
+            "UIUX-36: wealthChart.summary widens past 116px under fixed_4g+icons at 960px (got " .. tostring(viewC1.wealthChart.summary:GetWidth()) .. ")")
         Theme.ResetAllCurrencyConfig()
     end
 end

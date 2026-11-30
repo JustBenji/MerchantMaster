@@ -915,6 +915,122 @@ do
 	stubItems[90021] = nil
 end
 
+-- 11. Cycle 1 & 2 Regressions: H-CORE-03/04/11/18, H-PERF-12, TRIAGE-SEAM-11, #553 desc sort
+do
+	-- H-CORE-03: non-finite / float / secret itemID & secret hintMeta / opts
+	local okNaN, errNaN = ns.IsItemDisenchantable(0 / 0)
+	check(okNaN == false and errNaN == "invalid", "H-CORE-03: IsItemDisenchantable rejects NaN itemID")
+	local okInf, errInf = ns.IsItemDisenchantable(math.huge)
+	check(okInf == false and errInf == "invalid", "H-CORE-03: IsItemDisenchantable rejects Inf itemID")
+	local okFlt, errFlt = ns.IsItemDisenchantable(90001.5)
+	check(okFlt == false and errFlt == "invalid", "H-CORE-03: IsItemDisenchantable rejects float itemID")
+	local bdNaN, bdNaNErr = ns.GetItemDEBreakdown(0 / 0)
+	check(bdNaN == nil and bdNaNErr == "invalid", "H-CORE-03: GetItemDEBreakdown rejects NaN itemID")
+	local origIsSecTbl = _G.issecrettable
+	local secHint = {}
+	_G.issecrettable = function(v) return v == secHint end
+	local okSecCall, okSecRes = pcall(ns.IsItemDisenchantable, 90001, nil, secHint)
+	check(okSecCall and okSecRes == true, "H-CORE-03: IsItemDisenchantable survives secret hintMeta table")
+	local okRecSec = pcall(ns.RecordDEObservation, 90001, { [10940] = 1 }, secHint)
+	check(okRecSec, "H-CORE-03: RecordDEObservation survives secret opts table")
+	_G.issecrettable = origIsSecTbl
+
+	-- H-CORE-04: hintMeta subclassID & equipLoc distinguish Fishing Pole (20) vs Sword (7)
+	ns.ClearDECache()
+	local bdPole, errPole = ns.GetItemDEBreakdown(90098, nil, false, { classID = 2, subclassID = 20, quality = 2, ilvl = 20, equipLoc = "INVTYPE_2HWEAPON" })
+	local bdSword, errSword = ns.GetItemDEBreakdown(90098, nil, false, { classID = 2, subclassID = 7, quality = 2, ilvl = 20, equipLoc = "INVTYPE_WEAPON" })
+	check(bdPole == nil and errPole == "ineligible", "H-CORE-04: Fishing pole hint rejected as ineligible")
+	check(bdSword ~= nil and errSword == nil, "H-CORE-04: Sword hint with same itemID does not collide with cached ineligible error")
+
+	-- H-PERF-12: DE_MEMO_MAX bounded reset across >1024 unique IDs
+	ns.ClearDECache()
+	for i = 1, 1100 do
+		local id = 95000 + i
+		local bd = ns.GetItemDEBreakdown(id, nil, false, { classID = 4, subclassID = 2, quality = 2, ilvl = 12, equipLoc = "INVTYPE_CHEST" })
+		if i == 1100 then
+			check(bd ~= nil and bd.grossCopper == 270, "H-PERF-12: GetItemDEBreakdown stays accurate past 1024-entry memo cap")
+		end
+	end
+	ns.ClearDECache()
+
+	-- H-CORE-11: Calculators vendor sell & AH deposit NaN/Inf/float safety under BeginEval
+	ns.BeginEval()
+	local okV1, vNaN = pcall(ns.GetVendorSellPrice, 0 / 0)
+	local okV2, vSync = pcall(ns.SyncLiveVendorSell, 0 / 0)
+	local okD1, dList, dExact, dSell = pcall(ns.GetAHListingDeposit, 0 / 0, 1, 1)
+	local okD2, dUnit = pcall(ns.GetAHUnitDeposit, 0 / 0, 1, 1)
+	ns.EndEval()
+	check(okV1 and vNaN == nil, "H-CORE-11: GetVendorSellPrice(NaN) returns nil safely under BeginEval")
+	check(okV2 and vSync == nil, "H-CORE-11: SyncLiveVendorSell(NaN) returns nil safely under BeginEval")
+	check(okD1 and dList == nil and dExact == false and dSell == nil, "H-CORE-11: GetAHListingDeposit(NaN) returns nil,false,nil")
+	check(okD2 and dUnit == 5, "H-CORE-11: GetAHUnitDeposit(NaN) returns default 5 safely")
+
+	-- H-CORE-18: GetSavedItemLots & BuildSupplyPool corrupt/NaN/secret guards
+	local origAhLots = MerchantMasterDB.ahLots
+	MerchantMasterDB.ahLots = "corrupt_scalar"
+	local okL1, lots1 = pcall(ns.GetSavedItemLots, 2447)
+	check(okL1 and lots1 == nil, "H-CORE-18: GetSavedItemLots survives scalar db.ahLots")
+	local econ = ns.CurrentEconomyInfo().effectiveKey
+	MerchantMasterDB.ahLots = {
+		[econ] = {
+			[2447] = { at = time(), lots = { "bad_entry", { price = 0 / 0, qty = 5 }, { price = math.huge, qty = 1 }, { price = 150, qty = 4 } } },
+		},
+	}
+	local okL2, lotsNaN = pcall(ns.GetSavedItemLots, 0 / 0, econ)
+	check(okL2 and lotsNaN == nil, "H-CORE-18: GetSavedItemLots rejects NaN itemID")
+	local pool = ns.BuildSupplyPool({ respectStock = true })
+	local okP1, pNaN = pcall(pool.getLots, pool, 0 / 0)
+	check(okP1 and type(pNaN) == "table" and #pNaN == 0, "H-CORE-18: BuildSupplyPool:getLots rejects NaN itemID")
+	local okP2, pValid = pcall(pool.getLots, pool, 2447)
+	check(okP2 and type(pValid) == "table" and #pValid == 1 and pValid[1].price == 150 and pValid[1].qty == 4,
+		"H-CORE-18: BuildSupplyPool filters out scalar/NaN/Inf lot entries while keeping valid lots")
+	MerchantMasterDB.ahLots = origAhLots
+
+	-- TRIAGE-SEAM-11: GetRecipeCraftEligibility / GetItemCraftOption / ComputeSmartCraftCost honor opts allChars
+	local origIsAllChars = ns.IsAllCharsCraftableActive
+	local origIsKnown = ns.IsRecipeKnown
+	local capturedKnownOpts = {}
+	ns.IsAllCharsCraftableActive = function(o)
+		if type(o) == "table" and o.craftableAllChars ~= nil then return o.craftableAllChars == true end
+		if type(o) == "table" and o.currentCharOnly == true then return false end
+		return false
+	end
+	ns.IsRecipeKnown = function(rec, o)
+		capturedKnownOpts[#capturedKnownOpts + 1] = o
+		return type(o) == "table" and o.craftableAllChars == true
+	end
+	local boltRec = ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[2996] and ns.RECIPES_BY_OUTPUT[2996][1]
+	if boltRec then
+		ns.BeginEval()
+		local _, canCur = ns.GetRecipeCraftEligibility(boltRec, {}, nil, nil, false)
+		local _, canAll = ns.GetRecipeCraftEligibility(boltRec, {}, nil, nil, true)
+		check(canCur == false and canAll == true,
+			"TRIAGE-SEAM-11: GetRecipeCraftEligibility forwards allChars true/false to IsRecipeKnown")
+		local optCur = ns.GetItemCraftOption(2996, { profMap = {}, currentCharOnly = true })
+		local optAll = ns.GetItemCraftOption(2996, { profMap = {}, craftableAllChars = true })
+		check(optCur and optCur.playerCanCraft == false and optAll and optAll.playerCanCraft == true,
+			"TRIAGE-SEAM-11: GetItemCraftOption isolates craftableAllChars vs currentCharOnly without cache poisoning")
+		local _, bdCur = ns.ComputeSmartCraftCost({ { 2996, 1 } }, 1, nil, { profMap = {}, subCraftMode = "smart", currentCharOnly = true })
+		local _, bdAll = ns.ComputeSmartCraftCost({ { 2996, 1 } }, 1, nil, { profMap = {}, subCraftMode = "smart", craftableAllChars = true })
+		check(bdCur and bdCur[1] and bdCur[1].craftOpt and bdCur[1].craftOpt.playerCanCraft == false
+			and bdAll and bdAll[1] and bdAll[1].craftOpt and bdAll[1].craftOpt.playerCanCraft == true,
+			"TRIAGE-SEAM-11: ComputeSmartCraftCost propagates opts allChars into nested craftOpt")
+		ns.EndEval()
+	end
+	ns.IsAllCharsCraftableActive = origIsAllChars
+	ns.IsRecipeKnown = origIsKnown
+
+	-- #553: SortHierarchicalShoppingRows descending sub-row sort (Calculators.lua:2467)
+	local subRows = {
+		{ name = "Alpha", lineCost = 100, isMainRow = false, isSubRow = false },
+		{ name = "Beta",  lineCost = 500, isMainRow = false, isSubRow = false },
+		{ name = "Gamma", lineCost = 250, isMainRow = false, isSubRow = false },
+	}
+	local descSorted = ns.SortHierarchicalShoppingRows(subRows, "lineCost", false, "sub")
+	check(#descSorted == 3 and descSorted[1].name == "Beta" and descSorted[2].name == "Gamma" and descSorted[3].name == "Alpha",
+		"#553: SortHierarchicalShoppingRows scope='sub' asc=false sorts descending (500 -> 250 -> 100)")
+end
+
 -- Clean up learner state & restore stubs
 MerchantMasterDB.deObservations = nil
 MerchantMasterDB.deItemMetaCache = nil

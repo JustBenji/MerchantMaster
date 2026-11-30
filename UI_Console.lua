@@ -1253,10 +1253,16 @@ local function buildDatabaseView(parent)
 		dv.renderRows()
 	end)
 
+	local function getDbVisibleRows()
+		local lcH = (leftCard.GetHeight and leftCard:GetHeight()) or 0
+		if lcH <= 0 then lcH = 402 end
+		return max(6, min(DB_VISIBLE_ROWS, floor((lcH - 72) / 22)))
+	end
+
 	local nextBtn = createButton(leftCard, "Next", 74, 22, { variant = "secondary", fontSize = 11 })
 	nextBtn:SetPoint("LEFT", prevBtn, "RIGHT", 8, 0)
 	nextBtn:SetScript("OnClick", function()
-		local maxOff = max(0, #state.dbItems - DB_VISIBLE_ROWS)
+		local maxOff = max(0, #state.dbItems - getDbVisibleRows())
 		state.dbScrollOffset = min(maxOff, state.dbScrollOffset + 6)
 		if sb.SetValue then sb:SetValue(state.dbScrollOffset) end
 		dv.renderRows()
@@ -1303,14 +1309,15 @@ local function buildDatabaseView(parent)
 	function dv.renderRows()
 		local pal = getPal()
 		local items = state.dbItems or {}
-		local maxOff = max(0, #items - DB_VISIBLE_ROWS)
+		local visRows = getDbVisibleRows()
+		local maxOff = max(0, #items - visRows)
 		if state.dbScrollOffset > maxOff then state.dbScrollOffset = maxOff end
 		if sb.SetMinMaxValues then sb:SetMinMaxValues(0, maxOff) end
 		dv.pageInfoFs:SetText(format("%d tables (%d-%d)", #items, #items > 0 and (state.dbScrollOffset + 1) or 0,
-			min(#items, state.dbScrollOffset + DB_VISIBLE_ROWS)))
+			min(#items, state.dbScrollOffset + visRows)))
 		for i = 1, DB_VISIBLE_ROWS do
 			local r = dv.rows[i]
-			local entry = items[state.dbScrollOffset + i]
+			local entry = (i <= visRows) and items[state.dbScrollOffset + i] or nil
 			r._entry = entry
 			if entry then
 				r:Show()
@@ -1360,6 +1367,7 @@ local function buildDatabaseView(parent)
 		if w <= 0 then w = 1000 end
 		snapStorageCard:SetWidth(max(320, floor((w - 10) / 2)))
 		leftCard:SetWidth(max(360, floor((w - 10) * 0.48)))
+		dv.renderRows()
 	end
 
 	function dv.refresh(reason)
@@ -2594,6 +2602,9 @@ local function buildSettingsView(parent)
 			UI.SyncSettings()
 		end)
 		cb:SetPoint("TOPLEFT", hostCard, "TOPLEFT", 14, yOff)
+		if cb.label and cb.label.SetPoint then
+			cb.label:SetPoint("RIGHT", hostCard, "RIGHT", -14, 0)
+		end
 		cb._get = getFn
 		if tipTitle then
 			attachTooltip(cb, tipTitle, tipLines)
@@ -2882,6 +2893,10 @@ local function buildSettingsView(parent)
 		tooltipShortcutBtn:SetWidth(ttW)
 		soundsShortcutBtn:SetWidth(sndW)
 		currencyShortcutBtn:SetWidth(max(156, mailW))
+		if leftNote and leftNote.SetShown then
+			local lcH = (leftCard.GetHeight and leftCard:GetHeight()) or 0
+			leftNote:SetShown(lcH <= 0 or lcH >= 345)
+		end
 	end
 
 	function sv.refresh()
@@ -3298,8 +3313,12 @@ local function buildMailView(parent)
 		local isSample = (#liveEntries == 0)
 		local list = isSample and SAMPLE_PREVIEW or liveEntries
 
+		local pcH = (previewCard.GetHeight and previewCard:GetHeight()) or 0
+		if pcH <= 0 then pcH = 236 end
+		local visChips = max(2, min(#mv.previewChips, floor((pcH - 30) / 34)))
+
 		if mv.previewModeFs then
-			local extraCount = (not isSample and #liveEntries > #mv.previewChips) and (#liveEntries - #mv.previewChips) or 0
+			local extraCount = (not isSample and #liveEntries > visChips) and (#liveEntries - visChips) or 0
 			mv.previewModeFs:SetText(isSample and "Sample preview (0 saved)"
 				or (extraCount > 0 and format("%d saved preset(s) (+%d more)", #liveEntries, extraCount)
 					or format("%d saved preset(s)", #liveEntries)))
@@ -3319,7 +3338,7 @@ local function buildMailView(parent)
 
 		for i = 1, #mv.previewChips do
 			local chip = mv.previewChips[i]
-			local entry = list[i]
+			local entry = (i <= visChips) and list[i] or nil
 			if entry then
 				chip:Show()
 				if chip.bg and chip.bg.SetColorTexture then
@@ -3402,6 +3421,7 @@ local function buildMailView(parent)
 				c.box:SetWidth(profBoxW)
 			end
 		end
+		mv.renderPreview()
 	end
 
 	function mv.sync()
@@ -6233,10 +6253,10 @@ local function buildSoundsView(parent)
 	function snd.layout()
 		local w = (frame.GetWidth and frame:GetWidth()) or 1000
 		if w <= 0 then w = 1000 end
-		local leftW = max(440, floor((w - 10) * 0.50))
+		local leftW = max(390, floor((w - 10) * 0.50))
 		leftCard:SetWidth(leftW)
-		local rightW = max(360, w - 10 - leftW)
-		local pw = max(104, floor((rightW - 44) / 3))
+		local rightW = max(240, w - 10 - leftW)
+		local pw = max(76, floor((rightW - 44) / 3))
 		local order = { "greeting", "farewell", "ui" }
 		for i, k in ipairs(order) do
 			local btn = snd.previewBtns[k]
@@ -6620,6 +6640,55 @@ local function buildSubTabBar(root)
 
 	state.subTabBar = bar
 	state.systemSubBar = sysBar
+
+	function bar.layoutTabs()
+		local barW = (bar.GetWidth and bar:GetWidth()) or (state.root and state.root.GetWidth and state.root:GetWidth()) or 0
+		if barW <= 0 then return end
+		local pill = state.perfPill
+		local pf = pill and pill.frame
+		local CE = getCE()
+		local perfOn = CE and CE.IsPerfEnabled and CE.IsPerfEnabled() == true
+		local showPill = (pf ~= nil) and (perfOn or barW >= 780)
+		if pf and pf.SetShown then pf:SetShown(showPill) end
+		local pillW = 0
+		if showPill then
+			pillW = (pf.GetWidth and pf:GetWidth()) or 90
+			if pillW <= 0 then pillW = 90 end
+		end
+		local refW = (state.refreshBtn and state.refreshBtn.GetWidth and state.refreshBtn:GetWidth()) or 76
+		if refW <= 0 then refW = 76 end
+		local rightReserved = 6 + refW + 6 + (showPill and (pillW + 6) or 0) + 6
+		local availW = max(240, barW - rightReserved)
+		local gap = (availW < 640) and 2 or 4
+		local baseSum = 0
+		for _, d in ipairs(defs) do
+			local btn = bar.buttons and bar.buttons[d.key]
+			if btn then
+				if not btn._baseTabW then
+					local cw = (btn.GetWidth and btn:GetWidth()) or d.width
+					btn._baseTabW = (cw and cw > 0) and cw or d.width
+				end
+				baseSum = baseSum + btn._baseTabW
+			end
+		end
+		local nTabs = #defs
+		local needW = baseSum + max(0, nTabs - 1) * gap + 4
+		local scale = (needW > availW and baseSum > 0) and ((availW - 4 - max(0, nTabs - 1) * gap) / baseSum) or 1.0
+		local x = 4
+		for _, d in ipairs(defs) do
+			local btn = bar.buttons and bar.buttons[d.key]
+			if btn then
+				local bw = max(36, floor((btn._baseTabW or d.width) * scale))
+				if btn.SetWidth then btn:SetWidth(bw) end
+				if btn.ClearAllPoints and btn.SetPoint then
+					btn:ClearAllPoints()
+					btn:SetPoint("LEFT", bar, "LEFT", x, 0)
+				end
+				x = x + bw + gap
+			end
+		end
+		bar.rightStart = x + 4
+	end
 end
 
 local VIEW_SPECS = {
@@ -6755,11 +6824,9 @@ function UI.Mount(parent)
 		state.themeHooked = true
 		if type(T.RegisterWidget) == "function" then
 			T.RegisterWidget(root, UI.ApplyTheme)
-		end
-		if type(T.OnModeChanged) == "function" then
+		elseif type(T.OnModeChanged) == "function" then
 			T.OnModeChanged(function() UI.ApplyTheme() end)
-		end
-		if type(T.OnSkinChanged) == "function" then
+		elseif type(T.OnSkinChanged) == "function" then
 			T.OnSkinChanged(function() UI.ApplyTheme() end)
 		end
 	end
@@ -6869,6 +6936,9 @@ end
 
 function UI.Layout()
 	if not state.built or not UI.IsShown() then return end
+	if state.subTabBar and type(state.subTabBar.layoutTabs) == "function" then
+		state.subTabBar.layoutTabs()
+	end
 	local active = viewMap()[state.activeSubTab]
 	if active and type(active.layout) == "function" then
 		active.layout()

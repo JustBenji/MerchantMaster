@@ -701,10 +701,41 @@ local function stylePillButton(btn, pal)
     setColor(btn.text, pal.text)
 end
 
+local function isAxisExpandedCurrency(theme)
+    if not theme then return false end
+    if theme.GetCurrencySectionState then
+        local st = theme.GetCurrencySectionState("overview_portfolio")
+        if type(st) == "table" then
+            local fm = st.formatMode or "compact"
+            if fm == "full_fixed" or fm == "fixed_4g" or fm == "zero_padded" or fm == "unpadded_all" or fm == "custom" then
+                return true
+            end
+            if st.unitStyle == "icons" and fm ~= "compact" then
+                return true
+            end
+            return false
+        end
+    end
+    return theme.GetPriceDisplayMode and theme.GetPriceDisplayMode() == "full_fixed" or false
+end
+
 local function moneyAxisWidth()
     local host = H()
     local theme = host and host.Theme
-    return theme and theme.GetPriceDisplayMode and theme.GetPriceDisplayMode() == "full_fixed" and 90 or 64
+    if not isAxisExpandedCurrency(theme) then
+        return 64
+    end
+    local st = theme and theme.GetCurrencySectionState and theme.GetCurrencySectionState("overview_portfolio")
+    if type(st) == "table" and (st.formatMode or "compact") == "full_fixed" and (st.unitStyle or "text") ~= "icons" then
+        return 90
+    end
+    if theme and theme.GetCurrencyColumnWidth then
+        local w = tonumber(theme.GetCurrencyColumnWidth("overview_portfolio", true))
+        if w and w == w and w ~= math.huge then
+            return math.max(90, math.min(112, math.floor(w + 0.5)))
+        end
+    end
+    return 90
 end
 
 local function base(parent, width, height, opts)
@@ -952,6 +983,7 @@ local function base(parent, width, height, opts)
         self.title:ClearAllPoints()
         self.title:SetPoint("TOPLEFT", self, "TOPLEFT", isCompact and 12 or 16, isCompact and -9 or -15)
         self.title:SetPoint("TOPRIGHT", self.summary, "TOPLEFT", isCompact and -8 or -12, 1)
+        if self._afterLayout then self._afterLayout(self, chartWidth, chartHeight) end
         if self.headerSep then
             self.headerSep:ClearAllPoints()
             self.headerSep:SetPoint("TOPLEFT", self, "TOPLEFT", 0, -hdrH)
@@ -1057,8 +1089,7 @@ local function base(parent, width, height, opts)
         self.empty:Hide()
         local pal = getPalette()
         local h = H()
-        local isFullFixed = h and h.Theme and h.Theme.GetPriceDisplayMode and h.Theme.GetPriceDisplayMode() == "full_fixed"
-        local useCompactAxis = isMoney and not isFullFixed
+        local useCompactAxis = isMoney and not isAxisExpandedCurrency(h and h.Theme)
         local yTicks = ticks or { lo, lo + (hi - lo) * 0.5, hi }
         local range = math.max(1e-6, hi - lo)
         for i = 1, 3 do
@@ -1180,6 +1211,16 @@ local function base(parent, width, height, opts)
         h.Theme.RegisterWidget(chart, function() chart:ApplyTheme() end)
     elseif h and h.Theme and h.Theme.OnModeChanged then
         h.Theme.OnModeChanged(function() chart:ApplyTheme() end)
+    end
+    if h and h.Theme and h.Theme.OnCurrencyChanged then
+        h.Theme.OnCurrencyChanged(function()
+            local newAxisW = moneyAxisWidth()
+            if newAxisW ~= chart.axisWidth then
+                chart:Layout(chart.GetWidth and chart:GetWidth() or width, chart.GetHeight and chart:GetHeight() or height)
+            elseif chart._redraw then
+                chart._redraw()
+            end
+        end)
     end
 
     chart:SetTitle(opts.title)
@@ -3419,6 +3460,9 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         end
         if h.Theme.OnSkinChanged then
             h.Theme.OnSkinChanged(function() drawer:ApplyTheme() end)
+        end
+        if h.Theme.OnCurrencyChanged then
+            h.Theme.OnCurrencyChanged(function() drawer:_redraw() end)
         end
     end
 

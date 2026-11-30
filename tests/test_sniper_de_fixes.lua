@@ -992,6 +992,48 @@ deTbl.Layout = origLayout
 deTbl.PaintHeaders = origHdrs
 SE.GetDefaults = origGetDefs
 SE.GetDEDeals = origGetDEDeals
+
+-------------------------------------------------------------------------------
+-- 4. Cycle 2 UI_Sniper Regressions: UIUX-29 (narrow filterCard + scrollBar wheel) & #565
+-------------------------------------------------------------------------------
+do
+	-- scrollBar forwards OnMouseWheel to table scroll
+	local sbWheel = deTbl.scrollBar and deTbl.scrollBar:GetScript("OnMouseWheel")
+	check(type(sbWheel) == "function", "UIUX-29: createPooledTable wires OnMouseWheel on scrollBar")
+	if type(sbWheel) == "function" then
+		deTbl.scrollOffset = 0
+		deTbl.data = benchDeals
+		deTbl.visibleCount = 10
+		sbWheel(deTbl.scrollBar, -1)
+		check(deTbl.scrollOffset > 0, "UIUX-29: scrollBar OnMouseWheel advances table scrollOffset")
+		deTbl.scrollOffset = 0
+	end
+
+	-- Narrow gapView.filterCard (< 806px) drops Scope to Row 3 (height 88px) and restores 62px when wide
+	UIS.Show("sniper_gap")
+	local views = UIS.GetViews()
+	local gv = views and views.gap
+	check(gv ~= nil and gv.filterCard ~= nil and gv.filters and gv.filters.scopeBtn ~= nil,
+		"UIUX-29: gapView exposes filterCard and filters.scopeBtn")
+	if gv and gv.filterCard then
+		local origW = gv.filterCard:GetWidth()
+		gv.filterCard:SetWidth(716)
+		UIS.Layout()
+		check(gv.filterCard:GetHeight() == 88,
+			"UIUX-29: gapView.filterCard expands to 88px at 716px width (got " .. tostring(gv.filterCard:GetHeight()) .. ")")
+		local pt = gv.filters.scopeBtn.GetPoint and gv.filters.scopeBtn:GetPoint(1)
+		check(pt == "TOPLEFT", "UIUX-29: scopeBtn anchors TOPLEFT on Row 3 when filterCard < 806px")
+		gv.filterCard:SetWidth(860)
+		UIS.Layout()
+		check(gv.filterCard:GetHeight() == 62,
+			"UIUX-29: gapView.filterCard restores 62px at 860px width (got " .. tostring(gv.filterCard:GetHeight()) .. ")")
+		local ptWide = gv.filters.scopeBtn.GetPoint and gv.filters.scopeBtn:GetPoint(1)
+		check(ptWide == "TOPRIGHT", "UIUX-29: scopeBtn restores TOPRIGHT anchor when filterCard >= 806px")
+		if origW and origW > 0 then gv.filterCard:SetWidth(origW) end
+	end
+	UIS.Show("sniper_de")
+end
+
 SE.ClearDEDeals()
 ns._defaultGetItemDEBreakdown = origDefaultDE
 ns.GetItemDEBreakdown = origGetDE

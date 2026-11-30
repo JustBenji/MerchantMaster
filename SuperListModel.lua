@@ -9,6 +9,56 @@ end
 local function numeric(v)
     return readable(v) and type(v)=="number" and v==v and v~=math.huge and v~=-math.huge
 end
+local function expandAffectedRecipeOutputs(queue, enqueue, catalog, rows)
+    local outputsByReagent = {}
+    local function indexRecipe(rec)
+        if type(rec) ~= "table" then return end
+        local outID = rec.outputItemID
+        if not numeric(outID) or outID <= 0 then return end
+        local reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
+        if type(reags) ~= "table" then return end
+        for i = 1, #reags do
+            local rg = reags[i]
+            local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
+            if numeric(rid) and rid > 0 then
+                local list = outputsByReagent[rid]
+                if not list then
+                    list = {}
+                    outputsByReagent[rid] = list
+                end
+                list[#list + 1] = outID
+            end
+        end
+    end
+    if type(catalog) == "table" then
+        for i = 1, #catalog do
+            indexRecipe(catalog[i] and catalog[i].recipe)
+        end
+    end
+    if type(ns.RECIPES_BY_OUTPUT) == "table" then
+        for _, list in pairs(ns.RECIPES_BY_OUTPUT) do
+            if type(list) == "table" then
+                for i = 1, #list do indexRecipe(list[i]) end
+            end
+        end
+    end
+    if type(rows) == "table" then
+        for i = 1, #rows do
+            local r = rows[i]
+            if type(r) == "table" and type(r.recipe) == "table" then
+                indexRecipe(r.recipe)
+            end
+        end
+    end
+    local head = 1
+    while head <= #queue do
+        local outs = outputsByReagent[queue[head]]
+        if outs then
+            for i = 1, #outs do enqueue(outs[i]) end
+        end
+        head = head + 1
+    end
+end
 local function text(v) return readable(v) and type(v)=="string" and v or "" end
 local function clockMS()
     if debugprofilestop then return debugprofilestop() end
@@ -1919,46 +1969,7 @@ do
         legacy = legacy or VC.ResolveLegacy(context)
         evalScratch = (type(evalScratch) == "table") and evalScratch or {}
         local catalog = (ns.RecipeStats and ns.RecipeStats.GetCatalog and ns.RecipeStats.GetCatalog()) or {}
-
-        local outputsByReagent = {}
-        local function indexRecipeReagents(rec)
-            if type(rec) ~= "table" then return end
-            local outID = rec.outputItemID
-            if not numeric(outID) or outID <= 0 then return end
-            local reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
-            if type(reags) ~= "table" then return end
-            for i = 1, #reags do
-                local rg = reags[i]
-                local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
-                if numeric(rid) and rid > 0 then
-                    local list = outputsByReagent[rid]
-                    if not list then
-                        list = {}
-                        outputsByReagent[rid] = list
-                    end
-                    list[#list + 1] = outID
-                end
-            end
-        end
-        for i = 1, #catalog do
-            indexRecipeReagents(catalog[i] and catalog[i].recipe)
-        end
-        if type(ns.RECIPES_BY_OUTPUT) == "table" then
-            for _, list in pairs(ns.RECIPES_BY_OUTPUT) do
-                if type(list) == "table" then
-                    for i = 1, #list do indexRecipeReagents(list[i]) end
-                end
-            end
-        end
-
-        local head = 1
-        while head <= #queue do
-            local outs = outputsByReagent[queue[head]]
-            if outs then
-                for i = 1, #outs do enqueue(outs[i]) end
-            end
-            head = head + 1
-        end
+        expandAffectedRecipeOutputs(queue, enqueue, catalog, nil)
 
         if type(evalScratch.directCache) == "table" then
             for _, bucket in pairs(evalScratch.directCache) do
@@ -4044,47 +4055,7 @@ do
         if #queue == 0 then return false end
 
         -- Expand transitive sub-craft dependencies across RECIPES_BY_OUTPUT and current rows
-        local outputsByReagent = {}
-        local function indexRecipeReagents(rec)
-            if type(rec) ~= "table" then return end
-            local outID = rec.outputItemID
-            if not numeric(outID) or outID <= 0 then return end
-            local reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
-            if type(reags) ~= "table" then return end
-            for i = 1, #reags do
-                local rg = reags[i]
-                local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
-                if numeric(rid) and rid > 0 then
-                    local list = outputsByReagent[rid]
-                    if not list then
-                        list = {}
-                        outputsByReagent[rid] = list
-                    end
-                    list[#list + 1] = outID
-                end
-            end
-        end
-        if type(ns.RECIPES_BY_OUTPUT) == "table" then
-            for _, list in pairs(ns.RECIPES_BY_OUTPUT) do
-                if type(list) == "table" then
-                    for i = 1, #list do indexRecipeReagents(list[i]) end
-                end
-            end
-        end
-        for i = 1, #rows do
-            local r = rows[i]
-            if type(r) == "table" and type(r.recipe) == "table" then
-                indexRecipeReagents(r.recipe)
-            end
-        end
-        local head = 1
-        while head <= #queue do
-            local outs = outputsByReagent[queue[head]]
-            if outs then
-                for i = 1, #outs do enqueue(outs[i]) end
-            end
-            head = head + 1
-        end
+        expandAffectedRecipeOutputs(queue, enqueue, nil, rows)
 
         context = context or {}
         local catalog = AI.GetCatalog()
@@ -4531,46 +4502,7 @@ do
         legacy = legacy or VC.ResolveLegacy(context)
         evalScratch = (type(evalScratch) == "table") and evalScratch or {}
         local catalog = (ns.RecipeStats and ns.RecipeStats.GetCatalog and ns.RecipeStats.GetCatalog()) or {}
-
-        local outputsByReagent = {}
-        local function indexRecipeReagents(rec)
-            if type(rec) ~= "table" then return end
-            local outID = rec.outputItemID
-            if not numeric(outID) or outID <= 0 then return end
-            local reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
-            if type(reags) ~= "table" then return end
-            for i = 1, #reags do
-                local rg = reags[i]
-                local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
-                if numeric(rid) and rid > 0 then
-                    local list = outputsByReagent[rid]
-                    if not list then
-                        list = {}
-                        outputsByReagent[rid] = list
-                    end
-                    list[#list + 1] = outID
-                end
-            end
-        end
-        for i = 1, #catalog do
-            indexRecipeReagents(catalog[i] and catalog[i].recipe)
-        end
-        if type(ns.RECIPES_BY_OUTPUT) == "table" then
-            for _, list in pairs(ns.RECIPES_BY_OUTPUT) do
-                if type(list) == "table" then
-                    for i = 1, #list do indexRecipeReagents(list[i]) end
-                end
-            end
-        end
-
-        local head = 1
-        while head <= #queue do
-            local outs = outputsByReagent[queue[head]]
-            if outs then
-                for i = 1, #outs do enqueue(outs[i]) end
-            end
-            head = head + 1
-        end
+        expandAffectedRecipeOutputs(queue, enqueue, catalog, nil)
 
         if type(evalScratch.directCache) == "table" then
             for _, bucket in pairs(evalScratch.directCache) do

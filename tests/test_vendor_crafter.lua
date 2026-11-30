@@ -1812,6 +1812,47 @@ do
 		VC.ClearCache()
 		if not ok then error(err, 0) end
 	end
+
+	-- 12. Cycle 2 Regressions: H-LIST-12 (1024px Row 1 wrap), H-LIST-16 (1024/1280px col fit), UIUX-40/44
+	do
+		local vcView = app.ui.vendorCrafterView
+		local vcProv = app.vendorCrafterProvider
+		local vcTbl = vcView and vcView.table
+		check(vcView and vcProv and vcTbl, "Vendor Crafter view/provider/table available for Cycle 2 layout checks")
+
+		-- Canonical 17-col minSum fits 1280px window (availTblW = 1012px) with 0 overflow
+		vcProv.Layout(1036, 700)
+		local sumMin1280 = 4
+		for _, c in ipairs(vcTbl.columns or {}) do sumMin1280 = sumMin1280 + (c.minWidth or c.width) + 5 end
+		check(sumMin1280 <= 1012,
+			"H-LIST-16: Vendor Crafter canonical minSum fits 1280px table viewport <= 1012px (got " .. tostring(sumMin1280) .. ")")
+
+		-- 1024px window (mainW = 780, tblW = 756): Row 1 wraps cleanly (66px) & table squeezes to <= 756px
+		local origHdrW = vcTbl.headerBar.GetWidth
+		local origBoxW = vcTbl.scrollBox.GetWidth
+		vcTbl.headerBar.GetWidth = function() return 756 end
+		vcTbl.scrollBox.GetWidth = function() return 756 end
+		vcProv.Layout(780, 540)
+		check(vcView._row1Wrap == true and vcView.headerBar:GetHeight() == 66,
+			"H-LIST-12: Vendor Crafter Row 1 wraps profPills to 66px bar at 1024px (mainW=780)")
+		local lastCol = vcTbl.columns[#vcTbl.columns]
+		local right1024 = (vcTbl.colX[#vcTbl.columns] or 0) + (lastCol and lastCol.width or 0)
+		check(right1024 <= 756,
+			"H-LIST-16: Vendor Crafter table columns fit 1024px viewport <= 756px (got " .. tostring(right1024) .. ")")
+		vcTbl.headerBar.GetWidth = origHdrW
+		vcTbl.scrollBox.GetWidth = origBoxW
+		vcProv.Layout(1052, 730)
+
+		-- UIUX-40: Crafter column popover uses 2-col compact height <= 320px and closes on ESC
+		vcProv.ToggleColumnSettings(true)
+		local cPop = vcView.colSettingsPopover
+		check(cPop and cPop:IsShown() and cPop:GetHeight() <= 320,
+			"UIUX-40: Crafter 2-col column popover fits <= 320px height (got " .. tostring(cPop and cPop:GetHeight()) .. ")")
+		if cPop._scripts and cPop._scripts.OnKeyDown then
+			cPop._scripts.OnKeyDown(cPop, "ESCAPE")
+		end
+		check(not cPop:IsShown(), "UIUX-40: ESC dismisses Crafter column popover")
+	end
 end
 
 print(string.format("PASS: Vendor Crafter (%d assertions, 0 failures)", n))

@@ -151,12 +151,35 @@ local function professionMatches(itemID,needle)
     local writ=Model.GetIndexes().WRIT_BY_ITEM[itemID]
     return type(writ)=="table" and contains(writ.prof or writ.profession or writ.category or writ.tier or "",needle) or false
 end
+local function parseDayNoon(dayStr, fallbackTs)
+    if type(dayStr)~="string" then return fallbackTs end
+    local y,m,dy=dayStr:match("^(%d+)%-(%d+)%-(%d+)$")
+    if not y then return fallbackTs end
+    local tf=(os and os.time) or _G.time
+    if not tf then return fallbackTs end
+    local ok,ts=pcall(tf,{year=tonumber(y),month=tonumber(m),day=tonumber(dy),hour=12,min=0,sec=0})
+    if ok and finiteNum(ts) then return ts end
+    return fallbackTs
+end
+local function shiftDayKey(dayStr, deltaDays, fallbackNow)
+    deltaDays=floor((tonumber(deltaDays) or 0)+0.5)
+    if deltaDays==0 and type(dayStr)=="string" then return dayStr end
+    local y,m,dy
+    if type(dayStr)=="string" then y,m,dy=dayStr:match("^(%d+)%-(%d+)%-(%d+)$") end
+    local tf=(os and os.time) or _G.time
+    if y and tf then
+        local ok,ts=pcall(tf,{year=tonumber(y),month=tonumber(m),day=tonumber(dy)+deltaDays,hour=12,min=0,sec=0})
+        if ok and finiteNum(ts) then return Store.DayKey(ts) end
+    end
+    local base=fallbackNow or nowSec()
+    return Store.DayKey(base+deltaDays*86400)
+end
 function Model.PeriodBounds(period,now)
     now=now or nowSec(); local today=Store.DayKey(now)
     if period=="all" then return "0000-00-00","9999-99-99" end
     local n=tonumber(tostring(period or ""):match("^(%d+)d$"))
     local days=period=="today" and 0 or (n and n-1) or 29
-    return Store.DayKey(now-days*86400),today
+    return shiftDayKey(today,-days,now),today
 end
 local indexes,indexHost
 function Model.GetIndexes()
@@ -215,7 +238,7 @@ function Model.MarketOrVendorPrice(itemID)
     return ok and (tonumber(value) or 0) or 0
 end
 local function itemRows(f,from,to)
-    local totals={}; local now=nowSec(); local last7=Store.DayKey(now-6*86400); local prev7=Store.DayKey(now-13*86400); local prevEnd=Store.DayKey(now-7*86400); local today=Store.DayKey(now)
+    local totals={}; local now=nowSec(); local today=Store.DayKey(now); local last7=shiftDayKey(today,-6,now); local prev7=shiftDayKey(today,-13,now); local prevEnd=shiftDayKey(today,-7,now)
     local recent={}
     for day,econs in pairs(tbl(db().roll)) do
         local inPeriod=day>=from and day<=to; local inRecent=day>=prev7 and day<=today
@@ -303,7 +326,7 @@ local function richItemRows(f,from,to)
     local baseFilters={}; for k,v in pairs(f) do baseFilters[k]=v end
     local needle=strlower(f.search or ""); baseFilters.search=""
     local old=baseItemRows(baseFilters,from,to); local out,totals={}, {qtySold=0,qtyBought=0,gross=0,spent=0,fee=0,cogs=0,depLost=0,profit=0}
-    local details,deIndirect={},{}; local now=nowSec(); local d180=Store.DayKey(now-179*86400); local scanFrom=from<d180 and from or d180
+    local details,deIndirect={},{}; local now=nowSec(); local today=Store.DayKey(now); local d180=shiftDayKey(today,-179,now); local scanFrom=from<d180 and from or d180
     local function ensureDE(srcID)
         local rec=deIndirect[srcID]
         if not rec then
@@ -312,7 +335,7 @@ local function richItemRows(f,from,to)
         end
         return rec
     end
-    local last7,prev7,today=Store.DayKey(now-6*86400),Store.DayKey(now-13*86400),Store.DayKey(now)
+    local last7,prev7=shiftDayKey(today,-6,now),shiftDayKey(today,-13,now)
     local sourceFiltered=(f.source and f.source~="all") or f.sources~=nil
     local sources=f.sources or {}; local ahOnly=f.source=="AH" or (sources.AH==true or sources[1]=="AH")
     if f.sources then for k,v in pairs(sources) do if v and (type(k)=="number" and v or k)~="AH" then ahOnly=false end end end
@@ -570,16 +593,19 @@ local WEALTH_CAT_META={
 local function appendLiveListed(char,cats)
     cats.listed={}
     for itemID,lots in pairs(Store.Lots(char)) do
-        local qtySum,valSum=0,0
-        for _,lot in ipairs(lots) do local q,u=lot.qty or 0,lot.unit or 0; qtySum=qtySum+q; valSum=valSum+q*u end
-        if qtySum>0 then
-            cats.listed[#cats.listed+1]={id=itemID,name=Model.ItemName(itemID),qty=qtySum,unit=floor(valSum/qtySum+0.5),total=valSum,basis="AH Listing"}
+        if type(lots)=="table" then
+            local qtySum,valSum=0,0
+            for _,lot in ipairs(lots) do if type(lot)=="table" then local q,u=tonumber(lot.qty) or 0,tonumber(lot.unit) or 0; qtySum=qtySum+q; valSum=valSum+q*u end end
+            if qtySum>0 then
+                cats.listed[#cats.listed+1]={id=itemID,name=Model.ItemName(itemID),qty=qtySum,unit=floor(valSum/qtySum+0.5),total=valSum,basis="AH Listing"}
+            end
         end
     end
     tsort(cats.listed,function(a,b) if a.total~=b.total then return a.total>b.total end; return tostring(a.name or "")<tostring(b.name or "") end)
 end
 local function dedupeWealthList(list,catKey)
-    if type(list)~="table" or #list<=1 then return list or {} end
+    if type(list)~="table" then return {} end
+    if #list<=1 then return list end
     local out,byKey={},{}
     local hostDB=_G.MerchantMasterDB
     local itemIDs=(catKey=="gear" and type(hostDB)=="table" and type(hostDB.itemIDs)=="table") and hostDB.itemIDs or nil
@@ -608,9 +634,9 @@ local function dedupeWealthList(list,catKey)
     return out
 end
 local function buildCharWealthDetail(char,snap)
-    local wTbl=db().wealth
-    local stored=wTbl and wTbl[char]
-    local h=H(); local hostDB=_G.MerchantMasterDB or {}
+    local wTbl=tbl(db().wealth)
+    local stored=wTbl[char]
+    local h=H(); local hostDB=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or {}
     if type(stored)=="table" and type(stored.cats)=="table" then
         local charEcon=Store.DeriveEcon(char,stored.econ or (snap and snap.econ))
         local active=(h and h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
@@ -638,7 +664,7 @@ local function buildCharWealthDetail(char,snap)
         appendLiveListed(char,liveCats)
         return {at=stored.at,econ=stored.econ or charEcon,cats=liveCats,revalued=canValue}
     end
-    local charTbl=hostDB.chars and hostDB.chars[char]
+    local charTbl=type(hostDB.chars)=="table" and hostDB.chars[char] or nil
     local cats={bags={},bank={},mail={},gear={},listed={}}
     local charEcon=Store.DeriveEcon(char,snap and snap.econ)
     if type(charTbl)=="table" and ns.Capture and ns.Capture.CollectCharEntries and ns.Capture.ValueWealthItem then
@@ -661,8 +687,8 @@ local function buildCharWealthDetail(char,snap)
     return {econ=charEcon,cats=cats,synthetic=true}
 end
 local function resolveCanonicalPortfolioChars(charSet,f)
-    local root=db(); local snapsTbl=root.snaps or {}; local wealthTbl=root.wealth or {}
-    local hostChars=_G.MerchantMasterDB and _G.MerchantMasterDB.chars or {}
+    local root=db(); local snapsTbl=tbl(root.snaps); local wealthTbl=tbl(root.wealth)
+    local hostChars=type(_G.MerchantMasterDB)=="table" and tbl(_G.MerchantMasterDB.chars) or {}
     local h=H(); local activeKey=h and h.app and h.app.charKey
     local explicitPlaceholder=(f and f.char=="Normal-Horde-Forever-Player") or (f and f.chars and f.chars["Normal-Horde-Forever-Player"]==true)
     local hasRealNH=false
@@ -729,7 +755,7 @@ local function resolveCanonicalPortfolioChars(charSet,f)
         local w=wealthTbl[c]
         local wAt=(type(w)=="table" and tonumber(w.at)) or 0
         local maxDay=""
-        for d in pairs(snapsTbl[c] or {}) do if type(d)=="string" and d>maxDay then maxDay=d end end
+        for d in pairs(tbl(snapsTbl[c])) do if type(d)=="string" and d>maxDay then maxDay=d end end
         return isExplicit,isActive,hasSpace,inHost,wAt,maxDay
     end
     local function betterChar(a,b)
@@ -749,8 +775,8 @@ local function resolveCanonicalPortfolioChars(charSet,f)
         local merged={}
         for _,srcChar in ipairs(list) do
             aliasToCanon[srcChar]=canon
-            for day,snap in pairs(snapsTbl[srcChar] or {}) do
-                if merged[day]==nil then merged[day]=snap end
+            for day,snap in pairs(tbl(snapsTbl[srcChar])) do
+                if merged[day]==nil and type(snap)=="table" then merged[day]=snap end
             end
         end
         charSnaps[canon]=merged
@@ -836,13 +862,54 @@ local function valueTransitItems(charEcon,transitItems)
     end
     return rows,totalVal
 end
+local function hasStoredWealth(w)
+    if type(w)~="table" or type(w.cats)~="table" then return false end
+    for _,catKey in ipairs({"bags","bank","mail","gear"}) do
+        local list=w.cats[catKey]
+        if type(list)=="table" and #list>0 then return true end
+    end
+    return false
+end
+local function revalueStoredWealthTotal(char,snap)
+    local wTbl=tbl(db().wealth)
+    local stored=wTbl[char]
+    if type(stored)~="table" or type(stored.cats)~="table" then return nil,false end
+    local h=H()
+    local hostDB=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or {}
+    local charEcon=Store.DeriveEcon(char,stored.econ or (snap and snap.econ))
+    local active=(h and h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
+    local canValue=(ns.Capture and ns.Capture.ValueWealthItem and h~=nil) and true or false
+    local sum=0
+    for _,catKey in ipairs({"bags","bank","mail","gear"}) do
+        local deduped=dedupeWealthList(stored.cats[catKey],catKey)
+        for _,it in ipairs(deduped) do
+            if type(it)=="table" then
+                local id=tonumber(it.id)
+                if id and id>0 and canValue then
+                    local unit=ns.Capture.ValueWealthItem(h,hostDB,charEcon,active,id,it.bound,catKey)
+                    unit=floor((tonumber(unit) or 0)+0.5)
+                    sum=sum+floor((tonumber(it.qty) or 0)*unit+0.5)
+                else
+                    sum=sum+(tonumber(it.total) or 0)
+                end
+            end
+        end
+    end
+    return sum,canValue
+end
 local function portfolio(f,from,to,seriesOnly)
     local todayKey=Store.DayKey()
     local includeTransit=(todayKey<=to)
+    local root=db()
+    local wealthTbl=tbl(root.wealth)
+    local lotsTbl=tbl(root.lots)
     local days,rawCharSet={},{}
-    for char,snaps in pairs(tbl(db().snaps)) do if charMatches(char,f) then rawCharSet[char]=true end end
-    for char,byItem in pairs(tbl(db().lots)) do
+    for char,snaps in pairs(tbl(root.snaps)) do if charMatches(char,f) then rawCharSet[char]=true end end
+    for char,byItem in pairs(lotsTbl) do
         if type(byItem)=="table" and charMatches(char,f) and next(byItem)~=nil then rawCharSet[char]=true end
+    end
+    for char,w in pairs(wealthTbl) do
+        if hasStoredWealth(w) and charMatches(char,f) then rawCharSet[char]=true end
     end
     if includeTransit then
         local nowTs=nowSec()
@@ -853,13 +920,14 @@ local function portfolio(f,from,to,seriesOnly)
             for c,on in pairs(f.chars) do if on==true then aliasRaw[c]=true end end
         end
         local transitEntries={}
-        for _,e in ipairs(tbl(db().inTransitMail)) do
+        local hostChars=type(_G.MerchantMasterDB)=="table" and tbl(_G.MerchantMasterDB.chars) or {}
+        for _,e in ipairs(tbl(root.inTransitMail)) do
             if type(e)=="table" and e.fromChar~="Auction House"
                 and type(e.toChar)=="string" and e.toChar~=""
                 and (e.expiresAt==nil or (tonumber(e.expiresAt) or 0)>nowTs) then
                 local econOK=true
                 if f.econ then
-                    local meta=_G.MerchantMasterDB and _G.MerchantMasterDB.chars and _G.MerchantMasterDB.chars[e.toChar]
+                    local meta=hostChars[e.toChar]
                     local eEcon=type(meta)=="table" and (meta.economy or meta.econ) or nil
                     if e.toChar~=f.econ and eEcon~=f.econ and Store.DeriveEcon(e.toChar)~=f.econ then econOK=false end
                 end
@@ -884,7 +952,8 @@ local function portfolio(f,from,to,seriesOnly)
     local transitByChar=includeTransit and collectInternalTransit(f,aliasToCanon) or {}
     for _,canon in ipairs(chars) do
         for day in pairs(charSnaps[canon] or {}) do if day<=to then days[day]=true end end
-        if todayKey<=to and db().lots and db().lots[canon] and next(db().lots[canon])~=nil then days[todayKey]=true end
+        if todayKey<=to and type(lotsTbl[canon])=="table" and next(lotsTbl[canon])~=nil then days[todayKey]=true end
+        if todayKey<=to and next(charSnaps[canon] or {})==nil and hasStoredWealth(wealthTbl[canon]) then days[todayKey]=true end
         local tr=transitByChar[canon]
         if includeTransit and tr and ((tr.gold or 0)>0 or next(tr.items or {})~=nil) then days[todayKey]=true end
     end
@@ -892,7 +961,7 @@ local function portfolio(f,from,to,seriesOnly)
     for _,day in ipairs(sortedKeys(days)) do
         local row={day=day,label=day,gold=0,items=0,listed=0,total=0}
         for _,char in ipairs(chars) do
-            local snap=charSnaps[char] and charSnaps[char][day]; if snap then last[char]=snap; lastDay[char]=day end
+            local snap=charSnaps[char] and charSnaps[char][day]; if type(snap)=="table" then last[char]=snap; lastDay[char]=day end
             snap=last[char]
             if snap then row.gold=row.gold+(snap.gold or 0); row.items=row.items+(snap.items or 0); row.listed=row.listed+(snap.listed or 0) end
         end
@@ -904,20 +973,24 @@ local function portfolio(f,from,to,seriesOnly)
     end
     if #series==0 and baseline then baseline.day=from; baseline.label=from; series[1]=baseline end
     if seriesOnly then
-        local headTotal,first=0,series[1] or {}
+        local headGold,headItems,headListed,first=0,0,0,series[1] or {}
         for _,char in ipairs(chars) do
             local tr=transitByChar[char]
             local transitGold=(tr and tonumber(tr.gold)) or 0
             local hasTransit=transitGold>0 or (tr and next(tr.items or {})~=nil)
+            local hasWealth=hasStoredWealth(wealthTbl[char])
             local s=last[char]
-                or (db().lots and db().lots[char] and next(db().lots[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+                or (type(lotsTbl[char])=="table" and next(lotsTbl[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+                or (hasWealth and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
                 or (hasTransit and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
             if s then
                 local lVal=s.listed or 0
-                if db().lots and db().lots[char]~=nil then
+                if type(lotsTbl[char])=="table" then
                     lVal=0
                     for _,lots in pairs(Store.Lots(char)) do
-                        for _,lot in ipairs(lots) do lVal=lVal+floor((tonumber(lot.qty) or 0)*(tonumber(lot.unit) or 0)+0.5) end
+                        if type(lots)=="table" then
+                            for _,lot in ipairs(lots) do if type(lot)=="table" then lVal=lVal+floor((tonumber(lot.qty) or 0)*(tonumber(lot.unit) or 0)+0.5) end end
+                        end
                     end
                 end
                 local tItemsVal=0
@@ -925,10 +998,22 @@ local function portfolio(f,from,to,seriesOnly)
                     local _,tv=valueTransitItems(Store.DeriveEcon(char,s.econ),tr.items)
                     tItemsVal=tv
                 end
-                headTotal=headTotal+(s.gold or 0)+transitGold+(s.items or 0)+tItemsVal+lVal
+                local itemsVal=s.items or 0
+                if type(wealthTbl[char])=="table" and type(wealthTbl[char].cats)=="table" then
+                    local revalSum,revalLive=revalueStoredWealthTotal(char,s)
+                    if revalSum~=nil and (revalLive or last[char]==nil) then
+                        itemsVal=revalSum
+                    end
+                end
+                headGold=headGold+(s.gold or 0)+transitGold
+                headItems=headItems+itemsVal+tItemsVal
+                headListed=headListed+lVal
             end
         end
-        if #series>0 and series[#series].day==todayKey then series[#series].total=headTotal end
+        local headTotal=headGold+headItems+headListed
+        if #series>0 and series[#series].day==todayKey then
+            series[#series].gold=headGold; series[#series].items=headItems; series[#series].listed=headListed; series[#series].total=headTotal
+        end
         return {series=series,latestTotal=headTotal,firstTotal=first.total or 0}
     end
     local needle=strlower(f.search or "")
@@ -945,8 +1030,10 @@ local function portfolio(f,from,to,seriesOnly)
         local transitGold=(tr and tonumber(tr.gold)) or 0
         local transitItemsMap=tr and tr.items or nil
         local hasTransit=transitGold>0 or (transitItemsMap~=nil and next(transitItemsMap)~=nil)
+        local hasWealth=hasStoredWealth(wealthTbl[char])
         local s=last[char]
-            or (db().lots and db().lots[char] and next(db().lots[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+            or (type(lotsTbl[char])=="table" and next(lotsTbl[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+            or (hasWealth and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
             or (hasTransit and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
         if s then
             local cShort=Model.CharShort(char)
@@ -1002,7 +1089,7 @@ local function portfolio(f,from,to,seriesOnly)
             local isRevalued=(detail and (detail.synthetic or detail.revalued)) and true or false
             local baseMailSum=charItemSum.mail-transitMailVal
             local accountedBaseInv=charItemSum.bags+charItemSum.bank+baseMailSum+charItemSum.gear
-            local useRevaluedBase=isRevalued and (accountedBaseInv>0 or (detail and detail.revalued))
+            local useRevaluedBase=(isRevalued and (accountedBaseInv>0 or (detail and detail.revalued))) or (last[char]==nil and accountedBaseInv>0)
             local cBags=useRevaluedBase and charItemSum.bags or (s.bags~=nil and s.bags or charItemSum.bags)
             local cBank=useRevaluedBase and charItemSum.bank or (s.bank~=nil and s.bank or charItemSum.bank)
             local cMail=useRevaluedBase and charItemSum.mail or ((s.mail~=nil and s.mail or baseMailSum)+transitMailVal)
@@ -1294,34 +1381,24 @@ local function overview(f,from,to)
     end end end)
     local topSaleItem=topSaleItemID and {itemID=topSaleItemID,name=Model.ItemName(topSaleItemID),icon=Model.ItemIcon(topSaleItemID),total=topSaleItemTotal} or nil
     local topBuyItem=topBuyItemID and {itemID=topBuyItemID,name=Model.ItemName(topBuyItemID),icon=Model.ItemIcon(topBuyItemID),total=topBuyItemTotal} or nil
-    local timeFn=(os and os.time) or _G.time
     local nowTs=nowSec()
     local todayKey=Store.DayKey(nowTs)
     if f.period=="all" then
         from=minRollDay or todayKey
         to=todayKey
     end
-    local function parseDayTs(dayStr)
-        if not timeFn or type(dayStr)~="string" then return nowTs end
-        local y,m,dy=dayStr:match("^(%d+)%-(%d+)%-(%d+)$")
-        if not y then return nowTs end
-        return timeFn({year=tonumber(y),month=tonumber(m),day=tonumber(dy)}) or nowTs
-    end
-    local toTs=parseDayTs(to)
-    local fromTs=parseDayTs(from)
-    local daysInPeriod=max(1,floor((toTs-fromTs)/86400)+1)
-    local prevTo=Store.DayKey(fromTs-86400)
-    local prevFrom=Store.DayKey(parseDayTs(prevTo)-(daysInPeriod-1)*86400)
+    local toTs=parseDayNoon(to,nowTs)
+    local fromTs=parseDayNoon(from,nowTs)
+    local daysInPeriod=max(1,floor((toTs-fromTs+43200)/86400)+1)
+    local prevTo=shiftDayKey(from,-1,fromTs)
+    local prevFrom=shiftDayKey(prevTo,-(daysInPeriod-1),fromTs)
     local prevProfit,prevSales,prevPurchases=0,0,0
     local function snapshotGoldDelta(char,day)
-        local snaps=snapsTbl and snapsTbl[char]; local current=snaps and snaps[day]
+        local snaps=snapsTbl and type(snapsTbl[char])=="table" and snapsTbl[char] or nil
+        local current=snaps and type(snaps[day])=="table" and snaps[day] or nil
         if not current or current.gold==nil then return nil end
-        local y,m,dy=day:match("^(%d+)%-(%d+)%-(%d+)$"); local tf=(os and os.time) or _G.time
-        if not tf or not y then return nil end
-        local ts=tf({year=tonumber(y),month=tonumber(m),day=tonumber(dy)})
-        if not ts then return nil end
-        local previousDay=Store.DayKey(ts-86400)
-        local previous=snaps[previousDay]
+        local previousDay=shiftDayKey(day,-1)
+        local previous=type(snaps[previousDay])=="table" and snaps[previousDay] or nil
         if not previous or previous.gold==nil then return nil end
         return (tonumber(current.gold) or 0)-(tonumber(previous.gold) or 0)
     end
@@ -1344,7 +1421,7 @@ local function overview(f,from,to)
     k.profitDeltaPct=prevProfit~=0 and (k.profit-prevProfit)/abs(prevProfit)*100 or nil
     k.salesDeltaPct=prevSales~=0 and (k.sales-prevSales)/abs(prevSales)*100 or nil
     k.purchasesDeltaPct=prevPurchases~=0 and (k.purchases-prevPurchases)/abs(prevPurchases)*100 or nil
-    local high,low=nil,nil; local cutoff=Store.DayKey(nowTs-364*86400); local wealth52=p.series or {}
+    local high,low=nil,nil; local cutoff=shiftDayKey(todayKey,-364,nowTs); local wealth52=p.series or {}
     if (#wealth52==0 and not (origFrom<=cutoff and origTo>=todayKey)) or (wealth52[1] and wealth52[1].day and wealth52[1].day>cutoff) then wealth52=portfolio(f,cutoff,todayKey,true).series or {} end
     for _,w in ipairs(wealth52) do if w.day>=cutoff then local v=w.total or 0; high=max(high or v,v); low=min(low or v,v) end end; k.high52w=high or 0; k.low52w=low or 0
     local nW=#wealth52
@@ -1375,8 +1452,13 @@ local function overview(f,from,to)
         topSaleItem=topSaleItem,topBuyItem=topBuyItem,intradayWealth=#intradayWealth>0 and intradayWealth or nil}
 end
 local function dayEnd(day)
-    local y,m,d=day:match("^(%d+)%-(%d+)%-(%d+)$"); local tf=_G.time or (os and os.time)
-    return tf and tf({year=tonumber(y),month=tonumber(m),day=tonumber(d),hour=23,min=59,sec=59}) or 0
+    if type(day)~="string" then return 0 end
+    local y,m,d=day:match("^(%d+)%-(%d+)%-(%d+)$")
+    if not y then return 0 end
+    local tf=(os and os.time) or _G.time
+    if not tf then return 0 end
+    local ok,ts=pcall(tf,{year=tonumber(y),month=tonumber(m),day=tonumber(d),hour=23,min=59,sec=59})
+    return (ok and finiteNum(ts)) or 0
 end
 local function ledger(f,from,to)
     local rows={}; local totalMatched=0; local needle=strlower(f.search or ""); local keys={}
@@ -1433,7 +1515,7 @@ end
 local function averages(f,from,to)
     local cost,cash,pouch,rep,favorCost,favor=0,0,0,0,0,0; local tiers,daily={},{}
     local totalWrits,totalCrates=0,0
-    local trendStart=Store.DayKey(nowSec()-29*86400); local trendEnd=Store.DayKey()
+    local nowTs=nowSec(); local trendEnd=Store.DayKey(nowTs); local trendStart=shiftDayKey(trendEnd,-29,nowTs)
     for day,chars in pairs(tbl(db().dayStats)) do
         local inPeriod=day>=from and day<=to; local inTrend=day>=trendStart and day<=trendEnd
         if (inPeriod or inTrend) and type(chars)=="table" then for char,d in pairs(chars) do if type(d)=="table" and charMatches(char,f) then
@@ -1441,10 +1523,12 @@ local function averages(f,from,to)
             if inPeriod then
                 cost=cost+(d.writCost or 0); cash=cash+(d.writQuestCash or 0); pouch=pouch+(d.pouchCash or 0); rep=rep+(d.writRep or 0); favorCost=favorCost+fn; favor=favor+(d.favorGained or 0)
                 totalWrits=totalWrits+(d.writsDone or 0); totalCrates=totalCrates+(d.cratesDone or 0)
-                for tier,td in pairs(d.tiers or {}) do
-                    local t=tiers[tier] or {cost=0,rep=0,gross=0,refunds=0,writs=0}; tiers[tier]=t
-                    t.cost=t.cost+(td.cost or 0)-(td.cash or 0)-(td.refund or 0); t.rep=t.rep+(td.rep or 0)
-                    t.gross=t.gross+(td.cost or 0); t.refunds=t.refunds+(td.cash or 0)+(td.refund or 0); t.writs=t.writs+(td.writs or 0)
+                for tier,td in pairs(tbl(d.tiers)) do
+                    if type(td)=="table" then
+                        local t=tiers[tier] or {cost=0,rep=0,gross=0,refunds=0,writs=0}; tiers[tier]=t
+                        t.cost=t.cost+(tonumber(td.cost) or 0)-(tonumber(td.cash) or 0)-(tonumber(td.refund) or 0); t.rep=t.rep+(tonumber(td.rep) or 0)
+                        t.gross=t.gross+(tonumber(td.cost) or 0); t.refunds=t.refunds+(tonumber(td.cash) or 0)+(tonumber(td.refund) or 0); t.writs=t.writs+(tonumber(td.writs) or 0)
+                    end
                 end
             end
             if inTrend then local t=daily[day] or {net=0,rep=0,favorCost=0,favor=0}; daily[day]=t; t.net=t.net+net; t.rep=t.rep+(d.writRep or 0); t.favorCost=t.favorCost+fn; t.favor=t.favor+(d.favorGained or 0) end
@@ -1848,7 +1932,7 @@ function Model.GetItemDetail(itemKey,filters)
     local specs={}
     local d180
     if needStats then
-        local now=nowSec(); d180=Store.DayKey(now-179*86400); local meta=rowMeta(id,statsFilters)
+        local now=nowSec(); d180=shiftDayKey(Store.DayKey(now),-179,now); local meta=rowMeta(id,statsFilters)
         local itemExcluded=false
         if statsFilters.minRarity or statsFilters.rarities then
             local q=safeItemQuality(id)
@@ -2214,8 +2298,9 @@ function Model.GetInventoryMatrix(filters)
         local selected=0; local filteredChars={}
         for _,c in ipairs(src.byChar or {}) do
             local keep=selectedChar(c.char,filters)
-            local meta=_G.MerchantMasterDB and _G.MerchantMasterDB.chars and _G.MerchantMasterDB.chars[c.char]
-            if keep and filters.faction and filters.faction~="all" then keep=meta and meta.faction==filters.faction end
+            local hostChars=type(_G.MerchantMasterDB)=="table" and tbl(_G.MerchantMasterDB.chars) or {}
+            local meta=hostChars[c.char]
+            if keep and filters.faction and filters.faction~="all" then keep=type(meta)=="table" and meta.faction==filters.faction end
             if keep then selected=selected+1; filteredChars[#filteredChars+1]=c end
         end
         if charFilter or filters.chars or (filters.faction and filters.faction~="all") then
@@ -2231,8 +2316,12 @@ function Model.GetInventoryMatrix(filters)
         else unit=Model.MarketOrVendorPrice(id) end
         local gear=tonumber(src.gear) or 0; local bound=gear
         if filters.wealthMode then
-            local invRoot=db().inventory or {}
-            for _,c in ipairs(src.byChar or {}) do local snapshot=invRoot[c.char] or {}; bound=bound+((snapshot.boundBags and snapshot.boundBags[id]) or 0)+((snapshot.boundBank and snapshot.boundBank[id]) or 0) end
+            local invRoot=tbl(db().inventory)
+            for _,c in ipairs(src.byChar or {}) do
+                local snapshot=tbl(invRoot[c.char])
+                local bb,bk=tbl(snapshot.boundBags),tbl(snapshot.boundBank)
+                bound=bound+(tonumber(bb[id]) or 0)+(tonumber(bk[id]) or 0)
+            end
             bound=min(bound,(tonumber(src.bags) or 0)+(tonumber(src.bank) or 0)+gear)
         end
         local totalQty=(tonumber(src.bags) or 0)+(tonumber(src.bank) or 0)+(tonumber(src.mail) or 0)+(tonumber(src.inTransit) or 0)+(tonumber(src.ah) or 0)+gear+(filters.includeGuild and (tonumber(src.guild) or 0) or 0)
@@ -2495,7 +2584,7 @@ do
         if days < 1 then days = 1 end
         local now = tonumber(opts.now) or nowSec()
         local toDay = opts.toDay or Store.DayKey(now)
-        local fromDay = opts.fromDay or Store.DayKey(now - (days - 1) * 86400)
+        local fromDay = opts.fromDay or shiftDayKey(toDay, -(days - 1), now)
         local prunedBefore = d.prunedBefore
         if type(prunedBefore) == "string" and prunedBefore ~= "" and fromDay < prunedBefore then
             fromDay = prunedBefore

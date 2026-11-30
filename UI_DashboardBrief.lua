@@ -113,6 +113,9 @@ local function setTextColor(fs, col)
 end
 
 local function rgbToHex(col, fallback)
+    if ns.Theme and type(ns.Theme.ColorHex) == "function" then
+        return ns.Theme.ColorHex(col, fallback or "8c919e")
+    end
     if type(col) ~= "table" then return fallback or "8c919e" end
     local r = clamp(floor((safeNum(col[1], 0.55) or 0.55) * 255 + 0.5), 0, 255)
     local g = clamp(floor((safeNum(col[2], 0.57) or 0.57) * 255 + 0.5), 0, 255)
@@ -1800,18 +1803,24 @@ local function createBentoPanel(parent, titleText)
     scrollThumb:Hide()
     card.scrollThumb = scrollThumb
 
-    function card:UpdateScrollThumb(totalCount, visibleCount, offset)
+    function card:UpdateScrollThumb(totalCount, visibleCount, offset, topInset)
         local maxOff = max(0, (totalCount or 0) - (visibleCount or 1))
         if maxOff <= 0 then
             self.scrollTrack:Hide()
             self.scrollThumb:Hide()
             return
         end
-        local bodyH = max(24, (safeNum(self.body:GetHeight(), 200) or 200) - 4)
+        local insetTop = max(0, safeNum(topInset, 0) or 0)
+        local bodyH = max(24, (safeNum(self.body:GetHeight(), 200) or 200) - 4 - insetTop)
         local thumbH = max(18, floor(bodyH * (visibleCount / totalCount) + 0.5))
+        if thumbH > bodyH then thumbH = bodyH end
         local travel = max(0, bodyH - thumbH)
         local ratio = clamp((offset or 0) / maxOff, 0, 1)
-        local yOff = -2 - floor(travel * ratio + 0.5)
+        local yOff = -(2 + insetTop) - floor(travel * ratio + 0.5)
+        self.scrollTrack:ClearAllPoints()
+        self.scrollTrack:SetPoint("TOPRIGHT", self.body, "TOPRIGHT", -1, -(2 + insetTop))
+        self.scrollTrack:SetPoint("BOTTOMRIGHT", self.body, "BOTTOMRIGHT", -1, 2)
+        self.scrollTrack:SetWidth(4)
         self.scrollTrack:Show()
         self.scrollThumb:ClearAllPoints()
         self.scrollThumb:SetPoint("TOPRIGHT", self.body, "TOPRIGHT", -1, yOff)
@@ -1859,6 +1868,7 @@ function Brief.Create(parent, opts)
         height = max(540, safeNum(parent and parent.GetHeight and parent:GetHeight(), 642) or 642),
         salesOffset = 0,
         alertsOffset = 0,
+        bestOffset = 0,
         visibleSalesRows = 8,
         visibleAlertRows = 6,
         visibleBestRows = 6,
@@ -2098,7 +2108,7 @@ function Brief.Create(parent, opts)
         if not (wealthChart and wealthChart.summary and wealthToggle and wealthToggle.frame) then return end
         local cw = max(240, safeNum(wealthChart:GetWidth(), 500) or 500)
         local togW = max(92, safeNum(wealthToggle.frame:GetWidth(), 98) or 98)
-        local sumW = max(72, min(140, floor((cw - togW - 36) * 0.34)))
+        local sumW = currencyColW("overview_today", true, 76, 0, max(116, cw - togW - 168))
         wealthChart.summary:ClearAllPoints()
         wealthChart.summary:SetPoint("RIGHT", wealthToggle.frame, "LEFT", -8, 0)
         wealthChart.summary:SetWidth(sumW)
@@ -2507,10 +2517,13 @@ function Brief.Create(parent, opts)
         local list = (sum and sum.topItems) or {}
         local bs = sum and sum.bestSingleSale
         local vis = state.visibleBestRows or 6
-        local bodyW = max(160, safeNum(bestPanel.body:GetWidth(), 290) or 290)
+        local maxOff = max(0, #list - vis)
+        state.bestOffset = clamp(state.bestOffset or 0, 0, maxOff)
+        local fullBodyW = max(160, safeNum(bestPanel.body:GetWidth(), 290) or 290)
+        local bodyW = max(160, fullBodyW - (maxOff > 0 and 8 or 0))
         local rowH = 30
         local listTop = 48
-        local stripProfitW = currencyColW("overview_today", true, 84, 0, max(84, floor((bodyW - 60) * 0.48)))
+        local stripProfitW = currencyColW("overview_today", true, 84, 0, max(84, floor((fullBodyW - 60) * 0.48)))
         local bestValW = currencyColW("overview_today", true, 94, 24, max(94, floor((bodyW - 44) * 0.50)))
         if bestSaleStrip.profitFs then bestSaleStrip.profitFs:SetWidth(stripProfitW) end
 
@@ -2534,9 +2547,11 @@ function Brief.Create(parent, opts)
         end
 
         bestPanel.emptyFs:SetShown(#list == 0)
+        bestPanel:UpdateScrollThumb(#list, vis, state.bestOffset, listTop)
         for i = 1, MAX_POOL_ROWS do
             local r = bestPanel.rows[i]
-            local it = (i <= vis) and list[i] or nil
+            local idx = state.bestOffset + i
+            local it = (i <= vis) and list[idx] or nil
             if it then
                 r._item = it
                 r:ClearAllPoints()
@@ -2549,7 +2564,7 @@ function Brief.Create(parent, opts)
                 elseif r.icon then
                     r.icon:Hide()
                 end
-                r.nameFs:SetText(format("%d. %s", i, tostring(it.name or "Item")))
+                r.nameFs:SetText(format("%d. %s", idx, tostring(it.name or "Item")))
                 r.valFs:SetText(format("%s (%d)", formatCopper(it.profit, true), it.qty or 0))
                 setTextColor(r.nameFs, pal.text)
                 setTextColor(r.valFs, (it.profit or 0) >= 0 and pal.accentGreen or pal.accentRed)
@@ -2637,6 +2652,22 @@ function Brief.Create(parent, opts)
         end)
         row:Hide()
         bestPanel.rows[i] = row
+    end
+
+    if bestPanel.body.EnableMouseWheel then bestPanel.body:EnableMouseWheel(true) end
+    bestPanel.body:SetScript("OnMouseWheel", function(_, delta)
+        bestPanel:ScrollBy(-(delta or 0))
+    end)
+    function bestPanel:ScrollBy(delta)
+        state.bestOffset = (state.bestOffset or 0) + (delta or 0)
+        paintBestRows()
+    end
+    function bestPanel:SetScrollOffset(off)
+        state.bestOffset = floor(safeNum(off, 0) or 0)
+        paintBestRows()
+    end
+    function bestPanel:GetScrollOffset()
+        return state.bestOffset or 0
     end
 
     -----------------------------------------------------------------------------------------------

@@ -2559,27 +2559,44 @@ function Render.renderStage(ctx)
     local slide = slides[ctx.state.slideIndex] or { id = "vol_price", kind = "vol_price", title = "Broadcast Stage", points = {} }
     ctx.state.activeSlide = slide
 
+    local stageW = H.safeNum(s.panel and s.panel.GetWidth and s.panel:GetWidth(), nil)
+        or floor((H.safeNum(ctx.state.width, 1080) or 1080) * 0.535)
+    local compactHdr = (stageW < 580)
+    local pinned = (ctx.state.pinnedKey ~= nil)
     local kind = slide.kind or slide.id or "vol_price"
     local chartStyle = (ctx.state.chartStyle == "line") and "line" or "candles"
     local badgeTxt = slide.badge or C.SLIDE_BADGES[kind] or "MARKET"
     s.slideBadge.label:SetText(badgeTxt)
-    local bw = max(72, min(116, #badgeTxt * 6 + 14))
+    local badgeCap = (compactHdr and pinned) and 88 or (compactHdr and 98 or 116)
+    local bw = max(64, min(badgeCap, #badgeTxt * 6 + 14))
     s.slideBadge:SetWidth(bw)
 
     if s.styleBtn then
-        s.styleBtn.label:SetText(chartStyle == "candles" and "Candles" or "Line")
+        s.styleBtn:SetWidth(compactHdr and 36 or 54)
+        if compactHdr then
+            s.styleBtn.label:SetText(chartStyle == "candles" and "Cdl" or "Ln")
+        else
+            s.styleBtn.label:SetText(chartStyle == "candles" and "Candles" or "Line")
+        end
         s.styleBtn._active = (chartStyle == "candles")
         s.styleBtn:Paint(pal)
     end
 
-    local pinned = (ctx.state.pinnedKey ~= nil)
     s.unpinBtn:SetShown(pinned)
+    if compactHdr then
+        s.unpinBtn:SetWidth(38)
+        s.autoBtn:SetWidth(44)
+        s.autoBtn.label:SetText(ctx.state.autoRotate and "Auto" or "Off")
+    else
+        s.unpinBtn:SetWidth(44)
+        s.autoBtn:SetWidth(62)
+        s.autoBtn.label:SetText(ctx.state.autoRotate and "Auto: On" or "Auto: Off")
+    end
     s.titleFs:ClearAllPoints()
-    s.titleFs:SetPoint("LEFT", s.slideBadge, "RIGHT", 8, 0)
+    s.titleFs:SetPoint("LEFT", s.slideBadge, "RIGHT", compactHdr and 6 or 8, 0)
     s.titleFs:SetPoint("RIGHT", pinned and s.unpinBtn or s.styleBtn, "LEFT", -6, 0)
     s.titleFs:SetText(tostring(slide.title or "Broadcast Stage"))
     s.counterFs:SetText(format("%d/%d", ctx.state.slideIndex, totalSlides))
-    s.autoBtn.label:SetText(ctx.state.autoRotate and "Auto: On" or "Auto: Off")
     s.autoBtn._active = ctx.state.autoRotate
     s.autoBtn:Paint(pal)
 
@@ -3284,9 +3301,16 @@ function Render.renderSpotlight(ctx)
     local n = #pts
     local cw = max(80, H.safeNum(sp.canvas:GetWidth(), 220) or 220)
     local ch = max(56, H.safeNum(sp.canvas:GetHeight(), 100) or 100)
-    local padL, padR, padB, padT = 4, 58, 18, 22
+    local padR = max(58, min(92, H.currencyColW("overview_goblintv", false, 54, 0, 92)))
+    local padL, padB, padT = 4, 18, 22
     local plotW = max(40, cw - padL - padR)
     local plotH = max(16, ch - padB - padT)
+    if sp.hiFs and sp.hiFs.SetWidth then sp.hiFs:SetWidth(padR - 6) end
+    if sp.loFs and sp.loFs.SetWidth then sp.loFs:SetWidth(padR - 6) end
+    if sp.xEndFs then
+        sp.xEndFs:ClearAllPoints()
+        sp.xEndFs:SetPoint("BOTTOMRIGHT", sp.canvas, "BOTTOMRIGHT", -(padR + 2), 3)
+    end
 
     if sp.plotWell then
         sp.plotWell:ShowBox(padL, padB, plotW, plotH, pal)
@@ -3471,7 +3495,9 @@ function Render.renderActive(ctx)
     local bh = max(90, H.safeNum(ap.body:GetHeight(), 140) or 140)
     local rowCount = min(C.MAX_ACT_ROWS, #list)
     local rowH = H.clamp(floor(bh / C.MAX_ACT_ROWS), 22, 42)
-    local priceW = H.currencyColW("overview_goblintv", false, 56, 0, max(56, floor(bw * 0.34)))
+    local deltaW = (bw < 260) and 48 or 58
+    local maxPriceW = max(52, min(floor(bw * 0.34), bw - 195))
+    local priceW = H.currencyColW("overview_goblintv", false, 52, 0, maxPriceW)
     local sepCol = pal.glassSep or pal.separator or { 1, 1, 1, 0.14 }
     local accCol = pal.accentOrange or { 1, 0.6, 0.18, 1 }
 
@@ -3483,12 +3509,14 @@ function Render.renderActive(ctx)
             row:ClearAllPoints()
             row:SetPoint("TOPLEFT", ap.body, "TOPLEFT", 0, -((i - 1) * rowH))
             row:SetSize(bw, rowH)
+            if row.deltaFs then row.deltaFs:SetWidth(deltaW) end
             if row.priceFs then row.priceFs:SetWidth(priceW) end
 
             local actCount = floor(H.safeNum(st.activityScore, 0) or 0)
             row.nameFs:SetText(H.formatNaturalItemName(st))
             H.setTextColor(row.nameFs, pal.text)
             if row.countFs then
+                row.countFs:SetWidth(actCount > 0 and 24 or 1)
                 row.countFs:SetText(actCount > 0 and ("x" .. tostring(actCount)) or "")
                 H.setTextColor(row.countFs, pal.textMuted)
             end
@@ -4101,6 +4129,7 @@ function UI.Create(parent, opts)
         inTimerSchedule = false,
         inRailTimerSchedule = false,
     }
+    view._ctx = ctx
 
     function ctx.openDeep(targetSpec)
         if not targetSpec then return end
@@ -4294,6 +4323,7 @@ function UI.Create(parent, opts)
             tostring(floor(nowSecVal / 86400)),
             themeKey,
             tostring(currencyRev),
+            tostring(type(ns.IsArcaneSalvagerActive) == "function" and ns.IsArcaneSalvagerActive() == true or false),
         }, "|")
         if not force and nowOverride == nil and state.snap ~= nil and state.lastRenderSig == renderSig then
             if state.autoRotate and (not self.IsVisible or self:IsVisible()) then
@@ -4534,3 +4564,4 @@ function UI.Create(parent, opts)
 end
 
 UI._H = H
+UI._Render = Render

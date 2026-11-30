@@ -1096,4 +1096,109 @@ do
 	end
 end
 
+---------------------------------------------------------------------------------------------------
+-- 11. Cycle 2 Polish: UIUX-34 (Stage compact hdr + Spotlight padR), UIUX-35 (Most Active), TRIAGE-SEAM-13 (AS DE)
+---------------------------------------------------------------------------------------------------
+do
+	local Theme = ns.Theme
+	local hostC2 = CreateFrame("Frame", nil, UIParent)
+	hostC2:SetSize(960, 540)
+	local viewC2 = BUI.Create(hostC2, { getEconKey = function() return ECON end })
+	viewC2:Show()
+	viewC2:Layout(960, 540)
+	viewC2:Refresh(true)
+
+	-- UIUX-34a: Compact stage header below col1W < 580 recovers room for stage title
+	local ctx2 = viewC2._ctx
+	check(ctx2 and ctx2.stage and ctx2.stage.autoBtn:GetWidth() == 44 and ctx2.stage.styleBtn:GetWidth() == 36,
+		"UIUX-34: At 960x540 (col1W<580), stage autoBtn compacts to 44px and styleBtn to 36px")
+	check(ctx2.stage.styleBtn.label:GetText() == "Cdl" or ctx2.stage.styleBtn.label:GetText() == "Ln",
+		"UIUX-34: Compact stage styleBtn uses short Cdl/Ln label")
+	local st2 = viewC2:GetState()
+	st2.pinnedKey = st2.selectedKey or "item:4304"
+	viewC2:Refresh(true)
+	check(ctx2.stage.slideBadge:GetWidth() <= 88,
+		"UIUX-34: Pinned compact stage caps slideBadge to <= 88px (got " .. tostring(ctx2.stage.slideBadge:GetWidth()) .. ")")
+	st2.pinnedKey = nil
+	viewC2:Layout(1440, 800)
+	viewC2:Refresh(true)
+	check(ctx2.stage.autoBtn:GetWidth() == 62 and ctx2.stage.styleBtn:GetWidth() == 54,
+		"UIUX-34: Wide layout (col1W>=580) restores full 62px Auto and 54px Candles buttons")
+
+	-- UIUX-34b: Spotlight canvas padR and hiFs/loFs/xEndFs expand under wide currency formats
+	if Theme and Theme.SetCurrencySectionConfig and Theme.ResetAllCurrencyConfig then
+		Theme.SetCurrencySectionConfig("overview_goblintv", { colorMode = "currency", unitStyle = "icons", formatMode = "fixed_4g" })
+		viewC2:Layout(960, 540)
+		viewC2:Refresh(true)
+		local sp = ctx2.spot
+		check(sp.hiFs:GetWidth() > 52 and sp.loFs:GetWidth() > 52,
+			"UIUX-34: Wide fixed_4g+icons currency expands Spotlight hiFs/loFs width beyond 52px (got " .. tostring(sp.hiFs:GetWidth()) .. ")")
+		local _, _, _, xEndOff = sp.xEndFs:GetPoint(1)
+		check(xEndOff and xEndOff < -60,
+			"UIUX-34: Spotlight xEndFs shifts left to -(padR+2) for wide currency axis (got " .. tostring(xEndOff) .. ")")
+
+		-- UIUX-35: Narrow Most Active caps priceFs, shrinks deltaFs to 48px, collapses zero-count countFs to 1px
+		local ap = ctx2.active
+		local row1 = ap and ap.rows and ap.rows[1]
+		check(row1 and row1:IsShown() and row1.deltaFs:GetWidth() == 48 and row1.priceFs:GetWidth() <= 64,
+			"UIUX-35: Narrow Most Active shrinks deltaFs to 48px and caps priceFs cleanly")
+		if st2.snap and st2.snap.mostActive and st2.snap.mostActive[1] then
+			local prevAct = st2.snap.mostActive[1].activityScore
+			st2.snap.mostActive[1].activityScore = 0
+			BUI._Render.renderActive(ctx2)
+			check(row1.countFs:GetWidth() == 1 and row1.countFs:GetText() == "",
+				"UIUX-35: Most Active collapses countFs to 1px when activityScore == 0")
+			st2.snap.mostActive[1].activityScore = 12
+			BUI._Render.renderActive(ctx2)
+			check(row1.countFs:GetWidth() == 24 and row1.countFs:GetText() == "x12",
+				"UIUX-35: Most Active sizes countFs to 24px when activityScore > 0")
+			st2.snap.mostActive[1].activityScore = prevAct
+		end
+		Theme.ResetAllCurrencyConfig()
+	end
+
+	-- TRIAGE-SEAM-13: DashboardBloombergModel respects ns.IsArcaneSalvagerActive() (+20% asNetCopper/asGrossCopper)
+	local origDE = ns.GetItemDEBreakdown
+	local origAS = ns.IsArcaneSalvagerActive
+	local targetSt = nil
+	for _, stCand in ipairs((st2.snap and st2.snap.allStocks) or {}) do
+		if stCand and stCand.itemID and stCand.itemID > 0 then
+			targetSt = stCand
+			break
+		end
+	end
+	check(targetSt ~= nil, "TRIAGE-SEAM-13: Found active stock with itemID for DE parity check")
+	local targetID, targetKey = targetSt.itemID, targetSt.key
+	local hadMeta = type(ns.DE_ITEM_META) == "table" and ns.DE_ITEM_META[targetID] or nil
+	ns.DE_ITEM_META = ns.DE_ITEM_META or {}
+	if hadMeta == nil then ns.DE_ITEM_META[targetID] = { iLvl = 45, q = 2, cls = 4 } end
+	local asEnabled = false
+	ns.IsArcaneSalvagerActive = function() return asEnabled end
+	ns.GetItemDEBreakdown = function(id)
+		if id == targetID then
+			return { netCopper = 100000, grossCopper = 105000, asNetCopper = 120000, asGrossCopper = 126000 }
+		end
+		return origDE and origDE(id) or nil
+	end
+	local snapNoAS = BModel.BuildSnapshot(ECON, "7d", "all", nil, BASE_NOW)
+	local stNoAS = snapNoAS and snapNoAS.stocksByKey and snapNoAS.stocksByKey[targetKey]
+	asEnabled = true
+	local snapAS = BModel.BuildSnapshot(ECON, "7d", "all", nil, BASE_NOW)
+	local stAS = snapAS and snapAS.stocksByKey and snapAS.stocksByKey[targetKey]
+	check(stNoAS and stNoAS.deValue == 100000 and stNoAS.deGross == 105000
+		and stAS and stAS.deValue == 120000 and stAS.deGross == 126000,
+		"TRIAGE-SEAM-13: DashboardBloombergModel uses asNetCopper/asGrossCopper when Arcane Salvager is active")
+	-- Toggling Arcane Salvager also busts UI renderSig cleanly
+	asEnabled = false
+	viewC2:Refresh(false)
+	local sigNoAS = st2.lastRenderSig
+	asEnabled = true
+	viewC2:Refresh(false)
+	check(st2.lastRenderSig ~= sigNoAS, "TRIAGE-SEAM-13: Toggling Arcane Salvager busts Bloomberg renderSig")
+	if hadMeta == nil then ns.DE_ITEM_META[targetID] = nil end
+	ns.GetItemDEBreakdown = origDE
+	ns.IsArcaneSalvagerActive = origAS
+	viewC2:Hide()
+end
+
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

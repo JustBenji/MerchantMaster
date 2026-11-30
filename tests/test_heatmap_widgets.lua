@@ -611,4 +611,42 @@ do
     end
 end
 
+-- 5. Cycle 2 UIUX-25: Chart moneyAxisWidth expansion & live Theme.OnCurrencyChanged redraws
+do
+    if Theme.ResetAllCurrencyConfig and Theme.SetCurrencySectionConfig then
+        Theme.ResetAllCurrencyConfig()
+        local hostFrame = CreateFrame("Frame", nil, UIParent)
+        hostFrame:SetSize(480, 220)
+        local lc = Chart.CreateLineChart(hostFrame, 460, 200, { title = "Wealth Test" })
+        lc:SetData({
+            { name = "Total", points = { { label = "D1", value = 123456 }, { label = "D2", value = 234567 } } },
+        })
+        check(lc.axisWidth == 64, "UIUX-25 compact mode keeps chart axisWidth == 64, got " .. tostring(lc.axisWidth))
+
+        local drawerHost = CreateFrame("Frame", nil, UIParent)
+        drawerHost:SetSize(720, 420)
+        local testDrawer = Chart.CreateHeatmapTimingDrawer(drawerHost, { width = 700, height = 415 })
+        local redrawCount = 0
+        local origDrawerRedraw = testDrawer._redraw
+        testDrawer._redraw = function(self, ...)
+            redrawCount = redrawCount + 1
+            return origDrawerRedraw(self, ...)
+        end
+
+        Theme.SetCurrencySectionConfig("overview_portfolio", {
+            colorMode = "currency",
+            unitStyle = "icons",
+            formatMode = "fixed_4g",
+        })
+        check(lc.axisWidth > 64 and lc.axisWidth <= 112,
+            "UIUX-25 fixed_4g + icons expands chart axisWidth into (64, 112], got " .. tostring(lc.axisWidth))
+        check(redrawCount >= 1,
+            "UIUX-25 CreateHeatmapTimingDrawer redraws live on Theme.OnCurrencyChanged (count=" .. tostring(redrawCount) .. ")")
+
+        testDrawer._redraw = origDrawerRedraw
+        Theme.ResetAllCurrencyConfig()
+        check(lc.axisWidth == 64, "UIUX-25 resetting currency restores chart axisWidth == 64, got " .. tostring(lc.axisWidth))
+    end
+end
+
 print("PASS: heatmap_widgets suite (" .. assertions .. " assertions, 0 failures)")

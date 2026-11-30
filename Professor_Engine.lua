@@ -581,12 +581,35 @@ local function isReadableVal(v)
 	return true
 end
 
+local function resolveBool(primary, fallback)
+	if primary ~= nil then
+		return primary == true
+	end
+	return fallback == true
+end
+
 local function isFinitePositive(v)
 	return isReadableVal(v) and type(v) == "number" and v == v and v > 0 and v < math.huge
 end
 
 local function isFiniteNonNeg(v)
 	return isReadableVal(v) and type(v) == "number" and v == v and v >= 0 and v < math.huge
+end
+
+local function safeFiniteNum(v, fallback)
+	if not isReadableVal(v) then return fallback end
+	local n = tonumber(v)
+	if n == nil or n ~= n or n == math.huge or n == -math.huge then
+		return fallback
+	end
+	return n
+end
+
+local function safeNonEmptyStr(v, fallback)
+	if isReadableVal(v) and type(v) == "string" and v ~= "" then
+		return v
+	end
+	return fallback
 end
 
 function MP.ItemName(itemID)
@@ -730,29 +753,47 @@ end
 MP.NAME_TO_PROF_KEY = NAME_TO_PROF_KEY
 
 function MP.GetCharKey()
-	local name = (ns.GetPlayerFullName and ns.GetPlayerFullName()) or (UnitName and UnitName("player")) or "Player"
-	local realm = GetRealmName and GetRealmName() or "Forever"
+	local name = nil
+	if ns.GetPlayerFullName then
+		local ok, v = pcall(ns.GetPlayerFullName)
+		if ok then name = safeNonEmptyStr(v, nil) end
+	end
+	if not name and UnitName then
+		local ok, v = pcall(UnitName, "player")
+		if ok then name = safeNonEmptyStr(v, nil) end
+	end
+	name = name or "Player"
+	local realm = nil
+	if GetRealmName then
+		local ok, v = pcall(GetRealmName)
+		if ok then realm = safeNonEmptyStr(v, nil) end
+	end
+	realm = realm or "Forever"
 	return name .. "-" .. realm
 end
 
 function MP.GetLivePlayerLevel()
-	local lv = UnitLevel and UnitLevel("player")
-	lv = tonumber(lv)
+	local lv = nil
+	if UnitLevel then
+		local ok, v = pcall(UnitLevel, "player")
+		if ok then lv = safeFiniteNum(v, nil) end
+	end
 	if not lv or lv < 1 then return 60 end
 	return math_max(1, math_min(60, math_floor(lv)))
 end
 
 function MP.GetEffectiveCharLevel(db, opts)
-	opts = opts or {}
-	if tonumber(opts.charLevel) then
-		return math_max(1, math_min(60, math_floor(tonumber(opts.charLevel)))), false
+	opts = (type(opts) == "table") and opts or {}
+	local optLv = safeFiniteNum(opts.charLevel, nil)
+	if optLv then
+		return math_max(1, math_min(60, math_floor(optLv))), false
 	end
 	if opts.ignoreCharLevel == true or opts.useFullRange == true then
 		return 60, false
 	end
 	db = db or MP.GetDB() or {}
-	local mode = db.charLevelMode
-	if type(mode) == "number" and mode >= 1 and mode <= 60 then
+	local mode = safeFiniteNum(db.charLevelMode, nil)
+	if mode and mode >= 1 and mode <= 60 then
 		return math_floor(mode), false
 	end
 	return MP.GetLivePlayerLevel(), true
@@ -761,8 +802,8 @@ end
 function MP.GetMaxSkillForCharLevel(profKey, charLevel, liveMaxRank)
 	local pInfo = MP.PROFESSIONS[profKey]
 	if not pInfo then return 300, nil end
-	charLevel = tonumber(charLevel) or 60
-	liveMaxRank = tonumber(liveMaxRank) or 0
+	charLevel = safeFiniteNum(charLevel, 60)
+	liveMaxRank = safeFiniteNum(liveMaxRank, 0)
 
 	if pInfo.levelScale and pInfo.levelScale > 0 then
 		local minLv = pInfo.minLv or 20
@@ -1762,7 +1803,7 @@ local function buildSolverContext(profKey, opts)
 
 	local mmdb = (type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
 	local recipeFilter = opts.recipeFilter or db.recipeFilter or "trainer_vendor"
-	local sharedKnownOnly = (mmdb and mmdb.knownRecipesOnly ~= nil) and (mmdb.knownRecipesOnly == true) or (db.knownRecipesOnly == true)
+	local sharedKnownOnly = resolveBool(mmdb and mmdb.knownRecipesOnly, db.knownRecipesOnly == true)
 	local knownOnly = (opts.knownRecipesOnly == true)
 		or (opts.knownRecipesOnly == nil and opts.recipeFilter == nil and sharedKnownOnly)
 	if knownOnly then
@@ -1771,9 +1812,9 @@ local function buildSolverContext(profKey, opts)
 	local allowed = ALLOWED_BY_FILTER[recipeFilter] or ALLOWED_BY_FILTER.trainer_vendor
 	local repState = mns and mns.GetMerchantReputation and mns.GetMerchantReputation() or nil
 
-	local applyAHCut = (mmdb and mmdb.applyAHCut ~= nil) and (mmdb.applyAHCut ~= false) or (db.applyAHCut ~= false)
+	local applyAHCut = resolveBool(mmdb and mmdb.applyAHCut, db.applyAHCut ~= false)
 	if opts.applyAHCut ~= nil then applyAHCut = (opts.applyAHCut == true) end
-	local smartFilterColdItems = (mmdb and mmdb.smartFilterColdItems ~= nil) and (mmdb.smartFilterColdItems ~= false) or (db.smartFilterColdItems ~= false)
+	local smartFilterColdItems = resolveBool(mmdb and mmdb.smartFilterColdItems, db.smartFilterColdItems ~= false)
 	if opts.smartFilterColdItems ~= nil then smartFilterColdItems = (opts.smartFilterColdItems == true) end
 	local includeVendorSell = (db.includeVendorSell ~= false)
 	if opts.includeVendorSell ~= nil then includeVendorSell = (opts.includeVendorSell == true) end
@@ -1826,8 +1867,8 @@ local function buildSolverContext(profKey, opts)
 		applyAHCut = applyAHCut,
 		smartFilterColdItems = smartFilterColdItems,
 		includeVendorSell = includeVendorSell,
-		useDisenchantRecovery = (opts.useDisenchantRecovery ~= nil) and (opts.useDisenchantRecovery == true) or (db.useDisenchantRecovery == true),
-		playerKnowsEnchanting = (opts.playerKnowsEnchanting ~= nil) and (opts.playerKnowsEnchanting == true) or ((opts.liveProfs or MP.ScanPlayerProfessions() or {}).enchanting ~= nil),
+		useDisenchantRecovery = resolveBool(opts.useDisenchantRecovery, db.useDisenchantRecovery == true),
+		playerKnowsEnchanting = resolveBool(opts.playerKnowsEnchanting, (opts.liveProfs or MP.ScanPlayerProfessions() or {}).enchanting ~= nil),
 		useOwned = useOwned,
 		ownedCounts = opts.ownedCounts or (mmApi and type(mmApi.GetOwnedCounts) == "function" and mmApi.GetOwnedCounts()) or {},
 		ownedByID = ownedByID,
@@ -2701,6 +2742,10 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 		oscHasSpells = oscHasSpells,
 	}
 	local chainScratch = {}
+	local usedSpells = {}
+	local unlockedSet = {}
+	local unlockedRods = {}
+	local priorAHSoldMap = {}
 
 	for s1 = startSkill, targetSkill - 1 do
 		local baseCost = dp[s1]
@@ -2710,10 +2755,10 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 
 			-- Single O(depth) walk of prevNode per s1 (tracks per-bracket usedSpells, unconsumed surplus, and owned usage)
 			local priorSpec = ctx.activeSpec
-			local usedSpells = {}
-			local unlockedSet = {}
-			local unlockedRods = {}
-			local priorAHSoldMap = {}
+			for k in pairs(usedSpells) do usedSpells[k] = nil end
+			for k in pairs(unlockedSet) do unlockedSet[k] = nil end
+			for k in pairs(unlockedRods) do unlockedRods[k] = nil end
+			for k in pairs(priorAHSoldMap) do priorAHSoldMap[k] = nil end
 			local ownedUsedInChain = nil
 			local consumedSurplusByID = nil
 			local surplusMap = nil
@@ -2779,12 +2824,12 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 					if bridgeOK and specOK and not usedSpells[rec.s] then
 						local unlockCost = 0
 						local favorUnlockCost = 0
-						local unlockedSpells
-						if not ev.known and not unlockedSet[rec.s] then
+						local needRecUnlock = (not ev.known and not unlockedSet[rec.s])
+						if needRecUnlock then
 							unlockCost = unlockCost + ev.baseUnlockCost
 							favorUnlockCost = favorUnlockCost + (ev.favorUnlockCopper or 0)
-							unlockedSpells = { [rec.s] = true }
 						end
+						local unlockedSpells = nil
 
 						if (rec.pre or 0) > 0 then
 							local preID = rec.pre
@@ -2794,7 +2839,7 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 								if not preEv.known and not unlockedSet[preID] then
 									unlockCost = unlockCost + preEv.baseUnlockCost
 									favorUnlockCost = favorUnlockCost + (preEv.favorUnlockCopper or 0)
-									unlockedSpells = unlockedSpells or {}
+									unlockedSpells = unlockedSpells or (needRecUnlock and { [rec.s] = true } or {})
 									unlockedSpells[preID] = true
 								end
 								preID = preEv.rec.pre
@@ -2863,7 +2908,7 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 								if uList then
 									for ui = 1, #uList do
 										local u = uList[ui]
-										if not unlockedSet[u.spell] and not (unlockedSpells and unlockedSpells[u.spell]) then
+										if not unlockedSet[u.spell] and not (needRecUnlock and u.spell == rec.s) and not (unlockedSpells and unlockedSpells[u.spell]) then
 											uCost = uCost + u.cost
 											anyU = true
 										end
@@ -2886,11 +2931,86 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 						local remCapBase = (rKind == 2) and (rCap - priorAHSold) or 0
 						if remCapBase < 0 then remCapBase = 0 end
 						local basePlusUnlock = baseCost + unlockCost + favorUnlockCost + rodCost
+						local failFloorBase = math_floor((gPerCraft or 0) * 0.20 + 0.5)
+						if failFloorBase < 20 then failFloorBase = 20 end
+						local yIsOne = (yPerCraft == 1)
 
+						if (not isBridge) and (not reusePool) and nOwned == 0 and nSubReags == 0 then
+							local hasResale = (rKind == 1 or rKind == 2)
+							local recSpec = ((rec.spec or 0) > 0) and rec.spec or priorSpec
+							local surpID = (not rec.ench and (rec.i or 0) > 0) and rec.i or nil
+							for s2 = s1 + 1, maxS2 do
+								local exactCrafts = pref[s2] - basePref
+								local rawGreen = (prefW[s2] - basePrefW) - exactCrafts
+								local greenExtraCrafts = (rawGreen > 0) and rawGreen or 0
+								local deltaSkill = s2 - s1
+								local cCeil = math_ceil(exactCrafts - 1e-9)
+								local crafts = (cCeil > deltaSkill) and cCeil or deltaSkill
+								local unitsMade = yIsOne and crafts or math_floor(crafts * yPerCraft + 1e-9)
+								local resale, ahSold = 0, 0
+								if hasResale and unitsMade > 0 then
+									if rKind == 1 then
+										resale = unitsMade * rUnit
+										if rAllAH then ahSold = unitsMade end
+									else
+										ahSold = (unitsMade < remCapBase) and unitsMade or remCapBase
+										resale = ahSold * rAHUnit + (unitsMade - ahSold) * rVendUnit
+									end
+								end
+								local netCraftGold = (crafts * gPerCraft) - resale
+								local segScore, failPen
+								if greenExtraCrafts == 0 and netCraftGold > 0 then
+									segScore = netCraftGold
+									failPen = 0
+								else
+									local perCraftNet = netCraftGold / crafts
+									if perCraftNet > 0 then
+										local failUnit = (perCraftNet > 20) and perCraftNet or 20
+										failPen = greenExtraCrafts * failUnit
+										segScore = netCraftGold + failPen
+									else
+										local nonSkill = crafts - deltaSkill
+										if nonSkill < 0 then nonSkill = 0 end
+										failPen = (nonSkill + greenExtraCrafts) * failFloorBase
+										segScore = (deltaSkill * perCraftNet) + failPen
+									end
+								end
+								local candTotal = basePlusUnlock + segScore
+								if candTotal < dp[s2] then
+									local segUnlocked = unlockedSpells
+									if not segUnlocked and needRecUnlock then
+										segUnlocked = { [rec.s] = true }
+									end
+									dp[s2] = candTotal
+									local nd = nodeAt[s2]
+									if not nd then nd = {}; nodeAt[s2] = nd end
+									nd.s1 = s1
+									nd.s2 = s2
+									nd.ev = ev
+									nd.spec = recSpec
+									nd.exactCrafts = exactCrafts
+									nd.crafts = crafts
+									nd.unlockCost = unlockCost
+									nd.rodCat = (rodCost > 0) and rodCat or nil
+									nd.rodCost = rodCost
+									nd.unlockedSpells = segUnlocked
+									nd.outItemID = rec.i
+									nd.ahSold = ahSold
+									nd.surplusID = surpID
+									nd.surplusUnits = unitsMade
+									nd.surplusResaleUnit = (unitsMade > 0) and (resale / unitsMade) or 0
+									nd.effortPerUnit = (unitsMade > 0 and failPen > 0) and (failPen / unitsMade) or 0
+									nd.consumedSurplus = nil
+									nd.ownedUsedByID = nil
+									nd.prev = prevNode
+								end
+							end
+						else
 						for s2 = s1 + 1, maxS2 do
 							if (not isBridge) or (prefUncovered[s2] > baseUncov) then
 								local exactCrafts = pref[s2] - basePref
-								local greenExtraCrafts = math_max(0, (prefW[s2] - basePrefW) - exactCrafts)
+								local rawGreen = (prefW[s2] - basePrefW) - exactCrafts
+								local greenExtraCrafts = (rawGreen > 0) and rawGreen or 0
 								local deltaSkill = s2 - s1
 								local cCeil = math_ceil(exactCrafts - 1e-9)
 								local crafts = (cCeil > deltaSkill) and cCeil or deltaSkill
@@ -3000,12 +3120,23 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 								end
 
 								local netCraftGold = (crafts * gPerCraft) + subExtraCost - reuseCredit - ownedCredit - resale
+								local extraCost = extraSubClicks * 15
 								local segScore, failPen
 								if greenExtraCrafts == 0 and netCraftGold > 0 then
-									segScore = netCraftGold + (extraSubClicks * 15)
+									segScore = netCraftGold + extraCost
 									failPen = 0
 								else
-									segScore, failPen = scoreSegmentSlow(goalMode, netCraftGold, crafts, deltaSkill, greenExtraCrafts, extraSubClicks, gPerCraft)
+									local perCraftNet = netCraftGold / crafts
+									if perCraftNet > 0 then
+										local failUnit = (perCraftNet > 20) and perCraftNet or 20
+										failPen = greenExtraCrafts * failUnit
+										segScore = netCraftGold + failPen + extraCost
+									else
+										local nonSkill = crafts - deltaSkill
+										if nonSkill < 0 then nonSkill = 0 end
+										failPen = (nonSkill + greenExtraCrafts) * failFloorBase
+										segScore = (deltaSkill * perCraftNet) + failPen + extraCost
+									end
 								end
 								local candTotal = basePlusUnlock + subUnlockExtra + segScore - effortRefund
 
@@ -3013,6 +3144,7 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 									local segUnlocked = unlockedSpells
 									if anySubUsed then
 										segUnlocked = {}
+										if needRecUnlock then segUnlocked[rec.s] = true end
 										if unlockedSpells then
 											for k, v in pairs(unlockedSpells) do segUnlocked[k] = v end
 										end
@@ -3037,6 +3169,8 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 												end
 											end
 										end
+									elseif not segUnlocked and needRecUnlock then
+										segUnlocked = { [rec.s] = true }
 									end
 									local segConsumed = nil
 									if reusePool then
@@ -3084,29 +3218,30 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 										end
 									end
 									dp[s2] = candTotal
-									nodeAt[s2] = {
-										s1 = s1,
-										s2 = s2,
-										ev = ev,
-										spec = ((rec.spec or 0) > 0) and rec.spec or priorSpec,
-										exactCrafts = exactCrafts,
-										crafts = crafts,
-										unlockCost = unlockCost + subUnlockExtra,
-										rodCat = (rodCost > 0) and rodCat or nil,
-										rodCost = rodCost,
-										unlockedSpells = segUnlocked,
-										outItemID = rec.i,
-										ahSold = ahSold,
-										surplusID = (not rec.ench and (rec.i or 0) > 0) and rec.i or nil,
-										surplusUnits = unitsMade,
-										surplusResaleUnit = (unitsMade > 0) and (resale / unitsMade) or 0,
-										effortPerUnit = (unitsMade > 0 and failPen > 0) and (failPen / unitsMade) or 0,
-										consumedSurplus = segConsumed,
-										ownedUsedByID = segOwnedUsed,
-										prev = prevNode,
-									}
+									local nd = nodeAt[s2]
+									if not nd then nd = {}; nodeAt[s2] = nd end
+									nd.s1 = s1
+									nd.s2 = s2
+									nd.ev = ev
+									nd.spec = ((rec.spec or 0) > 0) and rec.spec or priorSpec
+									nd.exactCrafts = exactCrafts
+									nd.crafts = crafts
+									nd.unlockCost = unlockCost + subUnlockExtra
+									nd.rodCat = (rodCost > 0) and rodCat or nil
+									nd.rodCost = rodCost
+									nd.unlockedSpells = segUnlocked
+									nd.outItemID = rec.i
+									nd.ahSold = ahSold
+									nd.surplusID = (not rec.ench and (rec.i or 0) > 0) and rec.i or nil
+									nd.surplusUnits = unitsMade
+									nd.surplusResaleUnit = (unitsMade > 0) and (resale / unitsMade) or 0
+									nd.effortPerUnit = (unitsMade > 0 and failPen > 0) and (failPen / unitsMade) or 0
+									nd.consumedSurplus = segConsumed
+									nd.ownedUsedByID = segOwnedUsed
+									nd.prev = prevNode
 								end
 							end
+						end
 						end
 					end
 				end
@@ -4860,7 +4995,12 @@ end
 
 function MP.ComputeGoldRunway(stepsOrPlan, copperMoney)
 	local stepList = (type(stepsOrPlan) == "table" and type(stepsOrPlan.steps) == "table") and stepsOrPlan.steps or stepsOrPlan
-	local startCopper = math_max(0, math_floor((tonumber(copperMoney) or (GetMoney and GetMoney()) or 0) + 0.5))
+	local rawCopper = safeFiniteNum(copperMoney, nil)
+	if rawCopper == nil and copperMoney == nil and type(GetMoney) == "function" then
+		local ok, m = pcall(GetMoney)
+		if ok then rawCopper = safeFiniteNum(m, 0) end
+	end
+	local startCopper = math_max(0, math_floor((rawCopper or 0) + 0.5))
 	local bal = startCopper
 	local minBal = startCopper
 	local coveredSteps = 0
@@ -4870,21 +5010,25 @@ function MP.ComputeGoldRunway(stepsOrPlan, copperMoney)
 	local nSteps = (type(stepList) == "table") and #stepList or 0
 	for i = 1, nSteps do
 		local st = stepList[i]
-		local spend = (st.unlockCost or 0) + (st.grossMats or 0)
-		bal = bal - spend
-		if bal < minBal then
-			minBal = bal
-		end
-		if stillFunded then
-			if bal < 0 then
-				stillFunded = false
-				shortfallStepNum = st.stepNum or i
-				shortfallStep = st
-			else
-				coveredSteps = coveredSteps + 1
+		if type(st) == "table" then
+			local spend = (safeFiniteNum(st.unlockCost, 0) or 0) + (safeFiniteNum(st.grossMats, 0) or 0)
+			bal = bal - spend
+			if bal < minBal then
+				minBal = bal
 			end
+			if stillFunded then
+				if bal < 0 then
+					stillFunded = false
+					shortfallStepNum = st.stepNum or i
+					shortfallStep = st
+				else
+					coveredSteps = coveredSteps + 1
+				end
+			end
+			bal = bal + (safeFiniteNum(st.resale, 0) or 0)
+		elseif stillFunded then
+			coveredSteps = coveredSteps + 1
 		end
-		bal = bal + (st.resale or 0)
 	end
 	local shortfallCopper = (minBal < 0) and (-minBal) or 0
 	return {
@@ -4971,7 +5115,7 @@ function MP.SolveProfessionPath(profKey, opts)
 			serializeOverrides(sharedSubOv),
 			tostring(mmdb and mmdb.knownRecipesOnly == true),
 			tostring(mmdb and mmdb.applyAHCut ~= false),
-			tostring((mmdb and mmdb.smartFilterColdItems ~= nil) and (mmdb.smartFilterColdItems ~= false) or (db.smartFilterColdItems ~= false)),
+			tostring(resolveBool(mmdb and mmdb.smartFilterColdItems, db.smartFilterColdItems ~= false)),
 			tostring(mmdb and mmdb.economy or "auto"),
 			tostring(mmdb and mmdb.priceSource or "auto"),
 			tostring(mmdb and mmdb.subCraftMode or ""),

@@ -1260,4 +1260,33 @@ do
         "Multi-variant union concentration math (3 distinct sellers) preserved after compaction and retention cap")
 end
 
+-- Cycle 2 (#606): secret-table Observe/Publish and scalar saved.items/saved.keys guards
+;(function()
+    local env = boot()
+    local stats = env.ns.SellerStats
+    local secTbl = setmetatable({}, {
+        __index = function() error("secret tbl index") end,
+        __newindex = function() error("secret tbl newindex") end,
+    })
+    local prevSecT = _G.issecrettable
+    _G.issecrettable = function(v) return v == secTbl end
+    local okObs = pcall(stats.Observe, secTbl, {}, true, true)
+    local okPub = pcall(stats.Publish, secTbl, nil)
+    check(okObs and okPub, "Cycle 2 #606: Observe/Publish ignore secret-table observation cleanly")
+    _G.issecrettable = prevSecT
+
+    MerchantMasterDB.sellerStats = MerchantMasterDB.sellerStats or {}
+    MerchantMasterDB.sellerStats.A = {
+        items = { [7777] = "scalar_corrupt" },
+        keys = { ["7777:0:0:0"] = "scalar_record" },
+        coverage = {},
+        incompleteItems = {},
+    }
+    local badGet = stats.Get(7777, "A")
+    check(badGet and badGet.status == "unavailable", "Cycle 2 #606: SellerStats.Get survives scalar saved.items[id]")
+    MerchantMasterDB.sellerStats.A.items[7777] = { ["7777:0:0:0"] = true }
+    local badRec = stats.Get(7777, "A")
+    check(badRec and badRec.status == "unavailable", "Cycle 2 #606: SellerStats.Get survives scalar saved.keys[sig]")
+end)()
+
 print("WP4 sellers: "..checks.." assertions, 0 failures")

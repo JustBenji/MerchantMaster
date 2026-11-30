@@ -953,7 +953,8 @@ local function ensureBuilt()
 		if #state.items <= 7 then return end
 		self._dragging = true
 		self:SetScript("OnUpdate", function(s)
-			if not s._dragging then
+			if not s._dragging or (_G.IsMouseButtonDown and not _G.IsMouseButtonDown("LeftButton")) then
+				s._dragging = false
 				s:SetScript("OnUpdate", nil)
 				return
 			end
@@ -1142,12 +1143,19 @@ local function ensureBuilt()
 	-- Event frame for bag & spellcast auto-advance while open
 	local ev = CreateFrame("Frame", nil, f)
 	ev:RegisterEvent("BAG_UPDATE_DELAYED")
-	ev:RegisterEvent("PLAYER_REGEN_ENABLED")
-	ev:RegisterEvent("UNIT_SPELLCAST_START")
-	ev:RegisterEvent("UNIT_SPELLCAST_STOP")
-	ev:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED")
-	ev:RegisterEvent("UNIT_SPELLCAST_FAILED")
-	ev:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+	for _, uev in ipairs({
+		"UNIT_SPELLCAST_START",
+		"UNIT_SPELLCAST_STOP",
+		"UNIT_SPELLCAST_INTERRUPTED",
+		"UNIT_SPELLCAST_FAILED",
+		"UNIT_SPELLCAST_SUCCEEDED",
+	}) do
+		if ev.RegisterUnitEvent then
+			pcall(ev.RegisterUnitEvent, ev, uev, "player")
+		elseif ev.RegisterEvent then
+			pcall(ev.RegisterEvent, ev, uev)
+		end
+	end
 	ev:RegisterEvent("LOOT_OPENED")
 	ev:RegisterEvent("LOOT_CLOSED")
 	ev:RegisterEvent("ITEM_LOCK_CHANGED")
@@ -1158,12 +1166,6 @@ local function ensureBuilt()
 				syncButtonClickEdge(f.deBtn)
 			end
 			return
-		end
-		if event == "PLAYER_REGEN_ENABLED" then
-			if state.pendingButtonsRefresh and not isInCombat() then
-				state.pendingButtonsRefresh = false
-				DisenchantHelper.RefreshProfessionButtons()
-			end
 		end
 		if not f:IsShown() then return end
 		if event == "UNIT_SPELLCAST_START" then
@@ -1231,7 +1233,7 @@ local function ensureBuilt()
 			end
 			return
 		end
-		if event == "BAG_UPDATE_DELAYED" or event == "PLAYER_REGEN_ENABLED" then
+		if event == "BAG_UPDATE_DELAYED" then
 			state.pendingRemovedKey = nil
 			state.pendingRemovedBag = nil
 			state.pendingRemovedSlot = nil
@@ -1260,7 +1262,7 @@ local function ensureBuilt()
 		end
 	end)
 
-	T.RegisterWidget(f, function()
+	T.RegisterWidget(body, function()
 		if updateUI then updateUI() end
 	end)
 	if type(T.OnCurrencyChanged) == "function" then
@@ -1333,6 +1335,14 @@ updateUI = function()
 	f.emptyFs:SetShown(totalItems == 0)
 
 	if f.scrollTrack and f.scrollThumb then
+		if f.scrollTrack.bg and f.scrollTrack.bg.SetColorTexture then
+			local trCol = (p.mode == "light") and { 0, 0, 0, 0.08 } or { 1, 1, 1, 0.08 }
+			f.scrollTrack.bg:SetColorTexture(trCol[1], trCol[2], trCol[3], trCol[4])
+		end
+		if f.scrollThumb.tex and f.scrollThumb.tex.SetColorTexture then
+			local thCol = p.accentPurple or p.accentBlue or { 0.75, 0.65, 0.95 }
+			f.scrollThumb.tex:SetColorTexture(thCol[1], thCol[2], thCol[3], p.mode == "light" and 0.65 or 0.55)
+		end
 		if hasScroll then
 			f.scrollTrack:Show()
 			local trackH = (f.scrollTrack.GetHeight and f.scrollTrack:GetHeight()) or 0
@@ -1413,7 +1423,20 @@ updateUI = function()
 				row.checkMark:SetText("")
 			end
 			row.icon:SetTexture(it.icon)
-			local qCol = (p.mode ~= "light" and QUALITY_RGB[it.quality]) or textCol
+			local qCol
+			if p.mode == "light" then
+				if it.quality == 2 then
+					qCol = p.accentGreen or { 0.06, 0.50, 0.12, 1 }
+				elseif it.quality == 3 then
+					qCol = p.textBlue or p.accentBlue or { 0.00, 0.36, 0.76, 1 }
+				elseif it.quality == 4 then
+					qCol = p.accentPurple or { 0.50, 0.14, 0.76, 1 }
+				else
+					qCol = textCol
+				end
+			else
+				qCol = QUALITY_RGB[it.quality] or textCol
+			end
 			row.nameFs:SetTextColor(qCol[1], qCol[2], qCol[3], 1)
 			row.nameFs:SetText(it.name)
 			row.metaFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
@@ -3037,6 +3060,11 @@ local function handleIntegrationEvent(_, event, arg1)
 			state.pendingOpenAfterCombat = false
 			DisenchantHelper.Show()
 		elseif state.frame and state.frame:IsShown() and not isInCombat() then
+			state.pendingRemovedKey = nil
+			state.pendingRemovedBag = nil
+			state.pendingRemovedSlot = nil
+			state.pendingRemovedItemID = nil
+			state.pendingRemovedAt = 0
 			state.castingNotice = nil
 			syncButtonClickEdge(state.frame.deBtn)
 			DisenchantHelper.ScanBags()
@@ -3084,6 +3112,10 @@ do
 		"REPLACE_TRADESKILL_ENCHANT",
 		"TRADE_SHOW",
 		"TRADE_CLOSED",
+	}) do
+		pcall(ev.RegisterEvent, ev, evName)
+	end
+	for _, uev in ipairs({
 		"UNIT_SPELLCAST_START",
 		"UNIT_SPELLCAST_STOP",
 		"UNIT_SPELLCAST_SUCCEEDED",
@@ -3092,7 +3124,11 @@ do
 		"UNIT_SPELLCAST_CHANNEL_START",
 		"UNIT_SPELLCAST_CHANNEL_STOP",
 	}) do
-		pcall(ev.RegisterEvent, ev, evName)
+		if ev.RegisterUnitEvent then
+			pcall(ev.RegisterUnitEvent, ev, uev, "player")
+		elseif ev.RegisterEvent then
+			pcall(ev.RegisterEvent, ev, uev)
+		end
 	end
 	ev:SetScript("OnEvent", handleIntegrationEvent)
 	state.eventFrame = ev

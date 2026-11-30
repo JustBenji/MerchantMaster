@@ -647,16 +647,20 @@ local function getConfig()
 end
 
 local function updateConfig(key, value)
-	local cfg = getConfig()
-	cfg[key] = value
 	local SE = getSE()
 	if SE and type(SE.SetOption) == "function" then
-		pcall(SE.SetOption, key, value)
-	elseif SE and type(SE.SetConfig) == "function" then
+		local ok, accepted = pcall(SE.SetOption, key, value)
+		if ok then return accepted == true end
+		return false
+	end
+	local cfg = getConfig()
+	cfg[key] = value
+	if SE and type(SE.SetConfig) == "function" then
 		pcall(SE.SetConfig, key, value)
 	elseif SE and type(SE.UpdateConfig) == "function" then
 		pcall(SE.UpdateConfig, cfg)
 	end
+	return true
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -2223,7 +2227,7 @@ local function createPooledTable(parent, columns, opts)
 			end
 		end
 	end)
-	body:SetScript("OnMouseWheel", function(_, delta)
+	local function onTableWheel(_, delta)
 		local total = #tbl.data
 		local maxOffset = max(0, total - tbl.visibleCount)
 		if maxOffset <= 0 then return end
@@ -2237,7 +2241,10 @@ local function createPooledTable(parent, columns, opts)
 				tbl:RenderRows(false)
 			end
 		end
-	end)
+	end
+	body:SetScript("OnMouseWheel", onTableWheel)
+	if scrollBar.EnableMouseWheel then scrollBar:EnableMouseWheel(true) end
+	scrollBar:SetScript("OnMouseWheel", onTableWheel)
 	if container.HookScript then
 		container:HookScript("OnSizeChanged", function()
 			if state.built and UI.IsShown() then
@@ -2785,7 +2792,58 @@ local GAP_COLUMNS = {
 	{ key = "actionState",    label = "Action",     width = 88,   align = "CENTER", kind = "action", sortable = false, hint = "Left-click: Buy -> Confirm (commodities) or Buy (N) PlaceBid (equipment). Right-click: Cancel." },
 }
 
+local function layoutGapFilterCard(gv)
+	if not (gv and gv.filterCard and gv.filters and gv.filters.scopeBtn and gv.filters.scopeLabel) then return end
+	local fc = gv.filterCard
+	local w = safeNum(fc.GetWidth and fc:GetWidth(), 0)
+	local narrow = (w > 0 and w < 806)
+	if gv._narrowFilters == narrow then return end
+	gv._narrowFilters = narrow
+	local sBtn = gv.filters.scopeBtn
+	local sLbl = gv.filters.scopeLabel
+	if sBtn.ClearAllPoints then sBtn:ClearAllPoints() end
+	if sLbl.ClearAllPoints then sLbl:ClearAllPoints() end
+	if narrow then
+		fc:SetHeight(88)
+		sBtn:SetPoint("TOPLEFT", fc, "TOPLEFT", 122, -61)
+		sLbl:SetPoint("RIGHT", sBtn, "LEFT", -6, 0)
+	else
+		fc:SetHeight(62)
+		sBtn:SetPoint("TOPRIGHT", fc, "TOPRIGHT", -12, -7)
+		sLbl:SetPoint("RIGHT", sBtn, "LEFT", -6, 0)
+	end
+	if type(gv.anchorGapTable) == "function" then
+		gv.anchorGapTable()
+	end
+end
+
+do
+	local H = state._h
+	H.SECTION_GAP = SECTION_GAP
+	H.DEFAULT_CONFIG = DEFAULT_CONFIG
+	H.GAP_SCOPE_LABELS = GAP_SCOPE_LABELS
+	H.GAP_COLUMNS = GAP_COLUMNS
+	H.normalizeGapScope = normalizeGapScope
+	H.nextGapScope = nextGapScope
+	H.getGapBuyQty = getGapBuyQty
+	H.getRemainingItemListings = getRemainingItemListings
+	H.getGapListingCount = getGapListingCount
+	H.formatGapQty = formatGapQty
+	H.getGapAvgBuy = getGapAvgBuy
+	H.getGapNextTier = getGapNextTier
+	H.getGapRelistPrice = getGapRelistPrice
+	H.getGapPct = getGapPct
+	H.getGapRoiPct = getGapRoiPct
+	H.getGapNetProfit = getGapNetProfit
+	H.getGapDailySold = getGapDailySold
+	H.getGapEstHours = getGapEstHours
+	H.collectGapDeals = collectGapDeals
+	H.buildLadderPanel = buildLadderPanel
+	H.layoutGapFilterCard = layoutGapFilterCard
+end
+
 local function buildGapView(parent)
+	local H = state._h
 	local view = CreateFrame("Frame", nil, parent)
 	view:SetAllPoints(parent)
 
@@ -2848,8 +2906,15 @@ local function buildGapView(parent)
 	-- 2. Filter Strip Card (2 strictly aligned 4-rail rows, persisted in MerchantMasterDB.sniper)
 	local filterCard = createSurfaceCard(view, "glass_r10", "cardBg")
 	filterCard:SetHeight(62)
-	filterCard:SetPoint("TOPLEFT", topCard, "BOTTOMLEFT", 0, -SECTION_GAP)
-	filterCard:SetPoint("TOPRIGHT", topCard, "BOTTOMRIGHT", 0, -SECTION_GAP)
+	filterCard:SetPoint("TOPLEFT", topCard, "BOTTOMLEFT", 0, -H.SECTION_GAP)
+	filterCard:SetPoint("TOPRIGHT", topCard, "BOTTOMRIGHT", 0, -H.SECTION_GAP)
+	if filterCard.HookScript then
+		filterCard:HookScript("OnSizeChanged", function()
+			if state.built and UI.IsShown() and state.gapView then
+				H.layoutGapFilterCard(state.gapView)
+			end
+		end)
+	end
 
 	local filters = {}
 	local gapTable
@@ -2914,7 +2979,7 @@ local function buildGapView(parent)
 	end, { labelW = RAIL4_LBL_W, labelJustify = "RIGHT" })
 	filters.maxSpendGold.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", RAIL4_X, -7)
 
-	local scopeBtn = createButton(filterCard, GAP_SCOPE_LABELS.all, 108, 22, {
+	local scopeBtn = createButton(filterCard, H.GAP_SCOPE_LABELS.all, 108, 22, {
 		variant = "secondary",
 		pill = false,
 		border = true,
@@ -2923,17 +2988,17 @@ local function buildGapView(parent)
 	})
 	scopeBtn:SetPoint("TOPRIGHT", filterCard, "TOPRIGHT", -12, -7)
 	scopeBtn:SetScript("OnClick", function()
-		local cur = normalizeGapScope(getConfig().gapScope)
-		local nxt = nextGapScope(cur)
+		local cur = H.normalizeGapScope(getConfig().gapScope)
+		local nxt = H.nextGapScope(cur)
 		updateConfig("gapScope", nxt)
 		refreshAfterFilter()
 	end)
 	scopeBtn:HookScript("OnEnter", function(self)
 		if not _G.GameTooltip then return end
-		local cur = normalizeGapScope(getConfig().gapScope)
+		local cur = H.normalizeGapScope(getConfig().gapScope)
 		_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		_G.GameTooltip:ClearLines()
-		_G.GameTooltip:AddLine("Scan & Filter Scope: " .. (GAP_SCOPE_LABELS[cur] or "All AH Items"), 1, 1, 1)
+		_G.GameTooltip:AddLine("Scan & Filter Scope: " .. (H.GAP_SCOPE_LABELS[cur] or "All AH Items"), 1, 1, 1)
 		_G.GameTooltip:AddLine("Click to cycle: All AH Items -> Commodities -> Equipment.", 0.85, 0.85, 0.90, true)
 		_G.GameTooltip:AddLine(
 			hasSnapshotMode()
@@ -3006,18 +3071,18 @@ local function buildGapView(parent)
 
 	local function anchorGapTable()
 		gapTable.container:ClearAllPoints()
-		gapTable.container:SetPoint("TOPLEFT", filterCard, "BOTTOMLEFT", 0, -SECTION_GAP)
-		gapTable.container:SetPoint("TOPRIGHT", filterCard, "BOTTOMRIGHT", 0, -SECTION_GAP)
+		gapTable.container:SetPoint("TOPLEFT", filterCard, "BOTTOMLEFT", 0, -H.SECTION_GAP)
+		gapTable.container:SetPoint("TOPRIGHT", filterCard, "BOTTOMRIGHT", 0, -H.SECTION_GAP)
 		if state.ladderExpanded and state.selectedGapDeal then
-			gapTable.container:SetPoint("BOTTOMLEFT", ladder.frame, "TOPLEFT", 0, SECTION_GAP)
-			gapTable.container:SetPoint("BOTTOMRIGHT", ladder.frame, "TOPRIGHT", 0, SECTION_GAP)
+			gapTable.container:SetPoint("BOTTOMLEFT", ladder.frame, "TOPLEFT", 0, H.SECTION_GAP)
+			gapTable.container:SetPoint("BOTTOMRIGHT", ladder.frame, "TOPRIGHT", 0, H.SECTION_GAP)
 		else
 			gapTable.container:SetPoint("BOTTOMLEFT", view, "BOTTOMLEFT", 0, 0)
 			gapTable.container:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", 0, 0)
 		end
 	end
 
-	ladder = buildLadderPanel(view, function()
+	ladder = H.buildLadderPanel(view, function()
 		state.ladderExpanded = false
 		state.selectedGapKey = nil
 		state.selectedGapDeal = nil
@@ -3030,7 +3095,7 @@ local function buildGapView(parent)
 	ladder.frame:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", 0, 0)
 
 	-- 4. Sortable Deals Table
-	gapTable = createPooledTable(view, GAP_COLUMNS, {
+	gapTable = createPooledTable(view, H.GAP_COLUMNS, {
 		onHeaderClick = function(colKey)
 			if state.gapSort.col == colKey then
 				state.gapSort.asc = not state.gapSort.asc
@@ -3107,7 +3172,7 @@ local function buildGapView(parent)
 			_G.GameTooltip:ClearLines()
 			_G.GameTooltip:AddLine("Gap Action: " .. lbl, 1, 1, 1)
 			if deal.kind == "item" then
-				local rem = getRemainingItemListings(deal)
+				local rem = H.getRemainingItemListings(deal)
 				if step == "checking" then
 					_G.GameTooltip:AddLine("Checking live Auction House listings for exact buyout and auctionID...", 0.85, 0.85, 0.90, true)
 				elseif step == "unavailable" then
@@ -3151,8 +3216,8 @@ local function buildGapView(parent)
 			end
 			_G.GameTooltip:AddLine(" ")
 			if deal.kind == "item" then
-				local rem = getRemainingItemListings(deal)
-				local totalLots = max(1, getGapListingCount(deal))
+				local rem = H.getRemainingItemListings(deal)
+				local totalLots = max(1, H.getGapListingCount(deal))
 				if deal.needsLiveScan == true or type(deal.buyQueue) ~= "table" then
 					_G.GameTooltip:AddDoubleLine("Type:", format("Equipment (%d %s, needs Check)", totalLots, totalLots == 1 and "lot" or "lots"), 0.78, 0.78, 0.82, 0.95, 0.75, 0.35)
 				else
@@ -3161,10 +3226,10 @@ local function buildGapView(parent)
 			else
 				_G.GameTooltip:AddDoubleLine("Type:", "Commodity", 0.78, 0.78, 0.82, 0.6, 0.82, 1)
 			end
-			_G.GameTooltip:AddDoubleLine("Buy Qty / Total Cost:", format("%s  (%s)", formatGapQty(deal), formatMoney(safeNum(deal.totalCost, getGapBuyQty(deal) * getGapAvgBuy(deal)))), 0.78, 0.78, 0.82, 1, 1, 1)
-			_G.GameTooltip:AddDoubleLine("Relist / Next Wall:", format("%s / %s", formatMoney(getGapRelistPrice(deal)), formatMoney(getGapNextTier(deal))), 0.78, 0.78, 0.82, 1, 0.82, 0.2)
-			_G.GameTooltip:AddDoubleLine("Net Profit / ROI:", format("%s (%s)", formatMoney(getGapNetProfit(deal), true), formatPercent(getGapRoiPct(deal))), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
-			_G.GameTooltip:AddDoubleLine("Est. Sell / Daily:", format("%s (%.1f/d)", formatHours(getGapEstHours(deal)), getGapDailySold(deal)), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
+			_G.GameTooltip:AddDoubleLine("Buy Qty / Total Cost:", format("%s  (%s)", H.formatGapQty(deal), formatMoney(safeNum(deal.totalCost, H.getGapBuyQty(deal) * H.getGapAvgBuy(deal)))), 0.78, 0.78, 0.82, 1, 1, 1)
+			_G.GameTooltip:AddDoubleLine("Relist / Next Wall:", format("%s / %s", formatMoney(H.getGapRelistPrice(deal)), formatMoney(H.getGapNextTier(deal))), 0.78, 0.78, 0.82, 1, 0.82, 0.2)
+			_G.GameTooltip:AddDoubleLine("Net Profit / ROI:", format("%s (%s)", formatMoney(H.getGapNetProfit(deal), true), formatPercent(H.getGapRoiPct(deal))), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
+			_G.GameTooltip:AddDoubleLine("Est. Sell / Daily:", format("%s (%.1f/d)", formatHours(H.getGapEstHours(deal)), H.getGapDailySold(deal)), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
 			_G.GameTooltip:AddLine("Click row to toggle Price Ladder.", 0.65, 0.65, 0.70)
 			UI._liftTooltip()
 			_G.GameTooltip:Show()
@@ -3177,24 +3242,24 @@ local function buildGapView(parent)
 			state._h.setText(itemCell.fs, name)
 			setFsColor(itemCell.fs, qualityColorForDeal(quality, pal))
 
-			state._h.setText(row.cells[2], formatGapQty(deal))
+			state._h.setText(row.cells[2], H.formatGapQty(deal))
 			setFsColor(row.cells[2], deal.kind == "item" and pal.textSecondary or pal.text)
 
-			state._h.setText(row.cells[3], formatMoney(getGapAvgBuy(deal)))
+			state._h.setText(row.cells[3], formatMoney(H.getGapAvgBuy(deal)))
 			setFsColor(row.cells[3], pal.text)
 
-			state._h.setText(row.cells[4], formatMoney(getGapNextTier(deal)))
+			state._h.setText(row.cells[4], formatMoney(H.getGapNextTier(deal)))
 			setFsColor(row.cells[4], pal.textSecondary)
 
-			local gapPct = getGapPct(deal)
+			local gapPct = H.getGapPct(deal)
 			state._h.setText(row.cells[5], formatPercent(gapPct))
 			setFsColor(row.cells[5], gapPct >= 30 and pal.accentGreen or (pal.textBlue or pal.accentBlue))
 
-			local net = getGapNetProfit(deal)
+			local net = H.getGapNetProfit(deal)
 			state._h.setText(row.cells[6], formatMoney(net, true))
 			setFsColor(row.cells[6], net >= 0 and pal.accentGreen or pal.accentRed)
 
-			local hrs = getGapEstHours(deal)
+			local hrs = H.getGapEstHours(deal)
 			state._h.setText(row.cells[7], formatHours(hrs))
 			if hrs and hrs <= 12 then
 				setFsColor(row.cells[7], pal.accentGreen)
@@ -3223,7 +3288,7 @@ local function buildGapView(parent)
 		local cfg = getConfig()
 		local out = {}
 		for k, v in pairs(cfg) do out[k] = v end
-		local scope = normalizeGapScope(cfg.gapScope)
+		local scope = H.normalizeGapScope(cfg.gapScope)
 		out.gapScope = scope
 		out.scope = scope
 		return out
@@ -3276,10 +3341,10 @@ local function buildGapView(parent)
 	end)
 	scanBtn:HookScript("OnEnter", function(self)
 		if not _G.GameTooltip then return end
-		local cur = normalizeGapScope(getConfig().gapScope)
+		local cur = H.normalizeGapScope(getConfig().gapScope)
 		_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		_G.GameTooltip:ClearLines()
-		_G.GameTooltip:AddLine("2-Stage Gap Scan (" .. (GAP_SCOPE_LABELS[cur] or "All AH Items") .. ")", 1, 1, 1)
+		_G.GameTooltip:AddLine("2-Stage Gap Scan (" .. (H.GAP_SCOPE_LABELS[cur] or "All AH Items") .. ")", 1, 1, 1)
 		_G.GameTooltip:AddLine("Stage 1/2: Sweeps all AH lowest prices.", 0.85, 0.85, 0.90, true)
 		_G.GameTooltip:AddLine("Stage 2/2: Drills only underpriced hits in selected scope.", 0.85, 0.85, 0.90, true)
 		UI._liftTooltip()
@@ -3309,10 +3374,10 @@ local function buildGapView(parent)
 	end)
 	snapBtn:HookScript("OnEnter", function(self)
 		if not _G.GameTooltip then return end
-		local cur = normalizeGapScope(getConfig().gapScope)
+		local cur = H.normalizeGapScope(getConfig().gapScope)
 		_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		_G.GameTooltip:ClearLines()
-		_G.GameTooltip:AddLine("Scan Snapshot (" .. (GAP_SCOPE_LABELS[cur] or "All AH Items") .. ")", 1, 1, 1)
+		_G.GameTooltip:AddLine("Scan Snapshot (" .. (H.GAP_SCOPE_LABELS[cur] or "All AH Items") .. ")", 1, 1, 1)
 		_G.GameTooltip:AddLine("Instant offline/online gap preview from the 15-min snapshot for the selected scope.", 0.85, 0.85, 0.90, true)
 		UI._liftTooltip()
 		_G.GameTooltip:Show()
@@ -3323,23 +3388,24 @@ local function buildGapView(parent)
 
 	local function syncFilterInputs()
 		local cfg = getConfig()
+		local defs = H.DEFAULT_CONFIG
 		local function setUnfocused(box, text)
 			if not box or (box.HasFocus and box:HasFocus()) then return end
 			box:SetText(text)
 		end
-		setUnfocused(filters.minGapPct.box, tostring(safeNum(cfg.minGapPct, DEFAULT_CONFIG.minGapPct)))
-		setUnfocused(filters.minRoiPct.box, tostring(safeNum(cfg.minRoiPct, DEFAULT_CONFIG.minRoiPct)))
-		setUnfocused(filters.minProfitGold.box, tostring(floor(safeNum(cfg.minProfitCopper, DEFAULT_CONFIG.minProfitCopper) / 10000 + 0.5)))
-		setUnfocused(filters.maxSpendGold.box, tostring(floor(safeNum(cfg.maxSpendCopper, DEFAULT_CONFIG.maxSpendCopper) / 10000 + 0.5)))
-		setUnfocused(filters.maxBuyShareDailyPct.box, tostring(safeNum(cfg.maxBuyShareDailyPct, DEFAULT_CONFIG.maxBuyShareDailyPct)))
-		setUnfocused(filters.minDailySales.box, tostring(safeNum(cfg.minDailySales, DEFAULT_CONFIG.minDailySales)))
-		setUnfocused(filters.minQty.box, tostring(safeNum(cfg.minQty, DEFAULT_CONFIG.minQty)))
+		setUnfocused(filters.minGapPct.box, tostring(safeNum(cfg.minGapPct, defs.minGapPct)))
+		setUnfocused(filters.minRoiPct.box, tostring(safeNum(cfg.minRoiPct, defs.minRoiPct)))
+		setUnfocused(filters.minProfitGold.box, tostring(floor(safeNum(cfg.minProfitCopper, defs.minProfitCopper) / 10000 + 0.5)))
+		setUnfocused(filters.maxSpendGold.box, tostring(floor(safeNum(cfg.maxSpendCopper, defs.maxSpendCopper) / 10000 + 0.5)))
+		setUnfocused(filters.maxBuyShareDailyPct.box, tostring(safeNum(cfg.maxBuyShareDailyPct, defs.maxBuyShareDailyPct)))
+		setUnfocused(filters.minDailySales.box, tostring(safeNum(cfg.minDailySales, defs.minDailySales)))
+		setUnfocused(filters.minQty.box, tostring(safeNum(cfg.minQty, defs.minQty)))
 		if filters.fastSellersFirst.SetChecked then
 			filters.fastSellersFirst:SetChecked(cfg.fastSellersFirst ~= false)
 		end
 		if filters.scopeBtn then
-			local scope = normalizeGapScope(cfg.gapScope)
-			filters.scopeBtn:SetText(GAP_SCOPE_LABELS[scope] or GAP_SCOPE_LABELS.all)
+			local scope = H.normalizeGapScope(cfg.gapScope)
+			filters.scopeBtn:SetText(H.GAP_SCOPE_LABELS[scope] or H.GAP_SCOPE_LABELS.all)
 			if filters.scopeBtn.SetVariant then
 				filters.scopeBtn:SetVariant("secondary")
 			end
@@ -3350,8 +3416,8 @@ local function buildGapView(parent)
 	end
 
 	local function repaintRows()
-		local scope = normalizeGapScope(getConfig().gapScope)
-		local scopeLabel = GAP_SCOPE_LABELS[scope] or GAP_SCOPE_LABELS.all
+		local scope = H.normalizeGapScope(getConfig().gapScope)
+		local scopeLabel = H.GAP_SCOPE_LABELS[scope] or H.GAP_SCOPE_LABELS.all
 		local SE = getSE()
 		local emptyReason = state.lastEmptyReason
 			or (SE and type(SE.scan) == "table" and safeStr(SE.scan.lastEmptyReason, ""))
@@ -3369,8 +3435,9 @@ local function buildGapView(parent)
 
 	local function refreshGapView()
 		syncGapSnapshotLayout()
+		if state.gapView then H.layoutGapFilterCard(state.gapView) end
 		syncFilterInputs()
-		state.gapRows = collectGapDeals()
+		state.gapRows = H.collectGapDeals()
 
 		-- Keep selected ladder deal synced with latest deal object
 		if state.ladderExpanded and state.selectedGapKey then
@@ -4015,7 +4082,31 @@ local DE_COLUMNS = {
 	{ key = "actionState",   label = "Action",        width = 84,  minWidth = 72, align = "CENTER", kind = "action", sortable = false, hint = "Left-click: Check -> Buy (PlaceBid). Right-click: Cancel." },
 }
 
+do
+	local H = state._h
+	H.DE_QUALITY_LABELS = DE_QUALITY_LABELS
+	H.DE_COLUMNS = DE_COLUMNS
+	H.normalizeDEQuality = normalizeDEQuality
+	H.nextDEQuality = nextDEQuality
+	H.getDEAhPrice = getDEAhPrice
+	H.getDEDisplayValue = getDEDisplayValue
+	H.getDEEffectiveValue = getDEEffectiveValue
+	H.getDEProfitUnit = getDEProfitUnit
+	H.getDEProfitableQty = getDEProfitableQty
+	H.getDEListedQty = getDEListedQty
+	H.getDETotalCost = getDETotalCost
+	H.getDETotalRevenue = getDETotalRevenue
+	H.getDETotalProfit = getDETotalProfit
+	H.formatDEQty = formatDEQty
+	H.getDEYieldText = getDEYieldText
+	H.collectDEDeals = collectDEDeals
+	H.triggerFullBrowseScan = triggerFullBrowseScan
+	H.resolveDealStep = resolveDealStep
+	H.paintRowStatusCell = paintRowStatusCell
+end
+
 local function buildDEView(parent)
+	local H = state._h
 	local view = CreateFrame("Frame", nil, parent)
 	view:SetAllPoints(parent)
 
@@ -4126,8 +4217,8 @@ local function buildDEView(parent)
 	-- 2. Filter Strip Card
 	local filterCard = createSurfaceCard(view, "glass_r10", "cardBg")
 	filterCard:SetHeight(38)
-	filterCard:SetPoint("TOPLEFT", topCard, "BOTTOMLEFT", 0, -SECTION_GAP)
-	filterCard:SetPoint("TOPRIGHT", topCard, "BOTTOMRIGHT", 0, -SECTION_GAP)
+	filterCard:SetPoint("TOPLEFT", topCard, "BOTTOMLEFT", 0, -H.SECTION_GAP)
+	filterCard:SetPoint("TOPRIGHT", topCard, "BOTTOMRIGHT", 0, -H.SECTION_GAP)
 
 	local filters = {}
 	local deTable
@@ -4192,7 +4283,7 @@ local function buildDEView(parent)
 	qualLbl:SetText("Quality")
 	registerThemedFs(qualLbl, "textSecondary")
 
-	local qualBtn = createButton(filterCard, DE_QUALITY_LABELS.all, 102, 22, {
+	local qualBtn = createButton(filterCard, H.DE_QUALITY_LABELS.all, 102, 22, {
 		variant = "secondary",
 		pill = false,
 		border = true,
@@ -4201,17 +4292,17 @@ local function buildDEView(parent)
 	})
 	qualBtn:SetPoint("LEFT", qualLbl, "RIGHT", 6, 0)
 	qualBtn:SetScript("OnClick", function()
-		local cur = normalizeDEQuality(getConfig().deQualityFilter)
-		updateConfig("deQualityFilter", nextDEQuality(cur))
+		local cur = H.normalizeDEQuality(getConfig().deQualityFilter)
+		updateConfig("deQualityFilter", H.nextDEQuality(cur))
 		refreshAfterFilter()
 	end)
 	if qualBtn.HookScript then
 		qualBtn:HookScript("OnEnter", function(self)
 			if not _G.GameTooltip then return end
-			local cur = normalizeDEQuality(getConfig().deQualityFilter)
+			local cur = H.normalizeDEQuality(getConfig().deQualityFilter)
 			_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
 			_G.GameTooltip:ClearLines()
-			_G.GameTooltip:AddLine("Equipment Quality Filter: " .. (DE_QUALITY_LABELS[cur] or DE_QUALITY_LABELS.all), 1, 1, 1)
+			_G.GameTooltip:AddLine("Equipment Quality Filter: " .. (H.DE_QUALITY_LABELS[cur] or H.DE_QUALITY_LABELS.all), 1, 1, 1)
 			_G.GameTooltip:AddLine("Click to cycle: All (Green+) -> Green Only -> Blue Only -> Epic Only.", 0.85, 0.85, 0.90, true)
 			UI._liftTooltip()
 			_G.GameTooltip:Show()
@@ -4229,7 +4320,7 @@ local function buildDEView(parent)
 	filters.autoBrowse:SetPoint("LEFT", qualBtn, "RIGHT", 14, 0)
 
 	-- 3. Sortable Deals Table
-	deTable = createPooledTable(view, DE_COLUMNS, {
+	deTable = createPooledTable(view, H.DE_COLUMNS, {
 		onHeaderClick = function(colKey)
 			if state.deSort.col == colKey then
 				state.deSort.asc = not state.deSort.asc
@@ -4323,16 +4414,16 @@ local function buildDEView(parent)
 			local cfg = getConfig()
 			local useAS = (cfg.deUseArcaneSalvager == true)
 			local applyAHCut = (cfg.deApplyAHCut ~= false)
-			local ahP = getDEAhPrice(deal)
-			local deGrossVal = getDEDisplayValue(deal, useAS)
-			local deEffVal = getDEEffectiveValue(deal, useAS, applyAHCut)
-			local pUnit = getDEProfitUnit(deal, useAS, applyAHCut)
+			local ahP = H.getDEAhPrice(deal)
+			local deGrossVal = H.getDEDisplayValue(deal, useAS)
+			local deEffVal = H.getDEEffectiveValue(deal, useAS, applyAHCut)
+			local pUnit = H.getDEProfitUnit(deal, useAS, applyAHCut)
 			local roi = ahP > 0 and ((pUnit / ahP) * 100) or 0
-			local profQty = getDEProfitableQty(deal)
-			local listedQty = getDEListedQty(deal)
-			local totCost = getDETotalCost(deal)
-			local totRev = getDETotalRevenue(deal, useAS, applyAHCut)
-			local totProfit = getDETotalProfit(deal, useAS, applyAHCut)
+			local profQty = H.getDEProfitableQty(deal)
+			local listedQty = H.getDEListedQty(deal)
+			local totCost = H.getDETotalCost(deal)
+			local totRev = H.getDETotalRevenue(deal, useAS, applyAHCut)
+			local totProfit = H.getDETotalProfit(deal, useAS, applyAHCut)
 			local totRoi = totCost > 0 and ((totProfit / totCost) * 100) or 0
 			local bd = type(deal.deBreakdown) == "table" and deal.deBreakdown or nil
 			local clsName = safeStr(deal.className or (bd and bd.className), "")
@@ -4460,25 +4551,25 @@ local function buildDEView(parent)
 			state._h.setText(itemCell.fs, name)
 			setFsColor(itemCell.fs, qualityColorForDeal(quality, pal))
 
-			local profQty = getDEProfitableQty(deal)
-			state._h.setText(row.cells[2], formatDEQty(deal))
+			local profQty = H.getDEProfitableQty(deal)
+			state._h.setText(row.cells[2], H.formatDEQty(deal))
 			setFsColor(row.cells[2], (deal.depthVerified == true and profQty > 1) and (pal.accentBlue or pal.textBlue or pal.text) or pal.textSecondary)
 
-			state._h.setText(row.cells[3], formatMoney(getDEAhPrice(deal), nil, "disenchant"))
+			state._h.setText(row.cells[3], formatMoney(H.getDEAhPrice(deal), nil, "disenchant"))
 			setFsColor(row.cells[3], pal.text)
 
-			state._h.setText(row.cells[4], formatMoney(getDEDisplayValue(deal, useAS), nil, "disenchant"))
+			state._h.setText(row.cells[4], formatMoney(H.getDEDisplayValue(deal, useAS), nil, "disenchant"))
 			setFsColor(row.cells[4], pal.textSecondary)
 
-			local pUnit = getDEProfitUnit(deal, useAS, applyAHCut)
+			local pUnit = H.getDEProfitUnit(deal, useAS, applyAHCut)
 			state._h.setText(row.cells[5], formatMoney(pUnit, true, "disenchant"))
 			setFsColor(row.cells[5], pUnit > 0 and pal.accentGreen or pal.accentRed)
 
-			local maxProf = getDETotalProfit(deal, useAS, applyAHCut)
+			local maxProf = H.getDETotalProfit(deal, useAS, applyAHCut)
 			state._h.setText(row.cells[6], formatMoney(maxProf, true, "disenchant"))
 			setFsColor(row.cells[6], maxProf > 0 and pal.accentGreen or pal.accentRed)
 
-			state._h.setText(row.cells[7], getDEYieldText(deal))
+			state._h.setText(row.cells[7], H.getDEYieldText(deal))
 			setFsColor(row.cells[7], pal.textSecondary)
 
 			local src = safeStr(deal.source, "Snapshot")
@@ -4487,7 +4578,7 @@ local function buildDEView(parent)
 
 			local activePs = ps or getActivePurchaseState()
 			local btnLabel, variant, enabled, statusLbl = vendorActionPresentation(deal, activePs)
-			paintRowStatusCell(row.cells[9], statusLbl, pal)
+			H.paintRowStatusCell(row.cells[9], statusLbl, pal)
 
 			state._h.setActionBtn(row.cells[10].btn, btnLabel, variant, enabled)
 		end,
@@ -4499,8 +4590,8 @@ local function buildDEView(parent)
 			end
 		end,
 	})
-	deTable.container:SetPoint("TOPLEFT", filterCard, "BOTTOMLEFT", 0, -SECTION_GAP)
-	deTable.container:SetPoint("TOPRIGHT", filterCard, "BOTTOMRIGHT", 0, -SECTION_GAP)
+	deTable.container:SetPoint("TOPLEFT", filterCard, "BOTTOMLEFT", 0, -H.SECTION_GAP)
+	deTable.container:SetPoint("TOPRIGHT", filterCard, "BOTTOMRIGHT", 0, -H.SECTION_GAP)
 	deTable.container:SetPoint("BOTTOMLEFT", view, "BOTTOMLEFT", 0, 0)
 	deTable.container:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", 0, 0)
 
@@ -4550,7 +4641,7 @@ local function buildDEView(parent)
 			UI.Refresh("de_equipment_browse_scan")
 			return
 		end
-		triggerFullBrowseScan("deStatusMsg", getConfig(), "de")
+		H.triggerFullBrowseScan("deStatusMsg", getConfig(), "de")
 	end)
 
 	clearBtn:SetScript("OnClick", function()
@@ -4578,8 +4669,8 @@ local function buildDEView(parent)
 			filters.applyAHCut:SetChecked(cfg.deApplyAHCut ~= false)
 		end
 		if filters.qualBtn then
-			local qKey = normalizeDEQuality(cfg.deQualityFilter)
-			filters.qualBtn:SetText(DE_QUALITY_LABELS[qKey] or DE_QUALITY_LABELS.all)
+			local qKey = H.normalizeDEQuality(cfg.deQualityFilter)
+			filters.qualBtn:SetText(H.DE_QUALITY_LABELS[qKey] or H.DE_QUALITY_LABELS.all)
 			if filters.qualBtn.SetVariant then
 				filters.qualBtn:SetVariant("secondary")
 			end
@@ -4609,7 +4700,7 @@ local function buildDEView(parent)
 	local function refreshDEView()
 		syncDESnapshotLayout()
 		syncFilterInputs()
-		state.deRows = collectDEDeals()
+		state.deRows = H.collectDEDeals()
 
 		local cfg = getConfig()
 		local useAS = (cfg.deUseArcaneSalvager == true)
@@ -4619,10 +4710,10 @@ local function buildDEView(parent)
 		local totalUnits = 0
 		local ps = getActivePurchaseState()
 		for _, d in ipairs(state.deRows) do
-			local step = resolveDealStep(d, ps)
+			local step = H.resolveDealStep(d, ps)
 			if step ~= "bought" and step ~= "gone" and step ~= "price_up" then
-				totalProfit = totalProfit + max(0, getDETotalProfit(d, useAS, applyAHCut))
-				totalUnits = totalUnits + getDEProfitableQty(d)
+				totalProfit = totalProfit + max(0, H.getDETotalProfit(d, useAS, applyAHCut))
+				totalUnits = totalUnits + H.getDEProfitableQty(d)
 				activeCount = activeCount + 1
 			end
 		end
@@ -4985,9 +5076,11 @@ local function hookThemeEvents()
 			UI.ApplyTheme()
 		end
 	end
-	if type(T.OnModeChanged) == "function" then T.OnModeChanged(onThemeChange) end
-	if type(T.OnSkinChanged) == "function" then T.OnSkinChanged(onThemeChange) end
-	if type(T.OnTableStyleChanged) == "function" then T.OnTableStyleChanged(onThemeChange) end
+	if type(T.RegisterWidget) == "function" and state.root then
+		T.RegisterWidget(state.root, onThemeChange)
+	elseif type(T.OnModeChanged) == "function" then
+		T.OnModeChanged(onThemeChange)
+	end
 	if type(T.OnCurrencyChanged) == "function" then
 		T.OnCurrencyChanged(function()
 			if state.built then
@@ -5097,6 +5190,7 @@ function UI.Layout()
 		state.deView.table:Layout()
 		state.deView.repaintRows()
 	elseif state.gapView then
+		layoutGapFilterCard(state.gapView)
 		state.gapView.anchorGapTable()
 		state.gapView.table:Layout()
 		state.gapView.repaintRows()

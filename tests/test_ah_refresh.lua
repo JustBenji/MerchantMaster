@@ -136,6 +136,37 @@ do
 	local okTip = pcall(function() c2.button:Fire('OnEnter') end)
 	check(okTip == true, 'tooltip safely handles out-of-range huge timestamps without date() error')
 	c2.button:Fire('OnLeave')
+
+	-- Cycle 2 UIUX-37: Scan AH cold-start pill requests 11pt semibold font and syncs button.fs color/alpha with iconColor
+	local capturedOpts = nil
+	local ns3 = {
+		CurrentEconomyInfo = function() return { effectiveKey = 'COLD' } end,
+		Theme = {
+			ASSETS = { icon_close = 'close', icon_refresh = 'refresh' },
+			GetMode = function() return 'light' end,
+			GetActivePalette = function() return { text = { 0, 0, 0, 1 }, textGlass = { 0.102, 0.102, 0.102, 1 }, accentBlue = { 0, 0.533, 1, 1 } } end,
+			CreatePlateButton = function(par, lbl, w, h, opts)
+				capturedOpts = opts
+				local btn = ns.Theme.CreatePlateButton(par, lbl, w, h, opts)
+				btn.fs = F.widget(btn)
+				function btn.fs:SetTextColor(r, g, b, a) self.textColor = { r, g, b, a } end
+				function btn.fs:SetJustifyH() end
+				function btn.fs:SetWordWrap() end
+				return btn
+			end,
+		},
+	}
+	assert(loadfile(F.addon..'UI_AHRefresh.lua'))('MerchantMaster', ns3)
+	local p3 = F.widget(UIParent); p3:Show()
+	local c3 = ns3.AHRefresh.Create(p3, F.widget(p3))
+	c3:Update()
+	check(capturedOpts and capturedOpts.fontSize == 11 and capturedOpts.weight == 'semibold',
+		'UIUX-37: AHRefresh requests 11pt semibold font for Scan AH pill clarity')
+	check(c3.button.width == 78 and c3._showScanLabel == true,
+		'UIUX-37: Cold-start Scan AH keeps stable 78px pill width')
+	local fsCol = c3.button.fs and c3.button.fs.textColor
+	check(fsCol and fsCol[1] == c3.icon.color[1] and fsCol[2] == c3.icon.color[2] and fsCol[3] == c3.icon.color[3] and fsCol[4] == 1,
+		'UIUX-37: Scan AH button.fs text color and alpha=1 sync with iconColor')
 end
 
 print('WP5 freshness: '..F.count..' assertions, 0 failures')

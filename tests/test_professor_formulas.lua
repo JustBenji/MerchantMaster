@@ -1100,6 +1100,78 @@ do
 		check(MP.GetVendorSell(0/0) == 0 and MP.GetVendorSell(math.huge) == 0 and MP.GetVendorSell("bad") == 0,
 			"MP.GetVendorSell rejects NaN/Inf/string itemIDs")
 	end
+
+	-- 9m. #553 boolean-middle ternary fixes: explicit false overrides truthy fallbacks
+	do
+		local db = MP.GetDB()
+		local origKnownMM, origKnownDB = MerchantMasterDB.knownRecipesOnly, db.knownRecipesOnly
+		local origCutMM, origCutDB = MerchantMasterDB.applyAHCut, db.applyAHCut
+		local origColdMM, origColdDB = MerchantMasterDB.smartFilterColdItems, db.smartFilterColdItems
+		local origDERec = db.useDisenchantRecovery
+
+		MerchantMasterDB.knownRecipesOnly = false
+		db.knownRecipesOnly = true
+		resetCaches()
+		local rNotKnown = MP.SolveProfessionPath("alchemy", {
+			startSkill = 1, targetSkill = 55, charLevel = 60,
+			goalMode = "cheapest", overtimeRank = 0, useOwned = false, forceRecompute = true,
+		})
+		check(rNotKnown ~= nil and rNotKnown.recipeFilter ~= "known_only",
+			"#553: explicit MerchantMasterDB.knownRecipesOnly=false overrides db.knownRecipesOnly=true")
+
+		MerchantMasterDB.applyAHCut = false
+		db.applyAHCut = true
+		MerchantMasterDB.smartFilterColdItems = false
+		db.smartFilterColdItems = true
+		db.useDisenchantRecovery = true
+		resetCaches()
+		local rNoDE = MP.SolveProfessionPath("tailoring", {
+			startSkill = 1, targetSkill = 55, charLevel = 60,
+			goalMode = "smart", recipeFilter = "trainer_vendor",
+			overtimeRank = 0, useOwned = false, useDisenchantRecovery = false,
+			playerKnowsEnchanting = false, forceRecompute = true,
+		})
+		check(rNoDE ~= nil and not rNoDE.unreachable,
+			"#553: explicit false overrides for applyAHCut/smartFilterColdItems/useDisenchantRecovery/playerKnowsEnchanting solve cleanly")
+
+		MerchantMasterDB.knownRecipesOnly, db.knownRecipesOnly = origKnownMM, origKnownDB
+		MerchantMasterDB.applyAHCut, db.applyAHCut = origCutMM, origCutDB
+		MerchantMasterDB.smartFilterColdItems, db.smartFilterColdItems = origColdMM, origColdDB
+		db.useDisenchantRecovery = origDERec
+		resetCaches()
+	end
+
+	-- 9n. H-PERF-14/15/16: secret UnitName/GetRealmName/GetMoney and NaN charLevel/copperMoney safety
+	do
+		local secretTok = {}
+		local origSec = _G.issecretvalue
+		local origUnitName, origRealm, origGetMoney = _G.UnitName, _G.GetRealmName, _G.GetMoney
+		local origFullName = ns.GetPlayerFullName
+		_G.issecretvalue = function(v) return v == secretTok end
+		ns.GetPlayerFullName = function() return secretTok end
+		_G.UnitName = function() return secretTok end
+		_G.GetRealmName = function() return secretTok end
+		_G.GetMoney = function() return secretTok end
+
+		local okCK, ckVal = pcall(MP.GetCharKey)
+		check(okCK and ckVal == "Player-Forever",
+			"H-PERF-14: MP.GetCharKey falls back to 'Player-Forever' under secret returns (got " .. tostring(ckVal) .. ")")
+
+		local okRW, rwSec = pcall(MP.ComputeGoldRunway, { { stepNum = 1, unlockCost = 0, grossMats = 100, resale = 0 } })
+		check(okRW and type(rwSec) == "table" and rwSec.startCopper == 0 and rwSec.shortfallCopper == 100,
+			"H-PERF-15: MP.ComputeGoldRunway handles secret GetMoney() safely")
+
+		local rwNan = MP.ComputeGoldRunway({ { stepNum = 1, unlockCost = 0/0, grossMats = 200, resale = 0 } }, 0/0)
+		check(rwNan.startCopper == 0 and rwNan.endBalance == -200 and rwNan.shortfallCopper == 200,
+			"H-PERF-15: MP.ComputeGoldRunway rejects NaN copperMoney and step costs")
+
+		local capNan = MP.GetMaxSkillForCharLevel("alchemy", 0/0, 0/0)
+		check(capNan == 300, "H-PERF-16: MP.GetMaxSkillForCharLevel('alchemy', NaN, NaN) defaults cleanly to 300 (got " .. tostring(capNan) .. ")")
+
+		_G.issecretvalue = origSec
+		_G.UnitName, _G.GetRealmName, _G.GetMoney = origUnitName, origRealm, origGetMoney
+		ns.GetPlayerFullName = origFullName
+	end
 end
 
 print(string.format("PASS: Professor formulas suite (%d assertions, 0 failures)", n))

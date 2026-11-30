@@ -1049,4 +1049,51 @@ model.FilterSort = origFilterSort
 C_Timer.After = oldAfter
 box.SetDataProvider = origSetDP
 
+-- 11. Cycle 2 Regressions: UIUX-39/40/42 (All Recipes narrow Row 1 wrap, 2-col Esc popover, emptyText) & H-LIST-06
+do
+	local slView = app.ui.recipesView
+	check(slView ~= nil and slView.emptyText ~= nil, "UIUX-42: All Recipes exposes centered emptyText")
+
+	-- UIUX-39: Narrow 1024px (mainW=780) wraps All Recipes Row 1 to 66px & compacts Shop/Reset
+	provider.Layout(780, 540)
+	check(slView._row1Wrap == true and slView.headerBar:GetHeight() == 66,
+		"UIUX-39: All Recipes headerBar wraps profPills to 66px at 1024px (mainW=780)")
+	check(slView.shopButton:GetWidth() == 62 and slView.resetButton:GetWidth() == 58,
+		"UIUX-39: All Recipes compacts Shop (62px) and Reset (58px) below 860px")
+	provider.Layout(1576, 730)
+	check(slView._row1Wrap == false and slView.headerBar:GetHeight() == 40
+		and slView.shopButton:GetWidth() == 116 and slView.resetButton:GetWidth() == 92,
+		"UIUX-39: All Recipes restores 40px bar and full button labels on wide viewport")
+
+	-- UIUX-40: All Recipes column popover fits <= 320px height (2-col) and closes on ESC
+	provider.ToggleColumnSettings(true)
+	local sPop = slView.colSettingsPopover
+	check(sPop and sPop:IsShown() and sPop:GetHeight() <= 320,
+		"UIUX-40: All Recipes 2-col column popover fits <= 320px height (got " .. tostring(sPop and sPop:GetHeight()) .. ")")
+	if sPop._scripts and sPop._scripts.OnKeyDown then
+		sPop._scripts.OnKeyDown(sPop, "ESCAPE")
+	end
+	check(not sPop:IsShown(), "UIUX-40: ESC dismisses All Recipes column popover")
+
+	-- H-LIST-06: Small UIParent (1024x768) caps requested setMinimumWidth so All Recipes does not jump to ~1695px (0.59x scale crush)
+	local origUIParentGetW = _G.UIParent and _G.UIParent.GetWidth
+	if _G.UIParent then
+		local winDB = MerchantMasterDB and MerchantMasterDB.window
+		local prevWinW = winDB and winDB.width
+		local prevPanelW = app.panel:GetWidth()
+		if winDB then winDB.width = 1320 end
+		_G.UIParent.GetWidth = function() return 1024 end
+		app.activeTab = "recipes"
+		app.panel:SetWidth(1320)
+		app.panel:Show()
+		provider.Layout(780, 540)
+		check(app.panel:GetWidth() <= 1320,
+			"H-LIST-06: All Recipes on 1024px UIParent stays at <= 1320px instead of forcing ~1695px (got " .. tostring(app.panel:GetWidth()) .. ")")
+		_G.UIParent.GetWidth = origUIParentGetW
+		if winDB then winDB.width = prevWinW end
+		app.panel:SetWidth(prevPanelW)
+		provider.Layout(1576, 730)
+	end
+end
+
 print("PASS: Super List priority + warm cache suite (" .. n .. " assertions, 0 failures)")

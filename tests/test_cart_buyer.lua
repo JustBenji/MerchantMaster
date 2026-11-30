@@ -8888,4 +8888,193 @@ end)()
 	app.ownershipRev = (app.ownershipRev or 0) + 1
 end)()
 
+-- 29. Cycle 2 Workflows Regressions: H-WF-07, UIUX-32 (MailHelper), H-WF-23 & UIUX-27 (UI_AHSellTab), H-LIST-19 & UIUX-30 (UI_DisenchantHelper)
+;(function()
+	local MH = ns.MailHelper
+	local AS = ns.AHSellTab
+	local DH = ns.DisenchantHelper
+
+	-- 29a. H-WF-07: Partial hybrid-mail loot rolls back remaining gold so lootedCopper is never double-counted
+	if MH then
+		local origNum = _G.GetInboxNumItems
+		local origHdr = _G.GetInboxHeaderInfo
+		local origItem = _G.GetInboxItem
+		local origLink = _G.GetInboxItemLink
+		local origAutoLoot = _G.AutoLootMailItem
+		local origTakeMoney = _G.TakeInboxMoney
+		local origFree = _G.C_Container and _G.C_Container.GetContainerNumFreeSlots
+		local origAfter = _G.C_Timer and _G.C_Timer.After
+		local origMailF = _G.MailFrame
+
+		local mf = CreateFrame("Frame", nil, UIParent)
+		mf:Show()
+		_G.MailFrame = mf
+		if _G.C_Container then _G.C_Container.GetContainerNumFreeSlots = function() return 4, 0 end end
+		if _G.C_Timer then _G.C_Timer.After = function() end end
+
+		local hybrid = { sender = "BuyerOne", subject = "Hybrid Mail", money = 50000, cod = 0, days = 29, items = {
+			{ name = "Strange Dust", tex = 132858, count = 5, q = 1, link = "|cffffffff|Hitem:10940|h[Strange Dust]|h|r" },
+			{ name = "Copper Ore", tex = 134566, count = 10, q = 1, link = "|cffffffff|Hitem:2770|h[Copper Ore]|h|r" },
+			{ name = "Linen Cloth", tex = 132889, count = 20, q = 1, link = "|cffffffff|Hitem:2589|h[Linen Cloth]|h|r" },
+		} }
+		local mailAlive = true
+		_G.GetInboxNumItems = function() return mailAlive and 1 or 0, mailAlive and 1 or 0 end
+		_G.GetInboxHeaderInfo = function(idx)
+			if not mailAlive or idx ~= 1 then return nil end
+			local cnt = #hybrid.items
+			return nil, nil, hybrid.sender, hybrid.subject, hybrid.money, hybrid.cod, hybrid.days, (cnt > 0) and cnt or nil, false, false
+		end
+		_G.GetInboxItem = function(idx, ai)
+			if not mailAlive or idx ~= 1 then return nil end
+			local it = hybrid.items[ai]
+			if not it then return nil end
+			return it.name, 10940, it.tex, it.count, it.q, false
+		end
+		_G.GetInboxItemLink = function(idx, ai)
+			if not mailAlive or idx ~= 1 then return nil end
+			local it = hybrid.items[ai]
+			return it and it.link or nil
+		end
+		_G.AutoLootMailItem = function(idx)
+			if idx == 1 and #hybrid.items > 0 then
+				-- Partial loot: removes 1 attachment while leaving 50000c on the mail
+				table.remove(hybrid.items, 1)
+			end
+		end
+		_G.TakeInboxMoney = function(idx)
+			if idx == 1 then
+				hybrid.money = 0
+				if #hybrid.items == 0 then mailAlive = false end
+			end
+		end
+
+		MH.OnEvent(nil, "MAIL_SHOW")
+		MH.Start("all") -- Step 1: AutoLootMailItem loots 3 -> 2 items, leaves 50000c
+		-- Next step reconciles partial loot (rolls back uncollected 50000c) and loots 2 -> 1
+		MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+		-- Loots 1 -> 0 items (money still 50000c)
+		MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+		-- Now 0 items + 50000c -> calls TakeInboxMoney and finishes
+		MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+		MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+		local st = MH.GetState and MH.GetState() or {}
+		check((st.lootedCopper or 0) == 50000,
+			"H-WF-07: Partial hybrid-mail loot counts exact 50000c (got " .. tostring(st.lootedCopper) .. ")")
+
+		-- UIUX-32: tabRecipientsBtn tooltip, presetsPanel mousewheel, Light hover tint & 'Oth 12' compact pill
+		local picker = MH.itemPickerPanel
+		local presets = MH.presetsPanel
+		check(picker ~= nil and picker.tabRecipientsBtn ~= nil and type(picker.tabRecipientsBtn:GetScript("OnEnter")) == "function",
+			"UIUX-32: tabRecipientsBtn has OnEnter tooltip attached")
+		check(presets ~= nil and type(presets:GetScript("OnMouseWheel")) == "function",
+			"UIUX-32: presetsPanel supports OnMouseWheel paging")
+
+		-- Seed 12 'other' items to verify compact 'Oth 12' pill label
+		local origGetInfo = _G.GetItemInfo
+		local origGetInstant = _G.GetItemInfoInstant
+		_G.GetItemInfoInstant = function(id) return id, "Misc", "Other", "", 134400, 15, 0 end
+		local manyMails = {}
+		for mi = 1, 12 do
+			manyMails[mi] = { name = "Gadget " .. mi, id = 91000 + mi }
+		end
+		_G.GetInboxNumItems = function() return #manyMails, #manyMails end
+		_G.GetInboxHeaderInfo = function(idx)
+			if not manyMails[idx] then return nil end
+			return nil, nil, "Banker", "Stuff " .. idx, 0, 0, 29, 1, false, false
+		end
+		_G.GetInboxItem = function(idx, ai)
+			local m = manyMails[idx]
+			if not m or ai ~= 1 then return nil end
+			return m.name, m.id, 134400, 1, 1, false
+		end
+		_G.GetInboxItemLink = function(idx, ai)
+			local m = manyMails[idx]
+			if not m or ai ~= 1 then return nil end
+			return "|cffffffff|Hitem:" .. m.id .. "|h[" .. m.name .. "]|h|r"
+		end
+		MH.RefreshItemPickerUI()
+		local othBtn = picker and picker.catButtons and picker.catButtons.other
+		check(othBtn ~= nil and othBtn.GetText and othBtn:GetText() == "Oth 12",
+			"UIUX-32: other category pill uses compact 'Oth 12' when count >= 10 (got " .. tostring(othBtn and othBtn.GetText and othBtn:GetText()) .. ")")
+
+		MH.Stop("user_stop")
+		MH.OnEvent(nil, "MAIL_CLOSED")
+		_G.GetItemInfo = origGetInfo
+		_G.GetItemInfoInstant = origGetInstant
+		_G.GetInboxNumItems = origNum
+		_G.GetInboxHeaderInfo = origHdr
+		_G.GetInboxItem = origItem
+		_G.GetInboxItemLink = origLink
+		_G.AutoLootMailItem = origAutoLoot
+		_G.TakeInboxMoney = origTakeMoney
+		if _G.C_Container then _G.C_Container.GetContainerNumFreeSlots = origFree end
+		if _G.C_Timer then _G.C_Timer.After = origAfter end
+		_G.MailFrame = origMailF
+	end
+
+	-- 29b. H-WF-23 & UIUX-27 (UI_AHSellTab): corrupt trend points + histColHeader + empty bag overlay
+	if AS and ns.MarketScan then
+		local origTrend7 = ns.MarketScan.GetItemTrend7d
+		local origTrend24 = ns.MarketScan.GetItemTrend24h
+		local of = app.orderFlow
+		local origScanBags = of and of.ScanSellableBags
+
+		AS.EnsureAttached()
+		if of then
+			of.ScanSellableBags = function() return {} end
+			local sl = of.GetState and of.GetState().stages.sell
+			if sl then
+				sl.items = { { itemID = 10940, name = "Strange Dust", remaining = 5, qty = 5, price = 1500 } }
+				sl.activeIndex = 1
+			end
+		end
+		ns.MarketScan.GetItemTrend7d = function()
+			return {
+				source = "7d",
+				currentPrice = "bad_cur",
+				trendPct = "bad_pct",
+				points = {
+					{ d = 19000, price = 1500, qty = 10, salesPerDay = 2.5 },
+					{ d = "bad_day", price = 2500, qty = 5, salesPerDay = 1.0 },
+					{ d = 19001, price = math.huge, qty = "bad_qty", salesPerDay = "bad_vel" },
+					"not_a_table",
+				},
+			}
+		end
+		ns.MarketScan.GetItemTrend24h = function() return nil end
+
+		AS.SetSubTab("history")
+		local okHist, errHist = pcall(AS.Render, true)
+		check(okHist, "H-WF-23: Price History survives corrupt string/Inf/non-table trend points (" .. tostring(errHist) .. ")")
+		check(AS.histColHeader ~= nil and AS.histColHeader.c1:GetText() == "When" and AS.histColHeader.c2:GetText() == "Unit Price",
+			"UIUX-27: Price History creates 20px column header strip (When | Unit Price | ...)")
+		check(AS.sellBagEmptyFs ~= nil and AS.sellBagEmptyFs:IsShown() == true,
+			"UIUX-27: Empty sell bag grid shows 'No auctionable items in bags' hint")
+
+		ns.MarketScan.GetItemTrend7d = origTrend7
+		ns.MarketScan.GetItemTrend24h = origTrend24
+		if of then of.ScanSellableBags = origScanBags end
+		AS.SetSubTab("prices")
+	end
+
+	-- 29c. H-LIST-19 & UIUX-30 (UI_DisenchantHelper): RegisterWidget preserves paintModal & Light rarity/track tint
+	if DH and ns.Theme and type(ns.Theme.SetMode) == "function" then
+		local origMode = ns.Theme.GetMode and ns.Theme.GetMode() or "dark"
+		ns.Theme.SetMode("dark", true)
+		DH.Show()
+		local st = DH.GetState and DH.GetState()
+		local f = st and st.frame
+		check(f ~= nil and f.titleFs ~= nil, "H-LIST-19: DisenchantHelper window built with titleFs")
+		ns.Theme.SetMode("light", true)
+		if f and f.titleFs and f.titleFs.GetTextColor then
+			local tr, tg, tb = f.titleFs:GetTextColor()
+			check((tr or 1) < 0.5 and (tg or 1) < 0.5 and (tb or 1) < 0.5,
+				string.format("H-LIST-19: Light Mode updates DisenchantHelper titleFs to dark ink (got %.2f,%.2f,%.2f)",
+					tr or -1, tg or -1, tb or -1))
+		end
+		DH.Hide()
+		ns.Theme.SetMode(origMode, true)
+	end
+end)()
+
 print("PASS: test_cart_buyer (" .. n .. " assertions)")

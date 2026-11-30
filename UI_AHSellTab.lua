@@ -1145,45 +1145,66 @@ local function getCurrentSellListings()
 	return {}, false
 end
 
+local function finiteNum(v)
+	if type(v) ~= "number" then return nil end
+	if v ~= v or v == math.huge or v == -math.huge then return nil end
+	return v
+end
+
 local function getHistoryRowsData(target)
-	local itemID = target and tonumber(target.itemID) or 0
+	local itemID = target and finiteNum(tonumber(target.itemID)) or 0
 	if itemID <= 0 or not (ns.MarketScan and ns.MarketScan.GetItemTrend7d) then
 		return {}, nil, nil
 	end
 	local t7 = ns.MarketScan.GetItemTrend7d(itemID)
 	local t24 = ns.MarketScan.GetItemTrend24h and ns.MarketScan.GetItemTrend24h(itemID) or nil
 	local rows = {}
-	local nowSec = (time and time()) or 0
+	local nowSec = (time and finiteNum(time())) or 0
 	local curDay = math.floor(nowSec / 86400)
-	local pts7 = t7 and t7.points or {}
+	local pts7 = (type(t7) == "table" and type(t7.points) == "table") and t7.points or {}
 	for idx = #pts7, 1, -1 do
 		local pt = pts7[idx]
-		if pt and pt.price and pt.price > 0 then
-			local diff = curDay - (pt.d or curDay)
-			local lbl = (diff == 0) and "Today" or (diff > 0 and string.format("-%dd", diff) or string.format("Day %d", pt.d or 0))
-			rows[#rows + 1] = {
-				when = lbl,
-				price = pt.price,
-				qty = pt.qty or 0,
-				vel = pt.salesPerDay,
-				source = t7.source or "7d",
-			}
+		if type(pt) == "table" then
+			local p = finiteNum(pt.price)
+			if p and p > 0 then
+				local dVal = finiteNum(pt.d)
+				local dayNum = dVal and math.floor(dVal) or curDay
+				local diff = curDay - dayNum
+				local lbl = (diff == 0) and "Today" or (diff > 0 and string.format("-%dd", diff) or string.format("Day %d", dayNum))
+				local qVal = finiteNum(pt.qty)
+				local vVal = finiteNum(pt.salesPerDay)
+				rows[#rows + 1] = {
+					when = lbl,
+					price = p,
+					qty = qVal and math.max(0, math.floor(qVal)) or 0,
+					vel = (vVal and vVal >= 0) and vVal or nil,
+					source = tostring(t7.source or "7d"),
+				}
+			end
 		end
 	end
-	if #rows == 0 and t24 and t24.points then
+	if #rows == 0 and type(t24) == "table" and type(t24.points) == "table" then
 		local pts24 = t24.points
-		local curHour = t24.curHour or math.floor(nowSec / 3600)
+		local curHourVal = finiteNum(t24.curHour)
+		local curHour = curHourVal and math.floor(curHourVal) or math.floor(nowSec / 3600)
 		for idx = #pts24, 1, -1 do
 			local pt = pts24[idx]
-			if pt and pt.price and pt.price > 0 then
-				local dh = math.max(0, curHour - (pt.h or curHour))
-				rows[#rows + 1] = {
-					when = (dh == 0) and "This hr" or string.format("-%dh", dh),
-					price = pt.price,
-					qty = pt.qty or 0,
-					vel = pt.salesPerDay,
-					source = t24.source or "24h",
-				}
+			if type(pt) == "table" then
+				local p = finiteNum(pt.price)
+				if p and p > 0 then
+					local hVal = finiteNum(pt.h)
+					local hrNum = hVal and math.floor(hVal) or curHour
+					local dh = math.max(0, curHour - hrNum)
+					local qVal = finiteNum(pt.qty)
+					local vVal = finiteNum(pt.salesPerDay)
+					rows[#rows + 1] = {
+						when = (dh == 0) and "This hr" or string.format("-%dh", dh),
+						price = p,
+						qty = qVal and math.max(0, math.floor(qVal)) or 0,
+						vel = (vVal and vVal >= 0) and vVal or nil,
+						source = tostring(t24.source or "24h"),
+					}
+				end
 			end
 		end
 	end
@@ -1301,14 +1322,38 @@ local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight)
 	end
 end
 
+AHSellTab._h = {
+	SELL_UNDERCUT_SPECS = SELL_UNDERCUT_SPECS,
+	SELL_UNDERCUT_LABELS = SELL_UNDERCUT_LABELS,
+	SELL_DUR_LABELS = SELL_DUR_LABELS,
+	BAG_TILE_SZ = BAG_TILE_SZ,
+	SELL_PRICES_ROW_H = SELL_PRICES_ROW_H,
+	SELL_PRICES_VISIBLE_ROWS = SELL_PRICES_VISIBLE_ROWS,
+	SELL_QUEUE_ROW_H = SELL_QUEUE_ROW_H,
+	SELL_QUEUE_VISIBLE_ROWS = SELL_QUEUE_VISIBLE_ROWS,
+	SELL_HISTORY_ROW_H = SELL_HISTORY_ROW_H,
+	SELL_HISTORY_VISIBLE_ROWS = SELL_HISTORY_VISIBLE_ROWS,
+	ensureBelowVendorPopup = ensureBelowVendorPopup,
+	installBagPickupHook = installBagPickupHook,
+	hideBelowVendorPopup = hideBelowVendorPopup,
+	showBelowVendorPopup = showBelowVendorPopup,
+	isWidgetFrame = isWidgetFrame,
+	decorateObsidianWell = decorateObsidianWell,
+	getGoblinSkinAsset = getGoblinSkinAsset,
+	setTileIconInset = setTileIconInset,
+	bagTilePlayPressPulse = bagTilePlayPressPulse,
+	getQualityRGB = getQualityRGB,
+}
+
 local function buildUI()
 	if initialized then return end
 	initialized = true
-	ensureBelowVendorPopup()
-	installBagPickupHook()
+	local H = AHSellTab._h
+	H.ensureBelowVendorPopup()
+	H.installBagPickupHook()
 
 	local ahf = _G.AuctionHouseFrame
-	local parentFrame = isWidgetFrame(ahf) and ahf or UIParent
+	local parentFrame = H.isWidgetFrame(ahf) and ahf or UIParent
 	tabFrame = CreateFrame("Frame", "MerchantMasterAHSellTabFrame", parentFrame)
 	tabFrame:SetSize(784, 486)
 	tabFrame:Hide()
@@ -1382,7 +1427,7 @@ local function buildUI()
 			{ 0.045, 0.045, 0.048, 0.94 },
 			{ 0.725, 0.541, 0.180, 0.88 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 8, noSpecular = true })
-		decorateObsidianWell(zone1, "glass_r8", 8)
+		H.decorateObsidianWell(zone1, "glass_r8", 8)
 		AHSellTab.sellZone1 = zone1
 
 		local zone1EyebrowFs = zone1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -1421,7 +1466,7 @@ local function buildUI()
 		iconDropBtn.qualRing = qualRing
 		local socketTex = iconDropBtn:CreateTexture(nil, "ARTWORK", nil, 3)
 		socketTex:SetAllPoints(iconDropBtn)
-		socketTex:SetTexture(getGoblinSkinAsset("socket"))
+		socketTex:SetTexture(H.getGoblinSkinAsset("socket"))
 		socketTex:SetVertexColor(1.0, 1.0, 1.0, 1.0)
 		iconDropBtn.socketTex = socketTex
 		local dropHoverTex = iconDropBtn:CreateTexture(nil, "OVERLAY", nil, 1)
@@ -1440,14 +1485,14 @@ local function buildUI()
 			iconDropBtn._pressPending = math.max(0, (iconDropBtn._pressPending or 1) - 1)
 			if iconDropBtn._pressPending > 0 then return end
 			if not iconDropBtn._pressed then
-				setTileIconInset(iconDropBtn, 5)
+				H.setTileIconInset(iconDropBtn, 5)
 			end
 			dropPressTex:Hide()
 		end
 		function iconDropBtn:PlayPressPulse()
 			self._pressGen = (self._pressGen or 0) + 1
 			self._pressPending = (self._pressPending or 0) + 1
-			setTileIconInset(self, 7)
+			H.setTileIconInset(self, 7)
 			dropPressTex:Show()
 			if _G.C_Timer and type(_G.C_Timer.After) == "function" then
 				_G.C_Timer.After(0.09, self._pressRestore)
@@ -1510,11 +1555,11 @@ local function buildUI()
 			end)
 			iconDropBtn:SetScript("OnMouseDown", function(self)
 				self._pressed = true
-				setTileIconInset(self, 7)
+				H.setTileIconInset(self, 7)
 			end)
 			iconDropBtn:SetScript("OnMouseUp", function(self)
 				self._pressed = false
-				setTileIconInset(self, 5)
+				H.setTileIconInset(self, 5)
 			end)
 			iconDropBtn:SetScript("OnEnter", function(self)
 				self._hovered = true
@@ -1547,7 +1592,7 @@ local function buildUI()
 				self._hovered = false
 				self._pressed = false
 				dropHoverTex:Hide()
-				setTileIconInset(self, 5)
+				H.setTileIconInset(self, 5)
 				if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
 			end)
 		end
@@ -1674,14 +1719,14 @@ local function buildUI()
 		if pa and pa.action == "confirm" then
 			of.ConfirmPendingSellPost()
 		elseif pa and pa.action == "confirm_warning" then
-			hideBelowVendorPopup()
+			H.hideBelowVendorPopup()
 			of.ConfirmLowPriceSellPost()
 		elseif pa and pa.action == "sell_vendor" then
 			if of.SellToVendor then of.SellToVendor() end
 		elseif of.PostSellItem then
 			local ok, err, why = of.PostSellItem()
 			if ok == false and err == "confirm_low_price" and why == "below_vendor" then
-				showBelowVendorPopup(of)
+				H.showBelowVendorPopup(of)
 			end
 		end
 	end
@@ -1907,7 +1952,7 @@ local function buildUI()
 		AHSellTab.sellRuleLbl = ruleLbl
 
 		local ucBtns = {}
-		for uIdx, spec in ipairs(SELL_UNDERCUT_SPECS) do
+		for uIdx, spec in ipairs(H.SELL_UNDERCUT_SPECS) do
 			local bw = (uIdx == 1) and 68 or 58
 			local ub = makeFramedBtn(ruleRow, bw, 22, spec.label, 9.5)
 			ub._ucKey = spec.key
@@ -1937,7 +1982,7 @@ local function buildUI()
 				local of = getOrderFlow()
 				local sl = of and of.GetState and of.GetState().stages.sell
 				local mode = (sl and sl.undercutMode) or "match"
-				return "Rule: " .. (SELL_UNDERCUT_LABELS[mode] or "Match")
+				return "Rule: " .. (H.SELL_UNDERCUT_LABELS[mode] or "Match")
 			end,
 			IsEnabled = function()
 				return ucBtns[1] and ucBtns[1]:IsEnabled() or false
@@ -2029,7 +2074,7 @@ local function buildUI()
 		cancelBtn:SetPoint("LEFT", refreshBtn, "RIGHT", 8, 0)
 		cancelBtn:SetScript("OnClick", function()
 			clearSellInputFocus()
-			hideBelowVendorPopup()
+			H.hideBelowVendorPopup()
 			local of = getOrderFlow()
 			if not of then return end
 			local sl = of.GetState and of.GetState().stages.sell
@@ -2061,7 +2106,7 @@ local function buildUI()
 			{ 0.045, 0.045, 0.048, 0.94 },
 			{ 0.541, 0.451, 0.251, 0.74 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
-		decorateObsidianWell(vendorRow, "glass_r8", 6)
+		H.decorateObsidianWell(vendorRow, "glass_r8", 6)
 		addTip(vendorRow, "Vendor Sell Value", "Per-item NPC vendor price. Highlights red/amber whenever selling to a vendor beats your 95% AH net after the 5% AH cut.")
 		AHSellTab.sellVendorRow = vendorRow
 
@@ -2109,7 +2154,7 @@ local function buildUI()
 			"Long duration (24 hours). Highest deposit cost; best for slow-moving gear.",
 		}
 		for dIdx = 1, 3 do
-			local db = makeFramedBtn(durRow, 82, 22, SELL_DUR_LABELS[dIdx], 9.5)
+			local db = makeFramedBtn(durRow, 82, 22, H.SELL_DUR_LABELS[dIdx], 9.5)
 			if dIdx == 1 then
 				db:SetPoint("LEFT", durLbl, "RIGHT", 4, 0)
 			else
@@ -2120,7 +2165,7 @@ local function buildUI()
 				local of = getOrderFlow()
 				if of and of.SetSellDuration then of.SetSellDuration(dIdx) end
 			end)
-			addTip(db, "Auction Duration: " .. tostring(SELL_DUR_LABELS[dIdx]), durTips[dIdx])
+			addTip(db, "Auction Duration: " .. tostring(H.SELL_DUR_LABELS[dIdx]), durTips[dIdx])
 			durBtns[dIdx] = db
 		end
 		AHSellTab.sellDurBtns = durBtns
@@ -2135,7 +2180,7 @@ local function buildUI()
 			{ 0.045, 0.045, 0.048, 0.94 },
 			{ 0.725, 0.541, 0.180, 0.74 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
-		decorateObsidianWell(depRow, "glass_r8", 6)
+		H.decorateObsidianWell(depRow, "glass_r8", 6)
 		addTip(depRow, "Auction Deposit", "Upfront deposit held while your auction is active. Refunded when sold; forfeited if canceled or expired.")
 		AHSellTab.sellDepRow = depRow
 
@@ -2172,7 +2217,7 @@ local function buildUI()
 		local summaryKpiBg = summaryCard:CreateTexture(nil, "BACKGROUND", nil, 1)
 		summaryKpiBg:SetPoint("TOPLEFT", summaryCard, "TOPLEFT", 1, -1)
 		summaryKpiBg:SetPoint("BOTTOMRIGHT", summaryCard, "BOTTOMRIGHT", -1, 1)
-		summaryKpiBg:SetTexture(getGoblinSkinAsset("kpi_bg"))
+		summaryKpiBg:SetTexture(H.getGoblinSkinAsset("kpi_bg"))
 		summaryKpiBg:SetVertexColor(1.0, 0.90, 0.68, 0.92)
 		summaryCard.kpiBgTex = summaryKpiBg
 		local summaryBronzeGrad = summaryCard:CreateTexture(nil, "BACKGROUND", nil, 2)
@@ -2309,7 +2354,7 @@ local function buildUI()
 		{ 0.045, 0.045, 0.048, 0.94 },
 		{ 0.541, 0.451, 0.251, 0.72 },
 		{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
-	decorateObsidianWell(noticeBar, "glass_r8", 6)
+	H.decorateObsidianWell(noticeBar, "glass_r8", 6)
 	local noticeFs = noticeBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	noticeFs:SetPoint("LEFT", noticeBar, "LEFT", 8, 0)
 	noticeFs:SetPoint("RIGHT", noticeBar, "RIGHT", -8, 0)
@@ -2330,7 +2375,7 @@ local function buildUI()
 		{ 0.045, 0.045, 0.048, 0.94 },
 		{ 0.725, 0.541, 0.180, 0.80 },
 		{ layer = "BACKGROUND", sub = 0, cornerSize = 8, noSpecular = true })
-	decorateObsidianWell(bagPane, "glass_r10", 8)
+	H.decorateObsidianWell(bagPane, "glass_r10", 8)
 	local bagTopAccent = bagPane:CreateTexture(nil, "ARTWORK", nil, 2)
 	bagTopAccent:SetPoint("TOPLEFT", bagPane, "TOPLEFT", 2, -1)
 	bagTopAccent:SetPoint("TOPRIGHT", bagPane, "TOPRIGHT", -2, -1)
@@ -2405,7 +2450,7 @@ local function buildUI()
 	local bagTiles = {}
 	for i = 1, 45 do
 		local tile = CreateFrame("Button", nil, bagGrid)
-		tile:SetSize(BAG_TILE_SZ, BAG_TILE_SZ)
+		tile:SetSize(H.BAG_TILE_SZ, H.BAG_TILE_SZ)
 		tile._hovered = false
 		tile._pressed = false
 		tile._pressGen = 0
@@ -2448,11 +2493,11 @@ local function buildUI()
 			tile._pressPending = math.max(0, (tile._pressPending or 1) - 1)
 			if tile._pressPending > 0 then return end
 			if not tile._pressed then
-				setTileIconInset(tile, 3)
+				H.setTileIconInset(tile, 3)
 			end
 			pressTex:Hide()
 		end
-		tile.PlayPressPulse = bagTilePlayPressPulse
+		tile.PlayPressPulse = H.bagTilePlayPressPulse
 
 		local cntFs = tile:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		cntFs:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -3, 2)
@@ -2463,12 +2508,12 @@ local function buildUI()
 		tile:SetScript("OnMouseDown", function(self)
 			if not self._bagRec then return end
 			self._pressed = true
-			setTileIconInset(self, 5)
+			H.setTileIconInset(self, 5)
 		end)
 		tile:SetScript("OnMouseUp", function(self)
 			self._pressed = false
 			if (self._pressPending or 0) <= 0 then
-				setTileIconInset(self, 3)
+				H.setTileIconInset(self, 3)
 			end
 		end)
 		tile:SetScript("OnClick", function(self)
@@ -2498,7 +2543,7 @@ local function buildUI()
 			if rec.itemLink and GameTooltip.SetHyperlink then
 				pcall(GameTooltip.SetHyperlink, GameTooltip, rec.itemLink)
 			else
-				GameTooltip:AddLine(tostring(rec.name or "Item"), getQualityRGB(rec.quality))
+				GameTooltip:AddLine(tostring(rec.name or "Item"), H.getQualityRGB(rec.quality))
 			end
 			GameTooltip:AddLine(" ", 1, 1, 1)
 			GameTooltip:AddLine(string.format("In Bags: %dx (%s)", rec.totalCount or 1, rec.className or "Misc"), 0.85, 0.88, 0.92)
@@ -2515,7 +2560,7 @@ local function buildUI()
 			hoverTex:Hide()
 			borderTex:SetColorTexture(self._br or 0.83, self._bg or 0.64, self._bb or 0.24, self._ba or 0.72)
 			if (self._pressPending or 0) <= 0 then
-				setTileIconInset(self, 3)
+				H.setTileIconInset(self, 3)
 			end
 			if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
 		end)
@@ -2533,7 +2578,7 @@ local function buildUI()
 		{ 0.725, 0.541, 0.180, 0.80 },
 		{ layer = "BACKGROUND", sub = 0, cornerSize = 8, noSpecular = true })
 	pricesBox.plate = pricesPlate
-	decorateObsidianWell(pricesBox, "glass_r10", 8)
+	H.decorateObsidianWell(pricesBox, "glass_r10", 8)
 	local pricesTopAccent = pricesBox:CreateTexture(nil, "ARTWORK", nil, 2)
 	pricesTopAccent:SetPoint("TOPLEFT", pricesBox, "TOPLEFT", 2, -1)
 	pricesTopAccent:SetPoint("TOPRIGHT", pricesBox, "TOPRIGHT", -2, -1)
@@ -2621,7 +2666,7 @@ local function buildUI()
 
 	local function setPricesScroll(newOff)
 		local list = getCurrentSellListings()
-		local visRows = getVisibleRowCount(pListArea, SELL_PRICES_ROW_H, SELL_PRICES_VISIBLE_ROWS, 3)
+		local visRows = getVisibleRowCount(pListArea, H.SELL_PRICES_ROW_H, H.SELL_PRICES_VISIBLE_ROWS, 3)
 		local maxOff = math.max(0, #list - visRows)
 		local clamped = math.max(0, math.min(maxOff, math.floor(newOff or 0)))
 		if clamped == pricesScrollOffset then return end
@@ -2640,9 +2685,9 @@ local function buildUI()
 	AHSellTab.sellPricesScroll = pScroll
 
 	local pRows = {}
-	for i = 1, SELL_PRICES_VISIBLE_ROWS do
+	for i = 1, H.SELL_PRICES_VISIBLE_ROWS do
 		local pr = CreateFrame("Button", nil, pListArea)
-		pr:SetHeight(SELL_PRICES_ROW_H)
+		pr:SetHeight(H.SELL_PRICES_ROW_H)
 		pr.bg = pr:CreateTexture(nil, "BACKGROUND", nil, 0)
 		pr.bg:SetAllPoints()
 		-- Pooled cumulative depth bar (alpha 0.12, right-anchored growing left, zero per-render allocations)
@@ -2789,7 +2834,7 @@ local function buildUI()
 		local of = getOrderFlow()
 		local sl = of and of.GetState and of.GetState().stages.sell or { items = {}, activeIndex = 1 }
 		local items = sl.items or {}
-		local visRows = getVisibleRowCount(qListArea, SELL_QUEUE_ROW_H, SELL_QUEUE_VISIBLE_ROWS, 3)
+		local visRows = getVisibleRowCount(qListArea, H.SELL_QUEUE_ROW_H, H.SELL_QUEUE_VISIBLE_ROWS, 3)
 		local maxOff = math.max(0, #items - visRows)
 		local clamped = math.max(0, math.min(maxOff, math.floor(newOff or 0)))
 		if clamped == queueScrollOffset then return end
@@ -2805,9 +2850,9 @@ local function buildUI()
 	AHSellTab.sellQueueScroll = qScroll
 
 	local qRows = {}
-	for i = 1, SELL_QUEUE_VISIBLE_ROWS do
+	for i = 1, H.SELL_QUEUE_VISIBLE_ROWS do
 		local qr = CreateFrame("Button", nil, qListArea)
-		qr:SetHeight(SELL_QUEUE_ROW_H)
+		qr:SetHeight(H.SELL_QUEUE_ROW_H)
 		qr.bg = qr:CreateTexture(nil, "BACKGROUND")
 		qr.bg:SetAllPoints()
 		qr.hoverTex = qr:CreateTexture(nil, "ARTWORK", nil, 1)
@@ -2943,7 +2988,7 @@ local function buildUI()
 	AHSellTab.sellHistorySummaryFs = hSummaryFs
 
 	local hListArea = CreateFrame("Frame", nil, histView)
-	hListArea:SetPoint("TOPLEFT", histView, "TOPLEFT", 10, -28)
+	hListArea:SetPoint("TOPLEFT", histView, "TOPLEFT", 10, -48)
 	hListArea:SetPoint("BOTTOMRIGHT", histView, "BOTTOMRIGHT", -10, 6)
 	AHSellTab.sellHistoryListArea = hListArea
 
@@ -2955,7 +3000,7 @@ local function buildUI()
 	AHSellTab.sellHistoryEmptyFs = hEmptyFs
 
 	local function setHistoryScroll(newOff)
-		local visRows = getVisibleRowCount(hListArea, SELL_HISTORY_ROW_H, SELL_HISTORY_VISIBLE_ROWS, 3)
+		local visRows = getVisibleRowCount(hListArea, H.SELL_HISTORY_ROW_H, H.SELL_HISTORY_VISIBLE_ROWS, 3)
 		local maxOff = math.max(0, #historyCacheRows - visRows)
 		local clamped = math.max(0, math.min(maxOff, math.floor(newOff or 0)))
 		if clamped == historyScrollOffset then return end
@@ -2974,9 +3019,9 @@ local function buildUI()
 	AHSellTab.sellHistoryScroll = hScroll
 
 	local hRows = {}
-	for i = 1, SELL_HISTORY_VISIBLE_ROWS do
+	for i = 1, H.SELL_HISTORY_VISIBLE_ROWS do
 		local hr = CreateFrame("Frame", nil, hListArea)
-		hr:SetHeight(SELL_HISTORY_ROW_H)
+		hr:SetHeight(H.SELL_HISTORY_ROW_H)
 		hr.bg = hr:CreateTexture(nil, "BACKGROUND")
 		hr.bg:SetAllPoints()
 		local function mk(x, w, align)
@@ -3478,7 +3523,7 @@ local function paintStaticChrome(isLight)
 		AHSellTab.sellBagCountFs:SetText((isLight and palHex("hexMuted", "48484a") or palHex("hexSecondary", "d4d0c8")) .. string.format("%d Items|r", #bagScanCache))
 	end
 	if AHSellTab.zone1EyebrowFs then
-		AHSellTab.zone1EyebrowFs:SetText(palHex("hexGold", "d4b26a") .. "SELECTED ITEM|r")
+		AHSellTab.zone1EyebrowFs:SetText(palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "SELECTED ITEM|r")
 	end
 
 	AHSellTab.sellQtyLbl:SetText(palHex("hexSecondary", "ebebf5") .. "Quantity|r")
@@ -3550,6 +3595,30 @@ renderBagGrid = function(forceRescan, isLight)
 	local tiles = AHSellTab.sellBagTiles
 	local grid = AHSellTab.sellBagGrid
 
+	local bagEmptyFs = AHSellTab.sellBagEmptyFs
+	if not bagEmptyFs and grid and grid.CreateFontString then
+		bagEmptyFs = grid:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		bagEmptyFs:SetPoint("CENTER", grid, "CENTER", 0, 0)
+		bagEmptyFs:SetWidth(206)
+		bagEmptyFs:SetJustifyH("CENTER")
+		if bagEmptyFs.SetWordWrap then bagEmptyFs:SetWordWrap(true) end
+		applySafeFont(bagEmptyFs, 10, "regular")
+		bagEmptyFs:SetText("No auctionable items in bags\n(Soulbound & quest items are hidden)")
+		AHSellTab.sellBagEmptyFs = bagEmptyFs
+	end
+	if bagEmptyFs then
+		local bPal = getPal()
+		local mCol = (bPal and bPal.textMuted) or (isLight and { 0.38, 0.40, 0.46, 1 } or { 0.62, 0.64, 0.68, 1 })
+		if bagEmptyFs.SetTextColor then bagEmptyFs:SetTextColor(mCol[1], mCol[2], mCol[3], mCol[4] or 1) end
+		if bagEmptyFs.SetShown then
+			bagEmptyFs:SetShown(#bagScanCache == 0)
+		elseif #bagScanCache == 0 then
+			bagEmptyFs:Show()
+		else
+			bagEmptyFs:Hide()
+		end
+	end
+
 	for lIdx = bagScrollOffset + 1, totalLay do
 		local entry = bagLayoutCache[lIdx]
 		if not entry or (curY + entry.h) > gridH then break end
@@ -3562,7 +3631,7 @@ renderBagGrid = function(forceRescan, isLight)
 					hf:ClearAllPoints()
 					hf:SetPoint("TOPLEFT", grid, "TOPLEFT", 2, -curY)
 				end
-				local txt = palHex("hexGold", "f7d57c") .. tostring(entry.label) .. "|r"
+				local txt = palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. tostring(entry.label) .. "|r"
 				if hf._txt ~= txt then
 					hf._txt = txt
 					hf:SetText(txt)
@@ -3597,9 +3666,14 @@ renderBagGrid = function(forceRescan, isLight)
 						tile._q = q
 						tile._isLight = isLight
 						if inQ then
-							tile.fillTex:SetColorTexture(0.06, 0.28, 0.16, 0.96)
-							tile._br, tile._bg, tile._bb, tile._ba = 0.24, 0.95, 0.56, 0.95
-							tile.borderTex:SetColorTexture(0.24, 0.95, 0.56, tile._hovered and 1.0 or 0.95)
+							if isLight then
+								tile.fillTex:SetColorTexture(0.84, 0.96, 0.88, 0.98)
+								tile._br, tile._bg, tile._bb, tile._ba = 0.14, 0.62, 0.30, 0.95
+							else
+								tile.fillTex:SetColorTexture(0.06, 0.28, 0.16, 0.96)
+								tile._br, tile._bg, tile._bb, tile._ba = 0.24, 0.95, 0.56, 0.95
+							end
+							tile.borderTex:SetColorTexture(tile._br, tile._bg, tile._bb, tile._hovered and 1.0 or tile._ba)
 						else
 							local r, g, b = getQualityRGB(q)
 							tile.fillTex:SetColorTexture(isLight and 0.92 or 0.045, isLight and 0.94 or 0.045, isLight and 0.97 or 0.048, 0.95)
@@ -3974,15 +4048,19 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	end
 
 	local nameTxt = target and tostring(target.name or "Selected Item") or "Selected Item"
-	local curTxt = (t7 and t7.currentPrice and t7.currentPrice > 0) and formatSellCoinMoney(t7.currentPrice)
-		or ((t24 and t24.currentPrice and t24.currentPrice > 0) and formatSellCoinMoney(t24.currentPrice) or "N/A")
+	local t7Cur = (type(t7) == "table") and finiteNum(t7.currentPrice) or nil
+	local t24Cur = (type(t24) == "table") and finiteNum(t24.currentPrice) or nil
+	local curTxt = (t7Cur and t7Cur > 0) and formatSellCoinMoney(t7Cur)
+		or ((t24Cur and t24Cur > 0) and formatSellCoinMoney(t24Cur) or "N/A")
 	local trendStr = "Trend: insufficient"
-	if t7 and t7.trendPct ~= nil then
-		local arrow = (t7.trendPct > 0 and "+") or ""
-		trendStr = string.format("7d Trend: %s%.1f%% (%s)", arrow, t7.trendPct, tostring(t7.direction or ""))
-	elseif t24 and t24.trendPct ~= nil then
-		local arrow = (t24.trendPct > 0 and "+") or ""
-		trendStr = string.format("24h Trend: %s%.1f%%", arrow, t24.trendPct)
+	local t7Trend = (type(t7) == "table") and finiteNum(t7.trendPct) or nil
+	local t24Trend = (type(t24) == "table") and finiteNum(t24.trendPct) or nil
+	if t7Trend ~= nil then
+		local arrow = (t7Trend > 0 and "+") or ""
+		trendStr = string.format("7d Trend: %s%.1f%% (%s)", arrow, t7Trend, tostring(t7.direction or ""))
+	elseif t24Trend ~= nil then
+		local arrow = (t24Trend > 0 and "+") or ""
+		trendStr = string.format("24h Trend: %s%.1f%%", arrow, t24Trend)
 	end
 	local hPal = getPal()
 	local hTxtCol = (hPal and hPal.text) or (isLight and { 0.08, 0.10, 0.14 } or { 1, 1, 1 })
@@ -3999,7 +4077,7 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 		local maxBars = #hSpark.bars
 		local startIdx = math.min(#rows, maxBars)
 		for ri = startIdx, 1, -1 do
-			local pVal = tonumber(rows[ri] and rows[ri].price) or 0
+			local pVal = finiteNum(rows[ri] and rows[ri].price) or 0
 			if pVal > 0 then
 				pts[#pts + 1] = pVal
 			end
@@ -4067,6 +4145,45 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	local hCurRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
 	local hCurW = math.max(114, math.min(164, (ns.Theme and ns.Theme.GetCurrencyColumnWidth and ns.Theme.GetCurrencyColumnWidth("mm_sell", false)) or 120))
 
+	-- Lazily create 20px Price History column header strip (outside buildUI for zero extra upvalues)
+	local hColHdr = AHSellTab.histColHeader
+	if not hColHdr and AHSellTab.sellHistoryView then
+		local histView = AHSellTab.sellHistoryView
+		hColHdr = CreateFrame("Frame", nil, histView)
+		hColHdr:SetPoint("TOPLEFT", histView, "TOPLEFT", 10, -27)
+		hColHdr:SetPoint("TOPRIGHT", histView, "TOPRIGHT", -10, -27)
+		hColHdr:SetHeight(20)
+		local sep = hColHdr:CreateTexture(nil, "ARTWORK", nil, 1)
+		sep:SetPoint("BOTTOMLEFT", hColHdr, "BOTTOMLEFT", 0, 0)
+		sep:SetPoint("BOTTOMRIGHT", hColHdr, "BOTTOMRIGHT", 0, 0)
+		sep:SetHeight(1)
+		hColHdr.sep = sep
+		local function mkHdr(text, align)
+			local fs = hColHdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			fs:SetJustifyH(align or "LEFT")
+			fs:SetWordWrap(false)
+			applySafeFont(fs, 9.5, "semibold")
+			fs:SetText(text)
+			return fs
+		end
+		hColHdr.c1 = mkHdr("When", "LEFT")
+		hColHdr.c2 = mkHdr("Unit Price", "RIGHT")
+		hColHdr.c3 = mkHdr("Seen Qty", "RIGHT")
+		hColHdr.c4 = mkHdr("Sales/Day", "RIGHT")
+		hColHdr.c5 = mkHdr("Source", "RIGHT")
+		AHSellTab.histColHeader = hColHdr
+	end
+	if hColHdr then
+		local hdrInk = isLight and ((hPal and hPal.textMuted) or { 0.35, 0.38, 0.44, 1 }) or { 0.78, 0.80, 0.86, 1 }
+		for _, cFs in ipairs({ hColHdr.c1, hColHdr.c2, hColHdr.c3, hColHdr.c4, hColHdr.c5 }) do
+			if cFs and cFs.SetTextColor then cFs:SetTextColor(hdrInk[1], hdrInk[2], hdrInk[3], 1) end
+		end
+		if hColHdr.sep and hColHdr.sep.SetColorTexture then
+			local sc = isLight and { 0, 0, 0, 0.12 } or { 1, 1, 1, 0.10 }
+			hColHdr.sep:SetColorTexture(sc[1], sc[2], sc[3], sc[4])
+		end
+	end
+
 	local hLayoutKey = tostring(hAreaW) .. ":" .. (hasHScroll and "1:" or "0:") .. tostring(visHRows) .. ":" .. tostring(hCurRev)
 	if hLayoutKey ~= lastHistoryLayoutKey then
 		lastHistoryLayoutKey = hLayoutKey
@@ -4079,6 +4196,13 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 		local hx3 = hx4 - hw3 - 8
 		local hx2 = 4 + hw1 + 6
 		local hw2 = math.max(96, math.min(hCurW + 16, hx3 - hx2 - 8))
+		if hColHdr then
+			hColHdr.c1:ClearAllPoints(); hColHdr.c1:SetPoint("LEFT", hColHdr, "LEFT", 4, 0); hColHdr.c1:SetWidth(hw1)
+			hColHdr.c2:ClearAllPoints(); hColHdr.c2:SetPoint("LEFT", hColHdr, "LEFT", hx2, 0); hColHdr.c2:SetWidth(hw2)
+			hColHdr.c3:ClearAllPoints(); hColHdr.c3:SetPoint("LEFT", hColHdr, "LEFT", hx3, 0); hColHdr.c3:SetWidth(hw3)
+			hColHdr.c4:ClearAllPoints(); hColHdr.c4:SetPoint("LEFT", hColHdr, "LEFT", hx4, 0); hColHdr.c4:SetWidth(hw4)
+			hColHdr.c5:ClearAllPoints(); hColHdr.c5:SetPoint("LEFT", hColHdr, "LEFT", hx5, 0); hColHdr.c5:SetWidth(hw5)
+		end
 		for i = 1, SELL_HISTORY_VISIBLE_ROWS do
 			local hr = AHSellTab.sellHistoryRows[i]
 			hr:ClearAllPoints()
@@ -4107,10 +4231,13 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 			if hr.c1.SetTextColor then hr.c1:SetTextColor(hTxtCol[1], hTxtCol[2], hTxtCol[3], 1) end
 			if hr.c3.SetTextColor then hr.c3:SetTextColor(hSecCol[1], hSecCol[2], hSecCol[3], 1) end
 			if hr.c4.SetTextColor then hr.c4:SetTextColor(hSecCol[1], hSecCol[2], hSecCol[3], 1) end
+			local rPrice = finiteNum(rec.price) or 0
+			local rQty = math.max(0, math.floor(finiteNum(rec.qty) or 0))
+			local rVel = finiteNum(rec.vel)
 			hr.c1:SetText(tostring(rec.when or ""))
-			hr.c2:SetText(rec.price > 0 and formatSellCoinMoney(rec.price) or "-")
-			hr.c3:SetText(string.format("Qty: %d", tonumber(rec.qty) or 0))
-			hr.c4:SetText(rec.vel and string.format("%.1f / day", rec.vel) or "-")
+			hr.c2:SetText(rPrice > 0 and formatSellCoinMoney(rPrice) or "-")
+			hr.c3:SetText(string.format("Qty: %d", rQty))
+			hr.c4:SetText((rVel and rVel >= 0) and string.format("%.1f / day", rVel) or "-")
 			hr.c5:SetText(palHex("hexMuted", "98989d") .. tostring(rec.source or "") .. "|r")
 			hr:Show()
 		else
@@ -4465,7 +4592,7 @@ function AHSellTab.Render()
 		}
 	elseif refKind == "tsm" then
 		mktDbTag = {
-			txt = palHex("hexGold", "f7d57c") .. "TSM|r",
+			txt = palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "TSM|r",
 			tip = "Suggested from TSM market price history.",
 			fill = isLight and { 0.98, 0.94, 0.84, 0.96 } or { 0.22, 0.17, 0.06, 0.88 },
 			stroke = isLight and { 0.72, 0.52, 0.12, 0.75 } or { 0.83, 0.64, 0.24, 0.68 },
@@ -4480,7 +4607,7 @@ function AHSellTab.Render()
 	end
 	local srcTagMap = {
 		custom = {
-			txt = palHex("hexGold", "f7d57c") .. "Custom|r",
+			txt = palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "Custom|r",
 			tip = "Manual price entered by you (overrides undercut rules until changed).",
 			fill = isLight and { 0.98, 0.94, 0.84, 0.96 } or { 0.24, 0.18, 0.05, 0.90 },
 			stroke = isLight and { 0.72, 0.52, 0.12, 0.78 } or { 0.88, 0.70, 0.26, 0.75 },

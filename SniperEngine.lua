@@ -36,6 +36,8 @@ SE.BROWSE_FRESH_TTL = 60              -- Skip Stage 1 browse sweep if swept < 60
 SE.DRILL_CACHE_TTL = 120              -- Skip re-drilling unchanged (minPrice, totalQty) within 120s
 SE.MAX_VENDOR_LOAD_PRICE = 500000     -- 50g ceiling above any Classic vendor sell price (skip load flood)
 SE.MAX_DE_LOAD_PRICE = 5000000        -- 500g ceiling for uncached gear load requests
+SE.MAX_BROWSE_CACHE = 4000            -- Hard cap on passive browseCache entries (evicts oldest updatedAt)
+SE.MAX_UNRESOLVED = 1000              -- Hard cap per unresolved Vendor/DE pending map
 
 local VALID_GAP_SCOPES = {
 	all = true,
@@ -48,6 +50,12 @@ local VALID_DE_QUALITIES = {
 	green = true,
 	blue = true,
 	epic = true,
+}
+
+local VALID_RELIST_DURATIONS = {
+	[2] = true,
+	[8] = true,
+	[24] = true,
 }
 
 -- Neutral (Blackwater / Goblin) Auction House uiMapIDs (Classic + Modern IDs).
@@ -166,6 +174,12 @@ local vendorDealsDirty = false
 local unresolvedDEByID = {}
 local unresolvedDECount = 0
 local deDealsDirty = false
+local cacheTrack = {
+	browseCount = 0,
+	unresVendorCount = 0,
+	unresSeq = 0,
+	lastIngestEcon = nil,
+}
 
 -------------------------------------------------------------------------------
 -- Secret-Value Safety & Utility Helpers
@@ -631,7 +645,27 @@ function SE.GetSettings()
 		tbl._foreverDefaultsV2 = true
 	end
 	for k, v in pairs(DEFAULTS) do
-		if tbl[k] == nil then
+		local cur = tbl[k]
+		local defType = type(v)
+		if defType == "boolean" then
+			if type(cur) ~= "boolean" then
+				tbl[k] = v
+			end
+		elseif defType == "string" then
+			local s = safeString(cur)
+			if not s or s == "" then
+				tbl[k] = v
+			else
+				tbl[k] = s
+			end
+		elseif defType == "number" then
+			local n = safeNumber(cur)
+			if not n or n < 0 then
+				tbl[k] = v
+			else
+				tbl[k] = n
+			end
+		elseif cur == nil then
 			tbl[k] = v
 		end
 	end
@@ -640,6 +674,9 @@ function SE.GetSettings()
 	end
 	if not VALID_DE_QUALITIES[safeString(tbl.deQualityFilter) or ""] then
 		tbl.deQualityFilter = "all"
+	end
+	if not VALID_RELIST_DURATIONS[tbl.relistDurationHours] then
+		tbl.relistDurationHours = DEFAULTS.relistDurationHours
 	end
 	return tbl
 end
@@ -662,6 +699,9 @@ function SE.SetOption(key, value)
 	else
 		local n = safeNumber(value)
 		if not n or n < 0 then return false end
+		if key == "relistDurationHours" and not VALID_RELIST_DURATIONS[n] then
+			return false
+		end
 		settings[key] = n
 	end
 	notify("settings", { key = key, value = settings[key] })
@@ -730,7 +770,7 @@ function SE.GetForeverAuctionDeposit(vendorSellCopper, qty, durationHours, isNeu
 	local sell = math.max(0, math.floor(safeNumber(vendorSellCopper) or 0))
 	local count = math.max(1, math.floor(safeNumber(qty) or 1))
 	local hours = safeNumber(durationHours)
-	if not hours or hours <= 0 then hours = 8 end
+	if not hours or not VALID_RELIST_DURATIONS[hours] then hours = 8 end
 	local neutral
 	if isNeutral ~= nil then
 		neutral = (isNeutral == true)
@@ -2366,9 +2406,74 @@ local function makeDEDealKey(itemID, itemKey)
 	return makeTypedDealKey("de", itemID, itemKey)
 end
 
+local function trimUnresolvedMap(mapTbl, byID, maxEntries)
+	local cap = math.max(1, math.floor(safeNumber(maxEntries) or SE.MAX_UNRESOLVED or 1000))
+	local arr = {}
+	for k, v in pairs(mapTbl) do
+		local vt = safeTable(v)
+		arr[#arr + 1] = {
+			k = k,
+			seq = (vt and safeNumber(vt._seq)) or 0,
+			id = (vt and safeNumber(vt.itemID)) or nil,
+		}
+	end
+	local total = #arr
+	if total <= cap then
+		return total
+	end
+	table.sort(arr, function(a, b) return a.seq < b.seq end)
+	local target = math.max(1, math.floor(cap * 0.80))
+	local toDrop = total - target
+	for i = 1, toDrop do
+		local item = arr[i]
+		mapTbl[item.k] = nil
+		local id = item.id and math.floor(item.id) or nil
+		if id and byID[id] then
+			byID[id][item.k] = nil
+			if next(byID[id]) == nil then
+				byID[id] = nil
+			end
+		end
+	end
+	return target
+end
+
+local function trimBrowseCache(maxEntries)
+	local cap = math.max(1, math.floor(safeNumber(maxEntries) or SE.MAX_BROWSE_CACHE or 4000))
+	local arr = {}
+	for k, v in pairs(SE.browseCache) do
+		local bt = safeTable(v)
+		if not bt then
+			SE.browseCache[k] = nil
+		else
+			arr[#arr + 1] = {
+				k = k,
+				ts = safeNumber(bt.updatedAt) or 0,
+			}
+		end
+	end
+	local total = #arr
+	if total <= cap then
+		cacheTrack.browseCount = total
+		return total
+	end
+	table.sort(arr, function(a, b) return a.ts < b.ts end)
+	local target = math.max(1, math.floor(cap * 0.85))
+	local toDrop = total - target
+	for i = 1, toDrop do
+		SE.browseCache[arr[i].k] = nil
+	end
+	cacheTrack.browseCount = target
+	return target
+end
+
 local function queueUnresolvedEntry(mapTbl, byID, cacheKey, itemID, entry)
 	local id = math.floor(itemID)
 	local isNew = (mapTbl[cacheKey] == nil)
+	cacheTrack.unresSeq = cacheTrack.unresSeq + 1
+	if type(entry) == "table" then
+		entry._seq = cacheTrack.unresSeq
+	end
 	mapTbl[cacheKey] = entry
 	local bucket = byID[id]
 	if not bucket then
@@ -2380,12 +2485,22 @@ local function queueUnresolvedEntry(mapTbl, byID, cacheKey, itemID, entry)
 end
 
 local function queueUnresolvedVendor(cacheKey, itemID, entry)
-	queueUnresolvedEntry(SE.unresolvedVendor, unresolvedVendorByID, cacheKey, itemID, entry)
+	if queueUnresolvedEntry(SE.unresolvedVendor, unresolvedVendorByID, cacheKey, itemID, entry) then
+		cacheTrack.unresVendorCount = cacheTrack.unresVendorCount + 1
+		local cap = SE.MAX_UNRESOLVED or 1000
+		if cacheTrack.unresVendorCount > cap then
+			cacheTrack.unresVendorCount = trimUnresolvedMap(SE.unresolvedVendor, unresolvedVendorByID, cap)
+		end
+	end
 end
 
 local function queueUnresolvedDE(cacheKey, itemID, entry)
 	if queueUnresolvedEntry(SE.unresolvedDE, unresolvedDEByID, cacheKey, itemID, entry) then
 		unresolvedDECount = unresolvedDECount + 1
+		local cap = SE.MAX_UNRESOLVED or 1000
+		if unresolvedDECount > cap then
+			unresolvedDECount = trimUnresolvedMap(SE.unresolvedDE, unresolvedDEByID, cap)
+		end
 	end
 end
 
@@ -2413,20 +2528,23 @@ function SE.GetDEScanStats()
 end
 
 function SE.PruneBrowseCache(econOverride, olderThanMono)
-	local econ = activeEconomy(econOverride)
+	local filterEcon = (econOverride ~= nil or olderThanMono == nil) and activeEconomy(econOverride) or nil
+	local kept = 0
 	for k, v in pairs(SE.browseCache) do
 		local bt = safeTable(v)
 		if not bt then
 			SE.browseCache[k] = nil
 		else
 			local bEcon = safeString(bt.economy)
-			if bEcon == nil or bEcon == econ then
-				if olderThanMono == nil or (safeNumber(bt.updatedAt) or 0) < olderThanMono then
-					SE.browseCache[k] = nil
-				end
+			local econMatch = (filterEcon == nil) or (bEcon == nil) or (bEcon == filterEcon)
+			if econMatch and (olderThanMono == nil or (safeNumber(bt.updatedAt) or 0) < olderThanMono) then
+				SE.browseCache[k] = nil
+			else
+				kept = kept + 1
 			end
 		end
 	end
+	cacheTrack.browseCount = kept
 end
 
 local function flushDeferredVendorDeals()
@@ -2490,6 +2608,7 @@ local function clearStaleModeDeals(modeKey)
 		SE.vendorDealsByKey = keptByKey
 		SE.unresolvedVendor = {}
 		unresolvedVendorByID = {}
+		cacheTrack.unresVendorCount = 0
 		vendorDealsDirty = false
 		notify("vendor_deals", SE.vendorDeals)
 	end
@@ -2593,11 +2712,13 @@ local function evaluateVendorCandidate(itemID, minPrice, qty, source, extra)
 	local itemKey = extra and safeTable(extra.itemKey) or nil
 	local idKey = makeVendorDealKey(itemID, itemKey)
 	local isCommBool = (isComm == true)
+	local econ = activeEconomy(extra and extra.econ)
 
 	return {
 		idKey = idKey,
 		kind = isCommBool and "commodity" or "item",
 		mode = "vendor",
+		economy = econ,
 		itemID = itemID,
 		itemKey = itemKey,
 		itemName = itemName,
@@ -3152,6 +3273,7 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 		idKey = idKey,
 		kind = "item",
 		mode = "de",
+		economy = econ,
 		itemID = itemID,
 		itemKey = itemKey,
 		itemName = itemName,
@@ -3196,6 +3318,23 @@ function SE.IngestBrowseBatch(rows, econOverride, opts)
 	local settings = SE.GetSettings()
 	local econ = activeEconomy(econOverride)
 	local now = nowMono()
+	if cacheTrack.lastIngestEcon ~= econ then
+		for i = #SE.deDeals, 1, -1 do
+			local d = SE.deDeals[i]
+			if d and d.economy ~= nil and d.economy ~= econ then
+				removeModeDealByKey(SE.deDeals, SE.deDealsByKey, d.idKey)
+				deDealsDirty = true
+			end
+		end
+		for i = #SE.vendorDeals, 1, -1 do
+			local d = SE.vendorDeals[i]
+			if d and d.economy ~= nil and d.economy ~= econ then
+				removeModeDealByKey(SE.vendorDeals, SE.vendorDealsByKey, d.idKey)
+				vendorDealsDirty = true
+			end
+		end
+	end
+	cacheTrack.lastIngestEcon = econ
 	local autoVendor = settings.vendorAutoFromBrowse ~= false
 	if optsTbl and optsTbl.autoVendor ~= nil then
 		autoVendor = (optsTbl.autoVendor == true)
@@ -3211,6 +3350,7 @@ function SE.IngestBrowseBatch(rows, econOverride, opts)
 	end
 	local vendorExtra = {
 		settings = settings,
+		econ = econ,
 		minProfitCopper = minProfit,
 		includeCommodities = includeComm,
 		itemKey = nil,
@@ -3302,6 +3442,7 @@ function SE.IngestBrowseBatch(rows, econOverride, opts)
 						updatedAt = now,
 						deKey = (isComm ~= true) and makeDEDealKey(id, itemKey) or nil,
 					}
+					cacheTrack.browseCount = cacheTrack.browseCount + 1
 				end
 				if autoVendor then
 					vendorExtra.itemKey = itemKey
@@ -3319,6 +3460,7 @@ function SE.IngestBrowseBatch(rows, econOverride, opts)
 							totalQuantity = totalQty,
 							itemLink = itemLink,
 							isCommodity = isComm,
+							economy = econ,
 							source = "Browse",
 						})
 					end
@@ -3341,12 +3483,17 @@ function SE.IngestBrowseBatch(rows, econOverride, opts)
 							itemLink = itemLink,
 							quality = quality,
 							isCommodity = isComm,
+							economy = econ,
 							source = "Browse",
 						})
 					end
 				end
 			end
 		end
+	end
+
+	if cacheTrack.browseCount > (SE.MAX_BROWSE_CACHE or 4000) then
+		trimBrowseCache(SE.MAX_BROWSE_CACHE)
 	end
 
 	if autoDE and validSeen > 0 then
@@ -3457,6 +3604,7 @@ function SE.ScanSnapshotForVendorDeals(econOverride, opts)
 	end
 	local vendorExtra = {
 		settings = settings,
+		econ = econ,
 		minProfitCopper = minProfit,
 		includeCommodities = includeComm,
 	}
@@ -3558,6 +3706,7 @@ local function wipeModeDeals(modeKey)
 		SE.vendorDealsByKey = {}
 		SE.unresolvedVendor = {}
 		unresolvedVendorByID = {}
+		cacheTrack.unresVendorCount = 0
 		vendorDealsDirty = false
 		notify("vendor_deals", SE.vendorDeals)
 	end
@@ -3790,7 +3939,9 @@ function SE.RefreshDEDealsFromCache(econOverride, opts)
 		local d = SE.deDeals[i]
 		local inFlight = (SE.purchase and SE.purchase.deal == d) or (SE.pendingCheck and SE.pendingCheck.deal == d)
 		if d and not inFlight and d.status ~= "bought" then
-			if safeTable(d.buyQueue) and #d.buyQueue > 0 then
+			if d.economy ~= nil and d.economy ~= econ then
+				removeModeDealByKey(SE.deDeals, SE.deDealsByKey, d.idKey)
+			elseif safeTable(d.buyQueue) and #d.buyQueue > 0 then
 				local left = recalcDEDealMoatFromQueue(d, useAS, minProfit, applyAHCut, maxSpend)
 				if left <= 0 and d.verifiedAt == nil then
 					removeModeDealByKey(SE.deDeals, SE.deDealsByKey, d.idKey)
@@ -6191,6 +6342,7 @@ local function resolveUnresolvedForItem(id, mapTbl, byID, evalFn, upsertFn, stat
 		local ck = keysToCheck[i]
 		local pending = mapTbl[ck]
 		if pending then
+			extra.econ = pending.economy
 			extra.itemKey = pending.itemKey
 			extra.itemLink = pending.itemLink
 			extra.quality = pending.quality
@@ -6198,8 +6350,12 @@ local function resolveUnresolvedForItem(id, mapTbl, byID, evalFn, upsertFn, stat
 			local deal, stillUncached = evalFn(id, pending.minPrice, pending.totalQuantity, pending.source, extra)
 			if not stillUncached then
 				mapTbl[ck] = nil
-				if isDEMap and unresolvedDECount > 0 then
-					unresolvedDECount = unresolvedDECount - 1
+				if isDEMap then
+					if unresolvedDECount > 0 then
+						unresolvedDECount = unresolvedDECount - 1
+					end
+				elseif cacheTrack.unresVendorCount > 0 then
+					cacheTrack.unresVendorCount = cacheTrack.unresVendorCount - 1
 				end
 				if bucket then bucket[ck] = nil end
 				anyResolved = true
@@ -6422,6 +6578,14 @@ function SE.OnEvent(event, arg1, arg2)
 		neutralCache = nil
 		notReadySince = nil
 		SE.drillCache = {}
+		SE.unresolvedVendor = {}
+		unresolvedVendorByID = {}
+		cacheTrack.unresVendorCount = 0
+		SE.unresolvedDE = {}
+		unresolvedDEByID = {}
+		unresolvedDECount = 0
+		SE.deScanStats.uncachedPending = 0
+		SE.PruneBrowseCache(nil, nowMono() - 1800)
 		if SE.scan.active then
 			SE.StopGapScan("Auction House closed.")
 		end

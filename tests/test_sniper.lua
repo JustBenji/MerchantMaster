@@ -2567,6 +2567,119 @@ do
 	ns.sniperProvider = origSniperProvider
 end
 
+-------------------------------------------------------------------------------
+-- 10. Cycle 2 Regressions: H-WF-22/24/25 & H-PERF-13
+-------------------------------------------------------------------------------
+do
+	-- H-WF-22 & H-WF-24: relistDurationHours allowlist + GetSettings type/finite validation
+	local origSniperDB = _G.MerchantMasterDB.sniper
+	_G.MerchantMasterDB.sniper = {
+		minProfitCopper = "bad_num",
+		minGapPct = "bad_pct",
+		deMinProfitCopper = "bad_de_profit",
+		maxQty = 0 / 0,
+		relistDurationHours = 0 / 0,
+		fastSellersFirst = "yes",
+		gapScope = "bogus_scope",
+		deQualityFilter = "legendary",
+	}
+	local sanitized = SE.GetSettings()
+	check(type(sanitized.minProfitCopper) == "number" and sanitized.minProfitCopper == 10000,
+		"H-WF-24: GetSettings resets string minProfitCopper to default 10000")
+	check(type(sanitized.minGapPct) == "number" and sanitized.minGapPct == 15,
+		"H-WF-24: GetSettings resets string minGapPct to default 15")
+	check(type(sanitized.deMinProfitCopper) == "number" and sanitized.deMinProfitCopper == 1000,
+		"H-WF-24: GetSettings resets string deMinProfitCopper to default 1000")
+	check(sanitized.maxQty == sanitized.maxQty and sanitized.maxQty == 200,
+		"H-WF-24: GetSettings resets NaN maxQty to default 200")
+	check(sanitized.relistDurationHours == 8,
+		"H-WF-24: GetSettings resets NaN relistDurationHours to default 8")
+	check(sanitized.fastSellersFirst == true,
+		"H-WF-24: GetSettings resets non-boolean fastSellersFirst to default true")
+	check(SE.SetOption("relistDurationHours", 0) == false and SE.SetOption("relistDurationHours", 99) == false,
+		"H-WF-22: SetOption rejects invalid relistDurationHours (0 and 99)")
+	check(SE.SetOption("relistDurationHours", 24) == true and SE.GetSettings().relistDurationHours == 24,
+		"H-WF-22: SetOption accepts valid relistDurationHours (24)")
+	check(SE.GetForeverAuctionDeposit(1000, 1, 99, false) == 200 and SE.GetForeverAuctionDeposit(1000, 1, 0, false) == 200,
+		"H-WF-22: GetForeverAuctionDeposit normalizes invalid durationHours (99/0) to 8h (200c)")
+	local okEval = pcall(SE.EvaluateCommodityGap, 2447, { { unitPrice = 100, quantity = 10 }, { unitPrice = 500, quantity = 50 } }, { econ = "Forever-EU" })
+	local okSnap = pcall(SE.ScanSnapshotForGapDeals, "Forever-EU")
+	local okDE = pcall(SE.RefreshDEDealsFromCache, "Forever-EU")
+	check(okEval and okSnap and okDE, "H-WF-24: Evaluators succeed cleanly after corrupt DB sanitization")
+
+	-- H-WF-25: Economy tagging and cross-economy deal eviction
+	SE.ClearDEDeals()
+	SE.ClearVendorDeals()
+	SE.PruneBrowseCache("Normal-Horde")
+	SE.PruneBrowseCache("Hardcore-Alliance")
+	local origGetDE = ns.GetItemDEBreakdown
+	local origFastDE = ns.GetFastDEExpectedValue
+	local origIsDE = ns.IsItemDisenchantable
+	ns.IsItemDisenchantable = function(id) return id == 58901 end
+	ns.GetFastDEExpectedValue = function(id) if id == 58901 then return 40000, 48000, 42105, 50526 end end
+	ns.GetItemDEBreakdown = function(id)
+		if id == 58901 then
+			return {
+				itemID = 58901, quality = 2, ilvl = 60, className = "Armor",
+				grossCopper = 42105, netCopper = 40000, asGrossCopper = 50526, asNetCopper = 48000,
+				primarySummary = "100% Test Dust", outcomes = {},
+			}
+		end
+		return origGetDE and origGetDE(id) or nil
+	end
+	mockItemInfo[58901] = { "Horde Test Helm", "|cff1eff00|Hitem:58901|h[Horde Test Helm]|h|r", 2, 25000, 1 }
+	mockItemInstant[58901] = { "INVTYPE_HEAD", 4 }
+
+	SE.IngestBrowseBatch({
+		{ itemID = 58901, itemKey = { itemID = 58901, itemLevel = 60 }, minPrice = 5000, totalQuantity = 1, quality = 2, isCommodity = false },
+	}, "Normal-Horde")
+	check(#SE.deDeals == 1 and SE.deDeals[1].economy == "Normal-Horde",
+		"H-WF-25: DE deal tagged with economy 'Normal-Horde'")
+	check(#SE.vendorDeals == 1 and SE.vendorDeals[1].economy == "Normal-Horde",
+		"H-WF-25: Vendor deal tagged with economy 'Normal-Horde'")
+
+	SE.IngestBrowseBatch({}, "Hardcore-Alliance")
+	SE.RefreshDEDealsFromCache("Hardcore-Alliance")
+	check(#SE.deDeals == 0 and #SE.vendorDeals == 0,
+		"H-WF-25: Switching to 'Hardcore-Alliance' evicts stale 'Normal-Horde' DE & vendor deals")
+
+	-- H-PERF-13: Bounded unresolved maps (<= MAX_UNRESOLVED) + AUCTION_HOUSE_CLOSED cleanup
+	local bigBatch = {}
+	for i = 1, 1200 do
+		local id = 880000 + i
+		hideItemInfo[id] = true
+		bigBatch[i] = { itemID = id, itemKey = { itemID = id, itemLevel = 45 }, minPrice = 1000, totalQuantity = 1, quality = 2, isCommodity = false }
+	end
+	SE.IngestBrowseBatch(bigBatch, "Forever-EU")
+	local unresVCount, unresDECount = 0, 0
+	for _ in pairs(SE.unresolvedVendor) do unresVCount = unresVCount + 1 end
+	for _ in pairs(SE.unresolvedDE) do unresDECount = unresDECount + 1 end
+	check(unresVCount <= (SE.MAX_UNRESOLVED or 1000) and unresDECount <= (SE.MAX_UNRESOLVED or 1000),
+		string.format("H-PERF-13: Unresolved maps bounded <= %d after 1,200 uncached items (v=%d, de=%d)",
+			SE.MAX_UNRESOLVED or 1000, unresVCount, unresDECount))
+
+	SE.browseCache["stale_old_item"] = { sig = "stale_old_item", itemID = 2447, minPrice = 100, totalQuantity = 1, economy = "Forever-EU", updatedAt = mockNow - 3600 }
+	SE.browseCache["fresh_recent_item"] = { sig = "fresh_recent_item", itemID = 2447, minPrice = 100, totalQuantity = 1, economy = "Forever-EU", updatedAt = mockNow }
+	SE.OnEvent("AUCTION_HOUSE_CLOSED")
+	check(next(SE.unresolvedVendor) == nil and next(SE.unresolvedDE) == nil and SE.GetDEScanStats().uncachedPending == 0,
+		"H-PERF-13: AUCTION_HOUSE_CLOSED clears pending unresolvedVendor/unresolvedDE maps")
+	check(SE.browseCache["stale_old_item"] == nil and SE.browseCache["fresh_recent_item"] ~= nil,
+		"H-PERF-13: AUCTION_HOUSE_CLOSED prunes stale (>30m) browseCache entries while keeping fresh entries")
+
+	for i = 1, 1200 do hideItemInfo[880000 + i] = nil end
+	SE.browseCache["fresh_recent_item"] = nil
+	SE.PruneBrowseCache("Forever-EU")
+	SE.PruneBrowseCache("Normal-Horde")
+	SE.ClearDEDeals()
+	SE.ClearVendorDeals()
+	mockItemInfo[58901] = nil
+	mockItemInstant[58901] = nil
+	ns.GetItemDEBreakdown = origGetDE
+	ns.GetFastDEExpectedValue = origFastDE
+	ns.IsItemDisenchantable = origIsDE
+	_G.MerchantMasterDB.sniper = origSniperDB
+end
+
 check(ledgerAppendCalls == 0, "Analytics.Store.Append still called 0 times across all regression & All-Items paths")
 
 print("PASS: test_sniper (" .. assertions .. " assertions)")

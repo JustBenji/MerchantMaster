@@ -734,19 +734,31 @@ function Inventory.GetItemBreakdown(itemID, econFilter)
     for _, pending in ipairs(transitList) do if type(pending)=="table" and pending.toChar then rawChars[pending.toChar]=true end end
     local chars, aliasMap = canonicalInventoryChars(rawChars)
     for char in pairs(chars) do
-        local inv=inventories[char]; local econ=(inv and inv.econ) or charEconomy(char)
+        local inv=type(inventories[char])=="table" and inventories[char] or nil
+        local econ=(inv and inv.econ) or charEconomy(char)
         if not econFilter or econ==econFilter then
             inv=inv or legacySnapshot(char,econ) or {}
+            local bagsTbl=type(inv.bags)=="table" and inv.bags or nil
+            local bankTbl=type(inv.bank)=="table" and inv.bank or nil
+            local mailTbl=type(inv.mail)=="table" and inv.mail or nil
+            local gearTbl=type(inv.gear)=="table" and inv.gear or nil
             local ah=0; local store=ns.Store
-            if store and store.Lots then for _, lot in ipairs(store.Lots(char,itemID) or {}) do ah=ah+(tonumber(lot.qty) or 0) end end
-            local legacy=_G.MerchantMasterDB and _G.MerchantMasterDB.chars and _G.MerchantMasterDB.chars[char]
+            if store and store.Lots then for _, lot in ipairs(store.Lots(char,itemID) or {}) do if type(lot)=="table" then ah=ah+(tonumber(lot.qty) or 0) end end end
+            local legacy=type(_G.MerchantMasterDB)=="table" and type(_G.MerchantMasterDB.chars)=="table" and _G.MerchantMasterDB.chars[char]
             local short=(type(legacy)=="table" and safe(legacy.name) and legacy.name) or char:match("%-([^%-]+)$") or char
-            local hasBank=(inv.bank and inv.bank[itemID] or 0)>0
-            local hasMail=(inv.mail and inv.mail[itemID] or 0)>0
-            local stale=not inv.updatedAt or now()-(inv.updatedAt or 0)>86400
-            if hasBank and (not inv.bankAt or now()-(inv.bankAt or 0)>86400) then stale=true end
-            if hasMail and (not inv.mailAt or now()-(inv.mailAt or 0)>86400) then stale=true end
-            local b={char=char,shortName=short,bags=(inv.bags and inv.bags[itemID]) or 0,bank=(inv.bank and inv.bank[itemID]) or 0,mail=(inv.mail and inv.mail[itemID]) or 0,inTransit=transitFor(char,itemID,econFilter,aliasMap),ah=ah,gear=(inv.gear and inv.gear[itemID]) or 0,updatedAt=inv.updatedAt or 0,stale=stale}
+            local bagsQty=(bagsTbl and tonumber(bagsTbl[itemID])) or 0
+            local bankQty=(bankTbl and tonumber(bankTbl[itemID])) or 0
+            local mailQty=(mailTbl and tonumber(mailTbl[itemID])) or 0
+            local gearQty=(gearTbl and tonumber(gearTbl[itemID])) or 0
+            local hasBank=bankQty>0
+            local hasMail=mailQty>0
+            local updatedAt=tonumber(inv.updatedAt) or 0
+            local bankAt=tonumber(inv.bankAt) or 0
+            local mailAt=tonumber(inv.mailAt) or 0
+            local stale=updatedAt<=0 or now()-updatedAt>86400
+            if hasBank and (bankAt<=0 or now()-bankAt>86400) then stale=true end
+            if hasMail and (mailAt<=0 or now()-mailAt>86400) then stale=true end
+            local b={char=char,shortName=short,bags=bagsQty,bank=bankQty,mail=mailQty,inTransit=transitFor(char,itemID,econFilter,aliasMap),ah=ah,gear=gearQty,updatedAt=updatedAt,stale=stale}
             total.byChar[#total.byChar+1]=b
             for _, k in ipairs({"bags","bank","mail","inTransit","ah","gear"}) do total[k]=total[k]+b[k] end
         end
@@ -792,10 +804,27 @@ function Inventory.GetAllItems(filters)
     table.sort(out,function(a,b) return a.itemID<b.itemID end); return out
 end
 function Inventory.CaptureGuildSnapshot(guildKey, econ, tabs, gold)
-    if not writable() or type(guildKey)~="string" or guildKey=="" then return nil end
+    if not writable() or not safe(guildKey) or type(guildKey)~="string" or guildKey=="" then return nil end
+    if econ~=nil and (not safe(econ) or type(econ)~="string") then econ=nil end
     local root=db(); root.guildInventory=type(root.guildInventory)=="table" and root.guildInventory or {}
-    local items={}; for _, tab in pairs(type(tabs)=="table" and tabs or {}) do for id, qty in pairs(type(tab)=="table" and tab or {}) do id,qty=tonumber(id),tonumber(qty); if id and qty and id>0 and qty>0 then items[id]=(items[id] or 0)+qty end end end
-    local snap={updatedAt=now(),econ=econ,tabItems=items,gold=tonumber(gold) or 0}; root.guildInventory[guildKey]=snap; Inventory.version=Inventory.version+1; return snap
+    local items={}
+    if safe(tabs) and type(tabs)=="table" then
+        for _, tab in pairs(tabs) do
+            if safe(tab) and type(tab)=="table" then
+                for rawID, rawQty in pairs(tab) do
+                    if safe(rawID) and safe(rawQty) then
+                        local id, qty = tonumber(rawID), tonumber(rawQty)
+                        if id and qty and id>0 and id<math.huge and id==math.floor(id) and qty>0 and qty<math.huge and qty==qty then
+                            items[id]=(items[id] or 0)+qty
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local gVal = safe(gold) and tonumber(gold) or nil
+    if not gVal or gVal~=gVal or gVal==math.huge or gVal==-math.huge or gVal<0 then gVal=0 end
+    local snap={updatedAt=now(),econ=econ,tabItems=items,gold=gVal}; root.guildInventory[guildKey]=snap; Inventory.version=Inventory.version+1; return snap
 end
 
 -- Portfolio Audit & Sync Engine (scoped to consume 0 top-level locals)
@@ -834,7 +863,7 @@ do
 
     local function resolveNameMapToIDs(src)
         local out = {}
-        local hostDB = _G.MerchantMasterDB or {}
+        local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
         local ids = hostDB.itemIDs or {}
         local h = host
         local byName = h and h.ITEM_IDS_BY_NAME or {}
@@ -1082,7 +1111,7 @@ do
         opts = opts or {}
         local store = ns.Store
         local root = db()
-        local hostDB = _G.MerchantMasterDB or {}
+        local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
         local hostChars = type(hostDB.chars) == "table" and hostDB.chars or {}
         local curChar, curEcon = "Normal-Horde-Forever-Player", "Normal-Horde"
         if store and store.CurrentCharAndEcon then curChar, curEcon = store.CurrentCharAndEcon() end
@@ -1124,11 +1153,12 @@ do
 
         -- 1. [DUP] Duplicate rows inside DB.wealth[c].cats.{bags,bank,mail,gear}
         local hostItemIDs = type(hostDB.itemIDs) == "table" and hostDB.itemIDs or nil
-        for cKey, w in pairs(root.wealth or {}) do
+        for cKey, w in pairs(type(root.wealth) == "table" and root.wealth or {}) do
             if type(w) == "table" and type(w.cats) == "table" and charEconomy(cKey) == econ then
                 for _, catKey in ipairs({ "bags", "bank", "mail", "gear" }) do
                     local seen = {}
-                    for _, it in ipairs(w.cats[catKey] or {}) do
+                    local catList = type(w.cats[catKey]) == "table" and w.cats[catKey] or {}
+                    for _, it in ipairs(catList) do
                         if type(it) == "table" then
                             local id = tonumber(it.id)
                             if catKey == "gear" and (not id or id <= 0) and hostItemIDs and type(it.name) == "string" then
@@ -1161,10 +1191,10 @@ do
 
         -- 2. [ALIAS] Duplicate / ghost character keys for same (econ, shortPlayerName)
         local allCharKeys = {}
-        for cKey in pairs(root.snaps or {}) do if type(cKey) == "string" and not cKey:match("^%d%d%d%d%-%d%d%-%d%d$") then allCharKeys[cKey] = true end end
-        for cKey in pairs(root.wealth or {}) do if type(cKey) == "string" then allCharKeys[cKey] = true end end
-        for cKey in pairs(root.inventory or {}) do if type(cKey) == "string" then allCharKeys[cKey] = true end end
-        for cKey in pairs(root.lots or {}) do if type(cKey) == "string" then allCharKeys[cKey] = true end end
+        for cKey in pairs(type(root.snaps) == "table" and root.snaps or {}) do if type(cKey) == "string" and not cKey:match("^%d%d%d%d%-%d%d%-%d%d$") then allCharKeys[cKey] = true end end
+        for cKey in pairs(type(root.wealth) == "table" and root.wealth or {}) do if type(cKey) == "string" then allCharKeys[cKey] = true end end
+        for cKey in pairs(type(root.inventory) == "table" and root.inventory or {}) do if type(cKey) == "string" then allCharKeys[cKey] = true end end
+        for cKey in pairs(type(root.lots) == "table" and root.lots or {}) do if type(cKey) == "string" then allCharKeys[cKey] = true end end
         for cKey in pairs(hostChars) do if type(cKey) == "string" then allCharKeys[cKey] = true end end
         local byEconPlayer, bucketMeta, twoWordBucketsByFirst = {}, {}, {}
         local realCharsInEcon = 0
@@ -1272,12 +1302,13 @@ do
         end
 
         -- 3. [BAG_DRIFT] Live Bags vs DB.inventory, MerchantMasterDB.chars, and DB.wealth
-        local invSnap = root.inventory and root.inventory[char] or nil
-        local hostChar = hostChars[char]
-        local wealthChar = root.wealth and root.wealth[char] or nil
+        local invSnap = (type(root.inventory) == "table" and type(root.inventory[char]) == "table") and root.inventory[char] or nil
+        local hostChar = type(hostChars[char]) == "table" and hostChars[char] or nil
+        local wealthChar = (type(root.wealth) == "table" and type(root.wealth[char]) == "table") and root.wealth[char] or nil
+        local wealthCats = (wealthChar and type(wealthChar.cats) == "table") and wealthChar.cats or nil
         local invBags = invSnap and counts(invSnap.bags) or nil
         local hostBags = hostChar and resolveNameMapToIDs(hostChar.bags) or nil
-        local wealthBags = wealthChar and wealthChar.cats and wealthCatToIDs(wealthChar.cats.bags) or nil
+        local wealthBags = wealthCats and wealthCatToIDs(wealthCats.bags) or nil
         local storedBankForOverlap = (invSnap and counts(invSnap.bank)) or (hostChar and resolveNameMapToIDs(hostChar.bank)) or {}
 
         if liveBagSlots > 0 then
@@ -1316,7 +1347,7 @@ do
         -- 4. [BANK_DRIFT] Live Bank (ONLY when bankOpen) OR cross-store consistency when closed
         local invBank = invSnap and counts(invSnap.bank) or nil
         local hostBank = hostChar and resolveNameMapToIDs(hostChar.bank) or nil
-        local wealthBank = wealthChar and wealthChar.cats and wealthCatToIDs(wealthChar.cats.bank) or nil
+        local wealthBank = wealthCats and wealthCatToIDs(wealthCats.bank) or nil
         local bankUnion = {}
         for id in pairs(liveBank or {}) do bankUnion[id] = true end
         for id in pairs(invBank or {}) do bankUnion[id] = true end
@@ -1363,7 +1394,7 @@ do
         if liveGearSlots > 0 and liveGear then
             local invGear = invSnap and counts(invSnap.gear) or nil
             local hostGear = hostChar and resolveNameMapToIDs(hostChar.gear) or nil
-            local wealthGear = wealthChar and wealthChar.cats and wealthCatToIDs(wealthChar.cats.gear) or nil
+            local wealthGear = wealthCats and wealthCatToIDs(wealthCats.gear) or nil
             local gearUnion = {}
             for id in pairs(liveGear) do gearUnion[id] = true end
             for id in pairs(invGear or {}) do gearUnion[id] = true end
@@ -1393,15 +1424,19 @@ do
         end
 
         -- 5. [STALE_LOT] & [STALE_TRANSIT]
-        local lotsByItem = root.lots and root.lots[char] or {}
+        local lotsByItem = (type(root.lots) == "table" and type(root.lots[char]) == "table") and root.lots[char] or {}
         for id, lots in pairs(lotsByItem) do
             local staleQty, oldestAge = 0, 0
-            for _, lot in ipairs(lots or {}) do
-                local postedAt = tonumber(lot.postedAt) or 0
-                local age = postedAt > 0 and (ts - postedAt) or 0
-                if age > 48 * 3600 then
-                    staleQty = staleQty + (tonumber(lot.qty) or 0)
-                    if age > oldestAge then oldestAge = age end
+            if type(lots) == "table" then
+                for _, lot in ipairs(lots) do
+                    if type(lot) == "table" then
+                        local postedAt = tonumber(lot.postedAt) or 0
+                        local age = postedAt > 0 and (ts - postedAt) or 0
+                        if age > 48 * 3600 then
+                            staleQty = staleQty + (tonumber(lot.qty) or 0)
+                            if age > oldestAge then oldestAge = age end
+                        end
+                    end
                 end
             end
             if staleQty > 0 then
@@ -1419,9 +1454,9 @@ do
                 local expired = (tonumber(tr.expiresAt) or 0) <= ts
                 local stuckAfterMail = matchesTransitChar(tr.toChar) and invSnap and (tonumber(invSnap.mailAt) or 0) > (tonumber(tr.sentAt) or 0)
                 if expired or stuckAfterMail then
-                    for id, qty in pairs(tr.items or {}) do
+                    for id, qty in pairs(type(tr.items) == "table" and tr.items or {}) do
                         if (tonumber(qty) or 0) > 0 then
-                            local stillInMail = invSnap and invSnap.mail and (invSnap.mail[tonumber(id)] or 0) > 0
+                            local stillInMail = invSnap and type(invSnap.mail) == "table" and (tonumber(invSnap.mail[tonumber(id)]) or 0) > 0
                             if expired or not stillInMail then
                                 push({
                                     severity = "warn", code = "STALE_TRANSIT", char = tr.toChar, itemID = tonumber(id), name = itemNameOf(id), category = "mail",
@@ -1438,11 +1473,11 @@ do
         end
 
         -- 6. [BASIS_EXCESS] / [BASIS_DEFICIT] & [DUP_LEDGER]
-        local econBasis = root.basis and root.basis[econ] or {}
-        local econStats = root.itemStats and root.itemStats[econ] or {}
+        local econBasis = (type(root.basis) == "table" and type(root.basis[econ]) == "table") and root.basis[econ] or {}
+        local econStats = (type(root.itemStats) == "table" and type(root.itemStats[econ]) == "table") and root.itemStats[econ] or {}
         local basisCheckIDs = {}
         for id, b in pairs(econBasis) do
-            if tonumber(id) and tonumber(id) > 0 and (tonumber(b.qty) or 0) > 0 then basisCheckIDs[tonumber(id)] = true end
+            if tonumber(id) and tonumber(id) > 0 and type(b) == "table" and (tonumber(b.qty) or 0) > 0 then basisCheckIDs[tonumber(id)] = true end
         end
         for id in pairs(econStats) do
             if tonumber(id) and tonumber(id) > 0 then basisCheckIDs[tonumber(id)] = true end
@@ -1452,7 +1487,7 @@ do
         table.sort(basisSorted)
         local basisDiffs = {}
         for _, id in ipairs(basisSorted) do
-            local b = econBasis[id]
+            local b = type(econBasis[id]) == "table" and econBasis[id] or nil
             local basisQty = b and (tonumber(b.qty) or 0) or 0
             local basisAvg = b and (tonumber(b.avg) or 0) or 0
             local bd = Inventory.GetItemBreakdown(id, econ)
@@ -1550,10 +1585,10 @@ do
         local removed = {}
         local hostChars = type(hostDB.chars) == "table" and hostDB.chars or {}
         local allKeys = {}
-        for k in pairs(root.snaps or {}) do if type(k) == "string" and not k:match("^%d%d%d%d%-%d%d%-%d%d$") then allKeys[k] = true end end
-        for k in pairs(root.wealth or {}) do if type(k) == "string" then allKeys[k] = true end end
-        for k in pairs(root.inventory or {}) do if type(k) == "string" then allKeys[k] = true end end
-        for k in pairs(root.lots or {}) do if type(k) == "string" then allKeys[k] = true end end
+        for k in pairs(type(root.snaps) == "table" and root.snaps or {}) do if type(k) == "string" and not k:match("^%d%d%d%d%-%d%d%-%d%d$") then allKeys[k] = true end end
+        for k in pairs(type(root.wealth) == "table" and root.wealth or {}) do if type(k) == "string" then allKeys[k] = true end end
+        for k in pairs(type(root.inventory) == "table" and root.inventory or {}) do if type(k) == "string" then allKeys[k] = true end end
+        for k in pairs(type(root.lots) == "table" and root.lots or {}) do if type(k) == "string" then allKeys[k] = true end end
         for k in pairs(hostChars) do if type(k) == "string" then allKeys[k] = true end end
 
         local targetShort = shortPlayerName(char, hostChars):lower()
@@ -1565,12 +1600,12 @@ do
         end
 
         local function purgeKey(k)
-            if root.snaps then root.snaps[k] = nil end
-            if root.wealth then root.wealth[k] = nil end
-            if root.inventory then root.inventory[k] = nil end
-            if root.lots then root.lots[k] = nil end
-            if hostDB.chars then hostDB.chars[k] = nil end
-            if root.stats and type(root.stats.chars) == "table" then root.stats.chars[k] = nil end
+            if type(root.snaps) == "table" then root.snaps[k] = nil end
+            if type(root.wealth) == "table" then root.wealth[k] = nil end
+            if type(root.inventory) == "table" then root.inventory[k] = nil end
+            if type(root.lots) == "table" then root.lots[k] = nil end
+            if type(hostDB.chars) == "table" then hostDB.chars[k] = nil end
+            if type(root.stats) == "table" and type(root.stats.chars) == "table" then root.stats.chars[k] = nil end
         end
 
         if allKeys["Normal-Horde-Forever-Player"] and hasRealNH and char ~= "Normal-Horde-Forever-Player" then
@@ -1587,17 +1622,17 @@ do
         end
         table.sort(aliases)
         for _, otherKey in ipairs(aliases) do
-            if root.snaps and type(root.snaps[otherKey]) == "table" then
+            if type(root.snaps) == "table" and type(root.snaps[otherKey]) == "table" then
                 local dstSnaps = ensure(ensure(root, "snaps"), char)
                 for day, snap in pairs(root.snaps[otherKey]) do
                     if dstSnaps[day] == nil then dstSnaps[day] = snap end
                 end
             end
-            if root.lots and type(root.lots[otherKey]) == "table" then
+            if type(root.lots) == "table" and type(root.lots[otherKey]) == "table" then
                 local dstCharLots = ensure(ensure(root, "lots"), char)
                 for itemID, lots in pairs(root.lots[otherKey]) do
                     if type(lots) == "table" then
-                        if not dstCharLots[itemID] then
+                        if type(dstCharLots[itemID]) ~= "table" then
                             dstCharLots[itemID] = lots
                         else
                             local seenAuction, seenSig = {}, {}
@@ -1632,7 +1667,7 @@ do
         opts = opts or {}
         local store = ns.Store
         local root = db()
-        local hostDB = _G.MerchantMasterDB or {}
+        local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
         local curChar, curEcon = "Normal-Horde-Forever-Player", "Normal-Horde"
         if store and store.CurrentCharAndEcon then curChar, curEcon = store.CurrentCharAndEcon() end
         local char = opts.char or curChar
@@ -1654,7 +1689,8 @@ do
 
         -- 1. Authoritative live bag (+ gear) rescan into both DB.inventory and MerchantMasterDB.chars
         local h = host
-        local hostChar = (h and h.app and h.app.charKey == char and h.app.char) or (hostDB.chars and hostDB.chars[char]) or nil
+        local hostChar = (h and h.app and h.app.charKey == char and type(h.app.char) == "table" and h.app.char)
+            or (type(hostDB.chars) == "table" and type(hostDB.chars[char]) == "table" and hostDB.chars[char]) or nil
         local liveGear, liveGearSlots = scanLiveGearByID(opts)
         local function syncHostGear()
             if type(hostChar) ~= "table" or liveGearSlots <= 0 then return end
@@ -1688,7 +1724,7 @@ do
                 actions[#actions + 1] = "Rescanned live bags and gear"
             elseif liveGearSlots > 0 and liveGear then
                 local inv = ensure(root, "inventory")
-                local snap = inv[char] or { econ = econ, bags = {}, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
+                local snap = type(inv[char]) == "table" and inv[char] or { econ = econ, bags = {}, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
                 snap.gear = counts(liveGear); snap.updatedAt = ts; inv[char] = snap
                 syncHostGear()
                 actions[#actions + 1] = "Rescanned live equipped gear"
@@ -1699,7 +1735,7 @@ do
         if bankOpen then
             if type(opts.liveBank) == "table" then
                 local inv = ensure(root, "inventory")
-                local snap = inv[char] or { econ = econ, bags = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
+                local snap = type(inv[char]) == "table" and inv[char] or { econ = econ, bags = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
                 snap.bank = counts(opts.liveBank)
                 snap.boundBank = counts(opts.liveBoundBank)
                 snap.bankAt = ts; snap.updatedAt = ts; snap.econ = econ
@@ -1709,7 +1745,7 @@ do
                 local bankNames, boundBankNames, bankIDs, boundBankIDs, bankSlots = scanLiveBankByName()
                 if bankSlots > 0 then
                     local inv = ensure(root, "inventory")
-                    local snap = inv[char] or { econ = econ, bags = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
+                    local snap = type(inv[char]) == "table" and inv[char] or { econ = econ, bags = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
                     snap.bank = bankIDs
                     snap.boundBank = boundBankIDs
                     snap.bankAt = ts; snap.updatedAt = ts; snap.econ = econ
@@ -1728,7 +1764,7 @@ do
         else
             -- Backfill empty DB.inventory.bank from hostChar.bank without ever wiping
             local inv = ensure(root, "inventory")
-            local snap = inv[char]
+            local snap = type(inv[char]) == "table" and inv[char] or nil
             if snap and (type(snap.bank) ~= "table" or next(snap.bank) == nil) and type(hostChar) == "table" and type(hostChar.bank) == "table" and next(hostChar.bank) ~= nil then
                 snap.bank = resolveNameMapToIDs(hostChar.bank)
                 snap.boundBank = resolveNameMapToIDs(hostChar.boundBank)
@@ -1745,7 +1781,7 @@ do
                 #removedAliases, table.concat(removedAliases, ", "))
         end
         local mergedRows = 0
-        for _, w in pairs(root.wealth or {}) do
+        for _, w in pairs(type(root.wealth) == "table" and root.wealth or {}) do
             mergedRows = mergedRows + dedupeWealthTableInPlace(w)
         end
         if mergedRows > 0 then
@@ -1760,7 +1796,7 @@ do
         -- 4. Prune expired/stuck inTransitMail and >52h stale open AH lots
         if opts.pruneTransit ~= false and type(root.inTransitMail) == "table" then
             local prunedTransit = 0
-            local invSnap = root.inventory and root.inventory[char]
+            local invSnap = (type(root.inventory) == "table" and type(root.inventory[char]) == "table") and root.inventory[char] or nil
             local matchesTransitChar = buildTransitAliasMatcher(root, char)
             for i = #root.inTransitMail, 1, -1 do
                 local tr = root.inTransitMail[i]
@@ -1771,8 +1807,8 @@ do
                     prunedTransit = prunedTransit + 1
                 elseif stuck then
                     local anyStillInMail = false
-                    for id, qty in pairs(tr.items or {}) do
-                        if (tonumber(qty) or 0) > 0 and invSnap.mail and (invSnap.mail[tonumber(id)] or 0) > 0 then
+                    for id, qty in pairs(type(tr.items) == "table" and tr.items or {}) do
+                        if (tonumber(qty) or 0) > 0 and invSnap and type(invSnap.mail) == "table" and (tonumber(invSnap.mail[tonumber(id)]) or 0) > 0 then
                             anyStillInMail = true; break
                         end
                     end
@@ -1787,15 +1823,19 @@ do
             end
         end
 
-        if opts.pruneStaleLots ~= false and root.lots and root.lots[char] then
+        if opts.pruneStaleLots ~= false and type(root.lots) == "table" and type(root.lots[char]) == "table" then
             local prunedLotUnits = 0
             for _, lots in pairs(root.lots[char]) do
-                for i = #lots, 1, -1 do
-                    local lot = lots[i]
-                    local postedAt = tonumber(lot.postedAt) or 0
-                    if postedAt > 0 and (ts - postedAt) > 52 * 3600 then
-                        prunedLotUnits = prunedLotUnits + (tonumber(lot.qty) or 0)
-                        table.remove(lots, i)
+                if type(lots) == "table" then
+                    for i = #lots, 1, -1 do
+                        local lot = lots[i]
+                        if type(lot) == "table" then
+                            local postedAt = tonumber(lot.postedAt) or 0
+                            if postedAt > 0 and (ts - postedAt) > 52 * 3600 then
+                                prunedLotUnits = prunedLotUnits + (tonumber(lot.qty) or 0)
+                                table.remove(lots, i)
+                            end
+                        end
                     end
                 end
             end
@@ -1808,15 +1848,15 @@ do
         -- 5. Optional basis qty alignment (preserves avg unit cost, never deletes trade history)
         local basisAdjusted = 0
         if opts.reconcileBasis == true then
-            local invSnap = root.inventory and root.inventory[char]
+            local invSnap = (type(root.inventory) == "table" and type(root.inventory[char]) == "table") and root.inventory[char] or nil
             local hasBankKnowledge = bankOpen or (invSnap and (tonumber(invSnap.bankAt) or 0) > 0) or (type(hostChar) == "table" and type(hostChar.bank) == "table")
             if not hasBankKnowledge then
                 actions[#actions + 1] = "Skipped basis qty alignment (open Bank once first so bank stock is known)"
             else
-                local econBasis = root.basis and root.basis[econ] or {}
+                local econBasis = (type(root.basis) == "table" and type(root.basis[econ]) == "table") and root.basis[econ] or {}
                 local postSnap = Inventory.AnalyzePortfolio({ char = char, econ = econ, bankOpen = bankOpen, now = ts, liveBags = opts.liveBags, liveBoundBags = opts.liveBoundBags, liveBank = opts.liveBank, liveBoundBank = opts.liveBoundBank, liveGear = opts.liveGear })
                 for id, diff in pairs(postSnap.basisDiffs or {}) do
-                    local b = econBasis[id]
+                    local b = type(econBasis[id]) == "table" and econBasis[id] or nil
                     if b and (tonumber(b.qty) or 0) > diff.physQty then
                         local drop = (tonumber(b.qty) or 0) - diff.physQty
                         local savedAvg = tonumber(b.avg) or 0

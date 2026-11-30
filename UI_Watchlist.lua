@@ -57,42 +57,42 @@ C.DEMAND_FILTERS_FALLBACK = {
 }
 
 C.COLUMNS = {
-	-- 18 default visible columns (minWidth sum = 878px + 94px gaps/pad = 972px, fits inside 1020px viewport)
+	-- 18 default visible columns (minWidth sum = 898px + 94px gaps/pad = 992px <= 996px, fits inside 1020px viewport)
 	{ key = "fav",                label = "",              popoverLabel = "Favorite Star",    width = 24,  minWidth = 22,  grow = 0,    align = "CENTER", defaultAsc = true,  locked = true, noSort = true, isStar = true,
 	  hint = "Favorite star: click to remove this recipe or item from your Watchlist." },
 	{ key = "name",               label = "Item / Recipe", popoverLabel = "Item / Recipe",    width = 172, minWidth = 94,  grow = 1.60, align = "LEFT",   defaultAsc = true,  locked = true, icon = true,
 	  hint = "Item or recipe name. Left-click for Quick Look, Right-click for Deep Analysis, Shift-click to add to Shopping List." },
-	{ key = "kindLabel",          label = "Type",          popoverLabel = "Type",             width = 50,  minWidth = 34,  grow = 0.20, align = "LEFT",   defaultAsc = true,
+	{ key = "kindLabel",          label = "Type",          popoverLabel = "Type",             width = 50,  minWidth = 30,  grow = 0.20, align = "LEFT",   defaultAsc = true,
 	  hint = "Profession abbreviation for recipes (e.g. LW, Alch) or Item for standalone items." },
-	{ key = "knownSort",          label = "Known",         popoverLabel = "Known",            width = 42,  minWidth = 32,  grow = 0.12, align = "CENTER", defaultAsc = false,
+	{ key = "knownSort",          label = "Known",         popoverLabel = "Known",            width = 42,  minWidth = 28,  grow = 0.12, align = "CENTER", defaultAsc = false,
 	  hint = "Whether you (or an alt in All Chars mode) know the recipe. Standalone items show -." },
-	{ key = "ownedQty",           label = "Owned",         popoverLabel = "Owned",            width = 42,  minWidth = 32,  grow = 0.15, align = "RIGHT",  defaultAsc = false,
+	{ key = "ownedQty",           label = "Owned",         popoverLabel = "Owned",            width = 42,  minWidth = 28,  grow = 0.15, align = "RIGHT",  defaultAsc = false,
 	  hint = "Quantity owned across bags, bank, and tracked alts." },
-	{ key = "listed",             label = "Listed",        popoverLabel = "Listed",           width = 42,  minWidth = 32,  grow = 0.15, align = "RIGHT",  defaultAsc = false,
+	{ key = "listed",             label = "Listed",        popoverLabel = "Listed",           width = 42,  minWidth = 28,  grow = 0.15, align = "RIGHT",  defaultAsc = false,
 	  hint = "Active Auction House listing quantity." },
-	{ key = "unitAH",             label = "AH Price",      popoverLabel = "AH Price",         width = 74,  minWidth = 58,  grow = 0.40, align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_watchlist",
+	{ key = "unitAH",             label = "AH Price",      popoverLabel = "AH Price",         width = 74,  minWidth = 74,  grow = 0.40, align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_watchlist",
 	  hint = "Current Auction House unit buyout price. Green = price up, red = price down." },
-	{ key = "portfolioQty",       label = "Portfolio Amt", popoverLabel = "Portfolio Amount", width = 68,  minWidth = 48,  grow = 0.25, align = "RIGHT",  defaultAsc = false,
+	{ key = "portfolioQty",       label = "Portfolio Amt", popoverLabel = "Portfolio Amount", width = 68,  minWidth = 40,  grow = 0.25, align = "RIGHT",  defaultAsc = false,
 	  hint = "Portfolio Amount: total units of this item held across your portfolio (bags, bank, mail, in-transit, open AH lots, gear, and guild bank)." },
-	{ key = "portfolioValue",     label = "Portfolio",     popoverLabel = "Portfolio",        width = 80,  minWidth = 60,  grow = 0.45, align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_watchlist",
+	{ key = "portfolioValue",     label = "Portfolio",     popoverLabel = "Portfolio",        width = 80,  minWidth = 76,  grow = 0.45, align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_watchlist",
 	  hint = "Portfolio: total current market value of your held item stock (Portfolio Amount x AH Price)." },
-	{ key = "portfolioChangePct", label = "Portfolio Chg", popoverLabel = "Portfolio Change", width = 74,  minWidth = 54,  grow = 0.35, align = "RIGHT",  defaultAsc = false,
+	{ key = "portfolioChangePct", label = "Portfolio Chg", popoverLabel = "Portfolio Change", width = 74,  minWidth = 46,  grow = 0.35, align = "RIGHT",  defaultAsc = false,
 	  hint = "Portfolio Change: 24h percentage impact of this item's price move on your total portfolio value. Green = up, red = down." },
-	{ key = "craftCost",          label = "Craft Cost",    popoverLabel = "Craft Cost",       width = 74,  minWidth = 58,  grow = 0.35, align = "RIGHT",  defaultAsc = true, money = true, currencySection = "table_watchlist",
+	{ key = "craftCost",          label = "Craft Cost",    popoverLabel = "Craft Cost",       width = 74,  minWidth = 74,  grow = 0.35, align = "RIGHT",  defaultAsc = true, money = true, currencySection = "table_watchlist",
 	  hint = "Total reagent craft cost per output unit. Standalone items show -." },
-	{ key = "profit",             label = "Profit",        popoverLabel = "Profit",           width = 78,  minWidth = 60,  grow = 0.45, align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_watchlist",
+	{ key = "profit",             label = "Profit",        popoverLabel = "Profit",           width = 78,  minWidth = 76,  grow = 0.45, align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_watchlist",
 	  hint = "Net crafting profit per output unit after AH cut. Standalone items show -." },
-	{ key = "marginPct",          label = "Margin",        popoverLabel = "Margin",           width = 50,  minWidth = 42,  grow = 0.20, align = "RIGHT",  defaultAsc = false,
+	{ key = "marginPct",          label = "Margin",        popoverLabel = "Margin",           width = 50,  minWidth = 38,  grow = 0.20, align = "RIGHT",  defaultAsc = false,
 	  hint = "Return on craft cost (Profit / Craft Cost). Standalone items show -." },
-	{ key = "salesPerDay",        label = "Sales/d",       popoverLabel = "Sales/d",          width = 56,  minWidth = 42,  grow = 0.25, align = "RIGHT",  defaultAsc = false,
+	{ key = "salesPerDay",        label = "Sales/d",       popoverLabel = "Sales/d",          width = 56,  minWidth = 38,  grow = 0.25, align = "RIGHT",  defaultAsc = false,
 	  hint = "Estimated daily AH sales velocity." },
-	{ key = "demandSort",         label = "Demand",        popoverLabel = "Demand",           width = 82,  minWidth = 56,  grow = 0.50, align = "LEFT",   defaultAsc = false, heatStrip = true,
+	{ key = "demandSort",         label = "Demand",        popoverLabel = "Demand",           width = 82,  minWidth = 48,  grow = 0.50, align = "LEFT",   defaultAsc = false, heatStrip = true,
 	  hint = "Market demand rating and 24-hour heat strip. Click when snapshot data exists for hourly timing." },
-	{ key = "trend24hDelta",      label = "24h Chg",       popoverLabel = "24h Chg",          width = 72,  minWidth = 54,  grow = 0.30, align = "RIGHT",  defaultAsc = true, money = true, moneySigned = true, currencySection = "table_watchlist",
+	{ key = "trend24hDelta",      label = "24h Chg",       popoverLabel = "24h Chg",          width = 72,  minWidth = 70,  grow = 0.30, align = "RIGHT",  defaultAsc = true, money = true, moneySigned = true, currencySection = "table_watchlist",
 	  hint = "Price change over the last 24 hours. Green = price up, red = price down." },
-	{ key = "trend24hPct",        label = "24h Trend",     popoverLabel = "24h Trend",        width = 58,  minWidth = 44,  grow = 0.20, align = "RIGHT",  defaultAsc = true,
+	{ key = "trend24hPct",        label = "24h Trend",     popoverLabel = "24h Trend",        width = 58,  minWidth = 40,  grow = 0.20, align = "RIGHT",  defaultAsc = true,
 	  hint = "Current AH unit price vs 24h ago. Green = price up, red = price down." },
-	{ key = "trendPct",           label = "7d Trend",      popoverLabel = "7d Trend",         width = 56,  minWidth = 44,  grow = 0.20, align = "RIGHT",  defaultAsc = true,
+	{ key = "trendPct",           label = "7d Trend",      popoverLabel = "7d Trend",         width = 56,  minWidth = 40,  grow = 0.20, align = "RIGHT",  defaultAsc = true,
 	  hint = "Current AH unit price vs 7-day baseline. Green = price up, red = price down." },
 	-- 8 default hidden optional columns (toggleable in Cols popover)
 	{ key = "trend7dDelta",  label = "7d Chg",       width = 72,  minWidth = 56,  grow = 0.40, align = "RIGHT",  defaultAsc = true,  defaultHidden = true, money = true, moneySigned = true, currencySection = "table_watchlist",
@@ -201,6 +201,7 @@ local function nonnegative(v)
 end
 
 local function posInt(v)
+	if not readable(v) then return nil end
 	local n = tonumber(v)
 	if not n or n ~= n or n <= 0 or n == math.huge then return nil end
 	local f = math.floor(n)
@@ -710,7 +711,7 @@ end
 ---------------------------------------------------------------------------------------------------
 
 local function parseKeyString(str)
-	if type(str) ~= "string" then return nil, nil end
+	if not readable(str) or type(str) ~= "string" then return nil, nil end
 	local s = str:match("^%s*(.-)%s*$")
 	if s == "" then return nil, nil end
 	local prefix, idStr = s:match("^(%a+):(%d+)$")
@@ -737,7 +738,7 @@ local function parseKeyString(str)
 end
 
 function W.NormalizeKey(target)
-	if target == nil then return nil, nil end
+	if target == nil or not readable(target) then return nil, nil end
 	local ttype = type(target)
 	if ttype == "number" then
 		local id = posInt(target)
@@ -750,22 +751,32 @@ function W.NormalizeKey(target)
 		return nil, nil
 	end
 
-	local rec = type(target.recipe) == "table" and target.recipe or nil
-	local row = type(target.row) == "table" and target.row or nil
-	local rowRec = row and type(row.recipe) == "table" and row.recipe or nil
+	local rawRec = target.recipe
+	local rec = readable(rawRec) and type(rawRec) == "table" and rawRec or nil
+	local rawRow = target.row
+	local row = readable(rawRow) and type(rawRow) == "table" and rawRow or nil
+	local rawRowRec = row and row.recipe or nil
+	local rowRec = readable(rawRowRec) and type(rawRowRec) == "table" and rawRowRec or nil
 
 	local spellID = posInt(target.spellID)
-		or posInt(rec and (rec.spellID or rec.recipeID))
+		or posInt(rec and rec.spellID)
+		or posInt(rec and rec.recipeID)
 		or posInt(row and row.spellID)
-		or posInt(rowRec and (rowRec.spellID or rowRec.recipeID))
+		or posInt(rowRec and rowRec.spellID)
+		or posInt(rowRec and rowRec.recipeID)
 
 	local itemID = posInt(target.outputItemID)
 		or posInt(target.itemID)
 		or posInt(rec and rec.outputItemID)
-		or posInt(row and (row.outputItemID or row.itemID))
+		or posInt(row and row.outputItemID)
+		or posInt(row and row.itemID)
 		or posInt(rowRec and rowRec.outputItemID)
 
-	local explicitKind = target.kind or (row and row.kind)
+	local rawKind = target.kind
+	local rowKind = row and row.kind or nil
+	local explicitKind = (readable(rawKind) and type(rawKind) == "string" and rawKind)
+		or (readable(rowKind) and type(rowKind) == "string" and rowKind)
+		or nil
 
 	if explicitKind == "item" then
 		if itemID then
@@ -785,8 +796,9 @@ function W.NormalizeKey(target)
 		return k, { key = k, kind = "item", itemID = itemID, spellID = nil }
 	end
 
-	if type(target.key) == "string" then
-		return parseKeyString(target.key)
+	local rawKey = target.key
+	if readable(rawKey) and type(rawKey) == "string" then
+		return parseKeyString(rawKey)
 	end
 	return nil, nil
 end
@@ -1288,6 +1300,15 @@ function H.buildStatsContext(context, econKey, db, now)
 	if ns.app and type(ns.app.getRecipeStatsContext) == "function" then
 		local ok, sc = pcall(ns.app.getRecipeStatsContext)
 		if ok and type(sc) == "table" then
+			if type(context) == "table" and context.applyAHCut ~= nil then
+				local wantedCut = (context.applyAHCut == true)
+				if sc.applyAHCut ~= wantedCut then
+					local copy = {}
+					for k, v in pairs(sc) do copy[k] = v end
+					copy.applyAHCut = wantedCut
+					sc = copy
+				end
+			end
 			if econKey and not sc.economy then sc.economy = econKey end
 			if number(now) then sc.now = now end
 			if type(context) == "table" then
@@ -2148,9 +2169,13 @@ function H.styleHeaders()
 				local lbl = col.label or ""
 				local dispLbl = styled and string.upper(lbl) or lbl
 				if sortCol == col.key then
+					local chevTint = string.format(":%d:%d:%d",
+						math.floor((activeCol[1] or 0) * 255 + 0.5),
+						math.floor((activeCol[2] or 0.57) * 255 + 0.5),
+						math.floor((activeCol[3] or 1) * 255 + 0.5))
 					local arrow = sortAsc
-						and (" |T" .. chevPath .. ":9:9:0:0:16:16:0:16:16:0|t")
-						or (" |T" .. chevPath .. ":9:9:0:0:16:16:0:16:0:16|t")
+						and (" |T" .. chevPath .. ":9:9:0:0:16:16:0:16:16:0" .. chevTint .. "|t")
+						or (" |T" .. chevPath .. ":9:9:0:0:16:16:0:16:0:16" .. chevTint .. "|t")
 					btn.fs:SetText("|cff" .. activeHex .. dispLbl .. "|r" .. arrow)
 					if btn.fs.SetTextColor then btn.fs:SetTextColor(activeCol[1], activeCol[2], activeCol[3], 1) end
 				else
@@ -2724,6 +2749,7 @@ function H.prepareCells()
 				local icon = cell:CreateTexture(nil, "ARTWORK")
 				icon:SetSize(16, 16)
 				icon:SetPoint("LEFT", 2, 0)
+				if icon.SetTexCoord then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 				cell.icon = icon
 			end
 			local fs = cell:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -2955,14 +2981,57 @@ function H.applyColumnConfig(db)
 end
 
 function H.buildColumnPopover(v, T)
+	local catcherParent = _G.UIParent or v
+	local catcher = CreateFrame("Button", nil, catcherParent)
+	if catcher.SetAllPoints then catcher:SetAllPoints(catcherParent) end
+	if catcher.SetFrameStrata then catcher:SetFrameStrata("DIALOG") end
+	if v.GetFrameLevel and catcher.SetFrameLevel then catcher:SetFrameLevel((v:GetFrameLevel() or 2) + 70) end
+	if catcher.RegisterForClicks then catcher:RegisterForClicks("AnyUp") end
+	catcher:Hide()
+
 	local pop = CreateFrame("Frame", nil, v)
 	local rowCount = #C.COLUMNS
-	pop:SetSize(288, math.max(300, 44 + rowCount * 19))
+	local rowsPerCol = math.ceil(rowCount / 2)
+	local colW = 228
+	local colGap = 12
+	local popW = 12 + colW * 2 + colGap + 12
+	local popH = 44 + rowsPerCol * 20
+	pop:SetSize(popW, popH)
 	pop:SetPoint("TOPRIGHT", v.colSettingsBtn, "BOTTOMRIGHT", 0, -6)
 	if pop.SetFrameStrata then pop:SetFrameStrata("DIALOG") end
 	if v.GetFrameLevel and pop.SetFrameLevel then pop:SetFrameLevel((v:GetFrameLevel() or 2) + 80) end
+	if pop.SetClampedToScreen then pop:SetClampedToScreen(true) end
 	pop:EnableMouse(true)
 	pop:Hide()
+	pop._catcher = catcher
+	catcher:SetScript("OnClick", function()
+		if isMouseOverFrame(pop) then return end
+		W.ToggleColumnSettings(false)
+	end)
+	pop:SetScript("OnKeyDown", function(self, key)
+		if not readable(key) or type(key) ~= "string" then
+			if not combatLocked() and self.SetPropagateKeyboardInput then
+				self:SetPropagateKeyboardInput(true)
+			end
+			return
+		end
+		if key == "ESCAPE" then
+			if not combatLocked() and self.SetPropagateKeyboardInput then
+				self:SetPropagateKeyboardInput(false)
+			end
+			W.ToggleColumnSettings(false)
+		elseif not combatLocked() and self.SetPropagateKeyboardInput then
+			self:SetPropagateKeyboardInput(true)
+		end
+	end)
+	pop:SetScript("OnHide", function(self)
+		if self.EnableKeyboard and not combatLocked() then
+			self:EnableKeyboard(false)
+		end
+		if self._catcher and shown(self._catcher) then
+			self._catcher:Hide()
+		end
+	end)
 	if T and T.NineApple then
 		pop.surface = T.NineApple(pop, "glass_r16", T.COLORS and T.COLORS.toolbarBg, T.COLORS and T.COLORS.borderStrong, { noSpecular = true })
 	else
@@ -2985,9 +3054,11 @@ function H.buildColumnPopover(v, T)
 
 	pop.rows = {}
 	for idx = 1, rowCount do
+		local colIdx = (idx <= rowsPerCol) and 0 or 1
+		local rowInCol = (idx <= rowsPerCol) and (idx - 1) or (idx - rowsPerCol - 1)
 		local r = CreateFrame("Frame", nil, pop)
-		r:SetSize(264, 18)
-		r:SetPoint("TOPLEFT", pop, "TOPLEFT", 12, -36 - (idx - 1) * 19)
+		r:SetSize(colW, 18)
+		r:SetPoint("TOPLEFT", pop, "TOPLEFT", 12 + colIdx * (colW + colGap), -36 - rowInCol * 20)
 		local cb = CreateFrame("CheckButton", nil, r, "UICheckButtonTemplate")
 		cb:SetSize(18, 18)
 		cb:SetPoint("LEFT", r, "LEFT", 0, 0)
@@ -3397,7 +3468,12 @@ function W.ToggleColumnSettings(force)
 	if want then
 		H.refreshColumnPopover()
 		H.themeColumnSettingsPopover()
+		if pop._catcher and pop._catcher.Show then pop._catcher:Show() end
 		pop:Show()
+		if pop.EnableKeyboard and not combatLocked() then
+			pop:EnableKeyboard(true)
+			if pop.SetPropagateKeyboardInput then pop:SetPropagateKeyboardInput(true) end
+		end
 	else
 		pop:Hide()
 	end
@@ -3461,6 +3537,18 @@ function W.Layout(width, _, deferScrollRefresh)
 	local t = S.tbl
 	local v = S.view
 	if not (t and v) then return end
+	local minimum = 4
+	for _, col in ipairs(t.columns or {}) do
+		minimum = minimum + (col.minWidth or col.width) + 5
+	end
+	if H.active() and S.host and S.host.setMinimumWidth then
+		local reqMin = minimum + (S.host.windowPadding or 0)
+		local uiW = _G.UIParent and _G.UIParent.GetWidth and _G.UIParent:GetWidth()
+		if type(uiW) == "number" and uiW > 0 and uiW < reqMin + 24 then
+			reqMin = math.max(960, math.floor(uiW - 24))
+		end
+		S.host.setMinimumWidth(reqMin)
+	end
 	local w = tonumber(width) or (v.GetWidth and v:GetWidth()) or 0
 	if w <= 0 then return end
 	if ns.Window and ns.Window.LayoutTable then
@@ -3719,6 +3807,16 @@ function W.Create(parent, context)
 		T.RegisterWidget(v, H.applyTheme)
 	elseif T and T.OnModeChanged then
 		T.OnModeChanged(H.applyTheme)
+	end
+	if T and T.OnCurrencyChanged then
+		T.OnCurrencyChanged(function()
+			if not shown(v) then return end
+			local curW = (S.host and S.host.parent and S.host.parent.GetWidth and S.host.parent:GetWidth())
+				or (v.GetWidth and v:GetWidth()) or 0
+			S.boundCurRev = (T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
+			if curW > 0 then W.Layout(curW) end
+			W.RepaintVisible()
+		end)
 	end
 	if v.HookScript then
 		v:HookScript("OnShow", function()

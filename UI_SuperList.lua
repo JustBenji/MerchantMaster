@@ -101,6 +101,15 @@ end
 function uiCache.makeLRUKey(sig, metaEpoch, fKey)
     return tostring(sig or '')..'|'..tostring(metaEpoch or 0)..'|'..tostring(fKey or '')
 end
+function uiCache.safeSetMinWidth(setMinFn, minimum, pad)
+    if type(setMinFn) ~= 'function' then return end
+    local reqMin = (tonumber(minimum) or 0) + (tonumber(pad) or 0)
+    local uiW = _G.UIParent and _G.UIParent.GetWidth and _G.UIParent:GetWidth()
+    if type(uiW) == 'number' and uiW > 0 and uiW < reqMin + 24 then
+        reqMin = math.max(960, math.floor(uiW - 24))
+    end
+    setMinFn(reqMin)
+end
 uiCache.filterLRU = uiCache.createFilterLRU(8)
 local changes, itemChanges = {}, {}
 local prepared={}
@@ -116,26 +125,26 @@ local sources = {
     {key='ah',label='AH / World'}, {key='quest_drop',label='Quest / BoP'},
 }
 local MASTER_COLUMNS = {
-    {key='name',label='Name',width=128,minWidth=128,grow=450,align='LEFT',hint='Name: click to search AH and preview shopping. Shift-click to quick-add. Click to pin the 7-day Quick Look.'},
-    {key='knownSort',label='Known',width=48,minWidth=46,grow=28,align='CENTER',defaultAsc=false,hint='Known: whether you (or an alt in All Chars mode) have learned the recipe.'},
-    {key='cdSort',label='CD',width=34,minWidth=29,grow=10,align='CENTER',defaultAsc=true,hint='CD: craft cooldown status. R = Ready, <H>h or <M>m = cooldown duration, - = no cooldown.'},
-    {key='ownedOutputQty',label='Own',width=34,minWidth=32,grow=10,align='RIGHT',hint='Own: output quantity currently owned. Recipe scroll quantity and learned status are separate.'},
+    {key='name',label='Name',width=128,minWidth=104,grow=450,align='LEFT',hint='Name: click to search AH and preview shopping. Shift-click to quick-add. Click to pin the 7-day Quick Look.'},
+    {key='knownSort',label='Known',width=48,minWidth=40,grow=28,align='CENTER',defaultAsc=false,hint='Known: whether you (or an alt in All Chars mode) have learned the recipe.'},
+    {key='cdSort',label='CD',width=34,minWidth=26,grow=10,align='CENTER',defaultAsc=true,hint='CD: craft cooldown status. R = Ready, <H>h or <M>m = cooldown duration, - = no cooldown.'},
+    {key='ownedOutputQty',label='Own',width=34,minWidth=30,grow=10,align='RIGHT',hint='Own: output quantity currently owned. Recipe scroll quantity and learned status are separate.'},
     {key='listed',label='Listed',width=40,minWidth=36,grow=12,align='RIGHT',defaultAsc=true,hint='Listed: active Auction House listings for the output item.'},
-    {key='goodScore',label='Why It Sells',width=104,minWidth=104,grow=360,align='LEFT',defaultAsc=false,hint='Why It Sells: Best in Class, Writ Turn-In, Crate Mat, or regional buyer velocity.'},
-    {key='buyCostCopper',label='Buy',width=62,minWidth=90,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Buy Cost: one-time recipe acquisition. * marks an estimated Favor equivalent.'},
-    {key='craftCost',label='Craft',width=62,minWidth=90,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Craft Cost: per output unit, using existing reagent and subcraft valuation.'},
-    {key='unitAH',label='AH',width=62,minWidth=90,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='AH Price: per output unit in the selected economy. Listed quantity is in the Listed column.'},
-    {key='salesPerDay',label='Sales/d',width=58,minWidth=54,grow=14,align='RIGHT',hint='Sales/day: Personal seven-day velocity when covered; otherwise live AH scan velocity. Row tooltip shows scope and window.'},
-    {key='turnoverPerDay',label='Turnover/d',width=66,minWidth=90,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Turnover/day: estimated gross output revenue (Sales/day x AH Price), not realized ledger revenue.'},
-    {key='demandSort',label='Heat',width=48,minWidth=48,grow=80,align='LEFT',hint='Heat: existing market demand classification. Personal slowing is a separate signal.'},
-    {key='profit',label='Profit',width=64,minWidth=90,grow=14,align='RIGHT',money=true,moneySigned=true,currencySection='table_recipes',defaultAsc=false,hint='Profit: per output unit, with the configured AH cut. Acquisition cost is not deducted per craft.'},
-    {key='requiredSkill',label='Level',width=54,minWidth=62,grow=14,align='LEFT',hint='Level: profession abbreviation and required profession skill, not character level.'},
-    {key='skillupSort',label='Y/G/Gr',width=74,minWidth=72,grow=18,align='CENTER',hint='Skill-Up Levels: Yellow / Green / Gray profession skill thresholds from 1-300 Leveling.'},
-    {key='sourceLabel',label='Source',width=48,minWidth=46,grow=14,align='LEFT',hint='Source: recipe acquisition (Merchant, Vendor, Trainer, AH, Quest, Drop, Starter). Writ overlaps sources without duplicating recipes.'},
-    {key='sourceCost',label='Src Cost',width=66,minWidth=90,grow=14,align='RIGHT',money=true,currencySection='table_recipes',hint='Src Cost: actual copper or currency fee. Favor is Merchant Favor. Sorted by copper equivalent; unknown last.'},
-    {key='repSort',label='Rep',width=46,minWidth=46,grow=52,align='LEFT',defaultAsc=true,hint='Rep: required faction reputation standing, if any.'},
-    {key='bisSort',label='Best',width=40,minWidth=40,grow=12,align='RIGHT',defaultAsc=false,hint='Best: strongest within the catalog effect class, not highest profit or character equipment. n/a means no comparison.'},
-    {key='wowheadURL',label='WH',width=28,minWidth=26,grow=8,align='CENTER',hint='Wowhead: copy the recipe item or spell URL with the existing Ctrl+C window.'},
+    {key='goodScore',label='Why It Sells',width=104,minWidth=80,grow=360,align='LEFT',defaultAsc=false,hint='Why It Sells: Best in Class, Writ Turn-In, Crate Mat, or regional buyer velocity.'},
+    {key='buyCostCopper',label='Buy',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Buy Cost: one-time recipe acquisition. * marks an estimated Favor equivalent.'},
+    {key='craftCost',label='Craft',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Craft Cost: per output unit, using existing reagent and subcraft valuation.'},
+    {key='unitAH',label='AH',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='AH Price: per output unit in the selected economy. Listed quantity is in the Listed column.'},
+    {key='salesPerDay',label='Sales/d',width=58,minWidth=48,grow=14,align='RIGHT',hint='Sales/day: Personal seven-day velocity when covered; otherwise live AH scan velocity. Row tooltip shows scope and window.'},
+    {key='turnoverPerDay',label='Turnover/d',width=66,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Turnover/day: estimated gross output revenue (Sales/day x AH Price), not realized ledger revenue.'},
+    {key='demandSort',label='Heat',width=48,minWidth=40,grow=80,align='LEFT',hint='Heat: existing market demand classification. Personal slowing is a separate signal.'},
+    {key='profit',label='Profit',width=64,minWidth=94,grow=14,align='RIGHT',money=true,moneySigned=true,currencySection='table_recipes',defaultAsc=false,hint='Profit: per output unit, with the configured AH cut. Acquisition cost is not deducted per craft.'},
+    {key='requiredSkill',label='Level',width=54,minWidth=50,grow=14,align='LEFT',hint='Level: profession abbreviation and required profession skill, not character level.'},
+    {key='skillupSort',label='Y/G/Gr',width=74,minWidth=60,grow=18,align='CENTER',hint='Skill-Up Levels: Yellow / Green / Gray profession skill thresholds from 1-300 Leveling.'},
+    {key='sourceLabel',label='Source',width=48,minWidth=42,grow=14,align='LEFT',hint='Source: recipe acquisition (Merchant, Vendor, Trainer, AH, Quest, Drop, Starter). Writ overlaps sources without duplicating recipes.'},
+    {key='sourceCost',label='Src Cost',width=66,minWidth=94,grow=14,align='RIGHT',money=true,currencySection='table_recipes',hint='Src Cost: actual copper or currency fee. Favor is Merchant Favor. Sorted by copper equivalent; unknown last.'},
+    {key='repSort',label='Rep',width=46,minWidth=36,grow=52,align='LEFT',defaultAsc=true,hint='Rep: required faction reputation standing, if any.'},
+    {key='bisSort',label='Best',width=40,minWidth=34,grow=12,align='RIGHT',defaultAsc=false,hint='Best: strongest within the catalog effect class, not highest profit or character equipment. n/a means no comparison.'},
+    {key='wowheadURL',label='WH',width=28,minWidth=24,grow=8,align='CENTER',hint='Wowhead: copy the recipe item or spell URL with the existing Ctrl+C window.'},
 }
 local MASTER_BY_KEY={}
 for _,col in ipairs(MASTER_COLUMNS) do MASTER_BY_KEY[col.key]=col end
@@ -779,6 +788,7 @@ local function tooltip(owner,row)
     if row.wowheadURL then GameTooltip:AddLine(row.wowheadURL,0.6,0.9,1,true) end
     GameTooltip:AddLine('Click a recipe to pin its 7-day Quick Look.',0.6,0.9,1,true)
     GameTooltip:AddLine('Hold Shift: quick-add mode (+1 Left-Click, -1 Right-Click, or use -/+ stepper).',0.4,1,0.6,true)
+    if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
     GameTooltip:Show()
     tooltipOwner,tooltipRow=owner,row
 end
@@ -1278,6 +1288,36 @@ local function ensureHeatPopover()
     end)
     view.heatPopover=pop
     return pop
+end
+function uiCache.attachPopoverDismiss(pop, anchorBtn, onClose)
+    if not pop then return end
+    if pop.SetClampedToScreen then pop:SetClampedToScreen(true) end
+    pop:SetScript('OnEvent', function(self, event)
+        if event == 'PLAYER_REGEN_ENABLED' then
+            if not combatLocked() and uiCache.enableEscape then uiCache.enableEscape(self) end
+        elseif event == 'GLOBAL_MOUSE_DOWN' then
+            if not isMouseOverFrame(self) and not isMouseOverFrame(anchorBtn) then
+                onClose()
+            end
+        end
+    end)
+    pop:SetScript('OnKeyDown', function(self, key)
+        if not readable(key) or type(key) ~= 'string' then return end
+        if self.SetPropagateKeyboardInput and not combatLocked() then
+            self:SetPropagateKeyboardInput(key ~= 'ESCAPE')
+        end
+        if key == 'ESCAPE' then onClose() end
+    end)
+    pop:SetScript('OnShow', function(self)
+        self:RegisterEvent('GLOBAL_MOUSE_DOWN')
+        self:RegisterEvent('PLAYER_REGEN_ENABLED')
+        if not combatLocked() and uiCache.enableEscape then uiCache.enableEscape(self) end
+    end)
+    pop:SetScript('OnHide', function(self)
+        self:UnregisterEvent('GLOBAL_MOUSE_DOWN')
+        self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+        if self.EnableKeyboard and not combatLocked() then self:EnableKeyboard(false) end
+    end)
 end
 local function toggleHeatPopover(ownerCell,row)
     if not uiCache.snapshotsAvailable() then closeHeatPopover(); return end
@@ -2178,6 +2218,9 @@ local function present(sourceRows, warmTotal)
                 uiCache.earlyCountShown=nil
                 view.summary:SetText(string.format('%d / %d recipes',#result,#dataRows))
             end
+            if view.emptyText and view.emptyText.SetShown then
+                view.emptyText:SetShown(#result == 0 and not (sourceRows and warmTotal))
+            end
             host.statusText:SetText(c.scanBanner or string.format('%d recipes - %s',#result,c.econInfo and c.econInfo.label or 'selected economy'))
             local top=result[1]; provider.bestProfit=top and top.profit
         end
@@ -2622,19 +2665,44 @@ function provider.Create(parent,context)
         GameTooltip:SetOwner(self,'ANCHOR_BOTTOMLEFT')
         GameTooltip:AddLine('Customize Columns',1,0.82,0)
         GameTooltip:AddLine('Show, hide, and reorder All Recipes columns.',1,1,1,true)
+        if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
         GameTooltip:Show()
     end)
     view.colSettingsBtn:SetScript('OnLeave',function() GameTooltip:Hide() end)
     view.shopButton=T.CreatePlateButton(bar,'Shopping List',116,26,{variant='secondary',pill=true})
     view.shopButton:SetPoint('RIGHT',view.colSettingsBtn,'LEFT',-6,0); view.shopButton:SetScript('OnClick',function() host.toggleShoppingWindow(true) end)
+    view.shopButton:SetScript('OnEnter',function(self)
+        GameTooltip:SetOwner(self,'ANCHOR_BOTTOMLEFT')
+        GameTooltip:AddLine('Shopping List',1,0.82,0)
+        GameTooltip:AddLine('Open or close the Shopping List window.',1,1,1,true)
+        if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
+        GameTooltip:Show()
+    end)
+    view.shopButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
     view.resetButton=T.CreatePlateButton(bar,'Reset Filters',92,26,{variant='secondary',pill=true})
     view.resetButton:SetPoint('RIGHT',view.shopButton,'LEFT',-6,0)
     view.resetButton:SetScript('OnClick',resetFilters)
+    view.resetButton:SetScript('OnEnter',function(self)
+        GameTooltip:SetOwner(self,'ANCHOR_BOTTOMLEFT')
+        GameTooltip:AddLine('Reset Filters',1,0.82,0)
+        GameTooltip:AddLine('Clear active All Recipes filters and search text.',1,1,1,true)
+        if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
+        GameTooltip:Show()
+    end)
+    view.resetButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
     view.filtersButton=T.CreatePlateButton(bar,'Filters',78,26,{variant='secondary',pill=true,icon=T.ASSETS and T.ASSETS.icon_bars,iconSize=11})
     view.filtersButton:SetPoint('RIGHT',view.resetButton,'LEFT',-6,0)
     view.filtersButton:SetScript('OnClick',function(self)
         if host and host.toggleScreenFilters then host.toggleScreenFilters(self) end
     end)
+    view.filtersButton:SetScript('OnEnter',function(self)
+        GameTooltip:SetOwner(self,'ANCHOR_BOTTOMLEFT')
+        GameTooltip:AddLine('All Recipes Filters',1,0.82,0)
+        GameTooltip:AddLine('Open sidebar filter options for All Recipes.',1,1,1,true)
+        if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
+        GameTooltip:Show()
+    end)
+    view.filtersButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
     local badgePill=(type(T)=='table' and type(T.CreateBadgePill)=='function')
         and T.CreateBadgePill(bar,'Quick-Add Mode','blue',{height=22,fontSize=11,padX=14})
         or nil
@@ -2658,6 +2726,109 @@ function provider.Create(parent,context)
     for i,col in ipairs(MASTER_COLUMNS) do columns[i]=copyColumn(col) end
     tbl=host.createSortableTable(view,-41,'recipes',columns,bindRow,nil,
         {preserveCellColors=true,preparedCells=true}); view.table=tbl
+    do
+        local emptyParent = tbl.inset or view
+        local emptyText = emptyParent:CreateFontString(nil, 'OVERLAY', 'GameFontNormal')
+        emptyText:SetPoint('CENTER', emptyParent, 'CENTER', 0, 0)
+        emptyText:SetWidth(520)
+        emptyText:SetJustifyH('CENTER')
+        emptyText:SetWordWrap(true)
+        applyFont(emptyText, 12, 'regular')
+        emptyText:SetText('No recipes match the active profession, search, or sidebar filters.')
+        emptyText:Hide()
+        view.emptyText = emptyText
+    end
+    function uiCache.layoutSuperListHeader(rowWidth)
+        if not (view and view.headerBar and view.profPills and #view.profPills > 0) then return end
+        local w = tonumber(rowWidth) or (view.headerBar.GetWidth and view.headerBar:GetWidth()) or 0
+        if w < 400 then return end
+        local compactRight = (w < 860)
+        if view._hdrCompactRight ~= compactRight then
+            view._hdrCompactRight = compactRight
+            local sLbl = compactRight and 'Shop' or 'Shopping List'
+            local sW = compactRight and 62 or 116
+            local rLbl = compactRight and 'Reset' or 'Reset Filters'
+            local rW = compactRight and 58 or 92
+            if view.shopButton then
+                view.shopButton:SetWidth(sW)
+                if view.shopButton.SetText then view.shopButton:SetText(sLbl) end
+                if view.shopButton.fs then view.shopButton.fs:SetText(sLbl) end
+            end
+            if view.resetButton then
+                view.resetButton:SetWidth(rW)
+                if view.resetButton.SetText then view.resetButton:SetText(rLbl) end
+                if view.resetButton.fs then view.resetButton.fs:SetText(rLbl) end
+            end
+        end
+        local pillsW = 0
+        for i, pb in ipairs(view.profPills) do
+            local pw = (pb.GetWidth and pb:GetWidth()) or 30
+            pillsW = pillsW + pw + (i > 1 and 4 or 0)
+        end
+        local titleW = (view.hdrTitle and view.hdrTitle.GetStringWidth and view.hdrTitle:GetStringWidth()) or 0
+        if titleW <= 0 then titleW = 80 end
+        local rightW = 12 + 28 + 6 + (compactRight and 62 or 116) + 6 + (compactRight and 58 or 92) + 6 + 78
+        local needSingleW = 16 + titleW + 12 + pillsW + 20 + rightW + 110
+        local wrapPills = (w < needSingleW)
+        local row1H = wrapPills and 66 or 40
+        if view._row1Wrap ~= wrapPills or view._row1Height ~= row1H then
+            view._row1Wrap = wrapPills
+            view._row1Height = row1H
+            view.headerBar:SetHeight(row1H)
+            if view.hdrTitle then
+                view.hdrTitle:ClearAllPoints()
+                if wrapPills then
+                    view.hdrTitle:SetPoint('TOPLEFT', view.headerBar, 'TOPLEFT', 16, -11)
+                else
+                    view.hdrTitle:SetPoint('LEFT', view.headerBar, 'LEFT', 16, 0)
+                end
+            end
+            if view.colSettingsBtn then
+                view.colSettingsBtn:ClearAllPoints()
+                if wrapPills then
+                    view.colSettingsBtn:SetPoint('TOPRIGHT', view.headerBar, 'TOPRIGHT', -12, -7)
+                else
+                    view.colSettingsBtn:SetPoint('RIGHT', view.headerBar, 'RIGHT', -12, 0)
+                end
+            end
+            local prev = nil
+            for _, pb in ipairs(view.profPills) do
+                pb:ClearAllPoints()
+                if not prev then
+                    if wrapPills then
+                        pb:SetPoint('TOPLEFT', view.headerBar, 'TOPLEFT', 16, -38)
+                    else
+                        pb:SetPoint('LEFT', view.hdrTitle, 'RIGHT', 12, 0)
+                    end
+                else
+                    pb:SetPoint('LEFT', prev, 'RIGHT', 4, 0)
+                end
+                prev = pb
+            end
+            view.summaryLeftAnchor = wrapPills and view.hdrTitle or prev
+            if tbl and tbl.headerBar then
+                tbl.headerBar:ClearAllPoints()
+                tbl.headerBar:SetPoint('TOPLEFT', 6, -(row1H + 1))
+                tbl.headerBar:SetPoint('TOPRIGHT', -18, -(row1H + 1))
+            end
+            if tbl and type(tbl.inset) == 'table' then
+                tbl.inset:ClearAllPoints()
+                tbl.inset:SetPoint('TOPLEFT', 0, -(row1H + 29))
+                tbl.inset:SetPoint('BOTTOMRIGHT', 0, 0)
+            end
+            updateShiftHeader()
+        end
+        if view.summary and view.summary.SetShown then
+            local leftUsed = wrapPills and (16 + titleW + 10) or (16 + titleW + 12 + pillsW + 10)
+            local rightUsed = rightW + (shiftActive and 110 or 0) + 10
+            view.summary:SetShown((w - leftUsed - rightUsed) >= 64)
+        end
+    end
+    bar:SetScript('OnSizeChanged', function(_, bw)
+        if type(bw) == 'number' and bw >= 400 and uiCache.layoutSuperListHeader then
+            uiCache.layoutSuperListHeader(bw)
+        end
+    end)
     tbl.headerBtnsByKey={}
     for i,col in ipairs(tbl.columns) do
         tbl.headerBtnsByKey[col.key]=tbl.headerBtns[i]
@@ -2730,9 +2901,13 @@ function provider.Create(parent,context)
                 local lbl=col.label or ''
                 local dispLbl=styled and string.upper(lbl) or lbl
                 if st and col.key==st.col then
+                    local chevTint=string.format(':%d:%d:%d',
+                        math.floor((activeCol[1] or 0)*255+0.5),
+                        math.floor((activeCol[2] or 0.57)*255+0.5),
+                        math.floor((activeCol[3] or 1)*255+0.5))
                     local arrow=st.asc
-                        and (' |T'..chevPath..':9:9:0:0:16:16:0:16:16:0|t')
-                        or (' |T'..chevPath..':9:9:0:0:16:16:0:16:0:16|t')
+                        and (' |T'..chevPath..':9:9:0:0:16:16:0:16:16:0'..chevTint..'|t')
+                        or (' |T'..chevPath..':9:9:0:0:16:16:0:16:0:16'..chevTint..'|t')
                     btn.fs:SetText('|cff'..activeHex..dispLbl..'|r'..arrow)
                     if btn.fs.SetTextColor then btn.fs:SetTextColor(activeCol[1],activeCol[2],activeCol[3],1) end
                 else
@@ -2751,7 +2926,7 @@ function provider.Create(parent,context)
     view.cellFont=view:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
     applyFont(view.cellFont,12,'regular')
     view.cellFont:Hide()
-    local floorMin={buyCostCopper=90,craftCost=90,unitAH=90,turnoverPerDay=90,profit=90,sourceCost=90}
+    local floorMin={buyCostCopper=94,craftCost=94,unitAH=94,turnoverPerDay=94,profit=94,sourceCost=94}
     function uiCache.remeasureRecipeMoneySamples()
         if not (view and view.measure and tbl) then return end
         tbl.measuredPrefStrings={}
@@ -2800,11 +2975,14 @@ function provider.Create(parent,context)
     uiCache.remeasureRecipeMoneySamples()
 
     local pop=CreateFrame('Frame',nil,view)
-    pop:SetSize(264,38+20+#MASTER_COLUMNS*24)
+    local slRowsPerCol=math.ceil(#MASTER_COLUMNS/2)
+    local slColW,slColGap=216,12
+    pop:SetSize(12+slColW*2+slColGap+12,48+slRowsPerCol*24+8)
     pop:SetPoint('TOPRIGHT',view.colSettingsBtn,'BOTTOMRIGHT',0,-6)
     if pop.SetFrameStrata then pop:SetFrameStrata('DIALOG') end
     if view.GetFrameLevel and pop.SetFrameLevel then pop:SetFrameLevel((view:GetFrameLevel() or 1)+40) end
     if pop.EnableMouse then pop:EnableMouse(true) end
+    uiCache.attachPopoverDismiss(pop,view.colSettingsBtn,function() provider.ToggleColumnSettings(false) end)
     pop:Hide()
     pop.rows={}
     pop._built=false
@@ -2832,10 +3010,11 @@ function provider.Create(parent,context)
         local checkIconPath=(T and T.ASSETS and T.ASSETS.icon_check) or (uiCache.appleRoot .. 'icon_check')
         local pillTexPath=T and T.ASSETS and T.ASSETS.pill_fill
         for idx=1,#MASTER_COLUMNS do
+            local colIdx=(idx<=slRowsPerCol) and 0 or 1
+            local rowInCol=(idx<=slRowsPerCol) and (idx-1) or (idx-slRowsPerCol-1)
             local row=CreateFrame('Frame',nil,pop)
-            row:SetHeight(24)
-            row:SetPoint('TOPLEFT',pop,'TOPLEFT',10,-48-(idx-1)*24)
-            row:SetPoint('TOPRIGHT',pop,'TOPRIGHT',-10,-48-(idx-1)*24)
+            row:SetSize(slColW,24)
+            row:SetPoint('TOPLEFT',pop,'TOPLEFT',12+colIdx*(slColW+slColGap),-46-rowInCol*24)
 
             local chk=CreateFrame('Button',nil,row)
             chk:SetSize(16,16)
@@ -2961,7 +3140,9 @@ function provider.Create(parent,context)
     view.sourceButton:SetScript('OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Recipe Sources (Multi-Select)',1,0.82,0)
         GameTooltip:AddLine('Merchant Favor, Vendor, Writ, Trainer, AH / World, Quest / BoP. Selected sources combine with OR; other filters combine with AND.',1,1,1,true)
-        GameTooltip:AddLine('Right-click: All Sources',0.7,0.9,1); GameTooltip:Show()
+        GameTooltip:AddLine('Right-click: All Sources',0.7,0.9,1)
+        if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
+        GameTooltip:Show()
     end)
     view.sourceButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
     view.resetFiltersButton=CreateFrame('Button',nil,context.sidebarParent,'UIPanelButtonTemplate')
@@ -2972,6 +3153,7 @@ function provider.Create(parent,context)
     view.resetFiltersButton:SetScript('OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Reset All Recipe Filters',1,0.82,0)
         GameTooltip:AddLine('Resets Search, Profession, Known/Potential, Best only, Sellable, Sources, Skill range, Able/Craft, and Demand filters.',1,1,1,true)
+        if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
         GameTooltip:Show()
     end)
     view.resetFiltersButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
@@ -3004,8 +3186,9 @@ function provider.Create(parent,context)
                     elseif row.checkBtn.bg.SetColorTexture then row.checkBtn.bg:SetColorTexture(bgCol[1],bgCol[2],bgCol[3],bgAlpha) end
                 end
                 if type(row.checkBtn.tick)=='table' then
+                    local onAcc=(pal and pal.textOnAccent) or {1,1,1,1}
                     if row.checkBtn.tick.SetShown then row.checkBtn.tick:SetShown(vis) end
-                    if row.checkBtn.tick.SetVertexColor then row.checkBtn.tick:SetVertexColor(1,1,1,isName and 0.85 or 1) end
+                    if row.checkBtn.tick.SetVertexColor then row.checkBtn.tick:SetVertexColor(onAcc[1],onAcc[2],onAcc[3],isName and 0.85 or 1) end
                 end
                 local canUp=(not isName and i>2)
                 local canDown=(not isName and i<total)
@@ -3125,6 +3308,9 @@ function provider.Create(parent,context)
         if view.summary and view.summary.SetTextColor and pal and pal.textSecondary then
             view.summary:SetTextColor(pal.textSecondary[1],pal.textSecondary[2],pal.textSecondary[3],1)
         end
+        if view.emptyText and view.emptyText.SetTextColor and pal and pal.textSecondary then
+            view.emptyText:SetTextColor(pal.textSecondary[1],pal.textSecondary[2],pal.textSecondary[3],1)
+        end
         if label and label.SetTextColor and pal and pal.textSecondary then
             label:SetTextColor(pal.textSecondary[1],pal.textSecondary[2],pal.textSecondary[3],1)
         end
@@ -3157,7 +3343,30 @@ function provider.Create(parent,context)
     if T and T.OnModeChanged then
         T.OnModeChanged(applySuperListTheme)
     end
+    if T and T.OnCurrencyChanged then
+        T.OnCurrencyChanged(function()
+            if not shown(view) then return end
+            uiCache.boundCurRev=(T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
+            if tbl then
+                tbl.measuredStrings={}
+                tbl.measuredDataset=setmetatable({},{__mode='k'})
+            end
+            if uiCache.remeasureRecipeMoneySamples then uiCache.remeasureRecipeMoneySamples() end
+            local curW=(host and host.parent and host.parent.GetWidth and host.parent:GetWidth()) or view:GetWidth() or 0
+            if curW>0 then provider.Layout(curW) end
+            if tbl and tbl.updateHeaders then tbl.updateHeaders() end
+            provider.RepaintVisible()
+            if provider.RefreshQuickLook then provider.RefreshQuickLook() end
+        end)
+    end
     applySuperListTheme()
+    do
+        local initW = (context and context.parent and context.parent.GetWidth and context.parent:GetWidth())
+            or (parent and parent.GetWidth and parent:GetWidth()) or 0
+        if initW >= 400 and uiCache.layoutSuperListHeader then
+            uiCache.layoutSuperListHeader(initW)
+        end
+    end
     return view
 end
 local function effectiveLedgerVersion(store)
@@ -3510,6 +3719,9 @@ function provider.Refresh(context)
             if curChanged then provider.RepaintVisible() end
         end
         view.summary:SetText(string.format('%d / %d recipes',#uiCache.retainedResult,#rows))
+        if view.emptyText and view.emptyText.SetShown then
+            view.emptyText:SetShown(#uiCache.retainedResult == 0)
+        end
         host.statusText:SetText(context.scanBanner or string.format('%d recipes - %s',#uiCache.retainedResult,context.econInfo and context.econInfo.label or 'selected economy'))
         local top=uiCache.retainedResult[1]; provider.bestProfit=top and top.profit
         return provider.bestProfit
@@ -3614,6 +3826,7 @@ function provider.Refresh(context)
                 buildState.tier1Notified=false
             end
         end
+        if view.emptyText and view.emptyText.Hide then view.emptyText:Hide() end
         view.summary:SetText(rows and 'Updating recipes...' or 'Loading recipes...')
         local onProgress,rawOnComplete,onTierReady=makeForegroundHandlers(token)
         local finished=false
@@ -4421,7 +4634,8 @@ local function initQuickLook()
         hud.moverScrollThumb:SetColorTexture(unpack(pal.text))
         hud.win24Btn.selection:SetColorTexture(unpack(pal.text))
         hud.win7dBtn.selection:SetColorTexture(unpack(pal.text))
-        hud.addButton.fs:SetTextColor(unpack(pal.mode=='dark' and pal.winBg or pal.text))
+        local addCol=pal.textOnAccent or (pal.mode=='dark' and pal.winBg or pal.text)
+        hud.addButton.fs:SetTextColor(unpack(addCol))
         if hud.data then
             paintData()
             if shown(hud) then hud.Reposition() end
@@ -4624,6 +4838,7 @@ local function initQuickLook()
                 elseif GameTooltip.SetHyperlink then
                     GameTooltip:SetHyperlink('item:'..tostring(itemID))
                 end
+                if T and T.LiftTooltip then T.LiftTooltip(GameTooltip) end
                 GameTooltip:Show()
             end
         end)
@@ -4745,12 +4960,20 @@ local function initQuickLook()
                 return
             end
             if hud.data.kind and hud.data.kind~='recipe' then
-                if host.addQuickLookItem then host.addQuickLookItem(hud.data.kind,row) end
+                local added=host.addQuickLookItem and host.addQuickLookItem(hud.data.kind,row)
                 provider.RefreshQuickLook()
+                if added~=false then
+                    self:SetText('Added')
+                    if self.fs then self.fs:SetText('Added') end
+                end
                 return
             end
             local before=host.getRecipeShoppingQty(row)
-            if (host.adjustRecipeShoppingQty(row,1) or 0)>before then self:SetText('Added') end
+            local addOpts=(type(row)=='table' and row.reagentBuyCaps) and { buyCaps = row.reagentBuyCaps } or nil
+            if (host.adjustRecipeShoppingQty(row,1,addOpts) or 0)>before then
+                self:SetText('Added')
+                if self.fs then self.fs:SetText('Added') end
+            end
         end)
         hud.deepAnalysisButton:SetScript('OnClick',function()
             if not hud.row then return end
@@ -4953,6 +5176,7 @@ local function initQuickLook()
             end
         end
         hud.addButton:SetText('+ Add to Cart')
+        if hud.addButton.fs then hud.addButton.fs:SetText('+ Add to Cart') end
         hud.banner:Hide()
         showChartPoint(nil)
         if hud._appliedPalette~=pal then applyQuickLookTheme(nil,pal) else paintData() end
@@ -5011,12 +5235,15 @@ function provider.Layout(width,height,deferScrollRefresh)
     local minimum=4
     for _,col in ipairs(tbl.columns) do minimum=minimum+(col.minWidth or col.width)+5 end
     if active() and host.setMinimumWidth then
-        host.setMinimumWidth(minimum+(host.windowPadding or 0))
+        uiCache.safeSetMinWidth(host.setMinimumWidth, minimum, host.windowPadding or 0)
     end
     local w=tonumber(width) or 0
     if w<=0 then
         w=(host and host.parent and host.parent.GetWidth and host.parent:GetWidth()) or 0
         if w<=0 and view and view.GetWidth then w=view:GetWidth() or 0 end
+    end
+    if w>=400 and uiCache.layoutSuperListHeader then
+        uiCache.layoutSuperListHeader(w)
     end
     local hdrW=(tbl.headerBar and tbl.headerBar.GetWidth and tbl.headerBar:GetWidth()) or 0
     ns.Window.LayoutTable(tbl,math.max(hdrW,w-24),1,deferScrollRefresh)
@@ -5508,13 +5735,18 @@ do
 
     function H.resolveLegacy(context)
         local db = (context and context.db) or _G.MerchantMasterDB or {}
+        local honoredDiscount
+        if context and context.honoredDiscount ~= nil then
+            honoredDiscount = (context.honoredDiscount == true)
+        else
+            honoredDiscount = (db[dbPrefix .. 'Honored'] == true)
+        end
         local opts = {
             masterChefMode = (context and context.masterChefMode ~= nil) and context.masterChefMode
                 or ((db[dbPrefix .. 'MasterChef'] ~= nil) and db[dbPrefix .. 'MasterChef'] or 'auto'),
             barteringMode = (context and context.barteringMode ~= nil) and context.barteringMode
                 or ((db[dbPrefix .. 'Bartering'] ~= nil) and db[dbPrefix .. 'Bartering'] or 'auto'),
-            honoredDiscount = (context and context.honoredDiscount ~= nil) and (context.honoredDiscount == true)
-                or (db[dbPrefix .. 'Honored'] == true),
+            honoredDiscount = honoredDiscount,
         }
         local model = ns[spec.modelName]
         if model and model.ResolveLegacy then
@@ -5551,7 +5783,7 @@ do
         return (s:reverse():gsub('(%d%d%d)', '%1,'):reverse():gsub('^,', ''))
     end
 
-    function H.formatPlanSummary(plan)
+    function H.formatPlanSummary(plan, availW)
         if type(plan) ~= 'table' or type(plan.entries) ~= 'table' or #plan.entries == 0 then
             return 'No active plan'
         end
@@ -5563,6 +5795,12 @@ do
         local spendTxt = H.formatRoundedMoney(plan.totalSpend)
         local roi = number(plan.roiPct) and math.floor(plan.roiPct + 0.5) or 0
         local craftsTxt = H.formatIntComma(plan.totalCrafts or 0) .. 'x'
+        local w = tonumber(availW)
+        if w and w > 0 and w < 220 then
+            return string.format('%s: %s (+%d%% ROI)', prefix, profTxt, roi)
+        elseif w and w > 0 and w < 320 then
+            return string.format('%s: %s | +%d%% ROI | %s', prefix, profTxt, roi, craftsTxt)
+        end
         local vLoops = tonumber(plan.vendorLoopCount) or 0
         local loopPart = (vLoops > 0)
             and string.format(' · %d Vendor %s', vLoops, (vLoops == 1) and 'Loop' or 'Loops')
@@ -5613,7 +5851,11 @@ do
             v.queuePlanBtn:SetEnabled(hasEntries)
         end
         if v.planSummaryFs then
-            v.planSummaryFs:SetText(H.formatPlanSummary(S.activePlan))
+            local pw = (v.planBar and v.planBar.GetWidth and v.planBar:GetWidth())
+                or (S.host and S.host.parent and S.host.parent.GetWidth and S.host.parent:GetWidth())
+                or (v.GetWidth and v:GetWidth()) or 0
+            local availPlanW = (pw and pw > 0) and (pw - (16 + 96 + 6 + 94 + 6 + 102 + 6 + 88 + 10 + 10 + 118 + 12)) or nil
+            v.planSummaryFs:SetText(H.formatPlanSummary(S.activePlan, availPlanW))
         end
     end
 
@@ -6790,9 +7032,13 @@ do
                 local lbl = col.label or ''
                 local dispLbl = styled and string.upper(lbl) or lbl
                 if st and col.key == st.col then
+                    local chevTint = string.format(':%d:%d:%d',
+                        math.floor((activeCol[1] or 0) * 255 + 0.5),
+                        math.floor((activeCol[2] or 0.57) * 255 + 0.5),
+                        math.floor((activeCol[3] or 1) * 255 + 0.5))
                     local arrow = st.asc
-                        and (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:16:0|t')
-                        or (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:0:16|t')
+                        and (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:16:0' .. chevTint .. '|t')
+                        or (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:0:16' .. chevTint .. '|t')
                     btn.fs:SetText('|cff' .. activeHex .. dispLbl .. '|r' .. arrow)
                     if btn.fs.SetTextColor then btn.fs:SetTextColor(activeCol[1], activeCol[2], activeCol[3], 1) end
                 else
@@ -6832,8 +7078,9 @@ do
                     elseif row.checkBtn.bg.SetColorTexture then row.checkBtn.bg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], bgAlpha) end
                 end
                 if type(row.checkBtn.tick) == 'table' then
+                    local onAcc = (pal and pal.textOnAccent) or {1, 1, 1, 1}
                     if row.checkBtn.tick.SetShown then row.checkBtn.tick:SetShown(vis) end
-                    if row.checkBtn.tick.SetVertexColor then row.checkBtn.tick:SetVertexColor(1, 1, 1, isName and 0.85 or 1) end
+                    if row.checkBtn.tick.SetVertexColor then row.checkBtn.tick:SetVertexColor(onAcc[1], onAcc[2], onAcc[3], isName and 0.85 or 1) end
                 end
                 local canUp = (not isName and i > 2)
                 local canDown = (not isName and i < total)
@@ -8167,7 +8414,7 @@ do
         end
         local titleW = (v.hdrTitle and v.hdrTitle.GetStringWidth and v.hdrTitle:GetStringWidth()) or 0
         if titleW <= 0 then titleW = #(spec.title or '') * 8 + 16 end
-        local needSingleRowW = 16 + titleW + 10 + pillsW + 16 + 366
+        local needSingleRowW = 16 + titleW + 10 + pillsW + 16 + 256 + 110 + 24
         local wrapPills = (w < needSingleRowW)
         local row1H = wrapPills and 66 or 40
         if v._row1Wrap ~= wrapPills or v._row1Height ~= row1H then
@@ -8275,10 +8522,12 @@ do
         if not S.view or not S.tbl then return end
         local minimum = 4
         for _, col in ipairs(S.tbl.columns or {}) do
-            minimum = minimum + (col.minWidth or col.width) + 5
+            if not col._baseMinW then col._baseMinW = col.minWidth or col.width end
+            col.minWidth = col._baseMinW
+            minimum = minimum + col.minWidth + 5
         end
         if H.active() and S.host and S.host.setMinimumWidth then
-            S.host.setMinimumWidth(minimum + (S.host.windowPadding or 0))
+            uiCache.safeSetMinWidth(S.host.setMinimumWidth, minimum, S.host.windowPadding or 0)
         end
         local w = tonumber(width) or 0
         if w <= 0 then
@@ -8287,9 +8536,38 @@ do
         end
         if w > 0 then
             H.layoutRow2(w)
+            if S.view.planSummaryFs and S.activePlan then
+                local availPlanW = w - (16 + 96 + 6 + 94 + 6 + 102 + 6 + 88 + 10 + 10 + 118 + 12)
+                S.view.planSummaryFs:SetText(H.formatPlanSummary(S.activePlan, availPlanW))
+            end
         end
         local hdrW = (S.tbl.headerBar and S.tbl.headerBar.GetWidth and S.tbl.headerBar:GetWidth()) or 0
-        ns.Window.LayoutTable(S.tbl, math.max(hdrW, w - 24), 1, deferScrollRefresh)
+        local tblW = math.max(hdrW, w - 24)
+        if tblW > 0 and tblW < minimum and S.tbl.columns and #S.tbl.columns > 0 then
+            local cols = S.tbl.columns
+            local gapBudget = 4 + #cols * 5
+            local targetColsW = math.max(#cols * 18, tblW - gapBudget)
+            local rawColsW = minimum - gapBudget
+            local scale = targetColsW / math.max(1, rawColsW)
+            local used = 0
+            for _, col in ipairs(cols) do
+                local mw = math.max(18, math.floor(col._baseMinW * scale))
+                col.minWidth = mw
+                used = used + mw
+            end
+            local overflow = used - targetColsW
+            if overflow > 0 then
+                for i = #cols, 1, -1 do
+                    if overflow <= 0 then break end
+                    local trim = math.min(overflow, math.max(0, cols[i].minWidth - 18))
+                    if trim > 0 then
+                        cols[i].minWidth = cols[i].minWidth - trim
+                        overflow = overflow - trim
+                    end
+                end
+            end
+        end
+        ns.Window.LayoutTable(S.tbl, tblW, 1, deferScrollRefresh)
         local quickLook = ns.SuperList and ns.SuperList.GetQuickLookFrame and ns.SuperList.GetQuickLookFrame()
         if shown(quickLook) and quickLook.Reposition then quickLook.Reposition() end
     end
@@ -8615,6 +8893,9 @@ do
         bar:SetPoint('TOPLEFT', 0, 0)
         bar:SetPoint('TOPRIGHT', 0, 0)
         bar:SetHeight(40)
+        bar:SetScript('OnSizeChanged', function(_, bw)
+            if type(bw) == 'number' and bw >= 400 then H.layoutRow2(bw) end
+        end)
         v.headerBar = bar
         local barSep = bar:CreateTexture(nil, 'BORDER')
         barSep:SetPoint('BOTTOMLEFT', 0, 0)
@@ -9056,8 +9337,8 @@ do
         end)
         v.topNBtn:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
 
-        v.maxCraftsBtn = T.CreatePlateButton(planBar, 'Cap: Max', 116, 24, {variant='secondary', pill=true, dropdown=true, fontSize=11})
-        v.maxCraftsBtn:SetPoint('LEFT', v.topNBtn, 'RIGHT', 8, 0)
+        v.maxCraftsBtn = T.CreatePlateButton(planBar, 'Cap: Max', 94, 24, {variant='secondary', pill=true, dropdown=true, fontSize=11})
+        v.maxCraftsBtn:SetPoint('LEFT', v.topNBtn, 'RIGHT', 6, 0)
         v.maxCraftsBtn:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
         v.maxCraftsBtn:SetScript('OnClick', function(self, button)
             local db = (S.latest and S.latest.db) or _G.MerchantMasterDB
@@ -9086,8 +9367,8 @@ do
         end)
         v.maxCraftsBtn:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
 
-        v.budgetBtn = T.CreatePlateButton(planBar, 'Budget: Unlim', 112, 24, {variant='secondary', pill=true, dropdown=true, fontSize=11})
-        v.budgetBtn:SetPoint('LEFT', v.maxCraftsBtn, 'RIGHT', 8, 0)
+        v.budgetBtn = T.CreatePlateButton(planBar, 'Budget: Unlim', 102, 24, {variant='secondary', pill=true, dropdown=true, fontSize=11})
+        v.budgetBtn:SetPoint('LEFT', v.maxCraftsBtn, 'RIGHT', 6, 0)
         v.budgetBtn:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
         v.budgetBtn:SetScript('OnClick', function(self, button)
             local db = (S.latest and S.latest.db) or _G.MerchantMasterDB
@@ -9117,7 +9398,7 @@ do
         v.budgetBtn:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
 
         v.topOnlyBtn = T.CreatePlateButton(planBar, 'Top 10 Only', 88, 24, {variant='secondary', pill=true, fontSize=11})
-        v.topOnlyBtn:SetPoint('LEFT', v.budgetBtn, 'RIGHT', 8, 0)
+        v.topOnlyBtn:SetPoint('LEFT', v.budgetBtn, 'RIGHT', 6, 0)
         v.topOnlyBtn:SetScript('OnClick', function()
             local db = (S.latest and S.latest.db) or _G.MerchantMasterDB
             if not db then return end
@@ -9169,6 +9450,16 @@ do
         if T and T.AutoThemeText then T.AutoThemeText(planSummaryFs) end
         planSummaryFs:SetText('No active plan')
         v.planSummaryFs = planSummaryFs
+        planBar:EnableMouse(true)
+        planBar:SetScript('OnEnter', function(self)
+            local plan = S.activePlan
+            if type(plan) ~= 'table' or type(plan.entries) ~= 'table' or #plan.entries == 0 then return end
+            GameTooltip:SetOwner(self, 'ANCHOR_BOTTOM')
+            GameTooltip:AddLine('Active Profit Maximizer Plan', 1, 0.82, 0)
+            GameTooltip:AddLine(H.formatPlanSummary(plan), 0.30, 0.90, 0.45, true)
+            H.liftAndShowTooltip()
+        end)
+        planBar:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
     end
 
     function H.buildColumnPopover(v, T)
@@ -9176,11 +9467,14 @@ do
         local checkIconPath = (T and T.ASSETS and T.ASSETS.icon_check) or (uiCache.appleRoot .. 'icon_check')
         local pillTexPath = T and T.ASSETS and T.ASSETS.pill_fill
         local pop = CreateFrame('Frame', nil, v)
-        pop:SetSize(264, 38 + 20 + #C.VENDOR_COLUMNS * 24)
+        local rowsPerCol = math.ceil(#C.VENDOR_COLUMNS / 2)
+        local colW, colGap = 216, 12
+        pop:SetSize(12 + colW * 2 + colGap + 12, 48 + rowsPerCol * 24 + 8)
         pop:SetPoint('TOPRIGHT', v.colSettingsBtn, 'BOTTOMRIGHT', 0, -6)
         if pop.SetFrameStrata then pop:SetFrameStrata('DIALOG') end
         if v.GetFrameLevel and pop.SetFrameLevel then pop:SetFrameLevel((v:GetFrameLevel() or 1) + 40) end
         if pop.EnableMouse then pop:EnableMouse(true) end
+        uiCache.attachPopoverDismiss(pop, v.colSettingsBtn, function() vcProvider.ToggleColumnSettings(false) end)
         pop:Hide()
         pop.rows = {}
         pop._built = false
@@ -9206,10 +9500,11 @@ do
             pop.sep:SetPoint('TOPRIGHT', pop, 'TOPRIGHT', -10, -38)
             pop.sep:SetHeight(1)
             for idx = 1, #C.VENDOR_COLUMNS do
+                local colIdx = (idx <= rowsPerCol) and 0 or 1
+                local rowInCol = (idx <= rowsPerCol) and (idx - 1) or (idx - rowsPerCol - 1)
                 local row = CreateFrame('Frame', nil, pop)
-                row:SetHeight(24)
-                row:SetPoint('TOPLEFT', pop, 'TOPLEFT', 10, -48 - (idx - 1) * 24)
-                row:SetPoint('TOPRIGHT', pop, 'TOPRIGHT', -10, -48 - (idx - 1) * 24)
+                row:SetSize(colW, 24)
+                row:SetPoint('TOPLEFT', pop, 'TOPLEFT', 12 + colIdx * (colW + colGap), -46 - rowInCol * 24)
 
                 local chk = CreateFrame('Button', nil, row)
                 chk:SetSize(16, 16)
@@ -9499,6 +9794,17 @@ do
         elseif T and T.OnModeChanged then
             T.OnModeChanged(H.applyTheme)
         end
+        if T and T.OnCurrencyChanged then
+            T.OnCurrencyChanged(function()
+                if not shown(v) then return end
+                S.boundCurRev = (T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
+                local curW = (S.host and S.host.parent and S.host.parent.GetWidth and S.host.parent:GetWidth())
+                    or (v.GetWidth and v:GetWidth()) or 0
+                if curW > 0 then vcProvider.Layout(curW) end
+                if S.tbl and S.tbl.updateHeaders then S.tbl.updateHeaders() end
+                vcProvider.RepaintVisible()
+            end)
+        end
         H.applyTheme()
         return v
     end
@@ -9521,23 +9827,23 @@ do
             emptyMsg = 'No vendor-profitable crafts (Avg Profit > 0) match the active filters and Legacy settings.',
             showMasterChef = true,
             columns = {
-                {key='name',label='Name',width=128,minWidth=104,grow=450,align='LEFT',hint='Name: click to search AH, preview shopping, and pin Quick Look. Shift-click to quick-add.'},
-                {key='knownSort',label='Known',width=48,minWidth=46,grow=20,align='CENTER',defaultAsc=false,hint='Known: whether you (or an alt in All Chars mode) have learned the recipe.'},
-                {key='cdSort',label='CD',width=32,minWidth=26,grow=10,align='CENTER',defaultAsc=true,hint='CD: craft cooldown status. R = Ready, <H>h or <M>m = cooldown duration, - = no cooldown.'},
+                {key='name',label='Name',width=128,minWidth=88,grow=450,align='LEFT',hint='Name: click to search AH, preview shopping, and pin Quick Look. Shift-click to quick-add.'},
+                {key='knownSort',label='Known',width=48,minWidth=38,grow=20,align='CENTER',defaultAsc=false,hint='Known: whether you (or an alt in All Chars mode) have learned the recipe.'},
+                {key='cdSort',label='CD',width=32,minWidth=24,grow=10,align='CENTER',defaultAsc=true,hint='CD: craft cooldown status. R = Ready, <H>h or <M>m = cooldown duration, - = no cooldown.'},
                 {key='craftCost',label='Craft Cost',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_vendor_crafter',hint='Craft Cost: total reagent cost per craft, applying Bartering, Honored, and sub-craft settings.'},
                 {key='minVendor',label='Min Vendor',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_vendor_crafter',hint='Min Vendor: guaranteed NPC vendor sell revenue per craft without Master Chef double-proc.'},
                 {key='avgVendor',label='Avg Vendor',width=68,minWidth=62,grow=14,align='RIGHT',money=true,currencySection='table_vendor_crafter',hint='Avg Vendor: expected NPC vendor sell revenue per craft including Master Chef Cooking double-proc EV.'},
                 {key='maxVendor',label='Max Vendor',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_vendor_crafter',hint='Max Vendor: maximum NPC vendor sell revenue per craft on a Master Chef double-proc.'},
                 {key='avgProfit',label='Avg Profit',width=70,minWidth=64,grow=18,align='RIGHT',money=true,moneySigned=true,currencySection='table_vendor_crafter',defaultAsc=false,hint='Avg Profit: expected net vendor profit per craft (Avg Vendor - Craft Cost). Only Avg Profit > 0 rows are shown.'},
-                {key='marginPct',label='Margin',width=50,minWidth=46,grow=14,align='RIGHT',defaultAsc=false,hint='Margin: expected return on craft cost (Avg Profit / Craft Cost).'},
-                {key='moatScore',label='Buy Moat',width=82,minWidth=74,grow=45,align='CENTER',defaultAsc=false,hint='Buy Moat: how many profitable crafts exist in AH reagent depth before hitting supply or break-even walls.'},
-                {key='profitableCrafts',label='Max Crafts',width=60,minWidth=56,grow=16,align='RIGHT',defaultAsc=false,hint='Max Crafts: maximum profitable crafts supported by AH depth (Inf for unlimited vendor loops). Hover for safe/plan limits.'},
+                {key='marginPct',label='Margin',width=50,minWidth=42,grow=14,align='RIGHT',defaultAsc=false,hint='Margin: expected return on craft cost (Avg Profit / Craft Cost).'},
+                {key='moatScore',label='Buy Moat',width=82,minWidth=64,grow=45,align='CENTER',defaultAsc=false,hint='Buy Moat: how many profitable crafts exist in AH reagent depth before hitting supply or break-even walls.'},
+                {key='profitableCrafts',label='Max Crafts',width=60,minWidth=48,grow=16,align='RIGHT',defaultAsc=false,hint='Max Crafts: maximum profitable crafts supported by AH depth (Inf for unlimited vendor loops). Hover for safe/plan limits.'},
                 {key='buyCeiling',label='Buy Up To',width=70,minWidth=62,grow=14,align='RIGHT',money=true,currencySection='table_vendor_crafter',defaultAsc=false,hint='Buy Up To: marginal craft cost of the last profitable craft before hitting the break-even price wall (Vendor if all-vendor).'},
                 {key='totalProfitCap',label='Profit Cap',width=70,minWidth=62,grow=14,align='RIGHT',money=true,moneySigned=true,currencySection='table_vendor_crafter',defaultAsc=false,hint='Profit Cap: realizable profit in the active Top-N Plan (or standalone total profit cap across profitable reagent lots).'},
-                {key='requiredSkill',label='Level',width=54,minWidth=48,grow=14,align='LEFT',hint='Level: profession abbreviation and required profession skill.'},
-                {key='sourceLabel',label='Source',width=48,minWidth=44,grow=14,align='LEFT',hint='Source: recipe acquisition (Merchant, Vendor, Trainer, AH, Quest, Drop, Starter).'},
+                {key='requiredSkill',label='Level',width=54,minWidth=42,grow=14,align='LEFT',hint='Level: profession abbreviation and required profession skill.'},
+                {key='sourceLabel',label='Source',width=48,minWidth=38,grow=14,align='LEFT',hint='Source: recipe acquisition (Merchant, Vendor, Trainer, AH, Quest, Drop, Starter).'},
                 {key='buyCostCopper',label='Buy Recipe',width=64,minWidth=60,grow=12,align='RIGHT',money=true,currencySection='table_vendor_crafter',hint='Buy Recipe: one-time recipe acquisition cost. * marks an estimated Favor equivalent.'},
-                {key='wowheadURL',label='WH',width=28,minWidth=26,grow=8,align='CENTER',hint='Wowhead: copy the recipe item or spell URL with the Ctrl+C window.'},
+                {key='wowheadURL',label='WH',width=28,minWidth=24,grow=8,align='CENTER',hint='Wowhead: copy the recipe item or spell URL with the Ctrl+C window.'},
             },
         })
         ns.VendorCrafter = vc
@@ -9562,25 +9868,25 @@ do
             showMasterChef = false,
             showArcaneSalvager = true,
             columns = {
-                {key='name',label='Name',width=128,minWidth=104,grow=420,align='LEFT',hint='Name: click to search AH, preview shopping, and pin Quick Look. Shift-click to quick-add.'},
-                {key='knownSort',label='Known',width=48,minWidth=46,grow=20,align='CENTER',defaultAsc=false,hint='Known: whether you (or an alt in All Chars mode) have learned the recipe.'},
-                {key='cdSort',label='CD',width=32,minWidth=26,grow=10,align='CENTER',defaultAsc=true,hint='CD: craft cooldown status. R = Ready, <H>h or <M>m = cooldown duration, - = no cooldown.'},
+                {key='name',label='Name',width=128,minWidth=88,grow=420,align='LEFT',hint='Name: click to search AH, preview shopping, and pin Quick Look. Shift-click to quick-add.'},
+                {key='knownSort',label='Known',width=48,minWidth=38,grow=20,align='CENTER',defaultAsc=false,hint='Known: whether you (or an alt in All Chars mode) have learned the recipe.'},
+                {key='cdSort',label='CD',width=32,minWidth=24,grow=10,align='CENTER',defaultAsc=true,hint='CD: craft cooldown status. R = Ready, <H>h or <M>m = cooldown duration, - = no cooldown.'},
                 {key='craftCost',label='Craft Cost',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Craft Cost: total reagent cost per craft, applying Bartering, Honored, and sub-craft settings.'},
-                {key='deSummary',label='Primary DE',width=112,minWidth=92,grow=160,align='LEFT',hint='Primary DE: highest-chance enchanting material received when disenchanting the crafted item.'},
+                {key='deSummary',label='Primary DE',width=112,minWidth=76,grow=160,align='LEFT',hint='Primary DE: highest-chance enchanting material received when disenchanting the crafted item.'},
                 {key='minDE',label='Min DE',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Min DE: worst-case net AH disenchant roll per craft after AH cut.'},
                 {key='avgDE',label='Avg DE',width=68,minWidth=62,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Avg DE: expected net AH disenchant value per craft using built-in Forever disenchant probabilities and tracked prices.'},
                 {key='avgDEAS',label='Avg DE (AS)',width=72,minWidth=64,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Avg DE (AS): expected net disenchant value per craft with Arcane Salvager (+20% on variable quantity drops e.g. 1-2, 2-5; no bonus on fixed 1x drops).'},
                 {key='maxDE',label='Max DE',width=66,minWidth=60,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Max DE: best-case net AH disenchant roll per craft after AH cut.'},
                 {key='avgProfit',label='Avg Profit',width=70,minWidth=64,grow=18,align='RIGHT',money=true,moneySigned=true,currencySection='table_disenchant_crafter',defaultAsc=false,hint='Avg Profit: expected net disenchant profit per craft (Avg DE - Craft Cost).'},
-                {key='marginPct',label='Margin',width=50,minWidth=46,grow=14,align='RIGHT',defaultAsc=false,hint='Margin: expected return on craft cost (Avg Profit / Craft Cost).'},
-                {key='moatScore',label='Buy Moat',width=82,minWidth=74,grow=45,align='CENTER',defaultAsc=false,hint='Buy Moat: how many profitable crafts exist in AH reagent depth before hitting supply or break-even walls.'},
-                {key='profitableCrafts',label='Max Crafts',width=60,minWidth=56,grow=16,align='RIGHT',defaultAsc=false,hint='Max Crafts: maximum profitable crafts supported by AH depth (Inf for unlimited vendor loops).'},
+                {key='marginPct',label='Margin',width=50,minWidth=42,grow=14,align='RIGHT',defaultAsc=false,hint='Margin: expected return on craft cost (Avg Profit / Craft Cost).'},
+                {key='moatScore',label='Buy Moat',width=82,minWidth=64,grow=45,align='CENTER',defaultAsc=false,hint='Buy Moat: how many profitable crafts exist in AH reagent depth before hitting supply or break-even walls.'},
+                {key='profitableCrafts',label='Max Crafts',width=60,minWidth=48,grow=16,align='RIGHT',defaultAsc=false,hint='Max Crafts: maximum profitable crafts supported by AH depth (Inf for unlimited vendor loops).'},
                 {key='buyCeiling',label='Buy Up To',width=70,minWidth=62,grow=14,align='RIGHT',money=true,currencySection='table_disenchant_crafter',defaultAsc=false,hint='Buy Up To: marginal craft cost of the last profitable craft before hitting the break-even price wall.'},
                 {key='totalProfitCap',label='Profit Cap',width=70,minWidth=62,grow=14,align='RIGHT',money=true,moneySigned=true,currencySection='table_disenchant_crafter',defaultAsc=false,hint='Profit Cap: realizable profit in the active Top-N Plan (or standalone total profit cap across profitable reagent lots).'},
-                {key='requiredSkill',label='Level',width=54,minWidth=48,grow=14,align='LEFT',hint='Level: profession abbreviation and required profession skill.'},
-                {key='sourceLabel',label='Source',width=48,minWidth=44,grow=14,align='LEFT',hint='Source: recipe acquisition (Merchant, Vendor, Trainer, AH, Quest, Drop, Starter).'},
+                {key='requiredSkill',label='Level',width=54,minWidth=42,grow=14,align='LEFT',hint='Level: profession abbreviation and required profession skill.'},
+                {key='sourceLabel',label='Source',width=48,minWidth=38,grow=14,align='LEFT',hint='Source: recipe acquisition (Merchant, Vendor, Trainer, AH, Quest, Drop, Starter).'},
                 {key='buyCostCopper',label='Buy Recipe',width=64,minWidth=60,grow=12,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Buy Recipe: one-time recipe acquisition cost. * marks an estimated Favor equivalent.'},
-                {key='wowheadURL',label='WH',width=28,minWidth=26,grow=8,align='CENTER',hint='Wowhead: copy the recipe item or spell URL with the Ctrl+C window.'},
+                {key='wowheadURL',label='WH',width=28,minWidth=24,grow=8,align='CENTER',hint='Wowhead: copy the recipe item or spell URL with the Ctrl+C window.'},
             },
             numericKeys = {
                 craftCost = true, minDE = true, avgDE = true, avgDEAS = true, maxDE = true,
@@ -9966,7 +10272,7 @@ do
         local parent = pop:GetParent() or S.view
         local scale = parent and parent.GetEffectiveScale and parent:GetEffectiveScale() or 1
         local pL, pT, pR, pB = uiCache.frameBounds(parent, scale)
-        local cL, cT, cR, cB = uiCache.frameBounds(ownerCell, scale)
+        local cL, cT, cR = uiCache.frameBounds(ownerCell, scale)
         if not (pL and cL) then return end
         local x = cR - pL + 8
         if x + HEAT_POPOVER_W > (pR - pL - 6) then
@@ -10096,9 +10402,13 @@ do
                     local lbl = col.label or ''
                     local dispLbl = styled and string.upper(lbl) or lbl
                     if sort.col == col.key then
+                        local chevTint = string.format(':%d:%d:%d',
+                            math.floor((activeCol[1] or 0) * 255 + 0.5),
+                            math.floor((activeCol[2] or 0.57) * 255 + 0.5),
+                            math.floor((activeCol[3] or 1) * 255 + 0.5))
                         local arrow = sort.asc
-                            and (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:16:0|t')
-                            or (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:0:16|t')
+                            and (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:16:0' .. chevTint .. '|t')
+                            or (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:0:16' .. chevTint .. '|t')
                         btn.fs:SetText('|cff' .. activeHex .. dispLbl .. '|r' .. arrow)
                         if btn.fs.SetTextColor then btn.fs:SetTextColor(activeCol[1], activeCol[2], activeCol[3], 1) end
                     else
@@ -10135,6 +10445,8 @@ do
             and cached.priceVer == ((ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch) then
             return cached.values
         end
+        local mutedHex = (pal and pal.hexMuted) or colorHex(pal and pal.textMuted, '888888')
+        local naTag = '|cff' .. mutedHex .. 'n/a|r'
         local values = {}
         values.name = data.name or ''
         values.categoryLabel = text(data.categoryLabel) ~= '' and data.categoryLabel or 'Item'
@@ -10142,10 +10454,10 @@ do
         values.listed = (number(data.listed) and data.listed > 0) and tostring(math.floor(data.listed + 0.5)) or '0'
         local gs = text(data.goodShort)
         values.goodScore = gs ~= '' and H.compactRatingBadge(gs) or '-'
-        values.unitAH = number(data.unitAH) and uiCache.moneyNoCopperGold(data.unitAH, false, 'table_all_items') or '|cff888888n/a|r'
-        values.vendorSell = number(data.vendorSell) and uiCache.moneyNoCopperGold(data.vendorSell, false, 'table_all_items') or '|cff888888n/a|r'
+        values.unitAH = number(data.unitAH) and uiCache.moneyNoCopperGold(data.unitAH, false, 'table_all_items') or naTag
+        values.vendorSell = number(data.vendorSell) and uiCache.moneyNoCopperGold(data.vendorSell, false, 'table_all_items') or naTag
         values.salesPerDay = formatSalesCell(data.salesPerDay, pal)
-        values.turnoverPerDay = number(data.turnoverPerDay) and uiCache.moneyNoCopperGold(data.turnoverPerDay, false, 'table_all_items') or '|cff888888n/a|r'
+        values.turnoverPerDay = number(data.turnoverPerDay) and uiCache.moneyNoCopperGold(data.turnoverPerDay, false, 'table_all_items') or naTag
         local dm = type(data.demand) == 'table' and data.demand or nil
         local dmBadge = dm and (dm.shortBadge or dm.badge or dm.heatBadge or dm.label) or ''
         dmBadge = uiCache.normalizeDemandBadge(dm, dmBadge) or ''
@@ -10155,7 +10467,7 @@ do
         local uc = number(data.usedInCount) or 0
         values.usedInCount = uc > 0 and tostring(uc) or '-'
         values.sourceLabel = text(data.sourceLabel) ~= '' and data.sourceLabel or '-'
-        values.marketValue = number(data.marketValue) and uiCache.moneyNoCopperGold(data.marketValue, false, 'table_all_items') or '|cff888888n/a|r'
+        values.marketValue = number(data.marketValue) and uiCache.moneyNoCopperGold(data.marketValue, false, 'table_all_items') or naTag
         values.craftCost = number(data.craftCost) and uiCache.moneyNoCopperGold(data.craftCost, false, 'table_all_items') or '-'
         if number(data.profit) then
             local p = data.profit
@@ -10395,13 +10707,13 @@ do
             GameTooltip:AddDoubleLine('Skill Req', tostring(data.requiredSkill), 0.72, 0.72, 0.76, 1, 1, 1)
         end
         GameTooltip:AddLine(' ', 1, 1, 1)
-        GameTooltip:AddDoubleLine('AH Price', number(data.unitAH) and money(data.unitAH) or 'n/a', 0.72, 0.72, 0.76, 1, 1, 1)
-        GameTooltip:AddDoubleLine('Vendor Sell', number(data.vendorSell) and money(data.vendorSell) or 'n/a', 0.72, 0.72, 0.76, 1, 1, 1)
+        GameTooltip:AddDoubleLine('AH Price', number(data.unitAH) and money(data.unitAH, false, 'table_all_items') or 'n/a', 0.72, 0.72, 0.76, 1, 1, 1)
+        GameTooltip:AddDoubleLine('Vendor Sell', number(data.vendorSell) and money(data.vendorSell, false, 'table_all_items') or 'n/a', 0.72, 0.72, 0.76, 1, 1, 1)
         if number(data.craftCost) then
-            GameTooltip:AddDoubleLine('Craft Cost', money(data.craftCost), 0.72, 0.72, 0.76, 1, 1, 1)
+            GameTooltip:AddDoubleLine('Craft Cost', money(data.craftCost, false, 'table_all_items'), 0.72, 0.72, 0.76, 1, 1, 1)
         end
         if number(data.profit) then
-            GameTooltip:AddDoubleLine('Craft Profit', money(data.profit, true), 0.72, 0.72, 0.76, data.profit >= 0 and 0.25 or 1, data.profit >= 0 and 0.9 or 0.35, 0.35)
+            GameTooltip:AddDoubleLine('Craft Profit', money(data.profit, true, 'table_all_items'), 0.72, 0.72, 0.76, data.profit >= 0 and 0.25 or 1, data.profit >= 0 and 0.9 or 0.35, 0.35)
         end
         GameTooltip:AddDoubleLine('Listed / Owned', string.format('%d / %d', math.floor(tonumber(data.listed) or 0), math.floor(tonumber(data.ownedQty) or 0)), 0.72, 0.72, 0.76, 1, 1, 1)
         local used = type(data.usedInRecipes) == 'table' and data.usedInRecipes or {}
@@ -10419,7 +10731,7 @@ do
             end
         end
         GameTooltip:AddLine(' ', 1, 1, 1)
-        GameTooltip:AddLine('Click for Item Quick Look | Hold Shift + Click to add to Shopping List', 0.4, 1, 0.6, true)
+        GameTooltip:AddLine('Left-Click: Quick Look | Right-Click: Deep Analysis | Shift+Click: Shopping List', 0.4, 1, 0.6, true)
         H.liftAndShowTooltip()
     end
 
@@ -10438,6 +10750,7 @@ do
                 local icon = cell:CreateTexture(nil, 'ARTWORK')
                 icon:SetSize(16, 16)
                 icon:SetPoint('LEFT', 2, 0)
+                if icon.SetTexCoord then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
                 cell.icon = icon
             end
             local fs = cell:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
@@ -10506,6 +10819,11 @@ do
                     end
                     if S.host and S.host.openQuickLook then
                         S.host.openQuickLook('item', data, { owner = row, toggle = true })
+                    end
+                elseif button == 'RightButton' then
+                    local openFn = (S.host and S.host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
+                    if type(openFn) == 'function' then
+                        openFn({ kind = 'item', row = data }, { tab = 'all_items', wasQuickLookOpen = false })
                     end
                 end
             end)
@@ -10583,7 +10901,11 @@ do
                     if data and vals then
                         if cell.fs then
                             if cell.fs.SetJustifyV then cell.fs:SetJustifyV('MIDDLE') end
-                            if col.key == 'name' then
+                            local cellTxt = vals[col.key] or '-'
+                            if cellTxt == '-' then
+                                local c = (pal and pal.textMuted) or C.FALLBACK.muted
+                                cell.fs:SetTextColor(c[1], c[2], c[3], 1)
+                            elseif col.key == 'name' then
                                 local c = (pal and pal.text) or C.FALLBACK.text
                                 cell.fs:SetTextColor(c[1], c[2], c[3], 1)
                             elseif col.key == 'categoryLabel' or col.key == 'sourceLabel' then
@@ -10593,7 +10915,7 @@ do
                                 local c = (pal and pal.text) or C.FALLBACK.text
                                 cell.fs:SetTextColor(c[1], c[2], c[3], 1)
                             end
-                            cell.fs:SetText(vals[col.key] or '-')
+                            cell.fs:SetText(cellTxt)
                         end
                         if cell.icon then
                             cell.icon:SetTexture(data.icon or ns.QUESTION_ICON)
@@ -10650,6 +10972,11 @@ do
                     end
                     if S.host and S.host.openQuickLook then
                         S.host.openQuickLook('item', self.data, { owner = self, toggle = true })
+                    end
+                elseif button == 'RightButton' then
+                    local openFn = (S.host and S.host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
+                    if type(openFn) == 'function' then
+                        openFn({ kind = 'item', row = self.data }, { tab = 'all_items', wasQuickLookOpen = false })
                     end
                 end
             end)
@@ -10724,14 +11051,17 @@ do
 
     function H.buildColumnPopover(v, T)
         local pop = CreateFrame('Frame', nil, v)
-        pop:SetSize(288, 396)
+        local rowsPerCol = math.ceil(#C.ITEM_COLUMNS / 2)
+        local colW, colGap = 216, 12
+        pop:SetSize(12 + colW * 2 + colGap + 12, 46 + rowsPerCol * 21 + 8)
         pop:SetPoint('TOPRIGHT', v.colSettingsBtn, 'BOTTOMRIGHT', 0, -6)
         if pop.SetFrameStrata then pop:SetFrameStrata('DIALOG') end
         if v.GetFrameLevel and pop.SetFrameLevel then pop:SetFrameLevel((v:GetFrameLevel() or 2) + 80) end
         pop:EnableMouse(true)
+        uiCache.attachPopoverDismiss(pop, v.colSettingsBtn, function() aiProvider.ToggleColumnSettings(false) end)
         pop:Hide()
         if T and T.NineApple then
-            pop.surface = T.NineApple(pop, 'glass_r16', T.COLORS and T.COLORS.toolbarBg, T.COLORS and T.COLORS.borderStrong, { noSpecular = true })
+            pop.surface = T.NineApple(pop, 'glass_r12', 'cardBg', 'borderStrong', { layer = 'BACKGROUND', sub = -1, noSpecular = true })
         else
             pop.bg = pop:CreateTexture(nil, 'BACKGROUND')
             pop.bg:SetAllPoints()
@@ -10748,13 +11078,16 @@ do
         pop.resetBtn:SetPoint('RIGHT', pop.closeBtn, 'LEFT', -6, 0)
         pop.resetBtn:SetScript('OnClick', function() aiProvider.ResetColumns() end)
 
+        local chevPath = (T and T.ASSETS and T.ASSETS.icon_chevron_down) or (uiCache.appleRoot .. 'icon_chevron_down')
         pop.rows = {}
         local byKey = {}
         for _, c in ipairs(C.ITEM_COLUMNS) do byKey[c.key] = c end
         for idx = 1, #C.ITEM_COLUMNS do
+            local colIdx = (idx <= rowsPerCol) and 0 or 1
+            local rowInCol = (idx <= rowsPerCol) and (idx - 1) or (idx - rowsPerCol - 1)
             local r = CreateFrame('Frame', nil, pop)
-            r:SetSize(264, 19)
-            r:SetPoint('TOPLEFT', pop, 'TOPLEFT', 12, -38 - (idx - 1) * 20)
+            r:SetSize(colW, 20)
+            r:SetPoint('TOPLEFT', pop, 'TOPLEFT', 12 + colIdx * (colW + colGap), -38 - rowInCol * 21)
             local cb = CreateFrame('CheckButton', nil, r, 'UICheckButtonTemplate')
             cb:SetSize(18, 18)
             cb:SetPoint('LEFT', r, 'LEFT', 0, 0)
@@ -10765,18 +11098,18 @@ do
             end)
             local lbl = r:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
             lbl:SetPoint('LEFT', cb, 'RIGHT', 6, 0)
-            lbl:SetPoint('RIGHT', r, 'RIGHT', -48, 0)
+            lbl:SetPoint('RIGHT', r, 'RIGHT', -44, 0)
             lbl:SetJustifyH('LEFT')
             lbl:SetWordWrap(false)
             applyFont(lbl, 11, 'regular')
             local up = CreateFrame('Button', nil, r)
             up:SetSize(18, 18)
             up:SetPoint('RIGHT', r, 'RIGHT', -22, 0)
-            up.fs = up:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-            up.fs:SetAllPoints()
-            up.fs:SetJustifyH('CENTER')
-            up.fs:SetText('^')
-            applyFont(up.fs, 11, 'semibold')
+            up.icon = up:CreateTexture(nil, 'ARTWORK')
+            up.icon:SetSize(10, 10)
+            up.icon:SetPoint('CENTER', 0, 0)
+            up.icon:SetTexture(chevPath)
+            if up.icon.SetTexCoord then up.icon:SetTexCoord(0, 1, 1, 0) end
             up:SetScript('OnClick', function()
                 if r.colKey then aiProvider.MoveColumn(r.colKey, -1) end
             end)
@@ -10784,11 +11117,11 @@ do
             local dn = CreateFrame('Button', nil, r)
             dn:SetSize(18, 18)
             dn:SetPoint('RIGHT', r, 'RIGHT', -2, 0)
-            dn.fs = dn:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-            dn.fs:SetAllPoints()
-            dn.fs:SetJustifyH('CENTER')
-            dn.fs:SetText('v')
-            applyFont(dn.fs, 11, 'semibold')
+            dn.icon = dn:CreateTexture(nil, 'ARTWORK')
+            dn.icon:SetSize(10, 10)
+            dn.icon:SetPoint('CENTER', 0, 0)
+            dn.icon:SetTexture(chevPath)
+            if dn.icon.SetTexCoord then dn.icon:SetTexCoord(0, 1, 0, 1) end
             dn:SetScript('OnClick', function()
                 if r.colKey then aiProvider.MoveColumn(r.colKey, 1) end
             end)
@@ -10806,6 +11139,7 @@ do
         local pal = getThemePalette()
         local tc = (pal and pal.text) or C.FALLBACK.text
         local mc = (pal and pal.textMuted) or C.FALLBACK.muted
+        local sc = (pal and pal.textSecondary) or C.FALLBACK.secondary
         for idx, r in ipairs(pop.rows or {}) do
             local key = cfg.order[idx]
             local col = key and byKey[key]
@@ -10819,8 +11153,18 @@ do
                     if col.locked then r.cb:Disable() else r.cb:Enable() end
                 end
                 r.lbl:SetTextColor(vis and tc[1] or mc[1], vis and tc[2] or mc[2], vis and tc[3] or mc[3], 1)
-                if r.up.SetEnabled then r.up:SetEnabled(not col.locked and idx > 2) end
-                if r.dn.SetEnabled then r.dn:SetEnabled(not col.locked and idx < #cfg.order) end
+                local canUp = not col.locked and idx > 2
+                local canDn = not col.locked and idx < #cfg.order
+                if r.up.SetEnabled then r.up:SetEnabled(canUp) end
+                if r.dn.SetEnabled then r.dn:SetEnabled(canDn) end
+                if r.up.icon and r.up.icon.SetVertexColor then
+                    local uc = canUp and sc or mc
+                    r.up.icon:SetVertexColor(uc[1], uc[2], uc[3], canUp and (uc[4] or 1) or 0.35)
+                end
+                if r.dn.icon and r.dn.icon.SetVertexColor then
+                    local dc = canDn and sc or mc
+                    r.dn.icon:SetVertexColor(dc[1], dc[2], dc[3], canDn and (dc[4] or 1) or 0.35)
+                end
             else
                 r.colKey = nil
                 r:Hide()
@@ -10833,7 +11177,7 @@ do
         if not pop then return end
         local pal = getThemePalette()
         if pop.surface and pop.surface.UpdateTheme and pal then
-            pop.surface:UpdateTheme(pal.toolbarBg, pal.borderStrong)
+            pop.surface:UpdateTheme(pal.cardBg or 'cardBg', pal.borderStrong or 'borderStrong')
         end
         if pop.titleFs and pal and pal.text then
             pop.titleFs:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1)
@@ -11959,6 +12303,13 @@ do
         local t = S.tbl
         local v = S.view
         if not (t and v) then return end
+        local minimum = 4
+        for _, col in ipairs(t.columns or {}) do
+            minimum = minimum + (col.minWidth or col.width) + 5
+        end
+        if H.active() and S.host and S.host.setMinimumWidth then
+            uiCache.safeSetMinWidth(S.host.setMinimumWidth, minimum, S.host.windowPadding or 0)
+        end
         local w = tonumber(width) or (v.GetWidth and v:GetWidth()) or 0
         if w <= 0 then return end
         if ns.Window and ns.Window.LayoutTable then
@@ -12218,6 +12569,16 @@ do
             T.RegisterWidget(v, H.applyTheme)
         elseif T and T.OnModeChanged then
             T.OnModeChanged(H.applyTheme)
+        end
+        if T and T.OnCurrencyChanged then
+            T.OnCurrencyChanged(function()
+                if not shown(v) then return end
+                S.boundCurRev = (T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
+                local curW = (S.host and S.host.parent and S.host.parent.GetWidth and S.host.parent:GetWidth())
+                    or (v.GetWidth and v:GetWidth()) or 0
+                if curW > 0 then aiProvider.Layout(curW) end
+                aiProvider.RepaintVisible()
+            end)
         end
         H.applyTheme()
         return v

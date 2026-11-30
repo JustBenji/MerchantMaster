@@ -1228,6 +1228,108 @@ do
         end
         check(not dupFound, "S14 Inventory DUP_LEDGER does not false-flag MAIL_ITEM custody rows")
     end)
+
+    -----------------------------------------------------------------------------------------------
+    -- Scenario 15: Cycle 2 Hardening Regressions (H-ANA-12, 15, 16, 17, 18, 19, 20)
+    -----------------------------------------------------------------------------------------------
+    runScenario("Cycle 2 Hardening: H-ANA-12, 15, 16, 17, 18, 19, 20", function()
+        -- H-ANA-15: DST-safe PeriodBounds at 00:30 post-DST & overview daysInPeriod across spring-forward
+        local tPostDst = os.time({ year = 2026, month = 3, day = 30, hour = 0, min = 30, sec = 0 })
+        local f7, t7 = M.PeriodBounds("7d", tPostDst)
+        eq(f7, "2026-03-24", "H-ANA-15 PeriodBounds('7d', 2026-03-30 00:30) starts 2026-03-24")
+        eq(t7, "2026-03-30", "H-ANA-15 PeriodBounds('7d', 2026-03-30 00:30) ends 2026-03-30")
+        local f2, t2 = M.PeriodBounds("2d", tPostDst)
+        eq(f2, "2026-03-29", "H-ANA-15 PeriodBounds('2d', 2026-03-30 00:30) starts 2026-03-29")
+        eq(t2, "2026-03-30", "H-ANA-15 PeriodBounds('2d', 2026-03-30 00:30) ends 2026-03-30")
+
+        local savedNow = now
+        now = os.time({ year = 2026, month = 3, day = 29, hour = 14, min = 0, sec = 0 })
+        S.Append({ type = "AH_SELL", itemID = 12363, qty = 1, unit = 1000, total = 950, time = os.time({ year = 2026, month = 3, day = 28, hour = 10, min = 0, sec = 0 }), where = "AH", extra = { gross = 1000, fee = 50 } })
+        S.Append({ type = "AH_SELL", itemID = 12363, qty = 1, unit = 1000, total = 950, time = os.time({ year = 2026, month = 3, day = 29, hour = 10, min = 0, sec = 0 }), where = "AH", extra = { gross = 1000, fee = 50 } })
+        M.Invalidate()
+        local ov7 = M.Compute("overview", { char = "all", period = "7d" })
+        eq(ov7.kpis.daysInPeriod, 7, "H-ANA-15 overview 7d across spring-forward DST counts 7 days")
+        local ovAll = M.Compute("overview", { char = "all", period = "all" })
+        eq(ovAll.kpis.daysInPeriod, 2, "H-ANA-15 overview all (2026-03-28..29) across spring-forward DST counts 2 days")
+        now = savedNow
+
+        -- H-ANA-16: overview (seriesOnly=true) vs portfolio (seriesOnly=false) DB.wealth parity
+        resetState()
+        local dk = S.DayKey(now)
+        S.SaveSnapshot(charKey, dk, { gold = 1000, items = 500, listed = 0, econ = econKey, time = now })
+        S.db.lots = { [charKey] = { [12363] = { { qty = 1, unit = 1200, postedAt = now } } } }
+        S.db.wealth = {
+            [charKey] = {
+                at = now,
+                econ = econKey,
+                cats = {
+                    bags = { { id = 12363, qty = 2, unit = 1500, total = 3000, name = "Arcane Crystal" } },
+                    bank = {}, mail = {}, gear = {},
+                },
+            },
+        }
+        M.Invalidate()
+        local pf1 = M.Compute("portfolio", { char = "all", econ = econKey, period = "30d" })
+        local ov1 = M.Compute("overview", { char = "all", econ = econKey, period = "30d" })
+        eq(pf1.latestTotal, ov1.wealth[#ov1.wealth].total, "H-ANA-16 snaps+wealth+lots overview matches portfolio latestTotal")
+
+        -- Wealth-only character (empty DB.snaps & DB.lots)
+        S.db.snaps = {}
+        S.db.lots = {}
+        M.Invalidate()
+        local pf2 = M.Compute("portfolio", { char = "all", econ = econKey, period = "30d" })
+        local ov2 = M.Compute("overview", { char = "all", econ = econKey, period = "30d" })
+        eq(#pf2.byChar, 1, "H-ANA-16 wealth-only char included in portfolio.byChar")
+        check(pf2.latestTotal > 0, "H-ANA-16 wealth-only char has positive latestTotal")
+        eq(pf2.latestTotal, ov2.wealth[#ov2.wealth].total, "H-ANA-16 wealth-only overview matches portfolio latestTotal")
+
+        -- H-ANA-12, H-ANA-17, H-ANA-18: corrupt scalar SV sub-tables survive Inventory + Model without error
+        S.db.snaps = { [charKey] = "bad_snaps" }
+        S.db.lots = { [charKey] = "bad_char_lots", [altKey] = { [12363] = "bad_item_lots" } }
+        S.db.wealth = { [charKey] = { at = now, econ = econKey, cats = { bags = "bad_bags", bank = 1, mail = false, gear = "g" } } }
+        S.db.inventory = { [charKey] = { econ = econKey, updatedAt = now, mailAt = now + 10, bags = "b", bank = 7, mail = 42, gear = "g", boundBags = "bad_bb", boundBank = 42 } }
+        S.db.basis = { [econKey] = { [12363] = "bad_basis" } }
+        S.db.dayStats = { [dk] = { [charKey] = { tiers = { Apprentice = "bad_tier_string" } } } }
+        S.db.loot = { ["1234-bad"] = { [charKey] = { ["12363|Mob|Orgrimmar"] = 2 } } }
+        M.Invalidate()
+        local okBd = pcall(Inv.GetItemBreakdown, 12363, econKey)
+        check(okBd, "H-ANA-12 Inventory.GetItemBreakdown survives scalar bags/bank/mail/gear")
+        local okAn = pcall(Inv.AnalyzePortfolio, { char = charKey, econ = econKey, bankOpen = false })
+        check(okAn, "H-ANA-12 Inventory.AnalyzePortfolio survives corrupt scalar wealth/lots/inventory/basis")
+        local okSy = pcall(Inv.SyncPortfolio, { char = charKey, econ = econKey, bankOpen = false, liveBags = { [12363] = 1 } })
+        check(okSy, "H-ANA-12 Inventory.SyncPortfolio survives corrupt scalar wealth/lots/inventory/basis")
+        local okOv = pcall(M.Compute, "overview", { char = "all", period = "30d" })
+        local okPf = pcall(M.Compute, "portfolio", { char = "all", period = "30d" })
+        local okAv = pcall(M.Compute, "averages", { char = "all", period = "30d" })
+        local okLd = pcall(M.Compute, "ledger", { char = "all", period = "all" })
+        local okQl = pcall(M.QueryLedger, { char = "all", period = "all" }, 0, 50)
+        local okMx = pcall(M.GetInventoryMatrix, { wealthMode = true })
+        check(okOv and okPf and okAv and okLd and okQl, "H-ANA-17 Model.Compute/QueryLedger survive scalar snaps/wealth/tiers & bad loot day key")
+        check(okMx, "H-ANA-18 Model.GetInventoryMatrix(wealthMode=true) survives scalar boundBags/boundBank")
+
+        -- H-ANA-19: CaptureGuildSnapshot rejects NaN/Inf/fractional/negative IDs, qtys & gold
+        local gSnap = Inv.CaptureGuildSnapshot("TestGuild", econKey, {
+            [1] = { [12363] = 5, [math.huge] = 2, ["nan"] = 3, [12.5] = 1, [-1] = 1, [12359] = math.huge, [12360] = 0/0, [16006] = -4 },
+            [2] = "bad_tab",
+        }, 0/0)
+        check(type(gSnap) == "table", "H-ANA-19 CaptureGuildSnapshot returns snapshot table")
+        eq(gSnap.gold, 0, "H-ANA-19 CaptureGuildSnapshot sanitizes NaN gold to 0")
+        eq(gSnap.tabItems[12363], 5, "H-ANA-19 CaptureGuildSnapshot retains valid positive integer item")
+        check(gSnap.tabItems[math.huge] == nil and gSnap.tabItems[12.5] == nil and gSnap.tabItems[12359] == nil and gSnap.tabItems[12360] == nil and gSnap.tabItems[16006] == nil,
+            "H-ANA-19 CaptureGuildSnapshot drops Inf/NaN/fractional/negative entries")
+        local gSnapInf = Inv.CaptureGuildSnapshot("TestGuild", econKey, {}, math.huge)
+        eq(gSnapInf.gold, 0, "H-ANA-19 CaptureGuildSnapshot sanitizes Inf gold to 0")
+
+        -- H-ANA-20: Store.CoalesceRows survives scalar rows, missing fields & NaN/Inf windowSec
+        local cScalar = S.CoalesceRows("bad_scalar_rows", 300)
+        eq(type(cScalar) == "table" and #cScalar, 0, "H-ANA-20 CoalesceRows returns {} on scalar rows")
+        local cMissing = S.CoalesceRows({
+            "bad_row",
+            { char = charKey, type = "AH_SELL", itemID = 12363, unit = 100, qty = 1, total = 95, time = now },
+            { char = charKey, type = "AH_SELL", itemID = 12363, unit = 100 },
+        }, 0/0)
+        eq(#cMissing, 2, "H-ANA-20 CoalesceRows handles missing time/qty/total and NaN windowSec without error")
+    end)
 end
 
 -- Restore pristine global table before loading the full test_analytics.lua UI harness in Part 2
@@ -1369,6 +1471,70 @@ do
     ui.ApplyTheme()
     ui.manualServiceModal.closeBtn:Click("LeftButton")
     check(not ui.manualServiceModal:IsShown(), "S15 manualServiceModal closes cleanly")
+
+    -- H-ANA-14: UI.ShowCorrection guards nil / non-table row safely
+    local okCorrNil = pcall(ui.ShowCorrection, nil)
+    local okCorrStr = pcall(ui.ShowCorrection, "bad_row")
+    check(okCorrNil and okCorrStr, "C2 H-ANA-14 UI.ShowCorrection safely ignores nil and scalar inputs")
+
+    -- H-ANA-13: Ledger pagination clamps stale offset when final row is removed & resets on limit change
+    local oldLimit = _G.MerchantMasterDB.anLedgerLimit
+    local oldOffset = _G.MerchantMasterDB.anLedgerOffset
+    _G.MerchantMasterDB.anLedgerPreset = "all"
+    _G.MerchantMasterDB.anType = "all"
+    _G.MerchantMasterLedgerDB = nil
+    S.Init()
+    local tBase = (_G.time and _G.time()) or os.time()
+    for i = 1, 51 do
+        S.Append({ type = "AH_SELL", itemID = 12363, qty = 1, unit = 100, total = 95, time = tBase - i, where = "AH", extra = { gross = 100, fee = 5 } })
+    end
+    M.Invalidate()
+    _G.MerchantMasterDB.anLedgerLimit = 25
+    ui.Refresh("an_ledger", ui.content)
+    _G.MerchantMasterDB.anLedgerOffset = 50
+    ui.Refresh("an_ledger", ui.content)
+    eq(#(ui.lastLedgerRows or {}), 1, "C2 H-ANA-13 Page 3 of 3 starts with 1 row")
+    local lastEid = ui.lastLedgerRows[1] and (ui.lastLedgerRows[1].eid or (ui.lastLedgerRows[1].extra and ui.lastLedgerRows[1].extra.eid))
+    check(lastEid ~= nil, "C2 H-ANA-13 Page 3 row has eid")
+    S.Correct(lastEid, { action = "delete" })
+    M.Invalidate()
+    ui.Refresh("an_ledger", ui.content)
+    eq(_G.MerchantMasterDB.anLedgerOffset, 25, "C2 H-ANA-13 deleting final row on Page 3 clamps offset to Page 2 (25)")
+    eq(#(ui.lastLedgerRows or {}), 25, "C2 H-ANA-13 clamped Page 2 renders 25 rows")
+    check(stripColor(led.pageLabel:GetText()):find("Page 2 of 2", 1, true) ~= nil, "C2 H-ANA-13 pageLabel updates to Page 2 of 2")
+    _G.MerchantMasterDB.anLedgerLimit = 50
+    ui.Refresh("an_ledger", ui.content)
+    eq(_G.MerchantMasterDB.anLedgerOffset, 0, "C2 H-ANA-13 changing anLedgerLimit resets offset to 0")
+    eq(#(ui.lastLedgerRows or {}), 50, "C2 H-ANA-13 limit 50 renders all 50 rows")
+    _G.MerchantMasterDB.anLedgerLimit = oldLimit
+    _G.MerchantMasterDB.anLedgerOffset = oldOffset
+
+    -- UIUX-24: an_ledger Row 2 wraps cleanly at narrow width (720px) & stays 1 row wide (1000px)
+    ui.Layout(720, 560)
+    check(led.toolbar:GetHeight() >= 86, "C2 UIUX-24 an_ledger toolbar grows to >=86px at 720px width")
+    check(led.table.analyticsY <= -182, "C2 UIUX-24 an_ledger table shifts down to <=-182 at 720px width")
+    ui.Layout(1000, 560)
+    eq(led.toolbar:GetHeight(), 58, "C2 UIUX-24 an_ledger toolbar restores to 58px at 1000px width")
+    eq(led.table.analyticsY, -154, "C2 UIUX-24 an_ledger table restores to -154 at 1000px width")
+
+    -- UIUX-24: an_overview wealth chart title anchors to seriesButton & shortens below 420px
+    hostNS.app.activeTab = "an_overview"
+    ui.Refresh("an_overview", ui.content)
+    ui.Layout(716, 540)
+    local ovView = ui.views.an_overview
+    check(ovView and ovView.wealth and ovView.wealth.title, "C2 UIUX-24 an_overview wealth chart exists")
+    eq(ovView.wealth.title:GetText(), "Wealth", "C2 UIUX-24 narrow wealth chart shortens Total Wealth -> Wealth")
+    local hasRightToSeries = false
+    for _, pt in ipairs(ovView.wealth.title._points or {}) do
+        if pt[1] == "TOPRIGHT" and pt[2] == ovView.seriesButton then hasRightToSeries = true end
+    end
+    check(hasRightToSeries, "C2 UIUX-24 wealth chart title anchors TOPRIGHT to seriesButton")
+
+    -- UIUX-26: renderWealthLabel crops child item icon texcoords
+    local wealthLabelCol = ui.Columns.an_wealth and ui.Columns.an_wealth[1]
+    check(wealthLabelCol ~= nil, "C2 UIUX-26 wealth label column exists")
+    local renderedChild = wealthLabelCol.render({ isCategory = false, icon = 134400, label = "Arcane Crystal" })
+    check(renderedChild:find(":15:15:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "C2 UIUX-26 renderWealthLabel crops icon texcoords")
 
     -- Restore globals cleanly
     _G.MerchantMasterLedgerDB = oldLedgerDB

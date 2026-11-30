@@ -163,4 +163,112 @@ check((ownedIgnoreTSM["Wool Cloth"] or 0) == 32,
 	"Standalone ownedCounts ignores _G.TSM_API (expected 12+20=32, got " .. tostring(ownedIgnoreTSM["Wool Cloth"]) .. ")")
 _G.TSM_API = prevTSM
 
+-- 5. Cycle 2 Core/MarketScan/UI regressions (H-CORE-12/16/19/21/22, H-WF-13..17/26, #553, H-LIST-15/16, UIUX-15/16/19/20/21)
+do
+	local nan = 0 / 0
+	local inf = math.huge
+	local secTbl = setmetatable({}, {
+		__index = function() error("secret tbl index") end,
+		__newindex = function() error("secret tbl newindex") end,
+	})
+	local secVal = {}
+	local prevSecT, prevSecV = _G.issecrettable, _G.issecretvalue
+	_G.issecrettable = function(v) return v == secTbl end
+	_G.issecretvalue = function(v) return v == secVal end
+
+	-- H-CORE-16: SlashCmdList.MERCHANTMASTER survives non-string & secret inputs
+	local okSl1 = pcall(SlashCmdList.MERCHANTMASTER, 123)
+	local okSl2 = pcall(SlashCmdList.MERCHANTMASTER, true)
+	local okSl3 = pcall(SlashCmdList.MERCHANTMASTER, secVal)
+	check(okSl1 and okSl2 and okSl3, "H-CORE-16: /mm slash handler survives non-string & secret inputs")
+
+	-- H-CORE-21: Shopping List APIs reject secret tables & non-finite qty/delta/itemID
+	local savedSL = db.shoppingList
+	db.shoppingList = {}
+	local okAddSec, rAddSec = pcall(app.addUnifiedShoppingItem, secTbl, true)
+	check(okAddSec and rAddSec == false, "H-CORE-21: addUnifiedShoppingItem rejects secret table")
+	local okAddInf = pcall(app.addUnifiedShoppingItem, { key = "item:2840", itemID = 2840, qty = inf, numMade = nan, demandList = { secTbl } }, true)
+	check(okAddInf and #db.shoppingList == 1 and db.shoppingList[1].qty == 1 and db.shoppingList[1].numMade == 1,
+		"H-CORE-21: addUnifiedShoppingItem sanitizes Inf qty, NaN numMade, and secret demandList entry")
+	local okAdjSec, rAdjSec = pcall(app.adjustItemShoppingQty, secTbl, 1)
+	check(okAdjSec and rAdjSec == 0, "H-CORE-21: adjustItemShoppingQty rejects secret table")
+	app.adjustItemShoppingQty(2840, inf)
+	check(app.getItemShoppingQty(2840) == 1, "H-CORE-21: adjustItemShoppingQty ignores Inf delta")
+	app.adjustItemShoppingQty(inf, 1)
+	check(#db.shoppingList == 1, "H-CORE-21: adjustItemShoppingQty rejects Inf itemID")
+	db.shoppingList = savedSL
+
+	-- H-CORE-22: forEachBagItem / resyncBags survive secret container item info
+	local origGetInfo = C_Container and C_Container.GetContainerItemInfo
+	local origGetSlots = C_Container and C_Container.GetContainerNumSlots
+	if C_Container then
+		C_Container.GetContainerNumSlots = function(b) return b == 0 and 1 or 0 end
+		C_Container.GetContainerItemInfo = function() return secTbl end
+		local okBags = pcall(app.resyncBags, false)
+		check(okBags, "H-CORE-22: resyncBags skips secret container item info safely")
+		C_Container.GetContainerItemInfo = origGetInfo
+		C_Container.GetContainerNumSlots = origGetSlots
+	end
+
+	-- H-CORE-19: MultiSearchBuyer survives secret rows & non-finite qty/itemID
+	local okMSB = pcall(app.multiSearchBuyer, "Test", { { itemID = nan, qty = inf, name = secVal }, secTbl })
+	check(okMSB, "H-CORE-19: multiSearchBuyer survives secret & NaN/Inf entries")
+
+	-- H-WF-13 & H-WF-15: OrderFlow.LoadFromShoppingRows rejects Inf qty, aligns rowUnit to addQ, and folds mixed-case nil-ID rows
+	local of = ns.MarketScan and ns.MarketScan.OrderFlow
+	if of and of.LoadFromShoppingRows then
+		of.LoadFromShoppingRows({
+			{ itemID = 10939, name = "Greater Magic Essence", qty = inf, unitPrice = 0, lineCost = 0 },
+			{ itemID = 10940, name = "Strange Dust", qty = 0.2, unitPrice = 0, lineCost = 100 },
+			{ name = "Custom Dust", qty = 2, ownedUsed = 1 },
+			{ name = "custom dust", qty = 3, ownedUsed = 2 },
+		}, "Cycle2Test")
+		local st = of.GetState()
+		local ahItems = st and st.stages and st.stages.ah and st.stages.ah.items or {}
+		local colItems = st and st.stages and st.stages.collect and st.stages.collect.items or {}
+		check(#ahItems == 2, "H-WF-13/15: Inf qty skipped and mixed-case nil-ID AH rows coalesced (got " .. tostring(#ahItems) .. ")")
+		check(ahItems[1].unitPrice == 100 and ahItems[1].totalPrice == 100,
+			"H-WF-13: fractional qty=0.2 with lineCost=100 computes unitPrice=100 (got " .. tostring(ahItems[1].unitPrice) .. ")")
+		check(ahItems[2].needed == 5, "H-WF-15: mixed-case nil-ID AH quantities summed to 5 (got " .. tostring(ahItems[2].needed) .. ")")
+		check(#colItems == 1 and colItems[1].needed == 3,
+			"H-WF-15: mixed-case nil-ID Collect rows coalesced to 3 (got " .. tostring(#colItems) .. "/" .. tostring(colItems[1] and colItems[1].needed) .. ")")
+
+		-- H-WF-17: RefreshCollectForCurrentChar refuses to wipe active pendingTake unless forced
+		st.stages.collect.pendingTake = { mailIndex = 1, attachIndex = 1 }
+		local refOk, refErr = of.RefreshCollectForCurrentChar()
+		check(refOk == false and refErr == "take_in_flight" and st.stages.collect.pendingTake ~= nil,
+			"H-WF-17: RefreshCollectForCurrentChar protects in-flight pendingTake")
+		st.stages.collect.pendingTake = nil
+
+		-- H-CORE-12 & H-WF-26: SelectSellListingPrice secret table & SetSellItemQty Inf on vendor channel
+		of.AddBagItemToSell(10940, 2, { channel = "vendor" })
+		local sl = st.stages.sell
+		local okSelSec, rSelSec = pcall(of.SelectSellListingPrice, secTbl, false)
+		check(okSelSec and rSelSec == false, "H-CORE-12: SelectSellListingPrice rejects secret table")
+		of.SetSellItemQty(1, inf)
+		check(sl.items[1].remaining == 1 and sl.items[1].postQty == 1,
+			"H-WF-26: SetSellItemQty rejects math.huge on vendor channel (got " .. tostring(sl.items[1].postQty) .. ")")
+	end
+
+	-- UIUX-21: forgedTierBtn widened to 140
+	check(app.ui.forgedTierBtn and app.ui.forgedTierBtn:GetWidth() == 140,
+		"UIUX-21: forgedTierBtn widened to 140px (got " .. tostring(app.ui.forgedTierBtn and app.ui.forgedTierBtn:GetWidth()) .. ")")
+
+	-- H-LIST-16: WRIT_COLS / CRATE_COLS / UNLOCK_COLS minWidth budgets fit default & narrow widths
+	local function colMinSum(tbl)
+		local s = 4
+		for i, c in ipairs(tbl.columns) do
+			s = s + (c.minWidth or c.width)
+			if i > 1 then s = s + 5 end
+		end
+		return s
+	end
+	check(colMinSum(app.ui.writsTable) <= 1052, "H-LIST-16: writsTable minSum <= 1052 (got " .. tostring(colMinSum(app.ui.writsTable)) .. ")")
+	check(colMinSum(app.ui.cratesTable) <= 756, "H-LIST-16: cratesTable minSum <= 756 (got " .. tostring(colMinSum(app.ui.cratesTable)) .. ")")
+	check(colMinSum(app.ui.repTable) <= 756, "H-LIST-16: repTable minSum <= 756 (got " .. tostring(colMinSum(app.ui.repTable)) .. ")")
+
+	_G.issecrettable = prevSecT
+	_G.issecretvalue = prevSecV
+end
+
 print(string.format("PASS: bugfixes_20261120 (%d assertions, 0 failures)", n))

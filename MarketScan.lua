@@ -1223,36 +1223,40 @@ end
 
 function app.multiSearchBuyer(titleOrTerms, maybeRows)
 	invalidatePendingSearch()
-	local hasExplicitTitle = (type(titleOrTerms) == "string")
+	local hasExplicitTitle = readable(titleOrTerms) and (type(titleOrTerms) == "string")
 	local caller = (hasExplicitTitle and titleOrTerms ~= "") and titleOrTerms or ADDON
-	local rawList = hasExplicitTitle and maybeRows or titleOrTerms
-	if type(rawList) ~= "table" or #rawList == 0 then return false end
+	local rawList = tableValue(hasExplicitTitle and maybeRows or titleOrTerms)
+	if not rawList or #rawList == 0 then return false end
 
 	local cartTerms = {}
 	local firstRow = nil
-	for _, entry in ipairs(rawList) do
-		if type(entry) == "table" then
-			local s = entry.searchString or entry.name
-			if entry.itemID then s = itemSearchName(entry.itemID) or s end
-			local q = tonumber(entry.quantity or entry.qty) or 0
+	for _, rawEntry in ipairs(rawList) do
+		local entry = tableValue(rawEntry)
+		if entry then
+			local eid = safeNumber(entry.itemID)
+			if not (eid and eid > 0 and eid == math.floor(eid)) then eid = nil end
+			local rawS = (readable(entry.searchString) and type(entry.searchString) == "string") and entry.searchString
+				or ((readable(entry.name) and type(entry.name) == "string") and entry.name or nil)
+			local s = (eid and itemSearchName(eid)) or rawS
+			local q = safeNumber(entry.quantity) or safeNumber(entry.qty) or 0
 			if isItemSearchName(s) then
 				if not firstRow then
-					firstRow = { name = s, qty = q > 0 and q or nil, itemID = entry.itemID }
+					firstRow = { name = s, qty = q > 0 and q or nil, itemID = eid }
 				end
 				cartTerms[#cartTerms + 1] = {
 					searchString = s,
-					isExact = (entry.isExact ~= false),
+					isExact = (not readable(entry.isExact)) or (entry.isExact ~= false),
 					quantity = q > 0 and math.floor(q + 0.5) or 1,
-					itemID = entry.itemID,
+					itemID = eid,
 					unitPrice = safeNumber(entry.unitPrice) or safeNumber(entry.ahUnitPrice),
 					maxBuyUnit = safeNumber(entry.maxBuyUnit),
 					breakEvenUnit = safeNumber(entry.breakEvenUnit),
-					provenance = type(entry.provenance) == "table" and entry.provenance or {},
+					provenance = tableValue(entry.provenance) or {},
 				}
 			end
-		elseif isItemSearchName(entry) then
-			if not firstRow then firstRow = { name = entry } end
-			cartTerms[#cartTerms + 1] = { searchString = entry, isExact = true, quantity = 1 }
+		elseif readable(rawEntry) and isItemSearchName(rawEntry) then
+			if not firstRow then firstRow = { name = rawEntry } end
+			cartTerms[#cartTerms + 1] = { searchString = rawEntry, isExact = true, quantity = 1 }
 		end
 	end
 	if #cartTerms == 0 then return false end
@@ -2642,8 +2646,11 @@ local function scanCommodity(itemID)
 	local _, short = lotsPrice(lots, false, largestQty(job))
 	local full = C_AuctionHouse.HasFullCommoditySearchResults and C_AuctionHouse.HasFullCommoditySearchResults(itemID)
 	full = readable(full) and full == true
-	local underPageCap = not job.maxPages or job.pagesFetched < job.maxPages
-	if short and not full and underPageCap and C_AuctionHouse.RequestMoreCommoditySearchResults then
+	local maxPages = job.maxPages or 20
+	local underPageCap = job.pagesFetched < maxPages
+	local stalled = job.morePending and num <= job.morePending
+	if short and not full and underPageCap and not stalled and C_AuctionHouse.RequestMoreCommoditySearchResults then
+		job.morePending = num
 		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
 		whenBagScanReady(function()
 			if bagScan.job == job then
@@ -2653,7 +2660,7 @@ local function scanCommodity(itemID)
 		end, job)
 		return
 	end
-	finishBagJob(lots, false, nil, full and valid, marketMinPrice, marketQty, rawRows)
+	finishBagJob(lots, false, nil, full and valid and not stalled, marketMinPrice, marketQty, rawRows)
 end
 
 local function scanItems(itemKey, precomputedSig)
@@ -2709,9 +2716,10 @@ local function scanItems(itemKey, precomputedSig)
 	if job.sellers then ns.SellerStats.Observe(job.sellers, rows, full, hasSupply) end
 	table.sort(lots, function(a, b) return a.price / a.n < b.price / b.n end)
 	local _, short = lotsPrice(lots, true, largestQty(job))
-	local underPageCap = not job.maxPages or job.pagesFetched < job.maxPages
-	if (short or job.countSellers) and not full and underPageCap and C_AuctionHouse.RequestMoreItemSearchResults then
-		if job.morePending and num <= job.morePending then return end
+	local maxPages = job.maxPages or 20
+	local underPageCap = job.pagesFetched < maxPages
+	local stalled = job.morePending and num <= job.morePending
+	if (short or job.countSellers) and not full and underPageCap and not stalled and C_AuctionHouse.RequestMoreItemSearchResults then
 		job.morePending = num
 		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
 		whenBagScanReady(function()
@@ -2722,7 +2730,7 @@ local function scanItems(itemKey, precomputedSig)
 		end, job)
 		return
 	end
-	finishBagJob(lots, true, nil, full and valid, marketMinPrice, marketQty, rawRows)
+	finishBagJob(lots, true, nil, full and valid and not stalled, marketMinPrice, marketQty, rawRows)
 end
 
 local function queueBagCrate(crate, counts)
@@ -5147,7 +5155,7 @@ do
 		local deductedMats = {}
 		if preserveProgress and type(rows) == "table" and type(rows._deductedReagentsTotal) == "table" then
 			for rk, rq in pairs(rows._deductedReagentsTotal) do
-				local nq = tonumber(rq) or 0
+				local nq = safeNumber(rq) or 0
 				if nq > 0 then deductedMats[rk] = (deductedMats[rk] or 0) + nq end
 			end
 		end
@@ -5398,8 +5406,8 @@ do
 						rowID = safeNumber(lookupID(row.name))
 					end
 					local rowName = (rowID and rowID > 0 and itemSearchName(rowID)) or row.name or (rowID and ("Item #" .. tostring(rowID))) or ""
-					local rowQty = tonumber(row.qty) or 0
-					local ownedUsed = tonumber(row.ownedUsed) or 0
+					local rowQty = safeNumber(row.qty) or 0
+					local ownedUsed = safeNumber(row.ownedUsed) or 0
 
 					-- Record direct child reagent hint for synthetic recipes that lack catalog reagents
 					if parentTask and rowID and rowID > 0 and (rowQty + ownedUsed) > 0 then
@@ -5413,7 +5421,7 @@ do
 
 					-- Stage 3 (Owned Allocation): fires even on split rows that also have qty > 0
 					if ownedUsed > 0 and rowName ~= "" then
-						local oKey = (rowID and rowID > 0) and rowID or rowName
+						local oKey = (rowID and rowID > 0) and rowID or rowName:lower()
 						local oRec = ownedByKey[oKey]
 						if not oRec then
 							oRec = {
@@ -5442,11 +5450,12 @@ do
 							end
 						elseif row.isVendor == true then
 							-- Stage 2 (Vendor Leaf)
-							local vKey = (rowID and rowID > 0) and rowID or rowName
+							local vKey = (rowID and rowID > 0) and rowID or rowName:lower()
 							if vKey and vKey ~= "" then
+								local addQ = math.max(1, math.floor(rowQty + 0.5))
 								local rowUnit = safeNumber(row.vendorUnitPrice) or safeNumber(row.ahUnitPrice) or safeNumber(row.unitPrice)
 								if (not rowUnit or rowUnit <= 0) and safeNumber(row.lineCost) and row.lineCost > 0 then
-									rowUnit = math.floor(row.lineCost / rowQty + 0.5)
+									rowUnit = math.floor(row.lineCost / addQ + 0.5)
 								end
 								if (not rowUnit or rowUnit <= 0) and rowID and rowID > 0 and ns.GetVendorBuyPrice then
 									rowUnit = safeNumber(ns.GetVendorBuyPrice(rowID, ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[rowID], true))
@@ -5464,7 +5473,6 @@ do
 									vendorByKey[vKey] = vRec
 									vendorOrder[#vendorOrder + 1] = vRec
 								end
-								local addQ = math.max(1, math.floor(rowQty + 0.5))
 								vRec.needed = vRec.needed + addQ
 								if rowUnit and rowUnit > 0 then
 									vRec.costSum = vRec.costSum + (rowUnit * addQ)
@@ -5474,14 +5482,14 @@ do
 							end
 						else
 							-- Stage 1 (AH Leaf)
-							local aKey = (rowID and rowID > 0) and rowID or rowName
+							local aKey = (rowID and rowID > 0) and rowID or rowName:lower()
 							if aKey and aKey ~= "" then
+								local addQ = math.max(1, math.floor(rowQty + 0.5))
 								local rowUnit = safeNumber(row.ahUnitPrice) or safeNumber(row.ahUnit) or safeNumber(row.unitPrice)
 								if (not rowUnit or rowUnit <= 0) and safeNumber(row.lineCost) and row.lineCost > 0 then
-									rowUnit = math.floor(row.lineCost / rowQty + 0.5)
+									rowUnit = math.floor(row.lineCost / addQ + 0.5)
 								end
 								local existing = ahByKey[aKey]
-								local addQ = math.max(1, math.floor(rowQty + 0.5))
 								if existing then
 									existing.quantity = existing.quantity + addQ
 									local meta = ahMetaByKey[aKey]
@@ -5490,11 +5498,11 @@ do
 											meta.costSum = meta.costSum + rowUnit * addQ
 											meta.pricedQty = meta.pricedQty + addQ
 										end
-										local rCap = tonumber(row.maxBuyUnit)
+										local rCap = safeNumber(row.maxBuyUnit)
 										if rCap and rCap > 0 then
 											meta.maxBuyUnit = (meta.maxBuyUnit and meta.maxBuyUnit > 0) and math.min(meta.maxBuyUnit, rCap) or rCap
 										end
-										local rBE = tonumber(row.breakEvenUnit)
+										local rBE = safeNumber(row.breakEvenUnit)
 										if rBE and rBE > 0 then
 											meta.breakEvenUnit = (meta.breakEvenUnit and meta.breakEvenUnit > 0) and math.min(meta.breakEvenUnit, rBE) or rBE
 										end
@@ -5503,8 +5511,8 @@ do
 									local term = { searchString = rowName, isExact = true, quantity = addQ, itemID = (rowID and rowID > 0) and rowID or nil }
 									ahTerms[#ahTerms + 1] = term
 									ahByKey[aKey] = term
-									local rCap = tonumber(row.maxBuyUnit)
-									local rBE = tonumber(row.breakEvenUnit)
+									local rCap = safeNumber(row.maxBuyUnit)
+									local rBE = safeNumber(row.breakEvenUnit)
 									ahMetaByKey[aKey] = {
 										costSum = (rowUnit and rowUnit > 0) and (rowUnit * addQ) or 0,
 										pricedQty = (rowUnit and rowUnit > 0) and addQ or 0,
@@ -5527,7 +5535,7 @@ do
 		-- Populate Stage 1 (AH)
 		local ahItems = orderFlow.stages.ah.items
 		for _, t in ipairs(ahTerms) do
-			local aKey = t.itemID or t.searchString
+			local aKey = t.itemID or (type(t.searchString) == "string" and t.searchString:lower() or t.searchString)
 			local meta = aKey and ahMetaByKey[aKey]
 			local targetUnit = (meta and meta.pricedQty > 0) and math.floor(meta.costSum / meta.pricedQty + 0.5) or nil
 			local entry = buildAHEntryFromTerm({
@@ -8325,6 +8333,10 @@ do
 		local cSt = orderFlow.stages and orderFlow.stages.collect
 		if not cSt then return false, "no_state" end
 
+		if cSt.pendingTake and opts.force ~= true then
+			return false, "take_in_flight"
+		end
+
 		if OrderFlow.IsCollectAllActive and OrderFlow.IsCollectAllActive() then
 			OrderFlow.StopCollectAll("user_stop")
 		end
@@ -9074,7 +9086,16 @@ do
 			notifyOrderFlow()
 			return false, "recipe_not_found"
 		end
-		local qty = math.max(1, math.min(safeNumber(qtyOverride) or readiness.canCraftNow, readiness.canCraftNow))
+		local qty
+		if qtyOverride ~= nil then
+			local q = safeNumber(qtyOverride)
+			if not q or q < 1 then
+				return false, "invalid_qty"
+			end
+			qty = math.max(1, math.min(math.floor(q), readiness.canCraftNow))
+		else
+			qty = math.max(1, readiness.canCraftNow)
+		end
 		if hit.api == "modern" then
 			OrderFlow.SelectCraftRecipe(idx, true)
 			if not C_TradeSkillUI.CraftRecipe then return false, "no_api" end
@@ -10474,7 +10495,7 @@ do
 		local it = sl.items[idx]
 		if not it then return false end
 		sl.warningConfirm = nil
-		local rawQ = math.max(0, math.floor((tonumber(qty) or 0) + 0.5))
+		local rawQ = math.max(0, math.floor((safeNumber(qty) or 0) + 0.5))
 		if it.channel == "vendor" then
 			local q = math.max(1, rawQ)
 			it.remaining = q
@@ -10561,13 +10582,14 @@ do
 	function OrderFlow.SelectSellListingPrice(listingRow, forceMatch)
 		local sl = orderFlow.stages.sell
 		local it = sl and sl.items and sl.items[sl.activeIndex]
-		if not it or type(listingRow) ~= "table" then return false end
+		if not it or not tableValue(listingRow) then return false end
 		local basePrice = safeNumber(listingRow.price)
 		if not basePrice or basePrice <= 0 then
 			basePrice = safeNumber(listingRow.bidPrice)
 		end
 		if not basePrice or basePrice <= 0 then return false end
-		local shouldUndercut = (forceMatch ~= true) and (listingRow.containsOwnerItem ~= true)
+		local isOwnerRow = readable(listingRow.containsOwnerItem) and listingRow.containsOwnerItem == true
+		local shouldUndercut = (forceMatch ~= true) and (not isOwnerRow)
 		local newBuyout = shouldUndercut
 			and OrderFlow.CalculateItemPriceFromPrice(basePrice)
 			or OrderFlow.NormalizeSellPrice(basePrice)
@@ -11036,7 +11058,12 @@ do
 
 		local bagInfoAdd = findSellableBagSlot(itemID, 1, reqLink)
 		local meta = resolveSellItemInfoSafe(itemID, reqLink or (bagInfoAdd and bagInfoAdd.itemLink))
-		local isCommAdd = bagInfoAdd and (bagInfoAdd.isCommodity == true) or ((meta.maxStack or 1) > 1)
+		local isCommAdd
+		if bagInfoAdd and bagInfoAdd.isCommodity ~= nil then
+			isCommAdd = (bagInfoAdd.isCommodity == true)
+		else
+			isCommAdd = ((meta.maxStack or 1) > 1)
+		end
 		local classID = (bagInfoAdd and bagInfoAdd.classID) or opts.classID or meta.classID
 		local itemLevel = (bagInfoAdd and bagInfoAdd.itemLevel) or opts.itemLevel or meta.itemLevel or 0
 		local quality = (bagInfoAdd and bagInfoAdd.quality) or opts.quality or meta.quality or 1
@@ -12621,16 +12648,25 @@ do
 
 	function CartBuyer.OpenInAH(index)
 		local ah = orderFlow.stages.ah
-		if ah.directBuy then
-			CartBuyer.CancelDirectBuy(nil, { silent = true, cancelServer = true })
-		end
+		local idx = index or ah.activeIndex
 		if ns.AHChannel and ns.AHChannel.IsBusy and ns.AHChannel.IsBusy("cart_buyer") then
 			orderFlow.notice = "Auction House channel is busy (" .. tostring(ns.AHChannel.GetOwner() or "busy") .. "). Try again shortly."
 			orderFlow.noticeKind = "warning"
 			notifyOrderFlow()
 			return false, "ah_busy"
 		end
-		local idx = index or ah.activeIndex
+		if ah.directBuy then
+			local dbState = ah.directBuy.state
+			local isSameActiveQuote = (ah.directBuy.index == idx)
+				and (dbState == "quoting" or dbState == "awaiting_confirm" or dbState == "confirming" or dbState == "buying")
+			if isSameActiveQuote then
+				ah.activeIndex = idx
+				orderFlow.active = true
+				notifyOrderFlow()
+				return true
+			end
+			CartBuyer.CancelDirectBuy(nil, { silent = true, cancelServer = true })
+		end
 		local item = ah.items[idx]
 		if not item then return false end
 		ah.activeIndex = idx

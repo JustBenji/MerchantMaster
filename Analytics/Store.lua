@@ -322,18 +322,24 @@ function Store.ConsumeBasis(econ, itemID, takeQty)
     return cost, max(0, takeQty - known), deConsumed
 end
 function Store.Lots(char, itemID)
-    local lots = DB and DB.lots and DB.lots[char] or {}
+    local byChar = type(DB) == "table" and type(DB.lots) == "table" and DB.lots[char] or nil
+    local lots = type(byChar) == "table" and byChar or {}
     if itemID == nil then return lots end
-    return lots[itemID] or {}
+    local itemLots = lots[itemID]
+    return type(itemLots) == "table" and itemLots or {}
 end
 function Store.UpdateTodayListedSnap(char)
     if not writable() or not char then return end
-    local snaps = DB.snaps and DB.snaps[char]
-    local snap = snaps and snaps[Store.DayKey()]
+    local snaps = type(DB) == "table" and type(DB.snaps) == "table" and type(DB.snaps[char]) == "table" and DB.snaps[char] or nil
+    local snap = snaps and type(snaps[Store.DayKey()]) == "table" and snaps[Store.DayKey()] or nil
     if not snap then return end
     local total = 0
     for _, lots in pairs(Store.Lots(char)) do
-        for _, lot in ipairs(lots) do total = total + (lot.qty or 0) * (lot.unit or 0) end
+        if type(lots) == "table" then
+            for _, lot in ipairs(lots) do
+                if type(lot) == "table" then total = total + (tonumber(lot.qty) or 0) * (tonumber(lot.unit) or 0) end
+            end
+        end
     end
     snap.listed = total
 end
@@ -1496,20 +1502,31 @@ function Store.Export(filters)
     return table.concat(lines,"\n")
 end
 function Store.CoalesceRows(rows,windowSec)
-    local out={}; local window=max(0,tonumber(windowSec) or 300)
-    for _,row in ipairs(rows or {}) do
-        local e=row.extra or {}; local party=e.counterparty or e.buyer or e.seller or ""
-        local last=out[#out]; local le=last and last.extra or {}
-        if last and row.char==last.char and row.type==last.type and row.itemID==last.itemID and row.unit==last.unit
-            and party==(le.counterparty or le.buyer or le.seller or "")
-            and (e.serviceGroup or "")==(le.serviceGroup or "")
-            and (e.serviceRole or "")==(le.serviceRole or "")
-            and math.abs(row.time-last.time)<=window then
-            last.qty=last.qty+row.qty; last.total=last.total+row.total
-            last.cogs=(last.cogs or 0)+(row.cogs or 0); last.fee=last.fee+(tonumber(e.fee) or 0); last.extra.fee=last.fee
-            last.rawEventIDs[#last.rawEventIDs+1]=Store.EventID(row)
-        else
-            local r=copy(row); r.fee=tonumber(e.fee) or 0; r.rawEventIDs={Store.EventID(row)}; out[#out+1]=r
+    if type(rows)~="table" then return {} end
+    local w=tonumber(windowSec)
+    if not w or w~=w or w==math.huge or w==-math.huge then w=300 end
+    local out={}; local window=max(0,w)
+    for _,row in ipairs(rows) do
+        if type(row)=="table" then
+            local e=type(row.extra)=="table" and row.extra or {}; local party=e.counterparty or e.buyer or e.seller or ""
+            local last=out[#out]; local le=last and type(last.extra)=="table" and last.extra or {}
+            local rTime=tonumber(row.time); local lTime=last and tonumber(last.time) or nil
+            local timesValid=rTime and lTime and rTime==rTime and lTime==lTime and rTime~=math.huge and rTime~=-math.huge and lTime~=math.huge and lTime~=-math.huge
+            if last and row.char==last.char and row.type==last.type and row.itemID==last.itemID and row.unit==last.unit
+                and party==(le.counterparty or le.buyer or le.seller or "")
+                and (e.serviceGroup or "")==(le.serviceGroup or "")
+                and (e.serviceRole or "")==(le.serviceRole or "")
+                and timesValid and math.abs(rTime-lTime)<=window then
+                last.qty=(tonumber(last.qty) or 0)+(tonumber(row.qty) or 0)
+                last.total=(tonumber(last.total) or 0)+(tonumber(row.total) or 0)
+                last.cogs=(tonumber(last.cogs) or 0)+(tonumber(row.cogs) or 0)
+                last.fee=(tonumber(last.fee) or 0)+(tonumber(e.fee) or 0)
+                if type(last.extra)~="table" then last.extra={} end
+                last.extra.fee=last.fee
+                last.rawEventIDs[#last.rawEventIDs+1]=Store.EventID(row)
+            else
+                local r=copy(row); r.fee=tonumber(e.fee) or 0; r.rawEventIDs={Store.EventID(row)}; out[#out+1]=r
+            end
         end
     end
     return out

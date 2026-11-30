@@ -683,6 +683,7 @@ do local _ = (function()
 					GameTooltip:SetOwner(self, "ANCHOR_TOP")
 					GameTooltip:AddLine(col.label, 1, 0.82, 0)
 					GameTooltip:AddLine(col.hint, 1, 1, 1, true)
+					if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 					GameTooltip:Show()
 				end)
 				hb:SetScript("OnLeave", GameTooltip_Hide)
@@ -699,6 +700,20 @@ do local _ = (function()
 		inset:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, bottomOffset or 0)
 		tbl.inset = inset
 
+		local emptyFs = inset:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		emptyFs:SetPoint("CENTER", inset, "CENTER", 0, 8)
+		emptyFs:SetWidth(360)
+		emptyFs:SetJustifyH("CENTER")
+		if emptyFs.SetWordWrap then emptyFs:SetWordWrap(true) end
+		applyFont(emptyFs, 12, "regular")
+		emptyFs:SetText(sortKey == "shop"
+			and "No shopping items for the active filters.\nTry clearing search or switching to All (1-300)."
+			or (sortKey == "browse"
+				and "No matching recipes found.\nTry clearing search or clicking Reset Filters."
+				or "No leveling steps for the current skill range or filters.\nAdjust Skill bounds or click Reset Filters."))
+		emptyFs:Hide()
+		tbl.emptyFs = emptyFs
+
 		function tbl.updateHeaders()
 			local st = sortKey and papp.sortState[sortKey]
 			local pal = getProfPalette()
@@ -708,8 +723,15 @@ do local _ = (function()
 			if hUnderline and pal and pal.separator then
 				hUnderline:SetColorTexture(pal.separator[1], pal.separator[2], pal.separator[3], pal.separator[4] or 0.08)
 			end
+			if emptyFs and emptyFs.SetTextColor then
+				emptyFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
+			end
 			local appleRoot = (Theme and Theme.APPLE_ASSET_ROOT) or ("Interface\\AddOns\\" .. tostring(ADDON or "MerchantMaster") .. "\\Assets\\apple\\")
-		local chevTex = (Theme and Theme.ASSETS and Theme.ASSETS.icon_chevron_down) or (appleRoot .. "icon_chevron_down")
+			local chevTex = (Theme and Theme.ASSETS and Theme.ASSETS.icon_chevron_down) or (appleRoot .. "icon_chevron_down")
+			local tintRGB = string.format(":%d:%d:%d",
+				math.max(0, math.min(255, math.floor((activeCol[1] or 0.04) * 255 + 0.5))),
+				math.max(0, math.min(255, math.floor((activeCol[2] or 0.52) * 255 + 0.5))),
+				math.max(0, math.min(255, math.floor((activeCol[3] or 1.0) * 255 + 0.5))))
 			for i, col in ipairs(columns) do
 				local lbl = col.label or ""
 				local btn = tbl.hdrBtns[i]
@@ -717,8 +739,8 @@ do local _ = (function()
 				applyFont(btn.fs, 11, isActive and "semibold" or "regular")
 				if isActive then
 					local arrow = st.asc
-						and (" |T" .. chevTex .. ":9:9:1:0:16:16:0:16:16:0|t")
-						or (" |T" .. chevTex .. ":9:9:1:0:16:16:0:16:0:16|t")
+						and (" |T" .. chevTex .. ":9:9:1:0:16:16:0:16:16:0" .. tintRGB .. "|t")
+						or (" |T" .. chevTex .. ":9:9:1:0:16:16:0:16:0:16" .. tintRGB .. "|t")
 					btn.fs:SetText("|cff" .. activeHex .. lbl .. "|r" .. arrow)
 					if btn.fs.SetTextColor then btn.fs:SetTextColor(activeCol[1], activeCol[2], activeCol[3], 1) end
 				else
@@ -757,6 +779,7 @@ do local _ = (function()
 					d._rowIndex = idx
 				end
 				scrollBox:SetDataProvider(CreateDataProvider(rows), ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition or true)
+				if tbl.emptyFs then tbl.emptyFs:SetShown(#rows == 0) end
 			end
 		else
 			-- Classic fallback: clipped viewport + bounded pooled rows + visible draggably-wired scrollbar.
@@ -885,6 +908,7 @@ do local _ = (function()
 					d._rowIndex = idx
 				end
 				renderVisible()
+				if tbl.emptyFs then tbl.emptyFs:SetShown(#tbl.data == 0) end
 			end
 		end
 
@@ -1975,6 +1999,7 @@ do local _ = (function()
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:AddLine("Scan Trainer, Character Skill & Legacy Perks", 1, 0.82, 0)
 		GameTooltip:AddLine("Reads open Trainer fees/requirements, your current profession skill rank, character level, known recipes, and Working Overtime Legacy rank.", 1, 1, 1, true)
+		if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
 	end)
 	scanBtn:SetScript("OnLeave", GameTooltip_Hide)
@@ -2035,8 +2060,18 @@ do local _ = (function()
 		toBox:ClearFocus()
 		mmApp.refresh()
 	end
+	local function cancelBounds()
+		local pk = getProfDB().selectedProf
+		local f, t = getProfBounds(pk)
+		fromBox:SetText(tostring(f))
+		toBox:SetText(tostring(t))
+		if fromBox.ClearFocus then fromBox:ClearFocus() end
+		if toBox.ClearFocus then toBox:ClearFocus() end
+	end
 	fromBox:SetScript("OnEnterPressed", commitBounds)
 	toBox:SetScript("OnEnterPressed", commitBounds)
+	fromBox:SetScript("OnEscapePressed", cancelBounds)
+	toBox:SetScript("OnEscapePressed", cancelBounds)
 	fromBox:SetScript("OnEditFocusLost", commitBounds)
 	toBox:SetScript("OnEditFocusLost", commitBounds)
 	papp.ui.boundsRow = boundsRow
@@ -2155,17 +2190,18 @@ do local _ = (function()
 		end
 	end)
 
-	local pathView = CreateFrame("Frame", nil, profBody)
-	pathView:SetAllPoints()
-	papp.ui.pathView = pathView
-
-	-- 1. Profession Pill Selector Strip
-	local profPillBar = CreateFrame("Frame", nil, pathView)
-	profPillBar:SetPoint("TOPLEFT", pathView, "TOPLEFT", 0, 0)
-	profPillBar:SetPoint("TOPRIGHT", pathView, "TOPRIGHT", 0, 0)
+	-- 1. Profession Pill Selector Strip (shared across Path, Leveling List, and Browse tabs)
+	local profPillBar = CreateFrame("Frame", nil, profBody)
+	profPillBar:SetPoint("TOPLEFT", profBody, "TOPLEFT", 0, 0)
+	profPillBar:SetPoint("TOPRIGHT", profBody, "TOPRIGHT", 0, 0)
 	profPillBar:SetHeight(28)
 	papp.ui.profPillBar = profPillBar
 	papp.ui.profPills = {}
+
+	local pathView = CreateFrame("Frame", nil, profBody)
+	pathView:SetPoint("TOPLEFT", profBody, "TOPLEFT", 0, -34)
+	pathView:SetPoint("BOTTOMRIGHT", profBody, "BOTTOMRIGHT", 0, 0)
+	papp.ui.pathView = pathView
 
 	local function makePillButton(parent, label, width)
 		local b = Theme.CreatePlateButton(parent, label, width, 24, { pill = true, fontSize = 11 })
@@ -2180,6 +2216,7 @@ do local _ = (function()
 			local lbl = pInfo.name or pk
 			local pw = math.max(58, #lbl * 6 + 20)
 			local pb = makePillButton(profPillBar, lbl, pw)
+			pb._baseW = pw
 			if not prevProfPill then
 				pb:SetPoint("LEFT", profPillBar, "LEFT", 0, 0)
 			else
@@ -2331,9 +2368,10 @@ do local _ = (function()
 			subW = (profBody.GetWidth and profBody:GetWidth()) or 1080
 		end
 		local subBarW = (mmApp.ui and mmApp.ui.profSubBar and mmApp.ui.profSubBar.GetWidth and mmApp.ui.profSubBar:GetWidth()) or 374
-		local availW = math.max(540, subW - subBarW - 14)
+		local availW = math.max(300, subW - subBarW - 14)
 		local reserveStatus = (availW >= 1000) and 230 or 0
-		local budget = math.max(540, availW - reserveStatus - (#cards - 1) * kpiGap)
+		local budget = math.max(300, availW - reserveStatus - (#cards - 1) * kpiGap)
+		local minCardW = (budget < 540) and 96 or 150
 		local x = 0
 		local fromSkill = getProfBounds(getProfDB().selectedProf or "alchemy")
 		local pal = getProfPalette()
@@ -2343,7 +2381,7 @@ do local _ = (function()
 			if reserveStatus > 0 and def.maxW then
 				w = math.min(def.maxW, math.max(def.minW or 160, w))
 			else
-				w = math.max(150, w)
+				w = math.max(minCardW, w)
 			end
 			card:SetWidth(w)
 			card:ClearAllPoints()
@@ -2365,8 +2403,8 @@ do local _ = (function()
 		{ key = "artisan",    label = "225-300 Artisan",   lo = 225, hi = 300 },
 	}
 	local bracketBar = CreateFrame("Frame", nil, pathView)
-	bracketBar:SetPoint("TOPLEFT", pathView, "TOPLEFT", 0, -34)
-	bracketBar:SetPoint("TOPRIGHT", pathView, "TOPRIGHT", 0, -34)
+	bracketBar:SetPoint("TOPLEFT", pathView, "TOPLEFT", 0, 0)
+	bracketBar:SetPoint("TOPRIGHT", pathView, "TOPRIGHT", 0, 0)
 	bracketBar:SetHeight(28)
 	papp.ui.bracketBar = bracketBar
 	papp.ui.bracketPills = {}
@@ -2434,6 +2472,7 @@ do local _ = (function()
 					GameTooltip:SetOwner(self, "ANCHOR_TOP")
 					GameTooltip:AddLine("Optimization Mode — " .. item.label, 1, 0.82, 0)
 					GameTooltip:AddLine(item.hint, 1, 1, 1, true)
+					if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 					GameTooltip:Show()
 				end)
 				btn:SetScript("OnLeave", GameTooltip_Hide)
@@ -2445,7 +2484,7 @@ do local _ = (function()
 
 	-- 4. Step List Bento Card (Full-Width Path Table)
 	local pathCard = CreateFrame("Frame", nil, pathView)
-	pathCard:SetPoint("TOPLEFT", pathView, "TOPLEFT", 0, -68)
+	pathCard:SetPoint("TOPLEFT", pathView, "TOPLEFT", 0, -34)
 	pathCard:SetPoint("BOTTOMRIGHT", pathView, "BOTTOMRIGHT", 0, 0)
 	if pathCard.SetClipsChildren then pathCard:SetClipsChildren(true) end
 	if Theme and Theme.NineApple then
@@ -2457,12 +2496,110 @@ do local _ = (function()
 	papp.selectedStepNum = nil
 	papp.selectedStepData = nil
 
+	function papp.layoutProfessorBars()
+		local pw = (profBody and profBody.GetWidth and profBody:GetWidth()) or 0
+		if pw <= 0 then pw = (pathView and pathView.GetWidth and pathView:GetWidth()) or 0 end
+		if pw <= 0 then pw = 1080 end
+
+		-- 1. Profession Pill Strip: compact proportionally when narrower than 810px
+		local pills = papp.ui.profPills or {}
+		if #pills > 0 then
+			local gap = (pw < 810) and 3 or 5
+			local totalBase = 0
+			for _, pb in ipairs(pills) do
+				totalBase = totalBase + (pb._baseW or 72)
+			end
+			local avail = math.max(360, pw - (#pills - 1) * gap)
+			local scale = (totalBase > avail) and (avail / totalBase) or 1.0
+			local prev = nil
+			for _, pb in ipairs(pills) do
+				local bw = math.max(44, math.floor((pb._baseW or 72) * scale))
+				pb:SetWidth(bw)
+				pb:ClearAllPoints()
+				if not prev then
+					pb:SetPoint("LEFT", profPillBar, "LEFT", 0, 0)
+				else
+					pb:SetPoint("LEFT", prev, "RIGHT", gap, 0)
+				end
+				prev = pb
+			end
+		end
+
+		-- 2. Bracket Bar: wrap right control group to row 2 below 1040px
+		local brkWrap = (pw < 1040)
+		local brkH = brkWrap and 58 or 28
+		if bracketBar then
+			bracketBar:SetHeight(brkH)
+			local bpills = papp.ui.bracketPills or {}
+			local bPrev = nil
+			local bGap = (pw < 760) and 4 or 8
+			for _, bb in ipairs(bpills) do
+				bb:ClearAllPoints()
+				if not bPrev then
+					bb:SetPoint("TOPLEFT", bracketBar, "TOPLEFT", 0, -2)
+				else
+					bb:SetPoint("LEFT", bPrev, "RIGHT", bGap, 0)
+				end
+				bPrev = bb
+			end
+			if papp.ui.pathResetBtn then
+				papp.ui.pathResetBtn:ClearAllPoints()
+				if brkWrap then
+					papp.ui.pathResetBtn:SetPoint("TOPRIGHT", bracketBar, "TOPRIGHT", 0, -32)
+				else
+					papp.ui.pathResetBtn:SetPoint("TOPRIGHT", bracketBar, "TOPRIGHT", 0, -2)
+				end
+			end
+		end
+
+		-- 3. Path Card Header: prevent title/badge collision with right action buttons below 1160px
+		if papp.ui.pathHeadTitle then
+			local narrowHead = (pw < 1040)
+			if papp.ui.pathOptimizeBtn then
+				papp.ui.pathOptimizeBtn:SetWidth(narrowHead and 104 or 114)
+			end
+			if papp.ui.pathQueueBtnRef then
+				papp.ui.pathQueueBtnRef:SetWidth(narrowHead and 88 or 134)
+				papp.ui.pathQueueBtnRef:SetText(narrowHead and "Buy AH" or "Buy on AH")
+			end
+			if papp.ui.pathAddCartBtn then
+				papp.ui.pathAddCartBtn:SetWidth(narrowHead and 112 or 148)
+			end
+			if papp.ui.pathShiftBadge and narrowHead then
+				papp.ui.pathShiftBadge:Hide()
+			end
+		end
+
+		-- 4. Shopping Header: compact Buy/Add buttons below 1180px so shopHdrFs keeps >= 220px
+		if papp.ui.shopAllAucBtn and papp.ui.shopAddCartBtn then
+			local narrowShop = (pw < 1180)
+			papp.ui.shopAllAucBtn:SetWidth(narrowShop and 96 or 214)
+			papp.ui.shopAllAucBtn:SetText(narrowShop and "Buy AH" or "Buy All AH Items")
+			papp.ui.shopAddCartBtn:SetWidth(narrowShop and 108 or 142)
+			papp.ui.shopAddCartBtn:SetText(narrowShop and "+ Add All" or "+ Add All to Cart")
+			if papp.ui.shopConsolidatedBtn then
+				papp.ui.shopConsolidatedBtn:SetWidth(narrowShop and 88 or 108)
+				papp.ui.shopConsolidatedBtn:SetText(narrowShop and "Merged" or "Consolidated")
+			end
+			if papp.ui.shopByLevelBtn then
+				papp.ui.shopByLevelBtn:SetWidth(narrowShop and 72 or 92)
+			end
+			if papp.ui.shopResetBtn then
+				papp.ui.shopResetBtn:SetWidth((pw < 860) and 98 or 106)
+				papp.ui.shopResetBtn:SetText("Reset Filters")
+			end
+		end
+
+		return brkWrap and -64 or -34
+	end
+
 	function papp.layoutDetailPane()
 		if not (pathView and pathCard) then return end
 		local pw = (pathView.GetWidth and pathView:GetWidth()) or (profBody.GetWidth and profBody:GetWidth()) or 0
 		if pw <= 0 then pw = 1400 end
+		local topY = (papp.layoutProfessorBars and papp.layoutProfessorBars()) or -34
 		pathCard:ClearAllPoints()
-		pathCard:SetPoint("TOPLEFT", pathView, "TOPLEFT", 0, -68)
+		pathCard:SetPoint("TOPLEFT", pathView, "TOPLEFT", 0, topY)
 		pathCard:SetPoint("BOTTOMRIGHT", pathView, "BOTTOMRIGHT", 0, 0)
 		if papp.ui.pathBadge and papp.ui.pathBadge.frame then
 			papp.ui.pathBadge.frame:SetShown(true)
@@ -2540,6 +2677,7 @@ do local _ = (function()
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:AddLine("Add Leveling Overview to Shopping Cart", 1, 0.82, 0)
 		GameTooltip:AddLine("Adds every craftable step and required recipe scroll/book from the currently filtered overview into your Unified Shopping Cart.", 1, 1, 1, true)
+		if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
 	end)
 	addAllCartBtn:SetScript("OnLeave", GameTooltip_Hide)
@@ -2553,6 +2691,7 @@ do local _ = (function()
 		papp.sendShoppingToBuyer()
 	end)
 	papp._micro.attachButton(queueBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
+	papp.ui.pathQueueBtnRef = queueBtn
 
 	local lockViewBtn = Theme.CreatePlateButton(pathHead, "Lock View", 84, 30, { variant = "secondary" })
 	lockViewBtn:SetPoint("RIGHT", queueBtn, "LEFT", -6, 0)
@@ -2570,6 +2709,7 @@ do local _ = (function()
 			GameTooltip:AddLine("Lock Leveling View", 1, 0.82, 0)
 			GameTooltip:AddLine("Freezes the current leveling guide for this profession so AH scans and refreshes do not change your planned crafts.", 1, 1, 1, true)
 		end
+		if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
 	end)
 	lockViewBtn:SetScript("OnLeave", GameTooltip_Hide)
@@ -2586,6 +2726,7 @@ do local _ = (function()
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:AddLine("Optimize for Me", 1, 0.82, 0)
 		GameTooltip:AddLine("Sets the Skill Filter start to your character's live profession skill, enables Use Owned Stock, and recalculates the cheapest route using items you already own.", 1, 1, 1, true)
+		if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
 	end)
 	optimizeMeBtn:SetScript("OnLeave", GameTooltip_Hide)
@@ -2950,6 +3091,7 @@ do local _ = (function()
 							GameTooltip:AddLine(cur > 0 and ("In Shopping Cart (" .. tostring(cur) .. ")") or "Add Step to Shopping Cart", 1, 0.82, 0)
 							GameTooltip:AddLine("Left-Click: add step crafts to Shopping Cart\nRight-Click: remove from Shopping Cart\nHold Shift: manual +/- stepper", 1, 1, 1, true)
 						end
+						if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 						GameTooltip:Show()
 					end)
 					ab:SetScript("OnLeave", GameTooltip_Hide)
@@ -3296,7 +3438,8 @@ do local _ = (function()
 	-----------------------------------------------------------------------------------------------
 	-- TAB 2: Full Shopping List
 	local shopView = CreateFrame("Frame", nil, profBody)
-	shopView:SetAllPoints()
+	shopView:SetPoint("TOPLEFT", profBody, "TOPLEFT", 0, -34)
+	shopView:SetPoint("BOTTOMRIGHT", profBody, "BOTTOMRIGHT", 0, 0)
 	shopView:Hide()
 	papp.ui.shopView = shopView
 
@@ -3352,6 +3495,7 @@ do local _ = (function()
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 		GameTooltip:AddLine("By Level Shopping Breakdown", 1, 0.82, 0)
 		GameTooltip:AddLine("Splits shopping quantities per chronological skill bracket (e.g. 1 -> 55, 55 -> 90, 150 -> 210) so you can see exactly what is needed at each leveling stage.", 1, 1, 1, true)
+		if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
 	end)
 	shopByLevelBtn:SetScript("OnLeave", GameTooltip_Hide)
@@ -3366,6 +3510,7 @@ do local _ = (function()
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 		GameTooltip:AddLine("Consolidated Shopping List (Standard)", 1, 0.82, 0)
 		GameTooltip:AddLine("Merges identical materials across all steps into a single shopping total while showing the combined Level range.", 1, 1, 1, true)
+		if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
 	end)
 	shopConsolidatedBtn:SetScript("OnLeave", GameTooltip_Hide)
@@ -3401,6 +3546,7 @@ do local _ = (function()
 				GameTooltip:AddLine(string.format("   %dx %s", it.qty or 1, it.name or ""), 0.85, 0.85, 0.88)
 			end
 		end
+		if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
 	end)
 	shopHdrHover:SetScript("OnLeave", GameTooltip_Hide)
@@ -3411,7 +3557,8 @@ do local _ = (function()
 	-----------------------------------------------------------------------------------------------
 	-- TAB 3: Browse All Recipes (Explore & Profit-Check Every Recipe in Profession)
 	local browseView = CreateFrame("Frame", nil, profBody)
-	browseView:SetAllPoints()
+	browseView:SetPoint("TOPLEFT", profBody, "TOPLEFT", 0, -34)
+	browseView:SetPoint("BOTTOMRIGHT", profBody, "BOTTOMRIGHT", 0, 0)
 	browseView:Hide()
 	papp.ui.browseView = browseView
 	if Theme and Theme.NineApple then
@@ -3725,6 +3872,9 @@ do local _ = (function()
 		end
 		if subKey == "path" and papp.layoutKpis then
 			papp.layoutKpis()
+		end
+		if papp.layoutProfessorBars then
+			papp.layoutProfessorBars()
 		end
 
 		local liveProfs = MP.ScanPlayerProfessions()
@@ -4124,7 +4274,12 @@ do local _ = (function()
 			local filterKnownOnly = knownOnly
 			local liveFavorUnit = (MP.GetBestFavorUnitPrice and MP.GetBestFavorUnitPrice(ns, legacy.favorYieldMult)) or 0
 			local applyAHCut = (MerchantMasterDB == nil) or (MerchantMasterDB.applyAHCut ~= false)
-			local smartFilterColdItems = (MerchantMasterDB and MerchantMasterDB.smartFilterColdItems ~= nil) and (MerchantMasterDB.smartFilterColdItems ~= false) or (db.smartFilterColdItems ~= false)
+			local smartFilterColdItems
+			if MerchantMasterDB and MerchantMasterDB.smartFilterColdItems ~= nil then
+				smartFilterColdItems = (MerchantMasterDB.smartFilterColdItems ~= false)
+			else
+				smartFilterColdItems = (db.smartFilterColdItems ~= false)
+			end
 			local subCraftMode = (MerchantMasterDB and MerchantMasterDB.subCraftMode) or db.subCraftMode or "smart"
 			local subCraftOverrides = (MerchantMasterDB and MerchantMasterDB.subCraftOverrides) or db.subCraftOverrides or {}
 			local bPal = getProfPalette()
@@ -4171,6 +4326,7 @@ do local _ = (function()
 				tostring(effCharLv),
 				tostring(filterKnownOnly),
 				tostring(priceRev),
+				tostring((Theme and Theme.GetCurrencyRevision and Theme.GetCurrencyRevision()) or 0),
 				tostring(ns.GetItemMarketPrice),
 				tostring(ns.GetNumListed),
 				tostring(liveFavorUnit),
@@ -4523,11 +4679,20 @@ do local _ = (function()
 	if Theme and Theme.OnModeChanged then
 		Theme.OnModeChanged(applyProfTheme)
 	end
+	if Theme and Theme.OnCurrencyChanged then
+		Theme.OnCurrencyChanged(function()
+			papp._browseCache = nil
+			if mmApp.panel and mmApp.panel:IsShown() and type(mmApp.activeTab) == "string" and mmApp.activeTab:sub(1, 5) == "prof_" then
+				mmApp.refresh()
+			end
+		end)
+	end
 	applyProfTheme()
 
 	_G.MerchantMasterAPI.RegisterProfessor({
 		layout = function()
 			if papp.layoutKpis then papp.layoutKpis() end
+			if papp.layoutProfessorBars then papp.layoutProfessorBars() end
 			if papp.layoutDetailPane then papp.layoutDetailPane() end
 		end,
 		controls = profControls,
@@ -4775,7 +4940,8 @@ do local _ = (function()
 	SLASH_MERCHANTPROFESSOR3 = "/professor"
 	SLASH_MERCHANTPROFESSOR4 = "/merchantprofessor"
 	SlashCmdList.MERCHANTPROFESSOR = function(msg)
-		msg = (msg or ""):lower():match("^%s*(.-)%s*$")
+		if type(msg) ~= "string" or not readable(msg) then msg = "" end
+		msg = msg:lower():match("^%s*(.-)%s*$")
 		if msg == "shop" or msg == "shopping" or msg == "list" then
 			openProfessorTab("prof_shop")
 		elseif msg == "bylevel" or msg == "by_level" then

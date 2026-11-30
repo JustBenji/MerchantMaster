@@ -311,4 +311,67 @@ do
     check(card:GetWidth() >= 1 and kTitle:GetWidth() >= 1 and kVal:GetWidth() >= 1,
         'LayoutAnalytics clamps narrow card and label widths to >= 1')
 end
+
+-- Cycle 2 UIUX-31: Light-mode Opacity slider thumb uses high-contrast ink + ring backing (never white-on-white)
+do
+    local origTheme = ns.Theme
+    local origCF = _G.CreateFrame
+    _G.CreateFrame = function(ft, nm, par)
+        local w = F.widget(par)
+        w.frameType = ft
+        w.name = nm
+        function w:CreateTexture()
+            local t = F.widget(self)
+            function t:SetTexture(p) self.tex = p end
+            function t:SetVertexColor(r, g, b, a) self.vcol = { r, g, b, a } end
+            function t:SetColorTexture(r, g, b, a) self.ccol = { r, g, b, a } end
+            return t
+        end
+        function w:CreateFontString()
+            local fs = F.widget(self)
+            function fs:SetText(s) self.text = s end
+            function fs:SetTextColor(r, g, b, a) self.tcol = { r, g, b, a } end
+            return fs
+        end
+        function w:SetThumbTexture(t) self._thumb = t end
+        function w:SetValue(v) self._val = v end
+        function w:GetValue() return self._val end
+        function w:SetMinMaxValues() end
+        function w:SetValueStep() end
+        function w:SetObeyStepOnDrag() end
+        function w:SetOrientation() end
+        function w:SetFrameStrata() end
+        function w:SetFrameLevel() end
+        return w
+    end
+    ns.Theme = {
+        ASSETS = { circle_fill = 'circle_fill' },
+        GetMode = function() return 'light' end,
+        IsCustomSkin = function() return false end,
+        GetActivePalette = function()
+            return {
+                mode = 'light',
+                cardBg = { 1, 1, 1, 1 },
+                borderStrong = { 0, 0, 0, 0.14 },
+                text = { 0, 0, 0, 1 },
+                textSecondary = { 0.24, 0.24, 0.26, 0.76 },
+                textMuted = { 0.37, 0.38, 0.42, 1 },
+                accentBlue = { 0, 0.533, 1, 1 },
+                textBlue = { 0, 0.384, 0.800, 1 },
+            }
+        end,
+    }
+    local opDB = {}
+    local opPanel = _G.CreateFrame('Frame', nil, UIParent)
+    local opAnchor = _G.CreateFrame('Button', nil, opPanel)
+    local opCtrl = ns.Window.CreateOpacityControl(opPanel, opAnchor, { getWindowDB = function() return opDB end })
+    opCtrl:SyncTheme()
+    local tc = opCtrl.thumbTex and opCtrl.thumbTex.vcol
+    check(tc ~= nil and tc[1] < 0.2 and tc[2] < 0.5 and tc[3] >= 0.75,
+        'UIUX-31: Light-mode opacity slider thumb tints to high-contrast textBlue instead of white-on-white')
+    check(opCtrl.thumbRing ~= nil and opCtrl.thumbRing:GetWidth() == 16 and opCtrl.thumbRing:GetHeight() == 16,
+        'UIUX-31: Opacity slider thumb includes 16x16 backing ring for crisp separation')
+    ns.Theme = origTheme
+    _G.CreateFrame = origCF
+end
 print('WP5 window: '..F.count..' assertions, 0 failures')

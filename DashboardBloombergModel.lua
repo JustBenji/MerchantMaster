@@ -1562,8 +1562,9 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
     if itemID and type(ns.GetItemDEBreakdown) == "function" and H.canQueryDEWithoutLoad(itemID) then
         local ok, bd = pcall(ns.GetItemDEBreakdown, itemID, nil, true)
         if ok and type(bd) == "table" then
-            local netC = H.safeNum(bd.netCopper, nil)
-            local grossC = H.safeNum(bd.grossCopper, nil)
+            local useAS = type(ns.IsArcaneSalvagerActive) == "function" and ns.IsArcaneSalvagerActive() == true
+            local netC = (useAS and H.safeNum(bd.asNetCopper, nil)) or H.safeNum(bd.netCopper, nil)
+            local grossC = (useAS and H.safeNum(bd.asGrossCopper, nil)) or H.safeNum(bd.grossCopper, nil)
             if netC and netC > 0 then deValue = floor(netC + 0.5) end
             if grossC and grossC > 0 then deGross = floor(grossC + 0.5) end
         end

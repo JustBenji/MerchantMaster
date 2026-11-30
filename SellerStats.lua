@@ -369,7 +369,7 @@ function SellerStats.Begin(key, economy)
 end
 
 function SellerStats.Observe(observation, rows, full, hasSupply)
-    if not observation then return end
+    if not readable(observation) or type(observation) ~= "table" then return end
     observation.names, observation.observed = {}, true
     if readable(hasSupply) and hasSupply then observation.hasSupply = true end
     local exposed = readable(rows) and type(rows) == "table"
@@ -467,11 +467,13 @@ local function mergeBrowseKeys(coverage, keys)
 end
 
 function SellerStats.Publish(observation, reason)
-    if not observation then return end
+    if not readable(observation) or type(observation) ~= "table" or type(observation.key) ~= "table" then return end
     local saved = bank(observation.economy, true)
     if not saved then return end
     local names, count = {}, 0
-    for name in pairs(observation.names) do names[name], count = true, count + 1 end
+    if type(observation.names) == "table" then
+        for name in pairs(observation.names) do names[name], count = true, count + 1 end
+    end
     local complete = observation.complete and not reason and observation.observed
     if complete and saved.pendingBrowse and saved.pendingBrowse[observation.signature] == observation.browseDiscovery then
         saved.pendingBrowse[observation.signature] = nil
@@ -613,8 +615,8 @@ function SellerStats.Get(itemID, economy)
     itemID = number(itemID)
     if not itemID or itemID == 0 then return UNAVAILABLE end
     local saved = bank(economy)
-    local records = saved and saved.items and saved.items[itemID]
-    if not records or type(saved.keys) ~= "table" then return UNAVAILABLE end
+    local records = saved and type(saved.items) == "table" and saved.items[itemID]
+    if type(records) ~= "table" or type(saved.keys) ~= "table" then return UNAVAILABLE end
     local coverage = decodeCoverageSet(itemID, saved.coverage and saved.coverage[itemID])
     local names, count, at, found = {}, 0, nil, false
     local complete = saved.coverageComplete and coverage and next(coverage) ~= nil
@@ -622,8 +624,8 @@ function SellerStats.Get(itemID, economy)
     local reason = (not complete) and "Full item-variant coverage is unavailable." or nil
     for signature in pairs(records) do
         local record = saved.keys[signature]
-        local recItemID = record and ((type(record.key) == "table" and record.key.itemID) or parseSignatureParts(signature))
-        if record and recItemID == itemID and (not coverage or coverage[signature]) then
+        local recItemID = type(record) == "table" and ((type(record.key) == "table" and record.key.itemID) or parseSignatureParts(signature))
+        if type(record) == "table" and recItemID == itemID and (not coverage or coverage[signature]) then
             found = true
             local recAt = number(record.at)
             if recAt then

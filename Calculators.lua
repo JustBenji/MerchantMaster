@@ -86,6 +86,13 @@ local function isSafeItemID(v)
 	return type(v) == "number" and v == v and v > 0 and v < math.huge and v == math.floor(v)
 end
 
+local function isSafeTable(v)
+	if issecretvalue and issecretvalue(v) then return false end
+	if type(v) ~= "table" then return false end
+	if issecrettable and issecrettable(v) then return false end
+	return true
+end
+
 -- Queries the live WoW client for an item's current server vendor sell price (return #11 of GetItemInfo).
 -- Returns liveCopper (or nil if uncached), changed (true if it differs from prior cached/static price).
 function ns.SyncLiveVendorSell(itemID)
@@ -349,10 +356,19 @@ function ns.SelectBestRecipeForItem(itemID, parentProf, profMap, parentProfs)
 	return best
 end
 
-function ns.GetRecipeCraftEligibility(recipe, profMap, parentProf, parentProfs)
+local KNOWN_OPTS_ALL_CHARS = { craftableAllChars = true }
+local KNOWN_OPTS_CUR_CHAR = { currentCharOnly = true }
+
+function ns.GetRecipeCraftEligibility(recipe, profMap, parentProf, parentProfs, allChars)
 	local sameProf = recipe.anyChar == true or matchesParentProfession(recipe.prof, parentProf, parentProfs, false)
 	local skill = profMap and profMap[recipe.prof]
-	local playerCanCraft = recipe.anyChar == true or (skill ~= nil and skill >= (recipe.skill or 1)) or ns.IsRecipeKnown(recipe)
+	local knownOpts
+	if allChars == true then
+		knownOpts = KNOWN_OPTS_ALL_CHARS
+	elseif allChars == false then
+		knownOpts = KNOWN_OPTS_CUR_CHAR
+	end
+	local playerCanCraft = recipe.anyChar == true or (skill ~= nil and skill >= (recipe.skill or 1)) or ns.IsRecipeKnown(recipe, knownOpts)
 	return sameProf, playerCanCraft
 end
 
@@ -438,13 +454,12 @@ getItemCraftOptionInner = function(itemID, parentProf, parentProfs, profMap, sub
 	local ownVisited = visited or {}
 	ownVisited[itemID] = true
 
-	local childAllChars = (ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(nil)) and true or false
 	local unitCost, breakdown, _, _, _, hitCycle, childMaxSubDepth, childDeps, hitDepthLimit =
-		computeSmartCraftCostInner(reagents, rec.numMade or 1, itemID, rec.prof, profMap, subMode, overrides, childAllChars, ownVisited, depth)
+		computeSmartCraftCostInner(reagents, rec.numMade or 1, itemID, rec.prof, profMap, subMode, overrides, allChars, ownVisited, depth)
 
 	ownVisited[itemID] = nil
 
-	local sameProf, playerCanCraft = ns.GetRecipeCraftEligibility(rec, profMap, parentProf, parentProfs)
+	local sameProf, playerCanCraft = ns.GetRecipeCraftEligibility(rec, profMap, parentProf, parentProfs, allChars)
 	local pObj = ns.PROF_BY_KEY[rec.prof]
 	local baseCD = (ns.GetRecipeBaseCooldown and ns.GetRecipeBaseCooldown(rec)) or (tonumber(rec.cd) or 0)
 	local cdSec, cdWindowSec, cdLabel = 0, 0, nil
@@ -662,7 +677,7 @@ function ns.ComputeSmartCraftCost(reagents, numMade, fallbackOutputID, opts, vis
 	local overrides = hasOpts and opts.subCraftOverrides or nil -- table: [itemID] = "craft" | "buy"
 	local profMap = (hasOpts and opts.profMap) or ns.GetPlayerProfessions()
 	local parentProf = hasOpts and opts.parentProf or nil
-	local allChars = (ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(nil)) and true or false
+	local allChars = (ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(hasOpts and opts or nil)) and true or false
 	local smartUnit, breakdown, srcTag, directUnit, usedSubCraft =
 		computeSmartCraftCostInner(reagents, numMade, fallbackOutputID, parentProf, profMap, subMode, overrides, allChars, visited, depth)
 	return smartUnit, breakdown, srcTag, directUnit, usedSubCraft
@@ -3818,14 +3833,24 @@ end
 ---------------------------------------------------------------------------------------------------
 
 function ns.GetSavedItemLots(itemID, econKey)
+	if not isSafeItemID(itemID) then return nil end
 	local db = ns.GetDB()
-	if not (db and db.ahLots) then return nil end
-	econKey = econKey or ns.CurrentEconomyInfo().effectiveKey
+	if not (isSafeTable(db) and isSafeTable(db.ahLots)) then return nil end
+	if econKey == nil or (issecretvalue and issecretvalue(econKey)) then
+		local econInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()
+		econKey = isSafeTable(econInfo) and econInfo.effectiveKey or nil
+	end
+	if econKey == nil then return nil end
 	local econLots = db.ahLots[econKey]
-	local rec = econLots and econLots[itemID]
-	if not rec or not rec.lots then return nil end
-	if rec.at and (time() - rec.at) > LIVE_LOT_FRESH_SECONDS then
-		return nil
+	if not isSafeTable(econLots) then return nil end
+	local rec = econLots[itemID]
+	if not (isSafeTable(rec) and isSafeTable(rec.lots)) then return nil end
+	if rec.at ~= nil then
+		if not isSafeVendorNumber(rec.at) then return nil end
+		local now = time and time()
+		if isSafeVendorNumber(now) and (now - rec.at) > LIVE_LOT_FRESH_SECONDS then
+			return nil
+		end
 	end
 	return rec.lots, rec.at
 end
@@ -3844,6 +3869,7 @@ function ns.BuildSupplyPool(opts)
 	}
 
 	function pool:getLots(itemID)
+		if not isSafeItemID(itemID) then return {} end
 		local existing = self.items[itemID]
 		if existing then return existing end
 
@@ -3901,11 +3927,15 @@ function ns.BuildSupplyPool(opts)
 				)
 
 				local function appendLots(srcList, srcTag)
+					if not isSafeTable(srcList) then return 0 end
 					local added = 0
 					for _, entry in ipairs(srcList) do
-						if entry.price and entry.price > 0 and entry.qty and entry.qty > 0 then
-							lots[#lots + 1] = { price = entry.price, qty = entry.qty, initialQty = entry.qty, source = srcTag }
-							added = added + 1
+						if isSafeTable(entry) then
+							local p, q = entry.price, entry.qty
+							if isSafeVendorNumber(p) and p > 0 and isSafeVendorNumber(q) and q > 0 then
+								lots[#lots + 1] = { price = p, qty = q, initialQty = q, source = srcTag }
+								added = added + 1
+							end
 						end
 					end
 					return added

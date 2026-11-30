@@ -1535,6 +1535,69 @@ do
 	ns.InvalidatePriceCache()
 end
 
+-- Cycle 2 regressions: H-CORE-17, H-CORE-20, H-CORE-23, H-CORE-24
+;(function()
+	local nan = 0 / 0
+	local inf = math.huge
+	local secTbl = setmetatable({}, {
+		__index = function() error("secret tbl index") end,
+		__newindex = function() error("secret tbl newindex") end,
+	})
+	local prevSecT = _G.issecrettable
+	_G.issecrettable = function(v) return v == secTbl end
+
+	-- H-CORE-17: snapshot readers reject NaN / Inf / fractional item IDs without crashing memo tables
+	for _, badID in ipairs({ nan, inf, -inf, 12.75, 0, -5, secTbl }) do
+		local okA, rA = pcall(ns.Pricing.GetAllAuctionHousesForItem, badID, "Normal-Horde")
+		local okD, rD = pcall(ns.Pricing.GetItemSnapshotDepth, badID, "Normal-Horde")
+		local okV, rV = pcall(ns.Pricing.GetItemSnapshotVelocity, badID, "Normal-Horde")
+		local okH, rH = pcall(ns.Pricing.GetItemHeatStrip24h, badID, "Normal-Horde")
+		local okM, rM = pcall(ns.Pricing.GetItemHeatmap, badID, "Normal-Horde")
+		check(okA and rA == nil and okD and rD == nil and okV and rV == nil and okH and rH == nil and okM and rM == nil,
+			"H-CORE-17: snapshot readers return nil safely for bad itemID")
+	end
+
+	-- H-CORE-20: writ cooldown APIs reject NaN/Inf/fractional questIDs, scalar/secret opts, and Inf seconds
+	check(ns.RecordWritTurnInCooldown(nan, 1794360000) == false, "H-CORE-20: RecordWritTurnInCooldown rejects NaN")
+	check(ns.RecordWritTurnInCooldown(inf, 1794360000) == false, "H-CORE-20: RecordWritTurnInCooldown rejects Inf")
+	check(ns.RecordWritTurnInCooldown(12.5, 1794360000) == false, "H-CORE-20: RecordWritTurnInCooldown rejects fractional ID")
+	local okW1, w1 = pcall(ns.GetWritCooldownInfo, { questID = 79001 }, 123)
+	local okW2, w2 = pcall(ns.GetWritCooldownInfo, { questID = 79001 }, secTbl)
+	local okW3, w3 = pcall(ns.GetWritCooldownInfo, nan)
+	local okW4, w4 = pcall(ns.GetWritCooldownInfo, inf)
+	local okW5, w5 = pcall(ns.GetWritCooldownInfo, 12.5)
+	check(okW1 and type(w1) == "table" and okW2 and type(w2) == "table", "H-CORE-20: GetWritCooldownInfo survives scalar/secret opts")
+	check(okW3 and w3.hasCooldown == false and okW4 and w4.hasCooldown == false and okW5 and w5.hasCooldown == false,
+		"H-CORE-20: GetWritCooldownInfo rejects NaN/Inf/fractional questIDs")
+	local shortInf = ns.FormatWritCooldownShort(inf)
+	check(shortInf == "1m", "H-CORE-20: FormatWritCooldownShort clamps Inf safely (got " .. tostring(shortInf) .. ")")
+
+	-- H-CORE-23: BuildCrateRows/BuildRecipeRows/BuildReputationOverview sanitize opts & never leak evalDepth
+	local okC1 = pcall(ns.BuildCrateRows, 123)
+	local okC2 = pcall(ns.BuildCrateRows, { search = 123 })
+	local okR1 = pcall(ns.BuildRecipeRows, 123)
+	local okR2 = pcall(ns.BuildRecipeRows, { search = 123 })
+	local okO1 = pcall(ns.BuildReputationOverview, 123)
+	local okO2 = pcall(ns.BuildReputationOverview, { search = 123, simStartRep = "bad_rep" })
+	check(okC1 and okC2 and okR1 and okR2 and okO1 and okO2, "H-CORE-23: row builders survive non-table opts and bad search/simStartRep")
+	check(ns._evalCache == nil, "H-CORE-23: _evalCache is nil after builder calls (zero evalDepth leak)")
+
+	-- H-CORE-24: SyncLiveRecipeReagents & RecordRecipeYieldRange reject secret/NaN/Inf
+	local sampleSpell = ns.RECIPES and ns.RECIPES[1] and ns.RECIPES[1].spellID or 8339
+	local okS1, rS1 = pcall(ns.SyncLiveRecipeReagents, sampleSpell, { secTbl })
+	local okS2, rS2 = pcall(ns.SyncLiveRecipeReagents, sampleSpell, { { nan, 1 } })
+	local okS3, rS3 = pcall(ns.SyncLiveRecipeReagents, sampleSpell, { { 2840, inf } })
+	check(okS1 and rS1 == false and okS2 and rS2 == false and okS3 and rS3 == false,
+		"H-CORE-24: SyncLiveRecipeReagents rejects secret/NaN/Inf reagents cleanly")
+	local okY1, rY1 = pcall(ns.RecordRecipeYieldRange, nan, 1, 2)
+	local okY2, rY2 = pcall(ns.RecordRecipeYieldRange, sampleSpell, nan, 2)
+	local okY3, rY3 = pcall(ns.RecordRecipeYieldRange, sampleSpell, inf, inf)
+	check(okY1 and rY1 == false and okY2 and rY2 == false and okY3 and rY3 == false,
+		"H-CORE-24: RecordRecipeYieldRange rejects NaN/Inf spellID and yields")
+
+	_G.issecrettable = prevSecT
+end)()
+
 -- Restore globals/state
 _G.TSM_API = origTSM
 _G.Auctionator = origAuctionator

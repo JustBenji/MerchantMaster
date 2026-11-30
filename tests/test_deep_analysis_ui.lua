@@ -1539,6 +1539,33 @@ do
     check(tipFallbackRem == "Remove from Watchlist",
         "15d: watched fallback star tooltip must say 'Remove from Watchlist', got: " .. tostring(tipFallbackRem))
     viewB:Hide()
+
+    -- 15e. UIUX-26: Narrow (<860px) sticky header button compaction & allAh.titleFs right anchor
+    viewB:Show()
+    daB.ShowTarget({ kind = "recipe", itemID = 13512, name = "Flask of Supreme Power", row = flaskRow })
+    daB.Layout(716, 540)
+    local hdrB = daB.header
+    check(hdrB and hdrB.wowheadBtn:GetText() == "WH" and hdrB.wowheadBtn:GetWidth() == 46,
+        "15e: UIUX-26 narrow viewport compacts wowheadBtn to 'WH' (46px)")
+    check(hdrB.searchBtn:GetText() == "AH" and hdrB.searchBtn:GetWidth() == 54,
+        "15e: UIUX-26 narrow viewport compacts searchBtn to 'AH' (54px)")
+    check(hdrB.returnBtn:GetWidth() <= 140,
+        "15e: UIUX-26 narrow viewport caps returnBtn width <= 140px (got " .. tostring(hdrB.returnBtn:GetWidth()) .. ")")
+    if daB.allAhCard and daB.allAhCard:IsShown() and daB.allAhCard.titleFs then
+        local anchoredRight = false
+        for _, pt in ipairs(daB.allAhCard.titleFs._points or {}) do
+            if pt[1] == "RIGHT" and pt[2] == (daB.allAhCard.filterBtns and daB.allAhCard.filterBtns.faction8) then
+                anchoredRight = true
+            end
+        end
+        check(anchoredRight, "15e: UIUX-26 allAh.titleFs anchors RIGHT to leftmost filter button")
+    end
+    daB.Layout(1200, 760)
+    check(hdrB.wowheadBtn:GetText() == "Wowhead" and hdrB.wowheadBtn:GetWidth() == 86,
+        "15e: UIUX-26 wide viewport restores wowheadBtn to 'Wowhead' (86px)")
+    check(hdrB.searchBtn:GetText() == "Search AH" and hdrB.searchBtn:GetWidth() == 92,
+        "15e: UIUX-26 wide viewport restores searchBtn to 'Search AH' (92px)")
+    viewB:Hide()
 end
 
 -- Restore globals
