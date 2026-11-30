@@ -1095,7 +1095,7 @@ do
 		local low = s:lower()
 		local gS, gE, gZeros = low:find("([0,]+)g")
 		local sS, sE, sZeros = low:find("(0+)s")
-		local cS, cE, cZeros = low:find("(0+)c")
+		local cS, _, cZeros = low:find("(0+)c")
 		if not gS and not sS and not cS then
 			return cachePatternSpec(s, DEFAULT_PATTERN_SPEC, false)
 		end

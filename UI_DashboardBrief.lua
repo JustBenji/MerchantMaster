@@ -1324,7 +1324,7 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
     end
 
     local alerts = {}
-    local okRun, errRun = pcall(function()
+    local okRun = pcall(function()
         local reagentEval = {}
         local function evalReagent(rgID)
             local cached = reagentEval[rgID]

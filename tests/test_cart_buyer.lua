@@ -9080,6 +9080,40 @@ end)()
 		local okPostClose, errPostClose = pcall(AS.Render)
 		check(okPostClose, "Cycle 4: AHSellTab.Render() cleanly rebuilds history after OnAuctionHouseClosed (" .. tostring(errPostClose) .. ")")
 
+		-- Cycle 5: sellCoinOvCache key includes active skin so dark Warcraft skin switches refresh ovPal immediately
+		if ns.Theme and type(ns.Theme.SetSkin) == "function" and type(ns.Theme.GetSkin) == "function"
+			and type(ns.Theme.FormatCurrency) == "function" and type(AS.FormatCoinMoney) == "function" then
+			local origSkin = ns.Theme.GetSkin()
+			local origMode = ns.Theme.GetMode and ns.Theme.GetMode() or "dark"
+			local origFmtCur = ns.Theme.FormatCurrency
+			local capturedOv = {}
+			ns.Theme.FormatCurrency = function(copper, opts)
+				capturedOv[#capturedOv + 1] = opts and opts.paletteOverride or nil
+				return origFmtCur(copper, opts)
+			end
+			ns.Theme.SetMode("dark", true)
+			ns.Theme.SetSkin("goblin", true)
+			local palGob = ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()
+			AS.FormatCoinMoney(12345, "ff453a")
+			local ovGob = capturedOv[#capturedOv]
+
+			ns.Theme.SetSkin("night_elf", true)
+			local palElf = ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()
+			AS.FormatCoinMoney(12345, "ff453a")
+			local ovElf = capturedOv[#capturedOv]
+
+			check(ovGob ~= nil and ovElf ~= nil and ovGob ~= ovElf,
+				"Cycle 5: sellCoinOvCache partitions override palette options by active skin (goblin vs night_elf)")
+			if palGob and palElf and palGob.hexMuted and palElf.hexMuted then
+				check(ovGob.hexMuted == palGob.hexMuted and ovElf.hexMuted == palElf.hexMuted,
+					string.format("Cycle 5: sellCoinOvCache refreshes hexMuted across skins (%s vs %s)",
+						tostring(ovGob.hexMuted), tostring(ovElf.hexMuted)))
+			end
+			ns.Theme.FormatCurrency = origFmtCur
+			ns.Theme.SetSkin(origSkin, true)
+			ns.Theme.SetMode(origMode, true)
+		end
+
 		ns.MarketScan.GetItemTrend7d = origTrend7
 		ns.MarketScan.GetItemTrend24h = origTrend24
 		if of then of.ScanSellableBags = origScanBags end

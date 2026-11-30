@@ -559,4 +559,139 @@ end
 	_G.issecretvalue = prevSecV
 end)()
 
+-- Cycle 5 regression coverage audit: H-CORE-15, H-WF-14, H-WF-16, H-LIST-13, H-LIST-15, UIUX-19, UIUX-49
+;(function()
+	local nan = 0 / 0
+	local inf = math.huge
+
+	-- H-CORE-15: ADDON_LOADED & PLAYER_LOGIN repair corrupted scalar SavedVariables & app.char sub-tables cleanly
+	local savedAHP = MerchantMasterDB.ahPrices
+	local savedSL = MerchantMasterDB.shoppingList
+	MerchantMasterDB.ahPrices = 42
+	MerchantMasterDB.shoppingList = "corrupt_scalar"
+	local okLoaded = pcall(hostEnv.eventFrame._scripts.OnEvent, hostEnv.eventFrame, "ADDON_LOADED", "MerchantMaster")
+	check(okLoaded and type(MerchantMasterDB.ahPrices) == "table" and type(MerchantMasterDB.shoppingList) == "table",
+		"H-CORE-15: ADDON_LOADED repairs scalar MerchantMasterDB sub-tables cleanly")
+	MerchantMasterDB.ahPrices = savedAHP
+	MerchantMasterDB.shoppingList = savedSL
+	local savedCharBags = app.char and app.char.bags
+	if app.char then app.char.bags = 99 end
+	local okLogin = pcall(hostEnv.eventFrame._scripts.OnEvent, hostEnv.eventFrame, "PLAYER_LOGIN")
+	check(okLogin and app.char and type(app.char.bags) == "table",
+		"H-CORE-15: PLAYER_LOGIN repairs scalar app.char sub-tables cleanly")
+	if app.char and type(savedCharBags) == "table" then app.char.bags = savedCharBags end
+
+	-- H-WF-14 & H-WF-16: OrderFlow.CraftActiveTask finite qty guard & CartBuyer.OpenInAH directBuy preservation
+	local of = ns.MarketScan and ns.MarketScan.OrderFlow
+	local cb = ns.MarketScan and ns.MarketScan.CartBuyer
+	if of and of.CraftActiveTask then
+		local st = of.GetState()
+		local cr = st and st.stages and st.stages.craft
+		if cr then
+			local prevTasks, prevIdx = cr.tasks, cr.activeIndex
+			local origOpen, origReady, origFind = of.GetOpenProfession, of.ComputeTaskReadiness, of.FindRecipeIndexInOpenWindow
+			local origCraftFn = C_TradeSkillUI and C_TradeSkillUI.CraftRecipe
+			local lastCraftQty = nil
+			cr.tasks = { { key = "c5:t1", spellID = 2657, name = "Smelt Copper", profKey = "mining", remainingCrafts = 3, needed = 3, done = 0 } }
+			cr.activeIndex = 1
+			of.GetOpenProfession = function() return "mining", "modern" end
+			of.ComputeTaskReadiness = function() return { canCraftNow = 3 } end
+			of.FindRecipeIndexInOpenWindow = function() return { api = "modern", spellID = 2657 } end
+			if C_TradeSkillUI then C_TradeSkillUI.CraftRecipe = function(_, q) lastCraftQty = q end end
+			for _, badQ in ipairs({ 0, -3, nan, inf, "bad" }) do
+				local okC, errC = of.CraftActiveTask(1, badQ)
+				check(okC == false and errC == "invalid_qty",
+					"H-WF-14: CraftActiveTask rejects invalid qty (" .. tostring(badQ) .. ")")
+			end
+			local okGood = of.CraftActiveTask(1, 2.6)
+			check(okGood == true and lastCraftQty == 2,
+				"H-WF-14: CraftActiveTask floors fractional qty 2.6 -> 2 (got " .. tostring(lastCraftQty) .. ")")
+			if C_TradeSkillUI then C_TradeSkillUI.CraftRecipe = origCraftFn end
+			of.GetOpenProfession, of.ComputeTaskReadiness, of.FindRecipeIndexInOpenWindow = origOpen, origReady, origFind
+			cr.tasks, cr.activeIndex = prevTasks, prevIdx
+		end
+	end
+	if of and cb and cb.OpenInAH then
+		local st = of.GetState()
+		local ah = st and st.stages and st.stages.ah
+		if ah and ah.items and ah.items[1] then
+			local prevDB = ah.directBuy
+			local prevOpen = AuctionHouseFrame and AuctionHouseFrame:IsShown()
+			if AuctionHouseFrame then AuctionHouseFrame:Show() end
+			ah.directBuy = { state = "awaiting_confirm", index = 1, serial = 999 }
+			cb.OpenInAH(1)
+			check(ah.directBuy and ah.directBuy.state == "awaiting_confirm" and ah.directBuy.serial == 999,
+				"H-WF-16: CartBuyer.OpenInAH(1) preserves active awaiting_confirm directBuy on same index")
+			ah.directBuy = prevDB
+			if AuctionHouseFrame and not prevOpen then AuctionHouseFrame:Hide() end
+		end
+	end
+
+	-- H-LIST-13: canFitToolbarCharScope accounts for expanded Scan AH refresh button width
+	if app.canFitToolbarCharScope and app.ui.toolbar and app.ui.statusCapsule then
+		local prevSkin = ns.Theme and ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
+		if ns.Theme and ns.Theme.SetSkin then ns.Theme.SetSkin("standard") end
+		local prevTbW = app.ui.toolbar:GetWidth()
+		local origGetRBW = app.ui.statusCapsule._getRefreshButtonWidth
+		app.ui.toolbar:SetWidth(920)
+		app.ui.statusCapsule._getRefreshButtonWidth = function() return 24 end
+		local fit24 = app.canFitToolbarCharScope()
+		app.ui.statusCapsule._getRefreshButtonWidth = function() return 78 end
+		local fit78 = app.canFitToolbarCharScope()
+		app.ui.statusCapsule._getRefreshButtonWidth = origGetRBW
+		app.ui.toolbar:SetWidth(prevTbW > 200 and prevTbW or 920)
+		if ns.Theme and ns.Theme.SetSkin then ns.Theme.SetSkin(prevSkin) end
+		check(fit24 == true and fit78 == false,
+			"H-LIST-13: canFitToolbarCharScope fits at tbW=920 with rbW=24 and hides with rbW=78")
+	end
+
+	-- H-LIST-15: UNLOCK_COLS money columns carry currencySection == "table_writs"
+	local foundFavor, foundProfit = false, false
+	for _, c in ipairs(app.ui.repTable and app.ui.repTable.columns or {}) do
+		if c.key == "favorGoldCost" and c.money == true and c.currencySection == "table_writs" then foundFavor = true end
+		if c.key == "craftProfit" and c.money == true and c.currencySection == "table_writs" then foundProfit = true end
+	end
+	check(foundFavor and foundProfit, "H-LIST-15: repTable favorGoldCost & craftProfit carry currencySection='table_writs'")
+
+	-- UIUX-19: shopModal legendPill hides at narrow width (<1040px) and restores at wide width
+	if app.ui.shopModal and app.ui.shopModal.layoutShopHeader and app.ui.shopModal.legendPill then
+		local sm = app.ui.shopModal
+		local prevW = sm:GetWidth()
+		sm:SetWidth(980)
+		sm.layoutShopHeader()
+		local hiddenNar = not sm.legendPill:IsShown()
+		sm:SetWidth(1120)
+		sm.layoutShopHeader()
+		local shownWide = sm.legendPill:IsShown()
+		sm:SetWidth(prevW > 200 and prevW or 1100)
+		sm.layoutShopHeader()
+		check(hiddenNar and shownWide, "UIUX-19: shopModal legendPill auto-hides <1040px and restores >=1100px")
+	end
+
+	-- UIUX-49: removing the last shopping item passes themeText(EMPTY_SHOPPING_SUMMARY) in Light mode
+	if app.addUnifiedShoppingItem and app.removeUnifiedShoppingItem and ns.Theme and ns.Theme.SetMode then
+		local prevSkin = ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
+		local prevMode = ns.Theme.GetMode()
+		local origSL = MerchantMasterDB.shoppingList
+		MerchantMasterDB.shoppingList = {}
+		if ns.Theme.SetSkin then ns.Theme.SetSkin("standard") end
+		ns.Theme.SetMode("light")
+		app.addUnifiedShoppingItem({ key = "uiux49:2840", itemID = 2840, name = "Copper Bar", qty = 1 }, true)
+		app.removeUnifiedShoppingItem("uiux49:2840")
+		local sumTxt = (app.ui.shopModal and app.ui.shopModal.hdrSubFs and app.ui.shopModal.hdrSubFs:GetText()) or ""
+		check(sumTxt ~= "" and not sumTxt:find("|cffaaaaaa", 1, true),
+			"UIUX-49: removing last shopping item translates EMPTY_SHOPPING_SUMMARY in Light mode")
+		MerchantMasterDB.shoppingList = origSL
+		ns.Theme.SetMode(prevMode)
+		if ns.Theme.SetSkin then ns.Theme.SetSkin(prevSkin) end
+	end
+
+	-- H-CORE-32: app.getUIPriceBank() survives scalar _G.MerchantMasterDB = 42
+	local savedDB32 = _G.MerchantMasterDB
+	_G.MerchantMasterDB = 42
+	local okBank32, bank32 = pcall(app.getUIPriceBank)
+	_G.MerchantMasterDB = savedDB32
+	check(okBank32 and type(bank32) == "table", "H-CORE-32: app.getUIPriceBank() survives scalar _G.MerchantMasterDB = 42")
+end)()
+
 print(string.format("PASS: bugfixes_20261120 (%d assertions, 0 failures)", n))

@@ -320,23 +320,29 @@ end
 ---------------------------------------------------------------------------------------------------
 
 local function matchesParentProfession(recProf, parentProf, parentProfs, allowMiningSmelt)
-	if not recProf then return false end
-	if parentProf then
+	if not isSafeVendorString(recProf) then return false end
+	if isSafeVendorString(parentProf) then
 		if recProf == parentProf then return true end
 		if allowMiningSmelt and recProf == "mining" and (parentProf == "blacksmithing" or parentProf == "engineering") then
 			return true
 		end
 	end
-	if type(parentProfs) == "table" then
-		if parentProfs[recProf] then return true end
-		if allowMiningSmelt and recProf == "mining" and (parentProfs["blacksmithing"] or parentProfs["engineering"]) then
-			return true
+	if isSafeTable(parentProfs) then
+		local pv = parentProfs[recProf]
+		if not (issecretvalue and issecretvalue(pv)) and pv then return true end
+		if allowMiningSmelt and recProf == "mining" then
+			local bs, eng = parentProfs["blacksmithing"], parentProfs["engineering"]
+			if (not (issecretvalue and issecretvalue(bs)) and bs)
+				or (not (issecretvalue and issecretvalue(eng)) and eng) then
+				return true
+			end
 		end
 	end
 	return false
 end
 
 function ns.SelectBestRecipeForItem(itemID, parentProf, profMap, parentProfs)
+	if not isSafeItemID(itemID) then return nil end
 	local list = ns.RECIPES_BY_OUTPUT[itemID]
 	if not list or #list == 0 then return nil end
 	if #list == 1 then return list[1] end
@@ -345,7 +351,7 @@ function ns.SelectBestRecipeForItem(itemID, parentProf, profMap, parentProfs)
 		local score = (rec.skill or 1)
 		if matchesParentProfession(rec.prof, parentProf, parentProfs, false) then
 			score = score - 10000
-		elseif isSafeTable(profMap) and profMap[rec.prof] then
+		elseif isSafeTable(profMap) and rec.prof and profMap[rec.prof] then
 			score = score - 5000
 		end
 		if rec.source == "trainer" then
@@ -365,16 +371,23 @@ local KNOWN_OPTS_ALL_CHARS = { craftableAllChars = true }
 local KNOWN_OPTS_CUR_CHAR = { currentCharOnly = true }
 
 function ns.GetRecipeCraftEligibility(recipe, profMap, parentProf, parentProfs, allChars)
-	local sameProf = recipe.anyChar == true or matchesParentProfession(recipe.prof, parentProf, parentProfs, false)
-	local skill = isSafeTable(profMap) and profMap[recipe.prof] or nil
-	if issecretvalue and issecretvalue(skill) then skill = nil end
+	if not isSafeTable(recipe) then return false, false end
+	local anyChar = (not (issecretvalue and issecretvalue(recipe.anyChar))) and (recipe.anyChar == true) or false
+	local recProf = isSafeVendorString(recipe.prof) and recipe.prof or nil
+	local sameProf = anyChar or matchesParentProfession(recProf, parentProf, parentProfs, false)
+	local rawSkill = (recProf and isSafeTable(profMap)) and profMap[recProf] or nil
+	local skill = isSafeVendorNumber(rawSkill) and rawSkill or nil
+	local reqSkill = isSafeVendorNumber(recipe.skill) and recipe.skill or 1
 	local knownOpts
 	if allChars == true then
 		knownOpts = KNOWN_OPTS_ALL_CHARS
 	elseif allChars == false then
 		knownOpts = KNOWN_OPTS_CUR_CHAR
 	end
-	local playerCanCraft = recipe.anyChar == true or (skill ~= nil and skill >= (recipe.skill or 1)) or ns.IsRecipeKnown(recipe, knownOpts)
+	local playerCanCraft = anyChar
+		or (skill ~= nil and skill >= reqSkill)
+		or (ns.IsRecipeKnown and ns.IsRecipeKnown(recipe, knownOpts) == true)
+		or false
 	return sameProf, playerCanCraft
 end
 
@@ -384,7 +397,9 @@ local function getCraftOptContextKey(ec, parentProf, parentProfs, profMap, subMo
 	local pProfsSig = (parentProfs ~= nil) and serializeMapSig(parentProfs, ec) or ""
 	local ovSig = (overrides ~= nil) and serializeMapSig(overrides, ec) or ""
 	local profSig = serializeMapSig(profMap, ec)
-	return tostring(parentProf or "") .. "|" .. pProfsSig .. "|" .. tostring(subMode) .. "|" .. ovSig .. "|" .. profSig .. "|" .. (allChars and "1" or "0")
+	local pProfStr = isSafeVendorString(parentProf) and parentProf or ""
+	local modeStr = isSafeVendorString(subMode) and subMode or "smart"
+	return pProfStr .. "|" .. pProfsSig .. "|" .. modeStr .. "|" .. ovSig .. "|" .. profSig .. "|" .. (allChars and "1" or "0")
 end
 
 local function canAutoSubCraft(craftOpt, mode)

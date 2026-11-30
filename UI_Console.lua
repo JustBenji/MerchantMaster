@@ -5857,7 +5857,7 @@ local function buildCurrencyView(parent)
 		if secKey == "global" then
 			inheritBtn:Hide()
 			applyGroupBtn:ClearAllPoints()
-			applyGroupBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -142)
+			applyGroupBtn:SetPoint("TOPLEFT", inheritBtn, "TOPLEFT", 0, 0)
 			setButtonLabel(applyGroupBtn, "Apply to All Sections")
 			applyGroupBtn:Show()
 		else

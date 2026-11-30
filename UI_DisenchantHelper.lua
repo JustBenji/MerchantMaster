@@ -278,7 +278,7 @@ function DisenchantHelper.ScanBags()
 		for slot = 1, slots do
 			local itemID, link, slotIcon, stackCount, isBound = getBagSlotInfo(bag, slot)
 			if itemID and itemID > 0 and ns.IsItemDisenchantable then
-				local ok, err, meta = ns.IsItemDisenchantable(itemID, link)
+				local ok, _, meta = ns.IsItemDisenchantable(itemID, link)
 				if ok and meta then
 					local bd = ns.GetItemDEBreakdown and ns.GetItemDEBreakdown(itemID, link, state.applyAHCut) or nil
 					if bd and bd.outcomes and #bd.outcomes > 0 then

@@ -1085,6 +1085,28 @@ do
 	_G.issecrettable = origIsSecretTbl
 	check(okSec and (costSec == nil or type(costSec) == "number"),
 		"Cycle 4 Calculators: ComputeSmartCraftCost/serializeMapSig survives secret subCraftOverrides & profMap")
+
+	-- H-LIST-23 (Cycle 5): matchesParentProfession & GetRecipeCraftEligibility secret/corrupt guards
+	local secretVal = setmetatable({}, {
+		__eq = function() error("attempt to compare secret value") end,
+		__tostring = function() error("attempt to stringify secret value") end,
+	})
+	_G.issecretvalue = function(v) return v == secretVal or v == secretTbl end
+	_G.issecrettable = function(v) return v == secretTbl end
+	local okE1, sp1, pc1 = pcall(ns.GetRecipeCraftEligibility, nil, {}, "tailoring", nil, false)
+	local okE2, sp2, pc2 = pcall(ns.GetRecipeCraftEligibility, secretTbl, {}, "tailoring", nil, false)
+	local okE3, sp3, pc3 = pcall(ns.GetRecipeCraftEligibility, { prof = "tailoring", skill = 50 }, { tailoring = "bad_skill" }, secretVal, secretTbl, false)
+	local okE4, sp4, pc4 = pcall(ns.GetRecipeCraftEligibility, { prof = "tailoring", skill = 50 }, { tailoring = 0 / 0 }, "tailoring", nil, false)
+	local okE5, sp5, pc5 = pcall(ns.GetRecipeCraftEligibility, { prof = "tailoring", skill = 50 }, { tailoring = 75 }, "tailoring", nil, false)
+	local okSel, bestRec = pcall(ns.SelectBestRecipeForItem, 2996, secretVal, secretTbl, secretTbl)
+	_G.issecretvalue = origIsSecretVal
+	_G.issecrettable = origIsSecretTbl
+	check(okE1 and sp1 == false and pc1 == false, "H-LIST-23: GetRecipeCraftEligibility(nil) returns false, false safely")
+	check(okE2 and sp2 == false and pc2 == false, "H-LIST-23: GetRecipeCraftEligibility(SECRET_TBL) returns false, false safely")
+	check(okE3 and sp3 == false and pc3 == false, "H-LIST-23: GetRecipeCraftEligibility survives non-numeric skill, secret parentProf, and secret parentProfs")
+	check(okE4 and sp4 == true and pc4 == false, "H-LIST-23: GetRecipeCraftEligibility rejects NaN skill safely")
+	check(okE5 and sp5 == true and pc5 == true, "H-LIST-23: GetRecipeCraftEligibility preserves normal true, true craft eligibility")
+	check(okSel and (bestRec == nil or type(bestRec) == "table"), "H-LIST-23: SelectBestRecipeForItem survives secret parentProf/profMap/parentProfs")
 end
 
 -- Clean up learner state & restore stubs

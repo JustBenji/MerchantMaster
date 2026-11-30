@@ -266,7 +266,8 @@ local function formatSellCoinMoney(copper, overrideHex, signed)
 			local p = getPal()
 			local st = ns.Theme.GetCurrencySectionState and ns.Theme.GetCurrencySectionState("mm_sell")
 			local isCurCol = st and st.colorMode == "currency"
-			local cacheKey = cleanHex .. "|" .. (isCurCol and "1" or "0") .. "|" .. (signed and "1" or "0") .. "|" .. tostring((p and p.mode) or "")
+			local skinKey = tostring((p and p.skin) or (ns.Theme.GetSkin and ns.Theme.GetSkin()) or "")
+			local cacheKey = cleanHex .. "|" .. (isCurCol and "1" or "0") .. "|" .. (signed and "1" or "0") .. "|" .. tostring((p and p.mode) or "") .. "|" .. skinKey
 			local fmtOpts = sellCoinOvCache[cacheKey]
 			if not fmtOpts then
 				local ovPal = {

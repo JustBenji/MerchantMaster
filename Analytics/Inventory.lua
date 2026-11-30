@@ -250,9 +250,11 @@ local function charEconomy(char)
 end
 local legacyCache = { invVer = -1, hostRev = -1, idsRef = nil, idsCount = -1, reverse = nil, byChar = {} }
 local function legacySnapshot(char, econ)
-    local hostDB = _G.MerchantMasterDB or {}; local c = hostDB.chars and hostDB.chars[char]
+    local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
+    local hostChars = type(hostDB.chars) == "table" and hostDB.chars or nil
+    local c = hostChars and hostChars[char]
     if type(c) ~= "table" then return nil end
-    local ids = hostDB.itemIDs or {}
+    local ids = type(hostDB.itemIDs) == "table" and hostDB.itemIDs or {}
     local hostRev = (host and host.app and host.app.ownershipRev) or 0
     if legacyCache.invVer ~= Inventory.version or legacyCache.hostRev ~= hostRev or legacyCache.idsRef ~= ids then
         legacyCache.invVer = Inventory.version
@@ -734,7 +736,7 @@ function Inventory.GetItemBreakdown(itemID, econFilter)
     itemID = tonumber(itemID); if not itemID or itemID <= 0 then return nil end
     local root=db(); local inventories=type(root.inventory)=="table" and root.inventory or {}; local total={total=0,bags=0,bank=0,mail=0,inTransit=0,ah=0,gear=0,guild=0,byChar={},guildUpdatedAt=0}
     local rawChars={}; for char in pairs(inventories) do rawChars[char]=true end
-    local old=_G.MerchantMasterDB and type(_G.MerchantMasterDB.chars)=="table" and _G.MerchantMasterDB.chars or {}; for char in pairs(old) do rawChars[char]=true end
+    local old=(type(_G.MerchantMasterDB)=="table" and type(_G.MerchantMasterDB.chars)=="table") and _G.MerchantMasterDB.chars or {}; for char in pairs(old) do rawChars[char]=true end
     local transitList=type(root.inTransitMail)=="table" and root.inTransitMail or {}
     for _, pending in ipairs(transitList) do if type(pending)=="table" and pending.toChar then rawChars[pending.toChar]=true end end
     local chars, aliasMap = canonicalInventoryChars(rawChars)
@@ -774,7 +776,7 @@ function Inventory.GetItemBreakdown(itemID, econFilter)
     return total
 end
 function Inventory.GetAllItems(filters)
-    filters=filters or {}; local ids={}; local root=db(); local invs=type(root.inventory)=="table" and root.inventory or {}; local hostChars=_G.MerchantMasterDB and type(_G.MerchantMasterDB.chars)=="table" and _G.MerchantMasterDB.chars or {}
+    filters=filters or {}; local ids={}; local root=db(); local invs=type(root.inventory)=="table" and root.inventory or {}; local hostChars=(type(_G.MerchantMasterDB)=="table" and type(_G.MerchantMasterDB.chars)=="table") and _G.MerchantMasterDB.chars or {}
     local transitList=type(root.inTransitMail)=="table" and root.inTransitMail or {}
     local allowedChars, aliasMap = nil, nil
     do
@@ -869,9 +871,9 @@ do
     local function resolveNameMapToIDs(src)
         local out = {}
         local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
-        local ids = hostDB.itemIDs or {}
+        local ids = type(hostDB.itemIDs) == "table" and hostDB.itemIDs or {}
         local h = host
-        local byName = h and h.ITEM_IDS_BY_NAME or {}
+        local byName = (h and type(h.ITEM_IDS_BY_NAME) == "table") and h.ITEM_IDS_BY_NAME or {}
         for key, value in pairs(type(src) == "table" and src or {}) do
             local qty = tonumber(type(value) == "table" and (value.count or value.qty) or value) or 0
             if qty > 0 then
@@ -1686,7 +1688,7 @@ do
 
         -- 0. Migrate any unambiguous legacy single-word Forever character keys across LedgerDB & hostDB
         if store and store.MigrateForeverSurnames then
-            local mCnt = store.MigrateForeverSurnames(hostDB.chars, char)
+            local mCnt = store.MigrateForeverSurnames(type(hostDB.chars) == "table" and hostDB.chars or nil, char)
             if (tonumber(mCnt) or 0) > 0 then
                 actions[#actions + 1] = string.format("Migrated %d legacy single-word Forever character key(s)", mCnt)
             end

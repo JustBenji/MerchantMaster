@@ -1138,6 +1138,12 @@ do
 			local rp1, _, _, _, ry1 = cv.resetSectionBtn:GetPoint(1)
 			check(cv.vscroll.maxOff > 0 and rp1 == "TOPLEFT" and ry1 == -452,
 				"UIUX-54: console_currency re-anchors reset footer into vertical scroll flow at 540px")
+			cv.selectSection("global")
+			cv.vscroll.scrollBy(-1)
+			local ap, aRel, arp, ax, ay = cv.applyGroupBtn:GetPoint(1)
+			local _, _, _, _, iy = cv.inheritBtn:GetPoint(1)
+			check(ap == "TOPLEFT" and aRel == cv.inheritBtn and arp == "TOPLEFT" and ax == 0 and ay == 0 and iy == -142 + cv.vscroll.offset,
+				"Cycle 5 (#754): console_currency global applyGroupBtn anchors to inheritBtn and tracks cv.vscroll")
 			cv.leftCard:SetHeight(600)
 			cv.layout()
 			local rp2, _, _, _, ry2 = cv.resetSectionBtn:GetPoint(1)

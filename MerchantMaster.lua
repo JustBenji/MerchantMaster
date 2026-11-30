@@ -22499,7 +22499,7 @@ end
 
 
 function app.getUIPriceBank()
-	local db = MerchantMasterDB or {}
+	local db = (ns.GetDB and ns.GetDB()) or (not isSecretTbl(MerchantMasterDB) and type(MerchantMasterDB) == "table" and MerchantMasterDB) or {}
 	local econ = ns.CurrentEconomyInfo()
 	local bgMode = (ns.GetBackgroundPriceMode and ns.GetBackgroundPriceMode()) or "local"
 	local sig = table.concat({

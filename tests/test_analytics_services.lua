@@ -1429,8 +1429,22 @@ do
         local savedMMDB = _G.MerchantMasterDB
         _G.MerchantMasterDB = 42
         local okScalarDB = pcall(M.Compute, "overview", { period = "30d" })
+        local okScalarItems = pcall(M.Compute, "items", { period = "all" })
+        local okScalarMatrix = pcall(M.GetInventoryMatrix, { wealthMode = true })
+        local okScalarBd = pcall(Inv.GetItemBreakdown, 12363, econKey)
+        local okScalarAll = pcall(Inv.GetAllItems, { econ = econKey })
+        local okScalarAudit = pcall(Inv.AnalyzePortfolio, { char = charKey, econ = econKey, bankOpen = false })
+        local okScalarSync = pcall(Inv.SyncPortfolio, { char = charKey, econ = econKey, bankOpen = false, liveBags = { [12363] = 1 } })
+        _G.MerchantMasterDB = { chars = 42, itemIDs = 42 }
+        local okScalarSub = pcall(M.Compute, "items", { period = "all" }) and pcall(Inv.GetItemBreakdown, 12363, econKey) and pcall(Inv.GetAllItems, { econ = econKey })
+        _G.MerchantMasterDB = { chars = { [charKey] = { name = "CrafterOne", bags = { ["Arcane Crystal"] = 2 } } }, itemIDs = 42 }
+        local okScalarItemIDs = pcall(Inv.GetItemBreakdown, 12363, econKey) and pcall(Inv.AnalyzePortfolio, { char = charKey, econ = econKey, bankOpen = false })
         _G.MerchantMasterDB = savedMMDB
-        check(okScalarDB, "H-PERF-18 Model.Compute survives scalar _G.MerchantMasterDB")
+        check(okScalarDB, "H-PERF-18 Model.Compute overview survives scalar _G.MerchantMasterDB")
+        check(okScalarItems and okScalarMatrix and okScalarBd and okScalarAll and okScalarAudit and okScalarSync,
+            "H-ANA-24 Inventory + Model items/matrix/audit/sync survive scalar _G.MerchantMasterDB = 42")
+        check(okScalarSub and okScalarItemIDs,
+            "H-ANA-24 Inventory survives scalar _G.MerchantMasterDB.chars / .itemIDs")
     end)
 end
 
