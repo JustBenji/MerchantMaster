@@ -5728,19 +5728,30 @@ end
 
 	-- Floating Filters & Tools Popover (`sidebarOptionsHost`)
 	local SB_W = 200
-	local sidebarOptionsHost = CreateFrame("Frame", nil, panel)
+	local POPOVER_LEVEL = 60
+	local function syncPopoverLayers(frame, strata, level, depth)
+		if not frame or (depth or 0) > 4 then return end
+		if frame.SetFrameStrata then frame:SetFrameStrata(strata) end
+		if frame.SetFrameLevel then frame:SetFrameLevel(level) end
+		if frame.GetChildren then
+			local children = { frame:GetChildren() }
+			for i = 1, #children do
+				syncPopoverLayers(children[i], strata, level + 1, (depth or 0) + 1)
+			end
+		end
+	end
+	local sidebarOptionsHost = CreateFrame("Frame", nil, UIParent)
 	sidebarOptionsHost:SetSize(224, 292)
 	if toolsBtn then
 		sidebarOptionsHost:SetPoint("TOPRIGHT", toolsBtn, "BOTTOMRIGHT", 0, -8)
 	else
 		sidebarOptionsHost:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -68)
 	end
-	if panel.GetFrameStrata and sidebarOptionsHost.SetFrameStrata then
+	if sidebarOptionsHost.SetFrameStrata then
 		sidebarOptionsHost:SetFrameStrata("DIALOG")
 	end
-	local popLevel = (panel.GetFrameLevel and (panel:GetFrameLevel() + 40)) or 42
 	if sidebarOptionsHost.SetFrameLevel then
-		sidebarOptionsHost:SetFrameLevel(popLevel)
+		sidebarOptionsHost:SetFrameLevel(POPOVER_LEVEL)
 	end
 	if sidebarOptionsHost.SetClampedToScreen then
 		sidebarOptionsHost:SetClampedToScreen(true)
@@ -5751,6 +5762,11 @@ end
 		specular = false,
 	})
 	sidebarOptionsHost:Hide()
+	if panel.HookScript then
+		panel:HookScript("OnHide", function()
+			if sidebarOptionsHost:IsShown() then sidebarOptionsHost:Hide() end
+		end)
+	end
 	app.ui.sidebarOptionsHost = sidebarOptionsHost
 
 	local function isPopCombatLocked()
@@ -5767,7 +5783,8 @@ end
 	local popCatcher = CreateFrame("Button", nil, UIParent)
 	popCatcher:SetAllPoints(UIParent)
 	if popCatcher.SetFrameStrata then popCatcher:SetFrameStrata("DIALOG") end
-	if popCatcher.SetFrameLevel then popCatcher:SetFrameLevel(math.max(1, popLevel - 1)) end
+	if popCatcher.SetFrameLevel then popCatcher:SetFrameLevel(1) end
+	if popCatcher.RegisterForClicks then popCatcher:RegisterForClicks("AnyUp") end
 	popCatcher:EnableMouse(true)
 	popCatcher:Hide()
 	popCatcher:SetScript("OnClick", function()
@@ -5979,12 +5996,17 @@ end
 		updatePriceFormatButton(priceFmtBtn)
 		updateUiSkinButton(app.ui.uiSkinBtn)
 		if app.ui.tableStyleBtn then updateTableStyleButton(app.ui.tableStyleBtn) end
+		if panel.GetScale and self.SetScale then
+			local s = panel:GetScale()
+			if type(s) == "number" and s > 0 then self:SetScale(s) end
+		end
 		if self._catcher then
-			if self.GetFrameLevel and self._catcher.SetFrameLevel then
-				self._catcher:SetFrameLevel(math.max(1, (self:GetFrameLevel() or 42) - 1))
-			end
+			if self._catcher.SetFrameStrata then self._catcher:SetFrameStrata("DIALOG") end
+			if self._catcher.SetFrameLevel then self._catcher:SetFrameLevel(1) end
 			self._catcher:Show()
 		end
+		syncPopoverLayers(self, "DIALOG", POPOVER_LEVEL)
+		if self.Raise then self:Raise() end
 		if self.RegisterEvent then self:RegisterEvent("PLAYER_REGEN_ENABLED") end
 		if not isPopCombatLocked() then
 			if self.EnableKeyboard then self:EnableKeyboard(true) end
@@ -6524,7 +6546,7 @@ end
 			local cy = showProfs and (profTopY - (sidebarOptionsHost._profGridHeight or 104) - 26) or -34
 			local defaultStep = (#(list or {}) >= 7) and 22 or 23
 			for _, w in ipairs(list or {}) do
-				if w.GetParent and w:GetParent() == sidebar and w.SetParent then
+				if w.GetParent and w:GetParent() ~= sidebarOptionsHost and w.SetParent then
 					w:SetParent(sidebarOptionsHost)
 				end
 				if isResetControl(w) then
@@ -6533,6 +6555,7 @@ end
 					w:ClearAllPoints()
 					w:SetPoint("TOPLEFT", sidebarOptionsHost, "TOPLEFT", 12, cy)
 					w:Show()
+					syncPopoverLayers(w, "DIALOG", POPOVER_LEVEL + 1)
 					cy = cy - (w._sidebarHeight or (w._isCheck and 21 or defaultStep))
 				end
 			end
@@ -6558,7 +6581,13 @@ end
 			sidebarOptionsHost:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -68)
 		end
 		app.layoutSidebarOptions(sidebarOptionsHost._lastList or {})
+		if sidebarOptionsHost._catcher then
+			if sidebarOptionsHost._catcher.SetFrameStrata then sidebarOptionsHost._catcher:SetFrameStrata("DIALOG") end
+			if sidebarOptionsHost._catcher.SetFrameLevel then sidebarOptionsHost._catcher:SetFrameLevel(1) end
+			sidebarOptionsHost._catcher:Show()
+		end
 		sidebarOptionsHost:Show()
+		if sidebarOptionsHost.SetFrameLevel then sidebarOptionsHost:SetFrameLevel(POPOVER_LEVEL) end
 		if sidebarOptionsHost.Raise then sidebarOptionsHost:Raise() end
 	end
 

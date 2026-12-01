@@ -1162,4 +1162,74 @@ do
 	end
 end
 
+-- Regression: 1-300 Leveling Filters popover parents directly to UIParent above catcher & keeps all controls/children clickable
+do
+	local db = ns.GetProfessorDB()
+	local prevTab = app.activeTab
+	local prevShown = app.panel:IsShown()
+	local prevOwned = db.useOwned
+	local prevDE = db.useDisenchantRecovery
+
+	app.panel:Show()
+	app.setTab("prof_path")
+	local pop = app.ui.sidebarOptionsHost
+	check(pop:GetParent() == UIParent and pop._catcher:GetParent() == UIParent,
+		"Filters popover and catcher are direct siblings on UIParent")
+
+	papp.ui.pathFiltersBtn:Click("LeftButton")
+	check(pop:IsShown() and pop._catcher:IsShown(), "1-300 Filters opens popover and catcher")
+	check(pop:GetFrameLevel() >= 60 and pop._catcher:GetFrameLevel() == 1,
+		"Filters popover sits strictly above click-outside catcher")
+
+	local shownControls = {
+		papp.ui.scanRow, papp.ui.boundsRow, papp.ui.charLvBtn, papp.ui.overtimeBtn,
+		papp.ui.goalBtn, papp.ui.recFilterBtn, papp.ui.horizonBtn, papp.ui.ownedChk,
+		papp.ui.deRecoveryChk, app.ui.subCraftBtn,
+	}
+	for idx, w in ipairs(shownControls) do
+		check(w ~= nil and w:IsShown() and w:GetParent() == pop and w:GetFrameLevel() > pop:GetFrameLevel(),
+			"Professor filter control #" .. idx .. " is shown, parented to popover, and stacked above popover")
+	end
+	for _, pair in ipairs({
+		{ papp.ui.scanBtn, papp.ui.scanRow },
+		{ papp.ui.fullBtn, papp.ui.scanRow },
+		{ papp.ui.fromBox, papp.ui.boundsRow },
+		{ papp.ui.toBox, papp.ui.boundsRow },
+	}) do
+		local child, rowParent = pair[1], pair[2]
+		check(child ~= nil and child:IsShown() and child:GetParent() == rowParent
+			and (not pop.GetChildren or child:GetFrameLevel() > pop:GetFrameLevel()),
+			"Nested Professor filter widget is shown under its popover row")
+	end
+
+	-- Verify controls respond to clicks while Filters popover is open
+	db.useOwned = true
+	papp.ui.ownedChk:SetChecked(false)
+	papp.ui.ownedChk:Click("LeftButton")
+	check(db.useOwned == false, "Use Owned Stock checkbox toggles cleanly inside Filters popover")
+
+	db.useDisenchantRecovery = false
+	papp.ui.deRecoveryChk:SetChecked(true)
+	papp.ui.deRecoveryChk:Click("LeftButton")
+	check(db.useDisenchantRecovery == true, "Include DE Recovery checkbox toggles cleanly inside Filters popover")
+
+	local curProf = db.selectedProf or "alchemy"
+	papp.ui.fromBox:SetText("150")
+	papp.ui.fromBox:GetScript("OnEnterPressed")(papp.ui.fromBox)
+	papp.ui.fullBtn:Click("LeftButton")
+	local expectedStart = (MP.PROFESSIONS[curProf] and MP.PROFESSIONS[curProf].defaultStart) or 1
+	check(papp.ui.fromBox:GetText() == tostring(expectedStart) and papp.ui.toBox:GetText() == "300",
+		"1-300 button resets skill bounds cleanly inside Filters popover")
+
+	-- Hiding MerchantMaster panel hides Filters popover and catcher too
+	app.panel:Hide()
+	check(not pop:IsShown() and not pop._catcher:IsShown(),
+		"Hiding main MerchantMaster panel also closes Filters popover and catcher")
+
+	db.useOwned = prevOwned
+	db.useDisenchantRecovery = prevDE
+	if prevShown then app.panel:Show() end
+	app.setTab(prevTab or "prof_path")
+end
+
 print(string.format("PASS: Professor UX suite (%d assertions, 0 failures)", n))

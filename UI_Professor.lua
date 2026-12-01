@@ -1709,9 +1709,10 @@ do local _ = (function()
 
 	-- Build Sidebar Contextual Controls for Professor inside MerchantMaster's Sidebar
 	local sidebar = mmApp.ui.sidebar
+	local filterParent = (mmApp.ui and mmApp.ui.sidebarOptionsHost) or sidebar
 	local SB_W = 194
 
-	local scanRow = CreateFrame("Frame", nil, sidebar)
+	local scanRow = CreateFrame("Frame", nil, filterParent)
 	scanRow:SetSize(SB_W, 21)
 	scanRow._isCheck = false
 	scanRow:Hide()
@@ -1771,7 +1772,7 @@ do local _ = (function()
 	papp.ui.fullBtn = fullBtn
 	papp.ui.scanRow = scanRow
 
-	local boundsRow = CreateFrame("Frame", nil, sidebar)
+	local boundsRow = CreateFrame("Frame", nil, filterParent)
 	boundsRow:SetSize(SB_W, 21)
 	boundsRow._isCheck = false
 	boundsRow:Hide()
