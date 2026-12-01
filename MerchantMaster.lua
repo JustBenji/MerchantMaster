@@ -192,9 +192,10 @@ local WRIT_MODES = {
 }
 
 local SELLABLE_FILTERS = {
-	{ key = "all", label = "Sellable: All" },
-	{ key = "yes", label = "Sellable: Yes" },
-	{ key = "no",  label = "Sellable: No (BoP)" },
+	{ key = "all",     label = "Sellable: All" },
+	{ key = "yes",     label = "Sellable: Yes" },
+	{ key = "no",      label = "Sellable: No (BoP)" },
+	{ key = "enchant", label = "Sellable: Enchants Only" },
 }
 
 local SOURCE_FILTERS = {

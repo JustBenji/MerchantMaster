@@ -703,39 +703,45 @@ local function tooltip(owner,row)
     GameTooltip:AddDoubleLine('Recipe learned',knownTipText)
     GameTooltip:AddDoubleLine('Buy Cost'..(row.buyCostEstimated and ' (estimated Favor equivalent)' or ''),money(row.buyCostCopper))
     GameTooltip:AddLine('Actual Source Cost: '..actualCost(row),1,1,1,true)
-    GameTooltip:AddDoubleLine('Craft / AH Price',money(row.craftCost)..' / '..money(row.unitAH))
-    GameTooltip:AddDoubleLine('Listed AH quantity',tostring(number(row.listed) or 'n/a'))
-    GameTooltip:AddDoubleLine('Sales/day',quantity(row.salesPerDay)..' - '..(text(row.salesScope)~='' and row.salesScope or 'Unknown scope'))
-    GameTooltip:AddLine('Sales window: '..(number(row.salesWindowDays) and tostring(row.salesWindowDays)..' days' or 'provider window unknown'),0.8,0.9,1,true)
-    local market=readable(row.marketDemand) and type(row.marketDemand)=='table' and row.marketDemand
-    if market or number(row.personalSold7d) then
-        if number(row.personalSold7d) or number(row.personalExpired7d) then
-            local personal=tostring(number(row.personalSold7d) or 0)..' sold / '..tostring(number(row.personalExpired7d) or 0)..' expired'
-            if number(row.personalSellThrough) then personal=personal..string.format(', %.1f%% sell-through',row.personalSellThrough*100) end
-            if number(row.personalCancelChurn) then personal=personal..string.format(', %.1f%% cancel churn',row.personalCancelChurn*100) end
-            GameTooltip:AddLine('My AH (7d, econ): '..personal,0.8,0.9,1,true)
+    local isEnchRec=(row.recipe and row.recipe.isEnchant)==true
+    if isEnchRec then
+        GameTooltip:AddDoubleLine('Materials Craft Cost',money(row.craftCost))
+        GameTooltip:AddLine('Enchanting spell - materials and formula source tracked; no AH output.',1,0.7,0.3,true)
+    else
+        GameTooltip:AddDoubleLine('Craft / AH Price',money(row.craftCost)..' / '..money(row.unitAH))
+        GameTooltip:AddDoubleLine('Listed AH quantity',tostring(number(row.listed) or 'n/a'))
+        GameTooltip:AddDoubleLine('Sales/day',quantity(row.salesPerDay)..' - '..(text(row.salesScope)~='' and row.salesScope or 'Unknown scope'))
+        GameTooltip:AddLine('Sales window: '..(number(row.salesWindowDays) and tostring(row.salesWindowDays)..' days' or 'provider window unknown'),0.8,0.9,1,true)
+        local market=readable(row.marketDemand) and type(row.marketDemand)=='table' and row.marketDemand
+        if market or number(row.personalSold7d) then
+            if number(row.personalSold7d) or number(row.personalExpired7d) then
+                local personal=tostring(number(row.personalSold7d) or 0)..' sold / '..tostring(number(row.personalExpired7d) or 0)..' expired'
+                if number(row.personalSellThrough) then personal=personal..string.format(', %.1f%% sell-through',row.personalSellThrough*100) end
+                if number(row.personalCancelChurn) then personal=personal..string.format(', %.1f%% cancel churn',row.personalCancelChurn*100) end
+                GameTooltip:AddLine('My AH (7d, econ): '..personal,0.8,0.9,1,true)
+            end
+            if market then
+                if number(market.effectiveDailySold) and text(market.demandSource)~='' then
+                    GameTooltip:AddLine('Realm Est ('..market.demandSource..'): '..quantity(market.effectiveDailySold)..'/d',0.5,1,0.7,true)
+                end
+                if uiCache.snapshotsAvailable() and number(market.snapDailySold) then
+                    local obsH=number(market.snapObsHours) or 0
+                    GameTooltip:AddLine('Blizzard Realm: '..quantity(market.snapDailySold)..'/d ('..tostring(obsH)..'h obs)',0.8,0.9,1,true)
+                end
+                if number(market.localClearsPerDay) then
+                    GameTooltip:AddLine('Local Scans: '..quantity(market.localClearsPerDay)..' clears/day ('..
+                        (text(market.localConfidence)~='' and market.localConfidence or 'Unknown')..', '..
+                        tostring(number(market.localScanPairs) or 0)..' pairs)',0.8,0.9,1,true)
+                end
+            end
         end
-        if market then
-            if number(market.effectiveDailySold) and text(market.demandSource)~='' then
-                GameTooltip:AddLine('Realm Est ('..market.demandSource..'): '..quantity(market.effectiveDailySold)..'/d',0.5,1,0.7,true)
-            end
-            if uiCache.snapshotsAvailable() and number(market.snapDailySold) then
-                local obsH=number(market.snapObsHours) or 0
-                GameTooltip:AddLine('Blizzard Realm: '..quantity(market.snapDailySold)..'/d ('..tostring(obsH)..'h obs)',0.8,0.9,1,true)
-            end
-            if number(market.localClearsPerDay) then
-                GameTooltip:AddLine('Local Scans: '..quantity(market.localClearsPerDay)..' clears/day ('..
-                    (text(market.localConfidence)~='' and market.localConfidence or 'Unknown')..', '..
-                    tostring(number(market.localScanPairs) or 0)..' pairs)',0.8,0.9,1,true)
-            end
-        end
+        if number(row.coverageStart) then GameTooltip:AddLine('Personal coverage start: '..tostring(row.coverageStart),0.8,0.9,1,true) end
+        GameTooltip:AddLine('Turnover/day: '..money(row.turnoverPerDay)..' estimated gross output revenue; not realized ledger revenue.',1,1,1,true)
+        GameTooltip:AddDoubleLine('Heat',text(row.demand and (row.demand.stateLabel or row.demand.heatBadge)))
+        if row.isSlowing then GameTooltip:AddLine('Personal sales are slowing.',1,0.7,0.3,true) end
+        GameTooltip:AddDoubleLine('Profit per output',money(row.profit,true))
+        if not row.sellable then GameTooltip:AddLine('Output is not tradeable; market metrics are unavailable.',1,0.7,0.3,true) end
     end
-    if number(row.coverageStart) then GameTooltip:AddLine('Personal coverage start: '..tostring(row.coverageStart),0.8,0.9,1,true) end
-    GameTooltip:AddLine('Turnover/day: '..money(row.turnoverPerDay)..' estimated gross output revenue; not realized ledger revenue.',1,1,1,true)
-    GameTooltip:AddDoubleLine('Heat',text(row.demand and (row.demand.stateLabel or row.demand.heatBadge)))
-    if row.isSlowing then GameTooltip:AddLine('Personal sales are slowing.',1,0.7,0.3,true) end
-    GameTooltip:AddDoubleLine('Profit per output',money(row.profit,true))
-    if not row.sellable then GameTooltip:AddLine('Output is not tradeable; market metrics are unavailable.',1,0.7,0.3,true) end
     if row.wowheadURL then GameTooltip:AddLine(row.wowheadURL,0.6,0.9,1,true) end
     GameTooltip:AddLine('Click a recipe to pin its 7-day Quick Look.',0.6,0.9,1,true)
     GameTooltip:AddLine('Hold Shift: quick-add mode (+1 Left-Click, -1 Right-Click, or use -/+ stepper).',0.4,1,0.6,true)
@@ -999,10 +1005,24 @@ local function selectRow(row, button)
             end)
         end
     end
-    if button~='RightButton' and row.outputItemID then
-        local name=ns.ItemName(row.outputItemID)
-        if name=='Item #'..row.outputItemID then name=nil end
-        host.searchAH(name,1,row.outputItemID,{silentNoAH=true,coalesce=true})
+    if button~='RightButton' then
+        local searchID=row.outputItemID
+        local searchName
+        if searchID then
+            searchName=ns.ItemName(searchID)
+            if searchName=='Item #'..searchID then searchName=nil end
+        elseif row.recipe and row.recipe.isEnchant and number(row.recipe.recipeItemID) and row.recipe.recipeItemID>0 then
+            local ability=row.craftAbility or {}
+            if row.sourceLabel~='Merchant' and not ability.vendorFavorCost
+                and (not ns.IsItemSellable or ns.IsItemSellable(row.recipe.recipeItemID)) then
+                searchID=row.recipe.recipeItemID
+                searchName=ns.ItemName(searchID,row.recipe.recipeName or row.name)
+                if searchName=='Item #'..searchID then searchName=nil end
+            end
+        end
+        if searchID then
+            host.searchAH(searchName,1,searchID,{silentNoAH=true,coalesce=true})
+        end
     end
     if leftClick and row.recipe then
         provider.OpenQuickLook(row,true)
@@ -2456,6 +2476,10 @@ local function updateProfPills(activeProf)
     local pal=getThemePalette()
     local isLight=(pal and pal.mode=='light')
     local cur=activeProf or 'all'
+    local db=(latest and latest.db) or _G.MerchantMasterDB
+    if db and db.sellableFilter=='enchant' and (cur=='enchanting' or cur=='all') then
+        cur='enchants'
+    end
     for _,pill in ipairs(view.profPills) do
         local on=(pill.key==cur)
         pill._active=on
@@ -2564,7 +2588,14 @@ function provider.Create(parent,context)
 
     view.profPills={}
     local prevPill=nil
+    local recipePills={}
     for _,pd in ipairs(PROF_PILLS) do
+        recipePills[#recipePills+1]=pd
+        if pd.key=='enchanting' then
+            recipePills[#recipePills+1]={key='enchants',label='Enchants'}
+        end
+    end
+    for _,pd in ipairs(recipePills) do
         local pw=math.max(28,#pd.label*7+14)
         local pb=CreateFrame('Button',nil,bar)
         pb:SetSize(pw,22)
@@ -2587,10 +2618,22 @@ function provider.Create(parent,context)
         pb:SetScript('OnClick',function()
             local db=(latest and latest.db) or _G.MerchantMasterDB
             if db then
-                if db.profFilter==pd.key and pd.key~='all' then db.profFilter='all' else db.profFilter=pd.key end
+                if pd.key=='enchants' then
+                    if db.sellableFilter=='enchant' and (db.profFilter=='enchanting' or db.profFilter=='all') then
+                        db.profFilter='all'; db.sellableFilter='all'
+                    else
+                        db.profFilter='enchanting'; db.sellableFilter='enchant'
+                        if db.demandFilter and db.demandFilter~='all' then db.demandFilter='all' end
+                    end
+                else
+                    local wasEnchantOnly=(db.sellableFilter=='enchant')
+                    if wasEnchantOnly then db.sellableFilter='all' end
+                    if not wasEnchantOnly and db.profFilter==pd.key and pd.key~='all' then db.profFilter='all' else db.profFilter=pd.key end
+                end
             end
-            if latest then latest.profFilter=(db and db.profFilter) or pd.key end
-            updateProfPills(db and db.profFilter or pd.key)
+            local nextProf=(db and db.profFilter) or (pd.key=='enchants' and 'enchanting' or pd.key)
+            if latest then latest.profFilter=nextProf end
+            updateProfPills(nextProf)
             if host and host.refresh then host.refresh() elseif latest then provider.Refresh(latest) end
         end)
         view.profPills[#view.profPills+1]=pb
@@ -4829,14 +4872,19 @@ local function initQuickLook()
         hud.addButton.fs:SetText(actionText)
         if hud.kind=='recipe' then
             local prof=(ns.PROF_BY_KEY or {})[row.prof]
-            local listed=number(row.listed) or (data.scan and data.scan.qty)
-            local listedText=listed and (listed..' listed') or 'Listings unavailable'
-            if listed and data.firstQty and listed~=data.firstQty then
-                listedText=listedText..'  |  From '..data.firstQty
-            end
             hud.title:SetText(row.name)
-            hud.subtitle:SetText((prof and prof.full or row.profLabel or row.prof or '-')..' '..(row.requiredSkill or row.skill or '-')..
-                '  |  Makes '..(data.made or row.numMade or 1)..'  |  '..listedText)
+            if row.recipe and row.recipe.isEnchant then
+                hud.subtitle:SetText((prof and prof.full or row.profLabel or row.prof or 'Enchanting')..' '..(row.requiredSkill or row.skill or '-')..
+                    '  |  Enchant  |  Source: '..(row.sourceLabel or 'Unknown'))
+            else
+                local listed=number(row.listed) or (data.scan and data.scan.qty)
+                local listedText=listed and (listed..' listed') or 'Listings unavailable'
+                if listed and data.firstQty and listed~=data.firstQty then
+                    listedText=listedText..'  |  From '..data.firstQty
+                end
+                hud.subtitle:SetText((prof and prof.full or row.profLabel or row.prof or '-')..' '..(row.requiredSkill or row.skill or '-')..
+                    '  |  Makes '..(data.made or row.numMade or 1)..'  |  '..listedText)
+            end
             hud.outputIcon:SetTexture(row.icon or ns.QUESTION_ICON)
         else
             hud.title:SetText(data.title or row.writName or row.crateName or row.name or '')
@@ -5482,9 +5530,16 @@ local function initQuickLook()
         hud.searchButton:SetScript('OnClick',function()
             local id=hud.row.outputItemID or hud.row.writID or hud.row.crateID or hud.row.itemID
                 or (hud.row.recipe and hud.row.recipe.outputItemID)
+            local title=hud.data.title or hud.row.name
+            if not id and hud.row and hud.row.recipe and hud.row.recipe.isEnchant
+                and number(hud.row.recipe.recipeItemID) and hud.row.recipe.recipeItemID>0
+                and (not hud.data or hud.data.canTradeScroll~=false) then
+                id=hud.row.recipe.recipeItemID
+                title=ns.ItemName(id,hud.row.recipe.recipeName or title)
+            end
             if host.atAH() and id then
                 hud.banner:Hide()
-                host.searchAH(hud.data.title or hud.row.name,1,id)
+                host.searchAH(title,1,id)
             else
                 paintBanner()
                 hud.banner:SetShown(not shown(hud.banner))

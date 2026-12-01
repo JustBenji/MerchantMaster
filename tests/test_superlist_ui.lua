@@ -3680,5 +3680,118 @@ do
     ns.Theme.SetSkin(prevSkin, true)
 end
 
+-- Enchants first-class support: Enchants pill, Sellable='enchant', trainer fee fallback, Quick Look subtitle & Formula Search AH
+do
+    local rv = app.ui.recipesView
+    check(rv and rv.profPills, 'All Recipes exposes profPills')
+    local enchIdx, enchantsPill, enchPill, allPill
+    for i, p in ipairs(rv.profPills) do
+        if p.key == 'all' then allPill = p end
+        if p.key == 'enchanting' then enchIdx = i; enchPill = p end
+        if p.key == 'enchants' then enchantsPill = p end
+    end
+    check(enchIdx ~= nil and rv.profPills[enchIdx + 1] == enchantsPill and enchantsPill ~= nil,
+        'Enchants pill sits directly after Ench on All Recipes')
+
+    local savedTab, savedShown = app.activeTab, app.panel:IsShown()
+    local prevProf = MerchantMasterDB.profFilter
+    local prevSell = MerchantMasterDB.sellableFilter
+    local prevDemand = MerchantMasterDB.demandFilter
+    local prevCraft = MerchantMasterDB.craftableFilter
+    local prevUnlock = MerchantMasterDB.unlockFilter
+    local prevKnown = MerchantMasterDB.knownRecipesOnly
+    local prevBis = MerchantMasterDB.bisOnly
+    local prevSearch = MerchantMasterDB.search
+
+    MerchantMasterDB.profFilter = 'all'
+    MerchantMasterDB.sellableFilter = 'all'
+    MerchantMasterDB.demandFilter = 'hot'
+    MerchantMasterDB.craftableFilter = 'all'
+    MerchantMasterDB.unlockFilter = 'all'
+    MerchantMasterDB.knownRecipesOnly = false
+    MerchantMasterDB.bisOnly = false
+    MerchantMasterDB.search = ''
+    app.panel:Show(); app.setTab('recipes'); drain()
+
+    enchantsPill:Click('LeftButton'); drain()
+    check(MerchantMasterDB.profFilter == 'enchanting' and MerchantMasterDB.sellableFilter == 'enchant',
+        'Clicking Enchants pill sets profFilter=enchanting and sellableFilter=enchant')
+    check(MerchantMasterDB.demandFilter == 'all',
+        'Clicking Enchants pill clears active demandFilter so non-sold Enchants remain visible')
+
+    local enchRows = box._dp and box._dp:GetCollection() or {}
+    check(#enchRows == 170, 'Enchants pill shows all 170 isEnchant recipes, got ' .. tostring(#enchRows))
+    local srcSeen = {}
+    local trainerWithCost, crusaderRow
+    for _, r in ipairs(enchRows) do
+        check(r.recipe and r.recipe.isEnchant == true and not r.sellable,
+            'Enchants filter excludes non-enchant items: ' .. tostring(r.name))
+        if r.sourceLabel then srcSeen[r.sourceLabel] = true end
+        if r.sourceBucket == 'trainer' and r.recipe.trainerCost and r.recipe.trainerCost > 0 and not trainerWithCost then
+            trainerWithCost = r
+        end
+        if r.recipe.name == 'Enchant Weapon - Crusader' then crusaderRow = r end
+    end
+    for _, reqSrc in ipairs({ 'Trainer', 'Vendor', 'AH', 'Merchant', 'Drop' }) do
+        check(srcSeen[reqSrc] == true, 'Enchants view exposes source ' .. reqSrc)
+    end
+    check(trainerWithCost ~= nil and type(trainerWithCost.buyCostCopper) == 'number'
+        and trainerWithCost.buyCostCopper == trainerWithCost.recipe.trainerCost,
+        'Trainer Enchant falls back to static trainerCost when live trainerCosts lacks an entry')
+
+    -- Explicit live 0 fee overrides static trainerCost fallback
+    local zeroRec = trainerWithCost.recipe
+    local liveZeroStats = ns.RecipeStats.Get(zeroRec, {
+        trainerCosts = { [zeroRec.spellID] = 0 },
+        profMap = {}, repState = {}, ownedCounts = {},
+    })
+    check(liveZeroStats.buyCostCopper == 0, 'Explicit live 0 trainer cost still overrides static trainerCost')
+
+    -- Quick Look on Crusader shows clean Enchant subtitle & Search AH targets Formula itemID
+    check(crusaderRow ~= nil and crusaderRow.recipe and crusaderRow.recipe.recipeItemID == 16252,
+        'Enchant Weapon - Crusader present with Formula itemID 16252')
+    local hud = provider.OpenQuickLook(crusaderRow, true, nil, { kind = 'recipe' })
+    check(hud and hud:IsShown(), 'Quick Look opens on Enchant Weapon - Crusader')
+    check(hud.subtitle:GetText() == 'Enchanting 300  |  Enchant  |  Source: AH',
+        'Quick Look Enchant subtitle shows Enchant + Source instead of Listings unavailable, got: ' .. tostring(hud.subtitle:GetText()))
+
+    local origIsAHOpen = ns.MarketScan and ns.MarketScan.IsAHOpen
+    local origSearchAH = app.searchAH
+    local prevAHOpen = _G.AuctionHouseFrame and _G.AuctionHouseFrame.IsShown and _G.AuctionHouseFrame:IsShown()
+    if _G.AuctionHouseFrame and _G.AuctionHouseFrame.SetShown then _G.AuctionHouseFrame:SetShown(true) end
+    if ns.MarketScan then ns.MarketScan.IsAHOpen = function() return true, true end end
+    local ahCalls = {}
+    app.searchAH = function(name, qty, itemID, opts)
+        ahCalls[#ahCalls + 1] = { name = name, qty = qty, itemID = itemID, opts = opts }
+    end
+    hud.searchButton:Click('LeftButton')
+    check(#ahCalls == 1 and ahCalls[1].itemID == 16252,
+        'Quick Look Search AH on AH Enchant searches Formula itemID 16252')
+    if ns.MarketScan then ns.MarketScan.IsAHOpen = origIsAHOpen end
+    app.searchAH = origSearchAH
+    if _G.AuctionHouseFrame and _G.AuctionHouseFrame.SetShown then _G.AuctionHouseFrame:SetShown(prevAHOpen == true) end
+    provider.CloseQuickLook()
+
+    -- Clicking Ench clears sellableFilter='enchant' and restores all 235 Enchanting recipes
+    enchPill:Click('LeftButton'); drain()
+    check(MerchantMasterDB.profFilter == 'enchanting' and MerchantMasterDB.sellableFilter == 'all',
+        'Clicking Ench clears sellableFilter=enchant')
+    check(#(box._dp and box._dp:GetCollection() or {}) == 235,
+        'Ench shows all 235 Enchanting recipes once sellableFilter clears')
+
+    allPill:Click('LeftButton'); drain()
+    MerchantMasterDB.profFilter = prevProf or 'all'
+    MerchantMasterDB.sellableFilter = prevSell or 'all'
+    MerchantMasterDB.demandFilter = prevDemand or 'all'
+    MerchantMasterDB.craftableFilter = prevCraft or 'all'
+    MerchantMasterDB.unlockFilter = prevUnlock or 'all'
+    MerchantMasterDB.knownRecipesOnly = prevKnown == true
+    MerchantMasterDB.bisOnly = prevBis == true
+    MerchantMasterDB.search = prevSearch
+    if savedTab then app.setTab(savedTab) end
+    if not savedShown then app.panel:Hide() end
+    provider.Refresh(context); drain()
+end
+
 print(string.format('WP6 MEASURE cold_ms=%.3f callback_max_ms=%.3f warm_ms=%.3f pool=%d rows=%d',cold,maxCallback,warm,#pool,#all))
 print('WP6 UI: '..n..' assertions, 0 failures')

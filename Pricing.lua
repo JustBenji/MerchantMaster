@@ -7720,6 +7720,7 @@ local function buildRecipeRowsImpl(opts)
 					local sellPass = (sellableFilter == "all")
 						or (sellableFilter == "yes" and sellable)
 						or (sellableFilter == "no" and not sellable)
+						or (sellableFilter == "enchant" and recipe.isEnchant == true)
 					if sellPass then
 						local bisInfo = ns.EvaluateBestInClass(recipe)
 						if not bisOnly or bisInfo.isBiS then
@@ -7775,7 +7776,7 @@ local function buildRecipeRowsImpl(opts)
 		includeGather = (sourceFilter == "gather")
 			or (sourceFilter == "all" and profObjSel and profObjSel.kind == "gather")
 	end
-	if includeGather and sellableFilter ~= "no" and not bisOnly then
+	if includeGather and sellableFilter ~= "no" and sellableFilter ~= "enchant" and not bisOnly then
 		for idx, g in ipairs(ns.GATHER_ITEMS) do
 			local fakeRec = { prof = g.prof, skill = g.skill, source = "gather", acqType = "gather" }
 			local unlock = ns.EvaluateUnlock(g.prof, g.skill, 0, 0, fakeRec, profMap, repState)

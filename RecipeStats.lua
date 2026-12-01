@@ -284,6 +284,7 @@ local function acquisition(row, recipe, context, state)
         local professor=(ns.GetProfessorDB and ns.GetProfessorDB()) or _G.MerchantProfessorDB
         local fees=tableValue(context.trainerCosts) or (professor and tableValue(professor.trainerCosts))
         copper=fees and (nonnegative(fees[recipe.spellID]) or nonnegative(fees[recipe.name]))
+        if copper==nil then copper=nonnegative(recipe.trainerCost) end
     elseif ability.howCategory=="ah" then copper=nonnegative(ability.recipeAHPrice) end
     local favor=nonnegative(ability.vendorFavorCost)
     -- Camp Favor is the actual fee; generic item buy metadata is not a shop charge.
@@ -458,6 +459,7 @@ function Stats.Get(recipe, context)
         local professor=(ns.GetProfessorDB and ns.GetProfessorDB()) or _G.MerchantProfessorDB
         local fees=tableValue(context.trainerCosts) or (professor and tableValue(professor.trainerCosts))
         local fee=fees and (nonnegative(fees[recipe.spellID]) or nonnegative(fees[recipe.name]))
+        if fee==nil then fee=nonnegative(recipe.trainerCost) end
         if fee==row.buyCostCopper then return row end
     end
     -- Own the bank with the accepted dependencies; callers may retain an older bank.
@@ -1533,6 +1535,7 @@ local function patchRowMeta(row,context,fees)
     applyCooldownFields(row,r,number(context and context.now))
     if row.sourceBucket=="trainer" then
         local fee=fees and (nonnegative(fees[r.spellID]) or nonnegative(fees[r.name]))
+        if fee==nil then fee=nonnegative(r.trainerCost) end
         row.buyCostCopper=fee; row.buyCostEstimated=false
         row.sourceCost={currencies={},copper=fee,known=fee~=nil}
     end

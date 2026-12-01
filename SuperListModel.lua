@@ -335,7 +335,8 @@ local function matches(row, f, needle, lo, hi)
     if known==nil and f.knownRecipesOnly then known="known" end
     if (known=="known" or known==true) and not row.known then return false end
     if (known=="unknown" or known==false) and row.known then return false end
-    if f.sellableFilter=="yes" and not row.sellable or f.sellableFilter=="no" and row.sellable then return false end
+    if f.sellableFilter=="yes" and not row.sellable or f.sellableFilter=="no" and row.sellable
+        or f.sellableFilter=="enchant" and not (row.recipe and row.recipe.isEnchant) then return false end
     if f.bisOnly and not (row.bisInfo and row.bisInfo.isBiS) then return false end
     if f.craftableFilter and f.craftableFilter~="all" and not ns.MatchesCraftableFilter(row.craftAbility,f.craftableFilter) then return false end
     if f.demandFilter and f.demandFilter~="all" and not ns.MatchesDemandFilter(row.demand,f.demandFilter) then return false end
