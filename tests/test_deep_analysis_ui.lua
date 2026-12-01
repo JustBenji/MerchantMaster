@@ -1873,12 +1873,14 @@ do
         string.format("16: Craft=12.5s and DE=4.0s/item (3.0s cast + 1.0s buffer), got craft=%.2f de=%.2f",
             stShoes.gphCraftSec or -1, stShoes.gphDePerItemSec or -1))
 
-    local deRoute, deFg3Route, vRoute, vFg3Route, ahRoute
+    local deRoute, deFg3Route, deExRoute, vRoute, vFg3Route, vExRoute, ahRoute
     for _, rr in ipairs(stShoes.gphRows or {}) do
         if rr.key == "de" then deRoute = rr
         elseif rr.key == "de_fg3" then deFg3Route = rr
+        elseif rr.key == "de_ex_station" then deExRoute = rr
         elseif rr.key == "vendor" then vRoute = rr
         elseif rr.key == "vendor_fg3" then vFg3Route = rr
+        elseif rr.key == "vendor_ex_station" then vExRoute = rr
         elseif rr.key == "ah" then ahRoute = rr end
     end
     check(ahRoute == nil, "16: BoP item excludes AH Sell route from Craft Speed & Profit/hr")
@@ -1892,9 +1894,41 @@ do
         "16: Tanning Rack Field Guide 3/3 second line raises crafts/hr to 96 (15m active / 45m cycle)")
     check(deFg3Route.profitPerHr == math.floor(deFg3Route.profitPerCraft * 96 + 0.5),
         "16: Tanning Rack Field Guide 3/3 profit/hr equals profitPerCraft * 96")
+    check(deExRoute ~= nil and deExRoute.label == "  Ex Tanning Rack req" and deExRoute.isPotentialMax == true
+        and deExRoute.stationCapped == false and deExRoute.isBest == false
+        and math.abs(deExRoute.craftsPerHr - (3600 / 16.5)) < 0.01
+        and deExRoute.profitPerHr == math.floor(deExRoute.profitPerCraft * (3600 / 16.5) + 0.5),
+        "16: Tanning Rack Disenchant Ex-station row shows uninterrupted potential max (~218.2/hr) without overriding Best route")
     check(vRoute ~= nil and vRoute.cycleText == "15m/60m" and math.abs(vRoute.craftsPerHr - 72) < 0.01
-        and vFg3Route ~= nil and vFg3Route.cycleText == "15m/45m" and math.abs(vFg3Route.craftsPerHr - 96) < 0.01,
-        "16: Tanning Rack Vendor Base (72/hr) and Field Guide 3/3 (96/hr) share station cap")
+        and vFg3Route ~= nil and vFg3Route.cycleText == "15m/45m" and math.abs(vFg3Route.craftsPerHr - 96) < 0.01
+        and vExRoute ~= nil and vExRoute.label == "  Ex Tanning Rack req" and vExRoute.isPotentialMax == true
+        and math.abs(vExRoute.craftsPerHr - 288) < 0.01,
+        "16: Tanning Rack Vendor Base (72/hr), FG 3/3 (96/hr), and Ex Tanning Rack req (288/hr) all render accurately")
+    check(#(gph.rows or {}) >= 9, "16: gphCard pools at least 9 rows for 3 routes x (base + FG3 + Ex station)")
+
+    -- Sewing Machine (2264) also emits Ex Sewing Machine req potential max row
+    local sewRec = { name = "Devilsaur Leggings", prof = "leatherworking", skill = 300, ct = 60000, sf = 2264 }
+    local sewModel = DA.BuildCraftSpeedModel({ crec = sewRec, cr = { craftCost = 50000 }, sellUnit = 80000, applyAHCut = true })
+    check(sewModel and #sewModel.rows == 3
+        and sewModel.rows[1].key == "ah" and math.abs(sewModel.rows[1].craftsPerHr - 15) < 0.01
+        and sewModel.rows[2].key == "ah_fg3" and math.abs(sewModel.rows[2].craftsPerHr - 20) < 0.01
+        and sewModel.rows[3].key == "ah_ex_station" and sewModel.rows[3].label == "  Ex Sewing Machine req"
+        and sewModel.rows[3].isPotentialMax == true and math.abs(sewModel.rows[3].craftsPerHr - 60) < 0.01,
+        "16: Sewing Machine emits AH Base (15/hr), FG 3/3 (20/hr), and Ex Sewing Machine req (60/hr potential max)")
+    if DA.layoutGphCard then
+        DA.layoutGphCard(560)
+        local rEx = gph.rows and gph.rows[3]
+        check(rEx ~= nil and (rEx.routeFs:GetText() or ""):find("Ex ", 1, true) ~= nil
+            and #(rEx.routeFs:GetText() or "") < #("  Ex Tanning Rack req"),
+            "16: compactGph shortens Ex-station label cleanly without overflow")
+        DA.layoutGphCard(860)
+    end
+    if gph.rows and gph.rows[1] and gph.rows[1]:GetScript("OnEnter") then
+        GameTooltip:Hide()
+        gph.rows[1]:GetScript("OnEnter")(gph.rows[1])
+        check(GameTooltip:IsShown(), "16: Hovering GPH route row displays GameTooltip")
+        if gph.rows[1]:GetScript("OnLeave") then gph.rows[1]:GetScript("OnLeave")(gph.rows[1]) end
+    end
     check(deRoute.profitPerCraft > 0 and vRoute.profitPerCraft < 0 and vRoute.profitPerCraft ~= deRoute.profitPerCraft
         and vRoute.profitPerHr ~= deRoute.profitPerHr,
         string.format("16: Vendor profit (%s) must reflect vendor floor loss and differ from DE profit (%s)",

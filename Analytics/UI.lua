@@ -6283,7 +6283,9 @@ end
             for _, hfs in ipairs(gph.colHeaders or {}) do paintFs(hfs, pal.textMuted) end
             local bestCol = pal.accentGreen or pal.positive or { 0.18, 0.85, 0.45, 1 }
             for _, row in ipairs(gph.rows or {}) do
-                paintFs(row.routeFs, row._isBest and (pal.accentGreen or pal.text) or (row._isPerk and (pal.textBlue or pal.textSecondary) or pal.text))
+                paintFs(row.routeFs, row._isBest and (pal.accentGreen or pal.text)
+                    or (row._isPotentialMax and (pal.gold or pal.textSecondary)
+                        or (row._isPerk and (pal.textBlue or pal.textSecondary) or pal.text)))
                 paintFs(row.cycleFs, pal.textSecondary)
                 paintFs(row.craftsFs, pal.text)
                 paintFs(row.qtyFs, pal.textSecondary)
@@ -6861,7 +6863,7 @@ end
         end
 
         gph.rows = {}
-        for i = 1, 6 do
+        for i = 1, 9 do
             local gr = CreateFrame("Frame", nil, gph)
             gr:SetHeight(24)
             gr.bestBg = gr:CreateTexture(nil, "BACKGROUND")
@@ -6883,6 +6885,27 @@ end
             if gr.profitFs.SetWordWrap then gr.profitFs:SetWordWrap(false) end
             gr.gphFs = makeFs(gr, 11, "semibold", "RIGHT", "text")
             if gr.gphFs.SetWordWrap then gr.gphFs:SetWordWrap(false) end
+            gr:EnableMouse(true)
+            gr:SetScript("OnEnter", function(self)
+                if not self._spec then return end
+                local sp = self._spec
+                local gt = _G.GameTooltip
+                if not gt then return end
+                gt:SetOwner(self, "ANCHOR_RIGHT")
+                gt:AddLine(tostring(sp.label or ""):gsub("^%s+", ""), 1, 0.85, 0.25)
+                gt:AddLine(string.format("Cycle: %s  |  Crafts/hr: %s  |  Qty/hr: %s",
+                    tostring(self.cycleFs:GetText() or "-"),
+                    tostring(self.craftsFs:GetText() or "-"),
+                    tostring(self.qtyFs:GetText() or "-")), 0.9, 0.92, 0.96, true)
+                gt:AddLine(string.format("Profit/craft: %s  |  Profit/hr: %s",
+                    tostring(self.profitFs:GetText() or "-"),
+                    tostring(self.gphFs:GetText() or "-")), 0.9, 0.92, 0.96, true)
+                if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(gt) end
+                gt:Show()
+            end)
+            gr:SetScript("OnLeave", function()
+                if GameTooltip_Hide then GameTooltip_Hide() elseif _G.GameTooltip then _G.GameTooltip:Hide() end
+            end)
             gr:Hide()
             gph.rows[i] = gr
         end
@@ -7455,7 +7478,11 @@ end
                 gr:ClearAllPoints()
                 gr:SetPoint("TOPLEFT", gph, "TOPLEFT", 12, rowY0 - (i - 1) * 24)
                 gr:SetSize(innerW, 24)
-                gr.routeFs:ClearAllPoints(); gr.routeFs:SetPoint("LEFT", gr, "LEFT", 2, 0); gr.routeFs:SetWidth(routeW)
+                if gr.routeFs then
+                    local dispLbl = compactGph and (gr._shortLabel or gr._fullLabel) or gr._fullLabel
+                    if dispLbl then gr.routeFs:SetText(dispLbl) end
+                    gr.routeFs:ClearAllPoints(); gr.routeFs:SetPoint("LEFT", gr, "LEFT", 2, 0); gr.routeFs:SetWidth(routeW)
+                end
                 gr.gphFs:ClearAllPoints(); gr.gphFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xGph), 0); gr.gphFs:SetWidth(gphW)
                 gr.profitFs:ClearAllPoints(); gr.profitFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xProf), 0); gr.profitFs:SetWidth(profW)
                 gr.qtyFs:ClearAllPoints(); gr.qtyFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xQty), 0); gr.qtyFs:SetWidth(qtyW)
@@ -8878,6 +8905,28 @@ end
                     "15m/45m",
                     true
                 )
+                local cdCappedEx = (cdSec and cdSec > rawCycleSec) and true or false
+                local effSecEx = cdCappedEx and cdSec or rawCycleSec
+                local craftsPerHrEx = (effSecEx > 0) and (3600 / effSecEx) or nil
+                local qtyPerHrEx = (craftsPerHrEx and effYield) and (craftsPerHrEx * effYield) or nil
+                local profitPerHrEx = (profitPerCraft ~= nil and craftsPerHrEx) and math.floor(profitPerCraft * craftsPerHrEx + 0.5) or nil
+                rows[#rows + 1] = {
+                    key = key .. "_ex_station",
+                    label = "  Ex " .. tostring(station.name or "station") .. " req",
+                    cycleSec = effSecEx,
+                    rawCycleSec = rawCycleSec,
+                    cycleText = DA.formatCycleSec(effSecEx, cdCappedEx),
+                    cdCapped = cdCappedEx,
+                    stationCapped = false,
+                    isPerkRow = true,
+                    isPotentialMax = true,
+                    effYield = effYield,
+                    craftsPerHr = craftsPerHrEx,
+                    qtyPerHr = qtyPerHrEx,
+                    profitPerCraft = profitPerCraft,
+                    profitPerHr = profitPerHrEx,
+                    isBest = false,
+                }
                 return
             end
             local cdCapped = (cdSec and cdSec > rawCycleSec) and true or false
@@ -8941,7 +8990,7 @@ end
 
         local bestRow = nil
         for _, row in ipairs(rows) do
-            if row.profitPerHr ~= nil and row.profitPerHr > 0
+            if not row.isPotentialMax and row.profitPerHr ~= nil and row.profitPerHr > 0
                 and (not bestRow or row.profitPerHr > bestRow.profitPerHr) then
                 bestRow = row
             end
@@ -8992,7 +9041,7 @@ end
 
         local hasDE = false
         for _, r in ipairs(model.rows) do
-            if r.key == "de" or r.key == "de_fg3" then hasDE = true; break end
+            if r.key == "de" or r.key == "de_fg3" or r.key == "de_ex_station" then hasDE = true; break end
         end
         local metaParts
         if model.stationInfo then
@@ -9037,8 +9086,16 @@ end
             local rowFrame = gph.rows[i]
             local spec = model.rows[i]
             if spec and i <= state.gphUsedCount then
+                rowFrame._spec = spec
                 rowFrame._isBest = spec.isBest == true
                 rowFrame._isPerk = spec.isPerkRow == true
+                rowFrame._isPotentialMax = spec.isPotentialMax == true
+                rowFrame._fullLabel = spec.label
+                rowFrame._shortLabel = tostring(spec.label or "")
+                    :gsub("Disenchant %(AS %+20%%%)", "DE (+20%% AS)")
+                    :gsub("Disenchant", "DE")
+                    :gsub("Tanning Rack", "Tan Rack")
+                    :gsub("Sewing Machine", "Sew Mach")
                 rowFrame.routeFs:SetText(spec.label)
                 rowFrame.cycleFs:SetText(spec.cycleText or DA.formatCycleSec(spec.cycleSec, spec.cdCapped))
                 rowFrame.craftsFs:SetText(DA.formatRate(spec.craftsPerHr))
@@ -9051,7 +9108,9 @@ end
                 rowFrame._gphColKey = (spec.profitPerHr and spec.profitPerHr > 0) and "accentGreen"
                     or ((spec.profitPerHr and spec.profitPerHr < 0) and "accentRed" or "textMuted")
 
-                DA.setTextColor(rowFrame.routeFs, rowFrame._isBest and bestCol or (rowFrame._isPerk and (pal.textBlue or pal.textSecondary) or pal.text))
+                DA.setTextColor(rowFrame.routeFs, rowFrame._isBest and bestCol
+                    or (rowFrame._isPotentialMax and (pal.gold or pal.textSecondary)
+                        or (rowFrame._isPerk and (pal.textBlue or pal.textSecondary) or pal.text)))
                 DA.setTextColor(rowFrame.cycleFs, pal.textSecondary)
                 DA.setTextColor(rowFrame.craftsFs, pal.text)
                 DA.setTextColor(rowFrame.qtyFs, pal.textSecondary)
@@ -9070,8 +9129,12 @@ end
                 end
                 rowFrame:Show()
             else
+                rowFrame._spec = nil
+                rowFrame._fullLabel = nil
+                rowFrame._shortLabel = nil
                 rowFrame._isBest = false
                 rowFrame._isPerk = false
+                rowFrame._isPotentialMax = false
                 rowFrame:Hide()
             end
         end
