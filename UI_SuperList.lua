@@ -5128,13 +5128,18 @@ local function initQuickLook()
         local minY,maxY=math.max(bottom,screenBottom or bottom)+8,math.min(top,screenTop or top)-8
         if maxX<=minX or maxY<=minY then return end
         local height=hud:GetHeight()
-        local fit=math.min(1,(maxX-minX)/WIDTH,(maxY-minY)/height)
+        local fit=math.min(1,(maxX-minX)/WIDTH)
         local w,h=WIDTH*fit,height*fit
         hud:SetScale(fit)
+        local vMinY,vMaxY=minY,maxY
+        if h>(vMaxY-vMinY) then
+            if screenBottom then vMinY=math.min(vMinY,screenBottom+8) end
+            if screenTop then vMaxY=math.max(vMaxY,screenTop-8) end
+        end
         local x,y
         if preservePos==true and hud._anchorLeftOff~=nil and hud._anchorTopOff~=nil then
             x=math.max(minX,math.min(maxX-w,left+hud._anchorLeftOff))
-            y=math.max(minY+h,math.min(maxY,top+hud._anchorTopOff))
+            y=math.min(vMaxY,math.max(vMinY+h,top+hud._anchorTopOff))
         else
             local owner=hud.owner
             local ownerRow=owner and (owner.data or owner.rowData)
@@ -5143,9 +5148,9 @@ local function initQuickLook()
                 _,ownerTop,ownerRight,ownerBottom=uiCache.frameBounds(owner,scale)
             end
             x=math.max(minX,math.min(maxX-w,(ownerRight or maxX)-w))
-            y=ownerBottom and ownerBottom-6 or maxY-63
-            if y-h<minY and ownerTop and ownerTop+6+h<=maxY then y=ownerTop+6+h end
-            y=math.max(minY+h,math.min(maxY,y))
+            y=ownerBottom and ownerBottom-6 or vMaxY-63
+            if y-h<vMinY and ownerTop and ownerTop+6+h<=vMaxY then y=ownerTop+6+h end
+            y=math.min(vMaxY,math.max(vMinY+h,y))
             hud._anchorLeftOff=x-left
             hud._anchorTopOff=y-top
         end

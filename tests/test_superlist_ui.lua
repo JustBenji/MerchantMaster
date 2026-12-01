@@ -3624,15 +3624,48 @@ do
     check(not hud.expandChart:IsShown(), 'Clicking Quick Look metric row body does not open expandChart')
 
     check(ovRow.expandBtn ~= nil and ovRow.expandBtn._expanded == false, 'Metric row exposes dedicated collapsed expandBtn')
+    -- Position owner with realistic 1400x900 UIParent and 1100x700 panel bounds so collapsed fits below owner near bottom,
+    -- while expanding (+expandChart) shifts Quick Look UPWARD and preserves identical width & scale.
+    ownerBtn.data = stableRow
+    local qParent = hud:GetParent() or app.panel
+    local origPW, origPH = qParent.GetWidth, qParent.GetHeight
+    local origUW, origUH = UIParent.GetWidth, UIParent.GetHeight
+    UIParent.GetWidth = function() return 1400 end
+    UIParent.GetHeight = function() return 900 end
+    qParent.GetWidth = function() return 1100 end
+    qParent.GetHeight = function() return 700 end
+    local collapsedH = hud:GetHeight() or 216
+    local ownerTopY = 900 - math.max(40, math.floor(700 - collapsedH - 52))
+    ownerBtn.GetLeft = function() return 400 end
+    ownerBtn.GetTop = function() return ownerTopY end
+    provider.CloseQuickLook()
+    app.openQuickLook('item', stableRow, { owner = ownerBtn, toggle = false })
+    local lowX0, lowY0 = hud._points[1][4], hud._points[1][5]
+    local lowScale0 = hud:GetScale()
+    local lowEffW0 = (hud:GetWidth() or 0) * lowScale0
     ovRow.expandBtn:Click('LeftButton')
     check(hud.expandChart:IsShown() and ovRow.expandBtn._expanded == true, 'Clicking row.expandBtn expands chart and flips state')
+    check(math.abs((hud:GetScale() or 0) - lowScale0) < 0.0001 and math.abs(((hud:GetWidth() or 0) * (hud:GetScale() or 0)) - lowEffW0) < 0.01,
+        string.format('Expanding Quick Look keeps identical width & scale (collapsed=%.2f expanded=%.2f)',
+            lowEffW0, (hud:GetWidth() or 0) * (hud:GetScale() or 0)))
+    check((hud._points[1][5] or -9999) > lowY0,
+        string.format('Expanding Quick Look near bottom moves frame upward instead of shrinking width (lowY0=%.2f now=%.2f)',
+            lowY0 or -1, hud._points[1][5] or -1))
+    -- Short parent height must ALSO preserve width & scale rather than shrinking horizontally to fit vertically
+    qParent.GetHeight = function() return 280 end
+    hud.Reposition(true)
+    check(math.abs((hud:GetScale() or 0) - lowScale0) < 0.0001 and math.abs(((hud:GetWidth() or 0) * (hud:GetScale() or 0)) - lowEffW0) < 0.01,
+        'Short parent height still preserves Quick Look width & scale on expand')
+    qParent.GetHeight = function() return 700 end
     ovRow.expandBtn:GetScript('OnEnter')(ovRow.expandBtn)
     check(GameTooltip:IsShown(), 'Hovering row.expandBtn shows tooltip')
     ovRow.expandBtn:GetScript('OnLeave')(ovRow.expandBtn)
     ovRow.expandBtn:Click('LeftButton')
     check(not hud.expandChart:IsShown() and ovRow.expandBtn._expanded == false, 'Clicking row.expandBtn again collapses chart')
-    check(math.abs((hud._points[1][4] or 0) - x0) < 0.01 and math.abs((hud._points[1][5] or 0) - y0) < 0.01,
+    check(math.abs((hud._points[1][4] or 0) - lowX0) < 0.01 and math.abs((hud._points[1][5] or 0) - lowY0) < 0.01,
         'Collapsing expandChart restores original Quick Look TOPLEFT position without drift')
+    qParent.GetWidth, qParent.GetHeight = origPW, origPH
+    UIParent.GetWidth, UIParent.GetHeight = origUW, origUH
 
     provider.CloseQuickLook()
     ownerBtn:Hide()
