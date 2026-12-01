@@ -617,6 +617,75 @@ do
 	eq(VH.IsActive(), false, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE stops batch")
 	check(not panel:IsShown(), "PLAYER_INTERACTION_MANAGER_FRAME_HIDE hides panel")
 	eq(VH.GetState().customInputText, "", "Vendor close clears customInputText")
+	eq(VH.GetState().searchText, "", "Vendor close clears searchText")
+
+	-- Search filter tests (multi-token match, category interaction, clear/escape/NPC change)
+	eq(VH.MatchesSearch({ name = "Pattern: Defender's Leather Belt" }, "def leather"), true, "MatchesSearch matches multi-token substring 'def leather'")
+	eq(VH.MatchesSearch({ name = "Pattern: Defender's Leather Belt" }, "leather def"), true, "MatchesSearch matches tokens in any order")
+	eq(VH.MatchesSearch({ name = "Pattern: Defender's Leather Belt" }, "DEF BELT"), true, "MatchesSearch is case-insensitive")
+	eq(VH.MatchesSearch({ name = "Pattern: Defender's Leather Belt" }, "def cloth"), false, "MatchesSearch requires every token")
+	eq(VH.MatchesSearch({ name = "Pattern: Defender's Leather Belt" }, "   "), true, "MatchesSearch treats whitespace-only query as empty")
+	_G.issecretvalue = function(v) return v == "SECRET_Q" end
+	eq(VH.MatchesSearch({ name = "Pattern: Defender's Leather Belt" }, "SECRET_Q"), false, "MatchesSearch rejects secret query")
+	_G.issecretvalue = origIsSecret
+
+	local origUnitGUID = _G.UnitGUID
+	local curNpcGuid = "Creature-0-0-0-1001"
+	_G.UnitGUID = function(u) return (u == "npc") and curNpcGuid or (origUnitGUID and origUnitGUID(u) or nil) end
+	mockMeta[4310] = { classID = 9, maxStack = 1, quality = 2, icon = 134939, isReagent = false }
+	mockMerchant[13] = { itemID = 4310, name = "Pattern: Defender's Leather Belt", price = 1500, stackCount = 1, maxStack = 1, numAvailable = 1, isPurchasable = true, hasExtendedCost = false }
+
+	mf:Show()
+	fireEvent("MERCHANT_SHOW")
+	check(panel:IsShown() and panel.searchBox ~= nil, "VendorHelper searchBox exists on panel")
+	check(panel.searchPlaceholder:IsShown(), "Search placeholder visible when query is empty")
+	check(not panel.searchClearBtn:IsShown(), "Search clear button hidden when query is empty")
+
+	-- Filter in Reagents where Pattern is absent -> hints "(1 in All)"
+	panel.catButtons.reagents:Click("LeftButton")
+	panel.searchBox:SetText("def leather")
+	eq(VH.GetState().searchText, "def leather", "Typing in searchBox updates VH.GetState().searchText")
+	eq(VH.GetState().filteredCount, 0, "Pattern does not appear under Reagents filter")
+	check(panel.emptyFs:IsShown(), "Empty message shown when search has no hits in active category")
+	check(panel.emptyFs:GetText():find("1 in All", 1, true) ~= nil, "Empty message hints matches exist in All tab")
+	check(not panel.searchPlaceholder:IsShown(), "Search placeholder hides while query is active")
+	check(panel.searchClearBtn:IsShown(), "Search clear button shows while query is active")
+
+	-- Switch to All -> Pattern: Defender's Leather Belt appears and auto-selects
+	panel.catButtons.all:Click("LeftButton")
+	eq(VH.GetState().filteredCount, 1, "All + 'def leather' matches exactly Pattern: Defender's Leather Belt")
+	eq(panel.rows[1]._entry and panel.rows[1]._entry.name, "Pattern: Defender's Leather Belt", "First visible row is Pattern: Defender's Leather Belt")
+	eq(panel.selNameFs:GetText(), "Pattern: Defender's Leather Belt", "Filtered match auto-selected for quick preview/buy")
+
+	-- Combine Reagents category + 'vial' search (all 6 mock vials are reagents)
+	panel.catButtons.reagents:Click("LeftButton")
+	panel.searchBox:SetText("vial")
+	eq(VH.GetState().filteredCount, 6, "Reagents + 'vial' narrows to 6 vial reagents")
+
+	-- Clear button resets search and restores Reagents count (9)
+	panel.searchClearBtn:Click("LeftButton")
+	eq(VH.GetState().searchText, "", "Clear button resets searchText")
+	eq(panel.searchBox:GetText(), "", "Clear button clears searchBox text")
+	eq(VH.GetState().filteredCount, 9, "Clearing search restores full 9 reagents")
+	check(panel.searchPlaceholder:IsShown() and not panel.searchClearBtn:IsShown(), "Clear restores placeholder and hides clear btn")
+
+	-- Escape key clears active search; switching NPC clears active search
+	panel.searchBox:SetText("salt")
+	eq(VH.GetState().filteredCount, 1, "Search 'salt' finds Salt")
+	local escFn = panel.searchBox:GetScript("OnEscapePressed")
+	if escFn then escFn(panel.searchBox) end
+	eq(VH.GetState().searchText, "", "Escape key clears active searchText")
+
+	panel.searchBox:SetText("def leather")
+	eq(VH.GetState().searchText, "def leather", "Search set before NPC switch")
+	curNpcGuid = "Creature-0-0-0-2002"
+	fireEvent("MERCHANT_SHOW")
+	eq(VH.GetState().searchText, "", "Opening a different merchant NPC clears searchText")
+
+	-- Cleanup search fixture before skin loop
+	mockMerchant[13] = nil
+	mockMeta[4310] = nil
+	_G.UnitGUID = origUnitGUID
 
 	-- All 6 Theme skins repaint without error
 	if ns.Theme and ns.Theme.ApplySkin and ns.Theme.SKINS then

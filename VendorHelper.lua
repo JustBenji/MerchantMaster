@@ -12,6 +12,7 @@ ns.VendorHelper = VH
 VH.DOCK_PANEL_WIDTH = 280
 VH.DOCK_GAP_X = 8
 VH.ITEM_PAGE_SIZE = 6
+VH.LIST_TOP_Y = 78
 VH.CHUNK_SETTLE_DELAY_SEC = 0.05
 VH.STALL_WATCHDOG_SEC = 1.5
 
@@ -321,6 +322,7 @@ local state = {
     stepBlockedThisCall = false,
     serial = 0,
     category = "all",
+    searchText = "",
     page = 1,
     selectedKey = nil,
     customInputText = "",
@@ -330,6 +332,7 @@ local state = {
     statusText = "Ready",
     statusKind = "muted",
     suppressEditChanged = false,
+    suppressSearchChanged = false,
 }
 
 local function safeShow(w)
@@ -478,6 +481,23 @@ function VH.ClassifyVendorItem(itemID, itemLink, fallbackName)
         return "gear"
     end
     return "other"
+end
+
+function VH.MatchesSearch(entry, query)
+    if hasSecret(query) then return false end
+    local q = trimOuter(query)
+    if q == "" then return true end
+    if hasSecret(entry) or type(entry) ~= "table" or hasSecret(entry.name) then
+        return false
+    end
+    local hay = string.lower(tostring(entry.name or ""))
+    local qLow = string.lower(q)
+    for tok in qLow:gmatch("%S+") do
+        if hay:find(tok, 1, true) == nil then
+            return false
+        end
+    end
+    return true
 end
 
 function VH.ComputeRoundedPurchase(requestedUnits, stackCount, maxStack, numAvailable, packPrice)
@@ -1012,13 +1032,25 @@ function VH.GetState()
     local items = state.items or {}
     local catCounts = state.catCounts or { all = 0, reagents = 0, consumable = 0, gear = 0, other = 0 }
     local activeCat = getSavedCategory()
-    local filteredCount = (activeCat == "all") and (catCounts.all or 0) or (catCounts[activeCat] or 0)
+    local searchTxt = state.searchText or ""
+    local hasSearch = (trimOuter(searchTxt) ~= "")
+    local filteredCount = 0
+    if not hasSearch then
+        filteredCount = (activeCat == "all") and (catCounts.all or 0) or (catCounts[activeCat] or 0)
+    else
+        for _, entry in ipairs(items) do
+            if (activeCat == "all" or entry.category == activeCat) and VH.MatchesSearch(entry, searchTxt) then
+                filteredCount = filteredCount + 1
+            end
+        end
+    end
     return {
         merchantOpen = state.merchantOpen == true,
         active = state.active == true,
         waitingStep = state.waitingStep == true,
         clickStepper = state.clickStepper == true,
         category = activeCat,
+        searchText = searchTxt,
         page = state.page or 1,
         selectedKey = state.selectedKey,
         customInputText = state.customInputText or "",
@@ -1390,6 +1422,24 @@ function VH.SetCustomQtyText(txt)
     end
 end
 
+function VH.SetSearchText(txt)
+    if hasSecret(txt) then return end
+    state.searchText = tostring(txt or "")
+    state.page = 1
+    local panel = VH.panel
+    if panel and panel.searchBox and panel.searchBox.GetText and panel.searchBox.SetText then
+        local okG, cur = pcall(panel.searchBox.GetText, panel.searchBox)
+        if not okG or hasSecret(cur) or cur ~= state.searchText then
+            state.suppressSearchChanged = true
+            pcall(panel.searchBox.SetText, panel.searchBox, state.searchText)
+            state.suppressSearchChanged = false
+        end
+    end
+    if VH.RefreshUI then
+        VH.RefreshUI()
+    end
+end
+
 local function makeBarButton(parent, label, w, h, variant, onClick, opts)
     opts = opts or {}
     local theme = ns.Theme
@@ -1558,7 +1608,7 @@ end
 local function createVendorPanel(mf)
     local panel = _G.CreateFrame("Frame", "MerchantMasterVendorHelperPanel", mf)
     panel:SetWidth(VH.DOCK_PANEL_WIDTH)
-    panel:SetHeight(326)
+    panel:SetHeight(352)
     panel:SetPoint("TOPLEFT", mf, "TOPRIGHT", VH.DOCK_GAP_X, 0)
     panel:Hide()
 
@@ -1613,14 +1663,71 @@ local function createVendorPanel(mf)
         cx = cx + cw + 4
     end
 
+    -- Multi-token item search box (y = -52, height = 20 -> list starts at VH.LIST_TOP_Y = 78)
+    local searchBox = _G.CreateFrame("EditBox", "MerchantMasterVendorSearchBox", panel, "InputBoxTemplate")
+    searchBox:SetHeight(20)
+    searchBox:SetWidth(VH.DOCK_PANEL_WIDTH - 16)
+    searchBox:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -52)
+    searchBox:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -52)
+    if searchBox.SetAutoFocus then searchBox:SetAutoFocus(false) end
+    if searchBox.SetMaxLetters then searchBox:SetMaxLetters(64) end
+    if theme and type(theme.StyleEditBox) == "function" then
+        theme.StyleEditBox(searchBox, { pill = false, border = true, fontSize = 10.5, leftInset = 7, rightInset = 22 })
+    end
+    local searchPlaceholder = searchBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    searchPlaceholder:SetPoint("LEFT", searchBox, "LEFT", 8, 0)
+    searchPlaceholder:SetPoint("RIGHT", searchBox, "RIGHT", -22, 0)
+    if searchPlaceholder.SetJustifyH then searchPlaceholder:SetJustifyH("LEFT") end
+    if searchPlaceholder.SetWordWrap then searchPlaceholder:SetWordWrap(false) end
+    if searchPlaceholder.SetMaxLines then searchPlaceholder:SetMaxLines(1) end
+    if theme and type(theme.ApplyFont) == "function" then
+        theme.ApplyFont(searchPlaceholder, 10, "regular")
+    end
+    searchPlaceholder:SetText("Search items...")
+
+    local searchClearBtn = makeBarButton(searchBox, "x", 18, 16, "ghost", function()
+        VH.SetSearchText("")
+        if searchBox.ClearFocus then searchBox:ClearFocus() end
+    end, { fontSize = 9.5, radius = 6 })
+    if searchClearBtn.ClearAllPoints then searchClearBtn:ClearAllPoints() end
+    searchClearBtn:SetPoint("RIGHT", searchBox, "RIGHT", -2, 0)
+    searchClearBtn:Hide()
+    attachVendorTooltip(searchClearBtn, "Clear Search", {
+        "Clears the item search filter.",
+    })
+
+    searchBox:SetScript("OnTextChanged", function(self)
+        if state.suppressSearchChanged then return end
+        local okT, txt = pcall(self.GetText, self)
+        if not okT or hasSecret(txt) then return end
+        local nextTxt = tostring(txt or "")
+        if nextTxt ~= state.searchText then
+            state.searchText = nextTxt
+            state.page = 1
+            VH.RefreshUI()
+        end
+    end)
+    searchBox:SetScript("OnEnterPressed", function(self)
+        if self.ClearFocus then self:ClearFocus() end
+    end)
+    searchBox:SetScript("OnEscapePressed", function(self)
+        if trimOuter(state.searchText) ~= "" then
+            VH.SetSearchText("")
+        end
+        if self.ClearFocus then self:ClearFocus() end
+    end)
+    panel.searchBox = searchBox
+    panel.searchPlaceholder = searchPlaceholder
+    panel.searchClearBtn = searchClearBtn
+
     -- 6 item rows (26px height, 28px pitch)
     panel.rows = {}
     for i = 1, VH.ITEM_PAGE_SIZE do
         local row = _G.CreateFrame("Button", nil, panel)
         row:SetHeight(26)
         row:SetWidth(VH.DOCK_PANEL_WIDTH - 16)
-        row:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -(52 + (i - 1) * 28))
-        row:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -(52 + (i - 1) * 28))
+        row:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -(VH.LIST_TOP_Y + (i - 1) * 28))
+        row:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -(VH.LIST_TOP_Y + (i - 1) * 28))
         if theme and type(theme.NineApple) == "function" then
             row._bgSurf = theme.NineApple(row, "glass_r8", "cardAltBg", "border", { noSpecular = true })
         end
@@ -1741,8 +1848,8 @@ local function createVendorPanel(mf)
     end
 
     local emptyFs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    emptyFs:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -64)
-    emptyFs:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -64)
+    emptyFs:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -(VH.LIST_TOP_Y + 12))
+    emptyFs:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -(VH.LIST_TOP_Y + 12))
     emptyFs:SetHeight(16)
     if emptyFs.SetJustifyH then emptyFs:SetJustifyH("CENTER") end
     if theme and type(theme.ApplyFont) == "function" then
@@ -1935,6 +2042,9 @@ local function createVendorPanel(mf)
         end
         if needLblFs.SetTextColor and p.textSecondary then
             needLblFs:SetTextColor(p.textSecondary[1], p.textSecondary[2], p.textSecondary[3], p.textSecondary[4] or 0.8)
+        end
+        if searchPlaceholder.SetTextColor and p.textMuted then
+            searchPlaceholder:SetTextColor(p.textMuted[1], p.textMuted[2], p.textMuted[3], p.textMuted[4] or 0.75)
         end
         local hlCol = (p and p.mode == "light") and { 0, 0, 0, 0.06 } or { 1, 1, 1, 0.08 }
         local selCol = p.accentBlue or { 0.20, 0.58, 1.00, 1 }
@@ -2135,16 +2245,40 @@ function VH.RefreshUI()
         end
     end
 
+    local hasSearch = (trimOuter(state.searchText) ~= "")
+    if panel.searchPlaceholder then
+        if pal and pal.textMuted and panel.searchPlaceholder.SetTextColor then
+            panel.searchPlaceholder:SetTextColor(pal.textMuted[1], pal.textMuted[2], pal.textMuted[3], pal.textMuted[4] or 0.75)
+        end
+        if hasSearch then safeHide(panel.searchPlaceholder) else safeShow(panel.searchPlaceholder) end
+    end
+    if panel.searchClearBtn then
+        if hasSearch then safeShow(panel.searchClearBtn) else safeHide(panel.searchClearBtn) end
+    end
+
     local filtered = {}
+    local allSearchMatches = 0
     for _, entry in ipairs(items) do
-        if activeCat == "all" or entry.category == activeCat then
-            filtered[#filtered + 1] = entry
+        if VH.MatchesSearch(entry, state.searchText) then
+            allSearchMatches = allSearchMatches + 1
+            if activeCat == "all" or entry.category == activeCat then
+                filtered[#filtered + 1] = entry
+            end
         end
     end
 
-    -- Preserve or select default entry
+    -- Preserve or select default entry from filtered list
     local selEntry = resolveSelectedEntryFromCache()
-    if not selEntry and #filtered > 0 then
+    local selInFiltered = false
+    if selEntry then
+        for _, fe in ipairs(filtered) do
+            if fe.key == selEntry.key then
+                selInFiltered = true
+                break
+            end
+        end
+    end
+    if not state.active and #filtered > 0 and (not selEntry or not selInFiltered) then
         selEntry = filtered[1]
         state.selectedKey = selEntry.key
     elseif #items == 0 then
@@ -2233,7 +2367,22 @@ function VH.RefreshUI()
 
     if panel.emptyFs then
         if visibleCount == 0 then
-            panel.emptyFs:SetText((activeCat == "reagents") and "No reagents at this vendor" or "No items in this filter")
+            if hasSearch then
+                if activeCat ~= "all" and allSearchMatches > 0 then
+                    local catLbl = activeCat
+                    for _, cat in ipairs(VH.ITEM_CATEGORIES) do
+                        if cat.key == activeCat then
+                            catLbl = cat.label
+                            break
+                        end
+                    end
+                    panel.emptyFs:SetText(string.format("No match in %s (%d in All)", catLbl, allSearchMatches))
+                else
+                    panel.emptyFs:SetText("No items matching search")
+                end
+            else
+                panel.emptyFs:SetText((activeCat == "reagents") and "No reagents at this vendor" or "No items in this filter")
+            end
             safeShow(panel.emptyFs)
         else
             safeHide(panel.emptyFs)
@@ -2247,7 +2396,7 @@ function VH.RefreshUI()
     local hasPager = (totalPages > 1)
     local hiddenOverflow = math.max(0, total - visibleCount)
     local rowsHeight = (visibleCount > 0) and (visibleCount * 28) or 36
-    local pagerTopY = -(52 + rowsHeight + 2)
+    local pagerTopY = -(VH.LIST_TOP_Y + rowsHeight + 2)
 
     if panel.prevBtn then
         if hasPager then
@@ -2312,7 +2461,7 @@ function VH.RefreshUI()
         panel.statusFs:SetText(palHex(statusHex, "98989d") .. tostring(stText or "Ready") .. "|r")
     end
 
-    local listH = 52 + rowsHeight + (hasPager and 24 or 4)
+    local listH = VH.LIST_TOP_Y + rowsHeight + (hasPager and 24 or 4)
     local totalH = listH + 68 + 24
     panel:SetHeight(totalH)
     if VH.UpdateDockPosition then VH.UpdateDockPosition() end
@@ -2408,6 +2557,7 @@ function VH.OnEvent(_, event, arg1, arg2)
         local sig = currentNpcSignature()
         if sig and state.merchantNpcSig and sig ~= state.merchantNpcSig then
             VH.SetCustomQtyText("")
+            VH.SetSearchText("")
         end
         state.merchantNpcSig = sig
         state.merchantOpen = true
@@ -2431,6 +2581,7 @@ function VH.OnEvent(_, event, arg1, arg2)
             VH.Stop("merchant_closed")
         end
         VH.SetCustomQtyText("")
+        VH.SetSearchText("")
         if VH.panel then safeHide(VH.panel) end
     elseif event == "PLAYER_MONEY" then
         if state.active and state.waitingStep and state.batch and state.batch.awaitingMoney then
