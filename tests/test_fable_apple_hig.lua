@@ -545,14 +545,18 @@ do
 		check(txt == exp, string.format("Sidebar section %d expected '%s', got '%s'", i, exp, tostring(txt)))
 	end
 
-	-- 17 nav items including Watchlist in OVERVIEW, All Items, Vendor Crafter & Disenchantment Crafter in MARKET, Forged Delivery in TURN-INS, Snipers in SNIPER, and Console in SYSTEM.
-	check(type(ui.navOrder) == "table" and #ui.navOrder == 18,
-		"Sidebar exposes 18 nav items, got " .. tostring(ui.navOrder and #ui.navOrder))
+	-- 19 nav items including Watchlist & Portfolio in OVERVIEW, All Items, Vendor Crafter & Disenchantment Crafter in MARKET, Forged Delivery in TURN-INS, Snipers in SNIPER, and Console in SYSTEM.
+	check(type(ui.navOrder) == "table" and #ui.navOrder == 19,
+		"Sidebar exposes 19 nav items, got " .. tostring(ui.navOrder and #ui.navOrder))
 	check(ui.navBtns.auction_house == nil, "Standalone Auction House nav button has been removed")
 	local wlBtn = ui.navBtns.watchlist
 	check(wlBtn and wlBtn.key == "watchlist" and wlBtn.targetTab == "watchlist"
 		and wlBtn.labelFs:GetText() == "Watchlist",
 		"Watchlist has a sidebar button routed to the watchlist tab")
+	local spBtn = ui.navBtns.stock_portfolio
+	check(spBtn and spBtn.key == "stock_portfolio" and spBtn.targetTab == "stock_portfolio"
+		and spBtn.labelFs:GetText() == "Portfolio",
+		"Portfolio has a sidebar button routed to the stock_portfolio tab")
 	local aiBtn = ui.navBtns.all_items
 	check(aiBtn and aiBtn.key == "all_items" and aiBtn.targetTab == "all_items"
 		and aiBtn.labelFs:GetText() == "All Items",
@@ -575,6 +579,9 @@ do
 		"Console has a sidebar button routed to the console_overview tab")
 	local positions = {}
 	for i, btn in ipairs(ui.navOrder) do positions[btn.key] = i end
+	check(positions.watchlist and positions.stock_portfolio and positions.stock_portfolio == positions.watchlist + 1
+		and positions.stock_portfolio < positions.recipes,
+		"Portfolio sits immediately after Watchlist and before MARKET recipes inside OVERVIEW")
 	check(positions.all_items and positions.vendor_crafter and positions.disenchant_crafter and positions.recipes and positions.crates
 		and positions.recipes < positions.all_items
 		and positions.all_items == positions.recipes + 1
@@ -605,7 +612,7 @@ do
 	local navBottomY = lastNav._points[1][5] - lastNav:GetHeight()
 	local walletTopY = -(sidebarHeight - 12 - ui.walletCard:GetHeight())
 	check(app.panel:GetHeight() == 730 and navBottomY > walletTopY,
-		string.format("The 18th nav item clears the wallet card at 730px min height (navBottomY=%s > walletTopY=%s)",
+		string.format("The 19th nav item clears the wallet card at 730px min height (navBottomY=%s > walletTopY=%s)",
 			tostring(navBottomY), tostring(walletTopY)))
 
 	local priorTab, priorSavedTab = app.activeTab, MerchantMasterDB.activeTab
@@ -622,6 +629,11 @@ do
 		check(app.activeTab == "watchlist" and ui.watchlistView and ui.watchlistView:IsShown(),
 			"Clicking Watchlist switches to its visible view")
 		checkNoFlatHighlight(ui.watchlistView, "Watchlist view")
+
+		spBtn:Click("LeftButton")
+		check(app.activeTab == "stock_portfolio" and ui.stockPortfolioView and ui.stockPortfolioView:IsShown(),
+			"Clicking Portfolio switches to its visible Stock Portfolio view")
+		checkNoFlatHighlight(ui.stockPortfolioView, "Stock Portfolio view")
 
 		aiBtn:Click("LeftButton")
 		check(app.activeTab == "all_items" and ui.allItemsView and ui.allItemsView:IsShown(),
@@ -681,7 +693,7 @@ do
 	local dePt, deRel, deRelPt, deX = ui.topDisenchantBtn:GetPoint(1)
 	check(dePt == "TOPRIGHT" and deRel == ui.topCartBtn and deRelPt == "TOPLEFT" and deX < 0,
 		"topDisenchantBtn anchored directly left of topCartBtn without overlap")
-	for _, checkTab in ipairs({ "dashboard", "recipes", "all_items", "console_overview", "watchlist", "bags" }) do
+	for _, checkTab in ipairs({ "dashboard", "recipes", "all_items", "console_overview", "watchlist", "stock_portfolio", "bags" }) do
 		app.setTab(checkTab)
 		check(not sw.frame:IsShown(), "appearanceSwitch stays permanently hidden on tab " .. checkTab)
 	end

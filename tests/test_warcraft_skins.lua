@@ -409,8 +409,9 @@ for _, mode in ipairs({ "dark", "light" }) do
 		check(ui.brandTitleFs:GetParent() == ui.skinHeader and ui.toolbar:GetParent() == ui.skinHeader, key .. " header hosts brand and toolbar")
 		check(ui.searchWrap and ui.searchWrap:IsShown(), key .. " shows sidebar searchWrap")
 		check(#ui.sidebarSections == 6, key .. " has all 6 sidebar sections")
-		check(#ui.navOrder == 18, key .. " has all 18 sidebar nav buttons")
-		check(ui.navBtns.watchlist ~= nil and ui.navBtns.sniper_de ~= nil, key .. " has watchlist and sniper_de nav buttons")
+		check(#ui.navOrder == 19, key .. " has all 19 sidebar nav buttons")
+		check(ui.navBtns.watchlist ~= nil and ui.navBtns.stock_portfolio ~= nil and ui.navBtns.sniper_de ~= nil,
+			key .. " has watchlist, stock_portfolio and sniper_de nav buttons")
 		check(ui.navBtns.auction_house == nil, key .. " has no auction_house nav button")
 		local sidebarH = 730 - top - bottom - ui.skinHeader:GetHeight()
 		local walletTopOffset = -(sidebarH - 24 - ui.walletCard:GetHeight())
@@ -456,8 +457,8 @@ for _, mode in ipairs({ "dark", "light" }) do
 		end
 		local _, _, _, _, basketY = ui.skinBasketNav:GetPoint(1)
 		local basketH = ui.skinBasketNav:GetHeight()
-		check(basketY == -116 and basketH == 17,
-			key .. " skinBasketNav sits at y=-116 h=17, got y=" .. tostring(basketY) .. " h=" .. tostring(basketH))
+		check(basketY == -128 and basketH == 17,
+			key .. " skinBasketNav sits at y=-128 h=17, got y=" .. tostring(basketY) .. " h=" .. tostring(basketH))
 		for si, band in ipairs(secBands) do
 			local overlaps = (basketY > band.bottom) and ((basketY - basketH) < band.top)
 			check(not overlaps,
@@ -465,7 +466,7 @@ for _, mode in ipairs({ "dark", "light" }) do
 					key, tostring(basketY), tostring(basketY - basketH), si, band.title, tostring(band.top), tostring(band.bottom)))
 		end
 		local _, _, _, _, lastNavY = ui.navOrder[#ui.navOrder]:GetPoint(1)
-		check(lastNavY == -468, key .. " 18th sidebar nav button sits at customNavY[18] = -468, got " .. tostring(lastNavY))
+		check(lastNavY == -460, key .. " 19th sidebar nav button sits at customNavY[19] = -460, got " .. tostring(lastNavY))
 		check(lastNavY - ui.navOrder[#ui.navOrder]:GetHeight() > walletTopOffset,
 			key .. " final sidebar nav button stays clear above walletCard")
 		check(ui.skinBasketNav:IsShown(), key .. " exposes the Shopping Basket navigation row")
@@ -634,7 +635,7 @@ do
 		end
 	end
 	check(basketLabelFs ~= nil, "skinBasketNav exposes basketNavLabel FontString")
-	local navTabs = { "dashboard", "recipes", "all_items", "console_overview", "watchlist" }
+	local navTabs = { "dashboard", "recipes", "all_items", "console_overview", "watchlist", "stock_portfolio" }
 	for _, key in ipairs(customSkins) do
 		API.SetSkin(key)
 		for _, tabKey in ipairs(navTabs) do

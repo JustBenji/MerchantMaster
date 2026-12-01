@@ -42,6 +42,8 @@ SuperListModel.lua
 
 UI_SuperList.lua
 UI_Watchlist.lua
+StockPortfolioModel.lua
+UI_StockPortfolio.lua
 UI_DisenchantHelper.lua
 UI_TrainerStats.lua
 SniperEngine.lua

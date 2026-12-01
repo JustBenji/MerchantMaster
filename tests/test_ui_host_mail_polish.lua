@@ -124,7 +124,7 @@ eq(ui.skinBasketNav:GetHeight(), 17, "Custom skin: basketNav height is 17px")
 eq(ui.basketNavCount.frame:GetHeight(), 15, "Custom skin: basketNavCount badge height is 15px")
 local activeNavCount, inactiveNavCount = 0, 0
 for idx, nb in ipairs(ui.navOrder) do
-	eq(nb:GetHeight(), 17, "Custom skin: nav row " .. idx .. " height is compact 17px")
+	eq(nb:GetHeight(), 14, "Custom skin: nav row " .. idx .. " height is compact 14px")
 	local _, sz = nb.labelFs:GetFont()
 	eq(sz, 12, "Custom skin: nav row " .. idx .. " label is 12px")
 	local isActive = (nb.skinActive ~= nil and nb.skinActive:IsShown() == true)

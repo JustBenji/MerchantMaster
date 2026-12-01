@@ -147,6 +147,9 @@ function app.invalidateRecipeStats(reason, itemIDs)
 		if app.watchlistProvider and app.watchlistProvider.Invalidate then
 			app.watchlistProvider.Invalidate(reason, itemIDs)
 		end
+		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
+			app.stockPortfolioProvider.Invalidate(reason, itemIDs)
+		end
 	end
 end
 
@@ -161,7 +164,8 @@ function app.bindRecipeStatsInvalidation()
 		if app.disenchantCrafterProvider and app.disenchantCrafterProvider.Invalidate then app.disenchantCrafterProvider.Invalidate(reason, itemIDs) end
 		if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate(reason, itemIDs) end
 		if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate(reason, itemIDs) end
-		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "watchlist")
+		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate(reason, itemIDs) end
+		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "watchlist" or app.activeTab == "stock_portfolio")
 			or (app.activeTab == "all_items" and (reason == nil or reason == "ownership" or reason == "prices" or reason == "items" or reason == "snapshot"))
 		if wantsRefresh and app.scheduleRecipeRefresh then app.scheduleRecipeRefresh(reason) end
 	end
@@ -3391,6 +3395,7 @@ function app.refreshCurrencyUI()
 	if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate("prices") end
 	if ns.Watchlist and ns.Watchlist.Invalidate then ns.Watchlist.Invalidate() end
 	if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate() end
+	if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate() end
 	if ns.SuperList and ns.SuperList.RefreshQuickLook then ns.SuperList.RefreshQuickLook() end
 	if app.ui and app.ui.cartBuyerModal and app.ui.cartBuyerModal.Render then app.ui.cartBuyerModal.Render() end
 	app._shoppingSyncSig = nil
@@ -3697,6 +3702,7 @@ app.ui.trafficLights = trafficLights
 app._currencySectionByTab = {
 	dashboard          = "overview_today",
 	watchlist          = "table_watchlist",
+	stock_portfolio    = "overview_portfolio",
 	profit_spread      = "table_daily_crafts",
 	outliers           = "table_monopolies",
 	recipes            = "table_recipes",
@@ -5292,6 +5298,7 @@ end
 			items = {
 				{ key = "dashboard", label = "Today's Overview", icon = "grid", tab = "dashboard" },
 				{ key = "watchlist", label = "Watchlist", icon = "star", tab = "watchlist" },
+				{ key = "stock_portfolio", label = "Portfolio", icon = "trend", tab = "stock_portfolio" },
 			},
 		},
 		{
@@ -5344,9 +5351,9 @@ end
 	end
 	app.ui.sidebarSectionLayer = secHeaderLayer
 
-	local navY = -108
+	local navY = -100
 	for gi, grp in ipairs(navGroups) do
-		if gi > 1 then navY = navY - 3 end
+		if gi > 1 then navY = navY - 2 end
 		local secFs = secHeaderLayer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		secFs._mmTitle = grp.title
 		secFs._mmBaseY = navY
@@ -5362,11 +5369,11 @@ end
 		local tm = getPal().textTertiary or getPal().textMuted
 		if tm then secFs:SetTextColor(tm[1], tm[2], tm[3], tm[4] or 1) end
 		app.ui.sidebarSections[#app.ui.sidebarSections + 1] = secFs
-		navY = navY - 13
+		navY = navY - 15
 
 		for _, item in ipairs(grp.items) do
 			local btn = CreateFrame("Button", nil, sidebar)
-			btn:SetSize(SB_SIDEBAR_W, 21)
+			btn:SetSize(SB_SIDEBAR_W, 19)
 			btn:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, navY)
 			btn._mmBaseY = navY
 			btn.key = item.key
@@ -5431,7 +5438,7 @@ end
 			ns._mmHostAnim.AttachPressFeedback(btn, { target = btn.labelFs, hoverTex = navHov, hoverAlpha = 0.85, hoverDur = 0.085 })
 			app.ui.navOrder[#app.ui.navOrder + 1] = btn
 			app.ui.navBtns[item.key] = btn
-			navY = navY - 22
+			navY = navY - 20
 		end
 	end
 
@@ -21283,6 +21290,7 @@ end
 local VIEW_TITLES = {
 	dashboard     = "Today's Overview",
 	watchlist     = "Watchlist",
+	stock_portfolio = "Stock Portfolio",
 	profit_spread = "Market & Crafts",
 	outliers      = "Market & Crafts",
 	recipes       = "Market & Crafts",
@@ -21369,6 +21377,7 @@ local function applyPanelLayout()
 		if app.ui.mainArea then app.ui.mainArea:SetShown(false) end
 		if app.sniperProvider and app.sniperProvider.Hide then app.sniperProvider.Hide() end
 		if app.consoleProvider and app.consoleProvider.Hide then app.consoleProvider.Hide() end
+		if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then app.stockPortfolioProvider.CloseModals() end
 		if app.ui.subStrip then app.ui.subStrip:SetShown(false) end
 		if app.ui.viewTitleFs then
 			app.ui.viewTitleFs:SetText(VIEW_TITLES[t] or "MerchantMaster")
@@ -21443,6 +21452,7 @@ local function applyPanelLayout()
 	if t == "bags" then
 		if app.sniperProvider and app.sniperProvider.Hide then app.sniperProvider.Hide() end
 		if app.consoleProvider and app.consoleProvider.Hide then app.consoleProvider.Hide() end
+		if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then app.stockPortfolioProvider.CloseModals() end
 		if app.refreshSkinLayout then app.refreshSkinLayout() end
 		return
 	end
@@ -21463,6 +21473,8 @@ local function applyPanelLayout()
 		activeNav = "dashboard"
 	elseif navTab == "watchlist" then
 		activeNav = "watchlist"
+	elseif navTab == "stock_portfolio" then
+		activeNav = "stock_portfolio"
 	elseif navTab == "profit_spread" then
 		activeNav = "profit_spread"
 	elseif navTab == "outliers" then
@@ -21550,6 +21562,10 @@ local function applyPanelLayout()
 	if app.ui.watchlistView and app.ui.watchlistView:IsShown() ~= showWatchlist then
 		app.ui.watchlistView:SetShown(showWatchlist)
 	end
+	local showStockPortfolio = (t == "stock_portfolio")
+	if app.ui.stockPortfolioView and app.ui.stockPortfolioView:IsShown() ~= showStockPortfolio then
+		app.ui.stockPortfolioView:SetShown(showStockPortfolio)
+	end
 	app.ui.profitSpreadView:SetShown(t == "profit_spread")
 	app.ui.outliersView:SetShown(t == "outliers")
 	app.ui.cratesView:SetShown(t == "crates")
@@ -21628,6 +21644,8 @@ local function applyPanelLayout()
 		app.layoutSidebarOptions({ app.ui.dashResetFiltersBtn, app.ui.dashScopeBtn, app.ui.recipeSourcesBtn, app.ui.crateTooltipCheck })
 	elseif t == "watchlist" then
 		app.layoutSidebarOptions(app.watchlistProvider and app.watchlistProvider.GetSidebarControls() or {})
+	elseif t == "stock_portfolio" then
+		app.layoutSidebarOptions(app.stockPortfolioProvider and app.stockPortfolioProvider.GetSidebarControls() or {})
 	elseif t == "profit_spread" then
 		app.layoutSidebarOptions({ app.ui.spreadResetFiltersBtn, app.ui.spreadCountBtn, app.ui.diversifyCheck, app.ui.recipeSourcesBtn, app.ui.recCraftFilterBtn, app.ui.recDemandFilterBtn, app.ui.subCraftBtn, app.ui.clearSpreadQueueBtn })
 	elseif t == "outliers" then
@@ -21681,6 +21699,7 @@ local VALID_LEAF_TABS = {
 	prof_path = true, prof_shop = true, prof_browse = true,
 	dashboard = true,
 	watchlist = true,
+	stock_portfolio = true,
 	profit_spread = true,
 	outliers = true,
 	recipes = true,
@@ -21731,6 +21750,9 @@ function app.setMinimized(minState, skipRefresh)
 		panel._mmHideCrest = true
 		ns.Theme.CloseDropDown()
 		if ns.SuperList and ns.SuperList.CloseQuickLook then ns.SuperList.CloseQuickLook() end
+	if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then
+		app.stockPortfolioProvider.CloseModals()
+	end
 		if app.ui.opacityControl and app.ui.opacityControl.Hide then app.ui.opacityControl:Hide() end
 		if app.ui.sidebarOptionsHost then app.ui.sidebarOptionsHost:Hide() end
 		if winChrome and winChrome.window and winChrome.window.SetCompact then
@@ -21842,7 +21864,7 @@ end
 	local originalScopeHeight = scopeSeg.frame:GetHeight()
 	local basketNav = CreateFrame("Button", nil, sidebar)
 	basketNav:SetSize(196, 17)
-	basketNav:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -116)
+	basketNav:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -128)
 	basketNav:Hide()
 	basketNav:SetScript("OnClick", function() app.toggleShoppingWindow() end)
 	local basketHov = CreateFrame("Frame", nil, basketNav)
@@ -22459,7 +22481,7 @@ end
 				app.ui.sidebarSectionLayer:SetFrameLevel((sidebar:GetFrameLevel() or 1) + 2)
 			end
 		end
-		local customSectionY = { -66, -134, -254, -338, -386, -454 }
+		local customSectionY = { -67, -148, -256, -334, -382, -445 }
 		for i, sec in ipairs(app.ui.sidebarSections or {}) do
 			sec:SetShown(not compact)
 			sec:ClearAllPoints()
@@ -22493,8 +22515,8 @@ end
 					sec._mmOpt4Divider:SetColorTexture(212 / 255, 175 / 255, 92 / 255, 0.28)
 				end
 				sec._mmOpt4Divider:ClearAllPoints()
-				sec._mmOpt4Divider:SetPoint("TOPLEFT", sec, "TOPLEFT", 0, -14)
-				sec._mmOpt4Divider:SetPoint("TOPRIGHT", sec, "TOPRIGHT", 0, -14)
+				sec._mmOpt4Divider:SetPoint("TOPLEFT", sec, "TOPLEFT", 0, -13)
+				sec._mmOpt4Divider:SetPoint("TOPRIGHT", sec, "TOPRIGHT", 0, -13)
 				sec._mmOpt4Divider:Show()
 			elseif sec._mmOpt4Divider then
 				sec._mmOpt4Divider:Hide()
@@ -22561,19 +22583,19 @@ end
 				fs:SetWidth(i == 1 and (on and 44 or 72) or (on and 34 or 54))
 			end
 		end
-		local customNavY = { -79, -97, -146, -164, -182, -200, -218, -236, -266, -284, -302, -320, -350, -368, -398, -416, -434, -468 }
+		local customNavY = { -82, -97, -112, -163, -178, -193, -208, -223, -238, -271, -286, -301, -316, -349, -364, -397, -412, -427, -460 }
 		for i, nb in ipairs(app.ui.navOrder or {}) do
 			local active = nb.key == app.ui._activeNavKey
 			nb:ClearAllPoints()
 			if on then
-				local cy = customNavY[i] or (-79 - (i - 1) * 18)
+				local cy = customNavY[i] or (-82 - (i - 1) * 15)
 				nb._mmActiveBaseY = cy
 				nb:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, cy)
 			else
 				nb._mmActiveBaseY = nb._mmBaseY
 				nb:SetPoint(unpack(originalNavPoints[nb]))
 			end
-			nb:SetSize(on and 196 or 192, on and 17 or 21)
+			nb:SetSize(on and 196 or 192, on and 14 or 19)
 			nb.iconTex:SetShown(not on)
 			nb.labelFs._mmRestPts = nil
 			nb.labelFs._mmPressShifted = nil
@@ -22603,7 +22625,7 @@ end
 			end
 		end
 		basketNav:ClearAllPoints()
-		basketNav:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -116)
+		basketNav:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -128)
 		basketNav:SetSize(196, 17)
 		basketNav:SetShown(on and not compact and app.activeTab ~= "bags")
 		material(basketNav, "skinBackground", nil, false)
@@ -22782,6 +22804,9 @@ function app.setTab(tab)
 	end
 	if app.watchlistProvider and app.watchlistProvider.CloseHeatPopover and tab ~= "watchlist" then
 		app.watchlistProvider.CloseHeatPopover()
+	end
+	if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals and tab ~= "stock_portfolio" then
+		app.stockPortfolioProvider.CloseModals()
 	end
 	if app._minimized and tab ~= "bags" and app.setMinimized then
 		app.setMinimized(false, true)
@@ -23718,6 +23743,14 @@ local function refreshPanelImpl()
 			}))
 		end
 
+	elseif t == "stock_portfolio" then
+		if app.stockPortfolioProvider and app.stockPortfolioProvider.Refresh then
+			app.stockPortfolioProvider.Refresh(app.buildWatchlistContext({
+				counts = counts, profMap = profMap, repState = repState,
+				econInfo = econInfo, scanBanner = scanBanner, search = search,
+			}))
+		end
+
 	elseif t == "profit_spread" then
 		local spreadCount = tonumber(db.spreadCount) or 8
 		local diversify = (db.diversifyProfs ~= false)
@@ -24451,6 +24484,8 @@ function app.layoutWindow(force)
 		if app.allItemsProvider then app.allItemsProvider.Layout(width, height) end
 	elseif t == "watchlist" then
 		if app.watchlistProvider then app.watchlistProvider.Layout(width, height) end
+	elseif t == "stock_portfolio" then
+		if app.stockPortfolioProvider then app.stockPortfolioProvider.Layout(width, height) end
 	elseif t == "sniper_gap" or t == "sniper_vendor" or t == "sniper_de" then
 		if app.sniperProvider and app.sniperProvider.Layout then app.sniperProvider.Layout() end
 	elseif type(t) == "string" and t:sub(1, 8) == "console_" then
@@ -24770,6 +24805,9 @@ panel:HookScript("OnHide", function()
 	end
 	ns.Theme.CloseDropDown()
 	if ns.SuperList and ns.SuperList.CloseQuickLook then ns.SuperList.CloseQuickLook() end
+	if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then
+		app.stockPortfolioProvider.CloseModals()
+	end
 	app.openedByAH = false
 	app.cancelMarketScan(false)
 	if app.tellHowToUndo and isAutoOpenAtAHDisabled() then
@@ -25180,6 +25218,7 @@ do
 		{ cmd = "/mm",          desc = "open or close MerchantMaster" },
 		{ cmd = "/mm dashboard", desc = "open Today's Overview dashboard" },
 		{ cmd = "/mm watchlist", desc = "open Watchlist favorites (/mm fav)" },
+		{ cmd = "/mm stocks",    desc = "open Baron Stock Portfolio tracker (/mm stockportfolio)" },
 		{ cmd = "/mm spread",   desc = "open Daily Crafts (Profit Spread)" },
 		{ cmd = "/mm sniper",   desc = "open Gap Sniper (/mm vsniper Vendor, /mm desniper Disenchant)" },
 		{ cmd = "/mm prof",     desc = "open 1-300 Profession Leveling guide" },
@@ -25414,6 +25453,9 @@ if ns.RegisterPriceChangeListener then
 		if ns.Watchlist and ns.Watchlist.Invalidate then
 			ns.Watchlist.Invalidate()
 		end
+		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
+			app.stockPortfolioProvider.Invalidate()
+		end
 		if ns.DeepAnalysis and ns.DeepAnalysis.Invalidate then
 			ns.DeepAnalysis.Invalidate()
 		end
@@ -25422,7 +25464,7 @@ if ns.RegisterPriceChangeListener then
 		end
 		if (app._inRefresh or 0) == 0 then
 			if panel and panel:IsShown() then
-				if reason == "snapshot" or reason == "tsm" then
+				if reason == "snapshot" or reason == "tsm" or app.activeTab == "stock_portfolio" then
 					scheduleRefresh("prices")
 				end
 				if app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
@@ -27097,6 +27139,8 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		app.togglePanel("all_items")
 	elseif msg == "watchlist" or msg == "fav" or msg == "favorites" then
 		app.togglePanel("watchlist")
+	elseif msg == "stocks" or msg == "stockportfolio" or msg == "stock_portfolio" then
+		app.togglePanel("stock_portfolio")
 	elseif msg == "vendor" or msg == "vc" or msg == "vendorcrafter" or msg == "vendor_crafter" then
 		app.togglePanel("vendor_crafter")
 	elseif msg == "decraft" or msg == "decrafter" or msg == "disenchant" or msg == "dc" then
@@ -27533,6 +27577,43 @@ _G.MerchantMasterAPI = {
 		if panel:IsShown() then
 			applyPanelLayout()
 			if app.activeTab == "watchlist" then app.refresh() end
+		end
+		return true
+	end,
+	RegisterStockPortfolio = function(provider)
+		if type(provider) ~= "table" then return false end
+		for _, method in ipairs({ "Create", "Refresh", "Layout", "GetSidebarControls" }) do
+			if type(provider[method]) ~= "function" then return false end
+		end
+		if app.stockPortfolioProvider then return app.stockPortfolioProvider == provider end
+		local spCtx = {}
+		for k, v in pairs(superListContext) do spCtx[k] = v end
+		spCtx.findLabel = findLabel
+		spCtx.isActive = function() return panel:IsShown() and app.activeTab == "stock_portfolio" end
+		spCtx.openQuickLook = function(kindOrRow, rowOrPinned, opts)
+			local kind = type(kindOrRow) == "string" and kindOrRow or "item"
+			local row = type(kindOrRow) == "string" and rowOrPinned or kindOrRow
+			local qlOpts = type(opts) == "table" and opts or {}
+			return app.openQuickLook(kind, row, qlOpts)
+		end
+		local view = provider.Create(mainArea, spCtx)
+		app.ui.stockPortfolioView = view
+		local seen = {}
+		for _, w in ipairs(app.allDynamicSidebarControls) do seen[w] = true end
+		local okCtrls, ctrls = pcall(provider.GetSidebarControls)
+		if okCtrls and type(ctrls) == "table" then
+			for _, w in ipairs(ctrls) do
+				if w and not seen[w] then
+					seen[w] = true
+					if w.Hide then w:Hide() end
+					app.allDynamicSidebarControls[#app.allDynamicSidebarControls + 1] = w
+				end
+			end
+		end
+		app.stockPortfolioProvider = provider
+		if panel:IsShown() then
+			applyPanelLayout()
+			if app.activeTab == "stock_portfolio" then app.refresh() end
 		end
 		return true
 	end,
