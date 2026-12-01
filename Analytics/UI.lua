@@ -6269,6 +6269,32 @@ end
                 if r.sep then r.sep:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.4) * 0.55) end
             end
         end
+        if state.gphCard then
+            local gph = state.gphCard
+            paintFs(gph.titleFs, pal.accentGreen or pal.gold or pal.textMuted)
+            paintFs(gph.badgeFs, gph._badgeColKey and pal[gph._badgeColKey] or pal.accentGreen or pal.text)
+            paintFs(gph.metaFs, pal.textSecondary)
+            if gph.div then gph.div:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.4) end
+            for _, hfs in ipairs(gph.colHeaders or {}) do paintFs(hfs, pal.textMuted) end
+            local bestCol = pal.accentGreen or pal.positive or { 0.18, 0.85, 0.45, 1 }
+            for _, row in ipairs(gph.rows or {}) do
+                paintFs(row.routeFs, row._isBest and (pal.accentGreen or pal.text) or pal.text)
+                paintFs(row.cycleFs, pal.textSecondary)
+                paintFs(row.craftsFs, pal.text)
+                paintFs(row.qtyFs, pal.textSecondary)
+                paintFs(row.profitFs, row._profitColKey and pal[row._profitColKey] or pal.text)
+                paintFs(row.gphFs, row._gphColKey and pal[row._gphColKey] or pal.text)
+                if row.bestBg then
+                    if row._isBest then
+                        row.bestBg:SetColorTexture(bestCol[1], bestCol[2], bestCol[3], isLight and 0.10 or 0.12)
+                        row.bestBg:Show()
+                    else
+                        row.bestBg:Hide()
+                    end
+                end
+                if row.sep then row.sep:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.4) * 0.55) end
+            end
+        end
         if state.leftCard then
             paintFs(state.leftCard.hdrTitle, pal.gold or pal.accentOrange or pal.textMuted)
             paintMutedFs(state.leftCard.reagTitle, pal.gold or pal.accentOrange or pal.textMuted, not state.craftSectionActive, 0.58)
@@ -6768,6 +6794,74 @@ end
         de:Hide()
         state.deCard = de
         DeepAnalysis.deCard = de
+
+        -- Craft Speed & Profit / Hour Card (shown for craftable recipes)
+        local gph = makeCard(sc, "glass_r10", "cardBg", "border", "green")
+        gph.titleFs = makeFs(gph, 10, "semibold", "LEFT", "textMuted")
+        gph.titleFs:SetPoint("TOPLEFT", 12, -10)
+        gph.titleFs:SetText("CRAFT SPEED & PROFIT / HOUR")
+
+        gph.badgeFs = makeFs(gph, 10, "semibold", "RIGHT", "accentGreen")
+        gph.badgeFs:SetPoint("TOPRIGHT", -12, -10)
+        gph.badgeFs:SetText("")
+
+        gph.metaFs = makeFs(gph, 11, "regular", "LEFT", "textSecondary")
+        if gph.metaFs.SetWordWrap then gph.metaFs:SetWordWrap(false) end
+        gph.metaFs:SetPoint("TOPLEFT", 12, -28)
+        gph.metaFs:SetPoint("TOPRIGHT", -12, -28)
+        gph.metaFs:SetHeight(16)
+
+        gph.div = gph:CreateTexture(nil, "BORDER")
+        gph.div:SetHeight(1)
+        gph.div:SetPoint("TOPLEFT", 12, -48)
+        gph.div:SetPoint("TOPRIGHT", -12, -48)
+        gph.div:SetColorTexture(1, 1, 1, 0.14)
+
+        local gphColDefs = {
+            { "ROUTE",          "LEFT" },
+            { "CYCLE TIME",     "RIGHT" },
+            { "CRAFTS / HR",    "RIGHT" },
+            { "QTY / HR",       "RIGHT" },
+            { "PROFIT / CRAFT", "RIGHT" },
+            { "PROFIT / HR",    "RIGHT" },
+        }
+        gph.colHeaders = {}
+        for i, cd in ipairs(gphColDefs) do
+            local hfs = makeFs(gph, 9, "semibold", cd[2], "textMuted")
+            hfs:SetText(cd[1])
+            gph.colHeaders[i] = hfs
+        end
+
+        gph.rows = {}
+        for i = 1, 3 do
+            local gr = CreateFrame("Frame", nil, gph)
+            gr:SetHeight(24)
+            gr.bestBg = gr:CreateTexture(nil, "BACKGROUND")
+            gr.bestBg:SetAllPoints(gr)
+            gr.bestBg:Hide()
+            gr.sep = gr:CreateTexture(nil, "BORDER")
+            gr.sep:SetPoint("TOPLEFT", 0, 0)
+            gr.sep:SetPoint("TOPRIGHT", 0, 0)
+            gr.sep:SetHeight(1)
+            gr.routeFs = makeFs(gr, 11, "semibold", "LEFT", "text")
+            if gr.routeFs.SetWordWrap then gr.routeFs:SetWordWrap(false) end
+            gr.cycleFs = makeFs(gr, 11, "regular", "RIGHT", "textSecondary")
+            if gr.cycleFs.SetWordWrap then gr.cycleFs:SetWordWrap(false) end
+            gr.craftsFs = makeFs(gr, 11, "semibold", "RIGHT", "text")
+            if gr.craftsFs.SetWordWrap then gr.craftsFs:SetWordWrap(false) end
+            gr.qtyFs = makeFs(gr, 11, "regular", "RIGHT", "textSecondary")
+            if gr.qtyFs.SetWordWrap then gr.qtyFs:SetWordWrap(false) end
+            gr.profitFs = makeFs(gr, 11, "semibold", "RIGHT", "text")
+            if gr.profitFs.SetWordWrap then gr.profitFs:SetWordWrap(false) end
+            gr.gphFs = makeFs(gr, 11, "semibold", "RIGHT", "text")
+            if gr.gphFs.SetWordWrap then gr.gphFs:SetWordWrap(false) end
+            gr:Hide()
+            gph.rows[i] = gr
+        end
+
+        gph:Hide()
+        state.gphCard = gph
+        DeepAnalysis.gphCard = gph
 
         -- Row 3 Left Card: Overview + Full Reagents & Movers Breakdown
         local left = makeCard(sc, "glass_r10", "cardBg", "border", "gold")
@@ -7485,6 +7579,51 @@ end
             de:SetPoint("TOPLEFT", state.scrollChild, "TOPLEFT", 0, nextY)
             de:SetSize(W, deH)
             nextY = nextY - deH - 10
+        end
+
+        local gph = state.gphCard
+        if gph and gph.IsShown and gph:IsShown() then
+            local innerW = W - 24
+            local colGap = 8
+            local gphW, profW, qtyW, cphW, cycW = 126, 114, 78, 84, 96
+            local routeW = math.max(120, innerW - gphW - profW - qtyW - cphW - cycW - colGap * 5)
+            local xGph = 0
+            local xProf = gphW + colGap
+            local xQty = xProf + profW + colGap
+            local xCph = xQty + qtyW + colGap
+            local xCyc = xCph + cphW + colGap
+
+            local hdrs = gph.colHeaders or {}
+            if hdrs[1] then hdrs[1]:ClearAllPoints(); hdrs[1]:SetPoint("TOPLEFT", gph, "TOPLEFT", 14, -56); hdrs[1]:SetSize(routeW, 13) end
+            if hdrs[2] then hdrs[2]:ClearAllPoints(); hdrs[2]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xCyc), -56); hdrs[2]:SetSize(cycW, 13) end
+            if hdrs[3] then hdrs[3]:ClearAllPoints(); hdrs[3]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xCph), -56); hdrs[3]:SetSize(cphW, 13) end
+            if hdrs[4] then hdrs[4]:ClearAllPoints(); hdrs[4]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xQty), -56); hdrs[4]:SetSize(qtyW, 13) end
+            if hdrs[5] then hdrs[5]:ClearAllPoints(); hdrs[5]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xProf), -56); hdrs[5]:SetSize(profW, 13) end
+            if hdrs[6] then hdrs[6]:ClearAllPoints(); hdrs[6]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xGph), -56); hdrs[6]:SetSize(gphW, 13) end
+
+            local used = state.gphUsedCount or 0
+            local rowY0 = -74
+            for i = 1, used do
+                local gr = gph.rows and gph.rows[i]
+                if gr then
+                    gr:ClearAllPoints()
+                    gr:SetPoint("TOPLEFT", gph, "TOPLEFT", 12, rowY0 - (i - 1) * 24)
+                    gr:SetSize(innerW, 24)
+                    gr.routeFs:ClearAllPoints(); gr.routeFs:SetPoint("LEFT", gr, "LEFT", 2, 0); gr.routeFs:SetWidth(routeW)
+                    gr.gphFs:ClearAllPoints(); gr.gphFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xGph), 0); gr.gphFs:SetWidth(gphW)
+                    gr.profitFs:ClearAllPoints(); gr.profitFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xProf), 0); gr.profitFs:SetWidth(profW)
+                    gr.qtyFs:ClearAllPoints(); gr.qtyFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xQty), 0); gr.qtyFs:SetWidth(qtyW)
+                    gr.craftsFs:ClearAllPoints(); gr.craftsFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xCph), 0); gr.craftsFs:SetWidth(cphW)
+                    gr.cycleFs:ClearAllPoints(); gr.cycleFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xCyc), 0); gr.cycleFs:SetWidth(cycW)
+                end
+            end
+
+            local gphH = math.abs(rowY0) + math.max(1, used) * 24 + 10
+            state.sectionAnchorY.gph = math.abs(nextY)
+            gph:ClearAllPoints()
+            gph:SetPoint("TOPLEFT", state.scrollChild, "TOPLEFT", 0, nextY)
+            gph:SetSize(W, gphH)
+            nextY = nextY - gphH - 10
         end
 
         -- Row 2.5 / Row 2: Concept B Timing Drawer (hidden in standalone Live AH mode)
@@ -8412,6 +8551,260 @@ end
         setScrollOffset = setScrollOffset,
     }
 
+    local DE_SPELL_ID = 13262
+    local DE_FALLBACK_CAST_SEC = 3.0
+    local DE_BUFFER_SEC = 1.0
+
+    function DA.getDisenchantPerItemSec()
+        local castSec = DE_FALLBACK_CAST_SEC
+        if _G.C_Spell and type(_G.C_Spell.GetSpellInfo) == "function" then
+            local ok, info = pcall(_G.C_Spell.GetSpellInfo, DE_SPELL_ID)
+            if ok and type(info) == "table" and not (issecretvalue and issecretvalue(info.castTime)) then
+                local ms = tonumber(info.castTime)
+                if ms and ms > 0 and ms < math.huge then
+                    castSec = ms / 1000
+                end
+            end
+        elseif type(_G.GetSpellInfo) == "function" then
+            local ok, _, _, _, castTime = pcall(_G.GetSpellInfo, DE_SPELL_ID)
+            if ok and not (issecretvalue and issecretvalue(castTime)) then
+                local ms = tonumber(castTime)
+                if ms and ms > 0 and ms < math.huge then
+                    castSec = ms / 1000
+                end
+            end
+        end
+        return castSec + DE_BUFFER_SEC, castSec, DE_BUFFER_SEC
+    end
+
+    function DA.formatCycleSec(sec, cdCapped)
+        local n = tonumber(sec)
+        if not n or n <= 0 or n >= math.huge then return "-" end
+        local txt
+        if n >= 3600 then
+            local hrs = n / 3600
+            txt = (math.abs(hrs - math.floor(hrs + 0.5)) < 0.05)
+                and string.format("%dh", math.floor(hrs + 0.5))
+                or string.format("%.1fh", hrs)
+        elseif n >= 60 then
+            local m = math.floor(n / 60)
+            local s = math.floor(n - m * 60 + 0.5)
+            if s == 60 then m = m + 1; s = 0 end
+            txt = string.format("%dm %02ds", m, s)
+        elseif math.abs(n - math.floor(n + 0.5)) < 0.05 then
+            txt = string.format("%ds", math.floor(n + 0.5))
+        else
+            txt = string.format("%.1fs", n)
+        end
+        return cdCapped and (txt .. " (CD)") or txt
+    end
+
+    function DA.formatRate(val)
+        local n = tonumber(val)
+        if not n or n <= 0 or n >= math.huge then return "-" end
+        if n >= 10 then
+            return string.format("%.1f", n)
+        end
+        return string.format("%.2f", n)
+    end
+
+    function DA.buildCraftSpeedModel(params)
+        params = params or {}
+        local crec = params.crec
+        if type(crec) ~= "table" then return nil end
+        local h = H() or host
+        local craftMs = (h and h.GetRecipeCastTimeMs and h.GetRecipeCastTimeMs(crec.spellID, crec))
+            or tonumber(crec.castTimeMs) or tonumber(crec.ct) or 2000
+        local craftSec = (type(craftMs) == "number" and craftMs > 0 and craftMs < math.huge) and (craftMs / 1000) or 1.5
+        local dePerItemSec, deCastSec, deBufSec = DA.getDisenchantPerItemSec()
+        local cr = params.cr or {}
+        local qlData = params.qlData
+        local made = math.max(1, tonumber(qlData and qlData.made or cr.numMade or crec.numMade) or 1)
+        local craftCost = (tonumber(cr.craftCost) and tonumber(cr.craftCost) * made)
+            or (qlData and qlData.cost and tonumber(qlData.cost.last))
+
+        local cdSec = nil
+        if h and type(h.GetRecipeCooldownInfo) == "function" then
+            local ok, cdInfo = pcall(h.GetRecipeCooldownInfo, crec)
+            if ok and type(cdInfo) == "table" and cdInfo.hasCooldown then
+                cdSec = tonumber(cdInfo.nominalSeconds)
+            end
+        elseif tonumber(crec.cd) and tonumber(crec.cd) > 0 then
+            cdSec = tonumber(crec.cd)
+        end
+
+        local rows = {}
+        local function addRoute(key, label, rawCycleSec, effYield, profitPerCraft)
+            local cdCapped = (cdSec and cdSec > rawCycleSec) and true or false
+            local effectiveSec = cdCapped and cdSec or rawCycleSec
+            local craftsPerHr = (effectiveSec > 0) and (3600 / effectiveSec) or nil
+            local qtyPerHr = (craftsPerHr and effYield) and (craftsPerHr * effYield) or nil
+            local profitPerHr = (profitPerCraft ~= nil and craftsPerHr) and math.floor(profitPerCraft * craftsPerHr + 0.5) or nil
+            rows[#rows + 1] = {
+                key = key,
+                label = label,
+                cycleSec = effectiveSec,
+                rawCycleSec = rawCycleSec,
+                cdCapped = cdCapped,
+                effYield = effYield,
+                craftsPerHr = craftsPerHr,
+                qtyPerHr = qtyPerHr,
+                profitPerCraft = profitPerCraft,
+                profitPerHr = profitPerHr,
+                isBest = false,
+            }
+        end
+
+        if crec.isEnchant == true then
+            addRoute("enchant", "Enchant Craft", craftSec, made, nil)
+        else
+            local sellUnit = tonumber(params.sellUnit)
+            if not params.isBoP and sellUnit and sellUnit > 0 and craftCost ~= nil then
+                local gross = sellUnit * made
+                local netSale = (params.applyAHCut ~= false) and math.floor(gross * 0.95 + 0.5) or gross
+                addRoute("ah", "AH Sell", craftSec, made, netSale - craftCost)
+            end
+
+            local deBD = params.deBD
+            local deRow = params.deRow
+            if type(deBD) == "table" and type(deBD.outcomes) == "table" and #deBD.outcomes > 0
+                and deBD.netCopper ~= nil and deBD.netCopper > 0 then
+                local deCost = (deRow and tonumber(deRow.craftCost)) or craftCost
+                if deCost ~= nil then
+                    local deYield = (deRow and tonumber(deRow.effYield or deRow.yieldAvg)) or made
+                    local asActive = (params.asActive == true)
+                    local asEligible = (deBD.hasSalvagerBonus ~= false)
+                    local baseUnitDE = deBD.netCopper or deBD.grossCopper
+                    local unitDE = (asActive and asEligible and deBD.asNetCopper) or baseUnitDE
+                    local deProfit = (deRow and tonumber(deRow.avgProfit))
+                        or (unitDE and (unitDE * deYield - deCost))
+                    local deLabel = (asActive and asEligible) and "Disenchant (AS +20%)" or "Disenchant"
+                    addRoute("de", deLabel, craftSec + deYield * dePerItemSec, deYield, deProfit)
+                end
+            end
+
+            local vcRow = params.vcRow
+            local vendorUnit = tonumber(params.vendorFloor)
+            local vcCost = (vcRow and tonumber(vcRow.craftCost)) or craftCost
+            if vendorUnit and vendorUnit > 0 and vcCost ~= nil then
+                local vcYield = (vcRow and tonumber(vcRow.effYield or vcRow.yieldAvg)) or made
+                local vcProfit = (vcRow and tonumber(vcRow.avgProfit)) or (vendorUnit * vcYield - vcCost)
+                addRoute("vendor", "Vendor", craftSec, vcYield, vcProfit)
+            end
+        end
+
+        local bestRow = nil
+        for _, row in ipairs(rows) do
+            if row.profitPerHr ~= nil and row.profitPerHr > 0
+                and (not bestRow or row.profitPerHr > bestRow.profitPerHr) then
+                bestRow = row
+            end
+        end
+        if bestRow then bestRow.isBest = true end
+
+        return {
+            craftSec = craftSec,
+            dePerItemSec = dePerItemSec,
+            deCastSec = deCastSec,
+            deBufSec = deBufSec,
+            made = made,
+            cdSec = cdSec,
+            rows = rows,
+            bestRow = bestRow,
+        }
+    end
+
+    function DA.renderCraftSpeedCard(params)
+        local gph = state.gphCard
+        if not gph then return end
+        local model = (params and params.hasCraftBreakdown and params.crec)
+            and DA.buildCraftSpeedModel(params) or nil
+        if not model or #(model.rows or {}) == 0 then
+            state.gphModel = nil
+            state.gphRows = {}
+            state.gphUsedCount = 0
+            gph:Hide()
+            return
+        end
+
+        local pal = params.pal or DA.daPal()
+        state.gphModel = model
+        state.gphRows = model.rows
+        state.gphUsedCount = math.min(#model.rows, #(gph.rows or {}))
+
+        local metaParts = { "Direct cast " .. DA.formatCycleSec(model.craftSec, false) }
+        local hasDE = false
+        for _, r in ipairs(model.rows) do
+            if r.key == "de" then hasDE = true; break end
+        end
+        if hasDE then
+            metaParts[#metaParts + 1] = string.format("DE +%.1fs/item (%.1fs cast + %.1fs loot/bag)",
+                model.dePerItemSec, model.deCastSec, model.deBufSec)
+        end
+        if model.cdSec and model.cdSec > 0 then
+            metaParts[#metaParts + 1] = "Cooldown capped (" .. DA.formatCycleSec(model.cdSec, false) .. ")"
+        end
+        gph.metaFs:SetText(table.concat(metaParts, "  |  "))
+        DA.setTextColor(gph.metaFs, pal.textSecondary)
+
+        if model.bestRow then
+            gph._badgeColKey = "accentGreen"
+            gph.badgeFs:SetText("Best: " .. model.bestRow.label .. " (" .. DA.daMoney(model.bestRow.profitPerHr, true) .. "/hr)")
+        elseif model.rows[1] and model.rows[1].key == "enchant" then
+            gph._badgeColKey = "textMuted"
+            gph.badgeFs:SetText("Craft Speed Only")
+        else
+            gph._badgeColKey = "accentRed"
+            gph.badgeFs:SetText("No Profitable Route /hr")
+        end
+        DA.setTextColor(gph.badgeFs, pal[gph._badgeColKey] or pal.textSecondary)
+
+        local sep = pal.separator or pal.border or { 1, 1, 1, 0.14 }
+        local bestCol = pal.accentGreen or pal.positive or { 0.18, 0.85, 0.45, 1 }
+        local isLight = (pal.mode == "light")
+        for i = 1, #(gph.rows or {}) do
+            local rowFrame = gph.rows[i]
+            local spec = model.rows[i]
+            if spec and i <= state.gphUsedCount then
+                rowFrame._isBest = spec.isBest == true
+                rowFrame.routeFs:SetText(spec.label)
+                rowFrame.cycleFs:SetText(DA.formatCycleSec(spec.cycleSec, spec.cdCapped))
+                rowFrame.craftsFs:SetText(DA.formatRate(spec.craftsPerHr))
+                rowFrame.qtyFs:SetText(DA.formatRate(spec.qtyPerHr))
+                rowFrame.profitFs:SetText(spec.profitPerCraft ~= nil and DA.daMoney(spec.profitPerCraft, true) or "-")
+                rowFrame.gphFs:SetText(spec.profitPerHr ~= nil and (DA.daMoney(spec.profitPerHr, true) .. "/hr") or "-")
+
+                rowFrame._profitColKey = (spec.profitPerCraft and spec.profitPerCraft > 0) and "accentGreen"
+                    or ((spec.profitPerCraft and spec.profitPerCraft < 0) and "accentRed" or "textMuted")
+                rowFrame._gphColKey = (spec.profitPerHr and spec.profitPerHr > 0) and "accentGreen"
+                    or ((spec.profitPerHr and spec.profitPerHr < 0) and "accentRed" or "textMuted")
+
+                DA.setTextColor(rowFrame.routeFs, rowFrame._isBest and bestCol or pal.text)
+                DA.setTextColor(rowFrame.cycleFs, pal.textSecondary)
+                DA.setTextColor(rowFrame.craftsFs, pal.text)
+                DA.setTextColor(rowFrame.qtyFs, pal.textSecondary)
+                DA.setTextColor(rowFrame.profitFs, pal[rowFrame._profitColKey] or pal.text)
+                DA.setTextColor(rowFrame.gphFs, pal[rowFrame._gphColKey] or pal.text)
+                if rowFrame.bestBg then
+                    if rowFrame._isBest then
+                        rowFrame.bestBg:SetColorTexture(bestCol[1], bestCol[2], bestCol[3], isLight and 0.10 or 0.12)
+                        rowFrame.bestBg:Show()
+                    else
+                        rowFrame.bestBg:Hide()
+                    end
+                end
+                if rowFrame.sep then
+                    rowFrame.sep:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.4) * 0.55)
+                end
+                rowFrame:Show()
+            else
+                rowFrame._isBest = false
+                rowFrame:Hide()
+            end
+        end
+        gph:Show()
+    end
+
     function DeepAnalysis.Render(target, preserveScroll, restoreOpts)
         if not DA.ensureBuilt() then return false end
         if not target then return false end
@@ -9037,6 +9430,7 @@ end
                 end
             end
             state.deRow = deRow
+            state.deBD = deBD
 
             local asActive = (db().disenchantCrafterArcaneSalvager == true)
             local baseNetDE = hasNet and (deBD.netCopper or deBD.grossCopper or (deRow and deRow.avgDE)) or nil
@@ -9157,9 +9551,35 @@ end
             de:Show()
         elseif de then
             state.deRow = nil
+            state.deBD = nil
             state.deOutcomeUsed = 0
             de:Hide()
         end
+
+        -- Craft Speed & Profit / Hour Card
+        DA.renderCraftSpeedCard({
+            crec = crec,
+            cr = cr,
+            qlData = qlData,
+            hasCraftBreakdown = hasCraftBreakdown,
+            itemID = itemID,
+            applyAHCut = applyAHCut,
+            sellUnit = (not cr.isCustomPrice and not cr.usedVendorFloor and liveSpot)
+                or tonumber(cr.unitAH or cr.ahPrice or cr.targetPrice)
+                or (not (canonRec and canonRec.isAbsent) and qlData and qlData.output and tonumber(qlData.output.last))
+                or nil,
+            isBoP = (crec and crec.bop) or (crec and crec.sellable == false) or (state.deRow and state.deRow.isBoP)
+                or (itemID and itemID > 0 and h and h.ITEM_BOP and h.ITEM_BOP[itemID])
+                or (itemID and itemID > 0 and h and h.IsItemSoulbound and h.IsItemSoulbound(itemID))
+                or (itemID and itemID > 0 and h and h.IsItemSellable and h.IsItemSellable(itemID, crec and crec.sellable, crec and crec.isEnchant) == false)
+                or false,
+            vendorFloor = vendorFloor,
+            vcRow = state.vcRow,
+            deRow = state.deRow,
+            deBD = state.deBD,
+            asActive = (db().disenchantCrafterArcaneSalvager == true),
+            pal = pal,
+        })
 
         -- Row 3 Left Card: Economy Bar Card + Overview + Permanent Crafting Breakdown + Used In
         DA.paintWindowButtons(win)
@@ -9752,6 +10172,10 @@ end
             vcHistBuckets = state.vcHistBuckets,
             deShown = (state.deCard and state.deCard:IsShown()) and true or false,
             deOutcomeCount = state.deOutcomeUsed or 0,
+            gphShown = (state.gphCard and state.gphCard:IsShown()) and true or false,
+            gphRows = state.gphRows or {},
+            gphCraftSec = state.gphModel and state.gphModel.craftSec or nil,
+            gphDePerItemSec = state.gphModel and state.gphModel.dePerItemSec or nil,
             hasCraftBreakdown = state.hasCraftBreakdown == true,
             craftSourceKind = state.craftSourceKind,
             craftSourceText = state.craftSourceText,

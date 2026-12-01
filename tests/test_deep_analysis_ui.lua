@@ -1817,6 +1817,125 @@ do
     viewB:Hide()
 end
 
+-- 16. Craft Speed & Profit / Hour card (direct cast time, 4.0s DE time, cooldown cap, non-craft hide, vertical alignment)
+do
+    -- Seed DE shard price so Mender's Leather Shoes (252533, BoP, ct=12500ms) yields priced DE outcomes
+    db.ahPrices[econ][11177] = { price = 85000, qty = 20, at = nowTs - 60 } -- Small Radiant Shard
+    db.ahPrices[econ][11138] = { price = 45000, qty = 20, at = nowTs - 60 } -- Small Glowing Shard
+    db.ahPrices[econ][4234] = { price = 1500, qty = 80, at = nowTs - 60 }   -- Heavy Leather
+    db.ahPrices[econ][4233] = { price = 2500, qty = 40, at = nowTs - 60 }   -- Cured Medium Hide
+    db.ahPrices[econ][5500] = { price = 8000, qty = 30, at = nowTs - 60 }   -- Iridescent Pearl
+    ns.InvalidatePriceCache()
+
+    local shoesRec
+    for _, r in ipairs(ns.RECIPES or {}) do
+        if r.outputItemID == 252533 then shoesRec = r; break end
+    end
+    check(shoesRec ~= nil and shoesRec.castTimeMs == 12500, "16: Mender's Leather Shoes recipe found with 12.5s cast time")
+
+    app.openDeepAnalysis({ kind = "recipe", recipe = shoesRec }, { tab = "disenchant_crafter" })
+    drain()
+    local stShoes = DA.GetState()
+    local gph = DA.gphCard
+    check(stShoes.gphShown == true and gph ~= nil and gph:IsShown(), "16: Craft Speed & Profit/hr card shows on Mender's Leather Shoes")
+    check(math.abs((stShoes.gphCraftSec or 0) - 12.5) < 0.01 and math.abs((stShoes.gphDePerItemSec or 0) - 4.0) < 0.01,
+        string.format("16: Craft=12.5s and DE=4.0s/item (3.0s cast + 1.0s buffer), got craft=%.2f de=%.2f",
+            stShoes.gphCraftSec or -1, stShoes.gphDePerItemSec or -1))
+
+    local deRoute, vRoute, ahRoute
+    for _, rr in ipairs(stShoes.gphRows or {}) do
+        if rr.key == "de" then deRoute = rr
+        elseif rr.key == "vendor" then vRoute = rr
+        elseif rr.key == "ah" then ahRoute = rr end
+    end
+    check(ahRoute == nil, "16: BoP item excludes AH Sell route from Craft Speed & Profit/hr")
+    check(deRoute ~= nil and math.abs(deRoute.cycleSec - 16.5) < 0.01,
+        "16: Disenchant cycleSec = 12.5s craft + 4.0s DE = 16.5s")
+    check(math.abs(deRoute.craftsPerHr - (3600 / 16.5)) < 0.01 and math.abs(deRoute.qtyPerHr - (3600 / 16.5)) < 0.01,
+        "16: Disenchant crafts/hr & qty/hr match 3600 / 16.5")
+    check(deRoute.profitPerHr == math.floor(deRoute.profitPerCraft * (3600 / 16.5) + 0.5),
+        "16: Disenchant profit/hr equals profitPerCraft * craftsPerHr")
+    check(vRoute ~= nil and math.abs(vRoute.cycleSec - 12.5) < 0.01 and math.abs(vRoute.craftsPerHr - 288) < 0.01,
+        "16: Vendor route uses direct 12.5s craft time (288 crafts/hr)")
+
+    -- Vertical column alignment check: header and row cells share identical anchor edge offsets and widths
+    check(#(gph.colHeaders or {}) == 6 and gph.rows and gph.rows[1] and gph.rows[1]:IsShown(),
+        "16: Craft Speed card renders 6 headers and visible data row 1")
+    local hdrKeys = { "routeFs", "cycleFs", "craftsFs", "qtyFs", "profitFs", "gphFs" }
+    local row1 = gph.rows[1]
+    check(row1.routeFs._justifyH == "LEFT" and gph.colHeaders[1]._justifyH == "LEFT",
+        "16: Route column header & data cell are both LEFT-aligned")
+    check(math.abs((row1.routeFs:GetWidth() or 0) - (gph.colHeaders[1]:GetWidth() or -1)) < 0.01,
+        "16: Route column header & data cell have matching widths")
+    for idx = 2, 6 do
+        local hfs = gph.colHeaders[idx]
+        local dfs = row1[hdrKeys[idx]]
+        check(hfs._justifyH == "RIGHT" and dfs._justifyH == "RIGHT",
+            "16: Column #" .. idx .. " header & data cell are both RIGHT-aligned")
+        local _, _, _, hx = hfs:GetPoint(1)
+        local _, _, _, dx = dfs:GetPoint(1)
+        check(math.abs((hfs:GetWidth() or 0) - (dfs:GetWidth() or -1)) < 0.01
+            and math.abs((hx + 14) - (dx + 2)) < 0.01,
+            string.format("16: Column #%d vertically aligned (hx=%.1f dx=%.1f hw=%.1f dw=%.1f)",
+                idx, hx or 0, dx or 0, hfs:GetWidth() or 0, dfs:GetWidth() or 0))
+    end
+
+    -- Multi-yield craft check (numMade > 1)
+    local multiRec
+    for _, r in ipairs(ns.RECIPES or {}) do
+        if not r.isEnchant and not r.bop and (r.numMade or 1) > 1 and r.outputItemID and not r.cd then
+            multiRec = r
+            break
+        end
+    end
+    if multiRec then
+        db.ahPrices[econ][multiRec.outputItemID] = { price = 5000, qty = 15, at = nowTs - 60 }
+        for _, rg in ipairs(multiRec.reagents or {}) do
+            local rid = rg[1] or rg.itemID
+            if rid then db.ahPrices[econ][rid] = db.ahPrices[econ][rid] or { price = 100, qty = 50, at = nowTs - 60 } end
+        end
+        ns.InvalidatePriceCache()
+        app.openDeepAnalysis({ kind = "recipe", recipe = multiRec }, { tab = "recipes" })
+        drain()
+        local stMulti = DA.GetState()
+        local ahM
+        for _, rr in ipairs(stMulti.gphRows or {}) do if rr.key == "ah" then ahM = rr end end
+        check(stMulti.gphShown and ahM ~= nil
+            and math.abs(ahM.qtyPerHr - (ahM.craftsPerHr * (multiRec.numMade or 1))) < 0.01,
+            "16: Multi-yield recipe scales qtyPerHr by numMade")
+    end
+
+    -- Cooldown-capped recipe check (24h transmute or long CD)
+    local cdRec
+    for _, r in ipairs(ns.RECIPES or {}) do
+        if (tonumber(r.cd) or 0) >= 3600 and r.outputItemID and not r.isEnchant then
+            cdRec = r
+            break
+        end
+    end
+    if cdRec then
+        db.ahPrices[econ][cdRec.outputItemID] = { price = 500000, qty = 5, at = nowTs - 60 }
+        for _, rg in ipairs(cdRec.reagents or {}) do
+            local rid = rg[1] or rg.itemID
+            if rid then db.ahPrices[econ][rid] = db.ahPrices[econ][rid] or { price = 1000, qty = 20, at = nowTs - 60 } end
+        end
+        ns.InvalidatePriceCache()
+        app.openDeepAnalysis({ kind = "recipe", recipe = cdRec }, { tab = "recipes" })
+        drain()
+        local stCd = DA.GetState()
+        local ahCd = stCd.gphRows and stCd.gphRows[1]
+        check(stCd.gphShown and ahCd ~= nil and ahCd.cdCapped == true and ahCd.craftsPerHr <= 1.01,
+            "16: Cooldown recipe clamps craftsPerHr instead of assuming continuous spam")
+    end
+
+    -- Pure raw item without craft recipe hides Craft Speed & Profit/hr card
+    app.openDeepAnalysis({ kind = "item", itemID = 13468, name = "Black Lotus" }, { tab = "all_items" })
+    drain()
+    local stRaw = DA.GetState()
+    check(stRaw.gphShown == false and not gph:IsShown(),
+        "16: Non-craftable raw item hides Craft Speed & Profit/hr card")
+end
+
 -- Restore globals
 C_Timer.After = origAfter
 _G.time = origTime
