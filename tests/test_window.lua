@@ -543,6 +543,59 @@ do
     check(pBtn._hovered == true, 'Cycle 2: Preset button sets _hovered on OnEnter')
     opCtrl:Hide()
     check(pBtn._hovered == false, 'Cycle 2: Popover OnHide clears preset button _hovered state')
+
+    -- Cycle 3: Combat-safe keyboard capture on Opacity popover (0 combat calls + PLAYER_REGEN_DISABLED/ENABLED deferred flush)
+    local origInCombat = _G.InCombatLockdown
+    local mockCombat = false
+    _G.InCombatLockdown = function() return mockCombat end
+    local pop = opCtrl.popover
+    local kbOrder, combatKbCalls = {}, 0
+    local kbEnabled, propInput = false, true
+    local regEvents = {}
+    pop.RegisterEvent = function(_, ev) regEvents[ev] = true end
+    pop.UnregisterEvent = function(_, ev) regEvents[ev] = nil end
+    pop.EnableKeyboard = function(_, v)
+        if mockCombat then combatKbCalls = combatKbCalls + 1 end
+        kbEnabled = v == true
+        kbOrder[#kbOrder + 1] = 'en:' .. tostring(kbEnabled)
+    end
+    pop.SetPropagateKeyboardInput = function(_, v)
+        if mockCombat then combatKbCalls = combatKbCalls + 1 end
+        propInput = v == true
+        kbOrder[#kbOrder + 1] = 'prop:' .. tostring(propInput)
+    end
+    -- (1) Out-of-combat Show sets propagate=true BEFORE EnableKeyboard(true) and registers combat events
+    opCtrl:Show()
+    check(kbOrder[1] == 'prop:true' and kbOrder[2] == 'en:true' and kbEnabled and propInput,
+        'Cycle 3: Opacity Show sets SetPropagateKeyboardInput(true) before EnableKeyboard(true)')
+    check(regEvents.PLAYER_REGEN_DISABLED == true and regEvents.PLAYER_REGEN_ENABLED == true,
+        'Cycle 3: Opacity Show registers PLAYER_REGEN_DISABLED and PLAYER_REGEN_ENABLED')
+    -- (2) PLAYER_REGEN_DISABLED pre-disables keyboard capture before combat locks
+    pop:Fire('OnEvent', 'PLAYER_REGEN_DISABLED')
+    check(kbEnabled == false and propInput == true and combatKbCalls == 0,
+        'Cycle 3: PLAYER_REGEN_DISABLED disables EnableKeyboard(false) and keeps propagate=true')
+    -- (3) Hiding while in combat lockdown makes 0 combat keyboard calls and defers cleanup to PLAYER_REGEN_ENABLED
+    kbEnabled = true
+    mockCombat = true
+    opCtrl:Hide()
+    check(combatKbCalls == 0 and pop._pendingKeyDisable == true and regEvents.PLAYER_REGEN_ENABLED == true and regEvents.PLAYER_REGEN_DISABLED == nil,
+        'Cycle 3: Hide during combat makes 0 keyboard calls and defers cleanup to PLAYER_REGEN_ENABLED')
+    -- (4) Leaving combat flushes deferred EnableKeyboard(false) + SetPropagateKeyboardInput(true) and unregisters
+    mockCombat = false
+    pop:Fire('OnEvent', 'PLAYER_REGEN_ENABLED')
+    check(kbEnabled == false and propInput == true and pop._pendingKeyDisable == false and regEvents.PLAYER_REGEN_ENABLED == nil,
+        'Cycle 3: PLAYER_REGEN_ENABLED flushes deferred disable and unregisters event')
+    -- (5) Showing while in combat makes 0 keyboard calls, then PLAYER_REGEN_ENABLED re-arms Escape while still shown
+    mockCombat = true
+    opCtrl:Show()
+    check(combatKbCalls == 0 and kbEnabled == false and pop:IsShown(),
+        'Cycle 3: Show during combat makes 0 keyboard calls')
+    mockCombat = false
+    pop:Fire('OnEvent', 'PLAYER_REGEN_ENABLED')
+    check(kbEnabled == true and propInput == true and combatKbCalls == 0,
+        'Cycle 3: PLAYER_REGEN_ENABLED arms Escape while popover remains shown')
+    opCtrl:Hide()
+    _G.InCombatLockdown = origInCombat
     _G.CreateFrame = origCF
 end
 print('WP5 window: '..F.count..' assertions, 0 failures')

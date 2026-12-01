@@ -1938,10 +1938,10 @@ local function createBentoPanel(parent, titleText)
         sbState.dragStartY = cy
         sbState.dragStartOff = (card.GetScrollOffset and safeNum(card:GetScrollOffset(), 0)) or 0
         scrollHit:SetScript("OnUpdate", function()
-            if not sbState.dragging then stopScrollDrag(); return end
+            if not sbState.dragging or not (scrollHit.IsShown and scrollHit:IsShown()) then stopScrollDrag(); return end
             if type(_G.IsMouseButtonDown) == "function" then
                 local okD, down = pcall(_G.IsMouseButtonDown, "LeftButton")
-                if okD and not down then stopScrollDrag(); return end
+                if okD and not (_G.issecretvalue and _G.issecretvalue(down)) and down == false then stopScrollDrag(); return end
             end
             local curY = readSafeCursorY()
             if not curY then stopScrollDrag(); return end

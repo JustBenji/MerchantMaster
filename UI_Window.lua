@@ -1347,12 +1347,49 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
         return popover:IsShown() and true or false
     end
 
-    function ctrl:Hide()
-        if popover.EnableKeyboard and not inCombatSafe() then
-            popover:EnableKeyboard(false)
+    local function setPopoverKeyboard(enabled, resetPropagate)
+        if inCombatSafe() then
+            if not enabled then
+                popover._pendingKeyDisable = true
+                if popover.RegisterEvent then pcall(popover.RegisterEvent, popover, 'PLAYER_REGEN_ENABLED') end
+            end
+            return false
         end
+        if enabled then
+            popover._pendingKeyDisable = false
+            if popover.SetPropagateKeyboardInput then pcall(popover.SetPropagateKeyboardInput, popover, true) end
+            if popover.EnableKeyboard then pcall(popover.EnableKeyboard, popover, true) end
+        else
+            popover._pendingKeyDisable = false
+            if resetPropagate ~= false and popover.SetPropagateKeyboardInput then
+                pcall(popover.SetPropagateKeyboardInput, popover, true)
+            end
+            if popover.EnableKeyboard then pcall(popover.EnableKeyboard, popover, false) end
+        end
+        return true
+    end
+
+    local function syncCombatKeyEvents(shown)
+        if not (popover.RegisterEvent and popover.UnregisterEvent) then return end
+        if shown then
+            pcall(popover.RegisterEvent, popover, 'PLAYER_REGEN_DISABLED')
+            pcall(popover.RegisterEvent, popover, 'PLAYER_REGEN_ENABLED')
+        else
+            pcall(popover.UnregisterEvent, popover, 'PLAYER_REGEN_DISABLED')
+            if not popover._pendingKeyDisable then
+                pcall(popover.UnregisterEvent, popover, 'PLAYER_REGEN_ENABLED')
+            end
+        end
+    end
+
+    function ctrl:Hide()
+        local keepProp = (popover._escConsumed == true)
+        setPopoverKeyboard(false, not keepProp)
         if popover:IsShown() then
             popover:Hide()
+        else
+            popover._escConsumed = false
+            syncCombatKeyEvents(false)
         end
         if catcher:IsShown() then
             catcher:Hide()
@@ -1374,12 +1411,11 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
         for i = 1, #self.presets do
             applyStrataAndLevel(self.presets[i], 'FULLSCREEN_DIALOG', 55)
         end
+        popover._escConsumed = false
         catcher:Show()
         popover:Show()
-        if not inCombatSafe() then
-            if popover.EnableKeyboard then popover:EnableKeyboard(true) end
-            if popover.SetPropagateKeyboardInput then popover:SetPropagateKeyboardInput(true) end
-        end
+        setPopoverKeyboard(true)
+        syncCombatKeyEvents(true)
     end
 
     function ctrl:Toggle()
@@ -1412,12 +1448,27 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
         if (issecretvalue and issecretvalue(key)) or type(key) ~= 'string' then return end
         if key == 'ESCAPE' then
             if not inCombatSafe() and self.SetPropagateKeyboardInput then
-                self:SetPropagateKeyboardInput(false)
+                pcall(self.SetPropagateKeyboardInput, self, false)
+                self._escConsumed = true
             end
             ctrl:Hide()
         else
             if not inCombatSafe() and self.SetPropagateKeyboardInput then
-                self:SetPropagateKeyboardInput(true)
+                pcall(self.SetPropagateKeyboardInput, self, true)
+            end
+        end
+    end)
+
+    popover:SetScript('OnEvent', function(self, ev)
+        if (issecretvalue and issecretvalue(ev)) or type(ev) ~= 'string' then return end
+        if ev == 'PLAYER_REGEN_DISABLED' then
+            setPopoverKeyboard(false, true)
+        elseif ev == 'PLAYER_REGEN_ENABLED' then
+            if self._pendingKeyDisable or not self:IsShown() then
+                setPopoverKeyboard(false, true)
+                syncCombatKeyEvents(false)
+            else
+                setPopoverKeyboard(true)
             end
         end
     end)
@@ -1439,9 +1490,10 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
                 paintPresetButton(pBtn)
             end
         end
-        if popover.EnableKeyboard and not inCombatSafe() then
-            popover:EnableKeyboard(false)
-        end
+        local keepProp = (popover._escConsumed == true)
+        popover._escConsumed = false
+        setPopoverKeyboard(false, not keepProp)
+        syncCombatKeyEvents(false)
         if catcher:IsShown() then
             catcher:Hide()
         end

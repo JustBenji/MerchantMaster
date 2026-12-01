@@ -1397,11 +1397,33 @@ local function attachModalEscape(box, onHideExtra)
     if box.EnableMouse then box:EnableMouse(true) end
     if box.SetClampedToScreen then box:SetClampedToScreen(true) end
     local function inCombat()
-        return type(_G.InCombatLockdown) == "function" and _G.InCombatLockdown() == true
+        if type(_G.InCombatLockdown) ~= "function" then return false end
+        local ok, v = pcall(_G.InCombatLockdown)
+        return (not ok) or (not readable(v)) or (v == true)
+    end
+    local function enableEscape(self)
+        if inCombat() then return end
+        self._pendingKeyDisable = false
+        if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+        if self.EnableKeyboard then self:EnableKeyboard(true) end
+    end
+    local function disableEscape(self, resetPropagate)
+        if inCombat() then
+            self._pendingKeyDisable = true
+            if self.RegisterEvent then pcall(self.RegisterEvent, self, "PLAYER_REGEN_ENABLED") end
+            return
+        end
+        self._pendingKeyDisable = false
+        if resetPropagate and self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+        if self.EnableKeyboard then self:EnableKeyboard(false) end
     end
     if box.SetScript then
         box:SetScript("OnShow", function(self)
-            if self.EnableKeyboard and not inCombat() then self:EnableKeyboard(true) end
+            if self.RegisterEvent then
+                pcall(self.RegisterEvent, self, "PLAYER_REGEN_DISABLED")
+                pcall(self.RegisterEvent, self, "PLAYER_REGEN_ENABLED")
+            end
+            enableEscape(self)
         end)
         box:SetScript("OnKeyDown", function(self, key)
             local isEsc = readable(key) and key == "ESCAPE"
@@ -1412,7 +1434,40 @@ local function attachModalEscape(box, onHideExtra)
         end)
         box:SetScript("OnHide", function(self)
             if onHideExtra then onHideExtra(self) end
-            if self.EnableKeyboard and not inCombat() then self:EnableKeyboard(false) end
+            disableEscape(self, true)
+            if not self._pendingKeyDisable and self.UnregisterEvent then
+                pcall(self.UnregisterEvent, self, "PLAYER_REGEN_DISABLED")
+                pcall(self.UnregisterEvent, self, "PLAYER_REGEN_ENABLED")
+            elseif self.UnregisterEvent then
+                pcall(self.UnregisterEvent, self, "PLAYER_REGEN_DISABLED")
+            end
+        end)
+        box:SetScript("OnEvent", function(self, ev)
+            if ev == "PLAYER_REGEN_DISABLED" then
+                if not inCombat() then
+                    self._pendingKeyDisable = false
+                    if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+                    if self.EnableKeyboard then self:EnableKeyboard(false) end
+                else
+                    self._pendingKeyDisable = true
+                end
+            elseif ev == "PLAYER_REGEN_ENABLED" then
+                if inCombat() then return end
+                local shownNow = (self.IsShown and self:IsShown()) and true or false
+                if self._pendingKeyDisable or not shownNow then
+                    self._pendingKeyDisable = false
+                    if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+                    if self.EnableKeyboard then self:EnableKeyboard(false) end
+                    if not shownNow and self.UnregisterEvent then
+                        pcall(self.UnregisterEvent, self, "PLAYER_REGEN_DISABLED")
+                        pcall(self.UnregisterEvent, self, "PLAYER_REGEN_ENABLED")
+                    elseif shownNow then
+                        enableEscape(self)
+                    end
+                elseif shownNow then
+                    enableEscape(self)
+                end
+            end
         end)
     end
 end

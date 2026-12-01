@@ -1136,6 +1136,37 @@ do
         check(viewC1.salesPanel.scrollHit:IsShown() and viewC1.salesPanel.scrollTrack:IsShown(),
             "scrollHit and scrollTrack both show when overflow exists")
         viewC1.salesPanel.scrollHit:GetScript("OnMouseWheel")(viewC1.salesPanel.scrollHit, -1)
+
+        -- Cycle 3 regression: scrollHit OnUpdate drag guards IsShown() and secret IsMouseButtonDown
+        do
+            local sh = viewC1.salesPanel.scrollHit
+            local origCursor, origDown, origSec = _G.GetCursorPosition, _G.IsMouseButtonDown, _G.issecretvalue
+            local origGetTop = sh.GetTop
+            local origSetOff = viewC1.salesPanel.SetScrollOffset
+            local secBool = {}
+            _G.GetCursorPosition = function() return 100, 120 end
+            _G.IsMouseButtonDown = function() return secBool end
+            _G.issecretvalue = function(v) return v == secBool end
+            sh.GetTop = function() return 200 end
+            viewC1.salesPanel.SetScrollOffset = function() end
+            viewC1.salesPanel:UpdateScrollThumb(20, 6, 0, 0)
+            sh:GetScript("OnMouseDown")(sh, "LeftButton")
+            local upd = sh:GetScript("OnUpdate")
+            check(type(upd) == "function", "scrollHit mounts OnUpdate while dragging")
+            if upd then
+                local okUpd = pcall(upd, sh, 0.016)
+                check(okUpd and sh:GetScript("OnUpdate") ~= nil,
+                    "scrollHit OnUpdate safely ignores secret IsMouseButtonDown without stopping or crashing")
+                sh:Hide()
+                upd(sh, 0.016)
+                check(sh:GetScript("OnUpdate") == nil,
+                    "scrollHit OnUpdate stops drag when scrollHit is hidden")
+                sh:Show()
+            end
+            viewC1.salesPanel.SetScrollOffset = origSetOff
+            sh.GetTop = origGetTop
+            _G.GetCursorPosition, _G.IsMouseButtonDown, _G.issecretvalue = origCursor, origDown, origSec
+        end
         -- Verify OnHide cleans up tooltip & highlight cleanly
         if _G.GameTooltip then _G.GameTooltip:Show() end
         viewC1.bestPanel.bestSaleStrip.hl:Show()

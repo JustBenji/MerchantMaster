@@ -2336,6 +2336,75 @@ do
     end
 end
 
+-- 18. Cycle 3 regression: attachModalEscape combat-lockdown keyboard capture & deferred PLAYER_REGEN_ENABLED flush
+do
+    local detailBox = ns.Analytics and ns.Analytics.UI and ns.Analytics.UI.views
+        and ns.Analytics.UI.views.an_items and ns.Analytics.UI.views.an_items.detail
+    check(detailBox ~= nil and detailBox:GetScript("OnShow") ~= nil and detailBox:GetScript("OnEvent") ~= nil,
+        "18: Accounting detail modal attaches OnShow/OnEvent combat-safe escape handlers")
+    if detailBox then
+        local origCombat = _G.InCombatLockdown
+        local inCombatNow = false
+        _G.InCombatLockdown = function() return inCombatNow end
+
+        local origEK = detailBox.EnableKeyboard
+        local origSP = detailBox.SetPropagateKeyboardInput
+        local keyCalls, propState, keyState = {}, nil, false
+        detailBox.SetPropagateKeyboardInput = function(self, v)
+            propState = v
+            keyCalls[#keyCalls + 1] = { fn = "prop", v = v, combat = inCombatNow }
+            if origSP then return origSP(self, v) end
+        end
+        detailBox.EnableKeyboard = function(self, v)
+            keyState = v
+            keyCalls[#keyCalls + 1] = { fn = "key", v = v, combat = inCombatNow }
+            if origEK then return origEK(self, v) end
+        end
+
+        -- Open out of combat: SetPropagateKeyboardInput(true) called BEFORE EnableKeyboard(true)
+        detailBox:Hide()
+        keyCalls = {}
+        detailBox:Show()
+        check(#keyCalls >= 2 and keyCalls[1].fn == "prop" and keyCalls[1].v == true
+            and keyCalls[2].fn == "key" and keyCalls[2].v == true and keyState == true,
+            "18: attachModalEscape sets SetPropagateKeyboardInput(true) before EnableKeyboard(true) on Show")
+
+        -- Entering combat (PLAYER_REGEN_DISABLED before lockdown) disables keyboard capture immediately
+        detailBox:GetScript("OnEvent")(detailBox, "PLAYER_REGEN_DISABLED")
+        check(keyState == false and propState == true,
+            "18: PLAYER_REGEN_DISABLED immediately disables keyboard capture and restores propagation")
+
+        -- Re-arm out of combat, then enter combat lockdown and hide modal -> 0 combat calls, deferred flush on PLAYER_REGEN_ENABLED
+        detailBox:GetScript("OnEvent")(detailBox, "PLAYER_REGEN_ENABLED")
+        check(keyState == true, "18: PLAYER_REGEN_ENABLED re-arms keyboard capture if modal still shown")
+        inCombatNow = true
+        local callsBeforeHide = #keyCalls
+        detailBox:Hide()
+        check(#keyCalls == callsBeforeHide and detailBox._pendingKeyDisable == true,
+            "18: hiding modal in combat makes 0 keyboard calls and arms _pendingKeyDisable")
+        inCombatNow = false
+        detailBox:GetScript("OnEvent")(detailBox, "PLAYER_REGEN_ENABLED")
+        check(keyState == false and detailBox._pendingKeyDisable == false,
+            "18: PLAYER_REGEN_ENABLED flushes deferred EnableKeyboard(false) after combat")
+
+        -- Secret InCombatLockdown return is treated defensively as combat (0 keyboard calls)
+        local origIsSec = _G.issecretvalue
+        local secVal = {}
+        _G.issecretvalue = function(v) return v == secVal end
+        _G.InCombatLockdown = function() return secVal end
+        local beforeSec = #keyCalls
+        detailBox:Show()
+        check(#keyCalls == beforeSec, "18: secret InCombatLockdown return treated as combat (0 keyboard calls)")
+        _G.issecretvalue = origIsSec
+        _G.InCombatLockdown = function() return false end
+        detailBox:Hide()
+
+        detailBox.EnableKeyboard = origEK
+        detailBox.SetPropagateKeyboardInput = origSP
+        _G.InCombatLockdown = origCombat
+    end
+end
+
 -- Restore globals
 C_Timer.After = origAfter
 _G.time = origTime
