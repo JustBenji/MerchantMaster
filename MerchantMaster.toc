@@ -47,6 +47,7 @@ UI_TrainerStats.lua
 SniperEngine.lua
 UI_Sniper.lua
 MailHelper.lua
+VendorHelper.lua
 ConsoleEngine.lua
 UI_Console.lua
 UI_DashboardBrief.lua

@@ -1437,8 +1437,16 @@ local function confirmFavor(spent)
     if p.isCamp or money()>=(p.beforeMoney or money()) then p.copperCost=0 end
     append("FAVOR_SPEND",p.itemID,p.qty,0,-p.copperCost,p.where,{favor=spent,recipe=p.isRecipe and 1 or nil})
 end
-local function confirmVendor(paid,unconfirmed)
-    local p=ws3.pendingVendorBuy; if not p then return end; ws3.pendingVendorBuy=nil
+local function confirmVendor(entry,paid,unconfirmed)
+    local p=entry
+    if not p then
+        local q=ws3.pendingVendorBuyQueue
+        p=q and table.remove(q,1) or nil
+    end
+    if not p then return end
+    if ws3.pendingVendorBuyQueue then
+        for i,cur in ipairs(ws3.pendingVendorBuyQueue) do if cur==p then table.remove(ws3.pendingVendorBuyQueue,i); break end end
+    end
     paid=paid or p.expectedCopper
     append("VENDOR_BUY",p.itemID,p.qty,math.floor(paid/math.max(1,p.qty)+0.5),-paid,p.where,{unconfirmed=unconfirmed and 1 or nil})
 end
@@ -1487,11 +1495,21 @@ local function buyMerchant(index,quantity)
         end
         if current then Capture.lastFavor=current end
     else
-        if ws3.pendingVendorBuy then confirmVendor(nil,true) end
-        local p={itemID=id,qty=buyUnits,expectedCopper=copper,beforeMoney=ws3.lastMoney or money(),at=nowSec(),where=zone()}; ws3.pendingVendorBuy=p
-        local paid=p.beforeMoney-money()
-        if paid>0 and (not ws3.pendingPost and not ws3.pendingPouch) then confirmVendor(paid)
-        else after(10,function() if ready() and ws3.pendingVendorBuy==p then safeCall("VENDOR_BUY",confirmVendor,nil,true) end end) end
+        ws3.pendingVendorBuyQueue=type(ws3.pendingVendorBuyQueue)=="table" and ws3.pendingVendorBuyQueue or {}
+        local q=ws3.pendingVendorBuyQueue
+        local now=nowSec()
+        for i=#q,1,-1 do if now-(q[i].at or 0)>10 then table.remove(q,i) end end
+        if #q>=16 then local oldest=table.remove(q,1); if oldest then confirmVendor(oldest,nil,true) end end
+        local p={itemID=id,qty=buyUnits,expectedCopper=copper,beforeMoney=ws3.lastMoney or money(),at=now,where=zone()}; q[#q+1]=p
+        local paid=(ws3.lastMoney or p.beforeMoney)-money()
+        if paid>0 and (not ws3.pendingPost and not ws3.pendingPouch) then confirmVendor(p,paid)
+        else after(10,function()
+            if ready() and ws3.pendingVendorBuyQueue then
+                for _,cur in ipairs(ws3.pendingVendorBuyQueue) do
+                    if cur==p then safeCall("VENDOR_BUY",confirmVendor,p,nil,true); break end
+                end
+            end
+        end) end
     end
 end
 local function queueVendorSell(id,qty)
@@ -2772,9 +2790,20 @@ local function playerMoney()
         return
     end
     if delta~=0 and #ws3.pendingMoneyQueue>0 and consumePendingMoney(delta) then return end
-    if ws3.pendingVendorBuy and nowSec()-ws3.pendingVendorBuy.at<=10 and delta<0 then
-        local p=ws3.pendingVendorBuy; local paid=p.beforeMoney-current
-        if paid>0 and (paid==p.expectedCopper or (not ws3.pendingPost and not ws3.pendingBid and not ws3.pendingCommodity and not ws3.pendingFavorBuy)) then confirmVendor(paid); return end
+    if ws3.pendingVendorBuyQueue and #ws3.pendingVendorBuyQueue>0 and delta<0 then
+        local q=ws3.pendingVendorBuyQueue; local now=nowSec(); local paid=-delta
+        for i=#q,1,-1 do if now-(q[i].at or 0)>10 then table.remove(q,i) end end
+        local matchIdx=nil
+        for i,p in ipairs(q) do
+            if p.expectedCopper==paid then matchIdx=i; break end
+        end
+        if not matchIdx and #q>0 and (not ws3.pendingPost and not ws3.pendingBid and not ws3.pendingCommodity and not ws3.pendingFavorBuy) then
+            matchIdx=1
+        end
+        if matchIdx then
+            local p=table.remove(q,matchIdx)
+            confirmVendor(p,paid); return
+        end
     end
     if ws3.pendingPost and not isPendingPostAwaitingConfirm(ws3.pendingPost) and delta<0 then confirmPost(); return end
     if ws3.pendingVendorSell and nowSec()-ws3.pendingVendorSell.at<=10 and delta>0 then
@@ -4539,7 +4568,8 @@ handlers.TRAINER_SHOW=cacheTrainerServices
 handlers.TRAINER_UPDATE=cacheTrainerServices
 handlers.TRAINER_CLOSED=function() ws3.trainerCache={} end
 handlers.UI_ERROR_MESSAGE=function(errorType,message)
-    if #ws3.pendingMoneyQueue==0 and not (ws3.pendingBid and ws3.pendingBid.isBuyout==false) then return end
+    local hasVBuy=ws3.pendingVendorBuyQueue and #ws3.pendingVendorBuyQueue>0
+    if #ws3.pendingMoneyQueue==0 and not (ws3.pendingBid and ws3.pendingBid.isBuyout==false) and not hasVBuy then return end
     local msg=(type(message)=="string") and string.lower(message) or ""
     if msg=="" or msg:find("money",1,true) or msg:find("afford",1,true) or msg:find("bid",1,true)
         or msg:find("auction",1,true) or msg:find("guild",1,true) or msg:find("withdraw",1,true)
@@ -4547,9 +4577,18 @@ handlers.UI_ERROR_MESSAGE=function(errorType,message)
         or msg:find("learn",1,true) or msg:find("gold",1,true) or msg:find("permission",1,true)
         or msg:find("rank",1,true) or msg:find("fund",1,true) or msg:find("purchase",1,true)
         or msg:find("buy",1,true) or msg:find("fail",1,true) or msg:find("cannot",1,true)
-        or msg:find("can't",1,true) or msg:find("invalid",1,true) or msg:find("unavailable",1,true) then
+        or msg:find("can't",1,true) or msg:find("invalid",1,true) or msg:find("unavailable",1,true)
+        or msg:find("inventory",1,true) or msg:find("bag",1,true) or msg:find("carry",1,true)
+        or msg:find("merchant",1,true) or msg:find("sold",1,true) or msg:find("far",1,true)
+        or msg:find("reputation",1,true) or msg:find("require",1,true) then
         clearPendingMoneyQueue()
         if ws3.pendingBid and ws3.pendingBid.isBuyout==false then ws3.pendingBid=nil end
+        if hasVBuy and (msg=="" or msg:find("money",1,true) or msg:find("afford",1,true) or msg:find("gold",1,true)
+            or msg:find("inventory",1,true) or msg:find("bag",1,true) or msg:find("carry",1,true)
+            or msg:find("merchant",1,true) or msg:find("sold",1,true) or msg:find("far",1,true)
+            or msg:find("reputation",1,true) or msg:find("require",1,true) or msg:find("buy",1,true) or msg:find("cannot",1,true) or msg:find("can't",1,true)) then
+            ws3.pendingVendorBuyQueue={}
+        end
     end
 end
 handlers.PLAYER_MONEY=function()

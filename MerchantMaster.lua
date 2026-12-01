@@ -10134,6 +10134,7 @@ do
 			end
 		end
 		if cartBuyerModal.Render then cartBuyerModal.Render() end
+		if ns.VendorHelper and ns.VendorHelper.UpdateDockPosition then ns.VendorHelper.UpdateDockPosition() end
 	end)
 	cartBuyerModal.clearBtn = cbClearBtn
 	local cbDockModeBtn = ns.Theme.CreateFramedButton(cbHdr, 48, 26, "Snap", 10)
@@ -11226,6 +11227,7 @@ do
 		end
 		ui.updateDockModeButton()
 		if cartBuyerModal.Render then cartBuyerModal.Render() end
+		if ns.VendorHelper and ns.VendorHelper.UpdateDockPosition then ns.VendorHelper.UpdateDockPosition() end
 	end)
 	addSellTip(cbDockModeBtn, "Window Dock Mode", function()
 		local mode = (ns.Window and ns.Window.GetMode) and ns.Window.GetMode("order_flow", "snap") or "snap"
@@ -11688,6 +11690,7 @@ do
 			ns.Window.ClampToScreen(cartBuyerModal)
 		end
 		if cartBuyerModal.Render then cartBuyerModal.Render() end
+		if ns.VendorHelper and ns.VendorHelper.UpdateDockPosition then ns.VendorHelper.UpdateDockPosition() end
 	end
 
 	cbExtendBtn:SetScript("OnClick", function()
@@ -13282,6 +13285,7 @@ do
 			end
 		end
 		if ui.updateDockModeButton then ui.updateDockModeButton() end
+		if ns.VendorHelper and ns.VendorHelper.UpdateDockPosition then ns.VendorHelper.UpdateDockPosition() end
 	end
 
 	function app.openCraftingTaskStrip(allowToggle)
@@ -25655,6 +25659,9 @@ local function syncOrderFlowDockAndRender()
 	if isOrderFlowVisible() and app.ui.cartBuyerModal and app.ui.cartBuyerModal:IsShown() then
 		if app.dockCartBuyerModal then app.dockCartBuyerModal() end
 		if app.ui.cartBuyerModal.Render then app.ui.cartBuyerModal.Render() end
+	end
+	if ns.VendorHelper and ns.VendorHelper.UpdateDockPosition then
+		ns.VendorHelper.UpdateDockPosition()
 	end
 end
 app.syncOrderFlowDockAndRender = syncOrderFlowDockAndRender
