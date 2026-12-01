@@ -10,6 +10,8 @@ ns.StockPortfolioModel = M
 
 M.AH_FEE_RATE = 0.05
 M.NET_MULTIPLIER = 0.95
+M._statsCache = M._statsCache or {}
+M._statsCacheVer = M._statsCacheVer or {}
 
 M.TIMEFRAMES = {
     { key = "24h", label = "24H", days = 1 },
@@ -399,7 +401,7 @@ function M.ResolvePriceAndTrend24h(itemID, econKey, nowOverride)
         end
     end
     if not unitAH and not markedAbsent then
-        local activeEcon = (type(ns.DetectActiveEconomy) == "function") and ns.DetectActiveEconomy() or nil
+        local activeEcon = H.resolveEcon(nil)
         if (econKey == nil or activeEcon == nil or econKey == activeEcon) and type(ns.GetItemMarketPrice) == "function" then
             local ok, p = pcall(ns.GetItemMarketPrice, id)
             local np = ok and H.posInt(p) or nil
@@ -903,6 +905,274 @@ function M.BuildPerformanceSeries(openRows, timeframeKey, econKey, applyAHCut, n
 end
 
 ---------------------------------------------------------------------------------------------------
+-- Selected Stock Focus Price Series & Portfolio Allocation Insights
+---------------------------------------------------------------------------------------------------
+function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverride)
+    local tf = "7d"
+    for _, spec in ipairs(M.TIMEFRAMES) do
+        if spec.key == timeframeKey then tf = spec.key; break end
+    end
+    local econ = H.resolveEcon(econKey)
+    local cut = (applyAHCut ~= false)
+    local tNow = H.nowSec(nowOverride)
+
+    local id = nil
+    local rowObj = nil
+    if type(row) == "table" and not H.isSecret(row) then
+        id = H.posInt(row.itemID)
+        rowObj = row
+    elseif type(row) == "number" or type(row) == "string" then
+        id = H.posInt(row)
+    end
+    if not id then
+        return {
+            itemID = nil,
+            name = "",
+            timeframe = tf,
+            applyAHCut = cut,
+            points = {},
+            hasHistory = false,
+            currentPrice = nil,
+            startPrice = nil,
+            priceDelta = 0,
+            priceDeltaPct = 0,
+            gak = nil,
+            gakSource = "none",
+            breakEvenAH = nil,
+            refThreshold = nil,
+            vsBreakEven = nil,
+            vsBreakEvenPct = nil,
+            minPrice = 0,
+            maxPrice = 0,
+        }
+    end
+
+    local name = (rowObj and type(rowObj.name) == "string" and rowObj.name ~= "") and rowObj.name or nil
+    if not name then name = H.itemMeta(id) end
+    local curUnit = rowObj and H.posInt(rowObj.ahUnit) or nil
+    if not curUnit then
+        curUnit = M.ResolvePriceAndTrend24h(id, econ, tNow)
+    end
+
+    local gak = rowObj and H.posInt(rowObj.gak) or nil
+    local gakSource = (rowObj and rowObj.gakSource) or (gak and "manual" or "none")
+    if not gak then
+        local st = M.GetStore(econ)
+        local tEntry = st.tracked[id] or st.tracked[tostring(id)]
+        gak, gakSource = M.ResolveGAK(id, econ, tEntry, M.GetItemStatsCache(econ))
+    end
+    local breakEvenAH = (rowObj and H.posInt(rowObj.breakEvenAH) and (rowObj.applyAHCut == nil or rowObj.applyAHCut == cut))
+        and H.posInt(rowObj.breakEvenAH)
+        or M.ComputeBreakEven(gak, cut)
+
+    local curDay = floor(tNow / 86400)
+    local curHour = floor(tNow / 3600)
+    local byDay, byHour, earliestDay, hasHist = collectItemPriceHistory(id, econ, curUnit, curDay, tNow)
+
+    local isHourly = (tf == "24h")
+    local count, firstIdx, lastIdx
+    if isHourly then
+        count = 24
+        lastIdx = curHour
+        firstIdx = curHour - count + 1
+    else
+        local days = 7
+        if tf == "14d" then
+            days = 14
+        elseif tf == "30d" then
+            days = 30
+        elseif tf == "all" then
+            local minDay = (earliestDay and earliestDay < curDay - 6) and earliestDay or (curDay - 6)
+            days = max(7, min(90, curDay - minDay + 1))
+        end
+        count = days
+        lastIdx = curDay
+        firstIdx = curDay - count + 1
+    end
+
+    local mapTbl = isHourly and byHour or byDay
+    local prices = buildFilledPrices(mapTbl, firstIdx, lastIdx, curUnit)
+
+    local anyPos = false
+    for i = 1, #prices do
+        if (prices[i] or 0) > 0 then anyPos = true; break end
+    end
+    if not anyPos then
+        return {
+            itemID = id,
+            name = name,
+            timeframe = tf,
+            applyAHCut = cut,
+            points = {},
+            hasHistory = false,
+            currentPrice = curUnit,
+            startPrice = nil,
+            priceDelta = 0,
+            priceDeltaPct = 0,
+            gak = gak,
+            gakSource = gakSource,
+            breakEvenAH = breakEvenAH,
+            refThreshold = breakEvenAH,
+            vsBreakEven = nil,
+            vsBreakEvenPct = nil,
+            minPrice = 0,
+            maxPrice = 0,
+        }
+    end
+
+    local points = {}
+    local minPrice, maxPrice = nil, nil
+    for step = 1, count do
+        local p = prices[step] or curUnit or 0
+        local ts = isHourly and ((firstIdx + step - 1) * 3600) or ((firstIdx + step - 1) * 86400)
+        local lbl
+        if isHourly then
+            lbl = H.fmtDate("%H:00", ts)
+            if lbl == "" then lbl = format("%02dh", step - 1) end
+        elseif count <= 7 then
+            lbl = H.fmtDate("!%a", ts)
+            if lbl == "" then lbl = H.fmtDate("!%m/%d", ts) end
+        else
+            lbl = H.fmtDate("!%m/%d", ts)
+        end
+        local vsBE = (breakEvenAH and breakEvenAH > 0 and p > 0) and (p - breakEvenAH) or nil
+        local vsBEPct = (vsBE ~= nil and breakEvenAH > 0) and (vsBE / breakEvenAH * 100) or nil
+        minPrice = min(minPrice or p, p)
+        maxPrice = max(maxPrice or p, p)
+        points[step] = {
+            index = step,
+            ts = ts,
+            label = lbl,
+            price = p,
+            value = p,
+            aboveBE = (breakEvenAH and breakEvenAH > 0) and (p >= breakEvenAH) or nil,
+            vsBreakEven = vsBE,
+            vsBreakEvenPct = vsBEPct,
+        }
+    end
+
+    local startPrice = points[1] and points[1].price or 0
+    local endPrice = points[#points] and points[#points].price or (curUnit or 0)
+    local priceDelta = endPrice - startPrice
+    local priceDeltaPct = (startPrice > 0) and (priceDelta / startPrice * 100) or 0
+    local vsBreakEven = (breakEvenAH and breakEvenAH > 0 and endPrice > 0) and (endPrice - breakEvenAH) or nil
+    local vsBreakEvenPct = (vsBreakEven ~= nil and breakEvenAH > 0) and (vsBreakEven / breakEvenAH * 100) or nil
+    local refThreshold = (breakEvenAH and breakEvenAH > 0) and breakEvenAH or startPrice
+
+    return {
+        itemID = id,
+        name = name,
+        timeframe = tf,
+        applyAHCut = cut,
+        points = points,
+        hasHistory = hasHist,
+        currentPrice = endPrice,
+        startPrice = startPrice,
+        priceDelta = priceDelta,
+        priceDeltaPct = priceDeltaPct,
+        gak = gak,
+        gakSource = gakSource,
+        breakEvenAH = breakEvenAH,
+        refThreshold = refThreshold,
+        vsBreakEven = vsBreakEven,
+        vsBreakEvenPct = vsBreakEvenPct,
+        minPrice = minPrice or 0,
+        maxPrice = maxPrice or 0,
+    }
+end
+
+function M.ComputePortfolioInsights(openRows, summary)
+    summary = type(summary) == "table" and summary or {}
+    local valued = {}
+    local totalVal = 0
+    for _, r in ipairs(openRows or {}) do
+        local v = (r and r.netValue) or 0
+        if v > 0 then
+            valued[#valued + 1] = r
+            totalVal = totalVal + v
+        end
+    end
+    tsort(valued, function(a, b)
+        if (a.netValue or 0) ~= (b.netValue or 0) then
+            return (a.netValue or 0) > (b.netValue or 0)
+        end
+        return (a.itemID or 0) < (b.itemID or 0)
+    end)
+
+    local slices = {}
+    if totalVal > 0 then
+        local topLimit = min(5, #valued)
+        local topSum = 0
+        for i = 1, topLimit do
+            local r = valued[i]
+            local v = r.netValue or 0
+            topSum = topSum + v
+            slices[#slices + 1] = {
+                itemID = r.itemID,
+                name = r.name,
+                icon = r.icon,
+                quality = r.quality,
+                qty = r.qty or 0,
+                value = v,
+                pct = (v / totalVal) * 100,
+                isOther = false,
+                row = r,
+            }
+        end
+        if #valued > topLimit then
+            local otherVal = max(0, totalVal - topSum)
+            if otherVal > 0 then
+                slices[#slices + 1] = {
+                    itemID = nil,
+                    name = "Other",
+                    count = #valued - topLimit,
+                    value = otherVal,
+                    pct = (otherVal / totalVal) * 100,
+                    isOther = true,
+                }
+            end
+        end
+    end
+
+    local bestDay, worstDay = nil, nil
+    local bestPL, worstPL = nil, nil
+    for _, r in ipairs(openRows or {}) do
+        if r.dayDeltaPct ~= nil and r.dayDelta ~= nil then
+            if r.dayDelta > 0 and (not bestDay or r.dayDeltaPct > bestDay.pct or (r.dayDeltaPct == bestDay.pct and r.dayDelta > bestDay.delta)) then
+                bestDay = { itemID = r.itemID, name = r.name, pct = r.dayDeltaPct, delta = r.dayDelta, metric = "24h", row = r }
+            end
+            if r.dayDelta < 0 and (not worstDay or r.dayDeltaPct < worstDay.pct or (r.dayDeltaPct == worstDay.pct and r.dayDelta < worstDay.delta)) then
+                worstDay = { itemID = r.itemID, name = r.name, pct = r.dayDeltaPct, delta = r.dayDelta, metric = "24h", row = r }
+            end
+        end
+        if r.totalPLPct ~= nil and r.totalPL ~= nil then
+            if r.totalPL > 0 and (not bestPL or r.totalPLPct > bestPL.pct or (r.totalPLPct == bestPL.pct and r.totalPL > bestPL.delta)) then
+                bestPL = { itemID = r.itemID, name = r.name, pct = r.totalPLPct, delta = r.totalPL, metric = "pl", row = r }
+            end
+            if r.totalPL < 0 and (not worstPL or r.totalPLPct < worstPL.pct or (r.totalPLPct == worstPL.pct and r.totalPL < worstPL.delta)) then
+                worstPL = { itemID = r.itemID, name = r.name, pct = r.totalPLPct, delta = r.totalPL, metric = "pl", row = r }
+            end
+        end
+    end
+
+    local grossVal = summary.totalGrossValue or totalVal
+    local netVal = summary.totalValue or totalVal
+    local cutOn = (summary.applyAHCut ~= false)
+    local feeDrag = cutOn and max(0, grossVal - netVal) or 0
+    local potentialFeeDrag = floor(grossVal * M.AH_FEE_RATE + 0.5)
+
+    return {
+        slices = slices,
+        totalValue = totalVal,
+        topGainer = bestDay or bestPL,
+        topLoser = worstDay or worstPL,
+        ahFeeDrag = feeDrag,
+        potentialFeeDrag = potentialFeeDrag,
+        applyAHCut = cutOn,
+    }
+end
+
+---------------------------------------------------------------------------------------------------
 -- Snapshot Builder, Filtering, Sorting & Portfolio Candidate Picker
 ---------------------------------------------------------------------------------------------------
 local function readItemStatsCache(econKey)
@@ -921,6 +1191,37 @@ local function readItemStatsCache(econKey)
     return cache
 end
 
+function M.Invalidate(econKey)
+    if type(econKey) == "string" and econKey ~= "" then
+        M._statsCache[econKey] = nil
+        M._statsCacheVer[econKey] = nil
+    else
+        for k in pairs(M._statsCache) do
+            M._statsCache[k] = nil
+        end
+        for k in pairs(M._statsCacheVer) do
+            M._statsCacheVer[k] = nil
+        end
+    end
+end
+
+function M.GetItemStatsCache(econKey, forceRefresh)
+    local econ = H.resolveEcon(econKey)
+    local Store = ns.Analytics and ns.Analytics.Store
+    local curVer = (Store and Store.version) or nil
+    local cached = M._statsCache[econ]
+    if not forceRefresh and type(cached) == "table" then
+        local cachedVer = M._statsCacheVer[econ]
+        if cachedVer == curVer then
+            return cached
+        end
+    end
+    local fresh = readItemStatsCache(econ)
+    M._statsCache[econ] = fresh
+    M._statsCacheVer[econ] = curVer
+    return fresh
+end
+
 function M.BuildSnapshot(opts)
     opts = type(opts) == "table" and opts or {}
     local st, econ = M.GetStore(opts.econKey)
@@ -933,7 +1234,7 @@ function M.BuildSnapshot(opts)
     end
     local timeframe = opts.timeframe or st.timeframe or "7d"
     local counts = type(opts.counts) == "table" and opts.counts or nil
-    local itemStatsCache = opts.itemStatsCache or readItemStatsCache(econ)
+    local itemStatsCache = opts.itemStatsCache or M.GetItemStatsCache(econ, opts.forceRefresh)
 
     local rows = {}
     local openRows = {}
@@ -993,6 +1294,7 @@ function M.BuildSnapshot(opts)
             dayBase = metrics.dayBase,
             dayDeltaPct = metrics.dayDeltaPct,
             isOpen = metrics.isOpen,
+            applyAHCut = applyAHCut,
             realizedProfit = realizedProfit,
             addedAt = tEntry.addedAt or 0,
         }
@@ -1023,7 +1325,24 @@ function M.BuildSnapshot(opts)
     local totalPLPct = (totalPL ~= nil and totalInvestedCost > 0) and (totalPL / totalInvestedCost * 100) or nil
     local dayDeltaPct = (hasDayDelta and dayBaseSum > 0) and (dayDeltaSum / dayBaseSum * 100) or nil
 
+    local summary = {
+        totalValue = totalValue,
+        totalGrossValue = totalGrossValue,
+        totalInvestedCost = totalInvestedCost,
+        pricedWithGAKValue = pricedWithGAKValue,
+        totalPL = totalPL,
+        totalPLPct = totalPLPct,
+        dayDelta = hasDayDelta and dayDeltaSum or nil,
+        dayBase = hasDayDelta and dayBaseSum or nil,
+        dayDeltaPct = dayDeltaPct,
+        openCount = openCount,
+        closedCount = closedCount,
+        trackedCount = #rows,
+        missingGAKCount = missingGAKCount,
+        applyAHCut = applyAHCut,
+    }
     local chart = M.BuildPerformanceSeries(openRows, timeframe, econ, applyAHCut, tNow)
+    local insights = M.ComputePortfolioInsights(openRows, summary)
 
     return {
         econ = econ,
@@ -1031,22 +1350,8 @@ function M.BuildSnapshot(opts)
         timeframe = timeframe,
         rows = rows,
         chart = chart,
-        summary = {
-            totalValue = totalValue,
-            totalGrossValue = totalGrossValue,
-            totalInvestedCost = totalInvestedCost,
-            pricedWithGAKValue = pricedWithGAKValue,
-            totalPL = totalPL,
-            totalPLPct = totalPLPct,
-            dayDelta = hasDayDelta and dayDeltaSum or nil,
-            dayBase = hasDayDelta and dayBaseSum or nil,
-            dayDeltaPct = dayDeltaPct,
-            openCount = openCount,
-            closedCount = closedCount,
-            trackedCount = #rows,
-            missingGAKCount = missingGAKCount,
-            applyAHCut = applyAHCut,
-        },
+        summary = summary,
+        insights = insights,
     }
 end
 
@@ -1097,15 +1402,19 @@ function M.FilterAndSortRows(rows, opts)
     return out
 end
 
-function M.BuildPortfolioCandidates(opts)
+function M.BuildRawCandidates(opts)
     opts = type(opts) == "table" and opts or {}
     local st, econ = M.GetStore(opts.econKey)
-    local applyAHCut = (st.applyAHCut ~= false)
+    local applyAHCut
+    if opts.applyAHCut ~= nil then
+        applyAHCut = (opts.applyAHCut ~= false)
+    else
+        applyAHCut = (st.applyAHCut ~= false)
+    end
     local mult = applyAHCut and M.NET_MULTIPLIER or 1.0
     local counts = type(opts.counts) == "table" and opts.counts or nil
-    local scope = opts.scope or "portfolio" -- "portfolio" | "tracked" | "watchlist"
-    local search = opts.search or ""
-    local itemStatsCache = opts.itemStatsCache or readItemStatsCache(econ)
+    local scope = opts.scope -- nil/"all" | "portfolio" | "tracked" | "watchlist"
+    local itemStatsCache = opts.itemStatsCache or M.GetItemStatsCache(econ, opts.forceRefresh)
 
     local idSet = {}
     local invQtyByID = {}
@@ -1149,45 +1458,47 @@ function M.BuildPortfolioCandidates(opts)
         end
     end
 
-    local wl = ns.Watchlist
-    if wl and type(wl.GetEntries) == "function" then
-        local okW, entries = pcall(wl.GetEntries)
-        if okW and type(entries) == "table" then
-            for _, v in ipairs(entries) do
-                if type(v) == "table" and not H.isSecret(v) then
-                    local id = H.posInt(v.itemID or v.outputItemID)
-                    if not id and H.posInt(v.spellID) and type(ns.RECIPES) == "table" then
-                        for _, rec in ipairs(ns.RECIPES) do
-                            if rec and rec.spellID == H.posInt(v.spellID) then
-                                id = H.posInt(rec.outputItemID)
-                                break
+    if scope == nil or scope == "all" or scope == "watchlist" then
+        local wl = ns.Watchlist
+        if wl and type(wl.GetEntries) == "function" then
+            local okW, entries = pcall(wl.GetEntries)
+            if okW and type(entries) == "table" then
+                for _, v in ipairs(entries) do
+                    if type(v) == "table" and not H.isSecret(v) then
+                        local id = H.posInt(v.itemID or v.outputItemID)
+                        if not id and H.posInt(v.spellID) and type(ns.RECIPES) == "table" then
+                            for _, rec in ipairs(ns.RECIPES) do
+                                if rec and rec.spellID == H.posInt(v.spellID) then
+                                    id = H.posInt(rec.outputItemID)
+                                    break
+                                end
                             end
                         end
-                    end
-                    if id then
-                        idSet[id] = true
-                        inWatchlist[id] = true
+                        if id then
+                            idSet[id] = true
+                            inWatchlist[id] = true
+                        end
                     end
                 end
             end
         end
-    end
 
-    local db = _G.MerchantMasterDB
-    if type(db) == "table" and type(db.watchlist) == "table" then
-        local wlTbl = (type(db.watchlist.items) == "table") and db.watchlist.items or db.watchlist
-        for k, v in pairs(wlTbl) do
-            if not H.isSecret(k) and not H.isSecret(v) and k ~= "version" and k ~= "items" then
-                local id = H.posInt(k)
-                if not id and type(v) == "table" then
-                    id = H.posInt(v.itemID or v.outputItemID)
-                end
-                if not id and type(k) == "string" then
-                    id = H.posInt(k:match("^item:(%d+)$"))
-                end
-                if id and v then
-                    idSet[id] = true
-                    inWatchlist[id] = true
+        local db = _G.MerchantMasterDB
+        if type(db) == "table" and type(db.watchlist) == "table" then
+            local wlTbl = (type(db.watchlist.items) == "table") and db.watchlist.items or db.watchlist
+            for k, v in pairs(wlTbl) do
+                if not H.isSecret(k) and not H.isSecret(v) and k ~= "version" and k ~= "items" then
+                    local id = H.posInt(k)
+                    if not id and type(v) == "table" then
+                        id = H.posInt(v.itemID or v.outputItemID)
+                    end
+                    if not id and type(k) == "string" then
+                        id = H.posInt(k:match("^item:(%d+)$"))
+                    end
+                    if id and v then
+                        idSet[id] = true
+                        inWatchlist[id] = true
+                    end
                 end
             end
         end
@@ -1202,10 +1513,11 @@ function M.BuildPortfolioCandidates(opts)
         end
         local tracked = M.IsTracked(id, econ)
         local wl = (inWatchlist[id] == true)
-        local keep = (scope == "portfolio" and (qty > 0 or tracked))
+        local keep = (scope == nil or scope == "all")
+            or (scope == "portfolio" and (qty > 0 or tracked))
             or (scope == "tracked" and tracked)
             or (scope == "watchlist" and wl)
-        if keep and H.matchesSearch(name, search) then
+        if keep then
             local ahUnit = M.ResolvePriceAndTrend24h(id, econ)
             local netValue = (qty > 0 and ahUnit and ahUnit > 0) and floor(qty * ahUnit * mult + 0.5) or 0
             local tEntry = st.tracked[id] or st.tracked[tostring(id)]
@@ -1228,9 +1540,6 @@ function M.BuildPortfolioCandidates(opts)
     end
 
     tsort(out, function(a, b)
-        if (a.tracked ~= b.tracked) and scope == "portfolio" then
-            -- Sort owned value highest first regardless, tracked tie-break
-        end
         if (a.netValue or 0) ~= (b.netValue or 0) then
             return (a.netValue or 0) > (b.netValue or 0)
         end
@@ -1240,4 +1549,38 @@ function M.BuildPortfolioCandidates(opts)
         return tostring(a.name or "") < tostring(b.name or "")
     end)
     return out
+end
+
+function M.FilterCandidates(raw, opts)
+    opts = type(opts) == "table" and opts or {}
+    local scope = opts.scope
+    local search = opts.search or ""
+    local out = {}
+    for i = 1, #(raw or {}) do
+        local c = raw[i]
+        if type(c) == "table" then
+            local scopeOK = (not scope or scope == "all")
+                or (scope == "portfolio" and ((c.qty or 0) > 0 or c.inPortfolio == true or c.tracked == true))
+                or (scope == "tracked" and c.tracked == true)
+                or (scope == "watchlist" and c.inWatchlist == true)
+            if scopeOK and H.matchesSearch(c.name, search) then
+                out[#out + 1] = c
+            end
+        end
+    end
+    return out
+end
+
+function M.BuildPortfolioCandidates(opts)
+    opts = type(opts) == "table" and opts or {}
+    local scope = opts.scope or "portfolio"
+    local raw = M.BuildRawCandidates({
+        econKey = opts.econKey,
+        counts = opts.counts,
+        scope = scope,
+        applyAHCut = opts.applyAHCut,
+        itemStatsCache = opts.itemStatsCache,
+        forceRefresh = opts.forceRefresh,
+    })
+    return M.FilterCandidates(raw, { search = opts.search })
 end

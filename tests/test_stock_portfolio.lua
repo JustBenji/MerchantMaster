@@ -351,15 +351,706 @@ app.setTab("dashboard")
 _G.SlashCmdList.MERCHANTMASTER("stockportfolio")
 check(app.activeTab == "stock_portfolio", "'/mm stockportfolio' opens Stock Portfolio tab")
 
--- All 6 Theme skins repaint without error
-if Theme and Theme.ApplySkin and Theme.SKINS then
-    for _, skin in ipairs(Theme.SKINS) do
-        Theme.ApplySkin(skin.key or skin)
+-- 7. Two-Column Split Layout Geometry (>=700px Split vs <700px Stacked)
+do
+    SP.Layout(960, 640)
+    check(view._layoutMode == "split", "960x640 viewport uses two-column split layout")
+    check(view._leftColW >= 390 and view._rightColW >= 320,
+        "Split columns honor min widths (left>=390, right>=320), got " .. tostring(view._leftColW) .. "/" .. tostring(view._rightColW))
+    check(math.abs(view._leftColW / 950 - 0.55) <= 0.02, "Left column takes ~55% of split width")
+    check(view.heroCard:GetWidth() == view._leftColW and view.chartCard:GetWidth() == view._leftColW and view.insightCard:GetWidth() == view._leftColW,
+        "Left stack cards share exact left column width")
+    check(view.holdingsCard:GetWidth() == view._rightColW and view.holdingsCard:GetHeight() == 640,
+        "Right holdings card occupies right column at full viewport height")
+    check(view.insightCard:GetHeight() >= 132 and view.insightCard:GetHeight() <= 150,
+        "Secondary insightCard height is compact (~136-144px)")
+    local hp1 = view.holdingsCard:GetPoint(1)
+    check(hp1 == "TOPRIGHT", "Holdings card anchored TOPRIGHT in split mode")
+
+    -- Narrow breakpoint (<700px) stacks Left cleanly above Right
+    SP.Layout(620, 680)
+    check(view._layoutMode == "stacked", "620x680 viewport (<700px) switches to stacked layout")
+    check(view.heroCard:GetWidth() == 620 and view.chartCard:GetWidth() == 620 and view.insightCard:GetWidth() == 620 and view.holdingsCard:GetWidth() == 620,
+        "Stacked mode stretches all 4 cards to full 620px width")
+    local stackedHoldPt, stackedHoldRel = view.holdingsCard:GetPoint(1)
+    check(stackedHoldPt == "TOPLEFT" and stackedHoldRel == view.insightCard,
+        "Stacked mode anchors holdingsCard directly below insightCard")
+
+    -- Restore wide split layout for remaining UI tests
+    SP.Layout(960, 640)
+end
+
+-- 8. Morning Brief Total Wealth-Grade Chart Glow, Gradient Strips, Nice-Ticks & Halo Hover
+do
+    local plot = view.chartCard.plot
+    check(#plot.fillStrips == 200, "Chart pre-allocates 200 vertical gradient area strips")
+    check(#plot.glowSegs >= 200 and #plot.curveSegs >= 200, "Chart pre-allocates dual-layer glow + core line segment pools")
+
+    -- Verify SetColorTexture(1,1,1,1) is called BEFORE SetGradient on vertical area strips
+    local prevCreateColor = _G.CreateColor
+    _G.CreateColor = function(r, g, b, a) return { r = r, g = g, b = b, a = a } end
+    local gradCalls = 0
+    local whiteBeforeGrad = true
+    local gradTopAlphas = {}
+    local gradBotAlphas = {}
+    for i = 1, 20 do
+        local st = plot.fillStrips[i]
+        local origSetCol = st.SetColorTexture
+        st.SetColorTexture = function(self, r, g, b, a)
+            self._lastColorSeq = { r, g, b, a }
+            return origSetCol(self, r, g, b, a)
+        end
+        st.SetGradient = function(self, orient, botC, topC)
+            gradCalls = gradCalls + 1
+            local lc = self._lastColorSeq
+            if not (lc and lc[1] == 1 and lc[2] == 1 and lc[3] == 1 and lc[4] == 1) then
+                whiteBeforeGrad = false
+            end
+            if orient == "VERTICAL" and botC and topC then
+                gradBotAlphas[#gradBotAlphas + 1] = botC.a
+                gradTopAlphas[#gradTopAlphas + 1] = topC.a
+            end
+        end
     end
-    Theme.ApplySkin("goblin")
+
+    -- Force dark mode repaint and check glow/core/gradient specs
+    if MerchantMasterAPI and MerchantMasterAPI.SetSkin then MerchantMasterAPI.SetSkin("goblin") end
+    view.chartCard.tfBtns["7d"]:Click("LeftButton")
+    view.chartCard.modeBtns["return"]:Click("LeftButton")
+
+    local shownGlow, shownCore, shownStrips, shownGrid = 0, 0, 0, 0
+    local glowOk, coreOk = true, true
+    local expectedTex = SP.LINE_SOFT_TEX
+    for _, seg in ipairs(plot.glowSegs) do
+        if seg:IsShown() then
+            shownGlow = shownGlow + 1
+            if seg._thickness ~= 5.8 or seg._texture ~= expectedTex or not approx(seg._vertexColor and seg._vertexColor[4], 0.15, 0.01) then
+                glowOk = false
+            end
+        end
+    end
+    for _, seg in ipairs(plot.curveSegs) do
+        if seg:IsShown() then
+            shownCore = shownCore + 1
+            if seg._thickness ~= 2.5 or seg._texture ~= expectedTex then
+                coreOk = false
+            end
+        end
+    end
+    for _, st in ipairs(plot.fillStrips) do
+        if st:IsShown() then shownStrips = shownStrips + 1 end
+    end
+    for _, gl in ipairs(plot.gridLines) do
+        if gl:IsShown() then shownGrid = shownGrid + 1 end
+    end
+    check(shownGlow > 0 and shownGlow == shownCore and glowOk and coreOk,
+        "Dual-layer smooth lines render 5.8px dark glow (0.15) under 2.5px core with Assets\\apple\\line_soft.tga")
+    check(shownStrips > 0 and gradCalls > 0 and whiteBeforeGrad,
+        "Vertical gradient area strips call SetColorTexture(1,1,1,1) BEFORE SetGradient per sub-segment")
+    check(gradBotAlphas[1] ~= nil and approx(gradBotAlphas[1], 0.01, 0.005) and approx(gradTopAlphas[1], 0.22, 0.005),
+        "Dark-mode vertical gradient uses bottom alpha 0.01 and top alpha 0.22")
+    check(shownGrid >= 3 and shownGrid <= 4,
+        "Nice-tick Y-axis renders 3-4 crisp horizontal gridlines, got " .. tostring(shownGrid))
+
+    -- Test light mode glowAlpha = 0.10 and areaTopAlpha = 0.15
+    if MerchantMasterAPI and MerchantMasterAPI.SetSkin and Theme and Theme.SetMode then
+        MerchantMasterAPI.SetSkin("standard")
+        Theme.SetMode("light")
+        gradTopAlphas = {}
+        SP._Render.paintChart(view)
+        local lightGlowA = plot.glowSegs[1] and plot.glowSegs[1]._vertexColor and plot.glowSegs[1]._vertexColor[4]
+        check(approx(lightGlowA, 0.10, 0.01), "Light-mode outer glow alpha switches to 0.10, got " .. tostring(lightGlowA))
+        check(gradTopAlphas[1] ~= nil and approx(gradTopAlphas[1], 0.15, 0.01),
+            "Light-mode area top alpha switches to 0.15, got " .. tostring(gradTopAlphas[1]))
+        Theme.SetMode("dark")
+        MerchantMasterAPI.SetSkin("goblin")
+    end
+
+    -- Cleanup temporary gradient spies
+    for i = 1, 20 do
+        plot.fillStrips[i].SetGradient = nil
+    end
+    _G.CreateColor = prevCreateColor
+
+    -- Hover haloed crosshair dot + pill + hide cleanup
+    local hit1 = plot.hits[1]
+    check(hit1 and hit1:IsShown() and type(hit1:GetScript("OnEnter")) == "function", "Chart hover strip is active")
+    hit1:GetScript("OnEnter")(hit1)
+    check(plot.hoverLine:IsShown() and plot.hoverHalo:IsShown() and plot.hoverRing:IsShown() and plot.hoverDot:IsShown() and plot.hoverPillBg:IsShown(),
+        "Chart hover displays crosshair line, halo, ring, core dot, and floating readout pill")
+    hit1:GetScript("OnLeave")(hit1)
+    check(not plot.hoverLine:IsShown() and not plot.hoverHalo:IsShown() and not plot.hoverDot:IsShown(),
+        "Chart hover leave hides crosshair and haloed dot cleanly")
+end
+
+-- 9. BuildItemFocusSeries, Allocation Insights & Zero-Snapshot Row Focus Click
+do
+    local targetRow = nil
+    for _, r in ipairs(view._snapshot.rows) do
+        if r.itemID == 13444 then targetRow = r; break end
+    end
+    check(targetRow ~= nil, "Major Healing Potion row available for focus test")
+
+    local fs7 = M.BuildItemFocusSeries(targetRow, "Normal-Horde", "7d", true, FIXED_NOW)
+    check(#fs7.points == 7 and fs7.currentPrice == 20000 and fs7.breakEvenAH == 12632,
+        "BuildItemFocusSeries 7d computes 7 daily prices + 5% AH breakEvenAH (12632c)")
+    check(fs7.vsBreakEven == (20000 - 12632) and approx(fs7.vsBreakEvenPct, ((20000 - 12632) / 12632) * 100, 0.05),
+        "BuildItemFocusSeries computes exact spread & % vs Break-Even AH")
+    local fs24 = M.BuildItemFocusSeries(targetRow, "Normal-Horde", "24h", true, FIXED_NOW)
+    check(#fs24.points == 24 and fs24.currentPrice == 20000, "BuildItemFocusSeries 24h builds 24 hourly price points")
+
+    -- Default insightCard shows Portfolio Allocation & Top Movers
+    check(view.insightCard.overviewPane:IsShown() and not view.insightCard.focusPane:IsShown(),
+        "Default insightCard displays Portfolio Allocation & Top Movers")
+    check(view.insightCard.allocSegs[1]:IsShown() and view.insightCard.allocSegs[2]:IsShown(),
+        "Allocation stacked bar renders color-coded segments for open holdings")
+
+    -- Clicking a right-hand holdings row focuses insightCard WITHOUT calling BuildSnapshot or AM.Compute
+    local snapCalls = 0
+    local origBuildSnap = M.BuildSnapshot
+    M.BuildSnapshot = function(...)
+        snapCalls = snapCalls + 1
+        return origBuildSnap(...)
+    end
+    local amCallsOnFocus = 0
+    local origModelComp = Model and Model.Compute
+    if Model then
+        Model.Compute = function(...)
+            amCallsOnFocus = amCallsOnFocus + 1
+            return origModelComp(...)
+        end
+    end
+
+    view.holdingsCard.rows[1]:Click("LeftButton")
+    check(snapCalls == 0 and amCallsOnFocus == 0,
+        "Clicking holding row focuses insightCard with 0 BuildSnapshot and 0 AM.Compute calls")
+    check(view._selectedItemID == view.holdingsCard.rows[1]._row.itemID,
+        "Row click sets view._selectedItemID to clicked holding")
+    check(view.insightCard.focusPane:IsShown() and not view.insightCard.overviewPane:IsShown(),
+        "Row click switches insightCard to Selected Stock Focus pane")
+    check(view.holdingsCard.rows[1].activeEdges[1]:IsShown(),
+        "Focused holding row displays Baron gold active border")
+    check(view.insightCard.focusPlot.beLine:IsShown() and view.insightCard.focusPlot.glowSegs[1]:IsShown(),
+        "Selected Stock Focus renders glowing smooth curve and horizontal Break-Even AH reference line")
+
+    -- Switch focus timeframe 7D -> 24H without BuildSnapshot
+    view.insightCard.focusTfBtns["24h"]:Click("LeftButton")
+    check(snapCalls == 0 and view._focusSeries and #view._focusSeries.points == 24,
+        "Focus 24H toggle updates individual item curve to 24h with 0 BuildSnapshot calls")
+
+    -- Click Overview quick button returns cleanly to Portfolio Allocation & Top Movers
+    view.insightCard.btnOverview:Click("LeftButton")
+    check(view._selectedItemID == nil and view.insightCard.overviewPane:IsShown() and not view.insightCard.focusPane:IsShown(),
+        "Overview quick button clears selection and restores Portfolio Allocation & Top Movers")
+    check(not view.holdingsCard.rows[1].activeEdges[1]:IsShown(),
+        "Clearing focus hides Baron gold active border on holdings row")
+
+    M.BuildSnapshot = origBuildSnap
+    if Model and origModelComp then Model.Compute = origModelComp end
+end
+
+-- 10. Memoized itemStatsCache + Zero-Rescan Picker Cache + Compact Sort Cycle
+do
+    local amCalls = 0
+    local origComp = Model and Model.Compute
+    if Model then
+        Model.Compute = function(viewName, opts)
+            if viewName == "items" then amCalls = amCalls + 1 end
+            return origComp(viewName, opts)
+        end
+    end
+
+    -- Cache is already warm for Normal-Horde; toggles/timeframes must NOT call AM.Compute("items")
+    view.chartCard.tfBtns["14d"]:Click("LeftButton")
+    view.chartCard.tfBtns["7d"]:Click("LeftButton")
+    view.heroCard.feePill:Click("LeftButton")
+    view.heroCard.feePill:Click("LeftButton")
+    view.holdingsCard.sortBtn:Click("LeftButton")
+    view.holdingsCard.sortDirBtn:Click("LeftButton")
+    view.holdingsCard.resetBtn:Click("LeftButton")
+    check(amCalls == 0,
+        "Timeframes, 5% AH fee toggle, sort cycle, and reset incur 0 AM.Compute('items') calls when memoized, got " .. tostring(amCalls))
+
+    -- M.Invalidate() clears M._statsCache so next refresh recomputes once
+    M.Invalidate("Normal-Horde")
+    check(M._statsCache["Normal-Horde"] == nil, "M.Invalidate('Normal-Horde') clears memoized itemStatsCache")
+    SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
+    check(amCalls == 1 and type(M._statsCache["Normal-Horde"]) == "table",
+        "Refresh after M.Invalidate recomputes AM.Compute('items') exactly once and re-memoizes")
+    SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
+    check(amCalls == 1, "Subsequent refresh reuses memoized M._statsCache with 0 extra AM.Compute calls")
+
+    if Model and origComp then Model.Compute = origComp end
+end
+
+-- 11. Interactive Draggable Scrollbars (Holdings + Picker) & Picker Zero-Rescan on Scroll/Search/Toggle
+do
+    -- Seed 18 synthetic inventory items so BOTH holdingsCard and pickerModal overflow and require scrollbars
+    local bigInv = {}
+    local origInvAll = Inv and Inv.GetAllItems
+    local origInvBd = Inv and Inv.GetItemBreakdown
+    local origCanon = ns.GetCanonicalItemPrice
+    local origWl = ns.Watchlist
+    local invScans, wlScans = 0, 0
+    for i = 1, 18 do
+        local id = 60000 + i
+        bigInv[i] = { itemID = id, name = "Stock Asset " .. string.format("%02d", i), total = 5 + i, bags = 5 + i }
+        ns.ITEMS_BY_ID = ns.ITEMS_BY_ID or {}
+        ns.ITEMS_BY_ID[id] = { name = "Stock Asset " .. string.format("%02d", i), icon = 134400, quality = (i % 5) }
+        M.SetTracked(id, true, "Normal-Horde")
+    end
+    if Inv then
+        Inv.GetAllItems = function(...)
+            invScans = invScans + 1
+            return bigInv
+        end
+        Inv.GetItemBreakdown = function(id)
+            if id >= 60001 and id <= 60018 then
+                local q = 5 + (id - 60000)
+                return { total = q, bags = q, bank = 0, mail = 0, inTransit = 0, ah = 0, gear = 0, guild = 0 }
+            end
+            return origInvBd(id)
+        end
+    end
+    ns.GetCanonicalItemPrice = function(id)
+        if id >= 60001 and id <= 60018 then
+            return { price = 10000 + (id - 60000) * 1000, listed = 10, source = "live", isAbsent = false }
+        end
+        return origCanon(id)
+    end
+    ns.Watchlist = {
+        GetEntries = function()
+            wlScans = wlScans + 1
+            return { { itemID = 60001 }, { itemID = 60002 } }
+        end,
+    }
+
+    SP.Layout(960, 480) -- listH ~ 406 -> fits ~7 rows out of 20 tracked -> scrollbar active!
+    SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
+    local hsb = view.holdingsCard.scrollbar
+    check(hsb and hsb.track:IsShown() and hsb.thumb:IsShown(), "Holdings scrollbar activates when rows exceed viewport")
+    check(hsb.track:GetWidth() == 12 and hsb.rail:GetWidth() == 5, "Holdings scrollbar uses 12px hit track with 5px centered rail")
+    check(hsb.thumb:GetScript("OnUpdate") == nil, "Holdings scrollbar has zero idle OnUpdate at rest")
+
+    -- Wheel scroll (1 row) + Shift+Wheel (5 rows)
+    local prevShift = _G.IsShiftKeyDown
+    _G.IsShiftKeyDown = function() return false end
+    local wheelFn = view.holdingsCard.listFrame:GetScript("OnMouseWheel")
+    wheelFn(view.holdingsCard.listFrame, -1)
+    check(view._scrollOffset == 1, "Normal wheel scroll down advances holdings by 1 row")
+    _G.IsShiftKeyDown = function() return true end
+    wheelFn(view.holdingsCard.listFrame, -1)
+    check(view._scrollOffset == 6, "Shift+Wheel scroll down advances holdings by 5 rows (1 -> 6)")
+    _G.IsShiftKeyDown = prevShift
+
+    -- Track click jumps directly to scroll position
+    local prevCursor = _G.GetCursorPosition
+    hsb.track:SetHeight(300)
+    hsb:Update(#view._filteredRows, view._visibleRowCap, 0, 300)
+    -- track:GetTop() == 900 in host_fixture; clicking near bottom (y=610) jumps to maxOff
+    _G.GetCursorPosition = function() return 900, 610 end
+    hsb.track:GetScript("OnMouseDown")(hsb.track, "LeftButton")
+    check(view._scrollOffset == hsb._maxOff and view._scrollOffset > 0,
+        "Clicking bottom of holdings scrollbar track jumps directly to maxOffset")
+    -- Clicking top (y=895) jumps back to 0
+    _G.GetCursorPosition = function() return 900, 895 end
+    hsb.track:GetScript("OnMouseDown")(hsb.track, "LeftButton")
+    check(view._scrollOffset == 0, "Clicking top of holdings scrollbar track jumps directly to offset 0")
+
+    -- Thumb drag installs temporary OnUpdate, repaints ONLY when integer offset changes, clears on OnMouseUp & OnHide
+    local repaintCount = 0
+    local origPaintRows = SP._Render.paintRowsOnly
+    SP._Render.paintRowsOnly = function(...)
+        repaintCount = repaintCount + 1
+        return origPaintRows(...)
+    end
+    _G.GetCursorPosition = function() return 900, 880 end
+    hsb.thumb:GetScript("OnMouseDown")(hsb.thumb, "LeftButton")
+    local dragUpdate = hsb.thumb:GetScript("OnUpdate")
+    check(type(dragUpdate) == "function" and hsb:IsDragging(), "Thumb OnMouseDown starts temporary OnUpdate drag loop")
+    -- Sub-threshold tiny cursor move (0.1px): integer offset unchanged -> 0 row repaints!
+    _G.GetCursorPosition = function() return 900, 879.9 end
+    dragUpdate(hsb.thumb, 0.016)
+    check(repaintCount == 0 and view._scrollOffset == 0,
+        "Thumb drag skips row repaint when integer offset does not change")
+    -- Meaningful downward drag (~120px): offset advances and repaints rows once
+    _G.GetCursorPosition = function() return 900, 760 end
+    dragUpdate(hsb.thumb, 0.016)
+    check(repaintCount == 1 and view._scrollOffset > 0,
+        "Thumb drag repaints rows exactly once when integer offset changes")
+    -- Same cursor position on next frame: 0 additional repaints!
+    dragUpdate(hsb.thumb, 0.016)
+    check(repaintCount == 1, "Static cursor during drag produces 0 redundant repaints")
+    hsb.thumb:GetScript("OnMouseUp")(hsb.thumb, "LeftButton")
+    check(hsb.thumb:GetScript("OnUpdate") == nil and not hsb:IsDragging(),
+        "Thumb OnMouseUp clears OnUpdate so idle OnUpdate = 0")
+
+    -- OnHide during active drag must also clear OnUpdate
+    _G.GetCursorPosition = function() return 900, 880 end
+    hsb.thumb:GetScript("OnMouseDown")(hsb.thumb, "LeftButton")
+    check(hsb.thumb:GetScript("OnUpdate") ~= nil, "Drag active before OnHide test")
+    hsb.track:Hide()
+    check(hsb.thumb:GetScript("OnUpdate") == nil and not hsb:IsDragging(),
+        "OnHide during active thumb drag clears OnUpdate cleanly (idle OnUpdate = 0)")
+    hsb.track:Show()
+    SP._Render.paintRowsOnly = origPaintRows
+
+    -- Picker modal: cache raw candidates on open, ZERO rescan on search/scroll/drag/click, ZERO paintBaronCard churn
+    invScans, wlScans = 0, 0
+    view._pickerScope = "portfolio"
+    view._pickerSearch = ""
+    view.heroCard.selectBtn:Click("LeftButton")
+    check(invScans == 1 and wlScans == 0,
+        "Opening picker modal scans Inventory once (1) and skips Watchlist on portfolio scope")
+    local psb = view.pickerModal.scrollbar
+    check(psb and psb.track:IsShown() and psb.thumb:IsShown(), "Picker modal activates interactive scrollbar for 18+ candidates")
+
+    local baronPaints = 0
+    local origPaintBaron = SP._H.paintBaronCard
+    SP._H.paintBaronCard = function(...)
+        baronPaints = baronPaints + 1
+        return origPaintBaron(...)
+    end
+
+    -- Picker wheel scroll, scrollbar track click, thumb drag, search filter, and check toggle
+    local pWheel = view.pickerModal.listArea:GetScript("OnMouseWheel")
+    pWheel(view.pickerModal.listArea, -1)
+    check(view._pickerOffset == 1, "Picker wheel scroll advances offset to 1")
+    _G.GetCursorPosition = function() return 900, 620 end
+    psb.track:SetHeight(340)
+    psb:Update(#view._pickerCandidates, 10, view._pickerOffset, 340)
+    psb.track:GetScript("OnMouseDown")(psb.track, "LeftButton")
+    check(view._pickerOffset == psb._maxOff, "Picker scrollbar track click jumps to bottom")
+    _G.GetCursorPosition = function() return 900, 895 end
+    psb.track:GetScript("OnMouseDown")(psb.track, "LeftButton")
+    check(view._pickerOffset == 0, "Picker scrollbar track click jumps back to top")
+
+    -- Picker thumb drag + modal OnHide cleanup
+    _G.GetCursorPosition = function() return 900, 880 end
+    psb.thumb:GetScript("OnMouseDown")(psb.thumb, "LeftButton")
+    check(type(psb.thumb:GetScript("OnUpdate")) == "function", "Picker thumb drag starts temporary OnUpdate")
+    _G.GetCursorPosition = function() return 900, 760 end
+    psb.thumb:GetScript("OnUpdate")(psb.thumb, 0.016)
+    check(view._pickerOffset > 0, "Picker thumb drag updates picker offset")
+    psb.thumb:GetScript("OnMouseUp")(psb.thumb, "LeftButton")
+    check(psb.thumb:GetScript("OnUpdate") == nil, "Picker thumb OnMouseUp clears OnUpdate")
+
+    -- Picker search + clear + row toggle: ZERO Inventory/Watchlist rescans & ZERO paintBaronCard churn!
+    view.pickerModal.searchBox:SetText("Asset 05")
+    check(#view._pickerCandidates == 1 and view._pickerCandidates[1].itemID == 60005,
+        "Picker search filters cached raw candidates to Stock Asset 05")
+    local beforeToggle = view._pickerCandidates[1].tracked
+    view.pickerModal.rows[1]:Click("LeftButton")
+    check(view._pickerCandidates[1].tracked == (not beforeToggle) and M.IsTracked(60005, "Normal-Horde") == (not beforeToggle),
+        "Picker row click toggles tracked state in-place")
+    view.pickerModal.searchClear:Click("LeftButton")
+    check(invScans == 1 and wlScans == 0,
+        "Picker scroll, drag, search, clear, and check toggle trigger ZERO Inventory or Watchlist rescans")
+    check(baronPaints == 0,
+        "Picker scroll, drag, search, and toggle trigger ZERO paintBaronCard theme churn (theme sig cached)")
+
+    -- Closing picker modal mid-drag clears OnUpdate
+    _G.GetCursorPosition = function() return 900, 880 end
+    psb.thumb:GetScript("OnMouseDown")(psb.thumb, "LeftButton")
+    view.pickerModal:Hide()
+    check(psb.thumb:GetScript("OnUpdate") == nil, "Hiding pickerModal clears thumb drag OnUpdate cleanly")
+
+    -- Cleanup synthetic 18 items and spies
+    SP._H.paintBaronCard = origPaintBaron
+    _G.GetCursorPosition = prevCursor
+    for i = 1, 18 do M.SetTracked(60000 + i, false, "Normal-Horde") end
+    if Inv then
+        Inv.GetAllItems = origInvAll
+        Inv.GetItemBreakdown = origInvBd
+    end
+    ns.GetCanonicalItemPrice = origCanon
+    ns.Watchlist = origWl
+    SP.Layout(960, 640)
+    SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
+end
+
+-- 12. All 6 Theme Skins (+ Standard Dark & Light) Repaint Cleanly and Update Theme Sig
+do
+    local allSkins = { "goblin", "human", "night_elf", "orc", "undead", "standard" }
+    if MerchantMasterAPI and MerchantMasterAPI.SetSkin then
+        for _, sk in ipairs(allSkins) do
+            MerchantMasterAPI.SetSkin(sk)
+            check(view._lastThemeSig ~= nil and view._lastThemeSig:find(sk, 1, true) ~= nil,
+                "Skin '" .. sk .. "' repaints Stock Portfolio and updates _lastThemeSig")
+        end
+        if Theme and Theme.SetMode then
+            MerchantMasterAPI.SetSkin("standard")
+            Theme.SetMode("light")
+            check(view._lastThemeSig == "standard:light", "Standard Light mode updates _lastThemeSig='standard:light'")
+            Theme.SetMode("dark")
+            check(view._lastThemeSig == "standard:dark", "Standard Dark mode updates _lastThemeSig='standard:dark'")
+        end
+        MerchantMasterAPI.SetSkin("goblin")
+    end
+end
+
+-- 13. Cycle 2 Audit Regressions (#1-#8)
+-- #1: Stacked layout (<700px) flexes cards cleanly at compact heights + SetClipsChildren
+do
+    check(view.holdingsCard.listFrame:DoesClipChildren() == true, "holdingsCard.listFrame enables SetClipsChildren(true)")
+    check(view.pickerModal.listArea:DoesClipChildren() == true, "pickerModal.listArea enables SetClipsChildren(true)")
+    for _, dims in ipairs({ { 620, 480 }, { 620, 560 }, { 620, 620 } }) do
+        local sw, sh = dims[1], dims[2]
+        SP.Layout(sw, sh)
+        local usedTop = view.heroCard:GetHeight() + 8 + view.chartCard:GetHeight() + 8 + view.insightCard:GetHeight() + 8
+        local availHold = sh - usedTop
+        check(availHold >= 130 and view.holdingsCard:GetHeight() >= 130,
+            string.format("Stacked %dx%d leaves >=130px for holdingsCard (got avail=%d, h=%d)", sw, sh, availHold, view.holdingsCard:GetHeight()))
+        check(view.holdingsCard.listFrame:GetHeight() >= 60 and view.holdingsCard.listFrame:GetHeight() <= view.holdingsCard:GetHeight() - 70,
+            string.format("Stacked %dx%d listFrame fits inside holdingsCard (>=60px, got %d)", sw, sh, view.holdingsCard.listFrame:GetHeight()))
+    end
+    SP.Layout(960, 640)
+end
+
+-- #2: Nearest-unit fmtMoneyShort rounding & ceil-rounded Break-Even AH labels
+do
+    local H = SP._H
+    check(H.fmtMoneyShort(131579) == "13g 16s", "fmtMoneyShort rounds 13g 15s 79c to nearest silver -> 13g 16s, got " .. tostring(H.fmtMoneyShort(131579)))
+    check(H.fmtMoneyShort(999960) == "100g", "fmtMoneyShort carries 99g 99s 60c -> 100g, got " .. tostring(H.fmtMoneyShort(999960)))
+    check(H.fmtMoneyShort(9960) == "1g", "fmtMoneyShort carries 99s 60c -> 1g, got " .. tostring(H.fmtMoneyShort(9960)))
+    check(H.fmtMoneyShortCeil(131579) == "13g 16s", "fmtMoneyShortCeil(131579) = 13g 16s (nets >= 12g 50s GAK)")
+    check(H.fmtMoneyShortCeil(10527) == "1g 06s", "fmtMoneyShortCeil(10527) = 1g 06s (nets >= 1g GAK)")
+    check(H.fmtMoneyShortCeil(421052632) == "42,106g", "fmtMoneyShortCeil(42105g 26s 32c) = 42,106g (nets >= 40,000g GAK)")
+
+    -- Verify focused item & holding row use ceil-rounded BE (12000 GAK -> 12632 BE -> 1g 27s)
+    SP.Layout(960, 640)
+    SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
+    local r1 = view.holdingsCard.rows[1]
+    check(r1 and r1._row and r1._row.itemID == 13444, "First open row is Major Healing Potion (13444)")
+    check(r1.gakBot:GetText():find("BE: 1g 27s", 1, true) ~= nil,
+        "Holding row BE label rounds UP to 1g 27s (never flooring to 1g 26s), got " .. tostring(r1.gakBot:GetText()))
+    r1:Click("LeftButton")
+    check(view.insightCard.bePanel.beValFs:GetText() == "1g 27s",
+        "Focus beValFs rounds UP to 1g 27s, got " .. tostring(view.insightCard.bePanel.beValFs:GetText()))
+    check(view.insightCard.focusPlot.beTagFs:GetText() == "BE 1g 27s",
+        "Focus beTagFs rounds UP to BE 1g 27s, got " .. tostring(view.insightCard.focusPlot.beTagFs:GetText()))
+    view.insightCard.btnOverview:Click("LeftButton")
+end
+
+-- #3: Narrow 700px compaction, huge gold hero scaling, and closed-only guidance
+do
+    SP.Layout(700, 600)
+    SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
+    local r1 = view.holdingsCard.rows[1]
+    check(r1.gakBot:GetText():find("BE:", 1, true) ~= nil and r1.gakBot:GetText():find("GAK ", 1, true) == nil,
+        "At 700px narrow split, gakBot compacts cleanly while preserving 'BE:' (" .. tostring(r1.gakBot:GetText()) .. ")")
+    check(r1.dayTop:GetText():find("24h ", 1, true) == nil,
+        "At 700px narrow split, dayTop drops '24h ' prefix to avoid clipping (" .. tostring(r1.dayTop:GetText()) .. ")")
+    local _, _, _, _, tvY = view.heroCard.totalValFs:GetPoint(1)
+    check(tvY == -31, "heroCard.totalValFs shifted to y=-31 for clean vertical clearance below feePill")
+
+    -- Huge gold (1,250,000g) shrinks totalValFs from 20pt to 17pt at narrow leftW
+    local prevTotal = view._snapshot.summary.totalValue
+    view._snapshot.summary.totalValue = 12500000000
+    SP._Render.paintHero(view)
+    local _, heroSz = view.heroCard.totalValFs:GetFont()
+    check(heroSz == 17, "Huge 1,250,000g hero value shrinks font to 17pt at 700px width, got " .. tostring(heroSz))
+    view._snapshot.summary.totalValue = prevTotal
+
+    -- Closed-only guidance on both chartCard.plot.emptyBox.fs and holdingsCard.emptyListFs
+    local savedSnap = view._snapshot
+    view._snapshot = {
+        econ = "Normal-Horde",
+        applyAHCut = true,
+        timeframe = "7d",
+        rows = { { itemID = 13446, name = "Closed Item", isOpen = false, qty = 0, realizedProfit = 5000 } },
+        chart = { points = {} },
+        summary = { totalValue = 0, totalInvestedCost = 0, openCount = 0, closedCount = 1, trackedCount = 1, applyAHCut = true },
+        insights = { slices = {}, applyAHCut = true },
+    }
+    SP._Render.paintChart(view)
+    SP._Render.paintHoldings(view)
+    check(view.chartCard.plot.emptyBox:IsShown() and view.chartCard.plot.emptyBox.fs:GetText():find("Closed", 1, true) ~= nil,
+        "Closed-only state shows helpful Closed/All guidance in chart emptyBox")
+    check(view.holdingsCard.emptyListFs:IsShown() and view.holdingsCard.emptyListFs:GetText():find("Closed", 1, true) ~= nil,
+        "Closed-only state shows helpful Closed/All guidance in holdings emptyListFs")
+    view._snapshot = savedSnap
+    SP.Layout(960, 640)
+    SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
+end
+
+-- #4: Picker _pickerRawCache sync on tracked untrack, watchlist 0-qty track -> portfolio, and 5% AH fee toggle
+do
+    -- Seed a 0-qty watchlist item (7099)
+    ns.ITEMS_BY_ID = ns.ITEMS_BY_ID or {}
+    ns.ITEMS_BY_ID[7099] = { name = "Zero Qty Watchlist Gem", icon = 134400, quality = 3 }
+    MerchantMasterDB.watchlist.items["item:7099"] = { itemID = 7099, name = "Zero Qty Watchlist Gem" }
+
+    view._pickerScope = "portfolio"
+    view._pickerSearch = ""
+    view.heroCard.selectBtn:Click("LeftButton")
+    -- Switch to watchlist, track 0-qty item 7099, then switch back to portfolio -> must appear!
+    view.pickerModal.scopeBtns.watchlist:Click("LeftButton")
+    local idx7099 = nil
+    for i, c in ipairs(view._pickerCandidates) do
+        if c.itemID == 7099 then idx7099 = i; break end
+    end
+    check(idx7099 ~= nil, "0-qty Watchlist Gem appears in Watchlist picker tab")
+    view.pickerModal.rows[idx7099]:Click("LeftButton")
+    check(M.IsTracked(7099, "Normal-Horde"), "Clicking 7099 in Watchlist tab tracks it")
+
+    view.pickerModal.scopeBtns.portfolio:Click("LeftButton")
+    local foundInPort = false
+    for _, c in ipairs(view._pickerCandidates) do
+        if c.itemID == 7099 then foundInPort = true; break end
+    end
+    check(foundInPort, "Newly tracked 0-qty Watchlist item appears immediately in cached In Portfolio tab")
+
+    -- Switch to Tracked tab, uncheck 7099, switch portfolio -> tracked -> 7099 must be gone!
+    view.pickerModal.scopeBtns.tracked:Click("LeftButton")
+    local tIdx7099 = nil
+    for i, c in ipairs(view._pickerCandidates) do
+        if c.itemID == 7099 then tIdx7099 = i; break end
+    end
+    check(tIdx7099 ~= nil, "7099 present in Tracked tab before uncheck")
+    view.pickerModal.rows[tIdx7099]:Click("LeftButton")
+    check(not M.IsTracked(7099, "Normal-Horde"), "Unchecking 7099 in Tracked tab untracks it")
+    view.pickerModal.scopeBtns.portfolio:Click("LeftButton")
+    view.pickerModal.scopeBtns.tracked:Click("LeftButton")
+    local stillInTracked = false
+    for _, c in ipairs(view._pickerCandidates) do
+        if c.itemID == 7099 then stillInTracked = true; break end
+    end
+    check(not stillInTracked, "Unchecked item removed cleanly when returning to Tracked tab (scope filter applied)")
+
+    -- Toggling 5% AH Fee resets picker raw cache so stale netValues don't persist
+    local prevCacheTbl = view._pickerRawCache
+    view.heroCard.feePill:Click("LeftButton")
+    check(view._pickerRawCache ~= prevCacheTbl and view._pickerCacheCut == false,
+        "Toggling 5% AH Fee resets _pickerRawCache and updates _pickerCacheCut")
+    view.heroCard.feePill:Click("LeftButton")
+    view.pickerModal:Hide()
+    MerchantMasterDB.watchlist.items["item:7099"] = nil
+end
+
+-- #5: WCAG contrast quality colors + segmented backing tracks on tfBtns & scopeBtns
+do
+    local darkPal = { mode = "dark" }
+    local lightPal = { mode = "light" }
+    local rareD = SP._H.qualityRGB(3, darkPal)
+    local epicD = SP._H.qualityRGB(4, darkPal)
+    local legL = SP._H.qualityRGB(5, lightPal)
+    check(approx(rareD[1], 0.38) and approx(rareD[2], 0.72) and approx(rareD[3], 1.00), "QUALITY_DARK[3] uses WCAG-compliant light blue")
+    check(approx(epicD[1], 0.82) and approx(epicD[2], 0.54) and approx(epicD[3], 1.00), "QUALITY_DARK[4] uses WCAG-compliant lavender")
+    check(approx(legL[1], 0.66) and approx(legL[2], 0.28) and approx(legL[3], 0.00), "QUALITY_LIGHT[5] uses WCAG-compliant deep amber")
+    check(view.chartCard.tfTrack ~= nil and view.chartCard.tfTrack._bgSurf ~= nil,
+        "chartCard.tfBtns sit inside NineApple cardAltBg segmented tfTrack")
+    check(view.pickerModal.scopeTrack ~= nil and view.pickerModal.scopeTrack._bgSurf ~= nil,
+        "pickerModal.scopeBtns sit inside NineApple cardAltBg segmented scopeTrack")
+end
+
+-- #6: HookScript preserves AttachButtonPressFeedback + insightCard click hides hl & tooltip
+do
+    local pb = view.heroCard.selectBtn
+    if pb._mmPressState and pb:GetScript("OnMouseDown") and pb:GetScript("OnLeave") then
+        pb:GetScript("OnMouseDown")(pb, "LeftButton")
+        check(pb._mmPressState.pressed == true, "PlateButton OnMouseDown sets pressed state")
+        pb:GetScript("OnLeave")(pb)
+        check(pb._mmPressState.pressed == false, "HookScript OnLeave preserves AttachButtonPressFeedback press reset")
+    end
+
+    local seg1 = view.insightCard.allocSegs[1]
+    check(seg1 and seg1:IsShown(), "Allocation segment 1 visible before click cleanup check")
+    seg1:GetScript("OnEnter")(seg1)
+    check(seg1.hl:IsShown() and _G.GameTooltip:IsShown(), "Hovering allocSeg shows highlight and GameTooltip")
+    seg1:Click("LeftButton")
+    check(not seg1.hl:IsShown() and not _G.GameTooltip:IsShown(),
+        "Clicking allocSeg hides seg.hl and GameTooltip before switching to focusPane")
+    view.insightCard.btnOverview:Click("LeftButton")
+end
+
+-- #7: Wheel forwarding on scrollbar track/thumb & child rows/buttons + OnHide hover reset + secret button guard
+do
+    local hsb = view.holdingsCard.scrollbar
+    local origList = view._filteredRows
+    local fakeRows = {}
+    for i = 1, 20 do fakeRows[i] = view._snapshot.rows[1] end
+    view._filteredRows = fakeRows
+    view._scrollOffset = 0
+    SP._Render.paintRowsOnly(view)
+    check(hsb.track:IsShown() and hsb._maxOff > 0, "Holdings scrollbar active for wheel forwarding test")
+
+    hsb.track:GetScript("OnMouseWheel")(hsb.track, -1)
+    check(view._scrollOffset == 1, "Wheel over scrollbar track scrolls holdings by 1")
+    hsb.thumb:GetScript("OnMouseWheel")(hsb.thumb, -1)
+    check(view._scrollOffset == 2, "Wheel over scrollbar thumb scrolls holdings by 1")
+    view.holdingsCard.rows[1]:GetScript("OnMouseWheel")(view.holdingsCard.rows[1], -1)
+    check(view._scrollOffset == 3, "Wheel over holding row forwards scroll to holdings scrollbar")
+    view.holdingsCard.rows[1].gakBtn:GetScript("OnMouseWheel")(view.holdingsCard.rows[1].gakBtn, 1)
+    check(view._scrollOffset == 2, "Wheel over holding gakBtn forwards scroll up cleanly")
+
+    -- OnHide clears _hovered before stopDrag
+    hsb.track:GetScript("OnEnter")(hsb.track)
+    check(hsb._hovered == true, "Track OnEnter sets _hovered=true")
+    hsb.track:Hide()
+    check(hsb._hovered == false, "Track OnHide clears _hovered=false cleanly")
+    hsb.track:Show()
+
+    -- Secret button guard on track/thumb OnMouseDown
+    local prevSecFn = _G.issecretvalue
+    _G.issecretvalue = function(v) return v == "SECRET_BTN" end
+    local beforeOff = view._scrollOffset
+    hsb.track:GetScript("OnMouseDown")(hsb.track, "SECRET_BTN")
+    hsb.thumb:GetScript("OnMouseDown")(hsb.thumb, "SECRET_BTN")
+    check(view._scrollOffset == beforeOff and not hsb:IsDragging(),
+        "Secret button argument safely ignored by scrollbar track/thumb OnMouseDown")
+    _G.issecretvalue = prevSecFn
+
+    -- Picker row & checkBadge wheel forwarding
+    check(type(view.pickerModal.rows[1]:GetScript("OnMouseWheel")) == "function"
+        and type(view.pickerModal.rows[1].checkBadge:GetScript("OnMouseWheel")) == "function",
+        "Picker rows and checkBadge bind mousewheel forwarding")
+
+    view._filteredRows = origList
+    view._scrollOffset = 0
+    SP._Render.paintRowsOnly(view)
+end
+
+-- #8: No double 0% zeroLine when coinciding with yTicks, Store.version nil->1 invalidation, and nil CurrentEconomyInfo safety
+do
+    -- In return mode with all positive returns (0% .. 60%), 0% is yTicks[1] -> zeroLine stays hidden
+    view.chartCard.modeBtns["return"]:Click("LeftButton")
+    check(not view.chartCard.plot.zeroLine:IsShown(),
+        "plot.zeroLine hides when 0% threshold coincides with an active nice-tick gridline")
+
+    -- Store.version nil -> 1 triggers itemStatsCache recompute cleanly
+    if Store and Model then
+        local prevVer = Store.version
+        local prevComp = Model.Compute
+        local vCalls = 0
+        Model.Compute = function(vn, opts)
+            if vn == "items" then vCalls = vCalls + 1 end
+            return prevComp(vn, opts)
+        end
+        M.Invalidate("Normal-Horde")
+        Store.version = nil
+        M.GetItemStatsCache("Normal-Horde")
+        check(vCalls == 1, "Initial GetItemStatsCache with Store.version=nil computes once")
+        Store.version = 1
+        M.GetItemStatsCache("Normal-Horde")
+        check(vCalls == 2, "Transition Store.version nil -> 1 invalidates and recomputes itemStatsCache")
+        M.GetItemStatsCache("Normal-Horde")
+        check(vCalls == 2, "Steady Store.version=1 reuses cached itemStatsCache")
+        Store.version = prevVer
+        Model.Compute = prevComp
+    end
+
+    -- SP.Refresh survives ns.CurrentEconomyInfo returning nil
+    local prevCurEcon = ns.CurrentEconomyInfo
+    ns.CurrentEconomyInfo = function() return nil end
+    SP.Refresh({})
+    check(type(view._econ) == "string" and view._econ ~= "",
+        "SP.Refresh handles ns.CurrentEconomyInfo() == nil without error")
+    ns.CurrentEconomyInfo = prevCurEcon
 end
 
 -- Restore globals cleanly
+M.Invalidate()
 _G.MerchantMasterDB = prevDB
 if Store and prevBasis then Store.Basis = prevBasis end
 if Model and prevModelCompute then Model.Compute = prevModelCompute end
@@ -376,4 +1067,4 @@ if ns.Pricing then
 end
 _G.time = prevTime
 
-print("PASS: test_stock_portfolio (" .. tostring(host.checks or "ok") .. ")")
+print("PASS: test_stock_portfolio (" .. tostring(host.assertions and host.assertions() or "ok") .. " assertions)")
