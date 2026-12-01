@@ -124,6 +124,9 @@ do
     MerchantMasterDB.priceDisplayMode = savedMode
     box._view._initFn(row, data)
 end
+local warm
+local skillView=app.ui.recipesView
+do
 local allIDs={}; for _,row in ipairs(all) do check(not allIDs[row.key],'duplicate recipe identity absent'); allIDs[row.key]=true end
 check(cold<=1000*ciScale,'cold completion under one second in synthetic harness')
 -- The entire scheduled pipeline is checked, including the final sort callback.
@@ -165,7 +168,7 @@ check(#frames==framesBefore,'repeated sorting reuses row widgets')
 check(gets==getsBefore and starts==1,'warm sorting never evaluates economics')
 check(app.selectedRecipeItemID==selected,'selection survives refresh and sorting')
 local warmBefore=os.clock(); provider.Refresh(context); drain()
-local warm=(os.clock()-warmBefore)*1000
+warm=(os.clock()-warmBefore)*1000
 check(warm<=50*ciScale,'warm presentation within fifty milliseconds')
 context.db.superListSources={vendor=true,writ=true}; provider.Refresh(context); drain()
 local filtered=box._dp:GetCollection(); local seenWrit=false
@@ -185,7 +188,10 @@ context.db.merchantVendorOnly=true; context.db.superListSources={vendor=true}
 provider.Refresh(context); drain()
 check(context.db.superListSources.vendor and not context.db.superListSources.merchant and context.db.merchantVendorOnly==false,'explicit source selection survives legacy flag')
 context.db.superListSources={}; provider.Refresh(context); drain()
-local skillView=app.ui.recipesView
+end
+
+do
+local getsBeforeSkill=gets
 local originalRefresh=app.refresh
 app.refresh=function() provider.Refresh(context) end
 check(skillView.skillControl and skillView.skillMin and skillView.skillMax,'skill controls exposed')
@@ -211,7 +217,7 @@ skillView.skillMin:SetText('0'); skillView.skillMin:GetScript('OnEditFocusLost')
 check(context.db.superListSkillMin==0,'focus loss commits known zero skill')
 enter(skillView.skillMin,''); enter(skillView.skillMax,'')
 check(context.db.superListSkillMin==nil and context.db.superListSkillMax==nil and skillView.skillError:GetText()=='','empty removes both bounds')
-check(gets==getsBefore,'skill/source/Best presentation does not revalue recipes')
+check(gets==getsBeforeSkill,'skill/source/Best presentation does not revalue recipes')
 context.db.superListSkillMin='2'; context.db.superListSkillMax='75'; provider.Refresh(context); drain()
 check(skillView.skillMin:GetText()=='2' and skillView.skillMax:GetText()=='75' and context.db.superListSkillMin==2,'restored saved range normalized without recursive refresh')
 context.db.superListSkillMin=nil; context.db.superListSkillMax=nil
@@ -248,6 +254,9 @@ for i=2,#sortedRep do
 end
 app.sortState.recipes.col='profit'; app.sortState.recipes.asc=false; provider.Refresh(context); drain()
 app.refresh=originalRefresh
+end
+
+do
 -- Verify clean Source labels across evaluated catalog rows and live rep invalidation.
 local seenSource={}
 local repTarget
@@ -266,6 +275,9 @@ check(gets==getsBeforeRep,'live rep invalidation patches metadata without full r
 check(repTarget.repMet==true,'live rep invalidation updates repMet when standing increases')
 context.repState={standing=4}
 provider.Invalidate('rep'); provider.Refresh(context); drain()
+end
+
+do
 -- Spy cell text colors on pool[1] without editing shared host_fixture.lua.
 for _,cell in ipairs(pool[1].cells) do
     local fs=cell.fs
@@ -347,10 +359,14 @@ for _,i in ipairs({5,6,7,8,9,10,11,13,15,17,19,20}) do check(pool[1].cells[i].fs
 pool[1].cells[20]:Click('LeftButton'); check(app.ui.wowheadModal.currentURL==rich.wowheadURL,'recycled unavailable URL cannot open previous URL')
 pool[1].cells[1]:GetScript('OnEnter')(pool[1].cells[1]); check(not table.concat(GameTooltip._lines,' '):find('Favor recipe',1,true),'recycled tooltip uses new identity')
 -- Host hide and tab transitions stop jobs before another row is evaluated.
+local searchBeforeHide=searches
 provider.Invalidate(); provider.Refresh(context); table.remove(queued,1)()
 local interrupted=gets; app.panel:Hide(); drain()
 check(gets==interrupted,'hidden window cancels incremental jobs')
-check(searches==searchBefore,'no background AH searches')
+check(searches==searchBeforeHide,'no background AH searches')
+end
+
+do
 collectgarbage('collect')
 app.activeTab='recipes'; app.panel:Show(); provider.Invalidate(); provider.Refresh(context)
 context.revision=2; context.econInfo={effectiveKey='Hardcore-Horde',label='Hardcore'}; provider.Refresh(context); drain()
@@ -431,7 +447,9 @@ for _,r in ipairs(box._dp:GetCollection()) do
     if r.prof=='alchemy' and r.unlock and r.unlock.playerSkill==310 then patchedAlch=true break end
 end
 check(patchedAlch,'sliced skill patch updates alchemy unlock playerSkill')
+end
 
+do
 -- Best only moved to SEARCH & VIEW; Reset Filters / Reset All Filters buttons reset all filters in 1 refresh.
 local function listContains(list, target)
     for _, item in ipairs(list or {}) do
@@ -548,7 +566,9 @@ check(refreshCount == 1, 'Reset Filters with uncommitted focused skill input cal
 check(providerRefreshCount == 1, 'Reset Filters with uncommitted focused skill input calls provider.Refresh only once: ' .. providerRefreshCount)
 check(sorts == sortsBeforeFocusReset, 'Reset Filters with uncommitted focused skill input hits LRU cache with 0 FilterSort re-runs')
 check(skillView.skillMin:GetText() == '' and MerchantMasterDB.superListSkillMin == nil, 'uncommitted skill input cleared cleanly')
+end
 
+do
 -- Shift-hold quick-add mode: stepper -/qty/+, Shift-Left/Right-Click, 0 AH searches, header badge, [Nx] prefix
 app.clearCraftingOrderQueue(); drain()
 render()
@@ -589,6 +609,7 @@ check(pool[1].cells[19]:IsShown() and pool[1].cells[20]:IsShown(), 'Shift releas
 check((pool[1].cells[1].fs:GetText() or ''):find('[2x]', 1, true) ~= nil, 'Queued recipe displays green [2x] prefix on Name when Shift released')
 app.clearCraftingOrderQueue(); drain()
 check((pool[1].cells[1].fs:GetText() or ''):find('[2x]', 1, true) == nil, 'Clearing queue repaints Name without [2x] prefix')
+end
 
 C_Timer.After=oldAfter; debugprofilestop=oldProfile
 check(maxCallback<=4.001,'full pipeline retains callback budget after filters and economy replacement')
@@ -3879,6 +3900,207 @@ do
         and (skillView.categoryButton:GetText() or '') == 'Category: All'
         and #(box._dp and box._dp:GetCollection() or {}) == TOTAL_RECIPES,
         'resetSuperListFilters restores Category: All and full recipe count')
+    app.panel:Hide()
+end
+
+-- Cycle 1 Audit Regressions: Enchants pill vs Category/BiS, Tier-1 Priority Warm, Enchant Quick Look, Thumb Drag, QR Cache/Alpha, Tooltips, Viewport Clamp, Context DB
+do
+    app.panel:Show(); app.setTab('recipes'); app.resetSuperListFilters(); drain()
+
+    local enchantsPill, alchPill, allPill
+    for _, pb in ipairs(skillView.profPills or {}) do
+        if pb.key == 'enchants' then enchantsPill = pb
+        elseif pb.key == 'alchemy' then alchPill = pb
+        elseif pb.key == 'all' then allPill = pb end
+    end
+    check(enchantsPill ~= nil and alchPill ~= nil and allPill ~= nil, 'Enchants, Alchemy, and All pills present')
+
+    -- 1. Enchants pill clears incompatible Category + bisOnly (no 0-row dead-end)
+    MerchantMasterDB.superListItemCategory = 'equipment'
+    MerchantMasterDB.bisOnly = true
+    if app.ui.bisOnlyCheck and app.ui.bisOnlyCheck.SetChecked then app.ui.bisOnlyCheck:SetChecked(true) end
+    app.refresh(); drain()
+    enchantsPill:Click('LeftButton'); drain()
+    check(MerchantMasterDB.bisOnly == false, 'Enchants pill clears bisOnly=true')
+    check(MerchantMasterDB.superListItemCategory == 'all'
+        and (skillView.categoryButton:GetText() or '') == 'Category: All',
+        'Enchants pill resets incompatible superListItemCategory=equipment to all')
+    check(#(box._dp and box._dp:GetCollection() or {}) == 170,
+        'Enchants pill yields all 170 enchant recipes after clearing equipment/bisOnly')
+
+    -- Switching to non-Enchanting prof pill while category==enchant clears category to all
+    MerchantMasterDB.superListItemCategory = 'enchant'
+    app.refresh(); drain()
+    alchPill:Click('LeftButton'); drain()
+    check(MerchantMasterDB.superListItemCategory == 'all'
+        and (skillView.categoryButton:GetText() or '') == 'Category: All',
+        'Switching to Alchemy pill clears superListItemCategory=enchant to all')
+    check(#(box._dp and box._dp:GetCollection() or {}) > 0,
+        'Alchemy pill shows recipes instead of 0-row dead-end after category=enchant')
+
+    -- 2. All Recipes Tier-1 priority warm respects itemCategory and enchantOnly
+    local catalog = ns.RecipeStats.GetCatalog()
+    local bagState = { index = 1, catalog = catalog }
+    local bagOrder = ns.SuperListModel.Reprioritize(bagState, {
+        profFilter = 'all', itemCategory = 'bags', key = 'cycle1_t1_bags',
+    })
+    local bagT1 = bagState.tier1Target
+    check(type(bagOrder) == 'table' and bagState.tier1Authoritative == true and bagT1 > 0 and bagT1 < #catalog,
+        'Tier-1 priority warm narrows All Recipes for itemCategory=bags (t1=' .. tostring(bagT1) .. ')')
+    for i = 1, bagT1 do
+        local rec = catalog[bagOrder[i]].recipe
+        check(ns.MatchesItemCategory(rec.outputItemID, rec.isEnchant == true, 'bags'),
+            'Tier-1 bags entry matches bags category')
+    end
+    local enchState = { index = 1, catalog = catalog }
+    local enchOrder = ns.SuperListModel.Reprioritize(enchState, {
+        profFilter = 'all', enchantOnly = true, key = 'cycle1_t1_ench',
+    })
+    local enchT1 = enchState.tier1Target
+    check(enchState.tier1Authoritative == true and enchT1 == 170,
+        'Tier-1 priority warm narrows All Recipes to 170 entries for enchantOnly=true (got ' .. tostring(enchT1) .. ')')
+    for i = 1, enchT1 do
+        check(catalog[enchOrder[i]].recipe.isEnchant == true, 'Tier-1 enchantOnly entry has isEnchant=true')
+    end
+
+    -- 3. Non-market Trainer Enchant Quick Look: ENCHANT overview rows, dimmed searchButton, informative banner (not AH closed)
+    local origIsAHOpen = ns.MarketScan and ns.MarketScan.IsAHOpen
+    if ns.MarketScan then ns.MarketScan.IsAHOpen = function() return true, true end end
+    local trainerEnchRow = {
+        key = 'cycle1-trainer-ench',
+        name = 'Enchant Bracer - Minor Health',
+        prof = 'enchanting',
+        requiredSkill = 1,
+        sourceLabel = 'Trainer',
+        craftCost = 250,
+        recipe = {
+            spellID = 7418,
+            name = 'Enchant Bracer - Minor Health',
+            prof = 'enchanting',
+            skill = 1,
+            isEnchant = true,
+            reagents = { { 10940, 1 } },
+        },
+        craftAbility = { howCategory = 'trainer', howDetail = 'Enchanting Trainer' },
+    }
+    provider.OpenQuickLook(trainerEnchRow, true)
+    local hud = assert(provider.GetQuickLookFrame(), 'Quick Look opens for Trainer Enchant')
+    check(hud.data.overviewRows[1].tag == 'ENCHANT' and hud.data.overviewRows[1].fixed == true
+        and hud.data.overviewRows[1].valueText == 'N/A',
+        'Trainer Enchant Profit overview row marked fixed/ENCHANT/N/A')
+    check(hud.data.overviewRows[2].tag == 'ENCHANT' and hud.data.overviewRows[4].tag == 'ENCHANT'
+        and hud.data.overviewRows[5].tag == 'ENCHANT' and hud.data.overviewRows[6].tag == 'ENCHANT',
+        'Trainer Enchant market overview rows marked ENCHANT')
+    check(hud.data.overviewRows[3].key == 'craftCost' and not hud.data.overviewRows[3].fixed and hud.data.overviewRows[3].tag == nil,
+        'Trainer Enchant Craft cost row keeps live trend')
+    check(hud.overviewRows[1].fixed:GetText() == 'ENCHANT' and hud.overviewRows[1].price:GetText() == 'N/A'
+        and hud.overviewRows[1].pct:GetText() == '-',
+        'Trainer Enchant UI renders ENCHANT tag, N/A value, and - pct')
+    check(hud.searchButton._enchantNoAH == true and (hud.searchButton:GetAlpha() or 1) < 0.7,
+        'Trainer Enchant dims Quick Look Search AH button')
+    hud.searchButton:Click('LeftButton')
+    check(hud.banner:IsShown()
+        and (hud.bannerText:GetText() or ''):find('Enchanting spell - applies directly to gear', 1, true) ~= nil
+        and (hud.bannerText:GetText() or ''):find('Auction House closed', 1, true) == nil,
+        'Trainer Enchant Search AH banner explains non-AH spell instead of Auction House closed')
+
+    -- 4. Quick Look QR double-alpha fix (ic alpha 1.0 when btn alpha 0.55) + CollectQuickRefreshItems cache + closeButton tooltip + Warcraft skinCtaHover
+    if ns.MarketScan then ns.MarketScan.IsAHOpen = function() return false, false end end
+    local icColor
+    if hud.refreshButton and hud.refreshButton._mmIcon then
+        local ic = hud.refreshButton._mmIcon
+        local origVC = ic.SetVertexColor
+        ic.SetVertexColor = function(self, r, g, b, a)
+            icColor = { r, g, b, a }
+            if origVC then return origVC(self, r, g, b, a) end
+        end
+    end
+    hud.SyncRefreshButton()
+    check((hud.refreshButton:GetAlpha() or 1) == 0.55 and (not icColor or icColor[4] == 1),
+        'Quick Look disabled Quick Refresh avoids double-alpha (btn=0.55, icon alpha=1.0)')
+    local qr1 = hud.CollectQuickRefreshItems()
+    local qr2 = hud.CollectQuickRefreshItems()
+    check(qr1 == qr2, 'Quick Look CollectQuickRefreshItems caches result table between calls')
+
+    hud.closeButton:GetScript('OnEnter')(hud.closeButton)
+    check(GameTooltip:IsShown() and GameTooltip._lines and GameTooltip._lines[1] == 'Close Quick Look',
+        'Quick Look closeButton shows Close Quick Look tooltip')
+    local prevSkin = ns.Theme.GetSkin()
+    ns.Theme.SetSkin('goblin', true)
+    check(hud.addButton.skinCtaHover ~= nil and hud.addButton.skinCtaHover:IsShown(),
+        'Warcraft skin enables Quick Look addButton skinCtaHover highlight')
+    ns.Theme.SetSkin('standard', true)
+    check(hud.addButton.skinCtaHover ~= nil and not hud.addButton.skinCtaHover:IsShown(),
+        'Standard skin hides Quick Look addButton skinCtaHover highlight')
+    ns.Theme.SetSkin(prevSkin, true)
+
+    -- 5. Quick Look moverScrollTrack hit insets + smooth thumb dragging
+    local dragRow = {
+        key = 'cycle1-five-reagents',
+        name = 'Five Reagent Drag Test',
+        prof = 'alchemy',
+        requiredSkill = 300,
+        outputItemID = 13512,
+        sourceLabel = 'Trainer',
+        recipe = { outputItemID = 13512, reagents = { { 13468, 1 }, { 13463, 30 }, { 13465, 10 }, { 8925, 1 }, { 3371, 2 } } },
+    }
+    provider.OpenQuickLook(dragRow, true)
+    local track = hud.moverScrollTrack
+    check(track:IsShown() and hud.moverOffset == 0, 'Five-reagent Quick Look shows scrollbar at offset 0')
+    local oldCursor = GetCursorPosition
+    local oldMouseDown = _G.IsMouseButtonDown
+    local curY = track:GetTop() - 10
+    local mouseHeld = true
+    GetCursorPosition = function() return 0, curY end
+    _G.IsMouseButtonDown = function() return mouseHeld end
+    track:GetScript('OnMouseDown')(track, 'LeftButton')
+    check(track._dragging == true and type(track:GetScript('OnUpdate')) == 'function',
+        'Pressing Quick Look scrollbar thumb starts drag OnUpdate')
+    curY = track:GetTop() - 32
+    track:GetScript('OnUpdate')(track, 0.016)
+    check(hud.moverOffset == 1, 'Dragging Quick Look scrollbar thumb updates moverOffset smoothly')
+    mouseHeld = false
+    track:GetScript('OnUpdate')(track, 0.016)
+    check(track._dragging == false and track:GetScript('OnUpdate') == nil,
+        'Releasing mouse stops Quick Look scrollbar drag and clears OnUpdate')
+    GetCursorPosition = oldCursor
+    _G.IsMouseButtonDown = oldMouseDown
+
+    -- 6. Quick Look setWindow respects hud.context.db without mutating _G.MerchantMasterDB
+    local customDB = { quickLookWindow = '7d' }
+    local origGlobalWin = MerchantMasterDB.quickLookWindow
+    MerchantMasterDB.quickLookWindow = '7d'
+    hud.context.db = customDB
+    hud.win24Btn:Click('LeftButton')
+    check(customDB.quickLookWindow == '24h' and MerchantMasterDB.quickLookWindow == '7d',
+        'Quick Look setWindow writes to hud.context.db without bare global SETGLOBAL')
+    MerchantMasterDB.quickLookWindow = origGlobalWin
+
+    -- 7. Quick Look reposition viewport-height clamp only when height*fit > available screen height
+    local qParent = hud:GetParent() or app.panel
+    local origPW, origPH = qParent.GetWidth, qParent.GetHeight
+    local origUW, origUH = UIParent.GetWidth, UIParent.GetHeight
+    qParent.GetWidth = function() return 1100 end
+    qParent.GetHeight = function() return 700 end
+    UIParent.GetWidth = function() return 1400 end
+    UIParent.GetHeight = function() return 900 end
+    hud.Reposition(true)
+    check(math.abs(hud:GetScale() - 1) < 0.001, 'Quick Look uses scale=1 on normal 1400x900 viewport')
+    UIParent.GetHeight = function() return 360 end
+    hud.Reposition(true)
+    check(hud:GetScale() < 1 and (hud:GetHeight() * hud:GetScale()) <= 345,
+        'Quick Look clamps scale when viewport height is shorter than HUD')
+    UIParent.GetHeight = function() return 900 end
+    hud.Reposition(true)
+    check(math.abs(hud:GetScale() - 1) < 0.001, 'Quick Look restores scale=1 on normal viewport height')
+    qParent.GetWidth, qParent.GetHeight = origPW, origPH
+    UIParent.GetWidth, UIParent.GetHeight = origUW, origUH
+
+    provider.CloseQuickLook()
+    check(not GameTooltip:IsShown(), 'Closing Quick Look hides any open Quick Look tooltip')
+    if ns.MarketScan then ns.MarketScan.IsAHOpen = origIsAHOpen end
+    allPill:Click('LeftButton'); drain()
+    app.resetSuperListFilters(); drain()
     app.panel:Hide()
 end
 

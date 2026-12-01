@@ -2356,12 +2356,12 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Bag-Crate Targeted Price Scanner (My Bag Crates tab)
 
-local PRICE_SORT = Enum and Enum.AuctionHouseSortOrder and { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } } or {}
-local QUERY_GAP, ANSWER_WAIT, TRIES = 1, 6, 3
-local SNIPER_QUERY_GAP, SNIPER_MAX_GAP, SNIPER_ANSWER_WAIT, SNIPER_TRIES = 0.05, 0.35, 4, 1
+bagScan.PRICE_SORT = Enum and Enum.AuctionHouseSortOrder and { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } } or {}
+bagScan.QUERY_GAP, bagScan.ANSWER_WAIT, bagScan.TRIES = 1, 6, 3
+bagScan.SNIPER_QUERY_GAP, bagScan.SNIPER_MAX_GAP, bagScan.SNIPER_ANSWER_WAIT, bagScan.SNIPER_TRIES = 0.05, 0.35, 4, 1
 local nextBagJob, sendBagJob
 
-local function whenBagScanReady(fn, job, moreAttempt)
+function bagScan.whenBagScanReady(fn, job, moreAttempt)
 	if job and bagScan.job ~= job then return end
 	if moreAttempt and (not job or job.moreAttempt ~= moreAttempt) then return end
 	if job then
@@ -2374,12 +2374,12 @@ local function whenBagScanReady(fn, job, moreAttempt)
 	local isCheck = (job and job.sniperKind == "check")
 	if ns.AHChannel and ns.AHChannel.IsBusy and ns.AHChannel.IsBusy("market_scan") then
 		if C_Timer and C_Timer.After then
-			C_Timer.After(isCheck and 0.10 or 0.25, function() whenBagScanReady(fn, job, moreAttempt) end)
+			C_Timer.After(isCheck and 0.10 or 0.25, function() bagScan.whenBagScanReady(fn, job, moreAttempt) end)
 		end
 		return
 	end
 	if job and job.sniperKind == "queue" and ns.SniperEngine and ns.SniperEngine.purchase ~= nil then
-		C_Timer.After(0.25, function() whenBagScanReady(fn, job, moreAttempt) end)
+		C_Timer.After(0.25, function() bagScan.whenBagScanReady(fn, job, moreAttempt) end)
 		return
 	end
 	local now = GetTime and GetTime() or 0
@@ -2391,14 +2391,14 @@ local function whenBagScanReady(fn, job, moreAttempt)
 		gap = 0
 	elseif job and job.isQuickRefresh then
 		if job.throttled then
-			gap = bagScan.sniperGap or SNIPER_QUERY_GAP
+			gap = bagScan.sniperGap or bagScan.SNIPER_QUERY_GAP
 		else
-			gap = job.isQuickRefreshBatch and 0 or SNIPER_QUERY_GAP
+			gap = job.isQuickRefreshBatch and 0 or bagScan.SNIPER_QUERY_GAP
 		end
 	elseif fastGap then
-		gap = bagScan.sniperGap or SNIPER_QUERY_GAP
+		gap = bagScan.sniperGap or bagScan.SNIPER_QUERY_GAP
 	else
-		gap = QUERY_GAP
+		gap = bagScan.QUERY_GAP
 	end
 	local wait = (isCheck or isFirstQR) and 0 or ((bagScan.lastSent or 0) + gap - now)
 	local cah = tableValue(C_AuctionHouse)
@@ -2410,16 +2410,16 @@ local function whenBagScanReady(fn, job, moreAttempt)
 		ahReady = (okR and readable(rVal) and rVal and true or false)
 	end
 	if wait > 0 then
-		C_Timer.After(wait, function() whenBagScanReady(fn, job, moreAttempt) end)
+		C_Timer.After(wait, function() bagScan.whenBagScanReady(fn, job, moreAttempt) end)
 	elseif ahReady then
 		bagScan.lastSent = now
 		fn()
 	else
 		if job and job.isQuickRefresh then job.throttled = true end
 		if fastGap and not isCheck then
-			bagScan.sniperGap = math.min(SNIPER_MAX_GAP, (bagScan.sniperGap or SNIPER_QUERY_GAP) + 0.10)
+			bagScan.sniperGap = math.min(bagScan.SNIPER_MAX_GAP, (bagScan.sniperGap or bagScan.SNIPER_QUERY_GAP) + 0.10)
 		end
-		local again = function() whenBagScanReady(fn, job, moreAttempt) end
+		local again = function() bagScan.whenBagScanReady(fn, job, moreAttempt) end
 		bagScan.onReady = again
 		local pollWait = isCheck and 0.10 or (fastGap and 0.25 or 0.5)
 		C_Timer.After(pollWait, function()
@@ -2437,7 +2437,7 @@ local function runBagJobs()
 	return jobs
 end
 
-local function updateBagScanning()
+function bagScan.updateBagScanning()
 	wipe(app.scanning)
 	for _, job in pairs(runBagJobs()) do
 		if job and job.targets then
@@ -2521,7 +2521,7 @@ local function recordOrderBookLots(itemID, lots, whole, economy, complete, marke
 	end
 end
 
-local ITEM_TIME_LEFT = { [0] = 0, [1] = 1800, [2] = 7200, [3] = 43200 }
+bagScan.ITEM_TIME_LEFT = { [0] = 0, [1] = 1800, [2] = 7200, [3] = 43200 }
 
 local function readSearchLot(info, commodity)
 	if not tableValue(info) then return nil, false end
@@ -2540,7 +2540,7 @@ local function readSearchLot(info, commodity)
 		if not readable(owned) then return nil, false end
 		competitorQty = owned and 0 or qty
 		rawPrice = info.buyoutAmount
-		remain = ITEM_TIME_LEFT[safeNumber(info.timeLeft)]
+		remain = bagScan.ITEM_TIME_LEFT[safeNumber(info.timeLeft)]
 	end
 	if not readable(rawPrice) then return nil, false end
 	if rawPrice ~= nil then
@@ -3042,7 +3042,7 @@ local function finishBagJob(lots, whole, failed, complete, marketMinPrice, marke
 				ns.ConsoleEngine.RecordAHScan("deep_lot", { items = doneLots, economy = job.economy })
 			end
 		end
-		updateBagScanning()
+		bagScan.updateBagScanning()
 		if not skipQuickRefreshUI and app.refresh then app.refresh() end
 		notifyScanProgress()
 	elseif #bagScan.queue == 0 then
@@ -3057,7 +3057,7 @@ local function finishBagJob(lots, whole, failed, complete, marketMinPrice, marke
 	end
 end
 
-local function largestQty(job)
+function bagScan.largestQty(job)
 	local qty = job.orderBookQty or 0
 	for _, target in ipairs(job.targets or {}) do qty = math.max(qty, target.qty) end
 	return math.max(1, qty)
@@ -3067,28 +3067,28 @@ local function armBagTimeout(job)
 	if bagScan.timer then bagScan.timer:Cancel() end
 	local answerWait
 	if job and job.isSniper then
-		answerWait = SNIPER_ANSWER_WAIT
+		answerWait = bagScan.SNIPER_ANSWER_WAIT
 	elseif job and job.isQuickRefresh then
 		answerWait = job.isQuickRefreshBatch and 2.5 or 1.5
 	else
-		answerWait = ANSWER_WAIT
+		answerWait = bagScan.ANSWER_WAIT
 	end
 	bagScan.timer = C_Timer.NewTimer(answerWait, function()
 		if bagScan.job ~= job then return end
 		local maxTries
 		if job and job.isSniper then
-			maxTries = SNIPER_TRIES
+			maxTries = bagScan.SNIPER_TRIES
 		elseif job and job.isQuickRefresh then
 			maxTries = job.throttled and 2 or 1
 		else
-			maxTries = TRIES
+			maxTries = bagScan.TRIES
 		end
 		job.tries = (job.tries or 1) + 1
 		if job.tries > maxTries then finishBagJob(nil, nil, true) else sendBagJob(job) end
 	end)
 end
 
-local function commodityKind(key)
+function bagScan.commodityKind(key)
 	local info = C_AuctionHouse.GetItemKeyInfo and tableValue(C_AuctionHouse.GetItemKeyInfo(key))
 	local kind = info and info.isCommodity
 	if readable(kind) and type(kind) == "boolean" then return kind end
@@ -3103,7 +3103,7 @@ sendBagJob = function(job)
 	local attempt = job.attempt
 	if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
 	if not job.isSniper then notifyScanProgress() end
-	whenBagScanReady(function()
+	bagScan.whenBagScanReady(function()
 		if bagScan.job ~= job or job.attempt ~= attempt then return end
 		job.quickRefreshFirst = nil
 		job.answered, job.received = nil, nil
@@ -3119,7 +3119,7 @@ sendBagJob = function(job)
 			if searchKeysFn and type(job.batchKeys) == "table" and #job.batchKeys > 0 then
 				job.browseToken = attempt
 				bagScan.itemKeysDispatch = job.batchKeys
-				local okCall = pcall(searchKeysFn, job.batchKeys, PRICE_SORT)
+				local okCall = pcall(searchKeysFn, job.batchKeys, bagScan.PRICE_SORT)
 				bagScan.itemKeysDispatch = nil
 				if not okCall then
 					job.browseToken = nil
@@ -3132,23 +3132,23 @@ sendBagJob = function(job)
 			job.stage = "search"
 			local key = job.itemKey or C_AuctionHouse.MakeItemKey(job.itemID)
 			job.itemKey = key
-			job.isCommodity = commodityKind(key)
+			job.isCommodity = bagScan.commodityKind(key)
 			if ns.SellerStats and not job.sellers and not job.isSniper and not job.isQuickRefresh then job.sellers = ns.SellerStats.Begin(key, job.economy) end
 			local hasResults = C_AuctionHouse.HasSearchResults and C_AuctionHouse.HasSearchResults(key)
 			if job.isSniper and job.isCommodity ~= true and C_AuctionHouse.SendSearchQuery then
-				C_AuctionHouse.SendSearchQuery(key, PRICE_SORT, true)
+				C_AuctionHouse.SendSearchQuery(key, bagScan.PRICE_SORT, true)
 			elseif hasResults and job.isCommodity == true and C_AuctionHouse.RefreshCommoditySearchResults then
 				C_AuctionHouse.RefreshCommoditySearchResults(job.itemID)
 			elseif hasResults and job.isCommodity == false and C_AuctionHouse.RefreshItemSearchResults then
 				C_AuctionHouse.RefreshItemSearchResults(key)
 			elseif C_AuctionHouse.SendSearchQuery then
-				C_AuctionHouse.SendSearchQuery(key, PRICE_SORT, job.isSniper == true)
+				C_AuctionHouse.SendSearchQuery(key, bagScan.PRICE_SORT, job.isSniper == true)
 			else finishBagJob(nil, nil, true)
 			end
 		else
 			job.stage = "browse"
 			ensureMarketScanHooks()
-			local query = { searchString = job.item, sorts = PRICE_SORT, filters = {}, itemClassFilters = {} }
+			local query = { searchString = job.item, sorts = bagScan.PRICE_SORT, filters = {}, itemClassFilters = {} }
 			job.browseToken, bagBrowseDispatch = attempt, query
 			C_AuctionHouse.SendBrowseQuery(query)
 			bagBrowseDispatch = nil
@@ -3156,7 +3156,7 @@ sendBagJob = function(job)
 	end, job)
 end
 
-local function restoreAHView()
+function bagScan.restoreAHView()
 	local ah = AuctionHouseFrame
 	if not (ah and ah:IsShown() and ah.RefreshSearchResults and AuctionHouseSearchContext) then return end
 	local buy = ah.CommoditiesBuyFrame
@@ -3173,7 +3173,7 @@ end
 nextBagJob = function(prevWasSniper)
 	local job = table.remove(bagScan.queue, 1)
 	if not job then
-		if not prevWasSniper then restoreAHView() end
+		if not prevWasSniper then bagScan.restoreAHView() end
 		return
 	end
 	local ahOpen, hasModernAH = MarketScan.IsAHOpen()
@@ -3227,7 +3227,7 @@ nextBagJob = function(prevWasSniper)
 	sendBagJob(job)
 end
 
-local function scanQuickRefreshBatch(updated, addedBatch)
+function bagScan.scanQuickRefreshBatch(updated, addedBatch)
 	local job = bagScan.job
 	if not job or not job.isQuickRefreshBatch or job.stage ~= "batch_keys"
 		or not job.browseToken or not job.answered then
@@ -3310,7 +3310,7 @@ local function scanQuickRefreshBatch(updated, addedBatch)
 			local moreAttempt = job.moreAttempt
 			local token = job.browseToken
 			if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
-			whenBagScanReady(function()
+			bagScan.whenBagScanReady(function()
 				if bagScan.job == job and job.browseToken == token and job.morePending == count and job.moreAttempt == moreAttempt then
 					armBagTimeout(job)
 					local okM = pcall(reqMoreFn)
@@ -3405,7 +3405,7 @@ local function scanBrowsed(addedBatch)
 		job.morePending = count
 		local token = job.browseToken
 		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
-		whenBagScanReady(function()
+		bagScan.whenBagScanReady(function()
 			if not job.itemID and job.browseToken == token and job.morePending == count then
 				armBagTimeout(job)
 				C_AuctionHouse.RequestMoreBrowseResults()
@@ -3439,7 +3439,7 @@ local function scanCommodity(itemID)
 		end
 	end
 	job.pagesFetched = (job.pagesFetched or 0) + 1
-	local _, short = lotsPrice(lots, false, largestQty(job))
+	local _, short = lotsPrice(lots, false, bagScan.largestQty(job))
 	local full = C_AuctionHouse.HasFullCommoditySearchResults and C_AuctionHouse.HasFullCommoditySearchResults(itemID)
 	full = readable(full) and full == true
 	local maxPages = job.maxPages or 20
@@ -3448,7 +3448,7 @@ local function scanCommodity(itemID)
 	if short and not full and underPageCap and not stalled and C_AuctionHouse.RequestMoreCommoditySearchResults then
 		job.morePending = num
 		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
-		whenBagScanReady(function()
+		bagScan.whenBagScanReady(function()
 			if bagScan.job == job then
 				armBagTimeout(job)
 				C_AuctionHouse.RequestMoreCommoditySearchResults(itemID)
@@ -3511,14 +3511,14 @@ local function scanItems(itemKey, precomputedSig)
 	if hasSupply then noteVariant(job.itemKey, job.economy) end
 	if job.sellers then ns.SellerStats.Observe(job.sellers, rows, full, hasSupply) end
 	table.sort(lots, function(a, b) return a.price / a.n < b.price / b.n end)
-	local _, short = lotsPrice(lots, true, largestQty(job))
+	local _, short = lotsPrice(lots, true, bagScan.largestQty(job))
 	local maxPages = job.maxPages or 20
 	local underPageCap = job.pagesFetched < maxPages
 	local stalled = job.morePending and num <= job.morePending
 	if (short or job.countSellers) and not full and underPageCap and not stalled and C_AuctionHouse.RequestMoreItemSearchResults then
 		job.morePending = num
 		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
-		whenBagScanReady(function()
+		bagScan.whenBagScanReady(function()
 			if bagScan.job == job then
 				armBagTimeout(job)
 				C_AuctionHouse.RequestMoreItemSearchResults(job.itemKey)
@@ -3560,7 +3560,7 @@ local function scanBagCrates(crates)
 	app.cancelMarketScan(false)
 	local counts = ownedCounts()
 	for _, crate in ipairs(crates or bagCrates()) do queueBagCrate(crate, counts) end
-	updateBagScanning()
+	bagScan.updateBagScanning()
 	if app.refresh then app.refresh() end
 	if not bagScan.job then nextBagJob() end
 end
@@ -4069,7 +4069,7 @@ local function handleSearchResult(value, commodity, received)
 	if job and job.stage == "search" then
 		local unkeyed = commodity and readable(value) and value == nil
 		if itemID == job.itemID or unkeyed then
-			if job.isCommodity == nil then job.isCommodity = commodityKind(job.itemKey) end
+			if job.isCommodity == nil then job.isCommodity = bagScan.commodityKind(job.itemKey) end
 			if job.isCommodity ~= nil and commodity ~= job.isCommodity then return end
 			if commodity then
 				if not isBaseItemKey(job.itemKey) or (unkeyed and job.isCommodity ~= true) then return end
@@ -14971,7 +14971,7 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 				bagScan.job.answered, bagScan.job.browseRows, bagScan.job.morePending = true, nil, nil
 			end
 			if bagScan.job.isQuickRefreshBatch then
-				scanQuickRefreshBatch(updated, arg1)
+				bagScan.scanQuickRefreshBatch(updated, arg1)
 			else
 				scanBrowsed(arg1)
 			end
@@ -14980,7 +14980,7 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 		end
 	elseif event == "AUCTION_HOUSE_BROWSE_FAILURE" or event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
 		if event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
-			bagScan.sniperGap = math.min(SNIPER_MAX_GAP, math.max((bagScan.sniperGap or SNIPER_QUERY_GAP) + 0.10, 0.20))
+			bagScan.sniperGap = math.min(bagScan.SNIPER_MAX_GAP, math.max((bagScan.sniperGap or bagScan.SNIPER_QUERY_GAP) + 0.10, 0.20))
 			if bagScan.job and bagScan.job.isQuickRefresh then
 				local qJob = bagScan.job
 				qJob.throttled = true
@@ -14997,7 +14997,7 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 						if reqMoreFn then
 							qJob.moreAttempt = (qJob.moreAttempt or 0) + 1
 							local moreAttempt = qJob.moreAttempt
-							whenBagScanReady(function()
+							bagScan.whenBagScanReady(function()
 								if bagScan.job == qJob and qJob.browseToken == token and qJob.morePending == pendingCount and qJob.moreAttempt == moreAttempt then
 									armBagTimeout(qJob)
 									local okM = pcall(reqMoreFn)
@@ -15026,8 +15026,8 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 			say(L.noAnswer)
 		end
 	elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
-		if bagScan.sniperGap and bagScan.sniperGap > SNIPER_QUERY_GAP then
-			bagScan.sniperGap = math.max(SNIPER_QUERY_GAP, bagScan.sniperGap - 0.05)
+		if bagScan.sniperGap and bagScan.sniperGap > bagScan.SNIPER_QUERY_GAP then
+			bagScan.sniperGap = math.max(bagScan.SNIPER_QUERY_GAP, bagScan.sniperGap - 0.05)
 		end
 		if not marketScan.active and not bagScan.job and app.wanted and app.wanted.pendingBar then
 			local b = app.wanted.pendingBar

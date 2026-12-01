@@ -836,9 +836,10 @@ function Window.MakeDragHandle(handle, target, onStop, opts)
             local invEffScale = 1 / effScale
             local invScale = 1 / scale
             local curW = (target.GetWidth and number(target:GetWidth(), 0) or 0) * scale
+            local curH = (target.GetHeight and number(target:GetHeight(), 0) or 0) * scale
             local hiX = math.max(math.max(0, sw - math.min(curW, sw)), left0 * scale)
             local minX = math.min(0, left0 * scale)
-            local minY = math.min(math.min(40, sh), top0 * scale)
+            local minY = math.min(math.min(math.max(40, curH), sh), top0 * scale)
             local hiY = math.max(sh, top0 * scale)
             local lastCx, lastCy = cx0, cy0
             local lastL, lastT = left0, top0
@@ -859,9 +860,12 @@ function Window.MakeDragHandle(handle, target, onStop, opts)
                         stopDrag(false)
                         return
                     end
-                    if _G and type(_G.IsMouseButtonDown) == 'function' and not _G.IsMouseButtonDown('LeftButton') then
-                        stopDrag(true)
-                        return
+                    if _G and type(_G.IsMouseButtonDown) == 'function' then
+                        local okBtn, down = pcall(_G.IsMouseButtonDown, 'LeftButton')
+                        if okBtn and not (issecretvalue and issecretvalue(down)) and down == false then
+                            stopDrag(true)
+                            return
+                        end
                     end
                     local cur = _G and _G.GetCursorPosition
                     if type(cur) ~= 'function' then return end
@@ -1222,10 +1226,33 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
         popover:ClearAllPoints()
         local anchor = ctrl.anchorBtn
         if isFrameObject(anchor) then
-            popover:SetPoint('TOPRIGHT', anchor, 'BOTTOMRIGHT', 0, -6)
+            local flipUp = false
+            if type(anchor.GetBottom) == 'function' then
+                local okB, rawB = pcall(anchor.GetBottom, anchor)
+                local anchorBottom = okB and number(rawB, nil) or nil
+                if anchorBottom ~= nil then
+                    local scale = (anchor.GetEffectiveScale and number(anchor:GetEffectiveScale(), nil))
+                        or (anchor.GetScale and number(anchor:GetScale(), 1)) or 1
+                    local uiScale = (UIParent and UIParent.GetEffectiveScale and number(UIParent:GetEffectiveScale(), 1)) or 1
+                    if scale <= 0 then scale = 1 end
+                    if uiScale <= 0 then uiScale = 1 end
+                    local relScale = scale / uiScale
+                    if (anchorBottom * relScale - popH - 10) < 8 then
+                        flipUp = true
+                    end
+                end
+            end
+            popover._flippedUp = flipUp
+            if flipUp then
+                popover:SetPoint('BOTTOMRIGHT', anchor, 'TOPRIGHT', 0, 6)
+            else
+                popover:SetPoint('TOPRIGHT', anchor, 'BOTTOMRIGHT', 0, -6)
+            end
         elseif isFrameObject(panel) then
+            popover._flippedUp = false
             popover:SetPoint('TOPRIGHT', panel, 'TOPRIGHT', -12, -56)
         else
+            popover._flippedUp = false
             popover:SetPoint('CENTER', UIParent, 'CENTER', 0, 0)
         end
     end

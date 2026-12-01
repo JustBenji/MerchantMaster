@@ -455,4 +455,85 @@ do
     check(mp.width == 1640 and mp.height == 810, 'Exiting compact minimized mode restores full 1640x810 dimensions')
     _G.MerchantMasterDB = nil
 end
+
+-- Cycle 1: MakeDragHandle bottom clamp keeps full window on-screen, pcall+secret IsMouseButtonDown, and Opacity popover upward flip
+do
+    UIParent.width = 1920; UIParent.height = 1080; UIParent.scale = 1
+    local tall = F.widget(UIParent)
+    tall:SetSize(1320, 730)
+    tall.left, tall.top, tall.scale = 200, 900, 1
+    local hdr = F.widget(tall)
+    ns.Window.MakeDragHandle(hdr, tall)
+    F.cursor(400, 900)
+    hdr:Fire('OnDragStart')
+    -- Try dragging way down past bottom edge (cy drops 1000px)
+    F.cursor(400, -100)
+    tall._mmDragDriver:Fire('OnUpdate', 0.016)
+    check(tall.top >= 730, 'Cycle 1: MakeDragHandle clamps tall window bottom edge on-screen (top >= 730, got ' .. tostring(tall.top) .. ')')
+
+    -- IsMouseButtonDown throwing or returning secret value never breaks OnUpdate
+    local origDown = _G.IsMouseButtonDown
+    local origSV = _G.issecretvalue
+    _G.IsMouseButtonDown = function() error('blocked') end
+    check(pcall(function() tall._mmDragDriver:Fire('OnUpdate', 0.016) end) == true and ns.Window.IsDragging(tall),
+        'Cycle 1: MakeDragHandle wraps IsMouseButtonDown in pcall')
+    local secDown = { __sec = true }
+    _G.issecretvalue = function(v) return v == secDown end
+    _G.IsMouseButtonDown = function() return secDown end
+    check(pcall(function() tall._mmDragDriver:Fire('OnUpdate', 0.016) end) == true and ns.Window.IsDragging(tall),
+        'Cycle 1: MakeDragHandle ignores secret IsMouseButtonDown return')
+    _G.IsMouseButtonDown = origDown
+    _G.issecretvalue = origSV
+    hdr:Fire('OnDragStop')
+
+    -- Opacity popover flips upward when anchor button is near screen bottom
+    local origCF = _G.CreateFrame
+    _G.CreateFrame = function(kind, name, parent)
+        local w = F.widget(parent)
+        w.kind = kind; w.name = name
+        w._pts = {}
+        local origSet = w.SetPoint
+        function w:SetPoint(pt, rel, relPt, x, y)
+            self._pts[#self._pts + 1] = { pt, rel, relPt, x or 0, y or 0 }
+            return origSet(self, pt, rel, relPt, x, y)
+        end
+        local origClr = w.ClearAllPoints
+        function w:ClearAllPoints()
+            self._pts = {}
+            return origClr(self)
+        end
+        function w:CreateTexture()
+            local t = F.widget(self)
+            function t:SetTexture() end
+            function t:SetVertexColor() end
+            function t:SetColorTexture() end
+            return t
+        end
+        function w:CreateFontString()
+            local fs = F.widget(self)
+            function fs:SetText(s) self._text = s end
+            function fs:SetTextColor() end
+            function fs:SetJustifyH() end
+            function fs:SetWordWrap() end
+            return fs
+        end
+        return w
+    end
+    local opPanel = F.widget(UIParent)
+    local lowBtn = F.widget(opPanel)
+    lowBtn.scale = 1
+    lowBtn.GetBottom = function() return 40 end
+    local opCtrl = ns.Window.CreateOpacityControl(opPanel, lowBtn)
+    opCtrl:Show()
+    local ptLow = opCtrl.popover._pts[1]
+    check(opCtrl.popover._flippedUp == true and ptLow and ptLow[1] == 'BOTTOMRIGHT' and ptLow[3] == 'TOPRIGHT' and ptLow[5] == 6,
+        'Cycle 1: Opacity popover flips upward (BOTTOMRIGHT -> TOPRIGHT, +6) near screen bottom')
+    lowBtn.GetBottom = function() return 800 end
+    opCtrl:Show()
+    local ptHigh = opCtrl.popover._pts[1]
+    check(opCtrl.popover._flippedUp == false and ptHigh and ptHigh[1] == 'TOPRIGHT' and ptHigh[3] == 'BOTTOMRIGHT' and ptHigh[5] == -6,
+        'Cycle 1: Opacity popover anchors below (TOPRIGHT -> BOTTOMRIGHT, -6) with ample bottom room')
+    opCtrl:Hide()
+    _G.CreateFrame = origCF
+end
 print('WP5 window: '..F.count..' assertions, 0 failures')

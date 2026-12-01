@@ -948,6 +948,25 @@ do
 		"resetAllItemsFilters resets allItemsItemCategory and button label back to Category: All")
 	check(#(ns.AllItems.GetFilteredRows() or {}) == #uiBaseRows,
 		"resetAllItemsFilters restores full catalog count")
+
+	-- Cycle 1 UI regressions: All Items categoryButton tooltip + reset/filters tooltips mention category
+	view.categoryButton:GetScript("OnEnter")(view.categoryButton)
+	local catTip = table.concat(GameTooltip._lines or {}, "\n")
+	check(GameTooltip:IsShown() and catTip:find("Item Category", 1, true) ~= nil
+		and catTip:find("Right-click: Category: All", 1, true) ~= nil,
+		"All Items categoryButton shows Item Category tooltip with right-click hint")
+	view.categoryButton:GetScript("OnLeave")(view.categoryButton)
+	check(not GameTooltip:IsShown(), "All Items categoryButton OnLeave hides GameTooltip")
+
+	view.resetButton:GetScript("OnEnter")(view.resetButton)
+	local resetTip = table.concat(GameTooltip._lines or {}, "\n"):lower()
+	check(resetTip:find("category", 1, true) ~= nil, "All Items resetButton tooltip mentions category")
+	view.resetButton:GetScript("OnLeave")(view.resetButton)
+
+	view.filtersButton:GetScript("OnEnter")(view.filtersButton)
+	local filtersTip = table.concat(GameTooltip._lines or {}, "\n"):lower()
+	check(filtersTip:find("category", 1, true) ~= nil, "All Items filtersButton tooltip mentions category")
+	view.filtersButton:GetScript("OnLeave")(view.filtersButton)
 end
 
 print(string.format("OK: test_all_items (%d assertions)", host.assertions()))

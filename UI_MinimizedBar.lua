@@ -39,6 +39,8 @@ local state = {
 	mouseWatcher = nil,
 	drawerOpen = false,
 	pendingKeyboardDisable = false,
+	dirty = false,
+	lastThemeSig = nil,
 	lastTelemetry = nil,
 	lastStyle = nil,
 }
@@ -197,9 +199,16 @@ end
 
 local function isAHOpen()
 	if ns.MarketScan and type(ns.MarketScan.IsAHOpen) == "function" then
-		local ok, open = pcall(ns.MarketScan.IsAHOpen)
-		if ok and not isSecret(open) then return open == true end
+		local ok, open, hasModern = pcall(ns.MarketScan.IsAHOpen)
+		if ok then
+			local rawOpen = (not isSecret(open) and open == true) and true or false
+			local modern = (not isSecret(hasModern) and hasModern == true) and true or false
+			return rawOpen and modern, rawOpen, modern
+		end
 	end
+	local rawCAH = _G.C_AuctionHouse
+	if rawCAH ~= nil and isSecret(rawCAH) then return false, false, false end
+	local modern = (type(rawCAH) == "table") and true or false
 	local function shownSafe(f)
 		if isSecret(f) or (type(f) ~= "table" and type(f) ~= "userdata") then return false end
 		local fn = f.IsShown
@@ -207,7 +216,74 @@ local function isAHOpen()
 		local ok, shown = pcall(fn, f)
 		return ok and not isSecret(shown) and shown == true
 	end
-	return shownSafe(_G.AuctionHouseFrame) or shownSafe(_G.AuctionFrame)
+	local rawOpen = shownSafe(_G.AuctionHouseFrame) or shownSafe(_G.AuctionFrame)
+	return rawOpen and modern, rawOpen, modern
+end
+
+local function isDraggingPanel()
+	return (ns.Window and ns.Window.IsDragging and state.panel and ns.Window.IsDragging(state.panel)) and true or false
+end
+
+local function smartTooltipAnchor(owner)
+	if not owner then return "ANCHOR_BOTTOM" end
+	local dr = state.drawer
+	if state.drawerOpen and dr and not dr._flippedUp then
+		local p = state.pill
+		if p and owner ~= dr and owner.GetParent then
+			local par = owner:GetParent()
+			if par == p or (par and par.GetParent and par:GetParent() == p) then
+				return "ANCHOR_TOP"
+			end
+		end
+	end
+	local bottom = (owner.GetBottom and safeNum(owner:GetBottom(), nil)) or nil
+	if bottom ~= nil then
+		local scale = (owner.GetEffectiveScale and safeNum(owner:GetEffectiveScale(), nil))
+			or (owner.GetScale and safeNum(owner:GetScale(), 1)) or 1
+		if scale <= 0 then scale = 1 end
+		if (bottom * scale) < 180 then
+			return "ANCHOR_TOP"
+		end
+	end
+	return "ANCHOR_BOTTOM"
+end
+
+local function visibleTextLen(txt)
+	local s = tostring(txt or "")
+	s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "  ")
+	return #s
+end
+
+local function applyAdaptiveFont(fs, baseSize, weight, txt)
+	if not fs then return end
+	local s = tostring(txt or "")
+	local shrink = (s:find("|T", 1, true) ~= nil) or (visibleTextLen(s) > 16)
+	local targetSize = shrink and (baseSize - 1) or baseSize
+	if fs._mmAdaptiveSize ~= targetSize then
+		fs._mmAdaptiveSize = targetSize
+		applyFont(fs, targetSize, weight)
+	end
+end
+
+local function clearHoveredStates()
+	local s = state.strip
+	if s then
+		for _, b in ipairs({ s.deBtn, s.buyerBtn, s.taskBtn, s.cartBtn, s.refreshBtn }) do
+			if b then b._hovered = false end
+		end
+	end
+	local p = state.pill
+	if p then
+		for _, b in ipairs({ p.cartBtn, p.refreshBtn, p.toolsBtn }) do
+			if b then b._hovered = false end
+		end
+	end
+	local dr = state.drawer
+	if dr then
+		for _, b in ipairs({ dr.deBtn, dr.buyerBtn, dr.taskBtn, dr.sniperBtn, dr.quickRefreshCartBtn }) do
+			if b then b._hovered = false end
+		end
+	end
 end
 
 local function isMouseOverFrame(frame)
@@ -350,7 +426,7 @@ function MinimizedBar.CollectTelemetry(appRef)
 	local cartCount = safeNum(basket.count, 0) or 0
 	local cartSpend = safeNum(basket.spend, 0) or 0
 	local cartRefreshCount = 0
-	if style == "pill" and app and type(app.collectCartQuickRefreshItems) == "function" then
+	if style == "pill" and state.drawerOpen and app and type(app.collectCartQuickRefreshItems) == "function" then
 		local cartRefreshIDs = app.collectCartQuickRefreshItems()
 		cartRefreshCount = type(cartRefreshIDs) == "table" and #cartRefreshIDs or 0
 	end
@@ -390,6 +466,8 @@ function MinimizedBar.CollectTelemetry(appRef)
 		ahStatus = refreshCtrl.state.status
 	end
 
+	local ahOpen, ahRawOpen, ahModern = isAHOpen()
+
 	return {
 		wealthTotal = wealthTotal,
 		change24h = change24h,
@@ -404,7 +482,9 @@ function MinimizedBar.CollectTelemetry(appRef)
 		cartSpend = cartSpend,
 		cartRefreshCount = cartRefreshCount,
 		taskCount = taskCount,
-		ahOpen = isAHOpen(),
+		ahOpen = ahOpen,
+		ahRawOpen = ahRawOpen,
+		ahModern = ahModern,
 		ahScanning = (marketState and marketState.active == true) or false,
 		ahStatus = ahStatus,
 		ahText = shortSync,
@@ -525,8 +605,8 @@ end
 local function showWealthTooltip(owner)
 	if not _G.GameTooltip then return end
 	local data = state.lastTelemetry or MinimizedBar.CollectTelemetry()
-	_G.GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
-	_G.GameTooltip:AddLine("MerchantMaster · 24h Wealth", 1, 0.88, 0.45)
+	_G.GameTooltip:SetOwner(owner, smartTooltipAnchor(owner))
+	_G.GameTooltip:AddLine("MerchantMaster \194\183 24h Wealth", 1, 0.88, 0.45)
 	_G.GameTooltip:AddDoubleLine("Total Wealth:", formatMoney(data.wealthTotal, false), 0.82, 0.86, 0.90, 1, 1, 1)
 	local signCol = (data.change24h >= 0) and { 0.30, 0.92, 0.56 } or { 1.0, 0.42, 0.45 }
 	_G.GameTooltip:AddDoubleLine(
@@ -547,10 +627,10 @@ end
 local function showAHStatusTooltip(owner)
 	if not _G.GameTooltip then return end
 	local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
-	_G.GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+	_G.GameTooltip:SetOwner(owner, smartTooltipAnchor(owner))
 	_G.GameTooltip:AddLine("Auction House Price Status", 1, 0.88, 0.45)
 	_G.GameTooltip:AddDoubleLine("Latest Data:", d.ahFullText or "AH Ready", 0.82, 0.86, 0.90, 1, 1, 1)
-	_G.GameTooltip:AddLine("Snap <age> = automated SnapshotData export · AH <age> = live in-game AH scan.", 0.82, 0.86, 0.90, true)
+	_G.GameTooltip:AddLine("Snap <age> = automated SnapshotData export \194\183 AH <age> = live in-game AH scan.", 0.82, 0.86, 0.90, true)
 	_G.GameTooltip:AddLine("Click the refresh icon to scan live AH prices.", 0.65, 0.85, 1, true)
 	liftTooltip()
 	_G.GameTooltip:Show()
@@ -560,13 +640,17 @@ local function showDrawerCartQRTooltip(owner)
 	if not _G.GameTooltip then return end
 	local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
 	local n = d.cartRefreshCount or 0
-	_G.GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+	_G.GameTooltip:SetOwner(owner, smartTooltipAnchor(owner))
 	if d.cartQR and d.cartQR.active then
 		_G.GameTooltip:AddLine("Quick Refresh Shopping List", 0.35, 0.80, 1.0)
 		_G.GameTooltip:AddLine(format("Scanning %d/%d... (click to cancel)", d.cartQR.done or 0, d.cartQR.total or n), 1, 1, 1)
 	elseif not d.ahOpen then
 		_G.GameTooltip:AddLine("Quick Refresh Shopping List", 1, 0.82, 0)
-		_G.GameTooltip:AddLine(format("Open the Auction House to scan these %d Shopping List items (including reagents).", n), 0.9, 0.9, 0.92, true)
+		if d.ahRawOpen and not d.ahModern then
+			_G.GameTooltip:AddLine("Quick Refresh requires the modern Auction House.", 0.9, 0.9, 0.92, true)
+		else
+			_G.GameTooltip:AddLine(format("Open the Auction House to scan these %d Shopping List items (including reagents).", n), 0.9, 0.9, 0.92, true)
+		end
 	elseif n <= 0 then
 		_G.GameTooltip:AddLine("Quick Refresh Shopping List (0 items)", 0.85, 0.88, 0.92)
 		_G.GameTooltip:AddLine("Add items to your Shopping Cart to quick refresh their live AH prices.", 0.82, 0.86, 0.90, true)
@@ -606,7 +690,7 @@ local function makeWindowControl(parent, kind, size, onClick, tooltip)
 	b:SetScript("OnClick", onClick)
 	b:SetScript("OnEnter", function(self)
 		if _G.GameTooltip and tooltip then
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine(tooltip, 1, 1, 1)
 			liftTooltip()
 			_G.GameTooltip:Show()
@@ -637,11 +721,11 @@ local function createIconToolButton(parent, size, iconPath, skinAssetKey, onClic
 	btn:SetScript("OnClick", onClick)
 	btn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		if not (ns.Window and ns.Window.IsDragging and ns.Window.IsDragging(state.panel)) then
+		if not isDraggingPanel() then
 			MinimizedBar.ApplyTheme()
 		end
 		if _G.GameTooltip then
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine(tooltipTitle or "", 1, 1, 1)
 			if tooltipDesc then
 				_G.GameTooltip:AddLine(tooltipDesc, 0.82, 0.86, 0.90, true)
@@ -652,7 +736,7 @@ local function createIconToolButton(parent, size, iconPath, skinAssetKey, onClic
 	end)
 	btn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		if not (ns.Window and ns.Window.IsDragging and ns.Window.IsDragging(state.panel)) then
+		if not isDraggingPanel() then
 			MinimizedBar.ApplyTheme()
 		end
 		hideTooltip()
@@ -942,10 +1026,10 @@ local function buildStripView(root)
 	cartBtn:SetScript("OnClick", triggerToggleCart)
 	cartBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		if _G.GameTooltip then
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine("Shopping Cart", 1, 1, 1)
 			_G.GameTooltip:AddDoubleLine("Items:", tostring(d.cartCount or 0), 0.82, 0.86, 0.90, 1, 1, 1)
 			_G.GameTooltip:AddDoubleLine("Est. Spend:", formatMoney(d.cartSpend or 0, false, "mm_merchant"), 0.82, 0.86, 0.90, 1, 0.86, 0.45)
@@ -956,7 +1040,7 @@ local function buildStripView(root)
 	end)
 	cartBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		hideTooltip()
 	end)
 	s.cartBtn = cartBtn
@@ -1002,10 +1086,10 @@ local function buildStripView(root)
 	refBtn:SetScript("OnClick", triggerAHRefresh)
 	refBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		if _G.GameTooltip then
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine("Refresh Auction House", 1, 1, 1)
 			_G.GameTooltip:AddLine(d.ahFullText or "AH Ready", 0.85, 0.88, 0.92)
 			_G.GameTooltip:AddLine(d.ahScanning and "Click to stop scan." or "Click to refresh AH prices.", 0.65, 0.85, 1)
@@ -1015,7 +1099,7 @@ local function buildStripView(root)
 	end)
 	refBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		hideTooltip()
 	end)
 	s.refreshBtn = refBtn
@@ -1066,14 +1150,14 @@ local function buildDrawerActionBtn(parent, w, h, iconPath, skinAssetKey, label,
 	btn:SetScript("OnClick", onClick)
 	btn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		if type(tooltipFn) == "function" then
 			tooltipFn(self)
 		end
 	end)
 	btn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		hideTooltip()
 	end)
 	return btn
@@ -1157,7 +1241,7 @@ local function buildPillDrawer()
 	drawer.deBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_flask"), "de_btn",
 		"Disenchant Helper", false, triggerDisenchant, function(self)
 			if not _G.GameTooltip then return end
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine("Disenchant Helper", 1, 1, 1)
 			_G.GameTooltip:AddLine("Select bag gear and keep clicking DISENCHANT without navigating menus.", 0.85, 0.85, 0.88, true)
 			_G.GameTooltip:AddLine("Click to toggle Disenchant Helper", 0.78, 0.62, 1)
@@ -1171,7 +1255,7 @@ local function buildPillDrawer()
 			if not _G.GameTooltip then return end
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
 			local cnt = d.cartCount or 0
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine("Buy Shopping List on AH", 1, 1, 1)
 			if cnt > 0 then
 				_G.GameTooltip:AddLine(format("%d item%s ready in Shopping List", cnt, cnt == 1 and "" or "s"), 0.85, 0.85, 0.88)
@@ -1188,7 +1272,7 @@ local function buildPillDrawer()
 			if not _G.GameTooltip then return end
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
 			local cnt = d.taskCount or 0
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine("Crafting Task List", 1, 1, 1)
 			if cnt > 0 then
 				_G.GameTooltip:AddLine(format("%d pending craft task%s", cnt, cnt == 1 and "" or "s"), 0.97, 0.84, 0.49)
@@ -1204,7 +1288,7 @@ local function buildPillDrawer()
 	drawer.sniperBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_bolt"), nil,
 		"Gap Sniper", false, triggerGapSniper, function(self)
 			if not _G.GameTooltip then return end
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine("Gap Sniper (opens main window)", 1, 1, 1)
 			_G.GameTooltip:AddLine("Restores the full MerchantMaster window and opens Gap Sniper.", 0.85, 0.85, 0.88, true)
 			liftTooltip()
@@ -1249,12 +1333,12 @@ local function buildPillDrawer()
 	qrBtn:SetScript("OnClick", triggerCartQuickRefresh)
 	qrBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		showDrawerCartQRTooltip(self)
 	end)
 	qrBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		hideTooltip()
 	end)
 	drawer.quickRefreshCartBtn = qrBtn
@@ -1336,10 +1420,10 @@ local function buildPillView(root)
 	cartBtn:SetScript("OnClick", triggerToggleCart)
 	cartBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		if _G.GameTooltip then
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine("Shopping Cart", 1, 1, 1)
 			_G.GameTooltip:AddDoubleLine("Items:", tostring(d.cartCount or 0), 0.82, 0.86, 0.90, 1, 1, 1)
 			_G.GameTooltip:AddDoubleLine("Est. Spend:", formatMoney(d.cartSpend or 0, false, "mm_merchant"), 0.82, 0.86, 0.90, 1, 0.86, 0.45)
@@ -1349,7 +1433,7 @@ local function buildPillView(root)
 	end)
 	cartBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		hideTooltip()
 	end)
 	p.cartBtn = cartBtn
@@ -1389,10 +1473,10 @@ local function buildPillView(root)
 	refBtn:SetScript("OnClick", triggerAHRefresh)
 	refBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		if _G.GameTooltip then
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine("Refresh Auction House", 1, 1, 1)
 			_G.GameTooltip:AddLine(d.ahFullText or "AH Ready", 0.85, 0.88, 0.92)
 			_G.GameTooltip:AddLine(d.ahScanning and "Click to stop scan." or "Click to refresh AH prices.", 0.65, 0.85, 1)
@@ -1402,7 +1486,7 @@ local function buildPillView(root)
 	end)
 	refBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		hideTooltip()
 	end)
 	p.refreshBtn = refBtn
@@ -1413,16 +1497,16 @@ local function buildPillView(root)
 	toolsBtn:SetPoint("LEFT", p, "LEFT", 332, 0)
 	toolsBtn.plate = makeSurface(toolsBtn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	toolsBtn.fs = toolsBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	toolsBtn.fs:SetPoint("LEFT", toolsBtn, "LEFT", 8, 0)
+	toolsBtn.fs:SetPoint("LEFT", toolsBtn, "LEFT", 6, 0)
 	toolsBtn.fs:SetJustifyH("LEFT")
 	toolsBtn.fs:SetWordWrap(false)
 	applyFont(toolsBtn.fs, 10, "semibold")
 	toolsBtn.fs:SetText("Tools")
 	toolsBtn.badge = createCountBadge(toolsBtn, 15)
-	toolsBtn.badge:SetPoint("LEFT", toolsBtn.fs, "RIGHT", 4, 0)
+	toolsBtn.badge:SetPoint("LEFT", toolsBtn.fs, "RIGHT", 3, 0)
 	toolsBtn.chevron = toolsBtn:CreateTexture(nil, "ARTWORK", nil, 3)
 	toolsBtn.chevron:SetSize(10, 10)
-	toolsBtn.chevron:SetPoint("RIGHT", toolsBtn, "RIGHT", -6, 0)
+	toolsBtn.chevron:SetPoint("RIGHT", toolsBtn, "RIGHT", -4, 0)
 	local chTex = getAsset("icon_chevron_down")
 	if chTex then toolsBtn.chevron:SetTexture(chTex) end
 	toolsBtn:SetScript("OnClick", function()
@@ -1430,11 +1514,11 @@ local function buildPillView(root)
 	end)
 	toolsBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		if _G.GameTooltip then
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
 			local tc = d.taskCount or 0
-			_G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine("Tools & Telemetry Drawer", 1, 1, 1)
 			_G.GameTooltip:AddLine("Click to expand 24h Gain, Today's Profit, and 1-click trade helpers.", 0.82, 0.86, 0.90, true)
 			if tc > 0 then
@@ -1448,7 +1532,7 @@ local function buildPillView(root)
 	end)
 	toolsBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		hideTooltip()
 	end)
 	p.toolsBtn = toolsBtn
@@ -1526,6 +1610,8 @@ end
 
 function MinimizedBar.CloseDrawer()
 	state.drawerOpen = false
+	hideTooltip()
+	clearHoveredStates()
 	if state.drawer then
 		disableDrawerEscape(state.drawer)
 		if state.drawer.Hide then
@@ -1662,6 +1748,9 @@ function MinimizedBar.ApplyTheme()
 	local style = MinimizedBar.GetStyle()
 	local T = getTheme()
 	local activeSkin = (T and type(T.GetSkin) == "function") and T.GetSkin() or "standard"
+	local skinSig = tostring(activeSkin) .. ":" .. tostring(pal.mode or "dark")
+	local skinChanged = (state.lastThemeSig ~= skinSig)
+	state.lastThemeSig = skinSig
 	local cartSkinTex = (custom and T and type(T.GetSkinAsset) == "function")
 		and T.GetSkinAsset(activeSkin, "cart_medallion") or nil
 
@@ -1697,7 +1786,7 @@ function MinimizedBar.ApplyTheme()
 	end
 
 	-- Concept 3 Strip Theme
-	if s then
+	if s and (skinChanged or style == "strip") then
 		paintUnitMedallion(s.crest, pal, custom, isLight)
 		paintPlate(s.wealthBox.plate, wellFill, wellStroke)
 		setColor(s.wealthFs, pal.text)
@@ -1741,7 +1830,7 @@ function MinimizedBar.ApplyTheme()
 	end
 
 	-- Concept 5 Pill Theme
-	if p then
+	if p and (skinChanged or style == "pill") then
 		paintUnitMedallion(p.crest, pal, custom, isLight)
 		setColor(p.wealthFs, pal.text)
 		setTexCol(p.div1, hairlineCol, hairlineAlpha)
@@ -1798,7 +1887,7 @@ function MinimizedBar.ApplyTheme()
 	end
 
 	-- Concept 5 Drawer Theme
-	if dr then
+	if dr and (skinChanged or (style == "pill" and state.drawerOpen)) then
 		paintPlate(dr.plate, pal.winBg or pal.cardBg, custom and (pal.frameBorder or pal.gold) or (pal.borderStrong or pal.border))
 		paintPlate(dr.telCard.plate, wellFill, wellStroke)
 		setTexCol(dr.metrics.sep2, hairlineCol, hairlineAlpha)
@@ -1844,30 +1933,31 @@ function MinimizedBar.ApplyTheme()
 		local qr = dr.quickRefreshCartBtn
 		local d = state.lastTelemetry
 		local qrDim = d and (not d.ahOpen) and not (d.cartQR and d.cartQR.active)
+		qr._qrDim = (qrDim == true)
 		local qrFill = qrDim and wellFill
 			or (qr._hovered and (pal.cardHover or pal.pillBuyBg or wellFill) or (pal.pillBuyBg or wellFill))
 		local qrStroke = qrDim and (pal.border or wellStroke)
 			or (pal.pillBuyBorder or pal.accentGreen or wellStroke)
 		paintPlate(qr.plate, qrFill, qrStroke)
-		local qrAlpha = qrDim and 0.55 or 1.0
+		local qrIconAlpha = qrDim and 0.65 or 1.0
 		if cartSkinTex then
 			qr.icon:SetSize(18, 18)
 			qr.icon:SetTexture(cartSkinTex)
-			setVertCol(qr.icon, { 1, 1, 1, 1 }, qrAlpha)
+			setVertCol(qr.icon, { 1, 1, 1, 1 }, qrIconAlpha)
 		else
 			qr.icon:SetSize(14, 14)
 			if qr._iconPath then qr.icon:SetTexture(qr._iconPath) end
-			setVertCol(qr.icon, pal.accentGreen or pal.text, qrAlpha)
+			setVertCol(qr.icon, pal.accentGreen or pal.text, qrIconAlpha)
 		end
 		if qr.icon and qr.icon.SetDesaturated then
 			qr.icon:SetDesaturated(qrDim == true)
 		end
-		setVertCol(qr.refIcon, pal.accentGreen or pal.text, qrAlpha)
+		setVertCol(qr.refIcon, pal.accentGreen or pal.text, qrIconAlpha)
 		if qr.refIcon and qr.refIcon.SetDesaturated then
 			qr.refIcon:SetDesaturated(qrDim == true)
 		end
-		setColor(qr.fs, qrDim and pal.textMuted or pal.text, qrAlpha)
-		setColor(qr.metaFs, qrDim and pal.textMuted or (pal.textSecondary or pal.text), qrAlpha)
+		setColor(qr.fs, qrDim and pal.textMuted or pal.text, 1.0)
+		setColor(qr.metaFs, qrDim and pal.textMuted or (pal.textSecondary or pal.text), 1.0)
 	end
 end
 
@@ -1876,7 +1966,13 @@ end
 ---------------------------------------------------------------------------------------------------
 function MinimizedBar.Refresh()
 	if not state.built then return end
+	if state.root and state.root.IsShown and not state.root:IsShown() then
+		state.dirty = true
+		return
+	end
+	state.dirty = false
 	local pal = getPalette()
+	local style = MinimizedBar.GetStyle()
 	local d = MinimizedBar.CollectTelemetry(state.app)
 	state.lastTelemetry = d
 
@@ -1890,27 +1986,32 @@ function MinimizedBar.Refresh()
 		or (d.ahStatus == "red" and (pal.accentRed or { 1, 0.38, 0.4, 1 }))
 		or (d.ahStatus == "orange" and (pal.accentOrange or { 1, 0.57, 0.19, 1 }))
 		or (pal.accentGreen or { 0.19, 0.82, 0.35, 1 })
-	local taskBadgeText = (d.taskCount > 99) and "99+" or tostring(d.taskCount)
-	local cartCountText = tostring(d.cartCount or 0)
+	local taskCount = d.taskCount or 0
+	local taskBadgeText = (taskCount > 99) and "99+" or tostring(taskCount)
+	local cartCount = d.cartCount or 0
+	local cartCountText = (cartCount > 99) and "99+" or tostring(cartCount)
 	local cartCostStr = formatMoney(d.cartSpend or 0, false, "mm_merchant")
 
 	-- Strip updates
 	local s = state.strip
-	if s then
+	if s and style == "strip" then
+		local deltaStr = format("%s (%s)", gainStr, pctStr)
+		applyAdaptiveFont(s.wealthFs, 12, "semibold", wealthStr)
+		applyAdaptiveFont(s.deltaFs, 10, "semibold", deltaStr)
 		s.wealthFs:SetText(wealthStr)
-		s.deltaFs:SetText(format("%s (%s)", gainStr, pctStr))
+		s.deltaFs:SetText(deltaStr)
 		setColor(s.deltaFs, gainCol)
 		updateSparkline(s.sparkHost, d.wealthPoints, gainCol)
 
-		if (d.taskCount or 0) > 0 then
+		if taskCount > 0 then
 			s.taskBadge.fs:SetText(taskBadgeText)
-			s.taskBadge:SetSize((d.taskCount >= 10) and 20 or 15, 15)
+			s.taskBadge:SetSize((taskCount >= 100) and 22 or ((taskCount >= 10) and 20 or 15), 15)
 			s.taskBadge:Show()
 		else
 			s.taskBadge:Hide()
 		end
 		s.cartBtn.cntPill.fs:SetText(cartCountText)
-		s.cartBtn.cntPill:SetWidth((d.cartCount >= 10) and 22 or 18)
+		s.cartBtn.cntPill:SetWidth((cartCount >= 100) and 22 or ((cartCount >= 10) and 20 or 18))
 		s.cartBtn.costFs:SetText("\194\183 " .. cartCostStr)
 
 		setVertCol(s.ahBox.dot, dotCol, 1)
@@ -1919,17 +2020,18 @@ function MinimizedBar.Refresh()
 
 	-- Pill updates
 	local p = state.pill
-	if p then
+	if p and style == "pill" then
+		applyAdaptiveFont(p.wealthFs, 11, "semibold", wealthStr)
 		p.wealthFs:SetText(wealthStr)
 		p.pctFs:SetText(format("%s 24h", pctStr))
 		setColor(p.pctFs, gainCol)
 		p.cartBtn.cntPill.fs:SetText(cartCountText)
-		p.cartBtn.cntPill:SetWidth((d.cartCount >= 10) and 20 or 18)
+		p.cartBtn.cntPill:SetWidth((cartCount >= 100) and 22 or ((cartCount >= 10) and 20 or 18))
 		setVertCol(p.ahBox.dot, dotCol, 1)
 		p.ahBox.fs:SetText(d.ahText)
-		if (d.taskCount or 0) > 0 then
+		if taskCount > 0 then
 			p.toolsBtn.badge.fs:SetText(taskBadgeText)
-			p.toolsBtn.badge:SetSize((d.taskCount >= 10) and 19 or 15, 15)
+			p.toolsBtn.badge:SetSize((taskCount >= 100) and 22 or ((taskCount >= 10) and 19 or 15), 15)
 			p.toolsBtn.badge:Show()
 		else
 			p.toolsBtn.badge:Hide()
@@ -1938,7 +2040,7 @@ function MinimizedBar.Refresh()
 
 	-- Drawer updates
 	local dr = state.drawer
-	if dr then
+	if dr and style == "pill" and state.drawerOpen then
 		dr.metrics.wealth.valueFs:SetText(wealthStr)
 		dr.metrics.gain24h.labelFs:SetText("24H GAIN")
 		dr.metrics.gain24h.valueFs:SetText(gainStr)
@@ -1948,9 +2050,9 @@ function MinimizedBar.Refresh()
 		setColor(dr.metrics.sessionPnL.valueFs, pnlCol)
 
 		dr.taskBtn.fs:SetText("Crafting Task List")
-		if (d.taskCount or 0) > 0 then
+		if taskCount > 0 then
 			dr.taskBtn.badge.fs:SetText(taskBadgeText)
-			dr.taskBtn.badge:SetSize((d.taskCount >= 10) and 20 or 16, 16)
+			dr.taskBtn.badge:SetSize((taskCount >= 100) and 22 or ((taskCount >= 10) and 20 or 16), 16)
 			dr.taskBtn.badge:Show()
 		else
 			dr.taskBtn.badge:Hide()
@@ -1995,6 +2097,19 @@ function MinimizedBar.Ensure(panel, appRef)
 	end
 	if root.EnableMouse then root:EnableMouse(true) end
 	root:Hide()
+	if root.HookScript then
+		root:HookScript("OnShow", function()
+			if state.dirty and state.built then
+				MinimizedBar.Refresh()
+			end
+		end)
+	elseif root.SetScript then
+		root:SetScript("OnShow", function()
+			if state.dirty and state.built then
+				MinimizedBar.Refresh()
+			end
+		end)
+	end
 	state.root = root
 
 	local barBg = CreateFrame("Frame", nil, root)
@@ -2143,6 +2258,8 @@ end
 function MinimizedBar.Hide()
 	local wasOpen = (state.drawerOpen == true)
 	local wasShown = (state.root and state.root.IsShown and state.root:IsShown()) and true or false
+	hideTooltip()
+	clearHoveredStates()
 	if wasOpen then
 		MinimizedBar.CloseDrawer()
 	end

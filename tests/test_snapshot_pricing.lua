@@ -221,6 +221,7 @@ check(cp == 7100 and csrc == "Snapshot (Normal-Alliance)" and cstk == 25,
 	"Explicit snapshot mode cross-economy mismatch: " .. tostring(cp) .. " / " .. tostring(csrc) .. " / " .. tostring(cstk))
 
 -- 5. Freshness helpers & Auto fallback priority (Pure Standalone: Live AH vs Snapshot newest-wins)
+do
 -- At nowTs=1795300000 and hordeUpdatedAt=1795296000, ageSec=4000 <= 5400 (90m) -> FRESH!
 local isFreshH, ageH, metaFreshH = ns.Pricing.IsSnapshotFresh("Normal-Horde")
 check(isFreshH == true and ageH == 4000 and metaFreshH and metaFreshH.updatedAt == hordeUpdatedAt,
@@ -320,8 +321,11 @@ check(nlCross == 25, "Cross-economy GetNumListed should fall back to snapRec.qty
 nowTs = origNowTs
 db.economy = "auto"
 ns.InvalidatePriceCache()
+end
 
 -- 7. HEAT24 & GetItemHeatStrip24h
+local newUpdatedAt
+do
 local hours24 = {}
 for h = 0, 23 do
 	if h == 0 then
@@ -463,7 +467,7 @@ check(hmAlli ~= nil and hmAlli.economy == "Normal-Alliance" and hmAlli.cells[3][
 
 -- 9. Cache invalidation on re-ingest (fresh META replaces old chunks and clears caches)
 local epochBefore = ns.priceCacheEpoch
-local newUpdatedAt = hordeUpdatedAt + 3600
+newUpdatedAt = hordeUpdatedAt + 3600
 _G.MERCHANTMASTER_LOAD_SNAPSHOTS(
 	"META",
 	"Normal-Horde",
@@ -491,8 +495,10 @@ check(ns.QueryLocalSnapshot(95001, "Normal-Horde") == nil, "Re-ingest with fresh
 local hmNew = ns.Pricing.GetItemHeatmap(13468, "Normal-Horde")
 check(hmNew ~= nil and hmNew ~= hm and hmNew.cells[1][10] ~= nil and hmNew.cells[1][10].avgPrice == 99000
 	and hmNew.cells[1][0] == nil, "Re-ingest must invalidate cached heatmap and decode new cells")
+end
 
 -- 10. Conservative Anchor fallback (Snapshot marketValue / historical when TSM absent)
+do
 -- In section 9, 13468 has marketValue=101000, historical=95000. Add 95005 (historical-only=4321) into new snapshot.
 _G.MERCHANTMASTER_LOAD_SNAPSHOTS(
 	"LATEST",
@@ -627,8 +633,10 @@ check(demStandalone ~= nil and demStandalone.tsmDailySold == nil and demStandalo
 mockTSM[13468] = nil
 db.regionSalesCache = savedRegionSalesCache
 ns.InvalidatePriceCache()
+end
 
 -- 13. Calculators.BuildSupplyPool depth fallback (multi-tier cost, peek, consume, hitPriceJump)
+do
 db.ahLots = {}
 local pool = ns.BuildSupplyPool({ respectStock = true })
 local poolLots = pool:getLots(13468)
@@ -995,6 +1003,7 @@ _G.MERCHANTMASTER_LOAD_SNAPSHOTS(
 )
 check(ns.Pricing.GetItemSnapshotDepth(13468, "Normal-Horde") == nil, "Fresh META re-ingest must clear DEPTH")
 check(ns.Pricing.GetItemSnapshotVelocity(13468, "Normal-Horde") == nil, "Fresh META re-ingest must clear VELOCITY")
+end
 
 -- 19. L2 & L4 regressions: lazy HEAT24 indexing, IngestSnapshotData batching, heat24OverlayCache & ShouldPreferSnapshotOverTSM cache invalidation
 ;(function()

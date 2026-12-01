@@ -2102,7 +2102,7 @@ function Brief.Create(parent, opts)
     end)
     bestClickBtn:SetScript("OnEnter", function(self)
         local pal = getPalette()
-        local hv = pal.rowHover or { 1, 1, 1, 0.07 }
+        local hv = pal.glassHover or ((pal.mode == "light") and { 0, 0, 0, 0.05 } or { 1, 1, 1, 0.07 })
         self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
         self.hl:Show()
         self._hlEase:Play(false)
@@ -2154,7 +2154,6 @@ function Brief.Create(parent, opts)
         local primary = chart._lastSeries and chart._lastSeries[1]
         local renderedPts = primary and primary.points
         if type(renderedPts) ~= "table" then return end
-        local pal = getPalette()
         for i = 1, #renderedPts do
             local pt = renderedPts[i]
             local hit = chart._hits[i]
@@ -2173,10 +2172,19 @@ function Brief.Create(parent, opts)
                     local wrapped = function(tip)
                         origTip(tip)
                         if tip and tip.AddLine then
-                            local col = (kind == "backfilled" and pal.accentOrange)
-                                or (kind == "live" and pal.accentGreen)
-                                or (kind == "estimated" and pal.textMuted)
-                                or pal.textSecondary
+                            local curPal = getPalette()
+                            local col
+                            if curPal and curPal.mode == "light" then
+                                col = (kind == "backfilled" and { 1.0, 0.62, 0.24 })
+                                    or (kind == "live" and { 0.30, 0.92, 0.56 })
+                                    or (kind == "estimated" and { 0.72, 0.75, 0.80 })
+                                    or { 0.86, 0.88, 0.92 }
+                            else
+                                col = (kind == "backfilled" and (curPal.accentOrange or { 1.0, 0.62, 0.24 }))
+                                    or (kind == "live" and (curPal.accentGreen or { 0.30, 0.92, 0.56 }))
+                                    or (kind == "estimated" and (curPal.textMuted or { 0.72, 0.75, 0.80 }))
+                                    or (curPal.textSecondary or { 0.86, 0.88, 0.92 })
+                            end
                             tip:AddLine(noteText, col[1], col[2], col[3])
                         end
                     end
@@ -2341,7 +2349,7 @@ function Brief.Create(parent, opts)
 
         row:SetScript("OnEnter", function(self)
             local pal = getPalette()
-            local hv = pal.rowHover or { 1, 1, 1, 0.07 }
+            local hv = pal.glassHover or ((pal.mode == "light") and { 0, 0, 0, 0.05 } or { 1, 1, 1, 0.07 })
             self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
             self.hl:Show()
             if self._hlEase then self._hlEase:Play(false) end
@@ -2512,7 +2520,7 @@ function Brief.Create(parent, opts)
 
         row:SetScript("OnEnter", function(self)
             local pal = getPalette()
-            local hv = pal.rowHover or { 1, 1, 1, 0.07 }
+            local hv = pal.glassHover or ((pal.mode == "light") and { 0, 0, 0, 0.05 } or { 1, 1, 1, 0.07 })
             self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
             self.hl:Show()
             if self._hlEase then self._hlEase:Play(false) end
@@ -2602,7 +2610,7 @@ function Brief.Create(parent, opts)
     bestSaleStrip._hlEase = attachAlphaEase(bestSaleStrip.hl, 0.085, 0.25, 1.0)
     bestSaleStrip:SetScript("OnEnter", function(self)
         local pal = getPalette()
-        local hv = pal.rowHover or { 1, 1, 1, 0.07 }
+        local hv = pal.glassHover or ((pal.mode == "light") and { 0, 0, 0, 0.05 } or { 1, 1, 1, 0.07 })
         self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
         self.hl:Show()
         self._hlEase:Play(false)
@@ -2760,7 +2768,7 @@ function Brief.Create(parent, opts)
 
         row:SetScript("OnEnter", function(self)
             local pal = getPalette()
-            local hv = pal.rowHover or { 1, 1, 1, 0.07 }
+            local hv = pal.glassHover or ((pal.mode == "light") and { 0, 0, 0, 0.05 } or { 1, 1, 1, 0.07 })
             self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
             self.hl:Show()
             if self._hlEase then self._hlEase:Play(false) end

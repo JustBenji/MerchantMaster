@@ -84,6 +84,23 @@ do
 
 	local sGear = VH.ComputeStackPurchase({ stackCount = 1, maxStack = 1, numAvailable = -1, price = 5000 })
 	eq(sGear.buyUnits, 1, "Non-stackable gear stack buy is 1")
+
+	-- Cycle 1: Blocker cap on custom units & batch chunks prevents VM hang / huge table allocs
+	eq(VH.MAX_CUSTOM_UNITS, 10000, "VH.MAX_CUSTOM_UNITS constant exposed as 10000")
+	eq(VH.MAX_BATCH_CHUNKS, 250, "VH.MAX_BATCH_CHUNKS constant exposed as 250")
+	local pHugeReq = VH.ComputeRoundedPurchase(1e8, 1, 1, -1, 100)
+	eq(pHugeReq.valid, false, "1e8 requested units rejected before chunk loop")
+	eq(pHugeReq.reason, "too_large", "1e8 request returns reason='too_large'")
+	eq(#pHugeReq.chunks, 0, "Rejected huge request allocates 0 chunks")
+	local pMaxLetters = VH.ComputeRoundedPurchase(99999, 1, 1, -1, 100)
+	eq(pMaxLetters.valid, false, "99999 requested units rejected")
+	eq(pMaxLetters.reason, "too_large", "99999 request returns reason='too_large'")
+	local pTooManyChunks = VH.ComputeRoundedPurchase(251, 1, 1, -1, 100)
+	eq(pTooManyChunks.valid, false, "251 chunks for maxStack=1 rejected (> MAX_BATCH_CHUNKS)")
+	eq(pTooManyChunks.reason, "too_large", "251 chunks returns reason='too_large'")
+	local pAtChunkCap = VH.ComputeRoundedPurchase(250, 1, 1, -1, 100)
+	eq(pAtChunkCap.valid, true, "250 chunks for maxStack=1 allowed at MAX_BATCH_CHUNKS boundary")
+	eq(#pAtChunkCap.chunks, 250, "250 chunks allocated cleanly at boundary")
 end
 
 -- 2. ClassifyVendorItem + Full UI, Batch, Capture, Bag Space, Docking, Error & Secret Tests
@@ -686,6 +703,134 @@ do
 	mockMerchant[13] = nil
 	mockMeta[4310] = nil
 	_G.UnitGUID = origUnitGUID
+
+	-- Cycle 1 regression tests: scrollbar, final-page badge, cached rendering, 1-query/slot, 0-match clear, liveStock clamp, tooltips
+	do
+		panel.catButtons.all:Click("LeftButton")
+		VH.SetPage(1)
+		-- Scrollbar shown for 12 items (2 pages), rows inset right edge to -14
+		check(panel.scrollBar ~= nil and panel.scrollBar:IsShown(), "Scrollbar shown when totalPages > 1")
+		eq(panel.rows[1]._rightInset, -14, "Rows inset right edge to -14 when scrollbar visible")
+		check(panel.moreBadge:IsShown() and panel.moreBadge:GetText() == "+6 more", "Page 1 of 12 shows +6 more")
+
+		-- Row mousewheel forwarding advances to page 2 and hides moreBadge on final page
+		local rowWheel = panel.rows[1]:GetScript("OnMouseWheel")
+		check(type(rowWheel) == "function", "Row forwards OnMouseWheel to panel handler")
+		rowWheel(panel.rows[1], -1)
+		eq(VH.GetState().page, 2, "Row mousewheel down advances to page 2")
+		check(not panel.moreBadge:IsShown(), "Final page (2 / 2) hides +N more overflow badge")
+
+		-- Cached UI rendering: search keystroke, row click, wheel scroll (incl boundary no-op), unrelated GET_ITEM_INFO_RECEIVED -> 0 ScanMerchantItems calls
+		local scanCalls = 0
+		local origGetNum = _G.GetMerchantNumItems
+		_G.GetMerchantNumItems = function()
+			scanCalls = scanCalls + 1
+			return origGetNum()
+		end
+		local dockCalls = 0
+		local origDock = VH.UpdateDockPosition
+		VH.UpdateDockPosition = function(...)
+			dockCalls = dockCalls + 1
+			return origDock(...)
+		end
+
+		-- Wheel down at last page is a no-op (0 scans, 0 dock checks)
+		rowWheel(panel.rows[1], -1)
+		eq(scanCalls, 0, "Wheel at boundary does 0 merchant rescans")
+		eq(dockCalls, 0, "Wheel at boundary does 0 dock geometry checks")
+		-- Row click uses cached items
+		panel.rows[1]:Click("LeftButton")
+		eq(scanCalls, 0, "Row click reuses cached items (0 merchant rescans)")
+		-- Search typing reuses cached items
+		panel.searchBox:SetText("salt")
+		eq(scanCalls, 0, "Search keystroke reuses cached items (0 merchant rescans)")
+		-- 0-match search clears selectedKey and updates previewText
+		panel.searchBox:SetText("zzzznomatch")
+		eq(VH.GetState().selectedKey, nil, "0-match search clears state.selectedKey")
+		eq(panel.selNameFs:GetText(), "No item selected", "0-match search shows 'No item selected'")
+		check(stripColors(panel.previewFs:GetText()):find("No matching item selected", 1, true) ~= nil,
+			"0-match search at open vendor shows 'No matching item selected'")
+		check(not panel.buyCustomBtn:IsEnabled(), "Buy button disabled on 0-match search")
+		-- Whitespace-only query hides placeholder
+		panel.searchBox:SetText("   ")
+		check(not panel.searchPlaceholder:IsShown(), "Whitespace query hides searchPlaceholder")
+		panel.searchBox:SetText("")
+		-- Unrelated world GET_ITEM_INFO_RECEIVED does 0 rescans
+		fireEvent("GET_ITEM_INFO_RECEIVED", 999888, true)
+		eq(scanCalls, 0, "Unrelated GET_ITEM_INFO_RECEIVED does 0 merchant rescans")
+		-- Listed vendor item GET_ITEM_INFO_RECEIVED DOES rescan
+		fireEvent("GET_ITEM_INFO_RECEIVED", 3372, true)
+		eq(scanCalls, 1, "Listed vendor item GET_ITEM_INFO_RECEIVED triggers 1 rescan")
+
+		-- 1 item info query per slot during ScanMerchantItems
+		local infoCalls = 0
+		local origCInfo = _G.C_Item.GetItemInfo
+		_G.C_Item.GetItemInfo = function(...)
+			infoCalls = infoCalls + 1
+			return origCInfo(...)
+		end
+		VH.ScanMerchantItems()
+		eq(infoCalls, #mockMerchant, "ScanMerchantItems queries GetItemInfo once per slot (not twice)")
+		_G.C_Item.GetItemInfo = origCInfo
+		_G.GetMerchantNumItems = origGetNum
+		VH.UpdateDockPosition = origDock
+
+		-- Custom preview & BuyCustom reject too_large cleanly
+		panel.rows[1]:Click("LeftButton")
+		VH.SetCustomQtyText("99999")
+		check(not panel.buyCustomBtn:IsEnabled(), "99999 disables Buy button")
+		check(stripColors(panel.previewFs:GetText()):find("Max 10000", 1, true) ~= nil,
+			"99999 shows too_large preview warning")
+		local okTooLarge, errTooLarge = VH.BuyCustom(1, 99999)
+		eq(okTooLarge, false, "VH.BuyCustom rejects 99999")
+		eq(errTooLarge, "too_large", "VH.BuyCustom returns 'too_large'")
+		VH.SetCustomQtyText("")
+
+		-- Mid-batch stock drop clamps nextUnits < chunks[1] and stops with 'sold_out' instead of green 'done'
+		mockMerchant[7].numAvailable = -1
+		local savedBuyStep = _G.BuyMerchantItem
+		buyCalls = {}
+		timers = {}
+		VH.BuyCustom(7, 40) -- 2 chunks of 20
+		check(VH.IsActive(), "Ankh 40x batch active after chunk 1")
+		mockMerchant[7].numAvailable = 5 -- stock drops to 5 before chunk 2 (chunks[1] = 20)
+		while #timers > 0 and VH.IsActive() do
+			runNextTimer()
+		end
+		eq(VH.IsActive(), false, "Mid-batch stock clamp stops batch cleanly")
+		eq(#buyCalls, 2, "Mid-batch stock clamp buys clamped chunk 2 (5 units) then stops")
+		eq(buyCalls[2].qty, 5, "Clamped chunk 2 buys available 5 units")
+		eq(VH.GetState().statusKind, "warning", "Mid-batch stock clamp reports warning statusKind (not positive done)")
+		check(VH.GetState().statusText:find("sold out", 1, true) ~= nil,
+			"Mid-batch stock clamp status reports 'sold out', got: " .. tostring(VH.GetState().statusText))
+		mockMerchant[7].numAvailable = -1
+		_G.BuyMerchantItem = savedBuyStep
+
+		-- priceFs capped <= 104px
+		check((panel.rows[1].priceFs:GetWidth() or 0) <= 104, "Row priceFs width capped <= 104px")
+
+		-- OnHide tooltip cleanup when widget hides while owning GameTooltip
+		local origGT2 = _G.GameTooltip
+		local gtHidden = false
+		local gtOwner = nil
+		_G.GameTooltip = {
+			SetOwner = function(_, o) gtOwner = o; gtHidden = false end,
+			AddLine = function() end,
+			Show = function() gtHidden = false end,
+			Hide = function() gtHidden = true; gtOwner = nil end,
+			IsOwned = function(_, o) return gtOwner == o end,
+			SetFrameLevel = function() end,
+			GetFrameLevel = function() return 1 end,
+		}
+		panel.searchBox:SetText("salt")
+		local clearEnter = panel.searchClearBtn:GetScript("OnEnter")
+		if clearEnter then clearEnter(panel.searchClearBtn) end
+		check(not gtHidden and gtOwner == panel.searchClearBtn, "searchClearBtn owns GameTooltip on hover")
+		panel.searchClearBtn:Hide()
+		check(gtHidden, "Hiding searchClearBtn while hovered cleans up GameTooltip")
+		panel.searchBox:SetText("")
+		_G.GameTooltip = origGT2
+	end
 
 	-- All 6 Theme skins repaint without error
 	if ns.Theme and ns.Theme.ApplySkin and ns.Theme.SKINS then

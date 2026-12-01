@@ -1052,6 +1052,68 @@ do
         ns.snapshotRaw = savedRaw
         ns.snapshotParsed = savedParsed
     end
+
+    -- 12. Cycle 1 UI/UX regressions: Light Mode Wealth Chart hover tooltip luminance + Light Mode row hover contrast
+    do
+        local origMode = ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() or "dark"
+        local origSkin = ns.Theme and ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
+        if ns.Theme and ns.Theme.SetSkin then ns.Theme.SetSkin("standard") end
+        if ns.Theme and ns.Theme.SetMode then ns.Theme.SetMode("light") end
+        viewC1:Refresh(t11Now)
+
+        -- Check Wealth Chart hover tooltip RGB luminance in Light Mode (must be luminous for Blizzard's dark GameTooltip)
+        local wc = viewC1.wealthChart
+        local tipCalls = {}
+        local fakeTip = {
+            AddLine = function(_, text, r, g, b)
+                tipCalls[#tipCalls + 1] = { text = text, r = r, g = g, b = b }
+            end,
+            AddDoubleLine = function() end,
+        }
+        local checkedLive, checkedBackfilled = false, false
+        for _, hit in ipairs((wc and wc._hits) or {}) do
+            if type(hit) == "table" and type(hit.tooltip) == "function" then
+                tipCalls = {}
+                hit.tooltip(fakeTip)
+                for _, line in ipairs(tipCalls) do
+                    local txt = tostring(line.text or "")
+                    if txt:find("Live recorded snapshot", 1, true) then
+                        checkedLive = true
+                        check((line.g or 0) >= 0.80,
+                            "Light Mode Wealth Chart live hover note uses luminous green RGB on dark tooltip")
+                    elseif txt:find("Backfilled", 1, true) then
+                        checkedBackfilled = true
+                        check((line.r or 0) >= 0.90 and (line.g or 0) >= 0.55,
+                            "Light Mode Wealth Chart backfilled hover note uses luminous orange RGB on dark tooltip")
+                    elseif txt:find("Estimated", 1, true) then
+                        check((line.r or 0) >= 0.65 and (line.g or 0) >= 0.65 and (line.b or 0) >= 0.70,
+                            "Light Mode Wealth Chart estimated hover note uses luminous light-gray RGB on dark tooltip")
+                    end
+                end
+            end
+        end
+        check(checkedLive or checkedBackfilled,
+            "Light Mode Wealth Chart hover decoration exercised at least one annotated point")
+
+        -- Check Light Mode row hover uses non-white dark tint instead of white-on-white {1,1,1,0.07}
+        local stripBtn = viewC1.bestPanel and viewC1.bestPanel.bestSaleStrip
+        if stripBtn and stripBtn:GetScript("OnEnter") then
+            stripBtn:GetScript("OnEnter")(stripBtn)
+            local hl = stripBtn.hl
+            local hr = hl and (hl._r or (hl._color and hl._color[1]))
+            local hg = hl and (hl._g or (hl._color and hl._color[2]))
+            local hb = hl and (hl._b or (hl._color and hl._color[3]))
+            if hr ~= nil and hg ~= nil and hb ~= nil then
+                check(not (hr > 0.95 and hg > 0.95 and hb > 0.95),
+                    "Light Mode Brief hover highlight is not invisible white-on-white")
+            end
+            if stripBtn:GetScript("OnLeave") then stripBtn:GetScript("OnLeave")(stripBtn) end
+        end
+
+        if ns.Theme and ns.Theme.SetSkin then ns.Theme.SetSkin(origSkin) end
+        if ns.Theme and ns.Theme.SetMode then ns.Theme.SetMode(origMode) end
+        viewC1:Refresh(t11Now)
+    end
 end
 
 print("PASS dashboard_brief: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

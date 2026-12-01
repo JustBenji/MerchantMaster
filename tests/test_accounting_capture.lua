@@ -13,6 +13,7 @@ ns.Capture._testReady=true
 local assertions=0
 local function check(cond,msg) assertions=assertions+1; if not cond then error("ASSERTION FAILED: "..tostring(msg),2) end end
 local function eq(a,b,msg) check(a==b,(msg or "value")..": got "..tostring(a)..", expected "..tostring(b)) end
+do
 inv.RecordInTransitMail("Alt-Realm",{{itemID=17,qty=3}},0,ns.Store.Now())
 local d=inv.GetItemBreakdown(17)
 eq(d.inTransit,3,"pending mail count")
@@ -450,6 +451,7 @@ freshCapture.OnEvent(nil,"MAIL_SEND_SUCCESS")
 local afterFreshSuccess=0
 for _,row in ipairs(ns.Store.db.days[ns.Store.DayKey()].r) do if row.type=="MONEY_TRANSFER" and row.total==-500 then afterFreshSuccess=afterFreshSuccess+1 end end
 check(afterFreshSuccess==transferRowsBefore+1,"reloaded capture records a new completed send once")
+end
 print(string.format("Accounting capture suite: %d assertions, 0 failures",assertions))
 
 
@@ -2790,6 +2792,113 @@ do
     host.GetItemMarketPrice = oldMarket
     host.GetVendorSellPrice = oldVendor
     ns.Store.Init()
+end
+
+-- Cycle 1 regression: multi-chunk pendingVendorBuyQueue copper accounting (sync rapid chunks & coalesced PLAYER_MONEY)
+do
+    local origMoney = _G.GetMoney
+    local origCMerch = _G.C_MerchantFrame
+    local origGetMerch = _G.GetMerchantItemInfo
+    local origGetMerchLink = _G.GetMerchantItemLink
+    local origGetCostInfo = _G.GetMerchantItemCostInfo
+    local origGetCostItem = _G.GetMerchantItemCostItem
+    local origBuyMerch = _G.BuyMerchantItem
+    local origTimer = _G.C_Timer
+
+    local curGold = 50000
+    local timers = {}
+    _G.GetMoney = function() return curGold end
+    _G.C_Timer = {
+        After = function(sec, fn) timers[#timers + 1] = { sec = sec, fn = fn } end,
+        NewTimer = function(sec, fn)
+            local t = { sec = sec, fn = fn, Cancel = function() end }
+            timers[#timers + 1] = t
+            return t
+        end,
+    }
+    _G.C_MerchantFrame = {
+        GetItemInfo = function(idx)
+            if idx == 1 then return { name = "Vial Chunk A", price = 100, stackCount = 1, itemID = 98101 } end
+            if idx == 2 then return { name = "Vial Chunk B", price = 100, stackCount = 1, itemID = 98102 } end
+            return nil
+        end,
+    }
+    _G.GetMerchantItemInfo = function(idx)
+        if idx == 1 then return "Vial Chunk A", 0, 100, 1, -1, true, false, false end
+        if idx == 2 then return "Vial Chunk B", 0, 100, 1, -1, true, false, false end
+    end
+    _G.GetMerchantItemLink = function(idx)
+        return idx == 1 and "|Hitem:98101|h[Vial Chunk A]|h" or "|Hitem:98102|h[Vial Chunk B]|h"
+    end
+    _G.GetMerchantItemCostInfo = function() return 0 end
+    _G.GetMerchantItemCostItem = nil
+
+    -- Case A: two rapid synchronous BuyMerchantItem calls (800c then 200c) where GetMoney() drops immediately inside BuyMerchantItem
+    _G.BuyMerchantItem = function(idx, qty)
+        curGold = curGold - (qty * 100)
+    end
+    ns.Capture.InstallHooks()
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY") -- baseline lastMoney = 50000
+
+    local dayKey = ns.Store.DayKey()
+    local rowsTbl = ns.Store.db.days[dayKey] and ns.Store.db.days[dayKey].r or {}
+    local startIdx = #rowsTbl
+
+    _G.BuyMerchantItem(1, 8) -- drops curGold 50000 -> 49200 (-800c)
+    _G.BuyMerchantItem(2, 2) -- drops curGold 49200 -> 49000 (-200c)
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY") -- settled balance should not double-log
+
+    local syncSum, syncCount = 0, 0
+    rowsTbl = ns.Store.db.days[dayKey].r
+    for i = startIdx + 1, #rowsTbl do
+        local r = rowsTbl[i]
+        if r.type == "VENDOR_BUY" and (r.itemID == 98101 or r.itemID == 98102) then
+            syncSum = syncSum + (r.total or 0)
+            syncCount = syncCount + 1
+        end
+    end
+    eq(syncCount, 2, "rapid sync multi-chunk vendor buys log exactly 2 rows")
+    eq(syncSum, -1000, "rapid sync multi-chunk vendor buys total -1000c without double-counting")
+
+    -- Case B: two async BuyMerchantItem chunks (800c + 200c) coalesced into one PLAYER_MONEY (-1000c)
+    timers = {}
+    _G.BuyMerchantItem = function() end -- money does not drop synchronously
+    ns.Capture.InstallHooks()
+    local asyncStart = #ns.Store.db.days[dayKey].r
+
+    _G.BuyMerchantItem(1, 8) -- queued expectedCopper=800
+    _G.BuyMerchantItem(2, 2) -- queued expectedCopper=200
+    curGold = curGold - 1000 -- coalesced server money update
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    -- Fire 10s fallback timers to verify queue was completely drained (no duplicate -200c)
+    for _, t in ipairs(timers) do
+        if t.fn then t.fn() end
+    end
+
+    local asyncSum, asyncCount, got800, got200 = 0, 0, false, false
+    rowsTbl = ns.Store.db.days[dayKey].r
+    for i = asyncStart + 1, #rowsTbl do
+        local r = rowsTbl[i]
+        if r.type == "VENDOR_BUY" and (r.itemID == 98101 or r.itemID == 98102) then
+            asyncSum = asyncSum + (r.total or 0)
+            asyncCount = asyncCount + 1
+            if r.itemID == 98101 and r.total == -800 then got800 = true end
+            if r.itemID == 98102 and r.total == -200 then got200 = true end
+        end
+    end
+    eq(asyncCount, 2, "coalesced PLAYER_MONEY logs 2 exact rows and drains queue before 10s timer")
+    eq(asyncSum, -1000, "coalesced PLAYER_MONEY total equals -1000c")
+    check(got800 and got200, "coalesced PLAYER_MONEY attributes -800c to chunk 1 and -200c to chunk 2")
+
+    _G.GetMoney = origMoney
+    _G.C_MerchantFrame = origCMerch
+    _G.GetMerchantItemInfo = origGetMerch
+    _G.GetMerchantItemLink = origGetMerchLink
+    _G.GetMerchantItemCostInfo = origGetCostInfo
+    _G.GetMerchantItemCostItem = origGetCostItem
+    _G.BuyMerchantItem = origBuyMerch
+    _G.C_Timer = origTimer
+    ns.Capture.InstallHooks()
 end
 print(string.format("PASS: Random-enchant ledger capture (%d total assertions)",assertions))
 print("PASS: Inventory freshness generation")

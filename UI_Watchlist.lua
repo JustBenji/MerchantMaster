@@ -709,7 +709,7 @@ end
 function H.ensureRecipeIndex()
 	local list = type(ns.RECIPES) == "table" and ns.RECIPES or nil
 	local count = list and #list or 0
-	if S.recipeIndex and S.recipeIndexCount == count then
+	if S.recipeIndex and S.recipeIndexRef == list and S.recipeIndexCount == count then
 		return S.recipeIndex
 	end
 	local bySpell, byOutput = {}, {}
@@ -738,6 +738,7 @@ function H.ensureRecipeIndex()
 		end
 	end
 	S.recipeIndex = { bySpell = bySpell, byOutput = byOutput }
+	S.recipeIndexRef = list
 	S.recipeIndexCount = count
 	return S.recipeIndex
 end
@@ -904,16 +905,50 @@ function W.GetCount()
 end
 
 function W.CollectQuickRefreshItems()
+	local list = type(ns.RECIPES) == "table" and ns.RECIPES or nil
+	local count = list and #list or 0
+	local vendorTbl = ns.VENDOR_REAGENTS
+	local store = H.ensureStore()
+	if S.qrCacheIDs and S.qrCacheVersion == S.version and S.qrCacheStore == store
+		and S.qrCacheRecipesRef == list and S.qrCacheRecipesCount == count
+		and S.qrCacheVendorRef == vendorTbl then
+		return S.qrCacheIDs
+	end
+
 	local ids, seen = {}, {}
 	local entries = W.GetEntries()
-	if #entries == 0 then return ids end
-	local vendorTbl = ns.VENDOR_REAGENTS
+	if #entries == 0 then
+		S.qrCacheIDs = ids
+		S.qrCacheVersion = S.version
+		S.qrCacheStore = store
+		S.qrCacheRecipesRef = list
+		S.qrCacheRecipesCount = count
+		S.qrCacheVendorRef = vendorTbl
+		return ids
+	end
 	local function addID(rawID)
 		local id = posInt(rawID)
 		if not id or seen[id] then return end
 		if vendorTbl and vendorTbl[id] ~= nil then return end
 		seen[id] = true
 		ids[#ids + 1] = id
+	end
+	local function addTradeableScroll(recObj)
+		if type(recObj) ~= "table" then return end
+		local sid = posInt(recObj.recipeItemID)
+		if not sid then return end
+		local acq = recObj.acqType
+		if recObj.source == "camp" or acq == "camp" or acq == "vendor"
+			or acq == "trainer" or acq == "quest" or acq == "drop_bop" then
+			return
+		end
+		if (tonumber(recObj.favorCost) or 0) > 0 or (tonumber(recObj.recipeVendorPrice) or 0) > 0 then
+			return
+		end
+		if ns.IsItemSellable and not ns.IsItemSellable(sid) then
+			return
+		end
+		addID(sid)
 	end
 
 	local rIdx = H.ensureRecipeIndex()
@@ -943,6 +978,7 @@ function W.CollectQuickRefreshItems()
 				local rec = (entry.spellID and rIdx and rIdx.bySpell and rIdx.bySpell[posInt(entry.spellID)])
 					or (entry.itemID and rIdx and rIdx.byOutput and rIdx.byOutput[posInt(entry.itemID)])
 				if rec then
+					addTradeableScroll(rec)
 					walkRecipe(rec, 0)
 				end
 			else
@@ -950,6 +986,12 @@ function W.CollectQuickRefreshItems()
 			end
 		end
 	end
+	S.qrCacheIDs = ids
+	S.qrCacheVersion = S.version
+	S.qrCacheStore = store
+	S.qrCacheRecipesRef = list
+	S.qrCacheRecipesCount = count
+	S.qrCacheVendorRef = vendorTbl
 	return ids
 end
 
@@ -1030,16 +1072,20 @@ function H.syncQuickRefreshBtn()
 		if ic and ic.SetDesaturated then ic:SetDesaturated(true) end
 		if ic and ic.SetVertexColor then
 			local mc = (pal and pal.textMuted) or C.FALLBACK.muted
-			ic:SetVertexColor(mc[1], mc[2], mc[3], 0.55)
+			ic:SetVertexColor(mc[1], mc[2], mc[3], 1.0)
 		end
 	end
 	return st, ahOpen, count, rawOpen, hasModern
 end
 
-function H.showQuickRefreshTooltip(self)
+function H.showQuickRefreshTooltip(self, st, ahOpen, count, rawOpen, hasModern)
 	if not GameTooltip or not self then return end
-	local st, ahOpen, count, rawOpen, hasModern = H.syncQuickRefreshBtn()
+	if ahOpen == nil then
+		st, ahOpen, count, rawOpen, hasModern = H.syncQuickRefreshBtn()
+	end
+	count = tonumber(count) or 0
 	local unitWord = (count == 1) and "item" or "items"
+	S.tooltipOwner = self
 	GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
 	if readable(st) and type(st) == "table" and readable(st.active) and st.active then
 		local done = (readable(st.done) and tonumber(st.done)) or 0
@@ -1063,34 +1109,31 @@ end
 function H.onQuickRefreshClick(self)
 	local ms = ns.MarketScan
 	local st = (ms and type(ms.GetQuickRefreshState) == "function") and ms.GetQuickRefreshState("watchlist") or nil
+	local function syncAndRefreshTip()
+		local s, open, cnt, raw, modern = H.syncQuickRefreshBtn()
+		if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+			H.showQuickRefreshTooltip(self, s, open, cnt, raw, modern)
+		end
+	end
 	if readable(st) and type(st) == "table" and readable(st.active) and st.active then
 		if ms and type(ms.CancelQuickRefresh) == "function" then
 			ms.CancelQuickRefresh("watchlist")
 		elseif ms and type(ms.StartScopedQuickRefresh) == "function" then
 			ms.StartScopedQuickRefresh({}, { scopeKey = "watchlist" })
 		end
-		H.syncQuickRefreshBtn()
-		if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
-			H.showQuickRefreshTooltip(self)
-		end
+		syncAndRefreshTip()
 		return
 	end
 	local ahOpen, rawOpen, hasModern = H.isQuickRefreshAHOpen()
 	if not ahOpen then
-		H.syncQuickRefreshBtn()
 		H.notifyQuickRefresh((rawOpen and not hasModern) and "Quick Refresh requires the modern Auction House." or "Open the Auction House to run Quick Refresh.")
-		if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
-			H.showQuickRefreshTooltip(self)
-		end
+		syncAndRefreshTip()
 		return
 	end
 	local ids = W.CollectQuickRefreshItems()
 	if #ids == 0 then
-		H.syncQuickRefreshBtn()
 		H.notifyQuickRefresh("Add recipes or items to your Watchlist to scan them.")
-		if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
-			H.showQuickRefreshTooltip(self)
-		end
+		syncAndRefreshTip()
 		return
 	end
 	if ms and type(ms.StartScopedQuickRefresh) == "function" then
@@ -1098,16 +1141,10 @@ function H.onQuickRefreshClick(self)
 			scopeKey = "watchlist",
 			label = "Watchlist",
 			onProgress = function()
-				H.syncQuickRefreshBtn()
-				if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
-					H.showQuickRefreshTooltip(self)
-				end
+				syncAndRefreshTip()
 			end,
 			onComplete = function()
-				H.syncQuickRefreshBtn()
-				if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
-					H.showQuickRefreshTooltip(self)
-				end
+				syncAndRefreshTip()
 				if W.Refresh then W.Refresh() end
 			end,
 		})
@@ -1115,10 +1152,7 @@ function H.onQuickRefreshClick(self)
 			H.notifyQuickRefresh("Auction House channel is busy. Try again shortly.")
 		end
 	end
-	H.syncQuickRefreshBtn()
-	if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
-		H.showQuickRefreshTooltip(self)
-	end
+	syncAndRefreshTip()
 end
 
 function W.GetVersion()
@@ -3417,12 +3451,16 @@ function H.buildHeader(v, T)
 	local function attachHeaderTooltip(btn, title, body, anchor)
 		btn:SetScript("OnEnter", function(self)
 			if not GameTooltip then return end
+			S.tooltipOwner = self
 			GameTooltip:SetOwner(self, anchor or "ANCHOR_BOTTOMLEFT")
 			GameTooltip:AddLine(title, 1, 0.85, 0.25)
 			GameTooltip:AddLine(body, 1, 1, 1, true)
 			H.liftAndShowTooltip()
 		end)
-		btn:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+		btn:SetScript("OnLeave", function(self)
+			if S.tooltipOwner == self then S.tooltipOwner = nil end
+			if GameTooltip then GameTooltip:Hide() end
+		end)
 	end
 
 	v.filterBtns = {}
@@ -3514,7 +3552,10 @@ function H.buildHeader(v, T)
 	v.quickRefreshBtn:SetPoint("RIGHT", v.filtersButton, "LEFT", -6, 0)
 	v.quickRefreshBtn:SetScript("OnClick", function(self) H.onQuickRefreshClick(self) end)
 	v.quickRefreshBtn:SetScript("OnEnter", function(self) H.showQuickRefreshTooltip(self) end)
-	v.quickRefreshBtn:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+	v.quickRefreshBtn:SetScript("OnLeave", function(self)
+		if S.tooltipOwner == self then S.tooltipOwner = nil end
+		if GameTooltip then GameTooltip:Hide() end
+	end)
 	H.attachTactileMicroUX(v.quickRefreshBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
 	local badgePill = (type(T) == "table" and type(T.CreateBadgePill) == "function")
@@ -3919,9 +3960,9 @@ function W.Create(parent, context)
 		pcall(v.RegisterEvent, v, "AUCTION_HOUSE_SHOW")
 		pcall(v.RegisterEvent, v, "AUCTION_HOUSE_CLOSED")
 	end
-	v:SetScript("OnEvent", function(_, event)
+	v:SetScript("OnEvent", function(self, event)
 		if event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_HOUSE_CLOSED" then
-			H.syncQuickRefreshBtn()
+			if H.active() and shown(self) then H.syncQuickRefreshBtn() end
 			return
 		end
 		if event ~= "MODIFIER_STATE_CHANGED" or not H.active() then return end
@@ -3940,6 +3981,22 @@ function W.Create(parent, context)
 	v:SetScript("OnHide", function(self)
 		S.lastShiftDown = false
 		if S.shiftActive then W.SetShiftMode(false) end
+		if GameTooltip and GameTooltip.Hide then
+			local owned = false
+			if GameTooltip.IsOwned then
+				for _, ctrl in ipairs({ S.tooltipOwner, self.quickRefreshBtn, self.filtersButton, self.resetButton,
+					self.shopButton, self.colSettingsBtn, self.shiftBadge }) do
+					if ctrl and GameTooltip:IsOwned(ctrl) then
+						owned = true
+						break
+					end
+				end
+			elseif S.tooltipOwner ~= nil then
+				owned = true
+			end
+			if owned then GameTooltip:Hide() end
+		end
+		S.tooltipOwner = nil
 		if self.colSettingsPopover and self.colSettingsPopover.Hide then self.colSettingsPopover:Hide() end
 		H.closeHeatPopover()
 		W.CancelPresentation()

@@ -5816,12 +5816,28 @@ end
         end
     end
 
-    function DeepAnalysis.CollectQuickRefreshItems()
-        local ids, seen = {}, {}
+    function DeepAnalysis.CollectQuickRefreshItems(forceRefresh)
         local target = state.target
         local data = state.data
-        if not target and not data then return ids end
+        if not target and not data then return {} end
         local h = H() or host
+        local priceVer = (h and h.GetPriceDataRevision and h.GetPriceDataRevision()) or (h and h.priceCacheEpoch) or 0
+        local r = (target and target.row) or {}
+        local rec = (target and target.recipe) or r.recipe
+        local crec = state.craftRec or rec
+        local curReags = (readable(crec) and type(crec) == "table" and readable(crec.reagents)) and crec.reagents or nil
+        local curMovers = (readable(data) and type(data) == "table" and readable(data.movers)) and data.movers or nil
+        local curEcon = getActiveEcon()
+        if not forceRefresh and state._qrCachedIDs
+            and state._qrCacheTarget == target
+            and state._qrCacheData == data
+            and state._qrCacheRev == priceVer
+            and state._qrCacheEcon == curEcon
+            and state._qrCacheReagents == curReags
+            and state._qrCacheMovers == curMovers then
+            return state._qrCachedIDs
+        end
+        local ids, seen = {}, {}
         local vendorTbl = h and h.VENDOR_REAGENTS
         local function addID(rawID)
             if not readable(rawID) then return end
@@ -5860,9 +5876,6 @@ end
             end
         end
 
-        local r = (target and target.row) or {}
-        local rec = (target and target.recipe) or r.recipe
-        local crec = state.craftRec or rec
         local targetID = getTargetItemID(target)
         addID(targetID)
         if rec and rec.outputItemID then addID(rec.outputItemID) end
@@ -5987,6 +6000,13 @@ end
             end
         end
 
+        state._qrCachedIDs = ids
+        state._qrCacheTarget = target
+        state._qrCacheData = data
+        state._qrCacheRev = priceVer
+        state._qrCacheEcon = curEcon
+        state._qrCacheReagents = curReags
+        state._qrCacheMovers = curMovers
         return ids
     end
 
@@ -6029,16 +6049,19 @@ end
             if ic and ic.SetDesaturated then ic:SetDesaturated(true) end
             if ic and ic.SetVertexColor then
                 local mc = (pal and pal.textMuted) or { 0.60, 0.60, 0.62, 1.0 }
-                ic:SetVertexColor(mc[1], mc[2], mc[3], 0.55)
+                ic:SetVertexColor(mc[1], mc[2], mc[3], 1.0)
             end
         end
         return st, ahOpen, count, rawOpen, hasModern
     end
 
-    function QR.showTooltip(self)
+    function QR.showTooltip(self, st, ahOpen, count, rawOpen, hasModern)
         local tip = _G.GameTooltip
         if not tip or not self then return end
-        local st, ahOpen, count, rawOpen, hasModern = QR.syncBtn()
+        if ahOpen == nil then
+            st, ahOpen, count, rawOpen, hasModern = QR.syncBtn()
+        end
+        count = tonumber(count) or 0
         local unitWord = (count == 1) and "item" or "items"
         tip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
         if readable(st) and type(st) == "table" and readable(st.active) and st.active then
@@ -6072,27 +6095,27 @@ end
             elseif ms and type(ms.StartScopedQuickRefresh) == "function" then
                 ms.StartScopedQuickRefresh({}, { scopeKey = "deep" })
             end
-            QR.syncBtn()
+            local s1, a1, c1, r1, m1 = QR.syncBtn()
             if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
-                QR.showTooltip(self)
+                QR.showTooltip(self, s1, a1, c1, r1, m1)
             end
             return
         end
         local ahOpen, rawOpen, hasModern = QR.isAHOpen()
         if not ahOpen then
-            QR.syncBtn()
+            local s1, a1, c1, r1, m1 = QR.syncBtn()
             QR.notify((rawOpen and not hasModern) and "Quick Refresh requires the modern Auction House." or "Open the Auction House to run Quick Refresh.")
             if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
-                QR.showTooltip(self)
+                QR.showTooltip(self, s1, a1, c1, r1, m1)
             end
             return
         end
         local ids = DeepAnalysis.CollectQuickRefreshItems()
         if #ids == 0 then
-            QR.syncBtn()
+            local s1, a1, c1, r1, m1 = QR.syncBtn()
             QR.notify("No AH-scannable items in Deep Analysis.")
             if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
-                QR.showTooltip(self)
+                QR.showTooltip(self, s1, a1, c1, r1, m1)
             end
             return
         end
@@ -6101,15 +6124,16 @@ end
                 scopeKey = "deep",
                 label = "Deep Analysis",
                 onProgress = function()
-                    QR.syncBtn()
+                    local s1, a1, c1, r1, m1 = QR.syncBtn()
                     if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
-                        QR.showTooltip(self)
+                        QR.showTooltip(self, s1, a1, c1, r1, m1)
                     end
                 end,
                 onComplete = function()
-                    QR.syncBtn()
+                    state._qrCachedIDs = nil
+                    local s1, a1, c1, r1, m1 = QR.syncBtn()
                     if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
-                        QR.showTooltip(self)
+                        QR.showTooltip(self, s1, a1, c1, r1, m1)
                     end
                     if isRootVisible() and state.target then
                         state.qlDualCache = nil
@@ -6121,9 +6145,9 @@ end
                 QR.notify("Auction House channel is busy. Try again shortly.")
             end
         end
-        QR.syncBtn()
+        local s1, a1, c1, r1, m1 = QR.syncBtn()
         if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
-            QR.showTooltip(self)
+            QR.showTooltip(self, s1, a1, c1, r1, m1)
         end
     end
 
@@ -6590,6 +6614,10 @@ end
                 if sf.SetVerticalScroll then sf:SetVerticalScroll(state.scrollOffset) end
             end
         end)
+        if sb.EnableMouseWheel then sb:EnableMouseWheel(true) end
+        sb:SetScript("OnMouseWheel", function(_, delta)
+            setScrollOffset((state.scrollOffset or 0) - (tonumber(delta) or 0) * 48)
+        end)
         sb:Hide()
         state.scrollBar = sb
         DeepAnalysis.scrollBar = sb
@@ -6886,6 +6914,10 @@ end
             gr.gphFs = makeFs(gr, 11, "semibold", "RIGHT", "text")
             if gr.gphFs.SetWordWrap then gr.gphFs:SetWordWrap(false) end
             gr:EnableMouse(true)
+            if gr.EnableMouseWheel then gr:EnableMouseWheel(true) end
+            gr:SetScript("OnMouseWheel", function(_, delta)
+                setScrollOffset((state.scrollOffset or 0) - (tonumber(delta) or 0) * 48)
+            end)
             gr:SetScript("OnEnter", function(self)
                 if not self._spec then return end
                 local sp = self._spec
@@ -7336,6 +7368,7 @@ end
                     DeepAnalysis.Layout(liveW, liveH, false)
                 end
             end
+            state._qrDirty = false
             QR.syncBtn()
         end
         if root.RegisterEvent then
@@ -7344,10 +7377,20 @@ end
         end
         root:SetScript("OnEvent", function(_, ev)
             if ev == "AUCTION_HOUSE_SHOW" or ev == "AUCTION_HOUSE_CLOSED" then
-                QR.syncBtn()
+                if isRootVisible() then
+                    state._qrDirty = false
+                    QR.syncBtn()
+                else
+                    state._qrDirty = true
+                end
             end
         end)
         root:SetScript("OnShow", flushDirtyTheme)
+        if root.HookScript then
+            root:HookScript("OnHide", hideTooltip)
+        else
+            root:SetScript("OnHide", hideTooltip)
+        end
         root:SetScript("OnSizeChanged", function(_, w, h)
             if state._inSizeChanged then return end
             if not isRootVisible() then return end
@@ -7372,12 +7415,47 @@ end
 
     local function estimateWrappedHeight(str, widthPx, lineHeight)
         local w = math.max(180, tonumber(widthPx) or 360)
-        local charsPerLine = math.max(24, math.floor(w / 6.3))
+        local charsPerLine = math.max(20, math.floor(w / 6.8))
         local totalLines = 0
-        local clean = stripCodes(tostring(str or ""))
-        for line in (clean .. "\n"):gmatch("([^\n]*)\n") do
-            local n = #line
-            totalLines = totalLines + math.max(1, math.ceil(n / charsPerLine))
+        local raw = tostring(str or "")
+        for rawLine in (raw .. "\n"):gmatch("([^\n]*)\n") do
+            local iconCount = 0
+            local noIcons = rawLine:gsub("|T.-|t", function()
+                iconCount = iconCount + 1
+                return "   "
+            end)
+            local clean = stripCodes(noIcons)
+            if #clean == 0 then
+                totalLines = totalLines + 1
+            else
+                local lineLen = 0
+                local linesForPara = 1
+                for word in clean:gmatch("%S+") do
+                    local wl = #word
+                    if lineLen == 0 then
+                        if wl > charsPerLine then
+                            linesForPara = linesForPara + math.floor((wl - 1) / charsPerLine)
+                            lineLen = ((wl - 1) % charsPerLine) + 1
+                        else
+                            lineLen = wl
+                        end
+                    elseif lineLen + 1 + wl <= charsPerLine then
+                        lineLen = lineLen + 1 + wl
+                    else
+                        linesForPara = linesForPara + 1
+                        if wl > charsPerLine then
+                            linesForPara = linesForPara + math.floor((wl - 1) / charsPerLine)
+                            lineLen = ((wl - 1) % charsPerLine) + 1
+                        else
+                            lineLen = wl
+                        end
+                    end
+                end
+                if iconCount > 0 and lineLen == 0 then
+                    linesForPara = math.max(1, math.ceil((iconCount * 3) / charsPerLine))
+                end
+                totalLines = totalLines + linesForPara
+            end
         end
         return math.max(40, totalLines * (lineHeight or 16))
     end
@@ -7417,8 +7495,8 @@ end
         local compactDe = (innerW < 520)
         local gap = compactDe and 6 or 8
         local evW = compactDe and 84 or 104
-        local unitW = compactDe and 72 or 96
-        local chanceW = compactDe and 88 or 132
+        local unitW = compactDe and 70 or 96
+        local chanceW = compactDe and 96 or 132
         local nameW = math.max(92, innerW - 24 - evW - unitW - chanceW - gap * 3 - 4)
         for i = 1, deUsed do
             local dr = state.deOutcomeRows[i]
@@ -7447,11 +7525,11 @@ end
         local innerW = math.max(300, cardW - 24)
         local compactGph = (innerW < 620)
         local colGap = compactGph and 6 or 8
-        local gphW = compactGph and 98 or 126
-        local profW = compactGph and 80 or 114
+        local gphW = compactGph and 96 or 126
+        local profW = compactGph and 78 or 114
         local qtyW = compactGph and 48 or 78
         local cphW = compactGph and 50 or 84
-        local cycW = compactGph and 58 or 96
+        local cycW = compactGph and 62 or 96
         local routeW = math.max(82, innerW - gphW - profW - qtyW - cphW - cycW - colGap * 5)
         local xGph = 0
         local xProf = gphW + colGap
@@ -8255,6 +8333,8 @@ end
             card.bodyFs:SetPoint("TOPRIGHT", card, "TOPRIGHT", -12, -visualH)
             card.bodyFs:SetWidth(bodyW)
             local textH = estimateWrappedHeight(card.bodyFs:GetText(), bodyW, 16)
+            local actualH = (card.bodyFs.GetStringHeight and tonumber(card.bodyFs:GetStringHeight())) or 0
+            if actualH > textH then textH = actualH end
             local cardH = math.max(visualH + 30, visualH + textH + 12)
             card.bodyFs:SetHeight(math.max(22, cardH - visualH - 8))
             card:ClearAllPoints()
@@ -8878,13 +8958,18 @@ end
         local function addRoute(key, label, rawCycleSec, effYield, profitPerCraft)
             if isCampStation and key ~= "enchant" then
                 local isDE = (key == "de")
-                if fgRank == 1 or fgRank == 2 then
+                if fgRank >= 1 and fgRank <= 3 then
+                    local fgCdSec = FG_CD_SEC[fgRank]
+                    local cdMin = fgCdSec / 60
+                    local cdLbl = (math.floor(cdMin) == cdMin)
+                        and string.format("%dm", cdMin)
+                        or string.format("%.1fm", cdMin)
                     addStationWindowRow(
                         key,
                         label .. " (FG " .. tostring(fgRank) .. "/3)",
                         isDE, effYield, profitPerCraft,
-                        FG_CD_SEC[fgRank],
-                        "15m/" .. DA.formatCycleSec(FG_CD_SEC[fgRank], false),
+                        fgCdSec,
+                        "15m/" .. cdLbl,
                         false
                     )
                 else
@@ -8897,14 +8982,16 @@ end
                         false
                     )
                 end
-                addStationWindowRow(
-                    key .. "_fg3",
-                    "  + Field Guide 3/3",
-                    isDE, effYield, profitPerCraft,
-                    2700,
-                    "15m/45m",
-                    true
-                )
+                if fgRank < 3 then
+                    addStationWindowRow(
+                        key .. "_fg3",
+                        "  + Field Guide 3/3",
+                        isDE, effYield, profitPerCraft,
+                        2700,
+                        "15m/45m",
+                        true
+                    )
+                end
                 local cdCappedEx = (cdSec and cdSec > rawCycleSec) and true or false
                 local effSecEx = cdCappedEx and cdSec or rawCycleSec
                 local craftsPerHrEx = (effSecEx > 0) and (3600 / effSecEx) or nil
@@ -8990,7 +9077,7 @@ end
 
         local bestRow = nil
         for _, row in ipairs(rows) do
-            if not row.isPotentialMax and row.profitPerHr ~= nil and row.profitPerHr > 0
+            if not row.isPotentialMax and not row.isPerkRow and row.profitPerHr ~= nil and row.profitPerHr > 0
                 and (not bestRow or row.profitPerHr > bestRow.profitPerHr) then
                 bestRow = row
             end
@@ -9257,6 +9344,7 @@ end
         local econKey, econInfo = DA.getActiveEcon()
 
         state.dirtyThemeRender = false
+        state._qrCachedIDs = nil
         state.lastCurrencyRev = (h and h.Theme and h.Theme.GetCurrencyRevision and h.Theme.GetCurrencyRevision()) or 0
         state.lastDrillSection = nil
         state.sectionAnchorY = {}
@@ -10625,6 +10713,7 @@ end
 
     function DeepAnalysis.Invalidate()
         state.qlDualCache = nil
+        state._qrCachedIDs = nil
         state.dirtyThemeRender = true
     end
 

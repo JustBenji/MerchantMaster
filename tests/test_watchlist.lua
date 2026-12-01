@@ -1674,6 +1674,87 @@ do
 	ns.MarketScan.GetQuickRefreshState = origGetState
 end
 
+-- 15. Cycle 1 Regressions: recipeIndexRef swap, tradeable scroll ID collection, QR memoization, double-alpha fix, hidden AH skip, OnHide tooltip cleanup
+do
+	local origRecipes = ns.RECIPES
+	local origVendor = ns.VENDOR_REAGENTS
+	local origAHShown = AuctionHouseFrame and AuctionHouseFrame:IsShown()
+	ns.VENDOR_REAGENTS = {}
+	W.Clear()
+
+	-- (a) Swapping ns.RECIPES with an equal-length table invalidates H.ensureRecipeIndex()
+	local recListA = {
+		{ spellID = 930101, outputItemID = 930201, reagents = { { 930301, 1 } } },
+	}
+	local recListB = {
+		{ spellID = 930101, outputItemID = 930201, reagents = { { 930302, 1 } } },
+	}
+	ns.RECIPES = recListA
+	W.Add({ kind = "recipe", spellID = 930101, itemID = 930201 })
+	local idsA = W.CollectQuickRefreshItems()
+	local idsA2 = W.CollectQuickRefreshItems()
+	check(idsA == idsA2, "CollectQuickRefreshItems memoizes result table when state unchanged")
+	local setA = {}
+	for _, id in ipairs(idsA) do setA[id] = true end
+	check(setA[930301] == true and not setA[930302], "Recipe list A resolves reagent 930301")
+
+	ns.RECIPES = recListB
+	local idsB = W.CollectQuickRefreshItems()
+	local setB = {}
+	for _, id in ipairs(idsB) do setB[id] = true end
+	check(setB[930302] == true and not setB[930301],
+		"Equal-length ns.RECIPES table swap rebuilds recipeIndex via reference check")
+
+	-- (b) Tradeable AH Enchant formula scroll collected; vendor/favor scrolls excluded
+	ns.RECIPES = {
+		{ spellID = 930401, isEnchant = true, recipeItemID = 16252, acqType = "ah", reagents = { { 14344, 2 } } },
+		{ spellID = 930402, isEnchant = true, recipeItemID = 930999, acqType = "vendor", recipeVendorPrice = 5000, reagents = { { 10940, 1 } } },
+	}
+	W.Clear()
+	W.Add({ kind = "recipe", spellID = 930401 })
+	W.Add({ kind = "recipe", spellID = 930402 })
+	local scrollIDs = W.CollectQuickRefreshItems()
+	local scrollSet = {}
+	for _, id in ipairs(scrollIDs) do scrollSet[id] = true end
+	check(scrollSet[16252] == true and scrollSet[14344] == true and scrollSet[10940] == true,
+		"Watchlist Quick Refresh collects tradeable Enchant formula recipeItemID and reagents")
+	check(not scrollSet[930999], "Watchlist Quick Refresh excludes vendor-only recipeItemID")
+
+	-- (c) Disabled Quick Refresh icon alpha=1.0 (no 0.3025 double-alpha) + OnHide tooltip cleanup + hidden AH event skip
+	if AuctionHouseFrame then AuctionHouseFrame:Hide() end
+	view:Show()
+	local qrBtn = view.quickRefreshBtn
+	local icAlpha
+	if qrBtn and qrBtn._mmIcon then
+		local ic = qrBtn._mmIcon
+		local origVC = ic.SetVertexColor
+		ic.SetVertexColor = function(self, r, g, b, a)
+			icAlpha = a
+			if origVC then return origVC(self, r, g, b, a) end
+		end
+	end
+	qrBtn:GetScript("OnEnter")(qrBtn)
+	check(qrBtn._qrState == "ah_closed" and (qrBtn:GetAlpha() or 1) == 0.55 and (icAlpha == nil or icAlpha == 1.0),
+		"Watchlist disabled quickRefreshBtn avoids double-alpha (btn=0.55, icon alpha=1.0)")
+	check(GameTooltip:IsShown(), "Hovering Watchlist quickRefreshBtn shows tooltip")
+
+	view:Hide()
+	check(not GameTooltip:IsShown(), "Hiding Watchlist view clears quickRefreshBtn GameTooltip")
+
+	-- Hidden view skips AUCTION_HOUSE_SHOW sync until OnShow
+	if AuctionHouseFrame then AuctionHouseFrame:Show() end
+	local onEv = view:GetScript("OnEvent")
+	if onEv then onEv(view, "AUCTION_HOUSE_SHOW") end
+	check(qrBtn._qrState == "ah_closed", "Hidden Watchlist skips AUCTION_HOUSE_SHOW quickRefreshBtn sync")
+	view:Show()
+	check(qrBtn._qrState == "ready", "Showing Watchlist syncs quickRefreshBtn to ready on OnShow")
+
+	W.Clear()
+	if AuctionHouseFrame then AuctionHouseFrame:SetShown(origAHShown == true) end
+	ns.RECIPES = origRecipes
+	ns.VENDOR_REAGENTS = origVendor
+end
+
 -- Cleanup
 host.clearSyntheticSnapshots()
 MerchantMasterDB.shoppingList = {}

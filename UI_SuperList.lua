@@ -2625,11 +2625,29 @@ function provider.Create(parent,context)
                     else
                         db.profFilter='enchanting'; db.sellableFilter='enchant'
                         if db.demandFilter and db.demandFilter~='all' then db.demandFilter='all' end
+                        if db.bisOnly then
+                            db.bisOnly=false
+                            if host and host.sidebar and host.sidebar.bisOnlyCheck and host.sidebar.bisOnlyCheck.SetChecked then
+                                host.sidebar.bisOnlyCheck:SetChecked(false)
+                            end
+                        end
+                        if db.superListItemCategory and db.superListItemCategory~='all' and db.superListItemCategory~='enchant' then
+                            db.superListItemCategory='all'
+                            if view.categoryButton then
+                                view.categoryButton:SetText((host and host.findLabel and host.findLabel(ns.ITEM_CATEGORY_FILTERS_RECIPES, 'all', 'Category: All')) or 'Category: All')
+                            end
+                        end
                     end
                 else
                     local wasEnchantOnly=(db.sellableFilter=='enchant')
                     if wasEnchantOnly then db.sellableFilter='all' end
                     if not wasEnchantOnly and db.profFilter==pd.key and pd.key~='all' then db.profFilter='all' else db.profFilter=pd.key end
+                    if db.profFilter~='all' and db.profFilter~='enchanting' and db.superListItemCategory=='enchant' then
+                        db.superListItemCategory='all'
+                        if view.categoryButton then
+                            view.categoryButton:SetText((host and host.findLabel and host.findLabel(ns.ITEM_CATEGORY_FILTERS_RECIPES, 'all', 'Category: All')) or 'Category: All')
+                        end
+                    end
                 end
             end
             local nextProf=(db and db.profFilter) or (pd.key=='enchants' and 'enchanting' or pd.key)
@@ -3194,7 +3212,7 @@ function provider.Create(parent,context)
     view.resetFiltersButton:SetScript('OnClick',resetFilters)
     view.resetFiltersButton:SetScript('OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Reset All Recipe Filters',1,0.82,0)
-        GameTooltip:AddLine('Resets Search, Profession, Known/Potential, Best only, Sellable, Sources, Skill range, Able/Craft, and Demand filters.',1,1,1,true)
+        GameTooltip:AddLine('Resets Search, Profession, Known/Potential, Best only, Sellable, Category, Sources, Skill range, Able/Craft, and Demand filters.',1,1,1,true)
         if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
         GameTooltip:Show()
     end)
@@ -3532,12 +3550,14 @@ local function buildPriority(context)
     local skillMin=db.superListSkillMin
     local skillMax=db.superListSkillMax
     local sources=db.superListSources
+    local itemCategory=db.superListItemCategory or 'all'
+    local enchantOnly=(db.sellableFilter=='enchant')
     local key=fingerprint({profFilter=profFilter,profMap=profMap,profMapFallback=profMapFallback,
         unlockFilter=unlockFilter,knownRecipesOnly=knownRecipesOnly,allChars=(context and context.craftableAllChars==true),
-        skillMin=skillMin,skillMax=skillMax,sources=sources})
+        skillMin=skillMin,skillMax=skillMax,sources=sources,itemCategory=itemCategory,enchantOnly=enchantOnly})
     return {profFilter=profFilter,profMap=profMap,profMapFallback=profMapFallback,
         unlockFilter=unlockFilter,knownRecipesOnly=knownRecipesOnly,allChars=(context and context.craftableAllChars==true),
-        skillMin=skillMin,skillMax=skillMax,sources=sources,key=key}
+        skillMin=skillMin,skillMax=skillMax,sources=sources,itemCategory=itemCategory,enchantOnly=enchantOnly,key=key}
 end
 local function shallowCopyRows(list)
     local copy={}; for i=1,#list do copy[i]=list[i] end; return copy
@@ -3894,7 +3914,11 @@ local function initQuickLook()
     local EMPTY_SERIES = {values={},days=0}
 
     local function activeWindow()
-        return MerchantMasterDB and MerchantMasterDB.quickLookWindow=='24h' and '24h' or '7d'
+        local db=(hud and hud.context and hud.context.db) or (latest and latest.db) or _G.MerchantMasterDB
+        if type(db)=='table' and db.quickLookWindow~=nil then
+            return db.quickLookWindow=='24h' and '24h' or '7d'
+        end
+        return (hud and hud._fallbackWindow=='24h') and '24h' or '7d'
     end
 
     local function place(widget, parent, x, y, width, height)
@@ -4169,7 +4193,29 @@ local function initQuickLook()
         return hours<24 and hours..'h ago' or math.floor(hours/24)..'d ago'
     end
 
+    local function resolveQuickLookSearchTarget()
+        local row,data=hud and hud.row,hud and hud.data
+        if not row then return nil,nil,false end
+        local id=row.outputItemID or row.writID or row.crateID or row.itemID
+            or (row.recipe and row.recipe.outputItemID)
+        local title=(data and data.title) or row.name
+        local isEnchant=(row.recipe and row.recipe.isEnchant)==true
+        if not id and isEnchant
+            and number(row.recipe.recipeItemID) and row.recipe.recipeItemID>0
+            and (not data or data.canTradeScroll~=false) then
+            id=row.recipe.recipeItemID
+            title=ns.ItemName(id,row.recipe.recipeName or title)
+        end
+        return id,title,isEnchant and not id
+    end
+
     local function paintBanner()
+        local _,_,isNonMarketEnchant=resolveQuickLookSearchTarget()
+        if isNonMarketEnchant then
+            hud.bannerText:SetText('Enchanting spell - applies directly to gear (no AH output or tradeable formula)')
+            hud.bannerDot:SetVertexColor(unpack(hud.palette.textMuted))
+            return
+        end
         local scan,now=hud.data.scan,time and time() or hud.data.now
         local message='Auction House closed  |  No recent local scan for this item'
         if scan then
@@ -4332,7 +4378,7 @@ local function initQuickLook()
         widgets.fixed:SetText(fixedTag or '')
         paintSpark(widgets,series,ink)
         colorText(widgets.impact,formatImpact(delta,kind,ink),ink)
-        colorText(widgets.pct,percent(pct,isFixed),changeInk(pct,lowerIsBetter))
+        colorText(widgets.pct,spec.tag=='ENCHANT' and '-' or percent(pct,isFixed),changeInk(pct,lowerIsBetter))
     end
 
     local function layoutPanel(panel, y, height, section)
@@ -4677,10 +4723,13 @@ local function initQuickLook()
     end
 
     function qr.collectItems()
-        local ids,seen={},{}
         local row,data=hud and hud.row,hud and hud.data
-        if not row and not data then return ids end
         local vendorTbl=ns.VENDOR_REAGENTS
+        if hud and hud._qrCachedIDs and hud._qrCacheRow==row and hud._qrCacheData==data and hud._qrCacheVendor==vendorTbl then
+            return hud._qrCachedIDs
+        end
+        local ids,seen={},{}
+        if not row and not data then return ids end
         local function addID(rawID)
             local id=number(rawID)
             if not id or id<=0 or id>=1e9 or math.floor(id)~=id then return end
@@ -4748,6 +4797,12 @@ local function initQuickLook()
                 or (ns.IsItemSellable and not ns.IsItemSellable(scrollID))
             if not locked then addID(scrollID) end
         end
+        if hud then
+            hud._qrCachedIDs=ids
+            hud._qrCacheRow=row
+            hud._qrCacheData=data
+            hud._qrCacheVendor=vendorTbl
+        end
         return ids
     end
 
@@ -4789,15 +4844,18 @@ local function initQuickLook()
             if ic and ic.SetDesaturated then ic:SetDesaturated(true) end
             if ic and ic.SetVertexColor then
                 local mc=(pal and pal.textMuted) or {0.60,0.60,0.65,1}
-                ic:SetVertexColor(mc[1],mc[2],mc[3],0.55)
+                ic:SetVertexColor(mc[1],mc[2],mc[3],1)
             end
         end
         return st,ahOpen,count,rawOpen,hasModern
     end
 
-    function qr.showTooltip(self)
+    function qr.showTooltip(self, st, ahOpen, count, rawOpen, hasModern)
         if not GameTooltip or not self then return end
-        local st,ahOpen,count,rawOpen,hasModern=qr.syncButton()
+        if ahOpen==nil then
+            st,ahOpen,count,rawOpen,hasModern=qr.syncButton()
+        end
+        count=tonumber(count) or 0
         local unitWord=(count==1) and 'item' or 'items'
         GameTooltip:SetOwner(self,'ANCHOR_TOP')
         if readable(st) and type(st)=='table' and readable(st.active) and st.active then
@@ -4818,39 +4876,37 @@ local function initQuickLook()
         end
         if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
         GameTooltip:Show()
+        tooltipOwner,tooltipRow=self,nil
     end
 
     function qr.onClick(self)
         local ms=ns.MarketScan
         local st=(ms and type(ms.GetQuickRefreshState)=='function') and ms.GetQuickRefreshState('quicklook') or nil
+        local function syncAndRefreshTip()
+            local s,open,cnt,raw,modern=qr.syncButton()
+            if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+                qr.showTooltip(self,s,open,cnt,raw,modern)
+            end
+        end
         if readable(st) and type(st)=='table' and readable(st.active) and st.active then
             if ms and type(ms.CancelQuickRefresh)=='function' then
                 ms.CancelQuickRefresh('quicklook')
             elseif ms and type(ms.StartScopedQuickRefresh)=='function' then
                 ms.StartScopedQuickRefresh({},{scopeKey='quicklook'})
             end
-            qr.syncButton()
-            if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
-                qr.showTooltip(self)
-            end
+            syncAndRefreshTip()
             return
         end
         local ahOpen,rawOpen,hasModern=qr.isAHOpen()
         if not ahOpen then
-            qr.syncButton()
             qr.notify((rawOpen and not hasModern) and 'Quick Refresh requires the modern Auction House.' or 'Open the Auction House to scan these items.')
-            if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
-                qr.showTooltip(self)
-            end
+            syncAndRefreshTip()
             return
         end
         local ids=qr.collectItems()
         if #ids==0 then
-            qr.syncButton()
             qr.notify('No AH-scannable items in this Quick Look.')
-            if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
-                qr.showTooltip(self)
-            end
+            syncAndRefreshTip()
             return
         end
         if ms and type(ms.StartScopedQuickRefresh)=='function' then
@@ -4858,16 +4914,10 @@ local function initQuickLook()
                 scopeKey='quicklook',
                 label='Quick Look',
                 onProgress=function()
-                    qr.syncButton()
-                    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
-                        qr.showTooltip(self)
-                    end
+                    syncAndRefreshTip()
                 end,
                 onComplete=function()
-                    qr.syncButton()
-                    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
-                        qr.showTooltip(self)
-                    end
+                    syncAndRefreshTip()
                     if hud and shown(hud) then provider.RefreshQuickLook() end
                 end,
             })
@@ -4875,14 +4925,12 @@ local function initQuickLook()
                 qr.notify('Auction House channel is busy. Try again shortly.')
             end
         end
-        qr.syncButton()
-        if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
-            qr.showTooltip(self)
-        end
+        syncAndRefreshTip()
     end
 
     local function paintData()
         local data,row=hud.data,hud.row
+        hud._qrCachedIDs,hud._qrCacheRow,hud._qrCacheData,hud._qrCacheVendor=nil,nil,nil,nil
         hud.window=hud.context.window
         hud.kind=data.kind or 'recipe'
         hud.slotCount=hud.window=='24h' and MAX_SLOTS or DAY_COUNT
@@ -4930,6 +4978,11 @@ local function initQuickLook()
         for i,widgets in ipairs(hud.overviewRows) do paintMetric(widgets,hud.metrics.overview[i]) end
         paintMovers()
         paintScroll()
+        if hud.searchButton then
+            local _,_,isNonMarketEnchant=resolveQuickLookSearchTarget()
+            hud.searchButton._enchantNoAH=isNonMarketEnchant
+            if hud.searchButton.SetAlpha then hud.searchButton:SetAlpha(isNonMarketEnchant and 0.55 or 1) end
+        end
         qr.syncButton()
         paintBanner()
         paintExpandChart()
@@ -5085,6 +5138,7 @@ local function initQuickLook()
             hud.addButton.skinCta:SetTexture(ctaTex)
             hud.addButton.skinCta:SetVertexColor(1,1,1,1)
             hud.addButton.skinCta:Show()
+            if hud.addButton.skinCtaHover then hud.addButton.skinCtaHover:Show() end
             for _,e in ipairs(hud.addButton.skinCtaEdges or {}) do
                 e:SetColorTexture(fb[1],fb[2],fb[3],0.85)
                 e:Show()
@@ -5092,6 +5146,7 @@ local function initQuickLook()
             hud.addButton.fs:SetTextColor(unpack(pal.titleCream or pal.text))
         else
             if hud.addButton and hud.addButton.skinCta then hud.addButton.skinCta:Hide() end
+            if hud.addButton and hud.addButton.skinCtaHover then hud.addButton.skinCtaHover:Hide() end
             for _,e in ipairs((hud.addButton and hud.addButton.skinCtaEdges) or {}) do e:Hide() end
             if hud.addButton and hud.addButton._mmPlate then
                 if hud.addButton._mmPlate.SetShown then hud.addButton._mmPlate:SetShown(true)
@@ -5130,12 +5185,16 @@ local function initQuickLook()
         local height=hud:GetHeight()
         local fit=math.min(1,(maxX-minX)/WIDTH)
         local w,h=WIDTH*fit,height*fit
-        hud:SetScale(fit)
         local vMinY,vMaxY=minY,maxY
         if h>(vMaxY-vMinY) then
             if screenBottom then vMinY=math.min(vMinY,screenBottom+8) end
             if screenTop then vMaxY=math.max(vMaxY,screenTop-8) end
         end
+        if h>(vMaxY-vMinY) and height>0 and (vMaxY-vMinY)>0 then
+            fit=math.min(fit,(vMaxY-vMinY)/height)
+            w,h=WIDTH*fit,height*fit
+        end
+        hud:SetScale(fit)
         local x,y
         if preservePos==true and hud._anchorLeftOff~=nil and hud._anchorTopOff~=nil then
             x=math.max(minX,math.min(maxX-w,left+hud._anchorLeftOff))
@@ -5294,8 +5353,12 @@ local function initQuickLook()
 
     local function setWindow(window)
         if hud.window==window and activeWindow()==window then return end
-        MerchantMasterDB=MerchantMasterDB or {}
-        MerchantMasterDB.quickLookWindow=window
+        local db=(hud and hud.context and hud.context.db) or (latest and latest.db) or _G.MerchantMasterDB
+        if type(db)=='table' then
+            db.quickLookWindow=window
+        elseif hud then
+            hud._fallbackWindow=window
+        end
         provider.RefreshQuickLook()
     end
 
@@ -5446,6 +5509,15 @@ local function initQuickLook()
         hud.closeButton=place(T.CreatePlateButton(hud,'',25,25,{icon=T.ASSETS.icon_close,iconSize=13,
             variant='secondary',pill=true,border=true}),hud,614,20,25,25)
         hud.closeButton:SetScript('OnClick',provider.CloseQuickLook)
+        hud.closeButton:SetScript('OnEnter',function(self)
+            if not GameTooltip then return end
+            GameTooltip:SetOwner(self,'ANCHOR_TOP')
+            GameTooltip:AddLine('Close Quick Look',1,0.85,0.25)
+            if T and T.LiftTooltip then T.LiftTooltip(GameTooltip) end
+            GameTooltip:Show()
+            tooltipOwner,tooltipRow=self,nil
+        end)
+        hud.closeButton:SetScript('OnLeave',function(self) leaveTooltip(self) end)
 
         local overview=inset(hud,INSET,66,CARD_WIDTH,172,nil,nil,true)
         hud.overviewPanel=overview
@@ -5467,17 +5539,64 @@ local function initQuickLook()
         hud.moverEmpty=label(moverPanel,10,22,ROW_WIDTH,104,11,'textMuted','No reagents listed','CENTER')
         local track=place(CreateFrame('Frame',nil,moverPanel),moverPanel,612,23,4,102)
         hud.moverScrollTrack=track
+        if track.SetHitRectInsets then track:SetHitRectInsets(-5,-5,-2,-2) end
         track.track=place(track:CreateTexture(nil,'BACKGROUND'),track,0,0,4,102)
         hud.moverScrollThumb=place(track:CreateTexture(nil,'ARTWORK'),track,0,0,4,102)
         track:EnableMouse(true)
         enableMoverWheel(track)
+        local function stopMoverDrag()
+            track._dragging=false
+            track:SetScript('OnUpdate',nil)
+        end
         track:SetScript('OnMouseDown',function(self,button)
             if button~='LeftButton' then return end
             local _,cursorY=GetCursorPosition()
-            local y=self:GetTop()-cursorY/self:GetEffectiveScale()
-            if y<hud.moverThumbY then hud.SetMoverScroll(hud.moverOffset-1)
-            elseif y>hud.moverThumbY+hud.moverScrollThumb:GetHeight() then hud.SetMoverScroll(hud.moverOffset+1) end
+            local sc=self:GetEffectiveScale()
+            if not sc or sc<=0 then sc=1 end
+            local y=self:GetTop()-cursorY/sc
+            local thumbY=hud.moverThumbY or 0
+            local thumbH=hud.moverScrollThumb:GetHeight() or 20
+            if y<thumbY then
+                hud.SetMoverScroll(hud.moverOffset-1)
+            elseif y>thumbY+thumbH then
+                hud.SetMoverScroll(hud.moverOffset+1)
+            else
+                local total=#(hud.metrics and hud.metrics.mover or {})
+                local maxOffset=math.max(0,total-#hud.movers)
+                if maxOffset<=0 then return end
+                local grabOffset=y-thumbY
+                local travel=math.max(1,102-thumbH)
+                self._dragging=true
+                self:SetScript('OnUpdate',function(tr)
+                    if not tr._dragging or not shown(hud) or not shown(tr) then
+                        stopMoverDrag()
+                        return
+                    end
+                    local down=true
+                    if type(_G.IsMouseButtonDown)=='function' then
+                        local ok,val=pcall(_G.IsMouseButtonDown,'LeftButton')
+                        if ok and readable(val) then down=(val==true) end
+                    end
+                    if not down then
+                        stopMoverDrag()
+                        return
+                    end
+                    local _,cy=GetCursorPosition()
+                    local curSc=tr:GetEffectiveScale()
+                    if not curSc or curSc<=0 then curSc=1 end
+                    local curY=tr:GetTop()-cy/curSc
+                    local desiredThumbY=math.max(0,math.min(travel,curY-grabOffset))
+                    local targetOffset=math.floor((desiredThumbY/travel)*maxOffset+0.5)
+                    if targetOffset~=hud.moverOffset then
+                        hud.SetMoverScroll(targetOffset)
+                    end
+                end)
+            end
         end)
+        track:SetScript('OnMouseUp',function(_,button)
+            if button==nil or button=='LeftButton' then stopMoverDrag() end
+        end)
+        track:SetScript('OnHide',stopMoverDrag)
 
         local scroll=inset(hud,INSET,0,CARD_WIDTH,96,nil,nil,true)
         hud.scrollPanel=scroll
@@ -5505,6 +5624,10 @@ local function initQuickLook()
             cta.skinCta=cta:CreateTexture(nil,'BACKGROUND',nil,2)
             cta.skinCta:SetAllPoints(cta)
             cta.skinCta:Hide()
+            cta.skinCtaHover=cta:CreateTexture(nil,'HIGHLIGHT',nil,1)
+            cta.skinCtaHover:SetAllPoints(cta)
+            cta.skinCtaHover:SetColorTexture(1,0.92,0.72,0.14)
+            cta.skinCtaHover:Hide()
             local eTop=cta:CreateTexture(nil,'OVERLAY',nil,0)
             eTop:SetPoint('TOPLEFT',cta,'TOPLEFT',0,0); eTop:SetPoint('TOPRIGHT',cta,'TOPRIGHT',0,0); eTop:SetHeight(1)
             local eBot=cta:CreateTexture(nil,'OVERLAY',nil,0)
@@ -5568,15 +5691,7 @@ local function initQuickLook()
             },returnCtx)
         end)
         hud.searchButton:SetScript('OnClick',function()
-            local id=hud.row.outputItemID or hud.row.writID or hud.row.crateID or hud.row.itemID
-                or (hud.row.recipe and hud.row.recipe.outputItemID)
-            local title=hud.data.title or hud.row.name
-            if not id and hud.row and hud.row.recipe and hud.row.recipe.isEnchant
-                and number(hud.row.recipe.recipeItemID) and hud.row.recipe.recipeItemID>0
-                and (not hud.data or hud.data.canTradeScroll~=false) then
-                id=hud.row.recipe.recipeItemID
-                title=ns.ItemName(id,hud.row.recipe.recipeName or title)
-            end
+            local id,title=resolveQuickLookSearchTarget()
             if host.atAH() and id then
                 hud.banner:Hide()
                 host.searchAH(title,1,id)
@@ -5607,7 +5722,7 @@ local function initQuickLook()
             if event=='PLAYER_REGEN_ENABLED' then
                 if not combatLocked() then uiCache.enableEscape(self) end
             elseif event=='AUCTION_HOUSE_SHOW' or event=='AUCTION_HOUSE_CLOSED' then
-                qr.syncButton()
+                if shown(self) then qr.syncButton() end
             else
                 local shiftValue=shiftKeyDown()
                 if shiftValue==nil then return end
@@ -5653,6 +5768,11 @@ local function initQuickLook()
             if self.titleHover then leaveTooltip(self.titleHover) end
             if self.favButton then leaveTooltip(self.favButton) end
             if self.refreshButton then leaveTooltip(self.refreshButton) end
+            if self.closeButton then leaveTooltip(self.closeButton) end
+            if self.moverScrollTrack then
+                self.moverScrollTrack._dragging=false
+                self.moverScrollTrack:SetScript('OnUpdate',nil)
+            end
             for _,w in ipairs(self.metricWidgets or {}) do
                 leaveTooltip(w)
                 if w.expandBtn then leaveTooltip(w.expandBtn) end
@@ -5670,6 +5790,7 @@ local function initQuickLook()
             self.expandedKey,self.expandedSection,self.metrics=nil,nil,nil
             self.owner,self.row,self.data,self.pinned,self.context,self.openedTab=nil,nil,nil,nil,nil,nil
             self.window,self.wowheadCA,self._anchorLeftOff,self._anchorTopOff=nil,nil,nil,nil
+            self._qrCachedIDs,self._qrCacheRow,self._qrCacheData,self._qrCacheVendor=nil,nil,nil,nil
         end)
         hud.SyncFavButton=syncFavButton
         hud.SyncRefreshButton=qr.syncButton
@@ -12448,7 +12569,7 @@ do
         v.resetButton:SetPoint('RIGHT', v.shopButton, 'LEFT', -6, 0)
         if v.resetButton.fs and v.resetButton.fs.SetJustifyV then v.resetButton.fs:SetJustifyV('MIDDLE') end
         v.resetButton:SetScript('OnClick', H.resetFilters)
-        attachHeaderTooltip(v.resetButton, 'Reset Filters', 'Clear active profession, type, role, skill, and search filters.', 'ANCHOR_BOTTOMLEFT')
+        attachHeaderTooltip(v.resetButton, 'Reset Filters', 'Clear active profession, category, type, role, skill, and search filters.', 'ANCHOR_BOTTOMLEFT')
         uiCache.attachTactileMicroUX(v.resetButton, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
 
         v.filtersButton = T and T.CreatePlateButton and T.CreatePlateButton(bar, 'Filters', 78, 26, { variant = 'secondary', pill = true, fontSize = 11, icon = T and T.ASSETS and T.ASSETS.icon_bars, iconSize = 11 })
@@ -12463,7 +12584,7 @@ do
                 S.host.toggleFiltersPopover(self)
             end
         end)
-        attachHeaderTooltip(v.filtersButton, 'All Items Filters', 'Filter items by type, role, tradeability, demand, and skill range.', 'ANCHOR_BOTTOMLEFT')
+        attachHeaderTooltip(v.filtersButton, 'All Items Filters', 'Filter items by category, type, role, tradeability, demand, and skill range.', 'ANCHOR_BOTTOMLEFT')
         uiCache.attachTactileMicroUX(v.filtersButton, { addHover = true, hoverAlpha = 0.08, skipPress = true })
 
         local badgePill = (type(T) == 'table' and type(T.CreateBadgePill) == 'function')
@@ -12532,6 +12653,16 @@ do
             end
         end, true)
         v.categoryButton:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
+        v.categoryButton:SetScript('OnEnter', function(self)
+            if not GameTooltip then return end
+            GameTooltip:SetOwner(self, 'ANCHOR_RIGHT')
+            GameTooltip:AddLine('Item Category', 1, 0.82, 0)
+            GameTooltip:AddLine('Filter items by category (Equipment, Armor, Weapons, Consumables, Trade Goods, Bags, Ammo, Recipes, Quest, Misc).', 1, 1, 1, true)
+            GameTooltip:AddLine('Right-click: Category: All', 0.7, 0.9, 1)
+            if T and T.LiftTooltip then T.LiftTooltip(GameTooltip) end
+            GameTooltip:Show()
+        end)
+        v.categoryButton:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
 
         v.typeButton = makeSidebarBtn('Types: All', function(self)
             local db = H.getDB()

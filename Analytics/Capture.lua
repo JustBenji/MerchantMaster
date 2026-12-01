@@ -1450,6 +1450,48 @@ local function confirmVendor(entry,paid,unconfirmed)
     paid=paid or p.expectedCopper
     append("VENDOR_BUY",p.itemID,p.qty,math.floor(paid/math.max(1,p.qty)+0.5),-paid,p.where,{unconfirmed=unconfirmed and 1 or nil})
 end
+local function settlePendingVendorPayment(paid,fallbackEntry)
+    local q=ws3.pendingVendorBuyQueue
+    if not q or #q==0 or not paid or paid<=0 then return false end
+    for i,entry in ipairs(q) do
+        if entry.expectedCopper==paid then
+            table.remove(q,i)
+            confirmVendor(entry,paid)
+            return true
+        end
+    end
+    local sum=0
+    for k=1,#q do
+        local exp=tonumber(q[k].expectedCopper) or 0
+        if exp<=0 then break end
+        sum=sum+exp
+        if sum==paid then
+            local matched={}
+            for j=1,k do matched[j]=table.remove(q,1) end
+            for _,entry in ipairs(matched) do
+                confirmVendor(entry,entry.expectedCopper)
+            end
+            return true
+        elseif sum>paid then
+            break
+        end
+    end
+    if not ws3.pendingPost and not ws3.pendingBid and not ws3.pendingCommodity and not ws3.pendingFavorBuy then
+        local entry=fallbackEntry
+        if entry then
+            for i,cur in ipairs(q) do
+                if cur==entry then table.remove(q,i); break end
+            end
+        else
+            entry=table.remove(q,1)
+        end
+        if entry then
+            confirmVendor(entry,paid)
+            return true
+        end
+    end
+    return false
+end
 local function buyMerchant(index,quantity)
     local merchantAPI=_G.C_MerchantFrame
     local infoFn=merchantAPI and (merchantAPI.GetItemInfo or merchantAPI.GetMerchantItemInfo)
@@ -1500,16 +1542,27 @@ local function buyMerchant(index,quantity)
         local now=nowSec()
         for i=#q,1,-1 do if now-(q[i].at or 0)>10 then table.remove(q,i) end end
         if #q>=16 then local oldest=table.remove(q,1); if oldest then confirmVendor(oldest,nil,true) end end
-        local p={itemID=id,qty=buyUnits,expectedCopper=copper,beforeMoney=ws3.lastMoney or money(),at=now,where=zone()}; q[#q+1]=p
-        local paid=(ws3.lastMoney or p.beforeMoney)-money()
-        if paid>0 and (not ws3.pendingPost and not ws3.pendingPouch) then confirmVendor(p,paid)
-        else after(10,function()
-            if ready() and ws3.pendingVendorBuyQueue then
-                for _,cur in ipairs(ws3.pendingVendorBuyQueue) do
-                    if cur==p then safeCall("VENDOR_BUY",confirmVendor,p,nil,true); break end
-                end
+        local beforeMoney=ws3.lastMoney or money()
+        local p={itemID=id,qty=buyUnits,expectedCopper=copper,beforeMoney=beforeMoney,at=now,where=zone()}; q[#q+1]=p
+        local curMoney=money()
+        local paid=beforeMoney-curMoney
+        local pConfirmed=false
+        if paid>0 and (not ws3.pendingPost and not ws3.pendingPouch) then
+            if settlePendingVendorPayment(paid,p) then
+                ws3.lastMoney=curMoney
+                pConfirmed=true
+                for _,cur in ipairs(q) do if cur==p then pConfirmed=false; break end end
             end
-        end) end
+        end
+        if not pConfirmed then
+            after(10,function()
+                if ready() and ws3.pendingVendorBuyQueue then
+                    for _,cur in ipairs(ws3.pendingVendorBuyQueue) do
+                        if cur==p then safeCall("VENDOR_BUY",confirmVendor,p,nil,true); break end
+                    end
+                end
+            end)
+        end
     end
 end
 local function queueVendorSell(id,qty)
@@ -2793,17 +2846,7 @@ local function playerMoney()
     if ws3.pendingVendorBuyQueue and #ws3.pendingVendorBuyQueue>0 and delta<0 then
         local q=ws3.pendingVendorBuyQueue; local now=nowSec(); local paid=-delta
         for i=#q,1,-1 do if now-(q[i].at or 0)>10 then table.remove(q,i) end end
-        local matchIdx=nil
-        for i,p in ipairs(q) do
-            if p.expectedCopper==paid then matchIdx=i; break end
-        end
-        if not matchIdx and #q>0 and (not ws3.pendingPost and not ws3.pendingBid and not ws3.pendingCommodity and not ws3.pendingFavorBuy) then
-            matchIdx=1
-        end
-        if matchIdx then
-            local p=table.remove(q,matchIdx)
-            confirmVendor(p,paid); return
-        end
+        if settlePendingVendorPayment(paid,nil) then return end
     end
     if ws3.pendingPost and not isPendingPostAwaitingConfirm(ws3.pendingPost) and delta<0 then confirmPost(); return end
     if ws3.pendingVendorSell and nowSec()-ws3.pendingVendorSell.at<=10 and delta>0 then

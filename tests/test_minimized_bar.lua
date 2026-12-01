@@ -918,7 +918,9 @@ do
 		end
 		return ""
 	end
-	for _, ownerBtn in ipairs({ st.pill.wealthBtn, st.strip.wealthBtn }) do
+	local iterCount = 0
+	for _, ownerBtn in ipairs({ st.pill.wealthHit, st.strip.wealthBox }) do
+		iterCount = iterCount + 1
 		ownerBtn:GetScript("OnEnter")(ownerBtn)
 		local liqStr = findDoubleRight("Liquid Gold:")
 		local invStr = findDoubleRight("Inventory + Listed:")
@@ -931,6 +933,7 @@ do
 			"Wealth tooltip shows only 'Right-click to switch UI style' without drag text")
 		ownerBtn:GetScript("OnLeave")(ownerBtn)
 	end
+	check(iterCount == 2, "Wealth tooltip loop exercised both st.pill.wealthHit and st.strip.wealthBox (iterCount == 2)")
 
 	-- Fallback when portfolio snapshot values are all zero: Liquid Gold uses GetMoney(), not wealthTotal
 	Model.Compute = function(viewName)
@@ -1020,6 +1023,133 @@ do
 	end
 
 	Theme.SetSkin(prevSkin, true)
+	app.setMinimized(false)
+end
+
+-- 14. Cycle 1 fixes: Classic AH guard, hidden-bar Refresh early-out, drawer-gated collectCartQuickRefreshItems,
+--     drag-hover guards, smartTooltipAnchor, CloseDrawer/Hide cleanup, WCAG qrDim text alpha, 99+ cap & font shrink
+do
+	local st = MB.Ensure(panel, app)
+
+	-- (a) Hidden-bar Refresh early-out marks dirty and skips CollectTelemetry, then flushes on Show
+	app.setMinimized(false)
+	local origCollectTel = MB.CollectTelemetry
+	local telCalls = 0
+	MB.CollectTelemetry = function(...)
+		telCalls = telCalls + 1
+		return origCollectTel(...)
+	end
+	MB.Refresh()
+	check(telCalls == 0 and st.dirty == true,
+		"Cycle 1: MinimizedBar.Refresh() early-outs with state.dirty=true when root is hidden")
+	st.root:Show()
+	check(telCalls == 1 and st.dirty == false,
+		"Cycle 1: root:Show() flushes state.dirty via MinimizedBar.Refresh()")
+	st.root:Hide()
+	MB.CollectTelemetry = origCollectTel
+
+	-- (b) Pill mode skips collectCartQuickRefreshItems() while drawer is closed, runs when drawer opens
+	app.setMinimizedStyle("pill")
+	app.setMinimized(true)
+	local origCollectQR = app.collectCartQuickRefreshItems
+	local qrCollectCalls = 0
+	app.collectCartQuickRefreshItems = function()
+		qrCollectCalls = qrCollectCalls + 1
+		return origCollectQR()
+	end
+	MB.CloseDrawer()
+	MB.Refresh()
+	check(qrCollectCalls == 0, "Cycle 1: Pill mode skips collectCartQuickRefreshItems() when drawer is closed")
+	MB.OpenDrawer()
+	check(qrCollectCalls >= 1, "Cycle 1: Pill mode calls collectCartQuickRefreshItems() when drawer opens")
+	app.collectCartQuickRefreshItems = origCollectQR
+
+	-- (c) Classic AH (MarketScan.IsAHOpen returns true, false) dims quickRefreshCartBtn & explains modern AH required
+	local origIsAHOpen = ns.MarketScan and ns.MarketScan.IsAHOpen
+	if ns.MarketScan then
+		ns.MarketScan.IsAHOpen = function() return true, false end
+	end
+	MB.Refresh()
+	check(st.lastTelemetry and st.lastTelemetry.ahOpen == false and st.lastTelemetry.ahRawOpen == true and st.lastTelemetry.ahModern == false,
+		"Cycle 1: Classic AH reports ahOpen=false, ahRawOpen=true, ahModern=false")
+	check(st.drawer.quickRefreshCartBtn._qrDim == true,
+		"Cycle 1: Classic AH keeps Drawer quickRefreshCartBtn dimmed")
+	local qrFsA = (st.drawer.quickRefreshCartBtn.fs._textColor and st.drawer.quickRefreshCartBtn.fs._textColor[4]) or 1
+	local qrMetaA = (st.drawer.quickRefreshCartBtn.metaFs._textColor and st.drawer.quickRefreshCartBtn.metaFs._textColor[4]) or 1
+	check(qrFsA == 1.0 and qrMetaA == 1.0,
+		"Cycle 1: Dimmed Quick Refresh text keeps alpha 1.0 for WCAG contrast (icons dim only)")
+	st.drawer.quickRefreshCartBtn:GetScript("OnEnter")(st.drawer.quickRefreshCartBtn)
+	check(tooltipContains("Quick Refresh requires the modern Auction House."),
+		"Cycle 1: Classic AH Quick Refresh tooltip states modern Auction House is required")
+	st.drawer.quickRefreshCartBtn:GetScript("OnLeave")(st.drawer.quickRefreshCartBtn)
+	if ns.MarketScan then
+		ns.MarketScan.IsAHOpen = origIsAHOpen
+	end
+
+	-- (d) smartTooltipAnchor flips Pill controls to ANCHOR_TOP while drawer is open below Pill, and near bottom edge
+	local lastAnchor = nil
+	local origSetOwner = _G.GameTooltip.SetOwner
+	_G.GameTooltip.SetOwner = function(self, owner, anchor, ...)
+		lastAnchor = anchor
+		return origSetOwner(self, owner, anchor, ...)
+	end
+	st.drawer._flippedUp = false
+	st.pill.toolsBtn:GetScript("OnEnter")(st.pill.toolsBtn)
+	check(lastAnchor == "ANCHOR_TOP",
+		"Cycle 1: Pill toolsBtn tooltip flips to ANCHOR_TOP while Drawer is open below Pill")
+	-- CloseDrawer clears _hovered and hides tooltip
+	MB.CloseDrawer()
+	check(st.pill.toolsBtn._hovered == false and not _G.GameTooltip:IsShown(),
+		"Cycle 1: CloseDrawer clears _hovered states and hides GameTooltip")
+	-- Near bottom screen edge (<180px) flips to ANCHOR_TOP even when drawer closed
+	local origGetBottom = st.pill.cartBtn.GetBottom
+	st.pill.cartBtn.GetBottom = function() return 80 end
+	st.pill.cartBtn:GetScript("OnEnter")(st.pill.cartBtn)
+	check(lastAnchor == "ANCHOR_TOP",
+		"Cycle 1: Near screen bottom (<180px) tooltip flips to ANCHOR_TOP")
+	MB.Hide()
+	check(st.pill.cartBtn._hovered == false and not _G.GameTooltip:IsShown(),
+		"Cycle 1: MinimizedBar.Hide() clears _hovered states and hides GameTooltip")
+	st.pill.cartBtn.GetBottom = origGetBottom
+	_G.GameTooltip.SetOwner = origSetOwner
+
+	-- (e) Drag-hover guard skips ApplyTheme() on hover handlers while dragging panel
+	app.setMinimized(true)
+	local origIsDragging = ns.Window and ns.Window.IsDragging
+	local origApplyTheme = MB.ApplyTheme
+	local themeCallsDuringDrag = 0
+	if ns.Window then ns.Window.IsDragging = function() return true end end
+	MB.ApplyTheme = function(...)
+		themeCallsDuringDrag = themeCallsDuringDrag + 1
+		return origApplyTheme(...)
+	end
+	st.pill.cartBtn:GetScript("OnEnter")(st.pill.cartBtn)
+	st.pill.cartBtn:GetScript("OnLeave")(st.pill.cartBtn)
+	st.pill.refreshBtn:GetScript("OnEnter")(st.pill.refreshBtn)
+	st.pill.refreshBtn:GetScript("OnLeave")(st.pill.refreshBtn)
+	st.pill.toolsBtn:GetScript("OnEnter")(st.pill.toolsBtn)
+	st.pill.toolsBtn:GetScript("OnLeave")(st.pill.toolsBtn)
+	check(themeCallsDuringDrag == 0, "Cycle 1: Hover handlers skip ApplyTheme() while panel is dragging")
+	MB.ApplyTheme = origApplyTheme
+	if ns.Window then ns.Window.IsDragging = origIsDragging end
+
+	-- (f) 99+ cap on cartCount >= 100 and widened 22x15 badges + adaptive font shrink on Coin Icons
+	local origBasket = app.ui._basketSummary
+	local origTaskFn = app.orderFlow.GetTaskListBadgeCount
+	local origFmtCompact = ns.FormatMoneyCompact
+	app.ui._basketSummary = { count = 142, spend = 99999999, unpriced = 0 }
+	app.orderFlow.GetTaskListBadgeCount = function() return 120 end
+	ns.FormatMoneyCompact = function() return "12345|TInterface\\MoneyFrame\\UI-GoldIcon:12:12|t 67|TInterface\\MoneyFrame\\UI-SilverIcon:12:12|t" end
+	MB.Refresh()
+	check(st.pill.cartBtn.cntPill.fs:GetText() == "99+" and (st.pill.cartBtn.cntPill:GetWidth() or 0) == 22,
+		"Cycle 1: Pill cart count >= 100 caps at '99+' with 22px pill width")
+	check(st.pill.toolsBtn.badge.fs:GetText() == "99+" and (st.pill.toolsBtn.badge:GetWidth() or 0) == 22,
+		"Cycle 1: Pill toolsBtn badge >= 100 caps at '99+' with 22x15 badge size")
+	check(st.pill.wealthFs._mmAdaptiveSize == 10,
+		"Cycle 1: Pill wealthFs steps down 1pt (11 -> 10) for Coin Icon / long currency string")
+	ns.FormatMoneyCompact = origFmtCompact
+	app.ui._basketSummary = origBasket
+	app.orderFlow.GetTaskListBadgeCount = origTaskFn
 	app.setMinimized(false)
 end
 

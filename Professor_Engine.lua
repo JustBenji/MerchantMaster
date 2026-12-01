@@ -725,24 +725,31 @@ function MP.DetectLegacyPerks()
 	return res
 end
 
+local FG_CD_BY_RANK = { [0] = 3600, [1] = 3312, [2] = 2988, [3] = 2700 }
+local FG_PCT_BY_RANK = { [0] = 0, [1] = 0.08, [2] = 0.17, [3] = 0.25 }
+
+local function isFiniteNumber(v)
+	return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
 function MP.GetEffectiveLegacy(db)
 	db = db or MP.GetDB() or {}
 	local live = MP.DetectLegacyPerks()
 	local otMode = db.overtimeMode
 	local ot = live.overtime
 	local isManual = false
-	if type(otMode) == "number" and otMode >= 0 and otMode <= 5 then
+	if isFiniteNumber(otMode) and otMode >= 0 and otMode <= 5 then
 		ot = math_floor(otMode)
 		isManual = true
 	end
-	local bart = (type(db.barteringOverride) == "number") and db.barteringOverride or live.bartering
-	local chef = (type(db.masterChefOverride) == "number") and db.masterChefOverride or live.masterChef
-	local perf = (type(db.perfBonusOverride) == "number") and db.perfBonusOverride or live.perfBonus
-	local fg = (type(db.fieldGuideOverride) == "number")
+	local bart = isFiniteNumber(db.barteringOverride) and db.barteringOverride or live.bartering
+	local chef = isFiniteNumber(db.masterChefOverride) and db.masterChefOverride or live.masterChef
+	local perf = isFiniteNumber(db.perfBonusOverride) and db.perfBonusOverride or live.perfBonus
+	local fg = isFiniteNumber(db.fieldGuideOverride)
 		and math.max(0, math.min(3, math_floor(db.fieldGuideOverride)))
 		or (live.fieldGuide or 0)
-	local fgCdSec = ({ [0] = 3600, [1] = 3312, [2] = 2988, [3] = 2700 })[fg] or 3600
-	local fgPct = ({ [0] = 0, [1] = 0.08, [2] = 0.17, [3] = 0.25 })[fg] or 0
+	local fgCdSec = FG_CD_BY_RANK[fg] or 3600
+	local fgPct = FG_PCT_BY_RANK[fg] or 0
 	return {
 		detected = live.detected,
 		liveOvertime = live.overtime,

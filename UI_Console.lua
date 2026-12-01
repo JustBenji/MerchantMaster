@@ -4665,8 +4665,8 @@ local function buildAddonUIView(parent)
 			},
 		}
 		for i, ms in ipairs(minStyles) do
-			local btn = createButton(leftCard, ms.label, 212, 24, { variant = "secondary", fontSize = 11 })
-			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 220, -362)
+			local btn = createButton(leftCard, ms.label, 218, 24, { variant = "secondary", fontSize = 10.5 })
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 224, -362)
 			if btn.HookScript then
 				btn:HookScript("OnEnter", function()
 					state.uiPreview.minimizedStyle = ms.key

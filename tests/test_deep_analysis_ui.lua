@@ -180,13 +180,15 @@ function box:SetDataProvider(dp) self._dp = dp; renderBox() end
 function box:FullUpdate() renderBox() end
 
 -- 1. Super List Concept C: inline 24h heat strip, hover tooltip, Left-Click compact popover, Right-Click Deep Analysis
+local flaskRow, origSkin, origMode
+do
 app.panel:Show()
 app.setTab("recipes")
 app.ui.searchBox:SetText("Flask of Supreme Power")
 app.refresh()
 drain()
 
-local flaskFrame, flaskRow
+local flaskFrame
 for _, rf in ipairs(pool) do
     if rf:IsShown() and rf.data and rf.data.outputItemID == 13512 then
         flaskFrame = rf
@@ -604,8 +606,8 @@ for _, sz in ipairs({ { 1320, 730 }, { 900, 700 }, { 1920, 1080 } }) do
         "Deep Analysis layout must remain valid at " .. sz[1] .. "x" .. sz[2])
 end
 
-local origSkin = Theme.GetSkin and Theme.GetSkin() or "standard"
-local origMode = Theme.GetMode and Theme.GetMode() or "dark"
+origSkin = Theme.GetSkin and Theme.GetSkin() or "standard"
+origMode = Theme.GetMode and Theme.GetMode() or "dark"
 for _, mode in ipairs({ "dark", "light" }) do
     if Theme.SetSkin then Theme.SetSkin("standard") end
     Theme.SetMode(mode)
@@ -630,6 +632,7 @@ app.refresh()
 drain()
 if Theme.SetSkin then Theme.SetSkin(origSkin) end
 Theme.SetMode(origMode)
+end
 
 -- 5. Proposal A in Deep Analysis: Vendor Yield Spread, Material Buy Caps & 5-bar Ledger Roll Histogram
 do
@@ -1419,6 +1422,7 @@ do
     end
 
     -- 15a. Pre-build Layout(1840, 1080) while built == false preserves 1840x1080 for VERY FIRST ShowTarget()
+    do
     local daA, viewA = loadFreshDeepAnalysis(100, 20, 100, 20)
     check(daA.GetState().built == false, "15a: fresh DeepAnalysis must start unbuilt")
     daA.Layout(1840, 1080)
@@ -1433,6 +1437,7 @@ do
     checkChartPlottedFullWidth("15a chart24h", daA.chart24h, 906)
     checkChartPlottedFullWidth("15a chart7d", daA.chart7d, 906)
     viewA:Hide()
+    end
 
     -- 15b. No prior Layout() call: live deepAnalysisView:GetWidth() == 1840 sizes scrollChild, timingDrawer, and charts to full width immediately
     local daB, viewB, _, nsB = loadFreshDeepAnalysis(1840, 1080, 100, 20)
@@ -1448,6 +1453,7 @@ do
     checkChartPlottedFullWidth("15b chart7d", daB.chart7d, 906)
 
     -- 15c. root OnSizeChanged re-layouts when resized visibly while preventing re-entrant loops, and OnShow redraws after hidden resize
+    do
     local onSizeChanged = daB.frame and daB.frame:GetScript("OnSizeChanged")
     check(type(onSizeChanged) == "function", "15c: DeepAnalysis root must attach OnSizeChanged script")
     -- Hidden view must not re-layout
@@ -1497,8 +1503,10 @@ do
     checkChartPlottedFullWidth("15c hidden-to-shown chart24h", daB.chart24h, 586)
     checkChartPlottedFullWidth("15c hidden-to-shown chart7d", daB.chart7d, 586)
     viewB:Hide()
+    end
 
     -- 15d. Star button tooltip reflects Item vs Recipe (and non-item/non-recipe fallback) accurately
+    do
     local favBtn = assert(daB.header and daB.header.favBtn, "15d: header.favBtn must exist")
     local favEnter = assert(favBtn:GetScript("OnEnter"), "15d: header.favBtn must have OnEnter")
     local function readFavTooltip(watched)
@@ -1565,8 +1573,11 @@ do
         "15e: UIUX-26 wide viewport restores wowheadBtn to 'Wowhead' (86px)")
     check(hdrB.searchBtn:GetText() == "Search AH" and hdrB.searchBtn:GetWidth() == 92,
         "15e: UIUX-26 wide viewport restores searchBtn to 'Search AH' (92px)")
+    end
 
     -- 15f. Scoped Quick Refresh icon-only button in Deep Analysis header (scopeKey = "deep")
+    do
+    local hdrB = daB.header
     local origStart = nsB.MarketScan and nsB.MarketScan.StartScopedQuickRefresh
     local origCancel = nsB.MarketScan and nsB.MarketScan.CancelQuickRefresh
     local origGetState = nsB.MarketScan and nsB.MarketScan.GetQuickRefreshState
@@ -1750,6 +1761,7 @@ do
     check(daRefreshed == 1, "15f: Deep Analysis onComplete triggers DeepAnalysis.Refresh() immediately")
 
     -- Secret-value / secret-table hardening across AuctionHouseFrame, CollectQuickRefreshItems & QR.showTooltip
+    do
     local origIsSecretVal, origIsSecretTbl = _G.issecretvalue, _G.issecrettable
     local secretTbl = setmetatable({}, { __index = function() error("secret table indexed") end })
     local secretNum = setmetatable({}, { __tostring = function() error("secret val tostring") end })
@@ -1804,6 +1816,7 @@ do
     check(okSecVal and qrBtn._qrState == "ah_closed" and qrBtn._qrAHOpen == false and #startCalls == 1,
         "15f: Deep Analysis quickRefreshBtn handles secret IsShown() return without crashing or treating AH as open")
     _G.issecretvalue, _G.issecrettable = origIsSecretVal, origIsSecretTbl
+    end
     _G.DEFAULT_CHAT_FRAME = origChat
 
     _G.AuctionHouseFrame = origAH
@@ -1814,6 +1827,7 @@ do
     nsB.MarketScan.StartScopedQuickRefresh = origStart
     nsB.MarketScan.CancelQuickRefresh = origCancel
     nsB.MarketScan.GetQuickRefreshState = origGetState
+    end
     viewB:Hide()
 end
 
@@ -2112,6 +2126,163 @@ do
     local stRaw = DA.GetState()
     check(stRaw.gphShown == false and not gph:IsShown(),
         "16: Non-craftable raw item hides Craft Speed & Profit/hr card")
+end
+
+-- 17. Cycle 1 regressions: fgRank==3 camp station, bestRow active-route gate, Professor_Engine NaN guard, QR cache/alpha/wheel/OnHide, acqCard height & compactDe chanceW
+do
+    local MP = ns.MP
+    local nanVal = 0 / 0
+    local infVal = math.huge
+    local legNaN = MP.GetEffectiveLegacy({
+        fieldGuideOverride = nanVal,
+        barteringOverride = nanVal,
+        masterChefOverride = infVal,
+        perfBonusOverride = -infVal,
+    })
+    check(legNaN.fieldGuide == 0 and legNaN.campCdSec == 3600 and legNaN.campCdReductionPct == 0,
+        "17: Professor_Engine GetEffectiveLegacy guards NaN/Inf fieldGuideOverride safely (got fg=" .. tostring(legNaN.fieldGuide) .. ")")
+    check(legNaN.bartering == 0 and legNaN.masterChef == 0 and legNaN.perfBonus == 0,
+        "17: Professor_Engine GetEffectiveLegacy guards NaN/Inf bartering/masterChef/perfBonus overrides")
+
+    local skirmRec
+    for _, r in ipairs(ns.RECIPES or {}) do
+        if r.outputItemID == 252564 then skirmRec = r; break end
+    end
+    check(skirmRec ~= nil, "17: Skirmisher's Mail Boots recipe available for fgRank tests")
+
+    -- fgRank == 3: primary row uses 45m cycle (96/hr) and NO duplicate *_fg3 perk row is emitted
+    local mockDeBD = { outcomes = { { matID = 11177, chance = 1, avgQty = 1 } }, netCopper = 90000 }
+    local fg3Model = DA.BuildCraftSpeedModel({
+        crec = skirmRec,
+        cr = { craftCost = 50000 },
+        deBD = mockDeBD,
+        deRow = { outputItemID = 252564, craftCost = 50000, ev = 90000, avgProfit = 40000 },
+        vendorFloor = 4256,
+        isBoP = true,
+        fieldGuideRank = 3,
+    })
+    local hasDeMain, hasDeFg3, hasVendorFg3 = nil, false, false
+    for _, rr in ipairs(fg3Model and fg3Model.rows or {}) do
+        if rr.key == "de" then hasDeMain = rr
+        elseif rr.key == "de_fg3" then hasDeFg3 = true
+        elseif rr.key == "vendor_fg3" then hasVendorFg3 = true end
+    end
+    check(hasDeMain ~= nil and hasDeMain.label == "Disenchant (FG 3/3)" and hasDeMain.cycleText == "15m/45m"
+        and math.abs(hasDeMain.craftsPerHr - 96) < 0.01 and hasDeMain.isPerkRow == false,
+        "17: fieldGuideRank==3 applies FG_CD_SEC[3]=2700s ('15m/45m', 96/hr) on main route")
+    check(not hasDeFg3 and not hasVendorFg3,
+        "17: fieldGuideRank==3 skips redundant + Field Guide 3/3 perk rows")
+    check(fg3Model.bestRow == hasDeMain and hasDeMain.isBest == true,
+        "17: fieldGuideRank==3 highlights main active FG 3/3 route as bestRow")
+
+    -- fgRank == 0, 1, 2: bestRow picks active route (not hypothetical + Field Guide 3/3 perk row); fgRank 1/2 cycle fits compact cycW
+    local fg0Model = DA.BuildCraftSpeedModel({
+        crec = skirmRec,
+        cr = { craftCost = 50000 },
+        deBD = mockDeBD,
+        deRow = { outputItemID = 252564, craftCost = 50000, ev = 90000, avgProfit = 40000 },
+        vendorFloor = 4256,
+        isBoP = true,
+        fieldGuideRank = 0,
+    })
+    check(fg0Model.bestRow ~= nil and fg0Model.bestRow.key == "de" and fg0Model.bestRow.isPerkRow == false,
+        "17: fgRank==0 bestRow picks active 'de' route instead of hypothetical '+ Field Guide 3/3'")
+    local fg1Model = DA.BuildCraftSpeedModel({
+        crec = skirmRec, cr = { craftCost = 50000 }, vendorFloor = 60000, isBoP = true, fieldGuideRank = 1,
+    })
+    local fg2Model = DA.BuildCraftSpeedModel({
+        crec = skirmRec, cr = { craftCost = 50000 }, vendorFloor = 60000, isBoP = true, fieldGuideRank = 2,
+    })
+    check(fg1Model.rows[1].cycleText == "15m/55.2m" and fg2Model.rows[1].cycleText == "15m/49.8m",
+        "17: fgRank 1/2 cycle text formats compactly as 15m/55.2m and 15m/49.8m (got "
+            .. tostring(fg1Model.rows[1].cycleText) .. ", " .. tostring(fg2Model.rows[1].cycleText) .. ")")
+    check(fg1Model.bestRow == fg1Model.rows[1] and fg2Model.bestRow == fg2Model.rows[1],
+        "17: fgRank 1/2 bestRow picks active route instead of perk row")
+
+    -- Badge text never shows hypothetical "  + Field Guide 3/3"
+    app.openDeepAnalysis({ kind = "recipe", recipe = skirmRec }, { tab = "disenchant_crafter" })
+    drain()
+    local badgeTxt = DA.gphCard and DA.gphCard.badgeFs and (DA.gphCard.badgeFs:GetText() or "") or ""
+    check(badgeTxt:find("+ Field Guide 3/3", 1, true) == nil,
+        "17: gphCard.badgeFs never displays hypothetical '+ Field Guide 3/3' (got: " .. badgeTxt .. ")")
+
+    -- compactDe chanceW >= 96 and compactGph cycW >= 58 at side-by-side W=960
+    DA.Layout(978, 720)
+    local deRow1 = DA.deCard and DA.deCard:IsShown() and DA.deCard.GetWidth and DA.deCard:GetWidth() or 0
+    check(deRow1 > 0, "17: deCard lays out cleanly at W=960")
+    local origDeRow = DA.deOutcomeRows and DA.deOutcomeRows[1]
+    if DA.layoutDeCard and origDeRow and origDeRow.chanceFs then
+        DA.layoutDeCard(440)
+        check((origDeRow.chanceFs:GetWidth() or 0) >= 96,
+            "17: compactDe chanceW widened to >= 96px (got " .. tostring(origDeRow.chanceFs:GetWidth()) .. ")")
+    end
+
+    -- CollectQuickRefreshItems cache hit + hidden AH event skip + no 0.30 double alpha + wheel forwarding + OnHide tooltip cleanup
+    local origDE = ns.GetItemDEBreakdown
+    local deCalls = 0
+    ns.GetItemDEBreakdown = function(...)
+        deCalls = deCalls + 1
+        return origDE and origDE(...) or nil
+    end
+    DA.Invalidate()
+    local ids1 = DA.CollectQuickRefreshItems()
+    local callsAfterFirst = deCalls
+    local ids2 = DA.CollectQuickRefreshItems()
+    check(ids1 == ids2 and deCalls == callsAfterFirst,
+        "17: CollectQuickRefreshItems returns cached IDs without re-scanning DE/UsedIn")
+    ns.GetItemDEBreakdown = origDE
+
+    -- Hidden AUCTION_HOUSE_SHOW skips QR.syncBtn() work until OnShow
+    local qrBtn = DA.header and DA.header.quickRefreshBtn
+    if qrBtn and qrBtn._mmIcon then
+        local origAH = _G.AuctionHouseFrame
+        _G.AuctionHouseFrame = { IsShown = function() return false end }
+        qrBtn:GetScript("OnEnter")(qrBtn)
+        local iconAlpha = qrBtn._mmIcon._vcA or qrBtn._mmIcon._a or 1.0
+        check((qrBtn:GetAlpha() or 1) < 0.8 and iconAlpha >= 0.99,
+            "17: dimmed Quick Refresh icon keeps vertex alpha 1.0 (avoiding 0.30 double-alpha)")
+        -- Root OnHide cleans up GameTooltip
+        check(GameTooltip:IsShown(), "17: tooltip shown before root:Hide()")
+        DA.frame:Hide()
+        check(not GameTooltip:IsShown(), "17: root OnHide hides GameTooltip cleanly")
+        local beforeState = qrBtn._qrState
+        _G.AuctionHouseFrame = { IsShown = function() return true end }
+        if DA.frame:GetScript("OnEvent") then
+            DA.frame:GetScript("OnEvent")(DA.frame, "AUCTION_HOUSE_SHOW")
+        end
+        check(qrBtn._qrState == beforeState, "17: hidden AUCTION_HOUSE_SHOW skips QR.syncBtn until OnShow")
+        DA.frame:Show()
+        check(qrBtn._qrState == "ready", "17: OnShow flushes pending QR.syncBtn state cleanly")
+        _G.AuctionHouseFrame = origAH
+    end
+
+    -- scrollBar and gph.rows forward OnMouseWheel to scrollOffset
+    DA.Layout(978, 420)
+    local sb = DA.scrollBar
+    local gr1 = DA.gphCard and DA.gphCard.rows and DA.gphCard.rows[1]
+    check(sb and sb:GetScript("OnMouseWheel") ~= nil, "17: DeepAnalysis.scrollBar has OnMouseWheel handler")
+    check(gr1 and gr1:GetScript("OnMouseWheel") ~= nil, "17: gphCard.rows[1] has OnMouseWheel handler")
+    if sb and sb:GetScript("OnMouseWheel") then
+        local s0 = DA.GetState().scrollOffset or 0
+        sb:GetScript("OnMouseWheel")(sb, -1)
+        local s1 = DA.GetState().scrollOffset or 0
+        check(s1 > s0, "17: scrollBar OnMouseWheel advances scrollOffset")
+        if gr1 and gr1:GetScript("OnMouseWheel") then
+            gr1:GetScript("OnMouseWheel")(gr1, -1)
+            local s2 = DA.GetState().scrollOffset or 0
+            check(s2 >= s1, "17: gph.rows OnMouseWheel forwards scroll delta cleanly")
+        end
+    end
+
+    -- acqCard height respects GetStringHeight() fallback when rendered string taller than estimate
+    if DA.acqCard and DA.acqCard.bodyFs then
+        local origGSH = DA.acqCard.bodyFs.GetStringHeight
+        DA.acqCard.bodyFs.GetStringHeight = function() return 240 end
+        DA.Layout(1080, 720)
+        check((DA.acqCard:GetHeight() or 0) >= 240,
+            "17: acqCard height respects max(estimatedH, GetStringHeight()) without clipping bottom lines")
+        DA.acqCard.bodyFs.GetStringHeight = origGSH
+    end
 end
 
 -- Restore globals

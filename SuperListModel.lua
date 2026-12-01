@@ -95,6 +95,13 @@ end
 local function entryMatchesStatic(entry, priority, lo, hi, hasSources, effProfFilter)
     local recipe=entry and entry.recipe
     if not recipe then return false end
+    if priority.enchantOnly and not (recipe.isEnchant==true or entry.isEnchant==true) then return false end
+    local cat=priority.itemCategory
+    if cat and cat~="all" and ns.MatchesItemCategory then
+        if not ns.MatchesItemCategory(recipe.outputItemID, recipe.isEnchant==true or entry.isEnchant==true, cat) then
+            return false
+        end
+    end
     if hasSources then
         local bucket=entry.sourceBucket or (ns.GetRecipeSourceBucket and ns.GetRecipeSourceBucket(recipe))
         if not sourceMatchesValues(bucket,entry.isWrit,priority.sources) then return false end
@@ -133,6 +140,8 @@ local function applyPriority(state, catalog, priority)
         return order
     end
     local hasSources=sourcesActive(priority.sources)
+    local hasCat=(priority.itemCategory~=nil and priority.itemCategory~="all")
+    local hasEnchant=(priority.enchantOnly==true)
     local lo,hi=Model.SkillBound(priority.skillMin),Model.SkillBound(priority.skillMax)
     local rawProfFilter=normalizeProfFilter(priority.profFilter or priority.prof)
     local profMap=priority.profMap
@@ -140,7 +149,7 @@ local function applyPriority(state, catalog, priority)
     local isFallback=priority.profMapFallback==true
     local mineNarrow=(rawProfFilter=="all") and isMineUnlockFilter(priority) and hasProfs and (not isFallback)
     local effProfFilter=mineNarrow and "mine_profs" or rawProfFilter
-    local hasNarrowing=(effProfFilter~="all") or lo~=nil or hi~=nil or hasSources
+    local hasNarrowing=(effProfFilter~="all") or lo~=nil or hi~=nil or hasSources or hasCat or hasEnchant
     local t1Mine,t1Other,t2Mine,t3Rest={},{},{},{}
     for pos=startIdx,total do
         local idx=order[pos]

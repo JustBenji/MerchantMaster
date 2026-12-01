@@ -1489,19 +1489,38 @@ function Stats.BuildQuickLook(row, context, nowOverride)
         firstQty = firstQty, scan = scan, now = state.now, made = made }
     setQuickLookMarket(data, row, state, outputID, localSales, listed, liveQty)
 
+    local isEnchant = (recipe.isEnchant == true)
     local craftQty = tostring(made) .. "x"
-    data.overviewRows = {
-        { key = "profit", label = "Profit", qtyText = craftQty, liveValue = profit and profit * made or data.net.last,
-            valueKind = "signed_money", series = data.net, lowerIsBetter = false },
-        { key = "sellPrice", label = "Sell price", qtyText = "1x",
-            liveValue = nonnegative(row.unitAH) or nonnegative(row.ahPrice) or nonnegative(row.targetPrice) or data.output.last,
-            valueKind = "money", series = data.output, lowerIsBetter = false },
-        { key = "craftCost", label = "Craft cost", qtyText = craftQty, liveValue = craftCost and craftCost * made or data.cost.last,
-            valueKind = "money", series = data.cost, lowerIsBetter = true },
-        { key = "salesPerDay", label = "Sales per day", qtyText = "1d", liveValue = data.liveSalesPerDay,
-            valueKind = "rate", series = data.sales, lowerIsBetter = false, salesSource = data.salesSource },
-    }
-    addMarketOverviewRows(data)
+    if isEnchant then
+        local empty = spanSeries({}, slotCount, true)
+        data.overviewRows = {
+            { key = "profit", label = "Profit", qtyText = craftQty, valueText = "N/A",
+                valueKind = "signed_money", series = empty, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
+            { key = "sellPrice", label = "Sell price", qtyText = "1x", valueText = "N/A",
+                valueKind = "money", series = empty, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
+            { key = "craftCost", label = "Craft cost", qtyText = craftQty, liveValue = craftCost and craftCost * made or data.cost.last,
+                valueKind = "money", series = data.cost, lowerIsBetter = true },
+            { key = "salesPerDay", label = "Sales per day", qtyText = "1d", valueText = "N/A",
+                valueKind = "rate", series = empty, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
+            { key = "ahListed", label = "AH listed", qtyText = "AH", valueText = "N/A",
+                valueKind = "int", series = empty, lowerIsBetter = true, fixed = true, tag = "ENCHANT" },
+            { key = "demand", label = "Demand", qtyText = "Hot/Cold", valueText = "N/A",
+                valueKind = "demand", series = empty, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
+        }
+    else
+        data.overviewRows = {
+            { key = "profit", label = "Profit", qtyText = craftQty, liveValue = profit and profit * made or data.net.last,
+                valueKind = "signed_money", series = data.net, lowerIsBetter = false },
+            { key = "sellPrice", label = "Sell price", qtyText = "1x",
+                liveValue = nonnegative(row.unitAH) or nonnegative(row.ahPrice) or nonnegative(row.targetPrice) or data.output.last,
+                valueKind = "money", series = data.output, lowerIsBetter = false },
+            { key = "craftCost", label = "Craft cost", qtyText = craftQty, liveValue = craftCost and craftCost * made or data.cost.last,
+                valueKind = "money", series = data.cost, lowerIsBetter = true },
+            { key = "salesPerDay", label = "Sales per day", qtyText = "1d", liveValue = data.liveSalesPerDay,
+                valueKind = "rate", series = data.sales, lowerIsBetter = false, salesSource = data.salesSource },
+        }
+        addMarketOverviewRows(data)
+    end
 
     local scrollName = ability.recipeName or (scrollID and ns.ItemName(scrollID)) or row.name
     data.scrollInfo = quickLookSource(recipe, row, ability, recipeSource(recipe, row, ability), scrollName)

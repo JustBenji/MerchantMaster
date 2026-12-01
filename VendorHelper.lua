@@ -15,6 +15,8 @@ VH.ITEM_PAGE_SIZE = 6
 VH.LIST_TOP_Y = 78
 VH.CHUNK_SETTLE_DELAY_SEC = 0.05
 VH.STALL_WATCHDOG_SEC = 1.5
+VH.MAX_CUSTOM_UNITS = 10000
+VH.MAX_BATCH_CHUNKS = 250
 
 VH.ITEM_CATEGORIES = {
     { key = "all",        label = "All" },
@@ -88,8 +90,8 @@ local QUALITY_COLORS = {
     [0] = { 0.62, 0.62, 0.62 },
     [1] = { 1.00, 1.00, 1.00 },
     [2] = { 0.12, 1.00, 0.00 },
-    [3] = { 0.00, 0.44, 0.87 },
-    [4] = { 0.64, 0.21, 0.93 },
+    [3] = { 0.36, 0.70, 1.00 },
+    [4] = { 0.82, 0.52, 1.00 },
     [5] = { 1.00, 0.50, 0.00 },
 }
 
@@ -302,12 +304,21 @@ do
                 _G.GameTooltip:Hide()
             end
         end
+        local onHide = function(self)
+            local gt = _G.GameTooltip
+            if gt and type(gt.IsOwned) == "function" then
+                local okOwn, owned = pcall(gt.IsOwned, gt, self)
+                if okOwn and owned then onLeave() end
+            end
+        end
         if type(widget.HookScript) == "function" then
             widget:HookScript("OnEnter", onEnter)
             widget:HookScript("OnLeave", onLeave)
+            widget:HookScript("OnHide", onHide)
         else
             widget:SetScript("OnEnter", onEnter)
             widget:SetScript("OnLeave", onLeave)
+            widget:SetScript("OnHide", onHide)
         end
     end
 end
@@ -324,9 +335,11 @@ local state = {
     category = "all",
     searchText = "",
     page = 1,
+    totalPages = 1,
     selectedKey = nil,
     customInputText = "",
     items = {},
+    itemsScanned = false,
     catCounts = { all = 0, reagents = 0, consumable = 0, gear = 0, other = 0 },
     batch = nil,
     statusText = "Ready",
@@ -462,11 +475,16 @@ local function getItemInfoCached(itemID, itemLink, fallbackName)
     return quality, classID, isCraftingReagent, maxStack, icon
 end
 
-function VH.ClassifyVendorItem(itemID, itemLink, fallbackName)
-    if hasSecret(itemID, itemLink, fallbackName) then
+function VH.ClassifyVendorItem(itemID, itemLink, fallbackName, preClassID, preIsCraftingReagent)
+    if hasSecret(itemID, itemLink, fallbackName, preClassID, preIsCraftingReagent) then
         return "other"
     end
-    local _, classID, isCraftingReagent = getItemInfoCached(itemID, itemLink, fallbackName)
+    local classID, isCraftingReagent = preClassID, preIsCraftingReagent
+    if classID == nil and isCraftingReagent == nil then
+        local _, qClassID, qIsReagent = getItemInfoCached(itemID, itemLink, fallbackName)
+        classID = qClassID
+        isCraftingReagent = qIsReagent
+    end
     if isCraftingReagent == true or classID == 7 or classID == 5 then
         return "reagents"
     end
@@ -518,6 +536,22 @@ function VH.ComputeRoundedPurchase(requestedUnits, stackCount, maxStack, numAvai
             valid = false,
             reason = "invalid_qty",
             requested = 0,
+            buyUnits = 0,
+            packs = 0,
+            stackCount = sc,
+            maxStack = ms,
+            roundedUp = false,
+            cappedByStock = false,
+            soldOut = false,
+            totalCost = 0,
+            chunks = {},
+        }
+    end
+    if req > VH.MAX_CUSTOM_UNITS then
+        return {
+            valid = false,
+            reason = "too_large",
+            requested = req,
             buyUnits = 0,
             packs = 0,
             stackCount = sc,
@@ -584,6 +618,23 @@ function VH.ComputeRoundedPurchase(requestedUnits, stackCount, maxStack, numAvai
         chunkMax = ms
     end
     chunkMax = math.max(sc, chunkMax)
+
+    if buyUnits > VH.MAX_CUSTOM_UNITS or math.ceil(buyUnits / chunkMax) > VH.MAX_BATCH_CHUNKS then
+        return {
+            valid = false,
+            reason = "too_large",
+            requested = req,
+            buyUnits = 0,
+            packs = 0,
+            stackCount = sc,
+            maxStack = ms,
+            roundedUp = roundedUp,
+            cappedByStock = cappedByStock,
+            soldOut = false,
+            totalCost = 0,
+            chunks = {},
+        }
+    end
 
     local chunks = {}
     local rem = buyUnits
@@ -757,7 +808,7 @@ local function readSingleMerchantSlot(slot)
     local ext = (hasExtendedCost == true)
     local purch = (isPurchasable ~= false)
     local priceUnknown = (price == nil and not ext)
-    local cat = VH.ClassifyVendorItem(itemID, link, name)
+    local cat = VH.ClassifyVendorItem(itemID, link, name, classID, isCraftingReagent)
     local isReagentBagEligible = (isCraftingReagent == true) or (classID == 7)
     local dispName = (type(name) == "string" and name ~= "") and name or ("Item #" .. tostring(itemID or slot))
 
@@ -780,6 +831,7 @@ local function readSingleMerchantSlot(slot)
         hasExtendedCost = ext,
         category = cat,
         isReagentBagEligible = isReagentBagEligible,
+        _infoPending = (quality == nil and classID == nil),
         canBuy = (not ext) and (not priceUnknown) and purch and (avail ~= 0),
     }
 end
@@ -817,6 +869,7 @@ function VH.ScanMerchantItems()
 
     state.items = items
     state.catCounts = counts
+    state.itemsScanned = true
     return items, counts
 end
 
@@ -1196,12 +1249,15 @@ function VH.Step()
         return false, "sold_out"
     end
 
-    local nextUnits = chunks[1]
+    local origChunkUnits = chunks[1]
+    local nextUnits = origChunkUnits
+    local clampedByLiveStock = false
     local sc = math.max(1, tonumber(liveSlot.stackCount) or b.stackCount or 1)
     if liveSlot.numAvailable and liveSlot.numAvailable > 0 then
         local availUnits = liveSlot.numAvailable * sc
         if nextUnits > availUnits then
             nextUnits = (sc > 1) and (math.floor(availUnits / sc) * sc) or math.floor(availUnits)
+            clampedByLiveStock = true
         end
     end
     if nextUnits <= 0 then
@@ -1246,7 +1302,21 @@ function VH.Step()
     b.boughtUnits = (b.boughtUnits or 0) + nextUnits
     b.totalSpentEst = (b.totalSpentEst or 0) + chunkCost
 
+    if clampedByLiveStock then
+        b.remainingChunks = {}
+        if (b.boughtUnits or 0) < (b.totalTargetUnits or 0) then
+            VH.Stop("sold_out")
+            return true, "sold_out"
+        end
+        VH.Stop("done")
+        return true, "done"
+    end
+
     if #chunks == 0 then
+        if (b.boughtUnits or 0) < (b.totalTargetUnits or 0) then
+            VH.Stop("sold_out")
+            return true, "sold_out"
+        end
         VH.Stop("done")
         return true, "done"
     end
@@ -1304,10 +1374,16 @@ local function startBatch(entry, plan)
         if VH.RefreshUI then VH.RefreshUI() end
         return false, "sold_out"
     end
+    if plan and plan.reason == "too_large" then
+        state.statusText = string.format("Batch too large (max %d units / %d stacks)", VH.MAX_CUSTOM_UNITS, VH.MAX_BATCH_CHUNKS)
+        state.statusKind = "warning"
+        if VH.RenderCachedUI then VH.RenderCachedUI() elseif VH.RefreshUI then VH.RefreshUI() end
+        return false, "too_large"
+    end
     if not plan or not plan.valid or #(plan.chunks or {}) == 0 then
         state.statusText = "Enter quantity > 0"
         state.statusKind = "warning"
-        if VH.RefreshUI then VH.RefreshUI() end
+        if VH.RenderCachedUI then VH.RenderCachedUI() elseif VH.RefreshUI then VH.RefreshUI() end
         return false, "invalid_qty"
     end
 
@@ -1390,8 +1466,11 @@ end
 function VH.SetPage(pageNum)
     if hasSecret(pageNum) then return state.page end
     local n = safeNumber(tonumber(pageNum))
-    state.page = math.max(1, math.floor(n or 1))
-    if VH.RefreshUI then VH.RefreshUI() end
+    local nextPage = math.max(1, math.floor(n or 1))
+    if nextPage ~= state.page then
+        state.page = nextPage
+        if VH.RenderCachedUI then VH.RenderCachedUI() elseif VH.RefreshUI then VH.RefreshUI() end
+    end
     return state.page
 end
 
@@ -1399,7 +1478,7 @@ function VH.SelectEntry(entryOrKey)
     if hasSecret(entryOrKey) then return nil end
     local entry = resolveEntryByArg(entryOrKey)
     state.selectedKey = entry and entry.key or nil
-    if VH.RefreshUI then VH.RefreshUI() end
+    if VH.RenderCachedUI then VH.RenderCachedUI() elseif VH.RefreshUI then VH.RefreshUI() end
     return entry
 end
 
@@ -1435,7 +1514,9 @@ function VH.SetSearchText(txt)
             state.suppressSearchChanged = false
         end
     end
-    if VH.RefreshUI then
+    if VH.RenderCachedUI then
+        VH.RenderCachedUI()
+    elseif VH.RefreshUI then
         VH.RefreshUI()
     end
 end
@@ -1641,6 +1722,7 @@ local function createVendorPanel(mf)
         VH.Stop("user_stop")
     end, { fontSize = 10, radius = 6 })
     stopBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -6)
+    if stopBtn.SetMotionScriptsWhileDisabled then stopBtn:SetMotionScriptsWhileDisabled(true) end
     if stopBtn.SetEnabled then stopBtn:SetEnabled(false) end
     attachVendorTooltip(stopBtn, "Stop Buying", {
         "Immediately stops a multi-stack custom purchase.",
@@ -1696,6 +1778,18 @@ local function createVendorPanel(mf)
         "Clears the item search filter.",
     })
 
+    local function syncSearchPlaceholder()
+        local focused = false
+        if searchBox.HasFocus then
+            local okF, f = pcall(searchBox.HasFocus, searchBox)
+            if okF and not hasSecret(f) and f == true then focused = true end
+        end
+        if state.searchText ~= "" or focused then
+            safeHide(searchPlaceholder)
+        else
+            safeShow(searchPlaceholder)
+        end
+    end
     searchBox:SetScript("OnTextChanged", function(self)
         if state.suppressSearchChanged then return end
         local okT, txt = pcall(self.GetText, self)
@@ -1704,14 +1798,18 @@ local function createVendorPanel(mf)
         if nextTxt ~= state.searchText then
             state.searchText = nextTxt
             state.page = 1
-            VH.RefreshUI()
+            VH.RenderCachedUI()
+        else
+            syncSearchPlaceholder()
         end
     end)
+    searchBox:SetScript("OnEditFocusGained", syncSearchPlaceholder)
+    searchBox:SetScript("OnEditFocusLost", syncSearchPlaceholder)
     searchBox:SetScript("OnEnterPressed", function(self)
         if self.ClearFocus then self:ClearFocus() end
     end)
     searchBox:SetScript("OnEscapePressed", function(self)
-        if trimOuter(state.searchText) ~= "" then
+        if state.searchText ~= "" then
             VH.SetSearchText("")
         end
         if self.ClearFocus then self:ClearFocus() end
@@ -1719,6 +1817,47 @@ local function createVendorPanel(mf)
     panel.searchBox = searchBox
     panel.searchPlaceholder = searchPlaceholder
     panel.searchClearBtn = searchClearBtn
+
+    local function handleWheel(delta)
+        local tp = state.totalPages or 1
+        if tp <= 1 then return end
+        local cur = state.page or 1
+        local nextPage = cur
+        if (delta or 0) > 0 then
+            nextPage = math.max(1, cur - 1)
+        elseif (delta or 0) < 0 then
+            nextPage = math.min(tp, cur + 1)
+        end
+        if nextPage ~= cur then
+            state.page = nextPage
+            VH.RenderCachedUI()
+        end
+    end
+    local function onSetPageOffset(off)
+        local tp = state.totalPages or 1
+        if tp <= 1 then return end
+        local targetPage = math.max(1, math.min(tp, math.floor((tonumber(off) or 0) + 0.5) + 1))
+        if targetPage ~= state.page then
+            state.page = targetPage
+            VH.RenderCachedUI()
+        end
+    end
+
+    local listScrollHost = _G.CreateFrame("Frame", nil, panel)
+    listScrollHost:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -VH.LIST_TOP_Y)
+    listScrollHost:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, -VH.LIST_TOP_Y)
+    listScrollHost:SetHeight(VH.ITEM_PAGE_SIZE * 28 - 2)
+    if listScrollHost.EnableMouse then listScrollHost:EnableMouse(false) end
+    panel._listScrollHost = listScrollHost
+    if theme and type(theme.CreateLightScrollbar) == "function" then
+        panel.scrollBar = theme.CreateLightScrollbar(listScrollHost, handleWheel, onSetPageOffset, {
+            rightOffset = -3,
+            padY = 1,
+            width = 6,
+            thumbWidth = 4,
+            rowH = 28,
+        })
+    end
 
     -- 6 item rows (26px height, 28px pitch)
     panel.rows = {}
@@ -1763,6 +1902,7 @@ local function createVendorPanel(mf)
             VH.BuyStack(e)
         end, { fontSize = 9.5, radius = 6, weight = "semibold" })
         stackBtn:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+        if stackBtn.SetMotionScriptsWhileDisabled then stackBtn:SetMotionScriptsWhileDisabled(true) end
         attachVendorTooltip(stackBtn,
             function(self)
                 local e = self:GetParent() and self:GetParent()._entry
@@ -1819,6 +1959,12 @@ local function createVendorPanel(mf)
                 pcall(panel.customBox.SetFocus, panel.customBox)
             end
         end)
+        if row.EnableMouseWheel then row:EnableMouseWheel(true) end
+        if row.SetScript then
+            row:SetScript("OnMouseWheel", function(_, delta)
+                handleWheel(delta)
+            end)
+        end
         attachVendorTooltip(row,
             function(self) return self._entry and self._entry.name or "" end,
             function(self)
@@ -1860,15 +2006,22 @@ local function createVendorPanel(mf)
     panel.emptyFs = emptyFs
 
     local prevBtn = makeBarButton(panel, "<", 26, 20, "secondary", function()
-        state.page = math.max(1, (state.page or 1) - 1)
-        VH.RefreshUI()
+        local nextPage = math.max(1, (state.page or 1) - 1)
+        if nextPage ~= state.page then
+            state.page = nextPage
+            VH.RenderCachedUI()
+        end
     end)
     prevBtn:Hide()
     panel.prevBtn = prevBtn
 
     local nextBtn = makeBarButton(panel, ">", 26, 20, "secondary", function()
-        state.page = (state.page or 1) + 1
-        VH.RefreshUI()
+        local tp = state.totalPages or 1
+        local nextPage = math.min(tp, (state.page or 1) + 1)
+        if nextPage ~= state.page then
+            state.page = nextPage
+            VH.RenderCachedUI()
+        end
     end)
     nextBtn:Hide()
     panel.nextBtn = nextBtn
@@ -1977,10 +2130,27 @@ local function createVendorPanel(mf)
     buyCustomBtn:SetPoint("TOPLEFT", customBox, "TOPRIGHT", 6, 0)
     buyCustomBtn:SetPoint("TOPRIGHT", customCard, "TOPRIGHT", -8, -24)
     buyCustomBtn:SetHeight(22)
-    attachVendorTooltip(buyCustomBtn, "Buy Rounded Custom Quantity", {
-        "Buys the entered quantity rounded up to the vendor's pack size.",
-        "For example, 183 vials sold per 5 buys 185 (37 packs).",
-    })
+    if buyCustomBtn.SetMotionScriptsWhileDisabled then buyCustomBtn:SetMotionScriptsWhileDisabled(true) end
+    attachVendorTooltip(buyCustomBtn,
+        function()
+            if state.active and state.clickStepper then
+                return "Next Purchase Step"
+            end
+            return "Buy Rounded Custom Quantity"
+        end,
+        function()
+            if state.active and state.clickStepper and state.batch then
+                return {
+                    string.format("Click to buy the next chunk (%d/%d bought so far).",
+                        state.batch.boughtUnits or 0, state.batch.totalTargetUnits or 0),
+                    "Required when WoW blocks automatic multi-stack vendor calls.",
+                }
+            end
+            return {
+                "Buys the entered quantity rounded up to the vendor's pack size.",
+                "For example, 183 vials sold per 5 buys 185 (37 packs).",
+            }
+        end)
     panel.buyCustomBtn = buyCustomBtn
 
     local previewFs = customCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -2010,12 +2180,7 @@ local function createVendorPanel(mf)
     if panel.EnableMouseWheel then panel:EnableMouseWheel(true) end
     if panel.SetScript then
         panel:SetScript("OnMouseWheel", function(_, delta)
-            if (delta or 0) > 0 then
-                state.page = math.max(1, (state.page or 1) - 1)
-            elseif (delta or 0) < 0 then
-                state.page = (state.page or 1) + 1
-            end
-            VH.RefreshUI()
+            handleWheel(delta)
         end)
     end
 
@@ -2029,6 +2194,9 @@ local function createVendorPanel(mf)
         end
         if titleFs.SetTextColor and p.text then
             titleFs:SetTextColor(p.text[1], p.text[2], p.text[3], p.text[4] or 1)
+        end
+        if selNameFs.SetTextColor and p.text then
+            selNameFs:SetTextColor(p.text[1], p.text[2], p.text[3], p.text[4] or 1)
         end
         if emptyFs.SetTextColor and p.textMuted then
             emptyFs:SetTextColor(p.textMuted[1], p.textMuted[2], p.textMuted[3], p.textMuted[4] or 1)
@@ -2046,6 +2214,9 @@ local function createVendorPanel(mf)
         if searchPlaceholder.SetTextColor and p.textMuted then
             searchPlaceholder:SetTextColor(p.textMuted[1], p.textMuted[2], p.textMuted[3], p.textMuted[4] or 0.75)
         end
+        if panel.scrollBar and panel.scrollBar.PaintTheme then
+            panel.scrollBar:PaintTheme(p and p.mode == "light")
+        end
         local hlCol = (p and p.mode == "light") and { 0, 0, 0, 0.06 } or { 1, 1, 1, 0.08 }
         local selCol = p.accentBlue or { 0.20, 0.58, 1.00, 1 }
         for _, row in ipairs(panel.rows or {}) do
@@ -2056,7 +2227,7 @@ local function createVendorPanel(mf)
                 row.selBg:SetColorTexture(selCol[1], selCol[2], selCol[3], 0.22)
             end
         end
-        VH.RefreshUI()
+        VH.RenderCachedUI()
     end
 
     if theme and type(theme.RegisterWidget) == "function" then
@@ -2065,7 +2236,7 @@ local function createVendorPanel(mf)
     if theme and type(theme.OnCurrencyChanged) == "function" then
         theme.OnCurrencyChanged(function()
             if state.merchantOpen and VH.panel and VH.panel.IsShown and VH.panel:IsShown() then
-                VH.RefreshUI()
+                VH.RenderCachedUI()
             end
         end)
     end
@@ -2114,7 +2285,12 @@ function VH.RefreshCustomPreview()
                 safeHide(panel.selIcon)
             end
         end
-        if panel.selNameFs then panel.selNameFs:SetText(tostring(state.batch.name or "Purchasing...")) end
+        if panel.selNameFs then
+            panel.selNameFs:SetText(tostring(state.batch.name or "Purchasing..."))
+            if panel.selNameFs.SetTextColor and pal.text then
+                panel.selNameFs:SetTextColor(pal.text[1], pal.text[2], pal.text[3], pal.text[4] or 1)
+            end
+        end
         if panel.selPackFs then panel.selPackFs:SetText("") end
         buyLabel = "Next"
         buyEnabled = true
@@ -2122,9 +2298,14 @@ function VH.RefreshCustomPreview()
         previewHex = "hexWarning"
     elseif not selEntry then
         if panel.selIcon then safeHide(panel.selIcon) end
-        if panel.selNameFs then panel.selNameFs:SetText("No item selected") end
+        if panel.selNameFs then
+            panel.selNameFs:SetText("No item selected")
+            if panel.selNameFs.SetTextColor and pal.textMuted then
+                panel.selNameFs:SetTextColor(pal.textMuted[1], pal.textMuted[2], pal.textMuted[3], pal.textMuted[4] or 1)
+            end
+        end
         if panel.selPackFs then panel.selPackFs:SetText("") end
-        previewText = "Open a vendor with items to custom buy"
+        previewText = state.merchantOpen and "No matching item selected" or "Open a vendor with items to custom buy"
     else
         if panel.selIcon then
             panel.selIcon:SetTexture(selEntry.icon or 134400)
@@ -2162,7 +2343,11 @@ function VH.RefreshCustomPreview()
         else
             local rawReq = safeNumber(tonumber(trimOuter(state.customInputText)))
             local plan = VH.ComputeRoundedPurchase(rawReq, selEntry.stackCount, selEntry.maxStack, selEntry.numAvailable, selEntry.price)
-            if not rawReq or rawReq <= 0 or not plan.valid then
+            if plan and plan.reason == "too_large" then
+                previewText = string.format("Max %d units / %d stacks per batch", VH.MAX_CUSTOM_UNITS, VH.MAX_BATCH_CHUNKS)
+                previewHex = "hexWarning"
+                buyEnabled = false
+            elseif not rawReq or rawReq <= 0 or not plan.valid then
                 previewText = (selEntry.stackCount > 1)
                     and string.format("Sold per %d - enter units needed", selEntry.stackCount)
                     or "Enter quantity needed"
@@ -2221,11 +2406,20 @@ function VH.RefreshCustomPreview()
     end
 end
 
-function VH.RefreshUI()
+local function estimatePriceWidth(txt)
+    local plain = stripMoneyTags(txt):gsub("|T.-|t", "  ")
+    return #plain * 6
+end
+
+function VH.RenderCachedUI()
     local panel = VH.panel
     if not panel then return nil end
 
-    local items, catCounts = VH.ScanMerchantItems()
+    if not state.itemsScanned and isMerchantAvailable() then
+        VH.ScanMerchantItems()
+    end
+    local items = state.items or {}
+    local catCounts = state.catCounts or { all = 0, reagents = 0, consumable = 0, gear = 0, other = 0 }
     local activeCat = getSavedCategory()
     local pal = getPalette()
 
@@ -2246,14 +2440,20 @@ function VH.RefreshUI()
     end
 
     local hasSearch = (trimOuter(state.searchText) ~= "")
+    local searchFocused = false
+    if panel.searchBox and panel.searchBox.HasFocus then
+        local okF, f = pcall(panel.searchBox.HasFocus, panel.searchBox)
+        if okF and not hasSecret(f) and f == true then searchFocused = true end
+    end
+    local hidePlaceholder = (state.searchText ~= "") or searchFocused
     if panel.searchPlaceholder then
         if pal and pal.textMuted and panel.searchPlaceholder.SetTextColor then
             panel.searchPlaceholder:SetTextColor(pal.textMuted[1], pal.textMuted[2], pal.textMuted[3], pal.textMuted[4] or 0.75)
         end
-        if hasSearch then safeHide(panel.searchPlaceholder) else safeShow(panel.searchPlaceholder) end
+        if hidePlaceholder then safeHide(panel.searchPlaceholder) else safeShow(panel.searchPlaceholder) end
     end
     if panel.searchClearBtn then
-        if hasSearch then safeShow(panel.searchClearBtn) else safeHide(panel.searchClearBtn) end
+        if state.searchText ~= "" then safeShow(panel.searchClearBtn) else safeHide(panel.searchClearBtn) end
     end
 
     local filtered = {}
@@ -2281,16 +2481,24 @@ function VH.RefreshUI()
     if not state.active and #filtered > 0 and (not selEntry or not selInFiltered) then
         selEntry = filtered[1]
         state.selectedKey = selEntry.key
+    elseif not state.active and #filtered == 0 then
+        selEntry = nil
+        state.selectedKey = nil
     elseif #items == 0 then
+        selEntry = nil
         state.selectedKey = nil
     end
 
     local total = #filtered
     local pageSize = VH.ITEM_PAGE_SIZE
     local totalPages = math.max(1, math.ceil(total / pageSize))
+    state.totalPages = totalPages
     state.page = math.max(1, math.min(totalPages, tonumber(state.page) or 1))
     local startIdx = (state.page - 1) * pageSize + 1
     local visibleCount = 0
+    local hasPager = (totalPages > 1)
+    local rowRightInset = hasPager and -14 or -8
+    local rowWidth = VH.DOCK_PANEL_WIDTH - (hasPager and 22 or 16)
 
     for i = 1, pageSize do
         local row = panel.rows and panel.rows[i]
@@ -2299,6 +2507,14 @@ function VH.RefreshUI()
             row._entry = entry
             if entry then
                 visibleCount = visibleCount + 1
+                if row._rightInset ~= rowRightInset then
+                    row._rightInset = rowRightInset
+                    local rowY = -(VH.LIST_TOP_Y + (i - 1) * 28)
+                    if row.ClearAllPoints then row:ClearAllPoints() end
+                    row:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, rowY)
+                    row:SetPoint("TOPRIGHT", panel, "TOPRIGHT", rowRightInset, rowY)
+                    if row.SetWidth then row:SetWidth(rowWidth) end
+                end
                 row:Show()
                 if row._bgSurf and row._bgSurf.UpdateTheme then row._bgSurf:UpdateTheme() end
                 if row.selBg then
@@ -2332,6 +2548,19 @@ function VH.RefreshUI()
                         pTxt = pTxt .. string.format(" [%d]", entry.numAvailable)
                     end
                     row.priceFs:SetText(pTxt)
+                    if row.priceFs.SetWidth then
+                        local sw = 0
+                        if row.priceFs.GetStringWidth then
+                            local okW, rawW = pcall(row.priceFs.GetStringWidth, row.priceFs)
+                            if okW and not hasSecret(rawW) and safeNumber(rawW) then
+                                sw = math.ceil(rawW) + 2
+                            end
+                        end
+                        if sw <= 0 then
+                            sw = estimatePriceWidth(pTxt) + 4
+                        end
+                        row.priceFs:SetWidth(math.min(104, math.max(28, sw)))
+                    end
                     if row.priceFs.SetTextColor then
                         local pc = entry.hasExtendedCost and (pal.textMuted or { 0.68, 0.68, 0.70, 1 })
                             or (pal.textSecondary or { 0.9, 0.9, 0.92, 1 })
@@ -2393,10 +2622,16 @@ function VH.RefreshUI()
         panel.stopBtn:SetEnabled(state.active == true)
     end
 
-    local hasPager = (totalPages > 1)
-    local hiddenOverflow = math.max(0, total - visibleCount)
+    local hiddenOverflow = math.max(0, total - ((state.page - 1) * pageSize + visibleCount))
     local rowsHeight = (visibleCount > 0) and (visibleCount * 28) or 36
     local pagerTopY = -(VH.LIST_TOP_Y + rowsHeight + 2)
+
+    if panel._listScrollHost and panel._listScrollHost.SetHeight then
+        panel._listScrollHost:SetHeight(math.max(24, rowsHeight - 2))
+    end
+    if panel.scrollBar and panel.scrollBar.Update then
+        panel.scrollBar:Update(state.page - 1, 1, totalPages, pal and pal.mode == "light")
+    end
 
     if panel.prevBtn then
         if hasPager then
@@ -2463,9 +2698,20 @@ function VH.RefreshUI()
 
     local listH = VH.LIST_TOP_Y + rowsHeight + (hasPager and 24 or 4)
     local totalH = listH + 68 + 24
+    local heightChanged = (panel._lastHeight ~= totalH)
+    panel._lastHeight = totalH
     panel:SetHeight(totalH)
-    if VH.UpdateDockPosition then VH.UpdateDockPosition() end
+    if heightChanged and VH.UpdateDockPosition then
+        VH.UpdateDockPosition()
+    end
     return filtered, catCounts
+end
+
+function VH.RefreshUI()
+    local panel = VH.panel
+    if not panel then return nil end
+    VH.ScanMerchantItems()
+    return VH.RenderCachedUI()
 end
 
 function VH.MountOnMerchantFrame()
@@ -2547,6 +2793,20 @@ local function isVendorUIError(msg)
         or low:find("require", 1, true) ~= nil
 end
 
+local function isPendingOrListedItem(itemID)
+    local id = safeNumber(tonumber(itemID))
+    if not id or id <= 0 then return false end
+    local items = state.items
+    if not items or #items == 0 then return false end
+    for i = 1, #items do
+        local it = items[i]
+        if it and (it.itemID == id or it.itemID == nil or it._infoPending) then
+            return true
+        end
+    end
+    return false
+end
+
 function VH.OnEvent(_, event, arg1, arg2)
     if hasSecret(event, arg1, arg2) then return end
     local pit = _G.Enum and _G.Enum.PlayerInteractionType
@@ -2561,6 +2821,7 @@ function VH.OnEvent(_, event, arg1, arg2)
         end
         state.merchantNpcSig = sig
         state.merchantOpen = true
+        state.itemsScanned = false
         if not state.active then
             state.statusText = "Ready"
             state.statusKind = "muted"
@@ -2576,6 +2837,7 @@ function VH.OnEvent(_, event, arg1, arg2)
         or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
             and (tonumber(arg1) == merchantType or (arg1 == nil and not isMerchantFrameShown()))) then
         state.merchantOpen = false
+        state.itemsScanned = false
         state.pendingMount = false
         if state.active then
             VH.Stop("merchant_closed")
@@ -2587,12 +2849,17 @@ function VH.OnEvent(_, event, arg1, arg2)
         if state.active and state.waitingStep and state.batch and state.batch.awaitingMoney then
             scheduleSettledNextStep()
         elseif isMerchantAvailable() and VH.panel and VH.panel.IsShown and VH.panel:IsShown() then
-            VH.RefreshUI()
+            VH.RenderCachedUI()
         end
-    elseif event == "BAG_UPDATE_DELAYED" or event == "GET_ITEM_INFO_RECEIVED" then
-        if event == "BAG_UPDATE_DELAYED" and state.active and state.waitingStep and state.batch and state.batch.awaitingBag then
+    elseif event == "BAG_UPDATE_DELAYED" then
+        if state.active and state.waitingStep and state.batch and state.batch.awaitingBag then
             scheduleSettledNextStep()
         elseif isMerchantAvailable() and VH.panel and VH.panel.IsShown and VH.panel:IsShown() then
+            VH.RefreshUI()
+        end
+    elseif event == "GET_ITEM_INFO_RECEIVED" then
+        if isMerchantAvailable() and VH.panel and VH.panel.IsShown and VH.panel:IsShown()
+            and isPendingOrListedItem(arg1) then
             VH.RefreshUI()
         end
     elseif event == "UI_ERROR_MESSAGE" then
@@ -2611,7 +2878,7 @@ function VH.OnEvent(_, event, arg1, arg2)
             state.serial = (state.serial or 0) + 1
             state.statusText = "Click Next to continue"
             state.statusKind = "warning"
-            VH.RefreshUI()
+            VH.RenderCachedUI()
         end
     elseif event == "PLAYER_REGEN_ENABLED" then
         if state.pendingMount and isMerchantFrameShown() then
