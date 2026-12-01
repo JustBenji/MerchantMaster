@@ -6283,7 +6283,7 @@ end
             for _, hfs in ipairs(gph.colHeaders or {}) do paintFs(hfs, pal.textMuted) end
             local bestCol = pal.accentGreen or pal.positive or { 0.18, 0.85, 0.45, 1 }
             for _, row in ipairs(gph.rows or {}) do
-                paintFs(row.routeFs, row._isBest and (pal.accentGreen or pal.text) or pal.text)
+                paintFs(row.routeFs, row._isBest and (pal.accentGreen or pal.text) or (row._isPerk and (pal.textBlue or pal.textSecondary) or pal.text))
                 paintFs(row.cycleFs, pal.textSecondary)
                 paintFs(row.craftsFs, pal.text)
                 paintFs(row.qtyFs, pal.textSecondary)
@@ -6861,7 +6861,7 @@ end
         end
 
         gph.rows = {}
-        for i = 1, 3 do
+        for i = 1, 6 do
             local gr = CreateFrame("Frame", nil, gph)
             gr:SetHeight(24)
             gr.bestBg = gr:CreateTexture(nil, "BACKGROUND")
@@ -7207,7 +7207,7 @@ end
         ac.pillRow = CreateFrame("Frame", nil, ac)
         ac.pillRow:SetHeight(22)
         ac.pills = {}
-        for i = 1, 4 do
+        for i = 1, 6 do
             local p
             if T and T.CreateBadgePill then
                 p = T.CreateBadgePill(ac.pillRow, "", "neutral", { height = 20, fontSize = 10, padX = 12 })
@@ -8801,8 +8801,85 @@ end
             cdSec = tonumber(crec.cd)
         end
 
+        local sfID = crec.spellFocusID or crec.sf
+        local station = (sfID and h and h.SPELL_FOCUS_INFO) and h.SPELL_FOCUS_INFO[sfID] or nil
+        local isCampStation = (type(station) == "table" and station.camp == true) and true or false
+        local fgRank = tonumber(params.fieldGuideRank)
+        if fgRank == nil and h and h.MP and type(h.MP.GetEffectiveLegacy) == "function" then
+            local okFg, leg = pcall(h.MP.GetEffectiveLegacy)
+            if okFg and type(leg) == "table" and tonumber(leg.fieldGuide) then
+                fgRank = tonumber(leg.fieldGuide)
+            end
+        end
+        fgRank = math.max(0, math.min(3, math.floor(fgRank or 0)))
+        local FG_CD_SEC = { [0] = 3600, [1] = 3312, [2] = 2988, [3] = 2700 }
+        local winSec = isCampStation and (tonumber(station.windowSec) or 900) or nil
+        local baseCdSec = isCampStation and (tonumber(station.baseCdSec) or 3600) or nil
+        local craftsPerWindow = isCampStation and math.max(1, math.floor(winSec / craftSec)) or nil
+
         local rows = {}
+        local function addStationWindowRow(key, label, isDE, effYield, profitPerCraft, stCdSec, cycleText, isPerkRow)
+            local maxPerCycle = craftsPerWindow
+            if cdSec and cdSec > 0 then
+                maxPerCycle = math.min(maxPerCycle, stCdSec / cdSec)
+            end
+            if isDE then
+                maxPerCycle = math.min(maxPerCycle, math.floor(stCdSec / (craftSec + effYield * dePerItemSec)))
+            end
+            local craftsPerHr = maxPerCycle * (3600 / stCdSec)
+            local qtyPerHr = craftsPerHr * effYield
+            local profitPerHr = (profitPerCraft ~= nil) and math.floor(profitPerCraft * craftsPerHr + 0.5) or nil
+            rows[#rows + 1] = {
+                key = key,
+                label = label,
+                cycleSec = stCdSec,
+                rawCycleSec = winSec,
+                cycleText = cycleText,
+                cdCapped = true,
+                stationCapped = true,
+                isPerkRow = isPerkRow == true,
+                craftsPerWindow = craftsPerWindow,
+                effYield = effYield,
+                craftsPerHr = craftsPerHr,
+                qtyPerHr = qtyPerHr,
+                profitPerCraft = profitPerCraft,
+                profitPerHr = profitPerHr,
+                isBest = false,
+            }
+        end
+
         local function addRoute(key, label, rawCycleSec, effYield, profitPerCraft)
+            if isCampStation and key ~= "enchant" then
+                local isDE = (key == "de")
+                if fgRank == 1 or fgRank == 2 then
+                    addStationWindowRow(
+                        key,
+                        label .. " (FG " .. tostring(fgRank) .. "/3)",
+                        isDE, effYield, profitPerCraft,
+                        FG_CD_SEC[fgRank],
+                        "15m/" .. DA.formatCycleSec(FG_CD_SEC[fgRank], false),
+                        false
+                    )
+                else
+                    addStationWindowRow(
+                        key,
+                        label,
+                        isDE, effYield, profitPerCraft,
+                        baseCdSec,
+                        "15m/60m",
+                        false
+                    )
+                end
+                addStationWindowRow(
+                    key .. "_fg3",
+                    "  + Field Guide 3/3",
+                    isDE, effYield, profitPerCraft,
+                    2700,
+                    "15m/45m",
+                    true
+                )
+                return
+            end
             local cdCapped = (cdSec and cdSec > rawCycleSec) and true or false
             local effectiveSec = cdCapped and cdSec or rawCycleSec
             local craftsPerHr = (effectiveSec > 0) and (3600 / effectiveSec) or nil
@@ -8814,6 +8891,8 @@ end
                 cycleSec = effectiveSec,
                 rawCycleSec = rawCycleSec,
                 cdCapped = cdCapped,
+                stationCapped = false,
+                isPerkRow = false,
                 effYield = effYield,
                 craftsPerHr = craftsPerHr,
                 qtyPerHr = qtyPerHr,
@@ -8869,6 +8948,16 @@ end
         end
         if bestRow then bestRow.isBest = true end
 
+        local stationInfo = isCampStation and {
+            name = station.name,
+            windowSec = winSec,
+            baseCdSec = baseCdSec,
+            craftsPerWindow = craftsPerWindow,
+            fieldGuideRank = fgRank,
+            activeCdSec = FG_CD_SEC[fgRank],
+            maxPerkCdSec = 2700,
+        } or nil
+
         return {
             craftSec = craftSec,
             dePerItemSec = dePerItemSec,
@@ -8876,6 +8965,7 @@ end
             deBufSec = deBufSec,
             made = made,
             cdSec = cdSec,
+            stationInfo = stationInfo,
             rows = rows,
             bestRow = bestRow,
         }
@@ -8900,14 +8990,27 @@ end
         state.gphRows = model.rows
         state.gphUsedCount = math.min(#model.rows, #(gph.rows or {}))
 
-        local metaParts = { "Direct cast " .. DA.formatCycleSec(model.craftSec, false) }
         local hasDE = false
         for _, r in ipairs(model.rows) do
-            if r.key == "de" then hasDE = true; break end
+            if r.key == "de" or r.key == "de_fg3" then hasDE = true; break end
         end
-        if hasDE then
-            metaParts[#metaParts + 1] = string.format("DE +%.1fs/item (%.1fs cast + %.1fs loot/bag)",
-                model.dePerItemSec, model.deCastSec, model.deBufSec)
+        local metaParts
+        if model.stationInfo then
+            metaParts = {
+                string.format("Cast %s | %s 15m/60m (%d/win; FG 3/3: 45m)",
+                    DA.formatCycleSec(model.craftSec, false),
+                    tostring(model.stationInfo.name or "Station"),
+                    tonumber(model.stationInfo.craftsPerWindow) or 0),
+            }
+            if hasDE then
+                metaParts[#metaParts + 1] = string.format("DE +%.1fs", model.dePerItemSec)
+            end
+        else
+            metaParts = { "Direct cast " .. DA.formatCycleSec(model.craftSec, false) }
+            if hasDE then
+                metaParts[#metaParts + 1] = string.format("DE +%.1fs/item (%.1fs cast + %.1fs loot/bag)",
+                    model.dePerItemSec, model.deCastSec, model.deBufSec)
+            end
         end
         if model.cdSec and model.cdSec > 0 then
             metaParts[#metaParts + 1] = "Cooldown capped (" .. DA.formatCycleSec(model.cdSec, false) .. ")"
@@ -8935,8 +9038,9 @@ end
             local spec = model.rows[i]
             if spec and i <= state.gphUsedCount then
                 rowFrame._isBest = spec.isBest == true
+                rowFrame._isPerk = spec.isPerkRow == true
                 rowFrame.routeFs:SetText(spec.label)
-                rowFrame.cycleFs:SetText(DA.formatCycleSec(spec.cycleSec, spec.cdCapped))
+                rowFrame.cycleFs:SetText(spec.cycleText or DA.formatCycleSec(spec.cycleSec, spec.cdCapped))
                 rowFrame.craftsFs:SetText(DA.formatRate(spec.craftsPerHr))
                 rowFrame.qtyFs:SetText(DA.formatRate(spec.qtyPerHr))
                 rowFrame.profitFs:SetText(spec.profitPerCraft ~= nil and DA.daMoney(spec.profitPerCraft, true) or "-")
@@ -8947,7 +9051,7 @@ end
                 rowFrame._gphColKey = (spec.profitPerHr and spec.profitPerHr > 0) and "accentGreen"
                     or ((spec.profitPerHr and spec.profitPerHr < 0) and "accentRed" or "textMuted")
 
-                DA.setTextColor(rowFrame.routeFs, rowFrame._isBest and bestCol or pal.text)
+                DA.setTextColor(rowFrame.routeFs, rowFrame._isBest and bestCol or (rowFrame._isPerk and (pal.textBlue or pal.textSecondary) or pal.text))
                 DA.setTextColor(rowFrame.cycleFs, pal.textSecondary)
                 DA.setTextColor(rowFrame.craftsFs, pal.text)
                 DA.setTextColor(rowFrame.qtyFs, pal.textSecondary)
@@ -8967,10 +9071,118 @@ end
                 rowFrame:Show()
             else
                 rowFrame._isBest = false
+                rowFrame._isPerk = false
                 rowFrame:Hide()
             end
         end
         gph:Show()
+    end
+
+    function DA.buildRecipeRequirements(crec, r, mutedHex, textHex)
+        local out = { lines = {}, pills = {} }
+        if type(crec) ~= "table" then return out end
+        local h = H() or host
+        local profName = DA.formatProfLabel(crec.prof) or tostring(crec.prof or "")
+        local sk = tonumber(crec.skill)
+        local rlv = tonumber(crec.reqCharLevel or (r and r.reqCharLevel))
+        if (not rlv or rlv <= 0) and sk and h and h.MP and h.MP.PROFESSIONS and crec.prof then
+            local pt = h.MP.PROFESSIONS[crec.prof]
+            if type(pt) == "table" and type(pt.ranks) == "table" then
+                for _, rk in ipairs(pt.ranks) do
+                    if rk.cap and sk <= rk.cap then
+                        rlv = rk.rlv
+                        break
+                    end
+                end
+                if (not rlv or rlv <= 0) and pt.minLv then
+                    rlv = pt.minLv
+                end
+            end
+        end
+        local elv = tonumber(crec.equipLevel or crec.elv)
+
+        out.lines[#out.lines + 1] = mutedHex .. "Requirements:|r"
+        if profName ~= "" or sk then
+            local skParts = {}
+            if profName ~= "" and sk then
+                skParts[#skParts + 1] = profName .. " " .. tostring(sk)
+            elseif profName ~= "" then
+                skParts[#skParts + 1] = profName
+            else
+                skParts[#skParts + 1] = "Skill " .. tostring(sk)
+            end
+            local lvParts = {}
+            if rlv and rlv > 0 then lvParts[#lvParts + 1] = "Char Lv " .. tostring(rlv) .. "+" end
+            if elv and elv > 0 then lvParts[#lvParts + 1] = "Equip Lv " .. tostring(elv) end
+            if #lvParts > 0 then
+                skParts[#skParts + 1] = "(" .. table.concat(lvParts, " | ") .. ")"
+            end
+            out.lines[#out.lines + 1] = mutedHex .. "  Skill:|r " .. textHex .. table.concat(skParts, " ") .. "|r"
+        end
+
+        local sfID = crec.spellFocusID or crec.sf
+        local station = (sfID and h and h.SPELL_FOCUS_INFO) and h.SPELL_FOCUS_INFO[sfID] or nil
+        if type(station) == "table" and station.name then
+            if station.camp then
+                out.lines[#out.lines + 1] = mutedHex .. "  Station:|r " .. textHex .. station.name .. " (Camp: 15m active / 60m CD; FG 3/3: 45m)|r"
+                out.pills[#out.pills + 1] = { "warning", DA.truncateText(station.name, 18) }
+            else
+                out.lines[#out.lines + 1] = mutedHex .. "  Station:|r " .. textHex .. station.name .. "|r"
+                out.pills[#out.pills + 1] = { "neutral", DA.truncateText(station.name, 18) }
+            end
+        end
+
+        local tools, seenTool = {}, {}
+        local function addTool(nm)
+            if type(nm) == "string" and nm ~= "" and not seenTool[nm] then
+                seenTool[nm] = true
+                tools[#tools + 1] = nm
+            end
+        end
+        local tc = crec.reqToolCats or crec.tcat
+        if type(tc) == "number" then
+            addTool(h and h.CRAFT_TOOL_NAMES and h.CRAFT_TOOL_NAMES[tc])
+        elseif type(tc) == "table" then
+            for _, cid in ipairs(tc) do
+                addTool(h and h.CRAFT_TOOL_NAMES and h.CRAFT_TOOL_NAMES[cid])
+            end
+        end
+        if crec.rod and h and h.MP and h.MP.ENCHANTING_RODS and h.MP.ENCHANTING_RODS[crec.rod] then
+            addTool(h.MP.ENCHANTING_RODS[crec.rod].name)
+        end
+        if crec.toolItemID and h and h.ItemName then
+            addTool(h.ItemName(crec.toolItemID))
+        end
+        if #tools > 0 then
+            out.lines[#out.lines + 1] = mutedHex .. "  Tools:|r " .. textHex .. table.concat(tools, ", ") .. "|r"
+        end
+
+        if crec.spec and h and h.MP and h.MP.PROF_SPECS and h.MP.PROF_SPECS[crec.spec] then
+            local spName = h.MP.PROF_SPECS[crec.spec].name
+            if spName and spName ~= "" then
+                out.lines[#out.lines + 1] = mutedHex .. "  Specialization:|r " .. textHex .. spName .. "|r"
+                out.pills[#out.pills + 1] = { "purple", DA.truncateText(spName, 18) }
+            end
+        end
+
+        local repDisplay = DA.formatRepLabel(r or {}, crec)
+        local fav = tonumber(crec.favorCost) or 0
+        if repDisplay or fav > 0 then
+            local repParts = {}
+            if repDisplay then repParts[#repParts + 1] = repDisplay end
+            if fav > 0 then repParts[#repParts + 1] = tostring(fav) .. " Favor" end
+            out.lines[#out.lines + 1] = mutedHex .. "  Reputation:|r " .. textHex .. table.concat(repParts, " | ") .. "|r"
+        end
+
+        local cdStr = (r and r.cdText and r.cdText ~= "" and r.cdText ~= "-") and DA.stripCodes(r.cdText) or nil
+        if not cdStr and tonumber(crec.cd) and tonumber(crec.cd) > 0 then
+            cdStr = DA.formatCycleSec(tonumber(crec.cd), false)
+        end
+        if cdStr then
+            out.lines[#out.lines + 1] = mutedHex .. "  Cooldown:|r " .. textHex .. cdStr .. "|r"
+        end
+
+        return out
     end
 
     function DeepAnalysis.Render(target, preserveScroll, restoreOpts)
@@ -10211,7 +10423,7 @@ end
         local pillSpecs = {}
         local acqLines = {}
         if kind == "recipe" then
-            ac.titleFs:SetText("ACQUISITION, SCROLL, SKILL & COOLDOWN")
+            ac.titleFs:SetText("REQUIREMENTS & ACQUISITION")
             local whereStr = DA.stripCodes((qlData and qlData.scrollInfo and qlData.scrollInfo.whereToBuy) or r.sourceLabel or "Trainer / AH")
             local srcShort = DA.truncateText(r.sourceLabel or whereStr, 18)
             pillSpecs[#pillSpecs + 1] = { "neutral", srcShort }
@@ -10232,6 +10444,14 @@ end
             end
             if r.cdText and r.cdText ~= "" and r.cdText ~= "-" then
                 pillSpecs[#pillSpecs + 1] = { "warning", "CD: " .. DA.truncateText(DA.stripCodes(r.cdText), 14) }
+            end
+
+            local reqInfo = DA.buildRecipeRequirements(crec, r, mutedHex, textHex)
+            for _, pl in ipairs(reqInfo.pills) do
+                pillSpecs[#pillSpecs + 1] = pl
+            end
+            for _, ln in ipairs(reqInfo.lines) do
+                acqLines[#acqLines + 1] = ln
             end
 
             acqLines[#acqLines + 1] = mutedHex .. "Source:|r " .. textHex .. whereStr .. "|r"
@@ -10281,8 +10501,17 @@ end
             else
                 acqLines[#acqLines + 1] = mutedHex .. "Source:|r " .. textHex .. "Live AH Scans (scan at an Auctioneer to build local history)|r"
             end
+            if hasCraftBreakdown and crec then
+                local reqInfo = DA.buildRecipeRequirements(crec, r, mutedHex, textHex)
+                for _, pl in ipairs(reqInfo.pills) do
+                    pillSpecs[#pillSpecs + 1] = pl
+                end
+                for _, ln in ipairs(reqInfo.lines) do
+                    acqLines[#acqLines + 1] = ln
+                end
+            end
         end
-        for i = 1, 4 do
+        for i = 1, 6 do
             local p = ac.pills and ac.pills[i]
             local sp = pillSpecs[i]
             if p then
@@ -10374,6 +10603,7 @@ end
             gphRows = state.gphRows or {},
             gphCraftSec = state.gphModel and state.gphModel.craftSec or nil,
             gphDePerItemSec = state.gphModel and state.gphModel.dePerItemSec or nil,
+            gphStationInfo = state.gphModel and state.gphModel.stationInfo or nil,
             hasCraftBreakdown = state.hasCraftBreakdown == true,
             craftSourceKind = state.craftSourceKind,
             craftSourceText = state.craftSourceText,

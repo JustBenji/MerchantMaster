@@ -680,26 +680,36 @@ function MP.DetectLegacyPerks()
 		bartering = 0,
 		masterChef = 0,
 		perfBonus = 0,
+		fieldGuide = 0,
 	}
 	local configID
+	local fgConfigID
 	if C_Traits then
 		if C_Traits.GetConfigIDByTreeID then
 			local ok, cid = pcall(C_Traits.GetConfigIDByTreeID, traits.treeID)
 			if ok and cid and cid > 0 then configID = cid end
+			if traits.fieldGuide and traits.fieldGuide.treeID then
+				local okFg, fgCid = pcall(C_Traits.GetConfigIDByTreeID, traits.fieldGuide.treeID)
+				if okFg and fgCid and fgCid > 0 then fgConfigID = fgCid end
+			end
 		end
 		if not configID and C_Traits.GetConfigIDBySystemID then
 			local ok, cid = pcall(C_Traits.GetConfigIDBySystemID, traits.systemID)
 			if ok and cid and cid > 0 then configID = cid end
 		end
 	end
-	if configID then
-		local ot = readTraitNodeRank(configID, traits.overtime.nodeID, traits.overtime.maxRanks)
-		if ot ~= nil then
+	fgConfigID = fgConfigID or configID
+	if configID or fgConfigID then
+		local ot = configID and readTraitNodeRank(configID, traits.overtime.nodeID, traits.overtime.maxRanks) or nil
+		local fg = (fgConfigID and traits.fieldGuide)
+			and readTraitNodeRank(fgConfigID, traits.fieldGuide.nodeID, traits.fieldGuide.maxRanks) or nil
+		if ot ~= nil or fg ~= nil then
 			res.detected = true
-			res.overtime = ot
-			res.bartering = readTraitNodeRank(configID, traits.bartering.nodeID, traits.bartering.maxRanks) or 0
-			res.masterChef = readTraitNodeRank(configID, traits.masterChef.nodeID, traits.masterChef.maxRanks) or 0
-			res.perfBonus = readTraitNodeRank(configID, traits.perfBonus.nodeID, traits.perfBonus.maxRanks) or 0
+			res.overtime = ot or 0
+			res.bartering = configID and readTraitNodeRank(configID, traits.bartering.nodeID, traits.bartering.maxRanks) or 0
+			res.masterChef = configID and readTraitNodeRank(configID, traits.masterChef.nodeID, traits.masterChef.maxRanks) or 0
+			res.perfBonus = configID and readTraitNodeRank(configID, traits.perfBonus.nodeID, traits.perfBonus.maxRanks) or 0
+			res.fieldGuide = fg or 0
 			return res
 		end
 	end
@@ -728,6 +738,11 @@ function MP.GetEffectiveLegacy(db)
 	local bart = (type(db.barteringOverride) == "number") and db.barteringOverride or live.bartering
 	local chef = (type(db.masterChefOverride) == "number") and db.masterChefOverride or live.masterChef
 	local perf = (type(db.perfBonusOverride) == "number") and db.perfBonusOverride or live.perfBonus
+	local fg = (type(db.fieldGuideOverride) == "number")
+		and math.max(0, math.min(3, math_floor(db.fieldGuideOverride)))
+		or (live.fieldGuide or 0)
+	local fgCdSec = ({ [0] = 3600, [1] = 3312, [2] = 2988, [3] = 2700 })[fg] or 3600
+	local fgPct = ({ [0] = 0, [1] = 0.08, [2] = 0.17, [3] = 0.25 })[fg] or 0
 	return {
 		detected = live.detected,
 		liveOvertime = live.overtime,
@@ -740,6 +755,10 @@ function MP.GetEffectiveLegacy(db)
 		cookingYieldMult = 1 + 0.10 * chef,
 		perfBonus = perf,
 		favorYieldMult = 1 + 0.05 * perf,
+		fieldGuide = fg,
+		liveFieldGuide = live.fieldGuide or 0,
+		campCdReductionPct = fgPct,
+		campCdSec = fgCdSec,
 	}
 end
 

@@ -1819,19 +1819,33 @@ end
 
 -- 16. Craft Speed & Profit / Hour card (direct cast time, 4.0s DE time, cooldown cap, non-craft hide, vertical alignment)
 do
-    -- Seed DE shard price so Mender's Leather Shoes (252533, BoP, ct=12500ms) yields priced DE outcomes
+    -- Seed DE shard price so Mender's Leather Shoes (252533, BoP, ct=12500ms, sf=2249) & Skirmisher's Mail Boots (252564, sf=2249) yield priced DE outcomes
     db.ahPrices[econ][11177] = { price = 85000, qty = 20, at = nowTs - 60 } -- Small Radiant Shard
     db.ahPrices[econ][11138] = { price = 45000, qty = 20, at = nowTs - 60 } -- Small Glowing Shard
     db.ahPrices[econ][4234] = { price = 1500, qty = 80, at = nowTs - 60 }   -- Heavy Leather
     db.ahPrices[econ][4233] = { price = 2500, qty = 40, at = nowTs - 60 }   -- Cured Medium Hide
     db.ahPrices[econ][5500] = { price = 8000, qty = 30, at = nowTs - 60 }   -- Iridescent Pearl
+    db.ahPrices[econ][3864] = { price = 9000, qty = 30, at = nowTs - 60 }   -- Citrine
     ns.InvalidatePriceCache()
 
-    local shoesRec
+    -- Verify Field Guide legacy trait defaults and override behavior
+    local MP = assert(ns.MP, "ns.MP must exist")
+    local legDef = MP.GetEffectiveLegacy({})
+    check(legDef.fieldGuide == 0 and legDef.campCdSec == 3600,
+        "16: Default Field Guide rank=0 yields 3600s camp station CD")
+    local legFg3 = MP.GetEffectiveLegacy({ fieldGuideOverride = 3 })
+    check(legFg3.fieldGuide == 3 and legFg3.campCdSec == 2700,
+        "16: Field Guide rank=3 override yields 2700s (45m) camp station CD")
+
+    local shoesRec, skirmRec
     for _, r in ipairs(ns.RECIPES or {}) do
-        if r.outputItemID == 252533 then shoesRec = r; break end
+        if r.outputItemID == 252533 then shoesRec = r
+        elseif r.outputItemID == 252564 then skirmRec = r end
     end
-    check(shoesRec ~= nil and shoesRec.castTimeMs == 12500, "16: Mender's Leather Shoes recipe found with 12.5s cast time")
+    check(shoesRec ~= nil and shoesRec.castTimeMs == 12500 and shoesRec.spellFocusID == 2249,
+        "16: Mender's Leather Shoes recipe found with 12.5s cast time and Tanning Rack focus (2249)")
+    check(skirmRec ~= nil and skirmRec.castTimeMs == 12500 and skirmRec.spellFocusID == 2249,
+        "16: Skirmisher's Mail Boots recipe found with 12.5s cast time and Tanning Rack focus (2249)")
 
     -- Repro exact bug: opening Deep Analysis from Disenchantment Crafter passes a DE row as target.row
     local evalDeRow = ns.DisenchantCrafterModel and ns.DisenchantCrafterModel.EvaluateRecipe
@@ -1852,29 +1866,48 @@ do
         "16: Disenchant Crafter row must never be misidentified as Vendor Crafter vcRow")
     check(stShoes.gphShown == true and gph ~= nil and gph:IsShown(), "16: Craft Speed & Profit/hr card shows on Mender's Leather Shoes")
     check(stShoes.deShown == true and deC ~= nil and deC:IsShown(), "16: Disenchanting Analysis card shows on Mender's Leather Shoes")
+    check(stShoes.gphStationInfo ~= nil and stShoes.gphStationInfo.name == "Tanning Rack"
+        and stShoes.gphStationInfo.craftsPerWindow == 72,
+        "16: Tanning Rack reports 72 crafts per 15m active window for 12.5s craft")
     check(math.abs((stShoes.gphCraftSec or 0) - 12.5) < 0.01 and math.abs((stShoes.gphDePerItemSec or 0) - 4.0) < 0.01,
         string.format("16: Craft=12.5s and DE=4.0s/item (3.0s cast + 1.0s buffer), got craft=%.2f de=%.2f",
             stShoes.gphCraftSec or -1, stShoes.gphDePerItemSec or -1))
 
-    local deRoute, vRoute, ahRoute
+    local deRoute, deFg3Route, vRoute, vFg3Route, ahRoute
     for _, rr in ipairs(stShoes.gphRows or {}) do
         if rr.key == "de" then deRoute = rr
+        elseif rr.key == "de_fg3" then deFg3Route = rr
         elseif rr.key == "vendor" then vRoute = rr
+        elseif rr.key == "vendor_fg3" then vFg3Route = rr
         elseif rr.key == "ah" then ahRoute = rr end
     end
     check(ahRoute == nil, "16: BoP item excludes AH Sell route from Craft Speed & Profit/hr")
-    check(deRoute ~= nil and math.abs(deRoute.cycleSec - 16.5) < 0.01,
-        "16: Disenchant cycleSec = 12.5s craft + 4.0s DE = 16.5s")
-    check(math.abs(deRoute.craftsPerHr - (3600 / 16.5)) < 0.01 and math.abs(deRoute.qtyPerHr - (3600 / 16.5)) < 0.01,
-        "16: Disenchant crafts/hr & qty/hr match 3600 / 16.5")
-    check(deRoute.profitPerHr == math.floor(deRoute.profitPerCraft * (3600 / 16.5) + 0.5),
-        "16: Disenchant profit/hr equals profitPerCraft * craftsPerHr")
-    check(vRoute ~= nil and math.abs(vRoute.cycleSec - 12.5) < 0.01 and math.abs(vRoute.craftsPerHr - 288) < 0.01,
-        "16: Vendor route uses direct 12.5s craft time (288 crafts/hr)")
+    check(deRoute ~= nil and deRoute.stationCapped == true and deRoute.cycleText == "15m/60m"
+        and math.abs(deRoute.craftsPerHr - 72) < 0.01 and math.abs(deRoute.qtyPerHr - 72) < 0.01,
+        "16: Tanning Rack Disenchant Base caps crafts/hr at 72 (15m active / 60m cycle)")
+    check(deRoute.profitPerHr == math.floor(deRoute.profitPerCraft * 72 + 0.5),
+        "16: Tanning Rack Disenchant Base profit/hr equals profitPerCraft * 72")
+    check(deFg3Route ~= nil and deFg3Route.cycleText == "15m/45m" and deFg3Route.isPerkRow == true
+        and math.abs(deFg3Route.craftsPerHr - 96) < 0.01 and math.abs(deFg3Route.qtyPerHr - 96) < 0.01,
+        "16: Tanning Rack Field Guide 3/3 second line raises crafts/hr to 96 (15m active / 45m cycle)")
+    check(deFg3Route.profitPerHr == math.floor(deFg3Route.profitPerCraft * 96 + 0.5),
+        "16: Tanning Rack Field Guide 3/3 profit/hr equals profitPerCraft * 96")
+    check(vRoute ~= nil and vRoute.cycleText == "15m/60m" and math.abs(vRoute.craftsPerHr - 72) < 0.01
+        and vFg3Route ~= nil and vFg3Route.cycleText == "15m/45m" and math.abs(vFg3Route.craftsPerHr - 96) < 0.01,
+        "16: Tanning Rack Vendor Base (72/hr) and Field Guide 3/3 (96/hr) share station cap")
     check(deRoute.profitPerCraft > 0 and vRoute.profitPerCraft < 0 and vRoute.profitPerCraft ~= deRoute.profitPerCraft
         and vRoute.profitPerHr ~= deRoute.profitPerHr,
         string.format("16: Vendor profit (%s) must reflect vendor floor loss and differ from DE profit (%s)",
             tostring(vRoute.profitPerCraft), tostring(deRoute.profitPerCraft)))
+
+    -- Intermediate Field Guide ranks (1/3 = -8% -> 3312s = 78.26/hr, 2/3 = -17% -> 2988s = 86.75/hr)
+    local fg1Model = DA.BuildCraftSpeedModel({ crec = skirmRec, cr = { craftCost = 50000 }, vendorFloor = 4256, isBoP = true, fieldGuideRank = 1 })
+    local fg2Model = DA.BuildCraftSpeedModel({ crec = skirmRec, cr = { craftCost = 50000 }, vendorFloor = 4256, isBoP = true, fieldGuideRank = 2 })
+    check(fg1Model and fg1Model.rows[1] and math.abs(fg1Model.rows[1].craftsPerHr - (72 * 3600 / 3312)) < 0.01
+        and fg1Model.rows[2] and fg1Model.rows[2].key == "vendor_fg3" and math.abs(fg1Model.rows[2].craftsPerHr - 96) < 0.01,
+        "16: Field Guide 1/3 (-8%) yields ~78.3/hr alongside 96/hr FG 3/3 second line")
+    check(fg2Model and fg2Model.rows[1] and math.abs(fg2Model.rows[1].craftsPerHr - (72 * 3600 / 2988)) < 0.01,
+        "16: Field Guide 2/3 (-17%) yields ~86.7/hr")
 
     -- Vertical list checks on deCard + hidden legacy FontStrings still populated
     check((stShoes.deStatUsed or 0) >= 4, "16: deCard shows >= 4 vertical stat rows, got " .. tostring(stShoes.deStatUsed))
@@ -1993,6 +2026,51 @@ do
         check(stCd.gphShown and ahCd ~= nil and ahCd.cdCapped == true and ahCd.craftsPerHr <= 1.01,
             "16: Cooldown recipe clamps craftsPerHr instead of assuming continuous spam")
     end
+
+    -- Non-station continuous DE craft check (Gray Leather Boots 2315 has no SpellFocus station)
+    local plainBootsRec
+    for _, r in ipairs(ns.RECIPES or {}) do
+        if r.outputItemID == 2315 and not r.spellFocusID then plainBootsRec = r; break end
+    end
+    if plainBootsRec then
+        db.ahPrices[econ][2315] = { price = 1500, qty = 5, at = nowTs - 60 }
+        ns.InvalidatePriceCache()
+        app.openDeepAnalysis({ kind = "recipe", recipe = plainBootsRec }, { tab = "disenchant_crafter" })
+        drain()
+        local stPlain = DA.GetState()
+        local pDe, pDeFg3
+        for _, rr in ipairs(stPlain.gphRows or {}) do
+            if rr.key == "de" then pDe = rr elseif rr.key == "de_fg3" then pDeFg3 = rr end
+        end
+        local expCraftSec = (ns.GetRecipeCastTimeMs(plainBootsRec.spellID, plainBootsRec) or 2000) / 1000
+        check(stPlain.gphShown and pDe ~= nil and pDeFg3 == nil
+            and math.abs(pDe.craftsPerHr - (3600 / (expCraftSec + 4.0))) < 0.01,
+            "16: Non-station craftable item uses continuous 3600/(craft+DE) rate without Field Guide line")
+    end
+
+    -- Skirmisher's Mail Boots (252564, sf=2249) + Blacksmithing Anvil & Hammer Requirements in acqCard
+    app.openDeepAnalysis({ kind = "recipe", recipe = skirmRec }, { tab = "disenchant_crafter" })
+    drain()
+    local skirmAcq = plain(DA.acqCard.bodyFs:GetText())
+    check(skirmAcq:find("Requirements:", 1, true) ~= nil
+        and skirmAcq:find("Leatherworking 200", 1, true) ~= nil
+        and skirmAcq:find("Char Lv 20+", 1, true) ~= nil
+        and skirmAcq:find("Station: Tanning Rack", 1, true) ~= nil
+        and skirmAcq:find("Source:", 1, true) ~= nil,
+        "16: Skirmisher's Mail Boots acqCard displays full Requirements (skill, level, Tanning Rack) + Source: " .. skirmAcq)
+
+    local bsHammerRec
+    for _, r in ipairs(ns.RECIPES or {}) do
+        if r.spellFocusID == 1 and r.reqToolCats == 162 and not r.isEnchant then bsHammerRec = r; break end
+    end
+    check(bsHammerRec ~= nil, "16: Blacksmithing Anvil + Hammer recipe exists in catalog")
+    app.openDeepAnalysis({ kind = "recipe", recipe = bsHammerRec }, { tab = "recipes" })
+    drain()
+    local bsAcq = plain(DA.acqCard.bodyFs:GetText())
+    check(bsAcq:find("Requirements:", 1, true) ~= nil
+        and bsAcq:find("Station: Anvil", 1, true) ~= nil
+        and bsAcq:find("Tools: Blacksmith Hammer", 1, true) ~= nil,
+        "16: Blacksmithing acqCard displays Station: Anvil and Tools: Blacksmith Hammer: " .. bsAcq)
 
     -- Pure raw item without craft recipe hides Craft Speed & Profit/hr card
     app.openDeepAnalysis({ kind = "item", itemID = 13468, name = "Black Lotus" }, { tab = "all_items" })
