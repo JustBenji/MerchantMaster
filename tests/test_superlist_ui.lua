@@ -446,8 +446,10 @@ check(GameTooltip._lines[1]=='Reset All Recipe Filters','sidebar reset tooltip u
 skillView.resetFiltersButton:GetScript('OnLeave')(skillView.resetFiltersButton)
 local slControls = provider.GetSidebarControls()
 check(not listContains(slControls, app.ui.bisOnlyCheck), 'GetSidebarControls excludes bisOnlyCheck after moving it to SEARCH & VIEW')
+check(listContains(slControls, skillView.categoryButton), 'GetSidebarControls includes categoryButton')
 check(listContains(slControls, skillView.resetFiltersButton), 'GetSidebarControls includes resetFiltersButton')
 check(not listContains(app.allDynamicSidebarControls, app.ui.bisOnlyCheck), 'allDynamicSidebarControls excludes global bisOnlyCheck')
+check(listContains(app.allDynamicSidebarControls, skillView.categoryButton), 'allDynamicSidebarControls registers categoryButton for tab toggling')
 check(listContains(app.allDynamicSidebarControls, skillView.resetFiltersButton), 'allDynamicSidebarControls registers resetFiltersButton for tab toggling')
 
 app.setTab('dashboard'); app.refresh(); drain()
@@ -468,6 +470,7 @@ local function applyAllNonDefaultFilters()
     MerchantMasterDB.demandFilter = 'fast'
     MerchantMasterDB.sellableFilter = 'profitable'
     MerchantMasterDB.superListSources = { vendor = true }
+    MerchantMasterDB.superListItemCategory = 'equipment'
     MerchantMasterDB.superListSkillMin = 50
     MerchantMasterDB.superListSkillMax = 200
     app.ui.searchBox:SetText('viridian')
@@ -484,6 +487,7 @@ local function assertAllFiltersReset(label)
     check(MerchantMasterDB.demandFilter == 'all', label .. ': demandFilter reset')
     check(MerchantMasterDB.sellableFilter == 'all', label .. ': sellableFilter reset')
     check(next(MerchantMasterDB.superListSources or {}) == nil, label .. ': superListSources cleared')
+    check(MerchantMasterDB.superListItemCategory == 'all', label .. ': superListItemCategory reset')
     check(MerchantMasterDB.superListSkillMin == nil and MerchantMasterDB.superListSkillMax == nil, label .. ': skill range cleared')
     check(app.ui.searchBox:GetText() == '', label .. ': searchBox cleared')
     check(skillView.skillMin:GetText() == '' and skillView.skillMax:GetText() == '' and skillView.skillError:GetText() == '',
@@ -3791,6 +3795,58 @@ do
     if savedTab then app.setTab(savedTab) end
     if not savedShown then app.panel:Hide() end
     provider.Refresh(context); drain()
+end
+
+-- Item Category dropdown filter across All Recipes (Equipment, Armor, Weapons, Consumables, Trade Goods, Bags, Enchants, Ammo, Quest, Misc)
+do
+    app.panel:Show(); app.setTab('recipes'); app.resetSuperListFilters(); drain()
+    check(skillView.categoryButton ~= nil and (skillView.categoryButton:GetText() or '') == 'Category: All',
+        'All Recipes categoryButton defaults to Category: All')
+
+    local function setCat(catKey)
+        MerchantMasterDB.superListItemCategory = catKey
+        app.refresh(); drain()
+        return box._dp and box._dp:GetCollection() or {}
+    end
+
+    local eq = setCat('equipment')
+    check(#eq > 500 and (skillView.categoryButton:GetText() or '') == 'Category: Equipment',
+        'Category: Equipment updates label and returns crafted armor+weapons, got ' .. tostring(#eq))
+    for _, r in ipairs(eq) do
+        local cls = ns.ResolveItemClassID(r.outputItemID)
+        check((cls == 2 or cls == 4) and not (r.recipe and r.recipe.isEnchant),
+            'Equipment recipe filter returns only Armor/Weapon results: ' .. tostring(r.name))
+    end
+
+    local arm = setCat('armor')
+    local wep = setCat('weapon')
+    check(#arm > 500 and #wep > 50 and (#arm + #wep) == #eq,
+        string.format('Armor (%d) + Weapons (%d) partitions Equipment (%d)', #arm, #wep, #eq))
+
+    local cons = setCat('consumable')
+    check(#cons > 200, 'Category: Consumables returns potions/elixirs/food, got ' .. tostring(#cons))
+    local tg = setCat('trade_goods')
+    check(#tg > 50, 'Category: Trade Goods returns trade goods/reagents, got ' .. tostring(#tg))
+    local bags = setCat('bags')
+    check(#bags >= 20, 'Category: Bags & Quivers returns bags/quivers, got ' .. tostring(#bags))
+    local ench = setCat('enchant')
+    check(#ench == 170, 'Category: Enchants returns all 170 enchants, got ' .. tostring(#ench))
+    for _, r in ipairs(ench) do
+        check(r.recipe and r.recipe.isEnchant == true, 'Category: Enchants excludes non-enchants')
+    end
+    local ammo = setCat('ammo')
+    check(#ammo >= 4, 'Category: Ammo returns ammo recipes, got ' .. tostring(#ammo))
+    local quest = setCat('quest')
+    check(#quest >= 3, 'Category: Quest Items returns quest craft recipes, got ' .. tostring(#quest))
+    local misc = setCat('misc')
+    check(#misc >= 15, 'Category: Misc & Other returns misc recipes, got ' .. tostring(#misc))
+
+    app.resetSuperListFilters(); drain()
+    check(MerchantMasterDB.superListItemCategory == 'all'
+        and (skillView.categoryButton:GetText() or '') == 'Category: All'
+        and #(box._dp and box._dp:GetCollection() or {}) == TOTAL_RECIPES,
+        'resetSuperListFilters restores Category: All and full recipe count')
+    app.panel:Hide()
 end
 
 print(string.format('WP6 MEASURE cold_ms=%.3f callback_max_ms=%.3f warm_ms=%.3f pool=%d rows=%d',cold,maxCallback,warm,#pool,#all))

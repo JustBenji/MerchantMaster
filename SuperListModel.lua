@@ -337,6 +337,10 @@ local function matches(row, f, needle, lo, hi)
     if (known=="unknown" or known==false) and row.known then return false end
     if f.sellableFilter=="yes" and not row.sellable or f.sellableFilter=="no" and row.sellable
         or f.sellableFilter=="enchant" and not (row.recipe and row.recipe.isEnchant) then return false end
+    if f.itemCategory and f.itemCategory~="all" and ns.MatchesItemCategory
+        and not ns.MatchesItemCategory(row.outputItemID, row.recipe and row.recipe.isEnchant==true, f.itemCategory) then
+        return false
+    end
     if f.bisOnly and not (row.bisInfo and row.bisInfo.isBiS) then return false end
     if f.craftableFilter and f.craftableFilter~="all" and not ns.MatchesCraftableFilter(row.craftAbility,f.craftableFilter) then return false end
     if f.demandFilter and f.demandFilter~="all" and not ns.MatchesDemandFilter(row.demand,f.demandFilter) then return false end
@@ -3339,6 +3343,10 @@ do
         if hasTypes and not (priority.itemTypes and priority.itemTypes[entry.itemType] == true) then
             return false
         end
+        if priority.itemCategory and priority.itemCategory ~= "all" and ns.MatchesItemCategory
+            and not ns.MatchesItemCategory(entry.itemID, false, priority.itemCategory) then
+            return false
+        end
         if lo or hi then
             local sk = entry.requiredSkill
             if not numeric(sk) or (lo and sk < lo) or (hi and sk > hi) then return false end
@@ -3372,9 +3380,10 @@ do
             return order
         end
         local hasTypes = H.typeActive(priority.itemTypes)
+        local hasCat = (priority.itemCategory ~= nil and priority.itemCategory ~= "all")
         local lo, hi = Model.SkillBound(priority.skillMin), Model.SkillBound(priority.skillMax)
         local pf = normalizeProfFilter(priority.profFilter or priority.prof)
-        local hasNarrowing = (pf ~= "all") or lo ~= nil or hi ~= nil or hasTypes
+        local hasNarrowing = (pf ~= "all") or lo ~= nil or hi ~= nil or hasTypes or hasCat
         if not hasNarrowing then
             state.tier1Target = total
             state.tier1Authoritative = false
@@ -3403,6 +3412,10 @@ do
 
     function H.matchesRow(row, f, needle, lo, hi, hasTypes)
         if hasTypes and not (f.itemTypes and f.itemTypes[row.itemType] == true) then
+            return false
+        end
+        if f.itemCategory and f.itemCategory ~= "all" and ns.MatchesItemCategory
+            and not ns.MatchesItemCategory(row.itemID, false, f.itemCategory) then
             return false
         end
         local pf = normalizeProfFilter(f.profFilter or f.prof)

@@ -18784,6 +18784,7 @@ end
 function app.resetAllItemsFilters()
 	local db = MerchantMasterDB or {}
 	db.allItemsProfFilter = "all"
+	db.allItemsItemCategory = "all"
 	db.allItemsTypes = nil
 	db.allItemsRoleFilter = "all"
 	db.allItemsSellableFilter = "all"
@@ -19225,6 +19226,7 @@ function app.resetSuperListFilters()
 		MerchantMasterDB.superListSkillMin = nil
 		MerchantMasterDB.superListSkillMax = nil
 		MerchantMasterDB.superListSources = {}
+		MerchantMasterDB.superListItemCategory = "all"
 		if type(MerchantMasterDB.recipeSources) == "table" then wipe(MerchantMasterDB.recipeSources) end
 	end
 	return app.refresh()
@@ -27396,6 +27398,7 @@ _G.MerchantMasterAPI = {
 		app.ui.recipesView = view
 		app.ui.recipesTable, app.ui.recipesSummaryFs = view.table, view.summary
 		app.ui.recOpenShopBtn = view.shopButton
+		if view.categoryButton then app.allDynamicSidebarControls[#app.allDynamicSidebarControls + 1] = view.categoryButton end
 		if view.sourceButton then app.allDynamicSidebarControls[#app.allDynamicSidebarControls + 1] = view.sourceButton end
 		if view.skillControl then app.allDynamicSidebarControls[#app.allDynamicSidebarControls + 1] = view.skillControl end
 		if view.resetFiltersButton then app.allDynamicSidebarControls[#app.allDynamicSidebarControls + 1] = view.resetFiltersButton end

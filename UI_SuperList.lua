@@ -2012,6 +2012,7 @@ local function buildFilterKey(context, col, asc)
         profMap=context.profMap,unlockFilter=context.unlockFilter or 'all',
         knownRecipesOnly=context.knownRecipesOnly==true,allChars=context.craftableAllChars==true,sellableFilter=db.sellableFilter or 'all',
         craftableFilter=db.craftableFilter or 'all',demandFilter=db.demandFilter or 'all',
+        itemCategory=db.superListItemCategory or 'all',
         bisOnly=db.bisOnly==true,skillMin=db.superListSkillMin,skillMax=db.superListSkillMax,
         sources=db.superListSources})
 end
@@ -2044,7 +2045,7 @@ local function present(sourceRows, warmTotal)
     local aliases={ahValue='unitAH',dailySold='salesPerDay',profLabel='requiredSkill',listedSort='listed',canCraftSort='sourceLabel',sourceCost='buyCostCopper',wowheadURL='name'}
     local filters={sources=db.superListSources,search=c.search,profFilter=c.profFilter,
         profMap=c.profMap,unlockFilter=c.unlockFilter,knownRecipesOnly=c.knownRecipesOnly,sellableFilter=db.sellableFilter,
-        craftableFilter=db.craftableFilter,demandFilter=db.demandFilter,bisOnly=db.bisOnly,
+        craftableFilter=db.craftableFilter,demandFilter=db.demandFilter,itemCategory=db.superListItemCategory or 'all',bisOnly=db.bisOnly,
         skillMin=db.superListSkillMin,skillMax=db.superListSkillMax}
     local sort={key=aliases[col] or col,ascending=asc}
     local numeric={ownedOutputQty=true,buyCostCopper=true,craftCost=true,unitAH=true,salesPerDay=true,
@@ -2280,7 +2281,7 @@ function uiCache.prewarmPresentation(context)
     local aliases={ahValue='unitAH',dailySold='salesPerDay',profLabel='requiredSkill',listedSort='listed',canCraftSort='sourceLabel',sourceCost='buyCostCopper',wowheadURL='name'}
     local filters={sources=db.superListSources,search=context.search,profFilter=context.profFilter,
         profMap=context.profMap,unlockFilter=context.unlockFilter,knownRecipesOnly=context.knownRecipesOnly,sellableFilter=db.sellableFilter,
-        craftableFilter=db.craftableFilter,demandFilter=db.demandFilter,bisOnly=db.bisOnly,
+        craftableFilter=db.craftableFilter,demandFilter=db.demandFilter,itemCategory=db.superListItemCategory or 'all',bisOnly=db.bisOnly,
         skillMin=db.superListSkillMin,skillMax=db.superListSkillMax}
     local sort={key=aliases[col] or col,ascending=asc}
     local numeric={ownedOutputQty=true,buyCostCopper=true,craftCost=true,unitAH=true,salesPerDay=true,
@@ -2660,12 +2661,15 @@ function provider.Create(parent,context)
         if host.sidebar and host.sidebar.subCraftBtn then
             host.sidebar.subCraftBtn:SetText(ns.SUBCRAFT_MODES[1].label)
         end
-        db.superListSkillMin=nil; db.superListSkillMax=nil; db.superListSources={}
+        db.superListSkillMin=nil; db.superListSkillMax=nil; db.superListSources={}; db.superListItemCategory='all'
         if type(db.recipeSources)=='table' then wipe(db.recipeSources) end
         latest.profFilter='all'; latest.unlockFilter='all'; latest.knownRecipesOnly=false; latest.search=''
         syncSkills(db)
         updateProfPills('all')
         if view.sourceButton then view.sourceButton:SetText(sourceLabel(db)) end
+        if view.categoryButton then
+            view.categoryButton:SetText((host and host.findLabel and host.findLabel(ns.ITEM_CATEGORY_FILTERS_RECIPES, 'all', 'Category: All')) or 'Category: All')
+        end
         if host and host.refresh then host.refresh() end
     end
     view.colSettingsBtn=T.CreatePlateButton(bar,'',28,26,{variant='secondary',pill=true,icon=(T and T.ASSETS and T.ASSETS.icon_gear) or 'gear',iconSize=13})
@@ -3155,6 +3159,34 @@ function provider.Create(parent,context)
         GameTooltip:Show()
     end)
     view.sourceButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
+    view.categoryButton=CreateFrame('Button',nil,context.sidebarParent,'UIPanelButtonTemplate')
+    view.categoryButton:SetSize(194,21); view.categoryButton:RegisterForClicks('LeftButtonUp','RightButtonUp'); ns.Theme.SkinButton(view.categoryButton,{dropdown=true}); view.categoryButton:Hide()
+    view.categoryButton:SetText('Category: All')
+    view.categoryButton:SetScript('OnClick',function(self,button)
+        if not latest then return end
+        local db=latest.db
+        if not db then return end
+        if button=='RightButton' then
+            db.superListItemCategory='all'
+            self:SetText((host and host.findLabel and host.findLabel(ns.ITEM_CATEGORY_FILTERS_RECIPES, 'all', 'Category: All')) or 'Category: All')
+            host.refresh()
+            return
+        end
+        local cats=ns.ITEM_CATEGORY_FILTERS_RECIPES or {}
+        ns.Theme.OpenDropDown(self,cats,db.superListItemCategory or 'all',function(key)
+            db.superListItemCategory=key
+            self:SetText((host and host.findLabel and host.findLabel(cats, key, 'Category: All')) or 'Category: All')
+            host.refresh()
+        end,214)
+    end)
+    view.categoryButton:SetScript('OnEnter',function(self)
+        GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Item Category',1,0.82,0)
+        GameTooltip:AddLine('Filter recipes by crafted result type (Equipment, Armor, Weapons, Consumables, Trade Goods, Bags, Enchants, Ammo, Recipes, Quest, Misc).',1,1,1,true)
+        GameTooltip:AddLine('Right-click: Category: All',0.7,0.9,1)
+        if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
+        GameTooltip:Show()
+    end)
+    view.categoryButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
     view.resetFiltersButton=CreateFrame('Button',nil,context.sidebarParent,'UIPanelButtonTemplate')
     view.resetFiltersButton:SetSize(194,21); view.resetFiltersButton:SetText('Reset All Filters')
     ns.Theme.SkinButton(view.resetFiltersButton,{primary=false})
@@ -3660,6 +3692,9 @@ function provider.Refresh(context)
     syncSkills(db)
     updateProfPills(context.profFilter or (db and db.profFilter) or 'all')
     view.sourceButton:SetText(sourceLabel(db))
+    if view.categoryButton then
+        view.categoryButton:SetText((host and host.findLabel and host.findLabel(ns.ITEM_CATEGORY_FILTERS_RECIPES, (db and db.superListItemCategory) or 'all', 'Category: All')) or 'Category: All')
+    end
     local sidebar=host.sidebar
     sidebar.sellBtn:SetText(host.findLabel(host.sellableFilters,db.sellableFilter or 'all'))
     sidebar.recCraftFilterBtn:SetText(host.findLabel(ns.CRAFTABLE_FILTERS,db.craftableFilter or 'all'))
@@ -5886,7 +5921,7 @@ function provider.ToggleColumnSettings(force)
 end
 function provider.GetSidebarControls()
     local s=host.sidebar
-    return {s.sellBtn,view.sourceButton,view.skillControl,s.recCraftFilterBtn,s.recDemandFilterBtn,s.subCraftBtn,view.resetFiltersButton}
+    return {s.sellBtn,view.categoryButton,view.sourceButton,view.skillControl,s.recCraftFilterBtn,s.recDemandFilterBtn,s.subCraftBtn,view.resetFiltersButton}
 end
 MerchantMasterAPI.RegisterSuperList(provider)
 
@@ -10665,6 +10700,9 @@ do
             btn.active = active
             if btn.SetActive then btn:SetActive(active) end
         end
+        if v.categoryButton then
+            H.setBtnText(v.categoryButton, H.findLabel(ns.ITEM_CATEGORY_FILTERS_ITEMS, (type(db) == 'table' and db.allItemsItemCategory) or 'all', 'Category: All'))
+        end
         if v.typeButton then H.setBtnText(v.typeButton, H.formatTypesLabel(type(db) == 'table' and db.allItemsTypes)) end
         if v.roleButton then H.setBtnText(v.roleButton, H.findLabel(C.ROLE_FILTERS, (type(db) == 'table' and db.allItemsRoleFilter) or 'all', 'Role: All')) end
         if v.sellableButton then H.setBtnText(v.sellableButton, H.findLabel(C.SELLABLE_FILTERS, (type(db) == 'table' and db.allItemsSellableFilter) or 'all', 'Trade: All')) end
@@ -11732,6 +11770,7 @@ do
         if search == nil then search = db.allItemsSearch or '' end
         return {
             profFilter = pf,
+            itemCategory = db.allItemsItemCategory or 'all',
             itemTypes = db.allItemsTypes,
             roleFilter = db.allItemsRoleFilter or 'all',
             sellableFilter = db.allItemsSellableFilter or 'all',
@@ -11751,6 +11790,7 @@ do
         local f = H.filtersFromDB(context)
         return fingerprint({
             prof = f.profFilter,
+            itemCategory = f.itemCategory,
             types = f.itemTypes,
             role = f.roleFilter,
             sell = f.sellableFilter,
@@ -11769,15 +11809,18 @@ do
         local sortCol = col or H.resolveSort()
         local profFilter = (type(db) == 'table' and db.allItemsProfFilter) or c.profFilter or 'all'
         local itemTypes = db.allItemsTypes
+        local itemCategory = db.allItemsItemCategory or 'all'
         local skillMin = db.allItemsSkillMin
         local skillMax = db.allItemsSkillMax
         return {
             profFilter = profFilter,
+            itemCategory = itemCategory,
             itemTypes = itemTypes,
             skillMin = skillMin,
             skillMax = skillMax,
             key = fingerprint({
                 prof = profFilter,
+                itemCategory = itemCategory,
                 types = itemTypes,
                 smin = skillMin,
                 smax = skillMax,
@@ -12214,6 +12257,7 @@ do
         local db = H.getDB()
         if type(db) == 'table' then
             db.allItemsProfFilter = 'all'
+            db.allItemsItemCategory = 'all'
             db.allItemsTypes = nil
             db.allItemsRoleFilter = 'all'
             db.allItemsSellableFilter = 'all'
@@ -12463,6 +12507,27 @@ do
             return btn
         end
 
+        v.categoryButton = makeSidebarBtn('Category: All', function(self, button)
+            local db = H.getDB()
+            if type(db) ~= 'table' then return end
+            if button == 'RightButton' then
+                db.allItemsItemCategory = 'all'
+                H.updateFilterControls(db)
+                aiProvider.Refresh()
+                return
+            end
+            local cur = db.allItemsItemCategory or 'all'
+            local cats = ns.ITEM_CATEGORY_FILTERS_ITEMS or {}
+            if T and T.OpenDropDown then
+                T.OpenDropDown(self, cats, cur, function(key)
+                    db.allItemsItemCategory = key
+                    H.updateFilterControls(db)
+                    aiProvider.Refresh()
+                end)
+            end
+        end, true)
+        v.categoryButton:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
+
         v.typeButton = makeSidebarBtn('Types: All', function(self)
             local db = H.getDB()
             if type(db) ~= 'table' then return end
@@ -12570,7 +12635,7 @@ do
     function aiProvider.GetSidebarControls()
         local v = S.view
         if not v then return {} end
-        return { v.typeButton, v.roleButton, v.sellableButton, v.demandButton, v.skillControl, v.resetFiltersButton }
+        return { v.categoryButton, v.typeButton, v.roleButton, v.sellableButton, v.demandButton, v.skillControl, v.resetFiltersButton }
     end
 
     function aiProvider.GetColumnConfig()

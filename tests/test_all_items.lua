@@ -218,7 +218,8 @@ ns.AllItems.ResetColumns()
 
 -- Sidebar Controls & Filters Popover (must show All Items filters without global recipe Prof grid)
 local sbCtrls = ns.AllItems.GetSidebarControls()
-check(type(sbCtrls) == "table" and #sbCtrls == 6, "GetSidebarControls returns 6 filter widgets")
+check(type(sbCtrls) == "table" and #sbCtrls == 7, "GetSidebarControls returns 7 filter widgets")
+check(sbCtrls[1] == view.categoryButton, "GetSidebarControls puts categoryButton first")
 view.filtersButton:Click("LeftButton")
 check(ui.sidebarOptionsHost and ui.sidebarOptionsHost:IsShown() and ui.sidebarOptionsHost._mode == "filters",
 	"Clicking Filters button opens sidebarOptionsHost in filters mode")
@@ -898,6 +899,55 @@ do
 		app.superListProvider.CloseQuickLook()
 		W.Clear()
 	end
+end
+
+-- 7. Item Category Filter in All Items (Equipment, Armor, Weapons, Consumables, Trade Goods, Recipes, Bags, Quest, Misc)
+do
+	local function hasAny(list, id)
+		for _, r in ipairs(list or {}) do if r.itemID == id then return true end end
+		return false
+	end
+	local uiBaseRows = ns.AllItems.GetRows() or evalRows
+	local eqRows = AI.FilterSort(uiBaseRows, { itemCategory = "equipment" }, { key = "name", ascending = true }, {})
+	check(#eqRows > 50, "Equipment category returns armor + weapon items, got " .. tostring(#eqRows))
+	for _, r in ipairs(eqRows) do
+		local cls = ns.ResolveItemClassID(r.itemID)
+		check(cls == 2 or cls == 4, "Equipment filter includes only Armor(4) or Weapon(2), got cls=" .. tostring(cls) .. " for " .. tostring(r.name))
+	end
+	check(not hasAny(eqRows, 13512) and not hasAny(eqRows, 13468), "Equipment excludes Consumables and Trade Goods")
+
+	local consRows = AI.FilterSort(uiBaseRows, { itemCategory = "consumable" }, { key = "name", ascending = true }, {})
+	check(#consRows > 50 and hasAny(consRows, 13512) and not hasAny(consRows, 13468),
+		"Consumables category includes Flask of Supreme Power (13512) and excludes Black Lotus (13468)")
+
+	local tgRows = AI.FilterSort(uiBaseRows, { itemCategory = "trade_goods" }, { key = "name", ascending = true }, {})
+	check(#tgRows > 50 and hasAny(tgRows, 13468) and hasAny(tgRows, 7912),
+		"Trade Goods category includes Black Lotus (13468) and Solid Stone (7912)")
+
+	local recRows = AI.FilterSort(uiBaseRows, { itemCategory = "recipe" }, { key = "name", ascending = true }, {})
+	check(#recRows > 50, "Recipes & Plans category returns recipe scrolls, got " .. tostring(#recRows))
+	for _, r in ipairs(recRows) do
+		check(ns.ResolveItemClassID(r.itemID) == 9, "Recipe category includes only ClassID=9")
+	end
+
+	local bagRows = AI.FilterSort(uiBaseRows, { itemCategory = "bags" }, { key = "name", ascending = true }, {})
+	check(#bagRows >= 20, "Bags & Quivers category returns bags/quivers, got " .. tostring(#bagRows))
+
+	-- Live UI DB integration + Reset Filters restoration
+	MerchantMasterDB.allItemsItemCategory = "consumable"
+	ns.AllItems.Refresh(app.buildAllItemsContext())
+	check(view.categoryButton and (view.categoryButton:GetText() or "") == "Category: Consumables",
+		"All Items categoryButton reflects active Category: Consumables")
+	local uiShown = ns.AllItems.GetFilteredRows() or {}
+	check(#uiShown > 0 and #uiShown < #uiBaseRows and #uiShown == #consRows,
+		"All Items view renders filtered Consumables subset (" .. tostring(#uiShown) .. ")")
+
+	app.resetAllItemsFilters()
+	check(MerchantMasterDB.allItemsItemCategory == "all"
+		and (view.categoryButton:GetText() or "") == "Category: All",
+		"resetAllItemsFilters resets allItemsItemCategory and button label back to Category: All")
+	check(#(ns.AllItems.GetFilteredRows() or {}) == #uiBaseRows,
+		"resetAllItemsFilters restores full catalog count")
 end
 
 print(string.format("OK: test_all_items (%d assertions)", host.assertions()))
