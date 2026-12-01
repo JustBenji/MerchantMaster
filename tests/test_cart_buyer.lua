@@ -1653,8 +1653,10 @@ end)()
 	check(trX2 == 0, "cbCraftTimerBar track spans full width inside Spotlight (TOPRIGHT offset 0, got " .. tostring(trX2) .. ")")
 	check(math.floor(modal.spotlightCard:GetHeight() + 0.5) == 182,
 		"Stage 4 expands spotlightCard height to 182px for craftTimerBar, got " .. tostring(modal.spotlightCard:GetHeight()))
-	check(modal.getVisCap(false, true) == 7,
-		"Stage 4 visCap allows full 7 rows without Auto-Craft footer (got " .. tostring(modal.getVisCap(false, true)) .. ")")
+	check(modal.getVisCap(false, true) == 6,
+		"Stage 4 visCap reserves 1 row for Unified Refresh Footer (6 visible with craftTimerBar, got " .. tostring(modal.getVisCap(false, true)) .. ")")
+	check(modal.getVisCap(false, true, false, false) == 7,
+		"Stage 4 visCap allows 7 rows when footer hidden (got " .. tostring(modal.getVisCap(false, true, false, false)) .. ")")
 	check(not modal.craftTimerFill:IsShown(), "craftTimerFill is hidden while idle at 0%")
 	local idleTxt = modal.craftTimerFs:GetText() or ""
 	check(idleTxt:find("Est. ", 1, true) ~= nil and idleTxt:find("Queue ", 1, true) ~= nil,
@@ -9194,6 +9196,225 @@ end)()
 
 		app.rawUnifiedShoppingRows, app.activeShoppingRows = prevRaw, prevAct
 		MerchantMasterDB.shoppingList, MerchantMasterDB.writTurnInQueue, MerchantMasterDB.spreadQueue = prevSL, prevWT, prevSP
+	end
+
+	-- 30. Vendor-vs-AH Overpay Alert, Unified 4-Stage Refresh + Dynamic Rebalance, Footer Honored Cycle & Pill-Only Collection UI
+	do
+		local of = app.orderFlow
+		local prevHonored = MerchantMasterDB.vendorHonoredDiscount
+		local prevBarter = MerchantMasterDB.barteringOverride
+		local prevMode = ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() or "dark"
+		local origGetMarket = ns.GetItemMarketPrice
+		local origStartComm = _G.C_AuctionHouse and _G.C_AuctionHouse.StartCommoditiesPurchase
+		local origCancelComm = _G.C_AuctionHouse and _G.C_AuctionHouse.CancelCommoditiesPurchase
+		local origMoney = _G.GetMoney
+		local wasAHShown = _G.AuctionHouseFrame and _G.AuctionHouseFrame.IsShown and _G.AuctionHouseFrame:IsShown()
+
+		MerchantMasterDB.vendorHonoredDiscount = false
+		MerchantMasterDB.barteringOverride = 0
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+		local mockMkt = {}
+		ns.GetItemMarketPrice = function(id)
+			if mockMkt[id] ~= nil then return mockMkt[id], "Live AH" end
+			return origGetMarket(id)
+		end
+
+		-- A. Unrefreshed AH Vendor-Overpay Alert (Silken Thread 4291: AH 7s vs Vendor 5s -> hard-blocks buy & alerts!)
+		of.ClearSavedState()
+		of.LoadFromShoppingRows({
+			{ name = "Silken Thread", itemID = 4291, qty = 10, ahUnitPrice = 700, isVendor = false },
+		}, { title = "Vendor Overpay Guard", ownershipProvider = function() return { bags = 0, bank = 0, mail = 0, alts = {} } end })
+		app.enterOrderFlowMode("ah")
+		_G.AuctionHouseFrame:Show()
+		modal.Render()
+
+		local ahSt1 = of.GetState().stages.ah
+		local thIt = ahSt1.items[1]
+		check(thIt and thIt.vendorCheaperAlert == true and thIt.priceAlert == "vendor_cheaper"
+			and thIt.vendorUnitPrice == 500 and thIt.vendorOverpayCopper == 200,
+			"Unrefreshed AH Silken Thread at 7s triggers vendorCheaperAlert (vendor=5s, overpay=2s)")
+		local pillRaw1 = modal.rows[1].cells.status:GetText() or ""
+		local pillClean1 = pillRaw1:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+		check(pillClean1 == "VEND!",
+			"AH row displays 'VEND!' status pill when AH price exceeds vendor price, got: " .. tostring(pillRaw1))
+		local paAlert = cb.GetPrimaryAction()
+		local caAlert = cb.GetCancelAction()
+		check(paAlert and paAlert.action == "move_to_vendor" and paAlert.label == "Move -> Vendor" and paAlert.state == "vendor_alert",
+			"Primary action switches to Move -> Vendor on vendor_cheaper alert")
+		check(caAlert and caAlert.action == "open_in_ah" and caAlert.label == "Open in AH",
+			"Secondary action keeps Open in AH fallback on vendor_cheaper alert")
+		check(modal.buyBtn:GetWidth() == 132 and modal.markBtn:GetWidth() == 100 and modal.nextBtn:GetWidth() == 88,
+			"ah_vendor_alert Spotlight sizes Move -> Vendor (132px), Open in AH (100px), Next (88px) cleanly")
+
+		local okDirect, errDirect = cb.StartDirectBuy()
+		check(okDirect == false and errDirect == "vendor_cheaper" and of.GetState().noticeKind == "danger",
+			"StartDirectBuy refuses accidental AH buy on vendor_cheaper alert")
+
+		-- Commodity quote arrival at 7s when vendor is 5s cancels server quote & alerts immediately
+		local cancelCommCalls = 0
+		if _G.C_AuctionHouse then
+			_G.C_AuctionHouse.CancelCommoditiesPurchase = function() cancelCommCalls = cancelCommCalls + 1 end
+		end
+		_G.GetMoney = function() return 1000000 end
+		ahSt1.directBuy = {
+			index = 1, itemID = 4291, kind = "commodity", state = "quoting",
+			qty = 10, maxBuyUnit = 800, startedAt = time(),
+		}
+		fireEvent("COMMODITY_PRICE_UPDATED", 700, 7000)
+		check(cancelCommCalls >= 1 and ahSt1.directBuy == nil and thIt.vendorCheaperAlert == true
+			and of.GetState().noticeKind == "danger",
+			"COMMODITY_PRICE_UPDATED cancels commodity quote and emits danger alert when AH quotes 7s vs 5s vendor")
+
+		-- Clicking primary Move -> Vendor button shifts Silken Thread to Stage 3 Vendor
+		local okMove, errMove = cb.ExecutePrimaryAction()
+		check(okMove == true and errMove == nil and #of.GetState().stages.ah.items == 0
+			and #of.GetState().stages.vendor.items == 1 and of.GetState().stages.vendor.items[1].itemID == 4291,
+			"ExecutePrimaryAction moves overpaying AH Silken Thread cleanly into Stage 3 Vendor")
+
+		-- B. Unified 4-Stage Footer Refresh + footerInfoBtn Honored Cycle + Dynamic AH <-> Vendor Switching
+		mockMkt[4291] = 350 -- Live/market AH drops to 3s50c (< 5s vendor)
+		of.LoadFromShoppingRows({
+			{ name = "Crystal Vial", itemID = 8925, qty = 8, isVendor = true, vendorUnitPrice = 500 },
+			{ name = "Silken Thread", itemID = 4291, qty = 6, isVendor = true, vendorUnitPrice = 500 },
+			{ isMainRow = true, name = "Silk Mantle", itemID = 7062, spellID = 3856, prof = "tailoring", qty = 1, sourceKind = "craft_order",
+				reagents = { { itemID = 4291, name = "Silken Thread", qty = 1 } } },
+		}, {
+			title = "Unified Refresh & Dynamic Switch",
+			ownershipProvider = function() return { bags = 0, bank = 0, mail = 0, alts = {} } end,
+		})
+
+		-- Verify Refresh + footerInfoBtn appear across all stages (ah, collect, vendor, craft)
+		app.enterOrderFlowMode("vendor")
+		modal.Render()
+		check(modal.collectRefreshBtn:IsShown() and modal.collectRefreshBtn:IsEnabled() and modal.collectRefreshBtn:GetText() == "Refresh",
+			"Unified Refresh button is shown and enabled on Stage 3 (Vendor)")
+		check(modal.footerInfoBtn:IsShown() and (modal.footerInfoBtn:GetText() or ""):find("Vendor:", 1, true) ~= nil,
+			"footerInfoBtn displays Vendor discount formula on Stage 3 (Vendor)")
+
+		-- Clicking footerInfoBtn cycles Honored discount (false -> nil -> true)
+		local preCycle = MerchantMasterDB.vendorHonoredDiscount
+		modal.footerInfoBtn:Click("LeftButton")
+		check(MerchantMasterDB.vendorHonoredDiscount ~= preCycle,
+			"Clicking footerInfoBtn cycles MerchantMasterDB.vendorHonoredDiscount")
+		MerchantMasterDB.vendorHonoredDiscount = false
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+
+		-- RefreshAllStages moves Silken Thread (3s50c AH < 5s Vendor) from Vendor -> AH, keeping Crystal Vial (5s Vendor) in Vendor
+		mockMkt[8925] = 650 -- Crystal Vial 6s50c on AH -> stays in Vendor
+		of.RefreshAllStages({ skipAHScan = true, skipLiveScan = true, useScannedMarket = true })
+		local stAfterR1 = of.GetState()
+		check(#stAfterR1.stages.ah.items == 1 and stAfterR1.stages.ah.items[1].itemID == 4291
+			and stAfterR1.stages.ah.items[1].targetUnit == 350,
+			"RefreshAllStages switches Silken Thread from Vendor -> AH when market drops to 3s50c")
+		check(#stAfterR1.stages.vendor.items == 1 and stAfterR1.stages.vendor.items[1].itemID == 8925,
+			"Crystal Vial remains in Vendor when AH (6s50c) exceeds 5s vendor price")
+
+		-- Now AH price spikes to 7s and user clicks Refresh -> moves back AH -> Vendor cleanly even when stale liveUnit existed!
+		mockMkt[4291] = 700
+		of.RefreshAllStages({ skipAHScan = true, skipLiveScan = true, useScannedMarket = true })
+		local stAfterR2 = of.GetState()
+		check(#stAfterR2.stages.ah.items == 0 and #stAfterR2.stages.vendor.items == 2,
+			"RefreshAllStages moves Silken Thread back AH -> Vendor when market rises to 7s")
+
+		-- Verify footer buttons also show cleanly on Stage 1 (AH) and Stage 4 (Craft)
+		app.enterOrderFlowMode("craft")
+		modal.Render()
+		check(modal.collectRefreshBtn:IsShown() and modal.footerInfoBtn:IsShown()
+			and (modal.footerInfoBtn:GetText() or ""):find("Craft:", 1, true) ~= nil,
+			"Unified Refresh & Craft status footer shown cleanly on Stage 4 (Craft)")
+
+		-- C. Collection Pill-Only UI, Full Unclipped Counts, Alt Name, Light Contrast & Scroll Wheel
+		of.LoadFromShoppingRows({
+			{ name = "Done Silk", itemID = 79501, qty = 0, ownedUsed = 12, ahUnitPrice = 100 },
+			{ name = "Mail Ore", itemID = 79502, qty = 0, ownedUsed = 180, ahUnitPrice = 100 },
+			{ name = "Bank Leather", itemID = 79503, qty = 0, ownedUsed = 1200, ahUnitPrice = 100 },
+			{ name = "Alt Herb", itemID = 79504, qty = 0, ownedUsed = 40, ahUnitPrice = 100 },
+			{ name = "Multi Alt Dust", itemID = 79505, qty = 0, ownedUsed = 25, ahUnitPrice = 100 },
+		}, {
+			title = "Collect Pill Parity Test",
+			ownershipProvider = function(id)
+				if id == 79501 then return { bags = 12, bank = 0, mail = 0, alts = {} } end
+				if id == 79502 then return { bags = 0, bank = 0, mail = 180, alts = {} } end
+				if id == 79503 then return { bags = 0, bank = 1200, mail = 0, alts = {} } end
+				if id == 79504 then return { bags = 0, bank = 0, mail = 0, alts = { { name = "Bankalt-Forever", location = "Bank", qty = 40 } } } end
+				if id == 79505 then return { bags = 0, bank = 0, mail = 0, alts = {
+					{ name = "Aldric", location = "Bags", qty = 15 },
+					{ name = "Zuljin", location = "Bank", qty = 10 },
+				} } end
+				return { bags = 0, bank = 0, mail = 0, alts = {} }
+			end,
+		})
+		app.enterOrderFlowMode("collect")
+		modal.Render()
+
+		-- Simulate partial progress on Bank Leather (1000/1200) to verify dynamic count column expansion
+		for _, cit in ipairs(of.GetState().stages.collect.items) do
+			if cit.itemID == 79503 and cit.source == "bank" then
+				cit.collected = 1000
+				cit.remaining = 200
+			end
+		end
+		modal.Render()
+
+		local seenPills, needWidths, pillRaws = {}, {}, {}
+		for ri = 1, 5 do
+			local row = modal.rows[ri]
+			check(row:IsShown(), "Collect row " .. ri .. " is shown")
+			check(not row.cells.live:IsShown() and (row.cells.live:GetText() or "") == "",
+				"Collect row " .. ri .. " hides duplicate live text (pill only)")
+			local pillRaw = row.cells.status:GetText() or ""
+			local pillTxt = pillRaw:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+			seenPills[pillTxt] = row
+			pillRaws[pillTxt] = pillRaw
+			needWidths[pillTxt] = row.cells.need:GetWidth()
+		end
+		check(seenPills["Mail"] ~= nil and seenPills["Bank"] ~= nil and seenPills["Bankalt"] ~= nil
+			and seenPills["Aldric +1"] ~= nil and seenPills["DONE"] ~= nil,
+			"Collect rows show pill statuses DONE, Mail, Bank, Bankalt, and Aldric +1")
+		check(pillRaws["Mail"]:find("|cff1c222b", 1, true) ~= nil,
+			"Mail white pill uses dark contrast text '|cff1c222b'")
+		check((needWidths["Mail"] or 0) >= 54 and (needWidths["Bank"] or 0) >= 68,
+			string.format("Collect count columns expand dynamically so '180/180' / '1200/1200' never truncate (Mail=%s, Bank=%s)",
+				tostring(needWidths["Mail"]), tostring(needWidths["Bank"])))
+
+		-- Collect Spotlight under Light Mode must NOT render white |cffffffffMail|r text!
+		ns.Theme.SetMode("light", true)
+		local prevAtMail = app.atMailbox
+		local prevMF = _G.MailFrame
+		local testMF = CreateFrame("Frame", nil, UIParent)
+		testMF:Show()
+		_G.MailFrame = testMF
+		app.atMailbox = true
+		of.OnMailShow()
+		for ci, cit in ipairs(of.GetState().stages.collect.items) do
+			if cit.source == "mail" then
+				of.SelectCollectItem(ci)
+				break
+			end
+		end
+		modal.Render()
+		local spotMailVal = (modal.spotExpectedFs and modal.spotExpectedFs:GetText()) or ""
+		check(spotMailVal:find("Mail", 1, true) ~= nil and spotMailVal:find("|cffffffff", 1, true) == nil,
+			"Collect Spotlight Mail value uses dark-ink contrast in Light Mode (got: " .. tostring(spotMailVal) .. ")")
+		check(modal.rows[1]:GetScript("OnMouseWheel") ~= nil, "Collect rows forward OnMouseWheel for list scrolling")
+		testMF:Hide()
+		_G.MailFrame = prevMF
+		app.atMailbox = prevAtMail
+		of.OnMailClosed()
+
+		ns.Theme.SetMode(prevMode, true)
+		if _G.AuctionHouseFrame then
+			if wasAHShown then _G.AuctionHouseFrame:Show() else _G.AuctionHouseFrame:Hide() end
+		end
+		_G.GetMoney = origMoney
+		if _G.C_AuctionHouse then
+			_G.C_AuctionHouse.StartCommoditiesPurchase = origStartComm
+			_G.C_AuctionHouse.CancelCommoditiesPurchase = origCancelComm
+		end
+		ns.GetItemMarketPrice = origGetMarket
+		MerchantMasterDB.vendorHonoredDiscount = prevHonored
+		MerchantMasterDB.barteringOverride = prevBarter
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
 	end
 end)()
 

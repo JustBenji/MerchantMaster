@@ -10948,6 +10948,8 @@ do
 				if cancelAct then
 					if cancelAct.action == "cancel_buy" and app.cartBuyer.CancelDirectBuy then
 						app.cartBuyer.CancelDirectBuy("Cancelled by user")
+					elseif cancelAct.action == "open_in_ah" and app.cartBuyer.OpenInAH then
+						app.cartBuyer.OpenInAH()
 					else
 						app.cartBuyer.MarkBought()
 					end
@@ -10974,6 +10976,10 @@ do
 	addSellTip(cbMarkBtn, "Secondary Action", function()
 		local sk = getFlowStage()
 		if sk == "ah" then
+			local cancelAct = (app.cartBuyer and app.cartBuyer.GetCancelAction) and app.cartBuyer.GetCancelAction() or nil
+			if cancelAct and cancelAct.action == "open_in_ah" then
+				return "Open this item in the Blizzard Auction House to inspect listings manually."
+			end
 			if app.cartBuyer and app.cartBuyer.IsPurchaseInFlight and app.cartBuyer.IsPurchaseInFlight() then
 				return "Cancel the active Auction House purchase."
 			end
@@ -11152,7 +11158,7 @@ do
 	cartBuyerModal.filterFs = cbFilterFs
 	cartBuyerModal.filterClearBtn = cbFilterClearBtn
 
-	-- Big Bottom-Left General Collect All Button + Refresh Button (Stage 2 Overview footer)
+	-- Unified Bottom-Right Refresh Button + Stage Info / Discount Pill (all 4 Trade Strip stages)
 	local cbCollectRefreshBtn = ns.Theme.CreateFramedButton(cbStripPane, 82, 34, "Refresh", 11, { useSkinArt = true, withDot = false })
 	cbCollectRefreshBtn:SetPoint("BOTTOMRIGHT", cbStripPane, "BOTTOMRIGHT", -2, 2)
 	cbCollectRefreshBtn:SetSize(82, 34)
@@ -11161,20 +11167,70 @@ do
 			ns.Sounds.OnCollectRefresh()
 		end
 		if not app.orderFlow then return end
-		if app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive() then
-			app.orderFlow.StopCollectAll("user_stop")
-		end
-		if app.orderFlow.RefreshCollectForCurrentChar then
-			app.orderFlow.RefreshCollectForCurrentChar()
+		if app.orderFlow.RefreshAllStages then
+			app.orderFlow.RefreshAllStages()
+		else
+			if app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive() then
+				app.orderFlow.StopCollectAll("user_stop")
+			end
+			if app.orderFlow.RefreshCollectForCurrentChar then
+				app.orderFlow.RefreshCollectForCurrentChar()
+			end
 		end
 		if app.syncOrderFlowDockAndRender then
 			app.syncOrderFlowDockAndRender()
 		end
 	end)
-	addSellTip(cbCollectRefreshBtn, "Scan Current Character", "Scan this character's bags (and open Mailbox or Bank) and re-assign where each needed item should be collected from.")
+	addSellTip(cbCollectRefreshBtn, "Refresh All Trade Strip Stages", "Refreshes AH, Collect, Vendor, and Craft: scans bags and open Mailbox/Bank/Vendor, updates Honored + Bartering vendor discounts, scans live AH prices if open, and switches items between Vendor and AH automatically.")
 	cbCollectRefreshBtn:Hide()
 	ui.collectRefreshBtn = cbCollectRefreshBtn
 	cartBuyerModal.collectRefreshBtn = cbCollectRefreshBtn
+
+	ui.footerInfoBtn = ns.Theme.CreateFramedButton(cbStripPane, 264, 34, "", 10, { useSkinArt = false, withDot = false })
+	ui.footerInfoBtn:SetPoint("BOTTOMLEFT", cbStripPane, "BOTTOMLEFT", 2, 2)
+	ui.footerInfoBtn:SetPoint("RIGHT", cbCollectRefreshBtn, "LEFT", -6, 0)
+	ui.footerInfoBtn:SetHeight(34)
+	ui.footerInfoBtn:SetScript("OnClick", function()
+		local sk = getFlowStage()
+		if sk == "ah" or sk == "vendor" then
+			local db = MerchantMasterDB or {}
+			_G.MerchantMasterDB = db
+			if db.vendorHonoredDiscount == nil then
+				db.vendorHonoredDiscount = true
+			elseif db.vendorHonoredDiscount == true then
+				db.vendorHonoredDiscount = false
+			else
+				db.vendorHonoredDiscount = nil
+			end
+			if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+			if app.orderFlow and app.orderFlow.RefreshAllStages then
+				app.orderFlow.RefreshAllStages({ skipAHScan = true, skipLiveScan = true })
+			elseif cartBuyerModal.Render then
+				cartBuyerModal.Render()
+			end
+		elseif app.orderFlow and app.orderFlow.RefreshAllStages then
+			app.orderFlow.RefreshAllStages()
+		end
+	end)
+	addSellTip(ui.footerInfoBtn, "Vendor Discount & Refresh Formula", function()
+		local sk = getFlowStage()
+		if sk == "ah" or sk == "vendor" then
+			local db = MerchantMasterDB
+			local modeTxt = (db and db.vendorHonoredDiscount == true and "Forced ON (-10%)")
+				or (db and db.vendorHonoredDiscount == false and "Forced OFF")
+				or "Auto (Reputation)"
+			local mult, lbl = 1.0, "Base"
+			if type(ns.GetEffectiveVendorDiscount) == "function" then
+				local _, _, m, l = ns.GetEffectiveVendorDiscount()
+				mult, lbl = m or 1.0, l or "Base"
+			end
+			return string.format("Vendor Formula: %s (%.0f%% net cost)\nHonored toggle: %s\nClick to cycle Auto -> Honored (-10%%) -> Off, or click Refresh to scan AH & Vendor.",
+				tostring(lbl or "Base"), (tonumber(mult) or 1.0) * 100, modeTxt)
+		end
+		return "Click to refresh all Trade Strip stages (AH, Collect, Vendor, Craft)."
+	end)
+	ui.footerInfoBtn:Hide()
+	cartBuyerModal.footerInfoBtn = ui.footerInfoBtn
 
 	local cbCollectAllBtn = ns.Theme.CreateFramedButton(cbStripPane, 264, 34, "Collect All", 12, { useSkinArt = true, withDot = false })
 	cbCollectAllBtn:SetPoint("BOTTOMLEFT", cbStripPane, "BOTTOMLEFT", 2, 2)
@@ -11264,7 +11320,8 @@ do
 			hasNoticeFlag = (cbNoticeBar and cbNoticeBar.IsShown and cbNoticeBar:IsShown()) and true or false
 		end
 		if hasFooterFlag == nil then
-			hasFooterFlag = (cbCollectAllBtn and cbCollectAllBtn.IsShown and cbCollectAllBtn:IsShown()) and true or false
+			hasFooterFlag = ((cbCollectAllBtn and cbCollectAllBtn.IsShown and cbCollectAllBtn:IsShown())
+				or (cbCollectRefreshBtn and cbCollectRefreshBtn.IsShown and cbCollectRefreshBtn:IsShown())) and true or false
 		end
 		local noticeDeduct = (hasNoticeFlag == true) and 1 or 0
 		local footerDeduct = (hasFooterFlag == true) and 1 or 0
@@ -11381,6 +11438,8 @@ do
 		row.cells.cart = cartFs
 
 		if row.RegisterForClicks then row:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+		if row.EnableMouseWheel then row:EnableMouseWheel(true) end
+		row:SetScript("OnMouseWheel", function(_, delta) stepListScroll(delta) end)
 		row:SetScript("OnClick", function(self, mouseBtn)
 			if not self._itemIndex then return end
 			local sk = getFlowStage()
@@ -11414,6 +11473,12 @@ do
 				if it.maxBuyUnit and it.maxBuyUnit > 0 then
 					GameTooltip:AddLine("Max Buy Cap: " .. ns.FormatMoneyCompact(it.maxBuyUnit, false, "mm_merchant"), 1.00, 0.84, 0.40, true)
 				end
+				if it.vendorCheaperAlert and it.vendorUnitPrice and it.vendorUnitPrice > 0 then
+					GameTooltip:AddLine(string.format("VENDOR CHEAPER! %s ea (%s) - save %s/ea at NPC!",
+						ns.FormatMoneyCompact(it.vendorUnitPrice, false, "mm_merchant"),
+						tostring(it.vendorDiscountLabel or "Base"),
+						ns.FormatMoneyCompact(it.vendorOverpayCopper or 0, false, "mm_merchant")), 1.00, 0.34, 0.30, true)
+				end
 				GameTooltip:AddLine("Click: Select & search in Auction House", 0.55, 0.90, 1.00, true)
 			elseif sk == "collect" and app.orderFlow then
 				local cSt = app.orderFlow.GetState and app.orderFlow.GetState().stages.collect
@@ -11421,8 +11486,17 @@ do
 				if not it then return end
 				GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 				GameTooltip:AddLine(tostring(it.name or "Item"), 1.0, 0.85, 0.35)
-				GameTooltip:AddLine(string.format("Source: %s | Remaining: %d / %d",
-					tostring(it.source or "bags"), tonumber(it.remaining) or 0, tonumber(it.needed) or 0), 0.90, 0.92, 0.94, true)
+				GameTooltip:AddLine(string.format("Collected: %d / %d (Remaining: %d)",
+					tonumber(it.collected) or 0, tonumber(it.needed) or 0, tonumber(it.remaining) or 0), 0.90, 0.92, 0.94, true)
+				if it.source == "alt" and type(it.altLabel) == "string" and it.altLabel ~= "" then
+					GameTooltip:AddLine(it.altLabel, 0.82, 0.65, 1.00, true)
+				elseif it.source == "bank" or it.source == "mail" then
+					local srcName = (it.source == "bank") and "Bank" or "Mailbox"
+					local av = tonumber(it.availableHere) or 0
+					GameTooltip:AddLine(av > 0 and string.format("%s: %d ready here", srcName, av) or ("Location: " .. srcName), 0.97, 0.84, 0.49, true)
+				else
+					GameTooltip:AddLine("Ready in your bags", 0.30, 0.92, 0.50, true)
+				end
 				GameTooltip:AddLine("Click: Select item to collect", 0.55, 0.90, 1.00, true)
 			elseif sk == "vendor" and app.orderFlow then
 				local vSt = app.orderFlow.GetState and app.orderFlow.GetState().stages.vendor
@@ -11649,6 +11723,8 @@ do
 		applySafeFont(dMats, 10, "regular")
 		dr.matsFs = dMats
 
+		if dr.EnableMouseWheel then dr:EnableMouseWheel(true) end
+		dr:SetScript("OnMouseWheel", function(_, delta) stepDestScroll(delta) end)
 		dr:SetScript("OnClick", function(self)
 			if self._destKey and app.cartBuyer and app.cartBuyer.SetDestinationFilter then
 				cbScrollOffset = 0
@@ -11849,6 +11925,8 @@ do
 		local w1, w2, w3, w4, gap = 114, 108, 98, nil, 6
 		if mode == "ah_confirm" then
 			w1, w2, w3, w4 = 148, 94, 78, nil
+		elseif mode == "ah_vendor_alert" then
+			w1, w2, w3, w4 = 132, 100, 88, nil
 		elseif mode == "vendor" then
 			w1, w2, w3, w4 = 116, 94, 58, 46
 		elseif mode == "collect" then
@@ -12159,6 +12237,34 @@ do
 		end
 	end
 
+	function ui.extractAltPillName(it)
+		if type(it) ~= "table" then return "Alt" end
+		local owners = type(it.altOwners) == "table" and it.altOwners or nil
+		if owners and #owners > 0 then
+			local raw = tostring((owners[1] and owners[1].name) or "Alt")
+			local short = (raw:gsub("%-.*$", "")):match("^%s*(.-)%s*$") or "Alt"
+			if short == "" then short = "Alt" end
+			if #owners == 1 then
+				if #short > 14 then short = short:sub(1, 13) .. "." end
+				return short
+			end
+			if #short > 10 then short = short:sub(1, 9) .. "." end
+			return short .. " +" .. tostring(#owners - 1)
+		end
+		if type(it.altLabel) == "string" and it.altLabel ~= "" then
+			local m = it.altLabel:match("^On Alt:%s*([^%(,]+)")
+			if m then
+				m = m:match("^%s*(.-)%s*$")
+				if m and m ~= "" then
+					m = m:gsub("%-.*$", "")
+					if #m > 14 then m = m:sub(1, 13) .. "." end
+					return m
+				end
+			end
+		end
+		return "Alt"
+	end
+
 	local function renderStageRows(stageKey, activeIdx, visItems, visCap, ofState, ctx)
 		local pal, isCustom, skinKey, isLight = ctx.pal, ctx.isCustom, ctx.skinKey, ctx.isLight
 		local goldBorder, subtleBorder, cardFill, accentGreen = ctx.goldBorder, ctx.subtleBorder, ctx.cardFill, ctx.accentGreen
@@ -12194,7 +12300,7 @@ do
 					isDone = (it.status == "done" or it.status == "skipped" or (it.remainingCrafts or 0) <= 0)
 				else
 					isDone = (it.status == "done" or it.status == "skipped" or (it.remaining or 0) <= 0)
-					isOverRow = (stageKey == "ah" and inAH and not isDone and it.overBuyCap == true)
+					isOverRow = (stageKey == "ah" and not isDone and (it.vendorCheaperAlert == true or (inAH and it.overBuyCap == true)))
 				end
 
 				local rFill, rStroke
@@ -12225,9 +12331,9 @@ do
 				elseif stageKey == "vendor" then
 					stripe = { 0.96, 0.72, 0.18, 0.85 }
 				elseif stageKey == "collect" then
-					stripe = (it.source == "bank" and { 0.34, 0.83, 0.91, 0.90 })
-						or (it.source == "mail" and { 0.97, 0.84, 0.49, 0.90 })
-						or (it.source == "alt" and { 0.72, 0.50, 0.98, 0.90 })
+					stripe = (it.source == "bank" and { 0.96, 0.78, 0.24, 0.94 })
+						or (it.source == "mail" and { 0.95, 0.96, 0.98, 0.92 })
+						or (it.source == "alt" and { 0.72, 0.44, 0.98, 0.94 })
 						or accentGreen
 				else
 					stripe = pal.pillBuyBorder or { 0.18, 0.80, 0.48, 0.72 }
@@ -12245,6 +12351,10 @@ do
 						pFill = isLight and { 0.00, 0.48, 0.18, 0.12 } or { 0.06, 0.28, 0.16, 0.82 }
 						pStroke = isLight and { 0.00, 0.48, 0.18, 0.55 } or { 0.18, 0.95, 0.56, 0.68 }
 						statusHex = ns.Theme.PalHex("hexPositive", "30d158"); statusLbl = "Bought"
+					elseif it.vendorCheaperAlert == true then
+						pFill = isLight and { 0.78, 0.11, 0.15, 0.16 } or { 0.54, 0.08, 0.10, 0.94 }
+						pStroke = isLight and { 0.72, 0.08, 0.10, 0.80 } or { 1.00, 0.42, 0.32, 0.95 }
+						statusHex = isLight and ns.Theme.PalHex("hexDanger", "b8141a") or "|cffffffff"; statusLbl = "VEND!"
 					elseif not inAH then
 						pFill = isLight and { 0.00, 0.00, 0.00, 0.06 } or { 0.04, 0.10, 0.07, 0.86 }
 						pStroke = subtleBorder
@@ -12314,35 +12424,34 @@ do
 					local uP = (it.liveUnit and it.liveUnit > 0) and it.liveUnit or (it.unitPrice or 0)
 					row.cells.live:SetText((uP > 0) and ns.FormatMoneyCompact(uP, false, "mm_merchant") or (ns.Theme.PalHex("hexMuted", "98989d") .. "-|r"))
 				elseif stageKey == "collect" then
-					local srcTag
-					if it.source == "bank" then srcTag = ns.Theme.PalHex("hexInfo", "56d4e8") .. "Bank|r"
-					elseif it.source == "mail" then srcTag = ns.Theme.PalHex("hexGold", "f7d57c") .. "Mail|r"
-					elseif it.source == "alt" then srcTag = ns.Theme.PalHex("hexCartSub", "d4b3ff") .. "Alt|r"
-					else srcTag = ns.Theme.PalHex("hexPositive", "30d158") .. "Bags|r" end
 					if it.status == "done" or it.source == "bags" or (it.remaining or 0) <= 0 then
-						pFill = isLight and { 0.00, 0.48, 0.18, 0.12 } or { 0.06, 0.28, 0.16, 0.82 }
-						pStroke = isLight and { 0.00, 0.48, 0.18, 0.55 } or { 0.18, 0.95, 0.56, 0.68 }
-						statusHex = ns.Theme.PalHex("hexPositive", "30d158"); statusLbl = "[OK]"
+						pFill = isLight and { 0.00, 0.48, 0.18, 0.16 } or { 0.08, 0.38, 0.20, 0.90 }
+						pStroke = isLight and { 0.00, 0.48, 0.18, 0.72 } or { 0.20, 0.94, 0.54, 0.90 }
+						statusHex = isLight and ns.Theme.PalHex("hexPositive", "006e24") or "|cffffffff"; statusLbl = "DONE"
 					elseif it.status == "skipped" then
-						pFill = isLight and { 0.00, 0.00, 0.00, 0.05 } or { 0.06, 0.08, 0.07, 0.80 }
+						pFill = isLight and { 0.00, 0.00, 0.00, 0.05 } or { 0.08, 0.10, 0.09, 0.82 }
 						pStroke = subtleBorder
 						statusHex = ns.Theme.PalHex("hexMuted", "98989d"); statusLbl = "Skipped"
 					elseif it.source == "alt" or it.status == "alt_info" then
-						pFill = isLight and { 0.44, 0.16, 0.70, 0.12 } or { 0.24, 0.10, 0.42, 0.86 }
-						pStroke = isLight and { 0.44, 0.16, 0.70, 0.62 } or { 0.79, 0.63, 1.00, 0.80 }
-						statusHex = ns.Theme.PalHex("hexCartSub", "d4b3ff"); statusLbl = "Alt"
-					elseif it.status == "ready" then
-						pFill = isLight and { 0.00, 0.48, 0.18, 0.14 } or { 0.08, 0.44, 0.25, 0.88 }
-						pStroke = isLight and { 0.00, 0.48, 0.18, 0.72 } or { 0.18, 0.95, 0.56, 0.95 }
-						statusHex = isLight and ns.Theme.PalHex("hexPositive", "007a2b") or "|cffffffff"; statusLbl = "Ready"
+						pFill = isLight and { 0.48, 0.18, 0.78, 0.14 } or { 0.30, 0.12, 0.52, 0.92 }
+						pStroke = isLight and { 0.46, 0.16, 0.74, 0.76 } or { 0.79, 0.58, 1.00, 0.90 }
+						statusHex = isLight and ns.Theme.PalHex("hexCartSub", "5e1d9e") or "|cfff0e2ff"
+						statusLbl = ui.extractAltPillName(it)
+					elseif it.source == "bank" then
+						pFill = isLight and { 0.86, 0.64, 0.10, 0.20 } or { 0.38, 0.26, 0.04, 0.92 }
+						pStroke = isLight and { 0.72, 0.48, 0.02, 0.85 } or { 0.98, 0.82, 0.32, 0.92 }
+						statusHex = isLight and "|cff704600" or "|cffffefc2"; statusLbl = "Bank"
 					else
-						pFill = isLight and { 0.68, 0.34, 0.00, 0.10 } or { 0.22, 0.16, 0.04, 0.86 }
-						pStroke = subtleBorder
-						statusHex = ns.Theme.PalHex("hexGold", "f7d57c"); statusLbl = (it.source == "bank") and "Bank" or "Mail"
+						-- Mail: crisp white pill
+						pFill = isLight and { 0.99, 0.99, 1.00, 1.00 } or { 0.92, 0.94, 0.97, 0.92 }
+						pStroke = isLight and { 0.48, 0.52, 0.60, 0.78 } or { 1.00, 1.00, 1.00, 0.95 }
+						statusHex = "|cff1c222b"; statusLbl = "Mail"
 					end
 					row.cells.name:SetText(nameHex .. tostring(it.name or "?") .. "|r")
-					row.cells.need:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.collected or 0, it.needed or 0) .. "|r")
-					row.cells.live:SetText(srcTag)
+					local needStr = string.format("%d/%d", it.collected or 0, it.needed or 0)
+					row.cells.need:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. needStr .. "|r")
+					row.cells.live:SetText("")
+					row.cells.live:Hide()
 				elseif stageKey == "craft" then
 					local rd = (app.orderFlow and app.orderFlow.ComputeTaskReadiness) and app.orderFlow.ComputeTaskReadiness(it) or { canCraftNow = 0 }
 					if it.status == "done" or (it.remainingCrafts or 0) <= 0 then
@@ -12375,10 +12484,30 @@ do
 					row.cells.need:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.completedCrafts or 0, it.neededCrafts or 0) .. "|r")
 					row.cells.live:SetText((it.isSubCraft and ns.Theme.PalHex("hexCartSub", "d4b3ff") or ns.Theme.PalHex("hexGold", "f7d57c")) .. tostring(it.profBadge or "CRAFT") .. "|r")
 				end
+				local pillW = 54
+				if statusLbl == "CRAFTING" then
+					pillW = 66
+				elseif stageKey == "collect" and statusLbl then
+					pillW = math.max(54, math.min(96, math.floor(#statusLbl * 6.4 + 16)))
+				end
 				row.statusPill:ClearAllPoints()
 				row.statusPill:SetPoint("RIGHT", row, "RIGHT", -7, 0)
-				row.statusPill:SetWidth(statusLbl == "CRAFTING" and 66 or 54)
+				row.statusPill:SetWidth(pillW)
 				row.statusPill:Paint(pFill, pStroke, statusHex, statusLbl)
+				if stageKey == "collect" then
+					local needStr = string.format("%d/%d", it.collected or 0, it.needed or 0)
+					local needW = math.max(54, math.min(92, math.floor(#needStr * 7.2 + 12)))
+					row.cells.need:ClearAllPoints()
+					row.cells.need:SetPoint("RIGHT", row.statusPill, "LEFT", -6, 0)
+					row.cells.need:SetWidth(needW)
+				else
+					row.cells.live:Show()
+					row.cells.need:ClearAllPoints()
+					row.cells.need:SetPoint("RIGHT", row.cells.live, "LEFT", -5, 0)
+					local needTxt = tostring(row.cells.need:GetText() or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+					local needW = math.max(46, math.min(72, math.floor(#needTxt * 6.6 + 8)))
+					row.cells.need:SetWidth(needW)
+				end
 				row.cells.hint:Hide()
 			else
 				row._itemIndex = nil
@@ -12730,9 +12859,18 @@ do
 					end
 					local expUnit = cur.targetUnit or cur.unitPrice or 0
 					ui.mColExp.valFs:SetText((expUnit > 0) and ns.FormatMoneyCompact(expUnit, false, "mm_merchant") or (ns.Theme.PalHex("hexMuted", "98989d") .. "-|r"))
+					local isVendorCheaper = (not isCurDone and cur.vendorCheaperAlert == true and (cur.vendorUnitPrice or 0) > 0) and true or false
+					if isVendorCheaper then
+						local aCol = isLight and { 0.78, 0.11, 0.15, 0.92 } or { 1.00, 0.34, 0.30, 0.95 }
+						ui.spotPlate:SetStroke(aCol[1], aCol[2], aCol[3], aCol[4])
+						ui.mColDiff.lblFs:SetText("AT VENDOR")
+					end
 					if inAH and cur.liveUnit and cur.liveUnit > 0 then
 						ui.mColLive.valFs:SetText(ns.FormatMoneyCompact(cur.liveUnit, false, "mm_merchant"))
-						if expUnit > 0 then
+						if isVendorCheaper then
+							local overCopper = cur.vendorOverpayCopper or math.max(0, (cur.liveUnit or expUnit) - cur.vendorUnitPrice)
+							ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexDanger", "ff453a") .. ns.FormatMoneyCompact(cur.vendorUnitPrice, false, "mm_merchant") .. " (+" .. ns.FormatMoneyCompact(overCopper, false, "mm_merchant") .. ")|r")
+						elseif expUnit > 0 then
 							local diff = cur.priceDiffCopper
 							if diff == nil then diff = cur.liveUnit - expUnit end
 							local pct = cur.priceDiffPct
@@ -12749,6 +12887,10 @@ do
 						else
 							ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
 						end
+					elseif isVendorCheaper then
+						ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
+						local overCopper = cur.vendorOverpayCopper or math.max(0, expUnit - cur.vendorUnitPrice)
+						ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexDanger", "ff453a") .. ns.FormatMoneyCompact(cur.vendorUnitPrice, false, "mm_merchant") .. " (+" .. ns.FormatMoneyCompact(overCopper, false, "mm_merchant") .. ")|r")
 					else
 						ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
 						ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
@@ -12760,11 +12902,16 @@ do
 					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal)
 				else
 					local isWideConfirm = primaryAct and (primaryAct.wideConfirm == true or primaryAct.state == "awaiting_confirm" or primaryAct.state == "confirming")
-					layoutSpotlightActionRow(isWideConfirm and "ah_confirm" or "ah", isCustom, isLight, goldBorder, skinKey, pal)
+					local spotMode = (primaryAct and primaryAct.state == "vendor_alert") and "ah_vendor_alert" or (isWideConfirm and "ah_confirm" or "ah")
+					layoutSpotlightActionRow(spotMode, isCustom, isLight, goldBorder, skinKey, pal)
 					if primaryAct and primaryAct.state == "awaiting_confirm" then
 						local cf = isLight and { 0.04, 0.50, 0.24, 1.00 } or { 0.09, 0.50, 0.28, 0.98 }
 						local cs = isLight and { 0.68, 0.45, 0.02, 0.95 } or { 0.97, 0.84, 0.49, 0.98 }
 						cbOpenAHBtn:PaintStyle(cf, cs, { 1.00, 0.98, 0.88, 1.00 }, 0.28, nil)
+					elseif primaryAct and primaryAct.state == "vendor_alert" then
+						local vf = isLight and { 0.78, 0.14, 0.14, 1.00 } or { 0.56, 0.09, 0.12, 0.98 }
+						local vs = isLight and { 0.68, 0.45, 0.02, 0.95 } or { 0.97, 0.84, 0.49, 0.98 }
+						cbOpenAHBtn:PaintStyle(vf, vs, { 1.00, 0.97, 0.90, 1.00 }, 0.28, nil)
 					end
 				end
 			elseif stageKey == "vendor" then
@@ -12856,17 +13003,30 @@ do
 					cbOpenAHBtn:SetEnabled(false); cbMarkBtn:SetEnabled(false); cbNextBtn:SetEnabled(false); cbExtraBtn:SetEnabled(false)
 				else
 					positionSpotlightTitle(true)
-					local srcBadge = (cur.source == "bank" and "BANK") or (cur.source == "mail" and "MAIL") or (cur.source == "alt" and "ALT") or "BAGS"
-					local sFillP = (cur.source == "bank" and { 0.06, 0.24, 0.30, 0.92 })
-						or (cur.source == "mail" and { 0.30, 0.22, 0.06, 0.92 })
-						or (cur.source == "alt" and { 0.26, 0.11, 0.44, 0.92 })
-						or { 0.08, 0.36, 0.20, 0.90 }
-					local sStrokeP = (cur.source == "bank" and { 0.34, 0.83, 0.91, 0.90 })
-						or (cur.source == "mail" and { 0.97, 0.84, 0.49, 0.90 })
-						or (cur.source == "alt" and { 0.79, 0.63, 1.00, 0.90 })
-						or { 0.18, 0.95, 0.56, 0.90 }
-					ui.spotTierPill:SetSize(48, 16)
-					ui.spotTierPill:Paint(sFillP, sStrokeP, "|cffffffff", srcBadge)
+					local isSpotDone = (cur.status == "done" or (cur.remaining or 0) <= 0)
+					local srcBadge = (isSpotDone and "DONE")
+						or (cur.source == "bank" and "Bank")
+						or (cur.source == "mail" and "Mail")
+						or (cur.source == "alt" and (ui.extractAltPillName and ui.extractAltPillName(cur) or "Alt"))
+						or "DONE"
+					local isMailSpot = (not isSpotDone and cur.source == "mail")
+					local isBankSpot = (not isSpotDone and cur.source == "bank")
+					local isAltSpot = (not isSpotDone and cur.source == "alt")
+					local sFillP = (isMailSpot and (isLight and { 0.99, 0.99, 1.00, 1.00 } or { 0.92, 0.94, 0.97, 0.92 }))
+						or (isBankSpot and (isLight and { 0.86, 0.64, 0.10, 0.20 } or { 0.38, 0.26, 0.04, 0.92 }))
+						or (isAltSpot and (isLight and { 0.48, 0.18, 0.78, 0.14 } or { 0.30, 0.12, 0.52, 0.92 }))
+						or (isLight and { 0.00, 0.48, 0.18, 0.16 } or { 0.08, 0.38, 0.20, 0.90 })
+					local sStrokeP = (isMailSpot and (isLight and { 0.48, 0.52, 0.60, 0.78 } or { 1.00, 1.00, 1.00, 0.95 }))
+						or (isBankSpot and (isLight and { 0.72, 0.48, 0.02, 0.85 } or { 0.98, 0.82, 0.32, 0.92 }))
+						or (isAltSpot and (isLight and { 0.46, 0.16, 0.74, 0.76 } or { 0.79, 0.58, 1.00, 0.90 }))
+						or (isLight and { 0.00, 0.48, 0.18, 0.72 } or { 0.20, 0.94, 0.54, 0.90 })
+					local sHexP = (isMailSpot and "|cff1c222b")
+						or (isBankSpot and (isLight and "|cff704600" or "|cffffefc2"))
+						or (isAltSpot and (isLight and ns.Theme.PalHex("hexCartSub", "5e1d9e") or "|cfff0e2ff"))
+						or (isLight and ns.Theme.PalHex("hexPositive", "006e24") or "|cffffffff")
+					local spotPillW = math.max(48, math.min(96, math.floor(#srcBadge * 6.5 + 14)))
+					ui.spotTierPill:SetSize(spotPillW, 16)
+					ui.spotTierPill:Paint(sFillP, sStrokeP, sHexP, srcBadge)
 					ui.spotTierPill:Show()
 					ui.spotSubFs:ClearAllPoints()
 					ui.spotSubFs:SetPoint("LEFT", ui.spotTierPill, "RIGHT", 6, 0)
@@ -12878,10 +13038,10 @@ do
 					ui.spotSubFs:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. locDesc .. "|r")
 					ui.spotSubFs:Show()
 
-					local locVal = (cur.source == "bank" and (ns.Theme.PalHex("hexInfo", "56d4e8") .. "Bank|r"))
-						or (cur.source == "mail" and (ns.Theme.PalHex("hexGold", "f7d57c") .. "Mailbox|r"))
-						or (cur.source == "alt" and (ns.Theme.PalHex("hexCartSub", "d4b3ff") .. "Alt|r"))
-						or (ns.Theme.PalHex("hexPositive", "30d158") .. "Bags|r")
+					local locVal = (isBankSpot and (ns.Theme.PalHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "Bank|r"))
+						or (isMailSpot and (isLight and (ns.Theme.PalHex("hexText", "1c222b") .. "Mail|r") or "|cffffffffMail|r"))
+						or (isAltSpot and (ns.Theme.PalHex("hexCartSub", isLight and "5e1d9e" or "d4b3ff") .. tostring(srcBadge) .. "|r"))
+						or (ns.Theme.PalHex("hexPositive", isLight and "006e24" or "30d158") .. "Done|r")
 					ui.mColExp.valFs:SetText(locVal)
 					if cur.source == "bank" then
 						local avB = cur.availableHere or 0
@@ -13067,6 +13227,8 @@ do
 			cbListFrame:SetPoint("TOPLEFT", cbStripPane, "TOPLEFT", 2, topBelowCard - 2)
 		end
 		local showCollectAllFooter = (stageKey == "collect" and stats and not stats.empty and not stats.complete) and true or false
+		local hasAnyFlow = (app.orderFlow and app.orderFlow.HasAnyItems and app.orderFlow.HasAnyItems()) or (stats and not stats.empty) or false
+		local showFooter = showCollectAllFooter or hasAnyFlow
 		if showCollectAllFooter then
 			local collectAllMode = (app.orderFlow and app.orderFlow.GetCollectAllMode and app.orderFlow.GetCollectAllMode()) or nil
 			local canCollectAll = (app.orderFlow and app.orderFlow.HasCollectableAtCurrentSource and app.orderFlow.HasCollectableAtCurrentSource()) and true or false
@@ -13102,6 +13264,41 @@ do
 				cbCollectAllBtn:PaintStyle(df, subtleBorder, dt, 0.08, nil)
 			end
 			cbCollectAllBtn:Show()
+			if ui.footerInfoBtn then ui.footerInfoBtn:Hide() end
+		else
+			cbCollectAllBtn:Hide()
+			if ui.footerInfoBtn and showFooter then
+				local scanSt = (ns.MarketScan and ns.MarketScan.GetQuickRefreshState) and ns.MarketScan.GetQuickRefreshState("orderflow_refresh") or nil
+				local infoLabel
+				if scanSt and scanSt.active then
+					infoLabel = string.format("Scanning AH (%d/%d)...", scanSt.done or 0, scanSt.total or 0)
+				elseif stageKey == "ah" or stageKey == "vendor" then
+					local dLabel = "Base"
+					if type(ns.GetEffectiveVendorDiscount) == "function" then
+						local _, _, _, l = ns.GetEffectiveVendorDiscount()
+						if l and l ~= "" then dLabel = l end
+					end
+					infoLabel = "Vendor: " .. dLabel .. " (click Honored)"
+				elseif stageKey == "craft" and stats then
+					infoLabel = string.format("Craft: %d/%d ready", stats.ready or 0, stats.total or 0)
+				elseif stageKey == "collect" and stats and stats.complete then
+					infoLabel = "All owned items ready"
+				else
+					infoLabel = "Sync AH, Collect, Vendor & Craft"
+				end
+				local iFill = isLight and { 0.95, 0.96, 0.98, 1 } or (isCustom and { 0.04, 0.12, 0.09, 0.92 } or { 0.13, 0.14, 0.18, 0.92 })
+				local iStroke = isLight and { 0.78, 0.81, 0.86, 0.88 } or subtleBorder
+				local iText = isLight and (pal.textSecondary or { 0.25, 0.27, 0.32, 1 }) or (pal.textSecondary or { 0.84, 0.88, 0.86, 1 })
+				ui.footerInfoBtn:SetText(infoLabel)
+				ui.footerInfoBtn:SetEnabled(true)
+				ui.footerInfoBtn:PaintStyle(iFill, iStroke, iText, isLight and 0.06 or 0.14, nil)
+				ui.footerInfoBtn:Show()
+			elseif ui.footerInfoBtn then
+				ui.footerInfoBtn:Hide()
+			end
+		end
+
+		if showFooter then
 			if cbCollectRefreshBtn then
 				local rFill = isLight and { 0.94, 0.95, 0.97, 1 } or (isCustom and { 0.06, 0.17, 0.12, 0.95 } or { 0.16, 0.17, 0.20, 0.94 })
 				local rStroke = isLight and { 0.68, 0.45, 0.02, 0.72 } or ((isCustom and pal.frameBorder) or pal.cartMainAccent or { 0.83, 0.64, 0.24, 0.88 })
@@ -13113,7 +13310,6 @@ do
 			end
 			cbListFrame:SetPoint("BOTTOMRIGHT", cbStripPane, "BOTTOMRIGHT", -2, 42)
 		else
-			cbCollectAllBtn:Hide()
 			if cbCollectRefreshBtn then cbCollectRefreshBtn:Hide() end
 			cbListFrame:SetPoint("BOTTOMRIGHT", cbStripPane, "BOTTOMRIGHT", -2, 0)
 		end
@@ -13125,7 +13321,7 @@ do
 			hasFilter = hasFilter, activeDestKey = activeDestKey,
 		}
 		local visItems = getActiveVisibleEntries()
-		local visCap = getVisCap(hasFilter, hasCap or hasCraftBar, hasNotice, showCollectAllFooter)
+		local visCap = getVisCap(hasFilter, hasCap or hasCraftBar, hasNotice, showFooter)
 		renderStageRows(stageKey, activeIdx, visItems, visCap, ofState, ctx)
 
 		if cbExtended then
@@ -26503,6 +26699,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		scheduleRefresh("prices")
 	elseif event == "UPDATE_FACTION" or event == "CURRENCY_DISPLAY_UPDATE" then
 		if event == "UPDATE_FACTION" then
+			if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
 			if ns.ResetEval then ns.ResetEval() end
 			local rep = ns.GetMerchantReputation and ns.GetMerchantReputation()
 			local function readable(v)

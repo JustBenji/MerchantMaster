@@ -4378,6 +4378,8 @@ do
 		priceDiffPct = true,
 		priceDiffTotalCopper = true,
 		priceAlert = true,
+		vendorCheaperAlert = true,
+		vendorOverpayCopper = true,
 		buyCapMarginCopper = true,
 		overBuyCap = true,
 		liveCheckedAt = true,
@@ -5251,6 +5253,40 @@ do
 		return pick(false, nil, true) or pick(false, nil, false)
 	end
 
+	function OrderFlow.EvaluateVendorCheaperAlert(item, priceOverride)
+		if type(item) ~= "table" then return false end
+		local id = safeNumber(item.itemID)
+		if (not id or id <= 0) and type(item.name) == "string" and lookupID then
+			id = safeNumber(lookupID(item.name))
+			if id and id > 0 then item.itemID = id end
+		end
+		if not (id and id > 0) or type(ns.GetVendorVsAHChoice) ~= "function" then
+			item.vendorCheaperAlert = nil
+			item.vendorOverpayCopper = nil
+			if item.priceAlert == "vendor_cheaper" then item.priceAlert = nil end
+			return false
+		end
+		local checkUnit = safeNumber(priceOverride) or safeNumber(item.liveUnit) or safeNumber(item.targetUnit)
+		local choice = ns.GetVendorVsAHChoice(id, { liveAHUnit = checkUnit })
+		if choice and choice.isVendorItem and choice.vendorUnit and choice.vendorUnit > 0 then
+			item.vendorUnitPrice = choice.vendorUnit
+			item.vendorDiscountLabel = choice.discountLabel
+			if checkUnit and checkUnit > choice.vendorUnit then
+				item.vendorCheaperAlert = true
+				item.vendorOverpayCopper = checkUnit - choice.vendorUnit
+				item.priceAlert = "vendor_cheaper"
+				return true, choice
+			end
+		else
+			item.vendorUnitPrice = nil
+			item.vendorDiscountLabel = nil
+		end
+		item.vendorCheaperAlert = nil
+		item.vendorOverpayCopper = nil
+		if item.priceAlert == "vendor_cheaper" then item.priceAlert = nil end
+		return false, choice
+	end
+
 	local function buildAHEntryFromTerm(t, defaultTitle)
 		local id = safeNumber(t.itemID)
 		if (not id or id <= 0) and t.searchString and lookupID then
@@ -5297,7 +5333,7 @@ do
 		if maxBuyUnit and maxBuyUnit <= 0 then maxBuyUnit = nil end
 		local breakEvenUnit = safeNumber(t.breakEvenUnit)
 		if breakEvenUnit and breakEvenUnit <= 0 then breakEvenUnit = nil end
-		return {
+		local ahEntry = {
 			itemID = id,
 			name = name,
 			needed = qty,
@@ -5317,9 +5353,17 @@ do
 			priceDiffPct = nil,
 			priceDiffTotalCopper = nil,
 			priceAlert = nil,
+			vendorUnitPrice = nil,
+			vendorDiscountLabel = nil,
+			vendorCheaperAlert = nil,
+			vendorOverpayCopper = nil,
 			status = "pending",
 			provenance = prov,
 		}
+		if OrderFlow.EvaluateVendorCheaperAlert then
+			OrderFlow.EvaluateVendorCheaperAlert(ahEntry, targetUnit)
+		end
+		return ahEntry
 	end
 
 	local function extractRecipeReagents(recipe)
@@ -9763,6 +9807,416 @@ do
 		return true, sum
 	end
 
+	function OrderFlow.MoveAHItemToVendor(index)
+		local ah = orderFlow.stages and orderFlow.stages.ah
+		local vSt = orderFlow.stages and orderFlow.stages.vendor
+		if not (ah and vSt) then return false, "no_state" end
+		local idx = index or ah.activeIndex
+		local item = ah.items[idx]
+		if not item or (item.remaining or 0) <= 0 or item.status == "done" or item.status == "skipped" then
+			return false, "no_pending_item"
+		end
+		if ah.directBuy and ah.directBuy.index == idx and CartBuyer.CancelDirectBuy then
+			CartBuyer.CancelDirectBuy(nil, { silent = true, cancelServer = true })
+		end
+		local moveQty = math.max(1, math.floor(tonumber(item.remaining) or 1))
+		local choice = (type(ns.GetVendorVsAHChoice) == "function") and ns.GetVendorVsAHChoice(item.itemID) or nil
+		local vPrice = (choice and choice.vendorUnit) or item.vendorUnitPrice or 0
+		local existingV = nil
+		for _, vit in ipairs(vSt.items) do
+			if vit.status ~= "skipped" and ((item.itemID and vit.itemID == item.itemID) or (item.name and vit.name == item.name)) then
+				existingV = vit
+				break
+			end
+		end
+		if existingV then
+			existingV.needed = (existingV.needed or 0) + moveQty
+			existingV.remaining = (existingV.remaining or 0) + moveQty
+			if vPrice > 0 then
+				existingV.unitPrice = vPrice
+			end
+			existingV.totalPrice = (existingV.unitPrice or 0) * (existingV.needed or 0)
+			if existingV.remaining > 0 and existingV.status == "done" then
+				existingV.status = "pending"
+			end
+			for _, p in ipairs(item.provenance or {}) do
+				if type(p) == "table" then
+					existingV.provenance = existingV.provenance or {}
+					mergeProvenanceEntry(existingV.provenance, p.qty or moveQty, p.subCraftName, p.targetName, p.sourceKind, p.sourceLabel, p.subCraftItemID, p.targetItemID, p.subCraftProf)
+				end
+			end
+		else
+			local hint, npcID = OrderFlow.LookupVendorHint(item.itemID)
+			vSt.items[#vSt.items + 1] = {
+				itemID = item.itemID,
+				name = item.name,
+				needed = moveQty,
+				bought = 0,
+				remaining = moveQty,
+				unitPrice = vPrice,
+				liveUnit = nil,
+				totalPrice = vPrice * moveQty,
+				inStockHere = false,
+				merchantSlot = nil,
+				maxStack = nil,
+				stackCount = 1,
+				numAvailable = -1,
+				hasExtendedCost = false,
+				vendorHint = hint,
+				vendorNpcID = npcID,
+				status = "pending",
+				provenance = cloneProvenanceList(item.provenance),
+			}
+			if item.itemID and item.itemID > 0 and vSt.baselineBagQty and vSt.baselineBagQty[item.itemID] == nil then
+				vSt.baselineBagQty[item.itemID] = getLiveBagCount(item.itemID)
+			end
+		end
+		if (item.bought or 0) > 0 then
+			item.needed = item.bought
+			item.remaining = 0
+			item.status = "done"
+			item.vendorCheaperAlert = nil
+			item.vendorOverpayCopper = nil
+		else
+			table.remove(ah.items, idx)
+		end
+		local nextIdx = selectNextPendingAH(1)
+		if nextIdx then
+			ah.activeIndex = nextIdx
+		elseif #ah.items > 0 then
+			ah.activeIndex = math.min(#ah.items, math.max(1, idx))
+		else
+			ah.activeIndex = 1
+		end
+		if orderFlow.env and orderFlow.env.atVendor and OrderFlow.ScanOpenVendor then
+			OrderFlow.ScanOpenVendor()
+		end
+		syncCartBuyerMirror()
+		updateStageCompletePrompt()
+		OrderFlow.SaveState()
+		local priceTxt = (vPrice > 0) and (" at " .. ns.FormatMoneyCompact(vPrice) .. " ea") or ""
+		orderFlow.notice = string.format("Moved %dx %s to Stage 3 (Vendor)%s.", moveQty, tostring(item.name or "item"), priceTxt)
+		orderFlow.noticeKind = "positive"
+		notifyOrderFlow()
+		return true
+	end
+
+	function OrderFlow.RebalanceVendorVsAH(opts)
+		opts = type(opts) == "table" and opts or {}
+		local ah = orderFlow.stages and orderFlow.stages.ah
+		local vSt = orderFlow.stages and orderFlow.stages.vendor
+		if not (ah and vSt) or type(ns.GetVendorVsAHChoice) ~= "function" then
+			return { movedToAH = 0, movedToVendor = 0 }
+		end
+		local movedToAH, movedToVendor = 0, 0
+		local liveAHByID = type(opts.liveAHByID) == "table" and opts.liveAHByID or nil
+
+		local iV = #vSt.items
+		while iV >= 1 do
+			local vit = vSt.items[iV]
+			if vit and vit.status ~= "done" and vit.status ~= "skipped" and (vit.remaining or 0) > 0 then
+				local liveOverride = vit.itemID and liveAHByID and liveAHByID[vit.itemID] or nil
+				local choice = ns.GetVendorVsAHChoice(vit.itemID, { liveAHUnit = liveOverride })
+				if choice.vendorUnit and choice.vendorUnit > 0 then
+					vit.unitPrice = choice.vendorUnit
+					vit.totalPrice = choice.vendorUnit * (vit.needed or 0)
+				end
+				if choice.route == "ah" and choice.ahUnit and choice.ahUnit > 0
+					and choice.vendorUnit and choice.ahUnit < choice.vendorUnit then
+					local moveQty = math.max(1, math.floor(tonumber(vit.remaining) or 1))
+					local existingAH = nil
+					for _, ait in ipairs(ah.items) do
+						if ait.status ~= "skipped" and ((vit.itemID and ait.itemID == vit.itemID) or (vit.name and ait.name == vit.name)) then
+							existingAH = ait
+							break
+						end
+					end
+					if existingAH then
+						existingAH.needed = (existingAH.needed or 0) + moveQty
+						existingAH.remaining = (existingAH.remaining or 0) + moveQty
+						existingAH.targetUnit = choice.ahUnit
+						existingAH.unitPrice = choice.ahUnit
+						existingAH.totalPrice = choice.ahUnit * (existingAH.needed or 0)
+						existingAH.maxBuyUnit = (existingAH.maxBuyUnit and existingAH.maxBuyUnit > 0)
+							and math.min(existingAH.maxBuyUnit, choice.vendorUnit) or choice.vendorUnit
+						if existingAH.remaining > 0 and existingAH.status == "done" then
+							existingAH.status = "pending"
+						end
+						for _, p in ipairs(vit.provenance or {}) do
+							if type(p) == "table" then
+								existingAH.provenance = existingAH.provenance or {}
+								mergeProvenanceEntry(existingAH.provenance, p.qty or moveQty, p.subCraftName, p.targetName, p.sourceKind, p.sourceLabel, p.subCraftItemID, p.targetItemID, p.subCraftProf)
+							end
+						end
+					else
+						local entry = buildAHEntryFromTerm({
+							searchString = vit.name,
+							isExact = true,
+							quantity = moveQty,
+							itemID = vit.itemID,
+							unitPrice = choice.ahUnit,
+							maxBuyUnit = choice.vendorUnit,
+							provenance = vit.provenance,
+						}, orderFlow.title)
+						if entry then
+							ah.items[#ah.items + 1] = entry
+						end
+					end
+					if (vit.bought or 0) > 0 then
+						vit.needed = vit.bought
+						vit.remaining = 0
+						vit.status = "done"
+					else
+						table.remove(vSt.items, iV)
+					end
+					movedToAH = movedToAH + 1
+				end
+			end
+			iV = iV - 1
+		end
+
+		local iA = #ah.items
+		while iA >= 1 do
+			local ait = ah.items[iA]
+			if ait and ait.status ~= "done" and ait.status ~= "skipped" and (ait.remaining or 0) > 0 then
+				local liveOverride = ait.itemID and liveAHByID and liveAHByID[ait.itemID] or nil
+				if not liveOverride and opts.useScannedMarket ~= true and ait.liveUnit and ait.liveUnit > 0 then
+					liveOverride = ait.liveUnit
+				end
+				local choice = ns.GetVendorVsAHChoice(ait.itemID, { liveAHUnit = liveOverride })
+				if choice.isVendorItem and choice.route == "vendor" then
+					if ah.directBuy and ah.directBuy.index == iA and CartBuyer.CancelDirectBuy then
+						CartBuyer.CancelDirectBuy(nil, { silent = true, cancelServer = true })
+					end
+					local moveQty = math.max(1, math.floor(tonumber(ait.remaining) or 1))
+					local vPrice = choice.vendorUnit or 0
+					local existingV = nil
+					for _, vit in ipairs(vSt.items) do
+						if vit.status ~= "skipped" and ((ait.itemID and vit.itemID == ait.itemID) or (ait.name and vit.name == ait.name)) then
+							existingV = vit
+							break
+						end
+					end
+					if existingV then
+						existingV.needed = (existingV.needed or 0) + moveQty
+						existingV.remaining = (existingV.remaining or 0) + moveQty
+						if vPrice > 0 then existingV.unitPrice = vPrice end
+						existingV.totalPrice = (existingV.unitPrice or 0) * (existingV.needed or 0)
+						if existingV.remaining > 0 and existingV.status == "done" then
+							existingV.status = "pending"
+						end
+						for _, p in ipairs(ait.provenance or {}) do
+							if type(p) == "table" then
+								existingV.provenance = existingV.provenance or {}
+								mergeProvenanceEntry(existingV.provenance, p.qty or moveQty, p.subCraftName, p.targetName, p.sourceKind, p.sourceLabel, p.subCraftItemID, p.targetItemID, p.subCraftProf)
+							end
+						end
+					else
+						local hint, npcID = OrderFlow.LookupVendorHint(ait.itemID)
+						vSt.items[#vSt.items + 1] = {
+							itemID = ait.itemID,
+							name = ait.name,
+							needed = moveQty,
+							bought = 0,
+							remaining = moveQty,
+							unitPrice = vPrice,
+							liveUnit = nil,
+							totalPrice = vPrice * moveQty,
+							inStockHere = false,
+							merchantSlot = nil,
+							maxStack = nil,
+							stackCount = 1,
+							numAvailable = -1,
+							hasExtendedCost = false,
+							vendorHint = hint,
+							vendorNpcID = npcID,
+							status = "pending",
+							provenance = cloneProvenanceList(ait.provenance),
+						}
+						if ait.itemID and ait.itemID > 0 and vSt.baselineBagQty and vSt.baselineBagQty[ait.itemID] == nil then
+							vSt.baselineBagQty[ait.itemID] = getLiveBagCount(ait.itemID)
+						end
+					end
+					if (ait.bought or 0) > 0 then
+						ait.needed = ait.bought
+						ait.remaining = 0
+						ait.status = "done"
+						ait.vendorCheaperAlert = nil
+						ait.vendorOverpayCopper = nil
+					else
+						table.remove(ah.items, iA)
+					end
+					movedToVendor = movedToVendor + 1
+				else
+					if opts.useScannedMarket == true and choice and choice.ahUnit and choice.ahUnit > 0 then
+						ait.targetUnit = choice.ahUnit
+						ait.unitPrice = choice.ahUnit
+						ait.totalPrice = choice.ahUnit * (ait.needed or 0)
+						ait.liveUnit = choice.ahUnit
+					end
+					if choice and choice.isVendorItem and choice.vendorUnit and choice.vendorUnit > 0 then
+						ait.maxBuyUnit = (ait.maxBuyUnit and ait.maxBuyUnit > 0) and math.min(ait.maxBuyUnit, choice.vendorUnit) or choice.vendorUnit
+					end
+					if OrderFlow.EvaluateVendorCheaperAlert then
+						OrderFlow.EvaluateVendorCheaperAlert(ait, (choice and choice.ahUnit) or liveOverride or ait.liveUnit or ait.targetUnit)
+					end
+				end
+			end
+			iA = iA - 1
+		end
+
+		if (movedToAH > 0 or movedToVendor > 0) and orderFlow.env and orderFlow.env.atVendor and OrderFlow.ScanOpenVendor then
+			OrderFlow.ScanOpenVendor()
+		end
+		local nextAH = selectNextPendingAH(1)
+		if nextAH then ah.activeIndex = nextAH elseif #ah.items == 0 then ah.activeIndex = 1 end
+		local vFound = nil
+		for idx, vit in ipairs(vSt.items) do
+			if vit.status ~= "done" and vit.status ~= "skipped" and (vit.remaining or 0) > 0 then
+				vFound = idx; break
+			end
+		end
+		if vFound then vSt.activeIndex = vFound elseif #vSt.items == 0 then vSt.activeIndex = 1 end
+		syncCartBuyerMirror()
+		updateStageCompletePrompt()
+		OrderFlow.SaveState()
+		return { movedToAH = movedToAH, movedToVendor = movedToVendor }
+	end
+
+	function OrderFlow.RefreshAllStages(opts)
+		opts = type(opts) == "table" and opts or {}
+		if ns.InvalidateVendorDiscountCache then
+			ns.InvalidateVendorDiscountCache()
+		end
+		if OrderFlow.IsCollectAllActive and OrderFlow.IsCollectAllActive() then
+			OrderFlow.StopCollectAll("user_stop")
+		end
+		syncLiveEnvironmentInternal()
+
+		OrderFlow.RefreshCollectForCurrentChar({
+			silent = true,
+			skipLiveScan = opts.skipLiveScan,
+			ownershipProvider = opts.ownershipProvider,
+			force = opts.force,
+		})
+		local colNotice = orderFlow.notice
+		local colKind = orderFlow.noticeKind
+
+		if orderFlow.env and orderFlow.env.atVendor and opts.skipLiveScan ~= true then
+			if type(ns.CaptureMerchantVendorPrices) == "function" then
+				pcall(ns.CaptureMerchantVendorPrices)
+			end
+			if OrderFlow.ScanOpenVendor then
+				OrderFlow.ScanOpenVendor()
+			end
+		end
+
+		local vSt = orderFlow.stages and orderFlow.stages.vendor
+		if vSt and type(ns.GetVendorBuyPrice) == "function" then
+			for _, vit in ipairs(vSt.items or {}) do
+				if vit and vit.status ~= "done" and vit.status ~= "skipped" and (vit.remaining or 0) > 0 and vit.itemID then
+					local vp = ns.GetVendorBuyPrice(vit.itemID, ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[vit.itemID], true)
+					if vp and vp > 0 then
+						vit.unitPrice = vp
+						vit.totalPrice = vp * (vit.needed or 0)
+					end
+				end
+			end
+		end
+
+		local reb = OrderFlow.RebalanceVendorVsAH({ liveAHByID = opts.liveAHByID, useScannedMarket = opts.useScannedMarket })
+
+		local crSt = orderFlow.stages and orderFlow.stages.craft
+		for _, t in ipairs((crSt and crSt.tasks) or {}) do
+			t._readiness = OrderFlow.ComputeTaskReadiness(t)
+		end
+		local slSt = orderFlow.stages and orderFlow.stages.sell
+		for _, sIt in ipairs((slSt and slSt.items) or {}) do
+			if sIt.itemID and sIt.itemID > 0 then
+				sIt.inBags = getSellableBagCount(sIt.itemID, sIt.channel == "vendor", sIt.itemLink)
+			end
+		end
+
+		local startedAHScan = false
+		if opts.skipAHScan ~= true then
+			local ahOpen, hasModern = MarketScan.IsAHOpen()
+			if ahOpen and hasModern then
+				local activeQR = MarketScan.GetQuickRefreshState and MarketScan.GetQuickRefreshState("orderflow_refresh") or nil
+				if not activeQR then
+					local scanIDs, seenScan, keepVendor = {}, {}, {}
+					for _, ait in ipairs((orderFlow.stages.ah and orderFlow.stages.ah.items) or {}) do
+						if ait and ait.itemID and ait.itemID > 0 and (ait.remaining or 0) > 0 and ait.status ~= "done" and ait.status ~= "skipped" then
+							if not seenScan[ait.itemID] then
+								seenScan[ait.itemID] = true
+								scanIDs[#scanIDs + 1] = ait.itemID
+							end
+							if ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[ait.itemID] then
+								keepVendor[ait.itemID] = true
+							end
+						end
+					end
+					for _, vit in ipairs((orderFlow.stages.vendor and orderFlow.stages.vendor.items) or {}) do
+						if vit and vit.itemID and vit.itemID > 0 and (vit.remaining or 0) > 0 and vit.status ~= "done" and vit.status ~= "skipped" then
+							if not seenScan[vit.itemID] then
+								seenScan[vit.itemID] = true
+								scanIDs[#scanIDs + 1] = vit.itemID
+							end
+							keepVendor[vit.itemID] = true
+						end
+					end
+					if #scanIDs > 0 and type(MarketScan.StartScopedQuickRefresh) == "function" then
+						local okQR = MarketScan.StartScopedQuickRefresh(scanIDs, {
+							scopeKey = "orderflow_refresh",
+							label = "Trade Strip",
+							keepVendorTargets = keepVendor,
+							onProgress = function()
+								notifyOrderFlow()
+							end,
+							onComplete = function()
+								OrderFlow.RefreshAllStages({ skipAHScan = true, skipLiveScan = true, useScannedMarket = true })
+							end,
+						})
+						startedAHScan = (okQR == true)
+					end
+				end
+			end
+		end
+
+		local mailWarn = (colKind == "warning" and type(colNotice) == "string" and colNotice:find("50-mail cap", 1, true) ~= nil) and colNotice or nil
+		local parts = {}
+		if reb.movedToAH > 0 then
+			parts[#parts + 1] = string.format("%d moved Vendor -> AH", reb.movedToAH)
+		end
+		if reb.movedToVendor > 0 then
+			parts[#parts + 1] = string.format("%d moved AH -> Vendor", reb.movedToVendor)
+		end
+		if startedAHScan then
+			parts[#parts + 1] = "scanning live AH prices..."
+		end
+
+		if mailWarn then
+			orderFlow.notice = mailWarn
+			orderFlow.noticeKind = "warning"
+		elseif #parts > 0 then
+			orderFlow.notice = "Refreshed all stages (" .. table.concat(parts, ", ") .. ")."
+			orderFlow.noticeKind = startedAHScan and "info" or "positive"
+		else
+			local discTxt = ""
+			if type(ns.GetEffectiveVendorDiscount) == "function" then
+				local _, _, _, lbl = ns.GetEffectiveVendorDiscount()
+				if lbl and lbl ~= "Base" then discTxt = " (" .. lbl .. ")" end
+			end
+			orderFlow.notice = "Refreshed AH, Collect, Vendor" .. discTxt .. " & Craft."
+			orderFlow.noticeKind = "positive"
+		end
+
+		syncCartBuyerMirror()
+		updateStageCompletePrompt()
+		OrderFlow.SaveState()
+		notifyOrderFlow()
+		return true, reb, startedAHScan
+	end
+
 	if type(_G.CreateFrame) == "function" then
 		local okF, af = pcall(_G.CreateFrame, "Frame")
 		if okF and af and type(af.SetScript) == "function" and type(af.RegisterEvent) == "function" then
@@ -13756,8 +14210,19 @@ do
 			end
 		end
 		item.status = "active"
-		orderFlow.notice = string.format("Loaded %s (Qty %d) in Blizzard AH - click Buy in the AH window.", tostring(item.name), item.remaining)
-		orderFlow.noticeKind = "info"
+		local isVendCheaper = OrderFlow.EvaluateVendorCheaperAlert and OrderFlow.EvaluateVendorCheaperAlert(item, item.liveUnit or item.targetUnit)
+		if isVendCheaper then
+			orderFlow.notice = string.format("VENDOR CHEAPER! %s is %s at Vendor (%s) vs %s AH - save %s/ea at NPC!",
+				tostring(item.name),
+				ns.FormatMoneyCompact(item.vendorUnitPrice),
+				tostring(item.vendorDiscountLabel or "Base"),
+				ns.FormatMoneyCompact(item.liveUnit or item.targetUnit),
+				ns.FormatMoneyCompact(item.vendorOverpayCopper))
+			orderFlow.noticeKind = "danger"
+		else
+			orderFlow.notice = string.format("Loaded %s (Qty %d) in Blizzard AH - click Buy in the AH window.", tostring(item.name), item.remaining)
+			orderFlow.noticeKind = "info"
+		end
 		app.searchAH(item.name, item.remaining, item.itemID)
 		notifyOrderFlow()
 		return true
@@ -13887,6 +14352,16 @@ do
 			orderFlow.noticeKind = "danger"
 			notifyOrderFlow()
 			return false, "over_buy_cap"
+		end
+		if OrderFlow.EvaluateVendorCheaperAlert and OrderFlow.EvaluateVendorCheaperAlert(item, item.liveUnit or item.targetUnit) then
+			orderFlow.notice = string.format("VENDOR CHEAPER! %s is %s at Vendor (%s) vs %s AH - use Move -> Vendor!",
+				tostring(item.name),
+				ns.FormatMoneyCompact(item.vendorUnitPrice),
+				tostring(item.vendorDiscountLabel or "Base"),
+				ns.FormatMoneyCompact(item.liveUnit or item.targetUnit))
+			orderFlow.noticeKind = "danger"
+			notifyOrderFlow()
+			return false, "vendor_cheaper"
 		end
 		if not C_AuctionHouse then
 			return false, "api_unavailable"
@@ -14155,6 +14630,15 @@ do
 				action = "none",
 			}
 		end
+		if cur.vendorCheaperAlert == true then
+			return {
+				label = "Move -> Vendor",
+				enabled = true,
+				wideConfirm = false,
+				state = "vendor_alert",
+				action = "move_to_vendor",
+			}
+		end
 		if not inAH then
 			return { label = "Open in AH", enabled = false, wideConfirm = false, state = "idle", action = "none" }
 		end
@@ -14196,6 +14680,8 @@ do
 			return CartBuyer.ConfirmDirectBuy()
 		elseif pa.action == "start_buy" then
 			return CartBuyer.StartDirectBuy()
+		elseif pa.action == "move_to_vendor" then
+			return OrderFlow.MoveAHItemToVendor()
 		elseif pa.action == "open_in_ah" then
 			return CartBuyer.OpenInAH()
 		end
@@ -14208,6 +14694,9 @@ do
 			return { label = "Cancel Buy", enabled = true, active = true, action = "cancel_buy" }
 		end
 		local cur = ah.items[ah.activeIndex]
+		if cur and cur.status ~= "done" and (cur.remaining or 0) > 0 and cur.vendorCheaperAlert == true then
+			return { label = "Open in AH", enabled = (atAH() and true or false), active = false, action = "open_in_ah" }
+		end
 		local canMark = cur ~= nil and cur.status ~= "done" and (cur.remaining or 0) > 0
 		return { label = "Mark Bought", enabled = canMark, active = false, action = "mark_bought" }
 	end
@@ -14303,6 +14792,8 @@ do
 		cur.overBuyCap = nil
 		cur.buyCapMarginCopper = nil
 		cur.priceAlert = nil
+		cur.vendorCheaperAlert = nil
+		cur.vendorOverpayCopper = nil
 		cur.priceDiffCopper = nil
 		cur.priceDiffPct = nil
 		cur.priceDiffTotalCopper = nil
@@ -14468,6 +14959,20 @@ do
 				CartBuyer.CancelDirectBuy(string.format("Quote %s ea exceeds Max Buy cap %s - cancelled.",
 					ns.FormatMoneyCompact(unit), ns.FormatMoneyCompact(d.maxBuyUnit)), true)
 				return true
+			end
+			if d.itemID and type(ns.GetVendorVsAHChoice) == "function" then
+				local ch = ns.GetVendorVsAHChoice(d.itemID, { liveAHUnit = unit })
+				if ch and ch.isVendorItem and ch.vendorUnit and unit > ch.vendorUnit then
+					local qItem = ah.items[d.index or ah.activeIndex]
+					if qItem and OrderFlow.EvaluateVendorCheaperAlert then
+						OrderFlow.EvaluateVendorCheaperAlert(qItem, unit)
+					end
+					CartBuyer.CancelDirectBuy(string.format("VENDOR CHEAPER! Quote %s ea > Vendor %s ea (%s) - cancelled. Buy at NPC!",
+						ns.FormatMoneyCompact(unit), ns.FormatMoneyCompact(ch.vendorUnit), tostring(ch.discountLabel or "Base")), true)
+					orderFlow.noticeKind = "danger"
+					notifyOrderFlow()
+					return true
+				end
 			end
 			if d.maxTotal and total > d.maxTotal then
 				CartBuyer.CancelDirectBuy(string.format("Quote %s jumped above limit %s - cancelled.",
@@ -14670,6 +15175,14 @@ do
 								orderFlow.noticeKind = "positive"
 							end
 						end
+						if OrderFlow.EvaluateVendorCheaperAlert and OrderFlow.EvaluateVendorCheaperAlert(cur, liveUnit) then
+							orderFlow.notice = string.format("VENDOR CHEAPER! Live AH %s ea vs Vendor %s ea (%s) - save %s/ea at NPC!",
+								ns.FormatMoneyCompact(liveUnit),
+								ns.FormatMoneyCompact(cur.vendorUnitPrice),
+								tostring(cur.vendorDiscountLabel or "Base"),
+								ns.FormatMoneyCompact(cur.vendorOverpayCopper))
+							orderFlow.noticeKind = "danger"
+						end
 						notifyOrderFlow()
 					else
 						clearItemLiveAH(cur)
@@ -14770,7 +15283,14 @@ do
 								orderFlow.noticeKind = "positive"
 							end
 						end
-						if cur.overbuyStackWarning and orderFlow.noticeKind ~= "danger" then
+						if OrderFlow.EvaluateVendorCheaperAlert and OrderFlow.EvaluateVendorCheaperAlert(cur, liveUnit) then
+							orderFlow.notice = string.format("VENDOR CHEAPER! Live AH %s ea vs Vendor %s ea (%s) - save %s/ea at NPC!",
+								ns.FormatMoneyCompact(liveUnit),
+								ns.FormatMoneyCompact(cur.vendorUnitPrice),
+								tostring(cur.vendorDiscountLabel or "Base"),
+								ns.FormatMoneyCompact(cur.vendorOverpayCopper))
+							orderFlow.noticeKind = "danger"
+						elseif cur.overbuyStackWarning and orderFlow.noticeKind ~= "danger" then
 							orderFlow.notice = string.format("Cheapest listing is a stack of %dx (need %dx) at %s total.",
 								bestQty, cur.remaining or 1, ns.FormatMoneyCompact(bestBuyout))
 							orderFlow.noticeKind = "warning"

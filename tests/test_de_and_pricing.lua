@@ -1109,6 +1109,107 @@ do
 	check(okSel and (bestRec == nil or type(bestRec) == "table"), "H-LIST-23: SelectBestRecipeForItem survives secret parentProf/profMap/parentProfs")
 end
 
+-- 13. Vendor Honored (-10%) + Legacy Bartering + Dynamic AH vs Vendor Switching (GetVendorVsAHChoice)
+do
+	local origFac = _G.UnitFactionGroup
+	local origCRep = _G.C_Reputation
+	local origGetFacByID = _G.GetFactionInfoByID
+	local origDbHonored = db.vendorHonoredDiscount
+	local origDbBarter = db.barteringOverride
+	local origLiveChar = db.liveVendorBuy
+	local origLiveGlob = db.liveVendorBuyGlobal
+	local origGetBarter = ns.GetBarteringRank
+	local repMap = { [72] = 5, [47] = 5, [69] = 5, [54] = 5, [76] = 5, [81] = 5, [68] = 5, [530] = 5 }
+
+	_G.UnitFactionGroup = function() return "Alliance" end
+	_G.C_Reputation = {
+		GetFactionDataByID = function(fid)
+			return repMap[fid] and { reaction = repMap[fid] } or nil
+		end,
+	}
+	_G.GetFactionInfoByID = nil
+	db.vendorHonoredDiscount = nil
+	db.barteringOverride = nil
+	db.liveVendorBuy = nil
+	db.liveVendorBuyGlobal = nil
+	ns.GetBarteringRank = function() return 0 end
+	ns.InvalidateVendorDiscountCache()
+
+	-- Auto-detection off when below Honored (5 = Friendly)
+	check(ns.HasCapitalHonoredDiscount() == false, "Honored discount false at Friendly (5)")
+	local br0, hon0, mult0, lbl0 = ns.GetEffectiveVendorDiscount()
+	check(br0 == 0 and hon0 == false and math.abs(mult0 - 1.0) < 1e-6 and lbl0 == "Base",
+		"Base vendor discount at rank 0 / no Honored")
+
+	-- Auto-detection ON at Honored (6) for Alliance capital
+	repMap[72] = 6
+	ns.InvalidateVendorDiscountCache()
+	check(ns.HasCapitalHonoredDiscount() == true, "Honored discount true when Alliance capital Stormwind >= 6")
+	local brH, honH, multH, lblH = ns.GetEffectiveVendorDiscount()
+	check(brH == 0 and honH == true and math.abs(multH - 0.90) < 1e-6 and lblH == "Honored -10%",
+		"Honored discount applies 0.90x multiplier, got " .. tostring(multH))
+
+	-- Horde capital detection (Orgrimmar = 76)
+	_G.UnitFactionGroup = function() return "Horde" end
+	repMap[76] = 6
+	ns.InvalidateVendorDiscountCache()
+	check(ns.HasCapitalHonoredDiscount() == true, "Honored discount true when Horde capital Orgrimmar >= 6")
+
+	-- Combine Honored (-10%) + Legacy Bartering (Rank 1 = -5% -> 0.855x; Rank 2 = -10% -> 0.81x)
+	local br1, hon1, mult1 = ns.GetEffectiveVendorDiscount(1, true)
+	check(br1 == 1 and hon1 == true and math.abs(mult1 - 0.855) < 1e-6,
+		"Honored + Barter 1 combines multiplicatively to 0.855x, got " .. tostring(mult1))
+	local br2, hon2, mult2, lbl2 = ns.GetEffectiveVendorDiscount(2, true)
+	check(br2 == 2 and hon2 == true and math.abs(mult2 - 0.81) < 1e-6 and lbl2 == "Honored -10% + Barter 2/2",
+		"Honored + Barter 2 combines multiplicatively to 0.81x, got " .. tostring(mult2))
+
+	-- Silken Thread (4291, base vendor = 500c = 5s) & Crystal Vial (8925, base vendor = 500c = 5s)
+	db.vendorHonoredDiscount = nil
+	ns.GetBarteringRank = function() return 0 end
+	repMap[76] = 5
+	ns.InvalidateVendorDiscountCache()
+	check(ns.GetVendorBuyPrice(4291) == 500, "Silken Thread base vendor price = 500c (5s)")
+	check(ns.GetVendorBuyPrice(4291, nil, false, 0, true) == 450, "Silken Thread with Honored = 450c (4s50c)")
+	check(ns.GetVendorBuyPrice(4291, nil, false, 2, true) == 405, "Silken Thread with Barter 2 + Honored = 405c (4s5c)")
+	check(ns.GetVendorBuyPrice(8925, nil, false, 2, true) == 405, "Crystal Vial with Barter 2 + Honored = 405c")
+
+	-- Forcing db.vendorHonoredDiscount = false ignores stale Honored recorded live vendor entry
+	local ck = (app and app.charKey) or ns.activeCharKey or ((_G.UnitName and _G.UnitName("player") or "Default") .. "-" .. (_G.GetRealmName and _G.GetRealmName() or "Forever"))
+	db.liveVendorBuy = { [ck] = { [4291] = { price = 450, bartering = 0, repDisc = true } } }
+	db.vendorHonoredDiscount = false
+	ns.InvalidateVendorDiscountCache()
+	check(ns.GetVendorBuyPrice(4291) == 500,
+		"db.vendorHonoredDiscount=false ignores previously recorded Honored live price and falls back to 500c base (got " .. tostring(ns.GetVendorBuyPrice(4291)) .. ")")
+	db.liveVendorBuy = nil
+
+	-- Dynamic GetVendorVsAHChoice switching (4291 Silken Thread, 8925 Crystal Vial)
+	db.vendorHonoredDiscount = false
+	ns.InvalidateVendorDiscountCache()
+	local chAH = ns.GetVendorVsAHChoice(4291, { liveAHUnit = 420 })
+	check(chAH.isVendorItem and chAH.route == "ah" and chAH.vendorUnit == 500 and chAH.ahUnit == 420 and chAH.savingsPerUnit == 80,
+		"Silken Thread AH 4s20c < Base Vendor 5s -> route='ah' saves 80c")
+
+	local chVend = ns.GetVendorVsAHChoice(4291, { liveAHUnit = 700 })
+	check(chVend.isVendorItem and chVend.route == "vendor" and chVend.overpayPerUnit == 200,
+		"Silken Thread AH 7s > Base Vendor 5s -> route='vendor' prevents 2s/ea overpay")
+
+	-- Honored flips boundary decision: AH = 480c (4s80c) is cheaper than base 500c, MORE expensive than Honored 450c!
+	local chPreHon = ns.GetVendorVsAHChoice(8925, { liveAHUnit = 480, honoredOverride = false, barteringOverride = 0 })
+	local chWithHon = ns.GetVendorVsAHChoice(8925, { liveAHUnit = 480, honoredOverride = true, barteringOverride = 0 })
+	check(chPreHon.route == "ah" and chWithHon.route == "vendor" and chWithHon.overpayPerUnit == 30,
+		"Crystal Vial at 4s80c AH switches from AH (vs 5s base) to Vendor (vs 4s50c Honored, 30c savings)")
+
+	_G.UnitFactionGroup = origFac
+	_G.C_Reputation = origCRep
+	_G.GetFactionInfoByID = origGetFacByID
+	db.vendorHonoredDiscount = origDbHonored
+	db.barteringOverride = origDbBarter
+	db.liveVendorBuy = origLiveChar
+	db.liveVendorBuyGlobal = origLiveGlob
+	ns.GetBarteringRank = origGetBarter
+	ns.InvalidateVendorDiscountCache()
+end
+
 -- Clean up learner state & restore stubs
 MerchantMasterDB.deObservations = nil
 MerchantMasterDB.deItemMetaCache = nil

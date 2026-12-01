@@ -295,6 +295,7 @@ local evalDepth = 0
 local crateTooltipMemo = {}
 local tooltipCraftMemo = {}
 local cachedBarteringRank = nil
+local cachedHonoredDiscount = nil
 local priceChangeListeners = {}
 local firingPriceListeners = false
 local pendingSnapshotNotify = false
@@ -366,6 +367,7 @@ end
 
 function ns.InvalidateVendorDiscountCache()
 	cachedBarteringRank = nil
+	cachedHonoredDiscount = nil
 end
 
 function ns.InvalidatePriceCache(opts)
@@ -3728,6 +3730,95 @@ function ns.GetBarteringRank()
 	return rank
 end
 
+do
+	local CAPITAL_FACTION_IDS = {
+		Alliance = { 72, 47, 69, 54 },
+		Horde = { 76, 81, 68, 530 },
+	}
+
+	function ns.HasCapitalHonoredDiscount()
+		local db = ns.GetDB and ns.GetDB()
+		if db and type(db.vendorHonoredDiscount) == "boolean" then
+			return db.vendorHonoredDiscount
+		end
+		if cachedHonoredDiscount ~= nil then
+			return cachedHonoredDiscount
+		end
+		local fac = nil
+		if type(_G.UnitFactionGroup) == "function" then
+			local okF, f = pcall(_G.UnitFactionGroup, "player")
+			if okF and readable(f) and type(f) == "string" and CAPITAL_FACTION_IDS[f] then
+				fac = f
+			end
+		end
+		if not fac then
+			return false
+		end
+		local list = CAPITAL_FACTION_IDS[fac]
+		local found = false
+		local sawAPI = false
+		for _, fid in ipairs(list) do
+			local standing = nil
+			if _G.C_Reputation and type(_G.C_Reputation.GetFactionDataByID) == "function" then
+				sawAPI = true
+				local ok, data = pcall(_G.C_Reputation.GetFactionDataByID, fid)
+				if ok and readable(data) and type(data) == "table" and readable(data.reaction) then
+					standing = tonumber(data.reaction)
+				end
+			end
+			if not standing and type(_G.GetFactionInfoByID) == "function" then
+				sawAPI = true
+				local ok, _, _, sid = pcall(_G.GetFactionInfoByID, fid)
+				if ok and readable(sid) then
+					standing = tonumber(sid)
+				end
+			end
+			if standing and standing >= 6 then
+				found = true
+				break
+			end
+		end
+		if sawAPI then
+			cachedHonoredDiscount = found
+		end
+		return found
+	end
+end
+
+function ns.GetEffectiveVendorDiscount(barteringOverride, honoredOverride)
+	local db = ns.GetDB and ns.GetDB()
+	local barteringRank
+	if barteringOverride == false then
+		barteringRank = 0
+	elseif finiteNumber(barteringOverride, true) then
+		barteringRank = math.max(0, math.min(2, math.floor(barteringOverride)))
+	elseif db and finiteNumber(db.barteringOverride, true) then
+		barteringRank = math.max(0, math.min(2, math.floor(db.barteringOverride)))
+	else
+		barteringRank = ns.GetBarteringRank()
+	end
+
+	local hasHonored
+	if honoredOverride ~= nil then
+		hasHonored = (honoredOverride == true)
+	else
+		hasHonored = ns.HasCapitalHonoredDiscount()
+	end
+
+	local combinedMult = (1 - 0.05 * barteringRank) * (hasHonored and 0.90 or 1.0)
+	local label
+	if hasHonored and barteringRank > 0 then
+		label = string.format("Honored -10%% + Barter %d/2", barteringRank)
+	elseif hasHonored then
+		label = "Honored -10%"
+	elseif barteringRank > 0 then
+		label = string.format("Barter %d/2 (-%d%%)", barteringRank, barteringRank * 5)
+	else
+		label = "Base"
+	end
+	return barteringRank, hasHonored, combinedMult, label
+end
+
 local function readSavedVendorBuyEntry(entry, allowLimited, isKnownVendorReagent, expectedBartering, expectedRepDisc)
 	if type(entry) == "number" then
 		if entry > 0 and (expectedBartering == nil or expectedBartering == 0)
@@ -3861,20 +3952,20 @@ end
 -- Optional barteringRankOverride: number (0..2) for simulation, false for undiscounted base, nil for live rank.
 -- Optional honoredDiscountOverride: boolean (true=Honored 10% rep discount, false=none), nil for existing behavior.
 function ns.GetVendorBuyPrice(itemID, staticCopper, allowLimited, barteringRankOverride, honoredDiscountOverride)
-	local effBarter
-	if barteringRankOverride == false then
-		effBarter = 0
-	elseif finiteNumber(barteringRankOverride, true) then
-		effBarter = math.max(0, math.min(2, math.floor(barteringRankOverride)))
-	else
-		effBarter = ns.GetBarteringRank()
-	end
+	local db = ns.GetDB and ns.GetDB()
+	local effBarter, autoHonored = ns.GetEffectiveVendorDiscount(barteringRankOverride, honoredDiscountOverride)
 	local barterMult = 1 - 0.05 * effBarter
 	local expectedRepDisc = nil
 	local repMult = 1.0
 	if honoredDiscountOverride ~= nil then
 		expectedRepDisc = (honoredDiscountOverride == true)
 		repMult = expectedRepDisc and 0.90 or 1.0
+	elseif db and type(db.vendorHonoredDiscount) == "boolean" then
+		expectedRepDisc = (autoHonored == true)
+		repMult = expectedRepDisc and 0.90 or 1.0
+	elseif autoHonored == true then
+		expectedRepDisc = true
+		repMult = 0.90
 	end
 	local combinedMult = barterMult * repMult
 
@@ -3886,7 +3977,6 @@ function ns.GetVendorBuyPrice(itemID, staticCopper, allowLimited, barteringRankO
 		return nil, false
 	end
 	local isKnownVendorReagent = (ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[itemID] ~= nil) or false
-	local db = ns.GetDB and ns.GetDB()
 	if db then
 		local charKey = currentVendorCharKey()
 		local charEntry = charKey and db.liveVendorBuy and db.liveVendorBuy[charKey] and db.liveVendorBuy[charKey][itemID]
@@ -3908,6 +3998,58 @@ function ns.GetVendorBuyPrice(itemID, staticCopper, allowLimited, barteringRankO
 		return math.max(1, math.floor(fallback * combinedMult + 0.5)), false
 	end
 	return nil, false
+end
+
+function ns.GetVendorVsAHChoice(itemID, opts)
+	opts = type(opts) == "table" and opts or {}
+	local barteringRank, hasHonored, combinedMult, discountLabel = ns.GetEffectiveVendorDiscount(opts.barteringOverride, opts.honoredOverride)
+	local staticCopper = finiteNumber(opts.staticCopper) or (ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[itemID]) or nil
+	local vendorUnit, vendorIsLive = ns.GetVendorBuyPrice(itemID, staticCopper, opts.allowLimited == true, barteringRank, hasHonored)
+	local ahUnit = finiteNumber(opts.liveAHUnit)
+	local ahSource = nil
+	if ahUnit and ahUnit > 0 then
+		ahUnit = math.floor(ahUnit + 0.5)
+		ahSource = "Live AH"
+	else
+		ahUnit = nil
+		if validItemID(itemID) and type(ns.GetItemMarketPrice) == "function" then
+			local mkt, src = ns.GetItemMarketPrice(itemID)
+			mkt = finiteNumber(mkt)
+			if mkt and mkt > 0 then
+				ahUnit = math.floor(mkt + 0.5)
+				ahSource = src or "AH"
+			end
+		end
+	end
+	local isVendorItem = (vendorUnit ~= nil and vendorUnit > 0) and true or false
+	local route = "ah"
+	local savingsPerUnit, overpayPerUnit = 0, 0
+	if isVendorItem then
+		if ahUnit and ahUnit > 0 and ahUnit < vendorUnit then
+			route = "ah"
+			savingsPerUnit = vendorUnit - ahUnit
+		else
+			route = "vendor"
+			if ahUnit and ahUnit > vendorUnit then
+				savingsPerUnit = ahUnit - vendorUnit
+				overpayPerUnit = ahUnit - vendorUnit
+			end
+		end
+	end
+	return {
+		route = route,
+		isVendorItem = isVendorItem,
+		vendorUnit = vendorUnit,
+		vendorIsLive = vendorIsLive == true,
+		ahUnit = ahUnit,
+		ahSource = ahSource,
+		savingsPerUnit = savingsPerUnit,
+		overpayPerUnit = overpayPerUnit,
+		barteringRank = barteringRank,
+		hasHonored = hasHonored,
+		combinedMult = combinedMult,
+		discountLabel = discountLabel,
+	}
 end
 
 ---------------------------------------------------------------------------------------------------
