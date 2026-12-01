@@ -1049,6 +1049,215 @@ do
     ns.CurrentEconomyInfo = prevCurEcon
 end
 
+-- 14. Cycle 3 Audit Regressions (#1-#4)
+-- #1: Compact stacked focus bePanel overlap & 620x420 realListH >= 54px
+do
+    SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
+    SP.Layout(620, 420)
+    local used420 = view.heroCard:GetHeight() + 8 + view.chartCard:GetHeight() + 8 + view.insightCard:GetHeight() + 8
+    local avail420 = 420 - used420
+    check(avail420 >= 128 and view.holdingsCard:GetHeight() >= 128,
+        string.format("Stacked 620x420 leaves >=128px for holdingsCard (got avail=%d, h=%d)", avail420, view.holdingsCard:GetHeight()))
+    check(view.holdingsCard.listFrame:GetHeight() >= 54 and view.holdingsCard.listFrame:GetHeight() <= view.holdingsCard:GetHeight() - 74,
+        string.format("Stacked 620x420 realListH >= 54px ROW_H inside holdingsCard (got %d)", view.holdingsCard.listFrame:GetHeight()))
+    check(view._insightH == 102 and view.insightCard.bePanel:GetHeight() == 64,
+        "Stacked 620x420 records _insightH=102 and resizes bePanel height to 64px")
+
+    -- Focus a row in compact stacked mode (<130px insightH): gaugeTrack & gaugeDeltaFs hide to clear focusTfBtns
+    view.holdingsCard.rows[1]:Click("LeftButton")
+    local bp = view.insightCard.bePanel
+    check(not bp.gaugeTrack:IsShown() and not bp.gaugeTrack.fill:IsShown() and not bp.gaugeTrack.dot:IsShown()
+        and not bp.gaugeDeltaFs:IsShown(),
+        "Compact 620x420 focus hides bePanel gaugeTrack and gaugeDeltaFs to prevent focusTfBtns overlap")
+
+    SP.Layout(620, 480)
+    check(view._insightH == 112 and bp:GetHeight() == 74 and not bp.gaugeTrack:IsShown() and not bp.gaugeDeltaFs:IsShown(),
+        "Compact 620x480 focus (_insightH=112 < 130) keeps gaugeTrack and gaugeDeltaFs hidden")
+
+    -- Restoring full split layout (960x640, _insightH=144 >= 130) re-shows gaugeTrack & gaugeDeltaFs
+    SP.Layout(960, 640)
+    check(view._insightH == 144 and bp:GetHeight() == 106 and bp.gaugeTrack:IsShown() and bp.gaugeDeltaFs:IsShown(),
+        "Split 960x640 focus (_insightH=144 >= 130) re-shows bePanel gaugeTrack and gaugeDeltaFs")
+    view.insightCard.btnOverview:Click("LeftButton")
+end
+
+-- #2: Combat lockdown keyboard taint guard & deferred cleanup on pickerModal & gakModal
+do
+    local prevCombat = _G.InCombatLockdown
+    local prevSec = _G.issecretvalue
+    local inCombatFlag = false
+    _G.InCombatLockdown = function() return inCombatFlag end
+
+    for _, spec in ipairs({
+        { name = "pickerModal", modal = view.pickerModal },
+        { name = "gakModal", modal = view.gakModal },
+    }) do
+        local m = spec.modal
+        local nm = spec.name
+        inCombatFlag = false
+        m:Show()
+        check(m.keyboard == true and m._events.PLAYER_REGEN_DISABLED == true and not m._events.PLAYER_REGEN_ENABLED,
+            nm .. " OnShow enables keyboard and registers PLAYER_REGEN_DISABLED out of combat")
+
+        -- Entering combat disables keyboard immediately & listens for PLAYER_REGEN_ENABLED
+        m:GetScript("OnEvent")(m, "PLAYER_REGEN_DISABLED")
+        check(m.keyboard == false and m._events.PLAYER_REGEN_ENABLED == true,
+            nm .. " PLAYER_REGEN_DISABLED disables keyboard capture and registers PLAYER_REGEN_ENABLED")
+
+        -- Leaving combat while modal still open restores keyboard capture
+        m:GetScript("OnEvent")(m, "PLAYER_REGEN_ENABLED")
+        check(m.keyboard == true and not m._events.PLAYER_REGEN_ENABLED,
+            nm .. " PLAYER_REGEN_ENABLED restores keyboard when modal remains open")
+
+        -- Hiding during combat lockdown defers keyboard disable without touching protected API
+        inCombatFlag = true
+        m:Hide()
+        check(m.keyboard == true and m._pendingKeyDisable == true
+            and not m._events.PLAYER_REGEN_DISABLED and m._events.PLAYER_REGEN_ENABLED == true,
+            nm .. " OnHide during InCombatLockdown defers keyboard disable via _pendingKeyDisable + PLAYER_REGEN_ENABLED")
+
+        -- Leaving combat flushes deferred keyboard disable and unregisters PLAYER_REGEN_ENABLED
+        inCombatFlag = false
+        m:GetScript("OnEvent")(m, "PLAYER_REGEN_ENABLED")
+        check(m.keyboard == false and m._pendingKeyDisable == false and not m._events.PLAYER_REGEN_ENABLED,
+            nm .. " PLAYER_REGEN_ENABLED flushes deferred keyboard disable after combat")
+
+        -- Opening while already in combat skips protected EnableKeyboard until PLAYER_REGEN_ENABLED
+        inCombatFlag = true
+        m:Show()
+        check(m.keyboard == false and m._events.PLAYER_REGEN_DISABLED == true and m._events.PLAYER_REGEN_ENABLED == true,
+            nm .. " OnShow during InCombatLockdown defers keyboard enable to PLAYER_REGEN_ENABLED")
+        inCombatFlag = false
+        m:GetScript("OnEvent")(m, "PLAYER_REGEN_ENABLED")
+        check(m.keyboard == true and not m._events.PLAYER_REGEN_ENABLED,
+            nm .. " PLAYER_REGEN_ENABLED enables keyboard for modal opened during combat")
+
+        -- Secret key passed to OnKeyDown is safely ignored
+        _G.issecretvalue = function(v) return v == "SECRET_KEY" end
+        m:GetScript("OnKeyDown")(m, "SECRET_KEY")
+        check(m:IsShown() == true, nm .. " OnKeyDown ignores secret key safely")
+        _G.issecretvalue = prevSec
+
+        m:Hide()
+        check(m.keyboard == false and not m._events.PLAYER_REGEN_DISABLED and not m._events.PLAYER_REGEN_ENABLED,
+            nm .. " clean close leaves keyboard=false and no combat events registered")
+    end
+
+    _G.InCombatLockdown = prevCombat
+    _G.issecretvalue = prevSec
+end
+
+-- #3: Unpriced open valTop '-', dayTop '24h ' width+length gate, & Watchlist->Portfolio sort order
+do
+    local origList = view._filteredRows
+    local origOff = view._scrollOffset
+
+    -- Unpriced open holding renders '-' in muted ink (never '0c' in gold)
+    local unpricedRow = {
+        itemID = 77901, name = "Unpriced Relic", icon = 134400, quality = 3,
+        qty = 5, breakdown = { bags = 5 }, ahUnit = nil, netValue = 0, grossValue = 0,
+        isOpen = true, gak = 10000, breakEvenAH = 10527, totalPL = nil, dayDelta = nil,
+    }
+    -- Short 24h delta vs long 20-char 24h delta (+1,250,000g (+17.0%))
+    local shortDayRow = {
+        itemID = 77902, name = "Short Delta Ore", icon = 134400, quality = 2,
+        qty = 10, breakdown = { bags = 10 }, ahUnit = 10000, netValue = 95000, grossValue = 100000,
+        isOpen = true, gak = 8000, breakEvenAH = 8422, totalPL = 15000, totalPLPct = 18.75,
+        dayDelta = 50000, dayDeltaPct = 10.0,
+    }
+    local longDayRow = {
+        itemID = 77903, name = "Huge Delta Crystal", icon = 134400, quality = 4,
+        qty = 100, breakdown = { bags = 100 }, ahUnit = 100000000, netValue = 9500000000, grossValue = 10000000000,
+        isOpen = true, gak = 80000000, breakEvenAH = 84210527, totalPL = 1500000000, totalPLPct = 18.75,
+        dayDelta = 12500000000, dayDeltaPct = 17.0,
+    }
+
+    SP.Layout(1080, 640) -- wide right col (~480px -> dayW >= 146)
+    view._filteredRows = { unpricedRow, shortDayRow, longDayRow }
+    view._scrollOffset = 0
+    SP._Render.paintRowsOnly(view)
+
+    local pal = SP._H.getPalette()
+    local r1 = view.holdingsCard.rows[1]
+    local r1r, r1g, r1b = r1.valTop:GetTextColor()
+    check(r1.valTop:GetText() == "-",
+        "Unpriced open holding shows '-' in valTop instead of '0c' (got " .. tostring(r1.valTop:GetText()) .. ")")
+    check(math.abs(r1r - pal.textMuted[1]) < 0.01 and math.abs(r1g - pal.textMuted[2]) < 0.01 and math.abs(r1b - pal.textMuted[3]) < 0.01,
+        "Unpriced open holding valTop uses pal.textMuted ink instead of gold")
+
+    local r2Txt = view.holdingsCard.rows[2].dayTop:GetText()
+    local r3Txt = view.holdingsCard.rows[3].dayTop:GetText()
+    check(r2Txt:sub(1, 4) == "24h ",
+        "Wide dayTop with <=19 char delta keeps '24h ' prefix (got " .. tostring(r2Txt) .. ")")
+    check(r3Txt:sub(1, 4) ~= "24h " and r3Txt:find("+1,250,000g", 1, true) ~= nil,
+        "Wide dayTop with 20+ char delta omits '24h ' prefix to avoid clipping (got " .. tostring(r3Txt) .. ")")
+
+    -- Narrow right col (dayW < 146) omits '24h ' even on short deltas
+    SP.Layout(720, 620)
+    view._filteredRows = { unpricedRow, shortDayRow, longDayRow }
+    SP._Render.paintRowsOnly(view)
+    local r2Narrow = view.holdingsCard.rows[2].dayTop:GetText()
+    local r1NarrowDay = view.holdingsCard.rows[1].dayTop:GetText()
+    check(r2Narrow:sub(1, 4) ~= "24h ",
+        "Narrow dayTop (dayW < 146) omits '24h ' prefix (got " .. tostring(r2Narrow) .. ")")
+    check(r1NarrowDay == "-",
+        "Narrow unpriced open dayTop shows '-' without '24h ' (got " .. tostring(r1NarrowDay) .. ")")
+
+    view._filteredRows = origList
+    view._scrollOffset = origOff
+    SP.Layout(960, 640)
+    SP._Render.paintRowsOnly(view)
+
+    -- Watchlist -> Portfolio insert sorts portList by netValue desc, qty desc, name asc
+    local econ = tostring(view._econ or "Normal-Horde")
+    M.SetTracked(77801, false, econ)
+    view._pickerRawCache = {
+        [econ .. "|portfolio"] = {
+            { itemID = 77810, name = "High Value", qty = 5, netValue = 500000, tracked = true, inPortfolio = true },
+            { itemID = 77811, name = "Low Value", qty = 2, netValue = 100000, tracked = true, inPortfolio = true },
+        },
+        [econ .. "|watchlist"] = {
+            { itemID = 77801, name = "Mid Watchlist", qty = 3, netValue = 300000, tracked = false, inWatchlist = true },
+        },
+    }
+    view._pickerScope = "watchlist"
+    view._pickerSearch = ""
+    view._pickerOffset = 0
+    view.pickerModal:Show()
+    SP._Render.filterPickerCandidates(view)
+    SP._Render.paintPickerRowsOnly(view)
+    view.pickerModal.rows[1]:Click("LeftButton")
+    local portList = view._pickerRawCache[econ .. "|portfolio"]
+    check(#portList == 3 and portList[1].itemID == 77810 and portList[2].itemID == 77801 and portList[3].itemID == 77811,
+        "Watchlist->Portfolio insert keeps portList sorted by netValue desc (500k -> 300k -> 100k)")
+    view.pickerModal:Hide()
+    M.SetTracked(77801, false, econ)
+    view._pickerRawCache = {}
+    SP.Refresh({ econInfo = { effectiveKey = econ }, counts = {} })
+end
+
+-- #4: Light Mode chart hover readout pill uses crisp (0.89, 0.90, 0.94, 0.96) backdrop
+do
+    if MerchantMasterAPI and MerchantMasterAPI.SetSkin and Theme and Theme.SetMode then
+        MerchantMasterAPI.SetSkin("standard")
+        Theme.SetMode("light")
+        local h1 = view.chartCard.plot.hits and view.chartCard.plot.hits[1]
+        check(h1 and h1:IsShown() and type(h1:GetScript("OnEnter")) == "function",
+            "Chart hit target[1] is active for Light Mode hover pill check")
+        h1:GetScript("OnEnter")(h1)
+        local bg = view.chartCard.plot.hoverPillBg and view.chartCard.plot.hoverPillBg._colorTexture
+        check(type(bg) == "table"
+            and math.abs(bg[1] - 0.89) < 0.001
+            and math.abs(bg[2] - 0.90) < 0.001
+            and math.abs(bg[3] - 0.94) < 0.001
+            and math.abs(bg[4] - 0.96) < 0.001,
+            "Standard Light chart hover pill uses crisp (0.89, 0.90, 0.94, 0.96) backdrop")
+        h1:GetScript("OnLeave")(h1)
+        Theme.SetMode("dark")
+        MerchantMasterAPI.SetSkin("goblin")
+    end
+end
+
 -- Restore globals cleanly
 M.Invalidate()
 _G.MerchantMasterDB = prevDB

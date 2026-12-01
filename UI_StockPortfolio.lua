@@ -566,26 +566,69 @@ end
 
 function H.bindEscapeClose(modal)
     if not modal or type(modal.SetScript) ~= "function" then return end
+    modal._pendingKeyDisable = false
+    local function inCombat()
+        return _G.InCombatLockdown and _G.InCombatLockdown() == true
+    end
+    local function regEv(ev)
+        if modal.RegisterEvent then pcall(modal.RegisterEvent, modal, ev) end
+    end
+    local function unregEv(ev)
+        if modal.UnregisterEvent then pcall(modal.UnregisterEvent, modal, ev) end
+    end
     local function setKeyCapture(on)
-        if _G.InCombatLockdown and _G.InCombatLockdown() then return end
+        if inCombat() then return false end
         if modal.EnableKeyboard then pcall(modal.EnableKeyboard, modal, on) end
         if modal.SetPropagateKeyboardInput then pcall(modal.SetPropagateKeyboardInput, modal, true) end
+        return true
     end
-    modal:SetScript("OnShow", function() setKeyCapture(true) end)
+    modal:SetScript("OnShow", function()
+        modal._pendingKeyDisable = false
+        regEv("PLAYER_REGEN_DISABLED")
+        if not setKeyCapture(true) then
+            regEv("PLAYER_REGEN_ENABLED")
+        else
+            unregEv("PLAYER_REGEN_ENABLED")
+        end
+    end)
     modal:SetScript("OnHide", function()
-        setKeyCapture(false)
+        unregEv("PLAYER_REGEN_DISABLED")
+        if inCombat() then
+            modal._pendingKeyDisable = true
+            regEv("PLAYER_REGEN_ENABLED")
+        else
+            modal._pendingKeyDisable = false
+            setKeyCapture(false)
+            unregEv("PLAYER_REGEN_ENABLED")
+        end
         if modal.input and modal.input.ClearFocus then pcall(modal.input.ClearFocus, modal.input) end
         if modal.searchBox and modal.searchBox.ClearFocus then pcall(modal.searchBox.ClearFocus, modal.searchBox) end
         if modal.scrollbar and modal.scrollbar.StopDrag then modal.scrollbar:StopDrag() end
         modal._itemID = nil
     end)
+    modal:SetScript("OnEvent", function(self, ev)
+        if ev == "PLAYER_REGEN_DISABLED" then
+            setKeyCapture(false)
+            regEv("PLAYER_REGEN_ENABLED")
+        elseif ev == "PLAYER_REGEN_ENABLED" then
+            if inCombat() then return end
+            if self._pendingKeyDisable or not H.shown(self) then
+                self._pendingKeyDisable = false
+                setKeyCapture(false)
+            else
+                setKeyCapture(true)
+            end
+            unregEv("PLAYER_REGEN_ENABLED")
+        end
+    end)
     modal:SetScript("OnKeyDown", function(self, key)
+        if H.isSecret(key) then return end
         if key == "ESCAPE" then
-            if not (_G.InCombatLockdown and _G.InCombatLockdown()) and self.SetPropagateKeyboardInput then
+            if not inCombat() and self.SetPropagateKeyboardInput then
                 pcall(self.SetPropagateKeyboardInput, self, false)
             end
             self:Hide()
-        elseif not (_G.InCombatLockdown and _G.InCombatLockdown()) and self.SetPropagateKeyboardInput then
+        elseif not inCombat() and self.SetPropagateKeyboardInput then
             pcall(self.SetPropagateKeyboardInput, self, true)
         end
     end)
@@ -2256,6 +2299,15 @@ function Builders.pickerModal(view)
                 end
                 if not found then
                     portList[#portList + 1] = cand
+                    table.sort(portList, function(a, b)
+                        if (a.netValue or 0) ~= (b.netValue or 0) then
+                            return (a.netValue or 0) > (b.netValue or 0)
+                        end
+                        if (a.qty or 0) ~= (b.qty or 0) then
+                            return (a.qty or 0) > (b.qty or 0)
+                        end
+                        return tostring(a.name or "") < tostring(b.name or "")
+                    end)
                 end
             end
         end
@@ -2569,7 +2621,7 @@ function Render.showChartHover(view, pt, px, py, col)
         plot.hoverPillBg:SetPoint("TOPLEFT", plot, "TOPLEFT", pillX, -3)
         plot.hoverPillBg:SetSize(pillW, 16)
         if pal.mode == "light" then
-            plot.hoverPillBg:SetColorTexture(1, 1, 1, 0.92)
+            plot.hoverPillBg:SetColorTexture(0.89, 0.90, 0.94, 0.96)
         else
             plot.hoverPillBg:SetColorTexture(0.03, 0.06, 0.05, 0.88)
         end
@@ -2788,7 +2840,7 @@ function Render.paintChart(view)
     H.setTextColor(card.periodLblFs, pal.textSecondary or pal.textMuted)
 
     local pw = max(140, (plot.GetWidth and plot:GetWidth()) or 420)
-    local ph = max(80, (plot.GetHeight and plot:GetHeight()) or 180)
+    local ph = max(20, (plot.GetHeight and plot:GetHeight()) or 180)
 
     local vals = {}
     for i, p in ipairs(pts) do
@@ -3050,7 +3102,7 @@ function Render.paintInsightOverview(view)
 
     local cardW = max(240, (card.GetWidth and card:GetWidth()) or (view._leftColW or 460))
     local barW = max(120, cardW - 24)
-    local cardH = max(116, (card.GetHeight and card:GetHeight()) or C.INSIGHT_H)
+    local cardH = max(96, (card.GetHeight and card:GetHeight()) or (view._insightH or C.INSIGHT_H))
 
     if #slices == 0 then
         for i = 1, 6 do card.allocSegs[i]:Hide() end
@@ -3111,12 +3163,13 @@ function Render.paintInsightOverview(view)
     -- Bottom 3 Mini-Metric Tiles
     local tileGap = 6
     local tileW = floor((barW - tileGap * 2) / 3)
-    local tileH = max(40, cardH - 68)
+    local tileTopY = (cardH < 108) and -58 or -62
+    local tileH = (cardH < 108) and max(38, cardH - 62) or max(40, cardH - 68)
     local tileNameCap = (tileW < 126) and 11 or 15
     local tiles = { card.gainerBox, card.loserBox, card.feeBox }
     for idx, tile in ipairs(tiles) do
         tile:ClearAllPoints()
-        tile:SetPoint("TOPLEFT", card.overviewPane, "TOPLEFT", 12 + (idx - 1) * (tileW + tileGap), -62)
+        tile:SetPoint("TOPLEFT", card.overviewPane, "TOPLEFT", 12 + (idx - 1) * (tileW + tileGap), tileTopY)
         tile:SetSize(max(60, tileW), tileH)
         tile.bg:SetColorTexture(altCol[1], altCol[2], altCol[3], isLight and 0.80 or 0.66)
         H.setTextColor(tile.lbl, pal.textMuted)
@@ -3217,36 +3270,46 @@ function Render.paintInsightFocus(view, row)
     H.setTextColor(bp.beValFs, series.breakEvenAH and gold or pal.textMuted)
 
     local gt = bp.gaugeTrack
-    gt.bg:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], 0.30)
-    gt.midTick:SetColorTexture(gold[1], gold[2], gold[3], 0.90)
-    local trackW = max(60, (gt.GetWidth and gt:GetWidth()) or 96)
-    if series.vsBreakEvenPct ~= nil then
-        local clampedPct = H.clamp(series.vsBreakEvenPct, -50, 50)
-        local frac = 0.5 + (clampedPct / 100)
-        local col = (series.vsBreakEven >= 0) and gainCol or lossCol
-        gt.fill:ClearAllPoints()
-        if series.vsBreakEven >= 0 then
-            local fw = max(2, floor((frac - 0.5) * trackW + 0.5))
-            gt.fill:SetPoint("LEFT", gt, "CENTER", 0, 0)
-            gt.fill:SetSize(fw, 6)
-        else
-            local fw = max(2, floor((0.5 - frac) * trackW + 0.5))
-            gt.fill:SetPoint("RIGHT", gt, "CENTER", 0, 0)
-            gt.fill:SetSize(fw, 6)
-        end
-        gt.fill:SetColorTexture(col[1], col[2], col[3], 0.85)
-        gt.fill:Show()
-        gt.dot:ClearAllPoints()
-        gt.dot:SetPoint("CENTER", gt, "LEFT", H.clamp(frac * trackW, 4, trackW - 4), 0)
-        gt.dot:SetVertexColor(col[1], col[2], col[3], 1)
-        gt.dot:Show()
-        bp.gaugeDeltaFs:SetText(H.fmtPct(series.vsBreakEvenPct, true, 1) .. " vs BE")
-        H.setTextColor(bp.gaugeDeltaFs, col)
-    else
+    local compactBe = ((view._insightH or C.INSIGHT_H) < 130)
+    if compactBe then
+        gt:Hide()
         gt.fill:Hide()
         gt.dot:Hide()
-        bp.gaugeDeltaFs:SetText("Set GAK for BE")
-        H.setTextColor(bp.gaugeDeltaFs, pal.textMuted)
+        bp.gaugeDeltaFs:Hide()
+    else
+        gt:Show()
+        bp.gaugeDeltaFs:Show()
+        gt.bg:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], 0.30)
+        gt.midTick:SetColorTexture(gold[1], gold[2], gold[3], 0.90)
+        local trackW = max(60, (gt.GetWidth and gt:GetWidth()) or 96)
+        if series.vsBreakEvenPct ~= nil then
+            local clampedPct = H.clamp(series.vsBreakEvenPct, -50, 50)
+            local frac = 0.5 + (clampedPct / 100)
+            local col = (series.vsBreakEven >= 0) and gainCol or lossCol
+            gt.fill:ClearAllPoints()
+            if series.vsBreakEven >= 0 then
+                local fw = max(2, floor((frac - 0.5) * trackW + 0.5))
+                gt.fill:SetPoint("LEFT", gt, "CENTER", 0, 0)
+                gt.fill:SetSize(fw, 6)
+            else
+                local fw = max(2, floor((0.5 - frac) * trackW + 0.5))
+                gt.fill:SetPoint("RIGHT", gt, "CENTER", 0, 0)
+                gt.fill:SetSize(fw, 6)
+            end
+            gt.fill:SetColorTexture(col[1], col[2], col[3], 0.85)
+            gt.fill:Show()
+            gt.dot:ClearAllPoints()
+            gt.dot:SetPoint("CENTER", gt, "LEFT", H.clamp(frac * trackW, 4, trackW - 4), 0)
+            gt.dot:SetVertexColor(col[1], col[2], col[3], 1)
+            gt.dot:Show()
+            bp.gaugeDeltaFs:SetText(H.fmtPct(series.vsBreakEvenPct, true, 1) .. " vs BE")
+            H.setTextColor(bp.gaugeDeltaFs, col)
+        else
+            gt.fill:Hide()
+            gt.dot:Hide()
+            bp.gaugeDeltaFs:SetText("Set GAK for BE")
+            H.setTextColor(bp.gaugeDeltaFs, pal.textMuted)
+        end
     end
 
     -- Paint Focus Smooth Glowing Curve + Break-Even Reference Line
@@ -3493,8 +3556,13 @@ function Render.paintRowsOnly(view)
             end
 
             if row.isOpen then
-                rf.valTop:SetText(H.fmtMoneyShort(row.netValue))
-                H.setTextColor(rf.valTop, gold)
+                if row.ahUnit and row.ahUnit > 0 then
+                    rf.valTop:SetText(H.fmtMoneyShort(row.netValue))
+                    H.setTextColor(rf.valTop, gold)
+                else
+                    rf.valTop:SetText("-")
+                    H.setTextColor(rf.valTop, pal.textMuted)
+                end
             else
                 rf.valTop:SetText("Closed")
                 H.setTextColor(rf.valTop, pal.textMuted)
@@ -3515,14 +3583,15 @@ function Render.paintRowsOnly(view)
 
             if row.dayDelta ~= nil then
                 local dc = (row.dayDelta > 0 and gainCol) or (row.dayDelta < 0 and lossCol) or pal.textMuted
-                local prefix = (dayW >= 136) and "24h " or ""
-                rf.dayTop:SetText(format("%s%s (%s)", prefix, H.fmtMoneyShort(row.dayDelta, true), H.fmtPct(row.dayDeltaPct, true, 1)))
+                local baseDay = format("%s (%s)", H.fmtMoneyShort(row.dayDelta, true), H.fmtPct(row.dayDeltaPct, true, 1))
+                local prefix = (dayW >= 146 and #baseDay <= 19) and "24h " or ""
+                rf.dayTop:SetText(prefix .. baseDay)
                 H.setTextColor(rf.dayTop, dc)
             elseif not row.isOpen then
                 rf.dayTop:SetText("0 held")
                 H.setTextColor(rf.dayTop, pal.textMuted)
             else
-                rf.dayTop:SetText((dayW >= 136) and "24h -" or "-")
+                rf.dayTop:SetText((dayW >= 146) and "24h -" or "-")
                 H.setTextColor(rf.dayTop, pal.textMuted)
             end
         else
@@ -4043,6 +4112,7 @@ function SP.Layout(width, height)
 
         local heroH = C.HERO_H
         local insightH = (h >= 600) and 144 or 136
+        view._insightH = insightH
         local chartH = max(180, h - heroH - insightH - C.CARD_GAP * 2)
 
         hero:ClearAllPoints()
@@ -4069,6 +4139,9 @@ function SP.Layout(width, height)
         if insight.focusPlot then
             insight.focusPlot:SetSize(max(120, leftW - 138), max(54, insightH - 48))
         end
+        if insight.bePanel then
+            insight.bePanel:SetHeight(max(60, insightH - 38))
+        end
         if insight.barTrack then
             insight.barTrack:SetSize(max(120, leftW - 24), 15)
         end
@@ -4089,11 +4162,13 @@ function SP.Layout(width, height)
         view._leftColW = w
         view._rightColW = w
 
-        local heroH = (h < 560) and 76 or C.HERO_H
-        local insightH = (h < 580) and 112 or 136
-        local chartH = H.clamp(h - heroH - insightH - 188 - C.CARD_GAP * 3, 124, 212)
+        local heroH = (h < 480) and 70 or ((h < 560) and 76 or C.HERO_H)
+        local insightH = (h < 480) and 102 or ((h < 580) and 112 or 136)
+        view._insightH = insightH
+        local minChartH = (h < 480) and 96 or 124
+        local chartH = H.clamp(h - heroH - insightH - 188 - C.CARD_GAP * 3, minChartH, 212)
         local holdTop = heroH + C.CARD_GAP + chartH + C.CARD_GAP + insightH + C.CARD_GAP
-        local realHoldH = max(130, h - holdTop)
+        local realHoldH = max(96, h - holdTop)
 
         hero:ClearAllPoints()
         hero:SetPoint("TOPLEFT", view, "TOPLEFT", 0, 0)
@@ -4116,16 +4191,19 @@ function SP.Layout(width, height)
         hold:SetSize(w, realHoldH)
 
         if chart.plot then
-            chart.plot:SetSize(max(140, w - 78), max(60, chartH - 80))
+            chart.plot:SetSize(max(140, w - 78), max(20, chartH - 80))
         end
         if insight.focusPlot then
             insight.focusPlot:SetSize(max(120, w - 138), max(46, insightH - 48))
+        end
+        if insight.bePanel then
+            insight.bePanel:SetHeight(max(60, insightH - 38))
         end
         if insight.barTrack then
             insight.barTrack:SetSize(max(120, w - 24), 15)
         end
 
-        local listH = max(60, realHoldH - 74)
+        local listH = max(54, realHoldH - 74)
         view._layoutListH = listH
         if hold.listFrame then
             hold.listFrame:SetSize(max(120, w - 16), listH)
