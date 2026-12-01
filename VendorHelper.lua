@@ -475,12 +475,12 @@ local function getItemInfoCached(itemID, itemLink, fallbackName)
     return quality, classID, isCraftingReagent, maxStack, icon
 end
 
-function VH.ClassifyVendorItem(itemID, itemLink, fallbackName, preClassID, preIsCraftingReagent)
-    if hasSecret(itemID, itemLink, fallbackName, preClassID, preIsCraftingReagent) then
+function VH.ClassifyVendorItem(itemID, itemLink, fallbackName, preClassID, preIsCraftingReagent, preQueried)
+    if hasSecret(itemID, itemLink, fallbackName, preClassID, preIsCraftingReagent, preQueried) then
         return "other"
     end
     local classID, isCraftingReagent = preClassID, preIsCraftingReagent
-    if classID == nil and isCraftingReagent == nil then
+    if (not preQueried) and classID == nil and isCraftingReagent == nil then
         local _, qClassID, qIsReagent = getItemInfoCached(itemID, itemLink, fallbackName)
         classID = qClassID
         isCraftingReagent = qIsReagent
@@ -808,7 +808,7 @@ local function readSingleMerchantSlot(slot)
     local ext = (hasExtendedCost == true)
     local purch = (isPurchasable ~= false)
     local priceUnknown = (price == nil and not ext)
-    local cat = VH.ClassifyVendorItem(itemID, link, name, classID, isCraftingReagent)
+    local cat = VH.ClassifyVendorItem(itemID, link, name, classID, isCraftingReagent, true)
     local isReagentBagEligible = (isCraftingReagent == true) or (classID == 7)
     local dispName = (type(name) == "string" and name ~= "") and name or ("Item #" .. tostring(itemID or slot))
 
@@ -1206,6 +1206,23 @@ local function scheduleSettledNextStep()
     return true
 end
 
+local function syncLiveSlotInCache(liveSlot, packsBought)
+    if not liveSlot or not state.items then return end
+    for i = 1, #state.items do
+        local it = state.items[i]
+        if it and ((liveSlot.slot and it.slot == liveSlot.slot)
+            or (liveSlot.itemID and it.itemID == liveSlot.itemID)) then
+            local avail = liveSlot.numAvailable
+            if avail and avail > 0 and packsBought and packsBought > 0 then
+                avail = math.max(0, avail - packsBought)
+            end
+            it.numAvailable = avail
+            it.canBuy = (not it.hasExtendedCost) and (not it.priceUnknown) and (it.isPurchasable ~= false) and (avail ~= 0)
+            break
+        end
+    end
+end
+
 function VH.Step()
     if not state.active or not state.batch then return false, "inactive" end
     if not isMerchantAvailable() then
@@ -1289,7 +1306,8 @@ function VH.Step()
         state.statusText = string.format("Click Next to continue (%d/%d)",
             b.boughtUnits or 0, b.totalTargetUnits or 0)
         state.statusKind = "warning"
-        if VH.RefreshUI then VH.RefreshUI() end
+        syncLiveSlotInCache(liveSlot, 0)
+        if VH.RenderCachedUI then VH.RenderCachedUI() elseif VH.RefreshUI then VH.RefreshUI() end
         return true, "click_stepper"
     end
     if not okBuy then
@@ -1301,6 +1319,7 @@ function VH.Step()
     table.remove(chunks, 1)
     b.boughtUnits = (b.boughtUnits or 0) + nextUnits
     b.totalSpentEst = (b.totalSpentEst or 0) + chunkCost
+    syncLiveSlotInCache(liveSlot, packs)
 
     if clampedByLiveStock then
         b.remainingChunks = {}
@@ -1326,7 +1345,7 @@ function VH.Step()
         state.statusText = string.format("Click Next to continue (%d/%d)",
             b.boughtUnits, b.totalTargetUnits or b.boughtUnits)
         state.statusKind = "warning"
-        if VH.RefreshUI then VH.RefreshUI() end
+        if VH.RenderCachedUI then VH.RenderCachedUI() elseif VH.RefreshUI then VH.RefreshUI() end
         return true, "click_stepper"
     end
 
@@ -1336,7 +1355,7 @@ function VH.Step()
     state.statusText = string.format("Buying %d/%d %s...",
         b.boughtUnits, b.totalTargetUnits or b.boughtUnits, tostring(b.name or ""))
     state.statusKind = "blue"
-    if VH.RefreshUI then VH.RefreshUI() end
+    if VH.RenderCachedUI then VH.RenderCachedUI() elseif VH.RefreshUI then VH.RefreshUI() end
     armStallWatchdog(stepSerial)
     return true, "stepped"
 end
@@ -1903,6 +1922,12 @@ local function createVendorPanel(mf)
         end, { fontSize = 9.5, radius = 6, weight = "semibold" })
         stackBtn:SetPoint("RIGHT", row, "RIGHT", -4, 0)
         if stackBtn.SetMotionScriptsWhileDisabled then stackBtn:SetMotionScriptsWhileDisabled(true) end
+        if stackBtn.EnableMouseWheel then stackBtn:EnableMouseWheel(true) end
+        if stackBtn.SetScript then
+            stackBtn:SetScript("OnMouseWheel", function(_, delta)
+                handleWheel(delta)
+            end)
+        end
         attachVendorTooltip(stackBtn,
             function(self)
                 local e = self:GetParent() and self:GetParent()._entry
@@ -2623,7 +2648,7 @@ function VH.RenderCachedUI()
     end
 
     local hiddenOverflow = math.max(0, total - ((state.page - 1) * pageSize + visibleCount))
-    local rowsHeight = (visibleCount > 0) and (visibleCount * 28) or 36
+    local rowsHeight = hasPager and (pageSize * 28) or ((visibleCount > 0) and (visibleCount * 28) or 36)
     local pagerTopY = -(VH.LIST_TOP_Y + rowsHeight + 2)
 
     if panel._listScrollHost and panel._listScrollHost.SetHeight then
@@ -2800,7 +2825,7 @@ local function isPendingOrListedItem(itemID)
     if not items or #items == 0 then return false end
     for i = 1, #items do
         local it = items[i]
-        if it and (it.itemID == id or it.itemID == nil or it._infoPending) then
+        if it and (it.itemID == id or it.itemID == nil) then
             return true
         end
     end

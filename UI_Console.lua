@@ -4362,17 +4362,38 @@ function state.newCardVScroll(card, flow, extraFn)
 			sc.items[#sc.items + 1] = { obj = obj, pts = pts }
 		end
 	end
+	local function bindChildWheel(obj)
+		if not obj or obj == card or obj == sc.bar or obj._cardVScrollWheelBound then return end
+		if type(obj.EnableMouseWheel) ~= "function" then return end
+		if type(obj.IsMouseEnabled) == "function" and not obj:IsMouseEnabled() then return end
+		obj._cardVScrollWheelBound = true
+		obj:EnableMouseWheel(true)
+		local wheelFn = function(_, delta)
+			if sc.maxOff > 0 then sc.scrollBy(delta) end
+		end
+		if type(obj.HookScript) == "function" and type(obj.GetScript) == "function" and obj:GetScript("OnMouseWheel") then
+			obj:HookScript("OnMouseWheel", wheelFn)
+		elseif type(obj.SetScript) == "function" then
+			obj:SetScript("OnMouseWheel", wheelFn)
+		end
+	end
 	local function capture()
 		sc.items = {}
 		seen = {}
 		if type(card.GetChildren) == "function" then
-			for _, ch in ipairs({ card:GetChildren() }) do capturePoints(ch) end
+			for _, ch in ipairs({ card:GetChildren() }) do
+				capturePoints(ch)
+				bindChildWheel(ch)
+			end
 		end
 		if type(card.GetRegions) == "function" then
 			for _, rg in ipairs({ card:GetRegions() }) do capturePoints(rg) end
 		end
 		if type(extraFn) == "function" then
-			for _, obj in ipairs(extraFn() or {}) do capturePoints(obj) end
+			for _, obj in ipairs(extraFn() or {}) do
+				capturePoints(obj)
+				bindChildWheel(obj)
+			end
 		end
 		sc.captured = true
 	end
@@ -4665,8 +4686,8 @@ local function buildAddonUIView(parent)
 			},
 		}
 		for i, ms in ipairs(minStyles) do
-			local btn = createButton(leftCard, ms.label, 218, 24, { variant = "secondary", fontSize = 10.5 })
-			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 224, -362)
+			local btn = createButton(leftCard, ms.label, 212, 24, { variant = "secondary", fontSize = 10 })
+			btn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + (i - 1) * 220, -362)
 			if btn.HookScript then
 				btn:HookScript("OnEnter", function()
 					state.uiPreview.minimizedStyle = ms.key
@@ -4747,11 +4768,16 @@ local function buildAddonUIView(parent)
 
 	local pHeaderFs = makeFs(rightCard, 13, "semibold", "text")
 	pHeaderFs:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -12)
+	if pHeaderFs.SetWordWrap then pHeaderFs:SetWordWrap(false) end
+	if pHeaderFs.SetMaxLines then pHeaderFs:SetMaxLines(1) end
 	pHeaderFs:SetText("Live Preview")
 	uv.pHeaderFs = pHeaderFs
 
 	local pMetaFs = makeFs(rightCard, 11, "regular", "textSecondary", "RIGHT")
+	pMetaFs:SetPoint("LEFT", pHeaderFs, "RIGHT", 10, 0)
 	pMetaFs:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -13)
+	if pMetaFs.SetWordWrap then pMetaFs:SetWordWrap(false) end
+	if pMetaFs.SetMaxLines then pMetaFs:SetMaxLines(1) end
 	pMetaFs:SetText("--")
 	uv.pMetaFs = pMetaFs
 
@@ -4959,8 +4985,10 @@ local function buildAddonUIView(parent)
 		end
 
 		pHeaderFs:SetText(isHovering and "Live Preview (Hovering)" or "Live Preview (Active)")
-		local minHudTag = (pMinStyle == "pill") and "Pill 512x48 (Drawer)" or "Strip 792x46"
-		pMetaFs:SetText(format("Skin: %s  |  Table: %s  |  Price: %s  |  HUD: %s",
+		local minHudTag = (pMinStyle == "pill") and "Pill 512x48" or "Strip 792x46"
+		local rcW = (rightCard.GetWidth and tonumber(rightCard:GetWidth())) or 520
+		applyFont(pMetaFs, (rcW > 0 and rcW < 580) and 10 or 11, "regular")
+		pMetaFs:SetText(format("Skin: %s | Table: %s | Price: %s | HUD: %s",
 			pSkin == "standard" and ("standard-" .. pMode) or pSkin, pTbl, pPriceLabel, minHudTag))
 		if state.uiPreview.minimizedStyle == "pill" then
 			pFooterFs:SetText("Minimized HUD: Minimal Pill (512x48) + Pop-Down Drawer (24H Gain, Today's Profit, 1-click tools, Cart Refresh).")
@@ -5054,7 +5082,10 @@ local function buildAddonUIView(parent)
 	function uv.layout()
 		local w = (frame.GetWidth and frame:GetWidth()) or 1000
 		if w <= 0 then w = 1000 end
-		leftCard:SetWidth(max(450, floor((w - 10) * 0.47)))
+		local lcW = max(450, floor((w - 10) * 0.47))
+		leftCard:SetWidth(lcW)
+		local rcW = max(100, w - lcW - 10)
+		applyFont(pMetaFs, (rcW < 580) and 10 or 11, "regular")
 		local mw = (miniWin.GetWidth and miniWin:GetWidth()) or 480
 		if mw <= 0 then mw = 480 end
 

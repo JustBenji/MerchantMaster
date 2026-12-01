@@ -967,6 +967,15 @@ do
 	local filtersTip = table.concat(GameTooltip._lines or {}, "\n"):lower()
 	check(filtersTip:find("category", 1, true) ~= nil, "All Items filtersButton tooltip mentions category")
 	view.filtersButton:GetScript("OnLeave")(view.filtersButton)
+
+	-- Cycle 2 UI regressions: Item Quick Look marks Market value (7D AVG) and Vendor sell (NPC) fixed=true
+	local qlData = ns.RecipeStats and ns.RecipeStats.BuildItemQuickLook and ns.RecipeStats.BuildItemQuickLook({ itemID = 13512, name = "Flask of Supreme Power" }, { db = MerchantMasterDB, window = "7d" })
+	check(qlData and qlData.overviewRows and qlData.overviewRows[2].key == "marketValue"
+		and qlData.overviewRows[2].fixed == true and qlData.overviewRows[2].tag == "7D AVG",
+		"Item Quick Look Market value row marked fixed=true with tag '7D AVG'")
+	check(qlData and qlData.overviewRows and qlData.overviewRows[3].key == "vendorSell"
+		and qlData.overviewRows[3].fixed == true and qlData.overviewRows[3].tag == "NPC",
+		"Item Quick Look Vendor sell row marked fixed=true with tag 'NPC'")
 end
 
 print(string.format("OK: test_all_items (%d assertions)", host.assertions()))

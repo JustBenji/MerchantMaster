@@ -254,11 +254,29 @@ local function visibleTextLen(txt)
 	return #s
 end
 
-local function applyAdaptiveFont(fs, baseSize, weight, txt)
+local function applyAdaptiveFont(fs, baseSize, weight, txt, mode)
 	if not fs then return end
 	local s = tostring(txt or "")
-	local shrink = (s:find("|T", 1, true) ~= nil) or (visibleTextLen(s) > 16)
-	local targetSize = shrink and (baseSize - 1) or baseSize
+	local hasIcons = (s:find("|T", 1, true) ~= nil)
+	local visLen = visibleTextLen(s)
+	local targetSize = baseSize
+	if mode == "pill_wealth" then
+		if visLen > 15 or (hasIcons and visLen > 12) then
+			targetSize = math.max(9, baseSize - 2)
+		elseif hasIcons or visLen > 11 then
+			targetSize = baseSize - 1
+		end
+	elseif mode == "drawer_metric" then
+		if visLen > 20 or (hasIcons and visLen > 16) then
+			targetSize = baseSize - 2
+		elseif hasIcons or visLen > 16 then
+			targetSize = baseSize - 1
+		end
+	else
+		if hasIcons or visLen > 16 then
+			targetSize = baseSize - 1
+		end
+	end
 	if fs._mmAdaptiveSize ~= targetSize then
 		fs._mmAdaptiveSize = targetSize
 		applyFont(fs, targetSize, weight)
@@ -371,9 +389,21 @@ function MinimizedBar.CollectTelemetry(appRef)
 	local sessionPnL = 0
 	local todaySalesCount = 0
 
+	local pf = nil
+	local Model = ns.Analytics and ns.Analytics.Model
+	if Model and type(Model.Compute) == "function" then
+		local okP, resP = pcall(Model.Compute, "portfolio", { char = "all", econ = econKey, period = "7d" })
+		if okP and type(resP) == "table" then
+			pf = resP
+			latestGold = safeNum(pf.latestGold, 0) or 0
+			latestItems = safeNum(pf.latestItems, 0) or 0
+			latestListed = safeNum(pf.latestListed, 0) or 0
+		end
+	end
+
 	local Brief = ns.DashboardBrief
 	if Brief and type(Brief.BuildWealthChartSeries) == "function" then
-		local ok, series = pcall(Brief.BuildWealthChartSeries, "hourly", "24h", econKey)
+		local ok, series = pcall(Brief.BuildWealthChartSeries, "hourly", "24h", econKey, pf)
 		if ok and type(series) == "table" then
 			wealthTotal = safeNum(series.latestTotal, 0) or 0
 			change24h = safeNum(series.change24h, 0) or 0
@@ -382,22 +412,12 @@ function MinimizedBar.CollectTelemetry(appRef)
 			end
 		end
 	end
+	if wealthTotal == 0 and type(pf) == "table" then
+		wealthTotal = safeNum(pf.latestTotal, 0) or 0
+	end
 	if wealthTotal == 0 and #wealthPoints == 0 and type(_G.GetMoney) == "function" then
 		local okM, money = pcall(_G.GetMoney)
 		if okM then wealthTotal = safeNum(money, 0) or 0 end
-	end
-
-	local Model = ns.Analytics and ns.Analytics.Model
-	if Model and type(Model.Compute) == "function" then
-		local okP, pf = pcall(Model.Compute, "portfolio", { char = "all", econ = econKey, period = "7d" })
-		if okP and type(pf) == "table" then
-			latestGold = safeNum(pf.latestGold, 0) or 0
-			latestItems = safeNum(pf.latestItems, 0) or 0
-			latestListed = safeNum(pf.latestListed, 0) or 0
-			if wealthTotal == 0 then
-				wealthTotal = safeNum(pf.latestTotal, 0) or 0
-			end
-		end
 	end
 	if latestGold == 0 and latestItems == 0 and latestListed == 0 and type(_G.GetMoney) == "function" then
 		local okM, money = pcall(_G.GetMoney)
@@ -667,15 +687,37 @@ local function showDrawerCartQRTooltip(owner)
 	_G.GameTooltip:Show()
 end
 
+local function hookOrSet(frame, scriptName, fn)
+	if not (frame and fn) then return end
+	if type(frame.HookScript) == "function" then
+		local ok = pcall(frame.HookScript, frame, scriptName, fn)
+		if ok then return end
+	end
+	if type(frame.SetScript) == "function" then
+		frame:SetScript(scriptName, fn)
+	end
+end
+
 local function makeWindowControl(parent, kind, size, onClick, tooltip)
 	local hostAnim = ns._mmHostAnim
 	if hostAnim and type(hostAnim.CreateWindowControlButton) == "function" then
 		local b = hostAnim.CreateWindowControlButton(parent, kind, onClick, {
 			size = size,
-			tooltip = tooltip,
+			tooltip = false,
 		})
 		if b then
 			b:SetSize(size, size)
+			if tooltip and tooltip ~= "" then
+				hookOrSet(b, "OnEnter", function(self)
+					if _G.GameTooltip then
+						_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
+						_G.GameTooltip:AddLine(tooltip, 1, 1, 1)
+						liftTooltip()
+						_G.GameTooltip:Show()
+					end
+				end)
+				hookOrSet(b, "OnLeave", hideTooltip)
+			end
 			return b
 		end
 	end
@@ -927,6 +969,8 @@ local function buildStripView(root)
 	wealthFs:SetWidth(144)
 	wealthFs:SetJustifyH("LEFT")
 	wealthFs:SetWordWrap(false)
+	if wealthFs.SetNonSpaceWrap then wealthFs:SetNonSpaceWrap(false) end
+	if wealthFs.SetMaxLines then wealthFs:SetMaxLines(1) end
 	applyFont(wealthFs, 12, "semibold")
 	s.wealthFs = wealthFs
 
@@ -935,6 +979,8 @@ local function buildStripView(root)
 	deltaFs:SetWidth(144)
 	deltaFs:SetJustifyH("LEFT")
 	deltaFs:SetWordWrap(false)
+	if deltaFs.SetNonSpaceWrap then deltaFs:SetNonSpaceWrap(false) end
+	if deltaFs.SetMaxLines then deltaFs:SetMaxLines(1) end
 	applyFont(deltaFs, 10, "semibold")
 	s.deltaFs = deltaFs
 
@@ -1218,6 +1264,8 @@ local function buildPillDrawer()
 		val:SetWidth(142)
 		val:SetJustifyH("LEFT")
 		val:SetWordWrap(false)
+		if val.SetNonSpaceWrap then val:SetNonSpaceWrap(false) end
+		if val.SetMaxLines then val:SetMaxLines(1) end
 		applyFont(val, 12, "semibold")
 		val:SetText("--")
 		drawer.metrics[cd.key] = { labelFs = lbl, valueFs = val }
@@ -1378,6 +1426,8 @@ local function buildPillView(root)
 	wealthFs:SetWidth(98)
 	wealthFs:SetJustifyH("LEFT")
 	wealthFs:SetWordWrap(false)
+	if wealthFs.SetNonSpaceWrap then wealthFs:SetNonSpaceWrap(false) end
+	if wealthFs.SetMaxLines then wealthFs:SetMaxLines(1) end
 	applyFont(wealthFs, 11, "semibold")
 	p.wealthFs = wealthFs
 
@@ -1386,6 +1436,8 @@ local function buildPillView(root)
 	pctFs:SetWidth(98)
 	pctFs:SetJustifyH("LEFT")
 	pctFs:SetWordWrap(false)
+	if pctFs.SetNonSpaceWrap then pctFs:SetNonSpaceWrap(false) end
+	if pctFs.SetMaxLines then pctFs:SetMaxLines(1) end
 	applyFont(pctFs, 10, "semibold")
 	p.pctFs = pctFs
 
@@ -1561,11 +1613,15 @@ local function positionDrawer()
 	local panel = state.panel
 	if not (drawer and panel) then return end
 	local bottom = (panel.GetBottom and safeNum(panel:GetBottom(), nil)) or nil
-	local scale = (panel.GetScale and safeNum(panel:GetScale(), 1)) or 1
+	local scale = (panel.GetEffectiveScale and safeNum(panel:GetEffectiveScale(), nil))
+		or (panel.GetScale and safeNum(panel:GetScale(), 1)) or 1
+	local uiScale = (_G.UIParent and _G.UIParent.GetEffectiveScale and safeNum(_G.UIParent:GetEffectiveScale(), 1)) or 1
 	if scale <= 0 then scale = 1 end
+	if uiScale <= 0 then uiScale = 1 end
+	local relScale = scale / uiScale
 	local flipUp = false
 	if bottom ~= nil then
-		local uiBottom = bottom * scale
+		local uiBottom = bottom * relScale
 		if (uiBottom - DRAWER_H - 12) < 8 then
 			flipUp = true
 		end
@@ -2021,7 +2077,7 @@ function MinimizedBar.Refresh()
 	-- Pill updates
 	local p = state.pill
 	if p and style == "pill" then
-		applyAdaptiveFont(p.wealthFs, 11, "semibold", wealthStr)
+		applyAdaptiveFont(p.wealthFs, 11, "semibold", wealthStr, "pill_wealth")
 		p.wealthFs:SetText(wealthStr)
 		p.pctFs:SetText(format("%s 24h", pctStr))
 		setColor(p.pctFs, gainCol)
@@ -2041,11 +2097,14 @@ function MinimizedBar.Refresh()
 	-- Drawer updates
 	local dr = state.drawer
 	if dr and style == "pill" and state.drawerOpen then
+		applyAdaptiveFont(dr.metrics.wealth.valueFs, 12, "semibold", wealthStr, "drawer_metric")
 		dr.metrics.wealth.valueFs:SetText(wealthStr)
 		dr.metrics.gain24h.labelFs:SetText("24H GAIN")
+		applyAdaptiveFont(dr.metrics.gain24h.valueFs, 12, "semibold", gainStr, "drawer_metric")
 		dr.metrics.gain24h.valueFs:SetText(gainStr)
 		setColor(dr.metrics.gain24h.valueFs, gainCol)
 		dr.metrics.sessionPnL.labelFs:SetText("TODAY'S PROFIT")
+		applyAdaptiveFont(dr.metrics.sessionPnL.valueFs, 12, "semibold", pnlStr, "drawer_metric")
 		dr.metrics.sessionPnL.valueFs:SetText(pnlStr)
 		setColor(dr.metrics.sessionPnL.valueFs, pnlCol)
 
@@ -2251,6 +2310,7 @@ end
 function MinimizedBar.Show(panel, appRef)
 	local st = MinimizedBar.Ensure(panel, appRef)
 	if not st then return nil end
+	state.dirty = false
 	state.root:Show()
 	return MinimizedBar.Sync(panel, appRef)
 end

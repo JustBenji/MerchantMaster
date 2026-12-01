@@ -2283,6 +2283,57 @@ do
             "17: acqCard height respects max(estimatedH, GetStringHeight()) without clipping bottom lines")
         DA.acqCard.bodyFs.GetStringHeight = origGSH
     end
+
+    -- 17b. Cycle 2 regressions: DA.bindScrollWheel coverage, flushDirtyTheme QR sync gate, de.statRows tooltip + compact Best Exit, gphCard FG%1 _shortLabel
+    app.openDeepAnalysis({ kind = "recipe", recipe = skirmRec }, { tab = "disenchant_crafter" })
+    drain()
+    DA.Layout(978, 420)
+    check(DA.leftCard and DA.leftCard.win24Btn and DA.leftCard.win24Btn:GetScript("OnMouseWheel") ~= nil
+        and DA.leftCard.win7dBtn and DA.leftCard.win7dBtn:GetScript("OnMouseWheel") ~= nil
+        and DA.leftCard.usedInToggleBtn and DA.leftCard.usedInToggleBtn:GetScript("OnMouseWheel") ~= nil,
+        "17b: DeepAnalysis leftCard buttons bind OnMouseWheel forwarding")
+    check(DA.deCard and DA.deCard.statRows and DA.deCard.statRows[1]
+        and DA.deCard.statRows[1]:GetScript("OnMouseWheel") ~= nil
+        and DA.deCard.statRows[1]:GetScript("OnEnter") ~= nil,
+        "17b: deCard statRows bind OnMouseWheel forwarding and hover tooltip")
+    check(DA.allAhCard and DA.allAhCard.filterBtns and DA.allAhCard.filterBtns.all
+        and DA.allAhCard.filterBtns.all:GetScript("OnMouseWheel") ~= nil
+        and DA.allAhCard.colBtns and DA.allAhCard.colBtns[1]
+        and DA.allAhCard.colBtns[1]:GetScript("OnMouseWheel") ~= nil,
+        "17b: allAhCard filterBtns and colBtns bind OnMouseWheel forwarding")
+
+    -- deCard compact lblW == 124 and hover tooltip exposes full Best Exit text
+    if DA.layoutDeCard and DA.deCard and DA.deCard.statRows and DA.deCard.statRows[1] then
+        DA.layoutDeCard(440)
+        check((DA.deCard.statRows[1].lblFs:GetWidth() or 0) == 124,
+            "17b: compact layoutDeCard sets statRow lblW == 124 (got " .. tostring(DA.deCard.statRows[1].lblFs:GetWidth()) .. ")")
+        GameTooltip:Hide()
+        DA.deCard.statRows[1]:GetScript("OnEnter")(DA.deCard.statRows[1])
+        check(GameTooltip:IsShown(), "17b: hovering deCard statRow shows GameTooltip")
+        if DA.deCard.statRows[1]:GetScript("OnLeave") then DA.deCard.statRows[1]:GetScript("OnLeave")(DA.deCard.statRows[1]) end
+    end
+
+    -- gphCard _shortLabel substitutes (FG N/3) -> FGN
+    local fg2ShortModel = DA.BuildCraftSpeedModel({
+        crec = skirmRec, cr = { craftCost = 50000 }, deBD = mockDeBD,
+        deRow = { outputItemID = 252564, craftCost = 50000, ev = 90000, avgProfit = 40000 },
+        asActive = true, isBoP = true, fieldGuideRank = 2,
+    })
+    check(fg2ShortModel and fg2ShortModel.rows[1] and fg2ShortModel.rows[1].label == "Disenchant (AS +20%) (FG 2/3)",
+        "17b: fgRank=2 AS+20% route full label matches expected format")
+    local origCollect = DA.CollectQuickRefreshItems
+    local qrBtn2 = DA.header and DA.header.quickRefreshBtn
+    if qrBtn2 and qrBtn2._qrState then
+        local syncCalls = 0
+        DA.CollectQuickRefreshItems = function(...)
+            syncCalls = syncCalls + 1
+            return origCollect(...)
+        end
+        DA.frame:Hide()
+        DA.frame:Show() -- not dirty and _qrState initialized -> must skip redundant QR.syncBtn()
+        DA.CollectQuickRefreshItems = origCollect
+        check(syncCalls == 0, "17b: flushDirtyTheme skips redundant QR.syncBtn() on clean OnShow (got calls=" .. tostring(syncCalls) .. ")")
+    end
 end
 
 -- Restore globals

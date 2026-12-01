@@ -4903,6 +4903,20 @@ end
         end
     end
 
+    local function bindScrollWheel(f)
+        if not f or f._daWheelBound then return end
+        f._daWheelBound = true
+        if f.EnableMouseWheel then f:EnableMouseWheel(true) end
+        local fn = function(_, delta)
+            setScrollOffset((state.scrollOffset or 0) - (tonumber(delta) or 0) * 48)
+        end
+        if f.HookScript and f.GetScript and f:GetScript("OnMouseWheel") then
+            f:HookScript("OnMouseWheel", fn)
+        elseif f.SetScript then
+            f:SetScript("OnMouseWheel", fn)
+        end
+    end
+
     local function ensureReagentRow(index)
         if state.reagentRows[index] then return state.reagentRows[index] end
         local parent = state.leftCard
@@ -4963,6 +4977,7 @@ end
                 a.openDeepAnalysis({ kind = "item", itemID = self.itemID, name = self.itemName, icon = self.itemIcon })
             end
         end)
+        bindScrollWheel(btn)
         btn:Hide()
         state.reagentRows[index] = btn
         return btn
@@ -5019,6 +5034,7 @@ end
                 a.openDeepAnalysis({ kind = "item", itemID = self.itemID, name = self.itemName, icon = self.itemIcon })
             end
         end)
+        bindScrollWheel(btn)
         btn:Hide()
         state.usedInRows[index] = btn
         return btn
@@ -5071,6 +5087,7 @@ end
                 a.openDeepAnalysis({ kind = "item", itemID = self.itemID, name = self.itemName, icon = self.itemIcon })
             end
         end)
+        bindScrollWheel(btn)
         btn:Hide()
         state.vcCapRows[index] = btn
         return btn
@@ -5125,6 +5142,7 @@ end
                 a.openDeepAnalysis({ kind = "item", itemID = self.itemID, name = self.itemName, icon = self.itemIcon })
             end
         end)
+        bindScrollWheel(btn)
         btn:Hide()
         state.deOutcomeRows[index] = btn
         return btn
@@ -6011,6 +6029,7 @@ end
     end
 
     function QR.syncBtn()
+        state._qrDirty = false
         local btn = state.header and state.header.quickRefreshBtn
         if not btn then return nil, false, 0, false, false end
         local h = H() or host
@@ -6510,10 +6529,14 @@ end
         hdr.quickRefreshBtn:SetScript("OnClick", function(self)
             QR.onClick(self)
         end)
-        hdr.quickRefreshBtn:SetScript("OnEnter", function(self)
-            QR.showTooltip(self)
-        end)
-        hdr.quickRefreshBtn:SetScript("OnLeave", hideTooltip)
+        local qrEnterFn = function(self) QR.showTooltip(self) end
+        if hdr.quickRefreshBtn.HookScript then
+            hdr.quickRefreshBtn:HookScript("OnEnter", qrEnterFn)
+            hdr.quickRefreshBtn:HookScript("OnLeave", hideTooltip)
+        else
+            hdr.quickRefreshBtn:SetScript("OnEnter", qrEnterFn)
+            hdr.quickRefreshBtn:SetScript("OnLeave", hideTooltip)
+        end
 
         hdr.favBtn = mkBtn(hdr, "", 28, 28, {
             icon = (T and T.ASSETS and T.ASSETS.icon_star) or "star",
@@ -6531,7 +6554,7 @@ end
             end
             syncFavButton()
         end)
-        hdr.favBtn:SetScript("OnEnter", function(self)
+        local favEnterFn = function(self)
             if not _G.GameTooltip then return end
             local tip = _G.GameTooltip
             tip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
@@ -6548,8 +6571,14 @@ end
             local TT = daTheme()
             if TT and TT.LiftTooltip then TT.LiftTooltip(tip) end
             tip:Show()
-        end)
-        hdr.favBtn:SetScript("OnLeave", hideTooltip)
+        end
+        if hdr.favBtn.HookScript then
+            hdr.favBtn:HookScript("OnEnter", favEnterFn)
+            hdr.favBtn:HookScript("OnLeave", hideTooltip)
+        else
+            hdr.favBtn:SetScript("OnEnter", favEnterFn)
+            hdr.favBtn:SetScript("OnLeave", hideTooltip)
+        end
 
         hdr.titleFs = makeFs(hdr, 16, "semibold", "LEFT", "text")
         if hdr.titleFs.SetWordWrap then hdr.titleFs:SetWordWrap(false) end
@@ -6822,6 +6851,8 @@ end
         for i = 1, 8 do
             local sr = CreateFrame("Frame", nil, de)
             sr:SetHeight(18)
+            sr:EnableMouse(true)
+            bindScrollWheel(sr)
             sr.lblFs = makeFs(sr, 11, "regular", "LEFT", "textSecondary")
             if sr.lblFs.SetWordWrap then sr.lblFs:SetWordWrap(false) end
             sr.valFs = makeFs(sr, 11, "semibold", "RIGHT", "text")
@@ -6830,6 +6861,17 @@ end
             sr.sep:SetPoint("BOTTOMLEFT", 0, 0)
             sr.sep:SetPoint("BOTTOMRIGHT", 0, 0)
             sr.sep:SetHeight(1)
+            sr:SetScript("OnEnter", function(self)
+                local gt = _G.GameTooltip
+                if not gt or not self._label then return end
+                gt:SetOwner(self, "ANCHOR_RIGHT")
+                gt:AddLine(tostring(self._label), 1, 0.85, 0.25)
+                gt:AddLine(tostring(self._fullVal or (self.valFs and self.valFs:GetText()) or "-"), 0.92, 0.94, 0.98, true)
+                local TT = daTheme()
+                if TT and TT.LiftTooltip then TT.LiftTooltip(gt) end
+                gt:Show()
+            end)
+            sr:SetScript("OnLeave", hideTooltip)
             sr:Hide()
             de.statRows[i] = sr
         end
@@ -6972,6 +7014,8 @@ end
         end
         left.win24Btn:SetScript("OnClick", function() switchWindow("24h") end)
         left.win7dBtn:SetScript("OnClick", function() switchWindow("7d") end)
+        bindScrollWheel(left.win24Btn)
+        bindScrollWheel(left.win7dBtn)
 
         -- Visual Economy Bar Card (54px at y=-36 inside leftCard)
         local econCard = makeCard(left, "glass_r10", "cardAltBg", "border", "neutral")
@@ -7085,6 +7129,7 @@ end
                 DeepAnalysis.Render(state.target, true)
             end
         end)
+        bindScrollWheel(left.usedInToggleBtn)
         left.usedInToggleBtn:Hide()
 
         left.usedInColHeaders = {}
@@ -7313,6 +7358,7 @@ end
                 paintAllAhRows()
                 DeepAnalysis.Layout(nil, nil, true)
             end)
+            bindScrollWheel(fBtn)
             allAh.filterBtns[fKey] = fBtn
         end
 
@@ -7334,6 +7380,7 @@ end
                 end
                 paintAllAhRows()
             end)
+            bindScrollWheel(cBtn)
             allAh.colBtns[i] = cBtn
         end
 
@@ -7368,8 +7415,11 @@ end
                     DeepAnalysis.Layout(liveW, liveH, false)
                 end
             end
-            state._qrDirty = false
-            QR.syncBtn()
+            local qrBtn = state.header and state.header.quickRefreshBtn
+            if state._qrDirty or not (qrBtn and qrBtn._qrState) then
+                state._qrDirty = false
+                QR.syncBtn()
+            end
         end
         if root.RegisterEvent then
             pcall(root.RegisterEvent, root, "AUCTION_HOUSE_SHOW")
@@ -7464,8 +7514,9 @@ end
         local de = state.deCard
         if not de then return 0 end
         local innerW = math.max(240, cardW - 24)
+        local compactDe = (innerW < 520)
         local statUsed = state.deStatUsed or 0
-        local lblW = math.max(96, math.min(148, math.floor(innerW * 0.40)))
+        local lblW = compactDe and 124 or math.max(96, math.min(148, math.floor(innerW * 0.40)))
         local valW = math.max(100, innerW - lblW - 8)
         for i = 1, statUsed do
             local sr = de.statRows and de.statRows[i]
@@ -7475,6 +7526,9 @@ end
                 sr:SetSize(innerW, 19)
                 sr.lblFs:ClearAllPoints(); sr.lblFs:SetPoint("LEFT", sr, "LEFT", 0, 0); sr.lblFs:SetSize(lblW, 16)
                 sr.valFs:ClearAllPoints(); sr.valFs:SetPoint("RIGHT", sr, "RIGHT", 0, 0); sr.valFs:SetSize(valW, 16)
+                if sr._fullVal ~= nil then
+                    sr.valFs:SetText((compactDe and sr._compactVal) or sr._fullVal)
+                end
             end
         end
 
@@ -7492,7 +7546,6 @@ end
         de.matHdrFs:SetSize(innerW, 13)
 
         local rowsTopY = matTopY - 18
-        local compactDe = (innerW < 520)
         local gap = compactDe and 6 or 8
         local evW = compactDe and 84 or 104
         local unitW = compactDe and 70 or 96
@@ -8851,7 +8904,14 @@ end
         if p.ahNet and p.bestLabel ~= "AH" then
             exitParts[#exitParts + 1] = "AH " .. DA.daMoney(p.ahNet, false)
         end
-        push("Best Exit", table.concat(exitParts, " | "), (p.bestLabel == "DE") and "accentGreen" or "textSecondary")
+        local fullExitStr = table.concat(exitParts, " | ")
+        local compactExitStr = (#exitParts > 2) and (exitParts[1] .. " | " .. exitParts[2]) or fullExitStr
+        specs[#specs + 1] = {
+            label = "Best Exit",
+            value = fullExitStr,
+            compactValue = compactExitStr,
+            colKey = (p.bestLabel == "DE") and "accentGreen" or "textSecondary",
+        }
 
         if p.deBD and p.deBD.learnedCasts and p.deBD.learnedCasts > 0 then
             push("Learned Data", tostring(p.deBD.learnedCasts) .. " casts", "textBlue")
@@ -8863,6 +8923,9 @@ end
             local sr = de.statRows[i]
             local sp = specs[i]
             if sr and sp and i <= used then
+                sr._label = sp.label
+                sr._fullVal = sp.value
+                sr._compactVal = sp.compactValue
                 sr._valColKey = sp.colKey
                 sr.lblFs:SetText(sp.label)
                 sr.valFs:SetText(sp.value)
@@ -8874,6 +8937,9 @@ end
                 end
                 sr:Show()
             elseif sr then
+                sr._label = nil
+                sr._fullVal = nil
+                sr._compactVal = nil
                 sr:Hide()
             end
         end
@@ -9181,6 +9247,7 @@ end
                 rowFrame._shortLabel = tostring(spec.label or "")
                     :gsub("Disenchant %(AS %+20%%%)", "DE (+20%% AS)")
                     :gsub("Disenchant", "DE")
+                    :gsub("%(FG (%d)/3%)", "FG%1")
                     :gsub("Tanning Rack", "Tan Rack")
                     :gsub("Sewing Machine", "Sew Mach")
                 rowFrame.routeFs:SetText(spec.label)

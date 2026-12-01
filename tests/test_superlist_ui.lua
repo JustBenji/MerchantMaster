@@ -4104,5 +4104,130 @@ do
     app.panel:Hide()
 end
 
+-- Cycle 2 Audit Regressions: Combat-safe keyboard capture, Shift header wrap, reverse Category dropdown, fixed expandBtn hide, searchButton tooltip, nil/secret drag guard
+do
+    app.panel:Show(); app.setTab('recipes'); app.resetSuperListFilters(); drain()
+
+    -- 1. Combat-safe keyboard capture on Quick Look HUD (0 EnableKeyboard calls in combat + deferred PLAYER_REGEN_ENABLED flush)
+    local qlRow = {
+        key = 'cycle2-combat-ql',
+        name = 'Enchant Bracer - Minor Health',
+        prof = 'enchanting',
+        requiredSkill = 1,
+        sourceLabel = 'Trainer',
+        craftCost = 250,
+        recipe = { spellID = 7418, name = 'Enchant Bracer - Minor Health', prof = 'enchanting', skill = 1, isEnchant = true, reagents = { { 10940, 1 } } },
+        craftAbility = { howCategory = 'trainer', howDetail = 'Enchanting Trainer' },
+    }
+    local origCombat = _G.InCombatLockdown
+    local inCombat = false
+    _G.InCombatLockdown = function() return inCombat end
+    provider.OpenQuickLook(qlRow, true)
+    local hud = assert(provider.GetQuickLookFrame(), 'Cycle 2 Quick Look opened')
+    check(hud.keyboard == true, 'Quick Look enables keyboard out of combat')
+    hud:GetScript('OnEvent')(hud, 'PLAYER_REGEN_DISABLED')
+    check(hud.keyboard == false and hud.propagate == true, 'PLAYER_REGEN_DISABLED pre-disables Quick Look keyboard capture')
+    hud:GetScript('OnEvent')(hud, 'PLAYER_REGEN_ENABLED')
+    check(hud.keyboard == true, 'PLAYER_REGEN_ENABLED restores Quick Look keyboard capture while shown')
+
+    -- Closing Quick Look during combat must make 0 EnableKeyboard calls and defer to PLAYER_REGEN_ENABLED
+    local combatKbCalls = 0
+    local origEnableKb = hud.EnableKeyboard
+    hud.EnableKeyboard = function(self, v)
+        if inCombat then combatKbCalls = combatKbCalls + 1 end
+        return origEnableKb(self, v)
+    end
+    inCombat = true
+    provider.CloseQuickLook()
+    check(combatKbCalls == 0 and hud._pendingKeyDisable == true and hud._events.PLAYER_REGEN_ENABLED == true,
+        'Closing Quick Look in combat makes 0 EnableKeyboard calls and defers cleanup to PLAYER_REGEN_ENABLED')
+    inCombat = false
+    hud:GetScript('OnEvent')(hud, 'PLAYER_REGEN_ENABLED')
+    check(hud.keyboard == false and hud._pendingKeyDisable == false and not hud._events.PLAYER_REGEN_ENABLED,
+        'Leaving combat flushes deferred Quick Look keyboard disable and unregisters PLAYER_REGEN_ENABLED')
+    hud.EnableKeyboard = origEnableKb
+    _G.InCombatLockdown = origCombat
+
+    -- 2. Fixed/ENCHANT rows hide expandBtn and guard toggleExpanded + searchButton shows non-AH Enchant tooltip
+    provider.OpenQuickLook(qlRow, true)
+    check(not hud.overviewRows[1].expandBtn:IsShown(), 'ENCHANT Profit row hides dead expandBtn')
+    check(hud.overviewRows[3].expandBtn:IsShown(), 'Live Craft cost row keeps expandBtn shown')
+    hud.overviewRows[1].expandBtn:Click('LeftButton')
+    check(not hud.expandChart:IsShown(), 'Clicking hidden ENCHANT expandBtn is guarded and does not open expandChart')
+    hud.searchButton:GetScript('OnEnter')(hud.searchButton)
+    local sTip = table.concat(GameTooltip._lines or {}, ' ')
+    check(GameTooltip:IsShown() and sTip:find('Enchanting spell - applies directly to gear', 1, true) ~= nil,
+        'Dimmed Quick Look searchButton tooltip explains non-AH Enchanting spell')
+    provider.CloseQuickLook()
+    check(not GameTooltip:IsShown(), 'Closing Quick Look cleans up searchButton tooltip')
+
+    -- 3. moverScrollTrack nil cursor guard stops drag cleanly without arithmetic error
+    local fiveRow = {
+        key = 'cycle2-five-reagents',
+        name = 'Five Reagent Guard Test',
+        prof = 'alchemy',
+        requiredSkill = 300,
+        outputItemID = 13512,
+        sourceLabel = 'Trainer',
+        recipe = { outputItemID = 13512, reagents = { { 13468, 1 }, { 13463, 30 }, { 13465, 10 }, { 8925, 1 }, { 3371, 2 } } },
+    }
+    provider.OpenQuickLook(fiveRow, true)
+    local track = hud.moverScrollTrack
+    local oldCursor, oldMouse = GetCursorPosition, _G.IsMouseButtonDown
+    GetCursorPosition = function() return 0, track:GetTop() - 10 end
+    _G.IsMouseButtonDown = function() return true end
+    track:GetScript('OnMouseDown')(track, 'LeftButton')
+    check(track._dragging == true, 'moverScrollTrack enters drag state on thumb press')
+    GetCursorPosition = function() return nil, nil end
+    local okNilDrag = pcall(track:GetScript('OnUpdate'), track, 0.016)
+    check(okNilDrag and track._dragging == false and track:GetScript('OnUpdate') == nil,
+        'moverScrollTrack OnUpdate stops drag safely when cursor returns nil')
+    GetCursorPosition, _G.IsMouseButtonDown = oldCursor, oldMouse
+    provider.CloseQuickLook()
+
+    -- 4. All Recipes 12-pill header wraps when Shift mode activates at 1152px content width
+    local origHdrW = skillView.headerBar.GetWidth
+    skillView.headerBar.GetWidth = function() return 1152 end
+    provider.SetShiftMode(true)
+    check(skillView._row1Wrap == true and skillView.headerBar:GetHeight() == 66,
+        'Shift mode at 1152px content width wraps 12-pill header to row 2 to avoid shiftBadge collision')
+    provider.SetShiftMode(false)
+    skillView.headerBar.GetWidth = origHdrW
+
+    -- 5. Reverse Category dropdown vs Enchants / Alchemy pill conflict
+    local enchantsPill, alchPill, allPill
+    for _, pb in ipairs(skillView.profPills or {}) do
+        if pb.key == 'enchants' then enchantsPill = pb
+        elseif pb.key == 'alchemy' then alchPill = pb
+        elseif pb.key == 'all' then allPill = pb end
+    end
+    local origOpenDD = ns.Theme.OpenDropDown
+    local function pickCategoryDropdown(targetKey)
+        ns.Theme.OpenDropDown = function(_, _, _, onSelect) onSelect(targetKey) end
+        skillView.categoryButton:Click('LeftButton'); drain()
+        ns.Theme.OpenDropDown = origOpenDD
+    end
+
+    enchantsPill:Click('LeftButton'); drain()
+    check(MerchantMasterDB.sellableFilter == 'enchant', 'Enchants pill activates sellableFilter=enchant')
+    pickCategoryDropdown('consumable')
+    check(MerchantMasterDB.sellableFilter == 'all' and MerchantMasterDB.superListItemCategory == 'consumable'
+        and #(box._dp and box._dp:GetCollection() or {}) > 0,
+        'Picking Category: Consumables while Enchants pill active clears sellableFilter=enchant and shows recipes')
+
+    alchPill:Click('LeftButton'); drain()
+    MerchantMasterDB.bisOnly = true
+    MerchantMasterDB.demandFilter = 'fast'
+    pickCategoryDropdown('enchant')
+    check(MerchantMasterDB.profFilter == 'all' and MerchantMasterDB.bisOnly == false
+        and MerchantMasterDB.demandFilter == 'all'
+        and #(box._dp and box._dp:GetCollection() or {}) == 170,
+        'Picking Category: Enchants while Alchemy+BiS+Demand active clears conflicts and shows all 170 enchants')
+
+    allPill:Click('LeftButton'); drain()
+    app.resetSuperListFilters(); drain()
+    app.panel:Hide()
+end
+
 print(string.format('WP6 MEASURE cold_ms=%.3f callback_max_ms=%.3f warm_ms=%.3f pool=%d rows=%d',cold,maxCallback,warm,#pool,#all))
 print('WP6 UI: '..n..' assertions, 0 failures')

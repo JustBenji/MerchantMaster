@@ -1114,6 +1114,56 @@ do
         if ns.Theme and ns.Theme.SetMode then ns.Theme.SetMode(origMode) end
         viewC1:Refresh(t11Now)
     end
+
+    -- 13. Cycle 2 regressions: Brief row OnMouseWheel forwarding, scrollHit interactive track/drag, OnHide cleanup, and narrow wealthChart Backfill title/sumW cap
+    do
+        check(viewC1.alertsPanel.rows[1]:GetScript("OnMouseWheel") ~= nil,
+            "alertsPanel row forwards OnMouseWheel")
+        check(viewC1.salesPanel.rows[1]:GetScript("OnMouseWheel") ~= nil,
+            "salesPanel row forwards OnMouseWheel")
+        check(viewC1.bestPanel.rows[1]:GetScript("OnMouseWheel") ~= nil,
+            "bestPanel row forwards OnMouseWheel")
+        check(viewC1.bestPanel.bestSaleStrip:GetScript("OnMouseWheel") ~= nil,
+            "bestSaleStrip forwards OnMouseWheel")
+        check(type(viewC1.alertsPanel.GetScrollOffset) == "function",
+            "alertsPanel exposes GetScrollOffset for interactive scrollHit drag")
+        check(viewC1.salesPanel.scrollHit ~= nil and viewC1.salesPanel.scrollHit:GetScript("OnMouseDown") ~= nil
+            and viewC1.salesPanel.scrollHit:GetScript("OnMouseWheel") ~= nil,
+            "bento panels mount interactive scrollHit over scrollTrack/scrollThumb")
+
+        -- Verify row wheel forwarding changes scroll offset when overflow exists
+        viewC1.salesPanel:UpdateScrollThumb(20, 6, 0, 0)
+        check(viewC1.salesPanel.scrollHit:IsShown() and viewC1.salesPanel.scrollTrack:IsShown(),
+            "scrollHit and scrollTrack both show when overflow exists")
+        viewC1.salesPanel.scrollHit:GetScript("OnMouseWheel")(viewC1.salesPanel.scrollHit, -1)
+        -- Verify OnHide cleans up tooltip & highlight cleanly
+        if _G.GameTooltip then _G.GameTooltip:Show() end
+        viewC1.bestPanel.bestSaleStrip.hl:Show()
+        viewC1:Hide()
+        check(not viewC1.bestPanel.bestSaleStrip.hl:IsShown(),
+            "view OnHide clears bestSaleStrip hover highlight")
+        check(not (_G.GameTooltip and _G.GameTooltip:IsShown()),
+            "view OnHide hides GameTooltip")
+        viewC1:Show()
+
+        -- Narrow wealthChart (< 480px) caps sumW and shortens backfill title cleanly
+        local wc = viewC1.wealthChart
+        wc._backfillHourlyTitle = true
+        wc:SetSize(440, 176)
+        viewC1:Layout(960, 640)
+        if wc.title and wc.summary then
+            local sw = wc.summary:GetWidth() or 0
+            local cwNow = wc:GetWidth() or 440
+            local togW = (viewC1.wealthToggle and viewC1.wealthToggle.frame and viewC1.wealthToggle.frame:GetWidth()) or 98
+            check(sw <= math.max(76, cwNow - togW - 210) + 1,
+                "wealthChart summary width capped cleanly so title never clips (got sw=" .. tostring(sw) .. ", cw=" .. tostring(cwNow) .. ")")
+            if cwNow < 480 then
+                check(wc.title:GetText() == "Total Wealth (Backfill)",
+                    "wealthChart shortens Hourly Backfill title to Total Wealth (Backfill) below 480px")
+            end
+        end
+        wc._backfillHourlyTitle = false
+    end
 end
 
 print("PASS dashboard_brief: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

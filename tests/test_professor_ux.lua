@@ -1232,4 +1232,19 @@ do
 	app.setTab(prevTab or "prof_path")
 end
 
+-- Cycle 2 Regressions: Professor _G slash globals (0 SETGLOBAL) and scanBtn HookScript tooltip
+do
+	check(_G.SLASH_MERCHANTPROFESSOR1 == "/mp" and _G.SLASH_MERCHANTPROFESSOR2 == "/prof"
+		and _G.SLASH_MERCHANTPROFESSOR3 == "/professor" and _G.SLASH_MERCHANTPROFESSOR4 == "/merchantprofessor",
+		"Professor slash command globals registered cleanly via _G")
+	local scanBtn = papp.ui and papp.ui.scanBtn
+	check(scanBtn ~= nil and type(scanBtn:GetScript("OnEnter")) == "function" and type(scanBtn:GetScript("OnLeave")) == "function",
+		"Professor scanBtn exposes hooked OnEnter/OnLeave tooltip scripts")
+	scanBtn:GetScript("OnEnter")(scanBtn)
+	check(GameTooltip:IsShown() and GameTooltip._lines and GameTooltip._lines[1] == "Scan Trainer, Character Skill & Legacy Perks",
+		"Professor scanBtn OnEnter shows Scan Trainer tooltip")
+	scanBtn:GetScript("OnLeave")(scanBtn)
+	check(not GameTooltip:IsShown(), "Professor scanBtn OnLeave hides tooltip")
+end
+
 print(string.format("PASS: Professor UX suite (%d assertions, 0 failures)", n))

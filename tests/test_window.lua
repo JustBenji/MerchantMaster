@@ -533,7 +533,16 @@ do
     local ptHigh = opCtrl.popover._pts[1]
     check(opCtrl.popover._flippedUp == false and ptHigh and ptHigh[1] == 'TOPRIGHT' and ptHigh[3] == 'BOTTOMRIGHT' and ptHigh[5] == -6,
         'Cycle 1: Opacity popover anchors below (TOPRIGHT -> BOTTOMRIGHT, -6) with ample bottom room')
+    -- Cycle 2: Preset buttons forward OnMouseWheel and clear _hovered on popover OnHide
+    opCtrl:SetOpacity(50, false)
+    local pBtn = opCtrl.presets[1]
+    check(pBtn and type(pBtn.scripts.OnMouseWheel) == 'function', 'Cycle 2: Opacity preset button binds OnMouseWheel')
+    pBtn:Fire('OnMouseWheel', 1)
+    check(opCtrl:GetOpacity() == 55, 'Cycle 2: Opacity preset button mousewheel adjusts opacity +5')
+    pBtn:Fire('OnEnter')
+    check(pBtn._hovered == true, 'Cycle 2: Preset button sets _hovered on OnEnter')
     opCtrl:Hide()
+    check(pBtn._hovered == false, 'Cycle 2: Popover OnHide clears preset button _hovered state')
     _G.CreateFrame = origCF
 end
 print('WP5 window: '..F.count..' assertions, 0 failures')

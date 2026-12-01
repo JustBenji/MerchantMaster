@@ -317,10 +317,32 @@ local function isMouseOverFrame(frame)
     return ok and readable(value) and value==true
 end
 function uiCache.enableEscape(self)
+    if type(InCombatLockdown)=='function' then
+        local ok,v=pcall(InCombatLockdown)
+        if not ok or not readable(v) or v==true then return end
+    end
+    self._pendingKeyDisable=false
     if self.EnableKeyboard and self.SetPropagateKeyboardInput then
         self:SetPropagateKeyboardInput(true)
         self:EnableKeyboard(true)
     end
+end
+function uiCache.disableEscape(self, resetPropagate)
+    if type(InCombatLockdown)=='function' then
+        local ok,v=pcall(InCombatLockdown)
+        if not ok or not readable(v) or v==true then
+            self._pendingKeyDisable=true
+            if self.RegisterEvent then pcall(self.RegisterEvent,self,'PLAYER_REGEN_ENABLED') end
+            return
+        end
+    end
+    self._pendingKeyDisable=false
+    if resetPropagate and self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+    if self.EnableKeyboard then self:EnableKeyboard(false) end
+end
+function uiCache.hookBtnScript(btn, ev, fn)
+    if not btn then return end
+    if btn.HookScript then btn:HookScript(ev, fn) else btn:SetScript(ev, fn) end
 end
 function uiCache.frameBounds(frame,scale)
     if not frame or type(frame.GetLeft)~='function' or type(frame.GetTop)~='function' then return end
@@ -1230,8 +1252,17 @@ local function ensureHeatPopover()
     drawer:SetAllPoints(pop)
     pop.drawer=drawer
     pop:SetScript('OnEvent',function(self,event)
-        if event=='PLAYER_REGEN_ENABLED' then
-            if not combatLocked() then uiCache.enableEscape(self) end
+        if event=='PLAYER_REGEN_DISABLED' then
+            uiCache.disableEscape(self,true)
+        elseif event=='PLAYER_REGEN_ENABLED' then
+            if self._pendingKeyDisable or not shown(self) then
+                uiCache.disableEscape(self,true)
+                if not shown(self) and not self._pendingKeyDisable then
+                    self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+                end
+            else
+                uiCache.enableEscape(self)
+            end
         elseif event=='GLOBAL_MOUSE_DOWN' then
             if not isMouseOverFrame(self) and not isMouseOverFrame(self.ownerCell) then
                 closeHeatPopover()
@@ -1246,14 +1277,17 @@ local function ensureHeatPopover()
         if key=='ESCAPE' then closeHeatPopover() end
     end)
     pop:SetScript('OnShow',function(self)
+        self._pendingKeyDisable=false
         self:RegisterEvent('GLOBAL_MOUSE_DOWN')
+        self:RegisterEvent('PLAYER_REGEN_DISABLED')
         self:RegisterEvent('PLAYER_REGEN_ENABLED')
-        if not combatLocked() then uiCache.enableEscape(self) end
+        uiCache.enableEscape(self)
     end)
     pop:SetScript('OnHide',function(self)
         self:UnregisterEvent('GLOBAL_MOUSE_DOWN')
-        self:UnregisterEvent('PLAYER_REGEN_ENABLED')
-        if self.EnableKeyboard then self:EnableKeyboard(false) end
+        self:UnregisterEvent('PLAYER_REGEN_DISABLED')
+        uiCache.disableEscape(self)
+        if not self._pendingKeyDisable then self:UnregisterEvent('PLAYER_REGEN_ENABLED') end
         if self.drawer and self.drawer.SimulateHover then self.drawer:SimulateHover(nil,nil) end
         self.row,self.ownerCell,self.itemID=nil,nil,nil
     end)
@@ -1264,8 +1298,17 @@ function uiCache.attachPopoverDismiss(pop, anchorBtn, onClose)
     if not pop then return end
     if pop.SetClampedToScreen then pop:SetClampedToScreen(true) end
     pop:SetScript('OnEvent', function(self, event)
-        if event == 'PLAYER_REGEN_ENABLED' then
-            if not combatLocked() and uiCache.enableEscape then uiCache.enableEscape(self) end
+        if event == 'PLAYER_REGEN_DISABLED' then
+            uiCache.disableEscape(self, true)
+        elseif event == 'PLAYER_REGEN_ENABLED' then
+            if self._pendingKeyDisable or not shown(self) then
+                uiCache.disableEscape(self, true)
+                if not shown(self) and not self._pendingKeyDisable then
+                    self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+                end
+            else
+                uiCache.enableEscape(self)
+            end
         elseif event == 'GLOBAL_MOUSE_DOWN' then
             if not isMouseOverFrame(self) and not isMouseOverFrame(anchorBtn) then
                 onClose()
@@ -1280,14 +1323,17 @@ function uiCache.attachPopoverDismiss(pop, anchorBtn, onClose)
         if key == 'ESCAPE' then onClose() end
     end)
     pop:SetScript('OnShow', function(self)
+        self._pendingKeyDisable = false
         self:RegisterEvent('GLOBAL_MOUSE_DOWN')
+        self:RegisterEvent('PLAYER_REGEN_DISABLED')
         self:RegisterEvent('PLAYER_REGEN_ENABLED')
-        if not combatLocked() and uiCache.enableEscape then uiCache.enableEscape(self) end
+        uiCache.enableEscape(self)
     end)
     pop:SetScript('OnHide', function(self)
         self:UnregisterEvent('GLOBAL_MOUSE_DOWN')
-        self:UnregisterEvent('PLAYER_REGEN_ENABLED')
-        if self.EnableKeyboard and not combatLocked() then self:EnableKeyboard(false) end
+        self:UnregisterEvent('PLAYER_REGEN_DISABLED')
+        uiCache.disableEscape(self)
+        if not self._pendingKeyDisable then self:UnregisterEvent('PLAYER_REGEN_ENABLED') end
     end)
 end
 local function toggleHeatPopover(ownerCell,row)
@@ -2522,6 +2568,7 @@ function provider.RepaintVisible()
 end
 function provider.SetShiftMode(on)
     shiftActive=(on==true)
+    if uiCache.layoutSuperListHeader then uiCache.layoutSuperListHeader() end
     updateShiftHeader()
     provider.RepaintVisible()
     return shiftActive
@@ -2693,48 +2740,48 @@ function provider.Create(parent,context)
     view.colSettingsBtn=T.CreatePlateButton(bar,'',28,26,{variant='secondary',pill=true,icon=(T and T.ASSETS and T.ASSETS.icon_gear) or 'gear',iconSize=13})
     view.colSettingsBtn:SetPoint('RIGHT',bar,'RIGHT',-12,0)
     view.colSettingsBtn:SetScript('OnClick',function() provider.ToggleColumnSettings() end)
-    view.colSettingsBtn:SetScript('OnEnter',function(self)
+    uiCache.hookBtnScript(view.colSettingsBtn,'OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_BOTTOMLEFT')
         GameTooltip:AddLine('Customize Columns',1,0.82,0)
         GameTooltip:AddLine('Show, hide, and reorder All Recipes columns.',1,1,1,true)
         if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
         GameTooltip:Show()
     end)
-    view.colSettingsBtn:SetScript('OnLeave',function() GameTooltip:Hide() end)
+    uiCache.hookBtnScript(view.colSettingsBtn,'OnLeave',function() GameTooltip:Hide() end)
     view.shopButton=T.CreatePlateButton(bar,'Shopping List',116,26,{variant='secondary',pill=true})
     view.shopButton:SetPoint('RIGHT',view.colSettingsBtn,'LEFT',-6,0); view.shopButton:SetScript('OnClick',function() host.toggleShoppingWindow(true) end)
-    view.shopButton:SetScript('OnEnter',function(self)
+    uiCache.hookBtnScript(view.shopButton,'OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_BOTTOMLEFT')
         GameTooltip:AddLine('Shopping List',1,0.82,0)
         GameTooltip:AddLine('Open or close the Shopping List window.',1,1,1,true)
         if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
         GameTooltip:Show()
     end)
-    view.shopButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
+    uiCache.hookBtnScript(view.shopButton,'OnLeave',function() GameTooltip:Hide() end)
     view.resetButton=T.CreatePlateButton(bar,'Reset Filters',92,26,{variant='secondary',pill=true})
     view.resetButton:SetPoint('RIGHT',view.shopButton,'LEFT',-6,0)
     view.resetButton:SetScript('OnClick',resetFilters)
-    view.resetButton:SetScript('OnEnter',function(self)
+    uiCache.hookBtnScript(view.resetButton,'OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_BOTTOMLEFT')
         GameTooltip:AddLine('Reset Filters',1,0.82,0)
         GameTooltip:AddLine('Clear active All Recipes filters and search text.',1,1,1,true)
         if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
         GameTooltip:Show()
     end)
-    view.resetButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
+    uiCache.hookBtnScript(view.resetButton,'OnLeave',function() GameTooltip:Hide() end)
     view.filtersButton=T.CreatePlateButton(bar,'Filters',78,26,{variant='secondary',pill=true,icon=T.ASSETS and T.ASSETS.icon_bars,iconSize=11})
     view.filtersButton:SetPoint('RIGHT',view.resetButton,'LEFT',-6,0)
     view.filtersButton:SetScript('OnClick',function(self)
         if host and host.toggleScreenFilters then host.toggleScreenFilters(self) end
     end)
-    view.filtersButton:SetScript('OnEnter',function(self)
+    uiCache.hookBtnScript(view.filtersButton,'OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_BOTTOMLEFT')
         GameTooltip:AddLine('All Recipes Filters',1,0.82,0)
         GameTooltip:AddLine('Open sidebar filter options for All Recipes.',1,1,1,true)
         if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
         GameTooltip:Show()
     end)
-    view.filtersButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
+    uiCache.hookBtnScript(view.filtersButton,'OnLeave',function() GameTooltip:Hide() end)
     local badgePill=(type(T)=='table' and type(T.CreateBadgePill)=='function')
         and T.CreateBadgePill(bar,'Quick-Add Mode','blue',{height=22,fontSize=11,padX=14})
         or nil
@@ -2799,8 +2846,8 @@ function provider.Create(parent,context)
         end
         local titleW = (view.hdrTitle and view.hdrTitle.GetStringWidth and view.hdrTitle:GetStringWidth()) or 0
         if titleW <= 0 then titleW = 80 end
-        local rightW = 12 + 28 + 6 + (compactRight and 62 or 116) + 6 + (compactRight and 58 or 92) + 6 + 78
-        local needSingleW = 16 + titleW + 12 + pillsW + 20 + rightW + 110
+        local rightW = 12 + 28 + 6 + (compactRight and 62 or 116) + 6 + (compactRight and 58 or 92) + 6 + 78 + (shiftActive and 118 or 0)
+        local needSingleW = 16 + titleW + 12 + pillsW + 20 + rightW + 136
         local wrapPills = (w < needSingleW)
         local row1H = wrapPills and 66 or 40
         if view._row1Wrap ~= wrapPills or view._row1Height ~= row1H then
@@ -2852,7 +2899,7 @@ function provider.Create(parent,context)
         end
         if view.summary and view.summary.SetShown then
             local leftUsed = wrapPills and (16 + titleW + 10) or (16 + titleW + 12 + pillsW + 10)
-            local rightUsed = rightW + (shiftActive and 110 or 0) + 10
+            local rightUsed = rightW + 10
             view.summary:SetShown((w - leftUsed - rightUsed) >= 64)
         end
     end
@@ -3169,14 +3216,14 @@ function provider.Create(parent,context)
             return db.superListSources[key]==true
         end})
     end)
-    view.sourceButton:SetScript('OnEnter',function(self)
+    uiCache.hookBtnScript(view.sourceButton,'OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Recipe Sources (Multi-Select)',1,0.82,0)
         GameTooltip:AddLine('Merchant Favor, Vendor, Writ, Trainer, AH / World, Quest / BoP. Selected sources combine with OR; other filters combine with AND.',1,1,1,true)
         GameTooltip:AddLine('Right-click: All Sources',0.7,0.9,1)
         if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
         GameTooltip:Show()
     end)
-    view.sourceButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
+    uiCache.hookBtnScript(view.sourceButton,'OnLeave',function() GameTooltip:Hide() end)
     view.categoryButton=CreateFrame('Button',nil,context.sidebarParent,'UIPanelButtonTemplate')
     view.categoryButton:SetSize(194,21); view.categoryButton:RegisterForClicks('LeftButtonUp','RightButtonUp'); ns.Theme.SkinButton(view.categoryButton,{dropdown=true}); view.categoryButton:Hide()
     view.categoryButton:SetText('Category: All')
@@ -3193,30 +3240,55 @@ function provider.Create(parent,context)
         local cats=ns.ITEM_CATEGORY_FILTERS_RECIPES or {}
         ns.Theme.OpenDropDown(self,cats,db.superListItemCategory or 'all',function(key)
             db.superListItemCategory=key
+            if key~='all' and key~='enchant' and db.sellableFilter=='enchant' then
+                db.sellableFilter='all'
+                if host and host.sidebar and host.sidebar.sellBtn and host.findLabel then
+                    host.sidebar.sellBtn:SetText(host.findLabel(host.sellableFilters,'all'))
+                end
+                updateProfPills(db.profFilter or 'all')
+            elseif key=='enchant' then
+                if db.bisOnly then
+                    db.bisOnly=false
+                    if host and host.sidebar and host.sidebar.bisOnlyCheck and host.sidebar.bisOnlyCheck.SetChecked then
+                        host.sidebar.bisOnlyCheck:SetChecked(false)
+                    end
+                end
+                if db.demandFilter and db.demandFilter~='all' then
+                    db.demandFilter='all'
+                    if host and host.sidebar and host.sidebar.recDemandFilterBtn and host.findLabel then
+                        host.sidebar.recDemandFilterBtn:SetText(host.findLabel(ns.DEMAND_FILTERS,'all'))
+                    end
+                end
+                if db.profFilter and db.profFilter~='all' and db.profFilter~='enchanting' then
+                    db.profFilter='all'
+                    if latest then latest.profFilter='all' end
+                    updateProfPills('all')
+                end
+            end
             self:SetText((host and host.findLabel and host.findLabel(cats, key, 'Category: All')) or 'Category: All')
             host.refresh()
         end,214)
     end)
-    view.categoryButton:SetScript('OnEnter',function(self)
+    uiCache.hookBtnScript(view.categoryButton,'OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Item Category',1,0.82,0)
         GameTooltip:AddLine('Filter recipes by crafted result type (Equipment, Armor, Weapons, Consumables, Trade Goods, Bags, Enchants, Ammo, Recipes, Quest, Misc).',1,1,1,true)
         GameTooltip:AddLine('Right-click: Category: All',0.7,0.9,1)
         if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
         GameTooltip:Show()
     end)
-    view.categoryButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
+    uiCache.hookBtnScript(view.categoryButton,'OnLeave',function() GameTooltip:Hide() end)
     view.resetFiltersButton=CreateFrame('Button',nil,context.sidebarParent,'UIPanelButtonTemplate')
     view.resetFiltersButton:SetSize(194,21); view.resetFiltersButton:SetText('Reset All Filters')
     ns.Theme.SkinButton(view.resetFiltersButton,{primary=false})
     view.resetFiltersButton._isCheck=false; view.resetFiltersButton:Hide()
     view.resetFiltersButton:SetScript('OnClick',resetFilters)
-    view.resetFiltersButton:SetScript('OnEnter',function(self)
+    uiCache.hookBtnScript(view.resetFiltersButton,'OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Reset All Recipe Filters',1,0.82,0)
         GameTooltip:AddLine('Resets Search, Profession, Known/Potential, Best only, Sellable, Category, Sources, Skill range, Able/Craft, and Demand filters.',1,1,1,true)
         if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
         GameTooltip:Show()
     end)
-    view.resetFiltersButton:SetScript('OnLeave',function() GameTooltip:Hide() end)
+    uiCache.hookBtnScript(view.resetFiltersButton,'OnLeave',function() GameTooltip:Hide() end)
 
     local function refreshColumnPopover()
         local pop=view and view.colSettingsPopover
@@ -4376,6 +4448,7 @@ local function initQuickLook()
         widgets.spark:SetShown(not fixedTag)
         widgets.fixed:SetShown(fixedTag~=nil)
         widgets.fixed:SetText(fixedTag or '')
+        if widgets.expandBtn then widgets.expandBtn:SetShown(not isFixed) end
         paintSpark(widgets,series,ink)
         colorText(widgets.impact,formatImpact(delta,kind,ink),ink)
         colorText(widgets.pct,spec.tag=='ENCHANT' and '-' or percent(pct,isFixed),changeInk(pct,lowerIsBetter))
@@ -5218,6 +5291,7 @@ local function initQuickLook()
     end
 
     local function toggleExpanded(widgets)
+        if widgets.spec and (widgets.spec.pureVendor==true or widgets.spec.fixed==true) then return end
         local key,section=widgets.metricKey,widgets.section
         if key==nil or not hud.data then return end
         if hud.expandedKey==key and hud.expandedSection==section then
@@ -5362,13 +5436,21 @@ local function initQuickLook()
         provider.RefreshQuickLook()
     end
 
+    qr.WIDTH,qr.INSET,qr.CARD_WIDTH,qr.ROW_WIDTH=WIDTH,INSET,CARD_WIDTH,ROW_WIDTH
+    qr.place,qr.label,qr.icon,qr.inset=place,label,icon,inset
+    qr.makeHeaders,qr.makeMetricRow,qr.enableMoverWheel=makeHeaders,makeMetricRow,enableMoverWheel
+    qr.createExpandChart,qr.setWindow,qr.activeWindow=createExpandChart,setWindow,activeWindow
+    qr.resolveSearchTarget,qr.paintMovers,qr.paintBanner=resolveQuickLookSearchTarget,paintMovers,paintBanner
+    qr.layoutSections,qr.reposition,qr.showChartPoint=layoutSections,reposition,showChartPoint
+    qr.syncFavButton,qr.watchTarget,qr.applyTheme=syncFavButton,quickLookWatchTarget,applyQuickLookTheme
+
     local function createQuickLook()
         local T=ns.Theme
         local parent=host.parent or view
         hud=CreateFrame('Frame','MerchantMasterQuickLookHUD',parent)
         if UISpecialFrames then table.insert(UISpecialFrames,hud:GetName()) end
         hud:Hide()
-        hud:SetSize(WIDTH,66)
+        hud:SetSize(qr.WIDTH,66)
         hud:SetFrameStrata('DIALOG')
         hud:SetFrameLevel(parent:GetFrameLevel()+60)
         hud:SetClampedToScreen(true)
@@ -5378,7 +5460,7 @@ local function initQuickLook()
         hud.SetMoverScroll=function(offset)
             if not hud.data then return end
             hud.moverOffset=offset
-            paintMovers()
+            qr.paintMovers()
         end
         T.Nine(hud,hud,T.ASSETS.shadow_r22,24,12,'BACKGROUND',-5):SetColor(0,0,0,0.45)
         local hudShellFill=T.GetMode()=='dark' and 'toolbarBg' or 'winBg'
@@ -5421,16 +5503,16 @@ local function initQuickLook()
                 hud.warcraftChrome=T.CreateWarcraftFrameChrome(sFrame)
             end
         end
-        hud.Reposition=function(preservePos) reposition(preservePos~=false) end
-        hud.outputIcon=icon(hud,INSET,20,34)
+        hud.Reposition=function(preservePos) qr.reposition(preservePos~=false) end
+        hud.outputIcon=qr.icon(hud,qr.INSET,20,34)
         hud.outputSocket=hud:CreateTexture(nil,'OVERLAY',nil,1)
         hud.outputSocket:SetSize(40,40)
         hud.outputSocket:SetPoint('CENTER',hud.outputIcon,'CENTER',0,0)
         hud.outputSocket:Hide()
-        hud.heading=label(hud,58,12,418,13,10,'textMuted',nil,nil,'semibold')
-        hud.title=label(hud,58,25,418,22,18,'text',nil,nil,'semibold')
-        hud.subtitle=label(hud,58,47,580,13,11,'textSecondary')
-        local titleHover=place(CreateFrame('Frame',nil,hud),hud,INSET,14,461,44)
+        hud.heading=qr.label(hud,58,12,418,13,10,'textMuted',nil,nil,'semibold')
+        hud.title=qr.label(hud,58,25,418,22,18,'text',nil,nil,'semibold')
+        hud.subtitle=qr.label(hud,58,47,580,13,11,'textSecondary')
+        local titleHover=qr.place(CreateFrame('Frame',nil,hud),hud,qr.INSET,14,461,44)
         titleHover:EnableMouse(true)
         titleHover:SetFrameLevel(hud:GetFrameLevel()+2)
         titleHover:SetScript('OnEnter',function(self)
@@ -5455,7 +5537,7 @@ local function initQuickLook()
         end)
         titleHover:SetScript('OnLeave',function(self) leaveTooltip(self) end)
         hud.titleHover=titleHover
-        hud.favButton=place(T.CreatePlateButton(hud,'',25,25,{icon=(T and T.ASSETS and T.ASSETS.icon_star) or 'star',iconSize=13,
+        hud.favButton=qr.place(T.CreatePlateButton(hud,'',25,25,{icon=(T and T.ASSETS and T.ASSETS.icon_star) or 'star',iconSize=13,
             variant='secondary',pill=true,border=true}),hud,484,20,25,25)
         if hud.favButton.SetFrameLevel then hud.favButton:SetFrameLevel(hud:GetFrameLevel()+4) end
         hud._favTip=function(fav)
@@ -5469,47 +5551,49 @@ local function initQuickLook()
         end
         hud.favButton:SetScript('OnClick',function(self)
             local W=ns.Watchlist
-            local target=quickLookWatchTarget()
+            local target=qr.watchTarget()
             if W and type(W.Toggle)=='function' and target then
                 W.Toggle(target)
             end
-            local fav=syncFavButton()
+            local fav=qr.syncFavButton()
             if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
                 GameTooltip:SetOwner(self,'ANCHOR_TOP')
                 GameTooltip:AddLine(hud._favTip(fav),1,0.85,0.25)
                 if T and T.LiftTooltip then T.LiftTooltip(GameTooltip) end
                 GameTooltip:Show()
+                tooltipOwner,tooltipRow=self,nil
             end
         end)
-        hud.favButton:SetScript('OnEnter',function(self)
+        uiCache.hookBtnScript(hud.favButton,'OnEnter',function(self)
             if not GameTooltip then return end
-            local fav=syncFavButton()
+            local fav=qr.syncFavButton()
             GameTooltip:SetOwner(self,'ANCHOR_TOP')
             GameTooltip:AddLine(hud._favTip(fav),1,0.85,0.25)
             if T and T.LiftTooltip then T.LiftTooltip(GameTooltip) end
             GameTooltip:Show()
+            tooltipOwner,tooltipRow=self,nil
         end)
-        hud.favButton:SetScript('OnLeave',function(self) leaveTooltip(self) end)
-        hud.refreshButton=place(T.CreatePlateButton(hud,'',25,25,{
+        uiCache.hookBtnScript(hud.favButton,'OnLeave',function(self) leaveTooltip(self) end)
+        hud.refreshButton=qr.place(T.CreatePlateButton(hud,'',25,25,{
             icon=(T and T.ASSETS and T.ASSETS.icon_refresh) or 'refresh',iconSize=13,
             variant='secondary',pill=true,border=true}),hud,513,20,25,25)
         if hud.refreshButton.SetFrameLevel then hud.refreshButton:SetFrameLevel(hud:GetFrameLevel()+4) end
         hud.refreshButton:SetScript('OnClick',qr.onClick)
-        hud.refreshButton:SetScript('OnEnter',qr.showTooltip)
-        hud.refreshButton:SetScript('OnLeave',function(self) leaveTooltip(self) end)
-        local windowControl=inset(hud,542,20,68,25,'pill','glassFill')
+        uiCache.hookBtnScript(hud.refreshButton,'OnEnter',qr.showTooltip)
+        uiCache.hookBtnScript(hud.refreshButton,'OnLeave',function(self) leaveTooltip(self) end)
+        local windowControl=qr.inset(hud,542,20,68,25,'pill','glassFill')
         local pillOpts={variant='secondary',pill=true,fontSize=10,weight='semibold'}
-        hud.win24Btn=place(T.CreatePlateButton(windowControl,'24h',33,23,pillOpts),windowControl,1,1,33,23)
-        hud.win7dBtn=place(T.CreatePlateButton(windowControl,'7d',33,23,pillOpts),windowControl,34,1,33,23)
+        hud.win24Btn=qr.place(T.CreatePlateButton(windowControl,'24h',33,23,pillOpts),windowControl,1,1,33,23)
+        hud.win7dBtn=qr.place(T.CreatePlateButton(windowControl,'7d',33,23,pillOpts),windowControl,34,1,33,23)
         for _,button in ipairs({hud.win24Btn,hud.win7dBtn}) do
-            button.selection=place(button:CreateTexture(nil,'OVERLAY'),button,12,19,10,1)
+            button.selection=qr.place(button:CreateTexture(nil,'OVERLAY'),button,12,19,10,1)
         end
-        hud.win24Btn:SetScript('OnClick',function() setWindow('24h') end)
-        hud.win7dBtn:SetScript('OnClick',function() setWindow('7d') end)
-        hud.closeButton=place(T.CreatePlateButton(hud,'',25,25,{icon=T.ASSETS.icon_close,iconSize=13,
+        hud.win24Btn:SetScript('OnClick',function() qr.setWindow('24h') end)
+        hud.win7dBtn:SetScript('OnClick',function() qr.setWindow('7d') end)
+        hud.closeButton=qr.place(T.CreatePlateButton(hud,'',25,25,{icon=T.ASSETS.icon_close,iconSize=13,
             variant='secondary',pill=true,border=true}),hud,614,20,25,25)
         hud.closeButton:SetScript('OnClick',provider.CloseQuickLook)
-        hud.closeButton:SetScript('OnEnter',function(self)
+        uiCache.hookBtnScript(hud.closeButton,'OnEnter',function(self)
             if not GameTooltip then return end
             GameTooltip:SetOwner(self,'ANCHOR_TOP')
             GameTooltip:AddLine('Close Quick Look',1,0.85,0.25)
@@ -5517,45 +5601,47 @@ local function initQuickLook()
             GameTooltip:Show()
             tooltipOwner,tooltipRow=self,nil
         end)
-        hud.closeButton:SetScript('OnLeave',function(self) leaveTooltip(self) end)
+        uiCache.hookBtnScript(hud.closeButton,'OnLeave',function(self) leaveTooltip(self) end)
 
-        local overview=inset(hud,INSET,66,CARD_WIDTH,172,nil,nil,true)
+        local overview=qr.inset(hud,qr.INSET,66,qr.CARD_WIDTH,172,nil,nil,true)
         hud.overviewPanel=overview
-        hud.overviewHeaders=makeHeaders(overview,'OVERVIEW','VALUE')
+        hud.overviewHeaders=qr.makeHeaders(overview,'OVERVIEW','VALUE')
         hud.overviewRows={}
-        for i=1,6 do hud.overviewRows[i]=makeMetricRow(overview,'overview',i,24) end
+        for i=1,6 do hud.overviewRows[i]=qr.makeMetricRow(overview,'overview',i,24) end
 
-        local moverPanel=inset(hud,INSET,0,CARD_WIDTH,132,nil,nil,true)
+        local moverPanel=qr.inset(hud,qr.INSET,0,qr.CARD_WIDTH,132,nil,nil,true)
         hud.moverPanel=moverPanel
-        hud.moverHeaders=makeHeaders(moverPanel,'REAGENT','PRICE')
+        hud.moverHeaders=qr.makeHeaders(moverPanel,'REAGENT','PRICE')
         hud.movers={}
-        enableMoverWheel(moverPanel)
+        qr.enableMoverWheel(moverPanel)
         for i=1,4 do
-            local mover=makeMetricRow(moverPanel,'mover',i,26)
-            enableMoverWheel(mover)
-            if mover.expandBtn then enableMoverWheel(mover.expandBtn) end
+            local mover=qr.makeMetricRow(moverPanel,'mover',i,26)
+            qr.enableMoverWheel(mover)
+            if mover.expandBtn then qr.enableMoverWheel(mover.expandBtn) end
             hud.movers[i]=mover
         end
-        hud.moverEmpty=label(moverPanel,10,22,ROW_WIDTH,104,11,'textMuted','No reagents listed','CENTER')
-        local track=place(CreateFrame('Frame',nil,moverPanel),moverPanel,612,23,4,102)
+        hud.moverEmpty=qr.label(moverPanel,10,22,qr.ROW_WIDTH,104,11,'textMuted','No reagents listed','CENTER')
+        local track=qr.place(CreateFrame('Frame',nil,moverPanel),moverPanel,612,23,4,102)
         hud.moverScrollTrack=track
         if track.SetHitRectInsets then track:SetHitRectInsets(-5,-5,-2,-2) end
-        track.track=place(track:CreateTexture(nil,'BACKGROUND'),track,0,0,4,102)
-        hud.moverScrollThumb=place(track:CreateTexture(nil,'ARTWORK'),track,0,0,4,102)
+        track.track=qr.place(track:CreateTexture(nil,'BACKGROUND'),track,0,0,4,102)
+        hud.moverScrollThumb=qr.place(track:CreateTexture(nil,'ARTWORK'),track,0,0,4,102)
         track:EnableMouse(true)
-        enableMoverWheel(track)
+        qr.enableMoverWheel(track)
         local function stopMoverDrag()
             track._dragging=false
             track:SetScript('OnUpdate',nil)
         end
         track:SetScript('OnMouseDown',function(self,button)
-            if button~='LeftButton' then return end
-            local _,cursorY=GetCursorPosition()
-            local sc=self:GetEffectiveScale()
-            if not sc or sc<=0 then sc=1 end
-            local y=self:GetTop()-cursorY/sc
+            if not readable(button) or button~='LeftButton' then return end
+            local _,rawCY=GetCursorPosition()
+            local cy=number(rawCY)
+            local sc=number(self.GetEffectiveScale and self:GetEffectiveScale())
+            local top=number(self.GetTop and self:GetTop())
+            if not cy or not top or not sc or sc<=0 then return end
+            local y=top-cy/sc
             local thumbY=hud.moverThumbY or 0
-            local thumbH=hud.moverScrollThumb:GetHeight() or 20
+            local thumbH=number(hud.moverScrollThumb and hud.moverScrollThumb.GetHeight and hud.moverScrollThumb:GetHeight()) or 20
             if y<thumbY then
                 hud.SetMoverScroll(hud.moverOffset-1)
             elseif y>thumbY+thumbH then
@@ -5581,10 +5667,15 @@ local function initQuickLook()
                         stopMoverDrag()
                         return
                     end
-                    local _,cy=GetCursorPosition()
-                    local curSc=tr:GetEffectiveScale()
-                    if not curSc or curSc<=0 then curSc=1 end
-                    local curY=tr:GetTop()-cy/curSc
+                    local _,rawY=GetCursorPosition()
+                    local curCY=number(rawY)
+                    local curSc=number(tr.GetEffectiveScale and tr:GetEffectiveScale())
+                    local curTop=number(tr.GetTop and tr:GetTop())
+                    if not curCY or not curTop or not curSc or curSc<=0 then
+                        stopMoverDrag()
+                        return
+                    end
+                    local curY=curTop-curCY/curSc
                     local desiredThumbY=math.max(0,math.min(travel,curY-grabOffset))
                     local targetOffset=math.floor((desiredThumbY/travel)*maxOffset+0.5)
                     if targetOffset~=hud.moverOffset then
@@ -5594,19 +5685,19 @@ local function initQuickLook()
             end
         end)
         track:SetScript('OnMouseUp',function(_,button)
-            if button==nil or button=='LeftButton' then stopMoverDrag() end
+            if button==nil or (readable(button) and button=='LeftButton') then stopMoverDrag() end
         end)
         track:SetScript('OnHide',stopMoverDrag)
 
-        local scroll=inset(hud,INSET,0,CARD_WIDTH,96,nil,nil,true)
+        local scroll=qr.inset(hud,qr.INSET,0,qr.CARD_WIDTH,96,nil,nil,true)
         hud.scrollPanel=scroll
-        hud.scrollHeaders=makeHeaders(scroll,'RECIPE SCROLL','PRICE')
-        hud.scrollRow=makeMetricRow(scroll,'scroll',1,24)
-        hud.scrollListedRow=makeMetricRow(scroll,'scroll',2,24)
+        hud.scrollHeaders=qr.makeHeaders(scroll,'RECIPE SCROLL','PRICE')
+        hud.scrollRow=qr.makeMetricRow(scroll,'scroll',1,24)
+        hud.scrollListedRow=qr.makeMetricRow(scroll,'scroll',2,24)
         hud.scrollMetricRows={hud.scrollRow,hud.scrollListedRow}
-        hud.whereToBuy=label(scroll,10,72,496,20,10,'textSecondary')
-        hud.breakEven=label(scroll,10,84,496,11,10,'textSecondary')
-        hud.wowheadButton=place(T.CreatePlateButton(scroll,'Wowhead',100,22,
+        hud.whereToBuy=qr.label(scroll,10,72,496,20,10,'textSecondary')
+        hud.breakEven=qr.label(scroll,10,84,496,11,10,'textSecondary')
+        hud.wowheadButton=qr.place(T.CreatePlateButton(scroll,'Wowhead',100,22,
             {variant='secondary',pill=true,border=true,fontSize=11,icon=T.ASSETS.icon_send,iconSize=11}),scroll,512,71,100,22)
         hud.wowheadButton:SetScript('OnClick',function()
             if hud.wowheadCA and hud.data and host.openWowheadPopup then
@@ -5614,10 +5705,10 @@ local function initQuickLook()
             end
         end)
 
-        createExpandChart()
-        local footer=place(CreateFrame('Frame',nil,hud),hud,INSET,0,CARD_WIDTH,30)
+        qr.createExpandChart()
+        local footer=qr.place(CreateFrame('Frame',nil,hud),hud,qr.INSET,0,qr.CARD_WIDTH,30)
         hud.footer=footer
-        hud.addButton=place(T.CreatePlateButton(footer,'+ Add to Cart',132,29,
+        hud.addButton=qr.place(T.CreatePlateButton(footer,'+ Add to Cart',132,29,
             {variant='primary',fontSize=11}),footer,0,0,132,29)
         do
             local cta=hud.addButton
@@ -5639,9 +5730,9 @@ local function initQuickLook()
             for _,ed in ipairs({eTop,eBot,eL,eR}) do ed:Hide() end
             cta.skinCtaEdges={eTop,eBot,eL,eR}
         end
-        hud.deepAnalysisButton=place(T.CreatePlateButton(footer,'Deep Analysis >',138,29,
+        hud.deepAnalysisButton=qr.place(T.CreatePlateButton(footer,'Deep Analysis >',138,29,
             {variant='secondary',pill=true,border=true,fontSize=11,icon=T.ASSETS.icon_trend,iconSize=11}),footer,389,0,138,29)
-        hud.searchButton=place(T.CreatePlateButton(footer,'Search AH',89,29,
+        hud.searchButton=qr.place(T.CreatePlateButton(footer,'Search AH',89,29,
             {variant='secondary',pill=true,border=true,fontSize=11,icon=T.ASSETS.icon_search,iconSize=11}),footer,535,0,89,29)
         hud.addButton:SetScript('OnClick',function(self)
             local row=hud.row
@@ -5680,47 +5771,71 @@ local function initQuickLook()
                 wasQuickLookOpen=true,
                 quickLookKind=kind,
                 quickLookRow=hud.row,
-                quickLookWindow=hud.window or activeWindow(),
+                quickLookWindow=hud.window or qr.activeWindow(),
                 superListScrollPct=getSuperListScrollPct(),
             }
             openFn({
                 kind=kind,
                 row=hud.row,
                 context=hud.context,
-                window=hud.window or activeWindow(),
+                window=hud.window or qr.activeWindow(),
             },returnCtx)
         end)
         hud.searchButton:SetScript('OnClick',function()
-            local id,title=resolveQuickLookSearchTarget()
+            local id,title=qr.resolveSearchTarget()
             if host.atAH() and id then
                 hud.banner:Hide()
                 host.searchAH(title,1,id)
             else
-                paintBanner()
+                qr.paintBanner()
                 hud.banner:SetShown(not shown(hud.banner))
             end
         end)
-        hud.banner=inset(hud,INSET,0,CARD_WIDTH,34)
+        uiCache.hookBtnScript(hud.searchButton,'OnEnter',function(self)
+            if not GameTooltip then return end
+            GameTooltip:SetOwner(self,'ANCHOR_TOP')
+            if self._enchantNoAH then
+                GameTooltip:AddLine('Search AH Unavailable',1,0.85,0.25)
+                GameTooltip:AddLine('Enchanting spell - applies directly to gear (no AH output).',0.82,0.84,0.88,true)
+            else
+                GameTooltip:AddLine('Search Auction House',1,0.85,0.25)
+                GameTooltip:AddLine('Search the open Auction House for this item (or toggle latest local scan if AH is closed).',0.82,0.84,0.88,true)
+            end
+            if T and T.LiftTooltip then T.LiftTooltip(GameTooltip) end
+            GameTooltip:Show()
+            tooltipOwner,tooltipRow=self,nil
+        end)
+        uiCache.hookBtnScript(hud.searchButton,'OnLeave',function(self) leaveTooltip(self) end)
+        hud.banner=qr.inset(hud,qr.INSET,0,qr.CARD_WIDTH,34)
         hud.banner:SetFrameLevel(hud:GetFrameLevel()+40)
         hud.banner:EnableMouse(true)
-        hud.bannerText=label(hud.banner,24,0,564,34,11,'textSecondary')
-        hud.bannerDot=place(hud.banner:CreateTexture(nil,'ARTWORK'),hud.banner,10,14,6,6)
+        hud.bannerText=qr.label(hud.banner,24,0,564,34,11,'textSecondary')
+        hud.bannerDot=qr.place(hud.banner:CreateTexture(nil,'ARTWORK'),hud.banner,10,14,6,6)
         hud.bannerDot:SetTexture(T.ASSETS.circle_fill)
-        local bannerClose=place(T.CreatePlateButton(hud.banner,'',24,24,{icon=T.ASSETS.icon_close,
+        local bannerClose=qr.place(T.CreatePlateButton(hud.banner,'',24,24,{icon=T.ASSETS.icon_close,
             iconSize=10,variant='ghost',pill=true}),hud.banner,594,5,24,24)
         bannerClose:SetScript('OnClick',function() hud.banner:Hide() end)
         hud.banner:Hide()
         local function bannerVisibilityChanged()
             if not hud.data or not shown(hud) then return end
-            layoutSections()
-            reposition(true)
+            qr.layoutSections()
+            qr.reposition(true)
         end
         hud.banner:SetScript('OnShow',bannerVisibilityChanged)
         hud.banner:SetScript('OnHide',bannerVisibilityChanged)
 
         hud:SetScript('OnEvent',function(self,event,button)
-            if event=='PLAYER_REGEN_ENABLED' then
-                if not combatLocked() then uiCache.enableEscape(self) end
+            if event=='PLAYER_REGEN_DISABLED' then
+                uiCache.disableEscape(self,true)
+            elseif event=='PLAYER_REGEN_ENABLED' then
+                if self._pendingKeyDisable or not shown(self) then
+                    uiCache.disableEscape(self,true)
+                    if not shown(self) and not self._pendingKeyDisable then
+                        self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+                    end
+                else
+                    uiCache.enableEscape(self)
+                end
             elseif event=='AUCTION_HOUSE_SHOW' or event=='AUCTION_HOUSE_CLOSED' then
                 if shown(self) then qr.syncButton() end
             else
@@ -5757,11 +5872,13 @@ local function initQuickLook()
             if key=='ESCAPE' then provider.CloseQuickLook() end
         end)
         hud:SetScript('OnShow',function(self)
+            self._pendingKeyDisable=false
             self:RegisterEvent('GLOBAL_MOUSE_DOWN')
+            self:RegisterEvent('PLAYER_REGEN_DISABLED')
             self:RegisterEvent('PLAYER_REGEN_ENABLED')
             self:RegisterEvent('AUCTION_HOUSE_SHOW')
             self:RegisterEvent('AUCTION_HOUSE_CLOSED')
-            if not combatLocked() then uiCache.enableEscape(self) end
+            uiCache.enableEscape(self)
             qr.syncButton()
         end)
         hud:SetScript('OnHide',function(self)
@@ -5769,6 +5886,7 @@ local function initQuickLook()
             if self.favButton then leaveTooltip(self.favButton) end
             if self.refreshButton then leaveTooltip(self.refreshButton) end
             if self.closeButton then leaveTooltip(self.closeButton) end
+            if self.searchButton then leaveTooltip(self.searchButton) end
             if self.moverScrollTrack then
                 self.moverScrollTrack._dragging=false
                 self.moverScrollTrack:SetScript('OnUpdate',nil)
@@ -5778,13 +5896,14 @@ local function initQuickLook()
                 if w.expandBtn then leaveTooltip(w.expandBtn) end
             end
             self:UnregisterEvent('GLOBAL_MOUSE_DOWN')
-            self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+            self:UnregisterEvent('PLAYER_REGEN_DISABLED')
             self:UnregisterEvent('AUCTION_HOUSE_SHOW')
             self:UnregisterEvent('AUCTION_HOUSE_CLOSED')
-            if self.EnableKeyboard then self:EnableKeyboard(false) end
+            uiCache.disableEscape(self)
+            if not self._pendingKeyDisable then self:UnregisterEvent('PLAYER_REGEN_ENABLED') end
             self:SetScript('OnUpdate',nil)
             self.expandChart.metric=nil
-            showChartPoint(nil)
+            qr.showChartPoint(nil)
             self.expandChart:Hide()
             self.banner:Hide()
             self.expandedKey,self.expandedSection,self.metrics=nil,nil,nil
@@ -5792,13 +5911,13 @@ local function initQuickLook()
             self.window,self.wowheadCA,self._anchorLeftOff,self._anchorTopOff=nil,nil,nil,nil
             self._qrCachedIDs,self._qrCacheRow,self._qrCacheData,self._qrCacheVendor=nil,nil,nil,nil
         end)
-        hud.SyncFavButton=syncFavButton
+        hud.SyncFavButton=qr.syncFavButton
         hud.SyncRefreshButton=qr.syncButton
         hud.CollectQuickRefreshItems=qr.collectItems
         if ns.Watchlist and type(ns.Watchlist.RegisterListener)=='function' then
-            ns.Watchlist.RegisterListener(function() if hud and shown(hud) then syncFavButton() end end)
+            ns.Watchlist.RegisterListener(function() if hud and shown(hud) then qr.syncFavButton() end end)
         end
-        T.RegisterWidget(hud,applyQuickLookTheme)
+        T.RegisterWidget(hud,qr.applyTheme)
     end
 
     local function resolveQuickLook(target,context,recipe)
@@ -12529,14 +12648,14 @@ do
         end
 
         local function attachHeaderTooltip(btn, title, body, anchor)
-            btn:SetScript('OnEnter', function(self)
+            uiCache.hookBtnScript(btn, 'OnEnter', function(self)
                 if not GameTooltip then return end
                 GameTooltip:SetOwner(self, anchor or 'ANCHOR_BOTTOMLEFT')
                 GameTooltip:AddLine(title, 1, 0.85, 0.25)
                 GameTooltip:AddLine(body, 1, 1, 1, true)
                 H.liftAndShowTooltip()
             end)
-            btn:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
+            uiCache.hookBtnScript(btn, 'OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
         end
 
         v.colSettingsBtn = T and T.CreatePlateButton and T.CreatePlateButton(bar, 'Cols', 54, 26, { variant = 'secondary', pill = true, fontSize = 11 })
@@ -12653,7 +12772,7 @@ do
             end
         end, true)
         v.categoryButton:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
-        v.categoryButton:SetScript('OnEnter', function(self)
+        uiCache.hookBtnScript(v.categoryButton, 'OnEnter', function(self)
             if not GameTooltip then return end
             GameTooltip:SetOwner(self, 'ANCHOR_RIGHT')
             GameTooltip:AddLine('Item Category', 1, 0.82, 0)
@@ -12662,7 +12781,7 @@ do
             if T and T.LiftTooltip then T.LiftTooltip(GameTooltip) end
             GameTooltip:Show()
         end)
-        v.categoryButton:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
+        uiCache.hookBtnScript(v.categoryButton, 'OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
 
         v.typeButton = makeSidebarBtn('Types: All', function(self)
             local db = H.getDB()

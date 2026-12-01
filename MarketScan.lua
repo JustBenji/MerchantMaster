@@ -2929,15 +2929,24 @@ local function finishBagJob(lots, whole, failed, complete, marketMinPrice, marke
 			bagScan.recordedItemID, bagScan.recordedAt = job.itemID, GetTime()
 		end
 	elseif job.isQuickRefresh then
+		local qrWrote = false
 		if job.itemID and not failed then
 			if isBaseItemKey(job.itemKey) and (complete or #(lots or {}) > 0) then
 				if #(lots or {}) > 0 or not MarketScan.HasKnownVariants(job.itemID, job.economy) then
 					recordOrderBookLots(job.itemID, lots or {}, whole, job.economy, complete, marketMinPrice, marketQty, job.itemKey)
+					qrWrote = (job.economy == ns.DetectActiveEconomy())
 				end
 			elseif safeNumber(marketMinPrice) and marketMinPrice > 0 and job.economy == ns.DetectActiveEconomy() then
 				MarketScan.RecordLiveItemPrice(job.itemID, marketMinPrice, marketQty or 1, { itemWide = false })
+				qrWrote = true
 			end
-			bagScan.recordedItemID, bagScan.recordedAt = job.itemID, GetTime()
+			if qrWrote then
+				bagScan.recordedItemID, bagScan.recordedAt = job.itemID, GetTime()
+			end
+		end
+		if not failed then
+			batchUpdated = qrWrote and 1 or 0
+			batchFailed = qrWrote and 0 or 1
 		end
 	elseif job.itemID and not failed and not job.sellerOnly and isBaseItemKey(job.itemKey) then
 		recordOrderBookLots(job.itemID, lots or {}, whole, job.economy, complete, marketMinPrice, marketQty, job.itemKey)
@@ -3616,7 +3625,8 @@ function app.scanOrderBookItems(itemIDList, maxUnitsPerItem, options)
 		say("Stopped Deep AH Lot Scan.")
 		return
 	end
-	if not (AuctionHouseFrame and AuctionHouseFrame:IsShown() and C_AuctionHouse) then
+	local ahOpen, hasModernAH = MarketScan.IsAHOpen()
+	if not (ahOpen and hasModernAH) then
 		say("Open the Auction House to scan live multi-price order-book lots (Local Snapshot / saved AH stock counts are active right now).")
 		return
 	end
@@ -3687,9 +3697,8 @@ function MarketScan.CancelSniperQueue()
 end
 
 function MarketScan.StartSniperQueue(items, onResult, opts)
-	local ahFrame = readable(AuctionHouseFrame) and AuctionHouseFrame or nil
-	local ahOpen = ahFrame and type(ahFrame.IsShown) == "function" and readable(ahFrame:IsShown()) and ahFrame:IsShown() == true
-	if not (ahOpen and readable(C_AuctionHouse) and type(C_AuctionHouse) == "table") then
+	local ahOpen, hasModernAH = MarketScan.IsAHOpen()
+	if not (ahOpen and hasModernAH) then
 		return false, "ah_closed"
 	end
 	MarketScan.CancelSniperQueue()
@@ -3729,9 +3738,8 @@ function MarketScan.StartSniperQueue(items, onResult, opts)
 end
 
 function MarketScan.CheckItemLive(itemIDOrKey, onResult)
-	local ahFrame = readable(AuctionHouseFrame) and AuctionHouseFrame or nil
-	local ahOpen = ahFrame and type(ahFrame.IsShown) == "function" and readable(ahFrame:IsShown()) and ahFrame:IsShown() == true
-	if not (ahOpen and readable(C_AuctionHouse) and type(C_AuctionHouse) == "table") then
+	local ahOpen, hasModernAH = MarketScan.IsAHOpen()
+	if not (ahOpen and hasModernAH) then
 		return false, "ah_closed"
 	end
 	local id = safeNumber(itemIDOrKey)

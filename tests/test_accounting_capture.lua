@@ -2900,5 +2900,87 @@ do
     _G.C_Timer = origTimer
     ns.Capture.InstallHooks()
 end
+
+-- Cycle 2 regression: multi-alt same-economy WealthBackfillWatermark charSig persistence & backfill
+do
+    local oldLedger = _G.MerchantMasterLedgerDB
+    local oldHostDB = _G.MerchantMasterDB
+    local oldCharKey = host.app.charKey
+    local oldDetect = host.DetectActiveEconomy
+    local oldPricing = host.Pricing
+    local oldTime = _G.time
+    local oldMoney = _G.GetMoney
+    local oldCombat = _G.InCombatLockdown
+    local oldTimer = _G.C_Timer
+
+    local ECON = "Normal-Horde"
+    local CHAR_A = "Normal-Horde-Alpha"
+    local CHAR_B = "Normal-Horde-Beta"
+    local t1015 = os.time({ year = 2026, month = 11, day = 20, hour = 10, min = 15, sec = 0 })
+    local t1035 = t1015 + 1200
+    local nowRef = t1015
+
+    _G.time = function() return nowRef end
+    _G.InCombatLockdown = function() return false end
+    _G.C_Timer = { After = function(_, fn) fn() end, NewTimer = function(_, fn) return { Cancel = function() end, fn = fn } end }
+    host.DetectActiveEconomy = function() return ECON end
+    host.Pricing = {
+        GetSnapshotMeta = function() return { updatedAt = t1015 - 600 } end,
+        GetItemHistoricalPriceAt = function() return nil end,
+    }
+    _G.MerchantMasterDB = { chars = { [CHAR_A] = { economy = ECON, name = "Alpha" } } }
+    _G.MerchantMasterLedgerDB = {
+        schema = 1, subSchema = 2,
+        days = {}, roll = {}, loot = {}, basis = {}, deOriginPool = {}, lots = {}, ret = {}, pouches = {},
+        snaps = {}, intradaySnaps = {}, wealth = {}, wealthBackfill = {}, seenMail = {}, stats = {}, seed = {}, probe = {},
+        dayStats = {}, itemStats = {}, craftYieldStats = {}, archivedRoll = {}, archivedLoot = {}, archivedDays = {}, basisEvents = {},
+        inventory = {},
+    }
+    ns.Store.Init()
+    ns.Store.db.wealth[CHAR_A] = { econ = ECON, gold = 100000, items = 0, listed = 0, updatedAt = t1015 }
+    host.app.charKey = CHAR_A
+    _G.GetMoney = function() return 100000 end
+
+    local okA, stA, resA = ns.Capture.ScheduleWealthHistoryBackfill({ immediate = true, econ = ECON, now = t1015 })
+    check(okA == true and stA == "done" and resA and (resA.hourlyWritten or 0) > 0 and (resA.dailyWritten or 0) > 0,
+        "2-alt backfill: Char A backfills hourly & daily snaps cleanly")
+    local wmA = ns.Store.GetWealthBackfillWatermark(ECON)
+    check(type(wmA) == "table" and wmA.charSig == CHAR_A,
+        "2-alt backfill: watermark persists charSig for Char A (got " .. tostring(wmA and wmA.charSig) .. ")")
+
+    -- Same hour (10:35), same snapAt, Char B logs in on same economy -> must NOT early-exit up_to_date!
+    nowRef = t1035
+    host.app.charKey = CHAR_B
+    _G.GetMoney = function() return 250000 end
+    _G.MerchantMasterDB.chars[CHAR_B] = { economy = ECON, name = "Beta" }
+    ns.Store.db.wealth[CHAR_B] = { econ = ECON, gold = 250000, items = 0, listed = 0, updatedAt = t1035 }
+
+    local okB, stB, resB = ns.Capture.ScheduleWealthHistoryBackfill({ immediate = true, econ = ECON, now = t1035 })
+    check(okB == true and stB == "done" and resB and (resB.hourlyWritten or 0) > 0 and (resB.dailyWritten or 0) > 0,
+        "2-alt backfill: Char B logging in same hour with same snapAt backfills instead of up_to_date (got " .. tostring(stB) .. ")")
+    local dkToday = ns.Store.DayKey(t1035)
+    local pt09 = ns.Store.db.intradaySnaps[dkToday] and ns.Store.db.intradaySnaps[dkToday].points
+        and ns.Store.db.intradaySnaps[dkToday].points["09"]
+    check(pt09 and pt09.chars and pt09.chars[CHAR_A] and pt09.chars[CHAR_B] and pt09.chars[CHAR_B].gold == 250000,
+        "2-alt backfill: earlier 09:00 intraday point contains both Char A and newly logged-in Char B")
+    local wmB = ns.Store.GetWealthBackfillWatermark(ECON)
+    check(type(wmB) == "table" and wmB.charSig == (CHAR_A .. "," .. CHAR_B),
+        "2-alt backfill: watermark updates charSig to sorted 2-alt signature (got " .. tostring(wmB and wmB.charSig) .. ")")
+
+    local okB2, stB2 = ns.Capture.ScheduleWealthHistoryBackfill({ immediate = true, econ = ECON, now = t1035 })
+    check(okB2 == false and stB2 == "up_to_date",
+        "2-alt backfill: subsequent run with unchanged charSig early-exits up_to_date")
+
+    _G.MerchantMasterLedgerDB = oldLedger
+    _G.MerchantMasterDB = oldHostDB
+    host.app.charKey = oldCharKey
+    host.DetectActiveEconomy = oldDetect
+    host.Pricing = oldPricing
+    _G.time = oldTime
+    _G.GetMoney = oldMoney
+    _G.InCombatLockdown = oldCombat
+    _G.C_Timer = oldTimer
+    ns.Store.Init()
+end
 print(string.format("PASS: Random-enchant ledger capture (%d total assertions)",assertions))
 print("PASS: Inventory freshness generation")

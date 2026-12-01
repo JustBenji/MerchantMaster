@@ -1398,6 +1398,10 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
     end
     popover:SetScript('OnMouseWheel', onWheel)
     slider:SetScript('OnMouseWheel', onWheel)
+    for _, pBtn in ipairs(ctrl.presets) do
+        if pBtn.EnableMouseWheel then pBtn:EnableMouseWheel(true) end
+        if pBtn.SetScript then pBtn:SetScript('OnMouseWheel', onWheel) end
+    end
 
     slider:SetScript('OnValueChanged', function(_, val)
         if ctrl._syncing then return end
@@ -1429,6 +1433,12 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
     end)
 
     popover:HookScript('OnHide', function()
+        for _, pBtn in ipairs(ctrl.presets) do
+            if pBtn._hovered then
+                pBtn._hovered = false
+                paintPresetButton(pBtn)
+            end
+        end
         if popover.EnableKeyboard and not inCombatSafe() then
             popover:EnableKeyboard(false)
         end

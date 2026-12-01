@@ -2075,23 +2075,41 @@ local function buildCoupledPairUnlocks(subEv, subRec, ev, rec, unlockedSet, eval
 	return pairUnlock, pairFavorUnlock, pairUnlocked, subOnlyUnlocked
 end
 
+local function collectOtherSubUnlocks(pairUnlocked, nOtherSub, oscHasSpells, otherSubReags, mainOtherSubAvail, mainCrafts, oscAvail, oscUnlock)
+	local finalPairUnlocked = {}
+	if pairUnlocked then
+		for k, v in pairs(pairUnlocked) do finalPairUnlocked[k] = v end
+	end
+	for osIdx = 1, nOtherSub do
+		if oscHasSpells[osIdx] then
+			local osr = otherSubReags[osIdx]
+			local oOwn = mainOtherSubAvail and mainOtherSubAvail[osr.itemID] or 0
+			local rOther = mainCrafts * osr.qtyPerCraft - oscAvail[osIdx] - oOwn
+			if rOther > 0 then
+				local oUnl = oscUnlock[osIdx]
+				local oBatches = (osr.subYield == 1) and rOther or math_ceil(rOther / osr.subYield)
+				local oCraftCost = oBatches * osr.subGrossPerCraft + oUnl
+				local oBuyCost = osr.ahBuyUnit and (rOther * osr.ahBuyUnit) or nil
+				if not (oBuyCost and oBuyCost <= oCraftCost) then
+					for ui = 1, #osr.unlearnedList do
+						finalPairUnlocked[osr.unlearnedList[ui].spell] = true
+					end
+				end
+			end
+		end
+	end
+	return finalPairUnlocked
+end
+
 local function runCoupledTransitionsAt(s1, baseCost, prevNode, curBracketHi, state, chain, cBucket)
 	local ctx = state.ctx
 	local goalMode = state.goalMode
-	local evalBySpell = state.evalBySpell
-	local rodEvalByCat = state.rodEvalByCat
-	local ownedRods = state.ownedRods
-	local prefUncovered = state.prefUncovered
 	local dp = state.dp
 	local nodeAt = state.nodeAt
 	local oscAvail = state.oscAvail
 	local oscUnlock = state.oscUnlock
 	local oscHasSpells = state.oscHasSpells
 
-	local priorSpec = chain.priorSpec
-	local usedSpells = chain.usedSpells
-	local unlockedSet = chain.unlockedSet
-	local unlockedRods = chain.unlockedRods
 	local priorAHSoldMap = chain.priorAHSoldMap
 	local ownedUsedInChain = chain.ownedUsedInChain
 	local surplusMap = chain.surplusMap
@@ -2101,10 +2119,10 @@ local function runCoupledTransitionsAt(s1, baseCost, prevNode, curBracketHi, sta
 		local pr, rg, subPr = ce.pr, ce.rg, ce.subPr
 		local ev, subEv = pr.ev, subPr.ev
 		local rec, subRec = ev.rec, subEv.rec
-		if not (prefUncovered and (ev.isFallbackBridge or subEv.isFallbackBridge))
-			and not usedSpells[rec.s] and not usedSpells[subRec.s] then
-			local subSpecOK = ((subRec.spec or 0) == 0) or (not priorSpec) or (priorSpec == subRec.spec)
-			local comboSpec = ((subRec.spec or 0) > 0 and subRec.spec) or priorSpec
+		if not (state.prefUncovered and (ev.isFallbackBridge or subEv.isFallbackBridge))
+			and not chain.usedSpells[rec.s] and not chain.usedSpells[subRec.s] then
+			local subSpecOK = ((subRec.spec or 0) == 0) or (not chain.priorSpec) or (chain.priorSpec == subRec.spec)
+			local comboSpec = ((subRec.spec or 0) > 0 and subRec.spec) or chain.priorSpec
 			local mainSpecOK = ((rec.spec or 0) == 0) or (not comboSpec) or (comboSpec == rec.spec)
 			if subSpecOK and mainSpecOK then
 				local minMid = (s1 + 1 > pr.aStart) and (s1 + 1) or pr.aStart
@@ -2112,11 +2130,11 @@ local function runCoupledTransitionsAt(s1, baseCost, prevNode, curBracketHi, sta
 				local mainMaxS2 = math_min(pr.aEnd, curBracketHi)
 				if minMid <= maxMid and minMid < mainMaxS2 then
 					local pairUnlock, pairFavorUnlock, pairUnlocked, subOnlyUnlocked =
-						buildCoupledPairUnlocks(subEv, subRec, ev, rec, unlockedSet, evalBySpell)
+						buildCoupledPairUnlocks(subEv, subRec, ev, rec, chain.unlockedSet, state.evalBySpell)
 					local rodCat = rec.rod or 0
 					local rodCost = 0
-					if rodCat > 0 and not ownedRods[rodCat] and not unlockedRods[rodCat] then
-						local rEv = rodEvalByCat[rodCat]
+					if rodCat > 0 and not state.ownedRods[rodCat] and not chain.unlockedRods[rodCat] then
+						local rEv = state.rodEvalByCat[rodCat]
 						if rEv then
 							rodCost = rEv.grossPerCraft + (rEv.known and 0 or rEv.baseUnlockCost)
 						end
@@ -2162,7 +2180,7 @@ local function runCoupledTransitionsAt(s1, baseCost, prevNode, curBracketHi, sta
 							if osr.unlearnedList then
 								for ui = 1, #osr.unlearnedList do
 									local u = osr.unlearnedList[ui]
-									if not unlockedSet[u.spell] and not (pairUnlocked and pairUnlocked[u.spell]) then
+									if not chain.unlockedSet[u.spell] and not (pairUnlocked and pairUnlocked[u.spell]) then
 										uCost = uCost + u.cost
 										anyU = true
 									end
@@ -2194,7 +2212,7 @@ local function runCoupledTransitionsAt(s1, baseCost, prevNode, curBracketHi, sta
 					local srCanReuseAll1 = (subPr.rKind == 0) or (subPr.rKind == 1 and (subPr.rAllAH and (subPr.rUnit <= rgUnitCost) or (not subPr.rAllAH and (subPr.rUnit <= rgUnitCost or goalMode == "cheapest"))))
 					local subCanReuseVend2 = (subPr.rVendUnit <= rgUnitCost)
 					local subCanReuseAH2 = (subPr.rAHUnit <= rgUnitCost)
-					local subAlreadyUnlocked = (subEv.known or unlockedSet[subRec.s]) and true or false
+					local subAlreadyUnlocked = (subEv.known or chain.unlockedSet[subRec.s]) and true or false
 					local canEverReuseSub = (subPr.rKind ~= 2) and srCanReuseAll1 or (subPr.rKind == 2 and (subCanReuseVend2 or subCanReuseAH2))
 
 					if canEverReuseSub or not subAlreadyUnlocked then
@@ -2424,31 +2442,9 @@ local function runCoupledTransitionsAt(s1, baseCost, prevNode, curBracketHi, sta
 										local candTotal = basePlusPair + otherSubUnlockExtra + segScore
 
 										if candTotal < dp[s2] then
-											local finalPairUnlocked = pairUnlocked
-											if anyOtherSubUsed then
-												finalPairUnlocked = {}
-												if pairUnlocked then
-													for k, v in pairs(pairUnlocked) do finalPairUnlocked[k] = v end
-												end
-												for osIdx = 1, nOtherSub do
-													if oscHasSpells[osIdx] then
-														local osr = otherSubReags[osIdx]
-														local oOwn = mainOtherSubAvail and mainOtherSubAvail[osr.itemID] or 0
-														local rOther = mainCrafts * osr.qtyPerCraft - oscAvail[osIdx] - oOwn
-														if rOther > 0 then
-															local oUnl = oscUnlock[osIdx]
-															local oBatches = (osr.subYield == 1) and rOther or math_ceil(rOther / osr.subYield)
-															local oCraftCost = oBatches * osr.subGrossPerCraft + oUnl
-															local oBuyCost = osr.ahBuyUnit and (rOther * osr.ahBuyUnit) or nil
-															if not (oBuyCost and oBuyCost <= oCraftCost) then
-																for ui = 1, #osr.unlearnedList do
-																	finalPairUnlocked[osr.unlearnedList[ui].spell] = true
-																end
-															end
-														end
-													end
-												end
-											end
+											local finalPairUnlocked = anyOtherSubUsed
+												and collectOtherSubUnlocks(pairUnlocked, nOtherSub, oscHasSpells, otherSubReags, mainOtherSubAvail, mainCrafts, oscAvail, oscUnlock)
+												or pairUnlocked
 											local mainConsumed = nil
 											if otherReuse then
 												for oIdx = 1, #otherReuse do

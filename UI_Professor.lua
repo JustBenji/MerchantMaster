@@ -1749,14 +1749,20 @@ do local _ = (function()
 		end
 		mmApp.refresh()
 	end)
-	scanBtn:SetScript("OnEnter", function(self)
+	local onScanEnter = function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:AddLine("Scan Trainer, Character Skill & Legacy Perks", 1, 0.82, 0)
 		GameTooltip:AddLine("Reads open Trainer fees/requirements, your current profession skill rank, character level, known recipes, and Working Overtime Legacy rank.", 1, 1, 1, true)
 		if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
-	end)
-	scanBtn:SetScript("OnLeave", GameTooltip_Hide)
+	end
+	if scanBtn.HookScript then
+		scanBtn:HookScript("OnEnter", onScanEnter)
+		scanBtn:HookScript("OnLeave", GameTooltip_Hide)
+	else
+		scanBtn:SetScript("OnEnter", onScanEnter)
+		scanBtn:SetScript("OnLeave", GameTooltip_Hide)
+	end
 	papp.ui.scanBtn = scanBtn
 
 	local fullBtn = Theme.CreatePlateButton(scanRow, "1-300", 72, 20)
@@ -4687,10 +4693,10 @@ do local _ = (function()
 		mmApp.togglePanel(target)
 	end
 
-	SLASH_MERCHANTPROFESSOR1 = "/mp"
-	SLASH_MERCHANTPROFESSOR2 = "/prof"
-	SLASH_MERCHANTPROFESSOR3 = "/professor"
-	SLASH_MERCHANTPROFESSOR4 = "/merchantprofessor"
+	_G.SLASH_MERCHANTPROFESSOR1 = "/mp"
+	_G.SLASH_MERCHANTPROFESSOR2 = "/prof"
+	_G.SLASH_MERCHANTPROFESSOR3 = "/professor"
+	_G.SLASH_MERCHANTPROFESSOR4 = "/merchantprofessor"
 	SlashCmdList.MERCHANTPROFESSOR = function(msg)
 		if type(msg) ~= "string" or not readable(msg) then msg = "" end
 		msg = msg:lower():match("^%s*(.-)%s*$")

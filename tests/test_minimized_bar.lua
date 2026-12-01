@@ -1147,9 +1147,102 @@ do
 		"Cycle 1: Pill toolsBtn badge >= 100 caps at '99+' with 22x15 badge size")
 	check(st.pill.wealthFs._mmAdaptiveSize == 10,
 		"Cycle 1: Pill wealthFs steps down 1pt (11 -> 10) for Coin Icon / long currency string")
+	-- Cycle 2: Pill wealthFs steps to 9pt for very wide Coin Icon strings, and Drawer telCard metrics adapt to 10pt
+	ns.FormatMoneyCompact = function() return "123,456|TInterface\\MoneyFrame\\UI-GoldIcon:12:12|t 78|TInterface\\MoneyFrame\\UI-SilverIcon:12:12|t 90|TInterface\\MoneyFrame\\UI-CopperIcon:12:12|t" end
+	MB.OpenDrawer()
+	check(st.pill.wealthFs._mmAdaptiveSize == 9,
+		"Cycle 2: Pill wealthFs steps down to 9pt for very wide Coin Icon string")
+	check(st.drawer.metrics.wealth.valueFs._mmAdaptiveSize == 10,
+		"Cycle 2: Pill Drawer telCard wealth metric adapts to 10pt for wide Coin Icon string")
+	MB.CloseDrawer()
 	ns.FormatMoneyCompact = origFmtCompact
 	app.ui._basketSummary = origBasket
 	app.orderFlow.GetTaskListBadgeCount = origTaskFn
+
+	-- Cycle 2: CollectTelemetry computes Model.Compute('portfolio') once and forwards pf as 4th arg to BuildWealthChartSeries
+	do
+		local Model = ns.Analytics and ns.Analytics.Model
+		local Brief = ns.DashboardBrief
+		if Model and Brief then
+			local origComp = Model.Compute
+			local origSeries = Brief.BuildWealthChartSeries
+			local pfCalls, got4thArg = 0, nil
+			local fakePf = { latestTotal = 550000, latestGold = 150000, latestItems = 300000, latestListed = 100000 }
+			Model.Compute = function(viewName, ...)
+				if viewName == "portfolio" then
+					pfCalls = pfCalls + 1
+					return fakePf
+				end
+				return origComp(viewName, ...)
+			end
+			Brief.BuildWealthChartSeries = function(bucket, win, econ, pfArg)
+				got4thArg = pfArg
+				return { latestTotal = 550000, change24h = 25000, points = { 525000, 550000 } }
+			end
+			MB.CollectTelemetry(app)
+			check(pfCalls == 1 and got4thArg == fakePf,
+				"Cycle 2: CollectTelemetry computes portfolio once and passes pf as 4th arg to BuildWealthChartSeries")
+			Model.Compute = origComp
+			Brief.BuildWealthChartSeries = origSeries
+		end
+	end
+
+	-- Cycle 2: MinimizedBar.Show() with state.dirty=true runs Refresh() strictly once (no double refresh)
+	do
+		app.setMinimized(false)
+		st.dirty = true
+		local origRef = MB.Refresh
+		local refCalls = 0
+		MB.Refresh = function(...)
+			refCalls = refCalls + 1
+			return origRef(...)
+		end
+		MB.Show(panel, app)
+		check(refCalls == 1 and st.dirty == false,
+			"Cycle 2: MinimizedBar.Show() clears dirty before root:Show() and runs Refresh() strictly once, got " .. tostring(refCalls))
+		MB.Refresh = origRef
+	end
+
+	-- Cycle 2: Live Pill window-control button (closeBtn) uses smartTooltipAnchor (ANCHOR_TOP while Drawer open below)
+	do
+		app.setMinimizedStyle("pill")
+		app.setMinimized(true)
+		panel.GetBottom = function() return 600 end
+		MB.OpenDrawer()
+		local lastAnchor = nil
+		local origSetOwner2 = _G.GameTooltip.SetOwner
+		_G.GameTooltip.SetOwner = function(self, owner, anchor, ...)
+			lastAnchor = anchor
+			return origSetOwner2(self, owner, anchor, ...)
+		end
+		st.pill.closeBtn:GetScript("OnEnter")(st.pill.closeBtn)
+		check(lastAnchor == "ANCHOR_TOP",
+			"Cycle 2: Live Pill closeBtn window control flips tooltip to ANCHOR_TOP while Drawer is open below, got " .. tostring(lastAnchor))
+		st.pill.closeBtn:GetScript("OnLeave")(st.pill.closeBtn)
+		_G.GameTooltip.SetOwner = origSetOwner2
+		MB.CloseDrawer()
+	end
+
+	-- Cycle 2: positionDrawer normalizes bottom with (panel:GetEffectiveScale() / uiScale)
+	do
+		local origEff = panel.GetEffectiveScale
+		local origSc = panel.GetScale
+		local origUiEff = _G.UIParent.GetEffectiveScale
+		local origBot = panel.GetBottom
+		panel.GetEffectiveScale = function() return 0.65 end
+		panel.GetScale = function() return 0.5 end
+		_G.UIParent.GetEffectiveScale = function() return 0.65 end
+		panel.GetBottom = function() return 250 end
+		MB.OpenDrawer()
+		check(st.drawer._flippedUp == false,
+			"Cycle 2: positionDrawer normalizes bottom via EffectiveScale/uiScale (250*1.0 clears 226 -> downward)")
+		MB.CloseDrawer()
+		panel.GetEffectiveScale = origEff
+		panel.GetScale = origSc
+		_G.UIParent.GetEffectiveScale = origUiEff
+		panel.GetBottom = origBot
+	end
+
 	app.setMinimized(false)
 end
 

@@ -1374,9 +1374,9 @@ function Stats.BuildItemQuickLook(row, context, nowOverride)
         { key = "ahPrice", label = "AH price", qtyText = "1x", liveValue = liveAH,
             valueKind = "money", series = data.output, lowerIsBetter = false },
         { key = "marketValue", label = "Market value", qtyText = "1x", liveValue = liveMarket,
-            valueKind = "money", series = spanSeries({}, slotCount, true), lowerIsBetter = false },
+            valueKind = "money", series = spanSeries({}, slotCount, true), lowerIsBetter = false, fixed = true, tag = "7D AVG" },
         { key = "vendorSell", label = "Vendor sell", qtyText = "1x", liveValue = liveVendor,
-            valueKind = "money", series = spanSeries({}, slotCount, true), lowerIsBetter = false },
+            valueKind = "money", series = spanSeries({}, slotCount, true), lowerIsBetter = false, fixed = true, tag = "NPC" },
         { key = "salesPerDay", label = "Sales per day", qtyText = "1d", liveValue = data.liveSalesPerDay,
             valueKind = "rate", series = data.sales, lowerIsBetter = false, salesSource = data.salesSource },
     }
@@ -1421,9 +1421,17 @@ function Stats.BuildQuickLook(row, context, nowOverride)
     local recipe = row.recipe
     local state = quickLookState(context, nowOverride)
     local slotCount = state.slotCount
+    local isEnchant = (recipe.isEnchant == true)
     local outputID = row.outputItemID or recipe.outputItemID
-    local output, localSales, scan, firstQty, _, listed, liveQty =
-        itemSpan(outputID, state.economy, state.now, state.startSlot, slotCount, nil, true)
+    local skipOutputMarket = isEnchant and not outputID
+    local emptySeries = spanSeries({}, slotCount, true)
+    local output, localSales, scan, firstQty, listed, liveQty
+    if skipOutputMarket then
+        output, localSales, listed = emptySeries, emptySeries, emptySeries
+    else
+        output, localSales, scan, firstQty, _, listed, liveQty =
+            itemSpan(outputID, state.economy, state.now, state.startSlot, slotCount, nil, true)
+    end
 
     local movers, bottleneck = {}, nil
     for _, reagent in ipairs(recipe.reagents or {}) do
@@ -1458,7 +1466,7 @@ function Stats.BuildQuickLook(row, context, nowOverride)
             total = total + price * mover.qty
         end
         costs[slot] = total
-        if total and output.values[slot] then
+        if not skipOutputMarket and total and output.values[slot] then
             local sale = output.values[slot]
             if state.context.applyAHCut ~= false then sale = math.floor(sale * 0.95 + 0.5) end
             profits[slot] = sale * made - total
@@ -1481,31 +1489,33 @@ function Stats.BuildQuickLook(row, context, nowOverride)
     local scrollCost = vendorPrice or scroll.values[slotCount] or (canTradeScroll and nonnegative(ability.recipeAHPrice)) or nil
     local profit, craftCost = number(row.profit), nonnegative(row.craftCost)
     local data = { kind = "recipe", output = output, cost = spanSeries(costs, slotCount, true),
-        net = spanSeries(profits, slotCount, true), scroll = scroll, movers = movers, bottleneck = bottleneck,
+        net = skipOutputMarket and emptySeries or spanSeries(profits, slotCount, true), scroll = scroll, movers = movers, bottleneck = bottleneck,
         scrollID = scrollID, scrollCost = scrollCost, scrollFixed = vendorPrice ~= nil,
         scrollListed = scrollListed, scrollLiveListed = scrollLiveListed, canTradeScroll = canTradeScroll == true,
-        breakEvenCrafts = scrollCost and scrollCost > 0 and profit and profit > 0
+        breakEvenCrafts = (not skipOutputMarket) and scrollCost and scrollCost > 0 and profit and profit > 0
             and math.ceil(scrollCost / (profit * math.max(1, number(made) or 1))) or nil,
         firstQty = firstQty, scan = scan, now = state.now, made = made }
-    setQuickLookMarket(data, row, state, outputID, localSales, listed, liveQty)
+    if skipOutputMarket then
+        data.sales, data.listed, data.demand = emptySeries, emptySeries, emptySeries
+    else
+        setQuickLookMarket(data, row, state, outputID, localSales, listed, liveQty)
+    end
 
-    local isEnchant = (recipe.isEnchant == true)
     local craftQty = tostring(made) .. "x"
     if isEnchant then
-        local empty = spanSeries({}, slotCount, true)
         data.overviewRows = {
             { key = "profit", label = "Profit", qtyText = craftQty, valueText = "N/A",
-                valueKind = "signed_money", series = empty, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
+                valueKind = "signed_money", series = emptySeries, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
             { key = "sellPrice", label = "Sell price", qtyText = "1x", valueText = "N/A",
-                valueKind = "money", series = empty, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
+                valueKind = "money", series = emptySeries, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
             { key = "craftCost", label = "Craft cost", qtyText = craftQty, liveValue = craftCost and craftCost * made or data.cost.last,
                 valueKind = "money", series = data.cost, lowerIsBetter = true },
             { key = "salesPerDay", label = "Sales per day", qtyText = "1d", valueText = "N/A",
-                valueKind = "rate", series = empty, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
+                valueKind = "rate", series = emptySeries, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
             { key = "ahListed", label = "AH listed", qtyText = "AH", valueText = "N/A",
-                valueKind = "int", series = empty, lowerIsBetter = true, fixed = true, tag = "ENCHANT" },
+                valueKind = "int", series = emptySeries, lowerIsBetter = true, fixed = true, tag = "ENCHANT" },
             { key = "demand", label = "Demand", qtyText = "Hot/Cold", valueText = "N/A",
-                valueKind = "demand", series = empty, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
+                valueKind = "demand", series = emptySeries, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
         }
     else
         data.overviewRows = {

@@ -3904,6 +3904,7 @@ do
             snapAt = job.snapAt,
             coveredTo = job.targetEndHour,
             lastRunAt = job.now,
+            charSig = job.charSig or "",
         })
         if job.writtenCount > 0 then
             local h = job.h
@@ -4000,21 +4001,25 @@ do
         local snapAt = getSnapMetaUpdatedAt(h, econKey)
         local force = (type(opts) == "table" and opts.force == true)
 
+        local charList = collectEconChars(root, hostDB, econKey, curChar)
+        local charSig = table.concat(charList, ",")
+
         -- O(1) watermark early-exit (< 0.05 ms)
         local wm = Store.GetWealthBackfillWatermark and Store.GetWealthBackfillWatermark(econKey) or nil
         local wmSnapAt = (type(wm) == "table" and tonumber(wm.snapAt)) or 0
         local wmCoveredTo = (type(wm) == "table" and tonumber(wm.coveredTo)) or 0
+        local wmCharSig = (type(wm) == "table" and type(wm.charSig) == "string") and wm.charSig or ""
         if not force and type(wm) == "table"
             and wmSnapAt == snapAt
-            and wmCoveredTo >= targetEndHour then
+            and wmCoveredTo >= targetEndHour
+            and wmCharSig == charSig then
             return false, "up_to_date"
         end
         local allowUpgrade = force or (snapAt > 0 and snapAt ~= wmSnapAt)
 
-        local charList = collectEconChars(root, hostDB, econKey, curChar)
         if #charList == 0 then
             if Store.SetWealthBackfillWatermark then
-                Store.SetWealthBackfillWatermark(econKey, { snapAt = snapAt, coveredTo = targetEndHour, lastRunAt = now })
+                Store.SetWealthBackfillWatermark(econKey, { snapAt = snapAt, coveredTo = targetEndHour, lastRunAt = now, charSig = charSig })
             end
             return false, "no_chars"
         end
@@ -4024,7 +4029,7 @@ do
         local minTs7d = now - BACKFILL_DAYS * 86400
         local hourlyFloor = math.max(minTs7d, curHourFloor - BACKFILL_HOURS * 3600)
         local scanHourlyStart = hourlyFloor
-        if not force and type(wm) == "table" and wmSnapAt == snapAt and wmCoveredTo > 0 then
+        if not force and type(wm) == "table" and wmSnapAt == snapAt and wmCoveredTo > 0 and wmCharSig == charSig then
             scanHourlyStart = math.max(hourlyFloor, wmCoveredTo + 3600)
         end
         local intraday = type(root.intradaySnaps) == "table" and root.intradaySnaps or {}
@@ -4083,7 +4088,7 @@ do
 
         if #tasks == 0 then
             if Store.SetWealthBackfillWatermark then
-                Store.SetWealthBackfillWatermark(econKey, { snapAt = snapAt, coveredTo = targetEndHour, lastRunAt = now })
+                Store.SetWealthBackfillWatermark(econKey, { snapAt = snapAt, coveredTo = targetEndHour, lastRunAt = now, charSig = charSig })
             end
             return false, "no_missing_slots"
         end
@@ -4106,6 +4111,7 @@ do
             allowUpgrade = allowUpgrade,
             targetEndHour = targetEndHour,
             charList = charList,
+            charSig = charSig,
             stateByChar = buildCurrentEconState(h, hostDB, root, econKey, curChar, charList, now),
             events = collectEventsDesc(root, econKey, minTs7d, now),
             evIdx = 1,
@@ -4158,18 +4164,20 @@ do
         end
         local delay = finNum(opts.delay)
         if delay == nil or delay < 0 then delay = BACKFILL_DELAY_SEC end
-        local _, activeEcon = Store.CurrentCharAndEcon()
+        local curChar, activeEcon = Store.CurrentCharAndEcon()
         local econKey = (type(opts.econ) == "string" and opts.econ ~= "") and opts.econ or activeEcon
         local snapAt = getSnapMetaUpdatedAt(H(), econKey)
         local now = finNum(opts.now) or nowSec()
         local targetEndHour = math.floor(now / 3600) * 3600 - 3600
+        local charSig = table.concat(collectEconChars(db(), _G.MerchantMasterDB, econKey, curChar), ",")
         local wm = Store.GetWealthBackfillWatermark and Store.GetWealthBackfillWatermark(econKey) or nil
         if not opts.force and type(wm) == "table"
             and (tonumber(wm.snapAt) or 0) == snapAt
-            and (tonumber(wm.coveredTo) or 0) >= targetEndHour then
+            and (tonumber(wm.coveredTo) or 0) >= targetEndHour
+            and (type(wm.charSig) == "string" and wm.charSig or "") == charSig then
             return false, "up_to_date"
         end
-        local schedKey = tostring(econKey) .. "|" .. tostring(snapAt) .. "|" .. tostring(targetEndHour)
+        local schedKey = tostring(econKey) .. "|" .. tostring(snapAt) .. "|" .. tostring(targetEndHour) .. "|" .. charSig
         if (bf.scheduled and bf.scheduledKey == schedKey) or (bf.running and not opts.force) then
             return false, "already_scheduled"
         end

@@ -2222,11 +2222,34 @@ function H.ensureHeatPopover()
 		pop.drawer:SetPoint("TOPLEFT", pop, "TOPLEFT", 0, 0)
 		pop.drawer:Show()
 	end
+	local function setPopKey(self, on, resetPropagate)
+		if on then
+			if combatLocked() then return end
+			self._pendingKeyDisable = false
+			if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+			if self.EnableKeyboard then self:EnableKeyboard(true) end
+		else
+			if combatLocked() then
+				self._pendingKeyDisable = true
+				if self.RegisterEvent then pcall(self.RegisterEvent, self, "PLAYER_REGEN_ENABLED") end
+				return
+			end
+			self._pendingKeyDisable = false
+			if resetPropagate and self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+			if self.EnableKeyboard then self:EnableKeyboard(false) end
+		end
+	end
 	pop:SetScript("OnEvent", function(self, event)
-		if event == "PLAYER_REGEN_ENABLED" then
-			if not combatLocked() and self.EnableKeyboard then
-				self:EnableKeyboard(true)
-				if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+		if event == "PLAYER_REGEN_DISABLED" then
+			setPopKey(self, false, true)
+		elseif event == "PLAYER_REGEN_ENABLED" then
+			if self._pendingKeyDisable or not shown(self) then
+				setPopKey(self, false, true)
+				if not shown(self) and not self._pendingKeyDisable and self.UnregisterEvent then
+					pcall(self.UnregisterEvent, self, "PLAYER_REGEN_ENABLED")
+				end
+			else
+				setPopKey(self, true)
 			end
 		elseif event == "GLOBAL_MOUSE_DOWN" then
 			if not isMouseOverFrame(self) and not (self.ownerCell and isMouseOverFrame(self.ownerCell)) then
@@ -2245,21 +2268,23 @@ function H.ensureHeatPopover()
 		if key == "ESCAPE" then H.closeHeatPopover() end
 	end)
 	pop:SetScript("OnShow", function(self)
+		self._pendingKeyDisable = false
 		if self.RegisterEvent then
-			self:RegisterEvent("GLOBAL_MOUSE_DOWN")
-			self:RegisterEvent("PLAYER_REGEN_ENABLED")
+			pcall(self.RegisterEvent, self, "GLOBAL_MOUSE_DOWN")
+			pcall(self.RegisterEvent, self, "PLAYER_REGEN_DISABLED")
+			pcall(self.RegisterEvent, self, "PLAYER_REGEN_ENABLED")
 		end
-		if not combatLocked() and self.EnableKeyboard then
-			self:EnableKeyboard(true)
-			if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
-		end
+		setPopKey(self, true)
 	end)
 	pop:SetScript("OnHide", function(self)
 		if self.UnregisterEvent then
-			self:UnregisterEvent("GLOBAL_MOUSE_DOWN")
-			self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+			pcall(self.UnregisterEvent, self, "GLOBAL_MOUSE_DOWN")
+			pcall(self.UnregisterEvent, self, "PLAYER_REGEN_DISABLED")
 		end
-		if self.EnableKeyboard and not combatLocked() then self:EnableKeyboard(false) end
+		setPopKey(self, false)
+		if not self._pendingKeyDisable and self.UnregisterEvent then
+			pcall(self.UnregisterEvent, self, "PLAYER_REGEN_ENABLED")
+		end
 		self.ownerCell = nil
 		self.itemID = nil
 		if self.drawer and self.drawer.SimulateHover then self.drawer:SimulateHover(nil, nil) end
@@ -3219,6 +3244,37 @@ function H.buildColumnPopover(v, T)
 		if isMouseOverFrame(pop) then return end
 		W.ToggleColumnSettings(false)
 	end)
+	local function setColPopKey(self, on, resetPropagate)
+		if on then
+			if combatLocked() then return end
+			self._pendingKeyDisable = false
+			if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+			if self.EnableKeyboard then self:EnableKeyboard(true) end
+		else
+			if combatLocked() then
+				self._pendingKeyDisable = true
+				if self.RegisterEvent then pcall(self.RegisterEvent, self, "PLAYER_REGEN_ENABLED") end
+				return
+			end
+			self._pendingKeyDisable = false
+			if resetPropagate and self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+			if self.EnableKeyboard then self:EnableKeyboard(false) end
+		end
+	end
+	pop:SetScript("OnEvent", function(self, event)
+		if event == "PLAYER_REGEN_DISABLED" then
+			setColPopKey(self, false, true)
+		elseif event == "PLAYER_REGEN_ENABLED" then
+			if self._pendingKeyDisable or not shown(self) then
+				setColPopKey(self, false, true)
+				if not shown(self) and not self._pendingKeyDisable and self.UnregisterEvent then
+					pcall(self.UnregisterEvent, self, "PLAYER_REGEN_ENABLED")
+				end
+			else
+				setColPopKey(self, true)
+			end
+		end
+	end)
 	pop:SetScript("OnKeyDown", function(self, key)
 		if not readable(key) or type(key) ~= "string" then
 			if not combatLocked() and self.SetPropagateKeyboardInput then
@@ -3235,9 +3291,21 @@ function H.buildColumnPopover(v, T)
 			self:SetPropagateKeyboardInput(true)
 		end
 	end)
+	pop:SetScript("OnShow", function(self)
+		self._pendingKeyDisable = false
+		if self.RegisterEvent then
+			pcall(self.RegisterEvent, self, "PLAYER_REGEN_DISABLED")
+			pcall(self.RegisterEvent, self, "PLAYER_REGEN_ENABLED")
+		end
+		setColPopKey(self, true)
+	end)
 	pop:SetScript("OnHide", function(self)
-		if self.EnableKeyboard and not combatLocked() then
-			self:EnableKeyboard(false)
+		if self.UnregisterEvent then
+			pcall(self.UnregisterEvent, self, "PLAYER_REGEN_DISABLED")
+		end
+		setColPopKey(self, false)
+		if not self._pendingKeyDisable and self.UnregisterEvent then
+			pcall(self.UnregisterEvent, self, "PLAYER_REGEN_ENABLED")
 		end
 		if self._catcher and shown(self._catcher) then
 			self._catcher:Hide()
@@ -3448,8 +3516,11 @@ function H.buildHeader(v, T)
 	barSep:SetHeight(1)
 	v.barSep = barSep
 
+	local function hookBtnScript(btn, ev, fn)
+		if btn.HookScript then btn:HookScript(ev, fn) else btn:SetScript(ev, fn) end
+	end
 	local function attachHeaderTooltip(btn, title, body, anchor)
-		btn:SetScript("OnEnter", function(self)
+		hookBtnScript(btn, "OnEnter", function(self)
 			if not GameTooltip then return end
 			S.tooltipOwner = self
 			GameTooltip:SetOwner(self, anchor or "ANCHOR_BOTTOMLEFT")
@@ -3457,7 +3528,7 @@ function H.buildHeader(v, T)
 			GameTooltip:AddLine(body, 1, 1, 1, true)
 			H.liftAndShowTooltip()
 		end)
-		btn:SetScript("OnLeave", function(self)
+		hookBtnScript(btn, "OnLeave", function(self)
 			if S.tooltipOwner == self then S.tooltipOwner = nil end
 			if GameTooltip then GameTooltip:Hide() end
 		end)
@@ -3551,8 +3622,8 @@ function H.buildHeader(v, T)
 	v.quickRefreshBtn:SetSize(26, 26)
 	v.quickRefreshBtn:SetPoint("RIGHT", v.filtersButton, "LEFT", -6, 0)
 	v.quickRefreshBtn:SetScript("OnClick", function(self) H.onQuickRefreshClick(self) end)
-	v.quickRefreshBtn:SetScript("OnEnter", function(self) H.showQuickRefreshTooltip(self) end)
-	v.quickRefreshBtn:SetScript("OnLeave", function(self)
+	hookBtnScript(v.quickRefreshBtn, "OnEnter", function(self) H.showQuickRefreshTooltip(self) end)
+	hookBtnScript(v.quickRefreshBtn, "OnLeave", function(self)
 		if S.tooltipOwner == self then S.tooltipOwner = nil end
 		if GameTooltip then GameTooltip:Hide() end
 	end)

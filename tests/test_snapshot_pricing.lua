@@ -2908,6 +2908,72 @@ end)()
 	db.ahSnapshots[econKey] = {}
 end)()
 
+-- 31. Cycle 2 regressions: single-item Quick Refresh qrWrote counting & secret-safe IsAHOpen routing
+;(function()
+	local econKey = "Normal-Horde"
+	local savedAHFrame = _G.AuctionHouseFrame
+	local savedCAH = _G.C_AuctionHouse
+	local savedTimerAfter = C_Timer and C_Timer.After
+	local savedTimerNew = C_Timer and C_Timer.NewTimer
+	local savedIsSecVal = _G.issecretvalue
+	local savedIsSecTbl = _G.issecrettable
+	local savedVariants = db.ahVariants
+
+	-- (a) StartSniperQueue & CheckItemLive handle secret AuctionHouseFrame cleanly via MarketScan.IsAHOpen()
+	local secretAH = setmetatable({}, { __index = function() error("secret AH indexed") end })
+	_G.issecrettable = function(v) return v == secretAH end
+	_G.issecretvalue = function(v) return v == secretAH end
+	_G.AuctionHouseFrame = secretAH
+	local okSq, rSq1, rSq2 = pcall(ns.MarketScan.StartSniperQueue, { 13468 }, function() end)
+	check(okSq and rSq1 == false and rSq2 == "ah_closed",
+		"31a: StartSniperQueue handles secret AuctionHouseFrame safely via MarketScan.IsAHOpen()")
+	local okCl, rCl1, rCl2 = pcall(ns.MarketScan.CheckItemLive, 13468, function() end)
+	check(okCl and rCl1 == false and rCl2 == "ah_closed",
+		"31a: CheckItemLive handles secret AuctionHouseFrame safely via MarketScan.IsAHOpen()")
+	_G.issecretvalue = savedIsSecVal
+	_G.issecrettable = savedIsSecTbl
+
+	-- (b) Non-batch Quick Refresh fallback counts unwritten/incomplete items as updated=0, failed=1 (not updated=1)
+	_G.AuctionHouseFrame = { IsShown = function() return true end }
+	if C_Timer then
+		C_Timer.After = function(_, fn) fn() end
+		C_Timer.NewTimer = function() return { Cancel = function() end } end
+	end
+	local sentKey = nil
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return true end,
+		MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
+		GetItemKeyInfo = function() return { isCommodity = false } end,
+		SendSearchQuery = function(k) sentKey = k end,
+		GetNumItemSearchResults = function() return 0 end,
+		GetItemSearchResultInfo = function() return nil end,
+		HasFullItemSearchResults = function() return false end,
+	}
+	local compSummary = nil
+	local okStart = ns.MarketScan.StartScopedQuickRefresh({ 96101 }, {
+		scopeKey = "qr_unwritten_test",
+		onComplete = function(summary) compSummary = summary end,
+	})
+	check(okStart == true and sentKey ~= nil and sentKey.itemID == 96101,
+		"31b: non-batch Quick Refresh dispatches SendSearchQuery when SearchForItemKeys is absent")
+	if ns.MarketScan.HandleEvent then
+		ns.MarketScan.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", sentKey)
+	end
+	check(compSummary ~= nil and compSummary.updated == 0 and compSummary.failed == 1,
+		"31b: incomplete empty single-item Quick Refresh sets updated=0, failed=1 (got updated="
+			.. tostring(compSummary and compSummary.updated) .. ", failed=" .. tostring(compSummary and compSummary.failed) .. ")")
+
+	_G.AuctionHouseFrame = savedAHFrame
+	_G.C_AuctionHouse = savedCAH
+	if C_Timer then
+		C_Timer.After = savedTimerAfter
+		C_Timer.NewTimer = savedTimerNew
+	end
+	db.ahVariants = savedVariants
+	db.ahPrices[econKey] = {}
+	db.ahLots[econKey] = {}
+end)()
+
 -- Restore globals/state
 _G.TSM_API = origTSM
 _G.Auctionator = origAuctionator

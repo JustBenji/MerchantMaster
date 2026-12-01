@@ -1538,6 +1538,7 @@ do
             snapAt = floor(fin(wm.snapAt) + 0.5),
             coveredTo = floor(fin(wm.coveredTo) + 0.5),
             lastRunAt = floor(fin(wm.lastRunAt) + 0.5),
+            charSig = type(wm.charSig) == "string" and wm.charSig or "",
         }
         return true
     end

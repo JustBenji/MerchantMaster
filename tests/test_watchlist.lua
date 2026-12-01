@@ -1755,6 +1755,39 @@ do
 	ns.VENDOR_REAGENTS = origVendor
 end
 
+-- 16. Cycle 2 Regressions: Combat-safe colSettingsPopover keyboard capture & deferred PLAYER_REGEN_ENABLED flush
+do
+	local origCombat = _G.InCombatLockdown
+	local inCombat = false
+	_G.InCombatLockdown = function() return inCombat end
+
+	view:Show()
+	W.ToggleColumnSettings(true)
+	local pop = view.colSettingsPopover
+	check(pop and pop:IsShown() and pop.keyboard == true, "Watchlist colSettingsPopover enables keyboard out of combat")
+	pop:GetScript("OnEvent")(pop, "PLAYER_REGEN_DISABLED")
+	check(pop.keyboard == false and pop.propagate == true, "Watchlist colSettingsPopover pre-disables keyboard on PLAYER_REGEN_DISABLED")
+	pop:GetScript("OnEvent")(pop, "PLAYER_REGEN_ENABLED")
+	check(pop.keyboard == true, "Watchlist colSettingsPopover restores keyboard on PLAYER_REGEN_ENABLED while shown")
+
+	local combatKbCalls = 0
+	local origEnableKb = pop.EnableKeyboard
+	pop.EnableKeyboard = function(self, v)
+		if inCombat then combatKbCalls = combatKbCalls + 1 end
+		return origEnableKb(self, v)
+	end
+	inCombat = true
+	W.ToggleColumnSettings(false)
+	check(combatKbCalls == 0 and pop._pendingKeyDisable == true and pop._events.PLAYER_REGEN_ENABLED == true,
+		"Closing Watchlist colSettingsPopover in combat makes 0 EnableKeyboard calls and defers cleanup")
+	inCombat = false
+	pop:GetScript("OnEvent")(pop, "PLAYER_REGEN_ENABLED")
+	check(pop.keyboard == false and pop._pendingKeyDisable == false and not pop._events.PLAYER_REGEN_ENABLED,
+		"Leaving combat flushes deferred Watchlist colSettingsPopover keyboard disable")
+	pop.EnableKeyboard = origEnableKb
+	_G.InCombatLockdown = origCombat
+end
+
 -- Cleanup
 host.clearSyntheticSnapshots()
 MerchantMasterDB.shoppingList = {}

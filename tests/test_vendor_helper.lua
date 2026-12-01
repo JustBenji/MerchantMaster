@@ -830,6 +830,66 @@ do
 		check(gtHidden, "Hiding searchClearBtn while hovered cleans up GameTooltip")
 		panel.searchBox:SetText("")
 		_G.GameTooltip = origGT2
+
+		-- Cycle 2: multi-page constant 6-row height on partial final page + stackBtn wheel forwarding
+		-- Reagents category has 9 items: Page 1 = 6 rows, Page 2 = 3 rows
+		panel.catButtons.reagents:Click("LeftButton")
+		VH.SetPage(1)
+		local p1PanelH = panel:GetHeight()
+		local p1HostH = panel._listScrollHost:GetHeight()
+		local stackWheel = panel.rows[1].stackBtn:GetScript("OnMouseWheel")
+		check(type(stackWheel) == "function", "Cycle 2: row.stackBtn forwards OnMouseWheel")
+		stackWheel(panel.rows[1].stackBtn, -1)
+		eq(VH.GetState().page, 2, "Cycle 2: stackBtn mousewheel advances to page 2")
+		eq(panel:GetHeight(), p1PanelH, "Cycle 2: Multi-page partial final page keeps constant panel height (no pager/thumb jump)")
+		eq(panel._listScrollHost:GetHeight(), p1HostH, "Cycle 2: Multi-page partial final page keeps constant scrollbar host height")
+		-- Single-page category (gear = 1 item) stays compact
+		panel.catButtons.gear:Click("LeftButton")
+		check(panel:GetHeight() < p1PanelH, "Cycle 2: Single-page <=6-item filter preserves compact panel height")
+
+		-- Cycle 2: cold slot (_infoPending=true with known itemID) queried once in ClassifyVendorItem + unrelated GET_ITEM_INFO_RECEIVED ignored
+		panel.catButtons.all:Click("LeftButton")
+		mockMerchant[13] = { itemID = 777777, name = "Cold Uncached Item", price = 100, stackCount = 1, maxStack = 20, numAvailable = -1, isPurchasable = true, hasExtendedCost = false }
+		local coldInfoCalls = 0
+		local origCInfo2 = _G.C_Item.GetItemInfo
+		_G.C_Item.GetItemInfo = function(q, ...)
+			if resolveMockId(q) == 777777 then coldInfoCalls = coldInfoCalls + 1 end
+			return origCInfo2(q, ...)
+		end
+		VH.RefreshUI()
+		eq(coldInfoCalls, 1, "Cycle 2: Cold uncached slot calls GetItemInfo strictly once (ClassifyVendorItem respects preQueried)")
+		_G.C_Item.GetItemInfo = origCInfo2
+		local coldScanCalls = 0
+		local origScanFn = VH.ScanMerchantItems
+		VH.ScanMerchantItems = function(...)
+			coldScanCalls = coldScanCalls + 1
+			return origScanFn(...)
+		end
+		fireEvent("GET_ITEM_INFO_RECEIVED", 999888, true)
+		eq(coldScanCalls, 0, "Cycle 2: Unrelated GET_ITEM_INFO_RECEIVED ignored even when a listed slot has _infoPending=true")
+		fireEvent("GET_ITEM_INFO_RECEIVED", 777777, true)
+		eq(coldScanCalls, 1, "Cycle 2: Matching GET_ITEM_INFO_RECEIVED for cold slot triggers 1 rescan")
+		mockMerchant[13] = nil
+		VH.ScanMerchantItems = origScanFn
+		VH.RefreshUI()
+
+		-- Cycle 2: intermediate VH.Step() does 0 full ScanMerchantItems() rescans (only final VH.Stop rescans)
+		local stepScanCalls = 0
+		VH.ScanMerchantItems = function(...)
+			stepScanCalls = stepScanCalls + 1
+			return origScanFn(...)
+		end
+		buyCalls = {}
+		timers = {}
+		VH.BuyCustom(1, 60) -- 3 chunks of 20
+		check(VH.IsActive(), "Cycle 2: 60x batch active after chunk 1")
+		eq(stepScanCalls, 0, "Cycle 2: Intermediate VH.Step() uses RenderCachedUI (0 full ScanMerchantItems calls)")
+		while #timers > 0 and VH.IsActive() do
+			runNextTimer()
+		end
+		eq(VH.IsActive(), false, "Cycle 2: 60x batch completes")
+		eq(stepScanCalls, 1, "Cycle 2: Full ScanMerchantItems runs once at VH.Stop completion")
+		VH.ScanMerchantItems = origScanFn
 	end
 
 	-- All 6 Theme skins repaint without error

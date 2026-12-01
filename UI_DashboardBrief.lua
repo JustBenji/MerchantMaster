@@ -1883,11 +1883,86 @@ local function createBentoPanel(parent, titleText)
     scrollThumb:Hide()
     card.scrollThumb = scrollThumb
 
+    local scrollHit = CreateFrame("Frame", nil, body)
+    scrollHit:SetWidth(12)
+    scrollHit:EnableMouse(true)
+    if scrollHit.EnableMouseWheel then scrollHit:EnableMouseWheel(true) end
+    if body.GetFrameLevel and scrollHit.SetFrameLevel then
+        scrollHit:SetFrameLevel((body:GetFrameLevel() or 1) + 4)
+    end
+    scrollHit:Hide()
+    card.scrollHit = scrollHit
+
+    local sbState = { maxOff = 0, bodyH = 200, thumbH = 24, travel = 0, thumbTopY = 0, dragging = false, dragStartY = 0, dragStartOff = 0 }
+    local function stopScrollDrag()
+        sbState.dragging = false
+        if scrollHit.SetScript then scrollHit:SetScript("OnUpdate", nil) end
+    end
+    scrollHit._stopDrag = stopScrollDrag
+
+    local function readSafeCursorY()
+        if type(_G.GetCursorPosition) ~= "function" then return nil end
+        local okC, _, cy = pcall(_G.GetCursorPosition)
+        if not okC then return nil end
+        local ncy = safeNum(cy, nil)
+        if not ncy then return nil end
+        local sc = 1
+        if scrollHit.GetEffectiveScale then
+            local okS, s = pcall(scrollHit.GetEffectiveScale, scrollHit)
+            local nsVal = okS and safeNum(s, nil) or nil
+            if nsVal and nsVal > 0 then sc = nsVal end
+        end
+        return ncy / sc
+    end
+
+    scrollHit:SetScript("OnMouseWheel", function(_, delta)
+        if card.ScrollBy then card:ScrollBy(-(delta or 0)) end
+    end)
+    scrollHit:SetScript("OnMouseDown", function(_, button)
+        local okBtn, isLeft = pcall(function() return button == "LeftButton" end)
+        if not (okBtn and isLeft) then return end
+        if sbState.maxOff <= 0 then return end
+        local cy = readSafeCursorY()
+        local okT, rawTop = pcall(scrollHit.GetTop, scrollHit)
+        local topY = okT and safeNum(rawTop, nil) or nil
+        if not (cy and topY) then return end
+        local localY = topY - cy
+        if localY < sbState.thumbTopY or localY > (sbState.thumbTopY + sbState.thumbH) then
+            local targetTop = clamp(localY - sbState.thumbH * 0.5, 0, max(1, sbState.travel))
+            local frac = (sbState.travel > 0) and clamp(targetTop / sbState.travel, 0, 1) or 0
+            if card.SetScrollOffset then
+                card:SetScrollOffset(floor(frac * sbState.maxOff + 0.5))
+            end
+        end
+        sbState.dragging = true
+        sbState.dragStartY = cy
+        sbState.dragStartOff = (card.GetScrollOffset and safeNum(card:GetScrollOffset(), 0)) or 0
+        scrollHit:SetScript("OnUpdate", function()
+            if not sbState.dragging then stopScrollDrag(); return end
+            if type(_G.IsMouseButtonDown) == "function" then
+                local okD, down = pcall(_G.IsMouseButtonDown, "LeftButton")
+                if okD and not down then stopScrollDrag(); return end
+            end
+            local curY = readSafeCursorY()
+            if not curY then stopScrollDrag(); return end
+            if sbState.travel > 0 and sbState.maxOff > 0 then
+                local dy = sbState.dragStartY - curY
+                local newOff = clamp(floor(sbState.dragStartOff + (dy / sbState.travel) * sbState.maxOff + 0.5), 0, sbState.maxOff)
+                if card.SetScrollOffset then card:SetScrollOffset(newOff) end
+            end
+        end)
+    end)
+    scrollHit:SetScript("OnMouseUp", stopScrollDrag)
+    scrollHit:SetScript("OnHide", stopScrollDrag)
+
     function card:UpdateScrollThumb(totalCount, visibleCount, offset, topInset)
         local maxOff = max(0, (totalCount or 0) - (visibleCount or 1))
+        sbState.maxOff = maxOff
         if maxOff <= 0 then
+            stopScrollDrag()
             self.scrollTrack:Hide()
             self.scrollThumb:Hide()
+            self.scrollHit:Hide()
             return
         end
         local insetTop = max(0, safeNum(topInset, 0) or 0)
@@ -1896,7 +1971,12 @@ local function createBentoPanel(parent, titleText)
         if thumbH > bodyH then thumbH = bodyH end
         local travel = max(0, bodyH - thumbH)
         local ratio = clamp((offset or 0) / maxOff, 0, 1)
-        local yOff = -(2 + insetTop) - floor(travel * ratio + 0.5)
+        local thumbTopRel = floor(travel * ratio + 0.5)
+        local yOff = -(2 + insetTop) - thumbTopRel
+        sbState.bodyH = bodyH
+        sbState.thumbH = thumbH
+        sbState.travel = travel
+        sbState.thumbTopY = thumbTopRel
         self.scrollTrack:ClearAllPoints()
         self.scrollTrack:SetPoint("TOPRIGHT", self.body, "TOPRIGHT", -1, -(2 + insetTop))
         self.scrollTrack:SetPoint("BOTTOMRIGHT", self.body, "BOTTOMRIGHT", -1, 2)
@@ -1906,6 +1986,11 @@ local function createBentoPanel(parent, titleText)
         self.scrollThumb:SetPoint("TOPRIGHT", self.body, "TOPRIGHT", -1, yOff)
         self.scrollThumb:SetSize(4, thumbH)
         self.scrollThumb:Show()
+        self.scrollHit:ClearAllPoints()
+        self.scrollHit:SetPoint("TOPRIGHT", self.body, "TOPRIGHT", 0, -(2 + insetTop))
+        self.scrollHit:SetPoint("BOTTOMRIGHT", self.body, "BOTTOMRIGHT", 0, 2)
+        self.scrollHit:SetWidth(12)
+        self.scrollHit:Show()
     end
 
     function card:PaintPanel(pal)
@@ -2094,7 +2179,10 @@ function Brief.Create(parent, opts)
     bestClickBtn.hl:SetPoint("BOTTOMRIGHT", bestClickBtn, "BOTTOMRIGHT", -2, 2)
     bestClickBtn.hl:Hide()
     bestClickBtn._hlEase = attachAlphaEase(bestClickBtn.hl, 0.085, 0.25, 1.0)
-    bestClickBtn:SetScript("OnClick", function()
+    bestClickBtn:SetScript("OnClick", function(self)
+        if self._hlEase then self._hlEase:Stop() end
+        if self.hl then self.hl:Hide() end
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
         local bi = state.summary and state.summary.bestItem
         if bi and bi.itemID and bi.itemID > 0 then
             openDeep({ kind = "item", itemID = bi.itemID, name = bi.name, icon = bi.icon })
@@ -2242,10 +2330,27 @@ function Brief.Create(parent, opts)
         local cw = max(240, safeNum(wealthChart:GetWidth(), 500) or 500)
         local togW = max(92, safeNum(wealthToggle.frame:GetWidth(), 98) or 98)
         local sumW = currencyColW("overview_today", true, 76, 0, max(116, cw - togW - 168))
+        local curCurRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
+        if state.lastCurrencyRev == nil or state.lastCurrencyRev == curCurRev then
+            local measuredSummaryW = (wealthChart.summary.GetStringWidth and safeNum(wealthChart.summary:GetStringWidth(), nil)) or nil
+            if measuredSummaryW and measuredSummaryW > 0 then
+                local sumTxt = (wealthChart.summary.GetText and tostring(wealthChart.summary:GetText() or "")) or ""
+                local iconCount = 0
+                sumTxt:gsub("|T.-|t", function() iconCount = iconCount + 1 end)
+                local minWithIcons = iconCount * 14 + 60
+                local effMeasured = (iconCount > 0 and measuredSummaryW < minWithIcons)
+                    and (measuredSummaryW + iconCount * 14) or measuredSummaryW
+                sumW = max(76, min(sumW, math.ceil(effMeasured) + 8))
+            end
+        end
+        sumW = min(sumW, max(76, cw - togW - 210))
         wealthChart.summary:ClearAllPoints()
         wealthChart.summary:SetPoint("RIGHT", wealthToggle.frame, "LEFT", -8, 0)
         wealthChart.summary:SetWidth(sumW)
         if wealthChart.title then
+            if wealthChart._backfillHourlyTitle then
+                wealthChart.title:SetText((cw < 480) and "Total Wealth (Backfill)" or "Total Wealth (Hourly Backfill)")
+            end
             wealthChart.title:ClearAllPoints()
             wealthChart.title:SetPoint("TOPLEFT", wealthChart, "TOPLEFT", 12, -9)
             wealthChart.title:SetPoint("TOPRIGHT", wealthChart.summary, "TOPLEFT", -8, 1)
@@ -2381,6 +2486,9 @@ function Brief.Create(parent, opts)
                 end
                 return
             end
+            if self._hlEase then self._hlEase:Stop() end
+            if self.hl then self.hl:Hide() end
+            if _G.GameTooltip then _G.GameTooltip:Hide() end
             if button == "RightButton" then
                 openDeep({ kind = "item", itemID = a.reagentID, name = a.reagentName, icon = a.reagentIcon })
             else
@@ -2392,6 +2500,10 @@ function Brief.Create(parent, opts)
                     name = a.recipeName,
                 })
             end
+        end)
+        if row.EnableMouseWheel then row:EnableMouseWheel(true) end
+        row:SetScript("OnMouseWheel", function(_, delta)
+            alertsPanel:ScrollBy(-(delta or 0))
         end)
         row:Hide()
         alertsPanel.rows[i] = row
@@ -2408,6 +2520,9 @@ function Brief.Create(parent, opts)
     function alertsPanel:SetScrollOffset(off)
         state.alertsOffset = floor(safeNum(off, 0) or 0)
         paintAlertsRows()
+    end
+    function alertsPanel:GetScrollOffset()
+        return state.alertsOffset or 0
     end
 
     -- Panel 2: Scrollable Recent AH Sales Log (Strict AH_SELL ONLY, <= 50 rows)
@@ -2563,8 +2678,15 @@ function Brief.Create(parent, opts)
         row:SetScript("OnClick", function(self)
             local s = self._sale
             if s and s.itemID and s.itemID > 0 then
+                if self._hlEase then self._hlEase:Stop() end
+                if self.hl then self.hl:Hide() end
+                if _G.GameTooltip then _G.GameTooltip:Hide() end
                 openDeep({ kind = "item", itemID = s.itemID, name = s.name, icon = s.icon })
             end
+        end)
+        if row.EnableMouseWheel then row:EnableMouseWheel(true) end
+        row:SetScript("OnMouseWheel", function(_, delta)
+            salesPanel:ScrollBy(-(delta or 0))
         end)
         row:Hide()
         salesPanel.rows[i] = row
@@ -2647,11 +2769,18 @@ function Brief.Create(parent, opts)
     bestSaleStrip.itemFs:SetPoint("BOTTOMRIGHT", bestSaleStrip.profitFs, "BOTTOMLEFT", -6, 0)
     if bestSaleStrip.itemFs.SetWordWrap then bestSaleStrip.itemFs:SetWordWrap(false) end
     if bestSaleStrip.itemFs.SetMaxLines then bestSaleStrip.itemFs:SetMaxLines(1) end
-    bestSaleStrip:SetScript("OnClick", function()
+    bestSaleStrip:SetScript("OnClick", function(self)
         local bs = state.summary and state.summary.bestSingleSale
         if bs and bs.itemID and bs.itemID > 0 then
+            if self._hlEase then self._hlEase:Stop() end
+            if self.hl then self.hl:Hide() end
+            if _G.GameTooltip then _G.GameTooltip:Hide() end
             openDeep({ kind = "item", itemID = bs.itemID, name = bs.name, icon = bs.icon })
         end
+    end)
+    if bestSaleStrip.EnableMouseWheel then bestSaleStrip:EnableMouseWheel(true) end
+    bestSaleStrip:SetScript("OnMouseWheel", function(_, delta)
+        bestPanel:ScrollBy(-(delta or 0))
     end)
     bestPanel.bestSaleStrip = bestSaleStrip
 
@@ -2793,8 +2922,15 @@ function Brief.Create(parent, opts)
         row:SetScript("OnClick", function(self)
             local it = self._item
             if it and it.itemID and it.itemID > 0 then
+                if self._hlEase then self._hlEase:Stop() end
+                if self.hl then self.hl:Hide() end
+                if _G.GameTooltip then _G.GameTooltip:Hide() end
                 openDeep({ kind = "item", itemID = it.itemID, name = it.name, icon = it.icon })
             end
+        end)
+        if row.EnableMouseWheel then row:EnableMouseWheel(true) end
+        row:SetScript("OnMouseWheel", function(_, delta)
+            bestPanel:ScrollBy(-(delta or 0))
         end)
         row:Hide()
         bestPanel.rows[i] = row
@@ -3081,17 +3217,21 @@ function Brief.Create(parent, opts)
 
         -- Right Chart: Wealth Line Chart (Hourly or Daily)
         local wealthTitle
+        local isBackfillHourly = false
         if wealthSeries.mode == "hourly" then
             if wealthSeries.usedFallback then
                 wealthTitle = "Total Wealth (Hourly Est.)"
             elseif wealthSeries.isBackfilled and not wealthSeries.hasLiveSnaps then
-                wealthTitle = "Total Wealth (Hourly Backfill)"
+                isBackfillHourly = true
+                local cwNow = safeNum(wealthChart and wealthChart.GetWidth and wealthChart:GetWidth(), 500) or 500
+                wealthTitle = (cwNow < 480) and "Total Wealth (Backfill)" or "Total Wealth (Hourly Backfill)"
             else
                 wealthTitle = "Total Wealth (Hourly)"
             end
         else
             wealthTitle = "Total Wealth (" .. tostring(state.rangeKey) .. ")"
         end
+        wealthChart._backfillHourlyTitle = isBackfillHourly
         wealthChart:SetData({
             {
                 name = "Total Wealth",
@@ -3148,6 +3288,32 @@ function Brief.Create(parent, opts)
             view:Refresh(false, state.lastNowOverride)
         end
     end)
+
+    local function cleanupHoverAndDrag()
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
+        if bestClickBtn then
+            if bestClickBtn._hlEase then bestClickBtn._hlEase:Stop() end
+            if bestClickBtn.hl then bestClickBtn.hl:Hide() end
+        end
+        if bestSaleStrip then
+            if bestSaleStrip._hlEase then bestSaleStrip._hlEase:Stop() end
+            if bestSaleStrip.hl then bestSaleStrip.hl:Hide() end
+        end
+        for _, panel in ipairs({ alertsPanel, salesPanel, bestPanel }) do
+            if panel then
+                if panel.scrollHit and panel.scrollHit._stopDrag then panel.scrollHit._stopDrag() end
+                for _, r in ipairs(panel.rows or {}) do
+                    if r._hlEase then r._hlEase:Stop() end
+                    if r.hl then r.hl:Hide() end
+                end
+            end
+        end
+    end
+    if view.HookScript then
+        view:HookScript("OnHide", cleanupHoverAndDrag)
+    elseif view.SetScript then
+        view:SetScript("OnHide", cleanupHoverAndDrag)
+    end
 
     function view:GetState()
         return state
