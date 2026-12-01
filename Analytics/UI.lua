@@ -6258,6 +6258,11 @@ end
             paintFs(de.badgeFs, de._badgeColKey and pal[de._badgeColKey] or pal.textBlue or pal.text)
             paintFs(de.summaryFs, pal.text)
             paintFs(de.exitFs, de._exitColKey and pal[de._exitColKey] or pal.textSecondary)
+            for _, sr in ipairs(de.statRows or {}) do
+                paintFs(sr.lblFs, pal.textSecondary)
+                paintFs(sr.valFs, sr._valColKey and pal[sr._valColKey] or pal.text)
+                if sr.sep then sr.sep:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.4) * 0.45) end
+            end
             paintFs(de.matHdrFs, pal.textMuted)
             paintFs(de.matEmptyFs, pal.textMuted)
             if de.div then de.div:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.4) end
@@ -6763,20 +6768,41 @@ end
         de.titleFs:SetText("DISENCHANTING ANALYSIS")
 
         de.badgeFs = makeFs(de, 10, "semibold", "RIGHT", "textBlue")
+        if de.badgeFs.SetWordWrap then de.badgeFs:SetWordWrap(false) end
+        de.badgeFs:SetPoint("LEFT", de.titleFs, "RIGHT", 8, 0)
         de.badgeFs:SetPoint("TOPRIGHT", -12, -10)
         de.badgeFs:SetText("")
 
+        -- Keep summaryFs / exitFs populated for automated test contracts while displaying vertical statRows visually
         de.summaryFs = makeFs(de, 11, "regular", "LEFT", "text")
         if de.summaryFs.SetWordWrap then de.summaryFs:SetWordWrap(false) end
         de.summaryFs:SetPoint("TOPLEFT", 12, -28)
         de.summaryFs:SetPoint("TOPRIGHT", -12, -28)
         de.summaryFs:SetHeight(16)
+        de.summaryFs:Hide()
 
         de.exitFs = makeFs(de, 10, "semibold", "LEFT", "textSecondary")
         if de.exitFs.SetWordWrap then de.exitFs:SetWordWrap(false) end
         de.exitFs:SetPoint("TOPLEFT", 12, -46)
         de.exitFs:SetPoint("TOPRIGHT", -12, -46)
         de.exitFs:SetHeight(15)
+        de.exitFs:Hide()
+
+        de.statRows = {}
+        for i = 1, 8 do
+            local sr = CreateFrame("Frame", nil, de)
+            sr:SetHeight(18)
+            sr.lblFs = makeFs(sr, 11, "regular", "LEFT", "textSecondary")
+            if sr.lblFs.SetWordWrap then sr.lblFs:SetWordWrap(false) end
+            sr.valFs = makeFs(sr, 11, "semibold", "RIGHT", "text")
+            if sr.valFs.SetWordWrap then sr.valFs:SetWordWrap(false) end
+            sr.sep = sr:CreateTexture(nil, "BORDER")
+            sr.sep:SetPoint("BOTTOMLEFT", 0, 0)
+            sr.sep:SetPoint("BOTTOMRIGHT", 0, 0)
+            sr.sep:SetHeight(1)
+            sr:Hide()
+            de.statRows[i] = sr
+        end
 
         de.div = de:CreateTexture(nil, "BORDER")
         de.div:SetHeight(1)
@@ -6785,7 +6811,7 @@ end
         de.div:SetColorTexture(1, 1, 1, 0.14)
 
         de.matHdrFs = makeFs(de, 9, "semibold", "LEFT", "textMuted")
-        de.matHdrFs:SetText("DISENCHANT MATERIAL OUTCOMES (CLICK TO INSPECT)")
+        de.matHdrFs:SetText("MATERIAL OUTCOMES (CLICK TO INSPECT)")
 
         de.matEmptyFs = makeFs(de, 10, "regular", "LEFT", "textMuted")
         de.matEmptyFs:SetText("No priced disenchant outcomes available.")
@@ -6802,10 +6828,12 @@ end
         gph.titleFs:SetText("CRAFT SPEED & PROFIT / HOUR")
 
         gph.badgeFs = makeFs(gph, 10, "semibold", "RIGHT", "accentGreen")
+        if gph.badgeFs.SetWordWrap then gph.badgeFs:SetWordWrap(false) end
+        gph.badgeFs:SetPoint("LEFT", gph.titleFs, "RIGHT", 8, 0)
         gph.badgeFs:SetPoint("TOPRIGHT", -12, -10)
         gph.badgeFs:SetText("")
 
-        gph.metaFs = makeFs(gph, 11, "regular", "LEFT", "textSecondary")
+        gph.metaFs = makeFs(gph, 10, "regular", "LEFT", "textSecondary")
         if gph.metaFs.SetWordWrap then gph.metaFs:SetWordWrap(false) end
         gph.metaFs:SetPoint("TOPLEFT", 12, -28)
         gph.metaFs:SetPoint("TOPRIGHT", -12, -28)
@@ -7331,6 +7359,114 @@ end
         return math.max(40, totalLines * (lineHeight or 16))
     end
 
+    function DeepAnalysis.layoutDeCard(cardW)
+        local de = state.deCard
+        if not de then return 0 end
+        local innerW = math.max(240, cardW - 24)
+        local statUsed = state.deStatUsed or 0
+        local lblW = math.max(96, math.min(148, math.floor(innerW * 0.40)))
+        local valW = math.max(100, innerW - lblW - 8)
+        for i = 1, statUsed do
+            local sr = de.statRows and de.statRows[i]
+            if sr then
+                sr:ClearAllPoints()
+                sr:SetPoint("TOPLEFT", de, "TOPLEFT", 12, -28 - (i - 1) * 19)
+                sr:SetSize(innerW, 19)
+                sr.lblFs:ClearAllPoints(); sr.lblFs:SetPoint("LEFT", sr, "LEFT", 0, 0); sr.lblFs:SetSize(lblW, 16)
+                sr.valFs:ClearAllPoints(); sr.valFs:SetPoint("RIGHT", sr, "RIGHT", 0, 0); sr.valFs:SetSize(valW, 16)
+            end
+        end
+
+        local divY = (statUsed > 0) and (-28 - statUsed * 19 - 5) or -32
+        if de.div then
+            de.div:ClearAllPoints()
+            de.div:SetPoint("TOPLEFT", de, "TOPLEFT", 12, divY)
+            de.div:SetPoint("TOPRIGHT", de, "TOPRIGHT", -12, divY)
+        end
+
+        local deUsed = state.deOutcomeUsed or 0
+        local matTopY = divY - 8
+        de.matHdrFs:ClearAllPoints()
+        de.matHdrFs:SetPoint("TOPLEFT", de, "TOPLEFT", 12, matTopY)
+        de.matHdrFs:SetSize(innerW, 13)
+
+        local rowsTopY = matTopY - 18
+        local compactDe = (innerW < 520)
+        local gap = compactDe and 6 or 8
+        local evW = compactDe and 84 or 104
+        local unitW = compactDe and 72 or 96
+        local chanceW = compactDe and 88 or 132
+        local nameW = math.max(92, innerW - 24 - evW - unitW - chanceW - gap * 3 - 4)
+        for i = 1, deUsed do
+            local dr = state.deOutcomeRows[i]
+            if dr then
+                dr:ClearAllPoints()
+                dr:SetPoint("TOPLEFT", de, "TOPLEFT", 12, rowsTopY - (i - 1) * 24)
+                dr:SetSize(innerW, 24)
+                dr.nameFs:ClearAllPoints(); dr.nameFs:SetPoint("LEFT", 24, 0); dr.nameFs:SetWidth(nameW)
+                dr.evFs:ClearAllPoints(); dr.evFs:SetPoint("RIGHT", dr, "RIGHT", -2, 0); dr.evFs:SetWidth(evW)
+                dr.unitFs:ClearAllPoints(); dr.unitFs:SetPoint("RIGHT", dr.evFs, "LEFT", -gap, 0); dr.unitFs:SetWidth(unitW)
+                dr.chanceFs:ClearAllPoints(); dr.chanceFs:SetPoint("RIGHT", dr.unitFs, "LEFT", -gap, 0); dr.chanceFs:SetWidth(chanceW)
+            end
+        end
+        if deUsed == 0 and de.matEmptyFs then
+            de.matEmptyFs:ClearAllPoints()
+            de.matEmptyFs:SetPoint("TOPLEFT", de, "TOPLEFT", 12, rowsTopY - 2)
+            de.matEmptyFs:SetSize(innerW, 20)
+        end
+
+        return math.abs(rowsTopY) + math.max(1, deUsed) * 24 + 10
+    end
+
+    function DeepAnalysis.layoutGphCard(cardW)
+        local gph = state.gphCard
+        if not gph then return 0 end
+        local innerW = math.max(300, cardW - 24)
+        local compactGph = (innerW < 620)
+        local colGap = compactGph and 6 or 8
+        local gphW = compactGph and 98 or 126
+        local profW = compactGph and 80 or 114
+        local qtyW = compactGph and 48 or 78
+        local cphW = compactGph and 50 or 84
+        local cycW = compactGph and 58 or 96
+        local routeW = math.max(82, innerW - gphW - profW - qtyW - cphW - cycW - colGap * 5)
+        local xGph = 0
+        local xProf = gphW + colGap
+        local xQty = xProf + profW + colGap
+        local xCph = xQty + qtyW + colGap
+        local xCyc = xCph + cphW + colGap
+
+        local hdrLabels = compactGph
+            and { "ROUTE", "CYCLE", "C/HR", "QTY/HR", "PROFIT", "PROFIT/HR" }
+            or  { "ROUTE", "CYCLE TIME", "CRAFTS / HR", "QTY / HR", "PROFIT / CRAFT", "PROFIT / HR" }
+        local hdrs = gph.colHeaders or {}
+        if hdrs[1] then hdrs[1]:SetText(hdrLabels[1]); hdrs[1]:ClearAllPoints(); hdrs[1]:SetPoint("TOPLEFT", gph, "TOPLEFT", 14, -56); hdrs[1]:SetSize(routeW, 13) end
+        if hdrs[2] then hdrs[2]:SetText(hdrLabels[2]); hdrs[2]:ClearAllPoints(); hdrs[2]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xCyc), -56); hdrs[2]:SetSize(cycW, 13) end
+        if hdrs[3] then hdrs[3]:SetText(hdrLabels[3]); hdrs[3]:ClearAllPoints(); hdrs[3]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xCph), -56); hdrs[3]:SetSize(cphW, 13) end
+        if hdrs[4] then hdrs[4]:SetText(hdrLabels[4]); hdrs[4]:ClearAllPoints(); hdrs[4]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xQty), -56); hdrs[4]:SetSize(qtyW, 13) end
+        if hdrs[5] then hdrs[5]:SetText(hdrLabels[5]); hdrs[5]:ClearAllPoints(); hdrs[5]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xProf), -56); hdrs[5]:SetSize(profW, 13) end
+        if hdrs[6] then hdrs[6]:SetText(hdrLabels[6]); hdrs[6]:ClearAllPoints(); hdrs[6]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xGph), -56); hdrs[6]:SetSize(gphW, 13) end
+
+        local used = state.gphUsedCount or 0
+        local rowY0 = -74
+        for i = 1, used do
+            local gr = gph.rows and gph.rows[i]
+            if gr then
+                gr:ClearAllPoints()
+                gr:SetPoint("TOPLEFT", gph, "TOPLEFT", 12, rowY0 - (i - 1) * 24)
+                gr:SetSize(innerW, 24)
+                gr.routeFs:ClearAllPoints(); gr.routeFs:SetPoint("LEFT", gr, "LEFT", 2, 0); gr.routeFs:SetWidth(routeW)
+                gr.gphFs:ClearAllPoints(); gr.gphFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xGph), 0); gr.gphFs:SetWidth(gphW)
+                gr.profitFs:ClearAllPoints(); gr.profitFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xProf), 0); gr.profitFs:SetWidth(profW)
+                gr.qtyFs:ClearAllPoints(); gr.qtyFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xQty), 0); gr.qtyFs:SetWidth(qtyW)
+                gr.craftsFs:ClearAllPoints(); gr.craftsFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xCph), 0); gr.craftsFs:SetWidth(cphW)
+                gr.cycleFs:ClearAllPoints(); gr.cycleFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xCyc), 0); gr.cycleFs:SetWidth(cycW)
+            end
+        end
+
+        return math.abs(rowY0) + math.max(1, used) * 24 + 12
+    end
+
     function DeepAnalysis.Layout(width, height, skipDrawerRedraw)
         local mainW, mainH = resolveViewportSize(width, height)
         state.viewportW, state.viewportH = mainW, mainH
@@ -7542,88 +7678,42 @@ end
         end
 
         local de = state.deCard
-        if de and de.IsShown and de:IsShown() then
-            local innerW = W - 24
-            local deUsed = state.deOutcomeUsed or 0
-            local matTopY = -74
-            de.matHdrFs:ClearAllPoints()
-            de.matHdrFs:SetPoint("TOPLEFT", de, "TOPLEFT", 12, matTopY)
-            de.matHdrFs:SetSize(innerW, 13)
-
-            local rowsTopY = matTopY - 18
-            local chanceW = 148
-            local unitW = 108
-            local evW = 108
-            local nameW = math.max(120, innerW - chanceW - unitW - evW - 44)
-            for i = 1, deUsed do
-                local dr = state.deOutcomeRows[i]
-                if dr then
-                    dr:ClearAllPoints()
-                    dr:SetPoint("TOPLEFT", de, "TOPLEFT", 12, rowsTopY - (i - 1) * 24)
-                    dr:SetSize(innerW, 24)
-                    dr.nameFs:ClearAllPoints(); dr.nameFs:SetPoint("LEFT", 24, 0); dr.nameFs:SetWidth(nameW)
-                    dr.evFs:ClearAllPoints(); dr.evFs:SetPoint("RIGHT", dr, "RIGHT", -4, 0); dr.evFs:SetWidth(evW)
-                    dr.unitFs:ClearAllPoints(); dr.unitFs:SetPoint("RIGHT", dr.evFs, "LEFT", -8, 0); dr.unitFs:SetWidth(unitW)
-                    dr.chanceFs:ClearAllPoints(); dr.chanceFs:SetPoint("RIGHT", dr.unitFs, "LEFT", -8, 0); dr.chanceFs:SetWidth(chanceW)
-                end
-            end
-            if deUsed == 0 and de.matEmptyFs then
-                de.matEmptyFs:ClearAllPoints()
-                de.matEmptyFs:SetPoint("TOPLEFT", de, "TOPLEFT", 12, rowsTopY - 2)
-                de.matEmptyFs:SetSize(innerW, 20)
-            end
-
-            local deH = math.abs(rowsTopY) + math.max(1, deUsed) * 24 + 12
+        local gph = state.gphCard
+        local deShown = (de and de.IsShown and de:IsShown()) and true or false
+        local gphShown = (gph and gph.IsShown and gph:IsShown()) and true or false
+        if deShown and gphShown and W >= 960 then
+            local pairGap = 10
+            local deW = math.floor((W - pairGap) * 0.46)
+            local gphW = W - pairGap - deW
+            local deH = DeepAnalysis.layoutDeCard(deW)
+            local gphH = DeepAnalysis.layoutGphCard(gphW)
+            local pairH = math.max(deH, gphH)
             state.sectionAnchorY.de = math.abs(nextY)
+            state.sectionAnchorY.gph = math.abs(nextY)
             de:ClearAllPoints()
             de:SetPoint("TOPLEFT", state.scrollChild, "TOPLEFT", 0, nextY)
-            de:SetSize(W, deH)
-            nextY = nextY - deH - 10
-        end
-
-        local gph = state.gphCard
-        if gph and gph.IsShown and gph:IsShown() then
-            local innerW = W - 24
-            local colGap = 8
-            local gphW, profW, qtyW, cphW, cycW = 126, 114, 78, 84, 96
-            local routeW = math.max(120, innerW - gphW - profW - qtyW - cphW - cycW - colGap * 5)
-            local xGph = 0
-            local xProf = gphW + colGap
-            local xQty = xProf + profW + colGap
-            local xCph = xQty + qtyW + colGap
-            local xCyc = xCph + cphW + colGap
-
-            local hdrs = gph.colHeaders or {}
-            if hdrs[1] then hdrs[1]:ClearAllPoints(); hdrs[1]:SetPoint("TOPLEFT", gph, "TOPLEFT", 14, -56); hdrs[1]:SetSize(routeW, 13) end
-            if hdrs[2] then hdrs[2]:ClearAllPoints(); hdrs[2]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xCyc), -56); hdrs[2]:SetSize(cycW, 13) end
-            if hdrs[3] then hdrs[3]:ClearAllPoints(); hdrs[3]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xCph), -56); hdrs[3]:SetSize(cphW, 13) end
-            if hdrs[4] then hdrs[4]:ClearAllPoints(); hdrs[4]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xQty), -56); hdrs[4]:SetSize(qtyW, 13) end
-            if hdrs[5] then hdrs[5]:ClearAllPoints(); hdrs[5]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xProf), -56); hdrs[5]:SetSize(profW, 13) end
-            if hdrs[6] then hdrs[6]:ClearAllPoints(); hdrs[6]:SetPoint("TOPRIGHT", gph, "TOPRIGHT", -(14 + xGph), -56); hdrs[6]:SetSize(gphW, 13) end
-
-            local used = state.gphUsedCount or 0
-            local rowY0 = -74
-            for i = 1, used do
-                local gr = gph.rows and gph.rows[i]
-                if gr then
-                    gr:ClearAllPoints()
-                    gr:SetPoint("TOPLEFT", gph, "TOPLEFT", 12, rowY0 - (i - 1) * 24)
-                    gr:SetSize(innerW, 24)
-                    gr.routeFs:ClearAllPoints(); gr.routeFs:SetPoint("LEFT", gr, "LEFT", 2, 0); gr.routeFs:SetWidth(routeW)
-                    gr.gphFs:ClearAllPoints(); gr.gphFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xGph), 0); gr.gphFs:SetWidth(gphW)
-                    gr.profitFs:ClearAllPoints(); gr.profitFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xProf), 0); gr.profitFs:SetWidth(profW)
-                    gr.qtyFs:ClearAllPoints(); gr.qtyFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xQty), 0); gr.qtyFs:SetWidth(qtyW)
-                    gr.craftsFs:ClearAllPoints(); gr.craftsFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xCph), 0); gr.craftsFs:SetWidth(cphW)
-                    gr.cycleFs:ClearAllPoints(); gr.cycleFs:SetPoint("RIGHT", gr, "RIGHT", -(2 + xCyc), 0); gr.cycleFs:SetWidth(cycW)
-                end
-            end
-
-            local gphH = math.abs(rowY0) + math.max(1, used) * 24 + 10
-            state.sectionAnchorY.gph = math.abs(nextY)
+            de:SetSize(deW, pairH)
             gph:ClearAllPoints()
-            gph:SetPoint("TOPLEFT", state.scrollChild, "TOPLEFT", 0, nextY)
-            gph:SetSize(W, gphH)
-            nextY = nextY - gphH - 10
+            gph:SetPoint("TOPLEFT", state.scrollChild, "TOPLEFT", deW + pairGap, nextY)
+            gph:SetSize(gphW, pairH)
+            nextY = nextY - pairH - 10
+        else
+            if deShown then
+                local deH = DeepAnalysis.layoutDeCard(W)
+                state.sectionAnchorY.de = math.abs(nextY)
+                de:ClearAllPoints()
+                de:SetPoint("TOPLEFT", state.scrollChild, "TOPLEFT", 0, nextY)
+                de:SetSize(W, deH)
+                nextY = nextY - deH - 10
+            end
+            if gphShown then
+                local gphH = DeepAnalysis.layoutGphCard(W)
+                state.sectionAnchorY.gph = math.abs(nextY)
+                gph:ClearAllPoints()
+                gph:SetPoint("TOPLEFT", state.scrollChild, "TOPLEFT", 0, nextY)
+                gph:SetSize(W, gphH)
+                nextY = nextY - gphH - 10
+            end
         end
 
         -- Row 2.5 / Row 2: Concept B Timing Drawer (hidden in standalone Live AH mode)
@@ -8608,6 +8698,80 @@ end
         return string.format("%.2f", n)
     end
 
+    function DA.populateDeStatRows(p)
+        local de = p and p.de
+        if not de then return end
+        local pal = p.pal or DA.daPal()
+        local sep = pal.separator or pal.border or { 1, 1, 1, 0.14 }
+        local specs = {}
+        local function push(lbl, val, colKey)
+            specs[#specs + 1] = { label = lbl, value = val, colKey = colKey or "text" }
+        end
+
+        if not p.hasNet then
+            push("DE Expected Value", "Unpriced (awaiting mat prices)", "textMuted")
+        else
+            if p.craftC ~= nil then
+                push("Craft Cost", DA.daMoney(p.craftC, false), "text")
+            end
+            push("DE Expected Value", DA.daMoney(p.netDE, false) .. (p.applyAHCut and " (net 5% AH)" or " (gross)"), "text")
+            if p.craftC ~= nil and p.deProfit ~= nil then
+                local pctTxt = p.deMargin and (" (" .. DA.daPct(p.deMargin, false) .. ")") or ""
+                push("DE Profit / Craft", DA.daMoney(p.deProfit, true) .. pctTxt, (p.deProfit > 0) and "accentGreen" or "accentRed")
+            end
+            if not p.asEligibleDE then
+                push("Arcane Salvager", "Fixed qty (no bonus)", "textMuted")
+            elseif p.asActive then
+                local baseTxt = p.baseNetDE and (" (Base " .. DA.daMoney(p.baseNetDE, false) .. ")") or ""
+                push("Arcane Salvager", "Active +20%" .. baseTxt, "accentGreen")
+            else
+                push("Arcane Salvager", "Off (+20%: " .. (p.asDE and DA.daMoney(p.asDE, false) or "-") .. ")", "textSecondary")
+            end
+            if p.minDE and p.maxDE then
+                push("Roll Range", DA.daMoney(p.minDE, false) .. " - " .. DA.daMoney(p.maxDE, false), "textSecondary")
+            end
+            if p.deRow and p.deRow.profitableCrafts and p.deRow.profitableCrafts > 0 and p.deRow.totalProfitCap then
+                local capCrafts = (p.deRow.profitableCrafts == math.huge) and "Inf" or (DA.daNum(p.deRow.profitableCrafts) .. "x")
+                push("Optimal Cap", capCrafts .. " (" .. DA.daMoney(p.deRow.totalProfitCap, true) .. ")", "accentGreen")
+            end
+        end
+
+        local exitValStr = (p.bestVal and p.bestVal >= 0) and DA.daMoney(p.bestVal, false) or "-"
+        local exitParts = { tostring(p.bestLabel or "None") .. " (" .. exitValStr .. ")" }
+        if p.vSell and p.bestLabel ~= "Vendor" then
+            exitParts[#exitParts + 1] = "Vendor " .. DA.daMoney(p.vSell, false)
+        end
+        if p.ahNet and p.bestLabel ~= "AH" then
+            exitParts[#exitParts + 1] = "AH " .. DA.daMoney(p.ahNet, false)
+        end
+        push("Best Exit", table.concat(exitParts, " | "), (p.bestLabel == "DE") and "accentGreen" or "textSecondary")
+
+        if p.deBD and p.deBD.learnedCasts and p.deBD.learnedCasts > 0 then
+            push("Learned Data", tostring(p.deBD.learnedCasts) .. " casts", "textBlue")
+        end
+
+        local used = math.min(#specs, #(de.statRows or {}))
+        state.deStatUsed = used
+        for i = 1, #(de.statRows or {}) do
+            local sr = de.statRows[i]
+            local sp = specs[i]
+            if sr and sp and i <= used then
+                sr._valColKey = sp.colKey
+                sr.lblFs:SetText(sp.label)
+                sr.valFs:SetText(sp.value)
+                DA.setTextColor(sr.lblFs, pal.textSecondary)
+                DA.setTextColor(sr.valFs, pal[sp.colKey] or pal.text)
+                if sr.sep then
+                    sr.sep:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.4) * 0.45)
+                    sr.sep:SetShown(i < used)
+                end
+                sr:Show()
+            elseif sr then
+                sr:Hide()
+            end
+        end
+    end
+
     function DA.buildCraftSpeedModel(params)
         params = params or {}
         local crec = params.crec
@@ -8620,8 +8784,12 @@ end
         local cr = params.cr or {}
         local qlData = params.qlData
         local made = math.max(1, tonumber(qlData and qlData.made or cr.numMade or crec.numMade) or 1)
-        local craftCost = (tonumber(cr.craftCost) and tonumber(cr.craftCost) * made)
+        local crIsPerCraft = (cr.avgVendor ~= nil or cr.avgDE ~= nil)
+        local craftCost = (tonumber(cr.craftCost) and (crIsPerCraft and tonumber(cr.craftCost) or (tonumber(cr.craftCost) * made)))
             or (qlData and qlData.cost and tonumber(qlData.cost.last))
+
+        local validDeRow = (type(params.deRow) == "table" and tonumber(params.deRow.avgDE) ~= nil) and params.deRow or nil
+        local validVcRow = (type(params.vcRow) == "table" and tonumber(params.vcRow.avgVendor) ~= nil and params.vcRow.avgDE == nil) and params.vcRow or nil
 
         local cdSec = nil
         if h and type(h.GetRecipeCooldownInfo) == "function" then
@@ -8666,29 +8834,28 @@ end
             end
 
             local deBD = params.deBD
-            local deRow = params.deRow
             if type(deBD) == "table" and type(deBD.outcomes) == "table" and #deBD.outcomes > 0
                 and deBD.netCopper ~= nil and deBD.netCopper > 0 then
-                local deCost = (deRow and tonumber(deRow.craftCost)) or craftCost
+                local deCost = (validDeRow and tonumber(validDeRow.craftCost)) or craftCost
                 if deCost ~= nil then
-                    local deYield = (deRow and tonumber(deRow.effYield or deRow.yieldAvg)) or made
+                    local deYield = (validDeRow and tonumber(validDeRow.effYield or validDeRow.yieldAvg)) or made
                     local asActive = (params.asActive == true)
                     local asEligible = (deBD.hasSalvagerBonus ~= false)
                     local baseUnitDE = deBD.netCopper or deBD.grossCopper
-                    local unitDE = (asActive and asEligible and deBD.asNetCopper) or baseUnitDE
-                    local deProfit = (deRow and tonumber(deRow.avgProfit))
-                        or (unitDE and (unitDE * deYield - deCost))
+                    local asUnitDE = deBD.asNetCopper or (baseUnitDE and (asEligible and math.floor(baseUnitDE * 1.20 + 0.5) or baseUnitDE))
+                    local unitDE = (asActive and asEligible and asUnitDE) or baseUnitDE
+                    local deProfit = (unitDE and deCost ~= nil) and (math.floor(unitDE * deYield + 0.5) - deCost)
+                        or (validDeRow and tonumber(validDeRow.avgProfit))
                     local deLabel = (asActive and asEligible) and "Disenchant (AS +20%)" or "Disenchant"
                     addRoute("de", deLabel, craftSec + deYield * dePerItemSec, deYield, deProfit)
                 end
             end
 
-            local vcRow = params.vcRow
             local vendorUnit = tonumber(params.vendorFloor)
-            local vcCost = (vcRow and tonumber(vcRow.craftCost)) or craftCost
+            local vcCost = (validVcRow and tonumber(validVcRow.craftCost)) or (validDeRow and tonumber(validDeRow.craftCost)) or craftCost
             if vendorUnit and vendorUnit > 0 and vcCost ~= nil then
-                local vcYield = (vcRow and tonumber(vcRow.effYield or vcRow.yieldAvg)) or made
-                local vcProfit = (vcRow and tonumber(vcRow.avgProfit)) or (vendorUnit * vcYield - vcCost)
+                local vcYield = (validVcRow and tonumber(validVcRow.effYield or validVcRow.yieldAvg)) or made
+                local vcProfit = (validVcRow and tonumber(validVcRow.avgProfit)) or (math.floor(vendorUnit * vcYield + 0.5) - vcCost)
                 addRoute("vendor", "Vendor", craftSec, vcYield, vcProfit)
             end
         end
@@ -8713,6 +8880,7 @@ end
             bestRow = bestRow,
         }
     end
+    DeepAnalysis.BuildCraftSpeedModel = DA.buildCraftSpeedModel
 
     function DA.renderCraftSpeedCard(params)
         local gph = state.gphCard
@@ -9213,7 +9381,7 @@ end
             if type(ys) == "table" and tonumber(ys.maxSeen) and ys.maxSeen > 0 and rec.prof ~= "cooking" then
                 hiMade = math.max(hiMade, math.floor(ys.maxSeen + 0.5))
             end
-            local vcRow = (r and (r.moat ~= nil or r.reagentBuyCaps ~= nil or r.yieldSource ~= nil)) and r or nil
+            local vcRow = (r and r.avgVendor ~= nil and r.avgDE == nil and (r.moat ~= nil or r.reagentBuyCaps ~= nil or r.yieldSource ~= nil)) and r or nil
             if not vcRow and h and h.VendorCrafterModel and h.VendorCrafterModel.EvaluateRecipe then
                 vcRow = h.VendorCrafterModel.EvaluateRecipe(rec, {
                     economy = econKey,
@@ -9439,7 +9607,9 @@ end
             local netDE = (asActive and asDE) or baseNetDE
             local minDE = hasNet and (deBD.minNetCopper or deBD.minGrossCopper or (deRow and deRow.minDE) or baseNetDE) or nil
             local maxDE = hasNet and (deBD.maxNetCopper or deBD.maxGrossCopper or (deRow and deRow.maxDE) or baseNetDE) or nil
-            local craftC = (deRow and tonumber(deRow.craftCost)) or (kind == "recipe" and tonumber(r.craftCost)) or (kind == "recipe" and qlData and qlData.cost and tonumber(qlData.cost.last)) or nil
+            local craftC = (deRow and tonumber(deRow.craftCost))
+                or (kind == "recipe" and tonumber(r.craftCost) and ((r.avgVendor ~= nil or r.avgDE ~= nil) and tonumber(r.craftCost) or (tonumber(r.craftCost) * math.max(1, tonumber(r.numMade or (rec and rec.numMade)) or 1))))
+                or (kind == "recipe" and qlData and qlData.cost and tonumber(qlData.cost.last)) or nil
             local deProfit = (craftC and netDE) and (netDE - craftC) or (deRow and tonumber(deRow.avgProfit)) or nil
             local deMargin = (deProfit and craftC and craftC > 0) and (deProfit / craftC * 100) or (deRow and tonumber(deRow.marginPct)) or nil
 
@@ -9508,6 +9678,30 @@ end
                 ahNet and DA.daMoney(ahNet, false) or (isBoP and "BoP" or "-"),
                 netDE and DA.daMoney(netDE, false) or "Unpriced",
                 vSell and DA.daMoney(vSell, false) or "-"))
+            de.summaryFs:Hide()
+            de.exitFs:Hide()
+            DA.populateDeStatRows({
+                de = de,
+                hasNet = hasNet,
+                craftC = craftC,
+                netDE = netDE,
+                baseNetDE = baseNetDE,
+                asDE = asDE,
+                asActive = asActive,
+                asEligibleDE = asEligibleDE,
+                deProfit = deProfit,
+                deMargin = deMargin,
+                minDE = minDE,
+                maxDE = maxDE,
+                applyAHCut = applyAHCut,
+                deRow = deRow,
+                deBD = deBD,
+                bestLabel = bestLabel,
+                bestVal = bestVal,
+                ahNet = ahNet,
+                vSell = vSell,
+                pal = pal,
+            })
 
             local deUsed = 0
             for _, oc in ipairs(deBD.outcomes) do
@@ -9528,7 +9722,9 @@ end
                 local amtSpan = (minA == maxA) and (tostring(minA) .. "x") or (tostring(minA) .. "-" .. tostring(maxA) .. "x")
                 local pctStr = (h and h.FormatDEChancePct) and h.FormatDEChancePct(oc.matRate) or string.format("%.1f", (tonumber(oc.matRate) or 0) * 100)
                 local matAmt = (asActive and tonumber(oc.asAmountOfMats)) or tonumber(oc.amountOfMats) or minA
-                drow.chanceFs:SetText(string.format("%s%%  ·  %s (%.2f)", pctStr, amtSpan, matAmt))
+                drow.chanceFs:SetText((minA == maxA)
+                    and string.format("%s%%  %s", pctStr, amtSpan)
+                    or string.format("%s%%  %s (%.2f)", pctStr, amtSpan, matAmt))
                 DA.setTextColor(drow.chanceFs, pal.textSecondary)
                 drow.unitFs:SetText("@ " .. DA.daMoney(oc.unitPrice, false))
                 DA.setTextColor(drow.unitFs, pal.text)
@@ -10168,9 +10364,11 @@ end
             charts24Pts = state.charts24Pts or 0,
             charts7dPts = state.charts7dPts or 0,
             vcShown = (state.vcCard and state.vcCard:IsShown()) and true or false,
+            vcRow = state.vcRow,
             vcCapUsed = state.vcCapUsed or 0,
             vcHistBuckets = state.vcHistBuckets,
             deShown = (state.deCard and state.deCard:IsShown()) and true or false,
+            deStatUsed = state.deStatUsed or 0,
             deOutcomeCount = state.deOutcomeUsed or 0,
             gphShown = (state.gphCard and state.gphCard:IsShown()) and true or false,
             gphRows = state.gphRows or {},

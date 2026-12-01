@@ -1833,11 +1833,25 @@ do
     end
     check(shoesRec ~= nil and shoesRec.castTimeMs == 12500, "16: Mender's Leather Shoes recipe found with 12.5s cast time")
 
-    app.openDeepAnalysis({ kind = "recipe", recipe = shoesRec }, { tab = "disenchant_crafter" })
+    -- Repro exact bug: opening Deep Analysis from Disenchantment Crafter passes a DE row as target.row
+    local evalDeRow = ns.DisenchantCrafterModel and ns.DisenchantCrafterModel.EvaluateRecipe
+        and ns.DisenchantCrafterModel.EvaluateRecipe(shoesRec, {
+            economy = econ,
+            applyAHCut = true,
+            arcaneSalvager = (db.disenchantCrafterArcaneSalvager == true),
+        }, nil, {}) or nil
+    check(evalDeRow ~= nil and evalDeRow.avgDE ~= nil and evalDeRow.avgVendor == nil,
+        "16: DisenchantCrafterModel evaluates Mender's Leather Shoes DE row without avgVendor")
+
+    app.openDeepAnalysis({ kind = "recipe", recipe = shoesRec, row = evalDeRow }, { tab = "disenchant_crafter" })
     drain()
     local stShoes = DA.GetState()
     local gph = DA.gphCard
+    local deC = DA.deCard
+    check(stShoes.vcRow == nil or stShoes.vcRow.avgVendor ~= nil,
+        "16: Disenchant Crafter row must never be misidentified as Vendor Crafter vcRow")
     check(stShoes.gphShown == true and gph ~= nil and gph:IsShown(), "16: Craft Speed & Profit/hr card shows on Mender's Leather Shoes")
+    check(stShoes.deShown == true and deC ~= nil and deC:IsShown(), "16: Disenchanting Analysis card shows on Mender's Leather Shoes")
     check(math.abs((stShoes.gphCraftSec or 0) - 12.5) < 0.01 and math.abs((stShoes.gphDePerItemSec or 0) - 4.0) < 0.01,
         string.format("16: Craft=12.5s and DE=4.0s/item (3.0s cast + 1.0s buffer), got craft=%.2f de=%.2f",
             stShoes.gphCraftSec or -1, stShoes.gphDePerItemSec or -1))
@@ -1857,30 +1871,71 @@ do
         "16: Disenchant profit/hr equals profitPerCraft * craftsPerHr")
     check(vRoute ~= nil and math.abs(vRoute.cycleSec - 12.5) < 0.01 and math.abs(vRoute.craftsPerHr - 288) < 0.01,
         "16: Vendor route uses direct 12.5s craft time (288 crafts/hr)")
+    check(deRoute.profitPerCraft > 0 and vRoute.profitPerCraft < 0 and vRoute.profitPerCraft ~= deRoute.profitPerCraft
+        and vRoute.profitPerHr ~= deRoute.profitPerHr,
+        string.format("16: Vendor profit (%s) must reflect vendor floor loss and differ from DE profit (%s)",
+            tostring(vRoute.profitPerCraft), tostring(deRoute.profitPerCraft)))
 
-    -- Vertical column alignment check: header and row cells share identical anchor edge offsets and widths
-    check(#(gph.colHeaders or {}) == 6 and gph.rows and gph.rows[1] and gph.rows[1]:IsShown(),
-        "16: Craft Speed card renders 6 headers and visible data row 1")
-    local hdrKeys = { "routeFs", "cycleFs", "craftsFs", "qtyFs", "profitFs", "gphFs" }
-    local row1 = gph.rows[1]
-    check(row1.routeFs._justifyH == "LEFT" and gph.colHeaders[1]._justifyH == "LEFT",
-        "16: Route column header & data cell are both LEFT-aligned")
-    check(math.abs((row1.routeFs:GetWidth() or 0) - (gph.colHeaders[1]:GetWidth() or -1)) < 0.01,
-        "16: Route column header & data cell have matching widths")
-    for idx = 2, 6 do
-        local hfs = gph.colHeaders[idx]
-        local dfs = row1[hdrKeys[idx]]
-        check(hfs._justifyH == "RIGHT" and dfs._justifyH == "RIGHT",
-            "16: Column #" .. idx .. " header & data cell are both RIGHT-aligned")
-        local _, _, _, hx = hfs:GetPoint(1)
-        local _, _, _, dx = dfs:GetPoint(1)
-        check(math.abs((hfs:GetWidth() or 0) - (dfs:GetWidth() or -1)) < 0.01
-            and math.abs((hx + 14) - (dx + 2)) < 0.01,
-            string.format("16: Column #%d vertically aligned (hx=%.1f dx=%.1f hw=%.1f dw=%.1f)",
-                idx, hx or 0, dx or 0, hfs:GetWidth() or 0, dfs:GetWidth() or 0))
+    -- Vertical list checks on deCard + hidden legacy FontStrings still populated
+    check((stShoes.deStatUsed or 0) >= 4, "16: deCard shows >= 4 vertical stat rows, got " .. tostring(stShoes.deStatUsed))
+    check(not deC.summaryFs:IsShown() and not deC.exitFs:IsShown()
+        and (deC.summaryFs:GetText() or "") ~= "" and (deC.exitFs:GetText() or "") ~= "",
+        "16: deCard hides horizontal summary/exit text visually while keeping text synced")
+    local prevStatY = nil
+    for idx = 1, stShoes.deStatUsed do
+        local sr = deC.statRows and deC.statRows[idx]
+        check(sr ~= nil and sr:IsShown(), "16: deCard statRow #" .. idx .. " must be shown")
+        local _, _, _, _, sy = sr:GetPoint(1)
+        if prevStatY ~= nil then
+            check(sy < prevStatY, "16: deCard statRows stack downward vertically")
+        end
+        prevStatY = sy
     end
 
-    -- Multi-yield craft check (numMade > 1)
+    -- Vertical column alignment + side-by-side (W >= 960) and stacked (W < 960) checks
+    local function verifyGphColAlignment(tag)
+        check(#(gph.colHeaders or {}) == 6 and gph.rows and gph.rows[1] and gph.rows[1]:IsShown(),
+            tag .. ": Craft Speed card renders 6 headers and visible data row 1")
+        local hdrKeys = { "routeFs", "cycleFs", "craftsFs", "qtyFs", "profitFs", "gphFs" }
+        local row1 = gph.rows[1]
+        check(row1.routeFs._justifyH == "LEFT" and gph.colHeaders[1]._justifyH == "LEFT",
+            tag .. ": Route column header & data cell are both LEFT-aligned")
+        check(math.abs((row1.routeFs:GetWidth() or 0) - (gph.colHeaders[1]:GetWidth() or -1)) < 0.01,
+            tag .. ": Route column header & data cell have matching widths")
+        for idx = 2, 6 do
+            local hfs = gph.colHeaders[idx]
+            local dfs = row1[hdrKeys[idx]]
+            check(hfs._justifyH == "RIGHT" and dfs._justifyH == "RIGHT",
+                tag .. ": Column #" .. idx .. " header & data cell are both RIGHT-aligned")
+            local _, _, _, hx = hfs:GetPoint(1)
+            local _, _, _, dx = dfs:GetPoint(1)
+            check(math.abs((hfs:GetWidth() or 0) - (dfs:GetWidth() or -1)) < 0.01
+                and math.abs((hx + 14) - (dx + 2)) < 0.01,
+                string.format("%s: Column #%d vertically aligned (hx=%.1f dx=%.1f hw=%.1f dw=%.1f)",
+                    tag, idx, hx or 0, dx or 0, hfs:GetWidth() or 0, dfs:GetWidth() or 0))
+        end
+    end
+
+    DA.Layout(1320, 730)
+    local _, _, _, deX1320, deY1320 = deC:GetPoint(1)
+    local _, _, _, gphX1320, gphY1320 = gph:GetPoint(1)
+    check(deX1320 == 0 and math.abs(deY1320 - gphY1320) < 0.01
+        and math.abs(gphX1320 - (deC:GetWidth() + 10)) < 0.01
+        and deC:GetHeight() == gph:GetHeight()
+        and (deC:GetWidth() + 10 + gph:GetWidth()) == DA.scrollChild:GetWidth(),
+        "16: deCard (left) and gphCard (right) sit side-by-side with equal height at 1320x730")
+    verifyGphColAlignment("16 (side-by-side 1320x730)")
+
+    DA.Layout(900, 700)
+    local _, _, _, deX900, deY900 = deC:GetPoint(1)
+    local _, _, _, gphX900, gphY900 = gph:GetPoint(1)
+    check(deX900 == 0 and gphX900 == 0 and gphY900 < deY900
+        and deC:GetWidth() == DA.scrollChild:GetWidth() and gph:GetWidth() == DA.scrollChild:GetWidth(),
+        "16: deCard and gphCard stack full-width vertically below W=960 (900x700)")
+    verifyGphColAlignment("16 (stacked 900x700)")
+    DA.Layout(1320, 730)
+
+    -- Multi-yield craft check (numMade > 1) & per-craft cr.craftCost non-double-multiply guard
     local multiRec
     for _, r in ipairs(ns.RECIPES or {}) do
         if not r.isEnchant and not r.bop and (r.numMade or 1) > 1 and r.outputItemID and not r.cd then
@@ -1903,6 +1958,17 @@ do
         check(stMulti.gphShown and ahM ~= nil
             and math.abs(ahM.qtyPerHr - (ahM.craftsPerHr * (multiRec.numMade or 1))) < 0.01,
             "16: Multi-yield recipe scales qtyPerHr by numMade")
+
+        local perCraftModel = DA.BuildCraftSpeedModel({
+            crec = multiRec,
+            cr = { numMade = multiRec.numMade, craftCost = 1000, avgVendor = 3000, avgProfit = 2000 },
+            vendorFloor = 1500,
+            isBoP = true,
+        })
+        local perCraftVendor = perCraftModel and perCraftModel.rows and perCraftModel.rows[1]
+        check(perCraftVendor ~= nil and perCraftVendor.key == "vendor"
+            and perCraftVendor.profitPerCraft == (1500 * (multiRec.numMade or 1) - 1000),
+            "16: Per-craft cr.craftCost is not double-multiplied by numMade")
     end
 
     -- Cooldown-capped recipe check (24h transmute or long CD)
