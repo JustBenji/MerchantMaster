@@ -9646,6 +9646,74 @@ end)()
 			_G.C_Container.GetContainerItemInfo = origGetContInfo
 		end
 	end
+
+	-- 32. GetBarteringRank misses cache, footerInfoBtn active-scan guard, and RebalanceVendorVsAH Honored restore
+	do
+		local origCTraits = _G.C_Traits
+		local origMktPrice = ns.GetItemMarketPrice
+		local origGetQR = ns.MarketScan and ns.MarketScan.GetQuickRefreshState
+		local origHonored = MerchantMasterDB and MerchantMasterDB.vendorHonoredDiscount
+		local traitCalls = 0
+		_G.C_Traits = {
+			GetConfigIDByTreeID = function() traitCalls = traitCalls + 1; return 99 end,
+			GetTreeNodes = function() return { 1 } end,
+			GetNodeInfo = function() return { entryIDs = { 2 }, activeRank = 0 } end,
+			GetEntryInfo = function() return { definitionID = 3 } end,
+			GetDefinitionInfo = function() return { spellID = 999999 } end,
+		}
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+		local r1 = ns.GetBarteringRank()
+		local r2 = ns.GetBarteringRank()
+		check(r1 == 0 and r2 == 0 and traitCalls == 1,
+			"GetBarteringRank caches 0 when C_Traits is present and does not find Bartering (calls=" .. tostring(traitCalls) .. ")")
+		_G.C_Traits = origCTraits
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+
+		local of = app.orderFlow
+		of.ClearSavedState()
+		ns.GetItemMarketPrice = function(id)
+			if id == 4291 then return 420, "Live AH" end
+			return origMktPrice(id)
+		end
+		MerchantMasterDB.vendorHonoredDiscount = false
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+		of.LoadFromShoppingRows({
+			{ name = "Silken Thread", itemID = 4291, qty = 10, ahUnitPrice = 420, isVendor = false },
+		}, { title = "Rebalance Honored Check", ownershipProvider = function() return { bags = 0, bank = 0, mail = 0, alts = {} } end })
+		app.enterOrderFlowMode("ah")
+		if of.RebalanceVendorVsAH then of.RebalanceVendorVsAH() end
+		local stReb = of.GetState().stages.ah
+		local rodIt = stReb.items[1]
+		local origTarget = rodIt and rodIt.targetUnit
+		local capOff = rodIt and rodIt.maxBuyUnit
+		MerchantMasterDB.vendorHonoredDiscount = true
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+		if of.RebalanceVendorVsAH then of.RebalanceVendorVsAH() end
+		local capOn = stReb.items[1] and stReb.items[1].maxBuyUnit
+		MerchantMasterDB.vendorHonoredDiscount = false
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+		if of.RebalanceVendorVsAH then of.RebalanceVendorVsAH() end
+		local backIt = stReb.items[1]
+		check(backIt and backIt.targetUnit == origTarget and capOff ~= nil and capOn ~= nil and capOn < capOff and backIt.maxBuyUnit == capOff,
+			string.format("RebalanceVendorVsAH preserves targetUnit and restores maxBuyUnit across Honored toggle (orig=%s back=%s capOff=%s capOn=%s)",
+				tostring(origTarget), tostring(backIt and backIt.targetUnit), tostring(capOff), tostring(capOn)))
+
+		if ns.MarketScan then
+			ns.MarketScan.GetQuickRefreshState = function(key)
+				if key == "orderflow_refresh" then return { active = true, done = 1, total = 3 } end
+				return nil
+			end
+		end
+		local beforeClick = MerchantMasterDB.vendorHonoredDiscount
+		modal.footerInfoBtn:Click("LeftButton")
+		check(MerchantMasterDB.vendorHonoredDiscount == beforeClick,
+			"footerInfoBtn ignores clicks while orderflow_refresh quick scan is active")
+		if ns.MarketScan then ns.MarketScan.GetQuickRefreshState = origGetQR end
+		MerchantMasterDB.vendorHonoredDiscount = origHonored
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+		ns.GetItemMarketPrice = origMktPrice
+		of.ClearSavedState()
+	end
 end)()
 
 print("PASS: test_cart_buyer (" .. n .. " assertions)")

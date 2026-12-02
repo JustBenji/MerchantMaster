@@ -647,6 +647,21 @@ canonicalInventoryChars = function(rawChars, explicitChar)
     local hostChars = (type(_G.MerchantMasterDB) == "table" and type(_G.MerchantMasterDB.chars) == "table") and _G.MerchantMasterDB.chars or {}
     local h = host
     local activeKey = h and h.app and h.app.charKey
+    local cacheKeys = {}
+    for c in pairs(type(rawChars) == "table" and rawChars or {}) do
+        cacheKeys[#cacheKeys + 1] = tostring(c)
+    end
+    table.sort(cacheKeys)
+    local sigParts = { tostring(Inventory.version), tostring(explicitChar or ""), tostring(activeKey or "") }
+    for _, ck in ipairs(cacheKeys) do
+        local invC = type(inventories[ck]) == "table" and inventories[ck] or nil
+        local legC = type(hostChars[ck]) == "table" and hostChars[ck] or nil
+        sigParts[#sigParts + 1] = ck .. ":" .. tostring(invC and invC.updatedAt or 0) .. ":" .. tostring(legC and safe(legC.name) and legC.name or "") .. ":" .. tostring(legC and safe(legC.guid) and legC.guid or "")
+    end
+    local canonSig = table.concat(sigParts, "|")
+    if Inventory._canonCache and Inventory._canonCache.sig == canonSig then
+        return Inventory._canonCache.out, Inventory._canonCache.alias
+    end
     local hasRealNH = false
     for c in pairs(type(rawChars) == "table" and rawChars or {}) do
         if c ~= "Normal-Horde-Forever-Player" then
@@ -730,6 +745,7 @@ canonicalInventoryChars = function(rawChars, explicitChar)
     end
     local out = {}
     for _, grp in pairs(groups) do out[grp.char] = true end
+    Inventory._canonCache = { sig = canonSig, out = out, alias = resolvedAlias }
     return out, resolvedAlias
 end
 function Inventory.GetItemBreakdown(itemID, econFilter)

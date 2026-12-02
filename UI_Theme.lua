@@ -256,6 +256,7 @@ Theme.PALETTES = {
 		hexGold            = "ffd60a", -- luminous gold "g" on dark surfaces
 		hexSilver          = "c7c7cc", -- cool metallic silver "s"
 		hexCopper          = "e08a5e", -- warm burnished copper "c"
+		hexInfo            = "56d4e8", -- crisp cyan info accent on dark surfaces
 		hexCartSub         = "d4b3ff", -- arcane violet for nested sub-crafts
 		hexCartTeal        = "56d4e8", -- cool teal accent for sub-craft connectors
 
@@ -352,6 +353,7 @@ Theme.PALETTES = {
 		hexGold            = "8a5a00", -- dark burnished gold "g": 5.9:1 on #FFFFFF
 		hexSilver          = "5a606d", -- slate-pewter silver "s": 6.3:1 on #FFFFFF, distinct from hexMuted
 		hexCopper          = "9c4616", -- deep burnished copper "c" on white
+		hexInfo            = "085a73", -- deep slate-cyan info accent (~7.4:1 on #FFFFFF)
 		hexCartSub         = "6b24a8", -- deep arcane violet (>7:1 on #FFFFFF)
 		hexCartTeal        = "0a6b82", -- deep cool teal (>5.8:1 on #FFFFFF)
 
@@ -462,6 +464,7 @@ local function buildSkinPalette(key, s)
 	p.cartSubInk = rgbHex(s.purple)
 	p.hexCartSub = s.purple
 	p.hexCartTeal = "56d4e8"
+	p.hexInfo = "56d4e8"
 	p.pillCraftBg      = { 0.36, 0.14, 0.72, 0.92 }
 	p.pillCraftBorder  = { 0.78, 0.58, 1.00, 0.96 }
 	p.pillBuyBg        = { 0.07, 0.36, 0.21, 0.90 }
@@ -1794,7 +1797,7 @@ local MODE_PAIRED_HEX = {
 }
 local PALETTE_HEX_KEYS = {
 	"hexText", "hexSecondary", "hexMuted", "hexPositive", "hexBlue", "hexWarning", "hexDanger", "hexPurple",
-	"hexGold", "hexSilver", "hexCopper",
+	"hexGold", "hexSilver", "hexCopper", "hexInfo",
 }
 themeHexMaps = {}
 

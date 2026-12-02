@@ -677,20 +677,22 @@ do local _ = (function()
 		end
 		local targetName = step.rawRecipeName or step.name
 		if GetNumTradeSkills and GetTradeSkillInfo and DoTradeSkill and TradeSkillFrame and TradeSkillFrame:IsShown() then
-			local num = GetNumTradeSkills() or 0
+			local numRaw = GetNumTradeSkills()
+			local num = (readable(numRaw) and tonumber(numRaw)) or 0
 			for i = 1, num do
 				local sName, sType = GetTradeSkillInfo(i)
-				if sType ~= "header" and sName == targetName then
+				if readable(sName) and readable(sType) and sType ~= "header" and sName == targetName then
 					DoTradeSkill(i, math.max(1, step.crafts or 1))
 					return
 				end
 			end
 		end
 		if GetNumCrafts and GetCraftInfo and DoCraft and CraftFrame and CraftFrame:IsShown() then
-			local num = GetNumCrafts() or 0
+			local numRaw = GetNumCrafts()
+			local num = (readable(numRaw) and tonumber(numRaw)) or 0
 			for i = 1, num do
 				local cName = GetCraftInfo(i)
-				if cName == targetName then
+				if readable(cName) and cName == targetName then
 					DoCraft(i)
 					return
 				end

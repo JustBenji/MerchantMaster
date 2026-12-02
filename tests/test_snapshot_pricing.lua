@@ -2974,6 +2974,41 @@ end)()
 	db.ahLots[econKey] = {}
 end)()
 
+-- 32. Pure-Lua snapshot META/SYSTEM parser rejects code execution & oversized payloads
+do
+	local savedSys = ns.snapshotSystem
+	local savedRaw = ns.snapshotRaw
+	local prevEvil = _G.__mmSnapEvilFlag
+	_G.__mmSnapEvilFlag = nil
+	ns.snapshotRaw = {}
+
+	ns.IngestSnapshotData("SYSTEM", "Normal-Horde", "return { v = 2, exportedAt = 12345, tables = { { n = 'META', r = 10, c = 1, f = 'meta.lua' }, { n = 'LATEST', r = 20, c = 2, f = 'latest.lua' } } }")
+	check(type(ns.snapshotSystem) == "table" and ns.snapshotSystem.v == 2 and ns.snapshotSystem.exportedAt == 12345
+		and type(ns.snapshotSystem.tables) == "table" and #ns.snapshotSystem.tables == 2 and ns.snapshotSystem.tables[1].n == "META",
+		"32a: Pure-Lua SYSTEM parser accepts valid snapshot data table")
+
+	local prevSys = ns.snapshotSystem
+	local badPayloads = {
+		"while true do end",
+		"return { payload = ('a'):rep(1e9) }",
+		"return { schema = 1 }; _G.__mmSnapEvilFlag = true",
+		"return { data = '" .. string.rep("x", 262200) .. "' }",
+	}
+	for idx, payload in ipairs(badPayloads) do
+		local ok = pcall(ns.IngestSnapshotData, "SYSTEM", "Normal-Horde", payload)
+		check(ok == true and _G.__mmSnapEvilFlag == nil and ns.snapshotSystem == prevSys,
+			"32b: Malicious/oversized SYSTEM payload #" .. tostring(idx) .. " safely rejected without execution or overwrite")
+	end
+
+	local okMeta = pcall(ns.IngestSnapshotData, "META", "Normal-Horde", "return { updatedAt = 12345 }; __mmSnapEvilFlag = 1")
+	check(okMeta == true and _G.__mmSnapEvilFlag == nil and (not ns.snapshotRaw["Normal-Horde"] or not ns.snapshotRaw["Normal-Horde"].meta),
+		"32c: Trailing statements in META payload rejected without mutation")
+
+	_G.__mmSnapEvilFlag = prevEvil
+	ns.snapshotSystem = savedSys
+	ns.snapshotRaw = savedRaw
+end
+
 -- Restore globals/state
 _G.TSM_API = origTSM
 _G.Auctionator = origAuctionator

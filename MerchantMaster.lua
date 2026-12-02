@@ -54,7 +54,6 @@ local app = {
 	lotScanTotal = 0,
 	lotScanDone = 0,
 	wanted = nil,
-	purchase = nil,
 	atMailbox = false,
 	atBank = false,
 	openedByAH = false,
@@ -323,8 +322,9 @@ function app.getBagContainers()
 	local hasCharTabs = enumIdx and tonumber(enumIdx.CharacterBankTab_1) ~= nil
 	for bag = 0, numBags do add(bag) end
 	if reagentBag ~= nil and reagentBag > numBags and (enumBankBag1 == nil or reagentBag ~= enumBankBag1) then
-		local slots = (C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(reagentBag))
+		local rawSlots = (C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(reagentBag))
 			or (GetContainerNumSlots and GetContainerNumSlots(reagentBag)) or 0
+		local slots = (not isSecretVal(rawSlots) and tonumber(rawSlots)) or 0
 		if numTotal > numBags or hasCharTabs or slots > 0 then
 			add(reagentBag)
 		end
@@ -456,6 +456,7 @@ local function lookupID(name)
 	end
 	local id = C_Item and C_Item.GetItemInfoInstant and C_Item.GetItemInfoInstant(name)
 		or (GetItemInfoInstant and GetItemInfoInstant(name))
+	if isSecretVal(id) then return nil end
 	if id then app.itemIDs[name] = id end
 	return id
 end
@@ -1043,8 +1044,21 @@ function app.CommitMailboxSnapshot(snapshot)
         })
     end
     if changed then
+        local changedNames, changedIDs = {}, {}
+        for k, v in pairs(prior or {}) do
+            if (tonumber(v) or 0) ~= (tonumber((snapshot.names or {})[k]) or 0) then changedNames[k] = true end
+        end
+        for k, v in pairs(snapshot.names or {}) do
+            if (tonumber(v) or 0) ~= (tonumber((prior or {})[k]) or 0) then changedNames[k] = true end
+        end
+        for k, v in pairs(priorItems or {}) do
+            if (tonumber(v) or 0) ~= (tonumber((snapshot.items or {})[k]) or 0) then changedIDs[k] = true end
+        end
+        for k, v in pairs(snapshot.items or {}) do
+            if (tonumber(v) or 0) ~= (tonumber((priorItems or {})[k]) or 0) then changedIDs[k] = true end
+        end
         app.ownershipRev = (app.ownershipRev or 0) + 1
-        app.invalidateRecipeStats("ownership")
+        app.invalidateRecipeStats("ownership", { names = changedNames, ids = changedIDs })
         if ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
         if app.scheduleRecipeRefresh then app.scheduleRecipeRefresh() end
     end
@@ -1182,8 +1196,9 @@ function app.QueueMailboxScan(reason)
     if ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive() then return end
     if reason ~= "settled" and app.orderFlow and app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive() then return end
     local capture=ns.Analytics and ns.Analytics.Capture
-    if reason=="settled" or reason=="sync" then
+    if reason=="sync" then
         app.mailboxScanPending=nil
+        app._settledMailScanSeq = (app._settledMailScanSeq or 0) + 1
         local snapshot=capture and capture.ScanMailboxSnapshot and capture.ScanMailboxSnapshot(true)
         if type(snapshot)~="table" then
             snapshot=readMailboxOwnership(true,false)
@@ -1192,6 +1207,31 @@ function app.QueueMailboxScan(reason)
             app.CommitMailboxSnapshot(snapshot)
             return
         end
+    elseif reason=="settled" then
+        app.mailboxScanPending=nil
+        app._settledMailScanSeq = (app._settledMailScanSeq or 0) + 1
+        local seq = app._settledMailScanSeq
+        local function runSettledScan()
+            if app._settledMailScanSeq ~= seq or not app.atMailbox then return end
+            if (ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive())
+                or (app.orderFlow and app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive()) then
+                return
+            end
+            local capNow = ns.Analytics and ns.Analytics.Capture
+            local snapshot = capNow and capNow.ScanMailboxSnapshot and capNow.ScanMailboxSnapshot(true)
+            if type(snapshot) ~= "table" then
+                snapshot = readMailboxOwnership(true, false)
+            end
+            if snapshot then
+                app.CommitMailboxSnapshot(snapshot)
+            end
+        end
+        if C_Timer and C_Timer.After then
+            C_Timer.After(0.25, runSettledScan)
+            return
+        end
+        runSettledScan()
+        return
     end
     local request=app.mailboxScanPending
     if request then
@@ -1265,7 +1305,7 @@ function scanGear()
 	local gear = {}
 	for slot = 1, 19 do
 		local ok, link = pcall(GetInventoryItemLink, "player", slot)
-		if ok and type(link) == "string" then
+		if ok and not isSecretVal(link) and type(link) == "string" then
 			local name = link:match("%[(.-)%]")
 			if name then
 				gear[name] = (gear[name] or 0) + 1
@@ -1690,10 +1730,6 @@ end
 
 if C_AuctionHouse and C_AuctionHouse.ConfirmCommoditiesPurchase and hooksecurefunc then
 	hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, quantity)
-		local name = ns.ItemName(itemID)
-		if name then
-			app.purchase = { name = name, quantity = quantity, before = bagCounts()[name] or 0 }
-		end
 		if app.cartBuyer and app.cartBuyer.OnCommodityPurchaseConfirmed then
 			app.cartBuyer.OnCommodityPurchaseConfirmed(itemID, quantity)
 		end
@@ -5300,7 +5336,7 @@ end
 			items = {
 				{ key = "dashboard", label = "Today's Overview", icon = "grid", tab = "dashboard" },
 				{ key = "watchlist", label = "Watchlist", icon = "star", tab = "watchlist" },
-				{ key = "stock_portfolio", label = "Portfolio", icon = "trend", tab = "stock_portfolio" },
+				{ key = "stock_portfolio", label = "Stock Portfolio", icon = "trend", tab = "stock_portfolio" },
 			},
 		},
 		{
@@ -9330,7 +9366,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		vendorCard.tagFs:SetText(ns.FormatMoneyCompact(b.vendorCost or 0, false, "mm_merchant"))
 
 		-- 4. OWNED IN BAGS (Rounded Sage Bordered Card)
-		local oFill = isLight and { 0.93, 0.97, 0.94, 1 } or { 0.05, 0.14, 0.09, 0.92 }
+		oFill = isLight and { 0.93, 0.97, 0.94, 1 } or { 0.05, 0.14, 0.09, 0.92 }
 		ownedCard.plate:SetFill(oFill[1], oFill[2], oFill[3], oFill[4])
 		ownedCard.plate:SetStroke(posCol[1], posCol[2], posCol[3], isLight and 0.42 or 0.54)
 		ownedCard.bar:SetColorTexture(posCol[1], posCol[2], posCol[3], 0.85)
@@ -10913,10 +10949,12 @@ do
 			local lbl = act and tostring(act.label or "") or ""
 			if lbl:find("(!)", 1, true) then
 				return "Smallest available auction stack exceeds remaining need (overbuy warning). Click to buy this stack anyway."
-			elseif act and act.action == "confirm_buy" then
+			elseif act and act.action == "confirm" then
 				return "Click to confirm this Auction House purchase."
-			elseif act and act.action == "buy" then
+			elseif act and act.action == "start_buy" then
 				return "Buy the cheapest available listing for the selected item."
+			elseif act and act.action == "move_to_vendor" then
+				return "Move this item to the Vendor tab because the NPC price is cheaper than the Auction House."
 			end
 			return "Search the Auction House for the selected item."
 		elseif sk == "vendor" then
@@ -11195,6 +11233,8 @@ do
 	ui.footerInfoBtn:SetScript("OnClick", function()
 		local sk = getFlowStage()
 		if sk == "ah" or sk == "vendor" then
+			local scanSt = (ns.MarketScan and ns.MarketScan.GetQuickRefreshState) and ns.MarketScan.GetQuickRefreshState("orderflow_refresh") or nil
+			if scanSt and scanSt.active then return end
 			local db = MerchantMasterDB or {}
 			_G.MerchantMasterDB = db
 			if db.vendorHonoredDiscount == nil then
@@ -11435,10 +11475,6 @@ do
 		hintFs:Hide()
 		row.cells.hint = hintFs
 
-		local cartFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		cartFs:Hide()
-		row.cells.cart = cartFs
-
 		if row.RegisterForClicks then row:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
 		if row.EnableMouseWheel then row:EnableMouseWheel(true) end
 		row:SetScript("OnMouseWheel", function(_, delta) stepListScroll(delta) end)
@@ -11466,8 +11502,8 @@ do
 				GameTooltip:AddLine(tostring(it.name or "Item"), 1.0, 0.85, 0.35)
 				GameTooltip:AddLine(string.format("Bought: %d / %d (Remaining: %d)",
 					tonumber(it.bought) or 0, tonumber(it.needed) or 0, tonumber(it.remaining) or 0), 0.90, 0.92, 0.94, true)
-				if it.expectedUnit and it.expectedUnit > 0 then
-					GameTooltip:AddLine("Expected: " .. ns.FormatMoneyCompact(it.expectedUnit, false, "mm_merchant"), 0.82, 0.86, 0.90, true)
+				if it.targetUnit and it.targetUnit > 0 then
+					GameTooltip:AddLine("Expected: " .. ns.FormatMoneyCompact(it.targetUnit, false, "mm_merchant"), 0.82, 0.86, 0.90, true)
 				end
 				if it.liveUnit and it.liveUnit > 0 then
 					GameTooltip:AddLine("Live AH: " .. ns.FormatMoneyCompact(it.liveUnit, false, "mm_merchant"), 0.30, 0.92, 0.50, true)
@@ -11490,16 +11526,20 @@ do
 				GameTooltip:AddLine(tostring(it.name or "Item"), 1.0, 0.85, 0.35)
 				GameTooltip:AddLine(string.format("Collected: %d / %d (Remaining: %d)",
 					tonumber(it.collected) or 0, tonumber(it.needed) or 0, tonumber(it.remaining) or 0), 0.90, 0.92, 0.94, true)
-				if it.source == "alt" and type(it.altLabel) == "string" and it.altLabel ~= "" then
-					GameTooltip:AddLine(it.altLabel, 0.82, 0.65, 1.00, true)
+				local isDoneRow = (it.status == "done" or it.source == "bags" or (it.remaining or 0) <= 0)
+				if isDoneRow then
+					GameTooltip:AddLine("Ready in your bags", 0.30, 0.92, 0.50, true)
+				elseif it.source == "alt" or it.status == "alt_info" then
+					local altMsg = (type(it.altLabel) == "string" and it.altLabel ~= "") and it.altLabel or "Stored on alt - log into that character to mail it."
+					GameTooltip:AddLine(altMsg, 0.82, 0.65, 1.00, true)
 				elseif it.source == "bank" or it.source == "mail" then
 					local srcName = (it.source == "bank") and "Bank" or "Mailbox"
 					local av = tonumber(it.availableHere) or 0
 					GameTooltip:AddLine(av > 0 and string.format("%s: %d ready here", srcName, av) or ("Location: " .. srcName), 0.97, 0.84, 0.49, true)
+					GameTooltip:AddLine("Click: Select item to collect", 0.55, 0.90, 1.00, true)
 				else
 					GameTooltip:AddLine("Ready in your bags", 0.30, 0.92, 0.50, true)
 				end
-				GameTooltip:AddLine("Click: Select item to collect", 0.55, 0.90, 1.00, true)
 			elseif sk == "vendor" and app.orderFlow then
 				local vSt = app.orderFlow.GetState and app.orderFlow.GetState().stages.vendor
 				local it = vSt and vSt.items and vSt.items[self._itemIndex]
@@ -11740,6 +11780,10 @@ do
 	cartBuyerModal.treeDestRows = cbDestRows
 
 	local function applyCartBuyerLayout()
+		if InCombatLockdown and InCombatLockdown() and ui.openProfBtn and ui.openProfBtn:IsShown() then
+			cartBuyerModal._pendingCombatLayout = true
+			return
+		end
 		local targetW = cbExtended and CB_EXTENDED_W or CB_COMPACT_W
 		cartBuyerModal:SetSize(targetW, CB_WIN_H)
 		cbStripPane:ClearAllPoints()
@@ -12279,6 +12323,27 @@ do
 
 		local hasListScroll = ui.listScroll:Update(cbScrollOffset, visCap, #visItems, isLight, goldBorder, accentGreen)
 		local rowRightPad = hasListScroll and -11 or 0
+		local collectPillW = 54
+		if stageKey == "collect" then
+			for _, cEntry in ipairs(visItems) do
+				local cit = cEntry and cEntry.item
+				if cit then
+					local lbl
+					if cit.status == "done" or cit.source == "bags" or (cit.remaining or 0) <= 0 then
+						lbl = "DONE"
+					elseif cit.status == "skipped" then
+						lbl = "Skipped"
+					elseif cit.source == "alt" or cit.status == "alt_info" then
+						lbl = ui.extractAltPillName(cit)
+					elseif cit.source == "bank" then
+						lbl = "Bank"
+					else
+						lbl = "Mail"
+					end
+					collectPillW = math.max(collectPillW, math.min(96, math.floor(#tostring(lbl) * 6.4 + 16)))
+				end
+			end
+		end
 
 		for i = 1, CB_VISIBLE_ROWS do
 			local row = cbRows[i]
@@ -12334,7 +12399,7 @@ do
 					stripe = { 0.96, 0.72, 0.18, 0.85 }
 				elseif stageKey == "collect" then
 					stripe = (it.source == "bank" and { 0.96, 0.78, 0.24, 0.94 })
-						or (it.source == "mail" and { 0.95, 0.96, 0.98, 0.92 })
+						or (it.source == "mail" and (isLight and { 0.42, 0.46, 0.54, 0.90 } or { 0.95, 0.96, 0.98, 0.92 }))
 						or (it.source == "alt" and { 0.72, 0.44, 0.98, 0.94 })
 						or accentGreen
 				else
@@ -12385,7 +12450,6 @@ do
 					row.cells.name:SetText(nameHex .. tostring(it.name or "?") .. "|r")
 					row.cells.need:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. string.format("%d/%d", it.bought or 0, it.needed or 0) .. "|r")
 					local cartPriceText = (it.targetUnit and it.targetUnit > 0) and ns.FormatMoneyCompact(it.targetUnit, false, "mm_merchant") or (ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
-					row.cells.cart:SetText(cartPriceText)
 					if inAH and it.liveUnit and it.liveUnit > 0 then
 						row.cells.live:SetText(ns.FormatMoneyCompact(it.liveUnit, false, "mm_merchant"))
 					else
@@ -12489,8 +12553,8 @@ do
 				local pillW = 54
 				if statusLbl == "CRAFTING" then
 					pillW = 66
-				elseif stageKey == "collect" and statusLbl then
-					pillW = math.max(54, math.min(96, math.floor(#statusLbl * 6.4 + 16)))
+				elseif stageKey == "collect" then
+					pillW = collectPillW
 				end
 				row.statusPill:ClearAllPoints()
 				row.statusPill:SetPoint("RIGHT", row, "RIGHT", -7, 0)
@@ -12668,7 +12732,13 @@ do
 			cbCapGauge:Hide()
 			cbCapGauge._curItem = nil
 			if ui.craftTimerBar then ui.craftTimerBar:Hide() end
-			cbWaitingBanner:Show()
+			if not cbWaitingBanner:IsShown() then
+				if inCombat and ui.openProfBtn and ui.openProfBtn:IsShown() then
+					cartBuyerModal._pendingCombatRender = true
+				else
+					cbWaitingBanner:Show()
+				end
+			end
 			local wFill = isLight and { 0.98, 0.95, 0.87, 1.0 }
 				or (isCustom and { 0.30, 0.05, 0.10, 0.96 } or { 0.17, 0.14, 0.09, 0.96 })
 			ui.waitPlate:SetFill(wFill[1], wFill[2], wFill[3], wFill[4])
@@ -12870,8 +12940,7 @@ do
 					if inAH and cur.liveUnit and cur.liveUnit > 0 then
 						ui.mColLive.valFs:SetText(ns.FormatMoneyCompact(cur.liveUnit, false, "mm_merchant"))
 						if isVendorCheaper then
-							local overCopper = cur.vendorOverpayCopper or math.max(0, (cur.liveUnit or expUnit) - cur.vendorUnitPrice)
-							ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexDanger", "ff453a") .. ns.FormatMoneyCompact(cur.vendorUnitPrice, false, "mm_merchant") .. " (+" .. ns.FormatMoneyCompact(overCopper, false, "mm_merchant") .. ")|r")
+							ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. ns.FormatMoneyCompact(cur.vendorUnitPrice, false, "mm_merchant") .. "|r")
 						elseif expUnit > 0 then
 							local diff = cur.priceDiffCopper
 							if diff == nil then diff = cur.liveUnit - expUnit end
@@ -12891,8 +12960,7 @@ do
 						end
 					elseif isVendorCheaper then
 						ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
-						local overCopper = cur.vendorOverpayCopper or math.max(0, expUnit - cur.vendorUnitPrice)
-						ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexDanger", "ff453a") .. ns.FormatMoneyCompact(cur.vendorUnitPrice, false, "mm_merchant") .. " (+" .. ns.FormatMoneyCompact(overCopper, false, "mm_merchant") .. ")|r")
+						ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. ns.FormatMoneyCompact(cur.vendorUnitPrice, false, "mm_merchant") .. "|r")
 					else
 						ui.mColLive.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
 						ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "-|r")
@@ -12935,7 +13003,7 @@ do
 					positionSpotlightTitle(true)
 					ui.spotSubFs:ClearAllPoints()
 					ui.spotSubFs:SetPoint("TOPLEFT", ui.spotSocket, "TOPRIGHT", 9, -22)
-					ui.spotSubFs:SetPoint("RIGHT", cbSpotlight, "TOPRIGHT", -10, -34)
+					ui.spotSubFs:SetPoint("TOPRIGHT", cbSpotlight, "TOPRIGHT", -10, -32)
 					ui.spotSubFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "Vendor: |r" .. ns.Theme.PalHex("hexGold", "f7d57c") .. tostring(cur.vendorHint or "Trade Goods Vendor") .. "|r")
 					ui.spotSubFs:Show()
 					local isCurDone = (cur.status == "done" or cur.status == "skipped" or (cur.remaining or 0) <= 0)
@@ -13032,7 +13100,7 @@ do
 					ui.spotTierPill:Show()
 					ui.spotSubFs:ClearAllPoints()
 					ui.spotSubFs:SetPoint("LEFT", ui.spotTierPill, "RIGHT", 6, 0)
-					ui.spotSubFs:SetPoint("RIGHT", cbSpotlight, "TOPRIGHT", -10, -32)
+					ui.spotSubFs:SetPoint("RIGHT", cbSpotlight, "TOPRIGHT", -10, -40)
 					local locDesc = (cur.source == "bank" and "Withdraw from Bank")
 						or (cur.source == "mail" and "Take from Mailbox")
 						or (cur.source == "alt" and (cur.altLabel or "On Alt"))
@@ -13280,7 +13348,7 @@ do
 						local _, _, _, l = ns.GetEffectiveVendorDiscount()
 						if l and l ~= "" then dLabel = l end
 					end
-					infoLabel = "Vendor: " .. dLabel .. " (click Honored)"
+					infoLabel = "Vendor: " .. dLabel
 				elseif stageKey == "craft" and stats then
 					infoLabel = string.format("Craft: %d/%d ready", stats.ready or 0, stats.total or 0)
 				elseif stageKey == "collect" and stats and stats.complete then
@@ -13459,6 +13527,10 @@ do
 	end
 
 	function app.dockCartBuyerModal(forceDefault)
+		if InCombatLockdown and InCombatLockdown() and ui.openProfBtn and ui.openProfBtn:IsShown() then
+			cartBuyerModal._pendingCombatDock = forceDefault and "default" or true
+			return
+		end
 		if forceDefault then
 			if ns.Window and ns.Window.SetMode then ns.Window.SetMode("order_flow", "snap") end
 			if ns.Window and ns.Window.ClearSavedPosition then ns.Window.ClearSavedPosition("order_flow") end
@@ -13954,8 +14026,13 @@ do
 		local savedExt = MerchantMasterDB and MerchantMasterDB.ahBuyerExtended == true
 		cartBuyerModal.SetExtended(savedExt, true)
 		app.dockCartBuyerModal()
-		cartBuyerModal:Show()
-		if cartBuyerModal.Raise then cartBuyerModal:Raise() end
+		if InCombatLockdown and InCombatLockdown() and ui.openProfBtn and ui.openProfBtn:IsShown() then
+			cartBuyerModal._pendingCombatShow = true
+			cartBuyerModal._pendingCombatHide = nil
+		else
+			cartBuyerModal:Show()
+			if cartBuyerModal.Raise then cartBuyerModal:Raise() end
+		end
 		renderCartBuyer()
 
 		local stKey = getFlowStage()
@@ -14019,7 +14096,12 @@ do
 		app._ahBuyingMode = false
 		app._preAHBuyState = nil
 		if cartBuyerModal and cartBuyerModal:IsShown() then
-			cartBuyerModal:Hide()
+			if InCombatLockdown and InCombatLockdown() and ui.openProfBtn and ui.openProfBtn:IsShown() then
+				cartBuyerModal._pendingCombatHide = true
+				cartBuyerModal._pendingCombatShow = nil
+			else
+				cartBuyerModal:Hide()
+			end
 		end
 		if restoreFull == true and panel then
 			if app._minimized and app.setMinimized and not (prev and prev.wasMinimized) then
@@ -14028,6 +14110,41 @@ do
 			panel:Show()
 			if panel.Raise then panel:Raise() end
 			if app.refresh then app.refresh() end
+		end
+	end
+
+	function app.flushPendingCartBuyerCombatActions()
+		if not cartBuyerModal then return end
+		if InCombatLockdown and InCombatLockdown() then return end
+		if cartBuyerModal._pendingCombatHide then
+			cartBuyerModal._pendingCombatHide = nil
+			cartBuyerModal._pendingCombatShow = nil
+			cartBuyerModal._pendingCombatLayout = nil
+			cartBuyerModal._pendingCombatDock = nil
+			cartBuyerModal._pendingCombatRender = nil
+			if ui.openProfBtn and ui.openProfBtn.Hide then ui.openProfBtn:Hide() end
+			if cartBuyerModal:IsShown() then cartBuyerModal:Hide() end
+			return
+		end
+		local needRender = cartBuyerModal._pendingCombatRender == true
+		if cartBuyerModal._pendingCombatShow then
+			cartBuyerModal._pendingCombatShow = nil
+			cartBuyerModal:Show()
+			if cartBuyerModal.Raise then cartBuyerModal:Raise() end
+			needRender = true
+		end
+		if cartBuyerModal._pendingCombatLayout then
+			cartBuyerModal._pendingCombatLayout = nil
+			applyCartBuyerLayout()
+		end
+		if cartBuyerModal._pendingCombatDock then
+			local fd = (cartBuyerModal._pendingCombatDock == "default")
+			cartBuyerModal._pendingCombatDock = nil
+			app.dockCartBuyerModal(fd)
+		end
+		if needRender then
+			cartBuyerModal._pendingCombatRender = nil
+			renderCartBuyer()
 		end
 	end
 
@@ -19484,8 +19601,6 @@ function app.resetDisenchantCrafterFilters()
 		disenchantCrafterSources = {},
 	})
 	if MerchantMasterDB then
-		MerchantMasterDB.disenchantCrafterSkillMin = nil
-		MerchantMasterDB.disenchantCrafterSkillMax = nil
 		if type(MerchantMasterDB.disenchantCrafterSources) == "table" then
 			wipe(MerchantMasterDB.disenchantCrafterSources)
 		else
@@ -25433,6 +25548,7 @@ do
 		{ cmd = "/mm scan",     desc = "refresh Live AH prices (at an Auctioneer)" },
 		{ cmd = "/mm clearah",  desc = "clear saved Live AH prices for active economy" },
 		{ cmd = "/mm theme",    desc = "switch UI Theme (standard, human, night_elf, orc, undead, goblin)" },
+		{ cmd = "/mm fixitem",  desc = "fix blank unknown item (<eid> <itemID|link> [name])" },
 		{ cmd = "/mm help",     desc = "print available slash commands" },
 	}
 
@@ -25522,7 +25638,7 @@ local writByQuestID
 for _, ev in ipairs({
 	"ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_LOGOUT", "BAG_UPDATE", "BAG_UPDATE_DELAYED",
 	"AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "QUEST_TURNED_IN",
-	"COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED",
+	"COMMODITY_PURCHASE_SUCCEEDED",
 	"COMMODITY_PRICE_UPDATED", "COMMODITY_PRICE_UNAVAILABLE",
 	"AUCTION_HOUSE_PURCHASE_COMPLETED",
 	"AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_MULTISELL_START", "AUCTION_MULTISELL_UPDATE", "AUCTION_MULTISELL_FAILURE", "UI_ERROR_MESSAGE",
@@ -25754,7 +25870,7 @@ local function purgeStaleSingleWordSelfChars(activeEcon, realm, playerFaction, p
 	return #staleKeys
 end
 
-local function flushBagResync(forceAll)
+local function flushBagResync(forceAll, opts)
 	if not forceAll and ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive() then
 		app._deferredBagResyncAfterMail = true
 		return nil
@@ -25767,6 +25883,9 @@ local function flushBagResync(forceAll)
 			app.orderFlow.OnBagUpdateDelayed()
 		end
 		return nil
+	end
+	if ns.Analytics and ns.Analytics.Capture and ns.Analytics.Capture.FlushDeferredBagScan then
+		ns.Analytics.Capture.FlushDeferredBagScan()
 	end
 	app.bagsDirty = true
 	app.bagCountsDirty = true
@@ -25812,8 +25931,11 @@ local function flushBagResync(forceAll)
 	elseif counts and not app._lastBagCountsByID and newByID then
 		app._lastBagCountsByID = copyCountsTable(newByID)
 	end
+	local skipOrderFlow = type(opts) == "table" and opts.skipOrderFlowNotify == true
 	local hasPendingCollect = app.orderFlow and app.orderFlow.HasPendingCollectTake and app.orderFlow.HasPendingCollectTake()
-	if app.orderFlow and app.orderFlow.OnBagUpdateDelayed and (forceAll or isOrderFlowVisible() or app.atMailbox or app.atBank or hasPendingCollect) then
+	local hasAnyOrderFlow = app.orderFlow and app.orderFlow.HasAnyItems and app.orderFlow.HasAnyItems()
+	if not skipOrderFlow and app.orderFlow and app.orderFlow.OnBagUpdateDelayed
+		and (forceAll or isOrderFlowVisible() or hasPendingCollect or hasAnyOrderFlow) then
 		app.orderFlow.OnBagUpdateDelayed()
 	end
 	return counts
@@ -25838,16 +25960,18 @@ local function scheduleBagResync()
 	end
 end
 
-function app.flushDeferredMailBagResync()
+function app.flushDeferredMailBagResync(opts)
 	if not app._deferredBagResyncAfterMail then return nil end
 	app._deferredBagResyncAfterMail = nil
-	return flushBagResync(false)
+	return flushBagResync(false, opts)
 end
 
 function app.resyncBags(verbose)
-	local realm = (app.char and app.char.realm) or (GetRealmName and GetRealmName()) or "Forever"
+	local rawRealm = (app.char and app.char.realm) or (GetRealmName and GetRealmName()) or nil
+	local realm = (not isSecretVal(rawRealm) and type(rawRealm) == "string" and rawRealm ~= "") and rawRealm or "Forever"
 	local player, firstName = getForeverPlayerName()
-	local playerGuid = (app.char and app.char.guid) or (_G.UnitGUID and _G.UnitGUID("player")) or nil
+	local rawGuid = (app.char and app.char.guid) or (_G.UnitGUID and _G.UnitGUID("player")) or nil
+	local playerGuid = (not isSecretVal(rawGuid) and type(rawGuid) == "string" and rawGuid ~= "") and rawGuid or nil
 	local playerFaction = (app.char and app.char.faction) or (UnitFactionGroup and UnitFactionGroup("player")) or "Horde"
 	local activeEcon = (app.char and app.char.economy) or (ns.DetectActiveEconomy and ns.DetectActiveEconomy()) or "A"
 	local curKey = app.charKey or (activeEcon .. "-" .. realm .. "-" .. player)
@@ -26138,24 +26262,27 @@ local function isSelfDELootChatMessage(msg)
 end
 
 local function findBagItemByName(targetName)
-	if type(targetName) ~= "string" or targetName == "" then return nil, nil end
-	local maxBags = (_G.NUM_BAG_SLOTS ~= nil) and tonumber(_G.NUM_BAG_SLOTS) or 4
+	if isSecretVal(targetName) or type(targetName) ~= "string" or targetName == "" then return nil, nil end
+	local maxBags = (_G.NUM_BAG_SLOTS ~= nil and not isSecretVal(_G.NUM_BAG_SLOTS)) and tonumber(_G.NUM_BAG_SLOTS) or 4
 	local getInfo = (_G.C_Item and _G.C_Item.GetItemInfo) or _G.GetItemInfo
 	for bag = 0, maxBags do
 		local slots = 0
 		if _G.C_Container and _G.C_Container.GetContainerNumSlots then
-			slots = tonumber(_G.C_Container.GetContainerNumSlots(bag)) or 0
+			local rawSlots = _G.C_Container.GetContainerNumSlots(bag)
+			slots = (not isSecretVal(rawSlots) and tonumber(rawSlots)) or 0
 		elseif _G.GetContainerNumSlots then
-			slots = tonumber(_G.GetContainerNumSlots(bag)) or 0
+			local rawSlots = _G.GetContainerNumSlots(bag)
+			slots = (not isSecretVal(rawSlots) and tonumber(rawSlots)) or 0
 		end
 		for slot = 1, slots do
 			local id, link = getBagSlotLinkAndID(bag, slot)
-			if id and id > 0 then
-				local itemName = (link and link:match("%[(.-)%]"))
-					or (getInfo and select(1, getInfo(link or id)))
-					or (ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[id])
-				if itemName == targetName and (not ns.IsItemDisenchantable or ns.IsItemDisenchantable(id, link) ~= false) then
-					return id, link
+			if not isSecretVal(id) and id and id > 0 then
+				local linkName = (not isSecretVal(link) and type(link) == "string") and link:match("%[(.-)%]") or nil
+				local apiName = (not linkName and getInfo) and select(1, getInfo(not isSecretVal(link) and link or id)) or nil
+				if isSecretVal(apiName) then apiName = nil end
+				local itemName = linkName or apiName or (ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[id])
+				if itemName == targetName and (not ns.IsItemDisenchantable or ns.IsItemDisenchantable(id, not isSecretVal(link) and link or nil) ~= false) then
+					return id, not isSecretVal(link) and link or nil
 				end
 			end
 		end
@@ -26473,9 +26600,11 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		local loginT0 = (ns._consolePerfOn == true and _G.debugprofilestop) and _G.debugprofilestop() or nil
 		app.bindRecipeStatsInvalidation()
 		if ns.TrainerStats then ns.TrainerStats.Initialize(app.getRecipeStatsContext) end
-		local realm = GetRealmName and GetRealmName() or "Forever"
+		local rawRealm = GetRealmName and GetRealmName() or nil
+		local realm = (not isSecretVal(rawRealm) and type(rawRealm) == "string" and rawRealm ~= "") and rawRealm or "Forever"
 		local player, firstName = getForeverPlayerName()
-		local playerGuid = (_G.UnitGUID and _G.UnitGUID("player")) or nil
+		local rawGuid = (_G.UnitGUID and _G.UnitGUID("player")) or nil
+		local playerGuid = (not isSecretVal(rawGuid) and type(rawGuid) == "string" and rawGuid ~= "") and rawGuid or nil
 		local playerFaction = UnitFactionGroup and UnitFactionGroup("player") or "Horde"
 		local activeEcon = ns.DetectActiveEconomy()
 		local newKey = activeEcon .. "-" .. realm .. "-" .. player
@@ -26921,17 +27050,15 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		if ns.AHSellTab and ns.AHSellTab.SyncSpaceBinding then ns.AHSellTab.SyncSpaceBinding(true) end
 	elseif event == "PLAYER_REGEN_ENABLED" then
+		if app.flushPendingCartBuyerCombatActions then app.flushPendingCartBuyerCombatActions() end
 		if ns.AHSellTab and ns.AHSellTab.IsSpacePendingSync and ns.AHSellTab.IsSpacePendingSync() then
 			ns.AHSellTab.SyncSpaceBinding()
 		end
 	elseif event == "COMMODITY_PURCHASE_SUCCEEDED" then
 		app.bagsDirty = true
 		app.bagCountsDirty = true
-		app.purchase = nil
 		app.invalidateRecipeStats("ownership")
 		scheduleRefresh()
-	elseif event == "COMMODITY_PURCHASE_FAILED" then
-		app.purchase = nil
 	elseif event == "COMMODITY_PRICE_UPDATED" or event == "COMMODITY_PRICE_UNAVAILABLE" then
 		if ns.SniperEngine and ns.SniperEngine.HandleEvent then
 			ns.SniperEngine.HandleEvent(event, arg1, arg2)
@@ -27177,7 +27304,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			if deCapture.isLootSessionExpired(s, now) then
 				deCapture.lootSession = nil
 			elseif _G.GetNumLootItems then
-				local nLoot = tonumber(_G.GetNumLootItems()) or 0
+				local rawNLoot = _G.GetNumLootItems()
+				local nLoot = (not isSecretVal(rawNLoot) and tonumber(rawNLoot)) or 0
 				local openMats = {}
 				for i = 1, nLoot do
 					local link = _G.GetLootSlotLink and _G.GetLootSlotLink(i) or nil
@@ -27450,8 +27578,8 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 					say("  " .. tostring(entry.oldKey or entry.shortName or "?") .. " -> " .. table.concat(cands, ", "))
 				end
 				local first = list[1]
-				local exOld = (first and (first.shortName or first.oldKey)) or "The"
-				local exNew = (first and ((first.candidateNames and first.candidateNames[1]) or (first.candidates and first.candidates[1]))) or "The Endboss"
+				local exOld = (first and (first.shortName or first.oldKey)) or "Alex"
+				local exNew = (first and ((first.candidateNames and first.candidateNames[1]) or (first.candidates and first.candidates[1]))) or "Alex Stone"
 				say('Type: /mm mergechar "' .. tostring(exOld) .. '" "' .. tostring(exNew) .. '"')
 			end
 		end
@@ -27467,7 +27595,7 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		if oldArg then oldArg = oldArg:match("^%s*(.-)%s*$") end
 		if newArg then newArg = newArg:match("^%s*(.-)%s*$") end
 		if not oldArg or oldArg == "" or not newArg or newArg == "" then
-			say('Usage: /mm mergechar "<old>" "<new>"  (example: /mm mergechar "The" "The Endboss")')
+			say('Usage: /mm mergechar "<old>" "<new>"  (example: /mm mergechar "Alex" "Alex Stone")')
 		else
 			local store = ns.Analytics and ns.Analytics.Store
 			if not (store and type(store.MergeCharKey) == "function") then
@@ -27809,6 +27937,15 @@ _G.MerchantMasterAPI = {
 		for k, v in pairs(superListContext) do spCtx[k] = v end
 		spCtx.findLabel = findLabel
 		spCtx.isActive = function() return panel:IsShown() and app.activeTab == "stock_portfolio" end
+		spCtx.clearHostSearch = function()
+			if app.ui and app.ui.searchBox then
+				app.ui.searchBox._lastSearchText = ""
+				if app.ui.searchBox.SetText then
+					app.ui.searchBox:SetText("")
+				end
+			end
+			if app.refresh then app.refresh() end
+		end
 		spCtx.openQuickLook = function(kindOrRow, rowOrPinned, opts)
 			local kind = type(kindOrRow) == "string" and kindOrRow or "item"
 			local row = type(kindOrRow) == "string" and rowOrPinned or kindOrRow

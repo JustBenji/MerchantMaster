@@ -2,7 +2,6 @@ local addonName, host = ...
 host.Analytics = host.Analytics or {}
 local ns = host.Analytics
 _G.MerchantMasterAnalytics = ns
-local unpack = unpack or table.unpack
 local function H()
     return host
 end
@@ -725,10 +724,25 @@ function UI.SendToShopping(row)
     return true
 end
 
+function UI._sanitizeWowText(value, maxLen)
+    local s = tostring(value or "")
+    s = s:gsub("[%z\1-\31\127]", " ")
+    s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    s = s:gsub("|T.-|t", ""):gsub("|A.-|a", "")
+    s = s:gsub("|H.-|h(.-)|h", "%1")
+    s = s:gsub("|", "||")
+    if maxLen and #s > maxLen then
+        s = s:sub(1, maxLen)
+    end
+    return s
+end
+
 local function tooltip(owner, row)
     if not GameTooltip or not row then return end
     local title = row.title or row.itemName or row.name or row.recipeName or row.label
     if not title or title == "" or title == "-" then return end
+    title = UI._sanitizeWowText(title, 200)
+    if title == "" then return end
     local pal = getPalette()
     local extra = row.extra or {}
     local h = H()
@@ -745,8 +759,8 @@ local function tooltip(owner, row)
         return
     end
     if row.catKey or row.isGoldRow or row.basis then
-        if row.owner then GameTooltip:AddDoubleLine("Character", row.owner) end
-        if row.basis then GameTooltip:AddDoubleLine("Valuation Basis", row.basis) end
+        if row.owner then GameTooltip:AddDoubleLine("Character", UI._sanitizeWowText(row.owner, 80)) end
+        if row.basis then GameTooltip:AddDoubleLine("Valuation Basis", UI._sanitizeWowText(row.basis, 80)) end
         if row.qty ~= nil then GameTooltip:AddDoubleLine("Quantity", num(row.qty)) end
         if row.unit ~= nil then GameTooltip:AddDoubleLine("Unit Value", money(row.unit)) end
         GameTooltip:AddDoubleLine("Total Value", money(row.total or 0))
@@ -763,7 +777,7 @@ local function tooltip(owner, row)
     elseif row.type == "DISENCHANT_RECEIVE" then
         GameTooltip:AddDoubleLine("Carried-Over Cost", money(extra.allocBasis or 0, false))
         if extra.srcName and extra.srcName ~= "" then
-            GameTooltip:AddDoubleLine("Disenchanted From", tostring(extra.srcName))
+            GameTooltip:AddDoubleLine("Disenchanted From", UI._sanitizeWowText(extra.srcName, 160))
         end
         GameTooltip:AddDoubleLine("Realized Profit", money(0, true))
     else
@@ -775,11 +789,11 @@ local function tooltip(owner, row)
         end
     end
     if type(extra.deOrigin) == "table" and extra.deOrigin.srcName and extra.deOrigin.srcName ~= "" then
-        GameTooltip:AddDoubleLine("Origin", "via DE: " .. tostring(extra.deOrigin.srcName))
+        GameTooltip:AddDoubleLine("Origin", "via DE: " .. UI._sanitizeWowText(extra.deOrigin.srcName, 160))
         if type(extra.deOrigins) == "table" and #extra.deOrigins > 1 then
             for i, orig in ipairs(extra.deOrigins) do
                 if i > 4 then break end
-                GameTooltip:AddDoubleLine("  " .. tostring(orig.srcName or ("Item #" .. tostring(orig.srcItemID or 0))) .. " x" .. formatDeQty(orig.qty),
+                GameTooltip:AddDoubleLine("  " .. UI._sanitizeWowText(orig.srcName or ("Item #" .. tostring(orig.srcItemID or 0)), 140) .. " x" .. formatDeQty(orig.qty),
                     "Cost " .. money(orig.srcCost or 0, false))
             end
         end
@@ -790,7 +804,7 @@ local function tooltip(owner, row)
         if type(row.deSoldOutputs) == "table" then
             for i, out in ipairs(row.deSoldOutputs) do
                 if i > 3 then break end
-                GameTooltip:AddDoubleLine("  " .. tostring(out.name or ("Item #" .. tostring(out.itemID or 0))) .. " x" .. formatDeQty(out.qty),
+                GameTooltip:AddDoubleLine("  " .. UI._sanitizeWowText(out.name or ("Item #" .. tostring(out.itemID or 0)), 140) .. " x" .. formatDeQty(out.qty),
                     money(out.profit or 0, true))
             end
         end
@@ -801,7 +815,7 @@ local function tooltip(owner, row)
     if row.est or extra.est then GameTooltip:AddLine("(est.) Estimated COGS", 1, 0.80, 0.33) end
     if row.unconfirmed or extra.unconfirmed then GameTooltip:AddLine("Unconfirmed money change", 1, 0.60, 0.33) end
     if row.tsm or extra.tsm or extra.source == "tsm" then GameTooltip:AddLine("TSM history import", 0.70, 0.70, 0.70) end
-    if row.where then GameTooltip:AddLine(row.where) end
+    if row.where then GameTooltip:AddLine(UI._sanitizeWowText(row.where, 200)) end
     if liftTip then liftTip(GameTooltip) end
     GameTooltip:Show()
 end
@@ -1472,7 +1486,7 @@ local function attachModalEscape(box, onHideExtra)
     end
 end
 
-local function editModal(title, value)
+local function editModal(title, value, hint)
     local pal = getPalette()
     local box = UI.modal
     if not box then
@@ -1485,14 +1499,38 @@ local function editModal(title, value)
     for _, b in ipairs(box._actionPool or {}) do b:Hide() end
     box:SetFrameStrata("DIALOG"); box:SetSize(600, 236); box:ClearAllPoints(); box:SetPoint("CENTER")
     applySurface(box, "glass_r16", pal.cardBg, pal.borderStrong)
-    if not box.title then box.title = text(box, "", -14, 14) end
+    if not box.title then
+        box.title = text(box, "", -14, 14)
+        box.title:SetPoint("TOPLEFT", 18, -14)
+        box.title:SetPoint("RIGHT", box, "TOPRIGHT", -96, -14)
+        if box.title.SetJustifyH then box.title:SetJustifyH("LEFT") end
+        if box.title.SetWordWrap then box.title:SetWordWrap(false) end
+    end
     box.title:SetText(title)
     setTextColor(box.title, pal.text)
+    if not box.hintFs then
+        box.hintFs = text(box, "", -38, 11, true)
+        box.hintFs:ClearAllPoints()
+        box.hintFs:SetPoint("TOPLEFT", 18, -38)
+        box.hintFs:SetPoint("RIGHT", box, "TOPRIGHT", -18, -38)
+        if box.hintFs.SetJustifyH then box.hintFs:SetJustifyH("LEFT") end
+    end
+    local hasHint = type(hint) == "string" and hint ~= ""
+    if hasHint then
+        box.hintFs:SetText(hint)
+        setTextColor(box.hintFs, pal.textSecondary or pal.text)
+        box.hintFs:Show()
+    else
+        box.hintFs:SetText("")
+        box.hintFs:Hide()
+    end
     local edit = box.edit
     if not edit then
         edit = CreateFrame("EditBox", nil, box, "InputBoxTemplate")
         box.edit = edit
-        if H() and H().Theme and H().Theme.StyleEditBox then H().Theme.StyleEditBox(edit) end
+        if H() and H().Theme and H().Theme.StyleEditBox then
+            H().Theme.StyleEditBox(edit, { pill = false, border = true, fontSize = 12, leftInset = 10, rightInset = 10 })
+        end
         if edit.SetScript then
             edit:SetScript("OnEscapePressed", function(self)
                 if self.ClearFocus then self:ClearFocus() end
@@ -1501,7 +1539,13 @@ local function editModal(title, value)
         end
     end
     edit:SetAutoFocus(false); if edit.SetMultiLine then edit:SetMultiLine(true) end
-    edit:ClearAllPoints(); edit:SetSize(560, 126); edit:SetPoint("TOPLEFT", 18, -42)
+    if edit.SetTextInsets then edit:SetTextInsets(10, 10, 8, 8) end
+    edit:ClearAllPoints()
+    if hasHint then
+        edit:SetSize(564, 104); edit:SetPoint("TOPLEFT", 18, -62)
+    else
+        edit:SetSize(564, 126); edit:SetPoint("TOPLEFT", 18, -42)
+    end
     edit:SetText(value or ""); if edit.HighlightText then edit:HighlightText() end
     action(box, "Close", 512, -12, function() box:Hide() end, 72)
     box:Show()
@@ -1535,7 +1579,9 @@ local function copyCsv(kind)
         for i, col in ipairs(cols) do
             local val = row[col.key]
             if col.key == "counterparty" then val = row.counterparty or (row.extra and (row.extra.buyer or row.extra.seller or row.extra.counterparty)) end
-            cells[i] = '"' .. tostring(val or ""):gsub('"', '""') .. '"'
+            local sVal = tostring(val or "")
+            if type(val) == "string" and sVal:match("^[=+%-%@\t\r]") then sVal = "'" .. sVal end
+            cells[i] = '"' .. sVal:gsub('"', '""') .. '"'
         end
         out[#out + 1] = table.concat(cells, ",")
     end
@@ -2182,40 +2228,43 @@ function UI.ShowItemDetail(itemKey)
     view.detail.txButtons = view.detail.txButtons or {}
     view.detail.history.setRows(detail.transactions or {}); view.detail.history.updateHeaders()
     if detail.topBuyers and #detail.topBuyers > 0 then
-        local names = {}; for i, r in ipairs(detail.topBuyers) do if i > 3 then break end; names[#names + 1] = tostring(r.name) .. " x" .. num(r.qty) end
+        local names = {}; for i, r in ipairs(detail.topBuyers) do if i > 3 then break end; names[#names + 1] = UI._sanitizeWowText(r.name, 96) .. " x" .. num(r.qty) end
         lines[#lines + 1] = "Top Buyers: " .. table.concat(names, ", ")
     end
     if detail.topSellers and #detail.topSellers > 0 then
-        local names = {}; for i, r in ipairs(detail.topSellers) do if i > 3 then break end; names[#names + 1] = tostring(r.name) .. " x" .. num(r.qty) end
+        local names = {}; for i, r in ipairs(detail.topSellers) do if i > 3 then break end; names[#names + 1] = UI._sanitizeWowText(r.name, 96) .. " x" .. num(r.qty) end
         lines[#lines + 1] = "Top Sellers: " .. table.concat(names, ", ")
     end
     view.detail.body:SetText(table.concat(lines, "\n")); view.detail:Show()
 end
 
 function UI._parseItemSpec(specText)
-    if type(specText) ~= "string" then return nil, nil end
+    if not readable(specText) or type(specText) ~= "string" then return nil, nil end
     local s = specText:match("^%s*(.-)%s*$") or ""
     if s == "" then return nil, nil end
     local function resolvedModelName(id)
         if not id or id <= 0 then return nil end
         local nm = ns.Model and ns.Model.ItemName and ns.Model.ItemName(id)
-        if type(nm) == "string" and nm ~= "" and not nm:match("^Item #%d+$") then return nm end
+        if readable(nm) and type(nm) == "string" and nm ~= "" and not nm:match("^Item #%d+$") then
+            return UI._sanitizeWowText(nm, 128)
+        end
         return nil
     end
     local linkID = tonumber(s:match("item:(%d+)"))
-    if linkID and linkID > 0 then
+    if linkID and linkID > 0 and linkID < 2147483647 then
         local id = math.floor(linkID + 0.5)
         local linkName = s:match("%[([^%]]+)%]")
-        if type(linkName) == "string" then linkName = linkName:match("^%s*(.-)%s*$") end
+        if type(linkName) == "string" then linkName = UI._sanitizeWowText(linkName:match("^%s*(.-)%s*$") or "", 128) end
         if not linkName or linkName == "" then linkName = resolvedModelName(id) end
         return id, linkName
     end
     local idStr, restName = s:match("^(%d+)%s*(.-)%s*$")
     if idStr then
         local id = tonumber(idStr)
-        if id and id > 0 then
+        if id and id > 0 and id < 2147483647 then
             id = math.floor(id + 0.5)
-            local nm = (type(restName) == "string" and restName ~= "") and restName or resolvedModelName(id)
+            local cleanRest = (type(restName) == "string" and restName ~= "") and UI._sanitizeWowText(restName, 128) or nil
+            local nm = (cleanRest and cleanRest ~= "") and cleanRest or resolvedModelName(id)
             return id, nm
         end
         return nil, nil
@@ -2223,8 +2272,8 @@ function UI._parseItemSpec(specText)
     if ns.Store and ns.Store.ResolveItemIDByName then
         local curChar = ns.Store.CurrentCharAndEcon and ns.Store.CurrentCharAndEcon() or nil
         local id = ns.Store.ResolveItemIDByName(curChar, s)
-        if id and id > 0 then
-            return id, resolvedModelName(id) or s
+        if id and id > 0 and id < 2147483647 then
+            return id, resolvedModelName(id) or UI._sanitizeWowText(s, 128)
         end
     end
     return nil, nil
@@ -2232,23 +2281,36 @@ end
 
 function UI.ShowCorrection(row)
     if type(row) ~= "table" then return end
-    local label = "Delete transaction #" .. tostring(row.eid or (row.extra and row.extra.eid) or "?") .. " and rebuild basis/rollups?"
+    local eidRaw = row.eid or (row.extra and row.extra.eid) or "?"
+    local eidSafe = UI._sanitizeWowText(eidRaw, 64)
     local grouped = type(row.rawEventIDs)=="table" and #row.rawEventIDs>1
     local unknownItem = not grouped and (tonumber(row.itemID) or 0) <= 0
-    local defaultText = grouped and "Expand the 5-minute group in an ungrouped ledger view before correcting individual events."
-        or (unknownItem and "Enter itemID (e.g. 11178) or item name and click Set Item, or click Confirm to delete."
-            or "Review the transaction above, then confirm deletion.")
-    local box = editModal(grouped and "Grouped transactions" or label, defaultText)
-    UI.correctionConfirm = action(box, "Confirm", 300, -200, function()
+    local title = grouped and "Grouped transactions" or ("Correct transaction #" .. eidSafe)
+    local hintText = grouped
+        and "Expand the 5-minute group in an ungrouped ledger view before correcting individual events."
+        or (unknownItem
+            and "Enter itemID (e.g. 11178), item link, or item name below and click Set Item, or click Delete."
+            or "Edit itemID/name below and click Set Item, or click Delete to remove this transaction.")
+    local initialInput = grouped and "" or (unknownItem and "" or tostring(tonumber(row.itemID) or ""))
+    local box = editModal(title, initialInput, hintText)
+    UI.correctionConfirm = action(box, "Delete", 426, -200, function()
         local eid = row.eid or (row.extra and row.extra.eid)
         if not grouped and eid and ns.Store.Correct then
             local result = ns.Store.Correct(eid, { action = "delete" })
             if result and result.ok ~= false then box:Hide(); refresh()
             else box.edit:SetText(tostring(result and result.err or "Correction failed")) end
         end
-    end, 72)
+    end, 76)
     UI.correctionConfirm:SetEnabled(not grouped)
-    UI.correctionCancel = action(box, "Cancel", 380, -200, function() box:Hide() end, 60)
+    if not grouped then
+        local pal = getPalette()
+        local dCol = pal.danger or { 1.0, 0.27, 0.23, 1.0 }
+        if UI.correctionConfirm._appleBgPill and UI.correctionConfirm._appleBgPill.SetColor then
+            UI.correctionConfirm._appleBgPill:SetColor(dCol[1], dCol[2], dCol[3], 0.20)
+        end
+        if UI.correctionConfirm._appleFs then setTextColor(UI.correctionConfirm._appleFs, dCol) end
+    end
+    UI.correctionCancel = action(box, "Cancel", 510, -200, function() box:Hide() end, 72)
     UI.correctionCancel:SetEnabled(true)
     UI.correctionSetItem = nil
     UI.correctionUnlinkService = nil
@@ -2259,8 +2321,11 @@ function UI.ShowCorrection(row)
             local spec = (box.edit and box.edit.GetText) and box.edit:GetText() or ""
             local targetID, targetName = UI._parseItemSpec(spec)
             if not eid or not targetID or targetID <= 0 then
-                if box.edit and box.edit.SetText then
-                    box.edit:SetText("Enter a valid itemID (e.g. 11178), item link, or known item name.")
+                local pal = getPalette()
+                if box.hintFs then
+                    box.hintFs:SetText("Enter a valid itemID (e.g. 11178), item link, or known item name.")
+                    setTextColor(box.hintFs, pal.warning or pal.danger or pal.text)
+                    box.hintFs:Show()
                 end
                 return
             end
@@ -2273,11 +2338,11 @@ function UI.ShowCorrection(row)
                 if result and result.ok ~= false then box:Hide(); refresh()
                 elseif box.edit and box.edit.SetText then box.edit:SetText(tostring(result and result.err or "Correction failed")) end
             end
-        end, 132)
+        end, 92)
         UI.correctionSetItem:SetEnabled(true)
         local svcGroup = row.extra and row.extra.serviceGroup
         if svcGroup and svcGroup ~= "" then
-            UI.correctionUnlinkService = action(box, "Unlink Service", 160, -200, function()
+            UI.correctionUnlinkService = action(box, "Unlink Service", 118, -200, function()
                 if ns.Store and ns.Store.UnlinkServiceGroup then
                     local res = ns.Store.UnlinkServiceGroup(svcGroup)
                     if res and res.ok == false then
@@ -2287,15 +2352,16 @@ function UI.ShowCorrection(row)
                     box:Hide()
                     refresh()
                 end
-            end, 128)
+            end, 124)
             UI.correctionUnlinkService:SetEnabled(true)
         else
-            UI.correctionLinkService = action(box, "Link as Service", 160, -200, function()
+            UI.correctionLinkService = action(box, "Link as Service", 118, -200, function()
                 box:Hide()
                 if UI.ShowManualServiceLink then UI.ShowManualServiceLink(row) end
-            end, 128)
+            end, 124)
             UI.correctionLinkService:SetEnabled(true)
         end
+        if unknownItem and box.edit and box.edit.SetFocus then box.edit:SetFocus() end
     end
 end
 
@@ -3558,7 +3624,7 @@ function UI.Slash(message)
         local eid, itemSpec = rest:match("^(%S+)%s+(.+)$")
         local targetID, targetName = UI._parseItemSpec(itemSpec)
         if not eid or eid == "" or not targetID or targetID <= 0 then
-            say("Usage: /mma fixitem <eid> <itemID|itemLink|itemName> [itemName]")
+            say("Usage: /mm fixitem <eid> <itemID|itemLink|itemName> [itemName] (or /mma fixitem)")
             return
         end
         local result = ns.Store.Correct and ns.Store.Correct(eid, {
@@ -3568,9 +3634,9 @@ function UI.Slash(message)
         })
         if result and result.ok ~= false then
             refresh()
-            say(string.format("Updated %s -> %s (itemID %d) and rebuilt ledger.", tostring(eid), tostring(targetName or ("Item #" .. targetID)), targetID))
+            say(string.format("Updated %s -> %s (itemID %d) and rebuilt ledger.", UI._sanitizeWowText(eid, 64), UI._sanitizeWowText(targetName or ("Item #" .. targetID), 128), targetID))
         else
-            say("Fixitem failed: " .. tostring(result and result.err or "unknown error"))
+            say("Fixitem failed: " .. UI._sanitizeWowText(result and result.err or "unknown error", 160))
         end
     elseif command == "status" then
         local rows, days = 0, 0

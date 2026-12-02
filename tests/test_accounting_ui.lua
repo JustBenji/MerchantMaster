@@ -911,9 +911,18 @@ do
         calls[#calls + 1] = { eid = eid, request = request }
         return { ok = true }
     end
-    ui.ShowCorrection({ eid = "e-unk", itemID = 0 })
+    ui.ShowCorrection({ eid = "e-unk", itemID = 0, extra = { unknownItem = true } })
     check(ui.modal:IsShown() and ui.correctionSetItem ~= nil and ui.correctionSetItem:IsEnabled(),
         "ShowCorrection exposes enabled Set Item button for non-grouped rows")
+    check(ui.correctionConfirm and ui.correctionConfirm:GetText() == "Delete"
+        and (ui.modal.edit:GetText() or "") == ""
+        and ui.modal.hintFs and (ui.modal.hintFs:GetText() or "") ~= "",
+        "ShowCorrection labels danger button Delete, keeps unknownItem input empty, and puts guidance in hintFs")
+    local san = ui._sanitizeWowText("Bad |cffff0000|Hitem:1|h[Sword]|h|r | pipe")
+    check(san == "Bad [Sword] || pipe",
+        "UI._sanitizeWowText strips color/link formatting and escapes stray pipes (got: " .. tostring(san) .. ")")
+    local badId = ui._parseItemSpec("|cffff0000not_an_item")
+    check(badId == nil, "UI._parseItemSpec rejects non-matching spec cleanly")
     ui.modal.edit:SetText("11178 Large Radiant Shard")
     ui.correctionSetItem:GetScript("OnClick")(ui.correctionSetItem)
     check(#calls == 1 and calls[1].eid == "e-unk" and calls[1].request.action == "edit"

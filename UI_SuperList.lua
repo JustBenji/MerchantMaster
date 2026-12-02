@@ -12,9 +12,33 @@ local uiCache = {
     metaEpoch = 0,
     prewarmSeq = 0,
     metaTargets = nil,
-    builtPriceRev = nil,
     appleRoot = 'Interface\\AddOns\\' .. tostring(ADDON or 'MerchantMaster') .. '\\Assets\\apple\\',
+    NUMERIC_SORT_KEYS = {
+        ownedOutputQty = true, buyCostCopper = true, craftCost = true, unitAH = true, salesPerDay = true,
+        turnoverPerDay = true, demandSort = true, profit = true, requiredSkill = true, bisSort = true, listed = true,
+        canCraftSort = true, marginPct = true, ownedScrollQty = true, numMade = true,
+        knownSort = true, goodScore = true, repSort = true, cdSort = true,
+    },
 }
+function uiCache.compareRows(a, b, sort, sortWorkspace)
+    local av, bv = sortWorkspace.values[a], sortWorkspace.values[b]
+    if uiCache.NUMERIC_SORT_KEYS[sort.key] then
+        if av == false and bv ~= false then return false end
+        if av ~= false and bv == false then return true end
+        if av ~= false and av ~= bv then
+            if sort.ascending then return av < bv else return av > bv end
+        end
+    else
+        if av ~= bv then
+            if sort.ascending then return av < bv else return av > bv end
+        end
+    end
+    local ap, bp = sortWorkspace.profs[a], sortWorkspace.profs[b]
+    if ap ~= bp then return ap < bp end
+    local an, bn = sortWorkspace.names[a], sortWorkspace.names[b]
+    if an ~= bn then return an < bn end
+    return sortWorkspace.keys[a] < sortWorkspace.keys[b]
+end
 function uiCache.curPriceRev()
     return (ns.GetPriceDataRevision and ns.GetPriceDataRevision())
         or (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion())
@@ -2094,27 +2118,7 @@ local function present(sourceRows, warmTotal)
         craftableFilter=db.craftableFilter,demandFilter=db.demandFilter,itemCategory=db.superListItemCategory or 'all',bisOnly=db.bisOnly,
         skillMin=db.superListSkillMin,skillMax=db.superListSkillMax}
     local sort={key=aliases[col] or col,ascending=asc}
-    local numeric={ownedOutputQty=true,buyCostCopper=true,craftCost=true,unitAH=true,salesPerDay=true,
-        turnoverPerDay=true,demandSort=true,profit=true,requiredSkill=true,bisSort=true,listed=true,
-        canCraftSort=true,marginPct=true,ownedScrollQty=true,numMade=true,
-        knownSort=true,goodScore=true,repSort=true,cdSort=true}
     local sortWorkspace={values={},profs={},names={},keys={},keepEntries=true}
-    -- Merge already filtered/sorted blocks with the model's unknown-last and identity ordering.
-    local function before(a,b)
-        local av,bv=sortWorkspace.values[a],sortWorkspace.values[b]
-        if numeric[sort.key] then
-            if av==false and bv~=false then return false end
-            if av~=false and bv==false then return true end
-            if av~=false and av~=bv then if sort.ascending then return av<bv else return av>bv end end
-        else
-            if av~=bv then if sort.ascending then return av<bv else return av>bv end end
-        end
-        local ap,bp=sortWorkspace.profs[a],sortWorkspace.profs[b]
-        if ap~=bp then return ap<bp end
-        local an,bn=sortWorkspace.names[a],sortWorkspace.names[b]
-        if an~=bn then return an<bn end
-        return sortWorkspace.keys[a]<sortWorkspace.keys[b]
-    end
     local deadline
     local function yieldBudget() if clockMS()>=deadline then coroutine.yield() end end
     local job=coroutine.create(function()
@@ -2171,7 +2175,7 @@ local function present(sourceRows, warmTotal)
                 if not b then nextRuns[#nextRuns+1]=a else
                     local merged,ai,bi={},1,1
                     while ai<=#a or bi<=#b do
-                        if bi>#b or (ai<=#a and before(a[ai],b[bi])) then merged[#merged+1]=a[ai]; ai=ai+1
+                        if bi>#b or (ai<=#a and uiCache.compareRows(a[ai],b[bi],sort,sortWorkspace)) then merged[#merged+1]=a[ai]; ai=ai+1
                         else merged[#merged+1]=b[bi]; bi=bi+1 end
                         if (#merged)%24==0 then yieldBudget() end
                     end
@@ -2330,26 +2334,7 @@ function uiCache.prewarmPresentation(context)
         craftableFilter=db.craftableFilter,demandFilter=db.demandFilter,itemCategory=db.superListItemCategory or 'all',bisOnly=db.bisOnly,
         skillMin=db.superListSkillMin,skillMax=db.superListSkillMax}
     local sort={key=aliases[col] or col,ascending=asc}
-    local numeric={ownedOutputQty=true,buyCostCopper=true,craftCost=true,unitAH=true,salesPerDay=true,
-        turnoverPerDay=true,demandSort=true,profit=true,requiredSkill=true,bisSort=true,listed=true,
-        canCraftSort=true,marginPct=true,ownedScrollQty=true,numMade=true,
-        knownSort=true,goodScore=true,repSort=true,cdSort=true}
     local sortWorkspace={values={},profs={},names={},keys={},keepEntries=true}
-    local function before(a,b)
-        local av,bv=sortWorkspace.values[a],sortWorkspace.values[b]
-        if numeric[sort.key] then
-            if av==false and bv~=false then return false end
-            if av~=false and bv==false then return true end
-            if av~=false and av~=bv then if sort.ascending then return av<bv else return av>bv end end
-        else
-            if av~=bv then if sort.ascending then return av<bv else return av>bv end end
-        end
-        local ap,bp=sortWorkspace.profs[a],sortWorkspace.profs[b]
-        if ap~=bp then return ap<bp end
-        local an,bn=sortWorkspace.names[a],sortWorkspace.names[b]
-        if an~=bn then return an<bn end
-        return sortWorkspace.keys[a]<sortWorkspace.keys[b]
-    end
     local deadline
     local function yieldBudget() if clockMS()>=deadline then coroutine.yield() end end
     local job=coroutine.create(function()
@@ -2372,7 +2357,7 @@ function uiCache.prewarmPresentation(context)
                 if not b then nextRuns[#nextRuns+1]=a else
                     local merged,ai,bi={},1,1
                     while ai<=#a or bi<=#b do
-                        if bi>#b or (ai<=#a and before(a[ai],b[bi])) then merged[#merged+1]=a[ai]; ai=ai+1
+                        if bi>#b or (ai<=#a and uiCache.compareRows(a[ai],b[bi],sort,sortWorkspace)) then merged[#merged+1]=a[ai]; ai=ai+1
                         else merged[#merged+1]=b[bi]; bi=bi+1 end
                         if (#merged)%24==0 then yieldBudget() end
                     end
@@ -2441,7 +2426,7 @@ function provider.Cancel()
 end
 function provider.Invalidate(reason, itemIDs)
     if not reason then
-        provider.Cancel(); signature=nil; uiCache.builtPriceRev=nil; buildState=nil; rows=nil; metaPatch=nil; uiCache.metaTargets=nil; repairPatch=nil; changes={}; itemChanges={}
+        provider.Cancel(); signature=nil; buildState=nil; rows=nil; metaPatch=nil; uiCache.metaTargets=nil; repairPatch=nil; changes={}; itemChanges={}
         uiCache.retainedResult=nil; uiCache.boundResult=nil; uiCache.boundFilterKey=nil
         uiCache.earlyPresentedFilterKey=nil; uiCache.earlyBoundResult=nil; uiCache.earlyCountShown=nil
         uiCache.filterLRU:clear()
@@ -2501,7 +2486,10 @@ function provider.Invalidate(reason, itemIDs)
         reconcilePending=false
         local itemsOnly=uiCache.applyPendingChanges()
         if latest and active() then
-            if not itemsOnly and latest.hostManaged and host.refresh then host.refresh() else provider.Refresh(latest) end
+            if not itemsOnly and latest.hostManaged then
+                if type(host.scheduleRefresh)=='function' then host.scheduleRefresh('provider_reconcile')
+                elseif host.refresh then host.refresh() end
+            else provider.Refresh(latest) end
         end
     end)
 end
@@ -2594,12 +2582,7 @@ function provider.Create(parent,context)
             syncShiftFromModifier()
         end
     end)
-    local function onShiftUpdate(self)
-        if not shown(self) then return end
-        syncShiftFromModifier()
-    end
     view:HookScript('OnShow',function(self)
-        self:SetScript('OnUpdate',onShiftUpdate)
         rebindStaleRows()
         local state=shiftKeyDown()
         if state==nil then return end
@@ -2608,7 +2591,6 @@ function provider.Create(parent,context)
         if down~=shiftActive then provider.SetShiftMode(down) end
     end)
     view:HookScript('OnHide',function(self)
-        self:SetScript('OnUpdate',nil)
         closeHeatPopover()
         local quickLook=provider.GetQuickLookFrame and provider.GetQuickLookFrame()
         if quickLook and quickLook.data and quickLook.data.kind=='recipe' then provider.CloseQuickLook() end
@@ -3589,7 +3571,7 @@ local function syncEvaluationState(context, sig)
         end
     elseif sig~=signature then
         metaDirty=false; metaPatch=nil; uiCache.metaTargets=nil; repairPatch=nil; itemChanges={}
-        provider.Cancel(); buildState=nil; signature=sig; uiCache.builtPriceRev=uiCache.curPriceRev()
+        provider.Cancel(); buildState=nil; signature=sig
         uiCache.retainedResult=nil; uiCache.boundResult=nil; uiCache.boundFilterKey=nil
         uiCache.earlyPresentedFilterKey=nil; uiCache.earlyBoundResult=nil; uiCache.earlyCountShown=nil
         uiCache.filterLRU:clear()
@@ -8471,7 +8453,6 @@ do
             S.buildState = nil
             S.rows = nil
             S.signature = sig
-            S.builtPriceRev = uiCache.curPriceRev()
             S.seenCraftYieldVersion = (store and type(store.craftYieldVersion) == 'number') and store.craftYieldVersion or 0
             S.retainedResult = nil
             S.retainedPlan = nil
@@ -9063,7 +9044,6 @@ do
             end
             vcProvider.Cancel()
             S.signature = nil
-            S.builtPriceRev = nil
             S.buildState = nil
             S.rows = nil
             S.metaDirty = false
@@ -9138,8 +9118,12 @@ do
             S.reconcilePending = false
             local itemsOnly = H.applyPendingChanges()
             if S.latest and H.active() then
-                if not itemsOnly and S.latest.hostManaged and S.host and S.host.refresh then
-                    S.host.refresh()
+                if not itemsOnly and S.latest.hostManaged and S.host then
+                    if type(S.host.scheduleRefresh) == 'function' then
+                        S.host.scheduleRefresh('provider_reconcile')
+                    elseif S.host.refresh then
+                        S.host.refresh()
+                    end
                 else
                     vcProvider.Refresh(S.latest)
                 end
@@ -10519,12 +10503,7 @@ do
                 H.syncShiftFromModifier()
             end
         end)
-        local function onShiftUpdate(self)
-            if not shown(self) then return end
-            H.syncShiftFromModifier()
-        end
         v:HookScript('OnShow', function(self)
-            self:SetScript('OnUpdate', onShiftUpdate)
             H.rebindStaleRows()
             local state = shiftKeyDown()
             if state == nil then return end
@@ -10533,7 +10512,6 @@ do
             if down ~= S.shiftActive then vcProvider.SetShiftMode(down) end
         end)
         v:HookScript('OnHide', function(self)
-            self:SetScript('OnUpdate', nil)
             local quickLook = ns.SuperList and ns.SuperList.GetQuickLookFrame and ns.SuperList.GetQuickLookFrame()
             if quickLook and quickLook.data and quickLook.data.kind == 'recipe' and ns.SuperList.CloseQuickLook then
                 ns.SuperList.CloseQuickLook()
@@ -12185,7 +12163,6 @@ do
             S.rows = nil
             S.filteredRows = nil
             S.signature = sig
-            S.builtPriceRev = uiCache.curPriceRev()
             S.metaEpoch = S.metaEpoch + 1
             H.clearRetained()
             S.evaluation = {
@@ -13026,7 +13003,6 @@ do
         if not reason then
             aiProvider.Cancel()
             S.signature = nil
-            S.builtPriceRev = nil
             S.buildState = nil
             S.rows = nil
             S.filteredRows = nil
@@ -13082,8 +13058,12 @@ do
             S.reconcilePending = false
             local itemsOnly = H.applyPendingChanges()
             if S.latest and H.active() then
-                if not itemsOnly and S.latest.hostManaged and S.host and S.host.refresh then
-                    S.host.refresh()
+                if not itemsOnly and S.latest.hostManaged and S.host then
+                    if type(S.host.scheduleRefresh) == 'function' then
+                        S.host.scheduleRefresh('provider_reconcile')
+                    elseif S.host.refresh then
+                        S.host.refresh()
+                    end
                 else
                     aiProvider.Refresh(S.latest)
                 end

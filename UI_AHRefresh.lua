@@ -460,37 +460,54 @@ function Refresh.Create(panel, anchor)
             and (not self.ahNotOpen)
         local btnW = showScanLabel and SCAN_LABEL_WIDTH or ICON_ONLY_WIDTH
         self._showScanLabel = showScanLabel
-        if self._btnWidth ~= btnW then
-            self._btnWidth = btnW
-            if button.SetSize then button:SetSize(btnW, 24) end
-        end
-        if showScanLabel then
-            if button.SetText then button:SetText('Scan AH') end
-            button.accessibilityLabel = 'Scan AH'
-        else
-            if button.SetText then button:SetText('') end
-            button.accessibilityLabel = 'Refresh AH'
-        end
-        applyContentLayout(showScanLabel, self._pressed == true)
-        syncStatusCapsuleLayout(btnW)
         local isLight = ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() == 'light'
         local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or (ns.Theme and ns.Theme.PALETTES and ns.Theme.PALETTES[isLight and 'light' or 'dark'])
-        local neutral = (pal and (pal.textGlass or pal.text)) or (isLight and { 0.102, 0.102, 0.102 } or { 0.929, 0.929, 0.929 })
         local statusColor = activeColors()[self.state.status]
         self.scanning, self.scanText, self.lotScanOnly = scanning, scanText, lotScanOnly
-        local scanBlue = (pal and pal.accentBlue) or (isLight and { 0, 0.533, 1 } or { 0, 0.569, 1 })
-        local iconColor = (self.ahNotOpen and not scanning) and activeColors().red
-            or (scanning and scanBlue or ((self.state.status == 'red') and statusColor or neutral))
-        if self.ahNotOpen and not scanning then
-            if icon.SetTexture then icon:SetTexture(closeIconPath) end
-            if icon.SetSize then icon:SetSize(14, 14) end
-        else
-            if icon.SetTexture then icon:SetTexture(iconPath) end
-            if icon.SetSize then icon:SetSize(15, 15) end
-        end
-        if icon.SetVertexColor then icon:SetVertexColor(iconColor[1], iconColor[2], iconColor[3], 1) end
-        if button.fs and button.fs.SetTextColor then
-            button.fs:SetTextColor(iconColor[1], iconColor[2], iconColor[3], 1)
+        local useCloseIcon = (self.ahNotOpen and not scanning) and true or false
+        local visSig = table.concat({
+            showScanLabel and '1' or '0',
+            self._pressed and '1' or '0',
+            tostring(btnW),
+            useCloseIcon and '1' or '0',
+            scanning and '1' or '0',
+            tostring(self.state and self.state.status or ''),
+            isLight and '1' or '0',
+            tostring(pal and pal.skin or ''),
+        }, '|')
+        if self._lastVisSig ~= visSig then
+            self._lastVisSig = visSig
+            if self._btnWidth ~= btnW then
+                self._btnWidth = btnW
+                if button.SetSize then button:SetSize(btnW, 24) end
+            end
+            if showScanLabel then
+                if button.SetText then button:SetText('Scan AH') end
+                button.accessibilityLabel = 'Scan AH'
+            else
+                if button.SetText then button:SetText('') end
+                button.accessibilityLabel = 'Refresh AH'
+            end
+            applyContentLayout(showScanLabel, self._pressed == true)
+            syncStatusCapsuleLayout(btnW)
+            local neutral = (pal and (pal.textGlass or pal.text)) or (isLight and { 0.102, 0.102, 0.102 } or { 0.929, 0.929, 0.929 })
+            local scanBlue = (pal and pal.accentBlue) or (isLight and { 0, 0.533, 1 } or { 0, 0.569, 1 })
+            local iconColor = useCloseIcon and activeColors().red
+                or (scanning and scanBlue or ((self.state.status == 'red') and statusColor or neutral))
+            if useCloseIcon then
+                if icon.SetTexture then icon:SetTexture(closeIconPath) end
+                if icon.SetSize then icon:SetSize(14, 14) end
+            else
+                if icon.SetTexture then icon:SetTexture(iconPath) end
+                if icon.SetSize then icon:SetSize(15, 15) end
+            end
+            if icon.SetVertexColor then icon:SetVertexColor(iconColor[1], iconColor[2], iconColor[3], 1) end
+            if button.fs and button.fs.SetTextColor then
+                button.fs:SetTextColor(iconColor[1], iconColor[2], iconColor[3], 1)
+            end
+        elseif self._pressed ~= nil and button._lastPressedSig ~= self._pressed then
+            button._lastPressedSig = self._pressed
+            applyContentLayout(showScanLabel, self._pressed == true)
         end
         if not scanning and (self._spinAngle or 0) ~= 0 then
             self._spinAngle = 0

@@ -1399,6 +1399,11 @@ def main() -> int:
     explicit_scenes = args.scenes is not None and len(args.scenes) > 0
     if args.scenes is None:
         args.scenes = list(SKIN_SCENES if args.skins else SCENES)
+    else:
+        for scene_name in args.scenes:
+            if ".." in scene_name or not re.fullmatch(r"[A-Za-z0-9._-]+", scene_name):
+                print(f"[render] ERROR: invalid scene name {scene_name!r}", file=sys.stderr)
+                return 2
 
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)

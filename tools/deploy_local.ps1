@@ -22,12 +22,7 @@ function Resolve-DefaultTargetDir {
         return (Join-Path $env:MERCHANTMASTER_ADDONS_DIR "MerchantMaster")
     }
     foreach ($drive in @("C", "D", "E", "F", "G")) {
-        $addonsRoot = Join-Path ($drive + ":") "Games"
-        $addonsRoot = Join-Path $addonsRoot "Blizzard"
-        $addonsRoot = Join-Path $addonsRoot "World of Warcraft"
-        $addonsRoot = Join-Path $addonsRoot "_forever_"
-        $addonsRoot = Join-Path $addonsRoot "Interface"
-        $addonsRoot = Join-Path $addonsRoot "AddOns"
+        $addonsRoot = [System.IO.Path]::Combine("${drive}:\", "Games", "Blizzard", "World of Warcraft", "_forever_", "Interface", "AddOns")
         if (Test-Path -LiteralPath $addonsRoot) {
             return (Join-Path $addonsRoot "MerchantMaster")
         }
@@ -63,6 +58,14 @@ if ((Split-Path -Leaf $fullTarget) -ne "MerchantMaster") {
 }
 
 if ($Clean -and (Test-Path -LiteralPath $fullTarget)) {
+    $normTarget = $fullTarget.TrimEnd('\', '/') + '\'
+    if ($repoRoot.StartsWith($normTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to recursively delete ancestor of repository root: $fullTarget"
+    }
+    $targetItem = Get-Item -LiteralPath $fullTarget -Force
+    if ($targetItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing to recursively delete junction/symlink: $fullTarget"
+    }
     if ($PSCmdlet.ShouldProcess($fullTarget, "Clean existing MerchantMaster target directory")) {
         Remove-Item -LiteralPath $fullTarget -Recurse -Force
     }

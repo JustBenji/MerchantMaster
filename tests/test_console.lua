@@ -175,13 +175,22 @@ do
 	assertCheck(linCmds and linCmds.guiCmd == "~/.local/bin/mm-snapshots setup-gui"
 		and linCmds.configureCmd:find("--prompt-creds", 1, true) ~= nil
 		and linCmds.configureCmd:find("1:110=PvP-Alliance", 1, true) ~= nil
-		and linCmds.apiKeyCmd:find('--clear-houses --house "1:110=PvP-Alliance" --prompt-creds', 1, true) ~= nil,
-		"Fallback Linux commands use ~/.local/bin/mm-snapshots with --prompt-creds and --clear-houses --house")
+		and linCmds.apiKeyCmd:find("--clear-houses --house '1:110=PvP-Alliance' --prompt-creds", 1, true) ~= nil,
+		"Fallback Linux commands use ~/.local/bin/mm-snapshots with --prompt-creds and single-quoted --clear-houses --house")
 	assertCheck(macCmds and macCmds.guiCmd == "python3 -m snapshot_builder setup-gui"
 		and macCmds.configureCmd:find("--prompt-creds", 1, true) ~= nil
 		and macCmds.configureCmd:find("3:120=RP-Horde", 1, true) ~= nil
-		and macCmds.apiKeyCmd:find('--clear-houses --house "3:120=RP-Horde" --prompt-creds', 1, true) ~= nil,
-		"Fallback macOS commands use python3 -m snapshot_builder with --prompt-creds and --clear-houses --house")
+		and macCmds.apiKeyCmd:find("--clear-houses --house '3:120=RP-Horde' --prompt-creds", 1, true) ~= nil,
+		"Fallback macOS commands use python3 -m snapshot_builder with --prompt-creds and single-quoted --clear-houses --house")
+	local evilKey = "x'$(whoami)\"\n\r;rm"
+	local evilLin = CE.BuildSetupCommands({ osMode = "linux", region = "eu", presetKey = "custom", customHouse = evilKey, snapDir = evilKey })
+	local evilWin = CE.BuildSetupCommands({ osMode = "windows", region = "eu", presetKey = "custom", customHouse = evilKey, snapDir = evilKey })
+	assertCheck(evilLin and evilLin.configureCmd:find("'x'\\''$(whoami)\";rm'", 1, true) ~= nil
+		and evilLin.configureCmd:find("[\r\n]") == nil,
+		"Linux shell quoting neutralizes single quotes, subshells, and strips newlines")
+	assertCheck(evilWin and evilWin.configureCmd:find("'x''$(whoami)\";rm'", 1, true) ~= nil
+		and evilWin.configureCmd:find("[\r\n]") == nil,
+		"Windows PowerShell quoting doubles single quotes and strips newlines")
 
 	-- Standalone /mm snapshots, /mm setup, /mm builder, /mm setup1, /mm snapshots2, and /mm github all open console_setup2
 	app.setTab("dashboard")

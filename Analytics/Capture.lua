@@ -737,13 +737,13 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
 end
 local function sellerMailCleared(p)
     local char=Store.CurrentCharAndEcon()
-    local live=readMail(p.index)
+    local live=readMail(p.index,nil,true)
     if live and mailFingerprint(char,live,1)==p.base and (tonumber(live.money) or 0)<=0 then return true end
     local count=_G.GetInboxNumItems and _G.GetInboxNumItems()
     if hasSecret(count) or not tonumber(count) then return false end
     local cashSlots=0
     for index=1,tonumber(count) do
-        local m=readMail(index)
+        local m=readMail(index,nil,true)
         if not m then return false end
         if mailFingerprint(char,m,1)==p.base and mailCollectable(m) then cashSlots=cashSlots+1 end
     end
@@ -984,13 +984,16 @@ local function confirmBuyerInvoices()
                 end
                 local char=Store.CurrentCharAndEcon(); local found
                 local daysTbl=Store.db and Store.db.days or {}
-                for dayKey,day in pairs(daysTbl) do
-                    local rows=type(day)=="table" and (day.r or (day.s and Store.UnpackDayString(day.s))) or {}
-                    for _,row in ipairs(rows) do
-                        if row.char==char and row.type=="AH_BUY" and row.itemID==p.id and row.qty==p.qty and math.abs(math.abs(row.total or 0)-p.amount)<=1 and math.abs((row.time or 0)-p.at)<=86400 and not (row.extra and row.extra.seller) then found={row=row,dayKey=dayKey,packed=day.s~=nil,rows=rows}; break end
+                local fromDay=Store.DayKey((p.at or now)-172800)
+                local toDay=Store.DayKey((p.at or now)+86400)
+                Store.IterDays(fromDay,toDay,function(dayKey,rows)
+                    local day=daysTbl[dayKey]
+                    for _,row in ipairs(rows or {}) do
+                        if row.char==char and row.type=="AH_BUY" and row.itemID==p.id and row.qty==p.qty and math.abs(math.abs(row.total or 0)-p.amount)<=1 and math.abs((row.time or 0)-p.at)<=86400 and not (row.extra and row.extra.seller) then
+                            found={row=row,dayKey=dayKey,packed=(type(day)=="table" and day.s~=nil),rows=rows}; return false
+                        end
                     end
-                    if found then break end
-                end
+                end,{desc=true})
                 if found then
                     found.row.extra=found.row.extra or {}; found.row.extra.seller=p.seller; found.row.extra.counterparty=p.seller
                     if found.packed and daysTbl[found.dayKey] then local day=daysTbl[found.dayKey]; day.s=Store.PackRows(found.rows); day.r=nil end
@@ -1005,15 +1008,14 @@ local function confirmBuyerInvoices()
                             matchedBid=table.remove(ws3.recentAHBids,bi); break
                         end
                     end
-                    for dayKey,day in pairs(daysTbl) do
-                        local rows=type(day)=="table" and (day.r or (day.s and Store.UnpackDayString(day.s))) or {}
-                        for _,row in ipairs(rows) do
+                    Store.IterDays(fromDay,toDay,function(dayKey,rows)
+                        local day=daysTbl[dayKey]
+                        for _,row in ipairs(rows or {}) do
                             if row.char==char and row.type=="AH_BID" and row.itemID==p.id and row.qty==p.qty and math.abs(math.abs(row.total or 0)-p.amount)<=1 and math.abs((row.time or 0)-p.at)<=172800 and not (row.extra and row.extra.won) then
-                                matchedBidRow={row=row,dayKey=dayKey,packed=day.s~=nil,rows=rows}; break
+                                matchedBidRow={row=row,dayKey=dayKey,packed=(type(day)=="table" and day.s~=nil),rows=rows}; return false
                             end
                         end
-                        if matchedBidRow then break end
-                    end
+                    end,{desc=true})
                     if matchedBid or matchedBidRow then
                         local bidAid=matchedBid and matchedBid.auctionID or (matchedBidRow and matchedBidRow.row.extra and matchedBidRow.row.extra.auctionID)
                         if matchedBidRow then
@@ -1623,7 +1625,10 @@ local function buyMerchant(index,quantity)
         if ws3.pendingFavorBuy then confirmFavor() end
         local recipe=Model.GetIndexes().RECIPE_BY_SCROLL[id]
         local isRecipe=recipe~=nil
-        if not isRecipe and _G.GetItemInfoInstant then local _,_,_,_,_,classID=_G.GetItemInfoInstant(id); isRecipe=classID==9 end
+        if not isRecipe and _G.GetItemInfoInstant then
+            local _,_,_,_,_,classID=_G.GetItemInfoInstant(id)
+            if not hasSecret(classID) then isRecipe=classID==9 end
+        end
         local isCamp=recipe and (recipe.acqType=="camp" or recipe.source=="camp") or false
         local p={itemID=id,qty=buyUnits,copperCost=copper,favorCost=favor,name=name,at=nowSec(),where=zone(),isRecipe=isRecipe,isCamp=isCamp,beforeMoney=ws3.lastMoney or money(),beforeFavor=Capture.lastFavor or currencyQuantity()}
         ws3.pendingFavorBuy=p
@@ -1995,9 +2000,11 @@ local function completeSendMail()
                     appByID[sid]=nextAppID>0 and nextAppID or nil
                 end
                 if charBags or appCachedBags then
+                    local rawInfoName=(_G.GetItemInfo and _G.GetItemInfo(sid)) or nil
+                    if hasSecret(rawInfoName) or type(rawInfoName)~="string" then rawInfoName=nil end
                     local nm=(h and h.ItemName and h.ItemName(sid))
                         or (app and app.itemIDs_reverse and app.itemIDs_reverse[sid])
-                        or (_G.GetItemInfo and _G.GetItemInfo(sid))
+                        or rawInfoName
                         or sent.name
                     local bagKey=(charBags and nm and charBags[nm] and nm)
                         or (charBags and sent.name and charBags[sent.name] and sent.name)
@@ -2999,20 +3006,17 @@ function Capture.ValueWealthItem(h,hostDB,charEcon,activeEcon,id,isBound,catKey)
     local vendor=tonumber(rawVendor) or 0
     if catKey=="gear" then return vendor,"Vendor (Gear)" end
     if isBound or (h and h.IsItemSellable and h.IsItemSellable(id)==false) then return vendor,"Vendor (Bound)" end
-    local mkt,src,listed
+    local mkt,src
     local uiEcon=h and h.CurrentEconomyInfo and h.CurrentEconomyInfo()
     local sameEcon=uiEcon and uiEcon.effectiveKey==charEcon or (activeEcon==charEcon and (not hostDB or not hostDB.economy or hostDB.economy=="auto" or hostDB.economy==charEcon))
     if sameEcon and h and h.GetItemMarketPrice then
         mkt,src=h.GetItemMarketPrice(id)
-        listed=h.GetNumListed and h.GetNumListed(id) or nil
     elseif h and h.GetCanonicalItemPrice then
         local can=h.GetCanonicalItemPrice(id,charEcon)
         mkt=can and can.price or nil
         src=can and can.source or nil
-        listed=can and can.listed or nil
     elseif sameEcon==false and h and h.GetItemMarketPrice then
         mkt,src=h.GetItemMarketPrice(id)
-        listed=h.GetNumListed and h.GetNumListed(id) or nil
     else
         local pool=hostDB and hostDB.ahPrices and hostDB.ahPrices[charEcon]
         local rec=pool and pool[id]
@@ -4645,6 +4649,7 @@ handlers.MAIL_SUCCESS=function()
                     local hName=(h and h.ItemName and h.ItemName(sid)) or nil
                     local revName=(app and app.itemIDs_reverse and app.itemIDs_reverse[sid]) or nil
                     local infoName=(_G.GetItemInfo and _G.GetItemInfo(sid)) or nil
+                    if hasSecret(infoName) or type(infoName)~="string" then infoName=nil end
                     local mailKey=(sent.name and charMail[sent.name] and sent.name)
                         or (hName and charMail[hName] and hName)
                         or (revName and charMail[revName] and revName)
@@ -4674,7 +4679,7 @@ handlers.MAIL_SUCCESS=function()
 end
 handlers.MAIL_FAILED=function() ws3.pendingSendMail=nil; ws3.pendingReturnMail=nil; ws3.stagedSendMoney=nil; ws3.stagedSendCOD=nil; ws3.stagedCompose=nil end
 handlers.MAIL_CLOSED=function()
-    ws3.pendingSendMail=nil; ws3.pendingReturnMail=nil; ws3.stagedSendMoney=nil; ws3.stagedSendCOD=nil; ws3.stagedCompose=nil; lastDeletedMailIndex=nil; Capture._standaloneMailAction=nil
+    ws3.pendingSendMail=nil; ws3.pendingReturnMail=nil; ws3.stagedSendMoney=nil; ws3.stagedSendCOD=nil; ws3.stagedCompose=nil; lastDeletedMailIndex=nil; Capture._standaloneMailAction=nil; Capture._deferredBagScan=nil
     if ns.Inventory then
         ns.Inventory.ScanCurrentChar({ skipGear = true })
         if Capture._mailObservedEmpty and ns.Inventory.ClearInTransitForChar then
@@ -4747,10 +4752,28 @@ handlers.PLAYER_MONEY=function()
     local b=ws3.pendingBuyback; if b and nowSec()-b.at<=10 and b.before-current>=b.cost and itemCount(b.itemID)>b.beforeCount then ws3.pendingBuyback=nil; append("VENDOR_BUYBACK",b.itemID,b.qty,math.floor(b.cost/math.max(1,b.qty)+0.5),-b.cost,"Buyback",{}) end
     playerMoney(); dirtySnapshot(true)
 end
+function Capture.FlushDeferredBagScan()
+    if not Capture._deferredBagScan then return false end
+    Capture._deferredBagScan=nil
+    if ns.Inventory then
+        if isBankOpen() then ns.Inventory.ScanBank() end
+        ns.Inventory.ScanCurrentChar({ skipGear = true })
+    end
+    dirtySnapshot(true)
+    return true
+end
 handlers.BAG_UPDATE_DELAYED=function()
     if ws3.pendingTrade and (ws3.pendingTrade.confirmed or ws3.pendingTrade.closed) then completeTrade(false) end
     craftItems(); destroyItems(); lootItems(); confirmBuyerInvoices(); confirmIncomingMail()
     if ws3.pendingBuyback and nowSec()-ws3.pendingBuyback.at<=10 and itemCount(ws3.pendingBuyback.itemID)>ws3.pendingBuyback.beforeCount then local b=ws3.pendingBuyback; if b.before-money()>=b.cost then ws3.pendingBuyback=nil; append("VENDOR_BUYBACK",b.itemID,b.qty,math.floor(b.cost/math.max(1,b.qty)+0.5),-b.cost,"Buyback",{}) end end
+    local h=H()
+    local mailBusy=(h and h.MailHelper and h.MailHelper.IsActive and h.MailHelper.IsActive())
+        or (h and h.app and h.app.orderFlow and h.app.orderFlow.IsCollectAllActive and h.app.orderFlow.IsCollectAllActive())
+    if mailBusy then
+        Capture._deferredBagScan=true
+        return
+    end
+    Capture._deferredBagScan=nil
     if ns.Inventory then
         if isBankOpen() then ns.Inventory.ScanBank() end
         ns.Inventory.ScanCurrentChar({ skipGear = true })

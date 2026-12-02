@@ -2936,4 +2936,98 @@ do
     _G.ATTACHMENTS_MAX_RECEIVE = savedAttachMax14
 end
 
+-- Section 15: Secret-value inbox guards, blocked completion message, More waiting suffix, and overlap guard
+do
+    local savedSecret = _G.issecretvalue
+    local savedMF, savedIF = _G.MailFrame, _G.InboxFrame
+    local savedSF, savedOF = _G.SendMailFrame, _G.OpenMailFrame
+    local savedCont, savedAttach = _G.C_Container, _G.ATTACHMENTS_MAX_RECEIVE
+    local savedGetNum, savedGetHdr, savedGetInv = _G.GetInboxNumItems, _G.GetInboxHeaderInfo, _G.GetInboxInvoiceInfo
+    local savedGetItem, savedGetLink, savedTakeItem = _G.GetInboxItem, _G.GetInboxItemLink, _G.TakeInboxItem
+    local savedTimer = _G.C_Timer
+
+    _G.MailFrame = { IsShown = function() return true end }
+    _G.InboxFrame = { IsShown = function() return true end }
+    _G.SendMailFrame = { IsShown = function() return false end }
+    _G.OpenMailFrame = { IsShown = function() return false end }
+    _G.C_Container = { GetContainerNumFreeSlots = function() return 24, 0 end }
+    _G.ATTACHMENTS_MAX_RECEIVE = 16
+    _G.C_Timer = { After = function(_, fn) end }
+
+    local SECRET = { __secret = true }
+    _G.issecretvalue = function(v) return v == SECRET end
+    local numShown, totalServer = 1, 3
+    _G.GetInboxNumItems = function() return numShown, totalServer end
+    _G.GetInboxHeaderInfo = function(idx)
+        if idx == 1 then return nil, nil, SECRET, "Auction House", 0, 0, 10, 1, false, false, false, false, 1 end
+        return nil
+    end
+    _G.GetInboxInvoiceInfo = function() return nil end
+    _G.GetInboxItem = function() return nil end
+    _G.GetInboxItemLink = function() return nil end
+
+    local kind, info = MH.ClassifySlot(1)
+    eq(kind, "skip_unloaded", "15.1 MH.ClassifySlot returns skip_unloaded cleanly when subject is a secret value")
+
+    -- Overlap guard while active + blocked status message + More waiting suffix
+    _G.issecretvalue = savedSecret
+    _G.GetInboxHeaderInfo = function(idx)
+        if idx == 1 then
+            return nil, nil, "Someone", "COD Mail", 0, 5000, 10, 1, false, false, false, false, 1
+        end
+        return nil
+    end
+    _G.GetInboxItem = function(_, slot)
+        if slot == 1 then return "Silken Thread", 4291, 132903, 10, 1, true, false end
+        return nil
+    end
+    _G.GetInboxItemLink = function(_, slot)
+        if slot == 1 then return "|cffffffff|Hitem:4291|h[Silken Thread]|h|r" end
+        return nil
+    end
+    _G.TakeInboxItem = function() end
+
+    local okCod = MH.StartItemFetch(4291, "Silken Thread", { totalUnits = 10 })
+    check(okCod == false, "15.2 Blocked COD-only item fetch returns false cleanly")
+    local blockedMsg = tostring((MH.GetState() and MH.GetState().statusText) or "")
+    check(blockedMsg ~= "" and blockedMsg:find("No matching items", 1, true) == nil and blockedMsg:find("No items to loot", 1, true) == nil,
+        "15.2 Blocked summary omits contradictory No matching/loot text (got: " .. blockedMsg .. ")")
+
+    -- Active overlap returns false, 'busy' and More waiting appends when totalServer > numShown
+    numShown, totalServer = 1, 5
+    _G.GetInboxHeaderInfo = function(idx)
+        if idx == 1 then
+            return nil, nil, "Blackwater", "Auction", 0, 0, 10, 1, false, false, false, false, 1
+        end
+        return nil
+    end
+    local started = MH.StartItemFetch(4291, "Silken Thread", { totalUnits = 20 })
+    eq(started, true, "15.3 Item fetch starts cleanly with active slot")
+    local overlapOk, overlapReason = MH.StartGoldFetch()
+    check(overlapOk == false and overlapReason == "busy", "15.3 Second StartGoldFetch while active returns false, busy")
+    local overlapOpenOk, overlapOpenReason = MH.StartOpenMailLoot()
+    check(overlapOpenOk == false and overlapOpenReason == "busy", "15.3 StartOpenMailLoot while active returns false, busy")
+    numShown = 0
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    local doneMsg = tostring((MH.GetState() and MH.GetState().statusText) or "")
+    check(doneMsg:find("More waiting", 1, true) ~= nil,
+        "15.4 Done status appends ' | More waiting' when server totalItems > numItems (got: " .. doneMsg .. ")")
+
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    _G.issecretvalue = savedSecret
+    _G.MailFrame = savedMF
+    _G.InboxFrame = savedIF
+    _G.SendMailFrame = savedSF
+    _G.OpenMailFrame = savedOF
+    _G.C_Container = savedCont
+    _G.ATTACHMENTS_MAX_RECEIVE = savedAttach
+    _G.GetInboxNumItems = savedGetNum
+    _G.GetInboxHeaderInfo = savedGetHdr
+    _G.GetInboxInvoiceInfo = savedGetInv
+    _G.GetInboxItem = savedGetItem
+    _G.GetInboxItemLink = savedGetLink
+    _G.TakeInboxItem = savedTakeItem
+    _G.C_Timer = savedTimer
+end
+
 print(string.format("PASS test_mail_and_logging (%d assertions)", assertions))

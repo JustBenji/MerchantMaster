@@ -1208,7 +1208,7 @@ end
 function M.GetItemStatsCache(econKey, forceRefresh)
     local econ = H.resolveEcon(econKey)
     local Store = ns.Analytics and ns.Analytics.Store
-    local curVer = (Store and Store.version) or nil
+    local curVer = (Store and ((Store.version ~= nil and Store.accountingVersion) or Store.version)) or nil
     local cached = M._statsCache[econ]
     if not forceRefresh and type(cached) == "table" then
         local cachedVer = M._statsCacheVer[econ]

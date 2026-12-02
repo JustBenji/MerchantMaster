@@ -279,6 +279,10 @@ local state = {
     scanCursor = nil,
     lastScanNumItems = nil,
     hadUnloadedAboveCursor = false,
+    settleSerial = 0,
+    pickerRefreshQueued = false,
+    lastNumItems = nil,
+    lastTotalItems = nil,
 }
 
 MH.ITEM_CATEGORIES = {
@@ -499,14 +503,16 @@ function MH.ClassifySlot(index)
     if type(_G.GetInboxInvoiceInfo) == "function" then
         invoiceType = _G.GetInboxInvoiceInfo(index)
     end
-    -- Fail-CLOSED COD and unloaded header guard.
-    local retrieving = (type(_G.RETRIEVING_DATA) == "string" and _G.RETRIEVING_DATA ~= "") and _G.RETRIEVING_DATA or "Retrieving data..."
-    local hasAttRaw = (not hasSecret(hasItem)) and ((hasItem == true) or ((tonumber(hasItem) or 0) > 0))
-    local blankUnloaded = (subject == "" and (hasAttRaw or (sender == nil or sender == "") or daysLeft == nil))
+    -- Fail-CLOSED COD and unloaded header guard (check secrets BEFORE string/value comparisons!).
     if hasSecret(packageIcon, stationeryIcon, sender, subject, money, codAmount, daysLeft, hasItem, wasRead, wasReturned, textCreated, canReply, isGM, invoiceType)
         or subject == nil
-        or blankUnloaded
         or codAmount == nil then
+        return "skip_unloaded", { index = index, reason = "unloaded" }
+    end
+    local retrieving = (type(_G.RETRIEVING_DATA) == "string" and _G.RETRIEVING_DATA ~= "") and _G.RETRIEVING_DATA or "Retrieving data..."
+    local hasAttRaw = (hasItem == true) or ((tonumber(hasItem) or 0) > 0)
+    local blankUnloaded = (subject == "" and (hasAttRaw or (sender == nil or sender == "") or daysLeft == nil))
+    if blankUnloaded then
         return "skip_unloaded", { index = index, reason = "unloaded" }
     end
 
@@ -637,6 +643,7 @@ local function buildSummaryStatus(reason)
         end
         return string.format("Stopped (%d looted)", state.lootedCount), "warning"
     end
+    local hasBlocker = state.skippedBagsFull or state.skippedCOD > 0 or state.skippedBlocked > 0
     local parts = {}
     if state.mode == "item_type" then
         if (state.fetchedUnits or 0) > 0 then
@@ -645,7 +652,7 @@ local function buildSummaryStatus(reason)
             else
                 parts[#parts + 1] = string.format("Fetched %dx %s", state.fetchedUnits, tostring(state.targetItemName or "item"))
             end
-        else
+        elseif not hasBlocker then
             parts[#parts + 1] = "No matching items"
         end
     elseif state.mode == "gold_only" then
@@ -655,13 +662,13 @@ local function buildSummaryStatus(reason)
             else
                 parts[#parts + 1] = string.format("Collected %s (%d mails)", formatCopperSimple(state.lootedCopper), state.lootedCount)
             end
-        else
+        elseif not hasBlocker then
             parts[#parts + 1] = "No gold to collect"
         end
     elseif state.mode == "open_mail" then
         if state.lootedCount > 0 then
             parts[#parts + 1] = string.format("Looted %d stack%s (%dx)", state.lootedCount, state.lootedCount == 1 and "" or "s", state.fetchedUnits or state.lootedCount)
-        else
+        elseif not hasBlocker then
             parts[#parts + 1] = "No items to loot"
         end
     elseif state.lootedCount > 0 then
@@ -670,7 +677,7 @@ local function buildSummaryStatus(reason)
         else
             parts[#parts + 1] = string.format("Looted %d", state.lootedCount)
         end
-    else
+    elseif not hasBlocker then
         parts[#parts + 1] = "Nothing to loot"
     end
     if state.skippedCOD > 0 then
@@ -682,7 +689,7 @@ local function buildSummaryStatus(reason)
     if state.skippedBlocked > 0 then
         parts[#parts + 1] = string.format("%d blocked", state.skippedBlocked)
     end
-    local kind = (state.skippedBagsFull or state.skippedCOD > 0 or state.skippedBlocked > 0) and "warning" or "positive"
+    local kind = hasBlocker and "warning" or "positive"
     return table.concat(parts, " | "), kind
 end
 
@@ -937,11 +944,14 @@ end
 
 function MH.Stop(reason)
     local wasActive = state.active == true
+    local finishedMode = state.mode
     state.active = false
     state.waitingServer = false
     state.refreshPending = false
     state.clickStepper = false
     state.serial = state.serial + 1
+    state.settleSerial = (state.settleSerial or 0) + 1
+    local settleTok = state.settleSerial
     state.lastSlot = nil
     state.lastAttTake = nil
     state.targetMailID = nil
@@ -951,21 +961,41 @@ function MH.Stop(reason)
     state.lastScanNumItems = nil
     state.hadUnloadedAboveCursor = false
     local text, kind = buildSummaryStatus(reason)
+    if reason == "done" and finishedMode ~= "open_mail" and (state.lastTotalItems or 0) > (state.lastNumItems or 0) then
+        text = text .. " | More waiting"
+    end
     state.targetMaxStacks = nil
     state.statusText = text
     state.statusKind = kind
     MH.UpdateUI()
-    if MH.RefreshItemPickerUI then
-        MH.RefreshItemPickerUI()
-    end
     if wasActive and reason ~= "mail_closed" then
-        if state.mailOpen and MH.RefreshPresetsUI then
-            MH.RefreshPresetsUI({ skipItemPicker = true })
+        if _G.C_Timer and type(_G.C_Timer.After) == "function" then
+            _G.C_Timer.After(0.05, function()
+                if state.active or not state.mailOpen or state.settleSerial ~= settleTok then return end
+                if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
+                if MH.RefreshPresetsUI then MH.RefreshPresetsUI({ skipItemPicker = true }) end
+            end)
+            _G.C_Timer.After(0.12, function()
+                if state.active or state.settleSerial ~= settleTok then return end
+                if ns.app and type(ns.app.flushDeferredMailBagResync) == "function" then
+                    pcall(ns.app.flushDeferredMailBagResync)
+                end
+            end)
+            triggerFinalMailboxScan("settled")
+        else
+            if MH.RefreshItemPickerUI then
+                MH.RefreshItemPickerUI()
+            end
+            if state.mailOpen and MH.RefreshPresetsUI then
+                MH.RefreshPresetsUI({ skipItemPicker = true })
+            end
+            if ns.app and type(ns.app.flushDeferredMailBagResync) == "function" then
+                pcall(ns.app.flushDeferredMailBagResync)
+            end
+            triggerFinalMailboxScan()
         end
-        if ns.app and type(ns.app.flushDeferredMailBagResync) == "function" then
-            pcall(ns.app.flushDeferredMailBagResync)
-        end
-        triggerFinalMailboxScan()
+    elseif MH.RefreshItemPickerUI then
+        MH.RefreshItemPickerUI()
     end
     return true
 end
@@ -1148,6 +1178,10 @@ function MH.StartOpenMailLoot(mailID)
         MH.UpdateUI()
         return false, "mail_closed"
     end
+    if state.active then
+        return false, "busy"
+    end
+    state.settleSerial = (state.settleSerial or 0) + 1
     local mid = tonumber(mailID)
         or tonumber(_G.InboxFrame and _G.InboxFrame.openMailID)
         or tonumber(_G.OpenMailFrame and _G.OpenMailFrame.openMailID)
@@ -1214,9 +1248,10 @@ function MH.StartItemFetch(itemID, itemName, opts)
         MH.UpdateUI()
         return false, "mail_closed"
     end
-    if state.active and state.waitingServer then
+    if state.active then
         return false, "busy"
     end
+    state.settleSerial = (state.settleSerial or 0) + 1
     local tid = tonumber(itemID)
     tid = (tid and tid > 0) and math.floor(tid) or nil
     local tname = (type(itemName) == "string" and trimOuter(itemName) ~= "") and trimOuter(itemName) or nil
@@ -1288,9 +1323,10 @@ function MH.StartGoldFetch(opts)
         MH.UpdateUI()
         return false, "mail_closed"
     end
-    if state.active and state.waitingServer then
+    if state.active then
         return false, "busy"
     end
+    state.settleSerial = (state.settleSerial or 0) + 1
     local maxStacks = (type(opts) == "table" and tonumber(opts.maxStacks)) or nil
     maxStacks = (maxStacks and maxStacks > 0) and math.floor(maxStacks) or nil
     pauseOrderFlowMail()
@@ -1338,6 +1374,10 @@ function MH.Start(mode)
         MH.UpdateUI()
         return false, "mail_closed"
     end
+    if state.active then
+        return false, "busy"
+    end
+    state.settleSerial = (state.settleSerial or 0) + 1
     pauseOrderFlowMail()
     state.refreshPending = false
     state.active = true
@@ -1386,6 +1426,8 @@ function MH.Step()
     end
     numItems = tonumber(numItems) or 0
     totalItems = tonumber(totalItems) or numItems
+    state.lastNumItems = numItems
+    state.lastTotalItems = totalItems
     local freeSlots = MH.GetFreeBagSlots()
 
     reconcileLastAttTake(numItems)
@@ -1652,6 +1694,12 @@ function MH.Step()
                     MH.UpdateUI()
                     armStepWatchdog(stepSerial)
                     return true, "item_type", mailIdx, firstMatchAttIdx
+                elseif sawPending then
+                    local pKey = "it_pending:" .. tostring(mailIdx)
+                    if not state.seenBlocked[pKey] then
+                        state.seenBlocked[pKey] = true
+                        state.skippedBlocked = state.skippedBlocked + 1
+                    end
                 end
             end
         end
@@ -1899,10 +1947,6 @@ function MH.Step()
     end
 
     MH.Stop("done")
-    if totalItems > numItems then
-        state.statusText = state.statusText .. " | More waiting"
-        MH.UpdateUI()
-    end
     return false, "done"
 end
 
@@ -3363,6 +3407,7 @@ local function createItemPickerPanel(mf)
         row.nameFs = nameFs
 
         row:SetScript("OnClick", function(self)
+            if state.active then return end
             local grp = self._group
             if not grp then return end
             if grp.isGold then
@@ -4180,6 +4225,8 @@ function MH.OnEvent(self, event, arg1, arg2)
                 or (_G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown()))) then
         state.mailOpen = false
         state.refreshPending = false
+        state.pickerRefreshQueued = false
+        state.settleSerial = (state.settleSerial or 0) + 1
         clearUnsavedConfirm()
         if state.active then
             MH.Stop("mail_closed")
@@ -4206,13 +4253,34 @@ function MH.OnEvent(self, event, arg1, arg2)
         else
             if state.refreshPending then
                 finishPendingRefresh(false)
-            elseif MH.RefreshItemPickerUI then
-                MH.RefreshItemPickerUI()
+                if not state.active and MH.RefreshPresetsUI then
+                    MH.RefreshPresetsUI({ skipItemPicker = true })
+                end
+            elseif _G.C_Timer and type(_G.C_Timer.After) == "function" then
+                if not state.pickerRefreshQueued then
+                    state.pickerRefreshQueued = true
+                    _G.C_Timer.After(0.10, function()
+                        state.pickerRefreshQueued = false
+                        if state.active or not state.mailOpen then return end
+                        if MH.RefreshItemPickerUI then
+                            MH.RefreshItemPickerUI()
+                        else
+                            MH.UpdateUI()
+                        end
+                        if MH.RefreshPresetsUI then
+                            MH.RefreshPresetsUI({ skipItemPicker = true })
+                        end
+                    end)
+                end
             else
-                MH.UpdateUI()
-            end
-            if not state.active then
-                MH.RefreshPresetsUI()
+                if MH.RefreshItemPickerUI then
+                    MH.RefreshItemPickerUI()
+                else
+                    MH.UpdateUI()
+                end
+                if not state.active then
+                    MH.RefreshPresetsUI({ skipItemPicker = true })
+                end
             end
         end
     elseif event == "BAG_UPDATE_DELAYED" then
@@ -4253,8 +4321,20 @@ function MH.OnEvent(self, event, arg1, arg2)
                 end
             end
         elseif state.mailOpen and not state.active then
-            if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
-            MH.UpdateOpenMailButton()
+            if _G.C_Timer and type(_G.C_Timer.After) == "function" then
+                if not state.pickerRefreshQueued then
+                    state.pickerRefreshQueued = true
+                    _G.C_Timer.After(0.10, function()
+                        state.pickerRefreshQueued = false
+                        if state.active or not state.mailOpen then return end
+                        if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
+                        MH.UpdateOpenMailButton()
+                    end)
+                end
+            else
+                if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
+                MH.UpdateOpenMailButton()
+            end
         end
     elseif event == "ADDON_ACTION_BLOCKED" then
         if state.active and isMailActionBlocked(arg1, arg2) then

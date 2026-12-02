@@ -536,7 +536,7 @@ local function ensureLibAHTab()
 			lib.internalState.rootFrame = root
 			if _G.hooksecurefunc and ahf.SetDisplayMode then
 				_G.hooksecurefunc(ahf, "SetDisplayMode", function(_, mode)
-					if mode ~= nil and #mode > 0 and lib.internalState then
+					if type(mode) == "table" and not (_G.issecretvalue and _G.issecretvalue(mode)) and not (_G.issecrettable and _G.issecrettable(mode)) and #mode > 0 and lib.internalState then
 						for _, tab in ipairs(lib.internalState.Tabs) do
 							if tab.frameRef and tab.frameRef.Hide then tab.frameRef:Hide() end
 							if _G.PanelTemplates_DeselectTab then pcall(_G.PanelTemplates_DeselectTab, tab) end
@@ -584,7 +584,6 @@ local function ensureLibAHTab()
 		if not (lib.internalState and lib:DoesIDExist(tabID)) then return end
 		if ahf and ahf.SetDisplayMode then
 			ahf:SetDisplayMode({})
-			ahf.displayMode = nil
 		end
 		for _, tab in ipairs(lib.internalState.Tabs) do
 			if tab.frameRef and tab.frameRef.Hide then tab.frameRef:Hide() end
@@ -4084,7 +4083,6 @@ function AHSellTab.SelectTab()
 	else
 		if ahf and ahf.SetDisplayMode then
 			ahf:SetDisplayMode({})
-			ahf.displayMode = nil
 		end
 		if tabFrame then tabFrame:Show() end
 	end

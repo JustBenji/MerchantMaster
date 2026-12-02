@@ -4814,6 +4814,90 @@ do
 		return total
 	end
 
+	local function applySellableBagCounts(sellItems)
+		if type(sellItems) ~= "table" or #sellItems == 0 then return end
+		local wanted, queries, anyWanted = {}, {}, false
+		for _, it in ipairs(sellItems) do
+			local id = safeNumber(it and it.itemID)
+			if id and id > 0 then
+				it._bagLagCap = nil
+				wanted[id] = true
+				anyWanted = true
+				queries[#queries + 1] = {
+					item = it,
+					itemID = id,
+					forVendor = (it.channel == "vendor"),
+					expectedLink = (it.itemLink and it.itemLink ~= "") and it.itemLink or nil,
+					total = 0,
+				}
+			end
+		end
+		if not anyWanted then return end
+		local ci = _G.C_Item
+		local ah = _G.C_AuctionHouse
+		local hasCInfo = (C_Container and type(C_Container.GetContainerItemInfo) == "function")
+		for _, bag in ipairs(getBagContainerList()) do
+			local slots = getContainerNumSlotsSafe(bag)
+			for slot = 1, slots do
+				local sid, cnt, locked, info = nil, 0, false, nil
+				if hasCInfo then
+					local okI, rawInfo = pcall(C_Container.GetContainerItemInfo, bag, slot)
+					if okI and tableValue(rawInfo) then
+						info = rawInfo
+						sid = safeNumber(rawInfo.itemID)
+						if (not sid or sid <= 0) and readable(rawInfo.hyperlink) and type(rawInfo.hyperlink) == "string" then
+							sid = tonumber(rawInfo.hyperlink:match("item:(%d+)"))
+						end
+						cnt = safeNumber(rawInfo.stackCount) or 1
+						locked = (readable(rawInfo.isLocked) and rawInfo.isLocked == true)
+					end
+				else
+					sid, cnt, locked = getContainerSlotInfoSafe(bag, slot)
+				end
+				if sid and wanted[sid] and not locked and cnt and cnt > 0 then
+					local loc = createSellBagLocation(bag, slot)
+					local exists = true
+					if ci and type(ci.DoesItemExist) == "function" then
+						local okE, ex = pcall(ci.DoesItemExist, loc)
+						exists = (okE and readable(ex) and ex == true)
+					end
+					if exists then
+						local slotLink = (info and readable(info.hyperlink) and type(info.hyperlink) == "string") and info.hyperlink or nil
+						local boundChecked, slotBound = false, false
+						local ahChecked, slotSellable = false, true
+						for _, q in ipairs(queries) do
+							if q.itemID == sid and (not q.expectedLink or slotLink == nil or slotLink == q.expectedLink) then
+								if q.forVendor then
+									q.total = q.total + cnt
+								else
+									if not boundChecked then
+										slotBound = isSellSlotBound(loc, info)
+										boundChecked = true
+									end
+									if not slotBound then
+										if not ahChecked then
+											if ah and type(ah.IsSellItemValid) == "function" then
+												local okV, v = pcall(ah.IsSellItemValid, loc, false)
+												if okV and readable(v) and v == false then slotSellable = false end
+											end
+											ahChecked = true
+										end
+										if slotSellable then
+											q.total = q.total + cnt
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		for _, q in ipairs(queries) do
+			q.item.inBags = q.total
+		end
+	end
+
 	local function defaultOwnershipProvider(itemID, name)
 		local bags = getLiveBagCount(itemID)
 		local bank, mail = 0, 0
@@ -9048,6 +9132,17 @@ do
 		return (cSt and cSt.collectAll and cSt.collectAll.active == true) and true or false
 	end
 
+	function OrderFlow.HasAnyItems()
+		local st = orderFlow.stages
+		if not st then return false end
+		if st.ah and type(st.ah.items) == "table" and #st.ah.items > 0 then return true end
+		if st.collect and type(st.collect.items) == "table" and #st.collect.items > 0 then return true end
+		if st.vendor and type(st.vendor.items) == "table" and #st.vendor.items > 0 then return true end
+		if st.craft and type(st.craft.tasks) == "table" and #st.craft.tasks > 0 then return true end
+		if st.sell and type(st.sell.items) == "table" and #st.sell.items > 0 then return true end
+		return false
+	end
+
 	function OrderFlow.GetCollectAllMode()
 		local cSt = orderFlow.stages.collect
 		local ca = cSt and cSt.collectAll
@@ -9228,13 +9323,16 @@ do
 		end
 		if src == "mail" and orderFlow.env.atMail and reason ~= "mail_closed" then
 			orderFlow.env._mailDirty = false
-			OrderFlow.ScanOpenMailbox()
+			local curNum = (type(_G.GetInboxNumItems) == "function") and _G.GetInboxNumItems() or 0
+			if not readable(curNum) or (tonumber(curNum) or 0) > 0 then
+				OrderFlow.ScanOpenMailbox()
+			end
 			if type(app.QueueMailboxScan) == "function" then
 				pcall(app.QueueMailboxScan, "settled")
 			end
 		end
 		if type(app.flushDeferredMailBagResync) == "function" then
-			pcall(app.flushDeferredMailBagResync)
+			pcall(app.flushDeferredMailBagResync, { skipOrderFlowNotify = true })
 		end
 		notifyOrderFlow()
 		return true
@@ -9866,13 +9964,10 @@ do
 			t._readiness = OrderFlow.ComputeTaskReadiness(t)
 		end
 		local slSt = orderFlow.stages.sell
-		for _, sIt in ipairs((slSt and slSt.items) or {}) do
-			if sIt.itemID and sIt.itemID > 0 then
-				sIt.inBags = getSellableBagCount(sIt.itemID, sIt.channel == "vendor", sIt.itemLink)
-			end
-		end
+		applySellableBagCounts(slSt and slSt.items)
 
 		local sum = OrderFlow.GetCollectAllSummary()
+		if type(sum) == "table" then sum.mailOverflow = mailOverflow end
 		local cStats = OrderFlow.GetStageStats("collect")
 		if opts.silent ~= true then
 			if cStats.complete then
@@ -10025,11 +10120,14 @@ do
 					if existingAH then
 						existingAH.needed = (existingAH.needed or 0) + moveQty
 						existingAH.remaining = (existingAH.remaining or 0) + moveQty
-						existingAH.targetUnit = choice.ahUnit
+						existingAH.targetUnit = existingAH.targetUnit or choice.ahUnit
 						existingAH.unitPrice = choice.ahUnit
 						existingAH.totalPrice = choice.ahUnit * (existingAH.needed or 0)
-						existingAH.maxBuyUnit = (existingAH.maxBuyUnit and existingAH.maxBuyUnit > 0)
-							and math.min(existingAH.maxBuyUnit, choice.vendorUnit) or choice.vendorUnit
+						if existingAH._baseMaxBuyUnit == nil and existingAH.maxBuyUnit and existingAH.maxBuyUnit > 0 then
+							existingAH._baseMaxBuyUnit = existingAH.maxBuyUnit
+						end
+						existingAH.maxBuyUnit = (existingAH._baseMaxBuyUnit and existingAH._baseMaxBuyUnit > 0)
+							and math.min(existingAH._baseMaxBuyUnit, choice.vendorUnit) or choice.vendorUnit
 						if existingAH.remaining > 0 and existingAH.status == "done" then
 							existingAH.status = "pending"
 						end
@@ -10140,13 +10238,20 @@ do
 					movedToVendor = movedToVendor + 1
 				else
 					if opts.useScannedMarket == true and choice and choice.ahUnit and choice.ahUnit > 0 then
-						ait.targetUnit = choice.ahUnit
+						if not ait.targetUnit or ait.targetUnit <= 0 then
+							ait.targetUnit = choice.ahUnit
+						end
 						ait.unitPrice = choice.ahUnit
 						ait.totalPrice = choice.ahUnit * (ait.needed or 0)
 						ait.liveUnit = choice.ahUnit
 					end
 					if choice and choice.isVendorItem and choice.vendorUnit and choice.vendorUnit > 0 then
-						ait.maxBuyUnit = (ait.maxBuyUnit and ait.maxBuyUnit > 0) and math.min(ait.maxBuyUnit, choice.vendorUnit) or choice.vendorUnit
+						if ait._baseMaxBuyUnit == nil and ait.maxBuyUnit and ait.maxBuyUnit > 0 then
+							ait._baseMaxBuyUnit = ait.maxBuyUnit
+						end
+						ait.maxBuyUnit = (ait._baseMaxBuyUnit and ait._baseMaxBuyUnit > 0) and math.min(ait._baseMaxBuyUnit, choice.vendorUnit) or choice.vendorUnit
+					elseif ait._baseMaxBuyUnit ~= nil then
+						ait.maxBuyUnit = ait._baseMaxBuyUnit
 					end
 					if OrderFlow.EvaluateVendorCheaperAlert then
 						OrderFlow.EvaluateVendorCheaperAlert(ait, (choice and choice.ahUnit) or liveOverride or ait.liveUnit or ait.targetUnit)
@@ -10184,14 +10289,14 @@ do
 		end
 		syncLiveEnvironmentInternal()
 
-		OrderFlow.RefreshCollectForCurrentChar({
+		local _, colSum = OrderFlow.RefreshCollectForCurrentChar({
 			silent = true,
 			skipLiveScan = opts.skipLiveScan,
 			ownershipProvider = opts.ownershipProvider,
 			force = opts.force,
 		})
-		local colNotice = orderFlow.notice
-		local colKind = orderFlow.noticeKind
+		local colOverflow = (type(colSum) == "table" and tonumber(colSum.mailOverflow)) or 0
+		local colItemCount = (type(colSum) == "table" and tonumber(colSum.itemCount)) or 0
 
 		if orderFlow.env and orderFlow.env.atVendor and opts.skipLiveScan ~= true then
 			if type(ns.CaptureMerchantVendorPrices) == "function" then
@@ -10222,18 +10327,16 @@ do
 			t._readiness = OrderFlow.ComputeTaskReadiness(t)
 		end
 		local slSt = orderFlow.stages and orderFlow.stages.sell
-		for _, sIt in ipairs((slSt and slSt.items) or {}) do
-			if sIt.itemID and sIt.itemID > 0 then
-				sIt.inBags = getSellableBagCount(sIt.itemID, sIt.channel == "vendor", sIt.itemLink)
-			end
-		end
+		applySellableBagCounts(slSt and slSt.items)
 
-		local startedAHScan = false
+		local startedAHScan, scanAlreadyActive, scanBusy = false, false, false
 		if opts.skipAHScan ~= true then
 			local ahOpen, hasModern = MarketScan.IsAHOpen()
 			if ahOpen and hasModern then
 				local activeQR = MarketScan.GetQuickRefreshState and MarketScan.GetQuickRefreshState("orderflow_refresh") or nil
-				if not activeQR then
+				if activeQR then
+					scanAlreadyActive = true
+				else
 					local scanIDs, seenScan, keepVendor = {}, {}, {}
 					for _, ait in ipairs((orderFlow.stages.ah and orderFlow.stages.ah.items) or {}) do
 						if ait and ait.itemID and ait.itemID > 0 and (ait.remaining or 0) > 0 and ait.status ~= "done" and ait.status ~= "skipped" then
@@ -10256,11 +10359,15 @@ do
 						end
 					end
 					if #scanIDs > 0 and type(MarketScan.StartScopedQuickRefresh) == "function" then
-						local okQR = MarketScan.StartScopedQuickRefresh(scanIDs, {
+						local okQR, qrErr = MarketScan.StartScopedQuickRefresh(scanIDs, {
 							scopeKey = "orderflow_refresh",
 							label = "Trade Strip",
 							keepVendorTargets = keepVendor,
-							onProgress = function()
+							onProgress = function(st)
+								if st and st.cancelled then
+									orderFlow.notice = "AH price scan cancelled."
+									orderFlow.noticeKind = "warning"
+								end
 								notifyOrderFlow()
 							end,
 							onComplete = function()
@@ -10268,12 +10375,17 @@ do
 							end,
 						})
 						startedAHScan = (okQR == true)
+						if not startedAHScan and qrErr == "busy" then
+							scanBusy = true
+						end
 					end
 				end
 			end
 		end
 
-		local mailWarn = (colKind == "warning" and type(colNotice) == "string" and colNotice:find("50-mail cap", 1, true) ~= nil) and colNotice or nil
+		local mailWarn = (colOverflow > 0)
+			and string.format("Refreshed - %d item(s) ready in Mailbox (%d more mail behind 50-mail cap).", colItemCount, colOverflow)
+			or nil
 		local parts = {}
 		if reb.movedToAH > 0 then
 			parts[#parts + 1] = string.format("%d moved Vendor -> AH", reb.movedToAH)
@@ -10281,8 +10393,10 @@ do
 		if reb.movedToVendor > 0 then
 			parts[#parts + 1] = string.format("%d moved AH -> Vendor", reb.movedToVendor)
 		end
-		if startedAHScan then
+		if startedAHScan or scanAlreadyActive then
 			parts[#parts + 1] = "scanning live AH prices..."
+		elseif scanBusy then
+			parts[#parts + 1] = "AH busy - live AH prices not refreshed"
 		end
 
 		if mailWarn then
@@ -10290,7 +10404,7 @@ do
 			orderFlow.noticeKind = "warning"
 		elseif #parts > 0 then
 			orderFlow.notice = "Refreshed all stages (" .. table.concat(parts, ", ") .. ")."
-			orderFlow.noticeKind = startedAHScan and "info" or "positive"
+			orderFlow.noticeKind = (startedAHScan or scanAlreadyActive) and "info" or (scanBusy and "warning" or "positive")
 		else
 			local discTxt = ""
 			if type(ns.GetEffectiveVendorDiscount) == "function" then
@@ -11450,12 +11564,7 @@ do
 		-- 4. Recompute Stage 5 (Sell) live bag counts & reconcile pending vendor sell(s)
 		local sl = orderFlow.stages.sell
 		if sl and type(sl.items) == "table" then
-			for _, it in ipairs(sl.items) do
-				if it.itemID and it.itemID > 0 then
-					it._bagLagCap = nil
-					it.inBags = getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink)
-				end
-			end
+			applySellableBagCounts(sl.items)
 			if sl.pendingVendorSell then
 				local entries = (type(sl.pendingVendorSell[1]) == "table") and sl.pendingVendorSell or { sl.pendingVendorSell }
 				local vendDoneAny = false

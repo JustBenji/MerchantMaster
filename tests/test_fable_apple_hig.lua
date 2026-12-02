@@ -555,8 +555,8 @@ do
 		"Watchlist has a sidebar button routed to the watchlist tab")
 	local spBtn = ui.navBtns.stock_portfolio
 	check(spBtn and spBtn.key == "stock_portfolio" and spBtn.targetTab == "stock_portfolio"
-		and spBtn.labelFs:GetText() == "Portfolio",
-		"Portfolio has a sidebar button routed to the stock_portfolio tab")
+		and spBtn.labelFs:GetText() == "Stock Portfolio",
+		"Stock Portfolio has a sidebar button routed to the stock_portfolio tab")
 	local aiBtn = ui.navBtns.all_items
 	check(aiBtn and aiBtn.key == "all_items" and aiBtn.targetTab == "all_items"
 		and aiBtn.labelFs:GetText() == "All Items",

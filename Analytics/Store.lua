@@ -196,14 +196,17 @@ local function hydrateDeOrigin(row)
     local e=row and row.extra
     if type(e)~="table" or type(e.deOriginPack)~="string" or e.deOriginPack=="" or type(e.deOrigin)=="table" then return end
     local list={}
-    local totalQty,totalCost=0,0
+    local totalQty,totalCost,segCount=0,0,0
     for seg in e.deOriginPack:gmatch("[^;]+") do
+        segCount=segCount+1
+        if segCount>32 then break end
         local sid,q,c,nm=seg:match("^(%d+)|([^|]+)|([^|]+)|(.*)$")
         local srcID=tonumber(sid) or 0
         local qty=tonumber(q) or 0
         local cost=tonumber(c) or 0
         if srcID>0 and qty>0 then
             local name=unescape(nm or "")
+            name=tostring(name):gsub("|","||"):gsub("[%z\1-\31]",""):sub(1,128)
             if name=="" then name="Item #"..tostring(srcID) end
             list[#list+1]={srcItemID=srcID,srcName=name,qty=roundNearInt(qty),srcCost=cost}
             totalQty=totalQty+qty; totalCost=totalCost+cost
@@ -1092,7 +1095,8 @@ function Store.UnpackDayString(str)
     if type(str)=="string" and str:sub(1,4)=="MM1:" then
         local count,extras,pos=str:match("^MM1:(%d+):(%d+):()")
         count,extras=tonumber(count),tonumber(extras)
-        if not count or not extras or not pos or count<0 or extras<0 then return rows end
+        local strLen=#str
+        if not count or not extras or not pos or count<0 or extras<0 or count>100000 or extras>64 or (count*(11+extras))>2000000 then return rows end
         local function scalar()
             if not pos then return nil end
             local typ,value,nextPos=str:match("^([snzft])([^:]*):()",pos)
@@ -1100,7 +1104,7 @@ function Store.UnpackDayString(str)
             pos=nextPos
             if typ=="s" then
                 local len=tonumber(value)
-                if not len or len<0 then pos=nil; return nil end
+                if not len or len~=len or len==math.huge or len<0 or (pos+len-1)>strLen then pos=nil; return nil end
                 local finish=pos+len; value=str:sub(pos,finish-1); pos=finish
             elseif typ=="n" then value=tonumber(value)
             elseif typ=="t" then value=true elseif typ=="f" then value=false else value=nil end
@@ -1110,6 +1114,10 @@ function Store.UnpackDayString(str)
         for _,key in ipairs(packedFields) do fields[#fields+1]=key end
         for i=1,extras do
             local key=scalar()
+            local kt=type(key)
+            if not ((kt=="string" and key~="") or (kt=="number" and key==key and key~=math.huge and key~=-math.huge)) then
+                return {}
+            end
             if key=="deOriginPack" then hasDeOriginPack=true end
             fields[#fields+1]=key
         end
@@ -1678,7 +1686,9 @@ function Store.SelectRows(filters)
 end
 local function csvField(v)
     if v==nil then return "" end
-    local s=tostring(v); if s:find('[,"\r\n]') then return '"'..s:gsub('"','""')..'"' end; return s
+    local s=tostring(v)
+    if type(v)=="string" and s:match("^[=+%-%@\t\r]") then s="'"..s end
+    if s:find('[,"\r\n]') then return '"'..s:gsub('"','""')..'"' end; return s
 end
 function Store.Export(filters)
     local lines={"time,date,char,econ,type,itemID,itemName,qty,unit,total,cogs,fee,counterparty,where,eid"}

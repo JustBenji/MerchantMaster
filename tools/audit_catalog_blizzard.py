@@ -154,6 +154,8 @@ class BlizzardForeverClient:
         self._client_id = client_id
         self._client_secret = client_secret
         self.region = region.lower().strip() or DEFAULT_BLIZZARD_REGION
+        if self.region not in ("eu", "us", "kr", "tw"):
+            raise ValueError(f"Unsupported Blizzard region: {self.region!r}")
         self.namespace = f"dynamic-forever-{self.region}"
         self.api_base = f"https://{self.region}.api.blizzard.com"
         self.oauth_url = "https://oauth.battle.net/token"
@@ -2911,7 +2913,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     p_audit = sub.add_parser("audit", help="Audit Data_Recipes.lua against static-forever API")
-    p_audit.add_argument("--region", default=DEFAULT_BLIZZARD_REGION, help="Blizzard region (default: eu)")
+    p_audit.add_argument(
+        "--region",
+        choices=("eu", "us", "kr", "tw"),
+        default=DEFAULT_BLIZZARD_REGION,
+        help="Blizzard region (default: eu)",
+    )
     p_audit.add_argument("--catalog", default=str(DEFAULT_CATALOG_PATH), help="Path to Data_Recipes.lua")
     p_audit.add_argument(
         "--out-dir",

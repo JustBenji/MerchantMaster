@@ -2870,14 +2870,20 @@ local function buildMailView(parent)
 		return "Normal-Horde"
 	end
 
+	local function isReadableVal(v)
+		if _G.issecretvalue and _G.issecretvalue(v) then return false end
+		if type(v) == "table" and _G.issecrettable and _G.issecrettable(v) then return false end
+		return true
+	end
+
 	local function getSelfCharName()
 		if type(ns.GetPlayerFullName) == "function" then
 			local ok, full = pcall(ns.GetPlayerFullName)
-			if ok and type(full) == "string" and full ~= "" then return full end
+			if ok and isReadableVal(full) and type(full) == "string" and full ~= "" then return full end
 		end
 		if type(_G.UnitName) == "function" then
 			local n = _G.UnitName("player")
-			if type(n) == "string" and n ~= "" then return n end
+			if isReadableVal(n) and type(n) == "string" and n ~= "" then return n end
 		end
 		if ns.app and type(ns.app.char) == "table" and type(ns.app.char.name) == "string" then
 			return ns.app.char.name

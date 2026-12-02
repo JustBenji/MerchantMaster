@@ -718,33 +718,209 @@ ns.snapshotHeatmapCache = ns.snapshotHeatmapCache or {}
 ns.snapshotSystem = ns.snapshotSystem or nil
 ns.snapshotCleared = ns.snapshotCleared or false
 
-local SNAPSHOT_META_ENV_MT = {
-	__newindex = function()
-		error("snapshot meta sandbox is read-only", 2)
-	end,
-}
-
 local function evalSnapshotLuaTable(rawData)
 	if not readable(rawData) or type(rawData) ~= "string" or rawData == "" then
 		return nil
 	end
-	if string.byte(rawData, 1) == 27 then
+	if #rawData > 262144 or string.byte(rawData, 1) == 27 then
 		return nil
 	end
-	local env = setmetatable({}, SNAPSHOT_META_ENV_MT)
-	local fn
-	if loadstring and setfenv then
-		fn = loadstring(rawData)
-		if type(fn) ~= "function" then return nil end
-		setfenv(fn, env)
-	elseif load then
-		fn = load(rawData, "snapshot_meta", "t", env)
-		if type(fn) ~= "function" then return nil end
-	else
-		return nil
+	local s = rawData
+	local n = #s
+	local i = 1
+	local entries = 0
+	local MAX_ENTRIES = 4096
+	local MAX_DEPTH = 8
+
+	local function skipWS()
+		while i <= n do
+			local b = string.byte(s, i)
+			if b == 32 or b == 9 or b == 10 or b == 13 then
+				i = i + 1
+			elseif b == 45 and string.byte(s, i + 1) == 45 then
+				i = i + 2
+				while i <= n do
+					local nb = string.byte(s, i)
+					if nb == 10 or nb == 13 then break end
+					i = i + 1
+				end
+			else
+				break
+			end
+		end
 	end
-	local ok, tbl = pcall(fn)
+
+	local parseValue
+
+	local function parseString()
+		local quote = string.byte(s, i)
+		if quote ~= 34 and quote ~= 39 then return false, nil end
+		i = i + 1
+		local parts = {}
+		while i <= n do
+			local b = string.byte(s, i)
+			if b == quote then
+				i = i + 1
+				return true, table.concat(parts)
+			elseif b == 92 then
+				i = i + 1
+				if i > n then return false, nil end
+				local esc = string.byte(s, i)
+				i = i + 1
+				if esc == 110 then parts[#parts + 1] = "\n"
+				elseif esc == 114 then parts[#parts + 1] = "\r"
+				elseif esc == 116 then parts[#parts + 1] = "\t"
+				elseif esc == 92 then parts[#parts + 1] = "\\"
+				elseif esc == 34 then parts[#parts + 1] = '"'
+				elseif esc == 39 then parts[#parts + 1] = "'"
+				elseif esc == 97 then parts[#parts + 1] = "\a"
+				elseif esc == 98 then parts[#parts + 1] = "\b"
+				elseif esc == 102 then parts[#parts + 1] = "\f"
+				elseif esc == 118 then parts[#parts + 1] = "\v"
+				elseif esc == 10 then parts[#parts + 1] = "\n"
+				elseif esc >= 48 and esc <= 57 then
+					local d1 = esc - 48
+					local code = d1
+					for _ = 1, 2 do
+						local nb = string.byte(s, i)
+						if nb and nb >= 48 and nb <= 57 then
+							code = code * 10 + (nb - 48)
+							i = i + 1
+						else
+							break
+						end
+					end
+					if code > 255 then return false, nil end
+					parts[#parts + 1] = string.char(code)
+				else
+					return false, nil
+				end
+			else
+				if b == 10 or b == 13 then return false, nil end
+				parts[#parts + 1] = string.char(b)
+				i = i + 1
+			end
+		end
+		return false, nil
+	end
+
+	local function parseNumber()
+		local sub = s:match("^%-?0[xX][%da-fA-F]+", i)
+		if not sub then
+			sub = s:match("^%-?%d+%.?%d*[eE][%+%-]?%d+", i)
+				or s:match("^%-?%d+%.%d+", i)
+				or s:match("^%-?%.%d+[eE][%+%-]?%d+", i)
+				or s:match("^%-?%.%d+", i)
+				or s:match("^%-?%d+", i)
+		end
+		if not sub then return false, nil end
+		local num = finiteNumber(tonumber(sub))
+		if not num then return false, nil end
+		i = i + #sub
+		return true, num
+	end
+
+	local function parseTable(depth)
+		if depth > MAX_DEPTH then return false, nil end
+		if string.byte(s, i) ~= 123 then return false, nil end
+		i = i + 1
+		local out = {}
+		local arrIdx = 0
+		while true do
+			skipWS()
+			if i > n then return false, nil end
+			if string.byte(s, i) == 125 then
+				i = i + 1
+				return true, out
+			end
+			entries = entries + 1
+			if entries > MAX_ENTRIES then return false, nil end
+			local b = string.byte(s, i)
+			if b == 91 then
+				i = i + 1
+				skipWS()
+				local okK, keyVal
+				local kb = string.byte(s, i)
+				if kb == 34 or kb == 39 then
+					okK, keyVal = parseString()
+				elseif (kb and ((kb >= 48 and kb <= 57) or kb == 45 or kb == 46)) then
+					okK, keyVal = parseNumber()
+				end
+				if not okK or keyVal == nil then return false, nil end
+				skipWS()
+				if string.byte(s, i) ~= 93 then return false, nil end
+				i = i + 1
+				skipWS()
+				if string.byte(s, i) ~= 61 then return false, nil end
+				i = i + 1
+				skipWS()
+				local okV, val = parseValue(depth + 1)
+				if not okV then return false, nil end
+				out[keyVal] = val
+			else
+				local ident, afterIdent = s:match("^([%a_][%w_]*)%s*=()", i)
+				if ident and ident ~= "true" and ident ~= "false" and ident ~= "nil" then
+					i = afterIdent
+					skipWS()
+					local okV, val = parseValue(depth + 1)
+					if not okV then return false, nil end
+					out[ident] = val
+				else
+					local okV, val = parseValue(depth + 1)
+					if not okV then return false, nil end
+					arrIdx = arrIdx + 1
+					out[arrIdx] = val
+				end
+			end
+			skipWS()
+			local sep = string.byte(s, i)
+			if sep == 44 or sep == 59 then
+				i = i + 1
+			elseif sep == 125 then
+				i = i + 1
+				return true, out
+			else
+				return false, nil
+			end
+		end
+	end
+
+	parseValue = function(depth)
+		skipWS()
+		if i > n then return false, nil end
+		local b = string.byte(s, i)
+		if b == 123 then
+			return parseTable(depth)
+		elseif b == 34 or b == 39 then
+			return parseString()
+		elseif (b >= 48 and b <= 57) or b == 45 or b == 46 then
+			return parseNumber()
+		elseif s:sub(i, i + 3) == "true" and not s:sub(i + 4, i + 4):match("[%w_]") then
+			i = i + 4
+			return true, true
+		elseif s:sub(i, i + 4) == "false" and not s:sub(i + 5, i + 5):match("[%w_]") then
+			i = i + 5
+			return true, false
+		elseif s:sub(i, i + 2) == "nil" and not s:sub(i + 3, i + 3):match("[%w_]") then
+			i = i + 3
+			return true, nil
+		end
+		return false, nil
+	end
+
+	skipWS()
+	local retAfter = s:match("^return()", i)
+	if retAfter then
+		local nxt = s:sub(retAfter, retAfter)
+		if nxt == "" or not nxt:match("[%w_]") then
+			i = retAfter
+			skipWS()
+		end
+	end
+	local ok, tbl = parseTable(1)
 	if not ok or type(tbl) ~= "table" then return nil end
+	skipWS()
+	if i <= n then return nil end
 	return tbl
 end
 
@@ -772,39 +948,40 @@ local function parseSnapshotSystem(rawData)
 	local tables = {}
 	if type(tbl.tables) == "table" then
 		for _, entry in ipairs(tbl.tables) do
+			if #tables >= 256 then break end
 			if type(entry) == "table" and type(entry.n) == "string" then
 				tables[#tables + 1] = {
 					n = entry.n,
-					r = tonumber(entry.r) or 0,
-					c = tonumber(entry.c) or 0,
+					r = finiteNumber(tonumber(entry.r)) or 0,
+					c = finiteNumber(tonumber(entry.c)) or 0,
 					f = type(entry.f) == "string" and entry.f or "",
 				}
 			end
 		end
 	end
 	return {
-		v = tonumber(tbl.v) or 1,
-		apiVersion = tbl.apiVersion ~= nil and tonumber(tbl.apiVersion) or nil,
-		exportedAt = tonumber(tbl.exportedAt) or 0,
-		exportBytes = tonumber(tbl.exportBytes) or 0,
-		exportCapBytes = tonumber(tbl.exportCapBytes) or 0,
+		v = finiteNumber(tonumber(tbl.v)) or 1,
+		apiVersion = tbl.apiVersion ~= nil and finiteNumber(tonumber(tbl.apiVersion)) or nil,
+		exportedAt = finiteNumber(tonumber(tbl.exportedAt)) or 0,
+		exportBytes = finiteNumber(tonumber(tbl.exportBytes)) or 0,
+		exportCapBytes = finiteNumber(tonumber(tbl.exportCapBytes)) or 0,
 		truncated = tbl.truncated == true,
-		retentionDays = tonumber(tbl.retentionDays) or 30,
+		retentionDays = finiteNumber(tonumber(tbl.retentionDays)) or 30,
 		dbPath = type(tbl.dbPath) == "string" and tbl.dbPath or "",
 		outDir = type(tbl.outDir) == "string" and tbl.outDir or "",
-		dbBytes = tonumber(tbl.dbBytes) or 0,
-		walBytes = tonumber(tbl.walBytes) or 0,
-		shmBytes = tonumber(tbl.shmBytes) or 0,
-		pageSize = tonumber(tbl.pageSize) or 0,
-		pageCount = tonumber(tbl.pageCount) or 0,
-		freelist = tonumber(tbl.freelist) or 0,
+		dbBytes = finiteNumber(tonumber(tbl.dbBytes)) or 0,
+		walBytes = finiteNumber(tonumber(tbl.walBytes)) or 0,
+		shmBytes = finiteNumber(tonumber(tbl.shmBytes)) or 0,
+		pageSize = finiteNumber(tonumber(tbl.pageSize)) or 0,
+		pageCount = finiteNumber(tonumber(tbl.pageCount)) or 0,
+		freelist = finiteNumber(tonumber(tbl.freelist)) or 0,
 		journalMode = type(tbl.journalMode) == "string" and tbl.journalMode or "",
-		localDataDirBytes = tonumber(tbl.localDataDirBytes) or 0,
-		logBytes = tonumber(tbl.logBytes) or 0,
-		logPolls = tonumber(tbl.logPolls) or 0,
-		log304 = tonumber(tbl.log304) or 0,
-		logExports = tonumber(tbl.logExports) or 0,
-		logErrors = tonumber(tbl.logErrors) or 0,
+		localDataDirBytes = finiteNumber(tonumber(tbl.localDataDirBytes)) or 0,
+		logBytes = finiteNumber(tonumber(tbl.logBytes)) or 0,
+		logPolls = finiteNumber(tonumber(tbl.logPolls)) or 0,
+		log304 = finiteNumber(tonumber(tbl.log304)) or 0,
+		logExports = finiteNumber(tonumber(tbl.logExports)) or 0,
+		logErrors = finiteNumber(tonumber(tbl.logErrors)) or 0,
 		taskInstalled = tbl.taskInstalled == true,
 		taskEnabled = tbl.taskEnabled == true,
 		taskStatus = type(tbl.taskStatus) == "string" and tbl.taskStatus or "",
@@ -814,12 +991,12 @@ local function parseSnapshotSystem(rawData)
 		credsSet = tbl.credsSet == true,
 		houseMap = type(tbl.houseMap) == "string" and tbl.houseMap or "",
 		sourceMode = type(tbl.sourceMode) == "string" and tbl.sourceMode or "",
-		intervalMin = tonumber(tbl.intervalMin) or 15,
-		totalRuns = tonumber(tbl.totalRuns) or 0,
-		blizzRuns = tonumber(tbl.blizzRuns) or 0,
-		errRuns = tonumber(tbl.errRuns) or 0,
+		intervalMin = finiteNumber(tonumber(tbl.intervalMin)) or 15,
+		totalRuns = finiteNumber(tonumber(tbl.totalRuns)) or 0,
+		blizzRuns = finiteNumber(tonumber(tbl.blizzRuns)) or 0,
+		errRuns = finiteNumber(tonumber(tbl.errRuns)) or 0,
 		lastError = type(tbl.lastError) == "string" and tbl.lastError or "",
-		lastErrorAt = tonumber(tbl.lastErrorAt) or 0,
+		lastErrorAt = finiteNumber(tonumber(tbl.lastErrorAt)) or 0,
 		tables = tables,
 	}
 end
@@ -3683,49 +3860,52 @@ function ns.GetBarteringRank()
 	if cachedBarteringRank ~= nil then
 		return cachedBarteringRank
 	end
-	local rank = 0
+	local rank, sawAPI, found = 0, false, false
 	if C_Traits and C_Traits.GetConfigIDByTreeID and C_Traits.GetTreeNodes and C_Traits.GetNodeInfo then
 		local okCfg, configID = pcall(C_Traits.GetConfigIDByTreeID, BARTERING_TREE_ID)
-		if okCfg and readable(configID) and type(configID) == "number" and configID > 0 then
-			local okNodes, nodes = pcall(C_Traits.GetTreeNodes, BARTERING_TREE_ID)
-			if okNodes and readable(nodes) and type(nodes) == "table" then
-				local found = false
-				for _, nodeID in ipairs(nodes) do
-					local okN, node = pcall(C_Traits.GetNodeInfo, configID, nodeID)
-					if okN and readable(node) and type(node) == "table" and readable(node.entryIDs) and type(node.entryIDs) == "table" then
-						for _, entryID in ipairs(node.entryIDs) do
-							local okE, entry = pcall(C_Traits.GetEntryInfo, configID, entryID)
-							local defID = okE and readable(entry) and type(entry) == "table" and readable(entry.definitionID) and entry.definitionID
-							if defID and C_Traits.GetDefinitionInfo then
-								local okD, def = pcall(C_Traits.GetDefinitionInfo, defID)
-								local sid = nil
-								if okD and readable(def) and type(def) == "table" then
-									if readable(def.spellID) and def.spellID ~= nil then
-										sid = def.spellID
-									elseif readable(def.overriddenSpellID) and def.overriddenSpellID ~= nil then
-										sid = def.overriddenSpellID
+		if okCfg and readable(configID) then
+			sawAPI = true
+			if type(configID) == "number" and configID > 0 then
+				local okNodes, nodes = pcall(C_Traits.GetTreeNodes, BARTERING_TREE_ID)
+				if okNodes and readable(nodes) and type(nodes) == "table" then
+					for _, nodeID in ipairs(nodes) do
+						local okN, node = pcall(C_Traits.GetNodeInfo, configID, nodeID)
+						if okN and readable(node) and type(node) == "table" and readable(node.entryIDs) and type(node.entryIDs) == "table" then
+							for _, entryID in ipairs(node.entryIDs) do
+								local okE, entry = pcall(C_Traits.GetEntryInfo, configID, entryID)
+								local defID = okE and readable(entry) and type(entry) == "table" and readable(entry.definitionID) and entry.definitionID
+								if defID and C_Traits.GetDefinitionInfo then
+									local okD, def = pcall(C_Traits.GetDefinitionInfo, defID)
+									local sid = nil
+									if okD and readable(def) and type(def) == "table" then
+										if readable(def.spellID) and def.spellID ~= nil then
+											sid = def.spellID
+										elseif readable(def.overriddenSpellID) and def.overriddenSpellID ~= nil then
+											sid = def.overriddenSpellID
+										end
 									end
-								end
-								if sid == BARTERING_SPELL_ID then
-									local rawR = (readable(node.activeRank) and node.activeRank)
-										or (readable(node.ranksPurchased) and node.ranksPurchased)
-										or (readable(node.currentRank) and node.currentRank)
-									local r = finiteNumber(tonumber(rawR)) or 0
-									rank = math.max(0, math.min(2, math.floor(r)))
-									found = true
-									break
+									if sid == BARTERING_SPELL_ID then
+										local rawR = (readable(node.activeRank) and node.activeRank)
+											or (readable(node.ranksPurchased) and node.ranksPurchased)
+											or (readable(node.currentRank) and node.currentRank)
+										local r = finiteNumber(tonumber(rawR)) or 0
+										rank = math.max(0, math.min(2, math.floor(r)))
+										found = true
+										break
+									end
 								end
 							end
 						end
+						if found then break end
 					end
-					if found then break end
-				end
-				if found then
-					cachedBarteringRank = rank
-					return rank
+				else
+					sawAPI = false
 				end
 			end
 		end
+	end
+	if found or sawAPI then
+		cachedBarteringRank = rank
 	end
 	return rank
 end
@@ -3785,38 +3965,35 @@ do
 	end
 end
 
-function ns.GetEffectiveVendorDiscount(barteringOverride, honoredOverride)
-	local db = ns.GetDB and ns.GetDB()
-	local barteringRank
-	if barteringOverride == false then
-		barteringRank = 0
-	elseif finiteNumber(barteringOverride, true) then
-		barteringRank = math.max(0, math.min(2, math.floor(barteringOverride)))
-	elseif db and finiteNumber(db.barteringOverride, true) then
-		barteringRank = math.max(0, math.min(2, math.floor(db.barteringOverride)))
-	else
-		barteringRank = ns.GetBarteringRank()
-	end
+do
+	local DISCOUNT_LABELS = {
+		[false] = { [0] = "Base", [1] = "Barter 1/2 (-5%)", [2] = "Barter 2/2 (-10%)" },
+		[true]  = { [0] = "Honored -10%", [1] = "Honored -10% + Barter 1/2", [2] = "Honored -10% + Barter 2/2" },
+	}
+	function ns.GetEffectiveVendorDiscount(barteringOverride, honoredOverride)
+		local db = ns.GetDB and ns.GetDB()
+		local barteringRank
+		if barteringOverride == false then
+			barteringRank = 0
+		elseif finiteNumber(barteringOverride, true) then
+			barteringRank = math.max(0, math.min(2, math.floor(barteringOverride)))
+		elseif db and finiteNumber(db.barteringOverride, true) then
+			barteringRank = math.max(0, math.min(2, math.floor(db.barteringOverride)))
+		else
+			barteringRank = ns.GetBarteringRank()
+		end
 
-	local hasHonored
-	if honoredOverride ~= nil then
-		hasHonored = (honoredOverride == true)
-	else
-		hasHonored = ns.HasCapitalHonoredDiscount()
-	end
+		local hasHonored
+		if honoredOverride ~= nil then
+			hasHonored = (honoredOverride == true)
+		else
+			hasHonored = ns.HasCapitalHonoredDiscount()
+		end
 
-	local combinedMult = (1 - 0.05 * barteringRank) * (hasHonored and 0.90 or 1.0)
-	local label
-	if hasHonored and barteringRank > 0 then
-		label = string.format("Honored -10%% + Barter %d/2", barteringRank)
-	elseif hasHonored then
-		label = "Honored -10%"
-	elseif barteringRank > 0 then
-		label = string.format("Barter %d/2 (-%d%%)", barteringRank, barteringRank * 5)
-	else
-		label = "Base"
+		local combinedMult = (1 - 0.05 * barteringRank) * (hasHonored and 0.90 or 1.0)
+		local label = DISCOUNT_LABELS[hasHonored][barteringRank] or "Base"
+		return barteringRank, hasHonored, combinedMult, label
 	end
-	return barteringRank, hasHonored, combinedMult, label
 end
 
 local function readSavedVendorBuyEntry(entry, allowLimited, isKnownVendorReagent, expectedBartering, expectedRepDisc)
@@ -4570,6 +4747,7 @@ function ns.IsItemSellable(outputItemID, staticSellable, isEnchant)
 	elseif GetItemInfo then
 		bindType = select(14, GetItemInfo(outputItemID))
 	end
+	if not readable(bindType) then bindType = nil end
 	local sellable, reason
 	if type(bindType) == "number" then
 		-- 0 = None, 1 = Bind on Pickup (Soulbound), 2 = Bind on Equip, 3 = Bind on Use, 4 = Quest
@@ -4831,12 +5009,12 @@ function ns.ResolveRecipeReagents(recipe)
 	-- 2. Try C_TooltipInfo.GetItemByID on the recipe item ("Requires Reagent (2), Reagent")
 	if recipe.recipeItemID and C_TooltipInfo and C_TooltipInfo.GetItemByID then
 		local ok, data = pcall(C_TooltipInfo.GetItemByID, recipe.recipeItemID)
-		if ok and type(data) == "table" and type(data.lines) == "table" then
+		if ok and readable(data) and type(data) == "table" and readable(data.lines) and type(data.lines) == "table" then
 			local reqPrefix = SPELL_REAGENTS or "Requires "
 			reqPrefix = reqPrefix:gsub("|n", ""):gsub("^%s+", "")
 			for _, line in ipairs(data.lines) do
 				local txt = line and line.leftText
-				if type(txt) == "string" then
+				if readable(txt) and type(txt) == "string" then
 					local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("\194\160", " ")
 					local body = clean:match("^Requires%s+(.+)$") or clean:match("^Reagents:%s*(.+)$")
 					if body and not body:find("^Level ") and not body:find("%(%d+%)$") then
@@ -4847,9 +5025,10 @@ function ns.ResolveRecipeReagents(recipe)
 							if not rname then rname, rqty = part, "1" end
 							local rid = ns.ITEM_IDS_BY_NAME[rname]
 							if not rid and C_Item and C_Item.GetItemInfoInstant then
-								rid = C_Item.GetItemInfoInstant(rname)
+								local rawId = C_Item.GetItemInfoInstant(rname)
+								if readable(rawId) then rid = rawId end
 							end
-							if rid and rid > 0 then
+							if readable(rid) and type(rid) == "number" and rid > 0 then
 								learned[#learned + 1] = { rid, tonumber(rqty) or 1 }
 								ns.ALL_CATALOG_IDS[rid] = true
 							end

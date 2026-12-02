@@ -1428,10 +1428,17 @@ end
 
 function DisenchantHelper.Show()
 	if deferFirstOpenInCombat() then return false end
+	if isInCombat() then
+		state.pendingHideAfterCombat = false
+		state.pendingOpenAfterCombat = true
+		if _G.print then _G.print(COMBAT_DEFER_MSG) end
+		return false
+	end
 	local f = ensureBuilt()
 	if not f then return false end
 	local wasShown = f:IsShown() == true
 	state.pendingOpenAfterCombat = false
+	state.pendingHideAfterCombat = false
 	applyWindowPosition(f)
 	f:Show()
 	DisenchantHelper.ScanBags()
@@ -1443,14 +1450,33 @@ end
 
 function DisenchantHelper.Hide()
 	state.pendingOpenAfterCombat = false
+	if isInCombat() then
+		if state.frame and state.frame.IsShown and state.frame:IsShown() then
+			state.pendingHideAfterCombat = true
+		end
+		return false
+	end
+	state.pendingHideAfterCombat = false
 	if state.frame then state.frame:Hide() end
 end
 
 function DisenchantHelper.Toggle()
 	if deferFirstOpenInCombat() then return false end
+	if isInCombat() then
+		if state.frame and state.frame.IsShown and state.frame:IsShown() then
+			state.pendingHideAfterCombat = true
+			state.pendingOpenAfterCombat = false
+		else
+			state.pendingOpenAfterCombat = true
+			state.pendingHideAfterCombat = false
+			if _G.print then _G.print(COMBAT_DEFER_MSG) end
+		end
+		return false
+	end
 	local f = ensureBuilt()
 	if not f then return false end
 	if f:IsShown() then
+		state.pendingHideAfterCombat = false
 		f:Hide()
 		return false
 	end
@@ -2892,7 +2918,10 @@ local function handleIntegrationEvent(_, event, arg1)
 		return
 	end
 	if event == "PLAYER_REGEN_ENABLED" then
-		if state.pendingOpenAfterCombat and not isInCombat() then
+		if state.pendingHideAfterCombat and not isInCombat() then
+			state.pendingHideAfterCombat = false
+			if state.frame then state.frame:Hide() end
+		elseif state.pendingOpenAfterCombat and not isInCombat() then
 			state.pendingOpenAfterCombat = false
 			DisenchantHelper.Show()
 		elseif state.frame and state.frame:IsShown() and not isInCombat() then

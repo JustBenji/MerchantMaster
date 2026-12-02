@@ -989,4 +989,27 @@ test('Store.Correct edits itemID and replays DE basis, origin, lots and rollups'
     check(not S.Correct(badSell.extra.eid,{action='edit',itemID=1.5}).ok,'fractional itemID rejected')
     check(not S.Correct(badSell.extra.eid,{action='edit',itemID=0/0}).ok,'NaN itemID rejected')
 end)
+test('security bounds on UnpackDayString, Transfer.Import, and CSV formula neutralisation',function()
+    assert(loadfile(root..'Analytics/Transfer.lua'))('MerchantMaster',host); local T=host.Analytics.Transfer
+    check(#S.UnpackDayString('MM1:1:1:1:1:1:1:1:1:1:1:1:65:1:2:3') == 0, 'UnpackDayString rejects extras > 64')
+    check(#S.UnpackDayString('MM1:200000:1') == 0, 'UnpackDayString rejects amplification count * stride > 2000000')
+    check(#S.UnpackDayString('MM1:1:sinf:99:abc') == 0, 'UnpackDayString rejects truncated sinf: length')
+    check(#S.UnpackDayString('MM1:1:1:1:1:1:1:1:1:1:1:1:1:1,,') == 0, 'UnpackDayString rejects double-comma empty extra tokens')
+    local badPayloads = {
+        'MMX1:1:1:' .. 'MM1:1:1:1:1:1:1:1:1:1:1:1:65:',
+        'MMX1:1:0:MM1:200000:0:',
+        'MMX1:1:0:MM1:1:1:1:1:1:1:1:1:1:1:1:1:1,,',
+    }
+    for _, badP in ipairs(badPayloads) do
+        local okImp, resImp = pcall(T.Import, badP)
+        check(okImp and type(resImp) == 'table' and resImp.ok == false, 'Transfer.Import rejects malformed/amplified payload safely')
+    end
+    fresh()
+    add('AH_BUY', 11178, 1, -100, now - 2, { counterparty = '=HYPERLINK("http://x","y")' })
+    add('AH_BUY', 11178, 1, -100, now - 1, { counterparty = '+cmd' })
+    add('AH_BUY', 11178, 1, -100, now, { seller = '@evil' })
+    local csv = S.Export({ econ = econ })
+    check(csv:find("'=HYPERLINK", 1, true) ~= nil and csv:find("'+cmd", 1, true) ~= nil and csv:find("'@evil", 1, true) ~= nil,
+        'Store.Export prefixes leading CSV formula characters with single quote')
+end)
 print(string.format('Accounting store: %d cases, %d assertions, 0 failures',cases,assertions))

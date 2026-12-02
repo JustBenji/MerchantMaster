@@ -683,8 +683,12 @@ CE.INSTALL_COMMANDS_V2 = {
 	guideUrl = "https://github.com/JustBenji/MerchantMaster-Snapshots",
 }
 
-local function quoteShellArg(s)
-	return '"' .. tostring(s or ""):gsub('"', '\\"') .. '"'
+local function quoteShellArg(s, osMode)
+	local clean = tostring(s or ""):gsub("[\r\n%z]", "")
+	if osMode == "windows" then
+		return "'" .. clean:gsub("'", "''") .. "'"
+	end
+	return "'" .. clean:gsub("'", "'\\''") .. "'"
 end
 
 local function normalizeOsMode(v)
@@ -739,7 +743,7 @@ local function buildFallbackSetupCommands(cfg)
 	local cmdPrefix
 	if osMode == "linux" then
 		if snapDir ~= "" then
-			cmdPrefix = format("cd %s && ~/.local/bin/mm-snapshots ", quoteShellArg(snapDir))
+			cmdPrefix = format("cd %s && ~/.local/bin/mm-snapshots ", quoteShellArg(snapDir, osMode))
 		else
 			cmdPrefix = "~/.local/bin/mm-snapshots "
 		end
@@ -747,9 +751,9 @@ local function buildFallbackSetupCommands(cfg)
 		local py = safeStr(opts.pythonExe, "")
 		if py == "" then py = "python3" end
 		if snapDir ~= "" then
-			cmdPrefix = format("cd %s && %s -m snapshot_builder ", quoteShellArg(snapDir), quoteShellArg(py))
+			cmdPrefix = format("cd %s && %s -m snapshot_builder ", quoteShellArg(snapDir, osMode), quoteShellArg(py, osMode))
 		elseif py ~= "python3" then
-			cmdPrefix = format("%s -m snapshot_builder ", quoteShellArg(py))
+			cmdPrefix = format("%s -m snapshot_builder ", quoteShellArg(py, osMode))
 		else
 			cmdPrefix = "python3 -m snapshot_builder "
 		end
@@ -757,9 +761,9 @@ local function buildFallbackSetupCommands(cfg)
 		local py = safeStr(opts.pythonExe, "")
 		if py == "" then py = "python" end
 		if snapDir ~= "" then
-			cmdPrefix = format("cd %s; & %s -m snapshot_builder ", quoteShellArg(snapDir), quoteShellArg(py))
+			cmdPrefix = format("cd %s; & %s -m snapshot_builder ", quoteShellArg(snapDir, osMode), quoteShellArg(py, osMode))
 		elseif py ~= "python" then
-			cmdPrefix = format("& %s -m snapshot_builder ", quoteShellArg(py))
+			cmdPrefix = format("& %s -m snapshot_builder ", quoteShellArg(py, osMode))
 		else
 			cmdPrefix = "python -m snapshot_builder "
 		end
@@ -775,7 +779,7 @@ local function buildFallbackSetupCommands(cfg)
 	cfgParts[#cfgParts + 1] = region
 	cfgParts[#cfgParts + 1] = "--clear-houses"
 	cfgParts[#cfgParts + 1] = "--house"
-	cfgParts[#cfgParts + 1] = quoteShellArg(houseArg)
+	cfgParts[#cfgParts + 1] = quoteShellArg(houseArg, osMode)
 	cfgParts[#cfgParts + 1] = "--every-minutes"
 	cfgParts[#cfgParts + 1] = tostring(intervalMin)
 	cfgParts[#cfgParts + 1] = "--retention-days"
@@ -784,11 +788,11 @@ local function buildFallbackSetupCommands(cfg)
 	cfgParts[#cfgParts + 1] = tostring(maxExportMB)
 	if dbPath ~= "" then
 		cfgParts[#cfgParts + 1] = "--db-path"
-		cfgParts[#cfgParts + 1] = quoteShellArg(dbPath)
+		cfgParts[#cfgParts + 1] = quoteShellArg(dbPath, osMode)
 	end
 	if outDir ~= "" then
 		cfgParts[#cfgParts + 1] = "--out-dir"
-		cfgParts[#cfgParts + 1] = quoteShellArg(outDir)
+		cfgParts[#cfgParts + 1] = quoteShellArg(outDir, osMode)
 	end
 	cfgParts[#cfgParts + 1] = "--apply-task"
 	cfgParts[#cfgParts + 1] = "--sync-now"
@@ -800,12 +804,12 @@ local function buildFallbackSetupCommands(cfg)
 			'setx BLIZZARD_CLIENT_ID "<YOUR_CLIENT_ID>";',
 			'setx BLIZZARD_CLIENT_SECRET "<YOUR_CLIENT_SECRET>";',
 			format("setx BLIZZARD_REGION %s;", region),
-			format("%sdiscover --region %s --save-house %s", cmdPrefix, region, quoteShellArg(houseArg)),
+			format("%sdiscover --region %s --save-house %s", cmdPrefix, region, quoteShellArg(houseArg, osMode)),
 		}, "\n")
 	else
 		apiKeyCmd = table.concat({
-			format("%sconfigure --region %s --clear-houses --house %s --prompt-creds", cmdPrefix, region, quoteShellArg(houseArg)),
-			format("%sdiscover --region %s --save-house %s", cmdPrefix, region, quoteShellArg(houseArg)),
+			format("%sconfigure --region %s --clear-houses --house %s --prompt-creds", cmdPrefix, region, quoteShellArg(houseArg, osMode)),
+			format("%sdiscover --region %s --save-house %s", cmdPrefix, region, quoteShellArg(houseArg, osMode)),
 		}, "\n")
 	end
 

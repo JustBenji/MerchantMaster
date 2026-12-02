@@ -146,9 +146,12 @@ function Transfer.ExportBundle(filters)
         origins[i] = (ex and ex.originID) or (origin .. "/" .. tostring(row.char or "") .. "/" .. tostring(eid))
         statsTbl.importedOrigins[origins[i]] = true
     end
-    local body = field(origin) .. tostring(#rows) .. ":"
-    for _, id in ipairs(origins) do body = body .. field(id) end
-    body = body .. field(packed)
+    local parts = { field(origin), tostring(#rows), ":" }
+    for _, id in ipairs(origins) do
+        parts[#parts + 1] = field(id)
+    end
+    parts[#parts + 1] = field(packed)
+    local body = table.concat(parts)
     return "MMX1:" .. checksum(body) .. ":" .. #body .. ":" .. body
 end
 
@@ -156,11 +159,19 @@ local function finite(value)
     return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
 end
 
+local function sanitizeWowText(s, maxLen)
+    local clean = tostring(s or ""):gsub("|", "||"):gsub("[%z\1-\31]", "")
+    if maxLen and #clean > maxLen then
+        return clean:sub(1, maxLen)
+    end
+    return clean
+end
+
 local function validatePacked(packed, expectedRows)
     local count, extras, pos = packed:match("^MM1:(%d+):(%d+):()")
     count, extras = tonumber(count), tonumber(extras)
-    if not count or not extras or count ~= expectedRows or count > 100000 or extras > 1024 then return false end
-    local function scalar()
+    if not count or not extras or count ~= expectedRows or count > 100000 or extras > 64 or (count * (11 + extras)) > 2000000 then return false end
+    local function scalar(keyOnly)
         local kind, value, nextPos = packed:match("^([snzft])([^:]*):()", pos)
         if not kind then return false end
         pos = nextPos
@@ -168,14 +179,19 @@ local function validatePacked(packed, expectedRows)
             if not value:match("^%d+$") or #value > 10 then return false end
             local size = tonumber(value)
             if not size or size > #packed or pos + size - 1 > #packed then return false end
+            if keyOnly and size == 0 then return false end
             pos = pos + size
         elseif kind == "n" then
             local number = tonumber(value)
             if not finite(number) then return false end
-        elseif kind == "z" and value ~= "" then return false end
+        elseif keyOnly then
+            return false
+        elseif value ~= "" then
+            return false
+        end
         return true
     end
-    for _ = 1, extras do if not scalar() then return false end end
+    for _ = 1, extras do if not scalar(true) then return false end end
     local columns = 11 + extras
     for column = 1, columns do
         local mode = packed:sub(pos, pos)
@@ -197,13 +213,14 @@ local function validatePacked(packed, expectedRows)
             local finish = packed:find(":", pos, true)
             if not finish then return false end
             local values = packed:sub(pos, finish - 1)
+            if values ~= "" and (values:sub(1, 1) == "," or values:find(",,", 1, true)) then return false end
             local seen = 0
             for token in values:gmatch("([^,]+),") do
                 local number = tonumber(token)
                 if not finite(number) then return false end
                 seen = seen + 1
             end
-            if seen ~= count or values:sub(-1) ~= "," then return false end
+            if seen ~= count or (count > 0 and values:sub(-1) ~= ",") then return false end
             pos = finish + 1
         else
             return false
@@ -263,10 +280,21 @@ function Transfer.Import(payload)
             or not finite(row.unit) or (row.cogs ~= nil and not finite(row.cogs)) then
             return { ok = false, err = "invalid event row" }
         end
+        row.char = sanitizeWowText(row.char, 128)
+        row.econ = sanitizeWowText(row.econ, 64)
+        if row.char == "" then return { ok = false, err = "invalid event row" } end
+        if type(row.where) == "string" then row.where = sanitizeWowText(row.where, 256) end
+        if type(row.ref) == "string" then row.ref = sanitizeWowText(row.ref, 256) end
         row.extra = type(row.extra) == "table" and row.extra or {}
         for key, value in pairs(row.extra) do
             if (type(key) ~= "string" and type(key) ~= "number") or (type(value) ~= "string" and type(value) ~= "number" and type(value) ~= "boolean")
                 or (type(value) == "number" and not finite(value)) then return { ok = false, err = "unsupported event metadata" } end
+            if type(value) == "string" and key ~= "deOriginPack" then
+                row.extra[key] = sanitizeWowText(value, 512)
+            end
+        end
+        if type(row.extra.deOrigin) == "table" and type(row.extra.deOrigin.srcName) == "string" then
+            row.extra.deOrigin.srcName = sanitizeWowText(row.extra.deOrigin.srcName, 128)
         end
     end
     if type(database.stats) ~= "table" then database.stats = {} end

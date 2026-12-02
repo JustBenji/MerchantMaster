@@ -1283,20 +1283,6 @@ function Builders.chartCard(view)
         card.yTickLabels[i] = yl
     end
 
-    -- Compatibility Y-axis handles (mirrored text, hidden so never double-drawn over yTickLabels)
-    card.yTopFs = H.makeFS(card, 9.5, "regular", "RIGHT")
-    card.yTopFs:SetPoint("TOPLEFT", plot, "TOPRIGHT", 4, 0)
-    card.yTopFs:SetPoint("RIGHT", card, "RIGHT", -6, 0)
-    card.yTopFs:Hide()
-    card.yMidFs = H.makeFS(card, 9.5, "regular", "RIGHT")
-    card.yMidFs:SetPoint("LEFT", plot, "RIGHT", 4, 0)
-    card.yMidFs:SetPoint("RIGHT", card, "RIGHT", -6, 0)
-    card.yMidFs:Hide()
-    card.yBotFs = H.makeFS(card, 9.5, "regular", "RIGHT")
-    card.yBotFs:SetPoint("BOTTOMLEFT", plot, "BOTTOMRIGHT", 4, 0)
-    card.yBotFs:SetPoint("RIGHT", card, "RIGHT", -6, 0)
-    card.yBotFs:Hide()
-
     local zeroLine = plot:CreateTexture(nil, "BORDER", nil, 1)
     zeroLine:SetHeight(1)
     zeroLine:Hide()
@@ -1909,6 +1895,10 @@ function Builders.holdingsSection(view)
         searchBox:SetText("")
         view._suppressSearch = false
         if searchBox.ClearFocus then searchBox:ClearFocus() end
+        if view._ctx and type(view._ctx.clearHostSearch) == "function" then
+            pcall(view._ctx.clearHostSearch)
+        end
+        view._lastHostSearch = ""
         view._scrollOffset = 0
         Render.paintHoldings(view)
     end, { fontSize = 10, radius = 6 })
@@ -2795,7 +2785,6 @@ function Render.paintChart(view)
             card.periodLblFs:SetText("No open tracked stocks")
         end
         H.setTextColor(card.periodLblFs, pal.textMuted)
-        card.yTopFs:SetText(""); card.yMidFs:SetText(""); card.yBotFs:SetText("")
         for _, gl in ipairs(plot.gridLines or {}) do gl:Hide() end
         for _, yl in ipairs(card.yTickLabels or {}) do yl:Hide() end
         for _, seg in ipairs(plot.glowSegs or {}) do seg:Hide() end
@@ -2890,12 +2879,6 @@ function Render.paintChart(view)
             if yl then yl:Hide() end
         end
     end
-
-    -- Mirror top/mid/bot onto compat handles
-    local topTxt = isRet and H.fmtPct(yTicks[#yTicks] or hi, true, 1) or H.fmtMoneyShort(yTicks[#yTicks] or hi)
-    local midTxt = isRet and H.fmtPct(yTicks[ceil(#yTicks * 0.5)] or ((lo + hi) * 0.5), true, 1) or H.fmtMoneyShort(yTicks[ceil(#yTicks * 0.5)] or ((lo + hi) * 0.5))
-    local botTxt = isRet and H.fmtPct(yTicks[1] or lo, true, 1) or H.fmtMoneyShort(yTicks[1] or lo)
-    card.yTopFs:SetText(topTxt); card.yMidFs:SetText(midTxt); card.yBotFs:SetText(botTxt)
 
     if plot.zeroLine then
         if thresholdMatchesTick then
@@ -3782,11 +3765,6 @@ function Render.paintPickerRowsOnly(view)
     end
 end
 
-function Render.paintPicker(view, forceRescan)
-    Render.rebuildPickerCandidates(view, forceRescan)
-    Render.paintPickerRowsOnly(view)
-end
-
 function Render.paintAll(view, forceTheme, opts)
     if not view then return end
     opts = opts or {}
@@ -3897,6 +3875,10 @@ function SP.Create(parent, ctx)
             sb:SetText("")
             view._suppressSearch = false
         end
+        if view._ctx and type(view._ctx.clearHostSearch) == "function" then
+            pcall(view._ctx.clearHostSearch)
+        end
+        view._lastHostSearch = ""
         Render.paintHoldings(view)
     end
 
@@ -3919,7 +3901,8 @@ function SP.Create(parent, ctx)
         modal.itemFs:SetText(tostring(row.name or ("Item #" .. tostring(row.itemID))))
         H.setTextColor(modal.itemFs, H.qualityRGB(modal._quality, pal))
         modal._suppress = true
-        modal.input:SetText(row.manualGAK and tostring(row.manualGAK) or (row.gak and tostring(row.gak) or ""))
+        local curGak = row.manualGAK or row.gak
+        modal.input:SetText((curGak and curGak > 0) and H.fmtMoneyPlain(curGak) or "")
         modal._suppress = false
         local sig = H.themeSig()
         if modal._lastThemeSig ~= sig then
@@ -3931,10 +3914,8 @@ function SP.Create(parent, ctx)
         H.setTextColor(modal.previewFs, pal.accentGreen or H.goldInk(pal))
         modal._syncPreview()
         modal:Show()
-    end
-
-    view._selectRow = function(itemID)
-        Render.selectRow(view, itemID)
+        if modal.input.SetFocus then modal.input:SetFocus() end
+        if modal.input.HighlightText then modal.input:HighlightText() end
     end
 
     if view.HookScript then
@@ -4162,10 +4143,10 @@ function SP.Layout(width, height)
         view._leftColW = w
         view._rightColW = w
 
-        local heroH = (h < 480) and 70 or ((h < 560) and 76 or C.HERO_H)
+        local heroH = (h < 480) and 78 or ((h < 560) and 84 or C.HERO_H)
         local insightH = (h < 480) and 102 or ((h < 580) and 112 or 136)
         view._insightH = insightH
-        local minChartH = (h < 480) and 96 or 124
+        local minChartH = (h < 480) and 88 or 124
         local chartH = H.clamp(h - heroH - insightH - 188 - C.CARD_GAP * 3, minChartH, 212)
         local holdTop = heroH + C.CARD_GAP + chartH + C.CARD_GAP + insightH + C.CARD_GAP
         local realHoldH = max(96, h - holdTop)
