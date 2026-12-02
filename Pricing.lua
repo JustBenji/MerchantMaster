@@ -8627,42 +8627,54 @@ local function buildReputationOverviewImpl(opts)
 		}
 	end
 
-	-- Build filterable Unlocks list (Special Cosmetics/Mounts + all 311 Merchant Camp Recipes)
+	-- Build filterable Unlocks list (Special Cosmetics/Mounts + Camp Recipes + Tradeable Favor Recipe Scrolls across all professions)
 	local unlocks = {}
+	local rankCounts = { [0] = 0, [4] = 0, [5] = 0, [6] = 0, [7] = 0, [8] = 0 }
+	local db = ns.GetDB and ns.GetDB()
+	local ahMult = (db and db.applyAHCut == false) and 1 or 0.95
+
 	if profFilter == "all" then
 		for _, sp in ipairs(ns.SPECIAL_REP_UNLOCKS) do
-			if (not sp.faction or sp.faction == repState.playerFaction)
-				and (rankFilter == 0 or sp.rep == rankFilter) then
+			if not sp.faction or sp.faction == repState.playerFaction then
 				local unlockedNow = repState.standing >= sp.rep
-				local ufPass = (unlockFilter == "all" or unlockFilter == "applies")
+				local ufPass = (unlockFilter == "all" or unlockFilter == "applies" or unlockFilter == "mine_profs")
 					or (unlockFilter == "unlocked" and unlockedNow)
 					or (unlockFilter == "locked" and not unlockedNow)
 				if ufPass then
 					local disp = ns.ItemName(sp.itemID, sp.name)
 					if needle == "" or disp:lower():find(needle, 1, true) or sp.category:lower():find(needle, 1, true) or sp.note:lower():find(needle, 1, true) then
-						local favorGold = (sp.favorCost > 0 and bestPricePerFavor) and math.floor(sp.favorCost * bestPricePerFavor + 0.5) or (sp.favorCost == 0 and 0 or nil)
-						unlocks[#unlocks + 1] = {
-							isSpecial = true,
-							itemID = sp.itemID,
-							name = disp,
-							icon = ns.ItemIcon(sp.itemID, CRATE_ICON),
-							category = sp.category,
-							prof = "all",
-							rep = sp.rep,
-							repName = ns.STANDING_NAMES[sp.rep] or "Neutral",
-							repSort = sp.rep * 1000,
-							skill = nil,
-							sellable = false,
-							sellableSort = 0,
-							favorCost = sp.favorCost,
-							favorGoldCost = favorGold,
-							craftProfit = nil,
-							dailySold = nil,
-							note = sp.note,
-							unlockedNow = unlockedNow,
-							statusText = unlockedNow and "|cff33ff33Unlocked|r" or ("|cffff6666Need " .. (ns.STANDING_NAMES[sp.rep] or "") .. "|r"),
-							statusSort = unlockedNow and 1 or 2,
-						}
+						rankCounts[0] = (rankCounts[0] or 0) + 1
+						rankCounts[sp.rep] = (rankCounts[sp.rep] or 0) + 1
+						if rankFilter == 0 or sp.rep == rankFilter then
+							local favorGold = (sp.favorCost > 0 and bestPricePerFavor) and math.floor(sp.favorCost * bestPricePerFavor + 0.5) or (sp.favorCost == 0 and 0 or nil)
+							local spSellable = ns.IsItemSellable(sp.itemID, false, false)
+							local spAH = spSellable and ns.GetItemMarketPrice(sp.itemID) or nil
+							local spProfit = (spSellable and spAH and favorGold ~= nil) and (math.floor(spAH * ahMult + 0.5) - favorGold) or nil
+							unlocks[#unlocks + 1] = {
+								isSpecial = true,
+								isRecipeItem = false,
+								itemID = sp.itemID,
+								name = disp,
+								icon = ns.ItemIcon(sp.itemID, CRATE_ICON),
+								category = sp.category,
+								prof = "all",
+								rep = sp.rep,
+								repName = ns.STANDING_NAMES[sp.rep] or "Neutral",
+								repSort = sp.rep * 1000,
+								skill = nil,
+								sellable = spSellable,
+								sellableSort = spSellable and 1 or 0,
+								favorCost = sp.favorCost,
+								favorGoldCost = favorGold,
+								ahValue = spAH,
+								craftProfit = spProfit,
+								dailySold = spSellable and ns.GetDailySold(sp.itemID) or nil,
+								note = sp.note,
+								unlockedNow = unlockedNow,
+								statusText = unlockedNow and "|cff33ff33Unlocked|r" or ("|cffff6666Need " .. (ns.STANDING_NAMES[sp.rep] or "") .. "|r"),
+								statusSort = unlockedNow and 1 or 2,
+							}
+						end
 					end
 				end
 			end
@@ -8672,27 +8684,31 @@ local function buildReputationOverviewImpl(opts)
 	for _, recipe in ipairs(ns.RECIPES) do
 		if recipe.source == "camp" then
 			local effRep = (recipe.rep == 0) and 4 or recipe.rep
-			if rankFilter == 0 or effRep == rankFilter then
-				local unlock = ns.EvaluateUnlock(recipe.prof, recipe.skill, recipe.rep, recipe.favorCost, recipe, profMap, repState)
-				if ns.MatchesGlobalFilters(recipe.prof, unlock, profFilter, unlockFilter) then
-					local disp = recipe.outputItemID and ns.ItemName(recipe.outputItemID, recipe.name) or recipe.name
-					if needle == "" or disp:lower():find(needle, 1, true) or recipe.recipeName:lower():find(needle, 1, true) or recipe.prof:lower():find(needle, 1, true) then
+			local unlock = ns.EvaluateUnlock(recipe.prof, recipe.skill, recipe.rep, recipe.favorCost, recipe, profMap, repState)
+			local favorGold = (recipe.favorCost > 0 and bestPricePerFavor) and math.floor(recipe.favorCost * bestPricePerFavor + 0.5) or nil
+			local pObj = ns.PROF_BY_KEY[recipe.prof]
+
+			-- 1. Crafted output / recipe unlock row
+			if ns.MatchesGlobalFilters(recipe.prof, unlock, profFilter, unlockFilter) then
+				local disp = recipe.outputItemID and ns.ItemName(recipe.outputItemID, recipe.name) or recipe.name
+				if needle == "" or disp:lower():find(needle, 1, true) or recipe.recipeName:lower():find(needle, 1, true) or recipe.prof:lower():find(needle, 1, true) then
+					rankCounts[0] = (rankCounts[0] or 0) + 1
+					rankCounts[effRep] = (rankCounts[effRep] or 0) + 1
+					if rankFilter == 0 or effRep == rankFilter then
 						local sellable = ns.IsItemSellable(recipe.outputItemID, recipe.sellable, recipe.isEnchant)
-						local favorGold = (recipe.favorCost > 0 and bestPricePerFavor) and math.floor(recipe.favorCost * bestPricePerFavor + 0.5) or nil
+						local uAH = (sellable and recipe.outputItemID) and ns.GetItemMarketPrice(recipe.outputItemID) or nil
 						local craftProfit = nil
 						local dailySold = nil
 						if sellable and recipe.outputItemID then
 							local reagents = ns.ResolveRecipeReagents(recipe)
 							local cCost = ns.ComputeCraftCost(reagents, recipe.numMade or 1, recipe.outputItemID)
-							local uAH = ns.GetItemMarketPrice(recipe.outputItemID)
 							if cCost and uAH then
-								craftProfit = math.floor(uAH * 0.95 + 0.5) - cCost
+								craftProfit = math.floor(uAH * ahMult + 0.5) - cCost
 							end
 							dailySold = ns.GetDailySold(recipe.outputItemID)
 						elseif recipe.outputItemID then
 							dailySold = ns.GetDailySold(recipe.outputItemID)
 						end
-						local pObj = ns.PROF_BY_KEY[recipe.prof]
 						local statusText, statusSort
 						if unlock.known then
 							statusText, statusSort = "|cff33ff33Learned|r", 0
@@ -8705,6 +8721,7 @@ local function buildReputationOverviewImpl(opts)
 						end
 						unlocks[#unlocks + 1] = {
 							isSpecial = false,
+							isRecipeItem = false,
 							recipe = recipe,
 							bisInfo = ns.EvaluateBestInClass(recipe),
 							craftAbility = ns.EvaluateCraftAbility(recipe, profMap, repState),
@@ -8716,12 +8733,13 @@ local function buildReputationOverviewImpl(opts)
 							prof = recipe.prof,
 							rep = effRep,
 							repName = ns.STANDING_NAMES[effRep] or "Neutral",
-							repSort = effRep * 1000 + recipe.skill,
+							repSort = effRep * 1000 + (recipe.skill or 0),
 							skill = recipe.skill,
 							sellable = sellable,
 							sellableSort = sellable and 1 or 0,
 							favorCost = recipe.favorCost,
 							favorGoldCost = favorGold,
+							ahValue = uAH,
 							craftProfit = craftProfit,
 							dailySold = dailySold,
 							unlock = unlock,
@@ -8729,6 +8747,59 @@ local function buildReputationOverviewImpl(opts)
 							statusText = statusText,
 							statusSort = statusSort,
 						}
+					end
+				end
+			end
+
+			-- 2. Tradeable Merchant's Favor Recipe Scroll row (evaluated dynamically across all professions)
+			local recipeSellable = (recipe.recipeItemID ~= nil) and ns.IsItemSellable(recipe.recipeItemID, nil, false) or false
+			if recipeSellable then
+				local profMatch = (profFilter == "all") or (profFilter == "mine_profs") or (profFilter == recipe.prof)
+				local ufPass = (unlockFilter == "all" or unlockFilter == "applies" or unlockFilter == "mine_profs")
+					or (unlockFilter == "unlocked" and unlock.meetsRep)
+					or (unlockFilter == "locked" and not unlock.meetsRep)
+					or (unlockFilter == "known" and unlock.known)
+				if profMatch and ufPass then
+					local rDisp = ns.ItemName(recipe.recipeItemID, recipe.recipeName or recipe.name)
+					if needle == "" or rDisp:lower():find(needle, 1, true) or recipe.name:lower():find(needle, 1, true) or recipe.prof:lower():find(needle, 1, true) or ("recipe"):find(needle, 1, true) then
+						rankCounts[0] = (rankCounts[0] or 0) + 1
+						rankCounts[effRep] = (rankCounts[effRep] or 0) + 1
+						if rankFilter == 0 or effRep == rankFilter then
+							local rAH = ns.GetItemMarketPrice(recipe.recipeItemID)
+							local flipProfit = (rAH and favorGold ~= nil) and (math.floor(rAH * ahMult + 0.5) - favorGold) or nil
+							local rDailySold = ns.GetDailySold(recipe.recipeItemID)
+							local rStatusText = unlock.meetsRep
+								and "|cff66ee66Can Buy & Sell|r"
+								or ("|cffff6666Need " .. (ns.STANDING_NAMES[effRep] or "") .. "|r")
+							local rStatusSort = unlock.meetsRep and 1 or 3
+							unlocks[#unlocks + 1] = {
+								isSpecial = false,
+								isRecipeItem = true,
+								recipe = recipe,
+								itemID = recipe.recipeItemID,
+								recipeItemID = recipe.recipeItemID,
+								name = rDisp,
+								icon = ns.ItemIcon(recipe.recipeItemID, 134939),
+								category = (pObj and pObj.full or recipe.prof) .. " (Recipe)",
+								prof = recipe.prof,
+								rep = effRep,
+								repName = ns.STANDING_NAMES[effRep] or "Neutral",
+								repSort = effRep * 1000 + (recipe.skill or 0) + 0.5,
+								skill = recipe.skill,
+								sellable = true,
+								sellableSort = 1,
+								favorCost = recipe.favorCost,
+								favorGoldCost = favorGold,
+								ahValue = rAH,
+								craftProfit = flipProfit,
+								dailySold = rDailySold,
+								note = "Tradeable Merchant's Favor recipe scroll. Buy with Favor at camp vendor and sell on the Auction House.",
+								unlock = unlock,
+								unlockedNow = unlock.meetsRep,
+								statusText = rStatusText,
+								statusSort = rStatusSort,
+							}
+						end
 					end
 				end
 			end
@@ -8747,6 +8818,7 @@ local function buildReputationOverviewImpl(opts)
 		bestCrate = bestCrate,
 		milestones = milestones,
 		unlocks = unlocks,
+		rankCounts = rankCounts,
 	}
 	local forgedRes = ns.BuildForgedDeliveryRows({
 		forgedMode = opts.forgedMode,

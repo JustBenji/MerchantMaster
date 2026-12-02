@@ -269,9 +269,10 @@ local view = app.ui.stockPortfolioView
 SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
 check(view.holdingsCard and view.holdingsCard.rows[1]:IsShown() and view.holdingsCard.rows[2]:IsShown(),
     "Stock Portfolio displays both open holdings rows")
-check(view.holdingsCard.rows[1].gakBot:GetText():find("GAK: ", 1, true) ~= nil
-    and view.holdingsCard.rows[1].gakBot:GetText():find("BE", 1, true) == nil,
-    "Holding row displays pure GAK without BE text")
+check(view.holdingsCard.rows[1].gakBot:GetText():find("Avg Cost: ", 1, true) ~= nil
+    and view.holdingsCard.rows[1].gakBot:GetText():find("BE", 1, true) == nil
+    and view.holdingsCard.rows[1].gakBot:GetText():find("GAK", 1, true) == nil,
+    "Holding row displays English Avg Cost without GAK/BE text")
 
 -- Switch chart Value / Return% modes & timeframes
 view.chartCard.modeBtns.value:Click("LeftButton")
@@ -330,8 +331,8 @@ view._openGakModal(saltRow)
 check(view.gakModal and view.gakModal:IsShown(), "Opening Edit GAK modal shows gakModal")
 view.gakModal.input:SetText("15g")
 local prevPreview = view.gakModal.previewFs:GetText()
-check(prevPreview:find("GAK:", 1, true) ~= nil and prevPreview:find("Break%-Even") == nil and prevPreview:find("BE") == nil,
-    "GAK modal previews pure GAK + Net P/L/ea without Break-Even text, got " .. tostring(prevPreview))
+check(prevPreview:find("Avg Cost:", 1, true) ~= nil and prevPreview:find("Break%-Even") == nil and prevPreview:find("BE") == nil and prevPreview:find("GAK") == nil,
+    "Avg Cost modal previews pure Avg Cost + Net P/L/ea without Break-Even/GAK text, got " .. tostring(prevPreview))
 view.gakModal.saveBtn:Click("LeftButton")
 check(not view.gakModal:IsShown(), "Save GAK closes modal")
 local saltAfter = nil
@@ -826,20 +827,20 @@ do
     check(H.fmtMoneyShortCeil(10527) == "1g 06s", "fmtMoneyShortCeil(10527) = 1g 06s (nets >= 1g GAK)")
     check(H.fmtMoneyShortCeil(421052632) == "42,106g", "fmtMoneyShortCeil(42105g 26s 32c) = 42,106g (nets >= 40,000g GAK)")
 
-    -- Verify focused item & holding row use pure GAK (zero BE labels)
+    -- Verify focused item & holding row use pure English Avg Cost (zero GAK/BE labels)
     SP.Layout(960, 640)
     SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
     local r1 = view.holdingsCard.rows[1]
     check(r1 and r1._row and r1._row.itemID == 13444, "First open row is Major Healing Potion (13444)")
-    check(r1.gakBot:GetText():find("GAK: 1g 20s", 1, true) ~= nil and r1.gakBot:GetText():find("BE", 1, true) == nil,
-        "Holding row displays pure 'GAK: 1g 20s' with no BE text, got " .. tostring(r1.gakBot:GetText()))
+    check(r1.gakBot:GetText():find("Avg Cost: 1g 20s", 1, true) ~= nil and r1.gakBot:GetText():find("BE", 1, true) == nil and r1.gakBot:GetText():find("GAK", 1, true) == nil,
+        "Holding row displays pure 'Avg Cost: 1g 20s' with no BE/GAK text, got " .. tostring(r1.gakBot:GetText()))
     r1:Click("LeftButton")
     check(not view.insightCard.bePanel.beValFs:IsShown() and not view.insightCard.bePanel.beLblFs:IsShown(),
         "Focus bePanel hides legacy BE row cleanly")
-    check(view.insightCard.bePanel.gaugeDeltaFs:GetText():find("vs GAK", 1, true) ~= nil,
-        "Focus gauge compares net sell price vs GAK, got " .. tostring(view.insightCard.bePanel.gaugeDeltaFs:GetText()))
-    check(view.insightCard.focusPlot.beTagFs:GetText() == "GAK 1g 20s",
-        "Focus reference tag displays 'GAK 1g 20s', got " .. tostring(view.insightCard.focusPlot.beTagFs:GetText()))
+    check(view.insightCard.bePanel.gaugeDeltaFs:GetText():find("vs Cost", 1, true) ~= nil,
+        "Focus gauge compares net sell price vs Cost, got " .. tostring(view.insightCard.bePanel.gaugeDeltaFs:GetText()))
+    check(view.insightCard.focusPlot.beTagFs:GetText() == "Cost 1g 20s",
+        "Focus reference tag displays 'Cost 1g 20s', got " .. tostring(view.insightCard.focusPlot.beTagFs:GetText()))
     view.insightCard.btnOverview:Click("LeftButton")
 end
 
@@ -848,10 +849,10 @@ do
     SP.Layout(700, 600)
     SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
     local r1 = view.holdingsCard.rows[1]
-    check(r1.gakBot:GetText():find("GAK: ", 1, true) ~= nil and r1.gakBot:GetText():find("BE", 1, true) == nil,
-        "At 700px narrow split, gakBot displays pure 'GAK:' without BE (" .. tostring(r1.gakBot:GetText()) .. ")")
-    check(r1.dayTop:GetText():find("24h ", 1, true) == nil,
-        "At 700px narrow split, dayTop drops '24h ' prefix to avoid clipping (" .. tostring(r1.dayTop:GetText()) .. ")")
+    check(r1.gakBot:GetText():find("Avg Cost: ", 1, true) ~= nil and r1.gakBot:GetText():find("BE", 1, true) == nil,
+        "At 700px narrow split, gakBot displays pure 'Avg Cost:' without BE (" .. tostring(r1.gakBot:GetText()) .. ")")
+    check(not r1.dayTop:IsShown() and r1.plTop:GetText():find("1g 90s", 1, true) ~= nil,
+        "At 700px narrow split, redundant dayTop stays hidden and plTop displays 24H profit (" .. tostring(r1.plTop:GetText()) .. ")")
     local _, _, _, _, tvY = view.heroCard.totalValFs:GetPoint(1)
     check(tvY == -31, "heroCard.totalValFs shifted to y=-31 for clean vertical clearance below feePill")
 
@@ -1183,7 +1184,8 @@ do
         dayDelta = 12500000000, dayDeltaPct = 17.0,
     }
 
-    SP.Layout(1080, 640) -- wide right col (~480px -> dayW >= 146)
+    M.GetStore("Normal-Horde").overviewPeriod = "24h"
+    SP.Layout(1080, 640) -- wide right col (~480px)
     view._filteredRows = { unpricedRow, shortDayRow, longDayRow }
     view._scrollOffset = 0
     SP._Render.paintRowsOnly(view)
@@ -1196,23 +1198,22 @@ do
     check(math.abs(r1r - pal.textMuted[1]) < 0.01 and math.abs(r1g - pal.textMuted[2]) < 0.01 and math.abs(r1b - pal.textMuted[3]) < 0.01,
         "Unpriced open holding valTop uses pal.textMuted ink instead of gold")
 
-    local r2Txt = view.holdingsCard.rows[2].dayTop:GetText()
-    local r3Txt = view.holdingsCard.rows[3].dayTop:GetText()
-    check(r2Txt:sub(1, 4) == "24h ",
-        "Wide dayTop with <=19 char delta keeps '24h ' prefix (got " .. tostring(r2Txt) .. ")")
-    check(r3Txt:sub(1, 4) ~= "24h " and r3Txt:find("+1,250,000g", 1, true) ~= nil,
-        "Wide dayTop with 20+ char delta omits '24h ' prefix to avoid clipping (got " .. tostring(r3Txt) .. ")")
+    local r2Txt = view.holdingsCard.rows[2].plTop:GetText()
+    local r3Txt = view.holdingsCard.rows[3].plTop:GetText()
+    check(r2Txt:find("+5g (+10.0%)", 1, true) ~= nil and not view.holdingsCard.rows[2].dayTop:IsShown(),
+        "24h mode plTop renders 24H profit cleanly while hiding duplicate dayTop (got " .. tostring(r2Txt) .. ")")
+    check(r3Txt:find("+1,250,000g", 1, true) ~= nil and r3Txt:find("+17.0%", 1, true) ~= nil,
+        "24h mode plTop renders huge 20+ char delta cleanly without clipping (got " .. tostring(r3Txt) .. ")")
+    check(view.holdingsCard.rows[1].plTop:GetText() == "24H -",
+        "Unpriced 24h holding plTop shows '24H -' (got " .. tostring(view.holdingsCard.rows[1].plTop:GetText()) .. ")")
 
-    -- Narrow right col (dayW < 146) omits '24h ' even on short deltas
-    SP.Layout(720, 620)
-    view._filteredRows = { unpricedRow, shortDayRow, longDayRow }
+    -- Switching overviewPeriod -> 'all' updates row.plTop to All-Time profit (+1g 50s (+18.8%))
+    M.GetStore("Normal-Horde").overviewPeriod = "all"
     SP._Render.paintRowsOnly(view)
-    local r2Narrow = view.holdingsCard.rows[2].dayTop:GetText()
-    local r1NarrowDay = view.holdingsCard.rows[1].dayTop:GetText()
-    check(r2Narrow:sub(1, 4) ~= "24h ",
-        "Narrow dayTop (dayW < 146) omits '24h ' prefix (got " .. tostring(r2Narrow) .. ")")
-    check(r1NarrowDay == "-",
-        "Narrow unpriced open dayTop shows '-' without '24h ' (got " .. tostring(r1NarrowDay) .. ")")
+    local r2AllTxt = view.holdingsCard.rows[2].plTop:GetText()
+    check(r2AllTxt:find("+1g 50s (+18.8%)", 1, true) ~= nil and not view.holdingsCard.rows[2].dayTop:IsShown(),
+        "All-time mode plTop switches row profit to All-Time P/L (+1g 50s (+18.8%)), got " .. tostring(r2AllTxt))
+    M.GetStore("Normal-Horde").overviewPeriod = "24h"
 
     view._filteredRows = origList
     view._scrollOffset = origOff
@@ -1269,7 +1270,7 @@ do
     end
 end
 
--- 15. DEGIRO Parity: Overview All time / 24H filter, Smooth Area Fill, Independent Rendement & Portfolio Value
+-- 15. DEGIRO Parity, English Labels, Shared Menu Search & Linked 24H Default Profits
 do
     local function H_dayKey(d) return os.date("!%Y-%m-%d", d * 86400) end
     local origComp = Model and Model.Compute
@@ -1286,29 +1287,92 @@ do
         return origSnap(...)
     end
 
+    -- Verify fresh store + one-time legacy 'all' migration default to '24h', while explicit 'all' persists
+    local freshSt = M.GetStore("FreshTest-Econ")
+    check(freshSt.overviewPeriod == "24h" and freshSt._overviewDefault24hV1 == true,
+        "15a: Fresh economy store defaults overviewPeriod='24h'")
+    MerchantMasterDB.stockPortfolio["LegacyTest-Econ"] = { overviewPeriod = "all" }
+    local migSt = M.GetStore("LegacyTest-Econ")
+    check(migSt.overviewPeriod == "24h" and migSt._overviewDefault24hV1 == true,
+        "15a: Legacy pre-migration store switches one-time default to overviewPeriod='24h'")
+    migSt.overviewPeriod = "all"
+    check(M.GetStore("LegacyTest-Econ").overviewPeriod == "all",
+        "15a: Explicit 'all' choice persists once migrated")
+    MerchantMasterDB.stockPortfolio["FreshTest-Econ"] = nil
+    MerchantMasterDB.stockPortfolio["LegacyTest-Econ"] = nil
+
     SP.Layout(960, 640)
-    M.GetStore("Normal-Horde").overviewPeriod = "all"
+    M.GetStore("Normal-Horde").overviewPeriod = "24h"
     M.GetStore("Normal-Horde").chartMode = "return"
     SP._Render.paintAll(view)
 
-    -- 15a. Overview [All time | 24H] toggle switches dayBadge + subLineFs with 0 BuildSnapshot / AM.Compute calls
-    check(view.heroCard.periodBtns.all ~= nil and view.heroCard.periodBtns["24h"] ~= nil,
-        "15a: heroCard exposes All time and 24H period buttons")
-    check(view.heroCard.subLineFs:GetText():find("All%-time profit") ~= nil,
-        "15a: All time overview shows All-time profit subtitle")
-    local allBadgeTxt = view.heroCard.dayBadge.label and view.heroCard.dayBadge.label:GetText() or ""
-    check(allBadgeTxt:find("7g", 1, true) ~= nil and allBadgeTxt:find("58%.3%%") ~= nil,
-        "15a: All time overview badge shows all-time profit (+7g +58.3%), got " .. tostring(allBadgeTxt))
-
-    view.heroCard.periodBtns["24h"]:Click("LeftButton")
-    check(M.GetStore("Normal-Horde").overviewPeriod == "24h", "15a: Clicking 24H switches overviewPeriod='24h'")
-    check(view.heroCard.subLineFs:GetText() == "24H profit", "15a: 24H overview shows '24H profit'")
+    -- 15a. Overview [24H | All time] toggle drives Overview + Insights + Holdings with 0 BuildSnapshot / AM.Compute calls
+    check(view.heroCard.periodBtns["24h"] ~= nil and view.heroCard.periodBtns.all ~= nil,
+        "15a: heroCard exposes 24H and All time period buttons")
+    check(view.heroCard.subLineFs:GetText() == "24H profit", "15a: 24H default overview shows '24H profit'")
+    check(view.holdingsCard.periodTagFs and view.holdingsCard.periodTagFs:GetText() == "24H Profit",
+        "15a: Holdings header periodTagFs defaults to '24H Profit'")
     local d24Txt = view.heroCard.dayBadge.label and view.heroCard.dayBadge.label:GetText() or ""
     check(d24Txt:find("1g 90s", 1, true) ~= nil and d24Txt:find("8%.7%%") ~= nil,
         "15a: 24H overview badge shows 24H profit (+1g 90s +8.7%), got " .. tostring(d24Txt))
-    check(compCalls == 0 and snapCalls == 0,
-        "15a: Overview All time / 24H toggle executes with 0 AM.Compute and 0 BuildSnapshot calls")
+    local row1_24h = view.holdingsCard.rows[1].plTop:GetText()
+    check(row1_24h:find("1g 90s", 1, true) ~= nil,
+        "15a: Holdings row 1 displays 24H profit (+1g 90s) when overviewPeriod='24h', got " .. tostring(row1_24h))
+
     view.heroCard.periodBtns.all:Click("LeftButton")
+    check(M.GetStore("Normal-Horde").overviewPeriod == "all", "15a: Clicking All time switches overviewPeriod='all'")
+    check(view.heroCard.subLineFs:GetText():find("All%-time profit") ~= nil,
+        "15a: All time overview shows All-time profit subtitle")
+    check(view.holdingsCard.periodTagFs:GetText() == "All-Time Profit",
+        "15a: All time toggle switches Holdings periodTagFs to 'All-Time Profit'")
+    local allBadgeTxt = view.heroCard.dayBadge.label and view.heroCard.dayBadge.label:GetText() or ""
+    check(allBadgeTxt:find("7g", 1, true) ~= nil and allBadgeTxt:find("58%.3%%") ~= nil,
+        "15a: All time overview badge shows all-time profit (+7g +58.3%), got " .. tostring(allBadgeTxt))
+    local row1_all = view.holdingsCard.rows[1].plTop:GetText()
+    check(row1_all:find("7g", 1, true) ~= nil and row1_all:find("58%.3%%") ~= nil,
+        "15a: All time toggle switches Holdings row 1 to All-Time P/L (+7g (+58.3%)), got " .. tostring(row1_all))
+    check(compCalls == 0 and snapCalls == 0,
+        "15a: Overview 24H / All time toggle updates Overview, Insights & Holdings with 0 AM.Compute and 0 BuildSnapshot calls")
+
+    -- Sort by Profit uses active overviewPeriod (24H vs All time)
+    M.GetStore("Normal-Horde").sortCol = "profit"
+    M.GetStore("Normal-Horde").sortAsc = false
+    SP._Render.paintHoldings(view)
+    check(view.holdingsCard.sortBtn:GetText() == "All Profit",
+        "15a: Sort button displays 'All Profit' when overviewPeriod='all'")
+    view.heroCard.periodBtns["24h"]:Click("LeftButton")
+    check(view.holdingsCard.sortBtn:GetText() == "24H Profit",
+        "15a: Sort button switches to '24H Profit' when overviewPeriod='24h'")
+    M.GetStore("Normal-Horde").sortCol = "value"
+    SP._Render.paintHoldings(view)
+
+    -- Shared main menu search (no duplicate right searchBox) + clearHostSearch preserved across Refresh
+    check(view.holdingsCard.searchBox == nil, "15a: Duplicate right-side Holdings searchBox removed cleanly")
+    local function btnLabel(b)
+        local t = (b.GetText and b:GetText()) or ""
+        if t == "" and b.fs and b.fs.GetText then t = b.fs:GetText() or "" end
+        return tostring(t)
+    end
+    local mRetTxt = btnLabel(view.chartCard.modeBtns["return"])
+    local gTitleTxt = tostring(view.gakModal.titleFs:GetText())
+    local btnGakTxt = btnLabel(view.insightCard.btnGak)
+    local gakLblTxt = tostring(view.insightCard.bePanel.gakLblFs:GetText())
+    check(mRetTxt == "Return"
+        and gTitleTxt:find("Avg Cost", 1, true) ~= nil
+        and gTitleTxt:find("GAK", 1, true) == nil
+        and btnGakTxt == "Edit Cost"
+        and gakLblTxt == "Cost:",
+        string.format("15a: English labels used across Return chart toggle, Cost focus panel, and Avg Cost modal (ret=%q title=%q btn=%q lbl=%q)",
+            mRetTxt, gTitleTxt, btnGakTxt, gakLblTxt))
+
+    SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {}, search = "salt" })
+    check(#(view._filteredRows or {}) == 1 and view._filteredRows[1].itemID == 4289,
+        "15a: Main menu search='salt' filters Holdings to 1 row (Salt)")
+    app.ui.searchBox:SetText("salt")
+    view.holdingsCard.resetBtn:Click("LeftButton")
+    check((view._searchQuery or "") == "" and (app.ui.searchBox:GetText() or "") == "",
+        "15a: Holdings Reset button clears shared main menu search even after SP.Refresh replaced ctx")
+    SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {}, search = "" })
 
     -- 15b. Smooth continuous 2px non-overlapping area fill in Rendement & Portfolio Value
     view.chartCard.tfBtns["7d"]:Click("LeftButton")

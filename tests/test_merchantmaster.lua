@@ -5066,6 +5066,162 @@ do
 	if not ok then error(err, 0) end
 end
 
+-- Standing & Unlocks: tradeable Favor recipe scrolls across all professions, AH Value & Customize Columns
+do
+	local app = ns.app
+	local db = MerchantMasterDB
+	local savedPrices, savedLots, savedRewards = db.ahPrices, db.ahLots, db.rewards
+	local savedSource, savedEconomy = db.priceSource, db.economy
+	local savedApplyCut, savedCrateMode = db.applyAHCut, db.crateMode
+	local savedRepCols = db.repColumns
+	local savedTab, savedShown = app.activeTab, app.panel:IsShown()
+	local origGetDailySold = ns.GetDailySold
+	local origBuildRep = ns.BuildReputationOverview
+
+	local alchCamp = nil
+	for _, r in ipairs(ns.RECIPES) do
+		if r.source == "camp" and r.prof == "alchemy" and r.recipeItemID then
+			alchCamp = r
+			break
+		end
+	end
+	local savedAlchBop = alchCamp and ns.ITEM_BOP[alchCamp.recipeItemID]
+
+	local ok, err = pcall(function()
+		local now = time()
+		local market = { _scannedAt = now }
+		db.priceSource, db.economy = "live_ah", "Normal-Horde"
+		db.applyAHCut, db.crateMode = true, "buy"
+		db.ahPrices = { ["Normal-Horde"] = market }
+		db.ahLots = {}
+		db.rewards = db.rewards or {}
+		local function setAH(itemID, price)
+			market[itemID] = { price = price, qty = 5, at = now }
+		end
+
+		-- Seed #1 Waylaid Crate + mat so Est. Favor Gold is live & deterministic
+		local firstCrate = ns.CRATES[1]
+		if firstCrate then
+			if firstCrate.itemID then setAH(firstCrate.itemID, 500) end
+			if firstCrate.bundles then
+				for _, b in ipairs(firstCrate.bundles) do
+					local bid = b.itemID or (b.name and ns.ITEM_IDS_BY_NAME[b.name])
+					if bid then setAH(bid, 100) end
+				end
+			end
+		end
+		-- Seed AH prices for Engineering tradeable recipe 264204 (Schematic: EZ-Thro Wrap) & a synthetic non-BoP Alchemy recipe
+		setAH(264204, 50000)
+		setAH(260794, 15000)
+		check(alchCamp ~= nil and ns.ITEM_BOP[alchCamp.recipeItemID] == true,
+			"Rep test found camp Alchemy recipe scroll initially BoP")
+		if alchCamp then
+			ns.ITEM_BOP[alchCamp.recipeItemID] = nil -- simulate Blizzard flipping an Alchemy Favor recipe non-BoP
+			setAH(alchCamp.recipeItemID, 80000)
+			if alchCamp.outputItemID then setAH(alchCamp.outputItemID, 12000) end
+		end
+		ns.GetDailySold = function(itemID)
+			if itemID == 264204 then return 4.2 end
+			if alchCamp and itemID == alchCamp.recipeItemID then return 1.5 end
+			if itemID == 260794 then return 2.5 end
+			return origGetDailySold(itemID)
+		end
+		ns.InvalidatePriceCache()
+
+		local ov = ns.BuildReputationOverview({
+			repState = { standing = 5, standingName = "Friendly", totalFromNeutral = 4000, playerFaction = "Horde", factionName = "Durotar Supply & Logistics" },
+			profMap = {},
+			profFilter = "all",
+			unlockFilter = "all",
+			rankFilter = 0,
+		})
+		local engRecipeRow, alchRecipeRow, sellableCraftRow = nil, nil, nil
+		local engCount = 0
+		for _, row in ipairs(ov.unlocks or {}) do
+			if row.isRecipeItem then
+				if row.recipeItemID == 264204 then engRecipeRow = row end
+				if alchCamp and row.recipeItemID == alchCamp.recipeItemID then alchRecipeRow = row end
+				if row.prof == "engineering" then engCount = engCount + 1 end
+			elseif not row.isSpecial and row.recipe and row.recipe.outputItemID == 260794 then
+				sellableCraftRow = row
+			end
+		end
+		check(engCount == 8, "BuildReputationOverview surfaces all 8 live non-BoP Engineering Favor recipe scrolls (got " .. tostring(engCount) .. ")")
+		check(engRecipeRow ~= nil and engRecipeRow.ahValue == 50000 and engRecipeRow.favorGoldCost ~= nil
+			and engRecipeRow.craftProfit == (math.floor(50000 * 0.95 + 0.5) - engRecipeRow.favorGoldCost)
+			and engRecipeRow.category == "Engineering (Recipe)" and engRecipeRow.dailySold == 4.2,
+			"Tradeable Engineering recipe row carries ahValue=50000, net flip profit after 5% AH fee minus Est. Favor Gold, and '(Recipe)' category")
+		check(alchRecipeRow ~= nil and alchRecipeRow.ahValue == 80000 and alchRecipeRow.category == "Alchemy (Recipe)",
+			"Non-BoP camp recipes from ANY profession (e.g. Alchemy) dynamically appear with AH Value & flip profit")
+		check(sellableCraftRow ~= nil and sellableCraftRow.ahValue == 15000,
+			"Sellable crafted camp outputs also populate ahValue=15000")
+		check(ov.rankCounts and (ov.rankCounts[0] or 0) > 316,
+			"ov.rankCounts dynamically counts expanded unlocks (" .. tostring(ov.rankCounts and ov.rankCounts[0]) .. ")")
+
+		-- Filtering to tailoring excludes Engineering tradeable recipe rows
+		local ovTailor = ns.BuildReputationOverview({
+			repState = { standing = 5, standingName = "Friendly", totalFromNeutral = 4000, playerFaction = "Horde", factionName = "Durotar Supply & Logistics" },
+			profMap = {}, profFilter = "tailoring", unlockFilter = "all", rankFilter = 0,
+		})
+		local foundEngInTailor = false
+		for _, row in ipairs(ovTailor.unlocks or {}) do
+			if row.isRecipeItem and row.prof == "engineering" then foundEngInTailor = true end
+		end
+		check(not foundEngInTailor, "profFilter='tailoring' excludes Engineering tradeable recipe scrolls")
+
+		-- Restore BoP state cleanly
+		if alchCamp then ns.ITEM_BOP[alchCamp.recipeItemID] = savedAlchBop end
+
+		-- Customizable Columns on Standing & Unlocks (lazy popover, toggle, reorder, reset, 0 BuildReputationOverview calls)
+		check(app.ui.repColSettingsBtn ~= nil and app.ui.repColSettingsPopover ~= nil,
+			"Standing & Unlocks exposes Cols button and Customize Columns popover")
+		check(app.ui.repColSettingsPopover._built == false,
+			"Customize Columns popover for Standing & Unlocks starts lazy/unbuilt at boot")
+
+		local repCalls = 0
+		ns.BuildReputationOverview = function(...)
+			repCalls = repCalls + 1
+			return origBuildRep(...)
+		end
+		app.setTab("rep")
+		repCalls = 0
+		check(app.toggleRepColumnSettings(true) == true and app.ui.repColSettingsPopover._built == true and app.ui.repColSettingsPopover:IsShown(),
+			"Clicking Cols lazily builds and shows Customize Columns popover")
+		check(#(app.ui.repTable.columns or {}) == 11,
+			"repTable exposes all 11 columns including AH Value by default (got " .. tostring(#(app.ui.repTable.columns or {})) .. ")")
+		app.setRepColumnVisible("skill", false)
+		check(#(app.ui.repTable.columns or {}) == 10 and db.repColumns and db.repColumns.hidden.skill == true,
+			"Hiding 'skill' reduces active repTable columns to 10 and persists in MerchantMasterDB.repColumns")
+		app.moveRepColumn("ahValue", -1)
+		local ahPos = nil
+		for idx, c in ipairs(app.ui.repTable.columns or {}) do
+			if c.key == "ahValue" then ahPos = idx; break end
+		end
+		check(ahPos == 6, "Moving 'ahValue' up shifts column index cleanly (got idx=" .. tostring(ahPos) .. ")")
+		app.resetRepColumns()
+		check(#(app.ui.repTable.columns or {}) == 11 and not (db.repColumns and db.repColumns.hidden.skill),
+			"Resetting repTable columns restores all 11 columns cleanly")
+		check(repCalls == 0, "Column customization on repTable incurs 0 BuildReputationOverview recomputations (got " .. tostring(repCalls) .. ")")
+		check(app.toggleRepColumnSettings(false) == false and not app.ui.repColSettingsPopover:IsShown(),
+			"toggleRepColumnSettings(false) hides popover and stays hidden on repeat close calls")
+		check(app.toggleRepColumnSettings(false) == false and not app.ui.repColSettingsPopover:IsShown(),
+			"Repeat toggleRepColumnSettings(false) while already hidden stays hidden")
+	end)
+
+	ns.GetDailySold = origGetDailySold
+	ns.BuildReputationOverview = origBuildRep
+	if alchCamp then ns.ITEM_BOP[alchCamp.recipeItemID] = savedAlchBop end
+	db.ahPrices, db.ahLots, db.rewards = savedPrices, savedLots, savedRewards
+	db.priceSource, db.economy = savedSource, savedEconomy
+	db.applyAHCut, db.crateMode = savedApplyCut, savedCrateMode
+	db.repColumns = savedRepCols
+	if app.applyRepColumnConfig then app.applyRepColumnConfig(db) end
+	ns.InvalidatePriceCache()
+	app.setTab(savedTab)
+	app.panel:SetShown(savedShown)
+	if not ok then error(err, 0) end
+end
+
 local allowedUTF8 = {
 	["·"] = true, ["—"] = true, ["–"] = true, ["…"] = true, ["×"] = true,
 	["é"] = true, ["ê"] = true, ["è"] = true, ["É"] = true, ["ô"] = true, ["à"] = true,

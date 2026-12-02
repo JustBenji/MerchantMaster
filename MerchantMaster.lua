@@ -6685,7 +6685,7 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 	columns = ns.Window.CopyColumns(columns)
 	for _, col in ipairs(columns) do col.minWidth = col.minWidth or math.floor(col.width * 0.70) end
 	app.ui.resizeTables = app.ui.resizeTables or {}
-	local tbl = { columns = columns, colX = {}, headerBtns = {}, tabKey = tabKey, proportional = true }
+	local tbl = { columns = columns, colX = {}, headerBtns = {}, headerBtnsByKey = {}, tabKey = tabKey, proportional = true }
 	tbl.resizeParent = parent
 	app.ui.resizeTables[#app.ui.resizeTables + 1] = tbl
 	local x = 4
@@ -6728,8 +6728,9 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 	end
 
 	local function isRuledGroupCol(idx, total)
+		local activeCols = tbl.columns or columns
 		if hasExplicitGroupBreak then
-			return (columns[idx] and columns[idx].groupBreak == true) and true or false
+			return (activeCols[idx] and activeCols[idx].groupBreak == true) and true or false
 		end
 		if total >= 11 then
 			return idx == 4 or idx == 7 or idx == 11 or idx == 13
@@ -6809,8 +6810,9 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 			end
 			if tbl.ruledVLines then
 				local showV = (style == "t5_ruled")
+				local activeLen = #(tbl.columns or columns)
 				for i, ln in pairs(tbl.ruledVLines) do
-					if showV and tbl.colX[i] then
+					if showV and i <= activeLen and tbl.colX[i] then
 						ln:ClearAllPoints()
 						ln:SetPoint("TOPLEFT", tbl.inset, "TOPLEFT", tbl.colX[i] + 3, 0)
 						ln:SetPoint("BOTTOMLEFT", tbl.inset, "BOTTOMLEFT", tbl.colX[i] + 3, 2)
@@ -6835,31 +6837,35 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 		local blueCol = (pal and pal.accentBlue) or { 0.04, 0.52, 1.0, 1 }
 		local fb = (pal and pal.frameBorder) or { 0.75, 0.56, 0.18, 1 }
 		local chevronPath = (ns.Theme.ASSETS and ns.Theme.ASSETS.icon_chevron_down) or "Interface\\AddOns\\MerchantMaster\\Assets\\apple\\icon_chevron_down"
-		for i, col in ipairs(columns) do
+		local activeCols = tbl.columns or columns
+		local activeCount = #activeCols
+		for i, col in ipairs(activeCols) do
 			local btn = tbl.headerBtns[i]
-			local lbl = col.label or ""
-			local dispLbl = styled and string.upper(lbl) or lbl
-			if st and col.key == st.col then
-				local r255 = math.floor((blueCol[1] or 0.04) * 255 + 0.5)
-				local g255 = math.floor((blueCol[2] or 0.52) * 255 + 0.5)
-				local b255 = math.floor((blueCol[3] or 1.0) * 255 + 0.5)
-				local arrow = st.asc
-					and string.format(" |T%s:9:9:0:0:32:32:0:32:32:0:%d:%d:%d|t", chevronPath, r255, g255, b255)
-					or  string.format(" |T%s:9:9:0:0:32:32:0:32:0:32:%d:%d:%d|t", chevronPath, r255, g255, b255)
-				btn.fs:SetText(dispLbl .. arrow)
-				btn.fs:SetTextColor(activeCol[1], activeCol[2], activeCol[3], 1)
-				btn.bg:SetColorTexture(blueCol[1], blueCol[2], blueCol[3], (style == "t3_strips") and 0.14 or 0.08)
-			else
-				btn.fs:SetText(dispLbl)
-				btn.fs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], mutedCol[4] or 1)
-				btn.bg:SetColorTexture(0, 0, 0, 0)
-			end
-			if btn.sep and pal then
-				if style == "t5_ruled" and isRuledGroupCol(i, #columns) then
-					btn.sep:SetColorTexture(fb[1], fb[2], fb[3], 0.42)
+			if btn then
+				local lbl = col.label or ""
+				local dispLbl = styled and string.upper(lbl) or lbl
+				if st and col.key == st.col then
+					local r255 = math.floor((blueCol[1] or 0.04) * 255 + 0.5)
+					local g255 = math.floor((blueCol[2] or 0.52) * 255 + 0.5)
+					local b255 = math.floor((blueCol[3] or 1.0) * 255 + 0.5)
+					local arrow = st.asc
+						and string.format(" |T%s:9:9:0:0:32:32:0:32:32:0:%d:%d:%d|t", chevronPath, r255, g255, b255)
+						or  string.format(" |T%s:9:9:0:0:32:32:0:32:0:32:%d:%d:%d|t", chevronPath, r255, g255, b255)
+					btn.fs:SetText(dispLbl .. arrow)
+					btn.fs:SetTextColor(activeCol[1], activeCol[2], activeCol[3], 1)
+					btn.bg:SetColorTexture(blueCol[1], blueCol[2], blueCol[3], (style == "t3_strips") and 0.14 or 0.08)
 				else
-					local sepC = pal.glassSep or pal.separator or { 1, 1, 1, 0.08 }
-					btn.sep:SetColorTexture(sepC[1], sepC[2], sepC[3], (sepC[4] or 0.08) * 0.75)
+					btn.fs:SetText(dispLbl)
+					btn.fs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], mutedCol[4] or 1)
+					btn.bg:SetColorTexture(0, 0, 0, 0)
+				end
+				if btn.sep and pal then
+					if style == "t5_ruled" and isRuledGroupCol(i, activeCount) then
+						btn.sep:SetColorTexture(fb[1], fb[2], fb[3], 0.42)
+					else
+						local sepC = pal.glassSep or pal.separator or { 1, 1, 1, 0.08 }
+						btn.sep:SetColorTexture(sepC[1], sepC[2], sepC[3], (sepC[4] or 0.08) * 0.75)
+					end
 				end
 			end
 		end
@@ -6931,6 +6937,7 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 			btn:SetScript("OnLeave", GameTooltip_Hide)
 		end
 		tbl.headerBtns[i] = btn
+		if col.key then tbl.headerBtnsByKey[col.key] = btn end
 	end
 
 	if ns.Theme and ns.Theme.RegisterWidget then
@@ -20504,15 +20511,16 @@ local superListContext = {
 
 	-- Rank Filter Plates above Unlocks Table
 	local rankFilterDefs = {
-		{ rank = 0, label = "All Ranks (316)", w = 106 },
-		{ rank = 4, label = "Neutral (131)",   w = 94 },
-		{ rank = 5, label = "Friendly (83)",   w = 94 },
-		{ rank = 6, label = "Honored (99)",    w = 98 },
-		{ rank = 7, label = "Revered (1)",     w = 92 },
-		{ rank = 8, label = "Exalted (2)",     w = 88 },
+		{ rank = 0, prefix = "All Ranks", label = "All Ranks (316)", w = 106 },
+		{ rank = 4, prefix = "Neutral",   label = "Neutral (131)",   w = 94 },
+		{ rank = 5, prefix = "Friendly",  label = "Friendly (83)",   w = 94 },
+		{ rank = 6, prefix = "Honored",   label = "Honored (99)",    w = 98 },
+		{ rank = 7, prefix = "Revered",   label = "Revered (1)",     w = 92 },
+		{ rank = 8, prefix = "Exalted",   label = "Exalted (2)",     w = 88 },
 	}
 	app.ui.rankBtns = {}
 	local repFiltersBtn
+	local repColSettingsBtn
 	do
 		local rx = 0
 		for _, rd in ipairs(rankFilterDefs) do
@@ -20520,6 +20528,7 @@ local superListContext = {
 			b:SetSize(rd.w, 24)
 			b:SetPoint("TOPLEFT", rx, -180)
 			b:SetText(rd.label)
+			b._rankPrefix = rd.prefix
 			ns.Theme.SkinButton(b, { variant = "secondary", pill = true, fontSize = 11 })
 			local targetRank = rd.rank
 			b:SetScript("OnClick", function()
@@ -20532,8 +20541,24 @@ local superListContext = {
 		local repResetBtn = app.createResetFiltersButton(repView, "repResetBtn", "resetRepViewFilters")
 		repResetBtn:SetPoint("TOPLEFT", rx, -180)
 		repFiltersBtn = app.createFiltersButton(repView, "repFiltersBtn", repResetBtn, true)
+
+		repColSettingsBtn = ns.Theme.CreatePlateButton(repView, "Cols", 54, 24, { variant = "secondary", pill = true, fontSize = 11 })
+		repColSettingsBtn:SetPoint("LEFT", repFiltersBtn, "RIGHT", 6, 0)
+		repColSettingsBtn:SetScript("OnClick", function()
+			if app.toggleRepColumnSettings then app.toggleRepColumnSettings() end
+		end)
+		repColSettingsBtn:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+			GameTooltip:AddLine("Customize Columns", 1, 0.82, 0)
+			GameTooltip:AddLine("Show, hide, and reorder Standing & Unlocks table columns.", 1, 1, 1, true)
+			ns._mmHostAnim.LiftTooltip(GameTooltip)
+			GameTooltip:Show()
+		end)
+		repColSettingsBtn:SetScript("OnLeave", GameTooltip_Hide)
+		app.ui.repColSettingsBtn = repColSettingsBtn
+
 		app.ui.repHintFs = repView:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-		app.ui.repHintFs:SetPoint("LEFT", repFiltersBtn, "RIGHT", 8, 0)
+		app.ui.repHintFs:SetPoint("LEFT", repColSettingsBtn, "RIGHT", 8, 0)
 		app.ui.repHintFs:SetPoint("RIGHT", repView, "TOPRIGHT", -4, -192)
 		app.ui.repHintFs:SetJustifyH("RIGHT")
 		app.ui.repHintFs:SetWordWrap(false)
@@ -20579,31 +20604,58 @@ local superListContext = {
 		if app.ui.repHintFs and pal.textSecondary then
 			app.ui.repHintFs:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], 1)
 		end
+		if app._themeRepColumnPopover then
+			app._themeRepColumnPopover()
+		end
 	end)
 
-	-- 10 Columns: 4 + (214+98+76+46+56+72+90+90+68+142) + 9*5 = 1001px <= 1048px (minSum 733px <= 756px at 1024px)
+	-- 11 Columns: 4 + (114+58+50+34+42+50+68+68+72+48+82) + 10*5 = 740px <= 756px at 1024px
 	local UNLOCK_COLS = {
-		{ key = "name",          label = "Unlocked Reward / Recipe", width = 214, minWidth = 128, align = "LEFT",   hint = "Camp vendor recipe, mount, pet, toy or tabard" },
-		{ key = "category",      label = "Type / Prof",              width = 98,  minWidth = 64,  align = "LEFT",   hint = "Profession or reward category" },
-		{ key = "repSort",       label = "Rep Rank",                 width = 76,  minWidth = 54,  align = "LEFT",   hint = "Required Merchant Reputation standing" },
-		{ key = "skill",         label = "Skill",                    width = 46,  minWidth = 36,  align = "RIGHT",  hint = "Required Profession Skill rank" },
-		{ key = "sellableSort",  label = "Sellable",                 width = 56,  minWidth = 44,  align = "CENTER", defaultAsc = false, hint = "Whether crafted output can be sold on AH" },
-		{ key = "favorCost",     label = "Favor Cost",               width = 72,  minWidth = 54,  align = "RIGHT",  hint = "Merchant's Favor currency needed to buy from camp vendor" },
-		{ key = "favorGoldCost", label = "Est. Favor Gold",          width = 90,  minWidth = 78,  align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Estimated gold cost of those Favor tokens using #1 Waylaid Crate" },
-		{ key = "craftProfit",   label = "Craft Profit",             width = 90,  minWidth = 82,  align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_writs", hint = "Per-craft net AH profit once learned (for sellable recipes)" },
-		{ key = "dailySold",     label = "Sales / Day",              width = 68,  minWidth = 52,  align = "RIGHT",  defaultAsc = false, hint = "Average daily sales of crafted output" },
-		{ key = "statusSort",    label = "Status",                   width = 142, minWidth = 92,  align = "LEFT",   hint = "Current unlock state on your character" },
+		{ key = "name",          label = "Unlocked Reward / Recipe", width = 200, minWidth = 114, align = "LEFT",   locked = true, hint = "Camp vendor recipe, tradeable recipe scroll, mount, pet, toy or tabard" },
+		{ key = "category",      label = "Type / Prof",              width = 96,  minWidth = 58,  align = "LEFT",   hint = "Profession, tradeable recipe scroll, or reward category" },
+		{ key = "repSort",       label = "Rep Rank",                 width = 70,  minWidth = 50,  align = "LEFT",   hint = "Required Merchant Reputation standing" },
+		{ key = "skill",         label = "Skill",                    width = 42,  minWidth = 34,  align = "RIGHT",  hint = "Required Profession Skill rank" },
+		{ key = "sellableSort",  label = "Sellable",                 width = 52,  minWidth = 42,  align = "CENTER", defaultAsc = false, hint = "Whether crafted output or recipe scroll can be sold on AH" },
+		{ key = "favorCost",     label = "Favor Cost",               width = 66,  minWidth = 50,  align = "RIGHT",  hint = "Merchant's Favor currency needed to buy from camp vendor" },
+		{ key = "favorGoldCost", label = "Est. Favor Gold",          width = 84,  minWidth = 68,  align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Estimated gold cost of those Favor tokens using #1 Waylaid Crate" },
+		{ key = "ahValue",       label = "AH Value",                 width = 84,  minWidth = 68,  align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_writs", hint = "Live Auction House buyout value for sellable crafted items and tradeable Favor recipes" },
+		{ key = "craftProfit",   label = "Net Profit",               width = 86,  minWidth = 72,  align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_writs", hint = "Crafted items: per-craft net AH profit. Tradeable recipes: net AH flip profit (after 5% fee minus Est. Favor Gold)" },
+		{ key = "dailySold",     label = "Sales / Day",              width = 64,  minWidth = 48,  align = "RIGHT",  defaultAsc = false, hint = "Average daily AH sales of crafted output or tradeable recipe scroll" },
+		{ key = "statusSort",    label = "Status",                   width = 114, minWidth = 82,  align = "LEFT",   hint = "Current unlock or AH flip availability on your character" },
 	}
+	local REP_MASTER_BY_KEY = {}
+	for _, cDef in ipairs(UNLOCK_COLS) do
+		REP_MASTER_BY_KEY[cDef.key] = cDef
+	end
+	local repColEpoch = 1
+	local function syncRepRowCells(r)
+		local tbl = app.ui.repTable
+		if not (r and r.cellsByKey and tbl) then return end
+		local visMap = {}
+		r.cells = r.cells or {}
+		for k in ipairs(r.cells) do r.cells[k] = nil end
+		for i, col in ipairs(tbl.columns or {}) do
+			local c = r.cellsByKey[col.key]
+			r.cells[i] = c
+			visMap[col.key] = true
+			if c and c.Show then c:Show() end
+		end
+		for k, c in pairs(r.cellsByKey) do
+			if not visMap[k] and c and c.Hide then c:Hide() end
+		end
+		r._repColEpoch = repColEpoch
+		r._layoutEpoch = nil
+	end
 
 	app.ui.repTable = createSortableTable(repView, -210, "rep", UNLOCK_COLS, function(r, data, tbl)
-		if not r.cells then
+		if not r.cellsByKey then
 			applyRowHighlight(r)
-			r.cells = {}
-			for i, col in ipairs(tbl.columns) do
-				if i == 1 then
+			r.cellsByKey = {}
+			for idx, col in ipairs(UNLOCK_COLS) do
+				if col.key == "name" then
 					local btn = CreateFrame("Button", nil, r)
 					btn:SetSize(col.width, ROW_H)
-					btn:SetPoint("LEFT", r, "LEFT", tbl.colX[i], 0)
+					btn:SetPoint("LEFT", r, "LEFT", tbl.colX[idx] or 4, 0)
 					btn.icon = btn:CreateTexture(nil, "ARTWORK")
 					btn.icon:SetSize(16, 16)
 					btn.icon:SetPoint("LEFT", 0, 0)
@@ -20613,6 +20665,8 @@ local superListContext = {
 					btn.fs:SetPoint("RIGHT", 0, 0)
 					btn.fs:SetJustifyH("LEFT")
 					btn.fs:SetWordWrap(false)
+					applySafeFont(btn.fs, 11, "regular")
+					ns.Theme.AutoThemeText(btn.fs)
 					btn:SetScript("OnEnter", function(self)
 						local d = self:GetParent().data
 						if not d then return end
@@ -20623,6 +20677,12 @@ local superListContext = {
 							GameTooltip:SetHyperlink("item:" .. d.itemID)
 						else
 							GameTooltip:AddLine(d.name, 1, 0.82, 0)
+						end
+						if d.ahValue ~= nil then
+							GameTooltip:AddDoubleLine("AH Value:", ns.FormatMoneyCompact(d.ahValue, false, "table_writs"), 0.85, 0.85, 0.85, 1, 0.9, 0.45)
+						end
+						if d.isRecipeItem and d.craftProfit ~= nil then
+							GameTooltip:AddDoubleLine("Net Flip Profit (after 5% AH cut):", ns.FormatMoneyCompact(d.craftProfit, true, "table_writs"), 0.85, 0.85, 0.85, 0.35, 1, 0.45)
 						end
 						if d.note then
 							GameTooltip:AddLine(" ")
@@ -20645,25 +20705,52 @@ local superListContext = {
 						local d = self:GetParent().data
 						if d and d.sellable and d.itemID then app.searchAH(d.name, 1, d.itemID) end
 					end)
-					r.cells[i] = btn
+					r.cellsByKey[col.key] = btn
 				else
 					local fs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 					fs:SetSize(col.width, ROW_H)
-					fs:SetPoint("LEFT", r, "LEFT", tbl.colX[i], 0)
+					fs:SetPoint("LEFT", r, "LEFT", tbl.colX[idx] or 4, 0)
 					fs:SetJustifyH(col.align)
 					fs:SetWordWrap(false)
-					r.cells[i] = fs
+					applySafeFont(fs, 11, "regular")
+					ns.Theme.AutoThemeText(fs)
+					if col.align == "RIGHT" then
+						fs._mmInsetWrapped = true
+						fs._mmCellInset = 3
+						local origSP, origSW = fs.SetPoint, fs.SetWidth
+						if origSP then
+							fs.SetPoint = function(self, pt, rel, relPt, x, y, ...)
+								if pt == "LEFT" and type(x) == "number" then
+									return origSP(self, pt, rel, relPt, x + 3, y, ...)
+								end
+								return origSP(self, pt, rel, relPt, x, y, ...)
+							end
+						end
+						if origSW then
+							fs.SetWidth = function(self, w)
+								local nw = tonumber(w)
+								if nw then return origSW(self, nw > 6 and (nw - 6) or math.max(0, nw)) end
+								return origSW(self, w)
+							end
+						end
+					end
+					r.cellsByKey[col.key] = fs
 				end
 			end
+		end
+		if r._repColEpoch ~= repColEpoch then
+			syncRepRowCells(r)
 		end
 
 		r.data = data
 		r.stripe:SetColorTexture(0, 0, 0, 0)
 
-		local nCol = data.isSpecial and ns.Theme.PalHex("hexBlue", "0091ff") or ns.Theme.PalHex("hexPositive", "30d158")
-		r.cells[1].icon:SetTexture(data.icon)
-		r.cells[1].fs:SetText(nCol .. data.name .. "|r")
-		r.cells[2]:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. data.category .. "|r")
+		local nCol = data.isSpecial and ns.Theme.PalHex("hexBlue", "0091ff")
+			or (data.isRecipeItem and ns.Theme.PalHex("hexGold", "ffd60a") or ns.Theme.PalHex("hexPositive", "30d158"))
+		local mutedDash = ns.Theme.PalHex("hexMuted", "98989d") .. "-|r"
+		r.cellsByKey.name.icon:SetTexture(data.icon)
+		r.cellsByKey.name.fs:SetText(nCol .. data.name .. "|r")
+		r.cellsByKey.category:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. data.category .. "|r")
 		local rColors = {
 			[4] = ns.Theme.PalHex("hexText", "ffffff"),
 			[5] = ns.Theme.PalHex("hexPositive", "30d158"),
@@ -20671,23 +20758,387 @@ local superListContext = {
 			[7] = ns.Theme.PalHex("hexPurple", "bf5af2"),
 			[8] = ns.Theme.PalHex("hexWarning", "ff9230"),
 		}
-		r.cells[3]:SetText((rColors[data.rep] or ns.Theme.PalHex("hexText", "ffffff")) .. data.repName .. "|r")
-		r.cells[4]:SetText(data.skill and tostring(data.skill) or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r"))
-		r.cells[5]:SetText(data.sellable and (ns.Theme.PalHex("hexPositive", "30d158") .. "Yes|r") or (ns.Theme.PalHex("hexMuted", "98989d") .. "No|r"))
+		r.cellsByKey.repSort:SetText((rColors[data.rep] or ns.Theme.PalHex("hexText", "ffffff")) .. data.repName .. "|r")
+		r.cellsByKey.skill:SetText(data.skill and tostring(data.skill) or mutedDash)
+		r.cellsByKey.sellableSort:SetText(data.sellable and (ns.Theme.PalHex("hexPositive", "30d158") .. "Yes|r") or (ns.Theme.PalHex("hexMuted", "98989d") .. "No|r"))
 		local fIcon = favorIconMarkup()
-		r.cells[6]:SetText((data.favorCost and data.favorCost > 0) and (tostring(data.favorCost) .. (fIcon ~= "" and (" " .. fIcon) or " F")) or (ns.Theme.PalHex("hexPositive", "30d158") .. "Free|r"))
-		r.cells[7]:SetText(data.favorGoldCost ~= nil and ns.FormatMoneyCompact(data.favorGoldCost, false, "table_writs") or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r"))
-		r.cells[8]:SetText(data.craftProfit ~= nil and ns.FormatMoneyCompact(data.craftProfit, true, "table_writs") or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r"))
-		r.cells[9]:SetText(themeText(ns.Theme.FormatSalesPerDay(data.dailySold)))
-		r.cells[10]:SetText(themeText(data.statusText or ""))
+		r.cellsByKey.favorCost:SetText((data.favorCost and data.favorCost > 0) and (tostring(data.favorCost) .. (fIcon ~= "" and (" " .. fIcon) or " F")) or (ns.Theme.PalHex("hexPositive", "30d158") .. "Free|r"))
+		r.cellsByKey.favorGoldCost:SetText(data.favorGoldCost ~= nil and ns.FormatMoneyCompact(data.favorGoldCost, false, "table_writs") or mutedDash)
+		r.cellsByKey.ahValue:SetText(data.ahValue ~= nil and ns.FormatMoneyCompact(data.ahValue, false, "table_writs") or mutedDash)
+		r.cellsByKey.craftProfit:SetText(data.craftProfit ~= nil and ns.FormatMoneyCompact(data.craftProfit, true, "table_writs") or mutedDash)
+		r.cellsByKey.dailySold:SetText(themeText(ns.Theme.FormatSalesPerDay(data.dailySold)))
+		r.cellsByKey.statusSort:SetText(themeText(data.statusText or ""))
+	end, nil, { preparedCells = true })
+
+	-- Customizable Columns persistence, lazy popover, and zero-recompute live table relayout
+	local function normalizeRepColumnConfig(db)
+		local raw = (type(db) == "table" and type(db.repColumns) == "table") and db.repColumns or nil
+		if type(db) == "table" and type(db.repColumns) ~= "table" then
+			raw = { order = {}, hidden = {} }
+			db.repColumns = raw
+		end
+		raw = raw or { order = {}, hidden = {} }
+		raw.order = type(raw.order) == "table" and raw.order or {}
+		raw.hidden = type(raw.hidden) == "table" and raw.hidden or {}
+		local seen, order = { name = true }, { "name" }
+		for _, k in ipairs(raw.order) do
+			if k ~= "name" and REP_MASTER_BY_KEY[k] and not seen[k] then
+				seen[k] = true
+				order[#order + 1] = k
+			end
+		end
+		for _, col in ipairs(UNLOCK_COLS) do
+			if not seen[col.key] then
+				seen[col.key] = true
+				order[#order + 1] = col.key
+			end
+		end
+		raw.order = order
+		raw.hidden.name = nil
+		return raw
+	end
+
+	local repPop = CreateFrame("Frame", nil, repView)
+	local repRowsPerCol = math.ceil(#UNLOCK_COLS / 2)
+	local repColW, repColGap = 216, 12
+	repPop:SetSize(12 + repColW * 2 + repColGap + 12, 48 + repRowsPerCol * 24 + 8)
+	repPop:SetPoint("TOPRIGHT", repColSettingsBtn, "BOTTOMRIGHT", 0, -6)
+	if repPop.SetFrameStrata then repPop:SetFrameStrata("DIALOG") end
+	if repView.GetFrameLevel and repPop.SetFrameLevel then repPop:SetFrameLevel((repView:GetFrameLevel() or 1) + 40) end
+	if repPop.EnableMouse then repPop:EnableMouse(true) end
+	if repPop.SetClampedToScreen then repPop:SetClampedToScreen(true) end
+	repPop:Hide()
+	repPop.rows = {}
+	repPop._built = false
+	app.ui.repColSettingsPopover = repPop
+
+	local function disableRepPopEsc(clearPending)
+		repPop:SetScript("OnKeyDown", nil)
+		if clearPending then repPop._pendingKeyDisable = false end
+		if InCombatLockdown and InCombatLockdown() then
+			repPop._pendingKeyDisable = true
+			if repPop.RegisterEvent then repPop:RegisterEvent("PLAYER_REGEN_ENABLED") end
+			return
+		end
+		if repPop.SetPropagateKeyboardInput then repPop:SetPropagateKeyboardInput(true) end
+		if repPop.EnableKeyboard then repPop:EnableKeyboard(false) end
+	end
+	local function isOverRepWidget(f)
+		if not (f and f.IsShown and f:IsShown()) then return false end
+		if f.IsMouseOver and f:IsMouseOver() then return true end
+		return false
+	end
+	repPop:SetScript("OnEvent", function(self, event)
+		if event == "PLAYER_REGEN_DISABLED" then
+			disableRepPopEsc(true)
+		elseif event == "PLAYER_REGEN_ENABLED" then
+			if self._pendingKeyDisable or not self:IsShown() then
+				disableRepPopEsc(true)
+				if not self:IsShown() then self:UnregisterEvent("PLAYER_REGEN_ENABLED") end
+			else
+				if self.EnableKeyboard then self:EnableKeyboard(true) end
+				if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(false) end
+			end
+		elseif event == "GLOBAL_MOUSE_DOWN" then
+			if not isOverRepWidget(self) and not isOverRepWidget(repColSettingsBtn) then
+				app.toggleRepColumnSettings(false)
+			end
+		end
 	end)
+	local function enableRepPopEsc()
+		if repPop._pendingKeyDisable then repPop._pendingKeyDisable = false end
+		if InCombatLockdown and InCombatLockdown() then
+			if repPop.RegisterEvent then repPop:RegisterEvent("PLAYER_REGEN_ENABLED") end
+			return
+		end
+		if repPop.EnableKeyboard then repPop:EnableKeyboard(true) end
+		if repPop.SetPropagateKeyboardInput then repPop:SetPropagateKeyboardInput(false) end
+		repPop:SetScript("OnKeyDown", function(self, key)
+			if not (issecretvalue and issecretvalue(key)) and key == "ESCAPE" then
+				app.toggleRepColumnSettings(false)
+			end
+		end)
+	end
+	repPop:HookScript("OnShow", function(self)
+		self:RegisterEvent("GLOBAL_MOUSE_DOWN")
+		self:RegisterEvent("PLAYER_REGEN_DISABLED")
+		enableRepPopEsc()
+	end)
+	repPop:HookScript("OnHide", function(self)
+		self:UnregisterEvent("GLOBAL_MOUSE_DOWN")
+		self:UnregisterEvent("PLAYER_REGEN_DISABLED")
+		disableRepPopEsc(false)
+		if not self._pendingKeyDisable then
+			self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+		end
+	end)
+
+	local function refreshRepColPopover()
+		if not repPop._built then return end
+		local cfg = normalizeRepColumnConfig(MerchantMasterDB)
+		local pal = getPal()
+		local tc = (pal and pal.text) or { 0.96, 0.96, 0.97, 1 }
+		local mc = (pal and (pal.textTertiary or pal.textMuted)) or { 0.56, 0.56, 0.60, 1 }
+		local acc = (pal and pal.accentBlue) or { 0.04, 0.52, 1.0, 1 }
+		for idx, row in ipairs(repPop.rows or {}) do
+			local key = cfg.order[idx]
+			local col = key and REP_MASTER_BY_KEY[key]
+			if col then
+				row._colKey = key
+				row:Show()
+				local vis = col.locked or (cfg.hidden[key] ~= true)
+				row.label:SetText(col.label)
+				row.label:SetTextColor(vis and tc[1] or mc[1], vis and tc[2] or mc[2], vis and tc[3] or mc[3], 1)
+				if vis then
+					if row.checkBtn.bg and row.checkBtn.bg.fill then
+						row.checkBtn.bg.fill:SetVertexColor(acc[1], acc[2], acc[3], 0.88)
+					elseif row.checkBtn.bg and row.checkBtn.bg.SetColorTexture then
+						row.checkBtn.bg:SetColorTexture(acc[1], acc[2], acc[3], 0.88)
+					end
+					if row.checkBtn.tick then row.checkBtn.tick:Show() end
+				else
+					if row.checkBtn.bg and row.checkBtn.bg.fill then
+						row.checkBtn.bg.fill:SetVertexColor(0.47, 0.47, 0.50, 0.16)
+					elseif row.checkBtn.bg and row.checkBtn.bg.SetColorTexture then
+						row.checkBtn.bg:SetColorTexture(0.47, 0.47, 0.50, 0.16)
+					end
+					if row.checkBtn.tick then row.checkBtn.tick:Hide() end
+				end
+				if row.checkBtn.SetEnabled then row.checkBtn:SetEnabled(not col.locked) end
+				local canUp = (not col.locked) and idx > 2
+				local canDn = (not col.locked) and idx < #cfg.order
+				if row.upBtn.SetEnabled then row.upBtn:SetEnabled(canUp) end
+				if row.downBtn.SetEnabled then row.downBtn:SetEnabled(canDn) end
+				if row.upBtn.icon then row.upBtn.icon:SetVertexColor(canUp and tc[1] or mc[1], canUp and tc[2] or mc[2], canUp and tc[3] or mc[3], canUp and 0.9 or 0.3) end
+				if row.downBtn.icon then row.downBtn.icon:SetVertexColor(canDn and tc[1] or mc[1], canDn and tc[2] or mc[2], canDn and tc[3] or mc[3], canDn and 0.9 or 0.3) end
+			else
+				row._colKey = nil
+				row:Hide()
+			end
+		end
+	end
+
+	local function themeRepColPopover()
+		if not repPop._built then return end
+		local pal = getPal()
+		local sep = (pal and (pal.glassSep or pal.separator)) or { 1, 1, 1, 0.08 }
+		if repPop.surface and repPop.surface.UpdateTheme and pal then
+			repPop.surface:UpdateTheme(pal.cardBg, pal.borderStrong)
+		end
+		if repPop.title and pal and pal.text then
+			repPop.title:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1)
+		end
+		if repPop.sep then
+			repPop.sep:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.08)
+		end
+		refreshRepColPopover()
+	end
+	app._themeRepColumnPopover = themeRepColPopover
+
+	local function ensureRepColPopoverBuilt()
+		if repPop._built then return end
+		repPop._built = true
+		local T = ns.Theme
+		local chevPath = (T and T.ASSETS and T.ASSETS.icon_chevron_down) or "Interface\\AddOns\\MerchantMaster\\Assets\\apple\\icon_chevron_down"
+		local checkIconPath = (T and T.ASSETS and T.ASSETS.icon_check) or "Interface\\AddOns\\MerchantMaster\\Assets\\apple\\icon_check"
+		local pillTexPath = T and T.ASSETS and T.ASSETS.pill_fill
+		if type(T) == "table" and type(T.NineApple) == "function" then
+			repPop.surface = T.NineApple(repPop, "glass_r12", "cardBg", "borderStrong", { layer = "BACKGROUND", sub = -1, noSpecular = true })
+		end
+		repPop.title = repPop:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		repPop.title:SetPoint("TOPLEFT", repPop, "TOPLEFT", 14, -12)
+		applySafeFont(repPop.title, 13, "semibold")
+		repPop.title:SetText("Customize Columns")
+		repPop.title:SetWordWrap(false)
+		repPop.closeBtn = T.CreatePlateButton(repPop, "", 22, 22, { variant = "ghost", pill = true, icon = (T and T.ASSETS and T.ASSETS.icon_close) or "close", iconSize = 11 })
+		repPop.closeBtn:SetPoint("TOPRIGHT", repPop, "TOPRIGHT", -10, -8)
+		repPop.closeBtn:SetScript("OnClick", function() app.toggleRepColumnSettings(false) end)
+		repPop.resetBtn = T.CreatePlateButton(repPop, "Reset", 50, 22, { variant = "secondary", pill = true, fontSize = 11 })
+		repPop.resetBtn:SetPoint("RIGHT", repPop.closeBtn, "LEFT", -6, 0)
+		repPop.resetBtn:SetScript("OnClick", function() app.resetRepColumns() end)
+		repPop.sep = repPop:CreateTexture(nil, "BORDER")
+		repPop.sep:SetPoint("TOPLEFT", repPop, "TOPLEFT", 10, -38)
+		repPop.sep:SetPoint("TOPRIGHT", repPop, "TOPRIGHT", -10, -38)
+		repPop.sep:SetHeight(1)
+
+		for idx = 1, #UNLOCK_COLS do
+			local colIdx = (idx <= repRowsPerCol) and 0 or 1
+			local rowInCol = (idx <= repRowsPerCol) and (idx - 1) or (idx - repRowsPerCol - 1)
+			local row = CreateFrame("Frame", nil, repPop)
+			row:SetSize(repColW, 24)
+			row:SetPoint("TOPLEFT", repPop, "TOPLEFT", 12 + colIdx * (repColW + repColGap), -46 - rowInCol * 24)
+
+			local chk = CreateFrame("Button", nil, row)
+			chk:SetSize(16, 16)
+			chk:SetPoint("LEFT", row, "LEFT", 4, 0)
+			if type(T) == "table" and type(T.RoundRect) == "function" and pillTexPath then
+				chk.bg = T.RoundRect(chk, chk, "BACKGROUND", 0, 5, 0, 0.47, 0.47, 0.50, 0.16, pillTexPath)
+			else
+				chk.bg = chk:CreateTexture(nil, "BACKGROUND")
+				chk.bg:SetAllPoints()
+				chk.bg:SetColorTexture(0.47, 0.47, 0.50, 0.16)
+			end
+			chk.tick = chk:CreateTexture(nil, "OVERLAY", nil, 1)
+			chk.tick:SetSize(10, 10)
+			chk.tick:SetPoint("CENTER", 0, 0)
+			chk.tick:SetTexture(checkIconPath)
+			chk:SetScript("OnClick", function()
+				local k = row._colKey
+				if not k or k == "name" then return end
+				local cfg = normalizeRepColumnConfig(MerchantMasterDB)
+				app.setRepColumnVisible(k, cfg.hidden[k] == true)
+			end)
+
+			local downBtn = CreateFrame("Button", nil, row)
+			downBtn:SetSize(20, 20)
+			downBtn:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+			downBtn.icon = downBtn:CreateTexture(nil, "ARTWORK")
+			downBtn.icon:SetSize(10, 10)
+			downBtn.icon:SetPoint("CENTER", 0, 0)
+			downBtn.icon:SetTexture(chevPath)
+			if downBtn.icon.SetTexCoord then downBtn.icon:SetTexCoord(0, 1, 0, 1) end
+			downBtn:SetScript("OnClick", function()
+				if row._colKey then app.moveRepColumn(row._colKey, 1) end
+			end)
+
+			local upBtn = CreateFrame("Button", nil, row)
+			upBtn:SetSize(20, 20)
+			upBtn:SetPoint("RIGHT", downBtn, "LEFT", -2, 0)
+			upBtn.icon = upBtn:CreateTexture(nil, "ARTWORK")
+			upBtn.icon:SetSize(10, 10)
+			upBtn.icon:SetPoint("CENTER", 0, 0)
+			upBtn.icon:SetTexture(chevPath)
+			if upBtn.icon.SetTexCoord then upBtn.icon:SetTexCoord(0, 1, 1, 0) end
+			upBtn:SetScript("OnClick", function()
+				if row._colKey then app.moveRepColumn(row._colKey, -1) end
+			end)
+
+			local lbl = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			lbl:SetPoint("LEFT", chk, "RIGHT", 8, 0)
+			lbl:SetPoint("RIGHT", upBtn, "LEFT", -6, 0)
+			lbl:SetJustifyH("LEFT")
+			lbl:SetWordWrap(false)
+			applySafeFont(lbl, 12, "regular")
+
+			row.checkBtn, row.upBtn, row.downBtn, row.label = chk, upBtn, downBtn, lbl
+			repPop.rows[idx] = row
+		end
+	end
+
+	local lastAppliedRepDB = nil
+	function app.applyRepColumnConfig(db)
+		local tbl = app.ui.repTable
+		if not tbl then return end
+		local targetDB = db or MerchantMasterDB
+		lastAppliedRepDB = targetDB
+		local cfg = normalizeRepColumnConfig(targetDB)
+		local activeCols, baseWidths, headerBtns = {}, {}, {}
+		local visSet = {}
+		for _, k in ipairs(cfg.order) do
+			local def = REP_MASTER_BY_KEY[k]
+			if def and (def.locked or cfg.hidden[k] ~= true) then
+				local cp = {}
+				for fk, fv in pairs(def) do cp[fk] = fv end
+				local idx = #activeCols + 1
+				activeCols[idx] = cp
+				baseWidths[idx] = cp.width
+				local hb = tbl.headerBtnsByKey and tbl.headerBtnsByKey[k]
+				headerBtns[idx] = hb
+				if hb and hb.Show then hb:Show() end
+				visSet[k] = true
+			end
+		end
+		for k, hb in pairs(tbl.headerBtnsByKey or {}) do
+			if not visSet[k] and hb and hb.Hide then hb:Hide() end
+		end
+		for i = #activeCols + 1, #tbl.colX do
+			tbl.colX[i] = nil
+		end
+		tbl.columns = activeCols
+		tbl.baseWidths = baseWidths
+		tbl.headerBtns = headerBtns
+		tbl._layoutDirty = true
+		repColEpoch = repColEpoch + 1
+		if tbl.scrollBox and tbl.scrollBox.ForEachFrame then
+			tbl.scrollBox:ForEachFrame(function(r)
+				if r.cellsByKey then syncRepRowCells(r) end
+			end)
+		end
+		local tblW = (tbl.headerBar and tbl.headerBar.GetWidth and tbl.headerBar:GetWidth()) or 0
+		if tblW <= 100 then
+			tblW = ((repView.GetWidth and repView:GetWidth()) or (mainArea.GetWidth and mainArea:GetWidth()) or 1060) - 24
+		end
+		if ns.Window and ns.Window.LayoutTable and tblW > 100 then
+			ns.Window.LayoutTable(tbl, tblW, 1, true)
+		end
+		tbl.updateHeaders()
+		refreshRepColPopover()
+	end
+	app._lastRepColDB = function() return lastAppliedRepDB end
+
+	function app.getRepColumnConfig()
+		local cfg = normalizeRepColumnConfig(MerchantMasterDB)
+		local ord, hid = {}, {}
+		for i, k in ipairs(cfg.order) do ord[i] = k end
+		for k, v in pairs(cfg.hidden) do if v then hid[k] = true end end
+		return { order = ord, hidden = hid }
+	end
+
+	function app.setRepColumnVisible(key, visible)
+		if key == "name" or not REP_MASTER_BY_KEY[key] then return false end
+		local cfg = normalizeRepColumnConfig(MerchantMasterDB)
+		cfg.hidden[key] = (visible == false) and true or nil
+		app.applyRepColumnConfig(MerchantMasterDB)
+		return true
+	end
+
+	function app.moveRepColumn(key, delta)
+		if key == "name" or not REP_MASTER_BY_KEY[key] then return false end
+		local step = tonumber(delta)
+		if not step or step == 0 then return false end
+		local cfg = normalizeRepColumnConfig(MerchantMasterDB)
+		local pos
+		for i, k in ipairs(cfg.order) do if k == key then pos = i; break end end
+		if not pos then return false end
+		local target = math.max(2, math.min(#cfg.order, pos + step))
+		if target == pos then return false end
+		table.remove(cfg.order, pos)
+		table.insert(cfg.order, target, key)
+		app.applyRepColumnConfig(MerchantMasterDB)
+		return true
+	end
+
+	function app.resetRepColumns()
+		local cfg = normalizeRepColumnConfig(MerchantMasterDB)
+		cfg.order = {}
+		for i, col in ipairs(UNLOCK_COLS) do cfg.order[i] = col.key end
+		cfg.hidden = {}
+		app.applyRepColumnConfig(MerchantMasterDB)
+		return true
+	end
+
+	function app.toggleRepColumnSettings(force)
+		if not repPop then return false end
+		local show
+		if force ~= nil then
+			show = (force == true)
+		else
+			show = not repPop:IsShown()
+		end
+		if show then
+			ensureRepColPopoverBuilt()
+			themeRepColPopover()
+		end
+		repPop:SetShown(show)
+		return show
+	end
 
 	local function layoutRepFilterBar()
 		local w = (repView.GetWidth and repView:GetWidth()) or 0
 		if w < 200 then
 			w = (mainArea.GetWidth and mainArea:GetWidth()) or 1060
 		end
-		local wrapHint = (w < 1180)
+		local wrapHint = (w < 1220)
 		if app.ui.repHintFs then
 			app.ui.repHintFs:ClearAllPoints()
 			if wrapHint then
@@ -20695,7 +21146,7 @@ local superListContext = {
 				app.ui.repHintFs:SetPoint("TOPRIGHT", repView, "TOPRIGHT", -4, -209)
 				app.ui.repHintFs:SetJustifyH("LEFT")
 			else
-				app.ui.repHintFs:SetPoint("LEFT", repFiltersBtn, "RIGHT", 8, 0)
+				app.ui.repHintFs:SetPoint("LEFT", repColSettingsBtn or repFiltersBtn, "RIGHT", 8, 0)
 				app.ui.repHintFs:SetPoint("RIGHT", repView, "TOPRIGHT", -4, -192)
 				app.ui.repHintFs:SetJustifyH("RIGHT")
 			end
@@ -20707,6 +21158,9 @@ local superListContext = {
 	app.layoutRepFilterBar = layoutRepFilterBar
 	if repView.HookScript then
 		repView:HookScript("OnSizeChanged", layoutRepFilterBar)
+		repView:HookScript("OnHide", function()
+			if app.toggleRepColumnSettings then app.toggleRepColumnSettings(false) end
+		end)
 	end
 	layoutRepFilterBar()
 end)()
@@ -21694,6 +22148,7 @@ local function applyPanelLayout()
 		if app.sniperProvider and app.sniperProvider.Hide then app.sniperProvider.Hide() end
 		if app.consoleProvider and app.consoleProvider.Hide then app.consoleProvider.Hide() end
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then app.stockPortfolioProvider.CloseModals() end
+		if app.toggleRepColumnSettings then app.toggleRepColumnSettings(false) end
 		if app.ui.subStrip then app.ui.subStrip:SetShown(false) end
 		if app.ui.viewTitleFs then
 			app.ui.viewTitleFs:SetText(VIEW_TITLES[t] or "MerchantMaster")
@@ -21769,6 +22224,7 @@ local function applyPanelLayout()
 		if app.sniperProvider and app.sniperProvider.Hide then app.sniperProvider.Hide() end
 		if app.consoleProvider and app.consoleProvider.Hide then app.consoleProvider.Hide() end
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then app.stockPortfolioProvider.CloseModals() end
+		if app.toggleRepColumnSettings then app.toggleRepColumnSettings(false) end
 		if app.refreshSkinLayout then app.refreshSkinLayout() end
 		return
 	end
@@ -23123,6 +23579,9 @@ function app.setTab(tab)
 	end
 	if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals and tab ~= "stock_portfolio" then
 		app.stockPortfolioProvider.CloseModals()
+	end
+	if app.toggleRepColumnSettings and tab ~= "rep" then
+		app.toggleRepColumnSettings(false)
 	end
 	if app._minimized and tab ~= "bags" and app.setMinimized then
 		app.setMinimized(false, true)
@@ -24504,6 +24963,9 @@ local function refreshPanelImpl()
 		end
 
 		for rk, btn in pairs(app.ui.rankBtns) do
+			if ov.rankCounts and ov.rankCounts[rk] ~= nil and btn._rankPrefix then
+				btn:SetText(string.format("%s (%d)", btn._rankPrefix, ov.rankCounts[rk]))
+			end
 			btn:SetActive(rk == rankFilter)
 		end
 
@@ -24515,6 +24977,9 @@ local function refreshPanelImpl()
 		app.ui.repHintFs:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. writInfo .. "  ·  " .. crateInfo .. "|r")
 		app.ui.statusText:SetText(scanBanner or string.format("%s: %d / 42,000 Rep (%s)", ov.repState.factionName, ov.currentTotalRep, econInfo.label))
 
+		if app.applyRepColumnConfig and app._lastRepColDB and app._lastRepColDB() ~= db then
+			app.applyRepColumnConfig(db)
+		end
 		local st = app.sortState.rep
 		ns.SortRows(ov.unlocks, st.col, st.asc, "repSort", { name = true, category = true })
 		app.ui.repTable.updateHeaders()

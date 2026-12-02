@@ -204,7 +204,12 @@ function M.GetStore(econKey)
     end
     local st = db.stockPortfolio[econ]
     if type(st.tracked) ~= "table" then st.tracked = {} end
-    if st.overviewPeriod ~= "all" and st.overviewPeriod ~= "24h" then st.overviewPeriod = "all" end
+    if not st._overviewDefault24hV1 then
+        st._overviewDefault24hV1 = true
+        st.overviewPeriod = "24h"
+    elseif st.overviewPeriod ~= "all" and st.overviewPeriod ~= "24h" then
+        st.overviewPeriod = "24h"
+    end
     if st.chartMode ~= "value" and st.chartMode ~= "return" then st.chartMode = "return" end
     if st.valueScope ~= "total" and st.valueScope ~= "stocks" then st.valueScope = "total" end
     local validTf = false
@@ -1586,6 +1591,10 @@ function M.ComputePortfolioInsights(openRows, summary)
         totalValue = totalVal,
         topGainer = bestDay or bestPL,
         topLoser = worstDay or worstPL,
+        topGainer24h = bestDay,
+        topLoser24h = worstDay,
+        topGainerAll = bestPL,
+        topLoserAll = worstPL,
         ahFeeDrag = feeDrag,
         potentialFeeDrag = potentialFeeDrag,
         applyAHCut = cutOn,
@@ -1784,6 +1793,7 @@ function M.FilterAndSortRows(rows, opts)
     local search = opts.search or ""
     local col = opts.sortCol or "value"
     local asc = (opts.sortAsc == true)
+    local period = (opts.overviewPeriod == "all") and "all" or "24h"
 
     local out = {}
     for _, r in ipairs(rows or {}) do
@@ -1800,6 +1810,7 @@ function M.FilterAndSortRows(rows, opts)
         if col == "qty" then return r.qty or 0 end
         if col == "priceQty" then return r.ahUnit or -1 end
         if col == "gak" then return r.gak or -1 end
+        if col == "profit" then return (period == "all") and r.totalPL or r.dayDelta end
         if col == "dayDelta" then return r.dayDelta end
         if col == "totalPL" then return r.totalPL end
         return r.netValue or 0

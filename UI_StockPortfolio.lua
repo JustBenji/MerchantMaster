@@ -81,11 +81,10 @@ local C = {
         { key = "closed", label = "Closed" },
     },
     SORT_OPTIONS = {
-        { key = "value",    label = "Value" },
-        { key = "dayDelta", label = "Day +/-" },
-        { key = "totalPL",  label = "Total P/L" },
-        { key = "gak",      label = "GAK" },
-        { key = "name",     label = "Name" },
+        { key = "value",  label = "Value" },
+        { key = "profit", label = "Profit" },
+        { key = "gak",    label = "Avg Cost" },
+        { key = "name",   label = "Name" },
     },
     PICKER_TABS = {
         { key = "portfolio", label = "In Portfolio" },
@@ -93,12 +92,12 @@ local C = {
         { key = "watchlist", label = "Watchlist" },
     },
     CHART_MODES = {
-        { key = "return", label = "Rendement" },
+        { key = "return", label = "Return" },
         { key = "value",  label = "Portfolio Value" },
     },
     OVERVIEW_PERIODS = {
-        { key = "all", label = "All time" },
         { key = "24h", label = "24H" },
+        { key = "all", label = "All time" },
     },
     VALUE_SCOPES = {
         { key = "total",  label = "Total" },
@@ -366,7 +365,14 @@ function H.shortName(s, maxLen)
     return str:sub(1, max(1, cap - 2)) .. ".."
 end
 
-function H.sortLabelFor(colKey)
+function H.sortLabelFor(colKey, overviewPeriod)
+    if colKey == "profit" then
+        return (overviewPeriod == "all") and "All Profit" or "24H Profit"
+    elseif colKey == "dayDelta" then
+        return "24H Profit"
+    elseif colKey == "totalPL" then
+        return "All Profit"
+    end
     for _, opt in ipairs(C.SORT_OPTIONS) do
         if opt.key == colKey then return opt.label end
     end
@@ -374,8 +380,9 @@ function H.sortLabelFor(colKey)
 end
 
 function H.nextSortKey(colKey)
+    local norm = (colKey == "dayDelta" or colKey == "totalPL") and "profit" or colKey
     for i, opt in ipairs(C.SORT_OPTIONS) do
-        if opt.key == colKey then
+        if opt.key == norm then
             local nxt = C.SORT_OPTIONS[(i % #C.SORT_OPTIONS) + 1]
             return nxt.key
         end
@@ -1205,13 +1212,15 @@ function Builders.heroCard(view)
     card.periodTrack = periodTrack
     card.periodBtns = {}
     for idx, spec in ipairs(C.OVERVIEW_PERIODS) do
-        local bw = (idx == 1) and 56 or 44
-        local bx = (idx == 1) and 3 or 61
+        local bw = (idx == 1) and 44 or 56
+        local bx = (idx == 1) and 3 or 49
         local b = H.makeBtn(periodTrack, spec.label, bw, 16, "secondary", function()
             local M = ns.StockPortfolioModel
             if not M then return end
             M.GetStore(view._econ).overviewPeriod = spec.key
             Render.paintHero(view)
+            Render.paintInsightCard(view)
+            Render.paintHoldings(view)
         end, { fontSize = 9.5, radius = 6 })
         b:SetPoint("LEFT", periodTrack, "LEFT", bx, 0)
         card.periodBtns[spec.key] = b
@@ -1239,7 +1248,7 @@ function Builders.heroCard(view)
     H.hookTooltip(feePill, function(self)
         H.openItemTooltip(self, nil, "5% Auction House Cut", {
             "When ON, Stock Value, 24H delta, and P/L deduct the 5% AH sell fee on sale (x 0.95).",
-            "GAK stays your exact average buy price per unit (no fee on buying).",
+            "Avg Cost stays your exact average buy price per unit (no fee on buying).",
         })
     end)
     card.feePill = feePill
@@ -1274,9 +1283,9 @@ end
 function Builders.chartCard(view)
     local card = H.makeBaronCard(view, "glass_r10", "cardBg", "border")
 
-    -- Row 1: Rendement / Portfolio Value segmented pill left; ? + 24H/7D/14D/30D/ALL pills right
+    -- Row 1: Return / Portfolio Value segmented pill left; ? + 24H/7D/14D/30D/ALL pills right
     local modeTrack = _G.CreateFrame("Frame", nil, card)
-    modeTrack:SetSize(178, 22)
+    modeTrack:SetSize(170, 22)
     modeTrack:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -8)
     if ns.Theme and ns.Theme.NineApple then
         modeTrack._bgSurf = ns.Theme.NineApple(modeTrack, "glass_r8", "cardAltBg", "border", { noSpecular = true })
@@ -1284,8 +1293,8 @@ function Builders.chartCard(view)
     card.modeTrack = modeTrack
     card.modeBtns = {}
     for idx, spec in ipairs(C.CHART_MODES) do
-        local bw = (idx == 1) and 76 or 94
-        local bx = (idx == 1) and 3 or 81
+        local bw = (idx == 1) and 64 or 98
+        local bx = (idx == 1) and 3 or 69
         local b = H.makeBtn(modeTrack, spec.label, bw, 18, "secondary", function()
             local M = ns.StockPortfolioModel
             if not M then return end
@@ -1323,9 +1332,9 @@ function Builders.chartCard(view)
     local infoBtn = H.makeBtn(card, "?", 18, 18, "ghost", nil, { fontSize = 10, pill = true })
     infoBtn:SetPoint("RIGHT", tfTrack, "LEFT", -4, 0)
     H.hookTooltip(infoBtn, function(self)
-        H.openItemTooltip(self, nil, "Rendement vs Portfolio Value", {
-            "Rendement: Pure investment profit & % return (TWR on 24H-30D, GAK ROI on ALL).",
-            "Deposits and new buys do not inflate Rendement; bars show each period's return.",
+        H.openItemTooltip(self, nil, "Return vs Portfolio Value", {
+            "Return: Pure investment profit & % return (TWR on 24H-30D, Avg Cost ROI on ALL).",
+            "Deposits and new buys do not inflate Return; bars show each period's return.",
             "Portfolio Value: Total account wealth (Gold + Inventory + AH) or Tracked Stocks only.",
             "Receiving gold or adding stock raises Portfolio Value cleanly.",
         })
@@ -1728,7 +1737,7 @@ function Builders.insightCard(view)
     end)
     card.btnDeep = btnDeep
 
-    local btnGak = H.makeBtn(fp, "Edit GAK", 54, 19, "primary", function()
+    local btnGak = H.makeBtn(fp, "Edit Cost", 58, 19, "primary", function()
         local r = Render.findSelectedRow(view)
         if r then view._openGakModal(r) end
     end, { fontSize = 9.5, radius = 6 })
@@ -1766,7 +1775,7 @@ function Builders.insightCard(view)
 
     local gakLblFs = H.makeFS(bePanel, 9, "regular", "LEFT")
     gakLblFs:SetPoint("TOPLEFT", bePanel, "TOPLEFT", 6, -19)
-    gakLblFs:SetText("GAK:")
+    gakLblFs:SetText("Cost:")
     local gakValFs = H.makeFS(bePanel, 9.5, "semibold", "RIGHT")
     gakValFs:SetPoint("TOPRIGHT", bePanel, "TOPRIGHT", -6, -19)
     gakValFs:SetPoint("LEFT", gakLblFs, "RIGHT", 2, 0)
@@ -1955,14 +1964,14 @@ function Builders.holdingsSection(view)
     end
     countFs:SetPoint("RIGHT", statusTrack, "LEFT", -6, 0)
 
-    -- Header Row 2: Search EditBox + Sort cycle + Asc/Desc + Reset
+    -- Header Row 2: Active Profit Period Tag + Sort cycle + Asc/Desc + Reset
     local resetBtn = H.makeBtn(card, "Reset", 46, 22, "secondary", function()
         view._resetFilters()
     end, { fontSize = 9.5, radius = 6 })
     resetBtn:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -33)
     H.hookTooltip(resetBtn, function(self)
         H.openItemTooltip(self, nil, "Reset Filters", {
-            "Resets status filter (Open), sort order (Value Desc), and search query.",
+            "Resets status filter (Open), sort order (Value Desc), and main search.",
         })
     end)
     card.resetBtn = resetBtn
@@ -1983,7 +1992,7 @@ function Builders.holdingsSection(view)
     end)
     card.sortDirBtn = sortDirBtn
 
-    local sortBtn = H.makeBtn(card, "Value", 74, 22, "secondary", function()
+    local sortBtn = H.makeBtn(card, "Value", 82, 22, "secondary", function()
         local M = ns.StockPortfolioModel
         if not M then return end
         local st = M.GetStore(view._econ)
@@ -1996,58 +2005,16 @@ function Builders.holdingsSection(view)
     sortBtn:SetPoint("RIGHT", sortDirBtn, "LEFT", -3, 0)
     H.hookTooltip(sortBtn, function(self)
         H.openItemTooltip(self, nil, "Sort Holdings", {
-            "Click to cycle: Value -> Day +/- -> Total P/L -> GAK -> Name.",
+            "Click to cycle: Value -> Profit (24H / All time) -> Avg Cost -> Name.",
         })
     end)
     card.sortBtn = sortBtn
 
-    local searchBox = _G.CreateFrame("EditBox", "MerchantMasterStockPortfolioSearchBox", card, "InputBoxTemplate")
-    searchBox:SetHeight(22)
-    searchBox:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -33)
-    searchBox:SetPoint("RIGHT", sortBtn, "LEFT", -4, 0)
-    if searchBox.SetAutoFocus then searchBox:SetAutoFocus(false) end
-    if searchBox.SetMaxLetters then searchBox:SetMaxLetters(64) end
-    if ns.Theme and type(ns.Theme.StyleEditBox) == "function" then
-        ns.Theme.StyleEditBox(searchBox, { pill = false, border = true, fontSize = 10.5, leftInset = 8, rightInset = 22 })
-    end
-    local searchPh = H.makeFS(searchBox, 10, "regular", "LEFT")
-    searchPh:SetPoint("LEFT", searchBox, "LEFT", 8, 0)
-    searchPh:SetPoint("RIGHT", searchBox, "RIGHT", -20, 0)
-    searchPh:SetText("Search...")
-    local searchClear = H.makeBtn(searchBox, "x", 18, 18, "ghost", function()
-        view._searchQuery = ""
-        view._suppressSearch = true
-        searchBox:SetText("")
-        view._suppressSearch = false
-        if searchBox.ClearFocus then searchBox:ClearFocus() end
-        if view._ctx and type(view._ctx.clearHostSearch) == "function" then
-            pcall(view._ctx.clearHostSearch)
-        end
-        view._lastHostSearch = ""
-        view._scrollOffset = 0
-        Render.paintHoldings(view)
-    end, { fontSize = 10, radius = 6 })
-    searchClear:SetPoint("RIGHT", searchBox, "RIGHT", -2, 0)
-    searchClear:Hide()
-
-    searchBox:SetScript("OnTextChanged", function(self)
-        if view._suppressSearch then return end
-        local ok, txt = pcall(self.GetText, self)
-        if not ok or H.isSecret(txt) then return end
-        local nextQ = tostring(txt or "")
-        if nextQ ~= (view._searchQuery or "") then
-            view._searchQuery = nextQ
-            view._scrollOffset = 0
-            Render.paintHoldings(view)
-        end
-    end)
-    searchBox:SetScript("OnEscapePressed", function(self)
-        if (view._searchQuery or "") ~= "" then searchClear:Click("LeftButton") end
-        if self.ClearFocus then self:ClearFocus() end
-    end)
-    card.searchBox = searchBox
-    card.searchPh = searchPh
-    card.searchClear = searchClear
+    local periodTagFs = H.makeFS(card, 9.5, "semibold", "LEFT")
+    periodTagFs:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -37)
+    periodTagFs:SetPoint("RIGHT", sortBtn, "LEFT", -6, 0)
+    periodTagFs:SetText("24H Profit")
+    card.periodTagFs = periodTagFs
 
     local hdrSep = card:CreateTexture(nil, "BORDER", nil, 1)
     hdrSep:SetPoint("TOPLEFT", card, "TOPLEFT", 8, -60)
@@ -2130,9 +2097,10 @@ function Builders.holdingsSection(view)
         local dayTop = H.makeFS(row, 9.5, "semibold", "RIGHT")
         dayTop:SetSize(120, 14)
         dayTop:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -8, 4)
+        dayTop:Hide()
         row.dayTop = dayTop
 
-        -- Left text column: Line 1 Item Name, Line 2 AH x Qty, Line 3 Clickable GAK/BE Pill
+        -- Left text column: Line 1 Item Name, Line 2 AH x Qty, Line 3 Clickable Avg Cost Pill
         local nameFs = H.makeFS(row, 11.5, "semibold", "LEFT")
         nameFs:SetPoint("TOPLEFT", iconBox, "TOPRIGHT", 8, 6)
         nameFs:SetPoint("RIGHT", valTop, "LEFT", -6, 0)
@@ -2148,7 +2116,7 @@ function Builders.holdingsSection(view)
         local gakBtn = _G.CreateFrame("Button", nil, row)
         gakBtn:SetHeight(15)
         gakBtn:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 47, 4)
-        gakBtn:SetPoint("RIGHT", dayTop, "LEFT", -6, 0)
+        gakBtn:SetPoint("RIGHT", row, "RIGHT", -8, 0)
         local gakPillBg = gakBtn:CreateTexture(nil, "BACKGROUND", nil, 1)
         gakPillBg:SetAllPoints(gakBtn)
         gakBtn.bg = gakPillBg
@@ -2167,13 +2135,13 @@ function Builders.holdingsSection(view)
             end
             local r = parentRow and parentRow._row
             if not r then return end
-            H.openItemTooltip(self, nil, "GAK (Average Buy Price)", {
-                "GAK (avg buy): " .. H.fmtMoney(r.gak),
+            H.openItemTooltip(self, nil, "Avg Cost (Average Buy Price)", {
+                "Avg Cost: " .. H.fmtMoney(r.gak),
                 "Source: " .. tostring(r.gakSource or "none"),
                 (r.applyAHCut ~= false)
-                    and "5% AH sell fee applies when selling (not added to GAK)."
+                    and "5% AH sell fee applies when selling (not added to Avg Cost)."
                     or "AH fee deduction is OFF (gross sell comparison).",
-                "Click pill or Shift-click row to edit manual GAK.",
+                "Click pill or Shift-click row to edit manual Avg Cost.",
             })
         end)
         gakBtn:SetScript("OnLeave", function(self)
@@ -2221,16 +2189,19 @@ function Builders.holdingsSection(view)
             if r.applyAHCut ~= false then
                 lines[#lines + 1] = format("Net After 5%% AH Fee: %s (-%s fee)", H.fmtMoney(r.netValue), H.fmtMoney(r.ahFeeTotal))
             end
+            if r.dayDelta ~= nil then
+                lines[#lines + 1] = format("24H Profit: %s (%s)", H.fmtMoney(r.dayDelta, true), H.fmtPct(r.dayDeltaPct, true))
+            end
             if r.gak then
-                lines[#lines + 1] = format("GAK (%s): %s", tostring(r.gakSource), H.fmtMoney(r.gak))
-                lines[#lines + 1] = format("Unrealized P/L: %s (%s)", H.fmtMoney(r.totalPL, true), H.fmtPct(r.totalPLPct, true))
+                lines[#lines + 1] = format("Avg Cost (%s): %s", tostring(r.gakSource), H.fmtMoney(r.gak))
+                lines[#lines + 1] = format("All-Time Profit: %s (%s)", H.fmtMoney(r.totalPL, true), H.fmtPct(r.totalPLPct, true))
             else
-                lines[#lines + 1] = "GAK: Not set (click GAK pill or Shift-click row to set buy cost)"
+                lines[#lines + 1] = "Avg Cost: Not set (click Avg Cost pill or Shift-click row to set buy cost)"
             end
             if not r.isOpen and r.realizedProfit ~= nil then
                 lines[#lines + 1] = format("Ledger Realized Profit: %s", H.fmtMoney(r.realizedProfit, true))
             end
-            lines[#lines + 1] = "Click: Focus Curve  |  Shift-Click: Edit GAK  |  Right-Click: Actions"
+            lines[#lines + 1] = "Click: Focus Curve  |  Shift-Click: Edit Avg Cost  |  Right-Click: Actions"
             H.openItemTooltip(self, r.itemID, r.name, lines)
         end)
         row:SetScript("OnLeave", H.hideTooltip)
@@ -2535,7 +2506,7 @@ function Builders.gakModal(view)
     local titleFs = H.makeFS(modal, 13, "bold", "LEFT")
     titleFs:SetPoint("TOPLEFT", modal, "TOPLEFT", 16, -12)
     titleFs:SetPoint("TOPRIGHT", modal, "TOPRIGHT", -40, -12)
-    titleFs:SetText("Edit GAK (Average Buy Price)")
+    titleFs:SetText("Edit Avg Cost (Average Buy Price)")
     modal.titleFs = titleFs
 
     local closeBtn = H.makeBtn(modal, "x", 22, 22, "ghost", function() modal:Hide() end, { fontSize = 11, radius = 6 })
@@ -2575,7 +2546,7 @@ function Builders.gakModal(view)
         local st = M.GetStore(view._econ)
         local cut = (st.applyAHCut ~= false)
         if copper then
-            local msg = format("GAK: %s", H.fmtMoneyPlain(copper))
+            local msg = format("Avg Cost: %s", H.fmtMoneyPlain(copper))
             local row = modal._row
             local ahUnit = row and row.ahUnit
             if ahUnit and ahUnit > 0 then
@@ -2595,7 +2566,7 @@ function Builders.gakModal(view)
         if not modal._suppress then syncPreview() end
     end)
 
-    local saveBtn = H.makeBtn(modal, "Save GAK", 96, 26, "primary", function()
+    local saveBtn = H.makeBtn(modal, "Save Cost", 96, 26, "primary", function()
         local M = ns.StockPortfolioModel
         if not (M and modal._itemID) then return end
         local ok, raw = pcall(input.GetText, input)
@@ -2678,8 +2649,8 @@ function Render.openRowMenu(view, anchorBtn, row)
     if not (T and type(T.OpenDropDown) == "function" and ns.StockPortfolioModel) then return end
     local M = ns.StockPortfolioModel
     local opts = {
-        { key = "focus",   label = "Focus Stock Curve & GAK" },
-        { key = "gak",     label = "Edit GAK (Cost Basis)" },
+        { key = "focus",   label = "Focus Stock Curve & Avg Cost" },
+        { key = "gak",     label = "Edit Avg Cost (Buy Price)" },
         { key = "ql",      label = "Open Quick Look" },
         { key = "da",      label = "Open Deep Analysis" },
         { key = "untrack", label = "Remove from Stock Portfolio" },
@@ -2900,9 +2871,9 @@ function Render.showFocusHover(view, pt, px, py, col)
         "AH Unit Price: " .. H.fmtMoney(pt.price),
     }
     if series and series.gak then
-        lines[#lines + 1] = "GAK (Avg Buy): " .. H.fmtMoney(series.gak)
+        lines[#lines + 1] = "Avg Cost: " .. H.fmtMoney(series.gak)
         if pt.vsGak ~= nil then
-            lines[#lines + 1] = "Net vs GAK: " .. H.fmtMoney(pt.vsGak, true) .. " (" .. H.fmtPct(pt.vsGakPct, true) .. ")"
+            lines[#lines + 1] = "Net vs Cost: " .. H.fmtMoney(pt.vsGak, true) .. " (" .. H.fmtPct(pt.vsGakPct, true) .. ")"
         end
     end
     H.openItemTooltip(fPlot, series and series.itemID, tostring(pt.label or ""), lines)
@@ -2925,8 +2896,8 @@ function Render.paintHero(view)
     local sum = snap.summary
     local cut = (sum.applyAHCut ~= false)
     local M = ns.StockPortfolioModel
-    local st = M and M.GetStore(view._econ) or { overviewPeriod = "all" }
-    local period = (st.overviewPeriod == "24h") and "24h" or "all"
+    local st = M and M.GetStore(view._econ) or { overviewPeriod = "24h" }
+    local period = (st.overviewPeriod == "all") and "all" or "24h"
 
     for k, btn in pairs(hero.periodBtns or {}) do
         if btn.SetActive then btn:SetActive(period == k) end
@@ -2952,7 +2923,7 @@ function Render.paintHero(view)
                 local variant = (sum.totalPL > 0 and "positive") or (sum.totalPL < 0 and "danger") or "neutral"
                 hero.dayBadge:SetVariant(variant, badgeText)
             else
-                hero.dayBadge:SetVariant("neutral", "Set GAK")
+                hero.dayBadge:SetVariant("neutral", "Set Avg Cost")
             end
         else
             if sum.dayDelta ~= nil then
@@ -3079,7 +3050,7 @@ function Render.paintChart(view)
             if plot.emptyBox.fs then
                 plot.emptyBox.fs:SetText(hasClosedOnly
                     and "All tracked stocks are closed (0 held). Switch to Closed or All to review realized P/L."
-                    or "Select items from your portfolio to track performance and GAK.")
+                    or "Select items from your portfolio to track performance and Avg Cost.")
                 H.setTextColor(plot.emptyBox.fs, pal.textSecondary or pal.textMuted)
             end
             plot.emptyBox:Show()
@@ -3101,7 +3072,7 @@ function Render.paintChart(view)
         local rPct = retS.headlineReturnPct or 0
         card.headlineFs:SetText(H.fmtPct(rPct, true))
         headCol = (rPct > 0.005 and gainCol) or (rPct < -0.005 and lossCol) or (pal.text or gainCol)
-        local basisTag = (retS.returnBasisMode == "gak") and "GAK Return" or "Return"
+        local basisTag = (retS.returnBasisMode == "gak") and "Total Return" or "Return"
         card.periodLblFs:SetText(format("%s  |  %s %s", H.fmtMoneyShort(retS.headlineProfitCopper or 0, true), tfLbl, basisTag))
     else
         local dv = valS.headlineValueDelta or 0
@@ -3478,7 +3449,10 @@ function Render.paintInsightOverview(view)
         tile:Show()
     end
 
-    local tg = ins.topGainer
+    local M = ns.StockPortfolioModel
+    local st = M and M.GetStore(view._econ) or { overviewPeriod = "24h" }
+    local period = (st.overviewPeriod == "all") and "all" or "24h"
+    local tg = (period == "all") and (ins.topGainerAll or ins.topGainer) or (ins.topGainer24h or ins.topGainer)
     if tg then
         card.gainerBox._itemID = tg.itemID
         card.gainerBox._tipTitle = "Top Gainer: " .. tostring(tg.name)
@@ -3497,7 +3471,7 @@ function Render.paintInsightOverview(view)
         H.setTextColor(card.gainerBox.line2, pal.textMuted)
     end
 
-    local tl = ins.topLoser
+    local tl = (period == "all") and (ins.topLoserAll or ins.topLoser) or (ins.topLoser24h or ins.topLoser)
     if tl then
         card.loserBox._itemID = tl.itemID
         card.loserBox._tipTitle = "Top Loser: " .. tostring(tl.name)
@@ -3603,12 +3577,12 @@ function Render.paintInsightFocus(view, row)
             gt.dot:SetPoint("CENTER", gt, "LEFT", H.clamp(frac * trackW, 4, trackW - 4), 0)
             gt.dot:SetVertexColor(col[1], col[2], col[3], 1)
             gt.dot:Show()
-            bp.gaugeDeltaFs:SetText(H.fmtPct(series.vsGakPct, true, 1) .. " vs GAK")
+            bp.gaugeDeltaFs:SetText(H.fmtPct(series.vsGakPct, true, 1) .. " vs Cost")
             H.setTextColor(bp.gaugeDeltaFs, col)
         else
             gt.fill:Hide()
             gt.dot:Hide()
-            bp.gaugeDeltaFs:SetText("Set GAK")
+            bp.gaugeDeltaFs:SetText("Set Cost")
             H.setTextColor(bp.gaugeDeltaFs, pal.textMuted)
         end
     end
@@ -3670,7 +3644,7 @@ function Render.paintInsightFocus(view, row)
         fPlot.beLine:Show()
         fPlot.beTagFs:ClearAllPoints()
         fPlot.beTagFs:SetPoint("BOTTOMRIGHT", fPlot, "BOTTOMRIGHT", -3, min(ph - 12, gakY + 2))
-        fPlot.beTagFs:SetText("GAK " .. H.fmtMoneyShort(series.gak))
+        fPlot.beTagFs:SetText("Cost " .. H.fmtMoneyShort(series.gak))
         H.setTextColor(fPlot.beTagFs, gold)
         fPlot.beTagFs:Show()
     else
@@ -3786,9 +3760,10 @@ function Render.paintRowsOnly(view)
     local listW = (rawW > 120) and rawW or ((view._rightColW and (view._rightColW - 16)) or 360)
     local rowW = max(240, listW - 14)
     local valW = H.clamp(floor(rowW * 0.36), 96, 140)
-    local plW = H.clamp(floor(rowW * 0.40), 112, 156)
-    local dayW = H.clamp(floor(rowW * 0.38), 104, 152)
-    local gakBoxW = max(60, rowW - 47 - dayW - 14)
+    local plW = H.clamp(floor(rowW * 0.44), 120, 176)
+    local M = ns.StockPortfolioModel
+    local st = M and M.GetStore(view._econ) or nil
+    local period = (st and st.overviewPeriod == "all") and "all" or "24h"
 
     for i = 1, C.POOL_ROWS do
         local rf = hc.rows[i]
@@ -3805,7 +3780,6 @@ function Render.paintRowsOnly(view)
             rf:Show()
             if rf.valTop then rf.valTop:SetWidth(valW) end
             if rf.plTop then rf.plTop:SetWidth(plW) end
-            if rf.dayTop then rf.dayTop:SetWidth(dayW) end
             if rf._lastThemeSig ~= sig then
                 rf._lastThemeSig = sig
                 if rf._bgSurf then
@@ -3842,10 +3816,10 @@ function Render.paintRowsOnly(view)
 
             if row.gak then
                 local srcTag = (row.gakSource == "manual") and "[M] " or ""
-                rf.gakBot:SetText(format("%sGAK: %s", srcTag, H.fmtMoneyShort(row.gak)))
+                rf.gakBot:SetText(format("%sAvg Cost: %s", srcTag, H.fmtMoneyShort(row.gak)))
                 H.setTextColor(rf.gakBot, pal.textSecondary or pal.text)
             else
-                rf.gakBot:SetText("Set GAK")
+                rf.gakBot:SetText("Set Avg Cost")
                 H.setTextColor(rf.gakBot, warnCol)
             end
 
@@ -3862,31 +3836,39 @@ function Render.paintRowsOnly(view)
                 H.setTextColor(rf.valTop, pal.textMuted)
             end
 
-            if row.totalPL ~= nil then
-                local pc = (row.totalPL > 0 and gainCol) or (row.totalPL < 0 and lossCol) or pal.textMuted
-                rf.plTop:SetText(format("%s (%s)", H.fmtMoneyShort(row.totalPL, true), H.fmtPct(row.totalPLPct, true, 1)))
-                H.setTextColor(rf.plTop, pc)
-            elseif not row.isOpen and row.realizedProfit ~= nil then
-                local pc = (row.realizedProfit > 0 and gainCol) or (row.realizedProfit < 0 and lossCol) or pal.textMuted
-                rf.plTop:SetText("Realized " .. H.fmtMoneyShort(row.realizedProfit, true))
-                H.setTextColor(rf.plTop, pc)
+            if period == "24h" then
+                if row.dayDelta ~= nil then
+                    local dc = (row.dayDelta > 0 and gainCol) or (row.dayDelta < 0 and lossCol) or pal.textMuted
+                    rf.plTop:SetText(format("%s (%s)", H.fmtMoneyShort(row.dayDelta, true), H.fmtPct(row.dayDeltaPct, true, 1)))
+                    H.setTextColor(rf.plTop, dc)
+                elseif not row.isOpen then
+                    rf.plTop:SetText("0 held")
+                    H.setTextColor(rf.plTop, pal.textMuted)
+                else
+                    rf.plTop:SetText("24H -")
+                    H.setTextColor(rf.plTop, pal.textMuted)
+                end
             else
-                rf.plTop:SetText("P/L -")
-                H.setTextColor(rf.plTop, pal.textMuted)
+                if row.totalPL ~= nil then
+                    local pc = (row.totalPL > 0 and gainCol) or (row.totalPL < 0 and lossCol) or pal.textMuted
+                    rf.plTop:SetText(format("%s (%s)", H.fmtMoneyShort(row.totalPL, true), H.fmtPct(row.totalPLPct, true, 1)))
+                    H.setTextColor(rf.plTop, pc)
+                elseif not row.isOpen and row.realizedProfit ~= nil then
+                    local pc = (row.realizedProfit > 0 and gainCol) or (row.realizedProfit < 0 and lossCol) or pal.textMuted
+                    rf.plTop:SetText("Realized " .. H.fmtMoneyShort(row.realizedProfit, true))
+                    H.setTextColor(rf.plTop, pc)
+                elseif not row.isOpen then
+                    rf.plTop:SetText("0 held")
+                    H.setTextColor(rf.plTop, pal.textMuted)
+                else
+                    rf.plTop:SetText("Profit -")
+                    H.setTextColor(rf.plTop, pal.textMuted)
+                end
             end
 
-            if row.dayDelta ~= nil then
-                local dc = (row.dayDelta > 0 and gainCol) or (row.dayDelta < 0 and lossCol) or pal.textMuted
-                local baseDay = format("%s (%s)", H.fmtMoneyShort(row.dayDelta, true), H.fmtPct(row.dayDeltaPct, true, 1))
-                local prefix = (dayW >= 146 and #baseDay <= 19) and "24h " or ""
-                rf.dayTop:SetText(prefix .. baseDay)
-                H.setTextColor(rf.dayTop, dc)
-            elseif not row.isOpen then
-                rf.dayTop:SetText("0 held")
-                H.setTextColor(rf.dayTop, pal.textMuted)
-            else
-                rf.dayTop:SetText((dayW >= 146) and "24h -" or "-")
-                H.setTextColor(rf.dayTop, pal.textMuted)
+            if rf.dayTop then
+                rf.dayTop:SetText("")
+                rf.dayTop:Hide()
             end
         else
             rf:Hide()
@@ -3927,16 +3909,19 @@ function Render.paintHoldings(view)
     if not (M and snap and hc) then return end
     local pal = H.getPalette()
     local st = M.GetStore(view._econ)
+    local period = (st.overviewPeriod == "all") and "all" or "24h"
 
     for k, b in pairs(hc.statusBtns or {}) do
         if b.SetActive then b:SetActive(st.statusFilter == k) end
     end
     local q = view._searchQuery or ""
-    if hc.searchPh then hc.searchPh:SetShown(q == ""); H.setTextColor(hc.searchPh, pal.textMuted) end
-    if hc.searchClear then hc.searchClear:SetShown(q ~= "") end
+    if hc.periodTagFs then
+        hc.periodTagFs:SetText((period == "all") and "All-Time Profit" or "24H Profit")
+        H.setTextColor(hc.periodTagFs, pal.textMuted)
+    end
 
     if hc.sortBtn and hc.sortBtn.SetText then
-        hc.sortBtn:SetText(H.sortLabelFor(st.sortCol))
+        hc.sortBtn:SetText(H.sortLabelFor(st.sortCol, period))
     end
     if hc.sortDirBtn and hc.sortDirBtn.SetText then
         hc.sortDirBtn:SetText(st.sortAsc and "^" or "v")
@@ -3952,6 +3937,7 @@ function Render.paintHoldings(view)
         search = q,
         sortCol = st.sortCol,
         sortAsc = st.sortAsc,
+        overviewPeriod = period,
     })
 
     if hc.countFs then
@@ -4142,7 +4128,12 @@ end
 ---------------------------------------------------------------------------------------------------
 function SP.Create(parent, ctx)
     if SP._view then
-        if type(ctx) == "table" then SP._view._ctx = ctx end
+        if type(ctx) == "table" then
+            SP._view._ctx = ctx
+            SP._view._hostCtx = SP._view._hostCtx or ctx
+            if ctx.clearHostSearch then SP._view._hostCtx.clearHostSearch = ctx.clearHostSearch end
+            if ctx.openQuickLook then SP._view._hostCtx.openQuickLook = ctx.openQuickLook end
+        end
         return SP._view
     end
     local view = _G.CreateFrame("Frame", "MerchantMasterStockPortfolioView", parent)
@@ -4150,6 +4141,7 @@ function SP.Create(parent, ctx)
     view:Hide()
 
     view._ctx = ctx
+    view._hostCtx = ctx
     view._econ = nil
     view._snapshot = nil
     view._filteredRows = {}
@@ -4184,18 +4176,14 @@ function SP.Create(parent, ctx)
             st.sortCol = "value"
             st.sortAsc = false
         end
+        local hadHostSearch = (view._lastHostSearch or "") ~= "" or (view._searchQuery or "") ~= ""
         view._searchQuery = ""
-        view._scrollOffset = 0
-        local sb = view.holdingsCard and view.holdingsCard.searchBox
-        if sb then
-            view._suppressSearch = true
-            sb:SetText("")
-            view._suppressSearch = false
-        end
-        if view._ctx and type(view._ctx.clearHostSearch) == "function" then
-            pcall(view._ctx.clearHostSearch)
-        end
         view._lastHostSearch = ""
+        view._scrollOffset = 0
+        local clearFn = (view._ctx and view._ctx.clearHostSearch) or (view._hostCtx and view._hostCtx.clearHostSearch)
+        if hadHostSearch and type(clearFn) == "function" then
+            pcall(clearFn)
+        end
         Render.paintHoldings(view)
     end
 
@@ -4321,17 +4309,17 @@ function SP.Refresh(ctx, opts)
     local M = ns.StockPortfolioModel
     if not (view and M) then return end
     opts = type(opts) == "table" and opts or {}
-    if type(ctx) == "table" then view._ctx = ctx end
+    if type(ctx) == "table" then
+        if view._hostCtx then
+            if ctx.clearHostSearch == nil then ctx.clearHostSearch = view._hostCtx.clearHostSearch end
+            if ctx.openQuickLook == nil then ctx.openQuickLook = view._hostCtx.openQuickLook end
+        end
+        view._ctx = ctx
+    end
     if type(ctx) == "table" and type(ctx.search) == "string" and ctx.search ~= view._lastHostSearch then
         view._lastHostSearch = ctx.search
         view._searchQuery = ctx.search
         view._scrollOffset = 0
-        local sb = view.holdingsCard and view.holdingsCard.searchBox
-        if sb then
-            view._suppressSearch = true
-            sb:SetText(ctx.search)
-            view._suppressSearch = false
-        end
     end
     local curInfo = (type(ns.CurrentEconomyInfo) == "function") and ns.CurrentEconomyInfo() or nil
     local econ = (type(ctx) == "table" and type(ctx.econInfo) == "table" and (ctx.econInfo.effectiveKey or ctx.econInfo.key))
@@ -4453,9 +4441,6 @@ function SP.Layout(width, height)
         if hold.scrollbar and hold.scrollbar.track then
             hold.scrollbar.track:SetHeight(listH)
         end
-        if hold.searchBox then
-            hold.searchBox:SetWidth(max(86, rightW - 178))
-        end
     else
         view._layoutMode = "stacked"
         view._leftColW = w
@@ -4509,9 +4494,6 @@ function SP.Layout(width, height)
         end
         if hold.scrollbar and hold.scrollbar.track then
             hold.scrollbar.track:SetHeight(listH)
-        end
-        if hold.searchBox then
-            hold.searchBox:SetWidth(max(110, w - 178))
         end
     end
 
