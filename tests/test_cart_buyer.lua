@@ -9714,6 +9714,130 @@ end)()
 		ns.GetItemMarketPrice = origMktPrice
 		of.ClearSavedState()
 	end
+
+	-- 33. Performance Regression: BAG_UPDATE + BAG_UPDATE_DELAYED resync dedup, Stage 4 sell-scan deferral & hidden OrderFlow deferral
+	do
+		local of = app.orderFlow
+		local origNumSlots = _G.C_Container and _G.C_Container.GetContainerNumSlots
+		local origItemInfo = _G.C_Container and _G.C_Container.GetContainerItemInfo
+		local origDoesExist = _G.C_Item and _G.C_Item.DoesItemExist
+		local origIsBound = _G.C_Item and _G.C_Item.IsBound
+		local origIsSellValid = _G.C_AuctionHouse and _G.C_AuctionHouse.IsSellItemValid
+		local origTimer = _G.C_Timer
+		local queuedTimers = {}
+		local slotPassCalls = 0
+		local bagItems = { [1001] = 2, [2001] = 1 }
+
+		_G.C_Timer = {
+			After = function(_, fn)
+				if type(fn) == "function" then
+					queuedTimers[#queuedTimers + 1] = fn
+				end
+			end,
+		}
+		if _G.C_Item then
+			_G.C_Item.DoesItemExist = function() return true end
+			_G.C_Item.IsBound = function() return false end
+		end
+		if _G.C_AuctionHouse then
+			_G.C_AuctionHouse.IsSellItemValid = function() return true end
+		end
+		if _G.C_Container then
+			_G.C_Container.GetContainerNumSlots = function(b)
+				if b == 0 then slotPassCalls = slotPassCalls + 1 end
+				return b == 0 and 2 or 0
+			end
+			_G.C_Container.GetContainerItemInfo = function(b, s)
+				if b ~= 0 then return nil end
+				if s == 1 and (bagItems[1001] or 0) > 0 then
+					return { itemID = 1001, stackCount = bagItems[1001], hyperlink = "|Hitem:1001|h[Craft Mat]|h", isBound = false }
+				elseif s == 2 and (bagItems[2001] or 0) > 0 then
+					return { itemID = 2001, stackCount = bagItems[2001], hyperlink = "|Hitem:2001|h[Output Item]|h", isBound = false }
+				end
+				return nil
+			end
+		end
+
+		local mmEvFrame
+		for _, f in ipairs(frames) do
+			if f._events and f._events["BAG_UPDATE"] and f._events["BAG_UPDATE_DELAYED"] and f ~= modal then
+				mmEvFrame = f
+				break
+			end
+		end
+		check(mmEvFrame ~= nil, "33a: Found main MerchantMaster BAG_UPDATE / BAG_UPDATE_DELAYED event frame")
+
+		-- Fire BAG_UPDATE (queues 0s timer) then BAG_UPDATE_DELAYED immediately; drain queued timer -> must scan bags ONCE total
+		of.ClearSavedState()
+		queuedTimers = {}
+		slotPassCalls = 0
+		bagItems[1001] = 4
+		mmEvFrame:GetScript("OnEvent")(mmEvFrame, "BAG_UPDATE", 0)
+		check(#queuedTimers == 1, "33a: BAG_UPDATE queues 1 deferred bag resync timer")
+		mmEvFrame:GetScript("OnEvent")(mmEvFrame, "BAG_UPDATE_DELAYED")
+		local afterDelayedCalls = slotPassCalls
+		for _, fn in ipairs(queuedTimers) do fn() end
+		check(afterDelayedCalls >= 1 and slotPassCalls == afterDelayedCalls,
+			string.format("33a: BAG_UPDATE_DELAYED cancels pending BAG_UPDATE timer so drained timer does 0 extra scans (%d -> %d)",
+				afterDelayedCalls, slotPassCalls))
+
+		-- Stage 4 craft OnBagUpdateDelayed defers sell-stage scan until AH/Merchant opens
+		of.LoadFromShoppingRows({
+			{ name = "Crafted Output", itemID = 2001, qty = 0, ownedUsed = 1, isCraft = true, spellID = 999001, reagents = { { itemID = 1001, qty = 1 } }, sellChannel = "ah" },
+		}, { title = "Perf Defer Check", ownershipProvider = function() return { bags = 0, bank = 0, mail = 0, alts = {} } end })
+		of.GetState().stages.sell.items = {
+			{ itemID = 2001, name = "Output Item", channel = "ah", totalQty = 5, remaining = 5, soldQty = 0, inBags = 0, status = "pending" },
+		}
+		of.SetActiveStage("craft")
+		modal:Show()
+		app._ahBuyingMode = true
+		slotPassCalls = 0
+		bagItems[2001] = 3
+		of.OnBagUpdateDelayed()
+		local stCraft = of.GetState()
+		check(stCraft.stages.sell._sellBagsDirty == true and stCraft.stages.sell.items[1].inBags == 0,
+			"33b: Stage 4 craft OnBagUpdateDelayed skips sell bag scan and flags _sellBagsDirty=true")
+		of.OnAuctionHouseShow()
+		check(stCraft.stages.sell._sellBagsDirty == nil and stCraft.stages.sell.items[1].inBags == 3,
+			"33b: Opening AH flushes _sellBagsDirty and updates sell.inBags=3, got " .. tostring(stCraft.stages.sell.items[1].inBags))
+		of.OnAuctionHouseClosed()
+
+		-- Hidden + idle OrderFlow skips OnBagUpdateDelayed on BAG_UPDATE_DELAYED until reopened
+		of.SetActiveStage("craft")
+		modal:Hide()
+		app._ahBuyingMode = false
+		of.GetState().env.atVendor = false
+		of.GetState().env.atBank = false
+		of.GetState().env.atMail = false
+		of.GetState().env.atAH = false
+		of.GetState().env.openProfKey = nil
+		of.GetState().stages.vendor.pendingBuy = nil
+		of.GetState().stages.sell.pendingVendorSell = nil
+		of.GetState().stages.collect.pendingTake = nil
+		bagItems[1001] = 7
+		mmEvFrame:GetScript("OnEvent")(mmEvFrame, "BAG_UPDATE_DELAYED")
+		check(of.GetState()._bagsDirtyWhileHidden == true,
+			"33c: Hidden idle OrderFlow defers OnBagUpdateDelayed on BAG_UPDATE_DELAYED")
+		app.enterOrderFlowMode("ah")
+		check(of.GetState()._bagsDirtyWhileHidden == nil,
+			"33c: Reopening OrderFlow flushes deferred _bagsDirtyWhileHidden")
+
+		_G.C_Timer = origTimer
+		if _G.C_Item then
+			_G.C_Item.DoesItemExist = origDoesExist
+			_G.C_Item.IsBound = origIsBound
+		end
+		if _G.C_AuctionHouse then
+			_G.C_AuctionHouse.IsSellItemValid = origIsSellValid
+		end
+		if _G.C_Container then
+			_G.C_Container.GetContainerNumSlots = origNumSlots
+			_G.C_Container.GetContainerItemInfo = origItemInfo
+		end
+		of.ClearSavedState()
+		modal:Hide()
+		app._ahBuyingMode = false
+	end
 end)()
 
 print("PASS: test_cart_buyer (" .. n .. " assertions)")

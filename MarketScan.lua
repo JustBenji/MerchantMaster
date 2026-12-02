@@ -5818,6 +5818,7 @@ do
 		end
 		orderFlow.activeStage = stageKey
 		syncLiveEnvironmentInternal()
+		OrderFlow.FlushDirtyBagsIfHidden()
 		if stageKey == "ah" then
 			if orderFlow.env.atAH then
 				orderFlow.active = true
@@ -5842,11 +5843,8 @@ do
 		elseif stageKey == "sell" then
 			local sl = orderFlow.stages.sell
 			sl.warningConfirm = nil
-			for _, it in ipairs(sl.items or {}) do
-				if it.itemID and it.itemID > 0 then
-					it.inBags = getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink)
-				end
-			end
+			sl._sellBagsDirty = nil
+			applySellableBagCounts(sl.items)
 			if orderFlow.env.atAH and OrderFlow.ScanSellItemMarket then
 				local cur = sl.items[sl.activeIndex]
 				if cur and cur.channel == "ah" and (cur.remaining or 0) > 0 and cur.status ~= "done" and cur.status ~= "skipped" then
@@ -7558,13 +7556,13 @@ do
 	function OrderFlow.OnAuctionHouseShow()
 		orderFlow.env.atAH = atAH() and true or false
 		orderFlow.stages.ah.waitingForAH = (not orderFlow.env.atAH)
+		OrderFlow.FlushDirtyBagsIfHidden()
 		local ah = orderFlow.stages.ah
 		local sl = orderFlow.stages.sell
 		local ahRem = OrderFlow.GetStageStats("ah").remaining or 0
 		if sl and sl.items then
-			for _, it in ipairs(sl.items) do
-				if it.itemID and it.itemID > 0 then it.inBags = getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink) end
-			end
+			sl._sellBagsDirty = nil
+			applySellableBagCounts(sl.items)
 		end
 		if #ah.items == 0 then
 			notifyOrderFlow()
@@ -7761,6 +7759,12 @@ do
 		orderFlow.env._merchantFrameSeenShown = isFrameShownSafe(_G.MerchantFrame)
 		orderFlow.env._merchantAwaitFrameHide = false
 		orderFlow.env.atVendor = true
+		OrderFlow.FlushDirtyBagsIfHidden()
+		local sl = orderFlow.stages and orderFlow.stages.sell
+		if sl and sl._sellBagsDirty then
+			sl._sellBagsDirty = nil
+			applySellableBagCounts(sl.items)
+		end
 		local vn = readLiveVendorName()
 		if vn then
 			orderFlow.env.vendorName = vn
@@ -8717,6 +8721,38 @@ do
 		return false
 	end
 
+	function OrderFlow.HasActiveBagWatcher()
+		local env = orderFlow.env or {}
+		if env.atVendor or env.atBank or env.atMail or env.atAH then return true end
+		local vSt = orderFlow.stages and orderFlow.stages.vendor
+		if vSt and vSt.pendingBuy ~= nil then return true end
+		local sl = orderFlow.stages and orderFlow.stages.sell
+		if sl and sl.pendingVendorSell ~= nil then return true end
+		if OrderFlow.HasPendingCollectTake() then return true end
+		if env.openProfKey ~= nil then
+			local crSt = orderFlow.stages and orderFlow.stages.craft
+			for _, t in ipairs((crSt and crSt.tasks) or {}) do
+				if (t.remainingCrafts or 0) > 0 and t.status ~= "done" and t.status ~= "skipped" then
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	function OrderFlow.MarkBagsDirtyWhileHidden()
+		orderFlow._bagsDirtyWhileHidden = true
+	end
+
+	function OrderFlow.FlushDirtyBagsIfHidden()
+		if not orderFlow._bagsDirtyWhileHidden then return false end
+		orderFlow._bagsDirtyWhileHidden = nil
+		if OrderFlow.OnBagUpdateDelayed then
+			OrderFlow.OnBagUpdateDelayed()
+		end
+		return true
+	end
+
 	function OrderFlow.OnBankShow()
 		local wasAtBank = (orderFlow.env.atBank == true)
 		orderFlow.env._bankEventOpen = true
@@ -8724,6 +8760,7 @@ do
 		orderFlow.env._bankFrameSeenShown = isFrameShownSafe(_G.BankFrame)
 		orderFlow.env._bankAwaitFrameHide = false
 		orderFlow.env.atBank = true
+		OrderFlow.FlushDirtyBagsIfHidden()
 		local cStShow = orderFlow.stages.collect
 		cStShow._recentCloseGrace = nil
 		local cBase = cStShow.baselineBagQty
@@ -8794,6 +8831,7 @@ do
 		orderFlow.env._mailAwaitFrameHide = false
 		orderFlow.env._mailDirty = false
 		orderFlow.env.atMail = true
+		OrderFlow.FlushDirtyBagsIfHidden()
 		local cStShow = orderFlow.stages.collect
 		cStShow._recentCloseGrace = nil
 		local cBase = cStShow.baselineBagQty
@@ -11330,10 +11368,12 @@ do
 
 	function OrderFlow.OnTradeSkillShow()
 		handleProfessionOpened()
+		OrderFlow.FlushDirtyBagsIfHidden()
 	end
 
 	function OrderFlow.OnCraftShow()
 		handleProfessionOpened()
+		OrderFlow.FlushDirtyBagsIfHidden()
 	end
 
 	function OrderFlow.OnTradeSkillUpdate()
@@ -11564,7 +11604,15 @@ do
 		-- 4. Recompute Stage 5 (Sell) live bag counts & reconcile pending vendor sell(s)
 		local sl = orderFlow.stages.sell
 		if sl and type(sl.items) == "table" then
-			applySellableBagCounts(sl.items)
+			local shouldScanSellBags = (orderFlow.activeStage == "sell")
+				or (sl.pendingVendorSell ~= nil)
+				or (orderFlow.env and (orderFlow.env.atAH or orderFlow.env.atVendor))
+			if shouldScanSellBags then
+				sl._sellBagsDirty = nil
+				applySellableBagCounts(sl.items)
+			elseif #sl.items > 0 then
+				sl._sellBagsDirty = true
+			end
 			if sl.pendingVendorSell then
 				local entries = (type(sl.pendingVendorSell[1]) == "table") and sl.pendingVendorSell or { sl.pendingVendorSell }
 				local vendDoneAny = false

@@ -3114,5 +3114,53 @@ do
     _G.GetInboxItemLink = oldLink
     ns.Store.Init()
 end
+-- Track F: Disenchant capture scans bags once per event with skipGear = true (never 2x on BAG_UPDATE_DELAYED)
+do
+    local oldLedger = _G.MerchantMasterLedgerDB
+    local oldContainer = _G.C_Container
+    local oldGetItemCount = _G.GetItemCount
+    local origScan = ns.Inventory and ns.Inventory.ScanCurrentChar
+    _G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {} } }
+    ns.Store.Init()
+    local _, econ = ns.Store.CurrentCharAndEcon()
+    local bagState = { [8201] = 1, [8202] = 0 }
+    local slotOrder = { 8201, 8202 }
+    _G.C_Container = {
+        GetContainerNumSlots = function(bag) return bag == 0 and #slotOrder or 0 end,
+        GetContainerItemInfo = function(bag, slot)
+            if bag ~= 0 then return nil end
+            local id = slotOrder[slot]
+            local n = id and bagState[id] or 0
+            if n > 0 then return { itemID = id, stackCount = n } end
+        end,
+    }
+    _G.GetItemCount = function(id) return bagState[id] or 0 end
+
+    local scanLog = {}
+    if ns.Inventory and origScan then
+        ns.Inventory.ScanCurrentChar = function(opts)
+            scanLog[#scanLog + 1] = { skipGear = (type(opts) == "table" and opts.skipGear == true) }
+            return origScan(opts)
+        end
+    end
+
+    ns.Store.AddBasis(econ, 8201, 1, 5000)
+    ns.Capture.OnEvent(nil, "UNIT_SPELLCAST_SUCCEEDED", "player", "de-perf", 13262)
+    eq(#scanLog, 1, "Track F: UNIT_SPELLCAST_SUCCEEDED(13262) invokes Inventory.ScanCurrentChar once")
+    check(scanLog[1] and scanLog[1].skipGear == true, "Track F: UNIT_SPELLCAST_SUCCEEDED(13262) passes skipGear=true")
+
+    scanLog = {}
+    bagState[8201] = 0; bagState[8202] = 1
+    ns.Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
+    eq(#scanLog, 1, "Track F: BAG_UPDATE_DELAYED after Disenchant invokes Inventory.ScanCurrentChar ONLY once (not 2x)")
+    check(scanLog[1] and scanLog[1].skipGear == true, "Track F: BAG_UPDATE_DELAYED after Disenchant passes skipGear=true")
+
+    if ns.Inventory and origScan then ns.Inventory.ScanCurrentChar = origScan end
+    _G.C_Container = oldContainer
+    _G.GetItemCount = oldGetItemCount
+    _G.MerchantMasterLedgerDB = oldLedger
+    ns.Store.Init()
+end
+
 print(string.format("PASS: Random-enchant ledger capture (%d total assertions)",assertions))
 print("PASS: Inventory freshness generation")

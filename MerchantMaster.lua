@@ -14004,6 +14004,9 @@ do
 		if app.orderFlow.SyncLiveEnvironment then
 			app.orderFlow.SyncLiveEnvironment()
 		end
+		if app.orderFlow.FlushDirtyBagsIfHidden then
+			app.orderFlow.FlushDirtyBagsIfHidden()
+		end
 		local wasShownForSound = (cartBuyerModal and cartBuyerModal:IsShown()) == true
 		local prevStageForSound = prevStageHint or (app.orderFlow.GetActiveStage and app.orderFlow.GetActiveStage()) or nil
 		if initialStage and app.orderFlow.SetActiveStage then
@@ -25871,6 +25874,8 @@ local function purgeStaleSingleWordSelfChars(activeEcon, realm, playerFaction, p
 end
 
 local function flushBagResync(forceAll, opts)
+	app._bagResyncQueued = false
+	app._bagResyncSeq = (app._bagResyncSeq or 0) + 1
 	if not forceAll and ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive() then
 		app._deferredBagResyncAfterMail = true
 		return nil
@@ -25933,26 +25938,32 @@ local function flushBagResync(forceAll, opts)
 	end
 	local skipOrderFlow = type(opts) == "table" and opts.skipOrderFlowNotify == true
 	local hasPendingCollect = app.orderFlow and app.orderFlow.HasPendingCollectTake and app.orderFlow.HasPendingCollectTake()
+	local hasActiveWatcher = app.orderFlow and app.orderFlow.HasActiveBagWatcher and app.orderFlow.HasActiveBagWatcher()
 	local hasAnyOrderFlow = app.orderFlow and app.orderFlow.HasAnyItems and app.orderFlow.HasAnyItems()
-	if not skipOrderFlow and app.orderFlow and app.orderFlow.OnBagUpdateDelayed
-		and (forceAll or isOrderFlowVisible() or hasPendingCollect or hasAnyOrderFlow) then
-		app.orderFlow.OnBagUpdateDelayed()
+	if not skipOrderFlow and app.orderFlow and app.orderFlow.OnBagUpdateDelayed then
+		if forceAll or isOrderFlowVisible() or hasPendingCollect or hasActiveWatcher then
+			app.orderFlow.OnBagUpdateDelayed()
+		elseif hasAnyOrderFlow and app.orderFlow.MarkBagsDirtyWhileHidden then
+			app.orderFlow.MarkBagsDirtyWhileHidden()
+		end
 	end
 	return counts
 end
 
-local bagResyncQueued = false
 local function scheduleBagResync()
 	if (ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive())
 		or (app.orderFlow and app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive()) then
 		app._deferredBagResyncAfterMail = true
 		return
 	end
-	if bagResyncQueued then return end
+	if app._bagResyncQueued then return end
 	if C_Timer and C_Timer.After then
-		bagResyncQueued = true
+		app._bagResyncQueued = true
+		app._bagResyncSeq = (app._bagResyncSeq or 0) + 1
+		local seq = app._bagResyncSeq
 		C_Timer.After(0, function()
-			bagResyncQueued = false
+			if seq ~= app._bagResyncSeq then return end
+			app._bagResyncQueued = false
 			flushBagResync(false)
 		end)
 	else
@@ -26031,6 +26042,9 @@ end
 
 local function syncOrderFlowDockAndRender()
 	if isOrderFlowVisible() and app.ui.cartBuyerModal and app.ui.cartBuyerModal:IsShown() then
+		if app.orderFlow and app.orderFlow.FlushDirtyBagsIfHidden then
+			app.orderFlow.FlushDirtyBagsIfHidden()
+		end
 		if app.dockCartBuyerModal then app.dockCartBuyerModal() end
 		if app.ui.cartBuyerModal.Render then app.ui.cartBuyerModal.Render() end
 	end

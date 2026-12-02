@@ -35,13 +35,13 @@ local C = {
     PICKER_ROW_H = 34,
     MAX_CURVE_PTS = 40,
     MAX_CURVE_SEGS = 220,
-    MAX_AREA_STRIPS = 200,
+    MAX_AREA_STRIPS = 240,
     MAX_BARS = 90,
     MAX_HITS = 32,
     MAX_X_LABELS = 6,
     MAX_GRID_TICKS = 4,
     FOCUS_MAX_SEGS = 120,
-    FOCUS_MAX_STRIPS = 120,
+    FOCUS_MAX_STRIPS = 160,
     FOCUS_MAX_HITS = 24,
     QUALITY_DARK = {
         [0] = { 0.62, 0.62, 0.62 },
@@ -93,8 +93,16 @@ local C = {
         { key = "watchlist", label = "Watchlist" },
     },
     CHART_MODES = {
-        { key = "value",  label = "Value" },
-        { key = "return", label = "Return %" },
+        { key = "return", label = "Rendement" },
+        { key = "value",  label = "Portfolio Value" },
+    },
+    OVERVIEW_PERIODS = {
+        { key = "all", label = "All time" },
+        { key = "24h", label = "24H" },
+    },
+    VALUE_SCOPES = {
+        { key = "total",  label = "Total" },
+        { key = "stocks", label = "Stocks" },
     },
     FOCUS_TFS = {
         { key = "24h", label = "24H" },
@@ -813,6 +821,10 @@ function H.setSegLine(seg, parent, x1, y1, x2, y2, thickness, col, alpha)
     local g = (col and col[2]) or 1
     local b = (col and col[3]) or 1
     local a = alpha or (col and col[4]) or 1
+    seg._midX = (x1 + x2) * 0.5
+    seg._baseCol = col
+    seg._baseAlpha = a
+    seg._thickness = thickness or 2.5
     if seg._isLine and seg.SetStartPoint and seg.SetEndPoint then
         H.applySmoothLine(seg, thickness or 2.5, r, g, b, a)
         seg:SetStartPoint("BOTTOMLEFT", parent, x1, y1)
@@ -831,29 +843,79 @@ function H.setSegLine(seg, parent, x1, y1, x2, y2, thickness, col, alpha)
     end
 end
 
-function H.drawAreaStrip(strip, parent, x1, y1, x2, y2, baseY, col, areaTopAlpha, invertGrad)
-    if not strip then return false end
-    local sw = abs(x2 - x1)
-    local midY = (y1 + y2) * 0.5
-    local yLo = min(baseY, midY)
-    local yHi = max(baseY, midY)
-    local sh = yHi - yLo
-    if sw < 0.25 or sh < 1 then return false end
-    local cr, cg, cb = (col and col[1]) or 1, (col and col[2]) or 1, (col and col[3]) or 1
-    strip:ClearAllPoints()
-    strip:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", min(x1, x2), yLo)
-    strip:SetSize(max(1, sw + 0.6), max(1, sh))
-    local botCol, topCol
-    if invertGrad then
-        botCol = { cr, cg, cb, areaTopAlpha }
-        topCol = { cr, cg, cb, 0.01 }
-    else
-        botCol = { cr, cg, cb, 0.01 }
-        topCol = { cr, cg, cb, areaTopAlpha }
+function H.paintSmoothAreaFill(strips, maxStrips, parent, curvePts, pw, ph, baseY, posCol, negCol, topAlpha, splitAtBase, splitX, futureCol)
+    if type(strips) ~= "table" or not parent or type(curvePts) ~= "table" or #curvePts < 2 or pw < 4 or ph < 4 then
+        for i = 1, maxStrips or 0 do
+            if strips and strips[i] then strips[i]:Hide() end
+        end
+        return 0
     end
-    H.applyVerticalGradient(strip, botCol, topCol, { cr, cg, cb, areaTopAlpha * 0.45 })
-    strip:Show()
-    return true
+    local numCols = min(maxStrips, max(24, floor(pw / 2)))
+    local ptIdx = 1
+    local ptCount = #curvePts
+    local used = 0
+    local clampedBase = H.clamp(baseY or 0, 0, ph)
+
+    for c = 1, numCols do
+        local xL = floor((c - 1) * pw / numCols + 0.5)
+        local xR = floor(c * pw / numCols + 0.5)
+        local colW = max(1, xR - xL)
+        local xMid = (xL + xR) * 0.5
+
+        while ptIdx < ptCount - 1 and (curvePts[ptIdx + 1].x or 0) < xMid do
+            ptIdx = ptIdx + 1
+        end
+        local p1 = curvePts[ptIdx]
+        local p2 = curvePts[min(ptCount, ptIdx + 1)]
+        local x1, y1 = p1.x or 0, p1.y or 0
+        local x2, y2 = p2.x or x1, p2.y or y1
+        local y
+        if abs(x2 - x1) < 1e-6 then
+            y = y2
+        else
+            local t = H.clamp((xMid - x1) / (x2 - x1), 0, 1)
+            y = y1 + (y2 - y1) * t
+        end
+        y = H.clamp(y, 0, ph)
+
+        local yLo = min(clampedBase, y)
+        local yHi = max(clampedBase, y)
+        local sh = yHi - yLo
+        local strip = strips[c]
+        if strip and sh >= 0.5 then
+            used = c
+            local isPos = (not splitAtBase) or (y >= clampedBase)
+            local col = (splitX and xMid > splitX and futureCol) or (isPos and posCol or (negCol or posCol))
+            local cr, cg, cb = (col and col[1]) or 1, (col and col[2]) or 1, (col and col[3]) or 1
+            local alphaTop = (splitX and xMid > splitX and futureCol) and (topAlpha * 0.45) or topAlpha
+            local botCol, topCol
+            if splitAtBase and not isPos then
+                botCol = { cr, cg, cb, alphaTop }
+                topCol = { cr, cg, cb, 0.01 }
+            else
+                botCol = { cr, cg, cb, 0.01 }
+                topCol = { cr, cg, cb, alphaTop }
+            end
+            strip._xL = xL
+            strip._xR = xR
+            strip._midX = xMid
+            strip._y = y
+            strip._baseY = clampedBase
+            strip._isPos = isPos
+            strip:ClearAllPoints()
+            strip:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", xL, yLo)
+            strip:SetSize(colW, max(1, sh))
+            H.applyVerticalGradient(strip, botCol, topCol, { cr, cg, cb, alphaTop * 0.45 })
+            strip:Show()
+        elseif strip then
+            strip._midX = xMid
+            strip:Hide()
+        end
+    end
+    for i = numCols + 1, maxStrips do
+        if strips[i] then strips[i]:Hide() end
+    end
+    return used
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -1134,14 +1196,30 @@ function Builders.heroCard(view)
     local card = H.makeBaronCard(view, "glass_r10", "cardBg", "borderStrong")
     card:SetHeight(C.HERO_H)
 
-    local eyebrow = H.makeFS(card, 10, "semibold", "LEFT")
-    eyebrow:SetPoint("TOPLEFT", card, "TOPLEFT", 12, -8)
-    eyebrow:SetText("STOCK PORTFOLIO")
-    card.eyebrow = eyebrow
+    local periodTrack = _G.CreateFrame("Frame", nil, card)
+    periodTrack:SetSize(108, 20)
+    periodTrack:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -8)
+    if ns.Theme and ns.Theme.NineApple then
+        periodTrack._bgSurf = ns.Theme.NineApple(periodTrack, "glass_r8", "cardAltBg", "border", { noSpecular = true })
+    end
+    card.periodTrack = periodTrack
+    card.periodBtns = {}
+    for idx, spec in ipairs(C.OVERVIEW_PERIODS) do
+        local bw = (idx == 1) and 56 or 44
+        local bx = (idx == 1) and 3 or 61
+        local b = H.makeBtn(periodTrack, spec.label, bw, 16, "secondary", function()
+            local M = ns.StockPortfolioModel
+            if not M then return end
+            M.GetStore(view._econ).overviewPeriod = spec.key
+            Render.paintHero(view)
+        end, { fontSize = 9.5, radius = 6 })
+        b:SetPoint("LEFT", periodTrack, "LEFT", bx, 0)
+        card.periodBtns[spec.key] = b
+    end
 
-    local selectBtn = H.makeBtn(card, "+ Select Stocks", 116, 22, "primary", function()
+    local selectBtn = H.makeBtn(card, "+ Select Stocks", 108, 20, "primary", function()
         view._openPicker()
-    end, { fontSize = 10.5, radius = 8, weight = "semibold" })
+    end, { fontSize = 10, radius = 8, weight = "semibold" })
     selectBtn:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -8)
     H.hookTooltip(selectBtn, function(self)
         H.openItemTooltip(self, nil, "Select Portfolio Investments", {
@@ -1150,7 +1228,7 @@ function Builders.heroCard(view)
     end)
     card.selectBtn = selectBtn
 
-    local feePill = H.makeBtn(card, "5% AH Fee: ON", 96, 20, "secondary", function()
+    local feePill = H.makeBtn(card, "5% Fee: ON", 84, 20, "secondary", function()
         local M = ns.StockPortfolioModel
         if not M then return end
         local st = M.GetStore(view._econ)
@@ -1160,8 +1238,8 @@ function Builders.heroCard(view)
     feePill:SetPoint("RIGHT", selectBtn, "LEFT", -6, 0)
     H.hookTooltip(feePill, function(self)
         H.openItemTooltip(self, nil, "5% Auction House Cut", {
-            "When ON, Stock Value, Day +/-, P/L, and Break-Even prices include the 5% AH fee (x 0.95).",
-            "Break-Even AH = ceil(GAK / 0.95) so selling at Break-Even nets your full GAK.",
+            "When ON, Stock Value, 24H delta, and P/L deduct the 5% AH sell fee on sale (x 0.95).",
+            "GAK stays your exact average buy price per unit (no fee on buying).",
         })
     end)
     card.feePill = feePill
@@ -1178,6 +1256,7 @@ function Builders.heroCard(view)
         dayBadge.frame:SetPoint("LEFT", totalValFs, "RIGHT", 8, 0)
     end
     card.dayBadge = dayBadge
+    card.profitBadge = dayBadge
 
     local statusMetaFs = H.makeFS(card, 10, "regular", "RIGHT")
     statusMetaFs:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -12, 8)
@@ -1195,9 +1274,9 @@ end
 function Builders.chartCard(view)
     local card = H.makeBaronCard(view, "glass_r10", "cardBg", "border")
 
-    -- Row 1: Value / Return % segmented pill left; ? + 24H/7D/14D/30D/ALL pills right
+    -- Row 1: Rendement / Portfolio Value segmented pill left; ? + 24H/7D/14D/30D/ALL pills right
     local modeTrack = _G.CreateFrame("Frame", nil, card)
-    modeTrack:SetSize(142, 22)
+    modeTrack:SetSize(178, 22)
     modeTrack:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -8)
     if ns.Theme and ns.Theme.NineApple then
         modeTrack._bgSurf = ns.Theme.NineApple(modeTrack, "glass_r8", "cardAltBg", "border", { noSpecular = true })
@@ -1205,13 +1284,15 @@ function Builders.chartCard(view)
     card.modeTrack = modeTrack
     card.modeBtns = {}
     for idx, spec in ipairs(C.CHART_MODES) do
-        local b = H.makeBtn(modeTrack, spec.label, 67, 18, "secondary", function()
+        local bw = (idx == 1) and 76 or 94
+        local bx = (idx == 1) and 3 or 81
+        local b = H.makeBtn(modeTrack, spec.label, bw, 18, "secondary", function()
             local M = ns.StockPortfolioModel
             if not M then return end
             M.GetStore(view._econ).chartMode = spec.key
             Render.paintChart(view)
         end, { fontSize = 10, radius = 6 })
-        b:SetPoint("LEFT", modeTrack, "LEFT", 3 + (idx - 1) * 69, 0)
+        b:SetPoint("LEFT", modeTrack, "LEFT", bx, 0)
         card.modeBtns[spec.key] = b
     end
 
@@ -1242,16 +1323,55 @@ function Builders.chartCard(view)
     local infoBtn = H.makeBtn(card, "?", 18, 18, "ghost", nil, { fontSize = 10, pill = true })
     infoBtn:SetPoint("RIGHT", tfTrack, "LEFT", -4, 0)
     H.hookTooltip(infoBtn, function(self)
-        H.openItemTooltip(self, nil, "Performance & Break-Even Math", {
-            "Value mode: Market value of held stock qty over time.",
-            "Return % mode: Gain/loss % against your GAK cost basis (or period start if GAK unset).",
-            "Break-Even AH = ceil(GAK / 0.95) when 5% AH fee is active.",
-            "Subtle baseline bars show period-over-period deltas.",
+        H.openItemTooltip(self, nil, "Rendement vs Portfolio Value", {
+            "Rendement: Pure investment profit & % return (TWR on 24H-30D, GAK ROI on ALL).",
+            "Deposits and new buys do not inflate Rendement; bars show each period's return.",
+            "Portfolio Value: Total account wealth (Gold + Inventory + AH) or Tracked Stocks only.",
+            "Receiving gold or adding stock raises Portfolio Value cleanly.",
         })
     end)
     card.infoBtn = infoBtn
 
-    -- Row 2: Big headline metric + period context
+    -- Row 2: Big headline metric + period context + Total/Stocks scope toggle (Value mode only)
+    local valueScopeTrack = _G.CreateFrame("Frame", nil, card)
+    valueScopeTrack:SetSize(96, 18)
+    valueScopeTrack:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -34)
+    if ns.Theme and ns.Theme.NineApple then
+        valueScopeTrack._bgSurf = ns.Theme.NineApple(valueScopeTrack, "glass_r8", "cardAltBg", "border", { noSpecular = true })
+    end
+    card.valueScopeTrack = valueScopeTrack
+    card.valueScopeBtns = {}
+    for idx, spec in ipairs(C.VALUE_SCOPES) do
+        local b = H.makeBtn(valueScopeTrack, spec.label, 44, 14, "secondary", function()
+            local mod = ns.StockPortfolioModel
+            if not mod then return end
+            local st = mod.GetStore(view._econ)
+            st.valueScope = spec.key
+            if view._snapshot then
+                view._snapshot.valueScope = spec.key
+                local openRows = {}
+                for _, r in ipairs(view._snapshot.rows or {}) do
+                    if r.isOpen then openRows[#openRows + 1] = r end
+                end
+                local cut = (view._snapshot.applyAHCut ~= false)
+                local tf = view._snapshot.timeframe or st.timeframe or "7d"
+                local valS = mod.BuildPortfolioValueSeries(openRows, tf, view._econ, spec.key, cut)
+                view._snapshot.chart = view._snapshot.chart or {}
+                view._snapshot.chart.valueSeries = valS
+                view._snapshot.chart.valueScope = valS.valueScope
+                view._snapshot.chart.headlineValue = valS.headlineValue
+                view._snapshot.chart.headlineValueDelta = valS.headlineValueDelta
+                view._snapshot.chart.headlineValuePct = valS.headlineValuePct
+                view._snapshot.chart.minVal = valS.minVal
+                view._snapshot.chart.maxVal = valS.maxVal
+            end
+            Render.paintChart(view)
+        end, { fontSize = 9, radius = 5 })
+        b:SetPoint("LEFT", valueScopeTrack, "LEFT", 3 + (idx - 1) * 46, 0)
+        card.valueScopeBtns[spec.key] = b
+    end
+    valueScopeTrack:Hide()
+
     local headlineFs = H.makeFS(card, 17, "bold", "LEFT")
     headlineFs:SetPoint("TOPLEFT", card, "TOPLEFT", 12, -34)
     card.headlineFs = headlineFs
@@ -1448,7 +1568,7 @@ function Builders.insightCard(view)
                 H.openItemTooltip(self, sl.itemID, sl.name, {
                     format("Allocation Share: %.1f%%", sl.pct or 0),
                     format("Stock Value: %s (Qty %d)", H.fmtMoney(sl.value), sl.qty or 0),
-                    "Click to focus this stock's price & break-even curve.",
+                    "Click to focus this stock's price & GAK curve.",
                 })
             end
         end)
@@ -1654,17 +1774,20 @@ function Builders.insightCard(view)
 
     local beLblFs = H.makeFS(bePanel, 9, "regular", "LEFT")
     beLblFs:SetPoint("TOPLEFT", bePanel, "TOPLEFT", 6, -33)
-    beLblFs:SetText("BE:")
+    beLblFs:SetText("")
+    beLblFs:Hide()
     local beValFs = H.makeFS(bePanel, 9.5, "semibold", "RIGHT")
     beValFs:SetPoint("TOPRIGHT", bePanel, "TOPRIGHT", -6, -33)
     beValFs:SetPoint("LEFT", beLblFs, "RIGHT", 2, 0)
+    beValFs:SetText("")
+    beValFs:Hide()
     bePanel.beLblFs, bePanel.beValFs = beLblFs, beValFs
 
-    -- Break-Even visual gauge bar
+    -- GAK net comparison visual gauge bar
     local gaugeTrack = _G.CreateFrame("Frame", nil, bePanel)
     gaugeTrack:SetSize(96, 6)
-    gaugeTrack:SetPoint("TOPLEFT", bePanel, "TOPLEFT", 6, -50)
-    gaugeTrack:SetPoint("TOPRIGHT", bePanel, "TOPRIGHT", -6, -50)
+    gaugeTrack:SetPoint("TOPLEFT", bePanel, "TOPLEFT", 6, -38)
+    gaugeTrack:SetPoint("TOPRIGHT", bePanel, "TOPRIGHT", -6, -38)
     local gaugeBg = gaugeTrack:CreateTexture(nil, "BACKGROUND", nil, 1)
     gaugeBg:SetAllPoints(gaugeTrack)
     gaugeTrack.bg = gaugeBg
@@ -1684,8 +1807,8 @@ function Builders.insightCard(view)
     bePanel.gaugeTrack = gaugeTrack
 
     local gaugeDeltaFs = H.makeFS(bePanel, 9, "semibold", "CENTER")
-    gaugeDeltaFs:SetPoint("TOPLEFT", bePanel, "TOPLEFT", 4, -60)
-    gaugeDeltaFs:SetPoint("TOPRIGHT", bePanel, "TOPRIGHT", -4, -60)
+    gaugeDeltaFs:SetPoint("TOPLEFT", bePanel, "TOPLEFT", 4, -49)
+    gaugeDeltaFs:SetPoint("TOPRIGHT", bePanel, "TOPRIGHT", -4, -49)
     bePanel.gaugeDeltaFs = gaugeDeltaFs
 
     -- Mini 24H / 7D toggle inside Break-Even panel bottom
@@ -1741,15 +1864,17 @@ function Builders.insightCard(view)
         fPlot.curveSegs[i] = cs
     end
 
-    -- Horizontal Break-Even AH reference line + inline tag
+    -- Horizontal GAK reference line + inline tag
     local beLine = fPlot:CreateTexture(nil, "OVERLAY", nil, 1)
     beLine:SetHeight(1)
     beLine:Hide()
     fPlot.beLine = beLine
+    fPlot.gakLine = beLine
 
     local beTagFs = H.makeFS(fPlot, 8.5, "semibold", "RIGHT")
     beTagFs:Hide()
     fPlot.beTagFs = beTagFs
+    fPlot.gakTagFs = beTagFs
 
     local fHoverLine = fPlot:CreateTexture(nil, "OVERLAY", nil, 2)
     fHoverLine:SetWidth(1)
@@ -2042,10 +2167,12 @@ function Builders.holdingsSection(view)
             end
             local r = parentRow and parentRow._row
             if not r then return end
-            H.openItemTooltip(self, nil, "GAK & 5% AH Break-Even", {
+            H.openItemTooltip(self, nil, "GAK (Average Buy Price)", {
                 "GAK (avg buy): " .. H.fmtMoney(r.gak),
                 "Source: " .. tostring(r.gakSource or "none"),
-                "Break-Even AH Price: " .. H.fmtMoney(r.breakEvenAH),
+                (r.applyAHCut ~= false)
+                    and "5% AH sell fee applies when selling (not added to GAK)."
+                    or "AH fee deduction is OFF (gross sell comparison).",
                 "Click pill or Shift-click row to edit manual GAK.",
             })
         end)
@@ -2095,7 +2222,7 @@ function Builders.holdingsSection(view)
                 lines[#lines + 1] = format("Net After 5%% AH Fee: %s (-%s fee)", H.fmtMoney(r.netValue), H.fmtMoney(r.ahFeeTotal))
             end
             if r.gak then
-                lines[#lines + 1] = format("GAK (%s): %s  |  Break-Even AH: %s", tostring(r.gakSource), H.fmtMoney(r.gak), H.fmtMoney(r.breakEvenAH))
+                lines[#lines + 1] = format("GAK (%s): %s", tostring(r.gakSource), H.fmtMoney(r.gak))
                 lines[#lines + 1] = format("Unrealized P/L: %s (%s)", H.fmtMoney(r.totalPL, true), H.fmtPct(r.totalPLPct, true))
             else
                 lines[#lines + 1] = "GAK: Not set (click GAK pill or Shift-click row to set buy cost)"
@@ -2448,9 +2575,17 @@ function Builders.gakModal(view)
         local st = M.GetStore(view._econ)
         local cut = (st.applyAHCut ~= false)
         if copper then
-            local be = M.ComputeBreakEven(copper, cut)
-            previewFs:SetText(format("GAK: %s  |  Break-Even AH%s: %s",
-                H.fmtMoneyPlain(copper), cut and " (5%)" or "", H.fmtMoneyPlain(be)))
+            local msg = format("GAK: %s", H.fmtMoneyPlain(copper))
+            local row = modal._row
+            local ahUnit = row and row.ahUnit
+            if ahUnit and ahUnit > 0 then
+                local mult = cut and M.NET_MULTIPLIER or 1.0
+                local netUnit = floor(ahUnit * mult + 0.5)
+                local diff = netUnit - copper
+                local pct = (copper > 0) and (diff / copper * 100) or 0
+                msg = msg .. format("  |  Net P/L/ea: %s (%s)", H.fmtMoneyShort(diff, true), H.fmtPct(pct, true, 1))
+            end
+            previewFs:SetText(msg)
         else
             previewFs:SetText("Enter a valid gold/silver/copper amount or click Use Auto.")
         end
@@ -2543,7 +2678,7 @@ function Render.openRowMenu(view, anchorBtn, row)
     if not (T and type(T.OpenDropDown) == "function" and ns.StockPortfolioModel) then return end
     local M = ns.StockPortfolioModel
     local opts = {
-        { key = "focus",   label = "Focus Stock Curve & Break-Even" },
+        { key = "focus",   label = "Focus Stock Curve & GAK" },
         { key = "gak",     label = "Edit GAK (Cost Basis)" },
         { key = "ql",      label = "Open Quick Look" },
         { key = "da",      label = "Open Deep Analysis" },
@@ -2566,12 +2701,28 @@ function Render.openRowMenu(view, anchorBtn, row)
     end, 210)
 end
 
+local function setHoverSegColor(seg, r, g, b, a)
+    if not seg then return end
+    if seg._isLine then
+        H.applySmoothLine(seg, seg._thickness or 2.5, r, g, b, a)
+    elseif seg.SetColorTexture then
+        seg:SetColorTexture(r, g, b, a)
+    end
+end
+
 function Render.showChartHover(view, pt, px, py, col)
     local plot = view.chartCard and view.chartCard.plot
     if not (plot and pt) then return end
     local pal = H.getPalette()
+    local isLight = (pal.mode == "light")
     local c = col or H.goldInk(pal)
     local pw = max(120, (plot.GetWidth and plot:GetWidth()) or 400)
+    local ph = max(20, (plot.GetHeight and plot:GetHeight()) or 180)
+    local M = ns.StockPortfolioModel
+    local st = M and M.GetStore(view._econ) or { chartMode = "return" }
+    local isRet = (st.chartMode ~= "value")
+    local futureCol = isLight and { 0.60, 0.63, 0.68 } or { 0.50, 0.54, 0.58 }
+
     if plot.hoverLine then
         plot.hoverLine:SetColorTexture(c[1], c[2], c[3], 0.65)
         plot.hoverLine:ClearAllPoints()
@@ -2597,11 +2748,51 @@ function Render.showChartHover(view, pt, px, py, col)
         plot.hoverDot:SetPoint("CENTER", plot, "BOTTOMLEFT", px, py)
         plot.hoverDot:Show()
     end
+
+    if isRet then
+        for _, bTex in ipairs(plot.bars or {}) do
+            if bTex and H.shown(bTex) and bTex._baseCol then
+                local bc = bTex._baseCol
+                if bTex._ptIdx ~= nil and bTex._ptIdx == pt.index then
+                    bTex:SetColorTexture(bc[1], bc[2], bc[3], 0.88)
+                elseif bTex._midX and bTex._midX > px then
+                    bTex:SetColorTexture(futureCol[1], futureCol[2], futureCol[3], 0.16)
+                else
+                    bTex:SetColorTexture(bc[1], bc[2], bc[3], bTex._baseAlpha or 0.22)
+                end
+            end
+        end
+        for _, seg in ipairs(plot.glowSegs or {}) do
+            if seg and H.shown(seg) and seg._baseCol then
+                local sc = (seg._midX and seg._midX > px) and futureCol or seg._baseCol
+                local sa = (seg._midX and seg._midX > px) and 0.06 or (seg._baseAlpha or 0.14)
+                setHoverSegColor(seg, sc[1], sc[2], sc[3], sa)
+            end
+        end
+        for _, seg in ipairs(plot.curveSegs or {}) do
+            if seg and H.shown(seg) and seg._baseCol then
+                local sc = (seg._midX and seg._midX > px) and futureCol or seg._baseCol
+                local sa = (seg._midX and seg._midX > px) and 0.72 or (seg._baseAlpha or 0.98)
+                setHoverSegColor(seg, sc[1], sc[2], sc[3], sa)
+            end
+        end
+        if plot._lastSmoothPts then
+            H.paintSmoothAreaFill(plot.fillStrips, C.MAX_AREA_STRIPS, plot, plot._lastSmoothPts, pw, ph,
+                plot._lastThresholdY or 0, plot._lastPosCol, plot._lastNegCol, plot._lastAreaAlpha or 0.22,
+                true, px, futureCol)
+        end
+    end
+
     if plot.hoverPillFs and plot.hoverPillBg then
-        local M = ns.StockPortfolioModel
-        local st = M and M.GetStore(view._econ) or { chartMode = "return" }
-        local isRet = (st.chartMode ~= "value")
-        local pillTxt = tostring(pt.label or "") .. "  " .. (isRet and H.fmtPct(pt.returnPct, true) or H.fmtMoneyShort(pt.value))
+        local pillTxt
+        if isRet then
+            pillTxt = format("%s  |  Period %s  |  Cum %s",
+                tostring(pt.label or ""),
+                H.fmtPct(pt.stepReturnDelta or 0, true),
+                H.fmtPct(pt.returnPct or 0, true))
+        else
+            pillTxt = format("%s  %s", tostring(pt.label or ""), H.fmtMoneyShort(pt.value))
+        end
         plot.hoverPillFs:SetText(pillTxt)
         H.setTextColor(plot.hoverPillFs, pal.text)
         local tw = (plot.hoverPillFs.GetStringWidth and plot.hoverPillFs:GetStringWidth()) or (#pillTxt * 6)
@@ -2610,7 +2801,7 @@ function Render.showChartHover(view, pt, px, py, col)
         plot.hoverPillBg:ClearAllPoints()
         plot.hoverPillBg:SetPoint("TOPLEFT", plot, "TOPLEFT", pillX, -3)
         plot.hoverPillBg:SetSize(pillW, 16)
-        if pal.mode == "light" then
+        if isLight then
             plot.hoverPillBg:SetColorTexture(0.89, 0.90, 0.94, 0.96)
         else
             plot.hoverPillBg:SetColorTexture(0.03, 0.06, 0.05, 0.88)
@@ -2620,15 +2811,28 @@ function Render.showChartHover(view, pt, px, py, col)
         plot.hoverPillFs:SetPoint("CENTER", plot.hoverPillBg, "CENTER", 0, 0)
         plot.hoverPillFs:Show()
     end
-    local lines = {
-        "Portfolio Value: " .. H.fmtMoney(pt.value),
-        "Return: " .. H.fmtPct(pt.returnPct, true),
-        "Period Change: " .. H.fmtMoney(pt.stepValueDelta, true) .. " (" .. H.fmtPct(pt.stepReturnDelta, true) .. ")",
-    }
-    if pt.grossValue and pt.grossValue ~= pt.value then
-        lines[#lines + 1] = "Gross Before 5% AH Fee: " .. H.fmtMoney(pt.grossValue)
+
+    local lines
+    if isRet then
+        lines = {
+            "Period Return: " .. H.fmtPct(pt.stepReturnDelta or 0, true) .. " (" .. H.fmtMoney(pt.stepProfitCopper or 0, true) .. ")",
+            "Cumulative Return: " .. H.fmtPct(pt.returnPct or 0, true) .. " (" .. H.fmtMoney(pt.profitCopper or 0, true) .. ")",
+            "Tracked Stock Value: " .. H.fmtMoney(pt.stockValue or pt.value or 0),
+        }
+    else
+        lines = {
+            "Portfolio Value: " .. H.fmtMoney(pt.value or 0),
+            "Period Change: " .. H.fmtMoney(pt.stepValueDelta or 0, true),
+        }
+        if pt.gold ~= nil then
+            lines[#lines + 1] = "Cash (Gold): " .. H.fmtMoney(pt.gold or 0)
+            lines[#lines + 1] = "Inventory & Stocks: " .. H.fmtMoney(pt.items or 0)
+            lines[#lines + 1] = "AH Listed: " .. H.fmtMoney(pt.listed or 0)
+        elseif (pt.capitalFlow or 0) ~= 0 then
+            lines[#lines + 1] = "Net Capital Added: " .. H.fmtMoney(pt.capitalFlow, true)
+        end
     end
-    H.openItemTooltip(plot, nil, tostring(pt.label or ""), lines)
+    H.openItemTooltip(plot, nil, tostring(pt.rangeLabel or pt.label or ""), lines)
 end
 
 function Render.hideChartHover(view)
@@ -2640,6 +2844,30 @@ function Render.hideChartHover(view)
     if plot.hoverDot then plot.hoverDot:Hide() end
     if plot.hoverPillBg then plot.hoverPillBg:Hide() end
     if plot.hoverPillFs then plot.hoverPillFs:Hide() end
+    for _, bTex in ipairs(plot.bars or {}) do
+        if bTex and H.shown(bTex) and bTex._baseCol then
+            local bc = bTex._baseCol
+            bTex:SetColorTexture(bc[1], bc[2], bc[3], bTex._baseAlpha or 0.22)
+        end
+    end
+    for _, seg in ipairs(plot.glowSegs or {}) do
+        if seg and H.shown(seg) and seg._baseCol then
+            local sc = seg._baseCol
+            setHoverSegColor(seg, sc[1], sc[2], sc[3], seg._baseAlpha or 0.14)
+        end
+    end
+    for _, seg in ipairs(plot.curveSegs or {}) do
+        if seg and H.shown(seg) and seg._baseCol then
+            local sc = seg._baseCol
+            setHoverSegColor(seg, sc[1], sc[2], sc[3], seg._baseAlpha or 0.98)
+        end
+    end
+    if plot._lastRenderMode == "return" and plot._lastSmoothPts then
+        local pw = max(120, (plot.GetWidth and plot:GetWidth()) or 400)
+        local ph = max(20, (plot.GetHeight and plot:GetHeight()) or 180)
+        H.paintSmoothAreaFill(plot.fillStrips, C.MAX_AREA_STRIPS, plot, plot._lastSmoothPts, pw, ph,
+            plot._lastThresholdY or 0, plot._lastPosCol, plot._lastNegCol, plot._lastAreaAlpha or 0.22, true)
+    end
     H.hideTooltip()
 end
 
@@ -2671,10 +2899,10 @@ function Render.showFocusHover(view, pt, px, py, col)
     local lines = {
         "AH Unit Price: " .. H.fmtMoney(pt.price),
     }
-    if series and series.breakEvenAH then
-        lines[#lines + 1] = "Break-Even AH: " .. H.fmtMoney(series.breakEvenAH)
-        if pt.vsBreakEven ~= nil then
-            lines[#lines + 1] = "Spread vs BE: " .. H.fmtMoney(pt.vsBreakEven, true) .. " (" .. H.fmtPct(pt.vsBreakEvenPct, true) .. ")"
+    if series and series.gak then
+        lines[#lines + 1] = "GAK (Avg Buy): " .. H.fmtMoney(series.gak)
+        if pt.vsGak ~= nil then
+            lines[#lines + 1] = "Net vs GAK: " .. H.fmtMoney(pt.vsGak, true) .. " (" .. H.fmtPct(pt.vsGakPct, true) .. ")"
         end
     end
     H.openItemTooltip(fPlot, series and series.itemID, tostring(pt.label or ""), lines)
@@ -2696,32 +2924,51 @@ function Render.paintHero(view)
     local pal = H.getPalette()
     local sum = snap.summary
     local cut = (sum.applyAHCut ~= false)
+    local M = ns.StockPortfolioModel
+    local st = M and M.GetStore(view._econ) or { overviewPeriod = "all" }
+    local period = (st.overviewPeriod == "24h") and "24h" or "all"
 
-    H.setTextColor(hero.eyebrow, pal.textMuted)
+    for k, btn in pairs(hero.periodBtns or {}) do
+        if btn.SetActive then btn:SetActive(period == k) end
+    end
+
     local valTxt = H.fmtMoneyPlain(sum.totalValue)
     H.applyFont(hero.totalValFs, 20, "bold")
     hero.totalValFs:SetText(valTxt)
     H.setTextColor(hero.totalValFs, H.goldInk(pal))
 
     if hero.feePill then
-        if hero.feePill.SetText then hero.feePill:SetText(cut and "5% AH Fee: ON" or "5% AH Fee: OFF") end
+        if hero.feePill.SetText then hero.feePill:SetText(cut and "5% Fee: ON" or "5% Fee: OFF") end
         if hero.feePill.SetActive then hero.feePill:SetActive(cut) end
     end
 
     if hero.dayBadge then
-        if sum.dayDelta ~= nil then
-            local badgeText = H.fmtMoneyShort(sum.dayDelta, true)
-            if sum.dayDeltaPct ~= nil then
-                badgeText = badgeText .. " (" .. H.fmtPct(sum.dayDeltaPct, true, 1) .. ")"
+        if period == "all" then
+            if sum.totalPL ~= nil then
+                local badgeText = H.fmtMoneyShort(sum.totalPL, true)
+                if sum.totalPLPct ~= nil then
+                    badgeText = badgeText .. " (" .. H.fmtPct(sum.totalPLPct, true, 1) .. ")"
+                end
+                local variant = (sum.totalPL > 0 and "positive") or (sum.totalPL < 0 and "danger") or "neutral"
+                hero.dayBadge:SetVariant(variant, badgeText)
+            else
+                hero.dayBadge:SetVariant("neutral", "Set GAK")
             end
-            local variant = (sum.dayDelta > 0 and "positive") or (sum.dayDelta < 0 and "danger") or "neutral"
-            hero.dayBadge:SetVariant(variant, badgeText)
         else
-            hero.dayBadge:SetVariant("neutral", "24h --")
+            if sum.dayDelta ~= nil then
+                local badgeText = H.fmtMoneyShort(sum.dayDelta, true)
+                if sum.dayDeltaPct ~= nil then
+                    badgeText = badgeText .. " (" .. H.fmtPct(sum.dayDeltaPct, true, 1) .. ")"
+                end
+                local variant = (sum.dayDelta > 0 and "positive") or (sum.dayDelta < 0 and "danger") or "neutral"
+                hero.dayBadge:SetVariant(variant, badgeText)
+            else
+                hero.dayBadge:SetVariant("neutral", "24H --")
+            end
         end
     end
 
-    -- Prevent totalValFs + dayBadge overflow on huge gold values (999,999g+) at narrow widths
+    -- Prevent totalValFs + badge overflow on huge gold values (999,999g+) at narrow widths
     local cardW = max(320, (hero.GetWidth and H.safeNum(hero:GetWidth(), 0)) or (view._leftColW or 460))
     local badgeW = (hero.dayBadge and hero.dayBadge.frame and H.safeNum(hero.dayBadge.frame:GetWidth(), 96)) or 0
     local strW = (hero.totalValFs.GetStringWidth and H.safeNum(hero.totalValFs:GetStringWidth(), 0)) or (#valTxt * 10)
@@ -2738,15 +2985,22 @@ function Render.paintHero(view)
         hero.totalValFs:SetWidth(0)
     end
 
-    local plText = (sum.totalPL ~= nil)
-        and (H.fmtMoneyShort(sum.totalPL, true) .. " (" .. H.fmtPct(sum.totalPLPct, true, 1) .. ")")
-        or "-"
-    local costText = (sum.totalInvestedCost > 0) and H.fmtMoneyShort(sum.totalInvestedCost) or "-"
-    hero.subLineFs:SetText(format("Total P/L: %s  |  Cost Basis: %s", plText, costText))
+    if period == "all" then
+        if (sum.totalInvestedCost or 0) > 0 then
+            hero.subLineFs:SetText("All-time profit  |  Cost: " .. H.fmtMoneyShort(sum.totalInvestedCost))
+        else
+            hero.subLineFs:SetText("All-time profit")
+        end
+    else
+        hero.subLineFs:SetText("24H profit")
+    end
     H.setTextColor(hero.subLineFs, pal.textSecondary or pal.textMuted)
 
     if hero.statusMetaFs then
-        hero.statusMetaFs:SetText(format("%d Open  |  %d Closed", sum.openCount or 0, sum.closedCount or 0))
+        local cc = sum.closedCount or 0
+        hero.statusMetaFs:SetText((cc > 0)
+            and format("%d Open  |  %d Closed", sum.openCount or 0, cc)
+            or format("%d Open", sum.openCount or 0))
         H.setTextColor(hero.statusMetaFs, pal.textMuted)
     end
 end
@@ -2757,11 +3011,14 @@ function Render.paintChart(view)
     if not (snap and card) then return end
     local pal = H.getPalette()
     local chart = snap.chart or {}
-    local pts = chart.points or {}
     local M = ns.StockPortfolioModel
-    local st = M and M.GetStore(view._econ) or { chartMode = "return", timeframe = "7d" }
+    local st = M and M.GetStore(view._econ) or { chartMode = "return", timeframe = "7d", valueScope = "total" }
     local isRet = (st.chartMode ~= "value")
     local isLight = (pal.mode == "light")
+    local retS = chart.returnSeries or chart
+    local valS = chart.valueSeries or chart
+    local activeS = isRet and retS or valS
+    local pts = activeS.points or {}
 
     for k, btn in pairs(card.modeBtns or {}) do
         if btn.SetActive then btn:SetActive(st.chartMode == k) end
@@ -2769,10 +3026,33 @@ function Render.paintChart(view)
     for k, btn in pairs(card.tfBtns or {}) do
         if btn.SetActive then btn:SetActive(st.timeframe == k) end
     end
+    local activeScope = valS.valueScope or st.valueScope or "total"
+    for k, btn in pairs(card.valueScopeBtns or {}) do
+        if btn.SetActive then btn:SetActive(activeScope == k) end
+    end
+    if card.valueScopeTrack then
+        if isRet then
+            card.valueScopeTrack:Hide()
+        else
+            card.valueScopeTrack:Show()
+        end
+    end
+    if card.periodLblFs then
+        card.periodLblFs:ClearAllPoints()
+        card.periodLblFs:SetPoint("LEFT", card.headlineFs, "RIGHT", 8, 0)
+        if not isRet and card.valueScopeTrack then
+            card.periodLblFs:SetPoint("RIGHT", card.valueScopeTrack, "LEFT", -6, 0)
+        else
+            card.periodLblFs:SetPoint("RIGHT", card, "RIGHT", -12, 0)
+        end
+    end
 
     local gainCol = pal.accentGreen or { 0.25, 0.85, 0.45, 1 }
     local lossCol = pal.accentRed or { 0.95, 0.35, 0.35, 1 }
+    local valCol = isLight and { 0.04, 0.52, 0.80, 1 } or (pal.accentBlue or { 0.16, 0.70, 0.96, 1 })
     local plot = card.plot
+    plot._lastSmoothPts = nil
+    plot._lastRenderMode = isRet and "return" or "value"
 
     if #pts == 0 then
         local sum = snap.summary or {}
@@ -2809,21 +3089,30 @@ function Render.paintChart(view)
 
     if plot.emptyBox then plot.emptyBox:Hide() end
 
+    local tfLbl = string.upper(tostring(st.timeframe or "7d"))
+    if M and type(M.TIMEFRAMES) == "table" then
+        for _, spec in ipairs(M.TIMEFRAMES) do
+            if spec.key == st.timeframe then tfLbl = spec.label; break end
+        end
+    end
+
     local headCol
     if isRet then
-        local rPct = chart.headlineReturnPct or 0
+        local rPct = retS.headlineReturnPct or 0
         card.headlineFs:SetText(H.fmtPct(rPct, true))
         headCol = (rPct > 0.005 and gainCol) or (rPct < -0.005 and lossCol) or (pal.text or gainCol)
-        local basisTag = (chart.returnBasisMode == "gak") and "GAK cost basis" or "Period change"
-        card.periodLblFs:SetText(format("%s  |  %s", string.upper(tostring(st.timeframe or "7d")), basisTag))
+        local basisTag = (retS.returnBasisMode == "gak") and "GAK Return" or "Return"
+        card.periodLblFs:SetText(format("%s  |  %s %s", H.fmtMoneyShort(retS.headlineProfitCopper or 0, true), tfLbl, basisTag))
     else
-        local dv = chart.headlineValueDelta or 0
-        card.headlineFs:SetText(H.fmtMoneyPlain(chart.headlineValue))
-        headCol = (dv > 0 and gainCol) or (dv < 0 and lossCol) or H.goldInk(pal)
-        card.periodLblFs:SetText(format("%s: %s (%s)",
-            string.upper(tostring(st.timeframe or "7d")),
+        local dv = valS.headlineValueDelta or 0
+        card.headlineFs:SetText(H.fmtMoneyPlain(valS.headlineValue))
+        headCol = pal.text or H.goldInk(pal)
+        local scopeTag = (valS.valueScope == "total") and "  |  Account" or "  |  Stocks"
+        card.periodLblFs:SetText(format("%s: %s (%s)%s",
+            tfLbl,
             H.fmtMoneyShort(dv, true),
-            H.fmtPct(chart.headlineValuePct or 0, true, 1)))
+            H.fmtPct(valS.headlineValuePct or 0, true, 1),
+            scopeTag))
     end
     H.setTextColor(card.headlineFs, headCol)
     H.setTextColor(card.periodLblFs, pal.textSecondary or pal.textMuted)
@@ -2837,14 +3126,14 @@ function Render.paintChart(view)
     end
     local rawLo, rawHi
     if isRet then
-        rawLo, rawHi = min(0, chart.minRet or 0), max(0, chart.maxRet or 0)
+        rawLo, rawHi = min(0, retS.minRet or 0), max(0, retS.maxRet or 0)
     else
-        rawLo, rawHi = (chart.minVal or 0), (chart.maxVal or 0)
+        rawLo, rawHi = (valS.minVal or 0), (valS.maxVal or 0)
     end
 
     local lo, hi, yTicks = H.computeNiceTicks(rawLo, rawHi, C.MAX_GRID_TICKS, not isRet)
     local fullSpan = max(0.0001, hi - lo)
-    local thresholdVal = isRet and 0 or vals[1]
+    local thresholdVal = isRet and 0 or 0
     local thresholdY = H.clamp(((thresholdVal - lo) / fullSpan) * ph, 0, ph)
 
     -- Crisp nice-tick horizontal gridlines (3-4 ticks) + right Y-axis labels
@@ -2856,7 +3145,7 @@ function Render.paintChart(view)
         local tv = yTicks[i]
         if tv ~= nil then
             local yPos = H.clamp(((tv - lo) / fullSpan) * ph, 0, ph)
-            local isThreshTick = (abs(yPos - thresholdY) <= 1.5)
+            local isThreshTick = isRet and (abs(yPos - thresholdY) <= 1.5) or false
             if isThreshTick then thresholdMatchesTick = true end
             if gl then
                 gl:ClearAllPoints()
@@ -2881,7 +3170,7 @@ function Render.paintChart(view)
     end
 
     if plot.zeroLine then
-        if thresholdMatchesTick then
+        if (not isRet) or thresholdMatchesTick then
             plot.zeroLine:Hide()
         else
             plot.zeroLine:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], 0.52)
@@ -2913,88 +3202,114 @@ function Render.paintChart(view)
         end
     end
 
-    -- Subtle low-alpha baseline delta bars so they complement without obscuring the glowing curve
-    local barCount = min(nPts, C.MAX_BARS)
-    local barStride = max(1, floor(nPts / barCount))
-    local barW = max(2, min(6, floor(pw / max(1, barCount) * 0.36)))
-    local maxDelta = isRet and (chart.maxAbsBarRet or 0) or (chart.maxAbsBarVal or 0)
-    local barMaxH = max(8, min(22, ph * 0.16))
-    local barAlpha = isLight and 0.16 or 0.20
-    local bIdx = 0
-    for i = 1, nPts, barStride do
-        bIdx = bIdx + 1
-        if bIdx > C.MAX_BARS then break end
-        local p = pts[i]
-        local sx = rawScrX[i]
-        local bTex = plot.bars[bIdx]
-        if bTex then
-            local d = isRet and (p.stepReturnDelta or 0) or (p.stepValueDelta or 0)
-            if maxDelta > 0.0001 and abs(d) > 0.0001 then
-                local bh = max(2, min(barMaxH, (abs(d) / maxDelta) * barMaxH))
-                local bc = (d >= 0) and gainCol or lossCol
-                bTex:ClearAllPoints()
-                if d >= 0 then
-                    bh = min(bh, max(1, ph - thresholdY - 1))
-                    bTex:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", sx - barW * 0.5, thresholdY)
+    -- Subtle per-period return bars anchored at 0% in Rendement mode; hidden completely in Portfolio Value mode
+    if isRet then
+        local barCount = min(nPts, C.MAX_BARS)
+        local barStride = max(1, floor(nPts / barCount))
+        local barW = max(2, min(8, floor(pw / max(1, barCount) * 0.42)))
+        local maxDelta = retS.maxAbsBarRet or 0
+        local barMaxH = max(6, min(26, ph * 0.22))
+        local barAlpha = isLight and 0.18 or 0.22
+        local bIdx = 0
+        for i = 1, nPts, barStride do
+            bIdx = bIdx + 1
+            if bIdx > C.MAX_BARS then break end
+            local p = pts[i]
+            local sx = rawScrX[i]
+            local bTex = plot.bars[bIdx]
+            if bTex then
+                local d = p.stepReturnDelta or 0
+                if maxDelta > 0.0001 and abs(d) > 0.0001 then
+                    local bh = max(2, min(barMaxH, (abs(d) / maxDelta) * barMaxH))
+                    local bc = (d >= 0) and gainCol or lossCol
+                    bTex._ptIdx = p.index
+                    bTex._midX = sx
+                    bTex._baseCol = bc
+                    bTex._baseAlpha = barAlpha
+                    bTex:ClearAllPoints()
+                    if d >= 0 then
+                        bh = min(bh, max(1, ph - thresholdY - 1))
+                        bTex:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", sx - barW * 0.5, thresholdY)
+                    else
+                        bh = min(bh, max(1, thresholdY - 1))
+                        bTex:SetPoint("TOPLEFT", plot, "BOTTOMLEFT", sx - barW * 0.5, thresholdY)
+                    end
+                    bTex:SetSize(barW, bh)
+                    bTex:SetColorTexture(bc[1], bc[2], bc[3], barAlpha)
+                    bTex:Show()
                 else
-                    bh = min(bh, max(1, thresholdY - 1))
-                    bTex:SetPoint("TOPLEFT", plot, "BOTTOMLEFT", sx - barW * 0.5, thresholdY)
+                    bTex._ptIdx = nil
+                    bTex:Hide()
                 end
-                bTex:SetSize(barW, bh)
-                bTex:SetColorTexture(bc[1], bc[2], bc[3], barAlpha)
-                bTex:Show()
-            else
-                bTex:Hide()
+            end
+        end
+        for i = bIdx + 1, C.MAX_BARS do
+            if plot.bars[i] then plot.bars[i]:Hide() end
+        end
+    else
+        for i = 1, C.MAX_BARS do
+            if plot.bars[i] then
+                plot.bars[i]._ptIdx = nil
+                plot.bars[i]:Hide()
             end
         end
     end
-    for i = bIdx + 1, C.MAX_BARS do
-        if plot.bars[i] then plot.bars[i]:Hide() end
-    end
 
-    -- Dual-layer smooth monotone cubic curve + segment-aligned vertical gradient area strips
+    -- Dual-layer smooth monotone cubic curve + pixel-snapped smooth area fill
     local glowAlpha = isLight and 0.10 or 0.15
     local areaTopAlpha = isLight and 0.15 or 0.22
-    local segIdx, areaIdx = 0, 0
+    local segIdx = 0
 
-    local function emitSubPiece(x1, y1, x2, y2, above)
-        local col = above and gainCol or lossCol
+    local function emitSubPiece(x1, y1, x2, y2, col)
         if segIdx < C.MAX_CURVE_SEGS then
             segIdx = segIdx + 1
             H.setSegLine(plot.glowSegs[segIdx], plot, x1, y1, x2, y2, 5.8, col, glowAlpha)
             H.setSegLine(plot.curveSegs[segIdx], plot, x1, y1, x2, y2, 2.5, col, 0.98)
         end
-        if areaIdx < C.MAX_AREA_STRIPS then
-            local baseY = isRet and thresholdY or 0
-            local invertGrad = (isRet and not above)
-            if H.drawAreaStrip(plot.fillStrips[areaIdx + 1], plot, x1, y1, x2, y2, baseY, col, areaTopAlpha, invertGrad) then
-                areaIdx = areaIdx + 1
-            end
-        end
     end
 
+    local smooth = nil
     if #screenPts >= 2 then
         local stepsPerSeg = (#screenPts <= 24) and 4 or 3
-        local smooth = H.subdivideCurve(screenPts, stepsPerSeg, 2, ph - 2)
-        for i = 1, #smooth - 1 do
-            local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
-                H.splitSegmentAtZero(smooth[i].x, smooth[i].y, smooth[i + 1].x, smooth[i + 1].y, thresholdY)
-            if cnt >= 1 then
-                emitSubPiece(ax1, ay1, ax2, ay2, aAbove)
+        smooth = H.subdivideCurve(screenPts, stepsPerSeg, 2, ph - 2)
+        if isRet then
+            for i = 1, #smooth - 1 do
+                local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
+                    H.splitSegmentAtZero(smooth[i].x, smooth[i].y, smooth[i + 1].x, smooth[i + 1].y, thresholdY)
+                if cnt >= 1 then
+                    emitSubPiece(ax1, ay1, ax2, ay2, aAbove and gainCol or lossCol)
+                end
+                if cnt >= 2 then
+                    emitSubPiece(bx1, by1, bx2, by2, bAbove and gainCol or lossCol)
+                end
+                if segIdx >= C.MAX_CURVE_SEGS then break end
             end
-            if cnt >= 2 then
-                emitSubPiece(bx1, by1, bx2, by2, bAbove)
+            H.paintSmoothAreaFill(plot.fillStrips, C.MAX_AREA_STRIPS, plot, smooth, pw, ph,
+                thresholdY, gainCol, lossCol, areaTopAlpha, true)
+        else
+            for i = 1, #smooth - 1 do
+                emitSubPiece(smooth[i].x, smooth[i].y, smooth[i + 1].x, smooth[i + 1].y, valCol)
+                if segIdx >= C.MAX_CURVE_SEGS then break end
             end
-            if segIdx >= C.MAX_CURVE_SEGS then break end
+            H.paintSmoothAreaFill(plot.fillStrips, C.MAX_AREA_STRIPS, plot, smooth, pw, ph,
+                0, valCol, valCol, areaTopAlpha, false)
+        end
+    else
+        for i = 1, C.MAX_AREA_STRIPS do
+            if plot.fillStrips[i] then plot.fillStrips[i]:Hide() end
         end
     end
     for i = segIdx + 1, C.MAX_CURVE_SEGS do
         if plot.glowSegs[i] then plot.glowSegs[i]:Hide() end
         if plot.curveSegs[i] then plot.curveSegs[i]:Hide() end
     end
-    for i = areaIdx + 1, C.MAX_AREA_STRIPS do
-        if plot.fillStrips[i] then plot.fillStrips[i]:Hide() end
-    end
+
+    plot._lastSmoothPts = smooth
+    plot._lastThresholdY = thresholdY
+    plot._lastAreaAlpha = areaTopAlpha
+    plot._lastPosCol = gainCol
+    plot._lastNegCol = lossCol
+    plot._lastValCol = valCol
 
     -- Edge-clamped X-axis labels
     local lblSlots = min(C.MAX_X_LABELS, max(2, floor(pw / 68) + 1), nPts)
@@ -3041,7 +3356,11 @@ function Render.paintChart(view)
             h._pt = pts[idx]
             h._px = rawScrX[idx]
             h._py = rawScrY[idx]
-            h._col = (rawScrY[idx] >= thresholdY) and gainCol or lossCol
+            if isRet then
+                h._col = (rawScrY[idx] >= thresholdY) and gainCol or lossCol
+            else
+                h._col = valCol
+            end
             h:ClearAllPoints()
             h:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", (s - 1) * hitW, 0)
             h:SetSize(max(4, hitW), ph)
@@ -3238,19 +3557,18 @@ function Render.paintInsightFocus(view, row)
     card.focusTitleFs:SetText(tostring(row.name or ("Item #" .. tostring(row.itemID))))
     H.setTextColor(card.focusTitleFs, H.qualityRGB(row.quality, pal))
 
-    -- Paint Break-Even Gauge Panel
+    -- Paint GAK Comparison Panel (no BE UI)
     local bp = card.bePanel
     bp.bg:SetColorTexture(altCol[1], altCol[2], altCol[3], isLight and 0.82 or 0.68)
     H.setTextColor(bp.liveLblFs, pal.textMuted)
     H.setTextColor(bp.gakLblFs, pal.textMuted)
-    H.setTextColor(bp.beLblFs, pal.textMuted)
+    if bp.beLblFs then bp.beLblFs:SetText(""); bp.beLblFs:Hide() end
+    if bp.beValFs then bp.beValFs:SetText(""); bp.beValFs:Hide() end
 
     bp.liveValFs:SetText(H.fmtMoneyShort(series.currentPrice))
     H.setTextColor(bp.liveValFs, gold)
     bp.gakValFs:SetText(series.gak and H.fmtMoneyShort(series.gak) or "Unset")
     H.setTextColor(bp.gakValFs, series.gak and (pal.text or gold) or (pal.accentOrange or gold))
-    bp.beValFs:SetText(series.breakEvenAH and H.fmtMoneyShortCeil(series.breakEvenAH) or "-")
-    H.setTextColor(bp.beValFs, series.breakEvenAH and gold or pal.textMuted)
 
     local gt = bp.gaugeTrack
     local compactBe = ((view._insightH or C.INSIGHT_H) < 130)
@@ -3265,12 +3583,12 @@ function Render.paintInsightFocus(view, row)
         gt.bg:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], 0.30)
         gt.midTick:SetColorTexture(gold[1], gold[2], gold[3], 0.90)
         local trackW = max(60, (gt.GetWidth and gt:GetWidth()) or 96)
-        if series.vsBreakEvenPct ~= nil then
-            local clampedPct = H.clamp(series.vsBreakEvenPct, -50, 50)
+        if series.vsGakPct ~= nil then
+            local clampedPct = H.clamp(series.vsGakPct, -50, 50)
             local frac = 0.5 + (clampedPct / 100)
-            local col = (series.vsBreakEven >= 0) and gainCol or lossCol
+            local col = (series.vsGak >= 0) and gainCol or lossCol
             gt.fill:ClearAllPoints()
-            if series.vsBreakEven >= 0 then
+            if series.vsGak >= 0 then
                 local fw = max(2, floor((frac - 0.5) * trackW + 0.5))
                 gt.fill:SetPoint("LEFT", gt, "CENTER", 0, 0)
                 gt.fill:SetSize(fw, 6)
@@ -3285,17 +3603,17 @@ function Render.paintInsightFocus(view, row)
             gt.dot:SetPoint("CENTER", gt, "LEFT", H.clamp(frac * trackW, 4, trackW - 4), 0)
             gt.dot:SetVertexColor(col[1], col[2], col[3], 1)
             gt.dot:Show()
-            bp.gaugeDeltaFs:SetText(H.fmtPct(series.vsBreakEvenPct, true, 1) .. " vs BE")
+            bp.gaugeDeltaFs:SetText(H.fmtPct(series.vsGakPct, true, 1) .. " vs GAK")
             H.setTextColor(bp.gaugeDeltaFs, col)
         else
             gt.fill:Hide()
             gt.dot:Hide()
-            bp.gaugeDeltaFs:SetText("Set GAK for BE")
+            bp.gaugeDeltaFs:SetText("Set GAK")
             H.setTextColor(bp.gaugeDeltaFs, pal.textMuted)
         end
     end
 
-    -- Paint Focus Smooth Glowing Curve + Break-Even Reference Line
+    -- Paint Focus Smooth Glowing Curve + GAK Reference Line
     local fPlot = card.focusPlot
     fPlot.bg:SetColorTexture(altCol[1], altCol[2], altCol[3], isLight and 0.65 or 0.72)
     local pts = series.points or {}
@@ -3317,9 +3635,9 @@ function Render.paintInsightFocus(view, row)
     local ph = max(54, (fPlot.GetHeight and fPlot:GetHeight()) or 84)
     local loVal = series.minPrice or 0
     local hiVal = series.maxPrice or 0
-    if series.breakEvenAH and series.breakEvenAH > 0 then
-        loVal = min(loVal, series.breakEvenAH)
-        hiVal = max(hiVal, series.breakEvenAH)
+    if series.gak and series.gak > 0 then
+        loVal = min(loVal, series.gak)
+        hiVal = max(hiVal, series.gak)
     end
     local span = hiVal - loVal
     if span <= 0.0001 then
@@ -3330,7 +3648,7 @@ function Render.paintInsightFocus(view, row)
         loVal, hiVal = max(0, loVal - pad), hiVal + pad
     end
     local fullSpan = max(1, hiVal - loVal)
-    local refVal = series.refThreshold or pts[1].price or 0
+    local refVal = (series.gak and series.gak > 0) and series.gak or (pts[1].price or 0)
     local refY = H.clamp(((refVal - loVal) / fullSpan) * ph, 2, ph - 2)
 
     for i = 1, 3 do
@@ -3343,16 +3661,16 @@ function Render.paintInsightFocus(view, row)
         gl:Show()
     end
 
-    if series.breakEvenAH and series.breakEvenAH > 0 then
-        local beY = H.clamp(((series.breakEvenAH - loVal) / fullSpan) * ph, 2, ph - 2)
+    if series.gak and series.gak > 0 then
+        local gakY = H.clamp(((series.gak - loVal) / fullSpan) * ph, 2, ph - 2)
         fPlot.beLine:ClearAllPoints()
-        fPlot.beLine:SetPoint("BOTTOMLEFT", fPlot, "BOTTOMLEFT", 0, beY)
-        fPlot.beLine:SetPoint("BOTTOMRIGHT", fPlot, "BOTTOMRIGHT", 0, beY)
+        fPlot.beLine:SetPoint("BOTTOMLEFT", fPlot, "BOTTOMLEFT", 0, gakY)
+        fPlot.beLine:SetPoint("BOTTOMRIGHT", fPlot, "BOTTOMRIGHT", 0, gakY)
         fPlot.beLine:SetColorTexture(gold[1], gold[2], gold[3], 0.85)
         fPlot.beLine:Show()
         fPlot.beTagFs:ClearAllPoints()
-        fPlot.beTagFs:SetPoint("BOTTOMRIGHT", fPlot, "BOTTOMRIGHT", -3, min(ph - 12, beY + 2))
-        fPlot.beTagFs:SetText("BE " .. H.fmtMoneyShortCeil(series.breakEvenAH))
+        fPlot.beTagFs:SetPoint("BOTTOMRIGHT", fPlot, "BOTTOMRIGHT", -3, min(ph - 12, gakY + 2))
+        fPlot.beTagFs:SetText("GAK " .. H.fmtMoneyShort(series.gak))
         H.setTextColor(fPlot.beTagFs, gold)
         fPlot.beTagFs:Show()
     else
@@ -3370,18 +3688,13 @@ function Render.paintInsightFocus(view, row)
 
     local glowAlpha = isLight and 0.10 or 0.15
     local areaTopAlpha = isLight and 0.15 or 0.22
-    local segIdx, areaIdx = 0, 0
+    local segIdx = 0
     local function emitFocusPiece(x1, y1, x2, y2, above)
         local col = above and gainCol or lossCol
         if segIdx < C.FOCUS_MAX_SEGS then
             segIdx = segIdx + 1
             H.setSegLine(fPlot.glowSegs[segIdx], fPlot, x1, y1, x2, y2, 5.8, col, glowAlpha)
             H.setSegLine(fPlot.curveSegs[segIdx], fPlot, x1, y1, x2, y2, 2.5, col, 0.96)
-        end
-        if areaIdx < C.FOCUS_MAX_STRIPS then
-            if H.drawAreaStrip(fPlot.fillStrips[areaIdx + 1], fPlot, x1, y1, x2, y2, 0, col, areaTopAlpha, false) then
-                areaIdx = areaIdx + 1
-            end
         end
     end
 
@@ -3395,13 +3708,16 @@ function Render.paintInsightFocus(view, row)
             if cnt >= 2 then emitFocusPiece(bx1, by1, bx2, by2, bAbove) end
             if segIdx >= C.FOCUS_MAX_SEGS then break end
         end
+        H.paintSmoothAreaFill(fPlot.fillStrips, C.FOCUS_MAX_STRIPS, fPlot, smooth, pw, ph,
+            0, gainCol, lossCol, areaTopAlpha, false)
+    else
+        for i = 1, C.FOCUS_MAX_STRIPS do
+            if fPlot.fillStrips[i] then fPlot.fillStrips[i]:Hide() end
+        end
     end
     for i = segIdx + 1, C.FOCUS_MAX_SEGS do
         if fPlot.glowSegs[i] then fPlot.glowSegs[i]:Hide() end
         if fPlot.curveSegs[i] then fPlot.curveSegs[i]:Hide() end
-    end
-    for i = areaIdx + 1, C.FOCUS_MAX_STRIPS do
-        if fPlot.fillStrips[i] then fPlot.fillStrips[i]:Hide() end
     end
 
     fPlot.xStartFs:SetText(pts[1] and pts[1].label or "")
@@ -3526,15 +3842,10 @@ function Render.paintRowsOnly(view)
 
             if row.gak then
                 local srcTag = (row.gakSource == "manual") and "[M] " or ""
-                local beStr = H.fmtMoneyShortCeil(row.breakEvenAH)
-                if gakBoxW < 168 then
-                    rf.gakBot:SetText(format("%sBE: %s", srcTag, beStr))
-                else
-                    rf.gakBot:SetText(format("%sGAK %s | BE: %s", srcTag, H.fmtMoneyShort(row.gak), beStr))
-                end
+                rf.gakBot:SetText(format("%sGAK: %s", srcTag, H.fmtMoneyShort(row.gak)))
                 H.setTextColor(rf.gakBot, pal.textSecondary or pal.text)
             else
-                rf.gakBot:SetText((gakBoxW < 132) and "BE: - (GAK)" or "Set GAK | BE: -")
+                rf.gakBot:SetText("Set GAK")
                 H.setTextColor(rf.gakBot, warnCol)
             end
 
@@ -3784,11 +4095,17 @@ function Render.paintAll(view, forceTheme, opts)
             local alt = pal.cardAltBg or { 0.04, 0.11, 0.07, 0.85 }
             pBg:SetColorTexture(alt[1], alt[2], alt[3], isCustom and 0.72 or 0.55)
         end
+        if view.heroCard and view.heroCard.periodTrack and view.heroCard.periodTrack._bgSurf then
+            view.heroCard.periodTrack._bgSurf:UpdateTheme(pal.cardAltBg, pal.frameBorder or pal.border)
+        end
         if view.chartCard and view.chartCard.modeTrack and view.chartCard.modeTrack._bgSurf then
             view.chartCard.modeTrack._bgSurf:UpdateTheme(pal.cardAltBg, pal.frameBorder or pal.border)
         end
         if view.chartCard and view.chartCard.tfTrack and view.chartCard.tfTrack._bgSurf then
             view.chartCard.tfTrack._bgSurf:UpdateTheme(pal.cardAltBg, pal.frameBorder or pal.border)
+        end
+        if view.chartCard and view.chartCard.valueScopeTrack and view.chartCard.valueScopeTrack._bgSurf then
+            view.chartCard.valueScopeTrack._bgSurf:UpdateTheme(pal.cardAltBg, pal.frameBorder or pal.border)
         end
         if view.holdingsCard and view.holdingsCard.statusTrack and view.holdingsCard.statusTrack._bgSurf then
             view.holdingsCard.statusTrack._bgSurf:UpdateTheme(pal.cardAltBg, pal.frameBorder or pal.border)
@@ -3896,6 +4213,7 @@ function SP.Create(parent, ctx)
         local M = ns.StockPortfolioModel
         if not (modal and row and M) then return end
         local pal = H.getPalette()
+        modal._row = row
         modal._itemID = row.itemID
         modal._quality = row.quality or 1
         modal.itemFs:SetText(tostring(row.name or ("Item #" .. tostring(row.itemID))))

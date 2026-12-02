@@ -223,9 +223,13 @@ do
     check(snap.chart and #snap.chart.points == 7, "7d chart builds 7 daily points, got " .. tostring(snap.chart and #snap.chart.points))
     check(snap.chart.points[1].value == 171000,
         "Day 1 carries prior-to-window price (14000c) cleanly instead of back-filling newer price, got " .. tostring(snap.chart.points[1].value))
-    check(snap.chart.returnBasisMode == "gak", "Uses GAK basis mode when GAK cost > 0")
-    check(approx(snap.chart.headlineReturnPct, 58.33, 0.02), "7d chart headline Return % matches GAK ROI (+58.33%)")
-    check(snap.chart.points[7].value == 237500, "Final 7d chart point pinned exactly to live portfolio value")
+    check(snap.chart.returnBasisMode == "twr", "7d Rendement uses TWR basis starting at 0%")
+    check(approx(snap.chart.points[1].returnPct, 0, 0.001), "7d TWR Rendement starts cleanly at 0%")
+    check(snap.chart.headlineValue == 237500, "Final Portfolio Value pinned exactly to live portfolio value")
+
+    local snapAll = M.BuildSnapshot({ econKey = "Normal-Horde", timeframe = "all", applyAHCut = true, now = FIXED_NOW })
+    check(snapAll.chart.returnBasisMode == "gak" and approx(snapAll.chart.headlineReturnPct, 58.33, 0.02),
+        "ALL chart uses GAK ROI (+58.33%)")
 
     local snapGrossOpt = M.BuildSnapshot({ econKey = "Normal-Horde", timeframe = "7d", applyAHCut = false, now = FIXED_NOW })
     check(snapGrossOpt.summary.totalValue == 250000,
@@ -265,8 +269,9 @@ local view = app.ui.stockPortfolioView
 SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
 check(view.holdingsCard and view.holdingsCard.rows[1]:IsShown() and view.holdingsCard.rows[2]:IsShown(),
     "Stock Portfolio displays both open holdings rows")
-check(view.holdingsCard.rows[1].gakBot:GetText():find("BE:", 1, true) ~= nil,
-    "Holding row displays GAK and 5% AH fee Break-Even")
+check(view.holdingsCard.rows[1].gakBot:GetText():find("GAK: ", 1, true) ~= nil
+    and view.holdingsCard.rows[1].gakBot:GetText():find("BE", 1, true) == nil,
+    "Holding row displays pure GAK without BE text")
 
 -- Switch chart Value / Return% modes & timeframes
 view.chartCard.modeBtns.value:Click("LeftButton")
@@ -324,7 +329,9 @@ check(saltRow ~= nil, "Salt row present before GAK edit")
 view._openGakModal(saltRow)
 check(view.gakModal and view.gakModal:IsShown(), "Opening Edit GAK modal shows gakModal")
 view.gakModal.input:SetText("15g")
-check(view.gakModal.previewFs:GetText():find("Break%-Even") ~= nil, "GAK modal previews Break-Even live")
+local prevPreview = view.gakModal.previewFs:GetText()
+check(prevPreview:find("GAK:", 1, true) ~= nil and prevPreview:find("Break%-Even") == nil and prevPreview:find("BE") == nil,
+    "GAK modal previews pure GAK + Net P/L/ea without Break-Even text, got " .. tostring(prevPreview))
 view.gakModal.saveBtn:Click("LeftButton")
 check(not view.gakModal:IsShown(), "Save GAK closes modal")
 local saltAfter = nil
@@ -383,7 +390,7 @@ end
 -- 8. Morning Brief Total Wealth-Grade Chart Glow, Gradient Strips, Nice-Ticks & Halo Hover
 do
     local plot = view.chartCard.plot
-    check(#plot.fillStrips == 200, "Chart pre-allocates 200 vertical gradient area strips")
+    check(#plot.fillStrips == 240, "Chart pre-allocates 240 vertical gradient area strips")
     check(#plot.glowSegs >= 200 and #plot.curveSegs >= 200, "Chart pre-allocates dual-layer glow + core line segment pools")
 
     -- Verify SetColorTexture(1,1,1,1) is called BEFORE SetGradient on vertical area strips
@@ -492,10 +499,12 @@ do
     check(targetRow ~= nil, "Major Healing Potion row available for focus test")
 
     local fs7 = M.BuildItemFocusSeries(targetRow, "Normal-Horde", "7d", true, FIXED_NOW)
-    check(#fs7.points == 7 and fs7.currentPrice == 20000 and fs7.breakEvenAH == 12632,
-        "BuildItemFocusSeries 7d computes 7 daily prices + 5% AH breakEvenAH (12632c)")
+    check(#fs7.points == 7 and fs7.currentPrice == 20000 and fs7.netCurrentPrice == 19000 and fs7.breakEvenAH == 12632,
+        "BuildItemFocusSeries 7d computes 7 daily prices + netCurrentPrice (19000c) + pure breakEvenAH math (12632c)")
     check(fs7.vsBreakEven == (20000 - 12632) and approx(fs7.vsBreakEvenPct, ((20000 - 12632) / 12632) * 100, 0.05),
-        "BuildItemFocusSeries computes exact spread & % vs Break-Even AH")
+        "BuildItemFocusSeries computes exact spread & % vs Break-Even AH math")
+    check(fs7.vsGak == (19000 - 12000) and approx(fs7.vsGakPct, ((19000 - 12000) / 12000) * 100, 0.05) and fs7.refThreshold == 12000,
+        "BuildItemFocusSeries computes net vsGak (+7000c, +58.3%) and anchors refThreshold to GAK (12000c)")
     local fs24 = M.BuildItemFocusSeries(targetRow, "Normal-Horde", "24h", true, FIXED_NOW)
     check(#fs24.points == 24 and fs24.currentPrice == 20000, "BuildItemFocusSeries 24h builds 24 hourly price points")
 
@@ -817,18 +826,20 @@ do
     check(H.fmtMoneyShortCeil(10527) == "1g 06s", "fmtMoneyShortCeil(10527) = 1g 06s (nets >= 1g GAK)")
     check(H.fmtMoneyShortCeil(421052632) == "42,106g", "fmtMoneyShortCeil(42105g 26s 32c) = 42,106g (nets >= 40,000g GAK)")
 
-    -- Verify focused item & holding row use ceil-rounded BE (12000 GAK -> 12632 BE -> 1g 27s)
+    -- Verify focused item & holding row use pure GAK (zero BE labels)
     SP.Layout(960, 640)
     SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
     local r1 = view.holdingsCard.rows[1]
     check(r1 and r1._row and r1._row.itemID == 13444, "First open row is Major Healing Potion (13444)")
-    check(r1.gakBot:GetText():find("BE: 1g 27s", 1, true) ~= nil,
-        "Holding row BE label rounds UP to 1g 27s (never flooring to 1g 26s), got " .. tostring(r1.gakBot:GetText()))
+    check(r1.gakBot:GetText():find("GAK: 1g 20s", 1, true) ~= nil and r1.gakBot:GetText():find("BE", 1, true) == nil,
+        "Holding row displays pure 'GAK: 1g 20s' with no BE text, got " .. tostring(r1.gakBot:GetText()))
     r1:Click("LeftButton")
-    check(view.insightCard.bePanel.beValFs:GetText() == "1g 27s",
-        "Focus beValFs rounds UP to 1g 27s, got " .. tostring(view.insightCard.bePanel.beValFs:GetText()))
-    check(view.insightCard.focusPlot.beTagFs:GetText() == "BE 1g 27s",
-        "Focus beTagFs rounds UP to BE 1g 27s, got " .. tostring(view.insightCard.focusPlot.beTagFs:GetText()))
+    check(not view.insightCard.bePanel.beValFs:IsShown() and not view.insightCard.bePanel.beLblFs:IsShown(),
+        "Focus bePanel hides legacy BE row cleanly")
+    check(view.insightCard.bePanel.gaugeDeltaFs:GetText():find("vs GAK", 1, true) ~= nil,
+        "Focus gauge compares net sell price vs GAK, got " .. tostring(view.insightCard.bePanel.gaugeDeltaFs:GetText()))
+    check(view.insightCard.focusPlot.beTagFs:GetText() == "GAK 1g 20s",
+        "Focus reference tag displays 'GAK 1g 20s', got " .. tostring(view.insightCard.focusPlot.beTagFs:GetText()))
     view.insightCard.btnOverview:Click("LeftButton")
 end
 
@@ -837,8 +848,8 @@ do
     SP.Layout(700, 600)
     SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
     local r1 = view.holdingsCard.rows[1]
-    check(r1.gakBot:GetText():find("BE:", 1, true) ~= nil and r1.gakBot:GetText():find("GAK ", 1, true) == nil,
-        "At 700px narrow split, gakBot compacts cleanly while preserving 'BE:' (" .. tostring(r1.gakBot:GetText()) .. ")")
+    check(r1.gakBot:GetText():find("GAK: ", 1, true) ~= nil and r1.gakBot:GetText():find("BE", 1, true) == nil,
+        "At 700px narrow split, gakBot displays pure 'GAK:' without BE (" .. tostring(r1.gakBot:GetText()) .. ")")
     check(r1.dayTop:GetText():find("24h ", 1, true) == nil,
         "At 700px narrow split, dayTop drops '24h ' prefix to avoid clipping (" .. tostring(r1.dayTop:GetText()) .. ")")
     local _, _, _, _, tvY = view.heroCard.totalValFs:GetPoint(1)
@@ -1256,6 +1267,161 @@ do
         Theme.SetMode("dark")
         MerchantMasterAPI.SetSkin("goblin")
     end
+end
+
+-- 15. DEGIRO Parity: Overview All time / 24H filter, Smooth Area Fill, Independent Rendement & Portfolio Value
+do
+    local function H_dayKey(d) return os.date("!%Y-%m-%d", d * 86400) end
+    local origComp = Model and Model.Compute
+    local origSnap = M.BuildSnapshot
+    local compCalls, snapCalls = 0, 0
+    if Model then
+        Model.Compute = function(v, o)
+            if v == "items" then compCalls = compCalls + 1 end
+            return origComp(v, o)
+        end
+    end
+    M.BuildSnapshot = function(...)
+        snapCalls = snapCalls + 1
+        return origSnap(...)
+    end
+
+    SP.Layout(960, 640)
+    M.GetStore("Normal-Horde").overviewPeriod = "all"
+    M.GetStore("Normal-Horde").chartMode = "return"
+    SP._Render.paintAll(view)
+
+    -- 15a. Overview [All time | 24H] toggle switches dayBadge + subLineFs with 0 BuildSnapshot / AM.Compute calls
+    check(view.heroCard.periodBtns.all ~= nil and view.heroCard.periodBtns["24h"] ~= nil,
+        "15a: heroCard exposes All time and 24H period buttons")
+    check(view.heroCard.subLineFs:GetText():find("All%-time profit") ~= nil,
+        "15a: All time overview shows All-time profit subtitle")
+    local allBadgeTxt = view.heroCard.dayBadge.label and view.heroCard.dayBadge.label:GetText() or ""
+    check(allBadgeTxt:find("7g", 1, true) ~= nil and allBadgeTxt:find("58%.3%%") ~= nil,
+        "15a: All time overview badge shows all-time profit (+7g +58.3%), got " .. tostring(allBadgeTxt))
+
+    view.heroCard.periodBtns["24h"]:Click("LeftButton")
+    check(M.GetStore("Normal-Horde").overviewPeriod == "24h", "15a: Clicking 24H switches overviewPeriod='24h'")
+    check(view.heroCard.subLineFs:GetText() == "24H profit", "15a: 24H overview shows '24H profit'")
+    local d24Txt = view.heroCard.dayBadge.label and view.heroCard.dayBadge.label:GetText() or ""
+    check(d24Txt:find("1g 90s", 1, true) ~= nil and d24Txt:find("8%.7%%") ~= nil,
+        "15a: 24H overview badge shows 24H profit (+1g 90s +8.7%), got " .. tostring(d24Txt))
+    check(compCalls == 0 and snapCalls == 0,
+        "15a: Overview All time / 24H toggle executes with 0 AM.Compute and 0 BuildSnapshot calls")
+    view.heroCard.periodBtns.all:Click("LeftButton")
+
+    -- 15b. Smooth continuous 2px non-overlapping area fill in Rendement & Portfolio Value
+    view.chartCard.tfBtns["7d"]:Click("LeftButton")
+    view.chartCard.modeBtns["return"]:Click("LeftButton")
+    local plot = view.chartCard.plot
+    local shownStrips, prevXR, overlapBad = 0, nil, false
+    for i = 1, #plot.fillStrips do
+        local stp = plot.fillStrips[i]
+        if stp:IsShown() then
+            shownStrips = shownStrips + 1
+            if prevXR ~= nil and (stp._xL or 0) < prevXR then
+                overlapBad = true
+            end
+            prevXR = stp._xR
+        end
+    end
+    check(shownStrips >= 80 and not overlapBad,
+        string.format("15b: Smooth area fill renders >=80 pixel-snapped non-overlapping strips (shown=%d, overlap=%s)",
+            shownStrips, tostring(overlapBad)))
+
+    -- 15c. Independent Rendement TWR vs ALL GAK + deposit immunity
+    if Store and Store.db then
+        local dayBuy = H_dayKey(FIXED_DAY - 2)
+        Store.db.days = Store.db.days or {}
+        Store.db.days[dayBuy] = {
+            r = {
+                { time = (FIXED_DAY - 2) * 86400 + 3600, char = "Normal-Horde-Forever-Hero", econ = "Normal-Horde",
+                  type = "AH_BUY", where = "Auction House", itemID = 13444, qty = 5, unit = 12000, total = -60000, extra = {} },
+            },
+        }
+        local twr7 = M.BuildReturnSeries(view._snapshot.rows, "7d", "Normal-Horde", true, FIXED_NOW)
+        check(twr7.returnBasisMode == "twr" and approx(twr7.points[1].returnPct, 0, 0.001),
+            "15c: 7d Rendement starts cleanly at 0% TWR despite mid-window AH_BUY")
+        -- Day FIXED_DAY - 2 had flat price vs FIXED_DAY - 3 -> TWR stepReturnDelta stays ~0% despite +5 qty buy!
+        local buyStep = twr7.points[5]
+        check(buyStep ~= nil and math.abs(buyStep.stepReturnDelta or 99) < 0.01,
+            "15c: Mid-window AH_BUY of +5 units produces 0% fake spike in Rendement TWR (got " .. tostring(buyStep and buyStep.stepReturnDelta) .. ")")
+
+        -- 15d. Rendement hover highlights hovered bar & dims future curve/strips right of cursor; hideChartHover restores
+        local bar2 = plot.bars[2]
+        local hit2 = plot.hits[2]
+        if hit2 and hit2:IsShown() then
+            hit2:GetScript("OnEnter")(hit2)
+            local futureDimmed = false
+            for _, seg in ipairs(plot.curveSegs or {}) do
+                if seg:IsShown() and (seg._midX or 0) > (hit2._px or 0) + 1 then
+                    local vc = seg._vertexColor
+                    if vc and math.abs(vc[1] - 0.50) < 0.05 and math.abs(vc[2] - 0.54) < 0.05 then
+                        futureDimmed = true
+                        break
+                    end
+                end
+            end
+            check(futureDimmed, "15d: Hovering earlier Rendement point dims future curve segments to muted gray")
+            hit2:GetScript("OnLeave")(hit2)
+        end
+
+        -- 15e. Portfolio Value Total vs Stocks scope (sky-blue curve, smooth fill to y=0, zero bars, zero zeroLine, deposit step-up)
+        Store.db.snaps = Store.db.snaps or {}
+        Store.db.snaps["Normal-Horde-Forever-Hero"] = {
+            [H_dayKey(FIXED_DAY - 6)] = { gold = 100000, items = 171000, listed = 0, econ = "Normal-Horde" },
+            [H_dayKey(FIXED_DAY - 3)] = { gold = 600000, items = 190000, listed = 0, econ = "Normal-Horde" },
+            [H_dayKey(FIXED_DAY)]     = { gold = 650000, items = 237500, listed = 0, econ = "Normal-Horde" },
+        }
+        M.GetStore("Normal-Horde").valueScope = "total"
+        snapCalls = 0
+        compCalls = 0
+        SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
+        compCalls = 0
+        snapCalls = 0
+
+        view.chartCard.modeBtns.value:Click("LeftButton")
+        check(view.chartCard.valueScopeTrack:IsShown(), "15e: Portfolio Value mode reveals [Total | Stocks] toggle")
+        local valBarsShown = 0
+        for _, b in ipairs(plot.bars or {}) do if b:IsShown() then valBarsShown = valBarsShown + 1 end end
+        check(valBarsShown == 0 and not plot.zeroLine:IsShown(),
+            "15e: Portfolio Value mode hides ALL delta bars and zeroLine")
+        local valSeriesTotal = view._snapshot.chart.valueSeries
+        check(valSeriesTotal and valSeriesTotal.valueScope == "total" and valSeriesTotal.points[1].value == 271000 and valSeriesTotal.points[4].value == 790000,
+            "15e: Total Portfolio Value tracks canonical DB.snaps (271000c -> 790000c deposit step-up)")
+        check(view.chartCard.periodLblFs:GetText():find("Account", 1, true) ~= nil,
+            "15e: Total scope periodLblFs shows '| Account'")
+
+        -- Toggle Total -> Stocks without calling AM.Compute('items') or BuildSnapshot
+        view.chartCard.valueScopeBtns.stocks:Click("LeftButton")
+        check(compCalls == 0 and snapCalls == 0,
+            "15e: [Total | Stocks] toggle runs with 0 AM.Compute and 0 BuildSnapshot calls")
+        check(M.GetStore("Normal-Horde").valueScope == "stocks" and view._snapshot.chart.valueSeries.valueScope == "stocks",
+            "15e: Stocks toggle switches chart.valueSeries to stocks scope")
+        local stocksS = view._snapshot.chart.valueSeries
+        -- Stocks Series reflects ledger +5 buy step-up: Day 1 qty=5 (13444 had 10 at end, -5 bought at FIXED_DAY-2 => 5 earlier!)
+        check(stocksS.points[1].value < stocksS.points[7].value and (stocksS.points[5].capitalFlow or 0) > 0,
+            "15e: Stocks Portfolio Value records positive capitalFlow on AH_BUY day and grows with holdings")
+        check(view.chartCard.periodLblFs:GetText():find("Stocks", 1, true) ~= nil,
+            "15e: Stocks scope periodLblFs shows '| Stocks'")
+
+        -- Switching back to Rendement hides valueScopeTrack
+        view.chartCard.modeBtns["return"]:Click("LeftButton")
+        check(not view.chartCard.valueScopeTrack:IsShown(), "15e: Rendement mode hides [Total | Stocks] toggle")
+
+        -- Clean up added snaps/days
+        Store.db.snaps["Normal-Horde-Forever-Hero"] = nil
+        Store.db.days[dayBuy] = nil
+        M.GetStore("Normal-Horde").valueScope = "total"
+    end
+
+    -- Fallback to Stocks when DB.snaps empty even when requestedScope=='total'
+    local emptyVal = M.BuildPortfolioValueSeries(view._snapshot.rows, "7d", "Normal-Horde", "total", true, FIXED_NOW)
+    check(emptyVal.requestedScope == "total" and emptyVal.usedFallback == true and emptyVal.valueScope == "stocks",
+        "15f: Empty DB.snaps gracefully falls back to Stocks scope cleanly")
+
+    if Model and origComp then Model.Compute = origComp end
+    M.BuildSnapshot = origSnap
 end
 
 -- Restore globals cleanly

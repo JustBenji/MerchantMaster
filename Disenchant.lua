@@ -556,6 +556,33 @@ do
 		deFastValCount = 0
 	end
 
+	local function invalidateDEBreakdownTarget(srcID, meta)
+		local idStr = tostring(srcID)
+		local idPrefix = idStr .. ":"
+		local itemToken = "item:" .. idStr .. ":"
+		local removed = 0
+		for k, entry in pairs(deBreakdownMemo) do
+			local bd = entry and entry.bd
+			local match = false
+			if bd then
+				if bd.itemID == srcID then
+					match = true
+				elseif meta and bd.classID == meta.classID and bd.quality == meta.quality and bd.ilvl == meta.ilvl then
+					match = true
+				end
+			elseif k:sub(1, #idPrefix) == idPrefix or k:find(itemToken, 1, true) ~= nil then
+				match = true
+			end
+			if match then
+				deBreakdownMemo[k] = nil
+				removed = removed + 1
+			end
+		end
+		if removed > 0 then
+			deBreakdownCount = math.max(0, deBreakdownCount - removed)
+		end
+	end
+
 	function ns.GetDEObservationVersion()
 		return deObsVersion
 	end
@@ -1131,7 +1158,7 @@ do
 		end
 
 		deObsVersion = deObsVersion + 1
-		ns.ClearDECache()
+		invalidateDEBreakdownTarget(srcID, meta)
 		return true, bucketKey
 	end
 

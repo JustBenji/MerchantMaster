@@ -204,7 +204,9 @@ function M.GetStore(econKey)
     end
     local st = db.stockPortfolio[econ]
     if type(st.tracked) ~= "table" then st.tracked = {} end
+    if st.overviewPeriod ~= "all" and st.overviewPeriod ~= "24h" then st.overviewPeriod = "all" end
     if st.chartMode ~= "value" and st.chartMode ~= "return" then st.chartMode = "return" end
+    if st.valueScope ~= "total" and st.valueScope ~= "stocks" then st.valueScope = "total" end
     local validTf = false
     for _, tf in ipairs(M.TIMEFRAMES) do
         if tf.key == st.timeframe then validTf = true; break end
@@ -715,14 +717,136 @@ local function buildFilledPrices(mapByBucket, firstIdx, lastIdx, fallbackUnit)
     return out
 end
 
-function M.BuildPerformanceSeries(openRows, timeframeKey, econKey, applyAHCut, nowOverride)
-    local tf = "7d"
-    for _, spec in ipairs(M.TIMEFRAMES) do
-        if spec.key == timeframeKey then tf = spec.key; break end
+local function dayKeyToAbsDay(dayStr)
+    if type(dayStr) ~= "string" then return nil end
+    local y, m, d = dayStr:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    if not y then return nil end
+    y, m, d = tonumber(y), tonumber(m), tonumber(d)
+    if m <= 2 then y = y - 1 end
+    local era = floor(y / 400)
+    local yoe = y - era * 400
+    local doy = floor((153 * (m + (m > 2 and -3 or 9)) + 2) / 5) + d - 1
+    local doe = yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy
+    return era * 146097 + doe - 719468
+end
+
+local QTY_PLUS_TYPES = {
+    AH_BUY = true, TRADE_BUY = true, VENDOR_BUY = true, COD_BUY = true, VENDOR_BUYBACK = true,
+    CRAFT = true, DISENCHANT = true, DISENCHANT_RECEIVE = true, LOOT = true, GATHER = true,
+    MAIL_IN = true, QUEST = true, BUY = true,
+}
+local QTY_MINUS_TYPES = {
+    AH_SELL = true, TRADE_SELL = true, VENDOR_SELL = true, COD_SELL = true,
+    DESTROY = true, DISENCHANT_BROKEN = true, MAIL_OUT = true, SELL = true,
+}
+
+local function formatBucketLabel(ts, isHourly, count, step)
+    if isHourly then
+        local lbl = H.fmtDate("%H:00", ts)
+        return (lbl ~= "" and lbl) or format("%02dh", step - 1)
+    elseif count <= 7 then
+        local lbl = H.fmtDate("!%a", ts)
+        return (lbl ~= "" and lbl) or H.fmtDate("!%m/%d", ts)
     end
-    local tNow = H.nowSec(nowOverride)
+    return H.fmtDate("!%m/%d", ts)
+end
+
+local function computeSeriesBounds(timeframeKey, isHourlyOnly, earliestDay, tNow)
     local curDay = floor(tNow / 86400)
     local curHour = floor(tNow / 3600)
+    if timeframeKey == "24h" or isHourlyOnly then
+        return true, 24, curHour - 23, curHour, curDay, curHour
+    end
+    local days = 7
+    if timeframeKey == "14d" then
+        days = 14
+    elseif timeframeKey == "30d" then
+        days = 30
+    elseif timeframeKey == "all" then
+        local minDay = (earliestDay and earliestDay < (curDay - 6)) and earliestDay or (curDay - 6)
+        days = max(7, min(90, curDay - minDay + 1))
+    end
+    return false, days, curDay - days + 1, curDay, curDay, curHour
+end
+
+local function collectTrackedQtyHistory(openRows, econKey, firstIdx, lastIdx, isHourly, tNow)
+    local count = max(1, (lastIdx - firstIdx + 1))
+    local qtyAt = {}
+    local deltaAt = {}
+    local trackedMap = {}
+    for _, r in ipairs(openRows or {}) do
+        local id = H.posInt(r and r.itemID)
+        if id then
+            local q = max(0, H.safeNum(r.qty, 0) or 0)
+            trackedMap[id] = q
+            qtyAt[id] = {}
+            deltaAt[id] = {}
+        end
+    end
+
+    local Store = ns.Analytics and ns.Analytics.Store
+    if Store and type(Store.IterDays) == "function" and next(trackedMap) ~= nil then
+        local startTs = isHourly and (firstIdx * 3600) or (firstIdx * 86400)
+        local endTs = tNow
+        local fromDayStr = H.fmtDate("!%Y-%m-%d", startTs - 86400)
+        local toDayStr = (Store.DayKey and Store.DayKey(endTs + 86400)) or H.fmtDate("!%Y-%m-%d", endTs + 86400)
+        pcall(Store.IterDays, fromDayStr, toDayStr, function(_, rows)
+            for _, row in ipairs(rows or {}) do
+                if type(row) == "table" then
+                    local id = H.posInt(row.itemID)
+                    if id and trackedMap[id] ~= nil then
+                        local rowEcon = row.econ or (Store.DeriveEcon and row.char and Store.DeriveEcon(row.char))
+                        if not rowEcon or rowEcon == econKey then
+                            local rt = H.posNum(row.time)
+                            if rt then
+                                local bucket = isHourly and floor(rt / 3600) or floor(rt / 86400)
+                                local step = bucket - firstIdx + 1
+                                if step >= 1 and step <= count then
+                                    local rQty = H.posNum(row.qty) or 0
+                                    if rQty > 0 then
+                                        local signed = 0
+                                        if QTY_PLUS_TYPES[row.type] then
+                                            signed = rQty
+                                        elseif QTY_MINUS_TYPES[row.type] then
+                                            signed = -rQty
+                                        end
+                                        if signed ~= 0 then
+                                            deltaAt[id][step] = (deltaAt[id][step] or 0) + signed
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+    end
+
+    for id, curQty in pairs(trackedMap) do
+        local qArr = qtyAt[id]
+        local dArr = deltaAt[id]
+        qArr[count] = curQty
+        for step = count, 2, -1 do
+            local d = dArr[step] or 0
+            qArr[step - 1] = max(0, qArr[step] - d)
+        end
+    end
+    return qtyAt, deltaAt
+end
+
+local function normalizeTimeframeKey(timeframeKey)
+    for _, spec in ipairs(M.TIMEFRAMES) do
+        if spec.key == timeframeKey then return spec.key end
+    end
+    return "7d"
+end
+
+function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOverride)
+    local tf = normalizeTimeframeKey(timeframeKey)
+    local econ = H.resolveEcon(econKey)
+    local tNow = H.nowSec(nowOverride)
+    local curDay = floor(tNow / 86400)
     local mult = (applyAHCut ~= false) and M.NET_MULTIPLIER or 1.0
 
     local pricedRows = {}
@@ -730,9 +854,13 @@ function M.BuildPerformanceSeries(openRows, timeframeKey, econKey, applyAHCut, n
     local totalCurrentVal = 0
     local totalCurrentGross = 0
     local totalGakCoveredCurVal = 0
+    local minEarliest = nil
     for _, r in ipairs(openRows or {}) do
         if (r.qty or 0) > 0 and (r.ahUnit or 0) > 0 then
-            local byDay, byHour, earliestDay, hasHist = collectItemPriceHistory(r.itemID, econKey, r.ahUnit, curDay, tNow)
+            local byDay, byHour, earliestDay, hasHist = collectItemPriceHistory(r.itemID, econ, r.ahUnit, curDay, tNow)
+            if earliestDay and (not minEarliest or earliestDay < minEarliest) then
+                minEarliest = earliestDay
+            end
             pricedRows[#pricedRows + 1] = {
                 row = r,
                 byDay = byDay,
@@ -751,45 +879,20 @@ function M.BuildPerformanceSeries(openRows, timeframeKey, econKey, applyAHCut, n
 
     if #pricedRows == 0 then
         return {
+            mode = "return",
             timeframe = tf,
             points = {},
             hasHistory = false,
-            returnBasisMode = "period",
-            headlineValue = 0,
-            headlineValueDelta = 0,
-            headlineValuePct = 0,
+            returnBasisMode = "twr",
             headlineReturnPct = 0,
-            minVal = 0, maxVal = 0, minRet = 0, maxRet = 0,
-            maxAbsBarVal = 0, maxAbsBarRet = 0,
+            headlineProfitCopper = 0,
+            minRet = 0,
+            maxRet = 0,
+            maxAbsBarRet = 0,
         }
     end
 
-    local isHourly = (tf == "24h")
-    local count, firstIdx, lastIdx
-    if isHourly then
-        count = 24
-        lastIdx = curHour
-        firstIdx = curHour - count + 1
-    else
-        local days = 7
-        if tf == "14d" then
-            days = 14
-        elseif tf == "30d" then
-            days = 30
-        elseif tf == "all" then
-            local minDay = curDay - 6
-            for _, item in ipairs(pricedRows) do
-                if item.earliestDay and item.earliestDay < minDay then
-                    minDay = item.earliestDay
-                end
-            end
-            days = max(7, min(90, curDay - minDay + 1))
-        end
-        count = days
-        lastIdx = curDay
-        firstIdx = curDay - count + 1
-    end
-
+    local isHourly, count, firstIdx, lastIdx = computeSeriesBounds(tf, false, minEarliest, tNow)
     local anyHistory = false
     local seriesPerItem = {}
     for _, item in ipairs(pricedRows) do
@@ -801,71 +904,83 @@ function M.BuildPerformanceSeries(openRows, timeframeKey, econKey, applyAHCut, n
         }
     end
 
-    local rawTotals = {}
-    local rawGross = {}
-    local rawGakSubset = {}
+    local qtyAt = collectTrackedQtyHistory(openRows, econ, firstIdx, lastIdx, isHourly, tNow)
+
+    local rawTotals, rawGross, rawGakSubset = {}, {}, {}
+    local stepProfits, stepReturns = {}, {}
     for step = 1, count do
         local netSum, grossSum, gakSubSum = 0, 0, 0
+        local prevMkt, curMkt = 0, 0
         for _, item in ipairs(seriesPerItem) do
-            local qty = item.row.qty or 0
-            local unitP = item.prices[step] or item.row.ahUnit or 0
-            local g = floor(qty * unitP + 0.5)
-            local nv = floor(qty * unitP * mult + 0.5)
-            grossSum = grossSum + g
+            local r = item.row
+            local qArr = qtyAt[r.itemID]
+            local qCur = (qArr and qArr[step]) or (r.qty or 0)
+            local unitP = item.prices[step] or r.ahUnit or 0
+            grossSum = grossSum + floor(qCur * unitP + 0.5)
+            local nv = floor(qCur * unitP * mult + 0.5)
             netSum = netSum + nv
-            if item.row.investedCost ~= nil and item.row.investedCost > 0 then
+            if r.investedCost ~= nil and r.investedCost > 0 then
                 gakSubSum = gakSubSum + nv
+            end
+            if step >= 2 then
+                local qPrev = (qArr and qArr[step - 1]) or qCur
+                local qRef = (qPrev > 0) and qPrev or qCur
+                local prevP = item.prices[step - 1] or unitP
+                prevMkt = prevMkt + floor(qRef * prevP * mult + 0.5)
+                curMkt = curMkt + floor(qRef * unitP * mult + 0.5)
             end
         end
         rawTotals[step] = netSum
         rawGross[step] = grossSum
         rawGakSubset[step] = gakSubSum
+        if step == 1 then
+            stepProfits[step] = 0
+            stepReturns[step] = 0
+        else
+            local sp = curMkt - prevMkt
+            stepProfits[step] = sp
+            stepReturns[step] = (prevMkt > 0) and (sp / prevMkt * 100) or 0
+        end
     end
-    -- Pin the final bucket exactly to current live total
     rawTotals[count] = totalCurrentVal
     rawGross[count] = totalCurrentGross
     if totalGakCost > 0 then
         rawGakSubset[count] = totalGakCoveredCurVal
     end
 
-    local useGakBasis = (totalGakCost > 0)
-    local returnBasisMode = useGakBasis and "gak" or "period"
-    local baseStartVal = rawTotals[1] or 0
-
+    local useGakBasis = (tf == "all" and totalGakCost > 0)
+    local returnBasisMode = useGakBasis and "gak" or "twr"
     local points = {}
-    local minVal, maxVal = nil, nil
     local minRet, maxRet = nil, nil
-    local maxAbsBarVal, maxAbsBarRet = 0, 0
+    local maxAbsBarRet = 0
+    local cumFactor = 1.0
+    local cumProfit = 0
+
     for step = 1, count do
-        local val = rawTotals[step]
         local ts = isHourly and ((firstIdx + step - 1) * 3600) or ((firstIdx + step - 1) * 86400)
-        local lbl
-        if isHourly then
-            lbl = H.fmtDate("%H:00", ts)
-            if lbl == "" then lbl = format("%02dh", step - 1) end
-        elseif count <= 7 then
-            lbl = H.fmtDate("!%a", ts)
-            if lbl == "" then lbl = H.fmtDate("!%m/%d", ts) end
-        else
-            lbl = H.fmtDate("!%m/%d", ts)
-        end
-
-        local retPct = 0
+        local lbl = formatBucketLabel(ts, isHourly, count, step)
+        local retPct, profitCopper, stepRetDelta, stepProfitCopper
         if useGakBasis then
-            retPct = (rawGakSubset[step] - totalGakCost) / totalGakCost * 100
-        elseif baseStartVal > 0 then
-            retPct = (val - baseStartVal) / baseStartVal * 100
+            profitCopper = (rawGakSubset[step] or 0) - totalGakCost
+            retPct = (profitCopper / totalGakCost) * 100
+            if step == 1 then
+                stepProfitCopper = 0
+                stepRetDelta = 0
+            else
+                stepProfitCopper = stepProfits[step] or 0
+                stepRetDelta = retPct - (points[step - 1].returnPct or 0)
+            end
+        else
+            stepRetDelta = stepReturns[step] or 0
+            stepProfitCopper = stepProfits[step] or 0
+            if step > 1 then
+                cumFactor = cumFactor * (1 + stepRetDelta / 100)
+                cumProfit = cumProfit + stepProfitCopper
+            end
+            retPct = (cumFactor - 1) * 100
+            profitCopper = cumProfit
         end
-
-        local prevVal = (step > 1) and rawTotals[step - 1] or val
-        local prevRet = (step > 1) and points[step - 1].returnPct or retPct
-        local stepValDelta = val - prevVal
-        local stepRetDelta = retPct - prevRet
-        if abs(stepValDelta) > maxAbsBarVal then maxAbsBarVal = abs(stepValDelta) end
         if abs(stepRetDelta) > maxAbsBarRet then maxAbsBarRet = abs(stepRetDelta) end
-
-        minVal = min(minVal or val, val)
-        maxVal = max(maxVal or val, val)
         minRet = min(minRet or retPct, retPct)
         maxRet = max(maxRet or retPct, retPct)
 
@@ -873,34 +988,335 @@ function M.BuildPerformanceSeries(openRows, timeframeKey, econKey, applyAHCut, n
             index = step,
             ts = ts,
             label = lbl,
-            value = val,
-            grossValue = rawGross[step],
+            rangeLabel = lbl,
             returnPct = retPct,
-            stepValueDelta = stepValDelta,
             stepReturnDelta = stepRetDelta,
+            profitCopper = profitCopper,
+            stepProfitCopper = stepProfitCopper,
+            stockValue = rawTotals[step] or 0,
+            value = rawTotals[step] or 0,
+            grossValue = rawGross[step] or 0,
         }
     end
 
-    local endVal = points[#points] and points[#points].value or 0
-    local headlineValDelta = endVal - baseStartVal
-    local headlineValPct = (baseStartVal > 0) and (headlineValDelta / baseStartVal * 100) or 0
-    local headlineReturnPct = points[#points] and points[#points].returnPct or 0
-
+    local lastPt = points[#points]
     return {
+        mode = "return",
         timeframe = tf,
         points = points,
         hasHistory = anyHistory,
         returnBasisMode = returnBasisMode,
-        headlineValue = endVal,
-        headlineValueDelta = headlineValDelta,
-        headlineValuePct = headlineValPct,
-        headlineReturnPct = headlineReturnPct,
-        minVal = minVal or 0,
-        maxVal = maxVal or 0,
+        headlineReturnPct = lastPt and lastPt.returnPct or 0,
+        headlineProfitCopper = lastPt and lastPt.profitCopper or 0,
         minRet = minRet or 0,
         maxRet = maxRet or 0,
-        maxAbsBarVal = maxAbsBarVal,
         maxAbsBarRet = maxAbsBarRet,
+    }
+end
+
+local function buildStocksValueSeries(openRows, tf, econKey, requestedScope, usedFallback, applyAHCut, tNow)
+    local curDay = floor(tNow / 86400)
+    local mult = (applyAHCut ~= false) and M.NET_MULTIPLIER or 1.0
+    local pricedRows = {}
+    local totalCurrentVal = 0
+    local minEarliest = nil
+    for _, r in ipairs(openRows or {}) do
+        if (r.qty or 0) > 0 and (r.ahUnit or 0) > 0 then
+            local byDay, byHour, earliestDay, hasHist = collectItemPriceHistory(r.itemID, econKey, r.ahUnit, curDay, tNow)
+            if earliestDay and (not minEarliest or earliestDay < minEarliest) then
+                minEarliest = earliestDay
+            end
+            pricedRows[#pricedRows + 1] = {
+                row = r,
+                byDay = byDay,
+                byHour = byHour,
+                hasHist = hasHist,
+            }
+            totalCurrentVal = totalCurrentVal + (r.netValue or 0)
+        end
+    end
+
+    if #pricedRows == 0 then
+        return {
+            mode = "value",
+            valueScope = "stocks",
+            requestedScope = requestedScope,
+            usedFallback = usedFallback == true,
+            timeframe = tf,
+            points = {},
+            hasHistory = false,
+            headlineValue = 0,
+            headlineValueDelta = 0,
+            headlineValuePct = 0,
+            minVal = 0,
+            maxVal = 0,
+        }
+    end
+
+    local isHourly, count, firstIdx, lastIdx = computeSeriesBounds(tf, false, minEarliest, tNow)
+    local anyHistory = false
+    local seriesPerItem = {}
+    for _, item in ipairs(pricedRows) do
+        if item.hasHist then anyHistory = true end
+        local mapTbl = isHourly and item.byHour or item.byDay
+        seriesPerItem[#seriesPerItem + 1] = {
+            row = item.row,
+            prices = buildFilledPrices(mapTbl, firstIdx, lastIdx, item.row.ahUnit),
+        }
+    end
+    local qtyAt, deltaAt = collectTrackedQtyHistory(openRows, econKey, firstIdx, lastIdx, isHourly, tNow)
+
+    local points = {}
+    local minVal, maxVal = nil, nil
+    for step = 1, count do
+        local ts = isHourly and ((firstIdx + step - 1) * 3600) or ((firstIdx + step - 1) * 86400)
+        local lbl = formatBucketLabel(ts, isHourly, count, step)
+        local val, grossVal, flow = 0, 0, 0
+        for _, item in ipairs(seriesPerItem) do
+            local r = item.row
+            local qArr = qtyAt[r.itemID]
+            local dArr = deltaAt[r.itemID]
+            local q = (qArr and qArr[step]) or (r.qty or 0)
+            local p = item.prices[step] or r.ahUnit or 0
+            grossVal = grossVal + floor(q * p + 0.5)
+            val = val + floor(q * p * mult + 0.5)
+            local dq = dArr and dArr[step] or 0
+            if dq ~= 0 then
+                flow = flow + floor(dq * p * mult + 0.5)
+            end
+        end
+        if step == count then
+            val = totalCurrentVal
+        end
+        local prevVal = (step > 1) and points[step - 1].value or val
+        local stepDelta = val - prevVal
+        minVal = min(minVal or val, val)
+        maxVal = max(maxVal or val, val)
+        points[step] = {
+            index = step,
+            ts = ts,
+            label = lbl,
+            rangeLabel = lbl,
+            value = val,
+            grossValue = grossVal,
+            stepValueDelta = stepDelta,
+            capitalFlow = flow,
+        }
+    end
+
+    local startVal = points[1] and points[1].value or 0
+    local endVal = points[#points] and points[#points].value or 0
+    local delta = endVal - startVal
+    local pct = (startVal > 0) and (delta / startVal * 100) or 0
+    return {
+        mode = "value",
+        valueScope = "stocks",
+        requestedScope = requestedScope,
+        usedFallback = usedFallback == true,
+        timeframe = tf,
+        points = points,
+        hasHistory = anyHistory,
+        headlineValue = endVal,
+        headlineValueDelta = delta,
+        headlineValuePct = pct,
+        minVal = minVal or 0,
+        maxVal = maxVal or 0,
+    }
+end
+
+function M.BuildPortfolioValueSeries(openRows, timeframeKey, econKey, valueScope, applyAHCut, nowOverride)
+    local tf = normalizeTimeframeKey(timeframeKey)
+    local econ = H.resolveEcon(econKey)
+    local scope = (valueScope == "stocks") and "stocks" or "total"
+    local tNow = H.nowSec(nowOverride)
+
+    if scope == "total" then
+        local AM = ns.Analytics and ns.Analytics.Model
+        local p = nil
+        if AM and type(AM.PortfolioSeries) == "function" then
+            local ok, res = pcall(AM.PortfolioSeries, { char = "all", econ = econ, period = "all", now = tNow })
+            if ok and type(res) == "table" then p = res end
+        end
+        local daily = p and type(p.series) == "table" and p.series or {}
+        local intraday = p and type(p.intraday) == "table" and p.intraday or {}
+        local hasAccountWealth = p ~= nil and ((p.latestTotal or 0) > 0 or #daily > 0 or #intraday > 0)
+        if hasAccountWealth then
+            local Store = ns.Analytics and ns.Analytics.Store
+            local todayLocalKey = Store and Store.DayKey and Store.DayKey(tNow) or H.fmtDate("!%Y-%m-%d", tNow)
+            local byDayStr, byAbsDay = {}, {}
+            local minSnapDay = nil
+            for _, row in ipairs(daily) do
+                if type(row) == "table" and type(row.day) == "string" then
+                    byDayStr[row.day] = row
+                    local ad = dayKeyToAbsDay(row.day)
+                    if ad then
+                        byAbsDay[ad] = row
+                        if not minSnapDay or ad < minSnapDay then minSnapDay = ad end
+                    end
+                end
+            end
+
+            local isHourly, count, firstIdx, lastIdx, curDay = computeSeriesBounds(tf, false, minSnapDay, tNow)
+            local headGold = p.latestGold or 0
+            local headItems = p.latestItems or 0
+            local headListed = p.latestListed or 0
+            local headTotal = p.latestTotal or (headGold + headItems + headListed)
+            local points = {}
+            local minVal, maxVal = nil, nil
+
+            if isHourly then
+                local byHour = {}
+                for _, pt in ipairs(intraday) do
+                    if type(pt) == "table" and (pt.time or 0) > 0 then
+                        local hIdx = floor(pt.time / 3600)
+                        byHour[hIdx] = pt
+                    end
+                end
+                local carry = nil
+                local firstDayStr = H.fmtDate("!%Y-%m-%d", firstIdx * 3600)
+                for _, row in ipairs(daily) do
+                    if row.day <= firstDayStr then
+                        carry = row
+                    end
+                end
+                if not carry then
+                    for b = firstIdx, lastIdx do
+                        if byHour[b] then carry = byHour[b]; break end
+                    end
+                end
+                carry = carry or daily[1] or { gold = headGold, items = headItems, listed = headListed, total = headTotal }
+                for step = 1, count do
+                    local b = firstIdx + step - 1
+                    local ts = b * 3600
+                    local lbl = formatBucketLabel(ts, true, count, step)
+                    local rec = byHour[b]
+                    if rec then carry = rec end
+                    local g, it, li, tot
+                    if step == count then
+                        g, it, li, tot = headGold, headItems, headListed, headTotal
+                    else
+                        g = (carry and carry.gold) or 0
+                        it = (carry and carry.items) or 0
+                        li = (carry and carry.listed) or 0
+                        tot = (carry and carry.total) or (g + it + li)
+                    end
+                    local prevVal = (step > 1) and points[step - 1].value or tot
+                    local stepDelta = tot - prevVal
+                    minVal = min(minVal or tot, tot)
+                    maxVal = max(maxVal or tot, tot)
+                    points[step] = {
+                        index = step,
+                        ts = ts,
+                        label = lbl,
+                        rangeLabel = lbl,
+                        value = tot,
+                        gold = g,
+                        items = it,
+                        listed = li,
+                        stepValueDelta = stepDelta,
+                        capitalFlow = stepDelta,
+                    }
+                end
+            else
+                local firstDayStr = H.fmtDate("!%Y-%m-%d", firstIdx * 86400)
+                local carry = nil
+                for _, row in ipairs(daily) do
+                    if row.day <= firstDayStr then
+                        carry = row
+                    end
+                end
+                if not carry then
+                    carry = daily[1] or { gold = headGold, items = headItems, listed = headListed, total = headTotal }
+                end
+                for step = 1, count do
+                    local dIdx = firstIdx + step - 1
+                    local ts = dIdx * 86400
+                    local lbl = formatBucketLabel(ts, false, count, step)
+                    local dStr = H.fmtDate("!%Y-%m-%d", ts)
+                    local rec = byAbsDay[dIdx] or byDayStr[dStr]
+                    if step == count and not rec then
+                        rec = byDayStr[todayLocalKey]
+                    end
+                    if rec then carry = rec end
+                    local g, it, li, tot
+                    if step == count then
+                        g, it, li, tot = headGold, headItems, headListed, headTotal
+                    else
+                        g = (carry and carry.gold) or 0
+                        it = (carry and carry.items) or 0
+                        li = (carry and carry.listed) or 0
+                        tot = (carry and carry.total) or (g + it + li)
+                    end
+                    local prevVal = (step > 1) and points[step - 1].value or tot
+                    local stepDelta = tot - prevVal
+                    minVal = min(minVal or tot, tot)
+                    maxVal = max(maxVal or tot, tot)
+                    points[step] = {
+                        index = step,
+                        ts = ts,
+                        label = lbl,
+                        rangeLabel = dStr,
+                        value = tot,
+                        gold = g,
+                        items = it,
+                        listed = li,
+                        stepValueDelta = stepDelta,
+                        capitalFlow = stepDelta,
+                    }
+                end
+            end
+
+            local startVal = points[1] and points[1].value or 0
+            local endVal = points[#points] and points[#points].value or headTotal
+            local delta = endVal - startVal
+            local pct = (startVal > 0) and (delta / startVal * 100) or 0
+            return {
+                mode = "value",
+                valueScope = "total",
+                requestedScope = "total",
+                usedFallback = false,
+                timeframe = tf,
+                points = points,
+                hasHistory = (#daily > 0 or #intraday > 0),
+                headlineValue = endVal,
+                headlineValueDelta = delta,
+                headlineValuePct = pct,
+                minVal = minVal or 0,
+                maxVal = maxVal or 0,
+                latestGold = headGold,
+                latestItems = headItems,
+                latestListed = headListed,
+            }
+        end
+        return buildStocksValueSeries(openRows, tf, econ, "total", true, applyAHCut, tNow)
+    end
+
+    return buildStocksValueSeries(openRows, tf, econ, "stocks", false, applyAHCut, tNow)
+end
+
+function M.BuildPerformanceSeries(openRows, timeframeKey, econKey, applyAHCut, nowOverride, valueScope)
+    local tf = normalizeTimeframeKey(timeframeKey)
+    local tNow = H.nowSec(nowOverride)
+    local retSeries = M.BuildReturnSeries(openRows, tf, econKey, applyAHCut, tNow)
+    local valSeries = M.BuildPortfolioValueSeries(openRows, tf, econKey, valueScope, applyAHCut, tNow)
+    return {
+        timeframe = tf,
+        returnSeries = retSeries,
+        valueSeries = valSeries,
+        points = retSeries.points,
+        hasHistory = (retSeries.hasHistory == true or valSeries.hasHistory == true),
+        returnBasisMode = retSeries.returnBasisMode,
+        headlineReturnPct = retSeries.headlineReturnPct,
+        headlineProfitCopper = retSeries.headlineProfitCopper,
+        headlineValue = valSeries.headlineValue,
+        headlineValueDelta = valSeries.headlineValueDelta,
+        headlineValuePct = valSeries.headlineValuePct,
+        minVal = valSeries.minVal,
+        maxVal = valSeries.maxVal,
+        minRet = retSeries.minRet,
+        maxRet = retSeries.maxRet,
+        maxAbsBarRet = retSeries.maxAbsBarRet,
+        valueScope = valSeries.valueScope,
     }
 end
 
@@ -1022,21 +1438,16 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
 
     local points = {}
     local minPrice, maxPrice = nil, nil
+    local focusMult = cut and M.NET_MULTIPLIER or 1.0
     for step = 1, count do
         local p = prices[step] or curUnit or 0
         local ts = isHourly and ((firstIdx + step - 1) * 3600) or ((firstIdx + step - 1) * 86400)
-        local lbl
-        if isHourly then
-            lbl = H.fmtDate("%H:00", ts)
-            if lbl == "" then lbl = format("%02dh", step - 1) end
-        elseif count <= 7 then
-            lbl = H.fmtDate("!%a", ts)
-            if lbl == "" then lbl = H.fmtDate("!%m/%d", ts) end
-        else
-            lbl = H.fmtDate("!%m/%d", ts)
-        end
+        local lbl = formatBucketLabel(ts, isHourly, count, step)
         local vsBE = (breakEvenAH and breakEvenAH > 0 and p > 0) and (p - breakEvenAH) or nil
         local vsBEPct = (vsBE ~= nil and breakEvenAH > 0) and (vsBE / breakEvenAH * 100) or nil
+        local netP = (p > 0) and floor(p * focusMult + 0.5) or 0
+        local vsG = (gak and gak > 0 and netP > 0) and (netP - gak) or nil
+        local vsGPct = (vsG ~= nil and gak > 0) and (vsG / gak * 100) or nil
         minPrice = min(minPrice or p, p)
         maxPrice = max(maxPrice or p, p)
         points[step] = {
@@ -1048,6 +1459,9 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
             aboveBE = (breakEvenAH and breakEvenAH > 0) and (p >= breakEvenAH) or nil,
             vsBreakEven = vsBE,
             vsBreakEvenPct = vsBEPct,
+            aboveGak = (gak and gak > 0) and (netP >= gak) or nil,
+            vsGak = vsG,
+            vsGakPct = vsGPct,
         }
     end
 
@@ -1057,7 +1471,10 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
     local priceDeltaPct = (startPrice > 0) and (priceDelta / startPrice * 100) or 0
     local vsBreakEven = (breakEvenAH and breakEvenAH > 0 and endPrice > 0) and (endPrice - breakEvenAH) or nil
     local vsBreakEvenPct = (vsBreakEven ~= nil and breakEvenAH > 0) and (vsBreakEven / breakEvenAH * 100) or nil
-    local refThreshold = (breakEvenAH and breakEvenAH > 0) and breakEvenAH or startPrice
+    local netCurrentPrice = (endPrice > 0) and floor(endPrice * focusMult + 0.5) or 0
+    local vsGak = (gak and gak > 0 and endPrice > 0) and (netCurrentPrice - gak) or nil
+    local vsGakPct = (vsGak ~= nil and gak > 0) and (vsGak / gak * 100) or nil
+    local refThreshold = (gak and gak > 0) and gak or startPrice
 
     return {
         itemID = id,
@@ -1067,6 +1484,7 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
         points = points,
         hasHistory = hasHist,
         currentPrice = endPrice,
+        netCurrentPrice = netCurrentPrice,
         startPrice = startPrice,
         priceDelta = priceDelta,
         priceDeltaPct = priceDeltaPct,
@@ -1076,6 +1494,8 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
         refThreshold = refThreshold,
         vsBreakEven = vsBreakEven,
         vsBreakEvenPct = vsBreakEvenPct,
+        vsGak = vsGak,
+        vsGakPct = vsGakPct,
         minPrice = minPrice or 0,
         maxPrice = maxPrice or 0,
     }
@@ -1341,13 +1761,16 @@ function M.BuildSnapshot(opts)
         missingGAKCount = missingGAKCount,
         applyAHCut = applyAHCut,
     }
-    local chart = M.BuildPerformanceSeries(openRows, timeframe, econ, applyAHCut, tNow)
+    local valueScope = opts.valueScope or st.valueScope or "total"
+    local chart = M.BuildPerformanceSeries(openRows, timeframe, econ, applyAHCut, tNow, valueScope)
     local insights = M.ComputePortfolioInsights(openRows, summary)
 
     return {
         econ = econ,
         applyAHCut = applyAHCut,
         timeframe = timeframe,
+        overviewPeriod = st.overviewPeriod,
+        valueScope = valueScope,
         rows = rows,
         chart = chart,
         summary = summary,

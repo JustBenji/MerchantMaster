@@ -1017,7 +1017,7 @@ local function portfolio(f,from,to,seriesOnly)
         if #series>0 and series[#series].day==todayKey then
             series[#series].gold=headGold; series[#series].items=headItems; series[#series].listed=headListed; series[#series].total=headTotal
         end
-        return {series=series,latestTotal=headTotal,firstTotal=first.total or 0}
+        return {series=series,latestTotal=headTotal,latestGold=headGold,latestItems=headItems,latestListed=headListed,firstTotal=first.total or 0}
     end
     local needle=strlower(f.search or "")
     local catMap,categories={},{}
@@ -1700,6 +1700,73 @@ function Model.Compute(view,filters)
         if evict~=sig then cache[evict]=nil end
     end
     return value
+end
+
+function Model.PortfolioSeries(filters)
+    filters=filters or {}
+    local fromDay,toDay
+    if type(filters.from)=="string" and filters.from~="" and type(filters.to)=="string" and filters.to~="" then
+        fromDay,toDay=filters.from,filters.to
+    else
+        fromDay,toDay=Model.PeriodBounds(filters.period or "all")
+    end
+    local p=portfolio(filters,fromDay,toDay,true) or {}
+    local nowTs=tonumber(filters.now) or nowSec()
+    local d=db()
+    local snapsTbl=type(d)=="table" and type(d.intradaySnaps)=="table" and d.intradaySnaps or nil
+    local intradayList={}
+    if snapsTbl then
+        local seenDay={}
+        for _,dayKey in ipairs({Store.DayKey(nowTs-86400),Store.DayKey(nowTs)}) do
+            if dayKey and not seenDay[dayKey] then
+                seenDay[dayKey]=true
+                local intraday=snapsTbl[dayKey]
+                if type(intraday)=="table" then
+                    local points=intraday.points or intraday
+                    if type(points)=="table" then
+                        for _,point in pairs(points) do
+                            if type(point)=="table" then
+                                local ptTime=tonumber(point.time or point.at) or 0
+                                if ptTime>=(nowTs-86400) then
+                                    local gold,items,listed=tonumber(point.gold),tonumber(point.items),tonumber(point.listed)
+                                    local matched=false
+                                    if type(point.chars)=="table" then
+                                        gold,items,listed=0,0,0
+                                        for char,snap in pairs(point.chars) do
+                                            if type(snap)=="table" and selectedChar(char,filters) then
+                                                matched=true
+                                                gold=gold+(tonumber(snap.gold) or 0)
+                                                items=items+(tonumber(snap.items) or 0)
+                                                listed=listed+(tonumber(snap.listed) or 0)
+                                            end
+                                        end
+                                    elseif gold~=nil or items~=nil or listed~=nil then
+                                        if not filters.econ or point.econ==nil or point.econ==filters.econ then
+                                            matched=true
+                                            gold=gold or 0; items=items or 0; listed=listed or 0
+                                        end
+                                    end
+                                    if matched then
+                                        local wealth=(type(point.chars)~="table" and tonumber(point.total or point.wealth)) or (gold+items+listed)
+                                        intradayList[#intradayList+1]={time=ptTime,gold=gold,items=items,listed=listed,total=wealth,wealth=wealth}
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        tsort(intradayList,function(a,b) return a.time<b.time end)
+    end
+    return {
+        series=p.series or {},
+        intraday=intradayList,
+        latestTotal=p.latestTotal or 0,
+        latestGold=p.latestGold or 0,
+        latestItems=p.latestItems or 0,
+        latestListed=p.latestListed or 0,
+    }
 end
 
 local function ledgerCacheKey(filters)

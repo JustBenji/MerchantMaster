@@ -2700,7 +2700,7 @@ local function castSucceeded(unit,castGUID,spellID)
     if spellID==13262 or spellID==51005 or spellID==31252 then
         if ws3.pendingCraft and craftItems then craftItems() end
         if lootItems then lootItems() end
-        local snap=ns.Inventory and ns.Inventory.ScanCurrentChar() or nil
+        local snap=ns.Inventory and ns.Inventory.ScanCurrentChar({ skipGear = true }) or nil
         ws3.pendingDestroy={spellID=spellID,before=snap and snap.bags or {},at=nowSec()}
         return
     end
@@ -2762,13 +2762,13 @@ local function resolveDEOutputUnitPrice(id)
     return 0
 end
 local function destroyItems()
-    local p=ws3.pendingDestroy; if not p then return end
-    if nowSec()-p.at>10 then ws3.pendingDestroy=nil; return end
-    local snap=ns.Inventory and ns.Inventory.ScanCurrentChar() or nil; if not snap then return end
+    local p=ws3.pendingDestroy; if not p then return false end
+    if nowSec()-p.at>10 then ws3.pendingDestroy=nil; return false end
+    local snap=ns.Inventory and ns.Inventory.ScanCurrentChar({ skipGear = true }) or nil; if not snap then return false end
     local lost, gained={},{}
     for id,qty in pairs(p.before or {}) do local n=math.max(0,qty-((snap.bags or {})[id] or 0)); if n>0 then lost[#lost+1]={itemID=tonumber(id),qty=n} end end
     for id,qty in pairs(snap.bags or {}) do local n=math.max(0,qty-((p.before or {})[id] or 0)); if n>0 then gained[#gained+1]={itemID=tonumber(id),qty=n} end end
-    if #lost==0 or #gained==0 then return end
+    if #lost==0 or #gained==0 then return true end
     ws3.pendingDestroy=nil
     local source=lost[1]; local outputs={}; local totalWeight=0
     db().destroyHistory=type(db().destroyHistory)=="table" and db().destroyHistory or {}
@@ -2816,7 +2816,7 @@ local function destroyItems()
             history[#history+1]={time=row.time,spellID=p.spellID,srcItemID=source.itemID,srcQty=source.qty,srcBasis=srcBasis,estValue=totalMarketValue,outputs=histOutputs}
             while #history>100 do table.remove(history,1) end
         end
-        return
+        return true
     end
     for _,o in ipairs(gained) do
         local unit=Store.EstimateCraftOrMarketCost and Store.EstimateCraftOrMarketCost(o.itemID) or 0
@@ -2831,6 +2831,7 @@ local function destroyItems()
         for seg in tostring(row.extra.outputs or ""):gmatch("[^;]+") do local id,qty,cost=seg:match("^(%d+):(%d+):(%d+)$"); if id then history[#history].outputs[#history[#history].outputs+1]={itemID=tonumber(id),qty=tonumber(qty),allocCost=tonumber(cost)} end end
         while #history>100 do table.remove(history,1) end
     end
+    return true
 end
 craftItems = function()
     local p=ws3.pendingCraft; if not p then return end
@@ -4764,7 +4765,7 @@ function Capture.FlushDeferredBagScan()
 end
 handlers.BAG_UPDATE_DELAYED=function()
     if ws3.pendingTrade and (ws3.pendingTrade.confirmed or ws3.pendingTrade.closed) then completeTrade(false) end
-    craftItems(); destroyItems(); lootItems(); confirmBuyerInvoices(); confirmIncomingMail()
+    craftItems(); local scannedBagsInDestroy = destroyItems(); lootItems(); confirmBuyerInvoices(); confirmIncomingMail()
     if ws3.pendingBuyback and nowSec()-ws3.pendingBuyback.at<=10 and itemCount(ws3.pendingBuyback.itemID)>ws3.pendingBuyback.beforeCount then local b=ws3.pendingBuyback; if b.before-money()>=b.cost then ws3.pendingBuyback=nil; append("VENDOR_BUYBACK",b.itemID,b.qty,math.floor(b.cost/math.max(1,b.qty)+0.5),-b.cost,"Buyback",{}) end end
     local h=H()
     local mailBusy=(h and h.MailHelper and h.MailHelper.IsActive and h.MailHelper.IsActive())
@@ -4776,7 +4777,9 @@ handlers.BAG_UPDATE_DELAYED=function()
     Capture._deferredBagScan=nil
     if ns.Inventory then
         if isBankOpen() then ns.Inventory.ScanBank() end
-        ns.Inventory.ScanCurrentChar({ skipGear = true })
+        if not scannedBagsInDestroy then
+            ns.Inventory.ScanCurrentChar({ skipGear = true })
+        end
     end
     dirtySnapshot(true)
 end

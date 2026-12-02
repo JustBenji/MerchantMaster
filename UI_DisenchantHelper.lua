@@ -265,11 +265,44 @@ local function scrollListToOffset(newOff)
 	return false
 end
 
-function DisenchantHelper.ScanBags()
-	state.lastPriceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+local function computeBagScanSig()
+	local maxBags = (_G.NUM_BAG_SLOTS ~= nil) and tonumber(_G.NUM_BAG_SLOTS) or 4
+	local sigParts = {}
+	for bag = 0, maxBags do
+		local slots = getBagNumSlots(bag)
+		for slot = 1, slots do
+			local itemID, _, _, stackCount, isBound = getBagSlotInfo(bag, slot)
+			if itemID and itemID > 0 then
+				sigParts[#sigParts + 1] = tostring(bag) .. ":" .. tostring(slot) .. ":" .. tostring(itemID)
+					.. ":" .. tostring(stackCount or 1) .. ":" .. (isBound and "1" or "0")
+			end
+		end
+	end
+	return table.concat(sigParts, "|")
+end
+
+function DisenchantHelper.ScanBags(opts)
+	local curPriceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+	local curObsVer = (ns.GetDEObservationVersion and ns.GetDEObservationVersion()) or 0
 	syncSettingsFromDB()
+	if type(opts) == "table" and opts.skipIfUnchanged == true then
+		local sig = computeBagScanSig()
+		if sig == state._lastBagScanSig
+			and curPriceRev == state.lastPriceRev
+			and curObsVer == state.lastObsVer
+			and state.applyAHCut == state._lastScanApplyCut then
+			if state.frame and updateUI then
+				updateUI()
+			end
+			return #state.items
+		end
+	end
+	state.lastPriceRev = curPriceRev
+	state.lastObsVer = curObsVer
+	state._lastScanApplyCut = state.applyAHCut
 	local items = {}
 	local validKeys = {}
+	local sigParts = {}
 	local maxBags = (_G.NUM_BAG_SLOTS ~= nil) and tonumber(_G.NUM_BAG_SLOTS) or 4
 	local getInfo = (_G.C_Item and _G.C_Item.GetItemInfo) or _G.GetItemInfo
 
@@ -277,43 +310,48 @@ function DisenchantHelper.ScanBags()
 		local slots = getBagNumSlots(bag)
 		for slot = 1, slots do
 			local itemID, link, slotIcon, stackCount, isBound = getBagSlotInfo(bag, slot)
-			if itemID and itemID > 0 and ns.IsItemDisenchantable then
-				local ok, _, meta = ns.IsItemDisenchantable(itemID, link)
-				if ok and meta then
-					local bd = ns.GetItemDEBreakdown and ns.GetItemDEBreakdown(itemID, link, state.applyAHCut) or nil
-					if bd and bd.outcomes and #bd.outcomes > 0 then
-						local icon = slotIcon
-						if not icon and getInfo then
-							icon = select(10, getInfo(link or itemID))
+			if itemID and itemID > 0 then
+				sigParts[#sigParts + 1] = tostring(bag) .. ":" .. tostring(slot) .. ":" .. tostring(itemID)
+					.. ":" .. tostring(stackCount or 1) .. ":" .. (isBound and "1" or "0")
+				if ns.IsItemDisenchantable then
+					local ok, _, meta = ns.IsItemDisenchantable(itemID, link)
+					if ok and meta then
+						local bd = ns.GetItemDEBreakdown and ns.GetItemDEBreakdown(itemID, link, state.applyAHCut) or nil
+						if bd and bd.outcomes and #bd.outcomes > 0 then
+							local icon = slotIcon
+							if not icon and getInfo then
+								icon = select(10, getInfo(link or itemID))
+							end
+							local key = makeSlotKey(bag, slot, itemID)
+							validKeys[key] = true
+							items[#items + 1] = {
+								key = key,
+								bag = bag,
+								slot = slot,
+								itemID = itemID,
+								link = link or ("item:" .. tostring(itemID)),
+								name = extractFullItemName(link, meta.name, itemID),
+								quality = meta.quality or 2,
+								qualityName = meta.qualityName or "Uncommon",
+								ilvl = meta.ilvl or 0,
+								className = meta.className or "Armor",
+								icon = icon or 134400,
+								stackCount = stackCount or 1,
+								isBound = isBound == true,
+								netCopper = bd.netCopper,
+								asNetCopper = bd.asNetCopper,
+								hasSalvagerBonus = (bd.hasSalvagerBonus == true),
+								primarySummary = bd.primarySummary or "",
+								outcomes = bd.outcomes,
+								missingPriceCount = bd.missingPriceCount or 0,
+							}
 						end
-						local key = makeSlotKey(bag, slot, itemID)
-						validKeys[key] = true
-						items[#items + 1] = {
-							key = key,
-							bag = bag,
-							slot = slot,
-							itemID = itemID,
-							link = link or ("item:" .. tostring(itemID)),
-							name = extractFullItemName(link, meta.name, itemID),
-							quality = meta.quality or 2,
-							qualityName = meta.qualityName or "Uncommon",
-							ilvl = meta.ilvl or 0,
-							className = meta.className or "Armor",
-							icon = icon or 134400,
-							stackCount = stackCount or 1,
-							isBound = isBound == true,
-							netCopper = bd.netCopper,
-							asNetCopper = bd.asNetCopper,
-							hasSalvagerBonus = (bd.hasSalvagerBonus == true),
-							primarySummary = bd.primarySummary or "",
-							outcomes = bd.outcomes,
-							missingPriceCount = bd.missingPriceCount or 0,
-						}
 					end
 				end
 			end
 		end
 	end
+	state._lastBagScanSig = table.concat(sigParts, "|")
 
 	-- Prune selections and skipped markers for items no longer in that slot
 	for k in pairs(state.selected) do
@@ -1030,7 +1068,7 @@ local function ensureBuilt()
 				state.pendingRemovedItemID = cur and cur.itemID or nil
 				state.pendingRemovedAt = (_G.GetTime and _G.GetTime()) or 0
 				state.castingNotice = "Disenchanted - waiting for bag update..."
-				DisenchantHelper.ScanBags()
+				if updateUI then updateUI() end
 			end
 			return
 		end
@@ -1054,7 +1092,7 @@ local function ensureBuilt()
 					state.pendingRemovedItemID = nil
 					state.pendingRemovedAt = 0
 					state.castingNotice = nil
-					DisenchantHelper.ScanBags()
+					DisenchantHelper.ScanBags({ skipIfUnchanged = true })
 				elseif updateUI then
 					updateUI()
 				end
@@ -1078,7 +1116,7 @@ local function ensureBuilt()
 			state.pendingRemovedAt = 0
 			state.castingNotice = nil
 			syncButtonClickEdge(f.deBtn)
-			DisenchantHelper.ScanBags()
+			DisenchantHelper.ScanBags({ skipIfUnchanged = true })
 		end
 	end)
 

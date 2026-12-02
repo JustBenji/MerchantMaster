@@ -2817,6 +2817,86 @@ do
 	DH.Hide()
 end
 
+-- 9. Performance Regression: 1 scan per disenchant burst & selective DE cache invalidation
+do
+	local DH = ns.DisenchantHelper
+	local origNumBags = _G.NUM_BAG_SLOTS
+	local origContainer = _G.C_Container
+	local origBD = ns.GetItemDEBreakdown
+	local origGetTime = _G.GetTime
+	local origObs = MerchantMasterDB and MerchantMasterDB.deObservations
+
+	local bagContents = {
+		[1] = { itemID = OUT_ARMOR_GREEN, stackCount = 1, iconFileID = 132641, hyperlink = "|cff1eff00|Hitem:" .. OUT_ARMOR_GREEN .. "|h[Synthetic Linen Robe]|h|r" },
+		[2] = { itemID = OUT_WEAPON_ASTRAL, stackCount = 1, iconFileID = 135274, hyperlink = "|cff1eff00|Hitem:" .. OUT_WEAPON_ASTRAL .. "|h[Synthetic Astral Edge]|h|r" },
+	}
+	_G.NUM_BAG_SLOTS = 0
+	_G.C_Container = {
+		GetContainerNumSlots = function(b) return b == 0 and 2 or 0 end,
+		GetContainerNumFreeSlots = origContainer and origContainer.GetContainerNumFreeSlots or function() return 10, 0 end,
+		GetContainerItemInfo = function(b, s) return (b == 0) and bagContents[s] or nil end,
+		GetContainerItemLink = function(b, s) return (b == 0 and bagContents[s]) and bagContents[s].hyperlink or nil end,
+	}
+	local simT = 5000
+	_G.GetTime = function() return simT end
+
+	DH.Show()
+	DH.SelectAll()
+	local dst = DH.GetState()
+	local evWin
+	for _, fr in ipairs(frames) do
+		if fr._parent == dst.frame and fr._events and fr._events["UNIT_SPELLCAST_SUCCEEDED"] then
+			evWin = fr
+			break
+		end
+	end
+	check(evWin ~= nil, "8: Found DisenchantHelper window event frame")
+
+	local bdCalls = 0
+	ns.GetItemDEBreakdown = function(...)
+		bdCalls = bdCalls + 1
+		return origBD(...)
+	end
+
+	-- UNIT_SPELLCAST_SUCCEEDED must NOT run a full bag/breakdown scan; LOOT_CLOSED scans once; BAG_UPDATE_DELAYED skips duplicate scan
+	evWin:GetScript("OnEvent")(evWin, "UNIT_SPELLCAST_SUCCEEDED", "player", "cast-perf-1", 13262)
+	check(bdCalls == 0, "8a: UNIT_SPELLCAST_SUCCEEDED runs 0 GetItemDEBreakdown scans (got " .. tostring(bdCalls) .. ")")
+	local dstAfterCast = DH.GetState()
+	check(dstAfterCast.actionType == nil, "8a: deBtn still disarmed immediately after cast finish before bag update")
+
+	bagContents[1] = nil
+	evWin:GetScript("OnEvent")(evWin, "LOOT_CLOSED")
+	check(bdCalls == 1, "8b: LOOT_CLOSED scans remaining 1 item once (got bdCalls=" .. tostring(bdCalls) .. ")")
+
+	evWin:GetScript("OnEvent")(evWin, "BAG_UPDATE_DELAYED")
+	check(bdCalls == 1, "8c: BAG_UPDATE_DELAYED immediately after LOOT_CLOSED skips redundant breakdown rebuild (bdCalls=" .. tostring(bdCalls) .. ")")
+
+	-- Selective invalidation on RecordDEObservation preserves unrelated cached breakdowns
+	ns.GetItemDEBreakdown = origBD
+	ns.ClearDECache()
+	local bdArmor1 = origBD(OUT_ARMOR_GREEN, nil, true)
+	local bdWeapon1 = origBD(OUT_WEAPON_ASTRAL, nil, true)
+	check(bdArmor1 ~= nil and bdWeapon1 ~= nil, "8d: Both DE breakdowns cached cleanly")
+
+	MerchantMasterDB.deObservations = nil
+	for i = 1, 3 do
+		ns.RecordDEObservation(OUT_ARMOR_GREEN, { [10938] = 2 }, { source = "helper" })
+	end
+	local bdWeapon2 = origBD(OUT_WEAPON_ASTRAL, nil, true)
+	local bdArmor2 = origBD(OUT_ARMOR_GREEN, nil, true)
+	check(rawequal(bdWeapon1, bdWeapon2),
+		"8e: RecordDEObservation preserves cached deBreakdownMemo table for unrelated bucket")
+	check(not rawequal(bdArmor1, bdArmor2) and bdArmor2.learnedCasts == 3 and bdArmor2.learnedBlended == true,
+		"8e: RecordDEObservation selectively refreshes observed armor item/bucket to learnedCasts=3")
+
+	MerchantMasterDB.deObservations = origObs
+	ns.ClearDECache()
+	_G.NUM_BAG_SLOTS = origNumBags
+	_G.C_Container = origContainer
+	_G.GetTime = origGetTime
+	DH.Hide()
+end
+
 -- Cleanup / restore stubs
 app._deepAnalysisStack = nil
 app._deepAnalysisTarget = nil
