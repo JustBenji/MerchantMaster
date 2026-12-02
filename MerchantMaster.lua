@@ -83,6 +83,7 @@ local app = {
 		recipes       = { col = "profit",              asc = false },
 		all_items     = { col = "turnoverPerDay",      asc = false },
 		watchlist     = { col = "profit",              asc = false },
+		armory        = { col = "totalPower",          asc = false },
 		vendor_crafter = { col = "avgProfit",          asc = false },
 		disenchant_crafter = { col = "avgProfit",      asc = false },
 		shopping_list = { col = "default",             asc = true  },
@@ -149,6 +150,9 @@ function app.invalidateRecipeStats(reason, itemIDs)
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
 			app.stockPortfolioProvider.Invalidate(reason, itemIDs)
 		end
+		if app.armoryProvider and app.armoryProvider.Invalidate then
+			app.armoryProvider.Invalidate(reason, itemIDs)
+		end
 	end
 end
 
@@ -164,7 +168,8 @@ function app.bindRecipeStatsInvalidation()
 		if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate(reason, itemIDs) end
 		if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate(reason, itemIDs) end
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate(reason, itemIDs) end
-		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "watchlist" or app.activeTab == "stock_portfolio")
+		if app.armoryProvider and app.armoryProvider.Invalidate then app.armoryProvider.Invalidate(reason, itemIDs) end
+		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "watchlist" or app.activeTab == "stock_portfolio" or app.activeTab == "armory")
 			or (app.activeTab == "all_items" and (reason == nil or reason == "ownership" or reason == "prices" or reason == "items" or reason == "snapshot"))
 		if wantsRefresh and app.scheduleRecipeRefresh then app.scheduleRecipeRefresh(reason) end
 	end
@@ -3434,6 +3439,7 @@ function app.refreshCurrencyUI()
 	if ns.Watchlist and ns.Watchlist.Invalidate then ns.Watchlist.Invalidate() end
 	if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate() end
 	if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate() end
+	if app.armoryProvider and app.armoryProvider.Invalidate then app.armoryProvider.Invalidate("currency") end
 	if ns.SuperList and ns.SuperList.RefreshQuickLook then ns.SuperList.RefreshQuickLook() end
 	if app.ui and app.ui.cartBuyerModal and app.ui.cartBuyerModal.Render then app.ui.cartBuyerModal.Render() end
 	app._shoppingSyncSig = nil
@@ -3741,6 +3747,7 @@ app._currencySectionByTab = {
 	dashboard          = "overview_today",
 	watchlist          = "table_watchlist",
 	stock_portfolio    = "overview_portfolio",
+	armory             = "table_armory",
 	profit_spread      = "table_daily_crafts",
 	outliers           = "table_monopolies",
 	recipes            = "table_recipes",
@@ -5337,6 +5344,7 @@ end
 				{ key = "dashboard", label = "Today's Overview", icon = "grid", tab = "dashboard" },
 				{ key = "watchlist", label = "Watchlist", icon = "star", tab = "watchlist" },
 				{ key = "stock_portfolio", label = "Stock Portfolio", icon = "trend", tab = "stock_portfolio" },
+				{ key = "armory", label = "Armory", icon = "shield", tab = "armory" },
 			},
 		},
 		{
@@ -5389,7 +5397,7 @@ end
 	end
 	app.ui.sidebarSectionLayer = secHeaderLayer
 
-	local navY = -100
+	local navY = -106
 	for gi, grp in ipairs(navGroups) do
 		if gi > 1 then navY = navY - 2 end
 		local secFs = secHeaderLayer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -5476,7 +5484,7 @@ end
 			ns._mmHostAnim.AttachPressFeedback(btn, { target = btn.labelFs, hoverTex = navHov, hoverAlpha = 0.85, hoverDur = 0.085 })
 			app.ui.navOrder[#app.ui.navOrder + 1] = btn
 			app.ui.navBtns[item.key] = btn
-			navY = navY - 20
+			navY = navY - 19
 		end
 	end
 
@@ -6550,7 +6558,7 @@ end
 
 	local function tabUsesGlobalProfFilters(tab)
 		if type(tab) ~= "string" then return true end
-		if tab:sub(1, 5) == "prof_" or tab:sub(1, 3) == "an_" or tab == "bags" or tab == "all_items" then
+		if tab:sub(1, 5) == "prof_" or tab:sub(1, 3) == "an_" or tab == "bags" or tab == "all_items" or tab == "armory" then
 			return false
 		end
 		return true
@@ -19143,6 +19151,77 @@ function app.buildWatchlistContext(opts)
 	return app.buildSuperListContext(o)
 end
 
+function app.openArmoryRecipeTab(recipeOrName, targetTab)
+	local name = ""
+	if type(recipeOrName) == "string" then
+		name = recipeOrName
+	elseif type(recipeOrName) == "table" then
+		name = recipeOrName.name or recipeOrName.recipeName or recipeOrName.itemName
+			or (recipeOrName.itemID and ns.ItemName and ns.ItemName(recipeOrName.itemID))
+			or ""
+	end
+	local dest = targetTab
+	if not dest then
+		if type(recipeOrName) == "table" and (recipeOrName.source == "camp" or recipeOrName.kind == "favor") then
+			dest = "rep"
+		else
+			dest = "recipes"
+		end
+	end
+	local db = MerchantMasterDB
+	if type(db) == "table" then
+		if dest == "recipes" then
+			db.profFilter = "all"
+			db.sellableFilter = "all"
+			db.unlockFilter = "all"
+			db.knownRecipesOnly = false
+			db.bisOnly = false
+			db.demandFilter = "all"
+			db.craftableFilter = "all"
+		elseif dest == "rep" then
+			db.profFilter = "all"
+			db.unlockFilter = "all"
+			db.knownRecipesOnly = false
+			db.repRankFilter = "all"
+		end
+	end
+	if app.ui and app.ui.searchBox and name ~= "" then
+		app.ui.searchBox._lastSearchText = name
+		if app.ui.searchBox.SetText then
+			app.ui.searchBox:SetText(name)
+		end
+		app._armoryPendingClearSearch = name
+	end
+	app.setTab(dest)
+end
+
+function app.buildArmoryContext(opts)
+	opts = opts or {}
+	local o = {}
+	for k, v in pairs(opts) do o[k] = v end
+	local ctx = app.buildSuperListContext(o)
+	ctx.econInfo = opts.econInfo or (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()) or ctx.econInfo
+	ctx.scanBanner = opts.scanBanner
+	ctx.search = opts.search ~= nil and opts.search or ctx.search
+	ctx.priceBank = app.getUIPriceBank and app.getUIPriceBank() or app.uiPriceBank
+	ctx.charKey = app.charKey
+	ctx.startArmoryScan = function()
+		if ns.MarketScan and ns.MarketScan.StartArmoryEquipmentScan then
+			return ns.MarketScan.StartArmoryEquipmentScan()
+		end
+		return false, "unavailable"
+	end
+	ctx.openRecipeTab = app.openArmoryRecipeTab
+	ctx.searchAH = function(...) return app.searchAH(...) end
+	ctx.createSortableTable = createSortableTable
+	ctx.isActive = function() return panel:IsShown() and app.activeTab == "armory" end
+	ctx.moneyText = moneyText
+	ctx.atAH = atAH
+	ctx.refresh = function() return app.refresh() end
+	ctx.statusText = app.ui and app.ui.statusText or nil
+	return ctx
+end
+
 function app.resetWatchlistFilters()
 	local db = MerchantMasterDB or {}
 	db.watchlistFilter = "all"
@@ -22040,6 +22119,7 @@ end
 
 local function resolveMenuForTab(t, calcMode)
 	if t == "deep_analysis" then return "deep_analysis" end
+	if t == "armory" then return "armory" end
 	if t == "console" or (type(t) == "string" and t:sub(1, 8) == "console_") then return "console" end
 	if t == "sniper" or t == "sniper_gap" or t == "sniper_vendor" or t == "sniper_de" then return "sniper" end
 	if t == "analytics" or (type(t) == "string" and t:sub(1, 3) == "an_") then return "analytics" end
@@ -22061,6 +22141,7 @@ local VIEW_TITLES = {
 	dashboard     = "Today's Overview",
 	watchlist     = "Watchlist",
 	stock_portfolio = "Stock Portfolio",
+	armory        = "Armory",
 	profit_spread = "Market & Crafts",
 	outliers      = "Market & Crafts",
 	recipes       = "Market & Crafts",
@@ -22148,6 +22229,7 @@ local function applyPanelLayout()
 		if app.sniperProvider and app.sniperProvider.Hide then app.sniperProvider.Hide() end
 		if app.consoleProvider and app.consoleProvider.Hide then app.consoleProvider.Hide() end
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then app.stockPortfolioProvider.CloseModals() end
+		if app.armoryProvider and app.armoryProvider.CloseModals then app.armoryProvider.CloseModals() end
 		if app.toggleRepColumnSettings then app.toggleRepColumnSettings(false) end
 		if app.ui.subStrip then app.ui.subStrip:SetShown(false) end
 		if app.ui.viewTitleFs then
@@ -22224,6 +22306,7 @@ local function applyPanelLayout()
 		if app.sniperProvider and app.sniperProvider.Hide then app.sniperProvider.Hide() end
 		if app.consoleProvider and app.consoleProvider.Hide then app.consoleProvider.Hide() end
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then app.stockPortfolioProvider.CloseModals() end
+		if app.armoryProvider and app.armoryProvider.CloseModals then app.armoryProvider.CloseModals() end
 		if app.toggleRepColumnSettings then app.toggleRepColumnSettings(false) end
 		if app.refreshSkinLayout then app.refreshSkinLayout() end
 		return
@@ -22247,6 +22330,8 @@ local function applyPanelLayout()
 		activeNav = "watchlist"
 	elseif navTab == "stock_portfolio" then
 		activeNav = "stock_portfolio"
+	elseif navTab == "armory" then
+		activeNav = "armory"
 	elseif navTab == "profit_spread" then
 		activeNav = "profit_spread"
 	elseif navTab == "outliers" then
@@ -22338,6 +22423,10 @@ local function applyPanelLayout()
 	if app.ui.stockPortfolioView and app.ui.stockPortfolioView:IsShown() ~= showStockPortfolio then
 		app.ui.stockPortfolioView:SetShown(showStockPortfolio)
 	end
+	local showArmory = (t == "armory")
+	if app.ui.armoryView and app.ui.armoryView:IsShown() ~= showArmory then
+		app.ui.armoryView:SetShown(showArmory)
+	end
 	app.ui.profitSpreadView:SetShown(t == "profit_spread")
 	app.ui.outliersView:SetShown(t == "outliers")
 	app.ui.cratesView:SetShown(t == "crates")
@@ -22418,6 +22507,8 @@ local function applyPanelLayout()
 		app.layoutSidebarOptions(app.watchlistProvider and app.watchlistProvider.GetSidebarControls() or {})
 	elseif t == "stock_portfolio" then
 		app.layoutSidebarOptions(app.stockPortfolioProvider and app.stockPortfolioProvider.GetSidebarControls() or {})
+	elseif t == "armory" then
+		app.layoutSidebarOptions(app.armoryProvider and app.armoryProvider.GetSidebarControls() or {})
 	elseif t == "profit_spread" then
 		app.layoutSidebarOptions({ app.ui.spreadResetFiltersBtn, app.ui.spreadCountBtn, app.ui.diversifyCheck, app.ui.recipeSourcesBtn, app.ui.recCraftFilterBtn, app.ui.recDemandFilterBtn, app.ui.subCraftBtn, app.ui.clearSpreadQueueBtn })
 	elseif t == "outliers" then
@@ -22472,6 +22563,7 @@ local VALID_LEAF_TABS = {
 	dashboard = true,
 	watchlist = true,
 	stock_portfolio = true,
+	armory = true,
 	profit_spread = true,
 	outliers = true,
 	recipes = true,
@@ -22524,6 +22616,9 @@ function app.setMinimized(minState, skipRefresh)
 		if ns.SuperList and ns.SuperList.CloseQuickLook then ns.SuperList.CloseQuickLook() end
 	if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then
 		app.stockPortfolioProvider.CloseModals()
+	end
+	if app.armoryProvider and app.armoryProvider.CloseModals then
+		app.armoryProvider.CloseModals()
 	end
 		if app.ui.opacityControl and app.ui.opacityControl.Hide then app.ui.opacityControl:Hide() end
 		if app.ui.sidebarOptionsHost then app.ui.sidebarOptionsHost:Hide() end
@@ -23253,7 +23348,7 @@ end
 				app.ui.sidebarSectionLayer:SetFrameLevel((sidebar:GetFrameLevel() or 1) + 2)
 			end
 		end
-		local customSectionY = { -67, -148, -256, -334, -382, -445 }
+		local customSectionY = { -67, -163, -271, -349, -397, -460 }
 		for i, sec in ipairs(app.ui.sidebarSections or {}) do
 			sec:SetShown(not compact)
 			sec:ClearAllPoints()
@@ -23355,7 +23450,7 @@ end
 				fs:SetWidth(i == 1 and (on and 44 or 72) or (on and 34 or 54))
 			end
 		end
-		local customNavY = { -82, -97, -112, -163, -178, -193, -208, -223, -238, -271, -286, -301, -316, -349, -364, -397, -412, -427, -460 }
+		local customNavY = { -82, -97, -112, -127, -178, -193, -208, -223, -238, -253, -286, -301, -316, -331, -364, -379, -412, -427, -442, -475 }
 		for i, nb in ipairs(app.ui.navOrder or {}) do
 			local active = nb.key == app.ui._activeNavKey
 			nb:ClearAllPoints()
@@ -23397,7 +23492,7 @@ end
 			end
 		end
 		basketNav:ClearAllPoints()
-		basketNav:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -128)
+		basketNav:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -143)
 		basketNav:SetSize(196, 17)
 		basketNav:SetShown(on and not compact and app.activeTab ~= "bags")
 		material(basketNav, "skinBackground", nil, false)
@@ -23580,6 +23675,9 @@ function app.setTab(tab)
 	if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals and tab ~= "stock_portfolio" then
 		app.stockPortfolioProvider.CloseModals()
 	end
+	if app.armoryProvider and app.armoryProvider.CloseModals and tab ~= "armory" then
+		app.armoryProvider.CloseModals()
+	end
 	if app.toggleRepColumnSettings and tab ~= "rep" then
 		app.toggleRepColumnSettings(false)
 	end
@@ -23605,6 +23703,15 @@ function app.setTab(tab)
 		winChrome.window:SetMinimumWidth(1320)
 	end
 	if db and tab ~= "deep_analysis" then db.activeTab = tab end
+	if tab == "armory" and app._armoryPendingClearSearch and app.ui and app.ui.searchBox then
+		local curTxt = (app.ui.searchBox.GetText and app.ui.searchBox:GetText()) or ""
+		if curTxt == app._armoryPendingClearSearch then
+			app.resetSearchBox(app.ui.searchBox)
+		end
+		app._armoryPendingClearSearch = nil
+	elseif tab ~= "recipes" and tab ~= "rep" then
+		app._armoryPendingClearSearch = nil
+	end
 	if not panel:IsShown() then return end
 	if app.ui and app.ui.searchBox then
 		app.ui.searchBox._searchSeq = (app.ui.searchBox._searchSeq or 0) + 1
@@ -24526,6 +24633,14 @@ local function refreshPanelImpl()
 			}))
 		end
 
+	elseif t == "armory" then
+		if app.armoryProvider and app.armoryProvider.Refresh then
+			app.armoryProvider.Refresh(app.buildArmoryContext({
+				counts = counts, profMap = profMap, repState = repState,
+				econInfo = econInfo, scanBanner = scanBanner, search = search,
+			}))
+		end
+
 	elseif t == "profit_spread" then
 		local spreadCount = tonumber(db.spreadCount) or 8
 		local diversify = (db.diversifyProfs ~= false)
@@ -25267,6 +25382,8 @@ function app.layoutWindow(force)
 		if app.watchlistProvider then app.watchlistProvider.Layout(width, height) end
 	elseif t == "stock_portfolio" then
 		if app.stockPortfolioProvider then app.stockPortfolioProvider.Layout(width, height) end
+	elseif t == "armory" then
+		if app.armoryProvider then app.armoryProvider.Layout(width, height) end
 	elseif t == "sniper_gap" or t == "sniper_vendor" or t == "sniper_de" then
 		if app.sniperProvider and app.sniperProvider.Layout then app.sniperProvider.Layout() end
 	elseif type(t) == "string" and t:sub(1, 8) == "console_" then
@@ -25588,6 +25705,9 @@ panel:HookScript("OnHide", function()
 	if ns.SuperList and ns.SuperList.CloseQuickLook then ns.SuperList.CloseQuickLook() end
 	if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then
 		app.stockPortfolioProvider.CloseModals()
+	end
+	if app.armoryProvider and app.armoryProvider.CloseModals then
+		app.armoryProvider.CloseModals()
 	end
 	app.openedByAH = false
 	app.cancelMarketScan(false)
@@ -26000,6 +26120,7 @@ do
 		{ cmd = "/mm dashboard", desc = "open Today's Overview dashboard" },
 		{ cmd = "/mm watchlist", desc = "open Watchlist favorites (/mm fav)" },
 		{ cmd = "/mm stocks",    desc = "open Baron Stock Portfolio tracker (/mm stockportfolio)" },
+		{ cmd = "/mm armory",    desc = "open Armory gear & spell-school optimizer (/mm gear)" },
 		{ cmd = "/mm spread",   desc = "open Daily Crafts (Profit Spread)" },
 		{ cmd = "/mm sniper",   desc = "open Gap Sniper (/mm vsniper Vendor, /mm desniper Disenchant)" },
 		{ cmd = "/mm prof",     desc = "open 1-300 Profession Leveling guide" },
@@ -26238,6 +26359,9 @@ if ns.RegisterPriceChangeListener then
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
 			app.stockPortfolioProvider.Invalidate()
 		end
+		if app.armoryProvider and app.armoryProvider.Invalidate then
+			app.armoryProvider.Invalidate(reason, itemIDs)
+		end
 		if ns.DeepAnalysis and ns.DeepAnalysis.Invalidate then
 			ns.DeepAnalysis.Invalidate()
 		end
@@ -26246,7 +26370,7 @@ if ns.RegisterPriceChangeListener then
 		end
 		if (app._inRefresh or 0) == 0 then
 			if panel and panel:IsShown() then
-				if reason == "snapshot" or reason == "tsm" or app.activeTab == "stock_portfolio" then
+				if reason == "snapshot" or reason == "tsm" or app.activeTab == "stock_portfolio" or app.activeTab == "armory" then
 					scheduleRefresh("prices")
 				end
 				if app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
@@ -26266,7 +26390,7 @@ local function scheduleItemInfoRefresh()
 	local seq = app.itemInfoRefreshSeq
 	C_Timer.After(0.50, function()
 		if app.itemInfoRefreshSeq == seq and panel:IsShown() then
-			if app.activeTab == "recipes" or app.activeTab == "all_items" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" then return end
+			if app.activeTab == "recipes" or app.activeTab == "all_items" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "armory" then return end
 			if app.uiPriceBank and app.uiPriceBank.itemNames then
 				wipe(app.uiPriceBank.itemNames)
 			end
@@ -27068,6 +27192,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			app.ui.includeAlts:SetChecked(MerchantMasterDB.includeAlts)
 			ns.ahPrices = app.ahPrices
 			ns.activeChar = app.char
+			if ns.ArmoryDB and type(ns.ArmoryDB.Init) == "function" then
+				ns.ArmoryDB.Init(MerchantMasterDB)
+			end
 			if bootT0 and ns.ConsoleEngine and ns.ConsoleEngine.RecordBootPhase then
 				ns.ConsoleEngine.RecordBootPhase("ADDON_LOADED", _G.debugprofilestop() - bootT0)
 			end
@@ -27157,6 +27284,34 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		app.ahPrices = MerchantMasterDB.ahPrices[activeEcon]
 		MerchantMasterDB.ahLots[activeEcon] = MerchantMasterDB.ahLots[activeEcon] or {}
 		ns.ahPrices = app.ahPrices
+		if ns.ArmoryDB then
+			if type(ns.ArmoryDB.Init) == "function" then ns.ArmoryDB.Init(MerchantMasterDB) end
+			if type(ns.ArmoryDB.InstallPassiveReplicateListener) == "function" then
+				ns.ArmoryDB.InstallPassiveReplicateListener()
+			end
+			if type(ns.ArmoryDB.RegisterOnChange) == "function" and not app._armoryChangeRegistered then
+				app._armoryChangeRegistered = true
+				ns.ArmoryDB.RegisterOnChange(function(a, b)
+					local reason = (a == "wishlist" or b == "wishlist") and "wishlist"
+						or (a == "scan" or a == "browse" or b == "scan" or b == "browse") and "browse"
+						or (a == nil and b == nil) and "wishlist"
+						or (type(b) == "string" and b)
+						or (type(a) == "string" and a)
+						or "armory_db"
+					if reason == "wishlist" then return end
+					if ns.ArmoryEngine and type(ns.ArmoryEngine.Invalidate) == "function" then
+						ns.ArmoryEngine.Invalidate(reason)
+					end
+					if app.armoryProvider and app.armoryProvider.Invalidate then
+						app.armoryProvider.Invalidate(reason)
+					end
+					if reason == "browse" or app._inArmoryBrowseFinish then return end
+					if panel and panel:IsShown() and app.activeTab == "armory" then
+						scheduleRefresh("armory_db")
+					end
+				end)
+			end
+		end
 		registerMinimap()
 		C_Timer.After(0.5, function()
 			if ns.Sounds and ns.Sounds.MarkReady then ns.Sounds.MarkReady() end
@@ -27552,7 +27707,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		scheduleRefresh()
 	elseif event == "PLAYER_EQUIPMENT_CHANGED" then
 		scanGear()
-		scheduleRefresh()
+		if app.armoryProvider and app.armoryProvider.Invalidate then
+			app.armoryProvider.Invalidate("equipment")
+		end
+		scheduleRefresh("equipment")
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		if app.scanPlayerCooldowns then app.scanPlayerCooldowns() end
 		scheduleBagResync()
@@ -27967,6 +28125,8 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		app.togglePanel("watchlist")
 	elseif msg == "stocks" or msg == "stockportfolio" or msg == "stock_portfolio" then
 		app.togglePanel("stock_portfolio")
+	elseif msg == "armory" or msg == "gear" then
+		app.togglePanel("armory")
 	elseif msg == "vendor" or msg == "vc" or msg == "vendorcrafter" or msg == "vendor_crafter" then
 		app.togglePanel("vendor_crafter")
 	elseif msg == "decraft" or msg == "decrafter" or msg == "disenchant" or msg == "dc" then
@@ -28449,6 +28609,61 @@ _G.MerchantMasterAPI = {
 		if panel:IsShown() then
 			applyPanelLayout()
 			if app.activeTab == "stock_portfolio" then app.refresh() end
+		end
+		return true
+	end,
+	RegisterArmory = function(provider)
+		if type(provider) ~= "table" then return false end
+		for _, method in ipairs({ "Create", "Refresh", "Layout", "GetSidebarControls" }) do
+			if type(provider[method]) ~= "function" then return false end
+		end
+		if app.armoryProvider then return app.armoryProvider == provider end
+		local armoryCtx = {}
+		for k, v in pairs(superListContext) do armoryCtx[k] = v end
+		armoryCtx.findLabel = findLabel
+		armoryCtx.isActive = function() return panel:IsShown() and app.activeTab == "armory" end
+		armoryCtx.getSort = function() return app.sortState.armory end
+		armoryCtx.moneyText = moneyText
+		armoryCtx.startArmoryScan = function()
+			if ns.MarketScan and ns.MarketScan.StartArmoryEquipmentScan then
+				return ns.MarketScan.StartArmoryEquipmentScan()
+			end
+			return false, "unavailable"
+		end
+		armoryCtx.openRecipeTab = app.openArmoryRecipeTab
+		armoryCtx.clearHostSearch = function()
+			if app.ui and app.ui.searchBox then
+				app.ui.searchBox._lastSearchText = ""
+				if app.ui.searchBox.SetText then
+					app.ui.searchBox:SetText("")
+				end
+			end
+			if app.refresh then app.refresh() end
+		end
+		armoryCtx.openQuickLook = function(kindOrRow, rowOrPinned, opts)
+			local kind = type(kindOrRow) == "string" and kindOrRow or "item"
+			local row = type(kindOrRow) == "string" and rowOrPinned or kindOrRow
+			local qlOpts = type(opts) == "table" and opts or {}
+			return app.openQuickLook(kind, row, qlOpts)
+		end
+		local view = provider.Create(mainArea, armoryCtx)
+		app.ui.armoryView = view
+		local seen = {}
+		for _, w in ipairs(app.allDynamicSidebarControls) do seen[w] = true end
+		local okCtrls, ctrls = pcall(provider.GetSidebarControls)
+		if okCtrls and type(ctrls) == "table" then
+			for _, w in ipairs(ctrls) do
+				if w and not seen[w] then
+					seen[w] = true
+					if w.Hide then w:Hide() end
+					app.allDynamicSidebarControls[#app.allDynamicSidebarControls + 1] = w
+				end
+			end
+		end
+		app.armoryProvider = provider
+		if panel:IsShown() then
+			applyPanelLayout()
+			if app.activeTab == "armory" then app.refresh() end
 		end
 		return true
 	end,

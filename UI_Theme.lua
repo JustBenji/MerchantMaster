@@ -65,6 +65,7 @@ Theme.CURRENCY_SECTIONS = {
 	{ key = "table_sniper",             label = "Sniper Tables",          group = "Tables",      parent = "tables", hint = "Gap Sniper and Vendor Sniper tables." },
 	{ key = "table_leveling",           label = "1-300 Leveling",         group = "Tables",      parent = "tables", hint = "Professor 1-300 Leveling step costs and trainer unlock fees." },
 	{ key = "table_analytics",          label = "Analytics Tables",       group = "Tables",      parent = "tables", hint = "Analytics Ledger, Items, and Inventory matrix tables." },
+	{ key = "table_armory",             label = "Armory",                 group = "Tables",      parent = "tables", hint = "Armory gear upgrades, craft costs, and gold-per-power columns." },
 	{ key = "tooltips",                 label = "Item Tooltips",          group = "Tooltips",    parent = "global", hint = "GameTooltip MerchantMaster price lines." },
 }
 Theme.CURRENCY_SECTION_BY_KEY = {}

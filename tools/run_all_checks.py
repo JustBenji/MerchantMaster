@@ -167,6 +167,7 @@ def main() -> int:
         ("all_items", [LUA, str(TESTS / "test_all_items.lua")], TESTS),
         ("watchlist", [LUA, str(TESTS / "test_watchlist.lua")], TESTS),
         ("stock_portfolio", [LUA, str(TESTS / "test_stock_portfolio.lua")], TESTS),
+        ("test_armory", [LUA, str(TESTS / "test_armory.lua")], TESTS),
         ("dashboard_brief", [LUA, str(TESTS / "test_dashboard_brief.lua")], TESTS),
         ("dashboard_bloomberg", [LUA, str(TESTS / "test_dashboard_bloomberg.lua")], TESTS),
         ("vendor_crafter", [LUA, str(TESTS / "test_vendor_crafter.lua")], TESTS),

@@ -545,9 +545,9 @@ do
 		check(txt == exp, string.format("Sidebar section %d expected '%s', got '%s'", i, exp, tostring(txt)))
 	end
 
-	-- 19 nav items including Watchlist & Portfolio in OVERVIEW, All Items, Vendor Crafter & Disenchantment Crafter in MARKET, Forged Delivery in TURN-INS, Snipers in SNIPER, and Console in SYSTEM.
-	check(type(ui.navOrder) == "table" and #ui.navOrder == 19,
-		"Sidebar exposes 19 nav items, got " .. tostring(ui.navOrder and #ui.navOrder))
+	-- 20 nav items including Watchlist, Stock Portfolio & Armory in OVERVIEW, All Items, Vendor Crafter & Disenchantment Crafter in MARKET, Forged Delivery in TURN-INS, Snipers in SNIPER, and Console in SYSTEM.
+	check(type(ui.navOrder) == "table" and #ui.navOrder == 20,
+		"Sidebar exposes 20 nav items, got " .. tostring(ui.navOrder and #ui.navOrder))
 	check(ui.navBtns.auction_house == nil, "Standalone Auction House nav button has been removed")
 	local wlBtn = ui.navBtns.watchlist
 	check(wlBtn and wlBtn.key == "watchlist" and wlBtn.targetTab == "watchlist"
@@ -557,6 +557,10 @@ do
 	check(spBtn and spBtn.key == "stock_portfolio" and spBtn.targetTab == "stock_portfolio"
 		and spBtn.labelFs:GetText() == "Stock Portfolio",
 		"Stock Portfolio has a sidebar button routed to the stock_portfolio tab")
+	local armoryBtn = ui.navBtns.armory
+	check(armoryBtn and armoryBtn.key == "armory" and armoryBtn.targetTab == "armory"
+		and armoryBtn.labelFs:GetText() == "Armory",
+		"Armory has a sidebar button routed to the armory tab")
 	local aiBtn = ui.navBtns.all_items
 	check(aiBtn and aiBtn.key == "all_items" and aiBtn.targetTab == "all_items"
 		and aiBtn.labelFs:GetText() == "All Items",
@@ -582,6 +586,8 @@ do
 	check(positions.watchlist and positions.stock_portfolio and positions.stock_portfolio == positions.watchlist + 1
 		and positions.stock_portfolio < positions.recipes,
 		"Portfolio sits immediately after Watchlist and before MARKET recipes inside OVERVIEW")
+	check(positions.armory and positions.armory == positions.stock_portfolio + 1 and positions.armory < positions.recipes,
+		"Armory sits immediately after Stock Portfolio and before MARKET recipes inside OVERVIEW")
 	check(positions.all_items and positions.vendor_crafter and positions.disenchant_crafter and positions.recipes and positions.crates
 		and positions.recipes < positions.all_items
 		and positions.all_items == positions.recipes + 1
@@ -612,7 +618,7 @@ do
 	local navBottomY = lastNav._points[1][5] - lastNav:GetHeight()
 	local walletTopY = -(sidebarHeight - 12 - ui.walletCard:GetHeight())
 	check(app.panel:GetHeight() == 730 and navBottomY > walletTopY,
-		string.format("The 19th nav item clears the wallet card at 730px min height (navBottomY=%s > walletTopY=%s)",
+		string.format("The 20th nav item clears the wallet card at 730px min height (navBottomY=%s > walletTopY=%s)",
 			tostring(navBottomY), tostring(walletTopY)))
 
 	local priorTab, priorSavedTab = app.activeTab, MerchantMasterDB.activeTab
@@ -634,6 +640,11 @@ do
 		check(app.activeTab == "stock_portfolio" and ui.stockPortfolioView and ui.stockPortfolioView:IsShown(),
 			"Clicking Portfolio switches to its visible Stock Portfolio view")
 		checkNoFlatHighlight(ui.stockPortfolioView, "Stock Portfolio view")
+
+		armoryBtn:Click("LeftButton")
+		check(app.activeTab == "armory" and ui.armoryView and ui.armoryView:IsShown(),
+			"Clicking Armory switches to its visible Armory view")
+		checkNoFlatHighlight(ui.armoryView, "Armory view")
 
 		aiBtn:Click("LeftButton")
 		check(app.activeTab == "all_items" and ui.allItemsView and ui.allItemsView:IsShown(),
@@ -693,7 +704,7 @@ do
 	local dePt, deRel, deRelPt, deX = ui.topDisenchantBtn:GetPoint(1)
 	check(dePt == "TOPRIGHT" and deRel == ui.topCartBtn and deRelPt == "TOPLEFT" and deX < 0,
 		"topDisenchantBtn anchored directly left of topCartBtn without overlap")
-	for _, checkTab in ipairs({ "dashboard", "recipes", "all_items", "console_overview", "watchlist", "stock_portfolio", "bags" }) do
+	for _, checkTab in ipairs({ "dashboard", "recipes", "all_items", "console_overview", "watchlist", "stock_portfolio", "armory", "bags" }) do
 		app.setTab(checkTab)
 		check(not sw.frame:IsShown(), "appearanceSwitch stays permanently hidden on tab " .. checkTab)
 	end

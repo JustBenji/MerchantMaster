@@ -981,7 +981,7 @@ function MarketScan.Initialize(app, context)
 	local lotsPrice, lotsFor = context.lotsPrice, context.lotsFor
 	local ownedCounts, bagCrates, atAH = context.ownedCounts, context.bagCrates, context.atAH
 
-local marketScan = { economy = nil, partial = false, equipmentOnly = false, generation = 0, active = false, internal = false, hooked = false, matched = {}, matchedCount = 0, seenKeys = {}, itemKeys = {}, itemVariants = {}, incompleteItems = {}, page = 0, seen = 0, started = 0, timer = nil }
+local marketScan = { economy = nil, partial = false, equipmentOnly = false, armoryEquipmentOnly = false, generation = 0, active = false, internal = false, hooked = false, matched = {}, matchedCount = 0, seenKeys = {}, itemKeys = {}, itemVariants = {}, incompleteItems = {}, page = 0, seen = 0, started = 0, timer = nil }
 local bagScan = { queue = {}, quickScopes = {} }
 function bagScan.releaseQRChannel()
 	if not marketScan.active and (not bagScan.quickScopes or not next(bagScan.quickScopes)) then
@@ -1440,18 +1440,20 @@ function app.cancelMarketScan(savePartial)
 	if not marketScan.active then return end
 	local econ = marketScan.economy
 	local isEquipmentOnly = (marketScan.equipmentOnly == true)
+	local isArmoryOnly = (marketScan.armoryEquipmentOnly == true)
 	marketScan.partial = savePartial and true or false
-	if savePartial and not isEquipmentOnly and ns.DetectActiveEconomy() == econ then
+	if savePartial and not isEquipmentOnly and not isArmoryOnly and ns.DetectActiveEconomy() == econ then
 		savePartialMarketMatches()
 		if ns.ConsoleEngine and ns.ConsoleEngine.RecordAHScan then
 			ns.ConsoleEngine.RecordAHScan("partial", { economy = econ, items = 0, at = time() })
 		end
 	end
-	if not isEquipmentOnly and ns.SellerStats and (marketScan.unknownItem or next(marketScan.incompleteItems)) then
+	if not isEquipmentOnly and not isArmoryOnly and ns.SellerStats and (marketScan.unknownItem or next(marketScan.incompleteItems)) then
 		ns.SellerStats.RecordBrowse(econ, marketScan.itemKeys, false, marketScan.incompleteItems)
 	end
 	marketScan.active = false
 	marketScan.equipmentOnly = false
+	marketScan.armoryEquipmentOnly = false
 	marketScan.onReady = nil
 	if marketScan.timer then
 		marketScan.timer:Cancel()
@@ -1460,9 +1462,14 @@ function app.cancelMarketScan(savePartial)
 	if ns.AHChannel and ns.AHChannel.Release then
 		ns.AHChannel.Release("market_scan")
 	end
+	if econ and ns.ArmoryDB and type(ns.ArmoryDB.FinishBrowseScan) == "function" then
+		app._inArmoryBrowseFinish = true
+		pcall(ns.ArmoryDB.FinishBrowseScan, econ, true)
+		app._inArmoryBrowseFinish = false
+	end
 	if app.refresh then app.refresh() end
 	notifyScanProgress()
-	if ns.SniperEngine and type(ns.SniperEngine.OnBrowseScanCancelled) == "function" then
+	if not isArmoryOnly and ns.SniperEngine and type(ns.SniperEngine.OnBrowseScanCancelled) == "function" then
 		pcall(ns.SniperEngine.OnBrowseScanCancelled, econ, marketScan.partial)
 	end
 end
@@ -1923,11 +1930,12 @@ local function finishMarketScan()
 	if not marketScan.active then return end
 	if ns.DetectActiveEconomy() ~= marketScan.economy then app.cancelMarketScan(false); return end
 	local isEquipmentOnly = (marketScan.equipmentOnly == true)
+	local isArmoryOnly = (marketScan.armoryEquipmentOnly == true)
 	local ahTbl, activeEcon = activeEconomyPrices()
 	local elapsed = math.max(0.1, (GetTime and GetTime() or 1) - marketScan.started)
 	local stamp = time()
 	local updated = 0
-	if not isEquipmentOnly then
+	if not isEquipmentOnly and not isArmoryOnly then
 		if marketScan.coverageComplete then
 			local markers = variantMarkers(activeEcon)
 			if markers then
@@ -2053,7 +2061,8 @@ local function finishMarketScan()
 		end
 	end
 	marketScan.partial = not marketScan.coverageComplete or marketScan.quoteIncomplete
-	if not isEquipmentOnly then
+	local isPartial = (marketScan.partial == true)
+	if not isEquipmentOnly and not isArmoryOnly then
 		if not marketScan.partial then
 			ahTbl._scannedAt = stamp
 			if MerchantMasterDB then MerchantMasterDB.lastRefreshAt = stamp end
@@ -2073,6 +2082,7 @@ local function finishMarketScan()
 	local seenCount = marketScan.seen or 0
 	marketScan.active = false
 	marketScan.equipmentOnly = false
+	marketScan.armoryEquipmentOnly = false
 	marketScan.onReady = nil
 	if marketScan.timer then
 		marketScan.timer:Cancel()
@@ -2081,13 +2091,18 @@ local function finishMarketScan()
 	if ns.AHChannel and ns.AHChannel.Release then
 		ns.AHChannel.Release("market_scan")
 	end
-	if not isEquipmentOnly then
+	if not isEquipmentOnly and not isArmoryOnly then
 		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 		if ns.MP and ns.MP.app then ns.MP.app.lastPathResult = nil end
 		local summary = marketScan.partial
 			and "Live AH scan (%s) partial: %d catalog items updated in %.1fs (incomplete results)."
 			or "Live AH scan (%s) complete: %d catalog items updated in %.1fs."
 		say(string.format(summary, activeEcon, updated, elapsed))
+	elseif isArmoryOnly then
+		local summary = marketScan.partial
+			and "Armory equipment AH scan (%s) partial: %d items scanned in %.1fs (incomplete results)."
+			or "Armory equipment AH scan (%s) complete: %d items scanned in %.1fs."
+		say(string.format(summary, activeEcon, seenCount, elapsed))
 	else
 		local equipChanged = {}
 		if not marketScan.unknownItem then
@@ -2114,9 +2129,21 @@ local function finishMarketScan()
 			or "Equipment AH scan (%s) complete: %d items scanned in %.1fs."
 		say(string.format(summary, activeEcon, seenCount, elapsed))
 	end
+	if ns.ArmoryDB and type(ns.ArmoryDB.FinishBrowseScan) == "function" then
+		local armoryPartial = isPartial or (isEquipmentOnly and not isArmoryOnly)
+		app._inArmoryBrowseFinish = true
+		pcall(ns.ArmoryDB.FinishBrowseScan, activeEcon, armoryPartial)
+		app._inArmoryBrowseFinish = false
+	end
 	if app.refresh then app.refresh() end
 	notifyScanProgress()
-	if isEquipmentOnly then
+	if isArmoryOnly then
+		if isPartial then
+			scanToast(string.format("Armory Equipment Scan Partial - %d items scanned", seenCount), "warning", 3.2)
+		else
+			scanToast(string.format("Armory Equipment Scan Complete - %d items scanned", seenCount), "success", 3.2)
+		end
+	elseif isEquipmentOnly then
 		if marketScan.partial then
 			scanToast(string.format("Equipment AH Scan Partial - %d items scanned", seenCount), "warning", 3.2)
 		else
@@ -2127,10 +2154,10 @@ local function finishMarketScan()
 	else
 		scanToast(string.format("AH Scan Complete · %d items updated", updated), "success", 3.2)
 	end
-	if not isEquipmentOnly and app.warmSuperListCache and not (app.panel and app.panel:IsShown() and app.activeTab == "recipes") then
+	if not isEquipmentOnly and not isArmoryOnly and app.warmSuperListCache and not (app.panel and app.panel:IsShown() and app.activeTab == "recipes") then
 		app.warmSuperListCache(0.05)
 	end
-	if ns.SniperEngine and type(ns.SniperEngine.OnBrowseScanComplete) == "function" then
+	if not isArmoryOnly and ns.SniperEngine and type(ns.SniperEngine.OnBrowseScanComplete) == "function" then
 		pcall(ns.SniperEngine.OnBrowseScanComplete, activeEcon, marketScan.partial)
 	end
 end
@@ -2144,6 +2171,7 @@ local function handleMarketBrowseResults(addedBatch)
 	local stockedKeys = {}
 	local batchRows = {}
 	local isEquipmentOnly = (marketScan.equipmentOnly == true)
+	local isArmoryOnly = (marketScan.armoryEquipmentOnly == true)
 	local getKeyInfo = readable(C_AuctionHouse) and type(C_AuctionHouse) == "table"
 		and readable(C_AuctionHouse.GetItemKeyInfo) and type(C_AuctionHouse.GetItemKeyInfo) == "function"
 		and C_AuctionHouse.GetItemKeyInfo or nil
@@ -2164,10 +2192,12 @@ local function handleMarketBrowseResults(addedBatch)
 				local rowIsCommodity
 				if readable(entry.isCommodity) and type(entry.isCommodity) == "boolean" then
 					rowIsCommodity = entry.isCommodity
-				elseif isEquipmentOnly then
+				elseif isEquipmentOnly or isArmoryOnly then
 					rowIsCommodity = false
 				end
-				if getKeyInfo and (rowQuality == nil or rowIsCommodity == nil) then
+				local skipKeyInfo = isArmoryOnly and ns.ArmoryData and type(ns.ArmoryData.GetItem) == "function"
+					and ns.ArmoryData.GetItem(id) ~= nil
+				if getKeyInfo and not skipKeyInfo and (rowQuality == nil or rowIsCommodity == nil) then
 					local okInfo, rawInfo = pcall(getKeyInfo, copy, true)
 					local keyInfo = okInfo and tableValue(rawInfo) or nil
 					if keyInfo then
@@ -2220,8 +2250,11 @@ local function handleMarketBrowseResults(addedBatch)
 			end
 		end
 	end
-	if #batchRows > 0 and ns.SniperEngine and type(ns.SniperEngine.OnBrowseBatch) == "function" then
+	if #batchRows > 0 and not isArmoryOnly and ns.SniperEngine and type(ns.SniperEngine.OnBrowseBatch) == "function" then
 		pcall(ns.SniperEngine.OnBrowseBatch, batchRows, marketScan.economy)
+	end
+	if #batchRows > 0 and ns.ArmoryDB and type(ns.ArmoryDB.IngestBrowseBatch) == "function" then
+		pcall(ns.ArmoryDB.IngestBrowseBatch, batchRows, marketScan.economy)
 	end
 	if ns.SellerStats and next(stockedKeys) then
 		ns.SellerStats.NoteBrowseSupply(marketScan.economy, stockedKeys, marketScan.itemKeys)
@@ -2239,7 +2272,7 @@ local function handleMarketBrowseResults(addedBatch)
 	end
 end
 
-local function startMarketBrowseScan(equipmentOnly)
+local function startMarketBrowseScan(equipmentOnly, armoryEquipmentOnly)
 	invalidatePendingSearch()
 	local ahFrame = readable(AuctionHouseFrame) and AuctionHouseFrame or nil
 	local ahFrameType = type(ahFrame)
@@ -2267,8 +2300,12 @@ local function startMarketBrowseScan(equipmentOnly)
 	ensureMarketScanHooks()
 	marketScan.active = true
 	marketScan.equipmentOnly = (equipmentOnly == true)
+	marketScan.armoryEquipmentOnly = (armoryEquipmentOnly == true)
 	marketScan.querySent = false
 	marketScan.economy = ns.DetectActiveEconomy()
+	if ns.ArmoryDB and type(ns.ArmoryDB.BeginScanSession) == "function" then
+		pcall(ns.ArmoryDB.BeginScanSession, marketScan.economy)
+	end
 	marketScan.generation = marketScan.generation + 1
 	marketScan.partial = false
 	marketScan.coverageComplete = true
@@ -2305,6 +2342,17 @@ local function startMarketBrowseScan(equipmentOnly)
 				itemClassFilters = { { classID = 2 }, { classID = 4 } },
 			})
 		end)
+	elseif marketScan.armoryEquipmentOnly then
+		scanToast("Scanning Armory Equipment on AH...", "info", 2.2)
+		sendWhenAHReady(function()
+			marketScan.querySent = true
+			C_AuctionHouse.SendBrowseQuery({
+				searchString = "",
+				sorts = {},
+				filters = {},
+				itemClassFilters = { { classID = 2 }, { classID = 4 } },
+			})
+		end)
 	else
 		scanToast("Scanning Live Auction House...", "info", 2.2)
 		sendWhenAHReady(function()
@@ -2326,7 +2374,7 @@ function app.refreshAllMarketValues()
 		app.cancelMarketScan(true)
 		return true
 	end
-	local ok = startMarketBrowseScan(false)
+	local ok = startMarketBrowseScan(false, false)
 	return ok
 end
 
@@ -2334,7 +2382,17 @@ function MarketScan.StartEquipmentBrowseScan()
 	if marketScan.active and marketScan.equipmentOnly then
 		return true, "already_active"
 	end
-	return startMarketBrowseScan(true)
+	return startMarketBrowseScan(true, false)
+end
+
+function MarketScan.StartArmoryEquipmentScan()
+	if InCombatLockdown and InCombatLockdown() then
+		return false, "combat"
+	end
+	if marketScan.active and marketScan.armoryEquipmentOnly then
+		return true, "already_active"
+	end
+	return startMarketBrowseScan(false, true)
 end
 
 function MarketScan.EnsureBrowseRunning()

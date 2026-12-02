@@ -1,0 +1,926 @@
+-- MerchantMaster: Armory Minimum-Price Variant Store & Passive Replicate Ingest
+-- Clean-room SavedVariables store tracking ONLY min buyout copper, scan sequence,
+-- and day number per equippable item variant (zero quantities, lots, or sellers).
+
+local _, ns = ...
+
+local ArmoryDB = {}
+ns.ArmoryDB = ArmoryDB
+
+local DEFAULT_PRUNE_DAYS = 14
+local REPLICATE_FRAME_BUDGET_MS = 1.5
+
+local EXCLUDED_EQUIPLOCS = {
+	[""] = true,
+	INVTYPE_BAG = true,
+	INVTYPE_BODY = true,
+	INVTYPE_TABARD = true,
+	INVTYPE_AMMO = true,
+	INVTYPE_QUIVER = true,
+}
+
+local activeDB = nil
+local activeSessions = {}     -- [econKey] = { minByKey = {}, startedAt = ts }
+local byBaseCache = {}        -- [econKey] = { [itemID] = { variantRow, ... } }
+local changeListeners = {}    -- ordered array of callbacks
+
+-- Passive replicate listener state
+local replicateFrame = nil
+local ahSessionCounter = 0
+local drainToken = 0
+local drainActive = false
+local activeReplicateEcon = nil
+local activeReplicateMap = nil
+local lastReplicateSig = nil
+
+---------------------------------------------------------------------------------------------------
+-- Secret-Value & Type Guards (always read globals dynamically for test & runtime safety)
+---------------------------------------------------------------------------------------------------
+local function readable(value)
+	local isSec = _G.issecretvalue
+	if isSec and isSec(value) then return false end
+	if type(value) == "table" then
+		local isSecTbl = _G.issecrettable
+		if isSecTbl and isSecTbl(value) then return false end
+	end
+	return true
+end
+
+local function safeNumber(value, signed)
+	if not readable(value) or type(value) ~= "number" then return nil end
+	if value ~= value or value == math.huge or value == -math.huge then return nil end
+	if not signed and value < 0 then return nil end
+	return value
+end
+
+local function safeString(value)
+	if not readable(value) or type(value) ~= "string" then return nil end
+	return value
+end
+
+local function tableValue(value)
+	if readable(value) and type(value) == "table" then return value end
+	return nil
+end
+
+local function nowTimestamp()
+	local fn = _G.time
+	if type(fn) == "function" then
+		local ok, ts = pcall(fn)
+		local n = ok and safeNumber(ts) or nil
+		if n then return math.floor(n) end
+	end
+	return 0
+end
+
+local function currentDayNum(tsOverride)
+	local ts = tsOverride or nowTimestamp()
+	return math.floor(ts / 86400)
+end
+
+local function getDB()
+	local db = tableValue(activeDB) or tableValue(_G.MerchantMasterDB)
+	if not db then return nil end
+	if not tableValue(db.armoryMinPrices) then db.armoryMinPrices = {} end
+	if not tableValue(db.armoryMeta) then db.armoryMeta = {} end
+	if not tableValue(db.armoryWishlist) then db.armoryWishlist = {} end
+	return db
+end
+
+local function resolveEconKey(econKey)
+	local s = safeString(econKey)
+	if s and s ~= "" then return s end
+	if ns.DetectActiveEconomy and type(ns.DetectActiveEconomy) == "function" then
+		local ok, detected = pcall(ns.DetectActiveEconomy)
+		local d = ok and safeString(detected) or nil
+		if d and d ~= "" then return d end
+	end
+	return nil
+end
+
+local function inCombat()
+	local fn = _G.InCombatLockdown
+	if type(fn) ~= "function" then return false end
+	local ok, flag = pcall(fn)
+	return ok and readable(flag) and flag == true or false
+end
+
+local function resolveCharKey(charKey)
+	local s = safeString(charKey)
+	if s and s ~= "" then return s end
+	if ns.GetPlayerFullName and type(ns.GetPlayerFullName) == "function" then
+		local ok, full = pcall(ns.GetPlayerFullName)
+		local fs = ok and safeString(full) or nil
+		if fs and fs ~= "" then return fs end
+	end
+	local name, realm
+	if type(_G.UnitName) == "function" then
+		local ok, n = pcall(_G.UnitName, "player")
+		if ok then name = safeString(n) end
+	end
+	if type(_G.GetRealmName) == "function" then
+		local ok, r = pcall(_G.GetRealmName)
+		if ok then realm = safeString(r) end
+	end
+	if name and name ~= "" then
+		return (realm and realm ~= "") and (name .. "-" .. realm) or name
+	end
+	return "default"
+end
+
+local function fireOnChange(econKey)
+	for i = 1, #changeListeners do
+		local fn = changeListeners[i]
+		if type(fn) == "function" then
+			pcall(fn, econKey)
+		end
+	end
+end
+
+---------------------------------------------------------------------------------------------------
+-- Compact Entry Serialization: "<copper>:<seenSeq>:<dayNum>"
+---------------------------------------------------------------------------------------------------
+local function packEntry(copper, seenSeq, dayNum)
+	return string.format("%d:%d:%d", math.floor(copper), math.floor(seenSeq), math.floor(dayNum))
+end
+
+local function unpackEntry(raw)
+	local s = safeString(raw)
+	if not s then return nil, nil, nil end
+	local cS, seqS, dayS = string.match(s, "^(%d+):(%d+):(-?%d+)$")
+	if not cS then return nil, nil, nil end
+	return tonumber(cS), tonumber(seqS), tonumber(dayS)
+end
+
+---------------------------------------------------------------------------------------------------
+-- O(1) Equipment Filter (Zero Tooltips, Zero Full ArmoryData Decode During AH Scans)
+---------------------------------------------------------------------------------------------------
+local function isTrackableEquipment(itemID)
+	local id = safeNumber(itemID)
+	if not id or id <= 0 then return false end
+	id = math.floor(id)
+
+	local armoryData = ns.ArmoryData
+	if armoryData and type(armoryData.IsLoaded) == "function" and armoryData.IsLoaded()
+		and type(armoryData.GetItem) == "function" then
+		local rec = armoryData.GetItem(id)
+		if rec then
+			return true
+		end
+	end
+
+	local deMeta = tableValue(ns.DE_ITEM_META)
+	local meta = deMeta and tableValue(deMeta[id]) or nil
+	if meta then
+		local c = safeNumber(meta.c)
+		local eq = safeString(meta.eq) or ""
+		return (c == 2 or c == 4) and not EXCLUDED_EQUIPLOCS[eq]
+	end
+
+	local dePacked = tableValue(ns.DE_EQUIP_PACKED)
+	if dePacked and safeNumber(dePacked[id]) then
+		return true
+	end
+
+	local getInstant = _G.GetItemInfoInstant
+	if not getInstant and tableValue(_G.C_Item) then
+		getInstant = _G.C_Item.GetItemInfoInstant
+	end
+	if type(getInstant) == "function" then
+		local ok, _, _, _, equipLoc, _, classID = pcall(getInstant, id)
+		if ok then
+			local c = safeNumber(classID)
+			local eq = safeString(equipLoc) or ""
+			if c ~= nil then
+				return (c == 2 or c == 4) and not EXCLUDED_EQUIPLOCS[eq]
+			end
+		end
+	end
+
+	return false
+end
+
+local function normalizeItemLevel(itemID, itemLevel)
+	local ilvl = math.floor(safeNumber(itemLevel) or 0)
+	if ilvl <= 0 then return 0 end
+	local armoryData = ns.ArmoryData
+	if armoryData and type(armoryData.GetBaseItemLevel) == "function" then
+		local baseIlvl = armoryData.GetBaseItemLevel(itemID)
+		if baseIlvl and baseIlvl > 0 and ilvl == baseIlvl then
+			return 0
+		end
+	end
+	return ilvl
+end
+
+---------------------------------------------------------------------------------------------------
+-- Variant Keys
+---------------------------------------------------------------------------------------------------
+function ArmoryDB.MakeKey(itemID, itemLevel, suffixID)
+	local id = safeNumber(itemID)
+	if not id or id <= 0 then return nil end
+	id = math.floor(id)
+	local ilvl = normalizeItemLevel(id, itemLevel)
+	local suf = math.floor(safeNumber(suffixID, true) or 0)
+	if ilvl == 0 and suf == 0 then
+		return tostring(id)
+	end
+	return string.format("%d:%d:%d", id, ilvl, suf)
+end
+
+function ArmoryDB.ParseKey(key)
+	local s = safeString(key)
+	if not s or s == "" then return nil, nil, nil end
+	local a, b, c = string.match(s, "^(%d+):(%d+):(-?%d+)$")
+	if a then
+		return tonumber(a), tonumber(b), tonumber(c)
+	end
+	local id = string.match(s, "^(%d+)$")
+	if id then
+		return tonumber(id), 0, 0
+	end
+	return nil, nil, nil
+end
+
+local function parseLinkFallback(link)
+	local payload = string.match(link, "|Hitem:([^|]+)|h") or string.match(link, "^item:(.+)$")
+	if not payload then return nil, nil, nil end
+	local fields = {}
+	local pos = 1
+	local len = #payload
+	while pos <= len + 1 do
+		local sep = string.find(payload, ":", pos, true)
+		if sep then
+			fields[#fields + 1] = string.sub(payload, pos, sep - 1)
+			pos = sep + 1
+		else
+			fields[#fields + 1] = string.sub(payload, pos)
+			break
+		end
+	end
+	local id = tonumber(fields[1])
+	if not id or id <= 0 then return nil, nil, nil end
+	local suf = tonumber(fields[7]) or 0
+	return id, 0, suf
+end
+
+function ArmoryDB.KeyFromLink(link)
+	local s = safeString(link)
+	if not s or s == "" then return nil end
+	local armoryData = ns.ArmoryData
+	local id, ilvl, suf
+	if armoryData and type(armoryData.ResolveSuffixFromLink) == "function" then
+		id, ilvl, suf = armoryData.ResolveSuffixFromLink(s)
+	else
+		id, ilvl, suf = parseLinkFallback(s)
+	end
+	if not id or id <= 0 then return nil end
+	return ArmoryDB.MakeKey(id, ilvl or 0, suf or 0)
+end
+
+---------------------------------------------------------------------------------------------------
+-- Initialization & Economy Table Access
+---------------------------------------------------------------------------------------------------
+function ArmoryDB.Init(db)
+	activeDB = tableValue(db) or tableValue(_G.MerchantMasterDB) or activeDB
+	local store = getDB()
+	byBaseCache = {}
+	activeSessions = {}
+	return store ~= nil
+end
+
+local function ensureEconTables(econKey)
+	local db = getDB()
+	if not db or not econKey then return nil, nil end
+	local prices = tableValue(db.armoryMinPrices[econKey])
+	if not prices then
+		prices = {}
+		db.armoryMinPrices[econKey] = prices
+	end
+	local meta = tableValue(db.armoryMeta[econKey])
+	if not meta then
+		meta = { lastScanAt = 0, isPartial = false, completeSeq = 0 }
+		db.armoryMeta[econKey] = meta
+	end
+	return prices, meta
+end
+
+local function invalidateEconCache(econKey)
+	if econKey then
+		byBaseCache[econKey] = nil
+	end
+end
+
+---------------------------------------------------------------------------------------------------
+-- Browse Scan Ingestion
+---------------------------------------------------------------------------------------------------
+function ArmoryDB.BeginScanSession(econKey)
+	local econ = resolveEconKey(econKey)
+	if not econ then return false end
+	activeSessions[econ] = {
+		minByKey = {},
+		startedAt = nowTimestamp(),
+	}
+	return true
+end
+
+function ArmoryDB.IngestBrowseBatch(batchRows, econKey)
+	local econ = resolveEconKey(econKey)
+	local rows = tableValue(batchRows)
+	if not econ or not rows then return 0 end
+
+	local session = activeSessions[econ]
+	local directPrices, directMeta, directSeq, directDay
+	if not session then
+		directPrices, directMeta = ensureEconTables(econ)
+		if not directPrices then return 0 end
+		directSeq = safeNumber(directMeta.completeSeq) or 0
+		directDay = currentDayNum()
+	end
+
+	local ingested = 0
+	for i = 1, #rows do
+		local row = tableValue(rows[i])
+		if row then
+			local itemKey = tableValue(row.itemKey)
+			local itemID = safeNumber(row.itemID) or (itemKey and safeNumber(itemKey.itemID))
+			local minPrice = safeNumber(row.minPrice) or safeNumber(row.buyoutAmount) or safeNumber(row.unitPrice)
+			if itemID and itemID > 0 and minPrice and minPrice > 0 and isTrackableEquipment(itemID) then
+				local ilvl = (itemKey and safeNumber(itemKey.itemLevel)) or safeNumber(row.itemLevel) or 0
+				local suf = (itemKey and safeNumber(itemKey.itemSuffix, true))
+					or safeNumber(row.itemSuffix, true)
+					or safeNumber(row.suffixID, true)
+					or 0
+				if suf == 0 then
+					local rowLink = safeString(row.itemLink)
+					if rowLink and ns.ArmoryData and type(ns.ArmoryData.ResolveSuffixFromLink) == "function" then
+						local _, linkIlvl, linkSuf = ns.ArmoryData.ResolveSuffixFromLink(rowLink)
+						if linkSuf and linkSuf ~= 0 then
+							suf = linkSuf
+							if ilvl == 0 and linkIlvl and linkIlvl > 0 then
+								ilvl = linkIlvl
+							end
+						end
+					end
+				end
+
+				local vKey = ArmoryDB.MakeKey(itemID, ilvl, suf)
+				if vKey then
+					local copper = math.floor(minPrice)
+					if session then
+						local prev = session.minByKey[vKey]
+						if not prev or copper < prev then
+							session.minByKey[vKey] = copper
+						end
+					else
+						local oldC, oldSeq, oldDay = unpackEntry(directPrices[vKey])
+						if oldC and oldSeq == directSeq and oldDay == directDay and oldC < copper then
+							copper = oldC
+						end
+						directPrices[vKey] = packEntry(copper, directSeq, directDay)
+					end
+					ingested = ingested + 1
+				end
+			end
+		end
+	end
+
+	if not session and ingested > 0 then
+		invalidateEconCache(econ)
+		fireOnChange(econ)
+	end
+	return ingested
+end
+
+local function commitMinMap(econ, minByKey, isPartial)
+	local prices, meta = ensureEconTables(econ)
+	if not prices then return 0 end
+
+	local nowTs = nowTimestamp()
+	local dayNum = currentDayNum(nowTs)
+	local prevSeq = safeNumber(meta.completeSeq) or 0
+	local partial = (isPartial == true)
+	local nextSeq = partial and prevSeq or (prevSeq + 1)
+
+	local written = 0
+	if minByKey then
+		for vKey, copper in pairs(minByKey) do
+			if type(copper) == "number" and copper > 0 then
+				local finalCopper = math.floor(copper)
+				if partial then
+					local oldC, oldSeq, oldDay = unpackEntry(prices[vKey])
+					if oldC and oldSeq == nextSeq and oldDay == dayNum and oldC < finalCopper then
+						finalCopper = oldC
+					end
+				end
+				prices[vKey] = packEntry(finalCopper, nextSeq, dayNum)
+				written = written + 1
+			end
+		end
+	end
+
+	meta.lastScanAt = nowTs
+	meta.isPartial = partial
+	meta.completeSeq = nextSeq
+
+	invalidateEconCache(econ)
+	ArmoryDB.PruneStale(econ, DEFAULT_PRUNE_DAYS)
+	fireOnChange(econ)
+	return written
+end
+
+function ArmoryDB.FinishBrowseScan(econKey, isPartial)
+	local econ = resolveEconKey(econKey)
+	if not econ then return 0 end
+	local session = activeSessions[econ]
+	activeSessions[econ] = nil
+	local minByKey = session and session.minByKey or nil
+	return commitMinMap(econ, minByKey, isPartial)
+end
+
+---------------------------------------------------------------------------------------------------
+-- Replicate Row Ingestion & Passive Chunked Listener
+---------------------------------------------------------------------------------------------------
+function ArmoryDB.IngestReplicateRow(link, buyout, _owner, econKey)
+	-- Intentionally drop _owner immediately (never read, compare, or persist sellers).
+	local safeLink = safeString(link)
+	local copper = safeNumber(buyout)
+	if not safeLink or safeLink == "" or not copper or copper <= 0 then
+		return false
+	end
+
+	local armoryData = ns.ArmoryData
+	local itemID, ilvl, suf
+	if armoryData and type(armoryData.ResolveSuffixFromLink) == "function" then
+		itemID, ilvl, suf = armoryData.ResolveSuffixFromLink(safeLink)
+	else
+		itemID, ilvl, suf = parseLinkFallback(safeLink)
+	end
+	if not itemID or itemID <= 0 or not isTrackableEquipment(itemID) then
+		return false
+	end
+
+	local vKey = ArmoryDB.MakeKey(itemID, ilvl or 0, suf or 0)
+	if not vKey then return false end
+	copper = math.floor(copper)
+
+	local econ = resolveEconKey(econKey)
+	if not econ then return false end
+
+	if activeReplicateMap and activeReplicateEcon == econ then
+		local prev = activeReplicateMap[vKey]
+		if not prev or copper < prev then
+			activeReplicateMap[vKey] = copper
+		end
+		return true
+	end
+
+	local prices, meta = ensureEconTables(econ)
+	if not prices then return false end
+	local curSeq = safeNumber(meta.completeSeq) or 0
+	local dayNum = currentDayNum()
+	local oldC, oldSeq, oldDay = unpackEntry(prices[vKey])
+	if oldC and oldSeq == curSeq and oldDay == dayNum and oldC < copper then
+		copper = oldC
+	end
+	prices[vKey] = packEntry(copper, curSeq, dayNum)
+	invalidateEconCache(econ)
+	return true
+end
+
+local function cancelReplicateDrain()
+	drainToken = drainToken + 1
+	drainActive = false
+	activeReplicateEcon = nil
+	activeReplicateMap = nil
+end
+
+local function computeReplicateSampleHash(cah, numItems)
+	local getInfo = tableValue(cah) and readable(cah.GetReplicateItemInfo) and cah.GetReplicateItemInfo or nil
+	if type(getInfo) ~= "function" then return "0" end
+	local idxs = {
+		0,
+		math.floor(numItems * 0.25),
+		math.floor(numItems * 0.5),
+		math.floor(numItems * 0.75),
+		math.max(0, numItems - 1),
+	}
+	local parts = {}
+	for i = 1, #idxs do
+		local idx = idxs[i]
+		if idx >= 0 and idx < numItems then
+			local ok, _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = pcall(getInfo, idx)
+			if ok then
+				local iid = safeNumber(itemID) or 0
+				local bp = safeNumber(buyout) or 0
+				local cnt = safeNumber(count) or 0
+				parts[#parts + 1] = string.format("%d:%d:%d", iid, bp, cnt)
+			end
+		end
+	end
+	return table.concat(parts, ",")
+end
+
+local function startReplicateDrain()
+	if inCombat() then return end
+	local cah = tableValue(_G.C_AuctionHouse)
+	if not cah then return end
+	local getNum = readable(cah.GetNumReplicateItems) and cah.GetNumReplicateItems or nil
+	local getInfo = readable(cah.GetReplicateItemInfo) and cah.GetReplicateItemInfo or nil
+	local getLink = readable(cah.GetReplicateItemLink) and cah.GetReplicateItemLink or nil
+	if type(getNum) ~= "function" or type(getInfo) ~= "function" or type(getLink) ~= "function" then
+		return
+	end
+
+	local okN, rawNum = pcall(getNum)
+	local numItems = okN and safeNumber(rawNum) or nil
+	if not numItems or numItems <= 0 then return end
+	numItems = math.floor(numItems)
+
+	local econ = resolveEconKey(nil)
+	if not econ then return end
+
+	local sampleHash = computeReplicateSampleHash(cah, numItems)
+	local sig = string.format("%s|%d|%d|%s", econ, ahSessionCounter, numItems, sampleHash)
+	if sig == lastReplicateSig then
+		return
+	end
+
+	cancelReplicateDrain()
+	local myToken = drainToken
+	drainActive = true
+	activeReplicateEcon = econ
+	activeReplicateMap = {}
+
+	local idx = 0
+	local unresolvedLinks = 0
+	local function step()
+		if myToken ~= drainToken or not drainActive then return end
+		if inCombat() or resolveEconKey(nil) ~= econ then
+			cancelReplicateDrain()
+			return
+		end
+
+		local profStop = _G.debugprofilestop
+		local t0 = (type(profStop) == "function") and profStop() or 0
+		local processedThisTick = 0
+
+		while idx < numItems do
+			local okI, _, _, _, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID, hasAllInfo = pcall(getInfo, idx)
+			if okI then
+				local bp = safeNumber(buyout)
+				local iid = safeNumber(itemID)
+				if bp and bp > 0 and iid and iid > 0 and isTrackableEquipment(iid) then
+					if readable(hasAllInfo) and hasAllInfo == false then
+						unresolvedLinks = unresolvedLinks + 1
+					end
+					local okL, rawLink = pcall(getLink, idx)
+					local safeLink = okL and safeString(rawLink) or nil
+					if safeLink and safeLink ~= "" then
+						ArmoryDB.IngestReplicateRow(safeLink, bp, nil, econ)
+					else
+						unresolvedLinks = unresolvedLinks + 1
+					end
+				end
+			end
+
+			idx = idx + 1
+			processedThisTick = processedThisTick + 1
+
+			if type(profStop) == "function" then
+				if (profStop() - t0) >= REPLICATE_FRAME_BUDGET_MS then
+					break
+				end
+			elseif processedThisTick >= 200 then
+				break
+			end
+		end
+
+		if idx < numItems then
+			local timer = tableValue(_G.C_Timer)
+			if timer and type(timer.After) == "function" then
+				timer.After(0, step)
+			else
+				step()
+			end
+		else
+			local collected = activeReplicateMap
+			cancelReplicateDrain()
+			local isPartial = (collected == nil) or (next(collected) == nil) or (unresolvedLinks > 0)
+			if not isPartial then
+				lastReplicateSig = sig
+			end
+			if collected and next(collected) ~= nil then
+				commitMinMap(econ, collected, isPartial)
+			end
+		end
+	end
+
+	local timer = tableValue(_G.C_Timer)
+	if timer and type(timer.After) == "function" then
+		timer.After(0, step)
+	else
+		step()
+	end
+end
+
+function ArmoryDB.InstallPassiveReplicateListener()
+	if replicateFrame then return true end
+	if type(_G.CreateFrame) ~= "function" then return false end
+
+	local ok, frame = pcall(_G.CreateFrame, "Frame")
+	if not ok or not frame then return false end
+	replicateFrame = frame
+
+	pcall(frame.RegisterEvent, frame, "REPLICATE_ITEM_LIST_UPDATE")
+	pcall(frame.RegisterEvent, frame, "AUCTION_HOUSE_CLOSED")
+	pcall(frame.RegisterEvent, frame, "AUCTION_HOUSE_SHOW")
+	pcall(frame.RegisterEvent, frame, "PLAYER_REGEN_DISABLED")
+
+	frame:SetScript("OnEvent", function(_, event)
+		if event == "AUCTION_HOUSE_SHOW" then
+			ahSessionCounter = ahSessionCounter + 1
+			lastReplicateSig = nil
+		elseif event == "AUCTION_HOUSE_CLOSED" then
+			cancelReplicateDrain()
+			ahSessionCounter = ahSessionCounter + 1
+			lastReplicateSig = nil
+		elseif event == "PLAYER_REGEN_DISABLED" then
+			cancelReplicateDrain()
+		elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
+			startReplicateDrain()
+		end
+	end)
+	return true
+end
+
+---------------------------------------------------------------------------------------------------
+-- Queries, Variant Grouping Cache & Pruning
+---------------------------------------------------------------------------------------------------
+function ArmoryDB.GetPrice(variantKey, econKey)
+	local vKey = safeString(variantKey)
+	local econ = resolveEconKey(econKey)
+	if not vKey or not econ then return nil, nil, nil, nil end
+	local db = getDB()
+	if not db then return nil, nil, nil, nil end
+	local prices = tableValue(db.armoryMinPrices[econ])
+	if not prices then return nil, nil, nil, nil end
+	local raw = prices[vKey]
+	if not raw then
+		local id, ilvl, suf = ArmoryDB.ParseKey(vKey)
+		if id then
+			local canon = ArmoryDB.MakeKey(id, ilvl, suf)
+			if canon and canon ~= vKey then
+				raw = prices[canon]
+			end
+		end
+	end
+	local copper, seenSeq, dayNum = unpackEntry(raw)
+	if not copper then return nil, nil, nil, nil end
+	local meta = tableValue(db.armoryMeta[econ])
+	local completeSeq = (meta and safeNumber(meta.completeSeq)) or 0
+	local isLive = (seenSeq >= completeSeq)
+	return copper, isLive, seenSeq, dayNum
+end
+
+function ArmoryDB.GetAllPrices(econKey)
+	local out = {}
+	local econ = resolveEconKey(econKey)
+	if not econ then return out end
+	local db = getDB()
+	if not db then return out end
+	local prices = tableValue(db.armoryMinPrices[econ])
+	if not prices then return out end
+	local meta = tableValue(db.armoryMeta[econ])
+	local completeSeq = (meta and safeNumber(meta.completeSeq)) or 0
+
+	for vKey, raw in pairs(prices) do
+		local copper, seenSeq, dayNum = unpackEntry(raw)
+		local id, ilvl, suf = ArmoryDB.ParseKey(vKey)
+		if copper and id then
+			out[vKey] = {
+				key = vKey,
+				itemID = id,
+				itemLevel = ilvl or 0,
+				suffixID = suf or 0,
+				price = copper,
+				isLive = (seenSeq >= completeSeq),
+				seenSeq = seenSeq,
+				dayNum = dayNum,
+			}
+		end
+	end
+	return out
+end
+
+local function ensureBaseIndex(econ)
+	local cached = byBaseCache[econ]
+	if cached then return cached end
+	local idx = {}
+	local db = getDB()
+	local prices = db and tableValue(db.armoryMinPrices[econ]) or nil
+	local meta = db and tableValue(db.armoryMeta[econ]) or nil
+	local completeSeq = (meta and safeNumber(meta.completeSeq)) or 0
+	if prices then
+		local byCanon = {}
+		for vKey, raw in pairs(prices) do
+			local copper, seenSeq, dayNum = unpackEntry(raw)
+			local id, ilvl, suf = ArmoryDB.ParseKey(vKey)
+			if copper and id then
+				local canonIlvl = normalizeItemLevel(id, ilvl or 0)
+				local canonKey = ArmoryDB.MakeKey(id, canonIlvl, suf or 0) or vKey
+				local live = (seenSeq >= completeSeq)
+				local row = {
+					key = vKey,
+					itemID = id,
+					itemLevel = canonIlvl,
+					suffixID = suf or 0,
+					price = copper,
+					isLive = live,
+					seenSeq = seenSeq,
+					dayNum = dayNum,
+				}
+				local prev = byCanon[canonKey]
+				if not prev then
+					byCanon[canonKey] = row
+				else
+					-- Merge duplicates: prefer live over stale, then lowest price
+					local takeNew = false
+					if row.isLive and not prev.isLive then
+						takeNew = true
+					elseif row.isLive == prev.isLive and row.price < prev.price then
+						takeNew = true
+					end
+					if takeNew then
+						byCanon[canonKey] = row
+					end
+				end
+			end
+		end
+		for _, row in pairs(byCanon) do
+			local bucket = idx[row.itemID]
+			if not bucket then
+				bucket = {}
+				idx[row.itemID] = bucket
+			end
+			bucket[#bucket + 1] = row
+		end
+		for _, bucket in pairs(idx) do
+			if #bucket > 1 then
+				table.sort(bucket, function(a, b)
+					if a.price ~= b.price then return a.price < b.price end
+					return a.key < b.key
+				end)
+			end
+		end
+	end
+	byBaseCache[econ] = idx
+	return idx
+end
+
+function ArmoryDB.GetVariants(itemID, econKey)
+	local id = safeNumber(itemID)
+	local econ = resolveEconKey(econKey)
+	if not id or id <= 0 or not econ then return {} end
+	local idx = ensureBaseIndex(econ)
+	return idx[math.floor(id)] or {}
+end
+
+function ArmoryDB.GetStatsSummary(econKey)
+	local econ = resolveEconKey(econKey)
+	local summary = {
+		totalVariants = 0,
+		uniqueItems = 0,
+		lastScanAt = 0,
+		isPartial = false,
+		completeSeq = 0,
+	}
+	if not econ then return summary end
+	local db = getDB()
+	if not db then return summary end
+	local meta = tableValue(db.armoryMeta[econ])
+	if meta then
+		summary.lastScanAt = safeNumber(meta.lastScanAt) or 0
+		summary.isPartial = (meta.isPartial == true)
+		summary.completeSeq = safeNumber(meta.completeSeq) or 0
+	end
+	local idx = ensureBaseIndex(econ)
+	local totalV, uniqueI = 0, 0
+	for _, bucket in pairs(idx) do
+		uniqueI = uniqueI + 1
+		totalV = totalV + #bucket
+	end
+	summary.totalVariants = totalV
+	summary.uniqueItems = uniqueI
+	return summary
+end
+
+function ArmoryDB.PruneStale(econKey, maxAgeDays)
+	local econ = resolveEconKey(econKey)
+	if not econ then return 0 end
+	local db = getDB()
+	if not db then return 0 end
+	local prices = tableValue(db.armoryMinPrices[econ])
+	if not prices then return 0 end
+	local age = safeNumber(maxAgeDays) or DEFAULT_PRUNE_DAYS
+	local cutoffDay = currentDayNum() - age
+
+	local pruned = 0
+	for vKey, raw in pairs(prices) do
+		local _, _, dayNum = unpackEntry(raw)
+		if not dayNum or dayNum < cutoffDay then
+			prices[vKey] = nil
+			pruned = pruned + 1
+		end
+	end
+	if pruned > 0 then
+		invalidateEconCache(econ)
+	end
+	return pruned
+end
+
+---------------------------------------------------------------------------------------------------
+-- Wishlist & Change Listeners
+---------------------------------------------------------------------------------------------------
+function ArmoryDB.IsWishlisted(key, charKey)
+	local k = safeString(key)
+	if not k or k == "" then return false end
+	local db = getDB()
+	if not db then return false end
+	local ck = resolveCharKey(charKey)
+	local wl = tableValue(db.armoryWishlist[ck])
+	return (wl and wl[k] == true) and true or false
+end
+
+function ArmoryDB.ToggleWishlist(key, charKey)
+	local k = safeString(key)
+	if not k or k == "" then return false end
+	local db = getDB()
+	if not db then return false end
+	local ck = resolveCharKey(charKey)
+	local wl = tableValue(db.armoryWishlist[ck])
+	if not wl then
+		wl = {}
+		db.armoryWishlist[ck] = wl
+	end
+	local added
+	if wl[k] then
+		wl[k] = nil
+		added = false
+	else
+		wl[k] = true
+		added = true
+	end
+	fireOnChange("wishlist")
+	return added
+end
+
+function ArmoryDB.ClearWishlist(charKey)
+	local db = getDB()
+	if not db then return false end
+	local ck = resolveCharKey(charKey)
+	db.armoryWishlist[ck] = {}
+	fireOnChange("wishlist")
+	return true
+end
+
+function ArmoryDB.GetWishlist(charKey)
+	local out = {}
+	local db = getDB()
+	if not db then return out end
+	local ck = resolveCharKey(charKey)
+	local wl = tableValue(db.armoryWishlist[ck])
+	if wl then
+		for k, v in pairs(wl) do
+			if v == true then
+				out[k] = true
+			end
+		end
+	end
+	return out
+end
+
+function ArmoryDB.RegisterOnChange(fn)
+	if type(fn) ~= "function" then return nil end
+	for i = 1, #changeListeners do
+		if changeListeners[i] == fn then
+			return function()
+				for j = 1, #changeListeners do
+					if changeListeners[j] == fn then
+						table.remove(changeListeners, j)
+						break
+					end
+				end
+			end
+		end
+	end
+	changeListeners[#changeListeners + 1] = fn
+	return function()
+		for j = 1, #changeListeners do
+			if changeListeners[j] == fn then
+				table.remove(changeListeners, j)
+				break
+			end
+		end
+	end
+end

@@ -44,6 +44,10 @@ UI_SuperList.lua
 UI_Watchlist.lua
 StockPortfolioModel.lua
 UI_StockPortfolio.lua
+ArmoryData.lua
+ArmoryDB.lua
+ArmoryEngine.lua
+UI_Armory.lua
 UI_DisenchantHelper.lua
 UI_TrainerStats.lua
 SniperEngine.lua
