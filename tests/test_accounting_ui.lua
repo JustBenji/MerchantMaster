@@ -903,5 +903,29 @@ do
     ns.Model.Compute = oldCompute
 end
 
+-- Set Item correction UI button + /mma fixitem slash command
+do
+    local ui = ns.UI
+    local oldCorrect, calls = ns.Store.Correct, {}
+    ns.Store.Correct = function(eid, request)
+        calls[#calls + 1] = { eid = eid, request = request }
+        return { ok = true }
+    end
+    ui.ShowCorrection({ eid = "e-unk", itemID = 0 })
+    check(ui.modal:IsShown() and ui.correctionSetItem ~= nil and ui.correctionSetItem:IsEnabled(),
+        "ShowCorrection exposes enabled Set Item button for non-grouped rows")
+    ui.modal.edit:SetText("11178 Large Radiant Shard")
+    ui.correctionSetItem:GetScript("OnClick")(ui.correctionSetItem)
+    check(#calls == 1 and calls[1].eid == "e-unk" and calls[1].request.action == "edit"
+        and calls[1].request.itemID == 11178 and calls[1].request.extra and calls[1].request.extra.name == "Large Radiant Shard",
+        "Clicking Set Item edits transaction itemID and item name via Store.Correct")
+    ui.Slash("fixitem e-unk2 11178 Large Radiant Shard")
+    check(#calls == 2 and calls[2].eid == "e-unk2" and calls[2].request.action == "edit"
+        and calls[2].request.itemID == 11178 and calls[2].request.extra and calls[2].request.extra.name == "Large Radiant Shard",
+        "/mma fixitem dispatches Store.Correct edit with itemID and name")
+    if ui.modal then ui.modal:Hide() end
+    ns.Store.Correct = oldCorrect
+end
+
 print("Accounting UI suite: " .. assertions .. " chart, tooltip, and UI assertions")
 if priorFailures > 0 then error("Existing analytics suite failures: " .. priorFailures) end

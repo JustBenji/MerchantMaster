@@ -961,4 +961,32 @@ test('immutable <=7d historical intraday/daily snaps and wealthBackfill watermar
     S.version = S.version + 1
     check(S.EstimateBytes() >= bytesBeforeWm, 'EstimateBytes accounts for DB.wealthBackfill')
 end)
+
+test('Store.Correct edits itemID and replays DE basis, origin, lots and rollups',function()
+    add('AH_BUY',252567,62,-930000,now-400)
+    add('DISENCHANT_BROKEN',252567,62,0,now-300,{deGroup='de:1:252567:1',estValue=1379810,nonCash=true})
+    add('DISENCHANT_RECEIVE',11178,62,0,now-300,{deGroup='de:1:252567:1',srcItemID=252567,srcName="Skycaller's Mail Shoulders",srcQty=62,allocBasis=930000,costCarryover=true,marketValue=1379810,nonCash=true})
+    add('AH_POST',11178,62,-14,now-200,{name='Large Radiant Shard',auctionID=991})
+    local badSell=S.Append({
+        type='AH_SELL',char=char,econ=econ,itemID=0,qty=62,unit=22255,total=1310834,time=now-100,where='Auction House',
+        extra={gross=1379810,fee=68990,depositReturned=14,saleAt=now-100,name=''}
+    })
+    check(badSell and badSell.itemID==0 and S.Basis(econ,11178)==62,'pre-correction basis still holds 62 shards')
+    local res=S.Correct(badSell.extra.eid,{action='edit',itemID=11178,extra={name='Large Radiant Shard'}})
+    check(res and res.ok==true,'Store.Correct accepts itemID edit')
+    local r=rows(); local fixed
+    for _,row in ipairs(r) do if row.extra and row.extra.eid==badSell.extra.eid then fixed=row; break end end
+    check(fixed and fixed.itemID==11178,'replayed sale updates itemID to 11178')
+    check(fixed and fixed.extra.name=='Large Radiant Shard' and fixed.extra.gross==1379810,'replayed sale updates name while keeping gross=1379810')
+    check(fixed and fixed.cogs==930000,'replayed sale computes exact DE COGS')
+    check(fixed and fixed.extra.deOrigin and fixed.extra.deOrigin.srcItemID==252567 and fixed.extra.deOrigin.srcName=="Skycaller's Mail Shoulders",'replayed sale attaches DE origin')
+    check(fixed and type(fixed.extra.deOriginPack)=='string' and fixed.extra.deOriginPack~='','replayed sale packs DE origin')
+    check(S.Basis(econ,11178)==0 and #S.Lots(char,11178)==0,'replayed sale consumes 62 shard basis and closes open AH lot')
+    local dayRoll=S.db.roll[S.DayKey(now-100)][char]
+    check((not dayRoll[0] or (dayRoll[0].sold or 0)==0) and dayRoll[11178] and dayRoll[11178].sold==62 and dayRoll[11178].gross==1379810,
+        'rollup counters move from itemID 0 to 11178')
+    check(not S.Correct(badSell.extra.eid,{action='edit',itemID=-1}).ok,'negative itemID rejected')
+    check(not S.Correct(badSell.extra.eid,{action='edit',itemID=1.5}).ok,'fractional itemID rejected')
+    check(not S.Correct(badSell.extra.eid,{action='edit',itemID=0/0}).ok,'NaN itemID rejected')
+end)
 print(string.format('Accounting store: %d cases, %d assertions, 0 failures',cases,assertions))

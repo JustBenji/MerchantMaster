@@ -2086,8 +2086,8 @@ end
 function Store.Correct(eventID,correction)
     if not writable() then return {ok=false,err="store is read-only"} end
     if type(correction)~="table" or (correction.action~="delete" and correction.action~="edit") then return {ok=false,err="invalid correction"} end
-    for _,k in ipairs({"qty","unit","total"}) do
-        local n=correction[k]; if n~=nil and (not finite(n) or (k~="total" and n<0) or (k=="qty" and n~=floor(n))) then return {ok=false,err="invalid "..k} end
+    for _,k in ipairs({"itemID","qty","unit","total"}) do
+        local n=correction[k]; if n~=nil and (not finite(n) or (k~="total" and n<0) or ((k=="qty" or k=="itemID") and n~=floor(n))) then return {ok=false,err="invalid "..k} end
     end
     if correction.extra~=nil then
         if type(correction.extra)~="table" then return {ok=false,err="invalid metadata"} end
@@ -2134,8 +2134,19 @@ function Store.Correct(eventID,correction)
         end
     else
         local row=rows[target]
-        for _,k in ipairs({"qty","unit","total"}) do if correction[k]~=nil then row[k]=correction[k] end end
+        row.extra=row.extra or {}
+        local itemChanged=(correction.itemID~=nil and correction.itemID~=row.itemID)
+        for _,k in ipairs({"itemID","qty","unit","total"}) do if correction[k]~=nil then row[k]=correction[k] end end
         for k,v in pairs(correction.extra or {}) do row.extra[k]=v end
+        if itemChanged then
+            if row.extra.name=="" and (tonumber(row.itemID) or 0)>0 then row.extra.name=nil end
+            if sellTypes[row.type] then
+                row.cogs=nil; row.extra.est=nil; row.extra.estUnits=nil
+                row.extra.deOrigin=nil; row.extra.deOrigins=nil; row.extra.deOriginPack=nil
+                if not (correction.extra and correction.extra.manualCost~=nil) then row.extra.manualCost=nil end
+                row.extra.recomputeCost=true
+            end
+        end
         if sellTypes[row.type] and (correction.total~=nil or correction.unit~=nil or correction.qty~=nil) and not (correction.extra and correction.extra.gross) then row.extra.gross=nil end
     end
     local work,err=replay(DB,rows,DB.basisEvents,DB.replayBase)

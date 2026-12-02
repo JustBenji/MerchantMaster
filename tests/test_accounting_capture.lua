@@ -2982,5 +2982,137 @@ do
     _G.C_Timer = oldTimer
     ns.Store.Init()
 end
+
+-- Seller invoice blank-name regression: recover from subject, protect cache from "" clobber, and fall back to unique open lot
+do
+    local oldLedger, oldHostDB = _G.MerchantMasterLedgerDB, _G.MerchantMasterDB
+    local oldCharKey, oldTime, oldMoney = host.app.charKey, _G.time, _G.GetMoney
+    local oldNum, oldHdr, oldInv, oldItem, oldLink = _G.GetInboxNumItems, _G.GetInboxHeaderInfo, _G.GetInboxInvoiceInfo, _G.GetInboxItem, _G.GetInboxItemLink
+
+    local now = 1796172200
+    local cash = 500000
+    _G.time = function() return now end
+    _G.GetMoney = function() return cash end
+    _G.MerchantMasterDB = {
+        chars = { ["Normal-Horde--MailTester"] = { economy = "Normal-Horde", name = "MailTester" } },
+        itemIDs = { ["Large Radiant Shard"] = 11178 },
+    }
+    _G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {} } }
+    host.app.charKey = "Normal-Horde--MailTester"
+    ns.Store.Init()
+    ns.Capture._testReady = true
+
+    local inbox = {}
+    _G.GetInboxNumItems = function() return #inbox, #inbox end
+    _G.GetInboxHeaderInfo = function(i)
+        local m = inbox[i]
+        if not m then return nil end
+        return nil, nil, "Horde Auction House", m.subject, m.money, 0, 30, 0, false, false
+    end
+    _G.GetInboxInvoiceInfo = function(i)
+        local m = inbox[i]
+        if not m then return nil end
+        return m.typ, m.invName, m.player, m.bid, m.buyout, m.deposit, m.fee, 0, 0, 0, m.count
+    end
+    _G.GetInboxItem = function() return nil end
+    _G.GetInboxItemLink = function() return nil end
+
+    local function latestSell()
+        local last
+        ns.Store.IterDays(nil, nil, function(_, dayRows)
+            for _, r in ipairs(dayRows) do
+                if r.type == "AH_SELL" then last = r end
+            end
+        end)
+        return last
+    end
+
+    -- 1. Empty invoice name ("") on seller mail recovers itemName + itemID from subject "(62)"
+    inbox = {
+        {
+            typ = "seller", invName = "", player = "", bid = 1379810, buyout = 62,
+            deposit = 14, fee = 68990, count = 62, money = 1310834,
+            subject = "Auction successful: Large Radiant Shard (62)",
+        },
+    }
+    ns.Capture.OnEvent(nil, "MAIL_SHOW")
+    ns.Capture._preTakeMail(1)
+    inbox[1].money = 0
+    cash = cash + 1310834
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local s1 = latestSell()
+    check(s1 ~= nil and s1.itemID == 11178 and s1.qty == 62 and s1.total == 1310834,
+        "Empty invoice name recovers itemID=11178 from subject (62)")
+    eq(s1 and s1.extra and s1.extra.name, "Large Radiant Shard",
+        "Empty invoice name recovers item name from subject")
+
+    -- 2. Live invoice returning "" during TakeInboxMoney does NOT clobber cached valid itemName
+    inbox = {
+        {
+            typ = "seller", invName = "Large Radiant Shard", player = "", bid = 22255, buyout = 22255,
+            deposit = 0, fee = 1113, count = 1, money = 21142,
+            subject = "Auction successful:",
+        },
+    }
+    ns.Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    inbox[1].invName = ""
+    ns.Capture._preTakeMail(1)
+    inbox[1].money = 0
+    cash = cash + 21142
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local s2 = latestSell()
+    check(s2 ~= nil and s2.itemID == 11178 and s2 ~= s1,
+        "Blank live invoice itemName preserves cached itemName instead of clobbering it")
+
+    -- 3. Both invoice name and subject lack item name -> unambiguous open lot at matching unit price resolves itemID=11178
+    local char, econ = ns.Store.CurrentCharAndEcon()
+    ns.Store.PostLot(char, econ, 11178, 5, 22255, 0, now - 60, "Large Radiant Shard", 9901)
+    inbox = {
+        {
+            typ = "seller", invName = "", player = "", bid = 22255, buyout = 22255,
+            deposit = 0, fee = 1113, count = 1, money = 21142,
+            subject = "Auction successful:",
+        },
+    }
+    ns.Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    ns.Capture._preTakeMail(1)
+    inbox[1].money = 0
+    cash = cash + 21142
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local s3 = latestSell()
+    check(s3 ~= nil and s3.itemID == 11178 and s3 ~= s2,
+        "Unique open lot unit-price fallback resolves itemID=11178 when invoice and subject both lack name")
+
+    -- 4. Ambiguous open lots sharing the exact same unit price stay itemID=0 (no guessing)
+    ns.Store.PostLot(char, econ, 11178, 3, 50000, 0, now - 30, "Large Radiant Shard", 9902)
+    ns.Store.PostLot(char, econ, 10504, 1, 50000, 0, now - 30, "Green Lens", 9903)
+    inbox = {
+        {
+            typ = "seller", invName = "", player = "", bid = 50000, buyout = 50000,
+            deposit = 0, fee = 2500, count = 1, money = 47500,
+            subject = "Auction successful:",
+        },
+    }
+    ns.Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    ns.Capture._preTakeMail(1)
+    inbox[1].money = 0
+    cash = cash + 47500
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local s4 = latestSell()
+    check(s4 ~= nil and s4.itemID == 0 and s4 ~= s3,
+        "Ambiguous open lots sharing unit price leave itemID=0 without guessing")
+
+    _G.MerchantMasterLedgerDB = oldLedger
+    _G.MerchantMasterDB = oldHostDB
+    host.app.charKey = oldCharKey
+    _G.time = oldTime
+    _G.GetMoney = oldMoney
+    _G.GetInboxNumItems = oldNum
+    _G.GetInboxHeaderInfo = oldHdr
+    _G.GetInboxInvoiceInfo = oldInv
+    _G.GetInboxItem = oldItem
+    _G.GetInboxItemLink = oldLink
+    ns.Store.Init()
+end
 print(string.format("PASS: Random-enchant ledger capture (%d total assertions)",assertions))
 print("PASS: Inventory freshness generation")

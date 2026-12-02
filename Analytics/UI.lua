@@ -2192,13 +2192,53 @@ function UI.ShowItemDetail(itemKey)
     view.detail.body:SetText(table.concat(lines, "\n")); view.detail:Show()
 end
 
+function UI._parseItemSpec(specText)
+    if type(specText) ~= "string" then return nil, nil end
+    local s = specText:match("^%s*(.-)%s*$") or ""
+    if s == "" then return nil, nil end
+    local function resolvedModelName(id)
+        if not id or id <= 0 then return nil end
+        local nm = ns.Model and ns.Model.ItemName and ns.Model.ItemName(id)
+        if type(nm) == "string" and nm ~= "" and not nm:match("^Item #%d+$") then return nm end
+        return nil
+    end
+    local linkID = tonumber(s:match("item:(%d+)"))
+    if linkID and linkID > 0 then
+        local id = math.floor(linkID + 0.5)
+        local linkName = s:match("%[([^%]]+)%]")
+        if type(linkName) == "string" then linkName = linkName:match("^%s*(.-)%s*$") end
+        if not linkName or linkName == "" then linkName = resolvedModelName(id) end
+        return id, linkName
+    end
+    local idStr, restName = s:match("^(%d+)%s*(.-)%s*$")
+    if idStr then
+        local id = tonumber(idStr)
+        if id and id > 0 then
+            id = math.floor(id + 0.5)
+            local nm = (type(restName) == "string" and restName ~= "") and restName or resolvedModelName(id)
+            return id, nm
+        end
+        return nil, nil
+    end
+    if ns.Store and ns.Store.ResolveItemIDByName then
+        local curChar = ns.Store.CurrentCharAndEcon and ns.Store.CurrentCharAndEcon() or nil
+        local id = ns.Store.ResolveItemIDByName(curChar, s)
+        if id and id > 0 then
+            return id, resolvedModelName(id) or s
+        end
+    end
+    return nil, nil
+end
+
 function UI.ShowCorrection(row)
     if type(row) ~= "table" then return end
     local label = "Delete transaction #" .. tostring(row.eid or (row.extra and row.extra.eid) or "?") .. " and rebuild basis/rollups?"
     local grouped = type(row.rawEventIDs)=="table" and #row.rawEventIDs>1
-    local box = editModal(grouped and "Grouped transactions" or label,
-        grouped and "Expand the 5-minute group in an ungrouped ledger view before correcting individual events."
+    local unknownItem = not grouped and (tonumber(row.itemID) or 0) <= 0
+    local defaultText = grouped and "Expand the 5-minute group in an ungrouped ledger view before correcting individual events."
+        or (unknownItem and "Enter itemID (e.g. 11178) or item name and click Set Item, or click Confirm to delete."
             or "Review the transaction above, then confirm deletion.")
+    local box = editModal(grouped and "Grouped transactions" or label, defaultText)
     UI.correctionConfirm = action(box, "Confirm", 300, -200, function()
         local eid = row.eid or (row.extra and row.extra.eid)
         if not grouped and eid and ns.Store.Correct then
@@ -2210,9 +2250,31 @@ function UI.ShowCorrection(row)
     UI.correctionConfirm:SetEnabled(not grouped)
     UI.correctionCancel = action(box, "Cancel", 380, -200, function() box:Hide() end, 60)
     UI.correctionCancel:SetEnabled(true)
+    UI.correctionSetItem = nil
     UI.correctionUnlinkService = nil
     UI.correctionLinkService = nil
     if not grouped then
+        UI.correctionSetItem = action(box, "Set Item", 18, -200, function()
+            local eid = row.eid or (row.extra and row.extra.eid)
+            local spec = (box.edit and box.edit.GetText) and box.edit:GetText() or ""
+            local targetID, targetName = UI._parseItemSpec(spec)
+            if not eid or not targetID or targetID <= 0 then
+                if box.edit and box.edit.SetText then
+                    box.edit:SetText("Enter a valid itemID (e.g. 11178), item link, or known item name.")
+                end
+                return
+            end
+            if ns.Store and ns.Store.Correct then
+                local result = ns.Store.Correct(eid, {
+                    action = "edit",
+                    itemID = targetID,
+                    extra = targetName and { name = targetName } or nil,
+                })
+                if result and result.ok ~= false then box:Hide(); refresh()
+                elseif box.edit and box.edit.SetText then box.edit:SetText(tostring(result and result.err or "Correction failed")) end
+            end
+        end, 132)
+        UI.correctionSetItem:SetEnabled(true)
         local svcGroup = row.extra and row.extra.serviceGroup
         if svcGroup and svcGroup ~= "" then
             UI.correctionUnlinkService = action(box, "Unlink Service", 160, -200, function()
@@ -3491,6 +3553,25 @@ function UI.Slash(message)
     elseif command == "snapshot" then ns.Capture.QueueWealthSnapshot()
     elseif command == "audit" then if UI.ShowPortfolioAudit then UI.ShowPortfolioAudit() end
     elseif command == "reseterrors" then ns.Store.ResetErrors(); refresh()
+    elseif command == "fixitem" then
+        local rest = rawMsg:match("^%s*%S+%s+(.+)$") or ""
+        local eid, itemSpec = rest:match("^(%S+)%s+(.+)$")
+        local targetID, targetName = UI._parseItemSpec(itemSpec)
+        if not eid or eid == "" or not targetID or targetID <= 0 then
+            say("Usage: /mma fixitem <eid> <itemID|itemLink|itemName> [itemName]")
+            return
+        end
+        local result = ns.Store.Correct and ns.Store.Correct(eid, {
+            action = "edit",
+            itemID = targetID,
+            extra = targetName and { name = targetName } or nil,
+        })
+        if result and result.ok ~= false then
+            refresh()
+            say(string.format("Updated %s -> %s (itemID %d) and rebuilt ledger.", tostring(eid), tostring(targetName or ("Item #" .. targetID)), targetID))
+        else
+            say("Fixitem failed: " .. tostring(result and result.err or "unknown error"))
+        end
     elseif command == "status" then
         local rows, days = 0, 0
         for _ in pairs(ledger().days or {}) do days = days + 1 end

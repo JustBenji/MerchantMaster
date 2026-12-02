@@ -27288,6 +27288,12 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		app.togglePanel("analytics")
 	elseif msg == "ledger" or msg == "log" then
 		app.togglePanel("an_ledger")
+	elseif msg == "fixitem" or msg:match("^fixitem%s+") then
+		if _G.MerchantMasterAnalytics and _G.MerchantMasterAnalytics.UI and _G.MerchantMasterAnalytics.UI.Slash then
+			_G.MerchantMasterAnalytics.UI.Slash(raw)
+		else
+			say("Analytics module is not loaded.")
+		end
 	elseif msg == "portfolio" or msg == "wealth" then
 		app.togglePanel("an_portfolio")
 	elseif msg == "investments" or msg == "invest" then

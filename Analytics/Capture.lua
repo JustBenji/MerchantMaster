@@ -325,6 +325,9 @@ local function auctionItem(info)
     return info.itemID or (key and key.itemID) or itemID(info.itemLink)
 end
 
+local function isRetrievingText(s)
+    return type(s)=="string" and (s==_G.RETRIEVING_DATA or s=="Retrieving data" or s=="Retrieving data...")
+end
 local function parseSoldSubject(subject)
     if type(subject)~="string" or subject=="" then return nil,nil end
     local body
@@ -333,13 +336,15 @@ local function parseSoldSubject(subject)
         if prefix and prefix~="" and subject:sub(1,#prefix)==prefix then body=subject:sub(#prefix+1) end
     end
     if not body then body=subject:match("^[Aa]uction successful:%s*(.+)$") end
-    if not body or body=="" then return nil,nil end
+    if not body then body=subject:match("^[Aa]uction sold:%s*(.+)$") end
+    if not body then return nil,nil end
+    body=body:match("^%s*(.-)%s*$") or ""
+    if body=="" or isRetrievingText(body) then return nil,nil end
     local itemNm,qtyStr=body:match("^(.-)%s*%((%d+)%)%s*$")
-    if itemNm and itemNm~="" then return itemNm,tonumber(qtyStr) or 1 end
-    return body:gsub("%s+$",""),1
-end
-local function isRetrievingText(s)
-    return type(s)=="string" and (s==_G.RETRIEVING_DATA or s=="Retrieving data" or s=="Retrieving data...")
+    if itemNm and itemNm~="" then return itemNm:gsub("%s+$",""),tonumber(qtyStr) or 1 end
+    itemNm,qtyStr=body:match("^(.-)%s+[xX](%d+)%s*$")
+    if itemNm and itemNm~="" then return itemNm:gsub("%s+$",""),tonumber(qtyStr) or 1 end
+    return body,1
 end
 local function decodeInboxItem(nm,a2,a3,a4,a5,a6,lnk)
     local linkID=itemID(lnk)
@@ -395,10 +400,20 @@ local function readMail(index,subIndex,identityOnly)
     if _G.GetInboxInvoiceInfo then
         local typ,name,player,bid,buyout,deposit,fee,delay,hour,minute,count,commerce=_G.GetInboxInvoiceInfo(index)
         if hasSecret(typ,name,player,bid,buyout,deposit,fee,delay,hour,minute,count,commerce) then return end
+        if type(name)=="string" then
+            name=name:match("^%s*(.-)%s*$") or ""
+            if name=="" or isRetrievingText(name) then name=nil end
+        end
         m.invoiceType=typ; m.itemName=name; m.player=player; m.bid=bid; m.buyout=buyout; m.deposit=deposit; m.fee=fee; m.count=count; m.delay=delay; m.hour=hour; m.minute=minute; m.commerce=commerce
     end
     if subjectPending and (m.invoiceType=="seller" or m.invoiceType=="seller_temp_invoice") then return end
-    if (not m.invoiceType or m.invoiceType=="") and (tonumber(copper) or 0)>0 then
+    if (m.invoiceType=="seller" or m.invoiceType=="seller_temp_invoice") and (type(m.itemName)~="string" or m.itemName=="" or isRetrievingText(m.itemName)) then
+        local soldName,soldQty=parseSoldSubject(subject)
+        if soldName and soldName~="" then
+            m.itemName=soldName
+            if (tonumber(m.count) or 0)<=0 and soldQty and soldQty>0 then m.count=soldQty end
+        end
+    elseif (not m.invoiceType or m.invoiceType=="") and (tonumber(copper) or 0)>0 then
         local soldName,soldQty=parseSoldSubject(subject)
         if soldName then
             m.invoiceType="seller"; m.itemName=soldName; m.count=soldQty
@@ -581,15 +596,25 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
     end
     local m
     if live and mailCollectable(live) then
+        if (live.invoiceType=="seller" or live.invoiceType=="seller_temp_invoice")
+            and (type(live.itemName)~="string" or live.itemName=="" or isRetrievingText(live.itemName))
+            and cached and not cached.consumed and not cached.pendingCash
+            and cached.invoiceType==live.invoiceType and cached.sender==live.sender and cached.subject==live.subject
+            and tonumber(cached.bid)==tonumber(live.bid) and tonumber(cached.buyout)==tonumber(live.buyout)
+            and tonumber(cached.fee)==tonumber(live.fee) and tonumber(cached.deposit)==tonumber(live.deposit)
+            and tonumber(cached.count)==tonumber(live.count)
+            and type(cached.itemName)=="string" and cached.itemName~="" and not isRetrievingText(cached.itemName) then
+            live.itemName=cached.itemName
+        end
         live.baseFp=mailFingerprint(char,live,1); live.slotSig=mailSlotSig(char,live)
         if cached and cached.baseFp==live.baseFp then
             if cached.consumed or cached.pendingCash then return end
             -- Refresh dynamic fields (such as async-streamed buyer name or attachments) from live slot before recording.
             cached.player=(live.player and live.player~="") and live.player or cached.player
-            cached.itemName=live.itemName or cached.itemName
-            cached.attachedID=live.attachedID or cached.attachedID
-            cached.attachedName=live.attachedName or cached.attachedName
-            cached.attachedCount=live.attachedCount or cached.attachedCount
+            cached.itemName=(type(live.itemName)=="string" and live.itemName~="" and not isRetrievingText(live.itemName)) and live.itemName or cached.itemName
+            cached.attachedID=(tonumber(live.attachedID) and tonumber(live.attachedID)>0) and live.attachedID or cached.attachedID
+            cached.attachedName=(type(live.attachedName)=="string" and live.attachedName~="" and not isRetrievingText(live.attachedName)) and live.attachedName or cached.attachedName
+            cached.attachedCount=(tonumber(live.attachedCount) and tonumber(live.attachedCount)>0) and live.attachedCount or cached.attachedCount
             cached.money=(live.money and live.money>0) and live.money or cached.money
             cached.slotSig=live.slotSig
             m=cached
@@ -621,14 +646,85 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
             if fee>0 or dep>0 then gross=cash+fee-dep
             else gross=math.floor(cash/0.95+0.5); fee=math.max(0,gross-cash) end
         end
-        local id=Store.ResolveItemIDByName(char,m.itemName)
-        local saleAt=ws3.liveSoldNoticeTime[m.itemName] or math.floor(now-math.max(0,30-(tonumber(m.daysLeft) or 30))*86400)
+        local itemName=(type(m.itemName)=="string" and not isRetrievingText(m.itemName)) and (m.itemName:match("^%s*(.-)%s*$") or "") or ""
+        if itemName=="" then
+            local soldName=parseSoldSubject(m.subject)
+            if soldName and soldName~="" then itemName=soldName end
+        end
+        local id=(itemName~="") and Store.ResolveItemIDByName(char,itemName) or 0
+        if (not id or id<=0) and itemName~="" then
+            local stripped=itemName:match("^(.-)%s*%((%d+)%)%s*$") or itemName:match("^(.-)%s+[xX](%d+)%s*$")
+            if stripped then
+                stripped=stripped:gsub("%s+$","")
+                if stripped~="" and stripped~=itemName then
+                    local rid=Store.ResolveItemIDByName(char,stripped)
+                    if rid and rid>0 then id=rid; itemName=stripped end
+                end
+            end
+        end
+        if not id or id<=0 then
+            local subjName=parseSoldSubject(m.subject)
+            if subjName and subjName~="" and subjName~=itemName then
+                local sid=Store.ResolveItemIDByName(char,subjName)
+                if sid and sid>0 then id=sid; itemName=subjName end
+            end
+        end
+        local unit=math.floor(gross/math.max(1,qty)+0.5)
+        if (not id or id<=0) and Store.Lots then
+            local openLots=Store.Lots(char)
+            local exactID,exactName,exactCount=nil,nil,0
+            local nearID,nearName,nearCount=nil,nil,0
+            local tol=(unit>0 and qty>1) and math.max(1,math.floor(unit*0.02+0.5)) or 0
+            for lotItemID,lotList in pairs(openLots or {}) do
+                local nid=tonumber(lotItemID) or 0
+                if nid>0 and type(lotList)=="table" then
+                    local hasOpen,exactMatch,nearMatch=false,false,false
+                    local minU,maxU,lotNm=nil,nil,nil
+                    for _,lot in ipairs(lotList) do
+                        local lq=tonumber(lot.qty) or 0
+                        local lu=tonumber(lot.unit)
+                        if lq>0 and lu and lu>0 then
+                            hasOpen=true
+                            if not lotNm and type(lot.name)=="string" and lot.name~="" then lotNm=lot.name end
+                            if not minU or lu<minU then minU=lu end
+                            if not maxU or lu>maxU then maxU=lu end
+                            if lu==unit then exactMatch=true end
+                            if tol>0 and math.abs(lu-unit)<=tol then nearMatch=true end
+                        end
+                    end
+                    if hasOpen and exactMatch then
+                        exactID=nid; exactName=lotNm; exactCount=exactCount+1
+                    elseif hasOpen and tol>0 and (nearMatch or (minU and maxU and minU<=unit and unit<=maxU)) then
+                        nearID=nid; nearName=lotNm; nearCount=nearCount+1
+                    end
+                end
+            end
+            local matchedID,matchedLotName
+            if exactCount==1 then
+                matchedID,matchedLotName=exactID,exactName
+            elseif exactCount==0 and nearCount==1 then
+                matchedID,matchedLotName=nearID,nearName
+            end
+            if matchedID and matchedID>0 then
+                id=matchedID
+                if itemName=="" then
+                    local modelName=(Model and Model.ItemName) and Model.ItemName(matchedID) or nil
+                    if type(modelName)=="string" and modelName~="" and not modelName:match("^Item #%d+$") then
+                        itemName=modelName
+                    elseif matchedLotName then
+                        itemName=matchedLotName
+                    end
+                end
+            end
+        end
+        if itemName~="" then m.itemName=itemName end
+        local saleAt=(itemName~="" and ws3.liveSoldNoticeTime[itemName]) or math.floor(now-math.max(0,30-(tonumber(m.daysLeft) or 30))*86400)
         local buyer=(m.player and m.player~="") and m.player or nil
         local baseName=(id and id>0 and Model and Model.ItemName) and Model.ItemName(id) or nil
-        local variant=(type(m.itemName)=="string" and m.itemName~="" and id and id>0 and m.itemName:find("%s+of%s+") and m.itemName~=baseName) and m.itemName or nil
+        local variant=(itemName~="" and id and id>0 and itemName:find("%s+of%s+") and itemName~=baseName) and itemName or nil
         m.pendingCash=true; ws3.mailCache[index]=m
         ws3.pendingSellerMail[#ws3.pendingSellerMail+1]={m=m,index=index,fp=fp,base=baseFp,ord=maxOcc+1,batchCount=inInbox+consumedInCache,cashSlots=inInbox+consumedInCache,at=now,before=money(),
-            id=id,qty=qty,unit=math.floor(gross/math.max(1,qty)+0.5),cash=cash,extra={gross=gross,fee=fee,depositReturned=dep,saleAt=saleAt,buyer=buyer,name=m.itemName,variant=variant}}
+            id=id,qty=qty,unit=unit,cash=cash,extra={gross=gross,fee=fee,depositReturned=dep,saleAt=saleAt,buyer=buyer,name=(itemName~="" and itemName or m.itemName),variant=variant}}
     else
         local id=tonumber(m.attachedID) or Store.ResolveItemIDByName(char,m.attachedName)
         local subj=string.lower(m.subject or ""); local cancel=subj:find("cancel",1,true)~=nil
