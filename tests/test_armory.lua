@@ -26,9 +26,12 @@ local function findKey(tbl, ...)
 end
 
 ---------------------------------------------------------------------------------------------------
--- 1. Host Wiring, TOC Order, Sidebar Nav, Currency Section & Slash Commands
+-- 1. Host Wiring, Zero Login Decode, TOC Order, Sidebar Nav, Currency Section & Slash Commands
 ---------------------------------------------------------------------------------------------------
 do
+	check(type(ns.ArmoryData) == "table" and type(ns.ArmoryData.IsLoaded) == "function" and ns.ArmoryData.IsLoaded() == false,
+		"Zero login decode: ArmoryData.IsLoaded() == false after UI_Armory.Create + applyTheme while hidden")
+
 	check(#host.tocFiles == host.COUNTS.tocFiles and host.COUNTS.tocFiles == 51,
 		"MerchantMaster.toc lists exactly 51 Lua files, got " .. tostring(#host.tocFiles))
 
@@ -815,12 +818,32 @@ do
 		app.setTab("armory")
 		check(app.ui.searchBox:GetText() == "", "Returning to armory clears unmodified jumped recipe search")
 
-		db.repRankFilter = 5
+		db.profFilter = "tailoring"
+		db.sellableFilter = "sellable"
+		db.unlockFilter = "known"
+		db.knownRecipesOnly = true
+		db.merchantVendorOnly = true
+		db.sourceFilter = "vendor"
+		db.superListItemCategory = "armor"
+		db.superListSkillMin = 200
+		db.superListSkillMax = 300
+		db.superListSources = { trainer = true }
+		db.recipeSources = { camp = true }
+		app.ui.searchBox:SetText("shadow")
 		app.openArmoryRecipeTab({ name = "Filigreed Shadow Circlet", source = "camp", kind = "favor" })
-		check(app.activeTab == "rep", "openArmoryRecipeTab navigates camp/favor item to rep")
-		check(db.repRankFilter == "all", "openArmoryRecipeTab widens repRankFilter to all")
+		check(app.activeTab == "recipes", "openArmoryRecipeTab routes camp/favor item to recipes (not rep)")
+		check(db.profFilter == "all" and db.merchantVendorOnly == false and db.sourceFilter == "all"
+			and db.superListItemCategory == "all" and db.superListSkillMin == nil and db.superListSkillMax == nil
+			and next(db.superListSources) == nil and next(db.recipeSources) == nil,
+			"openArmoryRecipeTab clears all blocking SuperList filters")
+		check(app.ui.searchBox:GetText() == "Filigreed Shadow Circlet", "openArmoryRecipeTab sets recipe search")
+		app.setTab("dashboard")
+		check(app.ui.searchBox:GetText() == "", "Intermediate dashboard tab does not leak Armory recipe search")
 		app.setTab("armory")
-		check(app.ui.searchBox:GetText() == "", "Returning to armory clears unmodified camp recipe search")
+		check(app.ui.searchBox:GetText() == "shadow", "Returning to armory restores Armory's prior search text")
+
+		local okReset = app.resetCurrentViewFilters()
+		check(okReset ~= false and app.ui.searchBox:GetText() == "", "resetCurrentViewFilters supports armory tab and clears search")
 	end
 
 	-- 7F. Paired aura non-doubling (Crit/Hit), 19120 zone-only exclusion, Expertise (37) mapping
@@ -1024,6 +1047,504 @@ do
 		_G.IsShiftKeyDown = prevShift
 		_G.ChatEdit_InsertLink = prevInsert
 		_G.HandleModifiedItemClick = prevHandleClick
+	end
+end
+
+---------------------------------------------------------------------------------------------------
+-- 8. Cycle 3 Craft-Lag Stop, Async Perf, Wowhead BiS/DB2, t5_ruled & UI/UX Regressions
+---------------------------------------------------------------------------------------------------
+do
+	local tHooks = ns.ArmoryUI._test or (app.ui.armoryView and app.ui.armoryView._test)
+
+	-- 8A. Zero Armory invalidation/rebuild on craft/bag/ownership/skills/known/cooldown/currency/unrelated GET_ITEM_INFO_RECEIVED
+	do
+		app.panel:Show()
+		app.setTab("armory")
+		app.refresh()
+
+		local invCalls = 0
+		local origInv = app.armoryProvider.Invalidate
+		app.armoryProvider.Invalidate = function(reason, ids)
+			invCalls = invCalls + 1
+			if origInv then return origInv(reason, ids) end
+		end
+		local buildCalls = 0
+		local origSyncBuild = ArmoryEngine.BuildCatalog
+		local origAsyncBuild = ArmoryEngine.BuildCatalogAsync
+		ArmoryEngine.BuildCatalog = function(...)
+			buildCalls = buildCalls + 1
+			return origSyncBuild(...)
+		end
+		ArmoryEngine.BuildCatalogAsync = function(...)
+			buildCalls = buildCalls + 1
+			return origAsyncBuild(...)
+		end
+
+		app.invalidateRecipeStats("ownership", { [2447] = true })
+		app.invalidateRecipeStats("bags")
+		app.invalidateRecipeStats("skills")
+		app.invalidateRecipeStats("known")
+		app.invalidateRecipeStats("cooldown", { [100] = true })
+		app.invalidateRecipeStats("rep")
+		app.invalidateRecipeStats("prices", { [2447] = true }) -- unrelated herb reagent
+		app.refreshCurrencyUI()
+		if host.eventFrame and host.eventFrame._scripts and host.eventFrame._scripts.OnEvent then
+			host.eventFrame._scripts.OnEvent(host.eventFrame, "BAG_UPDATE_DELAYED")
+			host.eventFrame._scripts.OnEvent(host.eventFrame, "UNIT_SPELLCAST_SUCCEEDED", "player", "cast1", 999999)
+		end
+		if app.ui.armoryView and app.ui.armoryView._scripts and app.ui.armoryView._scripts.OnEvent then
+			app.ui.armoryView._scripts.OnEvent(app.ui.armoryView, "GET_ITEM_INFO_RECEIVED", 999888, true)
+		end
+
+		check(invCalls == 0, "Zero Armory invalidation on craft/bag/ownership/skills/known/cooldown/currency/unrelated prices, got " .. tostring(invCalls))
+		check(buildCalls == 0, "Zero Armory catalog rebuild on non-Armory events & unrelated GET_ITEM_INFO_RECEIVED, got " .. tostring(buildCalls))
+
+		-- Relevant invalidation reasons DO invalidate Armory
+		app.invalidateRecipeStats("equipment")
+		app.invalidateRecipeStats("armory_db")
+		app.invalidateRecipeStats("snapshot")
+		app.invalidateRecipeStats("prices", { [10025] = true })
+		check(invCalls == 4, "Equipment/armory_db/snapshot/Armory-item price reasons invalidate Armory (expected 4, got " .. tostring(invCalls) .. ")")
+
+		-- UNIT_INVENTORY_CHANGED secret/non-player guard + player equip hook
+		local eqHookCalls = 0
+		local origOnEq = app.armoryProvider.OnEquipmentChanged
+		app.armoryProvider.OnEquipmentChanged = function(...)
+			eqHookCalls = eqHookCalls + 1
+			if origOnEq then return origOnEq(...) end
+		end
+		local prevSecret = _G.issecretvalue
+		_G.issecretvalue = function(v) return v == "SECRET_UNIT" end
+		host.eventFrame._scripts.OnEvent(host.eventFrame, "UNIT_INVENTORY_CHANGED", "SECRET_UNIT")
+		host.eventFrame._scripts.OnEvent(host.eventFrame, "UNIT_INVENTORY_CHANGED", "target")
+		check(eqHookCalls == 0 and invCalls == 4, "UNIT_INVENTORY_CHANGED ignores secret and non-player unit")
+		_G.issecretvalue = prevSecret
+		host.eventFrame._scripts.OnEvent(host.eventFrame, "UNIT_INVENTORY_CHANGED", "player")
+		check(eqHookCalls == 1 and invCalls >= 5,
+			"UNIT_INVENTORY_CHANGED('player') invokes OnEquipmentChanged and invalidates equipment (eq=" .. tostring(eqHookCalls) .. ", inv=" .. tostring(invCalls) .. ")")
+
+		app.armoryProvider.OnEquipmentChanged = origOnEq
+		app.armoryProvider.Invalidate = origInv
+		ArmoryEngine.BuildCatalog = origSyncBuild
+		ArmoryEngine.BuildCatalogAsync = origAsyncBuild
+	end
+
+	-- 8B. BuildCatalogAsync chunked execution & BeginEval/EndEval depth 0, FilterAndSort < 5ms, Chunked ArmoryDB & Zero-Alloc ResolveSuffixFromLink
+	do
+		-- Wrap BeginEval/EndEval to verify strict depth == 0 balance
+		local evalDepth = 0
+		local origBeginEval, origEndEval = ns.BeginEval, ns.EndEval
+		ns.BeginEval = function(...)
+			evalDepth = evalDepth + 1
+			if origBeginEval then return origBeginEval(...) end
+		end
+		ns.EndEval = function(...)
+			evalDepth = evalDepth - 1
+			if origEndEval then return origEndEval(...) end
+		end
+
+		local prevTimer = _G.C_Timer
+		local q = {}
+		_G.C_Timer = {
+			After = function(_, fn) q[#q + 1] = fn end,
+			NewTimer = prevTimer and prevTimer.NewTimer,
+		}
+		local asyncCat = nil
+		local progressCalls = 0
+		local slices = 0
+		ArmoryEngine.BuildCatalogAsync({
+			schoolKey = "shadow",
+			econKey = testEcon,
+			charKey = testChar,
+		}, function(res)
+			asyncCat = res
+		end, function()
+			progressCalls = progressCalls + 1
+		end)
+		while #q > 0 and slices < 500 do
+			local fn = table.remove(q, 1)
+			slices = slices + 1
+			fn()
+		end
+		_G.C_Timer = prevTimer
+
+		check(asyncCat ~= nil and type(asyncCat.rows) == "table" and #asyncCat.rows > 50,
+			"BuildCatalogAsync yields complete catalog across chunked slices")
+		check(slices >= 2 and progressCalls >= 2,
+			"BuildCatalogAsync executes in multiple chunks (slices=" .. tostring(slices) .. ", progress=" .. tostring(progressCalls) .. ")")
+		check(evalDepth == 0, "BeginEval/EndEval depth returns strictly to 0 after BuildCatalogAsync, got " .. tostring(evalDepth))
+
+		-- Verify BeginEval/EndEval stays balanced even on error path inside BuildSetRows
+		local origGetSets = ArmoryData.GetSets
+		ArmoryData.GetSets = function() error("forced_eval_err") end
+		local okBad = pcall(ArmoryEngine.BuildSetRows, "shadow", { slots = {} }, { econKey = testEcon })
+		ArmoryData.GetSets = origGetSets
+		check(evalDepth == 0,
+			"BeginEval/EndEval depth remains 0 when BuildSetRows GetSets faults (ok=" .. tostring(okBad) .. ", depth=" .. tostring(evalDepth) .. ")")
+
+		ns.BeginEval, ns.EndEval = origBeginEval, origEndEval
+
+		-- FilterAndSort < 5ms across Upgrades, BiS (weighted/pure), and Wishlist
+		ArmoryDB.ToggleWishlist("10025", testChar)
+		ArmoryDB.ToggleWishlist("ench:2504", testChar)
+		ArmoryDB.ToggleWishlist("set:421", testChar)
+		local wlMap = ArmoryDB.GetWishlist(testChar)
+
+		local function timeMinFilter(filterOpts, sortOpts)
+			ArmoryEngine.FilterAndSort(asyncCat.rows, filterOpts, sortOpts) -- warmup
+			local bestMs = 9999
+			for _ = 1, 3 do
+				local t0 = os.clock()
+				ArmoryEngine.FilterAndSort(asyncCat.rows, filterOpts, sortOpts)
+				local dt = (os.clock() - t0) * 1000
+				if dt < bestMs then bestMs = dt end
+			end
+			return bestMs
+		end
+
+		local msUpg = timeMinFilter({ mode = "upgrades", upgradesOnly = true, school = "shadow" }, { col = "delta", asc = false })
+		local msBis = timeMinFilter({ mode = "bis", bisWeightMode = "weighted", school = "shadow" }, { col = "bisScore", asc = false })
+		local msWl  = timeMinFilter({ mode = "wishlist", wishlist = wlMap, search = "shadow", school = "shadow" }, { col = "delta", asc = false })
+		ArmoryDB.ClearWishlist(testChar)
+
+		check(msUpg < 5.0 and msBis < 5.0 and msWl < 5.0,
+			string.format("FilterAndSort < 5ms (upgrades=%.2fms, bis=%.2fms, wishlist=%.2fms)", msUpg, msBis, msWl))
+
+		-- Zero-alloc ResolveSuffixFromLink
+		local sampleSufLink = ArmoryData.BuildLink(10504, 0, 14340)
+		collectgarbage("collect")
+		collectgarbage("stop")
+		local kb0 = collectgarbage("count")
+		for _ = 1, 1000 do
+			ArmoryData.ResolveSuffixFromLink(sampleSufLink)
+		end
+		local kbDelta = collectgarbage("count") - kb0
+		collectgarbage("restart")
+		check(kbDelta < 8.0, string.format("ResolveSuffixFromLink 1000 calls zero-alloc (<8 KB), got %.2f KB", kbDelta))
+
+		-- Chunked ArmoryDB commit on passive Replicate drain
+		local repQueue = {}
+		_G.C_Timer = {
+			After = function(delay, fn) repQueue[#repQueue + 1] = { delay = delay, fn = fn } end,
+			NewTimer = prevTimer and prevTimer.NewTimer,
+		}
+		local prevCAH = _G.C_AuctionHouse
+		local repRows = {}
+		for i = 1, 300 do
+			repRows[i] = { link = ArmoryData.BuildLink(10025, 0, 0), buyout = 100000 + i }
+		end
+		local repFrame = nil
+		for _, f in ipairs(createdFrames) do
+			if f._events and f._events.REPLICATE_ITEM_LIST_UPDATE then
+				repFrame = f
+				break
+			end
+		end
+		_G.C_AuctionHouse = {
+			GetNumReplicateItems = function() return #repRows end,
+			GetReplicateItemInfo = function(idx)
+				local r = repRows[idx]
+				if not r then return nil end
+				return "Shadoweave Mask", nil, 1, 0, true, 0, 0, 0, 0, r.buyout, 0, nil, "S", nil, nil, nil, 10025, true
+			end,
+			GetReplicateItemLink = function(idx)
+				local r = repRows[idx]
+				return r and r.link or nil
+			end,
+		}
+		if repFrame and repFrame._scripts and repFrame._scripts.OnEvent then
+			repFrame._scripts.OnEvent(repFrame, "REPLICATE_ITEM_LIST_UPDATE")
+			local repTicks = 0
+			while #repQueue > 0 and repTicks < 100 do
+				local item = table.remove(repQueue, 1)
+				if (item.delay or 0) == 0 then
+					repTicks = repTicks + 1
+					item.fn()
+				end
+			end
+			check(repTicks >= 2, "Passive Replicate commit yields across multiple chunked frames, ticks=" .. tostring(repTicks))
+			local repPrice = ArmoryDB.GetPrice("10025", testEcon)
+			check(repPrice == 100001, "Chunked Replicate commit records min buyout 100001, got " .. tostring(repPrice))
+		end
+		_G.C_AuctionHouse = prevCAH
+		_G.C_Timer = prevTimer
+	end
+
+	-- 8C. Wowhead BiS & DB2 Checks
+	do
+		local allItems = ArmoryData.GetAllItems() or {}
+		local badItems = 0
+		for id, rec in pairs(allItems) do
+			local nm = tostring(rec.name or "")
+			if id == 24358 or id == 20370 or id == 12947
+				or nm:find("QATest", 1, true) or nm:find("[PH]", 1, true) then
+				badItems = badItems + 1
+			end
+		end
+		check(badItems == 0, "Zero QATest/24358/20370/12947/[PH] junk items in ArmoryData, got " .. tostring(badItems))
+
+		local badEnch = 0
+		for _, eqLoc in ipairs({
+			"INVTYPE_HEAD", "INVTYPE_NECK", "INVTYPE_SHOULDER", "INVTYPE_CLOAK", "INVTYPE_CHEST",
+			"INVTYPE_WRIST", "INVTYPE_HAND", "INVTYPE_LEGS", "INVTYPE_FEET",
+			"INVTYPE_WEAPON", "INVTYPE_2HWEAPON", "INVTYPE_SHIELD", "INVTYPE_HOLDABLE", "INVTYPE_RANGED",
+		}) do
+			for _, enc in ipairs(ArmoryData.GetEnchantsForSlot(eqLoc) or {}) do
+				local nm = tostring(enc.name or "")
+				if nm:find("[PH]", 1, true) then badEnch = badEnch + 1 end
+			end
+		end
+		check(badEnch == 0, "Zero [PH] junk enchants in ArmoryData, got " .. tostring(badEnch))
+
+		-- Sageblade, Sharpened Silithid Femur, Benediction non-zero SP/Heal
+		local sage = ArmoryData.GetItem(22383)
+		local femur = ArmoryData.GetItem(21622)
+		local bene = ArmoryData.GetItem(18608)
+		check(sage and sage.stats and (sage.stats.sp or 0) > 0, "22383 Sageblade has non-zero SP")
+		check(femur and femur.stats and (femur.stats.sp or 0) > 0, "21622 Sharpened Silithid Femur has non-zero SP")
+		check(bene and bene.stats and ((bene.stats.heal or 0) > 0 or (bene.stats.sp or 0) > 0), "18608 Benediction has non-zero Heal/SP")
+
+		-- Atiesh per-class masks
+		local catAll = ArmoryEngine.BuildCatalog({ schoolKey = "shadow", econKey = testEcon, charKey = testChar })
+		local lockUsable = ArmoryEngine.FilterAndSort(catAll.rows, {
+			mode = "bis", usableOnly = true, playerLevel = 60, playerClass = "WARLOCK", profMap = {}, school = "shadow",
+		}, { col = "totalPower", asc = false })
+		local seenAtiesh = {}
+		for _, r in ipairs(lockUsable) do
+			if r.itemID == 22589 or r.itemID == 22630 or r.itemID == 22631 or r.itemID == 22632 then
+				seenAtiesh[r.itemID] = true
+			end
+		end
+		check(seenAtiesh[22630] and not seenAtiesh[22589] and not seenAtiesh[22631] and not seenAtiesh[22632],
+			"Atiesh class masks restrict Warlock usable filter to 22630 only")
+
+		-- Rhok'delar / Arcanite Reaper DPS isolation
+		local rhok = ArmoryData.GetItem(18713)
+		local reaper = ArmoryData.GetItem(12784)
+		check(rhok and ArmoryEngine.ComputeSchoolPower(rhok.stats, "melee", rhok.equipLoc, rhok.subClassID).schoolPower == 0,
+			"18713 Rhok'delar contributes 0 weapon DPS in melee mode")
+		check(reaper and ArmoryEngine.ComputeSchoolPower(reaper.stats, "ranged", reaper.equipLoc, reaper.subClassID).schoolPower == 0,
+			"12784 Arcanite Reaper contributes 0 weapon DPS in ranged mode")
+
+		-- Leveling wands kept with wandDps > 0
+		local lesserWand = ArmoryData.GetItem(11287)
+		local greaterWand = ArmoryData.GetItem(11288)
+		check(lesserWand and (lesserWand.wandDps or (lesserWand.stats and lesserWand.stats.wandDps) or 0) > 0,
+			"11287 Lesser Magic Wand has wandDps > 0")
+		check(greaterWand and (greaterWand.wandDps or (greaterWand.stats and greaterWand.stats.wandDps) or 0) > 0,
+			"11288 Greater Magic Wand has wandDps > 0")
+		local keptWand = false
+		for _, r in ipairs(catAll.rows) do
+			if r.itemID == 11287 or r.itemID == 11288 then keptWand = true; break end
+		end
+		check(keptWand, "Leveling wands (11287/11288) are kept in caster BuildCatalog")
+
+		-- ToEP kept; Bloodvine Vest weighted vs pure BiS
+		local keptToep = false
+		for _, r in ipairs(catAll.rows) do
+			if r.itemID == 18820 then keptToep = true; break end
+		end
+		check(keptToep, "18820 Talisman of Ephemeral Power (ToEP) kept in caster BuildCatalog")
+
+		local bisWeighted = ArmoryEngine.FilterAndSort(catAll.rows, {
+			mode = "bis", bisWeightMode = "weighted", slot = "Chest", school = "shadow",
+		})
+		local bisPure = ArmoryEngine.FilterAndSort(catAll.rows, {
+			mode = "bis", bisWeightMode = "pure", slot = "Chest", school = "shadow",
+		})
+		local function indexOfItem(rows, iid)
+			for idx, r in ipairs(rows) do
+				if r.itemID == iid then return idx end
+			end
+			return nil
+		end
+		local wBv, wFc = indexOfItem(bisWeighted, 19682), indexOfItem(bisWeighted, 14106)
+		local pBv, pFc = indexOfItem(bisPure, 19682), indexOfItem(bisPure, 14106)
+		check(wBv and wFc and wBv < wFc, "Weighted BiS ranks 19682 Bloodvine Vest ahead of 14106 Felcloth Robe")
+		check(pBv and pFc and pFc < pBv, "Pure SP BiS ranks 14106 Felcloth Robe (36) ahead of 19682 Bloodvine Vest (27)")
+
+		-- Shared enchant ID lookup (2564 Gloves vs Weapon)
+		local encHand = ArmoryData.GetEnchantByID(2564, "INVTYPE_HAND")
+		local encWep  = ArmoryData.GetEnchantByID(2564, "INVTYPE_WEAPON")
+		check(encHand and encWep and encHand.name ~= encWep.name,
+			"Shared enchantID 2564 disambiguates between Gloves and Weapon by equipLoc")
+
+		-- Slot 17 dual-wield caster filter: Warlock excludes 1H Kris (21416) in Slot 17, Warrior keeps it
+		local lockSlot17 = ArmoryEngine.FilterAndSort(catAll.rows, {
+			mode = "bis", slot = 17, usableOnly = true, playerLevel = 60, playerClass = "WARLOCK", profMap = {}, school = "shadow",
+		})
+		local krisInLockOH = false
+		for _, r in ipairs(lockSlot17) do
+			if r.itemID == 21416 then krisInLockOH = true; break end
+		end
+		check(not krisInLockOH, "Slot 17 usable filter excludes 1H INVTYPE_WEAPON (21416) for non-dual-wield Warlock")
+
+		local catMelee = ArmoryEngine.BuildCatalog({ schoolKey = "melee", econKey = testEcon, charKey = testChar })
+		local warSlot17 = ArmoryEngine.FilterAndSort(catMelee.rows, {
+			mode = "bis", slot = 17, usableOnly = true, playerLevel = 60, playerClass = "WARRIOR", profMap = {}, school = "melee",
+		})
+		local has1HInWarOH = false
+		for _, r in ipairs(warSlot17) do
+			if r.equipLoc == "INVTYPE_WEAPON" then has1HInWarOH = true; break end
+		end
+		check(has1HInWarOH, "Slot 17 usable filter includes 1H INVTYPE_WEAPON for dual-wield Warrior")
+
+		-- BuildSetRows slot filter & concise substatsText
+		local headSets = ArmoryEngine.BuildSetRows("shadow", catAll.equipped, { econKey = testEcon, slotID = 1 })
+		check(type(headSets) == "table" and #headSets > 0 and #headSets < 160,
+			"BuildSetRows filters sets by slotID=1 (got " .. tostring(headSets and #headSets) .. ")")
+		if headSets and headSets[1] then
+			check(type(headSets[1].substatsText) == "string" and #headSets[1].substatsText <= 80,
+				"BuildSetRows emits concise substatsText (<=80 chars), got '" .. tostring(headSets[1].substatsText) .. "'")
+		end
+	end
+
+	-- 8D. UI/UX: 12 enchant badges, 22 skinned checkboxes, <980 compactEnchBtn, per-mode defaults, BoP enchant Buy AH, suffix-safe Buy AH & t5_ruled
+	if type(tHooks) == "table" then
+		app.panel:Show()
+		app.setTab("armory")
+		app.refresh()
+
+		-- 12 enchant badges (Neck 2 + Ranged 18 included)
+		local encBadgeCount = 0
+		for _ in pairs(tHooks.enchantBtns or {}) do encBadgeCount = encBadgeCount + 1 end
+		check(encBadgeCount == 12 and tHooks.enchantBtns[2] ~= nil and tHooks.enchantBtns[18] ~= nil,
+			"Paper-Doll exposes 12 enchant badges including Neck (2) and Ranged (18), got " .. tostring(encBadgeCount))
+
+		-- 22 skinned checkboxes (upgradesCheck, usableCheck, 20 Cols rows) with zero "CheckButton" text
+		if tHooks.colsBtn and tHooks.colsBtn.Click then
+			tHooks.colsBtn:Click("LeftButton")
+		end
+		local pop = tHooks.colsPopover
+		local checksToVerify = { tHooks.upgradesCheck, tHooks.usableCheck }
+		for _, r in ipairs((pop and pop.rows) or {}) do
+			if r.cb then checksToVerify[#checksToVerify + 1] = r.cb end
+		end
+		check(#checksToVerify == 22, "Found 22 Armory checkboxes (2 Row2 + 20 Cols), got " .. tostring(#checksToVerify))
+		for idx, cb in ipairs(checksToVerify) do
+			check(cb._mmSkinned == true, "Checkbox #" .. idx .. " is skinned (_mmSkinned == true)")
+			local txt = (cb.Text and cb.Text.GetText and cb.Text:GetText()) or ""
+			check(txt ~= "CheckButton", "Checkbox #" .. idx .. " has no literal 'CheckButton' text")
+		end
+		if app.armoryProvider.CloseModals then app.armoryProvider.CloseModals() end
+
+		-- < 980px compactEnchBtn repeat opens dropdown cleanly without locking on selectedSlotID
+		app.armoryProvider.Layout(860, 620)
+		local origDD = Theme.OpenDropDown
+		local ddOpens = 0
+		Theme.OpenDropDown = function(...) ddOpens = ddOpens + 1 end
+		if tHooks.compactEnchBtn and tHooks.compactEnchBtn.Click then
+			if tHooks.state then tHooks.state.selectedSlotID = 5 end
+			tHooks.compactEnchBtn:Click("LeftButton")
+			tHooks.compactEnchBtn:Click("LeftButton")
+		end
+		Theme.OpenDropDown = origDD
+		check(ddOpens == 2, "<980px compactEnchBtn repeat clicks open slot dropdown every time, opens=" .. tostring(ddOpens))
+		app.armoryProvider.Layout(1180, 620)
+
+		-- Upgrades default filter + per-mode sort
+		if tHooks.state then
+			tHooks.state.selectedSlotID = nil
+			tHooks.state.enchantSlotID = nil
+			if ns.ArmoryUI.SetMode then ns.ArmoryUI.SetMode("upgrades") end
+			check(tHooks.state.upgradesOnly == true, "Upgrades mode defaults upgradesOnly == true")
+			local sUpg = tHooks.state.sortByMode and tHooks.state.sortByMode.upgrades
+			check(sUpg and sUpg.col == "delta" and sUpg.asc == false, "Upgrades mode defaults sort to delta desc")
+		end
+
+		-- BoP enchants NEVER show "Buy AH"
+		if tHooks.table and tHooks.table.initRow and tHooks.table.scrollBox and tHooks.table.scrollBox.GetFrames then
+			if ns.ArmoryUI.SetColumnVisible then ns.ArmoryUI.SetColumnVisible("action", true) end
+			local frames = tHooks.table.scrollBox:GetFrames()
+			local sampleRow = frames and frames[1]
+			if sampleRow then
+				tHooks.table.initRow(sampleRow, {
+					key = "ench:2605", enchantID = 2605, itemID = 20076,
+					name = "Zandalar Signet of Mojo", kind = "enchant",
+					isBoP = true, bop = true, ahPrice = nil, costCopper = nil,
+					basePower = 18, schoolPower = 0, totalPower = 18, delta = 18,
+				})
+				local actBtn
+				for _, c in ipairs(sampleRow.cells or {}) do
+					if c and c.actionBtn then actBtn = c.actionBtn; break end
+				end
+				if actBtn then
+					local lbl = (actBtn._mmLabel and actBtn._mmLabel:GetText()) or (actBtn.GetText and actBtn:GetText()) or ""
+					check((not actBtn:IsShown()) or lbl ~= "Buy AH", "BoP enchant never shows 'Buy AH', got '" .. lbl .. "'")
+				end
+			end
+		end
+
+		-- Suffix-safe Buy AH (app.searchAH fromArmory)
+		local prevAH = _G.AuctionHouseFrame
+		local prevCAH = _G.C_AuctionHouse
+		local closedAH = host.makeWidget("Frame", "AuctionHouseFrame", UIParent)
+		closedAH:Hide()
+		_G.AuctionHouseFrame = closedAH
+		local okClosed, errClosed = app.searchAH("Green Lens of Shadow Wrath", 1, 10504, {
+			suffixID = 14340, fallbackName = "Green Lens of Shadow Wrath", fromArmory = true,
+		})
+		check(okClosed == false and errClosed == "ah_closed",
+			"searchAH(fromArmory) returns false, 'ah_closed' when AH is closed")
+
+		local openAH = host.makeWidget("Frame", "AuctionHouseFrame", UIParent)
+		openAH.SearchBar = host.makeWidget("Frame", nil, openAH)
+		openAH.SearchBar.SearchBox = host.makeWidget("EditBox", nil, openAH.SearchBar)
+		local raisedCount, selectedItem = 0, nil
+		local setSearchTxt = nil
+		openAH.SearchBar.SetSearchText = function(_, txt) setSearchTxt = txt end
+		openAH.SearchBar.StartSearch = function()
+			_G.C_AuctionHouse.SendBrowseQuery({ searchString = setSearchTxt })
+		end
+		openAH.Raise = function() raisedCount = raisedCount + 1 end
+		openAH.SelectBrowseResult = function(_, res) selectedItem = res end
+		openAH:Show()
+		_G.AuctionHouseFrame = openAH
+		_G.C_AuctionHouse = {
+			IsThrottledMessageSystemReady = function() return true end,
+			SendBrowseQuery = function() end,
+			HasFullBrowseResults = function() return true end,
+			GetBrowseResults = function()
+				return {
+					{ itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 0 }, minPrice = 50000, totalQuantity = 1 },
+					{ itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, minPrice = 420000, totalQuantity = 1 },
+				}
+			end,
+		}
+		local okOpen = app.searchAH("Green Lens of Shadow Wrath", 1, 10504, {
+			suffixID = 14340, fallbackName = "Green Lens of Shadow Wrath", fromArmory = true,
+		})
+		check(okOpen == true and setSearchTxt == "Green Lens of Shadow Wrath",
+			"searchAH(fromArmory) preserves exact suffix name 'Green Lens of Shadow Wrath', got " .. tostring(setSearchTxt))
+		check(raisedCount >= 1, "searchAH(fromArmory) raises AuctionHouseFrame")
+		if host.eventFrame and host.eventFrame._scripts and host.eventFrame._scripts.OnEvent then
+			host.eventFrame._scripts.OnEvent(host.eventFrame, "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+		end
+		check(selectedItem and selectedItem.itemKey and selectedItem.itemKey.itemSuffix == 14340,
+			"openWanted selects matching itemSuffix=14340 instead of cheaper wrong suffix")
+		_G.AuctionHouseFrame = prevAH
+		_G.C_AuctionHouse = prevCAH
+
+		-- t5_ruled dynamic ruledVLines + noSort header highlight suppression
+		local prevSkin = Theme.GetSkin and Theme.GetSkin() or "standard"
+		Theme.SetSkin("goblin", true)
+		if ns.ArmoryUI.SetColumnVisible then
+			ns.ArmoryUI.SetColumnVisible("hitPct", true)
+			ns.ArmoryUI.SetColumnVisible("action", true)
+		end
+		app.armoryProvider.Layout(1180, 620)
+		local tbl = tHooks.table
+		if tbl and tbl.ruledVLines and tbl.columns then
+			local nCols = #tbl.columns
+			check(nCols >= 11 and tbl.ruledVLines[11] ~= nil and tbl.ruledVLines[11]:IsShown(),
+				"t5_ruled dynamically creates and shows ruledVLines[11] when activeCols >= 11")
+			local actHdr = tbl.headerBtnsByKey and tbl.headerBtnsByKey.action
+			if actHdr and actHdr.hl then
+				check(not actHdr.hl:IsShown(), "noSort column 'action' suppresses header highlight texture")
+			end
+		end
+		if ns.ArmoryUI.ResetColumns then ns.ArmoryUI.ResetColumns() end
+		Theme.SetSkin(prevSkin, true)
 	end
 end
 

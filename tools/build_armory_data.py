@@ -102,6 +102,10 @@ STAT_ID_TO_KEY: Dict[int, str] = {
     87: "frost",
     88: "shadow",
     89: "arcane",
+    127: "undeadAp",
+    128: "undeadAp",
+    135: "undeadSp",
+    136: "undeadSp",
 }
 
 STAT_KEY_ORDER: Tuple[str, ...] = (
@@ -130,7 +134,10 @@ STAT_KEY_ORDER: Tuple[str, ...] = (
     "block",
     "mp5",
     "spPen",
+    "undeadSp",
+    "undeadAp",
     "dps",
+    "wandDps",
 )
 
 # Verified Forever override for hotfixed craft item absent from ItemSparse DB2:
@@ -148,6 +155,54 @@ VERIFIED_SPARSE_OVERRIDES: Dict[int, Dict[str, Any]] = {
         "profReq": 175,
     },
 }
+
+# Tier 3 Naxxramas setID -> strict single-class bitmask (ItemSparse carries 32767/1535)
+TIER3_SET_CLASS_MASK: Dict[int, int] = {
+    523: 1,     # Warrior (Dreadnaught)
+    528: 2,     # Paladin (Redemption)
+    530: 4,     # Hunter (Cryptstalker)
+    524: 8,     # Rogue (Bonescythe)
+    525: 16,    # Priest (Vestments of Faith)
+    527: 64,    # Shaman (The Earthshatterer)
+    526: 128,   # Mage (Frostfire)
+    529: 256,   # Warlock (Plagueheart)
+    521: 1024,  # Druid (Dreamwalker)
+}
+
+# Atiesh class-specific quest turn-in staves (ItemSparse carries AllowableClass = -1)
+ATIESH_CLASS_MASK: Dict[int, int] = {
+    22589: 128,   # Mage
+    22630: 256,   # Warlock
+    22631: 16,    # Priest
+    22632: 1024,  # Druid
+}
+
+# Forever crafted epic armor set prefix -> class bitmask
+CRAFTED_SET_CLASS_MASK: Tuple[Tuple[str, int], ...] = (
+    ("Demonheart ", 256),       # Warlock
+    ("Manaflare ", 128),        # Mage
+    ("of Conviction", 16),      # Priest
+    ("Justice ", 2),            # Paladin
+    ("of Glory", 1),            # Warrior
+    ("Grovekeeper ", 1024),     # Druid
+    ("Wildstalker ", 4),        # Hunter
+    ("Grimstitch ", 8),         # Rogue
+    ("Spiritcaller ", 64),      # Shaman
+)
+
+PROF_KEY_TO_SKILLLINE: Dict[str, int] = {
+    "alchemy": 171,
+    "blacksmithing": 164,
+    "enchanting": 333,
+    "engineering": 202,
+    "leatherworking": 165,
+    "tailoring": 197,
+    "mining": 186,
+    "cooking": 185,
+    "firstaid": 129,
+}
+
+EXPLICIT_JUNK_ITEM_IDS: Set[int] = {12947, 24358, 20370}
 
 # Forever Level 60 combat rating divisors (used when converting Aura % to rating)
 RATING_PER_PCT = {
@@ -298,7 +353,10 @@ def apply_stat_pairs(pairs: Sequence[Tuple[int, int]], budget: float, out: Dict[
         else:
             key = STAT_ID_TO_KEY.get(stat_id)
             if key:
-                out[key] = out.get(key, 0) + val
+                if key in ("undeadSp", "undeadAp"):
+                    out[key] = max(out.get(key, 0), val)
+                else:
+                    out[key] = out.get(key, 0) + val
 
     if raw_dmg > 0:
         out["sp"] = out.get("sp", 0) + raw_dmg
@@ -322,7 +380,10 @@ def apply_direct_stat_pairs(pairs: Sequence[Tuple[int, int]], out: Dict[str, Any
         else:
             key = STAT_ID_TO_KEY.get(stat_id)
             if key:
-                out[key] = out.get(key, 0) + val
+                if key in ("undeadSp", "undeadAp"):
+                    out[key] = max(out.get(key, 0), val)
+                else:
+                    out[key] = out.get(key, 0) + val
 
     if raw_dmg > 0:
         out["sp"] = out.get("sp", 0) + raw_dmg
@@ -348,6 +409,7 @@ def apply_spell_auras(
     raw_rap = 0
     raw_crit_pct = 0
     raw_hit_pct = 0
+    raw_haste_pct = 0
     school_dmg: Dict[str, int] = {}
 
     for row in effs:
@@ -401,14 +463,15 @@ def apply_spell_auras(
             out["def"] = out.get("def", 0) + pts
         elif aura == 123 and (misc0 & 126):  # MOD_TARGET_RESISTANCE (Spell Pen)
             out["spPen"] = out.get("spPen", 0) + abs(pts)
-        elif aura in (52, 57):  # MOD_CRIT_PERCENT / MOD_SPELL_CRIT_CHANCE (take max to avoid doubling)
+        elif aura in (52, 57, 290):  # MOD_CRIT_PERCENT / MOD_SPELL_CRIT_CHANCE / MOD_RANGED_CRIT_CHANCE
             if pts > raw_crit_pct:
                 raw_crit_pct = pts
         elif aura in (54, 55):  # MOD_HIT_CHANCE / MOD_SPELL_HIT_CHANCE (take max to avoid doubling)
             if pts > raw_hit_pct:
                 raw_hit_pct = pts
-        elif aura == 138:  # MOD_MELEE_HASTE
-            out["haste"] = out.get("haste", 0) + pts * RATING_PER_PCT["haste"]
+        elif aura in (138, 319, 140, 342, 65):  # Melee / Ranged / Spell haste (take max to avoid doubling)
+            if pts > raw_haste_pct:
+                raw_haste_pct = pts
         elif aura == 49:  # MOD_DODGE_PERCENT
             out["dodge"] = out.get("dodge", 0) + pts * RATING_PER_PCT["dodge"]
         elif aura == 47:  # MOD_PARRY_PERCENT
@@ -420,6 +483,8 @@ def apply_spell_auras(
         out["crit"] = out.get("crit", 0) + raw_crit_pct * RATING_PER_PCT["crit"]
     if raw_hit_pct > 0:
         out["hit"] = out.get("hit", 0) + raw_hit_pct * RATING_PER_PCT["hit"]
+    if raw_haste_pct > 0:
+        out["haste"] = out.get("haste", 0) + raw_haste_pct * RATING_PER_PCT["haste"]
 
     if raw_sp_all > 0:
         out["sp"] = out.get("sp", 0) + raw_sp_all
@@ -445,8 +510,8 @@ def format_stats_str(stats: Dict[str, Any]) -> str:
         v = stats.get(k)
         if not v:
             continue
-        if k == "dps":
-            parts.append(f"dps={v:.1f}")
+        if k in ("dps", "wandDps"):
+            parts.append(f"{k}={v:.1f}")
         else:
             iv = int(v)
             if iv != 0:
@@ -458,8 +523,9 @@ def format_spell_desc(
     spell_id: int,
     raw_desc: str,
     spell_effects_by_spell: Dict[int, List[Dict[str, str]]],
+    spell_duration_ms_by_spell: Optional[Dict[int, int]] = None,
 ) -> str:
-    """Resolve simple WoW spell description tokens ($s1, $m1, ${$s1}.1, $/1000;s1)."""
+    """Resolve simple WoW spell description tokens ($s1, $m1, $d, ${$s1}.1, $/1000;s1)."""
     if not raw_desc:
         return ""
 
@@ -473,6 +539,14 @@ def format_spell_desc(
         if abs(val - round(val)) < 1e-6:
             return str(int(round(val)))
         return f"{val:.1f}"
+
+    def fmt_dur(ms: int) -> str:
+        if ms <= 0:
+            return ""
+        sec = ms / 1000.0
+        if sec >= 60.0 and abs(sec % 60.0) < 1e-6:
+            return f"{int(round(sec / 60.0))} min"
+        return f"{fmt_num(sec)} sec"
 
     text = raw_desc
 
@@ -516,6 +590,15 @@ def format_spell_desc(
         return ""
 
     text = re.sub(r"\$(?:(\d+))?[sSmM](\d+)", repl_var, text)
+
+    # $d / $d1 / $20007d duration tokens
+    if spell_duration_ms_by_spell:
+        def repl_dur(m: re.Match) -> str:
+            tsid = int(m.group(1)) if m.group(1) else spell_id
+            ms = spell_duration_ms_by_spell.get(tsid, 0)
+            return fmt_dur(ms)
+
+        text = re.sub(r"\$(?:(\d+))?[dD]\d*", repl_dur, text)
 
     # Clean leftover unresolved tokens ($h, $d, $proccooldown, etc.)
     text = re.sub(r"\$[0-9A-Za-z_]+", "", text)
@@ -565,15 +648,31 @@ def build_armory_data(
     spell_eq_rows = parse_csv_rows(load_csv_table("SpellEquippedItems", build, cdir, refresh=refresh, offline=offline))
     spell_name_rows = parse_csv_rows(load_csv_table("SpellName", build, cdir, refresh=refresh, offline=offline))
     spell_rows = parse_csv_rows(load_csv_table("Spell", build, cdir, refresh=refresh, offline=offline))
+    spell_misc_rows = parse_csv_rows(load_csv_table("SpellMisc", build, cdir, refresh=refresh, offline=offline, optional=True))
+    spell_dur_rows = parse_csv_rows(load_csv_table("SpellDuration", build, cdir, refresh=refresh, offline=offline, optional=True))
+    sla_rows = parse_csv_rows(load_csv_table("SkillLineAbility", build, cdir, refresh=refresh, offline=offline, optional=True))
 
     item_x_eff_rows = parse_csv_rows(load_csv_table("ItemXItemEffect", build, cdir, refresh=refresh, offline=offline, optional=True))
     item_eff_rows = parse_csv_rows(load_csv_table("ItemEffect", build, cdir, refresh=refresh, offline=offline, optional=True))
 
-    # Optional weapon DPS tables (small ~100 rows each; graceful fallback if offline & uncached)
+    # Optional weapon DPS & stat scaling tables (graceful fallback if offline & uncached)
     dmg_1h_rows = parse_csv_rows(load_csv_table("ItemDamageOneHand", build, cdir, refresh=refresh, offline=offline, optional=True))
+    dmg_1hc_rows = parse_csv_rows(load_csv_table("ItemDamageOneHandCaster", build, cdir, refresh=refresh, offline=offline, optional=True))
     dmg_2h_rows = parse_csv_rows(load_csv_table("ItemDamageTwoHand", build, cdir, refresh=refresh, offline=offline, optional=True))
+    dmg_2hc_rows = parse_csv_rows(load_csv_table("ItemDamageTwoHandCaster", build, cdir, refresh=refresh, offline=offline, optional=True))
+    dmg_ranged_rows = parse_csv_rows(load_csv_table("ItemDamageRanged", build, cdir, refresh=refresh, offline=offline, optional=True))
+    dmg_thrown_rows = parse_csv_rows(load_csv_table("ItemDamageThrown", build, cdir, refresh=refresh, offline=offline, optional=True))
+    dmg_wand_rows = parse_csv_rows(load_csv_table("ItemDamageWand", build, cdir, refresh=refresh, offline=offline, optional=True))
+    # Load ExpectedStat / ExpectedStatMod so cache stays populated alongside RandPropPoints
+    load_csv_table("ExpectedStat", build, cdir, refresh=refresh, offline=offline, optional=True)
+    load_csv_table("ExpectedStatMod", build, cdir, refresh=refresh, offline=offline, optional=True)
 
-    # Parse Data_Recipes.lua for crafted suffix pools & enchant recipes
+    wh_missing_path = cdir / "wowhead_missing_items.json"
+    wh_missing_items: Dict[str, Dict[str, Any]] = {}
+    if wh_missing_path.exists():
+        wh_missing_items = json.loads(wh_missing_path.read_text(encoding="utf-8"))
+
+    # Parse Data_Recipes.lua for crafted suffix pools, missing crafts & enchant recipes
     catalog = parse_data_recipes(MM_ROOT / "Data_Recipes.lua")
 
     # Index RandPropPoints
@@ -588,18 +687,23 @@ def build_armory_data(
         rpp_map[ilvl] = (good, sup, epic)
 
     # Index weapon DPS tables by (ilvl, quality)
-    dps_1h: Dict[int, List[float]] = {}
-    for row in dmg_1h_rows:
-        ilvl = _safe_int(row.get("ItemLevel") or row.get("ID"))
-        if ilvl > 0:
-            dps_1h[ilvl] = [_safe_float(row.get(f"Quality_{q}")) for q in range(7)]
-    dps_2h: Dict[int, List[float]] = {}
-    for row in dmg_2h_rows:
-        ilvl = _safe_int(row.get("ItemLevel") or row.get("ID"))
-        if ilvl > 0:
-            dps_2h[ilvl] = [_safe_float(row.get(f"Quality_{q}")) for q in range(7)]
+    def index_dmg_table(rows: List[Dict[str, str]]) -> Dict[int, List[float]]:
+        out: Dict[int, List[float]] = {}
+        for row in rows:
+            ilvl = _safe_int(row.get("ItemLevel") or row.get("ID"))
+            if ilvl > 0:
+                out[ilvl] = [_safe_float(row.get(f"Quality_{q}")) for q in range(7)]
+        return out
 
-    # Index SpellEffect / Spell / SpellName / SpellEquippedItems / ItemEffect
+    dps_1h = index_dmg_table(dmg_1h_rows)
+    dps_1hc = index_dmg_table(dmg_1hc_rows)
+    dps_2h = index_dmg_table(dmg_2h_rows)
+    dps_2hc = index_dmg_table(dmg_2hc_rows)
+    dps_ranged = index_dmg_table(dmg_ranged_rows)
+    dps_thrown = index_dmg_table(dmg_thrown_rows)
+    dps_wand = index_dmg_table(dmg_wand_rows)
+
+    # Index SpellEffect / Spell / SpellName / SpellDuration / SkillLineAbility / SpellEquippedItems / ItemEffect
     spell_effects_by_spell: Dict[int, List[Dict[str, str]]] = defaultdict(list)
     for row in spell_eff_rows:
         sid = _safe_int(row.get("SpellID"))
@@ -612,6 +716,26 @@ def build_armory_data(
     spell_name_map: Dict[int, str] = {
         _safe_int(r.get("ID")): (r.get("Name_lang") or "") for r in spell_name_rows
     }
+    dur_ms_by_id: Dict[int, int] = {
+        _safe_int(r.get("ID")): _safe_int(r.get("Duration")) for r in spell_dur_rows if _safe_int(r.get("ID")) > 0
+    }
+    spell_duration_ms_by_spell: Dict[int, int] = {}
+    for r in spell_misc_rows:
+        sid = _safe_int(r.get("SpellID"))
+        did = _safe_int(r.get("DurationIndex"))
+        if sid > 0 and did > 0 and did in dur_ms_by_id:
+            if sid not in spell_duration_ms_by_spell or _safe_int(r.get("DifficultyID")) == 0:
+                spell_duration_ms_by_spell[sid] = dur_ms_by_id[did]
+
+    sla_ench_by_spell: Dict[int, int] = {}
+    for r in sla_rows:
+        if _safe_int(r.get("SkillLine")) == 333:
+            spid = _safe_int(r.get("Spell"))
+            if spid > 0:
+                min_sk = _safe_int(r.get("MinSkillLineRank"), 1)
+                triv_lo = _safe_int(r.get("TrivialSkillLineRankLow"))
+                req_sk = min(300, max(min_sk, triv_lo)) if triv_lo > 0 else min_sk
+                sla_ench_by_spell[spid] = req_sk
     spell_eq_map: Dict[int, Dict[str, str]] = {
         _safe_int(r.get("SpellID")): r for r in spell_eq_rows
     }
@@ -705,6 +829,63 @@ def build_armory_data(
         _safe_int(r.get("ID")): r for r in sparse_rows if _safe_int(r.get("ID")) > 0
     }
 
+    junk_test_re = re.compile(r"\bTEST(ING)?\b")
+    junk_tier_re = re.compile(r"^(77|90) (EPIC|GREEN|BLUE)\b")
+
+    def is_junk_name(name: str) -> bool:
+        if not name:
+            return True
+        up = name.upper()
+        return (
+            up.startswith("QA")
+            or "QATEST" in up
+            or "[PH]" in up
+            or "[DNT]" in up
+            or "ZZOLD" in up
+            or "(OLD)" in up
+            or "DEPRECATED" in up
+            or "DEBUG" in up
+            or up.startswith("MONSTER -")
+            or up.startswith("MONSTER_")
+            or up.startswith("MONSTER ")
+            or bool(junk_test_re.search(up))
+            or bool(junk_tier_re.match(up))
+        )
+
+    def extract_item_use_text(item_id: int) -> str:
+        for ie_id in item_x_eff_map.get(item_id, []):
+            ie = item_eff_map.get(ie_id)
+            if ie and _safe_int(ie.get("TriggerType")) == 0:  # ON_USE
+                sid = _safe_int(ie.get("SpellID"))
+                if sid > 0:
+                    desc = format_spell_desc(
+                        sid, spell_desc_map.get(sid, ""), spell_effects_by_spell, spell_duration_ms_by_spell
+                    )
+                    if desc:
+                        return desc if desc.lower().startswith("use:") else f"Use: {desc}"
+        return ""
+
+    def infer_crafted_allow_class(name: str) -> int:
+        for prefix, mask in CRAFTED_SET_CLASS_MASK:
+            if name.startswith(prefix) or prefix in name:
+                return mask
+        return -1
+
+    # Classic non-ItemSparse trinkets cleanly exposed via Item.csv + ItemXItemEffect
+    classic_effect_trinkets: Dict[int, Dict[str, int]] = {
+        12930: {"q": 3, "ilvl": 60, "reqLv": 55, "bop": 1},  # Briarwood Reed
+        13968: {"q": 3, "ilvl": 60, "reqLv": 55, "bop": 1},  # Eye of the Beast
+        11815: {"q": 3, "ilvl": 60, "reqLv": 53, "bop": 1},  # Hand of Justice
+        13965: {"q": 3, "ilvl": 60, "reqLv": 55, "bop": 1},  # Blackhand's Breadth
+    }
+
+    # Index non-mpOnly equippable recipes from Data_Recipes.lua for missing crafted items
+    craft_recipe_by_out: Dict[int, Any] = {}
+    for rec in catalog.recipes:
+        if (not rec.mp_only) and (not rec.is_enchant) and rec.output_item_id and rec.output_item_id > 0:
+            if rec.output_item_id not in craft_recipe_by_out:
+                craft_recipe_by_out[rec.output_item_id] = rec
+
     # Build equippable items catalog
     armory_items: Dict[int, Dict[str, Any]] = {}
     for iid in sorted(items_db2):
@@ -715,13 +896,19 @@ def build_armory_data(
         icon = _safe_int(it.get("IconFileDataID"))
         if cid not in (2, 4) or inv in EXCLUDED_INVENTORY_TYPES:
             continue
+        if iid in EXPLICIT_JUNK_ITEM_IDS:
+            continue
 
         sp = sparse_db2.get(iid)
         if sp is not None:
-            name = _clean_field(sp.get("Display_lang") or "", "|")
-            if not name:
-                continue
+            flags0 = _safe_int(sp.get("Flags_0"))
+            flags4 = _safe_int(sp.get("Flags_4"))
             q = _safe_int(sp.get("OverallQualityID"))
+            if (flags0 & 0x10) != 0 or q >= 6:
+                continue
+            name = _clean_field(sp.get("Display_lang") or "", "|")
+            if is_junk_name(name):
+                continue
             ilvl = _safe_int(sp.get("ItemLevel"))
             req_lv = _safe_int(sp.get("RequiredLevel"))
             bonding = _safe_int(sp.get("Bonding"))
@@ -731,6 +918,12 @@ def build_armory_data(
             prof_skill = _safe_int(sp.get("RequiredSkill"))
             prof_req = _safe_int(sp.get("RequiredSkillRank"))
             delay = _safe_int(sp.get("ItemDelay"))
+            qmod = _safe_float(sp.get("QualityModifier"))
+
+            if iid in ATIESH_CLASS_MASK:
+                allow_class = ATIESH_CLASS_MASK[iid]
+            elif set_id in TIER3_SET_CLASS_MASK:
+                allow_class = TIER3_SET_CLASS_MASK[set_id]
 
             stats: Dict[str, Any] = {}
             budget = get_rpp_budget(rpp_map, ilvl, q, inv)
@@ -761,12 +954,67 @@ def build_armory_data(
                     continue
                 apply_spell_auras(eff_sid, spell_effects_by_spell, stats)
 
-            # Weapon DPS from ItemDamageOneHand / ItemDamageTwoHand
+            # Flags_4 (0x300 = 768 caster SP, 0x500 = 1280 healer SP+Heal) intrinsic Forever weapon SP
+            dyn_flags = 0
+            if cid == 2 and (flags4 & 0x600) != 0 and ilvl > 0 and ilvl in rpp_map:
+                good_row, sup_row, epic_row = rpp_map[ilvl]
+                rpp0 = epic_row[0] if q >= 4 else (sup_row[0] if q == 3 else good_row[0])
+                if (flags4 & 0x400) != 0:
+                    dyn_flags = 2
+                    if rpp0 > 0:
+                        tot_heal = _round_half_up(rpp0 * 3.75)
+                        sp_part = _round_half_up(rpp0 * 1.25)
+                        extra_heal = max(0, tot_heal - sp_part)
+                        if sp_part > 0:
+                            stats["sp"] = max(stats.get("sp", 0), sp_part)
+                        if extra_heal > 0:
+                            stats["heal"] = max(stats.get("heal", 0), extra_heal)
+                elif (flags4 & 0x200) != 0:
+                    dyn_flags = 1
+                    if rpp0 > 0:
+                        sp_part = _round_half_up(rpp0 * 2.0)
+                        if sp_part > 0:
+                            stats["sp"] = max(stats.get("sp", 0), sp_part)
+
+            # Guard against bogus QA stats > 500
+            if any(
+                k not in ("dps", "wandDps") and isinstance(v, (int, float)) and v > 500
+                for k, v in stats.items()
+            ):
+                continue
+
+            # Weapon DPS: separate melee, ranged, thrown, and wand cleanly with QualityModifier
             if cid == 2 and delay > 0 and ilvl > 0 and 0 <= q <= 6:
-                tbl = dps_2h if inv == 17 else dps_1h
-                row_dps = tbl.get(ilvl)
-                if row_dps and row_dps[q] > 0:
-                    stats["dps"] = round(row_dps[q], 1)
+                if sub == 19:
+                    row_dps = dps_wand.get(ilvl)
+                    if row_dps and row_dps[q] > 0:
+                        val = max(0.0, row_dps[q] + qmod)
+                        if val > 0:
+                            stats["wandDps"] = round(val, 1)
+                elif inv == 25:
+                    row_dps = dps_thrown.get(ilvl)
+                    if row_dps and row_dps[q] > 0:
+                        val = max(0.0, row_dps[q] + qmod)
+                        if val > 0:
+                            stats["dps"] = round(val, 1)
+                elif inv in (15, 26):
+                    row_dps = dps_ranged.get(ilvl)
+                    if row_dps and row_dps[q] > 0:
+                        val = max(0.0, row_dps[q] + qmod)
+                        if val > 0:
+                            stats["dps"] = round(val, 1)
+                else:
+                    if inv == 17:
+                        tbl = dps_2hc if (dyn_flags > 0 and ilvl in dps_2hc) else dps_2h
+                    else:
+                        tbl = dps_1hc if (dyn_flags > 0 and ilvl in dps_1hc) else dps_1h
+                    row_dps = tbl.get(ilvl)
+                    if row_dps and row_dps[q] > 0:
+                        val = max(0.0, row_dps[q] + qmod)
+                        if val > 0:
+                            stats["dps"] = round(val, 1)
+
+            use_text = extract_item_use_text(iid)
 
             armory_items[iid] = {
                 "id": iid,
@@ -784,6 +1032,8 @@ def build_armory_data(
                 "setID": set_id,
                 "profSkill": prof_skill,
                 "profReq": prof_req,
+                "dynFlags": dyn_flags,
+                "useText": use_text,
                 "stats": stats,
             }
         elif iid in VERIFIED_SPARSE_OVERRIDES:
@@ -804,20 +1054,134 @@ def build_armory_data(
                 "setID": ov["setID"],
                 "profSkill": ov["profSkill"],
                 "profReq": ov["profReq"],
+                "dynFlags": 0,
+                "useText": "",
                 "stats": {},
             }
+        elif iid in craft_recipe_by_out:
+            crec = craft_recipe_by_out[iid]
+            wh = wh_missing_items.get(str(iid), {})
+            cname = _clean_field((wh.get("name") or crec.name or ""), "|")
+            if is_junk_name(cname):
+                continue
+            cq = _safe_int(wh.get("q"), 3)
+            cilvl = _safe_int(wh.get("ilvl"), 60)
+            creq_lv = _safe_int(crec.fields.get("mpRlv"))
+            if creq_lv <= 0:
+                if iid == 11811:
+                    creq_lv = 50
+                elif iid == 12628:
+                    creq_lv = 52
+                elif cilvl >= 60:
+                    creq_lv = 60
+            cprof_skill = PROF_KEY_TO_SKILLLINE.get((crec.prof or "").lower(), 0)
+            cprof_req = _safe_int(crec.fields.get("skill") or crec.fields.get("sk"))
+            cbop = 1 if iid == 11811 else 0
+            cuse = extract_item_use_text(iid)
+            if not cuse:
+                raw_eff = _clean_field(str(crec.fields.get("eff") or ""), "|~^")
+                if raw_eff:
+                    cuse = raw_eff
+            cstats: Dict[str, Any] = {}
+            for ie_id in item_x_eff_map.get(iid, []):
+                ie = item_eff_map.get(ie_id)
+                if ie and _safe_int(ie.get("TriggerType")) == 1:
+                    eff_sid = _safe_int(ie.get("SpellID"))
+                    if eff_sid > 0:
+                        apply_spell_auras(eff_sid, spell_effects_by_spell, cstats)
+            armory_items[iid] = {
+                "id": iid,
+                "name": cname,
+                "reqLv": creq_lv,
+                "ilvl": cilvl,
+                "q": cq,
+                "cid": cid,
+                "sub": sub,
+                "inv": inv,
+                "equipLoc": INVENTORY_TYPE_TO_EQUIPLOC.get(inv, ""),
+                "bop": cbop,
+                "allowClass": infer_crafted_allow_class(cname),
+                "icon": icon,
+                "setID": 0,
+                "profSkill": cprof_skill,
+                "profReq": cprof_req,
+                "dynFlags": 1,
+                "useText": cuse,
+                "stats": cstats,
+            }
+        elif iid in classic_effect_trinkets:
+            meta = classic_effect_trinkets[iid]
+            tstats: Dict[str, Any] = {}
+            tuse_parts: List[str] = []
+            tname = ""
+            equip_spells: List[int] = []
+            has_described_equip = False
+            for ie_id in item_x_eff_map.get(iid, []):
+                ie = item_eff_map.get(ie_id)
+                if not ie:
+                    continue
+                tr = _safe_int(ie.get("TriggerType"))
+                sid = _safe_int(ie.get("SpellID"))
+                if sid <= 0:
+                    continue
+                sname = _clean_field(spell_name_map.get(sid, ""), "|")
+                if tr == 0:
+                    if sname and not sname.startswith("Increased "):
+                        tname = sname
+                    desc = format_spell_desc(
+                        sid, spell_desc_map.get(sid, ""), spell_effects_by_spell, spell_duration_ms_by_spell
+                    )
+                    if desc:
+                        tuse_parts.append(desc if desc.lower().startswith("use:") else f"Use: {desc}")
+                elif tr == 1:
+                    equip_spells.append(sid)
+                    sdesc = (spell_desc_map.get(sid) or "").strip()
+                    if sdesc:
+                        has_described_equip = True
+                    if not tname and sname and not sname.startswith("Increased "):
+                        tname = sname
+            for sid in equip_spells:
+                if has_described_equip and not (spell_desc_map.get(sid) or "").strip():
+                    continue
+                before_keys = set(tstats.keys())
+                apply_spell_auras(sid, spell_effects_by_spell, tstats)
+                if set(tstats.keys()) == before_keys:
+                    desc = format_spell_desc(
+                        sid, spell_desc_map.get(sid, ""), spell_effects_by_spell, spell_duration_ms_by_spell
+                    )
+                    if desc and "Unable to be tracked" not in desc:
+                        tuse_parts.append(desc if desc.lower().startswith("equip:") else f"Equip: {desc}")
+            if tname:
+                armory_items[iid] = {
+                    "id": iid,
+                    "name": tname,
+                    "reqLv": meta["reqLv"],
+                    "ilvl": meta["ilvl"],
+                    "q": meta["q"],
+                    "cid": cid,
+                    "sub": sub,
+                    "inv": inv,
+                    "equipLoc": INVENTORY_TYPE_TO_EQUIPLOC.get(inv, ""),
+                    "bop": meta["bop"],
+                    "allowClass": -1,
+                    "icon": icon,
+                    "setID": 0,
+                    "profSkill": 0,
+                    "profReq": 0,
+                    "dynFlags": 1,
+                    "useText": "; ".join(tuse_parts),
+                    "stats": tstats,
+                }
 
     # Build item -> suffix pool map (deduped by unique pool tuples)
     pool_index_by_tuple: Dict[Tuple[int, ...], int] = {}
     pools_ordered: List[Tuple[int, ...]] = []
     item_pool_idx: Dict[int, int] = {}
-    item_bls_map: Dict[int, List[int]] = {}
 
     for iid in sorted(armory_items):
         bls = resolve_item_suffix_bonus_lists(iid)
         if not bls:
             continue
-        item_bls_map[iid] = bls
         key = tuple(bls)
         pidx = pool_index_by_tuple.get(key)
         if pidx is None:
@@ -836,9 +1200,9 @@ def build_armory_data(
     )
     craft_pools: Dict[int, List[int]] = {}
     for iid in craft_out_ids:
-        bls = item_bls_map.get(iid)
-        if bls:
-            craft_pools[iid] = bls
+        pidx = item_pool_idx.get(iid)
+        if pidx:
+            craft_pools[iid] = list(pools_ordered[pidx - 1])
 
     # Build ItemSet + ItemSetSpell catalog
     set_spells_by_set: Dict[int, List[Dict[str, str]]] = defaultdict(list)
@@ -847,21 +1211,35 @@ def build_armory_data(
         if sid > 0:
             set_spells_by_set[sid].append(r)
 
+    sparse_items_by_set: Dict[int, List[int]] = defaultdict(list)
+    for iid, sp in sparse_db2.items():
+        if iid in armory_items:
+            sid = _safe_int(sp.get("ItemSet"))
+            if sid > 0:
+                sparse_items_by_set[sid].append(iid)
+
     armory_sets: List[Dict[str, Any]] = []
     for s in sorted(set_rows, key=lambda r: _safe_int(r.get("ID"))):
         set_id = _safe_int(s.get("ID"))
         if set_id <= 0:
             continue
         name = _clean_field(s.get("Name_lang") or "", "|~^")
-        if not name:
+        if is_junk_name(name):
             continue
-        s_items = [
+        raw_s_items = [
             _safe_int(s.get(f"ItemID_{i}"))
             for i in range(17)
             if _safe_int(s.get(f"ItemID_{i}")) > 0
         ]
-        # Keep only sets with at least 1 item in armory_items
-        if not any(iid in armory_items for iid in s_items):
+        # Union ItemSparse.ItemSet items (recovers e.g. 2111 The Spiritcaller's Storm)
+        seen_set_item: Set[int] = set()
+        s_items: List[int] = []
+        for x in raw_s_items + sorted(sparse_items_by_set.get(set_id, [])):
+            if x not in seen_set_item and (x in armory_items or x in items_db2):
+                seen_set_item.add(x)
+                s_items.append(x)
+        # Retain sets whose member IDs exist in Armory items or Item_1.60.1.71037.csv
+        if not s_items:
             continue
         bonuses_raw = set_spells_by_set.get(set_id, [])
         if not bonuses_raw:
@@ -874,7 +1252,9 @@ def build_armory_data(
             if thresh <= 0 or spid <= 0 or (thresh, spid) in seen_bonus:
                 continue
             seen_bonus.add((thresh, spid))
-            desc = format_spell_desc(spid, spell_desc_map.get(spid, ""), spell_effects_by_spell)
+            desc = format_spell_desc(
+                spid, spell_desc_map.get(spid, ""), spell_effects_by_spell, spell_duration_ms_by_spell
+            )
             if not desc:
                 desc = _clean_field(spell_name_map.get(spid, ""), "|~^")
             bonuses.append((thresh, spid, desc))
@@ -900,21 +1280,26 @@ def build_armory_data(
                 direct_pairs.append((arg, pts))
             elif et == 3 and arg > 0:  # ITEM_ENCHANTMENT_TYPE_EQUIP_SPELL
                 apply_spell_auras(arg, spell_effects_by_spell, stats)
+            elif et == 2 and pts > 0:  # ITEM_ENCHANTMENT_TYPE_DAMAGE (Scopes / Striking / Impact)
+                dps_equiv = round(pts / 2.5, 1)
+                if dps_equiv > 0:
+                    stats["dps"] = round(stats.get("dps", 0.0) + dps_equiv, 1)
         if direct_pairs:
             apply_direct_stat_pairs(direct_pairs, stats)
         return stats
 
-    def is_junk_name(name: str) -> bool:
-        up = name.upper()
-        return (
-            not name
-            or up.startswith("QA")
-            or "TEST" in up
-            or "[DNT]" in up
-            or "ZZOLD" in up
-            or "DEPRECATED" in up
-            or "DEBUG" in up
-        )
+    def build_enchant_text(er: Dict[str, str]) -> str:
+        base = format_enchant_text(er, spell_effects_by_spell)
+        for i in range(3):
+            et = _safe_int(er.get(f"Effect_{i}"))
+            arg = _safe_int(er.get(f"EffectArg_{i}"))
+            if et == 1 and arg > 0:  # ITEM_ENCHANTMENT_TYPE_COMBAT_SPELL (e.g. Crusader 1900)
+                proc_desc = format_spell_desc(
+                    arg, spell_desc_map.get(arg, ""), spell_effects_by_spell, spell_duration_ms_by_spell
+                )
+                if proc_desc:
+                    return f"Proc: {proc_desc}"
+        return base
 
     def recipe_req_skill(rec: Any) -> int:
         if rec is None:
@@ -964,8 +1349,9 @@ def build_armory_data(
                 "itemID": 0,
                 "reqSkill": recipe_req_skill(rec),
                 "prof": _clean_field(rec.prof or "enchanting", "|"),
+                "bop": 1,
                 "stats": extract_enchant_stats(er),
-                "text": format_enchant_text(er, spell_effects_by_spell),
+                "text": build_enchant_text(er),
             }
             ench_by_slot_key[slot_key] = entry
             inv_key = (eid, cid_e, inv_m)
@@ -987,9 +1373,12 @@ def build_armory_data(
             continue
         if _safe_int(it.get("ClassID")) == 9:  # Skip Recipe/Formula scrolls
             continue
+        if (_safe_int(sp.get("Flags_0")) & 0x10) != 0:
+            continue
         item_name = _clean_field(sp.get("Display_lang") or "", "|")
         if is_junk_name(item_name):
             continue
+        item_bop = 1 if _safe_int(sp.get("Bonding")) in (1, 4, 5) else 0
         for ie_id in item_x_eff_map[iid]:
             ie = item_eff_map.get(ie_id)
             if not ie or _safe_int(ie.get("TriggerType")) != 0:  # ON_USE
@@ -1013,13 +1402,15 @@ def build_armory_data(
                 slot_key = (eid, cid_e, inv_m, sub_m)
                 inv_key = (eid, cid_e, inv_m)
                 rec = recipe_by_output.get(iid)
+                sla_req = sla_ench_by_spell.get(spid)
 
                 existing = ench_by_slot_key.get(slot_key)
-                if existing is None and rec is None:
+                if existing is None and rec is None and sla_req is None:
                     existing = ench_by_inv_key.get(inv_key)
                 if existing is not None:
                     if existing["itemID"] == 0:
                         existing["itemID"] = iid
+                        existing["bop"] = item_bop
                     if rec is not None:
                         rec_sp = rec.spell_id or rec.mp_spell_id or 0
                         if existing["recipeSpellID"] == 0 and rec_sp > 0:
@@ -1028,20 +1419,31 @@ def build_armory_data(
                             existing["prof"] = _clean_field(rec.prof, "|")
                         if existing["reqSkill"] == 0:
                             existing["reqSkill"] = recipe_req_skill(rec)
+                    elif sla_req is not None:
+                        if existing["recipeSpellID"] == 0:
+                            existing["recipeSpellID"] = spid
+                        if not existing["prof"]:
+                            existing["prof"] = "enchanting"
+                        if existing["reqSkill"] == 0:
+                            existing["reqSkill"] = sla_req
                     continue
 
+                entry_rec_sp = (rec.spell_id or rec.mp_spell_id or 0) if rec else (spid if sla_req is not None else 0)
+                entry_prof = _clean_field(rec.prof, "|") if rec else ("enchanting" if sla_req is not None else "")
+                entry_req_sk = recipe_req_skill(rec) if rec else (sla_req if sla_req is not None else 0)
                 entry = {
                     "enchantID": eid,
                     "name": item_name,
                     "classID": cid_e,
                     "invTypeMask": inv_m,
                     "subClassMask": sub_m,
-                    "recipeSpellID": (rec.spell_id or rec.mp_spell_id or 0) if rec else 0,
+                    "recipeSpellID": entry_rec_sp,
                     "itemID": iid,
-                    "reqSkill": recipe_req_skill(rec),
-                    "prof": _clean_field(rec.prof, "|") if rec else "",
+                    "reqSkill": entry_req_sk,
+                    "prof": entry_prof,
+                    "bop": item_bop,
                     "stats": extract_enchant_stats(er),
-                    "text": format_enchant_text(er, spell_effects_by_spell),
+                    "text": build_enchant_text(er),
                 }
                 ench_by_slot_key[slot_key] = entry
                 if inv_key not in ench_by_inv_key:
@@ -1060,7 +1462,6 @@ def build_armory_data(
         bl_to_suffix=bl_to_suffix,
         bl_to_stat_pairs=bl_to_stat_pairs,
         name_desc_map=name_desc_map,
-        item_bls_map=item_bls_map,
         craft_pools=craft_pools,
         armory_sets=armory_sets,
         armory_enchants=armory_enchants,
@@ -1123,12 +1524,11 @@ def verify_armory_data(
     bl_to_suffix: Dict[int, int],
     bl_to_stat_pairs: Dict[int, List[Tuple[int, int]]],
     name_desc_map: Dict[int, str],
-    item_bls_map: Dict[int, List[int]],
     craft_pools: Dict[int, List[int]],
     armory_sets: List[Dict[str, Any]],
     armory_enchants: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Validate all 7 anchor items, suffix pools, sets, and enchants."""
+    """Validate anchor items, suffix pools, Cycle 3 clean-ups, sets, and enchants."""
     failures: List[str] = []
 
     def expect(cond: bool, msg: str) -> None:
@@ -1228,6 +1628,95 @@ def verify_armory_data(
         expect(e_7664["stats"].get("crit") == 14, f"7664 crit={e_7664['stats'].get('crit')} != 14")
         expect("$" not in e_7664["text"], f"7664 unresolved token in text={e_7664['text']!r}")
     expect(not any(e["name"].upper().startswith("QA") for e in armory_enchants), "QA enchant leaked into RAW_ENCHANTS")
+    expect(not any("[PH]" in e["name"].upper() for e in armory_enchants), "[PH] enchant leaked into RAW_ENCHANTS")
+
+    # Cycle 3: Junk filter on RAW_ITEMS
+    for bad_id in (12947, 24358, 20370, 18801, 13716, 5828):
+        expect(bad_id not in armory_items, f"Junk item {bad_id} leaked into RAW_ITEMS")
+
+    # Cycle 3: QualityModifier & separate ranged/wand DPS
+    it_19019 = armory_items.get(19019)
+    expect(it_19019 is not None and 40.0 <= it_19019["stats"].get("dps", 0) <= 44.0,
+           f"19019 Thunderfury dps={it_19019['stats'].get('dps') if it_19019 else None}")
+    it_18608 = armory_items.get(18608)
+    expect(it_18608 is not None and 58.0 <= it_18608["stats"].get("dps", 0) <= 61.0,
+           f"18608 Benediction dps={it_18608['stats'].get('dps') if it_18608 else None}")
+    it_22589 = armory_items.get(22589)
+    expect(it_22589 is not None and 63.0 <= it_22589["stats"].get("dps", 0) <= 66.0,
+           f"22589 Atiesh dps={it_22589['stats'].get('dps') if it_22589 else None}")
+    it_18713 = armory_items.get(18713)
+    expect(it_18713 is not None and 42.0 <= it_18713["stats"].get("dps", 0) <= 46.0,
+           f"18713 Rhok'delar dps={it_18713['stats'].get('dps') if it_18713 else None}")
+    for wid in (11287, 11288):
+        wit = armory_items.get(wid)
+        expect(wit is not None and wit["stats"].get("wandDps", 0) > 0 and wit["stats"].get("dps", 0) == 0,
+               f"Wand {wid} stats={wit['stats'] if wit else None}")
+
+    # Cycle 3: Flags_4 caster/healer weapons & dynFlags
+    for cid_check, exp_sp, exp_heal, exp_dyn in (
+        (22383, 94, 0, 1),
+        (21622, 106, 0, 1),
+        (21273, 108, 0, 1),
+        (21521, 104, 0, 1),
+        (19884, 94, 0, 1),
+        (23451, 106, 0, 1),
+        (249392, 34, 0, 1),
+        (249453, 56, 0, 1),
+        (18608, 65, 130, 2),
+        (21839, 70, 140, 2),
+        (249454, 35, 70, 2),
+    ):
+        cit = armory_items.get(cid_check)
+        expect(cit is not None, f"Missing Flags_4 weapon {cid_check}")
+        if cit:
+            expect(cit["dynFlags"] == exp_dyn, f"{cid_check} dynFlags={cit['dynFlags']} != {exp_dyn}")
+            expect(cit["stats"].get("sp", 0) == exp_sp, f"{cid_check} sp={cit['stats'].get('sp')} != {exp_sp}")
+            expect(cit["stats"].get("heal", 0) == exp_heal, f"{cid_check} heal={cit['stats'].get('heal')} != {exp_heal}")
+    zero_f4 = [
+        iid for iid, it in armory_items.items()
+        if it.get("dynFlags") in (1, 2) and it["cid"] == 2
+        and it["stats"].get("sp", 0) == 0 and it["stats"].get("heal", 0) == 0
+    ]
+    expect(not zero_f4, f"Flags_4 weapons with 0 SP/Heal: {zero_f4[:10]}")
+
+    # Cycle 3: Missing crafted items & Raid trinkets & Passive ItemXItemEffect
+    for cid_req in (11811, 12628, 22762, 22763, 22764, 273904, 273940):
+        expect(cid_req in armory_items, f"Missing crafted item {cid_req}")
+    for tid_use in (18820, 19950, 19339, 21180, 22954, 23027):
+        tit = armory_items.get(tid_use)
+        expect(tit is not None and bool(tit.get("useText")), f"Trinket {tid_use} missing useText")
+    expect(armory_items.get(23206, {}).get("stats", {}).get("undeadAp") == 150, "23206 missing undeadAp=150")
+    expect(armory_items.get(23207, {}).get("stats", {}).get("undeadSp") == 85, "23207 missing undeadSp=85")
+    expect(armory_items.get(12930, {}).get("stats", {}).get("sp") == 15, "12930 Briarwood Reed missing sp=15")
+    expect(armory_items.get(13968, {}).get("stats", {}).get("crit") == 14, "13968 Eye of the Beast missing crit=14")
+    expect(bool(armory_items.get(11815, {}).get("useText")), "11815 Hand of Justice missing useText")
+    expect(armory_items.get(13965, {}).get("stats", {}).get("crit") == 14, "13965 Blackhand's Breadth missing crit=14")
+
+    # Cycle 3: Sets & Class Masks
+    sets_by_id = {s["setID"]: s for s in armory_sets}
+    expect(2111 in sets_by_id and 276538 in sets_by_id[2111]["items"], "Set 2111 missing ItemSparse union items")
+    for req_set in (203, 212, 183, 421, 526, 529):
+        expect(req_set in sets_by_id, f"Missing Classic/Raid set {req_set}")
+    expect(armory_items.get(22498, {}).get("allowClass") == 128, "22498 Frostfire T3 allowClass != 128")
+    expect(armory_items.get(22506, {}).get("allowClass") == 256, "22506 Plagueheart T3 allowClass != 256")
+    for aid, amask in ATIESH_CLASS_MASK.items():
+        expect(armory_items.get(aid, {}).get("allowClass") == amask, f"Atiesh {aid} allowClass != {amask}")
+
+    # Cycle 3: Enchants (BoP, Crit/Haste/Dmg, Crusader, SkillLineAbility 333)
+    ench_by_item = {e["itemID"]: e for e in armory_enchants if e["itemID"] > 0}
+    for bop_item in (19782, 20076, 23545, 11622):
+        expect(ench_by_item.get(bop_item, {}).get("bop") == 1, f"BoP enchant item {bop_item} missing bop=1")
+    for boe_item in (273596, 15564, 18283):
+        expect(ench_by_item.get(boe_item, {}).get("bop") == 0, f"BoE enchant item {boe_item} has bop!=0")
+    expect(ench_by_id.get(8720, {}).get("stats", {}).get("crit") == 28, "8720 Scope +2% Crit missing crit=28")
+    expect(ench_by_id.get(2543, {}).get("stats", {}).get("haste") == 10, "2543 Arcanum of Rapidity haste != 10")
+    expect(ench_by_id.get(931, {}).get("stats", {}).get("haste") == 10, "931 Minor Haste != 10")
+    expect(ench_by_id.get(34, {}).get("stats", {}).get("haste") == 30, "34 Counterweight haste != 30")
+    expect((ench_by_id.get(664, {}).get("stats", {}).get("dps") or 0) > 0, "664 Sniper Scope missing dps")
+    expect((ench_by_id.get(1897, {}).get("stats", {}).get("dps") or 0) > 0, "1897 Superior Striking missing dps")
+    expect("Proc:" in (ench_by_id.get(1900, {}).get("text") or ""), "1900 Crusader missing Proc text")
+    for f_eid in (7655, 7645, 7940, 7941, 7942, 7943):
+        expect(ench_by_id.get(f_eid, {}).get("prof") == "enchanting", f"Forever enchant {f_eid} missing prof=enchanting")
 
     if failures:
         raise RuntimeError("ArmoryData verification FAILED:\n  - " + "\n  - ".join(failures))
@@ -1297,7 +1786,8 @@ def render_armory_lua(
         item_lines.append(
             f"{it['id']}|{it['name']}|{it['reqLv']}|{it['ilvl']}|{it['q']}|"
             f"{it['cid']}|{it['sub']}|{it['inv']}|{it['bop']}|{it['allowClass']}|"
-            f"{it['icon']}|{it['setID']}|{it['profSkill']}|{it['profReq']}|{st}"
+            f"{it['icon']}|{it['setID']}|{it['profSkill']}|{it['profReq']}|"
+            f"{it.get('dynFlags', 0)}|{st}|{it.get('useText', '')}"
         )
 
     suffix_lines: List[str] = []
@@ -1335,7 +1825,7 @@ def render_armory_lua(
         ench_lines.append(
             f"{e['enchantID']}|{e['name']}|{e['classID']}|{e['invTypeMask']}|"
             f"{e['subClassMask']}|{e['recipeSpellID']}|{e['itemID']}|"
-            f"{e['reqSkill']}|{e['prof']}|{st}|{e['text']}"
+            f"{e['reqSkill']}|{e['prof']}|{e.get('bop', 0)}|{st}|{e['text']}"
         )
 
     craft_items_entries = ", ".join(f"[{iid}] = {len(craft_pools[iid])}" for iid in sorted(craft_pools))
@@ -1429,6 +1919,7 @@ local STAT_ID_TO_KEY = {
 	[31] = "hit", [32] = "crit", [36] = "haste", [37] = "expertise", [38] = "ap", [39] = "rap",
 	[43] = "mp5", [45] = "sp", [47] = "spPen",
 	[84] = "holy", [85] = "fire", [86] = "nature", [87] = "frost", [88] = "shadow", [89] = "arcane",
+	[127] = "undeadAp", [128] = "undeadAp", [135] = "undeadSp", [136] = "undeadSp",
 }
 
 local ZERO_STATS = {
@@ -1436,7 +1927,7 @@ local ZERO_STATS = {
 	int = 0, sta = 0, spi = 0, str = 0, agi = 0,
 	hit = 0, crit = 0, haste = 0, expertise = 0, ap = 0, rap = 0,
 	def = 0, dodge = 0, parry = 0, block = 0,
-	mp5 = 0, spPen = 0, dps = 0,
+	mp5 = 0, spPen = 0, undeadSp = 0, undeadAp = 0, dps = 0, wandDps = 0,
 }
 local STATS_MT = { __index = ZERO_STATS }
 
@@ -1462,6 +1953,10 @@ local FALLBACK_SUBCLASSES = {
 
 local loaded = false
 local suffixesLoaded = false
+local stepStage = 1
+local stepChunkIdx = 1
+local stepTotalChunks = 0
+local stepDoneChunks = 0
 local rppByIlvl = {}
 local itemsByID = {}
 local suffixNames = {}
@@ -1476,6 +1971,7 @@ local setsByID = {}
 local setByItemID = {}
 local enchantsList = {}
 local enchantsByID = {}
+local enchantsByEIDList = {}
 
 local function readable(v)
 	local isSec = _G.issecretvalue
@@ -1650,142 +2146,216 @@ function ArmoryData.EnsureSuffixesLoaded()
 	return true
 end
 
-function ArmoryData.EnsureLoaded()
-	if loaded then return true end
-	loaded = true
-
-	-- Ensure lightweight suffix tables are decoded first
-	ArmoryData.EnsureSuffixesLoaded()
-
-	-- 1. RandPropPoints
-	for c = 1, #RAW_RPP do
-		for line in string.gmatch(RAW_RPP[c], "[^\n]+") do
-			local ilvlS, gS, sS, eS = string.match(line, "^([^|]+)|([^|]+)|([^|]+)|([^|]+)$")
-			local ilvl = tonumber(ilvlS)
-			if ilvl then
-				rppByIlvl[ilvl] = {
-					g = splitCSVNums(gS),
-					s = splitCSVNums(sS),
-					e = splitCSVNums(eS),
-				}
-			end
+local function decodeRppChunk(chunk)
+	for line in string.gmatch(chunk, "[^\n]+") do
+		local ilvlS, gS, sS, eS = string.match(line, "^([^|]+)|([^|]+)|([^|]+)|([^|]+)$")
+		local ilvl = tonumber(ilvlS)
+		if ilvl then
+			rppByIlvl[ilvl] = {
+				g = splitCSVNums(gS),
+				s = splitCSVNums(sS),
+				e = splitCSVNums(eS),
+			}
 		end
 	end
+end
 
-	-- 2. Items
-	for c = 1, #RAW_ITEMS do
-		for line in string.gmatch(RAW_ITEMS[c], "[^\n]+") do
-			local idS, name, reqLvS, ilvlS, qS, cidS, subS, invS, bopS, allowS, iconS, setS, pSkillS, pReqS, statS =
-				string.match(line, "^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|(.*)$")
-			local id = tonumber(idS)
-			if id then
-				local inv = tonumber(invS) or 0
-				itemsByID[id] = {
-					id = id,
-					name = name,
-					reqLv = tonumber(reqLvS) or 0,
-					ilvl = tonumber(ilvlS) or 0,
-					q = tonumber(qS) or 0,
-					cid = tonumber(cidS) or 0,
-					sub = tonumber(subS) or 0,
-					_inv = inv,
-					equipLoc = INV_TO_EQUIPLOC[inv] or "",
-					bop = (bopS == "1"),
-					allowClass = tonumber(allowS) or -1,
-					icon = tonumber(iconS) or 0,
-					setID = tonumber(setS) or 0,
-					profSkill = tonumber(pSkillS) or 0,
-					profReq = tonumber(pReqS) or 0,
-					stats = parseStatsStr(statS),
-				}
-			end
+local function decodeItemChunk(chunk)
+	for line in string.gmatch(chunk, "[^\n]+") do
+		local idS, name, reqLvS, ilvlS, qS, cidS, subS, invS, bopS, allowS, iconS, setS, pSkillS, pReqS, dynS, statS, useText =
+			string.match(line, "^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|(.*)$")
+		local id = tonumber(idS)
+		if id then
+			local inv = tonumber(invS) or 0
+			local parsedStats = parseStatsStr(statS)
+			local wDps = parsedStats.wandDps
+			itemsByID[id] = {
+				id = id,
+				name = name,
+				reqLv = tonumber(reqLvS) or 0,
+				ilvl = tonumber(ilvlS) or 0,
+				q = tonumber(qS) or 0,
+				cid = tonumber(cidS) or 0,
+				sub = tonumber(subS) or 0,
+				_inv = inv,
+				equipLoc = INV_TO_EQUIPLOC[inv] or "",
+				bop = (bopS == "1"),
+				allowClass = tonumber(allowS) or -1,
+				icon = tonumber(iconS) or 0,
+				setID = tonumber(setS) or 0,
+				profSkill = tonumber(pSkillS) or 0,
+				profReq = tonumber(pReqS) or 0,
+				dynFlags = tonumber(dynS) or 0,
+				wandDps = (wDps and wDps > 0) and wDps or nil,
+				useText = (useText and useText ~= "") and useText or nil,
+				stats = parsedStats,
+			}
 		end
 	end
+end
 
-	-- 3. Craft Suffix Pools
-	for c = 1, #RAW_CRAFT_POOLS do
-		for line in string.gmatch(RAW_CRAFT_POOLS[c], "[^\n]+") do
-			local idS, cntS, blsS = string.match(line, "^([^|]+)|([^|]+)|(.*)$")
-			local id = tonumber(idS)
-			if id then
-				craftPoolRaw[id] = {
-					count = tonumber(cntS) or 0,
-					bls = splitCSVNums(blsS),
-				}
-			end
+local function decodeCraftPoolChunk(chunk)
+	for line in string.gmatch(chunk, "[^\n]+") do
+		local idS, cntS, blsS = string.match(line, "^([^|]+)|([^|]+)|(.*)$")
+		local id = tonumber(idS)
+		if id then
+			craftPoolRaw[id] = {
+				count = tonumber(cntS) or 0,
+				bls = splitCSVNums(blsS),
+			}
 		end
 	end
+end
 
-	-- 4. Sets
-	for c = 1, #RAW_SETS do
-		for line in string.gmatch(RAW_SETS[c], "[^\n]+") do
-			local setS, name, itemsS, bonusesS = string.match(line, "^([^|]+)|([^|]*)|([^|]*)|(.*)$")
-			local setID = tonumber(setS)
-			if setID then
-				local sItems = splitCSVNums(itemsS)
-				local bonuses = {}
-				if bonusesS and bonusesS ~= "" then
-					for seg in string.gmatch(bonusesS, "[^~]+") do
-						local thS, spS, txt = string.match(seg, "^([^%^]+)%^([^%^]+)%^(.*)$")
-						local th = tonumber(thS)
-						local spid = tonumber(spS)
-						if th and spid then
-							bonuses[#bonuses + 1] = {
-								threshold = th,
-								spellID = spid,
-								text = txt or "",
-							}
-						end
+local function decodeSetChunk(chunk)
+	for line in string.gmatch(chunk, "[^\n]+") do
+		local setS, name, itemsS, bonusesS = string.match(line, "^([^|]+)|([^|]*)|([^|]*)|(.*)$")
+		local setID = tonumber(setS)
+		if setID then
+			local sItems = splitCSVNums(itemsS)
+			local bonuses = {}
+			if bonusesS and bonusesS ~= "" then
+				for seg in string.gmatch(bonusesS, "[^~]+") do
+					local thS, spS, txt = string.match(seg, "^([^%^]+)%^([^%^]+)%^(.*)$")
+					local th = tonumber(thS)
+					local spid = tonumber(spS)
+					if th and spid then
+						bonuses[#bonuses + 1] = {
+							threshold = th,
+							spellID = spid,
+							text = txt or "",
+						}
 					end
 				end
-				local rec = {
-					setID = setID,
-					name = name,
-					items = sItems,
-					bonuses = bonuses,
-				}
-				setsByID[setID] = rec
-				for i = 1, #sItems do
-					setByItemID[sItems[i]] = rec
+			end
+			local rec = {
+				setID = setID,
+				name = name,
+				items = sItems,
+				bonuses = bonuses,
+			}
+			setsByID[setID] = rec
+			for i = 1, #sItems do
+				setByItemID[sItems[i]] = rec
+			end
+		end
+	end
+end
+
+local function decodeEnchantChunk(chunk)
+	for line in string.gmatch(chunk, "[^\n]+") do
+		local eidS, name, cidS, invMS, subMS, recS, itemS, reqSkS, prof, bopS, statS, text =
+			string.match(line, "^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|(.*)$")
+		local eid = tonumber(eidS)
+		if eid then
+			local txt = text or ""
+			local rec = {
+				enchantID = eid,
+				name = name,
+				classID = tonumber(cidS) or -1,
+				invTypeMask = tonumber(invMS) or 0,
+				subClassMask = tonumber(subMS) or 0,
+				recipeSpellID = tonumber(recS) or 0,
+				itemID = tonumber(itemS) or 0,
+				reqSkill = tonumber(reqSkS) or 0,
+				prof = prof or "",
+				bop = (bopS == "1"),
+				stats = parseStatsStr(statS),
+				text = txt,
+				useText = (string.sub(txt, 1, 5) == "Proc:") and txt or nil,
+			}
+			enchantsList[#enchantsList + 1] = rec
+			if not enchantsByID[eid] then
+				enchantsByID[eid] = rec
+			end
+			local bucket = enchantsByEIDList[eid]
+			if not bucket then
+				bucket = {}
+				enchantsByEIDList[eid] = bucket
+			end
+			bucket[#bucket + 1] = rec
+		end
+	end
+end
+
+local function decodeStep(budgetMs, syncAll)
+	if loaded then return true, 1 end
+	ArmoryData.EnsureSuffixesLoaded()
+
+	if stepTotalChunks == 0 then
+		stepTotalChunks = (RAW_RPP and #RAW_RPP or 0)
+			+ (RAW_ITEMS and #RAW_ITEMS or 0)
+			+ (RAW_CRAFT_POOLS and #RAW_CRAFT_POOLS or 0)
+			+ (RAW_SETS and #RAW_SETS or 0)
+			+ (RAW_ENCHANTS and #RAW_ENCHANTS or 0)
+		if stepTotalChunks == 0 then
+			stepTotalChunks = 1
+		end
+	end
+
+	local hasProfiler = (not syncAll) and readable(_G.debugprofilestop) and type(_G.debugprofilestop) == "function"
+	local startMs = hasProfiler and _G.debugprofilestop() or 0
+	local chunksThisStep = 0
+	local maxNoProfChunks = (not syncAll) and math.max(1, math.floor(budgetMs * 2)) or 0
+
+	while stepStage <= 5 do
+		local arr, fn
+		if stepStage == 1 then
+			arr, fn = RAW_RPP, decodeRppChunk
+		elseif stepStage == 2 then
+			arr, fn = RAW_ITEMS, decodeItemChunk
+		elseif stepStage == 3 then
+			arr, fn = RAW_CRAFT_POOLS, decodeCraftPoolChunk
+		elseif stepStage == 4 then
+			arr, fn = RAW_SETS, decodeSetChunk
+		else
+			arr, fn = RAW_ENCHANTS, decodeEnchantChunk
+		end
+
+		if not arr or stepChunkIdx > #arr then
+			if stepStage == 1 then RAW_RPP = nil
+			elseif stepStage == 2 then RAW_ITEMS = nil
+			elseif stepStage == 3 then RAW_CRAFT_POOLS = nil
+			elseif stepStage == 4 then RAW_SETS = nil
+			elseif stepStage == 5 then RAW_ENCHANTS = nil
+			end
+			stepStage = stepStage + 1
+			stepChunkIdx = 1
+		else
+			local chunk = arr[stepChunkIdx]
+			arr[stepChunkIdx] = nil
+			stepChunkIdx = stepChunkIdx + 1
+			if chunk then
+				fn(chunk)
+			end
+			stepDoneChunks = stepDoneChunks + 1
+			chunksThisStep = chunksThisStep + 1
+
+			if not syncAll then
+				if hasProfiler then
+					if (_G.debugprofilestop() - startMs) >= budgetMs then
+						return false, math.min(0.99, stepDoneChunks / stepTotalChunks)
+					end
+				elseif chunksThisStep >= maxNoProfChunks then
+					return false, math.min(0.99, stepDoneChunks / stepTotalChunks)
 				end
 			end
 		end
 	end
 
-	-- 5. Enchants & Armor Kits
-	for c = 1, #RAW_ENCHANTS do
-		for line in string.gmatch(RAW_ENCHANTS[c], "[^\n]+") do
-			local eidS, name, cidS, invMS, subMS, recS, itemS, reqSkS, prof, statS, text =
-				string.match(line, "^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|(.*)$")
-			local eid = tonumber(eidS)
-			if eid then
-				local rec = {
-					enchantID = eid,
-					name = name,
-					classID = tonumber(cidS) or -1,
-					invTypeMask = tonumber(invMS) or 0,
-					subClassMask = tonumber(subMS) or 0,
-					recipeSpellID = tonumber(recS) or 0,
-					itemID = tonumber(itemS) or 0,
-					reqSkill = tonumber(reqSkS) or 0,
-					prof = prof or "",
-					stats = parseStatsStr(statS),
-					text = text or "",
-				}
-				enchantsList[#enchantsList + 1] = rec
-				if not enchantsByID[eid] then
-					enchantsByID[eid] = rec
-				end
-			end
-		end
-	end
+	loaded = true
+	return true, 1
+end
 
-	-- Free remaining raw string tables once decoded
-	RAW_RPP = nil
-	RAW_ITEMS = nil
-	RAW_CRAFT_POOLS = nil
-	RAW_SETS = nil
-	RAW_ENCHANTS = nil
+function ArmoryData.EnsureLoadedStep(budgetMs)
+	if loaded then return true, 1 end
+	local b = (readable(budgetMs) and type(budgetMs) == "number" and budgetMs > 0) and budgetMs or 3.5
+	return decodeStep(b, false)
+end
+
+function ArmoryData.EnsureLoaded()
+	if loaded then return true end
+	decodeStep(0, true)
 	return true
 end
 
@@ -1913,40 +2483,48 @@ function ArmoryData.ResolveSuffixFromLink(link)
 	local payload = string.match(link, "|Hitem:([^|]+)|h") or string.match(link, "^item:(.+)$")
 	if not payload then return nil, nil, nil end
 
-	local fields = {}
 	local pos = 1
 	local len = #payload
+	local fieldIdx = 0
+	local itemID = nil
+	local legSuf = nil
+	local numBonus = 0
+	local bonusSuf = 0
 	while pos <= len + 1 do
 		local sep = string.find(payload, ":", pos, true)
+		local fStart = pos
+		local fEnd
 		if sep then
-			fields[#fields + 1] = string.sub(payload, pos, sep - 1)
+			fEnd = sep - 1
 			pos = sep + 1
 		else
-			fields[#fields + 1] = string.sub(payload, pos)
-			break
+			fEnd = len
+			pos = len + 2
 		end
-	end
-
-	local itemID = tonumber(fields[1])
-	if not itemID or itemID <= 0 then return nil, nil, nil end
-
-	local suffixID = 0
-	local numBonus = tonumber(fields[13]) or 0
-	if numBonus > 0 then
-		for i = 1, numBonus do
-			local bl = tonumber(fields[13 + i])
+		fieldIdx = fieldIdx + 1
+		if fieldIdx == 1 then
+			itemID = tonumber(string.sub(payload, fStart, fEnd))
+			if not itemID or itemID <= 0 then return nil, nil, nil end
+		elseif fieldIdx == 7 then
+			legSuf = tonumber(string.sub(payload, fStart, fEnd))
+		elseif fieldIdx == 13 then
+			numBonus = tonumber(string.sub(payload, fStart, fEnd)) or 0
+			if numBonus <= 0 then
+				break
+			end
+		elseif fieldIdx > 13 then
+			local bl = tonumber(string.sub(payload, fStart, fEnd))
 			if bl and blToSuffix[bl] then
-				suffixID = blToSuffix[bl]
+				bonusSuf = blToSuffix[bl]
+				break
+			end
+			if fieldIdx >= 13 + numBonus then
 				break
 			end
 		end
 	end
-	if suffixID == 0 then
-		local leg = tonumber(fields[7])
-		if leg and leg ~= 0 then
-			suffixID = leg
-		end
-	end
+
+	local suffixID = (bonusSuf ~= 0) and bonusSuf or ((legSuf and legSuf ~= 0) and legSuf or 0)
 	return itemID, 0, suffixID
 end
 
@@ -1968,10 +2546,54 @@ function ArmoryData.GetSetForItem(itemID)
 	return nil
 end
 
-function ArmoryData.GetEnchantByID(enchantID)
+local function enchantMatchesSlot(e, inv, targetClass, subNum, fallbackSubs)
+	if e.classID ~= -1 and e.classID ~= targetClass then
+		return false
+	end
+	if e.invTypeMask > 0 then
+		local slotOK
+		if inv == 5 or inv == 20 then
+			slotOK = hasBit(e.invTypeMask, 5) or hasBit(e.invTypeMask, 20)
+		else
+			slotOK = hasBit(e.invTypeMask, inv)
+		end
+		if slotOK and subNum ~= nil and e.subClassMask > 0 then
+			slotOK = hasBit(e.subClassMask, subNum)
+		end
+		return slotOK
+	elseif e.subClassMask > 0 then
+		if subNum ~= nil then
+			return hasBit(e.subClassMask, subNum)
+		elseif fallbackSubs then
+			for j = 1, #fallbackSubs do
+				if hasBit(e.subClassMask, fallbackSubs[j]) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+function ArmoryData.GetEnchantByID(enchantID, equipLoc)
 	if not readable(enchantID) or type(enchantID) ~= "number" or enchantID <= 0 then return nil end
+	if not readable(equipLoc) then equipLoc = nil end
 	ArmoryData.EnsureLoaded()
-	return enchantsByID[math.floor(enchantID)]
+	local eid = math.floor(enchantID)
+	if type(equipLoc) == "string" and equipLoc ~= "" then
+		local inv = EQUIPLOC_TO_INV[equipLoc]
+		local bucket = inv and enchantsByEIDList[eid] or nil
+		if bucket and #bucket > 1 then
+			local targetClass = WEAPON_EQUIPLOCS[equipLoc] and 2 or 4
+			local fallbackSubs = FALLBACK_SUBCLASSES[equipLoc]
+			for i = 1, #bucket do
+				if enchantMatchesSlot(bucket[i], inv, targetClass, nil, fallbackSubs) then
+					return bucket[i]
+				end
+			end
+		end
+	end
+	return enchantsByID[eid]
 end
 
 function ArmoryData.GetEnchantsForSlot(equipLoc, classID, subClassID)
@@ -1991,35 +2613,8 @@ function ArmoryData.GetEnchantsForSlot(equipLoc, classID, subClassID)
 
 	for i = 1, #enchantsList do
 		local e = enchantsList[i]
-		local classOK = (e.classID == -1 or e.classID == targetClass)
-		if classOK then
-			local slotOK = false
-			if e.invTypeMask > 0 then
-				if inv == 5 or inv == 20 then
-					slotOK = hasBit(e.invTypeMask, 5) or hasBit(e.invTypeMask, 20)
-				else
-					slotOK = hasBit(e.invTypeMask, inv)
-				end
-				if slotOK and subNum ~= nil and e.subClassMask > 0 then
-					slotOK = hasBit(e.subClassMask, subNum)
-				end
-			else
-				if e.subClassMask > 0 then
-					if subNum ~= nil then
-						slotOK = hasBit(e.subClassMask, subNum)
-					elseif fallbackSubs then
-						for j = 1, #fallbackSubs do
-							if hasBit(e.subClassMask, fallbackSubs[j]) then
-								slotOK = true
-								break
-							end
-						end
-					end
-				end
-			end
-			if slotOK then
-				out[#out + 1] = e
-			end
+		if enchantMatchesSlot(e, inv, targetClass, subNum, fallbackSubs) then
+			out[#out + 1] = e
 		end
 	end
 	return out

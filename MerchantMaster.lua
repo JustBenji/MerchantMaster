@@ -100,6 +100,81 @@ local app = {
 	ui = {},
 }
 
+local armoryRecipeItemSet
+local function getArmoryRecipeItemSet()
+	if armoryRecipeItemSet then return armoryRecipeItemSet end
+	local set = {}
+	local dataMod = ns.ArmoryData
+	if type(ns.RECIPES) == "table" then
+		for _, r in pairs(ns.RECIPES) do
+			if type(r) == "table" then
+				local outID = tonumber(r.outputItemID)
+				local isArmoryRec = r.isEnchant
+					or (outID and outID > 0 and dataMod and dataMod.GetItem and dataMod.GetItem(outID) ~= nil)
+					or (outID and outID > 0 and ns.DE_ITEM_META and ns.DE_ITEM_META[outID] and (ns.DE_ITEM_META[outID].c == 2 or ns.DE_ITEM_META[outID].c == 4))
+				if isArmoryRec then
+					if outID and outID > 0 then set[outID] = true end
+					if type(r.reagents) == "table" then
+						for _, rg in ipairs(r.reagents) do
+							local rgID = tonumber(type(rg) == "table" and (rg.itemID or rg[1]) or rg)
+							if rgID and rgID > 0 then set[rgID] = true end
+						end
+					end
+				end
+			end
+		end
+	end
+	if dataMod and type(dataMod.GetEnchantsForSlot) == "function" then
+		for _, eqLoc in ipairs({
+			"INVTYPE_HEAD", "INVTYPE_NECK", "INVTYPE_SHOULDER", "INVTYPE_CLOAK", "INVTYPE_CHEST",
+			"INVTYPE_WRIST", "INVTYPE_HAND", "INVTYPE_LEGS", "INVTYPE_FEET",
+			"INVTYPE_WEAPON", "INVTYPE_2HWEAPON", "INVTYPE_SHIELD", "INVTYPE_HOLDABLE", "INVTYPE_RANGED",
+		}) do
+			for _, enc in ipairs(dataMod.GetEnchantsForSlot(eqLoc) or {}) do
+				if type(enc) == "table" then
+					local eid = tonumber(enc.itemID)
+					if eid and eid > 0 then set[eid] = true end
+				end
+			end
+		end
+	end
+	armoryRecipeItemSet = set
+	return set
+end
+
+local function isArmoryRelevantItemID(id)
+	if type(id) ~= "number" or id <= 0 then return false end
+	local dataMod = ns.ArmoryData
+	if dataMod and type(dataMod.GetItem) == "function" and dataMod.GetItem(id) ~= nil then
+		return true
+	end
+	return getArmoryRecipeItemSet()[id] == true
+end
+
+local function isArmoryInvalidationReason(reason, itemIDs)
+	if reason == "equipment" or reason == "armory_db" or reason == "economy" or reason == "snapshot" or reason == "ah_scan" then
+		return true
+	end
+	if reason == "prices" then
+		if itemIDs == nil then return true end
+		local dataMod = ns.ArmoryData
+		if not (dataMod and type(dataMod.IsLoaded) == "function" and dataMod.IsLoaded()) then
+			return false
+		end
+		if type(itemIDs) == "table" then
+			local idTable = (type(itemIDs.ids) == "table") and itemIDs.ids or itemIDs
+			for key, value in pairs(idTable) do
+				local id = type(value) == "number" and value or (value and key)
+				if isArmoryRelevantItemID(id) then return true end
+			end
+		elseif type(itemIDs) == "number" then
+			return isArmoryRelevantItemID(itemIDs)
+		end
+		return false
+	end
+	return false
+end
+
 function app.invalidateRecipeStats(reason, itemIDs)
 	if reason == "sellers" then return end
 	if reason == "ownership" then
@@ -150,7 +225,7 @@ function app.invalidateRecipeStats(reason, itemIDs)
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
 			app.stockPortfolioProvider.Invalidate(reason, itemIDs)
 		end
-		if app.armoryProvider and app.armoryProvider.Invalidate then
+		if app.armoryProvider and app.armoryProvider.Invalidate and isArmoryInvalidationReason(reason, itemIDs) then
 			app.armoryProvider.Invalidate(reason, itemIDs)
 		end
 	end
@@ -168,8 +243,11 @@ function app.bindRecipeStatsInvalidation()
 		if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate(reason, itemIDs) end
 		if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate(reason, itemIDs) end
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate(reason, itemIDs) end
-		if app.armoryProvider and app.armoryProvider.Invalidate then app.armoryProvider.Invalidate(reason, itemIDs) end
-		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "watchlist" or app.activeTab == "stock_portfolio" or app.activeTab == "armory")
+		if app.armoryProvider and app.armoryProvider.Invalidate and isArmoryInvalidationReason(reason, itemIDs) then
+			app.armoryProvider.Invalidate(reason, itemIDs)
+		end
+		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "watchlist" or app.activeTab == "stock_portfolio")
+			or (app.activeTab == "armory" and panel and panel:IsShown() and isArmoryInvalidationReason(reason, itemIDs))
 			or (app.activeTab == "all_items" and (reason == nil or reason == "ownership" or reason == "prices" or reason == "items" or reason == "snapshot"))
 		if wantsRefresh and app.scheduleRecipeRefresh then app.scheduleRecipeRefresh(reason) end
 	end
@@ -3439,7 +3517,6 @@ function app.refreshCurrencyUI()
 	if ns.Watchlist and ns.Watchlist.Invalidate then ns.Watchlist.Invalidate() end
 	if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate() end
 	if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate() end
-	if app.armoryProvider and app.armoryProvider.Invalidate then app.armoryProvider.Invalidate("currency") end
 	if ns.SuperList and ns.SuperList.RefreshQuickLook then ns.SuperList.RefreshQuickLook() end
 	if app.ui and app.ui.cartBuyerModal and app.ui.cartBuyerModal.Render then app.ui.cartBuyerModal.Render() end
 	app._shoppingSyncSig = nil
@@ -4896,6 +4973,9 @@ do
 		end
 		if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then
 			ns.MinimizedBar.Refresh()
+		end
+		if app.armoryProvider and type(app.armoryProvider.OnScanStateChanged) == "function" then
+			pcall(app.armoryProvider.OnScanStateChanged, marketState)
 		end
 	end
 end
@@ -6818,9 +6898,20 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 			end
 			if tbl.ruledVLines then
 				local showV = (style == "t5_ruled")
-				local activeLen = #(tbl.columns or columns)
+				local activeCols = tbl.columns or columns
+				local activeLen = #activeCols
+				if showV and tbl.skinFrame then
+					for i = 2, activeLen do
+						if isRuledGroupCol(i, activeLen) and tbl.colX[i] and not tbl.ruledVLines[i] then
+							local ln = tbl.skinFrame:CreateTexture(nil, "ARTWORK", nil, 1)
+							ln:SetWidth(1)
+							ln:Hide()
+							tbl.ruledVLines[i] = ln
+						end
+					end
+				end
 				for i, ln in pairs(tbl.ruledVLines) do
-					if showV and i <= activeLen and tbl.colX[i] then
+					if showV and i <= activeLen and isRuledGroupCol(i, activeLen) and tbl.colX[i] then
 						ln:ClearAllPoints()
 						ln:SetPoint("TOPLEFT", tbl.inset, "TOPLEFT", tbl.colX[i] + 3, 0)
 						ln:SetPoint("BOTTOMLEFT", tbl.inset, "BOTTOMLEFT", tbl.colX[i] + 3, 2)
@@ -6867,6 +6958,16 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 					btn.fs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], mutedCol[4] or 1)
 					btn.bg:SetColorTexture(0, 0, 0, 0)
 				end
+				if btn.hl then
+					if col.noSort then
+						btn.hl:SetColorTexture(0, 0, 0, 0)
+						btn.hl:Hide()
+					else
+						local hc = (pal and pal.glassHover) or { 1, 1, 1, 0.06 }
+						btn.hl:SetColorTexture(hc[1], hc[2], hc[3], hc[4] or 0.06)
+						btn.hl:Show()
+					end
+				end
 				if btn.sep and pal then
 					if style == "t5_ruled" and isRuledGroupCol(i, activeCount) then
 						btn.sep:SetColorTexture(fb[1], fb[2], fb[3], 0.42)
@@ -6906,14 +7007,20 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 		local hl = btn:CreateTexture(nil, "HIGHLIGHT")
 		hl:SetAllPoints()
 		local hc = (ns.Theme.PALETTE and ns.Theme.PALETTE.glassHover) or { 1, 1, 1, 0.06 }
-		hl:SetColorTexture(hc[1], hc[2], hc[3], hc[4] or 0.06)
+		if col.noSort then
+			hl:SetColorTexture(0, 0, 0, 0)
+			hl:Hide()
+		else
+			hl:SetColorTexture(hc[1], hc[2], hc[3], hc[4] or 0.06)
+		end
+		btn.hl = hl
 		btn.fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		btn.fs:SetPoint("LEFT", 3, 0)
 		btn.fs:SetPoint("RIGHT", -3, 0)
 		btn.fs:SetJustifyH(col.align)
 		btn.fs:SetWordWrap(false)
 		applySafeFont(btn.fs, 11, "regular")
-		if tabKey and col.key then
+		if tabKey and col.key and not col.noSort then
 			btn:SetScript("OnClick", function()
 				local st = app.sortState[tabKey]
 				if not st then return end
@@ -7078,7 +7185,13 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 		if cardMode or not (cell and col and col.align == "RIGHT") then return end
 		if cell._mmInsetWrapped then return end
 		local objType = cell.GetObjectType and cell:GetObjectType()
-		if objType ~= "FontString" then return end
+		if objType ~= "FontString" then
+			if type(cell) == "table" and cell.fs and cell.fs.SetPoint then
+				cell._mmInsetWrapped = true
+				cell.fs:SetPoint("RIGHT", -3, 0)
+			end
+			return
+		end
 		cell._mmInsetWrapped = true
 		cell._mmCellInset = 3
 		local origSetPoint = cell.SetPoint
@@ -7111,10 +7224,16 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 	linearView:SetElementInitializer("Button", function(r, data)
 		local firstInit = (r.cells == nil)
 		initRowFn(r, data, tbl)
-		if firstInit and r.cells then
+		if r.cells then
+			local activeCols = tbl.columns or columns
 			for idx, cell in ipairs(r.cells) do
-				applyNumericCellInset(cell, tbl.columns[idx], tbl.colX[idx])
+				local col = activeCols[idx]
+				if col and not cell._mmInsetWrapped then
+					applyNumericCellInset(cell, col, tbl.colX and tbl.colX[idx])
+				end
 			end
+		end
+		if firstInit and r.cells then
 			if not (opts and opts.preparedCells) then
 				for _, cell in ipairs(r.cells) do
 					local fs = (type(cell) == "table" and cell.fs) or cell
@@ -19160,14 +19279,7 @@ function app.openArmoryRecipeTab(recipeOrName, targetTab)
 			or (recipeOrName.itemID and ns.ItemName and ns.ItemName(recipeOrName.itemID))
 			or ""
 	end
-	local dest = targetTab
-	if not dest then
-		if type(recipeOrName) == "table" and (recipeOrName.source == "camp" or recipeOrName.kind == "favor") then
-			dest = "rep"
-		else
-			dest = "recipes"
-		end
-	end
+	local dest = targetTab or "recipes"
 	local db = MerchantMasterDB
 	if type(db) == "table" then
 		if dest == "recipes" then
@@ -19178,6 +19290,17 @@ function app.openArmoryRecipeTab(recipeOrName, targetTab)
 			db.bisOnly = false
 			db.demandFilter = "all"
 			db.craftableFilter = "all"
+			db.merchantVendorOnly = false
+			db.sourceFilter = "all"
+			db.superListSkillMin = nil
+			db.superListSkillMax = nil
+			db.superListSources = {}
+			db.superListItemCategory = "all"
+			if type(db.recipeSources) == "table" then
+				wipe(db.recipeSources)
+			else
+				db.recipeSources = {}
+			end
 		elseif dest == "rep" then
 			db.profFilter = "all"
 			db.unlockFilter = "all"
@@ -19185,12 +19308,18 @@ function app.openArmoryRecipeTab(recipeOrName, targetTab)
 			db.repRankFilter = "all"
 		end
 	end
+	if app.activeTab == "armory" and not app._armoryPendingClearSearch and app.ui and app.ui.searchBox then
+		app._armorySavedSearch = (app.ui.searchBox.GetText and app.ui.searchBox:GetText()) or ""
+	end
 	if app.ui and app.ui.searchBox and name ~= "" then
 		app.ui.searchBox._lastSearchText = name
 		if app.ui.searchBox.SetText then
 			app.ui.searchBox:SetText(name)
 		end
+		if app.ui.searchBox.placeholder then app.ui.searchBox.placeholder:Hide() end
+		if app.ui.searchBox._mmClearBtn then app.ui.searchBox._mmClearBtn:Show() end
 		app._armoryPendingClearSearch = name
+		app._armoryPendingRecipeTab = dest
 	end
 	app.setTab(dest)
 end
@@ -19201,7 +19330,6 @@ function app.buildArmoryContext(opts)
 	for k, v in pairs(opts) do o[k] = v end
 	local ctx = app.buildSuperListContext(o)
 	ctx.econInfo = opts.econInfo or (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()) or ctx.econInfo
-	ctx.scanBanner = opts.scanBanner
 	ctx.search = opts.search ~= nil and opts.search or ctx.search
 	ctx.priceBank = app.getUIPriceBank and app.getUIPriceBank() or app.uiPriceBank
 	ctx.charKey = app.charKey
@@ -19215,10 +19343,6 @@ function app.buildArmoryContext(opts)
 	ctx.searchAH = function(...) return app.searchAH(...) end
 	ctx.createSortableTable = createSortableTable
 	ctx.isActive = function() return panel:IsShown() and app.activeTab == "armory" end
-	ctx.moneyText = moneyText
-	ctx.atAH = atAH
-	ctx.refresh = function() return app.refresh() end
-	ctx.statusText = app.ui and app.ui.statusText or nil
 	return ctx
 end
 
@@ -23694,6 +23818,7 @@ function app.setTab(tab)
 	if tab ~= "deep_analysis" and not app._deepAnalysisKeepingStack then
 		app._deepAnalysisStack = nil
 	end
+	local prevTab = app.activeTab
 	app.activeTab = tab
 	if type(tab) == "string" and tab:sub(1, 5) == "prof_" then
 		app._profPreviewCleared = false
@@ -23703,14 +23828,40 @@ function app.setTab(tab)
 		winChrome.window:SetMinimumWidth(1320)
 	end
 	if db and tab ~= "deep_analysis" then db.activeTab = tab end
-	if tab == "armory" and app._armoryPendingClearSearch and app.ui and app.ui.searchBox then
+	if app.ui and app.ui.searchBox then
 		local curTxt = (app.ui.searchBox.GetText and app.ui.searchBox:GetText()) or ""
-		if curTxt == app._armoryPendingClearSearch then
-			app.resetSearchBox(app.ui.searchBox)
+		if app._armoryPendingClearSearch and prevTab == (app._armoryPendingRecipeTab or "recipes") and tab ~= prevTab then
+			if curTxt == app._armoryPendingClearSearch then
+				if tab == "armory" and type(app._armorySavedSearch) == "string" and app._armorySavedSearch ~= "" then
+					app.ui.searchBox._searchSeq = (app.ui.searchBox._searchSeq or 0) + 1
+					app.ui.searchBox._lastSearchText = app._armorySavedSearch
+					if app.ui.searchBox.SetText then app.ui.searchBox:SetText(app._armorySavedSearch) end
+					if app.ui.searchBox.placeholder then app.ui.searchBox.placeholder:Hide() end
+					if app.ui.searchBox._mmClearBtn then app.ui.searchBox._mmClearBtn:Show() end
+					app._armorySavedSearch = nil
+				else
+					app.resetSearchBox(app.ui.searchBox)
+				end
+			else
+				app._armorySavedSearch = nil
+			end
+			app._armoryPendingClearSearch = nil
+			app._armoryPendingRecipeTab = nil
+		elseif tab == "armory" and type(app._armorySavedSearch) == "string" and app._armorySavedSearch ~= "" and curTxt == "" then
+			app.ui.searchBox._searchSeq = (app.ui.searchBox._searchSeq or 0) + 1
+			app.ui.searchBox._lastSearchText = app._armorySavedSearch
+			if app.ui.searchBox.SetText then app.ui.searchBox:SetText(app._armorySavedSearch) end
+			if app.ui.searchBox.placeholder then app.ui.searchBox.placeholder:Hide() end
+			if app.ui.searchBox._mmClearBtn then app.ui.searchBox._mmClearBtn:Show() end
+			app._armorySavedSearch = nil
+		elseif tab ~= "armory" and tab ~= "recipes" and tab ~= "rep" then
+			app._armoryPendingClearSearch = nil
+			app._armoryPendingRecipeTab = nil
+			if curTxt ~= "" then app._armorySavedSearch = nil end
 		end
-		app._armoryPendingClearSearch = nil
 	elseif tab ~= "recipes" and tab ~= "rep" then
 		app._armoryPendingClearSearch = nil
+		app._armoryPendingRecipeTab = nil
 	end
 	if not panel:IsShown() then return end
 	if app.ui and app.ui.searchBox then
@@ -23773,8 +23924,16 @@ function app.resetPageFilters(defaults)
 	app.ui.recDemandFilterBtn:SetText(findLabel(ns.DEMAND_FILTERS, db.demandFilter))
 end
 
+function app.resetArmoryFilters()
+	app.resetSearchBox(app.ui and app.ui.searchBox)
+	if app.armoryProvider and app.armoryProvider.ResetFilters then
+		app.armoryProvider.ResetFilters()
+	end
+	return app.refresh()
+end
+
 function app.resetCurrentViewFilters()
-	local methods = { dashboard = "resetDashboardFilters", recipes = "resetSuperListFilters", watchlist = "resetWatchlistFilters", profit_spread = "resetSpreadFilters",
+	local methods = { dashboard = "resetDashboardFilters", recipes = "resetSuperListFilters", watchlist = "resetWatchlistFilters", armory = "resetArmoryFilters", profit_spread = "resetSpreadFilters",
 		outliers = "resetOutliersFilters", all_items = "resetAllItemsFilters", vendor_crafter = "resetVendorCrafterFilters", disenchant_crafter = "resetDisenchantCrafterFilters", crates = "resetCratesFilters", writs = "resetWritsFilters", forged = "resetForgedFilters",
 		rep = "resetRepViewFilters", calc_favor = "resetFavorCalcFilters", calc_rep = "resetRepCalcFilters" }
 	local method = methods[app.activeTab]
@@ -24639,6 +24798,10 @@ local function refreshPanelImpl()
 				counts = counts, profMap = profMap, repState = repState,
 				econInfo = econInfo, scanBanner = scanBanner, search = search,
 			}))
+		end
+		if app.ui and app.ui.statusText then
+			local syncStr = app.ui._statusSyncStr
+			app.ui.statusText:SetText(scanBanner or (syncStr and ("Armory · " .. econInfo.label .. " · " .. syncStr) or ("Armory · " .. econInfo.label)))
 		end
 
 	elseif t == "profit_spread" then
@@ -26260,6 +26423,7 @@ for _, uev in ipairs({
 	"UNIT_SPELLCAST_INTERRUPTED",
 	"UNIT_SPELLCAST_FAILED",
 	"UNIT_SPELLCAST_SUCCEEDED",
+	"UNIT_INVENTORY_CHANGED",
 }) do
 	if events.RegisterUnitEvent then
 		pcall(events.RegisterUnitEvent, events, uev, "player")
@@ -26303,6 +26467,11 @@ function scheduleRefresh(reason)
 		or (app.activeTab == "vendor_crafter" and app.vendorCrafterProvider)
 		or (app.activeTab == "disenchant_crafter" and app.disenchantCrafterProvider)
 		or (app.activeTab == "all_items" and app.allItemsProvider)
+		or (app.activeTab == "armory" and app.armoryProvider)
+	) then return end
+	if app.activeTab == "armory" and (
+		reason == "bags" or reason == "ownership" or reason == "skills"
+		or reason == "professor" or reason == "cooldown" or reason == "rep"
 	) then return end
 	if not panel:IsShown() then return end
 	local isProfTab = type(app.activeTab) == "string" and app.activeTab:sub(1, 5) == "prof_"
@@ -26359,7 +26528,7 @@ if ns.RegisterPriceChangeListener then
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
 			app.stockPortfolioProvider.Invalidate()
 		end
-		if app.armoryProvider and app.armoryProvider.Invalidate then
+		if app.armoryProvider and app.armoryProvider.Invalidate and isArmoryInvalidationReason(reason, itemIDs) then
 			app.armoryProvider.Invalidate(reason, itemIDs)
 		end
 		if ns.DeepAnalysis and ns.DeepAnalysis.Invalidate then
@@ -26370,7 +26539,8 @@ if ns.RegisterPriceChangeListener then
 		end
 		if (app._inRefresh or 0) == 0 then
 			if panel and panel:IsShown() then
-				if reason == "snapshot" or reason == "tsm" or app.activeTab == "stock_portfolio" or app.activeTab == "armory" then
+				if (app.activeTab ~= "armory" and (reason == "snapshot" or reason == "tsm" or app.activeTab == "stock_portfolio"))
+					or (app.activeTab == "armory" and isArmoryInvalidationReason(reason, itemIDs)) then
 					scheduleRefresh("prices")
 				end
 				if app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
@@ -27291,21 +27461,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			end
 			if type(ns.ArmoryDB.RegisterOnChange) == "function" and not app._armoryChangeRegistered then
 				app._armoryChangeRegistered = true
-				ns.ArmoryDB.RegisterOnChange(function(a, b)
-					local reason = (a == "wishlist" or b == "wishlist") and "wishlist"
-						or (a == "scan" or a == "browse" or b == "scan" or b == "browse") and "browse"
-						or (a == nil and b == nil) and "wishlist"
-						or (type(b) == "string" and b)
-						or (type(a) == "string" and a)
-						or "armory_db"
-					if reason == "wishlist" then return end
-					if ns.ArmoryEngine and type(ns.ArmoryEngine.Invalidate) == "function" then
-						ns.ArmoryEngine.Invalidate(reason)
-					end
+				ns.ArmoryDB.RegisterOnChange(function(reason)
+					if reason == nil or reason == "wishlist" then return end
 					if app.armoryProvider and app.armoryProvider.Invalidate then
-						app.armoryProvider.Invalidate(reason)
+						app.armoryProvider.Invalidate("armory_db")
 					end
-					if reason == "browse" or app._inArmoryBrowseFinish then return end
+					if app._inArmoryBrowseFinish then return end
 					if panel and panel:IsShown() and app.activeTab == "armory" then
 						scheduleRefresh("armory_db")
 					end
@@ -27705,12 +27866,20 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ns.SniperEngine.HandleEvent(event, arg1, arg2)
 		end
 		scheduleRefresh()
-	elseif event == "PLAYER_EQUIPMENT_CHANGED" then
+	elseif event == "PLAYER_EQUIPMENT_CHANGED" or event == "UNIT_INVENTORY_CHANGED" then
+		if event == "UNIT_INVENTORY_CHANGED" then
+			if isSecretVal(arg1) or isSecretTbl(arg1) or arg1 ~= "player" then return end
+		end
 		scanGear()
 		if app.armoryProvider and app.armoryProvider.Invalidate then
 			app.armoryProvider.Invalidate("equipment")
 		end
-		scheduleRefresh("equipment")
+		if panel and panel:IsShown() and app.activeTab == "armory" then
+			if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then
+				app.armoryProvider.OnEquipmentChanged()
+			end
+			scheduleRefresh("equipment")
+		end
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		if app.scanPlayerCooldowns then app.scanPlayerCooldowns() end
 		scheduleBagResync()
@@ -28620,10 +28789,7 @@ _G.MerchantMasterAPI = {
 		if app.armoryProvider then return app.armoryProvider == provider end
 		local armoryCtx = {}
 		for k, v in pairs(superListContext) do armoryCtx[k] = v end
-		armoryCtx.findLabel = findLabel
 		armoryCtx.isActive = function() return panel:IsShown() and app.activeTab == "armory" end
-		armoryCtx.getSort = function() return app.sortState.armory end
-		armoryCtx.moneyText = moneyText
 		armoryCtx.startArmoryScan = function()
 			if ns.MarketScan and ns.MarketScan.StartArmoryEquipmentScan then
 				return ns.MarketScan.StartArmoryEquipmentScan()
@@ -28631,21 +28797,6 @@ _G.MerchantMasterAPI = {
 			return false, "unavailable"
 		end
 		armoryCtx.openRecipeTab = app.openArmoryRecipeTab
-		armoryCtx.clearHostSearch = function()
-			if app.ui and app.ui.searchBox then
-				app.ui.searchBox._lastSearchText = ""
-				if app.ui.searchBox.SetText then
-					app.ui.searchBox:SetText("")
-				end
-			end
-			if app.refresh then app.refresh() end
-		end
-		armoryCtx.openQuickLook = function(kindOrRow, rowOrPinned, opts)
-			local kind = type(kindOrRow) == "string" and kindOrRow or "item"
-			local row = type(kindOrRow) == "string" and rowOrPinned or kindOrRow
-			local qlOpts = type(opts) == "table" and opts or {}
-			return app.openQuickLook(kind, row, qlOpts)
-		end
 		local view = provider.Create(mainArea, armoryCtx)
 		app.ui.armoryView = view
 		local seen = {}

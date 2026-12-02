@@ -588,7 +588,7 @@ local totalTooltipItem5s = counters.tooltipGetItemByID
 -- BENCHMARK 2: Tab-Switch Tour Across All Major Views
 ---------------------------------------------------------------------------------------------------
 resetCounters()
-local tabs = { "profit_spread", "outliers", "recipes", "crates", "writs", "rep", "calc_favor", "calc_rep", "prof_path", "prof_shop", "prof_browse", "an_overview", "bags", "dashboard" }
+local tabs = { "profit_spread", "outliers", "recipes", "crates", "writs", "rep", "calc_favor", "calc_rep", "prof_path", "prof_shop", "prof_browse", "an_overview", "bags", "armory", "dashboard" }
 local tTabs0 = os.clock()
 for _, tb in ipairs(tabs) do
 	_G.MerchantMasterAPI.SetTab(tb)
@@ -599,8 +599,8 @@ print(string.format("OPEN_MS=%.2f | OPEN_REFRESHES=%d | OPEN_TSM=%d | OPEN_SETBA
 	tOpen * 1000, openRefreshes, openTSM, openSetBag, openReqLoad, openGameRule))
 print(string.format("IDLE_5S_MS=%.2f | IDLE_REFRESHES=%d | TOTAL_5S_MS=%.2f | TOTAL_5S_REFRESHES=%d | TOTAL_5S_TSM=%d | TOTAL_5S_SETBAG=%d | TOTAL_5S_GAMERULE=%d | TOTAL_5S_RECINFO=%d | TOTAL_5S_TTITEM=%d",
 	tIdle5s * 1000, idleRefreshes, total5s * 1000, totalRefreshes5s, totalTSM5s, totalSetBag5s, totalGameRule5s, totalRecipeInfo5s, totalTooltipItem5s))
-print(string.format("TAB_TOUR_14_MS=%.2f | TAB_TOUR_REFRESHES=%d | TAB_TOUR_TSM=%d | TAB_TOUR_SETBAG=%d",
-	tTabs * 1000, counters.uiRefresh, counters.tsmCustomPrice, counters.setBagItem))
+print(string.format("TAB_TOUR_14_MS=%.2f | TAB_TOUR_TABS=%d | TAB_TOUR_REFRESHES=%d | TAB_TOUR_TSM=%d | TAB_TOUR_SETBAG=%d",
+	tTabs * 1000, #tabs, counters.uiRefresh, counters.tsmCustomPrice, counters.setBagItem))
 
 
 -- Slice A: exercise the real host and Accounting dispatch together.

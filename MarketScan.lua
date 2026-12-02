@@ -1234,6 +1234,10 @@ local function openWanted(updated, addedBatch)
 		if not signature then allKeysReadable = false end
 		local itemID = copy and copy.itemID or key and safeNumber(key.itemID)
 		local matches = itemID and itemID == w.itemID
+		if matches and w.suffixID and w.suffixID ~= 0 then
+			local rSuf = (copy and copy.itemSuffix) or (key and safeNumber(key.itemSuffix)) or 0
+			matches = (rSuf == w.suffixID)
+		end
 		if wantedName and signature then
 			local info = C_AuctionHouse.GetItemKeyInfo and tableValue(C_AuctionHouse.GetItemKeyInfo(key))
 			local name = info and info.itemName
@@ -1466,6 +1470,9 @@ function app.cancelMarketScan(savePartial)
 		app._inArmoryBrowseFinish = true
 		pcall(ns.ArmoryDB.FinishBrowseScan, econ, true)
 		app._inArmoryBrowseFinish = false
+	end
+	if app.ui and app.ui.statusText then
+		app.ui.statusText:SetText("")
 	end
 	if app.refresh then app.refresh() end
 	notifyScanProgress()
@@ -1844,11 +1851,46 @@ end
 
 function app.searchAH(name, qty, itemID, opts)
 	invalidatePendingSearch()
-	if itemID then name = itemSearchName(itemID) end
-	if not isItemSearchName(name) then return false end
 	opts = readable(opts) and type(opts) == "table" and opts or nil
+	local fromArmory = (opts and opts.fromArmory == true) and true or false
+	local suffixID = (opts and safeNumber(opts.suffixID)) and math.floor(opts.suffixID) or 0
+	local fallbackName = (opts and readable(opts.fallbackName) and type(opts.fallbackName) == "string") and opts.fallbackName or nil
+	local origName = (readable(name) and type(name) == "string") and name or nil
+	if fromArmory then
+		local modernOpen = AuctionHouseFrame and AuctionHouseFrame:IsShown() and AuctionHouseFrame.SearchBar
+			and (AuctionHouseFrame.SearchBar.SetSearchText or AuctionHouseFrame.SearchBar.SearchBox)
+		local classicOpen = AuctionFrame and AuctionFrame:IsShown() and BrowseName
+		if not modernOpen and not classicOpen then
+			return false, "ah_closed"
+		end
+		if suffixID ~= 0 then
+			local suffixed = (isItemSearchName(origName) and origName)
+				or (isItemSearchName(fallbackName) and fallbackName)
+				or nil
+			if not suffixed and itemID then
+				local base = itemSearchName(itemID)
+				if base and ns.ArmoryData and type(ns.ArmoryData.IsLoaded) == "function" and ns.ArmoryData.IsLoaded()
+					and type(ns.ArmoryData.GetSuffixName) == "function" then
+					local sfx = ns.ArmoryData.GetSuffixName(suffixID)
+					if type(sfx) == "string" and sfx ~= "" and not base:find(sfx, 1, true) then
+						suffixed = base .. " " .. sfx
+					end
+				end
+				suffixed = suffixed or base
+			end
+			name = suffixed
+		else
+			local resolved = itemID and itemSearchName(itemID) or nil
+			name = (isItemSearchName(resolved) and resolved)
+				or (isItemSearchName(fallbackName) and fallbackName)
+				or origName
+		end
+	elseif itemID then
+		name = itemSearchName(itemID)
+	end
+	if not isItemSearchName(name) then return false end
 	app.cancelMarketScan(false)
-	local wanted = { name = name, qty = qty, itemID = itemID, open = false }
+	local wanted = { name = name, qty = qty, itemID = itemID, suffixID = (suffixID ~= 0) and suffixID or nil, open = false }
 	app.wanted = wanted
 	if app.markCurrent then app.markCurrent() end
 	if AuctionHouseFrame and AuctionHouseFrame:IsShown() then
@@ -1871,7 +1913,7 @@ function app.searchAH(name, qty, itemID, opts)
 			else
 				sendWantedWhenReady(wanted, bar)
 			end
-			if AuctionHouseFrame.Raise and not (app.panel and app.panel:IsShown() and app.activeTab ~= "bags") then AuctionHouseFrame:Raise() end
+			if AuctionHouseFrame.Raise and (fromArmory or not (app.panel and app.panel:IsShown() and app.activeTab ~= "bags")) then AuctionHouseFrame:Raise() end
 			return true
 		end
 	end
@@ -1882,10 +1924,11 @@ function app.searchAH(name, qty, itemID, opts)
 		resetClassicFilters()
 		BrowseName:SetText(name)
 		AuctionFrameBrowse_Search()
+		if AuctionFrame.Raise and fromArmory then AuctionFrame:Raise() end
 		return true
 	end
-	if not (opts and opts.silentNoAH) then say(L.openAH) end
-	return false
+	if not (opts and (opts.silentNoAH or fromArmory)) then say(L.openAH) end
+	return false, fromArmory and "ah_closed" or nil
 end
 
 local function armMarketTimeout()
@@ -2135,6 +2178,9 @@ local function finishMarketScan()
 		pcall(ns.ArmoryDB.FinishBrowseScan, activeEcon, armoryPartial)
 		app._inArmoryBrowseFinish = false
 	end
+	if app.ui and app.ui.statusText then
+		app.ui.statusText:SetText("")
+	end
 	if app.refresh then app.refresh() end
 	notifyScanProgress()
 	if isArmoryOnly then
@@ -2195,7 +2241,9 @@ local function handleMarketBrowseResults(addedBatch)
 				elseif isEquipmentOnly or isArmoryOnly then
 					rowIsCommodity = false
 				end
-				local skipKeyInfo = isArmoryOnly and ns.ArmoryData and type(ns.ArmoryData.GetItem) == "function"
+				local skipKeyInfo = isArmoryOnly and ns.ArmoryData
+					and type(ns.ArmoryData.IsLoaded) == "function" and ns.ArmoryData.IsLoaded()
+					and type(ns.ArmoryData.GetItem) == "function"
 					and ns.ArmoryData.GetItem(id) ~= nil
 				if getKeyInfo and not skipKeyInfo and (rowQuality == nil or rowIsCommodity == nil) then
 					local okInfo, rawInfo = pcall(getKeyInfo, copy, true)
@@ -4113,6 +4161,7 @@ function MarketScan.GetState()
 	local prices = MerchantMasterDB and MerchantMasterDB.ahPrices and MerchantMasterDB.ahPrices[economy]
 	return {
 		active = marketScan.active, economy = economy,
+		armoryEquipmentOnly = (marketScan.armoryEquipmentOnly == true),
 		completedAt = prices and prices._scannedAt or nil,
 		partial = marketScan.partial, generation = marketScan.generation,
 		matchedCount = marketScan.matchedCount or 0, page = marketScan.page,
