@@ -9416,6 +9416,236 @@ end)()
 		MerchantMasterDB.barteringOverride = prevBarter
 		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
 	end
+
+	-- 31. Trade Strip Fast Collect All from Mail (AutoLootMailItem homogeneous mails, bottom-up ties, 0.02s step, scan & resync deferral)
+	do
+		local of = app.orderFlow
+		local origNum = _G.GetInboxNumItems
+		local origHdr = _G.GetInboxHeaderInfo
+		local origInv = _G.GetInboxInvoiceInfo
+		local origItem = _G.GetInboxItem
+		local origLink = _G.GetInboxItemLink
+		local origTake = _G.TakeInboxItem
+		local origAuto = _G.AutoLootMailItem
+		local origTimer = _G.C_Timer
+		local origGetContSlots = _G.C_Container and _G.C_Container.GetContainerNumSlots
+		local origGetContInfo = _G.C_Container and _G.C_Container.GetContainerItemInfo
+		local origMF = _G.MailFrame
+		local origMH = ns.MailHelper
+		local origScanOpen = of.ScanOpenMailbox
+		local origQueueScan = app.QueueMailboxScan
+
+		local fastBags = {}
+		local fastTimers = {}
+		local autoLootLog, takeItemLog = {}, {}
+		local scanMailboxCalls, queueScanReasons = 0, {}
+
+		if _G.C_Container then
+			_G.C_Container.GetContainerNumSlots = function(b) return (b == 0) and 16 or 0 end
+			_G.C_Container.GetContainerItemInfo = function(b, s)
+				local sl = (b == 0) and fastBags[s] or nil
+				if not sl then return nil end
+				return { itemID = sl.id, stackCount = sl.qty, isLocked = false }
+			end
+		end
+		_G.C_Timer = {
+			After = function(sec, fn) fastTimers[#fastTimers + 1] = { sec = sec, fn = fn } end,
+		}
+		local function addFastBag(id, qty)
+			for s = 1, 16 do
+				if not fastBags[s] then
+					fastBags[s] = { id = id, qty = qty }
+					app.bagCountsDirty = true
+					return
+				end
+			end
+		end
+
+		local fInbox = {
+			-- #1: Gold + 2x Silken Thread -> NOT safe for AutoLootMailItem (money > 0), uses TakeInboxItem
+			{ sender = "Alt", subject = "Gold + Thread", cod = 0, money = 5000, hasItem = 2, atts = {
+				[1] = { name = "Silken Thread", id = 4291, count = 20 },
+				[2] = { name = "Silken Thread", id = 4291, count = 20 },
+			} },
+			-- #2: Mixed -> NOT homogeneous, uses TakeInboxItem
+			{ sender = "Alt", subject = "Mixed", cod = 0, money = 0, hasItem = 2, atts = {
+				[1] = { name = "Crystal Vial", id = 8925, count = 10 },
+				[2] = { name = "Silken Thread", id = 4291, count = 15 },
+			} },
+			-- #3: Homogeneous 3x20 = 60 Silken Thread (<= remNeed) -> AutoLootMailItem in 1 call!
+			{ sender = "Auction House", subject = "Won: Silken Thread", cod = 0, money = 0, hasItem = 3, atts = {
+				[1] = { name = "Silken Thread", id = 4291, count = 20 },
+				[2] = { name = "Silken Thread", id = 4291, count = 20 },
+				[3] = { name = "Silken Thread", id = 4291, count = 20 },
+			} },
+		}
+		_G.GetInboxNumItems = function() return #fInbox, #fInbox end
+		_G.GetInboxHeaderInfo = function(i)
+			local m = fInbox[i]
+			if not m then return end
+			return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 29, m.hasItem, false, false
+		end
+		_G.GetInboxInvoiceInfo = function() return nil end
+		_G.GetInboxItem = function(i, s)
+			local m = fInbox[i]; local a = m and m.atts and m.atts[s]
+			if not a then return nil end
+			return a.name, a.id, 132903, a.count, 1, true
+		end
+		_G.GetInboxItemLink = function(i, s)
+			local m = fInbox[i]; local a = m and m.atts and m.atts[s]
+			return a and ("|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r") or nil
+		end
+		_G.AutoLootMailItem = function(i)
+			autoLootLog[#autoLootLog + 1] = i
+			local m = fInbox[i]
+			if not m then return end
+			for s = 1, 16 do
+				local a = m.atts and m.atts[s]
+				if a then addFastBag(a.id, a.count); m.atts[s] = nil end
+			end
+			table.remove(fInbox, i)
+		end
+		_G.TakeInboxItem = function(i, s)
+			takeItemLog[#takeItemLog + 1] = { mailIdx = i, attachIdx = s }
+			local m = fInbox[i]; local a = m and m.atts and m.atts[s]
+			if a then
+				addFastBag(a.id, a.count)
+				m.atts[s] = nil
+				local hasL = false
+				for _ in pairs(m.atts) do hasL = true break end
+				if not hasL and (m.money or 0) == 0 then table.remove(fInbox, i) end
+			end
+		end
+		of.ScanOpenMailbox = function(...)
+			scanMailboxCalls = scanMailboxCalls + 1
+			return origScanOpen(...)
+		end
+		app.QueueMailboxScan = function(reason)
+			queueScanReasons[#queueScanReasons + 1] = reason
+		end
+		ns.MailHelper = { IsActive = function() return false end }
+
+		local fMF = CreateFrame("Frame", nil, UIParent)
+		fMF:Show()
+		_G.MailFrame = fMF
+		app.atMailbox = true
+
+		of.ClearSavedState()
+		of.LoadFromShoppingRows({
+			{ name = "Silken Thread", itemID = 4291, qty = 0, ownedUsed = 115, ahUnitPrice = 500 },
+		}, {
+			title = "Fast Collect All Mail",
+			ownershipProvider = function(id)
+				if id == 4291 then return { bags = 0, bank = 0, mail = 115, alts = {} } end
+				return { bags = 0, bank = 0, mail = 0, alts = {} }
+			end,
+		})
+		of.SetActiveStage("collect")
+		of.OnMailShow()
+
+		-- Manual Take 1x stays single-stack TakeInboxItem (never AutoLootMailItem)
+		autoLootLog, takeItemLog = {}, {}
+		local okManual = of.CollectFromMail(1)
+		check(okManual == true and #autoLootLog == 0 and #takeItemLog == 1,
+			"Manual CollectFromMail ('Take 1x') strictly uses single-stack TakeInboxItem (no AutoLootMailItem)")
+		check(takeItemLog[1].mailIdx == 3,
+			string.format("Bottom-up tie-breaking picks highest mailIdx (#3 vs #1 for 20x), got mailIdx=%s", tostring(takeItemLog[1].mailIdx)))
+		of.OnBagUpdateDelayed()
+
+		-- Reset with Mail #3 homogeneous 3x20 = 60, Mail #1 money=5000, Mail #2 mixed (15x)
+		fastBags = {}
+		app.bagCountsDirty = true
+		fInbox = {
+			{ sender = "Alt", subject = "Gold + Thread", cod = 0, money = 5000, hasItem = 2, atts = {
+				[1] = { name = "Silken Thread", id = 4291, count = 20 },
+				[2] = { name = "Silken Thread", id = 4291, count = 20 },
+			} },
+			{ sender = "Alt", subject = "Mixed", cod = 0, money = 0, hasItem = 2, atts = {
+				[1] = { name = "Crystal Vial", id = 8925, count = 10 },
+				[2] = { name = "Silken Thread", id = 4291, count = 15 },
+			} },
+			{ sender = "Auction House", subject = "Won: Silken Thread", cod = 0, money = 0, hasItem = 3, atts = {
+				[1] = { name = "Silken Thread", id = 4291, count = 20 },
+				[2] = { name = "Silken Thread", id = 4291, count = 20 },
+				[3] = { name = "Silken Thread", id = 4291, count = 20 },
+			} },
+		}
+		of.ClearSavedState()
+		of.LoadFromShoppingRows({
+			{ name = "Silken Thread", itemID = 4291, qty = 0, ownedUsed = 115, ahUnitPrice = 500 },
+		}, {
+			title = "Fast Collect All Mail Batch",
+			ownershipProvider = function(id)
+				if id == 4291 then return { bags = 0, bank = 0, mail = 115, alts = {} } end
+				return { bags = 0, bank = 0, mail = 0, alts = {} }
+			end,
+		})
+		of.SetActiveStage("collect")
+		of.OnMailShow()
+
+		autoLootLog, takeItemLog, fastTimers, queueScanReasons = {}, {}, {}, {}
+		scanMailboxCalls = 0
+		local okBatch = of.CollectAllAtCurrentSource()
+		check(okBatch == true and #autoLootLog == 1 and autoLootLog[1] == 3 and #takeItemLog == 0,
+			"CollectAll from Mail uses single AutoLootMailItem(3) call for homogeneous 3x20 mail")
+		check(scanMailboxCalls <= 1,
+			"CollectAll step 1 avoids redundant multi-scans (got " .. tostring(scanMailboxCalls) .. ")")
+
+		local scansBeforeUpdates = scanMailboxCalls
+		-- Fire MAIL_INBOX_UPDATE while pendingTake is active: must NOT call ScanOpenMailbox
+		of.OnMailInboxUpdate()
+		check(scanMailboxCalls == scansBeforeUpdates,
+			"OnMailInboxUpdate during CollectAll skips redundant full inbox scan")
+
+		-- Fire OnBagUpdateDelayed -> reconciles 60x, schedules <=0.05s step without ScanOpenMailbox!
+		of.OnBagUpdateDelayed()
+		local stepTimer = nil
+		for _, t in ipairs(fastTimers) do
+			if (t.sec or 99) <= 0.1 then stepTimer = t; break end
+		end
+		check(scanMailboxCalls == scansBeforeUpdates and stepTimer ~= nil and stepTimer.sec <= 0.05,
+			string.format("OnBagUpdateDelayed during CollectAll skips inbox scan and schedules <=0.05s step (sec=%s, scans=%d)",
+				tostring(stepTimer and stepTimer.sec), scanMailboxCalls))
+
+		-- Drain remaining 3 steps (Mail #1 slot 2, Mail #1 slot 1, Mail #2 slot 2 -> done!)
+		for stepIdx = 1, 6 do
+			if not of.IsCollectAllActive() then break end
+			local pend = {}
+			for _, t in ipairs(fastTimers) do
+				if (t.sec or 99) <= 0.1 then pend[#pend + 1] = t end
+			end
+			fastTimers = {}
+			for _, t in ipairs(pend) do t.fn() end
+			if of.IsCollectAllActive() then of.OnBagUpdateDelayed() end
+		end
+		local colStFast = of.GetState().stages.collect.items[1]
+		check(not of.IsCollectAllActive() and colStFast.collected == 115 and colStFast.remaining == 0 and colStFast.status == "done",
+			string.format("Fast CollectAll finished 115/115 Silken Thread across homogeneous + gold + mixed mails (collected=%s)", tostring(colStFast and colStFast.collected)))
+		check(#autoLootLog == 1 and #takeItemLog == 3,
+			string.format("Expected 1 AutoLoot + 3 TakeInboxItem calls (instead of 6 single takes); got auto=%d take=%d", #autoLootLog, #takeItemLog))
+		check(#queueScanReasons >= 1 and queueScanReasons[#queueScanReasons] == "settled",
+			"StopCollectAll flushes settled mailbox scan once upon completion")
+
+		fMF:Hide()
+		_G.MailFrame = origMF
+		app.atMailbox = false
+		of.OnMailClosed()
+		of.ScanOpenMailbox = origScanOpen
+		app.QueueMailboxScan = origQueueScan
+		ns.MailHelper = origMH
+		_G.GetInboxNumItems = origNum
+		_G.GetInboxHeaderInfo = origHdr
+		_G.GetInboxInvoiceInfo = origInv
+		_G.GetInboxItem = origItem
+		_G.GetInboxItemLink = origLink
+		_G.TakeInboxItem = origTake
+		_G.AutoLootMailItem = origAuto
+		_G.C_Timer = origTimer
+		if _G.C_Container then
+			_G.C_Container.GetContainerNumSlots = origGetContSlots
+			_G.C_Container.GetContainerItemInfo = origGetContInfo
+		end
+	end
 end)()
 
 print("PASS: test_cart_buyer (" .. n .. " assertions)")

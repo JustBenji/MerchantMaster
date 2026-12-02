@@ -5032,7 +5032,8 @@ do
 					end
 				end
 			end
-			if becameMail or orderFlow.env._mailDirty or (next(orderFlow.liveMailSlots) == nil and (hasCollectItemsOfSource("mail") or hasCollectItemsOfSource("alt") or hasCollectItemsOfSource("bank"))) then
+			local batchMailActive = (cSt.collectAll and cSt.collectAll.active and cSt.collectAll.source == "mail") and true or false
+			if becameMail or (not batchMailActive and (orderFlow.env._mailDirty or (next(orderFlow.liveMailSlots) == nil and (hasCollectItemsOfSource("mail") or hasCollectItemsOfSource("alt") or hasCollectItemsOfSource("bank"))))) then
 				orderFlow.env._mailDirty = false
 				OrderFlow.ScanOpenMailbox()
 			end
@@ -8159,6 +8160,7 @@ do
 
 	function OrderFlow.ScanOpenMailbox()
 		orderFlow.liveMailSlots = {}
+		orderFlow.liveMailMeta = {}
 		local cItems = orderFlow.stages.collect.items
 		if not orderFlow.env.atMail or not GetInboxNumItems then
 			for _, it in ipairs(cItems) do
@@ -8172,6 +8174,7 @@ do
 		if not (hasCollectItemsOfSource("mail") or hasCollectItemsOfSource("alt") or hasCollectItemsOfSource("bank")) then
 			return 0
 		end
+		orderFlow.env._mailDirty = false
 		local numMail = safeNumber(GetInboxNumItems()) or 0
 		local maxAttach = safeNumber(ATTACHMENTS_MAX_RECEIVE) or safeNumber(ATTACHMENTS_MAX) or 16
 		if maxAttach <= 0 then maxAttach = 16 end
@@ -8180,6 +8183,7 @@ do
 			local isRetrievingMail = false
 			local declaredCount = nil
 			local sender, subject, hasItem = nil, nil, true
+			local mailMoney, mailCod = 0, 0
 			if GetInboxHeaderInfo then
 				local ok, _, _, sdr, subj, money, codAmount, _, hItem = pcall(GetInboxHeaderInfo, mailIdx)
 				if not ok then
@@ -8192,6 +8196,8 @@ do
 					-- Critical safety guard: never auto-take COD mail attachments
 					skipMail = true
 				else
+					mailMoney = math.max(0, safeNumber(money) or 0)
+					mailCod = math.max(0, safeNumber(codAmount) or 0)
 					local isRetrieving = ((RETRIEVING_DATA and subj == RETRIEVING_DATA)
 						or subj == "Retrieving data" or subj == "Retrieving data...")
 					if isRetrieving then
@@ -8270,7 +8276,14 @@ do
 					end
 				end
 				if not (isRetrievingMail and (sawRetrievingAtt or #mailSlots == 0 or (declaredCount and #mailSlots < declaredCount))) then
+					local firstID = (#mailSlots > 0) and mailSlots[1].itemID or nil
+					local singleID = firstID
+					local totalUnits = 0
 					for _, entry in ipairs(mailSlots) do
+						totalUnits = totalUnits + (entry.count or 0)
+						if singleID and entry.itemID ~= singleID then
+							singleID = nil
+						end
 						local list = orderFlow.liveMailSlots[entry.itemID]
 						if not list then
 							list = {}
@@ -8282,6 +8295,16 @@ do
 							count = entry.count,
 							sender = entry.sender,
 							subject = entry.subject,
+						}
+					end
+					if #mailSlots > 0 then
+						orderFlow.liveMailMeta[mailIdx] = {
+							money = mailMoney,
+							cod = mailCod,
+							slotCount = #mailSlots,
+							singleItemID = singleID,
+							totalUnits = totalUnits,
+							reliable = (not isRetrievingMail and not sawRetrievingAtt) and true or false,
 						}
 					end
 				end
@@ -8720,14 +8743,17 @@ do
 			return
 		end
 		if orderFlow.env.atMail then
+			local cSt = orderFlow.stages.collect
+			local ca = cSt and cSt.collectAll
+			if ca and ca.active and ca.source == "mail" then
+				if cSt.pendingTake == nil and not ca.stepScheduled then
+					scheduleNextCollectAllStep(ca.serial)
+				end
+				return
+			end
 			orderFlow.env._mailDirty = false
 			OrderFlow.ScanOpenMailbox()
 			notifyOrderFlow()
-			local cSt = orderFlow.stages.collect
-			local ca = cSt and cSt.collectAll
-			if ca and ca.active and ca.source == "mail" and cSt.pendingTake == nil and not ca.stepScheduled then
-				scheduleNextCollectAllStep(ca.serial)
-			end
 		end
 	end
 
@@ -8896,8 +8922,10 @@ do
 		if (item.remaining or 0) <= 0 or item.status == "done" then
 			return false, "already_done"
 		end
-		orderFlow.env._mailDirty = false
-		OrderFlow.ScanOpenMailbox()
+		if orderFlow.env._mailDirty ~= false or next(orderFlow.liveMailSlots) == nil then
+			orderFlow.env._mailDirty = false
+			OrderFlow.ScanOpenMailbox()
+		end
 		for i, it in ipairs(cSt.items or {}) do
 			if it == item then
 				idx = i
@@ -8912,17 +8940,67 @@ do
 			return false, "not_in_mail"
 		end
 		local remNeed = math.max(1, math.floor(tonumber(item.remaining) or 1))
+		local isBatch = (cSt.collectAll and cSt.collectAll.active) and true or false
+		if isBatch and type(_G.AutoLootMailItem) == "function" and item.itemID then
+			local totalBagSlots, freeBagSlots = 0, 0
+			for _, b in ipairs(getBagContainerList()) do
+				local nSlots = getContainerNumSlotsSafe(b)
+				totalBagSlots = totalBagSlots + nSlots
+				for s = 1, nSlots do
+					local sid = getContainerSlotInfoSafe(b, s)
+					if not sid then freeBagSlots = freeBagSlots + 1 end
+				end
+			end
+			local autoMailIdx, autoUnits = nil, 0
+			for _, cand in ipairs(atts) do
+				local mIdx = cand and cand.mailIdx
+				local meta = mIdx and orderFlow.liveMailMeta and orderFlow.liveMailMeta[mIdx] or nil
+				if meta and meta.reliable == true and meta.cod == 0 and meta.money == 0
+					and (meta.slotCount or 0) >= 2 and meta.singleItemID == item.itemID
+					and (meta.totalUnits or 0) > 0 and meta.totalUnits <= remNeed
+					and (totalBagSlots == 0 or freeBagSlots >= meta.slotCount) then
+					if not autoMailIdx or mIdx > autoMailIdx then
+						autoMailIdx = mIdx
+						autoUnits = meta.totalUnits
+					end
+				end
+			end
+			if autoMailIdx then
+				cSt.baselineBagQty[item.itemID] = getLiveBagCount(item.itemID)
+				cSt.activeIndex = idx
+				cSt.pendingTake = {
+					source = "mail",
+					itemID = item.itemID,
+					expectedQty = autoUnits,
+					mailIdx = autoMailIdx,
+					isAutoLoot = true,
+					ts = (GetTime and GetTime()) or 0,
+				}
+				orderFlow.env._mailDirty = true
+				local okAuto = pcall(_G.AutoLootMailItem, autoMailIdx)
+				if not okAuto then
+					cSt.pendingTake = nil
+					return false, "take_failed"
+				end
+				orderFlow.notice = string.format("Collecting %dx %s from Mailbox...", autoUnits, tostring(item.name))
+				orderFlow.noticeKind = "info"
+				notifyOrderFlow()
+				return true
+			end
+		end
 		local att = nil
 		local bestFitCount, bestSmallOverCount = -1, math.huge
 		for _, cand in ipairs(atts) do
 			local cnt = tonumber(cand and cand.count) or 0
 			if cnt > 0 and cnt <= remNeed then
-				if cnt > bestFitCount or (cnt == bestFitCount and att and cand.mailIdx == att.mailIdx and (cand.attachIdx or 0) > (att.attachIdx or 0)) then
+				if cnt > bestFitCount or (cnt == bestFitCount and att and ((cand.mailIdx or 0) > (att.mailIdx or 0)
+					or ((cand.mailIdx or 0) == (att.mailIdx or 0) and (cand.attachIdx or 0) > (att.attachIdx or 0)))) then
 					bestFitCount = cnt
 					att = cand
 				end
 			elseif cnt > remNeed and bestFitCount < 0 then
-				if cnt < bestSmallOverCount or (cnt == bestSmallOverCount and att and cand.mailIdx == att.mailIdx and (cand.attachIdx or 0) > (att.attachIdx or 0)) then
+				if cnt < bestSmallOverCount or (cnt == bestSmallOverCount and att and ((cand.mailIdx or 0) > (att.mailIdx or 0)
+					or ((cand.mailIdx or 0) == (att.mailIdx or 0) and (cand.attachIdx or 0) > (att.attachIdx or 0)))) then
 					bestSmallOverCount = cnt
 					att = cand
 				end
@@ -8953,6 +9031,7 @@ do
 			expectedQty = att.count,
 			ts = (GetTime and GetTime()) or 0,
 		}
+		orderFlow.env._mailDirty = true
 		local ok = pcall(TakeInboxItem, att.mailIdx, att.attachIdx)
 		if not ok then
 			cSt.pendingTake = nil
@@ -9147,6 +9226,16 @@ do
 			orderFlow.notice = reason
 			orderFlow.noticeKind = "info"
 		end
+		if src == "mail" and orderFlow.env.atMail and reason ~= "mail_closed" then
+			orderFlow.env._mailDirty = false
+			OrderFlow.ScanOpenMailbox()
+			if type(app.QueueMailboxScan) == "function" then
+				pcall(app.QueueMailboxScan, "settled")
+			end
+		end
+		if type(app.flushDeferredMailBagResync) == "function" then
+			pcall(app.flushDeferredMailBagResync)
+		end
 		notifyOrderFlow()
 		return true
 	end
@@ -9183,7 +9272,7 @@ do
 		if ca.stepScheduled then return end
 		if C_Timer and type(C_Timer.After) == "function" then
 			ca.stepScheduled = true
-			C_Timer.After(0.15, function()
+			C_Timer.After(0.02, function()
 				local curCSt = orderFlow.stages.collect
 				local curCa = curCSt and curCSt.collectAll
 				if not (curCa and curCa.active and curCa.serial == serial) then return end
@@ -9338,7 +9427,8 @@ do
 
 		if item.source == "bank" then
 			OrderFlow.ScanOpenBank()
-		else
+		elseif orderFlow.env._mailDirty ~= false or next(orderFlow.liveMailSlots) == nil then
+			orderFlow.env._mailDirty = false
 			OrderFlow.ScanOpenMailbox()
 		end
 		sortCollectItems()
@@ -9414,7 +9504,8 @@ do
 
 		if src == "bank" then
 			OrderFlow.ScanOpenBank()
-		else
+		elseif orderFlow.env._mailDirty ~= false or next(orderFlow.liveMailSlots) == nil then
+			orderFlow.env._mailDirty = false
 			OrderFlow.ScanOpenMailbox()
 		end
 		sortCollectItems()
@@ -11314,7 +11405,14 @@ do
 			end
 			-- Always refresh open Bank / Mailbox slot caches so Forever Character Bank Tabs & multi-click loot never hit stale slot #1
 			if orderFlow.env.atBank then OrderFlow.ScanOpenBank() end
-			if orderFlow.env.atMail then OrderFlow.ScanOpenMailbox() end
+			if orderFlow.env.atMail then
+				if cSt.collectAll and cSt.collectAll.active and cSt.collectAll.source == "mail" then
+					orderFlow.env._mailDirty = true
+				else
+					orderFlow.env._mailDirty = false
+					OrderFlow.ScanOpenMailbox()
+				end
+			end
 			if collectCompletedAny then
 				local pref = (orderFlow.env.atBank and not orderFlow.env.atMail) and "bank" or "mail"
 				local nextIdx = selectNextPendingCollectInternal((cSt.activeIndex or 1) + 1, pref)

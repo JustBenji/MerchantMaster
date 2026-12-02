@@ -1180,6 +1180,7 @@ app.readMailboxOwnership = readMailboxOwnership
 function app.QueueMailboxScan(reason)
     if not app.atMailbox or (reason~="open" and reason~="take" and reason~="settled" and reason~="sync") then return end
     if ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive() then return end
+    if reason ~= "settled" and app.orderFlow and app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive() then return end
     local capture=ns.Analytics and ns.Analytics.Capture
     if reason=="settled" or reason=="sync" then
         app.mailboxScanPending=nil
@@ -1207,6 +1208,7 @@ function app.QueueMailboxScan(reason)
         C_Timer.After(1,function()
             if app.mailboxSession~=token or not app.atMailbox or app.mailboxScanPending~=request or request.generation~=generation then return end
             if ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive() then app.mailboxScanPending=nil; return end
+            if app.orderFlow and app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive() then app.mailboxScanPending=nil; return end
             request.attempt=request.attempt+1
             local allowEmpty=request.inboxReady or reason=="take" or reason=="settled" or reason=="sync" or not (app.char and next(app.char.mail or {}))
             local snapshot=capture and capture.ScanMailboxSnapshot and capture.ScanMailboxSnapshot(allowEmpty)
@@ -1230,12 +1232,12 @@ local function hookMailboxTake(name)
     if type(_G[name])~="function" then return end
     if hooksecurefunc then
         hooksecurefunc(name,function()
-            if app.atMailbox then app.QueueMailboxScan("take") end
+            if app.atMailbox and not (app.orderFlow and app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive()) then app.QueueMailboxScan("take") end
         end)
     else
         local original=_G[name]
         _G[name]=function(...)
-            if app.atMailbox then app.QueueMailboxScan("take") end
+            if app.atMailbox and not (app.orderFlow and app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive()) then app.QueueMailboxScan("take") end
             return original(...)
         end
     end
@@ -25757,6 +25759,15 @@ local function flushBagResync(forceAll)
 		app._deferredBagResyncAfterMail = true
 		return nil
 	end
+	if not forceAll and app.orderFlow and app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive() then
+		app.bagsDirty = true
+		app.bagCountsDirty = true
+		app._deferredBagResyncAfterMail = true
+		if app.orderFlow.OnBagUpdateDelayed then
+			app.orderFlow.OnBagUpdateDelayed()
+		end
+		return nil
+	end
 	app.bagsDirty = true
 	app.bagCountsDirty = true
 	if app.atBank then scanBank() end
@@ -25810,7 +25821,8 @@ end
 
 local bagResyncQueued = false
 local function scheduleBagResync()
-	if ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive() then
+	if (ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive())
+		or (app.orderFlow and app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive()) then
 		app._deferredBagResyncAfterMail = true
 		return
 	end
@@ -26749,14 +26761,18 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			syncOrderFlowDockAndRender()
 		end
     elseif event == "CLOSE_INBOX_ITEM" then
-        if not (app.mailboxScanPending and app.mailboxScanPending.actionPending) then app.QueueMailboxScan("take") end
+        if not (app.mailboxScanPending and app.mailboxScanPending.actionPending)
+            and not (app.orderFlow and app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive()) then
+            app.QueueMailboxScan("take")
+        end
     elseif event == "MAIL_INBOX_UPDATE" then
         -- Consume readiness for active scans, or trigger a throttled rescan when
         -- this mailbox session has not yet committed or inbox headers changed.
         if app.mailboxScanPending then
             app.mailboxScanPending.inboxReady=true; app.mailboxScanPending.attempt=0
             app.mailboxScanPending.schedule()
-        elseif app.atMailbox and not (ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive()) then
+        elseif app.atMailbox and not (ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive())
+            and not (app.orderFlow and app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive()) then
             app._checkInboxUpdateRescan()
         end
 		if app.orderFlow and app.orderFlow.OnMailInboxUpdate and app.orderFlow.HasAnyItems and app.orderFlow.HasAnyItems() then

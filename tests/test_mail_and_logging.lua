@@ -2211,6 +2211,7 @@ do
     local savedGetLink = _G.GetInboxItemLink
     local savedGetText = _G.GetInboxText
     local savedTakeItem = _G.TakeInboxItem
+    local savedAutoLoot = _G.AutoLootMailItem
     local savedCont = _G.C_Container
     local savedCItem = _G.C_Item
     local savedAttachMax = _G.ATTACHMENTS_MAX_RECEIVE
@@ -2332,6 +2333,18 @@ do
                 for _ in pairs(m.atts) do hasLeft = true break end
                 if not hasLeft then table.remove(fetchInbox, mailIdx) end
             end
+        end
+        _G.AutoLootMailItem = function(mailIdx)
+            local m = fetchInbox[mailIdx]
+            if not m or not m.atts then return end
+            for slot = 16, 1, -1 do
+                local a = m.atts[slot]
+                if a then
+                    looted[#looted + 1] = { slot = slot, id = a.id, count = a.count }
+                    m.atts[slot] = nil
+                end
+            end
+            table.remove(fetchInbox, mailIdx)
         end
         clearTimers()
         MH.OnEvent(nil, "MAIL_SHOW")
@@ -2457,6 +2470,7 @@ do
     _G.GetInboxItemLink = savedGetLink
     _G.GetInboxText = savedGetText
     _G.TakeInboxItem = savedTakeItem
+    _G.AutoLootMailItem = savedAutoLoot
     _G.C_Container = savedCont
     _G.C_Item = savedCItem
     _G.ATTACHMENTS_MAX_RECEIVE = savedAttachMax
@@ -2475,6 +2489,8 @@ do
     local savedGetLink = _G.GetInboxItemLink
     local savedGetText = _G.GetInboxText
     local savedTakeItem = _G.TakeInboxItem
+    local savedAutoLoot13 = _G.AutoLootMailItem
+    local savedAutoLoot = _G.AutoLootMailItem
     local savedCont = _G.C_Container
     local savedCItem = _G.C_Item
     local savedAttachMax = _G.ATTACHMENTS_MAX_RECEIVE
@@ -2664,6 +2680,18 @@ do
             if not hasLeft then table.remove(sparseBox, mailIdx) end
         end
     end
+    _G.AutoLootMailItem = function(mailIdx)
+        local m = sparseBox[mailIdx]
+        if not m or not m.atts then return end
+        for slot = 16, 1, -1 do
+            local a = m.atts[slot]
+            if a then
+                sparseLooted[#sparseLooted + 1] = { id = a.id, count = a.count, slot = slot }
+                m.atts[slot] = nil
+            end
+        end
+        table.remove(sparseBox, mailIdx)
+    end
 
     local bGroups, bCats, bMeta = MH.ScanInboxItems()
     local bHeart, bWild
@@ -2719,10 +2747,193 @@ do
     _G.GetInboxItemLink = savedGetLink
     _G.GetInboxText = savedGetText
     _G.TakeInboxItem = savedTakeItem
+    _G.AutoLootMailItem = savedAutoLoot13
     _G.C_Container = savedCont
     _G.C_Item = savedCItem
     _G.ATTACHMENTS_MAX_RECEIVE = savedAttachMax
     _G.RETRIEVING_DATA = savedRetrieving
+end
+
+-- Section 14: MailHelper speed optimization (AutoLootMailItem on homogeneous mails & BAG_UPDATE_DELAYED early wake)
+do
+    local savedMailFrame = _G.MailFrame
+    local savedInboxFrame = _G.InboxFrame
+    local savedSendFrame = _G.SendMailFrame
+    local savedOpenFrame = _G.OpenMailFrame
+    local savedGetNum = _G.GetInboxNumItems
+    local savedGetHdr = _G.GetInboxHeaderInfo
+    local savedGetInv = _G.GetInboxInvoiceInfo
+    local savedGetItem = _G.GetInboxItem
+    local savedGetLink = _G.GetInboxItemLink
+    local savedTakeItem = _G.TakeInboxItem
+    local savedAutoLoot = _G.AutoLootMailItem
+    local savedCont = _G.C_Container
+    local savedCItem = _G.C_Item
+    local savedTimer = _G.C_Timer
+    local savedAttachMax14 = _G.ATTACHMENTS_MAX_RECEIVE
+
+    _G.ATTACHMENTS_MAX_RECEIVE = 16
+    local scheduledPolls = {}
+    _G.C_Timer = {
+        After = function(sec, fn)
+            scheduledPolls[#scheduledPolls + 1] = { sec = sec, fn = fn }
+        end,
+    }
+    _G.MailFrame = { IsShown = function() return true end }
+    _G.InboxFrame = { IsShown = function() return true end }
+    _G.SendMailFrame = { IsShown = function() return false end }
+    _G.OpenMailFrame = { IsShown = function() return false end }
+    _G.C_Container = { GetContainerNumFreeSlots = function() return 24, 0 end }
+    _G.C_Item = {
+        GetItemInfoInstant = function(spec)
+            local id = tonumber(spec) or (type(spec) == "string" and tonumber(spec:match("item:(%d+)")))
+            if id == 4291 or spec == "Silken Thread" then return 4291, "Trade Goods", "Cloth", "", 132903, 7, 0 end
+            if id == 14047 or spec == "Runecloth" then return 14047, "Trade Goods", "Cloth", "", 132903, 7, 0 end
+            return nil
+        end,
+    }
+
+    local fastBox = {}
+    local autoCalls, takeCalls = {}, {}
+    _G.GetInboxNumItems = function() return #fastBox, #fastBox end
+    _G.GetInboxHeaderInfo = function(i)
+        local m = fastBox[i]
+        if not m then return end
+        return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 29, m.hasItem, false, false
+    end
+    _G.GetInboxInvoiceInfo = function() return nil end
+    _G.GetInboxItem = function(i, slot)
+        local m = fastBox[i]
+        local a = m and m.atts and m.atts[slot]
+        if not a then return nil end
+        return a.name, a.id, 132903, a.count, 1, true, false
+    end
+    _G.GetInboxItemLink = function(i, slot)
+        local m = fastBox[i]
+        local a = m and m.atts and m.atts[slot]
+        if not a then return nil end
+        return "|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r"
+    end
+    _G.AutoLootMailItem = function(i)
+        autoCalls[#autoCalls + 1] = i
+        local m = fastBox[i]
+        if not m then return end
+        m.atts = {}
+        table.remove(fastBox, i)
+    end
+    _G.TakeInboxItem = function(i, slot)
+        takeCalls[#takeCalls + 1] = { mailIdx = i, slot = slot }
+        local m = fastBox[i]
+        if not m or not m.atts then return end
+        m.atts[slot] = nil
+        local hasLeft = false
+        for _ in pairs(m.atts) do hasLeft = true break end
+        if not hasLeft and (m.money or 0) == 0 then table.remove(fastBox, i) end
+    end
+
+    -- 14.1: Homogeneous 6-slot mail uses 1 AutoLootMailItem call (0 TakeInboxItem calls)
+    local atts6 = {}
+    for s = 1, 6 do atts6[s] = { name = "Silken Thread", id = 4291, count = 20 } end
+    fastBox = {
+        { sender = "Auction House", subject = "Auction won: Silken Thread", money = 0, cod = 0, hasItem = 6, atts = atts6 },
+    }
+    autoCalls, takeCalls, scheduledPolls = {}, {}, {}
+    MH.OnEvent(nil, "MAIL_SHOW")
+    MH.StartItemFetch(4291, "Silken Thread", { totalUnits = 120 })
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    eq(#autoCalls, 1, "14.1 Homogeneous 6-slot mail uses single AutoLootMailItem call")
+    eq(#takeCalls, 0, "14.1 Homogeneous 6-slot mail skips slot-by-slot TakeInboxItem")
+    eq(MH.GetState().fetchedUnits, 120, "14.1 Homogeneous AutoLootMailItem credits all 120 units")
+    eq(MH.IsActive(), false, "14.1 Fetch finishes cleanly after single homogeneous mail")
+
+    -- 14.2: Mixed mail, gold mail, and TakeOne (maxStacks=1) strictly use TakeInboxItem (never AutoLootMailItem)
+    fastBox = {
+        { sender = "Alt", subject = "Mixed mats", money = 0, cod = 0, hasItem = 2, atts = {
+            [1] = { name = "Silken Thread", id = 4291, count = 20 },
+            [2] = { name = "Runecloth", id = 14047, count = 20 },
+        } },
+        { sender = "Alt", subject = "Thread + Gold", money = 5000, cod = 0, hasItem = 2, atts = {
+            [1] = { name = "Silken Thread", id = 4291, count = 20 },
+            [2] = { name = "Silken Thread", id = 4291, count = 20 },
+        } },
+    }
+    autoCalls, takeCalls, scheduledPolls = {}, {}, {}
+    MH.StartItemFetch(4291, "Silken Thread", { totalUnits = 60 })
+    local guardMix = 0
+    while MH.IsActive() and guardMix < 10 do
+        guardMix = guardMix + 1
+        MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    end
+    eq(#autoCalls, 0, "14.2 Mixed and gold-attached mails NEVER call AutoLootMailItem")
+    eq(#takeCalls, 3, "14.2 Mixed + gold-attached mails loot all 3 Silken Thread slots via TakeInboxItem")
+    eq(MH.GetState().fetchedUnits, 60, "14.2 Mixed + gold-attached mails fetch 60x Silken Thread cleanly")
+
+    -- TakeOne (maxStacks=1) on homogeneous mail only takes 1 stack via TakeInboxItem
+    fastBox = {
+        { sender = "Alt", subject = "Stacks", money = 0, cod = 0, hasItem = 2, atts = {
+            [1] = { name = "Silken Thread", id = 4291, count = 20 },
+            [2] = { name = "Silken Thread", id = 4291, count = 20 },
+        } },
+    }
+    autoCalls, takeCalls, scheduledPolls = {}, {}, {}
+    MH.TakeOneItemStack(4291, "Silken Thread", { totalUnits = 40 })
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    eq(#autoCalls, 0, "14.2 TakeOneItem never auto-loots extra stacks via AutoLootMailItem")
+    eq(#takeCalls, 1, "14.2 TakeOneItem takes strictly 1 stack via TakeInboxItem")
+
+    -- 14.3: BAG_UPDATE_DELAYED wakes immediately when attachment disappears (without MAIL_INBOX_UPDATE),
+    -- and never double-takes if attachment is still present when BAG_UPDATE_DELAYED fires early.
+    local deferRemove = true
+    fastBox = {
+        { sender = "Alt", subject = "Mixed lag test", money = 0, cod = 0, hasItem = 2, atts = {
+            [1] = { name = "Silken Thread", id = 4291, count = 20 },
+            [2] = { name = "Silken Thread", id = 4291, count = 20 },
+            [3] = { name = "Runecloth", id = 14047, count = 5 },
+        } },
+    }
+    _G.TakeInboxItem = function(i, slot)
+        takeCalls[#takeCalls + 1] = { mailIdx = i, slot = slot }
+        if not deferRemove then
+            local m = fastBox[i]
+            if m and m.atts then m.atts[slot] = nil end
+        end
+    end
+    autoCalls, takeCalls, scheduledPolls = {}, {}, {}
+    MH.StartItemFetch(4291, "Silken Thread", { totalUnits = 40 })
+    eq(#takeCalls, 1, "14.3 Initial TakeInboxItem issues slot 2")
+    -- Fire BAG_UPDATE_DELAYED while slot 2 is STILL attached -> must NOT double-take, arms 0.15s poll!
+    MH.OnEvent(nil, "BAG_UPDATE_DELAYED")
+    eq(#takeCalls, 1, "14.3 BAG_UPDATE_DELAYED does NOT double-take when attachment is still present")
+    local has015Poll = false
+    for _, t in ipairs(scheduledPolls) do
+        if math.abs((t.sec or 0) - 0.15) < 0.01 then has015Poll = true end
+    end
+    check(has015Poll, "14.3 BAG_UPDATE_DELAYED arms 0.15s fallback verification poll when slot still present")
+
+    -- Now simulate server removing slot 2 before MAIL_INBOX_UPDATE -> immediate BAG_UPDATE_DELAYED wakes Step!
+    fastBox[1].atts[2] = nil
+    deferRemove = false
+    MH.OnEvent(nil, "BAG_UPDATE_DELAYED")
+    eq(#takeCalls, 2, "14.3 BAG_UPDATE_DELAYED immediately wakes Step for slot 1 when slot 2 clears (no 1.2s stall)")
+    MH.OnEvent(nil, "BAG_UPDATE_DELAYED")
+    eq(MH.IsActive(), false, "14.3 Fetch completes cleanly via BAG_UPDATE_DELAYED alone")
+
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    _G.MailFrame = savedMailFrame
+    _G.InboxFrame = savedInboxFrame
+    _G.SendMailFrame = savedSendFrame
+    _G.OpenMailFrame = savedOpenFrame
+    _G.GetInboxNumItems = savedGetNum
+    _G.GetInboxHeaderInfo = savedGetHdr
+    _G.GetInboxInvoiceInfo = savedGetInv
+    _G.GetInboxItem = savedGetItem
+    _G.GetInboxItemLink = savedGetLink
+    _G.TakeInboxItem = savedTakeItem
+    _G.AutoLootMailItem = savedAutoLoot
+    _G.C_Container = savedCont
+    _G.C_Item = savedCItem
+    _G.C_Timer = savedTimer
+    _G.ATTACHMENTS_MAX_RECEIVE = savedAttachMax14
 end
 
 print(string.format("PASS test_mail_and_logging (%d assertions)", assertions))
