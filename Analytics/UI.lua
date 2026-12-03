@@ -3021,6 +3021,7 @@ function UI.ApplyTheme()
         setTextColor(UI.modal.title, pal.text)
     end
     if UI.ApplyPortfolioAuditTheme then UI.ApplyPortfolioAuditTheme(pal) end
+    if UI.ApplyLegacyLedgerMergeTheme then UI.ApplyLegacyLedgerMergeTheme(pal) end
     if UI.ApplyServiceModalsTheme then UI.ApplyServiceModalsTheme(pal) end
     local ledView = UI.views.an_ledger
     if ledView then
@@ -3776,6 +3777,11 @@ do
                 renderAuditResult(box, res and res.after, res)
                 refresh()
             end, 146)
+            box.mergeLedgersBtn = action(box, "Merge Ledgers", 402, -404, function()
+                if UI.ShowLegacyLedgerMergeModal then
+                    UI.ShowLegacyLedgerMergeModal({ includeDismissed = true })
+                end
+            end, 118)
             box.closeBtn = action(box, "Close", 594, -404, function() box:Hide() end, 72)
         end
         box._opts = opts
@@ -3784,6 +3790,706 @@ do
         renderAuditResult(box, report, nil)
         box:Show()
         return box, report
+    end
+
+    function UI.RefreshPortfolioAudit()
+        local box = UI.portfolioAuditModal
+        if box and box:IsShown() and ns.Inventory and ns.Inventory.AnalyzePortfolio then
+            local report = ns.Inventory.AnalyzePortfolio(box._opts)
+            renderAuditResult(box, report, nil)
+        end
+    end
+end
+
+-- Legacy First-Name Ledger Merge Modal (scoped to consume 0 top-level locals)
+do
+    local DROPDOWN_PLACEHOLDER = "Select one of your characters..."
+    local EDITBOX_PLACEHOLDER = "Or enter full name (First Last)..."
+    local MODAL_W = 480
+    local MODAL_H_COMPACT = 196
+    local MODAL_H_EXPANDED = 342
+    local combatDeferFrame = CreateFrame("Frame")
+    local pendingCombatShow = false
+    local pendingCombatOpts = nil
+
+    local function inCombatLockdown()
+        if type(_G.InCombatLockdown) ~= "function" then return false end
+        local ok, v = pcall(_G.InCombatLockdown)
+        return (not ok) or (not readable(v)) or (v == true)
+    end
+
+    combatDeferFrame:SetScript("OnEvent", function(self, ev)
+        if ev == "PLAYER_REGEN_ENABLED" and pendingCombatShow and not inCombatLockdown() then
+            local savedOpts = pendingCombatOpts
+            pendingCombatShow = false
+            pendingCombatOpts = nil
+            UI._legacyMergePendingCombat = false
+            if self.UnregisterEvent then pcall(self.UnregisterEvent, self, "PLAYER_REGEN_ENABLED") end
+            if UI.ShowLegacyLedgerMergeModal then
+                UI.ShowLegacyLedgerMergeModal(savedOpts)
+            end
+        end
+    end)
+
+    local function trimStr(s)
+        if type(s) ~= "string" then return "" end
+        return (s:match("^%s*(.-)%s*$") or "")
+    end
+
+    local function safeText(v, maxLen)
+        if UI._sanitizeWowText then return UI._sanitizeWowText(v, maxLen or 96) end
+        return tostring(v or "")
+    end
+
+    local function showMergeToast(msg, kind)
+        local textMsg = tostring(msg or "")
+        if textMsg == "" then return end
+        local a = app()
+        local toast = a and a.ui and a.ui.toast
+        if toast and type(toast.ShowToast) == "function" then
+            pcall(toast.ShowToast, textMsg, kind or "info", 3.2)
+            return
+        end
+        local chat = _G.DEFAULT_CHAT_FRAME
+        if chat and readable(chat) and type(chat) == "table" and readable(chat.AddMessage) and type(chat.AddMessage) == "function" then
+            pcall(chat.AddMessage, chat, "|cffffd200MerchantMaster:|r " .. textMsg)
+        end
+    end
+
+    local function makePlateButton(parent, label, w, h, opts, onClick)
+        local hm = H()
+        local theme = hm and hm.Theme
+        local btn
+        if theme and type(theme.CreatePlateButton) == "function" then
+            btn = theme.CreatePlateButton(parent, label, w, h, opts)
+            btn._isThemePlateBtn = true
+        else
+            btn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+            btn:SetSize(w or 96, h or 26)
+            btn:SetText(label or "")
+            UI._actionButtons[#UI._actionButtons + 1] = btn
+            styleActionButton(btn, getPalette())
+        end
+        if onClick and btn.SetScript then
+            btn:SetScript("OnClick", onClick)
+        end
+        return btn
+    end
+
+    local function setButtonLabel(btn, label)
+        if not btn then return end
+        local txt = tostring(label or "")
+        if btn.SetText then btn:SetText(txt) end
+        if btn.fs and btn.fs.SetText then btn.fs:SetText(txt) end
+        if btn._appleFs and btn._appleFs.SetText then btn._appleFs:SetText(txt) end
+    end
+
+    local function buildContextLine(entry)
+        local parts = {}
+        local rc = tonumber(entry and entry.rowCount) or 0
+        if rc > 0 then
+            parts[#parts + 1] = string.format("%d ledger row%s", rc, rc == 1 and "" or "s")
+        end
+        if entry and entry.hasInventory then
+            parts[#parts + 1] = "saved inventory"
+        end
+        if #parts == 0 then
+            parts[#parts + 1] = "saved character history"
+        end
+        local summary = table.concat(parts, " & ")
+        if entry and type(entry.econ) == "string" and entry.econ ~= "" then
+            summary = summary .. " (" .. entry.econ:gsub("%-", " / ") .. ")"
+        end
+        if entry and entry.isAmbiguous then
+            summary = summary .. " - Multiple characters share this first name; verify target."
+        elseif entry and entry.isOrphan then
+            summary = summary .. " - No matching full name found yet; pick or enter a target."
+        end
+        return summary
+    end
+
+    local function normalizeCharOptions(entry)
+        local out = {}
+        local raw = entry and entry.allCharOptions
+        if type(raw) == "table" and #raw > 0 then
+            for _, item in ipairs(raw) do
+                if type(item) == "table" then
+                    local key = item.key or item.charKey
+                    local name = item.name or item.label or (type(key) == "string" and (key:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or key:match("%-([^%-]+)$") or key)) or ""
+                    if type(key) == "string" and key ~= "" and name ~= "" then
+                        out[#out + 1] = {
+                            key = key,
+                            name = name,
+                            label = name,
+                            isMatchingFirst = item.isMatchingFirst == true,
+                        }
+                    end
+                elseif type(item) == "string" and item ~= "" then
+                    local name = item:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or item:match("%-([^%-]+)$") or item
+                    out[#out + 1] = { key = item, name = name, label = name, isMatchingFirst = false }
+                end
+            end
+        elseif type(entry and entry.candidates) == "table" then
+            for i, key in ipairs(entry.candidates) do
+                if type(key) == "string" and key ~= "" then
+                    local name = (type(entry.candidateNames) == "table" and entry.candidateNames[i])
+                        or key:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$")
+                        or key:match("%-([^%-]+)$")
+                        or key
+                    out[#out + 1] = { key = key, name = name, label = name, isMatchingFirst = true }
+                end
+            end
+        end
+        return out
+    end
+
+    local function paintLegacyMergeModal(box, pal)
+        if not box then return end
+        pal = pal or getPalette()
+        applySurface(box, "glass_r16", pal.cardBg, pal.borderStrong)
+        if box.backdrop and box.backdrop._dimTex and box.backdrop._dimTex.SetColorTexture then
+            box.backdrop._dimTex:SetColorTexture(0, 0, 0, pal.mode == "light" and 0.25 or 0.45)
+        end
+        if box.title then setTextColor(box.title, pal.text) end
+        if box.counterText then setTextColor(box.counterText, pal.textSecondary) end
+        if box.promptText then setTextColor(box.promptText, pal.text) end
+        if box.contextText then setTextColor(box.contextText, pal.textSecondary) end
+        if box.chooserFrame then
+            applySurface(box.chooserFrame, "glass_r10", pal.cardAltBg or pal.cardBg, pal.border)
+        end
+        if box.customEditBox then
+            if box.customEditBox.SetTextColor then setTextColor(box.customEditBox, pal.text) end
+            if box.customEditBox._placeholder then setTextColor(box.customEditBox._placeholder, pal.textMuted) end
+            if not box.customEditBox._mmStyled then
+                applySurface(box.customEditBox, "glass_r8", pal.cardBg, pal.border)
+            end
+        end
+        if box.errorText then
+            setTextColor(box.errorText, pal.accentRed or pal.danger or pal.accentOrange)
+        end
+        for _, btn in ipairs({ box.yesBtn, box.noBtn, box.chooseBtn, box.charDropdown, box.confirmBtn, box.closeBtn }) do
+            if btn and not btn._isThemePlateBtn then
+                styleActionButton(btn, pal)
+            end
+        end
+    end
+
+    local function applyLegacyMerge(oldKey, targetRef, mergeOpts)
+        local hm = H()
+        local ok, res
+        if hm and type(hm.ApplyLegacyCharMerge) == "function" then
+            ok, res = hm.ApplyLegacyCharMerge(oldKey, targetRef, mergeOpts)
+        elseif hm and hm.app and type(hm.app.applyLegacyCharMerge) == "function" then
+            ok, res = hm.app.applyLegacyCharMerge(oldKey, targetRef, mergeOpts)
+        elseif ns.Store and type(ns.Store.MergeCharKey) == "function" then
+            local hostChars = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB.chars or nil
+            ok, res = ns.Store.MergeCharKey(oldKey, targetRef, hostChars, mergeOpts)
+        else
+            return false, "Ledger merge helper unavailable."
+        end
+        if ok == true or (type(ok) == "table" and ok.ok == true) then
+            return true, res
+        end
+        local err = (type(res) == "string" and res ~= "" and res)
+            or (type(ok) == "table" and type(ok.err) == "string" and ok.err ~= "" and ok.err)
+            or "Could not merge ledgers. Enter a valid \"First Last\" character name."
+        return false, err
+    end
+
+    local function fetchPendingQueue(box)
+        local opts = box._opts or {}
+        if type(opts.entries) == "table" then
+            local filtered = {}
+            for _, entry in ipairs(opts.entries) do
+                if type(entry) == "table" and entry.oldKey and not (box._sessionSkipped and box._sessionSkipped[entry.oldKey]) then
+                    filtered[#filtered + 1] = entry
+                end
+            end
+            return filtered
+        end
+        local store = ns.Store
+        local listFn = store and (store.ListPendingCharMerges or store.ListLegacyMergeCandidates)
+        if type(listFn) ~= "function" then return {} end
+        local hostChars = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB.chars or nil
+        local raw = listFn(hostChars, { includeDismissed = opts.includeDismissed == true }) or {}
+        local filtered = {}
+        for _, entry in ipairs(raw) do
+            if type(entry) == "table" and entry.oldKey and not (box._sessionSkipped and box._sessionSkipped[entry.oldKey]) then
+                filtered[#filtered + 1] = entry
+            end
+        end
+        return filtered
+    end
+
+    local function setErrorMessage(box, msg)
+        if not box or not box.errorText then return end
+        local txt = trimStr(msg or "")
+        if txt == "" then
+            box.errorText:SetText("")
+            box.errorText:Hide()
+        else
+            box.errorText:SetText(safeText(txt, 180))
+            box.errorText:Show()
+        end
+    end
+
+    local function updateChooserLayout(box)
+        if not box then return end
+        local expanded = box.chooserExpanded == true
+        if box.chooserFrame then
+            if expanded then box.chooserFrame:Show() else box.chooserFrame:Hide() end
+        end
+        box:SetSize(MODAL_W, expanded and MODAL_H_EXPANDED or MODAL_H_COMPACT)
+    end
+
+    local function updatePlaceholder(edit)
+        if not edit or not edit._placeholder then return end
+        local txt = edit.GetText and edit:GetText() or ""
+        if txt == "" then edit._placeholder:Show() else edit._placeholder:Hide() end
+    end
+
+    local function renderCurrentEntry(box)
+        local entry = box.queue and box.queue[1] or nil
+        if not entry then
+            box.currentEntry = nil
+            box:Hide()
+            return false
+        end
+        box.currentEntry = entry
+        box.selectedTargetKey = nil
+        box.selectedTargetName = nil
+        setErrorMessage(box, "")
+
+        local totalN = math.max(box._sessionInitialTotal or 1, (box._sessionStep or 1) - 1 + #(box.queue or {}))
+        box._sessionInitialTotal = totalN
+        local stepIdx = math.min(box._sessionStep or 1, totalN)
+        if totalN > 1 then
+            box.counterText:SetText(string.format("%d of %d", stepIdx, totalN))
+            box.counterText:Show()
+        else
+            box.counterText:SetText("")
+            box.counterText:Hide()
+        end
+
+        local shortName = safeText(entry.shortName or entry.oldKey, 48)
+        local hasSuggested = (not entry.isOrphan) and type(entry.suggestedName) == "string" and entry.suggestedName ~= "" and type(entry.suggestedKey) == "string" and entry.suggestedKey ~= ""
+        if hasSuggested then
+            local sugName = safeText(entry.suggestedName, 48)
+            box.promptText:SetText(string.format('Merge old ledgers "%s" with "%s"?', shortName, sugName))
+            box.yesBtn:Show()
+            box.yesBtn:ClearAllPoints()
+            box.yesBtn:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -138)
+            box.noBtn:ClearAllPoints()
+            box.noBtn:SetPoint("LEFT", box.yesBtn, "RIGHT", 10, 0)
+            box.chooseBtn:ClearAllPoints()
+            box.chooseBtn:SetPoint("LEFT", box.noBtn, "RIGHT", 10, 0)
+            box.chooserExpanded = false
+        else
+            box.promptText:SetText(string.format('Merge old ledgers "%s" into a full "First Last" character name?', shortName))
+            box.yesBtn:Hide()
+            box.noBtn:ClearAllPoints()
+            box.noBtn:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -138)
+            box.chooseBtn:ClearAllPoints()
+            box.chooseBtn:SetPoint("LEFT", box.noBtn, "RIGHT", 10, 0)
+            box.chooserExpanded = true
+        end
+
+        box.contextText:SetText(safeText(buildContextLine(entry), 180))
+        box._charOptions = normalizeCharOptions(entry)
+        setButtonLabel(box.charDropdown, #box._charOptions > 0 and DROPDOWN_PLACEHOLDER or "No existing two-word characters found")
+        box._settingFromDropdown = true
+        if box.customEditBox and box.customEditBox.SetText then
+            box.customEditBox:SetText("")
+        end
+        box._settingFromDropdown = false
+        updatePlaceholder(box.customEditBox)
+        updateChooserLayout(box)
+        paintLegacyMergeModal(box, getPalette())
+        return true
+    end
+
+    local function advanceQueue(box)
+        box._sessionStep = (box._sessionStep or 1) + 1
+        box.queue = fetchPendingQueue(box)
+        if not box.queue or #box.queue == 0 then
+            box.currentEntry = nil
+            box:Hide()
+            return
+        end
+        renderCurrentEntry(box)
+    end
+
+    local function ensureModal()
+        local box = UI._legacyMergeModal
+        if box then return box end
+
+        local parentFrame = _G.UIParent
+        local backdrop = CreateFrame("Frame", nil, parentFrame)
+        backdrop:SetAllPoints(parentFrame)
+        backdrop:SetFrameStrata("DIALOG")
+        backdrop:SetFrameLevel(1)
+        if backdrop.EnableMouse then backdrop:EnableMouse(true) end
+        local dim = backdrop:CreateTexture(nil, "BACKGROUND")
+        dim:SetAllPoints(backdrop)
+        dim:SetColorTexture(0, 0, 0, 0.45)
+        backdrop._dimTex = dim
+        backdrop:Hide()
+
+        box = CreateFrame("Frame", nil, parentFrame, "BackdropTemplate")
+        box:SetFrameStrata("DIALOG")
+        box:SetFrameLevel(20)
+        box:SetSize(MODAL_W, MODAL_H_COMPACT)
+        box:SetPoint("CENTER")
+        if box.EnableMouse then box:EnableMouse(true) end
+        if box.SetClampedToScreen then box:SetClampedToScreen(true) end
+        box.panel = box
+        box.backdrop = backdrop
+
+        local function setModalKey(self, on, resetProp)
+            if inCombatLockdown() then
+                if not on then self._pendingKeyDisable = true end
+                return
+            end
+            self._pendingKeyDisable = false
+            if on then
+                if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, true) end
+                if self.EnableKeyboard then pcall(self.EnableKeyboard, self, true) end
+            else
+                if resetProp ~= false and self.SetPropagateKeyboardInput then
+                    pcall(self.SetPropagateKeyboardInput, self, true)
+                end
+                if self.EnableKeyboard then pcall(self.EnableKeyboard, self, false) end
+            end
+        end
+
+        if box.SetScript then
+            box:SetScript("OnShow", function(self)
+                self._escConsumed = false
+                self._pendingKeyDisable = false
+                if self.backdrop and self.backdrop.Show then self.backdrop:Show() end
+                if self.RegisterEvent then
+                    pcall(self.RegisterEvent, self, "PLAYER_REGEN_DISABLED")
+                    pcall(self.RegisterEvent, self, "PLAYER_REGEN_ENABLED")
+                end
+                setModalKey(self, true)
+            end)
+            box:SetScript("OnKeyDown", function(self, key)
+                if not readable(key) or type(key) ~= "string" then
+                    if not inCombatLockdown() and self.SetPropagateKeyboardInput then
+                        pcall(self.SetPropagateKeyboardInput, self, true)
+                    end
+                    return
+                end
+                if key == "ESCAPE" then
+                    self._escConsumed = true
+                    if not inCombatLockdown() and self.SetPropagateKeyboardInput then
+                        pcall(self.SetPropagateKeyboardInput, self, false)
+                    end
+                    self:Hide()
+                elseif not inCombatLockdown() and self.SetPropagateKeyboardInput then
+                    pcall(self.SetPropagateKeyboardInput, self, true)
+                end
+            end)
+            box:SetScript("OnHide", function(self)
+                local hm = H()
+                if hm and hm.Theme and type(hm.Theme.CloseDropDown) == "function" then
+                    pcall(hm.Theme.CloseDropDown)
+                end
+                if self.backdrop and self.backdrop.Hide then self.backdrop:Hide() end
+                if self.UnregisterEvent then
+                    pcall(self.UnregisterEvent, self, "PLAYER_REGEN_DISABLED")
+                end
+                local resetProp = not self._escConsumed
+                self._escConsumed = false
+                setModalKey(self, false, resetProp)
+                if not self._pendingKeyDisable and self.UnregisterEvent then
+                    pcall(self.UnregisterEvent, self, "PLAYER_REGEN_ENABLED")
+                end
+            end)
+            box:SetScript("OnEvent", function(self, ev)
+                if ev == "PLAYER_REGEN_DISABLED" then
+                    if not inCombatLockdown() then
+                        setModalKey(self, false, true)
+                    else
+                        self._pendingKeyDisable = true
+                    end
+                elseif ev == "PLAYER_REGEN_ENABLED" then
+                    if inCombatLockdown() then return end
+                    local shownNow = (self.IsShown and self:IsShown()) and true or false
+                    if self._pendingKeyDisable or not shownNow then
+                        setModalKey(self, false, true)
+                        if not shownNow and self.UnregisterEvent then
+                            pcall(self.UnregisterEvent, self, "PLAYER_REGEN_DISABLED")
+                            pcall(self.UnregisterEvent, self, "PLAYER_REGEN_ENABLED")
+                        elseif shownNow then
+                            setModalKey(self, true)
+                        end
+                    elseif shownNow then
+                        setModalKey(self, true)
+                    end
+                end
+            end)
+        end
+
+        local titleFs = box:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        titleFs:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -16)
+        applyFont(titleFs, 15, "semibold")
+        titleFs:SetText("Merge Old Ledgers")
+        box.title = titleFs
+        box.titleText = titleFs
+
+        local hm = H()
+        local closeIcon = hm and hm.Theme and hm.Theme.ASSETS and hm.Theme.ASSETS.icon_close
+        local closeBtn = makePlateButton(box, closeIcon and "" or "X", 24, 24, {
+            icon = closeIcon,
+            iconSize = 10,
+            variant = "ghost",
+            pill = true,
+        }, function()
+            box:Hide()
+        end)
+        closeBtn:SetPoint("TOPRIGHT", box, "TOPRIGHT", -14, -12)
+        box.closeBtn = closeBtn
+
+        local counterFs = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        counterFs:SetPoint("RIGHT", closeBtn, "LEFT", -10, 0)
+        applyFont(counterFs, 11, "semibold")
+        counterFs:SetJustifyH("RIGHT")
+        counterFs:Hide()
+        box.counterText = counterFs
+
+        local promptFs = box:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        promptFs:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -48)
+        promptFs:SetWidth(MODAL_W - 36)
+        promptFs:SetJustifyH("LEFT")
+        if promptFs.SetWordWrap then promptFs:SetWordWrap(true) end
+        applyFont(promptFs, 13, "semibold")
+        box.promptText = promptFs
+        box.prompt = promptFs
+
+        local contextFs = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        contextFs:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -88)
+        contextFs:SetWidth(MODAL_W - 36)
+        contextFs:SetJustifyH("LEFT")
+        if contextFs.SetWordWrap then contextFs:SetWordWrap(true) end
+        applyFont(contextFs, 11, "regular")
+        box.contextText = contextFs
+
+        local yesBtn = makePlateButton(box, "Yes", 88, 28, { variant = "primary" }, function()
+            local entry = box.currentEntry
+            if not entry or not entry.suggestedKey then return end
+            setErrorMessage(box, "")
+            local ok, res = applyLegacyMerge(entry.oldKey, entry.suggestedKey)
+            if not ok then
+                setErrorMessage(box, res)
+                return
+            end
+            box._sessionSkipped[entry.oldKey] = true
+            local targetLabel = safeText(entry.suggestedName or entry.suggestedKey, 48)
+            showMergeToast(string.format('Merged "%s" into "%s".', safeText(entry.shortName or entry.oldKey, 48), targetLabel), "success")
+            refresh()
+            if UI.RefreshPortfolioAudit then UI.RefreshPortfolioAudit() end
+            advanceQueue(box)
+        end)
+        yesBtn:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -138)
+        box.yesBtn = yesBtn
+
+        local noBtn = makePlateButton(box, "No", 88, 28, { variant = "secondary" }, function()
+            local entry = box.currentEntry
+            if not entry then return end
+            if ns.Store and type(ns.Store.SetCharMergeDeclined) == "function" then
+                ns.Store.SetCharMergeDeclined(entry.oldKey, true)
+            end
+            box._sessionSkipped[entry.oldKey] = true
+            refresh()
+            if UI.RefreshPortfolioAudit then UI.RefreshPortfolioAudit() end
+            advanceQueue(box)
+        end)
+        noBtn:SetPoint("LEFT", yesBtn, "RIGHT", 10, 0)
+        box.noBtn = noBtn
+
+        local chooseBtn = makePlateButton(box, "Choose other name", 160, 28, { variant = "secondary" }, function()
+            box.chooserExpanded = not box.chooserExpanded
+            setErrorMessage(box, "")
+            updateChooserLayout(box)
+        end)
+        chooseBtn:SetPoint("LEFT", noBtn, "RIGHT", 10, 0)
+        box.chooseBtn = chooseBtn
+
+        local chooser = CreateFrame("Frame", nil, box)
+        chooser:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -178)
+        chooser:SetSize(MODAL_W - 36, 128)
+        chooser:Hide()
+        box.chooserFrame = chooser
+
+        local chevIcon = hm and hm.Theme and hm.Theme.ASSETS and hm.Theme.ASSETS.icon_chevron_down
+        local charDropdown = makePlateButton(chooser, DROPDOWN_PLACEHOLDER, MODAL_W - 60, 26, {
+            variant = "secondary",
+            align = "LEFT",
+            iconRight = chevIcon,
+        }, function(self)
+            local opts = box._charOptions or {}
+            if #opts == 0 then return end
+            local ddItems = {}
+            for _, opt in ipairs(opts) do
+                ddItems[#ddItems + 1] = {
+                    key = opt.key,
+                    label = opt.name,
+                    name = opt.name,
+                }
+            end
+            openPooledDropDown(self, ddItems, box.selectedTargetKey, function(key, idx, opt)
+                local optTbl = (type(opt) == "table" and opt) or (type(idx) == "table" and idx) or nil
+                if not optTbl then
+                    for _, item in ipairs(ddItems) do
+                        if item.key == key then optTbl = item; break end
+                    end
+                end
+                local pickedName = (optTbl and (optTbl.name or optTbl.label))
+                    or (type(key) == "string" and (key:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or key:match("%-([^%-]+)$") or key))
+                    or tostring(key or "")
+                box.selectedTargetKey = key
+                box.selectedTargetName = pickedName
+                setButtonLabel(self, pickedName)
+                setErrorMessage(box, "")
+                box._settingFromDropdown = true
+                if box.customEditBox and box.customEditBox.SetText then
+                    box.customEditBox:SetText(pickedName)
+                end
+                box._settingFromDropdown = false
+                updatePlaceholder(box.customEditBox)
+            end, MODAL_W - 60)
+        end)
+        charDropdown:SetPoint("TOPLEFT", chooser, "TOPLEFT", 12, -12)
+        box.charDropdown = charDropdown
+
+        local edit = CreateFrame("EditBox", nil, chooser)
+        edit:SetSize(MODAL_W - 60, 26)
+        edit:SetPoint("TOPLEFT", chooser, "TOPLEFT", 12, -46)
+        edit:SetAutoFocus(false)
+        if edit.SetMaxLetters then edit:SetMaxLetters(64) end
+        if hm and hm.Theme and type(hm.Theme.StyleEditBox) == "function" then
+            hm.Theme.StyleEditBox(edit, { pill = false, border = true, fontSize = 12 })
+        else
+            applyFont(edit, 12, "regular")
+            if edit.SetTextInsets then edit:SetTextInsets(8, 8, 0, 0) end
+        end
+        local ph = edit:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        ph:SetPoint("LEFT", edit, "LEFT", 10, 0)
+        applyFont(ph, 11, "regular")
+        ph:SetText(EDITBOX_PLACEHOLDER)
+        edit._placeholder = ph
+        if edit.SetScript then
+            edit:SetScript("OnTextChanged", function(self)
+                updatePlaceholder(self)
+                setErrorMessage(box, "")
+                if not box._settingFromDropdown then
+                    box.selectedTargetKey = nil
+                    box.selectedTargetName = nil
+                    setButtonLabel(box.charDropdown, #(box._charOptions or {}) > 0 and DROPDOWN_PLACEHOLDER or "No existing two-word characters found")
+                end
+            end)
+            edit:SetScript("OnEnterPressed", function()
+                if box.confirmBtn and box.confirmBtn.GetScript then
+                    local fn = box.confirmBtn:GetScript("OnClick")
+                    if type(fn) == "function" then fn(box.confirmBtn, "LeftButton") end
+                end
+            end)
+            edit:SetScript("OnEscapePressed", function(self)
+                if self.ClearFocus then self:ClearFocus() end
+            end)
+        end
+        box.customEditBox = edit
+
+        local confirmBtn = makePlateButton(chooser, "Confirm Merge", 136, 28, { variant = "primary" }, function()
+            local entry = box.currentEntry
+            if not entry then return end
+            setErrorMessage(box, "")
+            local typed = trimStr((box.customEditBox and box.customEditBox.GetText) and box.customEditBox:GetText() or "")
+            local targetRef
+            local displayTarget
+            if typed ~= "" then
+                if box.selectedTargetKey and box.selectedTargetName and typed:lower() == box.selectedTargetName:lower() then
+                    targetRef = box.selectedTargetKey
+                    displayTarget = box.selectedTargetName
+                else
+                    targetRef = typed
+                    displayTarget = typed
+                end
+            elseif box.selectedTargetKey then
+                targetRef = box.selectedTargetKey
+                displayTarget = box.selectedTargetName or box.selectedTargetKey
+            else
+                setErrorMessage(box, 'Select a character or enter a full name ("First Last").')
+                return
+            end
+            local ok, res = applyLegacyMerge(entry.oldKey, targetRef, { allowNewTarget = true })
+            if not ok then
+                setErrorMessage(box, res)
+                return
+            end
+            box._sessionSkipped[entry.oldKey] = true
+            local finalTarget = (type(res) == "table" and res.newKey and (res.newKey:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or res.newKey)) or displayTarget
+            showMergeToast(string.format('Merged "%s" into "%s".', safeText(entry.shortName or entry.oldKey, 48), safeText(finalTarget, 48)), "success")
+            refresh()
+            if UI.RefreshPortfolioAudit then UI.RefreshPortfolioAudit() end
+            advanceQueue(box)
+        end)
+        confirmBtn:SetPoint("TOPLEFT", chooser, "TOPLEFT", 12, -84)
+        box.confirmBtn = confirmBtn
+
+        local errorFs = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        errorFs:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 18, 12)
+        errorFs:SetWidth(MODAL_W - 36)
+        errorFs:SetJustifyH("LEFT")
+        if errorFs.SetWordWrap then errorFs:SetWordWrap(true) end
+        applyFont(errorFs, 11, "semibold")
+        errorFs:Hide()
+        box.errorText = errorFs
+
+        box:Hide()
+        UI._legacyMergeModal = box
+        paintLegacyMergeModal(box, getPalette())
+        return box
+    end
+
+    function UI.ApplyLegacyLedgerMergeTheme(pal)
+        paintLegacyMergeModal(UI._legacyMergeModal, pal)
+    end
+
+    function UI.ShowLegacyLedgerMergeModal(opts)
+        opts = type(opts) == "table" and opts or {}
+        if inCombatLockdown() then
+            pendingCombatShow = true
+            pendingCombatOpts = opts
+            UI._legacyMergePendingCombat = true
+            if combatDeferFrame.RegisterEvent then
+                pcall(combatDeferFrame.RegisterEvent, combatDeferFrame, "PLAYER_REGEN_ENABLED")
+            end
+            return nil, "deferred_combat"
+        end
+        pendingCombatShow = false
+        pendingCombatOpts = nil
+        UI._legacyMergePendingCombat = false
+
+        local box = ensureModal()
+        box._opts = opts
+        box._sessionSkipped = {}
+        box._sessionStep = 1
+        local queue = fetchPendingQueue(box)
+        box.queue = queue
+        box._sessionInitialTotal = #queue
+        if #queue == 0 then
+            box.currentEntry = nil
+            box:Hide()
+            if opts.includeDismissed then
+                showMergeToast("No legacy first-name ledgers need merging.", "info")
+            end
+            return nil, 0
+        end
+        renderCurrentEntry(box)
+        box:Show()
+        return box, #queue
     end
 end
 

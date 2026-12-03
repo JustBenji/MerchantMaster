@@ -1853,6 +1853,222 @@ do
 		end
 		check(not cPop:IsShown(), "UIUX-40: ESC dismisses Crafter column popover")
 	end
+
+	-- 13. Cooldown & Tool-Cooldown Exclusion + Salt Shaker Formula/Unlock/Tooltip
+	do
+		local catalog = ns.RecipeStats and ns.RecipeStats.GetCatalog and ns.RecipeStats.GetCatalog() or {}
+		local bySpell = {}
+		for _, entry in ipairs(catalog) do
+			local rec = entry and entry.recipe
+			if rec and rec.spellID then bySpell[rec.spellID] = rec end
+		end
+		local refinedSalt = bySpell[19566]
+		local mooncloth = bySpell[18560]
+		local arcanite = bySpell[17187]
+		local elemFire = bySpell[25146]
+		check(refinedSalt and mooncloth and arcanite and elemFire,
+			"Catalog contains Refined Deeprock Salt (19566), Mooncloth (18560), Transmute: Arcanite (17187), and Transmute: Elemental Fire (25146)")
+
+		-- Snapshot original vendor sell prices & bag/spell state so cleanup is exact
+		local savedVendorMock = {}
+		local savedVendorTable = {}
+		for _, id in ipairs({ 15409, 14342, 12360, 7068 }) do
+			savedVendorMock[id] = mockVendorSell[id]
+			savedVendorTable[id] = ns.ITEM_VENDOR_SELL[id]
+		end
+		local savedChar = ns.activeChar or app.char
+		local savedBags = savedChar and savedChar.bags
+		local savedSaltBag = savedBags and savedBags["Salt Shaker"]
+		local savedKnownSalt = savedChar and savedChar.knownSpells and savedChar.knownSpells[19566]
+		local savedGetProfs = _G.GetProfessions
+		local savedGetProfInfo = _G.GetProfessionInfo
+
+		local ok13, err13 = pcall(function()
+			-- Seed wildly profitable vendor sell vs cheap AH mats for all 4 cooldown recipes
+			mockVendorSell[15409], ns.ITEM_VENDOR_SELL[15409] = 1000, 1000 -- Refined Deeprock Salt 10s
+			mockVendorSell[14342], ns.ITEM_VENDOR_SELL[14342] = 5000, 5000 -- Mooncloth 50s
+			mockVendorSell[12360], ns.ITEM_VENDOR_SELL[12360] = 5000, 5000 -- Arcanite Bar 50s
+			mockVendorSell[7068],  ns.ITEM_VENDOR_SELL[7068]  = 5000, 5000 -- Elemental Fire 50s
+
+			setAHItem(8150,  300, 300, 5998, { { price = 300, qty = 5998 } }) -- Deeprock Salt 3s
+			setAHItem(14256, 100, 100, 500,  { { price = 100, qty = 500 } })  -- Felcloth 1s
+			setAHItem(12359, 100, 100, 500,  { { price = 100, qty = 500 } })  -- Thorium Bar 1s
+			setAHItem(12363, 100, 100, 500,  { { price = 100, qty = 500 } })  -- Arcane Crystal 1s
+			setAHItem(7077,  100, 100, 500,  { { price = 100, qty = 500 } })  -- Heart of Fire 1s
+			ns.InvalidatePriceCache()
+			VC.ClearCache()
+
+			local leg0 = VC.ResolveLegacy({ masterChefMode = 0, barteringMode = 0, honoredDiscount = false })
+
+			-- (a) VC.EvaluateRecipe excludes Refined Deeprock Salt, Mooncloth, Transmute: Arcanite, Transmute: Elemental Fire, and tool-only recipes
+			check(VC.EvaluateRecipe(refinedSalt, { economy = econKey, subCraftMode = "buy" }, leg0, {}) == nil,
+				"VC.EvaluateRecipe excludes Refined Deeprock Salt (15409 / s=19566)")
+			check(VC.EvaluateRecipe(mooncloth, { economy = econKey, subCraftMode = "buy" }, leg0, {}) == nil,
+				"VC.EvaluateRecipe excludes Mooncloth (s=18560)")
+			check(VC.EvaluateRecipe(arcanite, { economy = econKey, subCraftMode = "buy" }, leg0, {}) == nil,
+				"VC.EvaluateRecipe excludes Transmute: Arcanite (s=17187)")
+			check(VC.EvaluateRecipe(elemFire, { economy = econKey, subCraftMode = "buy" }, leg0, {}) == nil,
+				"VC.EvaluateRecipe excludes Transmute: Elemental Fire (s=25146)")
+			local syntheticToolNoCD = {
+				spellID = 998991, outputItemID = 15409, toolItemID = 15846, cd = 0,
+				name = "Synthetic Tool Craft", prof = "leatherworking", skill = 250, numMade = 1,
+				reagents = { { 8150, 1 } },
+			}
+			check(VC.EvaluateRecipe(syntheticToolNoCD, { economy = econKey, subCraftMode = "buy" }, leg0, {}) == nil,
+				"VC.EvaluateRecipe excludes toolItemID recipe even when cd == 0")
+
+			-- (b) Refined Deeprock Salt never appears in VC.Start or live Vendor Crafter table
+			local completedRows = nil
+			VC.Start({
+				economy = econKey,
+				subCraftMode = "buy",
+				masterChefMode = 0,
+				barteringMode = 0,
+				honoredDiscount = false,
+				defer = false,
+				dataset = {},
+			}, nil, function(rowsOut) completedRows = rowsOut end)
+			check(type(completedRows) == "table", "VC.Start completes synchronously")
+			local excludedSpells = { [19566] = true, [18560] = true, [17187] = true, [25146] = true }
+			for _, r in ipairs(completedRows) do
+				check(r.outputItemID ~= 15409 and not excludedSpells[r.spellID],
+					"VC.Start excludes Refined Deeprock Salt & cooldown recipes (found spell=" .. tostring(r.spellID) .. ")")
+			end
+
+			local vcProv = app.vendorCrafterProvider or ns.VendorCrafter
+			local vcTbl = app.ui.vendorCrafterTable
+			app.activeTab = "vendor_crafter"
+			VC.ClearCache()
+			vcProv.Invalidate()
+			vcProv.Refresh(app.buildVendorCrafterContext())
+			local liveRows = vcTbl and vcTbl.scrollBox and vcTbl.scrollBox._dp and vcTbl.scrollBox._dp:GetCollection() or {}
+			for _, r in ipairs(liveRows) do
+				check(r.outputItemID ~= 15409 and not excludedSpells[r.spellID],
+					"Live Vendor Crafter table excludes Refined Deeprock Salt & cooldown recipes (found spell=" .. tostring(r.spellID) .. ")")
+			end
+
+			-- (c) ns.EvaluateCraftAbility(refinedSalt, ...) sets tool fields and falls back to Salt Shaker Engineering craft cost
+			_G.GetProfessions = function() return 1, nil, nil, nil, nil, nil end
+			_G.GetProfessionInfo = function(idx)
+				if idx == 1 then return "Leatherworking", 133611, 250, 300, 0, 0, 165 end
+			end
+			if savedChar then
+				savedChar.bags = savedChar.bags or {}
+				savedChar.bags["Salt Shaker"] = nil
+				savedChar.knownSpells = savedChar.knownSpells or {}
+				savedChar.knownSpells[19566] = nil
+			end
+			-- Clear AH listing for Salt Shaker (15846) and price its 4 Engineering reagents:
+			-- 10561 x1 (5000) + 12359 x6 (2000*6=12000) + 10558 x1 (3000) + 10560 x4 (1500*4=6000) = 26000c
+			clearAHItem(15846)
+			setAHItem(10561, 5000, 5000, 10, { { price = 5000, qty = 10 } })
+			setAHItem(12359, 2000, 2000, 50, { { price = 2000, qty = 50 } })
+			setAHItem(10558, 3000, 3000, 10, { { price = 3000, qty = 10 } })
+			setAHItem(10560, 1500, 1500, 20, { { price = 1500, qty = 20 } })
+			ns.InvalidatePriceCache()
+			if ns.ResetEval then ns.ResetEval() end
+
+			local lwProf = { leatherworking = 250 }
+			local repNeutral = { standing = 4, playerFaction = "Horde" }
+			local abCraft = ns.EvaluateCraftAbility(refinedSalt, lwProf, repNeutral)
+			check(abCraft.requiredToolID == 15846,
+				"EvaluateCraftAbility sets requiredToolID == 15846, got " .. tostring(abCraft.requiredToolID))
+			check(abCraft.requiredToolName == "Salt Shaker",
+				"EvaluateCraftAbility sets requiredToolName == 'Salt Shaker', got " .. tostring(abCraft.requiredToolName))
+			check(abCraft.toolOwned == false,
+				"EvaluateCraftAbility sets toolOwned == false when Salt Shaker is not owned")
+			check(type(abCraft.howDetail) == "string" and abCraft.howDetail:find("Requires Reusable Tool: Salt Shaker", 1, true) ~= nil,
+				"EvaluateCraftAbility sets clear Salt Shaker howDetail, got " .. tostring(abCraft.howDetail))
+			check(abCraft.recipeAHPrice == 26000 and abCraft.toolCostCopper == 26000 and abCraft.recipeAHSource == "Craft",
+				"EvaluateCraftAbility falls back to Salt Shaker Engineering craft cost (26000c) when AH has no listing, got price="
+				.. tostring(abCraft.recipeAHPrice) .. " toolCost=" .. tostring(abCraft.toolCostCopper) .. " src=" .. tostring(abCraft.recipeAHSource))
+
+			-- When Salt Shaker IS listed on AH, AH price takes precedence over Engineering craft cost
+			setAHItem(15846, 45000, 45000, 3, { { price = 45000, qty = 3 } })
+			ns.InvalidatePriceCache()
+			if ns.ResetEval then ns.ResetEval() end
+			local abAH = ns.EvaluateCraftAbility(refinedSalt, lwProf, repNeutral)
+			check(abAH.recipeAHPrice == 45000 and abAH.toolCostCopper == 45000,
+				"EvaluateCraftAbility uses Salt Shaker AH price (45000c) when listed, got " .. tostring(abAH.recipeAHPrice))
+
+			-- (d) UI_SuperList tooltip renders Required Tool / Salt Shaker cleanly for both Missing and Owned
+			local slProv = app.superListProvider or ns.SuperList
+			if app.ui.navBtns and app.ui.navBtns.recipes then
+				app.ui.navBtns.recipes:Click("LeftButton")
+			end
+			local slTbl = app.ui.recipesTable
+			local slFrame = slTbl and slTbl.scrollBox and slTbl.scrollBox._frames and slTbl.scrollBox._frames[1]
+			check(slProv and slTbl and slFrame and slTbl.scrollBox._view and slTbl.scrollBox._view._initFn,
+				"UI_SuperList table & row frame available for Salt Shaker tooltip check")
+
+			-- Missing Salt Shaker (craft-cost fallback 26000c = 2g 60s)
+			clearAHItem(15846)
+			ns.InvalidatePriceCache()
+			if ns.ResetEval then ns.ResetEval() end
+			local slCtx = app.buildSuperListContext()
+			slCtx.profMap = lwProf
+			local missingRow = ns.RecipeStats.Get(refinedSalt, slCtx)
+			check(missingRow and missingRow.buyCostCopper == 26000,
+				"SuperList row buyCostCopper inherits Salt Shaker Engineering craft fallback (26000c), got " .. tostring(missingRow and missingRow.buyCostCopper))
+
+			local savedSLRow = slFrame.data
+			slTbl.scrollBox._view._initFn(slFrame, missingRow)
+			local nameCell = slFrame.cellGroup and slFrame.cellGroup.cellsByKey and slFrame.cellGroup.cellsByKey.name
+				or (slFrame.cells and slFrame.cells[1])
+			check(nameCell and nameCell.GetScript and nameCell:GetScript("OnEnter"),
+				"UI_SuperList name cell exposes OnEnter tooltip handler")
+
+			GameTooltip:Hide()
+			GameTooltip._lines = {}
+			nameCell:GetScript("OnEnter")(nameCell)
+			local tipMissing = plain(table.concat(GameTooltip._lines or {}, "\n"))
+			check(tipMissing:find("Required Tool", 1, true) ~= nil and tipMissing:find("Salt Shaker (Missing - ", 1, true) ~= nil,
+				"UI_SuperList tooltip shows Required Tool: Salt Shaker (Missing - <cost>), got:\n" .. tipMissing)
+
+			-- Owned Salt Shaker in bags
+			if savedChar then savedChar.bags["Salt Shaker"] = 1 end
+			if ns.ResetEval then ns.ResetEval() end
+			local abOwned = ns.EvaluateCraftAbility(refinedSalt, lwProf, repNeutral)
+			check(abOwned.toolOwned == true and abOwned.known == true,
+				"EvaluateCraftAbility sets toolOwned == true when Salt Shaker is in bags")
+			local ownedCtx = app.buildSuperListContext()
+			ownedCtx.profMap = lwProf
+			ownedCtx.revision = (slCtx.revision or 0) + 1
+			local ownedRow = ns.RecipeStats.Get(refinedSalt, ownedCtx)
+			slTbl.scrollBox._view._initFn(slFrame, ownedRow)
+			GameTooltip:Hide()
+			GameTooltip._lines = {}
+			nameCell:GetScript("OnEnter")(nameCell)
+			local tipOwned = plain(table.concat(GameTooltip._lines or {}, "\n"))
+			check(tipOwned:find("Required Tool", 1, true) ~= nil and tipOwned:find("Salt Shaker (Owned)", 1, true) ~= nil,
+				"UI_SuperList tooltip shows Required Tool: Salt Shaker (Owned), got:\n" .. tipOwned)
+
+			GameTooltip:Hide()
+			if savedSLRow then slTbl.scrollBox._view._initFn(slFrame, savedSLRow) end
+		end)
+
+		-- Restore state cleanly
+		_G.GetProfessions = savedGetProfs
+		_G.GetProfessionInfo = savedGetProfInfo
+		if savedChar then
+			if savedBags then
+				savedChar.bags = savedBags
+				savedChar.bags["Salt Shaker"] = savedSaltBag
+			end
+			if savedChar.knownSpells then savedChar.knownSpells[19566] = savedKnownSalt end
+		end
+		for _, id in ipairs({ 15409, 14342, 12360, 7068 }) do
+			mockVendorSell[id] = savedVendorMock[id]
+			ns.ITEM_VENDOR_SELL[id] = savedVendorTable[id]
+		end
+		for _, id in ipairs({ 8150, 14256, 12359, 12363, 7077, 15846, 10561, 10558, 10560 }) do
+			clearAHItem(id)
+		end
+		ns.InvalidatePriceCache()
+		if ns.ResetEval then ns.ResetEval() end
+		VC.ClearCache()
+		if not ok13 then error(err13, 0) end
+	end
 end
 
 print(string.format("PASS: Vendor Crafter (%d assertions, 0 failures)", n))

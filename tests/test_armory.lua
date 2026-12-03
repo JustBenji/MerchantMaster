@@ -1106,27 +1106,86 @@ do
 		app.invalidateRecipeStats("prices", { [10025] = true })
 		check(invCalls == 4, "Equipment/armory_db/snapshot/Armory-item price reasons invalidate Armory (expected 4, got " .. tostring(invCalls) .. ")")
 
-		-- UNIT_INVENTORY_CHANGED secret/non-player guard + player equip hook
+		-- Single initial catalog build after invalidation -> builds == 1
+		local builds = 0
+		ArmoryEngine.BuildCatalog = function(...)
+			builds = builds + 1
+			return origSyncBuild(...)
+		end
+		ArmoryEngine.BuildCatalogAsync = function(...)
+			builds = builds + 1
+			return origAsyncBuild(...)
+		end
+		app.refresh()
+		check(builds == 1, "Initial Armory refresh after invalidation performs exactly 1 catalog build, got " .. tostring(builds))
+
+		-- Sync baseline equipped signature so subsequent bag/craft UNIT_INVENTORY_CHANGED('player') sees identical gear
+		app._lastEquipSig = app.getEquippedGearSig()
+
+		-- UNIT_INVENTORY_CHANGED secret/non-player guard + bag-edit/craft-finish no-op + priceItemRevision + in-place gear swap
 		local eqHookCalls = 0
 		local origOnEq = app.armoryProvider.OnEquipmentChanged
 		app.armoryProvider.OnEquipmentChanged = function(...)
 			eqHookCalls = eqHookCalls + 1
 			if origOnEq then return origOnEq(...) end
 		end
+		local recomputeCalls = 0
+		local origRecompute = ArmoryEngine.RecomputeEquippedDeltas
+		ArmoryEngine.RecomputeEquippedDeltas = function(...)
+			recomputeCalls = recomputeCalls + 1
+			return origRecompute(...)
+		end
+
 		local prevSecret = _G.issecretvalue
 		_G.issecretvalue = function(v) return v == "SECRET_UNIT" end
 		host.eventFrame._scripts.OnEvent(host.eventFrame, "UNIT_INVENTORY_CHANGED", "SECRET_UNIT")
 		host.eventFrame._scripts.OnEvent(host.eventFrame, "UNIT_INVENTORY_CHANGED", "target")
-		check(eqHookCalls == 0 and invCalls == 4, "UNIT_INVENTORY_CHANGED ignores secret and non-player unit")
+		check(eqHookCalls == 0 and invCalls == 4 and builds == 1,
+			"UNIT_INVENTORY_CHANGED ignores secret and non-player unit (builds=" .. tostring(builds) .. ")")
 		_G.issecretvalue = prevSecret
-		host.eventFrame._scripts.OnEvent(host.eventFrame, "UNIT_INVENTORY_CHANGED", "player")
-		check(eqHookCalls == 1 and invCalls >= 5,
-			"UNIT_INVENTORY_CHANGED('player') invokes OnEquipmentChanged and invalidates equipment (eq=" .. tostring(eqHookCalls) .. ", inv=" .. tostring(invCalls) .. ")")
 
+		-- Bag edit / craft finish while equipped gear slots stay identical -> 0 rebuilds, 0 OnEquipmentChanged
+		host.eventFrame._scripts.OnEvent(host.eventFrame, "UNIT_INVENTORY_CHANGED", "player")
+		check(eqHookCalls == 0 and invCalls == 4 and builds == 1,
+			"UNIT_INVENTORY_CHANGED('player') with unchanged gear triggers 0 rebuilds (eq=" .. tostring(eqHookCalls) .. ", inv=" .. tostring(invCalls) .. ", builds=" .. tostring(builds) .. ")")
+
+		-- priceItemRevision bump triggers 0 Armory catalog rebuilds
+		local prevPriceItemRev = ns.priceItemRevision or 0
+		app.invalidateRecipeStats("items", { [10025] = true })
+		app.refresh()
+		check((ns.priceItemRevision or 0) > prevPriceItemRev and invCalls == 4 and builds == 1,
+			"priceItemRevision bump triggers 0 Armory catalog rebuilds (builds=" .. tostring(builds) .. ")")
+
+		-- Actual equipped-gear swap updates deltas in-place via RecomputeEquippedDeltas without rebuilding catalog
+		local prevGetLink = _G.GetInventoryItemLink
+		local prevGetID = _G.GetInventoryItemID
+		_G.GetInventoryItemLink = function(unit, slot)
+			if unit == "player" and slot == 1 then
+				return "|cff1eff00|Hitem:10025:0:0:0:0:0:0:0:60|h[Shadoweave Mask]|h|r"
+			end
+			return prevGetLink and prevGetLink(unit, slot) or nil
+		end
+		_G.GetInventoryItemID = function(unit, slot)
+			if unit == "player" and slot == 1 then return 10025 end
+			return prevGetID and prevGetID(unit, slot) or nil
+		end
+		host.eventFrame._scripts.OnEvent(host.eventFrame, "UNIT_INVENTORY_CHANGED", "player")
+		check(eqHookCalls == 1 and recomputeCalls == 1 and invCalls == 4 and builds == 1,
+			"Actual gear swap calls OnEquipmentChanged & RecomputeEquippedDeltas in-place with 0 catalog rebuilds (eq=" .. tostring(eqHookCalls) .. ", recompute=" .. tostring(recomputeCalls) .. ", builds=" .. tostring(builds) .. ")")
+		check(tHooks and tHooks.state and tHooks.state.catalogResult and tHooks.state.catalogResult.equipped
+			and tHooks.state.catalogResult.equipped.slots and tHooks.state.catalogResult.equipped.slots[1]
+			and tHooks.state.catalogResult.equipped.slots[1].itemID == 10025,
+			"In-place RecomputeEquippedDeltas updates equipped slot 1 to 10025")
+
+		_G.GetInventoryItemLink = prevGetLink
+		_G.GetInventoryItemID = prevGetID
+		app._lastEquipSig = app.getEquippedGearSig()
+		ArmoryEngine.RecomputeEquippedDeltas = origRecompute
 		app.armoryProvider.OnEquipmentChanged = origOnEq
 		app.armoryProvider.Invalidate = origInv
 		ArmoryEngine.BuildCatalog = origSyncBuild
 		ArmoryEngine.BuildCatalogAsync = origAsyncBuild
+		app.armoryProvider.OnEquipmentChanged()
 	end
 
 	-- 8B. BuildCatalogAsync chunked execution & BeginEval/EndEval depth 0, FilterAndSort < 5ms, Chunked ArmoryDB & Zero-Alloc ResolveSuffixFromLink
@@ -1411,20 +1470,51 @@ do
 		check(encBadgeCount == 12 and tHooks.enchantBtns[2] ~= nil and tHooks.enchantBtns[18] ~= nil,
 			"Paper-Doll exposes 12 enchant badges including Neck (2) and Ranged (18), got " .. tostring(encBadgeCount))
 
-		-- 22 skinned checkboxes (upgradesCheck, usableCheck, 20 Cols rows) with zero "CheckButton" text
+		-- 21 skinned checkboxes (upgradesCheck + 20 Cols rows) with zero "CheckButton" text, plus wearScopeBtn (86x22)
 		if tHooks.colsBtn and tHooks.colsBtn.Click then
 			tHooks.colsBtn:Click("LeftButton")
 		end
 		local pop = tHooks.colsPopover
-		local checksToVerify = { tHooks.upgradesCheck, tHooks.usableCheck }
+		local checksToVerify = { tHooks.upgradesCheck }
 		for _, r in ipairs((pop and pop.rows) or {}) do
 			if r.cb then checksToVerify[#checksToVerify + 1] = r.cb end
 		end
-		check(#checksToVerify == 22, "Found 22 Armory checkboxes (2 Row2 + 20 Cols), got " .. tostring(#checksToVerify))
+		check(#checksToVerify == 21, "Found 21 Armory checkboxes (1 Row2 upgradesCheck + 20 Cols), got " .. tostring(#checksToVerify))
 		for idx, cb in ipairs(checksToVerify) do
 			check(cb._mmSkinned == true, "Checkbox #" .. idx .. " is skinned (_mmSkinned == true)")
 			local txt = (cb.Text and cb.Text.GetText and cb.Text:GetText()) or ""
 			check(txt ~= "CheckButton", "Checkbox #" .. idx .. " has no literal 'CheckButton' text")
+		end
+		check(tHooks.usableCheck == nil and tHooks.wearScopeBtn ~= nil,
+			"wearScopeBtn replaces usableCheck")
+		if tHooks.wearScopeBtn then
+			check(tHooks.wearScopeBtn:GetWidth() == 86 and tHooks.wearScopeBtn:GetHeight() == 22,
+				"wearScopeBtn is sized 86x22, got " .. tostring(tHooks.wearScopeBtn:GetWidth()) .. "x" .. tostring(tHooks.wearScopeBtn:GetHeight()))
+			local origDrop = Theme.OpenDropDown
+			local ddItems, ddSelectFn = nil, nil
+			Theme.OpenDropDown = function(_, items, _, onSelect)
+				ddItems = items
+				ddSelectFn = onSelect
+			end
+			tHooks.wearScopeBtn:Click("LeftButton")
+			Theme.OpenDropDown = origDrop
+			check(type(ddItems) == "table" and #ddItems == 3 and type(ddSelectFn) == "function",
+				"wearScopeBtn opens dropdown with 3 Wear Scope options")
+			if type(ddSelectFn) == "function" then
+				local function btnLabel(b)
+					return (b.fs and b.fs.GetText and b.fs:GetText()) or (b.GetText and b:GetText()) or ""
+				end
+				ddSelectFn("able")
+				check(tHooks.state.wearScope == "able" and btnLabel(tHooks.wearScopeBtn) == "Wear: Able",
+					"wearScopeBtn selects 'Wear: Able', got '" .. btnLabel(tHooks.wearScopeBtn) .. "'")
+				ddSelectFn("now")
+				check(tHooks.state.wearScope == "now" and btnLabel(tHooks.wearScopeBtn) == "Wear: Now",
+					"wearScopeBtn selects 'Wear: Now', got '" .. btnLabel(tHooks.wearScopeBtn) .. "'")
+				ddSelectFn("all")
+				check(tHooks.state.wearScope == "all" and btnLabel(tHooks.wearScopeBtn) == "Wear: All",
+					"wearScopeBtn selects 'Wear: All', got '" .. btnLabel(tHooks.wearScopeBtn) .. "'")
+				ddSelectFn("able")
+			end
 		end
 		if app.armoryProvider.CloseModals then app.armoryProvider.CloseModals() end
 
@@ -1545,6 +1635,618 @@ do
 		end
 		if ns.ArmoryUI.ResetColumns then ns.ArmoryUI.ResetColumns() end
 		Theme.SetSkin(prevSkin, true)
+	end
+end
+
+---------------------------------------------------------------------------------------------------
+-- 9. Wear Scopes (Able / Now / All) & Level Filter Regressions
+---------------------------------------------------------------------------------------------------
+do
+	local tHooks = ns.ArmoryUI._test or (app.ui.armoryView and app.ui.armoryView._test)
+	local function hasItemID(rows, targetID)
+		for _, r in ipairs(rows or {}) do
+			if r.itemID == targetID then return true end
+		end
+		return false
+	end
+
+	-- 9A. Wear Scopes: Mail (Lv 40 Hunter), Plate/Shield (Lv 25/Lv 1 Warrior), 10504 Green Lens (Lv 25 Warlock),
+	--     Relics (Paladin/Druid/Shaman only), Slot 17 Dual-Wield gate, Specialization -> Parent Prof mapping,
+	--     Monotonic scope cache & BuildSetRows off-class filtering
+	do
+		-- Lv 25 Hunter includes Mail (14727) in 'able', excludes Mail in 'now' (unlocks Lv 40)
+		local catHunter = ArmoryEngine.BuildCatalog({
+			wearScope = "able", schoolKey = "ranged", playerClass = "HUNTER", playerLevel = 25,
+			econKey = testEcon, charKey = testChar,
+		})
+		local hunterAble = ArmoryEngine.FilterAndSort(catHunter.rows, {
+			mode = "bis", wearScope = "able", playerLevel = 25, playerClass = "HUNTER", profMap = {}, school = "ranged",
+		})
+		local hunterNow25 = ArmoryEngine.FilterAndSort(catHunter.rows, {
+			mode = "bis", wearScope = "now", playerLevel = 25, playerClass = "HUNTER", profMap = {}, school = "ranged",
+		})
+		local hunterNow40 = ArmoryEngine.FilterAndSort(catHunter.rows, {
+			mode = "bis", wearScope = "now", playerLevel = 40, playerClass = "HUNTER", profMap = {}, school = "ranged",
+		})
+		check(hasItemID(hunterAble, 14727), "Lv 25 Hunter 'able' includes Mail item 14727 (War Paint Legguards)")
+		check(not hasItemID(hunterNow25, 14727), "Lv 25 Hunter 'now' excludes Mail item 14727 (< Lv 40)")
+		check(hasItemID(hunterNow40, 14727), "Lv 40 Hunter 'now' includes Mail item 14727")
+
+		-- Lv 25 Warrior includes Plate (15795 / 7930) in 'able', excludes Plate in 'now'; Shield at Lv 1 in both
+		local catWar = ArmoryEngine.BuildCatalog({
+			wearScope = "able", schoolKey = "tank", playerClass = "WARRIOR", playerLevel = 25,
+			econKey = testEcon, charKey = testChar,
+		})
+		local warAble = ArmoryEngine.FilterAndSort(catWar.rows, {
+			mode = "bis", wearScope = "able", playerLevel = 25, playerClass = "WARRIOR", profMap = {}, school = "tank",
+		})
+		local warNow25 = ArmoryEngine.FilterAndSort(catWar.rows, {
+			mode = "bis", wearScope = "now", playerLevel = 25, playerClass = "WARRIOR", profMap = {}, school = "tank",
+		})
+		check(hasItemID(warAble, 15795) and hasItemID(warAble, 7930),
+			"Lv 25 Warrior 'able' includes Plate items (15795/7930)")
+		check(not hasItemID(warNow25, 15795) and not hasItemID(warNow25, 7930),
+			"Lv 25 Warrior 'now' excludes Plate items (< Lv 40)")
+
+		local lv1Plate = { itemID = 999101, classID = 4, subClassID = 4, equipLoc = "INVTYPE_CHEST", reqLv = 1, ilvl = 5, totalPower = 12 }
+		local lv1Shield = { itemID = 6078, classID = 4, subClassID = 6, equipLoc = "INVTYPE_SHIELD", reqLv = 1, ilvl = 5, totalPower = 12 }
+		check(ArmoryEngine.IsClassAble(lv1Plate, "WARRIOR") and not ArmoryEngine.IsWearableNow(lv1Plate, 25, "WARRIOR"),
+			"Synthetic Lv 1 Plate is 'able' for Warrior but excluded in 'now' at Lv 25")
+		check(ArmoryEngine.IsWearableNow(lv1Plate, 40, "WARRIOR"),
+			"Synthetic Lv 1 Plate is 'now' for Warrior at Lv 40")
+		local shieldAble = ArmoryEngine.FilterAndSort({ lv1Shield }, {
+			mode = "bis", wearScope = "able", playerLevel = 1, playerClass = "WARRIOR", profMap = {}, school = "tank",
+		})
+		local shieldNow = ArmoryEngine.FilterAndSort({ lv1Shield }, {
+			mode = "bis", wearScope = "now", playerLevel = 1, playerClass = "WARRIOR", profMap = {}, school = "tank",
+		})
+		check(#shieldAble == 1 and #shieldNow == 1,
+			"Lv 1 Warrior includes Shield in both 'able' and 'now'")
+
+		-- Lv 25 Warlock includes 10504 Green Lens in 'able', excludes in 'now' without Engineering
+		local catLock = ArmoryEngine.BuildCatalog({
+			wearScope = "able", schoolKey = "shadow", playerClass = "WARLOCK", playerLevel = 25,
+			econKey = testEcon, charKey = testChar,
+		})
+		local lockAble25 = ArmoryEngine.FilterAndSort(catLock.rows, {
+			mode = "bis", wearScope = "able", playerLevel = 25, playerClass = "WARLOCK", profMap = {}, school = "shadow",
+		})
+		local lockNow25 = ArmoryEngine.FilterAndSort(catLock.rows, {
+			mode = "bis", wearScope = "now", playerLevel = 25, playerClass = "WARLOCK", profMap = {}, school = "shadow",
+		})
+		check(hasItemID(lockAble25, 10504), "Lv 25 Warlock 'able' includes 10504 Green Lens")
+		check(not hasItemID(lockNow25, 10504), "Lv 25 Warlock 'now' excludes 10504 Green Lens without Engineering")
+
+		-- Wear: All includes off-class items (e.g. Mail 250516 for Warlock)
+		local catAllScope = ArmoryEngine.BuildCatalog({
+			wearScope = "all", schoolKey = "shadow", playerClass = "WARLOCK", playerLevel = 60,
+			econKey = testEcon, charKey = testChar,
+		})
+		local allScopeRows = ArmoryEngine.FilterAndSort(catAllScope.rows, {
+			mode = "bis", wearScope = "all", playerLevel = 25, playerClass = "WARLOCK", profMap = {}, school = "shadow",
+		})
+		check(not hasItemID(lockAble25, 250516) and hasItemID(allScopeRows, 250516),
+			"Wear 'all' includes off-class Mail 250516 while Warlock 'able' excludes it")
+
+		-- Relics enforced strictly to Paladin (Libram 228175), Druid (Idol 22399), Shaman (Totem 23199)
+		local libram = ArmoryData.GetItem(228175)
+		local idol = ArmoryData.GetItem(22399)
+		local totem = ArmoryData.GetItem(23199)
+		check(libram ~= nil and idol ~= nil and totem ~= nil, "Relic records 228175/22399/23199 exist in ArmoryData")
+		local allClasses = { "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "SHAMAN", "MAGE", "WARLOCK", "DRUID" }
+		for _, cf in ipairs(allClasses) do
+			check(ArmoryEngine.IsClassAble(libram, cf) == (cf == "PALADIN"),
+				"Libram 228175 IsClassAble strictly PALADIN only, got " .. tostring(ArmoryEngine.IsClassAble(libram, cf)) .. " for " .. cf)
+			check(ArmoryEngine.IsClassAble(idol, cf) == (cf == "DRUID"),
+				"Idol 22399 IsClassAble strictly DRUID only, got " .. tostring(ArmoryEngine.IsClassAble(idol, cf)) .. " for " .. cf)
+			check(ArmoryEngine.IsClassAble(totem, cf) == (cf == "SHAMAN"),
+				"Totem 23199 IsClassAble strictly SHAMAN only, got " .. tostring(ArmoryEngine.IsClassAble(totem, cf)) .. " for " .. cf)
+		end
+
+		-- Slot 17 dual-wield gate respected (WARRIOR/HUNTER Lv20, ROGUE Lv10, casters never)
+		local oneHandRow = { itemID = 999102, classID = 2, subClassID = 15, equipLoc = "INVTYPE_WEAPON", reqLv = 5, ilvl = 10, totalPower = 15 }
+		local ohOnlyRow = { itemID = 999103, classID = 2, subClassID = 15, equipLoc = "INVTYPE_WEAPONOFFHAND", reqLv = 5, ilvl = 10, totalPower = 15 }
+		check(not ArmoryEngine.IsClassAble(oneHandRow, "MAGE", 17) and not ArmoryEngine.IsClassAble(ohOnlyRow, "PRIEST", 17),
+			"Slot 17 dual-wield excludes 1H/OH weapons for non-dual-wield casters")
+		check(ArmoryEngine.IsClassAble(oneHandRow, "WARRIOR", 17) and not ArmoryEngine.IsWearableNow(oneHandRow, 15, "WARRIOR", {}, 17),
+			"Lv 15 Warrior Slot 17 allows 1H in 'able' but gates it in 'now' (< Lv 20)")
+		check(ArmoryEngine.IsWearableNow(oneHandRow, 20, "WARRIOR", {}, 17)
+			and ArmoryEngine.IsWearableNow(oneHandRow, 20, "HUNTER", {}, 17)
+			and not ArmoryEngine.IsWearableNow(oneHandRow, 9, "ROGUE", {}, 17)
+			and ArmoryEngine.IsWearableNow(oneHandRow, 10, "ROGUE", {}, 17),
+			"Slot 17 dual-wield level gate enforced: Warrior/Hunter >=20, Rogue >=10")
+		local warSlot17Now15 = ArmoryEngine.FilterAndSort(catWar.rows, {
+			mode = "bis", slot = 17, wearScope = "now", playerLevel = 15, playerClass = "WARRIOR", profMap = {}, school = "tank",
+		})
+		local warSlot17Able15 = ArmoryEngine.FilterAndSort(catWar.rows, {
+			mode = "bis", slot = 17, wearScope = "able", playerLevel = 15, playerClass = "WARRIOR", profMap = {}, school = "tank",
+		})
+		local has1HNow15, has1HAble15 = false, false
+		for _, r in ipairs(warSlot17Now15) do if r.equipLoc == "INVTYPE_WEAPON" then has1HNow15 = true; break end end
+		for _, r in ipairs(warSlot17Able15) do if r.equipLoc == "INVTYPE_WEAPON" then has1HAble15 = true; break end end
+		check(has1HAble15 and not has1HNow15,
+			"FilterAndSort Slot 17 includes 1H in 'able' and excludes in 'now' for Lv 15 Warrior")
+
+		-- Specialization skill-line -> parent profession rank mapping (e.g. Gnomish/Goblin Eng -> 202, Armorsmith -> 164, Tribal LW -> 165)
+		local gnomishLens = ArmoryEngine.FilterAndSort(catLock.rows, {
+			mode = "bis", wearScope = "now", playerLevel = 60, playerClass = "WARLOCK", profMap = { [20219] = 300 }, school = "shadow",
+		})
+		local goblinLens = ArmoryEngine.FilterAndSort(catLock.rows, {
+			mode = "bis", wearScope = "now", playerLevel = 60, playerClass = "WARLOCK", profMap = { [20222] = 300 }, school = "shadow",
+		})
+		check(hasItemID(gnomishLens, 10504) and hasItemID(goblinLens, 10504),
+			"Specialization skillLines 20219 (Gnomish) & 20222 (Goblin) map to parent Engineering (202) for 10504")
+		local bsSpec = ArmoryEngine.FilterAndSort({
+			{ itemID = 999104, itemProfSkill = 164, profSkill = 164, profReq = 250, reqLv = 50, ilvl = 55, totalPower = 20 },
+		}, { mode = "bis", wearScope = "now", playerLevel = 60, playerClass = "WARRIOR", profMap = { [9788] = 300 } })
+		local lwSpec = ArmoryEngine.FilterAndSort({
+			{ itemID = 999105, itemProfSkill = 165, profSkill = 165, profReq = 250, reqLv = 50, ilvl = 55, totalPower = 20 },
+		}, { mode = "bis", wearScope = "now", playerLevel = 60, playerClass = "HUNTER", profMap = { [10660] = 300 } })
+		check(#bsSpec == 1 and #lwSpec == 1,
+			"Armorsmithing (9788->164) and Tribal Leatherworking (10660->165) map to parent professions")
+
+		-- Monotonic scope cache & BuildSetRows off-class filtering
+		if type(tHooks) == "table" then
+			app.panel:Show()
+			app.setTab("armory")
+			app.armoryProvider.Invalidate()
+			local scopeBuilds = 0
+			local origSyncB = ArmoryEngine.BuildCatalog
+			local origAsyncB = ArmoryEngine.BuildCatalogAsync
+			ArmoryEngine.BuildCatalog = function(...) scopeBuilds = scopeBuilds + 1; return origSyncB(...) end
+			ArmoryEngine.BuildCatalogAsync = function(...) scopeBuilds = scopeBuilds + 1; return origAsyncB(...) end
+
+			ns.ArmoryUI.SetWearScope("able")
+			check(scopeBuilds == 1, "Initial 'able' scope builds catalog once, builds=" .. tostring(scopeBuilds))
+			ns.ArmoryUI.SetWearScope("now")
+			check(scopeBuilds == 1, "Switching 'able' -> 'now' reuses 'able' catalog (0 rebuilds)")
+			ns.ArmoryUI.SetWearScope("all")
+			check(scopeBuilds == 2, "Widening 'able' -> 'all' rebuilds catalog once, builds=" .. tostring(scopeBuilds))
+			ns.ArmoryUI.SetWearScope("able")
+			ns.ArmoryUI.SetWearScope("now")
+			ns.ArmoryUI.SetWearScope("all")
+			check(scopeBuilds == 2, "Monotonic 'all' cache serves 'able' -> 'now' -> 'all' with 0 rebuilds, builds=" .. tostring(scopeBuilds))
+			ns.ArmoryUI.SetWearScope("able")
+
+			ArmoryEngine.BuildCatalog = origSyncB
+			ArmoryEngine.BuildCatalogAsync = origAsyncB
+		end
+
+		local setsAll = ArmoryEngine.BuildSetRows("shadow", { slots = {} }, { wearScope = "all", playerClass = "WARLOCK", econKey = testEcon })
+		local setsAble = ArmoryEngine.BuildSetRows("shadow", { slots = {} }, { wearScope = "able", playerClass = "WARLOCK", econKey = testEcon })
+		check(type(setsAll) == "table" and type(setsAble) == "table" and #setsAble > 0 and #setsAble < #setsAll,
+			string.format("BuildSetRows off-class filtering reduces Warlock sets (%d able < %d all)", #setsAble, #setsAll))
+		local setInAll, setInAble = {}, {}
+		for _, sr in ipairs(setsAll) do setInAll[sr.setID] = true end
+		for _, sr in ipairs(setsAble) do setInAble[sr.setID] = true end
+		check(setInAll[526] == true and setInAble[526] == nil and setInAll[501] == true and setInAble[501] == nil,
+			"BuildSetRows 'able' excludes Mage (526 Frostfire) & Shaman (501 Stormcaller) sets while 'all' keeps them")
+		local warlockBadSet = false
+		for _, sr in ipairs(setsAble) do
+			if type(sr.pieces) == "table" and #sr.pieces > 0 then
+				local checkedCount, ableCount = 0, 0
+				for _, p in ipairs(sr.pieces) do
+					local rec = ArmoryData.GetItem(p.itemID)
+					if rec then
+						checkedCount = checkedCount + 1
+						if ArmoryEngine.IsClassAble(rec, "WARLOCK") then ableCount = ableCount + 1; break end
+					end
+				end
+				if checkedCount > 0 and ableCount == 0 then warlockBadSet = true; break end
+			end
+		end
+		check(not warlockBadSet, "BuildSetRows 'able' excludes every checked off-class set for Warlock")
+	end
+
+	-- 9B. Level Filter Regressions: live OnTextChanged, My Lvl (1..25) high-ilvl reqLv=0 exclusion via GetEffectiveReqLevel, All Lv restore
+	do
+		check(ArmoryEngine.GetEffectiveReqLevel(ArmoryData.GetItem(23207)) == 60,
+			"23207 Mark of the Champion (reqLv=0, ilvl=90) effectiveReqLevel == 60")
+		check(ArmoryEngine.GetEffectiveReqLevel(ArmoryData.GetItem(20033)) == 60,
+			"20033 Zandalar Demoniac's Robe (reqLv=0, ilvl=65) effectiveReqLevel == 60")
+		check(ArmoryEngine.GetEffectiveReqLevel(ArmoryData.GetItem(21186)) == 57,
+			"21186 Rockfury Bracers (reqLv=0, ilvl=62) effectiveReqLevel == 57")
+		check(ArmoryEngine.GetEffectiveReqLevel(ArmoryData.GetItem(15109)) == 20,
+			"15109 Staff of Soran'ruk (reqLv=0, ilvl=25) effectiveReqLevel == 20")
+		check(ArmoryEngine.GetEffectiveReqLevel(ArmoryData.GetItem(5244)) == 25,
+			"5244 Consecrated Wand (reqLv=0, ilvl=30) effectiveReqLevel == 25")
+
+		if type(tHooks) == "table" and tHooks.minLvBox and tHooks.maxLvBox then
+			local prevLv = _G.UnitLevel
+			local prevCls = _G.UnitClass
+			_G.UnitLevel = function() return 25 end
+			_G.UnitClass = function() return "Warlock", "WARLOCK" end
+
+			app.panel:Show()
+			app.setTab("armory")
+			ns.ArmoryUI.SetWearScope("able")
+			ns.ArmoryUI.SetMode("bis")
+			if tHooks.bisItemsBtn and tHooks.bisItemsBtn.Click then tHooks.bisItemsBtn:Click("LeftButton") end
+			if tHooks.allSlotsBtn and tHooks.state and tHooks.state.selectedSlotID ~= nil then
+				tHooks.allSlotsBtn:Click("LeftButton")
+			end
+			if tHooks.allLvlBtn and tHooks.allLvlBtn.Click then tHooks.allLvlBtn:Click("LeftButton") end
+			local fullCount = #(tHooks.state.displayedRows or {})
+
+			-- Typing into minLvBox / maxLvBox via OnTextChanged updates live WITHOUT Enter
+			tHooks.minLvBox:SetText("10")
+			if tHooks.minLvBox._scripts and tHooks.minLvBox._scripts.OnTextChanged then
+				tHooks.minLvBox._scripts.OnTextChanged(tHooks.minLvBox, true)
+			end
+			tHooks.maxLvBox:SetText("25")
+			if tHooks.maxLvBox._scripts and tHooks.maxLvBox._scripts.OnTextChanged then
+				tHooks.maxLvBox._scripts.OnTextChanged(tHooks.maxLvBox, true)
+			end
+			check(tHooks.state.minLv == 10 and tHooks.state.maxLv == 25,
+				"Typing into minLvBox/maxLvBox via OnTextChanged commits 10..25 live without Enter")
+			local liveRows = tHooks.state.displayedRows or {}
+			check(#liveRows > 0 and #liveRows < fullCount,
+				string.format("Live OnTextChanged level filter narrows results (%d < %d)", #liveRows, fullCount))
+			local outOfRange = 0
+			for _, r in ipairs(liveRows) do
+				local eff = ArmoryEngine.GetEffectiveReqLevel(r)
+				if eff < 10 or eff > 25 then outOfRange = outOfRange + 1 end
+			end
+			check(outOfRange == 0, "All rows after live OnTextChanged 10..25 have effectiveReqLevel in 10..25, bad=" .. tostring(outOfRange))
+
+			-- My Lvl (1..25 on Lv 25 char) excludes reqLv=0 high-ilvl quest/raid rewards while keeping ilvl <= 30 & reqLv <= 25 items
+			if tHooks.myLvlBtn and tHooks.myLvlBtn.Click then tHooks.myLvlBtn:Click("LeftButton") end
+			check(tHooks.state.minLv == 1 and tHooks.state.maxLv == 25
+				and tHooks.minLvBox:GetText() == "1" and tHooks.maxLvBox:GetText() == "25",
+				"My Lvl sets minLv=1, maxLv=25 on Lv 25 character")
+			local myLvRows = tHooks.state.displayedRows or {}
+			check(not hasItemID(myLvRows, 23207) and not hasItemID(myLvRows, 20033) and not hasItemID(myLvRows, 21186),
+				"My Lvl (1..25) excludes reqLv=0 high-ilvl rewards 23207/20033/21186")
+			check(hasItemID(myLvRows, 15109) and hasItemID(myLvRows, 5244) and hasItemID(myLvRows, 11287),
+				"My Lvl (1..25) keeps genuine low-level ilvl<=30 quest rewards (15109/5244) and reqLv<=25 items (11287)")
+
+			-- All Lv button clears level filters and restores full list
+			if tHooks.allLvlBtn and tHooks.allLvlBtn.Click then tHooks.allLvlBtn:Click("LeftButton") end
+			check(tHooks.state.minLv == nil and tHooks.state.maxLv == nil
+				and tHooks.minLvBox:GetText() == "" and tHooks.maxLvBox:GetText() == "",
+				"All Lv clears minLvBox/maxLvBox and state minLv/maxLv")
+			local restoredRows = tHooks.state.displayedRows or {}
+			check(#restoredRows == fullCount and hasItemID(restoredRows, 20033) and hasItemID(restoredRows, 23207),
+				"All Lv restores full BiS list including high-ilvl items (20033/23207)")
+
+			_G.UnitLevel = prevLv
+			_G.UnitClass = prevCls
+			if ns.ArmoryUI.ResetFilters then ns.ArmoryUI.ResetFilters() end
+			ns.ArmoryUI.SetMode("upgrades")
+		end
+	end
+end
+
+---------------------------------------------------------------------------------------------------
+-- 10. Item Name, Column Layout, Prepared Cells, Cached Name & Performance Budget Regressions
+---------------------------------------------------------------------------------------------------
+do
+	local tHooks = ns.ArmoryUI._test or (app.ui.armoryView and app.ui.armoryView._test)
+
+	-- 10A. 1080px Layout name column width >= 172px, clean name formatting, prepared cell properties
+	if type(tHooks) == "table" and tHooks.table then
+		local tbl = tHooks.table
+		local prevSbW = tbl.scrollBox and tbl.scrollBox._width
+		local rightW = 1080 - 320 - 12 -- C.LEFT_PANE_W (320) + C.PANE_GAP (12)
+		if tbl.scrollBox then
+			tbl.scrollBox._width = rightW - 24
+		end
+		app.armoryProvider.Layout(1080, 620)
+		local nameCol = tbl.columns and tbl.columns[1]
+		check(nameCol and nameCol.key == "name" and nameCol.width >= 172,
+			"Layout(1080, 620) with scrollBox._width=rightW-24 keeps name column >= 172px, got " .. tostring(nameCol and nameCol.width))
+		if tbl.scrollBox then
+			tbl.scrollBox._width = prevSbW
+		end
+		app.armoryProvider.Layout(1180, 620)
+
+		-- Clean name formatting without [AH*] [BoP] [Tailor ...] mash, preserving [Roll 1/N], [Worn], [<School>] off-school warning
+		if ns.ArmoryUI.SetMode then ns.ArmoryUI.SetMode("bis") end
+		local framesList = tbl.scrollBox and ((tbl.scrollBox.GetFrames and tbl.scrollBox:GetFrames()) or tbl.scrollBox._frames)
+		local sampleRow = framesList and framesList[1]
+		local initRowFn = tbl.initRow or (tbl.scrollBox and tbl.scrollBox._view and tbl.scrollBox._view._initFn)
+		check(sampleRow ~= nil and type(initRowFn) == "function", "Table exposes sampleRow and initRowFn for name cell formatting tests")
+		if sampleRow and initRowFn then
+			local function getNameText()
+				local nc = sampleRow.cellGroup and sampleRow.cellGroup.cellsByKey and sampleRow.cellGroup.cellsByKey.name
+				return (nc and nc.fs and nc.fs:GetText()) or ""
+			end
+
+			initRowFn(sampleRow, {
+				key = "14136", itemID = 14136, name = "Robe of Winter Night", kind = "crafted",
+				quality = 3, isLive = true, isBoP = true, prof = "tailoring", profReq = 285,
+				basePower = 0, schoolPower = 40, totalPower = 40, delta = 40,
+			})
+			local cleanTxt = getNameText()
+			check(cleanTxt:find("Robe of Winter Night", 1, true) ~= nil
+				and cleanTxt:find("|cff", 1, true) ~= nil
+				and cleanTxt:find("[AH", 1, true) == nil
+				and cleanTxt:find("[BoP]", 1, true) == nil
+				and cleanTxt:find("[Tailor", 1, true) == nil,
+				"Name cell renders quality-colored name without [AH*] [BoP] [Tailor ...] mash, got '" .. cleanTxt .. "'")
+
+			initRowFn(sampleRow, {
+				key = "10504:14340", itemID = 10504, suffixID = 14340, name = "Green Lens of Shadow Wrath",
+				kind = "craft_roll", rollChanceText = "1/10", quality = 2,
+				basePower = 0, schoolPower = 34, totalPower = 34, delta = 34,
+			})
+			local rollTxt = getNameText()
+			check(rollTxt:find("[Roll 1/10]", 1, true) ~= nil,
+				"Name cell preserves [Roll 1/10] tag, got '" .. rollTxt .. "'")
+
+			initRowFn(sampleRow, {
+				key = "ench:2564", enchantID = 2564, name = "Enchant Gloves - Fire Power",
+				kind = "enchant", isEquipped = true, quality = 1,
+				basePower = 0, schoolPower = 20, totalPower = 20, delta = 0,
+			})
+			local wornTxt = getNameText()
+			check(wornTxt:find("[Worn]", 1, true) ~= nil,
+				"Name cell preserves [Worn] tag on equipped enchant, got '" .. wornTxt .. "'")
+
+			initRowFn(sampleRow, {
+				key = "9492", itemID = 9492, name = "Electromagnetic Gigaflux Reactivator",
+				kind = "ah", quality = 3, schoolPower = 0, otherMax = 17, otherSchoolsText = "+17 Fire",
+				basePower = 0, totalPower = 0, delta = 0,
+			})
+			local offTxt = getNameText()
+			check(offTxt:find("[+17 Fire]", 1, true) ~= nil,
+				"Name cell preserves off-school warning [+17 Fire] when schoolPower == 0, got '" .. offTxt .. "'")
+		end
+
+		-- Prepared cells: DoesClipChildren() == true, hidden before first attach, cell.fs maxLines == 1
+		if initRowFn and tbl.scrollBox then
+			local freshRow = host.makeWidget("Button", nil, tbl.scrollBox)
+			local savedPrepared = tHooks.state.prepared
+			tHooks.state.prepared = {}
+			local origCreateFrame = _G.CreateFrame
+			local preparedCells = {}
+			_G.CreateFrame = function(ft, n, p, tpl)
+				local f = origCreateFrame(ft, n, p, tpl)
+				if ft == "Button" and p == tbl.scrollBox then
+					local origSetParent = f.SetParent
+					f._attachedOnce = false
+					f.SetParent = function(self, newP)
+						if not self._attachedOnce then
+							self._attachedOnce = true
+							self._hiddenBeforeAttach = (not self:IsShown())
+						end
+						return origSetParent(self, newP)
+					end
+					local origCFS = f.CreateFontString
+					f.CreateFontString = function(self, fsName, layer, inherits)
+						local fs = origCFS(self, fsName, layer, inherits)
+						fs.SetMaxLines = function(s, ml) s._maxLines = ml end
+						return fs
+					end
+					preparedCells[#preparedCells + 1] = f
+				end
+				return f
+			end
+			initRowFn(freshRow, {
+				key = "10025", itemID = 10025, name = "Shadoweave Mask", kind = "ah", quality = 2,
+				basePower = 0, schoolPower = 24, totalPower = 24, delta = 24,
+			})
+			_G.CreateFrame = origCreateFrame
+			tHooks.state.prepared = savedPrepared
+
+			check(#preparedCells >= 20, "Prepared cells created for all columns, count=" .. tostring(#preparedCells))
+			local badClip, badHidden, badLines, fsChecked = 0, 0, 0, 0
+			for _, cell in ipairs(preparedCells) do
+				if cell:DoesClipChildren() ~= true then badClip = badClip + 1 end
+				if cell._attachedOnce and cell._hiddenBeforeAttach ~= true then badHidden = badHidden + 1 end
+				if (not cell._attachedOnce) and cell:IsShown() then badHidden = badHidden + 1 end
+				if cell.fs then
+					fsChecked = fsChecked + 1
+					if cell.fs._maxLines ~= 1 then badLines = badLines + 1 end
+				end
+			end
+			check(badClip == 0 and badHidden == 0 and fsChecked >= 19 and badLines == 0,
+				string.format("Prepared cells clip=true (bad=%d), hidden-before-attach (bad=%d), maxLines==1 (fs=%d, bad=%d)",
+					badClip, badHidden, fsChecked, badLines))
+		end
+	end
+
+	-- 10B. Cached GetItemInfo / C_Item.GetItemNameByID with noServerQuery=true & in-place GET_ITEM_INFO_RECEIVED
+	do
+		local prevCItem = _G.C_Item
+		local prevGetItemInfo = _G.GetItemInfo
+		local prevGetInst = _G.GetItemInfoInstant
+		local prevGetStats = _G.GetItemStats
+		local prevAH = testDB.ahPrices
+		local prevArmoryPrices = testDB.armoryMinPrices
+
+		local idCached = 990001
+		local idNameByID = 990002
+		local idPending = 990003
+		local uncachedGetInfoCalls = 0
+		local resolvedPending = false
+
+		local function mockGetItemInfo(id)
+			local nid = tonumber(id) or tonumber(tostring(id):match("item:(%d+)"))
+			if nid == idCached then
+				return "Cached Shadow Mantle", "|cff0070dd|Hitem:990001::::::::60:::::::|h[Cached Shadow Mantle]|h|r", 3, 55, 50,
+					"Armor", "Cloth", 1, "INVTYPE_SHOULDER", 135000, 0, 4, 1
+			elseif nid == idNameByID then
+				uncachedGetInfoCalls = uncachedGetInfoCalls + 1
+				return nil
+			elseif nid == idPending and resolvedPending then
+				return "Bracers of Instant Cache", "|cff0070dd|Hitem:990003::::::::60:::::::|h[Bracers of Instant Cache]|h|r", 3, 52, 47,
+					"Armor", "Cloth", 1, "INVTYPE_WRIST", 132601, 0, 4, 1
+			end
+			return prevGetItemInfo and prevGetItemInfo(id)
+		end
+
+		_G.GetItemInfo = mockGetItemInfo
+		_G.C_Item = {
+			IsItemDataCachedByID = function(id)
+				if id == idCached then return true end
+				if id == idNameByID then return false end
+				if id == idPending then return resolvedPending end
+				return prevCItem and prevCItem.IsItemDataCachedByID and prevCItem.IsItemDataCachedByID(id) or false
+			end,
+			GetItemInfo = mockGetItemInfo,
+			GetItemNameByID = function(id)
+				if id == idNameByID then return "NameByID Arcane Ring" end
+				if id == idPending and resolvedPending then return "Bracers of Instant Cache" end
+				return prevCItem and prevCItem.GetItemNameByID and prevCItem.GetItemNameByID(id) or nil
+			end,
+			GetItemInfoInstant = function(id)
+				if id == idCached then return idCached, "Armor", "Cloth", "INVTYPE_SHOULDER", 135000, 4, 1 end
+				if id == idNameByID then return idNameByID, "Armor", "Miscellaneous", "INVTYPE_FINGER", 133333, 4, 0 end
+				if id == idPending then return idPending, "Armor", "Cloth", "INVTYPE_WRIST", 132600, 4, 1 end
+				return prevGetInst and prevGetInst(id)
+			end,
+			RequestLoadItemDataByID = prevCItem and prevCItem.RequestLoadItemDataByID or function() end,
+		}
+		_G.GetItemInfoInstant = _G.C_Item.GetItemInfoInstant
+		_G.GetItemStats = function(lnk)
+			if type(lnk) == "string" and (lnk:find("990001", 1, true) or lnk:find("990002", 1, true) or lnk:find("990003", 1, true)) then
+				return { ITEM_MOD_SPELL_POWER_SHORT = 15 }
+			end
+			return prevGetStats and prevGetStats(lnk) or nil
+		end
+
+		ArmoryDB.BeginScanSession(testEcon)
+		ArmoryDB.IngestBrowseBatch({
+			{ itemID = idCached, itemKey = { itemID = idCached, itemLevel = 55, itemSuffix = 0 }, minPrice = 50000, totalQuantity = 1 },
+			{ itemID = idNameByID, itemKey = { itemID = idNameByID, itemLevel = 55, itemSuffix = 0 }, minPrice = 60000, totalQuantity = 1 },
+			{ itemID = idPending, itemKey = { itemID = idPending, itemLevel = 52, itemSuffix = 0 }, minPrice = 70000, totalQuantity = 1 },
+		}, testEcon)
+		ArmoryDB.FinishBrowseScan(testEcon, false)
+
+		local catRes = ArmoryEngine.BuildCatalog({ schoolKey = "shadow", econKey = testEcon, charKey = testChar })
+		local rowCached, rowNameByID, rowPending
+		for _, r in ipairs(catRes.rows or {}) do
+			if r.itemID == idCached then rowCached = r
+			elseif r.itemID == idNameByID then rowNameByID = r
+			elseif r.itemID == idPending then rowPending = r end
+		end
+		check(rowCached and rowCached.name == "Cached Shadow Mantle",
+			"Cached GetItemInfo resolves non-ArmoryData AH item with noServerQuery=true, got " .. tostring(rowCached and rowCached.name))
+		check(rowNameByID and rowNameByID.name == "NameByID Arcane Ring" and uncachedGetInfoCalls == 0,
+			"C_Item.GetItemNameByID resolves uncached AH item without calling GetItemInfo, got " .. tostring(rowNameByID and rowNameByID.name) .. " calls=" .. tostring(uncachedGetInfoCalls))
+		check(rowPending and rowPending.name == "Item #990003",
+			"Uncached item 990003 starts with 'Item #990003' placeholder, got " .. tostring(rowPending and rowPending.name))
+
+		-- Bind rowPending into UI_Armory and fire GET_ITEM_INFO_RECEIVED to verify in-place replacement with 0 rebuilds
+		if type(tHooks) == "table" and tHooks.table and tHooks.table.scrollBox and app.ui.armoryView then
+			app.panel:Show()
+			app.setTab("armory")
+			if ns.ArmoryUI.SetMode then ns.ArmoryUI.SetMode("bis") end
+			app.armoryProvider.Invalidate()
+			app.refresh()
+			local frames = (tHooks.table.scrollBox.GetFrames and tHooks.table.scrollBox:GetFrames()) or tHooks.table.scrollBox._frames
+			local targetFrame = frames and frames[1]
+			local initFn = tHooks.table.initRow or (tHooks.table.scrollBox and tHooks.table.scrollBox._view and tHooks.table.scrollBox._view._initFn)
+			check(targetFrame ~= nil and type(initFn) == "function" and rowPending ~= nil,
+				"Prepared targetFrame and rowPending for GET_ITEM_INFO_RECEIVED test")
+			if targetFrame and initFn and rowPending then
+				initFn(targetFrame, rowPending)
+				check(tHooks.state.requestedItemIDs[idPending] == true,
+					"Binding 'Item #990003' row registers 990003 in requestedItemIDs")
+
+				local rebuilds = 0
+				local origS, origA = ArmoryEngine.BuildCatalog, ArmoryEngine.BuildCatalogAsync
+				ArmoryEngine.BuildCatalog = function(...) rebuilds = rebuilds + 1; return origS(...) end
+				ArmoryEngine.BuildCatalogAsync = function(...) rebuilds = rebuilds + 1; return origA(...) end
+
+				resolvedPending = true
+				app.ui.armoryView._scripts.OnEvent(app.ui.armoryView, "GET_ITEM_INFO_RECEIVED", idPending, true)
+
+				ArmoryEngine.BuildCatalog = origS
+				ArmoryEngine.BuildCatalogAsync = origA
+
+				local nameCell = targetFrame.cellGroup and targetFrame.cellGroup.cellsByKey and targetFrame.cellGroup.cellsByKey.name
+				local cellTxt = (nameCell and nameCell.fs and nameCell.fs:GetText()) or ""
+				check(rebuilds == 0, "GET_ITEM_INFO_RECEIVED triggers 0 catalog rebuilds, got " .. tostring(rebuilds))
+				check(rowPending.name == "Bracers of Instant Cache" and cellTxt:find("Bracers of Instant Cache", 1, true) ~= nil and cellTxt:find("Item #", 1, true) == nil,
+					"GET_ITEM_INFO_RECEIVED replaces 'Item #990003' in-place, cell='" .. cellTxt .. "'")
+			end
+		end
+
+		_G.C_Item = prevCItem
+		_G.GetItemInfo = prevGetItemInfo
+		_G.GetItemInfoInstant = prevGetInst
+		_G.GetItemStats = prevGetStats
+		testDB.ahPrices = prevAH
+		testDB.armoryMinPrices = prevArmoryPrices
+		ArmoryDB.Init(testDB)
+	end
+
+	-- 10C. Performance Budget Assertions: EnsureLoaded + BuildCatalog("able") fast;
+	--      syncFirstSlice=true <= 5 slices warm; default BuildCatalogAsync multi-slice & BeginEval/EndEval depth == 0
+	do
+		local evalDepth = 0
+		local origBeginEval, origEndEval = ns.BeginEval, ns.EndEval
+		ns.BeginEval = function(...) evalDepth = evalDepth + 1; if origBeginEval then return origBeginEval(...) end end
+		ns.EndEval = function(...) evalDepth = evalDepth - 1; if origEndEval then return origEndEval(...) end end
+
+		local t0 = os.clock()
+		ArmoryData.EnsureLoaded()
+		local t1 = os.clock()
+		local warmCat = ArmoryEngine.BuildCatalog({
+			wearScope = "able", schoolKey = "shadow", playerClass = "WARLOCK", playerLevel = 60,
+			econKey = testEcon, charKey = testChar,
+		})
+		local t2 = os.clock()
+		local loadMs = (t1 - t0) * 1000
+		local buildMs = (t2 - t1) * 1000
+		check(warmCat and type(warmCat.rows) == "table" and #warmCat.rows > 50 and loadMs < 200 and buildMs < 250,
+			string.format("ArmoryData.EnsureLoaded (%.2fms) + BuildCatalog('able') (%.2fms) within budget, rows=%d",
+				loadMs, buildMs, warmCat and warmCat.rows and #warmCat.rows or 0))
+		check(evalDepth == 0, "BeginEval/EndEval depth == 0 after BuildCatalog('able'), got " .. tostring(evalDepth))
+
+		local prevProf = _G.debugprofilestop
+		local prevTimer = _G.C_Timer
+		_G.debugprofilestop = function() return os.clock() * 1000 end
+		local syncQ = {}
+		_G.C_Timer = {
+			After = function(_, fn) syncQ[#syncQ + 1] = fn end,
+			NewTimer = prevTimer and prevTimer.NewTimer,
+		}
+		local syncCat = nil
+		local syncSlices = 1
+		ArmoryEngine.BuildCatalogAsync({
+			wearScope = "able", schoolKey = "shadow", playerClass = "WARLOCK", playerLevel = 60,
+			econKey = testEcon, charKey = testChar, syncFirstSlice = true,
+		}, function(res)
+			syncCat = res
+		end)
+		while #syncQ > 0 and syncSlices < 50 do
+			local fn = table.remove(syncQ, 1)
+			syncSlices = syncSlices + 1
+			fn()
+		end
+		_G.debugprofilestop = prevProf
+		check(syncCat ~= nil and type(syncCat.rows) == "table" and #syncCat.rows > 50 and syncSlices <= 5,
+			"BuildCatalogAsync(syncFirstSlice=true) finishes in <= 5 slices warm, slices=" .. tostring(syncSlices))
+		check(evalDepth == 0, "BeginEval/EndEval depth == 0 after syncFirstSlice BuildCatalogAsync, got " .. tostring(evalDepth))
+
+		-- Default BuildCatalogAsync (headless without debugprofilestop) executes across multiple slices and balances BeginEval/EndEval
+		local defQ = {}
+		_G.C_Timer = {
+			After = function(_, fn) defQ[#defQ + 1] = fn end,
+			NewTimer = prevTimer and prevTimer.NewTimer,
+		}
+		local defCat = nil
+		local defSlices = 0
+		ArmoryEngine.BuildCatalogAsync({
+			wearScope = "able", schoolKey = "shadow", playerClass = "WARLOCK", playerLevel = 60,
+			econKey = testEcon, charKey = testChar,
+		}, function(res)
+			defCat = res
+		end)
+		while #defQ > 0 and defSlices < 500 do
+			local fn = table.remove(defQ, 1)
+			defSlices = defSlices + 1
+			fn()
+		end
+		_G.C_Timer = prevTimer
+		check(defCat ~= nil and defSlices >= 2 and evalDepth == 0,
+			string.format("Default BuildCatalogAsync executes across multiple slices (slices=%d) and returns BeginEval/EndEval depth to 0 (depth=%d)",
+				defSlices, evalDepth))
+
+		ns.BeginEval, ns.EndEval = origBeginEval, origEndEval
 	end
 end
 

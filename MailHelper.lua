@@ -2498,6 +2498,42 @@ function MH.GetKnownEconomyCharacters(econKey)
         end
     end
 
+    local ldb = type(_G.MerchantMasterLedgerDB) == "table" and _G.MerchantMasterLedgerDB or nil
+    if ldb then
+        local store = ns.Analytics and ns.Analytics.Store
+        local econPrefix = resolved .. "-"
+        local function collectLedgerTable(tbl)
+            if type(tbl) ~= "table" then return end
+            for cKey, rec in pairs(tbl) do
+                if type(cKey) == "string" and cKey ~= "" and cKey ~= "Normal-Horde-Forever-Player" then
+                    local cEcon = (type(rec) == "table" and type(rec.econ) == "string" and rec.econ)
+                        or (type(rec) == "table" and type(rec.economyKey) == "string" and rec.economyKey)
+                        or (store and type(store.DeriveEcon) == "function" and store.DeriveEcon(cKey))
+                        or cKey:match("^([^%-]+%-[^%-]+)%-")
+                    if cEcon == resolved or (cEcon == nil and cKey:sub(1, #econPrefix) == econPrefix) then
+                        local shortName = nil
+                        if store and type(store.SplitForeverCharKey) == "function" then
+                            local _, nm = store.SplitForeverCharKey(cKey)
+                            shortName = nm
+                        end
+                        if not shortName or shortName == "" then
+                            shortName = cKey:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or cKey:match("%-([^%-]+)$") or cKey
+                        end
+                        if type(shortName) == "string" and shortName ~= "" and shortName ~= "Player" then
+                            addChar(shortName)
+                        end
+                    end
+                end
+            end
+        end
+        collectLedgerTable(ldb.inventory)
+        collectLedgerTable(ldb.wealth)
+        collectLedgerTable(ldb.snaps)
+        if type(ldb.stats) == "table" then
+            collectLedgerTable(ldb.stats.chars)
+        end
+    end
+
     for _, def in ipairs(MH.PRESET_ROLE_DEFS) do
         local raw = (def.group == "core") and econ[def.key] or (econ.professions and econ.professions[def.key])
         if type(raw) == "string" and raw ~= "" then
@@ -3280,8 +3316,9 @@ local function createItemPickerPanel(mf)
         local count = #(MH.BuildPresetRecipientEntries() or {})
         if count == 0 then
             return {
-                "No saved mail recipients yet.",
-                "Open Console -> Mail (or click the gear icon) to add alts or bank characters.",
+                "No saved mail recipients yet (optional).",
+                "Every character's bags, bank, and mail are already counted automatically.",
+                "Open Console -> Mail (or click the gear icon) to add quick-pick send buttons and typo alerts.",
             }
         end
         return {

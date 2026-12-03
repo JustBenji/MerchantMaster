@@ -139,25 +139,31 @@ C.SOURCES = {
 	{ key = "drop",    label = "World/Drop",       short = "Drop" },
 }
 
+C.WEAR_SCOPES = {
+	{ key = "able", label = "Class Able (Right Conditions)", short = "Able" },
+	{ key = "now",  label = "Wearable Now",                  short = "Now"  },
+	{ key = "all",  label = "All Classes",                   short = "All"  },
+}
+
 -- 9 default visible columns + 11 optional toggleable columns in lazy Cols popover
 C.COLUMNS = {
-	{ key = "name",             label = "Item",      popoverLabel = "Item",           width = 168, minWidth = 114, grow = 1.60, align = "LEFT",   defaultAsc = true,  locked = true, icon = true, hasStar = true,
+	{ key = "name",             label = "Item",      popoverLabel = "Item",           width = 228, minWidth = 172, grow = 3.40, align = "LEFT",   defaultAsc = true,  locked = true, icon = true, hasStar = true,
 	  hint = "Item name, source badges, and Wishlist star. Left-click previews on 3D model; Right-click opens AH or Recipe; Shift-click links in chat." },
-	{ key = "slotLabel",        label = "Slot",      popoverLabel = "Slot",           width = 52,  minWidth = 46,  grow = 0.20, align = "LEFT",   defaultAsc = true,
+	{ key = "slotLabel",        label = "Slot",      popoverLabel = "Slot",           width = 44,  minWidth = 40,  grow = 0.20, align = "LEFT",   defaultAsc = true,
 	  hint = "Equipment slot or weapon hand." },
-	{ key = "reqLv",            label = "Lv",        popoverLabel = "Req Level",      width = 36,  minWidth = 34,  grow = 0.08, align = "RIGHT",  defaultAsc = false,
+	{ key = "reqLv",            label = "Lv",        popoverLabel = "Req Level",      width = 34,  minWidth = 28,  grow = 0.08, align = "RIGHT",  defaultAsc = false,
 	  hint = "Minimum character level required to equip." },
-	{ key = "basePower",        label = "Base SP",   popoverLabel = "Base SP",        width = 66,  minWidth = 64,  grow = 0.18, align = "RIGHT",  defaultAsc = false,
+	{ key = "basePower",        label = "Base",      popoverLabel = "Base SP",        width = 54,  minWidth = 48,  grow = 0.18, align = "RIGHT",  defaultAsc = false,
 	  hint = "Generic Spell Power (or base Attack Power / Stamina for physical/tank schools)." },
-	{ key = "schoolPower",      label = "School",    popoverLabel = "School Power",   width = 72,  minWidth = 70,  grow = 0.20, align = "RIGHT",  defaultAsc = false,
+	{ key = "schoolPower",      label = "School",    popoverLabel = "School Power",   width = 58,  minWidth = 52,  grow = 0.20, align = "RIGHT",  defaultAsc = false,
 	  hint = "Spell power matching your selected Spell School (or weapon DPS / avoidance rating)." },
-	{ key = "totalPower",       label = "Total",     popoverLabel = "Total Power",    width = 58,  minWidth = 56,  grow = 0.18, align = "RIGHT",  defaultAsc = false,
+	{ key = "totalPower",       label = "Total",     popoverLabel = "Total Power",    width = 48,  minWidth = 44,  grow = 0.18, align = "RIGHT",  defaultAsc = false,
 	  hint = "Combined effective power: Base SP + Matching School SP." },
-	{ key = "delta",            label = "+/-",       popoverLabel = "+/- Upgrade",    width = 48,  minWidth = 44,  grow = 0.18, align = "RIGHT",  defaultAsc = false,
+	{ key = "delta",            label = "+/-",       popoverLabel = "+/- Upgrade",    width = 44,  minWidth = 38,  grow = 0.18, align = "RIGHT",  defaultAsc = false,
 	  hint = "Power gain or loss compared to your currently equipped gear in this slot." },
-	{ key = "costCopper",       label = "Min Cost",  popoverLabel = "Min Cost / Src", width = 84,  minWidth = 72,  grow = 0.35, align = "RIGHT",  defaultAsc = true,  money = true, currencySection = "table_armory",
+	{ key = "costCopper",       label = "Min Cost",  popoverLabel = "Min Cost / Src", width = 78,  minWidth = 68,  grow = 0.35, align = "RIGHT",  defaultAsc = true,  money = true, currencySection = "table_armory",
 	  hint = "Lowest known acquisition cost across AH, Crafting, 1/N Roll, or Merchant's Favor." },
-	{ key = "costPerPower",     label = "G / Pwr",   popoverLabel = "Gold / Pwr",     width = 70,  minWidth = 64,  grow = 0.28, align = "RIGHT",  defaultAsc = true,  money = true, currencySection = "table_armory",
+	{ key = "costPerPower",     label = "G / Pwr",   popoverLabel = "Gold / Pwr",     width = 66,  minWidth = 58,  grow = 0.28, align = "RIGHT",  defaultAsc = true,  money = true, currencySection = "table_armory",
 	  hint = "Cost efficiency per point of Total Power." },
 	-- Optional 11 toggleable columns
 	{ key = "substatsText",     label = "Substats",  popoverLabel = "Substats",       width = 88,  minWidth = 68,  grow = 0.45, align = "LEFT",   defaultAsc = true,  defaultHidden = true,
@@ -231,7 +237,11 @@ S.minLv = nil
 S.maxLv = nil
 S.upgradesOnly = true
 S.upgradesOnlyByMode = { upgrades = true, cheap = false, bis = false, wishlist = false }
-S.usableOnly = false
+S.wearScope = "able"
+S.wearScopeLoaded = false
+S._lastLoadedDbWearScope = nil
+S.equipDirty = false
+S.wearContextDirty = false
 S.cheapMaxValue = C.DEFAULT_CHEAP_MAX_VALUE
 S.cheapUnit = C.DEFAULT_CHEAP_UNIT
 S.sortByMode = {}
@@ -242,11 +252,13 @@ S.previewName = nil
 S.modelFacing = 0
 S.modelZoom = 1.0
 S.catalogSig = nil
+S.catalogBaseSig = nil
 S.catalogResult = nil
 S.catalogBuilding = false
 S.catalogBuildingSig = nil
 S.catalogBuildToken = 0
 S.equipped = nil
+S.equippedSchool = nil
 S.displayedRows = {}
 S.prepared = {}
 S.colConfigRev = 0
@@ -919,7 +931,13 @@ function H.attachTooltip(frame, title, body, anchor)
 		if not (gt and gt.SetOwner) then return end
 		gt:SetOwner(self, anchor or "ANCHOR_TOP")
 		gt:AddLine(tostring(title or ""), 1, 0.84, 0.25)
-		if body and body ~= "" then
+		if type(body) == "table" then
+			for _, line in ipairs(body) do
+				if type(line) == "string" and line ~= "" then
+					gt:AddLine(line, 0.92, 0.94, 0.98, true)
+				end
+			end
+		elseif body and body ~= "" then
 			gt:AddLine(tostring(body), 0.92, 0.94, 0.98, true)
 		end
 		H.liftAndShowTooltip()
@@ -979,7 +997,7 @@ function H.getActiveColumnDefs(db)
 	local cfg, byKey = H.normalizeColumnConfig(db)
 	local active = {}
 	local sc = H.getSchoolMeta(H.resolveDefaultSchool())
-	local baseLbl = "Base SP"
+	local baseLbl = "Base"
 	local schoolLbl = sc.short or "School"
 	local baseHint = "Generic Spell Power (all spell schools)."
 	local schoolHint = "Spell power matching " .. tostring(sc.label or "your active school") .. "."
@@ -999,7 +1017,7 @@ function H.getActiveColumnDefs(db)
 		baseHint = "Stamina rating contribution."
 		schoolHint = "Combined Defense, Dodge, Parry, and Block avoidance rating."
 	elseif sc.key == "all_sp" then
-		baseLbl = "Base SP"
+		baseLbl = "Base"
 		schoolLbl = "Max Sch"
 		baseHint = "Generic Spell Power (applies to all schools)."
 		schoolHint = "Highest single-school Spell Power bonus on the item."
@@ -1196,16 +1214,13 @@ function H.layoutTable(rightW, deferScrollRefresh)
 			col.minWidth = max(minFloor, floor(col.minWidth * scale))
 		end
 	end
-	if t.scrollBox and type(t.scrollBox.SetWidth) == "function" then
-		t.scrollBox:SetWidth(tblW)
-	end
 	t._layoutDirty = true
 	if ns.Window and type(ns.Window.LayoutTable) == "function" then
 		ns.Window.LayoutTable(t, tblW, 1, deferScrollRefresh)
 		local baseLayoutRow = t.layoutRow
-		if type(baseLayoutRow) == "function" and not t._armoryWrappedLayoutRow then
-			t._armoryWrappedLayoutRow = true
-			t.layoutRow = function(r)
+		if type(baseLayoutRow) == "function" and baseLayoutRow ~= t._armoryLayoutRowFn then
+			local wrapped
+			wrapped = function(r)
 				baseLayoutRow(r)
 				local actCell = r.cellGroup and r.cellGroup.cellsByKey and r.cellGroup.cellsByKey.action
 				if actCell and actCell.actionBtn then
@@ -1217,6 +1232,8 @@ function H.layoutTable(rightW, deferScrollRefresh)
 					end
 				end
 			end
+			t.layoutRow = wrapped
+			t._armoryLayoutRowFn = wrapped
 		end
 	else
 		local x = 4
@@ -1944,6 +1961,15 @@ function H.showRowTooltip(owner, data)
 		gt:AddLine("Other Schools: " .. otherTxt .. " (not counted)", 1.0, 0.68, 0.28, true)
 	end
 
+	local rawReqLv = H.safeNum(data.reqLv, 0) or 0
+	local rawIlvl = H.safeNum(data.ilvl, 0) or 0
+	if rawReqLv <= 0 and rawIlvl > 5 then
+		local effLv = (ns.ArmoryEngine and type(ns.ArmoryEngine.GetEffectiveReqLevel) == "function"
+			and H.safeNum(ns.ArmoryEngine.GetEffectiveReqLevel(data), nil))
+			or max(1, min(60, floor(rawIlvl) - 5))
+		gt:AddDoubleLine("Effective Level", format("%d* (estimated from ilvl %d)", floor(effLv), floor(rawIlvl)), 0.72, 0.74, 0.78, 0.78, 0.80, 0.84)
+	end
+
 	if data.isBoP == true and data.kind ~= "enchant" then
 		gt:AddDoubleLine("Binding", "Bind on Pickup (BoP)", 0.72, 0.74, 0.78, 0.98, 0.72, 0.32)
 	end
@@ -2041,23 +2067,11 @@ function H.formatCellForCol(colKey, data, pal, mutedHex, okHex, badHex, warnHex,
 		local qHex = H.qualityHex(data.quality, pal)
 		local buf = S._tagBuf
 		local n = 0
-		local srcTag = H.sourceTagForRow(data)
-		if srcTag ~= "" then
+		if data.kind == "craft_roll" then
+			local rollTag = (data.rollChanceText and data.rollChanceText ~= "")
+				and ("Roll " .. tostring(data.rollChanceText)) or "Roll"
 			n = n + 1
-			buf[n] = "[" .. srcTag .. "]"
-		end
-		if data.isBoP == true and data.kind ~= "enchant" and data.kind ~= "set" then
-			n = n + 1
-			buf[n] = "[BoP]"
-		end
-		local pReq = H.safeNum(data.profReq, 0) or 0
-		if pReq <= 0 then pReq = H.safeNum(data.profSkill, 0) or 0 end
-		if pReq > 0 and type(data.prof) == "string" and data.prof ~= "" then
-			local pShort = H.profShortLabel(data.prof)
-			if pShort and pShort ~= "" then
-				n = n + 1
-				buf[n] = "[" .. pShort .. " " .. tostring(floor(pReq)) .. "]"
-			end
+			buf[n] = "[" .. rollTag .. "]"
 		end
 		if data.isEquipped == true and (data.kind == "enchant" or data.kind == "kit") then
 			n = n + 1
@@ -2078,7 +2092,15 @@ function H.formatCellForCol(colKey, data, pal, mutedHex, okHex, badHex, warnHex,
 		return H.slotLabelForRow(data)
 	elseif colKey == "reqLv" then
 		local rlv = H.safeNum(data.reqLv, 0) or 0
-		return rlv > 0 and tostring(floor(rlv)) or dash
+		if rlv > 0 then return tostring(floor(rlv)) end
+		local ilv = H.safeNum(data.ilvl, 0) or 0
+		if ilv > 5 then
+			local effLv = (ns.ArmoryEngine and type(ns.ArmoryEngine.GetEffectiveReqLevel) == "function"
+				and H.safeNum(ns.ArmoryEngine.GetEffectiveReqLevel(data), nil))
+				or max(1, min(60, floor(ilv) - 5))
+			return "|cff" .. mutedHex .. tostring(floor(effLv)) .. "*|r"
+		end
+		return dash
 	elseif colKey == "basePower" then
 		local bp = H.safeNum(data.basePower, nil)
 		return (bp ~= nil and bp ~= 0) and tostring(floor(bp + 0.5)) or dash
@@ -2204,6 +2226,8 @@ function H.prepareCells()
 	local cells, byKey = {}, {}
 	for i, col in ipairs(C.COLUMNS) do
 		local cell = _G.CreateFrame("Button", nil, parent)
+		cell:Hide()
+		if cell.SetClipsChildren then cell:SetClipsChildren(true) end
 		cell:SetHeight(rowH)
 		cell:EnableMouse(true)
 		cell:RegisterForClicks("LeftButtonUp", "RightButtonUp")
@@ -2252,8 +2276,11 @@ function H.prepareCells()
 		else
 			local fs = H.makeFS(cell, 11, col.key == "name" and "semibold" or "regular", col.align or "LEFT")
 			local leftPad = col.icon and (col.hasStar and 36 or 22) or 3
+			fs:SetHeight(rowH)
+			if fs.SetNonSpaceWrap then fs:SetNonSpaceWrap(false) end
+			if fs.SetMaxLines then fs:SetMaxLines(1) end
 			fs:SetPoint("LEFT", leftPad, 0)
-			fs:SetPoint("RIGHT", -3, 0)
+			fs:SetPoint("RIGHT", -4, 0)
 			cell.fs = fs
 		end
 		cell._colKey = col.key
@@ -2342,6 +2369,14 @@ function H.bindRow(r, data)
 		end
 
 		if data then
+			local rowItemID = H.safeNum(data.itemID, 0) or 0
+			if rowItemID > 0 and (type(data.name) ~= "string" or data.name == "" or data.name:sub(1, 6) == "Item #") then
+				local fid = floor(rowItemID)
+				H.noteRequestedItem(fid)
+				if _G.C_Item and type(_G.C_Item.RequestLoadItemDataByID) == "function" then
+					pcall(_G.C_Item.RequestLoadItemDataByID, fid)
+				end
+			end
 			for _, col in ipairs(t.columns or {}) do
 				local cell = r.cellGroup.cellsByKey[col.key]
 				if cell then
@@ -2449,6 +2484,21 @@ function H.refreshMatchingItemsInPlace(idSet)
 				if id > 0 and type(_G.GetItemInfo) == "function" then
 					local okG, itemName, itemLink, itemQuality, _, _, _, _, _, _, itemTex = pcall(_G.GetItemInfo, floor(id))
 					if okG and H.readable(itemName) and type(itemName) == "string" and itemName ~= "" then
+						if not d.name or d.name == "" or d.name:sub(1, 6) == "Item #" then
+							local resolvedName = itemName
+							local sfx = H.safeNum(d.suffixID, 0) or 0
+							if sfx ~= 0 and ns.ArmoryData and type(ns.ArmoryData.GetSuffixName) == "function" then
+								local okS, sName = pcall(ns.ArmoryData.GetSuffixName, floor(sfx))
+								if okS and H.readable(sName) and type(sName) == "string" and sName ~= "" then
+									if not resolvedName:find(sName, 1, true) then
+										resolvedName = resolvedName .. " " .. sName
+									end
+								end
+							end
+							d.name = resolvedName
+							d._nameLower = nil
+							d._searchLower = nil
+						end
 						if not d.icon and H.readable(itemTex) and itemTex then d.icon = itemTex end
 						if (not d.link or d.link == "") and H.readable(itemLink) and type(itemLink) == "string" then d.link = itemLink end
 						if d.quality == nil and H.readable(itemQuality) and type(itemQuality) == "number" then d.quality = itemQuality end
@@ -2501,7 +2551,11 @@ function H.updatePaperDoll()
 		local canDecode = (not ns.ArmoryData) or (type(ns.ArmoryData.IsLoaded) ~= "function") or ns.ArmoryData.IsLoaded()
 		if canDecode then
 			local ok, res = pcall(ns.ArmoryEngine.ReadEquippedGear, schoolKey)
-			if ok and type(res) == "table" then eq = res; S.equipped = res end
+			if ok and type(res) == "table" then
+				eq = res
+				S.equipped = res
+				S.equippedSchool = schoolKey
+			end
 		end
 	end
 	local tot = floor((eq and H.safeNum(eq.totalPower, 0) or 0) + 0.5)
@@ -2632,23 +2686,88 @@ end
 -- Two-Stage Evaluation: BuildCatalog (cached) -> FilterAndSort (< 1ms)
 ---------------------------------------------------------------------------------------------------
 
-function H.computeCatalogSig()
-	local school = H.resolveDefaultSchool()
-	local econ = H.getEconKey()
-	local priceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
-	local scanSeq, scanAt = 0, 0
-	if ns.ArmoryDB and type(ns.ArmoryDB.GetStatsSummary) == "function" then
-		local ok, st = pcall(ns.ArmoryDB.GetStatsSummary, econ)
-		if ok and type(st) == "table" then
-			scanSeq = H.safeNum(st.completeSeq, 0) or 0
-			scanAt = H.safeNum(st.lastScanAt, 0) or 0
-		end
-	end
-	return format("%s|%s|%s|%d|%d|%d", tostring(school), tostring(econ), tostring(priceRev), scanSeq, scanAt, S.dataEpoch)
+function H.normalizeWearScope(val)
+	if val == "able" or val == "now" or val == "all" then return val end
+	return "able"
 end
 
-function H.makeEngineCtx()
+function H.loadPersistedWearScope(db)
+	if type(db) ~= "table" then
+		if not S.wearScopeLoaded then
+			S.wearScope = "able"
+			S.wearScopeLoaded = true
+		end
+		return S.wearScope
+	end
+	local raw = db.armoryWearScope
+	if raw == "able" or raw == "now" or raw == "all" then
+		S.wearScope = raw
+		S._lastLoadedDbWearScope = raw
+		S.wearScopeLoaded = true
+		return S.wearScope
+	end
+	if raw == nil then
+		local migrated = (db.armoryUsableOnly == true) and "now" or "able"
+		S.wearScope = migrated
+		db.armoryWearScope = migrated
+		S._lastLoadedDbWearScope = migrated
+		S.wearScopeLoaded = true
+		return S.wearScope
+	end
+	S.wearScope = "able"
+	db.armoryWearScope = "able"
+	S._lastLoadedDbWearScope = "able"
+	S.wearScopeLoaded = true
+	return S.wearScope
+end
+
+function H.getScanMeta(econ)
+	if not ns.ArmoryDB then return nil end
+	if type(ns.ArmoryDB.GetScanMeta) == "function" then
+		local ok, meta = pcall(ns.ArmoryDB.GetScanMeta, econ)
+		if ok and type(meta) == "table" then return meta end
+	elseif type(ns.ArmoryDB.GetStatsSummary) == "function" then
+		local ok, st = pcall(ns.ArmoryDB.GetStatsSummary, econ)
+		if ok and type(st) == "table" then return st end
+	end
+	return nil
+end
+
+function H.desiredCatalogScope()
+	return (S.wearScope == "all") and "all" or "able"
+end
+
+function H.computeBaseCatalogSig()
 	local school = H.resolveDefaultSchool()
+	local econ = H.getEconKey()
+	local priceEpoch = H.safeNum(ns.priceCacheEpoch, 0) or 0
+	local scanSeq, scanAt = 0, 0
+	local st = H.getScanMeta(econ)
+	if type(st) == "table" then
+		scanSeq = H.safeNum(st.completeSeq, 0) or 0
+		scanAt = H.safeNum(st.lastScanAt, 0) or 0
+	end
+	return format("%s|%s|%d|%d|%d|%d", tostring(school), tostring(econ), priceEpoch, scanSeq, scanAt, S.dataEpoch)
+end
+
+function H.computeCatalogSig()
+	local baseSig = H.computeBaseCatalogSig()
+	local reqScope = H.desiredCatalogScope()
+	if S.catalogResult and S.catalogBaseSig == baseSig then
+		local builtScope = S.catalogResult._builtWearScope or S.catalogResult.wearScope
+		if builtScope == "all" then
+			return baseSig .. "|all", baseSig, "all"
+		end
+	end
+	return baseSig .. "|" .. reqScope, baseSig, reqScope
+end
+
+function H.makeEngineCtx(catalogScope)
+	local school = H.resolveDefaultSchool()
+	local warmEq = nil
+	if not S.equipDirty and type(S.equipped) == "table" and (S.equippedSchool == nil or S.equippedSchool == school) then
+		warmEq = S.equipped
+	end
 	return {
 		school = school,
 		schoolKey = school,
@@ -2656,21 +2775,65 @@ function H.makeEngineCtx()
 		charKey = H.getCharKey(),
 		playerLevel = H.getPlayerLevel(),
 		playerClass = H.getPlayerClass(),
+		wearScope = catalogScope or H.desiredCatalogScope(),
+		equipped = warmEq,
+		syncFirstSlice = true,
 		priceBank = (S.latest and S.latest.priceBank) or (S.host and S.host.priceBank),
 		_syncBuild = (S.latest and S.latest._syncBuild == true) or (S.host and S.host._syncBuild == true) or nil,
 	}
 end
 
-function H.ensureCatalogSync(sig, engineCtx)
+function H.flushEquipDirty()
+	if not S.equipDirty then return false end
+	S.equipDirty = false
+	S.setRowsCache = nil
+	S.enchantRowsCache = nil
+	S.equipped = nil
+	S.equippedSchool = nil
+	if S.catalogResult then
+		if ns.ArmoryEngine and type(ns.ArmoryEngine.RecomputeEquippedDeltas) == "function" then
+			local school = H.resolveDefaultSchool()
+			local ok, eq = pcall(
+				ns.ArmoryEngine.RecomputeEquippedDeltas,
+				S.catalogResult,
+				school,
+				H.getPlayerClass(),
+				H.getPlayerLevel()
+			)
+			if ok then
+				local freshEq = (type(eq) == "table" and type(eq.slots) == "table" and eq)
+					or (type(S.catalogResult.equipped) == "table" and S.catalogResult.equipped)
+					or nil
+				if type(freshEq) == "table" then
+					S.equipped = freshEq
+					S.equippedSchool = school
+				end
+				return true
+			end
+		else
+			A.Invalidate()
+		end
+	end
+	return false
+end
+
+function H.ensureCatalogSync(sig, engineCtx, baseSig, reqScope)
 	if S.catalogResult and S.catalogSig == sig then
 		return S.catalogResult
 	end
+	local builtScope = reqScope or (engineCtx and engineCtx.wearScope) or H.desiredCatalogScope()
 	if ns.ArmoryEngine and type(ns.ArmoryEngine.BuildCatalog) == "function" then
 		local ok, res = pcall(ns.ArmoryEngine.BuildCatalog, engineCtx)
 		if ok and type(res) == "table" then
+			res._builtWearScope = res._builtWearScope or res.wearScope or builtScope
 			S.catalogResult = res
-			S.equipped = res.equipped or S.equipped
+			if type(res.equipped) == "table" then
+				S.equipped = res.equipped
+				S.equippedSchool = engineCtx and engineCtx.school or H.resolveDefaultSchool()
+			end
 			S.catalogSig = sig
+			S.catalogBaseSig = baseSig or H.computeBaseCatalogSig()
+			S.equipDirty = false
 			S.setRowsCache = nil
 			S.enchantRowsCache = nil
 			return res
@@ -2682,37 +2845,56 @@ function H.ensureCatalogSync(sig, engineCtx)
 		if ok and type(r) == "table" then eq = r end
 	end
 	S.equipped = eq or { totalBase = 0, totalSchool = 0, totalPower = 0, slots = {} }
-	S.catalogResult = { rows = {}, equipped = S.equipped, summary = {} }
+	S.equippedSchool = engineCtx and engineCtx.school or H.resolveDefaultSchool()
+	S.catalogResult = { rows = {}, equipped = S.equipped, summary = {}, _builtWearScope = builtScope }
 	S.catalogSig = sig
+	S.catalogBaseSig = baseSig or H.computeBaseCatalogSig()
+	S.equipDirty = false
 	return S.catalogResult
 end
 
-function H.startCatalogBuild(sig, engineCtx)
-	if S.catalogBuilding and S.catalogBuildingSig == sig then
+function H.startCatalogBuild(sig, engineCtx, baseSig, reqScope)
+	local forceSync = (engineCtx and engineCtx._syncBuild == true)
+	if S.catalogBuilding and S.catalogBuildingSig == sig and not forceSync then
 		return
 	end
+	if forceSync and S.catalogBuilding then
+		S.catalogBuildToken = (S.catalogBuildToken or 0) + 1
+		S.catalogBuilding = false
+		S.catalogBuildingSig = nil
+		S.catalogProgressText = nil
+	end
+	local builtScope = reqScope or (engineCtx and engineCtx.wearScope) or H.desiredCatalogScope()
+	local resolvedBaseSig = baseSig or H.computeBaseCatalogSig()
 	local hasTimer = (_G.C_Timer and type(_G.C_Timer.After) == "function")
-	local forceSync = (engineCtx and engineCtx._syncBuild == true)
 	if ns.ArmoryEngine and type(ns.ArmoryEngine.BuildCatalogAsync) == "function" and hasTimer and not forceSync then
 		S.catalogBuildToken = (S.catalogBuildToken or 0) + 1
 		local myToken = S.catalogBuildToken
 		S.catalogBuilding = true
 		S.catalogBuildingSig = sig
 		S.catalogProgressText = "Indexing Armory..."
-		H.setHostStatus("Indexing Armory...")
+		local inSyncCall = true
 		local okA = pcall(ns.ArmoryEngine.BuildCatalogAsync, engineCtx, function(res)
 			if myToken ~= S.catalogBuildToken then return end
 			S.catalogBuilding = false
 			S.catalogBuildingSig = nil
 			S.catalogProgressText = nil
 			if type(res) == "table" then
+				res._builtWearScope = res._builtWearScope or res.wearScope or builtScope
 				S.catalogResult = res
-				S.equipped = res.equipped or S.equipped
+				if type(res.equipped) == "table" then
+					S.equipped = res.equipped
+					S.equippedSchool = engineCtx and engineCtx.school or H.resolveDefaultSchool()
+				end
 				S.catalogSig = sig
+				S.catalogBaseSig = resolvedBaseSig
 				S.setRowsCache = nil
 				S.enchantRowsCache = nil
+				if S.equipDirty then
+					H.flushEquipDirty()
+				end
 			end
-			if S.view and H.shown(S.view) then
+			if not inSyncCall and S.view and H.shown(S.view) then
 				H.applyFiltersAndRender()
 			end
 		end, function(pct)
@@ -2720,26 +2902,30 @@ function H.startCatalogBuild(sig, engineCtx)
 			local p = H.safeNum(pct, nil)
 			local msg = (p and p > 0) and format("Indexing Armory... %d%%", min(99, floor(p * (p <= 1 and 100 or 1) + 0.5))) or "Indexing Armory..."
 			S.catalogProgressText = msg
-			if S.tbl and S.tbl.emptyFs and S.tbl.emptyFs.SetText then
+			if S.tbl and S.tbl.emptyFs and S.tbl.emptyFs.SetText and #(S.displayedRows or {}) == 0 then
 				S.tbl.emptyFs:SetText(msg)
 			end
 			H.setHostStatus(msg)
 		end)
+		inSyncCall = false
 		if not okA and S.catalogBuilding and myToken == S.catalogBuildToken then
 			S.catalogBuilding = false
 			S.catalogBuildingSig = nil
 			S.catalogProgressText = nil
-			H.ensureCatalogSync(sig, engineCtx)
+			H.ensureCatalogSync(sig, engineCtx, resolvedBaseSig, builtScope)
+		elseif S.catalogBuilding and myToken == S.catalogBuildToken then
+			H.setHostStatus(S.catalogProgressText or "Indexing Armory...")
 		end
 		return
 	end
-	H.ensureCatalogSync(sig, engineCtx)
+	H.ensureCatalogSync(sig, engineCtx, resolvedBaseSig, builtScope)
 end
 
 function H.getCachedSetRows(sig, engineCtx)
 	local slotID = S.selectedSlotID
 	local slotKey = slotID or "all"
-	if S.setRowsCache and S.setRowsCache.sig == sig and S.setRowsCache.bySlot[slotKey] then
+	local setSig = tostring(sig) .. "|" .. tostring(S.wearScope)
+	if S.setRowsCache and S.setRowsCache.sig == setSig and S.setRowsCache.bySlot[slotKey] then
 		return S.setRowsCache.bySlot[slotKey]
 	end
 	if not (ns.ArmoryEngine and type(ns.ArmoryEngine.BuildSetRows) == "function") then
@@ -2750,6 +2936,9 @@ function H.getCachedSetRows(sig, engineCtx)
 		schoolKey = engineCtx.school,
 		econKey = engineCtx.econKey,
 		charKey = engineCtx.charKey,
+		playerLevel = engineCtx.playerLevel,
+		playerClass = engineCtx.playerClass,
+		wearScope = S.wearScope,
 		priceBank = engineCtx.priceBank,
 		slot = slotID,
 		slotID = slotID,
@@ -2779,8 +2968,8 @@ function H.getCachedSetRows(sig, engineCtx)
 		end
 		if anyMissingFilter then out = filtered end
 	end
-	if not S.setRowsCache or S.setRowsCache.sig ~= sig then
-		S.setRowsCache = { sig = sig, bySlot = {} }
+	if not S.setRowsCache or S.setRowsCache.sig ~= setSig then
+		S.setRowsCache = { sig = setSig, bySlot = {} }
 	end
 	S.setRowsCache.bySlot[slotKey] = out
 	return out
@@ -2815,11 +3004,9 @@ function H.syncScanStatus(marketState)
 		H.setBtnVariant(v.scanBtn, isScanning and "secondary" or "primary")
 	end
 	local ageText = "Last scan: Never"
-	if ns.ArmoryDB and type(ns.ArmoryDB.GetStatsSummary) == "function" then
-		local ok, sum = pcall(ns.ArmoryDB.GetStatsSummary, H.getEconKey())
-		if ok and type(sum) == "table" and sum.lastScanAt and sum.lastScanAt > 0 then
-			ageText = "Last scan: " .. H.fmtAge(sum.lastScanAt)
-		end
+	local sum = H.getScanMeta(H.getEconKey())
+	if type(sum) == "table" and sum.lastScanAt and sum.lastScanAt > 0 then
+		ageText = "Last scan: " .. H.fmtAge(sum.lastScanAt)
 	end
 	if v.scanAgePill then
 		if v.scanAgePill.SetVariant then
@@ -2845,7 +3032,7 @@ function H.syncScanStatus(marketState)
 					if m.key == S.mode then mLabel = m.label; break end
 				end
 			end
-			H.setHostStatus(format("Armory · %s (%d rows) · %s", mLabel, #(S.displayedRows or {}), ageText))
+			H.setHostStatus(format("Armory - %s (%d rows) - %s", mLabel, #(S.displayedRows or {}), ageText))
 		end
 	end
 end
@@ -2877,14 +3064,14 @@ function H.updateControlsUI()
 		if v.gearFilterGroup.ClearAllPoints and v.allSlotsBtn then
 			local rightInset = -8
 			if S.mode == "bis" and not inEnch then
-				rightInset = (S.bisSubMode == "items") and -188 or -124
+				rightInset = (S.bisSubMode == "items") and -168 or -114
 			elseif S.mode == "cheap" and not inEnch then
-				rightInset = -124
+				rightInset = -128
 			elseif S.mode == "wishlist" and not inEnch then
 				rightInset = -100
 			end
 			v.gearFilterGroup:ClearAllPoints()
-			v.gearFilterGroup:SetPoint("LEFT", v.allSlotsBtn, "RIGHT", 6, 0)
+			v.gearFilterGroup:SetPoint("LEFT", v.allSlotsBtn, "RIGHT", 4, 0)
 			v.gearFilterGroup:SetPoint("RIGHT", v.gearFilterGroup:GetParent(), "RIGHT", rightInset, 0)
 		end
 	end
@@ -2926,8 +3113,12 @@ function H.updateControlsUI()
 	if v.upgradesCheck and v.upgradesCheck.SetChecked then
 		v.upgradesCheck:SetChecked(S.upgradesOnly == true)
 	end
-	if v.usableCheck and v.usableCheck.SetChecked then
-		v.usableCheck:SetChecked(S.usableOnly == true)
+	if v.wearScopeBtn then
+		local wLbl = "Able"
+		for _, opt in ipairs(C.WEAR_SCOPES) do
+			if opt.key == S.wearScope then wLbl = opt.short; break end
+		end
+		H.setBtnText(v.wearScopeBtn, "Wear: " .. wLbl)
 	end
 
 	local showCheap = (S.mode == "cheap" and not inEnch)
@@ -2936,7 +3127,7 @@ function H.updateControlsUI()
 	if v.cheapGroup then v.cheapGroup:SetShown(showCheap) end
 	if v.bisGroup then
 		v.bisGroup:SetShown(showBis)
-		v.bisGroup:SetWidth((S.bisSubMode == "items") and 180 or 114)
+		v.bisGroup:SetWidth((S.bisSubMode == "items") and 154 or 100)
 	end
 	if v.bisWeightBtn then
 		v.bisWeightBtn:SetShown(showBis and S.bisSubMode == "items")
@@ -3097,7 +3288,11 @@ function H.collectWishlistedExtras(rows, engineCtx, search, sig, wl)
 						if pass and S.upgradesOnly and (H.safeNum(er.delta, 0) or 0) <= 0 then
 							pass = false
 						end
-						if pass and S.usableOnly and (H.safeNum(er.reqLv, 0) or 0) > playerLv then
+						if pass and S.wearScope ~= "all" and er.allowClass and ns.ArmoryEngine and type(ns.ArmoryEngine.IsClassAble) == "function" then
+							local okC, able = pcall(ns.ArmoryEngine.IsClassAble, er, engineCtx.playerClass, spec.id)
+							if okC and able == false then pass = false end
+						end
+						if pass and S.wearScope == "now" and (H.safeNum(er.reqLv, 0) or 0) > playerLv then
 							pass = false
 						end
 						if pass then
@@ -3117,14 +3312,32 @@ function H.applyFiltersAndRender()
 	local t = S.tbl
 	if not (v and t) then return end
 
-	local sig = H.computeCatalogSig()
-	local engineCtx = H.makeEngineCtx()
-	if not (S.catalogResult and S.catalogSig == sig) then
-		H.startCatalogBuild(sig, engineCtx)
+	if S.equipDirty and S.catalogResult then
+		H.flushEquipDirty()
+	end
+	if S.wearContextDirty then
+		S.wearContextDirty = false
+	end
+
+	local sig, baseSig, reqScope = H.computeCatalogSig()
+	local engineCtx = H.makeEngineCtx(reqScope)
+	if S.catalogResult and S.catalogSig == sig then
+		if S.catalogBuilding then
+			S.catalogBuildToken = (S.catalogBuildToken or 0) + 1
+			S.catalogBuilding = false
+			S.catalogBuildingSig = nil
+			S.catalogProgressText = nil
+		end
+	else
+		H.startCatalogBuild(sig, engineCtx, baseSig, reqScope)
 		if S.catalogBuilding and not (S.catalogResult and S.catalogSig == sig) then
-			S.displayedRows = {}
-			H.updateEmptyText(0, "")
-			if type(t.setRows) == "function" then t.setRows({}) end
+			local hasPriorRows = (type(S.catalogResult) == "table" and type(S.catalogResult.rows) == "table" and #S.catalogResult.rows > 0)
+				and (type(S.displayedRows) == "table" and #S.displayedRows > 0)
+			if not hasPriorRows then
+				S.displayedRows = {}
+				H.updateEmptyText(0, "")
+				if type(t.setRows) == "function" then t.setRows({}) end
+			end
 			H.updatePaperDoll()
 			H.updateControlsUI()
 			H.updateTableHeaders()
@@ -3172,7 +3385,8 @@ function H.applyFiltersAndRender()
 			source = S.source,
 			cheapMaxCopper = H.getCheapMaxCopper(),
 			upgradesOnly = S.upgradesOnly,
-			usableOnly = S.usableOnly,
+			wearScope = S.wearScope,
+			equipDeltaEpoch = cat.equipDeltaEpoch,
 			search = search,
 			wishlist = wl,
 			charKey = engineCtx.charKey,
@@ -3574,15 +3788,16 @@ function H.buildCompactStrip(v, T)
 	end
 end
 
-function H.makeNumericBox(parent, w, h, defaultText, onCommit)
+function H.makeNumericBox(parent, w, h, defaultText, onCommit, maxLetters)
 	local T = H.getTheme()
 	local eb = _G.CreateFrame("EditBox", nil, parent)
 	eb:SetSize(w or 30, h or 20)
 	eb:SetAutoFocus(false)
+	if eb.SetFontObject then eb:SetFontObject("GameFontHighlightSmall") end
 	if eb.SetNumeric then eb:SetNumeric(true) end
-	if eb.SetMaxLetters then eb:SetMaxLetters(4) end
+	if eb.SetMaxLetters then eb:SetMaxLetters(maxLetters or 4) end
 	if eb.SetJustifyH then eb:SetJustifyH("CENTER") end
-	if eb.SetTextInsets then eb:SetTextInsets(3, 3, 0, 0) end
+	if eb.SetTextInsets then eb:SetTextInsets(2, 2, 0, 0) end
 	H.applyFont(eb, 11, "regular")
 	H.setTextColor(eb, H.getPalette().text)
 	if T and type(T.NineApple) == "function" then
@@ -3593,23 +3808,57 @@ function H.makeNumericBox(parent, w, h, defaultText, onCommit)
 		bg:SetColorTexture(0.08, 0.09, 0.11, 0.95)
 		eb._fallbackBg = bg
 	end
-	eb:SetText(defaultText or "")
 	eb._lastCommitted = tostring(defaultText or "")
+	eb._debounceToken = 0
+	eb:SetText(defaultText or "")
 	local function commitOnce(self)
 		local txt = tostring(self:GetText() or "")
 		if txt == self._lastCommitted then return end
 		self._lastCommitted = txt
 		if onCommit then onCommit(txt) end
 	end
+	eb:SetScript("OnEditFocusGained", function(self)
+		if self.HighlightText then self:HighlightText() end
+	end)
+	eb:SetScript("OnTextChanged", function(self, userInput)
+		if userInput == false then return end
+		local txt = tostring(self:GetText() or "")
+		if txt == self._lastCommitted then return end
+		self._debounceToken = (self._debounceToken or 0) + 1
+		local tok = self._debounceToken
+		local afterFn = _G.C_Timer and _G.C_Timer.After
+		if txt == "" or type(afterFn) ~= "function" then
+			commitOnce(self)
+			return
+		end
+		afterFn(0.15, function()
+			if self._debounceToken == tok then
+				commitOnce(self)
+			end
+		end)
+	end)
+	eb:SetScript("OnTabPressed", function(self)
+		self._debounceToken = (self._debounceToken or 0) + 1
+		commitOnce(self)
+		local target = self._tabTarget
+		if target and type(target.SetFocus) == "function" then
+			target:SetFocus()
+		elseif self.ClearFocus then
+			self:ClearFocus()
+		end
+	end)
 	eb:SetScript("OnEnterPressed", function(self)
+		self._debounceToken = (self._debounceToken or 0) + 1
 		if self.ClearFocus then self:ClearFocus() end
 		commitOnce(self)
 	end)
 	eb:SetScript("OnEscapePressed", function(self)
+		self._debounceToken = (self._debounceToken or 0) + 1
 		if self.SetText then self:SetText(self._lastCommitted or "") end
 		if self.ClearFocus then self:ClearFocus() end
 	end)
 	eb:SetScript("OnEditFocusLost", function(self)
+		self._debounceToken = (self._debounceToken or 0) + 1
 		commitOnce(self)
 	end)
 	return eb
@@ -3748,7 +3997,7 @@ function H.buildRightPane(v, T)
 	row2Sep:SetHeight(1)
 	v.row2Sep = row2Sep
 
-	v.allSlotsBtn = H.makeBtn(row2, "All Slots v", 96, 22, "secondary", function(self)
+	v.allSlotsBtn = H.makeBtn(row2, "All Slots v", 80, 22, "secondary", function(self)
 		if S.enchantSlotID ~= nil then
 			S.enchantSlotID = nil
 			if S.preEnchantSlotID ~= nil then
@@ -3774,11 +4023,11 @@ function H.buildRightPane(v, T)
 			end, 130)
 		end
 	end, { pill = true, fontSize = 10 })
-	v.allSlotsBtn:SetPoint("LEFT", row2, "LEFT", 8, 0)
+	v.allSlotsBtn:SetPoint("LEFT", row2, "LEFT", 6, 0)
 	H.attachTooltip(v.allSlotsBtn, "Slot Filter", "Click to pick a slot or clear the active slot/enchant filter.", "ANCHOR_BOTTOM")
 
 	local gearGroup = _G.CreateFrame("Frame", nil, row2)
-	gearGroup:SetPoint("LEFT", v.allSlotsBtn, "RIGHT", 6, 0)
+	gearGroup:SetPoint("LEFT", v.allSlotsBtn, "RIGHT", 4, 0)
 	gearGroup:SetPoint("RIGHT", row2, "RIGHT", -8, 0)
 	gearGroup:SetHeight(C.ROW2_H)
 	v.gearFilterGroup = gearGroup
@@ -3788,51 +4037,54 @@ function H.buildRightPane(v, T)
 	lvLbl:SetText("Lv")
 	v.lvLbl = lvLbl
 
-	v.minLvBox = H.makeNumericBox(gearGroup, 28, 20, "", function(txt)
+	v.minLvBox = H.makeNumericBox(gearGroup, 30, 20, "", function(txt)
 		S.minLv = H.safeNum(txt, nil)
 		H.applyFiltersAndRender()
-	end)
-	v.minLvBox:SetPoint("LEFT", lvLbl, "RIGHT", 3, 0)
+	end, 2)
+	v.minLvBox:SetPoint("LEFT", lvLbl, "RIGHT", 2, 0)
 	H.attachTooltip(v.minLvBox, "Minimum Level", "Minimum required character level to show (leave blank for any).", "ANCHOR_BOTTOM")
 
 	local dashFs = H.makeFS(gearGroup, 10, "regular", "CENTER")
-	dashFs:SetPoint("LEFT", v.minLvBox, "RIGHT", 2, 0)
+	dashFs:SetPoint("LEFT", v.minLvBox, "RIGHT", 1, 0)
 	dashFs:SetText("-")
 	v.lvDashFs = dashFs
 
-	v.maxLvBox = H.makeNumericBox(gearGroup, 28, 20, "", function(txt)
+	v.maxLvBox = H.makeNumericBox(gearGroup, 30, 20, "", function(txt)
 		S.maxLv = H.safeNum(txt, nil)
 		H.applyFiltersAndRender()
-	end)
-	v.maxLvBox:SetPoint("LEFT", dashFs, "RIGHT", 2, 0)
+	end, 2)
+	v.maxLvBox:SetPoint("LEFT", dashFs, "RIGHT", 1, 0)
 	H.attachTooltip(v.maxLvBox, "Maximum Level", "Maximum required character level to show (leave blank for any).", "ANCHOR_BOTTOM")
+	v.minLvBox._tabTarget = v.maxLvBox
+	v.maxLvBox._tabTarget = v.minLvBox
 
-	v.myLvlBtn = H.makeBtn(gearGroup, "My Lvl", 44, 20, "secondary", function()
+	v.myLvlBtn = H.makeBtn(gearGroup, "My Lvl", 38, 20, "secondary", function()
 		local lv = H.getPlayerLevel()
+		local lvStr = tostring(lv)
 		S.minLv = 1
 		S.maxLv = lv
-		v.minLvBox:SetText("1")
 		v.minLvBox._lastCommitted = "1"
-		v.maxLvBox:SetText(tostring(lv))
-		v.maxLvBox._lastCommitted = tostring(lv)
+		v.minLvBox:SetText("1")
+		v.maxLvBox._lastCommitted = lvStr
+		v.maxLvBox:SetText(lvStr)
 		H.applyFiltersAndRender()
 	end, { pill = true, fontSize = 9 })
-	v.myLvlBtn:SetPoint("LEFT", v.maxLvBox, "RIGHT", 3, 0)
+	v.myLvlBtn:SetPoint("LEFT", v.maxLvBox, "RIGHT", 2, 0)
 	H.attachTooltip(v.myLvlBtn, "My Level Range", "Filter to items equippable up to your current character level.", "ANCHOR_BOTTOM")
 
-	v.allLvlBtn = H.makeBtn(gearGroup, "All Lv", 38, 20, "secondary", function()
+	v.allLvlBtn = H.makeBtn(gearGroup, "All Lv", 32, 20, "secondary", function()
 		S.minLv = nil
 		S.maxLv = nil
-		v.minLvBox:SetText("")
 		v.minLvBox._lastCommitted = ""
-		v.maxLvBox:SetText("")
+		v.minLvBox:SetText("")
 		v.maxLvBox._lastCommitted = ""
+		v.maxLvBox:SetText("")
 		H.applyFiltersAndRender()
 	end, { pill = true, fontSize = 9 })
 	v.allLvlBtn:SetPoint("LEFT", v.myLvlBtn, "RIGHT", 2, 0)
 	H.attachTooltip(v.allLvlBtn, "Reset Level Filter", "Clear minimum and maximum level limits to show all item levels.", "ANCHOR_BOTTOM")
 
-	v.sourceBtn = H.makeBtn(gearGroup, "Src: All v", 84, 22, "secondary", function(self)
+	v.sourceBtn = H.makeBtn(gearGroup, "Src: All v", 74, 22, "secondary", function(self)
 		local T2 = H.getTheme()
 		if T2 and type(T2.OpenDropDown) == "function" then
 			T2.OpenDropDown(self, C.SOURCES, S.source, function(key)
@@ -3841,12 +4093,12 @@ function H.buildRightPane(v, T)
 			end, 136)
 		end
 	end, { pill = true, fontSize = 10 })
-	v.sourceBtn:SetPoint("LEFT", v.allLvlBtn, "RIGHT", 5, 0)
+	v.sourceBtn:SetPoint("LEFT", v.allLvlBtn, "RIGHT", 3, 0)
 	H.attachTooltip(v.sourceBtn, "Item Source", "Filter by acquisition source: All, AH Only, Crafted, Merchant's Favor, or World/Drop.", "ANCHOR_BOTTOM")
 
 	local upCb = _G.CreateFrame("CheckButton", nil, gearGroup)
 	H.skinCheckBox(upCb)
-	upCb:SetPoint("LEFT", v.sourceBtn, "RIGHT", 5, 0)
+	upCb:SetPoint("LEFT", v.sourceBtn, "RIGHT", 3, 0)
 	upCb:SetScript("OnClick", function(self)
 		local on = self:GetChecked() == true
 		S.upgradesOnly = on
@@ -3854,25 +4106,26 @@ function H.buildRightPane(v, T)
 		H.applyFiltersAndRender()
 	end)
 	local upLbl = H.makeFS(gearGroup, 10, "regular", "LEFT")
-	upLbl:SetPoint("LEFT", upCb, "RIGHT", 2, 0)
+	upLbl:SetPoint("LEFT", upCb, "RIGHT", 1, 0)
 	upLbl:SetText("Upgr")
 	v.upgradesCheck = upCb
 	v.upgradesLbl = upLbl
 	H.attachTooltip(upCb, "Upgrades Only", "Hide items with power delta <= 0 vs your equipped gear.", "ANCHOR_BOTTOM")
 
-	local usCb = _G.CreateFrame("CheckButton", nil, gearGroup)
-	H.skinCheckBox(usCb)
-	usCb:SetPoint("LEFT", upLbl, "RIGHT", 5, 0)
-	usCb:SetScript("OnClick", function(self)
-		S.usableOnly = self:GetChecked() == true
-		H.applyFiltersAndRender()
-	end)
-	local usLbl = H.makeFS(gearGroup, 10, "regular", "LEFT")
-	usLbl:SetPoint("LEFT", usCb, "RIGHT", 2, 0)
-	usLbl:SetText("Usable")
-	v.usableCheck = usCb
-	v.usableLbl = usLbl
-	H.attachTooltip(usCb, "Usable Only", "Show only items usable by your class, level, and professions.", "ANCHOR_BOTTOM")
+	v.wearScopeBtn = H.makeBtn(gearGroup, "Wear: Able", 86, 22, "secondary", function(self)
+		local T2 = H.getTheme()
+		if T2 and type(T2.OpenDropDown) == "function" then
+			T2.OpenDropDown(self, C.WEAR_SCOPES, S.wearScope, function(key)
+				A.SetWearScope(key)
+			end, 210)
+		end
+	end, { pill = true, fontSize = 10 })
+	v.wearScopeBtn:SetPoint("LEFT", upLbl, "RIGHT", 4, 0)
+	H.attachTooltip(v.wearScopeBtn, "Wear Mode", {
+		"Class Able: Gear your class can wear under the right conditions (incl. Lv 40 Mail/Plate and profession crafts).",
+		"Wearable Now: Gear equippable right now at your current level, dual-wield skill, and learned professions.",
+		"All Classes: Show gear for every class in the database.",
+	}, "ANCHOR_BOTTOM")
 
 	-- Enchant-Mode Banner inside Row 2
 	local enchBanner = _G.CreateFrame("Frame", nil, row2)
@@ -3922,27 +4175,27 @@ function H.buildRightPane(v, T)
 	v.cheapGroup = cheapGroup
 
 	local bisGroup = _G.CreateFrame("Frame", nil, row2)
-	bisGroup:SetSize(180, 22)
+	bisGroup:SetSize(154, 22)
 	bisGroup:SetPoint("RIGHT", row2, "RIGHT", -8, 0)
 	bisGroup:Hide()
-	v.bisItemsBtn = H.makeBtn(bisGroup, "Items", 44, 20, "primary", function()
+	v.bisItemsBtn = H.makeBtn(bisGroup, "Items", 38, 20, "primary", function()
 		S.bisSubMode = "items"
 		H.applyFiltersAndRender()
 	end, { pill = true, fontSize = 9 })
 	v.bisItemsBtn:SetPoint("LEFT", bisGroup, "LEFT", 0, 0)
 	H.attachTooltip(v.bisItemsBtn, "BiS Items", "Rank individual Best-in-Slot items for your active school.", "ANCHOR_BOTTOM")
-	v.bisSetsBtn = H.makeBtn(bisGroup, "Gear Sets", 64, 20, "secondary", function()
+	v.bisSetsBtn = H.makeBtn(bisGroup, "Gear Sets", 56, 20, "secondary", function()
 		S.bisSubMode = "sets"
 		H.applyFiltersAndRender()
 	end, { pill = true, fontSize = 9 })
-	v.bisSetsBtn:SetPoint("LEFT", v.bisItemsBtn, "RIGHT", 4, 0)
+	v.bisSetsBtn:SetPoint("LEFT", v.bisItemsBtn, "RIGHT", 3, 0)
 	H.attachTooltip(v.bisSetsBtn, "Forever Gear Sets", "Browse item sets and bonus thresholds (filtered by active slot if selected).", "ANCHOR_BOTTOM")
-	v.bisWeightBtn = H.makeBtn(bisGroup, "Rating", 62, 20, "secondary", function()
+	v.bisWeightBtn = H.makeBtn(bisGroup, "Rating", 52, 20, "secondary", function()
 		S.bisWeightMode = (S.bisWeightMode == "weighted") and "pure" or "weighted"
 		S.bisSortCustomized = false
 		H.applyFiltersAndRender()
 	end, { pill = true, fontSize = 9 })
-	v.bisWeightBtn:SetPoint("LEFT", v.bisSetsBtn, "RIGHT", 4, 0)
+	v.bisWeightBtn:SetPoint("LEFT", v.bisSetsBtn, "RIGHT", 3, 0)
 	H.attachTooltip(v.bisWeightBtn, "BiS Ranking Mode", "Rating: weights Hit, Crit, Haste, and Raid Trinket effects. Pure SP: ranks strictly by raw Spell/Attack Power.", "ANCHOR_BOTTOM")
 	v.bisGroup = bisGroup
 
@@ -4124,6 +4377,16 @@ function H.buildRightPane(v, T)
 	v.emptyScanBtn:Hide()
 	H.attachTooltip(v.emptyScanBtn, "Scan AH for Upgrades", "Open the Auction House and scan equipment prices to find upgrades.", "ANCHOR_TOP")
 
+	if S.tbl and S.tbl.scrollBox then
+		H.hookScript(S.tbl.scrollBox, "OnSizeChanged", function(_, sbW)
+			if not (S.view and H.shown(S.view)) then return end
+			local nw = H.safeNum(sbW, 0) or 0
+			if nw > 200 and abs(nw - (S.tbl._lastLayoutW or 0)) >= 2 then
+				H.layoutTable(nw + 24, true)
+			end
+		end)
+	end
+
 	v.table = S.tbl
 end
 
@@ -4148,7 +4411,7 @@ function H.applyTheme()
 			if box._bg and box._bg.UpdateTheme then box._bg:UpdateTheme() end
 		end
 	end
-	for _, cb in ipairs({ v.upgradesCheck, v.usableCheck }) do
+	for _, cb in ipairs({ v.upgradesCheck }) do
 		if cb then H.paintCheckBox(cb) end
 	end
 	if v.charHeaderFs then H.setTextColor(v.charHeaderFs, H.goldInk(pal)) end
@@ -4156,7 +4419,7 @@ function H.applyTheme()
 	if v.compactPowerFs then H.setTextColor(v.compactPowerFs, H.goldInk(pal)) end
 	if v.enchantBannerFs then H.setTextColor(v.enchantBannerFs, H.goldInk(pal)) end
 	if v.previewFs then H.setTextColor(v.previewFs, { 0.98, 0.88, 0.45, 1 }) end
-	for _, fs in ipairs({ v.lvLbl, v.lvDashFs, v.upgradesLbl, v.usableLbl, v.cheapMaxLbl }) do
+	for _, fs in ipairs({ v.lvLbl, v.lvDashFs, v.upgradesLbl, v.cheapMaxLbl }) do
 		if fs then H.setTextColor(fs, pal.textSecondary or pal.text) end
 	end
 	H.themeColumnPopover()
@@ -4200,8 +4463,12 @@ function A.Invalidate()
 	S.catalogBuildingSig = nil
 	S.catalogProgressText = nil
 	S.catalogSig = nil
+	S.catalogBaseSig = nil
 	S.catalogResult = nil
 	S.equipped = nil
+	S.equippedSchool = nil
+	S.equipDirty = false
+	S.wearContextDirty = false
 	S.setRowsCache = nil
 	S.enchantRowsCache = nil
 	S.wishSet = nil
@@ -4209,12 +4476,53 @@ function A.Invalidate()
 end
 
 function A.OnEquipmentChanged()
-	A.Invalidate()
-	if S.view and H.shown(S.view) and H.isActive() then
-		H.refreshModelUnit()
-		H.updatePaperDoll()
-		H.applyFiltersAndRender()
+	S.setRowsCache = nil
+	S.enchantRowsCache = nil
+	S.equipped = nil
+	S.equippedSchool = nil
+	if S.view and H.shown(S.view) then
+		if S.catalogResult then
+			S.equipDirty = true
+			H.flushEquipDirty()
+			H.refreshModelUnit()
+			H.updatePaperDoll()
+			H.applyFiltersAndRender()
+		else
+			if S.catalogBuilding then
+				S.equipDirty = true
+			end
+			H.refreshModelUnit()
+			H.updatePaperDoll()
+		end
+	else
+		S.equipDirty = true
 	end
+end
+
+function A.OnWearContextChanged(kind)
+	if S.view and H.shown(S.view) then
+		if kind == "level" then
+			H.updatePaperDoll()
+		end
+		if S.wearScope == "now" then
+			H.applyFiltersAndRender()
+		end
+	else
+		S.wearContextDirty = true
+	end
+end
+
+function A.SetWearScope(scopeKey)
+	local nextScope = H.normalizeWearScope(scopeKey)
+	S.wearScope = nextScope
+	local db = H.getDB()
+	if type(db) == "table" then
+		db.armoryWearScope = nextScope
+	end
+	S._lastLoadedDbWearScope = nextScope
+	S.wearScopeLoaded = true
+	S.setRowsCache = nil
+	H.applyFiltersAndRender()
 end
 
 function A.OnScanStateChanged(marketState)
@@ -4232,28 +4540,33 @@ function A.ResetFilters()
 	S.source = "all"
 	S.upgradesOnlyByMode = { upgrades = true, cheap = false, bis = false, wishlist = false }
 	S.upgradesOnly = (S.mode == "upgrades")
-	S.usableOnly = false
+	S.wearScope = "able"
+	S._lastLoadedDbWearScope = "able"
+	S.wearScopeLoaded = true
+	S.setRowsCache = nil
 	S.cheapMaxValue = C.DEFAULT_CHEAP_MAX_VALUE
 	S.cheapUnit = C.DEFAULT_CHEAP_UNIT
 	S.confirmClearWishlist = false
 	local db = H.getDB()
 	if type(db) == "table" then
+		db.armoryWearScope = "able"
 		db.armoryCheapMax = nil
 		db.armoryCheapUnit = nil
 	end
 	local v = S.view
 	if v then
 		if v.minLvBox then
-			v.minLvBox:SetText("")
 			v.minLvBox._lastCommitted = ""
+			v.minLvBox:SetText("")
 		end
 		if v.maxLvBox then
-			v.maxLvBox:SetText("")
 			v.maxLvBox._lastCommitted = ""
+			v.maxLvBox:SetText("")
 		end
 		if v.cheapMaxBox then
-			v.cheapMaxBox:SetText(tostring(S.cheapMaxValue))
-			v.cheapMaxBox._lastCommitted = tostring(S.cheapMaxValue)
+			local cStr = tostring(S.cheapMaxValue)
+			v.cheapMaxBox._lastCommitted = cStr
+			v.cheapMaxBox:SetText(cStr)
 		end
 	end
 	local ctx = S.latest or S.host
@@ -4440,11 +4753,15 @@ function A.Refresh(ctx)
 	S.wishSet = nil
 	local db = H.getDB(ctx)
 	if type(db) == "table" then
+		if not S.wearScopeLoaded or db.armoryWearScope == nil or db.armoryWearScope ~= S._lastLoadedDbWearScope then
+			H.loadPersistedWearScope(db)
+		end
 		if H.safeNum(db.armoryCheapMax, nil) ~= nil then
 			S.cheapMaxValue = H.safeNum(db.armoryCheapMax, C.DEFAULT_CHEAP_MAX_VALUE)
 			if S.view.cheapMaxBox and S.view.cheapMaxBox.SetText then
-				S.view.cheapMaxBox:SetText(tostring(S.cheapMaxValue))
-				S.view.cheapMaxBox._lastCommitted = tostring(S.cheapMaxValue)
+				local cStr = tostring(S.cheapMaxValue)
+				S.view.cheapMaxBox._lastCommitted = cStr
+				S.view.cheapMaxBox:SetText(cStr)
 			end
 		end
 		if db.armoryCheapUnit == "silver" or db.armoryCheapUnit == "gold" then
@@ -4468,6 +4785,7 @@ function A.Create(parent, ctx)
 	S.host = ctx or {}
 	S.latest = ctx or {}
 	local dbInit = H.getDB(ctx)
+	H.loadPersistedWearScope(dbInit)
 	if type(dbInit) == "table" then
 		if H.safeNum(dbInit.armoryCheapMax, nil) ~= nil then
 			S.cheapMaxValue = H.safeNum(dbInit.armoryCheapMax, C.DEFAULT_CHEAP_MAX_VALUE)
@@ -4511,7 +4829,7 @@ function A.Create(parent, ctx)
 		allLvlBtn = v.allLvlBtn,
 		sourceBtn = v.sourceBtn,
 		upgradesCheck = v.upgradesCheck,
-		usableCheck = v.usableCheck,
+		wearScopeBtn = v.wearScopeBtn,
 		cheapMaxBox = v.cheapMaxBox,
 		cheapUnitBtn = v.cheapUnitBtn,
 		bisItemsBtn = v.bisItemsBtn,
@@ -4566,9 +4884,18 @@ function A.Create(parent, ctx)
 	end)
 
 	v:SetScript("OnShow", function()
+		local hadEquipDirty = S.equipDirty
+		local hadWearDirty = S.wearContextDirty
+		if hadEquipDirty and S.catalogResult then
+			H.flushEquipDirty()
+		end
+		S.wearContextDirty = false
 		H.refreshModelUnit()
 		H.updatePaperDoll()
 		H.syncScanStatus()
+		if (hadEquipDirty or hadWearDirty) and S.catalogResult then
+			H.applyFiltersAndRender()
+		end
 	end)
 	v:SetScript("OnHide", function()
 		A.CloseModals()

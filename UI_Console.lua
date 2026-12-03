@@ -2516,7 +2516,7 @@ local function buildSettingsView(parent)
 
 	local rightTitle = makeFs(rightCard, 13, "semibold", "text")
 	rightTitle:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -12)
-	rightTitle:SetText("Inventory Scope & Hover Tooltips")
+	rightTitle:SetText("Crafting & Shopping Scope + Tooltips")
 
 	local rSep = createSeparator(rightCard)
 	rSep:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -38)
@@ -2677,11 +2677,12 @@ local function buildSettingsView(parent)
 	leftNote:SetText("All settings sync with Interface -> AddOns -> MerchantMaster. See 'Addon UI' for themes, 'Sounds' for race voices, and 'Data & Maintenance' for cleanup.")
 
 	-- Right card: Inventory, Character & Item Tooltip checkboxes
-	addCheck(rightCard, -50, "Include items in mail",
-		"Inventory: Include Mail", {
-			"Counts materials sitting in your cached mailbox when computing craftable items and Shopping List gaps.",
+	addCheck(rightCard, -50, "Include items in mail (Crafting / Crates / Shopping)",
+		"Crafting & Shopping: Include Mail", {
+			"Counts materials sitting in your cached mailbox when computing Crafting, Crates, and Shopping List gaps.",
+			"Analytics, Wealth, Stock Portfolio, and Tooltips always count every character's bags, bank, and mail automatically.",
 		},
-		function() return _G.MerchantMasterDB and _G.MerchantMasterDB.includeMail == true end,
+		function() return not _G.MerchantMasterDB or _G.MerchantMasterDB.includeMail ~= false end,
 		function(on)
 			_G.MerchantMasterDB.includeMail = on
 			if ns.app and ns.app.mapPinsProvider and type(ns.app.mapPinsProvider.OnEvent) == "function" then
@@ -2694,11 +2695,12 @@ local function buildSettingsView(parent)
 			end
 		end)
 
-	addCheck(rightCard, -82, "Include items in bank",
-		"Inventory: Include Bank", {
-			"Counts items stored in your personal bank when calculating owned materials.",
+	addCheck(rightCard, -82, "Include items in bank (Crafting / Crates / Shopping)",
+		"Crafting & Shopping: Include Bank", {
+			"Counts items stored in your personal bank when calculating Crafting, Crates, and Shopping List materials.",
+			"Analytics, Wealth, Stock Portfolio, and Tooltips always count every character's bags, bank, and mail automatically.",
 		},
-		function() return _G.MerchantMasterDB and _G.MerchantMasterDB.includeBank == true end,
+		function() return not _G.MerchantMasterDB or _G.MerchantMasterDB.includeBank ~= false end,
 		function(on)
 			_G.MerchantMasterDB.includeBank = on
 			if ns.app and ns.app.mapPinsProvider and type(ns.app.mapPinsProvider.OnEvent) == "function" then
@@ -2711,9 +2713,10 @@ local function buildSettingsView(parent)
 			end
 		end)
 
-	addCheck(rightCard, -114, "Include items on alts",
-		"Inventory: Include Alts", {
-			"Counts materials across your other characters in the same economy when planning purchases.",
+	addCheck(rightCard, -114, "Include items on alts (Crafting / Crates / Shopping)",
+		"Crafting & Shopping: Include Alts", {
+			"Counts materials across your other characters in the same economy when planning Crafting, Crates, and Shopping List purchases.",
+			"Analytics, Wealth, Stock Portfolio, and Tooltips always include every character's bags, bank, and mail even when this is off.",
 		},
 		function() return _G.MerchantMasterDB and _G.MerchantMasterDB.includeAlts == true end,
 		function(on)
@@ -2771,6 +2774,12 @@ local function buildSettingsView(parent)
 		function(on)
 			if ns.app and ns.app.setTooltipDEValue then ns.app.setTooltipDEValue(on) end
 		end)
+
+	local rightNote = makeFs(rightCard, 11, "regular", "textSecondary")
+	rightNote:SetPoint("BOTTOMLEFT", rightCard, "BOTTOMLEFT", 14, 14)
+	rightNote:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -14, 14)
+	if rightNote.SetWordWrap then rightNote:SetWordWrap(true) end
+	rightNote:SetText("Include Mail/Bank/Alts apply only to Crafting, Crates & Shopping List. Analytics, Wealth, Stock Portfolio & Tooltips always count every character's bags, bank, and mail even when Preset Mail Characters is empty.")
 
 	state.settingsControls = {
 		dbPriceCard = dbPriceCard,
@@ -3010,7 +3019,7 @@ local function buildMailView(parent)
 	local subFs = makeFs(leftCard, 11, "regular", "textSecondary")
 	subFs:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -30)
 	subFs:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -30)
-	subFs:SetText("Saved per economy. Supports WoW Forever first + last names (e.g. 'First Last').")
+	subFs:SetText("Optional quick-pick buttons & typo alerts. Every character's bags, bank, and mail are ALWAYS counted automatically.")
 	mv.subFs = subFs
 
 	local coreSpecs = {
@@ -3110,7 +3119,7 @@ local function buildMailView(parent)
 	leftNote:SetPoint("BOTTOMLEFT", leftCard, "BOTTOMLEFT", 14, 12)
 	leftNote:SetPoint("BOTTOMRIGHT", leftCard, "BOTTOMRIGHT", -14, 12)
 	if leftNote.SetWordWrap then leftNote:SetWordWrap(true) end
-	leftNote:SetText("Assigning the same character to multiple roles automatically combines them into one mailbox button.")
+	leftNote:SetText("Optional: leaving this empty still counts every character's bags, bank, and mail. Presets only control quick-pick buttons, safety net warnings, and pre-first-login alt recognition.")
 
 	-- Right Card (40%): Mailbox Quick-Pick Options, Safety Net & Live Preview Strip
 	local rightCard = createSurfaceCard(frame, "glass_r12", "cardBg")
@@ -3167,14 +3176,14 @@ local function buildMailView(parent)
 	mv.warnUnsavedCheck = makeDispCheck(-176, "Confirm before mailing items to a character not saved here", "warnUnsaved",
 		"Unsaved Recipient Confirmation", {
 			"Shows a confirmation popup before sending mail with attached items to any character not listed on the left.",
-			"Gold-only or text-only mail always sends without a popup.",
+			"Gold-only or text-only mail always sends without a popup. Presets are optional and do not affect inventory or mail counting.",
 		})
 
 	local safetyCaption = makeFs(rightCard, 11, "regular", "textSecondary")
 	safetyCaption:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -210)
 	safetyCaption:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -210)
 	if safetyCaption.SetWordWrap then safetyCaption:SetWordWrap(true) end
-	safetyCaption:SetText("Gold-only or text-only mail sends without a popup.")
+	safetyCaption:SetText("Gold-only or text-only mail sends without a popup. Inventory & mail are always counted even with no presets.")
 	mv.safetyCaption = safetyCaption
 
 	local rSep2 = createSeparator(rightCard)

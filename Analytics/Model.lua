@@ -76,19 +76,35 @@ local function db()
     local d = Store.db or _G.MerchantMasterLedgerDB
     return type(d) == "table" and d or {}
 end
+local function resolveCharFaction(char)
+    local mmdb=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or nil
+    local meta=mmdb and type(mmdb.chars)=="table" and mmdb.chars[char]
+    if type(meta)=="table" and type(meta.faction)=="string" and meta.faction~="" then return meta.faction end
+    local invChar=tbl(db().inventory)[char]
+    if type(invChar)=="table" and type(invChar.faction)=="string" and invChar.faction~="" then return invChar.faction end
+    local econ=(type(meta)=="table" and (meta.economy or meta.econ))
+        or (type(invChar)=="table" and (invChar.economyKey or invChar.econ))
+        or Store.DeriveEcon(char,"")
+    if type(econ)=="string" and econ~="" then
+        local fac=econ:match("^[^%-]+%-([^%-]+)$") or econ:match("^[^%-]+%-([^%-]+)%-")
+        if fac=="Horde" or fac=="Alliance" or fac=="Neutral" then return fac end
+    end
+    return nil
+end
 local function charMatches(char,f)
     if f.chars and f.chars[char]~=true then return false end
     if f.char and f.char~="all" and f.char~=char then return false end
     if f.econ then
         local mmdb=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or nil
         local meta=mmdb and type(mmdb.chars)=="table" and mmdb.chars[char]
-        local econ=type(meta)=="table" and (meta.economy or meta.econ) or nil
+        local invChar=tbl(db().inventory)[char]
+        local econ=(type(meta)=="table" and (meta.economy or meta.econ))
+            or (type(invChar)=="table" and (invChar.economyKey or invChar.econ))
+            or nil
         if char~=f.econ and econ~=f.econ and Store.DeriveEcon(char)~=f.econ then return false end
     end
     if f.faction and f.faction~="all" then
-        local mmdb=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or nil
-        local meta=mmdb and type(mmdb.chars)=="table" and mmdb.chars[char]
-        if type(meta)~="table" or meta.faction~=f.faction then return false end
+        if resolveCharFaction(char)~=f.faction then return false end
     end
     return true
 end
@@ -668,8 +684,12 @@ local function buildCharWealthDetail(char,snap)
         return {at=stored.at,econ=stored.econ or charEcon,cats=liveCats,revalued=canValue}
     end
     local charTbl=type(hostDB.chars)=="table" and hostDB.chars[char] or nil
+    local invChar=tbl(db().inventory)[char]
     local cats={bags={},bank={},mail={},gear={},listed={}}
-    local charEcon=Store.DeriveEcon(char,snap and snap.econ)
+    local charEcon=Store.DeriveEcon(char,
+        (snap and snap.econ)
+        or (type(invChar)=="table" and (invChar.economyKey or invChar.econ))
+        or (type(charTbl)=="table" and (charTbl.economy or charTbl.econ)))
     if type(charTbl)=="table" and ns.Capture and ns.Capture.CollectCharEntries and ns.Capture.ValueWealthItem then
         local active=(h and h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
         local runFn=function()
@@ -682,6 +702,53 @@ local function buildCharWealthDetail(char,snap)
         end
         local ok=ns.Capture.WithCharEconomy and ns.Capture.WithCharEconomy(h,hostDB,charEcon,runFn) or pcall(runFn)
         if not ok then cats={bags={},bank={},mail={},gear={},listed={}} end
+    end
+    if type(invChar)=="table" and ns.Capture and type(ns.Capture.ValueWealthItem)=="function" and h~=nil then
+        local active=(h and h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
+        local evalInv=function()
+            for _,catKey in ipairs({"bags","bank","mail","gear"}) do
+                local srcMap=invChar[catKey]
+                if #cats[catKey]==0 and type(srcMap)=="table" and next(srcMap)~=nil then
+                    local boundMap=(catKey=="bags" and type(invChar.boundBags)=="table" and invChar.boundBags)
+                        or (catKey=="bank" and type(invChar.boundBank)=="table" and invChar.boundBank)
+                        or nil
+                    local dst=cats[catKey]
+                    for rawID,rawQty in pairs(srcMap) do
+                        local id=tonumber(rawID)
+                        local qty=tonumber(rawQty) or 0
+                        if id and id>0 and qty>0 then
+                            local bQty=(boundMap and tonumber(boundMap[id])) or (boundMap and tonumber(boundMap[rawID])) or 0
+                            if bQty<0 then bQty=0 end
+                            if bQty>qty then bQty=qty end
+                            local uQty=qty-bQty
+                            local nm=Model.ItemName(id)
+                            local function addEntry(q,isBound)
+                                if q<=0 then return end
+                                local unit,basis=ns.Capture.ValueWealthItem(h,hostDB,charEcon,active,id,isBound,catKey)
+                                unit=floor((tonumber(unit) or 0)+0.5)
+                                dst[#dst+1]={
+                                    id=id,name=nm,qty=q,unit=unit,
+                                    total=floor(q*unit+0.5),
+                                    basis=(basis and basis~="") and basis or "-",
+                                    bound=(catKey~="gear" and isBound) and true or nil,
+                                }
+                            end
+                            if catKey=="gear" then
+                                addEntry(qty,true)
+                            else
+                                if uQty>0 then addEntry(uQty,false) end
+                                if bQty>0 then addEntry(bQty,true) end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if ns.Capture.WithCharEconomy then
+            pcall(ns.Capture.WithCharEconomy,h,hostDB,charEcon,evalInv)
+        else
+            pcall(evalInv)
+        end
     end
     for _,list in pairs(cats) do
         tsort(list,function(a,b) if a.total~=b.total then return a.total>b.total end; return tostring(a.name or "")<tostring(b.name or "") end)
@@ -701,7 +768,10 @@ local function resolveCanonicalPortfolioChars(charSet,f)
     local groups,groupMeta,twoWordByFirst={},{},{}
     local function resolveShort(c)
         local hc=hostChars[c]
-        return (type(hc)=="table" and type(hc.name)=="string" and hc.name~="" and hc.name) or c:match("%-([^%-]+)$") or c
+        return (type(hc)=="table" and type(hc.name)=="string" and hc.name~="" and hc.name)
+            or c:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$")
+            or c:match("%-([^%-]+)$")
+            or c
     end
     for _,c in ipairs(sortedKeys(charSet)) do
         if c=="Normal-Horde-Forever-Player" and hasRealNH and not explicitPlaceholder then
@@ -725,6 +795,7 @@ local function resolveCanonicalPortfolioChars(charSet,f)
         end
     end
     -- Fold unambiguous single-word Forever legacy keys (<First>) into matching two-word (<First> <Last>) group in same economy.
+    local isDeclined=Store and type(Store.IsCharMergeDeclined)=="function" and Store.IsCharMergeDeclined or nil
     for gk,meta in pairs(groupMeta) do
         if not meta.isTwoWord and groups[gk] then
             local cands=twoWordByFirst[meta.econLow.."|"..meta.shortLow]
@@ -736,15 +807,21 @@ local function resolveCanonicalPortfolioChars(charSet,f)
                     local dh=hostChars[dc]
                     if type(dh)=="table" and dh.guid then dstGuid=dh.guid; break end
                 end
-                if dstGuid then
-                    for _,sc in ipairs(groups[gk]) do
+                local kept,toFold={},{}
+                for _,sc in ipairs(groups[gk]) do
+                    if isDeclined and isDeclined(sc) then
+                        kept[#kept+1]=sc
+                    else
                         local sh=hostChars[sc]
-                        if type(sh)=="table" and sh.guid and sh.guid~=dstGuid then conflict=true; break end
+                        if dstGuid and type(sh)=="table" and sh.guid and sh.guid~=dstGuid then
+                            conflict=true; break
+                        end
+                        toFold[#toFold+1]=sc
                     end
                 end
-                if not conflict then
-                    for _,sc in ipairs(groups[gk]) do dstList[#dstList+1]=sc end
-                    groups[gk]=nil
+                if not conflict and #toFold>0 then
+                    for _,sc in ipairs(toFold) do dstList[#dstList+1]=sc end
+                    if #kept>0 then groups[gk]=kept else groups[gk]=nil end
                 end
             end
         end
@@ -900,12 +977,40 @@ local function revalueStoredWealthTotal(char,snap)
     end
     return sum,canValue
 end
+local function hasInventoryData(inv)
+    if type(inv)~="table" then return false end
+    if (tonumber(inv.mailGold) or 0)>0 then return true end
+    for _,catKey in ipairs({"bags","bank","mail","gear"}) do
+        local m=inv[catKey]
+        if type(m)=="table" then
+            for _,q in pairs(m) do if (tonumber(q) or 0)>0 then return true end end
+        end
+    end
+    return false
+end
+local function hasExplicitCharEcon(char,meta)
+    if type(meta)=="table" and ((type(meta.economy)=="string" and meta.economy~="") or (type(meta.econ)=="string" and meta.econ~="")) then
+        return true
+    end
+    return Store.DeriveEcon(char,"")~=""
+end
+local function hasHostCharData(hc)
+    if type(hc)~="table" then return false end
+    if (tonumber(hc.money) or 0)>0 then return true end
+    for _,catKey in ipairs({"bags","bank","mail","gear"}) do
+        local m=hc[catKey]
+        if type(m)=="table" and next(m)~=nil then return true end
+    end
+    return false
+end
 local function portfolio(f,from,to,seriesOnly)
     local todayKey=Store.DayKey()
     local includeTransit=(todayKey<=to)
     local root=db()
     local wealthTbl=tbl(root.wealth)
     local lotsTbl=tbl(root.lots)
+    local invTbl=tbl(root.inventory)
+    local hostCharsTbl=type(_G.MerchantMasterDB)=="table" and tbl(_G.MerchantMasterDB.chars) or {}
     local days,rawCharSet={},{}
     for char,snaps in pairs(tbl(root.snaps)) do if charMatches(char,f) then rawCharSet[char]=true end end
     for char,byItem in pairs(lotsTbl) do
@@ -913,6 +1018,18 @@ local function portfolio(f,from,to,seriesOnly)
     end
     for char,w in pairs(wealthTbl) do
         if hasStoredWealth(w) and charMatches(char,f) then rawCharSet[char]=true end
+    end
+    for char,inv in pairs(invTbl) do
+        if hasInventoryData(inv) and charMatches(char,f) then rawCharSet[char]=true end
+    end
+    local activeHostKey=H() and H().app and H().app.charKey or nil
+    local hasLedgerSnaps=next(tbl(root.snaps))~=nil
+    for char,hc in pairs(hostCharsTbl) do
+        if hasHostCharData(hc) and hasExplicitCharEcon(char,hc) and charMatches(char,f) then
+            if char~=activeHostKey or not hasLedgerSnaps or rawCharSet[char] then
+                rawCharSet[char]=true
+            end
+        end
     end
     if includeTransit then
         local nowTs=nowSec()
@@ -923,7 +1040,7 @@ local function portfolio(f,from,to,seriesOnly)
             for c,on in pairs(f.chars) do if on==true then aliasRaw[c]=true end end
         end
         local transitEntries={}
-        local hostChars=type(_G.MerchantMasterDB)=="table" and tbl(_G.MerchantMasterDB.chars) or {}
+        local hostChars=hostCharsTbl
         for _,e in ipairs(tbl(root.inTransitMail)) do
             if type(e)=="table" and e.fromChar~="Auction House"
                 and type(e.toChar)=="string" and e.toChar~=""
@@ -953,12 +1070,25 @@ local function portfolio(f,from,to,seriesOnly)
     end
     local chars,charSnaps,aliasToCanon=resolveCanonicalPortfolioChars(rawCharSet,f)
     local transitByChar=includeTransit and collectInternalTransit(f,aliasToCanon) or {}
+    local function charRawMailGold(canon)
+        local invC=invTbl[canon]
+        local mg=(type(invC)=="table" and tonumber(invC.mailGold)) or 0
+        if mg<=0 then
+            for src,dst in pairs(aliasToCanon) do
+                if dst==canon and src~=canon and type(invTbl[src])=="table" then
+                    local amg=tonumber(invTbl[src].mailGold) or 0
+                    if amg>mg then mg=amg end
+                end
+            end
+        end
+        return mg>0 and mg or 0
+    end
     for _,canon in ipairs(chars) do
         for day in pairs(charSnaps[canon] or {}) do if day<=to then days[day]=true end end
         if todayKey<=to and type(lotsTbl[canon])=="table" and next(lotsTbl[canon])~=nil then days[todayKey]=true end
-        if todayKey<=to and next(charSnaps[canon] or {})==nil and hasStoredWealth(wealthTbl[canon]) then days[todayKey]=true end
+        if todayKey<=to and next(charSnaps[canon] or {})==nil and (hasStoredWealth(wealthTbl[canon]) or hasInventoryData(invTbl[canon]) or hasHostCharData(hostCharsTbl[canon])) then days[todayKey]=true end
         local tr=transitByChar[canon]
-        if includeTransit and tr and ((tr.gold or 0)>0 or next(tr.items or {})~=nil) then days[todayKey]=true end
+        if includeTransit and ((tr and ((tr.gold or 0)>0 or next(tr.items or {})~=nil)) or charRawMailGold(canon)>0) then days[todayKey]=true end
     end
     local last,series,lastDay={},{},{}; local baseline
     for _,day in ipairs(sortedKeys(days)) do
@@ -980,11 +1110,18 @@ local function portfolio(f,from,to,seriesOnly)
         for _,char in ipairs(chars) do
             local tr=transitByChar[char]
             local transitGold=(tr and tonumber(tr.gold)) or 0
-            local hasTransit=transitGold>0 or (tr and next(tr.items or {})~=nil)
+            local rawMailGold=includeTransit and charRawMailGold(char) or 0
+            local unlootedMailGold=includeTransit and max(0,rawMailGold-transitGold) or 0
+            local hasTransit=transitGold>0 or unlootedMailGold>0 or (tr and next(tr.items or {})~=nil)
             local hasWealth=hasStoredWealth(wealthTbl[char])
+            local hasInv=hasInventoryData(invTbl[char])
+            local hc=hostCharsTbl[char]
+            local hasHost=hasHostCharData(hc)
             local s=last[char]
                 or (type(lotsTbl[char])=="table" and next(lotsTbl[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
                 or (hasWealth and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+                or (hasInv and {gold=(type(hc)=="table" and tonumber(hc.money)) or 0,items=0,listed=0,econ=Store.DeriveEcon(char,invTbl[char] and (invTbl[char].economyKey or invTbl[char].econ))})
+                or (hasHost and {gold=tonumber(hc.money) or 0,items=0,listed=0,econ=Store.DeriveEcon(char,hc.economy or hc.econ)})
                 or (hasTransit and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
             if s then
                 local lVal=s.listed or 0
@@ -1007,8 +1144,16 @@ local function portfolio(f,from,to,seriesOnly)
                     if revalSum~=nil and (revalLive or last[char]==nil) then
                         itemsVal=revalSum
                     end
+                elseif last[char]==nil and (hasInv or hasHost) then
+                    local detail=buildCharWealthDetail(char,s)
+                    local cats=detail and detail.cats or {}
+                    local synthSum=0
+                    for _,catKey in ipairs({"bags","bank","mail","gear"}) do
+                        for _,it in ipairs(cats[catKey] or {}) do synthSum=synthSum+(tonumber(it.total) or 0) end
+                    end
+                    itemsVal=synthSum
                 end
-                headGold=headGold+(s.gold or 0)+transitGold
+                headGold=headGold+(s.gold or 0)+transitGold+unlootedMailGold
                 headItems=headItems+itemsVal+tItemsVal
                 headListed=headListed+lVal
             end
@@ -1031,12 +1176,19 @@ local function portfolio(f,from,to,seriesOnly)
     for _,char in ipairs(chars) do
         local tr=transitByChar[char]
         local transitGold=(tr and tonumber(tr.gold)) or 0
+        local rawMailGold=includeTransit and charRawMailGold(char) or 0
+        local unlootedMailGold=includeTransit and max(0,rawMailGold-transitGold) or 0
         local transitItemsMap=tr and tr.items or nil
-        local hasTransit=transitGold>0 or (transitItemsMap~=nil and next(transitItemsMap)~=nil)
+        local hasTransit=transitGold>0 or unlootedMailGold>0 or (transitItemsMap~=nil and next(transitItemsMap)~=nil)
         local hasWealth=hasStoredWealth(wealthTbl[char])
+        local hasInv=hasInventoryData(invTbl[char])
+        local hc=hostCharsTbl[char]
+        local hasHost=hasHostCharData(hc)
         local s=last[char]
             or (type(lotsTbl[char])=="table" and next(lotsTbl[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
             or (hasWealth and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+            or (hasInv and {gold=(type(hc)=="table" and tonumber(hc.money)) or 0,items=0,listed=0,econ=Store.DeriveEcon(char,invTbl[char] and (invTbl[char].economyKey or invTbl[char].econ))})
+            or (hasHost and {gold=tonumber(hc.money) or 0,items=0,listed=0,econ=Store.DeriveEcon(char,hc.economy or hc.econ)})
             or (hasTransit and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
         if s then
             local cShort=Model.CharShort(char)
@@ -1053,8 +1205,8 @@ local function portfolio(f,from,to,seriesOnly)
                 end)
             end
             local baseGold=s.gold or 0
-            local cGold=baseGold+transitGold
-            if baseGold>0 or (#chars==1 and transitGold<=0) then
+            local cGold=baseGold+transitGold+unlootedMailGold
+            if baseGold>0 or (#chars==1 and transitGold<=0 and unlootedMailGold<=0) then
                 if needle=="" or contains(cShort,needle) or contains("liquid gold",needle) or contains("character cash",needle) then
                     local gCat=catMap.gold
                     gCat.total=gCat.total+baseGold; gCat.itemCount=gCat.itemCount+1; gCat.unitCount=gCat.unitCount+1
@@ -1067,6 +1219,14 @@ local function portfolio(f,from,to,seriesOnly)
                     local gCat=catMap.gold
                     gCat.total=gCat.total+transitGold; gCat.itemCount=gCat.itemCount+1; gCat.unitCount=gCat.unitCount+1
                     gCat.items[#gCat.items+1]={char=char,charShort=cShort,owner=cShort,name=tName,label=tName,basis="In-Transit Mail",qty=nil,unit=nil,total=transitGold,isGoldRow=true,inTransit=true}
+                end
+            end
+            if unlootedMailGold>0 then
+                local mName=cShort.." (Inbox Gold)"
+                if needle=="" or contains(mName,needle) or contains(cShort,needle) or contains("liquid gold",needle) or contains("unlooted mail",needle) or contains("inbox gold",needle) then
+                    local gCat=catMap.gold
+                    gCat.total=gCat.total+unlootedMailGold; gCat.itemCount=gCat.itemCount+1; gCat.unitCount=gCat.unitCount+1
+                    gCat.items[#gCat.items+1]={char=char,charShort=cShort,owner=cShort,name=mName,label=mName,basis="Unlooted Mail",qty=nil,unit=nil,total=unlootedMailGold,isGoldRow=true,inMail=true}
                 end
             end
             local charItemSum={bags=0,bank=0,mail=0,gear=0,listed=0}
@@ -1106,7 +1266,7 @@ local function portfolio(f,from,to,seriesOnly)
             else
                 invItems=baseInvItems+transitMailVal
             end
-            if transitMailVal>0 or transitGold>0 then reconciledSynthetic=true end
+            if transitMailVal>0 or transitGold>0 or unlootedMailGold>0 or (last[char]==nil and baseGold>0) then reconciledSynthetic=true end
             if accountedBaseInv==0 and baseInvItems>0 and needle=="" then
                 local bCat=catMap.bags
                 bCat.total=bCat.total+baseInvItems; bCat.itemCount=bCat.itemCount+1
@@ -2383,9 +2543,9 @@ function Model.GetInventoryMatrix(filters)
         local selected=0; local filteredChars={}
         for _,c in ipairs(src.byChar or {}) do
             local keep=selectedChar(c.char,filters)
-            local hostChars=type(_G.MerchantMasterDB)=="table" and tbl(_G.MerchantMasterDB.chars) or {}
-            local meta=hostChars[c.char]
-            if keep and filters.faction and filters.faction~="all" then keep=type(meta)=="table" and meta.faction==filters.faction end
+            if keep and filters.faction and filters.faction~="all" then
+                keep=(resolveCharFaction(c.char)==filters.faction)
+            end
             if keep then selected=selected+1; filteredChars[#filteredChars+1]=c end
         end
         if charFilter or filters.chars or (filters.faction and filters.faction~="all") then
@@ -2463,7 +2623,7 @@ do
         return list, set
     end
 
-    local function registerOwnChar(ownByEcon, charKey, info)
+    local function registerOwnChar(ownByEcon, firstWordByEcon, charKey, info)
         if type(charKey) ~= "string" or charKey == "" then return end
         local econ = (type(info) == "table" and (info.economy or info.econ)) or Store.DeriveEcon(charKey)
         local econSet = ownByEcon[econ]
@@ -2471,14 +2631,20 @@ do
             econSet = {}
             ownByEcon[econ] = econSet
         end
+        local fwMap = firstWordByEcon[econ]
+        if not fwMap then
+            fwMap = {}
+            firstWordByEcon[econ] = fwMap
+        end
         local function addNorm(raw)
             local norm = Model.NormalizeCounterparty(raw)
             if norm ~= "" then econSet[norm] = true end
+            return norm
         end
         addNorm(charKey)
-        local tail = charKey:match("%-([^%-]+)$")
+        local tail = charKey:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or charKey:match("%-([^%-]+)$")
         if tail and tail ~= "" then addNorm(tail) end
-        local _, realmPart, playerPart = charKey:match("^([^%-]+%-[^%-]+)%-(.-)%-([^%-]+)$")
+        local _, realmPart, playerPart = charKey:match("^([^%-]+%-[^%-]+)%-([^%-]*)%-(.+)$")
         if playerPart and playerPart ~= "" then
             addNorm(playerPart)
             if realmPart and realmPart ~= "" then
@@ -2486,18 +2652,41 @@ do
                 econSet[strlower(playerPart .. "-" .. realmPart)] = true
             end
         end
+        local fullNorm = ""
         if type(info) == "table" then
-            addNorm(info.name)
-            addNorm(info.characterName)
+            local n1 = addNorm(info.name)
+            local n2 = addNorm(info.characterName)
+            fullNorm = (n1 ~= "" and n1) or n2
+        end
+        if fullNorm == "" then
+            fullNorm = Model.NormalizeCounterparty(playerPart or tail or charKey)
+        end
+        local identity = (type(info) == "table" and type(info.guid) == "string" and info.guid ~= "" and info.guid) or fullNorm
+        local function recordFirst(rawFirst)
+            local fn = Model.NormalizeCounterparty(rawFirst)
+            if fn ~= "" and identity ~= "" then
+                local bucket = fwMap[fn]
+                if not bucket then bucket = {}; fwMap[fn] = bucket end
+                bucket[identity] = true
+            end
+        end
+        if type(info) == "table" and type(info.firstName) == "string" and info.firstName ~= "" then
+            recordFirst(info.firstName)
+        end
+        local srcName = (type(info) == "table" and type(info.name) == "string" and info.name ~= "" and info.name)
+            or playerPart or tail or ""
+        local firstWord, restWord = srcName:match("^%s*([^%s]+)%s+(.+)$")
+        if firstWord and restWord and restWord:match("%S") then
+            recordFirst(firstWord)
         end
     end
 
     local function buildOwnCharsByEcon(d)
-        local ownByEcon = {}
-        local function addTable(tbl)
-            if type(tbl) ~= "table" then return end
-            for charKey, info in pairs(tbl) do
-                registerOwnChar(ownByEcon, charKey, info)
+        local ownByEcon, firstWordByEcon = {}, {}
+        local function addTable(t)
+            if type(t) ~= "table" then return end
+            for charKey, info in pairs(t) do
+                registerOwnChar(ownByEcon, firstWordByEcon, charKey, info)
             end
         end
         addTable(d.stats and d.stats.chars)
@@ -2505,10 +2694,27 @@ do
         addTable(d.inventory)
         addTable(d.snaps)
         addTable(d.wealth)
+        addTable(d.lots)
+        addTable(d.pouches)
         if Store and Store.CurrentCharAndEcon then
             local curChar = Store.CurrentCharAndEcon()
             if type(curChar) == "string" and curChar ~= "" then
-                registerOwnChar(ownByEcon, curChar, nil)
+                registerOwnChar(ownByEcon, firstWordByEcon, curChar, nil)
+            end
+        end
+        for econ, fwMap in pairs(firstWordByEcon) do
+            local econSet = ownByEcon[econ]
+            if econSet then
+                for firstNorm, idSet in pairs(fwMap) do
+                    local idCount = 0
+                    for _ in pairs(idSet) do
+                        idCount = idCount + 1
+                        if idCount > 1 then break end
+                    end
+                    if idCount == 1 then
+                        econSet[firstNorm] = true
+                    end
+                end
             end
         end
         return ownByEcon

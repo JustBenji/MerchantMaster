@@ -924,13 +924,14 @@ do
     ns.Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
     eq(ns.Store.db.inventory[char].bags[4306], 4, "withdrawn Silk Cloth appears in bags")
     eq(ns.Store.db.inventory[char].bank[4306], 6, "BAG_UPDATE_DELAYED while bank open updates bank bag 5 without double-counting")
-    -- Final withdraw right at BANKFRAME_CLOSED
+    -- Final withdraw while bank open fires PLAYERBANKSLOTS_CHANGED, then BANKFRAME_CLOSED updates bags without re-scanning closed bank
     liveState.bank[5] = { { id = 4306, qty = 5, link = "|Hitem:4306|h[Silk Cloth]|h" } }
     liveState.bags[0][2].qty = 5
-    ns.Capture.OnEvent(nil, "BANKFRAME_CLOSED")
+    ns.Capture.OnEvent(nil, "PLAYERBANKSLOTS_CHANGED")
     liveState.bankShown = false
+    ns.Capture.OnEvent(nil, "BANKFRAME_CLOSED")
     eq(ns.Store.db.inventory[char].bags[4306], 5, "BANKFRAME_CLOSED captures final bag qty")
-    eq(ns.Store.db.inventory[char].bank[4306], 5, "BANKFRAME_CLOSED captures final bank qty before closing")
+    eq(ns.Store.db.inventory[char].bank[4306], 5, "BANKFRAME_CLOSED preserves final bank qty without re-scanning bank after close")
     -- Closed-bank events with 0 bank slots MUST NEVER wipe stored bank
     ns.Capture.OnEvent(nil, "PLAYERBANKSLOTS_CHANGED")
     ns.Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")

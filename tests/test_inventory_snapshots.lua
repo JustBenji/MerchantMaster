@@ -1,0 +1,1574 @@
+-- Standalone Lua 5.1 Test Suite: Inventory Snapshots, Bank/Mail/Guild Wipe Protection,
+-- Unregistered Characters, Pagination (>50), Random-Suffix ID Parity & Secret-Value Safety.
+local testsDir = (debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./"
+local ns, frames, hostEnv = dofile(testsDir .. "host_fixture.lua")
+
+local app = ns.app
+local Analytics = ns.Analytics
+local Store = assert(Analytics and Analytics.Store, "Analytics.Store loaded")
+local Inventory = assert(Analytics and Analytics.Inventory, "Analytics.Inventory loaded")
+local Capture = assert(Analytics and Analytics.Capture, "Analytics.Capture loaded")
+local Model = assert(Analytics and Analytics.Model, "Analytics.Model loaded")
+local Tooltips = assert(Analytics and Analytics.Tooltips, "Analytics.Tooltips loaded")
+local StockModel = assert(ns.StockPortfolioModel, "StockPortfolioModel loaded")
+local MH = assert(ns.MailHelper, "MailHelper loaded")
+local UIConsole = assert(ns.UIConsole, "UIConsole loaded")
+local eventFrame = assert(hostEnv.eventFrame, "host eventFrame")
+
+local assertions = 0
+local function check(cond, msg)
+	assertions = assertions + 1
+	if not cond then
+		error("ASSERTION FAILED [" .. assertions .. "]: " .. tostring(msg), 2)
+	end
+end
+
+local function eq(actual, expected, msg)
+	assertions = assertions + 1
+	if actual ~= expected then
+		error(string.format("ASSERTION FAILED [%d]: %s (got %s, expected %s)",
+			assertions, tostring(msg or "eq"), tostring(actual), tostring(expected)), 2)
+	end
+end
+
+local function fireHostEvent(ev, a1, a2, a3, a4)
+	eventFrame._scripts.OnEvent(eventFrame, ev, a1, a2, a3, a4)
+end
+
+local function resetAllState(opts)
+	opts = opts or {}
+	local playerName = opts.playerName or "Mainchar"
+	local surname = opts.surname
+	local guid = opts.guid or "Player-16001-9001"
+	local realm = opts.realm or "Forever"
+	local faction = opts.faction or "Horde"
+	local money = opts.money or 100000
+	local nowTs = opts.now or 1794360000
+
+	hostEnv.setFixtureNow(nowTs)
+	_G.UnitName = function(unit)
+		if unit == "player" then
+			if surname then return playerName, surname end
+			return playerName
+		end
+		return "TargetNPC"
+	end
+	_G.UnitGUID = function(unit)
+		if unit == "player" then return guid end
+		return nil
+	end
+	_G.GetRealmName = function() return realm end
+	_G.GetNormalizedRealmName = function() return realm end
+	_G.UnitFactionGroup = function() return faction end
+	_G.GetMoney = function() return money end
+	_G.RegionalUniqueNamesEnabled = function() return surname ~= nil end
+	_G.Constants = { CharacterNameSeparatorConsts = { CHARACTERNAME_SURNAME_SEPARATOR = " " } }
+	_G.IsReagentBankUnlocked = function() return false end
+	_G.GetGuildInfo = function() return nil end
+	_G.GetNumGuildBankTabs = function() return 0 end
+	_G.GetCurrentGuildBankTab = function() return 1 end
+	_G.GetGuildBankMoney = function() return 0 end
+	_G.GetGuildBankItemInfo = function() return nil end
+	_G.GetGuildBankItemLink = function() return nil end
+	_G.HasNewMail = function() return false end
+	_G.GetInboxNumItems = function() return 0, 0 end
+	_G.GetInboxHeaderInfo = function() return nil end
+	_G.GetInboxInvoiceInfo = function() return nil end
+	_G.GetInboxItem = function() return nil end
+	_G.GetInboxItemLink = function() return nil end
+	_G.GetInventoryItemID = function() return nil end
+	_G.GetInventoryItemLink = function() return nil end
+	_G.GetItemInfoInstant = function(arg)
+		if type(arg) == "number" then return arg end
+		if type(arg) == "string" then
+			local lid = tonumber(arg:match("item:(%d+)"))
+			if lid then return lid end
+			return ns.ITEM_IDS_BY_NAME and ns.ITEM_IDS_BY_NAME[arg] or nil
+		end
+		return nil
+	end
+	if _G.C_Item then
+		_G.C_Item.GetItemInfoInstant = _G.GetItemInfoInstant
+		_G.C_Item.IsBound = function() return false end
+		_G.C_Item.DoesItemExist = function(loc)
+			if type(loc) == "table" and loc.bagID ~= nil and loc.slotIndex ~= nil and _G.C_Container then
+				return _G.C_Container.GetContainerItemInfo(loc.bagID, loc.slotIndex) ~= nil
+			end
+			return false
+		end
+	end
+	_G.NUM_BAG_SLOTS = 4
+	_G.NUM_TOTAL_EQUIPPED_BAG_SLOTS = 4
+	_G.NUM_BANKBAGSLOTS = 7
+	_G.ATTACHMENTS_MAX_RECEIVE = 16
+	_G.ATTACHMENTS_MAX = 16
+	_G.Enum = _G.Enum or {}
+	_G.Enum.BagIndex = {
+		Backpack = 0,
+		Bag_1 = 1,
+		Bag_2 = 2,
+		Bag_3 = 3,
+		Bag_4 = 4,
+		Bank = -1,
+		Reagentbank = -3,
+		BankBag_1 = 5,
+		BankBag_2 = 6,
+		BankBag_3 = 7,
+		BankBag_4 = 8,
+		BankBag_5 = 9,
+		BankBag_6 = 10,
+		BankBag_7 = 11,
+	}
+	_G.Enum.PlayerInteractionType = _G.Enum.PlayerInteractionType or {
+		Merchant = 5,
+		Banker = 8,
+		CharacterBanker = 68,
+		MailInfo = 17,
+	}
+	_G.BankFrame = hostEnv.makeWidget("Frame", "BankFrame", _G.UIParent)
+	_G.BankFrame:Hide()
+	_G.MailFrame = hostEnv.makeWidget("Frame", "MailFrame", _G.UIParent)
+	_G.MailFrame:Hide()
+	_G.AuctionHouseFrame = _G.AuctionHouseFrame or hostEnv.makeWidget("Frame", "AuctionHouseFrame", _G.UIParent)
+	_G.AuctionHouseFrame:Hide()
+	_G.C_Bank = nil
+	_G.issecretvalue = nil
+	_G.issecrettable = nil
+
+	-- Fire short timers (<=5s) immediately; hold long expiration timers (10s/30s/60s)
+	_G.C_Timer = {
+		After = function(delay, fn)
+			if type(fn) == "function" and (tonumber(delay) or 0) <= 5 then fn() end
+		end,
+		NewTimer = function(_, _) return { Cancel = function() end } end,
+	}
+
+	_G.MerchantMasterDB = {
+		chars = {},
+		itemIDs = {},
+		mailPresets = {},
+		includeMail = true,
+		includeBank = true,
+		includeAlts = false,
+	}
+	fireHostEvent("ADDON_LOADED", "MerchantMaster")
+	_G.MerchantMasterDB.mailPresets = {}
+	_G.MerchantMasterDB.includeMail = true
+	_G.MerchantMasterDB.includeBank = true
+	_G.MerchantMasterDB.includeAlts = false
+	_G.MerchantMasterLedgerDB = {
+		schema = 1,
+		stats = { chars = {}, transferPairs = {}, declinedCharMerges = {}, lastStanding = {} },
+		days = {},
+		roll = {},
+		dayStats = {},
+		snaps = {},
+		wealth = {},
+		inventory = {},
+		lots = {},
+		pouches = {},
+		inTransitMail = {},
+		guildInventory = {},
+		basis = {},
+		seenMail = {},
+	}
+	Store.initialized = false
+	Store.Init()
+	Inventory._canonCache = nil
+	Inventory.version = 1
+	Capture.loggedIn = false
+	Capture._bankOpen = false
+	Capture._mailObservedEmpty = nil
+	Capture._pendingSeenEmptyReset = nil
+	Capture._deferredBagScan = nil
+	Capture.visitedMailboxThisSession = false
+	Capture._testReady = true
+
+	app.atBank = false
+	app.atMailbox = false
+	app.mailboxItems = nil
+	app.mailboxScanPending = nil
+	app._deferredBagResyncAfterMail = nil
+	app.bagsDirty = true
+	app.bagCountsDirty = true
+	app.cachedBagCounts = nil
+	app.cachedBagCountsByID = nil
+	app._lastBagCountsByID = nil
+	app._cachedOwnedCounts = nil
+	app._cachedOwnedCountsByID = nil
+	app._lastEquipSig = nil
+	app._gearItemIDs = nil
+	app.ownershipRev = (app.ownershipRev or 0) + 1
+	ns.ITEM_NAMES_BY_ID = ns.ITEM_NAMES_BY_ID or {}
+	ns.ITEM_IDS_BY_NAME = ns.ITEM_IDS_BY_NAME or {}
+
+	if not opts.skipLogin then
+		fireHostEvent("PLAYER_LOGIN")
+		Capture.OnEvent(nil, "PLAYER_LOGIN")
+	end
+end
+
+local function makeBagsMock(bagData, bankShownRef)
+	_G.C_Container = {
+		GetContainerNumSlots = function(bag)
+			local tbl = bagData[bag]
+			if type(tbl) == "table" and tbl._slots ~= nil then
+				return tbl._slots
+			end
+			if type(tbl) == "table" then
+				return tbl.slots or 16
+			end
+			return 0
+		end,
+		GetContainerItemInfo = function(bag, slot)
+			if (bag == -1 or bag == -3 or (bag >= 5 and bag <= 11)) and bankShownRef and bankShownRef.closedReturnsNil then
+				return nil
+			end
+			local tbl = bagData[bag]
+			return tbl and tbl[slot] or nil
+		end,
+		GetContainerNumFreeSlots = function(bag)
+			local tbl = bagData[bag]
+			local n = (type(tbl) == "table" and (tbl._slots or tbl.slots)) or 0
+			return n, 0
+		end,
+	}
+end
+
+---------------------------------------------------------------------------------------------------
+-- 1. Bags, Reagent Bag, IsBound Fallback, Merchant Close & GET_ITEM_INFO_RECEIVED Resolution
+---------------------------------------------------------------------------------------------------
+do
+	local bagState = {
+		[0] = {
+			slots = 16,
+			[1] = { itemID = 2447, stackCount = 5, hyperlink = "|cffffffff|Hitem:2447::::::::20:::::|h[Peacebloom]|h|r", isBound = nil },
+			[2] = { itemID = 4306, stackCount = 3, hyperlink = "|cffffffff|Hitem:4306::::::::20:::::|h[Silk Cloth]|h|r", isBound = false },
+		},
+	}
+	resetAllState({ playerName = "BagTester", skipLogin = true })
+	ns.ITEM_NAMES_BY_ID[2447] = "Peacebloom"
+	ns.ITEM_IDS_BY_NAME["Peacebloom"] = 2447
+	ns.ITEM_NAMES_BY_ID[4306] = "Silk Cloth"
+	ns.ITEM_IDS_BY_NAME["Silk Cloth"] = 4306
+	makeBagsMock(bagState)
+
+	-- C_Item.IsBound fallback when info.isBound == nil (slot 1 bound, slot 2 unbound)
+	local boundQueryCalls = 0
+	_G.C_Item.IsBound = function(loc)
+		boundQueryCalls = boundQueryCalls + 1
+		return type(loc) == "table" and loc.bagID == 0 and loc.slotIndex == 1
+	end
+
+	-- PLAYER_LOGIN initializes char + scans bags + boundBags
+	fireHostEvent("PLAYER_LOGIN")
+	Capture.OnEvent(nil, "PLAYER_LOGIN")
+	local charKey = app.charKey
+	check(type(charKey) == "string" and charKey:find("BagTester", 1, true) ~= nil, "1a: PLAYER_LOGIN sets app.charKey")
+	check(MerchantMasterDB.chars[charKey] == app.char, "1a: PLAYER_LOGIN registers MerchantMasterDB.chars[charKey]")
+	eq(app.char.bags["Peacebloom"], 5, "1a: PLAYER_LOGIN scans bag Peacebloom=5")
+	eq(app.char.boundBags["Peacebloom"], 5, "1b: forEachBagItem uses C_Item.IsBound fallback when info.isBound==nil")
+	eq(app.char.boundBags["Silk Cloth"], nil, "1b: unbound Silk Cloth not marked bound")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bags[2447], 5, "1b: Ledger inventory records bag item 2447")
+	eq(MerchantMasterLedgerDB.inventory[charKey].boundBags[2447], 5, "1b: Ledger inventory records boundBags via IsBound fallback")
+	check(boundQueryCalls >= 2, "1b: C_Item.IsBound called when info.isBound==nil")
+
+	-- BAG_UPDATE_DELAYED updates both host bags and ledger inventory
+	bagState[0][2].stackCount = 11
+	fireHostEvent("BAG_UPDATE_DELAYED")
+	Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
+	eq(app.char.bags["Silk Cloth"], 11, "1c: BAG_UPDATE_DELAYED updates host bag count")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bags[4306], 11, "1c: BAG_UPDATE_DELAYED updates ledger bag count")
+
+	-- MERCHANT_CLOSED and PLAYER_INTERACTION_MANAGER_FRAME_HIDE(Merchant)
+	bagState[0][3] = { itemID = 2450, stackCount = 7, hyperlink = "|cffffffff|Hitem:2450::::::::20:::::|h[Briarthorn]|h|r", isBound = false }
+	ns.ITEM_NAMES_BY_ID[2450] = "Briarthorn"
+	ns.ITEM_IDS_BY_NAME["Briarthorn"] = 2450
+	fireHostEvent("MERCHANT_CLOSED")
+	Capture.OnEvent(nil, "MERCHANT_CLOSED")
+	eq(app.char.bags["Briarthorn"], 7, "1d: MERCHANT_CLOSED resyncs host bags")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bags[2450], 7, "1d: MERCHANT_CLOSED resyncs ledger bags")
+
+	bagState[0][3].stackCount = 9
+	fireHostEvent("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", _G.Enum.PlayerInteractionType.Merchant)
+	eq(app.char.bags["Briarthorn"], 9, "1e: PIM_FRAME_HIDE(Merchant) triggers scheduleBagResync -> updates bags")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bags[2450], 9, "1e: PIM_FRAME_HIDE(Merchant) syncs ledger bags via flushBagResync")
+
+	-- Reagent Bag (Enum.BagIndex.ReagentBag = 5)
+	_G.Enum.BagIndex.ReagentBag = 5
+	_G.Enum.BagIndex.BankBag_1 = 6
+	_G.NUM_TOTAL_EQUIPPED_BAG_SLOTS = 5
+	bagState[5] = {
+		slots = 24,
+		[1] = { itemID = 2453, stackCount = 14, hyperlink = "|cffffffff|Hitem:2453::::::::20:::::|h[Bruiseweed]|h|r", isBound = false },
+	}
+	ns.ITEM_NAMES_BY_ID[2453] = "Bruiseweed"
+	ns.ITEM_IDS_BY_NAME["Bruiseweed"] = 2453
+	local hostBags = app.getBagContainers()
+	local invBags = Inventory.GetBagContainerIDs()
+	local foundReagentHost, foundReagentInv = false, false
+	for _, b in ipairs(hostBags) do if b == 5 then foundReagentHost = true end end
+	for _, b in ipairs(invBags) do if b == 5 then foundReagentInv = true end end
+	check(foundReagentHost and foundReagentInv, "1f: ReagentBag included in both host and Inventory bag container lists")
+	fireHostEvent("BAG_UPDATE_DELAYED")
+	Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
+	eq(app.char.bags["Bruiseweed"], 14, "1f: ReagentBag item counted in host bags")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bags[2453], 14, "1f: ReagentBag item counted in ledger bags")
+	-- Ensure ReagentBag (5) is NOT duplicated into bank container IDs
+	local bankIDs = app.getBankContainers()
+	local reagentInBank = false
+	for _, b in ipairs(bankIDs) do if b == 5 then reagentInBank = true end end
+	check(not reagentInBank, "1f: ReagentBag excluded from bank container list")
+
+	-- GET_ITEM_INFO_RECEIVED resolving "Item #<id>" placeholder in bags and gear
+	local uncachedBagID, uncachedGearID = 98765, 98766
+	ns.ITEM_NAMES_BY_ID[uncachedBagID] = nil
+	ns.ITEM_IDS_BY_NAME["Resolved Bag Herb"] = nil
+	ns.ITEM_NAMES_BY_ID[uncachedGearID] = nil
+	ns.ITEM_IDS_BY_NAME["Resolved Gear Helm"] = nil
+	bagState[0][4] = { itemID = uncachedBagID, stackCount = 6, hyperlink = nil, isBound = false }
+	local equipState = { [1] = { id = uncachedGearID, link = nil } }
+	_G.GetInventoryItemID = function(unit, slot)
+		if unit == "player" and equipState[slot] then return equipState[slot].id end
+		return nil
+	end
+	_G.GetInventoryItemLink = function(unit, slot)
+		if unit == "player" and equipState[slot] then return equipState[slot].link end
+		return nil
+	end
+	fireHostEvent("BAG_UPDATE_DELAYED")
+	Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
+	fireHostEvent("PLAYER_EQUIPMENT_CHANGED", 1)
+	Capture.OnEvent(nil, "PLAYER_EQUIPMENT_CHANGED", 1)
+	eq(app.char.bags["Item #98765"], 6, "1g: uncached bag item stored with 'Item #98765' placeholder")
+	eq(app.cachedBagCountsByID[uncachedBagID], 6, "1g: cachedBagCountsByID tracks uncached ID 98765")
+	eq(app._gearItemIDs[uncachedGearID], 1, "1g: _gearItemIDs tracks uncached gear ID 98766 via GetInventoryItemID")
+	eq(MerchantMasterLedgerDB.inventory[charKey].gear[uncachedGearID], 1, "1g: ledger gear records uncached ID 98766")
+	eq(app.getBagCountByID(uncachedBagID), 6, "1g: getBagCountByID returns 6 for uncached item")
+	eq(Inventory.GetItemBreakdown(uncachedBagID).bags, 6, "1g: Inventory.GetItemBreakdown counts uncached bag item")
+
+	-- Item info arrives -> GET_ITEM_INFO_RECEIVED resolves placeholders cleanly
+	ns.ITEM_NAMES_BY_ID[uncachedBagID] = "Resolved Bag Herb"
+	ns.ITEM_IDS_BY_NAME["Resolved Bag Herb"] = uncachedBagID
+	ns.ITEM_NAMES_BY_ID[uncachedGearID] = "Resolved Gear Helm"
+	ns.ITEM_IDS_BY_NAME["Resolved Gear Helm"] = uncachedGearID
+	bagState[0][4].hyperlink = "|cffffffff|Hitem:98765::::::::20:::::|h[Resolved Bag Herb]|h|r"
+	equipState[1].link = "|cff1eff00|Hitem:98766::::::::20:::::|h[Resolved Gear Helm]|h|r"
+	fireHostEvent("GET_ITEM_INFO_RECEIVED", uncachedBagID, true)
+	fireHostEvent("GET_ITEM_INFO_RECEIVED", uncachedGearID, true)
+	eq(app.char.bags["Item #98765"], nil, "1h: GET_ITEM_INFO_RECEIVED clears bag placeholder 'Item #98765'")
+	eq(app.char.bags["Resolved Bag Herb"], 6, "1h: GET_ITEM_INFO_RECEIVED resolves real bag name")
+	eq(app.cachedBagCountsByID[uncachedBagID], 6, "1h: bag ID count remains 6 after resolution")
+	eq(app.char.gear["Resolved Gear Helm"], 1, "1h: GET_ITEM_INFO_RECEIVED rescans gear and resolves name")
+	eq(app.itemIDs["Resolved Gear Helm"], uncachedGearID, "1h: app.itemIDs updated for resolved gear")
+end
+
+---------------------------------------------------------------------------------------------------
+-- 2. Bank, Reagent Bank, Wipe Protection, Inventory.IsBankOpen & Defensive hasCharTabs
+---------------------------------------------------------------------------------------------------
+do
+	resetAllState({ playerName = "BankKeeper" })
+	local charKey = app.charKey
+	ns.ITEM_NAMES_BY_ID[4306] = "Silk Cloth"
+	ns.ITEM_IDS_BY_NAME["Silk Cloth"] = 4306
+	ns.ITEM_NAMES_BY_ID[2447] = "Peacebloom"
+	ns.ITEM_IDS_BY_NAME["Peacebloom"] = 2447
+	ns.ITEM_NAMES_BY_ID[7067] = "Elemental Earth"
+	ns.ITEM_IDS_BY_NAME["Elemental Earth"] = 7067
+	ns.ITEM_NAMES_BY_ID[8170] = "Rugged Leather"
+	ns.ITEM_IDS_BY_NAME["Rugged Leather"] = 8170
+
+	local bankStateCtrl = { closedReturnsNil = true }
+	local bagData = {
+		[0] = { slots = 16, [1] = { itemID = 2447, stackCount = 3, hyperlink = "|Hitem:2447|h[Peacebloom]|h", isBound = false } },
+		[-1] = { slots = 28, [1] = { itemID = 4306, stackCount = 10, hyperlink = "|Hitem:4306|h[Silk Cloth]|h", isBound = true } },
+		[-3] = { slots = 98, [1] = { itemID = 7067, stackCount = 4, hyperlink = "|Hitem:7067|h[Elemental Earth]|h", isBound = false } },
+		[5] = { slots = 16 },
+	}
+	makeBagsMock(bagData, bankStateCtrl)
+
+	local reagentUnlocked = false
+	_G.IsReagentBankUnlocked = function() return reagentUnlocked end
+
+	-- Verify IsBankOpen() checks BankFrame:IsShown() even if flags were left true
+	Capture._bankOpen = true
+	app.atBank = true
+	_G.BankFrame:Hide()
+	eq(Inventory.IsBankOpen(), false, "2a: Inventory.IsBankOpen() is false when BankFrame:IsShown()==false even if flags are true")
+	Capture._bankOpen = false
+	app.atBank = false
+
+	-- Open bank
+	bankStateCtrl.closedReturnsNil = false
+	_G.BankFrame:Show()
+	fireHostEvent("BANKFRAME_OPENED")
+	Capture.OnEvent(nil, "BANKFRAME_OPENED")
+	eq(Inventory.IsBankOpen(), true, "2a: Inventory.IsBankOpen() is true when BankFrame is shown and slots > 0")
+	eq(app.char.bank["Silk Cloth"], 10, "2b: BANKFRAME_OPENED scans BANK_CONTAINER(-1)")
+	eq(app.char.boundBank["Silk Cloth"], 10, "2b: BANKFRAME_OPENED scans boundBank")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bank[4306], 10, "2b: Ledger bank parity on BANKFRAME_OPENED")
+	eq(MerchantMasterLedgerDB.inventory[charKey].boundBank[4306], 10, "2b: Ledger boundBank parity")
+
+	-- PLAYERBANKSLOTS_CHANGED updates bank
+	bagData[-1][1].stackCount = 8
+	fireHostEvent("PLAYERBANKSLOTS_CHANGED", 1)
+	Capture.OnEvent(nil, "PLAYERBANKSLOTS_CHANGED", 1)
+	eq(app.char.bank["Silk Cloth"], 8, "2c: PLAYERBANKSLOTS_CHANGED updates host bank")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bank[4306], 8, "2c: PLAYERBANKSLOTS_CHANGED updates ledger bank")
+
+	-- REAGENTBANK_PURCHASED + PLAYERREAGENTBANKSLOTS_CHANGED
+	reagentUnlocked = true
+	fireHostEvent("REAGENTBANK_PURCHASED")
+	Capture.OnEvent(nil, "REAGENTBANK_PURCHASED")
+	eq(app.char.bank["Elemental Earth"], 4, "2d: REAGENTBANK_PURCHASED scans ReagentBank(-3) into host bank")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bank[7067], 4, "2d: REAGENTBANK_PURCHASED scans ReagentBank(-3) into ledger bank")
+
+	bagData[-3][1].stackCount = 12
+	fireHostEvent("PLAYERREAGENTBANKSLOTS_CHANGED", 1)
+	Capture.OnEvent(nil, "PLAYERREAGENTBANKSLOTS_CHANGED", 1)
+	eq(app.char.bank["Elemental Earth"], 12, "2d: PLAYERREAGENTBANKSLOTS_CHANGED updates ReagentBank(-3) host")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bank[7067], 12, "2d: PLAYERREAGENTBANKSLOTS_CHANGED updates ReagentBank(-3) ledger")
+
+	-- PLAYERBANKBAGSLOTS_CHANGED
+	bagData[5][1] = { itemID = 8170, stackCount = 6, hyperlink = "|Hitem:8170|h[Rugged Leather]|h", isBound = false }
+	fireHostEvent("PLAYERBANKBAGSLOTS_CHANGED")
+	Capture.OnEvent(nil, "PLAYERBANKBAGSLOTS_CHANGED")
+	eq(app.char.bank["Rugged Leather"], 6, "2e: PLAYERBANKBAGSLOTS_CHANGED updates equipped bank bag host")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bank[8170], 6, "2e: PLAYERBANKBAGSLOTS_CHANGED updates equipped bank bag ledger")
+
+	-- CRITICAL Wipe Protection: Close bank where Classic -1 still reports 28 slots but all items return nil!
+	bankStateCtrl.closedReturnsNil = true
+	_G.BankFrame:Hide()
+	bagData[0][1].stackCount = 5 -- bag withdraw right before close
+	fireHostEvent("BANKFRAME_CLOSED")
+	Capture.OnEvent(nil, "BANKFRAME_CLOSED")
+	eq(app.atBank, false, "2f: BANKFRAME_CLOSED clears app.atBank")
+	eq(Capture._bankOpen, false, "2f: BANKFRAME_CLOSED clears Capture._bankOpen")
+	eq(app.char.bags["Peacebloom"], 5, "2f: BANKFRAME_CLOSED still updates bags")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bags[2447], 5, "2f: BANKFRAME_CLOSED still updates ledger bags")
+	eq(app.char.bank["Silk Cloth"], 8, "2f: BANKFRAME_CLOSED NEVER wipes app.char.bank even when -1 has 28 empty slots")
+	eq(app.char.bank["Elemental Earth"], 12, "2f: BANKFRAME_CLOSED preserves ReagentBank items")
+	eq(app.char.bank["Rugged Leather"], 6, "2f: BANKFRAME_CLOSED preserves bank bag items")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bank[4306], 8, "2f: BANKFRAME_CLOSED NEVER wipes DB.inventory.bank[4306]")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bank[7067], 12, "2f: BANKFRAME_CLOSED NEVER wipes DB.inventory.bank[7067]")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bank[8170], 6, "2f: BANKFRAME_CLOSED NEVER wipes DB.inventory.bank[8170]")
+
+	-- Also PIM_FRAME_HIDE(Banker) while bank reports 28 empty slots never wipes bank!
+	app.atBank = true
+	Capture._bankOpen = true
+	fireHostEvent("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", _G.Enum.PlayerInteractionType.Banker)
+	eq(app.atBank, false, "2g: PIM_FRAME_HIDE(Banker) clears app.atBank")
+	eq(app.char.bank["Silk Cloth"], 8, "2g: PIM_FRAME_HIDE(Banker) NEVER wipes app.char.bank")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bank[4306], 8, "2g: PIM_FRAME_HIDE(Banker) NEVER wipes DB.inventory.bank")
+
+	-- Defensive hasCharTabs: CharacterBankTab_1 enum exists, C_Bank=nil, 0 slots on CharacterBankTab_1
+	-- + AccountBankTab_1..5 Warbank exclusion
+	_G.Enum.BagIndex.CharacterBankTab_1 = 12
+	_G.Enum.BagIndex.AccountBankTab_1 = 13
+	_G.Enum.BagIndex.AccountBankTab_2 = 14
+	_G.C_Bank = nil
+	bagData[12] = { _slots = 0 }
+	bagData[13] = { slots = 98, [1] = { itemID = 2447, stackCount = 99 } }
+	local defHostBank = app.getBankContainers()
+	local defInvBank = Inventory.GetBankContainerIDs()
+	local hasMinus1Host, hasMinus1Inv, hasWarbank = false, false, false
+	for _, b in ipairs(defHostBank) do
+		if b == -1 then hasMinus1Host = true end
+		if b == 13 or b == 14 then hasWarbank = true end
+	end
+	for _, b in ipairs(defInvBank) do
+		if b == -1 then hasMinus1Inv = true end
+		if b == 13 or b == 14 then hasWarbank = true end
+	end
+	check(hasMinus1Host and hasMinus1Inv, "2h: defensive hasCharTabs falls back to Classic -1 when CharacterBankTab_1 has 0 slots and no C_Bank")
+	check(not hasWarbank, "2h: Warbank AccountBankTab_* strictly excluded from bank containers")
+end
+
+---------------------------------------------------------------------------------------------------
+-- 3. Equipped Gear, AH Lots (HasNewMail()==false Pruning) & Guild Bank Per-Tab + Cross-Economy
+---------------------------------------------------------------------------------------------------
+do
+	resetAllState({ playerName = "GearGuild" })
+	local charKey = app.charKey
+	ns.ITEM_NAMES_BY_ID[19019] = "Thunderfury"
+	ns.ITEM_IDS_BY_NAME["Thunderfury"] = 19019
+	ns.ITEM_NAMES_BY_ID[2447] = "Peacebloom"
+	ns.ITEM_IDS_BY_NAME["Peacebloom"] = 2447
+	ns.ITEM_NAMES_BY_ID[4306] = "Silk Cloth"
+	ns.ITEM_IDS_BY_NAME["Silk Cloth"] = 4306
+	ns.ITEM_NAMES_BY_ID[2450] = "Briarthorn"
+	ns.ITEM_IDS_BY_NAME["Briarthorn"] = 2450
+
+	-- Equipped gear fallback via GetInventoryItemID when link is nil
+	local gearMock = { [16] = { id = 19019, link = nil } }
+	_G.GetInventoryItemID = function(u, s) return (u == "player" and gearMock[s]) and gearMock[s].id or nil end
+	_G.GetInventoryItemLink = function(u, s) return (u == "player" and gearMock[s]) and gearMock[s].link or nil end
+	fireHostEvent("PLAYER_EQUIPMENT_CHANGED", 16)
+	Capture.OnEvent(nil, "PLAYER_EQUIPMENT_CHANGED", 16)
+	eq(app.char.gear["Thunderfury"], 1, "3a: scanGear resolves unlinked gear via GetInventoryItemID + ns.ItemName")
+	eq(app._gearItemIDs[19019], 1, "3a: _gearItemIDs tracks ID 19019")
+	eq(MerchantMasterLedgerDB.inventory[charKey].gear[19019], 1, "3a: Ledger gear records ID 19019")
+
+	-- UNIT_INVENTORY_CHANGED('player') skips when signature is unchanged, rescans when changed
+	local gearScanCounter = 0
+	local origScanGear = app.scanGear
+	app._gearTestSeen = nil
+	fireHostEvent("UNIT_INVENTORY_CHANGED", "player")
+	-- Mutate slot 17 and fire UNIT_INVENTORY_CHANGED
+	ns.ITEM_NAMES_BY_ID[18803] = "Finkle's Lava Dredger"
+	gearMock[17] = { id = 18803, link = nil }
+	fireHostEvent("UNIT_INVENTORY_CHANGED", "player")
+	eq(app.char.gear["Finkle's Lava Dredger"], 1, "3a: UNIT_INVENTORY_CHANGED rescans when equipped signature changes")
+	check(origScanGear ~= nil, "3a: scanGear exists")
+
+	-- OWNED_AUCTIONS_UPDATED pruning when HasNewMail() == false even if visitedMailboxThisSession == false
+	local nowTs = Store.Now()
+	Store.PostLot(charKey, "Normal-Horde", 2447, 5, 200, 10, nowTs - 300, "Peacebloom", 7701)
+	eq(#Store.Lots(charKey, 2447), 1, "3b: lot 7701 seeded")
+	Capture.visitedMailboxThisSession = false
+	_G.AuctionHouseFrame:Show()
+	_G.C_AuctionHouse.GetNumOwnedAuctions = function() return 0 end
+	_G.HasNewMail = function() return true end
+	Capture.OnEvent(nil, "OWNED_AUCTIONS_UPDATED")
+	eq(#Store.Lots(charKey, 2447), 1, "3b: HasNewMail()==true blocks lot pruning")
+
+	_G.HasNewMail = function() return false end
+	Capture.OnEvent(nil, "OWNED_AUCTIONS_UPDATED")
+	eq(#Store.Lots(charKey, 2447), 0, "3b: HasNewMail()==false allows OWNED_AUCTIONS_UPDATED pruning without mailbox visit")
+	_G.AuctionHouseFrame:Hide()
+
+	-- Guild Bank per-tab preservation + cross-economy isolation + GUILDBANK_UPDATE_MONEY / GUILDBANKFRAME_CLOSED
+	local gbState = {
+		guild = "Baron Guild",
+		numTabs = 3,
+		activeTab = 2,
+		money = 50000,
+		tabs = {
+			[1] = {},
+			[2] = { [1] = { count = 20, link = "|Hitem:2447|h[Peacebloom]|h" } },
+			[3] = {},
+		},
+	}
+	_G.GetGuildInfo = function() return gbState.guild end
+	_G.GetNumGuildBankTabs = function() return gbState.numTabs end
+	_G.GetCurrentGuildBankTab = function() return gbState.activeTab end
+	_G.GetGuildBankMoney = function() return gbState.money end
+	_G.GetGuildBankItemInfo = function(tab, slot)
+		local s = gbState.tabs[tab] and gbState.tabs[tab][slot]
+		if s then return 134400, s.count end
+		return nil
+	end
+	_G.GetGuildBankItemLink = function(tab, slot)
+		local s = gbState.tabs[tab] and gbState.tabs[tab][slot]
+		return s and s.link or nil
+	end
+
+	-- Open Guild Bank on Tab 2
+	Capture.OnEvent(nil, "GUILDBANKFRAME_OPENED")
+	local nhGuild = MerchantMasterLedgerDB.guildInventory["Normal-Horde:Baron Guild"]
+	check(nhGuild ~= nil, "3c: guildInventory keyed by econ..':'..guild")
+	eq(nhGuild.tabs[2][2447], 20, "3c: Tab 2 Peacebloom=20 captured")
+	eq(nhGuild.tabItems[2447], 20, "3c: tabItems[2447]=20")
+	eq(nhGuild.gold, 50000, "3c: Guild bank money=50000 captured")
+
+	-- Switch to Tab 1 where client unloaded Tab 2 (returns nil!) -> Tab 2 MUST be preserved
+	gbState.activeTab = 1
+	gbState.tabs[2] = {}
+	gbState.tabs[1] = { [1] = { count = 15, link = "|Hitem:4306|h[Silk Cloth]|h" } }
+	Capture.OnEvent(nil, "GUILDBANKBAGSLOTS_CHANGED")
+	nhGuild = MerchantMasterLedgerDB.guildInventory["Normal-Horde:Baron Guild"]
+	eq(nhGuild.tabs[1][4306], 15, "3c: Tab 1 Silk Cloth=15 captured")
+	eq(nhGuild.tabs[2][2447], 20, "3c: Opening/scanning Tab 1 NEVER wipes cached Tab 2")
+	eq(nhGuild.tabItems[2447], 20, "3c: Recomputed tabItems keeps Tab 2 Peacebloom=20")
+	eq(nhGuild.tabItems[4306], 15, "3c: Recomputed tabItems includes Tab 1 Silk Cloth=15")
+
+	-- GUILDBANK_UPDATE_MONEY updates money without wiping tabs
+	gbState.money = 75000
+	Capture.OnEvent(nil, "GUILDBANK_UPDATE_MONEY")
+	nhGuild = MerchantMasterLedgerDB.guildInventory["Normal-Horde:Baron Guild"]
+	eq(nhGuild.gold, 75000, "3c: GUILDBANK_UPDATE_MONEY updates gold")
+	eq(nhGuild.tabs[2][2447], 20, "3c: GUILDBANK_UPDATE_MONEY preserves cached tabs")
+
+	-- GUILDBANKFRAME_CLOSED with unloaded tabs preserves cached tabs
+	gbState.tabs[1] = {}
+	gbState.tabs[2] = {}
+	Capture.OnEvent(nil, "GUILDBANKFRAME_CLOSED")
+	nhGuild = MerchantMasterLedgerDB.guildInventory["Normal-Horde:Baron Guild"]
+	eq(nhGuild.tabs[1][4306], 15, "3c: GUILDBANKFRAME_CLOSED preserveEmpty preserves Tab 1")
+	eq(nhGuild.tabs[2][2447], 20, "3c: GUILDBANKFRAME_CLOSED preserveEmpty preserves Tab 2")
+
+	-- Switch economy to Hardcore-Alliance with the SAME guild name -> isolated key
+	_G.UnitFactionGroup = function() return "Alliance" end
+	_G.C_GameRules = {
+		IsGameRuleActive = function(rule) return rule == 1 end, -- HardcoreRuleset
+	}
+	gbState.activeTab = 1
+	gbState.money = 12000
+	gbState.tabs[1] = { [1] = { count = 8, link = "|Hitem:2450|h[Briarthorn]|h" } }
+	Capture.OnEvent(nil, "GUILDBANKFRAME_OPENED")
+	local hcGuild = MerchantMasterLedgerDB.guildInventory["Hardcore-Alliance:Baron Guild"]
+	check(hcGuild ~= nil, "3d: Hardcore-Alliance:Baron Guild stored separately")
+	eq(hcGuild.tabItems[2450], 8, "3d: Hardcore-Alliance guild has Briarthorn=8")
+	eq(hcGuild.tabItems[2447], nil, "3d: Hardcore-Alliance guild does not leak Normal-Horde items")
+	eq(nhGuild.tabItems[2447], 20, "3d: Normal-Horde:Baron Guild untouched by Hardcore-Alliance guild")
+	eq(Inventory.GetItemBreakdown(2447, "Normal-Horde").guild, 20, "3d: GetItemBreakdown filters guild by economy")
+	eq(Inventory.GetItemBreakdown(2447, "Hardcore-Alliance").guild, 0, "3d: Hardcore-Alliance sees 0 Peacebloom in guild")
+	_G.C_GameRules = { IsGameRuleActive = function() return false end }
+end
+
+---------------------------------------------------------------------------------------------------
+-- 4. Mailbox Snapshots (<1s, >50 Pagination, Sticky Empty, Empty Subject, Retrieving, 16-slot, COD, MailHelper)
+---------------------------------------------------------------------------------------------------
+do
+	resetAllState({ playerName = "MailTester" })
+	local charKey = app.charKey
+	local econ = "Normal-Horde"
+	ns.ITEM_NAMES_BY_ID[2447] = "Peacebloom"
+	ns.ITEM_IDS_BY_NAME["Peacebloom"] = 2447
+	ns.ITEM_NAMES_BY_ID[4306] = "Silk Cloth"
+	ns.ITEM_IDS_BY_NAME["Silk Cloth"] = 4306
+	ns.ITEM_NAMES_BY_ID[765] = "Silverleaf"
+	ns.ITEM_IDS_BY_NAME["Silverleaf"] = 765
+
+	-- Helper to drive mock inbox
+	local inboxState = {
+		count = 0,
+		total = 0,
+		mails = {}, -- [idx] = { sender, subject, money, cod, hasItem, invType, atts = { [slot] = { name, id, tex, qty, link } } }
+	}
+	_G.GetInboxNumItems = function() return inboxState.count, inboxState.total end
+	_G.GetInboxHeaderInfo = function(idx)
+		local m = inboxState.mails[idx]
+		if not m then return nil end
+		return 134400, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 30, m.hasItem, false, false
+	end
+	_G.GetInboxInvoiceInfo = function(idx)
+		local m = inboxState.mails[idx]
+		return m and m.invType or nil
+	end
+	_G.GetInboxItem = function(idx, slot)
+		local m = inboxState.mails[idx]
+		local a = m and m.atts and m.atts[slot]
+		if not a then return nil end
+		return a.name, a.id, a.tex or 134400, a.qty, 1, true
+	end
+	_G.GetInboxItemLink = function(idx, slot)
+		local m = inboxState.mails[idx]
+		local a = m and m.atts and m.atts[slot]
+		return a and a.link or nil
+	end
+
+	-- 4a) Normal open + 16-slot attachment + COD exclusion + empty subject "" accepted (only nil aborted)
+	inboxState.count = 3
+	inboxState.total = 3
+	inboxState.mails = {
+		[1] = {
+			sender = "FriendlyAlt", subject = "", money = 5000, cod = 0, hasItem = 1,
+			atts = {
+				[16] = { name = "Peacebloom", id = 2447, qty = 6, link = "|Hitem:2447|h[Peacebloom]|h" },
+			},
+		},
+		[2] = {
+			sender = "CodSeller", subject = "Pay me", money = 0, cod = 999, hasItem = 1,
+			atts = {
+				[1] = { name = "Silk Cloth", id = 4306, qty = 9, link = "|Hitem:4306|h[Silk Cloth]|h" },
+			},
+		},
+		[3] = {
+			sender = "Auction House", subject = "Auction successful: Peacebloom", money = 1200, cod = 0, hasItem = 0, invType = "seller",
+			atts = {},
+		},
+	}
+	_G.MailFrame:Show()
+	fireHostEvent("MAIL_SHOW")
+	Capture.OnEvent(nil, "MAIL_SHOW")
+	fireHostEvent("MAIL_INBOX_UPDATE")
+	Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+	eq(app.char.mail["Peacebloom"], 6, "4a: 16-slot attachment and empty subject '' accepted")
+	eq(app.char.mail["Silk Cloth"], nil, "4a: COD mail attachment excluded from ownership snapshot")
+	eq(MerchantMasterLedgerDB.inventory[charKey].mail[2447], 6, "4a: Ledger mail[2447]=6")
+	eq(MerchantMasterLedgerDB.inventory[charKey].mailGold, 5000, "4a: Non-AH player mailGold=5000 (AH seller 1200 excluded)")
+
+	-- Subject == nil aborts both readMailboxOwnership and ScanMailboxSnapshot
+	inboxState.mails[1].subject = nil
+	eq(app.readMailboxOwnership(false, false), nil, "4b: subject==nil aborts readMailboxOwnership")
+	eq(Capture.ScanMailboxSnapshot(false), nil, "4b: subject==nil aborts ScanMailboxSnapshot")
+	inboxState.mails[1].subject = ""
+
+	-- 4c) 'Retrieving data' rejection without corrupting prior snapshot
+	inboxState.mails[1].subject = "Retrieving data"
+	inboxState.mails[1].atts[16].name = "Retrieving data"
+	inboxState.mails[1].atts[16].link = nil
+	inboxState.mails[1].atts[16].id = nil
+	eq(app.readMailboxOwnership(false, false), nil, "4c: Retrieving data rejected by readMailboxOwnership")
+	eq(Capture.ScanMailboxSnapshot(false), nil, "4c: Retrieving data rejected by ScanMailboxSnapshot")
+	eq(app.char.mail["Peacebloom"], 6, "4c: Retrieving data rejection preserves prior app.char.mail")
+	eq(MerchantMasterLedgerDB.inventory[charKey].mail[2447], 6, "4c: Retrieving data rejection preserves prior ledger mail")
+
+	-- Restore slot 1 valid, close mailbox
+	inboxState.mails[1].subject = "Normal Mail"
+	inboxState.mails[1].atts[16] = { name = "Peacebloom", id = 2447, qty = 6, link = "|Hitem:2447|h[Peacebloom]|h" }
+	fireHostEvent("MAIL_CLOSED")
+	Capture.OnEvent(nil, "MAIL_CLOSED")
+	_G.MailFrame:Hide()
+
+	-- 4d) < 1s Quick open & close with NON-immediate timer queue:
+	--   (i) MAIL_SHOW coalesces a 1s scan without frame-0 hitch; <1s MAIL_CLOSED flushes snapshot
+	--   (ii) If WoW detaches inbox (0, 0) right on MAIL_CLOSED without _mailObservedEmpty, NEVER wipe mail!
+	--   (iii) Unconfirmed AutoLootMailItem + MAIL_CLOSED preserves prior snapshot; confirmed take + <1s MAIL_CLOSED commits
+	local queuedTimers = {}
+	_G.C_Timer = {
+		After = function(delay, fn) queuedTimers[#queuedTimers + 1] = { delay = delay, fn = fn } end,
+		NewTimer = function(_, _) return { Cancel = function() end } end,
+	}
+	inboxState.count = 2
+	inboxState.total = 2
+	inboxState.mails = {
+		[1] = { sender = "Alt", subject = "A", money = 0, cod = 0, hasItem = 1, atts = { [1] = { name = "Peacebloom", id = 2447, qty = 5, link = "|Hitem:2447|h[Peacebloom]|h" } } },
+		[2] = { sender = "Alt", subject = "B", money = 0, cod = 0, hasItem = 1, atts = { [1] = { name = "Silk Cloth", id = 4306, qty = 3, link = "|Hitem:4306|h[Silk Cloth]|h" } } },
+	}
+	_G.MailFrame:Show()
+	fireHostEvent("MAIL_SHOW")
+	Capture.OnEvent(nil, "MAIL_SHOW")
+	check(#queuedTimers > 0, "4d(i): MAIL_SHOW coalesces 1s scan via C_Timer.After (no frame-0 hitch)")
+	check(app.mailboxScanPending ~= nil and not app.mailboxScanPending.actionPending, "4d(i): MAIL_SHOW sets non-action pending scan")
+	-- Close <1s BEFORE queuedTimers drains -> MAIL_CLOSED flushes snapshot
+	fireHostEvent("MAIL_CLOSED")
+	Capture.OnEvent(nil, "MAIL_CLOSED")
+	_G.MailFrame:Hide()
+	eq(app.char.mail["Peacebloom"], 5, "4d(i): <1s MAIL_CLOSED flush updates Peacebloom=5")
+	eq(app.char.mail["Silk Cloth"], 3, "4d(i): <1s MAIL_CLOSED flush updates Silk Cloth=3")
+	eq(MerchantMasterLedgerDB.inventory[charKey].mail[2447], 5, "4d(i): <1s MAIL_CLOSED syncs ledger Peacebloom=5")
+	eq(MerchantMasterLedgerDB.inventory[charKey].mail[4306], 3, "4d(i): <1s MAIL_CLOSED syncs ledger Silk Cloth=3")
+
+	-- Reopen, receive MAIL_INBOX_UPDATE (inboxReady=true), then WoW detaches inbox (0,0) right at MAIL_CLOSED
+	queuedTimers = {}
+	_G.MailFrame:Show()
+	fireHostEvent("MAIL_SHOW")
+	Capture.OnEvent(nil, "MAIL_SHOW")
+	fireHostEvent("MAIL_INBOX_UPDATE")
+	Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+	inboxState.count = 0
+	inboxState.total = 0
+	inboxState.mails = {}
+	-- Note: NO MAIL_INBOX_UPDATE fired for (0,0), so Capture._mailObservedEmpty is nil!
+	eq(Capture._mailObservedEmpty, nil, "4d(ii): _mailObservedEmpty is nil while non-empty")
+	fireHostEvent("MAIL_CLOSED")
+	Capture.OnEvent(nil, "MAIL_CLOSED")
+	_G.MailFrame:Hide()
+	eq(app.char.mail["Peacebloom"], 5, "4d(ii): <1s MAIL_CLOSED with detached (0,0) does NOT wipe app.char.mail")
+	eq(MerchantMasterLedgerDB.inventory[charKey].mail[2447], 5, "4d(ii): <1s MAIL_CLOSED with detached (0,0) does NOT wipe ledger mail")
+
+	-- Unconfirmed AutoLootMailItem + immediate MAIL_CLOSED (no MAIL_INBOX_UPDATE) MUST NOT overwrite prior snapshot
+	queuedTimers = {}
+	inboxState.count = 2
+	inboxState.total = 2
+	inboxState.mails = {
+		[1] = { sender = "Alt", subject = "A", money = 0, cod = 0, hasItem = 1, atts = { [1] = { name = "Peacebloom", id = 2447, qty = 5, link = "|Hitem:2447|h[Peacebloom]|h" } } },
+		[2] = { sender = "Alt", subject = "B", money = 0, cod = 0, hasItem = 1, atts = { [1] = { name = "Silk Cloth", id = 4306, qty = 3, link = "|Hitem:4306|h[Silk Cloth]|h" } } },
+	}
+	_G.MailFrame:Show()
+	fireHostEvent("MAIL_SHOW")
+	Capture.OnEvent(nil, "MAIL_SHOW")
+	_G.AutoLootMailItem(1)
+	check(app.mailboxScanPending ~= nil and app.mailboxScanPending.actionPending == true and not app.mailboxScanPending.inboxReady,
+		"4d(iii): unconfirmed AutoLootMailItem sets actionPending=true, inboxReady=false")
+	inboxState.count = 1
+	inboxState.total = 1
+	inboxState.mails = {
+		[1] = { sender = "Alt", subject = "B", money = 0, cod = 0, hasItem = 1, atts = { [1] = { name = "Silk Cloth", id = 4306, qty = 3, link = "|Hitem:4306|h[Silk Cloth]|h" } } },
+	}
+	fireHostEvent("MAIL_CLOSED")
+	Capture.OnEvent(nil, "MAIL_CLOSED")
+	_G.MailFrame:Hide()
+	eq(app.char.mail["Peacebloom"], 5, "4d(iii): unconfirmed AutoLootMailItem + MAIL_CLOSED preserves prior snapshot")
+
+	-- Now reopen, run TakeInboxItem + AutoLootMailItem, confirm via MAIL_INBOX_UPDATE (inboxReady=true), and close <1s
+	queuedTimers = {}
+	inboxState.count = 2
+	inboxState.total = 2
+	inboxState.mails = {
+		[1] = { sender = "Alt", subject = "A", money = 0, cod = 0, hasItem = 1, atts = { [1] = { name = "Peacebloom", id = 2447, qty = 5, link = "|Hitem:2447|h[Peacebloom]|h" } } },
+		[2] = { sender = "Alt", subject = "B", money = 0, cod = 0, hasItem = 1, atts = { [1] = { name = "Silk Cloth", id = 4306, qty = 3, link = "|Hitem:4306|h[Silk Cloth]|h" } } },
+	}
+	_G.MailFrame:Show()
+	fireHostEvent("MAIL_SHOW")
+	Capture.OnEvent(nil, "MAIL_SHOW")
+	_G.TakeInboxItem(1, 1)
+	check(app.mailboxScanPending ~= nil and app.mailboxScanPending.actionPending == true, "4d(iii): TakeInboxItem queues mailbox rescan")
+	_G.AutoLootMailItem(1)
+	-- Server removed slot 1; slot 2 remains and MAIL_INBOX_UPDATE confirms the take
+	inboxState.count = 1
+	inboxState.total = 1
+	inboxState.mails = {
+		[1] = { sender = "Alt", subject = "B", money = 0, cod = 0, hasItem = 1, atts = { [1] = { name = "Silk Cloth", id = 4306, qty = 3, link = "|Hitem:4306|h[Silk Cloth]|h" } } },
+	}
+	fireHostEvent("MAIL_INBOX_UPDATE")
+	Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+	check(app.mailboxScanPending ~= nil and app.mailboxScanPending.inboxReady == true, "4d(iii): MAIL_INBOX_UPDATE sets inboxReady=true")
+	fireHostEvent("MAIL_CLOSED")
+	Capture.OnEvent(nil, "MAIL_CLOSED")
+	_G.MailFrame:Hide()
+	eq(app.char.mail["Peacebloom"], nil, "4d(iii): <1s close post-confirmed TakeInboxItem removes looted Peacebloom")
+	eq(app.char.mail["Silk Cloth"], 3, "4d(iii): <1s close post-confirmed TakeInboxItem keeps remaining Silk Cloth=3")
+	eq(MerchantMasterLedgerDB.inventory[charKey].mail[2447], nil, "4d(iii): Ledger clears looted Peacebloom after confirmed take + close")
+	eq(MerchantMasterLedgerDB.inventory[charKey].mail[4306], 3, "4d(iii): Ledger synced after <1s post-confirmed TakeInboxItem close")
+
+	-- Restore immediate C_Timer.After
+	_G.C_Timer = {
+		After = function(_, fn) if type(fn) == "function" then fn() end end,
+		NewTimer = function(_, _) return { Cancel = function() end } end,
+	}
+
+	-- 4e) > 50 inbox pagination (visibleInbox=50, totalInbox=120) preserves unseen inTransitMail items & gold behind slot 50
+	local nowTs = Store.Now()
+	Inventory.RecordInTransitMail(charKey, { { itemID = 4306, qty = 12 } }, 50000, nowTs - 120, "SenderAlt", econ)
+	Inventory.RecordInTransitMail(charKey, { { itemID = 2447, qty = 4 } }, 0, nowTs - 600, "Auction House", econ)
+	inboxState.count = 50
+	inboxState.total = 120
+	inboxState.mails = {}
+	for i = 1, 50 do
+		inboxState.mails[i] = {
+			sender = "Other", subject = "Silverleaf #" .. i, money = 0, cod = 0, hasItem = 1,
+			atts = { [1] = { name = "Silverleaf", id = 765, qty = 1, link = "|Hitem:765|h[Silverleaf]|h" } },
+		}
+	end
+	_G.MailFrame:Show()
+	fireHostEvent("MAIL_SHOW")
+	Capture.OnEvent(nil, "MAIL_SHOW")
+	local pagSnap = Capture.ScanMailboxSnapshot(false)
+	check(pagSnap and pagSnap.paginated == true and pagSnap.visibleInbox == 50 and pagSnap.totalInbox == 120,
+		"4e: >50 inbox marks paginated=true, visibleInbox=50, totalInbox=120")
+	local bd4306 = Inventory.GetItemBreakdown(4306, econ)
+	eq(bd4306.inTransit, 12, "4e: >50 pagination preserves unseen inTransitMail items (Silk Cloth=12)")
+	local transitGoldSum = 0
+	for _, te in ipairs(MerchantMasterLedgerDB.inTransitMail or {}) do
+		if te.toChar == charKey and te.fromChar ~= "Auction House" then
+			transitGoldSum = transitGoldSum + (tonumber(te.money) or 0)
+		end
+	end
+	eq(transitGoldSum, 50000, "4e: >50 pagination preserves unseen inTransitMail gold (50000c)")
+	eq(Inventory.GetItemBreakdown(2447, econ).inTransit, 4, "4e: >50 pagination preserves AH transit")
+	fireHostEvent("MAIL_CLOSED")
+	Capture.OnEvent(nil, "MAIL_CLOSED")
+	_G.MailFrame:Hide()
+
+	-- 4f) Sticky _mailObservedEmpty reset on MAIL_SHOW / non-empty MAIL_INBOX_UPDATE,
+	--     and MAIL_CLOSED preserving <1h AH purchases (ReceiveTransitMail instead of ClearInTransitForChar)
+	inboxState.count = 0
+	inboxState.total = 0
+	inboxState.mails = {}
+	Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+	eq(Capture._mailObservedEmpty, true, "4f: empty (0,0) MAIL_INBOX_UPDATE sets _mailObservedEmpty=true")
+	-- Non-empty MAIL_INBOX_UPDATE resets it
+	inboxState.count = 1
+	inboxState.total = 1
+	inboxState.mails = { [1] = { sender = "Alt", subject = "Hi", money = 0, cod = 0, hasItem = 1, atts = { [1] = { name = "Silverleaf", id = 765, qty = 2, link = "|Hitem:765|h[Silverleaf]|h" } } } }
+	Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+	eq(Capture._mailObservedEmpty, nil, "4f: non-empty MAIL_INBOX_UPDATE resets _mailObservedEmpty")
+
+	-- Observe empty again, then open with new mail via MAIL_SHOW -> resets _mailObservedEmpty
+	inboxState.count = 0; inboxState.total = 0; inboxState.mails = {}
+	Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+	eq(Capture._mailObservedEmpty, true, "4f: _mailObservedEmpty set true again on (0,0)")
+	inboxState.count = 1; inboxState.total = 1
+	inboxState.mails = { [1] = { sender = "Alt", subject = "Arrived", money = 0, cod = 0, hasItem = 1, atts = { [1] = { name = "Silverleaf", id = 765, qty = 2, link = "|Hitem:765|h[Silverleaf]|h" } } } }
+	Capture.OnEvent(nil, "MAIL_SHOW")
+	eq(Capture._mailObservedEmpty, nil, "4f: MAIL_SHOW resets sticky _mailObservedEmpty")
+
+	-- Now observe genuine empty inbox on close: player transit retired, <1h AH purchase preserved!
+	inboxState.count = 0; inboxState.total = 0; inboxState.mails = {}
+	Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+	eq(Capture._mailObservedEmpty, true, "4f: genuine empty inbox sets _mailObservedEmpty=true")
+	Capture.OnEvent(nil, "MAIL_CLOSED")
+	eq(Capture._mailObservedEmpty, nil, "4f: MAIL_CLOSED consumes _mailObservedEmpty")
+	eq(Inventory.GetItemBreakdown(4306, econ).inTransit, 0, "4f: genuine empty MAIL_CLOSED retires player transit")
+	eq(Inventory.GetItemBreakdown(2447, econ).inTransit, 4, "4f: genuine empty MAIL_CLOSED preserves <1h AH purchase transit")
+
+	-- 4g) MailHelper Collect All snapshot commit + deferred bag resync
+	local bagScanData = {
+		[0] = { slots = 16, [1] = { itemID = 765, stackCount = 2, hyperlink = "|Hitem:765|h[Silverleaf]|h", isBound = false } },
+	}
+	makeBagsMock(bagScanData)
+	inboxState.count = 1; inboxState.total = 1
+	inboxState.mails = {
+		[1] = { sender = "Alt", subject = "Batch", money = 0, cod = 0, hasItem = 1, atts = { [1] = { name = "Peacebloom", id = 2447, qty = 10, link = "|Hitem:2447|h[Peacebloom]|h" } } },
+	}
+	_G.MailFrame:Show()
+	fireHostEvent("MAIL_SHOW")
+	Capture.OnEvent(nil, "MAIL_SHOW")
+	MH.OnEvent(nil, "MAIL_SHOW")
+	local mhTimers = {}
+	_G.C_Timer = {
+		After = function(_, fn) if type(fn) == "function" then mhTimers[#mhTimers + 1] = fn end end,
+		NewTimer = function(_, _) return { Cancel = function() end } end,
+	}
+	local started = MH.Start("all")
+	check(started == true or MH.IsActive(), "4g: MailHelper.Start('all') activates batch loot")
+	-- Simulate bag change during active MailHelper collection -> deferred, not scanned mid-loot!
+	bagScanData[0][2] = { itemID = 2447, stackCount = 10, hyperlink = "|Hitem:2447|h[Peacebloom]|h", isBound = false }
+	fireHostEvent("BAG_UPDATE_DELAYED")
+	Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
+	check(Capture._deferredBagScan == true, "4g: Capture defers bag scan while MailHelper is active")
+	check(app._deferredBagResyncAfterMail == true, "4g: host defers bag resync while MailHelper is active")
+	-- Loot completes; MailHelper stops and commits final mailbox snapshot + flushes deferred bag resync
+	_G.C_Timer = {
+		After = function(_, fn) if type(fn) == "function" then fn() end end,
+		NewTimer = function(_, _) return { Cancel = function() end } end,
+	}
+	inboxState.count = 0; inboxState.total = 0; inboxState.mails = {}
+	MH.Stop("done")
+	eq(Capture._deferredBagScan, nil, "4g: MailHelper.Stop flushes Capture._deferredBagScan")
+	eq(app._deferredBagResyncAfterMail, nil, "4g: MailHelper.Stop flushes host._deferredBagResyncAfterMail")
+	eq(app.char.bags["Peacebloom"], 10, "4g: deferred bag resync updates host bags after Collect All")
+	eq(MerchantMasterLedgerDB.inventory[charKey].bags[2447], 10, "4g: deferred bag resync updates ledger bags after Collect All")
+	eq(app.char.mail["Peacebloom"], nil, "4g: MailHelper Stop settled scan clears looted mailbox item")
+	MH.OnEvent(nil, "MAIL_CLOSED")
+	fireHostEvent("MAIL_CLOSED")
+	Capture.OnEvent(nil, "MAIL_CLOSED")
+	_G.MailFrame:Hide()
+end
+
+---------------------------------------------------------------------------------------------------
+-- 5. Unregistered Characters (mailPresets = {} completely empty!)
+---------------------------------------------------------------------------------------------------
+do
+	resetAllState({ playerName = "MainSender", money = 50000 })
+	local mainKey = app.charKey
+	local econ = "Normal-Horde"
+	eq(next(MerchantMasterDB.mailPresets), nil, "5: mailPresets is completely empty")
+
+	ns.ITEM_NAMES_BY_ID[2447] = "Peacebloom"
+	ns.ITEM_IDS_BY_NAME["Peacebloom"] = 2447
+	ns.ITEM_NAMES_BY_ID[4306] = "Silk Cloth"
+	ns.ITEM_IDS_BY_NAME["Silk Cloth"] = 4306
+	ns.ITEM_NAMES_BY_ID[2450] = "Briarthorn"
+	ns.ITEM_IDS_BY_NAME["Briarthorn"] = 2450
+	ns.ITEM_NAMES_BY_ID[2453] = "Bruiseweed"
+	ns.ITEM_IDS_BY_NAME["Bruiseweed"] = 2453
+	ns.ITEM_NAMES_BY_ID[765] = "Silverleaf"
+	ns.ITEM_IDS_BY_NAME["Silverleaf"] = 765
+
+	-- Price source for Model.Compute('portfolio')
+	hostEnv.loadSyntheticSnapshots({
+		econ = econ,
+		items = {
+			[2447] = { minBuyout = 100, marketValue = 100, historical = 100 },
+			[4306] = { minBuyout = 200, marketValue = 200, historical = 200 },
+			[2450] = { minBuyout = 300, marketValue = 300, historical = 300 },
+		},
+	})
+
+	-- 5a) Logged-in unregistered Char A + logged-in unregistered Bank Alt ("Aldric Stone")
+	local bankAltKey = econ .. "-Forever-Aldric Stone"
+	MerchantMasterDB.chars[bankAltKey] = {
+		name = "Aldric Stone",
+		firstName = "Aldric",
+		guid = "Player-16001-9002",
+		realm = "Forever",
+		faction = "Horde",
+		economy = econ,
+		money = 20000,
+		bags = { ["Peacebloom"] = 2 },
+		bank = { ["Peacebloom"] = 8 },
+		mail = { ["Peacebloom"] = 3 },
+	}
+	MerchantMasterLedgerDB.inventory[bankAltKey] = {
+		econ = econ,
+		faction = "Horde",
+		updatedAt = Store.Now(),
+		bankAt = Store.Now(),
+		mailAt = Store.Now(),
+		bags = { [2447] = 2 },
+		bank = { [2447] = 8 },
+		mail = { [2447] = 3 },
+		gear = {},
+		boundBags = {},
+		boundBank = {},
+	}
+	-- Also main has 4 Peacebloom in bags + 1 in bank
+	local mainBagData = {
+		[0] = { slots = 16, [1] = { itemID = 2447, stackCount = 4, hyperlink = "|Hitem:2447|h[Peacebloom]|h", isBound = false } },
+	}
+	makeBagsMock(mainBagData)
+	fireHostEvent("BAG_UPDATE_DELAYED")
+	Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
+	app.char.bank["Peacebloom"] = 1
+	MerchantMasterLedgerDB.inventory[mainKey].bank[2447] = 1
+	app.ownershipRev = (app.ownershipRev or 0) + 1
+
+	-- Check all consumers with mailPresets == {}
+	local bdAll = Inventory.GetItemBreakdown(2447, econ)
+	eq(bdAll.bags, 6, "5a: GetItemBreakdown sums bags (4+2=6) with mailPresets={}")
+	eq(bdAll.bank, 9, "5a: GetItemBreakdown sums bank (1+8=9) with mailPresets={}")
+	eq(bdAll.mail, 3, "5a: GetItemBreakdown sums mail (3) with mailPresets={}")
+	eq(bdAll.total, 18, "5a: GetItemBreakdown total=18 with mailPresets={}")
+
+	local allItems = Inventory.GetAllItems({ econ = econ })
+	local found2447 = nil
+	for _, r in ipairs(allItems) do if r.itemID == 2447 then found2447 = r end end
+	check(found2447 and found2447.total == 18, "5a: GetAllItems finds Peacebloom total=18 with mailPresets={}")
+
+	local spQty, spDetails = StockModel.ResolveInventoryBreakdown(2447, econ)
+	eq(spQty, 18, "5a: StockPortfolioModel counts 18 with mailPresets={}")
+	eq(spDetails.bank, 9, "5a: StockPortfolioModel bank=9")
+
+	-- Tooltips rendering with mailPresets == {}
+	MerchantMasterDB.ttEnabled = true
+	MerchantMasterDB.anTooltips = true
+	MerchantMasterDB.anTooltipInventory = true
+	MerchantMasterDB.ttInvByChar = true
+	if ns.TooltipPrefs and ns.TooltipPrefs.InvalidateAll then ns.TooltipPrefs.InvalidateAll() end
+	Tooltips.InvalidateAll()
+	local tip = hostEnv.makeWidget("GameTooltip", "SnapTestTip", _G.UIParent)
+	tip.GetItem = function() return "Peacebloom", "|Hitem:2447|h[Peacebloom]|h" end
+	tip.GetOwner = function() return nil end
+	tip:Show()
+	local tipOk = Tooltips.OnTooltipItem(tip, 2447, 1)
+	check(tipOk == true, "5a: Tooltips.OnTooltipItem returns true")
+	local tipText = table.concat(tip._lines or {}, "\n")
+	check(tipText:find("18 total", 1, true) ~= nil, "5a: Tooltips renders '18 total' with mailPresets={}")
+	check(tipText:find("Aldric Stone", 1, true) ~= nil, "5a: Tooltips lists unregistered alt 'Aldric Stone'")
+
+	local function getAltCountViaCrate(bagTbl, targetItemName)
+		local origTipInfo = _G.C_TooltipInfo
+		local prevSlot5 = bagTbl[0] and bagTbl[0][5]
+		bagTbl[0] = bagTbl[0] or { slots = 16 }
+		bagTbl[0][5] = {
+			itemID = 248682, stackCount = 1, iconFileID = 236994,
+			hyperlink = "|cff1eff00|Hitem:248682::::::::20:::::|h[Waylaid Crate: Apprentice Herbs]|h|r",
+			isBound = false,
+		}
+		_G.C_TooltipInfo = {
+			GetBagItem = function(b, s)
+				if b == 0 and s == 5 then
+					return {
+						lines = {
+							{ leftText = "Waylaid Crate: Apprentice Herbs" },
+							{ leftText = "Use: Fill the crate with any bundle from the following list:\n- 20 " .. targetItemName },
+						},
+					}
+				end
+			end,
+		}
+		app.bagsDirty = true
+		app.bagCountsDirty = true
+		app.cachedBagCrates = nil
+		app.panel:Show()
+		app.setTab("bags")
+		local rows = app.ui and app.ui.bagBox and app.ui.bagBox._dp and app.ui.bagBox._dp:GetCollection() or {}
+		local foundAlt = 0
+		for _, r in ipairs(rows) do
+			if type(r.text) == "string" and r.text:find(targetItemName, 1, true) then
+				local n = r.text:match("(%d+) on alts")
+				if n then foundAlt = tonumber(n) or 0 end
+			end
+		end
+		app.panel:Hide()
+		bagTbl[0][5] = prevSlot5
+		_G.C_TooltipInfo = origTipInfo
+		app.bagsDirty = true
+		app.bagCountsDirty = true
+		app.cachedBagCrates = nil
+		return foundAlt
+	end
+
+	-- MerchantMaster.lua ownedCounts / ownedCountsByID / altCount / getItemOwnershipBreakdown
+	MerchantMasterDB.includeAlts = true
+	app.ownershipRev = (app.ownershipRev or 0) + 1
+	eq(_G.MerchantMasterAPI.GetOwnedCounts()["Peacebloom"], 18, "5a: ownedCounts() includes unregistered alt (18) when includeAlts=true")
+	eq(_G.MerchantMasterAPI.GetOwnedCountsByID()[2447], 18, "5a: ownedCountsByID()[2447] == 18")
+	eq(getAltCountViaCrate(mainBagData, "Peacebloom"), 13, "5a: altCount('Peacebloom') == 13 (2+8+3)")
+	local ownBd = app.getItemOwnershipBreakdown(2447, "Peacebloom")
+	eq(ownBd.bags, 4, "5a: breakdown bags=4")
+	eq(ownBd.bank, 1, "5a: breakdown bank=1")
+	eq(#ownBd.alts, 3, "5a: breakdown lists 3 alt locations (Bags, Bank, Mail)")
+
+	-- Model.Compute('portfolio') counts unregistered chars
+	local port = Model.Compute("portfolio", { econ = econ, period = "all" })
+	check(port and port.latestItems >= 1800, "5a: Model.Compute('portfolio') values Peacebloom across unregistered chars")
+
+	-- 5b) Mailing from Char A to unregistered previously-logged-in Char B ('Aldric Stone')
+	--     vs ambiguous 'The' ('The Banker' + 'The Endboss') vs stranger 'Normal' / 'PvP'
+	MerchantMasterDB.chars[econ .. "-Forever-The Banker"] = { name = "The Banker", economy = econ, faction = "Horde", realm = "Forever" }
+	MerchantMasterDB.chars[econ .. "-Forever-The Endboss"] = { name = "The Endboss", economy = econ, faction = "Horde", realm = "Forever" }
+
+	local composeMoney, composeCOD, composePostage = 0, 0, 30
+	local composeAtt = nil
+	_G.GetSendMailMoney = function() return composeMoney end
+	_G.GetSendMailCOD = function() return composeCOD end
+	_G.SetSendMailMoney = function(v) composeMoney = v end
+	_G.SetSendMailCOD = function(v) composeCOD = v end
+	_G.GetSendMailPrice = function() return composePostage end
+	_G.ATTACHMENTS_MAX_SEND = 1
+	_G.GetSendMailItem = function(slot)
+		if slot == 1 and composeAtt then return composeAtt.name, composeAtt.id, 134400, composeAtt.qty end
+		return nil
+	end
+	_G.GetSendMailItemLink = function(slot)
+		if slot == 1 and composeAtt then return composeAtt.link end
+		return nil
+	end
+	Capture.InstallHooks()
+
+	local function sendMockMail(recipient, itemID, itemName, qty, gold)
+		composeMoney = gold or 0
+		composeCOD = 0
+		composePostage = 30
+		composeAtt = itemID and { id = itemID, name = itemName, qty = qty, link = "|Hitem:" .. itemID .. "|h[" .. itemName .. "]|h" } or nil
+		_G.SetSendMailMoney(composeMoney)
+		_G.SetSendMailCOD(0)
+		Capture._StageSendMail(recipient, "Test")
+		Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
+	end
+
+	-- 1) Send full name "Aldric Stone" -> internal + inTransitMail
+	sendMockMail("Aldric Stone", 4306, "Silk Cloth", 5, 1000)
+	local rowsToday = MerchantMasterLedgerDB.days[Store.DayKey()].r
+	local lastTransfer = nil
+	for i = #rowsToday, 1, -1 do
+		if rowsToday[i].type == "MONEY_TRANSFER" then lastTransfer = rowsToday[i]; break end
+	end
+	check(lastTransfer and lastTransfer.extra.internal == true and lastTransfer.extra.pairKey ~= nil,
+		"5b(1): Mailing full name 'Aldric Stone' (unregistered) marks internal=true")
+	eq(Inventory.GetItemBreakdown(4306, econ).inTransit, 5, "5b(1): inTransit Silk Cloth=5 recorded for Aldric Stone")
+
+	-- 2) Send unambiguous first name "Aldric" -> matches "Aldric Stone"!
+	sendMockMail("Aldric", 4306, "Silk Cloth", 2, 500)
+	lastTransfer = nil
+	for i = #rowsToday, 1, -1 do
+		if rowsToday[i].type == "MONEY_TRANSFER" then lastTransfer = rowsToday[i]; break end
+	end
+	check(lastTransfer and lastTransfer.extra.internal == true,
+		"5b(2): Mailing unambiguous first name 'Aldric' matches 'Aldric Stone'")
+	eq(Inventory.GetItemBreakdown(4306, econ).inTransit, 7, "5b(2): inTransit combines across full & first-name sends (5+2=7)")
+	eq(getAltCountViaCrate(mainBagData, "Silk Cloth"), 7, "5b(2): altCount includes inTransitMail (7)")
+	eq(_G.MerchantMasterAPI.GetOwnedCountsByID()[4306], 7, "5b(2): ownedCountsByID includes alt inTransitMail (7)")
+
+	-- 3) Send ambiguous "The" -> MUST NOT match "The Banker" or "The Endboss"
+	sendMockMail("The", 4306, "Silk Cloth", 1, 300)
+	lastTransfer = nil
+	for i = #rowsToday, 1, -1 do
+		if rowsToday[i].type == "MONEY_TRANSFER" then lastTransfer = rowsToday[i]; break end
+	end
+	check(lastTransfer and lastTransfer.extra.internal == false and lastTransfer.extra.pairKey == nil,
+		"5b(3): Ambiguous 'The' does NOT match The Banker / The Endboss")
+	eq(Inventory.GetItemBreakdown(4306, econ).inTransit, 7, "5b(3): Ambiguous 'The' does not add inTransitMail")
+
+	-- 4) Send stranger "Normal" or "PvP" -> MUST NEVER match (headShort deleted!)
+	sendMockMail("Normal", 4306, "Silk Cloth", 1, 400)
+	lastTransfer = nil
+	for i = #rowsToday, 1, -1 do
+		if rowsToday[i].type == "MONEY_TRANSFER" then lastTransfer = rowsToday[i]; break end
+	end
+	check(lastTransfer and lastTransfer.extra.internal == false,
+		"5b(4): Stranger 'Normal' NEVER matches ownAlt (headShort deleted)")
+	sendMockMail("PvP", nil, nil, 0, 450)
+	lastTransfer = nil
+	for i = #rowsToday, 1, -1 do
+		if rowsToday[i].type == "MONEY_TRANSFER" then lastTransfer = rowsToday[i]; break end
+	end
+	check(lastTransfer and lastTransfer.extra.internal == false,
+		"5b(4): Stranger 'PvP' NEVER matches ownAlt")
+
+	-- 5) Switch to Char B ("Aldric Stone") and open mailbox -> reconciles cleanly without double counting
+	_G.UnitName = function(u) if u == "player" then return "Aldric", "Stone" end return "NPC" end
+	_G.UnitGUID = function(u) if u == "player" then return "Player-16001-9002" end end
+	_G.RegionalUniqueNamesEnabled = function() return true end
+	Capture.loggedIn = false
+	fireHostEvent("PLAYER_LOGIN")
+	Capture.OnEvent(nil, "PLAYER_LOGIN")
+	eq(app.charKey, bankAltKey, "5b(5): Switching to Aldric Stone sets app.charKey")
+
+	_G.GetInboxNumItems = function() return 2, 2 end
+	_G.GetInboxHeaderInfo = function(idx)
+		if idx == 1 then return 134400, nil, "MainSender", "Mail 1", 1000, 0, 30, 1, false, false end
+		if idx == 2 then return 134400, nil, "MainSender", "Mail 2", 500, 0, 30, 1, false, false end
+	end
+	_G.GetInboxItem = function(idx, slot)
+		if idx == 1 and slot == 1 then return "Silk Cloth", 4306, 134400, 5, 1, true end
+		if idx == 2 and slot == 1 then return "Silk Cloth", 4306, 134400, 2, 1, true end
+	end
+	_G.GetInboxItemLink = function(idx, slot)
+		if (idx == 1 or idx == 2) and slot == 1 then return "|Hitem:4306|h[Silk Cloth]|h" end
+	end
+	_G.MailFrame:Show()
+	fireHostEvent("MAIL_SHOW")
+	Capture.OnEvent(nil, "MAIL_SHOW")
+	local bdAfterArrive = Inventory.GetItemBreakdown(4306, econ)
+	eq(bdAfterArrive.mail, 7, "5b(5): Aldric Stone mailbox counts arrived Silk Cloth=7")
+	eq(bdAfterArrive.inTransit, 0, "5b(5): inTransit Silk Cloth retired cleanly with ZERO double-counting")
+	eq(bdAfterArrive.total, 7, "5b(5): total Silk Cloth conserved at 7")
+	fireHostEvent("MAIL_CLOSED")
+	Capture.OnEvent(nil, "MAIL_CLOSED")
+	_G.MailFrame:Hide()
+
+	-- 5c) Brand-new never-logged-in alt ('FreshAlt') sent mail/gold -> ReconcileNewlyRegisteredChar + mailGold + DeductMailGold
+	resetAllState({ playerName = "MainChar", money = 100000 })
+	econ = "Normal-Horde"
+	ns.ITEM_NAMES_BY_ID[2450] = "Briarthorn"
+	ns.ITEM_IDS_BY_NAME["Briarthorn"] = 2450
+	hostEnv.loadSyntheticSnapshots({
+		econ = econ,
+		items = { [2450] = { minBuyout = 300, marketValue = 300, historical = 300 } },
+	})
+	composeMoney = 15000; composeCOD = 0; composePostage = 30
+	composeAtt = { id = 2450, name = "Briarthorn", qty = 4, link = "|Hitem:2450|h[Briarthorn]|h" }
+	_G.SetSendMailMoney(15000)
+	_G.SetSendMailCOD(0)
+	Capture._StageSendMail("FreshAlt", "Starter Kit")
+	Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
+	local preRows = MerchantMasterLedgerDB.days[Store.DayKey()].r
+	local preMoneyRow = nil
+	for i = #preRows, 1, -1 do
+		if preRows[i].type == "MONEY_TRANSFER" then preMoneyRow = preRows[i]; break end
+	end
+	check(preMoneyRow and preMoneyRow.extra.internal == false and preMoneyRow.extra.pairKey == nil,
+		"5c: pre-login send to brand-new unlogged 'FreshAlt' starts internal=false, pairKey=nil")
+
+	-- Now FreshAlt logs in for the FIRST time
+	_G.UnitName = function(u) if u == "player" then return "FreshAlt" end return "NPC" end
+	_G.UnitGUID = function(u) if u == "player" then return "Player-16001-9003" end end
+	_G.RegionalUniqueNamesEnabled = function() return false end
+	local freshMoney = 0
+	_G.GetMoney = function() return freshMoney end
+	makeBagsMock({ [0] = { slots = 16 } })
+	Capture.loggedIn = false
+	fireHostEvent("PLAYER_LOGIN")
+	Capture.OnEvent(nil, "PLAYER_LOGIN")
+	local freshKey = app.charKey
+	check(preMoneyRow.extra.internal == true and preMoneyRow.extra.pairKey ~= nil,
+		"5c: ReconcileNewlyRegisteredChar flips Main's outgoing MONEY_TRANSFER to internal=true with pairKey")
+	eq(Inventory.GetItemBreakdown(2450, econ).inTransit, 4,
+		"5c: ReconcileNewlyRegisteredChar seeds inTransitMail for FreshAlt (Briarthorn=4)")
+	local portPreMail = Model.Compute("portfolio", { econ = econ, char = freshKey, period = "all" })
+	eq(portPreMail.latestGold, 15000, "5c: Pre-mailbox portfolio Liquid Gold counts seeded 15000c transit gold")
+
+	-- FreshAlt opens mailbox with the 4 Briarthorn + 15000c
+	_G.GetInboxNumItems = function() return 1, 1 end
+	_G.GetInboxHeaderInfo = function() return 134400, nil, "MainChar", "Starter Kit", 15000, 0, 30, 1, false, false end
+	_G.GetInboxItem = function(_, slot) if slot == 1 then return "Briarthorn", 2450, 134400, 4, 1, true end end
+	_G.GetInboxItemLink = function(_, slot) if slot == 1 then return "|Hitem:2450|h[Briarthorn]|h" end end
+	_G.MailFrame:Show()
+	fireHostEvent("MAIL_SHOW")
+	Capture.OnEvent(nil, "MAIL_SHOW")
+	eq(Inventory.GetItemBreakdown(2450, econ).mail, 4, "5c: MAIL_SHOW counts FreshAlt mail[2450]=4")
+	eq(Inventory.GetItemBreakdown(2450, econ).inTransit, 0, "5c: MAIL_SHOW retires FreshAlt inTransit with zero double-counting")
+	eq(MerchantMasterLedgerDB.inventory[freshKey].mailGold, 15000, "5c: MAIL_SHOW persists mailGold=15000")
+	local portAtMail = Model.Compute("portfolio", { econ = econ, char = freshKey, period = "all" })
+	eq(portAtMail.latestGold, 15000, "5c: Portfolio Liquid Gold at mailbox equals 15000c (zero double-counting)")
+
+	-- FreshAlt loots the 15000c gold -> DeductMailGold + incoming MONEY_TRANSFER pairKey link + conservation
+	Capture._preTakeMail(1)
+	freshMoney = 15000
+	Capture.OnEvent(nil, "PLAYER_MONEY")
+	eq(MerchantMasterLedgerDB.inventory[freshKey].mailGold, 0, "5c: DeductMailGold reduces mailGold to 0 after looting")
+	local inMoneyRow = nil
+	for i = #preRows, 1, -1 do
+		if preRows[i].type == "MONEY_TRANSFER" and preRows[i].total == 15000 then inMoneyRow = preRows[i]; break end
+	end
+	check(inMoneyRow and inMoneyRow.extra.internal == true and inMoneyRow.extra.pairKey == preMoneyRow.extra.pairKey,
+		"5c: FreshAlt incoming MONEY_TRANSFER links to Main's reconciled pairKey")
+	Capture.QueueWealthSnapshot({ force = true, sync = true })
+	local portPostLoot = Model.Compute("portfolio", { econ = econ, char = freshKey, period = "all" })
+	eq(portPostLoot.latestGold, 15000, "5c: Post-loot Liquid Gold conserved at exactly 15000c")
+	_G.MailFrame:Hide()
+
+	-- 5d) DB.inventory-only, DB.lots-only, and inTransitMail-only alts across Model, MerchantMaster & MarketScan
+	resetAllState({ playerName = "ObserverMain", money = 1000 })
+	econ = "Normal-Horde"
+	local invOnlyKey = econ .. "-Forever-InvOnlyAlt"
+	local lotOnlyKey = econ .. "-Forever-LotOnlyAlt"
+	local trOnlyKey = econ .. "-Forever-TransitOnlyAlt"
+	ns.ITEM_NAMES_BY_ID[2447] = "Peacebloom"
+	ns.ITEM_IDS_BY_NAME["Peacebloom"] = 2447
+	ns.ITEM_NAMES_BY_ID[4306] = "Silk Cloth"
+	ns.ITEM_IDS_BY_NAME["Silk Cloth"] = 4306
+	ns.ITEM_NAMES_BY_ID[2450] = "Briarthorn"
+	ns.ITEM_IDS_BY_NAME["Briarthorn"] = 2450
+	hostEnv.loadSyntheticSnapshots({
+		econ = econ,
+		items = {
+			[2447] = { minBuyout = 100, marketValue = 100, historical = 100 },
+			[4306] = { minBuyout = 200, marketValue = 200, historical = 200 },
+			[2450] = { minBuyout = 300, marketValue = 300, historical = 300 },
+		},
+	})
+	-- InvOnlyAlt exists ONLY in DB.inventory (NOT in DB.chars!)
+	MerchantMasterLedgerDB.inventory[invOnlyKey] = {
+		econ = econ, faction = "Horde", updatedAt = Store.Now(), bagsAt = Store.Now(),
+		bags = { [2447] = 6 }, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {},
+	}
+	-- LotOnlyAlt exists ONLY in DB.lots
+	Store.PostLot(lotOnlyKey, econ, 4306, 7, 250, 20, Store.Now() - 60, "Silk Cloth", 8801)
+	-- TransitOnlyAlt exists ONLY in DB.inTransitMail
+	Inventory.RecordInTransitMail(trOnlyKey, { { itemID = 2450, qty = 3 } }, 2500, Store.Now(), app.charKey, econ)
+	Inventory.version = Inventory.version + 1
+
+	local portSynthetic = Model.Compute("portfolio", { econ = econ, period = "all" })
+	local portSeriesOnly = Model.Compute("portfolio", { econ = econ, period = "all" }, true)
+	check(portSynthetic.latestItems >= 6 * 100 + 3 * 300,
+		"5d: Model.Compute('portfolio') counts DB.inventory-only and inTransitMail-only alts")
+	eq(portSeriesOnly.latestItems, portSynthetic.latestItems,
+		"5d: Model.Compute('portfolio', seriesOnly) matches full latestItems")
+	eq(portSynthetic.latestListed, 7 * 250, "5d: Model.Compute('portfolio') counts DB.lots-only alt")
+	check(portSynthetic.latestGold >= 1000 + 2500, "5d: Model.Compute('portfolio') counts TransitOnlyAlt gold")
+
+	local matrix = Model.GetInventoryMatrix({ econ = econ, faction = "Horde" })
+	local foundInvOnlyInMatrix = false
+	for _, r in ipairs(matrix.rows or {}) do
+		if r.itemID == 2447 then
+			for _, bc in ipairs(r.charsSummary or {}) do
+				if bc.char == invOnlyKey and bc.bags == 6 then foundInvOnlyInMatrix = true end
+			end
+		end
+	end
+	check(foundInvOnlyInMatrix, "5d: Model.GetInventoryMatrix faction='Horde' includes DB.inventory-only alt via resolveCharFaction")
+
+	local lotBd = Inventory.GetItemBreakdown(4306, econ)
+	eq(lotBd.ah, 7, "5d: Inventory.GetItemBreakdown includes DB.lots-only alt")
+
+	MerchantMasterDB.includeAlts = true
+	app.ownershipRev = (app.ownershipRev or 0) + 1
+	local emptyBagData = { [0] = { slots = 16 } }
+	makeBagsMock(emptyBagData)
+	eq(getAltCountViaCrate(emptyBagData, "Peacebloom"), 6, "5d: host altCount includes DB.inventory-only alt")
+	eq(getAltCountViaCrate(emptyBagData, "Briarthorn"), 3, "5d: host altCount includes inTransitMail-only alt")
+	eq(_G.MerchantMasterAPI.GetOwnedCounts()["Peacebloom"], 6, "5d: host ownedCounts includes DB.inventory-only alt")
+	eq(_G.MerchantMasterAPI.GetOwnedCounts()["Briarthorn"], 3, "5d: host ownedCounts includes inTransitMail-only alt")
+	eq(_G.MerchantMasterAPI.GetOwnedCountsByID()[2447], 6, "5d: host ownedCountsByID includes DB.inventory-only alt")
+	eq(_G.MerchantMasterAPI.GetOwnedCountsByID()[2450], 3, "5d: host ownedCountsByID includes inTransitMail-only alt")
+	local hostBd2447 = app.getItemOwnershipBreakdown(2447, "Peacebloom")
+	local hostBd2450 = app.getItemOwnershipBreakdown(2450, "Briarthorn")
+	check(#hostBd2447.alts == 1 and hostBd2447.alts[1].qty == 6, "5d: getItemOwnershipBreakdown includes DB.inventory-only alt")
+	check(#hostBd2450.alts == 1 and hostBd2450.alts[1].qty == 3 and hostBd2450.alts[1].location == "In-Transit",
+		"5d: getItemOwnershipBreakdown includes inTransitMail-only alt")
+
+	-- MarketScan.lua defaultOwnershipProvider fallback (when app.getItemOwnershipBreakdown is temporarily nil)
+	Inventory.RecordInTransitMail(app.charKey, { { itemID = 2447, qty = 2 } }, 0, Store.Now(), "Other", econ)
+	local savedGetBd = app.getItemOwnershipBreakdown
+	app.getItemOwnershipBreakdown = nil
+	local of = app.orderFlow
+	of.LoadFromShoppingRows({
+		{ isMainRow = true, mainGroupKey = "def1", name = "Crafted Potion", itemID = 92100, spellID = 99100, prof = "alchemy", qty = 1,
+			reagents = { { itemID = 2447, name = "Peacebloom", qty = 8 } } },
+		{ indent = 1, mainGroupKey = "def1", name = "Peacebloom", itemID = 2447, qty = 0, ownedUsed = 8 },
+	}, { title = "Default Ownership Provider Fallback Test" })
+	local colSt = of.GetState().stages.collect
+	local foundMailCollect, foundAltCollect = false, false
+	for _, it in ipairs(colSt.items or {}) do
+		if it.itemID == 2447 and it.source == "mail" and it.needed == 2 then foundMailCollect = true end
+		if it.itemID == 2447 and it.source == "alt" and it.needed == 6 then foundAltCollect = true end
+	end
+	app.getItemOwnershipBreakdown = savedGetBd
+	of.ClearSavedState()
+	check(foundMailCollect, "5d: MarketScan defaultOwnershipProvider includes active-char inTransitMail")
+	check(foundAltCollect, "5d: MarketScan defaultOwnershipProvider honors includeAlts for DB.inventory-only alt")
+
+	-- 5e) UI_Console includeMail / includeBank default ~= false + MailHelper.GetKnownEconomyCharacters vs IsSavedMailRecipient
+	MerchantMasterDB.includeMail = nil
+	MerchantMasterDB.includeBank = nil
+	MerchantMasterDB.includeAlts = nil
+	app.panel:Show()
+	app.setTab("console_settings")
+	UIConsole.Show("console_settings")
+	local sv = UIConsole._state and UIConsole._state.settingsView
+	local mailChk, bankChk, altsChk = nil, nil, nil
+	for _, cb in ipairs((sv and sv.checks) or {}) do
+		local txt = (cb.label and cb.label:GetText()) or ""
+		if txt:find("Include items in mail", 1, true) then mailChk = cb
+		elseif txt:find("Include items in bank", 1, true) then bankChk = cb
+		elseif txt:find("Include items on alts", 1, true) then altsChk = cb end
+	end
+	check(mailChk ~= nil and mailChk._get() == true, "5e: Console includeMail defaults to true (~= false) when nil")
+	check(bankChk ~= nil and bankChk._get() == true, "5e: Console includeBank defaults to true (~= false) when nil")
+	check(altsChk ~= nil and altsChk._get() == false, "5e: Console includeAlts defaults to false when nil")
+	app.panel:Hide()
+
+	local known = MH.GetKnownEconomyCharacters(econ)
+	local foundInvOnlyKnown = false
+	for _, entry in ipairs(known) do
+		if entry.name == "InvOnlyAlt" then foundInvOnlyKnown = true end
+	end
+	check(foundInvOnlyKnown, "5e: MailHelper.GetKnownEconomyCharacters includes Ledger-only DB.inventory char")
+	eq(MH.IsSavedMailRecipient("InvOnlyAlt", econ), false, "5e: MailHelper.IsSavedMailRecipient checks mailPresets ONLY")
+end
+
+---------------------------------------------------------------------------------------------------
+-- 6. Random-Suffix / ID-Authoritative Parity, Secret-Value Safety & SETGLOBALS = 0
+---------------------------------------------------------------------------------------------------
+do
+	resetAllState({ playerName = "SuffixTest" })
+	local mainKey = app.charKey
+	local econ = "Normal-Horde"
+	local lensID = 10504
+	ns.ITEM_NAMES_BY_ID[lensID] = "Green Lens"
+	ns.ITEM_IDS_BY_NAME["Green Lens"] = lensID
+
+	-- Active char has "Green Lens of Shadow Wrath" in bank (unregistered suffix string in char.bank, ID in DB.inventory!)
+	app.char.bank["Green Lens of Shadow Wrath"] = 2
+	MerchantMasterLedgerDB.inventory[mainKey].bank[lensID] = 2
+	MerchantMasterLedgerDB.inventory[mainKey].bankAt = Store.Now()
+
+	-- Alt has "Green Lens of Shadow Wrath" in mail (ID in DB.inventory)
+	local altKey = econ .. "-Forever-SuffixAlt"
+	MerchantMasterDB.chars[altKey] = {
+		name = "SuffixAlt", realm = "Forever", faction = "Horde", economy = econ,
+		bags = {}, bank = {}, mail = { ["Green Lens of Shadow Wrath"] = 1 },
+	}
+	MerchantMasterLedgerDB.inventory[altKey] = {
+		econ = econ, faction = "Horde", updatedAt = Store.Now(), mailAt = Store.Now(),
+		bags = {}, bank = {}, mail = { [lensID] = 1 }, gear = {}, boundBags = {}, boundBank = {},
+	}
+	MerchantMasterDB.includeAlts = true
+	app.ownershipRev = (app.ownershipRev or 0) + 1
+
+	eq(_G.MerchantMasterAPI.GetOwnedCountsByID()[lensID], 3, "6a: ownedCountsByID counts random-suffix 'Green Lens of Shadow Wrath' via DB.inventory (2+1=3)")
+	local bd = app.getItemOwnershipBreakdown(lensID, "Green Lens")
+	eq(bd.bank, 2, "6a: getItemOwnershipBreakdown bank=2 for random-suffix gear via DB.inventory")
+	check(#bd.alts == 1 and bd.alts[1].location == "Mail" and bd.alts[1].qty == 1,
+		"6a: getItemOwnershipBreakdown alt mail=1 for random-suffix gear via DB.inventory")
+
+	-- secVal / secTbl poison checks across new handlers
+	local SECRET_TAG = {}
+	local SECRET_STR = "secret_poison_token"
+	_G.issecretvalue = function(v) return v == SECRET_STR or v == SECRET_TAG end
+	_G.issecrettable = function(t) return t == SECRET_TAG end
+
+	-- 1) Secret bag slot info + secret slots count
+	_G.C_Container = {
+		GetContainerNumSlots = function(b) return b == 0 and SECRET_TAG or 0 end,
+		GetContainerItemInfo = function() return SECRET_TAG end,
+	}
+	fireHostEvent("BAG_UPDATE_DELAYED")
+	Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
+
+	-- 2) Secret GET_ITEM_INFO_RECEIVED
+	fireHostEvent("GET_ITEM_INFO_RECEIVED", SECRET_TAG, SECRET_TAG)
+	Capture.OnEvent(nil, "GET_ITEM_INFO_RECEIVED", SECRET_TAG, SECRET_TAG)
+
+	-- 3) Secret mailbox count / header / invoice
+	_G.GetInboxNumItems = function() return SECRET_TAG, 1 end
+	eq(app.readMailboxOwnership(false, false), nil, "6b: readMailboxOwnership fails closed on secret inbox count")
+	eq(Capture.ScanMailboxSnapshot(false), nil, "6b: Capture.ScanMailboxSnapshot fails closed on secret inbox count")
+	eq(Inventory.ScanMailbox(), nil, "6b: Inventory.ScanMailbox fails closed on secret inbox count")
+	_G.GetInboxNumItems = function() return 1, 1 end
+	_G.GetInboxHeaderInfo = function() return nil, nil, SECRET_STR, SECRET_STR, 0, 0, 30, 1, false, false end
+	eq(app.readMailboxOwnership(false, false), nil, "6b: readMailboxOwnership fails closed on secret sender/subject")
+	eq(Inventory.ScanMailbox(), nil, "6b: Inventory.ScanMailbox fails closed on secret sender/subject")
+
+	-- 4) Secret guild bank / owned auctions / equipment / BankFrame:IsShown()
+	_G.GetGuildInfo = function() return SECRET_STR end
+	_G.GetNumGuildBankTabs = function() return SECRET_TAG end
+	_G.GetGuildBankMoney = function() return SECRET_TAG end
+	Capture.OnEvent(nil, "GUILDBANKFRAME_OPENED")
+	Capture.OnEvent(nil, "GUILDBANK_UPDATE_MONEY")
+	Capture.OnEvent(nil, "GUILDBANKFRAME_CLOSED")
+
+	_G.HasNewMail = function() return SECRET_TAG end
+	_G.AuctionHouseFrame:Show()
+	Capture.OnEvent(nil, "OWNED_AUCTIONS_UPDATED")
+	_G.AuctionHouseFrame:Hide()
+
+	_G.GetInventoryItemID = function() return SECRET_TAG end
+	_G.GetInventoryItemLink = function() return SECRET_STR end
+	fireHostEvent("UNIT_INVENTORY_CHANGED", SECRET_STR)
+	fireHostEvent("PLAYER_EQUIPMENT_CHANGED", SECRET_TAG)
+	Capture.OnEvent(nil, "PLAYER_EQUIPMENT_CHANGED", SECRET_TAG)
+
+	_G.BankFrame = { IsShown = function() return SECRET_TAG end }
+	eq(Inventory.IsBankOpen(), false, "6b: Inventory.IsBankOpen fails closed on secret BankFrame:IsShown()")
+
+	_G.issecretvalue = nil
+	_G.issecrettable = nil
+	eq(MerchantMasterLedgerDB.inventory[mainKey].bank[lensID], 2, "6b: secret value probes never corrupt stored inventory")
+
+	-- 6c) Lua 5.1 Bytecode OP_SETGLOBAL == 0 verification across test_inventory_snapshots.lua and touched modules
+	local function countSetGlobals(filePath)
+		local fh = assert(io.open(filePath, "rb"))
+		local src = fh:read("*a")
+		fh:close()
+		local chunk, err = loadstring(src, "@" .. filePath)
+		assert(chunk ~= nil, "Failed to compile " .. filePath .. ": " .. tostring(err))
+		local dump = string.dump(chunk)
+		local pos = 13 -- skip 12-byte Lua 5.1 header (signature+version+format+endian+4 sizes)
+		local endian = dump:byte(7) == 1
+		local sizeT = dump:byte(9)
+		local function readU32()
+			local b1, b2, b3, b4 = dump:byte(pos, pos + 3)
+			pos = pos + 4
+			if endian then
+				return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+			end
+			return b4 + b3 * 256 + b2 * 65536 + b1 * 16777216
+		end
+		local function readSizeT()
+			local v, mul = 0, 1
+			if endian then
+				for i = 0, sizeT - 1 do
+					v = v + dump:byte(pos + i) * mul
+					mul = mul * 256
+				end
+			else
+				for i = sizeT - 1, 0, -1 do
+					v = v + dump:byte(pos + i) * mul
+					mul = mul * 256
+				end
+			end
+			pos = pos + sizeT
+			return v
+		end
+		local function skipString()
+			local n = readSizeT()
+			pos = pos + n
+		end
+		local setGlobals = 0
+		local function walkProto()
+			skipString() -- source
+			pos = pos + 8 + 4 -- linedefined, lastlinedefined, nups/numparams/is_vararg/maxstacksize
+			local nCode = readU32()
+			for _ = 1, nCode do
+				local instr = readU32()
+				local op = instr % 64
+				if op == 7 then -- OP_SETGLOBAL
+					setGlobals = setGlobals + 1
+				end
+			end
+			local nConsts = readU32()
+			for _ = 1, nConsts do
+				local t = dump:byte(pos); pos = pos + 1
+				if t == 1 then pos = pos + 1
+				elseif t == 3 then pos = pos + 8
+				elseif t == 4 then skipString()
+				end
+			end
+			local nProtos = readU32()
+			for _ = 1, nProtos do walkProto() end
+			local nLines = readU32(); pos = pos + nLines * 4
+			local nLocs = readU32()
+			for _ = 1, nLocs do skipString(); pos = pos + 8 end
+			local nUps = readU32()
+			for _ = 1, nUps do skipString() end
+		end
+		walkProto()
+		return setGlobals
+	end
+
+	local zeroGlobalTargets = {
+		testsDir .. "test_inventory_snapshots.lua",
+		testsDir .. "../Analytics/Store.lua",
+		testsDir .. "../Analytics/Inventory.lua",
+		testsDir .. "../Analytics/Capture.lua",
+		testsDir .. "../Analytics/Model.lua",
+		testsDir .. "../Analytics/Tooltips.lua",
+		testsDir .. "../StockPortfolioModel.lua",
+		testsDir .. "../MailHelper.lua",
+		testsDir .. "../MarketScan.lua",
+		testsDir .. "../UI_Console.lua",
+	}
+	for _, fp in ipairs(zeroGlobalTargets) do
+		eq(countSetGlobals(fp), 0, "6c: SETGLOBALS == 0 in " .. fp)
+	end
+end
+
+print(string.format("Inventory snapshots suite: %d assertions, 0 failures", assertions))

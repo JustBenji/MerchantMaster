@@ -736,6 +736,24 @@ local function tooltip(owner,row)
     end
     local ability=row.craftAbility or {}
     if text(ability.howDetail)~='' then GameTooltip:AddLine(ability.howDetail,0.8,0.9,1,true) end
+    local toolID=(row.recipe and number(row.recipe.toolItemID) and row.recipe.toolItemID>0 and row.recipe.toolItemID)
+        or (number(ability.requiredToolID) and ability.requiredToolID>0 and ability.requiredToolID)
+        or nil
+    if toolID then
+        local toolName=text(ability.requiredToolName)
+        if toolName=='' and ns.ItemName then toolName=text(ns.ItemName(toolID,row.recipe and row.recipe.recipeName)) end
+        if toolName=='' then toolName=text(row.recipe and row.recipe.recipeName) end
+        if toolName=='' then toolName='Item #'..tostring(toolID) end
+        local toolOwned=(ability.toolOwned==true) or (row.known==true)
+        if toolOwned then
+            GameTooltip:AddDoubleLine('Required Tool',toolName..' (Owned)',0.85,0.85,0.85,0.25,0.95,0.45)
+        else
+            local toolCost=number(ability.toolCostCopper) or number(row.buyCostCopper)
+            local costTxt=toolCost and money(toolCost) or nil
+            local missingTxt=costTxt and (toolName..' (Missing - '..costTxt..')') or (toolName..' (Missing)')
+            GameTooltip:AddDoubleLine('Required Tool',missingTxt,0.85,0.85,0.85,1.0,0.55,0.25)
+        end
+    end
     if number(ability.vendorFavorCost) then GameTooltip:AddLine(tostring(ability.vendorFavorCost).." Merchant's Favor Tokens",0.5,1,0.7,true) end
     GameTooltip:AddDoubleLine('Owned output / scrolls',tostring(number(row.ownedOutputQty) or 0)..' / '..tostring(number(row.ownedScrollQty) or 0))
     local knownTipText='No'

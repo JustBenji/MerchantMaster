@@ -51,8 +51,24 @@ local function statNum(stats, key)
 	return v or 0
 end
 
+local function fastStat(stats, key)
+	local v = stats[key]
+	if type(v) == "number" and v == v and v ~= math_huge and v ~= -math_huge then
+		return v
+	end
+	return 0
+end
+
 local function roundInt(v)
 	if not finiteNumber(v, true) then return 0 end
+	if v >= 0 then
+		return math_floor(v + 0.5)
+	end
+	return -math_floor(-v + 0.5)
+end
+
+local function fastRoundInt(v)
+	if type(v) ~= "number" or v ~= v then return 0 end
 	if v >= 0 then
 		return math_floor(v + 0.5)
 	end
@@ -64,14 +80,29 @@ local function round1(v)
 	return math_floor(v * 10 + 0.5) / 10
 end
 
+local function fastRound1(v)
+	if type(v) ~= "number" or v ~= v then return 0 end
+	return math_floor(v * 10 + 0.5) / 10
+end
+
+local BIT_POW2 = {
+	[0] = 1, [1] = 2, [2] = 4, [3] = 8, [4] = 16, [5] = 32,
+	[6] = 64, [7] = 128, [8] = 256, [9] = 512, [10] = 1024, [11] = 2048,
+	[12] = 4096, [13] = 8192, [14] = 16384, [15] = 32768,
+}
+
 local function hasBit(mask, bitIndex)
-	if not finiteNumber(mask, true) or mask <= 0 then return false end
-	local divisor = 2 ^ bitIndex
+	if type(mask) ~= "number" or mask <= 0 then return false end
+	local divisor = BIT_POW2[bitIndex] or (2 ^ bitIndex)
 	return (math_floor(mask / divisor) % 2) == 1
 end
 
 local function validIcon(v)
 	return readable(v) and ((type(v) == "number" and v > 0) or (type(v) == "string" and v ~= ""))
+end
+
+local function fastValidIcon(v)
+	return (type(v) == "number" and v > 0) or (type(v) == "string" and v ~= "")
 end
 
 local EMPTY_TABLE = {}
@@ -277,6 +308,14 @@ local CONST = {
 		[185] = "cooking",
 		[129] = "firstaid",
 		[40]  = "poisons",
+		-- Classic profession specializations mapped to parent profession
+		[20219] = "engineering",    -- Gnomish Engineering
+		[20222] = "engineering",    -- Goblin Engineering
+		[9788]  = "blacksmithing",  -- Armorsmithing
+		[9787]  = "blacksmithing",  -- Weaponsmithing
+		[10656] = "leatherworking", -- Dragonscale Leatherworking
+		[10658] = "leatherworking", -- Elemental Leatherworking
+		[10660] = "leatherworking", -- Tribal Leatherworking
 	},
 	PROF_KEY_TO_SKILLLINE = {
 		alchemy = 171,
@@ -306,6 +345,23 @@ local CONST = {
 		WARRIOR = true,
 		ROGUE = true,
 		HUNTER = true,
+	},
+	DUAL_WIELD_REQ_LV = {
+		ROGUE = 10,
+		WARRIOR = 20,
+		HUNTER = 20,
+	},
+	-- Armor subclass proficiencies (classID == 4):
+	-- 0:Misc (all), 1:Cloth (all), 2:Leather, 3:Mail, 4:Plate, 5:Cosmetic (INVTYPE_CLOAK only),
+	-- 6:Shield (Lv 1), 7:Libram (PALADIN), 8:Idol (DRUID), 9:Totem (SHAMAN)
+	ARMOR_SUB_CLASSES = {
+		[2] = { DRUID = true, ROGUE = true, HUNTER = true, SHAMAN = true, PALADIN = true, WARRIOR = true },
+		[3] = { HUNTER = true, SHAMAN = true, PALADIN = true, WARRIOR = true },
+		[4] = { WARRIOR = true, PALADIN = true },
+		[6] = { WARRIOR = true, PALADIN = true, SHAMAN = true },
+		[7] = { PALADIN = true },
+		[8] = { DRUID = true },
+		[9] = { SHAMAN = true },
 	},
 	CASTER_SCHOOLS = {
 		shadow = true,
@@ -345,6 +401,241 @@ function ArmoryEngine.GetDefaultSchool(classFile)
 end
 
 ---------------------------------------------------------------------------------------------------
+-- Class Eligibility & Wearability Checks (Single Source of Truth)
+---------------------------------------------------------------------------------------------------
+
+local function extractProfRankValue(v)
+	if type(v) == "number" then
+		return finiteNumber(v) and math_floor(v) or 0
+	elseif type(v) == "table" then
+		local r = finiteNumber(v.rank or v.skill or v.level)
+		return r and math_floor(r) or 0
+	elseif v == true then
+		return 1
+	end
+	return 0
+end
+
+local function lookupProfRank(profRanks, skillLineID, profKey)
+	if type(profRanks) ~= "table" then
+		return 0
+	end
+	local best = 0
+	if skillLineID and skillLineID > 0 then
+		local r = extractProfRankValue(profRanks[skillLineID])
+		if r > best then best = r end
+	end
+	local pName = profKey
+	if (not pName or pName == "") and skillLineID and skillLineID > 0 then
+		pName = CONST.SKILLLINE_TO_PROF[skillLineID]
+	end
+	if type(pName) == "string" and pName ~= "" then
+		local rRaw = extractProfRankValue(profRanks[pName])
+		if rRaw > best then best = rRaw end
+		local pLow = string_lower(pName)
+		if pLow ~= pName then
+			local rLow = extractProfRankValue(profRanks[pLow])
+			if rLow > best then best = rLow end
+		end
+		local parentSL = CONST.PROF_KEY_TO_SKILLLINE[pLow]
+		if parentSL and parentSL ~= skillLineID then
+			local rPar = extractProfRankValue(profRanks[parentSL])
+			if rPar > best then best = rPar end
+		end
+	end
+	return best
+end
+
+local function effectiveReqLevel(recOrRow)
+	if type(recOrRow) ~= "table" then
+		return 1
+	end
+	local reqLv = recOrRow.reqLv
+	if type(reqLv) == "number" and reqLv > 0 then
+		return math_floor(reqLv)
+	end
+	local ilvl = recOrRow.ilvl
+	if type(ilvl) ~= "number" or ilvl <= 0 then
+		ilvl = recOrRow.itemLevel
+	end
+	if type(ilvl) == "number" and ilvl > 5 then
+		local eff = math_floor(ilvl) - 5
+		if eff < 1 then return 1 end
+		if eff > 60 then return 60 end
+		return eff
+	end
+	return 1
+end
+
+function ArmoryEngine.GetEffectiveReqLevel(recOrRow)
+	if not readable(recOrRow) or type(recOrRow) ~= "table" then
+		return 1
+	end
+	local reqLv = finiteNumber(recOrRow.reqLv)
+	if reqLv and reqLv > 0 then
+		return math_floor(reqLv)
+	end
+	local ilvl = finiteNumber(recOrRow.ilvl) or finiteNumber(recOrRow.itemLevel)
+	if ilvl and ilvl > 5 then
+		local eff = math_floor(ilvl) - 5
+		if eff < 1 then return 1 end
+		if eff > 60 then return 60 end
+		return eff
+	end
+	return 1
+end
+
+local function isAttrsClassAble(cf, classID, allowClass, cid, sub, equipLoc, slotFilter)
+	if not cf or not classID then
+		return true
+	end
+	if allowClass and allowClass > 0 then
+		if not hasBit(allowClass, classID - 1) then
+			return false
+		end
+	end
+	if equipLoc == "INVTYPE_WEAPONOFFHAND" then
+		if not CONST.DUAL_WIELD_CLASSES[cf] then
+			return false
+		end
+	elseif slotFilter == 17 and equipLoc == "INVTYPE_WEAPON" then
+		if not CONST.DUAL_WIELD_CLASSES[cf] then
+			return false
+		end
+	end
+	if cid == 4 and sub then
+		if equipLoc == "INVTYPE_CLOAK" then
+			return (sub == 0 or sub == 1 or sub == 5)
+		end
+		if sub == 0 or sub == 1 then
+			return true
+		elseif sub == 5 then
+			return false
+		else
+			local allowed = CONST.ARMOR_SUB_CLASSES[sub]
+			if allowed then
+				return allowed[cf] == true
+			end
+		end
+	elseif cid == 2 and sub then
+		local allowed = CONST.CLASS_WEAPON_SUBS[cf]
+		if allowed and not allowed[sub] then
+			return false
+		end
+	end
+	return true
+end
+
+local function isClassAbleResolved(recOrRow, cf, classID, slotFilter)
+	if type(recOrRow) ~= "table" then
+		return false
+	end
+	if not cf or not classID then
+		return true
+	end
+	local cid = recOrRow.classID
+	if cid == nil then cid = recOrRow.cid end
+	local sub = recOrRow.subClassID
+	if sub == nil then sub = recOrRow.sub end
+	return isAttrsClassAble(cf, classID, recOrRow.allowClass, cid, sub, recOrRow.equipLoc, slotFilter)
+end
+
+function ArmoryEngine.IsClassAble(recOrRow, classFile, slotFilter)
+	if not readable(recOrRow) or type(recOrRow) ~= "table" then
+		return false
+	end
+	if not readable(classFile) or type(classFile) ~= "string" or classFile == "" then
+		return true
+	end
+	local cf = string_upper(classFile)
+	local classID = CONST.CLASS_FILE_TO_ID[cf]
+	if not classID then
+		return true
+	end
+	return isClassAbleResolved(recOrRow, cf, classID, slotFilter)
+end
+
+local function isWearableNowResolved(recOrRow, playerLv, cf, classID, profRanks, slotFilter, wornItemIDs, ownedItemIDs)
+	if not isClassAbleResolved(recOrRow, cf, classID, slotFilter) then
+		return false
+	end
+	local iid = recOrRow.itemID or recOrRow.id
+	local isWornOrOwned = (wornItemIDs and iid and wornItemIDs[iid] == true)
+		or (ownedItemIDs and iid and ownedItemIDs[iid] == true)
+	if playerLv then
+		local explicitReq = recOrRow.reqLv
+		if type(explicitReq) == "number" and explicitReq > 0 then
+			if explicitReq > playerLv then
+				return false
+			end
+		elseif not isWornOrOwned then
+			if effectiveReqLevel(recOrRow) > playerLv then
+				return false
+			end
+		end
+	end
+	if cf and playerLv then
+		local cid = recOrRow.classID
+		if cid == nil then cid = recOrRow.cid end
+		local sub = recOrRow.subClassID
+		if sub == nil then sub = recOrRow.sub end
+		if cid == 4 and type(sub) == "number" then
+			if sub == 3 and (cf == "HUNTER" or cf == "SHAMAN") and playerLv < 40 then
+				return false
+			elseif sub == 4 and (cf == "WARRIOR" or cf == "PALADIN") and playerLv < 40 then
+				return false
+			end
+		end
+		local equipLoc = recOrRow.equipLoc
+		if equipLoc == "INVTYPE_WEAPONOFFHAND" or (slotFilter == 17 and equipLoc == "INVTYPE_WEAPON") then
+			local dwReq = CONST.DUAL_WIELD_REQ_LV[cf]
+			if dwReq and playerLv < dwReq then
+				return false
+			end
+		end
+	end
+	-- Enforce equippable profession skill requirements (e.g. Engineering goggles 10504, 280310)
+	local rawReqSL = recOrRow.itemProfSkill
+	if rawReqSL == nil and recOrRow.kind == nil then
+		rawReqSL = recOrRow.profSkill
+	end
+	local reqSkillLine = (type(rawReqSL) == "number" and rawReqSL > 0) and math_floor(rawReqSL) or 0
+	local reqSkillRank = (type(recOrRow.profReq) == "number" and recOrRow.profReq > 0) and math_floor(recOrRow.profReq) or 0
+	if reqSkillLine > 0 then
+		local needRank = (reqSkillRank > 0) and reqSkillRank or 1
+		local curRank = lookupProfRank(profRanks, reqSkillLine, nil)
+		if curRank < needRank then
+			return false
+		end
+	end
+	-- Exclude BoP profession-crafted items if player lacks that profession (unless worn/owned)
+	if (recOrRow.isBoP == true or recOrRow.bop == true) and type(recOrRow.prof) == "string" and recOrRow.prof ~= "" then
+		if not isWornOrOwned then
+			local curRank = lookupProfRank(profRanks, nil, recOrRow.prof)
+			if curRank <= 0 then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+function ArmoryEngine.IsWearableNow(recOrRow, playerLevel, classFile, playerProfs, slotFilter, wornItemIDs, ownedItemIDs)
+	if not readable(recOrRow) or type(recOrRow) ~= "table" then
+		return false
+	end
+	local pLv = finiteNumber(playerLevel) and math_floor(playerLevel) or nil
+	local cf = nil
+	local classID = nil
+	if readable(classFile) and type(classFile) == "string" and classFile ~= "" then
+		cf = string_upper(classFile)
+		classID = CONST.CLASS_FILE_TO_ID[cf]
+	end
+	local profs = (readable(playerProfs) and type(playerProfs) == "table") and playerProfs or nil
+	return isWearableNowResolved(recOrRow, pLv, cf, classID, profs, slotFilter, wornItemIDs, ownedItemIDs)
+end
+
+---------------------------------------------------------------------------------------------------
 -- School Power Math
 ---------------------------------------------------------------------------------------------------
 
@@ -354,75 +645,92 @@ local function buildOtherSchoolsText(stats, excludeKey)
 	for i = 1, #CONST.SPELL_SCHOOL_ORDER do
 		local entry = CONST.SPELL_SCHOOL_ORDER[i]
 		if entry.key ~= excludeKey then
-			local v = statNum(stats, entry.key)
+			local v = fastStat(stats, entry.key)
 			if v > 0 then
 				if not parts then parts = {} end
-				parts[#parts + 1] = "+" .. tostring(roundInt(v)) .. " " .. entry.label
+				parts[#parts + 1] = "+" .. tostring(fastRoundInt(v)) .. " " .. entry.label
 			end
 		end
 	end
 	return parts and table_concat(parts, ", ") or ""
 end
 
-function ArmoryEngine.ComputeSchoolPowerValues(stats, schoolKey, equipLoc, subClassID)
-	stats = (readable(stats) and type(stats) == "table") and stats or EMPTY_TABLE
-	local sk = (readable(schoolKey) and type(schoolKey) == "string" and schoolKey ~= "") and schoolKey or "all_sp"
-
+local function computeSchoolPowerFast(stats, sk, equipLoc, subClassID)
 	if CONST.SPELL_SCHOOL_SET[sk] then
-		local basePower = statNum(stats, "sp")
-		local schoolPower = statNum(stats, sk)
+		local basePower = stats.sp or 0
+		local schoolPower = stats[sk] or 0
 		local totalPower = basePower + schoolPower
 		local otherMax = 0
-		if sk ~= "shadow" then local v = statNum(stats, "shadow"); if v > otherMax then otherMax = v end end
-		if sk ~= "fire"   then local v = statNum(stats, "fire");   if v > otherMax then otherMax = v end end
-		if sk ~= "frost"  then local v = statNum(stats, "frost");  if v > otherMax then otherMax = v end end
-		if sk ~= "arcane" then local v = statNum(stats, "arcane"); if v > otherMax then otherMax = v end end
-		if sk ~= "nature" then local v = statNum(stats, "nature"); if v > otherMax then otherMax = v end end
-		if sk ~= "holy"   then local v = statNum(stats, "holy");   if v > otherMax then otherMax = v end end
+		local v
+		if sk ~= "shadow" then v = stats.shadow; if v and v > otherMax then otherMax = v end end
+		if sk ~= "fire"   then v = stats.fire;   if v and v > otherMax then otherMax = v end end
+		if sk ~= "frost"  then v = stats.frost;  if v and v > otherMax then otherMax = v end end
+		if sk ~= "arcane" then v = stats.arcane; if v and v > otherMax then otherMax = v end end
+		if sk ~= "nature" then v = stats.nature; if v and v > otherMax then otherMax = v end end
+		if sk ~= "holy"   then v = stats.holy;   if v and v > otherMax then otherMax = v end end
 		return totalPower, basePower, schoolPower, otherMax
 	elseif sk == "healing" then
-		local basePower = statNum(stats, "sp")
-		local schoolPower = statNum(stats, "heal")
+		local basePower = stats.sp or 0
+		local schoolPower = stats.heal or 0
 		local otherMax = math_max(
-			statNum(stats, "shadow"),
-			statNum(stats, "fire"),
-			statNum(stats, "frost"),
-			statNum(stats, "arcane"),
-			statNum(stats, "nature"),
-			statNum(stats, "holy")
+			stats.shadow or 0,
+			stats.fire or 0,
+			stats.frost or 0,
+			stats.arcane or 0,
+			stats.nature or 0,
+			stats.holy or 0
 		)
 		return basePower + schoolPower, basePower, schoolPower, otherMax
 	elseif sk == "melee" then
-		local basePower = statNum(stats, "ap") + (2 * statNum(stats, "str")) + statNum(stats, "agi")
+		local basePower = (stats.ap or 0) + (2 * (stats.str or 0)) + (stats.agi or 0)
 		local allowDps = (subClassID ~= 19)
 			and (equipLoc == nil or equipLoc == "" or CONST.MELEE_WEAPON_EQUIPLOCS[equipLoc] == true)
-		local schoolPower = allowDps and math_floor(statNum(stats, "dps") * 14) or 0
+		local schoolPower = allowDps and math_floor((stats.dps or 0) * 14) or 0
 		return basePower + schoolPower, basePower, schoolPower, 0
 	elseif sk == "ranged" then
-		local basePower = statNum(stats, "rap") + statNum(stats, "ap") + (2 * statNum(stats, "agi"))
+		local basePower = (stats.rap or 0) + (stats.ap or 0) + (2 * (stats.agi or 0))
 		local allowDps = (subClassID ~= 19)
 			and (equipLoc == nil or equipLoc == "" or CONST.RANGED_WEAPON_EQUIPLOCS[equipLoc] == true)
-		local schoolPower = allowDps and math_floor(statNum(stats, "dps") * 14) or 0
+		local schoolPower = allowDps and math_floor((stats.dps or 0) * 14) or 0
 		return basePower + schoolPower, basePower, schoolPower, 0
 	elseif sk == "tank" then
-		local basePower = statNum(stats, "sta") * 10
-		local schoolPower = (statNum(stats, "def") * 3)
-			+ (statNum(stats, "dodge") * 2)
-			+ (statNum(stats, "parry") * 2)
-			+ statNum(stats, "block")
+		local basePower = (stats.sta or 0) * 10
+		local schoolPower = ((stats.def or 0) * 3)
+			+ ((stats.dodge or 0) * 2)
+			+ ((stats.parry or 0) * 2)
+			+ (stats.block or 0)
 		return basePower + schoolPower, basePower, schoolPower, 0
 	else
-		local basePower = statNum(stats, "sp")
+		local basePower = stats.sp or 0
 		local schoolPower = math_max(
-			statNum(stats, "shadow"),
-			statNum(stats, "fire"),
-			statNum(stats, "frost"),
-			statNum(stats, "arcane"),
-			statNum(stats, "nature"),
-			statNum(stats, "holy")
+			stats.shadow or 0,
+			stats.fire or 0,
+			stats.frost or 0,
+			stats.arcane or 0,
+			stats.nature or 0,
+			stats.holy or 0
 		)
 		return basePower, basePower, schoolPower, schoolPower
 	end
+end
+
+function ArmoryEngine.ComputeSchoolPowerValues(stats, schoolKey, equipLoc, subClassID)
+	stats = (readable(stats) and type(stats) == "table") and stats or EMPTY_TABLE
+	local sk = (readable(schoolKey) and type(schoolKey) == "string" and schoolKey ~= "") and schoolKey or "all_sp"
+	if CONST.SPELL_SCHOOL_SET[sk] then
+		local basePower = fastStat(stats, "sp")
+		local schoolPower = fastStat(stats, sk)
+		local totalPower = basePower + schoolPower
+		local otherMax = 0
+		if sk ~= "shadow" then local v = fastStat(stats, "shadow"); if v > otherMax then otherMax = v end end
+		if sk ~= "fire"   then local v = fastStat(stats, "fire");   if v > otherMax then otherMax = v end end
+		if sk ~= "frost"  then local v = fastStat(stats, "frost");  if v > otherMax then otherMax = v end end
+		if sk ~= "arcane" then local v = fastStat(stats, "arcane"); if v > otherMax then otherMax = v end end
+		if sk ~= "nature" then local v = fastStat(stats, "nature"); if v > otherMax then otherMax = v end end
+		if sk ~= "holy"   then local v = fastStat(stats, "holy");   if v > otherMax then otherMax = v end end
+		return totalPower, basePower, schoolPower, otherMax
+	end
+	return computeSchoolPowerFast(stats, sk, equipLoc, subClassID)
 end
 
 function ArmoryEngine.ComputeSchoolPower(stats, schoolKey, equipLoc, subClassID)
@@ -532,9 +840,8 @@ local function cloneStats(src)
 	local out = {}
 	if type(src) == "table" then
 		for k, v in pairs(src) do
-			local n = finiteNumber(v, true)
-			if n and n ~= 0 then
-				out[k] = n
+			if type(v) == "number" and v == v and v ~= 0 and v ~= math_huge and v ~= -math_huge then
+				out[k] = v
 			end
 		end
 	end
@@ -544,26 +851,25 @@ end
 local function addStatsInPlace(dst, add)
 	if type(add) ~= "table" then return dst end
 	for k, v in pairs(add) do
-		local n = finiteNumber(v, true)
-		if n and n ~= 0 then
-			dst[k] = (dst[k] or 0) + n
+		if type(v) == "number" and v == v and v ~= 0 and v ~= math_huge and v ~= -math_huge then
+			dst[k] = (dst[k] or 0) + v
 		end
 	end
 	return dst
 end
 
 local function makeVariantKey(itemID, itemLevel, suffixID)
-	local dbMod = ns.ArmoryDB
-	if dbMod and type(dbMod.MakeKey) == "function" then
-		local ok, k = pcall(dbMod.MakeKey, itemID, itemLevel or 0, suffixID or 0)
-		if ok and readable(k) and type(k) == "string" and k ~= "" then
-			return k
-		end
-	end
 	local ilvl = tonumber(itemLevel) or 0
 	local sfx = tonumber(suffixID) or 0
 	if ilvl == 0 and sfx == 0 then
 		return tostring(itemID)
+	end
+	local dbMod = ns.ArmoryDB
+	if dbMod and type(dbMod.MakeKey) == "function" then
+		local k = dbMod.MakeKey(itemID, ilvl, sfx)
+		if type(k) == "string" and k ~= "" then
+			return k
+		end
 	end
 	return tostring(itemID) .. ":" .. tostring(ilvl) .. ":" .. tostring(sfx)
 end
@@ -940,7 +1246,11 @@ local function parseScanTooltip(cleanLink)
 end
 
 local function refineDynItemStats(id, rec, baseStats)
-	if not (rec and finiteNumber(rec.dynFlags) and rec.dynFlags > 0) then
+	if not rec then
+		return baseStats, false
+	end
+	local df = rec.dynFlags
+	if type(df) ~= "number" or df <= 0 then
 		return baseStats, false
 	end
 	if not id or not isItemDataCached(id) then
@@ -966,9 +1276,9 @@ end
 
 local function parseItemStatsDirect(link, itemID, suffixID, overrideIlvl, allowTooltip)
 	if not readable(link) then link = nil end
-	local id = finiteNumber(itemID) and math_floor(itemID) or nil
-	local sfx = finiteNumber(suffixID, true) and math_floor(suffixID) or nil
-	local ilvl = finiteNumber(overrideIlvl) and math_floor(overrideIlvl) or nil
+	local id = (type(itemID) == "number" and itemID > 0) and math_floor(itemID) or nil
+	local sfx = (type(suffixID) == "number" and suffixID == suffixID) and math_floor(suffixID) or nil
+	local ilvl = (type(overrideIlvl) == "number" and overrideIlvl >= 0) and math_floor(overrideIlvl) or nil
 
 	local dataMod = ns.ArmoryData
 	if dataMod and type(dataMod.EnsureLoaded) == "function" and (not dataMod.IsLoaded or not dataMod.IsLoaded()) then
@@ -992,7 +1302,7 @@ local function parseItemStatsDirect(link, itemID, suffixID, overrideIlvl, allowT
 	-- Fast path: pre-baked WoW Forever DB2 stats (zero clones when sfx == 0; zero tooltips in bulk)
 	local rec = (dataMod and type(dataMod.GetItem) == "function" and id) and dataMod.GetItem(id) or nil
 	local baseFallbackStats = nil
-	if readable(rec) and type(rec) == "table" then
+	if type(rec) == "table" then
 		local baseStats, didDyn = refineDynItemStats(id, rec, rec.stats)
 		local hasSfx = (sfx ~= nil and sfx ~= 0)
 		if not hasSfx then
@@ -1001,8 +1311,8 @@ local function parseItemStatsDirect(link, itemID, suffixID, overrideIlvl, allowT
 		local stats = didDyn and baseStats or cloneStats(baseStats)
 		local suffixApplied = true
 		if type(dataMod.GetSuffixStats) == "function" then
-			local okSfx, sfxStats = pcall(dataMod.GetSuffixStats, id, sfx, ilvl or rec.ilvl)
-			if okSfx and readable(sfxStats) and type(sfxStats) == "table" then
+			local sfxStats = dataMod.GetSuffixStats(id, sfx, ilvl or rec.ilvl)
+			if type(sfxStats) == "table" then
 				addStatsInPlace(stats, sfxStats)
 			else
 				suffixApplied = false
@@ -1238,31 +1548,48 @@ local function resolveItemBasicInfo(itemID, link, noServerQuery)
 	local ilvl = rec and rec.ilvl or (deMeta and deMeta.ilvl) or nil
 	local reqLv = rec and rec.reqLv or nil
 	local equipLoc = rec and rec.equipLoc or (deMeta and deMeta.eq) or nil
-	local icon = (rec and validIcon(rec.icon)) and rec.icon or nil
+	local icon = (rec and fastValidIcon(rec.icon)) and rec.icon or nil
 	local classID = rec and rec.cid or (deMeta and deMeta.c) or nil
 	local subClassID = rec and rec.sub or (deMeta and deMeta.sc) or nil
-	local setID = (rec and finiteNumber(rec.setID) and rec.setID > 0) and math_floor(rec.setID) or 0
+	local setID = (rec and type(rec.setID) == "number" and rec.setID > 0) and math_floor(rec.setID) or 0
 	local bop = rec and rec.bop or nil
 	local allowClass = rec and rec.allowClass or nil
-	local profSkill = (rec and finiteNumber(rec.profSkill) and rec.profSkill > 0) and math_floor(rec.profSkill) or 0
-	local profReq = (rec and finiteNumber(rec.profReq) and rec.profReq > 0) and math_floor(rec.profReq) or 0
-	local useText = (rec and readable(rec.useText) and type(rec.useText) == "string" and rec.useText ~= "") and rec.useText or nil
-	local wandDps = (rec and finiteNumber(rec.wandDps) and rec.wandDps > 0) and rec.wandDps or nil
+	local profSkill = (rec and type(rec.profSkill) == "number" and rec.profSkill > 0) and math_floor(rec.profSkill) or 0
+	local profReq = (rec and type(rec.profReq) == "number" and rec.profReq > 0) and math_floor(rec.profReq) or 0
+	local useText = (rec and type(rec.useText) == "string" and rec.useText ~= "") and rec.useText or nil
+	local wandDps = (rec and type(rec.wandDps) == "number" and rec.wandDps > 0) and rec.wandDps or nil
 
-	if not noServerQuery and (not name or not equipLoc or not icon or not quality) and (link or itemID) then
-		local cItem = readable(_G.C_Item) and type(_G.C_Item) == "table" and _G.C_Item or nil
-		local getInfo = (cItem and cItem.GetItemInfo) or _G.GetItemInfo
-		if type(getInfo) == "function" then
-			local ok, gName, _, gQual, gIlvl, gMinLv, _, _, _, gEquipLoc, gIcon, _, gCls, gSub = pcall(getInfo, link or itemID)
-			if ok then
-				if not name and readable(gName) and type(gName) == "string" and gName ~= "" then name = gName end
-				if not quality and finiteNumber(gQual) then quality = math_floor(gQual) end
-				if not ilvl and finiteNumber(gIlvl) then ilvl = math_floor(gIlvl) end
-				if not reqLv and finiteNumber(gMinLv) then reqLv = math_floor(gMinLv) end
-				if (not equipLoc or equipLoc == "") and readable(gEquipLoc) and type(gEquipLoc) == "string" then equipLoc = gEquipLoc end
-				if not icon and validIcon(gIcon) then icon = gIcon end
-				if not classID and finiteNumber(gCls) then classID = math_floor(gCls) end
-				if not subClassID and finiteNumber(gSub) then subClassID = math_floor(gSub) end
+	local needDetails = (not name or not equipLoc or equipLoc == "" or not icon or not quality or not ilvl or not reqLv)
+	local cItem = nil
+	if needDetails and (link or itemID) then
+		cItem = readable(_G.C_Item) and type(_G.C_Item) == "table" and _G.C_Item or nil
+		local allowGetInfo = (not noServerQuery)
+		if not allowGetInfo and itemID and cItem and type(cItem.IsItemDataCachedByID) == "function" then
+			local okC, cached = pcall(cItem.IsItemDataCachedByID, itemID)
+			if okC and readable(cached) and cached == true then
+				allowGetInfo = true
+			end
+		end
+		if allowGetInfo then
+			local getInfo = (cItem and cItem.GetItemInfo) or _G.GetItemInfo
+			if type(getInfo) == "function" then
+				local ok, gName, _, gQual, gIlvl, gMinLv, _, _, _, gEquipLoc, gIcon, _, gCls, gSub = pcall(getInfo, link or itemID)
+				if ok then
+					if not name and readable(gName) and type(gName) == "string" and gName ~= "" then name = gName end
+					if not quality and finiteNumber(gQual) then quality = math_floor(gQual) end
+					if not ilvl and finiteNumber(gIlvl) then ilvl = math_floor(gIlvl) end
+					if not reqLv and finiteNumber(gMinLv) then reqLv = math_floor(gMinLv) end
+					if (not equipLoc or equipLoc == "") and readable(gEquipLoc) and type(gEquipLoc) == "string" then equipLoc = gEquipLoc end
+					if not icon and validIcon(gIcon) then icon = gIcon end
+					if not classID and finiteNumber(gCls) then classID = math_floor(gCls) end
+					if not subClassID and finiteNumber(gSub) then subClassID = math_floor(gSub) end
+				end
+			end
+		end
+		if not name and itemID and cItem and type(cItem.GetItemNameByID) == "function" then
+			local okN, gName = pcall(cItem.GetItemNameByID, itemID)
+			if okN and readable(gName) and type(gName) == "string" and gName ~= "" then
+				name = gName
 			end
 		end
 	end
@@ -1272,7 +1599,7 @@ local function resolveItemBasicInfo(itemID, link, noServerQuery)
 	end
 
 	if (not equipLoc or equipLoc == "" or not icon or not classID) and itemID then
-		local cItem = readable(_G.C_Item) and type(_G.C_Item) == "table" and _G.C_Item or nil
+		cItem = cItem or (readable(_G.C_Item) and type(_G.C_Item) == "table" and _G.C_Item or nil)
 		local getInst = (cItem and cItem.GetItemInfoInstant) or _G.GetItemInfoInstant
 		if type(getInst) == "function" then
 			local ok, _, _, _, iEquipLoc, iIcon, iCls, iSub = pcall(getInst, itemID)
@@ -1505,7 +1832,9 @@ function ArmoryEngine.ReadEquippedGear(schoolKey, classFile)
 	}
 end
 
-local function computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, candidateItemID, classFile, slotID)
+local filterSortCache = setmetatable({}, { __mode = "k" })
+
+local function computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, candidateItemID, classFile, slotID, playerLevel)
 	local cand = finiteNumber(candTotal, true) or 0
 	if not readable(equipLoc) or type(equipLoc) ~= "string" or equipLoc == "" or CONST.COSMETIC_EQUIPLOCS[equipLoc] then
 		return 0, nil, nil, false
@@ -1567,13 +1896,18 @@ local function computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, 
 				or (readable(equippedState) and type(equippedState) == "table" and equippedState.classFile)
 				or nil
 			if cf and CONST.DUAL_WIELD_CLASSES[cf] then
-				if slotID == 17 then
-					target, targetSlotID = s17, 17
-				elseif slotID == nil then
-					local p16 = (s16 and finiteNumber(s16.totalPower, true)) or 0
-					local p17 = (s17 and finiteNumber(s17.totalPower, true)) or 0
-					if p17 < p16 then
+				local dwReq = CONST.DUAL_WIELD_REQ_LV[cf]
+				local pLv = finiteNumber(playerLevel) and math_floor(playerLevel) or nil
+				local canDW = (not pLv) or (not dwReq) or (pLv >= dwReq)
+				if canDW then
+					if slotID == 17 then
 						target, targetSlotID = s17, 17
+					elseif slotID == nil then
+						local p16 = (s16 and finiteNumber(s16.totalPower, true)) or 0
+						local p17 = (s17 and finiteNumber(s17.totalPower, true)) or 0
+						if p17 < p16 then
+							target, targetSlotID = s17, 17
+						end
 					end
 				end
 			end
@@ -1607,34 +1941,172 @@ local function computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, 
 	return cand - wornPwr, sid, target and target.name or nil, hasEnch
 end
 
-function ArmoryEngine.ComputeSlotDeltaValues(arg1, arg2, arg3, arg4, arg5, arg6)
+function ArmoryEngine.ComputeSlotDeltaValues(arg1, arg2, arg3, arg4, arg5, arg6, arg7)
 	if type(arg1) == "table" then
 		local candStats = arg1
 		local wornStats = arg2
 		local schoolKey = arg3
 		local slotID = finiteNumber(arg4) and math_floor(arg4) or nil
 		local classToken = arg5
+		local playerLevel = arg6
 		local slotEquipLoc = (type(arg4) == "string" and arg4) or (slotID and CONST.SLOT_TO_EQUIPLOC[slotID]) or nil
 		local candTotal = ArmoryEngine.ComputeSchoolPowerValues(candStats, schoolKey, slotEquipLoc)
 		if readable(wornStats) and type(wornStats) == "table" and type(wornStats.slots) == "table" then
-			return computeSlotDeltaFromEquipped(slotEquipLoc, candTotal, wornStats, nil, classToken, slotID)
+			return computeSlotDeltaFromEquipped(slotEquipLoc, candTotal, wornStats, nil, classToken, slotID, playerLevel)
 		end
 		local wornTotal = (readable(wornStats) and type(wornStats) == "table")
 			and ArmoryEngine.ComputeSchoolPowerValues(wornStats, schoolKey, slotEquipLoc) or 0
 		return candTotal - wornTotal, slotID, nil, false
 	end
-	return computeSlotDeltaFromEquipped(arg1, arg2, arg3, arg4, arg5, arg6)
+	return computeSlotDeltaFromEquipped(arg1, arg2, arg3, arg4, arg5, arg6, arg7)
 end
 
-function ArmoryEngine.ComputeSlotDelta(equipLoc, candTotal, equippedState, candidateItemID, classFile, slotID)
+function ArmoryEngine.ComputeSlotDelta(equipLoc, candTotal, equippedState, candidateItemID, classFile, slotID, playerLevel)
 	local delta, targetSlotID, replacedName, enchantLoss =
-		computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, candidateItemID, classFile, slotID)
+		computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, candidateItemID, classFile, slotID, playerLevel)
 	return {
 		delta = delta,
 		targetSlotID = targetSlotID,
 		replacedName = replacedName,
 		enchantLoss = enchantLoss,
 	}
+end
+
+local function buildEquippedDeltaSpec(eq, cf, pLv)
+	local slotCache = {}
+	for eqLoc in pairs(CONST.EQUIPLOC_SLOTS) do
+		if eqLoc ~= "INVTYPE_FINGER" and eqLoc ~= "INVTYPE_TRINKET" then
+			local negWorn, tSlot, repName, hasEnch =
+				computeSlotDeltaFromEquipped(eqLoc, 0, eq, nil, cf, nil, pLv)
+			slotCache[eqLoc] = {
+				wornPwr = -negWorn,
+				targetSlotID = tSlot,
+				replacedName = repName,
+				enchantLoss = hasEnch == true,
+			}
+		end
+	end
+
+	local eqSlots = (type(eq) == "table" and type(eq.slots) == "table") and eq.slots or EMPTY_TABLE
+	local function makeDualSpec(slotA, slotB)
+		local sA = eqSlots[slotA]
+		local sB = eqSlots[slotB]
+		local pA = (sA and finiteNumber(sA.totalPower, true)) or 0
+		local pB = (sB and finiteNumber(sB.totalPower, true)) or 0
+		local specA = {
+			itemID = sA and sA.itemID or nil,
+			wornPwr = pA,
+			targetSlotID = slotA,
+			replacedName = sA and sA.name or nil,
+			enchantLoss = (sA and (sA.enchantID or 0) > 0) and true or false,
+		}
+		local specB = {
+			itemID = sB and sB.itemID or nil,
+			wornPwr = pB,
+			targetSlotID = slotB,
+			replacedName = sB and sB.name or nil,
+			enchantLoss = (sB and (sB.enchantID or 0) > 0) and true or false,
+		}
+		return specA, specB, (pA <= pB) and specA or specB
+	end
+	local fA, fB, fDef = makeDualSpec(11, 12)
+	local tA, tB, tDef = makeDualSpec(13, 14)
+	return {
+		slotCache = slotCache,
+		fA = fA, fB = fB, fDef = fDef,
+		tA = tA, tB = tB, tDef = tDef,
+	}
+end
+
+local function computeDeltaFromSpec(deltaSpec, eqLoc, tp, itemID)
+	local spec = eqLoc and deltaSpec.slotCache[eqLoc] or nil
+	if spec then
+		return tp - spec.wornPwr, spec.targetSlotID, spec.replacedName, spec.enchantLoss
+	elseif eqLoc == "INVTYPE_FINGER" then
+		local fA, fB = deltaSpec.fA, deltaSpec.fB
+		local mA = (itemID ~= nil and itemID == fA.itemID)
+		local mB = (itemID ~= nil and itemID == fB.itemID)
+		local pick = (mA and not mB) and fA or ((mB and not mA) and fB or deltaSpec.fDef)
+		return tp - pick.wornPwr, pick.targetSlotID, pick.replacedName, pick.enchantLoss
+	elseif eqLoc == "INVTYPE_TRINKET" then
+		local tA, tB = deltaSpec.tA, deltaSpec.tB
+		local mA = (itemID ~= nil and itemID == tA.itemID)
+		local mB = (itemID ~= nil and itemID == tB.itemID)
+		local pick = (mA and not mB) and tA or ((mB and not mA) and tB or deltaSpec.tDef)
+		return tp - pick.wornPwr, pick.targetSlotID, pick.replacedName, pick.enchantLoss
+	end
+	return 0, nil, nil, false
+end
+
+function ArmoryEngine.RecomputeEquippedDeltas(catalogResult, schoolKey, classFile, playerLevel)
+	if not readable(catalogResult) or type(catalogResult) ~= "table" then
+		return nil
+	end
+	local cf = resolvePlayerClassFile(
+		classFile or catalogResult.playerClass or (catalogResult.equipped and catalogResult.equipped.classFile)
+	)
+	local sk = (readable(schoolKey) and type(schoolKey) == "string" and schoolKey ~= "") and schoolKey
+		or (catalogResult.summary and catalogResult.summary.schoolKey)
+		or (catalogResult.equipped and catalogResult.equipped.schoolKey)
+		or ArmoryEngine.GetDefaultSchool(cf)
+	local pLv = finiteNumber(playerLevel) and math_floor(playerLevel) or nil
+	if not pLv and type(_G.UnitLevel) == "function" then
+		local okLv, lv = pcall(_G.UnitLevel, "player")
+		if okLv and finiteNumber(lv) and lv > 0 then
+			pLv = math_floor(lv)
+		end
+	end
+
+	local eq = ArmoryEngine.ReadEquippedGear(sk, cf)
+	catalogResult.equipped = eq
+	local rows = catalogResult.rows
+	if type(rows) == "table" then
+		local deltaSpec = buildEquippedDeltaSpec(eq, cf, pLv)
+		local slotCache = deltaSpec.slotCache
+		local fA, fB, fDef = deltaSpec.fA, deltaSpec.fB, deltaSpec.fDef
+		local tA, tB, tDef = deltaSpec.tA, deltaSpec.tB, deltaSpec.tDef
+
+		for i = 1, #rows do
+			local row = rows[i]
+			if type(row) == "table" then
+				local eqLoc = row.equipLoc
+				local tp = row.totalPower or 0
+				local spec = eqLoc and slotCache[eqLoc] or nil
+				if spec then
+					row.delta = tp - spec.wornPwr
+					row.targetSlotID = spec.targetSlotID
+					row.replacedName = spec.replacedName
+					row.enchantLoss = spec.enchantLoss
+				elseif eqLoc == "INVTYPE_FINGER" then
+					local rid = row.itemID
+					local mA = (rid ~= nil and rid == fA.itemID)
+					local mB = (rid ~= nil and rid == fB.itemID)
+					local pick = (mA and not mB) and fA or ((mB and not mA) and fB or fDef)
+					row.delta = tp - pick.wornPwr
+					row.targetSlotID = pick.targetSlotID
+					row.replacedName = pick.replacedName
+					row.enchantLoss = pick.enchantLoss
+				elseif eqLoc == "INVTYPE_TRINKET" then
+					local rid = row.itemID
+					local mA = (rid ~= nil and rid == tA.itemID)
+					local mB = (rid ~= nil and rid == tB.itemID)
+					local pick = (mA and not mB) and tA or ((mB and not mA) and tB or tDef)
+					row.delta = tp - pick.wornPwr
+					row.targetSlotID = pick.targetSlotID
+					row.replacedName = pick.replacedName
+					row.enchantLoss = pick.enchantLoss
+				else
+					row.delta = 0
+					row.targetSlotID = nil
+					row.replacedName = nil
+					row.enchantLoss = false
+				end
+			end
+		end
+		filterSortCache[rows] = nil
+	end
+	catalogResult.equipDeltaEpoch = (finiteNumber(catalogResult.equipDeltaEpoch) and math_floor(catalogResult.equipDeltaEpoch) or 0) + 1
+	return eq
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -1713,9 +2185,10 @@ local function resolveCharKey(ctx)
 	return "default"
 end
 
--- Lazily cached recipe indexes keyed by (ns.RECIPES reference, #ns.RECIPES)
+-- Lazily cached recipe indexes keyed by (ns.RECIPES reference, #ns.RECIPES, ArmoryData.IsLoaded)
 local cachedRecipesRef = nil
 local cachedRecipesLen = -1
+local cachedRecipesLoaded = false
 local cachedRecipeIndex = nil
 
 local function getRecipeIndex()
@@ -1723,33 +2196,53 @@ local function getRecipeIndex()
 	if type(recipes) ~= "table" then
 		return { bySpellID = EMPTY_TABLE, byOutputItemID = EMPTY_TABLE, craftList = EMPTY_TABLE, enchRecipes = EMPTY_TABLE }
 	end
+	local dataMod = ns.ArmoryData
+	local isDataLoaded = (dataMod ~= nil and type(dataMod.IsLoaded) == "function" and dataMod.IsLoaded() == true)
 	local curLen = #recipes
-	if cachedRecipeIndex and cachedRecipesRef == recipes and cachedRecipesLen == curLen then
+	if cachedRecipeIndex and cachedRecipesRef == recipes and cachedRecipesLen == curLen and cachedRecipesLoaded == isDataLoaded then
 		return cachedRecipeIndex
 	end
+	local fnGetItem = (isDataLoaded and type(dataMod.GetItem) == "function") and dataMod.GetItem or nil
+	local fnResolveCls = (type(ns.ResolveItemClassID) == "function") and ns.ResolveItemClassID or nil
+	local deMetaTbl = ns.DE_ITEM_META
 	local bySpellID = {}
 	local byOutputItemID = {}
 	local craftList = {}
 	local enchRecipes = {}
 	for _, r in pairs(recipes) do
-		if readable(r) and type(r) == "table" then
-			local spid = finiteNumber(r.spellID) and math_floor(r.spellID) or nil
-			if spid and spid > 0 and not bySpellID[spid] then
+		if type(r) == "table" then
+			local spid = (type(r.spellID) == "number" and r.spellID > 0) and math_floor(r.spellID) or nil
+			if spid and not bySpellID[spid] then
 				bySpellID[spid] = r
 			end
 			if r.isEnchant then
 				enchRecipes[#enchRecipes + 1] = r
 			else
-				local outID = finiteNumber(r.outputItemID) and math_floor(r.outputItemID) or nil
-				if outID and outID > 0 and not byOutputItemID[outID] then
+				local outID = (type(r.outputItemID) == "number" and r.outputItemID > 0) and math_floor(r.outputItemID) or nil
+				if outID and not byOutputItemID[outID] then
 					byOutputItemID[outID] = r
-					craftList[#craftList + 1] = r
+					local keep = true
+					if fnGetItem then
+						local rec = fnGetItem(outID)
+						if rec then
+							local eq = rec.equipLoc
+							keep = (eq ~= nil and eq ~= "" and CONST.EQUIPLOC_SLOTS[eq] ~= nil and not CONST.COSMETIC_EQUIPLOCS[eq])
+						else
+							local dm = deMetaTbl and deMetaTbl[outID] or nil
+							local cls = (dm and dm.c) or (fnResolveCls and fnResolveCls(outID)) or nil
+							keep = (cls == 2 or cls == 4)
+						end
+					end
+					if keep then
+						craftList[#craftList + 1] = r
+					end
 				end
 			end
 		end
 	end
 	cachedRecipesRef = recipes
 	cachedRecipesLen = curLen
+	cachedRecipesLoaded = isDataLoaded
 	cachedRecipeIndex = {
 		bySpellID = bySpellID,
 		byOutputItemID = byOutputItemID,
@@ -1762,9 +2255,10 @@ end
 local function computeRecipeCraftCost(recipe)
 	if type(recipe) ~= "table" then return nil end
 	local reagents = nil
-	if type(ns.ResolveRecipeReagents) == "function" then
-		local ok, r = pcall(ns.ResolveRecipeReagents, recipe)
-		if ok and readable(r) and type(r) == "table" then
+	local resolveFn = ns.ResolveRecipeReagents
+	if type(resolveFn) == "function" then
+		local r = resolveFn(recipe)
+		if type(r) == "table" then
 			reagents = r
 		end
 	end
@@ -1774,9 +2268,11 @@ local function computeRecipeCraftCost(recipe)
 	if type(reagents) ~= "table" or #reagents == 0 then
 		return nil
 	end
-	if type(ns.GetReagentUnitCost) == "function" then
+	local unitCostFn = ns.GetReagentUnitCost
+	if type(unitCostFn) == "function" then
 		local sum = 0
-		local numMade = (finiteNumber(recipe.numMade) and recipe.numMade > 0) and recipe.numMade or 1
+		local nm = recipe.numMade
+		local numMade = (type(nm) == "number" and nm > 0) and nm or 1
 		for i = 1, #reagents do
 			local pair = reagents[i]
 			local rid = pair and (pair[1] or pair.itemID)
@@ -1784,8 +2280,8 @@ local function computeRecipeCraftCost(recipe)
 			if not rid or rqty <= 0 then
 				return nil
 			end
-			local okU, unitCost = pcall(ns.GetReagentUnitCost, rid)
-			if not okU or not finiteNumber(unitCost) then
+			local unitCost = unitCostFn(rid)
+			if type(unitCost) ~= "number" or unitCost ~= unitCost or unitCost < 0 or unitCost == math_huge then
 				return nil
 			end
 			sum = sum + (unitCost * rqty)
@@ -1793,9 +2289,10 @@ local function computeRecipeCraftCost(recipe)
 		local cost = math_floor((sum / numMade) + 0.5)
 		return (cost > 0) and cost or nil
 	end
-	if type(ns.ComputeCraftCost) == "function" then
-		local ok, cost = pcall(ns.ComputeCraftCost, reagents, recipe.numMade or 1, recipe.outputItemID)
-		if ok and finiteNumber(cost) and cost > 0 then
+	local craftCostFn = ns.ComputeCraftCost
+	if type(craftCostFn) == "function" then
+		local cost = craftCostFn(reagents, recipe.numMade or 1, recipe.outputItemID)
+		if type(cost) == "number" and cost == cost and cost > 0 and cost ~= math_huge then
 			return math_floor(cost + 0.5)
 		end
 	end
@@ -1803,34 +2300,36 @@ local function computeRecipeCraftCost(recipe)
 end
 
 local function resolveWandDps(rec, stats, equipLoc, subClassID)
-	if rec and finiteNumber(rec.wandDps) and rec.wandDps > 0 then
-		return rec.wandDps
+	if rec then
+		local rwd = rec.wandDps
+		if rwd and rwd > 0 then
+			return rwd
+		end
 	end
-	if type(stats) == "table" then
-		local wd = statNum(stats, "wandDps")
-		if wd > 0 then return wd end
+	if stats then
+		local wd = stats.wandDps
+		if wd and wd > 0 then return wd end
 		if equipLoc == "INVTYPE_RANGEDRIGHT" and subClassID == 19 then
-			local d = statNum(stats, "dps")
-			if d > 0 then return d end
+			local d = stats.dps
+			if d and d > 0 then return d end
 		end
 	end
 	return nil
 end
 
 local function computeUtilityAndBiSScore(stats, schoolKey, totalPower, wandDps, useText, equipLoc, subClassID)
-	local divs = ArmoryEngine.COMBAT_RATING_DIVISORS
-	local hit = statNum(stats, "hit")
-	local crit = statNum(stats, "crit")
-	local haste = statNum(stats, "haste")
-	local expVal = statNum(stats, "exp") + statNum(stats, "expertise")
-	local mp5 = statNum(stats, "mp5")
-	local undeadSp = statNum(stats, "undeadSp")
-	local undeadAp = statNum(stats, "undeadAp")
+	local hit = stats.hit or 0
+	local crit = stats.crit or 0
+	local haste = stats.haste or 0
+	local expVal = (stats.exp or 0) + (stats.expertise or 0)
+	local mp5 = stats.mp5 or 0
+	local undeadSp = stats.undeadSp or 0
+	local undeadAp = stats.undeadAp or 0
 
-	local hitPct = hit / divs.hit
-	local critPct = crit / divs.crit
-	local hastePct = haste / divs.haste
-	local expPct = expVal / divs.expertise
+	local hitPct = hit * 0.1
+	local critPct = crit / 14
+	local hastePct = haste * 0.1
+	local expPct = expVal * 0.1
 
 	local score = totalPower
 	local isCaster = CONST.CASTER_SCHOOLS[schoolKey] == true
@@ -1839,15 +2338,15 @@ local function computeUtilityAndBiSScore(stats, schoolKey, totalPower, wandDps, 
 	elseif schoolKey == "tank" then
 		score = score + (hitPct * 15) + (critPct * 10) + (expPct * 15)
 	elseif schoolKey == "healing" then
-		score = score + (critPct * 10) + (hastePct * 10) + (mp5 * 2) + (statNum(stats, "int") * 0.3)
+		score = score + (critPct * 10) + (hastePct * 10) + (mp5 * 2) + ((stats.int or 0) * 0.3)
 	else
-		score = score + (hitPct * 14) + (critPct * 10) + (hastePct * 10) + (mp5 * 0.5) + (undeadSp * 0.5) + (statNum(stats, "int") * 0.25)
+		score = score + (hitPct * 14) + (critPct * 10) + (hastePct * 10) + (mp5 * 0.5) + (undeadSp * 0.5) + ((stats.int or 0) * 0.25)
 		if wandDps and wandDps > 0 and equipLoc == "INVTYPE_RANGEDRIGHT" and (subClassID == 19 or subClassID == nil) then
 			score = score + (wandDps * 0.25)
 		end
 	end
 
-	local hasUse = (type(useText) == "string" and useText ~= "")
+	local hasUse = (useText ~= nil and useText ~= "")
 	if hasUse and equipLoc == "INVTYPE_TRINKET" then
 		score = score + 15
 	end
@@ -1861,7 +2360,11 @@ local function computeUtilityAndBiSScore(stats, schoolKey, totalPower, wandDps, 
 		isSpecialUtility = true
 	end
 
-	return roundInt(score), isSpecialUtility, round1(hitPct), round1(critPct), round1(hastePct)
+	local bisInt = (score >= 0) and math_floor(score + 0.5) or -math_floor(-score + 0.5)
+	return bisInt, isSpecialUtility,
+		(hitPct > 0) and (math_floor(hitPct * 10 + 0.5) / 10) or 0,
+		(critPct > 0) and (math_floor(critPct * 10 + 0.5) / 10) or 0,
+		(hastePct > 0) and (math_floor(hastePct * 10 + 0.5) / 10) or 0
 end
 
 local searchParts = {}
@@ -1906,16 +2409,50 @@ local function buildSearchLower(name, slotLabel, costSource, setName, itemID, st
 	return string_lower(table_concat(searchParts, " ", 1, n))
 end
 
-local function finalizeCandidateRow(row, stats, schoolKey, dataMod)
+local function getRowSetName(row)
+	local sn = row.setName
+	if sn ~= nil then
+		return sn
+	end
+	local sid = row.setID
+	if sid and sid > 0 and row.itemID then
+		local dm = ns.ArmoryData
+		if dm and type(dm.GetSetForItem) == "function" then
+			local sr = dm.GetSetForItem(row.itemID)
+			if sr and sr.name then
+				row.setName = sr.name
+				return sr.name
+			end
+		end
+	end
+	row.setName = ""
+	return ""
+end
+
+local function getRowSearchLower(row)
+	local hay = row._searchLower
+	if hay ~= nil then
+		return hay
+	end
+	local setName = getRowSetName(row)
+	hay = buildSearchLower(
+		row.name, row.slotLabel, row.costSource, setName, row.itemID,
+		row.stats, row.wandDps, row.otherMax, row.useText, row.text
+	)
+	row._searchLower = hay
+	return hay
+end
+
+local function finalizeCandidateRow(row, stats, schoolKey)
 	local equipLoc = row.equipLoc or ""
 	local slotLabel = CONST.EQUIPLOC_LABELS[equipLoc] or ""
 	row.slotIDs = CONST.EQUIPLOC_SLOTS[equipLoc] or EMPTY_TABLE
 	row.slotLabel = slotLabel
-	row._slotLower = CONST.SLOT_LABEL_LOWER[slotLabel] or string_lower(slotLabel)
-	row._nameLower = string_lower(row.name or "")
+	row._slotLower = CONST.SLOT_LABEL_LOWER[slotLabel] or ""
 	row._schoolKey = schoolKey
 
-	local costCopper = finiteNumber(row.costCopper) and math_floor(row.costCopper + 0.5) or nil
+	local cc = row.costCopper
+	local costCopper = (type(cc) == "number" and cc == cc and cc >= 0 and cc ~= math_huge) and math_floor(cc + 0.5) or nil
 	row.costCopper = costCopper
 	local totalPower = row.totalPower or 0
 	if costCopper and costCopper > 0 and totalPower > 0 then
@@ -1930,30 +2467,20 @@ local function finalizeCandidateRow(row, stats, schoolKey, dataMod)
 	row.hitPct = hitPct
 	row.critPct = critPct
 	row.hastePct = hastePct
-	row.sta = roundInt(statNum(stats, "sta"))
-	row.int = roundInt(statNum(stats, "int"))
-
-	local setName = ""
-	if row.setID and row.setID > 0 and dataMod and type(dataMod.GetSetForItem) == "function" then
-		local setRec = dataMod.GetSetForItem(row.itemID)
-		if setRec and setRec.name then
-			setName = setRec.name
-		end
-	end
-	row.setName = setName
-	row._setLower = (setName ~= "") and string_lower(setName) or ""
-	row._searchLower = buildSearchLower(
-		row.name, slotLabel, row.costSource, setName, row.itemID,
-		stats, row.wandDps, row.otherMax, row.useText, nil
-	)
+	local staV = stats.sta or 0
+	local intV = stats.int or 0
+	row.sta = (staV >= 0) and math_floor(staV + 0.5) or -math_floor(-staV + 0.5)
+	row.int = (intV >= 0) and math_floor(intV + 0.5) or -math_floor(-intV + 0.5)
+	-- _searchLower, _nameLower, _setLower, and setName are resolved lazily on demand
 	return row
 end
 
-local function buildDisplayName(baseName, suffixID, dataMod)
+local function buildDisplayName(baseName, suffixID, dataMod, fnGetSuffixName)
 	local name = baseName or ""
-	if suffixID and suffixID ~= 0 and dataMod and type(dataMod.GetSuffixName) == "function" then
-		local ok, sfxName = pcall(dataMod.GetSuffixName, suffixID)
-		if ok and readable(sfxName) and type(sfxName) == "string" and sfxName ~= "" then
+	local fn = fnGetSuffixName or (dataMod and type(dataMod.GetSuffixName) == "function" and dataMod.GetSuffixName) or nil
+	if suffixID and suffixID ~= 0 and fn then
+		local sfxName = fn(suffixID)
+		if type(sfxName) == "string" and sfxName ~= "" then
 			if not string_find(string_lower(name), string_lower(sfxName), 1, true) then
 				return name .. " " .. sfxName, sfxName
 			end
@@ -1963,14 +2490,161 @@ local function buildDisplayName(baseName, suffixID, dataMod)
 	return name, nil
 end
 
-local function buildLinkForCandidate(itemID, itemLevel, suffixID, dataMod)
-	if dataMod and type(dataMod.BuildLink) == "function" then
-		local ok, lnk = pcall(dataMod.BuildLink, itemID, itemLevel or 0, suffixID or 0)
-		if ok and readable(lnk) and type(lnk) == "string" and lnk ~= "" then
+local function buildLinkForCandidate(itemID, itemLevel, suffixID, dataMod, fnBuildLink)
+	if not suffixID or suffixID == 0 then
+		return "item:" .. tostring(itemID)
+	end
+	local fn = fnBuildLink or (dataMod and type(dataMod.BuildLink) == "function" and dataMod.BuildLink) or nil
+	if fn then
+		local lnk = fn(itemID, itemLevel or 0, suffixID)
+		if type(lnk) == "string" and lnk ~= "" then
 			return lnk
 		end
 	end
 	return "item:" .. tostring(itemID)
+end
+
+local function shouldSkipItemIDForBuild(idxState, iid)
+	local fnGetItem = idxState.fnGetItem
+	local rec = fnGetItem and fnGetItem(iid) or nil
+	if type(rec) == "table" then
+		local eq = rec.equipLoc
+		if not eq or eq == "" or not CONST.EQUIPLOC_SLOTS[eq] or CONST.COSMETIC_EQUIPLOCS[eq] then
+			return true, rec
+		end
+		if idxState.filterByClass and not isAttrsClassAble(idxState.classFile, idxState.classID, rec.allowClass, rec.cid, rec.sub, eq, nil) then
+			return true, rec
+		end
+		return false, rec
+	end
+	local deMeta = ns.DE_ITEM_META and ns.DE_ITEM_META[iid] or nil
+	if deMeta then
+		local eq = deMeta.eq
+		if eq and eq ~= "" then
+			if not CONST.EQUIPLOC_SLOTS[eq] or CONST.COSMETIC_EQUIPLOCS[eq] then
+				return true, nil
+			end
+			if idxState.filterByClass and not isAttrsClassAble(idxState.classFile, idxState.classID, nil, deMeta.c, deMeta.sc, eq, nil) then
+				return true, nil
+			end
+		elseif deMeta.c and deMeta.c ~= 2 and deMeta.c ~= 4 then
+			return true, nil
+		end
+	end
+	return false, nil
+end
+
+local function collapseOneAHFields(idxState, vKey, iid, rawIlvl, sfx, price, isLive, rec)
+	local recIlvl = rec and rec.ilvl or 0
+	local staticIlvl = (recIlvl > 0) and math_floor(recIlvl) or 0
+	local canonIlvl = (rawIlvl > 0 and rawIlvl ~= staticIlvl) and rawIlvl or staticIlvl
+	local normKey
+	local iidStr = nil
+	local sfxStr = nil
+	if sfx == 0 and canonIlvl == staticIlvl then
+		normKey = iid
+	else
+		iidStr = tostring(iid)
+		sfxStr = (sfx == 0) and "0" or tostring(sfx)
+		normKey = iidStr .. ":" .. tostring(canonIlvl) .. ":" .. sfxStr
+	end
+
+	local existing = idxState.ahCollapsed[normKey]
+	if not existing then
+		local item = {
+			key = vKey,
+			itemID = iid,
+			iidStr = iidStr,
+			canonIlvl = canonIlvl,
+			suffixID = sfx,
+			sfxStr = sfxStr,
+			price = price,
+			isLive = isLive,
+			rec = rec,
+		}
+		idxState.ahCollapsed[normKey] = item
+		local list = idxState.ahList
+		list[#list + 1] = item
+		idxState.variantCountByItem[iid] = (idxState.variantCountByItem[iid] or 0) + 1
+		existing = item
+	elseif price < existing.price or (price == existing.price and isLive and not existing.isLive) then
+		existing.key = vKey
+		existing.price = price
+		existing.isLive = isLive
+	end
+
+	idxState.ahByVariantKey[vKey] = existing
+
+	if sfx == 0 then
+		local prev = idxState.minAHByBaseItem[iid]
+		if not prev or price < prev.price or (price == prev.price and isLive and not prev.isLive) then
+			idxState.minAHByBaseItem[iid] = existing
+		end
+	else
+		iidStr = iidStr or tostring(iid)
+		sfxStr = sfxStr or tostring(sfx)
+		local isKey = iidStr .. ":" .. sfxStr
+		local prevIS = idxState.ahByItemSuffix[isKey]
+		if not prevIS or price < prevIS.price or (price == prevIS.price and isLive and not prevIS.isLive) then
+			idxState.ahByItemSuffix[isKey] = existing
+		end
+	end
+end
+
+local function collapseOneRawAHEntry(idxState, vKey, raw, completeSeq)
+	if raw == nil or type(vKey) ~= "string" then
+		return
+	end
+	local iid, rawIlvl, sfx
+	local c1 = string_find(vKey, ":", 1, true)
+	if not c1 then
+		iid = tonumber(vKey)
+		rawIlvl, sfx = 0, 0
+	else
+		iid = tonumber(vKey:sub(1, c1 - 1))
+		local c2 = string_find(vKey, ":", c1 + 1, true)
+		if c2 then
+			rawIlvl = tonumber(vKey:sub(c1 + 1, c2 - 1)) or 0
+			sfx = tonumber(vKey:sub(c2 + 1)) or 0
+		else
+			local fnParseKey = idxState.fnParseKey
+			if fnParseKey then
+				iid, rawIlvl, sfx = fnParseKey(vKey)
+			end
+		end
+	end
+	if type(iid) ~= "number" or iid <= 0 then
+		return
+	end
+	iid = math_floor(iid)
+	local skip, rec = shouldSkipItemIDForBuild(idxState, iid)
+	if skip then
+		return
+	end
+	local price, seenSeq
+	if type(raw) == "string" then
+		local p1 = string_find(raw, ":", 1, true)
+		if p1 then
+			price = tonumber(raw:sub(1, p1 - 1))
+			local p2 = string_find(raw, ":", p1 + 1, true)
+			seenSeq = p2 and tonumber(raw:sub(p1 + 1, p2 - 1)) or tonumber(raw:sub(p1 + 1))
+		else
+			price = tonumber(raw)
+			seenSeq = 0
+		end
+	else
+		local fnUnpack = idxState.fnUnpackEntry
+		if fnUnpack then
+			price, seenSeq = fnUnpack(raw)
+		end
+	end
+	if type(price) ~= "number" or price ~= price or price <= 0 or price == math_huge then
+		return
+	end
+	rawIlvl = (type(rawIlvl) == "number" and rawIlvl > 0) and math_floor(rawIlvl) or 0
+	sfx = (type(sfx) == "number" and sfx == sfx) and math_floor(sfx) or 0
+	local isLive = ((type(seenSeq) == "number" and seenSeq or 0) >= (completeSeq or 0))
+	collapseOneAHFields(idxState, vKey, iid, rawIlvl, sfx, price, isLive, rec)
 end
 
 local function collapseOneAHEntry(idxState, vKey, entry)
@@ -1982,68 +2656,13 @@ local function collapseOneAHEntry(idxState, vKey, entry)
 	if not iid or iid <= 0 or not price or price <= 0 then
 		return
 	end
-
+	local skip, rec = shouldSkipItemIDForBuild(idxState, iid)
+	if skip then
+		return
+	end
 	local rawIlvl = finiteNumber(entry.itemLevel) and math_floor(entry.itemLevel) or 0
 	local sfx = finiteNumber(entry.suffixID, true) and math_floor(entry.suffixID) or 0
-	local dataMod = idxState.dataMod
-	local rec = (dataMod and type(dataMod.GetItem) == "function") and dataMod.GetItem(iid) or nil
-	local staticIlvl = (rec and finiteNumber(rec.ilvl)) and math_floor(rec.ilvl) or 0
-	local canonIlvl = (rawIlvl > 0 and rawIlvl ~= staticIlvl) and rawIlvl or staticIlvl
-	local normKey = tostring(iid) .. ":" .. tostring(canonIlvl) .. ":" .. tostring(sfx)
-
-	local isLive = entry.isLive == true
-	idxState.ahByVariantKey[vKey] = entry
-	local existing = idxState.ahCollapsed[normKey]
-	if not existing then
-		local item = {
-			key = vKey,
-			entry = entry,
-			itemID = iid,
-			canonIlvl = canonIlvl,
-			suffixID = sfx,
-			price = price,
-			isLive = isLive,
-		}
-		idxState.ahCollapsed[normKey] = item
-		local list = idxState.ahList
-		list[#list + 1] = item
-		idxState.variantCountByItem[iid] = (idxState.variantCountByItem[iid] or 0) + 1
-	elseif price < existing.price or (price == existing.price and isLive and not existing.isLive) then
-		existing.key = vKey
-		existing.entry = entry
-		existing.price = price
-		existing.isLive = isLive
-	end
-
-	local isKey = tostring(iid) .. ":" .. tostring(sfx)
-	local prevIS = idxState.ahByItemSuffix[isKey]
-	if not prevIS or price < prevIS.price or (price == prevIS.price and isLive and not prevIS.isLive) then
-		idxState.ahByItemSuffix[isKey] = entry
-	end
-
-	if sfx == 0 then
-		local prev = idxState.minAHByBaseItem[iid]
-		if not prev or price < prev.price or (price == prev.price and isLive and not prev.isLive) then
-			idxState.minAHByBaseItem[iid] = entry
-		end
-	end
-end
-
-local function indexAndCollapseAHVariants(allAH, dataMod)
-	local idxState = {
-		dataMod = dataMod,
-		ahCollapsed = {},
-		ahList = {},
-		variantCountByItem = {},
-		ahByVariantKey = {},
-		ahByItemSuffix = {},
-		minAHByBaseItem = {},
-	}
-	for vKey, entry in pairs(allAH) do
-		collapseOneAHEntry(idxState, vKey, entry)
-	end
-	return idxState.ahList, idxState.variantCountByItem, idxState.ahByVariantKey,
-		idxState.ahByItemSuffix, idxState.minAHByBaseItem
+	collapseOneAHFields(idxState, vKey, iid, rawIlvl, sfx, price, entry.isLive == true, rec)
 end
 
 local function isWishedKey(wishlist, key, baseKey)
@@ -2055,53 +2674,71 @@ local function processStage1AItem(st, item)
 	local sfx = item.suffixID
 	local vKey = item.key
 	local dataMod = st.dataMod
-	local rec = (dataMod and type(dataMod.GetItem) == "function") and dataMod.GetItem(iid) or nil
+	local rec = item.rec
+	local fromRec = (rec ~= nil)
+	if not fromRec then
+		local fnGetItem = st.fnGetItem
+		rec = fnGetItem and fnGetItem(iid) or nil
+	end
 	local equipLoc, ilvl, reqLv, quality, name, icon, allowClass, classID, subClassID, setID, bop, profSkill, profReq, prof, useText, wandDps
-	if readable(rec) and type(rec) == "table" and (rec.equipLoc or "") ~= "" then
+	if rec and (rec.equipLoc or "") ~= "" then
 		equipLoc = rec.equipLoc
-		if not CONST.EQUIPLOC_SLOTS[equipLoc] or CONST.COSMETIC_EQUIPLOCS[equipLoc] then
-			return
+		allowClass = rec.allowClass
+		classID = rec.cid
+		subClassID = rec.sub
+		if not fromRec then
+			if not CONST.EQUIPLOC_SLOTS[equipLoc] or CONST.COSMETIC_EQUIPLOCS[equipLoc] then
+				return
+			end
+			if st.filterByClass and not isAttrsClassAble(st.classFile, st.classID, allowClass, classID, subClassID, equipLoc, nil) then
+				return
+			end
 		end
 		ilvl = rec.ilvl or 0
 		reqLv = rec.reqLv or 0
 		quality = rec.q or 1
-		name = rec.name or ("Item #" .. tostring(iid))
-		icon = (validIcon(rec.icon) and rec.icon) or resolveFastIcon(iid) or ns.QUESTION_ICON or 134400
-		allowClass = rec.allowClass
-		classID = rec.cid
-		subClassID = rec.sub
-		setID = (finiteNumber(rec.setID) and rec.setID > 0) and math_floor(rec.setID) or 0
+		name = rec.name or ("Item #" .. (item.iidStr or tostring(iid)))
+		icon = (fastValidIcon(rec.icon) and rec.icon) or resolveFastIcon(iid) or ns.QUESTION_ICON or 134400
+		local rSet = rec.setID
+		setID = (rSet and rSet > 0) and math_floor(rSet) or 0
 		bop = (rec.bop == true) or (ns.ITEM_BOP and ns.ITEM_BOP[iid] == true) or false
-		profSkill = (finiteNumber(rec.profSkill) and rec.profSkill > 0) and math_floor(rec.profSkill) or 0
-		profReq = (finiteNumber(rec.profReq) and rec.profReq > 0) and math_floor(rec.profReq) or 0
+		local rPS = rec.profSkill
+		profSkill = (rPS and rPS > 0) and math_floor(rPS) or 0
+		local rPR = rec.profReq
+		profReq = (rPR and rPR > 0) and math_floor(rPR) or 0
 		prof = (profSkill > 0) and CONST.SKILLLINE_TO_PROF[profSkill] or nil
-		useText = (readable(rec.useText) and type(rec.useText) == "string" and rec.useText ~= "") and rec.useText or nil
-		wandDps = (finiteNumber(rec.wandDps) and rec.wandDps > 0) and rec.wandDps or nil
+		useText = (rec.useText and rec.useText ~= "") and rec.useText or nil
+		local rWD = rec.wandDps
+		wandDps = (rWD and rWD > 0) and rWD or nil
 	else
 		local info = resolveItemBasicInfo(iid, nil, true)
 		equipLoc = info.equipLoc
 		if equipLoc == "" or not CONST.EQUIPLOC_SLOTS[equipLoc] or CONST.COSMETIC_EQUIPLOCS[equipLoc] then
 			return
 		end
-		ilvl, reqLv, quality, name = info.ilvl, info.reqLv, info.quality, info.name
-		icon = validIcon(info.icon) and info.icon or ns.QUESTION_ICON or 134400
 		allowClass, classID, subClassID, setID = info.allowClass, info.classID, info.subClassID, info.setID
+		if st.filterByClass and not isAttrsClassAble(st.classFile, st.classID, allowClass, classID, subClassID, equipLoc, nil) then
+			return
+		end
+		ilvl, reqLv, quality, name = info.ilvl, info.reqLv, info.quality, info.name
+		icon = fastValidIcon(info.icon) and info.icon or ns.QUESTION_ICON or 134400
 		bop, profSkill, profReq, prof, useText, wandDps = info.bop, info.profSkill, info.profReq, info.prof, info.useText, info.wandDps
 	end
 	local effIlvl = (item.canonIlvl > 0) and item.canonIlvl or ilvl
-	local lnk = (sfx == 0) and ("item:" .. tostring(iid)) or buildLinkForCandidate(iid, effIlvl, sfx, dataMod)
+	local iidStr = item.iidStr or tostring(iid)
+	local lnk = (sfx == 0) and ("item:" .. iidStr) or buildLinkForCandidate(iid, effIlvl, sfx, dataMod, st.fnBuildLink)
 	local stats
 	if rec and sfx == 0 then
-		stats = refineDynItemStats(iid, rec, rec.stats) or EMPTY_TABLE
+		stats = (rec.dynFlags and rec.dynFlags > 0) and refineDynItemStats(iid, rec, rec.stats) or (rec.stats or EMPTY_TABLE)
 	else
 		stats, rec = parseItemStatsDirect(lnk, iid, sfx, effIlvl, false)
 	end
-	local totalP, baseP, schoolP, otherMax = ArmoryEngine.ComputeSchoolPowerValues(stats, st.schoolKey, equipLoc, subClassID)
+	local totalP, baseP, schoolP, otherMax = computeSchoolPowerFast(stats, st.schoolKey, equipLoc, subClassID)
 	local delta, targetSlotID, replacedName, enchantLoss =
-		computeSlotDeltaFromEquipped(equipLoc, totalP, st.equippedState, iid, st.classFile, nil)
+		computeDeltaFromSpec(st.slotDeltaSpec, equipLoc, totalP, iid)
 	local dispName, sfxName
 	if sfx ~= 0 then
-		dispName, sfxName = buildDisplayName(name, sfx, dataMod)
+		dispName, sfxName = buildDisplayName(name, sfx, dataMod, st.fnGetSuffixName)
 	else
 		dispName, sfxName = name, nil
 	end
@@ -2109,7 +2746,7 @@ local function processStage1AItem(st, item)
 	local row = finalizeCandidateRow({
 		key = vKey,
 		variantKey = vKey,
-		baseKey = tostring(iid),
+		baseKey = iidStr,
 		itemID = iid,
 		itemLevel = effIlvl,
 		suffixID = sfx,
@@ -2148,13 +2785,13 @@ local function processStage1AItem(st, item)
 		stats = stats,
 		useText = useText,
 		wandDps = wandDps,
-		isWishlisted = isWishedKey(st.wishlist, vKey, tostring(iid)),
-	}, stats, st.schoolKey, dataMod)
+		isWishlisted = st.hasWishlist and isWishedKey(st.wishlist, vKey, iidStr) or false,
+	}, stats, st.schoolKey)
 
 	local rows = st.rows
 	rows[#rows + 1] = row
 	st.emittedAHKeys[vKey] = row
-	st.emittedAHKeys[tostring(iid) .. ":" .. tostring(sfx)] = row
+	st.emittedAHKeys[iidStr .. ":" .. (item.sfxStr or tostring(sfx))] = row
 	st.counts.ah = st.counts.ah + 1
 	if sfx == 0 and not st.rowByBaseItem[iid] then
 		st.rowByBaseItem[iid] = row
@@ -2163,12 +2800,14 @@ local function processStage1AItem(st, item)
 end
 
 local function processStage1BRecipe(st, r)
-	local outID = finiteNumber(r.outputItemID) and math_floor(r.outputItemID) or nil
-	if not outID or outID <= 0 or st.seenCraftItem[outID] then
+	local rawOut = r.outputItemID
+	local outID = (type(rawOut) == "number" and rawOut > 0) and math_floor(rawOut) or nil
+	if not outID or st.seenCraftItem[outID] then
 		return 1
 	end
 	local dataMod = st.dataMod
-	local rec = (dataMod and type(dataMod.GetItem) == "function") and dataMod.GetItem(outID) or nil
+	local fnGetItem = st.fnGetItem
+	local rec = fnGetItem and fnGetItem(outID) or nil
 	local deMeta = ns.DE_ITEM_META and ns.DE_ITEM_META[outID] or nil
 	local cls = (rec and rec.cid) or (deMeta and deMeta.c)
 		or (type(ns.ResolveItemClassID) == "function" and ns.ResolveItemClassID(outID)) or nil
@@ -2183,78 +2822,133 @@ local function processStage1BRecipe(st, r)
 		return 1
 	end
 
+	-- Pre-filter off-class recipes BEFORE resolveItemBasicInfo / Pricing / GetCraftSuffixPool / stats cloning
+	if st.filterByClass then
+		if rec then
+			if not isAttrsClassAble(st.classFile, st.classID, rec.allowClass, rec.cid, rec.sub, equipLoc, nil) then
+				st.seenCraftItem[outID] = true
+				return 1
+			end
+		elseif info then
+			if not isAttrsClassAble(st.classFile, st.classID, info.allowClass, info.classID, info.subClassID, equipLoc, nil) then
+				st.seenCraftItem[outID] = true
+				return 1
+			end
+		elseif deMeta and not isAttrsClassAble(st.classFile, st.classID, nil, deMeta.c, deMeta.sc, equipLoc, nil) then
+			st.seenCraftItem[outID] = true
+			return 1
+		end
+	end
+
 	st.seenCraftItem[outID] = true
-	info = info or resolveItemBasicInfo(outID, nil, true)
-	local isBoP = (ns.ITEM_BOP and ns.ITEM_BOP[outID] == true) or info.bop
+	local infoName, infoIlvl, infoReqLv, infoQual, infoIcon, infoAllowClass, infoClassID, infoSubClassID
+	local infoSetID, infoBoP, infoProfSkill, infoProfReq, infoProf, infoUseText, infoWandDps
+	if rec and rec.name and rec.name ~= "" and (rec.equipLoc or "") ~= "" then
+		infoName = rec.name
+		infoIlvl = rec.ilvl or 0
+		infoReqLv = rec.reqLv or 0
+		infoQual = rec.q or 1
+		infoIcon = (fastValidIcon(rec.icon) and rec.icon) or resolveFastIcon(outID) or ns.QUESTION_ICON or 134400
+		infoAllowClass = rec.allowClass
+		infoClassID = rec.cid
+		infoSubClassID = rec.sub
+		infoSetID = (rec.setID and rec.setID > 0) and math_floor(rec.setID) or 0
+		infoBoP = (rec.bop == true)
+		infoProfSkill = (rec.profSkill and rec.profSkill > 0) and math_floor(rec.profSkill) or 0
+		infoProfReq = (rec.profReq and rec.profReq > 0) and math_floor(rec.profReq) or 0
+		infoProf = (infoProfSkill > 0) and CONST.SKILLLINE_TO_PROF[infoProfSkill] or nil
+		infoUseText = (rec.useText and rec.useText ~= "") and rec.useText or nil
+		infoWandDps = (rec.wandDps and rec.wandDps > 0) and rec.wandDps or nil
+	else
+		info = info or resolveItemBasicInfo(outID, nil, true)
+		if st.filterByClass and not rec and not isAttrsClassAble(st.classFile, st.classID, info.allowClass, info.classID, info.subClassID, equipLoc, nil) then
+			return 1
+		end
+		infoName, infoIlvl, infoReqLv, infoQual = info.name, info.ilvl or 0, info.reqLv or 0, info.quality or 1
+		infoIcon = fastValidIcon(info.icon) and info.icon or ns.QUESTION_ICON or 134400
+		infoAllowClass, infoClassID, infoSubClassID = info.allowClass, info.classID, info.subClassID
+		infoSetID, infoBoP, infoProfSkill, infoProfReq = info.setID or 0, info.bop, info.profSkill or 0, info.profReq or 0
+		infoProf, infoUseText, infoWandDps = info.prof, info.useText, info.wandDps
+	end
+
+	local isBoP = (ns.ITEM_BOP and ns.ITEM_BOP[outID] == true) or infoBoP
 	local isCamp = (r.source == "camp" or r.acqType == "camp")
-	local favorCost = isCamp and (finiteNumber(r.favorCost) or 0) or 0
+	local favorCost = isCamp and (type(r.favorCost) == "number" and r.favorCost > 0 and r.favorCost or 0) or 0
 	local estFavorGold = (favorCost > 0 and st.bestPricePerFavor)
 		and math_floor(favorCost * st.bestPricePerFavor + 0.5) or nil
 	local craftCost = computeRecipeCraftCost(r)
 	local baseAH = st.minAHByBaseItem[outID]
 	local ahPrice = baseAH and baseAH.price or nil
-	local recipeSpellID = (finiteNumber(r.spellID) and r.spellID > 0) and r.spellID or nil
-	local effProf = (readable(r.prof) and type(r.prof) == "string" and r.prof ~= "") and r.prof or info.prof
+	local recipeSpellID = (type(r.spellID) == "number" and r.spellID > 0) and r.spellID or nil
+	local effProf = (type(r.prof) == "string" and r.prof ~= "") and r.prof or infoProf
 
-	local pool = (dataMod and type(dataMod.GetCraftSuffixPool) == "function")
-		and dataMod.GetCraftSuffixPool(outID) or nil
-	local hasPool = readable(pool) and type(pool) == "table"
-		and finiteNumber(pool.count) and pool.count > 0
+	local fnPool = st.fnGetCraftSuffixPool
+	local pool = fnPool and fnPool(outID) or nil
+	local hasPool = type(pool) == "table"
+		and type(pool.count) == "number" and pool.count > 0
 		and type(pool.suffixes) == "table" and #pool.suffixes > 0
 
-	local baseLink = buildLinkForCandidate(outID, info.ilvl, 0, dataMod)
-	local baseStats = parseItemStatsDirect(baseLink, outID, 0, info.ilvl, false)
+	local outIDStr = tostring(outID)
+	local baseLink = "item:" .. outIDStr
+	local baseStats
+	if rec then
+		baseStats = (rec.dynFlags and rec.dynFlags > 0) and refineDynItemStats(outID, rec, rec.stats) or (rec.stats or EMPTY_TABLE)
+	else
+		baseStats = parseItemStatsDirect(baseLink, outID, 0, infoIlvl, false)
+	end
 	local baseTotalP, baseBaseP, baseSchoolP, baseOtherMax =
-		ArmoryEngine.ComputeSchoolPowerValues(baseStats, st.schoolKey, equipLoc, info.subClassID)
-	local wandDps = resolveWandDps(rec, baseStats, equipLoc, info.subClassID) or info.wandDps
+		computeSchoolPowerFast(baseStats, st.schoolKey, equipLoc, infoSubClassID)
+	local wandDps = resolveWandDps(rec, baseStats, equipLoc, infoSubClassID) or infoWandDps
 	local rows = st.rows
 
 	if hasPool then
 		local rollN = math_floor(pool.count)
 		local rollChanceText = "1/" .. tostring(rollN)
 		local expRollCost = craftCost and (rollN * craftCost) or nil
+		local fnSfxStats = st.fnGetSuffixStats
 		for sIdx = 1, #pool.suffixes do
 			local sfxEntry = pool.suffixes[sIdx]
-			if readable(sfxEntry) and type(sfxEntry) == "table" then
-				local sfxID = finiteNumber(sfxEntry.suffixID, true) and math_floor(sfxEntry.suffixID) or 0
+			if type(sfxEntry) == "table" then
+				local rawSfx = sfxEntry.suffixID
+				local sfxID = (type(rawSfx) == "number" and rawSfx == rawSfx) and math_floor(rawSfx) or 0
 				if sfxID ~= 0 then
 					local mergedStats = cloneStats(baseStats)
 					if type(sfxEntry.stats) == "table" then
 						addStatsInPlace(mergedStats, sfxEntry.stats)
-					elseif dataMod and type(dataMod.GetSuffixStats) == "function" then
-						local okS, sS = pcall(dataMod.GetSuffixStats, outID, sfxID, info.ilvl)
-						if okS and type(sS) == "table" then
+					elseif fnSfxStats then
+						local sS = fnSfxStats(outID, sfxID, infoIlvl)
+						if type(sS) == "table" then
 							addStatsInPlace(mergedStats, sS)
 						end
 					end
 					local sfxTotalP, sfxBaseP, sfxSchoolP, sfxOtherMax =
-						ArmoryEngine.ComputeSchoolPowerValues(mergedStats, st.schoolKey, equipLoc, info.subClassID)
-					local vKey = makeVariantKey(outID, info.ilvl, sfxID)
-					local isKey = tostring(outID) .. ":" .. tostring(sfxID)
-					local wished = isWishedKey(st.wishlist, vKey, tostring(outID))
+						computeSchoolPowerFast(mergedStats, st.schoolKey, equipLoc, infoSubClassID)
+					local vKey = makeVariantKey(outID, infoIlvl, sfxID)
+					local isKey = outIDStr .. ":" .. tostring(sfxID)
+					local wished = st.hasWishlist and isWishedKey(st.wishlist, vKey, outIDStr) or false
 					if sfxTotalP > baseTotalP or wished then
 						local hasPrimaryAH = (st.emittedAHKeys[vKey] ~= nil or st.emittedAHKeys[isKey] ~= nil)
 						local rollKey = hasPrimaryAH and (vKey .. ":roll") or vKey
 						local matchedAH = st.ahByVariantKey[vKey] or st.ahByItemSuffix[isKey]
-						local rollLink = buildLinkForCandidate(outID, info.ilvl, sfxID, dataMod)
-						local dispName, sfxName = buildDisplayName(info.name, sfxID, dataMod)
+						local rollLink = buildLinkForCandidate(outID, infoIlvl, sfxID, dataMod, st.fnBuildLink)
+						local dispName, sfxName = buildDisplayName(infoName, sfxID, dataMod, st.fnGetSuffixName)
 						local delta, targetSlotID, replacedName, enchantLoss =
-							computeSlotDeltaFromEquipped(equipLoc, sfxTotalP, st.equippedState, outID, st.classFile, nil)
+							computeDeltaFromSpec(st.slotDeltaSpec, equipLoc, sfxTotalP, outID)
 						local row = finalizeCandidateRow({
 							key = rollKey,
 							variantKey = vKey,
-							baseKey = tostring(outID),
+							baseKey = outIDStr,
 							itemID = outID,
-							itemLevel = info.ilvl or 0,
+							itemLevel = infoIlvl,
 							suffixID = sfxID,
 							suffixName = sfxName,
 							name = dispName,
 							link = rollLink,
-							icon = validIcon(info.icon) and info.icon or ns.QUESTION_ICON or 134400,
-							quality = info.quality or 1,
+							icon = infoIcon,
+							quality = infoQual,
 							equipLoc = equipLoc,
-							reqLv = info.reqLv or 0,
-							ilvl = info.ilvl or 0,
+							reqLv = infoReqLv,
+							ilvl = infoIlvl,
 							kind = "craft_roll",
 							costSource = "Roll " .. rollChanceText,
 							isLive = matchedAH and (matchedAH.isLive == true) or false,
@@ -2262,8 +2956,8 @@ local function processStage1BRecipe(st, r)
 							_hasPrimaryAHRow = hasPrimaryAH,
 							prof = effProf,
 							profSkill = r.skill,
-							itemProfSkill = info.profSkill or 0,
-							profReq = info.profReq or 0,
+							itemProfSkill = infoProfSkill,
+							profReq = infoProfReq,
 							favorCost = favorCost,
 							estFavorGold = estFavorGold,
 							craftCost = craftCost,
@@ -2280,18 +2974,18 @@ local function processStage1BRecipe(st, r)
 							targetSlotID = targetSlotID,
 							replacedName = replacedName,
 							enchantLoss = enchantLoss == true,
-							setID = info.setID or 0,
+							setID = infoSetID,
 							variantCount = st.variantCountByItem[outID] or 0,
-							allowClass = info.allowClass,
-							classID = info.classID,
-							subClassID = info.subClassID,
+							allowClass = infoAllowClass,
+							classID = infoClassID,
+							subClassID = infoSubClassID,
 							recipe = r,
 							recipeSpellID = recipeSpellID,
 							stats = mergedStats,
-							useText = info.useText,
+							useText = infoUseText,
 							wandDps = wandDps,
 							isWishlisted = wished,
-						}, mergedStats, st.schoolKey, dataMod)
+						}, mergedStats, st.schoolKey)
 						rows[#rows + 1] = row
 						st.counts.craft_roll = st.counts.craft_roll + 1
 					end
@@ -2329,25 +3023,25 @@ local function processStage1BRecipe(st, r)
 				chosenCost = ahPrice
 				costSrc = isCamp and "AH / Favor" or "AH / Craft"
 			end
-			local vKey = makeVariantKey(outID, 0, 0)
+			local vKey = outIDStr
 			local isDupAH = (existingAH ~= nil and isCamp)
 			local rowKey = isDupAH and (vKey .. ":favor") or vKey
 			local delta, targetSlotID, replacedName, enchantLoss =
-				computeSlotDeltaFromEquipped(equipLoc, baseTotalP, st.equippedState, outID, st.classFile, nil)
+				computeDeltaFromSpec(st.slotDeltaSpec, equipLoc, baseTotalP, outID)
 			local row = finalizeCandidateRow({
 				key = rowKey,
 				variantKey = vKey,
-				baseKey = tostring(outID),
+				baseKey = outIDStr,
 				itemID = outID,
-				itemLevel = info.ilvl or 0,
+				itemLevel = infoIlvl,
 				suffixID = 0,
-				name = info.name,
+				name = infoName,
 				link = baseLink,
-				icon = validIcon(info.icon) and info.icon or ns.QUESTION_ICON or 134400,
-				quality = info.quality or 1,
+				icon = infoIcon,
+				quality = infoQual,
 				equipLoc = equipLoc,
-				reqLv = info.reqLv or 0,
-				ilvl = info.ilvl or 0,
+				reqLv = infoReqLv,
+				ilvl = infoIlvl,
 				kind = kind,
 				costSource = costSrc,
 				isLive = baseAH and (baseAH.isLive == true) or false,
@@ -2355,8 +3049,8 @@ local function processStage1BRecipe(st, r)
 				_hasPrimaryAHRow = isDupAH,
 				prof = effProf,
 				profSkill = r.skill,
-				itemProfSkill = info.profSkill or 0,
-				profReq = info.profReq or 0,
+				itemProfSkill = infoProfSkill,
+				profReq = infoProfReq,
 				favorCost = favorCost,
 				estFavorGold = estFavorGold,
 				craftCost = craftCost,
@@ -2370,18 +3064,18 @@ local function processStage1BRecipe(st, r)
 				targetSlotID = targetSlotID,
 				replacedName = replacedName,
 				enchantLoss = enchantLoss == true,
-				setID = info.setID or 0,
+				setID = infoSetID,
 				variantCount = st.variantCountByItem[outID] or 0,
-				allowClass = info.allowClass,
-				classID = info.classID,
-				subClassID = info.subClassID,
+				allowClass = infoAllowClass,
+				classID = infoClassID,
+				subClassID = infoSubClassID,
 				recipe = r,
 				recipeSpellID = recipeSpellID,
 				stats = baseStats,
-				useText = info.useText,
+				useText = infoUseText,
 				wandDps = wandDps,
-				isWishlisted = isWishedKey(st.wishlist, rowKey, tostring(outID)),
-			}, baseStats, st.schoolKey, dataMod)
+				isWishlisted = st.hasWishlist and isWishedKey(st.wishlist, rowKey, outIDStr) or false,
+			}, baseStats, st.schoolKey)
 			rows[#rows + 1] = row
 			st.emittedBaseItem[outID] = true
 			if isCamp then
@@ -2395,55 +3089,84 @@ local function processStage1BRecipe(st, r)
 end
 
 local function processStage1CItem(st, iid, rec)
-	if st.emittedBaseItem[iid] or st.seenCraftItem[iid] or not readable(rec) or type(rec) ~= "table" then
+	if st.emittedBaseItem[iid] or st.seenCraftItem[iid] or type(rec) ~= "table" then
 		return
 	end
 	local equipLoc = rec.equipLoc or ""
 	if equipLoc == "" or not CONST.EQUIPLOC_SLOTS[equipLoc] or CONST.COSMETIC_EQUIPLOCS[equipLoc] then
 		return
 	end
-	local stats = refineDynItemStats(iid, rec, rec.stats or EMPTY_TABLE)
-	local totalP, baseP, schoolP, otherMax = ArmoryEngine.ComputeSchoolPowerValues(stats, st.schoolKey, equipLoc, rec.sub)
-	local vKey = makeVariantKey(iid, 0, 0)
-	local hasSet = (rec.setID and rec.setID > 0) and true or false
-	local wished = isWishedKey(st.wishlist, vKey, tostring(iid))
-	local useText = (readable(rec.useText) and type(rec.useText) == "string" and rec.useText ~= "") and rec.useText or nil
+	-- Pre-filter off-class DB2 items BEFORE stats/power/row creation
+	if st.filterByClass and not isAttrsClassAble(st.classFile, st.classID, rec.allowClass, rec.cid, rec.sub, equipLoc, nil) then
+		return
+	end
+
+	-- Pre-skip statless non-set, non-wished, non-wand, non-use-trinket items BEFORE refineDynItemStats / ComputeSchoolPowerValues
+	local rawStats = rec.stats
+	local hasRawStats = (type(rawStats) == "table" and next(rawStats) ~= nil)
+	local hasSet = (rec.setID ~= nil and rec.setID > 0)
+	local useText = (type(rec.useText) == "string" and rec.useText ~= "") and rec.useText or nil
+	local rawWand = rec.wandDps
+	local hasWand = (type(rawWand) == "number" and rawWand > 0)
+	local hasDyn = (type(rec.dynFlags) == "number" and rec.dynFlags > 0)
+	local vKey = nil
+	local wished = false
+	if st.hasWishlist then
+		vKey = tostring(iid)
+		wished = (st.wishlist[vKey] == true)
+	end
+	if not hasRawStats and not hasSet and not wished and not hasWand and not hasDyn
+		and not (equipLoc == "INVTYPE_TRINKET" and useText ~= nil) then
+		return
+	end
+
+	local stats = hasDyn and refineDynItemStats(iid, rec, rawStats or EMPTY_TABLE) or (rawStats or EMPTY_TABLE)
+	local totalP, baseP, schoolP, otherMax = computeSchoolPowerFast(stats, st.schoolKey, equipLoc, rec.sub)
 	local wandDps = resolveWandDps(rec, stats, equipLoc, rec.sub)
-	local isCaster = CONST.CASTER_SCHOOLS[st.schoolKey] == true
+	local isCaster = st.isCasterSchool
 	local isSpecialKeep = (wandDps ~= nil and wandDps > 0 and isCaster)
-		or (isCaster and statNum(stats, "undeadSp") > 0)
-		or ((st.schoolKey == "melee" or st.schoolKey == "ranged") and statNum(stats, "undeadAp") > 0)
+		or (isCaster and (stats.undeadSp or 0) > 0)
+		or ((st.schoolKey == "melee" or st.schoolKey == "ranged") and (stats.undeadAp or 0) > 0)
 		or (equipLoc == "INVTYPE_TRINKET" and (
-			useText ~= nil or statNum(stats, "hit") > 0 or statNum(stats, "crit") > 0
-			or statNum(stats, "haste") > 0 or statNum(stats, "mp5") > 0
-			or statNum(stats, "undeadSp") > 0 or statNum(stats, "undeadAp") > 0
+			useText ~= nil or (stats.hit or 0) > 0 or (stats.crit or 0) > 0
+			or (stats.haste or 0) > 0 or (stats.mp5 or 0) > 0
+			or (stats.undeadSp or 0) > 0 or (stats.undeadAp or 0) > 0
 		))
 
 	if totalP <= 0 and not hasSet and not wished and not isSpecialKeep then
 		return
 	end
 
-	local isBoP = (rec.bop == true) or (ns.ITEM_BOP and ns.ITEM_BOP[iid] == true) or false
-	local lnk = buildLinkForCandidate(iid, rec.ilvl or 0, 0, st.dataMod)
-	local delta, targetSlotID, replacedName, enchantLoss =
-		computeSlotDeltaFromEquipped(equipLoc, totalP, st.equippedState, iid, st.classFile, nil)
-	local vendorCost = nil
-	if ns.ITEMS and ns.ITEMS[iid] and finiteNumber(ns.ITEMS[iid].vendorPrice) and ns.ITEMS[iid].vendorPrice > 0 then
-		vendorCost = ns.ITEMS[iid].vendorPrice
+	if not vKey then
+		vKey = tostring(iid)
 	end
-	local dbIcon = (validIcon(rec.icon) and rec.icon) or resolveFastIcon(iid) or ns.QUESTION_ICON or 134400
-	local itemProfSkill = (finiteNumber(rec.profSkill) and rec.profSkill > 0) and math_floor(rec.profSkill) or 0
-	local profReq = (finiteNumber(rec.profReq) and rec.profReq > 0) and math_floor(rec.profReq) or 0
+	local isBoP = (rec.bop == true) or (ns.ITEM_BOP and ns.ITEM_BOP[iid] == true) or false
+	local lnk = "item:" .. vKey
+	local delta, targetSlotID, replacedName, enchantLoss =
+		computeDeltaFromSpec(st.slotDeltaSpec, equipLoc, totalP, iid)
+	local vendorCost = nil
+	local nsItem = ns.ITEMS and ns.ITEMS[iid]
+	if nsItem then
+		local vp = nsItem.vendorPrice
+		if type(vp) == "number" and vp > 0 then
+			vendorCost = vp
+		end
+	end
+	local dbIcon = (fastValidIcon(rec.icon) and rec.icon) or resolveFastIcon(iid) or ns.QUESTION_ICON or 134400
+	local rPS = rec.profSkill
+	local itemProfSkill = (type(rPS) == "number" and rPS > 0) and math_floor(rPS) or 0
+	local rPR = rec.profReq
+	local profReq = (type(rPR) == "number" and rPR > 0) and math_floor(rPR) or 0
 	local prof = (itemProfSkill > 0) and CONST.SKILLLINE_TO_PROF[itemProfSkill] or nil
 
 	local row = finalizeCandidateRow({
 		key = vKey,
 		variantKey = vKey,
-		baseKey = tostring(iid),
+		baseKey = vKey,
 		itemID = iid,
 		itemLevel = rec.ilvl or 0,
 		suffixID = 0,
-		name = rec.name or ("Item #" .. tostring(iid)),
+		name = rec.name or ("Item #" .. vKey),
 		link = lnk,
 		icon = dbIcon,
 		quality = rec.q or 1,
@@ -2476,7 +3199,7 @@ local function processStage1CItem(st, iid, rec)
 		useText = useText,
 		wandDps = wandDps,
 		isWishlisted = wished,
-	}, stats, st.schoolKey, st.dataMod)
+	}, stats, st.schoolKey)
 	local rows = st.rows
 	rows[#rows + 1] = row
 	st.emittedBaseItem[iid] = true
@@ -2489,6 +3212,20 @@ local function createBuildState(ctx, skipCollapse)
 	local dbMod = ns.ArmoryDB
 
 	local classFile = resolvePlayerClassFile(ctx.playerClass or ctx.classFile)
+	local classID = classFile and CONST.CLASS_FILE_TO_ID[classFile] or nil
+	local rawWearScope = (readable(ctx.wearScope) and type(ctx.wearScope) == "string" and ctx.wearScope ~= "")
+		and string_lower(ctx.wearScope) or "all"
+	local filterByClass = ((rawWearScope == "able" or rawWearScope == "now") and classFile ~= nil and classID ~= nil)
+	local builtWearScope = filterByClass and "able" or "all"
+
+	local playerLevel = finiteNumber(ctx.playerLevel) and math_floor(ctx.playerLevel) or nil
+	if not playerLevel and type(_G.UnitLevel) == "function" then
+		local okLv, lv = pcall(_G.UnitLevel, "player")
+		if okLv and finiteNumber(lv) and lv > 0 then
+			playerLevel = math_floor(lv)
+		end
+	end
+
 	local rawSchool = (readable(ctx.schoolKey) and type(ctx.schoolKey) == "string" and ctx.schoolKey ~= "") and ctx.schoolKey
 		or ((readable(ctx.school) and type(ctx.school) == "string" and ctx.school ~= "") and ctx.school or nil)
 	local schoolKey = rawSchool or ArmoryEngine.GetDefaultSchool(classFile)
@@ -2506,8 +3243,20 @@ local function createBuildState(ctx, skipCollapse)
 		end
 	end
 
-	local equippedState = (type(ctx.equipped) == "table" and type(ctx.equipped.slots) == "table")
-		and ctx.equipped or ArmoryEngine.ReadEquippedGear(schoolKey, classFile)
+	-- Accept warm ctx.equipped matching schoolKey + classFile to skip redundant ReadEquippedGear
+	local equippedState = nil
+	if readable(ctx.equipped) and type(ctx.equipped) == "table" and type(ctx.equipped.slots) == "table" then
+		local eqSchool = ctx.equipped.schoolKey
+		local eqClass = ctx.equipped.classFile
+		local schoolOk = (eqSchool == nil or eqSchool == schoolKey)
+		local classOk = (classFile == nil or eqClass == nil or string_upper(eqClass) == classFile)
+		if schoolOk and classOk then
+			equippedState = ctx.equipped
+		end
+	end
+	if not equippedState then
+		equippedState = ArmoryEngine.ReadEquippedGear(schoolKey, classFile)
+	end
 
 	local wishlist = {}
 	if dbMod and type(dbMod.GetWishlist) == "function" then
@@ -2517,24 +3266,21 @@ local function createBuildState(ctx, skipCollapse)
 		end
 	end
 
-	local allAH = {}
-	if dbMod and type(dbMod.GetAllPrices) == "function" then
+	local fnParseKey = (dbMod and type(dbMod.ParseKey) == "function") and dbMod.ParseKey or nil
+	local fnUnpackEntry = (dbMod and type(dbMod.UnpackEntry) == "function") and dbMod.UnpackEntry or nil
+	local rawCursor = nil
+	local allAH = nil
+	if dbMod and type(dbMod.GetRawPriceCursor) == "function" and fnParseKey and fnUnpackEntry then
+		local okC, cur = pcall(dbMod.GetRawPriceCursor, econKey)
+		if okC and readable(cur) and type(cur) == "table" then
+			rawCursor = cur
+		end
+	end
+	if not rawCursor and dbMod and type(dbMod.GetAllPrices) == "function" then
 		local okP, prices = pcall(dbMod.GetAllPrices, econKey)
 		if okP and readable(prices) and type(prices) == "table" then
 			allAH = prices
 		end
-	end
-
-	local ahList, variantCountByItem, ahByVariantKey, ahByItemSuffix, minAHByBaseItem
-	if skipCollapse then
-		ahList = {}
-		variantCountByItem = {}
-		ahByVariantKey = {}
-		ahByItemSuffix = {}
-		minAHByBaseItem = {}
-	else
-		ahList, variantCountByItem, ahByVariantKey, ahByItemSuffix, minAHByBaseItem =
-			indexAndCollapseAHVariants(allAH, dataMod)
 	end
 
 	local recipeIdx = getRecipeIndex()
@@ -2546,24 +3292,40 @@ local function createBuildState(ctx, skipCollapse)
 		end
 	end
 
-	return {
+	local st = {
 		dataMod = dataMod,
 		dbMod = dbMod,
+		fnGetItem = (dataMod and type(dataMod.GetItem) == "function") and dataMod.GetItem or nil,
+		fnBuildLink = (dataMod and type(dataMod.BuildLink) == "function") and dataMod.BuildLink or nil,
+		fnGetSuffixName = (dataMod and type(dataMod.GetSuffixName) == "function") and dataMod.GetSuffixName or nil,
+		fnGetSuffixStats = (dataMod and type(dataMod.GetSuffixStats) == "function") and dataMod.GetSuffixStats or nil,
+		fnGetCraftSuffixPool = (dataMod and type(dataMod.GetCraftSuffixPool) == "function") and dataMod.GetCraftSuffixPool or nil,
+		fnParseKey = fnParseKey,
+		fnUnpackEntry = fnUnpackEntry,
 		schoolKey = schoolKey,
+		isCasterSchool = (CONST.CASTER_SCHOOLS[schoolKey] == true),
 		classFile = classFile,
+		classID = classID,
+		playerLevel = playerLevel,
+		filterByClass = filterByClass,
+		builtWearScope = builtWearScope,
 		econKey = econKey,
 		charKey = charKey,
 		bestPricePerFavor = bestPricePerFavor,
 		equippedState = equippedState,
+		slotDeltaSpec = buildEquippedDeltaSpec(equippedState, classFile, playerLevel),
 		wishlist = wishlist,
+		hasWishlist = (next(wishlist) ~= nil),
+		rawCursor = rawCursor,
+		rawCursorRetries = 0,
 		allAH = allAH,
 		ahCollapsed = {},
 		ahCollapseKey = nil,
-		ahList = ahList,
-		variantCountByItem = variantCountByItem,
-		ahByVariantKey = ahByVariantKey,
-		ahByItemSuffix = ahByItemSuffix,
-		minAHByBaseItem = minAHByBaseItem,
+		ahList = {},
+		variantCountByItem = {},
+		ahByVariantKey = {},
+		ahByItemSuffix = {},
+		minAHByBaseItem = {},
 		craftList = recipeIdx.craftList,
 		allItems = allItems,
 		rows = {},
@@ -2576,12 +3338,40 @@ local function createBuildState(ctx, skipCollapse)
 		craftIdx = 1,
 		stage1cKey = nil,
 	}
+
+	if not skipCollapse then
+		if rawCursor and type(rawCursor.keys) == "table" and type(rawCursor.prices) == "table" then
+			local keys = rawCursor.keys
+			local prices = rawCursor.prices
+			local totalKeys = rawCursor.count or #keys
+			local completeSeq = rawCursor.completeSeq or 0
+			for i = 1, totalKeys do
+				local vKey = keys[i]
+				local raw = vKey and prices[vKey] or nil
+				if raw ~= nil then
+					collapseOneRawAHEntry(st, vKey, raw, completeSeq)
+				end
+			end
+			rawCursor.index = totalKeys + 1
+			rawCursor.done = true
+		elseif allAH then
+			for vKey, entry in pairs(allAH) do
+				collapseOneAHEntry(st, vKey, entry)
+			end
+		end
+	end
+
+	return st
 end
 
 local function finishBuildResult(st)
 	return {
 		rows = st.rows,
 		equipped = st.equippedState,
+		wearScope = st.builtWearScope,
+		_builtWearScope = st.builtWearScope,
+		playerClass = st.classFile,
+		equipDeltaEpoch = 1,
 		summary = {
 			totalRows = #st.rows,
 			ahCount = st.counts.ah,
@@ -2592,6 +3382,8 @@ local function finishBuildResult(st)
 			bestPricePerFavor = st.bestPricePerFavor,
 			schoolKey = st.schoolKey,
 			econKey = st.econKey or "",
+			wearScope = st.builtWearScope,
+			playerClass = st.classFile,
 		},
 	}
 end
@@ -2604,7 +3396,7 @@ local function buildCatalogImpl(ctx)
 		pcall(dataMod.EnsureLoaded)
 	end
 
-	local st = createBuildState(ctx)
+	local st = createBuildState(ctx, false)
 	local ahList = st.ahList
 	for idx = 1, #ahList do
 		processStage1AItem(st, ahList[idx])
@@ -2639,7 +3431,7 @@ function ArmoryEngine.BuildCatalog(ctx)
 end
 
 local asyncBuildGen = 0
-local ASYNC_BUDGET_MS = 3.5
+local ASYNC_BUDGET_MS = 8.0
 local ASYNC_HEADLESS_CHUNK = 80
 
 function ArmoryEngine.Invalidate()
@@ -2651,6 +3443,7 @@ function ArmoryEngine.BuildCatalogAsync(ctx, onDone, onProgress)
 	local myGen = asyncBuildGen
 	ctx = (readable(ctx) and type(ctx) == "table") and ctx or {}
 	local priceBank = ctx.priceBank
+	local syncFirstSlice = (ctx.syncFirstSlice == true)
 
 	local dataMod = ns.ArmoryData
 	local phase = (dataMod and type(dataMod.IsLoaded) == "function" and not dataMod.IsLoaded()) and "loading" or "init"
@@ -2672,7 +3465,7 @@ function ArmoryEngine.BuildCatalogAsync(ctx, onDone, onProgress)
 			local w = weight or 1
 			processed = processed + w
 			if hasProfiler then
-				if w > 8 or (processed - lastCheckProcessed) >= 16 then
+				if w > 4 or (processed - lastCheckProcessed) >= 16 then
 					lastCheckProcessed = processed
 					return (_G.debugprofilestop() - startMs) >= ASYNC_BUDGET_MS
 				end
@@ -2694,7 +3487,11 @@ function ArmoryEngine.BuildCatalogAsync(ctx, onDone, onProgress)
 				dataMod.EnsureLoaded()
 			end
 			phase = "init"
-			if hasTimer then
+			if hasProfiler then
+				if (_G.debugprofilestop() - startMs) >= ASYNC_BUDGET_MS then
+					return false, nil
+				end
+			elseif hasTimer then
 				return false, nil
 			end
 		end
@@ -2705,14 +3502,59 @@ function ArmoryEngine.BuildCatalogAsync(ctx, onDone, onProgress)
 			if type(onProgress) == "function" then
 				pcall(onProgress, 0.22, "init")
 			end
-			if budgetReached(40) or hasTimer then
+			if hasProfiler then
+				if (_G.debugprofilestop() - startMs) >= ASYNC_BUDGET_MS then
+					return false, nil
+				end
+			elseif budgetReached(40) or hasTimer then
 				return false, nil
 			end
 		end
 
 		if phase == "init_collapse" then
-			local allAH = st.allAH
-			if allAH then
+			local rawCursor = st.rawCursor
+			if rawCursor and type(rawCursor.keys) == "table" and type(rawCursor.prices) == "table" then
+				local dbMod = st.dbMod
+				if dbMod and type(dbMod.GetPricesEpoch) == "function" and rawCursor.pricesEpoch ~= nil then
+					local curEpoch = dbMod.GetPricesEpoch(rawCursor.econKey or st.econKey)
+					if curEpoch ~= rawCursor.pricesEpoch and (st.rawCursorRetries or 0) < 3 then
+						st.rawCursorRetries = (st.rawCursorRetries or 0) + 1
+						st.ahCollapsed = {}
+						st.ahList = {}
+						st.variantCountByItem = {}
+						st.ahByVariantKey = {}
+						st.ahByItemSuffix = {}
+						st.minAHByBaseItem = {}
+						local okC, freshCur = pcall(dbMod.GetRawPriceCursor, st.econKey)
+						if okC and readable(freshCur) and type(freshCur) == "table" then
+							st.rawCursor = freshCur
+						end
+						return false, nil
+					end
+				end
+				local keys = rawCursor.keys
+				local prices = rawCursor.prices
+				local totalKeys = rawCursor.count or #keys
+				local completeSeq = rawCursor.completeSeq or 0
+				local idx = rawCursor.index or 1
+				while idx <= totalKeys do
+					local vKey = keys[idx]
+					idx = idx + 1
+					rawCursor.index = idx
+					local raw = vKey and prices[vKey] or nil
+					if raw ~= nil then
+						collapseOneRawAHEntry(st, vKey, raw, completeSeq)
+					end
+					if idx <= totalKeys and budgetReached(1) then
+						if type(onProgress) == "function" then
+							pcall(onProgress, 0.22 + 0.03 * (idx / math_max(1, totalKeys)), "init")
+						end
+						return false, nil
+					end
+				end
+				rawCursor.done = true
+			elseif st.allAH then
+				local allAH = st.allAH
 				while true do
 					local vKey, entry = next(allAH, st.ahCollapseKey)
 					if vKey == nil then
@@ -2732,7 +3574,11 @@ function ArmoryEngine.BuildCatalogAsync(ctx, onDone, onProgress)
 			if type(onProgress) == "function" then
 				pcall(onProgress, 0.25, "ah")
 			end
-			if hasTimer or (hasProfiler and (_G.debugprofilestop() - startMs) >= ASYNC_BUDGET_MS) then
+			if hasProfiler then
+				if (_G.debugprofilestop() - startMs) >= ASYNC_BUDGET_MS then
+					return false, nil
+				end
+			elseif hasTimer then
 				return false, nil
 			end
 		end
@@ -2828,7 +3674,11 @@ function ArmoryEngine.BuildCatalogAsync(ctx, onDone, onProgress)
 	end
 
 	if hasTimer then
-		timerMod.After(0, stepFrame)
+		if syncFirstSlice then
+			stepFrame()
+		else
+			timerMod.After(0, stepFrame)
+		end
 	else
 		-- Synchronous slice loop fallback when C_Timer.After is unavailable
 		while myGen == asyncBuildGen do
@@ -2874,6 +3724,11 @@ local function resolvePlayerProfRanks(filterOpts)
 		if type(keyOrID) == "number" then
 			local id = math_floor(keyOrID)
 			if r > (ranks[id] or 0) then ranks[id] = r end
+			local pName = CONST.SKILLLINE_TO_PROF[id]
+			local parentSL = pName and CONST.PROF_KEY_TO_SKILLLINE[pName] or nil
+			if parentSL and parentSL ~= id and r > (ranks[parentSL] or 0) then
+				ranks[parentSL] = r
+			end
 		elseif type(keyOrID) == "string" and keyOrID ~= "" then
 			local id = CONST.PROF_KEY_TO_SKILLLINE[string_lower(keyOrID)]
 			if id and r > (ranks[id] or 0) then ranks[id] = r end
@@ -2947,12 +3802,7 @@ local function resolvePlayerProfRanks(filterOpts)
 	return ranks
 end
 
-local function resolvePlayerUsabilityContext(filterOpts)
-	local playerLv = filterOpts and finiteNumber(filterOpts.playerLevel) or nil
-	if not playerLv and type(_G.UnitLevel) == "function" then
-		local ok, lv = pcall(_G.UnitLevel, "player")
-		if ok and finiteNumber(lv) and lv > 0 then playerLv = math_floor(lv) end
-	end
+local function resolveFilterClassContext(filterOpts)
 	local rawCF = filterOpts and (
 		(readable(filterOpts.classFile) and type(filterOpts.classFile) == "string" and filterOpts.classFile ~= "" and filterOpts.classFile)
 		or (readable(filterOpts.playerClass) and type(filterOpts.playerClass) == "string" and filterOpts.playerClass ~= "" and filterOpts.playerClass)
@@ -2965,79 +3815,57 @@ local function resolvePlayerUsabilityContext(filterOpts)
 		end
 	end
 	local classID = classFile and CONST.CLASS_FILE_TO_ID[classFile] or nil
+	return classFile, classID
+end
+
+local function resolvePlayerUsabilityContext(filterOpts)
+	local playerLv = filterOpts and finiteNumber(filterOpts.playerLevel) or nil
+	if not playerLv and type(_G.UnitLevel) == "function" then
+		local ok, lv = pcall(_G.UnitLevel, "player")
+		if ok and finiteNumber(lv) and lv > 0 then playerLv = math_floor(lv) end
+	end
+	local classFile, classID = resolveFilterClassContext(filterOpts)
 	local profRanks = resolvePlayerProfRanks(filterOpts)
 	return playerLv, classFile, classID, profRanks
 end
 
 local function isRowUsable(row, playerLv, classFile, classID, profRanks, slotFilter, wornItemIDs, ownedItemIDs)
-	if playerLv and (row.reqLv or 0) > playerLv then
-		return false
-	end
-	if classID and finiteNumber(row.allowClass, true) and row.allowClass > 0 then
-		if not hasBit(row.allowClass, classID - 1) then
-			return false
+	return isWearableNowResolved(row, playerLv, classFile, classID, profRanks, slotFilter, wornItemIDs, ownedItemIDs)
+end
+
+local function buildProfRankDigest(profRanks)
+	if type(profRanks) ~= "table" then return "" end
+	local ids = {}
+	for k, v in pairs(profRanks) do
+		if type(k) == "number" and type(v) == "number" and v > 0 then
+			ids[#ids + 1] = k
 		end
 	end
-	-- Slot 17 (Off Hand) restricts 1H INVTYPE_WEAPON to dual-wielding classes
-	if slotFilter == 17 and row.equipLoc == "INVTYPE_WEAPON" and (not classFile or not CONST.DUAL_WIELD_CLASSES[classFile]) then
-		return false
+	if #ids == 0 then return "" end
+	table_sort(ids)
+	local parts = {}
+	for i = 1, #ids do
+		local id = ids[i]
+		parts[i] = tostring(id) .. "=" .. tostring(profRanks[id])
 	end
-	-- Enforce equippable profession skill requirements (e.g. Engineering goggles 10504, 280310)
-	local reqSkillLine = finiteNumber(row.itemProfSkill) and math_floor(row.itemProfSkill) or 0
-	local reqSkillRank = finiteNumber(row.profReq) and math_floor(row.profReq) or 0
-	if reqSkillLine > 0 then
-		local needRank = (reqSkillRank > 0) and reqSkillRank or 1
-		local curRank = (type(profRanks) == "table" and profRanks[reqSkillLine]) or 0
-		if curRank < needRank then
-			return false
+	return table_concat(parts, ",")
+end
+
+local function buildIDSetDigest(idMap)
+	if type(idMap) ~= "table" then return "" end
+	local ids = {}
+	for k, v in pairs(idMap) do
+		if v == true and type(k) == "number" then
+			ids[#ids + 1] = k
 		end
 	end
-	-- Exclude BoP profession-crafted items if player lacks that profession (unless worn/owned)
-	if (row.isBoP == true or row.bop == true) and type(row.prof) == "string" and row.prof ~= "" then
-		local isWornOrOwned = (wornItemIDs and row.itemID and wornItemIDs[row.itemID] == true)
-			or (ownedItemIDs and row.itemID and ownedItemIDs[row.itemID] == true)
-		if not isWornOrOwned then
-			local pSkillLine = CONST.PROF_KEY_TO_SKILLLINE[string_lower(row.prof)]
-			local curRank = (pSkillLine and type(profRanks) == "table" and profRanks[pSkillLine]) or 0
-			if curRank <= 0 then
-				return false
-			end
-		end
+	if #ids == 0 then return "" end
+	table_sort(ids)
+	local parts = {}
+	for i = 1, #ids do
+		parts[i] = tostring(ids[i])
 	end
-	if classFile then
-		local cid = row.classID
-		local sub = row.subClassID
-		if cid == 4 and finiteNumber(sub) then
-			-- Armor subclasses: 0=Misc, 1=Cloth, 2=Leather, 3=Mail, 4=Plate, 6=Shield, 7=Libram, 8=Idol, 9=Totem
-			if sub == 2 then
-				if classFile == "MAGE" or classFile == "PRIEST" or classFile == "WARLOCK" then return false end
-			elseif sub == 3 then
-				if classFile ~= "WARRIOR" and classFile ~= "PALADIN" and classFile ~= "HUNTER" and classFile ~= "SHAMAN" then
-					return false
-				end
-				if (classFile == "HUNTER" or classFile == "SHAMAN") and playerLv and playerLv < 40 then
-					return false
-				end
-			elseif sub == 4 then
-				if classFile ~= "WARRIOR" and classFile ~= "PALADIN" then return false end
-				if playerLv and playerLv < 40 then return false end
-			elseif sub == 6 then
-				if classFile ~= "WARRIOR" and classFile ~= "PALADIN" and classFile ~= "SHAMAN" then return false end
-			elseif sub == 7 then
-				if classFile ~= "PALADIN" then return false end
-			elseif sub == 8 then
-				if classFile ~= "DRUID" then return false end
-			elseif sub == 9 then
-				if classFile ~= "SHAMAN" then return false end
-			end
-		elseif cid == 2 and finiteNumber(sub) then
-			local allowed = CONST.CLASS_WEAPON_SUBS[classFile]
-			if allowed and not allowed[sub] then
-				return false
-			end
-		end
-	end
-	return true
+	return table_concat(parts, ",")
 end
 
 local function matchesSlotFilter(row, slotFilter, slotFilterLower)
@@ -3104,8 +3932,6 @@ local NULLABLE_NUMERIC_FIELDS = {
 	ahPrice = "ahPrice",
 }
 
-local filterSortCache = setmetatable({}, { __mode = "k" })
-
 function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 	local srcRows = catalogRows
 	if type(srcRows) == "table" and type(srcRows.rows) == "table" then
@@ -3126,14 +3952,25 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 	local sourceFilter = f.source
 	local cheapMax = finiteNumber(f.cheapMaxCopper) or 50000
 	local upgradesOnly = f.upgradesOnly == true
-	local usableOnly = f.usableOnly == true
+	local rawWS = (readable(f.wearScope) and type(f.wearScope) == "string" and f.wearScope ~= "")
+		and string_lower(f.wearScope) or nil
+	local wearScope
+	if rawWS == "able" or rawWS == "now" or rawWS == "all" then
+		wearScope = rawWS
+	elseif f.usableOnly == true then
+		wearScope = "now"
+	else
+		wearScope = "all"
+	end
 	local bisWeightMode = (readable(f.bisWeightMode) and type(f.bisWeightMode) == "string" and f.bisWeightMode ~= "")
 		and f.bisWeightMode or "weighted"
 	local needle = (readable(f.search) and type(f.search) == "string") and string_lower(f.search:match("^%s*(.-)%s*$") or "") or ""
 
 	local playerLv, classFile, classID, profRanks
-	if usableOnly then
+	if wearScope == "now" then
 		playerLv, classFile, classID, profRanks = resolvePlayerUsabilityContext(f)
+	elseif wearScope == "able" then
+		classFile, classID = resolveFilterClassContext(f)
 	end
 	local effSchool = (readable(f.schoolKey) and type(f.schoolKey) == "string" and f.schoolKey ~= "" and f.schoolKey)
 		or (readable(f.school) and type(f.school) == "string" and f.school ~= "" and f.school)
@@ -3178,25 +4015,48 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 
 	-- Weak-keyed sorted superset cache for large catalogs (eliminates table.sort on subsequent filters)
 	local srcCount = #srcRows
+	local deltaEpoch = (type(catalogRows) == "table" and finiteNumber(catalogRows.equipDeltaEpoch))
+		and math_floor(catalogRows.equipDeltaEpoch)
+		or (finiteNumber(f.equipDeltaEpoch) and math_floor(f.equipDeltaEpoch) or 0)
 	local cacheBucket = nil
 	local modeCacheKey = nil
 	local canUseModeCache = (srcCount >= 64 and (mode == "bis" or mode == "upgrades" or mode == "cheap"))
-	local isUnfilteredBase = (not hasSlotFilter and not hasLvFilter and isAllSource and not upgradesOnly and not usableOnly and not hasNeedle)
+	local isUnfilteredBase = (not hasSlotFilter and not hasLvFilter and isAllSource and not upgradesOnly and not hasNeedle)
 	local cacheHit = nil
 
 	if canUseModeCache then
 		cacheBucket = filterSortCache[srcRows]
-		if not cacheBucket or cacheBucket.len ~= srcCount or cacheBucket.first ~= srcRows[1] or cacheBucket.last ~= srcRows[srcCount] then
-			cacheBucket = { len = srcCount, first = srcRows[1], last = srcRows[srcCount], byKey = {} }
+		if not cacheBucket
+			or cacheBucket.len ~= srcCount
+			or cacheBucket.first ~= srcRows[1]
+			or cacheBucket.last ~= srcRows[srcCount]
+			or cacheBucket.equipDeltaEpoch ~= deltaEpoch then
+			cacheBucket = {
+				len = srcCount,
+				first = srcRows[1],
+				last = srcRows[srcCount],
+				equipDeltaEpoch = deltaEpoch,
+				byKey = {},
+			}
 			filterSortCache[srcRows] = cacheBucket
+		end
+		local wearSig = "all"
+		if wearScope == "able" then
+			wearSig = "able:" .. tostring(classFile or "")
+		elseif wearScope == "now" then
+			wearSig = "now:" .. tostring(classFile or "")
+				.. ":" .. tostring(playerLv or 0)
+				.. ":" .. buildProfRankDigest(profRanks)
+				.. ":" .. buildIDSetDigest(wornItemIDs)
+				.. ":" .. buildIDSetDigest(ownedItemIDs)
 		end
 		local sortSig = sortCol .. ":" .. (sortAsc and "1" or "0") .. ":" .. ((mode == "bis" and bisWeightMode ~= "pure") and "w" or "p")
 		if mode == "bis" then
-			modeCacheKey = "bis|" .. tostring(isCasterSchoolEff) .. "|" .. sortSig
+			modeCacheKey = "bis|" .. tostring(isCasterSchoolEff) .. "|" .. wearSig .. "|" .. sortSig
 		elseif mode == "upgrades" and isAllSource and not hasNeedle then
-			modeCacheKey = "upg|" .. tostring(effSchool == "tank") .. "|" .. tostring(isCasterSchoolEff) .. "|" .. sortSig
+			modeCacheKey = "upg|" .. tostring(effSchool == "tank") .. "|" .. tostring(isCasterSchoolEff) .. "|" .. wearSig .. "|" .. sortSig
 		elseif mode == "cheap" then
-			modeCacheKey = "chp|" .. tostring(cheapMax) .. "|" .. sortSig
+			modeCacheKey = "chp|" .. tostring(cheapMax) .. "|" .. wearSig .. "|" .. sortSig
 		end
 		if modeCacheKey then
 			cacheHit = cacheBucket.byKey[modeCacheKey]
@@ -3242,7 +4102,7 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 				end
 			end
 			if pass and hasLvFilter then
-				local rlv = (row.reqLv and row.reqLv > 0) and row.reqLv or 1
+				local rlv = effectiveReqLevel(row)
 				if minLv and rlv < minLv then pass = false end
 				if maxLv and rlv > maxLv then pass = false end
 			end
@@ -3252,21 +4112,16 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 			if pass and upgradesOnly and (row.delta or 0) <= 0 then
 				pass = false
 			end
-			if pass and usableOnly and not isRowUsable(row, playerLv, classFile, classID, profRanks, slotFilter, wornItemIDs, ownedItemIDs) then
-				pass = false
+			if pass and slotFilter == 17 then
+				if wearScope == "able" and not isClassAbleResolved(row, classFile, classID, 17) then
+					pass = false
+				elseif wearScope == "now" and not isRowUsable(row, playerLv, classFile, classID, profRanks, 17, wornItemIDs, ownedItemIDs) then
+					pass = false
+				end
 			end
 			if pass and hasNeedle then
-				local hay = row._searchLower
-				if hay ~= nil then
-					if string_find(hay, needle, 1, true) == nil then pass = false end
-				else
-					local matched = string_find(string_lower(row.name or ""), needle, 1, true) ~= nil
-						or string_find(string_lower(row.slotLabel or ""), needle, 1, true) ~= nil
-						or string_find(string_lower(row.costSource or ""), needle, 1, true) ~= nil
-						or string_find(string_lower(row.setName or ""), needle, 1, true) ~= nil
-						or tostring(row.itemID or "") == needle
-					if not matched then pass = false end
-				end
+				local hay = getRowSearchLower(row)
+				if string_find(hay, needle, 1, true) == nil then pass = false end
 			end
 			if pass then
 				out[#out + 1] = row
@@ -3354,7 +4209,7 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 		end
 
 		if pass and hasLvFilter then
-			local rlv = (row.reqLv and row.reqLv > 0) and row.reqLv or 1
+			local rlv = effectiveReqLevel(row)
 			if minLv and rlv < minLv then pass = false end
 			if maxLv and rlv > maxLv then pass = false end
 		end
@@ -3367,23 +4222,17 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 			pass = false
 		end
 
-		if pass and usableOnly and not isRowUsable(row, playerLv, classFile, classID, profRanks, slotFilter, wornItemIDs, ownedItemIDs) then
-			pass = false
+		if pass then
+			if wearScope == "able" and not isClassAbleResolved(row, classFile, classID, slotFilter) then
+				pass = false
+			elseif wearScope == "now" and not isRowUsable(row, playerLv, classFile, classID, profRanks, slotFilter, wornItemIDs, ownedItemIDs) then
+				pass = false
+			end
 		end
 
 		if pass and hasNeedle then
-			local hay = row._searchLower
-			local matched
-			if hay ~= nil then
-				matched = string_find(hay, needle, 1, true) ~= nil
-			else
-				matched = string_find(string_lower(row.name or ""), needle, 1, true) ~= nil
-					or string_find(string_lower(row.slotLabel or ""), needle, 1, true) ~= nil
-					or string_find(string_lower(row.costSource or ""), needle, 1, true) ~= nil
-					or string_find(string_lower(row.setName or ""), needle, 1, true) ~= nil
-					or tostring(row.itemID or "") == needle
-			end
-			if not matched then
+			local hay = getRowSearchLower(row)
+			if string_find(hay, needle, 1, true) == nil then
 				pass = false
 			end
 		end
@@ -3530,6 +4379,12 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 				return tieBreak(a, b)
 			end)
 		elseif sortCol == "name" then
+			for i = 1, #out do
+				local r = out[i]
+				if r._nameLower == nil then
+					r._nameLower = string_lower(r.name or "")
+				end
+			end
 			table_sort(out, function(a, b)
 				local va = a._nameLower or ""
 				local vb = b._nameLower or ""
@@ -3548,6 +4403,13 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 				return tieBreak(a, b)
 			end)
 		elseif sortCol == "set" or sortCol == "setName" then
+			for i = 1, #out do
+				local r = out[i]
+				if r._setLower == nil then
+					local sn = getRowSetName(r)
+					r._setLower = (sn ~= "") and string_lower(sn) or ""
+				end
+			end
 			table_sort(out, function(a, b)
 				local va = a._setLower or ""
 				local vb = b._setLower or ""
@@ -3641,6 +4503,17 @@ local function buildSetRowsImpl(schoolKey, equippedState, ctx)
 		or (finiteNumber(ctx.slot) and math_floor(ctx.slot) or nil)
 	if slotFilter and slotFilter <= 0 then slotFilter = nil end
 
+	local classFile = resolvePlayerClassFile(ctx.playerClass or ctx.classFile or eq.classFile)
+	local classID = classFile and CONST.CLASS_FILE_TO_ID[classFile] or nil
+	local rawWS = (readable(ctx.wearScope) and type(ctx.wearScope) == "string" and ctx.wearScope ~= "")
+		and string_lower(ctx.wearScope) or "all"
+	local filterSetByClass = ((rawWS == "able" or rawWS == "now") and classFile ~= nil and classID ~= nil)
+	local playerLevel = finiteNumber(ctx.playerLevel) and math_floor(ctx.playerLevel) or nil
+	if not playerLevel and type(_G.UnitLevel) == "function" then
+		local okLv, lv = pcall(_G.UnitLevel, "player")
+		if okLv and finiteNumber(lv) and lv > 0 then playerLevel = math_floor(lv) end
+	end
+
 	local wornIDs = {}
 	if type(eq.wornItemIDs) == "table" then
 		for k, v in pairs(eq.wornItemIDs) do
@@ -3663,12 +4536,33 @@ local function buildSetRowsImpl(schoolKey, equippedState, ctx)
 	local schoolMeta = ArmoryEngine.SCHOOL_BY_KEY[sk]
 	local schoolShort = (schoolMeta and schoolMeta.short) or sk
 	local rows = {}
+	local getItemFn = (type(dataMod.GetItem) == "function") and dataMod.GetItem or nil
 
 	for setID, setRec in pairs(setsMap) do
 		if readable(setRec) and type(setRec) == "table" and type(setRec.items) == "table" and #setRec.items > 0 then
+			local totalCount = #setRec.items
+			local setAllowed = true
+			if filterSetByClass and getItemFn then
+				local ableCount = 0
+				local checkedCount = 0
+				for i = 1, totalCount do
+					local rec = getItemFn(setRec.items[i])
+					if readable(rec) and type(rec) == "table" then
+						checkedCount = checkedCount + 1
+						if isClassAbleResolved(rec, classFile, classID, nil) then
+							ableCount = ableCount + 1
+							break
+						end
+					end
+				end
+				if checkedCount > 0 and ableCount == 0 then
+					setAllowed = false
+				end
+			end
+
+			if setAllowed then
 			local pieces = {}
 			local wornCount = 0
-			local totalCount = #setRec.items
 			local basePowerSum = 0
 			local schoolPowerSum = 0
 			local totalPowerSum = 0
@@ -3683,12 +4577,12 @@ local function buildSetRowsImpl(schoolKey, equippedState, ctx)
 
 			for i = 1, totalCount do
 				local pid = setRec.items[i]
-				local rec = (type(dataMod.GetItem) == "function") and dataMod.GetItem(pid) or nil
+				local rec = getItemFn and getItemFn(pid) or nil
 				local info = resolveItemBasicInfo(pid, nil, true)
 				local stats = (rec and rec.stats) or EMPTY_TABLE
 				local totalP, baseP, schoolP, otherMax =
 					ArmoryEngine.ComputeSchoolPowerValues(stats, sk, info.equipLoc, info.subClassID)
-				local delta = computeSlotDeltaFromEquipped(info.equipLoc, totalP, eq, pid, eq.classFile, nil)
+				local delta = computeSlotDeltaFromEquipped(info.equipLoc, totalP, eq, pid, classFile or eq.classFile, nil, playerLevel)
 				local isWorn = wornIDs[pid] == true
 				if isWorn then wornCount = wornCount + 1 end
 				basePowerSum = basePowerSum + baseP
@@ -3833,6 +4727,7 @@ local function buildSetRowsImpl(schoolKey, equippedState, ctx)
 					minReqLv = minReqLv or 0,
 				}
 			end
+			end
 		end
 	end
 
@@ -3898,7 +4793,7 @@ local function buildEnchantRowsImpl(slotID, schoolKey, equippedState, ctx)
 	if curEnchantID > 0 and type(dataMod.GetEnchantByID) == "function" then
 		local okCur, curRec = pcall(dataMod.GetEnchantByID, curEnchantID, equipLoc)
 		if okCur and readable(curRec) and type(curRec) == "table" then
-			curEnchantPower = ArmoryEngine.ComputeSchoolPowerValues(curRec.stats, sk)
+			curEnchantPower = ArmoryEngine.ComputeSchoolPowerValues(curRec.stats, sk, equipLoc, subClassID)
 		end
 	end
 
@@ -3908,7 +4803,11 @@ local function buildEnchantRowsImpl(slotID, schoolKey, equippedState, ctx)
 		local okL, list = pcall(dataMod.GetEnchantsForSlot, qEquipLoc, qClassID, qSubClassID)
 		if okL and readable(list) and type(list) == "table" then
 			for j = 1, #list do
-				rawEnchants[#rawEnchants + 1] = list[j]
+				rawEnchants[#rawEnchants + 1] = {
+					ench = list[j],
+					qEquipLoc = qEquipLoc,
+					qSubClassID = qSubClassID,
+				}
 			end
 		end
 	end
@@ -3933,7 +4832,10 @@ local function buildEnchantRowsImpl(slotID, schoolKey, equippedState, ctx)
 	local mergedOrder = {}
 	local seenEIDCount = {}
 	for i = 1, #rawEnchants do
-		local ench = rawEnchants[i]
+		local entry = rawEnchants[i]
+		local ench = entry and entry.ench or nil
+		local qEquipLoc = entry and entry.qEquipLoc or equipLoc
+		local qSubClassID = entry and entry.qSubClassID or nil
 		if readable(ench) and type(ench) == "table" then
 			local eid = finiteNumber(ench.enchantID) and math_floor(ench.enchantID) or 0
 			if eid > 0 then
@@ -3944,6 +4846,8 @@ local function buildEnchantRowsImpl(slotID, schoolKey, equippedState, ctx)
 				local eName = (readable(ench.name) and type(ench.name) == "string" and ench.name ~= "") and ench.name or nil
 				local eText = (readable(ench.text) and type(ench.text) == "string" and ench.text ~= "") and ench.text or nil
 				local eBoP = (ench.bop == true)
+				local targetEquipLoc = hasWornItem and equipLoc or qEquipLoc
+				local targetSubClassID = hasWornItem and subClassID or qSubClassID
 				local dedupKey = tostring(eid) .. ":" .. tostring(eSpellID or eItemID or 0)
 				local cur = mergedByKey[dedupKey]
 				if not cur then
@@ -3958,6 +4862,8 @@ local function buildEnchantRowsImpl(slotID, schoolKey, equippedState, ctx)
 						name = eName,
 						text = eText,
 						bop = eBoP,
+						targetEquipLoc = targetEquipLoc,
+						targetSubClassID = targetSubClassID,
 						stats = cloneStats(ench.stats),
 					}
 					mergedByKey[dedupKey] = cur
@@ -3970,6 +4876,14 @@ local function buildEnchantRowsImpl(slotID, schoolKey, equippedState, ctx)
 					if (not cur.name or cur.name == "") and eName then cur.name = eName end
 					if (not cur.text or cur.text == "") and eText then cur.text = eText end
 					if eBoP then cur.bop = true end
+					if not hasWornItem then
+						local newIsWeapon = CONST.MELEE_WEAPON_EQUIPLOCS[targetEquipLoc] or CONST.RANGED_WEAPON_EQUIPLOCS[targetEquipLoc]
+						local curIsWeapon = CONST.MELEE_WEAPON_EQUIPLOCS[cur.targetEquipLoc] or CONST.RANGED_WEAPON_EQUIPLOCS[cur.targetEquipLoc]
+						if newIsWeapon and not curIsWeapon then
+							cur.targetEquipLoc = targetEquipLoc
+							cur.targetSubClassID = targetSubClassID
+						end
+					end
 					if type(ench.stats) == "table" then
 						for k, v in pairs(ench.stats) do
 							local nv = finiteNumber(v, true)
@@ -3998,7 +4912,9 @@ local function buildEnchantRowsImpl(slotID, schoolKey, equippedState, ctx)
 		local eItemID = ench.itemID
 		local eSpellID = ench.recipeSpellID
 		local stats = ench.stats or EMPTY_TABLE
-		local totalP, baseP, schoolP, otherMax = ArmoryEngine.ComputeSchoolPowerValues(stats, sk)
+		local evalEquipLoc = ench.targetEquipLoc or (hasWornItem and equipLoc or nil)
+		local evalSubClassID = ench.targetSubClassID
+		local totalP, baseP, schoolP, otherMax = ArmoryEngine.ComputeSchoolPowerValues(stats, sk, evalEquipLoc, evalSubClassID)
 		local delta = totalP - curEnchantPower
 
 		local matchedRecipe = (eSpellID and recipeBySpell[eSpellID])

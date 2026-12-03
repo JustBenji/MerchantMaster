@@ -6116,6 +6116,8 @@ function ns.GetRecipeWowheadURL(obj)
 	return nil, nil, nil
 end
 
+local evaluatingToolCraftCost = false
+
 function ns.EvaluateCraftAbility(obj, profMap, repState)
 	if not readable(obj) or type(obj) ~= "table" then
 		return {
@@ -6150,6 +6152,16 @@ function ns.EvaluateCraftAbility(obj, profMap, repState)
 	local myVendor = (playerFaction == "Alliance") and obj.vendorA or obj.vendorH
 	local oppVendor = (playerFaction == "Alliance") and obj.vendorH or obj.vendorA
 	local recipeItemID = (obj.recipeItemID and obj.recipeItemID > 0) and obj.recipeItemID or nil
+	local toolID = readableTradeVal(obj.toolItemID) and tonumber(obj.toolItemID) or nil
+	if toolID and toolID <= 0 then toolID = nil end
+	local toolName = nil
+	if toolID then
+		local resolvedName = ns.ItemName and ns.ItemName(toolID, obj.recipeName) or nil
+		toolName = (readable(resolvedName) and type(resolvedName) == "string" and resolvedName ~= "")
+			and resolvedName
+			or ((readable(obj.recipeName) and type(obj.recipeName) == "string" and obj.recipeName ~= "") and obj.recipeName)
+			or ("Item #" .. tostring(toolID))
+	end
 
 	local howShort, howCategory, howDetail
 	local vendorCopperCost, vendorFavorCost, vendorCostText
@@ -6227,10 +6239,51 @@ function ns.EvaluateCraftAbility(obj, profMap, repState)
 		howDetail = string.format("%s Trainer (Requires Skill %d)", profFull, reqSkill)
 	end
 
+	if toolID then
+		howDetail = (toolID == 15846)
+			and ("Requires Reusable Tool: " .. toolName .. " (AH / Engineering 250)")
+			or ("Requires Reusable Tool: " .. toolName)
+	end
+
 	local recipeAHPrice, recipeAHSource, recipeAHStock = nil, nil, nil
 	if recipeItemID and acqType ~= "camp" then
 		recipeAHPrice, recipeAHSource = ns.GetItemMarketPrice(recipeItemID)
 		recipeAHStock = ns.GetNumListed(recipeItemID)
+	end
+	if toolID then
+		if recipeAHPrice == nil and recipeItemID ~= toolID and ns.GetItemMarketPrice then
+			recipeAHPrice, recipeAHSource = ns.GetItemMarketPrice(toolID)
+		end
+		if recipeAHStock == nil and ns.GetNumListed then
+			recipeAHStock = ns.GetNumListed(toolID)
+		end
+		if recipeAHPrice == nil and not evaluatingToolCraftCost and ns.RECIPES_BY_OUTPUT and ns.ComputeCraftCost then
+			local toolRecs = ns.RECIPES_BY_OUTPUT[toolID]
+			if type(toolRecs) == "table" then
+				local list = (type(toolRecs.reagents) == "table" or toolRecs.spellID ~= nil) and { toolRecs } or toolRecs
+				local bestCraftCost = nil
+				evaluatingToolCraftCost = true
+				for i = 1, #list do
+					local toolRec = list[i]
+					if type(toolRec) == "table" and toolRec ~= obj then
+						local toolReags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(toolRec)) or toolRec.reagents
+						if type(toolReags) == "table" and #toolReags > 0 then
+							local ok, craftCost = pcall(ns.ComputeCraftCost, toolReags, toolRec.numMade or 1, toolID)
+							if ok and finiteNumber(craftCost) and craftCost > 0 then
+								if not bestCraftCost or craftCost < bestCraftCost then
+									bestCraftCost = craftCost
+								end
+							end
+						end
+					end
+				end
+				evaluatingToolCraftCost = false
+				if bestCraftCost then
+					recipeAHPrice = bestCraftCost
+					recipeAHSource = "Craft"
+				end
+			end
+		end
 	end
 
 	local ableToCraft = false
@@ -6335,6 +6388,10 @@ function ns.EvaluateCraftAbility(obj, profMap, repState)
 	end
 
 	local wowheadURL, wowheadLabel, wowheadKind = ns.GetRecipeWowheadURL(obj)
+	local toolOwned = nil
+	if toolID then
+		toolOwned = (known == true)
+	end
 
 	return {
 		ableToCraft = ableToCraft,
@@ -6364,6 +6421,10 @@ function ns.EvaluateCraftAbility(obj, profMap, repState)
 		recipeAHPrice = recipeAHPrice,
 		recipeAHSource = recipeAHSource,
 		recipeAHStock = recipeAHStock,
+		requiredToolID = toolID,
+		requiredToolName = toolName,
+		toolOwned = toolOwned,
+		toolCostCopper = toolID and recipeAHPrice or nil,
 		wowheadURL = wowheadURL,
 		wowheadLabel = wowheadLabel,
 		wowheadKind = wowheadKind,

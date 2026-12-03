@@ -4760,7 +4760,11 @@ do
 		local reagentBag = enumIdx and safeNumber(enumIdx.ReagentBag)
 		local enumBankBag1 = enumIdx and safeNumber(enumIdx.BankBag_1)
 		local numTotal = safeNumber(_G.NUM_TOTAL_EQUIPPED_BAG_SLOTS) or 0
-		local hasCharTabs = enumIdx and safeNumber(enumIdx.CharacterBankTab_1) ~= nil
+		local charBankTab1 = enumIdx and safeNumber(enumIdx.CharacterBankTab_1)
+		local hasCharTabs = charBankTab1 ~= nil and (
+			(_G.C_Bank and _G.C_Bank.FetchPurchasedBankTabIDs ~= nil)
+			or getContainerNumSlotsSafe(charBankTab1) > 0
+		)
 		if reagentBag and reagentBag > maxBag and (not enumBankBag1 or reagentBag ~= enumBankBag1) then
 			if numTotal > maxBag or hasCharTabs or getContainerNumSlotsSafe(reagentBag) > 0 then
 				bags[#bags + 1] = reagentBag
@@ -4797,7 +4801,11 @@ do
 		end
 		local reagentBag = enumIdx and safeNumber(enumIdx.ReagentBag)
 		local enumBankBag1 = enumIdx and safeNumber(enumIdx.BankBag_1)
-		local hasCharTabs = enumIdx and safeNumber(enumIdx.CharacterBankTab_1) ~= nil
+		local charBankTab1 = enumIdx and safeNumber(enumIdx.CharacterBankTab_1)
+		local hasCharTabs = charBankTab1 ~= nil and (
+			(_G.C_Bank and _G.C_Bank.FetchPurchasedBankTabIDs ~= nil)
+			or getContainerNumSlotsSafe(charBankTab1) > 0
+		)
 		if hasCharTabs then
 			local bRoot = enumIdx and safeNumber(enumIdx.Bank, true)
 			if bRoot and not bagSet[bRoot] then add(bRoot) end
@@ -5006,19 +5014,102 @@ do
 	end
 
 	local function defaultOwnershipProvider(itemID, name)
-		local bags = getLiveBagCount(itemID)
-		local bank, mail = 0, 0
+		local id = safeNumber(itemID)
+		local bags = getLiveBagCount(id)
+		local bank, mail, inTransit = 0, 0, 0
 		local db = tableValue(MerchantMasterDB)
 		local ch = tableValue(app.char)
-		if ch and type(name) == "string" and name ~= "" then
-			if (not db or db.includeBank ~= false) and tableValue(ch.bank) then
-				bank = math.max(0, safeNumber(ch.bank[name]) or 0)
+		local ldb = tableValue(_G.MerchantMasterLedgerDB)
+		local invTable = ldb and tableValue(ldb.inventory) or nil
+		local curInv = (invTable and type(app.charKey) == "string") and tableValue(invTable[app.charKey]) or nil
+		local wantBank = (not db or db.includeBank ~= false)
+		local wantMail = (not db or db.includeMail ~= false)
+		local nowT = (_G.time and safeNumber(_G.time())) or (os and os.time and os.time()) or 0
+
+		local function readIDOrName(invMap, invAt, nameMap)
+			if id and id > 0 and invMap and (next(invMap) ~= nil or (invAt ~= nil and (not nameMap or next(nameMap) == nil))) then
+				return math.max(0, safeNumber(invMap[id]) or 0)
 			end
-			if (not db or db.includeMail ~= false) and tableValue(ch.mail) then
-				mail = math.max(0, safeNumber(ch.mail[name]) or 0)
+			if nameMap and type(name) == "string" and name ~= "" then
+				return math.max(0, safeNumber(nameMap[name]) or 0)
+			end
+			return 0
+		end
+
+		local function transitFor(targetKey, targetName, targetEcon)
+			if not (id and id > 0) then return 0 end
+			local trList = ldb and tableValue(ldb.inTransitMail) or nil
+			if not trList then return 0 end
+			local tLow = type(targetName) == "string" and targetName ~= "" and targetName:lower() or nil
+			local tFirst = tLow and tLow:match("^([^%s]+)%s+") or nil
+			local sum = 0
+			for _, e in ipairs(trList) do
+				if tableValue(e) then
+					local expAt = safeNumber(e.expiresAt) or 0
+					local eTo = (readable(e.toChar) and type(e.toChar) == "string") and e.toChar or nil
+					local eEcon = (readable(e.econ) and type(e.econ) == "string") and e.econ or (eTo and eTo:match("^([^%-]+%-[^%-]+)%-")) or nil
+					if expAt > nowT and (not targetEcon or not eEcon or eEcon == targetEcon) and eTo then
+						local eShort = (eTo:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or eTo:match("%-([^%-]+)$") or eTo):lower()
+						local matched = (targetKey and eTo == targetKey)
+							or (tLow and eShort == tLow)
+							or (tFirst and eShort == tFirst)
+						if matched then
+							local items = tableValue(e.items)
+							if items then
+								sum = sum + math.max(0, safeNumber(items[id]) or 0)
+							end
+						end
+					end
+				end
+			end
+			return sum
+		end
+
+		if ch or curInv then
+			if wantBank then
+				bank = readIDOrName(curInv and tableValue(curInv.bank), curInv and curInv.bankAt, ch and tableValue(ch.bank))
+			end
+			if wantMail then
+				local mbItems = tableValue(app.mailboxItems)
+				if id and id > 0 and mbItems and (next(mbItems) ~= nil or not (ch and tableValue(ch.mail) and next(ch.mail) ~= nil)) then
+					mail = math.max(0, safeNumber(mbItems[id]) or 0)
+				else
+					mail = readIDOrName(curInv and tableValue(curInv.mail), curInv and curInv.mailAt, ch and tableValue(ch.mail))
+				end
+				inTransit = transitFor(app.charKey, ch and ch.name, ch and ch.economy)
+				mail = mail + inTransit
 			end
 		end
-		return { bags = bags, bank = bank, mail = mail, alts = {} }
+
+		local altsOut = {}
+		if db and db.includeAlts == true then
+			local altList = (type(app.getAlts) == "function") and app.getAlts() or nil
+			if type(altList) == "table" then
+				for _, c in ipairs(altList) do
+					if tableValue(c) then
+						local cKey = readable(c._charKey) and type(c._charKey) == "string" and c._charKey or nil
+						if not cKey and db and tableValue(db.chars) then
+							for k, v in pairs(db.chars) do if v == c then cKey = k; break end end
+						end
+						local cInv = (invTable and type(cKey) == "string") and tableValue(invTable[cKey]) or nil
+						local cName = (readable(c.name) and type(c.name) == "string" and c.name ~= "") and c.name or "Alt"
+						local bq = readIDOrName(cInv and tableValue(cInv.bags), cInv and cInv.bagsAt, tableValue(c.bags))
+						if bq > 0 then altsOut[#altsOut + 1] = { name = cName, location = "Bags", qty = bq } end
+						if wantBank then
+							local bkq = readIDOrName(cInv and tableValue(cInv.bank), cInv and cInv.bankAt, tableValue(c.bank))
+							if bkq > 0 then altsOut[#altsOut + 1] = { name = cName, location = "Bank", qty = bkq } end
+						end
+						if wantMail then
+							local mq = readIDOrName(cInv and tableValue(cInv.mail), cInv and cInv.mailAt, tableValue(c.mail))
+							if mq > 0 then altsOut[#altsOut + 1] = { name = cName, location = "Mail", qty = mq } end
+							local tq = transitFor(cKey, c.name, c.economy or (ch and ch.economy))
+							if tq > 0 then altsOut[#altsOut + 1] = { name = cName, location = "In-Transit", qty = tq } end
+						end
+					end
+				end
+			end
+		end
+		return { bags = bags, bank = bank, mail = mail, inTransit = inTransit, alts = altsOut }
 	end
 
 	do -- Cycle 4: vendor pin index scoped (frees 2 Initialize-level locals)

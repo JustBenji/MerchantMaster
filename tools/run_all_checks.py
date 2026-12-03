@@ -84,6 +84,8 @@ SUMMARY_TAGS = (
     "TAB_TOUR_14_MS=",
     "Fable Apple HIG suite:",
     "Warcraft skins suite:",
+    "Inventory snapshots suite:",
+    "Legacy Merge Modal suite:",
 )
 
 
@@ -144,6 +146,8 @@ def main() -> int:
         ("wp7_trainer_stats", [LUA, str(TESTS / "test_trainer_stats.lua")], TESTS),
         ("wp9_accounting_store", [LUA, str(TESTS / "test_accounting_store.lua")], TESTS),
         ("wp10_accounting_capture", [LUA, str(TESTS / "test_accounting_capture.lua")], TESTS),
+        ("inventory_snapshots", [LUA, str(TESTS / "test_inventory_snapshots.lua")], TESTS),
+        ("legacy_merge_modal", [LUA, str(TESTS / "test_legacy_merge_modal.lua")], TESTS),
         ("wp11_accounting_model", [LUA, str(TESTS / "test_accounting_model.lua")], TESTS),
         ("wp12_accounting_ui", [LUA, str(TESTS / "test_accounting_ui.lua")], TESTS),
         ("test_analytics_services", [LUA, str(TESTS / "test_analytics_services.lua")], TESTS),

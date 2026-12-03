@@ -4075,13 +4075,15 @@ local function runAuditFix46_47_48Regressions()
 	local liveTxt = modal.spotLiveFs:GetText() or ""
 	check(liveTxt:find("0 in Bank", 1, true) ~= nil and not liveTxt:find("30d158", 1, true),
 		"Stage 2 '0 in Bank' uses warning tint instead of green hexPositive, got: " .. tostring(liveTxt))
-	-- Close bank with bankMainSlots == 0 -> scanBank still flushes Character Bank Tab!
+	-- Withdraw while bank is open fires PLAYERBANKSLOTS_CHANGED, then BANKFRAME_CLOSED preserves bank without scanning on close
 	bagState[6][1] = { itemID = 92101, stackCount = 2, isLocked = false,
 		hyperlink = "|cffffffff|Hitem:92101::::::::60:::::::|h[Bank Herb]|h|r" }
+	fireEvent("PLAYERBANKSLOTS_CHANGED")
+	bagState[6][1] = nil
 	bfFrame:Hide()
 	fireEvent("BANKFRAME_CLOSED")
 	check(app.atBank == false and app.char and app.char.bank and app.char.bank["Bank Herb"] == 2,
-		"BANKFRAME_CLOSED flushes Forever Character Bank Tab even when BANK_CONTAINER(-1) has 0 slots")
+		"PLAYERBANKSLOTS_CHANGED captures Forever Character Bank Tab while open and BANKFRAME_CLOSED preserves bank without scanning on close")
 
 	-- 3) #46 + #47.3 Stage 3 Vendor: 'Done' label, pack-rounded TOTAL COST, Buy All Here disabled when 0 stocked, isPurchasable==false blocked
 	_G.GetMerchantNumItems = function() return 2 end
@@ -4310,6 +4312,9 @@ local function runForeverSurnameAltRegression()
 	local origSyn = _G.Syndicator
 	local origCCont = _G.C_Container
 	local origChars = MerchantMasterDB.chars
+	local origLedgerInv = type(_G.MerchantMasterLedgerDB) == "table" and _G.MerchantMasterLedgerDB.inventory or nil
+	local origLedgerLots = type(_G.MerchantMasterLedgerDB) == "table" and _G.MerchantMasterLedgerDB.lots or nil
+	local origLedgerTransit = type(_G.MerchantMasterLedgerDB) == "table" and _G.MerchantMasterLedgerDB.inTransitMail or nil
 	local origCharKey = app.charKey
 	local origChar = app.char
 	local origActiveChar = ns.activeChar
@@ -4349,6 +4354,11 @@ local function runForeverSurnameAltRegression()
 	local activeEcon = ns.DetectActiveEconomy()
 	local oldKey = activeEcon .. "-Forever-Aldric"
 	local newKey = activeEcon .. "-Forever-Aldric Stone"
+	if type(_G.MerchantMasterLedgerDB) == "table" then
+		_G.MerchantMasterLedgerDB.inventory = {}
+		_G.MerchantMasterLedgerDB.lots = {}
+		_G.MerchantMasterLedgerDB.inTransitMail = {}
+	end
 	MerchantMasterDB.chars = {
 		[oldKey] = {
 			name = "Aldric",
@@ -4515,6 +4525,11 @@ local function runForeverSurnameAltRegression()
 	_G.Syndicator = origSyn
 	_G.C_Container = origCCont
 	MerchantMasterDB.chars = origChars
+	if type(_G.MerchantMasterLedgerDB) == "table" then
+		_G.MerchantMasterLedgerDB.inventory = origLedgerInv
+		_G.MerchantMasterLedgerDB.lots = origLedgerLots
+		_G.MerchantMasterLedgerDB.inTransitMail = origLedgerTransit
+	end
 	app.charKey = origCharKey
 	app.char = origChar
 	ns.activeChar = origActiveChar
@@ -6772,6 +6787,13 @@ end)()
 		MerchantMasterDB.chars[charKey] = charTbl
 		app.charKey = charKey
 		app.char = charTbl
+		app.mailboxItems = nil
+		if ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.db and ns.Analytics.Store.db.inventory then
+			ns.Analytics.Store.db.inventory[charKey] = nil
+		end
+		if type(_G.MerchantMasterLedgerDB) == "table" and type(_G.MerchantMasterLedgerDB.inventory) == "table" then
+			_G.MerchantMasterLedgerDB.inventory[charKey] = nil
+		end
 		_G.UnitName = function() return firstName or charTbl.firstName or charTbl.name end
 		if ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.ResetForTest then
 			-- leave Store untouched if ResetForTest absent; SyncCurrentChar handles below
@@ -8137,10 +8159,12 @@ end)()
 			w3Inbox[1].subject = bh.subject
 			w3Inbox[1].cod = bh.cod
 			w3Inbox[1].hasItem = bh.hasItem
-			check(app.readMailboxOwnership(true, false) == nil, "Wave3 readMailboxOwnership fail-closed #" .. bi)
 			if bh.subject ~= "" then
+				check(app.readMailboxOwnership(true, false) == nil, "Wave3 readMailboxOwnership fail-closed #" .. bi)
 				check(ns.Analytics.Capture.ScanMailboxSnapshot(true) == nil, "Wave3 Capture fail-closed #" .. bi)
 				check(ns.Analytics.Inventory.ScanMailbox() == nil, "Wave3 Inventory fail-closed #" .. bi)
+			else
+				check(app.readMailboxOwnership(true, false) ~= nil, "Wave3 readMailboxOwnership accepts empty subject '' #" .. bi)
 			end
 			check(#ns.MailHelper.ScanInboxItems() == 0, "Wave3 MailHelper fail-closed #" .. bi)
 			of.ScanOpenMailbox()

@@ -225,8 +225,12 @@ function app.invalidateRecipeStats(reason, itemIDs)
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
 			app.stockPortfolioProvider.Invalidate(reason, itemIDs)
 		end
-		if app.armoryProvider and app.armoryProvider.Invalidate and isArmoryInvalidationReason(reason, itemIDs) then
-			app.armoryProvider.Invalidate(reason, itemIDs)
+		if app.armoryProvider then
+			if app.armoryProvider.Invalidate and isArmoryInvalidationReason(reason, itemIDs) then
+				app.armoryProvider.Invalidate(reason, itemIDs)
+			elseif (reason == "skills" or reason == "professions" or reason == "known") and app.armoryProvider.OnWearContextChanged then
+				app.armoryProvider.OnWearContextChanged(reason)
+			end
 		end
 	end
 end
@@ -243,8 +247,12 @@ function app.bindRecipeStatsInvalidation()
 		if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate(reason, itemIDs) end
 		if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate(reason, itemIDs) end
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate(reason, itemIDs) end
-		if app.armoryProvider and app.armoryProvider.Invalidate and isArmoryInvalidationReason(reason, itemIDs) then
-			app.armoryProvider.Invalidate(reason, itemIDs)
+		if app.armoryProvider then
+			if app.armoryProvider.Invalidate and isArmoryInvalidationReason(reason, itemIDs) then
+				app.armoryProvider.Invalidate(reason, itemIDs)
+			elseif (reason == "skills" or reason == "professions" or reason == "known") and app.armoryProvider.OnWearContextChanged then
+				app.armoryProvider.OnWearContextChanged(reason)
+			end
 		end
 		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "watchlist" or app.activeTab == "stock_portfolio")
 			or (app.activeTab == "armory" and panel and panel:IsShown() and isArmoryInvalidationReason(reason, itemIDs))
@@ -389,6 +397,15 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Bags, Bank, Mail & Alt Inventory Counting + TradeSkill Recipe Scanner
 
+local function getContainerSlotsQuick(bag)
+	if type(bag) ~= "number" then return 0 end
+	local raw = (C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(bag))
+		or (GetContainerNumSlots and GetContainerNumSlots(bag)) or 0
+	if isSecretVal(raw) then return 0 end
+	local n = tonumber(raw) or 0
+	return (n == n and n > 0 and n < math.huge) and math.floor(n) or 0
+end
+
 function app.getBagContainers()
 	local bags, seen = {}, {}
 	local function add(id)
@@ -402,12 +419,14 @@ function app.getBagContainers()
 	local enumIdx = _G.Enum and _G.Enum.BagIndex
 	local reagentBag = enumIdx and tonumber(enumIdx.ReagentBag) or nil
 	local enumBankBag1 = enumIdx and tonumber(enumIdx.BankBag_1) or nil
-	local hasCharTabs = enumIdx and tonumber(enumIdx.CharacterBankTab_1) ~= nil
+	local charBankTab1 = enumIdx and tonumber(enumIdx.CharacterBankTab_1) or nil
+	local hasCharTabs = charBankTab1 ~= nil and (
+		(_G.C_Bank and _G.C_Bank.FetchPurchasedBankTabIDs ~= nil)
+		or getContainerSlotsQuick(charBankTab1) > 0
+	)
 	for bag = 0, numBags do add(bag) end
 	if reagentBag ~= nil and reagentBag > numBags and (enumBankBag1 == nil or reagentBag ~= enumBankBag1) then
-		local rawSlots = (C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(reagentBag))
-			or (GetContainerNumSlots and GetContainerNumSlots(reagentBag)) or 0
-		local slots = (not isSecretVal(rawSlots) and tonumber(rawSlots)) or 0
+		local slots = getContainerSlotsQuick(reagentBag)
 		if numTotal > numBags or hasCharTabs or slots > 0 then
 			add(reagentBag)
 		end
@@ -438,7 +457,11 @@ function app.getBankContainers()
 	local numTotal = tonumber(_G.NUM_TOTAL_EQUIPPED_BAG_SLOTS) or 0
 	local reagentBag = enumIdx and tonumber(enumIdx.ReagentBag) or nil
 	local enumBankBag1 = enumIdx and tonumber(enumIdx.BankBag_1) or nil
-	local hasCharTabs = enumIdx and tonumber(enumIdx.CharacterBankTab_1) ~= nil
+	local charBankTab1 = enumIdx and tonumber(enumIdx.CharacterBankTab_1) or nil
+	local hasCharTabs = charBankTab1 ~= nil and (
+		(_G.C_Bank and _G.C_Bank.FetchPurchasedBankTabIDs ~= nil)
+		or getContainerSlotsQuick(charBankTab1) > 0
+	)
 	local hasReagentBag = (reagentBag ~= nil and bagSet[reagentBag])
 		or (reagentBag ~= nil and reagentBag > numBags and (enumBankBag1 == nil or reagentBag ~= enumBankBag1) and (numTotal > numBags or hasCharTabs))
 	if hasCharTabs then
@@ -482,7 +505,11 @@ local function forEachBagItem(fn, containers)
 		if n and n == n and n > 0 and n < math.huge then return n end
 		return nil
 	end
+	local itemLoc = _G.ItemLocation or _G.ItemLocationMixin
+	local canIsBound = _G.C_Item and type(_G.C_Item.IsBound) == "function"
+		and itemLoc and type(itemLoc.CreateFromBagAndSlot) == "function"
 	local list = (safeVal(containers) and type(containers) == "table") and containers or app.getBagContainers()
+	local totalSlots = 0
 	for _, bag in ipairs(list) do
 		local slotsRaw = 0
 		if C_Container and type(C_Container.GetContainerNumSlots) == "function" then
@@ -494,15 +521,17 @@ local function forEachBagItem(fn, containers)
 		end
 		local slots = finitePos(slotsRaw)
 		slots = slots and math.floor(slots) or 0
+		totalSlots = totalSlots + slots
 		for slot = 1, slots do
-			local link, stack, icon, isBound, itemID
+			local link, stack, icon, isBound, itemID, rawBound
 			if C_Container and type(C_Container.GetContainerItemInfo) == "function" then
 				local ok, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
 				if ok and safeVal(info) and type(info) == "table" then
 					if safeVal(info.hyperlink) and type(info.hyperlink) == "string" then link = info.hyperlink end
 					stack = finitePos(info.stackCount)
 					if safeVal(info.iconFileID) then icon = info.iconFileID end
-					isBound = safeVal(info.isBound) and (info.isBound == true) or false
+					rawBound = safeVal(info.isBound) and info.isBound or nil
+					isBound = (rawBound == true)
 					local id = finitePos(info.itemID)
 					if id and id == math.floor(id) then itemID = id end
 				end
@@ -512,14 +541,30 @@ local function forEachBagItem(fn, containers)
 					if safeVal(l) and type(l) == "string" then link = l end
 					stack = finitePos(count)
 					if safeVal(tex) then icon = tex end
-					isBound = safeVal(bound) and (bound == true) or false
+					rawBound = safeVal(bound) and bound or nil
+					isBound = (rawBound == true)
 					local id = finitePos(idRaw)
 					if id and id == math.floor(id) then itemID = id end
+				end
+			end
+			if (link or (itemID and itemID > 0)) and not isBound and rawBound == nil and canIsBound then
+				local okLoc, loc
+				if itemLoc == _G.ItemLocation then
+					okLoc, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
+				else
+					okLoc, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
+				end
+				if okLoc and safeVal(loc) and loc ~= nil then
+					local okB, boundVal = pcall(_G.C_Item.IsBound, loc)
+					if okB and safeVal(boundVal) and boundVal == true then
+						isBound = true
+					end
 				end
 			end
 			if link or (itemID and itemID > 0) then fn(bag, slot, link, stack or 1, icon, isBound, itemID) end
 		end
 	end
+	return totalSlots
 end
 
 local function learnID(name, link)
@@ -532,15 +577,32 @@ end
 
 local function lookupID(name)
 	if not name then return nil end
+	if type(name) == "number" and name > 0 then return math.floor(name) end
 	if app.itemIDs[name] then return app.itemIDs[name] end
 	if ns.ITEM_IDS_BY_NAME[name] then
 		app.itemIDs[name] = ns.ITEM_IDS_BY_NAME[name]
 		return app.itemIDs[name]
 	end
+	if type(name) == "string" then
+		local placeholderID = tonumber(name:match("^Item #(%d+)$"))
+		if placeholderID and placeholderID > 0 then
+			return math.floor(placeholderID)
+		end
+	end
 	local id = C_Item and C_Item.GetItemInfoInstant and C_Item.GetItemInfoInstant(name)
 		or (GetItemInfoInstant and GetItemInfoInstant(name))
-	if isSecretVal(id) then return nil end
-	if id then app.itemIDs[name] = id end
+	if isSecretVal(id) then id = nil end
+	if (not id or id <= 0) and type(name) == "string" then
+		local store = ns.Analytics and ns.Analytics.Store
+		if store and type(store.ResolveItemIDByName) == "function" then
+			local ok, resolved = pcall(store.ResolveItemIDByName, app.charKey, name)
+			if ok and not isSecretVal(resolved) then
+				local rid = tonumber(resolved)
+				if rid and rid > 0 then id = math.floor(rid) end
+			end
+		end
+	end
+	if id and id > 0 then app.itemIDs[name] = id end
 	return id
 end
 
@@ -566,7 +628,7 @@ local function bagCounts(containers)
 		return copyCountsTable(app.cachedBagCounts)
 	end
 	local counts, boundCounts, countsByID = {}, {}, {}
-	forEachBagItem(function(_, _, link, stack, _, isBound, itemID)
+	local totalSlots = forEachBagItem(function(_, _, link, stack, _, isBound, itemID)
 		local name = link and link:match("%[(.-)%]")
 		local id = (itemID and itemID > 0 and itemID) or (link and tonumber(link:match("item:(%d+)")))
 		if not name and id and id > 0 and ns.ItemName then
@@ -594,7 +656,7 @@ local function bagCounts(containers)
 		end
 		return copyCountsTable(counts)
 	end
-	return counts, boundCounts
+	return counts, boundCounts, totalSlots
 end
 
 local function getForeverPlayerName()
@@ -635,28 +697,153 @@ end
 
 local function alts()
 	local list = {}
-	if not (MerchantMasterDB and MerchantMasterDB.chars) then return list end
 	local cur = app.char
-	local curGuid = cur and cur.guid or nil
+	if type(cur) ~= "table" then return list end
+	local curGuid = cur.guid or nil
+	local curNameLow = (type(cur.name) == "string" and cur.name ~= "") and cur.name:lower() or nil
 	local curFirst = nil
-	if cur then
-		if type(cur.firstName) == "string" and cur.firstName ~= "" and cur.name ~= cur.firstName then
-			curFirst = cur.firstName
-		elseif type(cur.name) == "string" then
-			curFirst = cur.name:match("^([^%s]+)%s+")
-		end
+	if type(cur.firstName) == "string" and cur.firstName ~= "" and cur.name ~= cur.firstName then
+		curFirst = cur.firstName
+	elseif type(cur.name) == "string" then
+		curFirst = cur.name:match("^([^%s]+)%s+")
 	end
 	local curFirstLow = (type(curFirst) == "string" and curFirst ~= "") and curFirst:lower() or nil
+	local store = ns.Analytics and ns.Analytics.Store
+	local function isDeclinedKey(k)
+		return store and type(store.IsCharMergeDeclined) == "function" and store.IsCharMergeDeclined(k) == true
+	end
+	local function extractShortName(cKey)
+		if type(cKey) ~= "string" or cKey == "" then return "" end
+		if store and type(store.SplitForeverCharKey) == "function" then
+			local _, nm = store.SplitForeverCharKey(cKey)
+			if type(nm) == "string" and nm ~= "" then return nm end
+		end
+		return cKey:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or cKey:match("%-([^%-]+)$") or cKey
+	end
+	local function invIDMapToNames(idMap)
+		local out = {}
+		if type(idMap) == "table" and not isSecretTbl(idMap) then
+			for id, qty in pairs(idMap) do
+				if not isSecretVal(id) and not isSecretVal(qty) then
+					local nid = tonumber(id)
+					local nq = tonumber(qty) or 0
+					if nid and nid > 0 and nq > 0 then
+						local nm = (ns.ItemName and ns.ItemName(nid))
+							or (_G.GetItemInfo and _G.GetItemInfo(nid))
+							or (app.itemIDs_reverse and app.itemIDs_reverse[nid])
+							or ("Item #" .. tostring(nid))
+						out[nm] = (out[nm] or 0) + nq
+					end
+				end
+			end
+		end
+		return out
+	end
 	local candidates = {}
-	for key, c in pairs(MerchantMasterDB.chars) do
-		if key ~= app.charKey and type(c) == "table" then
-			local isSelfGuid = (curGuid ~= nil and c.guid ~= nil and c.guid == curGuid)
-			local sameScope = (c.economy == cur.economy) or (c.realm == cur.realm and c.faction == cur.faction)
-			local isStaleSelfFirst = (curFirstLow ~= nil and type(c.name) == "string" and c.name:lower() == curFirstLow
-				and sameScope and (c.guid == nil or curGuid == nil or c.guid == curGuid))
-			if not isSelfGuid and not isStaleSelfFirst then
-				if c.economy == cur.economy or (not c.economy and c.realm == cur.realm and c.faction == cur.faction) then
-					candidates[#candidates + 1] = { key = key, char = c }
+	local seenKeys = {}
+	local seenNames = {}
+	if curNameLow then seenNames[curNameLow] = true end
+	if curFirstLow then seenNames[curFirstLow] = true end
+	if MerchantMasterDB and type(MerchantMasterDB.chars) == "table" then
+		for key, c in pairs(MerchantMasterDB.chars) do
+			if key ~= app.charKey and type(c) == "table" then
+				seenKeys[key] = true
+				local isSelfGuid = (curGuid ~= nil and c.guid ~= nil and c.guid == curGuid)
+				local sameScope = (c.economy == cur.economy) or (c.realm == cur.realm and c.faction == cur.faction)
+				local isStaleSelfFirst = (not isDeclinedKey(key)) and (curFirstLow ~= nil and type(c.name) == "string" and c.name:lower() == curFirstLow
+					and sameScope and (c.guid == nil or curGuid == nil or c.guid == curGuid))
+				if not isSelfGuid and not isStaleSelfFirst then
+					if c.economy == cur.economy or (not c.economy and c.realm == cur.realm and c.faction == cur.faction) then
+						candidates[#candidates + 1] = { key = key, char = c }
+						if type(c.name) == "string" and c.name ~= "" then
+							local nl = c.name:lower()
+							seenNames[nl] = true
+							local fw = nl:match("^([^%s]+)%s+")
+							if fw then seenNames[fw] = true end
+						end
+					end
+				end
+			end
+		end
+	end
+	local ldb = _G.MerchantMasterLedgerDB
+	if type(ldb) == "table" and not isSecretTbl(ldb) then
+		if type(ldb.inventory) == "table" and not isSecretTbl(ldb.inventory) then
+			for key, inv in pairs(ldb.inventory) do
+				if key ~= app.charKey and not seenKeys[key] and type(key) == "string" and key ~= "Normal-Horde-Forever-Player"
+					and type(inv) == "table" and not isSecretTbl(inv) then
+					local hasAny = (type(inv.bags) == "table" and next(inv.bags) ~= nil)
+						or (type(inv.bank) == "table" and next(inv.bank) ~= nil)
+						or (type(inv.mail) == "table" and next(inv.mail) ~= nil)
+					if hasAny then
+						local invEcon = (not isSecretVal(inv.econ) and type(inv.econ) == "string" and inv.econ)
+							or (not isSecretVal(inv.economyKey) and type(inv.economyKey) == "string" and inv.economyKey)
+							or (store and type(store.DeriveEcon) == "function" and store.DeriveEcon(key))
+							or key:match("^([^%-]+%-[^%-]+)%-")
+						local sameEcon = (invEcon ~= nil and cur.economy ~= nil and invEcon == cur.economy)
+						if sameEcon then
+							local shortNm = extractShortName(key)
+							local shortLow = shortNm:lower()
+							local isSelfName = (curNameLow ~= nil and shortLow == curNameLow)
+							local isStaleSelfFirst = (not isDeclinedKey(key)) and (curFirstLow ~= nil and shortLow == curFirstLow)
+							if shortNm ~= "" and shortNm ~= "Player" and not isSelfName and not isStaleSelfFirst then
+								seenKeys[key] = true
+								seenNames[shortLow] = true
+								local fw = shortLow:match("^([^%s]+)%s+")
+								if fw then seenNames[fw] = true end
+								candidates[#candidates + 1] = {
+									key = key,
+									char = {
+										_charKey = key,
+										_fromLedger = true,
+										name = shortNm,
+										economy = invEcon,
+										faction = (not isSecretVal(inv.faction) and type(inv.faction) == "string") and inv.faction or cur.faction,
+										bags = invIDMapToNames(inv.bags),
+										bank = invIDMapToNames(inv.bank),
+										mail = invIDMapToNames(inv.mail),
+										updatedAt = tonumber(inv.bagsAt) or tonumber(inv.bankAt) or tonumber(inv.mailAt) or 0,
+									},
+								}
+							end
+						end
+					end
+				end
+			end
+		end
+		if type(ldb.inTransitMail) == "table" and not isSecretTbl(ldb.inTransitMail) then
+			local nowT = (_G.time and tonumber(_G.time())) or (os and os.time and os.time()) or 0
+			for _, e in ipairs(ldb.inTransitMail) do
+				if type(e) == "table" and not isSecretTbl(e) and type(e.items) == "table" and not isSecretTbl(e.items) and next(e.items) ~= nil then
+					local expAt = (not isSecretVal(e.expiresAt)) and tonumber(e.expiresAt) or 0
+					local eTo = (not isSecretVal(e.toChar) and type(e.toChar) == "string") and e.toChar or nil
+					if expAt > nowT and eTo and eTo ~= "" and eTo ~= app.charKey and not seenKeys[eTo]
+						and eTo ~= "Normal-Horde-Forever-Player" and eTo ~= "Auction House" then
+						local eEcon = (not isSecretVal(e.econ) and type(e.econ) == "string" and e.econ)
+							or (store and type(store.DeriveEcon) == "function" and store.DeriveEcon(eTo))
+							or eTo:match("^([^%-]+%-[^%-]+)%-")
+						if eEcon == nil or cur.economy == nil or eEcon == cur.economy then
+							local shortNm = extractShortName(eTo)
+							local shortLow = shortNm:lower()
+							if shortNm ~= "" and shortNm ~= "Player" and not seenNames[shortLow] then
+								seenKeys[eTo] = true
+								seenNames[shortLow] = true
+								candidates[#candidates + 1] = {
+									key = eTo,
+									char = {
+										_charKey = eTo,
+										_fromLedger = true,
+										name = shortNm,
+										economy = eEcon or cur.economy,
+										faction = cur.faction,
+										bags = {},
+										bank = {},
+										mail = {},
+									},
+								}
+							end
+						end
+					end
 				end
 			end
 		end
@@ -703,7 +890,7 @@ local function alts()
 		local nm = type(c.name) == "string" and c.name or ""
 		local isSingle = (nm ~= "" and not nm:find("%s"))
 		local dropAlias = false
-		if isSingle then
+		if isSingle and not isDeclinedKey(entry.key) then
 			local fk = tostring(c.economy or "") .. "|" .. nm:lower()
 			if twoWordFirsts[fk] == 1 and (not c.guid or c.guid == "") then
 				dropAlias = true
@@ -820,12 +1007,34 @@ local function inTransitItemsForTarget(targetKey, targetChar, outByID, outByName
 end
 
 local function findCharKeyByTable(targetTbl)
-	if not (targetTbl and not isSecretTbl(MerchantMasterDB) and type(MerchantMasterDB) == "table"
+	if not targetTbl then return nil end
+	if type(targetTbl) == "table" and not isSecretTbl(targetTbl) and type(targetTbl._charKey) == "string" and targetTbl._charKey ~= "" then
+		return targetTbl._charKey
+	end
+	if not (not isSecretTbl(MerchantMasterDB) and type(MerchantMasterDB) == "table"
 		and not isSecretTbl(MerchantMasterDB.chars) and type(MerchantMasterDB.chars) == "table") then return nil end
 	for k, v in pairs(MerchantMasterDB.chars) do
 		if v == targetTbl then return k end
 	end
 	return nil
+end
+
+local function getLedgerInvChar(cKey)
+	if type(cKey) ~= "string" or cKey == "" then return nil end
+	local ldb = _G.MerchantMasterLedgerDB
+	if isSecretTbl(ldb) or type(ldb) ~= "table" or isSecretTbl(ldb.inventory) or type(ldb.inventory) ~= "table" then
+		return nil
+	end
+	local inv = ldb.inventory[cKey]
+	if isSecretTbl(inv) or type(inv) ~= "table" then return nil end
+	return inv
+end
+
+local function useIDMapOverNameMap(idMap, scannedAt, nameMap)
+	if type(idMap) ~= "table" or isSecretTbl(idMap) then return false end
+	if next(idMap) ~= nil then return true end
+	if scannedAt ~= nil and (type(nameMap) ~= "table" or next(nameMap) == nil) then return true end
+	return false
 end
 
 function mailCount(name)
@@ -838,13 +1047,39 @@ end
 
 function altCount(name)
 	local n = 0
+	local id = lookupID(name)
+	local wantMail = (not MerchantMasterDB or MerchantMasterDB.includeMail ~= false)
+	local wantBank = (not MerchantMasterDB or MerchantMasterDB.includeBank ~= false)
 	for _, c in ipairs(alts()) do
-		n = n + ((c.bags or {})[name] or 0)
-		if not MerchantMasterDB or MerchantMasterDB.includeMail ~= false then
-			n = n + ((c.mail or {})[name] or 0)
+		local cKey = findCharKeyByTable(c)
+		local inv = getLedgerInvChar(cKey)
+		if id and id > 0 and inv and useIDMapOverNameMap(inv.bags, inv.bagsAt, c.bags) then
+			n = n + (tonumber(inv.bags[id]) or 0)
+		else
+			n = n + ((c.bags or {})[name] or 0)
 		end
-		if not MerchantMasterDB or MerchantMasterDB.includeBank ~= false then
-			n = n + ((c.bank or {})[name] or 0)
+		if wantMail then
+			if id and id > 0 and inv and useIDMapOverNameMap(inv.mail, inv.mailAt, c.mail) then
+				n = n + (tonumber(inv.mail[id]) or 0)
+			else
+				n = n + ((c.mail or {})[name] or 0)
+			end
+			if id and id > 0 then
+				local trByID = {}
+				inTransitItemsForTarget(cKey, c, trByID, nil)
+				n = n + (trByID[id] or 0)
+			elseif name then
+				local trByName = {}
+				inTransitItemsForTarget(cKey, c, nil, trByName)
+				n = n + (trByName[name] or 0)
+			end
+		end
+		if wantBank then
+			if id and id > 0 and inv and useIDMapOverNameMap(inv.bank, inv.bankAt, c.bank) then
+				n = n + (tonumber(inv.bank[id]) or 0)
+			else
+				n = n + ((c.bank or {})[name] or 0)
+			end
 		end
 	end
 	return n
@@ -897,6 +1132,19 @@ function ownedCountsByID()
 			if id and id > 0 and qty > 0 then byID[id] = (byID[id] or 0) + qty end
 		end
 	end
+	local function addByIDMap(from)
+		if type(from) ~= "table" or isSecretTbl(from) then return end
+		for id, n in pairs(from) do
+			if not isSecretVal(id) and not isSecretVal(n) then
+				local nid = tonumber(id)
+				local qty = tonumber(n) or 0
+				if nid and nid > 0 and qty > 0 then
+					nid = math.floor(nid)
+					byID[nid] = (byID[nid] or 0) + qty
+				end
+			end
+		end
+	end
 	local function addByName(from)
 		for name, n in pairs(from or {}) do
 			local id = lookupID(name)
@@ -910,13 +1158,30 @@ function ownedCountsByID()
 	end
 	local function addCharByID(c, cKey, withBags)
 		if not c then return end
-		if withBags then addByName(c.bags) end
+		local inv = getLedgerInvChar(cKey)
+		if withBags then
+			if inv and useIDMapOverNameMap(inv.bags, inv.bagsAt, c.bags) then
+				addByIDMap(inv.bags)
+			else
+				addByName(c.bags)
+			end
+		end
 		if not MerchantMasterDB or MerchantMasterDB.includeMail ~= false then
-			addByName(c.mail)
+			if c == app.char and type(app.mailboxItems) == "table" and (next(app.mailboxItems) ~= nil or next(c.mail or {}) == nil) then
+				addByIDMap(app.mailboxItems)
+			elseif inv and useIDMapOverNameMap(inv.mail, inv.mailAt, c.mail) then
+				addByIDMap(inv.mail)
+			else
+				addByName(c.mail)
+			end
 			inTransitItemsForTarget(cKey, c, byID, nil, c == app.char)
 		end
 		if not MerchantMasterDB or MerchantMasterDB.includeBank ~= false then
-			addByName(c.bank)
+			if inv and useIDMapOverNameMap(inv.bank, inv.bankAt, c.bank) then
+				addByIDMap(inv.bank)
+			else
+				addByName(c.bank)
+			end
 		end
 	end
 	addCharByID(app.char, app.charKey, false)
@@ -950,15 +1215,22 @@ function app.getItemOwnershipBreakdown(itemID, name)
 		bags = (bc and bc[itemName]) or 0
 	end
 	local db = MerchantMasterDB
+	local curInv = getLedgerInvChar(app.charKey)
 	local bank, mail = 0, 0
 	if not db or db.includeBank ~= false then
-		if itemName then
+		if id and id > 0 and curInv and useIDMapOverNameMap(curInv.bank, curInv.bankAt, app.char and app.char.bank) then
+			bank = tonumber(curInv.bank[id]) or 0
+		elseif itemName then
 			bank = bankCount(itemName)
 		end
 	end
 	local transitHere = 0
 	if not db or db.includeMail ~= false then
-		if itemName then
+		if id and id > 0 and type(app.mailboxItems) == "table" and (next(app.mailboxItems) ~= nil or next((app.char and app.char.mail) or {}) == nil) then
+			mail = tonumber(app.mailboxItems[id]) or 0
+		elseif id and id > 0 and curInv and useIDMapOverNameMap(curInv.mail, curInv.mailAt, app.char and app.char.mail) then
+			mail = tonumber(curInv.mail[id]) or 0
+		elseif itemName then
 			mail = mailCount(itemName)
 		end
 		if id and id > 0 then
@@ -979,21 +1251,42 @@ function app.getItemOwnershipBreakdown(itemID, name)
 		markSeenChar(seen, app.char)
 		for _, c in ipairs(alts()) do
 			markSeenChar(seen, c)
-			if itemName then
-				local bq = (c.bags and c.bags[itemName]) or 0
+			local cKey = findCharKeyByTable(c)
+			local cInv = getLedgerInvChar(cKey)
+			if (id and id > 0) or itemName then
+				local bq = 0
+				if id and id > 0 and cInv and useIDMapOverNameMap(cInv.bags, cInv.bagsAt, c.bags) then
+					bq = tonumber(cInv.bags[id]) or 0
+				elseif itemName then
+					bq = (c.bags and c.bags[itemName]) or 0
+				end
 				if bq > 0 then altEntries[#altEntries + 1] = { name = c.name or "Alt", location = "Bags", qty = bq } end
 				if db.includeBank ~= false then
-					local bkq = (c.bank and c.bank[itemName]) or 0
+					local bkq = 0
+					if id and id > 0 and cInv and useIDMapOverNameMap(cInv.bank, cInv.bankAt, c.bank) then
+						bkq = tonumber(cInv.bank[id]) or 0
+					elseif itemName then
+						bkq = (c.bank and c.bank[itemName]) or 0
+					end
 					if bkq > 0 then altEntries[#altEntries + 1] = { name = c.name or "Alt", location = "Bank", qty = bkq } end
 				end
 				if db.includeMail ~= false then
-					local mq = (c.mail and c.mail[itemName]) or 0
+					local mq = 0
+					if id and id > 0 and cInv and useIDMapOverNameMap(cInv.mail, cInv.mailAt, c.mail) then
+						mq = tonumber(cInv.mail[id]) or 0
+					elseif itemName then
+						mq = (c.mail and c.mail[itemName]) or 0
+					end
 					if mq > 0 then altEntries[#altEntries + 1] = { name = c.name or "Alt", location = "Mail", qty = mq } end
 					local tq = 0
 					if id and id > 0 then
 						local atr = {}
-						inTransitItemsForTarget(findCharKeyByTable(c), c, atr, nil)
+						inTransitItemsForTarget(cKey, c, atr, nil)
 						tq = atr[id] or 0
+					elseif itemName then
+						local atr = {}
+						inTransitItemsForTarget(cKey, c, nil, atr)
+						tq = atr[itemName] or 0
 					end
 					if tq > 0 then altEntries[#altEntries + 1] = { name = c.name or "Alt", location = "In-Transit", qty = tq } end
 				end
@@ -1091,7 +1384,10 @@ function app._checkInboxUpdateRescan()
         app._inboxDeferredCheckSession=nil
         app._lastInboxUpdateRescanAt=now
         app.QueueMailboxScan("open")
-        if app.mailboxScanPending then app.mailboxScanPending.inboxReady=true end
+        if app.mailboxScanPending then
+            app.mailboxScanPending.inboxReady=true
+            app.mailboxScanPending.schedule()
+        end
     end
 end
 function app.CommitMailboxSnapshot(snapshot)
@@ -1119,11 +1415,14 @@ function app.CommitMailboxSnapshot(snapshot)
     for name,id in pairs(snapshot.itemIDs or {}) do app.itemIDs[name]=id end
     local analytics=ns.Analytics
     if analytics and analytics.Inventory then
+        local isPaginated = (snapshot.paginated == true)
+            or ((tonumber(snapshot.totalInbox) or 0) > (tonumber(snapshot.visibleInbox) or 0))
+        if isPaginated then snapshot.paginated = true end
         local invSnap,arrived=analytics.Inventory.AcceptMailboxSnapshot(snapshot)
         analytics.Inventory.ReceiveTransitMail(app.charKey,arrived,{
             snapshotAt=(invSnap and invSnap.mailAt) or nowEpochSafe(),
-            fullScan=(snapshot.partial ~= true),
-            inboxPlayerMoney=snapshot.inboxPlayerMoney,
+            fullScan=(snapshot.partial ~= true and not isPaginated),
+            inboxPlayerMoney=(not isPaginated) and snapshot.inboxPlayerMoney or nil,
         })
     end
     if changed then
@@ -1159,14 +1458,15 @@ function readMailboxOwnership(allowEmpty, allowPartial)
     end
     if secret(count) or secret(total) or count==nil then return end
     count=tonumber(count)
-    if not count or count<0 or count%1~=0 or (count==0 and (not allowEmpty or (tonumber(total) or 0)>0)) then return end
-    local snapshot={names={},items={},itemIDs={},totalInbox=(tonumber(total) or count),visibleInbox=count}
+    local totalNum = tonumber(total) or count
+    if not count or count<0 or count%1~=0 or (count==0 and (not allowEmpty or totalNum>0)) then return end
+    local snapshot={names={},items={},itemIDs={},totalInbox=totalNum,visibleInbox=count,paginated=(totalNum>count)}
     local inboxPlayerMoney=0
     local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or tonumber(_G.ATTACHMENTS_MAX) or 16
     if maxAtt<=0 then maxAtt=16 end
     for index=1,count do
         local _,_,sender,subject,money,codAmount,_,hasItem=_G.GetInboxHeaderInfo(index)
-        if secret(sender) or secret(subject) or secret(money) or secret(codAmount) or secret(hasItem) or subject==nil or subject=="" or tonumber(codAmount)==nil then
+        if secret(sender) or secret(subject) or secret(money) or secret(codAmount) or secret(hasItem) or subject==nil or tonumber(codAmount)==nil then
             return nil
         end
         local subjectPending=isRetrievingText(subject)
@@ -1319,16 +1619,17 @@ function app.QueueMailboxScan(reason)
     local request=app.mailboxScanPending
     if request then
         if reason=="take" then
-            request.actionPending=true; request.inboxReady=false; request.attempt=0; request.schedule()
+            request.actionPending=true; request.inboxReady=false; request.attempt=0; request.schedule(1)
         end
         return
     end
     local token=app.mailboxSession
     request={attempt=0,actionPending=(reason=="take"),inboxReady=(reason=="settled" or reason=="sync")}; app.mailboxScanPending=request
-    local function schedule()
+    local function schedule(delaySec)
         request.generation=(request.generation or 0)+1
         local generation=request.generation
-        C_Timer.After(1,function()
+        local waitSec=tonumber(delaySec) or 1
+        C_Timer.After(waitSec,function()
             if app.mailboxSession~=token or not app.atMailbox or app.mailboxScanPending~=request or request.generation~=generation then return end
             if ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive() then app.mailboxScanPending=nil; return end
             if app.orderFlow and app.orderFlow.IsCollectAllActive and app.orderFlow.IsCollectAllActive() then app.mailboxScanPending=nil; return end
@@ -1341,7 +1642,7 @@ function app.QueueMailboxScan(reason)
             if snapshot and (not request.actionPending or request.inboxReady) then
                 app.mailboxScanPending=nil; app.CommitMailboxSnapshot(snapshot)
             elseif request.attempt<3 then
-                schedule()
+                schedule(1)
             else
                 if snapshot then app.CommitMailboxSnapshot(snapshot) end
                 if not request.actionPending then app.mailboxScanPending=nil end
@@ -1368,36 +1669,110 @@ end
 for _,name in ipairs({"TakeInboxMoney","AutoLootMailItem","TakeInboxItem","ReturnInboxItem"}) do hookMailboxTake(name) end
 
 function scanBank()
-	local counts, boundCounts = bagCounts(app.getBankContainers())
+	local inv = ns.Analytics and ns.Analytics.Inventory
+	if inv and type(inv.IsBankOpen) == "function" then
+		if not inv.IsBankOpen() then return false end
+	elseif not app.atBank then
+		return false
+	end
+	local counts, boundCounts, totalSlots = bagCounts(app.getBankContainers())
+	if (tonumber(totalSlots) or 0) <= 0 then
+		return false
+	end
 	local changed = not sameCounts(app.char.bank, counts)
 	if changed then app.ownershipRev = (app.ownershipRev or 0) + 1 end
 	app.char.bank = counts
 	app.char.boundBank = boundCounts
-	if ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanBank) == "function" then
-		if type(ns.Analytics.Inventory.IsBankOpen) == "function" and ns.Analytics.Inventory.IsBankOpen() then
-			pcall(ns.Analytics.Inventory.ScanBank)
-		end
+	if inv and type(inv.ScanBank) == "function" then
+		pcall(inv.ScanBank)
 	end
 	return changed
 end
 app.scanBags = bagCounts
 app.scanBank = scanBank
 
-function scanGear()
-	if not GetInventoryItemLink then return end
-	local gear = {}
+function app.getEquippedGearSig()
+	if not GetInventoryItemLink and not GetInventoryItemID then return "" end
+	local parts = {}
 	for slot = 1, 19 do
-		local ok, link = pcall(GetInventoryItemLink, "player", slot)
-		if ok and not isSecretVal(link) and type(link) == "string" then
-			local name = link:match("%[(.-)%]")
-			if name then
-				gear[name] = (gear[name] or 0) + 1
-				learnID(name, link)
+		local id = nil
+		if type(GetInventoryItemID) == "function" then
+			local ok, rawID = pcall(GetInventoryItemID, "player", slot)
+			if ok and not isSecretVal(rawID) then
+				local nid = tonumber(rawID)
+				if nid and nid > 0 and nid == math.floor(nid) then id = nid end
 			end
 		end
+		local link = nil
+		if type(GetInventoryItemLink) == "function" then
+			local ok, l = pcall(GetInventoryItemLink, "player", slot)
+			if ok and not isSecretVal(l) and type(l) == "string" and l ~= "" then
+				link = l
+			end
+		end
+		if (not id or id <= 0) and link then
+			local lid = tonumber(link:match("item:(%d+)"))
+			if lid and lid > 0 then id = math.floor(lid) end
+		end
+		if id and id > 0 then
+			local ench = (link and link:match("item:[^:]+:([^:]*)")) or ""
+			if ench == "" then ench = "0" end
+			parts[slot] = tostring(id) .. ":" .. ench
+		else
+			parts[slot] = ""
+		end
 	end
+	return table.concat(parts, "\31")
+end
+
+function scanGear()
+	if not GetInventoryItemLink and not GetInventoryItemID then return end
+	local gear, gearIDs, sigParts = {}, {}, {}
+	for slot = 1, 19 do
+		local link = nil
+		if type(GetInventoryItemLink) == "function" then
+			local ok, l = pcall(GetInventoryItemLink, "player", slot)
+			if ok and not isSecretVal(l) and type(l) == "string" then link = l end
+		end
+		local id = link and tonumber(link:match("item:(%d+)")) or nil
+		if (not id or id <= 0) and type(GetInventoryItemID) == "function" then
+			local ok, rawID = pcall(GetInventoryItemID, "player", slot)
+			if ok and not isSecretVal(rawID) then
+				local nid = tonumber(rawID)
+				if nid and nid > 0 and nid == math.floor(nid) then id = nid end
+			end
+		end
+		if id and id > 0 then
+			local ench = (link and link:match("item:[^:]+:([^:]*)")) or ""
+			if ench == "" then ench = "0" end
+			sigParts[slot] = tostring(math.floor(id)) .. ":" .. ench
+		else
+			sigParts[slot] = ""
+		end
+		local name = link and link:match("%[(.-)%]") or nil
+		if (not name or name == "") and id and id > 0 and ns.ItemName then
+			local resolved = ns.ItemName(id)
+			if type(resolved) == "string" and resolved ~= "" then
+				name = resolved
+			end
+		end
+		if name and name ~= "" then
+			gear[name] = (gear[name] or 0) + 1
+			if link then
+				learnID(name, link)
+			elseif id and id > 0 then
+				app.itemIDs[name] = id
+				ns.ITEM_IDS_BY_NAME[name] = id
+			end
+		end
+		if id and id > 0 then
+			gearIDs[id] = (gearIDs[id] or 0) + 1
+		end
+	end
+	app._lastEquipSig = table.concat(sigParts, "\31")
 	if app.char then
 		app.char.gear = gear
+		app._gearItemIDs = gearIDs
 		app.ownershipRev = (app.ownershipRev or 0) + 1
 	end
 	return gear
@@ -26300,6 +26675,9 @@ do
 		{ cmd = "/mm scan",     desc = "refresh Live AH prices (at an Auctioneer)" },
 		{ cmd = "/mm clearah",  desc = "clear saved Live AH prices for active economy" },
 		{ cmd = "/mm theme",    desc = "switch UI Theme (standard, human, night_elf, orc, undead, goblin)" },
+		{ cmd = "/mm mergechar", desc = "merge old single-word character ledgers into 'First Last' names" },
+		{ cmd = "/mm audit",    desc = "open Portfolio Audit & Sync diagnostics modal" },
+		{ cmd = "/mm resync",   desc = "force resync live bags & character records (/mm resyncbags)" },
 		{ cmd = "/mm fixitem",  desc = "fix blank unknown item (<eid> <itemID|link> [name])" },
 		{ cmd = "/mm help",     desc = "print available slash commands" },
 	}
@@ -26407,10 +26785,11 @@ for _, ev in ipairs({
 	"UPDATE_FACTION", "CURRENCY_DISPLAY_UPDATE",
 	"MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_CLOSED", "CLOSE_INBOX_ITEM",
 	"BANKFRAME_OPENED", "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED",
+	"PLAYERREAGENTBANKSLOTS_CHANGED", "REAGENTBANK_PURCHASED", "PLAYERBANKBAGSLOTS_CHANGED",
 	"MERCHANT_SHOW", "MERCHANT_UPDATE", "MERCHANT_CLOSED",
 	"LOOT_OPENED", "LOOT_CLOSED", "CHAT_MSG_LOOT",
 	"PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
-	"PLAYER_EQUIPMENT_CHANGED",
+	"PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP",
 	"PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
 	"TRAIT_CONFIG_UPDATED", "ACTIVE_TALENT_GROUP_CHANGED",
 }) do
@@ -26469,7 +26848,12 @@ function scheduleRefresh(reason)
 		or (app.activeTab == "all_items" and app.allItemsProvider)
 		or (app.activeTab == "armory" and app.armoryProvider)
 	) then return end
-	if app.activeTab == "armory" and (
+	if app.activeTab == "armory" and app.armoryProvider then
+		if reason ~= "equipment" and reason ~= "armory_db" and reason ~= "economy"
+			and reason ~= "snapshot" and reason ~= "ah_scan" and reason ~= "prices" then
+			return
+		end
+	elseif app.activeTab == "armory" and (
 		reason == "bags" or reason == "ownership" or reason == "skills"
 		or reason == "professor" or reason == "cooldown" or reason == "rep"
 	) then return end
@@ -26592,16 +26976,113 @@ local function hasPendingCraftTasks()
 	return false
 end
 
+local function ledgerHasCharKey(oldKey)
+	if type(oldKey) ~= "string" or oldKey == "" then return false end
+	local ldb = _G.MerchantMasterLedgerDB
+	if type(ldb) ~= "table" or isSecretTbl(ldb) then return false end
+	if type(ldb.inventory) == "table" and ldb.inventory[oldKey] ~= nil then return true end
+	if type(ldb.wealth) == "table" and ldb.wealth[oldKey] ~= nil then return true end
+	if type(ldb.snaps) == "table" and ldb.snaps[oldKey] ~= nil then return true end
+	if type(ldb.intradaySnaps) == "table" and ldb.intradaySnaps[oldKey] ~= nil then return true end
+	if type(ldb.lots) == "table" and ldb.lots[oldKey] ~= nil then return true end
+	if type(ldb.roll) == "table" and ldb.roll[oldKey] ~= nil then return true end
+	if type(ldb.archivedRoll) == "table" and ldb.archivedRoll[oldKey] ~= nil then return true end
+	if type(ldb.pouches) == "table" and ldb.pouches[oldKey] ~= nil then return true end
+	if type(ldb.stats) == "table" then
+		if type(ldb.stats.chars) == "table" and ldb.stats.chars[oldKey] ~= nil then return true end
+		if type(ldb.stats.firstLive) == "table" and ldb.stats.firstLive[oldKey] ~= nil then return true end
+	end
+	if type(ldb.dayStats) == "table" then
+		for _, dayMap in pairs(ldb.dayStats) do
+			if type(dayMap) == "table" and dayMap[oldKey] ~= nil then return true end
+		end
+	end
+	if type(ldb.inTransitMail) == "table" then
+		for _, e in ipairs(ldb.inTransitMail) do
+			if type(e) == "table" and (e.toChar == oldKey or e.fromChar == oldKey) then return true end
+		end
+	end
+	if type(ldb.days) == "table" then
+		local needle = "|" .. oldKey .. "|"
+		for _, dayRec in pairs(ldb.days) do
+			if type(dayRec) == "table" then
+				if type(dayRec.s) == "string" and (dayRec.s:find(needle, 1, true) ~= nil or dayRec.s:find(oldKey, 1, true) ~= nil) then
+					return true
+				end
+				for i = 1, #dayRec do
+					local r = dayRec[i]
+					if type(r) == "table" and r.char == oldKey then return true end
+				end
+			end
+		end
+	end
+	return false
+end
+
 local function purgeStaleSingleWordSelfChars(activeEcon, realm, playerFaction, player, firstName, playerGuid, newKey)
 	if not (player and firstName and player ~= firstName and MerchantMasterDB and MerchantMasterDB.chars) then
 		return 0
 	end
 	local firstLow = firstName:lower()
+	local store = ns.Analytics and ns.Analytics.Store
+	local function extractShortName(cKey)
+		if type(cKey) ~= "string" or cKey == "" then return "" end
+		if store and type(store.SplitForeverCharKey) == "function" then
+			local _, nm = store.SplitForeverCharKey(cKey)
+			if type(nm) == "string" and nm ~= "" then return nm end
+		end
+		return cKey:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or cKey:match("%-([^%-]+)$") or cKey
+	end
+	-- Count distinct full-name characters sharing firstLow in the same economy/scope.
+	-- If >= 2 characters share firstLow (e.g. "The Banker" and "The Endboss"), NEVER auto-purge/steal!
+	local sharedFirstChars = {}
+	local sharedCount = 0
+	local function markShared(nm, cKey)
+		if type(nm) ~= "string" or nm == "" then return end
+		local fw, rest = nm:match("^([^%s]+)%s+(.+)$")
+		if fw and rest and rest ~= "" and fw:lower() == firstLow then
+			local idKey = nm:lower()
+			if not sharedFirstChars[idKey] then
+				sharedFirstChars[idKey] = true
+				sharedCount = sharedCount + 1
+			end
+		end
+	end
+	markShared(player, newKey)
+	for k, c in pairs(MerchantMasterDB.chars) do
+		if type(c) == "table" and type(c.name) == "string" then
+			local sameScope = (c.economy == activeEcon) or (c.realm == realm and c.faction == playerFaction)
+			if sameScope then markShared(c.name, k) end
+		end
+	end
+	local ldb = _G.MerchantMasterLedgerDB
+	if type(ldb) == "table" and not isSecretTbl(ldb) then
+		local function scanLedgerNames(tbl)
+			if type(tbl) ~= "table" or isSecretTbl(tbl) then return end
+			for cKey, rec in pairs(tbl) do
+				if type(cKey) == "string" and cKey ~= "" then
+					local cEcon = (type(rec) == "table" and type(rec.econ) == "string" and rec.econ)
+						or (store and type(store.DeriveEcon) == "function" and store.DeriveEcon(cKey))
+						or cKey:match("^([^%-]+%-[^%-]+)%-")
+					if cEcon == activeEcon then
+						markShared(extractShortName(cKey), cKey)
+					end
+				end
+			end
+		end
+		scanLedgerNames(ldb.inventory)
+		scanLedgerNames(ldb.wealth)
+		scanLedgerNames(ldb.snaps)
+		if type(ldb.stats) == "table" then scanLedgerNames(ldb.stats.chars) end
+	end
+	if sharedCount >= 2 then return 0 end
+
 	local staleKeys = {}
 	for k, c in pairs(MerchantMasterDB.chars) do
 		if k ~= newKey and type(c) == "table" and type(c.name) == "string" and c.name:lower() == firstLow then
 			local sameScope = (c.economy == activeEcon) or (c.realm == realm and c.faction == playerFaction)
-			if sameScope and (c.guid == nil or (playerGuid and c.guid == playerGuid)) then
+			local declined = store and type(store.IsCharMergeDeclined) == "function" and store.IsCharMergeDeclined(k) == true
+			if sameScope and not declined and not ledgerHasCharKey(k) and (c.guid == nil or (playerGuid and c.guid == playerGuid)) then
 				staleKeys[#staleKeys + 1] = k
 			end
 		end
@@ -26682,6 +27163,9 @@ local function flushBagResync(forceAll, opts)
 		local changedBag = { names = changedNames, ids = changedIDs }
 		if app.char then app.char.bags = counts end
 		app._lastBagCountsByID = copyCountsTable(newByID or {})
+		if ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
+			pcall(ns.Analytics.Inventory.ScanCurrentChar, { skipGear = true })
+		end
 		app.invalidateRecipeStats("ownership", changedBag)
 		if ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
 		local isProfTab = type(app.activeTab) == "string" and app.activeTab:sub(1, 5) == "prof_"
@@ -27483,13 +27967,38 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 				app.warmSuperListCache(0.25)
 			end
 		end)
+		if C_Timer and C_Timer.After then
+			C_Timer.After(3.0, function()
+				local store = ns.Analytics and ns.Analytics.Store
+				local anUI = ns.Analytics and ns.Analytics.UI
+				if store and type(store.ListPendingCharMerges) == "function"
+					and anUI and type(anUI.ShowLegacyLedgerMergeModal) == "function" then
+					local pending = store.ListPendingCharMerges(MerchantMasterDB and MerchantMasterDB.chars)
+					if type(pending) == "table" and #pending > 0 then
+						pcall(anUI.ShowLegacyLedgerMergeModal)
+					end
+				end
+			end)
+		end
 		if loginT0 and ns.ConsoleEngine and ns.ConsoleEngine.RecordBootPhase then
 			ns.ConsoleEngine.RecordBootPhase("PLAYER_LOGIN", _G.debugprofilestop() - loginT0)
 		end
 	elseif event == "GET_ITEM_INFO_RECEIVED" then
 		if isSecretVal(arg1) or isSecretVal(arg2) then return end
-		if arg2 == true and type(arg1) == "number" and arg1 > 0 and ns.ClearDECache then
-			ns.ClearDECache()
+		if arg2 == true and type(arg1) == "number" and arg1 > 0 then
+			if ns.ClearDECache then ns.ClearDECache() end
+			local placeholderKey = "Item #" .. tostring(arg1)
+			local inCachedBags = (app.cachedBagCountsByID and (app.cachedBagCountsByID[arg1] or 0) > 0)
+				or (app.cachedBagCounts and app.cachedBagCounts[placeholderKey] ~= nil)
+				or (app.char and app.char.bags and app.char.bags[placeholderKey] ~= nil)
+			local inCachedGear = (app._gearItemIDs and (app._gearItemIDs[arg1] or 0) > 0)
+				or (app.char and app.char.gear and app.char.gear[placeholderKey] ~= nil)
+			if inCachedBags or inCachedGear then
+				app.bagsDirty = true
+				app.bagCountsDirty = true
+				scheduleBagResync()
+				scanGear()
+			end
 		end
 		local wasPending = arg1 and ns.pendingItemLoads and ns.pendingItemLoads[arg1] or false
 		if wasPending then
@@ -27665,11 +28174,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		end
     elseif event == "MAIL_CLOSED" then
         local pending = app.mailboxScanPending
-        if app.atMailbox and pending and pending.inboxReady then
+        if app.atMailbox and pending and (pending.inboxReady or not pending.actionPending) then
             local capture = ns.Analytics and ns.Analytics.Capture
-            local snapshot = capture and capture.ScanMailboxSnapshot and capture.ScanMailboxSnapshot(true)
+            local allowEmpty = (capture and capture._mailObservedEmpty == true) or false
+            local snapshot = capture and capture.ScanMailboxSnapshot and capture.ScanMailboxSnapshot(allowEmpty)
             if type(snapshot) ~= "table" then
-                snapshot = readMailboxOwnership(true)
+                snapshot = readMailboxOwnership(allowEmpty, false)
             end
             if snapshot then
                 app.CommitMailboxSnapshot(snapshot)
@@ -27719,10 +28229,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			syncOrderFlowDockAndRender()
 		end
 	elseif event == "BANKFRAME_CLOSED" then
+		app.atBank = false
 		local flushed = false
-		if app.atBank then
-			if scanBank() then flushed = true end
-		end
 		app.bagsDirty = true
 		app.bagCountsDirty = true
 		local counts = app.charKey and bagCounts()
@@ -27731,7 +28239,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			app._lastBagCountsByID = copyCountsTable(app.cachedBagCountsByID or {})
 			flushed = true
 		end
-		app.atBank = false
 		if flushed then
 			app.invalidateRecipeStats("ownership")
 			if ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
@@ -27741,7 +28248,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			app.orderFlow.OnBankClosed()
 			syncOrderFlowDockAndRender()
 		end
-	elseif event == "PLAYERBANKSLOTS_CHANGED" then
+	elseif event == "PLAYERBANKSLOTS_CHANGED"
+		or event == "PLAYERREAGENTBANKSLOTS_CHANGED"
+		or event == "REAGENTBANK_PURCHASED"
+		or event == "PLAYERBANKBAGSLOTS_CHANGED" then
 		if app.atBank then
 			app.bagsDirty = true
 			app.bagCountsDirty = true
@@ -27758,6 +28268,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 	elseif event == "MERCHANT_SHOW" or event == "MERCHANT_UPDATE" then
 		handleOrderFlowMerchantOpen(event == "MERCHANT_SHOW")
 	elseif event == "MERCHANT_CLOSED" then
+		scheduleBagResync()
 		if app.orderFlow and app.orderFlow.OnMerchantClosed then
 			app.orderFlow.OnMerchantClosed()
 			syncOrderFlowDockAndRender()
@@ -27866,18 +28377,25 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ns.SniperEngine.HandleEvent(event, arg1, arg2)
 		end
 		scheduleRefresh()
+	elseif event == "PLAYER_LEVEL_UP" then
+		if app.armoryProvider and app.armoryProvider.OnWearContextChanged then
+			app.armoryProvider.OnWearContextChanged("level")
+		end
 	elseif event == "PLAYER_EQUIPMENT_CHANGED" or event == "UNIT_INVENTORY_CHANGED" then
 		if event == "UNIT_INVENTORY_CHANGED" then
 			if isSecretVal(arg1) or isSecretTbl(arg1) or arg1 ~= "player" then return end
+			local curSig = app.getEquippedGearSig()
+			if app._lastEquipSig ~= nil and curSig == app._lastEquipSig then
+				return
+			end
+			app._lastEquipSig = curSig
+		else
+			app._lastEquipSig = app.getEquippedGearSig()
 		end
 		scanGear()
-		if app.armoryProvider and app.armoryProvider.Invalidate then
-			app.armoryProvider.Invalidate("equipment")
-		end
-		if panel and panel:IsShown() and app.activeTab == "armory" then
-			if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then
-				app.armoryProvider.OnEquipmentChanged()
-			end
+		if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then
+			app.armoryProvider.OnEquipmentChanged()
+		elseif panel and panel:IsShown() and app.activeTab == "armory" then
 			scheduleRefresh("equipment")
 		end
 	elseif event == "PLAYER_ENTERING_WORLD" then
@@ -28049,9 +28567,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			if pType == pit.Merchant then
 				if isShow then
 					handleOrderFlowMerchantOpen(true)
-				elseif app.orderFlow and app.orderFlow.OnMerchantClosed then
-					app.orderFlow.OnMerchantClosed()
-					syncOrderFlowDockAndRender()
+				else
+					scheduleBagResync()
+					if app.orderFlow and app.orderFlow.OnMerchantClosed then
+						app.orderFlow.OnMerchantClosed()
+						syncOrderFlowDockAndRender()
+					end
 				end
 			elseif pType == pit.Banker or pType == pit.CharacterBanker then
 				if isShow then
@@ -28068,10 +28589,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 						syncOrderFlowDockAndRender()
 					end
 				else
+					app.atBank = false
 					local flushed = false
-					if app.atBank then
-						if scanBank() then flushed = true end
-					end
 					app.bagsDirty = true
 					app.bagCountsDirty = true
 					local counts = app.charKey and bagCounts()
@@ -28080,7 +28599,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 						app._lastBagCountsByID = copyCountsTable(app.cachedBagCountsByID or {})
 						flushed = true
 					end
-					app.atBank = false
 					if flushed then
 						app.invalidateRecipeStats("ownership")
 						if ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
@@ -28092,11 +28610,32 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 					end
 				end
 			elseif pType == pit.MailInfo then
-				if app.orderFlow then
-					if isShow and app.orderFlow.OnMailShow then
+				if isShow then
+					if app.orderFlow and app.orderFlow.OnMailShow then
 						app.orderFlow.OnMailShow()
 						syncOrderFlowDockAndRender()
-					elseif (not isShow) and app.orderFlow.OnMailClosed then
+					end
+				else
+					if app.atMailbox then
+						local pending = app.mailboxScanPending
+						if pending and (pending.inboxReady or not pending.actionPending) then
+							local capture = ns.Analytics and ns.Analytics.Capture
+							local allowEmpty = (capture and capture._mailObservedEmpty == true) or false
+							local snapshot = capture and capture.ScanMailboxSnapshot and capture.ScanMailboxSnapshot(allowEmpty)
+							if type(snapshot) ~= "table" then
+								snapshot = readMailboxOwnership(allowEmpty, false)
+							end
+							if snapshot then
+								app.CommitMailboxSnapshot(snapshot)
+							end
+						end
+						app.atMailbox=false; app.mailboxSession=(app.mailboxSession or 0)+1; app.mailboxScanPending=nil
+						app._lastInboxUpdateRescanAt=nil; app._lastInboxHeaderCheckAt=nil; app._inboxDeferredCheckSession=nil
+						app._mailboxCommittedSession=nil
+						app._mailboxCommittedHeaderSig=nil; app._mailboxCommittedCount=nil; app._mailboxCommittedTotal=nil
+						if app.flushDeferredMailBagResync then app.flushDeferredMailBagResync() end
+					end
+					if app.orderFlow and app.orderFlow.OnMailClosed then
 						app.orderFlow.OnMailClosed()
 						syncOrderFlowDockAndRender()
 					end
@@ -28160,6 +28699,55 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 end)
 end)() -- end event handler scope
 
+function app.applyLegacyCharMerge(oldRef, newRef, opts)
+	local store = ns.Analytics and ns.Analytics.Store
+	if not (store and type(store.MergeCharKey) == "function") then
+		return false, "Analytics Store is unavailable; cannot merge character keys."
+	end
+	local ok, res = store.MergeCharKey(oldRef, newRef, MerchantMasterDB and MerchantMasterDB.chars, opts)
+	if not ok then
+		return false, res or "unknown error"
+	end
+	local oldKey = (type(res) == "table" and res.oldKey) or oldRef
+	local newKey = (type(res) == "table" and res.newKey) or newRef
+	if app.charKey == newKey and MerchantMasterDB and MerchantMasterDB.chars and MerchantMasterDB.chars[newKey] then
+		app.char = MerchantMasterDB.chars[newKey]
+	end
+	app.mailboxItems = nil
+	app.ownershipRev = (app.ownershipRev or 0) + 1
+	app._cachedOwnedCounts = nil
+	app._cachedOwnedCountsByID = nil
+	if app.invalidateRecipeStats then app.invalidateRecipeStats("ownership") end
+	if ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
+	if ns.Analytics and ns.Analytics.Model and type(ns.Analytics.Model.Invalidate) == "function" then
+		pcall(ns.Analytics.Model.Invalidate)
+	end
+	if ns.Analytics and ns.Analytics.Tooltips and type(ns.Analytics.Tooltips.InvalidateAll) == "function" then
+		pcall(ns.Analytics.Tooltips.InvalidateAll)
+	end
+	if app.stockPortfolioProvider and type(app.stockPortfolioProvider.Invalidate) == "function" then
+		pcall(app.stockPortfolioProvider.Invalidate)
+	end
+	if ns.DashboardBloombergModel and type(ns.DashboardBloombergModel.InvalidateCache) == "function" then
+		pcall(ns.DashboardBloombergModel.InvalidateCache)
+	end
+	local cap = ns.Analytics and ns.Analytics.Capture
+	if cap and type(cap.QueueWealthSnapshot) == "function" then
+		pcall(cap.QueueWealthSnapshot, { force = true, sync = true })
+	end
+	local anUI = ns.Analytics and ns.Analytics.UI
+	if anUI and type(anUI.ScheduleRefresh) == "function" then
+		pcall(anUI.ScheduleRefresh)
+	end
+	if scheduleRefresh then scheduleRefresh("ownership") end
+	return true, {
+		oldKey = oldKey,
+		newKey = newKey,
+		createdNew = type(res) == "table" and res.createdNew == true or false,
+	}
+end
+ns.ApplyLegacyCharMerge = app.applyLegacyCharMerge
+
 SLASH_MERCHANTMASTER1 = "/mm"
 local UI_SKIN_ALIASES = {
 	standard = "standard", apple = "standard", glass = "standard", modern = "standard", default = "goblin",
@@ -28184,8 +28772,15 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		end
 	elseif msg == "minimap" then
 		toggleMinimap()
-	elseif msg == "resync" then
+	elseif msg == "resync" or msg == "resyncbags" then
 		app.resyncBags(true)
+	elseif msg == "audit" then
+		local anUI = (ns.Analytics and ns.Analytics.UI) or (_G.MerchantMasterAnalytics and _G.MerchantMasterAnalytics.UI)
+		if anUI and type(anUI.ShowPortfolioAudit) == "function" then
+			anUI.ShowPortfolioAudit()
+		else
+			say("Analytics Portfolio Audit is not loaded.")
+		end
 	elseif msg == "options" or msg == "config" or msg == "settings" then
 		app.togglePanel("console_settings")
 	elseif msg == "mail" or msg == "mailpresets" then
@@ -28373,22 +28968,28 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		say("DE Breakdown Tooltips: " .. (ns.IsTooltipDEBreakdownEnabled() and "ON" or "OFF"))
 	elseif msg == "mergechar" then
 		local store = ns.Analytics and ns.Analytics.Store
-		if not (store and type(store.ListAmbiguousCharKeys) == "function") then
-			say("Analytics Store is unavailable; cannot list ambiguous character keys.")
+		local listFn = store and (type(store.ListPendingCharMerges) == "function" and store.ListPendingCharMerges or store.ListAmbiguousCharKeys)
+		if type(listFn) ~= "function" then
+			say("Analytics Store is unavailable; cannot list pending character merges.")
 		else
-			local list = store.ListAmbiguousCharKeys(MerchantMasterDB and MerchantMasterDB.chars) or {}
+			local list = listFn(MerchantMasterDB and MerchantMasterDB.chars, { includeDismissed = true }) or {}
 			if #list == 0 then
-				say("No ambiguous single-word character keys found.")
+				say("No pending single-word character keys found.")
 			else
-				say("Ambiguous single-word character keys (" .. tostring(#list) .. "):")
+				say("Pending single-word character keys (" .. tostring(#list) .. "):")
 				for _, entry in ipairs(list) do
 					local cands = entry.candidateNames or entry.candidates or {}
-					say("  " .. tostring(entry.oldKey or entry.shortName or "?") .. " -> " .. table.concat(cands, ", "))
+					local candStr = (#cands > 0) and table.concat(cands, ", ") or "(no two-word match yet)"
+					say("  " .. tostring(entry.oldKey or entry.shortName or "?") .. " -> " .. candStr)
 				end
 				local first = list[1]
 				local exOld = (first and (first.shortName or first.oldKey)) or "Alex"
-				local exNew = (first and ((first.candidateNames and first.candidateNames[1]) or (first.candidates and first.candidates[1]))) or "Alex Stone"
+				local exNew = (first and (first.suggestedName or (first.candidateNames and first.candidateNames[1]) or (first.candidates and first.candidates[1]))) or "Alex Stone"
 				say('Type: /mm mergechar "' .. tostring(exOld) .. '" "' .. tostring(exNew) .. '"')
+			end
+			local anUI = (ns.Analytics and ns.Analytics.UI) or (_G.MerchantMasterAnalytics and _G.MerchantMasterAnalytics.UI)
+			if anUI and type(anUI.ShowLegacyLedgerMergeModal) == "function" then
+				pcall(anUI.ShowLegacyLedgerMergeModal, { includeDismissed = true })
 			end
 		end
 	elseif msg:match("^mergechar%s+") then
@@ -28405,36 +29006,13 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		if not oldArg or oldArg == "" or not newArg or newArg == "" then
 			say('Usage: /mm mergechar "<old>" "<new>"  (example: /mm mergechar "Alex" "Alex Stone")')
 		else
-			local store = ns.Analytics and ns.Analytics.Store
-			if not (store and type(store.MergeCharKey) == "function") then
-				say("Analytics Store is unavailable; cannot merge character keys.")
+			local ok, res = app.applyLegacyCharMerge(oldArg, newArg)
+			if ok then
+				local oldKey = (type(res) == "table" and res.oldKey) or oldArg
+				local newKey = (type(res) == "table" and res.newKey) or newArg
+				say("Merged '" .. tostring(oldKey) .. "' -> '" .. tostring(newKey) .. "'.")
 			else
-				local ok, res = store.MergeCharKey(oldArg, newArg, MerchantMasterDB and MerchantMasterDB.chars)
-				if ok then
-					local oldKey = (type(res) == "table" and res.oldKey) or oldArg
-					local newKey = (type(res) == "table" and res.newKey) or newArg
-					if app.charKey == newKey and MerchantMasterDB and MerchantMasterDB.chars and MerchantMasterDB.chars[newKey] then
-						app.char = MerchantMasterDB.chars[newKey]
-					end
-					app.mailboxItems = nil
-					app.ownershipRev = (app.ownershipRev or 0) + 1
-					app._cachedOwnedCounts = nil
-					app._cachedOwnedCountsByID = nil
-					if app.invalidateRecipeStats then app.invalidateRecipeStats("ownership") end
-					if ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
-					local cap = ns.Analytics and ns.Analytics.Capture
-					if cap and type(cap.QueueWealthSnapshot) == "function" then
-						pcall(cap.QueueWealthSnapshot, { force = true, sync = true })
-					end
-					local anUI = ns.Analytics and ns.Analytics.UI
-					if anUI and type(anUI.ScheduleRefresh) == "function" then
-						pcall(anUI.ScheduleRefresh)
-					end
-					if scheduleRefresh then scheduleRefresh("ownership") end
-					say("Merged '" .. tostring(oldKey) .. "' -> '" .. tostring(newKey) .. "'.")
-				else
-					say("Merge failed: " .. tostring(res or "unknown error"))
-				end
+				say("Merge failed: " .. tostring(res or "unknown error"))
 			end
 		end
 	else
@@ -28514,6 +29092,7 @@ _G.MerchantMasterAPI = {
 	CycleEconomy = function(button, ownerBtn) return app.cycleEconomy(button, ownerBtn) end,
 	ShowEconomyTooltip = function(owner) return app.showEconomyTooltip(owner) end,
 	OpenOptions = function() if openOptions then openOptions() end end,
+	ApplyLegacyCharMerge = function(oldRef, newRef, opts) return app.applyLegacyCharMerge(oldRef, newRef, opts) end,
 	IsScanning = function() return ns.MarketScan.GetState().active end,
 	GetScanStatus = function() return app.formatScanStatus(ns.MarketScan.GetState()) end,
 	RegisterSnapshotExtension = function(provider)

@@ -567,9 +567,9 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
     if hasSecret(totalCount) then return end
     totalCount=tonumber(totalCount) or 0
     local char=Store.CurrentCharAndEcon(); local now=nowSec()
-    if Capture._mailObservedEmpty then
+    if Capture._pendingSeenEmptyReset or Capture._mailObservedEmpty then
         for _,entry in pairs(db().seenMail or {}) do if type(entry)=="table" then entry.gone=true; entry.shell=nil end end
-        ws3.mailCache={}; Capture._mailCachedCount=0; Capture._mailObservedEmpty=nil
+        ws3.mailCache={}; Capture._mailCachedCount=0; Capture._pendingSeenEmptyReset=nil; Capture._mailObservedEmpty=nil
     end
     local quickLive=readMail(index,subIndex)
     local previous=ws3.mailCache[index]
@@ -1113,9 +1113,12 @@ local function confirmIncomingMail()
                         else append("COD_SELL",p.id or 0,p.qty,math.floor(p.money/math.max(1,p.qty)+0.5),p.money,"Mail",{buyer=p.sender,counterparty=p.sender,mailSubject=p.subject}) end
                     else
                         local ownChar=ownAlt(p.sender); local internal=ownChar~=nil
+                        local curChar=Store.CurrentCharAndEcon()
                         append("MONEY_TRANSFER",0,0,0,p.money,"Mail",{counterparty=p.sender,direction="in",internal=internal,pairKey=internal and pairForIncoming(p.sender,p.money) or nil,mailSubject=p.subject})
+                        if (p.money or 0)>0 and ns.Inventory and ns.Inventory.DeductMailGold then
+                            ns.Inventory.DeductMailGold(curChar,p.money)
+                        end
                         if internal and (p.money or 0)>0 and ns.Inventory and ns.Inventory.ReceiveTransitMoney then
-                            local curChar=Store.CurrentCharAndEcon()
                             ns.Inventory.ReceiveTransitMoney(curChar,p.money,ownChar)
                         end
                     end
@@ -1264,7 +1267,8 @@ cacheMail=function(identityOnly,rejectEmpty)
     local newShells={}
     local hasUnreadable=false
     local hasSubjectPending=false
-    local ownership={names={},items={},itemIDs={},inboxPlayerMoney=0}; local ownershipComplete=true; local ownershipRecords={}
+    local totalNum=tonumber(total) or count
+    local ownership={names={},items={},itemIDs={},inboxPlayerMoney=0,visibleInbox=count,totalInbox=totalNum,paginated=(totalNum>count)}; local ownershipComplete=true; local ownershipRecords={}
     for i=1,count do
         local m=readMail(i,nil,identityOnly)
         if not m then
@@ -1754,13 +1758,16 @@ ownAlt=function(name)
     local snaps=ledger.snaps or {}
     local wealth=ledger.wealth or {}
     local statsChars=(ledger.stats and ledger.stats.chars) or {}
+    local function extractTailName(canonical)
+        local _, _, nm = canonical:match("^([^%-]+%-[^%-]+)%-([^%-]*)%-(.+)$")
+        if nm and nm ~= "" then return nm end
+        return canonical:match("%-([^%-]+)$") or canonical
+    end
     local function matchesName(canonical,entryName)
         local cLow=canonical:lower()
-        local tailShort=(canonical:match("%-([^%-]+)$") or canonical):lower()
-        local headShort=(canonical:match("^([^%-]+)%-") or canonical):lower()
+        local tailShort=(extractTailName(canonical):match("^%s*(.-)%s*$") or ""):lower()
         if cLow==rawLow or cLow==normLow
-            or tailShort==rawLow or tailShort==normLow or tailShort==bareLow
-            or headShort==rawLow or headShort==normLow or headShort==bareLow then
+            or tailShort==rawLow or tailShort==normLow or tailShort==bareLow then
             return true
         end
         if type(entryName)=="string" and entryName~="" then
@@ -1769,26 +1776,55 @@ ownAlt=function(name)
         end
         return false
     end
+    local function matchesFirstName(canonical,entryName,firstNameField)
+        if canonical=="Normal-Horde-Forever-Player" then return false end
+        local tailShort=(extractTailName(canonical):match("^%s*(.-)%s*$") or ""):lower()
+        local firstFromTail=tailShort:match("^([^%s]+)%s+.+$")
+        if firstFromTail and (firstFromTail==rawLow or firstFromTail==normLow or firstFromTail==bareLow) then
+            return true
+        end
+        if type(firstNameField)=="string" and firstNameField~="" then
+            local fLow=(firstNameField:match("^%s*(.-)%s*$") or firstNameField):lower()
+            if fLow~="" and (fLow==rawLow or fLow==normLow or fLow==bareLow) then
+                return true
+            end
+        end
+        if type(entryName)=="string" and entryName~="" then
+            local eLow=(entryName:match("^%s*(.-)%s*$") or entryName):lower()
+            local firstFromEntry=eLow:match("^([^%s]+)%s+.+$")
+            if firstFromEntry and (firstFromEntry==rawLow or firstFromEntry==normLow or firstFromEntry==bareLow) then
+                return true
+            end
+        end
+        return false
+    end
     local candSet,cands={},{}
+    local firstSet,firstCands={},{}
     local function consider(tbl)
         for key,entry in pairs(tbl) do
             local canonical=tostring(key)
-            if not candSet[canonical] and Store.DeriveEcon(canonical)==econ then
+            if Store.DeriveEcon(canonical)==econ then
                 local hc=chars[canonical]
                 local entryName=(type(hc)=="table" and (hc.name or hc.characterName))
                     or (type(entry)=="table" and (entry.name or entry.characterName)) or nil
-                if matchesName(canonical,entryName) then
+                local firstField=(type(hc)=="table" and hc.firstName)
+                    or (type(entry)=="table" and entry.firstName) or nil
+                if not candSet[canonical] and matchesName(canonical,entryName) then
                     candSet[canonical]=true
                     cands[#cands+1]=canonical
+                end
+                if not firstSet[canonical] and matchesFirstName(canonical,entryName,firstField) then
+                    firstSet[canonical]=true
+                    firstCands[#firstCands+1]=canonical
                 end
             end
         end
     end
-    consider(chars); consider(inv); consider(snaps); consider(wealth); consider(statsChars)
+    consider(chars); consider(inv); consider(snaps); consider(wealth); consider(statsChars); consider(ledger.lots or {}); consider(ledger.pouches or {})
     if #cands>0 then
         local function exactScore(c)
             local cLow=c:lower()
-            local tailShort=(c:match("%-([^%-]+)$") or c):lower()
+            local tailShort=(extractTailName(c):match("^%s*(.-)%s*$") or ""):lower()
             local hc=chars[c]
             local en=type(hc)=="table" and (hc.name or hc.characterName) or nil
             local eLow=type(en)=="string" and (en:match("^%s*(.-)%s*$") or en):lower() or nil
@@ -1810,6 +1846,30 @@ ownAlt=function(name)
             return a<b
         end)
         return cands[1]
+    end
+    if #firstCands>0 then
+        -- Secondary unambiguous first-name matching: resolve ONLY when all matching entries collapse to a single character / single GUID.
+        local uniqueList,byGuid={},{}
+        for _,c in ipairs(firstCands) do
+            local hc=chars[c]
+            local guid=type(hc)=="table" and type(hc.guid)=="string" and hc.guid~="" and hc.guid or nil
+            if guid then
+                if not byGuid[guid] then
+                    byGuid[guid]=c
+                    uniqueList[#uniqueList+1]=c
+                elseif c==curChar or (type(chars[c])=="table" and type(chars[byGuid[guid]])~="table") then
+                    for ui,uv in ipairs(uniqueList) do
+                        if uv==byGuid[guid] then uniqueList[ui]=c; break end
+                    end
+                    byGuid[guid]=c
+                end
+            else
+                uniqueList[#uniqueList+1]=c
+            end
+        end
+        if #uniqueList==1 then
+            return uniqueList[1]
+        end
     end
     local presets=hostDB.mailPresets and hostDB.mailPresets.byEcon and hostDB.mailPresets.byEcon[econ]
     if type(presets)=="table" then
@@ -2037,6 +2097,137 @@ local function completeSendMail()
         end
         if ns.UI and ns.UI.ScheduleRefresh then pcall(ns.UI.ScheduleRefresh) end
     end
+end
+function Capture.ReconcileNewlyRegisteredChar(charKey)
+    if not ready() or type(charKey)~="string" or charKey=="" or charKey=="Normal-Horde-Forever-Player" then return 0 end
+    local ledger=db()
+    if type(ledger)~="table" or type(ledger.days)~="table" then return 0 end
+    local econ=Store.DeriveEcon(charKey)
+    local hostDB=_G.MerchantMasterDB or {}
+    local hostChars=type(hostDB.chars)=="table" and hostDB.chars or {}
+    local function extractCharName(ck)
+        local hc=hostChars[ck]
+        if type(hc)=="table" and type(hc.name)=="string" and hc.name~="" then
+            return (hc.name:match("^%s*(.-)%s*$") or hc.name)
+        end
+        local _,_,nm=ck:match("^([^%-]+%-[^%-]+)%-([^%-]*)%-(.+)$")
+        if nm and nm~="" then return (nm:match("^%s*(.-)%s*$") or nm) end
+        local tail=ck:match("%-([^%-]+)$") or ck
+        return (tail:match("^%s*(.-)%s*$") or tail)
+    end
+    local targetFull=extractCharName(charKey):lower()
+    if targetFull=="" then return 0 end
+    local targetFirst
+    do
+        local hc=hostChars[charKey]
+        if type(hc)=="table" and type(hc.firstName)=="string" and hc.firstName~="" then
+            targetFirst=(hc.firstName:match("^%s*(.-)%s*$") or hc.firstName):lower()
+        else
+            local f,rest=targetFull:match("^([^%s]+)%s+(.+)$")
+            if f and rest and rest~="" then targetFirst=f end
+        end
+    end
+    -- Only allow first-name matching when no other character in the same economy shares targetFirst.
+    local firstUnambiguous=false
+    if targetFirst and targetFirst~="" and targetFirst~=targetFull then
+        local targetGuid=(type(hostChars[charKey])=="table" and hostChars[charKey].guid) or nil
+        local seenOthers=false
+        local function checkConflict(tbl)
+            if type(tbl)~="table" or seenOthers then return end
+            for ck in pairs(tbl) do
+                if type(ck)=="string" and ck~=charKey and ck~="Normal-Horde-Forever-Player" and Store.DeriveEcon(ck)==econ then
+                    local oh=hostChars[ck]
+                    local oGuid=type(oh)=="table" and oh.guid or nil
+                    if not (targetGuid and oGuid and targetGuid==oGuid) then
+                        local oName=extractCharName(ck):lower()
+                        local oFirst=(type(oh)=="table" and type(oh.firstName)=="string" and oh.firstName~="" and oh.firstName:lower())
+                            or oName:match("^([^%s]+)%s+.+$") or oName
+                        if oFirst==targetFirst then seenOthers=true; return end
+                    end
+                end
+            end
+        end
+        checkConflict(hostChars); checkConflict(ledger.inventory); checkConflict(ledger.snaps); checkConflict(ledger.wealth)
+        if type(ledger.stats)=="table" then checkConflict(ledger.stats.chars) end
+        firstUnambiguous=not seenOthers
+    end
+    local function matchesTargetCounterparty(raw)
+        if type(raw)~="string" or raw=="" then return false end
+        local trimmed=raw:match("^%s*(.-)%s*$") or ""
+        if trimmed=="" then return false end
+        local low=trimmed:lower()
+        local bare=((trimmed:match("^([^%-]+)%-") or trimmed):match("^%s*(.-)%s*$") or trimmed):lower()
+        if low==targetFull or bare==targetFull or low==charKey:lower() then return true end
+        if firstUnambiguous and (low==targetFirst or bare==targetFirst) then return true end
+        return false
+    end
+
+    local now=nowSec()
+    local cutoffTs=now-30*86400
+    local fromDay=Store.DayKey(cutoffTs)
+    local toDay=Store.DayKey(now)
+    local invRec=type(ledger.inventory)=="table" and ledger.inventory[charKey] or nil
+    local invMailAt=(type(invRec)=="table" and tonumber(invRec.mailAt)) or 0
+    local pairsList=transferPairs()
+    local existingPairs={}
+    for _,tp in ipairs(pairsList) do
+        if type(tp)=="table" and tp.pairKey then existingPairs[tp.pairKey]=true end
+    end
+
+    local reconciledCount=0
+    local touchedDays={}
+    for day,d in pairs(ledger.days) do
+        if type(day)=="string" and day>=fromDay and day<=toDay and type(d)=="table" then
+            local rows,wasPacked
+            if type(d.r)=="table" then
+                rows=d.r; wasPacked=false
+            elseif type(d.s)=="string" and d.s~="" then
+                rows=Store.UnpackDayString(d.s); wasPacked=true
+            end
+            if type(rows)=="table" then
+                local dayDirty=false
+                for idx,r in ipairs(rows) do
+                    if type(r)=="table" and r.char~=charKey
+                        and (r.econ==econ or Store.DeriveEcon(r.char)==econ)
+                        and (tonumber(r.time) or 0)>=cutoffTs then
+                        local e=type(r.extra)=="table" and r.extra or nil
+                        if e and e.direction=="out" and matchesTargetCounterparty(e.counterparty) then
+                            if r.type=="MONEY_TRANSFER" and e.internal~=true then
+                                e.internal=true
+                                local eid=e.eid or (day..":"..tostring(idx))
+                                local pk=e.pairKey or (tostring(r.char)..":"..charKey..":reconcile:"..tostring(eid))
+                                e.pairKey=pk
+                                local amt=math.abs(tonumber(r.total) or 0)
+                                if amt>0 and not existingPairs[pk] then
+                                    pairsList[#pairsList+1]={fromChar=r.char,toChar=charKey,amount=amt,at=tonumber(r.time) or now,pairKey=pk}
+                                    existingPairs[pk]=true
+                                end
+                                if amt>0 and (tonumber(r.time) or 0)>invMailAt and e.reconciledTransit~=true and ns.Inventory and ns.Inventory.RecordInTransitMail then
+                                    ns.Inventory.RecordInTransitMail(charKey,{},amt,tonumber(r.time) or now,r.char,econ)
+                                    e.reconciledTransit=true
+                                end
+                                dayDirty=true; reconciledCount=reconciledCount+1
+                            elseif r.type=="MAIL_ITEM" and (tonumber(r.itemID) or 0)>0 and (tonumber(r.qty) or 0)>0 then
+                                if (tonumber(r.time) or 0)>invMailAt and e.reconciledTransit~=true and ns.Inventory and ns.Inventory.RecordInTransitMail then
+                                    ns.Inventory.RecordInTransitMail(charKey,{{itemID=tonumber(r.itemID),qty=tonumber(r.qty)}},0,tonumber(r.time) or now,r.char,econ)
+                                    e.reconciledTransit=true
+                                    dayDirty=true; reconciledCount=reconciledCount+1
+                                end
+                            end
+                        end
+                    end
+                end
+                if dayDirty then
+                    if wasPacked then d.s=Store.PackRows(rows) end
+                    touchedDays[#touchedDays+1]=day
+                end
+            end
+        end
+    end
+    for _,day in ipairs(touchedDays) do
+        if Store.InvalidateDayCache then Store.InvalidateDayCache(day) end
+    end
+    return reconciledCount
 end
 local function durabilitySnapshot()
     if type(_G.GetInventoryItemDurability)~="function" then return nil end
@@ -2350,11 +2541,13 @@ do
         finishCashSync(total>0 or (transferDelta~=nil and transferDelta~=0))
     end
 end
-local function snapshotGuildBank()
+local function snapshotGuildBank(opts)
     if not Capture.GetCapabilities or not Capture.GetCapabilities().guildBank or not ns.Inventory then return end
     local guild=_G.GetGuildInfo and _G.GetGuildInfo("player")
     local n=_G.GetNumGuildBankTabs and _G.GetNumGuildBankTabs()
     if hasSecret(guild,n) or type(guild)~="string" or guild=="" then return end
+    local activeTab = _G.GetCurrentGuildBankTab and _G.GetCurrentGuildBankTab()
+    if hasSecret(activeTab) then activeTab = nil else activeTab = tonumber(activeTab) end
     local tabs={}
     for tab=1,tonumber(n) or 0 do
         local slots={}
@@ -2370,7 +2563,9 @@ local function snapshotGuildBank()
     end
     local _,econ=Store.CurrentCharAndEcon()
     local gold=0; if _G.GetGuildBankMoney then gold=_G.GetGuildBankMoney() end
-    if not hasSecret(gold) then ns.Inventory.CaptureGuildSnapshot(guild,econ,tabs,gold) end
+    if not hasSecret(gold) then
+        ns.Inventory.CaptureGuildSnapshot(guild,econ,tabs,gold,{ activeTab = activeTab, preserveEmpty = type(opts)=="table" and opts.preserveEmpty == true })
+    end
 end
 local function prunePendingMoney(now)
     local q=ws3.pendingMoneyQueue
@@ -2974,6 +3169,8 @@ function Capture.ResolveItemID(h,hostDB,name)
     if hasSecret(name) then return nil end
     if type(name)=="number" then return name end
     if type(name)~="string" or name=="" then return nil end
+    local fallbackID=tonumber(name:match("^Item #(%d+)$"))
+    if fallbackID and fallbackID>0 then return fallbackID end
     local id=(hostDB and hostDB.itemIDs and hostDB.itemIDs[name]) or (h and h.ITEM_IDS_BY_NAME and h.ITEM_IDS_BY_NAME[name]) or (h and h.app and h.app.itemIDs and h.app.itemIDs[name])
     if id then return tonumber(id) end
     local instant=(_G.C_Item and _G.C_Item.GetItemInfoInstant and _G.C_Item.GetItemInfoInstant(name)) or (_G.GetItemInfoInstant and _G.GetItemInfoInstant(name))
@@ -4383,7 +4580,9 @@ function Capture.SyncOwnedAuctions()
     if not ah or not ah.GetNumOwnedAuctions or not ah.GetOwnedAuctionInfo then return 0 end
     if not (_G.AuctionHouseFrame and _G.AuctionHouseFrame.IsShown and _G.AuctionHouseFrame:IsShown()) then return 0 end
     if ws3.pendingPost or (ws3.lastConfirmedPost and nowSec()-ws3.lastConfirmedPost.at<=30) then return 0 end
-    if not Capture.visitedMailboxThisSession or (_G.HasNewMail and _G.HasNewMail()) or hasCollectableAHMail() then return 0 end
+    local hasNewMail=_G.HasNewMail and _G.HasNewMail()
+    if hasSecret(hasNewMail) then return 0 end
+    if (not Capture.visitedMailboxThisSession and hasNewMail~=false) or hasNewMail==true or hasCollectableAHMail() then return 0 end
     local n=ah.GetNumOwnedAuctions(); if n==nil or hasSecret(n) then return 0 end
     local activeIDs,counts={},{}
     for i=1,n do
@@ -4500,8 +4699,18 @@ handlers.MAIL_INBOX_UPDATE=function()
     -- Retrieval accounting can confirm here; unsolicited notifications never scan ownership.
     confirmSellerMail()
     ws3.lastMoney=money()
-    local count=_G.GetInboxNumItems and _G.GetInboxNumItems()
-    if not hasSecret(count) and count==0 then Capture._mailObservedEmpty=true end
+    local count,total
+    if _G.GetInboxNumItems then count,total=_G.GetInboxNumItems() end
+    if not hasSecret(count,total) and count~=nil then
+        local cNum=tonumber(count) or 0
+        local tNum=tonumber(total) or cNum
+        if cNum==0 and tNum==0 then
+            Capture._mailObservedEmpty=true
+            Capture._pendingSeenEmptyReset=true
+        elseif cNum>0 or tNum>0 then
+            Capture._mailObservedEmpty=nil
+        end
+    end
     local h=H()
     if not (h and h.app and h.app.QueueMailboxScan) and Capture._standaloneMailAction then
         Capture._standaloneMailAction=nil; cacheMail()
@@ -4509,11 +4718,20 @@ handlers.MAIL_INBOX_UPDATE=function()
 end
 handlers.MAIL_SHOW=function()
     Capture.visitedMailboxThisSession=true
+    Capture._mailObservedEmpty=nil
     ws3.lastMoney=money()
     local h=H()
     if not (h and h.app and h.app.QueueMailboxScan) then
         local snapshot=Capture.ScanMailboxSnapshot()
-        if snapshot and ns.Inventory then local char=Store.CurrentCharAndEcon(); local _,arrived=ns.Inventory.AcceptMailboxSnapshot(snapshot); ns.Inventory.ReceiveTransitMail(char,arrived) end
+        if snapshot and ns.Inventory then
+            local char=Store.CurrentCharAndEcon()
+            local _,arrived=ns.Inventory.AcceptMailboxSnapshot(snapshot)
+            ns.Inventory.ReceiveTransitMail(char,arrived,{
+                fullScan=(snapshot.partial~=true and snapshot.paginated~=true),
+                inboxPlayerMoney=(snapshot.paginated~=true) and snapshot.inboxPlayerMoney or nil,
+                snapshotAt=nowSec(),
+            })
+        end
     end
 end
 handlers.MAIL_SEND_INFO_UPDATE=function() snapshotCompose() end
@@ -4524,13 +4742,10 @@ handlers.BANKFRAME_OPENED=function()
     dirtySnapshot()
 end
 handlers.BANKFRAME_CLOSED=function()
-    if ns.Inventory and isBankOpen() then
-        ns.Inventory.ScanBank()
-        ns.Inventory.ScanCurrentChar({ skipGear = true })
-    elseif ns.Inventory then
+    Capture._bankOpen=false
+    if ns.Inventory then
         ns.Inventory.ScanCurrentChar({ skipGear = true })
     end
-    Capture._bankOpen=false
     Capture._snapshotSignature=nil
     dirtySnapshot()
 end
@@ -4540,8 +4755,13 @@ handlers.PLAYERBANKSLOTS_CHANGED=function()
     Capture._snapshotSignature=nil
     dirtySnapshot()
 end
+handlers.PLAYERREAGENTBANKSLOTS_CHANGED=handlers.PLAYERBANKSLOTS_CHANGED
+handlers.REAGENTBANK_PURCHASED=handlers.PLAYERBANKSLOTS_CHANGED
+handlers.PLAYERBANKBAGSLOTS_CHANGED=handlers.PLAYERBANKSLOTS_CHANGED
 handlers.GUILDBANKFRAME_OPENED=function() snapshotGuildBank() end
 handlers.GUILDBANKBAGSLOTS_CHANGED=function() snapshotGuildBank() end
+handlers.GUILDBANK_UPDATE_MONEY=function() snapshotGuildBank() end
+handlers.GUILDBANKFRAME_CLOSED=function() snapshotGuildBank({ preserveEmpty = true }) end
 handlers.PLAYER_EQUIPMENT_CHANGED=function()
     if ns.Inventory and ns.Inventory.ScanCurrentChar then ns.Inventory.ScanCurrentChar() end
     Capture._snapshotSignature=nil
@@ -4616,6 +4836,9 @@ handlers.MAIL_SUCCESS=function()
         end
     end
     if ns.Inventory then
+        if (p.money or 0)>0 and ns.Inventory.DeductMailGold then
+            ns.Inventory.DeductMailGold(fromChar,p.money)
+        end
         if (p.money or 0)>0 and ns.Inventory.ReceiveTransitMoney then
             ns.Inventory.ReceiveTransitMoney(fromChar,p.money,p.toChar)
         end
@@ -4681,10 +4904,12 @@ end
 handlers.MAIL_FAILED=function() ws3.pendingSendMail=nil; ws3.pendingReturnMail=nil; ws3.stagedSendMoney=nil; ws3.stagedSendCOD=nil; ws3.stagedCompose=nil end
 handlers.MAIL_CLOSED=function()
     ws3.pendingSendMail=nil; ws3.pendingReturnMail=nil; ws3.stagedSendMoney=nil; ws3.stagedSendCOD=nil; ws3.stagedCompose=nil; lastDeletedMailIndex=nil; Capture._standaloneMailAction=nil; Capture._deferredBagScan=nil
+    local observedEmpty=(Capture._mailObservedEmpty==true)
+    Capture._mailObservedEmpty=nil
     if ns.Inventory then
         ns.Inventory.ScanCurrentChar({ skipGear = true })
-        if Capture._mailObservedEmpty and ns.Inventory.ClearInTransitForChar then
-            ns.Inventory.ClearInTransitForChar(Store.CurrentCharAndEcon())
+        if observedEmpty and ns.Inventory.ReceiveTransitMail then
+            ns.Inventory.ReceiveTransitMail(Store.CurrentCharAndEcon(), {}, { fullScan = true, inboxPlayerMoney = 0, snapshotAt = nowSec() })
         end
     end
     dirtySnapshot()
@@ -4830,6 +5055,7 @@ function Capture.OnEvent(self,event,...)
         Capture.loggedIn = true
         local char=Store.CurrentCharAndEcon(); Store.InitRecon(char,money()); ws3.lastMoney=money(); Capture.lastFavor=currencyQuantity()
         if ns.Inventory then safeCall("INVENTORY",ns.Inventory.ScanCurrentChar) end
+        safeCall("RECONCILE",Capture.ReconcileNewlyRegisteredChar,char)
         safeCall("STANDING",standing,true)
         after(3,function()
             if not ready() then return end
@@ -4849,7 +5075,7 @@ end
 Capture.frame=_G.CreateFrame("Frame")
 Capture.frame:SetScript("OnEvent",Capture.OnEvent)
 Capture.frame:RegisterEvent("ADDON_LOADED"); Capture.frame:RegisterEvent("PLAYER_LOGIN")
-for _,event in ipairs({"MAIL_SEND_SUCCESS","MAIL_SUCCESS","MAIL_FAILED","TRADE_SHOW","TRADE_PLAYER_ITEM_CHANGED","TRADE_TARGET_ITEM_CHANGED","TRADE_MONEY_CHANGED","TRADE_ACCEPT_UPDATE","TRADE_CLOSED","UI_INFO_MESSAGE","GUILDBANKFRAME_OPENED","GUILDBANKBAGSLOTS_CHANGED"}) do handlers[event]=handlers[event] or function() end end
+for _,event in ipairs({"MAIL_SEND_SUCCESS","MAIL_SUCCESS","MAIL_FAILED","TRADE_SHOW","TRADE_PLAYER_ITEM_CHANGED","TRADE_TARGET_ITEM_CHANGED","TRADE_MONEY_CHANGED","TRADE_ACCEPT_UPDATE","TRADE_CLOSED","UI_INFO_MESSAGE","GUILDBANKFRAME_OPENED","GUILDBANKBAGSLOTS_CHANGED","GUILDBANK_UPDATE_MONEY","GUILDBANKFRAME_CLOSED","PLAYERREAGENTBANKSLOTS_CHANGED","REAGENTBANK_PURCHASED","PLAYERBANKBAGSLOTS_CHANGED"}) do handlers[event]=handlers[event] or function() end end
 for event in pairs(handlers) do
     -- Event availability differs between modern Forever and legacy clients.
     pcall(Capture.frame.RegisterEvent,Capture.frame,event)

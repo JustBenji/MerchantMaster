@@ -25,6 +25,10 @@ local EXCLUDED_EQUIPLOCS = {
 local activeDB = nil
 local activeSessions = {}     -- [econKey] = { minByKey = {}, startedAt = ts }
 local byBaseCache = {}        -- [econKey] = { [itemID] = { variantRow, ... } }
+local byBaseCounts = {}       -- [econKey] = { uniqueItems = n, totalVariants = m }
+local pricesEpochByEcon = {}  -- [econKey] = monotonic integer epoch
+local pricesEpochCounter = 1
+local pricesInitEpoch = 1
 local changeListeners = {}    -- ordered array of callbacks
 
 -- Passive replicate, async commit & deferred prune state
@@ -184,6 +188,10 @@ local function unpackEntry(raw)
 	return tonumber(cS), tonumber(seqS), tonumber(dayS)
 end
 
+function ArmoryDB.UnpackEntry(raw)
+	return unpackEntry(raw)
+end
+
 ---------------------------------------------------------------------------------------------------
 -- O(1) Equipment Filter (Zero Tooltips, Zero Full ArmoryData Decode During AH Scans)
 ---------------------------------------------------------------------------------------------------
@@ -333,13 +341,31 @@ local function cancelAsyncWork()
 	pruneActive = {}
 end
 
+local function bumpPricesEpoch(econKey)
+	pricesEpochCounter = pricesEpochCounter + 1
+	if econKey then
+		pricesEpochByEcon[econKey] = pricesEpochCounter
+	else
+		pricesInitEpoch = pricesEpochCounter
+		pricesEpochByEcon = {}
+	end
+end
+
+function ArmoryDB.GetPricesEpoch(econKey)
+	local econ = resolveEconKey(econKey)
+	if not econ then return pricesInitEpoch end
+	return pricesEpochByEcon[econ] or pricesInitEpoch
+end
+
 function ArmoryDB.Init(db)
 	cancelAsyncWork()
 	activeDB = tableValue(db) or tableValue(_G.MerchantMasterDB) or activeDB
 	local store = getDB()
 	byBaseCache = {}
+	byBaseCounts = {}
 	activeSessions = {}
 	sessionPruned = {}
+	bumpPricesEpoch(nil)
 	return store ~= nil
 end
 
@@ -362,6 +388,7 @@ end
 local function invalidateEconCache(econKey)
 	if econKey then
 		byBaseCache[econKey] = nil
+		byBaseCounts[econKey] = nil
 	end
 end
 
@@ -440,6 +467,7 @@ function ArmoryDB.IngestBrowseBatch(batchRows, econKey)
 	end
 
 	if not session and ingested > 0 then
+		bumpPricesEpoch(econ)
 		invalidateEconCache(econ)
 		fireOnChange(econ)
 	end
@@ -485,6 +513,7 @@ local function scheduleDeferredPrune(econ)
 			local profStop = _G.debugprofilestop
 			local t0 = (type(profStop) == "function") and profStop() or 0
 			local count = 0
+			local prunedThisTick = 0
 
 			while count < PRUNE_CHUNK_SIZE do
 				local k, raw = next(prices, cursor)
@@ -492,6 +521,9 @@ local function scheduleDeferredPrune(econ)
 				if k == nil then
 					sessionPruned[econ] = true
 					pruneActive[econ] = nil
+					if prunedThisTick > 0 then
+						bumpPricesEpoch(econ)
+					end
 					if pruned > 0 then
 						invalidateEconCache(econ)
 					end
@@ -501,11 +533,17 @@ local function scheduleDeferredPrune(econ)
 				if not dayNum or dayNum < cutoffDay then
 					prices[k] = nil
 					pruned = pruned + 1
+					prunedThisTick = prunedThisTick + 1
 				end
 				count = count + 1
 				if type(profStop) == "function" and (profStop() - t0) >= REPLICATE_FRAME_BUDGET_MS then
 					break
 				end
+			end
+
+			if prunedThisTick > 0 then
+				bumpPricesEpoch(econ)
+				invalidateEconCache(econ)
 			end
 
 			local t = tableValue(_G.C_Timer)
@@ -539,6 +577,7 @@ local function finalizeCommit(econ, meta, nowTs, partial, nextSeq)
 	meta.lastScanAt = nowTs
 	meta.isPartial = partial
 	meta.completeSeq = nextSeq
+	bumpPricesEpoch(econ)
 	invalidateEconCache(econ)
 	scheduleDeferredPrune(econ)
 	fireOnChange(econ)
@@ -596,6 +635,7 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig)
 		local profStop = _G.debugprofilestop
 		local t0 = (type(profStop) == "function") and profStop() or 0
 		local count = 0
+		local wroteThisTick = 0
 
 		while minByKey and count < COMMIT_CHUNK_SIZE do
 			local vKey, copper = next(minByKey, cursor)
@@ -607,11 +647,18 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig)
 				finalizeCommit(econ, meta, nowTs, partial, nextSeq)
 				return
 			end
-			writeCommitEntry(prices, vKey, copper, partial, nextSeq, dayNum)
+			if writeCommitEntry(prices, vKey, copper, partial, nextSeq, dayNum) then
+				wroteThisTick = wroteThisTick + 1
+			end
 			count = count + 1
 			if type(profStop) == "function" and (profStop() - t0) >= REPLICATE_FRAME_BUDGET_MS then
 				break
 			end
+		end
+
+		if wroteThisTick > 0 then
+			bumpPricesEpoch(econ)
+			invalidateEconCache(econ)
 		end
 
 		if not minByKey then
@@ -688,6 +735,7 @@ function ArmoryDB.IngestReplicateRow(link, buyout, _owner, econKey)
 		copper = oldC
 	end
 	prices[vKey] = packEntry(copper, curSeq, dayNum)
+	bumpPricesEpoch(econ)
 	invalidateEconCache(econ)
 	return true
 end
@@ -990,7 +1038,10 @@ ensureBaseIndex = function(econ)
 			end
 			bucket[#bucket + 1] = row
 		end
+		local uniqueI, totalV = 0, 0
 		for _, bucket in pairs(idx) do
+			uniqueI = uniqueI + 1
+			totalV = totalV + #bucket
 			if #bucket > 1 then
 				table.sort(bucket, function(a, b)
 					if a.price ~= b.price then return a.price < b.price end
@@ -998,6 +1049,9 @@ ensureBaseIndex = function(econ)
 				end)
 			end
 		end
+		byBaseCounts[econ] = { uniqueItems = uniqueI, totalVariants = totalV }
+	else
+		byBaseCounts[econ] = { uniqueItems = 0, totalVariants = 0 }
 	end
 	byBaseCache[econ] = idx
 	return idx
@@ -1009,6 +1063,126 @@ function ArmoryDB.GetVariants(itemID, econKey)
 	if not id or id <= 0 or not econ then return {} end
 	local idx = ensureBaseIndex(econ)
 	return idx[math.floor(id)] or {}
+end
+
+function ArmoryDB.GetScanMeta(econKey)
+	local econ = resolveEconKey(econKey)
+	local out = {
+		completeSeq = 0,
+		lastScanAt = 0,
+		isPartial = false,
+		uniqueItems = 0,
+		totalVariants = 0,
+		pricesEpoch = pricesInitEpoch,
+	}
+	if not econ then return out end
+	out.pricesEpoch = pricesEpochByEcon[econ] or pricesInitEpoch
+	local db = getDB()
+	if not db then return out end
+	local meta = tableValue(db.armoryMeta[econ])
+	if meta then
+		out.completeSeq = safeNumber(meta.completeSeq) or 0
+		out.lastScanAt = safeNumber(meta.lastScanAt) or 0
+		out.isPartial = (meta.isPartial == true)
+		out.uniqueItems = safeNumber(meta.uniqueItems) or 0
+		out.totalVariants = safeNumber(meta.totalVariants) or 0
+	end
+	local cachedCounts = byBaseCounts[econ]
+	if cachedCounts then
+		out.uniqueItems = cachedCounts.uniqueItems
+		out.totalVariants = cachedCounts.totalVariants
+	end
+	return out
+end
+
+function ArmoryDB.GetRawPriceCursor(econKey)
+	local econ = resolveEconKey(econKey)
+	local epoch = econ and (pricesEpochByEcon[econ] or pricesInitEpoch) or pricesInitEpoch
+	local cursor = {
+		econKey = econ,
+		prices = nil,
+		keys = {},
+		count = 0,
+		index = 1,
+		completeSeq = 0,
+		pricesEpoch = epoch,
+		done = true,
+	}
+	if not econ then return cursor end
+	local db = getDB()
+	if not db then return cursor end
+	local meta = tableValue(db.armoryMeta[econ])
+	if meta then
+		cursor.completeSeq = safeNumber(meta.completeSeq) or 0
+	end
+	local prices = tableValue(db.armoryMinPrices[econ])
+	if not prices then return cursor end
+	local keys = cursor.keys
+	local n = 0
+	local isSec = _G.issecretvalue
+	for vKey in pairs(prices) do
+		if type(vKey) == "string" and (not isSec or not isSec(vKey)) then
+			n = n + 1
+			keys[n] = vKey
+		end
+	end
+	cursor.prices = prices
+	cursor.count = n
+	cursor.done = (n == 0)
+	return cursor
+end
+
+function ArmoryDB.StepRawPrices(cursor, budgetMs, maxCount, visitorFn)
+	if not tableValue(cursor) or type(visitorFn) ~= "function" then
+		return true, 0, false
+	end
+	local econ = cursor.econKey
+	local epochChanged = (econ ~= nil) and ((pricesEpochByEcon[econ] or pricesInitEpoch) ~= cursor.pricesEpoch) or false
+	local prices = cursor.prices
+	local keys = cursor.keys
+	local count = cursor.count or 0
+	local idx = cursor.index or 1
+	if cursor.done or not prices or not keys or idx > count then
+		cursor.done = true
+		return true, 0, epochChanged
+	end
+
+	local budget = safeNumber(budgetMs)
+	local cap = safeNumber(maxCount)
+	if cap and cap <= 0 then cap = nil end
+	local profStop = _G.debugprofilestop
+	local useProf = (budget ~= nil and budget > 0 and readable(profStop) and type(profStop) == "function")
+	local t0 = useProf and profStop() or 0
+	local completeSeq = cursor.completeSeq or 0
+	local processed = 0
+
+	while idx <= count do
+		local vKey = keys[idx]
+		idx = idx + 1
+		local raw = prices[vKey]
+		if raw ~= nil then
+			local copper, seenSeq, dayNum = unpackEntry(raw)
+			local id, ilvl, suf = ArmoryDB.ParseKey(vKey)
+			if copper and id then
+				visitorFn(vKey, id, ilvl or 0, suf or 0, copper, (seenSeq >= completeSeq), seenSeq, dayNum)
+			end
+		end
+		processed = processed + 1
+		if cap and processed >= cap then
+			break
+		end
+		if useProf and (processed % 16 == 0) and (profStop() - t0) >= budget then
+			break
+		end
+	end
+
+	cursor.index = idx
+	local done = (idx > count)
+	cursor.done = done
+	if econ ~= nil then
+		epochChanged = ((pricesEpochByEcon[econ] or pricesInitEpoch) ~= cursor.pricesEpoch)
+	end
+	return done, processed, epochChanged
 end
 
 function ArmoryDB.GetStatsSummary(econKey)
@@ -1029,14 +1203,12 @@ function ArmoryDB.GetStatsSummary(econKey)
 		summary.isPartial = (meta.isPartial == true)
 		summary.completeSeq = safeNumber(meta.completeSeq) or 0
 	end
-	local idx = ensureBaseIndex(econ)
-	local totalV, uniqueI = 0, 0
-	for _, bucket in pairs(idx) do
-		uniqueI = uniqueI + 1
-		totalV = totalV + #bucket
+	ensureBaseIndex(econ)
+	local counts = byBaseCounts[econ]
+	if counts then
+		summary.totalVariants = counts.totalVariants
+		summary.uniqueItems = counts.uniqueItems
 	end
-	summary.totalVariants = totalV
-	summary.uniqueItems = uniqueI
 	return summary
 end
 
@@ -1059,6 +1231,7 @@ function ArmoryDB.PruneStale(econKey, maxAgeDays)
 		end
 	end
 	if pruned > 0 then
+		bumpPricesEpoch(econ)
 		invalidateEconCache(econ)
 	end
 	return pruned

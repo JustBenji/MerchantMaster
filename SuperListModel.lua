@@ -1796,6 +1796,8 @@ do
 
     function VC.EvaluateRecipe(recipe, context, legacy, evalScratch)
         if type(recipe) ~= "table" or recipe.isEnchant then return nil end
+        if (tonumber(recipe.cd) or 0) >= 60 then return nil end
+        if readable(recipe.toolItemID) and (tonumber(recipe.toolItemID) or 0) > 0 then return nil end
         local outID = recipe.outputItemID
         if not numeric(outID) or outID <= 0 then return nil end
 

@@ -782,7 +782,7 @@ local function sumIntradayPointTotal(pt, econKey, Store)
         if type(hc) == "table" and type(hc.name) == "string" and hc.name ~= "" then
             return hc.name
         end
-        return c:match("%-([^%-]+)$") or c
+        return c:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or c:match("%-([^%-]+)$") or c
     end
 
     local groups, groupMeta, twoWordByFirst = {}, {}, {}
@@ -818,6 +818,7 @@ local function sumIntradayPointTotal(pt, econKey, Store)
     end
 
     -- Fold unambiguous single-word Forever legacy keys (<First>) into matching two-word (<First> <Last>) group.
+    local isDeclined = Store and type(Store.IsCharMergeDeclined) == "function" and Store.IsCharMergeDeclined or nil
     for gk, meta in pairs(groupMeta) do
         if not meta.isTwoWord and groups[gk] then
             local cands = twoWordByFirst[meta.econLow .. "|" .. meta.shortLow]
@@ -829,17 +830,25 @@ local function sumIntradayPointTotal(pt, econKey, Store)
                     local dh = hostChars[dstList[j]]
                     if type(dh) == "table" and dh.guid then dstGuid = dh.guid; break end
                 end
-                if dstGuid then
-                    for j = 1, #groups[gk] do
-                        local sh = hostChars[groups[gk][j]]
-                        if type(sh) == "table" and sh.guid and sh.guid ~= dstGuid then conflict = true; break end
+                local kept, toFold = {}, {}
+                for j = 1, #groups[gk] do
+                    local sc = groups[gk][j]
+                    if isDeclined and isDeclined(sc) then
+                        kept[#kept + 1] = sc
+                    else
+                        local sh = hostChars[sc]
+                        if dstGuid and type(sh) == "table" and sh.guid and sh.guid ~= dstGuid then
+                            conflict = true
+                            break
+                        end
+                        toFold[#toFold + 1] = sc
                     end
                 end
-                if not conflict then
-                    for j = 1, #groups[gk] do
-                        dstList[#dstList + 1] = groups[gk][j]
+                if not conflict and #toFold > 0 then
+                    for j = 1, #toFold do
+                        dstList[#dstList + 1] = toFold[j]
                     end
-                    groups[gk] = nil
+                    if #kept > 0 then groups[gk] = kept else groups[gk] = nil end
                 end
             end
         end

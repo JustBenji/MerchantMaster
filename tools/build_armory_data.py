@@ -1930,6 +1930,12 @@ local ZERO_STATS = {
 	mp5 = 0, spPen = 0, undeadSp = 0, undeadAp = 0, dps = 0, wandDps = 0,
 }
 local STATS_MT = { __index = ZERO_STATS }
+local EMPTY_STATS = setmetatable({}, {
+	__index = ZERO_STATS,
+	__newindex = function()
+		error("ArmoryData: EMPTY_STATS is read-only", 2)
+	end,
+})
 
 local WEAPON_EQUIPLOCS = {
 	INVTYPE_WEAPON = true,
@@ -1951,8 +1957,27 @@ local FALLBACK_SUBCLASSES = {
 	INVTYPE_RANGEDRIGHT = { 2, 3, 18 },
 }
 
+local pairs = pairs
+local type = type
+local tonumber = tonumber
+local tostring = tostring
+local setmetatable = setmetatable
+local rawget = rawget
+local rawset = rawset
+local error = error
+local sfind = string.find
+local ssub = string.sub
+local sbyte = string.byte
+local smatch = string.match
+local sgmatch = string.gmatch
+local mfloor = math.floor
+local mmin = math.min
+local mmax = math.max
+
 local loaded = false
 local suffixesLoaded = false
+local setsLoaded = false
+local enchantsLoaded = false
 local stepStage = 1
 local stepChunkIdx = 1
 local stepTotalChunks = 0
@@ -1985,9 +2010,9 @@ end
 
 local function roundHalfUp(v)
 	if v >= 0 then
-		return math.floor(v + 0.5)
+		return mfloor(v + 0.5)
 	end
-	return -math.floor((-v) + 0.5)
+	return -mfloor((-v) + 0.5)
 end
 
 local function hasBit(mask, bitIdx)
@@ -1995,30 +2020,60 @@ local function hasBit(mask, bitIdx)
 		return false
 	end
 	local p = 2 ^ bitIdx
-	return math.floor(mask / p) % 2 == 1
+	return mfloor(mask / p) % 2 == 1
 end
 
 local function splitCSVNums(str)
 	local out = {}
 	if not str or str == "" then return out end
-	for tok in string.gmatch(str, "[^,]+") do
-		local n = tonumber(tok)
-		if n then out[#out + 1] = n end
+	local len = #str
+	local pos = 1
+	local nOut = 0
+	while pos <= len do
+		local comma = sfind(str, ",", pos, true)
+		local segEnd = comma and (comma - 1) or len
+		local n = tonumber(ssub(str, pos, segEnd))
+		if n then
+			nOut = nOut + 1
+			out[nOut] = n
+		end
+		if not comma then break end
+		pos = comma + 1
 	end
 	return out
 end
 
-local function parseStatsStr(str)
-	local stats = {}
-	if str and str ~= "" then
-		for k, v in string.gmatch(str, "([^,=]+)=([^,]+)") do
-			local n = tonumber(v)
+local function parseStatsRange(str, startPos, endPos)
+	if not str or startPos > endPos then
+		return EMPTY_STATS
+	end
+	local stats = nil
+	local pos = startPos
+	while pos <= endPos do
+		local comma = sfind(str, ",", pos, true)
+		local segEnd = (comma and comma <= endPos) and (comma - 1) or endPos
+		local eq = sfind(str, "=", pos, true)
+		if eq and eq > pos and eq < segEnd then
+			local n = tonumber(ssub(str, eq + 1, segEnd))
 			if n and n ~= 0 then
-				stats[k] = n
+				if not stats then stats = {} end
+				stats[ssub(str, pos, eq - 1)] = n
 			end
 		end
+		if not comma or comma > endPos then break end
+		pos = comma + 1
+	end
+	if not stats then
+		return EMPTY_STATS
 	end
 	return setmetatable(stats, STATS_MT)
+end
+
+local function parseStatsStr(str)
+	if not str or str == "" then
+		return EMPTY_STATS
+	end
+	return parseStatsRange(str, 1, #str)
 end
 
 local function computeBudget(ilvl, quality, invType)
@@ -2077,66 +2132,112 @@ function ArmoryData.EnsureSuffixesLoaded()
 	if suffixesLoaded then return true end
 	suffixesLoaded = true
 
-	-- Suffixes & BonusLists (~1 ms lightweight decode for AH scan link resolution)
+	-- Suffixes & BonusLists (~0.5 ms lightweight decode for AH scan link resolution)
 	if RAW_SUFFIXES then
 		for c = 1, #RAW_SUFFIXES do
-			for line in string.gmatch(RAW_SUFFIXES[c], "[^\n]+") do
-				local kind = string.sub(line, 1, 1)
-				if kind == "S" then
-					local sufS, nm, defBLS = string.match(line, "^S|([^|]+)|([^|]*)|([^|]+)$")
-					local suf = tonumber(sufS)
-					if suf then
-						suffixNames[suf] = nm
-						suffixDefaultBL[suf] = tonumber(defBLS)
-					end
-				elseif kind == "B" then
-					local blS, sufS, pairS = string.match(line, "^B|([^|]+)|([^|]+)|(.*)$")
-					local bl = tonumber(blS)
-					local suf = tonumber(sufS)
-					if bl and suf then
-						blToSuffix[bl] = suf
-						local list = {}
-						if pairS and pairS ~= "" then
-							for stS, peS in string.gmatch(pairS, "(-?%d+):(-?%d+)") do
-								list[#list + 1] = tonumber(stS)
-								list[#list + 1] = tonumber(peS)
+			local chunk = RAW_SUFFIXES[c]
+			local len = #chunk
+			local pos = 1
+			while pos <= len do
+				local nl = sfind(chunk, "\n", pos, true)
+				local lineEnd = nl and (nl - 1) or len
+				if lineEnd > pos then
+					local kind = sbyte(chunk, pos)
+					if kind == 83 then -- "S"
+						local p1 = sfind(chunk, "|", pos + 2, true)
+						local p2 = p1 and sfind(chunk, "|", p1 + 1, true)
+						if p2 and p2 <= lineEnd then
+							local suf = tonumber(ssub(chunk, pos + 2, p1 - 1))
+							if suf then
+								suffixNames[suf] = ssub(chunk, p1 + 1, p2 - 1)
+								suffixDefaultBL[suf] = tonumber(ssub(chunk, p2 + 1, lineEnd))
 							end
 						end
-						blStatPairs[bl] = list
+					elseif kind == 66 then -- "B"
+						local p1 = sfind(chunk, "|", pos + 2, true)
+						local p2 = p1 and sfind(chunk, "|", p1 + 1, true)
+						if p2 and p2 <= lineEnd then
+							local bl = tonumber(ssub(chunk, pos + 2, p1 - 1))
+							local suf = tonumber(ssub(chunk, p1 + 1, p2 - 1))
+							if bl and suf then
+								blToSuffix[bl] = suf
+								local list = {}
+								local nList = 0
+								local sp = p2 + 1
+								while sp <= lineEnd do
+									local comma = sfind(chunk, ",", sp, true)
+									local segEnd = (comma and comma <= lineEnd) and (comma - 1) or lineEnd
+									local colon = sfind(chunk, ":", sp, true)
+									if colon and colon > sp and colon < segEnd then
+										local st = tonumber(ssub(chunk, sp, colon - 1))
+										local pe = tonumber(ssub(chunk, colon + 1, segEnd))
+										if st and pe then
+											nList = nList + 1
+											list[nList] = st
+											nList = nList + 1
+											list[nList] = pe
+										end
+									end
+									if not comma or comma > lineEnd then break end
+									sp = comma + 1
+								end
+								blStatPairs[bl] = list
+							end
+						end
 					end
 				end
+				if not nl then break end
+				pos = nl + 1
 			end
 		end
 	end
 
 	if RAW_ITEM_SUFFIXES then
 		for c = 1, #RAW_ITEM_SUFFIXES do
-			for line in string.gmatch(RAW_ITEM_SUFFIXES[c], "[^\n]+") do
-				local kind = string.sub(line, 1, 1)
-				if kind == "P" then
-					local pIdxS, blsS = string.match(line, "^P|([^|]+)|(.*)$")
-					local pIdx = tonumber(pIdxS)
-					if pIdx then
-						local map = {}
-						for tok in string.gmatch(blsS, "[^,]+") do
-							local bl = tonumber(tok)
-							if bl then
-								local suf = blToSuffix[bl]
-								if suf then
-									map[suf] = bl
+			local chunk = RAW_ITEM_SUFFIXES[c]
+			local len = #chunk
+			local pos = 1
+			while pos <= len do
+				local nl = sfind(chunk, "\n", pos, true)
+				local lineEnd = nl and (nl - 1) or len
+				if lineEnd > pos then
+					local kind = sbyte(chunk, pos)
+					if kind == 80 then -- "P"
+						local p1 = sfind(chunk, "|", pos + 2, true)
+						if p1 and p1 <= lineEnd then
+							local pIdx = tonumber(ssub(chunk, pos + 2, p1 - 1))
+							if pIdx then
+								local map = {}
+								local sp = p1 + 1
+								while sp <= lineEnd do
+									local comma = sfind(chunk, ",", sp, true)
+									local segEnd = (comma and comma <= lineEnd) and (comma - 1) or lineEnd
+									local bl = tonumber(ssub(chunk, sp, segEnd))
+									if bl then
+										local suf = blToSuffix[bl]
+										if suf then
+											map[suf] = bl
+										end
+									end
+									if not comma or comma > lineEnd then break end
+									sp = comma + 1
 								end
+								suffixPools[pIdx] = map
 							end
 						end
-						suffixPools[pIdx] = map
-					end
-				elseif kind == "I" then
-					local idS, pIdxS = string.match(line, "^I|([^|]+)|([^|]+)$")
-					local id = tonumber(idS)
-					local pIdx = tonumber(pIdxS)
-					if id and pIdx then
-						itemPoolIdx[id] = pIdx
+					elseif kind == 73 then -- "I"
+						local p1 = sfind(chunk, "|", pos + 2, true)
+						if p1 and p1 <= lineEnd then
+							local id = tonumber(ssub(chunk, pos + 2, p1 - 1))
+							local pIdx = tonumber(ssub(chunk, p1 + 1, lineEnd))
+							if id and pIdx then
+								itemPoolIdx[id] = pIdx
+							end
+						end
 					end
 				end
+				if not nl then break end
+				pos = nl + 1
 			end
 		end
 	end
@@ -2147,50 +2248,231 @@ function ArmoryData.EnsureSuffixesLoaded()
 end
 
 local function decodeRppChunk(chunk)
-	for line in string.gmatch(chunk, "[^\n]+") do
-		local ilvlS, gS, sS, eS = string.match(line, "^([^|]+)|([^|]+)|([^|]+)|([^|]+)$")
-		local ilvl = tonumber(ilvlS)
-		if ilvl then
-			rppByIlvl[ilvl] = {
-				g = splitCSVNums(gS),
-				s = splitCSVNums(sS),
-				e = splitCSVNums(eS),
-			}
+	local len = #chunk
+	local pos = 1
+	while pos <= len do
+		local nl = sfind(chunk, "\n", pos, true)
+		local lineEnd = nl and (nl - 1) or len
+		if lineEnd >= pos then
+			local p1 = sfind(chunk, "|", pos, true)
+			local p2 = p1 and sfind(chunk, "|", p1 + 1, true)
+			local p3 = p2 and sfind(chunk, "|", p2 + 1, true)
+			if p3 and p3 <= lineEnd then
+				local ilvl = tonumber(ssub(chunk, pos, p1 - 1))
+				if ilvl then
+					rppByIlvl[ilvl] = {
+						g = splitCSVNums(ssub(chunk, p1 + 1, p2 - 1)),
+						s = splitCSVNums(ssub(chunk, p2 + 1, p3 - 1)),
+						e = splitCSVNums(ssub(chunk, p3 + 1, lineEnd)),
+					}
+				end
+			end
 		end
+		if not nl then break end
+		pos = nl + 1
 	end
 end
 
-local function decodeItemChunk(chunk)
-	for line in string.gmatch(chunk, "[^\n]+") do
-		local idS, name, reqLvS, ilvlS, qS, cidS, subS, invS, bopS, allowS, iconS, setS, pSkillS, pReqS, dynS, statS, useText =
-			string.match(line, "^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|(.*)$")
-		local id = tonumber(idS)
-		if id then
-			local inv = tonumber(invS) or 0
-			local parsedStats = parseStatsStr(statS)
-			local wDps = parsedStats.wandDps
-			itemsByID[id] = {
-				id = id,
-				name = name,
-				reqLv = tonumber(reqLvS) or 0,
-				ilvl = tonumber(ilvlS) or 0,
-				q = tonumber(qS) or 0,
-				cid = tonumber(cidS) or 0,
-				sub = tonumber(subS) or 0,
-				_inv = inv,
-				equipLoc = INV_TO_EQUIPLOC[inv] or "",
-				bop = (bopS == "1"),
-				allowClass = tonumber(allowS) or -1,
-				icon = tonumber(iconS) or 0,
-				setID = tonumber(setS) or 0,
-				profSkill = tonumber(pSkillS) or 0,
-				profReq = tonumber(pReqS) or 0,
-				dynFlags = tonumber(dynS) or 0,
-				wandDps = (wDps and wDps > 0) and wDps or nil,
-				useText = (useText and useText ~= "") and useText or nil,
-				stats = parsedStats,
-			}
+local ITEM_DEFAULTS = {
+	reqLv = 0,
+	ilvl = 0,
+	q = 0,
+	cid = 0,
+	sub = 0,
+	_inv = 0,
+	equipLoc = "",
+	bop = false,
+	allowClass = -1,
+	icon = 0,
+	setID = 0,
+	profSkill = 0,
+	profReq = 0,
+	dynFlags = 0,
+	stats = EMPTY_STATS,
+}
+local ITEM_STATIC_MT = { __index = ITEM_DEFAULTS }
+local ITEM_LAZY_MT = {
+	__index = function(t, k)
+		if k == "stats" then
+			local raw = rawget(t, "_statS")
+			local s = raw and parseStatsStr(raw) or EMPTY_STATS
+			rawset(t, "stats", s)
+			rawset(t, "_statS", nil)
+			setmetatable(t, ITEM_STATIC_MT)
+			return s
 		end
+		return ITEM_DEFAULTS[k]
+	end,
+}
+
+local function decodeItemChunk(chunk)
+	local items = itemsByID
+	local invMap = INV_TO_EQUIPLOC
+	local staticMT = ITEM_STATIC_MT
+	local lazyMT = ITEM_LAZY_MT
+	local len = #chunk
+	local pos = 1
+	while pos <= len do
+		local nl = sfind(chunk, "\n", pos, true)
+		local lineEnd = nl and (nl - 1) or len
+		if lineEnd >= pos then
+			local p1 = sfind(chunk, "|", pos, true)
+			if p1 and p1 <= lineEnd then
+				local id
+				local idLen = p1 - pos
+				if idLen == 5 then
+					local d1, d2, d3, d4, d5 = sbyte(chunk, pos, p1 - 1)
+					id = (d1 - 48) * 10000 + (d2 - 48) * 1000 + (d3 - 48) * 100 + (d4 - 48) * 10 + (d5 - 48)
+				elseif idLen == 4 then
+					local d1, d2, d3, d4 = sbyte(chunk, pos, p1 - 1)
+					id = (d1 - 48) * 1000 + (d2 - 48) * 100 + (d3 - 48) * 10 + (d4 - 48)
+				elseif idLen == 6 then
+					local d1, d2, d3, d4, d5, d6 = sbyte(chunk, pos, p1 - 1)
+					id = (d1 - 48) * 100000 + (d2 - 48) * 10000 + (d3 - 48) * 1000 + (d4 - 48) * 100 + (d5 - 48) * 10 + (d6 - 48)
+				else
+					id = tonumber(ssub(chunk, pos, p1 - 1))
+				end
+				if id then
+					local p2 = sfind(chunk, "|", p1 + 1, true)
+					local p3 = p2 and sfind(chunk, "|", p2 + 1, true)
+					local p4 = p3 and sfind(chunk, "|", p3 + 1, true)
+					if p4 and p4 <= lineEnd then
+						local q, cid, p5, p6
+						local qb, pb5, cb, pb6 = sbyte(chunk, p4 + 1, p4 + 4)
+						if pb5 == 124 and pb6 == 124 then
+							q = qb - 48
+							cid = cb - 48
+							p5 = p4 + 2
+							p6 = p4 + 4
+						else
+							p5 = sfind(chunk, "|", p4 + 1, true)
+							p6 = p5 and sfind(chunk, "|", p5 + 1, true)
+							q = p5 and (tonumber(ssub(chunk, p4 + 1, p5 - 1)) or 0) or 0
+							cid = p6 and (tonumber(ssub(chunk, p5 + 1, p6 - 1)) or 0) or 0
+						end
+						local p7 = p6 and sfind(chunk, "|", p6 + 1, true)
+						local p8 = p7 and sfind(chunk, "|", p7 + 1, true)
+						if p8 and p8 <= lineEnd then
+							local bop, p9
+							local bopb, pb9 = sbyte(chunk, p8 + 1, p8 + 2)
+							if pb9 == 124 then
+								bop = (bopb == 49)
+								p9 = p8 + 2
+							else
+								p9 = sfind(chunk, "|", p8 + 1, true)
+								bop = p9 and (ssub(chunk, p8 + 1, p9 - 1) == "1") or false
+							end
+							local allowClass, p10
+							if p9 then
+								local ac1, ac2, ac3 = sbyte(chunk, p9 + 1, p9 + 3)
+								if ac1 == 45 and ac2 == 49 and ac3 == 124 then
+									allowClass = -1
+									p10 = p9 + 3
+								else
+									p10 = sfind(chunk, "|", p9 + 1, true)
+									allowClass = p10 and (tonumber(ssub(chunk, p9 + 1, p10 - 1)) or -1) or -1
+								end
+							end
+							local p11 = p10 and sfind(chunk, "|", p10 + 1, true)
+							if p11 and p11 <= lineEnd then
+								local p15, setID, profSkill, profReq, dynFlags
+								local t1, t2, t3, t4, t5, t6, t7, t8 = sbyte(chunk, p11 + 1, p11 + 8)
+								if t1 == 48 and t2 == 124 and t3 == 48 and t4 == 124 and t5 == 48 and t6 == 124 and t7 == 48 and t8 == 124 then
+									p15 = p11 + 8
+								else
+									local p12 = sfind(chunk, "|", p11 + 1, true)
+									local p13 = p12 and sfind(chunk, "|", p12 + 1, true)
+									local p14 = p13 and sfind(chunk, "|", p13 + 1, true)
+									p15 = p14 and sfind(chunk, "|", p14 + 1, true)
+									if p15 then
+										if not (p12 - p11 == 2 and sbyte(chunk, p11 + 1) == 48) then
+											setID = tonumber(ssub(chunk, p11 + 1, p12 - 1))
+										end
+										if not (p13 - p12 == 2 and sbyte(chunk, p12 + 1) == 48) then
+											profSkill = tonumber(ssub(chunk, p12 + 1, p13 - 1))
+										end
+										if not (p14 - p13 == 2 and sbyte(chunk, p13 + 1) == 48) then
+											profReq = tonumber(ssub(chunk, p13 + 1, p14 - 1))
+										end
+										if not (p15 - p14 == 2 and sbyte(chunk, p14 + 1) == 48) then
+											dynFlags = tonumber(ssub(chunk, p14 + 1, p15 - 1))
+										end
+									end
+								end
+								local p16 = p15 and sfind(chunk, "|", p15 + 1, true)
+								if p16 and p16 <= lineEnd then
+									local sub = (p7 - p6 == 2) and (sbyte(chunk, p6 + 1) - 48) or (tonumber(ssub(chunk, p6 + 1, p7 - 1)) or 0)
+									local inv = (p8 - p7 == 2) and (sbyte(chunk, p7 + 1) - 48) or (tonumber(ssub(chunk, p7 + 1, p8 - 1)) or 0)
+									local reqLv
+									if p3 - p2 == 3 then
+										local r1, r2 = sbyte(chunk, p2 + 1, p2 + 2)
+										reqLv = (r1 - 48) * 10 + (r2 - 48)
+									elseif not (p3 - p2 == 2 and sbyte(chunk, p2 + 1) == 48) then
+										reqLv = tonumber(ssub(chunk, p2 + 1, p3 - 1))
+									end
+									local ilvl
+									if p4 - p3 == 3 then
+										local i1, i2 = sbyte(chunk, p3 + 1, p3 + 2)
+										ilvl = (i1 - 48) * 10 + (i2 - 48)
+									else
+										ilvl = tonumber(ssub(chunk, p3 + 1, p4 - 1)) or 0
+									end
+									local icon
+									local icLen = p11 - p10 - 1
+									if icLen == 6 then
+										local c1, c2, c3, c4, c5, c6 = sbyte(chunk, p10 + 1, p11 - 1)
+										icon = (c1 - 48) * 100000 + (c2 - 48) * 10000 + (c3 - 48) * 1000 + (c4 - 48) * 100 + (c5 - 48) * 10 + (c6 - 48)
+									elseif icLen == 7 then
+										local c1, c2, c3, c4, c5, c6, c7 = sbyte(chunk, p10 + 1, p11 - 1)
+										icon = (c1 - 48) * 1000000 + (c2 - 48) * 100000 + (c3 - 48) * 10000 + (c4 - 48) * 1000 + (c5 - 48) * 100 + (c6 - 48) * 10 + (c7 - 48)
+									else
+										icon = tonumber(ssub(chunk, p10 + 1, p11 - 1)) or 0
+									end
+									local rawS = (p16 > p15 + 1) and ssub(chunk, p15 + 1, p16 - 1) or nil
+									local rec = {
+										id = id,
+										name = ssub(chunk, p1 + 1, p2 - 1),
+										reqLv = reqLv,
+										ilvl = ilvl,
+										q = q,
+										cid = cid,
+										sub = sub,
+										_inv = inv,
+										equipLoc = invMap[inv] or "",
+										allowClass = allowClass,
+										icon = icon,
+										_statS = rawS,
+									}
+									if bop then rec.bop = true end
+									if setID then rec.setID = setID end
+									if profSkill then rec.profSkill = profSkill end
+									if profReq then rec.profReq = profReq end
+									if dynFlags then rec.dynFlags = dynFlags end
+									if p16 < lineEnd then rec.useText = ssub(chunk, p16 + 1, lineEnd) end
+									if rawS then
+										if cid == 2 and sub == 19 then
+											local ps = parseStatsRange(chunk, p15 + 1, p16 - 1)
+											rec.stats = ps
+											rec._statS = nil
+											local wd = ps.wandDps
+											if wd and wd > 0 then rec.wandDps = wd end
+											setmetatable(rec, staticMT)
+										else
+											setmetatable(rec, lazyMT)
+										end
+									else
+										setmetatable(rec, staticMT)
+									end
+									items[id] = rec
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		if not nl then break end
+		pos = nl + 1
 	end
 end
 
@@ -2278,6 +2560,41 @@ local function decodeEnchantChunk(chunk)
 	end
 end
 
+local function ensureSetsLoaded()
+	if setsLoaded then return true end
+	setsLoaded = true
+	if RAW_SETS then
+		for c = 1, #RAW_SETS do
+			local chunk = RAW_SETS[c]
+			RAW_SETS[c] = nil
+			if chunk then
+				decodeSetChunk(chunk)
+			end
+		end
+		RAW_SETS = nil
+	end
+	return true
+end
+
+local function ensureEnchantsLoaded()
+	if enchantsLoaded then return true end
+	enchantsLoaded = true
+	if RAW_ENCHANTS then
+		for c = 1, #RAW_ENCHANTS do
+			local chunk = RAW_ENCHANTS[c]
+			RAW_ENCHANTS[c] = nil
+			if chunk then
+				decodeEnchantChunk(chunk)
+			end
+		end
+		RAW_ENCHANTS = nil
+	end
+	return true
+end
+
+ArmoryData.EnsureSetsLoaded = ensureSetsLoaded
+ArmoryData.EnsureEnchantsLoaded = ensureEnchantsLoaded
+
 local function decodeStep(budgetMs, syncAll)
 	if loaded then return true, 1 end
 	ArmoryData.EnsureSuffixesLoaded()
@@ -2286,8 +2603,6 @@ local function decodeStep(budgetMs, syncAll)
 		stepTotalChunks = (RAW_RPP and #RAW_RPP or 0)
 			+ (RAW_ITEMS and #RAW_ITEMS or 0)
 			+ (RAW_CRAFT_POOLS and #RAW_CRAFT_POOLS or 0)
-			+ (RAW_SETS and #RAW_SETS or 0)
-			+ (RAW_ENCHANTS and #RAW_ENCHANTS or 0)
 		if stepTotalChunks == 0 then
 			stepTotalChunks = 1
 		end
@@ -2296,28 +2611,22 @@ local function decodeStep(budgetMs, syncAll)
 	local hasProfiler = (not syncAll) and readable(_G.debugprofilestop) and type(_G.debugprofilestop) == "function"
 	local startMs = hasProfiler and _G.debugprofilestop() or 0
 	local chunksThisStep = 0
-	local maxNoProfChunks = (not syncAll) and math.max(1, math.floor(budgetMs * 2)) or 0
+	local maxNoProfChunks = (not syncAll) and mmax(1, mfloor(budgetMs * 2)) or 0
 
-	while stepStage <= 5 do
+	while stepStage <= 3 do
 		local arr, fn
 		if stepStage == 1 then
 			arr, fn = RAW_RPP, decodeRppChunk
 		elseif stepStage == 2 then
 			arr, fn = RAW_ITEMS, decodeItemChunk
-		elseif stepStage == 3 then
-			arr, fn = RAW_CRAFT_POOLS, decodeCraftPoolChunk
-		elseif stepStage == 4 then
-			arr, fn = RAW_SETS, decodeSetChunk
 		else
-			arr, fn = RAW_ENCHANTS, decodeEnchantChunk
+			arr, fn = RAW_CRAFT_POOLS, decodeCraftPoolChunk
 		end
 
 		if not arr or stepChunkIdx > #arr then
 			if stepStage == 1 then RAW_RPP = nil
 			elseif stepStage == 2 then RAW_ITEMS = nil
 			elseif stepStage == 3 then RAW_CRAFT_POOLS = nil
-			elseif stepStage == 4 then RAW_SETS = nil
-			elseif stepStage == 5 then RAW_ENCHANTS = nil
 			end
 			stepStage = stepStage + 1
 			stepChunkIdx = 1
@@ -2334,10 +2643,10 @@ local function decodeStep(budgetMs, syncAll)
 			if not syncAll then
 				if hasProfiler then
 					if (_G.debugprofilestop() - startMs) >= budgetMs then
-						return false, math.min(0.99, stepDoneChunks / stepTotalChunks)
+						return false, mmin(0.99, stepDoneChunks / stepTotalChunks)
 					end
 				elseif chunksThisStep >= maxNoProfChunks then
-					return false, math.min(0.99, stepDoneChunks / stepTotalChunks)
+					return false, mmin(0.99, stepDoneChunks / stepTotalChunks)
 				end
 			end
 		end
@@ -2529,16 +2838,19 @@ function ArmoryData.ResolveSuffixFromLink(link)
 end
 
 function ArmoryData.GetSets()
-	ArmoryData.EnsureLoaded()
+	ensureSetsLoaded()
 	return setsByID
 end
 
 function ArmoryData.GetSetForItem(itemID)
 	if not readable(itemID) or type(itemID) ~= "number" or itemID <= 0 then return nil end
-	ArmoryData.EnsureLoaded()
-	local id = math.floor(itemID)
+	ensureSetsLoaded()
+	local id = mfloor(itemID)
 	local rec = setByItemID[id]
 	if rec then return rec end
+	if not loaded then
+		ArmoryData.EnsureLoaded()
+	end
 	local item = itemsByID[id]
 	if item and item.setID and item.setID > 0 then
 		return setsByID[item.setID]
@@ -2578,8 +2890,8 @@ end
 function ArmoryData.GetEnchantByID(enchantID, equipLoc)
 	if not readable(enchantID) or type(enchantID) ~= "number" or enchantID <= 0 then return nil end
 	if not readable(equipLoc) then equipLoc = nil end
-	ArmoryData.EnsureLoaded()
-	local eid = math.floor(enchantID)
+	ensureEnchantsLoaded()
+	local eid = mfloor(enchantID)
 	if type(equipLoc) == "string" and equipLoc ~= "" then
 		local inv = EQUIPLOC_TO_INV[equipLoc]
 		local bucket = inv and enchantsByEIDList[eid] or nil
@@ -2600,7 +2912,7 @@ function ArmoryData.GetEnchantsForSlot(equipLoc, classID, subClassID)
 	local out = {}
 	if not readable(equipLoc) or not readable(classID) or not readable(subClassID) then return out end
 	if type(equipLoc) ~= "string" or equipLoc == "" then return out end
-	ArmoryData.EnsureLoaded()
+	ensureEnchantsLoaded()
 	local inv = EQUIPLOC_TO_INV[equipLoc]
 	if not inv then return out end
 

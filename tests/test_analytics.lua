@@ -1859,6 +1859,14 @@ test("R5 expandable wealth breakdown categories, bound/gear valuation, offline a
 
     host.GetVendorSellPrice, host.GetItemMarketPrice, host.GetNumListed, host.IsItemSellable = oldGetVendor, oldMarket, oldListed, oldSellable
     host.app.scanGear = oldScanGear
+    MerchantMasterDB.chars[charB] = nil
+    MerchantMasterLedgerDB.snaps[charB] = nil
+    MerchantMasterLedgerDB.wealth[charB] = nil
+    if MerchantMasterLedgerDB.inventory then MerchantMasterLedgerDB.inventory[charB] = nil end
+    if MerchantMasterLedgerDB.stats and MerchantMasterLedgerDB.stats.chars then
+        MerchantMasterLedgerDB.stats.chars[charB] = nil
+    end
+    Model.Invalidate()
     check(ok, tostring(err))
 end)
 
@@ -3149,7 +3157,7 @@ test("v3.4.1 Mail Transit End-to-End Portfolio & Wealth Conservation (existing a
 		Capture._snapshotSignature = nil
 		Capture.QueueWealthSnapshot({ sync = true, force = true })
 		local pBeforeRet = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
-		check(pBeforeRet.latestTotal == 125910, "pre-return portfolio conserved at 125910c, got " .. tostring(pBeforeRet.latestTotal))
+		check(pBeforeRet.latestTotal == 140910, "pre-return portfolio includes unlooted 15000c player mail gold (125910 + 15000 = 140910c), got " .. tostring(pBeforeRet.latestTotal))
 
 		-- Return slot 1 (Orin's 2x Peacebloom + 12000c) and fire MAIL_SUCCESS BEFORE delayed mailbox rescan
 		Capture.ScanMailboxSnapshot(true)
@@ -3158,8 +3166,8 @@ test("v3.4.1 Mail Transit End-to-End Portfolio & Wealth Conservation (existing a
 		check(host.app.char.mail["Peacebloom"] == 4,
 			"ReturnInboxItem + MAIL_SUCCESS decrements returned 2x Peacebloom from app.char.mail (6 -> 4), got " .. tostring(host.app.char.mail["Peacebloom"]))
 		local pAfterRetImm = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
-		check(pAfterRetImm.latestTotal == 125910,
-			"ReturnInboxItem + MAIL_SUCCESS immediately preserves 125910c with zero double-count before rescan, got " .. tostring(pAfterRetImm.latestTotal))
+		check(pAfterRetImm.latestTotal == 140910,
+			"ReturnInboxItem + MAIL_SUCCESS immediately preserves 140910c with zero double-count before rescan, got " .. tostring(pAfterRetImm.latestTotal))
 
 		-- Now remove slot 1 and commit full mailbox rescan (15000c extra cash mail still in inbox)
 		table.remove(retInbox, 1)
@@ -3170,8 +3178,20 @@ test("v3.4.1 Mail Transit End-to-End Portfolio & Wealth Conservation (existing a
 		Capture._snapshotSignature = nil
 		Capture.QueueWealthSnapshot({ sync = true, force = true })
 		local pAfterRetScan = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
-		check(pAfterRetScan.latestTotal == 125910,
-			"ReturnInboxItem + MAIL_SUCCESS stays strictly 125910c after full rescan with extra 15000c cash mail in inbox, got " .. tostring(pAfterRetScan.latestTotal))
+		check(pAfterRetScan.latestTotal == 140910,
+			"ReturnInboxItem + MAIL_SUCCESS stays strictly 140910c after full rescan with extra 15000c cash mail in inbox, got " .. tostring(pAfterRetScan.latestTotal))
+
+		-- Now loot the 15000c Aldric Friend cash mail (now at slot 1): DeductMailGold keeps total conserved at 140910c
+		advanceTime(2)
+		Capture._preTakeMail(1)
+		retInbox[1].money = 0
+		curMoney = curMoney + 15000
+		fire("PLAYER_MONEY")
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		local pAfterCashLoot = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
+		check(pAfterCashLoot.latestTotal == 140910,
+			"TakeInboxMoney of 15000c player mail via DeductMailGold preserves 140910c without double-counting, got " .. tostring(pAfterCashLoot.latestTotal))
 
 		-- Step 6 (Review #387 P1 #2): Live Forever empty-realm '' Mira Frost single-char portfolio + inTransitItemsForTarget
 		local emptyMira = "Normal-Horde--Mira Frost"

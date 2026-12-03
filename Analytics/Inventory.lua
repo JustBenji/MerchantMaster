@@ -285,7 +285,11 @@ local function legacySnapshot(char, econ)
     local function mapped(src)
         local out = {}
         for name, value in pairs(type(src) == "table" and src or {}) do
-            local id = tonumber(name) or reverse[name]
+            local id = tonumber(name) or reverse[name] or (type(name) == "string" and tonumber(name:match("^Item #(%d+)$")))
+            if (not id or id <= 0) and type(name) == "string" and ns.Store and ns.Store.ResolveItemIDByName then
+                local r = ns.Store.ResolveItemIDByName(char, name)
+                if r and r > 0 then id = r end
+            end
             local qty = tonumber(type(value) == "table" and (value.count or value.qty) or value)
             if id and id > 0 and qty and qty > 0 then out[id] = (out[id] or 0) + qty end
         end
@@ -342,7 +346,11 @@ local function getBankContainerIDs()
             list[#list + 1] = bag
         end
     end
-    local hasCharTabs = type(bagIdx) == "table" and tonumber(bagIdx.CharacterBankTab_1) ~= nil
+    local charTab1 = type(bagIdx) == "table" and tonumber(bagIdx.CharacterBankTab_1) or nil
+    local hasCharTabs = charTab1 ~= nil and (
+        (type(_G.C_Bank) == "table" and _G.C_Bank.FetchPurchasedBankTabIDs ~= nil)
+        or getContainerSlotsQuick(charTab1) > 0
+    )
     if hasCharTabs then
         if tonumber(bagIdx.Bank) then add(tonumber(bagIdx.Bank)) end
         for ti = 1, 9 do
@@ -358,7 +366,10 @@ local function getBankContainerIDs()
         local ok, unlocked = pcall(_G.IsReagentBankUnlocked)
         if ok and safe(unlocked) and unlocked == true then reagentUnlocked = true end
     end
-    if reagentUnlocked then add(-3) end
+    if reagentUnlocked then
+        local reagentBankID = (type(bagIdx) == "table" and tonumber(bagIdx.Reagentbank)) or -3
+        add(reagentBankID)
+    end
     if numBankBags > 0 then
         local bankBag1 = type(bagIdx) == "table" and tonumber(bagIdx.BankBag_1) or nil
         local first = bankBag1 or (lastBag + 1)
@@ -421,10 +432,12 @@ end
 function Inventory.IsBankOpen()
     local cap = ns.Capture
     local h = host
+    local hasBankFrame = (_G.BankFrame ~= nil and type(_G.BankFrame.IsShown) == "function")
     local bankFrameShown = false
-    if _G.BankFrame and _G.BankFrame.IsShown then
+    if hasBankFrame then
         local ok, shown = pcall(_G.BankFrame.IsShown, _G.BankFrame)
-        if ok and safe(shown) and shown then bankFrameShown = true end
+        if ok and safe(shown) and shown == true then bankFrameShown = true end
+        if not bankFrameShown then return false end
     end
     local flagged = (cap and cap._bankOpen == true) or (h and h.app and h.app.atBank == true) or bankFrameShown
     if not flagged then return false end
@@ -475,8 +488,14 @@ function Inventory.AcceptMailboxSnapshot(snapshot)
     local arrived={}
     for id,qty in pairs(snapshot.items) do local n=qty-((snap.mail and snap.mail[id]) or 0); if n>0 then arrived[id]=n end end
     local stamp=now()
-    local changed=not equal(snap.mail,snapshot.items) or snap.mailAt~=stamp or snap.updatedAt~=stamp or snap.econ~=econ
-    snap.mail=counts(snapshot.items); snap.mailAt=stamp; snap.updatedAt=stamp; snap.econ=econ; inv[char]=snap
+    local nextMailGold = snap.mailGold
+    if snapshot.paginated ~= true then
+        nextMailGold = math.max(0, tonumber(snapshot.inboxPlayerMoney) or 0)
+    end
+    local changed=not equal(snap.mail,snapshot.items) or snap.mailAt~=stamp or snap.updatedAt~=stamp or snap.econ~=econ or snap.mailGold~=nextMailGold
+    snap.mail=counts(snapshot.items); snap.mailAt=stamp; snap.updatedAt=stamp; snap.econ=econ
+    if snapshot.paginated ~= true then snap.mailGold = nextMailGold end
+    inv[char]=snap
     if changed then Inventory.version=Inventory.version+1 end
     return snap,arrived
 end
@@ -530,17 +549,21 @@ function Inventory.ScanMailbox()
     if store and store.CurrentCharAndEcon then char=store.CurrentCharAndEcon() end
     if not writable() or not char or not _G.GetInboxNumItems or not _G.GetInboxItem then return nil end
     local mail={}; local n,total=_G.GetInboxNumItems(); if not safe(n) or not safe(total) then return nil end
-    if (tonumber(n) or 0)==0 and (tonumber(total) or 0)>0 then return nil end
+    local visibleInbox = tonumber(n) or 0
+    local totalInbox = tonumber(total) or visibleInbox
+    if visibleInbox==0 and totalInbox>0 then return nil end
+    local paginated = (totalInbox > visibleInbox)
+    local inboxPlayerMoney = 0
     local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or tonumber(_G.ATTACHMENTS_MAX) or 16
     if maxAtt<=0 then maxAtt=16 end
-    for i=1,tonumber(n) or 0 do
+    for i=1,visibleInbox do
         local skipMail = false
         local declared = nil
         local hasItemFlag = false
         local subjectPending = false
         if _G.GetInboxHeaderInfo then
-            local _, _, _, subj, money, cod, _, hItem = _G.GetInboxHeaderInfo(i)
-            if not safe(subj) or not safe(money) or not safe(cod) or not safe(hItem) then return nil end
+            local _, _, sender, subj, money, cod, _, hItem = _G.GetInboxHeaderInfo(i)
+            if not safe(sender) or not safe(subj) or not safe(money) or not safe(cod) or not safe(hItem) then return nil end
             if subj == nil then return nil end
             subjectPending = isRetrievingText(subj)
             if subjectPending then
@@ -548,9 +571,22 @@ function Inventory.ScanMailbox()
                     return nil
                 end
             end
-            if (tonumber(cod) or 0) > 0 then skipMail = true end
+            local moneyNum = tonumber(money) or 0
+            local codNum = tonumber(cod)
+            if moneyNum > 0 and codNum ~= nil and codNum == 0 and sender ~= "Auction House" then
+                local invType = nil
+                if _G.GetInboxInvoiceInfo then
+                    local okInv, t = pcall(_G.GetInboxInvoiceInfo, i)
+                    if okInv and safe(t) and type(t) == "string" and t ~= "" then invType = t end
+                end
+                local subjLow = type(subj) == "string" and subj:lower() or ""
+                if not invType and not subjLow:find("outbid on", 1, true) then
+                    inboxPlayerMoney = inboxPlayerMoney + moneyNum
+                end
+            end
+            if (codNum or 0) > 0 then skipMail = true end
             if hItem == false or (type(hItem) == "number" and hItem <= 0) then skipMail = true end
-            if not skipMail and tonumber(cod) == nil then return nil end
+            if not skipMail and codNum == nil then return nil end
             if type(hItem) == "number" and hItem > 0 then declared = hItem
             elseif hItem == true then hasItemFlag = true end
         end
@@ -573,7 +609,13 @@ function Inventory.ScanMailbox()
             if subjectPending and (loaded == 0 or (declared and loaded < declared)) then return nil end
         end
     end
-    return Inventory.AcceptMailboxSnapshot({items=mail})
+    return Inventory.AcceptMailboxSnapshot({
+        items = mail,
+        visibleInbox = visibleInbox,
+        totalInbox = totalInbox,
+        paginated = paginated,
+        inboxPlayerMoney = inboxPlayerMoney,
+    })
 end
 function Inventory.ClearInTransitForChar(toChar)
     if not writable() or type(toChar) ~= "string" or toChar == "" then return 0 end
@@ -589,6 +631,22 @@ function Inventory.ClearInTransitForChar(toChar)
     end
     if removed > 0 then Inventory.version = Inventory.version + 1 end
     return removed
+end
+function Inventory.DeductMailGold(char, amount)
+    if not writable() or type(char) ~= "string" or char == "" then return 0 end
+    local deduct = tonumber(amount) or 0
+    if deduct <= 0 then return 0 end
+    local root = db()
+    local inv = type(root.inventory) == "table" and root.inventory[char] or nil
+    if type(inv) ~= "table" then return 0 end
+    local cur = tonumber(inv.mailGold) or 0
+    if cur <= 0 then return 0 end
+    local nextVal = math.max(0, cur - deduct)
+    if nextVal ~= cur then
+        inv.mailGold = nextVal
+        Inventory.version = Inventory.version + 1
+    end
+    return cur - nextVal
 end
 function Inventory.ScanCurrentChar(opts)
     if not writable() then return nil end
@@ -622,7 +680,7 @@ function Inventory.ScanCurrentChar(opts)
     local gear=opts.gear and counts(opts.gear) or (opts.skipGear and prior.gear and counts(prior.gear)) or {}
     if not opts.gear and not opts.skipGear and _G.GetInventoryItemID then for slot=1,19 do local id=_G.GetInventoryItemID("player",slot); if safe(id) and tonumber(id) and id>0 then gear[tonumber(id)]=(gear[tonumber(id)] or 0)+1 end end end
     local faction; if _G.UnitFactionGroup then local token,value=_G.UnitFactionGroup("player"); if safe(token) and type(token)=="string" then faction=token elseif safe(value) and type(value)=="string" then faction=value end end
-    local result = { updatedAt=now(), econ=econ, faction=opts.faction or faction or prior.faction, bags=bags, bank=counts(prior.bank), bankAt=prior.bankAt, mail=counts(prior.mail), mailAt=prior.mailAt, gear=gear, boundBags=boundBags, boundBank=counts(opts.boundBank or prior.boundBank) }
+    local result = { updatedAt=now(), econ=econ, faction=opts.faction or faction or prior.faction, bags=bags, bank=counts(prior.bank), bankAt=prior.bankAt, mail=counts(prior.mail), mailAt=prior.mailAt, mailGold=prior.mailGold, gear=gear, boundBags=boundBags, boundBank=counts(opts.boundBank or prior.boundBank) }
     if opts.bank then result.bank=counts(opts.bank); result.bankAt=now() end
     if opts.mail then result.mail=counts(opts.mail); result.mailAt=now() end
     inv[char] = result
@@ -717,16 +775,17 @@ canonicalInventoryChars = function(rawChars, explicitChar)
             end
         end
     end
-    -- Drop unambiguous single-word Forever alias when exactly one two-word match exists in same economy.
+    -- Drop unambiguous single-word Forever alias when exactly one two-word match exists in same economy (unless declined).
     for gk, meta in pairs(groupMeta) do
         if not meta.isTwoWord and groups[gk] then
             local cands = twoWordByFirst[meta.econLow .. "|" .. meta.shortLow]
             if cands and #cands == 1 and groups[cands[1]] then
                 local oldKey = groups[gk].char
                 local newKey = groups[cands[1]].char
+                local declined = ns.Store and ns.Store.IsCharMergeDeclined and ns.Store.IsCharMergeDeclined(oldKey)
                 local oldRec = hostChars[oldKey]
                 local newRec = hostChars[newKey]
-                if not (type(oldRec) == "table" and type(newRec) == "table" and oldRec.guid and newRec.guid and oldRec.guid ~= newRec.guid) then
+                if not declined and not (type(oldRec) == "table" and type(newRec) == "table" and oldRec.guid and newRec.guid and oldRec.guid ~= newRec.guid) then
                     aliasToTarget[oldKey] = newKey
                     groups[gk] = nil
                 end
@@ -753,6 +812,7 @@ function Inventory.GetItemBreakdown(itemID, econFilter)
     local root=db(); local inventories=type(root.inventory)=="table" and root.inventory or {}; local total={total=0,bags=0,bank=0,mail=0,inTransit=0,ah=0,gear=0,guild=0,byChar={},guildUpdatedAt=0}
     local rawChars={}; for char in pairs(inventories) do rawChars[char]=true end
     local old=(type(_G.MerchantMasterDB)=="table" and type(_G.MerchantMasterDB.chars)=="table") and _G.MerchantMasterDB.chars or {}; for char in pairs(old) do rawChars[char]=true end
+    for char in pairs(type(root.lots)=="table" and root.lots or {}) do rawChars[char]=true end
     local transitList=type(root.inTransitMail)=="table" and root.inTransitMail or {}
     for _, pending in ipairs(transitList) do if type(pending)=="table" and pending.toChar then rawChars[pending.toChar]=true end end
     local chars, aliasMap = canonicalInventoryChars(rawChars)
@@ -826,28 +886,79 @@ function Inventory.GetAllItems(filters)
     end end
     table.sort(out,function(a,b) return a.itemID<b.itemID end); return out
 end
-function Inventory.CaptureGuildSnapshot(guildKey, econ, tabs, gold)
+function Inventory.CaptureGuildSnapshot(guildKey, econ, tabs, gold, opts)
     if not writable() or not safe(guildKey) or type(guildKey)~="string" or guildKey=="" then return nil end
     if econ~=nil and (not safe(econ) or type(econ)~="string") then econ=nil end
+    opts = type(opts) == "table" and opts or nil
     local root=db(); root.guildInventory=type(root.guildInventory)=="table" and root.guildInventory or {}
-    local items={}
+    local storageKey = guildKey
+    if econ and econ ~= "" then
+        local econPrefix = econ .. ":"
+        if guildKey:sub(1, #econPrefix) ~= econPrefix then
+            storageKey = econPrefix .. guildKey
+        end
+    end
+    local prev = type(root.guildInventory[storageKey]) == "table" and root.guildInventory[storageKey] or nil
+    if not prev and storageKey ~= guildKey and type(root.guildInventory[guildKey]) == "table" then
+        local leg = root.guildInventory[guildKey]
+        if leg.econ == nil or leg.econ == econ then
+            prev = leg
+            root.guildInventory[guildKey] = nil
+        end
+    end
+    local mergedTabs = {}
+    if type(prev) == "table" and type(prev.tabs) == "table" then
+        for tIdx, tSlots in pairs(prev.tabs) do
+            if type(tSlots) == "table" then
+                mergedTabs[tIdx] = counts(tSlots)
+            end
+        end
+    end
+    local activeTab = opts and tonumber(opts.activeTab) or nil
+    local preserveEmpty = opts and opts.preserveEmpty == true
     if safe(tabs) and type(tabs)=="table" then
-        for _, tab in pairs(tabs) do
+        for tIdx, tab in pairs(tabs) do
             if safe(tab) and type(tab)=="table" then
+                local cleanSlots = {}
                 for rawID, rawQty in pairs(tab) do
                     if safe(rawID) and safe(rawQty) then
                         local id, qty = tonumber(rawID), tonumber(rawQty)
                         if id and qty and id>0 and id<math.huge and id==math.floor(id) and qty>0 and qty<math.huge and qty==qty then
-                            items[id]=(items[id] or 0)+qty
+                            cleanSlots[id]=(cleanSlots[id] or 0)+qty
                         end
                     end
                 end
+                local hasItems = next(cleanSlots) ~= nil
+                local shouldOverwrite
+                if preserveEmpty then
+                    shouldOverwrite = hasItems
+                elseif activeTab ~= nil then
+                    shouldOverwrite = (tonumber(tIdx) == activeTab) or hasItems
+                else
+                    shouldOverwrite = true
+                end
+                if shouldOverwrite then
+                    mergedTabs[tIdx] = cleanSlots
+                end
+            end
+        end
+    end
+    local items={}
+    for _, tabSlots in pairs(mergedTabs) do
+        if type(tabSlots) == "table" then
+            for id, qty in pairs(tabSlots) do
+                items[id] = (items[id] or 0) + qty
             end
         end
     end
     local gVal = safe(gold) and tonumber(gold) or nil
     if not gVal or gVal~=gVal or gVal==math.huge or gVal==-math.huge or gVal<0 then gVal=0 end
-    local snap={updatedAt=now(),econ=econ,tabItems=items,gold=gVal}; root.guildInventory[guildKey]=snap; Inventory.version=Inventory.version+1; return snap
+    if preserveEmpty and gVal == 0 and type(prev) == "table" and (tonumber(prev.gold) or 0) > 0 then
+        local gbShown = _G.GuildBankFrame and _G.GuildBankFrame.IsShown and _G.GuildBankFrame:IsShown()
+        if not gbShown then gVal = tonumber(prev.gold) or 0 end
+    end
+    local snap={updatedAt=now(),econ=econ,guild=guildKey,tabs=mergedTabs,tabItems=items,gold=gVal}
+    root.guildInventory[storageKey]=snap; Inventory.version=Inventory.version+1; return snap
 end
 
 -- Portfolio Audit & Sync Engine (scoped to consume 0 top-level locals)
@@ -893,7 +1004,7 @@ do
         for key, value in pairs(type(src) == "table" and src or {}) do
             local qty = tonumber(type(value) == "table" and (value.count or value.qty) or value) or 0
             if qty > 0 then
-                local id = tonumber(key) or tonumber(ids[key]) or tonumber(byName[key])
+                local id = tonumber(key) or tonumber(ids[key]) or tonumber(byName[key]) or (type(key) == "string" and tonumber(key:match("^Item #(%d+)$")))
                 if not id and ns.Store and ns.Store.ResolveItemIDByName then
                     local curChar = ns.Store.CurrentCharAndEcon and ns.Store.CurrentCharAndEcon() or ""
                     local r = ns.Store.ResolveItemIDByName(curChar, tostring(key))
@@ -1242,6 +1353,8 @@ do
                 if cKey ~= "Normal-Horde-Forever-Player" then realCharsInEcon = realCharsInEcon + 1 end
             end
         end
+        local emittedAliasKeys = {}
+        local isDeclined = (store and store.IsCharMergeDeclined) or function() return false end
         for bk, meta in pairs(bucketMeta) do
             if not meta.isTwoWord and byEconPlayer[bk] then
                 local cands = twoWordBucketsByFirst[meta.econ .. "|" .. meta.shortLow]
@@ -1253,11 +1366,10 @@ do
                         if type(dh) == "table" and dh.guid then dstGuid = dh.guid; break end
                     end
                     local conflict = false
-                    if dstGuid then
-                        for _, sc in ipairs(byEconPlayer[bk].keys) do
-                            local sh = hostChars[sc]
-                            if type(sh) == "table" and sh.guid and sh.guid ~= dstGuid then conflict = true; break end
-                        end
+                    for _, sc in ipairs(byEconPlayer[bk].keys) do
+                        if isDeclined(sc) then conflict = true; break end
+                        local sh = hostChars[sc]
+                        if dstGuid and type(sh) == "table" and sh.guid and sh.guid ~= dstGuid then conflict = true; break end
                     end
                     if not conflict then
                         for _, sc in ipairs(byEconPlayer[bk].keys) do
@@ -1266,43 +1378,50 @@ do
                         byEconPlayer[bk] = nil
                     end
                 elseif cands and #cands > 1 then
+                    local activeSrcKeys = {}
                     local srcGuids = {}
                     for _, sc in ipairs(byEconPlayer[bk].keys) do
-                        local sh = hostChars[sc]
-                        if type(sh) == "table" and sh.guid then srcGuids[sh.guid] = true end
+                        if not isDeclined(sc) then
+                            activeSrcKeys[#activeSrcKeys + 1] = sc
+                            local sh = hostChars[sc]
+                            if type(sh) == "table" and sh.guid then srcGuids[sh.guid] = true end
+                        end
                     end
-                    local validNames = {}
-                    for _, cbk in ipairs(cands) do
-                        local candGrp = byEconPlayer[cbk]
-                        if candGrp then
-                            local conflict = false
-                            if next(srcGuids) ~= nil then
-                                for _, dc in ipairs(candGrp.keys) do
-                                    local dh = hostChars[dc]
-                                    if type(dh) == "table" and dh.guid and not srcGuids[dh.guid] then
-                                        conflict = true
-                                        break
+                    if #activeSrcKeys > 0 then
+                        local validNames = {}
+                        for _, cbk in ipairs(cands) do
+                            local candGrp = byEconPlayer[cbk]
+                            if candGrp then
+                                local conflict = false
+                                if next(srcGuids) ~= nil then
+                                    for _, dc in ipairs(candGrp.keys) do
+                                        local dh = hostChars[dc]
+                                        if type(dh) == "table" and dh.guid and not srcGuids[dh.guid] then
+                                            conflict = true
+                                            break
+                                        end
                                     end
                                 end
-                            end
-                            if not conflict then
-                                validNames[#validNames + 1] = candGrp.name
+                                if not conflict then
+                                    validNames[#validNames + 1] = candGrp.name
+                                end
                             end
                         end
-                    end
-                    table.sort(validNames)
-                    if #validNames >= 1 then
-                        local oldFirst = byEconPlayer[bk].name
-                        table.sort(byEconPlayer[bk].keys)
-                        local hints = {}
-                        for _, cn in ipairs(validNames) do
-                            hints[#hints + 1] = string.format('/mm mergechar %s "%s"', oldFirst, cn)
+                        table.sort(validNames)
+                        if #validNames >= 1 then
+                            local oldFirst = byEconPlayer[bk].name
+                            table.sort(activeSrcKeys)
+                            local hints = {}
+                            for _, cn in ipairs(validNames) do
+                                hints[#hints + 1] = string.format('/mm mergechar %s "%s"', oldFirst, cn)
+                            end
+                            emittedAliasKeys[activeSrcKeys[1]] = true
+                            push({
+                                severity = "warn", code = "ALIAS", char = activeSrcKeys[1], name = oldFirst,
+                                reason = string.format("Ambiguous legacy single-word key '%s' in %s matches multiple characters (%s) - run %s",
+                                    oldFirst, econ, table.concat(validNames, ", "), table.concat(hints, " or ")),
+                            })
                         end
-                        push({
-                            severity = "warn", code = "ALIAS", char = byEconPlayer[bk].keys[1], name = oldFirst,
-                            reason = string.format("Ambiguous legacy single-word key '%s' in %s matches multiple characters (%s) - run %s",
-                                oldFirst, econ, table.concat(validNames, ", "), table.concat(hints, " or ")),
-                        })
                     end
                 end
             end
@@ -1310,11 +1429,39 @@ do
         for _, grp in pairs(byEconPlayer) do
             table.sort(grp.keys)
             if #grp.keys > 1 then
+                for _, gk in ipairs(grp.keys) do emittedAliasKeys[gk] = true end
                 push({
                     severity = "error", code = "ALIAS", char = grp.keys[1], name = grp.name,
                     reason = string.format("Multiple character keys share '%s' in %s (%s) - causes duplicated bag/bank rows and inflated wealth",
                         grp.name, econ, table.concat(grp.keys, " vs ")),
                 })
+            end
+        end
+        if store and store.ListPendingCharMerges then
+            for _, entry in ipairs(store.ListPendingCharMerges(hostChars) or {}) do
+                if entry and entry.econ == econ and not emittedAliasKeys[entry.oldKey] then
+                    emittedAliasKeys[entry.oldKey] = true
+                    local reason
+                    if entry.isOrphan then
+                        reason = string.format("Orphaned legacy single-word key '%s' in %s has no matching 'First Last' character - click Merge Ledgers or run /mm mergechar",
+                            tostring(entry.shortName or entry.oldKey), econ)
+                    elseif entry.isAmbiguous then
+                        local hints = {}
+                        for _, cn in ipairs(entry.candidateNames or {}) do
+                            hints[#hints + 1] = string.format('/mm mergechar %s "%s"', tostring(entry.shortName), tostring(cn))
+                        end
+                        reason = string.format("Ambiguous legacy single-word key '%s' in %s matches multiple characters (%s) - run %s",
+                            tostring(entry.shortName), econ, table.concat(entry.candidateNames or {}, ", "), table.concat(hints, " or "))
+                    else
+                        reason = string.format("Unmerged legacy single-word key '%s' in %s matches '%s' - click Merge Ledgers or run /mm mergechar %s \"%s\"",
+                            tostring(entry.shortName), econ, tostring(entry.suggestedName or ""), tostring(entry.shortName), tostring(entry.suggestedName or ""))
+                    end
+                    push({
+                        severity = "warn", code = "ALIAS", char = entry.oldKey, name = entry.shortName,
+                        isOrphan = entry.isOrphan, isAmbiguous = entry.isAmbiguous,
+                        reason = reason,
+                    })
+                end
             end
         end
         if allCharKeys["Normal-Horde-Forever-Player"] and realCharsInEcon > 0 and char ~= "Normal-Horde-Forever-Player" then
@@ -1584,6 +1731,30 @@ do
                     end
                 end
             end)
+            -- [BLANK_ITEM] AH_SELL / COD_SELL / AH_BUY rows with missing itemID (<= 0) across all retained days
+            store.IterDays(nil, nil, function(day, dayRows)
+                for idx, r in ipairs(dayRows or {}) do
+                    if type(r) == "table"
+                        and (r.type == "AH_SELL" or r.type == "COD_SELL" or r.type == "AH_BUY")
+                        and (r.econ == econ or charEconomy(r.char) == econ)
+                        and (tonumber(r.itemID) or 0) <= 0 then
+                        local e = type(r.extra) == "table" and r.extra or {}
+                        local eid = store.EventID and store.EventID(r, day, idx) or (day .. ":" .. tostring(idx))
+                        local gross = tonumber(e.gross) or math.abs(tonumber(r.total) or 0)
+                        local buyerStr = (type(e.buyer) == "string" and e.buyer ~= "") and (" buyer=" .. e.buyer) or ""
+                        local rawName = (type(e.name) == "string" and e.name ~= "") and e.name or ""
+                        local nameNote = rawName ~= "" and (" name=\"" .. rawName .. "\"") or ""
+                        push({
+                            severity = "warn", code = "BLANK_ITEM", char = r.char, itemID = 0, eid = eid, day = day,
+                            name = rawName ~= "" and rawName or "Unknown Item", category = "ledger",
+                            storedQty = tonumber(r.qty) or 0,
+                            reason = string.format("Blank itemID on %s (%s on %s, %s, %dx, %.2fg%s%s) - Click row in Ledger -> Set Item or /mm fixitem %s <itemLink>",
+                                tostring(r.type), tostring(eid), tostring(day), shortPlayerName(r.char, hostChars),
+                                tonumber(r.qty) or 0, gross / 10000, buyerStr, nameNote, tostring(eid)),
+                        })
+                    end
+                end
+            end)
         end
 
         local bankStatus = bankOpen and "OPEN (live bank containers verified)"
@@ -1637,6 +1808,7 @@ do
             allKeys["Normal-Horde-Forever-Player"] = nil
         end
 
+        local store = ns.Store
         local aliases = {}
         for k in pairs(allKeys) do
             if k ~= char and charEconomy(k) == econ and shortPlayerName(k, hostChars):lower() == targetShort then
@@ -1645,41 +1817,48 @@ do
         end
         table.sort(aliases)
         for _, otherKey in ipairs(aliases) do
-            if type(root.snaps) == "table" and type(root.snaps[otherKey]) == "table" then
-                local dstSnaps = ensure(ensure(root, "snaps"), char)
-                for day, snap in pairs(root.snaps[otherKey]) do
-                    if dstSnaps[day] == nil then dstSnaps[day] = snap end
-                end
+            local merged = false
+            if store and store.MergeCharKey then
+                local okM = store.MergeCharKey(otherKey, char, hostChars)
+                if okM == true then merged = true end
             end
-            if type(root.lots) == "table" and type(root.lots[otherKey]) == "table" then
-                local dstCharLots = ensure(ensure(root, "lots"), char)
-                for itemID, lots in pairs(root.lots[otherKey]) do
-                    if type(lots) == "table" then
-                        if type(dstCharLots[itemID]) ~= "table" then
-                            dstCharLots[itemID] = lots
-                        else
-                            local seenAuction, seenSig = {}, {}
-                            for _, l in ipairs(dstCharLots[itemID]) do
-                                if type(l) == "table" then
-                                    if l.auctionID then seenAuction[l.auctionID] = true end
-                                    seenSig[tostring(l.postedAt or 0) .. "|" .. tostring(l.qty or 0) .. "|" .. tostring(l.unit or 0)] = true
-                                end
-                            end
-                            for _, l in ipairs(lots) do
-                                if type(l) == "table" then
-                                    local sig = tostring(l.postedAt or 0) .. "|" .. tostring(l.qty or 0) .. "|" .. tostring(l.unit or 0)
-                                    if (not l.auctionID or not seenAuction[l.auctionID]) and not seenSig[sig] then
-                                        dstCharLots[itemID][#dstCharLots[itemID] + 1] = l
+            if not merged then
+                if type(root.snaps) == "table" and type(root.snaps[otherKey]) == "table" then
+                    local dstSnaps = ensure(ensure(root, "snaps"), char)
+                    for day, snap in pairs(root.snaps[otherKey]) do
+                        if dstSnaps[day] == nil then dstSnaps[day] = snap end
+                    end
+                end
+                if type(root.lots) == "table" and type(root.lots[otherKey]) == "table" then
+                    local dstCharLots = ensure(ensure(root, "lots"), char)
+                    for itemID, lots in pairs(root.lots[otherKey]) do
+                        if type(lots) == "table" then
+                            if type(dstCharLots[itemID]) ~= "table" then
+                                dstCharLots[itemID] = lots
+                            else
+                                local seenAuction, seenSig = {}, {}
+                                for _, l in ipairs(dstCharLots[itemID]) do
+                                    if type(l) == "table" then
                                         if l.auctionID then seenAuction[l.auctionID] = true end
-                                        seenSig[sig] = true
+                                        seenSig[tostring(l.postedAt or 0) .. "|" .. tostring(l.qty or 0) .. "|" .. tostring(l.unit or 0)] = true
+                                    end
+                                end
+                                for _, l in ipairs(lots) do
+                                    if type(l) == "table" then
+                                        local sig = tostring(l.postedAt or 0) .. "|" .. tostring(l.qty or 0) .. "|" .. tostring(l.unit or 0)
+                                        if (not l.auctionID or not seenAuction[l.auctionID]) and not seenSig[sig] then
+                                            dstCharLots[itemID][#dstCharLots[itemID] + 1] = l
+                                            if l.auctionID then seenAuction[l.auctionID] = true end
+                                            seenSig[sig] = true
+                                        end
                                     end
                                 end
                             end
                         end
                     end
                 end
+                purgeKey(otherKey)
             end
-            purgeKey(otherKey)
             removed[#removed + 1] = otherKey
         end
         return removed
@@ -1707,6 +1886,37 @@ do
             local mCnt = store.MigrateForeverSurnames(type(hostDB.chars) == "table" and hostDB.chars or nil, char)
             if (tonumber(mCnt) or 0) > 0 then
                 actions[#actions + 1] = string.format("Migrated %d legacy single-word Forever character key(s)", mCnt)
+            end
+        end
+
+        -- 0b. Auto-repair BLANK_ITEM rows (itemID <= 0) when extra.name now resolves via Store.ResolveItemIDByName
+        if store and store.IterDays and store.ResolveItemIDByName and store.Correct then
+            local blankFixes = {}
+            store.IterDays(nil, nil, function(day, dayRows)
+                for idx, r in ipairs(dayRows or {}) do
+                    if type(r) == "table"
+                        and (r.type == "AH_SELL" or r.type == "COD_SELL" or r.type == "AH_BUY")
+                        and (r.econ == econ or charEconomy(r.char) == econ)
+                        and (tonumber(r.itemID) or 0) <= 0 then
+                        local e = type(r.extra) == "table" and r.extra or nil
+                        local rawName = e and type(e.name) == "string" and e.name ~= "" and e.name or nil
+                        if rawName then
+                            local resolvedID = store.ResolveItemIDByName(r.char, rawName)
+                            if resolvedID and resolvedID > 0 then
+                                local eid = store.EventID and store.EventID(r, day, idx) or (day .. ":" .. tostring(idx))
+                                blankFixes[#blankFixes + 1] = { eid = eid, itemID = resolvedID }
+                            end
+                        end
+                    end
+                end
+            end)
+            local repairedBlank = 0
+            for _, fix in ipairs(blankFixes) do
+                local res = store.Correct(fix.eid, { action = "edit", itemID = fix.itemID })
+                if res and res.ok then repairedBlank = repairedBlank + 1 end
+            end
+            if repairedBlank > 0 then
+                actions[#actions + 1] = string.format("Auto-repaired %d blank-item ledger row(s) by item name", repairedBlank)
             end
         end
 
