@@ -5219,3 +5219,819 @@ function ArmoryEngine.BuildEnchantRows(slotID, schoolKey, equippedState, ctx)
 	end
 	return result
 end
+
+---------------------------------------------------------------------------------------------------
+-- Live Character Profile & Stats Readers (Combat-Safe, Headless-Safe)
+---------------------------------------------------------------------------------------------------
+
+do
+	local CLASS_COLORS = {
+		WARLOCK = { r = 0.58, g = 0.51, b = 0.79 },
+		MAGE    = { r = 0.41, g = 0.80, b = 0.94 },
+		PRIEST  = { r = 1.00, g = 1.00, b = 1.00 },
+		ROGUE   = { r = 1.00, g = 0.96, b = 0.41 },
+		WARRIOR = { r = 0.78, g = 0.61, b = 0.43 },
+		HUNTER  = { r = 0.67, g = 0.83, b = 0.45 },
+		DRUID   = { r = 1.00, g = 0.49, b = 0.04 },
+		SHAMAN  = { r = 0.00, g = 0.44, b = 0.87 },
+		PALADIN = { r = 0.96, g = 0.55, b = 0.73 },
+	}
+	local DEFAULT_CLASS_COLOR = { r = 0.92, g = 0.86, b = 0.66 }
+
+	local CLASS_DISPLAY_NAMES = {
+		WARLOCK = "Warlock",
+		MAGE    = "Mage",
+		PRIEST  = "Priest",
+		ROGUE   = "Rogue",
+		WARRIOR = "Warrior",
+		HUNTER  = "Hunter",
+		DRUID   = "Druid",
+		SHAMAN  = "Shaman",
+		PALADIN = "Paladin",
+	}
+
+	local RESOURCE_META = {
+		[0] = {
+			powerType = 0,
+			key = "mana",
+			label = "MANA",
+			title = "Mana",
+			iconName = "stat_mana",
+			color = { r = 0.18, g = 0.55, b = 1.00 }, -- #2E8BFF
+		},
+		[1] = {
+			powerType = 1,
+			key = "rage",
+			label = "RAGE",
+			title = "Rage",
+			iconName = "stat_rage",
+			color = { r = 0.90, g = 0.22, b = 0.21 }, -- #E53935
+		},
+		[3] = {
+			powerType = 3,
+			key = "energy",
+			label = "ENERGY",
+			title = "Energy",
+			iconName = "stat_energy",
+			color = { r = 0.95, g = 0.79, b = 0.30 }, -- #F2C94C
+		},
+	}
+
+	local STAT_COLORS = {
+		health = { r = 0.18, g = 0.83, b = 0.31 }, -- #2FD34F
+		str    = { r = 0.91, g = 0.21, b = 0.18 }, -- #E8352E
+		int    = { r = 0.84, g = 0.40, b = 0.84 }, -- #D666D6
+		agi    = { r = 0.96, g = 0.82, b = 0.30 }, -- #F5D24C
+		sta    = { r = 0.94, g = 0.49, b = 0.17 }, -- #F07D2B
+		crit   = { r = 0.85, g = 0.14, b = 0.14 }, -- #D92323
+		spi    = { r = 0.54, g = 0.70, b = 0.95 }, -- #8AB2F2
+	}
+
+	local SPELL_SCHOOL_INDICES = {
+		{ idx = 2, key = "holy",   label = "Holy" },
+		{ idx = 3, key = "fire",   label = "Fire" },
+		{ idx = 4, key = "nature", label = "Nature" },
+		{ idx = 5, key = "frost",  label = "Frost" },
+		{ idx = 6, key = "shadow", label = "Shadow" },
+		{ idx = 7, key = "arcane", label = "Arcane" },
+	}
+
+	local ATTR_SPEC = {
+		{ idx = 1, key = "str", label = "STRENGTH",  title = "Strength",  iconName = "stat_str",
+		  desc = "Increases melee Attack Power and shield block value." },
+		{ idx = 2, key = "agi", label = "AGILITY",   title = "Agility",   iconName = "stat_agi",
+		  desc = "Increases armor, dodge, ranged Attack Power, and physical crit." },
+		{ idx = 3, key = "sta", label = "STAMINA",   title = "Stamina",   iconName = "stat_sta",
+		  desc = "Increases maximum Health (+10 Health per Stamina)." },
+		{ idx = 4, key = "int", label = "INTELLECT", title = "Intellect", iconName = "stat_int",
+		  desc = "Increases maximum Mana and spell critical strike chance." },
+		{ idx = 5, key = "spi", label = "SPIRIT",    title = "Spirit",    iconName = "stat_spi",
+		  desc = "Increases Health and Mana regeneration rates." },
+	}
+
+	local function copyColor(c)
+		return { r = c.r, g = c.g, b = c.b }
+	end
+
+	local function round2(v)
+		if not finiteNumber(v, true) then return 0 end
+		return math_floor(v * 100 + 0.5) / 100
+	end
+
+	local function safeStringCall(fn, ...)
+		if type(fn) ~= "function" then return nil end
+		local ok, v = pcall(fn, ...)
+		if ok and readable(v) and type(v) == "string" and v ~= "" then
+			return v
+		end
+		return nil
+	end
+
+	local function resolveClassColor(classFile)
+		local cf = (type(classFile) == "string" and classFile ~= "") and string_upper(classFile) or ""
+		if cf ~= "" then
+			local cClassColor = readable(_G.C_ClassColor) and type(_G.C_ClassColor) == "table" and _G.C_ClassColor or nil
+			if cClassColor and type(cClassColor.GetClassColor) == "function" then
+				local ok, cObj = pcall(cClassColor.GetClassColor, cf)
+				if ok and readable(cObj) and type(cObj) == "table" then
+					local r = finiteNumber(cObj.r)
+					local g = finiteNumber(cObj.g)
+					local b = finiteNumber(cObj.b)
+					if r and g and b then
+						return { r = r, g = g, b = b }
+					end
+					if type(cObj.GetRGB) == "function" then
+						local okRgb, rr, gg, bb = pcall(cObj.GetRGB, cObj)
+						if okRgb and finiteNumber(rr) and finiteNumber(gg) and finiteNumber(bb) then
+							return { r = rr, g = gg, b = bb }
+						end
+					end
+				end
+			end
+			local raidColors = readable(_G.RAID_CLASS_COLORS) and type(_G.RAID_CLASS_COLORS) == "table" and _G.RAID_CLASS_COLORS or nil
+			if raidColors then
+				local entry = raidColors[cf]
+				if readable(entry) and type(entry) == "table" then
+					local r = finiteNumber(entry.r) or finiteNumber(entry[1])
+					local g = finiteNumber(entry.g) or finiteNumber(entry[2])
+					local b = finiteNumber(entry.b) or finiteNumber(entry[3])
+					if r and g and b then
+						return { r = r, g = g, b = b }
+					end
+				end
+			end
+			local fallback = CLASS_COLORS[cf]
+			if fallback then
+				return copyColor(fallback)
+			end
+		end
+		return copyColor(DEFAULT_CLASS_COLOR)
+	end
+
+	local function resolveResourceMeta(powerType, powerToken, classFile)
+		if powerType ~= nil and RESOURCE_META[powerType] then
+			return RESOURCE_META[powerType]
+		end
+		if type(powerToken) == "string" and powerToken ~= "" then
+			local tok = string_upper(powerToken)
+			if tok == "RAGE" then return RESOURCE_META[1] end
+			if tok == "ENERGY" then return RESOURCE_META[3] end
+			if tok == "MANA" then return RESOURCE_META[0] end
+		end
+		local cf = (type(classFile) == "string" and classFile ~= "") and string_upper(classFile) or nil
+		if cf == "WARRIOR" then
+			return RESOURCE_META[1]
+		elseif cf == "ROGUE" then
+			return RESOURCE_META[3]
+		end
+		return RESOURCE_META[0]
+	end
+
+	local function readUnitStatLive(statIdx)
+		if type(_G.UnitStat) ~= "function" then
+			return nil
+		end
+		local ok, r1, r2, r3, r4 = pcall(_G.UnitStat, "player", statIdx)
+		if not ok then
+			return nil
+		end
+		local n1 = finiteNumber(r1, true)
+		if not n1 then
+			return nil
+		end
+		local n2 = finiteNumber(r2, true)
+		if n2 then
+			local base = roundInt(n1)
+			local total = roundInt(n2)
+			local posBuff = finiteNumber(r3, true) and roundInt(r3) or math_max(0, total - base)
+			local negBuff = finiteNumber(r4, true) and roundInt(r4) or math_min(0, total - base)
+			return {
+				total = total,
+				base = base,
+				posBuff = posBuff,
+				negBuff = negBuff,
+			}
+		end
+		local total = roundInt(n1)
+		return {
+			total = total,
+			base = total,
+			posBuff = 0,
+			negBuff = 0,
+		}
+	end
+
+	local function readAttackPowerLive(fn)
+		if type(fn) ~= "function" then
+			return nil
+		end
+		local ok, base, pos, neg = pcall(fn, "player")
+		if not ok then
+			return nil
+		end
+		local nBase = finiteNumber(base, true)
+		if not nBase then
+			return nil
+		end
+		local nPos = finiteNumber(pos, true) or 0
+		local nNeg = finiteNumber(neg, true) or 0
+		return math_max(0, roundInt(nBase + nPos + nNeg))
+	end
+
+	local function readArmorLive()
+		if type(_G.UnitArmor) ~= "function" then
+			return nil
+		end
+		local ok, a1, a2 = pcall(_G.UnitArmor, "player")
+		if not ok then
+			return nil
+		end
+		local eff = finiteNumber(a2, true)
+		if eff then
+			return math_max(0, roundInt(eff))
+		end
+		local base = finiteNumber(a1, true)
+		if base then
+			return math_max(0, roundInt(base))
+		end
+		return nil
+	end
+
+	local function sumEquippedGearStats(equippedState)
+		local sum = {
+			str = 0, agi = 0, sta = 0, int = 0, spi = 0,
+			sp = 0, shadow = 0, fire = 0, frost = 0, arcane = 0, nature = 0, holy = 0, heal = 0,
+			ap = 0, rap = 0, armor = 0, crit = 0, hit = 0,
+		}
+		if not readable(equippedState) or type(equippedState) ~= "table" then
+			return sum
+		end
+		local slots = equippedState.slots
+		if not readable(slots) or type(slots) ~= "table" then
+			return sum
+		end
+		for i = 1, #ArmoryEngine.STAT_SLOT_IDS do
+			local slotID = ArmoryEngine.STAT_SLOT_IDS[i]
+			local slot = slots[slotID]
+			if readable(slot) and type(slot) == "table" and not slot.isCosmetic then
+				local st = slot.stats
+				if readable(st) and type(st) == "table" then
+					for k in pairs(sum) do
+						local v = finiteNumber(st[k], true)
+						if v and v ~= 0 then
+							sum[k] = sum[k] + v
+						end
+					end
+				end
+			end
+		end
+		return sum
+	end
+
+	local function buildAttrTooltipLines(attr, desc)
+		local lines = {}
+		local detail = "Total: " .. tostring(attr.total) .. " (Base: " .. tostring(attr.base)
+		if attr.posBuff > 0 then
+			detail = detail .. ", Bonus: +" .. tostring(attr.posBuff)
+		end
+		if attr.negBuff < 0 then
+			detail = detail .. ", Penalty: " .. tostring(attr.negBuff)
+		end
+		detail = detail .. ")"
+		lines[1] = detail
+		lines[2] = desc
+		return lines
+	end
+
+	function ArmoryEngine.ReadCharacterProfile()
+		local name = safeStringCall(_G.UnitName, "player") or "Player"
+
+		local level = 60
+		if type(_G.UnitLevel) == "function" then
+			local okLv, lv = pcall(_G.UnitLevel, "player")
+			if okLv and finiteNumber(lv) and lv > 0 then
+				level = math_floor(lv)
+			end
+		end
+
+		local race = safeStringCall(_G.UnitRace, "player") or ""
+
+		local className = ""
+		local classFile = ""
+		if type(_G.UnitClass) == "function" then
+			local okCl, cName, cFile = pcall(_G.UnitClass, "player")
+			if okCl then
+				if readable(cName) and type(cName) == "string" and cName ~= "" then
+					className = cName
+				end
+				if readable(cFile) and type(cFile) == "string" and cFile ~= "" then
+					classFile = string_upper(cFile)
+				end
+			end
+		end
+		if className == "" and classFile ~= "" then
+			className = CLASS_DISPLAY_NAMES[classFile] or ""
+		end
+
+		local guildName = safeStringCall(_G.GetGuildInfo, "player")
+		local realmName = safeStringCall(_G.GetRealmName) or ""
+
+		return {
+			name = name,
+			level = level,
+			race = race,
+			className = className,
+			classFile = classFile,
+			classColor = resolveClassColor(classFile),
+			guildName = guildName,
+			realmName = realmName,
+		}
+	end
+
+	function ArmoryEngine.ReadCharacterStats(schoolKey, equippedState)
+		local eq = (readable(equippedState) and type(equippedState) == "table") and equippedState or nil
+		local classFile = resolvePlayerClassFile(eq and eq.classFile or nil)
+		local sk = (readable(schoolKey) and type(schoolKey) == "string" and schoolKey ~= "")
+			and string_lower(schoolKey) or ArmoryEngine.GetDefaultSchool(classFile)
+
+		local hasLive = false
+
+		-- 1. Primary attributes (UnitStat 1..5: Str, Agi, Sta, Int, Spi)
+		local liveAttrs = {}
+		local anyLiveAttr = false
+		for i = 1, #ATTR_SPEC do
+			local spec = ATTR_SPEC[i]
+			local a = readUnitStatLive(spec.idx)
+			if a then
+				liveAttrs[spec.key] = a
+				anyLiveAttr = true
+				hasLive = true
+			end
+		end
+
+		-- 2. Power type & max resource
+		local livePowerType = nil
+		local livePowerToken = nil
+		if type(_G.UnitPowerType) == "function" then
+			local okPT, pt, tok = pcall(_G.UnitPowerType, "player")
+			if okPT and finiteNumber(pt) then
+				livePowerType = math_floor(pt)
+				if readable(tok) and type(tok) == "string" and tok ~= "" then
+					livePowerToken = tok
+				end
+				hasLive = true
+			end
+		end
+		local resMeta = resolveResourceMeta(livePowerType, livePowerToken, classFile)
+
+		local liveResourceMax = nil
+		if type(_G.UnitPowerMax) == "function" then
+			local okPM, pm = pcall(_G.UnitPowerMax, "player")
+			if okPM and finiteNumber(pm) then
+				liveResourceMax = roundInt(pm)
+				hasLive = true
+			elseif livePowerType ~= nil then
+				local okPM2, pm2 = pcall(_G.UnitPowerMax, "player", livePowerType)
+				if okPM2 and finiteNumber(pm2) then
+					liveResourceMax = roundInt(pm2)
+					hasLive = true
+				end
+			end
+		end
+
+		-- 3. Health
+		local liveHealthMax = nil
+		if type(_G.UnitHealthMax) == "function" then
+			local okHP, hp = pcall(_G.UnitHealthMax, "player")
+			if okHP and finiteNumber(hp) then
+				liveHealthMax = roundInt(hp)
+				hasLive = true
+			end
+		end
+
+		-- 4. Critical strike chances
+		local liveMeleeCrit = nil
+		if type(_G.GetCritChance) == "function" then
+			local okMC, mc = pcall(_G.GetCritChance)
+			if okMC and finiteNumber(mc, true) then
+				liveMeleeCrit = math_max(0, round2(mc))
+				hasLive = true
+			end
+		end
+
+		local liveRangedCrit = nil
+		if type(_G.GetRangedCritChance) == "function" then
+			local okRC, rc = pcall(_G.GetRangedCritChance)
+			if okRC and finiteNumber(rc, true) then
+				liveRangedCrit = math_max(0, round2(rc))
+				hasLive = true
+			end
+		end
+
+		local liveSpellCritBySchool = {}
+		local liveMaxSpellCrit = nil
+		if type(_G.GetSpellCritChance) == "function" then
+			for i = 1, #SPELL_SCHOOL_INDICES do
+				local entry = SPELL_SCHOOL_INDICES[i]
+				local okSC, sc = pcall(_G.GetSpellCritChance, entry.idx)
+				if okSC and finiteNumber(sc, true) then
+					local val = math_max(0, round2(sc))
+					liveSpellCritBySchool[entry.key] = val
+					if liveMaxSpellCrit == nil or val > liveMaxSpellCrit then
+						liveMaxSpellCrit = val
+					end
+					hasLive = true
+				end
+			end
+		end
+
+		-- 5. Combat stats (spell power, healing, AP, RAP, armor, hit)
+		local liveSPBySchool = {}
+		local anyLiveSP = false
+		if type(_G.GetSpellBonusDamage) == "function" then
+			for i = 1, #SPELL_SCHOOL_INDICES do
+				local entry = SPELL_SCHOOL_INDICES[i]
+				local okSP, spv = pcall(_G.GetSpellBonusDamage, entry.idx)
+				if okSP and finiteNumber(spv, true) then
+					liveSPBySchool[entry.key] = math_max(0, roundInt(spv))
+					anyLiveSP = true
+					hasLive = true
+				end
+			end
+		end
+
+		local liveHealPower = nil
+		if type(_G.GetSpellBonusHealing) == "function" then
+			local okH, hv = pcall(_G.GetSpellBonusHealing)
+			if okH and finiteNumber(hv, true) then
+				liveHealPower = math_max(0, roundInt(hv))
+				hasLive = true
+			end
+		end
+
+		local liveAP = readAttackPowerLive(_G.UnitAttackPower)
+		if liveAP ~= nil then hasLive = true end
+
+		local liveRAP = readAttackPowerLive(_G.UnitRangedAttackPower)
+		if liveRAP ~= nil then hasLive = true end
+
+		local liveArmor = readArmorLive()
+		if liveArmor ~= nil then hasLive = true end
+
+		local liveMeleeHit = nil
+		if type(_G.GetHitModifier) == "function" then
+			local okMH, mh = pcall(_G.GetHitModifier)
+			if okMH and finiteNumber(mh, true) then
+				liveMeleeHit = round1(mh)
+				hasLive = true
+			end
+		end
+
+		local liveSpellHit = nil
+		if type(_G.GetSpellHitModifier) == "function" then
+			local okSH, sh = pcall(_G.GetSpellHitModifier)
+			if okSH and finiteNumber(sh, true) then
+				liveSpellHit = round1(sh)
+				hasLive = true
+			end
+		end
+
+		-- Build fallback gear totals only if any stat API is unavailable/secret (zero overhead on full live ticks)
+		local gear = nil
+		if not hasLive or not anyLiveAttr or liveHealthMax == nil or liveResourceMax == nil
+			or not anyLiveSP or liveHealPower == nil or liveAP == nil or liveRAP == nil
+			or liveArmor == nil or liveMeleeHit == nil or liveSpellHit == nil then
+			gear = sumEquippedGearStats(eq)
+		end
+
+		-- Finalize attributes
+		local attributes = {}
+		for i = 1, #ATTR_SPEC do
+			local spec = ATTR_SPEC[i]
+			local k = spec.key
+			if liveAttrs[k] then
+				attributes[k] = liveAttrs[k]
+			else
+				local bonus = gear and roundInt(gear[k] or 0) or 0
+				local base = hasLive and 0 or 20
+				attributes[k] = {
+					total = math_max(0, base + bonus),
+					base = base,
+					posBuff = math_max(0, bonus),
+					negBuff = math_min(0, bonus),
+				}
+			end
+		end
+
+		-- Finalize Health
+		local healthTotal, healthBase, healthMod
+		if liveHealthMax ~= nil then
+			healthTotal = math_max(0, liveHealthMax)
+			local staDelta = (attributes.sta.posBuff or 0) + (attributes.sta.negBuff or 0)
+			healthMod = staDelta * 10
+			healthBase = math_max(0, healthTotal - healthMod)
+		else
+			local staTotal = attributes.sta.total
+			healthMod = staTotal * 10
+			healthBase = 100
+			healthTotal = healthBase + healthMod
+		end
+		local health = {
+			total = healthTotal,
+			base = healthBase,
+			mod = healthMod,
+		}
+
+		-- Finalize Resource (preserve exact Rage/Energy max such as 100)
+		local resourceTotal
+		if liveResourceMax ~= nil then
+			resourceTotal = math_max(0, liveResourceMax)
+		elseif resMeta.key == "rage" or resMeta.key == "energy" then
+			resourceTotal = 100
+		else
+			resourceTotal = 100 + (attributes.int.total * 15)
+		end
+		local resourceColor = copyColor(resMeta.color)
+		local resource = {
+			total = resourceTotal,
+			key = resMeta.key,
+			label = resMeta.label,
+			color = copyColor(resourceColor),
+		}
+
+		-- Finalize Critical Strike
+		local divs = ArmoryEngine.COMBAT_RATING_DIVISORS
+		local fallbackCrit = 3.0 + ((gear and (gear.crit or 0) or 0) / divs.crit)
+		local meleeCrit = liveMeleeCrit
+		if meleeCrit == nil then
+			meleeCrit = hasLive and 0 or round2(fallbackCrit)
+		end
+		local rangedCrit = liveRangedCrit
+		if rangedCrit == nil then
+			rangedCrit = meleeCrit
+		end
+		local spellCrit = liveMaxSpellCrit
+		if spellCrit == nil then
+			spellCrit = hasLive and meleeCrit or round2(fallbackCrit)
+		end
+
+		local activeCrit = spellCrit
+		local critSchoolLabel = "Spell"
+		if sk == "ranged" then
+			activeCrit = rangedCrit
+			critSchoolLabel = "Ranged"
+		elseif sk == "melee" or sk == "tank" then
+			activeCrit = meleeCrit
+			critSchoolLabel = "Melee"
+		elseif CONST.SPELL_SCHOOL_SET[sk] then
+			if liveSpellCritBySchool[sk] ~= nil then
+				activeCrit = liveSpellCritBySchool[sk]
+			end
+			local meta = ArmoryEngine.SCHOOL_BY_KEY[sk]
+			critSchoolLabel = (meta and meta.label) or "Spell"
+		end
+
+		local crit = {
+			value = round2(activeCrit),
+			text = tostring(roundInt(activeCrit)) .. "%",
+			exactText = string_format("%.2f%%", activeCrit),
+			melee = round2(meleeCrit),
+			ranged = round2(rangedCrit),
+			spell = round2(spellCrit),
+			schoolLabel = critSchoolLabel,
+		}
+
+		-- Finalize Combat Stats
+		local spBySchool = {}
+		local maxSP = 0
+		local minSP = nil
+		local maxSchoolLabel = nil
+		if anyLiveSP then
+			for i = 1, #SPELL_SCHOOL_INDICES do
+				local entry = SPELL_SCHOOL_INDICES[i]
+				local v = liveSPBySchool[entry.key] or 0
+				spBySchool[entry.key] = v
+				if v > maxSP then
+					maxSP = v
+					maxSchoolLabel = entry.label
+				end
+				if minSP == nil or v < minSP then
+					minSP = v
+				end
+			end
+		else
+			local baseSp = gear and roundInt(gear.sp or 0) or 0
+			for i = 1, #SPELL_SCHOOL_INDICES do
+				local entry = SPELL_SCHOOL_INDICES[i]
+				local v = math_max(0, baseSp + (gear and roundInt(gear[entry.key] or 0) or 0))
+				spBySchool[entry.key] = v
+				if v > maxSP then
+					maxSP = v
+					maxSchoolLabel = entry.label
+				end
+				if minSP == nil or v < minSP then
+					minSP = v
+				end
+			end
+		end
+		minSP = minSP or 0
+
+		local spSchoolName
+		if maxSP > 0 then
+			if CONST.SPELL_SCHOOL_SET[sk] and spBySchool[sk] == maxSP then
+				local meta = ArmoryEngine.SCHOOL_BY_KEY[sk]
+				spSchoolName = (meta and meta.label) or maxSchoolLabel or "Spell"
+			elseif minSP == maxSP and not CONST.SPELL_SCHOOL_SET[sk] then
+				spSchoolName = "All"
+			else
+				spSchoolName = maxSchoolLabel or "Spell"
+			end
+		else
+			local meta = CONST.SPELL_SCHOOL_SET[sk] and ArmoryEngine.SCHOOL_BY_KEY[sk] or nil
+			spSchoolName = (meta and meta.label) or "Spell"
+		end
+
+		local spellPower
+		if CONST.SPELL_SCHOOL_SET[sk] then
+			spellPower = spBySchool[sk] or 0
+		else
+			spellPower = minSP
+		end
+
+		local healingPower
+		if liveHealPower ~= nil then
+			healingPower = liveHealPower
+		else
+			healingPower = math_max(0, roundInt((gear and ((gear.sp or 0) + (gear.heal or 0)) or 0)))
+		end
+
+		local attackPower
+		if liveAP ~= nil then
+			attackPower = liveAP
+		else
+			attackPower = math_max(0, roundInt((gear and (gear.ap or 0) or 0) + (attributes.str.total * 2)))
+		end
+
+		local rangedAttackPower
+		if liveRAP ~= nil then
+			rangedAttackPower = liveRAP
+		else
+			rangedAttackPower = math_max(0, roundInt((gear and (gear.rap or 0) or 0) + (attributes.agi.total * 2)))
+		end
+
+		local armor
+		if liveArmor ~= nil then
+			armor = liveArmor
+		else
+			armor = math_max(0, roundInt((gear and (gear.armor or 0) or 0) + (attributes.agi.total * 2)))
+		end
+
+		local fallbackHit = gear and round1((gear.hit or 0) / divs.hit) or 0
+		local meleeHit = (liveMeleeHit ~= nil) and liveMeleeHit or fallbackHit
+		local spellHit = (liveSpellHit ~= nil) and liveSpellHit or fallbackHit
+
+		local combat = {
+			spellPower = spellPower,
+			maxSpellPower = maxSP,
+			spSchoolName = spSchoolName,
+			healingPower = healingPower,
+			attackPower = attackPower,
+			rangedAttackPower = rangedAttackPower,
+			armor = armor,
+			meleeHit = meleeHit,
+			spellHit = spellHit,
+			spellBySchool = spBySchool,
+		}
+
+		-- Build ordered 8-tile array matching Image 2 (2 cols x 4 rows):
+		-- 1:Health, 2:Resource, 3:Strength, 4:Intellect, 5:Agility, 6:Stamina, 7:Critical Strike, 8:Spirit
+		local healthLines = {
+			"Maximum Health: " .. tostring(health.total),
+		}
+		if health.mod ~= 0 then
+			local sign = (health.mod > 0) and "+" or ""
+			healthLines[#healthLines + 1] = "Base: " .. tostring(health.base) .. " | Stamina Bonus: " .. sign .. tostring(health.mod)
+		else
+			healthLines[#healthLines + 1] = "Stamina increases maximum Health (+10 per point)."
+		end
+		if combat.armor > 0 then
+			healthLines[#healthLines + 1] = "Armor: " .. tostring(combat.armor)
+		end
+
+		local resLines = {
+			"Maximum " .. resMeta.title .. ": " .. tostring(resource.total),
+		}
+		if resMeta.key == "rage" then
+			resLines[2] = "Generated by dealing and taking damage in combat."
+		elseif resMeta.key == "energy" then
+			resLines[2] = "Regenerates automatically over time for abilities."
+		else
+			resLines[2] = "Intellect increases maximum Mana and spell critical strike."
+		end
+
+		local critLines = {
+			"Active (" .. crit.schoolLabel .. "): " .. crit.exactText,
+			"Spell Crit: " .. string_format("%.2f%%", crit.spell),
+			"Melee Crit: " .. string_format("%.2f%%", crit.melee),
+			"Ranged Crit: " .. string_format("%.2f%%", crit.ranged),
+		}
+
+		local tiles = {
+			{
+				key = "health",
+				label = "HEALTH",
+				value = health.total,
+				valueText = tostring(health.total),
+				tooltipTitle = "Health",
+				tooltipLines = healthLines,
+				color = copyColor(STAT_COLORS.health),
+				iconName = "stat_heart",
+			},
+			{
+				key = resMeta.key,
+				label = resMeta.label,
+				value = resource.total,
+				valueText = tostring(resource.total),
+				tooltipTitle = resMeta.title,
+				tooltipLines = resLines,
+				color = copyColor(resourceColor),
+				iconName = resMeta.iconName,
+			},
+			{
+				key = "str",
+				label = "STRENGTH",
+				value = attributes.str.total,
+				valueText = tostring(attributes.str.total),
+				tooltipTitle = "Strength",
+				tooltipLines = buildAttrTooltipLines(attributes.str, ATTR_SPEC[1].desc),
+				color = copyColor(STAT_COLORS.str),
+				iconName = "stat_str",
+			},
+			{
+				key = "int",
+				label = "INTELLECT",
+				value = attributes.int.total,
+				valueText = tostring(attributes.int.total),
+				tooltipTitle = "Intellect",
+				tooltipLines = buildAttrTooltipLines(attributes.int, ATTR_SPEC[4].desc),
+				color = copyColor(STAT_COLORS.int),
+				iconName = "stat_int",
+			},
+			{
+				key = "agi",
+				label = "AGILITY",
+				value = attributes.agi.total,
+				valueText = tostring(attributes.agi.total),
+				tooltipTitle = "Agility",
+				tooltipLines = buildAttrTooltipLines(attributes.agi, ATTR_SPEC[2].desc),
+				color = copyColor(STAT_COLORS.agi),
+				iconName = "stat_agi",
+			},
+			{
+				key = "sta",
+				label = "STAMINA",
+				value = attributes.sta.total,
+				valueText = tostring(attributes.sta.total),
+				tooltipTitle = "Stamina",
+				tooltipLines = buildAttrTooltipLines(attributes.sta, ATTR_SPEC[3].desc),
+				color = copyColor(STAT_COLORS.sta),
+				iconName = "stat_sta",
+			},
+			{
+				key = "crit",
+				label = "CRITICAL STRIKE",
+				value = crit.value,
+				valueText = crit.text,
+				tooltipTitle = "Critical Strike",
+				tooltipLines = critLines,
+				color = copyColor(STAT_COLORS.crit),
+				iconName = "stat_crit",
+			},
+			{
+				key = "spi",
+				label = "SPIRIT",
+				value = attributes.spi.total,
+				valueText = tostring(attributes.spi.total),
+				tooltipTitle = "Spirit",
+				tooltipLines = buildAttrTooltipLines(attributes.spi, ATTR_SPEC[5].desc),
+				color = copyColor(STAT_COLORS.spi),
+				iconName = "stat_spi",
+			},
+		}
+
+		return {
+			source = hasLive and "live" or "fallback",
+			schoolKey = sk,
+			powerType = resMeta.powerType,
+			resourceKey = resMeta.key,
+			resourceLabel = resMeta.label,
+			resourceColor = copyColor(resourceColor),
+			health = health,
+			resource = resource,
+			attributes = attributes,
+			crit = crit,
+			combat = combat,
+			tiles = tiles,
+		}
+	end
+end

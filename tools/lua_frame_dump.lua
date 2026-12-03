@@ -1089,6 +1089,27 @@ local function makeWidget(frameType, name, parent, template)
 		function w:NumLines() return #(self._lines or {}) end
 	end
 
+	if frameType == "DressUpModel" or frameType == "PlayerModel" or frameType == "Model" then
+		w._facing = 0
+		w._modelUnit = nil
+		function w:SetUnit(u) self._modelUnit = u or "player" end
+		function w:Dress() self._dressed = true end
+		function w:Undress() self._dressed = false end
+		function w:TryOn(link) self._lastTryOn = link end
+		function w:ClearModel() self._modelUnit = nil end
+		function w:SetFacing(rad) self._facing = tonumber(rad) or 0 end
+		function w:GetFacing() return self._facing or 0 end
+		function w:SetRotation(rad) self._facing = tonumber(rad) or 0 end
+		function w:SetPosition(x, y, z) self._modelPos = { x or 0, y or 0, z or 0 } end
+		function w:SetCamDistanceScale(s) self._camScale = tonumber(s) or 1 end
+		function w:SetPortraitZoom(z) self._portraitZoom = tonumber(z) or 0 end
+		function w:RefreshUnit() end
+		function w:RefreshCamera() end
+		function w:SetAnimation(...) end
+		function w:SetLight(...) end
+		function w:SetDesaturated(...) end
+	end
+
 	return w
 end
 
@@ -1272,6 +1293,16 @@ local function solveWidgetRect(w)
 		end
 		if not eh and not (cT and cB) then
 			eh = math.max(12, w:GetStringHeight())
+			local solvedW = (cL and cR) and math.max(1, cR - cL) or ew
+			if w._wordWrap and w._constrainedW and solvedW and solvedW > 0 and type(w._text) == "string" and w._text:find(" ", 1, true) then
+				local strW = w:GetStringWidth()
+				if strW > solvedW + 1 then
+					local lines = math.ceil(strW / solvedW)
+					if w._maxLines and lines > w._maxLines then lines = w._maxLines end
+					local sz = w._fontSize or 12
+					eh = math.max(eh, math.ceil(lines * sz * 1.24))
+				end
+			end
 		end
 	end
 
@@ -1365,6 +1396,28 @@ _G.C_GameRules = { IsGameRuleActive = function() return false end }
 _G.UnitFactionGroup = function() return "Horde" end
 _G.GetRealmName = function() return "Forever" end
 _G.UnitName = function() return "Grommash" end
+_G.UnitLevel = function() return 60 end
+_G.UnitRace = function() return "Orc", "Orc" end
+_G.UnitClass = function() return "Warrior", "WARRIOR", 1 end
+_G.RAID_CLASS_COLORS = {
+	WARLOCK = { r = 0.58, g = 0.51, b = 0.79, colorStr = "ff9482c9" },
+	MAGE    = { r = 0.41, g = 0.80, b = 0.94, colorStr = "ff69ccf0" },
+	PRIEST  = { r = 1.00, g = 1.00, b = 1.00, colorStr = "ffffffff" },
+	ROGUE   = { r = 1.00, g = 0.96, b = 0.41, colorStr = "fffff569" },
+	WARRIOR = { r = 0.78, g = 0.61, b = 0.43, colorStr = "ffc79c6e" },
+	HUNTER  = { r = 0.67, g = 0.83, b = 0.45, colorStr = "ffabd473" },
+	DRUID   = { r = 1.00, g = 0.49, b = 0.04, colorStr = "ffff7d0a" },
+	SHAMAN  = { r = 0.00, g = 0.44, b = 0.87, colorStr = "ff0070de" },
+	PALADIN = { r = 0.96, g = 0.55, b = 0.73, colorStr = "fff58cba" },
+}
+_G.ITEM_QUALITY_COLORS = {
+	[0] = { r = 0.62, g = 0.62, b = 0.62, hex = "|cff9d9d9d" },
+	[1] = { r = 1.00, g = 1.00, b = 1.00, hex = "|cffffffff" },
+	[2] = { r = 0.12, g = 1.00, b = 0.00, hex = "|cff1eff00" },
+	[3] = { r = 0.00, g = 0.44, b = 0.87, hex = "|cff0070dd" },
+	[4] = { r = 0.64, g = 0.21, b = 0.93, hex = "|cffa335ee" },
+	[5] = { r = 1.00, g = 0.50, b = 0.00, hex = "|cffff8000" },
+}
 _G.GetCVar = function(k)
 	if k == "Portal" then return "EU" end
 	if k == "rotateMinimap" then return "0" end
@@ -2170,6 +2223,24 @@ local function dumpScene(sceneName, winFrameOverride, extraMeta)
 			local strata = getStrataRank(w)
 			local lvl = w:GetFrameLevel() or 1
 
+
+			if alpha > 0.001 and ww > 0 and hh > 0 and (w._type == "DressUpModel" or w._type == "PlayerModel") then
+				local _, classFile = _G.UnitClass and _G.UnitClass("player") or nil
+				local raceName = _G.UnitRace and _G.UnitRace("player") or nil
+				items[#items + 1] = {
+					kind = "model",
+					id = w._id,
+					name = w._name,
+					x = x, y = y, w = ww, h = hh,
+					alpha = alpha,
+					unit = w._modelUnit or "player",
+					classFile = classFile or "WARLOCK",
+					race = raceName or "Undead",
+					facing = w._facing or 0,
+					clip = emitClipBox(w),
+					__s1 = strata, __s2 = lvl, __s3 = idx, __s4 = -1, __s5 = 0, __s6 = 0, __s7 = 0,
+				}
+			end
 
 			if alpha > 0.001 and ww > 0 and hh > 0 and w._backdrop then
 				local bgc = w._backdropColor or { 0, 0, 0, 0 }
@@ -5815,6 +5886,193 @@ if not cartAhOnly then
 		prepCleanAHFrame(false)
 		_G.MerchantMasterDB.ahBuyerExtended = savedExtended
 		app.panel:Show()
+	end
+	end
+
+	-- Armory preview scenes (`--only=armory-dark,armory-light,armory-goblin`):
+	-- Seeds Fernando's official WoW Forever character Nine Spirits (Lv 17 Undead Warlock).
+	local runArmoryScenes = onlyScenes and (onlyScenes["armory-dark"] or onlyScenes["armory-light"] or onlyScenes["armory-goblin"])
+	if runArmoryScenes then
+	do
+		local saved = {
+			UnitName = _G.UnitName,
+			UnitLevel = _G.UnitLevel,
+			UnitRace = _G.UnitRace,
+			UnitClass = _G.UnitClass,
+			GetGuildInfo = _G.GetGuildInfo,
+			GetRealmName = _G.GetRealmName,
+			UnitHealth = _G.UnitHealth,
+			UnitHealthMax = _G.UnitHealthMax,
+			UnitPowerType = _G.UnitPowerType,
+			UnitPower = _G.UnitPower,
+			UnitPowerMax = _G.UnitPowerMax,
+			UnitStat = _G.UnitStat,
+			GetCritChance = _G.GetCritChance,
+			GetRangedCritChance = _G.GetRangedCritChance,
+			GetSpellCritChance = _G.GetSpellCritChance,
+			GetSpellBonusDamage = _G.GetSpellBonusDamage,
+			GetSpellBonusHealing = _G.GetSpellBonusHealing,
+			UnitAttackPower = _G.UnitAttackPower,
+			UnitRangedAttackPower = _G.UnitRangedAttackPower,
+			UnitArmor = _G.UnitArmor,
+			GetHitModifier = _G.GetHitModifier,
+			GetSpellHitModifier = _G.GetSpellHitModifier,
+			GetInventoryItemLink = _G.GetInventoryItemLink,
+			GetInventoryItemTexture = _G.GetInventoryItemTexture,
+			GetInventoryItemQuality = _G.GetInventoryItemQuality,
+			GetItemInfo = _G.GetItemInfo,
+			C_Item_GetItemInfo = _G.C_Item and _G.C_Item.GetItemInfo,
+		}
+
+		-- Equipped gear matching Reference Image 1 (Back, Chest, Wrist, Hands, Waist, Legs, Feet, Main Hand, Ranged).
+		-- Head, Neck, Shoulder, Shirt, Tabard, Rings, Trinkets, Off Hand intentionally left empty.
+		local NINE_SPIRITS_GEAR = {
+			[15] = { id = 2241,  q = 2, name = "Desperado Cape",     equipLoc = "INVTYPE_CLOAK",      icon = "Interface\\Icons\\INV_Misc_Cape_14",  link = "|cff1eff00|Hitem:2241::::::::17:::::|h[Desperado Cape]|h|r" },
+			[5]  = { id = 6527,  q = 2, name = "Ancestral Robe",     equipLoc = "INVTYPE_ROBE",       icon = "Interface\\Icons\\INV_Chest_Cloth_24", link = "|cff1eff00|Hitem:6527::::::::17:::::|h[Ancestral Robe]|h|r" },
+			[9]  = { id = 14087, q = 1, name = "Beaded Cuffs",       equipLoc = "INVTYPE_WRIST",      icon = "Interface\\Icons\\INV_Bracer_05",      link = "|cffffffff|Hitem:14087::::::::17:::::|h[Beaded Cuffs]|h|r" },
+			[10] = { id = 14089, q = 1, name = "Beaded Gloves",      equipLoc = "INVTYPE_HAND",       icon = "Interface\\Icons\\INV_Gauntlets_18",   link = "|cffffffff|Hitem:14089::::::::17:::::|h[Beaded Gloves]|h|r" },
+			[6]  = { id = 6539,  q = 2, name = "Willow Belt",        equipLoc = "INVTYPE_WAIST",      icon = "Interface\\Icons\\INV_Belt_06",        link = "|cff1eff00|Hitem:6539::::::::17:::::|h[Willow Belt]|h|r" },
+			[7]  = { id = 14090, q = 2, name = "Beaded Britches",    equipLoc = "INVTYPE_LEGS",       icon = "Interface\\Icons\\INV_Pants_02",       link = "|cff1eff00|Hitem:14090::::::::17:::::|h[Beaded Britches]|h|r" },
+			[8]  = { id = 202,   q = 1, name = "Thick Cloth Shoes",  equipLoc = "INVTYPE_FEET",       icon = "Interface\\Icons\\INV_Boots_05",       link = "|cffffffff|Hitem:202::::::::17:::::|h[Thick Cloth Shoes]|h|r" },
+			[16] = { id = 15109, q = 3, name = "Staff of Soran'ruk", equipLoc = "INVTYPE_2HWEAPON",   icon = "Interface\\Icons\\INV_Staff_13",       link = "|cff0070dd|Hitem:15109::::::::17:::::|h[Staff of Soran'ruk]|h|r" },
+			[18] = { id = 5252,  q = 2, name = "Wand of Decay",      equipLoc = "INVTYPE_RANGEDRIGHT",icon = "Interface\\Icons\\INV_Wand_07",        link = "|cff1eff00|Hitem:5252::::::::17:::::|h[Wand of Decay]|h|r" },
+		}
+		local GEAR_BY_ID = {}
+		for _, g in pairs(NINE_SPIRITS_GEAR) do GEAR_BY_ID[g.id] = g end
+
+		_G.UnitName = function(u) if u == nil or u == "player" then return "Nine Spirits" end return "Target" end
+		_G.UnitLevel = function() return 17 end
+		_G.UnitRace = function() return "Undead", "Scourge" end
+		_G.UnitClass = function() return "Warlock", "WARLOCK", 9 end
+		_G.GetGuildInfo = function() return "Whisky Tango Foxtrot", "Member", 3 end
+		_G.GetRealmName = function() return "Normal" end
+		_G.UnitHealth = function() return 358 end
+		_G.UnitHealthMax = function() return 358 end
+		_G.UnitPowerType = function() return 0, "MANA" end
+		_G.UnitPower = function() return 722 end
+		_G.UnitPowerMax = function() return 722 end
+		local NINE_STATS = { 24, 30, 31, 44, 46 }
+		_G.UnitStat = function(_, idx)
+			local v = NINE_STATS[idx] or 0
+			return v, v, 0, 0
+		end
+		_G.GetCritChance = function() return 3.1 end
+		_G.GetRangedCritChance = function() return 3.1 end
+		_G.GetSpellCritChance = function() return 3.4 end
+		_G.GetSpellBonusDamage = function(school) return (school == 6) and 34 or 12 end
+		_G.GetSpellBonusHealing = function() return 12 end
+		_G.UnitAttackPower = function() return 26, 0, 0 end
+		_G.UnitRangedAttackPower = function() return 30, 0, 0 end
+		_G.UnitArmor = function() return 184, 184, 184, 0, 0 end
+		_G.GetHitModifier = function() return 0 end
+		_G.GetSpellHitModifier = function() return 0 end
+		_G.GetInventoryItemLink = function(u, slot)
+			if u == "player" and NINE_SPIRITS_GEAR[slot] then return NINE_SPIRITS_GEAR[slot].link end
+			return nil
+		end
+		_G.GetInventoryItemTexture = function(u, slot)
+			if u == "player" and NINE_SPIRITS_GEAR[slot] then return NINE_SPIRITS_GEAR[slot].icon end
+			return nil
+		end
+		_G.GetInventoryItemQuality = function(u, slot)
+			if u == "player" and NINE_SPIRITS_GEAR[slot] then return NINE_SPIRITS_GEAR[slot].q end
+			return nil
+		end
+		local function armoryGetItemInfo(idOrLink)
+			local id = tonumber(idOrLink) or tonumber(tostring(idOrLink or ""):match("item:(%d+)"))
+			local g = id and GEAR_BY_ID[id]
+			if g then
+				return g.name, g.link, g.q, 17, 15, "Armor", "Cloth", 1, g.equipLoc, g.icon, 250, 4, 1, 0
+			end
+			if id and ns.ArmoryData and ns.ArmoryData.IsLoaded and ns.ArmoryData.IsLoaded() then
+				local it = ns.ArmoryData.GetItem and ns.ArmoryData.GetItem(id)
+				if it then
+					return it.name, ns.ArmoryData.BuildLink(id, 0, 0), it.q or 2, it.ilvl or 20, it.reqLv or 0,
+						"Armor", "Cloth", 1, it.equipLoc or "", it.icon or 134400, 500, it.cid or 4, it.sub or 1, 0
+				end
+			end
+			if saved.C_Item_GetItemInfo then return saved.C_Item_GetItemInfo(idOrLink) end
+			return nil
+		end
+		_G.GetItemInfo = armoryGetItemInfo
+		if _G.C_Item then _G.C_Item.GetItemInfo = armoryGetItemInfo end
+
+		-- Seed realistic AH equipment prices into ArmoryDB so the right-hand Upgrade table is richly populated.
+		if ns.ArmoryData and ns.ArmoryData.EnsureLoaded then ns.ArmoryData.EnsureLoaded() end
+		if ns.ArmoryDB and ns.ArmoryDB.BeginScanSession then
+			local armoryEcon = (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey) or "Normal-Horde"
+			ns.ArmoryDB.Init(_G.MerchantMasterDB)
+			ns.ArmoryDB.BeginScanSession(armoryEcon)
+			ns.ArmoryDB.IngestBrowseBatch({
+				{ itemID = 10025,  itemKey = { itemID = 10025,  itemLevel = 0,  itemSuffix = 0 },     minPrice = 145000, totalQuantity = 3 },
+				{ itemID = 10504,  itemKey = { itemID = 10504,  itemLevel = 45, itemSuffix = 14340 }, minPrice = 385000, totalQuantity = 1 },
+				{ itemID = 14136,  itemKey = { itemID = 14136,  itemLevel = 0,  itemSuffix = 0 },     minPrice = 540000, totalQuantity = 2 },
+				{ itemID = 18407,  itemKey = { itemID = 18407,  itemLevel = 0,  itemSuffix = 0 },     minPrice = 265000, totalQuantity = 4 },
+				{ itemID = 253981, itemKey = { itemID = 253981, itemLevel = 0,  itemSuffix = 0 },     minPrice = 92000,  totalQuantity = 2 },
+				{ itemID = 873,    itemKey = { itemID = 873,    itemLevel = 0,  itemSuffix = 0 },     minPrice = 890000, totalQuantity = 1 },
+				{ itemID = 10021,  itemKey = { itemID = 10021,  itemLevel = 0,  itemSuffix = 0 },     minPrice = 68000,  totalQuantity = 5 },
+				{ itemID = 10023,  itemKey = { itemID = 10023,  itemLevel = 0,  itemSuffix = 0 },     minPrice = 74000,  totalQuantity = 3 },
+				{ itemID = 10024,  itemKey = { itemID = 10024,  itemLevel = 0,  itemSuffix = 0 },     minPrice = 52000,  totalQuantity = 2 },
+				{ itemID = 10028,  itemKey = { itemID = 10028,  itemLevel = 0,  itemSuffix = 0 },     minPrice = 84000,  totalQuantity = 2 },
+				{ itemID = 14106,  itemKey = { itemID = 14106,  itemLevel = 0,  itemSuffix = 0 },     minPrice = 112000, totalQuantity = 3 },
+				{ itemID = 14128,  itemKey = { itemID = 14128,  itemLevel = 0,  itemSuffix = 0 },     minPrice = 44000,  totalQuantity = 2 },
+			}, armoryEcon)
+			ns.ArmoryDB.FinishBrowseScan(armoryEcon, false)
+		end
+
+		local function dumpArmoryScene(sceneName, skinKey, mode)
+			if not onlyScenes[sceneName] then return end
+			VIEWPORT_W, VIEWPORT_H = 1440, 900
+			dumpWindowWidth, dumpWindowHeight = 1360, 760
+			_G.UIParent:SetSize(VIEWPORT_W, VIEWPORT_H)
+			local savedWin = _G.MerchantMasterDB.window
+			savedWin.width, savedWin.height = dumpWindowWidth, dumpWindowHeight
+			app.ui.winChrome.window:SetMinimumWidth(1320)
+			app.ui.winChrome.window:ApplyFull()
+			applySkin(skinKey)
+			if skinKey == "standard" then setThemeMode(mode or "dark") end
+			if ns.ArmoryUI and ns.ArmoryUI.SetSchool then ns.ArmoryUI.SetSchool("shadow") end
+			if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then app.armoryProvider.OnEquipmentChanged() end
+			switchTab("armory")
+			if app.refreshSkinLayout then app.refreshSkinLayout() end
+			drainTimers(500)
+			flushPendingLayout()
+			if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+			dumpScene(sceneName)
+		end
+
+		dumpArmoryScene("armory-dark", "standard", "dark")
+		dumpArmoryScene("armory-light", "standard", "light")
+		dumpArmoryScene("armory-goblin", "goblin", nil)
+
+		-- Restore globals cleanly
+		_G.UnitName = saved.UnitName
+		_G.UnitLevel = saved.UnitLevel
+		_G.UnitRace = saved.UnitRace
+		_G.UnitClass = saved.UnitClass
+		_G.GetGuildInfo = saved.GetGuildInfo
+		_G.GetRealmName = saved.GetRealmName
+		_G.UnitHealth = saved.UnitHealth
+		_G.UnitHealthMax = saved.UnitHealthMax
+		_G.UnitPowerType = saved.UnitPowerType
+		_G.UnitPower = saved.UnitPower
+		_G.UnitPowerMax = saved.UnitPowerMax
+		_G.UnitStat = saved.UnitStat
+		_G.GetCritChance = saved.GetCritChance
+		_G.GetRangedCritChance = saved.GetRangedCritChance
+		_G.GetSpellCritChance = saved.GetSpellCritChance
+		_G.GetSpellBonusDamage = saved.GetSpellBonusDamage
+		_G.GetSpellBonusHealing = saved.GetSpellBonusHealing
+		_G.UnitAttackPower = saved.UnitAttackPower
+		_G.UnitRangedAttackPower = saved.UnitRangedAttackPower
+		_G.UnitArmor = saved.UnitArmor
+		_G.GetHitModifier = saved.GetHitModifier
+		_G.GetSpellHitModifier = saved.GetSpellHitModifier
+		_G.GetInventoryItemLink = saved.GetInventoryItemLink
+		_G.GetInventoryItemTexture = saved.GetInventoryItemTexture
+		_G.GetInventoryItemQuality = saved.GetInventoryItemQuality
+		_G.GetItemInfo = saved.GetItemInfo
+		if _G.C_Item then _G.C_Item.GetItemInfo = saved.C_Item_GetItemInfo end
 	end
 	end
 

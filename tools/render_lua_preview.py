@@ -166,6 +166,13 @@ SKIN_SCENES = [
     "console-snapshots-goblin",
 ]
 
+# Armory scenes emitted on demand via `--only armory-dark,armory-light,armory-goblin`.
+ARMORY_SCENES = [
+    "armory-dark",
+    "armory-light",
+    "armory-goblin",
+]
+
 # Optional external WoW icon PNGs (matched by lower-case basename; configured via MM_WOW_ICON_DIR / --wow-icon-dir).
 WOW_ICON_DIR: Optional[Path] = (
     Path(os.environ["MM_WOW_ICON_DIR"]) if os.environ.get("MM_WOW_ICON_DIR") else None
@@ -895,6 +902,140 @@ def _apple_item_badge_html(
     )
 
 
+def _armory_slot_icon_html(
+    tex_path: str,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    alpha: float,
+    vertex_color: Optional[List[float]] = None,
+    desaturated: bool = False,
+) -> Optional[str]:
+    """Render WoW PaperDoll empty slot silhouettes and equipped RPG gear icons cleanly."""
+    low = tex_path.replace("/", "\\").lower()
+    vc = vertex_color or [1.0, 1.0, 1.0, 1.0]
+    eff_a = max(0.0, min(1.0, alpha * float(vc[3] if len(vc) > 3 else 1.0)))
+
+    if "paperdoll\\ui-paperdoll-slot-" in low:
+        slot_key = low.rsplit("ui-paperdoll-slot-", 1)[-1]
+        tint = rgba_css(vc, 1.0)
+        silhouettes = {
+            "head": '<path d="M6 14c0-5 2.5-9 6-9s6 4 6 9v4l-3-1v-4h-6v4l-3 1v-4z" fill="currentColor" opacity="0.55"/><path d="M9 11h6v3H9z" fill="#08090c"/>',
+            "neck": '<path d="M7 7c0 6 2.5 9 5 9s5-3 5-9" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="17.5" r="2.6" fill="currentColor" opacity="0.7"/>',
+            "shoulder": '<path d="M5 16c1-6 5-10 11-10 2 0 3 2 3 4-4 1-7 4-8 8l-6-2z" fill="currentColor" opacity="0.6"/>',
+            "chest": '<path d="M7 6l3 2h4l3-2 2 4-2 2v7H7v-7l-2-2 2-4z" fill="currentColor" opacity="0.6"/>',
+            "shirt": '<path d="M7 6l3 3h4l3-3 2 4-2 2v7H7v-7l-2-2 2-4z" fill="currentColor" opacity="0.55"/><path d="M12 9v8" stroke="#08090c" stroke-width="1.3"/>',
+            "tabard": '<path d="M8 5h8v14l-4-2.5L8 19V5z" fill="currentColor" opacity="0.6"/>',
+            "wrists": '<rect x="6" y="8" width="12" height="8" rx="3" fill="currentColor" opacity="0.6"/><ellipse cx="12" cy="9" rx="5" ry="1.8" fill="#08090c" opacity="0.5"/>',
+            "hands": '<path d="M8 19v-7l-1-3 2-1 1 3V6h2v5V5h2v6V6h2v6l1-2 1.5 1-1.5 5-2 3H8z" fill="currentColor" opacity="0.6"/>',
+            "waist": '<rect x="4" y="9" width="16" height="6" rx="1.5" fill="currentColor" opacity="0.55"/><rect x="9.5" y="8" width="5" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.8"/>',
+            "legs": '<path d="M7 5h10l1 14h-4l-2-7-2 7H6L7 5z" fill="currentColor" opacity="0.6"/>',
+            "feet": '<path d="M8 5h5v9l4 1.5c1 .4 1.5 1.2 1.5 2.5H6.5V15L8 12V5z" fill="currentColor" opacity="0.6"/>',
+            "finger": '<circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="2.6" opacity="0.65"/><circle cx="12" cy="6" r="1.8" fill="currentColor" opacity="0.8"/>',
+            "trinket": '<circle cx="12" cy="13" r="5" fill="none" stroke="currentColor" stroke-width="2" opacity="0.65"/><path d="M9 7l3-2 3 2" fill="none" stroke="currentColor" stroke-width="2" opacity="0.7"/>',
+            "mainhand": '<path d="M17 5l2 2-9 9-2 3-3 1 1-3 3-2 8-10z" fill="currentColor" opacity="0.65"/><path d="M8 13l3 3" stroke="currentColor" stroke-width="2"/>',
+            "secondaryhand": '<path d="M6 6l6-2 6 2v6c0 4.5-2.7 7.5-6 9-3.3-1.5-6-4.5-6-9V6z" fill="currentColor" opacity="0.6"/>',
+            "ranged": '<path d="M6 18L18 6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M15 5l4 4" stroke="currentColor" stroke-width="1.8" opacity="0.7"/>',
+        }
+        glyph = silhouettes.get(slot_key, silhouettes["chest"])
+        filt = "filter:grayscale(1);" if desaturated else ""
+        return (
+            f'<div style="position:absolute;left:{x:.2f}px;top:{y:.2f}px;width:{w:.2f}px;height:{h:.2f}px;'
+            f'background:radial-gradient(circle at 50% 42%,rgba(34,36,42,0.55),rgba(10,11,14,0.92));'
+            f'color:{tint};opacity:{eff_a:.3f};{filt}'
+            f'display:flex;align-items:center;justify-content:center;pointer-events:none;overflow:hidden;">'
+            f'<svg viewBox="0 0 24 24" width="{w * 0.78:.1f}" height="{h * 0.78:.1f}">{glyph}</svg>'
+            f'</div>'
+        )
+
+    if not (low.startswith("interface\\icons\\") or low.startswith("interface/icons/")):
+        return None
+    base = low.rsplit("\\", 1)[-1]
+    gear_art = None
+    if "cape" in base or "cloak" in base:
+        gear_art = ("#2b1a0e", "#c96f28", '<path d="M7 4h10l2 15-4-2-3 3-3-3-4 2L7 4z" fill="#c96f28" stroke="#f0b05a" stroke-width="1.1"/><path d="M9 5c2 3 4 3 6 0" stroke="#7d3b10" stroke-width="1.4" fill="none"/>')
+    elif "chest" in base or "robe" in base or "shirt" in base:
+        gear_art = ("#102612", "#3db844", '<path d="M6 5l4 2.5h4L18 5l3 4-3 2.5V20H6v-8.5L3 9l3-4z" fill="#32a83c" stroke="#78e878" stroke-width="1.1"/><path d="M10 7.5L12 11l2-3.5" stroke="#184d1d" stroke-width="1.3" fill="none"/>')
+    elif "bracer" in base or "wrist" in base:
+        gear_art = ("#242214", "#b5a04c", '<rect x="5" y="7" width="14" height="10" rx="4" fill="#7d8a42" stroke="#d8ca72" stroke-width="1.2"/><ellipse cx="12" cy="8.5" rx="5.5" ry="2" fill="#2e3418"/>')
+    elif "gauntlet" in base or "glove" in base:
+        gear_art = ("#241d15", "#b89b72", '<path d="M7 19v-7l-1.5-3 2.2-1 1.3 2.8V5.5h2.2V10V4.5h2.2V10V5.8h2.2V12l1.6-2 1.3 1.2-2 5-2 2.8H7z" fill="#a88c66" stroke="#e4cfa8" stroke-width="1"/>')
+    elif "belt" in base or "waist" in base:
+        gear_art = ("#162028", "#8fb8d6", '<rect x="3" y="8.5" width="18" height="7" rx="2" fill="#4e687c" stroke="#9ec4dc" stroke-width="1.1"/><rect x="9" y="7" width="6" height="10" rx="1.2" fill="#253542" stroke="#dceaf4" stroke-width="1.4"/>')
+    elif "pants" in base or "leg" in base:
+        gear_art = ("#2c180b", "#d47c2a", '<path d="M6 4h12l1.2 15.5h-4.6L12 11.5l-2.6 8H4.8L6 4z" fill="#c76e24" stroke="#f0ab58" stroke-width="1.1"/>')
+    elif "boots" in base or "feet" in base:
+        gear_art = ("#261910", "#b87c4b", '<path d="M7 4h6v9.5l4.8 1.6c1.1.4 1.7 1.3 1.7 2.9H5.5v-3.5L7 11V4z" fill="#a66d3e" stroke="#e0aa74" stroke-width="1.1"/>')
+    elif "staff" in base:
+        gear_art = ("#102038", "#48a6ff", '<path d="M6 19L16 9" stroke="#c89a52" stroke-width="2.4" stroke-linecap="round"/><circle cx="16.5" cy="7.5" r="3.6" fill="#e6b042" stroke="#fff2b0" stroke-width="1.1"/><path d="M12 13l-4 1.5M14 11l3 3.5" stroke="#d9532f" stroke-width="1.8" stroke-linecap="round"/>')
+    elif "wand" in base:
+        gear_art = ("#0d2236", "#58c4ff", '<path d="M5 19L15 9" stroke="#b08a4a" stroke-width="2.2" stroke-linecap="round"/><path d="M14 6l5-2-2 5-3 1-1-3 1-1z" fill="#58c4ff" stroke="#d8f4ff" stroke-width="1"/><circle cx="17" cy="6.5" r="4.5" fill="#58c4ff" opacity="0.25"/>')
+    elif "helmet" in base or "crown" in base or "hood" in base:
+        gear_art = ("#1d1528", "#9a72d6", '<path d="M6 14c0-5 2.5-9 6-9s6 4 6 9v5l-3-1v-4H9v4l-3 1v-5z" fill="#6f52a8" stroke="#c4a6f2" stroke-width="1.1"/>')
+    elif "shoulder" in base:
+        gear_art = ("#1e1726", "#9a72d6", '<path d="M4 17c1.5-6.5 5.5-11 12-11 2 0 3.5 2 3.5 4.5-4.5 1-7.5 4-8.5 8.5L4 17z" fill="#7054a6" stroke="#c4a6f2" stroke-width="1.1"/>')
+    elif "jewelry" in base or "ring" in base or "necklace" in base:
+        gear_art = ("#1c1824", "#e0b84c", '<circle cx="12" cy="13" r="6" fill="none" stroke="#e0b84c" stroke-width="2.5"/><circle cx="12" cy="6.5" r="2.2" fill="#78c8ff" stroke="#ffffff" stroke-width="0.8"/>')
+
+    if not gear_art:
+        return None
+    bg_hex, glow_hex, svg_body = gear_art
+    filt = "filter:grayscale(1);" if desaturated else ""
+    return (
+        f'<div style="position:absolute;left:{x:.2f}px;top:{y:.2f}px;width:{w:.2f}px;height:{h:.2f}px;'
+        f'background:radial-gradient(circle at 50% 42%,{glow_hex}44 0%,{bg_hex} 78%);'
+        f'opacity:{eff_a:.3f};{filt}display:flex;align-items:center;justify-content:center;'
+        f'pointer-events:none;overflow:hidden;">'
+        f'<svg viewBox="0 0 24 24" width="{w * 0.88:.1f}" height="{h * 0.88:.1f}">{svg_body}</svg>'
+        f'</div>'
+    )
+
+
+def _armory_model_html(item: dict, x: float, y: float, w: float, h: float, alpha: float) -> str:
+    """Render an atmospheric dark 3D Undead Warlock caster silhouette for DressUpModel stages."""
+    return (
+        f'<div style="position:absolute;left:{x:.2f}px;top:{y:.2f}px;width:{w:.2f}px;height:{h:.2f}px;'
+        f'opacity:{alpha:.3f};pointer-events:none;overflow:hidden;'
+        f'background:radial-gradient(ellipse 68% 58% at 50% 46%,rgba(34,42,48,0.42) 0%,rgba(8,10,14,0.85) 68%,rgba(5,5,7,0) 100%);'
+        f'display:flex;align-items:center;justify-content:center;">'
+        f'<svg viewBox="0 0 180 280" width="{w:.1f}" height="{h:.1f}" preserveAspectRatio="xMidYMid meet">'
+        f'<defs>'
+        f'<radialGradient id="mm-warlock-orb" cx="50%" cy="50%" r="50%">'
+        f'<stop offset="0%" stop-color="#d8ff8a" stop-opacity="0.95"/>'
+        f'<stop offset="55%" stop-color="#60c848" stop-opacity="0.72"/>'
+        f'<stop offset="100%" stop-color="#287a24" stop-opacity="0"/>'
+        f'</radialGradient>'
+        f'<linearGradient id="mm-warlock-tunic" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="#3a6e34"/>'
+        f'<stop offset="100%" stop-color="#1d3c1c"/>'
+        f'</linearGradient>'
+        f'<linearGradient id="mm-warlock-pants" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="#6e281e"/>'
+        f'<stop offset="100%" stop-color="#3c1410"/>'
+        f'</linearGradient>'
+        f'</defs>'
+        f'<ellipse cx="90" cy="256" rx="52" ry="10" fill="rgba(0,0,0,0.68)"/>'
+        f'<ellipse cx="90" cy="256" rx="34" ry="5" fill="rgba(148,130,201,0.16)"/>'
+        f'<path d="M52 178L104 156" stroke="#805e36" stroke-width="4" stroke-linecap="round"/>'
+        f'<circle cx="48" cy="180" r="14" fill="url(#mm-warlock-orb)"/>'
+        f'<circle cx="48" cy="180" r="6" fill="#d8ff88" opacity="0.92"/>'
+        f'<path d="M74 156l32 0 6 48-13 2-3-26-5 26-13-2z" fill="url(#mm-warlock-pants)"/>'
+        f'<path d="M75 202l10 1 2 44-10 3-4-4zm24 0l10-1 4 44-10 4-4-4z" fill="#4a4a52" opacity="0.82"/>'
+        f'<path d="M70 98c4-6 12-9 20-9s16 3 20 9l-4 46H74z" fill="url(#mm-warlock-tunic)"/>'
+        f'<rect x="74" y="142" width="32" height="10" rx="2" fill="#3a4c6e"/>'
+        f'<rect x="86" y="141" width="8" height="12" rx="1.5" fill="#b8c4d0"/>'
+        f'<path d="M70 102l-14 48 6 4 12-40zm40 0l14 48-6 4-12-40z" fill="#7d847c" opacity="0.85"/>'
+        f'<path d="M58 136l8 3-4 15-8-3zm64 0l-8 3 4 15 8-3z" fill="#8e3b20"/>'
+        f'<ellipse cx="90" cy="70" rx="14" ry="17" fill="#9ea69c"/>'
+        f'<path d="M74 68c0-14 7-22 16-22s16 8 16 22c-3-8-8-12-16-12s-13 4-16 12z" fill="#231c2c"/>'
+        f'<circle cx="85" cy="70" r="2" fill="#f5e27a"/>'
+        f'<circle cx="95" cy="70" r="2" fill="#f5e27a"/>'
+        f'</svg>'
+        f'</div>'
+    )
+
+
 def scene_skin(scene: dict) -> str:
     return str(scene.get("skin") or "standard")
 
@@ -1106,6 +1247,14 @@ def build_scene_html(scene: dict, tex_cache: TextureCache, font_face_css: str = 
                 f'background:{bg};{blend_css}"></div>'
             )
 
+        elif kind == "model":
+            x = float(item["x"]) - ox
+            y = float(item["y"]) - oy
+            w = float(item["w"])
+            h = float(item["h"])
+            if w > 0 and h > 0:
+                el = _armory_model_html(item, x, y, w, h, alpha)
+
         elif kind == "backdrop":
             x = float(item["x"]) - ox
             y = float(item["y"]) - oy
@@ -1238,9 +1387,17 @@ def build_scene_html(scene: dict, tex_cache: TextureCache, font_face_css: str = 
                     )
                 else:
                     el = f'<img src="{uri}" style="{style}object-fit:fill;" />'
-            elif tex_path.startswith("__fileid:") or tex_path.lower().startswith("interface\\icons\\") or tex_path.lower().startswith("interface/icons/"):
-                has_backing = inside_circle_container(float(item["x"]), float(item["y"]), w, h)
-                el = _apple_item_badge_html(tex_path, x - ox, y - oy, w, h, mode, alpha, has_circle_backing=has_backing)
+            elif tex_path.startswith("__fileid:") or tex_path.lower().startswith("interface\\icons\\") or tex_path.lower().startswith("interface/icons/") or "paperdoll\\ui-paperdoll-slot-" in tex_path.replace("/", "\\").lower():
+                armory_el = _armory_slot_icon_html(
+                    tex_path, x - ox, y - oy, w, h, alpha,
+                    vertex_color=item.get("vertexColor"),
+                    desaturated=bool(item.get("desaturated", False)),
+                )
+                if armory_el:
+                    el = armory_el
+                else:
+                    has_backing = inside_circle_container(float(item["x"]), float(item["y"]), w, h)
+                    el = _apple_item_badge_html(tex_path, x - ox, y - oy, w, h, mode, alpha, has_circle_backing=has_backing)
 
         elif kind == "line":
             x1 = float(item["x1"]) - ox
@@ -1286,8 +1443,8 @@ def build_scene_html(scene: dict, tex_cache: TextureCache, font_face_css: str = 
             wrap = bool(item.get("wordWrap", True))
             constrained_w = bool(item.get("constrainedW", True))
             if wrap:
-                box_wrap_css = "white-space:normal;"
-                span_wrap_css = ""
+                box_wrap_css = "white-space:normal;overflow-wrap:break-word;"
+                span_wrap_css = "display:block;width:100%;" if constrained_w else ""
             elif constrained_w:
                 box_wrap_css = "white-space:nowrap;overflow:hidden;"
                 span_wrap_css = "min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;"
@@ -1393,9 +1550,15 @@ def main() -> int:
     parser.add_argument("--skip-dump", action="store_true", help="Skip running lua_frame_dump.lua and reuse JSONs in --dump-dir")
     parser.add_argument("--scenes", nargs="*", default=None,
                         help="Scene names to render (default: the standard set, or the 10 skin scenes with --skins)")
+    parser.add_argument("--only", default=None,
+                        help="Comma-separated scene names to dump and render only (e.g. armory-dark,armory-light,armory-goblin)")
     parser.add_argument("--skins", action="store_true",
                         help="Run the dumper with --skins and render the Warcraft-skin scenes (SKIN_SCENES)")
     args = parser.parse_args()
+    only_list: Optional[List[str]] = None
+    if args.only:
+        only_list = [s.strip() for s in args.only.split(",") if s.strip()]
+        args.scenes = only_list
     explicit_scenes = args.scenes is not None and len(args.scenes) > 0
     if args.scenes is None:
         args.scenes = list(SKIN_SCENES if args.skins else SCENES)
@@ -1416,10 +1579,13 @@ def main() -> int:
         if not args.skip_dump:
             print(f"[render] Running Lua frame-graph dumper -> {dump_dir}")
             dump_cmd = [args.lua_exe, str(DUMPER_LUA), str(dump_dir)]
+            need_only = bool(only_list) or (explicit_scenes and any(s not in SCENES for s in args.scenes))
             if args.skins:
                 dump_cmd.append("--skins")
                 if explicit_scenes:
                     dump_cmd.append("--only=" + ",".join(args.scenes))
+            elif need_only:
+                dump_cmd.append("--only=" + ",".join(args.scenes))
             res = subprocess.run(
                 dump_cmd,
                 cwd=str(ADDON_DIR),

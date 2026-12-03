@@ -2524,6 +2524,505 @@ do
 	end
 end
 
+---------------------------------------------------------------------------------------------------
+-- 16. Blizzard-Armory Visual Overhaul: 12 TGA Assets, Profile/Stats Engine, Left Pane & Zero-Rebuild Events
+---------------------------------------------------------------------------------------------------
+do
+	local addonRoot = testsDir .. "../"
+
+	-- 16A. Verify all 12 Assets/armory/*.tga files exist, valid TGA 2.0 32-bit BGRA headers & non-zero alpha
+	local expectedAssets = {
+		{ file = "stat_frame.tga",  w = 128, h = 128 },
+		{ file = "stat_heart.tga",  w = 128, h = 128 },
+		{ file = "stat_mana.tga",   w = 128, h = 128 },
+		{ file = "stat_rage.tga",   w = 128, h = 128 },
+		{ file = "stat_energy.tga", w = 128, h = 128 },
+		{ file = "stat_str.tga",    w = 128, h = 128 },
+		{ file = "stat_int.tga",    w = 128, h = 128 },
+		{ file = "stat_agi.tga",    w = 128, h = 128 },
+		{ file = "stat_sta.tga",    w = 128, h = 128 },
+		{ file = "stat_crit.tga",   w = 128, h = 128 },
+		{ file = "stat_spi.tga",    w = 128, h = 128 },
+		{ file = "slot_border.tga", w = 64,  h = 64  },
+	}
+	for _, spec in ipairs(expectedAssets) do
+		local path = addonRoot .. "Assets/armory/" .. spec.file
+		local fh = io.open(path, "rb")
+		check(fh ~= nil, "Assets/armory/" .. spec.file .. " exists")
+		if fh then
+			local data = fh:read("*a")
+			fh:close()
+			local expectedBytes = 18 + (spec.w * spec.h * 4) + 26
+			check(#data == expectedBytes,
+				string.format("%s exact TGA 2.0 size=%d (got %d)", spec.file, expectedBytes, #data))
+			local idLen = data:byte(1)
+			local cmapType = data:byte(2)
+			local imgType = data:byte(3)
+			local w = data:byte(13) + data:byte(14) * 256
+			local h = data:byte(15) + data:byte(16) * 256
+			local bpp = data:byte(17)
+			local desc = data:byte(18)
+			local footerSig = data:sub(#data - 17, #data)
+			check(idLen == 0 and cmapType == 0 and imgType == 2 and bpp == 32 and desc == 0x08,
+				string.format("%s valid TGA 2.0 uncompressed 32-bit BGRA header (type=%d bpp=%d desc=0x%02x)",
+					spec.file, imgType, bpp, desc))
+			check(w == spec.w and h == spec.h,
+				string.format("%s dimensions %dx%d (got %dx%d)", spec.file, spec.w, spec.h, w, h))
+			check(footerSig == "TRUEVISION-XFILE.\0",
+				spec.file .. " carries valid TGA 2.0 TRUEVISION-XFILE footer")
+			local maxAlpha, nonZeroAlpha = 0, 0
+			local pixelBytesEnd = 18 + (w * h * 4)
+			for i = 22, pixelBytesEnd, 4 do
+				local a = data:byte(i)
+				if a > 0 then
+					nonZeroAlpha = nonZeroAlpha + 1
+					if a > maxAlpha then maxAlpha = a end
+				end
+			end
+			check(maxAlpha == 255 and nonZeroAlpha > 0,
+				string.format("%s has crisp non-zero alpha pixels (max=%d count=%d)", spec.file, maxAlpha, nonZeroAlpha))
+			if spec.file == "slot_border.tga" then
+				local function alphaAt(px, py)
+					return data:byte(18 + (py * 64 + px) * 4 + 4)
+				end
+				check(alphaAt(0, 0) == 255 and alphaAt(2, 2) == 255 and alphaAt(61, 61) == 255 and alphaAt(63, 63) == 255,
+					"slot_border.tga has solid alpha=255 across 3px outer border ring")
+				check(alphaAt(3, 3) == 0 and alphaAt(32, 32) == 0,
+					"slot_border.tga interior (3,3) and center (32,32) are transparent (alpha=0)")
+			end
+		end
+	end
+
+	-- Save WoW API globals before profile/stats/UI checks
+	local savedGlobals = {
+		UnitName = _G.UnitName,
+		UnitLevel = _G.UnitLevel,
+		UnitRace = _G.UnitRace,
+		UnitClass = _G.UnitClass,
+		GetGuildInfo = _G.GetGuildInfo,
+		GetRealmName = _G.GetRealmName,
+		UnitHealthMax = _G.UnitHealthMax,
+		UnitPowerType = _G.UnitPowerType,
+		UnitPowerMax = _G.UnitPowerMax,
+		UnitStat = _G.UnitStat,
+		GetCritChance = _G.GetCritChance,
+		GetRangedCritChance = _G.GetRangedCritChance,
+		GetSpellCritChance = _G.GetSpellCritChance,
+		GetSpellBonusDamage = _G.GetSpellBonusDamage,
+		GetSpellBonusHealing = _G.GetSpellBonusHealing,
+		UnitAttackPower = _G.UnitAttackPower,
+		UnitRangedAttackPower = _G.UnitRangedAttackPower,
+		UnitArmor = _G.UnitArmor,
+		GetHitModifier = _G.GetHitModifier,
+		GetSpellHitModifier = _G.GetSpellHitModifier,
+		GetInventoryItemLink = _G.GetInventoryItemLink,
+		GetInventoryItemTexture = _G.GetInventoryItemTexture,
+		GetInventoryItemQuality = _G.GetInventoryItemQuality,
+		RAID_CLASS_COLORS = _G.RAID_CLASS_COLORS,
+		ITEM_QUALITY_COLORS = _G.ITEM_QUALITY_COLORS,
+	}
+
+	local function restoreSavedGlobals()
+		for k, v in pairs(savedGlobals) do _G[k] = v end
+	end
+
+	-- 16B. ArmoryEngine.ReadCharacterProfile() & ReadCharacterStats()
+	check(type(ArmoryEngine.ReadCharacterProfile) == "function", "ArmoryEngine.ReadCharacterProfile is exported")
+	check(type(ArmoryEngine.ReadCharacterStats) == "function", "ArmoryEngine.ReadCharacterStats is exported")
+
+	-- (i) Headless fallback (all unit stat APIs nil)
+	_G.UnitHealthMax = nil
+	_G.UnitPowerType = nil
+	_G.UnitPowerMax = nil
+	_G.UnitStat = nil
+	_G.GetCritChance = nil
+	_G.GetRangedCritChance = nil
+	_G.GetSpellCritChance = nil
+	_G.GetSpellBonusDamage = nil
+	_G.GetSpellBonusHealing = nil
+	_G.UnitAttackPower = nil
+	_G.UnitRangedAttackPower = nil
+	_G.UnitArmor = nil
+	_G.GetHitModifier = nil
+	_G.GetSpellHitModifier = nil
+	local fbStats = ArmoryEngine.ReadCharacterStats("shadow", { slots = {} })
+	check(type(fbStats) == "table" and fbStats.source == "fallback" and type(fbStats.tiles) == "table" and #fbStats.tiles == 8,
+		"Headless ReadCharacterStats returns source='fallback' with 8 tiles, got source=" .. tostring(fbStats and fbStats.source))
+
+	-- (i-b) Partial-live fallback: live UnitHealthMax while combat APIs are nil still derives gear SP/Armor
+	_G.UnitHealthMax = function() return 358 end
+	local partialEq = { slots = { [1] = { itemID = 10025, stats = { shadow = 24, int = 10, armor = 65 } } } }
+	local partialStats = ArmoryEngine.ReadCharacterStats("shadow", partialEq)
+	check(partialStats and partialStats.source == "live" and partialStats.health.total == 358
+		and (partialStats.combat.spellPower or 0) >= 24 and (partialStats.combat.armor or 0) >= 65,
+		string.format("Partial-live ReadCharacterStats preserves gear fallback (SP=%s Armor=%s)",
+			tostring(partialStats and partialStats.combat and partialStats.combat.spellPower),
+			tostring(partialStats and partialStats.combat and partialStats.combat.armor)))
+
+	-- (ii) Warrior Rage
+	_G.UnitName = function() return "Grommash" end
+	_G.UnitLevel = function() return 60 end
+	_G.UnitRace = function() return "Orc", "Orc" end
+	_G.UnitClass = function() return "Warrior", "WARRIOR", 1 end
+	_G.UnitHealthMax = function() return 4120 end
+	_G.UnitPowerType = function() return 1, "RAGE" end
+	_G.UnitPowerMax = function() return 100 end
+	_G.UnitStat = function(_, idx) local t = { 210, 95, 198, 35, 50 }; return t[idx] or 0, t[idx] or 0, 0, 0 end
+	_G.GetCritChance = function() return 18.4 end
+	_G.UnitAttackPower = function() return 740, 0, 0 end
+	_G.UnitArmor = function() return 5420, 5420, 5420, 0, 0 end
+	local warProf = ArmoryEngine.ReadCharacterProfile()
+	local warStats = ArmoryEngine.ReadCharacterStats("melee", { slots = {} })
+	check(warProf.classFile == "WARRIOR" and approx(warProf.classColor.r, 0.78, 0.02),
+		"ReadCharacterProfile returns Warrior classColor")
+	check(warStats.source == "live" and warStats.resourceKey == "rage" and warStats.resourceLabel == "RAGE"
+		and warStats.tiles[2].iconName == "stat_rage" and warStats.tiles[2].valueText == "100",
+		"Warrior ReadCharacterStats exposes Rage resource (100, stat_rage)")
+
+	-- (iii) Rogue Energy
+	_G.UnitClass = function() return "Rogue", "ROGUE", 4 end
+	_G.UnitPowerType = function() return 3, "ENERGY" end
+	_G.UnitPowerMax = function() return 100 end
+	local rogStats = ArmoryEngine.ReadCharacterStats("melee", { slots = {} })
+	check(rogStats.source == "live" and rogStats.resourceKey == "energy" and rogStats.resourceLabel == "ENERGY"
+		and rogStats.tiles[2].iconName == "stat_energy" and rogStats.tiles[2].valueText == "100",
+		"Rogue ReadCharacterStats exposes Energy resource (100, stat_energy)")
+
+	-- (iv) Nine Spirits Warlock Mana (matching Reference Images 1 & 2)
+	local nineHealthMax = 358
+	local nineStats = { 24, 30, 31, 44, 46 }
+	local nineGear = {
+		[15] = { id = 2241,  q = 2, icon = "Interface\\Icons\\INV_Misc_Cape_14",  link = "|cff1eff00|Hitem:2241::::::::17:::::|h[Desperado Cape]|h|r" },
+		[5]  = { id = 6527,  q = 2, icon = "Interface\\Icons\\INV_Chest_Cloth_24", link = "|cff1eff00|Hitem:6527::::::::17:::::|h[Ancestral Robe]|h|r" },
+		[9]  = { id = 14087, q = 1, icon = "Interface\\Icons\\INV_Bracer_05",      link = "|cffffffff|Hitem:14087::::::::17:::::|h[Beaded Cuffs]|h|r" },
+		[10] = { id = 14089, q = 1, icon = "Interface\\Icons\\INV_Gauntlets_18",   link = "|cffffffff|Hitem:14089::::::::17:::::|h[Beaded Gloves]|h|r" },
+		[6]  = { id = 6539,  q = 2, icon = "Interface\\Icons\\INV_Belt_06",        link = "|cff1eff00|Hitem:6539::::::::17:::::|h[Willow Belt]|h|r" },
+		[7]  = { id = 14090, q = 2, icon = "Interface\\Icons\\INV_Pants_02",       link = "|cff1eff00|Hitem:14090::::::::17:::::|h[Beaded Britches]|h|r" },
+		[8]  = { id = 202,   q = 1, icon = "Interface\\Icons\\INV_Boots_05",       link = "|cffffffff|Hitem:202::::::::17:::::|h[Thick Cloth Shoes]|h|r" },
+		[16] = { id = 15109, q = 3, icon = "Interface\\Icons\\INV_Staff_13",       link = "|cff0070dd|Hitem:15109::::::::17:::::|h[Staff of Soran'ruk]|h|r" },
+		[18] = { id = 5252,  q = 2, icon = "Interface\\Icons\\INV_Wand_07",        link = "|cff1eff00|Hitem:5252::::::::17:::::|h[Wand of Decay]|h|r" },
+	}
+	_G.UnitName = function() return "Nine Spirits" end
+	_G.UnitLevel = function() return 17 end
+	_G.UnitRace = function() return "Undead", "Scourge" end
+	_G.UnitClass = function() return "Warlock", "WARLOCK", 9 end
+	_G.GetGuildInfo = function() return "Whisky Tango Foxtrot", "Member", 3 end
+	_G.GetRealmName = function() return "Normal" end
+	_G.UnitHealthMax = function() return nineHealthMax end
+	_G.UnitPowerType = function() return 0, "MANA" end
+	_G.UnitPowerMax = function() return 722 end
+	_G.UnitStat = function(_, idx) local v = nineStats[idx] or 0; return v, v, 0, 0 end
+	_G.GetCritChance = function() return 3.1 end
+	_G.GetRangedCritChance = function() return 3.1 end
+	_G.GetSpellCritChance = function() return 3.4 end
+	_G.GetSpellBonusDamage = function() return 12 end
+	_G.GetSpellBonusHealing = function() return 12 end
+	_G.UnitAttackPower = function() return 26, 0, 0 end
+	_G.UnitRangedAttackPower = function() return 30, 0, 0 end
+	_G.UnitArmor = function() return 184, 184, 184, 0, 0 end
+	_G.GetHitModifier = function() return 0 end
+	_G.GetSpellHitModifier = function() return 0 end
+	_G.GetInventoryItemLink = function(u, slot) return (u == "player" and nineGear[slot]) and nineGear[slot].link or nil end
+	_G.GetInventoryItemTexture = function(u, slot) return (u == "player" and nineGear[slot]) and nineGear[slot].icon or nil end
+	_G.GetInventoryItemQuality = function(u, slot) return (u == "player" and nineGear[slot]) and nineGear[slot].q or nil end
+
+	local nsProf = ArmoryEngine.ReadCharacterProfile()
+	check(nsProf.name == "Nine Spirits" and nsProf.level == 17 and nsProf.race == "Undead"
+		and nsProf.className == "Warlock" and nsProf.classFile == "WARLOCK"
+		and nsProf.guildName == "Whisky Tango Foxtrot" and nsProf.realmName == "Normal",
+		"ReadCharacterProfile matches Nine Spirits (Lv 17 Undead Warlock <Whisky Tango Foxtrot> - Normal)")
+	local nsStats = ArmoryEngine.ReadCharacterStats("shadow", { slots = {} })
+	check(nsStats.source == "live" and nsStats.resourceKey == "mana" and nsStats.health.total == 358 and nsStats.resource.total == 722
+		and nsStats.attributes.str.total == 24 and nsStats.attributes.agi.total == 30 and nsStats.attributes.sta.total == 31
+		and nsStats.attributes.int.total == 44 and nsStats.attributes.spi.total == 46
+		and nsStats.combat.spellPower == 12 and nsStats.combat.armor == 184,
+		"ReadCharacterStats matches Nine Spirits live stats (HP 358, Mana 722, Str 24, Agi 30, Sta 31, Int 44, Spi 46, SP 12, Armor 184)")
+
+	-- 16C. Verify Armory Left Pane UI: header, 19 slots, 8 stat tiles, zero overlap, hover tooltips, zero-rebuild events, zero idle OnUpdate
+	local tHooks = ns.ArmoryUI._test or (app.ui.armoryView and app.ui.armoryView._test)
+	check(type(tHooks) == "table", "UI_Armory exposes _test handles for Round 1 UI assertions")
+	if type(tHooks) == "table" then
+		-- Spy on SetDesaturated across all 19 slot icons so we verify real saturation state
+		local desatState = {}
+		local savedDesatFns = {}
+		for slotID, btn in pairs(tHooks.slotButtons or {}) do
+			if btn.icon then
+				savedDesatFns[slotID] = btn.icon.SetDesaturated
+				btn.icon.SetDesaturated = function(self, flag)
+					desatState[slotID] = flag and true or false
+					if savedDesatFns[slotID] then return savedDesatFns[slotID](self, flag) end
+				end
+			end
+		end
+
+		app.panel:Show()
+		app.setTab("armory")
+		if ns.ArmoryUI and ns.ArmoryUI.SetSchool then ns.ArmoryUI.SetSchool("shadow") end
+		if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then app.armoryProvider.OnEquipmentChanged() end
+		app.armoryProvider.Layout(1180, 660)
+		app.refresh()
+
+		-- Header checks
+		check(tHooks.charHeaderFs and tHooks.charHeaderFs:GetText() == "Nine Spirits",
+			"Armory header displays 'Nine Spirits', got '" .. tostring(tHooks.charHeaderFs and tHooks.charHeaderFs:GetText()) .. "'")
+		local subRaw = tHooks.charSubFs and tHooks.charSubFs:GetText() or ""
+		local subClean = subRaw:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+		check(subClean == "17 Undead Warlock <Whisky Tango Foxtrot> - Normal",
+			"Armory subtitle displays '17 Undead Warlock <Whisky Tango Foxtrot> - Normal', got '" .. tostring(subClean) .. "'")
+
+		-- 19 equipment slots: equipped quality border colors + full saturation vs empty desaturated slots
+		local slotCount = 0
+		for slotID, btn in pairs(tHooks.slotButtons or {}) do
+			slotCount = slotCount + 1
+			local vc = btn.qualityBorder and btn.qualityBorder._vertexColor
+			check(type(vc) == "table", "Slot " .. tostring(slotID) .. " sets qualityBorder vertexColor")
+			local g = nineGear[slotID]
+			if g then
+				check(desatState[slotID] == false, "Equipped slot " .. tostring(slotID) .. " has SetDesaturated(false)")
+				if g.q == 2 then
+					check(vc[2] >= 0.90 and vc[1] <= 0.25, "Green equipped slot " .. tostring(slotID) .. " has vivid green border")
+				elseif g.q == 3 then
+					check(vc[3] >= 0.80 and vc[1] <= 0.15, "Blue equipped slot " .. tostring(slotID) .. " has vivid blue border")
+				elseif g.q == 1 then
+					check(vc[1] >= 0.90 and vc[2] >= 0.90 and vc[3] >= 0.90, "White equipped slot " .. tostring(slotID) .. " has crisp white border")
+				end
+			else
+				check(desatState[slotID] == true, "Empty slot " .. tostring(slotID) .. " has SetDesaturated(true)")
+				check(vc[1] <= 0.40 and vc[2] <= 0.40 and vc[3] <= 0.45,
+					"Empty slot " .. tostring(slotID) .. " has muted charcoal border")
+			end
+		end
+		check(slotCount == 19, "Paper-doll creates exactly 19 equipment slots, got " .. tostring(slotCount))
+
+		-- Restore slot SetDesaturated spies
+		for slotID, fn in pairs(savedDesatFns) do
+			if tHooks.slotButtons[slotID] and tHooks.slotButtons[slotID].icon then
+				tHooks.slotButtons[slotID].icon.SetDesaturated = fn
+			end
+		end
+
+		-- 8 Stat Badge Tiles exact labels & values
+		local expectedTiles = {
+			{ label = "HEALTH",          val = "358", icon = "stat_heart" },
+			{ label = "MANA",            val = "722", icon = "stat_mana"  },
+			{ label = "STRENGTH",        val = "24",  icon = "stat_str"   },
+			{ label = "INTELLECT",       val = "44",  icon = "stat_int"   },
+			{ label = "AGILITY",         val = "30",  icon = "stat_agi"   },
+			{ label = "STAMINA",         val = "31",  icon = "stat_sta"   },
+			{ label = "CRITICAL STRIKE", val = "3%",  icon = "stat_crit"  },
+			{ label = "SPIRIT",          val = "46",  icon = "stat_spi"   },
+		}
+		check(type(tHooks.statTiles) == "table" and #tHooks.statTiles == 8,
+			"Stats panel creates exactly 8 stat badge tiles, got " .. tostring(tHooks.statTiles and #tHooks.statTiles))
+		for i, exp in ipairs(expectedTiles) do
+			local tile = tHooks.statTiles[i]
+			check(tile ~= nil and tile.lblFs and tile.valFs and tile.frameTex and tile.glyphTex,
+				"Stat tile #" .. i .. " exposes frameTex, glyphTex, valFs, lblFs")
+			check(tile.lblFs:GetText() == exp.label,
+				string.format("Stat tile #%d label='%s' (got '%s')", i, exp.label, tostring(tile.lblFs:GetText())))
+			local gotVal = tostring(tile.valFs:GetText() or "")
+			check(gotVal == exp.val or (exp.label == "CRITICAL STRIKE" and gotVal:find("3", 1, true) ~= nil and gotVal:find("%", 1, true) ~= nil),
+				string.format("Stat tile #%d value='%s' (got '%s')", i, exp.val, gotVal))
+			local gTex = tostring(tile.glyphTex:GetTexture() or ""):lower()
+			check(gTex:find(exp.icon, 1, true) ~= nil,
+				string.format("Stat tile #%d glyph uses %s (got '%s')", i, exp.icon, gTex))
+		end
+
+		-- Zero-overlap geometry verification for slots, model, stage, statsPanel & 8 stat tiles
+		local function boxOverlaps(a, b)
+			return a.l < b.r and a.r > b.l and a.t < b.b and a.b > b.t
+		end
+		local stageW = 340 - 8
+		local stageH = tHooks.modelStage:GetHeight() or 320
+		check(stageH >= 276, "modelStage height >= 276px, got " .. tostring(stageH))
+
+		local slotBoxes = {}
+		for slotID, btn in pairs(tHooks.slotButtons or {}) do
+			local pt, _, relPt, ox, oy = btn:GetPoint(1)
+			local bw, bh = btn:GetWidth() or 32, btn:GetHeight() or 32
+			local l, t
+			if pt == "TOPLEFT" and relPt == "TOPLEFT" then
+				l, t = ox, -oy
+			elseif pt == "TOPRIGHT" and relPt == "TOPRIGHT" then
+				l, t = stageW + ox - bw, -oy
+			else
+				l, t = ox or 0, -(oy or 0)
+			end
+			slotBoxes[slotID] = { id = slotID, l = l, t = t, r = l + bw, b = t + bh }
+		end
+		for idA, boxA in pairs(slotBoxes) do
+			for idB, boxB in pairs(slotBoxes) do
+				if idA < idB then
+					check(not boxOverlaps(boxA, boxB),
+						string.format("Paper-doll slots %d and %d do not overlap", idA, idB))
+				end
+			end
+		end
+
+		-- Model frame clears all 19 equipment slots
+		if tHooks.model then
+			local _, _, _, ml, mt = tHooks.model:GetPoint(1)
+			local _, _, _, mr, mb = tHooks.model:GetPoint(2)
+			local mBox = { l = ml or 58, t = -(mt or -4), r = stageW + (mr or -58), b = stageH - (mb or 50) }
+			for slotID, sBox in pairs(slotBoxes) do
+				check(not boxOverlaps(mBox, sBox),
+					string.format("3D model frame does not overlap slot %d", slotID))
+			end
+		end
+
+		-- statsPanel sits cleanly below modelStage (TOPLEFT -> modelStage BOTTOMLEFT, y <= 0)
+		local spPt, spRel, spRelPt, _, spOy = tHooks.statsPanel:GetPoint(1)
+		check(spPt == "TOPLEFT" and spRel == tHooks.modelStage and spRelPt == "BOTTOMLEFT" and (spOy or 0) <= 0,
+			"statsPanel anchors cleanly below modelStage with zero overlap")
+
+		-- All 8 stat tiles have zero pairwise overlap
+		local tileBoxes = {}
+		for i = 1, 8 do
+			local tile = tHooks.statTiles[i]
+			local _, _, _, ox, oy = tile:GetPoint(1)
+			local tw, th = tile:GetWidth() or 152, tile:GetHeight() or 44
+			tileBoxes[i] = { l = ox or 0, t = -(oy or 0), r = (ox or 0) + tw, b = -(oy or 0) + th }
+		end
+		for i = 1, 8 do
+			for j = i + 1, 8 do
+				check(not boxOverlaps(tileBoxes[i], tileBoxes[j]),
+					string.format("Stat tiles #%d and #%d do not overlap", i, j))
+			end
+		end
+
+		-- Hover tooltips on stat tile & equipped slot
+		local gt = _G.GameTooltip
+		local tileOnEnter = tHooks.statTiles[1] and tHooks.statTiles[1]._scripts and tHooks.statTiles[1]._scripts.OnEnter
+		local tileOnLeave = tHooks.statTiles[1] and tHooks.statTiles[1]._scripts and tHooks.statTiles[1]._scripts.OnLeave
+		check(type(tileOnEnter) == "function" and type(tileOnLeave) == "function", "Stat tile registers OnEnter/OnLeave tooltip handlers")
+		if tileOnEnter and tileOnLeave then
+			local okHover = pcall(tileOnEnter, tHooks.statTiles[1])
+			check(okHover and gt and gt:IsShown(), "Hovering stat tile shows GameTooltip cleanly")
+			tileOnLeave(tHooks.statTiles[1])
+			check(not gt:IsShown(), "Leaving stat tile hides GameTooltip cleanly")
+		end
+		local slotEnter = tHooks.slotButtons[16] and tHooks.slotButtons[16]._scripts and tHooks.slotButtons[16]._scripts.OnEnter
+		local slotLeave = tHooks.slotButtons[16] and tHooks.slotButtons[16]._scripts and tHooks.slotButtons[16]._scripts.OnLeave
+		if slotEnter and slotLeave then
+			local okSlotTip = pcall(slotEnter, tHooks.slotButtons[16])
+			check(okSlotTip and gt and gt:IsShown(), "Hovering equipped Main Hand slot shows GameTooltip cleanly")
+			slotLeave(tHooks.slotButtons[16])
+		end
+
+		-- Firing UNIT_STATS / UNIT_MAXHEALTH updates stats in place with 0 BuildCatalog calls, 0 anchor churn, and 0 idle OnUpdate!
+		local evBuildCalls = 0
+		local origBuildEv = ArmoryEngine.BuildCatalog
+		ArmoryEngine.BuildCatalog = function(...)
+			evBuildCalls = evBuildCalls + 1
+			return origBuildEv(...)
+		end
+		local anchorChurnCalls = 0
+		local savedTileAnchorFns = {}
+		for i = 1, 8 do
+			local tile = tHooks.statTiles[i]
+			if tile and tile.valFs and tile.lblFs then
+				savedTileAnchorFns[i] = {
+					vClear = tile.valFs.ClearAllPoints, vSet = tile.valFs.SetPoint,
+					lClear = tile.lblFs.ClearAllPoints, lSet = tile.lblFs.SetPoint,
+				}
+				tile.valFs.ClearAllPoints = function(self, ...) anchorChurnCalls = anchorChurnCalls + 1; return savedTileAnchorFns[i].vClear(self, ...) end
+				tile.valFs.SetPoint = function(self, ...) anchorChurnCalls = anchorChurnCalls + 1; return savedTileAnchorFns[i].vSet(self, ...) end
+				tile.lblFs.ClearAllPoints = function(self, ...) anchorChurnCalls = anchorChurnCalls + 1; return savedTileAnchorFns[i].lClear(self, ...) end
+				tile.lblFs.SetPoint = function(self, ...) anchorChurnCalls = anchorChurnCalls + 1; return savedTileAnchorFns[i].lSet(self, ...) end
+			end
+		end
+		local epochBefore = tHooks.state and tHooks.state.dataEpoch
+		nineHealthMax = 412
+		nineStats[1] = 29
+		local onEv = app.ui.armoryView._scripts and app.ui.armoryView._scripts.OnEvent
+		check(type(onEv) == "function", "armoryView registers OnEvent handler for live stat updates")
+		if onEv then
+			onEv(app.ui.armoryView, "UNIT_MAXHEALTH", "player")
+			onEv(app.ui.armoryView, "UNIT_STATS", "player")
+		end
+		for i, fns in pairs(savedTileAnchorFns) do
+			local tile = tHooks.statTiles[i]
+			tile.valFs.ClearAllPoints, tile.valFs.SetPoint = fns.vClear, fns.vSet
+			tile.lblFs.ClearAllPoints, tile.lblFs.SetPoint = fns.lClear, fns.lSet
+		end
+		ArmoryEngine.BuildCatalog = origBuildEv
+		check(evBuildCalls == 0, "UNIT_MAXHEALTH + UNIT_STATS fire 0 BuildCatalog calls, got " .. tostring(evBuildCalls))
+		check(anchorChurnCalls == 0, "UNIT_MAXHEALTH + UNIT_STATS perform 0 stat-tile ClearAllPoints/SetPoint calls, got " .. tostring(anchorChurnCalls))
+		check((tHooks.state and tHooks.state.dataEpoch) == epochBefore,
+			"UNIT_MAXHEALTH + UNIT_STATS do not bump S.dataEpoch")
+		check(tHooks.statTiles[1].valFs:GetText() == "412" and tHooks.statTiles[3].valFs:GetText() == "29",
+			string.format("Live stat events updated HP=412 (got %s) and Str=29 (got %s)",
+				tostring(tHooks.statTiles[1].valFs:GetText()), tostring(tHooks.statTiles[3].valFs:GetText())))
+
+		-- Zero idle OnUpdate on Armory containers & stat tiles
+		local onUpdateOwners = { app.ui.armoryView, tHooks.leftPane, tHooks.modelStage, tHooks.statsPanel }
+		for i = 1, 8 do onUpdateOwners[#onUpdateOwners + 1] = tHooks.statTiles[i] end
+		local activeOnUpdates = 0
+		for _, f in ipairs(onUpdateOwners) do
+			if f and f._scripts and f._scripts.OnUpdate ~= nil then
+				activeOnUpdates = activeOnUpdates + 1
+			end
+		end
+		check(activeOnUpdates == 0, "Zero idle OnUpdate scripts on Armory view/leftPane/stage/stats/tiles, got " .. tostring(activeOnUpdates))
+
+		-- 16D. Round 2 & 3 Visual Polish & Skin Parity Checks
+		-- (a) resetPreviewBtn relocated to header BOTTOMRIGHT (off Row 8 / modelStage) and clears powerReadoutFs
+		check(tHooks.resetPreviewBtn ~= nil and tHooks.resetPreviewBtn:GetParent() ~= tHooks.modelStage,
+			"resetPreviewBtn is anchored in header (not inside modelStage Row 8)")
+		local rpPt, rpRel, rpRelPt, rpOx, rpOy = tHooks.resetPreviewBtn:GetPoint(1)
+		check(rpPt == "BOTTOMRIGHT" and rpRelPt == "BOTTOMRIGHT" and (rpOy or 0) >= 0,
+			string.format("resetPreviewBtn anchored BOTTOMRIGHT of header (pt=%s relPt=%s oy=%s)",
+				tostring(rpPt), tostring(rpRelPt), tostring(rpOy)))
+		local _, _, _, prRightX = tHooks.powerReadoutFs:GetPoint(2)
+		check(type(prRightX) == "number" and prRightX <= -(tHooks.resetPreviewBtn:GetWidth() or 46),
+			"powerReadoutFs right inset clears resetPreviewBtn cleanly, got rightX=" .. tostring(prRightX))
+
+		-- (b) CRITICAL STRIKE 2-line wrap & optical vertical centering against 38x38 emblems
+		local critTile, spiTile = tHooks.statTiles[7], tHooks.statTiles[8]
+		check(critTile and critTile.lblFs and (critTile.lblFs:GetWidth() or 999) <= 82,
+			"CRITICAL STRIKE label constrains width <= 82 for clean 2-line wrap, got " .. tostring(critTile and critTile.lblFs and critTile.lblFs:GetWidth()))
+		local _, _, _, _, critValY = critTile.valFs:GetPoint(1)
+		local _, _, _, _, spiValY = spiTile.valFs:GetPoint(1)
+		check(type(critValY) == "number" and type(spiValY) == "number"
+			and critValY >= spiValY and critValY >= -1 and critValY <= 2 and spiValY >= -5 and spiValY <= -2,
+			string.format("Stat tile optical centering bounds hold (critY=%s in [-1,2], spiY=%s in [-5,-2])",
+				tostring(critValY), tostring(spiValY)))
+
+		-- (c) Rounded obsidian backdrop + Standard Dark / Standard Light (dark hover/press plate) / Goblin theme parity
+		check(tHooks.obsidianBg ~= nil, "Left pane exposes concentric rounded obsidianBg handle")
+		local prevSkinR2 = Theme.GetSkin and Theme.GetSkin() or "standard"
+		local prevModeR2 = (Theme.GetUserMode and Theme.GetUserMode()) or (Theme.GetMode and Theme.GetMode()) or "dark"
+		local function checkThemeSwitch(skinKey, modeKey)
+			if Theme.SetSkin then Theme.SetSkin(skinKey, true) end
+			if skinKey == "standard" and Theme.SetMode then Theme.SetMode(modeKey, true) end
+			local okRef = pcall(app.refresh)
+			check(okRef, "Armory renders cleanly under skin=" .. skinKey .. " mode=" .. tostring(modeKey))
+			check(tHooks.schoolBtn and tHooks.schoolBtn:IsShown() and tHooks.resetPreviewBtn and tHooks.resetPreviewBtn:IsShown(),
+				"schoolBtn & resetPreviewBtn remain visible under skin=" .. skinKey .. " mode=" .. tostring(modeKey))
+			if skinKey == "standard" and modeKey == "light" then
+				for _, btnInfo in ipairs({ { name = "schoolBtn", btn = tHooks.schoolBtn }, { name = "resetPreviewBtn", btn = tHooks.resetPreviewBtn } }) do
+					local plate = btnInfo.btn and (btnInfo.btn._mmPlate or btnInfo.btn._plate or btnInfo.btn._bg)
+					if type(plate) == "table" and type(plate._hoverFill) == "table" and type(plate._pressedFill) == "table" then
+						check(plate._hoverFill[1] <= 0.30 and plate._hoverFill[2] <= 0.32 and plate._hoverFill[3] <= 0.38,
+							btnInfo.name .. " Light-mode _hoverFill stays dark behind white text")
+						check(plate._pressedFill[1] <= 0.20 and plate._pressedFill[2] <= 0.22 and plate._pressedFill[3] <= 0.28,
+							btnInfo.name .. " Light-mode _pressedFill stays dark behind white text")
+					else
+						check(false, btnInfo.name .. " missing Light-mode dark _hoverFill/_pressedFill on plate")
+					end
+				end
+			end
+		end
+		checkThemeSwitch("standard", "light")
+		checkThemeSwitch("goblin", "dark")
+		checkThemeSwitch("standard", "dark")
+		if Theme.SetSkin then Theme.SetSkin(prevSkinR2, true) end
+		if prevSkinR2 == "standard" and Theme.SetMode then Theme.SetMode(prevModeR2, true) end
+	end
+
+	restoreSavedGlobals()
+end
+
 _G.time = savedTime
 _G.MerchantMasterDB = savedDB
 if savedDB then ArmoryDB.Init(savedDB) end

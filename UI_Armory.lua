@@ -1,7 +1,7 @@
 -- MerchantMaster UI_Armory.lua
 -- Responsive 3D Paper-Doll & Spell-School Upgrade Optimizer UI provider.
 -- Clean-room MerchantMaster Baron / Apple HIG implementation:
---   - Left 3D Paper-Doll pane (320px at >= 980px; collapses to 56px 17-slot strip < 980px)
+--   - Left 3D Paper-Doll & Character Stats pane (340px at >= 980px; collapses to 56px 17-slot strip < 980px)
 --   - Clickable Enchant / Armor Kit badges beside all 12 enchantable slots + Enchants quick pill & compact dropdown
 --   - 4 segmented modes: Upgrades | Cheap AH | BiS & Sets | Wishlist
 --   - Lazy combat-safe Cols popover (zero BuildCatalog on open/toggle/reorder, clean ESC isolation)
@@ -24,22 +24,72 @@ local format, tostring, tonumber, type = string.format, tostring, tonumber, type
 local pcall, ipairs, pairs, tsort, tconcat = pcall, ipairs, pairs, table.sort, table.concat
 
 local APPLE_ROOT = "Interface\\AddOns\\" .. tostring(ADDON or "MerchantMaster") .. "\\Assets\\apple\\"
+local ARMORY_ROOT = "Interface\\AddOns\\" .. tostring(ADDON or "MerchantMaster") .. "\\Assets\\armory\\"
 
 ---------------------------------------------------------------------------------------------------
 -- Constants: Layout, Slots, Modes, Sources, Columns
 ---------------------------------------------------------------------------------------------------
 
 C.SPLIT_BREAKPOINT = 980
-C.LEFT_PANE_W = 320
+C.LEFT_PANE_W = 340
 C.PANE_GAP = 12
 C.COMPACT_STRIP_H = 56
 C.ROW1_H = 34
 C.ROW2_H = 32
 C.TABLE_TOP = -70
-C.SLOT_SIZE = 34
-C.ENCHANT_BTN_SIZE = 16
+C.SLOT_SIZE = 32
+C.ENCHANT_BTN_SIZE = 14
 C.DEFAULT_CHEAP_MAX_VALUE = 5
 C.DEFAULT_CHEAP_UNIT = "gold"
+
+C.OBSIDIAN_BG = { 0.02, 0.02, 0.03, 1.0 }
+C.SLOT_EMPTY_BG = { 0.06, 0.06, 0.08, 0.95 }
+C.SLOT_EMPTY_BORDER = { 0.17, 0.18, 0.21, 0.85 }
+C.QUALITY_BORDER = {
+	[0] = { 0.62, 0.62, 0.62, 1.0 }, -- #9D9D9D Poor
+	[1] = { 1.00, 1.00, 1.00, 1.0 }, -- #FFFFFF Common
+	[2] = { 0.12, 1.00, 0.00, 1.0 }, -- #1EFF00 Uncommon
+	[3] = { 0.00, 0.44, 0.87, 1.0 }, -- #0070DD Rare
+	[4] = { 0.64, 0.21, 0.93, 1.0 }, -- #A335EE Epic
+	[5] = { 1.00, 0.50, 0.00, 1.0 }, -- #FF8000 Legendary
+}
+C.FALLBACK_CLASS_COLORS = {
+	WARLOCK = { 0.58, 0.51, 0.79 },
+	MAGE    = { 0.41, 0.80, 0.94 },
+	PRIEST  = { 1.00, 1.00, 1.00 },
+	ROGUE   = { 1.00, 0.96, 0.41 },
+	WARRIOR = { 0.78, 0.61, 0.43 },
+	HUNTER  = { 0.67, 0.83, 0.45 },
+	DRUID   = { 1.00, 0.49, 0.04 },
+	SHAMAN  = { 0.00, 0.44, 0.87 },
+	PALADIN = { 0.96, 0.55, 0.73 },
+}
+C.STAT_TILE_DEFAULTS = {
+	{ key = "health",   label = "HEALTH",          iconName = "stat_heart", color = { 0.18, 0.84, 0.36 } },
+	{ key = "resource", label = "MANA",            iconName = "stat_mana",  color = { 0.18, 0.55, 1.00 } },
+	{ key = "str",      label = "STRENGTH",        iconName = "stat_str",   color = { 0.90, 0.24, 0.24 } },
+	{ key = "int",      label = "INTELLECT",       iconName = "stat_int",   color = { 0.78, 0.42, 0.86 } },
+	{ key = "agi",      label = "AGILITY",         iconName = "stat_agi",   color = { 0.96, 0.80, 0.28 } },
+	{ key = "sta",      label = "STAMINA",         iconName = "stat_sta",   color = { 0.94, 0.50, 0.22 } },
+	{ key = "crit",     label = "CRITICAL STRIKE", iconName = "stat_crit",  color = { 0.88, 0.20, 0.24 } },
+	{ key = "spi",      label = "SPIRIT",          iconName = "stat_spi",   color = { 0.54, 0.72, 0.98 } },
+}
+C.STAT_EVENTS = {
+	UNIT_STATS = true,
+	UNIT_MAXHEALTH = true,
+	UNIT_MAXPOWER = true,
+	UNIT_DISPLAYPOWER = true,
+	UNIT_ATTACK_POWER = true,
+	SPELL_POWER_CHANGED = true,
+	COMBAT_RATING_UPDATE = true,
+}
+C.UNIT_STAT_EVENTS = {
+	UNIT_STATS = true,
+	UNIT_MAXHEALTH = true,
+	UNIT_MAXPOWER = true,
+	UNIT_DISPLAYPOWER = true,
+	UNIT_ATTACK_POWER = true,
+}
 
 C.FALLBACK_SCHOOLS = {
 	{ key = "shadow",  label = "Shadow",  short = "Shadow" },
@@ -2658,8 +2708,339 @@ function H.refreshMatchingItemsInPlace(idSet)
 end
 
 ---------------------------------------------------------------------------------------------------
--- Paper-Doll Rendering & Enchant Slot Badges
+-- Paper-Doll Rendering, Character Profile/Stats & Enchant Slot Badges
 ---------------------------------------------------------------------------------------------------
+
+function H.extractRGB(col, fb)
+	if type(col) == "table" then
+		local r = col.r or col[1]
+		local g = col.g or col[2]
+		local b = col.b or col[3]
+		if type(r) == "number" and type(g) == "number" and type(b) == "number" then
+			return r, g, b
+		end
+	end
+	if type(fb) == "table" then
+		return fb.r or fb[1] or 1, fb.g or fb[2] or 1, fb.b or fb[3] or 1
+	end
+	return 1, 1, 1
+end
+
+function H.resolveArmoryIconPath(iconName, fallbackName)
+	local name = (type(iconName) == "string" and iconName ~= "") and iconName or fallbackName
+	if not name or name == "" then
+		return ARMORY_ROOT .. "stat_heart"
+	end
+	if name:find("\\", 1, true) or name:find("/", 1, true) then
+		return name
+	end
+	name = name:gsub("%.tga$", "")
+	if name:sub(1, 5) ~= "stat_" and name ~= "slot_border" then
+		name = "stat_" .. name
+	end
+	return ARMORY_ROOT .. name
+end
+
+function H.getQualityBorderColor(quality)
+	local q = H.safeNum(quality, nil)
+	if q ~= nil then
+		q = floor(q)
+		local col = C.QUALITY_BORDER[q]
+		if col then return col end
+		local iqc = _G.ITEM_QUALITY_COLORS and _G.ITEM_QUALITY_COLORS[q]
+		if type(iqc) == "table" then
+			local r, g, b = H.extractRGB(iqc, C.QUALITY_BORDER[1])
+			return { r, g, b, 1.0 }
+		end
+	end
+	return C.QUALITY_BORDER[1]
+end
+
+function H.readCharacterProfile()
+	if ns.ArmoryEngine and type(ns.ArmoryEngine.ReadCharacterProfile) == "function" then
+		local ok, prof = pcall(ns.ArmoryEngine.ReadCharacterProfile)
+		if ok and type(prof) == "table" then
+			return prof
+		end
+	end
+	local name = H.getPlayerName()
+	local level = H.getPlayerLevel()
+	local race = ""
+	if type(_G.UnitRace) == "function" then
+		local ok, r = pcall(_G.UnitRace, "player")
+		if ok and H.readable(r) and type(r) == "string" then race = r end
+	end
+	local className, classFile = "", H.getPlayerClass()
+	if type(_G.UnitClass) == "function" then
+		local ok, cn, cf = pcall(_G.UnitClass, "player")
+		if ok then
+			if H.readable(cn) and type(cn) == "string" then className = cn end
+			if H.readable(cf) and type(cf) == "string" and cf ~= "" then classFile = cf end
+		end
+	end
+	if className == "" and type(classFile) == "string" and classFile ~= "" then
+		className = classFile:sub(1, 1):upper() .. classFile:sub(2):lower()
+	end
+	local classColor = nil
+	if _G.RAID_CLASS_COLORS and type(_G.RAID_CLASS_COLORS[classFile]) == "table" then
+		local r, g, b = H.extractRGB(_G.RAID_CLASS_COLORS[classFile], C.FALLBACK_CLASS_COLORS.WARLOCK)
+		classColor = { r = r, g = g, b = b }
+	else
+		local fb = C.FALLBACK_CLASS_COLORS[classFile] or C.FALLBACK_CLASS_COLORS.WARLOCK
+		classColor = { r = fb[1], g = fb[2], b = fb[3] }
+	end
+	local guildName = nil
+	if type(_G.GetGuildInfo) == "function" then
+		local ok, g = pcall(_G.GetGuildInfo, "player")
+		if ok and H.readable(g) and type(g) == "string" and g ~= "" then guildName = g end
+	end
+	local realmName = ""
+	if type(_G.GetRealmName) == "function" then
+		local ok, rn = pcall(_G.GetRealmName)
+		if ok and H.readable(rn) and type(rn) == "string" then realmName = rn end
+	end
+	return {
+		name = name,
+		level = level,
+		race = race,
+		className = className,
+		classFile = classFile,
+		classColor = classColor,
+		guildName = guildName,
+		realmName = realmName,
+	}
+end
+
+function H.formatCharSubtitle(profile)
+	if type(profile) ~= "table" then return "" end
+	local parts = {}
+	local lv = H.safeNum(profile.level, nil)
+	if lv and lv > 0 then parts[#parts + 1] = tostring(floor(lv)) end
+	if type(profile.race) == "string" and profile.race ~= "" then parts[#parts + 1] = profile.race end
+	if type(profile.className) == "string" and profile.className ~= "" then parts[#parts + 1] = profile.className end
+	local sub = tconcat(parts, " ")
+	if type(profile.guildName) == "string" and profile.guildName ~= "" then
+		local gtag = "|cFFFFC83D<" .. profile.guildName .. ">|r"
+		sub = (sub ~= "") and (sub .. " " .. gtag) or gtag
+	end
+	if type(profile.realmName) == "string" and profile.realmName ~= "" then
+		sub = (sub ~= "") and (sub .. " - " .. profile.realmName) or profile.realmName
+	end
+	return sub
+end
+
+function H.readCharacterStats(schoolKey, eq)
+	if ns.ArmoryEngine and type(ns.ArmoryEngine.ReadCharacterStats) == "function" then
+		local ok, stats = pcall(ns.ArmoryEngine.ReadCharacterStats, schoolKey, eq)
+		if ok and type(stats) == "table" then
+			return stats
+		end
+	end
+	local hp, mp = 0, 0
+	if type(_G.UnitHealthMax) == "function" then
+		local ok, v = pcall(_G.UnitHealthMax, "player")
+		if ok then hp = floor((H.safeNum(v, 0) or 0) + 0.5) end
+	end
+	if type(_G.UnitPowerMax) == "function" then
+		local ok, v = pcall(_G.UnitPowerMax, "player")
+		if ok then mp = floor((H.safeNum(v, 0) or 0) + 0.5) end
+	end
+	local resLabel, resIcon, resCol = "MANA", "stat_mana", { 0.18, 0.55, 1.00 }
+	if type(_G.UnitPowerType) == "function" then
+		local ok, pt = pcall(_G.UnitPowerType, "player")
+		local ptn = ok and H.safeNum(pt, 0) or 0
+		if ptn == 1 then
+			resLabel, resIcon, resCol = "RAGE", "stat_rage", { 0.90, 0.22, 0.21 }
+		elseif ptn == 3 then
+			resLabel, resIcon, resCol = "ENERGY", "stat_energy", { 0.95, 0.79, 0.30 }
+		end
+	end
+	local attrs = { 0, 0, 0, 0, 0 }
+	if type(_G.UnitStat) == "function" then
+		for i = 1, 5 do
+			local ok, _, eff = pcall(_G.UnitStat, "player", i)
+			if ok then attrs[i] = floor((H.safeNum(eff, 0) or 0) + 0.5) end
+		end
+	end
+	local crit = 0
+	if type(_G.GetSpellCritChance) == "function" then
+		local ok, sc = pcall(_G.GetSpellCritChance, 6)
+		if ok then crit = H.safeNum(sc, 0) or 0 end
+	elseif type(_G.GetCritChance) == "function" then
+		local ok, mc = pcall(_G.GetCritChance)
+		if ok then crit = H.safeNum(mc, 0) or 0 end
+	end
+	local armor = 0
+	if type(_G.UnitArmor) == "function" then
+		local ok, _, eff = pcall(_G.UnitArmor, "player")
+		if ok then armor = floor((H.safeNum(eff, 0) or 0) + 0.5) end
+	end
+	local tiles = {
+		{ key = "health",   label = "HEALTH",          valueText = tostring(hp),       iconName = "stat_heart", color = C.STAT_TILE_DEFAULTS[1].color, tooltipTitle = "Health",          tooltipLines = { "Max Health: " .. tostring(hp) } },
+		{ key = "resource", label = resLabel,          valueText = tostring(mp),       iconName = resIcon,      color = resCol,                        tooltipTitle = resLabel,          tooltipLines = { "Max " .. resLabel .. ": " .. tostring(mp) } },
+		{ key = "str",      label = "STRENGTH",        valueText = tostring(attrs[1]), iconName = "stat_str",   color = C.STAT_TILE_DEFAULTS[3].color, tooltipTitle = "Strength",        tooltipLines = { "Effective: " .. tostring(attrs[1]) } },
+		{ key = "int",      label = "INTELLECT",       valueText = tostring(attrs[4]), iconName = "stat_int",   color = C.STAT_TILE_DEFAULTS[4].color, tooltipTitle = "Intellect",       tooltipLines = { "Effective: " .. tostring(attrs[4]) } },
+		{ key = "agi",      label = "AGILITY",         valueText = tostring(attrs[2]), iconName = "stat_agi",   color = C.STAT_TILE_DEFAULTS[5].color, tooltipTitle = "Agility",         tooltipLines = { "Effective: " .. tostring(attrs[2]) } },
+		{ key = "sta",      label = "STAMINA",         valueText = tostring(attrs[3]), iconName = "stat_sta",   color = C.STAT_TILE_DEFAULTS[6].color, tooltipTitle = "Stamina",         tooltipLines = { "Effective: " .. tostring(attrs[3]) } },
+		{ key = "crit",     label = "CRITICAL STRIKE", valueText = format("%d%%", floor(crit + 0.5)), iconName = "stat_crit", color = C.STAT_TILE_DEFAULTS[7].color, tooltipTitle = "Critical Strike", tooltipLines = { format("Crit Chance: %.2f%%", crit) } },
+		{ key = "spi",      label = "SPIRIT",          valueText = tostring(attrs[5]), iconName = "stat_spi",   color = C.STAT_TILE_DEFAULTS[8].color, tooltipTitle = "Spirit",          tooltipLines = { "Effective: " .. tostring(attrs[5]) } },
+	}
+	return {
+		source = "fallback",
+		tiles = tiles,
+		combat = {
+			spellPower = floor((eq and H.safeNum(eq.totalBase, 0) or 0) + 0.5),
+			maxSpellPower = floor((eq and H.safeNum(eq.totalPower, 0) or 0) + 0.5),
+			spSchoolName = "Spell",
+			healingPower = 0,
+			attackPower = 0,
+			rangedAttackPower = 0,
+			armor = armor,
+			meleeHit = 0,
+			spellHit = 0,
+		},
+	}
+end
+
+function H.showStatTileTooltip(tile)
+	local gt = _G.GameTooltip
+	if not (gt and gt.SetOwner and tile) then return end
+	local tip = tile._statTooltip
+	if type(tip) ~= "table" then return end
+	gt:SetOwner(tile, "ANCHOR_RIGHT")
+	local r, g, b = H.extractRGB(tip.color, { 1, 0.84, 0.25 })
+	gt:AddLine(tostring(tip.title or ""), r, g, b)
+	if type(tip.lines) == "table" then
+		for _, line in ipairs(tip.lines) do
+			if type(line) == "string" and line ~= "" then
+				gt:AddLine(line, 0.90, 0.92, 0.96, true)
+			end
+		end
+	end
+	H.liftAndShowTooltip()
+end
+
+function H.showCombatStatsTooltip(btn)
+	local gt = _G.GameTooltip
+	if not (gt and gt.SetOwner and btn) then return end
+	local cm = btn._combatData
+	if type(cm) ~= "table" then return end
+	gt:SetOwner(btn, "ANCHOR_RIGHT")
+	gt:AddLine("Combat & Secondary Stats", 1, 0.84, 0.25)
+	local sp = floor((H.safeNum(cm.maxSpellPower, nil) or H.safeNum(cm.spellPower, 0) or 0) + 0.5)
+	local spLabel = (type(cm.spSchoolName) == "string" and cm.spSchoolName ~= "") and ("Spell Power (" .. cm.spSchoolName .. ")") or "Spell Power"
+	gt:AddDoubleLine(spLabel, tostring(sp), 0.72, 0.76, 0.82, 0.96, 0.96, 0.98)
+	local heal = floor((H.safeNum(cm.healingPower, 0) or 0) + 0.5)
+	gt:AddDoubleLine("Healing Power", tostring(heal), 0.72, 0.76, 0.82, 0.30, 0.92, 0.52)
+	local ap = floor((H.safeNum(cm.attackPower, 0) or 0) + 0.5)
+	local rap = floor((H.safeNum(cm.rangedAttackPower, 0) or 0) + 0.5)
+	gt:AddDoubleLine("Attack Power (Melee / Ranged)", format("%d / %d", ap, rap), 0.72, 0.76, 0.82, 0.96, 0.96, 0.98)
+	local mHit = H.safeNum(cm.meleeHit, 0) or 0
+	local sHit = H.safeNum(cm.spellHit, 0) or 0
+	gt:AddDoubleLine("Hit Chance (Melee / Spell)", format("+%.1f%% / +%.1f%%", mHit, sHit), 0.72, 0.76, 0.82, 0.96, 0.96, 0.98)
+	local armor = floor((H.safeNum(cm.armor, 0) or 0) + 0.5)
+	gt:AddDoubleLine("Armor", tostring(armor), 0.72, 0.76, 0.82, 0.96, 0.96, 0.98)
+	H.liftAndShowTooltip()
+end
+
+function H.layoutStatTileText(tile, isTwoLine, isTight)
+	if not (tile and tile.valFs and tile.lblFs and tile.frameTex) then return end
+	local two = (isTwoLine == true)
+	local tight = (isTight == true)
+	if tile._layoutReady == true and tile._isTwoLine == two and tile._layoutTight == tight then
+		return
+	end
+	tile._layoutReady = true
+	tile._isTwoLine = two
+	tile._layoutTight = tight
+
+	tile.valFs:ClearAllPoints()
+	if two then
+		tile.valFs:SetPoint("TOPLEFT", tile.frameTex, "TOPRIGHT", 10, tight and 1 or 0)
+	else
+		tile.valFs:SetPoint("TOPLEFT", tile.frameTex, "TOPRIGHT", 10, tight and -3 or -4)
+	end
+	tile.valFs:SetPoint("RIGHT", tile, "RIGHT", -2, 0)
+
+	tile.lblFs:ClearAllPoints()
+	if two then
+		tile.lblFs:SetPoint("TOPLEFT", tile.valFs, "BOTTOMLEFT", 0, -1)
+		tile.lblFs:SetWidth(78)
+	else
+		if tile.lblFs.SetWidth then tile.lblFs:SetWidth(0) end
+		tile.lblFs:SetPoint("TOPLEFT", tile.valFs, "BOTTOMLEFT", 0, tight and -1 or -2)
+		tile.lblFs:SetPoint("RIGHT", tile, "RIGHT", -2, 0)
+	end
+end
+
+function H.updateCharacterStats()
+	local v = S.view
+	if not v or not v.statTiles then return end
+	local schoolKey = H.resolveDefaultSchool()
+	local stats = H.readCharacterStats(schoolKey, S.equipped)
+	S.lastCharacterStats = stats
+	local tilesData = (type(stats) == "table" and type(stats.tiles) == "table") and stats.tiles or {}
+	local isTight = (S.leftPaneTight == true)
+
+	for i = 1, 8 do
+		local tile = v.statTiles[i]
+		local def = C.STAT_TILE_DEFAULTS[i]
+		local td = tilesData[i]
+		if tile and def then
+			local label = (td and type(td.label) == "string" and td.label ~= "") and td.label or def.label
+			local valText = (td and td.valueText ~= nil) and tostring(td.valueText) or "0"
+			local r, g, b = H.extractRGB(td and td.color, def.color)
+			local iconPath = H.resolveArmoryIconPath(td and td.iconName, def.iconName)
+
+			if tile.frameTex then
+				tile.frameTex:SetTexture(ARMORY_ROOT .. "stat_frame")
+				if tile.frameTex.SetVertexColor then
+					tile.frameTex:SetVertexColor(r, g, b, 1)
+				end
+			end
+			if tile.glyphTex then
+				tile.glyphTex:SetTexture(iconPath)
+				if tile.glyphTex.SetVertexColor then
+					tile.glyphTex:SetVertexColor(r, g, b, 1)
+				end
+			end
+			if tile.valFs then
+				tile.valFs:SetText(valText)
+				tile.valFs:SetTextColor(r, g, b, 1)
+			end
+			if tile.lblFs then
+				local upperLabel = tostring(label):upper()
+				tile.lblFs:SetText(upperLabel)
+				tile.lblFs:SetTextColor(1, 1, 1, 1)
+				local isTwoLine = (upperLabel:find(" ", 1, true) ~= nil and #upperLabel > 10)
+				H.layoutStatTileText(tile, isTwoLine, isTight)
+			end
+			tile._statKey = (td and td.key) or def.key
+			tile._statColor = { r, g, b, 1 }
+			tile._statTooltip = {
+				title = (td and td.tooltipTitle) or label,
+				lines = (td and td.tooltipLines) or { label .. ": " .. valText },
+				color = { r, g, b, 1 },
+			}
+		end
+	end
+
+	local cm = (type(stats) == "table" and type(stats.combat) == "table") and stats.combat or {}
+	if v.combatStatsBtn then
+		v.combatStatsBtn._combatData = cm
+	end
+	if v.combatStatsFs then
+		local sp = floor((H.safeNum(cm.maxSpellPower, nil) or H.safeNum(cm.spellPower, 0) or 0) + 0.5)
+		local ap = floor((H.safeNum(cm.attackPower, 0) or 0) + 0.5)
+		local mHit = H.safeNum(cm.meleeHit, 0) or 0
+		local sHit = H.safeNum(cm.spellHit, nil)
+		local showHit = (schoolKey == "melee" or schoolKey == "ranged" or schoolKey == "tank") and mHit or (sHit or mHit)
+		local hitStr = (abs(showHit - floor(showHit + 0.5)) < 0.05) and format("+%d%%", floor(showHit + 0.5)) or format("+%.1f%%", showHit)
+		local armor = floor((H.safeNum(cm.armor, 0) or 0) + 0.5)
+		v.combatStatsFs:SetText(format("SP %d | AP %d | Hit %s | Armor %d", sp, ap, hitStr, armor))
+		v.combatStatsFs:SetTextColor(0.72, 0.76, 0.82, 1)
+	end
+end
 
 function H.formatPowerReadout(sc, tot, base, sch)
 	local key = sc.key
@@ -2681,13 +3062,18 @@ function H.updatePaperDoll()
 	local v = S.view
 	if not v or not H.shown(v) then return end
 	local pal = H.getPalette()
-	local isLight = (pal and pal.mode == "light")
 	local schoolKey = H.resolveDefaultSchool()
 	local sc = H.getSchoolMeta(schoolKey)
+	local profile = H.readCharacterProfile()
 
 	if v.charHeaderFs then
-		v.charHeaderFs:SetText(format("%s - Lv %d", H.getPlayerName(), H.getPlayerLevel()))
-		H.setTextColor(v.charHeaderFs, H.goldInk(pal))
+		v.charHeaderFs:SetText(tostring(profile.name or H.getPlayerName()))
+		local r, g, b = H.extractRGB(profile.classColor, C.FALLBACK_CLASS_COLORS.WARLOCK)
+		v.charHeaderFs:SetTextColor(r, g, b, 1)
+	end
+	if v.charSubFs then
+		v.charSubFs:SetText(H.formatCharSubtitle(profile))
+		v.charSubFs:SetTextColor(0.92, 0.93, 0.96, 1)
 	end
 	if v.schoolBtn then
 		H.setBtnText(v.schoolBtn, sc.label .. " v")
@@ -2710,7 +3096,7 @@ function H.updatePaperDoll()
 	local sch = floor((eq and H.safeNum(eq.totalSchool, 0) or 0) + 0.5)
 	if v.powerReadoutFs then
 		v.powerReadoutFs:SetText(H.formatPowerReadout(sc, tot, base, sch))
-		H.setTextColor(v.powerReadoutFs, pal.textSecondary or pal.text)
+		v.powerReadoutFs:SetTextColor(0.60, 0.64, 0.72, 1)
 	end
 	if v.compactSchoolBtn then
 		H.setBtnText(v.compactSchoolBtn, sc.short .. " v")
@@ -2724,23 +3110,69 @@ function H.updatePaperDoll()
 	local function paintSlotBtn(btn, spec)
 		if not btn or not spec then return end
 		local info = slotsMap[spec.id]
+		local itemID = info and H.safeNum(info.itemID, 0) or 0
+		if itemID <= 0 and type(_G.GetInventoryItemID) == "function" then
+			local okId, rawId = pcall(_G.GetInventoryItemID, "player", spec.id)
+			if okId and H.readable(rawId) then itemID = H.safeNum(rawId, 0) or 0 end
+		end
+		local link = info and info.link
+		if (not link or link == "") and type(_G.GetInventoryItemLink) == "function" then
+			local okL, rawL = pcall(_G.GetInventoryItemLink, "player", spec.id)
+			if okL and H.readable(rawL) and type(rawL) == "string" and rawL ~= "" then link = rawL end
+		end
+		local isEquipped = (itemID > 0) or (type(link) == "string" and link ~= "")
+
 		local tex = (info and info.icon) or nil
 		if not tex and type(_G.GetInventoryItemTexture) == "function" then
 			local ok, it = pcall(_G.GetInventoryItemTexture, "player", spec.id)
 			if ok and H.readable(it) and it then tex = it end
 		end
-		if not tex and info and info.itemID and info.itemID > 0 then
-			H.noteRequestedItem(info.itemID)
+		if not tex and itemID > 0 then
+			H.noteRequestedItem(itemID)
 		end
-		btn.icon:SetTexture(tex or spec.icon)
+		btn.icon:SetTexture((isEquipped and tex) or spec.icon)
 		btn._slotInfo = info
+		btn._isEquipped = isEquipped
+
+		if isEquipped then
+			local q = info and H.safeNum(info.quality, nil)
+			if q == nil and type(_G.GetInventoryItemQuality) == "function" then
+				local okQ, rawQ = pcall(_G.GetInventoryItemQuality, "player", spec.id)
+				if okQ and H.readable(rawQ) then q = H.safeNum(rawQ, nil) end
+			end
+			if q == nil and itemID > 0 and ns.ArmoryData and type(ns.ArmoryData.GetItem) == "function" then
+				local canRead = (type(ns.ArmoryData.IsLoaded) ~= "function") or ns.ArmoryData.IsLoaded()
+				if canRead then
+					local okD, rec = pcall(ns.ArmoryData.GetItem, itemID)
+					if okD and type(rec) == "table" then q = H.safeNum(rec.quality, nil) end
+				end
+			end
+			local qCol = H.getQualityBorderColor(q or 1)
+			btn._quality = q or 1
+			btn._borderColor = qCol
+			if btn.icon.SetDesaturated then btn.icon:SetDesaturated(false) end
+			if btn.icon.SetVertexColor then btn.icon:SetVertexColor(1, 1, 1, 1) end
+			if btn.qualityBorder and btn.qualityBorder.SetVertexColor then
+				btn.qualityBorder:SetVertexColor(qCol[1], qCol[2], qCol[3], qCol[4] or 1.0)
+			end
+		else
+			btn._quality = nil
+			btn._borderColor = C.SLOT_EMPTY_BORDER
+			if btn.icon.SetDesaturated then btn.icon:SetDesaturated(true) end
+			if btn.icon.SetVertexColor then btn.icon:SetVertexColor(0.36, 0.36, 0.40, 0.80) end
+			if btn.qualityBorder and btn.qualityBorder.SetVertexColor then
+				local ec = C.SLOT_EMPTY_BORDER
+				btn.qualityBorder:SetVertexColor(ec[1], ec[2], ec[3], ec[4])
+			end
+		end
+
 		local isSel = (S.selectedSlotID == spec.id and S.enchantSlotID == nil)
 		local isEnchSel = (S.enchantSlotID == spec.id)
 		if btn.selRing then
 			if isSel or isEnchSel then
 				local ac = isEnchSel and (pal.accentGreen or { 0.22, 0.82, 0.42, 1 }) or (pal.accentBlue or { 0.20, 0.62, 1.0, 1 })
 				if btn.selRing.SetColor then
-					btn.selRing:SetColor(ac[1], ac[2], ac[3], 0.95)
+					btn.selRing:SetColor(ac[1], ac[2], ac[3], 0.98)
 				end
 				btn.selRing:SetShown(true)
 			else
@@ -2748,7 +3180,7 @@ function H.updatePaperDoll()
 			end
 		end
 		if btn.SetAlpha then
-			btn:SetAlpha(spec.isCosmetic and 0.42 or 1.0)
+			btn:SetAlpha(1.0)
 		end
 		if btn.pwrFs then
 			local p = info and H.safeNum(info.totalPower, 0) or 0
@@ -2782,25 +3214,28 @@ function H.updatePaperDoll()
 		local isActiveEnch = (S.enchantSlotID == slotID)
 		if ebtn.bg and ebtn.bg.SetColor then
 			if isActiveEnch then
-				local c = isLight and { 0.00, 0.42, 0.85, 1.0 } or (pal.accentBlue or { 0.20, 0.62, 1.0, 1 })
-				ebtn.bg:SetColor(c[1], c[2], c[3], 0.96)
+				local c = pal.accentBlue or { 0.20, 0.62, 1.0, 1 }
+				ebtn.bg:SetColor(c[1], c[2], c[3], 0.98)
 			elseif hasEnch then
-				local c = isLight and { 0.08, 0.50, 0.20, 1.0 } or (pal.accentGreen or { 0.22, 0.82, 0.42, 1 })
-				ebtn.bg:SetColor(c[1], c[2], c[3], 0.92)
+				local c = pal.accentGreen or { 0.18, 0.78, 0.38, 1 }
+				ebtn.bg:SetColor(c[1], c[2], c[3], 0.94)
 			else
-				local c = isLight and { 0.84, 0.86, 0.90, 0.96 } or (pal.cardAltBg or { 0.22, 0.24, 0.28, 0.92 })
-				ebtn.bg:SetColor(c[1], c[2], c[3], 0.95)
+				ebtn.bg:SetColor(0.11, 0.12, 0.15, 0.95)
 			end
 		end
 		if ebtn.fs then
 			ebtn.fs:SetText(hasEnch and "E" or "+")
-			if isActiveEnch or hasEnch then
-				H.setTextColor(ebtn.fs, isLight and { 1, 1, 1, 1 } or { 0.04, 0.07, 0.05, 1 })
+			if isActiveEnch then
+				H.setTextColor(ebtn.fs, { 1, 1, 1, 1 })
+			elseif hasEnch then
+				H.setTextColor(ebtn.fs, { 0.04, 0.07, 0.05, 1 })
 			else
-				H.setTextColor(ebtn.fs, isLight and { 0.14, 0.16, 0.20, 1 } or H.goldInk(pal))
+				H.setTextColor(ebtn.fs, { 0.58, 0.60, 0.66, 0.88 })
 			end
 		end
 	end
+
+	H.updateCharacterStats()
 end
 
 function H.showSlotTooltip(btn, spec)
@@ -3598,25 +4033,46 @@ function H.createSlotButton(parent, spec, size, isCompact)
 	btn:SetSize(size, size)
 	btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
-	if T and type(T.NineApple) == "function" then
-		btn._card = T.NineApple(btn, "glass_r8", "cardAltBg", "border", { noSpecular = true })
-	end
+	local slotBg = btn:CreateTexture(nil, "BACKGROUND", nil, 0)
+	slotBg:SetAllPoints(btn)
+	slotBg:SetColorTexture(C.SLOT_EMPTY_BG[1], C.SLOT_EMPTY_BG[2], C.SLOT_EMPTY_BG[3], C.SLOT_EMPTY_BG[4])
+	btn.slotBg = slotBg
 
-	local icon = btn:CreateTexture(nil, "ARTWORK")
-	icon:SetPoint("TOPLEFT", 2, -2)
-	icon:SetPoint("BOTTOMRIGHT", -2, 2)
+	local icon = btn:CreateTexture(nil, "ARTWORK", nil, 0)
+	icon:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
+	icon:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 1)
 	if icon.SetTexCoord then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 	icon:SetTexture(spec.icon)
+	if icon.SetDesaturated then icon:SetDesaturated(true) end
+	if icon.SetVertexColor then icon:SetVertexColor(0.36, 0.36, 0.40, 0.80) end
 	btn.icon = icon
 
-	if T and type(T.RoundRect) == "function" and T.ASSETS and T.ASSETS.glass_r8_stroke then
-		local ring = T.RoundRect(btn, btn, "OVERLAY", 2, 6, 0, 0.20, 0.62, 1.0, 0.95, T.ASSETS.glass_r8_stroke)
-		ring:SetShown(false)
-		btn.selRing = ring
+	local qBorder = btn:CreateTexture(nil, "OVERLAY", nil, 1)
+	qBorder:SetAllPoints(btn)
+	qBorder:SetTexture(ARMORY_ROOT .. "slot_border")
+	if qBorder.SetVertexColor then
+		local ec = C.SLOT_EMPTY_BORDER
+		qBorder:SetVertexColor(ec[1], ec[2], ec[3], ec[4])
 	end
+	btn.qualityBorder = qBorder
+
+	local ring = btn:CreateTexture(nil, "OVERLAY", nil, 3)
+	ring:SetPoint("TOPLEFT", btn, "TOPLEFT", -1, 1)
+	ring:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 1, -1)
+	ring:SetTexture(ARMORY_ROOT .. "slot_border")
+	if ring.SetVertexColor then
+		ring:SetVertexColor(0.20, 0.62, 1.0, 0.98)
+	end
+	ring.SetColor = function(self, r, g, b, a)
+		if self.SetVertexColor then
+			self:SetVertexColor(r or 1, g or 1, b or 1, a or 1)
+		end
+	end
+	ring:SetShown(false)
+	btn.selRing = ring
 
 	if isCompact and spec.enchantable then
-		local dot = btn:CreateTexture(nil, "OVERLAY", nil, 3)
+		local dot = btn:CreateTexture(nil, "OVERLAY", nil, 4)
 		dot:SetSize(6, 6)
 		dot:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -2, -2)
 		if T and T.ASSETS and T.ASSETS.circle_fill then
@@ -3628,7 +4084,7 @@ function H.createSlotButton(parent, spec, size, isCompact)
 		btn.enchDot = dot
 	elseif not isCompact then
 		local pwrFs = H.makeFS(btn, 9, "semibold", "RIGHT", "OUTLINE")
-		pwrFs:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -2, 2)
+		pwrFs:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -3, 2)
 		btn.pwrFs = pwrFs
 	end
 
@@ -3670,22 +4126,23 @@ function H.createEnchantBadge(parent, slotBtn, spec, anchorSide)
 	elseif anchorSide == "LEFT" then
 		eb:SetPoint("RIGHT", slotBtn, "LEFT", -2, 0)
 	else
-		eb:SetPoint("BOTTOMRIGHT", slotBtn, "TOPRIGHT", 3, -4)
+		eb:SetPoint("BOTTOM", slotBtn, "TOP", 0, 2)
 	end
 	if slotBtn.GetFrameLevel and eb.SetFrameLevel then
-		eb:SetFrameLevel((slotBtn:GetFrameLevel() or 2) + 4)
+		eb:SetFrameLevel((slotBtn:GetFrameLevel() or 2) + 2)
 	end
 	if T and type(T.RoundRect) == "function" and T.ASSETS and T.ASSETS.circle_fill then
-		eb.bg = T.RoundRect(eb, eb, "BACKGROUND", 0, 8, 0, 0.22, 0.24, 0.28, 0.95, T.ASSETS.circle_fill)
+		eb.bg = T.RoundRect(eb, eb, "BACKGROUND", 0, 7, 0, 0.11, 0.12, 0.15, 0.95, T.ASSETS.circle_fill)
 	else
 		local bg = eb:CreateTexture(nil, "BACKGROUND")
 		bg:SetAllPoints()
-		bg:SetColorTexture(0.22, 0.24, 0.28, 0.95)
+		bg:SetColorTexture(0.11, 0.12, 0.15, 0.95)
 		eb._fallbackBg = bg
 	end
-	eb.fs = H.makeFS(eb, 10, "semibold", "CENTER")
+	eb.fs = H.makeFS(eb, 9, "semibold", "CENTER")
 	eb.fs:SetAllPoints()
 	eb.fs:SetText("+")
+	H.setTextColor(eb.fs, { 0.58, 0.60, 0.66, 0.88 })
 	eb._slotID = spec.id
 	eb:SetScript("OnClick", function()
 		A.SelectEnchantSlot(spec.id)
@@ -3710,6 +4167,175 @@ function H.createEnchantBadge(parent, slotBtn, spec, anchorSide)
 	return eb
 end
 
+function H.createStatTile(parent, def)
+	local tile = _G.CreateFrame("Button", nil, parent)
+	tile:SetSize(151, 46)
+	if tile.EnableMouse then tile:EnableMouse(true) end
+
+	local hoverBg = tile:CreateTexture(nil, "BACKGROUND", nil, 0)
+	hoverBg:SetAllPoints(tile)
+	hoverBg:SetColorTexture(1, 1, 1, 0.06)
+	hoverBg:Hide()
+	tile.hoverBg = hoverBg
+
+	local frameTex = tile:CreateTexture(nil, "ARTWORK", nil, 0)
+	frameTex:SetSize(38, 38)
+	frameTex:SetPoint("LEFT", tile, "LEFT", 2, 0)
+	frameTex:SetTexture(ARMORY_ROOT .. "stat_frame")
+	if frameTex.SetVertexColor then
+		local r, g, b = H.extractRGB(def.color, { 1, 1, 1 })
+		frameTex:SetVertexColor(r, g, b, 1)
+	end
+	tile.frameTex = frameTex
+
+	local glyphTex = tile:CreateTexture(nil, "ARTWORK", nil, 1)
+	glyphTex:SetSize(24, 24)
+	glyphTex:SetPoint("CENTER", frameTex, "CENTER", 0, 0)
+	glyphTex:SetTexture(H.resolveArmoryIconPath(def.iconName, "stat_heart"))
+	if glyphTex.SetVertexColor then
+		local r, g, b = H.extractRGB(def.color, { 1, 1, 1 })
+		glyphTex:SetVertexColor(r, g, b, 1)
+	end
+	tile.glyphTex = glyphTex
+
+	local isTwoLine = (def.label:find(" ", 1, true) ~= nil and #def.label > 10)
+
+	local valFs = H.makeFS(tile, 14, "semibold", "LEFT")
+	valFs:SetText("0")
+	local vr, vg, vb = H.extractRGB(def.color, { 1, 1, 1 })
+	valFs:SetTextColor(vr, vg, vb, 1)
+	tile.valFs = valFs
+
+	local lblFs = H.makeFS(tile, 10, "semibold", "LEFT")
+	lblFs:SetWordWrap(true)
+	if lblFs.SetMaxLines then lblFs:SetMaxLines(2) end
+	if lblFs.SetJustifyV then lblFs:SetJustifyV("TOP") end
+	lblFs:SetText(def.label)
+	lblFs:SetTextColor(1, 1, 1, 1)
+	tile.lblFs = lblFs
+	H.layoutStatTileText(tile, isTwoLine, false)
+
+	tile._statKey = def.key
+	tile:SetScript("OnEnter", function(self)
+		if self.hoverBg then self.hoverBg:Show() end
+		H.showStatTileTooltip(self)
+	end)
+	tile:SetScript("OnLeave", function(self)
+		if self.hoverBg then self.hoverBg:Hide() end
+		H.hideTooltip()
+	end)
+	return tile
+end
+
+function H.layoutLeftPane(paneH)
+	local v = S.view
+	if not (v and v.leftPane and v.modelStage and v.statsPanel) then return end
+	local h = H.safeNum(paneH, nil)
+	if not h or h <= 0 then
+		h = (v.leftPane.GetHeight and H.safeNum(v.leftPane:GetHeight(), 0)) or 0
+	end
+	if not h or h <= 0 then
+		h = (v.GetHeight and H.safeNum(v:GetHeight(), 0)) or 0
+	end
+	if not h or h <= 0 then h = 620 end
+
+	local headerH = 62
+	local bodyH = max(420, h - headerH - 8)
+	local isTight = (bodyH < 524)
+	S.leftPaneTight = isTight
+	local tileH = isTight and 38 or 46
+	local colGap = isTight and 8 or 10
+	local rowGap = isTight and 3 or 6
+	local statsPadTop = isTight and 6 or 8
+	local combatH = isTight and 20 or 22
+	local statsH = statsPadTop + (4 * tileH) + (3 * rowGap) + 4 + combatH + 4
+	local stageH = max(276, bodyH - statsH)
+
+	local stage = v.modelStage
+	stage:ClearAllPoints()
+	stage:SetPoint("TOPLEFT", v.leftPane, "TOPLEFT", 4, -(4 + headerH))
+	stage:SetPoint("TOPRIGHT", v.leftPane, "TOPRIGHT", -4, -(4 + headerH))
+	stage:SetHeight(stageH)
+
+	local innerW = C.LEFT_PANE_W - 8
+	local availSlotH = max(8 * C.SLOT_SIZE + 14, stageH - 16)
+	local slotGap = max(2, min(10, floor((availSlotH - 8 * C.SLOT_SIZE) / 7)))
+	local colSpan = 8 * C.SLOT_SIZE + 7 * slotGap
+	local topPad = max(6, floor((stageH - colSpan) / 2))
+
+	for idx, spec in ipairs(C.LEFT_SLOTS) do
+		local btn = v.slotButtons and v.slotButtons[spec.id]
+		if btn then
+			btn:ClearAllPoints()
+			btn:SetPoint("TOPLEFT", stage, "TOPLEFT", 8, -(topPad + (idx - 1) * (C.SLOT_SIZE + slotGap)))
+		end
+	end
+	for idx, spec in ipairs(C.RIGHT_SLOTS) do
+		local btn = v.slotButtons and v.slotButtons[spec.id]
+		if btn then
+			btn:ClearAllPoints()
+			btn:SetPoint("TOPRIGHT", stage, "TOPRIGHT", -8, -(topPad + (idx - 1) * (C.SLOT_SIZE + slotGap)))
+		end
+	end
+
+	-- Bottom 3 weapon slots aligned cleanly with Row 8 (Wrist / Trinket 2), 100% symmetrical
+	local bottomRowTop = -(topPad + 7 * (C.SLOT_SIZE + slotGap))
+	local weapGap = 14
+	local weapSpan = 3 * C.SLOT_SIZE + 2 * weapGap
+	local weapStartX = floor((innerW - weapSpan) / 2)
+	for idx, spec in ipairs(C.BOTTOM_SLOTS) do
+		local btn = v.slotButtons and v.slotButtons[spec.id]
+		if btn then
+			btn:ClearAllPoints()
+			btn:SetPoint("TOPLEFT", stage, "TOPLEFT", weapStartX + (idx - 1) * (C.SLOT_SIZE + weapGap), bottomRowTop)
+		end
+	end
+
+	if v.model then
+		local modelBottomPad = max(50, (stageH - (topPad + colSpan)) + C.SLOT_SIZE + C.ENCHANT_BTN_SIZE + 6)
+		v.model:ClearAllPoints()
+		v.model:SetPoint("TOPLEFT", stage, "TOPLEFT", 58, -4)
+		v.model:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -58, modelBottomPad)
+	end
+
+	local statsPanel = v.statsPanel
+	statsPanel:ClearAllPoints()
+	statsPanel:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 0, 0)
+	statsPanel:SetPoint("BOTTOMRIGHT", v.leftPane, "BOTTOMRIGHT", -4, 4)
+
+	local sidePad = 10
+	local tileW = floor((innerW - sidePad * 2 - colGap) / 2)
+	local frameSz = isTight and 34 or 38
+	local glyphSz = isTight and 21 or 24
+	local valPt = isTight and 13 or 14
+	local lblPt = isTight and 9 or 10
+	for i = 1, 8 do
+		local tile = v.statTiles and v.statTiles[i]
+		if tile then
+			local row = floor((i - 1) / 2)
+			local col = (i - 1) % 2
+			tile:SetSize(tileW, tileH)
+			tile:ClearAllPoints()
+			tile:SetPoint("TOPLEFT", statsPanel, "TOPLEFT", sidePad + col * (tileW + colGap), -(statsPadTop + row * (tileH + rowGap)))
+			if tile.frameTex then tile.frameTex:SetSize(frameSz, frameSz) end
+			if tile.glyphTex then tile.glyphTex:SetSize(glyphSz, glyphSz) end
+			if tile._appliedTight ~= isTight then
+				tile._appliedTight = isTight
+				if tile.valFs then H.applyFont(tile.valFs, valPt, "semibold") end
+				if tile.lblFs then H.applyFont(tile.lblFs, lblPt, "semibold") end
+				H.layoutStatTileText(tile, tile._isTwoLine == true, isTight)
+			end
+		end
+	end
+
+	if v.combatStatsBtn then
+		v.combatStatsBtn:ClearAllPoints()
+		v.combatStatsBtn:SetPoint("BOTTOMLEFT", statsPanel, "BOTTOMLEFT", 8, 4)
+		v.combatStatsBtn:SetPoint("BOTTOMRIGHT", statsPanel, "BOTTOMRIGHT", -8, 4)
+		v.combatStatsBtn:SetHeight(combatH)
+	end
+end
+
 function H.buildLeftPane(v, T)
 	local left = _G.CreateFrame("Frame", nil, v)
 	left:SetPoint("TOPLEFT", v, "TOPLEFT", 0, 0)
@@ -3718,25 +4344,41 @@ function H.buildLeftPane(v, T)
 	if T and type(T.NineApple) == "function" then
 		left._card = T.NineApple(left, "glass_r12", "cardBg", "border", { noSpecular = true })
 	end
+	if T and type(T.RoundRect) == "function" then
+		v.obsidianBg = T.RoundRect(left, left, "BACKGROUND", 1, 8, 4,
+			C.OBSIDIAN_BG[1], C.OBSIDIAN_BG[2], C.OBSIDIAN_BG[3], C.OBSIDIAN_BG[4])
+	else
+		local obsidianBg = left:CreateTexture(nil, "BACKGROUND", nil, 1)
+		obsidianBg:SetPoint("TOPLEFT", left, "TOPLEFT", 4, -4)
+		obsidianBg:SetPoint("BOTTOMRIGHT", left, "BOTTOMRIGHT", -4, 4)
+		obsidianBg:SetColorTexture(C.OBSIDIAN_BG[1], C.OBSIDIAN_BG[2], C.OBSIDIAN_BG[3], C.OBSIDIAN_BG[4])
+		v.obsidianBg = obsidianBg
+	end
 	v.leftPane = left
 
-	-- Header: Character Name + Lv, Spell School dropdown, Live Equipped Power readout
+	local baseLvl = (left.GetFrameLevel and left:GetFrameLevel()) or 2
+
+	-- Official-Armory Character Header (62px tall on rounded obsidian backdrop)
 	local hdr = _G.CreateFrame("Frame", nil, left)
-	hdr:SetPoint("TOPLEFT", left, "TOPLEFT", 8, -8)
-	hdr:SetPoint("TOPRIGHT", left, "TOPRIGHT", -8, -8)
-	hdr:SetHeight(52)
+	hdr:SetPoint("TOPLEFT", left, "TOPLEFT", 8, -4)
+	hdr:SetPoint("TOPRIGHT", left, "TOPRIGHT", -8, -4)
+	hdr:SetHeight(62)
+	if hdr.SetFrameLevel then hdr:SetFrameLevel(baseLvl + 2) end
 	local hdrSep = hdr:CreateTexture(nil, "BORDER")
 	hdrSep:SetPoint("BOTTOMLEFT", hdr, "BOTTOMLEFT", 0, 0)
 	hdrSep:SetPoint("BOTTOMRIGHT", hdr, "BOTTOMRIGHT", 0, 0)
 	hdrSep:SetHeight(1)
+	hdrSep:SetColorTexture(0.16, 0.17, 0.21, 0.85)
 	v.leftHdrSep = hdrSep
 
-	v.charHeaderFs = H.makeFS(hdr, 12, "semibold", "LEFT")
-	v.charHeaderFs:SetPoint("TOPLEFT", hdr, "TOPLEFT", 2, -2)
-	v.charHeaderFs:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -98, -2)
-	v.charHeaderFs:SetText(format("%s - Lv %d", H.getPlayerName(), H.getPlayerLevel()))
+	v.charHeaderFs = H.makeFS(hdr, 17, "semibold", "LEFT")
+	v.charHeaderFs:SetPoint("TOPLEFT", hdr, "TOPLEFT", 2, -4)
+	v.charHeaderFs:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -92, -4)
+	v.charHeaderFs:SetText(H.getPlayerName())
+	local fbCol = C.FALLBACK_CLASS_COLORS[H.getPlayerClass()] or C.FALLBACK_CLASS_COLORS.WARLOCK
+	v.charHeaderFs:SetTextColor(fbCol[1], fbCol[2], fbCol[3], 1)
 
-	v.schoolBtn = H.makeBtn(hdr, "Shadow v", 96, 22, "secondary", function(self)
+	v.schoolBtn = H.makeBtn(hdr, "Shadow v", 88, 22, "secondary", function(self)
 		local T2 = H.getTheme()
 		if T2 and type(T2.OpenDropDown) == "function" then
 			T2.OpenDropDown(self, H.getSchools(), H.resolveDefaultSchool(), function(key)
@@ -3744,21 +4386,40 @@ function H.buildLeftPane(v, T)
 			end, 128)
 		end
 	end, { pill = true, fontSize = 10 })
-	v.schoolBtn:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", 0, 0)
+	v.schoolBtn:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", 0, -4)
 	H.attachTooltip(v.schoolBtn, "Spell School", "Select which spell school or combat role power to optimize.", "ANCHOR_BOTTOM")
 
-	v.powerReadoutFs = H.makeFS(hdr, 11, "regular", "LEFT")
-	v.powerReadoutFs:SetPoint("BOTTOMLEFT", hdr, "BOTTOMLEFT", 2, 6)
-	v.powerReadoutFs:SetPoint("BOTTOMRIGHT", hdr, "BOTTOMRIGHT", -2, 6)
-	v.powerReadoutFs:SetText("Shadow: 0 (0 SP + 0 Shadow)")
+	v.charSubFs = H.makeFS(hdr, 11, "regular", "LEFT")
+	v.charSubFs:SetPoint("TOPLEFT", hdr, "TOPLEFT", 2, -26)
+	v.charSubFs:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -2, -26)
+	v.charSubFs:SetText(format("%d", H.getPlayerLevel()))
+	v.charSubFs:SetTextColor(0.92, 0.93, 0.96, 1)
 
-	-- 3D PlayerModel Stage (bottom 60px clears MH/OH enchant badges cleanly)
+	v.powerReadoutFs = H.makeFS(hdr, 10, "regular", "LEFT")
+	v.powerReadoutFs:SetPoint("TOPLEFT", hdr, "TOPLEFT", 2, -44)
+	v.powerReadoutFs:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -52, -44)
+	v.powerReadoutFs:SetText("Shadow: 0 (0 SP + 0 Shadow)")
+	v.powerReadoutFs:SetTextColor(0.60, 0.64, 0.72, 1)
+
+	v.resetPreviewBtn = H.makeBtn(hdr, "Reset", 46, 18, "secondary", function()
+		A.ResetPreview()
+	end, { pill = true, fontSize = 9 })
+	v.resetPreviewBtn:SetPoint("BOTTOMRIGHT", hdr, "BOTTOMRIGHT", 0, 4)
+	if v.resetPreviewBtn.SetFrameLevel then v.resetPreviewBtn:SetFrameLevel(baseLvl + 4) end
+	H.attachTooltip(v.resetPreviewBtn, "Reset Preview", "Restore your equipped character model and clear item preview.", "ANCHOR_BOTTOM")
+
+	-- Pure Black Obsidian 3D Paper-Doll Stage (Image 1 aesthetic, transparent over rounded obsidianBg)
 	local stage = _G.CreateFrame("Frame", nil, left)
-	stage:SetPoint("TOPLEFT", left, "TOPLEFT", 62, -66)
-	stage:SetPoint("BOTTOMRIGHT", left, "BOTTOMRIGHT", -62, 60)
-	if T and type(T.NineApple) == "function" then
-		stage._card = T.NineApple(stage, "glass_r10", "cardAltBg", "border", { noSpecular = true })
-	end
+	stage:SetPoint("TOPLEFT", left, "TOPLEFT", 4, -66)
+	stage:SetPoint("TOPRIGHT", left, "TOPRIGHT", -4, -66)
+	stage:SetHeight(310)
+	if stage.SetFrameLevel then stage:SetFrameLevel(baseLvl + 1) end
+	local statsSep = stage:CreateTexture(nil, "BORDER")
+	statsSep:SetPoint("BOTTOMLEFT", stage, "BOTTOMLEFT", 4, 0)
+	statsSep:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -4, 0)
+	statsSep:SetHeight(1)
+	statsSep:SetColorTexture(0.16, 0.17, 0.21, 0.85)
+	v.statsSep = statsSep
 	v.modelStage = stage
 
 	local okM, model = pcall(_G.CreateFrame, "DressUpModel", nil, stage)
@@ -3768,8 +4429,9 @@ function H.buildLeftPane(v, T)
 	if not okM or not model then
 		model = _G.CreateFrame("Frame", nil, stage)
 	end
-	model:SetPoint("TOPLEFT", stage, "TOPLEFT", 2, -2)
-	model:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -2, 2)
+	model:SetPoint("TOPLEFT", stage, "TOPLEFT", 58, -4)
+	model:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -58, 60)
+	if model.SetFrameLevel then model:SetFrameLevel(baseLvl + 2) end
 	if model.EnableMouse then model:EnableMouse(true) end
 	if model.EnableMouseWheel then model:EnableMouseWheel(true) end
 
@@ -3825,8 +4487,8 @@ function H.buildLeftPane(v, T)
 	v.model = model
 
 	local overlay = _G.CreateFrame("Frame", nil, stage)
-	overlay:SetPoint("BOTTOMLEFT", stage, "BOTTOMLEFT", 4, 4)
-	overlay:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -4, 4)
+	overlay:SetPoint("BOTTOMLEFT", model, "BOTTOMLEFT", 2, 2)
+	overlay:SetPoint("BOTTOMRIGHT", model, "BOTTOMRIGHT", -2, 2)
 	overlay:SetHeight(22)
 	if model.GetFrameLevel and overlay.SetFrameLevel then
 		overlay:SetFrameLevel((model:GetFrameLevel() or 2) + 2)
@@ -3834,7 +4496,7 @@ function H.buildLeftPane(v, T)
 	overlay:Hide()
 	local scrim = overlay:CreateTexture(nil, "BACKGROUND")
 	scrim:SetAllPoints(overlay)
-	scrim:SetColorTexture(0.05, 0.06, 0.08, 0.80)
+	scrim:SetColorTexture(0.05, 0.06, 0.08, 0.84)
 	v.previewOverlay = overlay
 	v.previewScrim = scrim
 	v.previewFs = H.makeFS(overlay, 10, "semibold", "CENTER", "OUTLINE")
@@ -3845,46 +4507,58 @@ function H.buildLeftPane(v, T)
 	v.slotButtons = {}
 	v.enchantBtns = {}
 
-	local slotGap = 4
-	local topStart = -66
-	for idx, spec in ipairs(C.LEFT_SLOTS) do
-		local btn = H.createSlotButton(left, spec, C.SLOT_SIZE, false)
-		btn:SetPoint("TOPLEFT", left, "TOPLEFT", 8, topStart - (idx - 1) * (C.SLOT_SIZE + slotGap))
+	for _, spec in ipairs(C.LEFT_SLOTS) do
+		local btn = H.createSlotButton(stage, spec, C.SLOT_SIZE, false)
+		if btn.SetFrameLevel then btn:SetFrameLevel(baseLvl + 4) end
 		v.slotButtons[spec.id] = btn
 		if spec.enchantable then
-			v.enchantBtns[spec.id] = H.createEnchantBadge(left, btn, spec, "RIGHT")
+			v.enchantBtns[spec.id] = H.createEnchantBadge(stage, btn, spec, "RIGHT")
 		end
 	end
 
-	for idx, spec in ipairs(C.RIGHT_SLOTS) do
-		local btn = H.createSlotButton(left, spec, C.SLOT_SIZE, false)
-		btn:SetPoint("TOPRIGHT", left, "TOPRIGHT", -8, topStart - (idx - 1) * (C.SLOT_SIZE + slotGap))
+	for _, spec in ipairs(C.RIGHT_SLOTS) do
+		local btn = H.createSlotButton(stage, spec, C.SLOT_SIZE, false)
+		if btn.SetFrameLevel then btn:SetFrameLevel(baseLvl + 4) end
 		v.slotButtons[spec.id] = btn
 		if spec.enchantable then
-			v.enchantBtns[spec.id] = H.createEnchantBadge(left, btn, spec, "LEFT")
+			v.enchantBtns[spec.id] = H.createEnchantBadge(stage, btn, spec, "LEFT")
 		end
 	end
 
-	local bottomBar = _G.CreateFrame("Frame", nil, left)
-	bottomBar:SetPoint("BOTTOMLEFT", left, "BOTTOMLEFT", 8, 8)
-	bottomBar:SetPoint("BOTTOMRIGHT", left, "BOTTOMRIGHT", -8, 8)
-	bottomBar:SetHeight(40)
-	v.bottomBar = bottomBar
-
-	for idx, spec in ipairs(C.BOTTOM_SLOTS) do
-		local btn = H.createSlotButton(bottomBar, spec, C.SLOT_SIZE, false)
-		btn:SetPoint("LEFT", bottomBar, "LEFT", 44 + (idx - 1) * (C.SLOT_SIZE + 14), 0)
+	for _, spec in ipairs(C.BOTTOM_SLOTS) do
+		local btn = H.createSlotButton(stage, spec, C.SLOT_SIZE, false)
+		if btn.SetFrameLevel then btn:SetFrameLevel(baseLvl + 4) end
 		v.slotButtons[spec.id] = btn
 		if spec.enchantable then
-			v.enchantBtns[spec.id] = H.createEnchantBadge(bottomBar, btn, spec, "TOP")
+			v.enchantBtns[spec.id] = H.createEnchantBadge(stage, btn, spec, "TOP")
 		end
 	end
 
-	v.resetPreviewBtn = H.makeBtn(bottomBar, "Reset", 54, 24, "secondary", function()
-		A.ResetPreview()
-	end, { pill = true, fontSize = 10 })
-	v.resetPreviewBtn:SetPoint("RIGHT", bottomBar, "RIGHT", -2, 0)
-	H.attachTooltip(v.resetPreviewBtn, "Reset Preview", "Restore your equipped character model and clear item preview.", "ANCHOR_TOP")
+	-- Black-Backdrop Character Stats Grid (Image 2 aesthetic, transparent over rounded obsidianBg)
+	local statsPanel = _G.CreateFrame("Frame", nil, left)
+	statsPanel:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 0, 0)
+	statsPanel:SetPoint("BOTTOMRIGHT", left, "BOTTOMRIGHT", -4, 4)
+	if statsPanel.SetFrameLevel then statsPanel:SetFrameLevel(baseLvl + 2) end
+	v.statsPanel = statsPanel
+
+	v.statTiles = {}
+	for i, def in ipairs(C.STAT_TILE_DEFAULTS) do
+		v.statTiles[i] = H.createStatTile(statsPanel, def)
+	end
+
+	local combatBtn = _G.CreateFrame("Button", nil, statsPanel)
+	combatBtn:SetHeight(22)
+	if combatBtn.EnableMouse then combatBtn:EnableMouse(true) end
+	combatBtn:SetScript("OnEnter", function(self) H.showCombatStatsTooltip(self) end)
+	combatBtn:SetScript("OnLeave", H.hideTooltip)
+	v.combatStatsBtn = combatBtn
+
+	v.combatStatsFs = H.makeFS(combatBtn, 10, "regular", "CENTER")
+	v.combatStatsFs:SetAllPoints(combatBtn)
+	v.combatStatsFs:SetText("SP 0 | AP 0 | Hit +0% | Armor 0")
+	v.combatStatsFs:SetTextColor(0.72, 0.76, 0.82, 1)
+
+	H.layoutLeftPane(620)
 end
 
 function H.buildCompactStrip(v, T)
@@ -4552,17 +5226,59 @@ function H.buildRightPane(v, T)
 	v.table = S.tbl
 end
 
+function H.styleObsidianButton(btn, pal)
+	if not btn then return end
+	local T = H.getTheme()
+	local isCustom = T and type(T.IsCustomSkin) == "function" and T.IsCustomSkin()
+	local isLight = (pal and pal.mode == "light")
+	if isLight and not isCustom then
+		local plate = btn._mmPlate
+		if type(plate) == "table" then
+			plate._baseFill = { 0.14, 0.15, 0.19, 0.96 }
+			plate._baseStroke = { 0.42, 0.46, 0.56, 0.72 }
+			plate._hoverFill = { 0.22, 0.24, 0.30, 0.98 }
+			plate._pressedFill = { 0.10, 0.11, 0.14, 0.98 }
+			if plate.normal and plate.normal.SetColor then
+				plate.normal:SetColor(0.14, 0.15, 0.19, 0.96)
+			end
+			if plate.stroke and plate.stroke.SetColor then
+				plate.stroke:SetColor(0.42, 0.46, 0.56, 0.72)
+			end
+			if plate.hover and plate.hover.SetColor then
+				plate.hover:SetColor(1, 1, 1, 0.10)
+			end
+		end
+		if btn.fs and btn.fs.SetTextColor then
+			btn.fs:SetTextColor(0.95, 0.96, 0.98, 1)
+		end
+	end
+end
+
 function H.applyTheme()
 	local v = S.view
 	if not v then return end
 	local pal = H.getPalette()
-	for _, pane in ipairs({ v.leftPane, v.compactStrip, v.rightPane, v.modelStage }) do
+	for _, pane in ipairs({ v.leftPane, v.compactStrip, v.rightPane }) do
 		if pane and pane._card and pane._card.UpdateTheme then
 			pane._card:UpdateTheme()
 		end
 	end
+	if v.obsidianBg then
+		if v.obsidianBg.SetColor then
+			v.obsidianBg:SetColor(C.OBSIDIAN_BG[1], C.OBSIDIAN_BG[2], C.OBSIDIAN_BG[3], C.OBSIDIAN_BG[4])
+		elseif v.obsidianBg.SetColorTexture then
+			v.obsidianBg:SetColorTexture(C.OBSIDIAN_BG[1], C.OBSIDIAN_BG[2], C.OBSIDIAN_BG[3], C.OBSIDIAN_BG[4])
+		end
+	end
+	for _, s in ipairs({ v.leftHdrSep, v.statsSep }) do
+		if s and s.SetColorTexture then
+			s:SetColorTexture(0.16, 0.17, 0.21, 0.85)
+		end
+	end
+	H.styleObsidianButton(v.schoolBtn, pal)
+	H.styleObsidianButton(v.resetPreviewBtn, pal)
 	local sep = pal.separator or { 0.45, 0.45, 0.50, 0.35 }
-	for _, s in ipairs({ v.leftHdrSep, v.row1Sep, v.row2Sep }) do
+	for _, s in ipairs({ v.row1Sep, v.row2Sep }) do
 		if s and s.SetColorTexture then
 			s:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.35) * 0.65)
 		end
@@ -4576,8 +5292,9 @@ function H.applyTheme()
 	for _, cb in ipairs({ v.upgradesCheck }) do
 		if cb then H.paintCheckBox(cb) end
 	end
-	if v.charHeaderFs then H.setTextColor(v.charHeaderFs, H.goldInk(pal)) end
-	if v.powerReadoutFs then H.setTextColor(v.powerReadoutFs, pal.textSecondary or pal.text) end
+	if v.charSubFs then v.charSubFs:SetTextColor(0.92, 0.93, 0.96, 1) end
+	if v.powerReadoutFs then v.powerReadoutFs:SetTextColor(0.60, 0.64, 0.72, 1) end
+	if v.combatStatsFs then v.combatStatsFs:SetTextColor(0.72, 0.76, 0.82, 1) end
 	if v.compactPowerFs then H.setTextColor(v.compactPowerFs, H.goldInk(pal)) end
 	if v.enchantBannerFs then H.setTextColor(v.enchantBannerFs, H.goldInk(pal)) end
 	if v.previewFs then H.setTextColor(v.previewFs, { 0.98, 0.88, 0.45, 1 }) end
@@ -4859,7 +5576,7 @@ function A.ResetColumns()
 	H.refreshColumnPopover()
 end
 
-function A.Layout(w, _, deferScrollRefresh)
+function A.Layout(w, h, deferScrollRefresh)
 	local v = S.view
 	if not v then return end
 	local width = H.safeNum(w, nil) or (v.GetWidth and H.safeNum(v:GetWidth(), 0)) or 1080
@@ -4898,6 +5615,7 @@ function A.Layout(w, _, deferScrollRefresh)
 		if v.leftPane then
 			v.leftPane:Show()
 			v.leftPane:SetWidth(C.LEFT_PANE_W)
+			H.layoutLeftPane(h)
 		end
 		if v.rightPane then
 			v.rightPane:ClearAllPoints()
@@ -4999,8 +5717,18 @@ function A.Create(parent, ctx)
 		bisWeightBtn = v.bisWeightBtn,
 		wishlistClearBtn = v.wishlistClearBtn,
 		model = v.model,
+		modelStage = v.modelStage,
 		previewOverlay = v.previewOverlay,
 		previewFs = v.previewFs,
+		charHeaderFs = v.charHeaderFs,
+		charSubFs = v.charSubFs,
+		powerReadoutFs = v.powerReadoutFs,
+		compactSchoolBtn = v.compactSchoolBtn,
+		compactPowerFs = v.compactPowerFs,
+		statsPanel = v.statsPanel,
+		statTiles = v.statTiles,
+		combatStatsFs = v.combatStatsFs,
+		obsidianBg = v.obsidianBg,
 		leftPane = v.leftPane,
 		rightPane = v.rightPane,
 		compactStrip = v.compactStrip,
@@ -5010,13 +5738,25 @@ function A.Create(parent, ctx)
 	v._test = testHandles
 	A._test = testHandles
 
-	-- Strictly filtered GET_ITEM_INFO_RECEIVED listener (requestedItemIDs only, zero full rebuilds)
+	-- Strictly filtered GET_ITEM_INFO_RECEIVED + zero-rebuild live character stat events
 	if v.RegisterEvent then
 		pcall(v.RegisterEvent, v, "GET_ITEM_INFO_RECEIVED")
+		for evName in pairs(C.STAT_EVENTS) do
+			pcall(v.RegisterEvent, v, evName)
+		end
 	end
-	v:SetScript("OnEvent", function(_, event, itemID, success)
+	v:SetScript("OnEvent", function(_, event, arg1, arg2)
+		if C.STAT_EVENTS[event] then
+			if not H.isActive() then return end
+			if C.UNIT_STAT_EVENTS[event] and arg1 ~= nil then
+				if not H.readable(arg1) or arg1 ~= "player" then return end
+			end
+			H.updateCharacterStats()
+			return
+		end
 		if event ~= "GET_ITEM_INFO_RECEIVED" then return end
 		if not H.isActive() then return end
+		local itemID, success = arg1, arg2
 		if not H.readable(itemID) or not H.readable(success) then return end
 		if success ~= true or type(itemID) ~= "number" then return end
 		local id = floor(itemID)
