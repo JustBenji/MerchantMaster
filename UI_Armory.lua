@@ -249,6 +249,8 @@ S.bisSortCustomized = false
 S.selectedKey = nil
 S.previewLink = nil
 S.previewName = nil
+S.pendingPreviewItemID = nil
+S.modelUnitLoaded = false
 S.modelFacing = 0
 S.modelZoom = 1.0
 S.catalogSig = nil
@@ -268,7 +270,9 @@ S.dataEpoch = 0
 S.lastRightW = 748
 S.isCompact = false
 S.itemInfoPending = false
+S.liveStatRerenderPending = false
 S.requestedItemIDs = {}
+S.requestedLiveStatIDs = {}
 S.pendingItemInfoIDs = {}
 S.setRowsCache = nil
 S.enchantRowsCache = nil
@@ -1579,18 +1583,64 @@ end
 -- 3D PlayerModel Controls & Preview Helpers
 ---------------------------------------------------------------------------------------------------
 
-function H.refreshModelUnit()
-	local m = S.view and S.view.model
+function H.requestItemHydration(itemID)
+	local id = H.safeNum(itemID, nil)
+	if not id or id <= 0 then return false end
+	local fid = floor(id)
+	if S.requestedLiveStatIDs[fid] then return false end
+	S.requestedLiveStatIDs[fid] = true
+	H.noteRequestedItem(fid)
+	local cItem = _G.C_Item
+	if cItem and type(cItem.RequestLoadItemDataByID) == "function" then
+		pcall(cItem.RequestLoadItemDataByID, fid)
+	end
+	return true
+end
+
+function H.resolvePreviewLink(data)
+	if not data then return nil end
+	local id = H.safeNum(data.itemID, 0) or 0
+	local sfx = H.safeNum(data.suffixID, 0) or 0
+	if id > 0 and sfx == 0 and type(_G.GetItemInfo) == "function" then
+		local okG, _, fullLink = pcall(_G.GetItemInfo, floor(id))
+		if okG and H.readable(fullLink) and type(fullLink) == "string" and fullLink ~= "" then
+			return fullLink
+		end
+	end
+	return H.resolveItemString(data)
+end
+
+function H.applyActivePreview(m)
 	if not m then return end
-	H.callModel(m, "SetUnit", "player")
-	H.callModel(m, "SetFacing", S.modelFacing or 0)
-	H.callModel(m, "SetCamDistanceScale", S.modelZoom or 1.0)
 	if type(S.previewLinks) == "table" and #S.previewLinks > 0 then
 		for _, lnk in ipairs(S.previewLinks) do
 			H.callModel(m, "TryOn", lnk)
 		end
 	elseif S.previewLink and S.previewLink ~= "" then
 		H.callModel(m, "TryOn", S.previewLink)
+	end
+end
+
+function H.refreshModelUnit()
+	local m = S.view and S.view.model
+	if not m then return end
+	H.callModel(m, "SetUnit", "player")
+	S.modelUnitLoaded = true
+	H.callModel(m, "SetFacing", S.modelFacing or 0)
+	H.callModel(m, "SetCamDistanceScale", S.modelZoom or 1.0)
+	if (type(S.previewLinks) == "table" and #S.previewLinks > 0) or (S.previewLink and S.previewLink ~= "") then
+		local expectLinks, expectLink = S.previewLinks, S.previewLink
+		local afterFn = _G.C_Timer and _G.C_Timer.After
+		if type(afterFn) == "function" then
+			afterFn(0, function()
+				local mm = S.view and S.view.model
+				if mm and S.previewLinks == expectLinks and S.previewLink == expectLink then
+					H.applyActivePreview(mm)
+				end
+			end)
+		else
+			H.applyActivePreview(m)
+		end
 	end
 end
 
@@ -1621,19 +1671,27 @@ function H.previewItem(data)
 	local m = S.view and S.view.model
 	if data.kind == "set" and type(data.pieces) == "table" and #data.pieces > 0 then
 		local links = {}
-		if m then
-			H.callModel(m, "SetUnit", "player")
-		end
 		for _, piece in ipairs(data.pieces) do
-			local pLink = H.resolveItemString(piece)
+			local pLink = H.resolvePreviewLink(piece)
 			if pLink and pLink ~= "" then
 				links[#links + 1] = pLink
-				if m then H.callModel(m, "TryOn", pLink) end
 			end
 		end
+		if #links == 0 then return end
+		S.pendingPreviewItemID = nil
 		S.previewLinks = links
 		S.previewLink = links[1]
 		S.previewName = data.name or "Gear Set"
+		if m then
+			if not S.modelUnitLoaded then
+				H.refreshModelUnit()
+			else
+				if type(m.Dress) == "function" then
+					H.callModel(m, "Dress")
+				end
+				H.applyActivePreview(m)
+			end
+		end
 		if S.view and S.view.previewOverlay then S.view.previewOverlay:Show() end
 		if S.view and S.view.previewFs then
 			S.view.previewFs:SetText("Preview Set: " .. tostring(S.previewName))
@@ -1642,14 +1700,41 @@ function H.previewItem(data)
 		return
 	end
 
-	local link = H.resolveItemString(data)
+	local link = H.resolvePreviewLink(data)
 	if not link or link == "" then return end
 	S.previewLinks = nil
 	S.previewLink = link
 	S.previewName = data.name or link
+	local id = H.safeNum(data.itemID, 0) or 0
+	if id > 0 then
+		local fid = floor(id)
+		local cItem = _G.C_Item
+		if cItem and type(cItem.IsItemDataCachedByID) == "function" then
+			local okC, cached = pcall(cItem.IsItemDataCachedByID, fid)
+			if okC and H.readable(cached) and cached == false then
+				S.pendingPreviewItemID = fid
+				H.noteRequestedItem(fid)
+				if type(cItem.RequestLoadItemDataByID) == "function" then
+					pcall(cItem.RequestLoadItemDataByID, fid)
+				end
+			else
+				S.pendingPreviewItemID = nil
+			end
+		else
+			S.pendingPreviewItemID = nil
+		end
+	else
+		S.pendingPreviewItemID = nil
+	end
 	if m then
-		H.callModel(m, "SetUnit", "player")
-		H.callModel(m, "TryOn", link)
+		if not S.modelUnitLoaded then
+			H.refreshModelUnit()
+		else
+			if type(m.Dress) == "function" then
+				H.callModel(m, "Dress")
+			end
+			H.applyActivePreview(m)
+		end
 	end
 	if S.view and S.view.previewOverlay then S.view.previewOverlay:Show() end
 	if S.view and S.view.previewFs then
@@ -1659,6 +1744,7 @@ function H.previewItem(data)
 end
 
 function A.ResetPreview()
+	S.pendingPreviewItemID = nil
 	S.previewLinks = nil
 	S.previewLink = nil
 	S.previewName = nil
@@ -1666,8 +1752,13 @@ function A.ResetPreview()
 	S.modelZoom = 1.0
 	local m = S.view and S.view.model
 	if m then
-		H.callModel(m, "ClearModel")
-		H.callModel(m, "SetUnit", "player")
+		if S.modelUnitLoaded and type(m.Dress) == "function" then
+			H.callModel(m, "Dress")
+		else
+			H.callModel(m, "ClearModel")
+			H.callModel(m, "SetUnit", "player")
+			S.modelUnitLoaded = true
+		end
 		H.callModel(m, "SetFacing", 0)
 		H.callModel(m, "SetCamDistanceScale", 1.0)
 	end
@@ -2370,12 +2461,8 @@ function H.bindRow(r, data)
 
 		if data then
 			local rowItemID = H.safeNum(data.itemID, 0) or 0
-			if rowItemID > 0 and (type(data.name) ~= "string" or data.name == "" or data.name:sub(1, 6) == "Item #") then
-				local fid = floor(rowItemID)
-				H.noteRequestedItem(fid)
-				if _G.C_Item and type(_G.C_Item.RequestLoadItemDataByID) == "function" then
-					pcall(_G.C_Item.RequestLoadItemDataByID, fid)
-				end
+			if rowItemID > 0 and (data._needsLiveStats == true or type(data.name) ~= "string" or data.name == "" or data.name:sub(1, 6) == "Item #") then
+				H.requestItemHydration(rowItemID)
 			end
 			for _, col in ipairs(t.columns or {}) do
 				local cell = r.cellGroup.cellsByKey[col.key]
@@ -2465,6 +2552,43 @@ function H.refreshMatchingItemsInPlace(idSet)
 	if needDoll then
 		H.updatePaperDoll()
 	end
+	if S.pendingPreviewItemID and idSet[S.pendingPreviewItemID] then
+		local pid = S.pendingPreviewItemID
+		S.pendingPreviewItemID = nil
+		if S.view and S.view.model and S.previewLink then
+			if type(_G.GetItemInfo) == "function" then
+				local okG, gName, gLink = pcall(_G.GetItemInfo, pid)
+				if okG and H.readable(gLink) and type(gLink) == "string" and gLink ~= "" then
+					S.previewLink = gLink
+					if H.readable(gName) and type(gName) == "string" and gName ~= "" and S.previewName and S.previewName:sub(1, 6) == "Item #" then
+						S.previewName = gName
+						if S.view.previewFs then S.view.previewFs:SetText("Preview: " .. tostring(S.previewName)) end
+					end
+				end
+			end
+			if type(S.view.model.Dress) == "function" then
+				H.callModel(S.view.model, "Dress")
+			end
+			H.applyActivePreview(S.view.model)
+		end
+	end
+	local catRows = S.catalogResult and S.catalogResult.rows
+	local eng = ns.ArmoryEngine
+	local anyLiveChanged = false
+	if type(catRows) == "table" and eng and type(eng.RefreshRowLiveStats) == "function" then
+		local sk = H.resolveDefaultSchool()
+		local cf = H.getPlayerClass()
+		local pLv = H.getPlayerLevel()
+		for i = 1, #catRows do
+			local row = catRows[i]
+			local rid = row and H.safeNum(row.itemID, 0) or 0
+			if rid > 0 and idSet[floor(rid)] and (row._needsLiveStats == true or type(row.name) ~= "string" or row.name == "" or row.name:sub(1, 6) == "Item #") then
+				if eng.RefreshRowLiveStats(row, S.equipped, sk, cf, pLv) then
+					anyLiveChanged = true
+				end
+			end
+		end
+	end
 	if S.tbl and S.tbl.scrollBox and type(S.tbl.scrollBox.ForEachFrame) == "function" then
 		S.tbl.scrollBox:ForEachFrame(function(r)
 			local d = r.data
@@ -2481,7 +2605,11 @@ function H.refreshMatchingItemsInPlace(idSet)
 				end
 			end
 			if matched then
-				if id > 0 and type(_G.GetItemInfo) == "function" then
+				if id > 0 and eng and type(eng.RefreshRowLiveStats) == "function" and (d._needsLiveStats == true or type(d.name) ~= "string" or d.name == "" or d.name:sub(1, 6) == "Item #") then
+					if eng.RefreshRowLiveStats(d, S.equipped, H.resolveDefaultSchool(), H.getPlayerClass(), H.getPlayerLevel()) then
+						anyLiveChanged = true
+					end
+				elseif id > 0 and type(_G.GetItemInfo) == "function" then
 					local okG, itemName, itemLink, itemQuality, _, _, _, _, _, _, itemTex = pcall(_G.GetItemInfo, floor(id))
 					if okG and H.readable(itemName) and type(itemName) == "string" and itemName ~= "" then
 						if not d.name or d.name == "" or d.name:sub(1, 6) == "Item #" then
@@ -2507,6 +2635,25 @@ function H.refreshMatchingItemsInPlace(idSet)
 				H.bindRow(r, d)
 			end
 		end)
+	end
+	if anyLiveChanged then
+		if eng and type(eng.InvalidateFilterCache) == "function" and type(catRows) == "table" then
+			eng.InvalidateFilterCache(catRows)
+		end
+		if not S.liveStatRerenderPending then
+			local afterFn = _G.C_Timer and _G.C_Timer.After
+			if type(afterFn) == "function" then
+				S.liveStatRerenderPending = true
+				afterFn(0.25, function()
+					S.liveStatRerenderPending = false
+					if H.isActive() and S.view then
+						H.applyFiltersAndRender()
+					end
+				end)
+			else
+				H.applyFiltersAndRender()
+			end
+		end
 	end
 end
 
@@ -3422,6 +3569,16 @@ function H.applyFiltersAndRender()
 	end
 
 	S.displayedRows = rows
+	local reqCount = 0
+	for i = 1, min(25, #rows) do
+		if reqCount >= 20 then break end
+		local dr = rows[i]
+		if dr and dr._needsLiveStats == true and dr.itemID then
+			if H.requestItemHydration(dr.itemID) then
+				reqCount = reqCount + 1
+			end
+		end
+	end
 	H.updateEmptyText(pricedCount, search)
 	if type(t.setRows) == "function" then
 		t.setRows(rows)
@@ -3604,7 +3761,10 @@ function H.buildLeftPane(v, T)
 	end
 	v.modelStage = stage
 
-	local okM, model = pcall(_G.CreateFrame, "PlayerModel", nil, stage)
+	local okM, model = pcall(_G.CreateFrame, "DressUpModel", nil, stage)
+	if not okM or not model then
+		okM, model = pcall(_G.CreateFrame, "PlayerModel", nil, stage)
+	end
 	if not okM or not model then
 		model = _G.CreateFrame("Frame", nil, stage)
 	end
@@ -3641,7 +3801,9 @@ function H.buildLeftPane(v, T)
 			local okCur, curX = pcall(_G.GetCursorPosition)
 			local cx = okCur and H.safeNum(curX, nil) or nil
 			if cx and mf._dragLastX and cx ~= mf._dragLastX then
-				S.modelFacing = (S.modelFacing or 0) + (cx - mf._dragLastX) * 0.015
+				local scale = (mf.GetEffectiveScale and H.safeNum(mf:GetEffectiveScale(), 1)) or 1
+				if scale <= 0 then scale = 1 end
+				S.modelFacing = (S.modelFacing or 0) + ((cx - mf._dragLastX) / scale) * 0.015
 				mf._dragLastX = cx
 				H.callModel(mf, "SetFacing", S.modelFacing)
 			end

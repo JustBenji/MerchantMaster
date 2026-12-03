@@ -203,6 +203,8 @@ PROF_KEY_TO_SKILLLINE: Dict[str, int] = {
 }
 
 EXPLICIT_JUNK_ITEM_IDS: Set[int] = {12947, 24358, 20370}
+CLASSIC_ERA_FALLBACK_BUILD = "1.15.9.70576"
+CLASSIC_ERA_MAX_ID = 24999
 
 # Forever Level 60 combat rating divisors (used when converting Aura % to rating)
 RATING_PER_PCT = {
@@ -655,6 +657,15 @@ def build_armory_data(
     item_x_eff_rows = parse_csv_rows(load_csv_table("ItemXItemEffect", build, cdir, refresh=refresh, offline=offline, optional=True))
     item_eff_rows = parse_csv_rows(load_csv_table("ItemEffect", build, cdir, refresh=refresh, offline=offline, optional=True))
 
+    # Official Classic Era (1.15.9.70576) fallback DB2 tables for untouched Classic items (ID < 25,000)
+    # omitted from Forever's sparse export; optional on disk for offline checks once cached.
+    era_sparse_rows = parse_csv_rows(
+        load_csv_table("ItemSparse", CLASSIC_ERA_FALLBACK_BUILD, cdir, refresh=refresh, offline=offline, optional=True)
+    )
+    era_eff_rows = parse_csv_rows(
+        load_csv_table("ItemEffect", CLASSIC_ERA_FALLBACK_BUILD, cdir, refresh=refresh, offline=offline, optional=True)
+    )
+
     # Optional weapon DPS & stat scaling tables (graceful fallback if offline & uncached)
     dmg_1h_rows = parse_csv_rows(load_csv_table("ItemDamageOneHand", build, cdir, refresh=refresh, offline=offline, optional=True))
     dmg_1hc_rows = parse_csv_rows(load_csv_table("ItemDamageOneHandCaster", build, cdir, refresh=refresh, offline=offline, optional=True))
@@ -751,6 +762,14 @@ def build_armory_data(
     item_eff_map: Dict[int, Dict[str, str]] = {
         _safe_int(r.get("ID")): r for r in item_eff_rows
     }
+    sparse_era_db2: Dict[int, Dict[str, str]] = {
+        _safe_int(r.get("ID")): r for r in era_sparse_rows if _safe_int(r.get("ID")) > 0
+    }
+    eff_era_by_item: Dict[int, List[Dict[str, str]]] = defaultdict(list)
+    for r in era_eff_rows:
+        pid = _safe_int(r.get("ParentItemID"))
+        if pid > 0:
+            eff_era_by_item[pid].append(r)
 
     # Index ItemNameDescription & ItemBonus
     name_desc_map: Dict[int, str] = {
@@ -1172,6 +1191,105 @@ def build_armory_data(
                     "useText": "; ".join(tuse_parts),
                     "stats": tstats,
                 }
+        elif iid <= CLASSIC_ERA_MAX_ID and iid in sparse_era_db2:
+            esp = sparse_era_db2[iid]
+            flags0 = _safe_int(esp.get("Flags_0"))
+            q = _safe_int(esp.get("OverallQualityID"))
+            if (flags0 & 0x10) != 0 or q >= 6:
+                continue
+            name = _clean_field(esp.get("Display_lang") or "", "|")
+            if is_junk_name(name):
+                continue
+            ilvl = _safe_int(esp.get("ItemLevel"))
+            req_lv = _safe_int(esp.get("RequiredLevel"))
+            bonding = _safe_int(esp.get("Bonding"))
+            bop = 1 if bonding == 1 else 0
+            allow_class = _safe_int(esp.get("AllowableClass"), -1)
+            set_id = _safe_int(esp.get("ItemSet"))
+            prof_skill = _safe_int(esp.get("RequiredSkill"))
+            prof_req = _safe_int(esp.get("RequiredSkillRank"))
+            delay = _safe_int(esp.get("ItemDelay"))
+
+            if iid in ATIESH_CLASS_MASK:
+                allow_class = ATIESH_CLASS_MASK[iid]
+            elif set_id in TIER3_SET_CLASS_MASK:
+                allow_class = TIER3_SET_CLASS_MASK[set_id]
+
+            estats: Dict[str, Any] = {}
+            direct_pairs: List[Tuple[int, int]] = []
+            for i in range(10):
+                st_id = _safe_int(esp.get(f"StatModifier_bonusStat_{i}"), -1)
+                amt = _safe_int(esp.get(f"StatModifier_bonusAmount_{i}"))
+                if st_id >= 0 and amt != 0:
+                    direct_pairs.append((st_id, amt))
+            if direct_pairs:
+                apply_direct_stat_pairs(direct_pairs, estats)
+
+            era_equip_spells: List[int] = []
+            has_desc_eq = False
+            era_use_parts: List[str] = []
+            for er in eff_era_by_item.get(iid, []):
+                tr = _safe_int(er.get("TriggerType"))
+                esid = _safe_int(er.get("SpellID"))
+                if esid <= 0:
+                    continue
+                if tr == 1:  # ON_EQUIP
+                    era_equip_spells.append(esid)
+                    if (spell_desc_map.get(esid) or "").strip():
+                        has_desc_eq = True
+                elif tr == 0 and not era_use_parts:  # ON_USE
+                    desc = format_spell_desc(
+                        esid, spell_desc_map.get(esid, ""), spell_effects_by_spell, spell_duration_ms_by_spell
+                    )
+                    if desc:
+                        era_use_parts.append(desc if desc.lower().startswith("use:") else f"Use: {desc}")
+
+            for esid in era_equip_spells:
+                if has_desc_eq and not (spell_desc_map.get(esid) or "").strip():
+                    continue
+                apply_spell_auras(esid, spell_effects_by_spell, estats)
+
+            # Weapon DPS from Classic Era min/max/delay
+            if cid == 2 and delay > 0:
+                min_dmg = _safe_float(esp.get("MinDamage_0"))
+                max_dmg = _safe_float(esp.get("MaxDamage_0"))
+                if max_dmg > 0:
+                    avg_dps = ((min_dmg + max_dmg) / 2.0) / (delay / 1000.0)
+                    if avg_dps > 0:
+                        dps_key = "wandDps" if sub == 19 else "dps"
+                        estats[dps_key] = round(avg_dps, 1)
+
+            # Guard against bogus QA stats > 500
+            if any(
+                k not in ("dps", "wandDps") and isinstance(v, (int, float)) and v > 500
+                for k, v in estats.items()
+            ):
+                continue
+
+            use_text = "; ".join(era_use_parts) if era_use_parts else extract_item_use_text(iid)
+            if q < 2 and not estats and not use_text and set_id == 0:
+                continue
+
+            armory_items[iid] = {
+                "id": iid,
+                "name": name,
+                "reqLv": req_lv,
+                "ilvl": ilvl,
+                "q": q,
+                "cid": cid,
+                "sub": sub,
+                "inv": inv,
+                "equipLoc": INVENTORY_TYPE_TO_EQUIPLOC.get(inv, ""),
+                "bop": bop,
+                "allowClass": allow_class,
+                "icon": icon,
+                "setID": set_id,
+                "profSkill": prof_skill,
+                "profReq": prof_req,
+                "dynFlags": 3,
+                "useText": use_text,
+                "stats": estats,
+            }
 
     # Build item -> suffix pool map (deduped by unique pool tuples)
     pool_index_by_tuple: Dict[Tuple[int, ...], int] = {}
@@ -1718,6 +1836,20 @@ def verify_armory_data(
     for f_eid in (7655, 7645, 7940, 7941, 7942, 7943):
         expect(ench_by_id.get(f_eid, {}).get("prof") == "enchanting", f"Forever enchant {f_eid} missing prof=enchanting")
 
+    # Classic Era (1.15.9.70576) fallback coverage for untouched Classic epics & SoD exclusion
+    it_873 = armory_items.get(873)
+    expect(it_873 is not None, "Missing 873 Staff of Jordan")
+    if it_873:
+        expect(it_873["name"] == "Staff of Jordan", f"873 name={it_873['name']!r}")
+        expect(it_873["q"] == 4 and it_873["reqLv"] == 35 and it_873["ilvl"] == 40, f"873 meta={it_873}")
+        expect(it_873["bop"] == 0 and it_873["dynFlags"] == 3, f"873 flags={it_873}")
+        expect(it_873["stats"].get("sp", 0) >= 26, f"873 sp={it_873['stats'].get('sp')} < 26")
+    for era_id in (18842, 19356, 1980, 942, 2244, 14551):
+        expect(era_id in armory_items and armory_items[era_id]["dynFlags"] == 3,
+               f"Missing Classic Era fallback item {era_id}")
+    sod_leaks = [iid for iid, it in armory_items.items() if 200000 <= iid <= 249999 and it.get("dynFlags") == 3]
+    expect(not sod_leaks, f"SoD items leaked into Classic Era fallback: {sod_leaks[:10]}")
+
     if failures:
         raise RuntimeError("ArmoryData verification FAILED:\n  - " + "\n  - ".join(failures))
 
@@ -1980,6 +2112,7 @@ local setsLoaded = false
 local enchantsLoaded = false
 local stepStage = 1
 local stepChunkIdx = 1
+local stepArrLen = nil
 local stepTotalChunks = 0
 local stepDoneChunks = 0
 local rppByIlvl = {}
@@ -2623,30 +2756,40 @@ local function decodeStep(budgetMs, syncAll)
 			arr, fn = RAW_CRAFT_POOLS, decodeCraftPoolChunk
 		end
 
-		if not arr or stepChunkIdx > #arr then
-			if stepStage == 1 then RAW_RPP = nil
-			elseif stepStage == 2 then RAW_ITEMS = nil
-			elseif stepStage == 3 then RAW_CRAFT_POOLS = nil
-			end
+		if not arr then
+			stepArrLen = nil
 			stepStage = stepStage + 1
 			stepChunkIdx = 1
 		else
-			local chunk = arr[stepChunkIdx]
-			arr[stepChunkIdx] = nil
-			stepChunkIdx = stepChunkIdx + 1
-			if chunk then
-				fn(chunk)
+			if stepArrLen == nil then
+				stepArrLen = #arr
 			end
-			stepDoneChunks = stepDoneChunks + 1
-			chunksThisStep = chunksThisStep + 1
+			if stepChunkIdx > stepArrLen then
+				if stepStage == 1 then RAW_RPP = nil
+				elseif stepStage == 2 then RAW_ITEMS = nil
+				elseif stepStage == 3 then RAW_CRAFT_POOLS = nil
+				end
+				stepArrLen = nil
+				stepStage = stepStage + 1
+				stepChunkIdx = 1
+			else
+				local chunk = arr[stepChunkIdx]
+				arr[stepChunkIdx] = nil
+				stepChunkIdx = stepChunkIdx + 1
+				if chunk then
+					fn(chunk)
+				end
+				stepDoneChunks = stepDoneChunks + 1
+				chunksThisStep = chunksThisStep + 1
 
-			if not syncAll then
-				if hasProfiler then
-					if (_G.debugprofilestop() - startMs) >= budgetMs then
+				if not syncAll then
+					if hasProfiler then
+						if (_G.debugprofilestop() - startMs) >= budgetMs then
+							return false, mmin(0.99, stepDoneChunks / stepTotalChunks)
+						end
+					elseif chunksThisStep >= maxNoProfChunks then
 						return false, mmin(0.99, stepDoneChunks / stepTotalChunks)
 					end
-				elseif chunksThisStep >= maxNoProfChunks then
-					return false, mmin(0.99, stepDoneChunks / stepTotalChunks)
 				end
 			end
 		end

@@ -43,6 +43,7 @@ local pruneActive = {}        -- [econKey] = true while chunked prune is pending
 local activeReplicateEcon = nil
 local activeReplicateMap = nil
 local lastReplicateSig = nil
+local pendingItemLoadCb = nil
 
 ---------------------------------------------------------------------------------------------------
 -- Secret-Value & Type Guards (always read globals dynamically for test & runtime safety)
@@ -331,11 +332,19 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Initialization & Economy Table Access
 ---------------------------------------------------------------------------------------------------
+local function stopPendingItemLoads()
+	pendingItemLoadCb = nil
+	if replicateFrame and type(replicateFrame.UnregisterEvent) == "function" then
+		pcall(replicateFrame.UnregisterEvent, replicateFrame, "GET_ITEM_INFO_RECEIVED")
+	end
+end
+
 local function cancelAsyncWork()
 	drainToken = drainToken + 1
 	drainActive = false
 	activeReplicateEcon = nil
 	activeReplicateMap = nil
+	stopPendingItemLoads()
 	commitToken = commitToken + 1
 	pruneToken = pruneToken + 1
 	pruneActive = {}
@@ -745,6 +754,29 @@ local function cancelReplicateDrain()
 	drainActive = false
 	activeReplicateEcon = nil
 	activeReplicateMap = nil
+	stopPendingItemLoads()
+end
+
+local function hasRandomSuffixPool(itemID)
+	local ad = tableValue(ns.ArmoryData)
+	if ad and type(ad.GetItemSuffixPool) == "function" then
+		local ok, pool = pcall(ad.GetItemSuffixPool, itemID)
+		if ok and pool ~= nil then
+			return true
+		end
+	end
+	return false
+end
+
+local function recordDirectBasePrice(itemID, copper)
+	local vKey = ArmoryDB.MakeKey(itemID, 0, 0)
+	if not vKey or not activeReplicateMap then return false end
+	copper = math.floor(copper)
+	local prev = activeReplicateMap[vKey]
+	if not prev or copper < prev then
+		activeReplicateMap[vKey] = copper
+	end
+	return true
 end
 
 local function computeReplicateSampleHash(cah, numItems)
@@ -805,7 +837,74 @@ local function startReplicateDrain()
 	activeReplicateMap = {}
 
 	local idx = 0
-	local unresolvedLinks = 0
+	local pendingLinks = {}
+	local requestedIDs = {}
+	local pendingFinished = false
+	local LOAD_DEADLINE_SEC = 5.0
+
+	local function finalizeDrain(unresolvedCount)
+		if pendingFinished or myToken ~= drainToken or not drainActive then return end
+		pendingFinished = true
+		local collected = activeReplicateMap
+		cancelReplicateDrain()
+		local isPartial = (collected == nil) or (next(collected) == nil) or ((unresolvedCount or 0) > 0)
+		if collected and next(collected) ~= nil then
+			commitMinMapAsync(econ, collected, isPartial, sig)
+		end
+	end
+
+	local function awaitPendingLinks()
+		local timer = tableValue(_G.C_Timer)
+		if not (timer and type(timer.After) == "function") then
+			finalizeDrain(#pendingLinks)
+			return
+		end
+		local getTimeFn = readable(_G.GetTime) and _G.GetTime or nil
+		local startWait = (type(getTimeFn) == "function") and safeNumber(select(2, pcall(getTimeFn))) or 0
+		local ticks = 0
+		local resolveQueued = false
+
+		local function resolvePending()
+			if pendingFinished or myToken ~= drainToken or not drainActive then return end
+			if inCombat() or resolveEconKey(nil) ~= econ then
+				cancelReplicateDrain()
+				return
+			end
+			ticks = ticks + 1
+			local left = {}
+			for i = 1, #pendingLinks do
+				local entry = pendingLinks[i]
+				local okL, rawLink = pcall(getLink, entry.idx)
+				local safeLink = okL and safeString(rawLink) or nil
+				if safeLink and safeLink ~= "" then
+					ArmoryDB.IngestReplicateRow(safeLink, entry.bp, nil, econ)
+				else
+					left[#left + 1] = entry
+				end
+			end
+			pendingLinks = left
+			local nowT = (type(getTimeFn) == "function") and safeNumber(select(2, pcall(getTimeFn))) or nil
+			local expired = (nowT and startWait and (nowT - startWait) >= LOAD_DEADLINE_SEC) or (ticks >= 12)
+			if #pendingLinks == 0 or expired then
+				finalizeDrain(#pendingLinks)
+			end
+		end
+
+		if replicateFrame and type(replicateFrame.RegisterEvent) == "function" then
+			pcall(replicateFrame.RegisterEvent, replicateFrame, "GET_ITEM_INFO_RECEIVED")
+			pendingItemLoadCb = function()
+				if pendingFinished or resolveQueued or myToken ~= drainToken or not drainActive then return end
+				resolveQueued = true
+				timer.After(0.2, function()
+					resolveQueued = false
+					resolvePending()
+				end)
+			end
+		end
+		timer.After(0.5, resolvePending)
+		timer.After(LOAD_DEADLINE_SEC + 0.05, resolvePending)
+	end
+
 	local function step()
 		if myToken ~= drainToken or not drainActive then return end
 		if inCombat() or resolveEconKey(nil) ~= econ then
@@ -818,20 +917,28 @@ local function startReplicateDrain()
 		local processedThisTick = 0
 
 		while idx < numItems do
-			local okI, _, _, _, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID, hasAllInfo = pcall(getInfo, idx)
+			local okI, _, _, _, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = pcall(getInfo, idx)
 			if okI then
 				local bp = safeNumber(buyout)
 				local iid = safeNumber(itemID)
 				if bp and bp > 0 and iid and iid > 0 and isTrackableEquipment(iid) then
-					if readable(hasAllInfo) and hasAllInfo == false then
-						unresolvedLinks = unresolvedLinks + 1
-					end
+					local cleanID = math.floor(iid)
 					local okL, rawLink = pcall(getLink, idx)
 					local safeLink = okL and safeString(rawLink) or nil
 					if safeLink and safeLink ~= "" then
 						ArmoryDB.IngestReplicateRow(safeLink, bp, nil, econ)
+					elseif hasRandomSuffixPool(cleanID) then
+						pendingLinks[#pendingLinks + 1] = { idx = idx, iid = cleanID, bp = math.floor(bp) }
+						if not requestedIDs[cleanID] then
+							requestedIDs[cleanID] = true
+							local cItem = tableValue(_G.C_Item)
+							local reqFn = cItem and readable(cItem.RequestLoadItemDataByID) and cItem.RequestLoadItemDataByID or nil
+							if type(reqFn) == "function" then
+								pcall(reqFn, cleanID)
+							end
+						end
 					else
-						unresolvedLinks = unresolvedLinks + 1
+						recordDirectBasePrice(cleanID, bp)
 					end
 				end
 			end
@@ -855,13 +962,10 @@ local function startReplicateDrain()
 			else
 				step()
 			end
+		elseif #pendingLinks > 0 then
+			awaitPendingLinks()
 		else
-			local collected = activeReplicateMap
-			cancelReplicateDrain()
-			local isPartial = (collected == nil) or (next(collected) == nil) or (unresolvedLinks > 0)
-			if collected and next(collected) ~= nil then
-				commitMinMapAsync(econ, collected, isPartial, sig)
-			end
+			finalizeDrain(0)
 		end
 	end
 
@@ -898,6 +1002,9 @@ function ArmoryDB.InstallPassiveReplicateListener()
 			cancelAsyncWork()
 		elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
 			startReplicateDrain()
+		elseif event == "GET_ITEM_INFO_RECEIVED" then
+			local cb = pendingItemLoadCb
+			if cb then cb() end
 		end
 	end)
 	return true

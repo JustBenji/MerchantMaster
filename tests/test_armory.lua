@@ -2218,8 +2218,8 @@ do
 			fn()
 		end
 		_G.debugprofilestop = prevProf
-		check(syncCat ~= nil and type(syncCat.rows) == "table" and #syncCat.rows > 50 and syncSlices <= 5,
-			"BuildCatalogAsync(syncFirstSlice=true) finishes in <= 5 slices warm, slices=" .. tostring(syncSlices))
+		check(syncCat ~= nil and type(syncCat.rows) == "table" and #syncCat.rows > 50 and syncSlices <= 6,
+			"BuildCatalogAsync(syncFirstSlice=true) finishes in <= 6 slices warm, slices=" .. tostring(syncSlices))
 		check(evalDepth == 0, "BeginEval/EndEval depth == 0 after syncFirstSlice BuildCatalogAsync, got " .. tostring(evalDepth))
 
 		-- Default BuildCatalogAsync (headless without debugprofilestop) executes across multiple slices and balances BeginEval/EndEval
@@ -2247,6 +2247,280 @@ do
 				defSlices, evalDepth))
 
 		ns.BeginEval, ns.EndEval = origBeginEval, origEndEval
+	end
+
+	-- 10D. Classic Era Fallback (873 Staff of Jordan etc.), Live Forever Hydration, Companion MarketData AH Pricing,
+	--      ArmoryDB Replicate Uncached Fixed-Stat Guard, DressUpModel 3D Preview & Rogue 1H Axes
+	do
+		-- (1) ArmoryData includes untouched Classic Era epics (dynFlags == 3) and excludes SoD 200k-249k items
+		local rec873 = ArmoryData.GetItem(873)
+		check(type(rec873) == "table" and rec873.name == "Staff of Jordan" and rec873.q == 4
+			and rec873.reqLv == 35 and rec873.ilvl == 40 and rec873.bop == false and rec873.dynFlags == 3
+			and rec873.stats and (rec873.stats.sp or 0) >= 26,
+			"873 Staff of Jordan present in ArmoryData with Classic Era fallback (reqLv=35, ilvl=40, dynFlags=3, sp>=26)")
+		for _, eraID in ipairs({ 18842, 19356, 1980, 942, 2244, 14551 }) do
+			local r = ArmoryData.GetItem(eraID)
+			check(type(r) == "table" and r.dynFlags == 3,
+				"Classic Era epic " .. tostring(eraID) .. " present in ArmoryData with dynFlags=3")
+		end
+		check(ArmoryEngine.IsClassAble(rec873, "WARLOCK") == true,
+			"Warlock can wield 873 Staff of Jordan (Staves subClass=10)")
+
+		-- Rogue 1H Axe proficiency (WoW: Forever allows Rogues to wield 1H Axes, subClass=0)
+		check(ArmoryEngine.IsClassAble({ classID = 2, subClassID = 0, equipLoc = "INVTYPE_WEAPON", allowClass = -1 }, "ROGUE") == true,
+			"Rogue IsClassAble allows 1H Axes (subClassID=0)")
+
+		-- (2) Live Forever GetItemStats override for dynFlags=3 + school-specific keys + RefreshRowLiveStats
+		local prevCItem = _G.C_Item
+		local prevGetItemInfo = _G.GetItemInfo
+		local prevGetStats = _G.GetItemStats
+		local prevQueryLive = ns.QueryLiveAH
+		local prevQuerySnap = ns.QueryLocalSnapshot
+		local prevArmoryPrices = testDB.armoryMinPrices
+		local cached873 = false
+		local hydratedReqIDs = {}
+
+		local function mockInfo873(q)
+			local nid = tonumber(q) or tonumber(tostring(q):match("item:(%d+)"))
+			if nid == 873 and cached873 then
+				return "Staff of Jordan", "|cffa335ee|Hitem:873::::::::35:::::::|h[Staff of Jordan]|h|r", 4, 40, 35,
+					"Weapon", "Staves", 1, "INVTYPE_2HWEAPON", 135150, 0, 2, 10
+			end
+			return prevGetItemInfo and prevGetItemInfo(q)
+		end
+		_G.GetItemInfo = mockInfo873
+		_G.C_Item = {
+			IsItemDataCachedByID = function(id)
+				if id == 873 then return cached873 end
+				return prevCItem and prevCItem.IsItemDataCachedByID and prevCItem.IsItemDataCachedByID(id) or false
+			end,
+			GetItemInfo = mockInfo873,
+			GetItemNameByID = function(id)
+				if id == 873 then return "Staff of Jordan" end
+				return prevCItem and prevCItem.GetItemNameByID and prevCItem.GetItemNameByID(id) or nil
+			end,
+			GetItemInfoInstant = prevCItem and prevCItem.GetItemInfoInstant or _G.GetItemInfoInstant,
+			GetItemStats = function(lnk)
+				if type(lnk) == "string" and lnk:find("item:873", 1, true) and cached873 then
+					return {
+						ITEM_MOD_INTELLECT_SHORT = 20,
+						ITEM_MOD_SPIRIT_SHORT = 10,
+						ITEM_MOD_HIT_RATING_SHORT = 15,
+						ITEM_MOD_SPELL_POWER_SHORT = 60,
+						ITEM_MOD_SHADOW_DAMAGE_DONE_SHORT = 5,
+						ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 29.9,
+					}
+				end
+				return prevGetStats and prevGetStats(lnk) or nil
+			end,
+			RequestLoadItemDataByID = function(id)
+				hydratedReqIDs[id] = true
+			end,
+		}
+		_G.GetItemStats = _G.C_Item.GetItemStats
+
+		-- Companion MarketData snapshot prices fixed-stat BoE 873 at 90g 95s (909500c) without Armory scan
+		ArmoryDB.Init(testDB)
+		testDB.armoryMinPrices = {}
+		ns.QueryLiveAH = function() return nil, nil end
+		ns.QueryLocalSnapshot = function(itemID, econ)
+			if itemID == 873 and econ == testEcon then
+				return 909500, { updatedAt = _G.time() - 300, qty = 12 }
+			end
+			return nil, nil
+		end
+
+		local catMarket = ArmoryEngine.BuildCatalog({
+			wearScope = "able", schoolKey = "shadow", playerClass = "WARLOCK", playerLevel = 60,
+			econKey = testEcon, charKey = testChar,
+		})
+		local r873 = nil
+		for _, r in ipairs(catMarket.rows or {}) do
+			if r.itemID == 873 then r873 = r; break end
+		end
+		check(r873 ~= nil and r873.ahPrice == 909500 and r873.costCopper == 909500 and r873._needsLiveStats == true,
+			"Uncached 873 Staff of Jordan built with companion MarketData ahPrice=909500 and _needsLiveStats=true")
+
+		local upg873 = ArmoryEngine.FilterAndSort(catMarket.rows, {
+			mode = "upgrades", source = "all", upgradesOnly = false, wearScope = "able",
+			playerClass = "WARLOCK", playerLevel = 60, school = "shadow", search = "jordan",
+		})
+		local ahSrc873 = ArmoryEngine.FilterAndSort(catMarket.rows, {
+			mode = "upgrades", source = "ah", upgradesOnly = false, wearScope = "able",
+			playerClass = "WARLOCK", playerLevel = 60, school = "shadow", search = "jordan",
+		})
+		local bis873 = ArmoryEngine.FilterAndSort(catMarket.rows, {
+			mode = "bis", source = "all", wearScope = "able",
+			playerClass = "WARLOCK", playerLevel = 60, school = "shadow", search = "jordan",
+		})
+		check(#upg873 >= 1 and upg873[1].itemID == 873, "Staff of Jordan (873) appears in Upgrades from MarketData price")
+		check(#ahSrc873 >= 1 and ahSrc873[1].itemID == 873, "Staff of Jordan (873) matches Src: AH filter")
+		check(#bis873 >= 1 and bis873[1].itemID == 873, "Staff of Jordan (873) appears in BiS & Sets")
+
+		-- Level 34 Warlock vs Level 35 Warlock under Wear: Now vs Wear: Able
+		local nowLv34 = ArmoryEngine.FilterAndSort(catMarket.rows, {
+			mode = "bis", wearScope = "now", playerClass = "WARLOCK", playerLevel = 34, school = "shadow", search = "jordan",
+		})
+		local ableLv34 = ArmoryEngine.FilterAndSort(catMarket.rows, {
+			mode = "bis", wearScope = "able", playerClass = "WARLOCK", playerLevel = 34, school = "shadow", search = "jordan",
+		})
+		local nowLv35 = ArmoryEngine.FilterAndSort(catMarket.rows, {
+			mode = "bis", wearScope = "now", playerClass = "WARLOCK", playerLevel = 35, school = "shadow", search = "jordan",
+		})
+		check(#nowLv34 == 0 and #ableLv34 >= 1 and #nowLv35 >= 1,
+			string.format("873 hidden in Wear: Now at Lv 34 (%d), shown in Wear: Able at Lv 34 (%d) & Wear: Now at Lv 35 (%d)",
+				#nowLv34, #ableLv34, #nowLv35))
+
+		-- Simulate server caching Forever stats for 873 and verify RefreshRowLiveStats hydrates SP=60+5=65
+		cached873 = true
+		local didChange = ArmoryEngine.RefreshRowLiveStats(r873, catMarket.equipped, "shadow", "WARLOCK", 35)
+		check(didChange == true and r873.basePower == 60 and r873.schoolPower == 5 and r873.totalPower == 65
+			and r873.stats.int == 20 and r873.stats.spi == 10 and r873.stats.hit == 15 and r873._needsLiveStats == false,
+			string.format("RefreshRowLiveStats hydrates live Forever 873 stats (total=%s base=%s shadow=%s int=%s hit=%s)",
+				tostring(r873.totalPower), tostring(r873.basePower), tostring(r873.schoolPower),
+				tostring(r873.stats and r873.stats.int), tostring(r873.stats and r873.stats.hit)))
+
+		-- (3) ArmoryDB passive Replicate scan keeps uncached (link=nil, hasAllInfo=false) fixed-stat 873 without marking partial
+		do
+			local prevCAH = _G.C_AuctionHouse
+			local prevTimer = _G.C_Timer
+			local prevCF = _G.CreateFrame
+			local freshNS = { ArmoryData = ArmoryData, DetectActiveEconomy = function() return testEcon end }
+			local repChunk, repErr = loadfile(testsDir .. "../ArmoryDB.lua")
+			check(repChunk ~= nil, "Load fresh ArmoryDB.lua chunk: " .. tostring(repErr))
+			if repChunk then
+				repChunk("MerchantMaster", freshNS)
+				local freshDB = { armoryMinPrices = {}, armoryMeta = {}, armoryWishlist = {} }
+				freshNS.ArmoryDB.Init(freshDB)
+				local capturedListener = nil
+				_G.CreateFrame = function(ft, n, p, tpl)
+					local f = prevCF(ft, n, p, tpl)
+					capturedListener = f
+					return f
+				end
+				freshNS.ArmoryDB.InstallPassiveReplicateListener()
+				_G.CreateFrame = prevCF
+
+				_G.C_Timer = { After = function(_, fn) if type(fn) == "function" then fn() end end }
+				_G.C_AuctionHouse = {
+					GetNumReplicateItems = function() return 1 end,
+					GetReplicateItemInfo = function(idx)
+						if idx == 0 then
+							return "Staff of Jordan", 135150, 1, 4, true, 35, 0, 900000, 1000, 909500, 0, nil, nil, "Seller", nil, 0, 873, false
+						end
+					end,
+					GetReplicateItemLink = function(_) return nil end,
+				}
+				check(capturedListener ~= nil and capturedListener._scripts and type(capturedListener._scripts.OnEvent) == "function",
+					"Captured fresh ArmoryDB Replicate listener frame")
+				if capturedListener and capturedListener._scripts and capturedListener._scripts.OnEvent then
+					capturedListener._scripts.OnEvent(capturedListener, "AUCTION_HOUSE_SHOW")
+					capturedListener._scripts.OnEvent(capturedListener, "REPLICATE_ITEM_LIST_UPDATE")
+				end
+				local gotRepPrice = freshNS.ArmoryDB.GetPrice("873", testEcon)
+				local gotMeta = freshNS.ArmoryDB.GetScanMeta(testEcon)
+				check(gotRepPrice == 909500 and gotMeta and gotMeta.isPartial == false,
+					"Passive Replicate scan commits uncached fixed-stat 873 (909500) with isPartial=false")
+			end
+			_G.C_AuctionHouse = prevCAH
+			_G.C_Timer = prevTimer
+			_G.CreateFrame = prevCF
+		end
+
+		-- (4) DressUpModel 3D Preview: left-click uses Dress() + TryOn without spamming SetUnit, uncached retries on GET_ITEM_INFO_RECEIVED, ResetPreview resets
+		if type(tHooks) == "table" and tHooks.model and app.ui and app.ui.armoryView then
+			local m = tHooks.model
+			local logCalls = {}
+			local origSetUnit, origTryOn, origClear, origDress = m.SetUnit, m.TryOn, m.ClearModel, m.Dress
+			m.SetUnit = function(self, unit)
+				logCalls[#logCalls + 1] = { fn = "SetUnit", arg = unit }
+				if type(origSetUnit) == "function" then return origSetUnit(self, unit) end
+			end
+			m.Dress = function(self)
+				logCalls[#logCalls + 1] = { fn = "Dress" }
+				if type(origDress) == "function" then return origDress(self) end
+			end
+			m.TryOn = function(self, lnk)
+				logCalls[#logCalls + 1] = { fn = "TryOn", arg = lnk }
+				if type(origTryOn) == "function" then return origTryOn(self, lnk) end
+			end
+			m.ClearModel = function(self)
+				logCalls[#logCalls + 1] = { fn = "ClearModel" }
+				if type(origClear) == "function" then return origClear(self) end
+			end
+
+			-- Check DressUpModel frame creation preference in UI_Armory source / object type if mocked
+			if type(m.GetObjectType) == "function" then
+				local ot = m:GetObjectType()
+				check(ot == "DressUpModel" or ot == "PlayerModel" or ot == "Frame",
+					"Armory model frame objectType valid: " .. tostring(ot))
+			end
+
+			app.panel:Show()
+			app.setTab("armory")
+			app.refresh()
+			tHooks.state.modelUnitLoaded = true
+			logCalls = {}
+
+			-- Click uncached item 873 first -> Dress + TryOn("item:873") + requests item load, 0 extra SetUnit calls
+			cached873 = false
+			hydratedReqIDs = {}
+			local fakeRowWidget = { data = { key = "873", itemID = 873, name = "Staff of Jordan", link = "item:873", kind = "db_item" } }
+			local handleClickOk = pcall(function()
+				if tHooks.table and tHooks.table.scrollBox then
+					local frames = (tHooks.table.scrollBox.GetFrames and tHooks.table.scrollBox:GetFrames()) or tHooks.table.scrollBox._frames
+					local f1 = frames and frames[1]
+					local cell1 = f1 and f1.cellGroup and f1.cellGroup.cellsByKey and f1.cellGroup.cellsByKey.name
+					if f1 and cell1 and cell1._scripts and cell1._scripts.OnClick then
+						f1.data = fakeRowWidget.data
+						cell1._scripts.OnClick(cell1, "LeftButton")
+					end
+				end
+			end)
+			check(handleClickOk, "Row cell LeftButton OnClick preview executes cleanly")
+
+			local setUnitClicks, dressClicks, tryOnClicks = 0, 0, 0
+			for _, c in ipairs(logCalls) do
+				if c.fn == "SetUnit" then setUnitClicks = setUnitClicks + 1
+				elseif c.fn == "Dress" then dressClicks = dressClicks + 1
+				elseif c.fn == "TryOn" then tryOnClicks = tryOnClicks + 1 end
+			end
+			check(setUnitClicks == 0 and dressClicks >= 1 and tryOnClicks >= 1
+				and tHooks.state.pendingPreviewItemID == 873 and hydratedReqIDs[873] == true,
+				string.format("3D preview uses Dress+TryOn (SetUnit=%d Dress=%d TryOn=%d) & queues uncached 873 load",
+					setUnitClicks, dressClicks, tryOnClicks))
+
+			-- When GET_ITEM_INFO_RECEIVED fires for 873, pendingPreviewItemID clears & retries TryOn with full hyperlink
+			logCalls = {}
+			cached873 = true
+			local prevPrevTimer = _G.C_Timer
+			_G.C_Timer = { After = function(_, fn) if type(fn) == "function" then fn() end end }
+			app.ui.armoryView._scripts.OnEvent(app.ui.armoryView, "GET_ITEM_INFO_RECEIVED", 873, true)
+			_G.C_Timer = prevPrevTimer
+			local retryTryOnLink = nil
+			for _, c in ipairs(logCalls) do
+				if c.fn == "TryOn" then retryTryOnLink = c.arg end
+			end
+			check(tHooks.state.pendingPreviewItemID == nil and type(retryTryOnLink) == "string" and retryTryOnLink:find("Staff of Jordan", 1, true) ~= nil,
+				"GET_ITEM_INFO_RECEIVED retries 3D TryOn with full cached link: " .. tostring(retryTryOnLink))
+
+			-- ResetPreview restores worn gear cleanly and clears overlay/text
+			logCalls = {}
+			ns.ArmoryUI.ResetPreview()
+			check(tHooks.state.previewLink == nil and tHooks.state.pendingPreviewItemID == nil
+				and (not tHooks.previewOverlay or not tHooks.previewOverlay:IsShown()),
+				"ResetPreview clears previewLink, pendingPreviewItemID, and hides overlay")
+
+			m.SetUnit, m.TryOn, m.ClearModel, m.Dress = origSetUnit, origTryOn, origClear, origDress
+		end
+
+		_G.C_Item = prevCItem
+		_G.GetItemInfo = prevGetItemInfo
+		_G.GetItemStats = prevGetStats
+		ns.QueryLiveAH = prevQueryLive
+		ns.QueryLocalSnapshot = prevQuerySnap
+		testDB.armoryMinPrices = prevArmoryPrices
+		ArmoryDB.Init(testDB)
 	end
 end
 

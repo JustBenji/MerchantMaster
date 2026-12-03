@@ -290,7 +290,7 @@ local CONST = {
 		WARRIOR = { [0]=1,[1]=1,[2]=1,[3]=1,[4]=1,[5]=1,[6]=1,[7]=1,[8]=1,[10]=1,[13]=1,[15]=1,[16]=1,[18]=1 },
 		PALADIN = { [0]=1,[1]=1,[4]=1,[5]=1,[6]=1,[7]=1,[8]=1 },
 		HUNTER  = { [0]=1,[1]=1,[2]=1,[3]=1,[6]=1,[7]=1,[8]=1,[10]=1,[13]=1,[15]=1,[16]=1,[18]=1 },
-		ROGUE   = { [2]=1,[3]=1,[4]=1,[7]=1,[13]=1,[15]=1,[16]=1,[18]=1 },
+		ROGUE   = { [0]=1,[2]=1,[3]=1,[4]=1,[7]=1,[13]=1,[15]=1,[16]=1,[18]=1 },
 		PRIEST  = { [4]=1,[10]=1,[15]=1,[19]=1 },
 		SHAMAN  = { [0]=1,[1]=1,[4]=1,[5]=1,[10]=1,[13]=1,[15]=1 },
 		MAGE    = { [7]=1,[10]=1,[15]=1,[19]=1 },
@@ -948,9 +948,9 @@ local function parseGetItemStatsAPI(cleanLink)
 	setMax("spPen", raw.ITEM_MOD_SPELL_PENETRATION_SHORT)
 
 	-- Spell power & healing: avoid double counting SPELL_POWER + SPELL_DAMAGE_DONE
-	local spPower = finiteNumber(raw.ITEM_MOD_SPELL_POWER_SHORT) or 0
-	local spDmg = finiteNumber(raw.ITEM_MOD_SPELL_DAMAGE_DONE_SHORT) or 0
-	local spHeal = finiteNumber(raw.ITEM_MOD_SPELL_HEALING_DONE_SHORT) or 0
+	local spPower = finiteNumber(raw.ITEM_MOD_SPELL_POWER_SHORT or raw.ITEM_MOD_SPELL_POWER) or 0
+	local spDmg = finiteNumber(raw.ITEM_MOD_SPELL_DAMAGE_DONE_SHORT or raw.ITEM_MOD_SPELL_DAMAGE_DONE) or 0
+	local spHeal = finiteNumber(raw.ITEM_MOD_SPELL_HEALING_DONE_SHORT or raw.ITEM_MOD_SPELL_HEALING_DONE) or 0
 	local effSP = math_max(spPower, spDmg)
 	if effSP > 0 then
 		setMax("sp", effSP)
@@ -959,28 +959,35 @@ local function parseGetItemStatsAPI(cleanLink)
 		setMax("heal", spHeal - effSP)
 	end
 
+	setMax("shadow", raw.ITEM_MOD_SHADOW_DAMAGE_DONE_SHORT or raw.ITEM_MOD_SHADOW_DAMAGE_DONE)
+	setMax("fire",   raw.ITEM_MOD_FIRE_DAMAGE_DONE_SHORT or raw.ITEM_MOD_FIRE_DAMAGE_DONE)
+	setMax("frost",  raw.ITEM_MOD_FROST_DAMAGE_DONE_SHORT or raw.ITEM_MOD_FROST_DAMAGE_DONE)
+	setMax("arcane", raw.ITEM_MOD_ARCANE_DAMAGE_DONE_SHORT or raw.ITEM_MOD_ARCANE_DAMAGE_DONE)
+	setMax("nature", raw.ITEM_MOD_NATURE_DAMAGE_DONE_SHORT or raw.ITEM_MOD_NATURE_DAMAGE_DONE)
+	setMax("holy",   raw.ITEM_MOD_HOLY_DAMAGE_DONE_SHORT or raw.ITEM_MOD_HOLY_DAMAGE_DONE)
+
 	-- Combat ratings: prefer combined rating over specific to prevent double counting
-	local hitComb = finiteNumber(raw.ITEM_MOD_HIT_RATING_SHORT) or 0
+	local hitComb = finiteNumber(raw.ITEM_MOD_HIT_RATING_SHORT or raw.ITEM_MOD_HIT_RATING) or 0
 	local hitSpec = math_max(
-		finiteNumber(raw.ITEM_MOD_HIT_SPELL_RATING_SHORT) or 0,
-		finiteNumber(raw.ITEM_MOD_HIT_MELEE_RATING_SHORT) or 0,
-		finiteNumber(raw.ITEM_MOD_HIT_RANGED_RATING_SHORT) or 0
+		finiteNumber(raw.ITEM_MOD_HIT_SPELL_RATING_SHORT or raw.ITEM_MOD_HIT_SPELL_RATING) or 0,
+		finiteNumber(raw.ITEM_MOD_HIT_MELEE_RATING_SHORT or raw.ITEM_MOD_HIT_MELEE_RATING) or 0,
+		finiteNumber(raw.ITEM_MOD_HIT_RANGED_RATING_SHORT or raw.ITEM_MOD_HIT_RANGED_RATING) or 0
 	)
 	if math_max(hitComb, hitSpec) > 0 then setMax("hit", math_max(hitComb, hitSpec)) end
 
-	local critComb = finiteNumber(raw.ITEM_MOD_CRIT_RATING_SHORT) or 0
+	local critComb = finiteNumber(raw.ITEM_MOD_CRIT_RATING_SHORT or raw.ITEM_MOD_CRIT_RATING) or 0
 	local critSpec = math_max(
-		finiteNumber(raw.ITEM_MOD_CRIT_SPELL_RATING_SHORT) or 0,
-		finiteNumber(raw.ITEM_MOD_CRIT_MELEE_RATING_SHORT) or 0,
-		finiteNumber(raw.ITEM_MOD_CRIT_RANGED_RATING_SHORT) or 0
+		finiteNumber(raw.ITEM_MOD_CRIT_SPELL_RATING_SHORT or raw.ITEM_MOD_CRIT_SPELL_RATING) or 0,
+		finiteNumber(raw.ITEM_MOD_CRIT_MELEE_RATING_SHORT or raw.ITEM_MOD_CRIT_MELEE_RATING) or 0,
+		finiteNumber(raw.ITEM_MOD_CRIT_RANGED_RATING_SHORT or raw.ITEM_MOD_CRIT_RANGED_RATING) or 0
 	)
 	if math_max(critComb, critSpec) > 0 then setMax("crit", math_max(critComb, critSpec)) end
 
-	local hasteComb = finiteNumber(raw.ITEM_MOD_HASTE_RATING_SHORT) or 0
+	local hasteComb = finiteNumber(raw.ITEM_MOD_HASTE_RATING_SHORT or raw.ITEM_MOD_HASTE_RATING) or 0
 	local hasteSpec = math_max(
-		finiteNumber(raw.ITEM_MOD_HASTE_SPELL_RATING_SHORT) or 0,
-		finiteNumber(raw.ITEM_MOD_HASTE_MELEE_RATING_SHORT) or 0,
-		finiteNumber(raw.ITEM_MOD_HASTE_RANGED_RATING_SHORT) or 0
+		finiteNumber(raw.ITEM_MOD_HASTE_SPELL_RATING_SHORT or raw.ITEM_MOD_HASTE_SPELL_RATING) or 0,
+		finiteNumber(raw.ITEM_MOD_HASTE_MELEE_RATING_SHORT or raw.ITEM_MOD_HASTE_MELEE_RATING) or 0,
+		finiteNumber(raw.ITEM_MOD_HASTE_RANGED_RATING_SHORT or raw.ITEM_MOD_HASTE_RANGED_RATING) or 0
 	)
 	if math_max(hasteComb, hasteSpec) > 0 then setMax("haste", math_max(hasteComb, hasteSpec)) end
 
@@ -1259,6 +1266,35 @@ local function refineDynItemStats(id, rec, baseStats)
 	local apiStats = parseGetItemStatsAPI("item:" .. tostring(id))
 	if type(apiStats) ~= "table" then
 		return baseStats, false
+	end
+	if df == 3 then
+		-- Classic Era fallback item: live Forever C_Item.GetItemStats is authoritative
+		local out = cloneStats(apiStats)
+		if type(baseStats) == "table" then
+			if (out.wandDps or 0) <= 0 and (baseStats.wandDps or 0) > 0 then
+				out.wandDps = baseStats.wandDps
+			end
+			if (out.dps or 0) <= 0 and (baseStats.dps or 0) > 0 then
+				out.dps = baseStats.dps
+			end
+			if (out.undeadSp or 0) <= 0 and (baseStats.undeadSp or 0) > 0 then
+				out.undeadSp = baseStats.undeadSp
+			end
+			if (out.undeadAp or 0) <= 0 and (baseStats.undeadAp or 0) > 0 then
+				out.undeadAp = baseStats.undeadAp
+			end
+			local hasSpellOrSchool = ((out.sp or 0) > 0) or ((out.heal or 0) > 0)
+				or ((out.shadow or 0) > 0) or ((out.fire or 0) > 0) or ((out.frost or 0) > 0)
+				or ((out.arcane or 0) > 0) or ((out.nature or 0) > 0) or ((out.holy or 0) > 0)
+			if not hasSpellOrSchool then
+				for _, sk in ipairs({ "shadow", "fire", "frost", "arcane", "nature", "holy" }) do
+					if (baseStats[sk] or 0) > 0 then
+						out[sk] = baseStats[sk]
+					end
+				end
+			end
+		end
+		return out, true
 	end
 	local out = cloneStats(baseStats)
 	local hasLiveSpell = ((apiStats.sp or 0) > 0) or ((apiStats.heal or 0) > 0)
@@ -2109,6 +2145,16 @@ function ArmoryEngine.RecomputeEquippedDeltas(catalogResult, schoolKey, classFil
 	return eq
 end
 
+function ArmoryEngine.InvalidateFilterCache(catalogRows)
+	local rows = catalogRows
+	if type(rows) == "table" and type(rows.rows) == "table" then
+		rows = rows.rows
+	end
+	if type(rows) == "table" then
+		filterSortCache[rows] = nil
+	end
+end
+
 ---------------------------------------------------------------------------------------------------
 -- Two-Stage Catalog Builder
 ---------------------------------------------------------------------------------------------------
@@ -2490,6 +2536,88 @@ local function buildDisplayName(baseName, suffixID, dataMod, fnGetSuffixName)
 	return name, nil
 end
 
+function ArmoryEngine.RefreshRowLiveStats(row, equippedState, schoolKey, classFile, playerLevel)
+	if not readable(row) or type(row) ~= "table" then return false end
+	local id = finiteNumber(row.itemID)
+	if not id or id <= 0 then return false end
+	id = math_floor(id)
+	if not isItemDataCached(id) then return false end
+
+	local prevTotal = row.totalPower
+	local prevBase = row.basePower
+	local prevSchool = row.schoolPower
+	local prevReqLv = row.reqLv
+	local prevName = row.name
+	local prevBiS = row.bisScore
+
+	local sfx = finiteNumber(row.suffixID, true) and math_floor(row.suffixID) or 0
+	local cItem = readable(_G.C_Item) and type(_G.C_Item) == "table" and _G.C_Item or nil
+	local getInfo = (cItem and cItem.GetItemInfo) or _G.GetItemInfo
+	if type(getInfo) == "function" then
+		local query = (sfx ~= 0 and type(row.link) == "string" and row.link ~= "") and row.link or id
+		local okG, gName, gLink, gQual, gIlvl, gMinLv, _, _, _, gEquipLoc, gIcon, _, gCls, gSub = pcall(getInfo, query)
+		if okG then
+			if readable(gName) and type(gName) == "string" and gName ~= "" then
+				local dispName = buildDisplayName(gName, sfx, ns.ArmoryData, nil)
+				if dispName ~= "" then
+					row.name = dispName
+				end
+			end
+			if readable(gLink) and type(gLink) == "string" and gLink ~= "" and string_find(gLink, "|Hitem:", 1, true) then
+				row.link = gLink
+			end
+			if finiteNumber(gQual) then row.quality = math_floor(gQual) end
+			if finiteNumber(gIlvl) and gIlvl > 0 then row.ilvl = math_floor(gIlvl) end
+			if finiteNumber(gMinLv) and gMinLv > 0 then row.reqLv = math_floor(gMinLv) end
+			if (row.equipLoc == nil or row.equipLoc == "") and readable(gEquipLoc) and type(gEquipLoc) == "string" and gEquipLoc ~= "" then
+				row.equipLoc = gEquipLoc
+			end
+			if (not row.icon or row.icon == ns.QUESTION_ICON or row.icon == 134400) and validIcon(gIcon) then
+				row.icon = gIcon
+			end
+			if row.classID == nil and finiteNumber(gCls) then row.classID = math_floor(gCls) end
+			if row.subClassID == nil and finiteNumber(gSub) then row.subClassID = math_floor(gSub) end
+		end
+	end
+
+	local cf = resolvePlayerClassFile(classFile)
+	local sk = (readable(schoolKey) and type(schoolKey) == "string" and schoolKey ~= "")
+		and schoolKey or (row._schoolKey or ArmoryEngine.GetDefaultSchool(cf))
+	local eq = (readable(equippedState) and type(equippedState) == "table" and type(equippedState.slots) == "table")
+		and equippedState or ArmoryEngine.ReadEquippedGear(sk, cf)
+
+	local stats, rec = parseItemStatsDirect(row.link, id, sfx, row.ilvl, false)
+	stats = stats or EMPTY_TABLE
+	local totalP, baseP, schoolP, otherMax = computeSchoolPowerFast(stats, sk, row.equipLoc or "", row.subClassID)
+	local delta, targetSlotID, replacedName, enchantLoss =
+		computeSlotDeltaFromEquipped(row.equipLoc, totalP, eq, id, cf, nil, finiteNumber(playerLevel) and math_floor(playerLevel) or nil)
+
+	row.stats = stats
+	row.wandDps = resolveWandDps(rec, stats, row.equipLoc or "", row.subClassID) or row.wandDps
+	row.basePower = baseP
+	row.schoolPower = schoolP
+	row.totalPower = totalP
+	row.otherMax = otherMax
+	row.delta = delta
+	row.targetSlotID = targetSlotID
+	row.replacedName = replacedName
+	row.enchantLoss = (enchantLoss == true)
+	row.costPerPower = nil
+	finalizeCandidateRow(row, stats, sk)
+	row.substatsText = nil
+	row.otherSchoolsText = nil
+	row._searchLower = nil
+	row._nameLower = nil
+	row._needsLiveStats = false
+
+	return (prevTotal ~= row.totalPower)
+		or (prevBase ~= row.basePower)
+		or (prevSchool ~= row.schoolPower)
+		or (prevReqLv ~= row.reqLv)
+		or (prevName ~= row.name)
+		or (prevBiS ~= row.bisScore)
+end
+
 local function buildLinkForCandidate(itemID, itemLevel, suffixID, dataMod, fnBuildLink)
 	if not suffixID or suffixID == 0 then
 		return "item:" .. tostring(itemID)
@@ -2743,6 +2871,7 @@ local function processStage1AItem(st, item)
 		dispName, sfxName = name, nil
 	end
 	wandDps = resolveWandDps(rec, stats, equipLoc, subClassID) or wandDps
+	local needsLive = (sfx == 0) and ((rec and rec.dynFlags == 3) or (not rec)) and (not isItemDataCached(iid))
 	local row = finalizeCandidateRow({
 		key = vKey,
 		variantKey = vKey,
@@ -2762,6 +2891,7 @@ local function processStage1AItem(st, item)
 		costSource = item.isLive and "AH" or "Saved AH",
 		isLive = item.isLive == true,
 		isBoP = bop == true,
+		_needsLiveStats = needsLive,
 		prof = prof,
 		profSkill = profSkill,
 		itemProfSkill = profSkill,
@@ -3152,12 +3282,46 @@ local function processStage1CItem(st, iid, rec)
 			vendorCost = vp
 		end
 	end
+	-- Companion MerchantMaster_MarketData / Live AH price fallback for fixed-stat BoEs
+	local mktPrice, mktIsLive = nil, false
+	local qLive = st.fnQueryLiveAH
+	local qSnap = st.fnQueryLocalSnapshot
+	if not isBoP and st.econKey and (qLive or qSnap) and not (st.fnGetItemSuffixPool and st.fnGetItemSuffixPool(iid)) then
+		local liveVal, liveRec, snapVal, snapRec
+		if qLive then
+			local lv, lr = qLive(iid, st.econKey)
+			liveVal = finiteNumber(lv)
+			if readable(lr) and type(lr) == "table" then liveRec = lr end
+		end
+		if qSnap then
+			local sv, sr = qSnap(iid, st.econKey)
+			snapVal = finiteNumber(sv)
+			if readable(sr) and type(sr) == "table" then snapRec = sr end
+		end
+		local liveAt = (liveRec and finiteNumber(liveRec.at)) or 0
+		local snapAt = (snapRec and finiteNumber(snapRec.updatedAt)) or 0
+		local liveAbsent = (liveRec and readable(liveRec.absent) and liveRec.absent == true) or false
+		if liveAbsent and liveAt >= snapAt then
+			mktPrice = nil
+		elseif snapVal and snapVal > 0 and (not liveVal or liveVal <= 0 or snapAt > liveAt) then
+			mktPrice = snapVal
+		elseif liveVal and liveVal > 0 then
+			mktPrice = liveVal
+			mktIsLive = true
+		end
+	end
+	local effCost, effCostSrc = vendorCost, (vendorCost and "Vendor" or (isBoP and "BoP / Drop" or "World / Drop"))
+	if mktPrice and mktPrice > 0 and (not effCost or mktPrice < effCost) then
+		effCost = mktPrice
+		effCostSrc = mktIsLive and "Live AH" or "AH"
+	end
 	local dbIcon = (fastValidIcon(rec.icon) and rec.icon) or resolveFastIcon(iid) or ns.QUESTION_ICON or 134400
 	local rPS = rec.profSkill
 	local itemProfSkill = (type(rPS) == "number" and rPS > 0) and math_floor(rPS) or 0
 	local rPR = rec.profReq
 	local profReq = (type(rPR) == "number" and rPR > 0) and math_floor(rPR) or 0
 	local prof = (itemProfSkill > 0) and CONST.SKILLLINE_TO_PROF[itemProfSkill] or nil
+	local needsLive = (rec.dynFlags == 3) and (not isItemDataCached(iid))
 
 	local row = finalizeCandidateRow({
 		key = vKey,
@@ -3174,14 +3338,16 @@ local function processStage1CItem(st, iid, rec)
 		reqLv = rec.reqLv or 0,
 		ilvl = rec.ilvl or 0,
 		kind = "db_item",
-		costSource = vendorCost and "Vendor" or (isBoP and "BoP / Drop" or "World / Drop"),
-		isLive = false,
+		costSource = effCostSrc,
+		isLive = mktIsLive,
 		isBoP = isBoP,
+		_needsLiveStats = needsLive,
 		prof = prof,
 		itemProfSkill = itemProfSkill,
 		profReq = profReq,
 		favorCost = 0,
-		costCopper = vendorCost,
+		ahPrice = mktPrice,
+		costCopper = effCost,
 		basePower = baseP,
 		schoolPower = schoolP,
 		totalPower = totalP,
@@ -3300,6 +3466,9 @@ local function createBuildState(ctx, skipCollapse)
 		fnGetSuffixName = (dataMod and type(dataMod.GetSuffixName) == "function") and dataMod.GetSuffixName or nil,
 		fnGetSuffixStats = (dataMod and type(dataMod.GetSuffixStats) == "function") and dataMod.GetSuffixStats or nil,
 		fnGetCraftSuffixPool = (dataMod and type(dataMod.GetCraftSuffixPool) == "function") and dataMod.GetCraftSuffixPool or nil,
+		fnGetItemSuffixPool = (dataMod and type(dataMod.GetItemSuffixPool) == "function") and dataMod.GetItemSuffixPool or nil,
+		fnQueryLiveAH = (type(ns.QueryLiveAH) == "function") and ns.QueryLiveAH or nil,
+		fnQueryLocalSnapshot = (type(ns.QueryLocalSnapshot) == "function") and ns.QueryLocalSnapshot or nil,
 		fnParseKey = fnParseKey,
 		fnUnpackEntry = fnUnpackEntry,
 		schoolKey = schoolKey,
