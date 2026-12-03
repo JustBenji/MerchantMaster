@@ -44,7 +44,21 @@ C.DEFAULT_CHEAP_UNIT = "gold"
 
 C.OBSIDIAN_BG = { 0.02, 0.02, 0.03, 1.0 }
 C.SLOT_EMPTY_BG = { 0.06, 0.06, 0.08, 0.95 }
-C.SLOT_EMPTY_BORDER = { 0.17, 0.18, 0.21, 0.85 }
+C.SLOT_EMPTY_BORDER = { 0.28, 0.20, 0.13, 0.72 }
+C.ENCHANT_IDLE_BG = { 0.08, 0.05, 0.04, 0.96 }
+C.ENCHANT_IDLE_RING = { 0.74, 0.58, 0.32, 0.94 }
+C.ENCHANT_IDLE_TEXT = { 0.92, 0.78, 0.48, 0.96 }
+C.WARDROBE_BTN_FILL = { 0.14, 0.09, 0.06, 0.96 }
+C.WARDROBE_BTN_STROKE = { 0.68, 0.52, 0.28, 0.90 }
+C.WARDROBE_BTN_HOVER = { 0.22, 0.15, 0.10, 0.98 }
+C.WARDROBE_BTN_PRESSED = { 0.10, 0.06, 0.04, 0.98 }
+C.WARDROBE_BTN_TEXT = { 0.97, 0.93, 0.84, 1.0 }
+C.WARDROBE_BTN_TEXT_MUTED = { 0.88, 0.80, 0.66, 1.0 }
+C.WARDROBE_TILE_HOVER = { 0.85, 0.65, 0.32, 0.10 }
+C.WARDROBE_TILE_STROKE = { 0.82, 0.64, 0.32, 0.28 }
+C.WARDROBE_TILE_VAL = { 0.98, 0.96, 0.90, 1.0 }
+C.WARDROBE_PILL_BG = { 0.07, 0.04, 0.03, 0.95 }
+C.WARDROBE_PILL_STROKE = { 0.62, 0.48, 0.26, 0.65 }
 C.QUALITY_BORDER = {
 	[0] = { 0.62, 0.62, 0.62, 1.0 }, -- #9D9D9D Poor
 	[1] = { 1.00, 1.00, 1.00, 1.0 }, -- #FFFFFF Common
@@ -3098,7 +3112,7 @@ function H.updateCharacterStats()
 			end
 			if tile.valFs then
 				tile.valFs:SetText(valText)
-				tile.valFs:SetTextColor(r, g, b, 1)
+				tile.valFs:SetTextColor(C.WARDROBE_TILE_VAL[1], C.WARDROBE_TILE_VAL[2], C.WARDROBE_TILE_VAL[3], C.WARDROBE_TILE_VAL[4])
 			end
 			if tile.lblFs then
 				local upperLabel = tostring(label):upper()
@@ -3130,7 +3144,7 @@ function H.updateCharacterStats()
 		local hitStr = (abs(showHit - floor(showHit + 0.5)) < 0.05) and format("+%d%%", floor(showHit + 0.5)) or format("+%.1f%%", showHit)
 		local armor = floor((H.safeNum(cm.armor, 0) or 0) + 0.5)
 		v.combatStatsFs:SetText(format("SP |cFFFFFFFF%d|r  |  AP |cFFFFFFFF%d|r  |  Hit |cFFFFFFFF%s|r  |  Armor |cFFFFFFFF%d|r", sp, ap, hitStr, armor))
-		v.combatStatsFs:SetTextColor(0.58, 0.63, 0.72, 1)
+		v.combatStatsFs:SetTextColor(0.82, 0.72, 0.54, 1)
 	end
 end
 
@@ -3165,7 +3179,7 @@ function H.updatePaperDoll()
 	end
 	if v.charSubFs then
 		v.charSubFs:SetText(H.formatCharSubtitle(profile))
-		v.charSubFs:SetTextColor(0.92, 0.93, 0.96, 1)
+		v.charSubFs:SetTextColor(0.95, 0.92, 0.86, 1)
 	end
 	if v.schoolBtn then
 		H.setBtnText(v.schoolBtn, sc.label .. " v")
@@ -3195,7 +3209,7 @@ function H.updatePaperDoll()
 			readout = readout .. format(" (+%d Ench)", enchTot)
 		end
 		v.powerReadoutFs:SetText(readout)
-		v.powerReadoutFs:SetTextColor(0.82, 0.86, 0.92, 1)
+		v.powerReadoutFs:SetTextColor(0.88, 0.82, 0.72, 1)
 	end
 	H.updateResetPreviewStyle(pal)
 	if v.compactSchoolBtn then
@@ -3259,7 +3273,7 @@ function H.updatePaperDoll()
 			btn._quality = nil
 			btn._borderColor = C.SLOT_EMPTY_BORDER
 			if btn.icon.SetDesaturated then btn.icon:SetDesaturated(true) end
-			if btn.icon.SetVertexColor then btn.icon:SetVertexColor(0.36, 0.36, 0.40, 0.80) end
+			if btn.icon.SetVertexColor then btn.icon:SetVertexColor(0.44, 0.38, 0.32, 0.78) end
 			if btn.qualityBorder and btn.qualityBorder.SetVertexColor then
 				local ec = C.SLOT_EMPTY_BORDER
 				btn.qualityBorder:SetVertexColor(ec[1], ec[2], ec[3], ec[4])
@@ -3335,9 +3349,9 @@ function H.updatePaperDoll()
 			ringCol = { 0.22, 0.92, 0.48, 1.0 }
 			txtCol = { 0.36, 0.98, 0.58, 1.0 }
 		else
-			bgCol = { 0.05, 0.06, 0.08, 0.96 }
-			ringCol = { 0.44, 0.48, 0.56, 0.94 }
-			txtCol = { 0.68, 0.72, 0.80, 0.92 }
+			bgCol = C.ENCHANT_IDLE_BG
+			ringCol = C.ENCHANT_IDLE_RING
+			txtCol = C.ENCHANT_IDLE_TEXT
 		end
 		if ebtn.bg then
 			if ebtn.bg.SetVertexColor then
@@ -4230,9 +4244,16 @@ function H.createSlotButton(parent, spec, size, isCompact)
 	btn:SetSize(size, size)
 	btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
-	local slotBg = btn:CreateTexture(nil, "BACKGROUND", nil, 0)
-	slotBg:SetAllPoints(btn)
-	slotBg:SetColorTexture(C.SLOT_EMPTY_BG[1], C.SLOT_EMPTY_BG[2], C.SLOT_EMPTY_BG[3], C.SLOT_EMPTY_BG[4])
+	local slotBg = btn:CreateTexture(nil, "BORDER", nil, -1)
+	if isCompact then
+		slotBg:SetAllPoints(btn)
+	else
+		slotBg:SetPoint("TOPLEFT", btn, "TOPLEFT", -2, 2)
+		slotBg:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 2, -2)
+	end
+	slotBg:SetTexture(ARMORY_ROOT .. "wardrobe_slot")
+	if slotBg.SetTexCoord then slotBg:SetTexCoord(0, 1, 0, 1) end
+	if slotBg.SetVertexColor then slotBg:SetVertexColor(1, 1, 1, 1) end
 	btn.slotBg = slotBg
 
 	local icon = btn:CreateTexture(nil, "ARTWORK", nil, 0)
@@ -4241,7 +4262,7 @@ function H.createSlotButton(parent, spec, size, isCompact)
 	if icon.SetTexCoord then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 	icon:SetTexture(spec.icon)
 	if icon.SetDesaturated then icon:SetDesaturated(true) end
-	if icon.SetVertexColor then icon:SetVertexColor(0.36, 0.36, 0.40, 0.80) end
+	if icon.SetVertexColor then icon:SetVertexColor(0.44, 0.38, 0.32, 0.78) end
 	btn.icon = icon
 
 	local qBorder = btn:CreateTexture(nil, "OVERLAY", nil, 1)
@@ -4288,11 +4309,11 @@ function H.createSlotButton(parent, spec, size, isCompact)
 		end
 		if pwrBadge.EnableMouse then pwrBadge:EnableMouse(false) end
 		if T and type(T.RoundRect) == "function" and T.ASSETS and T.ASSETS.glass_r8_fill then
-			btn.pwrBg = T.RoundRect(pwrBadge, pwrBadge, "BACKGROUND", 0, 4, 0, 0.03, 0.04, 0.06, 0.86, T.ASSETS.glass_r8_fill)
+			btn.pwrBg = T.RoundRect(pwrBadge, pwrBadge, "BACKGROUND", 0, 4, 0, 0.06, 0.04, 0.03, 0.88, T.ASSETS.glass_r8_fill)
 		else
 			local pbg = pwrBadge:CreateTexture(nil, "BACKGROUND", nil, 0)
 			pbg:SetAllPoints(pwrBadge)
-			pbg:SetColorTexture(0.03, 0.04, 0.06, 0.86)
+			pbg:SetColorTexture(0.06, 0.04, 0.03, 0.88)
 			btn.pwrBg = pbg
 		end
 		local pwrFs = H.makeFS(pwrBadge, 9, "semibold", "CENTER", "OUTLINE")
@@ -4336,11 +4357,11 @@ function H.createEnchantBadge(parent, slotBtn, spec, anchorSide)
 	eb:SetSize(C.ENCHANT_BTN_SIZE, C.ENCHANT_BTN_SIZE)
 	eb:RegisterForClicks("LeftButtonUp")
 	if anchorSide == "RIGHT" then
-		eb:SetPoint("LEFT", slotBtn, "RIGHT", 2, 0)
+		eb:SetPoint("LEFT", slotBtn, "RIGHT", 3, 0)
 	elseif anchorSide == "LEFT" then
-		eb:SetPoint("RIGHT", slotBtn, "LEFT", -2, 0)
+		eb:SetPoint("RIGHT", slotBtn, "LEFT", -3, 0)
 	else
-		eb:SetPoint("BOTTOM", slotBtn, "TOP", 0, 2)
+		eb:SetPoint("BOTTOM", slotBtn, "TOP", 0, 3)
 	end
 	if slotBtn.GetFrameLevel and eb.SetFrameLevel then
 		eb:SetFrameLevel((slotBtn:GetFrameLevel() or 2) + 2)
@@ -4350,16 +4371,16 @@ function H.createEnchantBadge(parent, slotBtn, spec, anchorSide)
 	bg:SetPoint("CENTER", eb, "CENTER", 0, 0)
 	if T and T.ASSETS and T.ASSETS.circle_fill then
 		bg:SetTexture(T.ASSETS.circle_fill)
-		if bg.SetVertexColor then bg:SetVertexColor(0.05, 0.06, 0.08, 0.96) end
+		if bg.SetVertexColor then bg:SetVertexColor(C.ENCHANT_IDLE_BG[1], C.ENCHANT_IDLE_BG[2], C.ENCHANT_IDLE_BG[3], C.ENCHANT_IDLE_BG[4]) end
 	else
-		bg:SetColorTexture(0.05, 0.06, 0.08, 0.96)
+		bg:SetColorTexture(C.ENCHANT_IDLE_BG[1], C.ENCHANT_IDLE_BG[2], C.ENCHANT_IDLE_BG[3], C.ENCHANT_IDLE_BG[4])
 	end
 	eb.bg = bg
 
 	local ring = eb:CreateTexture(nil, "OVERLAY", nil, 1)
 	ring:SetAllPoints(eb)
 	ring:SetTexture(ARMORY_ROOT .. "enchant_socket")
-	if ring.SetVertexColor then ring:SetVertexColor(0.44, 0.48, 0.56, 0.94) end
+	if ring.SetVertexColor then ring:SetVertexColor(C.ENCHANT_IDLE_RING[1], C.ENCHANT_IDLE_RING[2], C.ENCHANT_IDLE_RING[3], C.ENCHANT_IDLE_RING[4]) end
 	eb.ring = ring
 
 	local hov = eb:CreateTexture(nil, "HIGHLIGHT", nil, 0)
@@ -4367,16 +4388,16 @@ function H.createEnchantBadge(parent, slotBtn, spec, anchorSide)
 	hov:SetPoint("CENTER", eb, "CENTER", 0, 0)
 	if T and T.ASSETS and T.ASSETS.circle_fill then
 		hov:SetTexture(T.ASSETS.circle_fill)
-		if hov.SetVertexColor then hov:SetVertexColor(1, 1, 1, 0.14) end
+		if hov.SetVertexColor then hov:SetVertexColor(1.0, 0.88, 0.58, 0.16) end
 	else
-		hov:SetColorTexture(1, 1, 1, 0.14)
+		hov:SetColorTexture(1.0, 0.88, 0.58, 0.16)
 	end
 	eb.hoverTex = hov
 
 	eb.fs = H.makeFS(eb, 9, "semibold", "CENTER")
 	eb.fs:SetAllPoints()
 	eb.fs:SetText("+")
-	H.setTextColor(eb.fs, { 0.68, 0.72, 0.80, 0.92 })
+	H.setTextColor(eb.fs, C.ENCHANT_IDLE_TEXT)
 	eb._slotID = spec.id
 	eb:SetScript("OnClick", function()
 		A.SelectEnchantSlot(spec.id)
@@ -4409,16 +4430,20 @@ function H.createStatTile(parent, def)
 
 	local hoverPlate, hoverStroke
 	if T and type(T.RoundRect) == "function" and T.ASSETS and T.ASSETS.glass_r8_fill then
-		hoverPlate = T.RoundRect(tile, tile, "BACKGROUND", 0, 8, 0, 1, 1, 1, 0.08, T.ASSETS.glass_r8_fill)
+		hoverPlate = T.RoundRect(tile, tile, "BACKGROUND", 0, 8, 0,
+			C.WARDROBE_TILE_HOVER[1], C.WARDROBE_TILE_HOVER[2], C.WARDROBE_TILE_HOVER[3], C.WARDROBE_TILE_HOVER[4],
+			T.ASSETS.glass_r8_fill)
 		if hoverPlate and hoverPlate.SetShown then hoverPlate:SetShown(false) end
 		if T.ASSETS.glass_r8_stroke then
-			hoverStroke = T.RoundRect(tile, tile, "BORDER", 0, 8, 0, 1, 1, 1, 0.16, T.ASSETS.glass_r8_stroke)
+			hoverStroke = T.RoundRect(tile, tile, "BORDER", 0, 8, 0,
+				C.WARDROBE_TILE_STROKE[1], C.WARDROBE_TILE_STROKE[2], C.WARDROBE_TILE_STROKE[3], C.WARDROBE_TILE_STROKE[4],
+				T.ASSETS.glass_r8_stroke)
 			if hoverStroke and hoverStroke.SetShown then hoverStroke:SetShown(false) end
 		end
 	else
 		hoverPlate = tile:CreateTexture(nil, "BACKGROUND", nil, 0)
 		hoverPlate:SetAllPoints(tile)
-		hoverPlate:SetColorTexture(1, 1, 1, 0.08)
+		hoverPlate:SetColorTexture(C.WARDROBE_TILE_HOVER[1], C.WARDROBE_TILE_HOVER[2], C.WARDROBE_TILE_HOVER[3], C.WARDROBE_TILE_HOVER[4])
 		hoverPlate:Hide()
 	end
 	tile.hoverPlate = hoverPlate
@@ -4449,8 +4474,7 @@ function H.createStatTile(parent, def)
 
 	local valFs = H.makeFS(tile, 14, "semibold", "LEFT")
 	valFs:SetText("0")
-	local vr, vg, vb = H.extractRGB(def.color, { 1, 1, 1 })
-	valFs:SetTextColor(vr, vg, vb, 1)
+	valFs:SetTextColor(C.WARDROBE_TILE_VAL[1], C.WARDROBE_TILE_VAL[2], C.WARDROBE_TILE_VAL[3], C.WARDROBE_TILE_VAL[4])
 	tile.valFs = valFs
 
 	local lblFs = H.makeFS(tile, 10, "semibold", "LEFT")
@@ -4499,14 +4523,29 @@ function H.layoutLeftPane(paneH)
 	local headerH = 62
 	local bodyH = max(420, h - headerH - 8)
 	local isTight = (bodyH < 524)
+	local isUltraTight = (bodyH < 485)
 	S.leftPaneTight = isTight
 	local tileH = isTight and 38 or 46
 	local colGap = isTight and 8 or 10
-	local rowGap = isTight and 3 or 6
-	local statsPadTop = isTight and 6 or 8
+	local rowGap = isTight and 3 or 5
+	local statsPadTop = isTight and 16 or 19
 	local combatH = isTight and 22 or 24
-	local statsH = statsPadTop + (4 * tileH) + (3 * rowGap) + 4 + combatH + 4
-	local stageH = max(276, bodyH - statsH)
+	local combatPadBot = isTight and 6 or 7
+	local divY = 3
+	local statsH, stageH
+	if isUltraTight then
+		combatH = 20
+		combatPadBot = 4
+		statsPadTop = 16
+		rowGap = 2
+		stageH = max(266, bodyH - 184)
+		local availStatsH = max(168, bodyH - stageH)
+		tileH = max(28, floor((availStatsH - statsPadTop - (3 * rowGap) - 4 - combatH - combatPadBot) / 4))
+		statsH = availStatsH
+	else
+		statsH = statsPadTop + (4 * tileH) + (3 * rowGap) + 4 + combatH + combatPadBot
+		stageH = max(276, bodyH - statsH)
+	end
 
 	local stage = v.modelStage
 	stage:ClearAllPoints()
@@ -4515,23 +4554,30 @@ function H.layoutLeftPane(paneH)
 	stage:SetHeight(stageH)
 
 	local innerW = C.LEFT_PANE_W - 8
-	local availSlotH = max(8 * C.SLOT_SIZE + 14, stageH - 16)
-	local slotGap = max(2, min(10, floor((availSlotH - 8 * C.SLOT_SIZE) / 7)))
-	local colSpan = 8 * C.SLOT_SIZE + 7 * slotGap
-	local topPad = max(6, floor((stageH - colSpan) / 2))
+	local slotGap, colSpan, topPad
+	if isUltraTight then
+		slotGap = max(0, min(10, floor((stageH - 6 - 8 * C.SLOT_SIZE) / 7)))
+		colSpan = 8 * C.SLOT_SIZE + 7 * slotGap
+		topPad = max(4, floor((stageH - colSpan) / 2))
+	else
+		local availSlotH = max(8 * C.SLOT_SIZE + 14, stageH - 12)
+		slotGap = max(2, min(10, floor((availSlotH - 8 * C.SLOT_SIZE) / 7)))
+		colSpan = 8 * C.SLOT_SIZE + 7 * slotGap
+		topPad = max(isTight and 3 or 6, floor((stageH - colSpan) / 2))
+	end
 
 	for idx, spec in ipairs(C.LEFT_SLOTS) do
 		local btn = v.slotButtons and v.slotButtons[spec.id]
 		if btn then
 			btn:ClearAllPoints()
-			btn:SetPoint("TOPLEFT", stage, "TOPLEFT", 8, -(topPad + (idx - 1) * (C.SLOT_SIZE + slotGap)))
+			btn:SetPoint("TOPLEFT", stage, "TOPLEFT", 10, -(topPad + (idx - 1) * (C.SLOT_SIZE + slotGap)))
 		end
 	end
 	for idx, spec in ipairs(C.RIGHT_SLOTS) do
 		local btn = v.slotButtons and v.slotButtons[spec.id]
 		if btn then
 			btn:ClearAllPoints()
-			btn:SetPoint("TOPRIGHT", stage, "TOPRIGHT", -8, -(topPad + (idx - 1) * (C.SLOT_SIZE + slotGap)))
+			btn:SetPoint("TOPRIGHT", stage, "TOPRIGHT", -10, -(topPad + (idx - 1) * (C.SLOT_SIZE + slotGap)))
 		end
 	end
 
@@ -4549,10 +4595,15 @@ function H.layoutLeftPane(paneH)
 	end
 
 	if v.model then
-		local modelBottomPad = max(54, (stageH - (topPad + colSpan)) + C.SLOT_SIZE + C.ENCHANT_BTN_SIZE + 8)
+		local modelBottomPad
+		if isUltraTight then
+			modelBottomPad = max(46, (stageH - (topPad + colSpan)) + C.SLOT_SIZE + C.ENCHANT_BTN_SIZE + 4)
+		else
+			modelBottomPad = max(54, (stageH - (topPad + colSpan)) + C.SLOT_SIZE + C.ENCHANT_BTN_SIZE + 8)
+		end
 		v.model:ClearAllPoints()
-		v.model:SetPoint("TOPLEFT", stage, "TOPLEFT", 60, -4)
-		v.model:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -60, modelBottomPad)
+		v.model:SetPoint("TOPLEFT", stage, "TOPLEFT", 62, -4)
+		v.model:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -62, modelBottomPad)
 	end
 
 	local statsPanel = v.statsPanel
@@ -4560,12 +4611,20 @@ function H.layoutLeftPane(paneH)
 	statsPanel:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 0, 0)
 	statsPanel:SetPoint("BOTTOMRIGHT", v.leftPane, "BOTTOMRIGHT", -4, 4)
 
+	if v.wardrobeDivider then
+		v.wardrobeDivider:ClearAllPoints()
+		v.wardrobeDivider:SetPoint("TOPLEFT", statsPanel, "TOPLEFT", 0, divY)
+		v.wardrobeDivider:SetPoint("TOPRIGHT", statsPanel, "TOPRIGHT", 0, divY)
+		v.wardrobeDivider:SetHeight(22)
+	end
+
 	local sidePad = 10
 	local tileW = floor((innerW - sidePad * 2 - colGap) / 2)
-	local frameSz = isTight and 34 or 38
-	local glyphSz = isTight and 21 or 24
-	local valPt = isTight and 13 or 14
+	local frameSz = isUltraTight and min(32, tileH - 2) or (isTight and 34 or 38)
+	local glyphSz = isUltraTight and 20 or (isTight and 21 or 24)
+	local valPt = isUltraTight and 12 or (isTight and 13 or 14)
 	local lblPt = isTight and 9 or 10
+	local tightMode = isUltraTight and 2 or (isTight and 1 or 0)
 	for i = 1, 8 do
 		local tile = v.statTiles and v.statTiles[i]
 		if tile then
@@ -4576,8 +4635,8 @@ function H.layoutLeftPane(paneH)
 			tile:SetPoint("TOPLEFT", statsPanel, "TOPLEFT", sidePad + col * (tileW + colGap), -(statsPadTop + row * (tileH + rowGap)))
 			if tile.frameTex then tile.frameTex:SetSize(frameSz, frameSz) end
 			if tile.glyphTex then tile.glyphTex:SetSize(glyphSz, glyphSz) end
-			if tile._appliedTight ~= isTight then
-				tile._appliedTight = isTight
+			if tile._appliedTight ~= tightMode then
+				tile._appliedTight = tightMode
 				if tile.valFs then H.applyFont(tile.valFs, valPt, "semibold") end
 				if tile.lblFs then H.applyFont(tile.lblFs, lblPt, "semibold") end
 				H.layoutStatTileText(tile, tile._isTwoLine == true, isTight)
@@ -4587,8 +4646,8 @@ function H.layoutLeftPane(paneH)
 
 	if v.combatStatsBtn then
 		v.combatStatsBtn:ClearAllPoints()
-		v.combatStatsBtn:SetPoint("BOTTOMLEFT", statsPanel, "BOTTOMLEFT", 8, 4)
-		v.combatStatsBtn:SetPoint("BOTTOMRIGHT", statsPanel, "BOTTOMRIGHT", -8, 4)
+		v.combatStatsBtn:SetPoint("BOTTOMLEFT", statsPanel, "BOTTOMLEFT", 14, combatPadBot)
+		v.combatStatsBtn:SetPoint("BOTTOMRIGHT", statsPanel, "BOTTOMRIGHT", -14, combatPadBot)
 		v.combatStatsBtn:SetHeight(combatH)
 	end
 end
@@ -4599,7 +4658,7 @@ function H.buildLeftPane(v, T)
 	left:SetPoint("BOTTOMLEFT", v, "BOTTOMLEFT", 0, 0)
 	left:SetWidth(C.LEFT_PANE_W)
 	if T and type(T.NineApple) == "function" then
-		left._card = T.NineApple(left, "glass_r12", "cardBg", "border", { noSpecular = true })
+		left._card = T.NineApple(left, "glass_r8", "cardBg", "border", { noSpecular = true })
 	end
 	if T and type(T.RoundRect) == "function" then
 		v.obsidianBg = T.RoundRect(left, left, "BACKGROUND", 1, 8, 4,
@@ -4611,31 +4670,55 @@ function H.buildLeftPane(v, T)
 		obsidianBg:SetColorTexture(C.OBSIDIAN_BG[1], C.OBSIDIAN_BG[2], C.OBSIDIAN_BG[3], C.OBSIDIAN_BG[4])
 		v.obsidianBg = obsidianBg
 	end
+	local wardrobeBg = left:CreateTexture(nil, "BACKGROUND", nil, 2)
+	wardrobeBg:SetPoint("TOPLEFT", left, "TOPLEFT", 4, -4)
+	wardrobeBg:SetPoint("BOTTOMRIGHT", left, "BOTTOMRIGHT", -4, 4)
+	wardrobeBg:SetTexture(ARMORY_ROOT .. "wardrobe_bg")
+	if wardrobeBg.SetTexCoord then wardrobeBg:SetTexCoord(0, 1, 0, 1) end
+	if wardrobeBg.SetVertexColor then wardrobeBg:SetVertexColor(1, 1, 1, 1) end
+	v.wardrobeBg = wardrobeBg
 	v.leftPane = left
 
 	local baseLvl = (left.GetFrameLevel and left:GetFrameLevel()) or 2
 
-	-- Official-Armory Character Header (62px tall on rounded obsidian backdrop)
+	-- Non-interactive Gilded Walnut Armoire Frame Overlay (transparent inner cutout)
+	local frameOverlay = _G.CreateFrame("Frame", nil, left)
+	frameOverlay:SetPoint("TOPLEFT", left, "TOPLEFT", 4, -4)
+	frameOverlay:SetPoint("BOTTOMRIGHT", left, "BOTTOMRIGHT", -4, 4)
+	if frameOverlay.SetFrameLevel then frameOverlay:SetFrameLevel(baseLvl + 5) end
+	if frameOverlay.EnableMouse then frameOverlay:EnableMouse(false) end
+	v.wardrobeFrameOverlay = frameOverlay
+
+	local wardrobeFrame = frameOverlay:CreateTexture(nil, "OVERLAY", nil, 0)
+	wardrobeFrame:SetPoint("TOPLEFT", left, "TOPLEFT", 4, -4)
+	wardrobeFrame:SetPoint("BOTTOMRIGHT", left, "BOTTOMRIGHT", -4, 4)
+	wardrobeFrame:SetTexture(ARMORY_ROOT .. "wardrobe_frame")
+	if wardrobeFrame.SetTexCoord then wardrobeFrame:SetTexCoord(0, 1, 0, 1) end
+	if wardrobeFrame.SetVertexColor then wardrobeFrame:SetVertexColor(1, 1, 1, 1) end
+	if wardrobeFrame.EnableMouse then wardrobeFrame:EnableMouse(false) end
+	v.wardrobeFrame = wardrobeFrame
+
+	-- Tailor's Mirror Character Header (sits cleanly inside wardrobeFrame top cornice)
 	local hdr = _G.CreateFrame("Frame", nil, left)
-	hdr:SetPoint("TOPLEFT", left, "TOPLEFT", 8, -4)
-	hdr:SetPoint("TOPRIGHT", left, "TOPRIGHT", -8, -4)
-	hdr:SetHeight(62)
+	hdr:SetPoint("TOPLEFT", left, "TOPLEFT", 12, -9)
+	hdr:SetPoint("TOPRIGHT", left, "TOPRIGHT", -12, -9)
+	hdr:SetHeight(57)
 	if hdr.SetFrameLevel then hdr:SetFrameLevel(baseLvl + 2) end
 	local hdrSep = hdr:CreateTexture(nil, "BORDER")
 	hdrSep:SetPoint("BOTTOMLEFT", hdr, "BOTTOMLEFT", 0, 0)
 	hdrSep:SetPoint("BOTTOMRIGHT", hdr, "BOTTOMRIGHT", 0, 0)
 	hdrSep:SetHeight(1)
-	hdrSep:SetColorTexture(0.16, 0.17, 0.21, 0.85)
+	hdrSep:SetColorTexture(0.42, 0.28, 0.14, 0.50)
 	v.leftHdrSep = hdrSep
 
 	v.charHeaderFs = H.makeFS(hdr, 17, "semibold", "LEFT")
-	v.charHeaderFs:SetPoint("TOPLEFT", hdr, "TOPLEFT", 2, -4)
-	v.charHeaderFs:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -92, -4)
+	v.charHeaderFs:SetPoint("TOPLEFT", hdr, "TOPLEFT", 4, -1)
+	v.charHeaderFs:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -92, -1)
 	v.charHeaderFs:SetText(H.getPlayerName())
 	local fbCol = C.FALLBACK_CLASS_COLORS[H.getPlayerClass()] or C.FALLBACK_CLASS_COLORS.WARLOCK
 	v.charHeaderFs:SetTextColor(fbCol[1], fbCol[2], fbCol[3], 1)
 
-	v.schoolBtn = H.makeBtn(hdr, "Shadow v", 88, 22, "secondary", function(self)
+	v.schoolBtn = H.makeBtn(hdr, "Shadow v", 88, 20, "secondary", function(self)
 		local T2 = H.getTheme()
 		if T2 and type(T2.OpenDropDown) == "function" then
 			T2.OpenDropDown(self, H.getSchools(), H.resolveDefaultSchool(), function(key)
@@ -4643,29 +4726,29 @@ function H.buildLeftPane(v, T)
 			end, 128)
 		end
 	end, { pill = true, fontSize = 10 })
-	v.schoolBtn:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", 0, -4)
+	v.schoolBtn:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -4, -1)
 	H.attachTooltip(v.schoolBtn, "Spell School", "Select which spell school or combat role power to optimize.", "ANCHOR_BOTTOM")
 
 	v.charSubFs = H.makeFS(hdr, 11, "regular", "LEFT")
-	v.charSubFs:SetPoint("TOPLEFT", hdr, "TOPLEFT", 2, -26)
-	v.charSubFs:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -2, -26)
+	v.charSubFs:SetPoint("TOPLEFT", hdr, "TOPLEFT", 4, -21)
+	v.charSubFs:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -4, -21)
 	v.charSubFs:SetText(format("%d", H.getPlayerLevel()))
-	v.charSubFs:SetTextColor(0.92, 0.93, 0.96, 1)
+	v.charSubFs:SetTextColor(0.95, 0.92, 0.86, 1)
 
 	v.powerReadoutFs = H.makeFS(hdr, 10, "regular", "LEFT")
-	v.powerReadoutFs:SetPoint("TOPLEFT", hdr, "TOPLEFT", 2, -44)
-	v.powerReadoutFs:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -52, -44)
+	v.powerReadoutFs:SetPoint("TOPLEFT", hdr, "TOPLEFT", 4, -40)
+	v.powerReadoutFs:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -54, -40)
 	v.powerReadoutFs:SetText("Shadow: |cFFFFD4520|r (0 SP + 0 Shadow)")
-	v.powerReadoutFs:SetTextColor(0.82, 0.86, 0.92, 1)
+	v.powerReadoutFs:SetTextColor(0.88, 0.82, 0.72, 1)
 
-	v.resetPreviewBtn = H.makeBtn(hdr, "Reset", 46, 18, "secondary", function()
+	v.resetPreviewBtn = H.makeBtn(hdr, "Reset", 46, 17, "secondary", function()
 		A.ResetPreview()
 	end, { pill = true, fontSize = 9 })
-	v.resetPreviewBtn:SetPoint("BOTTOMRIGHT", hdr, "BOTTOMRIGHT", 0, 4)
+	v.resetPreviewBtn:SetPoint("BOTTOMRIGHT", hdr, "BOTTOMRIGHT", -4, 2)
 	if v.resetPreviewBtn.SetFrameLevel then v.resetPreviewBtn:SetFrameLevel(baseLvl + 4) end
 	H.attachTooltip(v.resetPreviewBtn, "Reset Preview", "Restore your equipped character model and clear item preview.", "ANCHOR_BOTTOM")
 
-	-- Pure Black Obsidian 3D Paper-Doll Stage (Image 1 aesthetic, transparent over rounded obsidianBg)
+	-- Recessed Obsidian Tailor's Mirror 3D Paper-Doll Stage (transparent over wardrobeBg)
 	local stage = _G.CreateFrame("Frame", nil, left)
 	stage:SetPoint("TOPLEFT", left, "TOPLEFT", 4, -66)
 	stage:SetPoint("TOPRIGHT", left, "TOPRIGHT", -4, -66)
@@ -4675,7 +4758,8 @@ function H.buildLeftPane(v, T)
 	statsSep:SetPoint("BOTTOMLEFT", stage, "BOTTOMLEFT", 4, 0)
 	statsSep:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -4, 0)
 	statsSep:SetHeight(1)
-	statsSep:SetColorTexture(0.16, 0.17, 0.21, 0.85)
+	statsSep:SetColorTexture(0.42, 0.28, 0.14, 0.0)
+	statsSep:Hide()
 	v.statsSep = statsSep
 	v.modelStage = stage
 
@@ -4753,7 +4837,7 @@ function H.buildLeftPane(v, T)
 	overlay:Hide()
 	local scrim = overlay:CreateTexture(nil, "BACKGROUND")
 	scrim:SetAllPoints(overlay)
-	scrim:SetColorTexture(0.05, 0.06, 0.08, 0.84)
+	scrim:SetColorTexture(0.07, 0.04, 0.03, 0.88)
 	v.previewOverlay = overlay
 	v.previewScrim = scrim
 	v.previewFs = H.makeFS(overlay, 10, "semibold", "CENTER", "OUTLINE")
@@ -4791,12 +4875,21 @@ function H.buildLeftPane(v, T)
 		end
 	end
 
-	-- Black-Backdrop Character Stats Grid (Image 2 aesthetic, transparent over rounded obsidianBg)
+	-- Carved Tailor's Drawer Character Stats Grid (transparent over wardrobeBg)
 	local statsPanel = _G.CreateFrame("Frame", nil, left)
 	statsPanel:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 0, 0)
 	statsPanel:SetPoint("BOTTOMRIGHT", left, "BOTTOMRIGHT", -4, 4)
 	if statsPanel.SetFrameLevel then statsPanel:SetFrameLevel(baseLvl + 2) end
 	v.statsPanel = statsPanel
+
+	local wardrobeDivider = statsPanel:CreateTexture(nil, "ARTWORK", nil, 0)
+	wardrobeDivider:SetPoint("TOPLEFT", statsPanel, "TOPLEFT", 0, 3)
+	wardrobeDivider:SetPoint("TOPRIGHT", statsPanel, "TOPRIGHT", 0, 3)
+	wardrobeDivider:SetHeight(22)
+	wardrobeDivider:SetTexture(ARMORY_ROOT .. "wardrobe_divider")
+	if wardrobeDivider.SetTexCoord then wardrobeDivider:SetTexCoord(0, 1, 0, 1) end
+	if wardrobeDivider.SetVertexColor then wardrobeDivider:SetVertexColor(1, 1, 1, 1) end
+	v.wardrobeDivider = wardrobeDivider
 
 	v.statTiles = {}
 	for i, def in ipairs(C.STAT_TILE_DEFAULTS) do
@@ -4807,20 +4900,26 @@ function H.buildLeftPane(v, T)
 	combatBtn:SetHeight(24)
 	if combatBtn.EnableMouse then combatBtn:EnableMouse(true) end
 	if T and type(T.RoundRect) == "function" and T.ASSETS and T.ASSETS.glass_r8_fill then
-		combatBtn.pillBg = T.RoundRect(combatBtn, combatBtn, "BACKGROUND", 0, 8, 0, 0.07, 0.08, 0.11, 0.94, T.ASSETS.glass_r8_fill)
+		combatBtn.pillBg = T.RoundRect(combatBtn, combatBtn, "BACKGROUND", 0, 8, 0,
+			C.WARDROBE_PILL_BG[1], C.WARDROBE_PILL_BG[2], C.WARDROBE_PILL_BG[3], C.WARDROBE_PILL_BG[4],
+			T.ASSETS.glass_r8_fill)
 		if T.ASSETS.glass_r8_stroke then
-			combatBtn.pillStroke = T.RoundRect(combatBtn, combatBtn, "BORDER", 1, 8, 0, 0.24, 0.27, 0.34, 0.78, T.ASSETS.glass_r8_stroke)
+			combatBtn.pillStroke = T.RoundRect(combatBtn, combatBtn, "BORDER", 1, 8, 0,
+				C.WARDROBE_PILL_STROKE[1], C.WARDROBE_PILL_STROKE[2], C.WARDROBE_PILL_STROKE[3], C.WARDROBE_PILL_STROKE[4],
+				T.ASSETS.glass_r8_stroke)
 		end
-		combatBtn.hoverPlate = T.RoundRect(combatBtn, combatBtn, "ARTWORK", 0, 8, 0, 1, 1, 1, 0.08, T.ASSETS.glass_r8_fill)
+		combatBtn.hoverPlate = T.RoundRect(combatBtn, combatBtn, "ARTWORK", 0, 8, 0,
+			C.WARDROBE_TILE_HOVER[1], C.WARDROBE_TILE_HOVER[2], C.WARDROBE_TILE_HOVER[3], C.WARDROBE_TILE_HOVER[4],
+			T.ASSETS.glass_r8_fill)
 		if combatBtn.hoverPlate and combatBtn.hoverPlate.SetShown then combatBtn.hoverPlate:SetShown(false) end
 	else
 		local pbg = combatBtn:CreateTexture(nil, "BACKGROUND", nil, 0)
 		pbg:SetAllPoints(combatBtn)
-		pbg:SetColorTexture(0.07, 0.08, 0.11, 0.94)
+		pbg:SetColorTexture(C.WARDROBE_PILL_BG[1], C.WARDROBE_PILL_BG[2], C.WARDROBE_PILL_BG[3], C.WARDROBE_PILL_BG[4])
 		combatBtn.pillBg = pbg
 		local hbg = combatBtn:CreateTexture(nil, "ARTWORK", nil, 0)
 		hbg:SetAllPoints(combatBtn)
-		hbg:SetColorTexture(1, 1, 1, 0.08)
+		hbg:SetColorTexture(C.WARDROBE_TILE_HOVER[1], C.WARDROBE_TILE_HOVER[2], C.WARDROBE_TILE_HOVER[3], C.WARDROBE_TILE_HOVER[4])
 		hbg:Hide()
 		combatBtn.hoverPlate = hbg
 	end
@@ -4841,7 +4940,7 @@ function H.buildLeftPane(v, T)
 	v.combatStatsFs = H.makeFS(combatBtn, 10, "regular", "CENTER")
 	v.combatStatsFs:SetAllPoints(combatBtn)
 	v.combatStatsFs:SetText("SP |cFFFFFFFF0|r  |  AP |cFFFFFFFF0|r  |  Hit |cFFFFFFFF+0%|r  |  Armor |cFFFFFFFF0|r")
-	v.combatStatsFs:SetTextColor(0.58, 0.63, 0.72, 1)
+	v.combatStatsFs:SetTextColor(0.82, 0.72, 0.54, 1)
 
 	H.layoutLeftPane(620)
 end
@@ -5585,15 +5684,44 @@ function H.applyPlateColors(btn, fillCol, strokeCol, hoverCol, pressedCol, textC
 	if not btn then return end
 	local plate = btn._mmPlate
 	if type(plate) == "table" then
-		plate._baseFill = fillCol
-		plate._baseStroke = strokeCol
-		plate._hoverFill = hoverCol
-		plate._pressedFill = pressedCol
+		-- Copy RGBA tables by value so PlateMethods:_paint() cannot mutate shared C.* constants in place
+		if fillCol then
+			plate._baseFill = { fillCol[1], fillCol[2], fillCol[3], fillCol[4] or 1 }
+			plate.fillColor = plate._baseFill
+		else
+			plate._baseFill = nil
+		end
+		if strokeCol then
+			plate._baseStroke = { strokeCol[1], strokeCol[2], strokeCol[3], strokeCol[4] or 1 }
+			plate.strokeColor = plate._baseStroke
+		else
+			plate._baseStroke = nil
+		end
+		plate._hoverFill = hoverCol and { hoverCol[1], hoverCol[2], hoverCol[3], hoverCol[4] or 1 } or nil
+		plate._pressedFill = pressedCol and { pressedCol[1], pressedCol[2], pressedCol[3], pressedCol[4] or 1 } or nil
 		if plate.normal and plate.normal.SetColor and fillCol then
 			plate.normal:SetColor(fillCol[1], fillCol[2], fillCol[3], fillCol[4] or 1)
+			if plate.normal.SetShown then plate.normal:SetShown(true) end
 		end
-		if plate.stroke and plate.stroke.SetColor and strokeCol then
-			plate.stroke:SetColor(strokeCol[1], strokeCol[2], strokeCol[3], strokeCol[4] or 1)
+		if strokeCol then
+			local st = plate.stroke or (plate._activeSurf and plate._activeSurf.stroke)
+			if not st and plate._activeSurf then
+				local T = H.getTheme()
+				if T and type(T.RoundRect) == "function" and T.ASSETS then
+					local strokeTex = (plate.shape == "pill" and T.ASSETS.pill_stroke) or T.ASSETS.glass_r8_stroke
+					if strokeTex then
+						st = T.RoundRect(btn, btn, "BORDER", 0, plate.cornerSize or 8, 0,
+							strokeCol[1], strokeCol[2], strokeCol[3], strokeCol[4] or 1, strokeTex)
+						plate._activeSurf.stroke = st
+					end
+				end
+			end
+			if st then
+				plate.stroke = st
+				plate.hasStroke = true
+				if st.SetColor then st:SetColor(strokeCol[1], strokeCol[2], strokeCol[3], strokeCol[4] or 1) end
+				if st.SetShown then st:SetShown(true) end
+			end
 		end
 		if plate.hover and plate.hover.SetColor then
 			plate.hover:SetColor(1, 1, 1, 0.10)
@@ -5707,7 +5835,7 @@ function H.updateResetPreviewStyle(pal)
 			local fb = (pal and pal.frameBorder) or { 0.83, 0.64, 0.24, 1 }
 			H.applyPlateColors(
 				btn,
-				{ 0.68, 0.44, 0.10, 0.98 },
+				{ 0.52, 0.30, 0.06, 0.98 },
 				{ fb[1], fb[2], fb[3], 0.98 },
 				{ 0.24, 0.22, 0.16, 0.98 },
 				{ 0.16, 0.14, 0.10, 0.98 },
@@ -5725,52 +5853,42 @@ function H.updateResetPreviewStyle(pal)
 			)
 		end
 	else
-		H.applyPlateColors(
-			btn,
-			{ 0.09, 0.10, 0.13, 0.92 },
-			{ 0.26, 0.29, 0.36, 0.68 },
-			{ 0.18, 0.20, 0.25, 0.96 },
-			{ 0.07, 0.08, 0.10, 0.98 },
-			{ 0.68, 0.72, 0.80, 1 }
-		)
+		H.styleObsidianButton(btn, pal, C.WARDROBE_BTN_TEXT_MUTED)
 	end
 end
 
-function H.styleObsidianButton(btn, pal)
+function H.styleObsidianButton(btn, pal, textCol)
 	if not btn then return end
-	local T = H.getTheme()
-	local isCustom = T and type(T.IsCustomSkin) == "function" and T.IsCustomSkin()
-	local isLight = (pal and pal.mode == "light")
-	if isLight and not isCustom then
-		local plate = btn._mmPlate
-		if type(plate) == "table" then
-			plate._baseFill = { 0.14, 0.15, 0.19, 0.96 }
-			plate._baseStroke = { 0.42, 0.46, 0.56, 0.72 }
-			plate._hoverFill = { 0.22, 0.24, 0.30, 0.98 }
-			plate._pressedFill = { 0.10, 0.11, 0.14, 0.98 }
-			if plate.normal and plate.normal.SetColor then
-				plate.normal:SetColor(0.14, 0.15, 0.19, 0.96)
-			end
-			if plate.stroke and plate.stroke.SetColor then
-				plate.stroke:SetColor(0.42, 0.46, 0.56, 0.72)
-			end
-			if plate.hover and plate.hover.SetColor then
-				plate.hover:SetColor(1, 1, 1, 0.10)
-			end
-		end
-		if btn.fs and btn.fs.SetTextColor then
-			btn.fs:SetTextColor(0.95, 0.96, 0.98, 1)
-		end
-	end
+	H.applyPlateColors(
+		btn,
+		C.WARDROBE_BTN_FILL,
+		C.WARDROBE_BTN_STROKE,
+		C.WARDROBE_BTN_HOVER,
+		C.WARDROBE_BTN_PRESSED,
+		textCol or C.WARDROBE_BTN_TEXT
+	)
 end
 
 function H.applyTheme()
 	local v = S.view
 	if not v then return end
 	local pal = H.getPalette()
+	local T = H.getTheme()
+	local isCustom = T and type(T.IsCustomSkin) == "function" and T.IsCustomSkin()
+	local isLight = (pal and pal.mode == "light")
 	for _, pane in ipairs({ v.leftPane, v.compactStrip, v.rightPane }) do
 		if pane and pane._card and pane._card.UpdateTheme then
 			pane._card:UpdateTheme()
+		end
+	end
+	if v.leftPane and v.leftPane._card then
+		local lc = v.leftPane._card
+		if isCustom then
+			if lc.SetFill then lc:SetFill(0.07, 0.04, 0.03, 0.98) end
+			if lc.SetStroke then lc:SetStroke(0.28, 0.19, 0.10, 0.55) end
+		else
+			if lc.SetFill then lc:SetFill(0.10, 0.06, 0.04, 1.0) end
+			if lc.SetStroke then lc:SetStroke(0.26, 0.19, 0.13, isLight and 0.65 or 0.50) end
 		end
 	end
 	if v.obsidianBg then
@@ -5780,16 +5898,36 @@ function H.applyTheme()
 			v.obsidianBg:SetColorTexture(C.OBSIDIAN_BG[1], C.OBSIDIAN_BG[2], C.OBSIDIAN_BG[3], C.OBSIDIAN_BG[4])
 		end
 	end
-	for _, s in ipairs({ v.leftHdrSep, v.statsSep }) do
-		if s and s.SetColorTexture then
-			s:SetColorTexture(0.16, 0.17, 0.21, 0.85)
+	if v.wardrobeBg and v.wardrobeBg.SetVertexColor then
+		v.wardrobeBg:SetVertexColor(1, 1, 1, 1)
+	end
+	if v.wardrobeFrame and v.wardrobeFrame.SetVertexColor then
+		v.wardrobeFrame:SetVertexColor(1, 1, 1, 1)
+	end
+	if v.wardrobeDivider and v.wardrobeDivider.SetVertexColor then
+		v.wardrobeDivider:SetVertexColor(1, 1, 1, 1)
+	end
+	if v.leftHdrSep and v.leftHdrSep.SetColorTexture then
+		v.leftHdrSep:SetColorTexture(0.42, 0.28, 0.14, 0.50)
+	end
+	if v.statsSep and v.statsSep.Hide then
+		v.statsSep:Hide()
+	end
+	if v.combatStatsBtn then
+		local cbtn = v.combatStatsBtn
+		if cbtn.pillBg then
+			if cbtn.pillBg.SetColor then
+				cbtn.pillBg:SetColor(C.WARDROBE_PILL_BG[1], C.WARDROBE_PILL_BG[2], C.WARDROBE_PILL_BG[3], C.WARDROBE_PILL_BG[4])
+			elseif cbtn.pillBg.SetColorTexture then
+				cbtn.pillBg:SetColorTexture(C.WARDROBE_PILL_BG[1], C.WARDROBE_PILL_BG[2], C.WARDROBE_PILL_BG[3], C.WARDROBE_PILL_BG[4])
+			end
+		end
+		if cbtn.pillStroke and cbtn.pillStroke.SetColor then
+			cbtn.pillStroke:SetColor(C.WARDROBE_PILL_STROKE[1], C.WARDROBE_PILL_STROKE[2], C.WARDROBE_PILL_STROKE[3], C.WARDROBE_PILL_STROKE[4])
 		end
 	end
 	H.styleObsidianButton(v.schoolBtn, pal)
 	H.updateResetPreviewStyle(pal)
-	local T = H.getTheme()
-	local isCustom = T and type(T.IsCustomSkin) == "function" and T.IsCustomSkin()
-	local isLight = (pal and pal.mode == "light")
 	local sep = pal.separator or { 0.45, 0.45, 0.50, 0.35 }
 	for _, s in ipairs({ v.row1Sep, v.row2Sep }) do
 		if s and s.SetColorTexture then
@@ -5810,7 +5948,7 @@ function H.applyTheme()
 			end
 			if box.placeholderFs then
 				local mc = pal.textMuted or pal.textSecondary or { 0.55, 0.58, 0.64, 1 }
-				box.placeholderFs:SetTextColor(mc[1], mc[2], mc[3], isLight and 0.78 or 0.68)
+				box.placeholderFs:SetTextColor(mc[1], mc[2], mc[3], isLight and 0.86 or 0.90)
 				if box.UpdatePlaceholder then box:UpdatePlaceholder() end
 			end
 		end
@@ -5825,9 +5963,9 @@ function H.applyTheme()
 	local isScanning = (type(scanSt) == "table" and scanSt.active == true)
 	H.styleScanActionButton(v.scanBtn, isScanning, pal)
 	H.styleScanActionButton(v.emptyScanBtn, isScanning, pal)
-	if v.charSubFs then v.charSubFs:SetTextColor(0.92, 0.93, 0.96, 1) end
-	if v.powerReadoutFs then v.powerReadoutFs:SetTextColor(0.82, 0.86, 0.92, 1) end
-	if v.combatStatsFs then v.combatStatsFs:SetTextColor(0.58, 0.63, 0.72, 1) end
+	if v.charSubFs then v.charSubFs:SetTextColor(0.95, 0.92, 0.86, 1) end
+	if v.powerReadoutFs then v.powerReadoutFs:SetTextColor(0.88, 0.82, 0.72, 1) end
+	if v.combatStatsFs then v.combatStatsFs:SetTextColor(0.82, 0.72, 0.54, 1) end
 	if v.compactPowerFs then H.setTextColor(v.compactPowerFs, H.goldInk(pal)) end
 	if v.enchantBannerFs then H.setTextColor(v.enchantBannerFs, H.goldInk(pal)) end
 	if v.previewFs then H.setTextColor(v.previewFs, { 0.98, 0.88, 0.45, 1 }) end
@@ -6300,6 +6438,10 @@ function A.Create(parent, ctx)
 		combatStatsBtn = v.combatStatsBtn,
 		combatStatsFs = v.combatStatsFs,
 		obsidianBg = v.obsidianBg,
+		wardrobeBg = v.wardrobeBg,
+		wardrobeFrame = v.wardrobeFrame,
+		wardrobeFrameOverlay = v.wardrobeFrameOverlay,
+		wardrobeDivider = v.wardrobeDivider,
 		leftPane = v.leftPane,
 		rightPane = v.rightPane,
 		compactStrip = v.compactStrip,

@@ -448,8 +448,14 @@ def decode_blp2(path: Path) -> Tuple[int, int, bytearray]:
                     if xx >= width:
                         continue
                     pi = py * 4 + px_i
-                    r, g, b = cpal[(cbits >> (2 * pi)) & 3]
-                    a = apal[(abits >> (3 * pi)) & 7] if is_dxt5 else 255
+                    ci = (cbits >> (2 * pi)) & 3
+                    r, g, b = cpal[ci]
+                    if is_dxt5:
+                        a = apal[(abits >> (3 * pi)) & 7]
+                    elif adepth == 1 and c0 <= c1 and ci == 3:
+                        a = 0
+                    else:
+                        a = 255
                     o = row_base + xx * 4
                     raw[o] = r
                     raw[o + 1] = g
@@ -731,6 +737,24 @@ class TextureCache:
 
         cw = x1 - x0
         ch = y1 - y0
+        if (
+            not flip_x
+            and not flip_y
+            and not desaturated
+            and x0 == 0
+            and y0 == 0
+            and cw == src_w
+            and ch == src_h
+            and abs(vr - 1.0) < 1e-4
+            and abs(vg - 1.0) < 1e-4
+            and abs(vb - 1.0) < 1e-4
+            and abs(eff_a - 1.0) < 1e-4
+        ):
+            png_bytes = encode_png_rgba(src_w, src_h, bytes(src_rgba))
+            uri = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+            self._uri_cache[key] = uri
+            return uri
+
         out = bytearray(cw * ch * 4)
         for dy in range(ch):
             sy = (y1 - 1 - dy) if flip_y else (y0 + dy)
@@ -942,7 +966,7 @@ def _armory_slot_icon_html(
         filt = "filter:grayscale(1);" if desaturated else ""
         return (
             f'<div style="position:absolute;left:{x:.2f}px;top:{y:.2f}px;width:{w:.2f}px;height:{h:.2f}px;'
-            f'background:radial-gradient(circle at 50% 42%,rgba(34,36,42,0.55),rgba(10,11,14,0.92));'
+            f'background:transparent;'
             f'color:{tint};opacity:{eff_a:.3f};{filt}'
             f'display:flex;align-items:center;justify-content:center;pointer-events:none;overflow:hidden;">'
             f'<svg viewBox="0 0 24 24" width="{w * 0.78:.1f}" height="{h * 0.78:.1f}">{glyph}</svg>'
@@ -997,7 +1021,7 @@ def _armory_model_html(item: dict, x: float, y: float, w: float, h: float, alpha
     return (
         f'<div style="position:absolute;left:{x:.2f}px;top:{y:.2f}px;width:{w:.2f}px;height:{h:.2f}px;'
         f'opacity:{alpha:.3f};pointer-events:none;overflow:hidden;'
-        f'background:radial-gradient(ellipse 68% 58% at 50% 46%,rgba(34,42,48,0.42) 0%,rgba(8,10,14,0.85) 68%,rgba(5,5,7,0) 100%);'
+        f'background:transparent;'
         f'display:flex;align-items:center;justify-content:center;">'
         f'<svg viewBox="0 0 180 280" width="{w:.1f}" height="{h:.1f}" preserveAspectRatio="xMidYMid meet">'
         f'<defs>'

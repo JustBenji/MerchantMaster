@@ -2610,6 +2610,76 @@ do
 		end
 	end
 
+	-- 16A-2. Verify all 4 Concept J BLP2 wardrobe assets (magic, DXT1/DXT5, dimensions, full mipmaps)
+	do
+		local function readU32LE(buf, pos)
+			local b1, b2, b3, b4 = buf:byte(pos, pos + 3)
+			return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+		end
+		local expectedBlps = {
+			{ file = "wardrobe_bg.blp",      w = 512, h = 1024, alphaDepth = 0, alphaEnc = 0, blockBytes = 8,  mips = 11, kind = "DXT1" },
+			{ file = "wardrobe_frame.blp",   w = 512, h = 1024, alphaDepth = 8, alphaEnc = 7, blockBytes = 16, mips = 11, kind = "DXT5" },
+			{ file = "wardrobe_slot.blp",    w = 64,  h = 64,   alphaDepth = 8, alphaEnc = 7, blockBytes = 16, mips = 7,  kind = "DXT5" },
+			{ file = "wardrobe_divider.blp", w = 512, h = 32,   alphaDepth = 8, alphaEnc = 7, blockBytes = 16, mips = 10, kind = "DXT5" },
+		}
+		check(#expectedBlps == 4, "Concept J asset manifest validates all 4 BLP2 wardrobe files")
+		for _, spec in ipairs(expectedBlps) do
+			local path = addonRoot .. "Assets/armory/" .. spec.file
+			local fh = io.open(path, "rb")
+			check(fh ~= nil, "Assets/armory/" .. spec.file .. " exists")
+			if fh then
+				local fileSize = fh:seek("end") or 0
+				fh:seek("set", 0)
+				local hdr = fh:read(148) or ""
+				fh:seek("set", 1172)
+				local mip0Sample = fh:read(64) or ""
+				fh:close()
+				check(fileSize >= 1172 and #hdr == 148,
+					string.format("%s size >= 1172B header+palette (got %d, hdr=%d)", spec.file, fileSize, #hdr))
+				local magic = hdr:sub(1, 4)
+				local btype = readU32LE(hdr, 5)
+				local enc = hdr:byte(9)
+				local aDepth = hdr:byte(10)
+				local aEnc = hdr:byte(11)
+				local hasMips = hdr:byte(12)
+				local w = readU32LE(hdr, 13)
+				local h = readU32LE(hdr, 17)
+				check(magic == "BLP2" and btype == 1,
+					string.format("%s has valid BLP2 magic and type=1 (magic=%q type=%d)", spec.file, magic, btype))
+				check(enc == 2 and aDepth == spec.alphaDepth and aEnc == spec.alphaEnc,
+					string.format("%s uses %s encoding (enc=%d aDepth=%d aEnc=%d)",
+						spec.file, spec.kind, enc, aDepth, aEnc))
+				check(hasMips == 1, string.format("%s enables mipmaps (hasMips=%d)", spec.file, hasMips))
+				check(w == spec.w and h == spec.h,
+					string.format("%s dimensions %dx%d (got %dx%d)", spec.file, spec.w, spec.h, w, h))
+
+				local expectedOff = 1172 -- 148-byte BLP2 header + 1024-byte palette
+				local mw, mh = w, h
+				for m = 1, 16 do
+					local mOff = readU32LE(hdr, 21 + (m - 1) * 4)
+					local mLen = readU32LE(hdr, 85 + (m - 1) * 4)
+					if m <= spec.mips then
+						local blocksX = math.max(1, math.ceil(mw / 4))
+						local blocksY = math.max(1, math.ceil(mh / 4))
+						local expLen = blocksX * blocksY * spec.blockBytes
+						check(mOff == expectedOff and mLen == expLen and (mOff + mLen) <= fileSize,
+							string.format("%s mip %d (%dx%d) offset=%d len=%d (expected off=%d len=%d)",
+								spec.file, m - 1, mw, mh, mOff, mLen, expectedOff, expLen))
+						expectedOff = expectedOff + expLen
+						mw = math.max(1, math.floor(mw / 2))
+						mh = math.max(1, math.floor(mh / 2))
+					else
+						check(mOff == 0 and mLen == 0,
+							string.format("%s unused mip slot %d is zeroed (off=%d len=%d)", spec.file, m - 1, mOff, mLen))
+					end
+				end
+				check(fileSize == expectedOff and #mip0Sample == 64,
+					string.format("%s exact BLP2 file size=%d with full %d-level mipmap chain (got %d)",
+						spec.file, expectedOff, spec.mips, fileSize))
+			end
+		end
+	end
+
 	-- Save WoW API globals before profile/stats/UI checks
 	local savedGlobals = {
 		UnitName = _G.UnitName,
@@ -3490,6 +3560,367 @@ do
 					if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then app.armoryProvider.OnEquipmentChanged() end
 					app.refresh()
 				end
+			end
+
+			-- 16G. Concept J Wardrobe Handles, Layering, Palette Harmony, Keyhole Divider Seam & Multi-Skin/Tight/Compact Parity
+			do
+				local function readObjColor(obj)
+					if type(obj) ~= "table" then return nil end
+					if type(obj._vertexColor) == "table" then return obj._vertexColor end
+					if type(obj._colorTexture) == "table" then return obj._colorTexture end
+					if type(obj.pieces) == "table" and obj.pieces[1] and type(obj.pieces[1]._vertexColor) == "table" then
+						return obj.pieces[1]._vertexColor
+					end
+					return nil
+				end
+				local function isWarmGold(col)
+					return type(col) == "table"
+						and (col[1] or 0) >= 0.55 and (col[2] or 0) >= 0.40 and (col[3] or 1) <= 0.42
+						and (col[1] or 0) > (col[2] or 0) and (col[2] or 0) > (col[3] or 0)
+				end
+				local function isWarmWalnut(col, maxR)
+					return type(col) == "table"
+						and (col[1] or 0) <= (maxR or 0.24) and (col[2] or 0) <= (maxR or 0.24) and (col[3] or 0) <= (maxR or 0.24)
+						and (col[1] or 0) > (col[2] or 0) and (col[2] or 0) > (col[3] or 0)
+				end
+
+				app.panel:Show()
+				app.setTab("armory")
+				app.armoryProvider.Layout(1180, 660)
+				app.refresh()
+
+				-- (a) Wardrobe BLP2 textures, draw layers/sublevels, anchors & zero idle OnUpdate
+				check(tHooks.wardrobeBg ~= nil and tHooks.wardrobeFrame ~= nil and tHooks.wardrobeDivider ~= nil,
+					"UI_Armory exposes wardrobeBg, wardrobeFrame, and wardrobeDivider handles")
+				check(tHooks.wardrobeFrameOverlay ~= nil, "UI_Armory exposes wardrobeFrameOverlay container")
+				if tHooks.wardrobeBg then
+					local bgTex = tostring(tHooks.wardrobeBg:GetTexture() or ""):lower()
+					local bgLayer, bgSub = tHooks.wardrobeBg:GetDrawLayer()
+					local bp1, br1, brp1, bx1, by1 = tHooks.wardrobeBg:GetPoint(1)
+					local bp2, br2, brp2, bx2, by2 = tHooks.wardrobeBg:GetPoint(2)
+					check(bgTex:find("wardrobe_bg", 1, true) ~= nil,
+						"wardrobeBg uses Assets/armory/wardrobe_bg texture, got '" .. bgTex .. "'")
+					check(bgLayer == "BACKGROUND" and bgSub == 2,
+						string.format("wardrobeBg layer/sublevel is BACKGROUND/2 (got %s/%s)", tostring(bgLayer), tostring(bgSub)))
+					check(bp1 == "TOPLEFT" and br1 == tHooks.leftPane and brp1 == "TOPLEFT" and bx1 == 4 and by1 == -4
+						and bp2 == "BOTTOMRIGHT" and br2 == tHooks.leftPane and brp2 == "BOTTOMRIGHT" and bx2 == -4 and by2 == 4,
+						"wardrobeBg anchors cleanly (4,-4) to (-4,4) inside leftPane")
+					check(tHooks.wardrobeBg._colorTexture == nil, "wardrobeBg is a BLP texture (not a flat color texture)")
+				end
+				if tHooks.wardrobeFrame then
+					local frTex = tostring(tHooks.wardrobeFrame:GetTexture() or ""):lower()
+					local frLayer, frSub = tHooks.wardrobeFrame:GetDrawLayer()
+					local fp1, fr1, frp1, fx1, fy1 = tHooks.wardrobeFrame:GetPoint(1)
+					local fp2, fr2, frp2, fx2, fy2 = tHooks.wardrobeFrame:GetPoint(2)
+					check(frTex:find("wardrobe_frame", 1, true) ~= nil,
+						"wardrobeFrame uses Assets/armory/wardrobe_frame texture, got '" .. frTex .. "'")
+					check(frLayer == "OVERLAY" and frSub == 0,
+						string.format("wardrobeFrame layer/sublevel is OVERLAY/0 (got %s/%s)", tostring(frLayer), tostring(frSub)))
+					check(fp1 == "TOPLEFT" and fr1 == tHooks.leftPane and frp1 == "TOPLEFT" and fx1 == 4 and fy1 == -4
+						and fp2 == "BOTTOMRIGHT" and fr2 == tHooks.leftPane and frp2 == "BOTTOMRIGHT" and fx2 == -4 and fy2 == 4,
+						"wardrobeFrame anchors cleanly (4,-4) to (-4,4) over leftPane")
+					check(tHooks.wardrobeFrame._colorTexture == nil, "wardrobeFrame is a BLP texture (not a flat color texture)")
+					check((tHooks.wardrobeFrameOverlay._scripts and tHooks.wardrobeFrameOverlay._scripts.OnUpdate) == nil,
+						"Zero idle OnUpdate on wardrobeFrameOverlay")
+					if tHooks.wardrobeFrameOverlay.GetFrameLevel and tHooks.leftPane.GetFrameLevel then
+						check(tHooks.wardrobeFrameOverlay:GetFrameLevel() > tHooks.leftPane:GetFrameLevel(),
+							"wardrobeFrameOverlay sits above leftPane base frameLevel")
+					end
+				end
+				if tHooks.wardrobeDivider then
+					local dvTex = tostring(tHooks.wardrobeDivider:GetTexture() or ""):lower()
+					local dvLayer, dvSub = tHooks.wardrobeDivider:GetDrawLayer()
+					check(dvTex:find("wardrobe_divider", 1, true) ~= nil,
+						"wardrobeDivider uses Assets/armory/wardrobe_divider texture, got '" .. dvTex .. "'")
+					check(dvLayer == "ARTWORK" and dvSub == 0,
+						string.format("wardrobeDivider layer/sublevel is ARTWORK/0 (got %s/%s)", tostring(dvLayer), tostring(dvSub)))
+					check(tHooks.wardrobeDivider:GetHeight() == 22,
+						"wardrobeDivider height == 22, got " .. tostring(tHooks.wardrobeDivider:GetHeight()))
+					check(tHooks.wardrobeDivider._colorTexture == nil,
+						"wardrobeDivider is a BLP texture (satisfies checkNoFlatHighlight)")
+				end
+
+				-- (b) All equipment slotButtons[1..18] (and slot 19) expose outset wardrobe_slot slotBg + compact strip slotBg
+				for slotID = 1, 19 do
+					local btn = tHooks.slotButtons and tHooks.slotButtons[slotID]
+					local sbg = btn and btn.slotBg
+					check(sbg ~= nil, "slotButtons[" .. tostring(slotID) .. "] exposes slotBg")
+					if sbg then
+						local sTex = tostring(sbg:GetTexture() or ""):lower()
+						local sLayer, sSub = sbg:GetDrawLayer()
+						local sp1, _, srp1, sx1, sy1 = sbg:GetPoint(1)
+						local sp2, _, srp2, sx2, sy2 = sbg:GetPoint(2)
+						check(sTex:find("wardrobe_slot", 1, true) ~= nil,
+							"slotButtons[" .. tostring(slotID) .. "].slotBg uses wardrobe_slot, got '" .. sTex .. "'")
+						check(sLayer == "BORDER" and sSub == -1,
+							string.format("slotButtons[%d].slotBg layer/sublevel is BORDER/-1 (got %s/%s)", slotID, tostring(sLayer), tostring(sSub)))
+						check(sp1 == "TOPLEFT" and srp1 == "TOPLEFT" and sx1 == -2 and sy1 == 2
+							and sp2 == "BOTTOMRIGHT" and srp2 == "BOTTOMRIGHT" and sx2 == 2 and sy2 == -2,
+							string.format("slotButtons[%d].slotBg outsets (-2,2)/(2,-2) behind flush 32x32 quality border", slotID))
+					end
+				end
+				if type(tHooks.compactSlotButtons) == "table" then
+					local compactSlotCount = 0
+					for slotID, cbtn in pairs(tHooks.compactSlotButtons) do
+						compactSlotCount = compactSlotCount + 1
+						local csbg = cbtn and cbtn.slotBg
+						local csTex = csbg and tostring(csbg:GetTexture() or ""):lower() or ""
+						check(csbg ~= nil and csTex:find("wardrobe_slot", 1, true) ~= nil,
+							"compactSlotButtons[" .. tostring(slotID) .. "].slotBg uses wardrobe_slot")
+					end
+					check(compactSlotCount == 17, "Compact strip verified wardrobe_slot across all 17 stat slots, got " .. tostring(compactSlotCount))
+				end
+
+				-- (c) Warm antique-gold idle enchant sockets (all 12) + vivid emerald when enchanted
+				local idleGoldCount = 0
+				for slotID, eb in pairs(tHooks.enchantBtns or {}) do
+					idleGoldCount = idleGoldCount + 1
+					local bgCol = readObjColor(eb.bg)
+					local ringCol = readObjColor(eb.ring)
+					local tr, tg, tb = 0, 0, 0
+					if eb.fs and eb.fs.GetTextColor then tr, tg, tb = eb.fs:GetTextColor() end
+					check(isWarmWalnut(bgCol, 0.14),
+						"Idle enchantBtn slot " .. tostring(slotID) .. " bg uses deep espresso-walnut fill")
+					check(isWarmGold(ringCol),
+						"Idle enchantBtn slot " .. tostring(slotID) .. " ring uses tarnished antique-gold tint")
+					check(tr >= 0.85 and tg >= 0.70 and tb <= 0.55 and tr > tg and tg > tb,
+						string.format("Idle enchantBtn slot %d '+' glyph uses warm gold (r=%.2f g=%.2f b=%.2f)", slotID, tr, tg, tb))
+				end
+				check(idleGoldCount == 12, "All 12 idle enchant sockets verified warm antique-gold, got " .. tostring(idleGoldCount))
+
+				local prevHeadEnchTest = nineGear[1]
+				nineGear[1] = { id = 10025, q = 2, icon = "Interface\\Icons\\INV_Helmet_27", link = "|cff1eff00|Hitem:10025:2504:0:0:0:0:0:0:60|h[Shadoweave Mask]|h|r" }
+				if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then app.armoryProvider.OnEquipmentChanged() end
+				app.refresh()
+				local headEnchRing = tHooks.enchantBtns and tHooks.enchantBtns[1] and readObjColor(tHooks.enchantBtns[1].ring)
+				check(type(headEnchRing) == "table" and (headEnchRing[2] or 0) >= 0.85 and (headEnchRing[1] or 1) <= 0.35,
+					"Enchanted slot 1 enchantBtn switches from antique gold to vivid emerald")
+				nineGear[1] = prevHeadEnchTest
+				if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then app.armoryProvider.OnEquipmentChanged() end
+				app.refresh()
+				local headRestoredRing = tHooks.enchantBtns and tHooks.enchantBtns[1] and readObjColor(tHooks.enchantBtns[1].ring)
+				check(isWarmGold(headRestoredRing), "Unenchanted slot 1 enchantBtn restores tarnished antique-gold ring")
+
+				-- (d) Warm walnut/gold header pills, combatStatsBtn pill & statTiles hover plates
+				local function checkWarmHeaderPills(ctxLabel)
+					ns.ArmoryUI.ResetPreview()
+					for _, info in ipairs({ { name = "schoolBtn", btn = tHooks.schoolBtn }, { name = "resetPreviewBtn", btn = tHooks.resetPreviewBtn } }) do
+						local btn = info.btn
+						local plate = btn and (btn._mmPlate or btn._plate or btn._bg)
+						check(type(plate) == "table", ctxLabel .. " " .. info.name .. " exposes button plate")
+						if type(plate) == "table" then
+							check(isWarmWalnut(plate._baseFill, 0.20) and (plate._baseFill[4] or 0) >= 0.90,
+								ctxLabel .. " " .. info.name .. " _baseFill is opaque warm espresso-walnut")
+							check(isWarmGold(plate._baseStroke),
+								ctxLabel .. " " .. info.name .. " _baseStroke is tarnished antique gold")
+							check(isWarmWalnut(plate._hoverFill, 0.28),
+								ctxLabel .. " " .. info.name .. " _hoverFill is dark warm walnut")
+							check(isWarmWalnut(plate._pressedFill, 0.16),
+								ctxLabel .. " " .. info.name .. " _pressedFill is deep warm walnut")
+						end
+						if btn and btn.fs and btn.fs.GetTextColor then
+							local fr, fg, fb = btn.fs:GetTextColor()
+							check(fr >= 0.82 and fg >= 0.74 and fb >= 0.58 and fr >= fg and fg >= fb,
+								string.format("%s %s text uses warm parchment ink (%.2f, %.2f, %.2f)", ctxLabel, info.name, fr, fg, fb))
+						end
+					end
+				end
+				checkWarmHeaderPills("Standard Dark")
+
+				if tHooks.combatStatsBtn then
+					local pBgCol = readObjColor(tHooks.combatStatsBtn.pillBg)
+					local pStrokeCol = readObjColor(tHooks.combatStatsBtn.pillStroke)
+					check(isWarmWalnut(pBgCol, 0.12), "combatStatsBtn pillBg uses deep espresso-walnut fill")
+					if pStrokeCol then
+						check(isWarmGold(pStrokeCol), "combatStatsBtn pillStroke uses tarnished antique-gold hairline")
+					end
+					if tHooks.combatStatsFs and tHooks.combatStatsFs.GetTextColor then
+						local cr, cg, cb = tHooks.combatStatsFs:GetTextColor()
+						check(cr >= 0.75 and cg >= 0.65 and cb <= 0.60 and cr > cg and cg > cb,
+							string.format("combatStatsFs base ink is warm parchment (%.2f, %.2f, %.2f)", cr, cg, cb))
+					end
+				end
+				for i = 1, 8 do
+					local tile = tHooks.statTiles and tHooks.statTiles[i]
+					local hpCol = tile and readObjColor(tile.hoverPlate)
+					local hsCol = tile and readObjColor(tile.hoverStroke)
+					check(isWarmGold(hpCol), "Stat tile #" .. i .. " hoverPlate uses warm walnut/gold glow")
+					if hsCol then
+						check(isWarmGold(hsCol), "Stat tile #" .. i .. " hoverStroke uses warm antique-gold rim")
+					end
+					if tile and tile.valFs and tile.valFs.GetTextColor then
+						local vr, vg, vb = tile.valFs:GetTextColor()
+						check(vr >= 0.94 and vg >= 0.92 and vb >= 0.86,
+							string.format("Stat tile #%d valFs uses high-contrast Concept J warm ivory (%.2f, %.2f, %.2f)", i, vr, vg, vb))
+					end
+				end
+
+				-- (d2) Header clearance: charSubFs ('Normal') clears resetPreviewBtn top edge by >= 4px
+				if tHooks.charSubFs and tHooks.resetPreviewBtn then
+					local hdrFrame = tHooks.resetPreviewBtn:GetParent()
+					local hdrH = (hdrFrame and hdrFrame:GetHeight()) or 57
+					local _, _, _, _, subOy = tHooks.charSubFs:GetPoint(1)
+					local _, _, _, _, rstOy = tHooks.resetPreviewBtn:GetPoint(1)
+					local rstH = tHooks.resetPreviewBtn:GetHeight() or 17
+					local subBottom = (-(tonumber(subOy) or -21)) + 11
+					local rstTop = hdrH - (tonumber(rstOy) or 2) - rstH
+					check((rstTop - subBottom) >= 4,
+						string.format("charSubFs bottom (%d) clears resetPreviewBtn top (%d) by >= 4px (gap=%d, hdrH=%d)",
+							subBottom, rstTop, rstTop - subBottom, hdrH))
+				end
+
+				-- (e) Non-overlapping keyhole divider seam in Normal (660px) and Tight (520px) viewports
+				local function checkDividerSeam(label, viewH, expectTight)
+					app.armoryProvider.Layout(1180, viewH)
+					check(tHooks.state.leftPaneTight == expectTight,
+						string.format("%s (h=%d) sets leftPaneTight=%s (got %s)",
+							label, viewH, tostring(expectTight), tostring(tHooks.state.leftPaneTight)))
+					local stageHCur = tHooks.modelStage:GetHeight() or 0
+					local dPt, dRel, dRelPt, _, dOy = tHooks.wardrobeDivider:GetPoint(1)
+					local dH = tHooks.wardrobeDivider:GetHeight() or 0
+					check(dPt == "TOPLEFT" and dRel == tHooks.statsPanel and dRelPt == "TOPLEFT" and dH == 22,
+						string.format("%s wardrobeDivider anchors TOPLEFT on statsPanel with h=22 (pt=%s oy=%s h=%s)",
+							label, tostring(dPt), tostring(dOy), tostring(dH)))
+					local divY = tonumber(dOy) or 0
+					-- Measure Row 8 slot bottoms (Wrist=9, Trinket2=14, Weapons=16,17,18) in modelStage space
+					local maxRow8Bottom = 0
+					for _, sid in ipairs({ 9, 14, 16, 17, 18 }) do
+						local b = tHooks.slotButtons and tHooks.slotButtons[sid]
+						if b then
+							local _, _, _, _, by = b:GetPoint(1)
+							local bBot = (-(tonumber(by) or 0)) + (b:GetHeight() or 32)
+							if bBot > maxRow8Bottom then maxRow8Bottom = bBot end
+						end
+					end
+					-- Row 1 stat tiles top in statsPanel space (y downwards from statsPanel TOP)
+					local _, _, _, _, t1Oy = tHooks.statTiles[1]:GetPoint(1)
+					local _, _, _, _, t2Oy = tHooks.statTiles[2]:GetPoint(1)
+					local row1Top = math.min(-(tonumber(t1Oy) or 0), -(tonumber(t2Oy) or 0))
+
+					if not expectTight then
+						-- Normal height: entire 22px divider rect strictly clears both Row 8 slots and Row 1 stat tiles
+						local divTopInStage = stageHCur - divY
+						local divBotInStats = dH - divY
+						check(maxRow8Bottom <= divTopInStage,
+							string.format("%s Row 8 slots bottom (%d) clears wardrobeDivider top (%d)", label, maxRow8Bottom, divTopInStage))
+						check(divBotInStats <= row1Top,
+							string.format("%s wardrobeDivider bottom (%d) clears Row 1 stat tiles top (%d)", label, divBotInStats, row1Top))
+					else
+						-- Tight height: solid wood rail (y 6..26 of 32px -> 4.125..17.875 of 22px) & keyhole top (4/32 -> 2.75) clear Row 8 & Row 1
+						local keyholeTopInStage = stageHCur - divY + (4 / 32) * dH
+						local woodBotInStats = (26 / 32) * dH - divY
+						check(maxRow8Bottom <= keyholeTopInStage,
+							string.format("%s Row 8 slots bottom (%.1f) clears wardrobeDivider keyhole top (%.2f)", label, maxRow8Bottom, keyholeTopInStage))
+						check(woodBotInStats <= row1Top,
+							string.format("%s wardrobeDivider walnut rail bottom (%.2f) clears Row 1 stat tiles top (%d)", label, woodBotInStats, row1Top))
+					end
+
+					-- All 8 stat tiles remain pairwise non-overlapping in both normal & tight heights
+					local boxes = {}
+					for i = 1, 8 do
+						local tile = tHooks.statTiles[i]
+						local _, _, _, ox, oy = tile:GetPoint(1)
+						local tw, th = tile:GetWidth() or 150, tile:GetHeight() or 38
+						boxes[i] = { l = ox or 0, t = -(oy or 0), r = (ox or 0) + tw, b = -(oy or 0) + th }
+					end
+					for i = 1, 8 do
+						for j = i + 1, 8 do
+							check(not boxOverlaps(boxes[i], boxes[j]),
+								string.format("%s stat tiles #%d and #%d do not overlap", label, i, j))
+						end
+					end
+
+					-- Row 4 statTiles[7]/[8] clear combatStatsBtn and stay strictly inside statsPanel bottom
+					if tHooks.combatStatsBtn then
+						local actualStatsH = (viewH - 4) - (4 + 62 + stageHCur)
+						local _, _, _, _, cbOy = tHooks.combatStatsBtn:GetPoint(1)
+						local cbH = tHooks.combatStatsBtn:GetHeight() or 20
+						local cbBot = actualStatsH - (tonumber(cbOy) or 0)
+						local cbTop = cbBot - cbH
+						check(boxes[7].b <= cbTop and boxes[8].b <= cbTop,
+							string.format("%s Row 4 statTiles[7..8] bottom (%d/%d) <= combatStatsBtn top (%d)",
+								label, boxes[7].b, boxes[8].b, cbTop))
+						check(cbBot <= actualStatsH and cbTop >= 0,
+							string.format("%s combatStatsBtn (%d..%d) fits cleanly inside statsPanel height (%d)",
+								label, cbTop, cbBot, actualStatsH))
+					end
+				end
+				checkDividerSeam("Normal viewport", 660, false)
+				checkDividerSeam("Tight viewport", 520, true)
+
+				-- (f) Dark / Light / Goblin / Human / Undead -> Dark + Tight + Compact (<980px) compatibility matrix
+				local prevSkinCJ = Theme.GetSkin and Theme.GetSkin() or "standard"
+				local prevModeCJ = (Theme.GetUserMode and Theme.GetUserMode()) or (Theme.GetMode and Theme.GetMode()) or "dark"
+				local skinMatrix = {
+					{ skin = "standard", mode = "dark",  label = "Standard Dark" },
+					{ skin = "standard", mode = "light", label = "Standard Light" },
+					{ skin = "goblin",   mode = "dark",  label = "Goblin" },
+					{ skin = "human",    mode = "dark",  label = "Human" },
+					{ skin = "undead",   mode = "dark",  label = "Undead" },
+					{ skin = "standard", mode = "dark",  label = "Standard Dark (return)" },
+				}
+				for _, entry in ipairs(skinMatrix) do
+					if Theme.SetSkin then Theme.SetSkin(entry.skin, true) end
+					if entry.skin == "standard" and Theme.SetMode then Theme.SetMode(entry.mode, true) end
+					local okRefCJ = pcall(app.refresh)
+					check(okRefCJ, "Concept J refreshes cleanly under " .. entry.label)
+					app.armoryProvider.Layout(1180, 660)
+					check(tHooks.leftPane:IsShown() and not tHooks.compactStrip:IsShown(),
+						entry.label .. " wide mode shows leftPane with Concept J wardrobe")
+					check(tHooks.wardrobeBg:IsShown() and tHooks.wardrobeFrame:IsShown() and tHooks.wardrobeDivider:IsShown(),
+						entry.label .. " keeps wardrobeBg, wardrobeFrame, and wardrobeDivider visible")
+					for _, texInfo in ipairs({
+						{ name = "wardrobeBg",      t = tHooks.wardrobeBg },
+						{ name = "wardrobeFrame",   t = tHooks.wardrobeFrame },
+						{ name = "wardrobeDivider", t = tHooks.wardrobeDivider },
+					}) do
+						local vc = texInfo.t and texInfo.t._vertexColor
+						check(type(vc) == "table" and vc[1] == 1 and vc[2] == 1 and vc[3] == 1 and vc[4] == 1,
+							entry.label .. " keeps neutral white vertexColor on " .. texInfo.name)
+					end
+					-- leftPane._card uses harmonized dark espresso-walnut plinth (zero white Light halo or emerald Goblin rim)
+					local lCard = tHooks.leftPane and tHooks.leftPane._card
+					if type(lCard) == "table" then
+						local lFill = readObjColor(lCard.fill)
+						local lStroke = readObjColor(lCard.border or lCard.stroke)
+						check(isWarmWalnut(lFill, 0.14) and (lFill[4] or 0) >= 0.95,
+							entry.label .. " leftPane._card fill stays dark espresso-walnut (no Light halo / Goblin green rim)")
+						if lStroke then
+							check(isWarmWalnut(lStroke, 0.34),
+								entry.label .. " leftPane._card stroke stays muted bronze-walnut")
+						end
+					end
+					-- Filter box placeholders maintain readable contrast alpha (>= 0.85) in Dark & Light
+					if entry.skin == "standard" then
+						for _, pBox in ipairs({ tHooks.minLvBox, tHooks.maxLvBox, tHooks.cheapMaxBox }) do
+							local pfs = pBox and pBox.placeholderFs
+							if pfs and pfs.GetTextColor then
+								local _, _, _, pa = pfs:GetTextColor()
+								check((pa or 0) >= 0.85,
+									string.format("%s placeholderFs alpha >= 0.85 for >= 3.0:1 contrast (got %.2f)", entry.label, pa or 0))
+							end
+						end
+					end
+					checkWarmHeaderPills(entry.label)
+
+					-- Tight viewport under each theme
+					app.armoryProvider.Layout(1180, 520)
+					check(tHooks.leftPane:IsShown() and tHooks.state.leftPaneTight == true and tHooks.wardrobeDivider:IsShown(),
+						entry.label .. " tight mode (520px) keeps Concept J wardrobe clean")
+
+					-- Compact <980px mode under each theme
+					app.armoryProvider.Layout(860, 660)
+					check(not tHooks.leftPane:IsShown() and tHooks.compactStrip:IsShown(),
+						entry.label .. " compact mode (<980px) hides leftPane and shows compactStrip")
+					check(tHooks.row1NavSep and tHooks.row1NavSep:IsShown() == false,
+						entry.label .. " compact mode (<980px) hides row1NavSep")
+				end
+
+				-- Restore skin, mode & wide layout cleanly
+				if Theme.SetSkin then Theme.SetSkin(prevSkinCJ, true) end
+				if prevSkinCJ == "standard" and Theme.SetMode then Theme.SetMode(prevModeCJ, true) end
+				app.refresh()
+				app.armoryProvider.Layout(1180, 660)
 			end
 
 			if tbl and tbl.scrollBox and tbl.scrollBox.SetWidth and prevSbW then
