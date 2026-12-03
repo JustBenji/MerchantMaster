@@ -3062,16 +3062,16 @@ function H.layoutStatTileText(tile, isTwoLine, isTight)
 
 	tile.valFs:ClearAllPoints()
 	if two then
-		tile.valFs:SetPoint("TOPLEFT", tile.frameTex, "TOPRIGHT", 10, tight and 1 or 0)
+		tile.valFs:SetPoint("TOPLEFT", tile.frameTex, "TOPRIGHT", 8, tight and 2 or 1)
 	else
-		tile.valFs:SetPoint("TOPLEFT", tile.frameTex, "TOPRIGHT", 10, tight and -3 or -4)
+		tile.valFs:SetPoint("TOPLEFT", tile.frameTex, "TOPRIGHT", 8, tight and -2 or -3)
 	end
 	tile.valFs:SetPoint("RIGHT", tile, "RIGHT", -2, 0)
 
 	tile.lblFs:ClearAllPoints()
 	if two then
 		tile.lblFs:SetPoint("TOPLEFT", tile.valFs, "BOTTOMLEFT", 0, -1)
-		tile.lblFs:SetWidth(78)
+		tile.lblFs:SetWidth(82)
 	else
 		if tile.lblFs.SetWidth then tile.lblFs:SetWidth(0) end
 		tile.lblFs:SetPoint("TOPLEFT", tile.valFs, "BOTTOMLEFT", 0, tight and -1 or -2)
@@ -4510,7 +4510,7 @@ end
 
 function H.layoutLeftPane(paneH)
 	local v = S.view
-	if not (v and v.leftPane and v.modelStage and v.statsPanel) then return end
+	if not (v and v.leftPane and v.modelStage and v.weaponPanel and v.statsPanel) then return end
 	local h = H.safeNum(paneH, nil)
 	if not h or h <= 0 then
 		h = (v.leftPane.GetHeight and H.safeNum(v.leftPane:GetHeight(), 0)) or 0
@@ -4525,26 +4525,28 @@ function H.layoutLeftPane(paneH)
 	local isTight = (bodyH < 524)
 	local isUltraTight = (bodyH < 485)
 	S.leftPaneTight = isTight
-	local tileH = isTight and 38 or 46
-	local colGap = isTight and 8 or 10
-	local rowGap = isTight and 3 or 5
-	local statsPadTop = isTight and 16 or 19
-	local combatH = isTight and 22 or 24
-	local combatPadBot = isTight and 6 or 7
+	local tileH = isTight and 30 or 34
+	local colGap = 8
+	local rowGap = isTight and 2 or 3
+	local statsPadTop = isTight and 19 or 20
+	local combatH = isTight and 19 or 21
+	local combatPadBot = isTight and 4 or 5
+	local weaponH = isTight and 40 or 46
 	local divY = 3
 	local statsH, stageH
 	if isUltraTight then
-		combatH = 20
-		combatPadBot = 4
-		statsPadTop = 16
+		weaponH = 38
+		combatH = 18
+		combatPadBot = 3
+		statsPadTop = 15
 		rowGap = 2
-		stageH = max(266, bodyH - 184)
-		local availStatsH = max(168, bodyH - stageH)
-		tileH = max(28, floor((availStatsH - statsPadTop - (3 * rowGap) - 4 - combatH - combatPadBot) / 4))
+		stageH = max(262, bodyH - weaponH - 150)
+		local availStatsH = max(148, bodyH - stageH - weaponH)
+		tileH = max(26, floor((availStatsH - statsPadTop - (3 * rowGap) - 3 - combatH - combatPadBot) / 4))
 		statsH = availStatsH
 	else
 		statsH = statsPadTop + (4 * tileH) + (3 * rowGap) + 4 + combatH + combatPadBot
-		stageH = max(276, bodyH - statsH)
+		stageH = max(276, bodyH - statsH - weaponH)
 	end
 
 	local stage = v.modelStage
@@ -4581,34 +4583,43 @@ function H.layoutLeftPane(paneH)
 		end
 	end
 
-	-- Bottom 3 weapon slots aligned cleanly with Row 8 (Wrist / Trinket 2), 100% symmetrical
-	local bottomRowTop = -(topPad + 7 * (C.SLOT_SIZE + slotGap))
-	local weapGap = 14
-	local weapSpan = 3 * C.SLOT_SIZE + 2 * weapGap
+	if v.model then
+		local modelTopPad = max(22, floor(stageH * 0.13))
+		local modelBottomPad = max(6, floor(stageH * 0.025))
+		v.model:ClearAllPoints()
+		v.model:SetPoint("TOPLEFT", stage, "TOPLEFT", 64, -modelTopPad)
+		v.model:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -64, modelBottomPad)
+	end
+
+	-- Dedicated carved-wood Weapon Shelf directly beneath the mirror stage
+	local wp = v.weaponPanel
+	wp:ClearAllPoints()
+	wp:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 0, 0)
+	wp:SetPoint("TOPRIGHT", stage, "BOTTOMRIGHT", 0, 0)
+	wp:SetHeight(weaponH)
+
+	local pairW = C.SLOT_SIZE + 3 + C.ENCHANT_BTN_SIZE
+	local weapGap = 16
+	local weapSpan = 3 * pairW + 2 * weapGap
 	local weapStartX = floor((innerW - weapSpan) / 2)
+	local weapTopY = -max(3, floor((weaponH - C.SLOT_SIZE) / 2) - 1)
 	for idx, spec in ipairs(C.BOTTOM_SLOTS) do
 		local btn = v.slotButtons and v.slotButtons[spec.id]
 		if btn then
 			btn:ClearAllPoints()
-			btn:SetPoint("TOPLEFT", stage, "TOPLEFT", weapStartX + (idx - 1) * (C.SLOT_SIZE + weapGap), bottomRowTop)
+			btn:SetPoint("TOPLEFT", wp, "TOPLEFT", weapStartX + (idx - 1) * (pairW + weapGap), weapTopY)
 		end
 	end
-
-	if v.model then
-		local modelBottomPad
-		if isUltraTight then
-			modelBottomPad = max(46, (stageH - (topPad + colSpan)) + C.SLOT_SIZE + C.ENCHANT_BTN_SIZE + 4)
-		else
-			modelBottomPad = max(54, (stageH - (topPad + colSpan)) + C.SLOT_SIZE + C.ENCHANT_BTN_SIZE + 8)
-		end
-		v.model:ClearAllPoints()
-		v.model:SetPoint("TOPLEFT", stage, "TOPLEFT", 62, -4)
-		v.model:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -62, modelBottomPad)
+	if v.weaponTray then
+		v.weaponTray:ClearAllPoints()
+		v.weaponTray:SetPoint("TOP", wp, "TOP", 0, -2)
+		v.weaponTray:SetPoint("BOTTOM", wp, "BOTTOM", 0, 2)
+		v.weaponTray:SetWidth(weapSpan + 24)
 	end
 
 	local statsPanel = v.statsPanel
 	statsPanel:ClearAllPoints()
-	statsPanel:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 0, 0)
+	statsPanel:SetPoint("TOPLEFT", wp, "BOTTOMLEFT", 0, 0)
 	statsPanel:SetPoint("BOTTOMRIGHT", v.leftPane, "BOTTOMRIGHT", -4, 4)
 
 	if v.wardrobeDivider then
@@ -4620,10 +4631,10 @@ function H.layoutLeftPane(paneH)
 
 	local sidePad = 10
 	local tileW = floor((innerW - sidePad * 2 - colGap) / 2)
-	local frameSz = isUltraTight and min(32, tileH - 2) or (isTight and 34 or 38)
-	local glyphSz = isUltraTight and 20 or (isTight and 21 or 24)
-	local valPt = isUltraTight and 12 or (isTight and 13 or 14)
-	local lblPt = isTight and 9 or 10
+	local frameSz = isUltraTight and min(25, tileH - 1) or (isTight and 27 or 30)
+	local glyphSz = isUltraTight and 16 or (isTight and 17 or 19)
+	local valPt = isUltraTight and 11 or (isTight and 12 or 13)
+	local lblPt = isUltraTight and 8 or 9
 	local tightMode = isUltraTight and 2 or (isTight and 1 or 0)
 	for i = 1, 8 do
 		local tile = v.statTiles and v.statTiles[i]
@@ -4678,6 +4689,14 @@ function H.buildLeftPane(v, T)
 	if wardrobeBg.SetVertexColor then wardrobeBg:SetVertexColor(1, 1, 1, 1) end
 	v.wardrobeBg = wardrobeBg
 	v.leftPane = left
+
+	local hdrBg = left:CreateTexture(nil, "BACKGROUND", nil, 3)
+	hdrBg:SetPoint("TOPLEFT", left, "TOPLEFT", 4, -4)
+	hdrBg:SetPoint("BOTTOMRIGHT", left, "TOPRIGHT", -4, -66)
+	hdrBg:SetTexture(ARMORY_ROOT .. "wardrobe_bg")
+	if hdrBg.SetTexCoord then hdrBg:SetTexCoord(0, 1, 0, 104 / 1024) end
+	if hdrBg.SetVertexColor then hdrBg:SetVertexColor(1, 1, 1, 1) end
+	v.hdrBg = hdrBg
 
 	local baseLvl = (left.GetFrameLevel and left:GetFrameLevel()) or 2
 
@@ -4754,6 +4773,12 @@ function H.buildLeftPane(v, T)
 	stage:SetPoint("TOPRIGHT", left, "TOPRIGHT", -4, -66)
 	stage:SetHeight(310)
 	if stage.SetFrameLevel then stage:SetFrameLevel(baseLvl + 1) end
+	local stageBg = stage:CreateTexture(nil, "BACKGROUND", nil, 0)
+	stageBg:SetAllPoints(stage)
+	stageBg:SetTexture(ARMORY_ROOT .. "wardrobe_bg")
+	if stageBg.SetTexCoord then stageBg:SetTexCoord(0, 1, 104 / 1024, 616 / 1024) end
+	if stageBg.SetVertexColor then stageBg:SetVertexColor(1, 1, 1, 1) end
+	v.stageBg = stageBg
 	local statsSep = stage:CreateTexture(nil, "BORDER")
 	statsSep:SetPoint("BOTTOMLEFT", stage, "BOTTOMLEFT", 4, 0)
 	statsSep:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -4, 0)
@@ -4770,8 +4795,8 @@ function H.buildLeftPane(v, T)
 	if not okM or not model then
 		model = _G.CreateFrame("Frame", nil, stage)
 	end
-	model:SetPoint("TOPLEFT", stage, "TOPLEFT", 58, -4)
-	model:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -58, 60)
+	model:SetPoint("TOPLEFT", stage, "TOPLEFT", 64, -38)
+	model:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -64, 8)
 	if model.SetFrameLevel then model:SetFrameLevel(baseLvl + 2) end
 	if model.EnableMouse then model:EnableMouse(true) end
 	if model.EnableMouseWheel then model:EnableMouseWheel(true) end
@@ -4866,20 +4891,80 @@ function H.buildLeftPane(v, T)
 		end
 	end
 
+	-- Dedicated Carved-Wood Horizontal Weapon Shelf Panel (outside the mirror arch)
+	local weaponPanel = _G.CreateFrame("Frame", nil, left)
+	weaponPanel:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 0, 0)
+	weaponPanel:SetPoint("TOPRIGHT", stage, "BOTTOMRIGHT", 0, 0)
+	weaponPanel:SetHeight(46)
+	if weaponPanel.SetFrameLevel then weaponPanel:SetFrameLevel(baseLvl + 1) end
+	local weaponWoodBg = weaponPanel:CreateTexture(nil, "BACKGROUND", nil, 0)
+	weaponWoodBg:SetAllPoints(weaponPanel)
+	weaponWoodBg:SetTexture(ARMORY_ROOT .. "wardrobe_bg")
+	if weaponWoodBg.SetTexCoord then weaponWoodBg:SetTexCoord(26 / 512, 84 / 512, 160 / 1024, 560 / 1024) end
+	if weaponWoodBg.SetVertexColor then weaponWoodBg:SetVertexColor(1, 1, 1, 1) end
+	v.weaponWoodBg = weaponWoodBg
+
+	local weaponCurtainL = weaponPanel:CreateTexture(nil, "BACKGROUND", nil, 1)
+	weaponCurtainL:SetPoint("TOPLEFT", weaponPanel, "TOPLEFT", 0, 0)
+	weaponCurtainL:SetPoint("BOTTOMLEFT", weaponPanel, "BOTTOMLEFT", 0, 0)
+	weaponCurtainL:SetWidth(14)
+	weaponCurtainL:SetTexture(ARMORY_ROOT .. "wardrobe_bg")
+	if weaponCurtainL.SetTexCoord then weaponCurtainL:SetTexCoord(0, 22 / 512, 160 / 1024, 560 / 1024) end
+	if weaponCurtainL.SetVertexColor then weaponCurtainL:SetVertexColor(1, 1, 1, 1) end
+	v.weaponCurtainL = weaponCurtainL
+
+	local weaponCurtainR = weaponPanel:CreateTexture(nil, "BACKGROUND", nil, 1)
+	weaponCurtainR:SetPoint("TOPRIGHT", weaponPanel, "TOPRIGHT", 0, 0)
+	weaponCurtainR:SetPoint("BOTTOMRIGHT", weaponPanel, "BOTTOMRIGHT", 0, 0)
+	weaponCurtainR:SetWidth(14)
+	weaponCurtainR:SetTexture(ARMORY_ROOT .. "wardrobe_bg")
+	if weaponCurtainR.SetTexCoord then weaponCurtainR:SetTexCoord(490 / 512, 1, 160 / 1024, 560 / 1024) end
+	if weaponCurtainR.SetVertexColor then weaponCurtainR:SetVertexColor(1, 1, 1, 1) end
+	v.weaponCurtainR = weaponCurtainR
+
+	local weaponTray = _G.CreateFrame("Frame", nil, weaponPanel)
+	weaponTray:SetPoint("TOP", weaponPanel, "TOP", 0, -2)
+	weaponTray:SetPoint("BOTTOM", weaponPanel, "BOTTOM", 0, 2)
+	weaponTray:SetWidth(209)
+	if weaponTray.SetFrameLevel then weaponTray:SetFrameLevel(baseLvl + 2) end
+	if T and type(T.RoundRect) == "function" and T.ASSETS and T.ASSETS.glass_r8_fill then
+		weaponTray.trayBg = T.RoundRect(weaponTray, weaponTray, "BACKGROUND", 2, 8, 0,
+			C.WARDROBE_PILL_BG[1], C.WARDROBE_PILL_BG[2], C.WARDROBE_PILL_BG[3], C.WARDROBE_PILL_BG[4],
+			T.ASSETS.glass_r8_fill)
+		if T.ASSETS.glass_r8_stroke then
+			weaponTray.trayStroke = T.RoundRect(weaponTray, weaponTray, "BORDER", 0, 8, 0,
+				C.WARDROBE_PILL_STROKE[1], C.WARDROBE_PILL_STROKE[2], C.WARDROBE_PILL_STROKE[3], C.WARDROBE_PILL_STROKE[4],
+				T.ASSETS.glass_r8_stroke)
+		end
+	else
+		local tbg = weaponTray:CreateTexture(nil, "BACKGROUND", nil, 2)
+		tbg:SetAllPoints(weaponTray)
+		tbg:SetColorTexture(C.WARDROBE_PILL_BG[1], C.WARDROBE_PILL_BG[2], C.WARDROBE_PILL_BG[3], C.WARDROBE_PILL_BG[4])
+		weaponTray.trayBg = tbg
+	end
+	v.weaponTray = weaponTray
+	v.weaponPanel = weaponPanel
+
 	for _, spec in ipairs(C.BOTTOM_SLOTS) do
-		local btn = H.createSlotButton(stage, spec, C.SLOT_SIZE, false)
+		local btn = H.createSlotButton(weaponPanel, spec, C.SLOT_SIZE, false)
 		if btn.SetFrameLevel then btn:SetFrameLevel(baseLvl + 4) end
 		v.slotButtons[spec.id] = btn
 		if spec.enchantable then
-			v.enchantBtns[spec.id] = H.createEnchantBadge(stage, btn, spec, "TOP")
+			v.enchantBtns[spec.id] = H.createEnchantBadge(weaponPanel, btn, spec, "RIGHT")
 		end
 	end
 
-	-- Carved Tailor's Drawer Character Stats Grid (transparent over wardrobeBg)
+	-- Carved Tailor's Drawer Character Stats Grid (compact espresso drawer below weapon shelf)
 	local statsPanel = _G.CreateFrame("Frame", nil, left)
-	statsPanel:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 0, 0)
+	statsPanel:SetPoint("TOPLEFT", weaponPanel, "BOTTOMLEFT", 0, 0)
 	statsPanel:SetPoint("BOTTOMRIGHT", left, "BOTTOMRIGHT", -4, 4)
 	if statsPanel.SetFrameLevel then statsPanel:SetFrameLevel(baseLvl + 2) end
+	local statsDrawerBg = statsPanel:CreateTexture(nil, "BACKGROUND", nil, 0)
+	statsDrawerBg:SetAllPoints(statsPanel)
+	statsDrawerBg:SetTexture(ARMORY_ROOT .. "wardrobe_bg")
+	if statsDrawerBg.SetTexCoord then statsDrawerBg:SetTexCoord(0, 1, 622 / 1024, 1.0) end
+	if statsDrawerBg.SetVertexColor then statsDrawerBg:SetVertexColor(1, 1, 1, 1) end
+	v.statsDrawerBg = statsDrawerBg
 	v.statsPanel = statsPanel
 
 	local wardrobeDivider = statsPanel:CreateTexture(nil, "ARTWORK", nil, 0)
@@ -5901,6 +5986,23 @@ function H.applyTheme()
 	if v.wardrobeBg and v.wardrobeBg.SetVertexColor then
 		v.wardrobeBg:SetVertexColor(1, 1, 1, 1)
 	end
+	for _, wTex in ipairs({ v.hdrBg, v.stageBg, v.weaponWoodBg, v.weaponCurtainL, v.weaponCurtainR, v.statsDrawerBg }) do
+		if wTex and wTex.SetVertexColor then
+			wTex:SetVertexColor(1, 1, 1, 1)
+		end
+	end
+	if v.weaponTray then
+		if v.weaponTray.trayBg then
+			if v.weaponTray.trayBg.SetColor then
+				v.weaponTray.trayBg:SetColor(C.WARDROBE_PILL_BG[1], C.WARDROBE_PILL_BG[2], C.WARDROBE_PILL_BG[3], C.WARDROBE_PILL_BG[4])
+			elseif v.weaponTray.trayBg.SetColorTexture then
+				v.weaponTray.trayBg:SetColorTexture(C.WARDROBE_PILL_BG[1], C.WARDROBE_PILL_BG[2], C.WARDROBE_PILL_BG[3], C.WARDROBE_PILL_BG[4])
+			end
+		end
+		if v.weaponTray.trayStroke and v.weaponTray.trayStroke.SetColor then
+			v.weaponTray.trayStroke:SetColor(C.WARDROBE_PILL_STROKE[1], C.WARDROBE_PILL_STROKE[2], C.WARDROBE_PILL_STROKE[3], C.WARDROBE_PILL_STROKE[4])
+		end
+	end
 	if v.wardrobeFrame and v.wardrobeFrame.SetVertexColor then
 		v.wardrobeFrame:SetVertexColor(1, 1, 1, 1)
 	end
@@ -6434,6 +6536,8 @@ function A.Create(parent, ctx)
 		compactSchoolBtn = v.compactSchoolBtn,
 		compactPowerFs = v.compactPowerFs,
 		statsPanel = v.statsPanel,
+		weaponPanel = v.weaponPanel,
+		weaponTray = v.weaponTray,
 		statTiles = v.statTiles,
 		combatStatsBtn = v.combatStatsBtn,
 		combatStatsFs = v.combatStatsFs,

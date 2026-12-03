@@ -2921,11 +2921,20 @@ do
 		end
 		local stageW = 340 - 8
 		local stageH = tHooks.modelStage:GetHeight() or 320
-		check(stageH >= 276, "modelStage height >= 276px, got " .. tostring(stageH))
+		check(stageH >= 262, "modelStage height >= 262px, got " .. tostring(stageH))
+		check(tHooks.weaponPanel ~= nil, "UI_Armory exposes dedicated weaponPanel below modelStage")
+		local weaponH = tHooks.weaponPanel and tHooks.weaponPanel:GetHeight() or 0
+		check(weaponH >= 38 and weaponH <= 50, "weaponPanel compact carved shelf height 38..50px, got " .. tostring(weaponH))
+		if tHooks.weaponPanel then
+			local wpPt, wpRel, wpRelPt, _, wpOy = tHooks.weaponPanel:GetPoint(1)
+			check(wpPt == "TOPLEFT" and wpRel == tHooks.modelStage and wpRelPt == "BOTTOMLEFT" and (wpOy or 0) == 0,
+				"weaponPanel anchors cleanly directly below modelStage")
+		end
 
-		local slotBoxes = {}
+		local stageSlotBoxes = {}
+		local weaponSlotBoxes = {}
 		for slotID, btn in pairs(tHooks.slotButtons or {}) do
-			local pt, _, relPt, ox, oy = btn:GetPoint(1)
+			local pt, rel, relPt, ox, oy = btn:GetPoint(1)
 			local bw, bh = btn:GetWidth() or 32, btn:GetHeight() or 32
 			local l, t
 			if pt == "TOPLEFT" and relPt == "TOPLEFT" then
@@ -2935,32 +2944,58 @@ do
 			else
 				l, t = ox or 0, -(oy or 0)
 			end
-			slotBoxes[slotID] = { id = slotID, l = l, t = t, r = l + bw, b = t + bh }
+			if slotID == 16 or slotID == 17 or slotID == 18 then
+				check(btn:GetParent() == tHooks.weaponPanel and rel == tHooks.weaponPanel,
+					string.format("Weapon slot %d lives inside weaponPanel (not inside modelStage mirror)", slotID))
+				weaponSlotBoxes[slotID] = { id = slotID, l = l, t = t, r = l + bw, b = t + bh }
+				local eb = tHooks.enchantBtns and tHooks.enchantBtns[slotID]
+				if eb then
+					check(eb:GetParent() == tHooks.weaponPanel,
+						string.format("Weapon slot %d enchant badge lives inside weaponPanel", slotID))
+					local ePt, eRel, eRelPt = eb:GetPoint(1)
+					check(ePt == "LEFT" and eRel == btn and eRelPt == "RIGHT",
+						string.format("Weapon slot %d enchant badge sits to the RIGHT inside weaponPanel", slotID))
+				end
+			else
+				stageSlotBoxes[slotID] = { id = slotID, l = l, t = t, r = l + bw, b = t + bh }
+			end
 		end
-		for idA, boxA in pairs(slotBoxes) do
-			for idB, boxB in pairs(slotBoxes) do
+		for idA, boxA in pairs(stageSlotBoxes) do
+			for idB, boxB in pairs(stageSlotBoxes) do
 				if idA < idB then
 					check(not boxOverlaps(boxA, boxB),
 						string.format("Paper-doll slots %d and %d do not overlap", idA, idB))
 				end
 			end
 		end
-
-		-- Model frame clears all 19 equipment slots
-		if tHooks.model then
-			local _, _, _, ml, mt = tHooks.model:GetPoint(1)
-			local _, _, _, mr, mb = tHooks.model:GetPoint(2)
-			local mBox = { l = ml or 58, t = -(mt or -4), r = stageW + (mr or -58), b = stageH - (mb or 50) }
-			for slotID, sBox in pairs(slotBoxes) do
-				check(not boxOverlaps(mBox, sBox),
-					string.format("3D model frame does not overlap slot %d", slotID))
+		for idA, boxA in pairs(weaponSlotBoxes) do
+			for idB, boxB in pairs(weaponSlotBoxes) do
+				if idA < idB then
+					check(not boxOverlaps(boxA, boxB),
+						string.format("Weapon shelf slots %d and %d do not overlap", idA, idB))
+				end
 			end
 		end
 
-		-- statsPanel sits cleanly below modelStage (TOPLEFT -> modelStage BOTTOMLEFT, y <= 0)
+		-- Model frame clears all 16 side slots and grounds near mirror arch bottom sill
+		if tHooks.model then
+			local _, _, _, ml, mt = tHooks.model:GetPoint(1)
+			local _, _, _, mr, mb = tHooks.model:GetPoint(2)
+			local modelTopPad = -(mt or -22)
+			local modelBotPad = mb or 6
+			check(modelTopPad >= 22, "3D model clears upper arch crest (topPad >= 22px, got " .. tostring(modelTopPad) .. ")")
+			check(modelBotPad <= 12, "3D model grounded near mirror bottom sill (botPad <= 12px, got " .. tostring(modelBotPad) .. ")")
+			local mBox = { l = ml or 64, t = modelTopPad, r = stageW + (mr or -64), b = stageH - modelBotPad }
+			for slotID, sBox in pairs(stageSlotBoxes) do
+				check(not boxOverlaps(mBox, sBox),
+					string.format("3D model frame does not overlap side slot %d", slotID))
+			end
+		end
+
+		-- statsPanel sits cleanly below weaponPanel (TOPLEFT -> weaponPanel BOTTOMLEFT, y <= 0)
 		local spPt, spRel, spRelPt, _, spOy = tHooks.statsPanel:GetPoint(1)
-		check(spPt == "TOPLEFT" and spRel == tHooks.modelStage and spRelPt == "BOTTOMLEFT" and (spOy or 0) <= 0,
-			"statsPanel anchors cleanly below modelStage with zero overlap")
+		check(spPt == "TOPLEFT" and spRel == tHooks.weaponPanel and spRelPt == "BOTTOMLEFT" and (spOy or 0) <= 0,
+			"statsPanel anchors cleanly below weaponPanel with zero overlap")
 
 		-- All 8 stat tiles have zero pairwise overlap
 		local tileBoxes = {}
@@ -3042,7 +3077,7 @@ do
 				tostring(tHooks.statTiles[1].valFs:GetText()), tostring(tHooks.statTiles[3].valFs:GetText())))
 
 		-- Zero idle OnUpdate on Armory containers & stat tiles
-		local onUpdateOwners = { app.ui.armoryView, tHooks.leftPane, tHooks.modelStage, tHooks.statsPanel }
+		local onUpdateOwners = { app.ui.armoryView, tHooks.leftPane, tHooks.modelStage, tHooks.weaponPanel, tHooks.statsPanel }
 		for i = 1, 8 do onUpdateOwners[#onUpdateOwners + 1] = tHooks.statTiles[i] end
 		local activeOnUpdates = 0
 		for _, f in ipairs(onUpdateOwners) do
@@ -3776,20 +3811,21 @@ do
 						string.format("%s (h=%d) sets leftPaneTight=%s (got %s)",
 							label, viewH, tostring(expectTight), tostring(tHooks.state.leftPaneTight)))
 					local stageHCur = tHooks.modelStage:GetHeight() or 0
+					local weaponHCur = (tHooks.weaponPanel and tHooks.weaponPanel:GetHeight()) or 0
 					local dPt, dRel, dRelPt, _, dOy = tHooks.wardrobeDivider:GetPoint(1)
 					local dH = tHooks.wardrobeDivider:GetHeight() or 0
 					check(dPt == "TOPLEFT" and dRel == tHooks.statsPanel and dRelPt == "TOPLEFT" and dH == 22,
 						string.format("%s wardrobeDivider anchors TOPLEFT on statsPanel with h=22 (pt=%s oy=%s h=%s)",
 							label, tostring(dPt), tostring(dOy), tostring(dH)))
 					local divY = tonumber(dOy) or 0
-					-- Measure Row 8 slot bottoms (Wrist=9, Trinket2=14, Weapons=16,17,18) in modelStage space
-					local maxRow8Bottom = 0
-					for _, sid in ipairs({ 9, 14, 16, 17, 18 }) do
+					-- Measure weaponPanel slot bottoms (16,17,18) in weaponPanel space
+					local maxWeaponBottom = 0
+					for _, sid in ipairs({ 16, 17, 18 }) do
 						local b = tHooks.slotButtons and tHooks.slotButtons[sid]
 						if b then
 							local _, _, _, _, by = b:GetPoint(1)
 							local bBot = (-(tonumber(by) or 0)) + (b:GetHeight() or 32)
-							if bBot > maxRow8Bottom then maxRow8Bottom = bBot end
+							if bBot > maxWeaponBottom then maxWeaponBottom = bBot end
 						end
 					end
 					-- Row 1 stat tiles top in statsPanel space (y downwards from statsPanel TOP)
@@ -3798,19 +3834,19 @@ do
 					local row1Top = math.min(-(tonumber(t1Oy) or 0), -(tonumber(t2Oy) or 0))
 
 					if not expectTight then
-						-- Normal height: entire 22px divider rect strictly clears both Row 8 slots and Row 1 stat tiles
-						local divTopInStage = stageHCur - divY
+						-- Normal height: entire 22px divider rect strictly clears both weaponPanel slots and Row 1 stat tiles
+						local divTopInWeapon = weaponHCur - divY
 						local divBotInStats = dH - divY
-						check(maxRow8Bottom <= divTopInStage,
-							string.format("%s Row 8 slots bottom (%d) clears wardrobeDivider top (%d)", label, maxRow8Bottom, divTopInStage))
+						check(maxWeaponBottom <= divTopInWeapon,
+							string.format("%s weaponPanel slots bottom (%d) clears wardrobeDivider top (%d)", label, maxWeaponBottom, divTopInWeapon))
 						check(divBotInStats <= row1Top,
 							string.format("%s wardrobeDivider bottom (%d) clears Row 1 stat tiles top (%d)", label, divBotInStats, row1Top))
 					else
-						-- Tight height: solid wood rail (y 6..26 of 32px -> 4.125..17.875 of 22px) & keyhole top (4/32 -> 2.75) clear Row 8 & Row 1
-						local keyholeTopInStage = stageHCur - divY + (4 / 32) * dH
+						-- Tight height: solid wood rail (y 6..26 of 32px -> 4.125..17.875 of 22px) & keyhole top (4/32 -> 2.75) clear weaponPanel & Row 1
+						local keyholeTopInWeapon = weaponHCur - divY + (4 / 32) * dH
 						local woodBotInStats = (26 / 32) * dH - divY
-						check(maxRow8Bottom <= keyholeTopInStage,
-							string.format("%s Row 8 slots bottom (%.1f) clears wardrobeDivider keyhole top (%.2f)", label, maxRow8Bottom, keyholeTopInStage))
+						check(maxWeaponBottom <= keyholeTopInWeapon,
+							string.format("%s weaponPanel slots bottom (%.1f) clears wardrobeDivider keyhole top (%.2f)", label, maxWeaponBottom, keyholeTopInWeapon))
 						check(woodBotInStats <= row1Top,
 							string.format("%s wardrobeDivider walnut rail bottom (%.2f) clears Row 1 stat tiles top (%d)", label, woodBotInStats, row1Top))
 					end
@@ -3820,7 +3856,7 @@ do
 					for i = 1, 8 do
 						local tile = tHooks.statTiles[i]
 						local _, _, _, ox, oy = tile:GetPoint(1)
-						local tw, th = tile:GetWidth() or 150, tile:GetHeight() or 38
+						local tw, th = tile:GetWidth() or 150, tile:GetHeight() or 34
 						boxes[i] = { l = ox or 0, t = -(oy or 0), r = (ox or 0) + tw, b = -(oy or 0) + th }
 					end
 					for i = 1, 8 do
@@ -3832,7 +3868,7 @@ do
 
 					-- Row 4 statTiles[7]/[8] clear combatStatsBtn and stay strictly inside statsPanel bottom
 					if tHooks.combatStatsBtn then
-						local actualStatsH = (viewH - 4) - (4 + 62 + stageHCur)
+						local actualStatsH = (viewH - 4) - (4 + 62 + stageHCur + weaponHCur)
 						local _, _, _, _, cbOy = tHooks.combatStatsBtn:GetPoint(1)
 						local cbH = tHooks.combatStatsBtn:GetHeight() or 20
 						local cbBot = actualStatsH - (tonumber(cbOy) or 0)
@@ -3867,8 +3903,8 @@ do
 					app.armoryProvider.Layout(1180, 660)
 					check(tHooks.leftPane:IsShown() and not tHooks.compactStrip:IsShown(),
 						entry.label .. " wide mode shows leftPane with Concept J wardrobe")
-					check(tHooks.wardrobeBg:IsShown() and tHooks.wardrobeFrame:IsShown() and tHooks.wardrobeDivider:IsShown(),
-						entry.label .. " keeps wardrobeBg, wardrobeFrame, and wardrobeDivider visible")
+					check(tHooks.wardrobeBg:IsShown() and tHooks.wardrobeFrame:IsShown() and tHooks.wardrobeDivider:IsShown() and (tHooks.weaponPanel and tHooks.weaponPanel:IsShown()),
+						entry.label .. " keeps wardrobeBg, wardrobeFrame, weaponPanel, and wardrobeDivider visible")
 					for _, texInfo in ipairs({
 						{ name = "wardrobeBg",      t = tHooks.wardrobeBg },
 						{ name = "wardrobeFrame",   t = tHooks.wardrobeFrame },
