@@ -5740,7 +5740,12 @@ end
 		if self:GetText() ~= "" then self:SetText("") end
 		self:ClearFocus()
 	end)
-	searchBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+	searchBox:SetScript("OnEnterPressed", function(self)
+		if app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.ApplyExternalSearch then
+			ns.DeepAnalysis.ApplyExternalSearch(self:GetText() or "", true)
+		end
+		self:ClearFocus()
+	end)
 	function app.onOverviewSearchChanged(self, userInput)
 		local txt = self:GetText() or ""
 		local empty = (txt == "")
@@ -5750,13 +5755,20 @@ end
 		self._lastSearchText = txt
 		self._searchSeq = (self._searchSeq or 0) + 1
 		if not panel:IsShown() then return end
+		local isDeepSearch = (self == app.ui.searchBox and app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.ApplyExternalSearch)
 		if userInput and C_Timer and C_Timer.After then
 			local seq = self._searchSeq
 			C_Timer.After(0.15, function()
-				if self._searchSeq == seq and panel:IsShown() and app.refresh then
-					app.refresh()
+				if self._searchSeq == seq and panel:IsShown() then
+					if self == app.ui.searchBox and app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.ApplyExternalSearch then
+						ns.DeepAnalysis.ApplyExternalSearch(self:GetText() or "", false)
+					elseif app.refresh then
+						app.refresh()
+					end
 				end
 			end)
+		elseif isDeepSearch then
+			ns.DeepAnalysis.ApplyExternalSearch(txt, false)
 		elseif app.refresh then
 			app.refresh()
 		end
@@ -5767,7 +5779,16 @@ end
 	-- Item links enter the same text-change path as a typed search.
 	function ns.AllowItemInsert(link)
 		if (_G.issecretvalue and _G.issecretvalue(link)) or type(link) ~= "string" then return false end
-		if not panel:IsShown() or not searchBox.HasFocus or not searchBox:HasFocus() then return false end
+		if not panel:IsShown() then return false end
+		local daBox = ns.DeepAnalysis and ns.DeepAnalysis.header and ns.DeepAnalysis.header.itemSearchBox
+		local targetBox = nil
+		if searchBox.HasFocus and searchBox:HasFocus() then
+			targetBox = searchBox
+		elseif daBox and daBox.HasFocus and daBox:HasFocus() then
+			targetBox = daBox
+		else
+			return false
+		end
 		if _G.IsShiftKeyDown and not _G.IsShiftKeyDown() then return false end
 		local id = link:match("item:(%d+)")
 		if not id then return false end
@@ -5777,7 +5798,7 @@ end
 			if ok and not (_G.issecretvalue and _G.issecretvalue(value)) then name = value end
 		end
 		if type(name) ~= "string" or name == "" then return false end
-		searchBox:SetText(name)
+		targetBox:SetText(name)
 		return true
 	end
 	searchBox.AllowItemInsert = ns.AllowItemInsert
@@ -5811,6 +5832,7 @@ end
 				{ key = "all_items", label = "All Items", icon = "basket", tab = "all_items" },
 				{ key = "vendor_crafter", label = "Vendor Crafter", icon = "coins", tab = "vendor_crafter" },
 				{ key = "disenchant_crafter", label = "Disenchantment Crafter", icon = "star", tab = "disenchant_crafter" },
+				{ key = "deep_analysis", label = "Deep Analysis", icon = "search", tab = "deep_analysis" },
 			},
 		},
 		{
@@ -5874,7 +5896,7 @@ end
 
 		for _, item in ipairs(grp.items) do
 			local btn = CreateFrame("Button", nil, sidebar)
-			btn:SetSize(SB_SIDEBAR_W, 19)
+			btn:SetSize(SB_SIDEBAR_W, 18)
 			btn:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, navY)
 			btn._mmBaseY = navY
 			btn.key = item.key
@@ -5939,7 +5961,7 @@ end
 			ns._mmHostAnim.AttachPressFeedback(btn, { target = btn.labelFs, hoverTex = navHov, hoverAlpha = 0.85, hoverDur = 0.085 })
 			app.ui.navOrder[#app.ui.navOrder + 1] = btn
 			app.ui.navBtns[item.key] = btn
-			navY = navY - 19
+			navY = navY - 18
 		end
 	end
 
@@ -17683,7 +17705,7 @@ end)()
 		end
 		GameTooltip:AddDoubleLine("Recommended Daily Batch:", string.format("%dx / day -> %s / day", row.recDailyQty or 1, ns.FormatMoneyCompact(row.expectedDailyProfit, true)), 1, 0.82, 0, 0.3, 1, 0.45)
 		GameTooltip:AddLine(" ")
-		GameTooltip:AddLine("Left-click for Quick Look · Shift-click to search the AH", 0.65, 0.85, 1)
+		GameTooltip:AddLine("Left-click: Quick Look · Right-click: Deep Analysis · Shift-click: Search AH", 0.65, 0.85, 1)
 		if row.craftAbility and not row.craftAbility.ableToCraft and row.craftAbility.wowheadURL then
 			GameTooltip:AddLine("Click [WH] on Able / How: open Wowhead Forever recipe link", 1, 0.82, 0.35)
 		end
@@ -17731,6 +17753,7 @@ end)()
 					local btn = CreateFrame("Button", nil, r)
 					btn:SetSize(col.width, ROW_H)
 					btn:SetPoint("LEFT", r, "LEFT", tbl.colX[i], 0)
+					btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 					btn.icon = btn:CreateTexture(nil, "ARTWORK")
 					btn.icon:SetSize(16, 16)
 					btn.icon:SetPoint("LEFT", 0, 0)
@@ -17769,7 +17792,23 @@ end)()
 					r.cells[i] = fs
 				end
 			end
-			r:SetScript("OnClick", app.clickRecipeQuickLook)
+			if r.RegisterForClicks then r:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+			r:SetScript("OnClick", function(self, mouseBtn)
+				local d = self.data
+				if d and mouseBtn == "RightButton" and type(app.openDeepAnalysis) == "function" then
+					local qlRow = app.buildRecipeQuickLookRow and app.buildRecipeQuickLookRow(d) or nil
+					app.openDeepAnalysis({
+						kind = (qlRow or d.recipe) and "recipe" or "item",
+						row = qlRow,
+						recipe = (qlRow and qlRow.recipe) or d.recipe,
+						itemID = d.itemID,
+						name = d.name,
+						icon = d.icon,
+					}, { tab = "profit_spread", wasQuickLookOpen = false })
+					return
+				end
+				app.clickRecipeQuickLook(self, mouseBtn)
+			end)
 		end
 
 		r.data = data
@@ -18073,7 +18112,7 @@ end)()
 		GameTooltip:AddDoubleLine(row.isCustomPrice and "Your Custom Price (Active):" or "Target Sale Price:", ns.FormatMoneyCompact(row.targetPrice), 1, 0.82, 0, 1, 0.9, 0.4)
 		GameTooltip:AddDoubleLine("Net Profit / Unit:", ns.FormatMoneyCompact(row.profit, true), 1, 0.82, 0, 1, 1, 1)
 		GameTooltip:AddLine(" ")
-		GameTooltip:AddLine("Left-click for Quick Look and custom pricing · Shift-click to search the AH", 0.65, 0.85, 1)
+		GameTooltip:AddLine("Left-click: Quick Look & custom pricing · Right-click: Deep Analysis · Shift-click: Search AH", 0.65, 0.85, 1)
 		if row.craftAbility and not row.craftAbility.ableToCraft and row.craftAbility.wowheadURL then
 			GameTooltip:AddLine("Click [WH] on Able / How: open Wowhead Forever recipe link", 1, 0.82, 0.35)
 		end
@@ -18123,6 +18162,7 @@ end)()
 					local btn = CreateFrame("Button", nil, r)
 					btn:SetSize(col.width, ROW_H)
 					btn:SetPoint("LEFT", r, "LEFT", tbl.colX[i], 0)
+					btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 					btn.icon = btn:CreateTexture(nil, "ARTWORK")
 					btn.icon:SetSize(16, 16)
 					btn.icon:SetPoint("LEFT", 0, 0)
@@ -18147,9 +18187,26 @@ end)()
 					r.cells[i] = fs
 				end
 			end
+			if r.RegisterForClicks then r:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
 			r:SetScript("OnClick", function(self, mouseBtn)
 				local d = self.data
-				if not d or (mouseBtn and mouseBtn ~= "LeftButton") then return end
+				if not d then return end
+				if mouseBtn == "RightButton" then
+					app.refreshOutlierSelection(d)
+					if type(app.openDeepAnalysis) == "function" then
+						local qlRow = app.buildRecipeQuickLookRow and app.buildRecipeQuickLookRow(d) or nil
+						app.openDeepAnalysis({
+							kind = (qlRow or d.recipe) and "recipe" or "item",
+							row = qlRow,
+							recipe = (qlRow and qlRow.recipe) or d.recipe,
+							itemID = d.itemID,
+							name = d.name,
+							icon = d.icon,
+						}, { tab = "outliers", wasQuickLookOpen = false })
+					end
+					return
+				end
+				if mouseBtn and mouseBtn ~= "LeftButton" then return end
 				if IsShiftKeyDown and IsShiftKeyDown() and d.itemID then
 					app.searchAH(d.name, 1, d.itemID)
 					return
@@ -19760,7 +19817,10 @@ function app.warmAllItemsCache(delay)
 		if seq ~= app._warmAITimerSeq then return end
 		if panel and panel:IsShown() and app.activeTab == "all_items" then return end
 		if not MerchantMasterDB then return end
-		app.allItemsProvider.WarmInBackground(app.buildAllItemsContext())
+		ns._allItemsBackgroundWarming = true
+		local okW, errW = pcall(app.allItemsProvider.WarmInBackground, app.buildAllItemsContext())
+		ns._allItemsBackgroundWarming = nil
+		if not okW then error(errW, 0) end
 	end
 	if delay and delay > 0 and C_Timer and C_Timer.After then
 		C_Timer.After(delay, run)
@@ -20681,6 +20741,10 @@ function app.openDeepAnalysis(targetSpec, returnContext)
 	if anDet and anDet:IsShown() then anDet:Hide() end
 
 	app._deepAnalysisTarget = spec
+	app._deepAnalysisLastTarget = spec
+	if MerchantMasterDB and spec.itemID and spec.itemID > 0 then
+		MerchantMasterDB.deepAnalysisLastItemID = spec.itemID
+	end
 	app._deepAnalysisKeepingStack = true
 	app._openingDeepAnalysis = true
 	local ok, err = pcall(function()
@@ -20698,6 +20762,41 @@ function app.openDeepAnalysis(targetSpec, returnContext)
 		ns.DeepAnalysis.ShowTarget(spec)
 	end
 	return true
+end
+
+function app.openDeepAnalysisByQuery(query)
+	local raw = (not isSecretVal(query) and type(query) == "string") and query:match("^%s*(.-)%s*$") or ""
+	if raw == "" then
+		if not panel:IsShown() then
+			app.setTab("deep_analysis")
+			panel:Show()
+		else
+			app.setTab("deep_analysis")
+		end
+		return true
+	end
+	local linkID = raw:match("item:(%d+)")
+	local pureID = linkID or raw:match("^#?(%d+)$")
+	local numID = pureID and tonumber(pureID) or nil
+	if numID and numID > 0 and numID < 10000000 then
+		return app.openDeepAnalysis({ kind = "item", itemID = math.floor(numID) })
+	end
+	local matches = ns.DeepAnalysis and ns.DeepAnalysis.SearchItems and ns.DeepAnalysis.SearchItems(raw, 5) or nil
+	if type(matches) == "table" and matches[1] and matches[1].itemID then
+		local best = matches[1]
+		return app.openDeepAnalysis({ kind = "item", itemID = best.itemID, name = best.name, icon = best.icon })
+	end
+	if not panel:IsShown() then
+		app.setTab("deep_analysis")
+		panel:Show()
+	else
+		app.setTab("deep_analysis")
+	end
+	if ns.DeepAnalysis and ns.DeepAnalysis.ApplyExternalSearch then
+		ns.DeepAnalysis.ApplyExternalSearch(raw, false)
+	end
+	say("No item matched '" .. raw .. "'. Try another name or itemID.")
+	return false
 end
 
 function app.returnFromDeepAnalysis()
@@ -22820,11 +22919,13 @@ local function applyPanelLayout()
 		btn:SetActive(mkey == activeMenu)
 	end
 
-	-- Update 10-item Fable Sidebar Nav active state
-	local navTab = (t == "deep_analysis" and app._deepAnalysisReturn and app._deepAnalysisReturn.tab) or t
+	-- Update Fable Sidebar Nav active state
+	local navTab = t
 	local activeNav = "dashboard"
 	if navTab == "dashboard" then
 		activeNav = "dashboard"
+	elseif navTab == "deep_analysis" then
+		activeNav = "deep_analysis"
 	elseif navTab == "watchlist" then
 		activeNav = "watchlist"
 	elseif navTab == "stock_portfolio" then
@@ -23847,7 +23948,7 @@ end
 				app.ui.sidebarSectionLayer:SetFrameLevel((sidebar:GetFrameLevel() or 1) + 2)
 			end
 		end
-		local customSectionY = { -67, -163, -271, -349, -397, -460 }
+		local customSectionY = { -67, -163, -284, -360, -406, -467 }
 		for i, sec in ipairs(app.ui.sidebarSections or {}) do
 			sec:SetShown(not compact)
 			sec:ClearAllPoints()
@@ -23949,7 +24050,7 @@ end
 				fs:SetWidth(i == 1 and (on and 44 or 72) or (on and 34 or 54))
 			end
 		end
-		local customNavY = { -82, -97, -112, -127, -178, -193, -208, -223, -238, -253, -286, -301, -316, -331, -364, -379, -412, -427, -442, -475 }
+		local customNavY = { -82, -97, -112, -127, -178, -193, -208, -223, -238, -253, -268, -298, -313, -328, -343, -374, -389, -420, -435, -450, -481 }
 		for i, nb in ipairs(app.ui.navOrder or {}) do
 			local active = nb.key == app.ui._activeNavKey
 			nb:ClearAllPoints()
@@ -23961,7 +24062,7 @@ end
 				nb._mmActiveBaseY = nb._mmBaseY
 				nb:SetPoint(unpack(originalNavPoints[nb]))
 			end
-			nb:SetSize(on and 196 or 192, on and 14 or 19)
+			nb:SetSize(on and 196 or 192, on and 14 or 18)
 			nb.iconTex:SetShown(not on)
 			nb.labelFs._mmRestPts = nil
 			nb.labelFs._mmPressShifted = nil
@@ -24194,6 +24295,22 @@ function app.setTab(tab)
 		app._deepAnalysisStack = nil
 	end
 	local prevTab = app.activeTab
+	if tab == "deep_analysis" and not app._openingDeepAnalysis then
+		if prevTab and prevTab ~= "deep_analysis" and not app._deepAnalysisReturn then
+			app._deepAnalysisReturn = { tab = prevTab }
+		end
+		if not app._deepAnalysisTarget then
+			if app._deepAnalysisLastTarget then
+				app._deepAnalysisTarget = app._deepAnalysisLastTarget
+			elseif db and type(db.deepAnalysisLastItemID) == "number" and db.deepAnalysisLastItemID > 0 then
+				local restored = normalizeDeepAnalysisSpec({ kind = "item", itemID = db.deepAnalysisLastItemID })
+				if restored then
+					app._deepAnalysisTarget = restored
+					app._deepAnalysisLastTarget = restored
+				end
+			end
+		end
+	end
 	app.activeTab = tab
 	if type(tab) == "string" and tab:sub(1, 5) == "prof_" then
 		app._profPreviewCleared = false
@@ -26014,7 +26131,10 @@ function app.refresh()
 				local aiWarming = app.allItemsProvider.IsWarming and app.allItemsProvider.IsWarming()
 				local aiWarm = app.allItemsProvider.HasWarmData and app.allItemsProvider.HasWarmData()
 				if aiWarming and app.allItemsProvider.WarmInBackground then
-					app.allItemsProvider.WarmInBackground(app.buildAllItemsContext())
+					ns._allItemsBackgroundWarming = true
+					local okW, errW = pcall(app.allItemsProvider.WarmInBackground, app.buildAllItemsContext())
+					ns._allItemsBackgroundWarming = nil
+					if not okW then error(errW, 0) end
 				elseif app.warmAllItemsCache and not aiWarm then
 					app.warmAllItemsCache(0.05)
 				end
@@ -26659,6 +26779,7 @@ do
 		{ cmd = "/mm watchlist", desc = "open Watchlist favorites (/mm fav)" },
 		{ cmd = "/mm stocks",    desc = "open Baron Stock Portfolio tracker (/mm stockportfolio)" },
 		{ cmd = "/mm armory",    desc = "open Armory gear & spell-school optimizer (/mm gear)" },
+		{ cmd = "/mm deep",      desc = "open Deep Analysis (/mm deep <name|id> or /mm item <name|id>)" },
 		{ cmd = "/mm spread",   desc = "open Daily Crafts (Profit Spread)" },
 		{ cmd = "/mm sniper",   desc = "open Gap Sniper (/mm vsniper Vendor, /mm desniper Disenchant)" },
 		{ cmd = "/mm prof",     desc = "open 1-300 Profession Leveling guide" },
@@ -28883,6 +29004,13 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		if not panel:IsShown() then app.togglePanel() end
 	elseif msg == "recipes" or msg == "recipe" then
 		app.togglePanel("recipes")
+	elseif msg == "deep" or msg == "deepanalysis" or msg == "deep_analysis" then
+		app.togglePanel("deep_analysis")
+	elseif msg:match("^deep%s+") or msg:match("^deepanalysis%s+") or msg:match("^item%s+") then
+		local q = raw:match("^[dD][eE][eE][pP][aA][nN][aA][lL][yY][sS][iI][sS]%s+(.+)$")
+			or raw:match("^[dD][eE][eE][pP]%s+(.+)$")
+			or raw:match("^[iI][tT][eE][mM]%s+(.+)$")
+		app.openDeepAnalysisByQuery(q or "")
 	elseif msg == "items" or msg == "item" or msg == "allitems" or msg == "all_items" then
 		app.togglePanel("all_items")
 	elseif msg == "watchlist" or msg == "fav" or msg == "favorites" then

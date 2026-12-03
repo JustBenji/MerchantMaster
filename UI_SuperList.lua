@@ -807,7 +807,7 @@ local function tooltip(owner,row)
         if not row.sellable then GameTooltip:AddLine('Output is not tradeable; market metrics are unavailable.',1,0.7,0.3,true) end
     end
     if row.wowheadURL then GameTooltip:AddLine(row.wowheadURL,0.6,0.9,1,true) end
-    GameTooltip:AddLine('Click a recipe to pin its 7-day Quick Look.',0.6,0.9,1,true)
+    GameTooltip:AddLine('Left-Click: Quick Look (Demand: 7x24 Heatmap) | Right-Click: Deep Analysis',0.6,0.9,1,true)
     GameTooltip:AddLine('Hold Shift: quick-add mode (+1 Left-Click, -1 Right-Click, or use -/+ stepper).',0.4,1,0.6,true)
     if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
     GameTooltip:Show()
@@ -1044,6 +1044,24 @@ local function selectRow(row, button)
         host.adjustRecipeShoppingQty(row,delta)
         return
     end
+    if button=='RightButton' then
+        if provider.CloseHeatPopover then provider.CloseHeatPopover() end
+        selectedKey=row.key; host.selectRecipe(row.outputItemID); tbl.scrollBox:ForEachFrame(paintSelection)
+        local openFn=(host and host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
+        if type(openFn)=='function' then
+            local scrollPct=nil
+            if tbl and tbl.scrollBox and type(tbl.scrollBox.GetScrollPercentage)=='function' then
+                local okPct,pct=pcall(tbl.scrollBox.GetScrollPercentage,tbl.scrollBox)
+                if okPct and number(pct) then scrollPct=pct end
+            end
+            openFn({kind='recipe',row=row},{
+                tab=(host and host.getActiveTab and host.getActiveTab()) or 'recipes',
+                wasQuickLookOpen=false,
+                superListScrollPct=scrollPct,
+            })
+        end
+        return
+    end
     local leftClick=button==nil or button=='LeftButton'
     if leftClick then
         local hud=provider.GetQuickLookFrame()
@@ -1143,7 +1161,7 @@ local function syncRowCells(r)
     r._layoutEpoch=nil
 end
 local HEAT_DOW_NAMES={'Mon','Tue','Wed','Thu','Fri','Sat','Sun'}
-local HEAT_POPOVER_W,HEAT_POPOVER_H=580,246
+local HEAT_POPOVER_W,HEAT_POPOVER_H=580,280
 local function currentLocalHour()
     local now=(type(time)=='function' and time()) or (os and os.time and os.time()) or nil
     if uiCache.localHour~=nil and now~=nil and uiCache.localHourAt~=nil and now>=uiCache.localHourAt and (now-uiCache.localHourAt)<60 then
@@ -1183,6 +1201,10 @@ local function showHeatCellTooltip(owner,row)
     local title=(text(row.name)~='' and row.name or 'Item')..' — 24h Price Heat'
     GameTooltip:AddLine(title,1,0.82,0)
     local nowHour=currentLocalHour()
+    if ns.Pricing and type(ns.Pricing.ResolveDowHour)=='function' and (strip.tz or type(strip.tzOffsetMin)=='number') then
+        local _,resolvedHr=ns.Pricing.ResolveDowHour(nil,strip)
+        if number(resolvedHr) then nowHour=resolvedHr end
+    end
     local curPrice=strip.hourly and number(strip.hourly[nowHour])
     local avgPrice=(number(strip.avgPrice) and strip.avgPrice>0 and strip.avgPrice)
         or (number(strip.medianPrice) and strip.medianPrice>0 and strip.medianPrice) or nil
@@ -1477,23 +1499,16 @@ local function prepareCells()
                         ca.wowheadURL=row.wowheadURL; host.openWowheadPopup(ca,row.name,row.icon)
                     end
                 elseif col.key=='demandSort' and not shiftHeld and row then
-                    local strip=getHeatStripForRow(row)
-                    if strip then
-                        if button=='LeftButton' then
+                    if button=='LeftButton' then
+                        local strip=getHeatStripForRow(row)
+                        if strip then
                             toggleHeatPopover(self,row)
                             return
-                        elseif button=='RightButton' then
-                            closeHeatPopover()
-                            local openFn=(host and host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
-                            if type(openFn)=='function' then
-                                openFn({kind='recipe',row=row},{
-                                    tab=(host and host.getActiveTab and host.getActiveTab()) or 'recipes',
-                                    wasQuickLookOpen=false,
-                                    superListScrollPct=getSuperListScrollPct(),
-                                })
-                                return
-                            end
                         end
+                    elseif button=='RightButton' then
+                        closeHeatPopover()
+                        selectRow(row,button)
+                        return
                     end
                     selectRow(row,button)
                 else selectRow(row,button) end
@@ -11076,6 +11091,7 @@ do
         if shown(pop) then pop:Hide() end
         pop.ownerCell = nil
         pop.itemID = nil
+        pop.row = nil
     end
 
     function H.repositionHeatPopover(pop, ownerCell)
@@ -11110,12 +11126,23 @@ do
         if parent and parent.GetFrameLevel and pop.SetFrameLevel then
             pop:SetFrameLevel((parent:GetFrameLevel() or 2) + 80)
         end
+        if pop.SetClampedToScreen then pop:SetClampedToScreen(true) end
         pop:EnableMouse(true)
         pop:Hide()
         pop.drawer = Chart.CreateHeatmapTimingDrawer(pop, HEAT_POPOVER_W, HEAT_POPOVER_H, {
             compact = true,
             showCurve = true,
             onClose = function() H.closeHeatPopover() end,
+            onDeepAnalysis = function()
+                local targetRow = pop.row
+                local targetItemID = pop.itemID
+                H.closeHeatPopover()
+                local openFn = (S.host and S.host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
+                if type(openFn) == 'function' then
+                    local spec = targetRow and { kind = 'item', row = targetRow, itemID = targetItemID } or { kind = 'item', itemID = targetItemID }
+                    openFn(spec, { tab = 'all_items', wasQuickLookOpen = false })
+                end
+            end,
         })
         if pop.drawer then
             pop.drawer:ClearAllPoints()
@@ -11125,6 +11152,7 @@ do
         pop:SetScript('OnHide', function(self)
             self.ownerCell = nil
             self.itemID = nil
+            self.row = nil
             if self.drawer and self.drawer.SimulateHover then self.drawer:SimulateHover(nil, nil) end
         end)
         if T and T.RegisterWidget then
@@ -11162,6 +11190,7 @@ do
         end
         pop.ownerCell = ownerCell
         pop.itemID = itemID
+        pop.row = row
         pop.drawer:Layout(HEAT_POPOVER_W, HEAT_POPOVER_H, true)
         pop.drawer:SetItem(itemID, heatmap, fallbackQL, econ)
         H.repositionHeatPopover(pop, ownerCell)
@@ -11542,7 +11571,8 @@ do
             end
         end
         GameTooltip:AddLine(' ', 1, 1, 1)
-        GameTooltip:AddLine('Left-Click: Quick Look | Right-Click: Deep Analysis | Shift+Click: Shopping List', 0.4, 1, 0.6, true)
+        GameTooltip:AddLine('Left-Click: Quick Look (Demand: 7x24 Heatmap) | Right-Click: Deep Analysis', 0.60, 0.86, 1.00, true)
+        GameTooltip:AddLine('Shift+Click: Add/Remove Shopping List', 0.4, 1, 0.6, true)
         H.liftAndShowTooltip()
     end
 

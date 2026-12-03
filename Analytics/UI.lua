@@ -1093,6 +1093,7 @@ local function createTable(parent, y, key, cols, bottom, auxiliary, transparentC
                     row.cells[i] = fs
                 end
             end
+            if row.RegisterForClicks then row:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
             row:SetScript("OnClick", function(self, button)
                 local r = self.data
                 if r and r.isCategory and r.catKey then
@@ -1103,6 +1104,34 @@ local function createTable(parent, y, key, cols, bottom, auxiliary, transparentC
                     if button == "RightButton" and IsShiftKeyDown and IsShiftKeyDown() then UI.ShowCorrection(r) end
                 elseif r and button == "RightButton" and tableUI.tabKey == "an_ledger" and IsShiftKeyDown and IsShiftKeyDown() then
                     UI.pendingCorrection = r; UI.ShowCorrection(r)
+                elseif r and r.itemID and button == "RightButton" then
+                    local a = app()
+                    if a and type(a.openDeepAnalysis) == "function" then
+                        a.openDeepAnalysis({
+                            kind = "item",
+                            itemID = r.itemID,
+                            name = r.itemName or r.name or r.recipeName,
+                            icon = r.icon,
+                        }, { tab = UI.activeTab or tableUI.tabKey, wasQuickLookOpen = false })
+                    elseif tableUI.tabKey == "an_items" or tableUI.tabKey == "an_ledger" then
+                        UI.OpenItemRow(r, tableUI.tabKey, button)
+                    end
+                elseif r and r.itemID and (tableUI.tabKey == "an_wealth" or tableUI.tabKey == "an_inventory_matrix" or tableUI.tabKey == "an_portfolio") then
+                    if IsShiftKeyDown and IsShiftKeyDown() then
+                        _G.MerchantMasterAPI.SearchAH(r.itemName or r.name or r.recipeName or ("Item " .. r.itemID), 1, r.itemID)
+                    else
+                        local a = app()
+                        if a and type(a.openDeepAnalysis) == "function" then
+                            a.openDeepAnalysis({
+                                kind = "item",
+                                itemID = r.itemID,
+                                name = r.itemName or r.name or r.recipeName,
+                                icon = r.icon,
+                            }, { tab = "an_portfolio", wasQuickLookOpen = false })
+                        else
+                            UI.OpenItemRow(r, tableUI.tabKey, button)
+                        end
+                    end
                 elseif r and r.itemID and (tableUI.tabKey == "an_items" or tableUI.tabKey == "an_ledger") then
                     UI.OpenItemRow(r,tableUI.tabKey,button)
                 elseif r and r.itemID then
@@ -5387,17 +5416,31 @@ end
             or (rec and rec.outputItemID))
     end
 
+    local function isPlaceholderItemName(s)
+        return type(s) == "string" and (s == "" or s:match("^Item #%d+$") ~= nil or s:match("^Item %d+$") ~= nil)
+    end
+
     local function getTargetTitle(target, data)
         local h = H() or host
         local id = getTargetItemID(target)
         local r = target and target.row
-        if data and data.title and data.title ~= "" then return data.title end
-        if r and (r.name or r.writFullName or r.crateFullName or r.crateName) then
-            return r.name or r.writFullName or r.crateFullName or r.crateName
+        if data and data.title and not isPlaceholderItemName(data.title) then return data.title end
+        if r then
+            local rn = r.name or r.writFullName or r.crateFullName or r.crateName
+            if rn and not isPlaceholderItemName(rn) then return rn end
         end
-        if target and target.name and target.name ~= "" then return target.name end
-        if id and h and h.ItemName then return h.ItemName(id) end
-        return id and ("Item " .. tostring(id)) or "Deep Analysis"
+        if target and target.name and not isPlaceholderItemName(target.name) then return target.name end
+        if id and h and h.ItemName then
+            local resolved = h.ItemName(id)
+            if type(resolved) == "string" and resolved ~= "" then
+                if target and isPlaceholderItemName(target.name) and not isPlaceholderItemName(resolved) then
+                    target.name = resolved
+                end
+                return resolved
+            end
+        end
+        if target and type(target.name) == "string" and target.name ~= "" then return target.name end
+        return id and ("Item #" .. tostring(id)) or "Deep Analysis"
     end
 
     local function getTargetIcon(target, data)
@@ -5682,7 +5725,12 @@ end
         local demandInfo = (h and h.EvaluateMarketDemand and h.EvaluateMarketDemand(listed, salesPerDay, true)) or nil
         local hm = (h and h.Pricing and h.Pricing.GetItemHeatmap and h.Pricing.GetItemHeatmap(itemID, econKey)) or nil
         local overall = hm and hm.overall or nil
-        local name = (target and target.name) or (h and h.ItemName and h.ItemName(itemID)) or ("Item " .. tostring(itemID))
+        local tName = (target and type(target.name) == "string" and not isPlaceholderItemName(target.name)) and target.name or nil
+        local resolvedName = (not tName and itemID and h and h.ItemName) and h.ItemName(itemID) or nil
+        local name = tName or resolvedName or (target and target.name) or ("Item #" .. tostring(itemID))
+        if target and isPlaceholderItemName(target.name) and type(resolvedName) == "string" and not isPlaceholderItemName(resolvedName) then
+            target.name = resolvedName
+        end
         local icon = (target and target.icon) or (h and h.ItemIcon and h.ItemIcon(itemID)) or (h and h.QUESTION_ICON) or 134400
 
         -- Build fallback output series from heatmap hourly averages if present so fallback chart has points
@@ -7149,8 +7197,56 @@ end
         if state.header then
             paintFs(state.header.titleFs, pal.text)
             paintFs(state.header.subtitleFs, pal.textSecondary)
+            if state.header.itemSearchWrap then
+                local sw = state.header.itemSearchWrap
+                local bg = pal.glassFill or pal.inputBg or pal.cardAltBg or { 0.10, 0.12, 0.16, 0.92 }
+                if sw.bgTex then sw.bgTex:SetColorTexture(bg[1], bg[2], bg[3], bg[4] or 0.92) end
+                if sw.borderEdges then
+                    local bc = pal.border or sep
+                    for _, e in ipairs(sw.borderEdges) do
+                        e:SetColorTexture(bc[1], bc[2], bc[3], math.min(1, (bc[4] or 0.3) * 1.15))
+                    end
+                end
+                if sw.iconTex and pal.textMuted then
+                    sw.iconTex:SetVertexColor(pal.textMuted[1], pal.textMuted[2], pal.textMuted[3], 1)
+                end
+                if state.header.itemSearchBox and state.header.itemSearchBox.SetTextColor and pal.text then
+                    state.header.itemSearchBox:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1)
+                end
+                if state.header.itemSearchPlaceholder then
+                    paintFs(state.header.itemSearchPlaceholder, pal.textMuted or pal.textSecondary)
+                end
+            end
+            if state.header.itemSearchDrop then
+                local dr = state.header.itemSearchDrop
+                local dbg = pal.cardBg or pal.winBg or { 0.08, 0.10, 0.14, 0.97 }
+                if dr.bgTex then dr.bgTex:SetColorTexture(dbg[1], dbg[2], dbg[3], 0.98) end
+                if dr.borderEdges then
+                    local bc = pal.border or sep
+                    for _, e in ipairs(dr.borderEdges) do
+                        e:SetColorTexture(bc[1], bc[2], bc[3], math.min(1, (bc[4] or 0.35) * 1.2))
+                    end
+                end
+                if dr.emptyFs then paintFs(dr.emptyFs, pal.textMuted) end
+                for _, rr in ipairs(dr.rows or {}) do
+                    paintFs(rr.nameFs, pal.text)
+                    paintFs(rr.metaFs, pal.textSecondary)
+                    if rr.sep then rr.sep:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.35) * 0.5) end
+                end
+            end
             syncFavButton()
             QR.syncBtn()
+        end
+        if state.emptyCard then
+            paintFs(state.emptyCard.titleFs, pal.text)
+            paintFs(state.emptyCard.subFs, pal.textSecondary)
+            paintFs(state.emptyCard.pickHdrFs, pal.gold or pal.textMuted)
+            for _, pb in ipairs(state.emptyCard.pickBtns or {}) do
+                paintFs(pb.nameFs, pal.text)
+                paintFs(pb.metaFs, pal.textSecondary)
+                local pbg = pal.cardAltBg or pal.glassFill or { 0.12, 0.14, 0.18, 0.85 }
+                if pb.bgTex then pb.bgTex:SetColorTexture(pbg[1], pbg[2], pbg[3], pbg[4] or 0.85) end
+            end
         end
         for _, card in ipairs(state.kpiCards or {}) do
             paintFs(card.titleFs, pal.textMuted)
@@ -7329,7 +7425,660 @@ end
         end
     end
 
-    local function ensureBuilt()
+    local ensureBuilt
+    local paintReturnButton
+    local ITEM_SEARCH_MAX_ROWS = 10
+    local EMPTY_PICK_MAX_BTNS = 8
+    local DEFAULT_QUICK_PICK_IDS = { 13512, 1728, 7912, 13468, 16204, 14344, 2840, 12359 }
+
+    local function extractLinkOrID(query)
+        if type(query) ~= "string" then return nil end
+        local trimmed = query:match("^%s*(.-)%s*$") or ""
+        if trimmed == "" then return nil end
+        local linkID = trimmed:match("item:(%d+)")
+        if linkID then
+            local n = tonumber(linkID)
+            if n and n > 0 then return math.floor(n) end
+        end
+        local pureID = trimmed:match("^#?(%d+)$")
+        if pureID then
+            local n = tonumber(pureID)
+            if n and n > 0 and n < 10000000 then return math.floor(n) end
+        end
+        return nil
+    end
+
+    function DeepAnalysis.SearchItems(query, limit)
+        local maxOut = tonumber(limit) or ITEM_SEARCH_MAX_ROWS
+        if maxOut < 1 then maxOut = 1 end
+        if type(query) ~= "string" then return {} end
+        local trimmed = query:match("^%s*(.-)%s*$") or ""
+        if trimmed == "" then return {} end
+
+        local h = H() or host
+        local exactID = extractLinkOrID(trimmed)
+        local needle = trimmed:lower()
+        local numStr = exactID and tostring(exactID) or nil
+
+        local results = {}
+        local seen = {}
+
+        local function itemPriceHint(id)
+            if not (id and h) then return nil end
+            local p = h.GetItemMarketPrice and h.GetItemMarketPrice(id) or nil
+            if (not p or p <= 0) and h.QueryLocalSnapshot then
+                local sp = h.QueryLocalSnapshot(id)
+                if sp and sp > 0 then p = sp end
+            end
+            return (type(p) == "number" and p > 0) and p or nil
+        end
+
+        local function itemIconHint(id, entryIcon)
+            if entryIcon and type(entryIcon) == "number" and entryIcon > 0 then return entryIcon end
+            if h and h.ItemIcon then
+                local ic = h.ItemIcon(id)
+                if ic then return ic end
+            end
+            return (h and h.QUESTION_ICON) or 134400
+        end
+
+        if exactID then
+            seen[exactID] = true
+            local it = h and h.ITEMS and h.ITEMS[exactID]
+            local ar = h and h.ArmoryData and h.ArmoryData.GetItem and h.ArmoryData.GetItem(exactID) or nil
+            local nm = (type(it) == "table" and it.name)
+                or (type(ar) == "table" and ar.name)
+                or (h and h.ITEM_NAMES_BY_ID and h.ITEM_NAMES_BY_ID[exactID])
+                or (h and h.ItemName and h.ItemName(exactID))
+                or ("Item #" .. tostring(exactID))
+            local cat = (type(ar) == "table" and ((ar.cid == 2 and "Weapon") or (ar.cid == 4 and "Armor") or "Equipment"))
+                or (type(it) == "table" and "Item") or "Item ID"
+            results[#results + 1] = {
+                itemID = exactID,
+                name = nm,
+                icon = itemIconHint(exactID, type(ar) == "table" and ar.icon or nil),
+                categoryLabel = cat,
+                price = itemPriceHint(exactID),
+                _score = 10000,
+            }
+        end
+
+        local catalog = (h and h.AllItemsModel and h.AllItemsModel.GetCatalog and h.AllItemsModel.GetCatalog()) or nil
+        if type(catalog) == "table" then
+            for i = 1, #catalog do
+                local e = catalog[i]
+                if type(e) == "table" and e.itemID and not seen[e.itemID] then
+                    local nm = e.name
+                    if type(nm) == "string" and nm ~= "" then
+                        local nl = e._daNameLower
+                        if not nl or e._daNameSrc ~= nm then
+                            nl = nm:lower()
+                            e._daNameLower = nl
+                            e._daNameSrc = nm
+                        end
+                        local score = nil
+                        if numStr then
+                            local idS = tostring(e.itemID)
+                            if idS:sub(1, #numStr) == numStr then
+                                score = 800 - #idS
+                            elseif nl:find(needle, 1, true) then
+                                score = 300
+                            end
+                        else
+                            if nl == needle then
+                                score = 1000
+                            elseif nl:sub(1, #needle) == needle then
+                                score = 700
+                            elseif nl:find(" " .. needle, 1, true) then
+                                score = 500
+                            elseif nl:find(needle, 1, true) then
+                                score = 300
+                            end
+                        end
+                        if score then
+                            seen[e.itemID] = true
+                            local pr = itemPriceHint(e.itemID)
+                            if pr then score = score + 80 end
+                            score = score - math.min(60, #nm)
+                            results[#results + 1] = {
+                                itemID = e.itemID,
+                                name = nm,
+                                icon = itemIconHint(e.itemID, e.icon),
+                                categoryLabel = e.categoryLabel or e.sourceLabel or "Item",
+                                price = pr,
+                                recipe = e.bestRecipe,
+                                _score = score,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+
+        if h and type(h.ITEM_NAMES_BY_ID) == "table" and not numStr then
+            for id, nm in pairs(h.ITEM_NAMES_BY_ID) do
+                if type(id) == "number" and id > 0 and not seen[id] and type(nm) == "string" and nm ~= "" then
+                    local nl = nm:lower()
+                    local score = nil
+                    if nl == needle then
+                        score = 980
+                    elseif nl:sub(1, #needle) == needle then
+                        score = 680
+                    elseif nl:find(" " .. needle, 1, true) then
+                        score = 480
+                    elseif nl:find(needle, 1, true) then
+                        score = 280
+                    end
+                    if score then
+                        seen[id] = true
+                        local pr = itemPriceHint(id)
+                        if pr then score = score + 80 end
+                        score = score - math.min(60, #nm)
+                        results[#results + 1] = {
+                            itemID = id,
+                            name = nm,
+                            icon = itemIconHint(id, nil),
+                            categoryLabel = "Item",
+                            price = pr,
+                            _score = score,
+                        }
+                    end
+                end
+            end
+        end
+
+        table.sort(results, function(a, b)
+            if a._score ~= b._score then return a._score > b._score end
+            if a.name ~= b.name then return a.name < b.name end
+            return (a.itemID or 0) < (b.itemID or 0)
+        end)
+
+        if #results > maxOut then
+            for i = #results, maxOut + 1, -1 do
+                results[i] = nil
+            end
+        end
+        return results
+    end
+
+    function DeepAnalysis.CloseItemSearchDrop()
+        local dr = state.header and state.header.itemSearchDrop
+        if dr and dr.Hide then dr:Hide() end
+    end
+
+    local function selectSearchCandidate(cand)
+        if type(cand) ~= "table" or not cand.itemID then return false end
+        local cur = app()
+        local hdr = state.header
+        DeepAnalysis.CloseItemSearchDrop()
+        if hdr and hdr.itemSearchBox then
+            hdr.itemSearchBox._daSuppress = true
+            hdr.itemSearchBox:SetText("")
+            hdr.itemSearchBox._daSuppress = false
+            if hdr.itemSearchPlaceholder then hdr.itemSearchPlaceholder:Show() end
+            if hdr.itemSearchClearBtn then hdr.itemSearchClearBtn:Hide() end
+            if hdr.itemSearchBox.ClearFocus then hdr.itemSearchBox:ClearFocus() end
+        end
+        if cur and cur.openDeepAnalysis then
+            return cur.openDeepAnalysis({
+                kind = "item",
+                itemID = cand.itemID,
+                name = cand.name,
+                icon = cand.icon,
+            })
+        end
+        return DeepAnalysis.ShowTarget({
+            kind = "item",
+            itemID = cand.itemID,
+            name = cand.name,
+            icon = cand.icon,
+        })
+    end
+
+    local function updateItemSearchDropdown(queryText)
+        local hdr = state.header
+        local dr = hdr and hdr.itemSearchDrop
+        if not dr then return {} end
+        local trimmed = (type(queryText) == "string") and (queryText:match("^%s*(.-)%s*$") or "") or ""
+        if trimmed == "" then
+            state._itemSearchResults = {}
+            dr:Hide()
+            return state._itemSearchResults
+        end
+        local matches = DeepAnalysis.SearchItems(trimmed, ITEM_SEARCH_MAX_ROWS)
+        state._itemSearchResults = matches
+        local rowH = 26
+        local pad = 6
+        local shown = #matches
+        if shown == 0 then
+            for i = 1, ITEM_SEARCH_MAX_ROWS do
+                if dr.rows[i] then dr.rows[i]:Hide() end
+            end
+            if dr.emptyFs then
+                dr.emptyFs:SetText("No items matched '" .. truncateText(trimmed, 24) .. "'")
+                dr.emptyFs:Show()
+            end
+            dr:SetHeight(34)
+            dr:Show()
+            return matches
+        end
+        if dr.emptyFs then dr.emptyFs:Hide() end
+        for i = 1, ITEM_SEARCH_MAX_ROWS do
+            local rr = dr.rows[i]
+            local m = matches[i]
+            if rr and m then
+                rr._cand = m
+                if rr.iconTex then rr.iconTex:SetTexture(m.icon or 134400) end
+                if rr.nameFs then rr.nameFs:SetText(truncateText(m.name or ("Item #" .. tostring(m.itemID)), 30)) end
+                local metaParts = {}
+                if m.categoryLabel and m.categoryLabel ~= "" then metaParts[#metaParts + 1] = m.categoryLabel end
+                if m.price and m.price > 0 then
+                    metaParts[#metaParts + 1] = stripCodes(daMoney(m.price, false))
+                else
+                    metaParts[#metaParts + 1] = "#" .. tostring(m.itemID)
+                end
+                if rr.metaFs then rr.metaFs:SetText(table.concat(metaParts, " | ")) end
+                if rr.sep then rr.sep:SetShown(i < shown) end
+                rr:Show()
+            elseif rr then
+                rr._cand = nil
+                rr:Hide()
+            end
+        end
+        dr:SetHeight(shown * rowH + pad * 2)
+        dr:Show()
+        return matches
+    end
+
+    function DeepAnalysis.ApplyExternalSearch(query, autoJump)
+        if not DeepAnalysis.frame then
+            if not ensureBuilt() then return false end
+        end
+        local hdr = state.header
+        local txt = type(query) == "string" and query or ""
+        if hdr and hdr.itemSearchBox then
+            hdr.itemSearchBox._daSuppress = true
+            hdr.itemSearchBox:SetText(txt)
+            hdr.itemSearchBox._daSuppress = false
+            local empty = (txt == "")
+            if hdr.itemSearchPlaceholder then hdr.itemSearchPlaceholder:SetShown(empty) end
+            if hdr.itemSearchClearBtn then hdr.itemSearchClearBtn:SetShown(not empty) end
+        end
+        local matches = updateItemSearchDropdown(txt)
+        if autoJump and matches and matches[1] then
+            return selectSearchCandidate(matches[1])
+        end
+        return (#matches > 0)
+    end
+
+    local function collectQuickPickItems()
+        local h = H() or host
+        local picks = {}
+        local seen = {}
+        local function addPick(id, nameHint, iconHint, badgeText)
+            id = tonumber(id)
+            if not id or id <= 0 or seen[id] or #picks >= EMPTY_PICK_MAX_BTNS then return end
+            seen[id] = true
+            local it = h and h.ITEMS and h.ITEMS[id]
+            local ar = h and h.ArmoryData and h.ArmoryData.GetItem and h.ArmoryData.GetItem(id) or nil
+            local nm = (type(nameHint) == "string" and not isPlaceholderItemName(nameHint) and nameHint)
+                or (type(it) == "table" and it.name)
+                or (type(ar) == "table" and ar.name)
+                or (h and h.ITEM_NAMES_BY_ID and h.ITEM_NAMES_BY_ID[id])
+                or (h and h.ItemName and h.ItemName(id))
+                or ("Item #" .. tostring(id))
+            local ic = iconHint
+                or (type(ar) == "table" and ar.icon)
+                or (h and h.ItemIcon and h.ItemIcon(id))
+                or (h and h.QUESTION_ICON) or 134400
+            local price = h and h.GetItemMarketPrice and h.GetItemMarketPrice(id) or nil
+            if (not price or price <= 0) and h and h.QueryLocalSnapshot then
+                local sp = h.QueryLocalSnapshot(id)
+                if sp and sp > 0 then price = sp end
+            end
+            picks[#picks + 1] = {
+                itemID = id,
+                name = nm,
+                icon = ic,
+                badge = badgeText or ((price and price > 0) and stripCodes(daMoney(price, false)) or ("#" .. tostring(id))),
+            }
+        end
+        local wl = h and h.Watchlist
+        if wl and type(wl.GetEntries) == "function" then
+            local okW, entries = pcall(wl.GetEntries)
+            if okW and type(entries) == "table" then
+                for _, entry in ipairs(entries) do
+                    if type(entry) == "table" and entry.itemID then
+                        addPick(entry.itemID, entry.name, entry.icon, "Watchlist")
+                    end
+                end
+            end
+        end
+        for _, id in ipairs(DEFAULT_QUICK_PICK_IDS) do
+            addPick(id, nil, nil, nil)
+        end
+        return picks
+    end
+
+    local function syncHeaderMode(hasTarget)
+        local hdr = state.header
+        if not hdr then return end
+        if hdr.addBtn then hdr.addBtn:SetShown(hasTarget) end
+        if hdr.searchBtn then hdr.searchBtn:SetShown(hasTarget) end
+        if hdr.favBtn then hdr.favBtn:SetShown(hasTarget) end
+        if hdr.quickRefreshBtn then hdr.quickRefreshBtn:SetShown(hasTarget) end
+        if not hasTarget and hdr.wowheadBtn then hdr.wowheadBtn:Hide() end
+        if hdr.itemSearchWrap then
+            hdr.itemSearchWrap:ClearAllPoints()
+            if hasTarget and hdr.favBtn then
+                hdr.itemSearchWrap:SetPoint("RIGHT", hdr.favBtn, "LEFT", -8, 0)
+            else
+                hdr.itemSearchWrap:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
+            end
+        end
+    end
+
+    local function buildHeaderItemSearch(hdr, root, T, pal)
+        local wrap = CreateFrame("Frame", nil, hdr)
+        wrap:SetSize(210, 28)
+        wrap:SetPoint("RIGHT", hdr.favBtn, "LEFT", -8, 0)
+        local bg = (pal and (pal.glassFill or pal.inputBg or pal.cardAltBg)) or { 0.10, 0.12, 0.16, 0.92 }
+        local bgTex = wrap:CreateTexture(nil, "BACKGROUND", nil, 0)
+        bgTex:SetAllPoints(wrap)
+        bgTex:SetColorTexture(bg[1], bg[2], bg[3], bg[4] or 0.92)
+        wrap.bgTex = bgTex
+        local bc = (pal and (pal.border or pal.separator)) or { 1, 1, 1, 0.20 }
+        local edges = {}
+        for _, side in ipairs({ "top", "bottom", "left", "right" }) do
+            local e = wrap:CreateTexture(nil, "BORDER", nil, 1)
+            if side == "top" then
+                e:SetPoint("TOPLEFT", 0, 0); e:SetPoint("TOPRIGHT", 0, 0); e:SetHeight(1)
+            elseif side == "bottom" then
+                e:SetPoint("BOTTOMLEFT", 0, 0); e:SetPoint("BOTTOMRIGHT", 0, 0); e:SetHeight(1)
+            elseif side == "left" then
+                e:SetPoint("TOPLEFT", 0, 0); e:SetPoint("BOTTOMLEFT", 0, 0); e:SetWidth(1)
+            else
+                e:SetPoint("TOPRIGHT", 0, 0); e:SetPoint("BOTTOMRIGHT", 0, 0); e:SetWidth(1)
+            end
+            e:SetColorTexture(bc[1], bc[2], bc[3], bc[4] or 0.20)
+            edges[#edges + 1] = e
+        end
+        wrap.borderEdges = edges
+
+        local sIcon = (T and T.AppleIcon) and T.AppleIcon(wrap, "search", 12, pal and pal.textMuted) or nil
+        if sIcon then
+            sIcon:SetPoint("LEFT", wrap, "LEFT", 8, 0)
+            wrap.iconTex = sIcon
+        end
+
+        local box = CreateFrame("EditBox", nil, wrap, "InputBoxTemplate")
+        box:SetHeight(22)
+        if sIcon then
+            box:SetPoint("LEFT", sIcon, "RIGHT", 6, 0)
+        else
+            box:SetPoint("LEFT", wrap, "LEFT", 8, 0)
+        end
+        box:SetPoint("RIGHT", wrap, "RIGHT", -22, 0)
+        box:SetAutoFocus(false)
+        for _, k in ipairs({ "Left", "Middle", "Right" }) do
+            if box[k] and box[k].Hide then box[k]:Hide() end
+        end
+        if box.SetTextInsets then box:SetTextInsets(0, 0, 0, 0) end
+        applyFont(box, 11, "regular")
+        if box.SetTextColor and pal and pal.text then
+            box:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1)
+        end
+
+        local ph = makeFs(box, 11, "regular", "LEFT", "textMuted")
+        ph:SetPoint("LEFT", box, "LEFT", 1, 0)
+        ph:SetText("Jump to item or ID...")
+
+        local clr = CreateFrame("Button", nil, wrap)
+        clr:SetSize(16, 16)
+        clr:SetPoint("RIGHT", wrap, "RIGHT", -4, 0)
+        local clrFs = makeFs(clr, 10, "semibold", "CENTER", "textMuted")
+        clrFs:SetAllPoints(clr)
+        clrFs:SetText("x")
+        clr:SetScript("OnClick", function()
+            box:SetText("")
+            if box.ClearFocus then box:ClearFocus() end
+            DeepAnalysis.CloseItemSearchDrop()
+        end)
+        clr:Hide()
+
+        local drop = CreateFrame("Frame", nil, root)
+        drop:SetPoint("TOPRIGHT", wrap, "BOTTOMRIGHT", 0, -4)
+        drop:SetSize(340, 40)
+        if drop.SetFrameStrata then drop:SetFrameStrata("DIALOG") end
+        if drop.SetFrameLevel and root.GetFrameLevel then
+            drop:SetFrameLevel((root:GetFrameLevel() or 10) + 40)
+        end
+        drop:EnableMouse(true)
+        local dbg = (pal and (pal.cardBg or pal.winBg)) or { 0.08, 0.10, 0.14, 0.98 }
+        local dBgTex = drop:CreateTexture(nil, "BACKGROUND", nil, 0)
+        dBgTex:SetAllPoints(drop)
+        dBgTex:SetColorTexture(dbg[1], dbg[2], dbg[3], 0.98)
+        drop.bgTex = dBgTex
+        local dEdges = {}
+        for _, side in ipairs({ "top", "bottom", "left", "right" }) do
+            local e = drop:CreateTexture(nil, "BORDER", nil, 1)
+            if side == "top" then
+                e:SetPoint("TOPLEFT", 0, 0); e:SetPoint("TOPRIGHT", 0, 0); e:SetHeight(1)
+            elseif side == "bottom" then
+                e:SetPoint("BOTTOMLEFT", 0, 0); e:SetPoint("BOTTOMRIGHT", 0, 0); e:SetHeight(1)
+            elseif side == "left" then
+                e:SetPoint("TOPLEFT", 0, 0); e:SetPoint("BOTTOMLEFT", 0, 0); e:SetWidth(1)
+            else
+                e:SetPoint("TOPRIGHT", 0, 0); e:SetPoint("BOTTOMRIGHT", 0, 0); e:SetWidth(1)
+            end
+            e:SetColorTexture(bc[1], bc[2], bc[3], math.min(1, (bc[4] or 0.3) * 1.2))
+            dEdges[#dEdges + 1] = e
+        end
+        drop.borderEdges = dEdges
+
+        drop.emptyFs = makeFs(drop, 11, "regular", "CENTER", "textMuted")
+        drop.emptyFs:SetPoint("LEFT", drop, "LEFT", 10, 0)
+        drop.emptyFs:SetPoint("RIGHT", drop, "RIGHT", -10, 0)
+        drop.emptyFs:Hide()
+
+        drop.rows = {}
+        local rowH = 26
+        for i = 1, ITEM_SEARCH_MAX_ROWS do
+            local rb = CreateFrame("Button", nil, drop)
+            rb:SetHeight(rowH)
+            rb:SetPoint("TOPLEFT", drop, "TOPLEFT", 6, -(6 + (i - 1) * rowH))
+            rb:SetPoint("TOPRIGHT", drop, "TOPRIGHT", -6, -(6 + (i - 1) * rowH))
+            local hl = rb:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetAllPoints(rb)
+            hl:SetColorTexture(1, 1, 1, 0.08)
+            local ic = rb:CreateTexture(nil, "ARTWORK")
+            ic:SetSize(18, 18)
+            ic:SetPoint("LEFT", rb, "LEFT", 4, 0)
+            ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            rb.iconTex = ic
+            local metaFs = makeFs(rb, 10, "regular", "RIGHT", "textSecondary")
+            metaFs:SetPoint("RIGHT", rb, "RIGHT", -6, 0)
+            metaFs:SetWidth(116)
+            if metaFs.SetWordWrap then metaFs:SetWordWrap(false) end
+            rb.metaFs = metaFs
+            local nameFs = makeFs(rb, 11, "medium", "LEFT", "text")
+            nameFs:SetPoint("LEFT", ic, "RIGHT", 6, 0)
+            nameFs:SetPoint("RIGHT", metaFs, "LEFT", -6, 0)
+            if nameFs.SetWordWrap then nameFs:SetWordWrap(false) end
+            rb.nameFs = nameFs
+            local sep = rb:CreateTexture(nil, "ARTWORK", nil, 0)
+            sep:SetPoint("BOTTOMLEFT", rb, "BOTTOMLEFT", 4, 0)
+            sep:SetPoint("BOTTOMRIGHT", rb, "BOTTOMRIGHT", -4, 0)
+            sep:SetHeight(1)
+            sep:SetColorTexture(bc[1], bc[2], bc[3], (bc[4] or 0.25) * 0.5)
+            rb.sep = sep
+            rb:SetScript("OnClick", function(self)
+                if self._cand then selectSearchCandidate(self._cand) end
+            end)
+            rb:SetScript("OnEnter", function(self)
+                if self._cand and self._cand.itemID then
+                    showItemTooltip(self, self._cand.itemID)
+                end
+            end)
+            rb:SetScript("OnLeave", hideTooltip)
+            rb:Hide()
+            drop.rows[i] = rb
+        end
+        drop:Hide()
+
+        box:SetScript("OnTextChanged", function(self, userInput)
+            local txt = self:GetText() or ""
+            local empty = (txt == "")
+            ph:SetShown(empty)
+            clr:SetShown(not empty)
+            if self._daSuppress then return end
+            self._searchSeq = (self._searchSeq or 0) + 1
+            if empty then
+                updateItemSearchDropdown("")
+                return
+            end
+            if userInput and _G.C_Timer and _G.C_Timer.After then
+                local seq = self._searchSeq
+                _G.C_Timer.After(0.08, function()
+                    if self._searchSeq == seq then
+                        updateItemSearchDropdown(self:GetText() or "")
+                    end
+                end)
+            else
+                updateItemSearchDropdown(txt)
+            end
+        end)
+        box:SetScript("OnEnterPressed", function(self)
+            local txt = self:GetText() or ""
+            local matches = updateItemSearchDropdown(txt)
+            if matches and matches[1] then
+                selectSearchCandidate(matches[1])
+            elseif self.ClearFocus then
+                self:ClearFocus()
+            end
+        end)
+        box:SetScript("OnEscapePressed", function(self)
+            DeepAnalysis.CloseItemSearchDrop()
+            if self.ClearFocus then self:ClearFocus() end
+        end)
+        box:SetScript("OnEditFocusGained", function(self)
+            local txt = self:GetText() or ""
+            if txt ~= "" then updateItemSearchDropdown(txt) end
+        end)
+
+        hdr.itemSearchWrap = wrap
+        hdr.itemSearchBox = box
+        hdr.itemSearchPlaceholder = ph
+        hdr.itemSearchClearBtn = clr
+        hdr.itemSearchDrop = drop
+    end
+
+    local function buildEmptyPickerCard(root, pal)
+        local card = makeCard(root, "glass_r12", "cardBg", "border", "gold")
+        card:SetPoint("TOPLEFT", root, "TOPLEFT", 0, -60)
+        card:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", 0, 0)
+        card.titleFs = makeFs(card, 18, "semibold", "LEFT", "text")
+        card.titleFs:SetPoint("TOPLEFT", card, "TOPLEFT", 24, -24)
+        card.titleFs:SetPoint("TOPRIGHT", card, "TOPRIGHT", -24, -24)
+        card.titleFs:SetText("Deep Analysis")
+
+        card.subFs = makeFs(card, 12, "regular", "LEFT", "textSecondary")
+        card.subFs:SetPoint("TOPLEFT", card.titleFs, "BOTTOMLEFT", 0, -6)
+        card.subFs:SetPoint("TOPRIGHT", card, "TOPRIGHT", -24, -52)
+        card.subFs:SetText("Search any realm item by name or itemID in the bar above (or sidebar Search), or pick a quick item below.")
+
+        card.pickHdrFs = makeFs(card, 11, "semibold", "LEFT", "gold")
+        card.pickHdrFs:SetPoint("TOPLEFT", card.subFs, "BOTTOMLEFT", 0, -20)
+        card.pickHdrFs:SetText("QUICK PICK")
+
+        card.pickBtns = {}
+        local pbg = (pal and (pal.cardAltBg or pal.glassFill)) or { 0.12, 0.14, 0.18, 0.85 }
+        for i = 1, EMPTY_PICK_MAX_BTNS do
+            local pb = CreateFrame("Button", nil, card)
+            pb:SetSize(260, 42)
+            local bgTex = pb:CreateTexture(nil, "BACKGROUND", nil, 0)
+            bgTex:SetAllPoints(pb)
+            bgTex:SetColorTexture(pbg[1], pbg[2], pbg[3], pbg[4] or 0.85)
+            pb.bgTex = bgTex
+            local hl = pb:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetAllPoints(pb)
+            hl:SetColorTexture(1, 1, 1, 0.08)
+            local ic = pb:CreateTexture(nil, "ARTWORK")
+            ic:SetSize(26, 26)
+            ic:SetPoint("LEFT", pb, "LEFT", 10, 0)
+            ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            pb.iconTex = ic
+            local nameFs = makeFs(pb, 12, "medium", "LEFT", "text")
+            nameFs:SetPoint("TOPLEFT", ic, "TOPRIGHT", 8, 1)
+            nameFs:SetPoint("RIGHT", pb, "RIGHT", -10, 0)
+            if nameFs.SetWordWrap then nameFs:SetWordWrap(false) end
+            pb.nameFs = nameFs
+            local metaFs = makeFs(pb, 10, "regular", "LEFT", "textSecondary")
+            metaFs:SetPoint("TOPLEFT", nameFs, "BOTTOMLEFT", 0, -2)
+            metaFs:SetPoint("RIGHT", pb, "RIGHT", -10, 0)
+            if metaFs.SetWordWrap then metaFs:SetWordWrap(false) end
+            pb.metaFs = metaFs
+            pb:SetScript("OnClick", function(self)
+                if self._pick then selectSearchCandidate(self._pick) end
+            end)
+            pb:SetScript("OnEnter", function(self)
+                if self._pick and self._pick.itemID then
+                    showItemTooltip(self, self._pick.itemID)
+                end
+            end)
+            pb:SetScript("OnLeave", hideTooltip)
+            pb:Hide()
+            card.pickBtns[i] = pb
+        end
+        card:Hide()
+        state.emptyCard = card
+        DeepAnalysis.emptyCard = card
+    end
+
+    function DeepAnalysis.ShowEmptyPicker()
+        if not ensureBuilt() then return false end
+        state.target = nil
+        state.data = nil
+        state.titleText = "Deep Analysis"
+        DeepAnalysis.CloseItemSearchDrop()
+        local hdr = state.header
+        if hdr then
+            paintReturnButton()
+            local h = H() or host
+            hdr.icon:SetTexture((h and h.ADDON_ICON_SMALL) or (h and h.QUESTION_ICON) or 134400)
+            hdr.titleFs:SetText("Deep Analysis")
+            hdr.subtitleFs:SetText("Search any item or ID to inspect prices, 7x24 heatmaps, and crafting.")
+            syncHeaderMode(false)
+        end
+        if state.scrollFrame then state.scrollFrame:Hide() end
+        if state.scrollBar then state.scrollBar:Hide() end
+        if state.emptyCard then
+            local picks = collectQuickPickItems()
+            for i = 1, EMPTY_PICK_MAX_BTNS do
+                local pb = state.emptyCard.pickBtns[i]
+                local p = picks[i]
+                if pb and p then
+                    pb._pick = p
+                    if pb.iconTex then pb.iconTex:SetTexture(p.icon or 134400) end
+                    if pb.nameFs then pb.nameFs:SetText(truncateText(p.name or ("Item #" .. tostring(p.itemID)), 32)) end
+                    if pb.metaFs then pb.metaFs:SetText(p.badge or ("#" .. tostring(p.itemID))) end
+                    pb:Show()
+                elseif pb then
+                    pb._pick = nil
+                    pb:Hide()
+                end
+            end
+            state.emptyCard:Show()
+        end
+        DeepAnalysis.Layout()
+        local a = app()
+        if a and a.ui and a.ui.statusText then
+            a.ui.statusText:SetText("Deep Analysis | Search any item or ID")
+        end
+        return true
+    end
+
+    ensureBuilt = function()
         if state.built then return state.root end
         local a = app()
         local parent = a and a.ui and a.ui.deepAnalysisView
@@ -7488,16 +8237,18 @@ end
             hdr.favBtn:SetScript("OnLeave", hideTooltip)
         end
 
+        buildHeaderItemSearch(hdr, root, T, pal)
+
         hdr.titleFs = makeFs(hdr, 16, "semibold", "LEFT", "text")
         if hdr.titleFs.SetWordWrap then hdr.titleFs:SetWordWrap(false) end
         hdr.titleFs:SetPoint("TOPLEFT", hdr.icon, "TOPRIGHT", 10, 0)
-        hdr.titleFs:SetPoint("RIGHT", hdr.favBtn, "LEFT", -10, 0)
+        hdr.titleFs:SetPoint("RIGHT", hdr.itemSearchWrap, "LEFT", -10, 0)
         hdr.titleFs:SetHeight(20)
 
         hdr.subtitleFs = makeFs(hdr, 11, "regular", "LEFT", "textSecondary")
         if hdr.subtitleFs.SetWordWrap then hdr.subtitleFs:SetWordWrap(false) end
         hdr.subtitleFs:SetPoint("TOPLEFT", hdr.titleFs, "BOTTOMLEFT", 0, -1)
-        hdr.subtitleFs:SetPoint("RIGHT", hdr.favBtn, "LEFT", -10, 0)
+        hdr.subtitleFs:SetPoint("RIGHT", hdr.itemSearchWrap, "LEFT", -10, 0)
         hdr.subtitleFs:SetHeight(15)
 
         hdr.titleHover = CreateFrame("Frame", nil, hdr)
@@ -7508,6 +8259,8 @@ end
             showItemTooltip(self, getTargetItemID(state.target))
         end)
         hdr.titleHover:SetScript("OnLeave", hideTooltip)
+
+        buildEmptyPickerCard(root, pal)
 
         -- 2. Scrollable Body (ScrollFrame + Theme.SlimScrollBar)
         local sf = CreateFrame("ScrollFrame", nil, root)
@@ -7650,6 +8403,22 @@ end
                 local df = drawer and (drawer.frame or drawer)
                 if df and df.SetPoint then
                     df:SetPoint("TOPLEFT", sc, "TOPLEFT", 0, -78)
+                end
+                bindScrollWheel(df)
+                if type(drawer) == "table" then
+                    bindScrollWheel(drawer.banner)
+                    bindScrollWheel(drawer.controls)
+                    bindScrollWheel(drawer.matrixFrame)
+                    bindScrollWheel(drawer.gridArea)
+                    bindScrollWheel(drawer.hitOverlay)
+                    bindScrollWheel(drawer.curveFrame)
+                    bindScrollWheel(drawer.curvePlot)
+                    bindScrollWheel(drawer.emptyFrame)
+                    if type(drawer.curveHits) == "table" then
+                        for hIdx = 0, 23 do
+                            bindScrollWheel(drawer.curveHits[hIdx])
+                        end
+                    end
                 end
                 return drawer
             end
@@ -8332,8 +9101,9 @@ end
         if root.RegisterEvent then
             pcall(root.RegisterEvent, root, "AUCTION_HOUSE_SHOW")
             pcall(root.RegisterEvent, root, "AUCTION_HOUSE_CLOSED")
+            pcall(root.RegisterEvent, root, "GET_ITEM_INFO_RECEIVED")
         end
-        root:SetScript("OnEvent", function(_, ev)
+        root:SetScript("OnEvent", function(_, ev, arg1, arg2)
             if ev == "AUCTION_HOUSE_SHOW" or ev == "AUCTION_HOUSE_CLOSED" then
                 if isRootVisible() then
                     state._qrDirty = false
@@ -8341,13 +9111,36 @@ end
                 else
                     state._qrDirty = true
                 end
+            elseif ev == "GET_ITEM_INFO_RECEIVED" then
+                if arg2 == true and type(arg1) == "number" and arg1 > 0 and state.target then
+                    local tid = getTargetItemID(state.target)
+                    if tid and tid == arg1 then
+                        local h = H() or host
+                        local resolved = (h and h.ItemName) and h.ItemName(tid) or nil
+                        if type(resolved) == "string" and not isPlaceholderItemName(resolved) then
+                            if isPlaceholderItemName(state.target.name) or isPlaceholderItemName(state.titleText) then
+                                state.target.name = resolved
+                                state.qlDualCache = nil
+                                if isRootVisible() then
+                                    DeepAnalysis.Render(state.target, true)
+                                else
+                                    state.dirtyThemeRender = true
+                                end
+                            end
+                        end
+                    end
+                end
             end
         end)
         root:SetScript("OnShow", flushDirtyTheme)
+        local function onRootHide()
+            hideTooltip()
+            DeepAnalysis.CloseItemSearchDrop()
+        end
         if root.HookScript then
-            root:HookScript("OnHide", hideTooltip)
+            root:HookScript("OnHide", onRootHide)
         else
-            root:SetScript("OnHide", hideTooltip)
+            root:SetScript("OnHide", onRootHide)
         end
         root:SetScript("OnSizeChanged", function(_, w, h)
             if state._inSizeChanged then return end
@@ -8558,6 +9351,28 @@ end
                 local maxRetW = compactHdr and 140 or 196
                 local curW = tonumber(hdr.returnBtn._fullWidth) or (hdr.returnBtn.GetWidth and tonumber(hdr.returnBtn:GetWidth())) or 136
                 hdr.returnBtn:SetWidth(math.max(96, math.min(maxRetW, curW)))
+            end
+            if hdr.itemSearchWrap then
+                local swW = (state.target == nil) and math.min(320, math.max(200, math.floor(W * 0.34)))
+                    or (compactHdr and 154 or 210)
+                hdr.itemSearchWrap:SetWidth(swW)
+            end
+            if hdr.itemSearchDrop then
+                hdr.itemSearchDrop:SetWidth(math.min(360, math.max(220, W - 20)))
+            end
+        end
+
+        if state.emptyCard and state.emptyCard.pickBtns then
+            local cols = (W >= 620) and 2 or 1
+            local gapX, gapY = 12, 10
+            local innerW = math.max(220, W - 48)
+            local btnW = math.floor((innerW - gapX * (cols - 1)) / cols)
+            for i, pb in ipairs(state.emptyCard.pickBtns) do
+                local col = (i - 1) % cols
+                local rowIdx = math.floor((i - 1) / cols)
+                pb:ClearAllPoints()
+                pb:SetSize(btnW, 42)
+                pb:SetPoint("TOPLEFT", state.emptyCard, "TOPLEFT", 24 + col * (btnW + gapX), -(106 + rowIdx * (42 + gapY)))
             end
         end
 
@@ -9413,7 +10228,7 @@ end
         updateScrollMetrics()
     end
 
-    local function paintReturnButton()
+    paintReturnButton = function()
         local a = app()
         local btn = state.header and state.header.returnBtn
         if not btn then return end
@@ -9666,6 +10481,7 @@ end
         getTargetTitle = getTargetTitle,
         getTargetIcon = getTargetIcon,
         paintReturnButton = paintReturnButton,
+        syncHeaderMode = syncHeaderMode,
         buildSubtitle = buildSubtitle,
         syncFavButton = syncFavButton,
         syncQuickRefreshBtn = QR.syncBtn,
@@ -10395,7 +11211,11 @@ end
         state.titleText = title
 
         -- Header
+        if state.emptyCard then state.emptyCard:Hide() end
+        if state.scrollFrame then state.scrollFrame:Show() end
+        DeepAnalysis.CloseItemSearchDrop()
         local hdr = state.header
+        DA.syncHeaderMode(true)
         DA.paintReturnButton()
         hdr.icon:SetTexture(icon)
         hdr.titleFs:SetText(title)
@@ -11696,7 +12516,12 @@ end
         local a = app()
         if a and a._openingDeepAnalysis then return false end
         local tgt = (a and a._deepAnalysisTarget) or state.target
-        if not tgt then return false end
+        if not tgt then
+            if a and a.activeTab == "deep_analysis" then
+                return DeepAnalysis.ShowEmptyPicker()
+            end
+            return false
+        end
         if state.built and not isRootVisible() then
             state.dirtyThemeRender = true
             return false
@@ -11715,6 +12540,9 @@ end
             lastDrillSection = state.lastDrillSection,
             sectionAnchorY = state.sectionAnchorY,
             dirtyThemeRender = state.dirtyThemeRender == true,
+            emptyPickerShown = (state.emptyCard and state.emptyCard:IsShown()) and true or false,
+            itemSearchDropShown = (state.header and state.header.itemSearchDrop and state.header.itemSearchDrop:IsShown()) and true or false,
+            itemSearchCount = state._itemSearchResults and #state._itemSearchResults or 0,
             favWatched = (state.header and state.header.favBtn and state.header.favBtn._watched) and true or false,
             chartsCollapsed = state.chartsCollapsed == true,
             charts24Pts = state.charts24Pts or 0,

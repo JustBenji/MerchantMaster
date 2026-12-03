@@ -978,4 +978,99 @@ do
 		"Item Quick Look Vendor sell row marked fixed=true with tag 'NPC'")
 end
 
+-- 8. Full Catalog Union: Armory Equipment (Teebu's 1728) & Non-Recipe Snapshot Items
+do
+	local fullCat = AI.GetCatalog()
+	local fullByID = {}
+	local fullDupes = 0
+	for _, entry in ipairs(fullCat) do
+		if fullByID[entry.itemID] then
+			fullDupes = fullDupes + 1
+		else
+			fullByID[entry.itemID] = entry
+		end
+	end
+	check(fullDupes == 0 and #fullCat >= 10000,
+		"Full interactive AllItems catalog has >=10000 unique items and 0 duplicates, got "
+			.. tostring(#fullCat) .. " dupes=" .. tostring(fullDupes))
+
+	local teebu = fullByID[1728]
+	check(teebu ~= nil, "Armory equipment Teebu's Blazing Longsword (1728) is included in AllItemsModel.GetCatalog()")
+	check(teebu and teebu.name == "Teebu's Blazing Longsword"
+		and teebu.itemType == "equipment" and teebu.prof == "equipment" and teebu.categoryLabel == "Weapon",
+		"Teebu (1728) maps cleanly to equipment/Weapon in AllItems catalog, got "
+			.. tostring(teebu and teebu.name) .. "/" .. tostring(teebu and teebu.itemType) .. "/" .. tostring(teebu and teebu.categoryLabel))
+
+	-- Inject a non-recipe, non-Armory snapshot-only item and verify catalog + evaluation
+	local econ = (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey) or "Normal-Horde"
+	local snapTs = ((_G.time and _G.time()) or 1794360000) - 180
+	local synthID = 990001
+	local origSnapRawEcon = ns.snapshotRaw and ns.snapshotRaw[econ]
+	local origSnapParsedEcon = ns.snapshotParsed and ns.snapshotParsed[econ]
+	local origName = ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[synthID]
+	local origClass = ns.ITEM_CLASS and ns.ITEM_CLASS[synthID]
+	local b32 = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	local function enc32(num)
+		num = math.floor(tonumber(num) or 0)
+		if num <= 0 then return "0" end
+		local d = {}
+		while num > 0 do
+			local rem = num % 32
+			d[#d + 1] = b32:sub(rem + 1, rem + 1)
+			num = math.floor(num / 32)
+		end
+		local out = {}
+		for i = #d, 1, -1 do out[#out + 1] = d[i] end
+		return table.concat(out)
+	end
+	if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[synthID] = "Synthetic World Drop" end
+	if ns.ITEM_CLASS then ns.ITEM_CLASS[synthID] = 0 end
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", econ,
+		string.format([[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=1,heatmapCount=0}]], snapTs))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", econ,
+		string.format("%d:%s,%s,%s,%s,%s,%s",
+			synthID, enc32(5500), enc32(6200), enc32(6000), enc32(19), enc32(snapTs), enc32(5800)))
+	if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+	if AI.ClearCache then AI.ClearCache("catalog") end
+
+	local withSnapCat = AI.GetCatalog()
+	local withSnapByID = {}
+	local snapDupes = 0
+	for _, entry in ipairs(withSnapCat) do
+		if withSnapByID[entry.itemID] then
+			snapDupes = snapDupes + 1
+		else
+			withSnapByID[entry.itemID] = entry
+		end
+	end
+	local synthEntry = withSnapByID[synthID]
+	check(snapDupes == 0 and synthEntry ~= nil and synthEntry.name == "Synthetic World Drop",
+		"Non-recipe snapshot item (990001) appears in AllItemsModel.GetCatalog() with 0 duplicates")
+	check(synthEntry and synthEntry.itemType == "material" and synthEntry.prof == "market",
+		"Non-recipe snapshot consumable item maps cleanly into market category")
+
+	local snapEvalRows
+	AI.Start({
+		db = MerchantMasterDB,
+		econInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo() or {},
+		defer = false,
+		applyAHCut = true,
+	}, nil, function(rows)
+		snapEvalRows = rows
+	end)
+	local snapEvalByID = {}
+	for _, r in ipairs(snapEvalRows or {}) do snapEvalByID[r.itemID] = r end
+	check(snapEvalByID[1728] ~= nil, "AllItemsModel.Start evaluates Teebu (1728)")
+	check(snapEvalByID[synthID] ~= nil and snapEvalByID[synthID].unitAH == 5500 and snapEvalByID[synthID].listed == 19,
+		"AllItemsModel.Start evaluates non-recipe snapshot item (990001) prices and supply")
+
+	-- Restore snapshot & catalog state cleanly
+	if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[synthID] = origName end
+	if ns.ITEM_CLASS then ns.ITEM_CLASS[synthID] = origClass end
+	if ns.snapshotRaw then ns.snapshotRaw[econ] = origSnapRawEcon end
+	if ns.snapshotParsed then ns.snapshotParsed[econ] = origSnapParsedEcon end
+	if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+	if AI.ClearCache then AI.ClearCache("catalog") end
+end
+
 print(string.format("OK: test_all_items (%d assertions)", host.assertions()))

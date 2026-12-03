@@ -649,4 +649,176 @@ do
     end
 end
 
+---------------------------------------------------------------------------------------------------
+-- 8. Track 2 Regressions: 1-Point Isolated Curve Dot, HEAT24 Fallback, & Compact 280px Popovers
+---------------------------------------------------------------------------------------------------
+do
+    -- 8a. Isolated 1-point hour rendering on curve when count > 1 (e.g., 00:00 and 12:00 only)
+    local isoHm = buildSyntheticHeatmap({ itemID = 1728 })
+    for dow = 1, 7 do
+        for h = 0, 23 do
+            if h ~= 0 and h ~= 12 then
+                isoHm.cells[dow][h] = nil
+            end
+        end
+    end
+    for h = 0, 23 do
+        if h ~= 0 and h ~= 12 then
+            isoHm.hourly[h] = nil
+        end
+    end
+    local isoHost = CreateFrame("Frame", nil, UIParent)
+    isoHost:SetSize(720, 420)
+    local isoDrawer = Chart.CreateHeatmapTimingDrawer(isoHost, 700, 415, { showCurve = true })
+    isoDrawer:SetItem(1728, isoHm)
+    check(isoDrawer.curveDots[0]:IsShown() and isoDrawer.curveDots[12]:IsShown(),
+        "Isolated 1-point runs (00:00 and 12:00 with count > 1) render crisp curve marker dots")
+    check(not isoDrawer.curveDots[1]:IsShown() and not isoDrawer.curveDots[6]:IsShown(),
+        "Empty intermediate hours keep curveDots hidden")
+
+    -- 8b. Compact popover geometry (580x280): Deep Analysis > button & zero 280px overflow (>= 266px)
+    local daClickedID = nil
+    local popHost = CreateFrame("Frame", nil, UIParent)
+    popHost:SetSize(580, 280)
+    local compactDrawer = Chart.CreateHeatmapTimingDrawer(popHost, 580, 280, {
+        compact = true,
+        showCurve = true,
+        onClose = function() end,
+        onDeepAnalysis = function(id) daClickedID = id end,
+    })
+    compactDrawer:SetItem(1728, buildSyntheticHeatmap({ itemID = 1728 }))
+    check(compactDrawer.deepAnalysisBtn ~= nil and compactDrawer.deepAnalysisBtn:IsShown(),
+        "Compact heatmap popover exposes visible 'Deep Analysis >' button")
+    check(compactDrawer.deepAnalysisBtn.text and compactDrawer.deepAnalysisBtn.text:GetText() == "Deep Analysis >",
+        "Compact heatmap popover button text is 'Deep Analysis >'")
+    compactDrawer.deepAnalysisBtn:GetScript("OnClick")(compactDrawer.deepAnalysisBtn)
+    check(daClickedID == 1728, "Compact popover 'Deep Analysis >' button invokes onDeepAnalysis with itemID")
+
+    local cfPt = compactDrawer.curveFrame and compactDrawer.curveFrame._points and compactDrawer.curveFrame._points[1]
+    local cfTop = cfPt and -(cfPt[5] or 0) or 0
+    local cfH = compactDrawer.curveFrame and compactDrawer.curveFrame:GetHeight() or 0
+    local cfBottom = cfTop + cfH
+    check(cfBottom >= 266 and cfBottom <= 280,
+        string.format("Compact 580x280 popover curveBottom stays in [266, 280] with zero overflow, got %.1f", cfBottom))
+
+    -- 8c. Pricing.GetItemHeatmap HEAT24 fallback when HEAT7X24 is missing
+    local b32 = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+    local function enc32(num)
+        num = math.floor(tonumber(num) or 0)
+        if num <= 0 then return "0" end
+        local d = {}
+        while num > 0 do
+            local rem = num % 32
+            d[#d + 1] = b32:sub(rem + 1, rem + 1)
+            num = math.floor(num / 32)
+        end
+        local out = {}
+        for i = #d, 1, -1 do out[#out + 1] = d[i] end
+        return table.concat(out)
+    end
+    local econ = (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey) or "Normal-Horde"
+    local origRawEcon = ns.snapshotRaw and ns.snapshotRaw[econ]
+    local origParsedEcon = ns.snapshotParsed and ns.snapshotParsed[econ]
+    local origHeatEcon = ns.snapshotHeatmapCache and ns.snapshotHeatmapCache[econ]
+    local origSuppressed = ns.IsLocalSnapshotSuppressed
+    local snapTs = ((_G.time and _G.time()) or 1794360000) - 300
+    local h24Parts = {}
+    for h = 0, 23 do
+        h24Parts[h + 1] = enc32(90000 + h * 1500)
+    end
+    local heat24Line = string.format("1728:%s,%s,%s,%s,%s,3,%s,21,%s|%s",
+        enc32(107250), enc32(107250), enc32(14), enc32(12), enc32(48),
+        enc32(94500), enc32(121500), table.concat(h24Parts, ","))
+    _G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", econ,
+        string.format([[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=1,heatmapCount=0}]], snapTs))
+    _G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT24", econ, heat24Line)
+    _G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT7X24", econ, "")
+    if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+
+    local hm24 = ns.Pricing and ns.Pricing.GetItemHeatmap and ns.Pricing.GetItemHeatmap(1728, econ) or nil
+    check(hm24 ~= nil and hm24.is24hFallback == true and hm24.fallbackKind == "heat24",
+        "GetItemHeatmap falls back cleanly to HEAT24 when HEAT7X24 is absent")
+    check(hm24 and hm24.hourly and hm24.hourly[0] and hm24.hourly[0].avgPrice == 90000
+        and hm24.cells and hm24.cells[1] and hm24.cells[1][0] and hm24.cells[1][0].avgPrice == 90000,
+        "HEAT24 fallback projects hourly average curve onto 7x24 grid")
+
+    compactDrawer:SetItem(1728, hm24)
+    check((compactDrawer.freshnessText:GetText() or ""):find("24h avg", 1, true) ~= nil,
+        "HEAT24 fallback labels freshness banner with '24h avg'")
+    GameTooltip:Hide()
+    compactDrawer:SimulateHover(1, 0)
+    local tipTxt = table.concat(GameTooltip._lines or {}, "\n")
+    check(tipTxt:find("24h hourly curve fallback", 1, true) ~= nil,
+        "HEAT24 fallback cell tooltip explains 24h hourly curve fallback")
+    compactDrawer:SimulateHover(nil, nil)
+
+    -- 8d. Live All Items & Watchlist heat popovers (580x280, Deep Analysis > wired)
+    local app = ns.app
+    if app and app.ui and app.panel then
+        local wasShown = app.panel:IsShown()
+        local prevTab = app.activeTab
+        app.panel:Show()
+        if ns.AllItems and ns.AllItems.Create and not app.ui.allItemsView then
+            app.setTab("all_items")
+        end
+        local aiPopHost = app.ui.allItemsView
+        if ns.AllItems and aiPopHost then
+            -- Ensure popover via clicking a bound All Items row or Inspecting HEAT_POPOVER dimensions
+            app.setTab("all_items")
+            local aiTbl = app.ui.allItemsTable
+            if aiTbl and aiTbl.scrollBox and aiTbl.scrollBox._frames and aiTbl.scrollBox._frames[1] then
+                local r0 = aiTbl.scrollBox._frames[1]
+                local dCell = r0.cellGroup and r0.cellGroup.cellsByKey and r0.cellGroup.cellsByKey.demandSort
+                if dCell and dCell:GetScript("OnClick") and r0.data then
+                    r0.data.itemID = 1728
+                    r0.data.outputItemID = 1728
+                    dCell:Click("LeftButton")
+                    local aiPop = ns.AllItems.GetHeatPopover and ns.AllItems.GetHeatPopover()
+                    check(aiPop ~= nil and aiPop:IsShown() and aiPop:GetWidth() == 580 and aiPop:GetHeight() == 280,
+                        "All Items heat popover opens at 580x280 without clipping")
+                    check(aiPop and aiPop.drawer and aiPop.drawer.deepAnalysisBtn and aiPop.drawer.deepAnalysisBtn:IsShown(),
+                        "All Items heat popover displays 'Deep Analysis >' button")
+                    local cf = aiPop and aiPop.drawer and aiPop.drawer.curveFrame
+                    local cfTop2 = cf and cf._points and cf._points[1] and -(cf._points[1][5] or 0) or 0
+                    local cfBot2 = cfTop2 + (cf and cf:GetHeight() or 0)
+                    check(cfBot2 >= 266 and cfBot2 <= 280,
+                        "All Items heat popover curveBottom stays in [266, 280], got " .. tostring(cfBot2))
+                    ns.AllItems.CloseHeatPopover()
+                end
+            end
+        end
+        if ns.Watchlist and ns.Watchlist.AddFavorite then
+            ns.Watchlist.AddFavorite("item", 1728)
+            app.setTab("watchlist")
+            local wlTbl = app.ui.watchlistTable
+            if wlTbl and wlTbl.scrollBox and wlTbl.scrollBox._frames and wlTbl.scrollBox._frames[1] then
+                local r0 = wlTbl.scrollBox._frames[1]
+                local dCell = r0.cellGroup and r0.cellGroup.cellsByKey and r0.cellGroup.cellsByKey.demandSort
+                if dCell and dCell:GetScript("OnClick") then
+                    dCell:Click("LeftButton")
+                    local wlPop = ns.Watchlist.GetHeatPopover and ns.Watchlist.GetHeatPopover()
+                    check(wlPop ~= nil and wlPop:IsShown() and wlPop:GetWidth() == 580 and wlPop:GetHeight() == 280,
+                        "Watchlist heat popover opens at 580x280 without clipping")
+                    check(wlPop and wlPop.drawer and wlPop.drawer.deepAnalysisBtn and wlPop.drawer.deepAnalysisBtn:IsShown(),
+                        "Watchlist heat popover displays 'Deep Analysis >' button")
+                    local wcf = wlPop and wlPop.drawer and wlPop.drawer.curveFrame
+                    local wcfTop = wcf and wcf._points and wcf._points[1] and -(wcf._points[1][5] or 0) or 0
+                    local wcfBot = wcfTop + (wcf and wcf:GetHeight() or 0)
+                    check(wcfBot >= 266 and wcfBot <= 280,
+                        "Watchlist heat popover curveBottom stays in [266, 280], got " .. tostring(wcfBot))
+                    ns.Watchlist.CloseHeatPopover()
+                end
+            end
+            ns.Watchlist.Clear()
+        end
+        if prevTab then app.setTab(prevTab) end
+        if not wasShown then app.panel:Hide() end
+    end
+
+    if ns.snapshotRaw then ns.snapshotRaw[econ] = origRawEcon end
+    if ns.snapshotParsed then ns.snapshotParsed[econ] = origParsedEcon end
+    if ns.snapshotHeatmapCache then ns.snapshotHeatmapCache[econ] = origHeatEcon end
+    if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+end
+
 print("PASS: heatmap_widgets suite (" .. assertions .. " assertions, 0 failures)")

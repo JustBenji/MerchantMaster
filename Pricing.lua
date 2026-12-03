@@ -927,6 +927,8 @@ end
 local function parseSnapshotMeta(rawData)
 	local tbl = evalSnapshotLuaTable(rawData)
 	if not tbl then return nil end
+	local tzRaw = type(tbl.tz) == "string" and tbl.tz:lower() or nil
+	if tzRaw == "" then tzRaw = nil end
 	return {
 		v = finiteNumber(tonumber(tbl.v)) or 1,
 		updatedAt = finiteNumber(tonumber(tbl.updatedAt)) or 0,
@@ -939,6 +941,8 @@ local function parseSnapshotMeta(rawData)
 		depthCount = finiteNumber(tonumber(tbl.depthCount)) or 0,
 		velocityCount = finiteNumber(tonumber(tbl.velocityCount)) or 0,
 		velocityObsHours = finiteNumber(tonumber(tbl.velocityObsHours)) or 0,
+		tz = tzRaw,
+		tzOffsetMin = finiteNumber(tonumber(tbl.tzOffsetMin)),
 	}
 end
 
@@ -1655,7 +1659,7 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 		ns.snapshotParsed[econKey] = nil
 		snapshotCacheCtl.removeOrder(snapshotCacheCtl.parsedOrder, econKey)
 	end
-	if tag == "META" or tag == "HEAT7X24" then
+	if tag == "META" or tag == "HEAT7X24" or tag == "HEAT24" then
 		ns.snapshotHeatmapCache[econKey] = nil
 		snapshotCacheCtl.removeOrder(snapshotCacheCtl.heatmapEconOrder, econKey)
 	end
@@ -1871,6 +1875,10 @@ local function getDecodedHeat24(raw, id)
 	local metaUpdatedAt = (meta and meta.updatedAt) or 0
 	local metaSource = (meta and meta.source ~= "" and meta.source) or "snapshot"
 	base = parseHeat24Entry(rest, metaUpdatedAt, metaSource)
+	if base and meta then
+		if meta.tz then base.tz = meta.tz end
+		if type(meta.tzOffsetMin) == "number" then base.tzOffsetMin = meta.tzOffsetMin end
+	end
 	decoded[id] = base or false
 	return base
 end
@@ -2437,20 +2445,74 @@ function ns.Pricing.GetItemSnapshotVelocity(itemID, econOverride)
 	}
 end
 
-local function localDowHour(ts)
+local function resolveClockSpec(tzSpec)
+	if type(tzSpec) == "string" then
+		local low = tzSpec:lower()
+		if low == "utc" or low == "gmt" then return true, 0 end
+		return false, nil
+	elseif type(tzSpec) == "table" then
+		if type(tzSpec.tzOffsetMin) == "number" then
+			return true, tzSpec.tzOffsetMin
+		end
+		if type(tzSpec.tz) == "string" then
+			local low = tzSpec.tz:lower()
+			if low == "utc" or low == "gmt" then return true, 0 end
+		end
+	end
+	return false, nil
+end
+
+local function localDowHour(ts, tzSpec)
+	local useUtc, offsetMin = resolveClockSpec(tzSpec)
 	local fn = date or (os and os.date)
+	if useUtc then
+		local effTs = ts
+		if effTs == nil then
+			effTs = (type(time) == "function" and time()) or (os and os.time and os.time()) or nil
+		end
+		if type(effTs) == "number" then
+			local shifted = effTs + ((offsetMin or 0) * 60)
+			if type(fn) == "function" then
+				local ok, t = pcall(fn, "!*t", shifted)
+				if ok and type(t) == "table" and type(t.wday) == "number" and type(t.hour) == "number" then
+					return ((t.wday + 5) % 7) + 1, t.hour
+				end
+			end
+			local day = math.floor(shifted / 86400)
+			return ((day + 3) % 7) + 1, math.floor((shifted % 86400) / 3600)
+		end
+		if type(fn) == "function" then
+			local ok, t = pcall(fn, "!*t")
+			if ok and type(t) == "table" and type(t.wday) == "number" and type(t.hour) == "number" then
+				return ((t.wday + 5) % 7) + 1, t.hour
+			end
+		end
+		return 1, 12
+	end
 	if type(fn) == "function" then
-		local ok, t = pcall(fn, "*t", ts)
+		local ok, t
+		if ts ~= nil then
+			ok, t = pcall(fn, "*t", ts)
+		else
+			ok, t = pcall(fn, "*t")
+		end
 		if ok and type(t) == "table" and type(t.wday) == "number" and type(t.hour) == "number" then
 			-- Lua wday: Sun=1, Mon=2..Sat=7 -> ISO Mon=1..Sun=7
 			return ((t.wday + 5) % 7) + 1, t.hour
 		end
 	end
-	local day = math.floor(ts / 86400)
-	return ((day + 3) % 7) + 1, math.floor((ts % 86400) / 3600)
+	if type(ts) == "number" then
+		local day = math.floor(ts / 86400)
+		return ((day + 3) % 7) + 1, math.floor((ts % 86400) / 3600)
+	end
+	return 1, 12
 end
 
-local function collectLiveScanOverlay(itemID, econKey, minTs)
+function ns.Pricing.ResolveDowHour(ts, tzSpec)
+	return localDowHour(ts, tzSpec)
+end
+
+local function collectLiveScanOverlay(itemID, econKey, minTs, tzSpec, snapshotsOnly)
 	local db = ns.GetDB and ns.GetDB()
 	if not readable(db) or type(db) ~= "table" then return nil, 0, 0 end
 	local bySlot, byHour, seenTs = nil, nil, nil
@@ -2463,7 +2525,7 @@ local function collectLiveScanOverlay(itemID, econKey, minTs)
 		if not seenTs then seenTs = {} end
 		seenTs[ts] = true
 		qty = demandNumber(qty) or 0
-		local dow, hour = localDowHour(ts)
+		local dow, hour = localDowHour(ts, tzSpec)
 		local slot = (dow - 1) * 24 + hour
 		if not bySlot then
 			bySlot = {}
@@ -2501,11 +2563,13 @@ local function collectLiveScanOverlay(itemID, econKey, minTs)
 		end
 	end
 
-	local pricesRoot = readable(db.ahPrices) and type(db.ahPrices) == "table" and db.ahPrices
-	local econPrices = pricesRoot and readable(pricesRoot[econKey]) and type(pricesRoot[econKey]) == "table" and pricesRoot[econKey]
-	local priceRec = econPrices and readable(econPrices[itemID]) and type(econPrices[itemID]) == "table" and econPrices[itemID]
-	if priceRec and readable(priceRec.absent) and not priceRec.absent then
-		addSample(priceRec.at, priceRec.price, priceRec.qty)
+	if not snapshotsOnly then
+		local pricesRoot = readable(db.ahPrices) and type(db.ahPrices) == "table" and db.ahPrices
+		local econPrices = pricesRoot and readable(pricesRoot[econKey]) and type(pricesRoot[econKey]) == "table" and pricesRoot[econKey]
+		local priceRec = econPrices and readable(econPrices[itemID]) and type(econPrices[itemID]) == "table" and econPrices[itemID]
+		if priceRec and readable(priceRec.absent) and not priceRec.absent then
+			addSample(priceRec.at, priceRec.price, priceRec.qty)
+		end
 	end
 
 	if not bySlot then return nil, 0, 0 end
@@ -2592,7 +2656,7 @@ function ns.Pricing.GetItemHeatStrip24h(itemID, econOverride)
 		return cached.result
 	end
 
-	local overlay, maxTs, liveCount = collectLiveScanOverlay(id, liveEcon, baseUpdatedAt)
+	local overlay, maxTs, liveCount = collectLiveScanOverlay(id, liveEcon, baseUpdatedAt, raw.meta)
 	local result
 	if not overlay then
 		result = base
@@ -2648,6 +2712,8 @@ function ns.Pricing.GetItemHeatStrip24h(itemID, econOverride)
 			bestSell = bestSell,
 			updatedAt = math.max(baseUpdatedAt, maxTs),
 			source = base.source,
+			tz = base.tz,
+			tzOffsetMin = base.tzOffsetMin,
 			hasLiveOverlay = true,
 			liveUpdatedAt = maxTs,
 		}
@@ -2855,6 +2921,8 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 		updatedAt = (liveUpdatedAt and liveUpdatedAt > baseUpdatedAt) and liveUpdatedAt or baseUpdatedAt,
 		source = (meta and meta.source ~= "" and meta.source) or "snapshot",
 		windowDays = (meta and meta.windowDays) or 30,
+		tz = meta and meta.tz or nil,
+		tzOffsetMin = (meta and type(meta.tzOffsetMin) == "number") and meta.tzOffsetMin or nil,
 		cells = cells,
 		daily = daily,
 		hourly = hourly,
@@ -2877,6 +2945,69 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 	return res
 end
 
+local function buildHeat24FallbackGrid(strip, meta, id, resolvedKey)
+	if type(strip) ~= "table" or type(strip.hourly) ~= "table" then return nil end
+	local cells = { {}, {}, {}, {}, {}, {}, {} }
+	local populatedHours = 0
+	local avgQty = strip.avgQty or 0
+	for hour = 0, 23 do
+		local p = strip.hourly[hour]
+		if type(p) == "number" and p > 0 then
+			populatedHours = populatedHours + 1
+			for dow = 1, 7 do
+				cells[dow][hour] = {
+					avgPrice = p,
+					minPrice = p,
+					avgQty = avgQty,
+					samples = 1,
+					pctVsAvg = 0,
+					is24hFallback = true,
+				}
+			end
+		end
+	end
+	if populatedHours == 0 then return nil end
+
+	local res = finalizeHeatmapGrid(cells, meta, id, resolvedKey, nil)
+	if not res then return nil end
+	res.is24hFallback = true
+	res.fallbackKind = "heat24"
+	if strip.source and strip.source ~= "" then
+		res.source = strip.source
+	end
+	if strip.updatedAt and strip.updatedAt > (res.updatedAt or 0) then
+		res.updatedAt = strip.updatedAt
+	end
+	if strip.totalSamples and strip.totalSamples > 0 then
+		res.overall.totalSamples = strip.totalSamples
+	end
+	if strip.cvPct ~= nil then
+		res.overall.cvPct = strip.cvPct
+	end
+	local overallAvg = res.overall.avgPrice or 0
+	if type(strip.bestBuy) == "table" and strip.bestBuy.dow and strip.bestBuy.hour ~= nil
+		and type(strip.bestBuy.price) == "number" and strip.bestBuy.price > 0 then
+		res.bestBuy = {
+			dow = strip.bestBuy.dow,
+			hour = strip.bestBuy.hour,
+			avgPrice = strip.bestBuy.price,
+			minPrice = strip.bestBuy.price,
+			pctVsAvg = (overallAvg > 0) and round1Decimal(((strip.bestBuy.price - overallAvg) / overallAvg) * 100) or 0,
+		}
+	end
+	if type(strip.bestSell) == "table" and strip.bestSell.dow and strip.bestSell.hour ~= nil
+		and type(strip.bestSell.price) == "number" and strip.bestSell.price > 0 then
+		res.bestSell = {
+			dow = strip.bestSell.dow,
+			hour = strip.bestSell.hour,
+			avgPrice = strip.bestSell.price,
+			minPrice = strip.bestSell.price,
+			pctVsAvg = (overallAvg > 0) and round1Decimal(((strip.bestSell.price - overallAvg) / overallAvg) * 100) or 0,
+		}
+	end
+	return res
+end
+
 function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 	if ns.IsLocalSnapshotSuppressed() then return nil end
 	local id = validItemID(itemID)
@@ -2884,66 +3015,96 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 	local econKey = resolveSnapshotEconomyKey(econOverride)
 	if not econKey then return nil end
 	local raw, resolvedKey = findSnapshotRaw(econKey)
-	if not raw then return nil end
+	local activeKey = resolvedKey or econKey
 
-	local econCache = ns.snapshotHeatmapCache[resolvedKey]
 	local base = nil
-	if econCache then
-		snapshotCacheCtl.touchOrder(snapshotCacheCtl.heatmapEconOrder, resolvedKey)
-		local hit = econCache[id]
-		if hit ~= nil then
-			if hit == false then return nil end
-			base = hit
-			snapshotCacheCtl.touchHeatmapHit(econCache, id)
+	if raw then
+		local econCache = ns.snapshotHeatmapCache[resolvedKey]
+		local cachedMiss = false
+		if econCache then
+			snapshotCacheCtl.touchOrder(snapshotCacheCtl.heatmapEconOrder, resolvedKey)
+			local hit = econCache[id]
+			if hit ~= nil then
+				if hit == false then
+					cachedMiss = true
+				else
+					base = hit
+					snapshotCacheCtl.touchHeatmapHit(econCache, id)
+				end
+			end
+		else
+			econCache = {}
+			ns.snapshotHeatmapCache[resolvedKey] = econCache
+			snapshotCacheCtl.touchOrder(snapshotCacheCtl.heatmapEconOrder, resolvedKey)
+			snapshotCacheCtl.evictColdEconomies(resolvedKey)
 		end
-	else
-		econCache = {}
-		ns.snapshotHeatmapCache[resolvedKey] = econCache
-		snapshotCacheCtl.touchOrder(snapshotCacheCtl.heatmapEconOrder, resolvedKey)
-		snapshotCacheCtl.evictColdEconomies(resolvedKey)
+
+		if not base and not cachedMiss then
+			local idx = ensureHeat7x24Index(raw)
+			local payload = idx[id]
+			if payload and payload ~= "" then
+				local cells = { {}, {}, {}, {}, {}, {}, {} }
+				for seg in string.gmatch(payload, "([^|]+)") do
+					local slotStr, avgS, minS, qtyS, nS = string.match(seg, "^%s*(%d+)=([^,]*),([^,]*),([^,]*),([^,%s]*)")
+					local slot = slotStr and tonumber(slotStr)
+					if slot and slot >= 0 and slot <= 167 then
+						local avgP = decodeBase32(avgS)
+						if avgP > 0 then
+							local minP = (minS ~= "" and decodeBase32(minS)) or avgP
+							if minP <= 0 then minP = avgP end
+							local avgQ = decodeBase32(qtyS)
+							local samples = decodeBase32(nS)
+							local dow = math.floor(slot / 24) + 1
+							local hour = slot % 24
+							cells[dow][hour] = {
+								avgPrice = avgP,
+								minPrice = minP,
+								avgQty = avgQ,
+								samples = samples,
+								pctVsAvg = 0,
+							}
+						end
+					end
+				end
+				base = finalizeHeatmapGrid(cells, raw.meta, id, resolvedKey, nil)
+			end
+			if not base then
+				local strip = getDecodedHeat24(raw, id)
+				if strip then
+					base = buildHeat24FallbackGrid(strip, raw.meta, id, resolvedKey)
+				end
+			end
+			if base then
+				snapshotCacheCtl.storeHeatmapHit(econCache, id, base)
+			else
+				snapshotCacheCtl.storeHeatmapMiss(econCache, id)
+			end
+		end
 	end
 
 	if not base then
-		local idx = ensureHeat7x24Index(raw)
-		local payload = idx[id]
-		if not payload or payload == "" then
-			snapshotCacheCtl.storeHeatmapMiss(econCache, id)
-			return nil
+		local liveOnly, maxTs = collectLiveScanOverlay(id, activeKey, 0, raw and raw.meta or nil, true)
+		if not liveOnly then return nil end
+		local cellsLive = { {}, {}, {}, {}, {}, {}, {} }
+		for _, obs in pairs(liveOnly.bySlot) do
+			cellsLive[obs.dow][obs.hour] = {
+				avgPrice = math.floor((obs.sumP / obs.n) + 0.5),
+				minPrice = obs.minP,
+				avgQty = math.floor((obs.sumQ / obs.n) + 0.5),
+				samples = obs.n,
+				pctVsAvg = 0,
+				liveOverlay = true,
+			}
 		end
-
-		local cells = { {}, {}, {}, {}, {}, {}, {} }
-		for seg in string.gmatch(payload, "([^|]+)") do
-			local slotStr, avgS, minS, qtyS, nS = string.match(seg, "^%s*(%d+)=([^,]*),([^,]*),([^,]*),([^,%s]*)")
-			local slot = slotStr and tonumber(slotStr)
-			if slot and slot >= 0 and slot <= 167 then
-				local avgP = decodeBase32(avgS)
-				if avgP > 0 then
-					local minP = (minS ~= "" and decodeBase32(minS)) or avgP
-					if minP <= 0 then minP = avgP end
-					local avgQ = decodeBase32(qtyS)
-					local samples = decodeBase32(nS)
-					local dow = math.floor(slot / 24) + 1
-					local hour = slot % 24
-					cells[dow][hour] = {
-						avgPrice = avgP,
-						minPrice = minP,
-						avgQty = avgQ,
-						samples = samples,
-						pctVsAvg = 0,
-					}
-				end
-			end
+		local liveRes = finalizeHeatmapGrid(cellsLive, raw and raw.meta or nil, id, activeKey, maxTs)
+		if liveRes then
+			liveRes.source = "live_scan"
+			liveRes.fallbackKind = "live_snapshots"
 		end
-
-		base = finalizeHeatmapGrid(cells, raw.meta, id, resolvedKey, nil)
-		if not base then
-			snapshotCacheCtl.storeHeatmapMiss(econCache, id)
-			return nil
-		end
-		snapshotCacheCtl.storeHeatmapHit(econCache, id, base)
+		return liveRes
 	end
 
-	local overlay, maxTs = collectLiveScanOverlay(id, resolvedKey, base.updatedAt or 0)
+	local overlay, maxTs = collectLiveScanOverlay(id, resolvedKey, base.updatedAt or 0, raw and raw.meta or nil)
 	if not overlay then
 		return base
 	end
@@ -2962,6 +3123,7 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 					avgQty = c.avgQty,
 					samples = c.samples,
 					pctVsAvg = c.pctVsAvg,
+					is24hFallback = c.is24hFallback,
 				}
 			end
 		end
@@ -2990,7 +3152,12 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 		end
 	end
 
-	return finalizeHeatmapGrid(cellsCopy, raw.meta, id, resolvedKey, maxTs)
+	local merged = finalizeHeatmapGrid(cellsCopy, raw.meta, id, resolvedKey, maxTs)
+	if merged and base.is24hFallback then
+		merged.is24hFallback = true
+		merged.fallbackKind = base.fallbackKind
+	end
+	return merged
 end
 
 -- Release cold parsed snapshot caches (7x24 heatmap grids + non-active parsed economies)

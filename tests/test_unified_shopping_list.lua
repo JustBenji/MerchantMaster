@@ -581,7 +581,10 @@ do
 			key="uncached-reagent-preview", name="Test recipe", prof="alchemy", numMade=3,
 			craftBreakdown={{itemID=itemID,qty=2}},
 		})
-		frame:Click("RightButton")
+		frame:Click("LeftButton")
+		if app.superListProvider and app.superListProvider.CloseQuickLook then
+			app.superListProvider.CloseQuickLook()
+		end
 		app.toggleShoppingWindow(visibility=="open")
 		local before = app.ui.shopPanel.rawRows
 		check(not app.hasUnifiedShoppingItems() and #before==1 and before[1].itemID==itemID

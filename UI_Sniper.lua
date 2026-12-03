@@ -2345,6 +2345,23 @@ end
 -- Expandable Bottom Price Ladder Panel (Gap Sniper)
 ---------------------------------------------------------------------------------------------------
 
+local function openSniperDeepAnalysis(deal)
+	if not deal then return false end
+	local openFn = ns.app and ns.app.openDeepAnalysis
+	if type(openFn) ~= "function" then return false end
+	local itemID = safeNum(deal.itemID, 0)
+	if itemID <= 0 then return false end
+	local name, _, _, icon = getDealItemVisual(deal)
+	local tab = (ns.app and ns.app.activeTab) or "sniper"
+	local ok, res = pcall(openFn, {
+		kind = "item",
+		itemID = floor(itemID),
+		name = name,
+		icon = icon,
+	}, { tab = tab, wasQuickLookOpen = false })
+	return ok and res ~= false
+end
+
 local function buildLadderPanel(parent, onClose)
 	local frame, cardEntry = createSurfaceCard(parent, "glass_r10", "cardAltBg")
 	frame:SetHeight(LADDER_PANEL_HEIGHT)
@@ -2374,9 +2391,22 @@ local function buildLadderPanel(parent, onClose)
 		if type(onClose) == "function" then onClose() end
 	end)
 
+	local deepAnalysisBtn = createButton(frame, "Deep Analysis >", 104, 20, {
+		variant = "secondary",
+		fontSize = 10,
+		weight = "semibold",
+		pill = true,
+	})
+	deepAnalysisBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
+	deepAnalysisBtn:SetScript("OnClick", function()
+		if state.selectedGapDeal then
+			openSniperDeepAnalysis(state.selectedGapDeal)
+		end
+	end)
+
 	local subtitleFs = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	subtitleFs:SetPoint("LEFT", titleFs, "RIGHT", 8, 0)
-	subtitleFs:SetPoint("RIGHT", closeBtn, "LEFT", -8, 0)
+	subtitleFs:SetPoint("RIGHT", deepAnalysisBtn, "LEFT", -8, 0)
 	subtitleFs:SetJustifyH("LEFT")
 	if subtitleFs.SetWordWrap then subtitleFs:SetWordWrap(false) end
 	if subtitleFs.SetMaxLines then subtitleFs:SetMaxLines(1) end
@@ -2961,7 +2991,11 @@ local function buildGapView(parent)
 		isSelected = function(deal)
 			return state.ladderExpanded and state.selectedGapKey ~= nil and getDealKey(deal) == state.selectedGapKey
 		end,
-		onRowClick = function(deal)
+		onRowClick = function(deal, mouseButton)
+			if mouseButton == "RightButton" then
+				openSniperDeepAnalysis(deal)
+				return
+			end
 			local key = getDealKey(deal)
 			if state.ladderExpanded and state.selectedGapKey == key then
 				state.ladderExpanded = false
@@ -3082,7 +3116,7 @@ local function buildGapView(parent)
 			_G.GameTooltip:AddDoubleLine("Relist / Next Wall:", format("%s / %s", formatMoney(H.getGapRelistPrice(deal)), formatMoney(H.getGapNextTier(deal))), 0.78, 0.78, 0.82, 1, 0.82, 0.2)
 			_G.GameTooltip:AddDoubleLine("Net Profit / ROI:", format("%s (%s)", formatMoney(H.getGapNetProfit(deal), true), formatPercent(H.getGapRoiPct(deal))), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
 			_G.GameTooltip:AddDoubleLine("Est. Sell / Daily:", format("%s (%.1f/d)", formatHours(H.getGapEstHours(deal)), H.getGapDailySold(deal)), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
-			_G.GameTooltip:AddLine("Click row to toggle Price Ladder.", 0.65, 0.65, 0.70)
+			_G.GameTooltip:AddLine("Left-Click: Price Ladder | Right-Click: Deep Analysis | Shift-Click: Link", 0.65, 0.72, 0.80)
 			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end,
@@ -3625,6 +3659,11 @@ local function buildVendorView(parent)
 			if vendorTable then vendorTable:ResetScroll() end
 			UI.Refresh("vendor_sort")
 		end,
+		onRowClick = function(deal, mouseButton)
+			if mouseButton == "RightButton" then
+				openSniperDeepAnalysis(deal)
+			end
+		end,
 		-- Strictly synchronous OnClick invocation for protected AH calls!
 		onActionClick = function(deal, mouseButton, _, btn)
 			local SE = getSE()
@@ -3718,6 +3757,7 @@ local function buildVendorView(parent)
 				_G.GameTooltip:AddDoubleLine("Listed Qty / Total:", format("x%d  (%s)", qty, formatMoney(H.getVendorTotalProfit(deal), true)), 0.78, 0.78, 0.82, 0.2, 0.85, 0.4)
 			end
 			_G.GameTooltip:AddDoubleLine("Source:", safeStr(deal.source, "Snapshot"), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
+			_G.GameTooltip:AddLine("Right-Click: Deep Analysis | Shift-Click: Link", 0.65, 0.72, 0.80)
 			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end,
@@ -4196,6 +4236,11 @@ local function buildDEView(parent)
 			if deTable then deTable:ResetScroll() end
 			UI.Refresh("de_sort")
 		end,
+		onRowClick = function(deal, mouseButton)
+			if mouseButton == "RightButton" then
+				openSniperDeepAnalysis(deal)
+			end
+		end,
 		-- Strictly synchronous OnClick invocation for protected AH calls!
 		onActionClick = function(deal, mouseButton, _, btn)
 			local SE = getSE()
@@ -4402,6 +4447,7 @@ local function buildDEView(parent)
 				end
 			end
 			_G.GameTooltip:AddDoubleLine("Source:", safeStr(deal.source, "Snapshot"), 0.78, 0.78, 0.82, 0.6, 0.82, 1)
+			_G.GameTooltip:AddLine("Right-Click: Deep Analysis | Shift-Click: Link", 0.65, 0.72, 0.80)
 			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end,

@@ -404,6 +404,18 @@ function H.isShiftDown()
 	return ok and H.readable(v) and v == true
 end
 
+function H.isAltOrCtrlDown()
+	if type(_G.IsAltKeyDown) == "function" then
+		local ok, v = pcall(_G.IsAltKeyDown)
+		if ok and H.readable(v) and v == true then return true end
+	end
+	if type(_G.IsControlKeyDown) == "function" then
+		local ok, v = pcall(_G.IsControlKeyDown)
+		if ok and H.readable(v) and v == true then return true end
+	end
+	return false
+end
+
 function H.isActive()
 	if S.latest and type(S.latest.isActive) == "function" then
 		local ok, v = pcall(S.latest.isActive)
@@ -1796,6 +1808,7 @@ function H.previewItem(data)
 		S.previewLinks = links
 		S.previewLink = links[1]
 		S.previewName = data.name or "Gear Set"
+		S.previewData = data
 		if m then
 			if not S.modelUnitLoaded then
 				H.refreshModelUnit()
@@ -1807,6 +1820,11 @@ function H.previewItem(data)
 			end
 		end
 		if S.view and S.view.previewOverlay then S.view.previewOverlay:Show() end
+		if S.view and S.view.previewAnalyzeBtn then
+			local firstPiece = data.pieces and data.pieces[1]
+			local canAnalyze = firstPiece and (H.safeNum(firstPiece.itemID, 0) or 0) > 0
+			S.view.previewAnalyzeBtn:SetShown(canAnalyze == true)
+		end
 		if S.view and S.view.previewFs then
 			S.view.previewFs:SetText("Preview Set: " .. tostring(S.previewName))
 			S.view.previewFs:Show()
@@ -1820,6 +1838,7 @@ function H.previewItem(data)
 	S.previewLinks = nil
 	S.previewLink = link
 	S.previewName = data.name or link
+	S.previewData = data
 	local id = H.safeNum(data.itemID, 0) or 0
 	if id > 0 then
 		local fid = floor(id)
@@ -1852,6 +1871,10 @@ function H.previewItem(data)
 		end
 	end
 	if S.view and S.view.previewOverlay then S.view.previewOverlay:Show() end
+	if S.view and S.view.previewAnalyzeBtn then
+		local canAnalyze = ((H.safeNum(data.itemID, 0) or 0) > 0) or (data.recipe ~= nil)
+		S.view.previewAnalyzeBtn:SetShown(canAnalyze == true)
+	end
 	if S.view and S.view.previewFs then
 		S.view.previewFs:SetText("Preview: " .. tostring(S.previewName))
 		S.view.previewFs:Show()
@@ -1864,6 +1887,7 @@ function A.ResetPreview()
 	S.previewLinks = nil
 	S.previewLink = nil
 	S.previewName = nil
+	S.previewData = nil
 	S.modelFacing = 0
 	S.modelZoom = 1.0
 	local m = S.view and S.view.model
@@ -1880,6 +1904,9 @@ function A.ResetPreview()
 	end
 	if S.view and S.view.previewOverlay then
 		S.view.previewOverlay:Hide()
+	end
+	if S.view and S.view.previewAnalyzeBtn then
+		S.view.previewAnalyzeBtn:Hide()
 	end
 	if S.view and S.view.previewFs then
 		S.view.previewFs:SetText("")
@@ -2024,6 +2051,25 @@ function H.triggerRowAction(data)
 			end
 		end
 	end
+end
+
+function H.openDeepAnalysis(data)
+	if not data then return false end
+	local openFn = (S.latest and S.latest.openDeepAnalysis)
+		or (S.host and S.host.openDeepAnalysis)
+		or (ns.app and ns.app.openDeepAnalysis)
+	if type(openFn) ~= "function" then return false end
+	local itemID = H.safeNum(data.itemID, 0) or 0
+	if data.kind == "set" and itemID <= 0 and type(data.pieces) == "table" and data.pieces[1] then
+		itemID = H.safeNum(data.pieces[1].itemID, 0) or 0
+	end
+	local hasRecipe = (data.recipe ~= nil)
+	if not hasRecipe and itemID <= 0 then return false end
+	local spec = hasRecipe
+		and { kind = "recipe", recipe = data.recipe, itemID = (itemID > 0) and floor(itemID) or nil, name = data.name, icon = data.icon }
+		or { kind = "item", itemID = floor(itemID), name = data.name, icon = data.icon }
+	local ok, res = pcall(openFn, spec, { tab = "armory", wasQuickLookOpen = false })
+	return ok and res ~= false
 end
 
 function H.buildClickableHyperlink(rawLink, name, quality, itemID)
@@ -2272,15 +2318,20 @@ function H.showRowTooltip(owner, data)
 
 	gt:AddLine(" ")
 	local _, actLbl = H.actionKindForRow(data)
-	local rHint = actLbl and ("Right-Click: " .. actLbl) or nil
+	local actHint = actLbl and ("Action: " .. actLbl) or nil
 	if S.isCompact or data.kind == "enchant" or data.kind == "kit" then
-		if rHint then
-			gt:AddLine(rHint, 0.58, 0.84, 1.0, true)
-		end
+		gt:AddLine("Right-Click / Alt+Click: Deep Analysis" .. (actHint and (" | " .. actHint) or ""), 0.58, 0.84, 1.0, true)
 	else
-		gt:AddLine("Left-Click: Preview 3D" .. (rHint and (" | " .. rHint) or ""), 0.58, 0.84, 1.0, true)
+		gt:AddLine("Left-Click: Preview 3D | Right-Click / Alt+Click: Deep Analysis", 0.58, 0.84, 1.0, true)
+		if actHint then
+			gt:AddLine(actHint .. " | Shift-Click: Link in Chat | Star: Toggle Wishlist", 0.40, 0.95, 0.58, true)
+		else
+			gt:AddLine("Shift-Click: Link in Chat | Star: Toggle Wishlist", 0.40, 0.95, 0.58, true)
+		end
 	end
-	gt:AddLine("Shift-Click: Link in Chat | Star: Toggle Wishlist", 0.40, 0.95, 0.58, true)
+	if S.isCompact or data.kind == "enchant" or data.kind == "kit" then
+		gt:AddLine("Shift-Click: Link in Chat | Star: Toggle Wishlist", 0.40, 0.95, 0.58, true)
+	end
 	H.liftAndShowTooltip()
 end
 
@@ -2427,7 +2478,15 @@ function H.handleRowClick(row, button, colKey)
 		H.triggerRowAction(data)
 		return
 	end
+	if button == "LeftButton" and H.isAltOrCtrlDown() then
+		if H.openDeepAnalysis(data) then return end
+	end
 	if button == "RightButton" then
+		if colKey == "action" and not H.isAltOrCtrlDown() then
+			H.triggerRowAction(data)
+			return
+		end
+		if H.openDeepAnalysis(data) then return end
 		H.triggerRowAction(data)
 		return
 	end
@@ -4865,9 +4924,15 @@ function H.buildLeftPane(v, T)
 	scrim:SetColorTexture(0.07, 0.04, 0.03, 0.88)
 	v.previewOverlay = overlay
 	v.previewScrim = scrim
-	v.previewFs = H.makeFS(overlay, 10, "semibold", "CENTER", "OUTLINE")
+	local previewAnalyzeBtn = H.makeBtn(overlay, "Deep Analysis", 78, 18, "primary", function()
+		if S.previewData then H.openDeepAnalysis(S.previewData) end
+	end, { pill = true, fontSize = 9 })
+	previewAnalyzeBtn:SetPoint("RIGHT", overlay, "RIGHT", -2, 0)
+	previewAnalyzeBtn:Hide()
+	v.previewAnalyzeBtn = previewAnalyzeBtn
+	v.previewFs = H.makeFS(overlay, 10, "semibold", "LEFT", "OUTLINE")
 	v.previewFs:SetPoint("LEFT", overlay, "LEFT", 4, 0)
-	v.previewFs:SetPoint("RIGHT", overlay, "RIGHT", -4, 0)
+	v.previewFs:SetPoint("RIGHT", previewAnalyzeBtn, "LEFT", -4, 0)
 	v.previewFs:Hide()
 
 	v.slotButtons = {}
@@ -6529,6 +6594,7 @@ function A.Create(parent, ctx)
 		model = v.model,
 		modelStage = v.modelStage,
 		previewOverlay = v.previewOverlay,
+		previewAnalyzeBtn = v.previewAnalyzeBtn,
 		previewFs = v.previewFs,
 		charHeaderFs = v.charHeaderFs,
 		charSubFs = v.charSubFs,

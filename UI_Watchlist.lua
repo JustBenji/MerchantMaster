@@ -11,8 +11,8 @@ ns.Watchlist = W
 
 local C, H, S = {}, {}, {}
 
-local HEAT_POPOVER_W = 368
-local HEAT_POPOVER_H = 214
+local HEAT_POPOVER_W = 580
+local HEAT_POPOVER_H = 280
 local APPLE_ROOT = "Interface\\AddOns\\" .. tostring(ADDON or "MerchantMaster") .. "\\Assets\\apple\\"
 
 C.PRICE_DROP_THRESHOLD = -10.0
@@ -2175,6 +2175,7 @@ function H.closeHeatPopover(onlyForRow)
 	if shown(pop) then pop:Hide() end
 	pop.ownerCell = nil
 	pop.itemID = nil
+	pop.row = nil
 end
 
 function H.repositionHeatPopover(pop, ownerCell)
@@ -2216,6 +2217,29 @@ function H.ensureHeatPopover()
 		compact = true,
 		showCurve = true,
 		onClose = function() H.closeHeatPopover() end,
+		onDeepAnalysis = function()
+			local targetRow = pop.row
+			local targetItemID = pop.itemID
+			H.closeHeatPopover()
+			local openDA = (S.host and S.host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
+			if type(openDA) == "function" then
+				local targetKind = (targetRow and targetRow.kind == "recipe") and "recipe" or "item"
+				local spec
+				if targetRow then
+					spec = {
+						kind = targetKind,
+						row = targetKind == "recipe" and (targetRow.recipeRow or targetRow) or targetRow,
+						recipe = targetRow.recipe,
+						itemID = targetRow.itemID or targetItemID,
+						name = targetRow.name,
+						icon = targetRow.icon,
+					}
+				else
+					spec = { kind = "item", itemID = targetItemID }
+				end
+				openDA(spec, { tab = "watchlist", wasQuickLookOpen = false })
+			end
+		end,
 	})
 	if pop.drawer then
 		pop.drawer:ClearAllPoints()
@@ -2287,6 +2311,7 @@ function H.ensureHeatPopover()
 		end
 		self.ownerCell = nil
 		self.itemID = nil
+		self.row = nil
 		if self.drawer and self.drawer.SimulateHover then self.drawer:SimulateHover(nil, nil) end
 	end)
 	if T and T.RegisterWidget then
@@ -2324,6 +2349,7 @@ function H.toggleHeatPopover(ownerCell, row)
 	end
 	pop.ownerCell = ownerCell
 	pop.itemID = itemID
+	pop.row = row
 	pop.drawer:Layout(HEAT_POPOVER_W, HEAT_POPOVER_H, true)
 	pop.drawer:SetItem(itemID, heatmap, fallbackQL, econ)
 	H.repositionHeatPopover(pop, ownerCell)
@@ -2898,7 +2924,7 @@ function H.showRowTooltip(owner, data)
 	end
 	GameTooltip:AddDoubleLine("Listed / Owned", string.format("%d / %d", math.floor(tonumber(data.listed) or 0), math.floor(tonumber(data.ownedQty) or 0)), 0.72, 0.72, 0.76, 1, 1, 1)
 	GameTooltip:AddLine(" ", 1, 1, 1)
-	GameTooltip:AddLine("Left-Click: Quick Look | Right-Click: Deep Analysis", 0.60, 0.86, 1.00, true)
+	GameTooltip:AddLine("Left-Click: Quick Look (Demand: 7x24 Heatmap) | Right-Click: Deep Analysis", 0.60, 0.86, 1.00, true)
 	GameTooltip:AddLine("Shift-Click: Add/Remove Shopping List | Star: Remove from Watchlist", 0.40, 1.00, 0.60, true)
 	H.liftAndShowTooltip()
 end

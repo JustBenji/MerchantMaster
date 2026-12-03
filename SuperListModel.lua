@@ -3096,7 +3096,38 @@ do
     ns.AllItemsModel = AI
     local C, H = {}, {}
     local states = setmetatable({}, { __mode = "kv" })
+    local rowIndexByList = setmetatable({}, { __mode = "k" })
     local catalogCache = nil
+    local catalogSeenIDs = nil
+    local catalogCheckSig = nil
+    local catalogHasArmory = false
+
+    local function ensureRowIndex(rows)
+        local idx = rowIndexByList[rows]
+        if not idx then
+            idx = { byID = {}, byName = {} }
+            rowIndexByList[rows] = idx
+        end
+        return idx
+    end
+
+    local function indexEvaluatedRow(rows, row)
+        if type(row) ~= "table" then return end
+        local idx = ensureRowIndex(rows)
+        if row.itemID then idx.byID[row.itemID] = row end
+        if type(row.name) == "string" and row.name ~= "" then
+            local bucket = idx.byName[row.name]
+            if not bucket then
+                idx.byName[row.name] = row
+            elseif type(bucket) == "table" and bucket.itemID ~= nil then
+                if bucket ~= row then
+                    idx.byName[row.name] = { bucket, row }
+                end
+            elseif type(bucket) == "table" then
+                bucket[#bucket + 1] = row
+            end
+        end
+    end
 
     C.EXTRA_GATHER_META = {
         -- Mining Stones (5)
@@ -3490,16 +3521,167 @@ do
 
     function AI.ClearCache()
         catalogCache = nil
+        catalogSeenIDs = nil
+        catalogCheckSig = nil
+        catalogHasArmory = false
     end
 
     function AI.Invalidate(reason)
         if reason == "catalog" then
             catalogCache = nil
+            catalogSeenIDs = nil
+            catalogCheckSig = nil
+            catalogHasArmory = false
         end
     end
 
-    function AI.GetCatalog()
-        if catalogCache then return catalogCache end
+    local function isValidItemID(id)
+        return type(id) == "number" and id > 0 and id == math.floor(id) and id < 10000000
+    end
+
+    local function countChunkList(list)
+        return (readable(list) and type(list) == "table") and #list or 0
+    end
+
+    local function shouldIncludeArmory(opts)
+        if not (ns.ArmoryData and type(ns.ArmoryData.GetAllItems) == "function") then
+            return false
+        end
+        if ns.ArmoryData.IsLoaded and ns.ArmoryData.IsLoaded() then
+            return true
+        end
+        if ns._allItemsBackgroundWarming == true then
+            return false
+        end
+        if type(opts) == "table" and opts.background == true then
+            return false
+        end
+        return true
+    end
+
+    local function computeCatalogCheckSig(includeArmory)
+        local parts = {}
+        parts[#parts + 1] = includeArmory and "A1" or "A0"
+        local rawCount, chunkSum = 0, 0
+        if readable(ns.snapshotRaw) and type(ns.snapshotRaw) == "table" then
+            for _, raw in pairs(ns.snapshotRaw) do
+                if readable(raw) and type(raw) == "table" then
+                    rawCount = rawCount + 1
+                    chunkSum = chunkSum
+                        + countChunkList(raw.latestChunks)
+                        + countChunkList(raw.heat24Chunks)
+                        + countChunkList(raw.heat7x24Chunks)
+                        + countChunkList(raw.hist24Chunks)
+                        + countChunkList(raw.hist7dChunks)
+                end
+            end
+        end
+        parts[#parts + 1] = "R" .. tostring(rawCount) .. ":" .. tostring(chunkSum)
+        local parsedCount = 0
+        if readable(ns.snapshotParsed) and type(ns.snapshotParsed) == "table" then
+            for _, p in pairs(ns.snapshotParsed) do
+                if readable(p) and type(p) == "table" and type(p.items) == "table" then
+                    parsedCount = parsedCount + 1
+                end
+            end
+        end
+        parts[#parts + 1] = "P" .. tostring(parsedCount)
+        local ahRef = (readable(ns.ahPrices) and type(ns.ahPrices) == "table") and tostring(ns.ahPrices) or "nil"
+        local dbAh = (_G.MerchantMasterDB and readable(_G.MerchantMasterDB.ahPrices) and type(_G.MerchantMasterDB.ahPrices) == "table")
+            and _G.MerchantMasterDB.ahPrices or nil
+        local dbAhBuckets = 0
+        if dbAh then
+            for _ in pairs(dbAh) do dbAhBuckets = dbAhBuckets + 1 end
+        end
+        parts[#parts + 1] = "H" .. ahRef .. ":" .. tostring(dbAhBuckets) .. ":" .. tostring(ns.priceCacheEpoch or 0)
+        return table.concat(parts, "|")
+    end
+
+    local function scanSnapshotChunkIDs(chunks, seen, addFn, probeOnly)
+        if not readable(chunks) or type(chunks) ~= "table" then return false end
+        for i = 1, #chunks do
+            local chunk = chunks[i]
+            if readable(chunk) and type(chunk) == "string" and chunk ~= "" then
+                for idStr in string.gmatch(";" .. chunk, "[;\r\n]%s*(%d+):") do
+                    local id = tonumber(idStr)
+                    if isValidItemID(id) and not seen[id] then
+                        if probeOnly then return true end
+                        addFn(id, true)
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    local function scanDynamicItemSources(seen, addFn, probeOnly)
+        local parsedEcons = {}
+        if readable(ns.snapshotParsed) and type(ns.snapshotParsed) == "table" then
+            for ek, parsed in pairs(ns.snapshotParsed) do
+                if readable(parsed) and type(parsed) == "table" and readable(parsed.items) and type(parsed.items) == "table" then
+                    parsedEcons[ek] = true
+                    for id in pairs(parsed.items) do
+                        if isValidItemID(id) and not seen[id] then
+                            if probeOnly then return true end
+                            addFn(id, true)
+                        end
+                    end
+                end
+            end
+        end
+        if readable(ns.snapshotRaw) and type(ns.snapshotRaw) == "table" then
+            for ek, raw in pairs(ns.snapshotRaw) do
+                if readable(raw) and type(raw) == "table" then
+                    if not parsedEcons[ek] then
+                        if scanSnapshotChunkIDs(raw.latestChunks, seen, addFn, probeOnly) then return true end
+                    end
+                    if scanSnapshotChunkIDs(raw.heat24Chunks, seen, addFn, probeOnly) then return true end
+                    if scanSnapshotChunkIDs(raw.heat7x24Chunks, seen, addFn, probeOnly) then return true end
+                    if scanSnapshotChunkIDs(raw.hist24Chunks, seen, addFn, probeOnly) then return true end
+                    if scanSnapshotChunkIDs(raw.hist7dChunks, seen, addFn, probeOnly) then return true end
+                end
+            end
+        end
+        local function scanAHTable(tbl)
+            if not readable(tbl) or type(tbl) ~= "table" then return false end
+            for k, v in pairs(tbl) do
+                if isValidItemID(k) and not seen[k] then
+                    if probeOnly then return true end
+                    addFn(k, true)
+                elseif type(k) == "string" and readable(v) and type(v) == "table" then
+                    for subK in pairs(v) do
+                        if isValidItemID(subK) and not seen[subK] then
+                            if probeOnly then return true end
+                            addFn(subK, true)
+                        end
+                    end
+                end
+            end
+            return false
+        end
+        if scanAHTable(ns.ahPrices) then return true end
+        local db = _G.MerchantMasterDB
+        if readable(db) and type(db) == "table" and readable(db.ahPrices) and type(db.ahPrices) == "table" then
+            if scanAHTable(db.ahPrices) then return true end
+        end
+        return false
+    end
+
+    function AI.GetCatalog(opts)
+        local includeArmory = shouldIncludeArmory(opts)
+        local sig = computeCatalogCheckSig(includeArmory)
+        if catalogCache then
+            if includeArmory and not catalogHasArmory then
+                -- Upgrade background-warmed catalog once interactive access permits ArmoryData decode
+            elseif sig == catalogCheckSig then
+                return catalogCache
+            else
+                catalogCheckSig = sig
+                if catalogSeenIDs and not scanDynamicItemSources(catalogSeenIDs, nil, true) then
+                    return catalogCache
+                end
+            end
+        end
         local recipesByOutput = {}
         local scrollRecipeByID = {}
         local usedInByItem = {}
@@ -3558,14 +3740,64 @@ do
             if s and s.itemID and not specialByID[s.itemID] then specialByID[s.itemID] = s end
         end
 
+        local armoryItems = nil
+        if includeArmory and ns.ArmoryData and type(ns.ArmoryData.GetAllItems) == "function" then
+            local okArm, resArm = pcall(ns.ArmoryData.GetAllItems)
+            if okArm and type(resArm) == "table" then
+                armoryItems = resArm
+            end
+        end
+
         local ids = {}
-        for id, item in pairs(ns.ITEMS or {}) do
-            if type(id) == "number" and id > 0 and id == math.floor(id) and type(item) == "table" then
-                if not H.isPlaceholderName(item.name) then
-                    ids[#ids + 1] = id
+        local seen = {}
+        local fromMarket = {}
+        local namesByID = ns.ITEM_NAMES_BY_ID
+        local idsByName = ns.ITEM_IDS_BY_NAME
+        local itemClassMap = ns.ITEM_CLASS
+        local itemsTbl = ns.ITEMS or {}
+        local deMetaTbl = ns.DE_ITEM_META
+
+        local function addCatalogID(id, isMarketSource)
+            if not isValidItemID(id) then return end
+            if isMarketSource then fromMarket[id] = true end
+            if seen[id] then return end
+            local it = itemsTbl[id]
+            local ar = armoryItems and armoryItems[id] or nil
+            local nm = (type(it) == "table" and it.name)
+                or (type(ar) == "table" and ar.name)
+                or (namesByID and namesByID[id])
+                or nil
+            if H.isPlaceholderName(nm) then return end
+            seen[id] = true
+            ids[#ids + 1] = id
+        end
+
+        for id, item in pairs(itemsTbl) do
+            if isValidItemID(id) and type(item) == "table" then
+                addCatalogID(id, false)
+            end
+        end
+
+        if armoryItems then
+            for id, ar in pairs(armoryItems) do
+                if isValidItemID(id) and type(ar) == "table" then
+                    if type(ar.name) == "string" and ar.name ~= "" and not H.isPlaceholderName(ar.name) then
+                        if namesByID and namesByID[id] == nil then
+                            namesByID[id] = ar.name
+                        end
+                        if idsByName and idsByName[ar.name] == nil then
+                            idsByName[ar.name] = id
+                        end
+                    end
+                    if type(ar.cid) == "number" and itemClassMap and itemClassMap[id] == nil then
+                        itemClassMap[id] = ar.cid
+                    end
+                    addCatalogID(id, false)
                 end
             end
         end
+
+        scanDynamicItemSources(seen, addCatalogID, false)
         table.sort(ids)
 
         local entries = {}
@@ -3577,7 +3809,17 @@ do
 
         for i = 1, #ids do
             local id = ids[i]
-            local item = ns.ITEMS[id]
+            local item = itemsTbl[id]
+            local armoryRec = armoryItems and armoryItems[id] or nil
+            local rawName = (type(item) == "table" and type(item.name) == "string" and item.name ~= "" and item.name)
+                or (type(armoryRec) == "table" and type(armoryRec.name) == "string" and armoryRec.name ~= "" and armoryRec.name)
+                or (namesByID and type(namesByID[id]) == "string" and namesByID[id] ~= "" and namesByID[id])
+                or nil
+            local cls = (type(armoryRec) == "table" and type(armoryRec.cid) == "number" and armoryRec.cid)
+                or (type(item) == "table" and type(item.classID) == "number" and item.classID)
+                or (itemClassMap and type(itemClassMap[id]) == "number" and itemClassMap[id])
+                or (deMetaTbl and type(deMetaTbl[id]) == "table" and type(deMetaTbl[id].c) == "number" and deMetaTbl[id].c)
+                or nil
             local gatherInfo = gatherByItem[id] or C.EXTRA_GATHER_META[id]
             local outRecipes = recipesByOutput[id]
             local bestRecipe = outRecipes and H.chooseBestRecipe(outRecipes) or nil
@@ -3605,7 +3847,7 @@ do
                 categoryLabel = "Crafted"
                 local pObj = profByKey[prof]
                 sourceLabel = (pObj and pObj.full) or "Crafted"
-            elseif scrollRec or H.isScrollName(item.name) then
+            elseif scrollRec or H.isScrollName(rawName) or cls == 9 then
                 itemType = "scroll"
                 prof = (scrollRec and scrollRec.prof) or "others"
                 profSet = { [prof] = true }
@@ -3655,6 +3897,25 @@ do
                 profSet = { enchanting = true }
                 categoryLabel = "Disenchant"
                 sourceLabel = "Disenchant"
+            elseif armoryRec ~= nil or cls == 2 or cls == 4 then
+                itemType = "equipment"
+                prof = "equipment"
+                profSet = { equipment = true }
+                categoryLabel = (cls == 2) and "Weapon" or ((cls == 4) and "Armor" or "Equipment")
+                local isArmBop = (type(item) == "table" and item.bop == true) or (armoryRec and armoryRec.bop == true)
+                sourceLabel = isArmBop and "BoP Gear" or "World / Gear"
+            elseif cls == 1 or cls == 11 then
+                itemType = "equipment"
+                prof = "equipment"
+                profSet = { equipment = true }
+                categoryLabel = "Bag"
+                sourceLabel = "World / Bag"
+            elseif not item and cls == 0 then
+                itemType = "material"
+                prof = "market"
+                profSet = { market = true }
+                categoryLabel = "Consumable"
+                sourceLabel = "AH / World"
             else
                 itemType = "material"
                 local onlyCooking = usedProfs and usedProfs.cooking == true
@@ -3669,23 +3930,39 @@ do
                     local cb = crateBundle[id]
                     if type(cb) == "table" and type(cb.prof) == "string" and cb.prof ~= "" and cb.prof ~= "other" then
                         prof = cb.prof
+                    elseif not item and fromMarket[id] then
+                        prof = "market"
                     else
                         prof = "others"
                     end
                 end
                 profSet = { [prof] = true }
-                categoryLabel = "Material"
-                sourceLabel = (prof == "cooking") and "Cooking Mat" or "Drop / World"
+                if not item and fromMarket[id] then
+                    categoryLabel = (cls == 7 or cls == 5) and "Material" or "Market"
+                    sourceLabel = "AH / World"
+                else
+                    categoryLabel = "Material"
+                    sourceLabel = (prof == "cooking") and "Cooking Mat" or "Drop / World"
+                end
             end
 
+            local isBop
+            if type(item) == "table" then
+                isBop = item.bop == true
+            else
+                isBop = type(armoryRec) == "table" and armoryRec.bop == true
+            end
+            local iconHint = (type(armoryRec) == "table" and type(armoryRec.icon) == "number" and armoryRec.icon > 0)
+                and armoryRec.icon or nil
             local usedList = usedInByItem[id] or {}
             entries[#entries + 1] = {
                 itemID = id,
-                name = item.name or ("Item #" .. tostring(id)),
-                sell = item.sell,
-                buy = item.buy,
-                vendorPrice = item.vendorPrice,
-                bop = item.bop == true,
+                name = rawName or ("Item #" .. tostring(id)),
+                icon = iconHint,
+                sell = type(item) == "table" and item.sell or nil,
+                buy = type(item) == "table" and item.buy or nil,
+                vendorPrice = type(item) == "table" and item.vendorPrice or nil,
+                bop = isBop,
                 itemType = itemType,
                 prof = prof,
                 profSet = profSet,
@@ -3703,6 +3980,9 @@ do
         end
 
         catalogCache = entries
+        catalogSeenIDs = seen
+        catalogCheckSig = sig
+        catalogHasArmory = (armoryItems ~= nil)
         return catalogCache
     end
 
@@ -3711,7 +3991,7 @@ do
         state = state or {}
         local id = entry.itemID
         local name = (ns.ItemName and ns.ItemName(id, entry.name)) or entry.name or ("Item #" .. tostring(id))
-        local icon = (ns.ItemIcon and ns.ItemIcon(id, ns.QUESTION_ICON)) or ns.QUESTION_ICON
+        local icon = (ns.ItemIcon and ns.ItemIcon(id, entry.icon or ns.QUESTION_ICON)) or entry.icon or ns.QUESTION_ICON
         local sellable
         if ns.IsItemSellable then
             sellable = (ns.IsItemSellable(id, not entry.bop, false) == true)
@@ -3921,7 +4201,7 @@ do
 
     function AI.Start(context, onProgress, onComplete, resumeState, onTierReady)
         context = context or {}
-        local catalog = AI.GetCatalog()
+        local catalog = AI.GetCatalog(context)
         local identity = context.dataset or context
         local state = resumeState or states[context]
         if not state or state.dataset ~= identity or state.catalog ~= catalog then
@@ -3971,7 +4251,9 @@ do
             repeat
                 if state.index > #state.order then break end
                 local entry = catalog[state.order[state.index]]
-                state.rows[#state.rows + 1] = AI.EvaluateItem(entry, context, state)
+                local evalRow = AI.EvaluateItem(entry, context, state)
+                state.rows[#state.rows + 1] = evalRow
+                indexEvaluatedRow(state.rows, evalRow)
                 state.index = state.index + 1
                 count = count + 1
                 if state.tier1Authoritative and not state.tier1Notified and state.onTierReady and state.index > state.tier1Target then break end
@@ -4071,6 +4353,40 @@ do
         if not ((ids and next(ids)) or (names and next(names))) then return 0 end
         context = context or {}
         local patched = 0
+        local idx = rowIndexByList[rows]
+        if idx then
+            local visited = {}
+            local function patchOne(row)
+                if type(row) ~= "table" or not row.itemID or visited[row] then return end
+                visited[row] = true
+                local qty = H.ownedQty(context, row.itemID, row.name)
+                row.ownedQty = qty
+                row.ownedOutputQty = qty
+                patched = patched + 1
+            end
+            if ids then
+                for id, flag in pairs(ids) do
+                    if flag then
+                        patchOne(idx.byID[id])
+                    end
+                end
+            end
+            if names then
+                for nm, flag in pairs(names) do
+                    if flag then
+                        local hit = idx.byName[nm]
+                        if type(hit) == "table" then
+                            if hit.itemID ~= nil then
+                                patchOne(hit)
+                            else
+                                for j = 1, #hit do patchOne(hit[j]) end
+                            end
+                        end
+                    end
+                end
+            end
+            return patched
+        end
         for i = 1, #rows do
             local row = rows[i]
             if type(row) == "table" and row.itemID then
@@ -4142,7 +4458,11 @@ do
                         if ns.InvalidateEvalItem and state.bank and row.itemID then
                             ns.InvalidateEvalItem(state.bank, row.itemID)
                         end
-                        rows[i] = AI.EvaluateItem(entry, context, state)
+                        local newRow = AI.EvaluateItem(entry, context, state)
+                        rows[i] = newRow
+                        if rowIndexByList[rows] then
+                            indexEvaluatedRow(rows, newRow)
+                        end
                         changed = true
                     end
                 end

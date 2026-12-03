@@ -1055,7 +1055,6 @@ do
     provider.CloseQuickLook()
     for i=1,60 do
         timedClick(pool[1],'LeftButton')
-        timedClick(pool[1],'RightButton')
     end
     check(raises==0,'recipe row clicks never raise the Auction House over the recipes panel')
     check(immediateSearches==0,'rapid recipe clicks defer coalesced AH searches')
@@ -1069,7 +1068,7 @@ do
     for i=1,120 do
         offset=((i-1)%math.max(1,#stressRows-capacity+1))+1
         render()
-        timedClick(pool[1],i%2==0 and 'RightButton' or 'LeftButton')
+        timedClick(pool[1],'LeftButton')
     end
     local openAHMessages=0
     for _,line in ipairs(chatLines) do
@@ -1316,7 +1315,7 @@ do
         and #box._dp:GetCollection()==TOTAL_RECIPES,'retry evaluates and completes the new catalog')
     check(afterFault~=beforeFault and newRows[afterFault],'visible slot binds a row evaluated by the retry')
     ns.RecipeStats.Get=oldGetStress
-    pool[1]:Click('RightButton')
+    pool[1]:Click('LeftButton')
     provider.Refresh(context); drainWithRecovery()
     check(maxCallback<=4.001,'stress callbacks stay under four milliseconds: '..maxCallback)
     check(not registeredWidgets or #registeredWidgets<=registeredAtStart+capacity+4,
@@ -1610,17 +1609,25 @@ local function checkRecipeQuickLook()
     provider.SetShiftMode(false)
     _G.IsModifiedClick,_G.ChatEdit_InsertLink=oldModified,oldChatInsert
     C_Item.GetItemInfo=oldItemInfo
+    local prevTabBeforeRight = app.activeTab
     nameCell:Click('RightButton')
     check(not provider.GetQuickLookFrame():IsShown() and ahCalls==0
-        and app.selectedRecipeItemID==13512,'right-click selects without Quick Look or AH search')
+        and app.selectedRecipeItemID==13512 and app.activeTab=='deep_analysis',
+        'right-click opens Deep Analysis and selects without Quick Look or AH search')
+    if app.returnFromDeepAnalysis then app.returnFromDeepAnalysis() end
+    if prevTabBeforeRight and app.activeTab ~= prevTabBeforeRight then app.setTab(prevTabBeforeRight) end
+    box._view._initFn(pool[1], row)
     local whCell=pool[1].cellGroup.cellsByKey.wowheadURL
     whCell:Click('LeftButton')
     check(wowheadCalls==1 and not provider.GetQuickLookFrame():IsShown() and ahCalls==0,
         'Wowhead left-click opens its popup without Quick Look or AH search')
     whCell:Click('RightButton')
     check(wowheadCalls==1 and not provider.GetQuickLookFrame():IsShown() and ahCalls==0
-        and app.selectedRecipeItemID==13512,
-        'Wowhead right-click follows recipe selection without opening the popup or Quick Look')
+        and app.selectedRecipeItemID==13512 and app.activeTab=='deep_analysis',
+        'Wowhead right-click follows recipe selection and opens Deep Analysis without opening the popup or Quick Look')
+    if app.returnFromDeepAnalysis then app.returnFromDeepAnalysis() end
+    if prevTabBeforeRight and app.activeTab ~= prevTabBeforeRight then app.setTab(prevTabBeforeRight) end
+    box._view._initFn(pool[1], row)
     nameCell:Click('LeftButton')
     local frame=provider.GetQuickLookFrame()
     check(frame and frame.pinned and frame:IsShown() and frame.keyboard and frame._events.GLOBAL_MOUSE_DOWN

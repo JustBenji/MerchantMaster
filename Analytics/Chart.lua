@@ -1634,8 +1634,47 @@ function Chart.IsoDowFromWday(wday)
     return ((w + 5) % 7) + 1 -- ISO 1=Mon..5=Fri, 6=Sat, 7=Sun
 end
 
-local function nowIsoDowAndHour(nowOverride)
+local function nowIsoDowAndHour(nowOverride, heatmap)
+    local isUtc = false
+    local offsetMin = nil
+    if type(heatmap) == "table" then
+        if type(heatmap.tzOffsetMin) == "number" then
+            isUtc = true
+            offsetMin = heatmap.tzOffsetMin
+        elseif type(heatmap.tz) == "string" then
+            local low = heatmap.tz:lower()
+            if low == "utc" or low == "gmt" then
+                isUtc = true
+                offsetMin = 0
+            end
+        end
+    end
     local fn = _G.date or (os and os.date)
+    if isUtc then
+        local effTs = nowOverride
+        if effTs == nil then
+            effTs = (type(_G.time) == "function" and _G.time()) or (os and os.time and os.time()) or nil
+        end
+        if type(effTs) == "number" then
+            local shifted = effTs + ((offsetMin or 0) * 60)
+            local t = fn and fn("!*t", shifted) or nil
+            if type(t) == "table" and tonumber(t.wday) and tonumber(t.hour) then
+                local dow = Chart.IsoDowFromWday(tonumber(t.wday))
+                local hour = tonumber(t.hour)
+                if hour < 0 then hour = 0 elseif hour > 23 then hour = 23 end
+                return dow, hour, (offsetMin == 0)
+            end
+            local day = math.floor(shifted / 86400)
+            return ((day + 3) % 7) + 1, math.floor((shifted % 86400) / 3600), (offsetMin == 0)
+        end
+        local t = fn and fn("!*t") or nil
+        if type(t) == "table" and tonumber(t.wday) and tonumber(t.hour) then
+            local dow = Chart.IsoDowFromWday(tonumber(t.wday))
+            local hour = tonumber(t.hour)
+            if hour < 0 then hour = 0 elseif hour > 23 then hour = 23 end
+            return dow, hour, (offsetMin == 0)
+        end
+    end
     local t
     if fn then
         if nowOverride ~= nil then
@@ -1648,7 +1687,7 @@ local function nowIsoDowAndHour(nowOverride)
     local dow = Chart.IsoDowFromWday(wday)
     local hour = (type(t) == "table" and tonumber(t.hour)) or 12
     if hour < 0 then hour = 0 elseif hour > 23 then hour = 23 end
-    return dow, hour
+    return dow, hour, false
 end
 
 local lastFullSrc, lastFullMode, lastFullPal
@@ -2754,6 +2793,9 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                 GameTooltip:AddDoubleLine("vs Weekly Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
                 GameTooltip:AddDoubleLine("Avg Supply", formatCompactQty(cell.avgQty), 0.82, 0.82, 0.86, 1, 1, 1)
                 GameTooltip:AddDoubleLine("Samples", tostring(cell.samples or 0), 0.82, 0.82, 0.86, 1, 1, 1)
+                if cell.is24hFallback or (self._heatmap and self._heatmap.is24hFallback) then
+                    GameTooltip:AddLine("24h hourly curve fallback (day-of-week grid unavailable)", 0.65, 0.72, 0.80, true)
+                end
             else
                 GameTooltip:AddLine("No data recorded for this hour", 0.65, 0.65, 0.70)
             end
@@ -2782,7 +2824,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             return
         end
 
-        local nowDow, nowHour = nowIsoDowAndHour(self._nowOverride)
+        local nowDow, nowHour, isUtc = nowIsoDowAndHour(self._nowOverride, hm)
         local overall = hm.overall or {}
         local overallAvg = tonumber(overall.avgPrice) or 0
         local curCell = hm.cells and hm.cells[nowDow] and hm.cells[nowDow][nowHour]
@@ -2820,17 +2862,22 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
         local src = tostring(hm.source or "snapshot")
         local winDays = tonumber(hm.windowDays) or 30
-        self.freshnessText:SetText(string.format("%s · %dd", src, winDays))
+        if hm.is24hFallback then
+            self.freshnessText:SetText(string.format("%s · 24h avg · %dd", src, winDays))
+        else
+            self.freshnessText:SetText(string.format("%s · %dd", src, winDays))
+        end
         setColor(self.freshnessText, p.textMuted)
 
+        local tzTag = isUtc and " UTC" or ""
         local headlineParts = {}
         if curPct ~= nil then
             local pctHex = (curPct <= -5) and palHex("hexPositive", p, "30d158")
                 or ((curPct >= 5) and palHex("hexWarning", p, "ff9230") or palHex("hexText", p, "ffffff"))
-            headlineParts[#headlineParts + 1] = string.format("Now %s %02d:00 · %s%s|r vs avg",
-                DOW_LABELS[nowDow], nowHour, pctHex, formatSignedPct(curPct))
+            headlineParts[#headlineParts + 1] = string.format("Now %s %02d:00%s · %s%s|r vs avg",
+                DOW_LABELS[nowDow], nowHour, tzTag, pctHex, formatSignedPct(curPct))
         else
-            headlineParts[#headlineParts + 1] = string.format("Now %s %02d:00 · No sample", DOW_LABELS[nowDow], nowHour)
+            headlineParts[#headlineParts + 1] = string.format("Now %s %02d:00%s · No sample", DOW_LABELS[nowDow], nowHour, tzTag)
         end
         if hm.bestBuy and hm.bestBuy.dow and hm.bestBuy.hour ~= nil then
             local bb = hm.bestBuy
@@ -2899,7 +2946,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
     function drawer:_renderMatrix(p)
         local hm = self._heatmap
         if not hm then return end
-        local nowDow, nowHour = nowIsoDowAndHour(self._nowOverride)
+        local nowDow, nowHour = nowIsoDowAndHour(self._nowOverride, hm)
         local is12 = (self._resolution == "12x2h")
         local gridW = self._gridW or 240
         local gridH = self._gridH or 120
@@ -3136,14 +3183,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                     curRun = {}
                     runs[#runs + 1] = curRun
                 end
-                curRun[#curRun + 1] = { x = x, y = y }
-                if not self.curvePlot.CreateLine or count == 1 then
-                    local dot = self.curveDots[hIdx]
-                    dot:ClearAllPoints()
-                    dot:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", x - 2.5, y - 2.5)
-                    dot:SetVertexColor(r, g, b, a)
-                    dot:Show()
-                end
+                curRun[#curRun + 1] = { x = x, y = y, hIdx = hIdx }
             else
                 curRun = nil
             end
@@ -3165,40 +3205,50 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             end
             return glow, line
         end
-        if self.curvePlot.CreateLine then
-            for _, run in ipairs(runs) do
-                if #run >= 2 then
-                    local smooth = Chart.SubdivideMonotoneCubic(run, 3, 0, plotH)
-                    for k = 2, #smooth do
-                        local p0, p1 = smooth[k - 1], smooth[k]
-                        segIdx = segIdx + 1
-                        local glow, line = getCurvePair(segIdx)
-                        if glow and line then
-                            applySmoothLine(glow, 5.2, r, g, b, glowAlpha)
-                            glow:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
-                            glow:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
-                            glow:Show()
+        local canDrawLine = (self.curvePlot.CreateLine ~= nil)
+        for _, run in ipairs(runs) do
+            if (not canDrawLine) or #run == 1 then
+                for k = 1, #run do
+                    local pt = run[k]
+                    local dot = self.curveDots[pt.hIdx]
+                    if dot then
+                        dot:ClearAllPoints()
+                        dot:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", pt.x - 2.5, pt.y - 2.5)
+                        dot:SetVertexColor(r, g, b, a)
+                        dot:Show()
+                    end
+                end
+            elseif #run >= 2 then
+                local smooth = Chart.SubdivideMonotoneCubic(run, 3, 0, plotH)
+                for k = 2, #smooth do
+                    local p0, p1 = smooth[k - 1], smooth[k]
+                    segIdx = segIdx + 1
+                    local glow, line = getCurvePair(segIdx)
+                    if glow and line then
+                        applySmoothLine(glow, 5.2, r, g, b, glowAlpha)
+                        glow:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
+                        glow:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
+                        glow:Show()
 
-                            applySmoothLine(line, 2.3, r, g, b, a)
-                            line:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
-                            line:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
-                            line:Show()
+                        applySmoothLine(line, 2.3, r, g, b, a)
+                        line:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
+                        line:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
+                        line:Show()
+                    end
+                    local sw = math.abs(p1.x - p0.x)
+                    local sh = (p0.y + p1.y) * 0.5
+                    if sw >= 0.25 and sh >= 1 then
+                        areaIdx = areaIdx + 1
+                        local strip = self._curveAreaStrips[areaIdx]
+                        if not strip then
+                            strip = self.curvePlot:CreateTexture(nil, "BACKGROUND", nil, -1)
+                            self._curveAreaStrips[areaIdx] = strip
                         end
-                        local sw = math.abs(p1.x - p0.x)
-                        local sh = (p0.y + p1.y) * 0.5
-                        if sw >= 0.25 and sh >= 1 then
-                            areaIdx = areaIdx + 1
-                            local strip = self._curveAreaStrips[areaIdx]
-                            if not strip then
-                                strip = self.curvePlot:CreateTexture(nil, "BACKGROUND", nil, -1)
-                                self._curveAreaStrips[areaIdx] = strip
-                            end
-                            strip:ClearAllPoints()
-                            strip:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", math.min(p0.x, p1.x), 0)
-                            strip:SetSize(math.max(1, sw + 0.6), math.max(1, sh))
-                            applyVerticalGradient(strip, { r, g, b, 0.01 }, { r, g, b, areaTopAlpha }, { r, g, b, areaTopAlpha * 0.45 })
-                            strip:Show()
-                        end
+                        strip:ClearAllPoints()
+                        strip:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", math.min(p0.x, p1.x), 0)
+                        strip:SetSize(math.max(1, sw + 0.6), math.max(1, sh))
+                        applyVerticalGradient(strip, { r, g, b, 0.01 }, { r, g, b, areaTopAlpha }, { r, g, b, areaTopAlpha * 0.45 })
+                        strip:Show()
                     end
                 end
             end
@@ -3321,6 +3371,11 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             local curveH = self._showCurve and math.min(124, math.max(88, math.floor(bodyH * 0.38))) or 0
             local gapMC = self._showCurve and 8 or 0
             local matrixH = math.max(84, bodyH - curveH - gapMC)
+            if self._showCurve and (matrixH + gapMC + curveH) > bodyH then
+                local avail = math.max(100, bodyH - gapMC)
+                curveH = math.max(56, math.min(curveH, math.floor(avail * 0.46)))
+                matrixH = math.max(56, avail - curveH)
+            end
             if not self._showCurve then
                 matrixH = math.min(bodyH, self._compact and 148 or 196)
             end

@@ -2405,6 +2405,175 @@ do
     end
 end
 
+-- 19. Track 2 Regressions: Direct Deep Analysis Nav, Header Search/Switcher, /mm deep, Placeholder Name Refresh & Popovers
+do
+    -- 19a. Direct Deep Analysis nav entry: empty quick-pick prompt when no item viewed yet, then restores last viewed item
+    app._deepAnalysisTarget = nil
+    app._deepAnalysisLastTarget = nil
+    app._deepAnalysisStack = nil
+    app._deepAnalysisReturn = nil
+    db.deepAnalysisLastItemID = nil
+    DA.ShowEmptyPicker()
+    app.panel:Show()
+    app.setTab("recipes")
+    local daNavBtn = app.ui and app.ui.navBtns and app.ui.navBtns.deep_analysis
+    check(daNavBtn ~= nil and daNavBtn.targetTab == "deep_analysis" and daNavBtn.labelFs:GetText() == "Deep Analysis",
+        "19a: Sidebar exposes direct 'Deep Analysis' nav button")
+    daNavBtn:Click("LeftButton")
+    check(app.activeTab == "deep_analysis" and db.activeTab ~= "deep_analysis",
+        "19a: Clicking Deep Analysis nav enters deep_analysis without persisting db.activeTab")
+    local st = DA.GetState()
+    check(st.emptyPickerShown == true and DA.emptyCard ~= nil and DA.emptyCard:IsShown(),
+        "19a: Direct Deep Analysis entry shows empty quick-pick prompt when no item was viewed yet")
+
+    -- 19b. Sticky-header Item Search / Switcher dropdown (Teebu 1728)
+    local hdr = DA.header
+    check(hdr ~= nil and hdr.itemSearchBox ~= nil and hdr.itemSearchDrop ~= nil,
+        "19b: Deep Analysis sticky header exposes itemSearchBox and itemSearchDrop")
+    local teebuMatches = DA.SearchItems("Teebu", 10)
+    local foundTeebu = false
+    for _, m in ipairs(teebuMatches or {}) do
+        if m.itemID == 1728 then foundTeebu = true; break end
+    end
+    check(foundTeebu, "19b: DeepAnalysis.SearchItems('Teebu') finds Teebu's Blazing Longsword (1728)")
+
+    hdr.itemSearchBox:SetText("Teebu")
+    local onTxt = hdr.itemSearchBox:GetScript("OnTextChanged")
+    if onTxt then onTxt(hdr.itemSearchBox, true) end
+    check(hdr.itemSearchDrop:IsShown() and hdr.itemSearchDrop.rows and hdr.itemSearchDrop.rows[1]:IsShown(),
+        "19b: Typing 'Teebu' in header itemSearchBox opens autocomplete dropdown")
+    local picked = false
+    for _, rr in ipairs(hdr.itemSearchDrop.rows or {}) do
+        if rr:IsShown() and rr._cand and rr._cand.itemID == 1728 then
+            rr:Click("LeftButton")
+            picked = true
+            break
+        end
+    end
+    check(picked and app._deepAnalysisTarget and app._deepAnalysisTarget.itemID == 1728
+        and hdr.titleFs:GetText() == "Teebu's Blazing Longsword",
+        "19b: Clicking dropdown candidate switches Deep Analysis directly to Teebu's Blazing Longsword (1728)")
+
+    -- 19c. Global sidebar Search box routing when activeTab == "deep_analysis"
+    local sb = app.ui and app.ui.searchBox
+    if sb and sb:GetScript("OnTextChanged") then
+        sb:SetText("13512")
+        sb:GetScript("OnTextChanged")(sb, true)
+        local sbEnter = sb:GetScript("OnEnterPressed")
+        if sbEnter then sbEnter(sb) end
+        check(app._deepAnalysisTarget and app._deepAnalysisTarget.itemID == 13512,
+            "19c: Global sidebar searchBox routes Enter to jump Deep Analysis item when activeTab == 'deep_analysis'")
+    end
+
+    -- 19d. Nav restores last viewed item (13512) after leaving and returning via sidebar nav
+    app.setTab("recipes")
+    daNavBtn:Click("LeftButton")
+    check(app.activeTab == "deep_analysis" and app._deepAnalysisTarget and app._deepAnalysisTarget.itemID == 13512,
+        "19d: Re-entering Deep Analysis via sidebar nav restores last viewed item (13512)")
+
+    -- 19e. Slash commands /mm deep, /mm deep 1728, /mm item 13512
+    local mmSlash = SlashCmdList and SlashCmdList.MERCHANTMASTER
+    check(type(mmSlash) == "function", "19e: SlashCmdList.MERCHANTMASTER exists")
+    if mmSlash then
+        app.setTab("recipes")
+        mmSlash("deep")
+        check(app.activeTab == "deep_analysis", "19e: '/mm deep' opens Deep Analysis tab")
+        mmSlash("deep 1728")
+        check(app.activeTab == "deep_analysis" and app._deepAnalysisTarget and app._deepAnalysisTarget.itemID == 1728,
+            "19e: '/mm deep 1728' jumps directly to Teebu (1728)")
+        mmSlash("item 13512")
+        check(app.activeTab == "deep_analysis" and app._deepAnalysisTarget and app._deepAnalysisTarget.itemID == 13512,
+            "19e: '/mm item 13512' jumps directly to Flask of Supreme Power (13512)")
+    end
+
+    -- 19f. Placeholder 'Item #' name update via GET_ITEM_INFO_RECEIVED
+    local phID = 990002
+    local origPhName = ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[phID]
+    if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[phID] = nil end
+    app.openDeepAnalysis({ kind = "item", itemID = phID, name = "Item #990002" }, { tab = "recipes" })
+    check(hdr.titleFs:GetText() == "Item #990002",
+        "19f: Unresolved item initially displays placeholder 'Item #990002', got " .. tostring(hdr.titleFs:GetText()))
+    if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[phID] = "Resolved Arcane Blade" end
+    local onEv = DA.frame and DA.frame:GetScript("OnEvent")
+    check(type(onEv) == "function", "19f: DeepAnalysis.frame attaches OnEvent for GET_ITEM_INFO_RECEIVED")
+    if onEv then
+        onEv(DA.frame, "GET_ITEM_INFO_RECEIVED", phID, true)
+    end
+    check(hdr.titleFs:GetText() == "Resolved Arcane Blade" and DA.GetState().target.name == "Resolved Arcane Blade",
+        "19f: GET_ITEM_INFO_RECEIVED updates placeholder 'Item #990002' to 'Resolved Arcane Blade', got "
+            .. tostring(hdr.titleFs:GetText()))
+    if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[phID] = origPhName end
+    if app.returnFromDeepAnalysis then app.returnFromDeepAnalysis() end
+
+    -- 19g. All Items & Watchlist heatmap popovers (580x280, Deep Analysis > button, >=266px & <=280px)
+    if ns.AllItems and app.ui.allItemsView then
+        app.setTab("all_items")
+        drain()
+        local aiTbl = app.ui.allItemsTable
+        local aiFrame
+        for _, rf in ipairs((aiTbl and aiTbl.scrollBox and aiTbl.scrollBox._frames) or {}) do
+            if rf:IsShown() and rf.data and (rf.data.itemID == 13512 or rf.data.outputItemID == 13512) then
+                aiFrame = rf
+                break
+            end
+        end
+        if not aiFrame and aiTbl and aiTbl.scrollBox and aiTbl.scrollBox._frames and aiTbl.scrollBox._frames[1] then
+            aiFrame = aiTbl.scrollBox._frames[1]
+            if aiFrame.data then aiFrame.data.itemID = 13512; aiFrame.data.outputItemID = 13512 end
+        end
+        if aiFrame then
+            local dc = aiFrame.cellGroup and aiFrame.cellGroup.cellsByKey and aiFrame.cellGroup.cellsByKey.demandSort
+            if dc and dc:GetScript("OnClick") then
+                dc:Click("LeftButton")
+                local pop = ns.AllItems.GetHeatPopover and ns.AllItems.GetHeatPopover()
+                check(pop ~= nil and pop:IsShown() and pop:GetHeight() == 280 and pop.drawer and pop.drawer.deepAnalysisBtn
+                    and pop.drawer.deepAnalysisBtn:IsShown(),
+                    "19g: All Items heatmap popover opens at 280px height with 'Deep Analysis >' button")
+                local cf = pop and pop.drawer and pop.drawer.curveFrame
+                local cfTop = cf and cf._points and cf._points[1] and -(cf._points[1][5] or 0) or 0
+                local cfBot = cfTop + (cf and cf:GetHeight() or 0)
+                check(cfBot >= 266 and cfBot <= 280,
+                    "19g: All Items popover curveBottom stays in [266, 280], got " .. tostring(cfBot))
+                pop.drawer.deepAnalysisBtn:Click("LeftButton")
+                check(app.activeTab == "deep_analysis" and app._deepAnalysisTarget and app._deepAnalysisTarget.itemID == 13512,
+                    "19g: Clicking 'Deep Analysis >' inside All Items popover opens Deep Analysis for 13512")
+                if app.returnFromDeepAnalysis then app.returnFromDeepAnalysis() end
+            end
+        end
+    end
+
+    if ns.Watchlist and ns.Watchlist.AddFavorite then
+        ns.Watchlist.AddFavorite("item", 13512)
+        app.setTab("watchlist")
+        drain()
+        local wlTbl = app.ui.watchlistTable
+        local wlFrame = wlTbl and wlTbl.scrollBox and wlTbl.scrollBox._frames and wlTbl.scrollBox._frames[1]
+        if wlFrame then
+            local dc = wlFrame.cellGroup and wlFrame.cellGroup.cellsByKey and wlFrame.cellGroup.cellsByKey.demandSort
+            if dc and dc:GetScript("OnClick") then
+                dc:Click("LeftButton")
+                local pop = ns.Watchlist.GetHeatPopover and ns.Watchlist.GetHeatPopover()
+                check(pop ~= nil and pop:IsShown() and pop:GetHeight() == 280 and pop.drawer and pop.drawer.deepAnalysisBtn
+                    and pop.drawer.deepAnalysisBtn:IsShown(),
+                    "19g: Watchlist heatmap popover opens at 280px height with 'Deep Analysis >' button")
+                local cf = pop and pop.drawer and pop.drawer.curveFrame
+                local cfTop = cf and cf._points and cf._points[1] and -(cf._points[1][5] or 0) or 0
+                local cfBot = cfTop + (cf and cf:GetHeight() or 0)
+                check(cfBot >= 266 and cfBot <= 280,
+                    "19g: Watchlist popover curveBottom stays in [266, 280], got " .. tostring(cfBot))
+                pop.drawer.deepAnalysisBtn:Click("LeftButton")
+                check(app.activeTab == "deep_analysis" and app._deepAnalysisTarget and app._deepAnalysisTarget.itemID == 13512,
+                    "19g: Clicking 'Deep Analysis >' inside Watchlist popover opens Deep Analysis for 13512")
+                if app.returnFromDeepAnalysis then app.returnFromDeepAnalysis() end
+            end
+        end
+        ns.Watchlist.Clear()
+    end
+
+    app.setTab("recipes")
+    app.panel:Hide()
+end
+
 -- Restore globals
 C_Timer.After = origAfter
 _G.time = origTime

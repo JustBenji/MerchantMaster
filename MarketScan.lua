@@ -588,7 +588,7 @@ function MarketScan.GetItemTrend7d(itemID, econKey, nowOverride)
 			end
 		elseif not hasEconHist7d and type(ns.Pricing.GetItemHeatmap) == "function" then
 			local ok, hm = pcall(ns.Pricing.GetItemHeatmap, itemID, econKey)
-			if ok and tableValue(hm) and tableValue(hm.daily) then
+			if ok and tableValue(hm) and tableValue(hm.daily) and hm.fallbackKind ~= "live_snapshots" then
 				for d = curDay - 6, curDay do
 					if not liveDays[d] then
 						-- Unix day 0 (1970-01-01) was Thursday (ISO dow=4 in Mon=1..Sun=7).
@@ -740,7 +740,7 @@ function MarketScan.GetItemTrend24h(itemID, econKey, nowOverride)
 			end
 			if needHeatmap and type(ns.Pricing.GetItemHeatmap) == "function" then
 				local ok, hm = pcall(ns.Pricing.GetItemHeatmap, itemID, econKey)
-				if ok and tableValue(hm) and tableValue(hm.hourly) then
+				if ok and tableValue(hm) and tableValue(hm.hourly) and hm.fallbackKind ~= "live_snapshots" then
 					hmHourly = hm.hourly
 				end
 			end

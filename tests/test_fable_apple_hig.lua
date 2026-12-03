@@ -545,10 +545,14 @@ do
 		check(txt == exp, string.format("Sidebar section %d expected '%s', got '%s'", i, exp, tostring(txt)))
 	end
 
-	-- 20 nav items including Watchlist, Stock Portfolio & Armory in OVERVIEW, All Items, Vendor Crafter & Disenchantment Crafter in MARKET, Forged Delivery in TURN-INS, Snipers in SNIPER, and Console in SYSTEM.
-	check(type(ui.navOrder) == "table" and #ui.navOrder == 20,
-		"Sidebar exposes 20 nav items, got " .. tostring(ui.navOrder and #ui.navOrder))
+	-- 21 nav items including Watchlist, Stock Portfolio & Armory in OVERVIEW, All Items, Vendor Crafter, Disenchantment Crafter & Deep Analysis in MARKET, Forged Delivery in TURN-INS, Snipers in SNIPER, and Console in SYSTEM.
+	check(type(ui.navOrder) == "table" and #ui.navOrder == 21,
+		"Sidebar exposes 21 nav items, got " .. tostring(ui.navOrder and #ui.navOrder))
 	check(ui.navBtns.auction_house == nil, "Standalone Auction House nav button has been removed")
+	local daBtn = ui.navBtns.deep_analysis
+	check(daBtn and daBtn.key == "deep_analysis" and daBtn.targetTab == "deep_analysis"
+		and daBtn.labelFs:GetText() == "Deep Analysis",
+		"Deep Analysis has a sidebar button routed to the deep_analysis tab")
 	local wlBtn = ui.navBtns.watchlist
 	check(wlBtn and wlBtn.key == "watchlist" and wlBtn.targetTab == "watchlist"
 		and wlBtn.labelFs:GetText() == "Watchlist",
@@ -588,13 +592,14 @@ do
 		"Portfolio sits immediately after Watchlist and before MARKET recipes inside OVERVIEW")
 	check(positions.armory and positions.armory == positions.stock_portfolio + 1 and positions.armory < positions.recipes,
 		"Armory sits immediately after Stock Portfolio and before MARKET recipes inside OVERVIEW")
-	check(positions.all_items and positions.vendor_crafter and positions.disenchant_crafter and positions.recipes and positions.crates
+	check(positions.all_items and positions.vendor_crafter and positions.disenchant_crafter and positions.deep_analysis and positions.recipes and positions.crates
 		and positions.recipes < positions.all_items
 		and positions.all_items == positions.recipes + 1
 		and positions.vendor_crafter == positions.all_items + 1
 		and positions.disenchant_crafter == positions.vendor_crafter + 1
-		and positions.disenchant_crafter < positions.crates,
-		"All Items sits immediately after All Recipes and before Vendor Crafter & Disenchantment Crafter inside MARKET")
+		and positions.deep_analysis == positions.disenchant_crafter + 1
+		and positions.deep_analysis < positions.crates,
+		"All Items, Vendor Crafter, Disenchantment Crafter & Deep Analysis sit in order inside MARKET")
 	check(positions.forged and positions.crates < positions.writs and positions.writs < positions.forged
 		and positions.forged < positions.reputation, "Forged Delivery sits between Writs and Standing in TURN-INS")
 	check(positions.auction_house == nil and positions.sniper_gap and positions.sniper_vendor and positions.sniper_de
@@ -618,7 +623,7 @@ do
 	local navBottomY = lastNav._points[1][5] - lastNav:GetHeight()
 	local walletTopY = -(sidebarHeight - 12 - ui.walletCard:GetHeight())
 	check(app.panel:GetHeight() == 730 and navBottomY > walletTopY,
-		string.format("The 20th nav item clears the wallet card at 730px min height (navBottomY=%s > walletTopY=%s)",
+		string.format("The 21st nav item clears the wallet card at 730px min height (navBottomY=%s > walletTopY=%s)",
 			tostring(navBottomY), tostring(walletTopY)))
 
 	local priorTab, priorSavedTab = app.activeTab, MerchantMasterDB.activeTab
