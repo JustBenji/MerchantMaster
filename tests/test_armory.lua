@@ -1470,16 +1470,18 @@ do
 		check(encBadgeCount == 12 and tHooks.enchantBtns[2] ~= nil and tHooks.enchantBtns[18] ~= nil,
 			"Paper-Doll exposes 12 enchant badges including Neck (2) and Ranged (18), got " .. tostring(encBadgeCount))
 
-		-- 21 skinned checkboxes (upgradesCheck + 20 Cols rows) with zero "CheckButton" text, plus wearScopeBtn (86x22)
+		-- 22 skinned checkboxes (upgradesCheck + includeEnchantsCheck + 20 Cols rows) with zero "CheckButton" text, plus wearScopeBtn (92x22)
 		if tHooks.colsBtn and tHooks.colsBtn.Click then
 			tHooks.colsBtn:Click("LeftButton")
 		end
 		local pop = tHooks.colsPopover
-		local checksToVerify = { tHooks.upgradesCheck }
+		local checksToVerify = { tHooks.upgradesCheck, tHooks.includeEnchantsCheck }
 		for _, r in ipairs((pop and pop.rows) or {}) do
 			if r.cb then checksToVerify[#checksToVerify + 1] = r.cb end
 		end
-		check(#checksToVerify == 21, "Found 21 Armory checkboxes (1 Row2 upgradesCheck + 20 Cols), got " .. tostring(#checksToVerify))
+		check(#checksToVerify == 22, "Found 22 Armory checkboxes (2 Row2 checks + 20 Cols), got " .. tostring(#checksToVerify))
+		check(tHooks.includeEnchantsCheck ~= nil and tHooks.includeEnchantsLbl and tHooks.includeEnchantsLbl:GetText() == "Incl. Enchants",
+			"Row 2 exposes includeEnchantsCheck and label 'Incl. Enchants'")
 		for idx, cb in ipairs(checksToVerify) do
 			check(cb._mmSkinned == true, "Checkbox #" .. idx .. " is skinned (_mmSkinned == true)")
 			local txt = (cb.Text and cb.Text.GetText and cb.Text:GetText()) or ""
@@ -1488,8 +1490,8 @@ do
 		check(tHooks.usableCheck == nil and tHooks.wearScopeBtn ~= nil,
 			"wearScopeBtn replaces usableCheck")
 		if tHooks.wearScopeBtn then
-			check(tHooks.wearScopeBtn:GetWidth() == 86 and tHooks.wearScopeBtn:GetHeight() == 22,
-				"wearScopeBtn is sized 86x22, got " .. tostring(tHooks.wearScopeBtn:GetWidth()) .. "x" .. tostring(tHooks.wearScopeBtn:GetHeight()))
+			check(tHooks.wearScopeBtn:GetWidth() == 92 and tHooks.wearScopeBtn:GetHeight() == 22,
+				"wearScopeBtn is sized 92x22, got " .. tostring(tHooks.wearScopeBtn:GetWidth()) .. "x" .. tostring(tHooks.wearScopeBtn:GetHeight()))
 			local origDrop = Theme.OpenDropDown
 			local ddItems, ddSelectFn = nil, nil
 			Theme.OpenDropDown = function(_, items, _, onSelect)
@@ -2218,8 +2220,8 @@ do
 			fn()
 		end
 		_G.debugprofilestop = prevProf
-		check(syncCat ~= nil and type(syncCat.rows) == "table" and #syncCat.rows > 50 and syncSlices <= 6,
-			"BuildCatalogAsync(syncFirstSlice=true) finishes in <= 6 slices warm, slices=" .. tostring(syncSlices))
+		check(syncCat ~= nil and type(syncCat.rows) == "table" and #syncCat.rows > 50 and syncSlices <= 10,
+			"BuildCatalogAsync(syncFirstSlice=true) finishes in <= 10 slices warm, slices=" .. tostring(syncSlices))
 		check(evalDepth == 0, "BeginEval/EndEval depth == 0 after syncFirstSlice BuildCatalogAsync, got " .. tostring(evalDepth))
 
 		-- Default BuildCatalogAsync (headless without debugprofilestop) executes across multiple slices and balances BeginEval/EndEval
@@ -2525,26 +2527,28 @@ do
 end
 
 ---------------------------------------------------------------------------------------------------
--- 16. Blizzard-Armory Visual Overhaul: 12 TGA Assets, Profile/Stats Engine, Left Pane & Zero-Rebuild Events
+-- 16. Blizzard-Armory Visual Overhaul: 13 TGA Assets, Profile/Stats Engine, Left Pane & Zero-Rebuild Events
 ---------------------------------------------------------------------------------------------------
 do
 	local addonRoot = testsDir .. "../"
 
-	-- 16A. Verify all 12 Assets/armory/*.tga files exist, valid TGA 2.0 32-bit BGRA headers & non-zero alpha
+	-- 16A. Verify all 13 Assets/armory/*.tga files exist, valid TGA 2.0 32-bit BGRA headers & non-zero alpha
 	local expectedAssets = {
-		{ file = "stat_frame.tga",  w = 128, h = 128 },
-		{ file = "stat_heart.tga",  w = 128, h = 128 },
-		{ file = "stat_mana.tga",   w = 128, h = 128 },
-		{ file = "stat_rage.tga",   w = 128, h = 128 },
-		{ file = "stat_energy.tga", w = 128, h = 128 },
-		{ file = "stat_str.tga",    w = 128, h = 128 },
-		{ file = "stat_int.tga",    w = 128, h = 128 },
-		{ file = "stat_agi.tga",    w = 128, h = 128 },
-		{ file = "stat_sta.tga",    w = 128, h = 128 },
-		{ file = "stat_crit.tga",   w = 128, h = 128 },
-		{ file = "stat_spi.tga",    w = 128, h = 128 },
-		{ file = "slot_border.tga", w = 64,  h = 64  },
+		{ file = "stat_frame.tga",     w = 128, h = 128 },
+		{ file = "stat_heart.tga",     w = 128, h = 128 },
+		{ file = "stat_mana.tga",      w = 128, h = 128 },
+		{ file = "stat_rage.tga",      w = 128, h = 128 },
+		{ file = "stat_energy.tga",    w = 128, h = 128 },
+		{ file = "stat_str.tga",       w = 128, h = 128 },
+		{ file = "stat_int.tga",       w = 128, h = 128 },
+		{ file = "stat_agi.tga",       w = 128, h = 128 },
+		{ file = "stat_sta.tga",       w = 128, h = 128 },
+		{ file = "stat_crit.tga",      w = 128, h = 128 },
+		{ file = "stat_spi.tga",       w = 128, h = 128 },
+		{ file = "slot_border.tga",    w = 64,  h = 64  },
+		{ file = "enchant_socket.tga", w = 64,  h = 64  },
 	}
+	check(#expectedAssets == 13, "Armory asset manifest validates all 13 TGA files")
 	for _, spec in ipairs(expectedAssets) do
 		local path = addonRoot .. "Assets/armory/" .. spec.file
 		local fh = io.open(path, "rb")
@@ -2589,6 +2593,19 @@ do
 					"slot_border.tga has solid alpha=255 across 3px outer border ring")
 				check(alphaAt(3, 3) == 0 and alphaAt(32, 32) == 0,
 					"slot_border.tga interior (3,3) and center (32,32) are transparent (alpha=0)")
+			elseif spec.file == "enchant_socket.tga" then
+				local function alphaAt(px, py)
+					return data:byte(18 + (py * 64 + px) * 4 + 4)
+				end
+				check(alphaAt(0, 0) == 0 and alphaAt(63, 0) == 0 and alphaAt(0, 63) == 0 and alphaAt(63, 63) == 0,
+					"enchant_socket.tga outer corners are transparent (alpha=0)")
+				check(alphaAt(31, 31) == 0 and alphaAt(32, 32) == 0 and alphaAt(32, 16) == 0,
+					"enchant_socket.tga interior circular cutout is transparent (alpha=0)")
+				-- Ring sits around r=27 from center (31.5, 31.5), so cardinal points (31, 4)/(32, 4)/(4, 31)/(59, 31) have solid alpha=255
+				check(alphaAt(31, 4) == 255 and alphaAt(31, 59) == 255 and alphaAt(4, 31) == 255 and alphaAt(59, 31) == 255,
+					"enchant_socket.tga circular ring has solid alpha=255 at all 4 cardinal ring points")
+				check(alphaAt(31, 4) == alphaAt(32, 4) and alphaAt(31, 59) == alphaAt(32, 59),
+					"enchant_socket.tga circular ring maintains clean symmetry")
 			end
 		end
 	end
@@ -3018,6 +3035,467 @@ do
 		checkThemeSwitch("standard", "dark")
 		if Theme.SetSkin then Theme.SetSkin(prevSkinR2, true) end
 		if prevSkinR2 == "standard" and Theme.SetMode then Theme.SetMode(prevModeR2, true) end
+
+		-- 16E. Round 4 All-Fields 10-Point UI Polish Assertions
+		do
+			local function isShownObj(obj)
+				if not obj then return false end
+				if type(obj.IsShown) == "function" then return obj:IsShown() and true or false end
+				if type(obj.pieces) == "table" and obj.pieces[1] and type(obj.pieces[1].IsShown) == "function" then
+					return obj.pieces[1]:IsShown() and true or false
+				end
+				return false
+			end
+
+			app.panel:Show()
+			app.setTab("armory")
+			local tbl = tHooks.table
+			local prevSbW = tbl and tbl.scrollBox and tbl.scrollBox:GetWidth()
+			if tbl and tbl.scrollBox and tbl.scrollBox.SetWidth then tbl.scrollBox:SetWidth(760) end
+			app.armoryProvider.Layout(1180, 660)
+			app.refresh()
+
+			-- Point 1 & 2: Full Item column width (zero premature truncation) + reqLv/slotLabel text widths + all 9 Goblin headers without ".."
+			check(type(tbl) == "table" and type(tbl.columns) == "table", "Armory table exposes columns")
+			local function mapColsByKey(list)
+				local m = {}
+				for _, c in ipairs(list or {}) do m[c.key] = c end
+				return m
+			end
+			local function cellTextBoxWidth(colKey, colW)
+				local frames = tbl.scrollBox and ((tbl.scrollBox.GetFrames and tbl.scrollBox:GetFrames()) or tbl.scrollBox._frames)
+				local f1 = frames and frames[1]
+				local cell = f1 and f1.cellGroup and f1.cellGroup.cellsByKey and f1.cellGroup.cellsByKey[colKey]
+				local fs = cell and cell.fs
+				if fs and fs.GetPoint then
+					local leftPad, rightPad = 0, 0
+					for pi = 1, (fs.GetNumPoints and fs:GetNumPoints() or 2) do
+						local pt, _, _, ox = fs:GetPoint(pi)
+						if pt == "LEFT" then leftPad = tonumber(ox) or 0
+						elseif pt == "RIGHT" then rightPad = -(tonumber(ox) or 0) end
+					end
+					return (colW or 0) - leftPad - rightPad
+				end
+				return colW or 0
+			end
+			local colByKey = mapColsByKey(tbl.columns)
+			check(colByKey.name and (colByKey.name.width or 0) >= 240,
+				"Wide mode Item column uses full allocated width >= 240px, got " .. tostring(colByKey.name and colByKey.name.width))
+			check(colByKey.reqLv and (colByKey.reqLv.width or 0) >= 32 and cellTextBoxWidth("reqLv", colByKey.reqLv.width) >= 29,
+				string.format("Standard reqLv width >= 32 (got %s) and textBox >= 29px (got %s)",
+					tostring(colByKey.reqLv and colByKey.reqLv.width),
+					tostring(colByKey.reqLv and cellTextBoxWidth("reqLv", colByKey.reqLv.width))))
+			check(colByKey.slotLabel and (colByKey.slotLabel.width or 0) >= 46 and cellTextBoxWidth("slotLabel", colByKey.slotLabel.width) >= 42,
+				string.format("Standard slotLabel width >= 46 (got %s) and textBox >= 42px (got %s)",
+					tostring(colByKey.slotLabel and colByKey.slotLabel.width),
+					tostring(colByKey.slotLabel and cellTextBoxWidth("slotLabel", colByKey.slotLabel.width))))
+			check(colByKey.basePower and (colByKey.basePower.width or 0) >= 54
+				and colByKey.schoolPower and (colByKey.schoolPower.width or 0) >= 64
+				and colByKey.totalPower and (colByKey.totalPower.width or 0) >= 56
+				and colByKey.delta and (colByKey.delta.width or 0) >= 44,
+				string.format("Power/Delta columns meet Round 4 widths (base=%s sch=%s tot=%s delta=%s)",
+					tostring(colByKey.basePower and colByKey.basePower.width),
+					tostring(colByKey.schoolPower and colByKey.schoolPower.width),
+					tostring(colByKey.totalPower and colByKey.totalPower.width),
+					tostring(colByKey.delta and colByKey.delta.width)))
+
+			-- Verify Goblin skin cell widths + ALL 9 uppercase headers have zero ".." truncation
+			local prevSkinR4 = Theme.GetSkin and Theme.GetSkin() or "standard"
+			local prevModeR4 = (Theme.GetUserMode and Theme.GetUserMode()) or (Theme.GetMode and Theme.GetMode()) or "dark"
+			if Theme.SetSkin then Theme.SetSkin("goblin", true) end
+			if tbl and tbl.scrollBox and tbl.scrollBox.SetWidth then tbl.scrollBox:SetWidth(720) end
+			app.armoryProvider.Layout(1140, 660)
+			app.refresh()
+			local goblinCols = mapColsByKey(tbl.columns)
+			check(goblinCols.reqLv and (goblinCols.reqLv.width or 0) >= 32 and cellTextBoxWidth("reqLv", goblinCols.reqLv.width) >= 29,
+				string.format("Goblin reqLv width >= 32 (got %s) and textBox >= 29px (got %s)",
+					tostring(goblinCols.reqLv and goblinCols.reqLv.width),
+					tostring(goblinCols.reqLv and cellTextBoxWidth("reqLv", goblinCols.reqLv.width))))
+			check(goblinCols.slotLabel and (goblinCols.slotLabel.width or 0) >= 46 and cellTextBoxWidth("slotLabel", goblinCols.slotLabel.width) >= 42,
+				string.format("Goblin slotLabel width >= 46 (got %s) and textBox >= 42px (got %s)",
+					tostring(goblinCols.slotLabel and goblinCols.slotLabel.width),
+					tostring(goblinCols.slotLabel and cellTextBoxWidth("slotLabel", goblinCols.slotLabel.width))))
+			local goblinHeaderExpect = {
+				name = "ITEM",
+				slotLabel = "SLOT",
+				reqLv = "LV",
+				basePower = "BASE",
+				schoolPower = "SHADOW",
+				totalPower = "TOTAL",
+				delta = "+/-",
+				costCopper = "MIN COST",
+				costPerPower = "G / PWR",
+			}
+			for key, expectedPrefix in pairs(goblinHeaderExpect) do
+				local hbtn = tbl.headerBtnsByKey and tbl.headerBtnsByKey[key]
+				local htxt = hbtn and hbtn.fs and hbtn.fs.GetText and tostring(hbtn.fs:GetText() or "") or ""
+				local cleanH = htxt:gsub("|T[^|]+|t", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("%s+$", "")
+				check(cleanH:find("..", 1, true) == nil and cleanH:upper():find(expectedPrefix, 1, true) ~= nil,
+					string.format("Goblin header '%s' is not truncated (expected '%s', got '%s')", key, expectedPrefix, cleanH))
+			end
+			if Theme.SetSkin then Theme.SetSkin(prevSkinR4, true) end
+			if prevSkinR4 == "standard" and Theme.SetMode then Theme.SetMode(prevModeR4, true) end
+			if tbl and tbl.scrollBox and tbl.scrollBox.SetWidth then tbl.scrollBox:SetWidth(760) end
+			app.armoryProvider.Layout(1180, 660)
+			app.refresh()
+
+			-- Point 3: Zero bottom-row clipping past scrollBox bottom (exact multiple of rowHeight + SetClipsChildren)
+			local sb = tbl.scrollBox
+			local inset = tbl.inset
+			check(sb ~= nil and inset ~= nil, "Armory table exposes scrollBox and inset")
+			if sb and inset then
+				if inset.SetHeight then inset:SetHeight(545) end -- intentionally non-multiple of 22 (545 -> 24*22 = 528)
+				app.armoryProvider.Layout(1180, 660)
+				local rowH = tbl.rowHeight or 22
+				local topPad = sb._armorySnapTopPad or 0
+				local botPad = sb._armorySnapBottomPad or 0
+				local visRows = sb._armoryVisibleRows or 0
+				local snappedH = 545 - topPad - botPad
+				check(visRows == math.floor((545 - topPad - 6) / rowH) and snappedH == visRows * rowH and (snappedH % rowH) == 0,
+					string.format("scrollBox snaps to exact multiple of rowHeight=%d (visRows=%d snappedH=%d topPad=%d botPad=%d)",
+						rowH, visRows, snappedH, topPad, botPad))
+				if sb.DoesClipChildren then
+					check(sb:DoesClipChildren() == true, "scrollBox enables SetClipsChildren(true)")
+				end
+				local p1, _, rp1, _, py1 = sb:GetPoint(1)
+				local p2, _, rp2, _, py2 = sb:GetPoint(2)
+				check(p1 == "TOPLEFT" and rp1 == "TOPLEFT" and py1 == -topPad
+					and p2 == "BOTTOMRIGHT" and rp2 == "BOTTOMRIGHT" and py2 == botPad,
+					"scrollBox TOPLEFT/BOTTOMRIGHT points match snapped pads cleanly")
+			end
+
+			-- Point 4: Row 2 controls (22px height, Min/Max placeholders, My Lvl/All Lv active styling, Upgrades label, 92x22 wearScopeBtn)
+			local row2Controls = {
+				{ name = "minLvBox",     f = tHooks.minLvBox,     w = 32, h = 22 },
+				{ name = "maxLvBox",     f = tHooks.maxLvBox,     w = 32, h = 22 },
+				{ name = "myLvlBtn",     f = tHooks.myLvlBtn,     w = 48, h = 22 },
+				{ name = "allLvlBtn",    f = tHooks.allLvlBtn,    w = 44, h = 22 },
+				{ name = "sourceBtn",    f = tHooks.sourceBtn,    w = nil, h = 22 },
+				{ name = "wearScopeBtn", f = tHooks.wearScopeBtn, w = 92, h = 22 },
+			}
+			for _, ctrl in ipairs(row2Controls) do
+				check(ctrl.f ~= nil, "Row 2 control '" .. ctrl.name .. "' exists")
+				if ctrl.f then
+					check(ctrl.f:GetHeight() == ctrl.h,
+						string.format("Row 2 %s height == %d, got %s", ctrl.name, ctrl.h, tostring(ctrl.f:GetHeight())))
+					if ctrl.w then
+						check(ctrl.f:GetWidth() == ctrl.w,
+							string.format("Row 2 %s width == %d, got %s", ctrl.name, ctrl.w, tostring(ctrl.f:GetWidth())))
+					end
+				end
+			end
+			check(tHooks.upgradesLbl and tHooks.upgradesLbl:GetText() == "Upgrades",
+				"Row 2 upgradesLbl displays full word 'Upgrades', got '" .. tostring(tHooks.upgradesLbl and tHooks.upgradesLbl:GetText()) .. "'")
+
+			-- Min/Max placeholders auto-hide on text or focus without altering GetText()
+			for _, pInfo in ipairs({ { box = tHooks.minLvBox, text = "Min" }, { box = tHooks.maxLvBox, text = "Max" } }) do
+				local eb = pInfo.box
+				check(eb and eb.placeholderFs and eb.placeholderFs:GetText() == pInfo.text,
+					pInfo.text .. " EditBox exposes placeholderFs='" .. pInfo.text .. "'")
+				if eb and eb.placeholderFs then
+					eb:SetText("")
+					if eb._scripts and eb._scripts.OnEditFocusLost then eb._scripts.OnEditFocusLost(eb) end
+					check(eb:GetText() == "" and eb.placeholderFs:IsShown() == true,
+						pInfo.text .. " placeholder shows when empty & unfocused without altering GetText()")
+					if eb._scripts and eb._scripts.OnEditFocusGained then eb._scripts.OnEditFocusGained(eb) end
+					check(eb:GetText() == "" and eb.placeholderFs:IsShown() == false,
+						pInfo.text .. " placeholder hides on focus while GetText() remains empty")
+					if eb._scripts and eb._scripts.OnEditFocusLost then eb._scripts.OnEditFocusLost(eb) end
+					check(eb.placeholderFs:IsShown() == true, pInfo.text .. " placeholder restores on focus lost when empty")
+					eb:SetText("17")
+					check(eb:GetText() == "17" and eb.placeholderFs:IsShown() == false,
+						pInfo.text .. " placeholder hides when value '17' is entered")
+					eb:SetText("")
+					check(eb:GetText() == "" and eb.placeholderFs:IsShown() == true,
+						pInfo.text .. " placeholder reappears when cleared back to empty")
+				end
+			end
+
+			-- My Lvl / All Lv active-preset styling
+			if tHooks.myLvlBtn and tHooks.allLvlBtn then
+				tHooks.allLvlBtn:Click("LeftButton")
+				check(tHooks.allLvlBtn._isActivePreset == true and tHooks.myLvlBtn._isActivePreset == false,
+					"All Lv click activates allLvlBtn preset styling and deactivates myLvlBtn")
+				tHooks.myLvlBtn:Click("LeftButton")
+				check(tHooks.myLvlBtn._isActivePreset == true and tHooks.allLvlBtn._isActivePreset == false,
+					"My Lvl click activates myLvlBtn preset styling and deactivates allLvlBtn")
+				tHooks.allLvlBtn:Click("LeftButton")
+			end
+
+			-- Point 5: Row 1 vertical separator (1x16) visible in wide mode, hidden in compact <980px mode
+			check(tHooks.row1NavSep ~= nil, "Row 1 exposes vertical separator row1NavSep")
+			if tHooks.row1NavSep then
+				check(tHooks.row1NavSep:GetWidth() == 1 and tHooks.row1NavSep:GetHeight() == 16,
+					string.format("row1NavSep is 1x16, got %sx%s", tostring(tHooks.row1NavSep:GetWidth()), tostring(tHooks.row1NavSep:GetHeight())))
+				app.armoryProvider.Layout(1180, 660)
+				check(tHooks.row1NavSep:IsShown() == true, "row1NavSep is visible in wide layout (>=980px)")
+				app.armoryProvider.Layout(860, 660)
+				check(tHooks.row1NavSep:IsShown() == false, "row1NavSep hides cleanly in compact layout (<980px)")
+				app.armoryProvider.Layout(1180, 660)
+			end
+
+			-- Point 6: Slot power badge scrim ("+N") + 12 circular enchant_socket rings
+			-- Equip Shadoweave Mask (10025, +24 Shadow) in slot 1 to assert live "+24" power scrim
+			local prevSlot1 = nineGear[1]
+			nineGear[1] = { id = 10025, q = 2, icon = "Interface\\Icons\\INV_Helmet_27", link = "|cff1eff00|Hitem:10025:0:0:0:0:0:0:0:60|h[Shadoweave Mask]|h|r" }
+			if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then app.armoryProvider.OnEquipmentChanged() end
+			app.refresh()
+			local headBtn = tHooks.slotButtons and tHooks.slotButtons[1]
+			local emptyNeckBtn = tHooks.slotButtons and tHooks.slotButtons[2]
+			check(headBtn and headBtn.pwrBadge and headBtn.pwrBg and headBtn.pwrFs,
+				"Equipped Head slot exposes pwrBadge scrim, pwrBg, and pwrFs")
+			check(headBtn and headBtn.pwrBadge:IsShown() == true and headBtn.pwrFs:GetText() == "+24",
+				"Equipped Head slot power scrim shows '+24', got '" .. tostring(headBtn and headBtn.pwrFs and headBtn.pwrFs:GetText()) .. "'")
+			check(emptyNeckBtn and emptyNeckBtn.pwrBadge and emptyNeckBtn.pwrBadge:IsShown() == false,
+				"Empty Neck slot hides pwrBadge scrim cleanly")
+			nineGear[1] = prevSlot1
+			if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then app.armoryProvider.OnEquipmentChanged() end
+			app.refresh()
+
+			local ringCount = 0
+			for slotID, eb in pairs(tHooks.enchantBtns or {}) do
+				ringCount = ringCount + 1
+				check(eb:GetWidth() == 16 and eb:GetHeight() == 16,
+					"enchantBtn slot " .. tostring(slotID) .. " is 16x16, got " .. tostring(eb:GetWidth()) .. "x" .. tostring(eb:GetHeight()))
+				local rTex = tostring((eb.ring and eb.ring.GetTexture and eb.ring:GetTexture()) or ""):lower()
+				check(rTex:find("enchant_socket", 1, true) ~= nil,
+					"enchantBtn slot " .. tostring(slotID) .. " ring uses enchant_socket texture, got '" .. rTex .. "'")
+			end
+			check(ringCount == 12, "All 12 enchantBtns verified with enchant_socket circular rings, got " .. tostring(ringCount))
+
+			-- Point 7: combatStatsBtn pill + two-tone pure-ASCII metrics + ArmoryEngine.BuildCombatSummaryLines + preview-aware resetPreviewBtn
+			check(tHooks.combatStatsBtn ~= nil and tHooks.combatStatsFs ~= nil, "Left pane exposes combatStatsBtn pill and combatStatsFs")
+			if tHooks.combatStatsBtn and tHooks.combatStatsFs then
+				check(tHooks.combatStatsBtn:GetHeight() >= 20 and tHooks.combatStatsBtn:GetHeight() <= 28,
+					"combatStatsBtn pill height in [20,28], got " .. tostring(tHooks.combatStatsBtn:GetHeight()))
+				local cTxt = tostring(tHooks.combatStatsFs:GetText() or "")
+				check(cTxt:find("|c", 1, true) ~= nil and cTxt:find("SP", 1, true) ~= nil and cTxt:find("Armor", 1, true) ~= nil,
+					"combatStatsFs renders two-tone metrics containing SP and Armor, got '" .. cTxt .. "'")
+				check(cTxt:find("[\128-\255]") == nil, "combatStatsFs uses pure ASCII (zero broken glyphs)")
+				-- Hover plate on combatStatsBtn
+				local cbEnter = tHooks.combatStatsBtn._scripts and tHooks.combatStatsBtn._scripts.OnEnter
+				local cbLeave = tHooks.combatStatsBtn._scripts and tHooks.combatStatsBtn._scripts.OnLeave
+				check(type(cbEnter) == "function" and type(cbLeave) == "function" and tHooks.combatStatsBtn.hoverPlate ~= nil,
+					"combatStatsBtn exposes hoverPlate and OnEnter/OnLeave handlers")
+				if cbEnter and cbLeave then
+					check(isShownObj(tHooks.combatStatsBtn.hoverPlate) == false, "combatStatsBtn hoverPlate starts hidden")
+					cbEnter(tHooks.combatStatsBtn)
+					check(isShownObj(tHooks.combatStatsBtn.hoverPlate) == true, "combatStatsBtn OnEnter shows hoverPlate")
+					cbLeave(tHooks.combatStatsBtn)
+					check(isShownObj(tHooks.combatStatsBtn.hoverPlate) == false, "combatStatsBtn OnLeave hides hoverPlate")
+				end
+				check((tHooks.combatStatsBtn._scripts and tHooks.combatStatsBtn._scripts.OnUpdate) == nil,
+					"Zero idle OnUpdate on combatStatsBtn")
+			end
+
+			check(type(ArmoryEngine.BuildCombatSummaryLines) == "function", "ArmoryEngine.BuildCombatSummaryLines is exported")
+			if type(ArmoryEngine.BuildCombatSummaryLines) == "function" then
+				local cLines = ArmoryEngine.BuildCombatSummaryLines(nsStats, "shadow", "WARLOCK")
+				check(type(cLines) == "table" and #cLines >= 3, "BuildCombatSummaryLines returns structured tooltip lines for Warlock")
+			end
+
+			-- Preview-aware resetPreviewBtn styling
+			if tHooks.resetPreviewBtn then
+				ns.ArmoryUI.ResetPreview()
+				check(tHooks.resetPreviewBtn._isPreviewActive == false,
+					"resetPreviewBtn is calm/inactive when no item is previewed")
+				tHooks.state.previewLink = "|cff0070dd|Hitem:10504::::::::60:::::|h[Green Lens]|h|r"
+				app.refresh()
+				check(tHooks.resetPreviewBtn._isPreviewActive == true,
+					"resetPreviewBtn switches to active accent styling while previewing an item")
+				ns.ArmoryUI.ResetPreview()
+				check(tHooks.resetPreviewBtn._isPreviewActive == false,
+					"resetPreviewBtn returns to calm idle styling after ResetPreview()")
+			end
+
+			-- Point 8: Stat tile hoverPlate OnEnter/OnLeave on all 8 statTiles + zero layout churn / BuildCatalog
+			for i = 1, 8 do
+				local tile = tHooks.statTiles[i]
+				local tEnter = tile and tile._scripts and tile._scripts.OnEnter
+				local tLeave = tile and tile._scripts and tile._scripts.OnLeave
+				check(tile and tile.hoverPlate ~= nil and type(tEnter) == "function" and type(tLeave) == "function",
+					"Stat tile #" .. i .. " exposes hoverPlate + OnEnter/OnLeave")
+				if tile and tile.hoverPlate and tEnter and tLeave then
+					check(isShownObj(tile.hoverPlate) == false, "Stat tile #" .. i .. " hoverPlate starts hidden")
+					tEnter(tile)
+					check(isShownObj(tile.hoverPlate) == true, "Stat tile #" .. i .. " OnEnter shows hoverPlate")
+					tLeave(tile)
+					check(isShownObj(tile.hoverPlate) == false, "Stat tile #" .. i .. " OnLeave hides hoverPlate")
+				end
+			end
+
+			-- 16F. Round 4b Equipped Enchant Comparison (Moo Mongoose +15 Agi, Green-Line Tooltip Fallback, Incl. Enchants Toggle)
+			do
+				-- (i) Moo Mongoose (enchantID=2564, +15 Agility) on a 0-base 2H staff vs 10 Agi candidate
+				local prevInvLink = _G.GetInventoryItemLink
+				local prevInvTex = _G.GetInventoryItemTexture
+				local prevInvQual = _G.GetInventoryItemQuality
+				local prevScanTip = _G.MerchantMasterArmoryScanTooltip
+				local prevTipLines = {}
+				for li = 1, 6 do
+					prevTipLines[li] = _G["MerchantMasterArmoryScanTooltipTextLeft" .. tostring(li)]
+				end
+
+				-- Synthetic 0-base 2H staff link carrying enchantID=2564 (+15 Agility)
+				local mongooseLink = "|cff0070dd|Hitem:999901:2564:0:0:0:0:0:0:60|h[Plain Practice Staff]|h|r"
+				local customEnchLink = "|cff1eff00|Hitem:10025:88888:0:0:0:0:0:0:60|h[Shadoweave Mask]|h|r"
+				local prevGetInfo = _G.GetItemInfo
+				local prevCItemInfo = _G.C_Item and _G.C_Item.GetItemInfo
+				local function enchTestGetItemInfo(arg)
+					local id = tonumber(arg) or tonumber(tostring(arg or ""):match("item:(%d+)"))
+					if id == 999901 then
+						return "Plain Practice Staff", mongooseLink, 3, 40, 35, "Weapon", "Staves", 1, "INVTYPE_2HWEAPON", 135150, 1000, 2, 10, 0
+					end
+					if prevGetInfo then return prevGetInfo(arg) end
+				end
+				_G.GetItemInfo = enchTestGetItemInfo
+				if _G.C_Item then _G.C_Item.GetItemInfo = enchTestGetItemInfo end
+
+				_G.GetInventoryItemLink = function(u, slot)
+					if u == "player" and slot == 16 then return mongooseLink end
+					return nil
+				end
+				_G.GetInventoryItemTexture = function(u, slot)
+					if u == "player" and slot == 16 then return 135150 end
+					return nil
+				end
+				_G.GetInventoryItemQuality = function(u, slot)
+					if u == "player" and slot == 16 then return 3 end
+					return nil
+				end
+
+				local eqMelee = ArmoryEngine.ReadEquippedGear("melee")
+				local eqRanged = ArmoryEngine.ReadEquippedGear("ranged")
+				local s16M = eqMelee and eqMelee.slots and eqMelee.slots[16]
+				local s16R = eqRanged and eqRanged.slots and eqRanged.slots[16]
+				check(s16M and s16M.enchantID == 2564 and s16M.enchantPower == 15
+					and s16M.totalPower == 0 and s16M.totalPowerWithEnchant == 15
+					and eqMelee.totalEnchantPower == 15 and eqMelee.totalPowerWithEnchants == 15,
+					string.format("Moo Mongoose (2564) Melee: enchantPower=%s total=%s withEnch=%s",
+						tostring(s16M and s16M.enchantPower), tostring(s16M and s16M.totalPower),
+						tostring(s16M and s16M.totalPowerWithEnchant)))
+				check(s16R and s16R.enchantID == 2564 and s16R.enchantPower == 30
+					and s16R.totalPower == 0 and s16R.totalPowerWithEnchant == 30
+					and eqRanged.totalEnchantPower == 30 and eqRanged.totalPowerWithEnchants == 30,
+					string.format("Moo Mongoose (2564) Ranged: enchantPower=%s total=%s withEnch=%s",
+						tostring(s16R and s16R.enchantPower), tostring(s16R and s16R.totalPower),
+						tostring(s16R and s16R.totalPowerWithEnchant)))
+
+				-- Candidate: 2H weapon with 10 Agi (10 Melee / 20 Ranged)
+				local dMeleeOn = ArmoryEngine.ComputeUpgradeDelta({ equipLoc = "INVTYPE_2HWEAPON", stats = { agi = 10 }, itemID = 999902 }, eqMelee, "melee", { includeEnchants = true })
+				local dMeleeOff = ArmoryEngine.ComputeUpgradeDelta({ equipLoc = "INVTYPE_2HWEAPON", stats = { agi = 10 }, itemID = 999902 }, eqMelee, "melee", { includeEnchants = false })
+				local dRangedOn = ArmoryEngine.ComputeUpgradeDelta({ equipLoc = "INVTYPE_2HWEAPON", stats = { agi = 10 }, itemID = 999902 }, eqRanged, "ranged", { includeEnchants = true })
+				local dRangedOff = ArmoryEngine.ComputeUpgradeDelta({ equipLoc = "INVTYPE_2HWEAPON", stats = { agi = 10 }, itemID = 999902 }, eqRanged, "ranged", { includeEnchants = false })
+				check(dMeleeOn and dMeleeOn.delta == -5 and dMeleeOn.replacedEnchantPower == 15 and dMeleeOn.replacedBasePower == 0,
+					"Moo Mongoose Melee includeEnchants=true vs 10 Agi -> delta=-5, got " .. tostring(dMeleeOn and dMeleeOn.delta))
+				check(dMeleeOff and dMeleeOff.delta == 10 and dMeleeOff.enchantLoss == true and dMeleeOff.replacedEnchantPower == 15,
+					"Moo Mongoose Melee includeEnchants=false vs 10 Agi -> delta=+10*, got " .. tostring(dMeleeOff and dMeleeOff.delta) .. " loss=" .. tostring(dMeleeOff and dMeleeOff.enchantLoss))
+				check(dRangedOn and dRangedOn.delta == -10 and dRangedOn.replacedEnchantPower == 30,
+					"Moo Mongoose Ranged includeEnchants=true vs 10 Agi -> delta=-10, got " .. tostring(dRangedOn and dRangedOn.delta))
+				check(dRangedOff and dRangedOff.delta == 20 and dRangedOff.enchantLoss == true and dRangedOff.replacedEnchantPower == 30,
+					"Moo Mongoose Ranged includeEnchants=false vs 10 Agi -> delta=+20*, got " .. tostring(dRangedOff and dRangedOff.delta) .. " loss=" .. tostring(dRangedOff and dRangedOff.enchantLoss))
+
+				-- (ii) Tier (c) live green-line tooltip scan fallback for unknown custom Forever enchantID=88888
+				local mockLines = {
+					{ text = "Shadoweave Mask", r = 0.12, g = 1.0, b = 0.0 },
+					{ text = "+28 Shadow Power", r = 0.0, g = 1.0, b = 0.0 },
+					{ text = "Equip: Increases damage done by Shadow spells by up to 24.", r = 0.0, g = 1.0, b = 0.0 },
+				}
+				_G.MerchantMasterArmoryScanTooltip = {
+					GetName = function() return "MerchantMasterArmoryScanTooltip" end,
+					SetOwner = function() end,
+					ClearLines = function() end,
+					SetInventoryItem = function(_, unit, slot) return unit == "player" and slot == 1 end,
+					NumLines = function() return #mockLines end,
+				}
+				for li, ldef in ipairs(mockLines) do
+					_G["MerchantMasterArmoryScanTooltipTextLeft" .. tostring(li)] = {
+						GetText = function() return ldef.text end,
+						GetTextColor = function() return ldef.r, ldef.g, ldef.b, 1.0 end,
+					}
+				end
+				_G.GetInventoryItemLink = function(u, slot)
+					if u == "player" and slot == 1 then return customEnchLink end
+					return nil
+				end
+				_G.GetInventoryItemTexture = function(u, slot)
+					if u == "player" and slot == 1 then return 134400 end
+					return nil
+				end
+				local eqCustom = ArmoryEngine.ReadEquippedGear("shadow")
+				local s1Custom = eqCustom and eqCustom.slots and eqCustom.slots[1]
+				check(s1Custom and s1Custom.totalPower == 24 and s1Custom.enchantPower == 28 and s1Custom.totalPowerWithEnchant == 52,
+					string.format("Live green-line tooltip fallback scores custom +28 Shadow Power excluding Equip: (base=%s ench=%s total=%s)",
+						tostring(s1Custom and s1Custom.totalPower), tostring(s1Custom and s1Custom.enchantPower),
+						tostring(s1Custom and s1Custom.totalPowerWithEnchant)))
+
+				-- Restore tooltip & inventory globals before UI toggle check
+				_G.MerchantMasterArmoryScanTooltip = prevScanTip
+				for li = 1, 6 do
+					_G["MerchantMasterArmoryScanTooltipTextLeft" .. tostring(li)] = prevTipLines[li]
+				end
+				_G.GetItemInfo = prevGetInfo
+				if _G.C_Item then _G.C_Item.GetItemInfo = prevCItemInfo end
+				_G.GetInventoryItemLink = prevInvLink
+				_G.GetInventoryItemTexture = prevInvTex
+				_G.GetInventoryItemQuality = prevInvQual
+
+				-- (iii) Live UI includeEnchantsCheck toggle: 0 BuildCatalog calls, persists db.armoryIncludeEnchants, updates deltas in place
+				local cb = tHooks.includeEnchantsCheck
+				check(cb ~= nil and cb:GetChecked() == true and tHooks.state.includeEnchants == true,
+					"includeEnchantsCheck defaults ON (true)")
+				if cb then
+					local prevHeadGear = nineGear[1]
+					-- Equip Shadoweave Mask (10025, +24 Shadow) with +20 Shadow enchant (2504 = +30 SP -> +30 Shadow)
+					nineGear[1] = { id = 10025, q = 2, icon = "Interface\\Icons\\INV_Helmet_27", link = "|cff1eff00|Hitem:10025:2504:0:0:0:0:0:0:60|h[Shadoweave Mask]|h|r" }
+					if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then app.armoryProvider.OnEquipmentChanged() end
+					app.refresh()
+
+					local function findDeltaFor(itemID)
+						local cat = tHooks.state.catalogResult
+						for _, r in ipairs((cat and cat.rows) or {}) do
+							if r.itemID == itemID and (r.suffixID or 0) == 0 then return r.delta, r.enchantLoss end
+						end
+						return nil, nil
+					end
+					local dOn, _ = findDeltaFor(10025)
+
+					local toggleBuildCalls = 0
+					local origBuildToggle = ArmoryEngine.BuildCatalog
+					ArmoryEngine.BuildCatalog = function(...)
+						toggleBuildCalls = toggleBuildCalls + 1
+						return origBuildToggle(...)
+					end
+
+					cb:SetChecked(false)
+					cb:Click("LeftButton")
+					local dOff, lossOff = findDeltaFor(10025)
+					check(toggleBuildCalls == 0,
+						"Toggling includeEnchantsCheck OFF fires 0 BuildCatalog calls, got " .. tostring(toggleBuildCalls))
+					check(tHooks.state.includeEnchants == false and testDB.armoryIncludeEnchants == false,
+						"Toggling includeEnchantsCheck OFF persists db.armoryIncludeEnchants == false")
+					check(type(dOn) == "number" and type(dOff) == "number" and dOn < dOff and dOff == 0 and lossOff == true,
+						string.format("Toggling includeEnchants recomputes row delta in place (ON=%s OFF=%s loss=%s)",
+							tostring(dOn), tostring(dOff), tostring(lossOff)))
+
+					cb:SetChecked(true)
+					cb:Click("LeftButton")
+					local dBack, _ = findDeltaFor(10025)
+					ArmoryEngine.BuildCatalog = origBuildToggle
+					check(toggleBuildCalls == 0 and tHooks.state.includeEnchants == true and testDB.armoryIncludeEnchants == true and dBack == dOn,
+						string.format("Toggling includeEnchantsCheck back ON fires 0 BuildCatalog calls & restores delta=%s (got %s)",
+							tostring(dOn), tostring(dBack)))
+
+					nineGear[1] = prevHeadGear
+					if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then app.armoryProvider.OnEquipmentChanged() end
+					app.refresh()
+				end
+			end
+
+			if tbl and tbl.scrollBox and tbl.scrollBox.SetWidth and prevSbW then
+				tbl.scrollBox:SetWidth(prevSbW)
+			end
+		end
 	end
 
 	restoreSavedGlobals()

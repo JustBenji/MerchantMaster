@@ -16,6 +16,7 @@ local error = error
 local math_floor = math.floor
 local math_max = math.max
 local math_min = math.min
+local math_abs = math.abs
 local math_huge = math.huge
 local string_format = string.format
 local string_lower = string.lower
@@ -23,6 +24,7 @@ local string_upper = string.upper
 local string_find = string.find
 local string_match = string.match
 local string_gsub = string.gsub
+local string_sub = string.sub
 local table_concat = table.concat
 local table_sort = table.sort
 
@@ -1013,23 +1015,47 @@ local function parseTooltipLine(text, out, flags)
 	local divs = ArmoryEngine.COMBAT_RATING_DIVISORS
 	local n
 
-	-- Primary stats ("+10 Intellect", "+12 Stamina", etc.)
+	-- All Stats ("+4 All Stats", "All Stats +4")
+	n = tonumber(string_match(lo, "^%+(%d+)%s+all%s+stats$"))
+		or tonumber(string_match(lo, "^all%s+stats%s+%+(%d+)$"))
+	if n then
+		out.str = (out.str or 0) + n
+		out.agi = (out.agi or 0) + n
+		out.sta = (out.sta or 0) + n
+		out.int = (out.int or 0) + n
+		out.spi = (out.spi or 0) + n
+		return
+	end
+
+	-- Primary stats ("+10 Intellect", "Intellect +10", "+12 Stamina", etc.)
 	n = tonumber(string_match(lo, "^%+(%d+)%s+intellect$"))
+		or tonumber(string_match(lo, "^intellect%s+%+(%d+)$"))
 	if n then out.int = (out.int or 0) + n; return end
 	n = tonumber(string_match(lo, "^%+(%d+)%s+stamina$"))
+		or tonumber(string_match(lo, "^stamina%s+%+(%d+)$"))
 	if n then out.sta = (out.sta or 0) + n; return end
 	n = tonumber(string_match(lo, "^%+(%d+)%s+spirit$"))
+		or tonumber(string_match(lo, "^spirit%s+%+(%d+)$"))
 	if n then out.spi = (out.spi or 0) + n; return end
 	n = tonumber(string_match(lo, "^%+(%d+)%s+strength$"))
+		or tonumber(string_match(lo, "^strength%s+%+(%d+)$"))
 	if n then out.str = (out.str or 0) + n; return end
 	n = tonumber(string_match(lo, "^%+(%d+)%s+agility$"))
+		or tonumber(string_match(lo, "^agility%s+%+(%d+)$"))
 	if n then out.agi = (out.agi or 0) + n; return end
 
-	-- Armor & Weapon DPS
+	-- Armor, Weapon DPS & Weapon Damage / Scope enchants
 	n = tonumber(string_match(lo, "^(%d+)%s+armor$"))
 	if n then out.armor = math_max(out.armor or 0, n); return end
+	n = tonumber(string_match(lo, "^%+(%d+)%s+armor$"))
+		or tonumber(string_match(lo, "^armor%s+%+(%d+)$"))
+	if n then out.armor = (out.armor or 0) + n; return end
 	n = tonumber(string_match(lo, "%((%d+%.?%d*)%s+damage per second%)"))
 	if n then out.dps = math_max(out.dps or 0, n); return end
+	n = tonumber(string_match(lo, "^%+(%d+)%s+weapon%s+damage$"))
+		or tonumber(string_match(lo, "^weapon%s+damage%s+%+(%d+)$"))
+		or tonumber(string_match(lo, "^scope%s*%(%+(%d+)%s+damage%)$"))
+	if n then out.dps = (out.dps or 0) + (n * 0.4); return end
 
 	-- Combined healing + spell damage line ("Increases healing done by up to X and damage done by up to Y ...")
 	local healBoth, dmgBoth = string_match(lo, "increases healing done by up to (%d+) and damage done by up to (%d+)")
@@ -1054,6 +1080,12 @@ local function parseTooltipLine(text, out, flags)
 			or tonumber(string_match(lo, "increases damage done by spells and effects by up to (%d+)"))
 			or tonumber(string_match(lo, "increases spell power by (%d+)"))
 			or tonumber(string_match(lo, "^%+(%d+)%s+spell power$"))
+			or tonumber(string_match(lo, "^%+(%d+)%s+spell damage$"))
+			or tonumber(string_match(lo, "^%+(%d+)%s+spell damage and healing$"))
+			or tonumber(string_match(lo, "^spell power%s+%+(%d+)$"))
+			or tonumber(string_match(lo, "^spell damage%s+%+(%d+)$"))
+			or tonumber(string_match(lo, "^healing and spell damage%s+%+(%d+)$"))
+			or tonumber(string_match(lo, "^damage spells%s+%+(%d+)$"))
 	end
 	if n then
 		if not flags.sawGenericSP then
@@ -1067,6 +1099,9 @@ local function parseTooltipLine(text, out, flags)
 	n = tonumber(string_match(lo, "increases healing done by magical spells and effects by up to (%d+)"))
 		or tonumber(string_match(lo, "increases healing done by spells and effects by up to (%d+)"))
 		or tonumber(string_match(lo, "^%+(%d+)%s+healing spells$"))
+		or tonumber(string_match(lo, "^%+(%d+)%s+healing$"))
+		or tonumber(string_match(lo, "^healing spells%s+%+(%d+)$"))
+		or tonumber(string_match(lo, "^healing%s+%+(%d+)$"))
 	if n then
 		out.heal = (out.heal or 0) + n
 		return
@@ -1080,6 +1115,18 @@ local function parseTooltipLine(text, out, flags)
 	if not schoolName then
 		schoolVal, schoolName = string_match(lo, "^%+(%d+)%s+(%a+)%s+damage$")
 	end
+	if not schoolName then
+		schoolVal, schoolName = string_match(lo, "^%+(%d+)%s+(%a+)%s+power$")
+	end
+	if not schoolName then
+		schoolName, schoolVal = string_match(lo, "^(%a+)%s+spell damage%s+%+(%d+)$")
+	end
+	if not schoolName then
+		schoolName, schoolVal = string_match(lo, "^(%a+)%s+damage%s+%+(%d+)$")
+	end
+	if not schoolName then
+		schoolName, schoolVal = string_match(lo, "^(%a+)%s+power%s+%+(%d+)$")
+	end
 	if schoolName and schoolVal and CONST.SPELL_SCHOOL_SET[schoolName] then
 		out[schoolName] = (out[schoolName] or 0) + (tonumber(schoolVal) or 0)
 		return
@@ -1088,9 +1135,11 @@ local function parseTooltipLine(text, out, flags)
 	-- Attack Power & Ranged Attack Power
 	n = tonumber(string_match(lo, "increases ranged attack power by (%d+)"))
 		or tonumber(string_match(lo, "^%+(%d+)%s+ranged attack power$"))
+		or tonumber(string_match(lo, "^ranged attack power%s+%+(%d+)$"))
 	if n then out.rap = (out.rap or 0) + n; return end
 	n = tonumber(string_match(lo, "increases attack power by (%d+)"))
 		or tonumber(string_match(lo, "^%+(%d+)%s+attack power$"))
+		or tonumber(string_match(lo, "^attack power%s+%+(%d+)$"))
 	if n then out.ap = (out.ap or 0) + n; return end
 
 	-- Combined "all spells and attacks" vs specific Hit / Crit / Haste
@@ -1108,6 +1157,10 @@ local function parseTooltipLine(text, out, flags)
 		return
 	end
 	n = tonumber(string_match(lo, "chance to hit.*by (%d+)%%"))
+		or tonumber(string_match(lo, "^%+(%d+)%%%s+hit$"))
+		or tonumber(string_match(lo, "^%+(%d+)%%%s+spell hit$"))
+		or tonumber(string_match(lo, "^hit%s+%+(%d+)%%$"))
+		or tonumber(string_match(lo, "^spell hit%s+%+(%d+)%%$"))
 	if n then
 		local rVal = n * divs.hit
 		if isCombined then
@@ -1132,6 +1185,8 @@ local function parseTooltipLine(text, out, flags)
 		return
 	end
 	n = tonumber(string_match(lo, "critical strike.*by (%d+)%%"))
+		or tonumber(string_match(lo, "^%+(%d+)%%%s+critical strike$"))
+		or tonumber(string_match(lo, "^%+(%d+)%%%s+spell critical strike$"))
 	if n then
 		local rVal = n * divs.crit
 		if isCombined then
@@ -1156,6 +1211,9 @@ local function parseTooltipLine(text, out, flags)
 		return
 	end
 	n = tonumber(string_match(lo, "haste.*by (%d+)%%"))
+		or tonumber(string_match(lo, "^%+(%d+)%%%s+haste$"))
+		or tonumber(string_match(lo, "^haste%s+%+(%d+)%%$"))
+		or tonumber(string_match(lo, "^attack speed%s+%+(%d+)%%$"))
 	if n then
 		local rVal = n * divs.haste
 		if isCombined then
@@ -1170,10 +1228,14 @@ local function parseTooltipLine(text, out, flags)
 	-- Defense / Dodge / Parry / Block
 	n = tonumber(string_match(lo, "defense rating by (%d+)"))
 		or tonumber(string_match(lo, "increased defense %+(%d+)"))
+		or tonumber(string_match(lo, "^%+(%d+)%s+defense$"))
+		or tonumber(string_match(lo, "^defense%s+%+(%d+)$"))
 	if n then out.def = (out.def or 0) + n; return end
 	n = tonumber(string_match(lo, "dodge rating by (%d+)"))
 	if n then out.dodge = (out.dodge or 0) + n; return end
 	n = tonumber(string_match(lo, "chance to dodge.*by (%d+)%%"))
+		or tonumber(string_match(lo, "^%+(%d+)%%%s+dodge$"))
+		or tonumber(string_match(lo, "^dodge%s+%+(%d+)%%$"))
 	if n then out.dodge = (out.dodge or 0) + (n * divs.dodge); return end
 	n = tonumber(string_match(lo, "parry rating by (%d+)"))
 	if n then out.parry = (out.parry or 0) + n; return end
@@ -1250,6 +1312,123 @@ local function parseScanTooltip(cleanLink)
 		return nil, true
 	end
 	return out, false
+end
+
+local function parseEnchantGreenSegment(seg, out, flags)
+	local trimmed = string_gsub(seg, "^%s+", "")
+	trimmed = string_gsub(trimmed, "%s+$", "")
+	if trimmed == "" then return end
+	local before = {}
+	for k, v in pairs(out) do before[k] = v end
+	parseTooltipLine(trimmed, out, flags)
+	local changed = false
+	for k, v in pairs(out) do
+		if before[k] ~= v then
+			changed = true
+			break
+		end
+	end
+	if not changed then
+		local lo = string_lower(trimmed)
+		if string_find(lo, " and ", 1, true)
+			and not string_find(lo, "damage and healing", 1, true)
+			and not string_find(lo, "healing and spell damage", 1, true) then
+			local startPos = 1
+			while true do
+				local a, b = string_find(lo, " and ", startPos, true)
+				local part = a and string_sub(trimmed, startPos, a - 1) or string_sub(trimmed, startPos)
+				part = string_gsub(part, "^%s+", "")
+				part = string_gsub(part, "%s+$", "")
+				if part ~= "" then
+					parseTooltipLine(part, out, flags)
+				end
+				if not a then break end
+				startPos = b + 1
+			end
+		end
+	end
+end
+
+local function scanInventoryEnchantTooltip(slotID)
+	if not finiteNumber(slotID) or slotID <= 0 then
+		return nil, nil
+	end
+	local tip = (readable(_G.MerchantMasterArmoryScanTooltip) and type(_G.MerchantMasterArmoryScanTooltip) == "table"
+		and type(_G.MerchantMasterArmoryScanTooltip.SetInventoryItem) == "function")
+		and _G.MerchantMasterArmoryScanTooltip or getScanTooltip()
+	if not tip or type(tip.SetInventoryItem) ~= "function" then
+		return nil, nil
+	end
+	if type(tip.SetOwner) == "function" then
+		pcall(tip.SetOwner, tip, _G.WorldFrame or _G.UIParent, "ANCHOR_NONE")
+	end
+	if type(tip.ClearLines) == "function" then
+		pcall(tip.ClearLines, tip)
+	end
+	local okSet = pcall(tip.SetInventoryItem, tip, "player", slotID)
+	if not okSet then
+		return nil, nil
+	end
+	local okNum, numLines = pcall(tip.NumLines, tip)
+	if not okNum or not finiteNumber(numLines) or numLines < 2 then
+		return nil, nil
+	end
+
+	local tipName = "MerchantMasterArmoryScanTooltip"
+	if type(tip.GetName) == "function" then
+		local okN, tn = pcall(tip.GetName, tip)
+		if okN and readable(tn) and type(tn) == "string" and tn ~= "" then
+			tipName = tn
+		end
+	end
+
+	local out = {}
+	local flags = {}
+	local enchantText = nil
+
+	for i = 2, numLines do
+		local leftObj = _G[tipName .. "TextLeft" .. tostring(i)]
+		if leftObj and type(leftObj.GetText) == "function" and type(leftObj.GetTextColor) == "function" then
+			local okT, text = pcall(leftObj.GetText, leftObj)
+			local okC, r, g, b = pcall(leftObj.GetTextColor, leftObj)
+			if okT and okC and readable(text) and type(text) == "string" and text ~= ""
+				and finiteNumber(r, true) and finiteNumber(g, true) and finiteNumber(b, true)
+				and r < 0.25 and g > 0.85 and b < 0.25 then
+				local lo = string_lower(text)
+				local isNonEnchant = (string_find(lo, "^equip:") ~= nil)
+					or (string_find(lo, "^use:") ~= nil)
+					or (string_find(lo, "^chance on hit:") ~= nil)
+					or (string_find(lo, "^set:") ~= nil)
+					or (string_find(lo, "^%(") ~= nil)
+					or (string_find(lo, "%(%d+%s+min%)") ~= nil)
+					or (string_find(lo, "%(%d+%s+sec%)") ~= nil)
+					or (string_find(lo, "%(%d+%s+hour") ~= nil)
+				if not isNonEnchant then
+					local hadAnyBefore = (next(out) ~= nil)
+					if string_find(text, "/", 1, true) then
+						local pos = 1
+						while true do
+							local sPos = string_find(text, "/", pos, true)
+							local seg = sPos and string_sub(text, pos, sPos - 1) or string_sub(text, pos)
+							parseEnchantGreenSegment(seg, out, flags)
+							if not sPos then break end
+							pos = sPos + 1
+						end
+					else
+						parseEnchantGreenSegment(text, out, flags)
+					end
+					if not enchantText and (next(out) ~= nil or not hadAnyBefore) then
+						enchantText = text
+					end
+				end
+			end
+		end
+	end
+
+	if next(out) == nil then
+		return nil, enchantText
+	end
+	return out, enchantText
 end
 
 local function refineDynItemStats(id, rec, baseStats)
@@ -1694,6 +1873,133 @@ local function resolvePlayerClassFile(explicitClass)
 	return nil
 end
 
+local FALLBACK_ENCHANTS = {
+	-- Weapons & Attributes
+	[2564] = { name = "+15 Agility",        stats = { agi = 15 } },
+	[2646] = { name = "+25 Agility",        stats = { agi = 25 } },
+	[2563] = { name = "+15 Strength",       stats = { str = 15 } },
+	[2568] = { name = "+22 Intellect",      stats = { int = 22 } },
+	[2567] = { name = "+20 Spirit",         stats = { spi = 20 } },
+	[2504] = { name = "+30 Spell Power",    stats = { sp = 30 } },
+	[2505] = { name = "+55 Healing",        stats = { sp = 19, heal = 36 } },
+	[1900] = { name = "Crusader",           stats = {} },
+	[1903] = { name = "+9 Spirit",          stats = { spi = 9 } },
+	[1904] = { name = "+9 Intellect",       stats = { int = 9 } },
+	[2443] = { name = "+15 Frost Power",    stats = { frost = 15 } },
+	-- Weapon Damage (+3 / +4 / +5 / +7 / +9)
+	[943]  = { name = "+3 Weapon Damage",   stats = { dps = 1.2 } },
+	[805]  = { name = "+4 Weapon Damage",   stats = { dps = 1.6 } },
+	[1897] = { name = "+5 Weapon Damage",   stats = { dps = 2.0 } },
+	[963]  = { name = "+7 Weapon Damage",   stats = { dps = 2.8 } },
+	[1896] = { name = "+9 Weapon Damage",   stats = { dps = 3.6 } },
+	-- Chest / Bracer / Gloves / Boots / Shield / Cloak Stats
+	[1891] = { name = "+4 All Stats",       stats = { str = 4, agi = 4, sta = 4, int = 4, spi = 4 } },
+	[928]  = { name = "+3 All Stats",       stats = { str = 3, agi = 3, sta = 3, int = 3, spi = 3 } },
+	[866]  = { name = "+2 All Stats",       stats = { str = 2, agi = 2, sta = 2, int = 2, spi = 2 } },
+	[847]  = { name = "+1 All Stats",       stats = { str = 1, agi = 1, sta = 1, int = 1, spi = 1 } },
+	[1886] = { name = "+9 Stamina",         stats = { sta = 9 } },
+	[1885] = { name = "+9 Strength",        stats = { str = 9 } },
+	[1887] = { name = "+7 Agility",         stats = { agi = 7 } },
+	[1883] = { name = "+7 Intellect",       stats = { int = 7 } },
+	[1884] = { name = "+9 Spirit",          stats = { spi = 9 } },
+	[1901] = { name = "+9 Intellect",       stats = { int = 9 } },
+	[929]  = { name = "+7 Stamina",         stats = { sta = 7 } },
+	[927]  = { name = "+7 Strength",        stats = { str = 7 } },
+	[904]  = { name = "+5 Agility",         stats = { agi = 5 } },
+	[1889] = { name = "+70 Armor",          stats = { armor = 70 } },
+	[2622] = { name = "+1% Dodge",          stats = { dodge = 12 } },
+	[2566] = { name = "+24 Healing",        stats = { sp = 8, heal = 16 } },
+	[2565] = { name = "+4 MP5",             stats = { mp5 = 4 } },
+	-- Gloves School Power (+20 Fire/Frost/Shadow, +35 Healing)
+	[2614] = { name = "+20 Shadow Power",   stats = { shadow = 20 } },
+	[2615] = { name = "+20 Frost Power",    stats = { frost = 20 } },
+	[2616] = { name = "+20 Fire Power",     stats = { fire = 20 } },
+	[2617] = { name = "+35 Healing",        stats = { sp = 12, heal = 23 } },
+	-- Scopes
+	[30]   = { name = "Crude Scope (+1 Damage)",    stats = { dps = 0.4 } },
+	[32]   = { name = "Standard Scope (+2 Damage)", stats = { dps = 0.8 } },
+	[33]   = { name = "Accurate Scope (+3 Damage)", stats = { dps = 1.2 } },
+	[663]  = { name = "Deadly Scope (+5 Damage)",   stats = { dps = 2.0 } },
+	[664]  = { name = "Sniper Scope (+7 Damage)",   stats = { dps = 2.8 } },
+	[2523] = { name = "Biznicks Accurascope (+3% Hit)", stats = { hit = 30 } },
+	-- Armor Kits
+	[15]   = { name = "Light Armor Kit",    stats = { sta = 1, armor = 8 } },
+	[16]   = { name = "Medium Armor Kit",   stats = { armor = 16 } },
+	[17]   = { name = "Heavy Armor Kit",    stats = { armor = 24 } },
+	[18]   = { name = "Thick Armor Kit",    stats = { armor = 32 } },
+	[1843] = { name = "Rugged Armor Kit",   stats = { armor = 40 } },
+	[2503] = { name = "Core Armor Kit (+3 Defense)", stats = { def = 3 } },
+	-- Dire Maul / ZG / AQ / Naxx Head, Leg & Shoulder Enchants
+	[2543] = { name = "Arcanum of Rapidity",           stats = { haste = 10 } },
+	[2544] = { name = "Arcanum of Focus",              stats = { sp = 8 } },
+	[2545] = { name = "Arcanum of Protection",         stats = { dodge = 12 } },
+	[2583] = { name = "Presence of Might",             stats = { sta = 10, def = 7 } },
+	[2584] = { name = "Syncretist's Sigil",            stats = { heal = 24, sta = 10, def = 7 } },
+	[2585] = { name = "Death's Embrace",               stats = { ap = 28, dodge = 12 } },
+	[2586] = { name = "Falcon's Call",                 stats = { sta = 10, hit = 10, rap = 24 } },
+	[2587] = { name = "Vodouisant's Vigilant Embrace", stats = { sp = 13, int = 15 } },
+	[2588] = { name = "Presence of Sight",             stats = { sp = 18, hit = 10 } },
+	[2589] = { name = "Hoodoo Hex",                    stats = { sp = 18, sta = 10 } },
+	[2590] = { name = "Prophetic Aura",                stats = { heal = 24, sta = 10, mp5 = 4 } },
+	[2591] = { name = "Animist's Caress",              stats = { heal = 24, int = 10, sta = 10 } },
+	[2604] = { name = "Zandalar Signet of Serenity",   stats = { heal = 33 } },
+	[2605] = { name = "Zandalar Signet of Mojo",       stats = { sp = 18 } },
+	[2606] = { name = "Zandalar Signet of Might",      stats = { ap = 30 } },
+	[2715] = { name = "Resilience of the Scourge",     stats = { heal = 31, mp5 = 5 } },
+	[2716] = { name = "Fortitude of the Scourge",      stats = { sta = 16, armor = 100 } },
+	[2717] = { name = "Might of the Scourge",          stats = { crit = 14, ap = 26 } },
+	[2721] = { name = "Power of the Scourge",          stats = { sp = 15, crit = 14 } },
+}
+
+local function resolveEquippedEnchant(slotID, enchantID, slotEquipLoc, subClassID, schoolKey, dataMod)
+	local enchantName = nil
+	local enchantStats = nil
+
+	if enchantID > 0 then
+		-- Tier (a): ArmoryData.GetEnchantByID
+		if dataMod and type(dataMod.GetEnchantByID) == "function" then
+			local okE, eRec = pcall(dataMod.GetEnchantByID, enchantID, slotEquipLoc)
+			if okE and readable(eRec) and type(eRec) == "table" then
+				enchantName = eRec.name
+				if readable(eRec.stats) and type(eRec.stats) == "table" and next(eRec.stats) ~= nil then
+					enchantStats = cloneStats(eRec.stats)
+				end
+			end
+		end
+
+		-- Tier (b): Classic/Forever permanent enchant fallback table
+		if not enchantStats then
+			local fb = FALLBACK_ENCHANTS[enchantID]
+			if fb then
+				if not enchantName or enchantName == "" then
+					enchantName = fb.name
+				end
+				if type(fb.stats) == "table" and next(fb.stats) ~= nil then
+					enchantStats = cloneStats(fb.stats)
+				end
+			end
+		end
+
+		-- Tier (c): Live worn-slot tooltip green-enchant scan
+		if not enchantStats then
+			local tipStats, tipName = scanInventoryEnchantTooltip(slotID)
+			if type(tipStats) == "table" and next(tipStats) ~= nil then
+				enchantStats = tipStats
+			end
+			if (not enchantName or enchantName == "") and type(tipName) == "string" and tipName ~= "" then
+				enchantName = tipName
+			end
+		end
+	end
+
+	if not enchantStats then
+		return enchantName, {}, 0, 0, 0
+	end
+
+	local ePwr = ArmoryEngine.ComputeSchoolPower(enchantStats, schoolKey, slotEquipLoc, subClassID)
+	return enchantName, enchantStats, ePwr.basePower or 0, ePwr.schoolPower or 0, ePwr.totalPower or 0
+end
+
 local function inspectSingleSlot(slotID, schoolKey, isCosmetic)
 	local link = nil
 	if type(_G.GetInventoryItemLink) == "function" then
@@ -1735,11 +2041,16 @@ local function inspectSingleSlot(slotID, schoolKey, isCosmetic)
 			suffixID = 0,
 			enchantID = 0,
 			enchantName = nil,
+			enchantStats = {},
+			enchantBasePower = 0,
+			enchantSchoolPower = 0,
+			enchantPower = 0,
 			setID = nil,
 			stats = {},
 			basePower = 0,
 			schoolPower = 0,
 			totalPower = 0,
+			totalPowerWithEnchant = 0,
 			otherSchoolsText = "",
 		}
 	end
@@ -1763,11 +2074,16 @@ local function inspectSingleSlot(slotID, schoolKey, isCosmetic)
 			suffixID = 0,
 			enchantID = 0,
 			enchantName = nil,
+			enchantStats = {},
+			enchantBasePower = 0,
+			enchantSchoolPower = 0,
+			enchantPower = 0,
 			setID = nil,
 			stats = {},
 			basePower = 0,
 			schoolPower = 0,
 			totalPower = 0,
+			totalPowerWithEnchant = 0,
 			otherSchoolsText = "",
 		}
 	end
@@ -1786,14 +2102,8 @@ local function inspectSingleSlot(slotID, schoolKey, isCosmetic)
 	local slotEquipLoc = (info.equipLoc ~= "" and info.equipLoc) or CONST.SLOT_TO_EQUIPLOC[slotID] or ""
 	local parsedStats = parseItemStatsDirect(link, itemID, suffixID, resolvedIlvl, true)
 	local pwr = ArmoryEngine.ComputeSchoolPower(parsedStats, schoolKey, slotEquipLoc, info.subClassID)
-
-	local enchantName = nil
-	if enchantID > 0 and dataMod and type(dataMod.GetEnchantByID) == "function" then
-		local okE, eRec = pcall(dataMod.GetEnchantByID, enchantID, slotEquipLoc)
-		if okE and readable(eRec) and type(eRec) == "table" then
-			enchantName = eRec.name
-		end
-	end
+	local enchantName, enchantStats, enchantBasePower, enchantSchoolPower, enchantPower =
+		resolveEquippedEnchant(slotID, enchantID, slotEquipLoc, info.subClassID, schoolKey, dataMod)
 
 	return {
 		slotID = slotID,
@@ -1812,11 +2122,16 @@ local function inspectSingleSlot(slotID, schoolKey, isCosmetic)
 		suffixID = suffixID,
 		enchantID = enchantID,
 		enchantName = enchantName,
+		enchantStats = enchantStats,
+		enchantBasePower = enchantBasePower,
+		enchantSchoolPower = enchantSchoolPower,
+		enchantPower = enchantPower,
 		setID = info.setID,
 		stats = parsedStats,
 		basePower = pwr.basePower,
 		schoolPower = pwr.schoolPower,
 		totalPower = pwr.totalPower,
+		totalPowerWithEnchant = (pwr.totalPower or 0) + (enchantPower or 0),
 		otherSchoolsText = pwr.otherSchoolsText,
 	}
 end
@@ -1833,6 +2148,7 @@ function ArmoryEngine.ReadEquippedGear(schoolKey, classFile)
 	local totalBase = 0
 	local totalSchool = 0
 	local totalPower = 0
+	local totalEnchantPower = 0
 	local wornSetCounts = {}
 	local wornItemIDs = {}
 
@@ -1843,6 +2159,7 @@ function ArmoryEngine.ReadEquippedGear(schoolKey, classFile)
 		totalBase = totalBase + (entry.basePower or 0)
 		totalSchool = totalSchool + (entry.schoolPower or 0)
 		totalPower = totalPower + (entry.totalPower or 0)
+		totalEnchantPower = totalEnchantPower + (entry.enchantPower or 0)
 		if entry.itemID then
 			wornItemIDs[entry.itemID] = true
 		end
@@ -1862,6 +2179,8 @@ function ArmoryEngine.ReadEquippedGear(schoolKey, classFile)
 		totalBase = totalBase,
 		totalSchool = totalSchool,
 		totalPower = totalPower,
+		totalEnchantPower = totalEnchantPower,
+		totalPowerWithEnchants = totalPower + totalEnchantPower,
 		slots = slots,
 		wornSetCounts = wornSetCounts,
 		wornItemIDs = wornItemIDs,
@@ -1870,12 +2189,42 @@ end
 
 local filterSortCache = setmetatable({}, { __mode = "k" })
 
-local function computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, candidateItemID, classFile, slotID, playerLevel)
+local function resolveIncludeEnchantsOpt(opts)
+	if opts == true then return true end
+	if readable(opts) and type(opts) == "table" then
+		return opts.includeEnchants == true
+	end
+	return false
+end
+
+local function slotBaselinePowers(slot, includeEnchants)
+	if not slot then
+		return 0, 0, 0
+	end
+	local baseP = finiteNumber(slot.totalPower, true) or 0
+	local enchP = finiteNumber(slot.enchantPower, true) or 0
+	if enchP == 0 and slot.totalPowerWithEnchant ~= nil then
+		local withE = finiteNumber(slot.totalPowerWithEnchant, true)
+		if withE and withE > baseP then
+			enchP = withE - baseP
+		end
+	end
+	local effective = includeEnchants and (baseP + enchP) or baseP
+	return effective, baseP, enchP
+end
+
+local function slotHasEnchant(slot)
+	if not slot then return false end
+	return ((slot.enchantID or 0) > 0) or ((finiteNumber(slot.enchantPower, true) or 0) > 0)
+end
+
+local function computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, candidateItemID, classFile, slotID, playerLevel, opts)
 	local cand = finiteNumber(candTotal, true) or 0
 	if not readable(equipLoc) or type(equipLoc) ~= "string" or equipLoc == "" or CONST.COSMETIC_EQUIPLOCS[equipLoc] then
-		return 0, nil, nil, false
+		return 0, nil, nil, false, 0, 0
 	end
 
+	local includeEnchants = resolveIncludeEnchantsOpt(opts)
 	local slots = (readable(equippedState) and type(equippedState) == "table" and type(equippedState.slots) == "table")
 		and equippedState.slots or EMPTY_TABLE
 
@@ -1893,33 +2242,36 @@ local function computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, 
 		elseif matchB and not matchA then
 			target, targetSlotID = sB, slotB
 		else
-			local pA = (sA and finiteNumber(sA.totalPower, true)) or 0
-			local pB = (sB and finiteNumber(sB.totalPower, true)) or 0
+			local pA = slotBaselinePowers(sA, includeEnchants)
+			local pB = slotBaselinePowers(sB, includeEnchants)
 			if pA <= pB then
 				target, targetSlotID = sA, slotA
 			else
 				target, targetSlotID = sB, slotB
 			end
 		end
-		local wornPwr = (target and finiteNumber(target.totalPower, true)) or 0
-		local hasEnch = (target and (target.enchantID or 0) > 0) and true or false
-		return cand - wornPwr, targetSlotID, target and target.name or nil, hasEnch
+		local wornPwr, repBase, repEnch = slotBaselinePowers(target, includeEnchants)
+		local hasEnch = slotHasEnchant(target)
+		return cand - wornPwr, targetSlotID, target and target.name or nil, hasEnch, repBase, repEnch
 	end
 
 	-- Two-Handed Weapon compares against Slot 16 + Slot 17 combined
 	if equipLoc == "INVTYPE_2HWEAPON" then
 		local s16 = slots[16]
 		local s17 = slots[17]
-		local wornTotal = ((s16 and finiteNumber(s16.totalPower, true)) or 0)
-			+ ((s17 and finiteNumber(s17.totalPower, true)) or 0)
+		local eff16, base16, ench16 = slotBaselinePowers(s16, includeEnchants)
+		local eff17, base17, ench17 = slotBaselinePowers(s17, includeEnchants)
+		local wornTotal = eff16 + eff17
+		local repBase = base16 + base17
+		local repEnch = ench16 + ench17
 		local repName = nil
 		if s16 and s16.name and s17 and s17.name then
 			repName = s16.name .. " + " .. s17.name
 		else
 			repName = (s16 and s16.name) or (s17 and s17.name) or nil
 		end
-		local hasEnch = ((s16 and (s16.enchantID or 0) > 0) or (s17 and (s17.enchantID or 0) > 0)) and true or false
-		return cand - wornTotal, 16, repName, hasEnch
+		local hasEnch = slotHasEnchant(s16) or slotHasEnchant(s17)
+		return cand - wornTotal, 16, repName, hasEnch, repBase, repEnch
 	end
 
 	-- 1H / Main Hand: dual-wielders compare INVTYPE_WEAPON against min(slot16, slot17) when not wearing 2H
@@ -1939,8 +2291,8 @@ local function computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, 
 					if slotID == 17 then
 						target, targetSlotID = s17, 17
 					elseif slotID == nil then
-						local p16 = (s16 and finiteNumber(s16.totalPower, true)) or 0
-						local p17 = (s17 and finiteNumber(s17.totalPower, true)) or 0
+						local p16 = slotBaselinePowers(s16, includeEnchants)
+						local p17 = slotBaselinePowers(s17, includeEnchants)
 						if p17 < p16 then
 							target, targetSlotID = s17, 17
 						end
@@ -1948,9 +2300,9 @@ local function computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, 
 				end
 			end
 		end
-		local wornPwr = (target and finiteNumber(target.totalPower, true)) or 0
-		local hasEnch = (target and (target.enchantID or 0) > 0) and true or false
-		return cand - wornPwr, targetSlotID, target and target.name or nil, hasEnch
+		local wornPwr, repBase, repEnch = slotBaselinePowers(target, includeEnchants)
+		local hasEnch = slotHasEnchant(target)
+		return cand - wornPwr, targetSlotID, target and target.name or nil, hasEnch, repBase, repEnch
 	end
 
 	-- Off-Hand / Shield / Holdable compares against Slot 17 (or Slot 16 if wearing 2H)
@@ -1963,21 +2315,21 @@ local function computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, 
 		else
 			target, targetSlotID = s17, 17
 		end
-		local wornPwr = (target and finiteNumber(target.totalPower, true)) or 0
-		local hasEnch = (target and (target.enchantID or 0) > 0) and true or false
-		return cand - wornPwr, targetSlotID, target and target.name or nil, hasEnch
+		local wornPwr, repBase, repEnch = slotBaselinePowers(target, includeEnchants)
+		local hasEnch = slotHasEnchant(target)
+		return cand - wornPwr, targetSlotID, target and target.name or nil, hasEnch, repBase, repEnch
 	end
 
 	-- Standard single slots
 	local slotList = CONST.EQUIPLOC_SLOTS[equipLoc]
 	local sid = slotList and slotList[1] or nil
 	local target = sid and slots[sid] or nil
-	local wornPwr = (target and finiteNumber(target.totalPower, true)) or 0
-	local hasEnch = (target and (target.enchantID or 0) > 0) and true or false
-	return cand - wornPwr, sid, target and target.name or nil, hasEnch
+	local wornPwr, repBase, repEnch = slotBaselinePowers(target, includeEnchants)
+	local hasEnch = slotHasEnchant(target)
+	return cand - wornPwr, sid, target and target.name or nil, hasEnch, repBase, repEnch
 end
 
-function ArmoryEngine.ComputeSlotDeltaValues(arg1, arg2, arg3, arg4, arg5, arg6, arg7)
+function ArmoryEngine.ComputeSlotDeltaValues(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8)
 	if type(arg1) == "table" then
 		local candStats = arg1
 		local wornStats = arg2
@@ -1985,37 +2337,79 @@ function ArmoryEngine.ComputeSlotDeltaValues(arg1, arg2, arg3, arg4, arg5, arg6,
 		local slotID = finiteNumber(arg4) and math_floor(arg4) or nil
 		local classToken = arg5
 		local playerLevel = arg6
+		local opts = arg7
+		if type(arg5) == "table" then opts, classToken, playerLevel = arg5, nil, nil
+		elseif type(arg6) == "table" then opts, playerLevel = arg6, nil end
 		local slotEquipLoc = (type(arg4) == "string" and arg4) or (slotID and CONST.SLOT_TO_EQUIPLOC[slotID]) or nil
 		local candTotal = ArmoryEngine.ComputeSchoolPowerValues(candStats, schoolKey, slotEquipLoc)
 		if readable(wornStats) and type(wornStats) == "table" and type(wornStats.slots) == "table" then
-			return computeSlotDeltaFromEquipped(slotEquipLoc, candTotal, wornStats, nil, classToken, slotID, playerLevel)
+			return computeSlotDeltaFromEquipped(slotEquipLoc, candTotal, wornStats, nil, classToken, slotID, playerLevel, opts)
 		end
 		local wornTotal = (readable(wornStats) and type(wornStats) == "table")
 			and ArmoryEngine.ComputeSchoolPowerValues(wornStats, schoolKey, slotEquipLoc) or 0
-		return candTotal - wornTotal, slotID, nil, false
+		return candTotal - wornTotal, slotID, nil, false, wornTotal, 0
 	end
-	return computeSlotDeltaFromEquipped(arg1, arg2, arg3, arg4, arg5, arg6, arg7)
+	local candidateItemID, classFile, slotID, playerLevel, opts = arg4, arg5, arg6, arg7, arg8
+	if type(arg4) == "table" then opts, candidateItemID, classFile, slotID, playerLevel = arg4, nil, nil, nil, nil
+	elseif type(arg5) == "table" then opts, classFile, slotID, playerLevel = arg5, nil, nil, nil
+	elseif type(arg6) == "table" then opts, slotID, playerLevel = arg6, nil, nil
+	elseif type(arg7) == "table" then opts, playerLevel = arg7, nil end
+	return computeSlotDeltaFromEquipped(arg1, arg2, arg3, candidateItemID, classFile, slotID, playerLevel, opts)
 end
 
-function ArmoryEngine.ComputeSlotDelta(equipLoc, candTotal, equippedState, candidateItemID, classFile, slotID, playerLevel)
-	local delta, targetSlotID, replacedName, enchantLoss =
-		computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, candidateItemID, classFile, slotID, playerLevel)
+function ArmoryEngine.ComputeSlotDelta(equipLoc, candTotal, equippedState, candidateItemID, classFile, slotID, playerLevel, opts)
+	local cid, cf, sid, pLv, o = candidateItemID, classFile, slotID, playerLevel, opts
+	if type(cid) == "table" then o, cid, cf, sid, pLv = cid, nil, nil, nil, nil
+	elseif type(cf) == "table" then o, cf, sid, pLv = cf, nil, nil, nil
+	elseif type(sid) == "table" then o, sid, pLv = sid, nil, nil
+	elseif type(pLv) == "table" then o, pLv = pLv, nil end
+	local delta, targetSlotID, replacedName, enchantLoss, replacedBasePower, replacedEnchantPower =
+		computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, cid, cf, sid, pLv, o)
 	return {
 		delta = delta,
 		targetSlotID = targetSlotID,
 		replacedName = replacedName,
 		enchantLoss = enchantLoss,
+		replacedBasePower = replacedBasePower,
+		replacedEnchantPower = replacedEnchantPower,
 	}
 end
 
-local function buildEquippedDeltaSpec(eq, cf, pLv)
+function ArmoryEngine.ComputeUpgradeDelta(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8)
+	if type(arg1) == "table" then
+		local cand = arg1
+		local equippedState = arg2
+		local schoolKey = arg3
+		local opts = arg4
+		if type(arg3) == "table" then
+			opts = arg3
+			schoolKey = (type(equippedState) == "table" and equippedState.schoolKey) or nil
+		end
+		local eqLoc = cand.equipLoc
+		local candTotal = finiteNumber(cand.totalPower, true)
+		if candTotal == nil and type(cand.stats) == "table" then
+			candTotal = ArmoryEngine.ComputeSchoolPowerValues(cand.stats, schoolKey, eqLoc, cand.subClassID)
+		end
+		candTotal = candTotal or 0
+		local cf = (type(opts) == "table" and opts.classFile) or (type(equippedState) == "table" and equippedState.classFile) or nil
+		local sid = (type(opts) == "table" and finiteNumber(opts.slotID)) and math_floor(opts.slotID) or nil
+		local pLv = (type(opts) == "table" and finiteNumber(opts.playerLevel)) and math_floor(opts.playerLevel) or nil
+		return ArmoryEngine.ComputeSlotDelta(eqLoc, candTotal, equippedState, cand.itemID, cf, sid, pLv, opts)
+	end
+	return ArmoryEngine.ComputeSlotDelta(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8)
+end
+
+local function buildEquippedDeltaSpec(eq, cf, pLv, includeEnchants)
+	local inc = (includeEnchants == true)
 	local slotCache = {}
 	for eqLoc in pairs(CONST.EQUIPLOC_SLOTS) do
 		if eqLoc ~= "INVTYPE_FINGER" and eqLoc ~= "INVTYPE_TRINKET" then
-			local negWorn, tSlot, repName, hasEnch =
-				computeSlotDeltaFromEquipped(eqLoc, 0, eq, nil, cf, nil, pLv)
+			local negWorn, tSlot, repName, hasEnch, repBase, repEnch =
+				computeSlotDeltaFromEquipped(eqLoc, 0, eq, nil, cf, nil, pLv, inc)
 			slotCache[eqLoc] = {
 				wornPwr = -negWorn,
+				basePwr = repBase or 0,
+				enchPwr = repEnch or 0,
 				targetSlotID = tSlot,
 				replacedName = repName,
 				enchantLoss = hasEnch == true,
@@ -2027,27 +2421,32 @@ local function buildEquippedDeltaSpec(eq, cf, pLv)
 	local function makeDualSpec(slotA, slotB)
 		local sA = eqSlots[slotA]
 		local sB = eqSlots[slotB]
-		local pA = (sA and finiteNumber(sA.totalPower, true)) or 0
-		local pB = (sB and finiteNumber(sB.totalPower, true)) or 0
+		local pA, baseA, enchA = slotBaselinePowers(sA, inc)
+		local pB, baseB, enchB = slotBaselinePowers(sB, inc)
 		local specA = {
 			itemID = sA and sA.itemID or nil,
 			wornPwr = pA,
+			basePwr = baseA,
+			enchPwr = enchA,
 			targetSlotID = slotA,
 			replacedName = sA and sA.name or nil,
-			enchantLoss = (sA and (sA.enchantID or 0) > 0) and true or false,
+			enchantLoss = slotHasEnchant(sA),
 		}
 		local specB = {
 			itemID = sB and sB.itemID or nil,
 			wornPwr = pB,
+			basePwr = baseB,
+			enchPwr = enchB,
 			targetSlotID = slotB,
 			replacedName = sB and sB.name or nil,
-			enchantLoss = (sB and (sB.enchantID or 0) > 0) and true or false,
+			enchantLoss = slotHasEnchant(sB),
 		}
 		return specA, specB, (pA <= pB) and specA or specB
 	end
 	local fA, fB, fDef = makeDualSpec(11, 12)
 	local tA, tB, tDef = makeDualSpec(13, 14)
 	return {
+		includeEnchants = inc,
 		slotCache = slotCache,
 		fA = fA, fB = fB, fDef = fDef,
 		tA = tA, tB = tB, tDef = tDef,
@@ -2057,26 +2456,139 @@ end
 local function computeDeltaFromSpec(deltaSpec, eqLoc, tp, itemID)
 	local spec = eqLoc and deltaSpec.slotCache[eqLoc] or nil
 	if spec then
-		return tp - spec.wornPwr, spec.targetSlotID, spec.replacedName, spec.enchantLoss
+		return tp - spec.wornPwr, spec.targetSlotID, spec.replacedName, spec.enchantLoss, spec.basePwr, spec.enchPwr
 	elseif eqLoc == "INVTYPE_FINGER" then
 		local fA, fB = deltaSpec.fA, deltaSpec.fB
 		local mA = (itemID ~= nil and itemID == fA.itemID)
 		local mB = (itemID ~= nil and itemID == fB.itemID)
 		local pick = (mA and not mB) and fA or ((mB and not mA) and fB or deltaSpec.fDef)
-		return tp - pick.wornPwr, pick.targetSlotID, pick.replacedName, pick.enchantLoss
+		return tp - pick.wornPwr, pick.targetSlotID, pick.replacedName, pick.enchantLoss, pick.basePwr, pick.enchPwr
 	elseif eqLoc == "INVTYPE_TRINKET" then
 		local tA, tB = deltaSpec.tA, deltaSpec.tB
 		local mA = (itemID ~= nil and itemID == tA.itemID)
 		local mB = (itemID ~= nil and itemID == tB.itemID)
 		local pick = (mA and not mB) and tA or ((mB and not mA) and tB or deltaSpec.tDef)
-		return tp - pick.wornPwr, pick.targetSlotID, pick.replacedName, pick.enchantLoss
+		return tp - pick.wornPwr, pick.targetSlotID, pick.replacedName, pick.enchantLoss, pick.basePwr, pick.enchPwr
 	end
-	return 0, nil, nil, false
+	return 0, nil, nil, false, 0, 0
 end
 
-function ArmoryEngine.RecomputeEquippedDeltas(catalogResult, schoolKey, classFile, playerLevel)
+local function applyDeltaSpecToRows(rows, deltaSpec)
+	if type(rows) ~= "table" then return end
+	local slotCache = deltaSpec.slotCache
+	local fA, fB, fDef = deltaSpec.fA, deltaSpec.fB, deltaSpec.fDef
+	local tA, tB, tDef = deltaSpec.tA, deltaSpec.tB, deltaSpec.tDef
+
+	for i = 1, #rows do
+		local row = rows[i]
+		if type(row) == "table" then
+			local eqLoc = row.equipLoc
+			local tp = row.totalPower or 0
+			local spec = eqLoc and slotCache[eqLoc] or nil
+			if spec then
+				row.delta = tp - spec.wornPwr
+				row.targetSlotID = spec.targetSlotID
+				row.replacedName = spec.replacedName
+				row.enchantLoss = spec.enchantLoss
+				row.replacedBasePower = spec.basePwr
+				row.replacedEnchantPower = spec.enchPwr
+			elseif eqLoc == "INVTYPE_FINGER" then
+				local rid = row.itemID
+				local mA = (rid ~= nil and rid == fA.itemID)
+				local mB = (rid ~= nil and rid == fB.itemID)
+				local pick = (mA and not mB) and fA or ((mB and not mA) and fB or fDef)
+				row.delta = tp - pick.wornPwr
+				row.targetSlotID = pick.targetSlotID
+				row.replacedName = pick.replacedName
+				row.enchantLoss = pick.enchantLoss
+				row.replacedBasePower = pick.basePwr
+				row.replacedEnchantPower = pick.enchPwr
+			elseif eqLoc == "INVTYPE_TRINKET" then
+				local rid = row.itemID
+				local mA = (rid ~= nil and rid == tA.itemID)
+				local mB = (rid ~= nil and rid == tB.itemID)
+				local pick = (mA and not mB) and tA or ((mB and not mA) and tB or tDef)
+				row.delta = tp - pick.wornPwr
+				row.targetSlotID = pick.targetSlotID
+				row.replacedName = pick.replacedName
+				row.enchantLoss = pick.enchantLoss
+				row.replacedBasePower = pick.basePwr
+				row.replacedEnchantPower = pick.enchPwr
+			else
+				row.delta = 0
+				row.targetSlotID = nil
+				row.replacedName = nil
+				row.enchantLoss = false
+				row.replacedBasePower = 0
+				row.replacedEnchantPower = 0
+			end
+		end
+	end
+	filterSortCache[rows] = nil
+end
+
+function ArmoryEngine.RecomputeDeltas(rowsOrCatalog, schoolKey, equippedState, classFile, opts)
+	if not readable(rowsOrCatalog) or type(rowsOrCatalog) ~= "table" then
+		return nil
+	end
+	local isCatalog = (type(rowsOrCatalog.rows) == "table")
+	local rows = isCatalog and rowsOrCatalog.rows or rowsOrCatalog
+	local catalogObj = isCatalog and rowsOrCatalog or nil
+
+	local cf = resolvePlayerClassFile(
+		classFile
+		or (catalogObj and catalogObj.playerClass)
+		or (readable(equippedState) and type(equippedState) == "table" and equippedState.classFile)
+		or (catalogObj and catalogObj.equipped and catalogObj.equipped.classFile)
+	)
+	local sk = (readable(schoolKey) and type(schoolKey) == "string" and schoolKey ~= "") and schoolKey
+		or (readable(equippedState) and type(equippedState) == "table" and equippedState.schoolKey)
+		or (catalogObj and catalogObj.summary and catalogObj.summary.schoolKey)
+		or ArmoryEngine.GetDefaultSchool(cf)
+
+	local pLv = (type(opts) == "table" and finiteNumber(opts.playerLevel)) and math_floor(opts.playerLevel) or nil
+	if not pLv and type(_G.UnitLevel) == "function" then
+		local okLv, lv = pcall(_G.UnitLevel, "player")
+		if okLv and finiteNumber(lv) and lv > 0 then
+			pLv = math_floor(lv)
+		end
+	end
+
+	local includeEnchants
+	if opts ~= nil then
+		includeEnchants = resolveIncludeEnchantsOpt(opts)
+	elseif catalogObj and catalogObj.includeEnchants ~= nil then
+		includeEnchants = (catalogObj.includeEnchants == true)
+	else
+		includeEnchants = false
+	end
+
+	local eq = (readable(equippedState) and type(equippedState) == "table" and type(equippedState.slots) == "table")
+		and equippedState or ArmoryEngine.ReadEquippedGear(sk, cf)
+
+	local deltaSpec = buildEquippedDeltaSpec(eq, cf, pLv, includeEnchants)
+	applyDeltaSpecToRows(rows, deltaSpec)
+
+	if catalogObj then
+		catalogObj.equipped = eq
+		catalogObj.includeEnchants = includeEnchants
+		if type(catalogObj.summary) == "table" then
+			catalogObj.summary.includeEnchants = includeEnchants
+		end
+		catalogObj.equipDeltaEpoch = (finiteNumber(catalogObj.equipDeltaEpoch) and math_floor(catalogObj.equipDeltaEpoch) or 0) + 1
+	end
+	return eq
+end
+
+function ArmoryEngine.RecomputeEquippedDeltas(catalogResult, schoolKey, classFile, playerLevel, opts)
 	if not readable(catalogResult) or type(catalogResult) ~= "table" then
 		return nil
+	end
+	local resolvedOpts = opts
+	local pLvArg = playerLevel
+	if type(playerLevel) == "table" and opts == nil then
+		resolvedOpts = playerLevel
+		pLvArg = resolvedOpts.playerLevel
 	end
 	local cf = resolvePlayerClassFile(
 		classFile or catalogResult.playerClass or (catalogResult.equipped and catalogResult.equipped.classFile)
@@ -2085,7 +2597,7 @@ function ArmoryEngine.RecomputeEquippedDeltas(catalogResult, schoolKey, classFil
 		or (catalogResult.summary and catalogResult.summary.schoolKey)
 		or (catalogResult.equipped and catalogResult.equipped.schoolKey)
 		or ArmoryEngine.GetDefaultSchool(cf)
-	local pLv = finiteNumber(playerLevel) and math_floor(playerLevel) or nil
+	local pLv = finiteNumber(pLvArg) and math_floor(pLvArg) or nil
 	if not pLv and type(_G.UnitLevel) == "function" then
 		local okLv, lv = pcall(_G.UnitLevel, "player")
 		if okLv and finiteNumber(lv) and lv > 0 then
@@ -2093,53 +2605,25 @@ function ArmoryEngine.RecomputeEquippedDeltas(catalogResult, schoolKey, classFil
 		end
 	end
 
+	local includeEnchants
+	if resolvedOpts ~= nil then
+		includeEnchants = resolveIncludeEnchantsOpt(resolvedOpts)
+	elseif catalogResult.includeEnchants ~= nil then
+		includeEnchants = (catalogResult.includeEnchants == true)
+	else
+		includeEnchants = false
+	end
+
 	local eq = ArmoryEngine.ReadEquippedGear(sk, cf)
 	catalogResult.equipped = eq
+	catalogResult.includeEnchants = includeEnchants
+	if type(catalogResult.summary) == "table" then
+		catalogResult.summary.includeEnchants = includeEnchants
+	end
 	local rows = catalogResult.rows
 	if type(rows) == "table" then
-		local deltaSpec = buildEquippedDeltaSpec(eq, cf, pLv)
-		local slotCache = deltaSpec.slotCache
-		local fA, fB, fDef = deltaSpec.fA, deltaSpec.fB, deltaSpec.fDef
-		local tA, tB, tDef = deltaSpec.tA, deltaSpec.tB, deltaSpec.tDef
-
-		for i = 1, #rows do
-			local row = rows[i]
-			if type(row) == "table" then
-				local eqLoc = row.equipLoc
-				local tp = row.totalPower or 0
-				local spec = eqLoc and slotCache[eqLoc] or nil
-				if spec then
-					row.delta = tp - spec.wornPwr
-					row.targetSlotID = spec.targetSlotID
-					row.replacedName = spec.replacedName
-					row.enchantLoss = spec.enchantLoss
-				elseif eqLoc == "INVTYPE_FINGER" then
-					local rid = row.itemID
-					local mA = (rid ~= nil and rid == fA.itemID)
-					local mB = (rid ~= nil and rid == fB.itemID)
-					local pick = (mA and not mB) and fA or ((mB and not mA) and fB or fDef)
-					row.delta = tp - pick.wornPwr
-					row.targetSlotID = pick.targetSlotID
-					row.replacedName = pick.replacedName
-					row.enchantLoss = pick.enchantLoss
-				elseif eqLoc == "INVTYPE_TRINKET" then
-					local rid = row.itemID
-					local mA = (rid ~= nil and rid == tA.itemID)
-					local mB = (rid ~= nil and rid == tB.itemID)
-					local pick = (mA and not mB) and tA or ((mB and not mA) and tB or tDef)
-					row.delta = tp - pick.wornPwr
-					row.targetSlotID = pick.targetSlotID
-					row.replacedName = pick.replacedName
-					row.enchantLoss = pick.enchantLoss
-				else
-					row.delta = 0
-					row.targetSlotID = nil
-					row.replacedName = nil
-					row.enchantLoss = false
-				end
-			end
-		end
-		filterSortCache[rows] = nil
+		local deltaSpec = buildEquippedDeltaSpec(eq, cf, pLv, includeEnchants)
+		applyDeltaSpecToRows(rows, deltaSpec)
 	end
 	catalogResult.equipDeltaEpoch = (finiteNumber(catalogResult.equipDeltaEpoch) and math_floor(catalogResult.equipDeltaEpoch) or 0) + 1
 	return eq
@@ -2536,7 +3020,7 @@ local function buildDisplayName(baseName, suffixID, dataMod, fnGetSuffixName)
 	return name, nil
 end
 
-function ArmoryEngine.RefreshRowLiveStats(row, equippedState, schoolKey, classFile, playerLevel)
+function ArmoryEngine.RefreshRowLiveStats(row, equippedState, schoolKey, classFile, playerLevel, opts)
 	if not readable(row) or type(row) ~= "table" then return false end
 	local id = finiteNumber(row.itemID)
 	if not id or id <= 0 then return false end
@@ -2589,8 +3073,8 @@ function ArmoryEngine.RefreshRowLiveStats(row, equippedState, schoolKey, classFi
 	local stats, rec = parseItemStatsDirect(row.link, id, sfx, row.ilvl, false)
 	stats = stats or EMPTY_TABLE
 	local totalP, baseP, schoolP, otherMax = computeSchoolPowerFast(stats, sk, row.equipLoc or "", row.subClassID)
-	local delta, targetSlotID, replacedName, enchantLoss =
-		computeSlotDeltaFromEquipped(row.equipLoc, totalP, eq, id, cf, nil, finiteNumber(playerLevel) and math_floor(playerLevel) or nil)
+	local delta, targetSlotID, replacedName, enchantLoss, replacedBasePower, replacedEnchantPower =
+		computeSlotDeltaFromEquipped(row.equipLoc, totalP, eq, id, cf, nil, finiteNumber(playerLevel) and math_floor(playerLevel) or nil, opts)
 
 	row.stats = stats
 	row.wandDps = resolveWandDps(rec, stats, row.equipLoc or "", row.subClassID) or row.wandDps
@@ -2602,6 +3086,8 @@ function ArmoryEngine.RefreshRowLiveStats(row, equippedState, schoolKey, classFi
 	row.targetSlotID = targetSlotID
 	row.replacedName = replacedName
 	row.enchantLoss = (enchantLoss == true)
+	row.replacedBasePower = replacedBasePower or 0
+	row.replacedEnchantPower = replacedEnchantPower or 0
 	row.costPerPower = nil
 	finalizeCandidateRow(row, stats, sk)
 	row.substatsText = nil
@@ -2862,7 +3348,7 @@ local function processStage1AItem(st, item)
 		stats, rec = parseItemStatsDirect(lnk, iid, sfx, effIlvl, false)
 	end
 	local totalP, baseP, schoolP, otherMax = computeSchoolPowerFast(stats, st.schoolKey, equipLoc, subClassID)
-	local delta, targetSlotID, replacedName, enchantLoss =
+	local delta, targetSlotID, replacedName, enchantLoss, replacedBasePower, replacedEnchantPower =
 		computeDeltaFromSpec(st.slotDeltaSpec, equipLoc, totalP, iid)
 	local dispName, sfxName
 	if sfx ~= 0 then
@@ -2907,6 +3393,8 @@ local function processStage1AItem(st, item)
 		targetSlotID = targetSlotID,
 		replacedName = replacedName,
 		enchantLoss = enchantLoss == true,
+		replacedBasePower = replacedBasePower or 0,
+		replacedEnchantPower = replacedEnchantPower or 0,
 		setID = setID,
 		variantCount = st.variantCountByItem[iid] or 1,
 		allowClass = allowClass,
@@ -3062,7 +3550,7 @@ local function processStage1BRecipe(st, r)
 						local matchedAH = st.ahByVariantKey[vKey] or st.ahByItemSuffix[isKey]
 						local rollLink = buildLinkForCandidate(outID, infoIlvl, sfxID, dataMod, st.fnBuildLink)
 						local dispName, sfxName = buildDisplayName(infoName, sfxID, dataMod, st.fnGetSuffixName)
-						local delta, targetSlotID, replacedName, enchantLoss =
+						local delta, targetSlotID, replacedName, enchantLoss, replacedBasePower, replacedEnchantPower =
 							computeDeltaFromSpec(st.slotDeltaSpec, equipLoc, sfxTotalP, outID)
 						local row = finalizeCandidateRow({
 							key = rollKey,
@@ -3104,6 +3592,8 @@ local function processStage1BRecipe(st, r)
 							targetSlotID = targetSlotID,
 							replacedName = replacedName,
 							enchantLoss = enchantLoss == true,
+							replacedBasePower = replacedBasePower or 0,
+							replacedEnchantPower = replacedEnchantPower or 0,
 							setID = infoSetID,
 							variantCount = st.variantCountByItem[outID] or 0,
 							allowClass = infoAllowClass,
@@ -3156,7 +3646,7 @@ local function processStage1BRecipe(st, r)
 			local vKey = outIDStr
 			local isDupAH = (existingAH ~= nil and isCamp)
 			local rowKey = isDupAH and (vKey .. ":favor") or vKey
-			local delta, targetSlotID, replacedName, enchantLoss =
+			local delta, targetSlotID, replacedName, enchantLoss, replacedBasePower, replacedEnchantPower =
 				computeDeltaFromSpec(st.slotDeltaSpec, equipLoc, baseTotalP, outID)
 			local row = finalizeCandidateRow({
 				key = rowKey,
@@ -3194,6 +3684,8 @@ local function processStage1BRecipe(st, r)
 				targetSlotID = targetSlotID,
 				replacedName = replacedName,
 				enchantLoss = enchantLoss == true,
+				replacedBasePower = replacedBasePower or 0,
+				replacedEnchantPower = replacedEnchantPower or 0,
 				setID = infoSetID,
 				variantCount = st.variantCountByItem[outID] or 0,
 				allowClass = infoAllowClass,
@@ -3272,7 +3764,7 @@ local function processStage1CItem(st, iid, rec)
 	end
 	local isBoP = (rec.bop == true) or (ns.ITEM_BOP and ns.ITEM_BOP[iid] == true) or false
 	local lnk = "item:" .. vKey
-	local delta, targetSlotID, replacedName, enchantLoss =
+	local delta, targetSlotID, replacedName, enchantLoss, replacedBasePower, replacedEnchantPower =
 		computeDeltaFromSpec(st.slotDeltaSpec, equipLoc, totalP, iid)
 	local vendorCost = nil
 	local nsItem = ns.ITEMS and ns.ITEMS[iid]
@@ -3356,6 +3848,8 @@ local function processStage1CItem(st, iid, rec)
 		targetSlotID = targetSlotID,
 		replacedName = replacedName,
 		enchantLoss = enchantLoss == true,
+		replacedBasePower = replacedBasePower or 0,
+		replacedEnchantPower = replacedEnchantPower or 0,
 		setID = rec.setID or 0,
 		variantCount = st.variantCountByItem[iid] or 0,
 		allowClass = rec.allowClass,
@@ -3482,7 +3976,8 @@ local function createBuildState(ctx, skipCollapse)
 		charKey = charKey,
 		bestPricePerFavor = bestPricePerFavor,
 		equippedState = equippedState,
-		slotDeltaSpec = buildEquippedDeltaSpec(equippedState, classFile, playerLevel),
+		includeEnchants = (ctx.includeEnchants == true),
+		slotDeltaSpec = buildEquippedDeltaSpec(equippedState, classFile, playerLevel, ctx.includeEnchants == true),
 		wishlist = wishlist,
 		hasWishlist = (next(wishlist) ~= nil),
 		rawCursor = rawCursor,
@@ -3540,6 +4035,7 @@ local function finishBuildResult(st)
 		wearScope = st.builtWearScope,
 		_builtWearScope = st.builtWearScope,
 		playerClass = st.classFile,
+		includeEnchants = st.includeEnchants == true,
 		equipDeltaEpoch = 1,
 		summary = {
 			totalRows = #st.rows,
@@ -3553,6 +4049,7 @@ local function finishBuildResult(st)
 			econKey = st.econKey or "",
 			wearScope = st.builtWearScope,
 			playerClass = st.classFile,
+			includeEnchants = st.includeEnchants == true,
 		},
 	}
 end
@@ -4751,7 +5248,7 @@ local function buildSetRowsImpl(schoolKey, equippedState, ctx)
 				local stats = (rec and rec.stats) or EMPTY_TABLE
 				local totalP, baseP, schoolP, otherMax =
 					ArmoryEngine.ComputeSchoolPowerValues(stats, sk, info.equipLoc, info.subClassID)
-				local delta = computeSlotDeltaFromEquipped(info.equipLoc, totalP, eq, pid, classFile or eq.classFile, nil, playerLevel)
+				local delta = computeSlotDeltaFromEquipped(info.equipLoc, totalP, eq, pid, classFile or eq.classFile, nil, playerLevel, ctx.includeEnchants == true)
 				local isWorn = wornIDs[pid] == true
 				if isWorn then wornCount = wornCount + 1 end
 				basePowerSum = basePowerSum + baseP
@@ -5250,6 +5747,18 @@ do
 		PALADIN = "Paladin",
 	}
 
+	local CLASS_FILE_BY_NAME = {}
+	for cf, displayName in pairs(CLASS_DISPLAY_NAMES) do
+		CLASS_FILE_BY_NAME[string_lower(displayName)] = cf
+	end
+
+	local HEALER_CLASSES = {
+		PRIEST  = true,
+		DRUID   = true,
+		SHAMAN  = true,
+		PALADIN = true,
+	}
+
 	local RESOURCE_META = {
 		[0] = {
 			powerType = 0,
@@ -5457,11 +5966,27 @@ do
 		return nil
 	end
 
+	local function readDefenseLive()
+		if type(_G.UnitDefense) ~= "function" then
+			return nil, nil
+		end
+		local ok, baseDef, bonusDef = pcall(_G.UnitDefense, "player")
+		if not ok then
+			return nil, nil
+		end
+		local nBase = finiteNumber(baseDef, true)
+		if not nBase then
+			return nil, nil
+		end
+		local nBonus = finiteNumber(bonusDef, true) or 0
+		return math_max(0, roundInt(nBase + nBonus)), roundInt(nBonus)
+	end
+
 	local function sumEquippedGearStats(equippedState)
 		local sum = {
 			str = 0, agi = 0, sta = 0, int = 0, spi = 0,
 			sp = 0, shadow = 0, fire = 0, frost = 0, arcane = 0, nature = 0, holy = 0, heal = 0,
-			ap = 0, rap = 0, armor = 0, crit = 0, hit = 0,
+			ap = 0, rap = 0, armor = 0, crit = 0, hit = 0, def = 0,
 		}
 		if not readable(equippedState) or type(equippedState) ~= "table" then
 			return sum
@@ -5488,17 +6013,222 @@ do
 		return sum
 	end
 
+	local function formatHitPct(v)
+		local n = finiteNumber(v, true) or 0
+		if math_abs(n - roundInt(n)) < 0.05 then
+			local iv = roundInt(n)
+			return (iv >= 0 and "+" or "") .. tostring(iv) .. "%"
+		end
+		return (n >= 0 and "+" or "") .. string_format("%.1f%%", n)
+	end
+
+	local function resolveCombatRole(sk)
+		if sk == "tank" then
+			return "tank", "Tank"
+		elseif sk == "ranged" then
+			return "ranged", "Ranged"
+		elseif sk == "melee" then
+			return "melee", "Melee"
+		elseif sk == "healing" then
+			return "healer", "Healer"
+		end
+		return "caster", "Caster"
+	end
+
+	local function pushSummaryLine(lines, label, value, colorKey)
+		lines[#lines + 1] = {
+			label = label,
+			value = value,
+			colorKey = colorKey or "default",
+		}
+	end
+
+	local function buildCombatSummary(role, sk, classFile, combat, crit, attributes, hasLiveRAP, hasLiveDefense)
+		local cf = (type(classFile) == "string" and classFile ~= "") and string_upper(classFile) or ""
+		local isHealerClass = (HEALER_CLASSES[cf] == true)
+		local spBySchool = (type(combat.spellBySchool) == "table") and combat.spellBySchool or EMPTY_TABLE
+		local minSP = nil
+		for i = 1, #SPELL_SCHOOL_INDICES do
+			local v = finiteNumber(spBySchool[SPELL_SCHOOL_INDICES[i].key], true) or 0
+			if minSP == nil or v < minSP then
+				minSP = v
+			end
+		end
+		minSP = minSP or 0
+
+		local maxSP = finiteNumber(combat.maxSpellPower, true) or 0
+		local spellPower = finiteNumber(combat.spellPower, true) or 0
+		local healingPower = finiteNumber(combat.healingPower, true) or 0
+		local attackPower = finiteNumber(combat.attackPower, true) or 0
+		local rangedAttackPower = finiteNumber(combat.rangedAttackPower, true) or 0
+		local armor = finiteNumber(combat.armor, true) or 0
+		local defense = finiteNumber(combat.defense, true) or 0
+		local meleeHit = finiteNumber(combat.meleeHit, true) or 0
+		local spellHit = finiteNumber(combat.spellHit, true) or 0
+		local spSchoolName = (type(combat.spSchoolName) == "string" and combat.spSchoolName ~= "") and combat.spSchoolName or "Spell"
+
+		local critVal = (type(crit) == "table" and finiteNumber(crit.value, true)) or 0
+		local critText = (type(crit) == "table" and type(crit.text) == "string" and crit.text ~= "")
+			and crit.text or (tostring(roundInt(critVal)) .. "%")
+		local critExact = (type(crit) == "table" and type(crit.exactText) == "string" and crit.exactText ~= "")
+			and crit.exactText or string_format("%.2f%%", critVal)
+		local critLabel = (type(crit) == "table" and type(crit.schoolLabel) == "string" and crit.schoolLabel ~= "")
+			and crit.schoolLabel or "Spell"
+
+		local staTotal = (type(attributes) == "table" and type(attributes.sta) == "table" and finiteNumber(attributes.sta.total, true)) or 0
+
+		local metrics
+		local lines = {}
+
+		if role == "tank" then
+			metrics = {
+				{ key = "sta",   label = "Stamina",      shortLabel = "Sta",   value = staTotal,    valueText = tostring(staTotal) },
+				{ key = "armor", label = "Armor",        shortLabel = "Armor", value = armor,       valueText = tostring(armor) },
+				{ key = "def",   label = "Defense",      shortLabel = "Def",   value = defense,     valueText = tostring(defense) },
+				{ key = "ap",    label = "Attack Power", shortLabel = "AP",    value = attackPower, valueText = tostring(attackPower) },
+			}
+			pushSummaryLine(lines, "Stamina", tostring(staTotal), "stamina")
+			pushSummaryLine(lines, "Armor", tostring(armor), "armor")
+			pushSummaryLine(lines, "Defense", tostring(defense), "defense")
+			pushSummaryLine(lines, "Melee Attack Power", tostring(attackPower), "physical")
+			if critVal > 0 then
+				pushSummaryLine(lines, "Melee Crit", critExact, "crit")
+			end
+			if meleeHit ~= 0 then
+				pushSummaryLine(lines, "Melee Hit", formatHitPct(meleeHit), "hit")
+			end
+			if isHealerClass and maxSP > 0 then
+				pushSummaryLine(lines, "Spell Power (" .. spSchoolName .. ")", tostring(maxSP), "spell")
+			end
+		elseif role == "ranged" then
+			local hitStr = formatHitPct(meleeHit)
+			metrics = {
+				{ key = "rap",   label = "Ranged AP",   shortLabel = "RAP",   value = rangedAttackPower, valueText = tostring(rangedAttackPower) },
+				{ key = "crit",  label = "Ranged Crit", shortLabel = "Crit",  value = critVal,           valueText = critText },
+				{ key = "hit",   label = "Ranged Hit",  shortLabel = "Hit",   value = meleeHit,          valueText = hitStr },
+				{ key = "armor", label = "Armor",       shortLabel = "Armor", value = armor,             valueText = tostring(armor) },
+			}
+			pushSummaryLine(lines, "Ranged Attack Power", tostring(rangedAttackPower), "physical")
+			pushSummaryLine(lines, "Ranged Crit", critExact, "crit")
+			pushSummaryLine(lines, "Ranged Hit", hitStr, "hit")
+			if attackPower > 0 then
+				pushSummaryLine(lines, "Melee Attack Power", tostring(attackPower), "physical")
+			end
+			pushSummaryLine(lines, "Armor", tostring(armor), "armor")
+		elseif role == "melee" then
+			local hitStr = formatHitPct(meleeHit)
+			metrics = {
+				{ key = "ap",    label = "Attack Power", shortLabel = "AP",    value = attackPower, valueText = tostring(attackPower) },
+				{ key = "crit",  label = "Melee Crit",   shortLabel = "Crit",  value = critVal,     valueText = critText },
+				{ key = "hit",   label = "Melee Hit",    shortLabel = "Hit",   value = meleeHit,    valueText = hitStr },
+				{ key = "armor", label = "Armor",        shortLabel = "Armor", value = armor,       valueText = tostring(armor) },
+			}
+			pushSummaryLine(lines, "Melee Attack Power", tostring(attackPower), "physical")
+			pushSummaryLine(lines, "Melee Crit", critExact, "crit")
+			pushSummaryLine(lines, "Melee Hit", hitStr, "hit")
+			if hasLiveRAP and rangedAttackPower > 0 then
+				pushSummaryLine(lines, "Ranged Attack Power", tostring(rangedAttackPower), "physical")
+			end
+			pushSummaryLine(lines, "Armor", tostring(armor), "armor")
+			if hasLiveDefense and defense > 0 then
+				pushSummaryLine(lines, "Defense", tostring(defense), "defense")
+			end
+			if isHealerClass and maxSP > 0 then
+				pushSummaryLine(lines, "Spell Power (" .. spSchoolName .. ")", tostring(maxSP), "spell")
+			end
+		elseif role == "healer" then
+			metrics = {
+				{ key = "heal",  label = "Healing Power", shortLabel = "Heal",  value = healingPower, valueText = tostring(healingPower) },
+				{ key = "sp",    label = "Spell Power",   shortLabel = "SP",    value = maxSP,        valueText = tostring(maxSP) },
+				{ key = "crit",  label = "Spell Crit",    shortLabel = "Crit",  value = critVal,      valueText = critText },
+				{ key = "armor", label = "Armor",         shortLabel = "Armor", value = armor,        valueText = tostring(armor) },
+			}
+			pushSummaryLine(lines, "Healing Power", tostring(healingPower), "heal")
+			if maxSP > 0 then
+				pushSummaryLine(lines, "Spell Power (" .. spSchoolName .. ")", tostring(maxSP), "spell")
+			end
+			pushSummaryLine(lines, "Spell Crit", critExact, "crit")
+			if spellHit ~= 0 then
+				pushSummaryLine(lines, "Spell Hit", formatHitPct(spellHit), "hit")
+			end
+			pushSummaryLine(lines, "Armor", tostring(armor), "armor")
+		else
+			local isSpecificSchool = (CONST.SPELL_SCHOOL_SET[sk] == true)
+			local displaySP = isSpecificSchool and spellPower or maxSP
+			local schoolMeta = isSpecificSchool and ArmoryEngine.SCHOOL_BY_KEY[sk] or nil
+			local spTitle = (schoolMeta and schoolMeta.label) or spSchoolName
+			local hitStr = formatHitPct(spellHit)
+			metrics = {
+				{ key = "sp",    label = spTitle .. " Power", shortLabel = "SP",    value = displaySP, valueText = tostring(displaySP) },
+				{ key = "crit",  label = critLabel .. " Crit", shortLabel = "Crit", value = critVal,   valueText = critText },
+				{ key = "hit",   label = "Spell Hit",         shortLabel = "Hit",   value = spellHit,  valueText = hitStr },
+				{ key = "armor", label = "Armor",             shortLabel = "Armor", value = armor,     valueText = tostring(armor) },
+			}
+			if isSpecificSchool then
+				pushSummaryLine(lines, "Spell Power (" .. spTitle .. ")", tostring(spellPower), "spell")
+				if minSP > 0 and spellPower > minSP then
+					pushSummaryLine(lines, "Base Spell Power", tostring(minSP), "spell")
+				end
+				for i = 1, #SPELL_SCHOOL_INDICES do
+					local entry = SPELL_SCHOOL_INDICES[i]
+					if entry.key ~= sk then
+						local v = finiteNumber(spBySchool[entry.key], true) or 0
+						if v > minSP then
+							pushSummaryLine(lines, "Spell Power (" .. entry.label .. ")", tostring(v), "spell")
+						end
+					end
+				end
+			else
+				if maxSP > 0 and minSP > 0 and minSP ~= maxSP then
+					pushSummaryLine(lines, "Base Spell Power", tostring(minSP), "spell")
+				end
+				pushSummaryLine(lines, "Spell Power (" .. spSchoolName .. ")", tostring(maxSP), "spell")
+			end
+			if isHealerClass and healingPower > 0 then
+				pushSummaryLine(lines, "Healing Power", tostring(healingPower), "heal")
+			end
+			pushSummaryLine(lines, "Spell Crit (" .. critLabel .. ")", critExact, "crit")
+			pushSummaryLine(lines, "Spell Hit", hitStr, "hit")
+			pushSummaryLine(lines, "Armor", tostring(armor), "armor")
+			if attackPower > 0 then
+				pushSummaryLine(lines, "Melee Attack Power", tostring(attackPower), "physical")
+			end
+		end
+
+		local textParts = {}
+		for i = 1, #metrics do
+			local m = metrics[i]
+			textParts[i] = m.shortLabel .. " " .. m.valueText
+		end
+		local summaryText = table_concat(textParts, " | ")
+
+		local tooltipLines = {}
+		for i = 1, #lines do
+			tooltipLines[i] = lines[i].label .. ": " .. lines[i].value
+		end
+
+		return metrics, summaryText, lines, tooltipLines
+	end
+
 	local function buildAttrTooltipLines(attr, desc)
 		local lines = {}
-		local detail = "Total: " .. tostring(attr.total) .. " (Base: " .. tostring(attr.base)
-		if attr.posBuff > 0 then
-			detail = detail .. ", Bonus: +" .. tostring(attr.posBuff)
+		local total = attr.total or 0
+		local base = attr.base or total
+		local pos = attr.posBuff or 0
+		local neg = attr.negBuff or 0
+		if pos > 0 or neg < 0 or base ~= total then
+			local detail = "Total: " .. tostring(total) .. " (Base: " .. tostring(base)
+			if pos > 0 then
+				detail = detail .. ", Bonus: +" .. tostring(pos)
+			end
+			if neg < 0 then
+				detail = detail .. ", Penalty: " .. tostring(neg)
+			end
+			detail = detail .. ")"
+			lines[1] = detail
+		else
+			lines[1] = "Total: " .. tostring(total)
 		end
-		if attr.negBuff < 0 then
-			detail = detail .. ", Penalty: " .. tostring(attr.negBuff)
-		end
-		detail = detail .. ")"
-		lines[1] = detail
 		lines[2] = desc
 		return lines
 	end
@@ -5528,6 +6258,9 @@ do
 					classFile = string_upper(cFile)
 				end
 			end
+		end
+		if classFile == "" and className ~= "" then
+			classFile = CLASS_FILE_BY_NAME[string_lower(className)] or ""
 		end
 		if className == "" and classFile ~= "" then
 			className = CLASS_DISPLAY_NAMES[classFile] or ""
@@ -5678,6 +6411,9 @@ do
 		local liveArmor = readArmorLive()
 		if liveArmor ~= nil then hasLive = true end
 
+		local liveDefense, liveDefenseBonus = readDefenseLive()
+		if liveDefense ~= nil then hasLive = true end
+
 		local liveMeleeHit = nil
 		if type(_G.GetHitModifier) == "function" then
 			local okMH, mh = pcall(_G.GetHitModifier)
@@ -5700,7 +6436,8 @@ do
 		local gear = nil
 		if not hasLive or not anyLiveAttr or liveHealthMax == nil or liveResourceMax == nil
 			or not anyLiveSP or liveHealPower == nil or liveAP == nil or liveRAP == nil
-			or liveArmor == nil or liveMeleeHit == nil or liveSpellHit == nil then
+			or liveArmor == nil or liveMeleeHit == nil or liveSpellHit == nil
+			or (sk == "tank" and liveDefense == nil) then
 			gear = sumEquippedGearStats(eq)
 		end
 
@@ -5762,17 +6499,18 @@ do
 		-- Finalize Critical Strike
 		local divs = ArmoryEngine.COMBAT_RATING_DIVISORS
 		local fallbackCrit = 3.0 + ((gear and (gear.crit or 0) or 0) / divs.crit)
+		local isPhysicalSchool = (sk == "melee" or sk == "ranged" or sk == "tank")
 		local meleeCrit = liveMeleeCrit
 		if meleeCrit == nil then
-			meleeCrit = hasLive and 0 or round2(fallbackCrit)
+			meleeCrit = (not hasLive or isPhysicalSchool) and round2(fallbackCrit) or 0
 		end
 		local rangedCrit = liveRangedCrit
 		if rangedCrit == nil then
-			rangedCrit = meleeCrit
+			rangedCrit = (sk == "ranged" or not hasLive) and meleeCrit or 0
 		end
 		local spellCrit = liveMaxSpellCrit
 		if spellCrit == nil then
-			spellCrit = hasLive and meleeCrit or round2(fallbackCrit)
+			spellCrit = (not hasLive or not isPhysicalSchool) and round2(fallbackCrit) or 0
 		end
 
 		local activeCrit = spellCrit
@@ -5886,9 +6624,22 @@ do
 			armor = math_max(0, roundInt((gear and (gear.armor or 0) or 0) + (attributes.agi.total * 2)))
 		end
 
+		local defense
+		local defenseBonus
+		if liveDefense ~= nil then
+			defense = liveDefense
+			defenseBonus = liveDefenseBonus or 0
+		else
+			defense = math_max(0, roundInt(gear and (gear.def or 0) or 0))
+			defenseBonus = defense
+		end
+
 		local fallbackHit = gear and round1((gear.hit or 0) / divs.hit) or 0
 		local meleeHit = (liveMeleeHit ~= nil) and liveMeleeHit or fallbackHit
 		local spellHit = (liveSpellHit ~= nil) and liveSpellHit or fallbackHit
+
+		local role, roleLabel = resolveCombatRole(sk)
+		local activeHit = isPhysicalSchool and meleeHit or spellHit
 
 		local combat = {
 			spellPower = spellPower,
@@ -5898,10 +6649,25 @@ do
 			attackPower = attackPower,
 			rangedAttackPower = rangedAttackPower,
 			armor = armor,
+			defense = defense,
+			defenseBonus = defenseBonus,
 			meleeHit = meleeHit,
 			spellHit = spellHit,
+			activeHit = activeHit,
+			activeHitText = formatHitPct(activeHit),
 			spellBySchool = spBySchool,
+			role = role,
+			roleLabel = roleLabel,
 		}
+
+		local summaryMetrics, summaryText, summaryLines, combatTooltipLines = buildCombatSummary(
+			role, sk, classFile, combat, crit, attributes,
+			(liveRAP ~= nil), (liveDefense ~= nil)
+		)
+		combat.summaryMetrics = summaryMetrics
+		combat.summaryText = summaryText
+		combat.summaryLines = summaryLines
+		combat.tooltipLines = combatTooltipLines
 
 		-- Build ordered 8-tile array matching Image 2 (2 cols x 4 rows):
 		-- 1:Health, 2:Resource, 3:Strength, 4:Intellect, 5:Agility, 6:Stamina, 7:Critical Strike, 8:Spirit
@@ -5911,11 +6677,17 @@ do
 		if health.mod ~= 0 then
 			local sign = (health.mod > 0) and "+" or ""
 			healthLines[#healthLines + 1] = "Base: " .. tostring(health.base) .. " | Stamina Bonus: " .. sign .. tostring(health.mod)
+		elseif attributes.sta.total > 0 then
+			healthLines[#healthLines + 1] = "Stamina: " .. tostring(attributes.sta.total) .. " (+10 Health per Stamina)"
 		else
 			healthLines[#healthLines + 1] = "Stamina increases maximum Health (+10 per point)."
 		end
-		if combat.armor > 0 then
+		if combat.armor > 0 and combat.defense > 0 then
+			healthLines[#healthLines + 1] = "Armor: " .. tostring(combat.armor) .. " | Defense: " .. tostring(combat.defense)
+		elseif combat.armor > 0 then
 			healthLines[#healthLines + 1] = "Armor: " .. tostring(combat.armor)
+		elseif combat.defense > 0 then
+			healthLines[#healthLines + 1] = "Defense: " .. tostring(combat.defense)
 		end
 
 		local resLines = {
@@ -5926,15 +6698,50 @@ do
 		elseif resMeta.key == "energy" then
 			resLines[2] = "Regenerates automatically over time for abilities."
 		else
-			resLines[2] = "Intellect increases maximum Mana and spell critical strike."
+			if attributes.int.total > 0 then
+				resLines[2] = "Intellect: " .. tostring(attributes.int.total) .. " (increases Max Mana and Spell Crit)"
+			else
+				resLines[2] = "Intellect increases maximum Mana and spell critical strike."
+			end
+			if attributes.spi.total > 0 then
+				resLines[#resLines + 1] = "Spirit: " .. tostring(attributes.spi.total) .. " (increases Mana regeneration)"
+			end
 		end
 
 		local critLines = {
 			"Active (" .. crit.schoolLabel .. "): " .. crit.exactText,
-			"Spell Crit: " .. string_format("%.2f%%", crit.spell),
-			"Melee Crit: " .. string_format("%.2f%%", crit.melee),
-			"Ranged Crit: " .. string_format("%.2f%%", crit.ranged),
 		}
+		if not isPhysicalSchool then
+			if liveMaxSpellCrit ~= nil and crit.spell > 0 and math_abs(crit.spell - crit.value) >= 0.01 then
+				critLines[#critLines + 1] = "Highest Spell Crit: " .. string_format("%.2f%%", crit.spell)
+			end
+			if liveMeleeCrit ~= nil and crit.melee > 0 then
+				critLines[#critLines + 1] = "Melee Crit: " .. string_format("%.2f%%", crit.melee)
+			end
+			if liveRangedCrit ~= nil and crit.ranged > 0 and math_abs(crit.ranged - crit.melee) >= 0.01 then
+				critLines[#critLines + 1] = "Ranged Crit: " .. string_format("%.2f%%", crit.ranged)
+			end
+		else
+			if sk == "ranged" then
+				if liveMeleeCrit ~= nil and crit.melee > 0 then
+					critLines[#critLines + 1] = "Melee Crit: " .. string_format("%.2f%%", crit.melee)
+				end
+			else
+				if liveRangedCrit ~= nil and crit.ranged > 0 then
+					critLines[#critLines + 1] = "Ranged Crit: " .. string_format("%.2f%%", crit.ranged)
+				end
+			end
+			if liveMaxSpellCrit ~= nil and crit.spell > 0 then
+				critLines[#critLines + 1] = "Spell Crit: " .. string_format("%.2f%%", crit.spell)
+			end
+		end
+		if #critLines < 2 then
+			if isPhysicalSchool then
+				critLines[2] = "Increases critical strike chance for " .. string_lower(crit.schoolLabel) .. " attacks."
+			else
+				critLines[2] = "Increases critical strike chance for " .. string_lower(crit.schoolLabel) .. " spells."
+			end
+		end
 
 		local tiles = {
 			{
@@ -6022,6 +6829,9 @@ do
 		return {
 			source = hasLive and "live" or "fallback",
 			schoolKey = sk,
+			classFile = classFile or "",
+			role = role,
+			roleLabel = roleLabel,
 			powerType = resMeta.powerType,
 			resourceKey = resMeta.key,
 			resourceLabel = resMeta.label,
@@ -6033,5 +6843,39 @@ do
 			combat = combat,
 			tiles = tiles,
 		}
+	end
+
+	function ArmoryEngine.BuildCombatSummaryLines(statsOrCombat, schoolKey, classFile)
+		if type(statsOrCombat) ~= "table" then
+			return {}
+		end
+		if type(statsOrCombat.combat) == "table" then
+			if type(statsOrCombat.combat.summaryLines) == "table" then
+				return statsOrCombat.combat.summaryLines
+			end
+			local sk = (type(schoolKey) == "string" and schoolKey ~= "")
+				and string_lower(schoolKey) or (statsOrCombat.schoolKey or "all_sp")
+			local cf = (type(classFile) == "string" and classFile ~= "")
+				and string_upper(classFile) or (statsOrCombat.classFile or "")
+			local role = resolveCombatRole(sk)
+			local _, _, lines = buildCombatSummary(
+				role, sk, cf, statsOrCombat.combat, statsOrCombat.crit, statsOrCombat.attributes,
+				(finiteNumber(statsOrCombat.combat.rangedAttackPower, true) or 0) > 0,
+				(finiteNumber(statsOrCombat.combat.defense, true) or 0) > 0
+			)
+			return lines
+		end
+		if type(statsOrCombat.summaryLines) == "table" then
+			return statsOrCombat.summaryLines
+		end
+		local sk = (type(schoolKey) == "string" and schoolKey ~= "") and string_lower(schoolKey) or "all_sp"
+		local cf = (type(classFile) == "string" and classFile ~= "") and string_upper(classFile) or ""
+		local role = resolveCombatRole(sk)
+		local _, _, lines = buildCombatSummary(
+			role, sk, cf, statsOrCombat, nil, nil,
+			(finiteNumber(statsOrCombat.rangedAttackPower, true) or 0) > 0,
+			(finiteNumber(statsOrCombat.defense, true) or 0) > 0
+		)
+		return lines
 	end
 end

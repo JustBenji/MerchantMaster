@@ -1479,6 +1479,8 @@ def build_scene_html(scene: dict, tex_cache: TextureCache, font_face_css: str = 
 
         if clip:
             cx, cy, cw, ch = float(clip["x"]), float(clip["y"]), float(clip["w"]), float(clip["h"])
+            if cw <= 0 or ch <= 0:
+                continue
             scene_body.append(
                 f'<div style="position:absolute;left:{cx:.2f}px;top:{cy:.2f}px;width:{cw:.2f}px;height:{ch:.2f}px;overflow:hidden;">{el}</div>'
             )

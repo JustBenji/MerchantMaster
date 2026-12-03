@@ -1,8 +1,8 @@
-"""Build crisp 32-bit BGRA Armory stat badge & slot border .tga assets for MerchantMaster.
+"""Build crisp 32-bit BGRA Armory stat badge, slot border & enchant socket .tga assets for MerchantMaster.
 
 Copyright (c) MerchantMaster Contributors. All Rights Reserved.
 
-Outputs 12 uncompressed 32-bit BGRA .tga files (image_type=2, bpp=32,
+Outputs 13 uncompressed 32-bit BGRA .tga files (image_type=2, bpp=32,
 descriptor=0x08 bottom-left origin, TGA 2.0 footer) into Assets/armory/:
   - 11 monochrome white (#FFFFFF, transparent outside) 128x128 vector icons
     rasterized from clean-room SVG via headless Google Chrome <canvas>:
@@ -11,6 +11,8 @@ descriptor=0x08 bottom-left origin, TGA 2.0 footer) into Assets/armory/:
       stat_sta.tga, stat_crit.tga, stat_spi.tga
   - 1 pure white 64x64 crisp 3px outer square border (pixel-exact procedural):
       slot_border.tga
+  - 1 pure white 64x64 crisp thin circular ring (r=27, stroke=4.5, supersampled):
+      enchant_socket.tga
 
 Usage:
   python tools/build_armory_assets.py
@@ -37,6 +39,9 @@ TGA_FOOTER = b"\x00" * 8 + b"TRUEVISION-XFILE.\x00"
 ICON_SIZE = 128
 SLOT_BORDER_SIZE = 64
 SLOT_BORDER_PX = 3
+ENCHANT_SOCKET_SIZE = 64
+ENCHANT_SOCKET_RADIUS = 27.0
+ENCHANT_SOCKET_STROKE = 4.5
 
 
 def find_chrome_exe(override: Path | None = None) -> Path | None:
@@ -144,9 +149,9 @@ ARMORY_SVGS: dict[str, str] = {
         '<rect x="53" y="111" width="22" height="8" rx="4"/>'
         "</g>"
     ),
-    # Dynamic paw print: big main pad + 4 toe beans tilted slightly clockwise (Agility)
+    # Dynamic paw print: big main pad + 4 toe beans tilted slightly clockwise, optically centered (Agility)
     "stat_agi": (
-        '<g fill="#FFFFFF" transform="rotate(22 64 64)">'
+        '<g fill="#FFFFFF" transform="translate(-4.5 2.5) rotate(22 64 64)">'
         '<path d="M64 56 '
         "C48 56 32 72 31 87 "
         "C30 100 41 106 51 102 "
@@ -192,7 +197,10 @@ ARMORY_SVGS: dict[str, str] = {
 
 EXPECTED_FILES: list[tuple[str, int, int]] = [
     (f"{name}.tga", ICON_SIZE, ICON_SIZE) for name in ARMORY_SVGS
-] + [("slot_border.tga", SLOT_BORDER_SIZE, SLOT_BORDER_SIZE)]
+] + [
+    ("slot_border.tga", SLOT_BORDER_SIZE, SLOT_BORDER_SIZE),
+    ("enchant_socket.tga", ENCHANT_SOCKET_SIZE, ENCHANT_SOCKET_SIZE),
+]
 
 
 def write_tga_white_alpha(path: Path, width: int, height: int, top_down_alphas: list[int]) -> None:
@@ -227,6 +235,50 @@ def render_slot_border_alphas() -> list[int]:
         for x in range(size):
             if edge_y or x < b or x >= size - b:
                 alphas[row_off + x] = 255
+    return alphas
+
+
+def render_enchant_socket_alphas() -> list[int]:
+    """64x64 crisp monochrome white thin circular ring (r=27, stroke=4.5, 16x16 supersampled).
+
+    alpha=0 outside the ring and inside the circular cutout; alpha=255 along the
+    ring core with smooth subpixel anti-aliased edges and exact 8-way symmetry.
+    """
+    size = ENCHANT_SOCKET_SIZE
+    cx = cy = size / 2.0
+    half_sw = ENCHANT_SOCKET_STROKE / 2.0
+    r_in = ENCHANT_SOCKET_RADIUS - half_sw
+    r_out = ENCHANT_SOCKET_RADIUS + half_sw
+    r_in_sq = r_in * r_in
+    r_out_sq = r_out * r_out
+    sub = 16
+    inv_sub = 1.0 / sub
+    inv_samples = 1.0 / (sub * sub)
+    sub_offsets = [(i + 0.5) * inv_sub for i in range(sub)]
+
+    alphas = [0] * (size * size)
+    for y in range(size):
+        row_off = y * size
+        dy_c = y + 0.5 - cy
+        for x in range(size):
+            dx_c = x + 0.5 - cx
+            dist_c = math.hypot(dx_c, dy_c)
+            if dist_c <= r_in - 1.0 or dist_c >= r_out + 1.0:
+                continue
+            if r_in + 1.0 <= dist_c <= r_out - 1.0:
+                alphas[row_off + x] = 255
+                continue
+            hits = 0
+            for oy in sub_offsets:
+                sy = y + oy - cy
+                sy2 = sy * sy
+                for ox in sub_offsets:
+                    sx = x + ox - cx
+                    d2 = sx * sx + sy2
+                    if r_in_sq <= d2 <= r_out_sq:
+                        hits += 1
+            if hits:
+                alphas[row_off + x] = round(hits * inv_samples * 255.0)
     return alphas
 
 
@@ -427,7 +479,7 @@ def verify_tga_file(path: Path, expected_w: int, expected_h: int) -> tuple[int, 
     if max_alpha == 0:
         raise ValueError(f"{path.name}: completely empty alpha channel")
 
-    # Verify slot_border exact 2px border & transparent interior invariant
+    # Verify slot_border exact 3px border & transparent interior invariant
     if path.name == "slot_border.tga":
         for y_tga in range(h):
             y_src = h - 1 - y_tga
@@ -440,6 +492,32 @@ def verify_tga_file(path: Path, expected_w: int, expected_h: int) -> tuple[int, 
                     raise ValueError(
                         f"{path.name}: border pixel mismatch at ({x},{y_src}): alpha={a} != {expected_a}"
                     )
+
+    # Verify enchant_socket circular ring invariants (transparent outer/inner, solid ring, 4-way symmetry)
+    if path.name == "enchant_socket.tga":
+        def alpha_at(x: int, y_src: int) -> int:
+            y_tga = h - 1 - y_src
+            return px[(y_tga * w + x) * 4 + 3]
+
+        cx = w / 2.0
+        cy = h / 2.0
+        for y_src in range(h):
+            for x in range(w):
+                a = alpha_at(x, y_src)
+                if x == 0 or x == w - 1 or y_src == 0 or y_src == h - 1:
+                    if a != 0:
+                        raise ValueError(f"{path.name}: non-zero outer edge pixel at ({x},{y_src}): alpha={a}")
+                d = math.hypot(x + 0.5 - cx, y_src + 0.5 - cy)
+                if d <= 20.0 and a != 0:
+                    raise ValueError(f"{path.name}: non-zero inner cutout pixel at ({x},{y_src}): alpha={a}")
+                if a != alpha_at(w - 1 - x, y_src) or a != alpha_at(x, h - 1 - y_src):
+                    raise ValueError(f"{path.name}: symmetry mismatch at ({x},{y_src})")
+
+        for sx, sy in ((32, 5), (32, 58), (5, 32), (58, 32)):
+            if alpha_at(sx, sy) != 255:
+                raise ValueError(
+                    f"{path.name}: cardinal ring pixel ({sx},{sy}) alpha={alpha_at(sx, sy)} != 255"
+                )
 
     return w, h, max_alpha, len(data)
 
@@ -473,6 +551,12 @@ def main() -> int:
             SLOT_BORDER_SIZE,
             SLOT_BORDER_SIZE,
             render_slot_border_alphas(),
+        )
+        write_tga_white_alpha(
+            OUT_DIR / "enchant_socket.tga",
+            ENCHANT_SOCKET_SIZE,
+            ENCHANT_SOCKET_SIZE,
+            render_enchant_socket_alphas(),
         )
 
     for fname, exp_w, exp_h in EXPECTED_FILES:

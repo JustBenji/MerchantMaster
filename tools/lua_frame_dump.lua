@@ -771,9 +771,19 @@ local function makeWidget(frameType, name, parent, template)
 	function w:SetAutoFocus(...) end
 	function w:SetNumeric(...) end
 	function w:SetMaxLetters(...) end
-	function w:HasFocus() return false end
-	function w:SetFocus() end
-	function w:ClearFocus() end
+	function w:HasFocus() return self._focused and true or false end
+	function w:SetFocus()
+		if not self._focused then
+			self._focused = true
+			if self._scripts.OnEditFocusGained then self._scripts.OnEditFocusGained(self) end
+		end
+	end
+	function w:ClearFocus()
+		if self._focused then
+			self._focused = false
+			if self._scripts.OnEditFocusLost then self._scripts.OnEditFocusLost(self) end
+		end
+	end
 	function w:SetCursorPosition(...) end
 	function w:HighlightText(...) end
 	function w:SetMultiLine(...) end

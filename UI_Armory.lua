@@ -32,13 +32,13 @@ local ARMORY_ROOT = "Interface\\AddOns\\" .. tostring(ADDON or "MerchantMaster")
 
 C.SPLIT_BREAKPOINT = 980
 C.LEFT_PANE_W = 340
-C.PANE_GAP = 12
+C.PANE_GAP = 8
 C.COMPACT_STRIP_H = 56
 C.ROW1_H = 34
 C.ROW2_H = 32
 C.TABLE_TOP = -70
 C.SLOT_SIZE = 32
-C.ENCHANT_BTN_SIZE = 14
+C.ENCHANT_BTN_SIZE = 16
 C.DEFAULT_CHEAP_MAX_VALUE = 5
 C.DEFAULT_CHEAP_UNIT = "gold"
 
@@ -197,23 +197,23 @@ C.WEAR_SCOPES = {
 
 -- 9 default visible columns + 11 optional toggleable columns in lazy Cols popover
 C.COLUMNS = {
-	{ key = "name",             label = "Item",      popoverLabel = "Item",           width = 228, minWidth = 172, grow = 3.40, align = "LEFT",   defaultAsc = true,  locked = true, icon = true, hasStar = true,
+	{ key = "name",             label = "Item",      popoverLabel = "Item",           width = 250, minWidth = 172, grow = 10.0, align = "LEFT",   defaultAsc = true,  locked = true, icon = true, hasStar = true,
 	  hint = "Item name, source badges, and Wishlist star. Left-click previews on 3D model; Right-click opens AH or Recipe; Shift-click links in chat." },
-	{ key = "slotLabel",        label = "Slot",      popoverLabel = "Slot",           width = 44,  minWidth = 40,  grow = 0.20, align = "LEFT",   defaultAsc = true,
+	{ key = "slotLabel",        label = "Slot",      popoverLabel = "Slot",           width = 48,  minWidth = 46,  grow = 0,    align = "LEFT",   defaultAsc = true,
 	  hint = "Equipment slot or weapon hand." },
-	{ key = "reqLv",            label = "Lv",        popoverLabel = "Req Level",      width = 34,  minWidth = 28,  grow = 0.08, align = "RIGHT",  defaultAsc = false,
+	{ key = "reqLv",            label = "Lv",        popoverLabel = "Req Level",      width = 34,  minWidth = 33,  grow = 0,    align = "RIGHT",  defaultAsc = false,
 	  hint = "Minimum character level required to equip." },
-	{ key = "basePower",        label = "Base",      popoverLabel = "Base SP",        width = 54,  minWidth = 48,  grow = 0.18, align = "RIGHT",  defaultAsc = false,
+	{ key = "basePower",        label = "Base",      popoverLabel = "Base SP",        width = 58,  minWidth = 54,  grow = 0,    align = "RIGHT",  defaultAsc = false,
 	  hint = "Generic Spell Power (or base Attack Power / Stamina for physical/tank schools)." },
-	{ key = "schoolPower",      label = "School",    popoverLabel = "School Power",   width = 58,  minWidth = 52,  grow = 0.20, align = "RIGHT",  defaultAsc = false,
+	{ key = "schoolPower",      label = "School",    popoverLabel = "School Power",   width = 68,  minWidth = 64,  grow = 0,    align = "RIGHT",  defaultAsc = false,
 	  hint = "Spell power matching your selected Spell School (or weapon DPS / avoidance rating)." },
-	{ key = "totalPower",       label = "Total",     popoverLabel = "Total Power",    width = 48,  minWidth = 44,  grow = 0.18, align = "RIGHT",  defaultAsc = false,
+	{ key = "totalPower",       label = "Total",     popoverLabel = "Total Power",    width = 58,  minWidth = 56,  grow = 0,    align = "RIGHT",  defaultAsc = false,
 	  hint = "Combined effective power: Base SP + Matching School SP." },
-	{ key = "delta",            label = "+/-",       popoverLabel = "+/- Upgrade",    width = 44,  minWidth = 38,  grow = 0.18, align = "RIGHT",  defaultAsc = false,
+	{ key = "delta",            label = "+/-",       popoverLabel = "+/- Upgrade",    width = 48,  minWidth = 44,  grow = 0,    align = "RIGHT",  defaultAsc = false,
 	  hint = "Power gain or loss compared to your currently equipped gear in this slot." },
-	{ key = "costCopper",       label = "Min Cost",  popoverLabel = "Min Cost / Src", width = 78,  minWidth = 68,  grow = 0.35, align = "RIGHT",  defaultAsc = true,  money = true, currencySection = "table_armory",
+	{ key = "costCopper",       label = "Min Cost",  popoverLabel = "Min Cost / Src", width = 74,  minWidth = 70,  grow = 0.08, align = "RIGHT",  defaultAsc = true,  currencySection = "table_armory",
 	  hint = "Lowest known acquisition cost across AH, Crafting, 1/N Roll, or Merchant's Favor." },
-	{ key = "costPerPower",     label = "G / Pwr",   popoverLabel = "Gold / Pwr",     width = 66,  minWidth = 58,  grow = 0.28, align = "RIGHT",  defaultAsc = true,  money = true, currencySection = "table_armory",
+	{ key = "costPerPower",     label = "G / Pwr",   popoverLabel = "Gold / Pwr",     width = 62,  minWidth = 57,  grow = 0.06, align = "RIGHT",  defaultAsc = true,  currencySection = "table_armory",
 	  hint = "Cost efficiency per point of Total Power." },
 	-- Optional 11 toggleable columns
 	{ key = "substatsText",     label = "Substats",  popoverLabel = "Substats",       width = 88,  minWidth = 68,  grow = 0.45, align = "LEFT",   defaultAsc = true,  defaultHidden = true,
@@ -290,6 +290,9 @@ S.upgradesOnlyByMode = { upgrades = true, cheap = false, bis = false, wishlist =
 S.wearScope = "able"
 S.wearScopeLoaded = false
 S._lastLoadedDbWearScope = nil
+S.includeEnchants = true
+S.includeEnchantsLoaded = false
+S._lastLoadedDbIncludeEnchants = nil
 S.equipDirty = false
 S.wearContextDirty = false
 S.cheapMaxValue = C.DEFAULT_CHEAP_MAX_VALUE
@@ -318,6 +321,7 @@ S.appliedColRev = nil
 S.appliedSchool = nil
 S.dataEpoch = 0
 S.lastRightW = 748
+S.lastViewH = 620
 S.isCompact = false
 S.itemInfoPending = false
 S.liveStatRerenderPending = false
@@ -487,6 +491,13 @@ function H.setBtnVariant(btn, variant)
 	if not btn then return end
 	if type(btn.SetVariant) == "function" then
 		btn:SetVariant(variant)
+	end
+end
+
+function H.setBtnActive(btn, active)
+	if not btn then return end
+	if type(btn.SetActive) == "function" then
+		btn:SetActive(active == true)
 	end
 end
 
@@ -1243,6 +1254,44 @@ function H.clampActionButtonsForTable(t)
 	end)
 end
 
+function H.snapScrollBoxHeight(insetHOverride)
+	local t = S.tbl
+	if not (t and t.scrollBox and t.inset) then return end
+	local inset = t.inset
+	local sb = t.scrollBox
+	local insetH = H.safeNum(insetHOverride, nil)
+	if not insetH or insetH <= 32 then
+		insetH = inset.GetHeight and H.safeNum(inset:GetHeight(), 0) or 0
+	end
+	if not insetH or insetH <= 32 then
+		local baseH = H.safeNum(S.lastViewH, 0) or 0
+		if baseH > 120 then
+			local topUsed = abs(C.TABLE_TOP) + 27 + (S.isCompact and (C.COMPACT_STRIP_H + 6) or 0)
+			insetH = max(0, baseH - topUsed)
+		end
+	end
+	if not insetH or insetH <= 32 then return end
+
+	local rowH = (t.rowHeight and t.rowHeight > 0) and t.rowHeight or 22
+	local topPad = 5
+	local minBottomPad = 6
+	local availH = max(rowH, insetH - topPad - minBottomPad)
+	local visibleRows = max(1, floor(availH / rowH))
+	local snapH = visibleRows * rowH
+	local bottomPad = max(minBottomPad, floor(insetH - topPad - snapH + 0.5))
+
+	if sb.SetClipsChildren then sb:SetClipsChildren(true) end
+	if sb._armorySnapTopPad == topPad and sb._armorySnapBottomPad == bottomPad and sb._armoryVisibleRows == visibleRows then
+		return
+	end
+	sb._armorySnapTopPad = topPad
+	sb._armorySnapBottomPad = bottomPad
+	sb._armoryVisibleRows = visibleRows
+	sb:ClearAllPoints()
+	sb:SetPoint("TOPLEFT", inset, "TOPLEFT", 6, -topPad)
+	sb:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT", -18, bottomPad)
+end
+
 function H.layoutTable(rightW, deferScrollRefresh)
 	local t = S.tbl
 	if not t then return end
@@ -1276,6 +1325,7 @@ function H.layoutTable(rightW, deferScrollRefresh)
 			local wrapped
 			wrapped = function(r)
 				baseLayoutRow(r)
+				if r then r._lastLayoutEpoch = t._layoutEpoch end
 				local actCell = r.cellGroup and r.cellGroup.cellsByKey and r.cellGroup.cellsByKey.action
 				if actCell and actCell.actionBtn then
 					for _, col in ipairs(t.columns or {}) do
@@ -1747,6 +1797,7 @@ function H.previewItem(data)
 			S.view.previewFs:SetText("Preview Set: " .. tostring(S.previewName))
 			S.view.previewFs:Show()
 		end
+		H.updateResetPreviewStyle()
 		return
 	end
 
@@ -1791,6 +1842,7 @@ function H.previewItem(data)
 		S.view.previewFs:SetText("Preview: " .. tostring(S.previewName))
 		S.view.previewFs:Show()
 	end
+	H.updateResetPreviewStyle()
 end
 
 function A.ResetPreview()
@@ -1819,6 +1871,7 @@ function A.ResetPreview()
 		S.view.previewFs:SetText("")
 		S.view.previewFs:Hide()
 	end
+	H.updateResetPreviewStyle()
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -2129,8 +2182,22 @@ function H.showRowTooltip(owner, data)
 	if delta ~= nil then
 		local dStr = (delta > 0 and format("+%d", delta)) or tostring(delta)
 		local r, g, b = (delta > 0 and 0.25 or (delta < 0 and 1.0 or 0.75)), (delta > 0 and 0.90 or (delta < 0 and 0.38 or 0.75)), 0.40
-		local rep = data.replacedName and (" vs " .. tostring(data.replacedName)) or ""
-		gt:AddLine("Worn Comparison: " .. dStr .. rep, r, g, b, true)
+		local repName = data.replacedName and tostring(data.replacedName) or nil
+		local repBase = H.safeNum(data.replacedBasePower, nil)
+		local repEnch = H.safeNum(data.replacedEnchantPower, 0) or 0
+		if repEnch > 0 and repBase ~= nil then
+			local rb = floor(repBase + 0.5)
+			local re = floor(repEnch + 0.5)
+			local namePart = repName and (repName .. " ") or ""
+			if S.includeEnchants ~= false then
+				gt:AddLine(format("Worn Comparison: %s vs Equipped: %s(Base %d + Enchant +%d = %d)", dStr, namePart, rb, re, rb + re), r, g, b, true)
+			else
+				gt:AddLine(format("Worn Comparison: %s vs Equipped: %s(Base %d; Enchant +%d excluded)", dStr, namePart, rb, re), r, g, b, true)
+			end
+		else
+			local rep = repName and (" vs " .. repName) or ""
+			gt:AddLine("Worn Comparison: " .. dStr .. rep, r, g, b, true)
+		end
 	end
 	if data.enchantLoss then
 		gt:AddLine("Warning: Replaces an enchanted slot (enchant bonus will be lost).", 1.0, 0.58, 0.22, true)
@@ -2374,11 +2441,11 @@ function H.prepareCells()
 		cell:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		if col.hasStar then
 			local starBtn = _G.CreateFrame("Button", nil, cell)
-			starBtn:SetSize(14, 14)
-			starBtn:SetPoint("LEFT", cell, "LEFT", 1, 0)
+			starBtn:SetSize(13, 13)
+			starBtn:SetPoint("LEFT", cell, "LEFT", 0, 0)
 			starBtn:RegisterForClicks("LeftButtonUp")
 			local stex = starBtn:CreateTexture(nil, "ARTWORK")
-			stex:SetSize(12, 12)
+			stex:SetSize(11, 11)
 			stex:SetPoint("CENTER", 0, 0)
 			stex:SetTexture((T and T.ASSETS and T.ASSETS.icon_star) or (APPLE_ROOT .. "icon_star"))
 			starBtn.tex = stex
@@ -2401,8 +2468,8 @@ function H.prepareCells()
 		end
 		if col.icon then
 			local icon = cell:CreateTexture(nil, "ARTWORK")
-			icon:SetSize(16, 16)
-			icon:SetPoint("LEFT", col.hasStar and 17 or 2, 0)
+			icon:SetSize(14, 14)
+			icon:SetPoint("LEFT", col.hasStar and 14 or 2, 0)
 			if icon.SetTexCoord then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 			cell.icon = icon
 		end
@@ -2416,12 +2483,25 @@ function H.prepareCells()
 			cell.actionBtn = actBtn
 		else
 			local fs = H.makeFS(cell, 11, col.key == "name" and "semibold" or "regular", col.align or "LEFT")
-			local leftPad = col.icon and (col.hasStar and 36 or 22) or 3
+			local leftPad, rightPad
+			if col.icon then
+				leftPad = col.hasStar and 30 or 19
+				rightPad = (col.key == "name") and -1 or -3
+			elseif col.key == "reqLv" then
+				leftPad = 1
+				rightPad = -2
+			elseif col.key == "slotLabel" then
+				leftPad = 2
+				rightPad = -2
+			else
+				leftPad = 3
+				rightPad = -4
+			end
 			fs:SetHeight(rowH)
 			if fs.SetNonSpaceWrap then fs:SetNonSpaceWrap(false) end
 			if fs.SetMaxLines then fs:SetMaxLines(1) end
 			fs:SetPoint("LEFT", leftPad, 0)
-			fs:SetPoint("RIGHT", -4, 0)
+			fs:SetPoint("RIGHT", rightPad, 0)
 			cell.fs = fs
 		end
 		cell._colKey = col.key
@@ -2507,6 +2587,7 @@ function H.bindRow(r, data)
 			r.cells = activeCells
 			r._lastColRev = S.colConfigRev
 			r._lastLayoutEpoch = layoutEpoch
+			r._layoutEpoch = layoutEpoch
 		end
 
 		if data then
@@ -2629,11 +2710,12 @@ function H.refreshMatchingItemsInPlace(idSet)
 		local sk = H.resolveDefaultSchool()
 		local cf = H.getPlayerClass()
 		local pLv = H.getPlayerLevel()
+		local liveOpts = { includeEnchants = (S.includeEnchants ~= false) }
 		for i = 1, #catRows do
 			local row = catRows[i]
 			local rid = row and H.safeNum(row.itemID, 0) or 0
 			if rid > 0 and idSet[floor(rid)] and (row._needsLiveStats == true or type(row.name) ~= "string" or row.name == "" or row.name:sub(1, 6) == "Item #") then
-				if eng.RefreshRowLiveStats(row, S.equipped, sk, cf, pLv) then
+				if eng.RefreshRowLiveStats(row, S.equipped, sk, cf, pLv, liveOpts) then
 					anyLiveChanged = true
 				end
 			end
@@ -2656,7 +2738,7 @@ function H.refreshMatchingItemsInPlace(idSet)
 			end
 			if matched then
 				if id > 0 and eng and type(eng.RefreshRowLiveStats) == "function" and (d._needsLiveStats == true or type(d.name) ~= "string" or d.name == "" or d.name:sub(1, 6) == "Item #") then
-					if eng.RefreshRowLiveStats(d, S.equipped, H.resolveDefaultSchool(), H.getPlayerClass(), H.getPlayerLevel()) then
+					if eng.RefreshRowLiveStats(d, S.equipped, H.resolveDefaultSchool(), H.getPlayerClass(), H.getPlayerLevel(), { includeEnchants = (S.includeEnchants ~= false) }) then
 						anyLiveChanged = true
 					end
 				elseif id > 0 and type(_G.GetItemInfo) == "function" then
@@ -2926,7 +3008,17 @@ function H.showCombatStatsTooltip(btn)
 	local cm = btn._combatData
 	if type(cm) ~= "table" then return end
 	gt:SetOwner(btn, "ANCHOR_RIGHT")
-	gt:AddLine("Combat & Secondary Stats", 1, 0.84, 0.25)
+	local roleTitle = (type(cm.roleLabel) == "string" and cm.roleLabel ~= "") and ("Combat Stats (" .. cm.roleLabel .. ")") or "Combat & Secondary Stats"
+	gt:AddLine(roleTitle, 1, 0.84, 0.25)
+	if type(cm.tooltipLines) == "table" and #cm.tooltipLines > 0 then
+		for _, line in ipairs(cm.tooltipLines) do
+			if type(line) == "string" and line ~= "" then
+				gt:AddLine(line, 0.90, 0.92, 0.96, true)
+			end
+		end
+		H.liftAndShowTooltip()
+		return
+	end
 	local sp = floor((H.safeNum(cm.maxSpellPower, nil) or H.safeNum(cm.spellPower, 0) or 0) + 0.5)
 	local spLabel = (type(cm.spSchoolName) == "string" and cm.spSchoolName ~= "") and ("Spell Power (" .. cm.spSchoolName .. ")") or "Spell Power"
 	gt:AddDoubleLine(spLabel, tostring(sp), 0.72, 0.76, 0.82, 0.96, 0.96, 0.98)
@@ -3037,25 +3129,25 @@ function H.updateCharacterStats()
 		local showHit = (schoolKey == "melee" or schoolKey == "ranged" or schoolKey == "tank") and mHit or (sHit or mHit)
 		local hitStr = (abs(showHit - floor(showHit + 0.5)) < 0.05) and format("+%d%%", floor(showHit + 0.5)) or format("+%.1f%%", showHit)
 		local armor = floor((H.safeNum(cm.armor, 0) or 0) + 0.5)
-		v.combatStatsFs:SetText(format("SP %d | AP %d | Hit %s | Armor %d", sp, ap, hitStr, armor))
-		v.combatStatsFs:SetTextColor(0.72, 0.76, 0.82, 1)
+		v.combatStatsFs:SetText(format("SP |cFFFFFFFF%d|r  |  AP |cFFFFFFFF%d|r  |  Hit |cFFFFFFFF%s|r  |  Armor |cFFFFFFFF%d|r", sp, ap, hitStr, armor))
+		v.combatStatsFs:SetTextColor(0.58, 0.63, 0.72, 1)
 	end
 end
 
 function H.formatPowerReadout(sc, tot, base, sch)
 	local key = sc.key
 	if key == "all_sp" then
-		return format("All SP: %d (%d Base SP)", tot, base)
+		return format("All SP: |cFFFFD452%d|r (%d Base SP)", tot, base)
 	elseif key == "melee" then
-		return format("Melee: %d (%d AP + %d DPS)", tot, base, sch)
+		return format("Melee: |cFFFFD452%d|r (%d AP + %d DPS)", tot, base, sch)
 	elseif key == "ranged" then
-		return format("Ranged: %d (%d RAP + %d DPS)", tot, base, sch)
+		return format("Ranged: |cFFFFD452%d|r (%d RAP + %d DPS)", tot, base, sch)
 	elseif key == "tank" then
-		return format("Tank: %d (%d Sta + %d Def/Avd)", tot, base, sch)
+		return format("Tank: |cFFFFD452%d|r (%d Sta + %d Def/Avd)", tot, base, sch)
 	elseif key == "healing" then
-		return format("Healing: %d (%d SP + %d Heal)", tot, base, sch)
+		return format("Healing: |cFFFFD452%d|r (%d SP + %d Heal)", tot, base, sch)
 	end
-	return format("%s: %d (%d SP + %d %s)", sc.label, tot, base, sch, sc.label)
+	return format("%s: |cFFFFD452%d|r (%d SP + %d %s)", sc.label, tot, base, sch, sc.label)
 end
 
 function H.updatePaperDoll()
@@ -3094,15 +3186,23 @@ function H.updatePaperDoll()
 	local tot = floor((eq and H.safeNum(eq.totalPower, 0) or 0) + 0.5)
 	local base = floor((eq and H.safeNum(eq.totalBase, 0) or 0) + 0.5)
 	local sch = floor((eq and H.safeNum(eq.totalSchool, 0) or 0) + 0.5)
+	local enchTot = floor((eq and H.safeNum(eq.totalEnchantPower, 0) or 0) + 0.5)
+	local incEnch = (S.includeEnchants ~= false)
+	local effTot = (incEnch and enchTot > 0) and floor((eq and H.safeNum(eq.totalPowerWithEnchants, nil) or (tot + enchTot)) + 0.5) or tot
 	if v.powerReadoutFs then
-		v.powerReadoutFs:SetText(H.formatPowerReadout(sc, tot, base, sch))
-		v.powerReadoutFs:SetTextColor(0.60, 0.64, 0.72, 1)
+		local readout = H.formatPowerReadout(sc, effTot, base, sch)
+		if incEnch and enchTot > 0 then
+			readout = readout .. format(" (+%d Ench)", enchTot)
+		end
+		v.powerReadoutFs:SetText(readout)
+		v.powerReadoutFs:SetTextColor(0.82, 0.86, 0.92, 1)
 	end
+	H.updateResetPreviewStyle(pal)
 	if v.compactSchoolBtn then
 		H.setBtnText(v.compactSchoolBtn, sc.short .. " v")
 	end
 	if v.compactPowerFs then
-		v.compactPowerFs:SetText(format("%s: %d", sc.short, tot))
+		v.compactPowerFs:SetText(format("%s: %d", sc.short, effTot))
 		H.setTextColor(v.compactPowerFs, H.goldInk(pal))
 	end
 
@@ -3183,9 +3283,21 @@ function H.updatePaperDoll()
 			btn:SetAlpha(1.0)
 		end
 		if btn.pwrFs then
-			local p = info and H.safeNum(info.totalPower, 0) or 0
-			btn.pwrFs:SetText((not spec.isCosmetic and p > 0) and tostring(floor(p + 0.5)) or "")
-			H.setTextColor(btn.pwrFs, { 1, 1, 1, 1 })
+			local baseP = info and H.safeNum(info.totalPower, 0) or 0
+			local enchP = info and H.safeNum(info.enchantPower, 0) or 0
+			local p = incEnch and (H.safeNum(info and info.totalPowerWithEnchant, nil) or (baseP + enchP)) or baseP
+			if not spec.isCosmetic and p > 0 then
+				local pTxt = "+" .. tostring(floor(p + 0.5))
+				btn.pwrFs:SetText(pTxt)
+				H.setTextColor(btn.pwrFs, { 1.0, 0.94, 0.68, 1 })
+				if btn.pwrBadge then
+					btn.pwrBadge:SetWidth(min(C.SLOT_SIZE - 2, max(18, #pTxt * 5 + 6)))
+					btn.pwrBadge:Show()
+				end
+			else
+				btn.pwrFs:SetText("")
+				if btn.pwrBadge then btn.pwrBadge:Hide() end
+			end
 		end
 		if btn.enchDot then
 			local hasEnch = info and (H.safeNum(info.enchantID, 0) or 0) > 0
@@ -3212,26 +3324,36 @@ function H.updatePaperDoll()
 		local hasEnch = info and (H.safeNum(info.enchantID, 0) or 0) > 0
 		ebtn._wornInfo = info
 		local isActiveEnch = (S.enchantSlotID == slotID)
-		if ebtn.bg and ebtn.bg.SetColor then
-			if isActiveEnch then
-				local c = pal.accentBlue or { 0.20, 0.62, 1.0, 1 }
-				ebtn.bg:SetColor(c[1], c[2], c[3], 0.98)
-			elseif hasEnch then
-				local c = pal.accentGreen or { 0.18, 0.78, 0.38, 1 }
-				ebtn.bg:SetColor(c[1], c[2], c[3], 0.94)
-			else
-				ebtn.bg:SetColor(0.11, 0.12, 0.15, 0.95)
+		local bgCol, ringCol, txtCol
+		if isActiveEnch then
+			local c = pal.accentBlue or { 0.20, 0.62, 1.0, 1 }
+			bgCol = { c[1] * 0.45, c[2] * 0.50, c[3] * 0.65, 0.96 }
+			ringCol = { min(1, c[1] + 0.14), min(1, c[2] + 0.14), 1.0, 1.0 }
+			txtCol = { 1, 1, 1, 1 }
+		elseif hasEnch then
+			bgCol = { 0.05, 0.20, 0.11, 0.96 }
+			ringCol = { 0.22, 0.92, 0.48, 1.0 }
+			txtCol = { 0.36, 0.98, 0.58, 1.0 }
+		else
+			bgCol = { 0.05, 0.06, 0.08, 0.96 }
+			ringCol = { 0.44, 0.48, 0.56, 0.94 }
+			txtCol = { 0.68, 0.72, 0.80, 0.92 }
+		end
+		if ebtn.bg then
+			if ebtn.bg.SetVertexColor then
+				ebtn.bg:SetVertexColor(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
+			elseif ebtn.bg.SetColor then
+				ebtn.bg:SetColor(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
+			elseif ebtn.bg.SetColorTexture then
+				ebtn.bg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
 			end
+		end
+		if ebtn.ring and ebtn.ring.SetVertexColor then
+			ebtn.ring:SetVertexColor(ringCol[1], ringCol[2], ringCol[3], ringCol[4])
 		end
 		if ebtn.fs then
 			ebtn.fs:SetText(hasEnch and "E" or "+")
-			if isActiveEnch then
-				H.setTextColor(ebtn.fs, { 1, 1, 1, 1 })
-			elseif hasEnch then
-				H.setTextColor(ebtn.fs, { 0.04, 0.07, 0.05, 1 })
-			else
-				H.setTextColor(ebtn.fs, { 0.58, 0.60, 0.66, 0.88 })
-			end
+			H.setTextColor(ebtn.fs, txtCol)
 		end
 	end
 
@@ -3257,7 +3379,14 @@ function H.showSlotTooltip(btn, spec)
 	if not spec.isCosmetic then
 		local sc = H.getSchoolMeta(H.resolveDefaultSchool())
 		local tp = info and H.safeNum(info.totalPower, 0) or 0
-		gt:AddDoubleLine(sc.label .. " Power", tostring(floor(tp + 0.5)), 0.72, 0.74, 0.78, 1, 1, 1)
+		local ep = info and H.safeNum(info.enchantPower, 0) or 0
+		local incEnch = (S.includeEnchants ~= false)
+		local effP = incEnch and (H.safeNum(info and info.totalPowerWithEnchant, nil) or (tp + ep)) or tp
+		gt:AddDoubleLine(sc.label .. " Power", tostring(floor(effP + 0.5)), 0.72, 0.74, 0.78, 1, 1, 1)
+		if ep > 0 then
+			local suffix = incEnch and "" or " (excluded)"
+			gt:AddLine(format("Base: %d | Enchant: +%d%s", floor(tp + 0.5), floor(ep + 0.5), suffix), 0.30, 0.92, 0.50)
+		end
 		gt:AddLine("Left-Click: Filter upgrades | Shift-Click: Link worn item", 0.58, 0.84, 1.0)
 		gt:AddLine("Right-Click: Reset 3D preview", 0.75, 0.78, 0.82)
 	end
@@ -3301,6 +3430,21 @@ function H.loadPersistedWearScope(db)
 	S._lastLoadedDbWearScope = "able"
 	S.wearScopeLoaded = true
 	return S.wearScope
+end
+
+function H.loadPersistedIncludeEnchants(db)
+	if type(db) ~= "table" then
+		if not S.includeEnchantsLoaded then
+			S.includeEnchants = true
+			S.includeEnchantsLoaded = true
+		end
+		return S.includeEnchants
+	end
+	local val = (db.armoryIncludeEnchants ~= false)
+	S.includeEnchants = val
+	S._lastLoadedDbIncludeEnchants = val
+	S.includeEnchantsLoaded = true
+	return val
 end
 
 function H.getScanMeta(econ)
@@ -3358,11 +3502,49 @@ function H.makeEngineCtx(catalogScope)
 		playerLevel = H.getPlayerLevel(),
 		playerClass = H.getPlayerClass(),
 		wearScope = catalogScope or H.desiredCatalogScope(),
+		includeEnchants = (S.includeEnchants ~= false),
 		equipped = warmEq,
 		syncFirstSlice = true,
 		priceBank = (S.latest and S.latest.priceBank) or (S.host and S.host.priceBank),
 		_syncBuild = (S.latest and S.latest._syncBuild == true) or (S.host and S.host._syncBuild == true) or nil,
 	}
+end
+
+function H.recomputeEnchantDeltasInPlace()
+	if not (S.catalogResult and type(S.catalogResult.rows) == "table") then return false end
+	local eng = ns.ArmoryEngine
+	if not eng then return false end
+	local school = H.resolveDefaultSchool()
+	local cf = H.getPlayerClass()
+	local pLv = H.getPlayerLevel()
+	local incEnch = (S.includeEnchants ~= false)
+	local eq = S.equipped or S.catalogResult.equipped
+	if not eq and type(eng.ReadEquippedGear) == "function" then
+		local okE, resE = pcall(eng.ReadEquippedGear, school, cf)
+		if okE and type(resE) == "table" then
+			eq = resE
+			S.equipped = resE
+			S.equippedSchool = school
+			S.catalogResult.equipped = resE
+		end
+	end
+	if type(eng.RecomputeDeltas) == "function" then
+		pcall(eng.RecomputeDeltas, S.catalogResult.rows, school, eq, cf, {
+			includeEnchants = incEnch,
+			playerLevel = pLv,
+		})
+	elseif type(eng.RecomputeEquippedDeltas) == "function" then
+		local okR, freshEq = pcall(eng.RecomputeEquippedDeltas, S.catalogResult, school, cf, pLv, { includeEnchants = incEnch })
+		if okR and type(freshEq) == "table" then
+			S.equipped = freshEq
+			S.equippedSchool = school
+		end
+	end
+	if type(eng.InvalidateFilterCache) == "function" then
+		pcall(eng.InvalidateFilterCache, S.catalogResult.rows)
+	end
+	S.catalogResult.equipDeltaEpoch = (H.safeNum(S.catalogResult.equipDeltaEpoch, 0) or 0) + 1
+	return true
 end
 
 function H.flushEquipDirty()
@@ -3380,7 +3562,8 @@ function H.flushEquipDirty()
 				S.catalogResult,
 				school,
 				H.getPlayerClass(),
-				H.getPlayerLevel()
+				H.getPlayerLevel(),
+				{ includeEnchants = (S.includeEnchants ~= false) }
 			)
 			if ok then
 				local freshEq = (type(eq) == "table" and type(eq.slots) == "table" and eq)
@@ -3521,6 +3704,7 @@ function H.getCachedSetRows(sig, engineCtx)
 		playerLevel = engineCtx.playerLevel,
 		playerClass = engineCtx.playerClass,
 		wearScope = S.wearScope,
+		includeEnchants = (S.includeEnchants ~= false),
 		priceBank = engineCtx.priceBank,
 		slot = slotID,
 		slotID = slotID,
@@ -3583,7 +3767,10 @@ function H.syncScanStatus(marketState)
 	local isScanning = (type(st) == "table" and st.active == true)
 	if v.scanBtn then
 		H.setBtnText(v.scanBtn, isScanning and "Scanning..." or "Scan AH")
-		H.setBtnVariant(v.scanBtn, isScanning and "secondary" or "primary")
+		H.styleScanActionButton(v.scanBtn, isScanning, H.getPalette())
+	end
+	if v.emptyScanBtn then
+		H.styleScanActionButton(v.emptyScanBtn, isScanning, H.getPalette())
 	end
 	local ageText = "Last scan: Never"
 	local sum = H.getScanMeta(H.getEconKey())
@@ -3646,14 +3833,14 @@ function H.updateControlsUI()
 		if v.gearFilterGroup.ClearAllPoints and v.allSlotsBtn then
 			local rightInset = -8
 			if S.mode == "bis" and not inEnch then
-				rightInset = (S.bisSubMode == "items") and -168 or -114
+				rightInset = (S.bisSubMode == "items") and -178 or -118
 			elseif S.mode == "cheap" and not inEnch then
-				rightInset = -128
+				rightInset = -134
 			elseif S.mode == "wishlist" and not inEnch then
-				rightInset = -100
+				rightInset = -108
 			end
 			v.gearFilterGroup:ClearAllPoints()
-			v.gearFilterGroup:SetPoint("LEFT", v.allSlotsBtn, "RIGHT", 4, 0)
+			v.gearFilterGroup:SetPoint("LEFT", v.allSlotsBtn, "RIGHT", 5, 0)
 			v.gearFilterGroup:SetPoint("RIGHT", v.gearFilterGroup:GetParent(), "RIGHT", rightInset, 0)
 		end
 	end
@@ -3684,6 +3871,12 @@ function H.updateControlsUI()
 		end
 	end
 
+	local playerLv = H.getPlayerLevel()
+	local isMyLvl = (S.minLv == 1 and S.maxLv == playerLv)
+	local isAllLvl = (S.minLv == nil and S.maxLv == nil)
+	H.stylePresetButton(v.myLvlBtn, isMyLvl, pal)
+	H.stylePresetButton(v.allLvlBtn, isAllLvl, pal)
+
 	if v.sourceBtn then
 		local sLbl = "All"
 		for _, opt in ipairs(C.SOURCES) do
@@ -3694,6 +3887,9 @@ function H.updateControlsUI()
 
 	if v.upgradesCheck and v.upgradesCheck.SetChecked then
 		v.upgradesCheck:SetChecked(S.upgradesOnly == true)
+	end
+	if v.includeEnchantsCheck and v.includeEnchantsCheck.SetChecked then
+		v.includeEnchantsCheck:SetChecked(S.includeEnchants ~= false)
 	end
 	if v.wearScopeBtn then
 		local wLbl = "Able"
@@ -3709,7 +3905,7 @@ function H.updateControlsUI()
 	if v.cheapGroup then v.cheapGroup:SetShown(showCheap) end
 	if v.bisGroup then
 		v.bisGroup:SetShown(showBis)
-		v.bisGroup:SetWidth((S.bisSubMode == "items") and 154 or 100)
+		v.bisGroup:SetWidth((S.bisSubMode == "items") and 164 or 106)
 	end
 	if v.bisWeightBtn then
 		v.bisWeightBtn:SetShown(showBis and S.bisSubMode == "items")
@@ -3967,6 +4163,7 @@ function H.applyFiltersAndRender()
 			source = S.source,
 			cheapMaxCopper = H.getCheapMaxCopper(),
 			upgradesOnly = S.upgradesOnly,
+			includeEnchants = (S.includeEnchants ~= false),
 			wearScope = S.wearScope,
 			equipDeltaEpoch = cat.equipDeltaEpoch,
 			search = search,
@@ -4083,8 +4280,25 @@ function H.createSlotButton(parent, spec, size, isCompact)
 		dot:Hide()
 		btn.enchDot = dot
 	elseif not isCompact then
-		local pwrFs = H.makeFS(btn, 9, "semibold", "RIGHT", "OUTLINE")
-		pwrFs:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -3, 2)
+		local pwrBadge = _G.CreateFrame("Frame", nil, btn)
+		pwrBadge:SetSize(22, 12)
+		pwrBadge:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -2, 2)
+		if btn.GetFrameLevel and pwrBadge.SetFrameLevel then
+			pwrBadge:SetFrameLevel((btn:GetFrameLevel() or 2) + 2)
+		end
+		if pwrBadge.EnableMouse then pwrBadge:EnableMouse(false) end
+		if T and type(T.RoundRect) == "function" and T.ASSETS and T.ASSETS.glass_r8_fill then
+			btn.pwrBg = T.RoundRect(pwrBadge, pwrBadge, "BACKGROUND", 0, 4, 0, 0.03, 0.04, 0.06, 0.86, T.ASSETS.glass_r8_fill)
+		else
+			local pbg = pwrBadge:CreateTexture(nil, "BACKGROUND", nil, 0)
+			pbg:SetAllPoints(pwrBadge)
+			pbg:SetColorTexture(0.03, 0.04, 0.06, 0.86)
+			btn.pwrBg = pbg
+		end
+		local pwrFs = H.makeFS(pwrBadge, 9, "semibold", "CENTER", "OUTLINE")
+		pwrFs:SetPoint("CENTER", pwrBadge, "CENTER", 0, 0)
+		pwrBadge:Hide()
+		btn.pwrBadge = pwrBadge
 		btn.pwrFs = pwrFs
 	end
 
@@ -4131,18 +4345,38 @@ function H.createEnchantBadge(parent, slotBtn, spec, anchorSide)
 	if slotBtn.GetFrameLevel and eb.SetFrameLevel then
 		eb:SetFrameLevel((slotBtn:GetFrameLevel() or 2) + 2)
 	end
-	if T and type(T.RoundRect) == "function" and T.ASSETS and T.ASSETS.circle_fill then
-		eb.bg = T.RoundRect(eb, eb, "BACKGROUND", 0, 7, 0, 0.11, 0.12, 0.15, 0.95, T.ASSETS.circle_fill)
+	local bg = eb:CreateTexture(nil, "BACKGROUND", nil, 0)
+	bg:SetSize(C.ENCHANT_BTN_SIZE - 2, C.ENCHANT_BTN_SIZE - 2)
+	bg:SetPoint("CENTER", eb, "CENTER", 0, 0)
+	if T and T.ASSETS and T.ASSETS.circle_fill then
+		bg:SetTexture(T.ASSETS.circle_fill)
+		if bg.SetVertexColor then bg:SetVertexColor(0.05, 0.06, 0.08, 0.96) end
 	else
-		local bg = eb:CreateTexture(nil, "BACKGROUND")
-		bg:SetAllPoints()
-		bg:SetColorTexture(0.11, 0.12, 0.15, 0.95)
-		eb._fallbackBg = bg
+		bg:SetColorTexture(0.05, 0.06, 0.08, 0.96)
 	end
+	eb.bg = bg
+
+	local ring = eb:CreateTexture(nil, "OVERLAY", nil, 1)
+	ring:SetAllPoints(eb)
+	ring:SetTexture(ARMORY_ROOT .. "enchant_socket")
+	if ring.SetVertexColor then ring:SetVertexColor(0.44, 0.48, 0.56, 0.94) end
+	eb.ring = ring
+
+	local hov = eb:CreateTexture(nil, "HIGHLIGHT", nil, 0)
+	hov:SetSize(C.ENCHANT_BTN_SIZE - 2, C.ENCHANT_BTN_SIZE - 2)
+	hov:SetPoint("CENTER", eb, "CENTER", 0, 0)
+	if T and T.ASSETS and T.ASSETS.circle_fill then
+		hov:SetTexture(T.ASSETS.circle_fill)
+		if hov.SetVertexColor then hov:SetVertexColor(1, 1, 1, 0.14) end
+	else
+		hov:SetColorTexture(1, 1, 1, 0.14)
+	end
+	eb.hoverTex = hov
+
 	eb.fs = H.makeFS(eb, 9, "semibold", "CENTER")
 	eb.fs:SetAllPoints()
 	eb.fs:SetText("+")
-	H.setTextColor(eb.fs, { 0.58, 0.60, 0.66, 0.88 })
+	H.setTextColor(eb.fs, { 0.68, 0.72, 0.80, 0.92 })
 	eb._slotID = spec.id
 	eb:SetScript("OnClick", function()
 		A.SelectEnchantSlot(spec.id)
@@ -4168,15 +4402,28 @@ function H.createEnchantBadge(parent, slotBtn, spec, anchorSide)
 end
 
 function H.createStatTile(parent, def)
+	local T = H.getTheme()
 	local tile = _G.CreateFrame("Button", nil, parent)
 	tile:SetSize(151, 46)
 	if tile.EnableMouse then tile:EnableMouse(true) end
 
-	local hoverBg = tile:CreateTexture(nil, "BACKGROUND", nil, 0)
-	hoverBg:SetAllPoints(tile)
-	hoverBg:SetColorTexture(1, 1, 1, 0.06)
-	hoverBg:Hide()
-	tile.hoverBg = hoverBg
+	local hoverPlate, hoverStroke
+	if T and type(T.RoundRect) == "function" and T.ASSETS and T.ASSETS.glass_r8_fill then
+		hoverPlate = T.RoundRect(tile, tile, "BACKGROUND", 0, 8, 0, 1, 1, 1, 0.08, T.ASSETS.glass_r8_fill)
+		if hoverPlate and hoverPlate.SetShown then hoverPlate:SetShown(false) end
+		if T.ASSETS.glass_r8_stroke then
+			hoverStroke = T.RoundRect(tile, tile, "BORDER", 0, 8, 0, 1, 1, 1, 0.16, T.ASSETS.glass_r8_stroke)
+			if hoverStroke and hoverStroke.SetShown then hoverStroke:SetShown(false) end
+		end
+	else
+		hoverPlate = tile:CreateTexture(nil, "BACKGROUND", nil, 0)
+		hoverPlate:SetAllPoints(tile)
+		hoverPlate:SetColorTexture(1, 1, 1, 0.08)
+		hoverPlate:Hide()
+	end
+	tile.hoverPlate = hoverPlate
+	tile.hoverStroke = hoverStroke
+	tile.hoverBg = hoverPlate
 
 	local frameTex = tile:CreateTexture(nil, "ARTWORK", nil, 0)
 	frameTex:SetSize(38, 38)
@@ -4217,11 +4464,21 @@ function H.createStatTile(parent, def)
 
 	tile._statKey = def.key
 	tile:SetScript("OnEnter", function(self)
-		if self.hoverBg then self.hoverBg:Show() end
+		if self.hoverPlate then
+			if self.hoverPlate.SetShown then self.hoverPlate:SetShown(true) elseif self.hoverPlate.Show then self.hoverPlate:Show() end
+		end
+		if self.hoverStroke then
+			if self.hoverStroke.SetShown then self.hoverStroke:SetShown(true) elseif self.hoverStroke.Show then self.hoverStroke:Show() end
+		end
 		H.showStatTileTooltip(self)
 	end)
 	tile:SetScript("OnLeave", function(self)
-		if self.hoverBg then self.hoverBg:Hide() end
+		if self.hoverPlate then
+			if self.hoverPlate.SetShown then self.hoverPlate:SetShown(false) elseif self.hoverPlate.Hide then self.hoverPlate:Hide() end
+		end
+		if self.hoverStroke then
+			if self.hoverStroke.SetShown then self.hoverStroke:SetShown(false) elseif self.hoverStroke.Hide then self.hoverStroke:Hide() end
+		end
 		H.hideTooltip()
 	end)
 	return tile
@@ -4247,7 +4504,7 @@ function H.layoutLeftPane(paneH)
 	local colGap = isTight and 8 or 10
 	local rowGap = isTight and 3 or 6
 	local statsPadTop = isTight and 6 or 8
-	local combatH = isTight and 20 or 22
+	local combatH = isTight and 22 or 24
 	local statsH = statsPadTop + (4 * tileH) + (3 * rowGap) + 4 + combatH + 4
 	local stageH = max(276, bodyH - statsH)
 
@@ -4292,10 +4549,10 @@ function H.layoutLeftPane(paneH)
 	end
 
 	if v.model then
-		local modelBottomPad = max(50, (stageH - (topPad + colSpan)) + C.SLOT_SIZE + C.ENCHANT_BTN_SIZE + 6)
+		local modelBottomPad = max(54, (stageH - (topPad + colSpan)) + C.SLOT_SIZE + C.ENCHANT_BTN_SIZE + 8)
 		v.model:ClearAllPoints()
-		v.model:SetPoint("TOPLEFT", stage, "TOPLEFT", 58, -4)
-		v.model:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -58, modelBottomPad)
+		v.model:SetPoint("TOPLEFT", stage, "TOPLEFT", 60, -4)
+		v.model:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -60, modelBottomPad)
 	end
 
 	local statsPanel = v.statsPanel
@@ -4398,8 +4655,8 @@ function H.buildLeftPane(v, T)
 	v.powerReadoutFs = H.makeFS(hdr, 10, "regular", "LEFT")
 	v.powerReadoutFs:SetPoint("TOPLEFT", hdr, "TOPLEFT", 2, -44)
 	v.powerReadoutFs:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -52, -44)
-	v.powerReadoutFs:SetText("Shadow: 0 (0 SP + 0 Shadow)")
-	v.powerReadoutFs:SetTextColor(0.60, 0.64, 0.72, 1)
+	v.powerReadoutFs:SetText("Shadow: |cFFFFD4520|r (0 SP + 0 Shadow)")
+	v.powerReadoutFs:SetTextColor(0.82, 0.86, 0.92, 1)
 
 	v.resetPreviewBtn = H.makeBtn(hdr, "Reset", 46, 18, "secondary", function()
 		A.ResetPreview()
@@ -4547,16 +4804,44 @@ function H.buildLeftPane(v, T)
 	end
 
 	local combatBtn = _G.CreateFrame("Button", nil, statsPanel)
-	combatBtn:SetHeight(22)
+	combatBtn:SetHeight(24)
 	if combatBtn.EnableMouse then combatBtn:EnableMouse(true) end
-	combatBtn:SetScript("OnEnter", function(self) H.showCombatStatsTooltip(self) end)
-	combatBtn:SetScript("OnLeave", H.hideTooltip)
+	if T and type(T.RoundRect) == "function" and T.ASSETS and T.ASSETS.glass_r8_fill then
+		combatBtn.pillBg = T.RoundRect(combatBtn, combatBtn, "BACKGROUND", 0, 8, 0, 0.07, 0.08, 0.11, 0.94, T.ASSETS.glass_r8_fill)
+		if T.ASSETS.glass_r8_stroke then
+			combatBtn.pillStroke = T.RoundRect(combatBtn, combatBtn, "BORDER", 1, 8, 0, 0.24, 0.27, 0.34, 0.78, T.ASSETS.glass_r8_stroke)
+		end
+		combatBtn.hoverPlate = T.RoundRect(combatBtn, combatBtn, "ARTWORK", 0, 8, 0, 1, 1, 1, 0.08, T.ASSETS.glass_r8_fill)
+		if combatBtn.hoverPlate and combatBtn.hoverPlate.SetShown then combatBtn.hoverPlate:SetShown(false) end
+	else
+		local pbg = combatBtn:CreateTexture(nil, "BACKGROUND", nil, 0)
+		pbg:SetAllPoints(combatBtn)
+		pbg:SetColorTexture(0.07, 0.08, 0.11, 0.94)
+		combatBtn.pillBg = pbg
+		local hbg = combatBtn:CreateTexture(nil, "ARTWORK", nil, 0)
+		hbg:SetAllPoints(combatBtn)
+		hbg:SetColorTexture(1, 1, 1, 0.08)
+		hbg:Hide()
+		combatBtn.hoverPlate = hbg
+	end
+	combatBtn:SetScript("OnEnter", function(self)
+		if self.hoverPlate then
+			if self.hoverPlate.SetShown then self.hoverPlate:SetShown(true) elseif self.hoverPlate.Show then self.hoverPlate:Show() end
+		end
+		H.showCombatStatsTooltip(self)
+	end)
+	combatBtn:SetScript("OnLeave", function(self)
+		if self.hoverPlate then
+			if self.hoverPlate.SetShown then self.hoverPlate:SetShown(false) elseif self.hoverPlate.Hide then self.hoverPlate:Hide() end
+		end
+		H.hideTooltip()
+	end)
 	v.combatStatsBtn = combatBtn
 
 	v.combatStatsFs = H.makeFS(combatBtn, 10, "regular", "CENTER")
 	v.combatStatsFs:SetAllPoints(combatBtn)
-	v.combatStatsFs:SetText("SP 0 | AP 0 | Hit +0% | Armor 0")
-	v.combatStatsFs:SetTextColor(0.72, 0.76, 0.82, 1)
+	v.combatStatsFs:SetText("SP |cFFFFFFFF0|r  |  AP |cFFFFFFFF0|r  |  Hit |cFFFFFFFF+0%|r  |  Armor |cFFFFFFFF0|r")
+	v.combatStatsFs:SetTextColor(0.58, 0.63, 0.72, 1)
 
 	H.layoutLeftPane(620)
 end
@@ -4624,10 +4909,10 @@ function H.buildCompactStrip(v, T)
 	end
 end
 
-function H.makeNumericBox(parent, w, h, defaultText, onCommit, maxLetters)
+function H.makeNumericBox(parent, w, h, defaultText, onCommit, maxLetters, placeholder)
 	local T = H.getTheme()
 	local eb = _G.CreateFrame("EditBox", nil, parent)
-	eb:SetSize(w or 30, h or 20)
+	eb:SetSize(w or 32, h or 22)
 	eb:SetAutoFocus(false)
 	if eb.SetFontObject then eb:SetFontObject("GameFontHighlightSmall") end
 	if eb.SetNumeric then eb:SetNumeric(true) end
@@ -4637,12 +4922,41 @@ function H.makeNumericBox(parent, w, h, defaultText, onCommit, maxLetters)
 	H.applyFont(eb, 11, "regular")
 	H.setTextColor(eb, H.getPalette().text)
 	if T and type(T.NineApple) == "function" then
-		eb._bg = T.NineApple(eb, "glass_r8", "inputBg", "border", { noSpecular = true })
+		eb._bg = T.NineApple(eb, "glass_r8", "inputBg", "borderStrong", { noSpecular = true })
 	else
 		local bg = eb:CreateTexture(nil, "BACKGROUND")
 		bg:SetAllPoints()
 		bg:SetColorTexture(0.08, 0.09, 0.11, 0.95)
 		eb._fallbackBg = bg
+	end
+	if type(placeholder) == "string" and placeholder ~= "" then
+		local pfs = H.makeFS(eb, 10, "regular", "CENTER")
+		pfs:SetAllPoints(eb)
+		pfs:SetText(placeholder)
+		local pal = H.getPalette()
+		local mc = pal.textMuted or pal.textSecondary or { 0.55, 0.58, 0.64, 1 }
+		pfs:SetTextColor(mc[1], mc[2], mc[3], 0.72)
+		eb.placeholderFs = pfs
+	end
+	eb._isFocused = false
+	function eb:UpdatePlaceholder()
+		if not self.placeholderFs then return end
+		local txt = tostring(self:GetText() or "")
+		local wantShow = (txt == "" and not self._isFocused)
+		if self.placeholderFs.SetShown then
+			self.placeholderFs:SetShown(wantShow)
+		elseif wantShow then
+			self.placeholderFs:Show()
+		else
+			self.placeholderFs:Hide()
+		end
+	end
+	local origSetText = eb.SetText
+	if origSetText then
+		function eb:SetText(val)
+			origSetText(self, val)
+			self:UpdatePlaceholder()
+		end
 	end
 	eb._lastCommitted = tostring(defaultText or "")
 	eb._debounceToken = 0
@@ -4654,9 +4968,12 @@ function H.makeNumericBox(parent, w, h, defaultText, onCommit, maxLetters)
 		if onCommit then onCommit(txt) end
 	end
 	eb:SetScript("OnEditFocusGained", function(self)
+		self._isFocused = true
+		self:UpdatePlaceholder()
 		if self.HighlightText then self:HighlightText() end
 	end)
 	eb:SetScript("OnTextChanged", function(self, userInput)
+		self:UpdatePlaceholder()
 		if userInput == false then return end
 		local txt = tostring(self:GetText() or "")
 		if txt == self._lastCommitted then return end
@@ -4685,16 +5002,22 @@ function H.makeNumericBox(parent, w, h, defaultText, onCommit, maxLetters)
 	end)
 	eb:SetScript("OnEnterPressed", function(self)
 		self._debounceToken = (self._debounceToken or 0) + 1
+		self._isFocused = false
 		if self.ClearFocus then self:ClearFocus() end
+		self:UpdatePlaceholder()
 		commitOnce(self)
 	end)
 	eb:SetScript("OnEscapePressed", function(self)
 		self._debounceToken = (self._debounceToken or 0) + 1
+		self._isFocused = false
 		if self.SetText then self:SetText(self._lastCommitted or "") end
 		if self.ClearFocus then self:ClearFocus() end
+		self:UpdatePlaceholder()
 	end)
 	eb:SetScript("OnEditFocusLost", function(self)
 		self._debounceToken = (self._debounceToken or 0) + 1
+		self._isFocused = false
+		self:UpdatePlaceholder()
 		commitOnce(self)
 	end)
 	return eb
@@ -4768,6 +5091,12 @@ function H.buildRightPane(v, T)
 		prevTab = btn
 	end
 
+	local row1NavSep = row1:CreateTexture(nil, "BORDER")
+	row1NavSep:SetSize(1, 16)
+	row1NavSep:SetPoint("LEFT", prevTab, "RIGHT", 6, 0)
+	row1NavSep:SetColorTexture(0.55, 0.58, 0.65, 0.45)
+	v.row1NavSep = row1NavSep
+
 	v.enchantsQuickBtn = H.makeBtn(row1, "Enchants", 64, 24, "secondary", function(self)
 		local T2 = H.getTheme()
 		if T2 and type(T2.OpenDropDown) == "function" then
@@ -4794,7 +5123,7 @@ function H.buildRightPane(v, T)
 			A.SelectEnchantSlot(1)
 		end
 	end, { pill = true, fontSize = 10 })
-	v.enchantsQuickBtn:SetPoint("LEFT", prevTab, "RIGHT", 6, 0)
+	v.enchantsQuickBtn:SetPoint("LEFT", row1NavSep, "RIGHT", 6, 0)
 	H.attachTooltip(v.enchantsQuickBtn, "Enchants & Kits", "Browse permanent Enchants and Armor Kits for any of the 12 enchantable slots.", "ANCHOR_BOTTOM")
 
 	v.colsBtn = H.makeBtn(row1, "Cols", 46, 24, "secondary", function()
@@ -4833,7 +5162,7 @@ function H.buildRightPane(v, T)
 	row2Sep:SetHeight(1)
 	v.row2Sep = row2Sep
 
-	v.allSlotsBtn = H.makeBtn(row2, "All Slots v", 80, 22, "secondary", function(self)
+	v.allSlotsBtn = H.makeBtn(row2, "All Slots v", 76, 22, "secondary", function(self)
 		if S.enchantSlotID ~= nil then
 			S.enchantSlotID = nil
 			if S.preEnchantSlotID ~= nil then
@@ -4859,11 +5188,11 @@ function H.buildRightPane(v, T)
 			end, 130)
 		end
 	end, { pill = true, fontSize = 10 })
-	v.allSlotsBtn:SetPoint("LEFT", row2, "LEFT", 6, 0)
+	v.allSlotsBtn:SetPoint("LEFT", row2, "LEFT", 8, 0)
 	H.attachTooltip(v.allSlotsBtn, "Slot Filter", "Click to pick a slot or clear the active slot/enchant filter.", "ANCHOR_BOTTOM")
 
 	local gearGroup = _G.CreateFrame("Frame", nil, row2)
-	gearGroup:SetPoint("LEFT", v.allSlotsBtn, "RIGHT", 4, 0)
+	gearGroup:SetPoint("LEFT", v.allSlotsBtn, "RIGHT", 5, 0)
 	gearGroup:SetPoint("RIGHT", row2, "RIGHT", -8, 0)
 	gearGroup:SetHeight(C.ROW2_H)
 	v.gearFilterGroup = gearGroup
@@ -4873,28 +5202,28 @@ function H.buildRightPane(v, T)
 	lvLbl:SetText("Lv")
 	v.lvLbl = lvLbl
 
-	v.minLvBox = H.makeNumericBox(gearGroup, 30, 20, "", function(txt)
+	v.minLvBox = H.makeNumericBox(gearGroup, 32, 22, "", function(txt)
 		S.minLv = H.safeNum(txt, nil)
 		H.applyFiltersAndRender()
-	end, 2)
+	end, 2, "Min")
 	v.minLvBox:SetPoint("LEFT", lvLbl, "RIGHT", 2, 0)
 	H.attachTooltip(v.minLvBox, "Minimum Level", "Minimum required character level to show (leave blank for any).", "ANCHOR_BOTTOM")
 
 	local dashFs = H.makeFS(gearGroup, 10, "regular", "CENTER")
-	dashFs:SetPoint("LEFT", v.minLvBox, "RIGHT", 1, 0)
+	dashFs:SetPoint("LEFT", v.minLvBox, "RIGHT", 2, 0)
 	dashFs:SetText("-")
 	v.lvDashFs = dashFs
 
-	v.maxLvBox = H.makeNumericBox(gearGroup, 30, 20, "", function(txt)
+	v.maxLvBox = H.makeNumericBox(gearGroup, 32, 22, "", function(txt)
 		S.maxLv = H.safeNum(txt, nil)
 		H.applyFiltersAndRender()
-	end, 2)
-	v.maxLvBox:SetPoint("LEFT", dashFs, "RIGHT", 1, 0)
+	end, 2, "Max")
+	v.maxLvBox:SetPoint("LEFT", dashFs, "RIGHT", 2, 0)
 	H.attachTooltip(v.maxLvBox, "Maximum Level", "Maximum required character level to show (leave blank for any).", "ANCHOR_BOTTOM")
 	v.minLvBox._tabTarget = v.maxLvBox
 	v.maxLvBox._tabTarget = v.minLvBox
 
-	v.myLvlBtn = H.makeBtn(gearGroup, "My Lvl", 38, 20, "secondary", function()
+	v.myLvlBtn = H.makeBtn(gearGroup, "My Lvl", 48, 22, "secondary", function()
 		local lv = H.getPlayerLevel()
 		local lvStr = tostring(lv)
 		S.minLv = 1
@@ -4904,11 +5233,11 @@ function H.buildRightPane(v, T)
 		v.maxLvBox._lastCommitted = lvStr
 		v.maxLvBox:SetText(lvStr)
 		H.applyFiltersAndRender()
-	end, { pill = true, fontSize = 9 })
-	v.myLvlBtn:SetPoint("LEFT", v.maxLvBox, "RIGHT", 2, 0)
+	end, { pill = true, fontSize = 10 })
+	v.myLvlBtn:SetPoint("LEFT", v.maxLvBox, "RIGHT", 5, 0)
 	H.attachTooltip(v.myLvlBtn, "My Level Range", "Filter to items equippable up to your current character level.", "ANCHOR_BOTTOM")
 
-	v.allLvlBtn = H.makeBtn(gearGroup, "All Lv", 32, 20, "secondary", function()
+	v.allLvlBtn = H.makeBtn(gearGroup, "All Lv", 44, 22, "secondary", function()
 		S.minLv = nil
 		S.maxLv = nil
 		v.minLvBox._lastCommitted = ""
@@ -4916,11 +5245,11 @@ function H.buildRightPane(v, T)
 		v.maxLvBox._lastCommitted = ""
 		v.maxLvBox:SetText("")
 		H.applyFiltersAndRender()
-	end, { pill = true, fontSize = 9 })
-	v.allLvlBtn:SetPoint("LEFT", v.myLvlBtn, "RIGHT", 2, 0)
+	end, { pill = true, fontSize = 10 })
+	v.allLvlBtn:SetPoint("LEFT", v.myLvlBtn, "RIGHT", 4, 0)
 	H.attachTooltip(v.allLvlBtn, "Reset Level Filter", "Clear minimum and maximum level limits to show all item levels.", "ANCHOR_BOTTOM")
 
-	v.sourceBtn = H.makeBtn(gearGroup, "Src: All v", 74, 22, "secondary", function(self)
+	v.sourceBtn = H.makeBtn(gearGroup, "Src: All v", 70, 22, "secondary", function(self)
 		local T2 = H.getTheme()
 		if T2 and type(T2.OpenDropDown) == "function" then
 			T2.OpenDropDown(self, C.SOURCES, S.source, function(key)
@@ -4929,12 +5258,12 @@ function H.buildRightPane(v, T)
 			end, 136)
 		end
 	end, { pill = true, fontSize = 10 })
-	v.sourceBtn:SetPoint("LEFT", v.allLvlBtn, "RIGHT", 3, 0)
+	v.sourceBtn:SetPoint("LEFT", v.allLvlBtn, "RIGHT", 5, 0)
 	H.attachTooltip(v.sourceBtn, "Item Source", "Filter by acquisition source: All, AH Only, Crafted, Merchant's Favor, or World/Drop.", "ANCHOR_BOTTOM")
 
 	local upCb = _G.CreateFrame("CheckButton", nil, gearGroup)
 	H.skinCheckBox(upCb)
-	upCb:SetPoint("LEFT", v.sourceBtn, "RIGHT", 3, 0)
+	upCb:SetPoint("LEFT", v.sourceBtn, "RIGHT", 5, 0)
 	upCb:SetScript("OnClick", function(self)
 		local on = self:GetChecked() == true
 		S.upgradesOnly = on
@@ -4942,13 +5271,27 @@ function H.buildRightPane(v, T)
 		H.applyFiltersAndRender()
 	end)
 	local upLbl = H.makeFS(gearGroup, 10, "regular", "LEFT")
-	upLbl:SetPoint("LEFT", upCb, "RIGHT", 1, 0)
-	upLbl:SetText("Upgr")
+	upLbl:SetPoint("LEFT", upCb, "RIGHT", 2, 0)
+	upLbl:SetText("Upgrades")
 	v.upgradesCheck = upCb
 	v.upgradesLbl = upLbl
 	H.attachTooltip(upCb, "Upgrades Only", "Hide items with power delta <= 0 vs your equipped gear.", "ANCHOR_BOTTOM")
 
-	v.wearScopeBtn = H.makeBtn(gearGroup, "Wear: Able", 86, 22, "secondary", function(self)
+	local incCb = _G.CreateFrame("CheckButton", nil, gearGroup)
+	H.skinCheckBox(incCb)
+	incCb:SetPoint("LEFT", upLbl, "RIGHT", 5, 0)
+	incCb:SetChecked(S.includeEnchants ~= false)
+	incCb:SetScript("OnClick", function(self)
+		A.SetIncludeEnchants(self:GetChecked() == true)
+	end)
+	local incLbl = H.makeFS(gearGroup, 10, "regular", "LEFT")
+	incLbl:SetPoint("LEFT", incCb, "RIGHT", 2, 0)
+	incLbl:SetText("Incl. Enchants")
+	v.includeEnchantsCheck = incCb
+	v.includeEnchantsLbl = incLbl
+	H.attachTooltip(incCb, "Include Equipped Enchants", "When enabled, upgrade deltas compare candidate gear against your equipped item plus its permanent enchant bonus.", "ANCHOR_BOTTOM")
+
+	v.wearScopeBtn = H.makeBtn(gearGroup, "Wear: Able", 92, 22, "secondary", function(self)
 		local T2 = H.getTheme()
 		if T2 and type(T2.OpenDropDown) == "function" then
 			T2.OpenDropDown(self, C.WEAR_SCOPES, S.wearScope, function(key)
@@ -4956,7 +5299,7 @@ function H.buildRightPane(v, T)
 			end, 210)
 		end
 	end, { pill = true, fontSize = 10 })
-	v.wearScopeBtn:SetPoint("LEFT", upLbl, "RIGHT", 4, 0)
+	v.wearScopeBtn:SetPoint("LEFT", incLbl, "RIGHT", 6, 0)
 	H.attachTooltip(v.wearScopeBtn, "Wear Mode", {
 		"Class Able: Gear your class can wear under the right conditions (incl. Lv 40 Mail/Plate and profession crafts).",
 		"Wearable Now: Gear equippable right now at your current level, dual-wield skill, and learned professions.",
@@ -4985,57 +5328,57 @@ function H.buildRightPane(v, T)
 
 	-- Dynamic mode controls (right side of Row 2)
 	local cheapGroup = _G.CreateFrame("Frame", nil, row2)
-	cheapGroup:SetSize(116, 22)
+	cheapGroup:SetSize(122, 22)
 	cheapGroup:SetPoint("RIGHT", row2, "RIGHT", -8, 0)
 	cheapGroup:Hide()
 	local maxLbl = H.makeFS(cheapGroup, 10, "regular", "LEFT")
 	maxLbl:SetPoint("LEFT", cheapGroup, "LEFT", 0, 0)
 	maxLbl:SetText("Max")
 	v.cheapMaxLbl = maxLbl
-	v.cheapMaxBox = H.makeNumericBox(cheapGroup, 36, 20, tostring(S.cheapMaxValue), function(txt)
+	v.cheapMaxBox = H.makeNumericBox(cheapGroup, 38, 22, tostring(S.cheapMaxValue), function(txt)
 		S.cheapMaxValue = H.safeNum(txt, C.DEFAULT_CHEAP_MAX_VALUE) or C.DEFAULT_CHEAP_MAX_VALUE
 		local db = H.getDB()
 		if type(db) == "table" then db.armoryCheapMax = S.cheapMaxValue end
 		H.applyFiltersAndRender()
 	end)
-	v.cheapMaxBox:SetPoint("LEFT", maxLbl, "RIGHT", 3, 0)
+	v.cheapMaxBox:SetPoint("LEFT", maxLbl, "RIGHT", 4, 0)
 	H.attachTooltip(v.cheapMaxBox, "Max Cheap AH Price", "Maximum Auction House buyout price shown in Cheap AH mode (default 5 Gold).", "ANCHOR_BOTTOM")
-	v.cheapUnitBtn = H.makeBtn(cheapGroup, "Gold", 46, 20, "secondary", function()
+	v.cheapUnitBtn = H.makeBtn(cheapGroup, "Gold", 48, 22, "secondary", function()
 		S.cheapUnit = (S.cheapUnit == "silver") and "gold" or "silver"
 		local db = H.getDB()
 		if type(db) == "table" then db.armoryCheapUnit = S.cheapUnit end
 		H.applyFiltersAndRender()
-	end, { pill = true, fontSize = 9 })
-	v.cheapUnitBtn:SetPoint("LEFT", v.cheapMaxBox, "RIGHT", 3, 0)
+	end, { pill = true, fontSize = 10 })
+	v.cheapUnitBtn:SetPoint("LEFT", v.cheapMaxBox, "RIGHT", 4, 0)
 	H.attachTooltip(v.cheapUnitBtn, "Price Unit", "Toggle Cheap AH cap between Gold and Silver.", "ANCHOR_BOTTOM")
 	v.cheapGroup = cheapGroup
 
 	local bisGroup = _G.CreateFrame("Frame", nil, row2)
-	bisGroup:SetSize(154, 22)
+	bisGroup:SetSize(164, 22)
 	bisGroup:SetPoint("RIGHT", row2, "RIGHT", -8, 0)
 	bisGroup:Hide()
-	v.bisItemsBtn = H.makeBtn(bisGroup, "Items", 38, 20, "primary", function()
+	v.bisItemsBtn = H.makeBtn(bisGroup, "Items", 42, 22, "primary", function()
 		S.bisSubMode = "items"
 		H.applyFiltersAndRender()
-	end, { pill = true, fontSize = 9 })
+	end, { pill = true, fontSize = 10 })
 	v.bisItemsBtn:SetPoint("LEFT", bisGroup, "LEFT", 0, 0)
 	H.attachTooltip(v.bisItemsBtn, "BiS Items", "Rank individual Best-in-Slot items for your active school.", "ANCHOR_BOTTOM")
-	v.bisSetsBtn = H.makeBtn(bisGroup, "Gear Sets", 56, 20, "secondary", function()
+	v.bisSetsBtn = H.makeBtn(bisGroup, "Gear Sets", 60, 22, "secondary", function()
 		S.bisSubMode = "sets"
 		H.applyFiltersAndRender()
-	end, { pill = true, fontSize = 9 })
-	v.bisSetsBtn:SetPoint("LEFT", v.bisItemsBtn, "RIGHT", 3, 0)
+	end, { pill = true, fontSize = 10 })
+	v.bisSetsBtn:SetPoint("LEFT", v.bisItemsBtn, "RIGHT", 4, 0)
 	H.attachTooltip(v.bisSetsBtn, "Forever Gear Sets", "Browse item sets and bonus thresholds (filtered by active slot if selected).", "ANCHOR_BOTTOM")
-	v.bisWeightBtn = H.makeBtn(bisGroup, "Rating", 52, 20, "secondary", function()
+	v.bisWeightBtn = H.makeBtn(bisGroup, "Rating", 54, 22, "secondary", function()
 		S.bisWeightMode = (S.bisWeightMode == "weighted") and "pure" or "weighted"
 		S.bisSortCustomized = false
 		H.applyFiltersAndRender()
-	end, { pill = true, fontSize = 9 })
-	v.bisWeightBtn:SetPoint("LEFT", v.bisSetsBtn, "RIGHT", 3, 0)
+	end, { pill = true, fontSize = 10 })
+	v.bisWeightBtn:SetPoint("LEFT", v.bisSetsBtn, "RIGHT", 4, 0)
 	H.attachTooltip(v.bisWeightBtn, "BiS Ranking Mode", "Rating: weights Hit, Crit, Haste, and Raid Trinket effects. Pure SP: ranks strictly by raw Spell/Attack Power.", "ANCHOR_BOTTOM")
 	v.bisGroup = bisGroup
 
-	v.wishlistClearBtn = H.makeBtn(row2, "Clear Wishlist", 88, 20, "secondary", function()
+	v.wishlistClearBtn = H.makeBtn(row2, "Clear Wishlist", 92, 22, "secondary", function()
 		if not S.confirmClearWishlist then
 			S.confirmClearWishlist = true
 			S.confirmClearAt = (type(_G.GetTime) == "function" and H.safeNum(_G.GetTime(), 0)) or 0
@@ -5086,7 +5429,9 @@ function H.buildRightPane(v, T)
 		inset:SetPoint("TOPLEFT", 0, C.TABLE_TOP - 27)
 		inset:SetPoint("BOTTOMRIGHT", 0, 0)
 		local scrollBox = _G.CreateFrame("Frame", nil, inset)
-		scrollBox:SetAllPoints()
+		scrollBox:SetPoint("TOPLEFT", inset, "TOPLEFT", 6, -5)
+		scrollBox:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT", -18, 6)
+		if scrollBox.SetClipsChildren then scrollBox:SetClipsChildren(true) end
 		scrollBox._frames = {}
 		function scrollBox:ForEachFrame(fn)
 			for _, fr in ipairs(self._frames) do
@@ -5213,6 +5558,15 @@ function H.buildRightPane(v, T)
 	v.emptyScanBtn:Hide()
 	H.attachTooltip(v.emptyScanBtn, "Scan AH for Upgrades", "Open the Auction House and scan equipment prices to find upgrades.", "ANCHOR_TOP")
 
+	if S.tbl and S.tbl.inset then
+		H.hookScript(S.tbl.inset, "OnSizeChanged", function(_, _, ih)
+			if not (S.view and H.shown(S.view)) then return end
+			local nh = H.safeNum(ih, 0) or 0
+			if nh > 32 then
+				H.snapScrollBoxHeight(nh)
+			end
+		end)
+	end
 	if S.tbl and S.tbl.scrollBox then
 		H.hookScript(S.tbl.scrollBox, "OnSizeChanged", function(_, sbW)
 			if not (S.view and H.shown(S.view)) then return end
@@ -5222,8 +5576,164 @@ function H.buildRightPane(v, T)
 			end
 		end)
 	end
+	H.snapScrollBoxHeight()
 
 	v.table = S.tbl
+end
+
+function H.applyPlateColors(btn, fillCol, strokeCol, hoverCol, pressedCol, textCol)
+	if not btn then return end
+	local plate = btn._mmPlate
+	if type(plate) == "table" then
+		plate._baseFill = fillCol
+		plate._baseStroke = strokeCol
+		plate._hoverFill = hoverCol
+		plate._pressedFill = pressedCol
+		if plate.normal and plate.normal.SetColor and fillCol then
+			plate.normal:SetColor(fillCol[1], fillCol[2], fillCol[3], fillCol[4] or 1)
+		end
+		if plate.stroke and plate.stroke.SetColor and strokeCol then
+			plate.stroke:SetColor(strokeCol[1], strokeCol[2], strokeCol[3], strokeCol[4] or 1)
+		end
+		if plate.hover and plate.hover.SetColor then
+			plate.hover:SetColor(1, 1, 1, 0.10)
+		end
+	end
+	if btn.fs and btn.fs.SetTextColor and textCol then
+		btn.fs:SetTextColor(textCol[1], textCol[2], textCol[3], textCol[4] or 1)
+	end
+end
+
+function H.styleScanActionButton(btn, isScanning, pal)
+	if not btn then return end
+	if isScanning then
+		H.setBtnVariant(btn, "secondary")
+		btn._isScanActionPrimary = false
+		return
+	end
+	H.setBtnVariant(btn, "primary")
+	btn._isScanActionPrimary = true
+	pal = pal or H.getPalette()
+	local T = H.getTheme()
+	local isCustom = T and type(T.IsCustomSkin) == "function" and T.IsCustomSkin()
+	local isLight = (pal and pal.mode == "light")
+	if isCustom then
+		local fb = (pal and pal.frameBorder) or { 0.83, 0.64, 0.24, 1 }
+		H.applyPlateColors(
+			btn,
+			{ 0.10, 0.46, 0.26, 0.98 },
+			{ fb[1], fb[2], fb[3], 0.95 },
+			{ 0.14, 0.56, 0.32, 1.0 },
+			{ 0.07, 0.36, 0.20, 1.0 },
+			{ 0.98, 0.97, 0.92, 1 }
+		)
+	elseif isLight then
+		H.applyPlateColors(
+			btn,
+			{ 0.08, 0.52, 0.28, 0.98 },
+			{ 0.05, 0.38, 0.20, 0.72 },
+			{ 0.11, 0.60, 0.34, 1.0 },
+			{ 0.06, 0.42, 0.22, 1.0 },
+			{ 1, 1, 1, 1 }
+		)
+	else
+		H.applyPlateColors(
+			btn,
+			{ 0.11, 0.58, 0.34, 0.98 },
+			{ 0.34, 0.90, 0.56, 0.55 },
+			{ 0.15, 0.68, 0.40, 1.0 },
+			{ 0.08, 0.46, 0.27, 1.0 },
+			{ 1, 1, 1, 1 }
+		)
+	end
+end
+
+function H.stylePresetButton(btn, isActive, pal)
+	if not btn then return end
+	local on = (isActive == true)
+	btn._isActivePreset = on
+	H.setBtnActive(btn, on)
+	if not on then
+		H.setBtnVariant(btn, "secondary")
+		return
+	end
+	pal = pal or H.getPalette()
+	local T = H.getTheme()
+	local isCustom = T and type(T.IsCustomSkin) == "function" and T.IsCustomSkin()
+	local isLight = (pal and pal.mode == "light")
+	local ac = (pal and pal.accentBlue) or { 0.20, 0.62, 1.0, 1 }
+	if isCustom then
+		local fb = (pal and pal.frameBorder) or { 0.83, 0.64, 0.24, 1 }
+		local g = (pal and pal.gold) or { 0.98, 0.83, 0.32, 1 }
+		H.applyPlateColors(
+			btn,
+			{ 0.16, 0.28, 0.22, 0.98 },
+			{ fb[1], fb[2], fb[3], 0.96 },
+			{ 0.20, 0.34, 0.27, 1.0 },
+			{ 0.12, 0.22, 0.17, 1.0 },
+			{ g[1], g[2], g[3], 1 }
+		)
+	elseif isLight then
+		H.applyPlateColors(
+			btn,
+			{ ac[1], ac[2], ac[3], 0.14 },
+			{ ac[1], ac[2], ac[3], 0.72 },
+			{ ac[1], ac[2], ac[3], 0.22 },
+			{ ac[1], ac[2], ac[3], 0.28 },
+			{ 0.02, 0.34, 0.74, 1 }
+		)
+	else
+		H.applyPlateColors(
+			btn,
+			{ ac[1], ac[2], ac[3], 0.22 },
+			{ ac[1], ac[2], ac[3], 0.78 },
+			{ ac[1], ac[2], ac[3], 0.30 },
+			{ ac[1], ac[2], ac[3], 0.36 },
+			{ 0.95, 0.97, 1.0, 1 }
+		)
+	end
+end
+
+function H.updateResetPreviewStyle(pal)
+	local btn = S.view and S.view.resetPreviewBtn
+	if not btn then return end
+	pal = pal or H.getPalette()
+	local isPreviewing = (S.previewLink ~= nil and S.previewLink ~= "")
+	btn._isPreviewActive = isPreviewing
+	local T = H.getTheme()
+	local isCustom = T and type(T.IsCustomSkin) == "function" and T.IsCustomSkin()
+	if isPreviewing then
+		if isCustom then
+			local fb = (pal and pal.frameBorder) or { 0.83, 0.64, 0.24, 1 }
+			H.applyPlateColors(
+				btn,
+				{ 0.68, 0.44, 0.10, 0.98 },
+				{ fb[1], fb[2], fb[3], 0.98 },
+				{ 0.24, 0.22, 0.16, 0.98 },
+				{ 0.16, 0.14, 0.10, 0.98 },
+				{ 1.0, 0.98, 0.92, 1 }
+			)
+		else
+			local ac = (pal and pal.accentBlue) or { 0.20, 0.62, 1.0, 1 }
+			H.applyPlateColors(
+				btn,
+				{ ac[1], ac[2], ac[3], 0.96 },
+				{ 0.68, 0.86, 1.0, 0.85 },
+				{ 0.18, 0.26, 0.36, 0.98 },
+				{ 0.12, 0.17, 0.24, 0.98 },
+				{ 1, 1, 1, 1 }
+			)
+		end
+	else
+		H.applyPlateColors(
+			btn,
+			{ 0.09, 0.10, 0.13, 0.92 },
+			{ 0.26, 0.29, 0.36, 0.68 },
+			{ 0.18, 0.20, 0.25, 0.96 },
+			{ 0.07, 0.08, 0.10, 0.98 },
+			{ 0.68, 0.72, 0.80, 1 }
+		)
+	end
 end
 
 function H.styleObsidianButton(btn, pal)
@@ -5276,29 +5786,52 @@ function H.applyTheme()
 		end
 	end
 	H.styleObsidianButton(v.schoolBtn, pal)
-	H.styleObsidianButton(v.resetPreviewBtn, pal)
+	H.updateResetPreviewStyle(pal)
+	local T = H.getTheme()
+	local isCustom = T and type(T.IsCustomSkin) == "function" and T.IsCustomSkin()
+	local isLight = (pal and pal.mode == "light")
 	local sep = pal.separator or { 0.45, 0.45, 0.50, 0.35 }
 	for _, s in ipairs({ v.row1Sep, v.row2Sep }) do
 		if s and s.SetColorTexture then
 			s:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.35) * 0.65)
 		end
 	end
+	if v.row1NavSep and v.row1NavSep.SetColorTexture then
+		local nsep = (isCustom and pal.frameBorder) or pal.borderStrong or sep
+		v.row1NavSep:SetColorTexture(nsep[1], nsep[2], nsep[3], isLight and 0.55 or (isCustom and 0.65 or 0.42))
+	end
 	for _, box in ipairs({ v.minLvBox, v.maxLvBox, v.cheapMaxBox }) do
 		if box then
 			H.setTextColor(box, pal.text)
 			if box._bg and box._bg.UpdateTheme then box._bg:UpdateTheme() end
+			if isLight and not isCustom and box._bg then
+				if box._bg.SetFill then box._bg:SetFill(1.0, 1.0, 1.0, 0.98) end
+				if box._bg.SetStroke then box._bg:SetStroke(0.64, 0.68, 0.74, 0.95) end
+			end
+			if box.placeholderFs then
+				local mc = pal.textMuted or pal.textSecondary or { 0.55, 0.58, 0.64, 1 }
+				box.placeholderFs:SetTextColor(mc[1], mc[2], mc[3], isLight and 0.78 or 0.68)
+				if box.UpdatePlaceholder then box:UpdatePlaceholder() end
+			end
 		end
 	end
-	for _, cb in ipairs({ v.upgradesCheck }) do
+	for _, cb in ipairs({ v.upgradesCheck, v.includeEnchantsCheck }) do
 		if cb then H.paintCheckBox(cb) end
 	end
+	local playerLv = H.getPlayerLevel()
+	H.stylePresetButton(v.myLvlBtn, S.minLv == 1 and S.maxLv == playerLv, pal)
+	H.stylePresetButton(v.allLvlBtn, S.minLv == nil and S.maxLv == nil, pal)
+	local scanSt = ns.MarketScan and type(ns.MarketScan.GetState) == "function" and ns.MarketScan.GetState() or nil
+	local isScanning = (type(scanSt) == "table" and scanSt.active == true)
+	H.styleScanActionButton(v.scanBtn, isScanning, pal)
+	H.styleScanActionButton(v.emptyScanBtn, isScanning, pal)
 	if v.charSubFs then v.charSubFs:SetTextColor(0.92, 0.93, 0.96, 1) end
-	if v.powerReadoutFs then v.powerReadoutFs:SetTextColor(0.60, 0.64, 0.72, 1) end
-	if v.combatStatsFs then v.combatStatsFs:SetTextColor(0.72, 0.76, 0.82, 1) end
+	if v.powerReadoutFs then v.powerReadoutFs:SetTextColor(0.82, 0.86, 0.92, 1) end
+	if v.combatStatsFs then v.combatStatsFs:SetTextColor(0.58, 0.63, 0.72, 1) end
 	if v.compactPowerFs then H.setTextColor(v.compactPowerFs, H.goldInk(pal)) end
 	if v.enchantBannerFs then H.setTextColor(v.enchantBannerFs, H.goldInk(pal)) end
 	if v.previewFs then H.setTextColor(v.previewFs, { 0.98, 0.88, 0.45, 1 }) end
-	for _, fs in ipairs({ v.lvLbl, v.lvDashFs, v.upgradesLbl, v.cheapMaxLbl }) do
+	for _, fs in ipairs({ v.lvLbl, v.lvDashFs, v.upgradesLbl, v.includeEnchantsLbl, v.cheapMaxLbl }) do
 		if fs then H.setTextColor(fs, pal.textSecondary or pal.text) end
 	end
 	H.themeColumnPopover()
@@ -5404,6 +5937,19 @@ function A.SetWearScope(scopeKey)
 	H.applyFiltersAndRender()
 end
 
+function A.SetIncludeEnchants(enabled)
+	local nextOn = (enabled ~= false)
+	S.includeEnchants = nextOn
+	local db = H.getDB()
+	if type(db) == "table" then
+		db.armoryIncludeEnchants = nextOn
+	end
+	S._lastLoadedDbIncludeEnchants = nextOn
+	S.includeEnchantsLoaded = true
+	H.recomputeEnchantDeltasInPlace()
+	H.applyFiltersAndRender()
+end
+
 function A.OnScanStateChanged(marketState)
 	if S.view and H.shown(S.view) then
 		H.syncScanStatus(marketState)
@@ -5422,6 +5968,9 @@ function A.ResetFilters()
 	S.wearScope = "able"
 	S._lastLoadedDbWearScope = "able"
 	S.wearScopeLoaded = true
+	S.includeEnchants = true
+	S._lastLoadedDbIncludeEnchants = true
+	S.includeEnchantsLoaded = true
 	S.setRowsCache = nil
 	S.cheapMaxValue = C.DEFAULT_CHEAP_MAX_VALUE
 	S.cheapUnit = C.DEFAULT_CHEAP_UNIT
@@ -5429,9 +5978,11 @@ function A.ResetFilters()
 	local db = H.getDB()
 	if type(db) == "table" then
 		db.armoryWearScope = "able"
+		db.armoryIncludeEnchants = true
 		db.armoryCheapMax = nil
 		db.armoryCheapUnit = nil
 	end
+	H.recomputeEnchantDeltasInPlace()
 	local v = S.view
 	if v then
 		if v.minLvBox then
@@ -5581,9 +6132,14 @@ function A.Layout(w, h, deferScrollRefresh)
 	if not v then return end
 	local width = H.safeNum(w, nil) or (v.GetWidth and H.safeNum(v:GetWidth(), 0)) or 1080
 	if width <= 0 then width = 1080 end
+	local height = H.safeNum(h, nil) or (v.GetHeight and H.safeNum(v:GetHeight(), 0)) or 0
+	if height > 120 then S.lastViewH = height end
 
 	local compact = (width < C.SPLIT_BREAKPOINT)
 	S.isCompact = compact
+	if v.row1NavSep then
+		v.row1NavSep:SetShown(not compact)
+	end
 	if v.enchantsQuickBtn then
 		v.enchantsQuickBtn:SetShown(not compact)
 	end
@@ -5624,6 +6180,7 @@ function A.Layout(w, h, deferScrollRefresh)
 		end
 		rightW = max(360, width - C.LEFT_PANE_W - C.PANE_GAP)
 	end
+	H.snapScrollBoxHeight()
 	H.layoutTable(rightW, deferScrollRefresh)
 end
 
@@ -5635,6 +6192,14 @@ function A.Refresh(ctx)
 	if type(db) == "table" then
 		if not S.wearScopeLoaded or db.armoryWearScope == nil or db.armoryWearScope ~= S._lastLoadedDbWearScope then
 			H.loadPersistedWearScope(db)
+		end
+		local wantInc = (db.armoryIncludeEnchants ~= false)
+		if not S.includeEnchantsLoaded or wantInc ~= S._lastLoadedDbIncludeEnchants then
+			local prevInc = S.includeEnchants
+			H.loadPersistedIncludeEnchants(db)
+			if prevInc ~= S.includeEnchants and S.catalogResult then
+				H.recomputeEnchantDeltasInPlace()
+			end
 		end
 		if H.safeNum(db.armoryCheapMax, nil) ~= nil then
 			S.cheapMaxValue = H.safeNum(db.armoryCheapMax, C.DEFAULT_CHEAP_MAX_VALUE)
@@ -5666,6 +6231,7 @@ function A.Create(parent, ctx)
 	S.latest = ctx or {}
 	local dbInit = H.getDB(ctx)
 	H.loadPersistedWearScope(dbInit)
+	H.loadPersistedIncludeEnchants(dbInit)
 	if type(dbInit) == "table" then
 		if H.safeNum(dbInit.armoryCheapMax, nil) ~= nil then
 			S.cheapMaxValue = H.safeNum(dbInit.armoryCheapMax, C.DEFAULT_CHEAP_MAX_VALUE)
@@ -5687,6 +6253,7 @@ function A.Create(parent, ctx)
 
 	local testHandles = {
 		modeTabs = v.modeTabs,
+		row1NavSep = v.row1NavSep,
 		enchantsQuickBtn = v.enchantsQuickBtn,
 		slotButtons = v.slotButtons,
 		compactSlotButtons = v.compactSlotButtons,
@@ -5709,6 +6276,9 @@ function A.Create(parent, ctx)
 		allLvlBtn = v.allLvlBtn,
 		sourceBtn = v.sourceBtn,
 		upgradesCheck = v.upgradesCheck,
+		upgradesLbl = v.upgradesLbl,
+		includeEnchantsCheck = v.includeEnchantsCheck,
+		includeEnchantsLbl = v.includeEnchantsLbl,
 		wearScopeBtn = v.wearScopeBtn,
 		cheapMaxBox = v.cheapMaxBox,
 		cheapUnitBtn = v.cheapUnitBtn,
@@ -5727,6 +6297,7 @@ function A.Create(parent, ctx)
 		compactPowerFs = v.compactPowerFs,
 		statsPanel = v.statsPanel,
 		statTiles = v.statTiles,
+		combatStatsBtn = v.combatStatsBtn,
 		combatStatsFs = v.combatStatsFs,
 		obsidianBg = v.obsidianBg,
 		leftPane = v.leftPane,
