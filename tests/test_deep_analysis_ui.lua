@@ -781,6 +781,26 @@ do
     check(stAH.allAhSortCol == "min" and plain(stAH.allAhRows[1].nameFs:GetText()):find("Normal-Alliance", 1, true) ~= nil,
         "Clicking MIN BUYOUT restores cheapest Normal-Alliance first")
 
+    if DA and DA.leftCard and DA.leftCard.win24Btn and DA.leftCard.win7dBtn and DA.leftCard.econBarCard and DA.leftCard.econBarCard.rangeLabels then
+        local lc = DA.leftCard
+        lc.win24Btn:Click("LeftButton")
+        drain()
+        local lbl24 = plain(lc.econBarCard.rangeLabels[3]:GetText() or "")
+        check(lbl24:find("24h Avg", 1, true) ~= nil, "Non-craft 24h click updates range label to 24h Avg (got " .. lbl24 .. ")")
+        check(not DA.chart24h.GetAlpha or DA.chart24h:GetAlpha() == 1.0, "24h toggle emphasizes 24h chart")
+        lc.win7dBtn:Click("LeftButton")
+        drain()
+        local lbl7 = plain(lc.econBarCard.rangeLabels[3]:GetText() or "")
+        check(lbl7:find("7d Avg", 1, true) ~= nil, "Non-craft 7d click updates range label to 7d Avg (got " .. lbl7 .. ")")
+        for oi = 1, 6 do
+            local ovr = lc.overviewRows and lc.overviewRows[oi]
+            if ovr and ovr:IsShown() and ovr.covFs then
+                local ct = ovr.covFs:GetText() or ""
+                check(ct ~= "24d", "Overview coverage never mislabels 24 hourly buckets as 24d")
+            end
+        end
+    end
+
     for _, mode in ipairs({ "dark", "light" }) do
         if Theme.SetSkin then Theme.SetSkin("standard") end
         Theme.SetMode(mode)

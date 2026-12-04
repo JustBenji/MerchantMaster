@@ -39,6 +39,32 @@ M.ZOOMS = ZOOMS
 
 local cachedFallback = nil
 local cachedFallbackEcon = nil
+local cachedDataRef = nil
+local sliceCache = {}
+local compareCache = {}
+local cycleCache = {}
+local shortLabelCache = {}
+local longLabelCache = {}
+local hourOfDayCache = {}
+local dateCacheCount = 0
+
+local HOUR_STRINGS = {}
+for h = 0, 23 do
+	HOUR_STRINGS[h] = string.format("%02d:00", h)
+end
+
+local function wipeTable(t)
+	for k in pairs(t) do t[k] = nil end
+end
+
+local function trimDateCaches()
+	if dateCacheCount > 4096 then
+		wipeTable(shortLabelCache)
+		wipeTable(longLabelCache)
+		wipeTable(hourOfDayCache)
+		dateCacheCount = 0
+	end
+end
 
 local function formatDate(fmt, ts)
 	local fn = _G.date or (os and os.date)
@@ -47,13 +73,41 @@ local function formatDate(fmt, ts)
 	return (ok and type(res) == "string") and res or tostring(ts or "")
 end
 
+local function getHourOfDay(ts)
+	local t = tonumber(ts)
+	if not t or t <= 0 then return nil end
+	local hb = math.floor(t / 3600)
+	local cached = hourOfDayCache[hb]
+	if cached ~= nil then return cached end
+	trimDateCaches()
+	local hr = tonumber(formatDate("%H", t))
+	if hr ~= nil then
+		hourOfDayCache[hb] = hr
+		dateCacheCount = dateCacheCount + 1
+	end
+	return hr
+end
+
 function M.FormatHourLabel(ts, longSpan)
 	local t = tonumber(ts)
 	if not t or t <= 0 then return "" end
+	local hb = math.floor(t / 3600)
 	if longSpan then
-		return formatDate("%m/%d %H:00", t)
+		local cached = longLabelCache[hb]
+		if cached then return cached end
+		trimDateCaches()
+		local res = formatDate("%m/%d %H:00", t)
+		longLabelCache[hb] = res
+		dateCacheCount = dateCacheCount + 1
+		return res
 	end
-	return formatDate("%a %H:00", t)
+	local cached = shortLabelCache[hb]
+	if cached then return cached end
+	trimDateCaches()
+	local res = formatDate("%a %H:00", t)
+	shortLabelCache[hb] = res
+	dateCacheCount = dateCacheCount + 1
+	return res
 end
 
 local function evalMacroChunk(chunkStr)
@@ -99,6 +153,10 @@ end
 function M.InvalidateCache()
 	cachedFallback = nil
 	cachedFallbackEcon = nil
+	cachedDataRef = nil
+	wipeTable(sliceCache)
+	wipeTable(compareCache)
+	wipeTable(cycleCache)
 	if type(ns.snapshotRaw) == "table" then
 		for _, raw in pairs(ns.snapshotRaw) do
 			if type(raw) == "table" then
@@ -179,8 +237,9 @@ local function resolveZoomStartIndex(tsArr, latestTs, zoomKey)
 		end
 	end
 	if zoomKey == "30d" then return 1 end
-	local cutoff = (tonumber(latestTs) or tonumber(tsArr[n]) or 0) - (hours * 3600)
-	local startIdx = 1
+	local anchorTs = tonumber(tsArr[n]) or tonumber(latestTs) or 0
+	local cutoff = anchorTs - (hours * 3600)
+	local startIdx = n
 	for i = 1, n do
 		if (tonumber(tsArr[i]) or 0) >= cutoff then
 			startIdx = i
@@ -191,6 +250,15 @@ local function resolveZoomStartIndex(tsArr, latestTs, zoomKey)
 		startIdx = math.max(1, n - math.min(n, hours) + 1)
 	end
 	return startIdx
+end
+
+local function ensureDataCache(data)
+	if data ~= cachedDataRef then
+		wipeTable(sliceCache)
+		wipeTable(compareCache)
+		wipeTable(cycleCache)
+		cachedDataRef = data
+	end
 end
 
 function M.GetSlice(segKey, zoomKey, econOverride)
@@ -212,12 +280,17 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 			invertedSupply = {},
 		}
 	end
+	ensureDataCache(data)
+	local cacheKey = tostring(econ or "") .. "|" .. key .. "|" .. zKey
+	if sliceCache[cacheKey] then
+		return sliceCache[cacheKey]
+	end
 	local segData = data.d[key] or data.d.all
 	local tsArr = data.ts or {}
 	local n = #tsArr
 	local latestTs = tonumber(data.latestTs) or (n > 0 and tonumber(tsArr[n])) or tonumber(data.updatedAt) or 0
 	local startIdx = resolveZoomStartIndex(tsArr, latestTs, zKey)
-	local longSpan = (zKey == "30d")
+	local longSpan = (zKey ~= "24h")
 
 	local idx10Arr = segData and segData.idx10 or {}
 	local bLo10Arr = segData and segData.bLo10 or {}
@@ -262,7 +335,8 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		local mood = (tonumber(mood1000Arr[i]) or 0) / 1000
 		local mov = tonumber(movArr[i]) or 0
 		local lbl = M.FormatHourLabel(ts, longSpan)
-		local shortLbl = formatDate("%H:00", ts)
+		local hr = getHourOfDay(ts)
+		local shortLbl = (hr and HOUR_STRINGS[hr]) or ""
 		local pIdx = #points + 1
 		local supIdx = lotsMean > 0 and (100 * lots / lotsMean) or 100
 		local invIdx = 200 - supIdx
@@ -308,7 +382,7 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		invSupply[pIdx] = invIdx
 	end
 
-	return {
+	local slice = {
 		hasData = (#points > 0),
 		isFallback = (data.isFallback == true),
 		econKey = econ,
@@ -325,10 +399,20 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		zones = zones,
 		invertedSupply = invSupply,
 	}
+	sliceCache[cacheKey] = slice
+	return slice
 end
 
 function M.GetCompareRows(zoomKey, econOverride)
 	local zKey = zoomKey or "7d"
+	local data, econ = M.GetData(econOverride)
+	if data then
+		ensureDataCache(data)
+		local cmpKey = tostring(econ or "") .. "|" .. zKey
+		if compareCache[cmpKey] then
+			return compareCache[cmpKey]
+		end
+	end
 	local rows = {}
 	for _, seg in ipairs(SEGMENTS) do
 		local sl = M.GetSlice(seg.key, zKey, econOverride)
@@ -354,17 +438,31 @@ function M.GetCompareRows(zoomKey, econOverride)
 			isFallback = sl.isFallback,
 		}
 	end
+	if data then
+		compareCache[tostring(econ or "") .. "|" .. zKey] = rows
+	end
 	return rows
 end
 
-function M.GetHourlyCycleProfile(segKey, econOverride)
-	local sl = M.GetSlice(segKey, "30d", econOverride)
+function M.GetHourlyCycleProfile(segKey, econOverride, zoomKey)
+	local key = SEG_LABELS[segKey] and segKey or "all"
+	local zKey = zoomKey or "30d"
+	local data, econ = M.GetData(econOverride)
+	if data then
+		ensureDataCache(data)
+		local cycKey = tostring(econ or "") .. "|" .. key .. "|" .. zKey
+		local cached = cycleCache[cycKey]
+		if cached then
+			return cached.profile, cached.slice
+		end
+	end
+	local sl = M.GetSlice(key, zKey, econOverride)
 	local buckets = {}
 	for h = 0, 23 do
 		buckets[h] = { count = 0, idx = 0, lots = 0, vel = 0, newQ = 0, sold = 0, canc = 0, exp = 0, act = 0, mood = 0 }
 	end
 	for _, pt in ipairs(sl.points) do
-		local hr = tonumber(formatDate("%H", pt.ts))
+		local hr = getHourOfDay(pt.ts)
 		local b = hr and buckets[hr]
 		if b then
 			b.count = b.count + 1
@@ -383,7 +481,7 @@ function M.GetHourlyCycleProfile(segKey, econOverride)
 	for h = 0, 23 do
 		local b = buckets[h]
 		local c = b.count > 0 and b.count or 1
-		local lbl = string.format("%02d:00", h)
+		local lbl = HOUR_STRINGS[h]
 		profile[#profile + 1] = {
 			hour = h,
 			day = lbl,
@@ -401,6 +499,9 @@ function M.GetHourlyCycleProfile(segKey, econOverride)
 			act = b.count > 0 and (b.act / c) or 0,
 			mood = b.count > 0 and (b.mood / c) or 0,
 		}
+	end
+	if data then
+		cycleCache[tostring(econ or "") .. "|" .. key .. "|" .. zKey] = { profile = profile, slice = sl }
 	end
 	return profile, sl
 end

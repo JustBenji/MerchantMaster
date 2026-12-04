@@ -5733,9 +5733,46 @@ end
         end
         local icon = (target and target.icon) or (h and h.ItemIcon and h.ItemIcon(itemID)) or (h and h.QUESTION_ICON) or 134400
 
-        -- Build fallback output series from heatmap hourly averages if present so fallback chart has points
-        local seriesVals, seriesCount = {}, 0
-        if hm and hm.hourly then
+        -- Build window-aware fallback output series (24h trend/hourly vs 7d trend/daily) so 24h/7d toggle visibly updates non-craft items
+        local ms = h and h.MarketScan
+        local seriesVals, seriesCount, seriesPct, seriesUnit = {}, 0, nil, (win == "24h" and "h" or "d")
+        if win == "24h" and itemID and ms and type(ms.GetItemTrend24h) == "function" then
+            local ok, t24 = pcall(ms.GetItemTrend24h, itemID, econKey)
+            if ok and type(t24) == "table" and type(t24.points) == "table" then
+                seriesPct = tonumber(t24.trendPct)
+                for _, pt in ipairs(t24.points) do
+                    local p = tonumber(pt.price)
+                    if p and p > 0 then
+                        seriesCount = seriesCount + 1
+                        seriesVals[seriesCount] = p
+                    end
+                end
+            end
+        elseif win ~= "24h" and itemID and ms and type(ms.GetItemTrend7d) == "function" then
+            local ok, t7 = pcall(ms.GetItemTrend7d, itemID, econKey)
+            if ok and type(t7) == "table" and type(t7.points) == "table" then
+                seriesPct = tonumber(t7.trendPct)
+                for _, pt in ipairs(t7.points) do
+                    local p = tonumber(pt.price)
+                    if p and p > 0 then
+                        seriesCount = seriesCount + 1
+                        seriesVals[seriesCount] = p
+                    end
+                end
+            end
+        end
+        if seriesCount < 2 and win ~= "24h" and hm and hm.daily then
+            seriesVals, seriesCount, seriesUnit = {}, 0, "d"
+            for dow = 1, 7 do
+                local dv = hm.daily[dow]
+                if dv and dv.avgPrice and dv.avgPrice > 0 then
+                    seriesCount = seriesCount + 1
+                    seriesVals[seriesCount] = dv.avgPrice
+                end
+            end
+        end
+        if seriesCount < 2 and hm and hm.hourly then
+            seriesVals, seriesCount, seriesUnit = {}, 0, "h"
             for hr = 0, 23 do
                 local hv = hm.hourly[hr]
                 if hv and hv.avgPrice and hv.avgPrice > 0 then
@@ -5743,7 +5780,8 @@ end
                     seriesCount = seriesCount + 1
                 end
             end
-        elseif livePrice and livePrice > 0 then
+        end
+        if seriesCount == 0 and livePrice and livePrice > 0 then
             seriesVals[1] = livePrice
             seriesCount = 1
         end
@@ -5751,8 +5789,9 @@ end
             values = seriesVals,
             count = seriesCount,
             last = livePrice or (overall and overall.avgPrice) or nil,
-            pct = nil,
+            pct = seriesPct,
             days = seriesCount,
+            unit = seriesUnit,
         }
 
         local wowheadURL, wowheadCA = nil, nil
@@ -11605,35 +11644,37 @@ end
                 state.chart7d:Layout(w7, 152, true)
             end
             if state.chart24h then
+                if state.chart24h.SetAlpha then state.chart24h:SetAlpha(win == "24h" and 1.0 or 0.72) end
                 if pts24 >= 2 then
                     local sum24 = (pct24 ~= nil and DA.daPct(pct24, true) or (tostring(pts24) .. " pts"))
                     if #series24 >= 2 then sum24 = "Sell / Cost  " .. sum24 end
                     state.chart24h:SetData(series24, {
-                        title = title24,
+                        title = (win == "24h") and (title24 .. " (Selected)") or title24,
                         summary = sum24,
                         preserveColor = true,
                         preserveOrder = true,
                     })
                 else
                     state.chart24h:SetData({}, {
-                        title = title24,
+                        title = (win == "24h") and (title24 .. " (Selected)") or title24,
                         emptyText = "Need 2+ AH scans for 24h trend",
                     })
                 end
             end
             if state.chart7d then
+                if state.chart7d.SetAlpha then state.chart7d:SetAlpha(win == "7d" and 1.0 or 0.72) end
                 if pts7d >= 2 then
                     local sum7d = (pct7d ~= nil and DA.daPct(pct7d, true) or (tostring(pts7d) .. " pts"))
                     if #series7d >= 2 then sum7d = "Sell / Cost  " .. sum7d end
                     state.chart7d:SetData(series7d, {
-                        title = title7d,
+                        title = (win == "7d") and (title7d .. " (Selected)") or title7d,
                         summary = sum7d,
                         preserveColor = true,
                         preserveOrder = true,
                     })
                 else
                     state.chart7d:SetData({}, {
-                        title = title7d,
+                        title = (win == "7d") and (title7d .. " (Selected)") or title7d,
                         emptyText = "Need 2+ daily scans for 7d trend",
                     })
                 end
@@ -12131,24 +12172,26 @@ end
                 ec.craftFrame:Show()
                 ec.rangeFrame:Hide()
             else
-                local avg7d = nil
-                if series7d and series7d[1] and series7d[1].points and #series7d[1].points > 0 then
+                local activeSeries = (win == "24h" and series24 and series24[1] and series24[1].points and #series24[1].points > 0)
+                    and series24 or series7d
+                local avgWin = nil
+                if activeSeries and activeSeries[1] and activeSeries[1].points and #activeSeries[1].points > 0 then
                     local sum, cnt = 0, 0
-                    for _, pt in ipairs(series7d[1].points) do
+                    for _, pt in ipairs(activeSeries[1].points) do
                         local pv = tonumber(pt.value)
                         if pv and pv > 0 then sum = sum + pv; cnt = cnt + 1 end
                     end
-                    if cnt > 0 then avg7d = math.floor(sum / cnt + 0.5) end
+                    if cnt > 0 then avgWin = math.floor(sum / cnt + 0.5) end
                 end
-                if not avg7d then
-                    avg7d = val7d or (snapRec and snapRec.marketValue) or snapPrice or liveRefPrice
+                if not avgWin then
+                    avgWin = val7d or (snapRec and snapRec.marketValue) or snapPrice or liveRefPrice
                 end
                 local vFloor = (vendorFloor and vendorFloor > 0) and vendorFloor or nil
                 local vLive = (liveRefPrice and liveRefPrice > 0) and liveRefPrice or nil
-                local vAvg = (avg7d and avg7d > 0) and avg7d or nil
+                local vAvg = (avgWin and avgWin > 0) and avgWin or nil
                 ec.rangeLabels[1]:SetText("Vendor " .. (vFloor and DA.daMoney(vFloor, false) or "-"))
                 ec.rangeLabels[2]:SetText("Live AH " .. (vLive and DA.daMoney(vLive, false) or "-"))
-                ec.rangeLabels[3]:SetText("7d Avg " .. (vAvg and DA.daMoney(vAvg, false) or "-"))
+                ec.rangeLabels[3]:SetText((win == "24h" and "24h Avg " or "7d Avg ") .. (vAvg and DA.daMoney(vAvg, false) or "-"))
 
                 local minV, maxV = nil, nil
                 for _, v in ipairs({ vFloor, vLive, vAvg }) do
@@ -12194,7 +12237,8 @@ end
                 end
                 DA.setTextColor(rowFrame.deltaFs, pal[rowFrame._deltaColKey] or pal.textMuted)
                 local days = spec.series and (spec.series.days or spec.series.count)
-                rowFrame.covFs:SetText((days and days > 0) and (tostring(days) .. (win == "24h" and "h" or "d")) or "-")
+                local unit = (spec.series and spec.series.unit) or (win == "24h" and "h" or "d")
+                rowFrame.covFs:SetText((days and days > 0) and (tostring(days) .. unit) or "-")
                 rowFrame:Show()
             else
                 rowFrame:Hide()

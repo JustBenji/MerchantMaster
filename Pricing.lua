@@ -1698,16 +1698,25 @@ ns.Pricing.IngestSnapshotData = ns.IngestSnapshotData
 
 local MACRO_ORE_IDS = { [18562] = true, [248820] = true }
 local MACRO_ENCHANT_RODS = { [6217] = true, [6338] = true, [11128] = true, [11144] = true, [16206] = true }
+local macroItemSegCache = {}
 
 function ns.Pricing.GetMacroChunks(econOverride)
 	if ns.IsLocalSnapshotSuppressed and ns.IsLocalSnapshotSuppressed() then return nil, nil end
-	local activeKey = (snapshotCacheCtl and snapshotCacheCtl.resolveActiveKey)
-		and snapshotCacheCtl.resolveActiveKey(econOverride)
-		or resolveSnapshotEconomyKey(econOverride)
+	local activeKey = resolveSnapshotEconomyKey(econOverride)
 	if not activeKey then return nil, nil end
 	local raw = findSnapshotRaw(activeKey)
 	if raw and type(raw.macroChunks) == "table" and #raw.macroChunks > 0 then
 		return raw.macroChunks, activeKey, raw
+	end
+	if snapshotCacheCtl and snapshotCacheCtl.resolveActiveKey then
+		local fallbackKey = snapshotCacheCtl.resolveActiveKey(econOverride)
+		if fallbackKey and fallbackKey ~= activeKey then
+			local fbRaw = findSnapshotRaw(fallbackKey)
+			if fbRaw and type(fbRaw.macroChunks) == "table" and #fbRaw.macroChunks > 0 then
+				return fbRaw.macroChunks, fallbackKey, fbRaw
+			end
+			return nil, fallbackKey, fbRaw
+		end
 	end
 	return nil, activeKey, raw
 end
@@ -1716,6 +1725,10 @@ function ns.Pricing.GetItemSegmentKey(itemID, classID, subClassID)
 	local id = tonumber(itemID)
 	local cls = tonumber(classID)
 	local sub = tonumber(subClassID)
+	if id and not cls and not sub then
+		local cachedSeg = macroItemSegCache[id]
+		if cachedSeg then return cachedSeg end
+	end
 	if (not cls or not sub) and id and id > 0 then
 		local instFn = (_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
 		if type(instFn) == "function" then
@@ -1729,15 +1742,26 @@ function ns.Pricing.GetItemSegmentKey(itemID, classID, subClassID)
 			sub = sub or tonumber(infoSub)
 		end
 	end
-	if cls == 2 or cls == 4 then return "equipment" end
-	if cls == 0 then return "consumables" end
-	if cls == 1 then return "bags" end
-	if cls == 7 then
-		if sub == 9 then return "herbs" end
-		if sub == 7 or (id and MACRO_ORE_IDS[id]) then return "ores" end
-		if sub == 12 and not (id and MACRO_ENCHANT_RODS[id]) then return "enchanting" end
+	local seg = "all"
+	if cls == 2 or cls == 4 then
+		seg = "equipment"
+	elseif cls == 0 then
+		seg = "consumables"
+	elseif cls == 1 then
+		seg = "bags"
+	elseif cls == 7 then
+		if sub == 9 then
+			seg = "herbs"
+		elseif sub == 7 or (id and MACRO_ORE_IDS[id]) then
+			seg = "ores"
+		elseif sub == 12 and not (id and MACRO_ENCHANT_RODS[id]) then
+			seg = "enchanting"
+		end
 	end
-	return "all"
+	if id and cls then
+		macroItemSegCache[id] = seg
+	end
+	return seg
 end
 
 local function decodeLatestEntry(rest, metaUpdatedAt, metaSource)

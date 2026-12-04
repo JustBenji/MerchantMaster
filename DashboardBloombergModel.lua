@@ -1851,7 +1851,7 @@ function H.buildSlides(allStocks, pinnedStock, summary, wealthSeries, econKey, r
     end
 
     local volRefVal = volStock and (volStock.ledgerAvgBuyPrice or volStock.baseline) or nil
-    local volRefLbl = volStock and (volStock.ledgerAvgBuyPrice and "Your Avg Buy" or (volStock.baseline and "7d Avg" or nil)) or nil
+    local volRefLbl = volStock and (volStock.ledgerAvgBuyPrice and "Your Avg Buy" or (volStock.baseline and format("%s Avg", rangeKey or "7d") or nil)) or nil
     local volSub = "Star items or buy reagents on AH to track supply vs price"
     if volStock then
         local buyNote = (volStock.buyCount or 0) > 0 and volStock.ledgerAvgBuyPrice
@@ -1992,7 +1992,7 @@ function H.buildSlides(allStocks, pinnedStock, summary, wealthSeries, econKey, r
         if (cPts[i].volume or 0) > 0 then cHasVol = true; break end
     end
     local cRefVal = craftStock and (craftStock.ledgerAvgCraftCost or craftStock.baseline) or nil
-    local cRefLbl = craftStock and (craftStock.ledgerAvgCraftCost and "Your Avg Craft Cost" or (craftStock.baseline and "7d Avg" or nil)) or nil
+    local cRefLbl = craftStock and (craftStock.ledgerAvgCraftCost and "Your Avg Craft Cost" or (craftStock.baseline and format("%s Avg", rangeKey or "7d") or nil)) or nil
     local cSub = "Craft recipes or star a recipe to plot Sale Price vs Craft Cost"
     if craftStock then
         local cVal = craftStock.craftCost or craftStock.ledgerAvgCraftCost

@@ -16055,10 +16055,12 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 end
 
 local function buildLiveMacroFallback(econOverride)
-	local prices, resolvedEcon = activeEconomyPrices()
-	local econKey = (type(econOverride) == "string" and econOverride ~= "") and econOverride or resolvedEcon
-	if type(econOverride) == "string" and econOverride ~= "" and MerchantMasterDB and type(MerchantMasterDB.ahPrices) == "table" then
-		prices = MerchantMasterDB.ahPrices[econOverride] or prices
+	local prices, econKey
+	if type(econOverride) == "string" and econOverride ~= "" then
+		econKey = econOverride
+		prices = MerchantMasterDB and type(MerchantMasterDB.ahPrices) == "table" and MerchantMasterDB.ahPrices[econOverride] or nil
+	else
+		prices, econKey = activeEconomyPrices()
 	end
 	local parsedSnap = ns.snapshotParsed and econKey and ns.snapshotParsed[econKey] or nil
 	local segOrder = { "all", "equipment", "consumables", "bags", "herbs", "ores", "enchanting" }
@@ -16092,7 +16094,7 @@ local function buildLiveMacroFallback(econOverride)
 	if type(prices) == "table" then
 		for id, rec in pairs(prices) do
 			if type(id) == "number" and type(rec) == "table" then
-				local p = tonumber(rec.price) or tonumber(rec.minBuyout) or tonumber(rec.lastPositive)
+				local p = tonumber(rec.price) or tonumber(rec.minBuyout) or tonumber(rec.lastPrice) or tonumber(rec.lastPositive)
 				local q = tonumber(rec.qty) or (p and 1 or 0)
 				local ts = tonumber(rec.updatedAt) or tonumber(rec.at) or 0
 				addItem(id, p, q, ts, tonumber(rec.historical) or tonumber(rec.marketValue))
@@ -16100,7 +16102,8 @@ local function buildLiveMacroFallback(econOverride)
 		end
 	end
 	if buckets.all.items == 0 and type(parsedSnap) == "table" then
-		for id, rec in pairs(parsedSnap) do
+		local snapItems = (type(parsedSnap.items) == "table") and parsedSnap.items or parsedSnap
+		for id, rec in pairs(snapItems) do
 			if type(id) == "number" and type(rec) == "table" then
 				local p = tonumber(rec.minBuyout) or tonumber(rec.marketValue)
 				local q = tonumber(rec.qty) or 0

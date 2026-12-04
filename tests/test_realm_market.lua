@@ -404,6 +404,104 @@ if SlashCmdList and SlashCmdList.MERCHANTMASTER then
 	check(app.activeTab == "realm_market", "/mm realm opens realm_market")
 end
 
+-- 5b. Review-cycle 24h/7d/30d zoom fixes, View 2 dynamic window, narrow overlap guard, & perf benchmark
+do
+	local ts720, n720 = {}, 720
+	for i = 1, n720 do ts720[i] = tostring(baseTs + (i - 1) * 3600) end
+	local idx, bLo, bHi, lots, lLo, lHi, vel, newQ, sold, canc, exp, act, mood, mov =
+		{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+	for i = 1, n720 do
+		idx[i] = tostring(980 + (i % 7) * 10)
+		bLo[i] = "950"; bHi[i] = "1050"
+		lots[i] = tostring(2000 + (i % 12) * 100)
+		lLo[i] = "1800"; lHi[i] = "2900"
+		vel[i] = "60"; newQ[i] = "70"; sold[i] = "60"; canc[i] = "10"; exp[i] = "5"; act[i] = "145"
+		mood[i] = tostring((i % 2 == 0) and 200 or -200)
+		mov[i] = "25"
+	end
+	local staleLatest = tostring(tonumber(ts720[n720]) + 72 * 3600)
+	local payload720 = string.format(
+		"return {v=3,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,pZH100=0,pZ7100=0,pReg=\"Normal\",lots=2200,sZH100=0,sZ7100=0,sReg=\"Normal\",vel=60,vZH100=0,vReg=\"Normal\",act=145,aZH100=0,aReg=\"Normal\",mood1000=0,mLbl=\"Balanced\",mov=25},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
+		staleLatest, staleLatest, table.concat(ts720, ","),
+		table.concat(idx, ","), table.concat(bLo, ","), table.concat(bHi, ","),
+		table.concat(lots, ","), table.concat(lLo, ","), table.concat(lHi, ","),
+		table.concat(vel, ","), table.concat(newQ, ","), table.concat(sold, ","),
+		table.concat(canc, ","), table.concat(exp, ","), table.concat(act, ","),
+		table.concat(mood, ","), table.concat(mov, ",")
+	)
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. staleLatest .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, payload720)
+	Model.InvalidateCache()
+
+	local sl24 = Model.GetSlice("all", "24h", econ)
+	check(#sl24.points == 25, "24h slice stays 25 inclusive hourly points even when latestTs leads tsArr by 72h, got " .. tostring(#sl24.points))
+
+	local sl7 = Model.GetSlice("all", "7d", econ)
+	local seenDays, dupDays = {}, 0
+	for _, pt in ipairs(sl7.points) do
+		if seenDays[pt.day] then dupDays = dupDays + 1 end
+		seenDays[pt.day] = true
+	end
+	check(dupDays == 0, "7d slice has zero duplicate weekday/hour keys (got " .. tostring(dupDays) .. ")")
+
+	-- View 2 (Cycle & Flow) reacts cleanly to 24h vs 7d vs 30d
+	local cyc24 = Model.GetHourlyCycleProfile("all", econ, "24h")
+	local cyc30 = Model.GetHourlyCycleProfile("all", econ, "30d")
+	check(cyc24[2].count == 1 and cyc30[2].count == 30, "GetHourlyCycleProfile respects zoomKey (24h=1 sample vs 30d=30 samples)")
+
+	app.setTab("realm_market")
+	rmView:SelectSegment("all")
+	rmView:SelectView("cycle")
+	rmView:SelectZoom("24h")
+	local title24 = rmView._pairTop.title:GetText() or ""
+	rmView:SelectZoom("30d")
+	local title30 = rmView._pairTop.title:GetText() or ""
+	check(title24:find("24h Avg", 1, true) ~= nil and title30:find("30d Avg", 1, true) ~= nil,
+		"View 2 Cycle & Flow chart title updates when switching 24h -> 30d")
+
+	-- Narrow width layout check (720px) for View Bar & Segment Bar zero overlap
+	rmView:SelectView("compare")
+	rmView:Layout(720, 520, true)
+	local sumViewW = 0
+	for i = 1, #Model.VIEWS do sumViewW = sumViewW + (rmView._viewBtns[i]:GetWidth() or 0) + 2 end
+	local sumRightW = (rmView._helpBtn:GetWidth() or 0) + 6
+	for i = 1, #Model.ZOOMS do sumRightW = sumRightW + (rmView._zoomBtns[i]:GetWidth() or 0) + 2 end
+	check(sumViewW + sumRightW + 100 <= 720, "Narrow 720px ViewBar fits views + help + zooms + fresh without overlapping")
+
+	-- Caching check: second GetSlice/GetCompareRows call triggers 0 date calls; same-size Layout does 0 redraws
+	local origDate = os.date
+	local dateCalls = 0
+	os.date = function(...) dateCalls = dateCalls + 1; return origDate(...) end
+	local _ = Model.GetSlice("all", "30d", econ)
+	local _c = Model.GetCompareRows("30d", econ)
+	os.date = origDate
+	check(dateCalls == 0, "Cached 30d GetSlice + GetCompareRows triggers 0 os.date calls, got " .. tostring(dateCalls))
+
+	rmView:SelectView("studio")
+	rmView:Layout(880, 580)
+	local redrawCount = 0
+	local origRedraw = rmView._pairTop._redraw
+	rmView._pairTop._redraw = function(...) redrawCount = redrawCount + 1; return origRedraw(...) end
+	rmView._pairTop:Layout(rmView._pairTop:GetWidth(), rmView._pairTop:GetHeight())
+	rmView._pairTop._redraw = origRedraw
+	check(redrawCount == 0, "Same-size Chart:Layout is a no-op with 0 redundant redraws, got " .. tostring(redrawCount))
+
+	-- Timed 50-switch benchmark on 720-point data
+	local t0 = os.clock()
+	local viewOrder = { "studio", "cycle", "compare", "deck", "inversion" }
+	local zoomOrder = { "24h", "7d", "30d" }
+	for step = 1, 50 do
+		rmView:SelectView(viewOrder[((step - 1) % #viewOrder) + 1])
+		if step % 3 == 0 then
+			rmView:SelectZoom(zoomOrder[((step - 1) % #zoomOrder) + 1])
+		end
+	end
+	local elapsedMs = (os.clock() - t0) * 1000
+	print(string.format("MEASURE REALM_MARKET_50_SWITCH_MS=%.2f", elapsedMs))
+	check(elapsedMs < 2500, "50 Realm Market view/zoom switches on 720pt data stay fast (<2500ms, got " .. string.format("%.1f", elapsedMs) .. "ms)")
+end
+
 -- 6. Standalone fallback test when MACRO snapshots are cleared
 ns.IngestSnapshotData("CLEARED", econ, "1")
 Model.InvalidateCache()
