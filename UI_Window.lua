@@ -54,7 +54,13 @@ end
 function Window.Attach(panel, grip, heightGrip, opts)
     opts = opts or {}
     local c = { panel = panel, compact = false, applying = false }
+    local baseMinWidth = MIN_W
+    local minWidthAdj = 0
     local minWidth = MIN_W
+    local function recalcMinWidth()
+        minWidth = math.ceil(math.max(480, baseMinWidth + minWidthAdj))
+        return minWidth
+    end
     local defaultW = clamp(opts.defaultW, minWidth, math.max(MAX_W, minWidth), minWidth)
     local defaultH = clamp(opts.defaultH, MIN_H, MAX_H, MIN_H)
     c.pulse = CreateFrame('Frame', nil, panel)
@@ -115,11 +121,24 @@ function Window.Attach(panel, grip, heightGrip, opts)
             Window.ApplyOpacity(panel, Window.GetSavedOpacity({ getWindowDB = opts.getWindowDB }), false, { getWindowDB = opts.getWindowDB })
         end
     end
+    function c:GetMinimumWidth()
+        return minWidth
+    end
     function c:SetMinimumWidth(width)
-        width = math.ceil(math.max(MIN_W, number(width, MIN_W)))
-        if width == minWidth then return end
-        minWidth = width
+        local nextBase = math.ceil(math.max(MIN_W, number(width, MIN_W)))
+        if nextBase == baseMinWidth then return end
+        baseMinWidth = nextBase
+        recalcMinWidth()
         if not self.compact then self:ApplyFull(); self:Schedule() end
+    end
+    function c:SetMinWidthAdjustment(delta, skipApply)
+        local d = number(delta, 0)
+        local nextAdj = math.floor(d + 0.5)
+        if nextAdj == minWidthAdj then return minWidth end
+        minWidthAdj = nextAdj
+        recalcMinWidth()
+        if not skipApply and not self.compact then self:ApplyFull(); self:Schedule() end
+        return minWidth
     end
     function c:IsZoomed()
         return self._zoomed == true
@@ -218,7 +237,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
             if c.compact then return end
             if button == 'RightButton' then
                 c._zoomed = false; c._preZoom = nil
-                local defW = math.max(minWidth, defaultW)
+                local defW = math.max(minWidth, defaultW + minWidthAdj)
                 c:SetSize(heightOnly and panel:GetWidth() or defW, defaultH); c:Flush(); return
             end
             if button ~= 'LeftButton' or not GetCursorPosition then return end

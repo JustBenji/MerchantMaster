@@ -181,4 +181,204 @@ do
 		'UIUX-52: ahNotOpen tooltip keeps AH not open header and adds Auctioneer guidance line')
 end
 
+-- Feature 3: Live Hourly Snapshot Freshness Watcher & 1-Click Safe Reload Flow
+do
+	local origNow = now
+	local origShift = _G.IsShiftKeyDown
+	local origCombat = _G.InCombatLockdown
+	local origReload = _G.ReloadUI
+	local origPrint = _G.print
+	local origTimer = _G.C_Timer
+	local origApi = _G.MerchantMasterAPI
+	local origDB = _G.MerchantMasterDB
+
+	now = 200000
+	local snapMetaVal = { updatedAt = now - 64 * 60, source = 'blizzard' }
+	local nsF3 = {
+		CurrentEconomyInfo = function() return { effectiveKey = 'Normal-Horde', isActive = true } end,
+		HasSnapshots = function() return true end,
+		Pricing = {
+			GetSnapshotMeta = function() return snapMetaVal end,
+		},
+		Theme = {
+			ASSETS = { icon_close = 'close', icon_refresh = 'refresh' },
+			CreatePlateButton = ns.Theme.CreatePlateButton,
+		},
+	}
+	assert(loadfile(F.addon .. 'UI_AHRefresh.lua'))('MerchantMaster', nsF3)
+	local R = nsF3.AHRefresh
+	check(R.HOURLY_RELOAD_THRESHOLD == 3900, 'HOURLY_RELOAD_THRESHOLD is 3900s (65m)')
+
+	-- 1. Boundary checks: 64m vs 65m vs 66m, invalid inputs, and manual scan override
+	local s64 = R.GetSnapshotReloadStatus({ updatedAt = now - 64 * 60 }, now, nil)
+	check(s64.staleForReload == false and s64.ageMinutes == 64 and s64.nextExpectedIn == 60 and type(s64.reason) == 'string',
+		'64m snapshot is not staleForReload (ageMinutes=64, nextExpectedIn=60)')
+	local s6459 = R.GetSnapshotReloadStatus({ updatedAt = now - 3899 }, now, nil)
+	check(s6459.staleForReload == false and s6459.ageMinutes == 64 and s6459.nextExpectedIn == 1,
+		'3899s (64m59s) snapshot is still fresh for reload')
+	local s65 = R.GetSnapshotReloadStatus({ updatedAt = now - 3900 }, now, nil)
+	check(s65.staleForReload == true and s65.ageMinutes == 65 and s65.nextExpectedIn == 0,
+		'3900s (65m exact) snapshot triggers staleForReload')
+	local s66 = R.GetSnapshotReloadStatus({ updatedAt = now - 66 * 60 }, now, nil)
+	check(s66.staleForReload == true and s66.ageMinutes == 66 and s66.nextExpectedIn == 0,
+		'66m snapshot triggers staleForReload (ageMinutes=66, nextExpectedIn=0)')
+	local sOlderManual = R.GetSnapshotReloadStatus({ updatedAt = now - 66 * 60 }, now, now - 70 * 60)
+	check(sOlderManual.staleForReload == true and sOlderManual.ageMinutes == 66,
+		'older manual AH scan (70m) does not clear 66m staleForReload')
+	local sNewerManual = R.GetSnapshotReloadStatus({ updatedAt = now - 66 * 60 }, now, now - 120)
+	check(sNewerManual.staleForReload == false and sNewerManual.ageMinutes == 66 and sNewerManual.reason == 'manual_scan_newer',
+		'newer manual AH scan (2m) clears staleForReload immediately')
+	local sNoSnap = R.GetSnapshotReloadStatus(nil, now, nil)
+	check(sNoSnap.staleForReload == false and sNoSnap.ageMinutes == 0 and sNoSnap.nextExpectedIn == 0,
+		'missing snapMeta returns staleForReload=false')
+	local sFuture = R.GetSnapshotReloadStatus({ updatedAt = now + 120 }, now, nil)
+	check(sFuture.staleForReload == false and sFuture.ageMinutes == 0,
+		'future snapshot timestamp returns staleForReload=false')
+
+	-- 2. Controller Update(): 64m fresh -> 66m stale cue + tooltip -> live AH scan clears staleForReload
+	MerchantMasterDB = { ahPrices = { ['Normal-Horde'] = {} } }
+	local marketClicks = 0
+	MerchantMasterAPI = {
+		IsScanning = function() return false end,
+		RefreshMarket = function() marketClicks = marketClicks + 1; return true end,
+	}
+	local pF3 = F.widget(UIParent); pF3:Show()
+	local cF3 = R.Create(pF3, F.widget(pF3))
+
+	-- 64m: not stale, compact 24px button
+	snapMetaVal = { updatedAt = now - 64 * 60, source = 'blizzard' }
+	cF3:Update()
+	check(cF3.state.staleForReload == false and cF3.state.snapAgeMin == 64 and cF3.button.width == 24,
+		'64m snapshot keeps staleForReload=false and 24px button')
+
+	-- 66m: staleForReload=true, cue displayed on button & tooltip
+	snapMetaVal = { updatedAt = now - 66 * 60, source = 'blizzard' }
+	cF3:Update()
+	check(cF3.state.staleForReload == true and cF3.state.snapAgeMin == 66,
+		'66m snapshot exposes self.state.staleForReload=true and snapAgeMin=66')
+	check(type(cF3.state.reloadCue) == 'string' and cF3.state.reloadCue:find('66m', 1, true) and cF3.state.reloadCue:find('Reload', 1, true),
+		'66m snapshot builds clear "66m · Reload" cue, got ' .. tostring(cF3.state.reloadCue))
+	check(cF3.button.text == cF3.state.reloadCue and cF3.button.width > 24,
+		'66m stale button surfaces reload cue label and widens cleanly')
+	cF3.button:Fire('OnEnter')
+	local joinedTip = table.concat(GameTooltip.lines or {}, '\n')
+	check(joinedTip:find('66m', 1, true) ~= nil and joinedTip:find('Reload', 1, true) ~= nil,
+		'tooltip includes 66m Reload cue')
+	check(joinedTip:find('Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.', 1, true) ~= nil,
+		'tooltip includes exact Shift-click / /mm reload guidance')
+	cF3.button:Fire('OnLeave')
+
+	-- Manual live AH scan (_scannedAt) clears staleForReload immediately without /reload
+	MerchantMasterDB.ahPrices['Normal-Horde']._scannedAt = now - 30
+	cF3:Update()
+	check(cF3.state.staleForReload == false and cF3.state.reloadCue == nil and cF3.button.width == 24,
+		'manual AH scan (_scannedAt) immediately clears staleForReload and restores 24px button')
+
+	-- Also verify .scannedAt fallback clears staleForReload immediately
+	MerchantMasterDB.ahPrices['Normal-Horde'] = { scannedAt = now - 15 }
+	cF3:Update()
+	check(cF3.state.staleForReload == false and cF3.state.reloadCue == nil,
+		'manual AH scan (scannedAt) immediately clears staleForReload')
+
+	-- Restore stale state for Shift-click reload tests
+	MerchantMasterDB.ahPrices['Normal-Horde'] = {}
+	cF3:Update()
+	check(cF3.state.staleForReload == true, 'back to staleForReload=true before Shift-click tests')
+
+	-- 3. Shift-click reload guards: combat blocked, active scan blocked, OrderFlow busy blocked, idle out-of-combat allowed
+	local reloadCalls = 0
+	local printed = {}
+	_G.ReloadUI = function() reloadCalls = reloadCalls + 1 end
+	_G.print = function(msg) printed[#printed + 1] = tostring(msg) end
+	_G.IsShiftKeyDown = function() return true end
+
+	-- Blocked in combat
+	_G.InCombatLockdown = function() return true end
+	cF3.button:Fire('OnClick')
+	check(reloadCalls == 0 and marketClicks == 0 and #printed >= 1 and printed[#printed]:lower():find('combat', 1, true) ~= nil,
+		'Shift-click reload blocked in combat with clear chat message')
+
+	-- Blocked during active browse scan
+	_G.InCombatLockdown = function() return false end
+	MerchantMasterAPI.IsScanning = function() return true end
+	cF3.button:Fire('OnClick')
+	check(reloadCalls == 0 and #printed >= 2 and printed[#printed]:lower():find('scan', 1, true) ~= nil,
+		'Shift-click reload blocked during active AH scan with clear chat message')
+
+	-- Blocked during deep lot scan
+	MerchantMasterAPI.IsScanning = function() return false end
+	nsF3.app = { lotScanTotal = 4, lotScanDone = 1 }
+	cF3.button:Fire('OnClick')
+	check(reloadCalls == 0 and printed[#printed]:lower():find('scan', 1, true) ~= nil,
+		'Shift-click reload blocked during active deep lot scan')
+
+	-- Blocked during OrderFlow busy state
+	nsF3.app = {
+		lotScanTotal = 0,
+		orderFlow = {
+			IsCollectAllActive = function() return true end,
+		},
+	}
+	local okOf, codeOf = nsF3.TrySafeReload()
+	check(okOf == false and codeOf == 'orderflow' and reloadCalls == 0 and printed[#printed]:lower():find('collect', 1, true) ~= nil,
+		'TrySafeReload blocked when OrderFlow collect-all is busy')
+
+	-- Allowed out of combat when idle
+	nsF3.app = { lotScanTotal = 0 }
+	cF3.button:Fire('OnClick')
+	check(reloadCalls == 1 and marketClicks == 0,
+		'Shift-click reload allowed out of combat when idle (calls ReloadUI without triggering AH scan)')
+
+	-- 4. 60s ticker deduplication (NewTicker primary + NewTimer fallback)
+	local createdTickers = {}
+	_G.C_Timer = {
+		NewTicker = function(interval, fn)
+			local h = { interval = interval, fn = fn, cancelled = false }
+			function h:Cancel() self.cancelled = true end
+			createdTickers[#createdTickers + 1] = h
+			return h
+		end,
+	}
+	local tickCount = 0
+	local h1, c1 = R.EnsureWatcher(function() tickCount = tickCount + 1 end, 60)
+	local h2, c2 = R.EnsureWatcher(function() tickCount = tickCount + 1 end, 60)
+	local h3, c3flag = R.EnsureWatcher(function() tickCount = tickCount + 1 end, 60)
+	check(c1 == true and c2 == false and c3flag == false and #createdTickers == 1 and h1 == h2 and h2 == h3,
+		'60s NewTicker watcher deduplicates repeated EnsureWatcher calls')
+	check(createdTickers[1].interval == 60, 'watcher ticker interval is 60s')
+	createdTickers[1].fn()
+	check(tickCount == 1, 'watcher ticker callback fires cleanly')
+	R.StopWatcher()
+	check(createdTickers[1].cancelled == true and R._watcherTicker == nil,
+		'StopWatcher cancels active ticker and clears handle')
+
+	-- Fallback NewTimer dedup when NewTicker is absent
+	local createdTimers = {}
+	_G.C_Timer = {
+		NewTimer = function(interval, fn)
+			local h = { interval = interval, fn = fn, cancelled = false }
+			function h:Cancel() self.cancelled = true end
+			createdTimers[#createdTimers + 1] = h
+			return h
+		end,
+	}
+	local fb1, fbC1 = R.EnsureWatcher(function() tickCount = tickCount + 1 end, 60)
+	local fb2, fbC2 = R.EnsureWatcher(function() tickCount = tickCount + 1 end, 60)
+	check(fbC1 == true and fbC2 == false and fb1 == fb2 and #createdTimers == 1 and createdTimers[1].interval == 60,
+		'60s NewTimer fallback also deduplicates repeated calls')
+	R.StopWatcher()
+	check(createdTimers[1].cancelled == true and R._watcherTicker == nil,
+		'StopWatcher cancels fallback NewTimer cleanly')
+
+	-- Restore globals
+	now = origNow
+	_G.IsShiftKeyDown = origShift
+	_G.InCombatLockdown = origCombat
+	_G.ReloadUI = origReload
+	_G.print = origPrint
+	_G.C_Timer = origTimer
+	_G.MerchantMasterAPI = origApi
+	_G.MerchantMasterDB = origDB
+end
+
 print('WP5 freshness: '..F.count..' assertions, 0 failures')

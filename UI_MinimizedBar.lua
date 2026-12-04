@@ -67,6 +67,12 @@ local function inCombat()
 	return ok and not isSecret(val) and val == true
 end
 
+local function isShiftDown()
+	if type(_G.IsShiftKeyDown) ~= "function" then return false end
+	local ok, val = pcall(_G.IsShiftKeyDown)
+	return ok and not isSecret(val) and val == true
+end
+
 local function getTheme()
 	return ns.Theme
 end
@@ -286,13 +292,13 @@ end
 local function clearHoveredStates()
 	local s = state.strip
 	if s then
-		for _, b in ipairs({ s.deBtn, s.buyerBtn, s.taskBtn, s.cartBtn, s.refreshBtn }) do
+		for _, b in ipairs({ s.deBtn, s.buyerBtn, s.taskBtn, s.cartBtn, s.refreshBtn, s.pinBtn }) do
 			if b then b._hovered = false end
 		end
 	end
 	local p = state.pill
 	if p then
-		for _, b in ipairs({ p.cartBtn, p.refreshBtn, p.toolsBtn }) do
+		for _, b in ipairs({ p.cartBtn, p.refreshBtn, p.toolsBtn, p.pinBtn }) do
 			if b then b._hovered = false end
 		end
 	end
@@ -475,7 +481,10 @@ function MinimizedBar.CollectTelemetry(appRef)
 	elseif #shortSync > 12 then
 		shortSync = shortSync:sub(1, 12)
 	end
-	local refreshCtrl = ui.winChrome and ui.winChrome.ahRefresh
+	local refreshCtrl = (ui.winChrome and ui.winChrome.ahRefresh) or ui.ahRefresh
+	local staleForReload = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.staleForReload == true) or false
+	local snapAgeMin = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.snapAgeMin) or nil
+	local reloadCue = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.reloadCue) or nil
 	local ahStatus = "green"
 	if marketState and marketState.active then
 		ahStatus = "blue"
@@ -484,6 +493,10 @@ function MinimizedBar.CollectTelemetry(appRef)
 		ahStatus = "orange"
 	elseif refreshCtrl and type(refreshCtrl.state) == "table" and type(refreshCtrl.state.status) == "string" then
 		ahStatus = refreshCtrl.state.status
+	end
+	if staleForReload and not (marketState and marketState.active) then
+		if ahStatus == "green" then ahStatus = "orange" end
+		shortSync = reloadCue or "65m+ \194\183 Reload"
 	end
 
 	local ahOpen, ahRawOpen, ahModern = isAHOpen()
@@ -509,6 +522,9 @@ function MinimizedBar.CollectTelemetry(appRef)
 		ahStatus = ahStatus,
 		ahText = shortSync,
 		ahFullText = rawSync,
+		staleForReload = staleForReload,
+		snapAgeMin = snapAgeMin,
+		reloadCue = reloadCue,
 		cartQR = cartQR,
 	}
 end
@@ -565,6 +581,12 @@ local function triggerToggleCart()
 end
 
 local function triggerAHRefresh()
+	if isShiftDown() then
+		if type(ns.TrySafeReload) == "function" then
+			ns.TrySafeReload()
+		end
+		return
+	end
 	if inCombat() then return end
 	local app = state.app or ns.app
 	if app and type(app.toggleScanOrPrompt) == "function" then
@@ -602,6 +624,72 @@ local function triggerRestore()
 	if app and app.setMinimized then
 		app.setMinimized(false)
 	end
+end
+
+local function isPinned()
+	local app = state.app or ns.app
+	if app and type(app.getMinimizedAlwaysOnTop) == "function" then
+		return app.getMinimizedAlwaysOnTop() == true
+	end
+	return (type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB.minimizedAlwaysOnTop == true) and true or false
+end
+
+local function showPinTooltip(owner)
+	if not _G.GameTooltip then return end
+	local pinned = isPinned()
+	_G.GameTooltip:SetOwner(owner, smartTooltipAnchor(owner))
+	if pinned then
+		_G.GameTooltip:AddLine("Pinned in Foreground (Esc-Proof)", 0.35, 0.96, 0.65)
+		_G.GameTooltip:AddLine("Minimized bar stays on top (HIGH strata), ignores Escape, and auto-opens on login.", 0.82, 0.86, 0.90, true)
+		_G.GameTooltip:AddLine("Click to unpin.", 0.65, 0.85, 1)
+	else
+		_G.GameTooltip:AddLine("Pin in Foreground (Ignore Esc)", 1, 1, 1)
+		_G.GameTooltip:AddLine("Keep the minimized bar on top of other windows, ignore Escape, and auto-show on login.", 0.82, 0.86, 0.90, true)
+		_G.GameTooltip:AddLine("Click to pin in foreground.", 0.65, 0.85, 1)
+	end
+	liftTooltip()
+	_G.GameTooltip:Show()
+end
+
+local function triggerTogglePin(owner)
+	local nextVal = not isPinned()
+	local app = state.app or ns.app
+	if app and type(app.setMinimizedAlwaysOnTop) == "function" then
+		app.setMinimizedAlwaysOnTop(nextVal)
+	elseif type(_G.MerchantMasterDB) == "table" then
+		_G.MerchantMasterDB.minimizedAlwaysOnTop = nextVal
+	end
+	MinimizedBar.ApplyTheme()
+	if owner and _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(owner) then
+		showPinTooltip(owner)
+	end
+end
+
+local function createPinControlButton(parent, size)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(size, size)
+	b.plate = makeSurface(b, "glass_r8", "pillTrack", "borderStrong", { cornerSize = 6, noSpecular = true })
+	b.icon = b:CreateTexture(nil, "OVERLAY", nil, 2)
+	local iconSz = (size <= 22) and 11 or 12
+	b.icon:SetSize(iconSz, iconSz)
+	b.icon:SetPoint("CENTER", b, "CENTER", 0, 0)
+	local lockTex = getAsset("icon_lock")
+	if lockTex then b.icon:SetTexture(lockTex) end
+	b._iconPath = lockTex
+	b:SetScript("OnClick", function(self)
+		triggerTogglePin(self)
+	end)
+	b:SetScript("OnEnter", function(self)
+		self._hovered = true
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		showPinTooltip(self)
+	end)
+	b:SetScript("OnLeave", function(self)
+		self._hovered = false
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		hideTooltip()
+	end)
+	return b
 end
 
 local function triggerClose()
@@ -651,6 +739,10 @@ local function showAHStatusTooltip(owner)
 	_G.GameTooltip:AddLine("Auction House Price Status", 1, 0.88, 0.45)
 	_G.GameTooltip:AddDoubleLine("Latest Data:", d.ahFullText or "AH Ready", 0.82, 0.86, 0.90, 1, 1, 1)
 	_G.GameTooltip:AddLine("Snap <age> = automated SnapshotData export \194\183 AH <age> = live in-game AH scan.", 0.82, 0.86, 0.90, true)
+	if d.staleForReload and not d.ahScanning then
+		_G.GameTooltip:AddLine(d.reloadCue or "65m+ \194\183 Reload", 1.0, 0.62, 0.20)
+		_G.GameTooltip:AddLine("Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.", 0.96, 0.80, 0.42, true)
+	end
 	_G.GameTooltip:AddLine("Click the refresh icon to scan live AH prices.", 0.65, 0.85, 1, true)
 	liftTooltip()
 	_G.GameTooltip:Show()
@@ -1039,9 +1131,9 @@ local function buildStripView(root)
 	s.taskBadge = createCountBadge(s.taskBtn, 15)
 	s.taskBadge:SetPoint("TOPRIGHT", s.taskBtn, "TOPRIGHT", 2, 2)
 
-	-- Cart Pill (130x28 at 428..558)
+	-- Cart Pill (124x28 at 428..552)
 	local cartBtn = CreateFrame("Button", nil, s)
-	cartBtn:SetSize(130, 28)
+	cartBtn:SetSize(124, 28)
 	cartBtn:SetPoint("LEFT", s, "LEFT", 428, 0)
 	cartBtn.plate = makeSurface(cartBtn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	cartBtn.icon = cartBtn:CreateTexture(nil, "ARTWORK", nil, 2)
@@ -1091,16 +1183,16 @@ local function buildStripView(root)
 	end)
 	s.cartBtn = cartBtn
 
-	-- Divider 2 (x = 566)
+	-- Divider 2 (x = 559)
 	local div2 = s:CreateTexture(nil, "ARTWORK", nil, 2)
 	div2:SetSize(1, 26)
-	div2:SetPoint("LEFT", s, "LEFT", 566, 0)
+	div2:SetPoint("LEFT", s, "LEFT", 559, 0)
 	s.div2 = div2
 
-	-- Zone 3: AH Status + Quick Refresh + Window Controls (574..780 -> 12px right padding to 792)
+	-- Zone 3: AH Status + Quick Refresh + Window Controls (567..781 -> 11px right padding to 792)
 	local ahBox = CreateFrame("Frame", nil, s)
-	ahBox:SetSize(116, 28)
-	ahBox:SetPoint("LEFT", s, "LEFT", 574, 0)
+	ahBox:SetSize(100, 28)
+	ahBox:SetPoint("LEFT", s, "LEFT", 567, 0)
 	if ahBox.EnableMouse then ahBox:EnableMouse(true) end
 	ahBox:SetScript("OnEnter", function(self) showAHStatusTooltip(self) end)
 	ahBox:SetScript("OnLeave", hideTooltip)
@@ -1110,11 +1202,11 @@ local function buildStripView(root)
 	ahBox.plate = makeSurface(ahBox, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	ahBox.dot = ahBox:CreateTexture(nil, "ARTWORK", nil, 2)
 	ahBox.dot:SetSize(6, 6)
-	ahBox.dot:SetPoint("LEFT", ahBox, "LEFT", 8, 0)
+	ahBox.dot:SetPoint("LEFT", ahBox, "LEFT", 7, 0)
 	if cFill then ahBox.dot:SetTexture(cFill) end
 	ahBox.fs = ahBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	ahBox.fs:SetPoint("LEFT", ahBox.dot, "RIGHT", 5, 0)
-	ahBox.fs:SetPoint("RIGHT", ahBox, "RIGHT", -28, 0)
+	ahBox.fs:SetPoint("LEFT", ahBox.dot, "RIGHT", 4, 0)
+	ahBox.fs:SetPoint("RIGHT", ahBox, "RIGHT", -27, 0)
 	ahBox.fs:SetJustifyH("LEFT")
 	ahBox.fs:SetWordWrap(false)
 	applyFont(ahBox.fs, 10, "semibold")
@@ -1138,6 +1230,10 @@ local function buildStripView(root)
 			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine("Refresh Auction House", 1, 1, 1)
 			_G.GameTooltip:AddLine(d.ahFullText or "AH Ready", 0.85, 0.88, 0.92)
+			if d.staleForReload and not d.ahScanning then
+				_G.GameTooltip:AddLine(d.reloadCue or "65m+ \194\183 Reload", 1.0, 0.62, 0.20)
+				_G.GameTooltip:AddLine("Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.", 0.96, 0.80, 0.42, true)
+			end
 			_G.GameTooltip:AddLine(d.ahScanning and "Click to stop scan." or "Click to refresh AH prices.", 0.65, 0.85, 1)
 			liftTooltip()
 			_G.GameTooltip:Show()
@@ -1150,17 +1246,21 @@ local function buildStripView(root)
 	end)
 	s.refreshBtn = refBtn
 
+	s.pinBtn = createPinControlButton(s, 24)
+	s.pinBtn:ClearAllPoints()
+	s.pinBtn:SetPoint("LEFT", s, "LEFT", 673, 0)
+
 	s.opacityBtn = makeWindowControl(s, "opacity", 24, function(self) triggerOpacity(self) end, "Window Opacity")
 	s.opacityBtn:ClearAllPoints()
-	s.opacityBtn:SetPoint("LEFT", s, "LEFT", 698, 0)
+	s.opacityBtn:SetPoint("LEFT", s, "LEFT", 701, 0)
 
 	s.restoreBtn = makeWindowControl(s, "maximize", 24, triggerRestore, "Restore Full Window")
 	s.restoreBtn:ClearAllPoints()
-	s.restoreBtn:SetPoint("LEFT", s, "LEFT", 727, 0)
+	s.restoreBtn:SetPoint("LEFT", s, "LEFT", 729, 0)
 
 	s.closeBtn = makeWindowControl(s, "close", 24, triggerClose, "Close")
 	s.closeBtn:ClearAllPoints()
-	s.closeBtn:SetPoint("LEFT", s, "LEFT", 756, 0)
+	s.closeBtn:SetPoint("LEFT", s, "LEFT", 757, 0)
 
 	return s
 end
@@ -1404,10 +1504,10 @@ local function buildPillView(root)
 	-- Unit-frame circular medallion portrait (58x58 overhanging left edge of 48px pill)
 	p.crest = createUnitMedallion(p, 58)
 
-	-- Wealth Ticker Block (LEFT 61..159 -> 98px)
+	-- Wealth Ticker Block (LEFT 60..154 -> 94px)
 	local wealthHit = CreateFrame("Button", nil, p)
-	wealthHit:SetSize(98, 36)
-	wealthHit:SetPoint("LEFT", p, "LEFT", 61, 0)
+	wealthHit:SetSize(94, 36)
+	wealthHit:SetPoint("LEFT", p, "LEFT", 60, 0)
 	wealthHit:RegisterForClicks("RightButtonUp")
 	wealthHit:SetScript("OnClick", function(_, btn)
 		if btn == "RightButton" then toggleStyleRightClick() end
@@ -1423,7 +1523,7 @@ local function buildPillView(root)
 
 	local wealthFs = wealthHit:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	wealthFs:SetPoint("TOPLEFT", wealthHit, "TOPLEFT", 0, -4)
-	wealthFs:SetWidth(98)
+	wealthFs:SetWidth(94)
 	wealthFs:SetJustifyH("LEFT")
 	wealthFs:SetWordWrap(false)
 	if wealthFs.SetNonSpaceWrap then wealthFs:SetNonSpaceWrap(false) end
@@ -1433,7 +1533,7 @@ local function buildPillView(root)
 
 	local pctFs = wealthHit:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	pctFs:SetPoint("BOTTOMLEFT", wealthHit, "BOTTOMLEFT", 0, 4)
-	pctFs:SetWidth(98)
+	pctFs:SetWidth(94)
 	pctFs:SetJustifyH("LEFT")
 	pctFs:SetWordWrap(false)
 	if pctFs.SetNonSpaceWrap then pctFs:SetNonSpaceWrap(false) end
@@ -1441,16 +1541,16 @@ local function buildPillView(root)
 	applyFont(pctFs, 10, "semibold")
 	p.pctFs = pctFs
 
-	-- Divider (LEFT 164)
+	-- Divider (LEFT 158)
 	local div1 = p:CreateTexture(nil, "ARTWORK", nil, 2)
 	div1:SetSize(1, 26)
-	div1:SetPoint("LEFT", p, "LEFT", 164, 0)
+	div1:SetPoint("LEFT", p, "LEFT", 158, 0)
 	p.div1 = div1
 
-	-- Compact Cart Badge (50x28 at LEFT 170..220)
+	-- Compact Cart Badge (50x28 at LEFT 163..213)
 	local cartBtn = CreateFrame("Button", nil, p)
 	cartBtn:SetSize(50, 28)
-	cartBtn:SetPoint("LEFT", p, "LEFT", 170, 0)
+	cartBtn:SetPoint("LEFT", p, "LEFT", 163, 0)
 	cartBtn.plate = makeSurface(cartBtn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	cartBtn.icon = cartBtn:CreateTexture(nil, "ARTWORK", nil, 2)
 	cartBtn.icon:SetSize(12, 12)
@@ -1490,10 +1590,10 @@ local function buildPillView(root)
 	end)
 	p.cartBtn = cartBtn
 
-	-- AH Status + Refresh Pill (100x28 at LEFT 226..326)
+	-- AH Status + Refresh Pill (96x28 at LEFT 217..313)
 	local ahBox = CreateFrame("Frame", nil, p)
-	ahBox:SetSize(100, 28)
-	ahBox:SetPoint("LEFT", p, "LEFT", 226, 0)
+	ahBox:SetSize(96, 28)
+	ahBox:SetPoint("LEFT", p, "LEFT", 217, 0)
 	if ahBox.EnableMouse then ahBox:EnableMouse(true) end
 	ahBox:SetScript("OnEnter", function(self) showAHStatusTooltip(self) end)
 	ahBox:SetScript("OnLeave", hideTooltip)
@@ -1503,11 +1603,11 @@ local function buildPillView(root)
 	ahBox.plate = makeSurface(ahBox, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	ahBox.dot = ahBox:CreateTexture(nil, "ARTWORK", nil, 2)
 	ahBox.dot:SetSize(5, 5)
-	ahBox.dot:SetPoint("LEFT", ahBox, "LEFT", 7, 0)
+	ahBox.dot:SetPoint("LEFT", ahBox, "LEFT", 6, 0)
 	if cFill then ahBox.dot:SetTexture(cFill) end
 	ahBox.fs = ahBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	ahBox.fs:SetPoint("LEFT", ahBox.dot, "RIGHT", 4, 0)
-	ahBox.fs:SetPoint("RIGHT", ahBox, "RIGHT", -26, 0)
+	ahBox.fs:SetPoint("RIGHT", ahBox, "RIGHT", -25, 0)
 	ahBox.fs:SetJustifyH("LEFT")
 	ahBox.fs:SetWordWrap(false)
 	applyFont(ahBox.fs, 9, "semibold")
@@ -1531,6 +1631,10 @@ local function buildPillView(root)
 			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
 			_G.GameTooltip:AddLine("Refresh Auction House", 1, 1, 1)
 			_G.GameTooltip:AddLine(d.ahFullText or "AH Ready", 0.85, 0.88, 0.92)
+			if d.staleForReload and not d.ahScanning then
+				_G.GameTooltip:AddLine(d.reloadCue or "65m+ \194\183 Reload", 1.0, 0.62, 0.20)
+				_G.GameTooltip:AddLine("Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.", 0.96, 0.80, 0.42, true)
+			end
 			_G.GameTooltip:AddLine(d.ahScanning and "Click to stop scan." or "Click to refresh AH prices.", 0.65, 0.85, 1)
 			liftTooltip()
 			_G.GameTooltip:Show()
@@ -1543,10 +1647,10 @@ local function buildPillView(root)
 	end)
 	p.refreshBtn = refBtn
 
-	-- Tools [N] Toggle Button (84x28 at LEFT 332..416)
+	-- Tools [N] Toggle Button (82x28 at LEFT 317..399)
 	local toolsBtn = CreateFrame("Button", nil, p)
-	toolsBtn:SetSize(84, 28)
-	toolsBtn:SetPoint("LEFT", p, "LEFT", 332, 0)
+	toolsBtn:SetSize(82, 28)
+	toolsBtn:SetPoint("LEFT", p, "LEFT", 317, 0)
 	toolsBtn.plate = makeSurface(toolsBtn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	toolsBtn.fs = toolsBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	toolsBtn.fs:SetPoint("LEFT", toolsBtn, "LEFT", 6, 0)
@@ -1589,18 +1693,22 @@ local function buildPillView(root)
 	end)
 	p.toolsBtn = toolsBtn
 
-	-- Window Controls (22x22 at 423, 450, 477 -> ends at 499 -> 13px right padding to 512)
+	-- Window Controls (22x22 at 404, 429, 454, 479 -> ends at 501 -> 11px right padding to 512)
+	p.pinBtn = createPinControlButton(p, 22)
+	p.pinBtn:ClearAllPoints()
+	p.pinBtn:SetPoint("LEFT", p, "LEFT", 404, 0)
+
 	p.opacityBtn = makeWindowControl(p, "opacity", 22, function(self) triggerOpacity(self) end, "Window Opacity")
 	p.opacityBtn:ClearAllPoints()
-	p.opacityBtn:SetPoint("LEFT", p, "LEFT", 423, 0)
+	p.opacityBtn:SetPoint("LEFT", p, "LEFT", 429, 0)
 
 	p.restoreBtn = makeWindowControl(p, "maximize", 22, triggerRestore, "Restore Full Window")
 	p.restoreBtn:ClearAllPoints()
-	p.restoreBtn:SetPoint("LEFT", p, "LEFT", 450, 0)
+	p.restoreBtn:SetPoint("LEFT", p, "LEFT", 454, 0)
 
 	p.closeBtn = makeWindowControl(p, "close", 22, triggerClose, "Close")
 	p.closeBtn:ClearAllPoints()
-	p.closeBtn:SetPoint("LEFT", p, "LEFT", 477, 0)
+	p.closeBtn:SetPoint("LEFT", p, "LEFT", 479, 0)
 
 	return p
 end
@@ -1745,6 +1853,44 @@ local function paintControlBtn(btn, pal, custom)
 	end
 end
 
+local function paintPinBtn(btn, pal, custom, isLight)
+	if not btn then return end
+	local pinned = isPinned()
+	btn._pinned = pinned
+	local fill, edge, iconCol
+	if pinned then
+		if custom then
+			fill = pal.pillThumb or pal.accentGreen or pal.gold or { 0.16, 0.62, 0.34, 1 }
+			edge = pal.gold or pal.frameBorder or pal.accentGreen
+			iconCol = { 1, 1, 1, 1 }
+		elseif isLight then
+			fill = pal.accentGreen or { 0.0, 0.478, 0.169, 1 }
+			edge = pal.accentGreen or pal.borderStrong
+			iconCol = { 1, 1, 1, 1 }
+		else
+			fill = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
+			edge = pal.accentGreen or pal.borderStrong
+			iconCol = { 0.04, 0.08, 0.06, 1 }
+		end
+	else
+		if btn._hovered then
+			fill = pal.cardHover or pal.cardBg or pal.toolbarBg
+			edge = custom and (pal.gold or pal.frameBorder) or (pal.gold or pal.borderStrong or pal.border)
+			iconCol = pal.text or { 1, 1, 1, 1 }
+		else
+			fill = custom and (pal.toolbarBg or pal.cardAltBg or pal.winBg)
+				or (pal.pillTrack or pal.cardAltBg or pal.toolbarBg)
+			edge = custom and (pal.frameBorder or pal.borderStrong) or (pal.borderStrong or pal.border)
+			iconCol = isLight and (pal.text or { 0, 0, 0, 1 }) or (pal.textSecondary or pal.text or { 1, 1, 1, 1 })
+		end
+	end
+	paintPlate(btn.plate, fill, edge)
+	if btn.icon then
+		if btn._iconPath and btn.icon.SetTexture then btn.icon:SetTexture(btn._iconPath) end
+		setVertCol(btn.icon, iconCol, 1)
+	end
+end
+
 local function paintToolBtn(btn, pal, custom, isLight)
 	if not btn then return end
 	local T = getTheme()
@@ -1880,6 +2026,7 @@ function MinimizedBar.ApplyTheme()
 		local refIdle = isLight and pal.text or (pal.textSecondary or pal.text)
 		setVertCol(s.refreshBtn.icon, s.refreshBtn._hovered and (pal.accentGreen or pal.text) or refIdle, 1)
 
+		paintPinBtn(s.pinBtn, pal, custom, isLight)
 		paintControlBtn(s.opacityBtn, pal, custom)
 		paintControlBtn(s.restoreBtn, pal, custom)
 		paintControlBtn(s.closeBtn, pal, custom)
@@ -1937,6 +2084,7 @@ function MinimizedBar.ApplyTheme()
 		setVertCol(p.toolsBtn.badge.bg, badgeBgCol, 1)
 		setColor(p.toolsBtn.badge.fs, badgeTxtCol)
 
+		paintPinBtn(p.pinBtn, pal, custom, isLight)
 		paintControlBtn(p.opacityBtn, pal, custom)
 		paintControlBtn(p.restoreBtn, pal, custom)
 		paintControlBtn(p.closeBtn, pal, custom)

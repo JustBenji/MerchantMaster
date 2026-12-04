@@ -4752,12 +4752,32 @@ local function buildAddonUIView(parent)
 		end
 	end
 
+	local minAlwaysOnTopBtn = createButton(leftCard, "Keep Minimized Bar Always On Top (Esc-proof): OFF", 432, 24, { variant = "secondary", fontSize = 10 })
+	minAlwaysOnTopBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -390)
+	minAlwaysOnTopBtn:SetScript("OnClick", function()
+		local cur = (ns.app and ns.app.getMinimizedAlwaysOnTop and ns.app.getMinimizedAlwaysOnTop())
+			or (_G.MerchantMasterDB and _G.MerchantMasterDB.minimizedAlwaysOnTop == true)
+			or false
+		local nextVal = not cur
+		if ns.app and ns.app.setMinimizedAlwaysOnTop then
+			ns.app.setMinimizedAlwaysOnTop(nextVal)
+		elseif _G.MerchantMasterDB then
+			_G.MerchantMasterDB.minimizedAlwaysOnTop = nextVal
+		end
+		uv.sync()
+	end)
+	attachTooltip(minAlwaysOnTopBtn, "Keep Minimized Bar Always On Top (Esc-proof)", {
+		"Keeps the minimized HUD elevated above normal windows (HIGH strata), ignores Escape, and auto-opens minimized on login.",
+		"Explicitly clicking the X close button hides it for the current session without clearing this setting.",
+	})
+	uv.minAlwaysOnTopBtn = minAlwaysOnTopBtn
+
 	local posHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
-	posHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -396)
+	posHdr:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -426)
 	posHdr:SetText("Window Positions")
 
 	local resetPosBtn = createButton(leftCard, "Reset Window Positions", 188, 24, { variant = "secondary", fontSize = 11 })
-	resetPosBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -414)
+	resetPosBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -444)
 	resetPosBtn:SetScript("OnClick", function()
 		if ns.app and ns.app.resetWindowPositions then
 			ns.app.resetWindowPositions()
@@ -4784,6 +4804,24 @@ local function buildAddonUIView(parent)
 	})
 	uv.currencyShortcutBtn = currencyShortcutBtn
 
+	local sidebarCollapseBtn = createButton(leftCard, "Collapsible Hover Sidebar: OFF", 248, 24, { variant = "secondary", fontSize = 11 })
+	sidebarCollapseBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -476)
+	sidebarCollapseBtn:SetScript("OnClick", function()
+		local cur = (ns.app and ns.app.isSidebarCollapsed and ns.app.isSidebarCollapsed())
+			or (_G.MerchantMasterDB and _G.MerchantMasterDB.sidebarCollapsed == true) or false
+		if ns.app and ns.app.setSidebarCollapsed then
+			ns.app.setSidebarCollapsed(not cur)
+		elseif _G.MerchantMasterDB then
+			_G.MerchantMasterDB.sidebarCollapsed = not cur
+		end
+		uv.sync()
+	end)
+	attachTooltip(sidebarCollapseBtn, "Collapsible Hover Sidebar", {
+		"Collapses the left sidebar into a 36px slim rail and shrinks the window to reclaim real screen space.",
+		"Hover the slim left rail anytime to reveal the full sidebar as a floating overlay.",
+	})
+	uv.sidebarCollapseBtn = sidebarCollapseBtn
+
 	local uiNote = makeFs(leftCard, 11, "regular", "textSecondary")
 	uiNote:SetPoint("BOTTOMLEFT", leftCard, "BOTTOMLEFT", 14, 14)
 	uiNote:SetPoint("BOTTOMRIGHT", leftCard, "BOTTOMRIGHT", -14, 14)
@@ -4791,7 +4829,7 @@ local function buildAddonUIView(parent)
 	uiNote:SetText("Hover any option above to preview changes on the right without applying them. Click any button to save immediately.")
 	uv.uiNote = uiNote
 	uv.vscroll = state.newCardVScroll(leftCard, nil, function()
-		local list = { resetPosBtn, currencyShortcutBtn }
+		local list = { minAlwaysOnTopBtn, resetPosBtn, currencyShortcutBtn, sidebarCollapseBtn }
 		for _, tbl in ipairs({ uv.skinBtns, uv.modeBtns, uv.tableBtns, uv.priceBtns, uv.minStyleBtns }) do
 			for _, b in pairs(tbl) do list[#list + 1] = b end
 		end
@@ -5158,8 +5196,8 @@ local function buildAddonUIView(parent)
 
 		-- UIUX-54: leftCard vertical overflow at short heights (540px windows): scroll + hide footer note
 		local lcH = (leftCard.GetHeight and leftCard:GetHeight()) or 0
-		uiNote:SetShown(lcH <= 0 or lcH >= 492)
-		uv.vscroll.apply(lcH, 452)
+		uiNote:SetShown(lcH <= 0 or lcH >= 554)
+		uv.vscroll.apply(lcH, 514)
 	end
 
 	function uv.sync()
@@ -5170,6 +5208,8 @@ local function buildAddonUIView(parent)
 		local curPrice = (T and T.GetPriceDisplayMode and T.GetPriceDisplayMode()) or "compact"
 		local curMinStyle = (ns.app and ns.app.getMinimizedStyle and ns.app.getMinimizedStyle())
 			or ((_G.MerchantMasterDB and _G.MerchantMasterDB.minimizedStyle == "pill") and "pill" or "strip")
+		local sbCollapsed = (ns.app and ns.app.isSidebarCollapsed and ns.app.isSidebarCollapsed())
+			or (_G.MerchantMasterDB and _G.MerchantMasterDB.sidebarCollapsed == true) or false
 		for k, b in pairs(uv.skinBtns) do
 			if b.SetActive then b:SetActive(k == curSkin) end
 		end
@@ -5184,6 +5224,17 @@ local function buildAddonUIView(parent)
 		end
 		for k, b in pairs(uv.minStyleBtns) do
 			if b.SetActive then b:SetActive(k == curMinStyle) end
+		end
+		if uv.minAlwaysOnTopBtn then
+			local pinnedOn = (ns.app and ns.app.getMinimizedAlwaysOnTop and ns.app.getMinimizedAlwaysOnTop())
+				or (_G.MerchantMasterDB and _G.MerchantMasterDB.minimizedAlwaysOnTop == true)
+				or false
+			setButtonLabel(uv.minAlwaysOnTopBtn, "Keep Minimized Bar Always On Top (Esc-proof): " .. (pinnedOn and "ON" or "OFF"))
+			if uv.minAlwaysOnTopBtn.SetActive then uv.minAlwaysOnTopBtn:SetActive(pinnedOn) end
+		end
+		if uv.sidebarCollapseBtn then
+			setButtonLabel(uv.sidebarCollapseBtn, "Collapsible Hover Sidebar: " .. (sbCollapsed and "ON" or "OFF"))
+			if uv.sidebarCollapseBtn.SetActive then uv.sidebarCollapseBtn:SetActive(sbCollapsed) end
 		end
 		uv.renderPreview()
 	end

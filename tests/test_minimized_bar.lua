@@ -542,7 +542,15 @@ check(app.getMinimizedStyle() == "strip", "Clicking Strip button in Console Appe
 uv.minStyleBtns.pill:Click("LeftButton")
 check(app.getMinimizedStyle() == "pill", "Clicking Pill button in Console Appearance saves 'pill'")
 local _, _, _, _, resetY = uv.resetPosBtn:GetPoint(1)
-check(resetY == -414, "Window Positions shifted cleanly down 52px to y=-414, got " .. tostring(resetY))
+check(resetY == -444, "Window Positions shifted cleanly down to y=-444, got " .. tostring(resetY))
+check(uv.minAlwaysOnTopBtn ~= nil, "Console Appearance exposes Keep Minimized Bar Always On Top toggle button")
+do
+	local _, _, _, _, pinToggleY = uv.minAlwaysOnTopBtn:GetPoint(1)
+	local _, _, _, _, stripStyleY = uv.minStyleBtns.strip:GetPoint(1)
+	check(pinToggleY == -390 and pinToggleY <= (stripStyleY - 24 - 3) and resetY <= (pinToggleY - 24 - 18),
+		string.format("Console Always-On-Top toggle (y=%s) sits cleanly below Minimized HUD Style (y=%s) and above Window Positions (y=%s)",
+			tostring(pinToggleY), tostring(stripStyleY), tostring(resetY)))
+end
 uv.minStyleBtns.strip:Click("LeftButton")
 
 ---------------------------------------------------------------------------------------------------
@@ -1243,6 +1251,273 @@ do
 		panel.GetBottom = origBot
 	end
 
+	app.setMinimized(false)
+end
+
+---------------------------------------------------------------------------------------------------
+-- 15. Feature 1: Persistent Foreground & Escape-Proof Minimized Bar
+---------------------------------------------------------------------------------------------------
+do
+	check(type(app.getMinimizedAlwaysOnTop) == "function" and type(app.setMinimizedAlwaysOnTop) == "function",
+		"Feature 1: app.getMinimizedAlwaysOnTop and app.setMinimizedAlwaysOnTop exposed")
+	check(type(app.syncPanelEscapeBehavior) == "function",
+		"Feature 1: app.syncPanelEscapeBehavior exposed")
+
+	local function countSpecialFrames(name)
+		local cnt = 0
+		for _, v in ipairs(_G.UISpecialFrames or {}) do
+			if v == name then cnt = cnt + 1 end
+		end
+		return cnt
+	end
+
+	local panelName = panel:GetName()
+	check(panelName == "MerchantMasterPanel", "Feature 1: panel:GetName() is MerchantMasterPanel")
+
+	-- Wrap SetFrameStrata / GetFrameStrata / SetClampedToScreen on panel so strata & clamp transitions are verified deterministically
+	local origSetStrata = panel.SetFrameStrata
+	local origGetStrata = panel.GetFrameStrata
+	local origSetClamped = panel.SetClampedToScreen
+	local curStrata = "MEDIUM"
+	local clampedCalls = 0
+	local lastClamped = nil
+	panel.SetFrameStrata = function(self, s)
+		curStrata = s
+		if origSetStrata then return origSetStrata(self, s) end
+	end
+	panel.GetFrameStrata = function()
+		return curStrata
+	end
+	panel.SetClampedToScreen = function(self, v)
+		clampedCalls = clampedCalls + 1
+		lastClamped = v
+		if origSetClamped then return origSetClamped(self, v) end
+	end
+	panel._mmBaseStrata = nil
+
+	-- Default is false
+	MerchantMasterDB.minimizedAlwaysOnTop = nil
+	check(app.getMinimizedAlwaysOnTop() == false, "Feature 1: default minimizedAlwaysOnTop is false")
+	app.setMinimizedAlwaysOnTop(false)
+	check(MerchantMasterDB.minimizedAlwaysOnTop == false and app.getMinimizedAlwaysOnTop() == false,
+		"Feature 1: setMinimizedAlwaysOnTop(false) persists boolean false")
+
+	-- Unpinned minimized stays in UISpecialFrames and keeps MEDIUM strata
+	app.setTab("dashboard")
+	app.setMinimizedStyle("strip")
+	panel:Show()
+	app.setMinimized(true)
+	check(countSpecialFrames(panelName) == 1 and curStrata == "MEDIUM",
+		"Feature 1: unpinned minimized bar keeps MerchantMasterPanel once in UISpecialFrames and MEDIUM strata")
+
+	-- Pinning while minimized removes from UISpecialFrames, elevates strata to HIGH (saving MEDIUM once), and clamps to screen
+	clampedCalls = 0
+	app.setMinimizedAlwaysOnTop(true)
+	check(MerchantMasterDB.minimizedAlwaysOnTop == true and app.getMinimizedAlwaysOnTop() == true,
+		"Feature 1: setMinimizedAlwaysOnTop(true) persists true")
+	check(countSpecialFrames(panelName) == 0,
+		"Feature 1: pinned minimized bar removes MerchantMasterPanel from UISpecialFrames (Esc-proof)")
+	check(panel._mmBaseStrata == "MEDIUM" and curStrata == "HIGH",
+		"Feature 1: pinned minimized bar stores base strata MEDIUM once and elevates panel to HIGH, got " .. tostring(curStrata))
+	check(clampedCalls >= 1 and lastClamped == true,
+		"Feature 1: pinned minimized bar calls panel:SetClampedToScreen(true)")
+
+	-- Expanding to full window restores UISpecialFrames (once) and MEDIUM strata while keeping setting true
+	app.setMinimized(false)
+	check(countSpecialFrames(panelName) == 1 and curStrata == "MEDIUM" and app.getMinimizedAlwaysOnTop() == true,
+		"Feature 1: restoring full window returns panel once to UISpecialFrames and MEDIUM strata without clearing setting")
+
+	-- Re-minimizing re-applies HIGH strata and removes from UISpecialFrames
+	app.setMinimized(true)
+	check(countSpecialFrames(panelName) == 0 and curStrata == "HIGH",
+		"Feature 1: re-minimizing while pinned removes from UISpecialFrames and elevates strata to HIGH")
+
+	-- Switching to bags mode while pinned & minimized restores UISpecialFrames & MEDIUM strata
+	app.setTab("bags")
+	check(countSpecialFrames(panelName) == 1 and curStrata == "MEDIUM",
+		"Feature 1: bags mode restores panel once to UISpecialFrames and MEDIUM strata")
+	app.setTab("dashboard")
+	app.setMinimized(true)
+	check(countSpecialFrames(panelName) == 0 and curStrata == "HIGH",
+		"Feature 1: returning to minimized dashboard re-applies Esc-proof HIGH strata")
+
+	-- Strip s.pinBtn click toggle, tooltip, and active highlight across Apple Glass (dark/light) & Baron (goblin)
+	local st = MB.GetState()
+	check(st.strip and st.strip.pinBtn ~= nil and st.pill and st.pill.pinBtn ~= nil,
+		"Feature 1: both Strip (s.pinBtn) and Pill (p.pinBtn) create pin toggle buttons")
+	trackPlateFill(st.strip.pinBtn.plate)
+	trackPlateFill(st.pill.pinBtn.plate)
+
+	-- Hover pinned Strip pinBtn -> shows Pinned tooltip
+	st.strip.pinBtn:GetScript("OnEnter")(st.strip.pinBtn)
+	check(tooltipContains("Pinned in Foreground (Esc-Proof)"),
+		"Feature 1: pinned Strip pinBtn tooltip reads 'Pinned in Foreground (Esc-Proof)'")
+	-- Click Strip pinBtn while hovered -> unpins, restores UISpecialFrames & MEDIUM, refreshes tooltip live
+	st.strip.pinBtn:Click("LeftButton")
+	check(app.getMinimizedAlwaysOnTop() == false and st.strip.pinBtn._pinned == false
+		and countSpecialFrames(panelName) == 1 and curStrata == "MEDIUM",
+		"Feature 1: clicking Strip pinBtn toggles off, restores UISpecialFrames once, and restores MEDIUM strata")
+	check(tooltipContains("Pin in Foreground (Ignore Esc)"),
+		"Feature 1: unpinned Strip pinBtn tooltip updates live to 'Pin in Foreground (Ignore Esc)'")
+	st.strip.pinBtn:GetScript("OnLeave")(st.strip.pinBtn)
+
+	-- Click Strip pinBtn again -> pins back on
+	st.strip.pinBtn:Click("LeftButton")
+	check(app.getMinimizedAlwaysOnTop() == true and st.strip.pinBtn._pinned == true
+		and countSpecialFrames(panelName) == 0 and curStrata == "HIGH",
+		"Feature 1: clicking Strip pinBtn toggles back on, removes from UISpecialFrames, and sets HIGH strata")
+
+	-- Active highlight verified across Standard Dark, Standard Light, and Goblin (Baron)
+	local prevSkin = Theme.GetSkin()
+	for _, spec in ipairs({
+		{ skin = "standard", mode = "dark" },
+		{ skin = "standard", mode = "light" },
+		{ skin = "goblin", mode = "dark" },
+	}) do
+		app.applyUiSkin(spec.skin)
+		if spec.skin == "standard" then Theme.SetMode(spec.mode) end
+		app.setMinimizedAlwaysOnTop(true)
+		local pinnedFill = st.strip.pinBtn.plate._lastFill
+		app.setMinimizedAlwaysOnTop(false)
+		local unpinnedFill = st.strip.pinBtn.plate._lastFill
+		check(pinnedFill ~= nil and unpinnedFill ~= nil
+			and (pinnedFill[1] ~= unpinnedFill[1] or pinnedFill[2] ~= unpinnedFill[2] or pinnedFill[3] ~= unpinnedFill[3]),
+			string.format("Feature 1: Strip pinBtn active highlight differs from unpinned fill in %s-%s", spec.skin, spec.mode))
+	end
+	Theme.SetSkin(prevSkin, true)
+
+	-- Pill p.pinBtn click toggle, tooltip, and Drawer Escape handling while pinned
+	app.setMinimizedStyle("pill")
+	app.setMinimized(true)
+	st.pill.pinBtn:GetScript("OnEnter")(st.pill.pinBtn)
+	check(tooltipContains("Pin in Foreground (Ignore Esc)"),
+		"Feature 1: unpinned Pill pinBtn tooltip reads 'Pin in Foreground (Ignore Esc)'")
+	st.pill.pinBtn:Click("LeftButton")
+	check(app.getMinimizedAlwaysOnTop() == true and st.pill.pinBtn._pinned == true
+		and countSpecialFrames(panelName) == 0 and curStrata == "HIGH",
+		"Feature 1: clicking Pill pinBtn toggles on, removes from UISpecialFrames, and sets HIGH strata")
+	check(tooltipContains("Pinned in Foreground (Esc-Proof)"),
+		"Feature 1: pinned Pill pinBtn tooltip updates live to 'Pinned in Foreground (Esc-Proof)'")
+	st.pill.pinBtn:GetScript("OnLeave")(st.pill.pinBtn)
+
+	-- Pill Drawer Escape closes ONLY the drawer, NOT the pinned minimized bar
+	panel.GetBottom = function() return 600 end
+	st.pill.toolsBtn:Click("LeftButton")
+	check(MB.IsDrawerShown() == true and panel:IsShown() and st.root:IsShown(),
+		"Feature 1: Pill Drawer opens cleanly while pinned")
+	st.drawer:GetScript("OnKeyDown")(st.drawer, "ESCAPE")
+	check(not MB.IsDrawerShown() and panel:IsShown() and st.root:IsShown()
+		and app._minimized == true and countSpecialFrames(panelName) == 0 and curStrata == "HIGH",
+		"Feature 1: ESC closes ONLY the Pill Drawer and keeps pinned minimized bar visible & Esc-proof")
+
+	-- Explicit X close hides panel for current session WITHOUT clearing minimizedAlwaysOnTop
+	st.pill.closeBtn:Click("LeftButton")
+	check(not panel:IsShown() and MerchantMasterDB.minimizedAlwaysOnTop == true and app.getMinimizedAlwaysOnTop() == true,
+		"Feature 1: explicit X close hides panel without clearing MerchantMasterDB.minimizedAlwaysOnTop")
+
+	-- Console Appearance toggle button wiring & label sync
+	panel:Show()
+	app.setMinimized(false)
+	app.setTab("console_ui")
+	local uv2 = ns.UIConsole and ns.UIConsole._state and ns.UIConsole._state.uiView
+	check(uv2 and uv2.minAlwaysOnTopBtn ~= nil, "Feature 1: Console Appearance minAlwaysOnTopBtn exists")
+	check(uv2.minAlwaysOnTopBtn.fs:GetText() == "Keep Minimized Bar Always On Top (Esc-proof): ON",
+		"Feature 1: Console toggle reflects ON state, got: " .. tostring(uv2.minAlwaysOnTopBtn.fs:GetText()))
+	uv2.minAlwaysOnTopBtn:Click("LeftButton")
+	check(app.getMinimizedAlwaysOnTop() == false
+		and uv2.minAlwaysOnTopBtn.fs:GetText() == "Keep Minimized Bar Always On Top (Esc-proof): OFF",
+		"Feature 1: clicking Console toggle switches setting OFF and updates label")
+	uv2.minAlwaysOnTopBtn:Click("LeftButton")
+	check(app.getMinimizedAlwaysOnTop() == true
+		and uv2.minAlwaysOnTopBtn.fs:GetText() == "Keep Minimized Bar Always On Top (Esc-proof): ON",
+		"Feature 1: clicking Console toggle switches setting ON and updates label")
+
+	-- PLAYER_LOGIN auto-show when minimizedAlwaysOnTop == true (and combat guard!)
+	local origInCombatLogin = _G.InCombatLockdown
+	app.setTab("dashboard")
+	app.setMinimized(false)
+	panel:Hide()
+	MerchantMasterDB.minimizedAlwaysOnTop = true
+	_G.InCombatLockdown = function() return true end
+	fireEvent("PLAYER_LOGIN")
+	check(not panel:IsShown() and not app._minimized,
+		"Feature 1: PLAYER_LOGIN skips auto-show during InCombatLockdown()")
+
+	_G.InCombatLockdown = function() return false end
+	fireEvent("PLAYER_LOGIN")
+	check(panel:IsShown() and app._minimized == true and st.root:IsShown()
+		and countSpecialFrames(panelName) == 0 and curStrata == "HIGH",
+		"Feature 1: PLAYER_LOGIN auto-shows panel minimized, removes from UISpecialFrames, and sets HIGH strata when pinned")
+
+	-- PLAYER_LOGIN does NOT auto-show when minimizedAlwaysOnTop == false
+	app.setMinimizedAlwaysOnTop(false)
+	app.setMinimized(false)
+	panel:Hide()
+	fireEvent("PLAYER_LOGIN")
+	check(not panel:IsShown(),
+		"Feature 1: PLAYER_LOGIN leaves panel hidden when minimizedAlwaysOnTop is false")
+	_G.InCombatLockdown = origInCombatLogin
+
+	-- Zero-overlap & >= 3px gap geometry check across ALL sibling controls in Strip AND Pill
+	local function checkOrderedRow(label, barW, items)
+		for i = 1, #items do
+			local it = items[i]
+			local _, _, _, x = it.f:GetPoint(1)
+			local w = it.f:GetWidth() or 0
+			local right = (x or 0) + w
+			check(w > 0, label .. ": " .. it.name .. " has positive width")
+			if i > 1 then
+				local prev = items[i - 1]
+				local _, _, _, px = prev.f:GetPoint(1)
+				local pRight = (px or 0) + (prev.f:GetWidth() or 0)
+				local gap = (x or 0) - pRight
+				check(gap >= 3,
+					string.format("%s: %s (left=%d) clears %s (right=%d) with >= 3px gap (got %dpx)",
+						label, it.name, x or 0, prev.name, pRight, gap))
+			end
+			if i == #items then
+				local margin = barW - right
+				check(margin >= 10,
+					string.format("%s: %s right edge (%d) stays inside bar (%d) with >= 10px margin (got %dpx)",
+						label, it.name, right, barW, margin))
+			end
+		end
+	end
+
+	checkOrderedRow("Strip", MB.STRIP_W, {
+		{ name = "crest",      f = st.strip.crest },
+		{ name = "wealthBox",  f = st.strip.wealthBox },
+		{ name = "div1",       f = st.strip.div1 },
+		{ name = "deBtn",      f = st.strip.deBtn },
+		{ name = "buyerBtn",   f = st.strip.buyerBtn },
+		{ name = "taskBtn",    f = st.strip.taskBtn },
+		{ name = "cartBtn",    f = st.strip.cartBtn },
+		{ name = "div2",       f = st.strip.div2 },
+		{ name = "ahBox",      f = st.strip.ahBox },
+		{ name = "pinBtn",     f = st.strip.pinBtn },
+		{ name = "opacityBtn", f = st.strip.opacityBtn },
+		{ name = "restoreBtn", f = st.strip.restoreBtn },
+		{ name = "closeBtn",   f = st.strip.closeBtn },
+	})
+
+	checkOrderedRow("Pill", MB.PILL_W, {
+		{ name = "crest",      f = st.pill.crest },
+		{ name = "wealthHit",  f = st.pill.wealthHit },
+		{ name = "div1",       f = st.pill.div1 },
+		{ name = "cartBtn",    f = st.pill.cartBtn },
+		{ name = "ahBox",      f = st.pill.ahBox },
+		{ name = "toolsBtn",   f = st.pill.toolsBtn },
+		{ name = "pinBtn",     f = st.pill.pinBtn },
+		{ name = "opacityBtn", f = st.pill.opacityBtn },
+		{ name = "restoreBtn", f = st.pill.restoreBtn },
+		{ name = "closeBtn",   f = st.pill.closeBtn },
+	})
+
+	-- Clean up mocks and restore defaults
+	panel.SetFrameStrata = origSetStrata
+	panel.GetFrameStrata = origGetStrata
+	panel.SetClampedToScreen = origSetClamped
+	app.setMinimizedAlwaysOnTop(false)
 	app.setMinimized(false)
 end
 

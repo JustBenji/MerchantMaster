@@ -331,6 +331,131 @@ do
 	Theme.OpenDropDown = origOpenDropDown
 end
 
+---------------------------------------------------------------------------------------------------
+-- 6. Feature 3: Live Hourly Snapshot Freshness Watcher, /mm reload, Live AH Supersede & MinimizedBar
+---------------------------------------------------------------------------------------------------
+do
+	resetState(false)
+	local refresh = ui.winChrome and ui.winChrome.ahRefresh
+	check(ui.ahRefresh == refresh, "app.ui.ahRefresh aliases winChrome.ahRefresh")
+
+	-- 6a. 66m Blizzard snapshot -> staleForReload=true, amber status dot, status capsule tooltip cue
+	local snapTs = nowTs - 66 * 60
+	loadMeta("Normal-Horde", snapTs, "blizzard", 3661, 1240, 30)
+	-- Base32: 4s8 = 5000c, a = 10
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", "Normal-Horde", "2589:4s8,4s8,4s8,a,a,0;")
+	app.panel:Show()
+	app.refresh()
+	check(refresh.state.staleForReload == true and refresh.state.snapAgeMin == 66,
+		"66m snapshot marks refresh.state.staleForReload=true and snapAgeMin=66")
+	check(near(ui.statusDot._vertexColor, Theme.GetActivePalette().accentOrange),
+		"Status dot tints amber/orange at 66m when staleForReload is active")
+	GameTooltip:Hide()
+	ui.statusCapsule:GetScript("OnEnter")(ui.statusCapsule)
+	check(tooltipHas("66m") and tooltipHas("Reload") and tooltipHas("/mm reload"),
+		"Status capsule tooltip displays reload cue and /mm reload guidance at 66m")
+	ui.statusCapsule:GetScript("OnLeave")(ui.statusCapsule)
+
+	-- Verify canonical price reads snapshot before live AH scan
+	local beforeCanon = ns.GetCanonicalItemPrice(2589)
+	check(beforeCanon and beforeCanon.price == 5000 and beforeCanon.kind == "snap",
+		"Before live AH scan, item 2589 resolves to 5000c Snapshot price")
+
+	-- 6b. Mid-session live AH scan immediately supersedes snapshot price AND clears staleForReload (no /reload)
+	local liveTs = nowTs - 15
+	db.ahPrices["Normal-Horde"] = {
+		_scannedAt = liveTs,
+		[2589] = { price = 8888, qty = 7, at = liveTs },
+	}
+	db.lastRefreshAt = liveTs
+	ns.InvalidatePriceCache()
+	app.refresh()
+	local afterCanon = ns.GetCanonicalItemPrice(2589)
+	check(afterCanon and afterCanon.price == 8888 and afterCanon.kind == "live",
+		"Live AH scan mid-session immediately supersedes older snapshot price (8888c live)")
+	check(refresh.state.staleForReload == false and refresh.state.reloadCue == nil,
+		"Live AH scan mid-session immediately clears staleForReload without /reload")
+
+	-- Also verify pool-level scannedAt fallback when per-item .at is absent
+	db.ahPrices["Normal-Horde"] = {
+		scannedAt = liveTs + 5,
+		[2589] = { price = 9999, qty = 3 },
+	}
+	ns.InvalidatePriceCache()
+	local fallbackCanon = ns.GetCanonicalItemPrice(2589)
+	check(fallbackCanon and fallbackCanon.price == 9999 and fallbackCanon.kind == "live",
+		"Pool scannedAt fallback lets live AH record supersede older snapshot even without item .at")
+
+	-- 6c. /mm reload slash command & MinimizedBar Shift-click safe reload
+	local origCombat = _G.InCombatLockdown
+	local origReload = _G.ReloadUI
+	local origShift = _G.IsShiftKeyDown
+	local reloadHits = 0
+	_G.ReloadUI = function() reloadHits = reloadHits + 1 end
+
+	_G.InCombatLockdown = function() return true end
+	SlashCmdList.MERCHANTMASTER("reload")
+	check(reloadHits == 0, "/mm reload is blocked during combat")
+
+	_G.InCombatLockdown = function() return false end
+	SlashCmdList.MERCHANTMASTER("reload")
+	check(reloadHits == 1, "/mm reload calls ReloadUI() when safe out of combat")
+
+	-- MinimizedBar refBtn Shift-click routes to TrySafeReload
+	if ns.MinimizedBar and ns.MinimizedBar.Ensure then
+		local mbSt = ns.MinimizedBar.Ensure(app.panel, app)
+		if mbSt and mbSt.strip and mbSt.strip.refreshBtn then
+			_G.IsShiftKeyDown = function() return true end
+			_G.InCombatLockdown = function() return true end
+			mbSt.strip.refreshBtn:GetScript("OnClick")(mbSt.strip.refreshBtn, "LeftButton")
+			check(reloadHits == 1, "MinimizedBar refBtn Shift-click blocked in combat")
+
+			_G.InCombatLockdown = function() return false end
+			mbSt.strip.refreshBtn:GetScript("OnClick")(mbSt.strip.refreshBtn, "LeftButton")
+			check(reloadHits == 2, "MinimizedBar refBtn Shift-click reloads UI when safe out of combat")
+		end
+	end
+
+	-- 6d. 60s watcher ticker dedup & tick updates staleForReload when panel shown
+	local origTimer = _G.C_Timer
+	local origWatcher = app._snapshotWatcherTicker
+	if ns.AHRefresh and ns.AHRefresh.StopWatcher then ns.AHRefresh.StopWatcher() end
+	app._snapshotWatcherTicker = nil
+	local hostTickers = {}
+	_G.C_Timer = {
+		NewTicker = function(sec, fn)
+			local h = { interval = sec, fn = fn, cancelled = false }
+			function h:Cancel() self.cancelled = true end
+			hostTickers[#hostTickers + 1] = h
+			return h
+		end,
+	}
+	local w1, wc1 = app.ensureSnapshotFreshnessWatcher()
+	local w2, wc2 = app.ensureSnapshotFreshnessWatcher()
+	check(wc1 == true and wc2 == false and w1 == w2 and #hostTickers == 1 and hostTickers[1].interval == 60,
+		"MerchantMaster.lua 60s snapshot watcher starts single deduped C_Timer.NewTicker(60)")
+
+	-- Simulate 4-hour session tick while panel shown: 10m snapshot ages to 70m -> staleForReload lights up automatically
+	db.ahPrices["Normal-Horde"] = {}
+	db.lastRefreshAt = nil
+	loadMeta("Normal-Horde", nowTs - 10 * 60, "blizzard", 3661, 1240, 30)
+	app.panel:Show()
+	app.refresh()
+	check(refresh.state.staleForReload == false, "10m snapshot starts fresh")
+	nowTs = nowTs + 60 * 60 -- +60m => snapshot is now 70m old
+	hostTickers[1].fn()
+	check(refresh.state.staleForReload == true and refresh.state.snapAgeMin == 70,
+		"60s watcher tick automatically lights up staleForReload when snapshot ages past 65m while panel shown")
+	nowTs = nowTs - 60 * 60
+
+	if ns.AHRefresh and ns.AHRefresh.StopWatcher then ns.AHRefresh.StopWatcher() end
+	app._snapshotWatcherTicker = origWatcher
+	_G.C_Timer = origTimer
+	_G.InCombatLockdown = origCombat
+	_G.ReloadUI = origReload
+	_G.IsShiftKeyDown = origShift
+end
+
 -- Restore original globals & state
 _G.time = origTime
 db.priceSource = origPriceSource

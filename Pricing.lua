@@ -3436,9 +3436,19 @@ function ns.CurrentEconomyInfo()
 	return info
 end
 
+local function poolScannedAt(ahTable)
+	if not readable(ahTable) or type(ahTable) ~= "table" then return 0 end
+	local a = finiteNumber(ahTable._scannedAt)
+	local b = finiteNumber(ahTable.scannedAt)
+	if a and a > 0 and b and b > 0 then return math.max(a, b) end
+	if a and a > 0 then return a end
+	if b and b > 0 then return b end
+	return 0
+end
+
 function ns.QueryLiveAH(itemID, econOverride)
-	if not readable(itemID) then return nil, nil end
-	if econOverride ~= nil and not readable(econOverride) then return nil, nil end
+	if not readable(itemID) then return nil, nil, 0 end
+	if econOverride ~= nil and not readable(econOverride) then return nil, nil, 0 end
 	local db = ns.GetDB()
 	local ahPrices = (readable(db) and type(db) == "table" and readable(db.ahPrices) and type(db.ahPrices) == "table") and db.ahPrices or nil
 	local ahTable = nil
@@ -3454,18 +3464,22 @@ function ns.QueryLiveAH(itemID, econOverride)
 			ahTable = ns.ahPrices
 		end
 	end
+	local scanAt = poolScannedAt(ahTable)
 	local rec = ahTable and ahTable[itemID]
-	if not readable(rec) or type(rec) ~= "table" then return nil, nil end
-	if readable(rec.absent) and rec.absent == true then return nil, rec end
+	if not readable(rec) or type(rec) ~= "table" then return nil, nil, scanAt end
+	if readable(rec.absent) and rec.absent == true then return nil, rec, scanAt end
 	local p = finiteNumber(rec.price)
 	if p and p > 0 then
-		return p, rec
+		return p, rec, scanAt
 	end
-	return nil, rec
+	return nil, rec, scanAt
 end
 
-local function extractTimestamps(liveRec, snapRec)
+local function extractTimestamps(liveRec, snapRec, poolScanAt)
 	local liveAt = (liveRec and type(liveRec.at) == "number" and liveRec.at > 0) and liveRec.at or 0
+	if liveAt == 0 and liveRec and type(poolScanAt) == "number" and poolScanAt > 0 then
+		liveAt = poolScanAt
+	end
 	local now = (type(time) == "function" and time()) or 0
 	local liveIsRecent = (liveAt > 0 and now > 0 and (now - liveAt) <= RECENT_LIVE_AH_SECONDS)
 	local snapAt = (snapRec and type(snapRec.updatedAt) == "number" and snapRec.updatedAt > 0) and snapRec.updatedAt or 0
@@ -3590,9 +3604,9 @@ local function computeCanonicalItemPrice(itemID, econ)
 		if mode == "tsm" then
 			return EMPTY_CANONICAL
 		end
-		local liveVal, liveRec = ns.QueryLiveAH(itemID, econ.effectiveKey)
+		local liveVal, liveRec, livePoolAt = ns.QueryLiveAH(itemID, econ.effectiveKey)
 		if mode == "live_ah" then
-			local liveAt, liveIsRecent = extractTimestamps(liveRec, nil)
+			local liveAt, liveIsRecent = extractTimestamps(liveRec, nil, livePoolAt)
 			local isAbsent = (liveRec and liveRec.absent == true) or false
 			local src = liveVal and ((liveIsRecent and "Live AH (" or "Saved AH (") .. econ.label .. ")")
 				or (isAbsent and ("Not listed (" .. econ.label .. ")") or nil)
@@ -3618,7 +3632,7 @@ local function computeCanonicalItemPrice(itemID, econ)
 			}
 		end
 		local snapVal, snapRec = ns.QueryLocalSnapshot(itemID, econ.effectiveKey)
-		local liveAt, liveIsRecent, snapAt = extractTimestamps(liveRec, snapRec)
+		local liveAt, liveIsRecent, snapAt = extractTimestamps(liveRec, snapRec, livePoolAt)
 		local snapLabel = "Snapshot (" .. econ.label .. ")"
 		local liveLabel = liveIsRecent and ("Live AH (" .. econ.label .. ")") or ("Saved AH (" .. econ.label .. ")")
 		if liveIsRecent and liveRec and liveRec.absent then
@@ -3688,8 +3702,8 @@ local function computeCanonicalItemPrice(itemID, econ)
 			isAbsent = false,
 		}
 	elseif mode == "live_ah" then
-		local v, rec = ns.QueryLiveAH(itemID, econ.effectiveKey)
-		local liveAt, liveIsRecent = extractTimestamps(rec, nil)
+		local v, rec, livePoolAt = ns.QueryLiveAH(itemID, econ.effectiveKey)
+		local liveAt, liveIsRecent = extractTimestamps(rec, nil, livePoolAt)
 		local isAbsent = (rec and rec.absent == true) or false
 		local src = v and (liveIsRecent and "Live AH" or "Saved AH Scan") or (isAbsent and "Not listed (Live AH)" or nil)
 		return {
@@ -3703,9 +3717,9 @@ local function computeCanonicalItemPrice(itemID, econ)
 	end
 
 	-- Auto (Best): strictly newest wins between Manual Live AH, Local Snapshot, and opt-in TSM Light
-	local liveVal, liveRec = ns.QueryLiveAH(itemID, econ.effectiveKey)
+	local liveVal, liveRec, livePoolAt = ns.QueryLiveAH(itemID, econ.effectiveKey)
 	local snapVal, snapRec = ns.QueryLocalSnapshot(itemID, econ.effectiveKey)
-	local liveAt, liveIsRecent, snapAt = extractTimestamps(liveRec, snapRec)
+	local liveAt, liveIsRecent, snapAt = extractTimestamps(liveRec, snapRec, livePoolAt)
 	local tsmVal, tsmSrc, tsmQty, tsmRealAt = nil, nil, nil, nil
 	if ns.IsTSMAvailable() then
 		tsmRealAt = ns.GetTSMRealUpdateTime()
@@ -3935,16 +3949,17 @@ local function computeLastKnownAHPrice(itemID)
 		local db = ns.GetDB()
 		local ahPrices = (db and readable(db.ahPrices) and type(db.ahPrices) == "table") and db.ahPrices or nil
 		local pool = ahPrices and ahPrices[econ.effectiveKey]
+		local poolAt = poolScannedAt(pool)
 		local rec = (readable(pool) and type(pool) == "table") and pool[itemID] or (ahPrices and ahPrices[itemID])
 		if readable(rec) and type(rec) == "table" then
 			local isAbs = readable(rec.absent) and rec.absent == true
 			local rp = finiteNumber(rec.price)
 			if not isAbs and rp and rp > 0 then
-				consider(rp, econ.isActive and "Live AH Scan" or ("Live AH (" .. econ.label .. ")"), finiteNumber(rec.at) or 0)
+				consider(rp, econ.isActive and "Live AH Scan" or ("Live AH (" .. econ.label .. ")"), finiteNumber(rec.at) or poolAt)
 			else
 				local rlp = finiteNumber(rec.lastPrice)
 				if rlp and rlp > 0 then
-					local scanAt = finiteNumber(rec.at) or 0
+					local scanAt = finiteNumber(rec.at) or poolAt
 					local lastAt = finiteNumber(rec.lastAt) or 0
 					consider(rlp, "Last Seen AH", math.max(lastAt, scanAt))
 				end

@@ -337,12 +337,20 @@ end
 app.isAutoOpenAtAHDisabled = isAutoOpenAtAHDisabled
 app.setAutoOpenAtAHDisabled = setAutoOpenAtAHDisabled
 
+local function getPoolScannedAt(ahPool, now)
+	if type(ahPool) ~= "table" then return nil end
+	local a = (type(ahPool._scannedAt) == "number" and ahPool._scannedAt > 0 and (not now or ahPool._scannedAt <= now)) and ahPool._scannedAt or nil
+	local b = (type(ahPool.scannedAt) == "number" and ahPool.scannedAt > 0 and (not now or ahPool.scannedAt <= now)) and ahPool.scannedAt or nil
+	if a and b then return math.max(a, b) end
+	return a or b
+end
+
 local function getActiveLiveScanTs(db)
 	if not db then return nil end
 	local econInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo() or nil
 	local econKey = econInfo and econInfo.effectiveKey
 	local ahPool = db.ahPrices and econKey and db.ahPrices[econKey]
-	local ts = (type(ahPool) == "table" and type(ahPool._scannedAt) == "number" and ahPool._scannedAt > 0) and ahPool._scannedAt or nil
+	local ts = getPoolScannedAt(ahPool)
 	if (not ts) and econInfo and econInfo.isActive and type(db.lastRefreshAt) == "number" and db.lastRefreshAt > 0 then
 		ts = db.lastRefreshAt
 	end
@@ -3183,6 +3191,7 @@ app.ui.kpiPill = winChrome.kpiPill
 app.ui.headerInfo = winChrome.kpiText
 if ns.AHRefresh and ns.AHRefresh.Create then
 	winChrome.ahRefresh = ns.AHRefresh.Create(panel, nil)
+	app.ui.ahRefresh = winChrome.ahRefresh
 end
 
 function app._finishPanelDrag(self)
@@ -4773,7 +4782,8 @@ function app.canFitToolbarCharScope()
 	if tw <= 200 then
 		local cartW = (app.ui.topCartBtn and app.ui.topCartBtn.GetWidth and app.ui.topCartBtn:GetWidth()) or 184
 		local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1840
-		tw = pw - 216 - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 84 + 8)
+		local sbW = (app.isSidebarCollapsed and app.isSidebarCollapsed()) and 36 or 216
+		tw = pw - sbW - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 84 + 8)
 	end
 	local rbW = (app.ui and app.ui.statusCapsule and app.ui.statusCapsule._getRefreshButtonWidth)
 		and app.ui.statusCapsule._getRefreshButtonWidth() or 24
@@ -4958,6 +4968,12 @@ statusCapsule:SetScript("OnEnter", function(self)
 		_G.GameTooltip:AddLine("Last Snapshot (Snap): " .. app.ui._formatStatusStamp(app.ui._statusSnapAt, now), 0.78, 0.82, 0.88)
 	end
 	_G.GameTooltip:AddLine("Last Manual AH Scan (AH): " .. app.ui._formatStatusStamp(app.ui._statusLiveAt, now), 0.78, 0.82, 0.88)
+	local refreshCtrl = (app.ui and app.ui.ahRefresh) or (winChrome and winChrome.ahRefresh)
+	if refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.staleForReload and not app.ui.statusScanning then
+		local cueText = refreshCtrl.state.reloadCue or "65m+ \194\183 Reload"
+		_G.GameTooltip:AddLine("Snapshot Reload: " .. cueText, 1.0, 0.68, 0.22)
+		_G.GameTooltip:AddLine("Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.", 0.96, 0.80, 0.42, true)
+	end
 	if app.ui._statusUsingTSM then
 		_G.GameTooltip:AddLine("TSM Light Mode supplies hourly refreshed prices without local snapshot files. 7x24 heatmaps and buyout depth stay off.", 0.60, 0.88, 0.68, true)
 	end
@@ -5316,7 +5332,10 @@ do
 				syncCol = amber
 			else
 				local status = refresh and refresh.state and refresh.state.status
-				dotCol = (status == "red" and pal.accentRed) or (status == "orange" and pal.accentOrange) or pal.accentGreen
+				local staleReload = refresh and refresh.state and refresh.state.staleForReload == true
+				dotCol = (status == "red" and pal.accentRed)
+					or ((status == "orange" or staleReload) and pal.accentOrange)
+					or pal.accentGreen
 					or { 0.19, 0.82, 0.35, 1 }
 				syncCol = pal.textTertiary or pal.textSecondary
 			end
@@ -6543,7 +6562,8 @@ end
 			if self._catcher.SetFrameLevel then self._catcher:SetFrameLevel(1) end
 			self._catcher:Show()
 		end
-		syncPopoverLayers(self, "DIALOG", POPOVER_LEVEL)
+		local rpLvl = (rightPane and rightPane.GetFrameLevel and rightPane:GetFrameLevel()) or 1
+		syncPopoverLayers(self, "DIALOG", math.max(POPOVER_LEVEL, rpLvl + 55))
 		if self.Raise then self:Raise() end
 		if self.RegisterEvent then self:RegisterEvent("PLAYER_REGEN_ENABLED") end
 		if not isPopCombatLocked() then
@@ -7125,7 +7145,8 @@ end
 			sidebarOptionsHost._catcher:Show()
 		end
 		sidebarOptionsHost:Show()
-		if sidebarOptionsHost.SetFrameLevel then sidebarOptionsHost:SetFrameLevel(POPOVER_LEVEL) end
+		local rpLvl = (rightPane and rightPane.GetFrameLevel and rightPane:GetFrameLevel()) or 1
+		if sidebarOptionsHost.SetFrameLevel then sidebarOptionsHost:SetFrameLevel(math.max(POPOVER_LEVEL, rpLvl + 55)) end
 		if sidebarOptionsHost.Raise then sidebarOptionsHost:Raise() end
 	end
 
@@ -7157,6 +7178,528 @@ end
 	app.ui.makeSidebarCheck = makeSidebarCheck
 	app.ui.makeSidebarBtn = makeSidebarBtn
 end)()
+
+-- Collapsible Left Sidebar Rail (36px) + Hover-to-Reveal Full-Size Flyout
+-- Scoped inside a do ... end block to respect Lua 5.1's 200-local main-chunk budget.
+do
+	local RAIL_W = 36
+	local FLYOUT_LEAVE_DELAY = 0.22
+	local flyoutOpen = false
+	local flyoutGen = 0
+	local baseSidebarLevel = nil
+
+	local function isCustomSkin()
+		return (ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()) and true or false
+	end
+	local function getSidebarFullWidth()
+		return isCustomSkin() and 220 or 216
+	end
+	local function getSidebarDeltaW()
+		return getSidebarFullWidth() - RAIL_W
+	end
+
+	-- 36px slim collapsed rail on the left edge of panel
+	local rail = CreateFrame("Frame", nil, panel)
+	rail:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
+	rail:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 0, 0)
+	rail:SetWidth(RAIL_W)
+	rail:EnableMouse(true)
+	rail.surface = ns.Theme.NineApple(rail, "glass_r22", ns.Theme.COLORS.sidebarBg, false, {
+		openRight = true,
+		noSpecular = true,
+		layer = "BACKGROUND",
+		sub = -3,
+	})
+	rail.rightDivider = rail:CreateTexture(nil, "BORDER")
+	rail.rightDivider:SetPoint("TOPRIGHT", rail, "TOPRIGHT", 0, 0)
+	rail.rightDivider:SetPoint("BOTTOMRIGHT", rail, "BOTTOMRIGHT", 0, 0)
+	rail.rightDivider:SetWidth(1)
+	do
+		local sep = getPal().glassSep or getPal().separator or { 1, 1, 1, 0.12 }
+		rail.rightDivider:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.12)
+	end
+	rail:Hide()
+	app.ui.collapsedSidebarRail = rail
+
+	-- Top hover/menu trigger button (30x30)
+	local menuBtn = CreateFrame("Button", nil, rail)
+	menuBtn:SetSize(30, 30)
+	menuBtn:SetPoint("TOP", rail, "TOP", 0, -10)
+	menuBtn:EnableMouse(true)
+	menuBtn.surface = ns.Theme.NineApple(menuBtn, "glass_r8", getPal().glassFill or getPal().cardAltBg, false, {
+		cornerSize = 6,
+		noSpecular = true,
+		layer = "BACKGROUND",
+		sub = 1,
+	})
+	menuBtn.bars = {}
+	for i = 1, 3 do
+		local bar = menuBtn:CreateTexture(nil, "ARTWORK", nil, 2)
+		bar:SetSize(14, 2)
+		bar:SetPoint("CENTER", menuBtn, "CENTER", 0, (2 - i) * 5)
+		menuBtn.bars[i] = bar
+	end
+	rail.menuBtn = menuBtn
+	app.ui.collapsedMenuBtn = menuBtn
+
+	-- Bottom dock/expand button (>)
+	local expandBtn = CreateFrame("Button", nil, rail)
+	expandBtn:SetSize(28, 28)
+	expandBtn:SetPoint("BOTTOM", rail, "BOTTOM", 0, 12)
+	expandBtn:EnableMouse(true)
+	expandBtn.surface = ns.Theme.NineApple(expandBtn, "glass_r8", getPal().glassFill or getPal().cardAltBg, false, {
+		cornerSize = 6,
+		noSpecular = true,
+		layer = "BACKGROUND",
+		sub = 1,
+	})
+	local expandFs = expandBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	expandFs:SetPoint("CENTER", expandBtn, "CENTER", 0, 0)
+	expandFs:SetJustifyH("CENTER")
+	expandFs:SetText(">")
+	applySafeFont(expandFs, 13, "semibold")
+	expandBtn.labelFs = expandFs
+	rail.expandBtn = expandBtn
+	app.ui.collapsedExpandBtn = expandBtn
+
+	-- Compact collapse button (<) in the full sidebar header (top-right, clear of traffic lights & Baron portrait)
+	local collapseBtn = CreateFrame("Button", nil, sidebar)
+	collapseBtn:SetSize(22, 22)
+	collapseBtn:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", -10, -12)
+	collapseBtn:EnableMouse(true)
+	collapseBtn.surface = ns.Theme.NineApple(collapseBtn, "glass_r8", getPal().glassFill or getPal().cardAltBg, false, {
+		cornerSize = 6,
+		noSpecular = true,
+		layer = "BACKGROUND",
+		sub = 1,
+	})
+	local collapseFs = collapseBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	collapseFs:SetPoint("CENTER", collapseBtn, "CENTER", 0, 0)
+	collapseFs:SetJustifyH("CENTER")
+	collapseFs:SetText("<")
+	applySafeFont(collapseFs, 12, "semibold")
+	collapseBtn.labelFs = collapseFs
+	app.ui.sidebarCollapseBtn = collapseBtn
+
+	-- Elevated flyout opaque backdrop + right drop-shadow on sidebar
+	local flyoutOpaqueBg = sidebar:CreateTexture(nil, "BACKGROUND", nil, -6)
+	flyoutOpaqueBg:SetAllPoints(sidebar)
+	flyoutOpaqueBg:Hide()
+	sidebar.flyoutOpaqueBg = flyoutOpaqueBg
+
+	local flyoutShadow = CreateFrame("Frame", nil, sidebar)
+	flyoutShadow:SetPoint("TOPLEFT", sidebar, "TOPRIGHT", 0, 0)
+	flyoutShadow:SetPoint("BOTTOMLEFT", sidebar, "BOTTOMRIGHT", 0, 0)
+	flyoutShadow:SetWidth(16)
+	flyoutShadow:EnableMouse(false)
+	local shadowAlphas = { 0.30, 0.18, 0.09, 0.03 }
+	flyoutShadow.strips = {}
+	for i, a in ipairs(shadowAlphas) do
+		local st = flyoutShadow:CreateTexture(nil, "BACKGROUND", nil, -4)
+		st:SetPoint("TOPLEFT", flyoutShadow, "TOPLEFT", (i - 1) * 4, 0)
+		st:SetPoint("BOTTOMLEFT", flyoutShadow, "BOTTOMLEFT", (i - 1) * 4, 0)
+		st:SetWidth(4)
+		st:SetColorTexture(0, 0, 0, a)
+		flyoutShadow.strips[i] = st
+	end
+	flyoutShadow:Hide()
+	sidebar.flyoutShadow = flyoutShadow
+
+	local function paintSidebarCollapseChrome()
+		local pal = getPal()
+		local on = isCustomSkin()
+		local collapsed = app.isSidebarCollapsed and app.isSidebarCollapsed() or false
+		if rail.surface and rail.surface.UpdateTheme then
+			rail.surface:UpdateTheme(pal.sidebarBg, false)
+		end
+		if rail.rightDivider then
+			local sep = on and (pal.frameBorder or pal.separator) or (pal.glassSep or pal.separator) or { 1, 1, 1, 0.12 }
+			rail.rightDivider:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.12)
+		end
+		local fillCol = on and (pal.cardAltBg or pal.toolbarBg or pal.winBg) or (pal.glassFill or pal.cardAltBg)
+		local hoverCol = on and (pal.cardHover or pal.cardAltBg) or (pal.glassHover or pal.cardHover or { 1, 1, 1, 0.12 })
+		local strokeCol = on and (pal.frameBorder or pal.border) or false
+		local iconCol = on and (pal.headGold or pal.text) or (pal.textSecondary or pal.text)
+		local iconHoverCol = pal.text or { 1, 1, 1, 1 }
+
+		if menuBtn.surface and menuBtn.surface.UpdateTheme then
+			menuBtn.surface:UpdateTheme(menuBtn._hovered and hoverCol or fillCol, strokeCol)
+		end
+		local mc = menuBtn._hovered and iconHoverCol or iconCol
+		for _, bar in ipairs(menuBtn.bars) do
+			if mc then bar:SetColorTexture(mc[1], mc[2], mc[3], mc[4] or 1) end
+		end
+
+		if expandBtn.surface and expandBtn.surface.UpdateTheme then
+			expandBtn.surface:UpdateTheme(expandBtn._hovered and hoverCol or fillCol, strokeCol)
+		end
+		local ec = expandBtn._hovered and iconHoverCol or iconCol
+		if ec and expandBtn.labelFs then
+			expandBtn.labelFs:SetTextColor(ec[1], ec[2], ec[3], ec[4] or 1)
+		end
+
+		if collapseBtn.surface and collapseBtn.surface.UpdateTheme then
+			collapseBtn.surface:UpdateTheme(collapseBtn._hovered and hoverCol or fillCol, strokeCol)
+		end
+		local cc = collapseBtn._hovered and iconHoverCol or iconCol
+		if cc and collapseBtn.labelFs then
+			collapseBtn.labelFs:SetText(collapsed and ">" or "<")
+			collapseBtn.labelFs:SetTextColor(cc[1], cc[2], cc[3], cc[4] or 1)
+		end
+
+		if flyoutOpaqueBg then
+			local bg = on and (pal.winBg or pal.sidebarBg) or (pal.sidebarBg or pal.winBg) or { 0.12, 0.13, 0.15, 1 }
+			flyoutOpaqueBg:SetColorTexture(bg[1] or 0.12, bg[2] or 0.13, bg[3] or 0.15, 1.0)
+		end
+	end
+	app._paintSidebarCollapseChrome = paintSidebarCollapseChrome
+	paintSidebarCollapseChrome()
+	ns.Theme.RegisterWidget(rail, paintSidebarCollapseChrome)
+
+	local function isOverFrame(f)
+		if not (f and f.IsShown and f:IsShown()) then return false end
+		if f.IsMouseOver then
+			local ok, over = pcall(f.IsMouseOver, f)
+			if ok and not isSecretVal(over) and over == true then return true end
+		end
+		return false
+	end
+
+	local function isSearchFocused()
+		local sb = app.ui.searchBox
+		if sb and sb.HasFocus then
+			local ok, focused = pcall(sb.HasFocus, sb)
+			if ok and not isSecretVal(focused) and focused == true then return true end
+		end
+		return false
+	end
+
+	local function isCursorInsideFlyout()
+		if isOverFrame(rail) or isOverFrame(menuBtn) or isOverFrame(expandBtn) then return true end
+		if isOverFrame(sidebar) or isOverFrame(collapseBtn) or isOverFrame(app.ui.walletCard) then return true end
+		if isOverFrame(app.ui.searchWrap) or isOverFrame(app.ui.searchBox) then return true end
+		if isOverFrame(app.ui.sidebarOptionsHost) then return true end
+		for _, nb in ipairs(app.ui.navOrder or {}) do
+			if isOverFrame(nb) then return true end
+		end
+		if app.ui.scopeSeg and app.ui.scopeSeg.frame and app.ui.scopeSeg.frame:GetParent() == sidebar then
+			if isOverFrame(app.ui.scopeSeg.frame) then return true end
+			for _, sb in pairs(app.ui.scopeSeg.buttons or {}) do
+				if isOverFrame(sb) then return true end
+			end
+		end
+		return false
+	end
+
+	function app.isSidebarCollapsed()
+		return (MerchantMasterDB and MerchantMasterDB.sidebarCollapsed == true) and true or false
+	end
+
+	function app.isSidebarFlyoutOpen()
+		return flyoutOpen == true
+	end
+
+	function app.getSidebarRailWidth()
+		return RAIL_W
+	end
+
+	function app.getSidebarDeltaWidth()
+		return getSidebarDeltaW()
+	end
+
+	local function applyFlyoutElevation()
+		if not flyoutOpen then return end
+		local on = isCustomSkin()
+		local l, top, _, bottom = 0, 0, 0, 0
+		if ns.Theme and ns.Theme.GetSkinInset then
+			l, top, _, bottom = ns.Theme.GetSkinInset()
+		end
+		sidebar:ClearAllPoints()
+		sidebar:SetPoint("TOPLEFT", panel, "TOPLEFT", l, -top - (on and 54 or 0))
+		sidebar:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", l, bottom)
+		sidebar:SetWidth(getSidebarFullWidth())
+
+		local rpLvl = (rightPane and rightPane.GetFrameLevel and rightPane:GetFrameLevel()) or (panel:GetFrameLevel() or 1)
+		local flyLvl = rpLvl + 45
+		if baseSidebarLevel == nil and sidebar.GetFrameLevel then
+			baseSidebarLevel = sidebar:GetFrameLevel() or 1
+		end
+		if sidebar.SetFrameLevel then sidebar:SetFrameLevel(flyLvl) end
+		if app.ui.sidebarSectionLayer and app.ui.sidebarSectionLayer.SetFrameLevel then
+			app.ui.sidebarSectionLayer:SetFrameLevel(flyLvl + 2)
+		end
+		if collapseBtn.SetFrameLevel then
+			collapseBtn:SetFrameLevel(flyLvl + 4)
+		end
+		if flyoutShadow.SetFrameLevel then
+			flyoutShadow:SetFrameLevel(flyLvl)
+		end
+		if app.ui.sidebarOptionsHost and app.ui.sidebarOptionsHost:IsShown() and app.ui.sidebarOptionsHost.SetFrameLevel then
+			local popLvl = (app.ui.sidebarOptionsHost.GetFrameLevel and app.ui.sidebarOptionsHost:GetFrameLevel()) or 1
+			if popLvl <= flyLvl then
+				app.ui.sidebarOptionsHost:SetFrameLevel(flyLvl + 10)
+			end
+		end
+		paintSidebarCollapseChrome()
+		flyoutOpaqueBg:Show()
+		flyoutShadow:Show()
+	end
+	app._applySidebarFlyoutElevation = applyFlyoutElevation
+
+	function app.openSidebarFlyout()
+		if not app.isSidebarCollapsed() or app._minimized or app.activeTab == "bags" then return false end
+		if panel and panel.IsShown and not panel:IsShown() then return false end
+		flyoutGen = flyoutGen + 1
+		flyoutOpen = true
+		app._sidebarFlyoutOpen = true
+		applyFlyoutElevation()
+		sidebar:Show()
+		if app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(0) end
+		return true
+	end
+
+	function app.closeSidebarFlyout()
+		flyoutGen = flyoutGen + 1
+		local wasOpen = flyoutOpen
+		flyoutOpen = false
+		app._sidebarFlyoutOpen = false
+		flyoutOpaqueBg:Hide()
+		flyoutShadow:Hide()
+		if baseSidebarLevel ~= nil then
+			if sidebar.SetFrameLevel then sidebar:SetFrameLevel(baseSidebarLevel) end
+			if app.ui.sidebarSectionLayer and app.ui.sidebarSectionLayer.SetFrameLevel then
+				app.ui.sidebarSectionLayer:SetFrameLevel(baseSidebarLevel + 2)
+			end
+			if collapseBtn.SetFrameLevel then
+				collapseBtn:SetFrameLevel(baseSidebarLevel + 4)
+			end
+			baseSidebarLevel = nil
+		end
+		if app.isSidebarCollapsed() and not app._minimized and app.activeTab ~= "bags" then
+			sidebar:Hide()
+			rail:Show()
+		elseif not app.isSidebarCollapsed() and not app._minimized and app.activeTab ~= "bags" then
+			rail:Hide()
+			sidebar:Show()
+		else
+			sidebar:Hide()
+			rail:Hide()
+		end
+		paintSidebarCollapseChrome()
+		return wasOpen
+	end
+
+	local function scheduleFlyoutClose()
+		if not flyoutOpen or not app.isSidebarCollapsed() then return end
+		flyoutGen = flyoutGen + 1
+		local gen = flyoutGen
+		local function checkClose()
+			if gen ~= flyoutGen then return end
+			if not flyoutOpen or not app.isSidebarCollapsed() then return end
+			if isCursorInsideFlyout() or isSearchFocused() then return end
+			app.closeSidebarFlyout()
+		end
+		if C_Timer and C_Timer.After then
+			C_Timer.After(FLYOUT_LEAVE_DELAY, checkClose)
+		else
+			checkClose()
+		end
+	end
+	app._scheduleSidebarFlyoutClose = scheduleFlyoutClose
+
+	local function onHoverEnter()
+		if app.isSidebarCollapsed() then
+			app.openSidebarFlyout()
+		end
+	end
+	local function onHoverLeave()
+		if app.isSidebarCollapsed() and flyoutOpen then
+			scheduleFlyoutClose()
+		end
+	end
+
+	local function hookHover(widget)
+		if not widget then return end
+		if widget.HookScript then
+			widget:HookScript("OnEnter", onHoverEnter)
+			widget:HookScript("OnLeave", onHoverLeave)
+		elseif widget.SetScript then
+			local prevE = widget.GetScript and widget:GetScript("OnEnter")
+			local prevL = widget.GetScript and widget:GetScript("OnLeave")
+			widget:SetScript("OnEnter", function(...)
+				if prevE then prevE(...) end
+				onHoverEnter()
+			end)
+			widget:SetScript("OnLeave", function(...)
+				if prevL then prevL(...) end
+				onHoverLeave()
+			end)
+		end
+	end
+
+	-- Button interactions & tooltips
+	menuBtn:SetScript("OnClick", function()
+		app.setSidebarCollapsed(false)
+	end)
+	menuBtn:SetScript("OnEnter", function(self)
+		self._hovered = true
+		paintSidebarCollapseChrome()
+		if _G.GameTooltip then
+			_G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			_G.GameTooltip:AddLine("Hover to open menu \194\183 Click to dock sidebar", 1, 1, 1)
+			if ns._mmHostAnim and ns._mmHostAnim.LiftTooltip then ns._mmHostAnim.LiftTooltip(_G.GameTooltip) end
+			_G.GameTooltip:Show()
+		end
+		onHoverEnter()
+	end)
+	menuBtn:SetScript("OnLeave", function(self)
+		self._hovered = false
+		paintSidebarCollapseChrome()
+		if _G.GameTooltip_Hide then _G.GameTooltip_Hide() elseif _G.GameTooltip then _G.GameTooltip:Hide() end
+		onHoverLeave()
+	end)
+
+	expandBtn:SetScript("OnClick", function()
+		app.setSidebarCollapsed(false)
+	end)
+	expandBtn:SetScript("OnEnter", function(self)
+		self._hovered = true
+		paintSidebarCollapseChrome()
+		if _G.GameTooltip then
+			_G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			_G.GameTooltip:AddLine("Dock Sidebar", 1, 1, 1)
+			_G.GameTooltip:AddLine("Expand and dock the left sidebar.", 0.85, 0.85, 0.88, true)
+			if ns._mmHostAnim and ns._mmHostAnim.LiftTooltip then ns._mmHostAnim.LiftTooltip(_G.GameTooltip) end
+			_G.GameTooltip:Show()
+		end
+		onHoverEnter()
+	end)
+	expandBtn:SetScript("OnLeave", function(self)
+		self._hovered = false
+		paintSidebarCollapseChrome()
+		if _G.GameTooltip_Hide then _G.GameTooltip_Hide() elseif _G.GameTooltip then _G.GameTooltip:Hide() end
+		onHoverLeave()
+	end)
+
+	collapseBtn:SetScript("OnClick", function()
+		app.setSidebarCollapsed(not app.isSidebarCollapsed())
+	end)
+	collapseBtn:SetScript("OnEnter", function(self)
+		self._hovered = true
+		paintSidebarCollapseChrome()
+		if _G.GameTooltip then
+			local col = app.isSidebarCollapsed()
+			_G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			_G.GameTooltip:AddLine(col and "Dock Sidebar" or "Collapse Sidebar", 1, 1, 1)
+			_G.GameTooltip:AddLine(col and "Pin the full sidebar open and restore window width." or "Collapse sidebar into a 36px hover rail and reclaim screen space.", 0.85, 0.85, 0.88, true)
+			if ns._mmHostAnim and ns._mmHostAnim.LiftTooltip then ns._mmHostAnim.LiftTooltip(_G.GameTooltip) end
+			_G.GameTooltip:Show()
+		end
+		onHoverEnter()
+	end)
+	collapseBtn:SetScript("OnLeave", function(self)
+		self._hovered = false
+		paintSidebarCollapseChrome()
+		if _G.GameTooltip_Hide then _G.GameTooltip_Hide() elseif _G.GameTooltip then _G.GameTooltip:Hide() end
+		onHoverLeave()
+	end)
+
+	-- Bind hover OnEnter/OnLeave across rail, sidebar, nav buttons, searchBox, walletCard, scopeSeg, and sidebarOptionsHost
+	hookHover(rail)
+	hookHover(sidebar)
+	hookHover(app.ui.walletCard)
+	hookHover(app.ui.searchWrap)
+	hookHover(app.ui.searchBox)
+	hookHover(app.ui.sidebarOptionsHost)
+	for _, nb in ipairs(app.ui.navOrder or {}) do
+		hookHover(nb)
+	end
+	if app.ui.scopeSeg then
+		hookHover(app.ui.scopeSeg.frame)
+		for _, sb in pairs(app.ui.scopeSeg.buttons or {}) do
+			hookHover(sb)
+		end
+	end
+	if app.ui.searchBox and app.ui.searchBox.HookScript then
+		app.ui.searchBox:HookScript("OnEditFocusLost", function()
+			if app.isSidebarCollapsed() and flyoutOpen then
+				scheduleFlyoutClose()
+			end
+		end)
+	end
+
+	function app.setSidebarCollapsed(collapsed, skipResize)
+		local want = (collapsed == true)
+		local wasCollapsed = app.isSidebarCollapsed()
+		if type(MerchantMasterDB) == "table" then
+			MerchantMasterDB.sidebarCollapsed = want
+			if type(MerchantMasterDB.window) ~= "table" then
+				MerchantMasterDB.window = {}
+			end
+		end
+		local deltaW = getSidebarDeltaW()
+		local wCtrl = winChrome and winChrome.window or nil
+
+		app.closeSidebarFlyout()
+
+		if wCtrl and wCtrl.SetMinWidthAdjustment then
+			wCtrl:SetMinWidthAdjustment(want and -deltaW or 0, true)
+		end
+
+		local inNormalMode = (not app._minimized) and (app.activeTab ~= "bags")
+		if want ~= wasCollapsed and not skipResize then
+			local winDB = (type(MerchantMasterDB) == "table" and type(MerchantMasterDB.window) == "table") and MerchantMasterDB.window or nil
+			local curW = (winDB and tonumber(winDB.width))
+				or (panel and panel.GetWidth and tonumber(panel:GetWidth()))
+				or PANEL_W
+			curW = math.floor(curW + 0.5)
+			local effMin = (wCtrl and wCtrl.GetMinimumWidth and wCtrl:GetMinimumWidth()) or (want and (1320 - deltaW) or 1320)
+
+			if want then
+				if winDB then winDB._expandedWidth = curW end
+				local nextW = math.max(effMin, curW - deltaW)
+				if winDB then winDB.width = nextW end
+				if app._minimized and app._savedPreMinWidth then
+					app._savedPreMinWidth = nextW
+				end
+				if inNormalMode and wCtrl and wCtrl.ApplyFull then
+					wCtrl:ApplyFull()
+				elseif inNormalMode and panel and panel.SetWidth then
+					panel:SetWidth(nextW)
+				end
+			else
+				local sw = (UIParent and UIParent.GetWidth and tonumber(UIParent:GetWidth())) or 1920
+				local scale = (panel and panel.GetScale and tonumber(panel:GetScale())) or 1
+				if scale <= 0 then scale = 1 end
+				local maxScreenW = math.max(effMin, math.min(3840, math.floor((sw - 24) / scale)))
+				local nextW = math.max(effMin, math.min(maxScreenW, curW + deltaW))
+				if winDB then winDB.width = nextW end
+				if app._minimized and app._savedPreMinWidth then
+					app._savedPreMinWidth = nextW
+				end
+				if inNormalMode and wCtrl and wCtrl.ApplyFull then
+					wCtrl:ApplyFull()
+					if panel.userMoved and ns.Window and ns.Window.ClampToScreen then
+						ns.Window.ClampToScreen(panel)
+					end
+				elseif inNormalMode and panel and panel.SetWidth then
+					panel:SetWidth(nextW)
+				end
+			end
+		end
+
+		app._lastSkinLayoutSig = nil
+		app._lastLayoutGeomSig = nil
+		if app.refreshSkinLayout then app.refreshSkinLayout(true) end
+		if inNormalMode and panel and panel:IsShown() and app.layoutWindow then
+			app.layoutWindow(true)
+		end
+		if app.consoleProvider and app.consoleProvider.SyncSettings then
+			app.consoleProvider.SyncSettings()
+		end
+		return want
+	end
+end
 
 local function setCellBold(fs, isBold)
 	if not fs or not fs.GetFont or not fs.SetFont then return end
@@ -15828,6 +16371,27 @@ do
 		return normalized
 	end
 
+	function app.getMinimizedAlwaysOnTop()
+		return (type(MerchantMasterDB) == "table" and MerchantMasterDB.minimizedAlwaysOnTop == true) and true or false
+	end
+
+	function app.setMinimizedAlwaysOnTop(enabled)
+		local val = (enabled == true)
+		if type(MerchantMasterDB) == "table" then
+			MerchantMasterDB.minimizedAlwaysOnTop = val
+		end
+		if app.syncPanelEscapeBehavior then
+			app.syncPanelEscapeBehavior()
+		end
+		if ns.MinimizedBar and ns.MinimizedBar.ApplyTheme then
+			ns.MinimizedBar.ApplyTheme()
+		end
+		if app.consoleProvider and app.consoleProvider.SyncSettings then
+			app.consoleProvider.SyncSettings()
+		end
+		return val
+	end
+
 	function app.refreshUnifiedShoppingDisplay()
 		if app.hasUnifiedShoppingItems() then
 			app.syncUnifiedShoppingList()
@@ -22847,7 +23411,9 @@ local function applyPanelLayout()
 		end
 		app.ui.headerInfo:SetShown(false)
 		app.ui.bagView:SetShown(false)
+		if app.closeSidebarFlyout then app.closeSidebarFlyout() end
 		app.ui.sidebar:SetShown(false)
+		if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:SetShown(false) end
 		if app.ui.rightPane then app.ui.rightPane:SetShown(false) end
 		if app.ui.skinHeader then app.ui.skinHeader:SetShown(false) end
 		if app.ui.skinControls then app.ui.skinControls:SetShown(false) end
@@ -22885,6 +23451,10 @@ local function applyPanelLayout()
 
 	if t ~= "bags" then
 		winChrome.window:SetCompact(false)
+		if winChrome.window.SetMinWidthAdjustment and app.isSidebarCollapsed then
+			local adj = app.isSidebarCollapsed() and -(app.getSidebarDeltaWidth and app.getSidebarDeltaWidth() or 180) or 0
+			winChrome.window:SetMinWidthAdjustment(adj, true)
+		end
 		if t ~= "recipes" and t ~= "all_items" and t ~= "watchlist" and t ~= "vendor_crafter" and t ~= "disenchant_crafter" and winChrome.window.SetMinimumWidth then winChrome.window:SetMinimumWidth(1320) end
 		winChrome.window:ApplyFull()
 		app.ui.bagHeaderTab:Hide()
@@ -22922,7 +23492,16 @@ local function applyPanelLayout()
 	-- Compact bags layout hides both glass panes: give it the opaque window backdrop instead of see-through chrome
 	panel._mmCompactBackdrop = (t == "bags")
 	if winChrome and winChrome.outerGlass then winChrome.outerGlass:SetAlpha(t == "bags" and 1 or 0) end
-	app.ui.sidebar:SetShown(t ~= "bags")
+	if t == "bags" then
+		if app.closeSidebarFlyout then app.closeSidebarFlyout() end
+		app.ui.sidebar:SetShown(false)
+		if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:SetShown(false) end
+	else
+		local sbCol = (app.isSidebarCollapsed and app.isSidebarCollapsed()) and true or false
+		local sbFly = (app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen()) and true or false
+		app.ui.sidebar:SetShown((not sbCol) or sbFly)
+		if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:SetShown(sbCol) end
+	end
 	if app.ui.rightPane then app.ui.rightPane:SetShown(t ~= "bags") end
 	if app.ui.toolbar then app.ui.toolbar:SetShown(t ~= "bags") end
 	if app.ui.appearanceSwitch and app.ui.appearanceSwitch.frame then app.ui.appearanceSwitch.frame:SetShown(false) end
@@ -23245,11 +23824,68 @@ local VALID_LEAF_TABS = {
 	realm_market = true,
 }
 
+do
+	local function syncPanelEscapeBehavior()
+		if not panel then return end
+		local panelName = (panel.GetName and panel:GetName()) or (ADDON .. "Panel")
+		if panel._mmBaseStrata == nil then
+			local curStrata = (panel.GetFrameStrata and panel:GetFrameStrata()) or nil
+			if type(curStrata) == "string" and curStrata ~= "" and curStrata ~= "HIGH" then
+				panel._mmBaseStrata = curStrata
+			else
+				panel._mmBaseStrata = "MEDIUM"
+			end
+		end
+		local pinnedMin = (type(MerchantMasterDB) == "table" and MerchantMasterDB.minimizedAlwaysOnTop == true)
+			and (app._minimized == true)
+			and (app.activeTab ~= "bags")
+		local specialFrames = _G.UISpecialFrames
+		if pinnedMin then
+			if type(specialFrames) == "table" and panelName then
+				for i = #specialFrames, 1, -1 do
+					if specialFrames[i] == panelName then
+						table.remove(specialFrames, i)
+					end
+				end
+			end
+			if panel.SetFrameStrata then
+				panel:SetFrameStrata("HIGH")
+			end
+			if panel.SetClampedToScreen then
+				panel:SetClampedToScreen(true)
+			end
+		else
+			if type(specialFrames) == "table" and panelName then
+				local found = false
+				for i = #specialFrames, 1, -1 do
+					if specialFrames[i] == panelName then
+						if found then
+							table.remove(specialFrames, i)
+						else
+							found = true
+						end
+					end
+				end
+				if not found then
+					tinsert(specialFrames, panelName)
+				end
+			end
+			if panel.SetFrameStrata then
+				panel:SetFrameStrata(panel._mmBaseStrata or "MEDIUM")
+			end
+		end
+	end
+	app.syncPanelEscapeBehavior = syncPanelEscapeBehavior
+end
+
 function app.setMinimized(minState, skipRefresh)
 	local want = (minState == true)
 	panel._mmMinimized = want and app.activeTab ~= "bags"
 	if want then
-		if app.activeTab == "bags" then return end
+		if app.activeTab == "bags" then
+			if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
+			return
+		end
 		if not app._minimized then
 			app._savedPreMinWidth = (MerchantMasterDB and MerchantMasterDB.window and tonumber(MerchantMasterDB.window.width))
 				or math.max(1320, math.floor((panel:GetWidth() or PANEL_W) + 0.5))
@@ -23300,7 +23936,9 @@ function app.setMinimized(minState, skipRefresh)
 		for _, sec in ipairs(app.ui.sidebarSections or {}) do sec:Hide() end
 		for _, nb in ipairs(app.ui.navOrder or {}) do nb:Hide() end
 		if app.ui.walletCard then app.ui.walletCard:Hide() end
+		if app.closeSidebarFlyout then app.closeSidebarFlyout() end
 		if app.ui.sidebar then app.ui.sidebar:Hide() end
+		if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:Hide() end
 		if app.ui.rightPane then app.ui.rightPane:Hide() end
 		if app.ui.skinHeader then app.ui.skinHeader:Hide() end
 		if app.ui.skinControls then app.ui.skinControls:Hide() end
@@ -23366,6 +24004,7 @@ function app.setMinimized(minState, skipRefresh)
 			app.refresh()
 		end
 	end
+	if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
 end
 
 -- Skin geometry is kept in one reversible pass; Standard uses its original anchors.
@@ -23768,18 +24407,24 @@ end
 		local on = T.IsCustomSkin and T.IsCustomSkin() or false
 		local compact = app._minimized and app.activeTab ~= "bags"
 		panel._mmMinimized = compact and true or false
+		if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
 		local isBags = (app.activeTab == "bags")
+		local collapsed = (app.isSidebarCollapsed and app.isSidebarCollapsed()) and true or false
+		local flyout = (app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen()) and true or false
+		local l, top, r, bottom = T.GetSkinInset()
+		local curPanelW = (panel.GetWidth and tonumber(panel:GetWidth())) or PANEL_W
+		local narrowHdr = on and (curPanelW - l - r) < 1260
 		local skinKey = (T.GetSkin and T.GetSkin()) or "goblin"
 		local modeKey = (T.GetMode and T.GetMode()) or "dark"
 		local tableStyleKey = (T.GetTableStyle and T.GetTableStyle()) or "t5_ruled"
 		local minStyleKey = (app.getMinimizedStyle and app.getMinimizedStyle()) or "strip"
-		local sig = skinKey .. "|" .. modeKey .. "|" .. tableStyleKey .. "|" .. minStyleKey .. "|" .. tostring(on) .. "|" .. tostring(compact) .. "|" .. tostring(isBags)
+		local sig = skinKey .. "|" .. modeKey .. "|" .. tableStyleKey .. "|" .. minStyleKey .. "|" .. tostring(on) .. "|" .. tostring(compact) .. "|" .. tostring(isBags) .. "|" .. tostring(collapsed) .. "|" .. tostring(flyout) .. "|" .. tostring(narrowHdr)
 		local forced = (force ~= nil and force ~= false)
 		if not forced and app._lastSkinLayoutSig == sig then
 			syncSkinNavHighlight(on)
 			if app.ui._syncSkinBasketCount then app.ui._syncSkinBasketCount() end
 			if compact then
-				sidebar:Hide(); rightPane:Hide(); headerFrame:Hide(); controls:Hide()
+				sidebar:Hide(); if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:Hide() end; rightPane:Hide(); headerFrame:Hide(); controls:Hide()
 				if ns.MinimizedBar and ns.MinimizedBar.ApplyTheme then ns.MinimizedBar.ApplyTheme() end
 			end
 			return
@@ -23788,15 +24433,46 @@ end
 		app._lastSkinNavActive = app.ui._activeNavKey
 		app._lastSkinNavOn = on
 		local pal = getPal()
-		local l, top, r, bottom = T.GetSkinInset()
+		if winChrome and winChrome.window and winChrome.window.SetMinWidthAdjustment then
+			winChrome.window:SetMinWidthAdjustment(collapsed and -(on and 184 or 180) or 0, true)
+		end
 		-- Minimized chrome needs a usable title strip inside its short shell.
 		if compact and on then top, bottom = 8, 8 end
 		sidebar:ClearAllPoints()
 		sidebar:SetPoint("TOPLEFT", panel, "TOPLEFT", l, -top - (on and 54 or 0))
 		sidebar:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", l, bottom)
 		sidebar:SetWidth(on and 220 or 216)
+		local rail = app.ui.collapsedSidebarRail
+		if rail then
+			rail:ClearAllPoints()
+			rail:SetPoint("TOPLEFT", panel, "TOPLEFT", l, -top - (on and 54 or 0))
+			rail:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", l, bottom)
+			rail:SetWidth(36)
+			if rail.surface then rail.surface:SetShown(not on) end
+			material(rail, "skinBackground", "sidebar_bg", on)
+			if on and not compact and not isBags then
+				if not rail.skinNavScrim then
+					rail.skinNavScrim = rail:CreateTexture(nil, "BACKGROUND", nil, 3)
+				end
+				rail.skinNavScrim:ClearAllPoints()
+				rail.skinNavScrim:SetPoint("TOPLEFT", rail, "TOPLEFT", 0, 0)
+				rail.skinNavScrim:SetPoint("BOTTOMRIGHT", rail, "BOTTOMRIGHT", 0, 0)
+				if not (T.SetGradientFill and pcall(T.SetGradientFill, rail.skinNavScrim, "HORIZONTAL", { 0.024, 0.012, 0.020, 0.74 }, { 0.024, 0.012, 0.020, 0.14 })) and rail.skinNavScrim.SetColorTexture then
+					rail.skinNavScrim:SetColorTexture(0.024, 0.012, 0.020, 0.44)
+				end
+				rail.skinNavScrim:Show()
+			elseif rail.skinNavScrim then
+				rail.skinNavScrim:Hide()
+			end
+			if rail.rightDivider then
+				local sep = on and (pal.frameBorder or pal.separator) or (pal.glassSep or pal.separator) or { 1, 1, 1, 0.12 }
+				rail.rightDivider:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.12)
+			end
+			rail:SetShown(collapsed and (not compact) and (not isBags))
+		end
+		local leftAnchor = (collapsed and rail) and rail or sidebar
 		rightPane:ClearAllPoints()
-		rightPane:SetPoint("TOPLEFT", sidebar, "TOPRIGHT", 0, 0)
+		rightPane:SetPoint("TOPLEFT", leftAnchor, "TOPRIGHT", 0, 0)
 		rightPane:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -r, bottom)
 		if sidebar.surface then sidebar.surface:SetShown(not on) end
 		if rightPane.surface then rightPane.surface:SetShown(not on) end
@@ -23874,7 +24550,7 @@ end
 			app.ui.topCartBtn:ClearAllPoints()
 			app.ui.topCartBtn:SetPoint("TOPRIGHT", app.ui.topSendAuctionatorBtn, "TOPLEFT", -6, -2)
 			toolbar:ClearAllPoints()
-			toolbar:SetPoint("TOPLEFT", headerFrame, "TOPLEFT", 588, -3)
+			toolbar:SetPoint("TOPLEFT", headerFrame, "TOPLEFT", narrowHdr and 292 or 588, -3)
 			if app.ui.topDisenchantBtn then
 				app.ui.topDisenchantBtn:SetSize(36, 36)
 				app.ui.topDisenchantBtn:ClearAllPoints()
@@ -23981,7 +24657,7 @@ end
 			sw:ClearAllPoints()
 			if on then
 				sw:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -38)
-				sw:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", -12, -38)
+				sw:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", -38, -38)
 				sw:SetHeight(26)
 			else
 				for _, pt in ipairs(originalSearchPoints) do sw:SetPoint(unpack(pt)) end
@@ -23990,6 +24666,18 @@ end
 			material(sw, "skinBackground", nil, on, pal.inputBg)
 			perimeter(sw, on, pal.frameInnerBorder)
 			if sw.surface then sw.surface:SetShown(not on) end
+		end
+		if app.ui.sidebarCollapseBtn then
+			local cb = app.ui.sidebarCollapseBtn
+			cb:ClearAllPoints()
+			if on then
+				cb:SetSize(22, 24)
+				cb:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", -10, -39)
+			else
+				cb:SetSize(22, 22)
+				cb:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", -10, -12)
+			end
+			cb:SetShown(not compact and not isBags)
 		end
 		local secLayer = app.ui.sidebarSectionLayer or sidebar
 		if app.ui.sidebarSectionLayer then
@@ -24063,10 +24751,10 @@ end
 			portrait:ClearAllPoints()
 			portrait:SetPoint("LEFT", headerFrame, "LEFT", 44, 0)
 			brandTitleFs:SetPoint("TOPLEFT", headerFrame, "TOPLEFT", 86, -17)
-			brandTitleFs:SetPoint("TOPRIGHT", headerFrame, "TOPLEFT", 312, -17)
+			brandTitleFs:SetPoint("TOPRIGHT", headerFrame, "TOPLEFT", narrowHdr and 286 or 312, -17)
 			brandSubFs:SetPoint("TOPLEFT", headerFrame, "TOPLEFT", 316, -19)
 			brandSubFs:SetPoint("TOPRIGHT", headerFrame, "TOPLEFT", 584, -19)
-			brandSubFs:SetShown(true)
+			brandSubFs:SetShown(not narrowHdr)
 			local c = pal.headGold or pal.text
 			brandTitleFs:SetTextColor(c[1], c[2], c[3], 1)
 			local sc = pal.textSecondary or pal.text
@@ -24211,10 +24899,20 @@ end
 		if app.refreshDashRowIcons then app.refreshDashRowIcons() end
 		if compact then
 			sidebar:Hide()
+			if rail then rail:Hide() end
 			rightPane:Hide()
 			headerFrame:Hide()
 			controls:Hide()
+		elseif not isBags then
+			sidebar:SetShown((not collapsed) or flyout)
+			if rail then rail:SetShown(collapsed) end
+			if flyout and collapsed and app._applySidebarFlyoutElevation then
+				app._applySidebarFlyoutElevation()
+			end
+		else
+			if rail then rail:Hide() end
 		end
+		if app._paintSidebarCollapseChrome then app._paintSidebarCollapseChrome() end
 		if winChrome.warcraftChrome and winChrome.warcraftChrome.Layout then
 			winChrome.warcraftChrome:Layout()
 			if compact and on and winChrome.warcraftChrome.pools and winChrome.warcraftChrome.pools.top then
@@ -24362,6 +25060,9 @@ function app.setTab(tab)
 		end
 	end
 	app.activeTab = tab
+	if app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen() and app.closeSidebarFlyout then
+		app.closeSidebarFlyout()
+	end
 	if type(tab) == "string" and tab:sub(1, 5) == "prof_" then
 		app._profPreviewCleared = false
 
@@ -24603,12 +25304,15 @@ function app.getUIPriceBank()
 	local db = (ns.GetDB and ns.GetDB()) or (not isSecretTbl(MerchantMasterDB) and type(MerchantMasterDB) == "table" and MerchantMasterDB) or {}
 	local econ = ns.CurrentEconomyInfo()
 	local bgMode = (ns.GetBackgroundPriceMode and ns.GetBackgroundPriceMode()) or "local"
+	local econPool = (type(db.ahPrices) == "table" and econ.effectiveKey) and db.ahPrices[econ.effectiveKey] or nil
+	local econScanAt = getPoolScannedAt(econPool) or 0
 	local sig = table.concat({
 		tostring(econ.selectedKey or "auto"),
 		tostring(econ.effectiveKey or ""),
 		tostring(db.priceSource or "auto"),
 		tostring(bgMode),
 		tostring(db.lastRefreshAt or 0),
+		tostring(econScanAt),
 		tostring((ns.GetPriceDataRevision and ns.GetPriceDataRevision())
 			or (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion())
 			or ns.priceCacheEpoch or 1),
@@ -24771,8 +25475,7 @@ local function refreshPanelImpl()
 		local snapAt = (type(snapMeta) == "table" and type(snapMeta.updatedAt) == "number" and snapMeta.updatedAt > 0 and (not now or snapMeta.updatedAt <= now))
 			and snapMeta.updatedAt or nil
 		local ahPool = db and db.ahPrices and econKey and db.ahPrices[econKey]
-		local liveScanAt = (type(ahPool) == "table" and type(ahPool._scannedAt) == "number" and ahPool._scannedAt > 0 and (not now or ahPool._scannedAt <= now))
-			and ahPool._scannedAt or nil
+		local liveScanAt = getPoolScannedAt(ahPool, now)
 		local liveAt = liveScanAt
 		if econInfo and econInfo.isActive and type(db.lastRefreshAt) == "number" and db.lastRefreshAt > 0 and (not now or db.lastRefreshAt <= now) then
 			liveAt = (liveAt and math.max(liveAt, db.lastRefreshAt)) or db.lastRefreshAt
@@ -26373,6 +27076,7 @@ panel:HookScript("OnShow", function()
 	if app.scanPlayerCooldowns then app.scanPlayerCooldowns() end
 	app.refresh()
 	if app.layoutWindow then app.layoutWindow() end
+	if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
 	if ns.Sounds and ns.Sounds.OnMainWindowOpen then ns.Sounds.OnMainWindowOpen() end
 end)
 
@@ -26429,12 +27133,14 @@ panel:HookScript("OnHide", function()
 	if app.armoryProvider and app.armoryProvider.CloseModals then
 		app.armoryProvider.CloseModals()
 	end
+	if app.closeSidebarFlyout then app.closeSidebarFlyout() end
 	app.openedByAH = false
 	app.cancelMarketScan(false)
 	if app.tellHowToUndo and isAutoOpenAtAHDisabled() then
 		say("Auto-open with the Auction House disabled. Use /mm or the MerchantMaster button in the AH search bar anytime.")
 	end
 	app.tellHowToUndo = false
+	if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
 	if not app._ahBuyingMode and ns.Sounds and ns.Sounds.OnMainWindowClose then ns.Sounds.OnMainWindowClose() end
 end)
 
@@ -26856,6 +27562,7 @@ do
 		{ cmd = "/mm console",  desc = "open Console diagnostics & maintenance" },
 		{ cmd = "/mm snapshots", desc = "open Console -> MerchantMasterSync (desktop app & auto-sync)" },
 		{ cmd = "/mm scan",     desc = "refresh Live AH prices (at an Auctioneer)" },
+		{ cmd = "/mm reload",   desc = "safely reload UI (out of combat) to load fresh hourly snapshots" },
 		{ cmd = "/mm clearah",  desc = "clear saved Live AH prices for active economy" },
 		{ cmd = "/mm theme",    desc = "switch UI Theme (standard, human, night_elf, orc, undead, goblin)" },
 		{ cmd = "/mm mergechar", desc = "merge old single-word character ledgers into 'First Last' names" },
@@ -27124,6 +27831,65 @@ if ns.RegisterPriceChangeListener then
 			end
 		end
 	end)
+end
+
+local function refreshStatusAgeOnly()
+	if not (app.ui and app.ui.statusSyncFs) then return end
+	if app.ui.statusScanning then return end
+	local now = (type(_G.time) == "function") and _G.time() or nil
+	local fmtAge = app.ui._formatStatusAge
+	if not (now and fmtAge) then return end
+	if app.ui._statusUsingTSM then
+		local tsmAge = app.ui._statusTsmAt and fmtAge(app.ui._statusTsmAt, now) or nil
+		app.ui._statusSyncStr = tsmAge and ("TSM " .. tsmAge) or "TSM Hourly"
+	elseif not app.ui._statusNoScanYet then
+		local srcKey = (ns.GetEffectivePriceSource and ns.GetEffectivePriceSource())
+			or (MerchantMasterDB and MerchantMasterDB.priceSource) or "auto"
+		local snapAt = app.ui._statusSnapAt
+		local liveAt = app.ui._statusLiveAt
+		local useSnap = (srcKey == "snapshot" and snapAt ~= nil)
+			or (srcKey == "auto" and snapAt ~= nil and (not liveAt or snapAt >= liveAt))
+		local ts = useSnap and snapAt or liveAt
+		if ts then
+			app.ui._statusSyncStr = string.format("%s %s", useSnap and "Snap" or "AH", fmtAge(ts, now))
+		end
+	end
+end
+
+local function tickSnapshotFreshnessWatcher()
+	if not (panel and panel.IsShown and panel:IsShown()) then return end
+	refreshStatusAgeOnly()
+	local refresh = (app.ui and app.ui.ahRefresh) or (winChrome and winChrome.ahRefresh)
+	if refresh and type(refresh.Update) == "function" then
+		refresh:Update()
+	end
+	if app.updateScanChrome then
+		app.updateScanChrome()
+	end
+	if app._minimized and ns.MinimizedBar then
+		if type(ns.MinimizedBar.Sync) == "function" then
+			ns.MinimizedBar.Sync(panel, app)
+		elseif type(ns.MinimizedBar.Refresh) == "function" then
+			ns.MinimizedBar.Refresh()
+		end
+	end
+end
+app.tickSnapshotFreshnessWatcher = tickSnapshotFreshnessWatcher
+
+function app.ensureSnapshotFreshnessWatcher()
+	if app._snapshotWatcherTicker then
+		return app._snapshotWatcherTicker, false
+	end
+	if ns.AHRefresh and type(ns.AHRefresh.EnsureWatcher) == "function" then
+		local handle, created = ns.AHRefresh.EnsureWatcher(tickSnapshotFreshnessWatcher, 60)
+		app._snapshotWatcherTicker = handle
+		return handle, created
+	end
+	if C_Timer and type(C_Timer.NewTicker) == "function" then
+		app._snapshotWatcherTicker = C_Timer.NewTicker(60, tickSnapshotFreshnessWatcher)
+		return app._snapshotWatcherTicker, true
+	end
+	return nil, false
 end
 
 local function scheduleItemInfoRefresh()
@@ -27880,6 +28646,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ensureTbl(MerchantMasterDB, "spreadQueue")
 			if MerchantMasterDB.priceDisplayMode == nil then MerchantMasterDB.priceDisplayMode = "compact" end
 			if MerchantMasterDB.minimizedStyle ~= "pill" then MerchantMasterDB.minimizedStyle = "strip" end
+			if MerchantMasterDB.sidebarCollapsed == nil then MerchantMasterDB.sidebarCollapsed = false end
+			if type(MerchantMasterDB.minimizedAlwaysOnTop) ~= "boolean" then MerchantMasterDB.minimizedAlwaysOnTop = false end
 			ensureTbl(MerchantMasterDB, "outlierPrices")
 			ensureTbl(MerchantMasterDB, "writTurnInQueue")
 			ensureTbl(MerchantMasterDB, "forgedTurnInQueue")
@@ -28025,6 +28793,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			end
 			if app.syncTableStyleWidgets then app.syncTableStyleWidgets() end
 			if app.syncUiSkinWidgets then app.syncUiSkinWidgets() end
+			if app.setSidebarCollapsed then
+				app.setSidebarCollapsed(MerchantMasterDB.sidebarCollapsed == true, true)
+			end
 			if app.ui.appearanceSwitch and app.ui.appearanceSwitch.UpdateTheme then
 				app.ui.appearanceSwitch:UpdateTheme()
 			end
@@ -28146,6 +28917,15 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			end
 		end
 		registerMinimap()
+		if type(MerchantMasterDB) == "table" and MerchantMasterDB.minimizedAlwaysOnTop == true
+			and not (InCombatLockdown and InCombatLockdown()) then
+			if app.activeTab == "bags" and app.setTab then
+				app.setTab(MerchantMasterDB.prevFullTab or "dashboard")
+			end
+			if app.setMinimized then app.setMinimized(true, true) end
+			if panel and panel.Show then panel:Show() end
+			if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
+		end
 		C_Timer.After(0.5, function()
 			if ns.Sounds and ns.Sounds.MarkReady then ns.Sounds.MarkReady() end
 		end)
@@ -28168,6 +28948,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 				end
 			end)
 		end
+		app.ensureSnapshotFreshnessWatcher()
 		if loginT0 and ns.ConsoleEngine and ns.ConsoleEngine.RecordBootPhase then
 			ns.ConsoleEngine.RecordBootPhase("PLAYER_LOGIN", _G.debugprofilestop() - loginT0)
 		end
@@ -29133,6 +29914,16 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 	elseif msg == "refresh" or msg == "scan" then
 		if not panel:IsShown() then app.togglePanel() end
 		app.refreshAllMarketValues()
+	elseif msg == "reload" or msg == "reloadui" then
+		if type(ns.TrySafeReload) == "function" then
+			ns.TrySafeReload()
+		elseif type(_G.InCombatLockdown) == "function" and _G.InCombatLockdown() then
+			say("Cannot reload UI while in combat. Wait until combat ends, then run /mm reload.")
+		elseif type(_G.ReloadUI) == "function" then
+			_G.ReloadUI()
+		else
+			say("ReloadUI is unavailable.")
+		end
 	elseif msg == "clearah" then
 		if app.clearSavedAHPrices then app.clearSavedAHPrices() end
 	elseif msg == "theme" or msg == "skin" or msg:match("^theme%s") or msg:match("^skin%s") then

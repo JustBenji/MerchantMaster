@@ -5,7 +5,13 @@ ns.AHRefresh = Refresh
 local darkColors = { red = { 1, 0.259, 0.271 }, orange = { 1, 0.573, 0.188 }, green = { 0.188, 0.820, 0.345 } }
 local lightColors = { red = { 0.839, 0.141, 0.161 }, orange = { 0.702, 0.290, 0.000 }, green = { 0.000, 0.478, 0.169 } }
 local SCAN_LABEL_WIDTH = 78
+local RELOAD_LABEL_WIDTH = 102
 local ICON_ONLY_WIDTH = 24
+local HOURLY_RELOAD_THRESHOLD = 3900
+local DEFAULT_WATCHER_INTERVAL = 60
+Refresh.HOURLY_RELOAD_THRESHOLD = HOURLY_RELOAD_THRESHOLD
+Refresh.WATCHER_INTERVAL = DEFAULT_WATCHER_INTERVAL
+Refresh._watcherTicker = nil
 
 -- Zero-idle-OnUpdate 90ms hover fade helper (driven by button OnUpdate while visible; snaps immediately when hidden)
 local activeHoverFades = {}
@@ -92,9 +98,17 @@ local function inCombat()
     local ok, v = pcall(_G.InCombatLockdown)
     return ok and v == true
 end
+local function isShiftDown()
+    if type(_G.IsShiftKeyDown) ~= 'function' then return false end
+    local ok, v = pcall(_G.IsShiftKeyDown)
+    return ok and v == true
+end
 local function safe(value)
     return not (issecretvalue and issecretvalue(value))
         and not (type(value) == 'table' and issecrettable and issecrettable(value))
+end
+local function valid(value)
+    return safe(value) and type(value) == 'number' and value == value and value > 0 and value < math.huge
 end
 local function isAHOpen()
     local ah = _G.AuctionHouseFrame
@@ -104,11 +118,15 @@ local function isAHOpen()
 end
 local function rawScannedAt(economy)
     if not safe(economy) or type(economy) ~= 'table' then return nil end
-    local stamp = economy._scannedAt
-    if safe(stamp) and type(stamp) == 'number' then return stamp end
-end
-local function valid(value)
-    return safe(value) and type(value) == 'number' and value == value and value > 0 and value < math.huge
+    local primary = economy._scannedAt
+    local alt = economy.scannedAt
+    local pValid = valid(primary)
+    local aValid = valid(alt)
+    if pValid and aValid then return math.max(primary, alt) end
+    if pValid then return primary end
+    if aValid then return alt end
+    if safe(primary) and type(primary) == 'number' then return primary end
+    if safe(alt) and type(alt) == 'number' then return alt end
 end
 local function fmtTimestamp(ts)
     if not valid(ts) then return 'unavailable' end
@@ -197,6 +215,194 @@ function Refresh.GetSnapshotFreshness(meta, now, manualAt)
         text = string.format('%s %dm', tag, mins),
     }
 end
+function Refresh.GetSnapshotReloadStatus(snapMeta, now, manualScanAt)
+    if now == nil and type(time) == 'function' then
+        now = time()
+    end
+    local stamp = safe(snapMeta) and type(snapMeta) == 'table' and snapMeta.updatedAt or nil
+    if not valid(stamp) or not valid(now) or stamp > now then
+        return {
+            staleForReload = false,
+            ageMinutes = 0,
+            nextExpectedIn = 0,
+            reason = valid(stamp) and 'invalid_timestamp' or 'no_snapshot',
+        }
+    end
+    local age = now - stamp
+    local ageMinutes = math.floor(age / 60)
+    local nextExpectedIn = math.max(0, math.floor(HOURLY_RELOAD_THRESHOLD - age))
+    local hasManual = valid(manualScanAt) and manualScanAt <= now
+    if hasManual and manualScanAt >= stamp then
+        return {
+            staleForReload = false,
+            ageMinutes = ageMinutes,
+            nextExpectedIn = nextExpectedIn,
+            reason = 'manual_scan_newer',
+        }
+    end
+    if age >= HOURLY_RELOAD_THRESHOLD then
+        return {
+            staleForReload = true,
+            ageMinutes = ageMinutes,
+            nextExpectedIn = 0,
+            reason = 'hourly_snapshot_stale',
+        }
+    end
+    return {
+        staleForReload = false,
+        ageMinutes = ageMinutes,
+        nextExpectedIn = nextExpectedIn,
+        reason = 'snapshot_fresh',
+    }
+end
+local function isScanBusy()
+    if scanStatus() then return true end
+    local ms = safe(ns.MarketScan) and type(ns.MarketScan) == 'table' and ns.MarketScan or nil
+    if ms then
+        if type(ms.GetState) == 'function' then
+            local ok, st = pcall(ms.GetState)
+            if ok and safe(st) and type(st) == 'table' and st.active == true then return true end
+        end
+        if type(ms.GetQuickRefreshState) == 'function' then
+            local ok, qr = pcall(ms.GetQuickRefreshState, 'cart')
+            if ok and safe(qr) and type(qr) == 'table' and qr.active == true then return true end
+        end
+    end
+    local ch = safe(ns.AHChannel) and type(ns.AHChannel) == 'table' and ns.AHChannel or nil
+    if ch and type(ch.IsBusy) == 'function' then
+        local ok, busy = pcall(ch.IsBusy)
+        if ok and safe(busy) and busy == true then return true end
+    end
+    return false
+end
+local function isOrderFlowBusy()
+    local app = safe(ns.app) and type(ns.app) == 'table' and ns.app or nil
+    local of = (app and safe(app.orderFlow) and type(app.orderFlow) == 'table' and app.orderFlow)
+        or (safe(ns.MarketScan) and type(ns.MarketScan) == 'table' and safe(ns.MarketScan.OrderFlow) and type(ns.MarketScan.OrderFlow) == 'table' and ns.MarketScan.OrderFlow)
+        or nil
+    if not of then return false, nil end
+    if type(of.IsBusy) == 'function' then
+        local ok, busy = pcall(of.IsBusy)
+        if ok and safe(busy) and busy == true then return true, 'OrderFlow is busy' end
+    end
+    if type(of.IsCollectAllActive) == 'function' then
+        local ok, active = pcall(of.IsCollectAllActive)
+        if ok and safe(active) and active == true then return true, 'mail/bank collect-all is in progress' end
+    end
+    if type(of.GetState) == 'function' then
+        local ok, st = pcall(of.GetState)
+        if ok and safe(st) and type(st) == 'table' then
+            local stages = safe(st.stages) and type(st.stages) == 'table' and st.stages or nil
+            if stages then
+                local ah = safe(stages.ah) and type(stages.ah) == 'table' and stages.ah or nil
+                if ah and (ah.selfBidInFlight == true or ah.directBuy ~= nil) then
+                    return true, 'an Auction House purchase is in progress'
+                end
+                local vendor = safe(stages.vendor) and type(stages.vendor) == 'table' and stages.vendor or nil
+                if vendor and vendor.pendingBuy ~= nil then
+                    return true, 'a vendor purchase is in progress'
+                end
+                local collect = safe(stages.collect) and type(stages.collect) == 'table' and stages.collect or nil
+                if collect and (collect.pendingTake ~= nil or collect.collectAll ~= nil) then
+                    return true, 'item collection is in progress'
+                end
+                local craft = safe(stages.craft) and type(stages.craft) == 'table' and stages.craft or nil
+                if craft and (craft.pendingCraft ~= nil or craft.activeCast ~= nil or craft.craftingBatch ~= nil) then
+                    return true, 'crafting is in progress'
+                end
+                local sell = safe(stages.sell) and type(stages.sell) == 'table' and stages.sell or nil
+                if sell and (sell.pendingPost ~= nil or sell.pendingSearch ~= nil or sell.pendingVendorSell ~= nil or sell.postAllActive == true) then
+                    return true, 'Auction House posting is in progress'
+                end
+            end
+        end
+    end
+    return false, nil
+end
+local function printReloadMsg(msg)
+    if type(_G.print) == 'function' then
+        _G.print('|cffffd200MerchantMaster|r: ' .. tostring(msg))
+    end
+end
+function ns.TrySafeReload()
+    if inCombat() then
+        local reason = 'Cannot reload UI while in combat. Wait until combat ends, then Shift-click or run /mm reload.'
+        printReloadMsg(reason)
+        return false, 'combat', reason
+    end
+    if isScanBusy() then
+        local reason = 'Reload deferred: an Auction House scan is currently running. Wait for it to finish or stop it first.'
+        printReloadMsg(reason)
+        return false, 'scanning', reason
+    end
+    local ofBusy, ofDetail = isOrderFlowBusy()
+    if ofBusy then
+        local reason = 'Reload deferred: ' .. (ofDetail or 'OrderFlow is busy') .. '. Finish that step first.'
+        printReloadMsg(reason)
+        return false, 'orderflow', reason
+    end
+    if safe(ns.MailHelper) and type(ns.MailHelper) == 'table' and type(ns.MailHelper.IsActive) == 'function' then
+        local ok, active = pcall(ns.MailHelper.IsActive)
+        if ok and safe(active) and active == true then
+            local reason = 'Reload deferred: Mail Helper is actively sending or collecting mail.'
+            printReloadMsg(reason)
+            return false, 'mail', reason
+        end
+    end
+    if type(_G.ReloadUI) == 'function' then
+        _G.ReloadUI()
+        return true, 'reloading', nil
+    end
+    local reason = 'ReloadUI is unavailable in this environment.'
+    printReloadMsg(reason)
+    return false, 'unavailable', reason
+end
+function Refresh.StopWatcher()
+    local t = Refresh._watcherTicker
+    Refresh._watcherTicker = nil
+    if t and type(t.Cancel) == 'function' then
+        pcall(t.Cancel, t)
+    end
+end
+function Refresh.EnsureWatcher(onTick, intervalSec)
+    if Refresh._watcherTicker then
+        return Refresh._watcherTicker, false
+    end
+    local cb = (type(onTick) == 'function') and onTick or nil
+    if not cb then return nil, false end
+    local sec = tonumber(intervalSec) or DEFAULT_WATCHER_INTERVAL
+    if sec ~= sec or sec <= 0 or sec == math.huge then sec = DEFAULT_WATCHER_INTERVAL end
+    local timerApi = _G.C_Timer
+    if safe(timerApi) and type(timerApi) == 'table' and type(timerApi.NewTicker) == 'function' then
+        local handle = timerApi.NewTicker(sec, cb)
+        Refresh._watcherTicker = handle or { Cancel = function() Refresh._watcherTicker = nil end }
+        return Refresh._watcherTicker, true
+    elseif safe(timerApi) and type(timerApi) == 'table' and type(timerApi.NewTimer) == 'function' then
+        local handle = { _cancelled = false }
+        local function arm()
+            if handle._cancelled then return end
+            handle._timer = timerApi.NewTimer(sec, function()
+                if handle._cancelled then return end
+                pcall(cb)
+                arm()
+            end)
+        end
+        function handle:Cancel()
+            self._cancelled = true
+            if self._timer and type(self._timer.Cancel) == 'function' then
+                pcall(self._timer.Cancel, self._timer)
+            end
+            self._timer = nil
+            if Refresh._watcherTicker == self then
+                Refresh._watcherTicker = nil
+            end
+        end
+        Refresh._watcherTicker = handle
+        arm()
+        return handle, true
+    end
+    return nil, false
+end
 function Refresh.Create(panel, anchor)
     local c = {}
     local button = ns.Theme.CreatePlateButton(panel, 'AH', 24, 24, { variant = 'ghost', pill = true, fontSize = 11, weight = 'semibold' })
@@ -264,8 +470,16 @@ function Refresh.Create(panel, anchor)
                 GameTooltip:AddLine('Last snapshot: ' .. fmtTimestamp(state.snapAt), 0.75, 0.76, 0.80)
             end
         end
+        if state.staleForReload and not c.scanning then
+            local orange = activeColors().orange
+            local cue = state.reloadCue or '65m+ \194\183 Reload'
+            GameTooltip:AddLine(cue, orange[1], orange[2], orange[3])
+            GameTooltip:AddLine('Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.', 0.96, 0.80, 0.42, true)
+        end
         if c.scanning then
             GameTooltip:AddLine('Click to stop AH scan', 0.75, 0.76, 0.80, true)
+        elseif state.staleForReload then
+            GameTooltip:AddLine('Click to scan live AH (AH must be open). Shift-click to reload UI.', 0.75, 0.76, 0.80, true)
         else
             GameTooltip:AddLine('Click to refresh. The Auction House must be open.', 0.75, 0.76, 0.80, true)
         end
@@ -452,21 +666,49 @@ function Refresh.Create(panel, anchor)
                 self.state.snapAt = snapMeta.updatedAt
             end
         end
+        local reloadStatus = snapCapable and Refresh.GetSnapshotReloadStatus(snapMeta, now, curStamp) or nil
+        local isStaleForReload = (not (self.state and self.state.isTSM))
+            and (reloadStatus and reloadStatus.staleForReload == true) or false
+        local snapAgeMin = (snapMeta and reloadStatus and reloadStatus.ageMinutes) or nil
+        local reloadCue = nil
+        if isStaleForReload and not scanning then
+            if snapAgeMin and snapAgeMin >= 65 and snapAgeMin <= 999 then
+                reloadCue = string.format('%dm \194\183 Reload', snapAgeMin)
+            else
+                reloadCue = '65m+ \194\183 Reload'
+            end
+        end
+        self.state.staleForReload = isStaleForReload
+        self.state.snapAgeMin = snapAgeMin
+        self.state.reloadCue = reloadCue
+        self.staleForReload = isStaleForReload
+        self.reloadCue = reloadCue
         local showScanLabel = (curStamp == nil)
             and (not snapActive)
             and (not (self.state and self.state.isSnapshot))
             and (not (self.state and self.state.isTSM))
             and (not scanning)
             and (not self.ahNotOpen)
-        local btnW = showScanLabel and SCAN_LABEL_WIDTH or ICON_ONLY_WIDTH
-        self._showScanLabel = showScanLabel
+        local showReloadLabel = (not showScanLabel)
+            and isStaleForReload
+            and (not scanning)
+            and (not self.ahNotOpen)
+        local showAnyLabel = showScanLabel or showReloadLabel
+        local btnW = showScanLabel and SCAN_LABEL_WIDTH
+            or (showReloadLabel and RELOAD_LABEL_WIDTH or ICON_ONLY_WIDTH)
+        self._showScanLabel = showAnyLabel
+        self._showReloadLabel = showReloadLabel
         local isLight = ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() == 'light'
         local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or (ns.Theme and ns.Theme.PALETTES and ns.Theme.PALETTES[isLight and 'light' or 'dark'])
         local statusColor = activeColors()[self.state.status]
+        local scanBlue = (pal and pal.accentBlue) or (isLight and { 0, 0.533, 1 } or { 0, 0.569, 1 })
         self.scanning, self.scanText, self.lotScanOnly = scanning, scanText, lotScanOnly
         local useCloseIcon = (self.ahNotOpen and not scanning) and true or false
         local visSig = table.concat({
             showScanLabel and '1' or '0',
+            showReloadLabel and '1' or '0',
+            tostring(reloadCue or ''),
+            isStaleForReload and '1' or '0',
             self._pressed and '1' or '0',
             tostring(btnW),
             useCloseIcon and '1' or '0',
@@ -484,16 +726,20 @@ function Refresh.Create(panel, anchor)
             if showScanLabel then
                 if button.SetText then button:SetText('Scan AH') end
                 button.accessibilityLabel = 'Scan AH'
+            elseif showReloadLabel then
+                if button.SetText then button:SetText(reloadCue or '65m+ \194\183 Reload') end
+                button.accessibilityLabel = 'Reload hourly snapshot'
             else
                 if button.SetText then button:SetText('') end
                 button.accessibilityLabel = 'Refresh AH'
             end
-            applyContentLayout(showScanLabel, self._pressed == true)
+            applyContentLayout(showAnyLabel, self._pressed == true)
             syncStatusCapsuleLayout(btnW)
             local neutral = (pal and (pal.textGlass or pal.text)) or (isLight and { 0.102, 0.102, 0.102 } or { 0.929, 0.929, 0.929 })
-            local scanBlue = (pal and pal.accentBlue) or (isLight and { 0, 0.533, 1 } or { 0, 0.569, 1 })
             local iconColor = useCloseIcon and activeColors().red
-                or (scanning and scanBlue or ((self.state.status == 'red') and statusColor or neutral))
+                or (scanning and scanBlue
+                    or ((self.state.status == 'red') and statusColor
+                        or (isStaleForReload and activeColors().orange or neutral)))
             if useCloseIcon then
                 if icon.SetTexture then icon:SetTexture(closeIconPath) end
                 if icon.SetSize then icon:SetSize(14, 14) end
@@ -507,7 +753,7 @@ function Refresh.Create(panel, anchor)
             end
         elseif self._pressed ~= nil and button._lastPressedSig ~= self._pressed then
             button._lastPressedSig = self._pressed
-            applyContentLayout(showScanLabel, self._pressed == true)
+            applyContentLayout(showAnyLabel, self._pressed == true)
         end
         if not scanning and (self._spinAngle or 0) ~= 0 then
             self._spinAngle = 0
@@ -543,8 +789,12 @@ function Refresh.Create(panel, anchor)
             and (not button.IsShown or button:IsShown())
         if self.hovered or scanning then
             local hCol = (self.ahNotOpen and not scanning) and activeColors().red
-                or (scanning and scanBlue or ((self.state.status == 'red') and statusColor or (isLight and { 0, 0, 0 } or { 1, 1, 1 })))
-            local hAlpha = (self.ahNotOpen and not scanning) and 0.14 or (scanning and 0.16 or ((self.state.status == 'red') and 0.14 or (isLight and 0.08 or 0.10)))
+                or (scanning and scanBlue
+                    or ((self.state.status == 'red') and statusColor
+                        or (isStaleForReload and activeColors().orange or (isLight and { 0, 0, 0 } or { 1, 1, 1 }))))
+            local hAlpha = (self.ahNotOpen and not scanning) and 0.14
+                or (scanning and 0.16
+                    or ((self.state.status == 'red' or isStaleForReload) and 0.14 or (isLight and 0.08 or 0.10)))
             if button._mmFreshnessPlate and button._mmFreshnessPlate.SetFill then
                 local plate = button._mmFreshnessPlate
                 local plateAlpha = plate.SetAlpha and 1 or hAlpha
@@ -607,6 +857,12 @@ function Refresh.Create(panel, anchor)
         end)
     end
     button:SetScript('OnClick', function()
+        if isShiftDown() then
+            if type(ns.TrySafeReload) == 'function' then
+                ns.TrySafeReload()
+            end
+            return
+        end
         local api = _G.MerchantMasterAPI
         local app = ns.app
         if c.lotScanOnly and safe(app) and type(app) == 'table' and type(app.cancelOrderBookScan) == 'function' then
