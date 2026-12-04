@@ -1294,6 +1294,72 @@ do
 	papp.layoutDetailPane()
 	ns.Window.LayoutTable = origLayoutTable
 	check(dirtyOnSecond ~= true, "layoutDetailPane does not set pt._layoutDirty when width and columns are unchanged")
+
+	-- Round-2 Regressions: prof_browse/prof_shop LayoutTable, bracketBar 1036px single-row, browseCacheKey outlierPrices/rewards, dead code
+	check(papp.selectedStepData == nil and MP.SHOP_COLS == nil,
+		"R2: dead symbols papp.selectedStepData and MP.SHOP_COLS are removed")
+
+	-- bracketBar single-row at 1036px Baron content width, wraps below 1020px
+	local origBodyW = papp.ui.body.GetWidth
+	papp.ui.body.GetWidth = function() return 1036 end
+	local topAt1036 = papp.layoutProfessorBars()
+	check(topAt1036 == -34 and papp.ui.bracketBar:GetHeight() == 28,
+		"R2: bracketBar stays single-row (28px) at Baron 1036px content width (got h=" .. tostring(papp.ui.bracketBar:GetHeight()) .. ")")
+	papp.ui.body.GetWidth = function() return 1010 end
+	local topAt1010 = papp.layoutProfessorBars()
+	check(topAt1010 == -64 and papp.ui.bracketBar:GetHeight() == 58,
+		"R2: bracketBar wraps cleanly (58px) below 1020px (got h=" .. tostring(papp.ui.bracketBar:GetHeight()) .. ")")
+	papp.ui.body.GetWidth = origBodyW
+
+	-- professorProvider.layout lays out browseTable and shopTable at 1018px without overflow
+	app.setTab("prof_browse")
+	local bt = papp.ui.browseTable
+	local origBvW = papp.ui.browseView.GetWidth
+	local origBSbW = bt.scrollBox and bt.scrollBox.GetWidth
+	papp.ui.browseView.GetWidth = function() return 1036 end
+	if bt.scrollBox then bt.scrollBox.GetWidth = function() return 1018 end end
+	bt._lastLayoutW = nil
+	app.professorProvider.layout()
+	local bLast = #bt.columns
+	local bRight = (bt.colX[bLast] or 0) + (bt.columns[bLast].width or 0)
+	check(bt._lastLayoutW == 1018 and bRight <= 1018,
+		"R2: prof_browse Window.LayoutTable fits within 1018px Baron scrollBox (lastW=" .. tostring(bt._lastLayoutW) .. " lastRight=" .. tostring(bRight) .. ")")
+	papp.ui.browseView.GetWidth = origBvW
+	if bt.scrollBox then bt.scrollBox.GetWidth = origBSbW end
+
+	app.setTab("prof_shop")
+	local st = papp.ui.shopTable
+	local origSvW = papp.ui.shopView.GetWidth
+	local origSSbW = st.scrollBox and st.scrollBox.GetWidth
+	papp.ui.shopView.GetWidth = function() return 1036 end
+	if st.scrollBox then st.scrollBox.GetWidth = function() return 1018 end end
+	st._lastLayoutW = nil
+	app.professorProvider.layout()
+	local sLast = #st.columns
+	local sRight = (st.colX[sLast] or 0) + (st.columns[sLast].width or 0)
+	check(st._lastLayoutW == 1018 and sRight <= 1018,
+		"R2: prof_shop Window.LayoutTable fits within 1018px Baron scrollBox (lastW=" .. tostring(st._lastLayoutW) .. " lastRight=" .. tostring(sRight) .. ")")
+	papp.ui.shopView.GetWidth = origSvW
+	if st.scrollBox then st.scrollBox.GetWidth = origSSbW end
+
+	-- browseCacheKey invalidates on MerchantMasterDB.outlierPrices and MerchantMasterDB.rewards changes
+	app.setTab("prof_browse")
+	app.refresh()
+	local rowsBeforeOutlier = papp._browseCache and papp._browseCache.rows
+	local savedOutliers = MerchantMasterDB.outlierPrices
+	local savedRewards = MerchantMasterDB.rewards
+	MerchantMasterDB.outlierPrices = { [999999] = 12345 }
+	app.refresh()
+	local rowsAfterOutlier = papp._browseCache and papp._browseCache.rows
+	check(rowsAfterOutlier ~= nil and rowsAfterOutlier ~= rowsBeforeOutlier,
+		"R2: prof_browse _browseCache invalidates when MerchantMasterDB.outlierPrices mutates")
+	MerchantMasterDB.rewards = { ["Tier 1"] = { ["Uncommon"] = { tokens = 77, copper = 500 } } }
+	app.refresh()
+	local rowsAfterRewards = papp._browseCache and papp._browseCache.rows
+	check(rowsAfterRewards ~= nil and rowsAfterRewards ~= rowsAfterOutlier,
+		"R2: prof_browse _browseCache invalidates when MerchantMasterDB.rewards mutates")
+	MerchantMasterDB.outlierPrices = savedOutliers
+	MerchantMasterDB.rewards = savedRewards
 end
 
 print(string.format("PASS: Professor UX suite (%d assertions, 0 failures)", n))

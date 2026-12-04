@@ -220,6 +220,26 @@ function H.makeStudioCard(parent, fillKey, accentKey)
 	return f
 end
 
+local ACCENT_DEFAULT_GOLD = { 0.96, 0.74, 0.22, 0.94 }
+local ACCENT_DEFAULT_NEUTRAL = { 0.46, 0.56, 0.68, 0.48 }
+
+local function resolveStudioAccent(p, ak)
+	if ak == "gold" then
+		return p.gold or ACCENT_DEFAULT_GOLD
+	elseif ak == "orange" then
+		return p.accentOrange or p.border or ACCENT_DEFAULT_NEUTRAL
+	elseif ak == "blue" then
+		return H.resolveBlue(p)
+	elseif ak == "green" then
+		return p.accentGreen or p.border or ACCENT_DEFAULT_NEUTRAL
+	elseif ak == "red" then
+		return p.accentRed or p.border or ACCENT_DEFAULT_NEUTRAL
+	elseif ak == "purple" then
+		return p.accentPurple or p.border or ACCENT_DEFAULT_NEUTRAL
+	end
+	return p.border or ACCENT_DEFAULT_NEUTRAL
+end
+
 function H.paintStudioCard(card, pal, overrideAccent)
 	if not card then return end
 	if overrideAccent ~= nil then card._rmAccentKey = overrideAccent end
@@ -236,21 +256,11 @@ function H.paintStudioCard(card, pal, overrideAccent)
 		card._rmBgTex:SetColorTexture(bg[1], bg[2], bg[3], bg[4] or 0.94)
 	end
 	local ak = card._rmAccentKey or "neutral"
-	local blueCol = H.resolveBlue(p)
-	local accentMap = {
-		gold    = p.gold or { 0.96, 0.74, 0.22, 0.94 },
-		orange  = p.accentOrange,
-		blue    = blueCol,
-		green   = p.accentGreen,
-		red     = p.accentRed,
-		purple  = p.accentPurple,
-		neutral = p.border or { 0.46, 0.56, 0.68, 0.48 },
-	}
-	local ac = accentMap[ak] or accentMap.neutral
 	if card._rmTopEdge then
 		if ak == "neutral" and not isLight then
 			card._rmTopEdge:Hide()
 		else
+			local ac = resolveStudioAccent(p, ak)
 			card._rmTopEdge:SetColorTexture(ac[1], ac[2], ac[3], isLight and 0.78 or 0.90)
 			card._rmTopEdge:Show()
 		end
@@ -261,17 +271,33 @@ function H.makePillButton(parent, label, minW, height)
 	local btn = CreateFrame("Button", nil, parent)
 	local h = height or 22
 	local t = H.T()
+	local pal = H.getPal()
 	local custom = t and t.IsCustomSkin and t.IsCustomSkin()
 	if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
 
-	btn._pillH = h
 	btn._stdC = math.max(6, math.floor(h * 0.5))
 	btn._customC = math.max(2, math.min(6, math.floor(h * 0.35)))
 	btn._pillKind = custom and "glass_r8" or "pill"
 	if t and t.NineApple then
-		local kind = btn._pillKind
-		local stroke = custom and "frameBorder" or "border"
-		btn._pillSurf = t.NineApple(btn, kind, "pillTrack", stroke, { noSpecular = true, cornerSize = custom and btn._customC or btn._stdC })
+		if custom then
+			btn._pillSurfCustom = t.NineApple(
+				btn,
+				"glass_r8",
+				pal.cardAltBg or pal.cardBg,
+				pal.frameBorder or pal.border,
+				{ noSpecular = true, cornerSize = btn._customC }
+			)
+			btn._pillSurf = btn._pillSurfCustom
+		else
+			btn._pillSurfStd = t.NineApple(
+				btn,
+				"pill",
+				pal.pillTrack or { 1, 1, 1, 0.08 },
+				pal.border or { 1, 1, 1, 0.14 },
+				{ noSpecular = true, cornerSize = btn._stdC }
+			)
+			btn._pillSurf = btn._pillSurfStd
+		end
 	else
 		local bg = btn:CreateTexture(nil, "BACKGROUND", nil, 0)
 		bg:SetAllPoints(btn)
@@ -290,8 +316,8 @@ function H.makePillButton(parent, label, minW, height)
 	hl:SetColorTexture(1, 1, 1, 0.08)
 
 	local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	fs:SetPoint("CENTER", 0, 0)
 	fs:SetWordWrap(false)
+	fs:SetJustifyH("CENTER")
 	H.safeFont(fs, 11, "semibold")
 	fs:SetText(label or "")
 	btn.fs = fs
@@ -301,6 +327,9 @@ function H.makePillButton(parent, label, minW, height)
 	if tw <= 1 then tw = #(label or "") * 6.4 end
 	btn._idealWidth = math.max(minW or 40, math.ceil(tw + 18))
 	btn:SetSize(btn._idealWidth, h)
+	fs:SetPoint("LEFT", btn, "LEFT", 4, 0)
+	fs:SetPoint("RIGHT", btn, "RIGHT", -4, 0)
+	fs:SetWidth(math.max(12, btn._idealWidth - 8))
 	return btn
 end
 
@@ -312,43 +341,55 @@ function H.stylePillButton(btn, active, accent)
 	local isLight = pal.mode == "light"
 	local custom = t and t.IsCustomSkin and t.IsCustomSkin()
 	local ac = accent or H.resolveBlue(pal)
-	if btn._pillSurf then
+	if btn._pillSurfStd or btn._pillSurfCustom or btn._pillSurf then
 		local wantKind = custom and "glass_r8" or "pill"
-		if btn._pillKind ~= wantKind then
-			btn._pillKind = wantKind
-			btn._pillSurf.kind = wantKind
-			local targetC = custom and (btn._customC or 4) or (btn._stdC or 10)
-			local assets = t and t.ASSETS
-			local fillTex = assets and (custom and assets.glass_r8_fill or assets.pill_fill)
-			local strokeTex = assets and (custom and assets.glass_r8_stroke or assets.pill_stroke)
-			local function syncRect(rect, texPath)
-				if not rect then return end
-				if rect.SetCornerSize then rect:SetCornerSize(targetC) end
-				if texPath and type(rect.pieces) == "table" then
-					for _, piece in ipairs(rect.pieces) do
-						if piece and piece.SetTexture then piece:SetTexture(texPath) end
-					end
-				end
+		btn._pillKind = wantKind
+		if custom then
+			if not btn._pillSurfCustom and t and t.NineApple then
+				btn._pillSurfCustom = t.NineApple(
+					btn,
+					"glass_r8",
+					pal.cardAltBg or pal.cardBg,
+					pal.frameBorder or pal.border,
+					{ noSpecular = true, cornerSize = btn._customC or 4 }
+				)
 			end
-			syncRect(btn._pillSurf.fill, fillTex)
-			syncRect(btn._pillSurf.stroke, strokeTex)
-		end
-		local strokeKey = custom and "frameBorder" or "border"
-		if active then
-			if btn._pillSurf.SetFill then
-				btn._pillSurf:SetFill(ac[1], ac[2], ac[3], isLight and 0.16 or (custom and 0.34 or 0.26))
-			elseif btn._pillSurf.UpdateTheme then
-				pcall(btn._pillSurf.UpdateTheme, btn._pillSurf, "glassHover", strokeKey)
-			end
-			if btn._pillSurf.SetStroke then
-				btn._pillSurf:SetStroke(ac[1], ac[2], ac[3], isLight and 0.80 or 0.90)
-			end
+			if btn._pillSurfStd and btn._pillSurfStd.SetShown then btn._pillSurfStd:SetShown(false) end
+			if btn._pillSurfCustom and btn._pillSurfCustom.SetShown then btn._pillSurfCustom:SetShown(true) end
+			btn._pillSurf = btn._pillSurfCustom or btn._pillSurfStd or btn._pillSurf
 		else
-			if btn._pillSurf.UpdateTheme then
-				pcall(btn._pillSurf.UpdateTheme, btn._pillSurf, custom and "cardAltBg" or "pillTrack", strokeKey)
-			elseif btn._pillSurf.SetFill then
-				local bg = (custom and pal.cardAltBg) or pal.pillTrack or { 1, 1, 1, 0.08 }
-				btn._pillSurf:SetFill(bg[1], bg[2], bg[3], bg[4] or (custom and 0.94 or 0.08))
+			if not btn._pillSurfStd and t and t.NineApple then
+				btn._pillSurfStd = t.NineApple(
+					btn,
+					"pill",
+					pal.pillTrack or { 1, 1, 1, 0.08 },
+					pal.border or { 1, 1, 1, 0.14 },
+					{ noSpecular = true, cornerSize = btn._stdC or 10 }
+				)
+			end
+			if btn._pillSurfCustom and btn._pillSurfCustom.SetShown then btn._pillSurfCustom:SetShown(false) end
+			if btn._pillSurfStd and btn._pillSurfStd.SetShown then btn._pillSurfStd:SetShown(true) end
+			btn._pillSurf = btn._pillSurfStd or btn._pillSurfCustom or btn._pillSurf
+		end
+		local surf = btn._pillSurf
+		local strokeKey = custom and "frameBorder" or "border"
+		if surf then
+			if active then
+				if surf.SetFill then
+					surf:SetFill(ac[1], ac[2], ac[3], isLight and 0.16 or (custom and 0.34 or 0.26))
+				elseif surf.UpdateTheme then
+					pcall(surf.UpdateTheme, surf, "glassHover", strokeKey)
+				end
+				if surf.SetStroke then
+					surf:SetStroke(ac[1], ac[2], ac[3], isLight and 0.80 or 0.90)
+				end
+			else
+				if surf.UpdateTheme then
+					pcall(surf.UpdateTheme, surf, custom and "cardAltBg" or "pillTrack", strokeKey)
+				elseif surf.SetFill then
+					local bg = (custom and pal.cardAltBg) or pal.pillTrack or { 1, 1, 1, 0.08 }
+					surf:SetFill(bg[1], bg[2], bg[3], bg[4] or (custom and 0.94 or 0.08))
+				end
 			end
 		end
 	elseif btn._bgTex then
@@ -474,7 +515,6 @@ function H.buildGuideModal(root, mod)
 		c.hdr = hdr
 
 		local ry = -28
-		c.rows = {}
 		for _, r in ipairs(sec.rows or {}) do
 			local sw = c:CreateTexture(nil, "ARTWORK", nil, 2)
 			sw:SetSize(10, 10)
@@ -497,9 +537,7 @@ function H.buildGuideModal(root, mod)
 			local linesEst = math.max(1, math.ceil(#(r.text or "") / 78))
 			local rowH = 22 + linesEst * 13
 			ry = ry - rowH
-			local ref = { sw = sw, tFs = tFs, bFs = bFs, badge = r.badge, card = c }
-			c.rows[#c.rows + 1] = ref
-			rowRefs[#rowRefs + 1] = ref
+			rowRefs[#rowRefs + 1] = { sw = sw, tFs = tFs, bFs = bFs, badge = r.badge }
 		end
 		local cardH = math.abs(ry) + 8
 		c:SetHeight(cardH)
@@ -575,7 +613,7 @@ function RM.Create(parent, ctx)
 		lastH = 0,
 		syncing = false,
 		dirtyTheme = false,
-		layoutDirty = { pair = true, cmp = true, deck = true },
+		layoutDirty = { studio = true, cycle = true, cmp = true, deck = true, inversion = true },
 		layoutBarsW = 0,
 		layoutBarsCompare = nil,
 		renderSig = {},
@@ -634,6 +672,9 @@ function RM.Create(parent, ctx)
 	for idx, zDef in ipairs(mod.ZOOMS) do
 		local b = H.makePillButton(viewBar, zDef.label, 38, 22)
 		b._key = zDef.key
+		if b.SetMotionScriptsWhileDisabled then
+			b:SetMotionScriptsWhileDisabled(true)
+		end
 		b:SetScript("OnClick", function(self)
 			if self.IsEnabled and not self:IsEnabled() then return end
 			root:SelectZoom(zDef.key)
@@ -712,6 +753,7 @@ function RM.Create(parent, ctx)
 		titleFs:SetPoint("TOPLEFT", 12, -7)
 		titleFs:SetPoint("TOPRIGHT", -10, -7)
 		titleFs:SetJustifyH("LEFT")
+		titleFs:SetWordWrap(false)
 		H.safeFont(titleFs, 10, "semibold")
 		titleFs:SetText(kpiTitles[i])
 
@@ -719,12 +761,14 @@ function RM.Create(parent, ctx)
 		valFs:SetPoint("TOPLEFT", 12, -20)
 		valFs:SetPoint("TOPRIGHT", -10, -20)
 		valFs:SetJustifyH("LEFT")
+		valFs:SetWordWrap(false)
 		H.safeFont(valFs, 15, "semibold")
 
 		local subFs = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		subFs:SetPoint("TOPLEFT", 12, -38)
 		subFs:SetPoint("TOPRIGHT", -10, -38)
 		subFs:SetJustifyH("LEFT")
+		subFs:SetWordWrap(false)
 		H.safeFont(subFs, 10, "regular")
 
 		c.titleFs, c.valFs, c.subFs = titleFs, valFs, subFs
@@ -785,10 +829,22 @@ function RM.Create(parent, ctx)
 	body:SetPoint("TOPLEFT", kpiRow, "BOTTOMLEFT", 0, -6)
 	body:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", 0, 0)
 
-	local pairBox = CreateFrame("Frame", nil, body)
-	pairBox:SetAllPoints(body)
-	local pairTop = chartApi.CreateLineChart(pairBox, 700, 260, { title = "Price Index & Usual Price Range", studioAccent = true, deferThemeRedraw = true })
-	local pairBot = chartApi.CreateBarChart(pairBox, 700, 170, { title = "Total AH Action / Hr", studioAccent = "gold", deferThemeRedraw = true })
+	local studioBox = CreateFrame("Frame", nil, body)
+	studioBox:SetAllPoints(body)
+	local studioTop = chartApi.CreateLineChart(studioBox, 700, 260, { title = "Price Index & Usual Price Range", studioAccent = true, deferThemeRedraw = true })
+	local studioBot = chartApi.CreateBarChart(studioBox, 700, 170, { title = "Total AH Action / Hr", studioAccent = "gold", deferThemeRedraw = true })
+
+	local cycleBox = CreateFrame("Frame", nil, body)
+	cycleBox:SetAllPoints(body)
+	cycleBox:Hide()
+	local cycleTop = chartApi.CreateLineChart(cycleBox, 700, 260, { title = "Hourly Pattern (00:00 - 23:00)", studioAccent = true, deferThemeRedraw = true })
+	local cycleBot = chartApi.CreateBarChart(cycleBox, 700, 170, { title = "Hourly Listing Flow", studioAccent = "gold", deferThemeRedraw = true })
+
+	local invBox = CreateFrame("Frame", nil, body)
+	invBox:SetAllPoints(body)
+	invBox:Hide()
+	local invTop = chartApi.CreateLineChart(invBox, 700, 260, { title = "Price vs Stock Shortage", studioAccent = true, deferThemeRedraw = true })
+	local invBot = chartApi.CreateBarChart(invBox, 700, 170, { title = "Buyer vs Seller Meter", studioAccent = "gold", deferThemeRedraw = true })
 
 	local cmpBox = CreateFrame("Frame", nil, body)
 	cmpBox:SetAllPoints(body)
@@ -798,6 +854,9 @@ function RM.Create(parent, ctx)
 
 	local cmpHdr = cmpTable:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	cmpHdr:SetPoint("TOPLEFT", 12, -8)
+	cmpHdr:SetPoint("TOPRIGHT", -12, -8)
+	cmpHdr:SetJustifyH("LEFT")
+	cmpHdr:SetWordWrap(false)
 	H.safeFont(cmpHdr, 10, "semibold")
 	cmpHdr:SetText("CATEGORY PULSE (CLICK ANY ROW TO FILTER)")
 
@@ -815,6 +874,7 @@ function RM.Create(parent, ctx)
 		local hfs = cmpTable:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		H.safeFont(hfs, 10, "semibold")
 		hfs:SetJustifyH(col.align)
+		hfs:SetWordWrap(false)
 		hfs:SetText(col.title)
 		cmpHdrCells[ci] = hfs
 	end
@@ -878,18 +938,20 @@ function RM.Create(parent, ctx)
 			state.syncing = false
 		end
 	end
-	local function makePairHover(src)
+	local function makePairHover(peer)
 		return function(fracOrNil)
 			if state.syncing then return end
 			state.syncing = true
-			local target = (src == pairTop) and pairBot or pairTop
-			if target and target.SetHoverFraction then target:SetHoverFraction(fracOrNil) end
+			if peer and peer.SetHoverFraction then peer:SetHoverFraction(fracOrNil) end
 			state.syncing = false
 		end
 	end
 
-	root._pairTop, root._pairBot = pairTop, pairBot
-	root._cmpLine, root._cmpRows = cmpLine, cmpRows
+	root._studioTop, root._studioBot = studioTop, studioBot
+	root._cycleTop, root._cycleBot = cycleTop, cycleBot
+	root._invTop, root._invBot = invTop, invBot
+	root._pairTop, root._pairBot = studioTop, studioBot
+	root._cmpLine, root._cmpRows, root._cmpTable, root._cmpHdrCells = cmpLine, cmpRows, cmpTable, cmpHdrCells
 	root._deckCharts = deckList
 	root._viewBtns, root._segBtns, root._zoomBtns = viewBtns, segBtns, zoomBtns
 	root._kpis = kpis
@@ -898,6 +960,13 @@ function RM.Create(parent, ctx)
 	root._vsBtn = vsBtn
 	root._viewBar = viewBar
 	root._H = H
+
+	local function setPillSize(btn, bw, bh)
+		btn:SetSize(bw, bh)
+		if btn.fs and btn.fs.SetWidth then
+			btn.fs:SetWidth(math.max(12, bw - 8))
+		end
+	end
 
 	local function layoutBars(barW)
 		local w = math.max(500, tonumber(barW) or 880)
@@ -917,7 +986,7 @@ function RM.Create(parent, ctx)
 			local b = zoomBtns[i]
 			local bw = math.max(minZoomW, math.floor((b._idealWidth or 38) * zoomShrink))
 			local offset = (i == #mod.ZOOMS) and freshGap or gap
-			b:SetSize(bw, 22)
+			setPillSize(b, bw, 22)
 			b:ClearAllPoints()
 			b:SetPoint("RIGHT", rightAnchor, "LEFT", -offset, 0)
 			rightUsed = rightUsed + offset + bw
@@ -928,7 +997,7 @@ function RM.Create(parent, ctx)
 		helpBtn.fs:SetText(compactHelp and "? Guide" or "? How it works")
 		local hw = (w < 620) and 54 or (compactHelp and 64 or math.max(98, helpBtn._idealWidth or 104))
 		local helpGap = gap + 2
-		helpBtn:SetSize(hw, 22)
+		setPillSize(helpBtn, hw, 22)
 		helpBtn:ClearAllPoints()
 		helpBtn:SetPoint("RIGHT", rightAnchor, "LEFT", -helpGap, 0)
 		rightUsed = rightUsed + helpGap + hw
@@ -956,7 +1025,7 @@ function RM.Create(parent, ctx)
 		for i = 1, #mod.VIEWS do
 			local b = viewBtns[i]
 			local bw = viewWidths[i]
-			b:SetSize(bw, 22)
+			setPillSize(b, bw, 22)
 			b:ClearAllPoints()
 			b:SetPoint("LEFT", viewBar, "LEFT", vx, 0)
 			vx = vx + bw + gap
@@ -965,7 +1034,7 @@ function RM.Create(parent, ctx)
 		local vsShown = (state.viewKey == "compare")
 		local vsW = vsShown and ((w < 620) and 88 or math.max(96, math.min(138, vsBtn._idealWidth or 122))) or 0
 		if vsShown then
-			vsBtn:SetSize(vsW, 20)
+			setPillSize(vsBtn, vsW, 20)
 			vsBtn:ClearAllPoints()
 			vsBtn:SetPoint("RIGHT", segBar, "RIGHT", -8, 0)
 		end
@@ -993,7 +1062,7 @@ function RM.Create(parent, ctx)
 		for i = 1, #mod.SEGMENTS do
 			local b = segBtns[i]
 			local bw = segWidths[i]
-			b:SetSize(bw, 20)
+			setPillSize(b, bw, 20)
 			b:ClearAllPoints()
 			b:SetPoint("LEFT", segBar, "LEFT", sx, 0)
 			sx = sx + bw + gap
@@ -1073,33 +1142,50 @@ function RM.Create(parent, ctx)
 
 	local function layoutCmpTable(w, h)
 		if w <= 0 or h <= 0 then return end
-		local innerW = math.max(300, w - 24)
+		local innerW = math.max(240, w - 24)
+		local totalNominal = 0
+		for ci = 1, #cmpCols do totalNominal = totalNominal + cmpCols[ci].w end
+		local colScale = (innerW < totalNominal) and (innerW / math.max(1, totalNominal)) or 1.0
+		local colWidths = {}
 		local fixedW = 0
-		for ci = 2, #cmpCols do fixedW = fixedW + cmpCols[ci].w end
-		local nameW = math.max(100, innerW - fixedW - 12)
+		for ci = 2, #cmpCols do
+			local cw = math.max(32, math.floor(cmpCols[ci].w * colScale))
+			colWidths[ci] = cw
+			fixedW = fixedW + cw
+		end
+		colWidths[1] = math.max(64, innerW - fixedW)
+		if (colWidths[1] + fixedW) > innerW then
+			local over = (colWidths[1] + fixedW) - innerW
+			for ci = #cmpCols, 2, -1 do
+				if over <= 0 then break end
+				local take = math.min(over, math.max(0, colWidths[ci] - 28))
+				colWidths[ci] = colWidths[ci] - take
+				over = over - take
+			end
+		end
 		local colX = {}
 		local x = 12
-		for ci, col in ipairs(cmpCols) do
-			local cw = (ci == 1) and nameW or col.w
+		for ci = 1, #cmpCols do
+			local cw = colWidths[ci]
 			colX[ci] = { x = x, w = cw }
 			cmpHdrCells[ci]:ClearAllPoints()
 			cmpHdrCells[ci]:SetPoint("TOPLEFT", cmpTable, "TOPLEFT", x, -24)
 			cmpHdrCells[ci]:SetWidth(cw)
 			x = x + cw
 		end
-		local rowH = math.max(18, math.min(26, math.floor((h - 46) / 7)))
+		local rowH = math.max(12, math.min(26, math.floor((h - 44) / 7)))
 		for ri, rb in ipairs(cmpRows) do
 			rb:ClearAllPoints()
 			rb:SetPoint("TOPLEFT", cmpTable, "TOPLEFT", 6, -(38 + (ri - 1) * rowH))
 			rb:SetPoint("TOPRIGHT", cmpTable, "TOPRIGHT", -6, -(38 + (ri - 1) * rowH))
-			rb:SetHeight(rowH - 2)
+			rb:SetHeight(math.max(10, rowH - 2))
 			rb._swatchTex:ClearAllPoints()
 			rb._swatchTex:SetPoint("LEFT", rb, "LEFT", 6, 0)
 			for ci = 1, #cmpCols do
 				rb.cells[ci]:ClearAllPoints()
 				if ci == 1 then
 					rb.cells[ci]:SetPoint("LEFT", rb._swatchTex, "RIGHT", 6, 0)
-					rb.cells[ci]:SetWidth(math.max(60, colX[ci].w - 14))
+					rb.cells[ci]:SetWidth(math.max(44, colX[ci].w - 14))
 				else
 					rb.cells[ci]:SetPoint("LEFT", rb, "LEFT", colX[ci].x - 6, 0)
 					rb.cells[ci]:SetWidth(colX[ci].w)
@@ -1108,11 +1194,19 @@ function RM.Create(parent, ctx)
 		end
 	end
 
+	local function resolveBucket(vk)
+		if vk == "compare" then return "cmp" end
+		if vk == "deck" then return "deck" end
+		if vk == "cycle" then return "cycle" end
+		if vk == "inversion" then return "inversion" end
+		return "studio"
+	end
+
 	function root:Layout(width, height, skipRedraw)
 		local w = tonumber(width) or (self.GetWidth and self:GetWidth()) or 880
 		local h = tonumber(height) or (self.GetHeight and self:GetHeight()) or 580
 		if w < 100 or h < 100 then return end
-		local bucket = (state.viewKey == "compare" and "cmp") or (state.viewKey == "deck" and "deck") or "pair"
+		local bucket = resolveBucket(state.viewKey)
 		local isCmp = (state.viewKey == "compare")
 		local sizeChanged = (math.abs(w - state.lastW) >= 2 or math.abs(h - state.lastH) >= 2)
 		local barsNeedLayout = (math.abs(w - (state.layoutBarsW or 0)) >= 2) or (state.layoutBarsCompare ~= isCmp)
@@ -1120,9 +1214,11 @@ function RM.Create(parent, ctx)
 			return
 		end
 		if sizeChanged then
-			state.layoutDirty.pair = true
+			state.layoutDirty.studio = true
+			state.layoutDirty.cycle = true
 			state.layoutDirty.cmp = true
 			state.layoutDirty.deck = true
+			state.layoutDirty.inversion = true
 		end
 		state.lastW, state.lastH = w, h
 		if barsNeedLayout then
@@ -1131,10 +1227,11 @@ function RM.Create(parent, ctx)
 
 		if sizeChanged or not state.kpisLaidOut then
 			local cardW = math.max(80, math.floor((w - 18) / 4))
+			local lastW = math.max(cardW, w - 18 - (cardW * 3))
 			for i = 1, 4 do
 				kpis[i]:ClearAllPoints()
 				kpis[i]:SetPoint("TOPLEFT", kpiRow, "TOPLEFT", (i - 1) * (cardW + 6), 0)
-				kpis[i]:SetSize(cardW, 54)
+				kpis[i]:SetSize((i == 4) and lastW or cardW, 54)
 			end
 			state.kpisLaidOut = true
 		end
@@ -1142,8 +1239,11 @@ function RM.Create(parent, ctx)
 		if not state.layoutDirty[bucket] then return end
 		local bodyH = math.max(160, h - 132)
 		if bucket == "cmp" then
-			local cmpTopH = math.max(96, math.floor((bodyH - 6) * 0.54))
-			local cmpBotH = math.max(120, (bodyH - 6) - cmpTopH)
+			local availH = math.max(154, bodyH - 6)
+			local minBotH = math.min(176, math.max(110, availH - 96))
+			local cmpBotH = math.max(minBotH, math.floor(availH * 0.46))
+			local cmpTopH = math.max(96, availH - cmpBotH)
+			cmpBotH = math.max(110, availH - cmpTopH)
 			cmpLine:ClearAllPoints()
 			cmpLine:SetPoint("TOPLEFT", cmpBox, "TOPLEFT", 0, 0)
 			cmpLine:Layout(w, cmpTopH, skipRedraw)
@@ -1161,34 +1261,134 @@ function RM.Create(parent, ctx)
 			deckAct:ClearAllPoints(); deckAct:SetPoint("TOPLEFT", deckBox, "TOPLEFT", qw + 6, -(qh + 6)); deckAct:Layout(qw, qh, skipRedraw)
 			state.layoutDirty.deck = false
 		else
+			local topChart, botChart, boxFrame
+			if bucket == "cycle" then
+				topChart, botChart, boxFrame = cycleTop, cycleBot, cycleBox
+			elseif bucket == "inversion" then
+				topChart, botChart, boxFrame = invTop, invBot, invBox
+			else
+				topChart, botChart, boxFrame = studioTop, studioBot, studioBox
+			end
 			local topH = math.max(96, math.floor((bodyH - 6) * 0.60))
 			local botH = math.max(60, (bodyH - 6) - topH)
-			pairTop:ClearAllPoints()
-			pairTop:SetPoint("TOPLEFT", pairBox, "TOPLEFT", 0, 0)
-			pairTop:Layout(w, topH, skipRedraw)
-			pairBot:ClearAllPoints()
-			pairBot:SetPoint("TOPLEFT", pairTop, "BOTTOMLEFT", 0, -6)
-			pairBot:Layout(w, botH, skipRedraw)
-			state.layoutDirty.pair = false
+			topChart:ClearAllPoints()
+			topChart:SetPoint("TOPLEFT", boxFrame, "TOPLEFT", 0, 0)
+			topChart:Layout(w, topH, skipRedraw)
+			botChart:ClearAllPoints()
+			botChart:SetPoint("TOPLEFT", topChart, "BOTTOMLEFT", 0, -6)
+			botChart:Layout(w, botH, skipRedraw)
+			state.layoutDirty[bucket] = false
 		end
 	end
 
-	local function renderStudio(sl, pal)
-		pairBox:Show(); cmpBox:Hide(); deckBox:Hide()
+	local function getNormLots(sl)
+		local normLots = sl._normLots
+		if normLots then return normLots end
 		local pts = sl.points or {}
-		local normLots = {}
+		normLots = {}
 		local lotSum, lotN = 0, 0
 		for _, p in ipairs(pts) do lotSum = lotSum + (p.lots or 0); lotN = lotN + 1 end
 		local lotMean = (lotN > 0 and lotSum > 0) and (lotSum / lotN) or 1
 		for i, p in ipairs(pts) do
 			normLots[i] = 100 * ((p.lots or 0) / lotMean)
 		end
+		sl._normLots = normLots
+		return normLots
+	end
+
+	local function getActPts(sl, pal)
+		local actPts = sl._actPts
+		local pts = sl.points or {}
+		local precolor = (#pts <= 45)
+		if not actPts then
+			actPts = {}
+			for i, p in ipairs(pts) do
+				actPts[i] = {
+					day = p.day, label = p.label, value = p.act, vel = p.vel,
+					newQ = p.newQ, sold = p.sold, canc = p.canc, exp = p.exp, mood = p.mood,
+					barColor = precolor and H.moodBarColor(pal, p.mood, 0.90) or nil,
+				}
+			end
+			sl._actPts = actPts
+			sl._actPtsPal = precolor and pal or nil
+		elseif precolor and sl._actPtsPal ~= pal then
+			for i = 1, #actPts do
+				actPts[i].barColor = H.moodBarColor(pal, actPts[i].mood, 0.90)
+			end
+			sl._actPtsPal = pal
+		end
+		return actPts
+	end
+
+	local function getLotPts(sl)
+		local lotPts = sl._lotPts
+		if lotPts then return lotPts end
+		local pts = sl.points or {}
+		lotPts = {}
+		for i, p in ipairs(pts) do
+			lotPts[i] = { day = p.day, label = p.label, sortKey = p.sortKey, ts = p.ts, value = p.lots, lots = p.lots, lLo = p.lLo, lHi = p.lHi }
+		end
+		sl._lotPts = lotPts
+		return lotPts
+	end
+
+	local function getVelPts(sl)
+		local velPts = sl._velPts
+		if velPts then return velPts end
+		local pts = sl.points or {}
+		velPts = {}
+		for i, p in ipairs(pts) do
+			velPts[i] = { day = p.day, label = p.label, sortKey = p.sortKey, ts = p.ts, value = p.vel, vel = p.vel, mov = p.mov }
+		end
+		sl._velPts = velPts
+		return velPts
+	end
+
+	local function getInvPts(sl)
+		local invPts = sl._invPts
+		if invPts then return invPts end
+		local pts = sl.points or {}
+		invPts = {}
+		for i, p in ipairs(pts) do
+			local clampedInv = math.max(50, math.min(150, tonumber(p.invSup) or 100))
+			invPts[i] = { day = p.day, label = p.label, sortKey = p.sortKey, ts = p.ts, value = clampedInv, lots = p.lots, rawInv = p.invSup }
+		end
+		sl._invPts = invPts
+		return invPts
+	end
+
+	local function getMoodBars(sl, pal)
+		local moodBars = sl._moodBars
+		local pts = sl.points or {}
+		local precolor = (#pts <= 45)
+		if not moodBars then
+			moodBars = {}
+			for i, p in ipairs(pts) do
+				moodBars[i] = {
+					day = p.day, label = p.label, value = p.mood or 0, mood = p.mood,
+					barColor = precolor and H.moodBarColor(pal, p.mood, 0.92) or nil,
+				}
+			end
+			sl._moodBars = moodBars
+			sl._moodBarsPal = precolor and pal or nil
+		elseif precolor and sl._moodBarsPal ~= pal then
+			for i = 1, #moodBars do
+				moodBars[i].barColor = H.moodBarColor(pal, moodBars[i].mood, 0.92)
+			end
+			sl._moodBarsPal = pal
+		end
+		return moodBars
+	end
+
+	local function renderStudio(sl, pal)
+		local pts = sl.points or {}
+		local normLots = getNormLots(sl)
 		local blueCol = H.resolveBlue(pal)
 		local tpal = H.getTooltipPal()
 		local bandCol = { blueCol[1], blueCol[2], blueCol[3], 0.16 }
 		local buyGreen = { 0.14, 0.84, 0.46, 1.0 }
 		local sellRed = { 0.96, 0.30, 0.28, 1.0 }
-		pairTop:SetData({
+		studioTop:SetData({
 			{ name = sl.segLabel .. " Price Index", colorKey = "blue", points = pts },
 		}, {
 			title = sl.segLabel .. " Price Index & Usual Price Range",
@@ -1206,7 +1406,7 @@ function RM.Create(parent, ctx)
 				{ color = buyGreen, label = "Cheap Buy Spot", shape = "dot" },
 				{ color = sellRed, label = "High Sell Spot", shape = "dot" },
 			},
-			onHoverFraction = makePairHover(pairTop),
+			onHoverFraction = makePairHover(studioBot),
 			formatY = function(v) return string.format("%.1f", tonumber(v) or 0) end,
 			formatTooltip = function(tip, _, idx, _, _, refPt)
 				local pt = refPt or pts[idx]
@@ -1224,16 +1424,8 @@ function RM.Create(parent, ctx)
 				end
 			end,
 		})
-		local barPts = {}
-		local precolor = (#pts <= 45)
-		for i, p in ipairs(pts) do
-			barPts[i] = {
-				day = p.day, label = p.label, value = p.act, vel = p.vel,
-				newQ = p.newQ, sold = p.sold, canc = p.canc, exp = p.exp, mood = p.mood,
-				barColor = precolor and H.moodBarColor(pal, p.mood, 0.90) or nil,
-			}
-		end
-		pairBot:SetData(barPts, {
+		local barPts = getActPts(sl, pal)
+		studioBot:SetData(barPts, {
 			title = sl.segLabel .. " Total AH Action / Hr",
 			summary = string.format("Act %s/h | Sold %s/h", H.formatRate(sl.cur.act or 0), H.formatRate(sl.cur.vel or 0)),
 			aggregate = "avg",
@@ -1245,7 +1437,7 @@ function RM.Create(parent, ctx)
 				{ color = blueCol, label = "Balanced", shape = "bar" },
 				{ color = pal.accentRed, label = "Good to Sell", shape = "bar" },
 			},
-			onHoverFraction = makePairHover(pairBot),
+			onHoverFraction = makePairHover(studioTop),
 			formatY = H.formatRate,
 			formatTooltip = function(tip, pt)
 				local mv = tonumber(pt.mood) or 0
@@ -1262,11 +1454,10 @@ function RM.Create(parent, ctx)
 	end
 
 	local function renderCycle(sl, pal)
-		pairBox:Show(); cmpBox:Hide(); deckBox:Hide()
 		local profile = mod.GetHourlyCycleProfile(state.segKey, nil, state.zoomKey)
 		local blueCol = H.resolveBlue(pal)
 		local tpal = H.getTooltipPal()
-		pairTop:SetData({
+		cycleTop:SetData({
 			{ name = "Avg Price Index by Hour", colorKey = "blue", points = profile },
 		}, {
 			title = string.format("%s Hourly Pattern (%s Avg, 00:00 - 23:00)", sl.segLabel, state.zoomKey),
@@ -1277,7 +1468,7 @@ function RM.Create(parent, ctx)
 			legend = {
 				{ color = blueCol, label = "Avg Price by Hour", shape = "line" },
 			},
-			onHoverFraction = makePairHover(pairTop),
+			onHoverFraction = makePairHover(cycleBot),
 			formatY = function(v) return string.format("%.1f", tonumber(v) or 0) end,
 			formatTooltip = function(tip, _, idx, _, _, refPt)
 				local pt = refPt or profile[idx]
@@ -1299,8 +1490,13 @@ function RM.Create(parent, ctx)
 			local totalFlow = newVal + soldVal + unsoldVal
 			local flowState, barCol
 			if soldVal <= 0 and unsoldVal <= 0 then
-				flowState = "none"
-				barCol = neutralBarCol
+				if newVal > 0 then
+					flowState = "new_only"
+					barCol = blueCol
+				else
+					flowState = "none"
+					barCol = neutralBarCol
+				end
 			elseif unsoldVal > soldVal then
 				flowState = "unsold"
 				barCol = pal.accentOrange
@@ -1311,25 +1507,27 @@ function RM.Create(parent, ctx)
 			flowBars[i] = {
 				day = pt.day, label = pt.label, value = totalFlow,
 				newQ = newVal, sold = soldVal, canc = cancVal, exp = expVal,
-				expiryShare = (flowState == "unsold"),
 				flowState = flowState,
 				barColor = barCol,
 			}
 		end
-		pairBot:SetData(flowBars, {
+		cycleBot:SetData(flowBars, {
 			title = string.format("Hourly Listing Flow (%s Avg: Sales vs Unsold)", state.zoomKey),
 			summary = "Hover any hour for New / Sold / Cancelled / Expired",
 			legend = {
 				{ color = pal.accentGreen, label = "Sales Leading", shape = "bar" },
 				{ color = pal.accentOrange, label = "Unsold Listings Leading", shape = "bar" },
 			},
-			onHoverFraction = makePairHover(pairBot),
+			onHoverFraction = makePairHover(cycleTop),
 			formatY = H.formatRate,
 			formatTooltip = function(tip, pt)
 				local fc, domText
 				if pt.flowState == "none" then
 					fc = tpal.textMuted or tpal.textSecondary
 					domText = "No AH Activity"
+				elseif pt.flowState == "new_only" then
+					fc = tpal.accentBlue
+					domText = "New Listings Only"
 				elseif pt.flowState == "unsold" then
 					fc = tpal.accentOrange
 					domText = "Unsold Listings Leading"
@@ -1348,7 +1546,6 @@ function RM.Create(parent, ctx)
 	end
 
 	local function renderCompare(pal)
-		pairBox:Hide(); cmpBox:Show(); deckBox:Hide()
 		local rows = mod.GetCompareRows(state.zoomKey)
 		local byKey = {}
 		for _, r in ipairs(rows) do byKey[r.segKey] = r end
@@ -1432,23 +1629,14 @@ function RM.Create(parent, ctx)
 	end
 
 	local function renderDeck(sl, pal)
-		pairBox:Hide(); cmpBox:Hide(); deckBox:Show()
 		local pts = sl.points or {}
 		local blueCol = H.resolveBlue(pal)
 		local tpal = H.getTooltipPal()
 		local buyGreen = { 0.14, 0.84, 0.46, 1.0 }
 		local sellRed = { 0.96, 0.30, 0.28, 1.0 }
-		local lotPts, velPts, actPts = {}, {}, {}
-		local precolor = (#pts <= 45)
-		for i, p in ipairs(pts) do
-			lotPts[i] = { day = p.day, label = p.label, sortKey = p.sortKey, ts = p.ts, value = p.lots, lots = p.lots, lLo = p.lLo, lHi = p.lHi }
-			velPts[i] = { day = p.day, label = p.label, sortKey = p.sortKey, ts = p.ts, value = p.vel, vel = p.vel, mov = p.mov }
-			actPts[i] = {
-				day = p.day, label = p.label, value = p.act, mood = p.mood,
-				sold = p.sold, newQ = p.newQ, canc = p.canc, exp = p.exp,
-				barColor = precolor and H.moodBarColor(pal, p.mood, 0.90) or nil,
-			}
-		end
+		local lotPts = getLotPts(sl)
+		local velPts = getVelPts(sl)
+		local actPts = getActPts(sl, pal)
 		deckPrice:SetData({ { name = "Price Index", colorKey = "blue", points = pts } }, {
 			title = "1. Price Index", summary = string.format("%.1f", sl.cur.idx or 100),
 			preserveColor = true, preserveOrder = true, zones = sl.zones,
@@ -1529,21 +1717,12 @@ function RM.Create(parent, ctx)
 	end
 
 	local function renderInversion(sl, pal)
-		pairBox:Show(); cmpBox:Hide(); deckBox:Hide()
 		local pts = sl.points or {}
 		local blueCol = H.resolveBlue(pal)
 		local tpal = H.getTooltipPal()
-		local invPts, moodBars = {}, {}
-		local precolor = (#pts <= 45)
-		for i, p in ipairs(pts) do
-			local clampedInv = math.max(50, math.min(150, tonumber(p.invSup) or 100))
-			invPts[i] = { day = p.day, label = p.label, sortKey = p.sortKey, ts = p.ts, value = clampedInv, lots = p.lots, rawInv = p.invSup }
-			moodBars[i] = {
-				day = p.day, label = p.label, value = p.mood or 0, mood = p.mood,
-				barColor = precolor and H.moodBarColor(pal, p.mood, 0.92) or nil,
-			}
-		end
-		pairTop:SetData({
+		local invPts = getInvPts(sl)
+		local moodBars = getMoodBars(sl, pal)
+		invTop:SetData({
 			{ name = "Price Index", colorKey = "blue", points = pts },
 			{ name = "Scarcity (UP = Low Stock)", colorKey = "purple", points = invPts },
 		}, {
@@ -1555,7 +1734,7 @@ function RM.Create(parent, ctx)
 				{ color = blueCol, label = "Price Index", shape = "line" },
 				{ color = pal.accentPurple, label = "Scarcity (Goes UP = Less Stock)", shape = "line" },
 			},
-			onHoverFraction = makePairHover(pairTop),
+			onHoverFraction = makePairHover(invBot),
 			formatY = function(v) return string.format("%.1f", tonumber(v) or 0) end,
 			formatTooltip = function(tip, pointKey, idx, maps, _, refPt)
 				local pt = refPt or pts[idx]
@@ -1568,7 +1747,7 @@ function RM.Create(parent, ctx)
 			end,
 		})
 		local summaryMoodCol = select(1, H.moodColor(pal, sl.cur.mood, sl.cur.mLbl))
-		pairBot:SetData(moodBars, {
+		invBot:SetData(moodBars, {
 			title = "Buyer vs Seller Meter (-1 Good to Buy  /  +1 Good to Sell)",
 			summary = string.format("%s (%+.2f)", H.plainMoodText(sl.cur.mood, sl.cur.mLbl), sl.cur.mood or 0),
 			summaryColor = summaryMoodCol,
@@ -1589,7 +1768,7 @@ function RM.Create(parent, ctx)
 				{ color = blueCol, label = "Balanced", shape = "bar" },
 				{ color = pal.accentRed, label = "Good to Sell (>= +0.15)", shape = "bar" },
 			},
-			onHoverFraction = makePairHover(pairBot),
+			onHoverFraction = makePairHover(invTop),
 			formatY = function(v) return string.format("%+.2f", tonumber(v) or 0) end,
 			formatTooltip = function(tip, pt)
 				local v = tonumber(pt.value) or 0
@@ -1599,9 +1778,6 @@ function RM.Create(parent, ctx)
 				H.addColorRow(tip, mc, "Mood (" .. mLbl .. "):", string.format("%+.2f", v), mc, tpal)
 			end,
 		})
-		if pairBot.summary and pairBot.summary.SetTextColor and summaryMoodCol then
-			pairBot.summary:SetTextColor(summaryMoodCol[1], summaryMoodCol[2], summaryMoodCol[3], summaryMoodCol[4] or 1.0)
-		end
 	end
 
 	function root:ToggleGuide()
@@ -1630,9 +1806,11 @@ function RM.Create(parent, ctx)
 		local skinKey = (t and t.GetSkin and t.GetSkin()) or "standard"
 		local themeSig = tostring(pal.mode or "dark") .. "|" .. tostring(skinKey)
 		if force then
-			state.renderSig.pair = nil
+			state.renderSig.studio = nil
+			state.renderSig.cycle = nil
 			state.renderSig.cmp = nil
 			state.renderSig.deck = nil
+			state.renderSig.inversion = nil
 			state.kpiSig = nil
 			state.controlsSig = nil
 		end
@@ -1673,34 +1851,37 @@ function RM.Create(parent, ctx)
 		else
 			freshFs:SetText(string.format("%s | %d pts", H.formatAge(sl.latestTs or sl.updatedAt), #(sl.points or {})))
 		end
-		local bucket = (state.viewKey == "compare" and "cmp") or (state.viewKey == "deck" and "deck") or "pair"
+		local bucket = resolveBucket(state.viewKey)
 		local wantSig
 		if bucket == "cmp" then
 			wantSig = state.segKey .. "|" .. state.cmpSegKey .. "|" .. state.zoomKey .. "|" .. themeSig
-		elseif bucket == "deck" then
-			wantSig = state.segKey .. "|" .. state.zoomKey .. "|" .. themeSig
 		else
-			wantSig = state.viewKey .. "|" .. state.segKey .. "|" .. state.zoomKey .. "|" .. themeSig
+			wantSig = state.segKey .. "|" .. state.zoomKey .. "|" .. themeSig
 		end
 		local needRender = force or (state.renderSig[bucket] ~= wantSig) or (state.renderSliceRef[bucket] ~= sl)
-		if bucket == "cmp" then
-			pairBox:Hide(); cmpBox:Show(); deckBox:Hide()
-		elseif bucket == "deck" then
-			pairBox:Hide(); cmpBox:Hide(); deckBox:Show()
-		else
-			pairBox:Show(); cmpBox:Hide(); deckBox:Hide()
+		studioBox:SetShown(bucket == "studio")
+		cycleBox:SetShown(bucket == "cycle")
+		invBox:SetShown(bucket == "inversion")
+		cmpBox:SetShown(bucket == "cmp")
+		deckBox:SetShown(bucket == "deck")
+		if bucket == "cycle" then
+			root._pairTop, root._pairBot = cycleTop, cycleBot
+		elseif bucket == "inversion" then
+			root._pairTop, root._pairBot = invTop, invBot
+		elseif bucket == "studio" then
+			root._pairTop, root._pairBot = studioTop, studioBot
 		end
 		local cw = (self.GetWidth and self:GetWidth()) or 880
 		local ch = (self.GetHeight and self:GetHeight()) or 580
 		self:Layout(cw, ch, needRender)
 		if needRender then
-			if state.viewKey == "cycle" then
+			if bucket == "cycle" then
 				renderCycle(sl, pal)
-			elseif state.viewKey == "compare" then
+			elseif bucket == "cmp" then
 				renderCompare(pal)
-			elseif state.viewKey == "deck" then
+			elseif bucket == "deck" then
 				renderDeck(sl, pal)
-			elseif state.viewKey == "inversion" then
+			elseif bucket == "inversion" then
 				renderInversion(sl, pal)
 			else
 				renderStudio(sl, pal)
@@ -1756,9 +1937,11 @@ function RM.Create(parent, ctx)
 			self:Refresh(true)
 		else
 			state.dirtyTheme = true
-			state.renderSig.pair = nil
+			state.renderSig.studio = nil
+			state.renderSig.cycle = nil
 			state.renderSig.cmp = nil
 			state.renderSig.deck = nil
+			state.renderSig.inversion = nil
 			state.kpiSig = nil
 			state.controlsSig = nil
 			paintControls()

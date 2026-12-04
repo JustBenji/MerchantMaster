@@ -238,10 +238,14 @@ local function compactBank(saved)
     return changed
 end
 
+local ITEM_KEY_FIELDS = {"itemID", "itemLevel", "itemSuffix", "battlePetSpeciesID"}
+local UNKNOWN_GLOBAL_LABELS = {"UNKNOWN", "UNKNOWNOBJECT", "RETRIEVING_DATA"}
+local EMPTY_TABLE = {}
+
 function SellerStats.Key(key)
     if not readable(key) or type(key) ~= "table" then return nil end
     local copy = {}
-    for _, field in ipairs({"itemID", "itemLevel", "itemSuffix", "battlePetSpeciesID"}) do
+    for _, field in ipairs(ITEM_KEY_FIELDS) do
         local value = key[field]
         if readable(value) and value == nil and field ~= "itemID" then value = 0 end
         value = number(value, field == "itemSuffix")
@@ -323,7 +327,7 @@ end
 local function unknown(value)
     local lower = value:lower()
     if lower == "?" or lower == "unknown" or lower == "unknownobject" or lower == "retrieving data" then return true end
-    for _, label in ipairs({"UNKNOWN", "UNKNOWNOBJECT", "RETRIEVING_DATA"}) do
+    for _, label in ipairs(UNKNOWN_GLOBAL_LABELS) do
         local unknown = text(_G[label])
         if unknown and lower == unknown:lower() then return true end
     end
@@ -521,7 +525,7 @@ function SellerStats.MergeBrowseKeys(economy, keys, stockedKeys)
     local saved = bank(economy, true)
     if not saved then return end
     local changed = mergeBrowseKeys(saved.coverage, keys)
-    for signature, activeVariant in pairs(stockedKeys or {}) do
+    for signature, activeVariant in pairs(stockedKeys or EMPTY_TABLE) do
         local _, isNew = markBrowsePending(saved, signature, activeVariant)
         if isNew then changed = true end
     end
@@ -640,7 +644,7 @@ function SellerStats.Get(itemID, economy)
         end
     end
     local pending
-    for signature in pairs(coverage or {}) do
+    for signature in pairs(coverage or EMPTY_TABLE) do
         if saved.pendingBrowse and saved.pendingBrowse[signature] then
             complete, pending = false, true
         elseif not saved.keys[signature] then

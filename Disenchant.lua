@@ -70,78 +70,110 @@ do
 		return shifted
 	end
 
+	local AS_AURA_QUERY_NAMES = { "Arcane Salvager", "Boosted Disenchanting" }
+	local asItemSpellCacheFn = nil
+	local asItemSpellCacheID = nil
+	local asItemSpellCacheName = nil
+	local asItemSpellCacheSID = nil
+	local asItemSpellCacheResolved = false
+
+	local function clearASItemSpellCache()
+		asItemSpellCacheFn = nil
+		asItemSpellCacheID = nil
+		asItemSpellCacheName = nil
+		asItemSpellCacheSID = nil
+		asItemSpellCacheResolved = false
+	end
+
+	local function matchesAS(name, spellID, itemSpellName, itemSpellID)
+		if itemSpellID and readable(spellID) and spellID == itemSpellID then
+			return true
+		end
+		if readable(name) and type(name) == "string" and name ~= "" then
+			local lo = name:lower()
+			if lo:find("arcane salvager", 1, true)
+				or lo:find("boosted disenchanting", 1, true)
+				or (itemSpellName and lo == itemSpellName) then
+				return true
+			end
+		end
+		return false
+	end
+
 	function ns.IsArcaneSalvagerActive(explicitOverride)
 		if explicitOverride ~= nil then
 			return explicitOverride == true
 		end
 		local itemSpellName, itemSpellID
+		local asItemID = ns.DE_ARCANE_SALVAGER_ITEM_ID
 		local getItemSpell = (_G.C_Item and _G.C_Item.GetItemSpell) or _G.GetItemSpell
-		if type(getItemSpell) == "function" and ns.DE_ARCANE_SALVAGER_ITEM_ID then
-			local okS, sName, sID = pcall(getItemSpell, ns.DE_ARCANE_SALVAGER_ITEM_ID)
-			if okS and readable(sName) and type(sName) == "string" and sName ~= "" then
-				itemSpellName = sName:lower()
-			end
-			if okS and readable(sID) and type(sID) == "number" and sID > 0 then
-				itemSpellID = sID
-			end
-		end
-		local function matchesAS(name, spellID)
-			if itemSpellID and readable(spellID) and spellID == itemSpellID then
-				return true
-			end
-			if readable(name) and type(name) == "string" and name ~= "" then
-				local lo = name:lower()
-				if lo:find("arcane salvager", 1, true)
-					or lo:find("boosted disenchanting", 1, true)
-					or (itemSpellName and lo == itemSpellName) then
-					return true
+		if type(getItemSpell) == "function" and asItemID then
+			if asItemSpellCacheResolved and asItemSpellCacheFn == getItemSpell and asItemSpellCacheID == asItemID then
+				itemSpellName = asItemSpellCacheName
+				itemSpellID = asItemSpellCacheSID
+			else
+				local okS, sName, sID = pcall(getItemSpell, asItemID)
+				if okS and readable(sName) and type(sName) == "string" and sName ~= "" then
+					itemSpellName = sName:lower()
 				end
+				if okS and readable(sID) and type(sID) == "number" and sID > 0 then
+					itemSpellID = sID
+				end
+				asItemSpellCacheFn = getItemSpell
+				asItemSpellCacheID = asItemID
+				asItemSpellCacheName = itemSpellName
+				asItemSpellCacheSID = itemSpellID
+				asItemSpellCacheResolved = true
 			end
-			return false
 		end
+		local scannedAuras = false
 		local cua = _G.C_UnitAuras
 		if type(cua) == "table" then
 			if type(cua.GetAuraDataBySpellName) == "function" then
-				for _, qName in ipairs({ "Arcane Salvager", "Boosted Disenchanting" }) do
-					local okA, data = pcall(cua.GetAuraDataBySpellName, "player", qName, "HELPFUL")
+				for i = 1, #AS_AURA_QUERY_NAMES do
+					local okA, data = pcall(cua.GetAuraDataBySpellName, "player", AS_AURA_QUERY_NAMES[i], "HELPFUL")
 					if okA and type(data) == "table" and readable(data) then
 						return true
 					end
 				end
 			end
 			if type(cua.GetBuffDataByIndex) == "function" then
+				scannedAuras = true
 				for i = 1, 40 do
 					local okA, data = pcall(cua.GetBuffDataByIndex, "player", i)
 					if not okA or type(data) ~= "table" or not readable(data) then break end
-					if matchesAS(data.name, data.spellId or data.spellID) then
+					if matchesAS(data.name, data.spellId or data.spellID, itemSpellName, itemSpellID) then
 						return true
 					end
 				end
 			elseif type(cua.GetAuraDataByIndex) == "function" then
+				scannedAuras = true
 				for i = 1, 40 do
 					local okA, data = pcall(cua.GetAuraDataByIndex, "player", i, "HELPFUL")
 					if not okA or type(data) ~= "table" or not readable(data) then break end
-					if matchesAS(data.name, data.spellId or data.spellID) then
+					if matchesAS(data.name, data.spellId or data.spellID, itemSpellName, itemSpellID) then
 						return true
 					end
 				end
 			end
 		end
-		local unitBuff = _G.UnitBuff
-		if type(unitBuff) == "function" then
-			for i = 1, 40 do
-				local okA, name, _, _, _, _, _, _, _, _, spellID = pcall(unitBuff, "player", i)
-				if not okA or not readable(name) or name == nil then break end
-				if matchesAS(name, spellID) then
-					return true
+		if not scannedAuras then
+			local unitBuff = _G.UnitBuff
+			if type(unitBuff) == "function" then
+				for i = 1, 40 do
+					local okA, name, _, _, _, _, _, _, _, _, spellID = pcall(unitBuff, "player", i)
+					if not okA or not readable(name) or name == nil then break end
+					if matchesAS(name, spellID, itemSpellName, itemSpellID) then
+						return true
+					end
 				end
-			end
-		elseif type(_G.UnitAura) == "function" then
-			for i = 1, 40 do
-				local okA, name, _, _, _, _, _, _, _, _, spellID = pcall(_G.UnitAura, "player", i, "HELPFUL")
-				if not okA or not readable(name) or name == nil then break end
-				if matchesAS(name, spellID) then
-					return true
+			elseif type(_G.UnitAura) == "function" then
+				for i = 1, 40 do
+					local okA, name, _, _, _, _, _, _, _, _, spellID = pcall(_G.UnitAura, "player", i, "HELPFUL")
+					if not okA or not readable(name) or name == nil then break end
+					if matchesAS(name, spellID, itemSpellName, itemSpellID) then
+						return true
+					end
 				end
 			end
 		end
@@ -528,6 +560,7 @@ do
 		deBreakdownCount = 0
 		deFastValMemo = {}
 		deFastValCount = 0
+		clearASItemSpellCache()
 	end
 
 	local function invalidateDEBreakdownTarget(srcID, meta)
@@ -567,6 +600,9 @@ do
 		local id = readable(itemID) and tonumber(itemID) or nil
 		if not isFiniteNumber(id) or id <= 0 or id ~= math.floor(id) then
 			return false
+		end
+		if id == ns.DE_ARCANE_SALVAGER_ITEM_ID then
+			clearASItemSpellCache()
 		end
 		if ns.DE_MAT_INFO[id] then
 			deBreakdownMemo = {}
@@ -734,22 +770,24 @@ do
 					local maxQty = isFiniteNumber(m.maxQty) and m.maxQty or minQty
 					if minQty < 0 then minQty = 0 end
 					if maxQty < minQty then maxQty = minQty end
+					local isLegacyFixed1 = maxQty <= 1
 					local baseMinQty = isFiniteNumber(m.baseMinQty) and m.baseMinQty or nil
 					local baseMaxQty = isFiniteNumber(m.baseMaxQty) and m.baseMaxQty or nil
 					if baseMinQty == nil then
-						baseMinQty = (asCasts == casts) and (minQty / asMult) or minQty
+						baseMinQty = (asCasts == casts and not isLegacyFixed1) and (minQty / asMult) or minQty
 					end
 					if baseMaxQty == nil then
-						baseMaxQty = (asCasts == casts) and (maxQty / asMult) or maxQty
+						baseMaxQty = (asCasts == casts and not isLegacyFixed1) and (maxQty / asMult) or maxQty
 					end
 					if baseMinQty < 0 then baseMinQty = 0 end
 					if baseMaxQty < baseMinQty then baseMaxQty = baseMinQty end
 					local baseQty = isFiniteNumber(m.baseQty) and m.baseQty or nil
 					if baseQty ~= nil and baseQty < 0 then baseQty = nil end
 					-- Unbiased baseline expected quantity per cast:
-					--   * Preferred: baseQty / casts (where each AS cast contributed qty / (1 + AS_BONUS) to baseQty)
-					--   * Legacy fallback (entries lacking baseQty): totalQty / ((casts - asCasts) + asCasts * (1 + AS_BONUS))
-					local avgQty = (baseQty ~= nil) and (baseQty / casts) or (totalQty / effDenom)
+					--   * Preferred: baseQty / casts (where each eligible AS cast contributed qty / (1 + AS_BONUS) to baseQty)
+					--   * Legacy fallback (entries lacking baseQty): totalQty / ((casts - asCasts) + asCasts * (1 + AS_BONUS)) for variable-range mats
+					local avgQty = (baseQty ~= nil) and (baseQty / casts)
+						or (isLegacyFixed1 and (totalQty / casts) or (totalQty / effDenom))
 					local dropRate = drops / casts
 					if dropRate > 1 then dropRate = 1 end
 					cleanMats[matID] = {
@@ -817,14 +855,15 @@ do
 			if oldEff <= 0 then oldEff = entry.casts end
 			for matID, m in pairs(entry.mats) do
 				if type(m) == "table" then
+					local isLegacyFixed1 = isFiniteNumber(m.maxQty) and m.maxQty <= 1
 					if not isFiniteNumber(m.baseQty) and isFiniteNumber(m.totalQty) then
-						m.baseQty = (m.totalQty / oldEff) * entry.casts
+						m.baseQty = isLegacyFixed1 and m.totalQty or ((m.totalQty / oldEff) * entry.casts)
 					end
 					if not isFiniteNumber(m.baseMinQty) and isFiniteNumber(m.minQty) then
-						m.baseMinQty = (entry.asCasts == entry.casts) and (m.minQty / asMult) or m.minQty
+						m.baseMinQty = (entry.asCasts == entry.casts and not isLegacyFixed1) and (m.minQty / asMult) or m.minQty
 					end
 					if not isFiniteNumber(m.baseMaxQty) and isFiniteNumber(m.maxQty) then
-						m.baseMaxQty = (entry.asCasts == entry.casts) and (m.maxQty / asMult) or m.maxQty
+						m.baseMaxQty = (entry.asCasts == entry.casts and not isLegacyFixed1) and (m.maxQty / asMult) or m.maxQty
 					end
 				end
 			end
@@ -838,7 +877,15 @@ do
 		entry.lastAt = nowTs
 
 		for matID, qty in pairs(castQty) do
-			local matEligible = (type(salvagerEligibleByMat) ~= "table") or (salvagerEligibleByMat[matID] ~= false)
+			local knownEligible = (type(salvagerEligibleByMat) == "table") and salvagerEligibleByMat[matID] or nil
+			local matEligible
+			if knownEligible ~= nil then
+				matEligible = knownEligible
+			else
+				local prevM = entry.mats[matID]
+				local prevMax = (type(prevM) == "table" and isFiniteNumber(prevM.maxQty)) and prevM.maxQty or qty
+				matEligible = (qty > 1) or (prevMax > 1)
+			end
 			local normQty = (isAS and matEligible) and (qty / asMult) or qty
 			local m = entry.mats[matID]
 			if type(m) ~= "table" then
@@ -1521,9 +1568,6 @@ do
 				maxAmount = row.maxAmount,
 				amountOfMats = effAmt,
 				baselineAmountOfMats = baseAmt,
-				baselineMatRate = baseRate,
-				observedAmountOfMats = obsAmt,
-				observedMatRate = obsRate,
 			}
 		end
 
@@ -1548,9 +1592,6 @@ do
 					maxAmount = cleanMax,
 					amountOfMats = shrinkW * (om.avgQty or 0),
 					baselineAmountOfMats = 0,
-					baselineMatRate = 0,
-					observedAmountOfMats = om.avgQty or 0,
-					observedMatRate = om.dropRate or 0,
 				}
 			end
 			table.sort(evalRows, function(a, b)
@@ -1623,9 +1664,6 @@ do
 				amountOfMats = row.amountOfMats,
 				asAmountOfMats = asAmt,
 				baselineAmountOfMats = row.baselineAmountOfMats,
-				baselineMatRate = row.baselineMatRate,
-				observedAmountOfMats = row.observedAmountOfMats,
-				observedMatRate = row.observedMatRate,
 				unitPrice = price,
 				priceSource = srcLabel or "Market",
 				evGross = evGross,
@@ -1635,8 +1673,6 @@ do
 				evAsNet = evAsNet,
 				evAsGrossRounded = evAsGrossRounded,
 				evAsNetRounded = evAsNetRounded,
-				minRollGross = minVal,
-				maxRollGross = maxVal,
 				sharePct = 0,
 			}
 		end
@@ -1674,6 +1710,7 @@ do
 
 		local bd = {
 			itemID = itemID,
+			name = meta and meta.name or nil,
 			quality = meta and meta.quality or nil,
 			qualityName = meta and meta.qualityName or nil,
 			ilvl = meta and meta.ilvl or nil,
@@ -1697,7 +1734,6 @@ do
 			missingPriceCount = missingPriceCount,
 			learnedCasts = learnedCasts,
 			learnedBlended = learnedBlended,
-			learnedWeight = shrinkW,
 			isEstimated = isEstimated == true,
 			estimateReason = estimateReason,
 			primarySummary = primarySummary,

@@ -1052,7 +1052,8 @@ local function base(parent, width, height, opts)
             local tw = (self._hoverText.GetStringWidth and self._hoverText:GetStringWidth()) or (#hoverLabel * 6)
             local rightLimit = self.plotWidth - 4
             if self.resetZoom and self.resetZoom:IsShown() then
-                rightLimit = math.max(tw + 8, self.plotWidth - ((self.resetZoom.GetWidth and self.resetZoom:GetWidth()) or 78) - 10)
+                local rzW = (self.resetZoom.GetWidth and self.resetZoom:GetWidth()) or 78
+                rightLimit = math.max(28, math.min(rightLimit, self.plotWidth - rzW - 10))
             end
             local pillW = math.min(math.max(24, tw + 10), math.max(24, rightLimit - 4))
             local pillX = math.max(4, math.min(rightLimit - pillW, x - pillW * 0.5))
@@ -1240,7 +1241,6 @@ local function base(parent, width, height, opts)
     end
 
     chart._axisWidthOverride = opts.axisWidth
-    chart._isMoneyChart = (opts.formatY == nil)
     function chart:_resolveAxisWidth()
         if self._axisWidthOverride then return self._axisWidthOverride end
         if self._isMoneyChart == false then return 64 end
@@ -1392,10 +1392,15 @@ local function base(parent, width, height, opts)
     end
 
     function chart:Clear()
+        local hadLegend = (self._legendHeight or 0) ~= 0 or (self._laidOutLegendH or 0) ~= 0
         self._inputSeries, self._inputBars = nil, nil
         self._zoomRange, self._rawCategories, self._rawPointCount = nil, nil, 0
         self._legendItems, self._hasLegend, self._legendHeight = nil, false, 0
+        self._laidOutLegendH = hadLegend and nil or 0
         self:_clearRender()
+        if hadLegend and self.Layout then
+            self:Layout(nil, nil, true)
+        end
     end
 
     function chart:_axes(lo, hi, points, formatY, ticks, step, isMoney, isBar)
@@ -1579,28 +1584,26 @@ local function base(parent, width, height, opts)
     return chart
 end
 
+local SERIES_COLOR_KEYS = {
+    blue = "accentBlue",
+    green = "accentGreen",
+    orange = "accentOrange",
+    purple = "accentPurple",
+    red = "accentRed",
+}
+local SERIES_COLOR_CYCLE = { "accentBlue", "accentGreen", "accentOrange", "accentPurple" }
+local function resolveSeriesColor(series, sIdx, pal)
+    local keyField = series.colorKey and SERIES_COLOR_KEYS[series.colorKey]
+    if keyField and pal[keyField] then return pal[keyField] end
+    if series.color then return series.color end
+    return pal[SERIES_COLOR_CYCLE[((sIdx - 1) % #SERIES_COLOR_CYCLE) + 1]]
+end
+
 function Chart.CreateLineChart(parent, width, height, opts)
     opts = opts or {}
     local chart = base(parent, width, height, opts)
     chart._redraw = function()
         if chart._inputSeries then chart._redrawing = true; chart:SetData(chart._inputSeries, chart._inputOpts); chart._redrawing = nil end
-    end
-
-    local function resolveSeriesColor(series, sIdx, pal)
-        local blueCol = pal.accentBlue
-        if series.colorKey then
-            local keyMap = {
-                blue = blueCol,
-                green = pal.accentGreen,
-                orange = pal.accentOrange,
-                purple = pal.accentPurple,
-                red = pal.accentRed,
-            }
-            if keyMap[series.colorKey] then return keyMap[series.colorKey] end
-        end
-        if series.color then return series.color end
-        local cycle = { blueCol, pal.accentGreen, pal.accentOrange, pal.accentPurple }
-        return cycle[((sIdx - 1) % #cycle) + 1]
     end
 
     function chart:SetData(seriesList, callOpts)
@@ -3792,6 +3795,9 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         local r, g, b, a = lineCol[1], lineCol[2], lineCol[3], lineCol[4] or 1
         local glowAlpha = (p.mode == "light") and 0.10 or 0.16
         local areaTopAlpha = (p.mode == "light") and 0.14 or 0.20
+        local areaBotCol = { r, g, b, 0.01 }
+        local areaTopCol = { r, g, b, areaTopAlpha }
+        local areaMidCol = { r, g, b, areaTopAlpha * 0.45 }
         local segIdx, areaIdx = 0, 0
         local runs = {}
         local curRun = nil
@@ -3868,7 +3874,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                         strip:ClearAllPoints()
                         strip:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", math.min(p0.x, p1.x), 0)
                         strip:SetSize(math.max(1, sw + 0.6), math.max(1, sh))
-                        applyVerticalGradient(strip, { r, g, b, 0.01 }, { r, g, b, areaTopAlpha }, { r, g, b, areaTopAlpha * 0.45 })
+                        applyVerticalGradient(strip, areaBotCol, areaTopCol, areaMidCol)
                         strip:Show()
                     end
                 end

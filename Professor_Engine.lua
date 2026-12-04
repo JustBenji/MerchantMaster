@@ -1893,6 +1893,16 @@ local function buildSolverContext(profKey, opts)
 		ownedByID = mmApi.GetOwnedCountsByID()
 	end
 
+	local sharedEval = opts._sharedEval
+	local ownedOppCache = (sharedEval and sharedEval.ownedOppCache) or {}
+	local ownedQtyCache = (sharedEval and sharedEval.ownedQtyCache) or {}
+	local itemOptionCache = (sharedEval and sharedEval.itemOptionCache) or {}
+	if sharedEval then
+		sharedEval.ownedOppCache = ownedOppCache
+		sharedEval.ownedQtyCache = ownedQtyCache
+		sharedEval.itemOptionCache = itemOptionCache
+	end
+
 	return {
 		db = db,
 		profKey = profKey,
@@ -1916,19 +1926,19 @@ local function buildSolverContext(profKey, opts)
 		ownedByID = ownedByID,
 		_ownedIDsExclusive = explicitByID,
 		_allowOwnedExtra = (not explicitByID and not explicitByName),
-		ownedOppCache = {},
-		ownedQtyCache = {},
+		ownedOppCache = ownedOppCache,
+		ownedQtyCache = ownedQtyCache,
 		subCraftMode = rawSubMode,
 		subCraftOverrides = sharedSubOverrides or {},
 		trainerCosts = db.trainerCosts or {},
 		playerFaction = getPlayerFactionCode(),
-		favorUnitPrice = nil,
+		favorUnitPrice = sharedEval and sharedEval.favorUnitPrice or nil,
 		standingID = repState and (repState.standing or repState.standingID) or 4,
 		onlyUnlockedCamp = (opts.onlyUnlockedCamp == true),
 		allowCooldowns = (opts.allowCooldowns == true),
 		ignoreLearnedSpells = ignoreLearnedSpells,
 		includeLockedForBrowse = (opts.includeLockedForBrowse == true),
-		itemOptionCache = {},
+		itemOptionCache = itemOptionCache,
 		subEvCache = {},
 	}
 end
@@ -2656,10 +2666,25 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 						hasOwnedOnlyReag = true
 					end
 				end
+				local gPerCraft0 = ev.grossPerCraft or 0
+				local yPerCraft0 = ev.yieldPerCraft or 1
+				local maxResaleUnit = 0
+				if rKind == 1 then
+					if rUnit and rUnit > 0 then maxResaleUnit = rUnit end
+				elseif rKind == 2 then
+					local aU = rAHUnit or 0
+					local vU = rVendUnit or 0
+					maxResaleUnit = (aU > vU) and aU or vU
+					if maxResaleUnit < 0 then maxResaleUnit = 0 end
+				end
+				local yEffMax = (yPerCraft0 == 1) and 1 or (yPerCraft0 + 1e-9)
+				local minNet1 = gPerCraft0 - yEffMax * maxResaleUnit
 				local pObj = {
 					ev = ev,
 					aStart = aStart,
 					aEnd = aEnd,
+					effY = effY,
+					minNet1 = minNet1,
 					pref = pref,
 					prefWeighted = prefWeighted,
 					rKind = rKind,
@@ -2784,6 +2809,8 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 	local unlockedSet = {}
 	local unlockedRods = {}
 	local priorAHSoldMap = {}
+	local prefMaxDp = {}
+	local prefMaxSlope = {}
 
 	for s1 = startSkill, targetSkill - 1 do
 		local baseCost = dp[s1]
@@ -2851,6 +2878,16 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 
 			local bucket = activeAt[s1]
 			if bucket then
+				local runMaxDp = -INF
+				local runMaxSlope = -INF
+				for s2 = s1 + 1, curBracketHi do
+					local d = dp[s2]
+					if d > runMaxDp then runMaxDp = d end
+					prefMaxDp[s2] = runMaxDp
+					local sl = (d - baseCost) / (s2 - s1)
+					if sl > runMaxSlope then runMaxSlope = sl end
+					prefMaxSlope[s2] = runMaxSlope
+				end
 				local baseUncov = prefUncovered and prefUncovered[s1] or 0
 				for i = 1, #bucket do
 					local pr = bucket[i]
@@ -2974,6 +3011,88 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 						local yIsOne = (yPerCraft == 1)
 
 						if (not isBridge) and (not reusePool) and nOwned == 0 and nSubReags == 0 then
+							local minNet1 = pr.minNet1
+							if minNet1 > 1e-6 then
+								if maxS2 >= s1 + 1 then
+									local maxDpHi = prefMaxDp[maxS2]
+									if (basePlusUnlock + minNet1 - 1e-6) < maxDpHi and (basePlusUnlock < baseCost or (minNet1 - 1e-6) <= prefMaxSlope[maxS2]) then
+										local hasResale = (rKind == 1 or rKind == 2)
+										local recSpec = ((rec.spec or 0) > 0) and rec.spec or priorSpec
+										local surpID = (not rec.ench and (rec.i or 0) > 0) and rec.i or nil
+										local effY = pr.effY
+										for s2 = s1 + 1, maxS2 do
+											local deltaSkill = s2 - s1
+											local lb = basePlusUnlock + deltaSkill * minNet1
+											if lb - 1e-6 >= maxDpHi then break end
+											if lb - 1e-6 < dp[s2] then
+												local exactCrafts, greenExtraCrafts, crafts
+												if s2 <= effY then
+													exactCrafts = deltaSkill
+													greenExtraCrafts = 0
+													crafts = deltaSkill
+												else
+													exactCrafts = pref[s2] - basePref
+													local rawGreen = (prefW[s2] - basePrefW) - exactCrafts
+													greenExtraCrafts = (rawGreen > 0) and rawGreen or 0
+													local cCeil = math_ceil(exactCrafts - 1e-9)
+													crafts = (cCeil > deltaSkill) and cCeil or deltaSkill
+												end
+												local unitsMade = yIsOne and crafts or math_floor(crafts * yPerCraft + 1e-9)
+												local resale, ahSold = 0, 0
+												if hasResale and unitsMade > 0 then
+													if rKind == 1 then
+														resale = unitsMade * rUnit
+														if rAllAH then ahSold = unitsMade end
+													else
+														ahSold = (unitsMade < remCapBase) and unitsMade or remCapBase
+														resale = ahSold * rAHUnit + (unitsMade - ahSold) * rVendUnit
+													end
+												end
+												local netCraftGold = (crafts * gPerCraft) - resale
+												local segScore, failPen
+												if greenExtraCrafts == 0 then
+													segScore = netCraftGold
+													failPen = 0
+												else
+													local perCraftNet = netCraftGold / crafts
+													local failUnit = (perCraftNet > 20) and perCraftNet or 20
+													failPen = greenExtraCrafts * failUnit
+													segScore = netCraftGold + failPen
+												end
+												local candTotal = basePlusUnlock + segScore
+												if candTotal < dp[s2] then
+													local segUnlocked = unlockedSpells
+													if not segUnlocked and needRecUnlock then
+														segUnlocked = { [rec.s] = true }
+													end
+													dp[s2] = candTotal
+													local nd = nodeAt[s2]
+													if not nd then nd = {}; nodeAt[s2] = nd end
+													nd.s1 = s1
+													nd.s2 = s2
+													nd.ev = ev
+													nd.spec = recSpec
+													nd.exactCrafts = exactCrafts
+													nd.crafts = crafts
+													nd.unlockCost = unlockCost
+													nd.rodCat = (rodCost > 0) and rodCat or nil
+													nd.rodCost = rodCost
+													nd.unlockedSpells = segUnlocked
+													nd.outItemID = rec.i
+													nd.ahSold = ahSold
+													nd.surplusID = surpID
+													nd.surplusUnits = unitsMade
+													nd.surplusResaleUnit = (unitsMade > 0) and (resale / unitsMade) or 0
+													nd.effortPerUnit = (unitsMade > 0 and failPen > 0) and (failPen / unitsMade) or 0
+													nd.consumedSurplus = nil
+													nd.ownedUsedByID = nil
+													nd.prev = prevNode
+												end
+											end
+										end
+									end
+								end
+							else
 							local hasResale = (rKind == 1 or rKind == 2)
 							local recSpec = ((rec.spec or 0) > 0) and rec.spec or priorSpec
 							local surpID = (not rec.ench and (rec.i or 0) > 0) and rec.i or nil
@@ -3042,6 +3161,7 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 									nd.ownedUsedByID = nil
 									nd.prev = prevNode
 								end
+							end
 							end
 						else
 						for s2 = s1 + 1, maxS2 do
@@ -3604,31 +3724,48 @@ local function solveProfessionPathImpl(profKey, opts)
 	end
 
 	local rawRecipes = MP.RECIPES[profKey] or {}
-	local candidates = {}
-	local evalBySpell = {}
-	local rodEvalByCat = {}
-
-	for _, rec in ipairs(rawRecipes) do
-		local ev = MP.EvaluateRecipeForSolver(rec, ctx)
-		if ev then
-			candidates[#candidates + 1] = ev
-			evalBySpell[rec.s] = ev
+	local sharedEval = opts._sharedEval
+	local candidates, evalBySpell, rodEvalByCat
+	if sharedEval and sharedEval.candidates then
+		candidates = sharedEval.candidates
+		evalBySpell = sharedEval.evalBySpell
+		rodEvalByCat = sharedEval.rodEvalByCat
+		if sharedEval.favorUnitPrice ~= nil then
+			ctx.favorUnitPrice = sharedEval.favorUnitPrice
 		end
-	end
-	if profKey == "enchanting" then
-		for cat, rInfo in pairs(MP.ENCHANTING_RODS) do
-			local rRec = MP.RECIPES_BY_SPELL[rInfo.spellID]
-			if rRec then
-				rodEvalByCat[cat] = evalBySpell[rInfo.spellID] or MP.EvaluateRecipeForSolver(rRec, {
-					db = ctx.db, profKey = profKey, mns = ctx.mns, legacy = ctx.legacy,
-					charLevel = 60, allowedSources = ALLOWED_BY_FILTER.all,
-					goalMode = ctx.goalMode, sellDays = ctx.sellDays,
-					applyAHCut = ctx.applyAHCut, includeVendorSell = ctx.includeVendorSell,
-					subCraftMode = ctx.subCraftMode, subCraftOverrides = ctx.subCraftOverrides,
-					trainerCosts = ctx.trainerCosts, playerFaction = ctx.playerFaction,
-					favorUnitPrice = ctx.favorUnitPrice, standingID = 8,
-				})
+	else
+		candidates = {}
+		evalBySpell = {}
+		rodEvalByCat = {}
+
+		for _, rec in ipairs(rawRecipes) do
+			local ev = MP.EvaluateRecipeForSolver(rec, ctx)
+			if ev then
+				candidates[#candidates + 1] = ev
+				evalBySpell[rec.s] = ev
 			end
+		end
+		if profKey == "enchanting" then
+			for cat, rInfo in pairs(MP.ENCHANTING_RODS) do
+				local rRec = MP.RECIPES_BY_SPELL[rInfo.spellID]
+				if rRec then
+					rodEvalByCat[cat] = evalBySpell[rInfo.spellID] or MP.EvaluateRecipeForSolver(rRec, {
+						db = ctx.db, profKey = profKey, mns = ctx.mns, legacy = ctx.legacy,
+						charLevel = 60, allowedSources = ALLOWED_BY_FILTER.all,
+						goalMode = ctx.goalMode, sellDays = ctx.sellDays,
+						applyAHCut = ctx.applyAHCut, includeVendorSell = ctx.includeVendorSell,
+						subCraftMode = ctx.subCraftMode, subCraftOverrides = ctx.subCraftOverrides,
+						trainerCosts = ctx.trainerCosts, playerFaction = ctx.playerFaction,
+						favorUnitPrice = ctx.favorUnitPrice, standingID = 8,
+					})
+				end
+			end
+		end
+		if sharedEval then
+			sharedEval.candidates = candidates
+			sharedEval.evalBySpell = evalBySpell
+			sharedEval.rodEvalByCat = rodEvalByCat
+			sharedEval.favorUnitPrice = ctx.favorUnitPrice
 		end
 	end
 
@@ -5264,11 +5401,14 @@ function MP.CompareOvertimeForProfession(profKey, opts)
 		openedEval = true
 	end
 	local ok, cmp = pcall(function()
+		local sharedEval = {}
 		local baseOpts0 = {}
 		local baseOpts5 = {}
 		for k, v in pairs(opts) do baseOpts0[k] = v; baseOpts5[k] = v end
 		baseOpts0.overtimeRank = 0
 		baseOpts5.overtimeRank = 5
+		baseOpts0._sharedEval = sharedEval
+		baseOpts5._sharedEval = sharedEval
 
 		local r0 = MP.SolveProfessionPath(profKey, baseOpts0)
 		local r5 = MP.SolveProfessionPath(profKey, baseOpts5)

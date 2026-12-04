@@ -3006,6 +3006,138 @@ do
 	check(novelASRow ~= nil and novelASRow.minAmount == 1 and novelASRow.maxAmount == 1,
 		"8g: Novel Arcane Salvager qty=1 rounds minAmount/maxAmount to integer 1 instead of 0.83333333333333 (got "
 			.. tostring(novelASRow and novelASRow.minAmount) .. "/" .. tostring(novelASRow and novelASRow.maxAmount) .. ")")
+	approx(novelASRow.amountOfMats, 3 / 13, 1e-6,
+		"8g: Novel fixed-1x AS drop is NOT deflated -16.7% (expected exact 3/13 = 0.230769)")
+	check(bdSingleCheck.learnedWeight == nil
+		and novelASRow.baselineMatRate == nil
+		and novelASRow.observedAmountOfMats == nil
+		and novelASRow.observedMatRate == nil
+		and novelASRow.minRollGross == nil
+		and novelASRow.maxRollGross == nil,
+		"8g: Dead breakdown/outcome fields removed cleanly")
+
+	-- 8h. Round-2 regressions: IsArcaneSalvagerActive GetItemSpell cache + no UnitBuff fallthrough,
+	--     DisenchantHelper ScanBags single IsItemDisenchantable, skipIfUnchanged early return,
+	--     SPELLS_CHANGED/SKILL_LINES_CHANGED burst coalescing, cached row anchors, and currency-only Invalidate
+	do
+		local origCUA, origUB, origGIS = _G.C_UnitAuras, _G.UnitBuff, _G.C_Item and _G.C_Item.GetItemSpell
+		local origDBHelperAS, origDBCrafterAS = MerchantMasterDB.disenchantHelperAS, MerchantMasterDB.disenchantCrafterArcaneSalvager
+		MerchantMasterDB.disenchantHelperAS = false
+		MerchantMasterDB.disenchantCrafterArcaneSalvager = false
+		local gisCalls, cuaCalls, ubCalls = 0, 0, 0
+		_G.C_Item.GetItemSpell = function(id)
+			gisCalls = gisCalls + 1
+			return "Arcane Salvager", 279985
+		end
+		_G.C_UnitAuras = {
+			GetBuffDataByIndex = function(_, idx)
+				cuaCalls = cuaCalls + 1
+				if idx <= 2 then return { name = "Arcane Intellect", spellId = 1459 } end
+				return nil
+			end,
+		}
+		_G.UnitBuff = function(_, idx)
+			ubCalls = ubCalls + 1
+			return nil
+		end
+		ns.ClearDECache()
+		check(ns.IsArcaneSalvagerActive() == false, "8h: IsArcaneSalvagerActive returns false when buff absent")
+		check(ns.IsArcaneSalvagerActive() == false, "8h: Second IsArcaneSalvagerActive call returns false")
+		check(gisCalls == 1, "8h: GetItemSpell(279985) cached across calls (got " .. tostring(gisCalls) .. ")")
+		check(ubCalls == 0, "8h: C_UnitAuras scan does not fall through to UnitBuff (ubCalls=" .. tostring(ubCalls) .. ")")
+		_G.C_UnitAuras = origCUA
+		_G.UnitBuff = origUB
+		_G.C_Item.GetItemSpell = origGIS
+		MerchantMasterDB.disenchantHelperAS = origDBHelperAS
+		MerchantMasterDB.disenchantCrafterArcaneSalvager = origDBCrafterAS
+		ns.ClearDECache()
+
+		-- Single IsItemDisenchantable call per item in cold DisenchantHelper.ScanBags
+		bagContents[1] = { itemID = OUT_ARMOR_GREEN, stackCount = 1, iconFileID = 132641, hyperlink = "|cff1eff00|Hitem:" .. OUT_ARMOR_GREEN .. "|h[Synthetic Linen Robe]|h|r" }
+		bagContents[2] = { itemID = OUT_WEAPON_ASTRAL, stackCount = 1, iconFileID = 135274, hyperlink = "|cff1eff00|Hitem:" .. OUT_WEAPON_ASTRAL .. "|h[Synthetic Astral Edge]|h|r" }
+		ns.ClearDECache()
+		local origIsDE2 = ns.IsItemDisenchantable
+		local scanIsDECalls = 0
+		ns.IsItemDisenchantable = function(...)
+			scanIsDECalls = scanIsDECalls + 1
+			return origIsDE2(...)
+		end
+		DH.Show()
+		ns.IsItemDisenchantable = origIsDE2
+		check(scanIsDECalls == 2,
+			"8h: Cold ScanBags calls IsItemDisenchantable once per bag item (expected 2, got " .. tostring(scanIsDECalls) .. ")")
+
+		-- skipIfUnchanged skips updateUI when nothing changed
+		local hf = DH.GetState().frame
+		local sumSetCalls = 0
+		local origSumSet = hf.summaryFs.SetText
+		hf.summaryFs.SetText = function(self, ...)
+			sumSetCalls = sumSetCalls + 1
+			return origSumSet(self, ...)
+		end
+		DH.ScanBags({ skipIfUnchanged = true })
+		check(sumSetCalls == 0,
+			"8h: ScanBags({ skipIfUnchanged = true }) skips updateUI when unchanged (got " .. tostring(sumSetCalls) .. ")")
+		hf.summaryFs.SetText = origSumSet
+
+		-- Cached row anchors in updateUI() when hasScroll is unchanged
+		local rowClearCalls = 0
+		local r1 = hf.rows[1]
+		local origRowClear = r1.ClearAllPoints
+		r1.ClearAllPoints = function(self, ...)
+			rowClearCalls = rowClearCalls + 1
+			return origRowClear(self, ...)
+		end
+		DH.SelectAll()
+		DH.SelectNone()
+		r1.ClearAllPoints = origRowClear
+		check(rowClearCalls == 0,
+			"8h: updateUI caches row anchors when hasScroll is unchanged (ClearAllPoints calls=" .. tostring(rowClearCalls) .. ")")
+
+		-- Coalesce rapid SPELLS_CHANGED / SKILL_LINES_CHANGED bursts via C_Timer.After
+		local origTimer = _G.C_Timer
+		local queuedTimers = {}
+		_G.C_Timer = {
+			After = function(_, fn) queuedTimers[#queuedTimers + 1] = fn end,
+		}
+		local burstScanCalls = 0
+		local origScan2 = DH.ScanBags
+		DH.ScanBags = function(...)
+			burstScanCalls = burstScanCalls + 1
+			return origScan2(...)
+		end
+		local intEv2 = DH.GetState().eventFrame
+		for _ = 1, 10 do
+			intEv2:GetScript("OnEvent")(intEv2, "SPELLS_CHANGED")
+			intEv2:GetScript("OnEvent")(intEv2, "SKILL_LINES_CHANGED")
+		end
+		check(burstScanCalls == 0, "8h: SPELLS_CHANGED/SKILL_LINES_CHANGED burst defers ScanBags (got " .. tostring(burstScanCalls) .. ")")
+		while #queuedTimers > 0 do
+			local fn = table.remove(queuedTimers, 1)
+			fn()
+		end
+		DH.ScanBags = origScan2
+		_G.C_Timer = origTimer
+		check(burstScanCalls == 1,
+			"8h: 20x SPELLS_CHANGED/SKILL_LINES_CHANGED burst coalesces to 1 ScanBags (got " .. tostring(burstScanCalls) .. ")")
+
+		-- DisenchantHelper.Invalidate skips ClearDECache() on currency-only redraws
+		local origClearDE = ns.ClearDECache
+		local clearDECalls = 0
+		ns.ClearDECache = function(...)
+			clearDECalls = clearDECalls + 1
+			return origClearDE(...)
+		end
+		DH.Invalidate("currency")
+		check(clearDECalls == 0, "8h: DisenchantHelper.Invalidate('currency') skips ClearDECache()")
+		if Theme and Theme.BumpCurrencyRevision then
+			Theme.BumpCurrencyRevision()
+			DH.Invalidate()
+			check(clearDECalls == 0,
+				"8h: DisenchantHelper.Invalidate() skips ClearDECache() on currency-only revision bump")
+		end
+		ns.ClearDECache = origClearDE
+	end
 
 	-- Edge item 24358 (ilvl 6 QA epic ring) is cleanly rejected as blacklisted instead of out_of_band
 	local ok24358, err24358 = ns.IsItemDisenchantable(24358)

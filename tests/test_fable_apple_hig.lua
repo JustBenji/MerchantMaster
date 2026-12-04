@@ -1082,7 +1082,7 @@ do
 			"Tooltip shows 'Last Snapshot (Snap): None' when absent, got:\n" .. tipNoSnap)
 		GameTooltip:Hide()
 
-		-- Case 5: Goblin Baron custom skin expands capsule cleanly without clipping even when toolbar is narrow (220px)
+		-- Case 5: Goblin Baron custom skin compacts econ cleanly on narrow 220px toolbar and expands when header has room
 		Theme.SetSkin("goblin", true)
 		if app.refreshSkinLayout then app.refreshSkinLayout() end
 		ui.toolbar:SetWidth(220)
@@ -1092,13 +1092,14 @@ do
 		MerchantMasterDB.lastRefreshAt = now - 23 * 60
 		app.refresh()
 		local needGob = 12 + 6 + 7 + ui.statusEconFs:GetStringWidth() + 8 + 1 + 8 + ui.statusSyncFs:GetStringWidth() + 41
+		local needCompact = 12 + 6 + 7 + ui.statusSyncFs:GetStringWidth() + 41
 		local gobW = ui.statusCapsule:GetWidth()
 		check(ui.statusSyncFs:GetText() == "Snap 12m",
 			"Goblin Baron status label is 'Snap 12m', got '" .. tostring(ui.statusSyncFs:GetText()) .. "'")
-		check(gobW >= needGob and gobW <= 330,
-			string.format("Goblin Baron capsule (%s) fits full text (%s) without clipping and stays <= 330px", tostring(gobW), tostring(needGob)))
+		check(ui.statusCapsule._compactEcon == true and gobW >= math.min(needCompact, 174) and gobW <= 220,
+			string.format("Goblin Baron narrow toolbar (%s) switches to compactEcon cleanly within 220px", tostring(gobW)))
 
-		-- Also verify real-coordinate GetLeft() gap measurement in Goblin Baron
+		-- Also verify real-coordinate GetLeft() gap measurement in Goblin Baron (tight -> compact, wide -> full)
 		local savedHdrLeft, savedToolsLeft = ui.skinHeader.GetLeft, ui.toolsBtn.GetLeft
 		local savedTitleLeft, savedSubLeft = ui.brandTitleFs.GetLeft, ui.brandSubFs.GetLeft
 		ui.skinHeader.GetLeft = function() return 20 end
@@ -1107,8 +1108,13 @@ do
 		ui.toolsBtn.GetLeft = function() return 830 end
 		app.updateScanChrome()
 		local gobCoordW = ui.statusCapsule:GetWidth()
-		check(gobCoordW >= needGob and gobCoordW <= 330,
-			string.format("Goblin Baron real-coord capsule (%s) fits full text (%s) and stays <= 330px", tostring(gobCoordW), tostring(needGob)))
+		check(ui.statusCapsule._compactEcon == true and gobCoordW <= 206,
+			string.format("Goblin Baron tight real-coord capsule (%s) stays <= 206px with compactEcon", tostring(gobCoordW)))
+		ui.toolsBtn.GetLeft = function() return 950 end
+		app.updateScanChrome()
+		local gobWideW = ui.statusCapsule:GetWidth()
+		check(ui.statusCapsule._compactEcon == false and gobWideW >= needGob and gobWideW <= 330,
+			string.format("Goblin Baron wide real-coord capsule (%s) fits full text (%s) and stays <= 330px", tostring(gobWideW), tostring(needGob)))
 		ui.skinHeader.GetLeft, ui.toolsBtn.GetLeft = savedHdrLeft, savedToolsLeft
 		ui.brandTitleFs.GetLeft, ui.brandSubFs.GetLeft = savedTitleLeft, savedSubLeft
 

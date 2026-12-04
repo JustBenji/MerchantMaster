@@ -1432,4 +1432,99 @@ do
     hostW1:Hide()
 end
 
+---------------------------------------------------------------------------------------------------
+-- 10. R2 Fixes: SetRange same-range cache, lookupRecipeByOutput no-scan, deferred ApplyTheme
+---------------------------------------------------------------------------------------------------
+do
+    local hostR2 = CreateFrame("Frame", "MMTestBriefR2Host", UIParent)
+    hostR2:SetSize(1360, 760)
+    hostR2:Show()
+    local viewR2 = Brief.Create(hostR2, {
+        getEconKey = function() return ECON end,
+        getPlayerName = function() return "Thrall Ironfist" end,
+    })
+    viewR2:Layout(1360, 760)
+    viewR2:Show()
+    viewR2:Refresh(true)
+    local stR2 = viewR2:GetState()
+
+    -- (a) SetRange with unchanged rangeKey preserves lastRenderSig and skips redundant rebuild
+    local sigBefore = stR2.lastRenderSig
+    check(sigBefore ~= nil, "R2 Brief: initial Refresh sets lastRenderSig")
+    local ahCalls = 0
+    local origComputeAH = Brief.ComputeAHSalesSummary
+    Brief.ComputeAHSalesSummary = function(...)
+        ahCalls = ahCalls + 1
+        return origComputeAH(...)
+    end
+    viewR2:SetRange(stR2.rangeKey, true)
+    check(stR2.lastRenderSig == sigBefore, "R2 Brief: SetRange(sameRange, true) preserves lastRenderSig")
+    viewR2:Refresh(false)
+    check(ahCalls == 0, "R2 Brief: Refresh(false) after same-range SetRange skips ComputeAHSalesSummary (calls=" .. tostring(ahCalls) .. ")")
+    local nextRange = (stR2.rangeKey == "7d") and "14d" or "7d"
+    viewR2:SetRange(nextRange, true)
+    check(stR2.rangeKey == nextRange and stR2.lastRenderSig == nil,
+        "R2 Brief: SetRange(newRange, true) updates rangeKey and clears lastRenderSig")
+    viewR2:Refresh(false)
+    check(ahCalls == 1, "R2 Brief: Refresh(false) after changed SetRange recomputes once (calls=" .. tostring(ahCalls) .. ")")
+    Brief.ComputeAHSalesSummary = origComputeAH
+
+    -- (b) lookupRecipeByOutput does NOT linearly scan ns.RECIPES when ns.RECIPES_BY_OUTPUT is populated
+    local origRecs = ns.RECIPES
+    local origByOut = ns.RECIPES_BY_OUTPUT
+    local recipeIndexHits = 0
+    ns.RECIPES_BY_OUTPUT = {
+        [999111] = { spellID = 999111, outputItemID = 999111, reagents = {} },
+        [999112] = { spellID = 999112, outputItemID = 999112, reagents = {} },
+        [999113] = { spellID = 999113, outputItemID = 999113, reagents = {} },
+    }
+    ns.RECIPES = {
+        setmetatable({}, {
+            __index = function()
+                recipeIndexHits = recipeIndexHits + 1
+                return nil
+            end,
+        }),
+    }
+    local fakeSummary = {
+        craftFreq = {
+            ["item:999111"] = 30,
+            ["item:999112"] = 20,
+            ["item:999113"] = 15,
+            ["item:4304"] = 10,
+            ["item:7912"] = 5,
+        },
+    }
+    Brief.InvalidateCache()
+    Brief.ComputeReagentPriceDrops(ECON, t0, fakeSummary)
+    check(recipeIndexHits == 0,
+        "R2 Brief: lookupRecipeByOutput skips ns.RECIPES linear scan when RECIPES_BY_OUTPUT is populated (hits=" .. tostring(recipeIndexHits) .. ")")
+    ns.RECIPES = origRecs
+    ns.RECIPES_BY_OUTPUT = origByOut
+    Brief.InvalidateCache()
+
+    -- (c) Defer ApplyTheme() when hidden via state.themeDirty + OnShow flush
+    local applyCalls = 0
+    local origApplyTheme = viewR2.ApplyTheme
+    viewR2.ApplyTheme = function(self, ...)
+        applyCalls = applyCalls + 1
+        return origApplyTheme(self, ...)
+    end
+    local origMode = Theme and Theme.GetMode and Theme.GetMode() or "dark"
+    if Theme and Theme.SetMode then
+        viewR2:Hide()
+        applyCalls = 0
+        Theme.SetMode(origMode == "dark" and "light" or "dark")
+        check(applyCalls == 0 and stR2.themeDirty == true,
+            "R2 Brief: Theme mode change while hidden defers ApplyTheme (calls=" .. tostring(applyCalls) .. ", dirty=" .. tostring(stR2.themeDirty) .. ")")
+        viewR2:Show()
+        check(applyCalls == 1 and stR2.themeDirty == false,
+            "R2 Brief: OnShow flushes deferred ApplyTheme once (calls=" .. tostring(applyCalls) .. ", dirty=" .. tostring(stR2.themeDirty) .. ")")
+        Theme.SetMode(origMode)
+    end
+    viewR2.ApplyTheme = origApplyTheme
+    viewR2:Hide()
+    hostR2:Hide()
+end
+
 print("PASS dashboard_brief: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

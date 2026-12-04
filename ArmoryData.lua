@@ -8,7 +8,6 @@ local _, ns = ...
 local ArmoryData = {}
 ns.ArmoryData = ArmoryData
 
-ArmoryData.BUILD = "1.60.1.71037"
 ArmoryData.CRAFT_SUFFIX_ITEMS = { [3474] = 32, [8210] = 35, [8211] = 35, [8212] = 35, [8213] = 35, [8214] = 35, [8215] = 41, [10504] = 10, [20039] = 12, [280306] = 24, [280307] = 36, [280308] = 32, [280309] = 32, [280310] = 24, [280311] = 35, [280312] = 33, [280313] = 32 }
 
 local RAW_RPP = {
@@ -15350,9 +15349,6 @@ local function ensureEnchantsLoaded()
 	end
 	return true
 end
-
-ArmoryData.EnsureSetsLoaded = ensureSetsLoaded
-ArmoryData.EnsureEnchantsLoaded = ensureEnchantsLoaded
 
 local function decodeStep(budgetMs, syncAll)
 	if loaded then return true, 1 end

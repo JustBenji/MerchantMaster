@@ -138,7 +138,9 @@ local function anchor()
     local left,right,top,_=bounds(parent)
     local screenLeft,screenRight=bounds(UIParent)
     local scale=number(read(frame.GetEffectiveScale,frame)) or 1
-    local width,gap=WIDTH*scale,GAP*scale
+    local cardH=number(read(frame.GetHeight,frame)) or number(UI.height) or HEIGHT
+    if cardH<HEIGHT then cardH=HEIGHT end
+    local width,height,gap=WIDTH*scale,cardH*scale,GAP*scale
     local function occupied(x1,x2)
         for _,root in ipairs({UIParent,parent}) do
             if root and readable(root) and type(root.GetChildren)=="function" then
@@ -148,7 +150,7 @@ local function anchor()
                         if readable(other) and not rawequal(other,parent) and not rawequal(other,frame) and isFrameShown(other) then
                             local l,r,t,b=bounds(other)
                             -- UIParent has full-screen layout containers, not just visible docks.
-                            if l and not (l<=left and r>=right) and l<x2 and r>x1 and b<top and t>top-HEIGHT*scale then return true end
+                            if l and not (l<=left and r>=right) and l<x2 and r>x1 and b<top and t>top-height then return true end
                         end
                     end
                 end
@@ -189,7 +191,7 @@ local function render(service,stats)
     if cost and cost>0 and profit and profit>0 then
         lines[#lines+1]="Payback: " .. math.ceil(cost/profit) .. " crafts"
     end
-    lines[#lines+1]="";lines[#lines+1]="Learning cost: " .. money(service.cost)
+    lines[#lines+1]="";lines[#lines+1]="Learning cost: " .. ((cost and cost>=0) and money(cost) or "n/a")
     local note
     if not number(stats.outputItemID) then note="No sellable item output"
     elseif readable(stats.sellable) and stats.sellable==false then note="Output is not tradeable"
@@ -277,12 +279,14 @@ local function render(service,stats)
             UI.body:SetPoint("TOPLEFT", anchorEl, "BOTTOMLEFT", 0, -10)
         end
     end
+    local titleH = (UI.title and UI.title.GetStringHeight and number(read(UI.title.GetStringHeight, UI.title))) or 18
+    if titleH < 16 then titleH = 16 end
+    local pillsH = (UI.learnPill and UI.learnPill.frame) and (costWrapped and 54 or 28) or 0
+    local bodyH = (UI.body and UI.body.GetStringHeight and number(read(UI.body.GetStringHeight, UI.body))) or (#lines * 14)
+    local dynH = math.max(HEIGHT, math.ceil(27 + titleH + pillsH + 18 + bodyH + 16))
+    UI.height = dynH
     if UI.frame and UI.frame.SetHeight then
-        local titleH = (UI.title and UI.title.GetStringHeight and number(read(UI.title.GetStringHeight, UI.title))) or 18
-        if titleH < 16 then titleH = 16 end
-        local pillsH = (UI.learnPill and UI.learnPill.frame) and (costWrapped and 54 or 28) or 0
-        local bodyH = (UI.body and UI.body.GetStringHeight and number(read(UI.body.GetStringHeight, UI.body))) or (#lines * 14)
-        UI.frame:SetHeight(math.max(HEIGHT, math.ceil(27 + titleH + pillsH + 18 + bodyH + 16)))
+        UI.frame:SetHeight(dynH)
     end
 end
 function UI.Refresh()
@@ -309,7 +313,6 @@ function UI.Refresh()
     anchor();UI.frame:Show()
 end
 local function queue()
-    UI.Clear()
     if pending or not open then return end
     local token={};pending=token
     local function finish()
@@ -323,7 +326,7 @@ end
 local function attach()
     if UI.frame or not ClassTrainerFrame then return end
     local frame=CreateFrame("Frame",nil,ClassTrainerFrame)
-    UI.frame=frame;frame:SetSize(WIDTH,HEIGHT);frame:SetClampedToScreen(true)
+    UI.frame=frame;frame:SetSize(WIDTH,HEIGHT);frame:SetClampedToScreen(true);frame:Hide()
     local T=ns.Theme
     local pal=getPalette()
     if T and T.NineApple and pal then
@@ -410,12 +413,13 @@ local function attach()
         ClassTrainerFrame:HookScript("OnShow",function() open=true;queue() end)
     end
     if hooksecurefunc then
-        for _,name in ipairs({"ClassTrainerFrame_Update","SelectTrainerService","ClassTrainer_SetSelection"}) do
+        if type(_G.ClassTrainerFrame_Update)=="function" then hooksecurefunc("ClassTrainerFrame_Update",queue) end
+        for _,name in ipairs({"SelectTrainerService","ClassTrainer_SetSelection"}) do
             if type(_G[name])=="function" then hooksecurefunc(name,UI.Refresh) end
         end
     end
     if open==nil then open=ClassTrainerFrame:IsShown() end
-    queue()
+    if open then queue() end
 end
 function UI.Initialize(contextProvider)
     if UI.initialized then return end
@@ -436,7 +440,7 @@ function UI.Initialize(contextProvider)
                 (event=='NEW_RECIPE_LEARNED' or event=='SKILL_LINES_CHANGED' or event=='SPELLS_CHANGED' or event=='TRADE_SKILL_UPDATE') then
                 invalidatePending=true
             end
-            queue()
+            if open then queue() end
         end
     end)
     attach()

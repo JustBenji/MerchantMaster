@@ -604,7 +604,7 @@ local function scheduleDeferredPrune(econ)
 			if t and type(t.After) == "function" then
 				t.After(0, stepPrune)
 			else
-				stepPrune()
+				return stepPrune()
 			end
 		end
 
@@ -638,6 +638,8 @@ local function finalizeCommit(econ, meta, nowTs, partial, nextSeq)
 end
 
 local function commitMinMap(econ, minByKey, isPartial)
+	commitToken = commitToken + 1
+	rollbackActiveCommit()
 	local prices, meta = ensureEconTables(econ)
 	if not prices then return 0 end
 
@@ -681,6 +683,7 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig)
 	local nextSeq = partial and prevSeq or (highSeq + 1)
 	if not partial then meta.highSeq = nextSeq end
 
+	commitToken = commitToken + 1
 	local myCommitToken = commitToken
 	rollbackActiveCommit()
 	local commitRec = nil
@@ -733,7 +736,7 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig)
 			end
 		end
 
-		if wroteThisTick > 0 then
+		if partial and wroteThisTick > 0 then
 			bumpPricesEpoch(econ)
 			invalidateEconCache(econ)
 		end
@@ -753,7 +756,7 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig)
 		if t and type(t.After) == "function" then
 			t.After(0, stepCommit)
 		else
-			stepCommit()
+			return stepCommit()
 		end
 	end
 
@@ -1031,7 +1034,7 @@ local function startReplicateDrain()
 			if timer and type(timer.After) == "function" then
 				timer.After(0, step)
 			else
-				step()
+				return step()
 			end
 		elseif #pendingLinks > 0 then
 			awaitPendingLinks()

@@ -701,29 +701,6 @@ function H.applySmoothLine(line, thickness, r, g, b, a)
     end
 end
 
-function H.applyVerticalGradient(tex, botCol, topCol, fallbackCol)
-    if not tex then return false end
-    local br, bg, bb, ba = botCol[1] or 1, botCol[2] or 1, botCol[3] or 1, (botCol[4] ~= nil) and botCol[4] or 1
-    local tr, tg, tb, ta = topCol[1] or 1, topCol[2] or 1, topCol[3] or 1, (topCol[4] ~= nil) and topCol[4] or 1
-    if tex.SetGradient and _G.CreateColor then
-        tex:SetColorTexture(1, 1, 1, 1)
-        if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
-        local ok = pcall(tex.SetGradient, tex, "VERTICAL",
-            _G.CreateColor(br, bg, bb, ba),
-            _G.CreateColor(tr, tg, tb, ta))
-        if ok then return true end
-    elseif tex.SetGradientAlpha then
-        tex:SetColorTexture(1, 1, 1, 1)
-        if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
-        local ok = pcall(tex.SetGradientAlpha, tex, "VERTICAL", br, bg, bb, ba, tr, tg, tb, ta)
-        if ok then return true end
-    end
-    local fb = fallbackCol or topCol
-    tex:SetColorTexture(fb[1] or 1, fb[2] or 1, fb[3] or 1, (fb[4] ~= nil) and fb[4] or 1)
-    if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
-    return false
-end
-
 function H.computeNiceTicks(lo, hi, maxTicks, isMoney)
     maxTicks = H.clamp(floor(tonumber(maxTicks) or 4), 3, 4)
     lo = H.safeNum(lo, 0) or 0
@@ -832,6 +809,7 @@ function H.setSegLine(seg, parent, x1, y1, x2, y2, thickness, col, alpha)
     seg._baseCol = col
     seg._baseAlpha = a
     seg._thickness = thickness or 2.5
+    seg._isFutureDimmed = false
     if seg._isLine and seg.SetStartPoint and seg.SetEndPoint then
         H.applySmoothLine(seg, thickness or 2.5, r, g, b, a)
         seg:SetStartPoint("BOTTOMLEFT", parent, x1, y1)
@@ -2776,6 +2754,9 @@ local function setHoverSegColor(seg, r, g, b, a)
     end
 end
 
+local FUTURE_COL_LIGHT = { 0.60, 0.63, 0.68 }
+local FUTURE_COL_DARK  = { 0.50, 0.54, 0.58 }
+
 function Render.showChartHover(view, pt, px, py, col)
     local plot = view.chartCard and view.chartCard.plot
     if not (plot and pt) then return end
@@ -2787,7 +2768,7 @@ function Render.showChartHover(view, pt, px, py, col)
     local M = ns.StockPortfolioModel
     local st = M and M.GetStore(view._econ) or { chartMode = "return" }
     local isRet = (st.chartMode ~= "value")
-    local futureCol = isLight and { 0.60, 0.63, 0.68 } or { 0.50, 0.54, 0.58 }
+    local futureCol = isLight and FUTURE_COL_LIGHT or FUTURE_COL_DARK
 
     if plot.hoverLine then
         plot.hoverLine:SetColorTexture(c[1], c[2], c[3], 0.65)
@@ -2816,6 +2797,7 @@ function Render.showChartHover(view, pt, px, py, col)
     end
 
     if isRet then
+        plot._isFutureDimmed = true
         for _, bTex in ipairs(plot.bars or {}) do
             if bTex and H.shown(bTex) and bTex._baseCol then
                 local bc = bTex._baseCol
@@ -2830,16 +2812,24 @@ function Render.showChartHover(view, pt, px, py, col)
         end
         for _, seg in ipairs(plot.glowSegs or {}) do
             if seg and H.shown(seg) and seg._baseCol then
-                local sc = (seg._midX and seg._midX > px) and futureCol or seg._baseCol
-                local sa = (seg._midX and seg._midX > px) and 0.06 or (seg._baseAlpha or 0.14)
-                setHoverSegColor(seg, sc[1], sc[2], sc[3], sa)
+                local isFut = (seg._midX ~= nil and seg._midX > px)
+                if isFut ~= (seg._isFutureDimmed == true) then
+                    local sc = isFut and futureCol or seg._baseCol
+                    local sa = isFut and 0.06 or (seg._baseAlpha or 0.14)
+                    setHoverSegColor(seg, sc[1], sc[2], sc[3], sa)
+                    seg._isFutureDimmed = isFut
+                end
             end
         end
         for _, seg in ipairs(plot.curveSegs or {}) do
             if seg and H.shown(seg) and seg._baseCol then
-                local sc = (seg._midX and seg._midX > px) and futureCol or seg._baseCol
-                local sa = (seg._midX and seg._midX > px) and 0.72 or (seg._baseAlpha or 0.98)
-                setHoverSegColor(seg, sc[1], sc[2], sc[3], sa)
+                local isFut = (seg._midX ~= nil and seg._midX > px)
+                if isFut ~= (seg._isFutureDimmed == true) then
+                    local sc = isFut and futureCol or seg._baseCol
+                    local sa = isFut and 0.72 or (seg._baseAlpha or 0.98)
+                    setHoverSegColor(seg, sc[1], sc[2], sc[3], sa)
+                    seg._isFutureDimmed = isFut
+                end
             end
         end
         if plot._lastSmoothPts then
@@ -2908,26 +2898,31 @@ function Render.hideChartHover(view)
     if plot.hoverDot then plot.hoverDot:Hide() end
     if plot.hoverPillBg then plot.hoverPillBg:Hide() end
     if plot.hoverPillFs then plot.hoverPillFs:Hide() end
-    for _, bTex in ipairs(plot.bars or {}) do
-        if bTex and H.shown(bTex) and bTex._baseCol then
-            local bc = bTex._baseCol
-            bTex:SetColorTexture(bc[1], bc[2], bc[3], bTex._baseAlpha or 0.22)
+    if plot._isFutureDimmed then
+        plot._isFutureDimmed = false
+        for _, bTex in ipairs(plot.bars or {}) do
+            if bTex and H.shown(bTex) and bTex._baseCol then
+                local bc = bTex._baseCol
+                bTex:SetColorTexture(bc[1], bc[2], bc[3], bTex._baseAlpha or 0.22)
+            end
         end
-    end
-    for _, seg in ipairs(plot.glowSegs or {}) do
-        if seg and H.shown(seg) and seg._baseCol then
-            local sc = seg._baseCol
-            setHoverSegColor(seg, sc[1], sc[2], sc[3], seg._baseAlpha or 0.14)
+        for _, seg in ipairs(plot.glowSegs or {}) do
+            if seg and seg._isFutureDimmed and seg._baseCol then
+                local sc = seg._baseCol
+                setHoverSegColor(seg, sc[1], sc[2], sc[3], seg._baseAlpha or 0.14)
+                seg._isFutureDimmed = false
+            end
         end
-    end
-    for _, seg in ipairs(plot.curveSegs or {}) do
-        if seg and H.shown(seg) and seg._baseCol then
-            local sc = seg._baseCol
-            setHoverSegColor(seg, sc[1], sc[2], sc[3], seg._baseAlpha or 0.98)
+        for _, seg in ipairs(plot.curveSegs or {}) do
+            if seg and seg._isFutureDimmed and seg._baseCol then
+                local sc = seg._baseCol
+                setHoverSegColor(seg, sc[1], sc[2], sc[3], seg._baseAlpha or 0.98)
+                seg._isFutureDimmed = false
+            end
         end
-    end
-    if plot._lastRenderMode == "return" then
-        H.updateAreaFillHoverTint(plot, nil, nil)
+        if plot._lastRenderMode == "return" then
+            H.updateAreaFillHoverTint(plot, nil, nil)
+        end
     end
     H.hideTooltip()
 end
@@ -3152,6 +3147,8 @@ function Render.paintChart(view)
     local lossCol = pal.accentRed or { 0.95, 0.35, 0.35, 1 }
     local valCol = isLight and { 0.04, 0.52, 0.80, 1 } or (pal.accentBlue or { 0.16, 0.70, 0.96, 1 })
     local plot = card.plot
+    Render.hideChartHover(view)
+    plot._isFutureDimmed = false
     plot._lastSmoothPts = nil
     plot._lastRenderMode = isRet and "return" or "value"
 
@@ -3175,7 +3172,6 @@ function Render.paintChart(view)
         for _, xfs in ipairs(plot.xLabels or {}) do xfs:Hide() end
         for _, h in ipairs(plot.hits or {}) do h:Hide() end
         if plot.zeroLine then plot.zeroLine:Hide() end
-        Render.hideChartHover(view)
         if plot.emptyBox then
             if plot.emptyBox.fs then
                 plot.emptyBox.fs:SetText(hasClosedOnly
@@ -3653,9 +3649,23 @@ function Render.paintInsightFocus(view, row)
         if tb.SetActive then tb:SetActive(tf == k) end
     end
 
-    local cut = (view._snapshot and view._snapshot.applyAHCut ~= false)
-    local series = M.BuildItemFocusSeries(row, view._econ, tf, cut)
-    view._focusSeries = series
+    local snap = view._snapshot
+    local cut = (snap and snap.applyAHCut ~= false)
+    local focusCacheKey = tostring(row.itemID)
+        .. "|" .. tostring(view._econ or "")
+        .. "|" .. tostring(tf)
+        .. "|" .. (cut and "1" or "0")
+        .. "|" .. tostring(row.gak or "")
+        .. "|" .. tostring(row.ahUnit or "")
+    local series
+    if view._focusSeries and view._focusSeriesSnap == snap and view._focusSeriesKey == focusCacheKey then
+        series = view._focusSeries
+    else
+        series = M.BuildItemFocusSeries(row, view._econ, tf, cut)
+        view._focusSeries = series
+        view._focusSeriesSnap = snap
+        view._focusSeriesKey = focusCacheKey
+    end
 
     card.focusIcon:SetTexture(row.icon or ns.QUESTION_ICON or 134400)
     card.focusTitleFs:SetText(tostring(row.name or ("Item #" .. tostring(row.itemID))))
@@ -3899,13 +3909,21 @@ function Render.paintRowsOnly(view)
         local rf = hc.rows[i]
         local row = (i <= cap) and filtered[off + i] or nil
         rf._row = row
-        rf.data = row and {
-            itemID = row.itemID,
-            outputItemID = row.itemID,
-            name = row.name,
-            icon = row.icon,
-            unitAH = row.ahUnit,
-        } or nil
+        if row then
+            local qd = rf._quickLookData
+            if not qd then
+                qd = {}
+                rf._quickLookData = qd
+            end
+            qd.itemID = row.itemID
+            qd.outputItemID = row.itemID
+            qd.name = row.name
+            qd.icon = row.icon
+            qd.unitAH = row.ahUnit
+            rf.data = qd
+        else
+            rf.data = nil
+        end
         if row then
             rf:Show()
             if rf.valTop then rf.valTop:SetWidth(valW) end
@@ -4281,6 +4299,8 @@ function SP.Create(parent, ctx)
     view._selectedItemID = nil
     view._focusTimeframe = "7d"
     view._focusSeries = nil
+    view._focusSeriesSnap = nil
+    view._focusSeriesKey = nil
     view._pickerScope = "portfolio"
     view._pickerSearch = ""
     view._pickerOffset = 0
@@ -4424,6 +4444,9 @@ function SP.Invalidate()
     if view then
         view._dirty = true
         view._pickerRawCache = {}
+        view._focusSeries = nil
+        view._focusSeriesSnap = nil
+        view._focusSeriesKey = nil
     end
 end
 
@@ -4512,9 +4535,9 @@ function SP.Layout(width, height)
         local gap = (w >= 720) and C.COL_GAP or 8
         local leftW
         if w >= 720 then
-            leftW = H.clamp(floor((w - gap) * 0.55), 390, w - gap - 320)
+            leftW = H.clamp(floor((w - gap) * 0.55), 392, max(392, w - gap - 320))
         else
-            leftW = floor((w - gap) * 0.55)
+            leftW = max(392, floor((w - gap) * 0.55))
         end
         local rightW = w - gap - leftW
         view._leftColW = leftW

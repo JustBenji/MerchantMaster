@@ -1083,6 +1083,9 @@ local function portfolio(f,from,to,seriesOnly)
             end
         end
     end
+    if seriesOnly and next(rawCharSet)==nil then
+        return {series={},latestTotal=0,latestGold=0,latestItems=0,latestListed=0,firstTotal=0}
+    end
     local chars,charSnaps,aliasToCanon=resolveCanonicalPortfolioChars(rawCharSet,f)
     local transitByChar=includeTransit and collectInternalTransit(f,aliasToCanon) or {}
     local function charRawMailGold(canon)
@@ -1348,37 +1351,65 @@ local function overview(f,from,to)
     local trackEst=(f.knownCostOnly~=false)
     local activityByDay,activityStats,activityDaySet={},{},{}
     local activeCandidates,nTop={},0
+    local nowTs=nowSec()
+    local todayKey=Store.DayKey(nowTs)
+    local prevProfit,prevSales,prevPurchases=0,0,0
+    local prevFrom,prevTo
+    if not isAllRange then
+        local toTs0=parseDayNoon(to,nowTs)
+        local fromTs0=parseDayNoon(from,nowTs)
+        local days0=max(1,floor((toTs0-fromTs0+43200)/86400)+1)
+        prevTo=shiftDayKey(from,-1,fromTs0)
+        prevFrom=shiftDayKey(prevTo,-(days0-1),fromTs0)
+    end
+    local dayHasSummary,dayHasDepLoss={},{}
     for day,chars in next,dayStatsTbl do
         if type(chars)=="table" then
+            local inRange=isAllRange or (day>=from and day<=to)
+            local inPrev=(not isAllRange) and (day>=prevFrom and day<=prevTo)
             local selected=false
-            if unrestrictedChars then
-                for _,ds in next,chars do if type(ds)=="table" and next(ds) then selected=true; break end end
+            local p,sales,buys,deposits,adj=0,0,0,0,0
+            local pp,ps,pb=0,0,0
+            if unrestricted then
+                for _,ds in next,chars do
+                    if type(ds)=="table" then
+                        if not selected and next(ds) then selected=true end
+                        if inRange then
+                            p=p+(ds.profitDelta or 0); sales=sales+(ds.salesGross or 0); buys=buys+(ds.buySpent or 0); deposits=deposits+(ds.depLost or 0); adj=adj+(ds.adjustTotal or 0)
+                        end
+                        if inPrev then
+                            pp=pp+(ds.profitDelta or 0); ps=ps+(ds.salesGross or 0); pb=pb+(ds.buySpent or 0)
+                        end
+                    end
+                end
             else
-                for char,ds in next,chars do if selectedChar(char,f) and type(ds)=="table" and next(ds) then selected=true; break end end
+                for char,ds in next,chars do
+                    if type(ds)=="table" and selectedChar(char,f) then
+                        if not selected and next(ds) then selected=true end
+                        if inRange then
+                            p=p+(ds.profitDelta or 0); sales=sales+(ds.salesGross or 0); buys=buys+(ds.buySpent or 0); deposits=deposits+(ds.depLost or 0); adj=adj+(ds.adjustTotal or 0)
+                        end
+                        if inPrev then
+                            pp=pp+(ds.profitDelta or 0); ps=ps+(ds.salesGross or 0); pb=pb+(ds.buySpent or 0)
+                        end
+                    end
+                end
             end
             if selected and (nTop<7 or day>activeCandidates[nTop]) then
                 local i=min(nTop+1,7)
                 while i>1 and day>activeCandidates[i-1] do activeCandidates[i]=activeCandidates[i-1]; i=i-1 end
                 activeCandidates[i]=day; nTop=min(nTop+1,7)
             end
-            local inRange = isAllRange or (day>=from and day<=to)
             if not rollTbl[day] then
                 if not minRollDay or day<minRollDay then minRollDay=day end
-                if inRange then
-                    local p,sales,buys,deposits,adj=0,0,0,0,0
-                    if unrestricted then
-                        for _,ds in next,chars do if type(ds)=="table" then p=p+(ds.profitDelta or 0); sales=sales+(ds.salesGross or 0); buys=buys+(ds.buySpent or 0); deposits=deposits+(ds.depLost or 0); adj=adj+(ds.adjustTotal or 0) end end
-                    else
-                        for char,ds in next,chars do if type(ds)=="table" and selectedChar(char,f) then p=p+(ds.profitDelta or 0); sales=sales+(ds.salesGross or 0); buys=buys+(ds.buySpent or 0); deposits=deposits+(ds.depLost or 0); adj=adj+(ds.adjustTotal or 0) end end
-                    end
-                    daily[day]=p; k.profit=k.profit+p; k.sales=k.sales+sales; k.purchases=k.purchases+buys; k.depLost=k.depLost+deposits; k.unexplained=k.unexplained+adj
-                end
-            elseif inRange and isAllRange then
-                if unrestrictedChars then
-                    for _,ds in next,chars do if type(ds)=="table" and ds.adjustTotal then k.unexplained=k.unexplained+ds.adjustTotal end end
-                else
-                    for char,ds in next,chars do if type(ds)=="table" and ds.adjustTotal and selectedChar(char,f) then k.unexplained=k.unexplained+ds.adjustTotal end end
-                end
+            end
+            if inRange then
+                dayHasSummary[day]=true
+                if deposits~=0 then dayHasDepLoss[day]=true end
+                daily[day]=p; k.profit=k.profit+p; k.sales=k.sales+sales; k.purchases=k.purchases+buys; k.depLost=k.depLost+deposits; k.unexplained=k.unexplained+adj
+            end
+            if inPrev then
+                prevProfit=prevProfit+pp; prevSales=prevSales+ps; prevPurchases=prevPurchases+pb
             end
         end
     end
@@ -1396,15 +1427,8 @@ local function overview(f,from,to)
             local acts=activityDaySet[day] and activityByDay[day] or nil
             local inRange=isAllRange or (day>=from and day<=to)
             if inRange then
-                local p,sales,buys,deposits=0,0,0,0
-                local summary=dayStatsTbl[day]
-                if type(summary)=="table" then
-                    if unrestricted then
-                        for _,ds in next,summary do if type(ds)=="table" then p=p+(ds.profitDelta or 0); sales=sales+(ds.salesGross or 0); buys=buys+(ds.buySpent or 0); deposits=deposits+(ds.depLost or 0) end end
-                    else
-                        for char,ds in next,summary do if type(ds)=="table" and selectedChar(char,f) then p=p+(ds.profitDelta or 0); sales=sales+(ds.salesGross or 0); buys=buys+(ds.buySpent or 0); deposits=deposits+(ds.depLost or 0) end end
-                    end
-                    local noDepositLoss=(deposits==0)
+                if dayHasSummary[day] then
+                    local noDepositLoss=(not dayHasDepLoss[day])
                     if trackEst then
                         for ck,items in next,econs do if type(items)=="table" and (unrestricted or selectedChar(ck,f)) then
                             local a=acts and acts[ck]
@@ -1520,6 +1544,7 @@ local function overview(f,from,to)
                         end end
                     end
                 else
+                    local p,sales,buys,deposits=0,0,0,0
                     for ck,items in next,econs do if type(items)=="table" and (unrestricted or selectedChar(ck,f)) then
                         local a=acts and acts[ck]
                         for id,r in next,items do
@@ -1544,8 +1569,8 @@ local function overview(f,from,to)
                             end
                         end
                     end end
+                    daily[day]=p; k.profit=k.profit+p; k.sales=k.sales+sales; k.purchases=k.purchases+buys; k.depLost=k.depLost+deposits
                 end
-                daily[day]=p; k.profit=k.profit+p; k.sales=k.sales+sales; k.purchases=k.purchases+buys; k.depLost=k.depLost+deposits
             elseif acts then
                 for ck,items in next,econs do local a=acts[ck]; if a and type(items)=="table" and (unrestrictedChars or selectedChar(ck,f)) then
                     for _,r in next,items do
@@ -1626,8 +1651,6 @@ local function overview(f,from,to)
     end
     local topSaleItem=topSaleItemID and {itemID=topSaleItemID,name=Model.ItemName(topSaleItemID),icon=Model.ItemIcon(topSaleItemID),total=topSaleItemTotal} or nil
     local topBuyItem=topBuyItemID and {itemID=topBuyItemID,name=Model.ItemName(topBuyItemID),icon=Model.ItemIcon(topBuyItemID),total=topBuyItemTotal} or nil
-    local nowTs=nowSec()
-    local todayKey=Store.DayKey(nowTs)
     if f.period=="all" then
         from=minRollDay or todayKey
         to=todayKey
@@ -1635,9 +1658,6 @@ local function overview(f,from,to)
     local toTs=parseDayNoon(to,nowTs)
     local fromTs=parseDayNoon(from,nowTs)
     local daysInPeriod=max(1,floor((toTs-fromTs+43200)/86400)+1)
-    local prevTo=shiftDayKey(from,-1,fromTs)
-    local prevFrom=shiftDayKey(prevTo,-(daysInPeriod-1),fromTs)
-    local prevProfit,prevSales,prevPurchases=0,0,0
     local function snapshotGoldDelta(char,day)
         local snaps=snapsTbl and type(snapsTbl[char])=="table" and snapsTbl[char] or nil
         local current=snaps and type(snaps[day])=="table" and snaps[day] or nil
@@ -1647,28 +1667,12 @@ local function overview(f,from,to)
         if not previous or previous.gold==nil then return nil end
         return (tonumber(current.gold) or 0)-(tonumber(previous.gold) or 0)
     end
-    if isAllRange then
-        for day,dayActivity in next,activityByDay do
-            local chars=dayStatsTbl[day]
-            local statsDay=activityStats[day]
-            for char,a in next,dayActivity do
-                local ds=(statsDay and statsDay[char]) or (type(chars)=="table" and chars[char] or nil)
-                a.netGold=type(ds)=="table" and tonumber(ds.goldDelta) or snapshotGoldDelta(char,day)
-            end
-        end
-    else
-        for day,chars in next,dayStatsTbl do
-            if type(chars)=="table" then
-                if unrestrictedChars then
-                    if day>=from and day<=to then for _,ds in next,chars do if type(ds)=="table" then k.unexplained=k.unexplained+(ds.adjustTotal or 0) end end end
-                    if day>=prevFrom and day<=prevTo then for _,ds in next,chars do if type(ds)=="table" then prevProfit=prevProfit+(ds.profitDelta or 0); prevSales=prevSales+(ds.salesGross or 0); prevPurchases=prevPurchases+(ds.buySpent or 0) end end end
-                else
-                    if day>=from and day<=to then for char,ds in next,chars do if type(ds)=="table" and selectedChar(char,f) then k.unexplained=k.unexplained+(ds.adjustTotal or 0) end end end
-                    if day>=prevFrom and day<=prevTo then for char,ds in next,chars do if type(ds)=="table" and selectedChar(char,f) then prevProfit=prevProfit+(ds.profitDelta or 0); prevSales=prevSales+(ds.salesGross or 0); prevPurchases=prevPurchases+(ds.buySpent or 0) end end end
-                end
-                local dayActivity=activityByDay[day]
-                if dayActivity then for char,a in next,dayActivity do local ds=(activityStats[day] or {})[char] or chars[char]; a.netGold=type(ds)=="table" and tonumber(ds.goldDelta) or snapshotGoldDelta(char,day) end end
-            end
+    for day,dayActivity in next,activityByDay do
+        local chars=dayStatsTbl[day]
+        local statsDay=activityStats[day]
+        for char,a in next,dayActivity do
+            local ds=(statsDay and statsDay[char]) or (type(chars)=="table" and chars[char] or nil)
+            a.netGold=type(ds)=="table" and tonumber(ds.goldDelta) or snapshotGoldDelta(char,day)
         end
     end
     k.daysInPeriod=daysInPeriod; k.avgDailyProfit=k.profit/daysInPeriod; k.avgDailySales=k.sales/daysInPeriod; k.avgDailyPurchases=k.purchases/daysInPeriod
@@ -1853,6 +1857,7 @@ local function investments(f,from,to)
     return {pushes=pushes,recipes=recipes}
 end
 local cache,cacheOrder={},{}; local ledgerCache,ledgerCacheOrder={},{}
+local pendingServicesCache=nil
 function Model.Invalidate(kind)
     if kind=="snapshot" or kind=="writs" then
         for sig,value in pairs(cache) do if value._view~="items" then cache[sig]=nil end end
@@ -1865,7 +1870,7 @@ function Model.Invalidate(kind)
         return
     end
     Model.generation=Model.generation+1
-    cache={}; cacheOrder={}; ledgerCache={}; ledgerCacheOrder={}
+    cache={}; cacheOrder={}; ledgerCache={}; ledgerCacheOrder={}; pendingServicesCache=nil
 end
 local function filterSetKey(value)
     if type(value)~="table" then return tostring(value or "") end
@@ -2679,7 +2684,7 @@ function Model.GetPriceSource(sourceKey,itemID,filters)
     if not filters or next(filters)==nil then local _,econ=Store.CurrentCharAndEcon(); filters={char="all",econ=econ,period="all"} end
     local s=Model.GetItemStats(itemID,filters); if not s then return nil end
     local key=strlower(tostring(sourceKey or "")):gsub("[^a-z]","")
-    local fields={avgsell="avgSell",minsell="minSell",maxsell="maxSell",avgbuy="avgBuy",smartavgbuy="smartAvgBuy",curbasis="curBasis",minbuy="minBuy",maxbuy="maxBuy",salerate="saleRate",numexpires="expSinceSale"}
+    local fields={avgsell="avgSell",minsell="minSell",maxsell="maxSell",avgbuy="avgBuy",smartavgbuy="smartAvgBuy",curbasis="curBasis",minbuy="minBuy",maxbuy="maxBuy",avgprofit="avgProfit",salerate="saleRate",numexpires="expSinceSale"}
     local field=fields[key]; if not field then return nil end
     local value=s[field]
     if key=="salerate" and value~=nil then return floor(value*100+0.5) end
@@ -2962,6 +2967,7 @@ do
     end
 
     function Model.FindPendingServices(opts)
+        local isDefaultOpts = (opts == nil or next(opts) == nil)
         opts = opts or {}
         local d = db()
         local days = tonumber(opts.days) or 14
@@ -2972,6 +2978,13 @@ do
         local prunedBefore = d.prunedBefore
         if type(prunedBefore) == "string" and prunedBefore ~= "" and fromDay < prunedBefore then
             fromDay = prunedBefore
+        end
+        local cacheKey
+        if isDefaultOpts then
+            cacheKey = tostring(Store.version or 0) .. "|" .. tostring(Model.generation or 0) .. "|" .. tostring(toDay) .. "|" .. tostring(fromDay) .. "|" .. tostring(prunedBefore or "")
+            if pendingServicesCache and pendingServicesCache.db == d and pendingServicesCache.key == cacheKey then
+                return pendingServicesCache.result
+            end
         end
 
         local ownByEcon, firstWordByEcon = buildOwnCharsByEcon(d)
@@ -3315,6 +3328,9 @@ do
             if a.latestTime ~= b.latestTime then return a.latestTime > b.latestTime end
             return a.sig < b.sig
         end)
+        if cacheKey then
+            pendingServicesCache = { db = d, key = cacheKey, result = candidates }
+        end
         return candidates
     end
 end

@@ -657,5 +657,27 @@ do
     }, 1200, 730)
     check(gotW == 1200 and gotH == 540 and plotSetSizes == 0,
         'Wave1: LayoutAnalytics delegates immediately to ui.Layout with ui.content height without touching chart.plot')
+
+    -- Wave 2: Collapsed SetMinimumWidth widens only when below effective minWidth and skips redundant ApplyFull/Schedule when already wide enough
+    local db4 = { width = 1140, height = 730, scale = 1 }
+    local p4 = F.widget(UIParent)
+    local setSize4, sched4 = 0, 0
+    local origSet4 = p4.SetSize
+    function p4:SetSize(w, h) setSize4 = setSize4 + 1; return origSet4(self, w, h) end
+    local c4 = ns.Window.Attach(p4, nil, nil, { getWindowDB = function() return db4 end })
+    local origSched4 = c4.Schedule
+    function c4:Schedule() sched4 = sched4 + 1; return origSched4(self) end
+    c4:SetMinWidthAdjustment(-180, true)
+    c4:ApplyFull()
+    check(c4:GetMinimumWidth() == 1140 and p4.width == 1140, 'Wave2: collapsed ApplyFull honors 1140 minWidth')
+    setSize4, sched4 = 0, 0
+    c4:SetMinimumWidth(1600)
+    check(c4:GetMinimumWidth() == 1420 and p4.width == 1420 and setSize4 == 1 and sched4 == 1,
+        'Wave2: collapsed SetMinimumWidth(1600) widens 1140 -> 1420 once')
+    c4:SetSize(1660, 730)
+    setSize4, sched4 = 0, 0
+    c4:SetMinimumWidth(1320)
+    check(c4:GetMinimumWidth() == 1140 and p4.width == 1660 and setSize4 == 0 and sched4 == 0,
+        'Wave2: lowering SetMinimumWidth(1320) while wide (1660) updates minWidth without redundant ApplyFull/Schedule')
 end
 print('WP5 window: '..F.count..' assertions, 0 failures')

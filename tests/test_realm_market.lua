@@ -801,4 +801,241 @@ do
 	check(sawNoActivity and not sawFakeSales, "Zero-activity (0/0) Cycle hour tooltip shows 'No AH Activity' instead of 'Real Sales Leading'")
 end
 
+-- 8. Wave 2 fixes: separate pill/glass_r8 NineApple surfaces, disabled zoom motion scripts,
+--    lazy slice projection cache, dedicated Views 2 & 5 pair containers, malformed MACRO guards,
+--    Cycle new-only tooltip, narrow cmpTable/KPI/pill layout clamping, and dead-code removal.
+do
+	-- Restore clean 48h multi-segment payload
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, macroBody)
+	Model.InvalidateCache()
+	rmView:Refresh(true)
+
+	-- 8a. Pill button live skin switch uses separate 3-slice _pillSurfStd and 9-slice _pillSurfCustom without mutating textures
+	if Theme and Theme.SetSkin then
+		Theme.SetSkin("standard", true)
+		local vb = rmView._viewBtns[1]
+		check(vb._pillSurfStd ~= nil and vb._pillSurfStd.kind == "pill", "Standard pill button creates _pillSurfStd (pill)")
+		check(vb._pillSurfStd.fill and #vb._pillSurfStd.fill.pieces == 3, "_pillSurfStd fill is 3-slice")
+		local stdFillTexBefore = vb._pillSurfStd.fill.pieces[1]:GetTexture()
+
+		Theme.SetSkin("goblin", true)
+		check(vb._pillSurfCustom ~= nil and vb._pillSurfCustom.kind == "glass_r8", "Custom skin lazily creates _pillSurfCustom (glass_r8)")
+		check(vb._pillSurfCustom.fill and #vb._pillSurfCustom.fill.pieces == 9, "_pillSurfCustom fill is 9-slice")
+		local customFillTexBefore = vb._pillSurfCustom.fill.pieces[1]:GetTexture()
+		check(not vb._pillSurfStd.fill.pieces[1]:IsShown(), "Custom skin hides _pillSurfStd pieces via SetShown(false)")
+		check(vb._pillSurfCustom.fill.pieces[1]:IsShown(), "Custom skin shows _pillSurfCustom pieces via SetShown(true)")
+		check(vb._pillSurfStd.fill.pieces[1]:GetTexture() == stdFillTexBefore,
+			"Switching to custom skin does NOT mutate _pillSurfStd texture")
+
+		Theme.SetSkin("standard", true)
+		check(vb._pillSurfStd.fill.pieces[1]:IsShown(), "Returning to standard skin shows _pillSurfStd")
+		check(not vb._pillSurfCustom.fill.pieces[1]:IsShown(), "Returning to standard skin hides _pillSurfCustom")
+		check(vb._pillSurfCustom.fill.pieces[1]:GetTexture() == customFillTexBefore,
+			"Switching back to standard skin does NOT mutate _pillSurfCustom texture")
+	end
+
+	-- 8b. SetMotionScriptsWhileDisabled(true) on zoomBtns & SetWordWrap(false) on KPI FontStrings
+	do
+		local origCF = _G.CreateFrame
+		_G.CreateFrame = function(ft, nm, par, ...)
+			local f = origCF(ft, nm, par, ...)
+			if ft == "Button" then
+				function f:SetMotionScriptsWhileDisabled(v) self._motionWhileDisabled = (v == true) end
+			end
+			local origCFS = f.CreateFontString
+			f.CreateFontString = function(self, ...)
+				local fs = origCFS(self, ...)
+				local origWW = fs.SetWordWrap
+				fs.SetWordWrap = function(s, v)
+					s._wordWrap = (v == true)
+					if origWW then return origWW(s, v) end
+				end
+				return fs
+			end
+			return f
+		end
+		local spyParent = origCF("Frame", nil, UIParent)
+		spyParent:SetSize(880, 580)
+		local spyView = RMUI.Create(spyParent, { app = app })
+		_G.CreateFrame = origCF
+		for _, zDef in ipairs(Model.ZOOMS) do
+			local zb = spyView._zoomBtns[zDef.key]
+			check(zb and zb._motionWhileDisabled == true,
+				"zoomBtn " .. zDef.key .. " calls SetMotionScriptsWhileDisabled(true) for disabled tooltip")
+		end
+		for i = 1, 4 do
+			local k = spyView._kpis[i]
+			check(k.titleFs._wordWrap == false and k.valFs._wordWrap == false and k.subFs._wordWrap == false,
+				"KPI #" .. i .. " titleFs/valFs/subFs disable word wrap")
+		end
+		spyView:Hide()
+	end
+
+	-- 8c. Lazy derived projections cached on slice + dedicated pair containers for Views 1, 2, 5
+	rmView:SelectSegment("herbs")
+	rmView:SelectZoom("7d")
+	rmView:SelectView("studio")
+	rmView:SelectView("cycle")
+	rmView:SelectView("deck")
+	rmView:SelectView("inversion")
+	local slCached = Model.GetSlice("herbs", "7d", econ)
+	check(type(slCached._normLots) == "table" and #slCached._normLots == nPts, "sl._normLots lazily cached on slice")
+	check(type(slCached._actPts) == "table" and #slCached._actPts == nPts, "sl._actPts lazily cached on slice")
+	check(type(slCached._lotPts) == "table" and #slCached._lotPts == nPts, "sl._lotPts lazily cached on slice")
+	check(type(slCached._velPts) == "table" and #slCached._velPts == nPts, "sl._velPts lazily cached on slice")
+	check(type(slCached._invPts) == "table" and #slCached._invPts == nPts, "sl._invPts lazily cached on slice")
+	check(type(slCached._moodBars) == "table" and #slCached._moodBars == nPts, "sl._moodBars lazily cached on slice")
+	check(rmView._studioTop ~= rmView._cycleTop and rmView._cycleTop ~= rmView._invTop and rmView._studioTop ~= rmView._invTop,
+		"Views 1 (studio), 2 (cycle), and 5 (inversion) use dedicated top/bottom pair containers")
+
+	local studioCalls, cycleCalls, invCalls = 0, 0, 0
+	local oStudio, oCycle, oInv = rmView._studioTop.SetData, rmView._cycleTop.SetData, rmView._invTop.SetData
+	rmView._studioTop.SetData = function(...) studioCalls = studioCalls + 1; return oStudio(...) end
+	rmView._cycleTop.SetData = function(...) cycleCalls = cycleCalls + 1; return oCycle(...) end
+	rmView._invTop.SetData = function(...) invCalls = invCalls + 1; return oInv(...) end
+	rmView:SelectView("studio")
+	rmView:SelectView("cycle")
+	rmView:SelectView("inversion")
+	rmView:SelectView("studio")
+	rmView._studioTop.SetData, rmView._cycleTop.SetData, rmView._invTop.SetData = oStudio, oCycle, oInv
+	check(studioCalls == 0 and cycleCalls == 0 and invCalls == 0,
+		string.format("Dedicated pair containers skip redundant SetData across studio/cycle/inversion switches (%d,%d,%d)", studioCalls, cycleCalls, invCalls))
+
+	-- 8d. Malformed MACRO guard in GetDeepAnalysisMacroSummary & GetSlice clamped to math.min(#tsArr, #idx10Arr)
+	local noIdxMacro2 = "return {v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",latestTs=" .. tostring(tsArr[nPts])
+		.. ",windowDays=30,ts={" .. table.concat(tsArr, ",") .. "},segs={\"all\"},d={all={cur={idx10=1000}}}}"
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=0,heatmapCount=0,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, noIdxMacro2)
+	Model.InvalidateCache()
+	local daBad = Model.GetDeepAnalysisMacroSummary(22786, econ)
+	check(daBad.hasData == false, "GetDeepAnalysisMacroSummary returns hasData=false when MACRO missing idx10")
+
+	local badTypeMacro = "return {v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",latestTs=" .. tostring(tsArr[nPts])
+		.. ",windowDays=30,ts={" .. table.concat(tsArr, ",") .. "},segs={\"all\"},d={herbs=\"bad\",all=\"bad\"}}"
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=0,heatmapCount=0,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, badTypeMacro)
+	Model.InvalidateCache()
+	local daBadType = Model.GetDeepAnalysisMacroSummary(22786, econ)
+	check(daBadType.hasData == false, "GetDeepAnalysisMacroSummary guards non-table segData cleanly")
+
+	-- Short idx10 array (#tsArr=48, #idx10Arr=12) clamped strictly to 12 points without synthesizing 100.0 tail
+	local shortIdx, shortLots = {}, {}
+	for i = 1, 12 do shortIdx[i] = tostring(1100 + i * 5); shortLots[i] = "500" end
+	local shortMacro = "return {v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",latestTs=" .. tostring(tsArr[nPts])
+		.. ",windowDays=30,ts={" .. table.concat(tsArr, ",") .. "},segs={\"all\"},d={all={cur={idx10=1160,lots=500},idx10={"
+		.. table.concat(shortIdx, ",") .. "},lots={" .. table.concat(shortLots, ",") .. "}}}}"
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=10,heatmapCount=0,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, shortMacro)
+	Model.InvalidateCache()
+	local slClamped7d = Model.GetSlice("all", "7d", econ)
+	local slClamped24h = Model.GetSlice("all", "24h", econ)
+	check(#slClamped7d.points == 12 and #slClamped24h.points == 12,
+		string.format("GetSlice clamps to math.min(#tsArr, #idx10Arr)=12 across 7d/24h (got %d/%d)", #slClamped7d.points, #slClamped24h.points))
+
+	-- 8e. Cycle tooltip when newVal > 0, sold=0, canc=0, exp=0 renders "New Listings Only" instead of "No AH Activity"
+	local nOnlyTs, nOnlyIdx, nOnlyNew, nOnlyZero = {}, {}, {}, {}
+	for i = 1, 24 do
+		nOnlyTs[i] = tostring(baseTs + (i - 1) * 3600)
+		nOnlyIdx[i] = "1000"
+		nOnlyNew[i] = "15"
+		nOnlyZero[i] = "0"
+	end
+	local newOnlyMacro = string.format(
+		"return {v=3,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,lots=15,vel=0,act=15,mood1000=0,mLbl=\"Balanced\",mov=0},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
+		nOnlyTs[24], nOnlyTs[24], table.concat(nOnlyTs, ","),
+		table.concat(nOnlyIdx, ","), table.concat(nOnlyIdx, ","), table.concat(nOnlyIdx, ","),
+		table.concat(nOnlyNew, ","), table.concat(nOnlyNew, ","), table.concat(nOnlyNew, ","),
+		table.concat(nOnlyZero, ","), table.concat(nOnlyNew, ","), table.concat(nOnlyZero, ","),
+		table.concat(nOnlyZero, ","), table.concat(nOnlyZero, ","), table.concat(nOnlyNew, ","),
+		table.concat(nOnlyZero, ","), table.concat(nOnlyZero, ",")
+	)
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. nOnlyTs[24] .. ",itemCount=10,heatmapCount=0,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, newOnlyMacro)
+	Model.InvalidateCache()
+	rmView:SelectSegment("all")
+	rmView:SelectView("cycle")
+	rmView:Refresh(true)
+	local newOnlyBars = rmView._cycleBot._lastBars or {}
+	check(#newOnlyBars == 24 and newOnlyBars[1].flowState == "new_only",
+		"Cycle hour with newVal>0 and 0 sold/canc/exp tagged flowState='new_only'")
+	local noHit = rmView._cycleBot._hits and rmView._cycleBot._hits[1]
+	withTooltipSpy(function()
+		noHit:GetScript("OnEnter")(noHit)
+		noHit:GetScript("OnLeave")(noHit)
+	end)
+	local sawNewOnly, sawBadNoAct = false, false
+	for _, r in ipairs(tipSpy.rows) do
+		if type(r.r) == "string" and r.r:find("New Listings Only", 1, true) then sawNewOnly = true end
+		if type(r.r) == "string" and r.r:find("No AH Activity", 1, true) then sawBadNoAct = true end
+	end
+	check(sawNewOnly and not sawBadNoAct, "New-only Cycle hour tooltip displays 'New Listings Only' instead of 'No AH Activity'")
+
+	-- Restore 48h multi-segment payload for layout & dead-code checks
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, macroBody)
+	Model.InvalidateCache()
+	rmView:Refresh(true)
+
+	-- 8f. KPI #4 exact remainder width, narrow cmpTable scaling, and pill label width clamping
+	rmView:SelectView("compare")
+	rmView:Layout(881, 580, true)
+	local k1W = rmView._kpis[1]:GetWidth()
+	local k4W = rmView._kpis[4]:GetWidth()
+	check(3 * (k1W + 6) + k4W == 881,
+		string.format("kpis[4] absorbs exact remainder width at w=881 (3*(%d+6)+%d=%d)", k1W, k4W, 3 * (k1W + 6) + k4W))
+
+	for _, dims in ipairs({ { 500, 480 }, { 600, 420 } }) do
+		local nw, nh = dims[1], dims[2]
+		rmView:Layout(nw, nh, true)
+		local hdrSum = 0
+		for _, hfs in ipairs(rmView._cmpHdrCells or {}) do
+			hdrSum = hdrSum + (hfs:GetWidth() or 0)
+		end
+		check(hdrSum <= (nw - 24),
+			string.format("Narrow w=%d cmpTable columns fit inside innerW (%d <= %d)", nw, hdrSum, nw - 24))
+		local bodyH = math.max(160, nh - 132)
+		local cmpTotalH = (rmView._cmpLine:GetHeight() or 0) + 6 + (rmView._cmpTable:GetHeight() or 0)
+		check(cmpTotalH <= bodyH,
+			string.format("Narrow %dx%d cmpLine+cmpTable fit inside bodyH (%d <= %d)", nw, nh, cmpTotalH, bodyH))
+	end
+
+	for _, rw in ipairs({ 500, 720, 1136, 1140 }) do
+		rmView:Layout(rw, 580, true)
+		for _, b in ipairs(rmView._viewBtns) do
+			check((b.fs:GetWidth() or 0) <= (b:GetWidth() or 0) - 8,
+				string.format("View pill fs clamped at w=%d (%d <= %d)", rw, b.fs:GetWidth() or 0, (b:GetWidth() or 0) - 8))
+		end
+		for _, b in ipairs(rmView._segBtns) do
+			check((b.fs:GetWidth() or 0) <= (b:GetWidth() or 0) - 8,
+				string.format("Seg pill fs clamped at w=%d (%d <= %d)", rw, b.fs:GetWidth() or 0, (b:GetWidth() or 0) - 8))
+		end
+		check((rmView._vsBtn.fs:GetWidth() or 0) <= (rmView._vsBtn:GetWidth() or 0) - 8,
+			string.format("vsBtn fs clamped at w=%d", rw))
+		check((rmView._helpBtn.fs:GetWidth() or 0) <= (rmView._helpBtn:GetWidth() or 0) - 8,
+			string.format("helpBtn fs clamped at w=%d", rw))
+	end
+
+	-- 8g. Dead-code fields removed
+	check(rmView._viewBtns[1]._pillH == nil, "Dead btn._pillH removed")
+	local slDead = Model.GetSlice("herbs", "7d", econ)
+	check(slDead.cur.aZH == nil and slDead.cur.aReg == nil and slDead.cur.itemCount == nil,
+		"Dead cur.aZH, cur.aReg, cur.itemCount removed")
+	local cmpDead = Model.GetCompareRows("7d", econ)
+	check(cmpDead[1].slice == nil and cmpDead[1].isFallback == nil, "Dead cmpRow.slice and cmpRow.isFallback removed")
+	rmView:SelectView("cycle")
+	local cycBar = rmView._cycleBot._lastBars and rmView._cycleBot._lastBars[1]
+	check(cycBar and cycBar.expiryShare == nil, "Dead flowBar.expiryShare removed")
+	if rmView._guideModal then
+		check(rmView._guideModal._cards[1].rows == nil, "Dead guide card.rows removed")
+		check(rmView._guideModal._rowRefs[1].card == nil, "Dead guide ref.card removed")
+	end
+end
+
 print(string.format("Realm Market suite: %d assertions passed", hostEnv.assertions()))

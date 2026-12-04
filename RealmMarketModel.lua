@@ -217,17 +217,14 @@ local function unpackCur(cur)
 		vZH = (tonumber(cur.vZH100) or 0) / 100,
 		vReg = cur.vReg or "Normal",
 		act = tonumber(cur.act) or 0,
-		aZH = (tonumber(cur.aZH100) or 0) / 100,
-		aReg = cur.aReg or "Normal",
 		mood = (tonumber(cur.mood1000) or 0) / 1000,
 		mLbl = cur.mLbl or "Balanced",
 		mov = tonumber(cur.mov) or 0,
-		itemCount = tonumber(cur.itemCount) or 0,
 	}
 end
 
-local function resolveZoomStartIndex(tsArr, latestTs, zoomKey)
-	local n = #tsArr
+local function resolveZoomStartIndex(tsArr, latestTs, zoomKey, maxN)
+	local n = maxN and math.min(#tsArr, maxN) or #tsArr
 	if n <= 1 then return 1 end
 	local hours = 168
 	for _, z in ipairs(ZOOMS) do
@@ -292,8 +289,9 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		fallbackToAll = true
 	end
 	local tsArr = (type(data.ts) == "table") and data.ts or {}
-	local n = #tsArr
-	if type(segData) ~= "table" or n == 0 or type(segData.idx10) ~= "table" or #segData.idx10 == 0 then
+	local idx10Arr = (type(segData) == "table" and type(segData.idx10) == "table") and segData.idx10 or nil
+	local n = idx10Arr and math.min(#tsArr, #idx10Arr) or 0
+	if type(segData) ~= "table" or n == 0 then
 		local emptySlice = {
 			hasData = false,
 			isFallback = (data.isFallback == true),
@@ -315,10 +313,8 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		return emptySlice
 	end
 	local latestTs = tonumber(data.latestTs) or (n > 0 and tonumber(tsArr[n])) or tonumber(data.updatedAt) or 0
-	local startIdx = resolveZoomStartIndex(tsArr, latestTs, zKey)
+	local startIdx = resolveZoomStartIndex(tsArr, latestTs, zKey, n)
 	local longSpan = (zKey ~= "24h")
-
-	local idx10Arr = segData.idx10
 	local bLo10Arr = segData.bLo10 or {}
 	local bHi10Arr = segData.bHi10 or {}
 	local lotsArr = segData.lots or {}
@@ -453,9 +449,7 @@ function M.GetCompareRows(zoomKey, econOverride)
 			segKey = seg.key,
 			segLabel = seg.label,
 			cur = sl.cur,
-			slice = sl,
 			normPoints = normPts,
-			isFallback = sl.isFallback,
 		}
 	end
 	if data then
@@ -545,8 +539,14 @@ function M.GetDeepAnalysisMacroSummary(itemID, econOverride)
 			segLabel = SEG_LABELS[segKey] or "All Realm",
 		}
 	end
-	local segData = data.d[segKey] or data.d.all
-	if not segData then
+	local segData = data.d[segKey]
+	if type(segData) ~= "table" and segKey ~= "all" and type(data.d.all) == "table" then
+		segData = data.d.all
+	end
+	local tsArr = (type(data.ts) == "table") and data.ts or {}
+	local idx10Arr = (type(segData) == "table" and type(segData.idx10) == "table") and segData.idx10 or nil
+	local n = idx10Arr and math.min(#tsArr, #idx10Arr) or 0
+	if type(segData) ~= "table" or n == 0 then
 		return {
 			hasData = false,
 			isFallback = (data.isFallback == true),
@@ -570,7 +570,6 @@ function M.GetDeepAnalysisMacroSummary(itemID, econOverride)
 		vel = cur.vel,
 		vReg = cur.vReg,
 		act = cur.act,
-		aReg = cur.aReg,
 		mood = cur.mood,
 		mLbl = cur.mLbl,
 		mov = cur.mov,

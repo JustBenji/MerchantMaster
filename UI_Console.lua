@@ -2617,7 +2617,7 @@ local function buildSettingsView(parent)
 			end
 		end)
 
-	local equipAllItemsCheck = addCheck(leftCard, -226, "Include Equipment in All Items (~13,000 items)",
+	addCheck(leftCard, -226, "Include Equipment in All Items (~13,000 items)",
 		"All Items: Include Equipment", {
 			"Off (default): skips loading ~13,000 Armory & AH equipment items for much faster database loads.",
 			"On: includes all weapons and armor in the All Items table.",

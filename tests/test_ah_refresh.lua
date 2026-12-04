@@ -348,11 +348,85 @@ do
 	check(okOf == false and codeOf == 'orderflow' and reloadCalls == 0 and printed[#printed]:lower():find('collect', 1, true) ~= nil,
 		'TrySafeReload blocked when OrderFlow collect-all is busy')
 
+	-- Blocked during active MarketScan.HasActiveBagScan()
+	nsF3.app = { lotScanTotal = 0 }
+	nsF3.MarketScan = { HasActiveBagScan = function() return true end }
+	local okBag, codeBag = nsF3.TrySafeReload()
+	check(okBag == false and codeBag == 'scanning' and reloadCalls == 0,
+		'TrySafeReload blocked when MarketScan.HasActiveBagScan() is true')
+	nsF3.MarketScan = { HasActiveBagScan = function() return false end }
+
+	-- Blocked during active SniperEngine drill / pendingCheck / purchase
+	nsF3.SniperEngine = { scan = { active = true } }
+	local okSnScan, codeSnScan = nsF3.TrySafeReload()
+	check(okSnScan == false and codeSnScan == 'sniper' and reloadCalls == 0,
+		'TrySafeReload blocked during active SniperEngine scan/drill')
+	nsF3.SniperEngine = { scan = { active = false }, pendingCheck = { itemID = 123 } }
+	local okSnChk, codeSnChk = nsF3.TrySafeReload()
+	check(okSnChk == false and codeSnChk == 'sniper' and reloadCalls == 0,
+		'TrySafeReload blocked during active SniperEngine pendingCheck')
+	nsF3.SniperEngine = { scan = { active = false }, purchase = { state = 'buying' } }
+	local okSnBuy, codeSnBuy = nsF3.TrySafeReload()
+	check(okSnBuy == false and codeSnBuy == 'sniper' and reloadCalls == 0,
+		'TrySafeReload blocked during active SniperEngine purchase')
+	nsF3.SniperEngine = { scan = { active = false } }
+
 	-- Allowed out of combat when idle
 	nsF3.app = { lotScanTotal = 0 }
 	cF3.button:Fire('OnClick')
 	check(reloadCalls == 1 and marketClicks == 0,
 		'Shift-click reload allowed out of combat when idle (calls ReloadUI without triggering AH scan)')
+
+	-- 3b. syncStatusCapsuleLayout preserves Apple 1140px _compactEcon anchor (statusDot, not hidden statusVDiv)
+	do
+		local capsule = F.widget(pF3); capsule:SetWidth(180); capsule._compactEcon = true
+		local dot = F.widget(capsule)
+		local vdiv = F.widget(capsule)
+		local econFs = F.widget(capsule); econFs:SetText('Normal · Horde')
+		local syncFs = F.widget(capsule); syncFs:SetText('AH Ready')
+		local syncPoints = {}
+		function syncFs:ClearAllPoints() syncPoints = {} end
+		function syncFs:SetPoint(pt, rel, rpt, x, y) syncPoints[#syncPoints + 1] = { pt, rel, rpt, x, y } end
+		local cCap = R.Create(pF3, nil)
+		cCap.button.parent = capsule
+		function cCap.button:GetParent() return capsule end
+		nsF3.app = {
+			lotScanTotal = 0,
+			ui = {
+				statusCapsule = capsule,
+				statusDot = dot,
+				statusVDiv = vdiv,
+				statusEconFs = econFs,
+				statusSyncFs = syncFs,
+			},
+		}
+		cCap._lastVisSig = nil
+		cCap:Update()
+		local leftPt = syncPoints[1]
+		check(leftPt and leftPt[1] == 'LEFT' and leftPt[2] == dot and leftPt[3] == 'RIGHT' and leftPt[4] == 7,
+			'syncStatusCapsuleLayout preserves _compactEcon anchor to statusDot (offset 7) instead of clobbering onto statusVDiv')
+		capsule._compactEcon = false
+		cCap._lastVisSig = nil
+		cCap:Update()
+		local normLeftPt = syncPoints[1]
+		check(normLeftPt and normLeftPt[1] == 'LEFT' and normLeftPt[2] == vdiv and normLeftPt[3] == 'RIGHT' and normLeftPt[4] == 8,
+			'syncStatusCapsuleLayout anchors to statusVDiv (offset 8) when _compactEcon is false')
+		nsF3.app = { lotScanTotal = 0 }
+	end
+
+	-- 3c. button:OnShow re-syncs OnUpdate when scanning after button:Hide() -> button:Show()
+	do
+		MerchantMasterAPI.IsScanning = function() return true end
+		cF3:Update()
+		check(type(cF3.button.scripts.OnUpdate) == 'function', 'scanning attaches OnUpdate before button Hide')
+		cF3.button:Hide()
+		check(cF3.button.scripts.OnUpdate == nil, 'button:Hide detaches OnUpdate')
+		cF3.button:Show()
+		check(type(cF3.button.scripts.OnUpdate) == 'function', 'button:OnShow re-syncs OnUpdate while scanning')
+		MerchantMasterAPI.IsScanning = function() return false end
+		cF3:Update()
+		check(cF3.button.scripts.OnUpdate == nil, 'stopping scan detaches OnUpdate cleanly')
+	end
 
 	-- 4. 60s ticker deduplication (NewTicker primary + NewTimer fallback)
 	local createdTickers = {}

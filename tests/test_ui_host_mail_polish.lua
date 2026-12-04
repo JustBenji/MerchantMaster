@@ -701,6 +701,111 @@ do
 		ns.Pricing.TrimMemory = origTrim
 		check(trimCalls >= 1, "Wave 1: panel OnHide calls ns.Pricing.TrimMemory()")
 	end
+
+	-- 13. R2 Core Shell fixes: Pin HUD anchor/refresh, Quick Look statsRow copy, batch qty, 60s watcher, modals & dead code
+	do
+		-- 13a. Dead code removed
+		check(app.getSidebarRailWidth == nil, "R2: dead app.getSidebarRailWidth removed")
+		check(app.getRepColumnConfig == nil, "R2: dead app.getRepColumnConfig removed")
+		check(ui.dashSubHdr == nil, "R2: dead app.ui.dashSubHdr removed")
+
+		-- 13b. Pin HUD: anchorPanel early-returns when minimized (AH show/close does not restore 'main' pos)
+		app.panel:Show()
+		app.setTab("dashboard")
+		app.setMinimized(true)
+		app.panel.userMoved = false
+		local restoreCalls = {}
+		local origRestore = ns.Window.RestorePosition
+		ns.Window.RestorePosition = function(frame, key)
+			restoreCalls[#restoreCalls + 1] = key
+			return true
+		end
+		app.panel:ClearAllPoints()
+		app.panel:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", 321, 654)
+		if hostEnv and hostEnv.eventFrame and hostEnv.eventFrame._scripts and hostEnv.eventFrame._scripts.OnEvent then
+			hostEnv.eventFrame._scripts.OnEvent(hostEnv.eventFrame, "AUCTION_HOUSE_CLOSED")
+		end
+		ns.Window.RestorePosition = origRestore
+		eq(#restoreCalls, 0, "R2: AUCTION_HOUSE_CLOSED while minimized never teleports pinned HUD to 'main' position")
+		local pt, _, _, px, py = app.panel:GetPoint(1)
+		check(pt == "TOPLEFT" and px == 321 and py == 654,
+			"R2: Pinned HUD keeps exact minimized coordinates across AH close")
+
+		-- 13c. 60s snapshot freshness watcher calls ahRefresh:Update() once and MinimizedBar.Refresh() (never Sync)
+		local refreshCtrl = ui.winChrome and ui.winChrome.ahRefresh
+		local origUpd = refreshCtrl and refreshCtrl.Update
+		local origMinSync = ns.MinimizedBar and ns.MinimizedBar.Sync
+		local origMinRef = ns.MinimizedBar and ns.MinimizedBar.Refresh
+		local updCalls, syncCalls, refCalls = 0, 0, 0
+		if refreshCtrl and origUpd then
+			refreshCtrl.Update = function(self, ...) updCalls = updCalls + 1; return origUpd(self, ...) end
+		end
+		if ns.MinimizedBar then
+			ns.MinimizedBar.Sync = function(...) syncCalls = syncCalls + 1; if origMinSync then return origMinSync(...) end end
+			ns.MinimizedBar.Refresh = function(...) refCalls = refCalls + 1; if origMinRef then return origMinRef(...) end end
+		end
+		app.tickSnapshotFreshnessWatcher()
+		if refreshCtrl and origUpd then refreshCtrl.Update = origUpd end
+		if ns.MinimizedBar then
+			ns.MinimizedBar.Sync = origMinSync
+			ns.MinimizedBar.Refresh = origMinRef
+		end
+		eq(updCalls, 1, "R2: 60s watcher calls ahRefresh:Update() exactly once (no double update)")
+		eq(syncCalls, 0, "R2: 60s watcher does not call heavy MinimizedBar.Sync()")
+		eq(refCalls, 1, "R2: 60s watcher refreshes minimized HUD once via MinimizedBar.Refresh()")
+		app.setMinimized(false)
+
+		-- 13d. Realm Market _guideModal closes on minimize and panel:Hide()
+		app.setTab("realm_market")
+		local rmView = ui.realmMarketView
+		if rmView then
+			local mockGuide = CreateFrame("Frame", nil, UIParent)
+			mockGuide:Show()
+			local origGuide = rmView._guideModal
+			rmView._guideModal = mockGuide
+			app.setMinimized(true)
+			check(not mockGuide:IsShown(), "R2: setMinimized(true) closes Realm Market _guideModal")
+			app.setMinimized(false)
+			mockGuide:Show()
+			app.panel:Hide()
+			check(not mockGuide:IsShown(), "R2: panel:Hide() closes Realm Market _guideModal")
+			rmView._guideModal = origGuide
+		end
+		app.panel:Show()
+
+		-- 13e. buildRecipeQuickLookRow copies full statsRow fields (including sellable & wowheadURL) without mutating source
+		local sampleRec
+		for _, r in ipairs(ns.RECIPES or {}) do
+			if r.outputItemID and r.outputItemID > 0 and r.bop ~= true and r.noOutput ~= true and r.isEnchant ~= true then
+				sampleRec = r
+				break
+			end
+		end
+		check(sampleRec ~= nil, "R2: found sample tradeable recipe")
+		local srcRow = { outputItemID = sampleRec.outputItemID, spellID = sampleRec.spellID, prof = sampleRec.prof, name = sampleRec.name }
+		local ql = app.buildRecipeQuickLookRow(srcRow)
+		check(ql ~= nil and ql ~= srcRow, "R2: buildRecipeQuickLookRow returns fresh copy without mutating source row")
+		check(srcRow.sellable == nil and srcRow.recipe == nil, "R2: source row stays unmutated")
+		check(ql.sellable == true, "R2: Quick Look row preserves sellable=true (no false 'Output is not tradeable')")
+		check(type(ql.wowheadURL) == "string" and ql.wowheadURL ~= "", "R2: Quick Look row populates wowheadURL")
+
+		-- 13f. adjustRecipeShoppingQty batch=true skips per-row provider RepaintShoppingQty
+		local origRepaint = app.superListProvider and app.superListProvider.RepaintShoppingQty
+		local repaintCalls = 0
+		if app.superListProvider then
+			app.superListProvider.RepaintShoppingQty = function(...)
+				repaintCalls = repaintCalls + 1
+				if origRepaint then return origRepaint(...) end
+			end
+		end
+		local prevQueue = MerchantMasterDB.craftOrderQueue
+		MerchantMasterDB.craftOrderQueue = {}
+		local qBatch = app.adjustRecipeShoppingQty(sampleRec, 2, { batch = true })
+		eq(qBatch, 2, "R2: adjustRecipeShoppingQty batch=true updates queued quantity")
+		eq(repaintCalls, 0, "R2: adjustRecipeShoppingQty batch=true skips per-row RepaintShoppingQty")
+		MerchantMasterDB.craftOrderQueue = prevQueue
+		if app.superListProvider then app.superListProvider.RepaintShoppingQty = origRepaint end
+	end
 end
 
 print("PASS: test_ui_host_mail_polish (" .. n .. " assertions)")

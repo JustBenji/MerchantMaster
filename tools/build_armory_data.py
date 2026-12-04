@@ -1973,7 +1973,6 @@ def render_armory_lua(
         "local ArmoryData = {}",
         "ns.ArmoryData = ArmoryData",
         "",
-        f'ArmoryData.BUILD = "{build}"',
         f"ArmoryData.CRAFT_SUFFIX_ITEMS = {{ {craft_items_entries} }}",
         "",
     ]
@@ -2725,9 +2724,6 @@ local function ensureEnchantsLoaded()
 	return true
 end
 
-ArmoryData.EnsureSetsLoaded = ensureSetsLoaded
-ArmoryData.EnsureEnchantsLoaded = ensureEnchantsLoaded
-
 local function decodeStep(budgetMs, syncAll)
 	if loaded then return true, 1 end
 	ArmoryData.EnsureSuffixesLoaded()
@@ -2850,6 +2846,13 @@ function ArmoryData.GetSuffixName(suffixID)
 	if not readable(suffixID) or type(suffixID) ~= "number" or suffixID == 0 then return nil end
 	ArmoryData.EnsureSuffixesLoaded()
 	return suffixNames[math.floor(suffixID)]
+end
+
+function ArmoryData.GetItemSuffixPool(itemID)
+	if not readable(itemID) or type(itemID) ~= "number" or itemID <= 0 then return nil end
+	ArmoryData.EnsureSuffixesLoaded()
+	local pIdx = itemPoolIdx[mfloor(itemID)]
+	return pIdx and suffixPools[pIdx] or nil
 end
 
 local function lookupBonusListID(itemID, suffixID)

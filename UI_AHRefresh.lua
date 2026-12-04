@@ -267,6 +267,10 @@ local function isScanBusy()
             local ok, qr = pcall(ms.GetQuickRefreshState, 'cart')
             if ok and safe(qr) and type(qr) == 'table' and qr.active == true then return true end
         end
+        if type(ms.HasActiveBagScan) == 'function' then
+            local ok, active = pcall(ms.HasActiveBagScan)
+            if ok and safe(active) and active == true then return true end
+        end
     end
     local ch = safe(ns.AHChannel) and type(ns.AHChannel) == 'table' and ns.AHChannel or nil
     if ch and type(ch.IsBusy) == 'function' then
@@ -275,16 +279,38 @@ local function isScanBusy()
     end
     return false
 end
+local function isSniperBusy()
+    local se = safe(ns.SniperEngine) and type(ns.SniperEngine) == 'table' and ns.SniperEngine or nil
+    if not se then return false, nil end
+    if safe(se.purchase) and se.purchase ~= nil then
+        return true, 'a Sniper purchase is in progress'
+    end
+    if type(se.GetActivePurchase) == 'function' then
+        local ok, p = pcall(se.GetActivePurchase)
+        if ok and safe(p) and p ~= nil then
+            return true, 'a Sniper purchase is in progress'
+        end
+    end
+    if safe(se.pendingCheck) and se.pendingCheck ~= nil then
+        return true, 'a Sniper live item check is in progress'
+    end
+    if safe(se.scan) and type(se.scan) == 'table' and safe(se.scan.active) and se.scan.active == true then
+        return true, 'a Sniper scan is in progress'
+    end
+    if type(se.GetScanProgress) == 'function' then
+        local ok, prog = pcall(se.GetScanProgress)
+        if ok and safe(prog) and type(prog) == 'table' and safe(prog.active) and prog.active == true then
+            return true, 'a Sniper scan is in progress'
+        end
+    end
+    return false, nil
+end
 local function isOrderFlowBusy()
     local app = safe(ns.app) and type(ns.app) == 'table' and ns.app or nil
     local of = (app and safe(app.orderFlow) and type(app.orderFlow) == 'table' and app.orderFlow)
         or (safe(ns.MarketScan) and type(ns.MarketScan) == 'table' and safe(ns.MarketScan.OrderFlow) and type(ns.MarketScan.OrderFlow) == 'table' and ns.MarketScan.OrderFlow)
         or nil
     if not of then return false, nil end
-    if type(of.IsBusy) == 'function' then
-        local ok, busy = pcall(of.IsBusy)
-        if ok and safe(busy) and busy == true then return true, 'OrderFlow is busy' end
-    end
     if type(of.IsCollectAllActive) == 'function' then
         local ok, active = pcall(of.IsCollectAllActive)
         if ok and safe(active) and active == true then return true, 'mail/bank collect-all is in progress' end
@@ -340,6 +366,12 @@ function ns.TrySafeReload()
         local reason = 'Reload deferred: ' .. (ofDetail or 'OrderFlow is busy') .. '. Finish that step first.'
         printReloadMsg(reason)
         return false, 'orderflow', reason
+    end
+    local sniperBusy, sniperDetail = isSniperBusy()
+    if sniperBusy then
+        local reason = 'Reload deferred: ' .. (sniperDetail or 'Sniper is busy') .. '. Finish or stop it first.'
+        printReloadMsg(reason)
+        return false, 'sniper', reason
     end
     if safe(ns.MailHelper) and type(ns.MailHelper) == 'table' and type(ns.MailHelper.IsActive) == 'function' then
         local ok, active = pcall(ns.MailHelper.IsActive)
@@ -555,17 +587,24 @@ function Refresh.Create(panel, anchor)
         local vdiv = ui.statusVDiv
 
         c._syncingCapsule = true
+        local compactEcon = (capsule._compactEcon == true)
+        local leftAnchor = (compactEcon and ui.statusDot) or vdiv
+        local leftGap = (compactEcon and ui.statusDot) and 7 or 8
         -- Detach RIGHT before measuring syncFs width so dual-anchor clamping never under-measures
-        if syncFs.ClearAllPoints and syncFs.SetPoint then
+        if type(capsule._detachSyncRight) == 'function' then
+            pcall(capsule._detachSyncRight)
+        elseif syncFs.ClearAllPoints and syncFs.SetPoint then
             syncFs:ClearAllPoints()
-            syncFs:SetPoint('LEFT', vdiv, 'RIGHT', 8, 0)
+            syncFs:SetPoint('LEFT', leftAnchor, 'RIGHT', leftGap, 0)
         end
-        local econW = measureLabelWidth(ui.statusEconFs)
+        local econW = compactEcon and 0 or measureLabelWidth(ui.statusEconFs)
         local syncW = measureLabelWidth(syncFs)
         -- Anchor statusSyncFs cleanly with 8px clearance left of ahRefresh.button (anchored RIGHT -5)
         local w = tonumber(btnW) or ICON_ONLY_WIDTH
         local rightOff = -(w + 13)
-        if syncFs.SetPoint then
+        if type(capsule._attachSyncRight) == 'function' then
+            pcall(capsule._attachSyncRight, w)
+        elseif syncFs.SetPoint then
             syncFs:SetPoint('RIGHT', capsule, 'RIGHT', rightOff, 0)
         end
         syncFs._rightClearance = -rightOff
@@ -575,7 +614,7 @@ function Refresh.Create(panel, anchor)
         -- Ensure capsule width accommodates the active button width (24px icon or 78px Scan AH)
         if type(ui._updateStatusCapsuleWidth) ~= 'function' then
             local leadW = 12 + 6 + 7
-            local midW = 8 + 1 + 8
+            local midW = compactEcon and 0 or (8 + 1 + 8)
             local tailW = 8 + w + 5
             local neededW = math.max(176, math.ceil(leadW + econW + midW + syncW + tailW) + 8)
             local maxW = 460
@@ -841,6 +880,9 @@ function Refresh.Create(panel, anchor)
     if attachScript then
         attachScript(button, 'OnMouseDown', function() setPressed(true) end)
         attachScript(button, 'OnMouseUp', function() setPressed(false) end)
+        attachScript(button, 'OnShow', function()
+            if c._syncOnUpdate then c._syncOnUpdate() end
+        end)
         attachScript(button, 'OnHide', function()
             setPressed(false)
             c.hovered = false

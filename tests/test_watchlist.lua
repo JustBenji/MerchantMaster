@@ -271,6 +271,8 @@ end
 
 local hostContainer = CreateFrame("Frame", "TestWatchlistHost", app.panel)
 hostContainer:SetSize(1040, 620)
+app.activeTab = "watchlist"
+app.panel:Show()
 hostContainer:Show()
 
 local wlCtx = {
@@ -513,7 +515,7 @@ do
 			"Removing Thick Leather from Watchlist keeps count synced")
 		if app.superListProvider.CloseQuickLook then app.superListProvider.CloseQuickLook() end
 	end
-	app.panel:Hide()
+	app.panel:Show()
 end
 
 -- Verify MarketScan.GetItemTrend7d prior-day mean baseline fallback for trendPct
@@ -1836,7 +1838,7 @@ do
 	W.Refresh(wlCtx)
 	check(evalCalls == 0, "Wave 1: filter/search/sort reuse cached S.rows via S.evalSig (evalCalls=" .. tostring(evalCalls) .. ")")
 
-	-- Changing applyAHCut or subCraftMode or ownershipRev or priceRev busts S.evalSig
+	-- Changing applyAHCut or subCraftMode busts S.evalSig; raw app.ownershipRev does NOT defeat isOwnershipRelevant
 	local cutCtx = {}
 	for k, v in pairs(wlCtx) do cutCtx[k] = v end
 	cutCtx.applyAHCut = false
@@ -1849,25 +1851,29 @@ do
 	check(evalCalls == 2, "Wave 1: changing subCraftMode busts S.evalSig and re-evaluates")
 	local prevOwnRev = app.ownershipRev
 	app.ownershipRev = (prevOwnRev or 0) + 1
+	subCtx.statsContext = { ownershipRev = app.ownershipRev }
 	W.Refresh(subCtx)
-	check(evalCalls == 3, "Wave 1: bumping ownershipRev busts S.evalSig and re-evaluates")
+	check(evalCalls == 2, "R2: bumping raw ownershipRev alone does NOT bust S.evalSig (evalCalls=" .. tostring(evalCalls) .. ")")
 	app.ownershipRev = prevOwnRev
 	W.Refresh(wlCtx)
 
 	-- (c) W.Invalidate("ownership", itemIDs) filters against watched IDs & clears S.qrCacheIDs when invalidating
 	evalCalls = 0
 	local qrBefore = W.CollectQuickRefreshItems()
+	app.ownershipRev = (app.ownershipRev or 0) + 1
 	W.Invalidate("ownership", { ids = { [999991] = true }, names = { ["Unwatched Trash Item"] = true } })
 	W.Invalidate("ownership", { [999992] = true })
 	W.Invalidate("ownership", { 999993 })
 	W.Refresh(wlCtx)
-	check(evalCalls == 0, "Wave 1: unwatched ownership invalidations skip EvaluateRows (evalCalls=" .. tostring(evalCalls) .. ")")
+	check(evalCalls == 0, "R2: unwatched ownership invalidations + ownershipRev bump skip EvaluateRows (evalCalls=" .. tostring(evalCalls) .. ")")
 	check(W.CollectQuickRefreshItems() == qrBefore, "Wave 1: unwatched ownership invalidation preserves qrCacheIDs")
 
+	app.ownershipRev = (app.ownershipRev or 0) + 1
 	W.Invalidate("ownership", { ids = { [4304] = true } })
 	check(W.CollectQuickRefreshItems() ~= qrBefore, "Wave 1: watched ownership invalidation clears qrCacheIDs")
 	W.Refresh(wlCtx)
-	check(evalCalls == 1, "Wave 1: watched ownership invalidation busts S.evalSig and re-evaluates")
+	check(evalCalls == 1, "R2: watched ownership invalidation bumps S.ownershipEpoch and re-evaluates")
+	app.ownershipRev = prevOwnRev
 
 	local qrAfter = W.CollectQuickRefreshItems()
 	W.Invalidate()
@@ -1901,9 +1907,116 @@ do
 	W.Clear()
 end
 
+-- 18. R2 Fixes: Hour/Store.version evalSig invalidation, hidden/minimized skip + deferred flush, 1136px 26-col minWidth bound
+do
+	W.Clear()
+	W.Add({ kind = "item", itemID = 4304 })
+	W.Add({ kind = "item", itemID = 7912 })
+	app.panel:Show()
+	app._minimized = false
+	hostContainer:Show()
+	view:Show()
+	W.Refresh(wlCtx)
+
+	local evalCalls = 0
+	local origEvalRows = W.EvaluateRows
+	W.EvaluateRows = function(...)
+		evalCalls = evalCalls + 1
+		return origEvalRows(...)
+	end
+
+	-- (a) Hour boundary rollover & Analytics.Store.version bust S.evalSig
+	local baseNow = (host.getFixtureNow and host.getFixtureNow()) or time()
+	if host.setFixtureNow then
+		host.setFixtureNow(baseNow)
+		W.Refresh(wlCtx)
+		evalCalls = 0
+		host.setFixtureNow(baseNow + 1200)
+		W.Refresh(wlCtx)
+		check(evalCalls == 0, "R2: same-hour refresh keeps Watchlist S.evalSig cached (evalCalls=" .. tostring(evalCalls) .. ")")
+		host.setFixtureNow(baseNow + 3600)
+		W.Refresh(wlCtx)
+		check(evalCalls == 1, "R2: +3600s hour transition busts Watchlist S.evalSig (evalCalls=" .. tostring(evalCalls) .. ")")
+		host.setFixtureNow(baseNow)
+		W.Refresh(wlCtx)
+	end
+
+	local Store = ns.Analytics and ns.Analytics.Store
+	if Store then
+		evalCalls = 0
+		local origStoreVer = Store.version or 0
+		Store.version = origStoreVer + 1
+		W.Refresh(wlCtx)
+		check(evalCalls == 1, "R2: Analytics.Store.version bump busts Watchlist S.evalSig (evalCalls=" .. tostring(evalCalls) .. ")")
+		Store.version = origStoreVer
+		W.Refresh(wlCtx)
+	end
+
+	-- (b) Hidden app.panel or minimized app skips rebuilds and flushes on next show
+	evalCalls = 0
+	app.panel:Hide()
+	W.Add({ kind = "item", itemID = 13463 })
+	W.Refresh(wlCtx)
+	check(evalCalls == 0, "R2: hidden app.panel skips Watchlist rebuilds (evalCalls=" .. tostring(evalCalls) .. ")")
+	app.panel:Show()
+	check(evalCalls == 1 and #W.GetFilteredRows() == 3,
+		"R2: app.panel:Show() flushes deferred Watchlist rebuild once (evalCalls=" .. tostring(evalCalls) .. ", rows=" .. tostring(#W.GetFilteredRows()) .. ")")
+
+	evalCalls = 0
+	app._minimized = true
+	W.Add({ kind = "item", itemID = 13464 })
+	W.Refresh(wlCtx)
+	check(evalCalls == 0, "R2: app._minimized skips Watchlist rebuilds (evalCalls=" .. tostring(evalCalls) .. ")")
+	app._minimized = false
+	W.Refresh(wlCtx)
+	check(evalCalls == 1 and #W.GetFilteredRows() == 4,
+		"R2: restoring from app._minimized rebuilds Watchlist with deferred entry (evalCalls=" .. tostring(evalCalls) .. ", rows=" .. tostring(#W.GetFilteredRows()) .. ")")
+
+	W.EvaluateRows = origEvalRows
+
+	-- (c) 26 enabled columns keep setMinimumWidth bounded for 1136px/1140px collapsed windows
+	local allColKeys = {
+		"trend7dDelta", "subCraftLabel", "vendorSell", "turnoverPerDay",
+		"categoryLabel", "sourceLabel", "requiredSkill", "wowheadURL",
+	}
+	for _, k in ipairs(allColKeys) do
+		W.SetColumnVisible(k, true)
+	end
+	check(#tbl.columns == 26, "R2: all 26 Watchlist columns enabled (got " .. tostring(#tbl.columns) .. ")")
+
+	local capturedMinW = nil
+	local origSetMin = wlCtx.setMinimumWidth
+	local origPad = wlCtx.windowPadding
+	wlCtx.setMinimumWidth = function(w) capturedMinW = w end
+
+	wlCtx.windowPadding = 268
+	W.Layout(1036, 620)
+	check(capturedMinW ~= nil and capturedMinW <= 1320,
+		"R2: 26-col Watchlist setMinimumWidth bounded <= 1320 with expanded windowPadding=268 (got " .. tostring(capturedMinW) .. ")")
+
+	wlCtx.windowPadding = 84
+	capturedMinW = nil
+	W.Layout(1036, 620)
+	check(capturedMinW ~= nil and capturedMinW <= 1136,
+		"R2: 26-col Watchlist setMinimumWidth bounded <= 1136 with collapsed windowPadding=84 (got " .. tostring(capturedMinW) .. ")")
+
+	local packedSum = 4
+	for _, col in ipairs(tbl.columns or {}) do
+		packedSum = packedSum + (col.minWidth or 0) + 5
+	end
+	check(packedSum <= 1012,
+		"R2: 26-col Watchlist packs cleanly into <= 1012px table width (got " .. tostring(packedSum) .. ")")
+
+	wlCtx.setMinimumWidth = origSetMin
+	wlCtx.windowPadding = origPad
+	W.ResetColumns()
+	W.Clear()
+end
+
 -- Cleanup
 host.clearSyntheticSnapshots()
 MerchantMasterDB.shoppingList = {}
 hostContainer:Hide()
+app.panel:Hide()
 
 print(string.format("PASS: test_watchlist (%d assertions)", host.assertions()))

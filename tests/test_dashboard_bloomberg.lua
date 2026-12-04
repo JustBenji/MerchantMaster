@@ -1431,4 +1431,163 @@ do
 	hostW1:Hide()
 end
 
+---------------------------------------------------------------------------------------------------
+-- 11. R2 Fixes: SetRange same-range cache, rail filter in-place, lookupRecipeByOutput,
+--     hoisted IsArcaneSalvagerActive, deferred ApplyTheme when hidden
+---------------------------------------------------------------------------------------------------
+do
+	resetState(BASE_NOW)
+	local priceBank, priceMap = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMap)
+	WL.Add({ kind = "item", itemID = 13512, name = "Flask of Supreme Power" })
+	Store.Append({
+		time = BASE_NOW - 3600, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 5, unit = 150000, total = 0, cogs = 750000,
+		extra = { spellID = 12622, name = "Green Lens" },
+	})
+	Store.Append({
+		time = BASE_NOW - 7200, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+		itemID = 13454, qty = 10, unit = 50000, total = 0, cogs = 500000,
+		extra = { spellID = 17573, name = "Greater Arcane Elixir" },
+	})
+	Store.Append({
+		time = BASE_NOW - 5400, type = "AH_BUY", char = CHAR_MAIN, econ = ECON,
+		itemID = 4304, qty = 100, unit = 800, total = -80000,
+		extra = { name = "Thick Leather" },
+	})
+	local hostR2 = CreateFrame("Frame", "MMTestBloombergR2Host", UIParent)
+	hostR2:SetSize(1440, 820)
+	hostR2:Show()
+	local viewR2 = BUI.Create(hostR2, {
+		getEconKey = function() return ECON end,
+		getPriceBank = function() return priceBank end,
+		getPlayerName = function() return "Thrall Ironfist" end,
+	})
+	viewR2:Layout(1440, 820)
+	viewR2:Show()
+	viewR2:Refresh(true)
+	local stR2 = viewR2:GetState()
+
+	-- (a) SetRange with unchanged rangeKey preserves lastRenderSig and skips BuildSnapshot
+	local snapCalls = 0
+	local origBuildSnap = BModel.BuildSnapshot
+	BModel.BuildSnapshot = function(...)
+		snapCalls = snapCalls + 1
+		return origBuildSnap(...)
+	end
+	local sigBefore = stR2.lastRenderSig
+	check(sigBefore ~= nil, "R2 Bloomberg: initial Refresh sets lastRenderSig")
+	viewR2:SetRange(stR2.rangeKey, true)
+	check(stR2.lastRenderSig == sigBefore, "R2 Bloomberg: SetRange(sameRange, true) preserves lastRenderSig")
+	viewR2:Refresh(false)
+	check(snapCalls == 0, "R2 Bloomberg: Refresh(false) after same-range SetRange skips BuildSnapshot (calls=" .. tostring(snapCalls) .. ")")
+	local nextRange = (stR2.rangeKey == "7d") and "14d" or "7d"
+	viewR2:SetRange(nextRange, true)
+	check(stR2.rangeKey == nextRange and stR2.lastRenderSig == nil,
+		"R2 Bloomberg: SetRange(newRange, true) updates rangeKey and clears lastRenderSig")
+	viewR2:Refresh(false)
+	check(snapCalls == 1, "R2 Bloomberg: Refresh(false) after changed SetRange rebuilds once (calls=" .. tostring(snapCalls) .. ")")
+
+	-- (b) Rail filter clicks filter existing state.snap.allStocks with 0 BuildSnapshot calls
+	snapCalls = 0
+	local btnFavs = findButtonByLabel(viewR2.railPanel, "Favs")
+	local btnCrafts = findButtonByLabel(viewR2.railPanel, "Crafts")
+	local btnMats = findButtonByLabel(viewR2.railPanel, "Mats")
+	local btnAll = findButtonByLabel(viewR2.railPanel, "All")
+	btnFavs:Click("LeftButton")
+	check(snapCalls == 0 and stR2.filterKey == "watchlist" and #stR2.snap.stocks == 1,
+		"R2 Bloomberg: Favs filter click filters allStocks with 0 BuildSnapshot calls (calls=" .. tostring(snapCalls) .. ")")
+	btnCrafts:Click("LeftButton")
+	check(snapCalls == 0 and stR2.filterKey == "crafts" and #stR2.snap.stocks >= 2,
+		"R2 Bloomberg: Crafts filter click filters allStocks with 0 BuildSnapshot calls (calls=" .. tostring(snapCalls) .. ")")
+	btnMats:Click("LeftButton")
+	check(snapCalls == 0 and stR2.filterKey == "reagents" and #stR2.snap.stocks >= 1,
+		"R2 Bloomberg: Mats filter click filters allStocks with 0 BuildSnapshot calls (calls=" .. tostring(snapCalls) .. ")")
+	btnAll:Click("LeftButton")
+	check(snapCalls == 0 and stR2.filterKey == "all" and #stR2.snap.stocks >= 4,
+		"R2 Bloomberg: All filter click restores full stock list with 0 BuildSnapshot calls (calls=" .. tostring(snapCalls) .. ")")
+	viewR2:Refresh(false)
+	check(snapCalls == 0, "R2 Bloomberg: Refresh(false) after rail filter click stays cached (calls=" .. tostring(snapCalls) .. ")")
+	BModel.BuildSnapshot = origBuildSnap
+
+	-- (c) lookupRecipeByOutput does NOT linearly scan ns.RECIPES when RECIPES_BY_OUTPUT is populated
+	local origRecs = ns.RECIPES
+	local origByOut = ns.RECIPES_BY_OUTPUT
+	local recipeIndexHits = 0
+	ns.RECIPES_BY_OUTPUT = { [10504] = { spellID = 12622, outputItemID = 10504, reagents = {} } }
+	ns.RECIPES = {
+		setmetatable({}, {
+			__index = function()
+				recipeIndexHits = recipeIndexHits + 1
+				return nil
+			end,
+		}),
+	}
+	Store.Append({
+		time = BASE_NOW - 1200, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+		itemID = 888999, qty = 2, unit = 1000, total = 0, cogs = 2000,
+		extra = { name = "Unindexed Craft Output" },
+	})
+	BModel.InvalidateCache()
+	local scanSnap = BModel.BuildSnapshot(ECON, "7d", "all", nil, BASE_NOW, { priceBank = priceBank })
+	check(scanSnap ~= nil and recipeIndexHits == 0,
+		"R2 Bloomberg: lookupRecipeByOutput miss skips ns.RECIPES linear scan when RECIPES_BY_OUTPUT is populated (hits=" .. tostring(recipeIndexHits) .. ")")
+	ns.RECIPES = origRecs
+	ns.RECIPES_BY_OUTPUT = origByOut
+	BModel.InvalidateCache()
+
+	-- (d) IsArcaneSalvagerActive() hoisted outside candidate loop (<= 1 call per BuildSnapshot; 0 with skipArcaneSalvager)
+	local origAS = ns.IsArcaneSalvagerActive
+	local origDE = ns.GetItemDEBreakdown
+	local origMeta = ns.DE_ITEM_META
+	local asCalls = 0
+	ns.DE_ITEM_META = ns.DE_ITEM_META or {}
+	ns.DE_ITEM_META[10504] = { ilvl = 45, quality = 3, classID = 4 }
+	ns.DE_ITEM_META[13512] = { ilvl = 60, quality = 2, classID = 4 }
+	ns.DE_ITEM_META[13463] = { ilvl = 55, quality = 2, classID = 4 }
+	ns.GetItemDEBreakdown = function(id)
+		return { netCopper = 10000, grossCopper = 10500, asNetCopper = 12000, asGrossCopper = 12600 }
+	end
+	ns.IsArcaneSalvagerActive = function()
+		asCalls = asCalls + 1
+		return true
+	end
+	BModel.BuildSnapshot(ECON, "7d", "all", nil, BASE_NOW, { priceBank = priceBank })
+	check(asCalls == 1, "R2 Bloomberg: IsArcaneSalvagerActive hoisted outside loop (called once, got " .. tostring(asCalls) .. ")")
+	asCalls = 0
+	BModel.BuildSnapshot(ECON, "7d", "all", nil, BASE_NOW, { priceBank = priceBank, skipArcaneSalvager = true })
+	check(asCalls == 0, "R2 Bloomberg: skipArcaneSalvager=true skips IsArcaneSalvagerActive completely (got " .. tostring(asCalls) .. ")")
+	ns.IsArcaneSalvagerActive = origAS
+	ns.GetItemDEBreakdown = origDE
+	ns.DE_ITEM_META = origMeta
+
+	-- (e) Defer ApplyTheme() when hidden via state.themeDirty + OnShow flush
+	local applyCalls = 0
+	local origApplyTheme = viewR2.ApplyTheme
+	viewR2.ApplyTheme = function(self, ...)
+		applyCalls = applyCalls + 1
+		return origApplyTheme(self, ...)
+	end
+	local origSkin = Theme and Theme.GetSkin and Theme.GetSkin() or "standard"
+	local origMode = Theme and Theme.GetMode and Theme.GetMode() or "dark"
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard")
+		Theme.SetMode("dark")
+		viewR2:Hide()
+		applyCalls = 0
+		Theme.SetMode("light")
+		check(applyCalls == 0 and stR2.themeDirty == true,
+			"R2 Bloomberg: Theme mode change while hidden defers ApplyTheme (calls=" .. tostring(applyCalls) .. ", dirty=" .. tostring(stR2.themeDirty) .. ")")
+		viewR2:Show()
+		check(applyCalls == 1 and stR2.themeDirty == false,
+			"R2 Bloomberg: OnShow flushes deferred ApplyTheme once (calls=" .. tostring(applyCalls) .. ", dirty=" .. tostring(stR2.themeDirty) .. ")")
+		Theme.SetMode(origMode)
+		Theme.SetSkin(origSkin)
+	end
+	viewR2.ApplyTheme = origApplyTheme
+	restoreMarketHooks()
+	viewR2:Hide()
+	hostR2:Hide()
+end
+
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

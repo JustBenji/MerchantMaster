@@ -3168,6 +3168,184 @@ end
 	ns.InvalidatePriceCache()
 end)()
 
+---------------------------------------------------------------------------------------------------
+-- 34. R2 Deep Pricing regressions: overlay cache eviction at 256 cap, single ReadSnapshots decode,
+--     EvaluateMarketDemand/GetMultiSourceDemand shared singletons & multiDemandCache reset,
+--     queryRawSnapshotLatestItem exact boundary, 256-byte decodeBase32 & single-gmatch LATEST
+---------------------------------------------------------------------------------------------------
+;(function()
+	local savedRaw = ns.snapshotRaw
+	local savedParsed = ns.snapshotParsed
+	local savedHeatmap = ns.snapshotHeatmapCache
+	local savedAhSnaps = db.ahSnapshots
+	local savedAhPrices = db.ahPrices
+	local savedMS = ns.MarketScan
+
+	ns.snapshotRaw = {}
+	ns.snapshotParsed = {}
+	ns.snapshotHeatmapCache = {}
+	db.ahSnapshots = {}
+	db.ahPrices = {}
+	ns.InvalidatePriceCache()
+
+	local baseTs = 1796200000
+	local econ = "Normal-Horde"
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", econ,
+		string.format([[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=260,heatmapCount=260}]], baseTs))
+
+	-- 34a. storeHeatmapHit evicts raw.heat7x24OverlayCache & raw.heat24OverlayCache at 256 cap
+	local h7Parts, h24Parts = {}, {}
+	local ovTs = baseTs + 3600
+	db.ahSnapshots[econ] = {}
+	db.ahPrices[econ] = {}
+	for i = 1, 260 do
+		local id = 97000 + i
+		h7Parts[i] = tostring(id) .. ":0=" .. table.concat({ encB32(10000 + i), encB32(9500 + i), encB32(10), encB32(3) }, ",")
+		h24Parts[i] = tostring(id) .. ":" .. table.concat({ encB32(10000 + i), encB32(10000 + i), encB32(10), encB32(5), encB32(3), "0", encB32(9500), "12", encB32(11000) }, ",") .. "|0=" .. encB32(10000 + i)
+		db.ahSnapshots[econ][id] = { ovTs, 12000 + i, 5 }
+	end
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT7X24", econ, table.concat(h7Parts, ";"))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT24", econ, table.concat(h24Parts, ";"))
+
+	-- Seed both overlay caches for item #1 (97001), then cycle 259 more items past the 256 cap
+	local firstId = 97001
+	local firstStrip = ns.Pricing.GetItemHeatStrip24h(firstId, econ)
+	local firstHm = ns.Pricing.GetItemHeatmap(firstId, econ)
+	local rawEv = ns.snapshotRaw[econ]
+	check(firstStrip ~= nil and firstHm ~= nil
+		and rawEv.heat24OverlayCache and rawEv.heat24OverlayCache[firstId] ~= nil
+		and rawEv.heat7x24OverlayCache and rawEv.heat7x24OverlayCache[firstId] ~= nil,
+		"34a: Both heat24OverlayCache and heat7x24OverlayCache populate for first item")
+
+	for i = 2, 260 do
+		ns.Pricing.GetItemHeatmap(97000 + i, econ)
+	end
+	local hmCacheCount = 0
+	for _ in pairs(ns.snapshotHeatmapCache[econ]) do hmCacheCount = hmCacheCount + 1 end
+	local ov7Count = 0
+	for _ in pairs(rawEv.heat7x24OverlayCache) do ov7Count = ov7Count + 1 end
+	check(hmCacheCount == 256 and rawEv.heat7x24OverlayCache[firstId] == nil and rawEv.heat24OverlayCache[firstId] == nil
+		and ov7Count <= 256,
+		"34a: Evicting old heatmap hits at 256 cap also evicts raw.heat7x24OverlayCache & raw.heat24OverlayCache")
+
+	-- 34b. packedSnap ("v1:...") decodes via MarketScan.ReadSnapshots ONCE on cache miss and ZERO times on cache hit
+	local readCalls = 0
+	local fakePacked = "v1:packed_snap_97260"
+	ns.MarketScan = {
+		ReadSnapshots = function(v)
+			if v == fakePacked then
+				readCalls = readCalls + 1
+				return { ovTs + 600, 15500, 9 }
+			end
+			return savedMS and savedMS.ReadSnapshots and savedMS.ReadSnapshots(v) or nil
+		end,
+		ReadHistory = savedMS and savedMS.ReadHistory or nil,
+		GetLocalVelocity = savedMS and savedMS.GetLocalVelocity or nil,
+	}
+	db.ahSnapshots[econ][97260] = fakePacked
+	rawEv.heat24OverlayCache = nil
+	rawEv.heat7x24OverlayCache = nil
+
+	readCalls = 0
+	local ps24a = ns.Pricing.GetItemHeatStrip24h(97260, econ)
+	check(ps24a ~= nil and ps24a.hasLiveOverlay == true and readCalls == 1,
+		"34b: GetItemHeatStrip24h calls MarketScan.ReadSnapshots ONCE on packedSnap miss (got " .. tostring(readCalls) .. ")")
+	local ps24b = ns.Pricing.GetItemHeatStrip24h(97260, econ)
+	check(ps24b == ps24a and readCalls == 1,
+		"34b: GetItemHeatStrip24h calls MarketScan.ReadSnapshots ZERO times on packedSnap hit")
+
+	readCalls = 0
+	local ps7a = ns.Pricing.GetItemHeatmap(97260, econ)
+	check(ps7a ~= nil and ps7a.hasLiveOverlay == true and readCalls == 1,
+		"34b: GetItemHeatmap calls MarketScan.ReadSnapshots ONCE on packedSnap miss (got " .. tostring(readCalls) .. ")")
+	local ps7b = ns.Pricing.GetItemHeatmap(97260, econ)
+	check(ps7b == ps7a and readCalls == 1,
+		"34b: GetItemHeatmap calls MarketScan.ReadSnapshots ZERO times on packedSnap hit")
+	ns.MarketScan = savedMS
+
+	-- 34c. EvaluateMarketDemand & GetMultiSourceDemand shared singletons + multiDemandCache reset
+	local bopA = ns.EvaluateMarketDemand(nil, nil, false)
+	local bopB = ns.EvaluateMarketDemand(5, 10, false)
+	check(bopA == bopB and bopA.tierKey == "bop",
+		"34c: EvaluateMarketDemand returns shared singleton for bop")
+	local unlA = ns.EvaluateMarketDemand(0, nil, true)
+	local unlB = ns.EvaluateMarketDemand(0, 0, true)
+	check(unlA == unlB and unlA.tierKey == "unlisted" and unlA.listedSort == 0,
+		"34c: EvaluateMarketDemand returns shared singleton for unlisted-zero")
+	local unkA = ns.EvaluateMarketDemand(nil, nil, true)
+	local unkB = ns.EvaluateMarketDemand(nil, 0, true)
+	local unkListed = ns.EvaluateMarketDemand(7, nil, true)
+	check(unkA == unkB and unkA.tierKey == "unknown" and unkA.isListed == nil
+		and unkListed ~= unkA and unkListed.isListed == true and unkListed.listedSort == 7,
+		"34c: EvaluateMarketDemand returns shared singleton for unknown-none while preserving known listed count")
+
+	local mdEmpty1 = ns.GetMultiSourceDemand(987651, econ)
+	local mdEmpty2 = ns.GetMultiSourceDemand(987652, econ)
+	check(mdEmpty1 ~= nil and mdEmpty1 == mdEmpty2 and mdEmpty1.confidence == "None" and mdEmpty1.liquidityScore == 0,
+		"34c: GetMultiSourceDemand returns shared EMPTY_MULTI_DEMAND singleton when no signal exists")
+
+	-- 34d. Exact item boundaries in queryRawSnapshotLatestItem, 256-byte decodeBase32 & single-gmatch LATEST
+	local econB = "PvP-Horde"
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", econB,
+		string.format([[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=4}]], baseTs))
+	-- Large base32 value > 2^30 (e.g. 2500000000 copper = 250,000g)
+	local bigCopper = 2500000000
+	local function encBigB32(n)
+		local chars = "0123456789abcdefghijklmnopqrstuv"
+		local out = {}
+		while n > 0 do
+			local r = n % 32
+			out[#out + 1] = chars:sub(r + 1, r + 1)
+			n = math.floor(n / 32)
+		end
+		local rev = {}
+		for i = #out, 1, -1 do rev[#rev + 1] = out[i] end
+		return table.concat(rev)
+	end
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", econB,
+		"10025:" .. table.concat({ encB32(8800), encB32(8800), encB32(8800), encB32(4), encB32(1), "0" }, ",")
+		.. ";bad25:" .. table.concat({ encB32(7700), encB32(7700), encB32(7700), encB32(3), encB32(1), "0" }, ",")
+		.. ";20025:" .. table.concat({ encBigB32(bigCopper), encB32(9900), encB32(9900), encB32(2), encB32(1), "0" }, ","))
+	ns.snapshotParsed = {}
+	ns.InvalidatePriceCache()
+
+	local ahFalse = ns.Pricing.GetAllAuctionHousesForItem(25, econ)
+	local pvpFalse = nil
+	for _, r in ipairs(ahFalse and ahFalse.rows or {}) do
+		if r.economy == econB then pvpFalse = r; break end
+	end
+	check(pvpFalse ~= nil and pvpFalse.listed == false and pvpFalse.minBuyout == nil and pvpFalse.qty == 0
+		and ns.snapshotParsed[econB] == nil,
+		"34d: queryRawSnapshotLatestItem does not false-match trailing digits (25 vs 10025/20025/bad25)")
+
+	-- Now add exact start-of-chunk + trailing duplicate in a second chunk
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", econB,
+		"25:" .. table.concat({ encB32(1200), encB32(1200), encB32(1200), encB32(3), encB32(1), "0" }, ",")
+		.. ";25:" .. table.concat({ encB32(3400), encB32(3400), encB32(3400), encB32(6), encB32(2), "0" }, ","))
+	ns.snapshotParsed = {}
+	ns.InvalidatePriceCache()
+	local ahHit = ns.Pricing.GetAllAuctionHousesForItem(25, econ)
+	local pvpHit = nil
+	for _, r in ipairs(ahHit and ahHit.rows or {}) do
+		if r.economy == econB then pvpHit = r; break end
+	end
+	check(pvpHit ~= nil and pvpHit.minBuyout == 3400 and pvpHit.qty == 6,
+		"34d: queryRawSnapshotLatestItem matches exact boundary and returns last occurrence (3400)")
+
+	-- Single-gmatch parseSnapshotLatestChunk decodes >2^30 base32 and ignores malformed bad25 prefix
+	local pBig, recBig = ns.QueryLocalSnapshot(20025, econB)
+	local p25, rec25 = ns.QueryLocalSnapshot(25, econB)
+	check(pBig == bigCopper and recBig and recBig.qty == 2 and p25 == 3400 and rec25 and rec25.qty == 6,
+		"34d: parseSnapshotLatestChunk single-gmatch & 256-byte decodeBase32 decode >2^30 copper and exact IDs")
+
+	ns.snapshotRaw = savedRaw
+	ns.snapshotParsed = savedParsed
+	ns.snapshotHeatmapCache = savedHeatmap
+	db.ahSnapshots = savedAhSnaps
+	db.ahPrices = savedAhPrices
+	ns.InvalidatePriceCache()
+end)()
+
 -- Restore globals/state
 _G.TSM_API = origTSM
 _G.Auctionator = origAuctionator

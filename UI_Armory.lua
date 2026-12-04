@@ -1185,23 +1185,64 @@ function H.setSort(colKey, asc)
 	H.syncHostSort()
 end
 
+function H.measureFSWidth(fs)
+	if not fs then return nil end
+	if type(fs.GetUnboundedStringWidth) == "function" then
+		local ok, w = pcall(fs.GetUnboundedStringWidth, fs)
+		if ok and H.readable(w) and type(w) == "number" then return w end
+	end
+	if type(fs.GetStringWidth) == "function" then
+		local ok, w = pcall(fs.GetStringWidth, fs)
+		if ok and H.readable(w) and type(w) == "number" then return w end
+	end
+	return nil
+end
+
+function H.utf8CharEnds(s)
+	local ends = {}
+	local n = 0
+	local i, len = 1, #s
+	while i <= len do
+		local b = string.byte(s, i)
+		local e = i
+		if b and b >= 192 then
+			while e < len do
+				local nb = string.byte(s, e + 1)
+				if nb and nb >= 128 and nb < 192 then
+					e = e + 1
+				else
+					break
+				end
+			end
+		end
+		n = n + 1
+		ends[n] = e
+		i = e + 1
+	end
+	return ends, n
+end
+
 function H.truncateHeaderFS(fs, availW)
-	if not (fs and fs.GetText and fs.SetText and fs.GetStringWidth) then return end
+	if not (fs and fs.GetText and fs.SetText) then return end
+	local curW = H.measureFSWidth(fs)
+	if not curW then return end
 	local txt = fs:GetText()
 	if type(txt) ~= "string" or txt == "" then return end
-	if fs:GetStringWidth() <= availW then return end
+	if curW <= availW then return end
 	local iconIdx = txt:find(" |T", 1, true)
 	local base = iconIdx and txt:sub(1, iconIdx - 1) or txt
 	local suffix = iconIdx and txt:sub(iconIdx) or ""
-	local n = #base
-	while n > 1 do
-		n = n - 1
-		local cand = base:sub(1, n) .. ".." .. suffix
+	local ends, charCount = H.utf8CharEnds(base)
+	local ci = charCount
+	while ci > 1 do
+		ci = ci - 1
+		local cand = base:sub(1, ends[ci]) .. ".." .. suffix
 		fs:SetText(cand)
-		if fs:GetStringWidth() <= availW then return end
+		local w = H.measureFSWidth(fs)
+		if w and w <= availW then return end
 	end
-	if suffix ~= "" then
-		fs:SetText(base:sub(1, 1) .. suffix)
+	if suffix ~= "" and charCount >= 1 then
+		fs:SetText(base:sub(1, ends[1]) .. suffix)
 	end
 end
 
@@ -1259,6 +1300,53 @@ function H.styleFallbackHeaders()
 				if btn.bg and btn.bg.SetColorTexture then
 					btn.bg:SetColorTexture(0, 0, 0, 0)
 				end
+			end
+		end
+	end
+end
+
+function H.refitRowNameCell(r, nameCol)
+	if not (r and r.data and nameCol and r.cellGroup and r.cellGroup.cellsByKey and r.cellGroup.cellsByKey.name) then
+		return
+	end
+	if r._lastNameColW == nameCol.width then return end
+	r._lastNameColW = nameCol.width
+	local nc = r.cellGroup.cellsByKey.name
+	if nc and nc.fs then
+		local pal = H.getPalette()
+		local isLight = pal and pal.mode == "light"
+		local mutedHex = (pal and pal.hexMuted) or (isLight and "6e6e73" or "8e8e93")
+		local okHex = (pal and (pal.hexPositive or pal.hexSuccess)) or (isLight and "007a2b" or "30d158")
+		local badHex = (pal and (pal.hexDanger or pal.hexNegative)) or (isLight and "b8141a" or "ff6165")
+		local warnHex = (pal and pal.hexOrange) or (isLight and "b85c00" or "ff9230")
+		local dash = "|cff" .. mutedHex .. "-|r"
+		local text, qHex, rawName, suffixStr = H.formatCellForCol("name", r.data, pal, mutedHex, okHex, badHex, warnHex, dash)
+		nc.fs:SetText(text)
+		if suffixStr and suffixStr ~= "" then
+			local availW = max(24, (nameCol.width or 180) - 31)
+			local curW = H.measureFSWidth(nc.fs)
+			if curW and curW > availW then
+				H.fitNameWithTags(nc.fs, qHex, rawName, suffixStr, availW)
+			end
+		end
+	end
+end
+
+function H.refitVisibleRowNames(t)
+	if not (t and t.columns) then return end
+	local nameCol = nil
+	for _, col in ipairs(t.columns) do
+		if col.key == "name" then nameCol = col; break end
+	end
+	if not nameCol then return end
+	if t.scrollBox and type(t.scrollBox.ForEachFrame) == "function" then
+		t.scrollBox:ForEachFrame(function(r)
+			H.refitRowNameCell(r, nameCol)
+		end)
+	elseif type(t.pool) == "table" then
+		for _, r in ipairs(t.pool) do
+			if H.shown(r) then
+				H.refitRowNameCell(r, nameCol)
 			end
 		end
 	end
@@ -1445,32 +1533,17 @@ function H.layoutTable(rightW, deferScrollRefresh)
 					for _, col in ipairs(t.columns or {}) do
 						if col.key == "name" then nameCol = col; break end
 					end
-					if nameCol and r._lastNameColW ~= nameCol.width then
-						r._lastNameColW = nameCol.width
-						local nc = r.cellGroup.cellsByKey.name
-						if nc and nc.fs then
-							local pal = H.getPalette()
-							local isLight = pal and pal.mode == "light"
-							local mutedHex = (pal and pal.hexMuted) or (isLight and "6e6e73" or "8e8e93")
-							local okHex = (pal and (pal.hexPositive or pal.hexSuccess)) or (isLight and "007a2b" or "30d158")
-							local badHex = (pal and (pal.hexDanger or pal.hexNegative)) or (isLight and "b8141a" or "ff6165")
-							local warnHex = (pal and pal.hexOrange) or (isLight and "b85c00" or "ff9230")
-							local dash = "|cff" .. mutedHex .. "-|r"
-							local text, qHex, rawName, suffixStr = H.formatCellForCol("name", r.data, pal, mutedHex, okHex, badHex, warnHex, dash)
-							nc.fs:SetText(text)
-							if suffixStr and suffixStr ~= "" and nc.fs.GetStringWidth then
-								local availW = max(24, (nameCol.width or 180) - 31)
-								if nc.fs:GetStringWidth() > availW then
-									H.fitNameWithTags(nc.fs, qHex, rawName, suffixStr, availW)
-								end
-							end
-						end
+					if nameCol then
+						H.refitRowNameCell(r, nameCol)
 					end
 				end
 			end
 			t.layoutRow = wrapped
 			t._armoryLayoutRowFn = wrapped
 		end
+		-- Window.LayoutTable runs its unwrapped layoutRow on visible rows before returning;
+		-- re-apply name fitting across visible rows now so live resizes stay in sync.
+		H.refitVisibleRowNames(t)
 	else
 		local x = 4
 		for i, col in ipairs(cols) do
@@ -1484,6 +1557,7 @@ function H.layoutTable(rightW, deferScrollRefresh)
 			x = x + col.width + 5
 		end
 		t._layoutEpoch = (t._layoutEpoch or 0) + 1
+		H.refitVisibleRowNames(t)
 	end
 	H.clampActionButtonsForTable(t)
 	H.updateTableHeaders()
@@ -2442,29 +2516,20 @@ function H.showRowTooltip(owner, data)
 end
 
 function H.fitNameWithTags(fs, qHex, rawName, suffixStr, availW)
-	if not (fs and fs.SetText and fs.GetStringWidth) then return end
+	if not (fs and fs.SetText) then return end
+	if type(fs.GetUnboundedStringWidth) ~= "function" and type(fs.GetStringWidth) ~= "function" then return end
 	local name = tostring(rawName or "Unknown")
-	local len = #name
-	if len <= 1 then return end
-	local function clampUtf8(s, n)
-		while n > 1 do
-			local b = string.byte(s, n + 1)
-			if b and b >= 128 and b < 192 then
-				n = n - 1
-			else
-				break
-			end
-		end
-		return n
-	end
-	local lo, hi, best = 1, len - 1, 0
+	local ends, charCount = H.utf8CharEnds(name)
+	if charCount <= 1 then return end
+	local lo, hi, best = 1, charCount - 1, 0
 	while lo <= hi do
-		local mid = clampUtf8(name, floor((lo + hi) * 0.5))
-		if mid < lo then mid = lo end
-		local trimmed = name:sub(1, mid):gsub("%s+$", "")
-		if trimmed == "" then trimmed = name:sub(1, mid) end
+		local mid = floor((lo + hi) * 0.5)
+		local byteEnd = ends[mid]
+		local trimmed = name:sub(1, byteEnd):gsub("%s+$", "")
+		if trimmed == "" then trimmed = name:sub(1, byteEnd) end
 		fs:SetText("|cff" .. qHex .. trimmed .. "...|r" .. suffixStr)
-		if fs:GetStringWidth() <= availW then
+		local w = H.measureFSWidth(fs)
+		if w and w <= availW then
 			best = mid
 			lo = mid + 1
 		else
@@ -2472,11 +2537,12 @@ function H.fitNameWithTags(fs, qHex, rawName, suffixStr, availW)
 		end
 	end
 	if best > 0 then
-		local trimmed = name:sub(1, best):gsub("%s+$", "")
-		if trimmed == "" then trimmed = name:sub(1, best) end
+		local byteEnd = ends[best]
+		local trimmed = name:sub(1, byteEnd):gsub("%s+$", "")
+		if trimmed == "" then trimmed = name:sub(1, byteEnd) end
 		fs:SetText("|cff" .. qHex .. trimmed .. "...|r" .. suffixStr)
 	else
-		fs:SetText("|cff" .. qHex .. name:sub(1, 1) .. "..|r" .. suffixStr)
+		fs:SetText("|cff" .. qHex .. name:sub(1, ends[1]) .. "..|r" .. suffixStr)
 	end
 end
 
@@ -2864,9 +2930,10 @@ function H.bindRow(r, data)
 						cell.fs:SetText(text)
 						if col.key == "name" then
 							r._lastNameColW = col.width
-							if suffixStr and suffixStr ~= "" and cell.fs.GetStringWidth then
+							if suffixStr and suffixStr ~= "" then
 								local availW = max(24, (col.width or 180) - 31)
-								if cell.fs:GetStringWidth() > availW then
+								local curW = H.measureFSWidth(cell.fs)
+								if curW and curW > availW then
 									H.fitNameWithTags(cell.fs, qHex, rawName, suffixStr, availW)
 								end
 							end
@@ -3380,9 +3447,73 @@ function H.formatPowerReadout(sc, tot, base, sch)
 	return format("%s: |cFFFFD452%d|r (%d SP + %d %s)", sc.label, tot, base, sch, sc.label)
 end
 
+function H.updateSlotSelectionRings()
+	local v = S.view
+	if not v or not H.shown(v) then return end
+	local pal = H.getPalette()
+	local function paintRing(btn, slotID)
+		if not (btn and btn.selRing) then return end
+		local isSel = (S.selectedSlotID == slotID and S.enchantSlotID == nil)
+		local isEnchSel = (S.enchantSlotID == slotID)
+		if isSel or isEnchSel then
+			local ac = isEnchSel and (pal.accentGreen or { 0.22, 0.82, 0.42, 1 }) or (pal.accentBlue or { 0.20, 0.62, 1.0, 1 })
+			if btn.selRing.SetColor then
+				btn.selRing:SetColor(ac[1], ac[2], ac[3], 0.98)
+			end
+			btn.selRing:SetShown(true)
+		else
+			btn.selRing:SetShown(false)
+		end
+	end
+	for slotID, btn in pairs(v.slotButtons or {}) do
+		paintRing(btn, slotID)
+	end
+	for slotID, btn in pairs(v.compactSlotButtons or {}) do
+		paintRing(btn, slotID)
+	end
+	for slotID, ebtn in pairs(v.enchantBtns or {}) do
+		local info = ebtn._wornInfo
+		local hasEnch = info and (H.safeNum(info.enchantID, 0) or 0) > 0
+		local isActiveEnch = (S.enchantSlotID == slotID)
+		local bgCol, ringCol, txtCol
+		if isActiveEnch then
+			local c = pal.accentBlue or { 0.20, 0.62, 1.0, 1 }
+			bgCol = { c[1] * 0.45, c[2] * 0.50, c[3] * 0.65, 0.96 }
+			ringCol = { min(1, c[1] + 0.14), min(1, c[2] + 0.14), 1.0, 1.0 }
+			txtCol = { 1, 1, 1, 1 }
+		elseif hasEnch then
+			bgCol = { 0.05, 0.20, 0.11, 0.96 }
+			ringCol = { 0.22, 0.92, 0.48, 1.0 }
+			txtCol = { 0.36, 0.98, 0.58, 1.0 }
+		else
+			bgCol = C.ENCHANT_IDLE_BG
+			ringCol = C.ENCHANT_IDLE_RING
+			txtCol = C.ENCHANT_IDLE_TEXT
+		end
+		if ebtn.bg then
+			if ebtn.bg.SetVertexColor then
+				ebtn.bg:SetVertexColor(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
+			elseif ebtn.bg.SetColor then
+				ebtn.bg:SetColor(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
+			elseif ebtn.bg.SetColorTexture then
+				ebtn.bg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
+			end
+		end
+		if ebtn.ring and ebtn.ring.SetVertexColor then
+			ebtn.ring:SetVertexColor(ringCol[1], ringCol[2], ringCol[3], ringCol[4])
+		end
+		if ebtn.fs then
+			ebtn.fs:SetText(hasEnch and "E" or "+")
+			H.setTextColor(ebtn.fs, txtCol)
+		end
+	end
+	H.updateResetPreviewStyle(pal)
+end
+
 function H.updatePaperDoll()
 	local v = S.view
 	if not v or not H.shown(v) then return end
+	S.paperDollDirty = false
 	local pal = H.getPalette()
 	local schoolKey = H.resolveDefaultSchool()
 	local sc = H.getSchoolMeta(schoolKey)
@@ -3474,7 +3605,7 @@ function H.updatePaperDoll()
 				local canRead = (type(ns.ArmoryData.IsLoaded) ~= "function") or ns.ArmoryData.IsLoaded()
 				if canRead then
 					local okD, rec = pcall(ns.ArmoryData.GetItem, itemID)
-					if okD and type(rec) == "table" then q = H.safeNum(rec.quality, nil) end
+					if okD and type(rec) == "table" then q = H.safeNum(rec.q ~= nil and rec.q or rec.quality, nil) end
 				end
 			end
 			local qCol = H.getQualityBorderColor(q or 1)
@@ -3496,19 +3627,6 @@ function H.updatePaperDoll()
 			end
 		end
 
-		local isSel = (S.selectedSlotID == spec.id and S.enchantSlotID == nil)
-		local isEnchSel = (S.enchantSlotID == spec.id)
-		if btn.selRing then
-			if isSel or isEnchSel then
-				local ac = isEnchSel and (pal.accentGreen or { 0.22, 0.82, 0.42, 1 }) or (pal.accentBlue or { 0.20, 0.62, 1.0, 1 })
-				if btn.selRing.SetColor then
-					btn.selRing:SetColor(ac[1], ac[2], ac[3], 0.98)
-				end
-				btn.selRing:SetShown(true)
-			else
-				btn.selRing:SetShown(false)
-			end
-		end
 		if btn.SetAlpha then
 			btn:SetAlpha(1.0)
 		end
@@ -3550,43 +3668,9 @@ function H.updatePaperDoll()
 		paintSlotBtn(btn, C.SLOT_BY_ID[slotID])
 	end
 	for slotID, ebtn in pairs(v.enchantBtns or {}) do
-		local info = slotsMap[slotID]
-		local hasEnch = info and (H.safeNum(info.enchantID, 0) or 0) > 0
-		ebtn._wornInfo = info
-		local isActiveEnch = (S.enchantSlotID == slotID)
-		local bgCol, ringCol, txtCol
-		if isActiveEnch then
-			local c = pal.accentBlue or { 0.20, 0.62, 1.0, 1 }
-			bgCol = { c[1] * 0.45, c[2] * 0.50, c[3] * 0.65, 0.96 }
-			ringCol = { min(1, c[1] + 0.14), min(1, c[2] + 0.14), 1.0, 1.0 }
-			txtCol = { 1, 1, 1, 1 }
-		elseif hasEnch then
-			bgCol = { 0.05, 0.20, 0.11, 0.96 }
-			ringCol = { 0.22, 0.92, 0.48, 1.0 }
-			txtCol = { 0.36, 0.98, 0.58, 1.0 }
-		else
-			bgCol = C.ENCHANT_IDLE_BG
-			ringCol = C.ENCHANT_IDLE_RING
-			txtCol = C.ENCHANT_IDLE_TEXT
-		end
-		if ebtn.bg then
-			if ebtn.bg.SetVertexColor then
-				ebtn.bg:SetVertexColor(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
-			elseif ebtn.bg.SetColor then
-				ebtn.bg:SetColor(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
-			elseif ebtn.bg.SetColorTexture then
-				ebtn.bg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
-			end
-		end
-		if ebtn.ring and ebtn.ring.SetVertexColor then
-			ebtn.ring:SetVertexColor(ringCol[1], ringCol[2], ringCol[3], ringCol[4])
-		end
-		if ebtn.fs then
-			ebtn.fs:SetText(hasEnch and "E" or "+")
-			H.setTextColor(ebtn.fs, txtCol)
-		end
+		ebtn._wornInfo = slotsMap[slotID]
 	end
-
+	H.updateSlotSelectionRings()
 	H.updateCharacterStats()
 end
 
@@ -3774,6 +3858,7 @@ function H.recomputeEnchantDeltasInPlace()
 		pcall(eng.InvalidateFilterCache, S.catalogResult.rows)
 	end
 	S.catalogResult.equipDeltaEpoch = (H.safeNum(S.catalogResult.equipDeltaEpoch, 0) or 0) + 1
+	S.paperDollDirty = true
 	return true
 end
 
@@ -3802,6 +3887,7 @@ function H.flushEquipDirty()
 				if type(freshEq) == "table" then
 					S.equipped = freshEq
 					S.equippedSchool = school
+					S.paperDollDirty = true
 				end
 				return true
 			end
@@ -3825,6 +3911,7 @@ function H.ensureCatalogSync(sig, engineCtx, baseSig, reqScope)
 			if type(res.equipped) == "table" then
 				S.equipped = res.equipped
 				S.equippedSchool = engineCtx and engineCtx.school or H.resolveDefaultSchool()
+				S.paperDollDirty = true
 			end
 			S.catalogSig = sig
 			S.catalogBaseSig = baseSig or H.computeBaseCatalogSig()
@@ -3841,6 +3928,7 @@ function H.ensureCatalogSync(sig, engineCtx, baseSig, reqScope)
 	end
 	S.equipped = eq or { totalBase = 0, totalSchool = 0, totalPower = 0, slots = {} }
 	S.equippedSchool = engineCtx and engineCtx.school or H.resolveDefaultSchool()
+	S.paperDollDirty = true
 	S.catalogResult = { rows = {}, equipped = S.equipped, summary = {}, _builtWearScope = builtScope }
 	S.catalogSig = sig
 	S.catalogBaseSig = baseSig or H.computeBaseCatalogSig()
@@ -3880,6 +3968,7 @@ function H.startCatalogBuild(sig, engineCtx, baseSig, reqScope)
 				if type(res.equipped) == "table" then
 					S.equipped = res.equipped
 					S.equippedSchool = engineCtx and engineCtx.school or H.resolveDefaultSchool()
+					S.paperDollDirty = true
 				end
 				S.catalogSig = sig
 				S.catalogBaseSig = resolvedBaseSig
@@ -4064,8 +4153,8 @@ function H.layoutRow2(rightW)
 		rightCtrlW = 92
 	end
 
-	-- Single-line width of allSlotsBtn (8+76+5=89) + gearFilterGroup (~536px) + right control
-	local need1Line = 626 + (rightCtrlW > 0 and (rightCtrlW + 14) or 8)
+	-- Single-line width of allSlotsBtn (8+76+5=89) + gearFilterGroup (~553px) + right control
+	local need1Line = 642 + (rightCtrlW > 0 and (rightCtrlW + 14) or 8)
 	local wrap = showGear and (effRightW < need1Line)
 	S.row2Wrapped = wrap
 
@@ -4185,19 +4274,6 @@ function H.updateControlsUI()
 
 	if v.gearFilterGroup then
 		v.gearFilterGroup:SetShown(not inEnch and not inSets)
-		if v.gearFilterGroup.ClearAllPoints and v.allSlotsBtn then
-			local rightInset = -8
-			if S.mode == "bis" and not inEnch then
-				rightInset = (S.bisSubMode == "items") and -178 or -118
-			elseif S.mode == "cheap" and not inEnch then
-				rightInset = -134
-			elseif S.mode == "wishlist" and not inEnch then
-				rightInset = -108
-			end
-			v.gearFilterGroup:ClearAllPoints()
-			v.gearFilterGroup:SetPoint("LEFT", v.allSlotsBtn, "RIGHT", 5, 0)
-			v.gearFilterGroup:SetPoint("RIGHT", v.gearFilterGroup:GetParent(), "RIGHT", rightInset, 0)
-		end
 	end
 	if v.enchantBanner then
 		v.enchantBanner:SetShown(inEnch)
@@ -4518,7 +4594,11 @@ function H.applyFiltersAndRender()
 				H.updateEmptyText(0, "")
 				if type(t.setRows) == "function" then t.setRows({}) end
 			end
-			H.updatePaperDoll()
+			if S.paperDollDirty then
+				H.updatePaperDoll()
+			else
+				H.updateSlotSelectionRings()
+			end
 			H.updateControlsUI()
 			H.updateTableHeaders()
 			return
@@ -4617,7 +4697,11 @@ function H.applyFiltersAndRender()
 	if type(t.setRows) == "function" then
 		t.setRows(rows)
 	end
-	H.updatePaperDoll()
+	if S.paperDollDirty then
+		H.updatePaperDoll()
+	else
+		H.updateSlotSelectionRings()
+	end
 	H.updateControlsUI()
 	H.updateTableHeaders()
 end
@@ -6519,6 +6603,7 @@ function A.Invalidate()
 	S.setRowsCache = nil
 	S.enchantRowsCache = nil
 	S.wishSet = nil
+	S.paperDollDirty = true
 	S.dataEpoch = S.dataEpoch + 1
 end
 
@@ -6581,6 +6666,7 @@ function A.SetIncludeEnchants(enabled)
 	end
 	S._lastLoadedDbIncludeEnchants = nextOn
 	S.includeEnchantsLoaded = true
+	S.paperDollDirty = true
 	H.recomputeEnchantDeltasInPlace()
 	H.applyFiltersAndRender()
 end
@@ -6617,6 +6703,7 @@ function A.ResetFilters()
 		db.armoryCheapMax = nil
 		db.armoryCheapUnit = nil
 	end
+	S.paperDollDirty = true
 	H.recomputeEnchantDeltasInPlace()
 	local v = S.view
 	if v then
@@ -6950,15 +7037,30 @@ function A.Create(parent, ctx)
 		table = S.tbl,
 		state = S,
 		sortLocalRows = H.sortLocalRows,
+		fitNameWithTags = H.fitNameWithTags,
+		truncateHeaderFS = H.truncateHeaderFS,
+		updateSlotSelectionRings = H.updateSlotSelectionRings,
+		updatePaperDoll = H.updatePaperDoll,
 	}
 	v._test = testHandles
 	A._test = testHandles
 
 	-- Strictly filtered GET_ITEM_INFO_RECEIVED + zero-rebuild live character stat events
-	if v.RegisterEvent then
+	-- Registered only while the Armory view is shown (OnShow/OnHide) to avoid hidden-tab dispatch.
+	local function registerLiveEvents()
+		if S.liveEventsRegistered or not v.RegisterEvent then return end
+		S.liveEventsRegistered = true
 		pcall(v.RegisterEvent, v, "GET_ITEM_INFO_RECEIVED")
 		for evName in pairs(C.STAT_EVENTS) do
 			pcall(v.RegisterEvent, v, evName)
+		end
+	end
+	local function unregisterLiveEvents()
+		if not S.liveEventsRegistered or not v.UnregisterEvent then return end
+		S.liveEventsRegistered = false
+		pcall(v.UnregisterEvent, v, "GET_ITEM_INFO_RECEIVED")
+		for evName in pairs(C.STAT_EVENTS) do
+			pcall(v.UnregisterEvent, v, evName)
 		end
 	end
 	v:SetScript("OnEvent", function(_, event, arg1, arg2)
@@ -7002,6 +7104,7 @@ function A.Create(parent, ctx)
 	end)
 
 	v:SetScript("OnShow", function()
+		registerLiveEvents()
 		local hadEquipDirty = S.equipDirty
 		local hadWearDirty = S.wearContextDirty
 		if hadEquipDirty and S.catalogResult then
@@ -7016,6 +7119,7 @@ function A.Create(parent, ctx)
 		end
 	end)
 	v:SetScript("OnHide", function()
+		unregisterLiveEvents()
 		A.CloseModals()
 	end)
 

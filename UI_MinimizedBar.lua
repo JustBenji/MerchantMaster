@@ -2525,10 +2525,6 @@ function MinimizedBar.GetFrame()
 	return state.root
 end
 
-function MinimizedBar.GetDrawer()
-	return state.drawer
-end
-
 function MinimizedBar.GetState()
 	return state
 end

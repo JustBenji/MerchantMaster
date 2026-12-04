@@ -455,6 +455,7 @@ local function isThrottledReady()
 		return false
 	end
 	if (now - notReadySince) >= SE.WEDGE_VALVE_SECONDS then
+		notReadySince = nil
 		return true
 	end
 	return false
@@ -5022,6 +5023,7 @@ local function executeSingleItemBuy(deal, modeKey, proceedsPerUnit, unprofitable
 					notify("de_status", { scope = "de", message = timeoutMsg, variant = "warning" })
 					notify("de_deals", SE.deDeals)
 					notify("purchase_cancelled", { purchase = p, reason = timeoutMsg, scope = "de", snipedAdvance = true })
+					resumeFallbackGapDrill()
 					return
 				end
 				d.buyQueue = nil
@@ -5736,12 +5738,6 @@ local function findBrowseStarter()
 			return nil, true, false
 		end
 	end
-	if ms and type(ms.StartMarketScan) == "function" then
-		return ms.StartMarketScan, false, false
-	end
-	if app and type(app.startMarketScan) == "function" then
-		return app.startMarketScan, false, false
-	end
 	if app and type(app.refreshAllMarketValues) == "function" then
 		return app.refreshAllMarketValues, false, false
 	end
@@ -6061,8 +6057,6 @@ function SE.StopGapScan(reason)
 	if wasAwaitingBrowse and wasStartedBrowse then
 		if ms and type(ms.CancelBrowseScan) == "function" then
 			pcall(ms.CancelBrowseScan)
-		elseif ms and type(ms.CancelMarketScan) == "function" then
-			pcall(ms.CancelMarketScan, false)
 		elseif safeTable(ns.app) and type(ns.app.cancelMarketScan) == "function" then
 			pcall(ns.app.cancelMarketScan, false)
 		end

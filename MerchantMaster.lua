@@ -1365,21 +1365,22 @@ function app._readMailboxHeaderSig()
     end
     return table.concat(parts,";"),count,total
 end
-function app._checkInboxUpdateRescan()
+function app._checkInboxUpdateRescan(recheckFromAt)
     if not app.atMailbox or app.mailboxScanPending then return end
     if ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive() then return end
     local now=(GetTime and GetTime()) or 0
+    local sameTick=(recheckFromAt~=nil and recheckFromAt==now)
     local lastRescan=app._lastInboxUpdateRescanAt
     local cooldownReady=(lastRescan==nil) or (now>0 and (now-lastRescan)>=1.0)
     if not cooldownReady then
         local sess=app.mailboxSession or 0
-        if now>0 and C_Timer and C_Timer.After and app._inboxDeferredCheckSession~=sess then
+        if not sameTick and now>0 and C_Timer and C_Timer.After and app._inboxDeferredCheckSession~=sess then
             local delay=math.max(0.05,(1.0-(now-lastRescan))+0.001)
             app._inboxDeferredCheckSession=sess
             C_Timer.After(delay,function()
                 if app._inboxDeferredCheckSession==sess then app._inboxDeferredCheckSession=nil end
                 if app.atMailbox and (app.mailboxSession or 0)==sess and not app.mailboxScanPending then
-                    app._checkInboxUpdateRescan()
+                    app._checkInboxUpdateRescan(now)
                 end
             end)
         end
@@ -1389,32 +1390,36 @@ function app._checkInboxUpdateRescan()
     if not needsRescan and app._readMailboxHeaderSig then
         local countNow,totalNow=_G.GetInboxNumItems and _G.GetInboxNumItems()
         local secVal=_G.issecretvalue
-        local countsChanged
+        local countsChanged,cNum,tNum
         if secVal and (secVal(countNow) or secVal(totalNow)) then
             countsChanged=true
         else
-            local cNum=tonumber(countNow)
-            local tNum=tonumber(totalNow) or cNum
+            cNum=tonumber(countNow)
+            tNum=tonumber(totalNow) or cNum
             countsChanged=(cNum~=app._mailboxCommittedCount) or (tNum~=app._mailboxCommittedTotal)
         end
-        local lastCheck=app._lastInboxHeaderCheckAt
-        if countsChanged or not lastCheck or now<=0 or (now-lastCheck)>=0.5 then
-            app._lastInboxHeaderCheckAt=now
-            local sig=app._readMailboxHeaderSig()
-            if sig==nil or sig~=app._mailboxCommittedHeaderSig then
-                needsRescan=true
-            end
-        else
-            local sess=app.mailboxSession or 0
-            if C_Timer and C_Timer.After and app._inboxDeferredCheckSession~=sess then
-                local delay=math.max(0.05,(0.5-(now-lastCheck))+0.001)
-                app._inboxDeferredCheckSession=sess
-                C_Timer.After(delay,function()
-                    if app._inboxDeferredCheckSession==sess then app._inboxDeferredCheckSession=nil end
-                    if app.atMailbox and (app.mailboxSession or 0)==sess and not app.mailboxScanPending then
-                        app._checkInboxUpdateRescan()
-                    end
-                end)
+        if countsChanged then
+            needsRescan=true
+        elseif not (cNum==0 and tNum==0 and app._mailboxCommittedCount==0 and app._mailboxCommittedTotal==0) then
+            local lastCheck=app._lastInboxHeaderCheckAt
+            if not lastCheck or now<=0 or sameTick or (now-lastCheck)>=0.5 then
+                app._lastInboxHeaderCheckAt=now
+                local sig=app._readMailboxHeaderSig()
+                if sig==nil or sig~=app._mailboxCommittedHeaderSig then
+                    needsRescan=true
+                end
+            else
+                local sess=app.mailboxSession or 0
+                if C_Timer and C_Timer.After and app._inboxDeferredCheckSession~=sess then
+                    local delay=math.max(0.05,(0.5-(now-lastCheck))+0.001)
+                    app._inboxDeferredCheckSession=sess
+                    C_Timer.After(delay,function()
+                        if app._inboxDeferredCheckSession==sess then app._inboxDeferredCheckSession=nil end
+                        if app.atMailbox and (app.mailboxSession or 0)==sess and not app.mailboxScanPending then
+                            app._checkInboxUpdateRescan(now)
+                        end
+                    end)
+                end
             end
         end
     end
@@ -1449,6 +1454,7 @@ function app.CommitMailboxSnapshot(snapshot)
         app._mailboxCommittedHeaderSig = sig
         app._mailboxCommittedCount = cnt
         app._mailboxCommittedTotal = tot
+        app._lastInboxHeaderCheckAt = (GetTime and GetTime()) or 0
     end
     for name,id in pairs(snapshot.itemIDs or {}) do app.itemIDs[name]=id end
     local analytics=ns.Analytics
@@ -5125,7 +5131,6 @@ do
 	scanBar.track, scanBar.fill = track, fill
 	scanBar:Hide()
 	app.ui.statusScanBar = scanBar
-	app.ui.statusScanTrack = track
 	app.ui.statusScanFill = fill
 
 	function scanBar:LayoutFill()
@@ -5222,6 +5227,7 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 			and math.min(268, measureFs(subFs, subText, false)) or 0
 		local toolsLeft = toolsBtn.GetLeft and toolsBtn:GetLeft() or nil
 		local hdrLeft = hdr and hdr.GetLeft and hdr:GetLeft() or nil
+		local rawAvail
 		if type(toolsLeft) == "number" and type(hdrLeft) == "number" and (toolsLeft - hdrLeft) > 200 then
 			local capsuleRight = toolsLeft - 8
 			local titleText = (titleFs and titleFs.GetText and titleFs:GetText()) or "MerchantMaster"
@@ -5234,16 +5240,28 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 				if subLeft < hdrLeft then subLeft = hdrLeft + 316 end
 				safeLeft = math.max(safeLeft, subLeft + subW + 12)
 			end
-			maxAvailW = math.max(300 + extraBtnW, math.floor(capsuleRight - safeLeft))
+			rawAvail = math.floor(capsuleRight - safeLeft)
 		else
-			local tw = (toolbar.GetWidth and toolbar:GetWidth()) or 0
-			if tw <= 0 then
-				local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1320
-				local cartW = (app.ui and app.ui.topCartBtn and app.ui.topCartBtn.GetWidth and app.ui.topCartBtn:GetWidth()) or 120
-				tw = math.max(200, pw - 588 - (306 + cartW))
+			local lInset, _, rInset = 0, 0, 0
+			if ns.Theme and ns.Theme.GetSkinInset then
+				lInset, _, rInset = ns.Theme.GetSkinInset()
 			end
-			local leftSlack = math.max(0, 588 - (316 + subW + 12))
-			maxAvailW = math.max(300 + extraBtnW, math.floor((tw - 46) + leftSlack))
+			local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1320
+			local hdrW = pw - (lInset or 0) - (rInset or 0)
+			local narrowHdr = hdrW < 1260
+			local hdrTbLeft = narrowHdr and 292 or 588
+			local tw = (toolbar.GetWidth and toolbar:GetWidth()) or 0
+			if tw <= 100 then
+				local cartW = (app.ui and app.ui.topCartBtn and app.ui.topCartBtn.GetWidth and app.ui.topCartBtn:GetWidth()) or 120
+				tw = math.max(200, hdrW - hdrTbLeft - (306 + cartW))
+			end
+			local leftSlack = narrowHdr and 0 or math.max(0, 588 - (316 + subW + 12))
+			rawAvail = math.floor((tw - 46) + leftSlack)
+		end
+		maxAvailW = math.max(rbW + 24, rawAvail)
+		if maxAvailW < (210 + extraBtnW) or (w - 8) > maxAvailW then
+			compactEcon = true
+			w = math.ceil(STATUS_LEAD_W + w2 + STATUS_TAIL_W) + 8
 		end
 	else
 		if app.ui and app.ui.charScopeSeg and app.ui.charScopeSeg.frame and app.ui.charScopeSeg.frame:IsShown()
@@ -5256,11 +5274,12 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 		if not hasRealTbW then
 			local cartW = (app.ui and app.ui.topCartBtn and app.ui.topCartBtn.GetWidth and app.ui.topCartBtn:GetWidth()) or 184
 			local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1840
-			tbW = math.max(760, pw - 216 - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 84 + 8))
+			local sbW = (app.isSidebarCollapsed and app.isSidebarCollapsed()) and 36 or 216
+			tbW = math.max(520, pw - sbW - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 84 + 8))
 		end
 		local scopeFrame = app.ui and app.ui.scopeSeg and app.ui.scopeSeg.frame
 		if hasRealTbW and scopeFrame then
-			if tbW < (486 + rbW + 96) then
+			if tbW < (498 + rbW + 96) then
 				if scopeFrame:IsShown() then
 					scopeFrame._mmCompactHidden = true
 					scopeFrame:Hide()
@@ -5272,16 +5291,16 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 		end
 		local scopeShown = (scopeFrame and scopeFrame:IsShown()) and true or false
 		local charShown = (app.ui and app.ui.charScopeSeg and app.ui.charScopeSeg.frame and app.ui.charScopeSeg.frame:IsShown()) and true or false
-		local leftUsed = charShown and 648 or (scopeShown and 486 or 240)
+		local leftUsed = charShown and 660 or (scopeShown and 498 or 240)
 		local rawAvail = math.floor(tbW - leftUsed)
 		if hasRealTbW then
 			maxAvailW = math.max(rbW + 24, rawAvail)
 		elseif charShown then
 			maxAvailW = math.max(176, rawAvail)
 		else
-			maxAvailW = math.max(256 + extraBtnW, rawAvail)
+			maxAvailW = math.max(rbW + 24, rawAvail)
 		end
-		if hasRealTbW and maxAvailW < (210 + extraBtnW) then
+		if maxAvailW < (210 + extraBtnW) or (w - 8) > maxAvailW then
 			compactEcon = true
 			w = math.ceil(STATUS_LEAD_W + w2 + STATUS_TAIL_W) + 8
 		end
@@ -5556,16 +5575,6 @@ do
 	repSubBar:Hide()
 	app.ui.repSubBar = repSubBar
 
-	local dashSubHdr = CreateFrame("Frame", nil, subStrip)
-	dashSubHdr:SetPoint("LEFT", 0, 0)
-	dashSubHdr:SetSize(460, 26)
-	dashSubHdr:Hide()
-	local dashTitleFs = dashSubHdr:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	dashTitleFs:SetPoint("LEFT", 10, 0)
-	dashTitleFs:SetText("TODAY'S SUMMARY")
-	themeLabel(dashTitleFs, 11, "semibold", "textSecondary")
-	app.ui.dashSubHdr = dashSubHdr
-
 	-- Register leaf sub-tab buttons in app.ui.tabBtns for backward compatibility
 	for k, b in pairs(tokenSubBar.buttons) do app.ui.tabBtns[k] = b end
 	for k, b in pairs(repSubBar.buttons) do app.ui.tabBtns[k] = b end
@@ -5782,7 +5791,6 @@ end
 
 	local searchIcon = ns.Theme.AppleIcon(searchWrap, "search", 13, getPal().textTertiary or getPal().textMuted)
 	searchIcon:SetPoint("LEFT", searchWrap, "LEFT", 10, 0)
-	app.ui.searchIcon = searchIcon
 
 	local searchBox = CreateFrame("EditBox", nil, searchWrap, "InputBoxTemplate")
 	searchBox:SetHeight(24)
@@ -6198,7 +6206,6 @@ end
 		local sep = getPal().glassSep or getPal().separator or { 1, 1, 1, 0.08 }
 		walletSep:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.08)
 	end
-	app.ui.walletSep = walletSep
 
 	local walletFavorLbl = walletCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	app.ui.walletFavorLbl = walletFavorLbl
@@ -6767,9 +6774,6 @@ end
 	app.ui.unlockBtn = unlockBtn
 	y = y - 24
 
-	local panelOptsStart = y
-	app.ui.panelOptsStart = panelOptsStart
-
 	local toolsOnlyControls = {
 		ahCutCheck, bisOnlyCheck, knownRecipesCheck, knownAllCharsCheck,
 		econBtn, sourceBtn, refreshBtn, priceFmtBtn, uiSkinBtn, tableStyleBtn, optionsBtn,
@@ -7221,9 +7225,18 @@ end)()
 do
 	local RAIL_W = 36
 	local FLYOUT_LEAVE_DELAY = 0.22
+	local FLYOUT_SLIDE_PX = 32
+	local FLYOUT_ANIM_IN_DUR = 0.16
+	local FLYOUT_ANIM_OUT_DUR = 0.13
+	local FLYOUT_ANIM_KEY = "sidebarFlyout"
 	local flyoutOpen = false
 	local flyoutGen = 0
 	local baseSidebarLevel = nil
+	local flyoutProgress = 0
+	local flyoutClosing = false
+	local flyoutAnchorL = 0
+	local flyoutAnchorTop = 0
+	local flyoutAnchorBottom = 0
 
 	local function isCustomSkin()
 		return (ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()) and true or false
@@ -7414,7 +7427,15 @@ do
 	local function isCursorInsideFlyout()
 		if isOverFrame(rail) or isOverFrame(menuBtn) or isOverFrame(expandBtn) then return true end
 		if isOverFrame(sidebar) or isOverFrame(collapseBtn) or isOverFrame(app.ui.walletCard) then return true end
-		if isOverFrame(app.ui.searchWrap) or isOverFrame(app.ui.searchBox) then return true end
+		if isOverFrame(app.ui.searchWrap) or isOverFrame(app.ui.searchBox) or isOverFrame(app.ui.searchBox and app.ui.searchBox._mmClearBtn) then return true end
+		if app.ui.trafficLights then
+			if isOverFrame(app.ui.trafficLights.frame)
+				or isOverFrame(app.ui.trafficLights.closeBtn)
+				or isOverFrame(app.ui.trafficLights.minBtn)
+				or isOverFrame(app.ui.trafficLights.maxBtn) then
+				return true
+			end
+		end
 		if isOverFrame(app.ui.sidebarOptionsHost) then return true end
 		for _, nb in ipairs(app.ui.navOrder or {}) do
 			if isOverFrame(nb) then return true end
@@ -7436,28 +7457,36 @@ do
 		return flyoutOpen == true
 	end
 
-	function app.getSidebarRailWidth()
-		return RAIL_W
-	end
-
 	function app.getSidebarDeltaWidth()
 		return getSidebarDeltaW()
 	end
 
+	local function applyFlyoutSlideVisual(p)
+		p = tonumber(p) or 0
+		if p < 0 then p = 0 elseif p > 1 then p = 1 end
+		flyoutProgress = p
+		local offsetX = -math.floor((1 - p) * FLYOUT_SLIDE_PX + 0.5)
+		sidebar:ClearAllPoints()
+		sidebar:SetPoint("TOPLEFT", panel, "TOPLEFT", flyoutAnchorL + offsetX, -flyoutAnchorTop)
+		sidebar:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", flyoutAnchorL + offsetX, flyoutAnchorBottom)
+		if sidebar.SetAlpha then sidebar:SetAlpha(p) end
+		if flyoutShadow.SetAlpha then flyoutShadow:SetAlpha(p) end
+	end
+
 	local function applyFlyoutElevation()
-		if not flyoutOpen then return end
+		if not (flyoutOpen or flyoutClosing) then return end
 		local on = isCustomSkin()
 		local l, top, _, bottom = 0, 0, 0, 0
 		if ns.Theme and ns.Theme.GetSkinInset then
 			l, top, _, bottom = ns.Theme.GetSkinInset()
 		end
-		sidebar:ClearAllPoints()
-		sidebar:SetPoint("TOPLEFT", panel, "TOPLEFT", l, -top - (on and 54 or 0))
-		sidebar:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", l, bottom)
+		flyoutAnchorL = l
+		flyoutAnchorTop = top + (on and 54 or 0)
+		flyoutAnchorBottom = bottom
 		sidebar:SetWidth(getSidebarFullWidth())
 
 		local rpLvl = (rightPane and rightPane.GetFrameLevel and rightPane:GetFrameLevel()) or (panel:GetFrameLevel() or 1)
-		local flyLvl = rpLvl + 45
+		local flyLvl = rpLvl + 65
 		if baseSidebarLevel == nil and sidebar.GetFrameLevel then
 			baseSidebarLevel = sidebar:GetFrameLevel() or 1
 		end
@@ -7480,28 +7509,54 @@ do
 		paintSidebarCollapseChrome()
 		flyoutOpaqueBg:Show()
 		flyoutShadow:Show()
+		applyFlyoutSlideVisual(flyoutProgress)
 	end
 	app._applySidebarFlyoutElevation = applyFlyoutElevation
 
-	function app.openSidebarFlyout()
+	function app.openSidebarFlyout(immediate)
 		if not app.isSidebarCollapsed() or app._minimized or app.activeTab == "bags" then return false end
 		if panel and panel.IsShown and not panel:IsShown() then return false end
 		flyoutGen = flyoutGen + 1
+		if flyoutOpen and not flyoutClosing and flyoutProgress >= 0.999 then
+			if app.ui.sidebarOptionsHost and app.ui.sidebarOptionsHost:IsShown() and app.ui.sidebarOptionsHost.SetFrameLevel then
+				local flyLvl = (sidebar.GetFrameLevel and sidebar:GetFrameLevel()) or 1
+				local popLvl = (app.ui.sidebarOptionsHost.GetFrameLevel and app.ui.sidebarOptionsHost:GetFrameLevel()) or 1
+				if popLvl <= flyLvl then
+					app.ui.sidebarOptionsHost:SetFrameLevel(flyLvl + 10)
+				end
+			end
+			return true
+		end
 		flyoutOpen = true
 		app._sidebarFlyoutOpen = true
+		flyoutClosing = false
+		app._sidebarFlyoutClosing = false
+		if ns._mmHostAnim and ns._mmHostAnim.Cancel then
+			ns._mmHostAnim.Cancel(FLYOUT_ANIM_KEY)
+		end
+		if immediate == true or not (ns._mmHostAnim and ns._mmHostAnim.Animate) then
+			flyoutProgress = 1
+		end
 		applyFlyoutElevation()
 		sidebar:Show()
 		if app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(0) end
+		if flyoutProgress < 1 and ns._mmHostAnim and ns._mmHostAnim.Animate then
+			ns._mmHostAnim.Animate(FLYOUT_ANIM_KEY, math.max(0.04, FLYOUT_ANIM_IN_DUR * (1 - flyoutProgress)), flyoutProgress, 1, applyFlyoutSlideVisual)
+		end
 		return true
 	end
 
-	function app.closeSidebarFlyout()
-		flyoutGen = flyoutGen + 1
-		local wasOpen = flyoutOpen
-		flyoutOpen = false
-		app._sidebarFlyoutOpen = false
+	local function finishFlyoutClose()
+		flyoutClosing = false
+		app._sidebarFlyoutClosing = false
+		flyoutProgress = 0
 		flyoutOpaqueBg:Hide()
 		flyoutShadow:Hide()
+		if sidebar.SetAlpha then sidebar:SetAlpha(1) end
+		if flyoutShadow.SetAlpha then flyoutShadow:SetAlpha(1) end
+		sidebar:ClearAllPoints()
+		sidebar:SetPoint("TOPLEFT", panel, "TOPLEFT", flyoutAnchorL, -flyoutAnchorTop)
+		sidebar:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", flyoutAnchorL, flyoutAnchorBottom)
 		if baseSidebarLevel ~= nil then
 			if sidebar.SetFrameLevel then sidebar:SetFrameLevel(baseSidebarLevel) end
 			if app.ui.sidebarSectionLayer and app.ui.sidebarSectionLayer.SetFrameLevel then
@@ -7523,6 +7578,30 @@ do
 			rail:Hide()
 		end
 		paintSidebarCollapseChrome()
+	end
+
+	function app.closeSidebarFlyout(animate)
+		flyoutGen = flyoutGen + 1
+		local gen = flyoutGen
+		if ns._mmHostAnim and ns._mmHostAnim.Cancel then
+			ns._mmHostAnim.Cancel(FLYOUT_ANIM_KEY)
+		end
+		local wasOpen = flyoutOpen
+		flyoutOpen = false
+		app._sidebarFlyoutOpen = false
+		if animate == true and wasOpen and app.isSidebarCollapsed() and not app._minimized and app.activeTab ~= "bags"
+			and panel and panel.IsShown and panel:IsShown()
+			and ns._mmHostAnim and ns._mmHostAnim.Animate and flyoutProgress > 0.001 then
+			flyoutClosing = true
+			app._sidebarFlyoutClosing = true
+			ns._mmHostAnim.Animate(FLYOUT_ANIM_KEY, math.max(0.04, FLYOUT_ANIM_OUT_DUR * flyoutProgress), flyoutProgress, 0, applyFlyoutSlideVisual, function()
+				if gen == flyoutGen and not flyoutOpen then
+					finishFlyoutClose()
+				end
+			end)
+		else
+			finishFlyoutClose()
+		end
 		return wasOpen
 	end
 
@@ -7534,7 +7613,7 @@ do
 			if gen ~= flyoutGen then return end
 			if not flyoutOpen or not app.isSidebarCollapsed() then return end
 			if isCursorInsideFlyout() or isSearchFocused() then return end
-			app.closeSidebarFlyout()
+			app.closeSidebarFlyout(true)
 		end
 		if C_Timer and C_Timer.After then
 			C_Timer.After(FLYOUT_LEAVE_DELAY, checkClose)
@@ -7547,6 +7626,15 @@ do
 	local function onHoverEnter()
 		if app.isSidebarCollapsed() then
 			app.openSidebarFlyout()
+		end
+	end
+	local function onHoverKeepAliveEnter()
+		if app.isSidebarCollapsed() and (flyoutOpen or flyoutClosing) then
+			if flyoutClosing then
+				app.openSidebarFlyout()
+			else
+				flyoutGen = flyoutGen + 1
+			end
 		end
 	end
 	local function onHoverLeave()
@@ -7648,7 +7736,24 @@ do
 	hookHover(app.ui.searchWrap)
 	hookHover(app.ui.searchBox)
 	hookHover(app.ui.searchBox and app.ui.searchBox._mmClearBtn)
-	hookHover(app.ui.sidebarOptionsHost)
+	if app.ui.sidebarOptionsHost then
+		local host = app.ui.sidebarOptionsHost
+		if host.HookScript then
+			host:HookScript("OnEnter", onHoverKeepAliveEnter)
+			host:HookScript("OnLeave", onHoverLeave)
+		elseif host.SetScript then
+			local prevE = host.GetScript and host:GetScript("OnEnter")
+			local prevL = host.GetScript and host:GetScript("OnLeave")
+			host:SetScript("OnEnter", function(...)
+				if prevE then prevE(...) end
+				onHoverKeepAliveEnter()
+			end)
+			host:SetScript("OnLeave", function(...)
+				if prevL then prevL(...) end
+				onHoverLeave()
+			end)
+		end
+	end
 	if app.ui.trafficLights then
 		hookHover(app.ui.trafficLights.frame)
 		hookHover(app.ui.trafficLights.closeBtn)
@@ -7769,7 +7874,9 @@ do
 
 		app._lastSkinLayoutSig = nil
 		app._lastLayoutGeomSig = nil
-		if app.refreshSkinLayout then app.refreshSkinLayout(true) end
+		if app.refreshSkinLayout and panel and panel.IsShown and panel:IsShown() then
+			app.refreshSkinLayout(true)
+		end
 		if inNormalMode and panel and panel:IsShown() and app.layoutWindow then
 			app.layoutWindow(true)
 		end
@@ -11559,8 +11666,6 @@ do
 	cbProgBar.frame:SetPoint("TOPLEFT", cbProgWrap, "TOPLEFT", 1, -1)
 	cbProgBar.frame:SetPoint("BOTTOMRIGHT", cbProgWrap, "BOTTOMRIGHT", -1, 1)
 	cartBuyerModal.progressBar = cbProgBar
-	cartBuyerModal.progressTrack = cbProgBar.frame
-	cartBuyerModal.progressFill = cbProgBar.fillFrame
 
 	ui.ribbonSep = cbRibbon:CreateTexture(nil, "BORDER")
 	ui.ribbonSep:SetPoint("BOTTOMLEFT", cbRibbon, "BOTTOMLEFT", 0, 0)
@@ -11648,7 +11753,6 @@ do
 
 	ui.spotQtyPill = makePill(cbSpotlight, 54, 22, 10)
 	ui.spotQtyPill:SetPoint("RIGHT", cbSpotlight, "TOPRIGHT", -10, -29)
-	cartBuyerModal.spotQtyFs = ui.spotQtyPill.fs
 
 	local cbActiveFs = cbSpotlight:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	cbActiveFs:SetPoint("LEFT", ui.spotSocket, "RIGHT", 9, 0)
@@ -12113,8 +12217,6 @@ do
 
 	addSellTip(cbClearBtn, "Clear Shopping List", "Clears all queued items and crafts from the active shopping list and Trade Strip.")
 	addSellTip(cbRestoreBtn, "Restore Full Window", "Exits Trade Strip mode and reopens the full MerchantMaster window.")
-
-	cartBuyerModal.spotSubFs = ui.spotSubFs
 
 	local cbOpenAHBtn = ns.Theme.CreateFramedButton(cbSpotlight, 114, 30, "Open in AH", 11, { name = "MerchantMasterTaskActionBtn", useSkinArt = true, withDot = false })
 	cbOpenAHBtn:SetPoint("BOTTOMLEFT", cbSpotlight, "BOTTOMLEFT", 10, 10)
@@ -12801,7 +12903,6 @@ do
 
 	ui.treeItemPill = makePill(cbTreePane, 102, 19, 9)
 	ui.treeItemPill:SetPoint("TOPRIGHT", cbTreePane, "TOPRIGHT", -8, -7)
-	cartBuyerModal.treeItemFs = ui.treeItemPill.fs
 
 	ui.treeHeadFs = cbTreePane:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	ui.treeHeadFs:SetPoint("TOPLEFT", cbTreePane, "TOPLEFT", 10, -9)
@@ -12820,7 +12921,6 @@ do
 		{ 0.03, 0.09, 0.06, 0.94 },
 		{ 0.83, 0.64, 0.24, 0.55 },
 		{ layer = "BACKGROUND", sub = 0, cornerSize = 10, noSpecular = true })
-	cartBuyerModal.treeChainBox = cbTreeChainBox
 
 	ui.chainSubHdr = cbTreeChainBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	ui.chainSubHdr:SetPoint("TOPLEFT", cbTreeChainBox, "TOPLEFT", 10, -8)
@@ -12889,7 +12989,6 @@ do
 
 	ui.destCountPill = makePill(cbTreePane, 64, 19, 9)
 	ui.destCountPill:SetPoint("TOPRIGHT", cbTreeChainBox, "BOTTOMRIGHT", 0, -10)
-	cartBuyerModal.treeDestCountFs = ui.destCountPill.fs
 
 	ui.destHeadFs = cbTreePane:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	ui.destHeadFs:SetPoint("TOPLEFT", cbTreeChainBox, "BOTTOMLEFT", 2, -12)
@@ -12916,9 +13015,7 @@ do
 	ui.destScroll = makeBaronScrollbar(cbDestList, stepDestScroll, function(off)
 		if cartBuyerModal.SetDestScrollOffset then cartBuyerModal.SetDestScrollOffset(off) end
 	end)
-	cartBuyerModal.destListFrame = cbDestList
 	cartBuyerModal.destScrollTrack = ui.destScroll
-	cartBuyerModal.destScrollThumb = ui.destScroll.thumb
 
 	function cartBuyerModal.GetDestScrollOffset() return cbDestScrollOffset end
 	function cartBuyerModal.SetDestScrollOffset(off)
@@ -13039,44 +13136,52 @@ do
 		cartBuyerModal.SetExtended(not cbExtended)
 	end)
 
-	local function paintCartBuyerHeaderAnchors(inAH, stageKey, ofState)
+	local function paintCartBuyerHeaderAnchors(inAH, stageKey, ofState, styleGeomChanged)
 		local pal = getPal()
 		local isCustom = ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()
 		local isLight = (pal.mode == "light")
+		local geomDirty = (styleGeomChanged ~= false)
 		stageKey = stageKey or getFlowStage()
-		if cartBuyerModal.hdrPortraitWrap and isCustom then
+		if geomDirty and cartBuyerModal.hdrPortraitWrap and isCustom then
 			cartBuyerModal.hdrPortraitWrap:SetSize(28, 28)
 			cartBuyerModal.hdrPortraitWrap:ClearAllPoints()
 			cartBuyerModal.hdrPortraitWrap:SetPoint("LEFT", cbHdr, "LEFT", 16, 0)
 		end
 		if cartBuyerModal.titleFs and cbRestoreBtn and cartBuyerModal.closeBtn then
 			local mode = (ns.Window and ns.Window.GetMode) and ns.Window.GetMode("order_flow", "snap") or "snap"
-			if cbExtended then
-				cbRestoreBtn:SetWidth(88)
-				cbRestoreBtn:SetText("Restore Full")
-				if cbClearBtn then cbClearBtn:SetWidth(48) end
-				if cbDockModeBtn then cbDockModeBtn:SetWidth(48) end
-			else
-				cbRestoreBtn:SetWidth(46)
-				cbRestoreBtn:SetText("Full")
-				if cbClearBtn then cbClearBtn:SetWidth(40) end
-				if cbDockModeBtn then cbDockModeBtn:SetWidth(42) end
+			if geomDirty then
+				if cbExtended then
+					cbRestoreBtn:SetWidth(88)
+					cbRestoreBtn:SetText("Restore Full")
+					if cbClearBtn then cbClearBtn:SetWidth(48) end
+					if cbDockModeBtn then cbDockModeBtn:SetWidth(48) end
+				else
+					cbRestoreBtn:SetWidth(46)
+					cbRestoreBtn:SetText("Full")
+					if cbClearBtn then cbClearBtn:SetWidth(40) end
+					if cbDockModeBtn then cbDockModeBtn:SetWidth(42) end
+				end
+				cbRestoreBtn:ClearAllPoints()
+				cbRestoreBtn:SetPoint("RIGHT", cartBuyerModal.closeBtn, "LEFT", -6, 0)
+				if cbClearBtn then
+					cbClearBtn:ClearAllPoints()
+					cbClearBtn:SetPoint("RIGHT", cbRestoreBtn, "LEFT", -4, 0)
+				end
+				if cbDockModeBtn then
+					cbDockModeBtn:ClearAllPoints()
+					cbDockModeBtn:SetPoint("RIGHT", cbClearBtn or cbRestoreBtn, "LEFT", -4, 0)
+				end
+				cartBuyerModal._mmTitleRightAnchor = cbDockModeBtn or cbClearBtn or cbRestoreBtn
+				local tLeft = isCustom and 50 or 14
+				cartBuyerModal.titleFs:ClearAllPoints()
+				cartBuyerModal.titleFs:SetPoint("TOPLEFT", cbHdr, "TOPLEFT", tLeft, -7)
+				cartBuyerModal.titleFs:SetPoint("RIGHT", cartBuyerModal._mmTitleRightAnchor, "LEFT", -6, 0)
+				if cartBuyerModal.hdrSubFs then
+					cartBuyerModal.hdrSubFs:ClearAllPoints()
+					cartBuyerModal.hdrSubFs:SetPoint("TOPLEFT", cartBuyerModal.titleFs, "BOTTOMLEFT", 0, -2)
+					cartBuyerModal.hdrSubFs:SetPoint("RIGHT", cartBuyerModal._mmTitleRightAnchor, "LEFT", -6, 0)
+				end
 			end
-			cbRestoreBtn:ClearAllPoints()
-			cbRestoreBtn:SetPoint("RIGHT", cartBuyerModal.closeBtn, "LEFT", -6, 0)
-			if cbClearBtn then
-				cbClearBtn:ClearAllPoints()
-				cbClearBtn:SetPoint("RIGHT", cbRestoreBtn, "LEFT", -4, 0)
-			end
-			if cbDockModeBtn then
-				cbDockModeBtn:ClearAllPoints()
-				cbDockModeBtn:SetPoint("RIGHT", cbClearBtn or cbRestoreBtn, "LEFT", -4, 0)
-			end
-			cartBuyerModal._mmTitleRightAnchor = cbDockModeBtn or cbClearBtn or cbRestoreBtn
-			local tLeft = isCustom and 50 or 14
-			cartBuyerModal.titleFs:ClearAllPoints()
-			cartBuyerModal.titleFs:SetPoint("TOPLEFT", cbHdr, "TOPLEFT", tLeft, -7)
-			cartBuyerModal.titleFs:SetPoint("RIGHT", cartBuyerModal._mmTitleRightAnchor, "LEFT", -6, 0)
 			local env = ofState and ofState.env or {}
 			local hdrTitle, hdrSub
 			if stageKey == "vendor" then
@@ -13107,25 +13212,24 @@ do
 			end
 			cartBuyerModal.titleFs:SetText(hdrTitle)
 			if cartBuyerModal.hdrSubFs then
-				cartBuyerModal.hdrSubFs:ClearAllPoints()
-				cartBuyerModal.hdrSubFs:SetPoint("TOPLEFT", cartBuyerModal.titleFs, "BOTTOMLEFT", 0, -2)
-				cartBuyerModal.hdrSubFs:SetPoint("RIGHT", cartBuyerModal._mmTitleRightAnchor, "LEFT", -6, 0)
 				cartBuyerModal.hdrSubFs:SetText(hdrSub)
 			end
 			if ui.updateDockModeButton then ui.updateDockModeButton() end
 		end
-		local rFill = isLight and { 0.94, 0.95, 0.97, 1 } or (isCustom and { 0.06, 0.17, 0.12, 0.95 } or { 0.16, 0.17, 0.20, 0.94 })
-		local rStroke = isLight and { 0.68, 0.45, 0.02, 0.72 } or ((isCustom and pal.frameBorder) or pal.cartMainAccent or { 0.83, 0.64, 0.24, 0.88 })
-		local rText = isLight and (pal.text or { 0, 0, 0, 1 }) or ((isCustom and pal.headGold) or pal.text or { 0.97, 0.84, 0.49, 1 })
-		local rAlpha = isLight and 0.10 or 0.24
-		cbRestoreBtn:PaintStyle(rFill, rStroke, rText, rAlpha)
-		if cbClearBtn and cbClearBtn.PaintStyle then
-			cbClearBtn:PaintStyle(rFill, rStroke, rText, rAlpha)
+		if geomDirty then
+			local rFill = isLight and { 0.94, 0.95, 0.97, 1 } or (isCustom and { 0.06, 0.17, 0.12, 0.95 } or { 0.16, 0.17, 0.20, 0.94 })
+			local rStroke = isLight and { 0.68, 0.45, 0.02, 0.72 } or ((isCustom and pal.frameBorder) or pal.cartMainAccent or { 0.83, 0.64, 0.24, 0.88 })
+			local rText = isLight and (pal.text or { 0, 0, 0, 1 }) or ((isCustom and pal.headGold) or pal.text or { 0.97, 0.84, 0.49, 1 })
+			local rAlpha = isLight and 0.10 or 0.24
+			cbRestoreBtn:PaintStyle(rFill, rStroke, rText, rAlpha)
+			if cbClearBtn and cbClearBtn.PaintStyle then
+				cbClearBtn:PaintStyle(rFill, rStroke, rText, rAlpha)
+			end
 		end
 	end
 
-	local function renderStageBar(pal, isCustom, isLight, goldBorder, accentGreen)
-		layoutStageBar()
+	local function renderStageBar(pal, isCustom, isLight, goldBorder, accentGreen, styleGeomChanged)
+		if styleGeomChanged ~= false then layoutStageBar() end
 		local summary = (app.orderFlow and app.orderFlow.GetPipelineSummary) and app.orderFlow.GetPipelineSummary() or {}
 		local activeStage = getFlowStage()
 		for _, meta in ipairs(STAGE_ORDER) do
@@ -13167,7 +13271,11 @@ do
 		end
 	end
 
-	local function layoutSpotlightActionRow(mode, isCustom, isLight, goldBorder, skinKey, pal)
+	local function layoutSpotlightActionRow(mode, isCustom, isLight, goldBorder, skinKey, pal, styleGeomSig, extraKey)
+		local markVariant = (mode == "collect" and cbMarkBtn:GetText() == "Stop") and "stop" or ""
+		local actSig = tostring(mode) .. "|" .. tostring(styleGeomSig or "") .. "|" .. markVariant .. "|" .. tostring(extraKey or "")
+		if ui._cbActionRowSig == actSig then return end
+		ui._cbActionRowSig = actSig
 		local secFill = isLight and { 0.94, 0.95, 0.97, 1.0 } or (isCustom and { 0.06, 0.16, 0.11, 0.96 } or { 0.17, 0.18, 0.21, 0.96 })
 		local secText = isLight and (pal.text or { 0, 0, 0, 1 }) or { 0.94, 0.92, 0.86, 1.0 }
 		if mode == "next_stage" then
@@ -13266,14 +13374,23 @@ do
 		local goldBorder, subtleBorder, cardFill, sepCol, accentGreen = ctx.goldBorder, ctx.subtleBorder, ctx.cardFill, ctx.sepCol, ctx.accentGreen
 		local hasFilter, activeDestKey = ctx.hasFilter, ctx.activeDestKey
 
-		local tFill = isLight and { 0.95, 0.96, 0.98, 0.98 } or (isCustom and { 0.04, 0.09, 0.07, 0.92 } or { 0.09, 0.10, 0.13, 0.94 })
-		ui.treeBgPlate:SetFill(tFill[1], tFill[2], tFill[3], tFill[4])
-		ui.treeBgPlate:SetStroke(subtleBorder[1], subtleBorder[2], subtleBorder[3], isLight and 0.24 or 0.38)
-		ui.treeSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isCustom and 0.70 or 0.42)
+		if ui._cbDrawerStyleSig ~= ctx.styleGeomSig then
+			ui._cbDrawerStyleSig = ctx.styleGeomSig
+			local tFill = isLight and { 0.95, 0.96, 0.98, 0.98 } or (isCustom and { 0.04, 0.09, 0.07, 0.92 } or { 0.09, 0.10, 0.13, 0.94 })
+			ui.treeBgPlate:SetFill(tFill[1], tFill[2], tFill[3], tFill[4])
+			ui.treeBgPlate:SetStroke(subtleBorder[1], subtleBorder[2], subtleBorder[3], isLight and 0.24 or 0.38)
+			ui.treeSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isCustom and 0.70 or 0.42)
 
-		local headCol = isLight and (pal.cartMainAccent or pal.text) or ((isCustom and pal.headGold) or pal.cartMainAccent or pal.text)
-		ui.treeHeadFs:SetTextColor(headCol[1], headCol[2], headCol[3], 1)
-		ui.destHeadFs:SetTextColor(headCol[1], headCol[2], headCol[3], 1)
+			local headCol = isLight and (pal.cartMainAccent or pal.text) or ((isCustom and pal.headGold) or pal.cartMainAccent or pal.text)
+			ui.treeHeadFs:SetTextColor(headCol[1], headCol[2], headCol[3], 1)
+			ui.destHeadFs:SetTextColor(headCol[1], headCol[2], headCol[3], 1)
+
+			local boxFill = isLight and { 1.0, 1.0, 1.0, 0.98 } or (isCustom and { 0.03, 0.09, 0.06, 0.95 } or { 0.12, 0.13, 0.16, 0.95 })
+			ui.chainPlate:SetFill(boxFill[1], boxFill[2], boxFill[3], boxFill[4])
+			ui.chainPlate:SetStroke(goldBorder[1], goldBorder[2], goldBorder[3], isLight and 0.42 or 0.58)
+			local shCol = pal.textMuted or { 0.62, 0.71, 0.66, 1 }
+			ui.chainSubHdr:SetTextColor(shCol[1], shCol[2], shCol[3], 1)
+		end
 
 		local pTagFill = isLight and { 0.44, 0.16, 0.70, 0.13 } or { 0.30, 0.14, 0.52, 0.88 }
 		local pTagStroke = isLight and { 0.44, 0.16, 0.70, 0.62 } or { 0.79, 0.63, 1.00, 0.78 }
@@ -13284,12 +13401,6 @@ do
 		cbDestList:Show()
 
 		ui.treeItemPill:Paint(pTagFill, pTagStroke, ns.Theme.PalHex("hexCartSub", "d4b3ff"), cur and tostring(cur.name or "None") or "None")
-
-		local boxFill = isLight and { 1.0, 1.0, 1.0, 0.98 } or (isCustom and { 0.03, 0.09, 0.06, 0.95 } or { 0.12, 0.13, 0.16, 0.95 })
-		ui.chainPlate:SetFill(boxFill[1], boxFill[2], boxFill[3], boxFill[4])
-		ui.chainPlate:SetStroke(goldBorder[1], goldBorder[2], goldBorder[3], isLight and 0.42 or 0.58)
-		local shCol = pal.textMuted or { 0.62, 0.71, 0.66, 1 }
-		ui.chainSubHdr:SetTextColor(shCol[1], shCol[2], shCol[3], 1)
 
 		local matBorder = isLight and { 0.00, 0.48, 0.18, 0.72 } or { 0.18, 0.95, 0.56, 0.85 }
 		local matBg = isLight and { 0.00, 0.48, 0.18, 0.09 } or { 0.06, 0.18, 0.12, 0.94 }
@@ -13341,9 +13452,10 @@ do
 			ui.treeHeadFs:SetText("CRAFT TASK - REAGENTS")
 			ui.chainSubHdr:SetText("CURRENT TASK REAGENTS")
 			local rList = {}
-			if cur and app.orderFlow and app.orderFlow.ComputeTaskReadiness then
-				local rd = app.orderFlow.ComputeTaskReadiness(cur)
-				rList = rd.reagentsWithStock or {}
+			if cur then
+				local rd = (ctx and ctx.getTaskReadiness) and ctx.getTaskReadiness(cur)
+					or ((app.orderFlow and app.orderFlow.ComputeTaskReadiness) and app.orderFlow.ComputeTaskReadiness(cur))
+				rList = (rd and rd.reagentsWithStock) or {}
 				for idxR = 1, math.min(6, #rList) do
 					local rg = rList[idxR]
 					local bCol, fCol, statHex
@@ -13736,7 +13848,9 @@ do
 					row.cells.live:SetText("")
 					row.cells.live:Hide()
 				elseif stageKey == "craft" then
-					local rd = (app.orderFlow and app.orderFlow.ComputeTaskReadiness) and app.orderFlow.ComputeTaskReadiness(it) or { canCraftNow = 0 }
+					local rd = (ctx and ctx.getTaskReadiness) and ctx.getTaskReadiness(it)
+						or ((app.orderFlow and app.orderFlow.ComputeTaskReadiness) and app.orderFlow.ComputeTaskReadiness(it))
+						or { canCraftNow = 0 }
 					if it.status == "done" or (it.remainingCrafts or 0) <= 0 then
 						pFill = isLight and { 0.00, 0.48, 0.18, 0.12 } or { 0.06, 0.28, 0.16, 0.82 }
 						pStroke = isLight and { 0.00, 0.48, 0.18, 0.55 } or { 0.18, 0.95, 0.56, 0.68 }
@@ -13814,7 +13928,32 @@ do
 		local inAH = atAH()
 		local env = ofState and ofState.env or { atAH = inAH }
 
-		paintCartBuyerHeaderAnchors(inAH, stageKey, ofState)
+		local stripW = math.floor(((cbStripPane.GetWidth and cbStripPane:GetWidth()) or (cbExtended and CB_EXTENDED_W or CB_COMPACT_W)) + 0.5)
+		local styleGeomSig = skinKey .. "|" .. (isLight and "L" or "D") .. "|" .. (isCustom and "C" or "A") .. "|" .. (cbExtended and "E" or "S") .. "|" .. tostring(stripW)
+		local styleGeomChanged = (ui._cbStyleGeomSig ~= styleGeomSig)
+		if styleGeomChanged then
+			ui._cbStyleGeomSig = styleGeomSig
+			ui._cbSpotStyleSig = nil
+			ui._cbCapStyleSig = nil
+			ui._cbDrawerStyleSig = nil
+			ui._cbActionRowSig = nil
+		end
+		local readinessMemo = {}
+		local function getTaskReadiness(task)
+			if not task then return nil end
+			local cached = readinessMemo[task]
+			if cached ~= nil then
+				return cached ~= false and cached or nil
+			end
+			if app.orderFlow and app.orderFlow.ComputeTaskReadiness then
+				cached = app.orderFlow.ComputeTaskReadiness(task)
+				readinessMemo[task] = cached or false
+				return cached
+			end
+			return nil
+		end
+
+		paintCartBuyerHeaderAnchors(inAH, stageKey, ofState, styleGeomChanged)
 
 		local goldBorder = isLight and { 0.68, 0.45, 0.02, 0.68 } or ((isCustom and pal.frameBorder) or pal.cartMainAccent or { 0.83, 0.64, 0.24, 0.82 })
 		local subtleBorder = isLight and { 0.00, 0.00, 0.00, 0.14 } or { goldBorder[1], goldBorder[2], goldBorder[3], 0.34 }
@@ -13822,12 +13961,14 @@ do
 		local sepCol = (isCustom and pal.frameBorder) or pal.separator or { 0.5, 0.5, 0.5, 0.35 }
 		local accentGreen = pal.accentGreen or pal.positive or { 0.18, 0.92, 0.54, 1 }
 
-		renderStageBar(pal, isCustom, isLight, goldBorder, accentGreen)
+		renderStageBar(pal, isCustom, isLight, goldBorder, accentGreen, styleGeomChanged)
 
 		-- Top Progress Ribbon
-		cbExtendBtn:SetWidth(94)
-		cbSummaryFs:SetPoint("RIGHT", cbExtendBtn, "LEFT", -6, 0)
-		cbToBuyFs:SetPoint("RIGHT", cbExtendBtn, "LEFT", -6, 0)
+		if styleGeomChanged then
+			cbExtendBtn:SetWidth(94)
+			cbSummaryFs:SetPoint("RIGHT", cbExtendBtn, "LEFT", -6, 0)
+			cbToBuyFs:SetPoint("RIGHT", cbExtendBtn, "LEFT", -6, 0)
+		end
 		if stageKey == "craft" then
 			cbExtendBtn:SetText(cbExtended and "Reagents <" or "Reagents >")
 		else
@@ -13886,23 +14027,25 @@ do
 			progFrac = (stats.totalUnits > 0) and (stats.doneUnits / stats.totalUnits) or ((stats.total > 0) and (stats.done / stats.total) or 0)
 		end
 
-		if cbExtended then
-			local ef = isLight and { 0.42, 0.16, 0.76, 0.14 } or { 0.28, 0.12, 0.48, 0.96 }
-			local es = isLight and { 0.42, 0.14, 0.66, 0.75 } or { 0.79, 0.63, 1.00, 0.95 }
-			local et = isLight and { 0.36, 0.10, 0.58, 1.0 } or { 0.95, 0.90, 1.00, 1.0 }
-			cbExtendBtn:PaintStyle(ef, es, et, isLight and 0.10 or 0.24)
-		else
-			local ef = isLight and { 0.04, 0.46, 0.58, 0.13 } or { 0.06, 0.22, 0.28, 0.96 }
-			local es = isLight and { 0.04, 0.46, 0.58, 0.75 } or { 0.34, 0.83, 0.91, 0.92 }
-			local et = isLight and { 0.03, 0.34, 0.44, 1.0 } or { 0.86, 0.98, 1.00, 1.0 }
-			cbExtendBtn:PaintStyle(ef, es, et, isLight and 0.10 or 0.24)
-		end
+		if styleGeomChanged then
+			if cbExtended then
+				local ef = isLight and { 0.42, 0.16, 0.76, 0.14 } or { 0.28, 0.12, 0.48, 0.96 }
+				local es = isLight and { 0.42, 0.14, 0.66, 0.75 } or { 0.79, 0.63, 1.00, 0.95 }
+				local et = isLight and { 0.36, 0.10, 0.58, 1.0 } or { 0.95, 0.90, 1.00, 1.0 }
+				cbExtendBtn:PaintStyle(ef, es, et, isLight and 0.10 or 0.24)
+			else
+				local ef = isLight and { 0.04, 0.46, 0.58, 0.13 } or { 0.06, 0.22, 0.28, 0.96 }
+				local es = isLight and { 0.04, 0.46, 0.58, 0.75 } or { 0.34, 0.83, 0.91, 0.92 }
+				local et = isLight and { 0.03, 0.34, 0.44, 1.0 } or { 0.86, 0.98, 1.00, 1.0 }
+				cbExtendBtn:PaintStyle(ef, es, et, isLight and 0.10 or 0.24)
+			end
 
-		local pbFill = isLight and { 0.90, 0.91, 0.94, 1.0 } or { 0.02, 0.06, 0.04, 0.94 }
-		ui.progBorder:SetFill(pbFill[1], pbFill[2], pbFill[3], pbFill[4])
-		ui.progBorder:SetStroke(goldBorder[1], goldBorder[2], goldBorder[3], isLight and 0.32 or 0.48)
+			local pbFill = isLight and { 0.90, 0.91, 0.94, 1.0 } or { 0.02, 0.06, 0.04, 0.94 }
+			ui.progBorder:SetFill(pbFill[1], pbFill[2], pbFill[3], pbFill[4])
+			ui.progBorder:SetStroke(goldBorder[1], goldBorder[2], goldBorder[3], isLight and 0.32 or 0.48)
+			ui.ribbonSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isCustom and 0.55 or (sepCol[4] or 0.32))
+		end
 		cbProgBar:SetValue(progFrac, { accentGreen[1], accentGreen[2], accentGreen[3], 0.95 })
-		ui.ribbonSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isCustom and 0.55 or (sepCol[4] or 0.32))
 
 		-- Determine current active entry & waiting message for the active stage
 		local activeDestKey = (app.cartBuyer and app.cartBuyer.GetDestinationFilter) and app.cartBuyer.GetDestinationFilter() or nil
@@ -13998,27 +14141,31 @@ do
 				cbWaitingBanner:Hide()
 			end
 			cbSpotlight:Show()
-			local sFill = isLight and { 0.97, 0.97, 0.99, 1.0 } or (isCustom and { 0.05, 0.15, 0.10, 0.96 } or { 0.14, 0.15, 0.18, 0.96 })
 			local spotStroke = goldBorder
 			local spotStrokeA = isLight and 0.65 or 0.90
-			ui.spotPlate:SetFill(sFill[1], sFill[2], sFill[3], sFill[4])
-			if isCustom then
-				ui.spotKpiArt:SetTexture(ns.Theme.GetSkinAsset(skinKey, "kpi_bg"))
-				ui.spotKpiArt:SetVertexColor(1, 1, 1, 0.34)
-				ui.spotKpiArt:Show()
-			else
-				ui.spotKpiArt:Hide()
+			if ui._cbSpotStyleSig ~= styleGeomSig then
+				ui._cbSpotStyleSig = styleGeomSig
+				local sFill = isLight and { 0.97, 0.97, 0.99, 1.0 } or (isCustom and { 0.05, 0.15, 0.10, 0.96 } or { 0.14, 0.15, 0.18, 0.96 })
+				ui.spotPlate:SetFill(sFill[1], sFill[2], sFill[3], sFill[4])
+				if isCustom then
+					ui.spotKpiArt:SetTexture(ns.Theme.GetSkinAsset(skinKey, "kpi_bg"))
+					ui.spotKpiArt:SetVertexColor(1, 1, 1, 0.34)
+					ui.spotKpiArt:Show()
+				else
+					ui.spotKpiArt:Hide()
+				end
+				ui.spotSocket:ApplyTheme(isCustom, skinKey, pal)
+				local mFill = isLight and { 0.93, 0.94, 0.97, 1.0 } or (isCustom and { 0.03, 0.09, 0.06, 0.94 } or { 0.10, 0.11, 0.14, 0.96 })
+				ui.metricsPlate:SetFill(mFill[1], mFill[2], mFill[3], mFill[4])
+				ui.metricsPlate:SetStroke(goldBorder[1], goldBorder[2], goldBorder[3], isLight and 0.35 or 0.48)
+				local mLblCol = pal.textMuted or { 0.65, 0.72, 0.68, 1 }
+				ui.mColExp.lblFs:SetTextColor(mLblCol[1], mLblCol[2], mLblCol[3], 1)
+				ui.mColLive.lblFs:SetTextColor(mLblCol[1], mLblCol[2], mLblCol[3], 1)
+				ui.mColDiff.lblFs:SetTextColor(mLblCol[1], mLblCol[2], mLblCol[3], 1)
+				ui.mDiv1:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isCustom and 0.45 or 0.35)
+				ui.mDiv2:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isCustom and 0.45 or 0.35)
+				layoutMetricsCols()
 			end
-			ui.spotSocket:ApplyTheme(isCustom, skinKey, pal)
-			local mFill = isLight and { 0.93, 0.94, 0.97, 1.0 } or (isCustom and { 0.03, 0.09, 0.06, 0.94 } or { 0.10, 0.11, 0.14, 0.96 })
-			ui.metricsPlate:SetFill(mFill[1], mFill[2], mFill[3], mFill[4])
-			ui.metricsPlate:SetStroke(goldBorder[1], goldBorder[2], goldBorder[3], isLight and 0.35 or 0.48)
-			local mLblCol = pal.textMuted or { 0.65, 0.72, 0.68, 1 }
-			ui.mColExp.lblFs:SetTextColor(mLblCol[1], mLblCol[2], mLblCol[3], 1)
-			ui.mColLive.lblFs:SetTextColor(mLblCol[1], mLblCol[2], mLblCol[3], 1)
-			ui.mColDiff.lblFs:SetTextColor(mLblCol[1], mLblCol[2], mLblCol[3], 1)
-			ui.mDiv1:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isCustom and 0.45 or 0.35)
-			ui.mDiv2:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isCustom and 0.45 or 0.35)
 
 			if hasCap then
 				cbSpotlight:SetHeight(182)
@@ -14026,22 +14173,25 @@ do
 				cbCapGauge._curItem = cur
 				cbCapGauge:Show()
 				if ui.craftTimerBar then ui.craftTimerBar:Hide() end
-				local cbCol = isLight and { 0.58, 0.56, 0.50, 0.65 } or { goldBorder[1], goldBorder[2], goldBorder[3], 0.52 }
-				local bgCol = isLight and { 0.90, 0.91, 0.93, 1.00 } or { 0.02, 0.06, 0.04, 0.96 }
-				local zSafe = isLight and { 0.10, 0.64, 0.32, 0.84 } or { 0.14, 0.78, 0.44, 0.86 }
-				local zTight = isLight and { 0.86, 0.56, 0.04, 0.86 } or { 0.94, 0.72, 0.14, 0.88 }
-				local zOver = isLight and { 0.82, 0.16, 0.18, 0.86 } or { 0.92, 0.24, 0.22, 0.88 }
-				local tickCol = isLight and { 0.56, 0.36, 0.02, 1.00 } or { 0.98, 0.84, 0.42, 1.00 }
-				local haloCol = isLight and { 1.00, 1.00, 1.00, 0.95 } or { 0.02, 0.04, 0.03, 0.92 }
-				local pinCol = isLight and { 0.10, 0.12, 0.16, 1.00 } or { 1.00, 1.00, 1.00, 1.00 }
-				ui.capBorder:SetColorTexture(cbCol[1], cbCol[2], cbCol[3], cbCol[4])
-				ui.capBg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
-				ui.capZoneSafe:SetColorTexture(zSafe[1], zSafe[2], zSafe[3], zSafe[4])
-				ui.capZoneTight:SetColorTexture(zTight[1], zTight[2], zTight[3], zTight[4])
-				ui.capZoneOver:SetColorTexture(zOver[1], zOver[2], zOver[3], zOver[4])
-				ui.capTick:SetColorTexture(tickCol[1], tickCol[2], tickCol[3], tickCol[4])
-				ui.capLiveHalo:SetColorTexture(haloCol[1], haloCol[2], haloCol[3], haloCol[4])
-				ui.capLivePin:SetColorTexture(pinCol[1], pinCol[2], pinCol[3], pinCol[4])
+				if ui._cbCapStyleSig ~= styleGeomSig then
+					ui._cbCapStyleSig = styleGeomSig
+					local cbCol = isLight and { 0.58, 0.56, 0.50, 0.65 } or { goldBorder[1], goldBorder[2], goldBorder[3], 0.52 }
+					local bgCol = isLight and { 0.90, 0.91, 0.93, 1.00 } or { 0.02, 0.06, 0.04, 0.96 }
+					local zSafe = isLight and { 0.10, 0.64, 0.32, 0.84 } or { 0.14, 0.78, 0.44, 0.86 }
+					local zTight = isLight and { 0.86, 0.56, 0.04, 0.86 } or { 0.94, 0.72, 0.14, 0.88 }
+					local zOver = isLight and { 0.82, 0.16, 0.18, 0.86 } or { 0.92, 0.24, 0.22, 0.88 }
+					local tickCol = isLight and { 0.56, 0.36, 0.02, 1.00 } or { 0.98, 0.84, 0.42, 1.00 }
+					local haloCol = isLight and { 1.00, 1.00, 1.00, 0.95 } or { 0.02, 0.04, 0.03, 0.92 }
+					local pinCol = isLight and { 0.10, 0.12, 0.16, 1.00 } or { 1.00, 1.00, 1.00, 1.00 }
+					ui.capBorder:SetColorTexture(cbCol[1], cbCol[2], cbCol[3], cbCol[4])
+					ui.capBg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
+					ui.capZoneSafe:SetColorTexture(zSafe[1], zSafe[2], zSafe[3], zSafe[4])
+					ui.capZoneTight:SetColorTexture(zTight[1], zTight[2], zTight[3], zTight[4])
+					ui.capZoneOver:SetColorTexture(zOver[1], zOver[2], zOver[3], zOver[4])
+					ui.capTick:SetColorTexture(tickCol[1], tickCol[2], tickCol[3], tickCol[4])
+					ui.capLiveHalo:SetColorTexture(haloCol[1], haloCol[2], haloCol[3], haloCol[4])
+					ui.capLivePin:SetColorTexture(pinCol[1], pinCol[2], pinCol[3], pinCol[4])
+				end
 				capLeftFs:SetText(ns.Theme.PalHex("hexGold", "f7d57c") .. "MAX BUY |r" .. ns.FormatMoneyCompact(cur.maxBuyUnit, false, "mm_merchant"))
 				if cur.liveUnit and cur.liveUnit > 0 then
 					local margin = (cur.buyCapMarginCopper ~= nil) and cur.buyCapMarginCopper or (cur.maxBuyUnit - cur.liveUnit)
@@ -14059,6 +14209,7 @@ do
 				else
 					capRightFs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "Cap <= " .. ns.FormatMoneyCompact(cur.maxBuyUnit, false, "mm_merchant") .. "|r")
 				end
+				if layoutCapGauge then layoutCapGauge(cur) end
 			elseif hasCraftBar and ui.craftTimerBar then
 				cbSpotlight:SetHeight(182)
 				topBelowCard = -188
@@ -14084,7 +14235,6 @@ do
 			end
 			cbMetricsBox:Show()
 			ui.spotPlate:SetStroke(spotStroke[1], spotStroke[2], spotStroke[3], spotStrokeA)
-			layoutMetricsCols()
 
 			-- Populate Stage-Adaptive Spotlight Icon, Title, Badges, Metrics & Buttons
 			if cur and (cur.itemID or cur.spellID) then
@@ -14192,19 +14342,23 @@ do
 				if stageDonePrompt then
 					cbActiveFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "AH Complete!|r")
 					cbNextStageBtn:SetText(stageDonePrompt.label or "Next Stage ->")
-					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal)
+					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal, styleGeomSig)
 				else
 					local isWideConfirm = primaryAct and (primaryAct.wideConfirm == true or primaryAct.state == "awaiting_confirm" or primaryAct.state == "confirming")
 					local spotMode = (primaryAct and primaryAct.state == "vendor_alert") and "ah_vendor_alert" or (isWideConfirm and "ah_confirm" or "ah")
-					layoutSpotlightActionRow(spotMode, isCustom, isLight, goldBorder, skinKey, pal)
-					if primaryAct and primaryAct.state == "awaiting_confirm" then
-						local cf = isLight and { 0.04, 0.50, 0.24, 1.00 } or { 0.09, 0.50, 0.28, 0.98 }
-						local cs = isLight and { 0.68, 0.45, 0.02, 0.95 } or { 0.97, 0.84, 0.49, 0.98 }
-						cbOpenAHBtn:PaintStyle(cf, cs, { 1.00, 0.98, 0.88, 1.00 }, 0.28, nil)
-					elseif primaryAct and primaryAct.state == "vendor_alert" then
-						local vf = isLight and { 0.78, 0.14, 0.14, 1.00 } or { 0.56, 0.09, 0.12, 0.98 }
-						local vs = isLight and { 0.68, 0.45, 0.02, 0.95 } or { 0.97, 0.84, 0.49, 0.98 }
-						cbOpenAHBtn:PaintStyle(vf, vs, { 1.00, 0.97, 0.90, 1.00 }, 0.28, nil)
+					local ahActState = primaryAct and primaryAct.state or ""
+					local prevActSig = ui._cbActionRowSig
+					layoutSpotlightActionRow(spotMode, isCustom, isLight, goldBorder, skinKey, pal, styleGeomSig, ahActState)
+					if ui._cbActionRowSig ~= prevActSig then
+						if ahActState == "awaiting_confirm" then
+							local cf = isLight and { 0.04, 0.50, 0.24, 1.00 } or { 0.09, 0.50, 0.28, 0.98 }
+							local cs = isLight and { 0.68, 0.45, 0.02, 0.95 } or { 0.97, 0.84, 0.49, 0.98 }
+							cbOpenAHBtn:PaintStyle(cf, cs, { 1.00, 0.98, 0.88, 1.00 }, 0.28, nil)
+						elseif ahActState == "vendor_alert" then
+							local vf = isLight and { 0.78, 0.14, 0.14, 1.00 } or { 0.56, 0.09, 0.12, 0.98 }
+							local vs = isLight and { 0.68, 0.45, 0.02, 0.95 } or { 0.97, 0.84, 0.49, 0.98 }
+							cbOpenAHBtn:PaintStyle(vf, vs, { 1.00, 0.97, 0.90, 1.00 }, 0.28, nil)
+						end
 					end
 				end
 			elseif stageKey == "vendor" then
@@ -14274,9 +14428,9 @@ do
 				if stageDonePrompt then
 					cbActiveFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "Vendor Complete!|r")
 					cbNextStageBtn:SetText(stageDonePrompt.label or "Next Stage ->")
-					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal)
+					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal, styleGeomSig)
 				else
-					layoutSpotlightActionRow("vendor", isCustom, isLight, goldBorder, skinKey, pal)
+					layoutSpotlightActionRow("vendor", isCustom, isLight, goldBorder, skinKey, pal, styleGeomSig)
 				end
 			elseif stageKey == "collect" then
 				ui.mColExp.lblFs:SetText("LOCATION")
@@ -14373,9 +14527,9 @@ do
 				if stageDonePrompt then
 					cbActiveFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "Collect Complete!|r")
 					cbNextStageBtn:SetText(stageDonePrompt.label or "Next Stage ->")
-					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal)
+					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal, styleGeomSig)
 				else
-					layoutSpotlightActionRow("collect", isCustom, isLight, goldBorder, skinKey, pal)
+					layoutSpotlightActionRow("collect", isCustom, isLight, goldBorder, skinKey, pal, styleGeomSig)
 				end
 			elseif stageKey == "craft" then
 				ui.mColExp.lblFs:SetText("TO CRAFT")
@@ -14411,7 +14565,7 @@ do
 					ui.spotProfPill:Paint(pf, ps, isLight and ns.Theme.PalHex("hexInfo", "086e8a") or "|cffffffff", tostring(cur.profBadge or "CRAFT"))
 					ui.spotProfPill:Show()
 
-					local rd = (app.orderFlow and app.orderFlow.ComputeTaskReadiness) and app.orderFlow.ComputeTaskReadiness(cur)
+					local rd = getTaskReadiness(cur)
 						or { matsReadyCount = 0, totalReagents = 0, canCraftNow = 0 }
 					local isCurDone = (cur.status == "done" or cur.status == "skipped" or (cur.remainingCrafts or 0) <= 0)
 					ui.mColExp.valFs:SetText(ns.Theme.PalHex("hexText", "ffffff") .. string.format("%d/%d|r", cur.completedCrafts or 0, cur.neededCrafts or 0))
@@ -14452,9 +14606,9 @@ do
 				if stageDonePrompt then
 					cbActiveFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "Crafting Complete!|r")
 					cbNextStageBtn:SetText(stageDonePrompt.label or "Next Stage ->")
-					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal)
+					layoutSpotlightActionRow("next_stage", isCustom, isLight, goldBorder, skinKey, pal, styleGeomSig)
 				else
-					layoutSpotlightActionRow("craft", isCustom, isLight, goldBorder, skinKey, pal)
+					layoutSpotlightActionRow("craft", isCustom, isLight, goldBorder, skinKey, pal, styleGeomSig)
 				end
 			end
 		end
@@ -14612,6 +14766,7 @@ do
 			goldBorder = goldBorder, subtleBorder = subtleBorder, cardFill = cardFill,
 			sepCol = sepCol, accentGreen = accentGreen,
 			hasFilter = hasFilter, activeDestKey = activeDestKey,
+			styleGeomSig = styleGeomSig, getTaskReadiness = getTaskReadiness,
 		}
 		local visItems = getActiveVisibleEntries()
 		local visCap = getVisCap(hasFilter, hasCap or hasCraftBar, hasNotice, showFooter)
@@ -16672,7 +16827,6 @@ do
 	urlBox:SetAutoFocus(false)
 	ns.Theme.StyleEditBox(urlBox)
 	wowheadModal.urlBox = urlBox
-	app.ui.wowheadUrlBox = urlBox
 
 	urlBox:SetScript("OnEscapePressed", function() wowheadModal:Hide() end)
 	urlBox:SetScript("OnEnterPressed", function() wowheadModal:Hide() end)
@@ -16897,6 +17051,7 @@ end
 
 	local dashClassicWrap = CreateFrame("Frame", nil, dashboardView)
 	dashClassicWrap:SetAllPoints(dashboardView)
+	dashClassicWrap:Hide()
 	app.ui.dashClassicWrap = dashClassicWrap
 
 	local dashClassicBanner = CreateFrame("Frame", nil, dashClassicWrap)
@@ -16986,7 +17141,6 @@ end
 	})
 	kpi2.frame:SetPoint("TOPLEFT", kpi1.frame, "TOPRIGHT", BENTO_GAP, 0)
 	kpi2.frame:SetWidth(349)
-	app.ui.dashStrategyFs = kpi2.subFs
 
 	local kpi3 = ns.Theme.CreateKpiCard(dashClassicBody, {
 		alignValue = "RIGHT",
@@ -17808,7 +17962,6 @@ end
 
 	local basketCountPill = ns.Theme.CreateBadgePill(basketCard.hdrBar, "0 items", "neutral", { height = 20, fontSize = 11, padX = 14 })
 	basketCountPill.frame:SetPoint("RIGHT", basketCard.hdrBar, "RIGHT", -16, 0)
-	app.ui.dashBasketPill = basketCountPill
 
 	local basketTopRule = basketCard:CreateTexture(nil, "BORDER")
 	basketTopRule:SetPoint("TOPLEFT", basketCard, "TOPLEFT", 0, -46)
@@ -17910,7 +18063,6 @@ end
 		local mc = getPal().textTertiary or getPal().textMuted
 		if mc then basketEmptyFs:SetTextColor(mc[1], mc[2], mc[3], mc[4] or 1) end
 	end
-	app.ui.dashBasketEmptyFs = basketEmptyFs
 
 	local basketFooter = CreateFrame("Frame", nil, basketCard)
 	app.ui.dashBasketFooter = basketFooter
@@ -18335,7 +18487,6 @@ end)()
 	spreadCard:SetPoint("TOPLEFT", profitSpreadView, "TOPLEFT", 0, -120)
 	spreadCard:SetPoint("BOTTOMRIGHT", profitSpreadView, "BOTTOMRIGHT", 0, 0)
 	spreadCard.surface = ns.Theme.NineApple(spreadCard, "glass_r10", getPal().cardBg, false, { noSpecular = true })
-	app.ui.spreadCard = spreadCard
 
 	local spreadBar = CreateFrame("Frame", nil, spreadCard)
 	spreadBar:SetPoint("TOPLEFT", 0, 0)
@@ -18672,8 +18823,6 @@ end)()
 	selLabelFs:SetWordWrap(false)
 	selLabelFs:SetText("Click any Outlier below to set your target AH price:")
 	applySafeFont(selLabelFs, 12, "regular")
-	app.ui.outlierSelectedLabelFs = selLabelFs
-	app.ui.outlierSelectedFs = selLabelFs
 	ns.Theme.RegisterWidget(priceBar, function()
 		local pal = getPal()
 		if priceBar.surface and priceBar.surface.UpdateTheme then priceBar.surface:UpdateTheme(pal.cardBg, false) end
@@ -18747,7 +18896,6 @@ end)()
 			applyCustomOutlierPrice(math.max(r.craftCost + 300, math.floor(r.craftCost * 2.0 + 0.5)))
 		end
 	end)
-	app.ui.outlierMult2Btn = mult2Btn
 
 	local mult3Btn = ns.Theme.CreatePlateButton(priceBar, "3x Cost", 54, 24, { fontSize = 11 })
 	mult3Btn:SetPoint("LEFT", mult2Btn, "RIGHT", 4, 0)
@@ -18757,14 +18905,12 @@ end)()
 			applyCustomOutlierPrice(math.max(r.craftCost + 500, math.floor(r.craftCost * 3.0 + 0.5)))
 		end
 	end)
-	app.ui.outlierMult3Btn = mult3Btn
 
 	local resetPriceBtn = ns.Theme.CreatePlateButton(priceBar, "Reset Price", 76, 24, { fontSize = 11 })
 	resetPriceBtn:SetPoint("LEFT", mult3Btn, "RIGHT", 4, 0)
 	resetPriceBtn:SetScript("OnClick", function()
 		applyCustomOutlierPrice(nil)
 	end)
-	app.ui.outlierResetPriceBtn = resetPriceBtn
 
 	local outlierAddListBtn = ns.Theme.CreatePlateButton(priceBar, "+ Add to List", 96, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	outlierAddListBtn:SetPoint("LEFT", resetPriceBtn, "RIGHT", 4, 0)
@@ -19079,7 +19225,6 @@ end)()
 	cratesCard:SetPoint("TOPLEFT", cratesView, "TOPLEFT", 0, -120)
 	cratesCard:SetPoint("BOTTOMRIGHT", cratesView, "BOTTOMRIGHT", 0, 0)
 	cratesCard.surface = ns.Theme.NineApple(cratesCard, "glass_r10", getPal().cardBg, false, { noSpecular = true })
-	app.ui.cratesCard = cratesCard
 
 	local cratesBar = CreateFrame("Frame", nil, cratesCard)
 	cratesBar:SetPoint("TOPLEFT", 0, 0)
@@ -19506,7 +19651,6 @@ end)()
 	forgedCard:SetPoint("TOPLEFT", 0, -120)
 	forgedCard:SetPoint("BOTTOMRIGHT", 0, 0)
 	forgedCard.surface = ns.Theme.NineApple(forgedCard, "glass_r10", getPal().cardBg, false, { noSpecular = true })
-	app.ui.forgedCard = forgedCard
 
 	local forgedBar = CreateFrame("Frame", nil, forgedCard)
 	forgedBar:SetPoint("TOPLEFT", 0, 0)
@@ -19533,12 +19677,10 @@ end)()
 	local shop = ns.Theme.CreatePlateButton(forgedBar, "Shopping List", 106, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	shop:SetPoint("RIGHT", forgedBar, "TOPRIGHT", -14, -20)
 	shop:SetScript("OnClick", function() app.toggleShoppingWindow(true) end)
-	app.ui.forgedShopBtn = shop
 
 	local calc = ns.Theme.CreatePlateButton(forgedBar, "Rep Calculator", 106, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	calc:SetPoint("RIGHT", shop, "LEFT", -6, 0)
 	calc:SetScript("OnClick", function() app.setTab("calc_rep") end)
-	app.ui.forgedCalcBtn = calc
 
 	local reset = app.createResetFiltersButton(forgedBar, "forgedResetBtn", "resetForgedFilters")
 	reset:SetPoint("RIGHT", calc, "LEFT", -6, 0)
@@ -19550,7 +19692,6 @@ end)()
 	summary:SetJustifyH("LEFT")
 	summary:SetWordWrap(false)
 	themeLabel(summary, 12, "regular", "textSecondary")
-	app.ui.forgedSummaryFs = summary
 
 	local mode = ns.Theme.CreateSegmentedControl(forgedBar, {
 		{ key = "self_funded", label = "Self-Funded", width = 95 },
@@ -19607,7 +19748,7 @@ end)()
 
 	local tier = createFilterButton(human, tierOptions, "forgedTierFilter", 140, "Tier: ")
 	local quality = createFilterButton(tier, qualityOptions, "forgedQualityFilter", 114, "")
-	app.ui.forgedTierBtn, app.ui.forgedQualityBtn = tier, quality
+	app.ui.forgedTierBtn = tier
 
 	local available = ns.Theme.CreatePlateButton(forgedBar, "Available Only", 104, 24, { variant = "secondary", pill = true, fontSize = 11 })
 	available:SetPoint("LEFT", quality, "RIGHT", 8, 0)
@@ -19617,7 +19758,6 @@ end)()
 		db.forgedAvailFilter = db.forgedAvailFilter == "available" and "all" or "available"
 		app.refresh()
 	end)
-	app.ui.forgedAvailBtn = available
 
 	local searchBox = CreateFrame("EditBox", nil, forgedBar, "InputBoxTemplate")
 	searchBox:SetSize(224, 24)
@@ -19918,7 +20058,6 @@ end)()
 		GameTooltip:Show()
 	end)
 	queueAreaWritsBtn:SetScript("OnLeave", GameTooltip_Hide)
-	app.ui.queueAreaWritsBtn = queueAreaWritsBtn
 	local writsResetBtn = app.createResetFiltersButton(writAreaBar, "writsResetBtn", "resetWritsFilters")
 	writsResetBtn:SetPoint("RIGHT", queueAreaWritsBtn, "LEFT", -6, 0)
 	local writsFiltersBtn = app.createFiltersButton(writAreaBar, "writsFiltersBtn", writsResetBtn)
@@ -20903,38 +21042,41 @@ do
 			queue[#queue + 1] = newEntry
 		end
 
-		if not app.hasUnifiedShoppingItems() then
+		local isBatch = (type(meta) == "table" and meta.batch == true)
+		if not isBatch then
+			if not app.hasUnifiedShoppingItems() then
 
-			app._profPreviewCleared = true
+				app._profPreviewCleared = true
 
-			if app.setActiveShoppingList then
-				app.setActiveShoppingList({}, themeText(app.EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
+				if app.setActiveShoppingList then
+					app.setActiveShoppingList({}, themeText(app.EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
+				end
+			else
+				app._profPreviewCleared = nil
+				if not shoppingQtySyncPending then
+					-- Rebuild the basket once for the settled quantities.
+					shoppingQtySyncPending = true
+					C_Timer.After(0, function()
+						shoppingQtySyncPending = false
+						if app.hasUnifiedShoppingItems() then app.syncUnifiedShoppingList() end
+					end)
+				end
 			end
-		else
-			app._profPreviewCleared = nil
-			if not shoppingQtySyncPending then
-				-- Rebuild the basket once for the settled quantities.
-				shoppingQtySyncPending = true
-				C_Timer.After(0, function()
-					shoppingQtySyncPending = false
-					if app.hasUnifiedShoppingItems() then app.syncUnifiedShoppingList() end
-				end)
+			if app.superListProvider and app.superListProvider.RepaintShoppingQty then
+				app.superListProvider.RepaintShoppingQty()
 			end
-		end
-		if app.superListProvider and app.superListProvider.RepaintShoppingQty then
-			app.superListProvider.RepaintShoppingQty()
-		end
-		if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintShoppingQty then
-			app.vendorCrafterProvider.RepaintShoppingQty()
-		end
-		if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintShoppingQty then
-			app.disenchantCrafterProvider.RepaintShoppingQty()
-		end
-		if app.allItemsProvider and app.allItemsProvider.RepaintShoppingQty then
-			app.allItemsProvider.RepaintShoppingQty()
-		end
-		if app.professorProvider and app.professorProvider.repaintShoppingQty then
-			app.professorProvider.repaintShoppingQty()
+			if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintShoppingQty then
+				app.vendorCrafterProvider.RepaintShoppingQty()
+			end
+			if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintShoppingQty then
+				app.disenchantCrafterProvider.RepaintShoppingQty()
+			end
+			if app.allItemsProvider and app.allItemsProvider.RepaintShoppingQty then
+				app.allItemsProvider.RepaintShoppingQty()
+			end
+			if app.professorProvider and app.professorProvider.repaintShoppingQty then
+				app.professorProvider.repaintShoppingQty()
+			end
 		end
 		return nextQty
 	end
@@ -21074,8 +21216,8 @@ function app.queueVendorCrafterPlan(entries, opts)
 			local delta = desired - cur
 			local finalQty = cur
 			local caps = (type(entry) == "table" and entry.reagentBuyCaps) or row.reagentBuyCaps or nil
-			local meta = (type(caps) == "table") and { buyCaps = caps } or nil
-			if (delta ~= 0 or meta) and app.adjustRecipeShoppingQty then
+			local meta = (type(caps) == "table") and { buyCaps = caps, batch = true } or { batch = true }
+			if (delta ~= 0 or caps ~= nil) and app.adjustRecipeShoppingQty then
 				finalQty = app.adjustRecipeShoppingQty(row, delta, meta) or 0
 			end
 			if finalQty > 0 then
@@ -21085,13 +21227,33 @@ function app.queueVendorCrafterPlan(entries, opts)
 		end
 	end
 	if recipesQueued > 0 then
+		app._profPreviewCleared = nil
 		if app.syncUnifiedShoppingList and app.hasUnifiedShoppingItems and app.hasUnifiedShoppingItems() then
 			app.syncUnifiedShoppingList()
+		end
+		if app.superListProvider and app.superListProvider.RepaintShoppingQty then
+			app.superListProvider.RepaintShoppingQty()
+		end
+		if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintShoppingQty then
+			app.vendorCrafterProvider.RepaintShoppingQty()
+		end
+		if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintShoppingQty then
+			app.disenchantCrafterProvider.RepaintShoppingQty()
+		end
+		if app.allItemsProvider and app.allItemsProvider.RepaintShoppingQty then
+			app.allItemsProvider.RepaintShoppingQty()
+		end
+		if app.professorProvider and app.professorProvider.repaintShoppingQty then
+			app.professorProvider.repaintShoppingQty()
 		end
 		if not (opts and opts.silent) and app.toggleShoppingWindow then
 			app.toggleShoppingWindow(true)
 		end
 	elseif replace then
+		if app.hasUnifiedShoppingItems and not app.hasUnifiedShoppingItems() and app.setActiveShoppingList then
+			app._profPreviewCleared = true
+			app.setActiveShoppingList({}, themeText(app.EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
+		end
 		if app.superListProvider and app.superListProvider.RepaintVisible then
 			app.superListProvider.RepaintVisible()
 		end
@@ -21214,28 +21376,41 @@ function app.buildRecipeQuickLookRow(d)
 	local statsRow = (ns.RecipeStats and ns.RecipeStats.Get and app.getRecipeStatsContext)
 		and ns.RecipeStats.Get(recipe, app.getRecipeStatsContext()) or nil
 
-	-- Professor rows (d.ev ~= nil) store per-craft grossPerCraft & profitCraft, so copy into a clean
-	-- Quick Look row without mutating Browse/Path rows; all other rows preserve source table identity.
-	local ql = d
-	if d.ev then
-		ql = {}
-		for k, v in pairs(d) do ql[k] = v end
-		ql._orig = d
+	-- Build a clean Quick Look view copy seeded with all statsRow fields (including sellable, rep*,
+	-- bisInfo, sourceCost, turnoverPerDay, demand, cdInfo, wowheadURL, skill*) without mutating `d`.
+	local ql = {}
+	if type(statsRow) == "table" then
+		for k, v in pairs(statsRow) do ql[k] = v end
 	end
+	for k, v in pairs(d) do
+		if v ~= nil then ql[k] = v end
+	end
+	ql._orig = d
 	ql.recipe = recipe
 	ql.spellID = ql.spellID or recipe.spellID
 	ql.outputItemID = outputItemID or recipe.outputItemID
-	ql.name = ql.rawRecipeName or ql.name or (ql.outputItemID and ns.ItemName(ql.outputItemID, recipe.name)) or recipe.name
+	ql.name = d.rawRecipeName or d.name or (statsRow and statsRow.name) or (ql.outputItemID and ns.ItemName(ql.outputItemID, recipe.name)) or recipe.name
 	local profInfo = ns.MP and ns.MP.PROFESSIONS and ns.MP.PROFESSIONS[recipe.prof or profHint or ""]
-	ql.icon = ql.icon or (ql.outputItemID and ns.ItemIcon(ql.outputItemID)) or (statsRow and statsRow.icon) or (profInfo and profInfo.icon)
+	ql.icon = d.icon or (statsRow and statsRow.icon) or (ql.outputItemID and ns.ItemIcon(ql.outputItemID)) or (profInfo and profInfo.icon)
 	ql.prof = ql.prof or recipe.prof or profHint
-	ql.requiredSkill = ql.requiredSkill or ql.reqSkill or ql.req or recipe.skill
-	local made = math.max(1, tonumber(ql.numMade or recipe.numMade) or 1)
+	ql.requiredSkill = d.requiredSkill or d.reqSkill or d.req or (statsRow and statsRow.requiredSkill) or recipe.skill
+	local made = math.max(1, tonumber(d.numMade or (statsRow and statsRow.numMade) or recipe.numMade) or 1)
 	ql.numMade = made
-	ql.craftAbility = ql.craftAbility or (statsRow and statsRow.craftAbility)
-	ql.sourceLabel = ql.sourceLabel or (statsRow and statsRow.sourceLabel)
-	ql.listed = (ql.listed ~= nil) and ql.listed or (statsRow and statsRow.listed)
-	ql.unitAH = ql.unitAH or ql.ahPrice or ql.targetPrice or (d.ev and d.ev.ahGrossUnit) or (statsRow and statsRow.unitAH)
+	ql.craftAbility = d.craftAbility or (statsRow and statsRow.craftAbility)
+	ql.sourceLabel = d.sourceLabel or (statsRow and statsRow.sourceLabel)
+	if d.sellable ~= nil then
+		ql.sellable = d.sellable
+	elseif statsRow and statsRow.sellable ~= nil then
+		ql.sellable = statsRow.sellable
+	elseif ql.sellable == nil then
+		ql.sellable = (recipe.bop ~= true and recipe.noOutput ~= true and recipe.isEnchant ~= true)
+	end
+	if d.listed ~= nil then
+		ql.listed = d.listed
+	elseif statsRow and statsRow.listed ~= nil then
+		ql.listed = statsRow.listed
+	end
+	ql.unitAH = d.unitAH or d.ahPrice or d.targetPrice or (d.ev and d.ev.ahGrossUnit) or (statsRow and statsRow.unitAH)
 	if d.ev then
 		-- RecipeStats.BuildQuickLook expects per-unit craftCost & profit (then multiplies by `made`).
 		local evUnitCraft = (type(d.ev.grossPerCraft) == "number") and (d.ev.grossPerCraft / made) or nil
@@ -21243,10 +21418,15 @@ function app.buildRecipeQuickLookRow(d)
 		ql.craftCost = (statsRow and statsRow.craftCost) or evUnitCraft
 		ql.profit = (statsRow and statsRow.profit ~= nil and statsRow.profit) or evUnitProfit
 	else
-		ql.craftCost = ql.craftCost or (statsRow and statsRow.craftCost)
-		ql.profit = (ql.profit ~= nil and ql.profit) or ql.realizedProfit or (statsRow and statsRow.profit)
+		ql.craftCost = d.craftCost or (statsRow and statsRow.craftCost)
+		ql.profit = (d.profit ~= nil and d.profit) or d.realizedProfit or (statsRow and statsRow.profit)
 	end
-	ql.salesPerDay = ql.salesPerDay or ql.dailySold or (statsRow and statsRow.salesPerDay)
+	ql.salesPerDay = d.salesPerDay or d.dailySold or (statsRow and statsRow.salesPerDay)
+	if not ql.wowheadURL then
+		ql.wowheadURL = (statsRow and statsRow.wowheadURL)
+			or (ql.craftAbility and ql.craftAbility.wowheadURL)
+			or (ns.GetRecipeWowheadURL and ns.GetRecipeWowheadURL(recipe))
+	end
 	return ql
 end
 
@@ -22632,14 +22812,6 @@ local superListContext = {
 	end
 	app._lastRepColDB = function() return lastAppliedRepDB end
 
-	function app.getRepColumnConfig()
-		local cfg = normalizeRepColumnConfig(MerchantMasterDB)
-		local ord, hid = {}, {}
-		for i, k in ipairs(cfg.order) do ord[i] = k end
-		for k, v in pairs(cfg.hidden) do if v then hid[k] = true end end
-		return { order = ord, hidden = hid }
-	end
-
 	function app.setRepColumnVisible(key, visible)
 		if key == "name" or not REP_MASTER_BY_KEY[key] then return false end
 		local cfg = normalizeRepColumnConfig(MerchantMasterDB)
@@ -22813,7 +22985,6 @@ end)()
 			demandList = demand,
 		})
 	end)
-	app.ui.calcAddShopBtn = calcAddShopBtn
 
 	local favorResetBtn = app.createResetFiltersButton(banner, "favorResetBtn", "resetFavorCalcFilters")
 	favorResetBtn:SetPoint("TOPRIGHT", -8, -5)
@@ -22905,7 +23076,6 @@ end)()
 		if favorInput.ClearFocus then favorInput:ClearFocus() end
 		commitFavorTarget(favorInput:GetText(), true)
 	end)
-	app.ui.calcRunBtn = calcRunBtn
 
 	local prevPreset = calcRunBtn
 	app.ui.favorPresetBtns = {}
@@ -23730,8 +23900,7 @@ local function applyPanelLayout()
 		if app.ui.mainArea then app.ui.mainArea:SetShown(false) end
 		if app.sniperProvider and app.sniperProvider.Hide then app.sniperProvider.Hide() end
 		if app.consoleProvider and app.consoleProvider.Hide then app.consoleProvider.Hide() end
-		if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then app.stockPortfolioProvider.CloseModals() end
-		if app.armoryProvider and app.armoryProvider.CloseModals then app.armoryProvider.CloseModals() end
+		if app._closeSubViewModals then app._closeSubViewModals() end
 		if app.toggleRepColumnSettings then app.toggleRepColumnSettings(false) end
 		if app.ui.subStrip then app.ui.subStrip:SetShown(false) end
 		if app.ui.viewTitleFs then
@@ -23799,7 +23968,7 @@ local function applyPanelLayout()
 		if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:SetShown(false) end
 	else
 		local sbCol = (app.isSidebarCollapsed and app.isSidebarCollapsed()) and true or false
-		local sbFly = (app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen()) and true or false
+		local sbFly = ((app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen()) or (app._sidebarFlyoutClosing == true)) and true or false
 		app.ui.sidebar:SetShown((not sbCol) or sbFly)
 		if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:SetShown(sbCol) end
 	end
@@ -23820,8 +23989,7 @@ local function applyPanelLayout()
 	if t == "bags" then
 		if app.sniperProvider and app.sniperProvider.Hide then app.sniperProvider.Hide() end
 		if app.consoleProvider and app.consoleProvider.Hide then app.consoleProvider.Hide() end
-		if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then app.stockPortfolioProvider.CloseModals() end
-		if app.armoryProvider and app.armoryProvider.CloseModals then app.armoryProvider.CloseModals() end
+		if app._closeSubViewModals then app._closeSubViewModals() end
 		if app.toggleRepColumnSettings then app.toggleRepColumnSettings(false) end
 		if app.refreshSkinLayout then app.refreshSkinLayout() end
 		return
@@ -23916,7 +24084,6 @@ local function applyPanelLayout()
 	local showSubStrip = (activeMenu == "analytics" or activeMenu == "professor" or isCalcView)
 	if app.ui.subStrip then app.ui.subStrip:SetShown(showSubStrip) end
 
-	app.ui.dashSubHdr:SetShown(false)
 	app.ui.tokenSubBar:SetShown(showSubStrip and activeMenu == "token")
 	app.ui.repSubBar:SetShown(showSubStrip and activeMenu == "reputation")
 	if app.ui.analyticsSubBar then app.ui.analyticsSubBar:SetShown(activeMenu == "analytics") end
@@ -24179,6 +24346,19 @@ do
 	app.syncPanelEscapeBehavior = syncPanelEscapeBehavior
 end
 
+function app._closeSubViewModals(exceptTab)
+	if exceptTab ~= "stock_portfolio" and app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then
+		app.stockPortfolioProvider.CloseModals()
+	end
+	if exceptTab ~= "armory" and app.armoryProvider and app.armoryProvider.CloseModals then
+		app.armoryProvider.CloseModals()
+	end
+	if exceptTab ~= "realm_market" and app.ui and app.ui.realmMarketView and app.ui.realmMarketView._guideModal
+		and app.ui.realmMarketView._guideModal:IsShown() then
+		app.ui.realmMarketView._guideModal:Hide()
+	end
+end
+
 function app.setMinimized(minState, skipRefresh)
 	local want = (minState == true)
 	panel._mmMinimized = want and app.activeTab ~= "bags"
@@ -24201,12 +24381,7 @@ function app.setMinimized(minState, skipRefresh)
 		panel._mmHideCrest = true
 		ns.Theme.CloseDropDown()
 		if ns.SuperList and ns.SuperList.CloseQuickLook then ns.SuperList.CloseQuickLook() end
-	if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then
-		app.stockPortfolioProvider.CloseModals()
-	end
-	if app.armoryProvider and app.armoryProvider.CloseModals then
-		app.armoryProvider.CloseModals()
-	end
+		app._closeSubViewModals()
 		if app.ui.opacityControl and app.ui.opacityControl.Hide then app.ui.opacityControl:Hide() end
 		if app.ui.sidebarOptionsHost then app.ui.sidebarOptionsHost:Hide() end
 		if winChrome and winChrome.window and winChrome.window.SetCompact then
@@ -24719,7 +24894,7 @@ end
 		local modeKey = (T.GetMode and T.GetMode()) or "dark"
 		local tableStyleKey = (T.GetTableStyle and T.GetTableStyle()) or "t5_ruled"
 		local minStyleKey = (app.getMinimizedStyle and app.getMinimizedStyle()) or "strip"
-		local sig = skinKey .. "|" .. modeKey .. "|" .. tableStyleKey .. "|" .. minStyleKey .. "|" .. tostring(on) .. "|" .. tostring(compact) .. "|" .. tostring(isBags) .. "|" .. tostring(collapsed) .. "|" .. tostring(flyout) .. "|" .. tostring(narrowHdr)
+		local sig = skinKey .. "|" .. modeKey .. "|" .. tableStyleKey .. "|" .. minStyleKey .. "|" .. tostring(on) .. "|" .. tostring(compact) .. "|" .. tostring(isBags) .. "|" .. tostring(collapsed) .. "|" .. tostring(narrowHdr)
 		local forced = (force ~= nil and force ~= false)
 		if not forced and app._lastSkinLayoutSig == sig then
 			syncSkinNavHighlight(on)
@@ -25205,9 +25380,10 @@ end
 			local curOn = T.IsCustomSkin and T.IsCustomSkin() or false
 			applyDashClassicSkin(curOn, getPal())
 		end
-		local dashClassicVisible = (not app.ui.dashClassicWrap)
-			or (not app.ui.dashClassicWrap.IsShown)
-			or app.ui.dashClassicWrap:IsShown()
+		local dashClassicVisible = (app.ui.dashClassicWrap ~= nil)
+			and ((app.ui.dashClassicWrap.IsVisible and app.ui.dashClassicWrap:IsVisible())
+				or ((not app.ui.dashClassicWrap.IsVisible) and app.ui.dashClassicWrap.IsShown and app.ui.dashClassicWrap:IsShown()))
+			and true or false
 		if dashClassicVisible then
 			applyDashClassicSkin(on, pal)
 		else
@@ -25221,9 +25397,10 @@ end
 			headerFrame:Hide()
 			controls:Hide()
 		elseif not isBags then
-			sidebar:SetShown((not collapsed) or flyout)
+			local flyVis = flyout or (app._sidebarFlyoutClosing == true)
+			sidebar:SetShown((not collapsed) or flyVis)
 			if rail then rail:SetShown(collapsed) end
-			if flyout and collapsed and app._applySidebarFlyoutElevation then
+			if flyVis and collapsed and app._applySidebarFlyoutElevation then
 				app._applySidebarFlyoutElevation()
 			end
 		else
@@ -25360,11 +25537,8 @@ function app.setTab(tab)
 	if app.watchlistProvider and app.watchlistProvider.CloseHeatPopover and tab ~= "watchlist" then
 		app.watchlistProvider.CloseHeatPopover()
 	end
-	if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals and tab ~= "stock_portfolio" then
-		app.stockPortfolioProvider.CloseModals()
-	end
-	if app.armoryProvider and app.armoryProvider.CloseModals and tab ~= "armory" then
-		app.armoryProvider.CloseModals()
+	if app._closeSubViewModals then
+		app._closeSubViewModals(tab)
 	end
 	if app.toggleRepColumnSettings and tab ~= "rep" then
 		app.toggleRepColumnSettings(false)
@@ -25401,7 +25575,7 @@ function app.setTab(tab)
 	end
 	app.activeTab = tab
 	if app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen() and app.closeSidebarFlyout then
-		app.closeSidebarFlyout()
+		app.closeSidebarFlyout(tab ~= "bags")
 	end
 	if type(tab) == "string" and tab:sub(1, 5) == "prof_" then
 		app._profPreviewCleared = false
@@ -25695,8 +25869,9 @@ end
 
 local function refreshPanelImpl()
 	local db = MerchantMasterDB or {}
+	local isMinimized = (app._minimized == true) and (app.activeTab ~= "bags")
 	local crates
-	if not (type(app.activeTab) == "string" and (app.activeTab:sub(1, 3) == "an_" or app.activeTab:sub(1, 8) == "console_")) then
+	if not isMinimized and not (type(app.activeTab) == "string" and (app.activeTab:sub(1, 3) == "an_" or app.activeTab:sub(1, 8) == "console_")) then
 		crates = bagCrates()
 		local bagLabel = string.format("Bag Crates (%d)", #crates)
 		app.ui.bagHeaderTab:SetText(bagLabel)
@@ -25976,6 +26151,19 @@ local function refreshPanelImpl()
 		app.ui.walletFavorFs:SetText(favorBal ~= nil and formatComma(favorBal) or "0")
 	end
 	app._sharedChromeSynced = true
+	if isMinimized then
+		if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown() then
+			if app.hasUnifiedShoppingItems and app.hasUnifiedShoppingItems() and app.ensureShoppingListSynced then
+				unifiedSyncOpts.profMap = profMap
+				unifiedSyncOpts.repState = repState
+				unifiedSyncOpts.ownedCounts = unifiedSyncOpts.ownedCounts or ownedCounts()
+				app.ensureShoppingListSynced(unifiedSyncOpts)
+			else
+				app.syncUnifiedShoppingList(unifiedSyncOpts)
+			end
+		end
+		return
+	end
 
 	-- Profession Card highlights & non-Analytics filter widgets
 	local pal = getPal()
@@ -27252,53 +27440,55 @@ function app.refresh()
 		ns.EndEval()
 		if panelShown then
 			app.layoutWindow(false)
-			local superWarming = app.superListProvider and app.superListProvider.IsWarming and app.superListProvider.IsWarming()
-			local superWarm = app.superListProvider and app.superListProvider.HasWarmData and app.superListProvider.HasWarmData()
-			if app.activeTab ~= "recipes" and app.superListProvider then
-				if superWarming and app.superListProvider.WarmInBackground then
-					app.superListProvider.WarmInBackground(app.buildSuperListContext())
-				elseif app.warmSuperListCache and not superWarm then
-					app.warmSuperListCache(0.05)
+			if not app._minimized then
+				local superWarming = app.superListProvider and app.superListProvider.IsWarming and app.superListProvider.IsWarming()
+				local superWarm = app.superListProvider and app.superListProvider.HasWarmData and app.superListProvider.HasWarmData()
+				if app.activeTab ~= "recipes" and app.superListProvider then
+					if superWarming and app.superListProvider.WarmInBackground then
+						app.superListProvider.WarmInBackground(app.buildSuperListContext())
+					elseif app.warmSuperListCache and not superWarm then
+						app.warmSuperListCache(0.05)
+					end
 				end
-			end
-			if app.activeTab ~= "vendor_crafter" and app.vendorCrafterProvider
-				and app._vcWarmUnsupported ~= app.vendorCrafterProvider
-				and superWarm and not superWarming then
-				local vcWarming = app.vendorCrafterProvider.IsWarming and app.vendorCrafterProvider.IsWarming()
-				local vcWarm = app.vendorCrafterProvider.HasWarmData and app.vendorCrafterProvider.HasWarmData()
-				if vcWarming and app.vendorCrafterProvider.WarmInBackground then
-					app.vendorCrafterProvider.WarmInBackground(app.buildVendorCrafterContext())
-				elseif app.warmVendorCrafterCache and not vcWarm then
-					app.warmVendorCrafterCache(0.05)
+				if app.activeTab ~= "vendor_crafter" and app.vendorCrafterProvider
+					and app._vcWarmUnsupported ~= app.vendorCrafterProvider
+					and superWarm and not superWarming then
+					local vcWarming = app.vendorCrafterProvider.IsWarming and app.vendorCrafterProvider.IsWarming()
+					local vcWarm = app.vendorCrafterProvider.HasWarmData and app.vendorCrafterProvider.HasWarmData()
+					if vcWarming and app.vendorCrafterProvider.WarmInBackground then
+						app.vendorCrafterProvider.WarmInBackground(app.buildVendorCrafterContext())
+					elseif app.warmVendorCrafterCache and not vcWarm then
+						app.warmVendorCrafterCache(0.05)
+					end
 				end
-			end
-			local vcDone = (not app.vendorCrafterProvider)
-				or (app.vendorCrafterProvider.HasWarmData and app.vendorCrafterProvider.HasWarmData()
-					and not (app.vendorCrafterProvider.IsWarming and app.vendorCrafterProvider.IsWarming()))
-			if app.activeTab ~= "disenchant_crafter" and app.disenchantCrafterProvider
-				and app._dcWarmUnsupported ~= app.disenchantCrafterProvider
-				and superWarm and not superWarming and vcDone then
-				local dcWarming = app.disenchantCrafterProvider.IsWarming and app.disenchantCrafterProvider.IsWarming()
-				local dcWarm = app.disenchantCrafterProvider.HasWarmData and app.disenchantCrafterProvider.HasWarmData()
-				if dcWarming and app.disenchantCrafterProvider.WarmInBackground then
-					app.disenchantCrafterProvider.WarmInBackground(app.buildDisenchantCrafterContext())
-				elseif app.warmDisenchantCrafterCache and not dcWarm then
-					app.warmDisenchantCrafterCache(0.05)
+				local vcDone = (not app.vendorCrafterProvider)
+					or (app.vendorCrafterProvider.HasWarmData and app.vendorCrafterProvider.HasWarmData()
+						and not (app.vendorCrafterProvider.IsWarming and app.vendorCrafterProvider.IsWarming()))
+				if app.activeTab ~= "disenchant_crafter" and app.disenchantCrafterProvider
+					and app._dcWarmUnsupported ~= app.disenchantCrafterProvider
+					and superWarm and not superWarming and vcDone then
+					local dcWarming = app.disenchantCrafterProvider.IsWarming and app.disenchantCrafterProvider.IsWarming()
+					local dcWarm = app.disenchantCrafterProvider.HasWarmData and app.disenchantCrafterProvider.HasWarmData()
+					if dcWarming and app.disenchantCrafterProvider.WarmInBackground then
+						app.disenchantCrafterProvider.WarmInBackground(app.buildDisenchantCrafterContext())
+					elseif app.warmDisenchantCrafterCache and not dcWarm then
+						app.warmDisenchantCrafterCache(0.05)
+					end
 				end
-			end
-			local dcDone = (not app.disenchantCrafterProvider)
-				or (app.disenchantCrafterProvider.HasWarmData and app.disenchantCrafterProvider.HasWarmData()
-					and not (app.disenchantCrafterProvider.IsWarming and app.disenchantCrafterProvider.IsWarming()))
-			if app.activeTab ~= "all_items" and app.allItemsProvider and vcDone and dcDone and not app._shouldSkipAllItemsWarm() then
-				local aiWarming = app.allItemsProvider.IsWarming and app.allItemsProvider.IsWarming()
-				local aiWarm = app.allItemsProvider.HasWarmData and app.allItemsProvider.HasWarmData()
-				if aiWarming and app.allItemsProvider.WarmInBackground then
-					ns._allItemsBackgroundWarming = true
-					local okW, errW = pcall(app.allItemsProvider.WarmInBackground, app.buildAllItemsContext())
-					ns._allItemsBackgroundWarming = nil
-					if not okW then error(errW, 0) end
-				elseif app.warmAllItemsCache and not aiWarm then
-					app.warmAllItemsCache(0.05)
+				local dcDone = (not app.disenchantCrafterProvider)
+					or (app.disenchantCrafterProvider.HasWarmData and app.disenchantCrafterProvider.HasWarmData()
+						and not (app.disenchantCrafterProvider.IsWarming and app.disenchantCrafterProvider.IsWarming()))
+				if app.activeTab ~= "all_items" and app.allItemsProvider and vcDone and dcDone and not app._shouldSkipAllItemsWarm() then
+					local aiWarming = app.allItemsProvider.IsWarming and app.allItemsProvider.IsWarming()
+					local aiWarm = app.allItemsProvider.HasWarmData and app.allItemsProvider.HasWarmData()
+					if aiWarming and app.allItemsProvider.WarmInBackground then
+						ns._allItemsBackgroundWarming = true
+						local okW, errW = pcall(app.allItemsProvider.WarmInBackground, app.buildAllItemsContext())
+						ns._allItemsBackgroundWarming = nil
+						if not okW then error(errW, 0) end
+					elseif app.warmAllItemsCache and not aiWarm then
+						app.warmAllItemsCache(0.05)
+					end
 				end
 			end
 		end
@@ -27319,6 +27509,7 @@ end
 
 local function anchorPanel()
 	applyPanelLayout()
+	if app._minimized and app.activeTab ~= "bags" then return end
 	if panel.userMoved then return end
 	if ns.Window and ns.Window.RestorePosition and ns.Window.RestorePosition(panel, "main") then
 		panel.userMoved = true
@@ -27524,12 +27715,7 @@ panel:HookScript("OnHide", function()
 	end
 	ns.Theme.CloseDropDown()
 	if ns.SuperList and ns.SuperList.CloseQuickLook then ns.SuperList.CloseQuickLook() end
-	if app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then
-		app.stockPortfolioProvider.CloseModals()
-	end
-	if app.armoryProvider and app.armoryProvider.CloseModals then
-		app.armoryProvider.CloseModals()
-	end
+	if app._closeSubViewModals then app._closeSubViewModals() end
 	if app.closeSidebarFlyout then app.closeSidebarFlyout() end
 	app.openedByAH = false
 	app.cancelMarketScan(false)
@@ -27940,7 +28126,6 @@ do
 	openConsoleBtn:SetText("Open Console & Data")
 	ns.Theme.SkinButton(openConsoleBtn, { primary = true })
 	openConsoleBtn:SetScript("OnClick", function() app.togglePanel("console_settings") end)
-	app.ui.optConsoleBtn = openConsoleBtn
 
 	app.PUBLIC_SLASH_COMMANDS = {
 		{ cmd = "/mm",          desc = "open or close MerchantMaster" },
@@ -28260,17 +28445,14 @@ end
 local function tickSnapshotFreshnessWatcher()
 	if not (panel and panel.IsShown and panel:IsShown()) then return end
 	refreshStatusAgeOnly()
-	local refresh = (app.ui and app.ui.ahRefresh) or (winChrome and winChrome.ahRefresh)
-	if refresh and type(refresh.Update) == "function" then
-		refresh:Update()
-	end
 	if app.updateScanChrome then
 		app.updateScanChrome()
-	end
-	if app._minimized and ns.MinimizedBar then
-		if type(ns.MinimizedBar.Sync) == "function" then
-			ns.MinimizedBar.Sync(panel, app)
-		elseif type(ns.MinimizedBar.Refresh) == "function" then
+	else
+		local refresh = (app.ui and app.ui.ahRefresh) or (winChrome and winChrome.ahRefresh)
+		if refresh and type(refresh.Update) == "function" then
+			refresh:Update()
+		end
+		if app._minimized and ns.MinimizedBar and type(ns.MinimizedBar.Refresh) == "function" then
 			ns.MinimizedBar.Refresh()
 		end
 	end
@@ -28494,6 +28676,7 @@ local function flushBagResync(forceAll, opts)
 	local oldByID = app._lastBagCountsByID or app.cachedBagCountsByID
 	local counts = app.charKey and bagCounts()
 	local newByID = app.cachedBagCountsByID
+	local needsOrderFlowRender = false
 	if counts and (forceAll or not sameCounts(oldBags, counts) or (oldByID and not sameCounts(oldByID, newByID))) then
 		local changedNames, changedIDs = {}, {}
 		for k, v in pairs(oldBags or {}) do
@@ -28528,9 +28711,7 @@ local function flushBagResync(forceAll, opts)
 		if forceAll or not (isProfTab and pdb and pdb.useOwned == false) then
 			scheduleRefresh("bags")
 		end
-		if isOrderFlowVisible() and app.syncOrderFlowDockAndRender then
-			app.syncOrderFlowDockAndRender()
-		end
+		needsOrderFlowRender = isOrderFlowVisible() and true or false
 	elseif counts and not app._lastBagCountsByID and newByID then
 		app._lastBagCountsByID = copyCountsTable(newByID)
 	end
@@ -28538,12 +28719,24 @@ local function flushBagResync(forceAll, opts)
 	local hasPendingCollect = app.orderFlow and app.orderFlow.HasPendingCollectTake and app.orderFlow.HasPendingCollectTake()
 	local hasActiveWatcher = app.orderFlow and app.orderFlow.HasActiveBagWatcher and app.orderFlow.HasActiveBagWatcher()
 	local hasAnyOrderFlow = app.orderFlow and app.orderFlow.HasAnyItems and app.orderFlow.HasAnyItems()
+	local ranOrderFlowNotify = false
 	if not skipOrderFlow and app.orderFlow and app.orderFlow.OnBagUpdateDelayed then
 		if forceAll or isOrderFlowVisible() or hasPendingCollect or hasActiveWatcher then
-			app.orderFlow.OnBagUpdateDelayed()
+			ranOrderFlowNotify = true
+			if app._runOrderFlowSync then
+				app._runOrderFlowSync(app.orderFlow.OnBagUpdateDelayed, needsOrderFlowRender)
+			else
+				app.orderFlow.OnBagUpdateDelayed()
+				if needsOrderFlowRender and app.syncOrderFlowDockAndRender then
+					app.syncOrderFlowDockAndRender()
+				end
+			end
 		elseif hasAnyOrderFlow and app.orderFlow.MarkBagsDirtyWhileHidden then
 			app.orderFlow.MarkBagsDirtyWhileHidden()
 		end
+	end
+	if not ranOrderFlowNotify and needsOrderFlowRender and app.syncOrderFlowDockAndRender then
+		app.syncOrderFlowDockAndRender()
 	end
 	return counts
 end
@@ -29400,7 +29593,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			app.ui._updateTopTaskListBadge()
 		end
 		if app.scanPlayerCooldowns then app.scanPlayerCooldowns() end
-		if ns.EnsureSnapshotsLoaded then ns.EnsureSnapshotsLoaded() end
+		if ns.EnsureSnapshotsLoaded and type(MerchantMasterDB) == "table" and MerchantMasterDB.minimizedAlwaysOnTop == true then
+			ns.EnsureSnapshotsLoaded()
+		end
 		if app.mapPinsProvider and type(app.mapPinsProvider.Init) == "function" then
 			app.mapPinsProvider.Init(_G.MerchantMasterAPI.GetMapPinsHostContext())
 		elseif ns.MapPins and type(ns.MapPins.Init) == "function" then
@@ -29445,9 +29640,11 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			if ns.Sounds and ns.Sounds.MarkReady then ns.Sounds.MarkReady() end
 		end)
 		C_Timer.After(2.0, function()
-			if panel:IsShown() then app.refresh() end
-			if app.warmSuperListCache and not (panel:IsShown() and app.activeTab == "recipes") then
-				app.warmSuperListCache(0.25)
+			if panel:IsShown() and not app._minimized then
+				app.refresh()
+				if app.warmSuperListCache and app.activeTab ~= "recipes" then
+					app.warmSuperListCache(0.25)
+				end
 			end
 		end)
 		if C_Timer and C_Timer.After then
@@ -30586,7 +30783,7 @@ _G.MerchantMasterAPI = {
 		superListContext.findLabel = findLabel
 		local view = provider.Create(mainArea, superListContext)
 		app.ui.recipesView = view
-		app.ui.recipesTable, app.ui.recipesSummaryFs = view.table, view.summary
+		app.ui.recipesTable = view.table
 		app.ui.recOpenShopBtn = view.shopButton
 		if view.categoryButton then app.allDynamicSidebarControls[#app.allDynamicSidebarControls + 1] = view.categoryButton end
 		if view.sourceButton then app.allDynamicSidebarControls[#app.allDynamicSidebarControls + 1] = view.sourceButton end
@@ -30650,7 +30847,7 @@ _G.MerchantMasterAPI = {
 		end
 		local view = provider.Create(mainArea, aiCtx)
 		app.ui.allItemsView = view
-		app.ui.allItemsTable, app.ui.allItemsSummaryFs = view.table, view.summary
+		app.ui.allItemsTable = view.table
 		local seen = {}
 		for _, w in ipairs(app.allDynamicSidebarControls) do seen[w] = true end
 		local function addDynCtrl(w)
@@ -30698,7 +30895,7 @@ _G.MerchantMasterAPI = {
 		end
 		local view = provider.Create(mainArea, wlCtx)
 		app.ui.watchlistView = view
-		app.ui.watchlistTable, app.ui.watchlistSummaryFs = view.table, view.summary
+		app.ui.watchlistTable = view.table
 		local seen = {}
 		for _, w in ipairs(app.allDynamicSidebarControls) do seen[w] = true end
 		local function addDynCtrl(w)

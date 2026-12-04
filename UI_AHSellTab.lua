@@ -1414,12 +1414,16 @@ local function buildUI()
 			end
 		end
 		if AHSellTab.postBtn and sl.pendingPost == nil then
-			local okState = of.GetSellPostButtonState and of.GetSellPostButtonState(sl.activeIndex, {
-				qty = qty,
-				unitPrice = buyout,
-				bidPrice = bid,
-			})
+			local okState, blockReason
+			if of.GetSellPostButtonState then
+				okState, blockReason = of.GetSellPostButtonState(sl.activeIndex, {
+					qty = qty,
+					unitPrice = buyout,
+					bidPrice = bid,
+				})
+			end
 			AHSellTab.postBtn:SetEnabled(okState == true)
+			AHSellTab.postBtn._disabledReason = (okState ~= true and type(blockReason) == "string" and blockReason ~= "") and blockReason or nil
 		end
 	end
 
@@ -2947,7 +2951,7 @@ layoutTopBar = function()
 	if w == lastTopBarLayoutW then return end
 	lastTopBarLayoutW = w
 
-	local wide = (w >= 960)
+	local wide = (w >= 1020)
 	local pad = wide and 12 or 8
 	local gap = wide and 12 or 6
 	local z1W = wide and math.min(286, math.floor(w * 0.27)) or math.min(176, math.floor(w * 0.228))

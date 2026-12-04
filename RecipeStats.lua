@@ -376,7 +376,7 @@ local function evaluate(recipe, context, state)
     local evalTok=ns.PushEvalOpts and ns.PushEvalOpts(context)
     applyCooldownFields(row,recipe,number(context.now))
     if ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
-    row.wowheadURL=ns.GetRecipeWowheadURL(recipe)
+    row.wowheadURL=(row.craftAbility and row.craftAbility.wowheadURL) or (ns.GetRecipeWowheadURL and ns.GetRecipeWowheadURL(recipe))
     row.craftCost=nonnegative(row.craftCost); row.unitAH=nonnegative(row.unitAH); row.profit=number(row.profit)
     acquisition(row,recipe,context,state)
     personalSales(state)
@@ -1576,14 +1576,23 @@ local function patchRowMeta(row,context,fees)
         row.sourceCost={currencies={},copper=fee,known=fee~=nil}
     end
     local nextHowDetail=ability and ability.howDetail or nil
-    if row._searchBlob~=nil and (
-        row.sourceLabel~=prevSourceLabel
+    if row.sourceLabel~=prevSourceLabel
         or row.repLabel~=prevRepLabel
         or row.repFactionName~=prevRepFaction
-        or nextHowDetail~=prevHowDetail
-    ) then
-        row._searchBlob=nil
-        row._searchBlobName=nil
+        or nextHowDetail~=prevHowDetail then
+        if row._searchBlob~=nil then
+            row._searchBlob=nil
+            row._searchBlobName=nil
+        end
+        if row._vcSearchBlob~=nil then
+            row._vcSearchBlob=nil
+            row._vcSearchBlobName=nil
+        end
+        if row._dcSearchBlob~=nil then
+            row._dcSearchBlob=nil
+            row._dcSearchBlobName=nil
+        end
+        row._metaVer=(row._metaVer or 0)+1
     end
 end
 

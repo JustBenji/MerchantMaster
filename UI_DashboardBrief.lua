@@ -390,10 +390,16 @@ end
 ---------------------------------------------------------------------------------------------------
 local ahCache = { sig = nil, base = nil }
 local activeBriefViews = setmetatable({}, { __mode = "k" })
+local fallbackByOutputRef = nil
+local fallbackByOutputCount = -1
+local fallbackByOutputMap = nil
 
 function Brief.InvalidateCache()
     ahCache.sig = nil
     ahCache.base = nil
+    fallbackByOutputRef = nil
+    fallbackByOutputCount = -1
+    fallbackByOutputMap = nil
 end
 
 function Brief.Invalidate()
@@ -1325,22 +1331,43 @@ local function lookupRecipeBySpell(spellID)
     return nil
 end
 
+local function getFallbackRecipesByOutput()
+    local recs = ns.RECIPES
+    if type(recs) ~= "table" then return nil end
+    local n = #recs
+    if fallbackByOutputMap and fallbackByOutputRef == recs and fallbackByOutputCount == n then
+        return fallbackByOutputMap
+    end
+    local map = {}
+    for i = 1, n do
+        local r = recs[i]
+        if type(r) == "table" then
+            local oid = safeNum(r.outputItemID, 0) or 0
+            if oid > 0 and not map[oid] then
+                map[oid] = r
+            end
+        end
+    end
+    fallbackByOutputRef = recs
+    fallbackByOutputCount = n
+    fallbackByOutputMap = map
+    return map
+end
+
 local function lookupRecipeByOutput(itemID)
     local id = safeNum(itemID, 0) or 0
     if id <= 0 then return nil end
-    if ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[id] then
-        local list = ns.RECIPES_BY_OUTPUT[id]
+    local byOut = ns.RECIPES_BY_OUTPUT
+    if type(byOut) == "table" and next(byOut) ~= nil then
+        local list = byOut[id]
         if type(list) == "table" then
             if list.reagents then return list end
             if list[1] then return list[1] end
         end
+        return nil
     end
-    if type(ns.RECIPES) == "table" then
-        for _, r in ipairs(ns.RECIPES) do
-            if r and safeNum(r.outputItemID, 0) == id then return r end
-        end
-    end
-    return nil
+    local map = getFallbackRecipesByOutput()
+    return map and map[id] or nil
 end
 
 local function gatherCandidateRecipes(summary)
@@ -3188,6 +3215,7 @@ function Brief.Create(parent, opts)
     -- Theme & Skin Repaint (Dark, Light, and all 5 Warcraft Skins)
     -----------------------------------------------------------------------------------------------
     function view:ApplyTheme()
+        state.themeDirty = false
         state.lastRenderSig = nil
         local pal = getPalette()
         applyFont(greetingFs, 15, "semibold")
@@ -3419,11 +3447,20 @@ function Brief.Create(parent, opts)
 
     function view:SetRange(rangeKey, silent)
         if not RANGE_DAYS[rangeKey] then return end
-        state.rangeKey = rangeKey
-        state.lastRenderSig = nil
-        if type(_G.MerchantMasterDB) == "table" then
+        if type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB.dashboardBriefRange ~= rangeKey then
             _G.MerchantMasterDB.dashboardBriefRange = rangeKey
         end
+        if state.rangeKey == rangeKey then
+            if rangeSeg and rangeSeg.SetActive then
+                local curActive = (type(rangeSeg.GetActive) == "function" and rangeSeg:GetActive()) or rangeSeg.activeKey
+                if curActive ~= rangeKey then
+                    rangeSeg:SetActive(rangeKey, true)
+                end
+            end
+            return
+        end
+        state.rangeKey = rangeKey
+        state.lastRenderSig = nil
         if rangeSeg and rangeSeg.SetActive then
             rangeSeg:SetActive(rangeKey, silent == true)
         elseif not silent then
@@ -3438,6 +3475,9 @@ function Brief.Create(parent, opts)
 
     view:HookScript("OnShow", function()
         syncSavedRange()
+        if state.themeDirty then
+            view:ApplyTheme()
+        end
         local curRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
         local curCurRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
         if state.lastRenderSig == nil
@@ -3480,7 +3520,14 @@ function Brief.Create(parent, opts)
     end
 
     if T and type(T.RegisterWidget) == "function" then
-        T.RegisterWidget(view, function() view:ApplyTheme() end)
+        T.RegisterWidget(view, function()
+            if view.IsVisible and not view:IsVisible() then
+                state.themeDirty = true
+                state.lastRenderSig = nil
+                return
+            end
+            view:ApplyTheme()
+        end)
     end
 
     if T and type(T.OnCurrencyChanged) == "function" then

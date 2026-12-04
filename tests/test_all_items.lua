@@ -1211,6 +1211,133 @@ do
 		ns.GetItemMarketPrice = origGetPrice
 		ns.ComputeSmartCraftCost = origSmartCost
 	end
+
+	-- 12. R2 AllItems memory & perf regressions (state.bank clear, EMPTY_USED_IN, interned profSet, lazy wowheadURL, dead AI.Invalidate, incremental EnsureLoadedStep, yieldable >1500 mergesort)
+	check(AI.Invalidate == nil, "Dead AI.Invalidate export is removed")
+	local catR2 = AI.GetCatalog()
+	local emptyA, emptyB, profA, profB
+	for _, e in ipairs(catR2) do
+		if e.usedInCount == 0 then
+			if not emptyA then emptyA = e elseif not emptyB then emptyB = e end
+		end
+		if e.prof == "others" and e.profSet and e.profSet.others then
+			if not profA then profA = e elseif not profB then profB = e end
+		end
+		check(e.wowheadURL == nil, "Catalog entry omits eager wowheadURL string allocation")
+		if emptyA and emptyB and profA and profB then break end
+	end
+	check(emptyA and emptyB and emptyA.usedInRecipes == emptyB.usedInRecipes,
+		"Non-reagent catalog entries share single EMPTY_USED_IN table")
+	check(profA and profB and profA.profSet == profB.profSet,
+		"Same-profession catalog entries share interned profSet table")
+
+	-- state.bank is cleared when AI.Start completes, and evaluated rows omit eager wowheadURL
+	local doneRows, doneState
+	local _, stR2 = AI.Start({
+		db = MerchantMasterDB,
+		econInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo() or {},
+		defer = false,
+	}, nil, function(rows) doneRows = rows end)
+	doneState = stR2
+	check(doneState and doneState.completed == true and doneState.bank == nil,
+		"AI.Start clears state.bank = nil on completion")
+	check(doneRows and doneRows[1] and doneRows[1].wowheadURL == nil,
+		"Evaluated AllItems row omits eager wowheadURL string")
+
+	-- Lazy wowheadURL renders 'Link' and opens wowhead popup with item URL on click
+	ns.AllItems.SetColumnVisible("wowheadURL", true)
+	app.refresh()
+	local whRowFrame
+	for _, fr in ipairs(tbl.scrollBox._frames or {}) do
+		if fr.data and fr.cellGroup and fr.cellGroup.cellsByKey and fr.cellGroup.cellsByKey.wowheadURL then
+			whRowFrame = fr; break
+		end
+	end
+	check(whRowFrame ~= nil and whRowFrame.cellGroup.cellsByKey.wowheadURL.fs:GetText() == "Link",
+		"Lazy wowheadURL column renders 'Link' for item rows")
+	if whRowFrame then
+		local openedWH
+		local origOpenWH = app.openWowheadPopup
+		app.openWowheadPopup = function(ca) openedWH = ca end
+		whRowFrame.cellGroup.cellsByKey.wowheadURL:Click("LeftButton")
+		app.openWowheadPopup = origOpenWH
+		check(openedWH and openedWH.wowheadURL == ("https://www.wowhead.com/classic/item=" .. tostring(whRowFrame.data.itemID)),
+			"Clicking lazy wowheadURL cell constructs Classic Wowhead item URL on demand")
+	end
+	ns.AllItems.SetColumnVisible("wowheadURL", false)
+
+	-- Incremental ArmoryData.EnsureLoadedStep drives async Equipment: On without blocking 1 frame
+	do
+		local origIsLoaded = ns.ArmoryData.IsLoaded
+		local origStep = ns.ArmoryData.EnsureLoadedStep
+		local origGetAll = ns.ArmoryData.GetAllItems
+		local stepCalls, getAllCalls = 0, 0
+		local fakeLoaded = false
+		ns.ArmoryData.IsLoaded = function() return fakeLoaded end
+		ns.ArmoryData.EnsureLoadedStep = function()
+			stepCalls = stepCalls + 1
+			if stepCalls >= 3 then fakeLoaded = true; return true, 1 end
+			return false, stepCalls / 3
+		end
+		ns.ArmoryData.GetAllItems = function()
+			getAllCalls = getAllCalls + 1
+			return origGetAll()
+		end
+		AI.InvalidateCatalog()
+		local qStep = {}
+		local finishedAsync = false
+		AI.Start({
+			db = MerchantMasterDB,
+			includeEquipment = true,
+			econInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo() or {},
+			defer = function(fn) qStep[#qStep + 1] = fn end,
+		}, nil, function() finishedAsync = true end)
+		check(getAllCalls == 0 and stepCalls == 0,
+			"Async AI.Start with unloaded ArmoryData does NOT block synchronously on GetAllItems()")
+		-- Run first 2 frames: EnsureLoadedStep runs incrementally, GetAllItems still 0
+		for _ = 1, 2 do
+			local fn = table.remove(qStep, 1)
+			if fn then fn() end
+		end
+		check(stepCalls == 2 and getAllCalls == 0,
+			"First 2 deferred frames step ArmoryData.EnsureLoadedStep without calling GetAllItems()")
+		-- Run 3rd frame: EnsureLoadedStep finishes, 4th builds catalog
+		for _ = 1, 2 do
+			local fn = table.remove(qStep, 1)
+			if fn then fn() end
+		end
+		check(stepCalls == 3 and getAllCalls == 1 and not finishedAsync,
+			"ArmoryData.EnsureLoadedStep completes on step 3 and builds catalog on step 4")
+		ns.ArmoryData.IsLoaded = origIsLoaded
+		ns.ArmoryData.EnsureLoadedStep = origStep
+		ns.ArmoryData.GetAllItems = origGetAll
+		AI.InvalidateCatalog()
+	end
+
+	-- AI.FilterSort yields during mergesort when rCount > 1500 and matches table.sort order
+	do
+		local bigRows = {}
+		for i = 1, 1600 do
+			bigRows[i] = {
+				itemID = i,
+				name = "Item " .. tostring(2000 - i),
+				prof = "others",
+				itemType = "material",
+				sellable = true,
+				turnoverPerDay = (i % 9 == 0) and nil or ((i * 73) % 10000),
+			}
+		end
+		local yCount = 0
+		local syncBig = AI.FilterSort(bigRows, {}, { key = "turnoverPerDay", ascending = false }, {})
+		local yieldBig = AI.FilterSort(bigRows, {}, { key = "turnoverPerDay", ascending = false }, {}, function() yCount = yCount + 1 end)
+		check(yCount > 15 and #syncBig == #yieldBig,
+			"AI.FilterSort yieldable mergesort yields across rCount > 1500 (" .. tostring(yCount) .. " checks)")
+		local sameBig = true
+		for i = 1, #syncBig do
+			if syncBig[i] ~= yieldBig[i] then sameBig = false; break end
+		end
+		check(sameBig, "AI.FilterSort yieldable mergesort matches table.sort order on 1600 items")
+	end
 end
 
 print(string.format("OK: test_all_items (%d assertions)", host.assertions()))

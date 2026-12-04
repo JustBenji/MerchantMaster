@@ -150,7 +150,7 @@ local function pruneSnapshots(snap, cutoff)
 end
 
 local PACK_PREFIX = "v1:"
-local READ_CACHE_MAX = 512
+local READ_CACHE_MAX = 8192
 local historyReadCache, historyReadCount = {}, 0
 local dailyReadCache, dailyReadCount = {}, 0
 local snapshotsReadCache, snapshotsReadCount = {}, 0
@@ -2013,6 +2013,8 @@ local function finishMarketScan()
 			end
 		end
 		-- An unidentified row could belong to any item, including one with readable variants.
+		local pendingHistory = {}
+		local pendingHistLen = 0
 		if not marketScan.unknownItem then
 			local handled = {}
 			local lotsRoot = MerchantMasterDB and MerchantMasterDB.ahLots and MerchantMasterDB.ahLots[activeEcon]
@@ -2020,7 +2022,8 @@ local function finishMarketScan()
 				handled[id] = true
 				local entry = marketScan.matched[id]
 				if not entry or (not entry.incomplete and safeNumber(entry.qty)) then
-					local prevLast, prevLastAt = lastPositiveQuote(ahTbl[id])
+					local prevRow = tableValue(ahTbl[id])
+					local prevLast, prevLastAt = lastPositiveQuote(prevRow)
 					local price, qty = entry and entry.minPrice, entry and entry.qty or 0
 					if lotsRoot then
 						local oldLots = tableValue(lotsRoot[id])
@@ -2028,9 +2031,15 @@ local function finishMarketScan()
 							lotsRoot[id] = nil
 						end
 					end
+					local wasAbsent = (prevRow ~= nil) and ((prevRow.absent == true) or ((safeNumber(prevRow.qty) or 0) <= 0))
 					ahTbl[id] = { price = price, lastPrice = price or prevLast, lastAt = price and stamp or prevLastAt,
 						qty = qty, absent = qty == 0, at = stamp, itemWide = true }
-					recordHistorySnapshot(activeEcon, id, price or 0, qty, stamp)
+					if qty > 0 or not wasAbsent then
+						pendingHistory[pendingHistLen + 1] = id
+						pendingHistory[pendingHistLen + 2] = price or 0
+						pendingHistory[pendingHistLen + 3] = qty
+						pendingHistLen = pendingHistLen + 3
+					end
 					if qty > 0 then updated = updated + 1 end
 				end
 			end
@@ -2040,9 +2049,13 @@ local function finishMarketScan()
 					MarketScan.RecordLiveItemPrice(id, entry.minPrice, entry.qty, {
 						stamp = stamp,
 						itemWide = true,
-						recordHistory = true,
+						recordHistory = false,
 						deferInvalidate = true,
 					})
+					pendingHistory[pendingHistLen + 1] = id
+					pendingHistory[pendingHistLen + 2] = math.max(1, math.floor(entry.minPrice + 0.5))
+					pendingHistory[pendingHistLen + 3] = math.max(0, math.floor(entry.qty))
+					pendingHistLen = pendingHistLen + 3
 				end
 			end
 		end
@@ -2050,24 +2063,83 @@ local function finishMarketScan()
 		local history = historyRoot and tableValue(historyRoot[activeEcon])
 		local prunedAt = history and safeNumber(history._prunedAt)
 		local shouldPrune = not prunedAt or stamp-prunedAt >= 86400
-		if history and shouldPrune then
-			history._prunedAt = stamp
-			for id, rawRing in pairs(history) do
-				if safeNumber(id) and not ahTbl[id] then
-					local ring = MarketScan.ReadHistory(rawRing)
-					local last = ring and tableValue(ring[#ring])
-					local seenAt = last and safeNumber(last.t)
-					if not seenAt or seenAt < stamp-14*86400 then history[id] = nil end
+		local pruneHistIDs, pruneSnapIDs, pruneDailyIDs
+		local snapshots, daily
+		local cutoff, curDay, dayCutoff
+		if shouldPrune then
+			if MerchantMasterDB then
+				MerchantMasterDB.ahHistory = tableValue(MerchantMasterDB.ahHistory) or {}
+				MerchantMasterDB.ahHistory[activeEcon] = tableValue(MerchantMasterDB.ahHistory[activeEcon]) or {}
+				history = MerchantMasterDB.ahHistory[activeEcon]
+				history._prunedAt = stamp
+			end
+			if history then
+				pruneHistIDs = {}
+				for id in pairs(history) do
+					if safeNumber(id) and not ahTbl[id] then
+						pruneHistIDs[#pruneHistIDs + 1] = id
+					end
+				end
+			end
+			local root = MerchantMasterDB and tableValue(MerchantMasterDB.ahSnapshots)
+			snapshots = root and tableValue(root[activeEcon])
+			if snapshots then
+				cutoff = stamp - SNAPSHOT_MAX_AGE
+				pruneSnapIDs = {}
+				for id in pairs(snapshots) do
+					if safeNumber(id) and not ahTbl[id] then
+						pruneSnapIDs[#pruneSnapIDs + 1] = id
+					end
+				end
+			end
+			local dailyRoot = MerchantMasterDB and tableValue(MerchantMasterDB.ahDaily)
+			daily = dailyRoot and tableValue(dailyRoot[activeEcon])
+			if daily then
+				curDay = math.floor(stamp / 86400)
+				dayCutoff = curDay - 14
+				pruneDailyIDs = {}
+				for id in pairs(daily) do
+					if safeNumber(id) and not ns.ALL_CATALOG_IDS[id] then
+						pruneDailyIDs[#pruneDailyIDs + 1] = id
+					end
 				end
 			end
 		end
-		if shouldPrune then
-			local root = MerchantMasterDB and tableValue(MerchantMasterDB.ahSnapshots)
-			local snapshots = root and tableValue(root[activeEcon])
-			if snapshots then
-				local cutoff = stamp - SNAPSHOT_MAX_AGE
-				for id, rawSnap in pairs(snapshots) do
-					if safeNumber(id) and not ahTbl[id] then
+		if pendingHistLen > 0 or (pruneHistIDs and #pruneHistIDs > 0)
+			or (pruneSnapIDs and #pruneSnapIDs > 0) or (pruneDailyIDs and #pruneDailyIDs > 0) then
+			local CHUNK_SIZE = 250
+			local canDefer = (C_Timer and type(C_Timer.After) == "function") and true or false
+			local histPos, pHistIdx, pSnapIdx, pDailyIdx = 1, 1, 1, 1
+			local pHistLen = pruneHistIDs and #pruneHistIDs or 0
+			local pSnapLen = pruneSnapIDs and #pruneSnapIDs or 0
+			local pDailyLen = pruneDailyIDs and #pruneDailyIDs or 0
+			local ranAsync = false
+			local function stepPostScanWork()
+				local budget = canDefer and CHUNK_SIZE or math.huge
+				local done = 0
+				while done < budget and histPos <= pendingHistLen do
+					recordHistorySnapshot(activeEcon, pendingHistory[histPos], pendingHistory[histPos + 1], pendingHistory[histPos + 2], stamp)
+					histPos = histPos + 3
+					done = done + 1
+				end
+				while done < budget and pHistIdx <= pHistLen do
+					local id = pruneHistIDs[pHistIdx]
+					pHistIdx = pHistIdx + 1
+					done = done + 1
+					local rawRing = history and history[id]
+					if rawRing ~= nil and not ahTbl[id] then
+						local ring = MarketScan.ReadHistory(rawRing)
+						local last = ring and tableValue(ring[#ring])
+						local seenAt = last and safeNumber(last.t)
+						if not seenAt or seenAt < stamp-14*86400 then history[id] = nil end
+					end
+				end
+				while done < budget and pSnapIdx <= pSnapLen do
+					local id = pruneSnapIDs[pSnapIdx]
+					pSnapIdx = pSnapIdx + 1
+					done = done + 1
+					local rawSnap = snapshots and snapshots[id]
+					if rawSnap ~= nil and not ahTbl[id] then
 						local snap = tableValue(rawSnap)
 						if snap then
 							if pruneSnapshots(snap, cutoff) == 0 then snapshots[id] = nil end
@@ -2076,8 +2148,16 @@ local function finishMarketScan()
 							if not arr or #arr < 3 then
 								snapshots[id] = nil
 							elseif (safeNumber(arr[1]) or 0) < cutoff then
-								local copy = decodeSnapshotsFresh(rawSnap)
-								if not copy or pruneSnapshots(copy, cutoff) == 0 then
+								local copy = {}
+								local k = 0
+								for i = 1, #arr - 2, 3 do
+									local t, p, q = safeNumber(arr[i]), safeNumber(arr[i + 1]), safeNumber(arr[i + 2])
+									if t and t >= cutoff and p and q then
+										copy[k + 1], copy[k + 2], copy[k + 3] = t, p, q
+										k = k + 3
+									end
+								end
+								if k == 0 then
 									snapshots[id] = nil
 								else
 									snapshots[id] = MarketScan.PackSnapshots(copy)
@@ -2086,45 +2166,52 @@ local function finishMarketScan()
 						end
 					end
 				end
-			end
-		end
-		local dailyRoot = MerchantMasterDB and tableValue(MerchantMasterDB.ahDaily)
-		local daily = dailyRoot and tableValue(dailyRoot[activeEcon])
-		if daily and shouldPrune then
-			local curDay = math.floor(stamp / 86400)
-			local dayCutoff = curDay - 14
-			for id, rawBuckets in pairs(daily) do
-				if safeNumber(id) and not ns.ALL_CATALOG_IDS[id] then
-					local buckets = tableValue(rawBuckets)
-					if buckets then
-						pruneDaily(buckets, curDay)
-						if #buckets == 0 then daily[id] = nil end
-					else
-						local arr = MarketScan.ReadDaily(rawBuckets)
-						if not arr or #arr == 0 then
-							daily[id] = nil
+				while done < budget and pDailyIdx <= pDailyLen do
+					local id = pruneDailyIDs[pDailyIdx]
+					pDailyIdx = pDailyIdx + 1
+					done = done + 1
+					local rawBuckets = daily and daily[id]
+					if rawBuckets ~= nil and not ns.ALL_CATALOG_IDS[id] then
+						local buckets = tableValue(rawBuckets)
+						if buckets then
+							pruneDaily(buckets, curDay)
+							if #buckets == 0 then daily[id] = nil end
 						else
-							local hasStale = false
-							for i = 1, #arr do
-								local d = tableValue(arr[i]) and safeNumber(arr[i].d)
-								if not d or d < dayCutoff then
-									hasStale = true
-									break
+							local arr = MarketScan.ReadDaily(rawBuckets)
+							if not arr or #arr == 0 then
+								daily[id] = nil
+							else
+								local hasStale = false
+								for i = 1, #arr do
+									local d = tableValue(arr[i]) and safeNumber(arr[i].d)
+									if not d or d < dayCutoff then
+										hasStale = true
+										break
+									end
 								end
-							end
-							if hasStale then
-								local copy = decodeDailyFresh(rawBuckets)
-								if not copy then
-									daily[id] = nil
-								else
-									pruneDaily(copy, curDay)
+								if hasStale then
+									local copy = {}
+									for i = 1, #arr do
+										local b = tableValue(arr[i])
+										local d = b and safeNumber(b.d)
+										if d and d >= dayCutoff then
+											copy[#copy + 1] = b
+										end
+									end
 									daily[id] = (#copy > 0) and MarketScan.PackDailyBuckets(copy) or nil
 								end
 							end
 						end
 					end
 				end
+				if histPos <= pendingHistLen or pHistIdx <= pHistLen or pSnapIdx <= pSnapLen or pDailyIdx <= pDailyLen then
+					ranAsync = true
+					C_Timer.After(0, stepPostScanWork)
+				elseif ranAsync and ns.InvalidatePriceCache then
+					ns.InvalidatePriceCache()
+				end
 			end
+			stepPostScanWork()
 		end
 	end
 	marketScan.partial = not marketScan.coverageComplete or marketScan.quoteIncomplete
@@ -2779,6 +2866,7 @@ local function finishBagJob(lots, whole, failed, complete, marketMinPrice, marke
 	local job = bagScan.job
 	if not job then return end
 	bagScan.job = nil
+	if bagScan.wedgeJob == job then bagScan.wedgeSince, bagScan.wedgeJob = nil, nil end
 	if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
 	if job.isOrderBookScan then
 		app.lotScanDone = app.lotScanDone + 1
@@ -3838,7 +3926,7 @@ function MarketScan.CancelSniperQueue()
 	end
 	if bagScan.job and bagScan.job.sniperKind == "queue" then
 		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
-		bagScan.job, bagScan.onReady, bagScan.wedgeSince = nil, nil, nil
+		bagScan.job, bagScan.onReady, bagScan.wedgeSince, bagScan.wedgeJob = nil, nil, nil, nil
 		if #bagScan.queue > 0 then
 			nextBagJob(true)
 		end
@@ -3855,7 +3943,7 @@ function MarketScan.CancelSniperCheck()
 	end
 	if bagScan.job and bagScan.job.sniperKind == "check" then
 		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
-		bagScan.job, bagScan.onReady, bagScan.wedgeSince = nil, nil, nil
+		bagScan.job, bagScan.onReady, bagScan.wedgeSince, bagScan.wedgeJob = nil, nil, nil, nil
 		cancelled = true
 		if #bagScan.queue > 0 then
 			nextBagJob(true)
@@ -3938,6 +4026,7 @@ function MarketScan.CheckItemLive(itemIDOrKey, onResult)
 		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
 		bagScan.onReady = nil
 		bagScan.job = nil
+		bagScan.wedgeSince, bagScan.wedgeJob = nil, nil
 		if prevJob.sniperKind == "check" then
 			if type(prevJob.onResult) == "function" then
 				cancelledChecks = cancelledChecks or {}
@@ -4035,6 +4124,7 @@ function MarketScan.CancelQuickRefresh(scopeKey)
 		end
 		bagScan.job = nil
 		bagScan.itemKeysDispatch = nil
+		bagScan.wedgeSince, bagScan.wedgeJob = nil, nil
 		cancelled = true
 	end
 	local cancelledStates = nil
@@ -4194,6 +4284,7 @@ function MarketScan.StartScopedQuickRefresh(itemIDList, opts)
 		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
 		bagScan.onReady = nil
 		bagScan.job = nil
+		bagScan.wedgeSince, bagScan.wedgeJob = nil, nil
 		table.insert(bagScan.queue, 1, prevJob)
 	end
 	local insertAt = 1
@@ -4233,6 +4324,10 @@ end
 
 function MarketScan.GetBagStatus()
 	return bagScan.job, #bagScan.queue
+end
+
+function MarketScan.HasActiveBagScan()
+	return bagScan.job ~= nil or #bagScan.queue > 0
 end
 
 local function handleSearchResult(value, commodity, received)
@@ -16322,7 +16417,7 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 		end
 	elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
 		marketScan.wedgeSince = nil
-		bagScan.wedgeSince = nil
+		bagScan.wedgeSince, bagScan.wedgeJob = nil, nil
 		if bagScan.sniperGap and bagScan.sniperGap > bagScan.SNIPER_QUERY_GAP then
 			bagScan.sniperGap = math.max(bagScan.SNIPER_QUERY_GAP, bagScan.sniperGap - 0.05)
 		end

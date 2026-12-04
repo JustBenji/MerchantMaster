@@ -316,6 +316,7 @@ end
 for _, grpName in ipairs({ "dashKpis", "spreadKpis", "cratesKpis", "forgedKpis" }) do
 	for _, kpi in ipairs(ui[grpName] or {}) do captureTexCoord(kpi.skinTile) end
 end
+check(not ui.dashClassicWrap:IsShown(), "dashClassicWrap starts hidden at boot until Classic dashboard mode is opened")
 panel:Show()
 for _, mode in ipairs({ "dark", "light" }) do
 	API.SetSkin("standard")
@@ -323,6 +324,10 @@ for _, mode in ipairs({ "dark", "light" }) do
 	app.setTab("dashboard")
 	app.setDashboardMode("classic")
 	app.refreshSkinLayout()
+	for _, name in ipairs(cardNames) do
+		captureTexCoord(ui[name].skinSurface)
+		captureTexCoord(ui[name].hdrBar.hdrTile)
+	end
 	local original = {}
 	for _, name in ipairs(geometryNames) do original[name] = snapshot(geometryWidget(name)) end
 	local originalNav = {}

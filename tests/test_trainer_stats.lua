@@ -133,6 +133,8 @@ local frames,hooks,timers={},{},{}
 local function widget()
     local w={scripts={},events={},shown=true,text=''}
     function w:SetSize(x,y) self.width=x;self.height=y end
+    function w:SetHeight(y) self.height=y end
+    function w:GetHeight() return self.height end
     function w:SetPoint(...) self.point={...} end
     function w:ClearAllPoints() self.point=nil end
     function w:SetClampedToScreen(v) self.clamped=v end
@@ -199,81 +201,91 @@ eq(ui.stats,statsB,'selection change without trainer update refreshes current re
 check(ui.body.text:find('Profit / output: n/a',1,true),'missing profit never fabricated')
 check(ui.body.text:find('Market data unavailable',1,true),'missing price explained')
 services[1],services[2]=services[2],services[1]
-call('ClassTrainerFrame_Update')
+call('ClassTrainerFrame_Update');drain()
 eq(ui.stats,statsA,'reordered index resolves current identity again')
 call('SelectTrainerService',3)
 check(not panel:IsShown() and ui.stats==nil and ui.body.text=='','ambiguous selection clears stale stats')
 call('SelectTrainerService',4)
 check(not panel:IsShown(),'header hides overlay')
-call('SelectTrainerService',1);trade=false;call('ClassTrainerFrame_Update')
+call('SelectTrainerService',1);trade=false;call('ClassTrainerFrame_Update');drain()
 check(not panel:IsShown(),'class trainer hidden')
-trade=secret;call('ClassTrainerFrame_Update')
+trade=secret;call('ClassTrainerFrame_Update');drain()
 check(not panel:IsShown(),'secret trade trainer flag hidden')
-trade=true;selection=secret;call('ClassTrainerFrame_Update')
+trade=true;selection=secret;call('ClassTrainerFrame_Update');drain()
 check(not panel:IsShown(),'secret selected index hidden')
 selection=1
-local tradeAPI=IsTradeskillTrainer;IsTradeskillTrainer=nil;call('ClassTrainerFrame_Update')
+local tradeAPI=IsTradeskillTrainer;IsTradeskillTrainer=nil;call('ClassTrainerFrame_Update');drain()
 check(not panel:IsShown(),'missing tradeskill capability hides safely')
 IsTradeskillTrainer=tradeAPI
 selection=1;fire('NEW_RECIPE_LEARNED');drain()
 check(invalidations>0 and ui.stats==statsB,'learned recipe invalidates and resolves fresh selection')
-services[1][3]='used';call('ClassTrainerFrame_Update')
+services[1][3]='used';call('ClassTrainerFrame_Update');drain()
 check(panel:IsShown() and ui.stats==statsB,'learned recipe remains tied to current selected identity')
 services[1][3]='unavailable'
 local before=gets
 fire('TRAINER_UPDATE');fire('TRAINER_UPDATE');fire('TRAINER_UPDATE');drain()
 eq(gets,before+1,'event refreshes coalesced')
+local beforeUpdateBurst=gets
+for _=1,8 do call('ClassTrainerFrame_Update') end
+drain()
+eq(gets,beforeUpdateBurst+1,'ClassTrainerFrame_Update bursts coalesce to a single refresh')
 fire('TRAINER_UPDATE');fire('TRAINER_CLOSED');drain()
 check(not panel:IsShown() and ui.stats==nil,'close cancels pending refresh')
-call('ClassTrainerFrame_Update')
+local clearCallsWhileClosed=0
+local origClear=ui.Clear
+ui.Clear=function(...) clearCallsWhileClosed=clearCallsWhileClosed+1; return origClear(...) end
+call('ClassTrainerFrame_Update');drain()
+fire('SPELLS_CHANGED');fire('SKILL_LINES_CHANGED');drain()
+ui.Clear=origClear
+eq(clearCallsWhileClosed,0,'closed trainer skips Clear() on ClassTrainerFrame_Update and spell/skill events')
 check(not panel:IsShown(),'late callback cannot reopen closed trainer stats')
 fire('TRAINER_SHOW');drain()
 check(panel:IsShown() and ui.stats==statsB,'rapid reopen refreshes current selection')
 local getter=GetTrainerSelectionIndex;GetTrainerSelectionIndex=nil
-call('ClassTrainerFrame_Update');check(not panel:IsShown(),'missing selection API hides safely')
+call('ClassTrainerFrame_Update');drain();check(not panel:IsShown(),'missing selection API hides safely')
 GetTrainerSelectionIndex=getter
 local previousContext,previousGetter=context,ns.RecipeStats.Get;context=secret
 ns.RecipeStats.Get=function() return statsB end
-call('ClassTrainerFrame_Update')
+call('ClassTrainerFrame_Update');drain()
 check(not panel:IsShown(),'secret host context cannot silently switch valuation settings')
 context=previousContext;ns.RecipeStats.Get=previousGetter
 local statsGetter=ns.RecipeStats.Get
 ns.RecipeStats.Get=function() return secret end
-call('ClassTrainerFrame_Update');check(not panel:IsShown(),'secret stats table hidden')
+call('ClassTrainerFrame_Update');drain();check(not panel:IsShown(),'secret stats table hidden')
 ns.RecipeStats.Get=function() return {profit=secret,craftCost=secret,unitAH=secret,salesPerDay=secret,salesScope=secret,demand=secret,sellable=true,outputItemID=501} end
-call('ClassTrainerFrame_Update')
+call('ClassTrainerFrame_Update');drain()
 check(panel:IsShown() and ui.body.text:find('Profit / output: n/a',1,true),'secret metric fields shown as unknown')
 ns.RecipeStats.Get=function() return {craftCost=10,sellable=false,outputItemID=501} end
-call('ClassTrainerFrame_Update')
+call('ClassTrainerFrame_Update');drain()
 check(ui.body.text:find('Output is not tradeable',1,true),'nontradeable output explained')
 ns.RecipeStats.Get=function() return {craftCost=10,sellable=false} end
-call('ClassTrainerFrame_Update')
+call('ClassTrainerFrame_Update');drain()
 check(ui.body.text:find('No sellable item output',1,true),'missing output explained')
 ns.RecipeStats.Get=statsGetter
 statsB.salesPerDay=0;statsB.salesScope='Personal';statsB.salesWindowDays=7
 statsB.demand={heatShort='Cached heat'}
-call('ClassTrainerFrame_Update')
+call('ClassTrainerFrame_Update');drain()
 check(ui.body.text:find('Sales/day: 0.00 (Personal, 7d)',1,true),'observed zero distinct from unknown sales')
 check(ui.body.text:find('Heat: Cached heat',1,true),'production heatShort contract displayed unchanged')
 ClassTrainerFrame.left=700;ClassTrainerFrame.right=1050
-call('ClassTrainerFrame_Update')
+call('ClassTrainerFrame_Update');drain()
 eq(panel.point[1],'TOPRIGHT','overlay chooses left edge when screen right is full')
 local occupied=widget();occupied.left=460;occupied.right=740
 UIParent.GetChildren=function() return occupied end
 ClassTrainerFrame.left=300;ClassTrainerFrame.right=450
-call('ClassTrainerFrame_Update')
+call('ClassTrainerFrame_Update');drain()
 eq(panel.point[1],'TOPRIGHT','overlay avoids another visible right-side dock')
 ClassTrainerFrame.left=100
-call('ClassTrainerFrame_Update')
+call('ClassTrainerFrame_Update');drain()
 eq(panel.point[3],'BOTTOMLEFT','crowded edges use below-frame fallback')
 local container=widget();container.left=0;container.right=1200
 UIParent.GetChildren=function() return container end
-call('ClassTrainerFrame_Update')
+call('ClassTrainerFrame_Update');drain()
 eq(panel.point[1],'TOPLEFT','full-screen layout containers do not occupy the docking edge')
 eq(panel.point[3],'TOPRIGHT','free right edge preferred despite full-screen containers')
 local serviceInfo=GetTrainerServiceInfo
 GetTrainerServiceInfo=function() error('trainer gone') end
-call('ClassTrainerFrame_Update')
+call('ClassTrainerFrame_Update');drain()
 check(not panel:IsShown(),'disappearing trainer API cannot leave stale overlay')
 GetTrainerServiceInfo=serviceInfo
 -- Initialization with an already loaded trainer UI needs no ADDON_LOADED event.
@@ -341,6 +353,35 @@ do
     UIParent.GetChildren=function() return secret, badFrame, secretShownFrame end
     local okOcc=pcall(ui3.Refresh)
     check(okOcc and ui3.frame:IsShown(),'occupied() safely guards secret and throwing child frames')
+
+    -- Negative service.cost formats as "Learning cost: n/a" in body (matching Cost: n/a badge pill)
+    local origResolve3=ns3.TrainerServices.Resolve
+    ns3.TrainerServices={
+        IsScanning=ns.TrainerServices.IsScanning,
+        Resolve=function(idx)
+            local s=origResolve3(idx)
+            if s then s.cost=-50 end
+            return s
+        end,
+    }
+    ui3.Refresh()
+    eq(ui3.costPill.text,'Cost: n/a','negative trainer cost displays "Cost: n/a" badge pill')
+    check(ui3.body.text:find('Learning cost: n/a',1,true) and not ui3.body.text:find('-0g',1,true),
+        'negative trainer cost displays "Learning cost: n/a" in body text: ' .. tostring(ui3.body.text))
+    ns3.TrainerServices.Resolve=origResolve3
+
+    -- Dynamic card height (>312px) is respected by occupied() when detecting lower right-side docks
+    ui3.body.GetStringHeight=function() return 280 end
+    local lowDock=widget()
+    lowDock.left=460; lowDock.right=740
+    lowDock.GetTop=function() return 270 end
+    lowDock.GetBottom=function() return 100 end
+    ClassTrainerFrame.left=300; ClassTrainerFrame.right=450
+    UIParent.GetChildren=function() return lowDock end
+    ui3.Refresh()
+    check((ui3.frame:GetHeight() or 0)>350,'tall card expands dynamically beyond 312px (got ' .. tostring(ui3.frame:GetHeight()) .. ')')
+    eq(ui3.frame.point[1],'TOPRIGHT','occupied() uses dynamic card height to avoid lower right-side dock (t=270)')
+    ui3.body.GetStringHeight=nil
     UIParent.GetChildren=origGetChildren
 end
 if arg and arg[1]=='--real' then

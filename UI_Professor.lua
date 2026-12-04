@@ -1563,6 +1563,11 @@ do local _ = (function()
 			if winW > 200 then
 				local sbW = (mmApp.ui and mmApp.ui.sidebar and mmApp.ui.sidebar.IsShown and mmApp.ui.sidebar:IsShown()
 					and mmApp.ui.sidebar.GetWidth and mmApp.ui.sidebar:GetWidth()) or 0
+				if sbW <= 0 and mmApp.ui and mmApp.ui.collapsedSidebarRail
+					and mmApp.ui.collapsedSidebarRail.IsShown and mmApp.ui.collapsedSidebarRail:IsShown()
+					and mmApp.ui.collapsedSidebarRail.GetWidth then
+					sbW = mmApp.ui.collapsedSidebarRail:GetWidth() or 0
+				end
 				pw = math.max(300, winW - sbW - 24)
 			end
 		end
@@ -2256,7 +2261,6 @@ do local _ = (function()
 	end
 	papp.ui.pathCard = pathCard
 	papp.selectedStepNum = nil
-	papp.selectedStepData = nil
 
 	function papp.layoutProfessorBars()
 		local pw = getProfContentWidth()
@@ -2285,8 +2289,8 @@ do local _ = (function()
 			end
 		end
 
-		-- 2. Bracket Bar: wrap right control group to row 2 below 1040px
-		local brkWrap = (pw < 1040)
+		-- 2. Bracket Bar: wrap right control group to row 2 below 1020px (single row needs ~1014px)
+		local brkWrap = (pw < 1020)
 		local brkH = brkWrap and 58 or 28
 		if bracketBar then
 			bracketBar:SetHeight(brkH)
@@ -2397,10 +2401,23 @@ do local _ = (function()
 		end
 	end
 
+	function papp.layoutSecondaryTables()
+		if not (ns.Window and ns.Window.LayoutTable) then return end
+		if papp.ui.browseTable and papp.ui.browseView and papp.ui.browseView:IsShown() then
+			local bw = (papp.ui.browseView.GetWidth and papp.ui.browseView:GetWidth()) or 0
+			if bw <= 200 then bw = getProfContentWidth() end
+			if bw > 100 then ns.Window.LayoutTable(papp.ui.browseTable, bw, 0) end
+		end
+		if papp.ui.shopTable and papp.ui.shopView and papp.ui.shopView:IsShown() then
+			local sw = (papp.ui.shopView.GetWidth and papp.ui.shopView:GetWidth()) or 0
+			if sw <= 200 then sw = getProfContentWidth() end
+			if sw > 100 then ns.Window.LayoutTable(papp.ui.shopTable, sw, 0) end
+		end
+	end
+
 	function papp.selectStep(st)
 		if not st then return end
 		papp.selectedStepNum = st.stepNum
-		papp.selectedStepData = st
 		if papp.ui.pathTable and papp.ui.pathTable.forEachRow then
 			papp.ui.pathTable.forEachRow(function(rf)
 				paintProfRowShiftState(rf, papp.ui.pathTable, true)
@@ -3057,7 +3074,6 @@ do local _ = (function()
 		{ key = "unitPrice",   sortCol = "unitPrice",   label = "Unit Price",                    width = 68, minWidth = 92,  align = "RIGHT",  hint = "Unit acquisition price (or Favor tokens)", defaultAsc = false },
 		{ key = "lineCost",    sortCol = "lineCost",    label = "Line Total",                    width = 74, minWidth = 92,  align = "RIGHT",  hint = "Buy Qty x Unit Price", defaultAsc = false },
 	}
-	MP.SHOP_COLS = SHOP_COLS
 
 	local function setShoppingGroupMode(mode)
 		local d = getProfDB()
@@ -4020,7 +4036,6 @@ do local _ = (function()
 				end
 				foundSel = foundSel or stepRows[1]
 			end
-			papp.selectedStepData = foundSel
 			papp.selectedStepNum = foundSel and foundSel.stepNum or nil
 			papp.ui.pathTable.updateHeaders()
 			papp.ui.pathTable.setRows(stepRows)
@@ -4040,6 +4055,7 @@ do local _ = (function()
 			end
 			local srt = papp.sortState.shop
 			sortProfRows(shopRows, srt.col, srt.asc, isByLevel and "sortSkill" or "lineCost", { name = true, source = true, usedIn = true })
+			if papp.layoutSecondaryTables then papp.layoutSecondaryTables() end
 			papp.ui.shopTable.updateHeaders()
 			papp.ui.shopTable.setRows(shopRows)
 			local vendorStops = MP.BuildVendorStops and MP.BuildVendorStops(activeShopList, MP.GetPlayerFactionCode()) or nil
@@ -4086,6 +4102,44 @@ do local _ = (function()
 			local currencyRev = (Theme and Theme.GetCurrencyRevision and Theme.GetCurrencyRevision()) or 0
 			local playerFaction = (MP.GetPlayerFactionCode and MP.GetPlayerFactionCode()) or "AH"
 			local playerKnowsEnchanting = (liveProfs and liveProfs.enchanting ~= nil) or false
+			local outlierKey = ""
+			local outlierTbl = MerchantMasterDB and MerchantMasterDB.outlierPrices
+			if type(outlierTbl) == "table" and next(outlierTbl) ~= nil then
+				local okKeys = {}
+				for k in pairs(outlierTbl) do okKeys[#okKeys + 1] = k end
+				table.sort(okKeys, function(a, b) return tostring(a) < tostring(b) end)
+				local okParts = {}
+				for i = 1, #okKeys do
+					local k = okKeys[i]
+					okParts[i] = tostring(k) .. "=" .. tostring(outlierTbl[k])
+				end
+				outlierKey = table.concat(okParts, ",")
+			end
+			local rewardsKey = ""
+			local rewardsTbl = MerchantMasterDB and MerchantMasterDB.rewards
+			if type(rewardsTbl) == "table" and next(rewardsTbl) ~= nil then
+				local rTiers = {}
+				for tier in pairs(rewardsTbl) do rTiers[#rTiers + 1] = tier end
+				table.sort(rTiers, function(a, b) return tostring(a) < tostring(b) end)
+				local rParts = {}
+				for i = 1, #rTiers do
+					local tier = rTiers[i]
+					local qmap = rewardsTbl[tier]
+					if type(qmap) == "table" then
+						local qs = {}
+						for q in pairs(qmap) do qs[#qs + 1] = q end
+						table.sort(qs, function(a, b) return tostring(a) < tostring(b) end)
+						for j = 1, #qs do
+							local q = qs[j]
+							local row = qmap[q]
+							if type(row) == "table" then
+								rParts[#rParts + 1] = tostring(tier) .. ":" .. tostring(q) .. "=" .. tostring(row.tokens or "") .. "/" .. tostring(row.copper or "")
+							end
+						end
+					end
+				end
+				rewardsKey = table.concat(rParts, ",")
+			end
 			local browseCacheKey = table.concat({
 				tostring(profKey),
 				tostring(fromSkill),
@@ -4099,6 +4153,8 @@ do local _ = (function()
 				tostring(browseRev),
 				tostring(currencyRev),
 				tostring(crateMode),
+				outlierKey,
+				rewardsKey,
 				tostring(ns.GetItemMarketPrice),
 				tostring(ns.GetNumListed),
 				tostring(ns.BuildCrateRows),
@@ -4290,6 +4346,7 @@ do local _ = (function()
 			local srt = papp.sortState.browse
 			sortProfRows(bRows, srt.col, srt.asc, "req", { name = true, sourceLabel = true, sellChannel = true })
 			papp.lastBrowseRows = bRows
+			if papp.layoutSecondaryTables then papp.layoutSecondaryTables() end
 			papp.ui.browseTable.updateHeaders()
 			papp.ui.browseTable.setRows(bRows)
 		end
@@ -4465,6 +4522,7 @@ do local _ = (function()
 			if papp.layoutKpis then papp.layoutKpis() end
 			if papp.layoutProfessorBars then papp.layoutProfessorBars() end
 			if papp.layoutDetailPane then papp.layoutDetailPane() end
+			if papp.layoutSecondaryTables then papp.layoutSecondaryTables() end
 		end,
 		controls = profControls,
 		sidebarControls = papp.GetSidebarControls,

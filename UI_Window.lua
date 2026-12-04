@@ -96,7 +96,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
     end
     function c:ApplyFull()
         local saved = db()
-        local defW, defH = math.max(minWidth, defaultW), defaultH
+        local defW, defH = math.max(minWidth, defaultW + minWidthAdj), defaultH
         if opts.adaptiveLargeDefault == true and saved.width == nil and saved.height == nil then
             defW, defH = self:GetPreferredDefaultSize()
             defW = math.max(minWidth, defW)
@@ -129,7 +129,14 @@ function Window.Attach(panel, grip, heightGrip, opts)
         if nextBase == baseMinWidth then return end
         baseMinWidth = nextBase
         recalcMinWidth()
-        if not self.compact then self:ApplyFull(); self:Schedule() end
+        if not self.compact then
+            local curW = math.floor(number(panel:GetWidth(), 0) + 0.5)
+            local savedW = number(db().width, nil)
+            if curW < minWidth or savedW == nil or savedW < minWidth then
+                self:ApplyFull()
+                self:Schedule()
+            end
+        end
     end
     function c:SetMinWidthAdjustment(delta, skipApply)
         local d = number(delta, 0)
@@ -137,7 +144,14 @@ function Window.Attach(panel, grip, heightGrip, opts)
         if nextAdj == minWidthAdj then return minWidth end
         minWidthAdj = nextAdj
         recalcMinWidth()
-        if not skipApply and not self.compact then self:ApplyFull(); self:Schedule() end
+        if not skipApply and not self.compact then
+            local curW = math.floor(number(panel:GetWidth(), 0) + 0.5)
+            local savedW = number(db().width, nil)
+            if curW < minWidth or savedW == nil or savedW < minWidth then
+                self:ApplyFull()
+                self:Schedule()
+            end
+        end
         return minWidth
     end
     function c:IsZoomed()
@@ -252,7 +266,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
             local startX, startY = GetCursorPosition()
             startX, startY = number(startX, nil), number(startY, nil)
             if not startX or not startY then return end
-            local defW = math.max(minWidth, defaultW)
+            local defW = math.max(minWidth, defaultW + minWidthAdj)
             local w, h = number(panel:GetWidth(), defW), number(panel:GetHeight(), defaultH)
             local scale = number(panel:GetEffectiveScale(), 1)
             if scale <= 0 then return end

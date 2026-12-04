@@ -4367,6 +4367,387 @@ do
 				"W1.4d: sortLocalRows lazily resolves substatsText and breaks ties by key")
 		end
 	end
+
+	------------------------------------------------------------------------------------------------
+	-- R2 Regression Suite (Tasks 1-4)
+	------------------------------------------------------------------------------------------------
+	local function isValidUtf8(s)
+		local i, len = 1, #s
+		while i <= len do
+			local b = string.byte(s, i)
+			if b < 128 then
+				i = i + 1
+			elseif b >= 194 and b <= 223 then
+				local b2 = string.byte(s, i + 1)
+				if not (b2 and b2 >= 128 and b2 < 192) then return false end
+				i = i + 2
+			elseif b >= 224 and b <= 239 then
+				local b2, b3 = string.byte(s, i + 1), string.byte(s, i + 2)
+				if not (b2 and b2 >= 128 and b2 < 192 and b3 and b3 >= 128 and b3 < 192) then return false end
+				i = i + 3
+			elseif b >= 240 and b <= 244 then
+				local b2, b3, b4 = string.byte(s, i + 1), string.byte(s, i + 2), string.byte(s, i + 3)
+				if not (b2 and b2 >= 128 and b2 < 192 and b3 and b3 >= 128 and b3 < 192 and b4 and b4 >= 128 and b4 < 192) then return false end
+				i = i + 4
+			else
+				return false
+			end
+		end
+		return true
+	end
+
+	local r2Hooks = ns.ArmoryUI and ns.ArmoryUI._test
+	if r2Hooks then
+		-- R2.1a: fitNameWithTags & truncateHeaderFS prefer GetUnboundedStringWidth and stay UTF-8 safe
+		local function makeMockWidthFS(initialText, clampedW)
+			local cur = initialText or ""
+			local function strippedLen(s)
+				local clean = tostring(s):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T[^|]+|t", "XX")
+				return #clean
+			end
+			return {
+				SetText = function(_, t) cur = tostring(t or "") end,
+				GetText = function() return cur end,
+				GetStringWidth = function() return clampedW end,
+				GetUnboundedStringWidth = function() return strippedLen(cur) * 7 end,
+			}
+		end
+
+		if type(r2Hooks.fitNameWithTags) == "function" then
+			-- Multi-byte UTF-8 name: "\195\137p\195\169e \195\169ternelle d'Ombre" (leading 2-byte + internal 2-byte chars)
+			local utfName = "\195\137p\195\169e \195\169ternelle d'Ombre"
+			local suffix = " |cff8e8e93[Roll 1/10]|r"
+			local fs1 = makeMockWidthFS("", 40)
+			r2Hooks.fitNameWithTags(fs1, "0070dd", utfName, suffix, 120)
+			local out1 = fs1:GetText()
+			check(isValidUtf8(out1), "R2.1a: fitNameWithTags output is valid UTF-8 (no split multi-byte sequences)")
+			check(out1:find("[Roll 1/10]", 1, true) ~= nil and out1:find("...", 1, true) ~= nil,
+				"R2.1a: fitNameWithTags uses GetUnboundedStringWidth over clamped GetStringWidth and preserves [Roll 1/10]")
+			check(fs1:GetUnboundedStringWidth() <= 120,
+				"R2.1a: fitNameWithTags fits within availW via GetUnboundedStringWidth")
+
+			-- Extreme narrow fallback (best == 0): must NOT split leading 2-byte UTF-8 character with name:sub(1, 1)
+			local fs2 = makeMockWidthFS("", 10)
+			r2Hooks.fitNameWithTags(fs2, "0070dd", utfName, suffix, 10)
+			local out2 = fs2:GetText()
+			check(isValidUtf8(out2) and out2:find("\195\137..", 1, true) ~= nil,
+				"R2.1a: fitNameWithTags fallback keeps full leading UTF-8 character instead of splitting byte 1")
+		end
+
+		if type(r2Hooks.truncateHeaderFS) == "function" then
+			local hdrFS = makeMockWidthFS("\195\137p\195\169e Magique |T123:12|t", 10)
+			r2Hooks.truncateHeaderFS(hdrFS, 56)
+			local hOut = hdrFS:GetText()
+			check(isValidUtf8(hOut) and hOut:find(" |T123:12|t", 1, true) ~= nil,
+				"R2.1a: truncateHeaderFS uses GetUnboundedStringWidth and preserves UTF-8 + sort icon")
+
+			local hdrTiny = makeMockWidthFS("\195\137p\195\169e |T123:12|t", 5)
+			r2Hooks.truncateHeaderFS(hdrTiny, 5)
+			local hTiny = hdrTiny:GetText()
+			check(isValidUtf8(hTiny) and hTiny == "\195\137 |T123:12|t",
+				"R2.1a: truncateHeaderFS narrow fallback keeps full first UTF-8 character")
+		end
+
+		-- R2.1b: Live resize re-runs fitNameWithTags on visible rows even when Window.LayoutTable overwrites t.layoutRow
+		if r2Hooks.table then
+			local tbl = r2Hooks.table
+			local framesList = tbl.scrollBox and ((tbl.scrollBox.GetFrames and tbl.scrollBox:GetFrames()) or tbl.scrollBox._frames)
+			local sampleRow = framesList and framesList[1]
+			local initRowFn = tbl.initRow or (tbl.scrollBox and tbl.scrollBox._view and tbl.scrollBox._view._initFn)
+			if sampleRow and initRowFn then
+				local nc = sampleRow.cellGroup and sampleRow.cellGroup.cellsByKey and sampleRow.cellGroup.cellsByKey.name
+				local prevSbW = tbl.scrollBox and tbl.scrollBox.GetWidth and tbl.scrollBox:GetWidth() or nil
+				if tbl.scrollBox and tbl.scrollBox.SetWidth then tbl.scrollBox:SetWidth(900) end
+				ns.ArmoryUI.Layout(1280, 660)
+				initRowFn(sampleRow, {
+					key = "10504:14340", itemID = 10504, suffixID = 14340,
+					name = "Extremely Long Shadowcraft Spectacles of Shadow Wrath",
+					kind = "craft_roll", rollChanceText = "1/10", quality = 2,
+					basePower = 0, schoolPower = 34, totalPower = 34, delta = 34,
+				})
+				local wideTxt = nc and nc.fs and nc.fs:GetText() or ""
+				-- Now shrink table live so Window.LayoutTable overwrites t.layoutRow and narrows name column
+				if tbl.scrollBox and tbl.scrollBox.SetWidth then tbl.scrollBox:SetWidth(420) end
+				ns.ArmoryUI.Layout(1000, 660)
+				local narrowTxt = nc and nc.fs and nc.fs:GetText() or ""
+				check(narrowTxt:find("[Roll 1/10]", 1, true) ~= nil and narrowTxt:find("..", 1, true) ~= nil
+					and #narrowTxt < #wideTxt,
+					"R2.1b: Live resize immediately re-runs fitNameWithTags on visible rows after Window.LayoutTable")
+				-- Restore wide width and confirm name expands back
+				if tbl.scrollBox and tbl.scrollBox.SetWidth then tbl.scrollBox:SetWidth(900) end
+				ns.ArmoryUI.Layout(1280, 660)
+				local restoredTxt = nc and nc.fs and nc.fs:GetText() or ""
+				check(restoredTxt == wideTxt,
+					"R2.1b: Widening live resize restores full untruncated name on visible rows")
+				if prevSbW and tbl.scrollBox and tbl.scrollBox.SetWidth then tbl.scrollBox:SetWidth(prevSbW) end
+			end
+		end
+
+		-- R2.1c: updatePaperDoll reads ArmoryData.GetItem(id).q (not nil rec.quality)
+		if type(r2Hooks.updatePaperDoll) == "function" and r2Hooks.slotButtons and r2Hooks.slotButtons[1] then
+			local prevGetID = _G.GetInventoryItemID
+			local prevGetQual = _G.GetInventoryItemQuality
+			local prevGetItem = ArmoryData.GetItem
+			local prevEq = r2Hooks.state.equipped
+			r2Hooks.state.equipped = { slots = {}, totalPower = 0, totalBase = 0, totalSchool = 0 }
+			_G.GetInventoryItemID = function(_, slot) return slot == 1 and 999123 or nil end
+			_G.GetInventoryItemQuality = function() return nil end
+			ArmoryData.GetItem = function(id)
+				if id == 999123 then return { id = 999123, q = 4, name = "Epic Test Helm" } end
+				return prevGetItem(id)
+			end
+			if app.ui and app.ui.armoryView and not app.ui.armoryView:IsShown() then app.ui.armoryView:Show() end
+			r2Hooks.updatePaperDoll()
+			check(r2Hooks.slotButtons[1]._quality == 4,
+				"R2.1c: updatePaperDoll resolves rec.q (4) from ArmoryData.GetItem instead of falling back to 1")
+			_G.GetInventoryItemID = prevGetID
+			_G.GetInventoryItemQuality = prevGetQual
+			ArmoryData.GetItem = prevGetItem
+			r2Hooks.state.equipped = prevEq
+			r2Hooks.updatePaperDoll()
+		end
+
+		-- R2.1d: Wishlist need1Line bumped 626 -> 642 + 1136px Baron & 1140px Apple layout safety
+		ns.ArmoryUI.SetMode("wishlist")
+		ns.ArmoryUI.Layout(1084, 660) -- rightW = 736 (< 642 + 92 + 14 = 748 -> must wrap)
+		check(r2Hooks.state.row2Wrapped == true,
+			"R2.1d: Wishlist Row 2 wraps at rightW=736 (< 748) preventing Clear Wishlist overlap")
+		ns.ArmoryUI.Layout(1100, 660) -- rightW = 752 (>= 748 -> single line)
+		check(r2Hooks.state.row2Wrapped == false,
+			"R2.1d: Wishlist Row 2 stays single-line at rightW=752 (>= 748)")
+		for _, safeW in ipairs({ 1136, 1140 }) do
+			ns.ArmoryUI.Layout(safeW, 660)
+			check(r2Hooks.state.isCompact == false and r2Hooks.state.row2Wrapped == false,
+				"R2.1d: Armory " .. tostring(safeW) .. "px stays split with single-line Wishlist Row 2")
+		end
+		ns.ArmoryUI.SetMode("upgrades")
+		ns.ArmoryUI.Layout(1180, 660)
+
+		-- R2.3b: Slot selection updates selRing without running full updatePaperDoll/updateCharacterStats
+		if app.ui and app.ui.armoryView then
+			app.ui.armoryView:Show()
+			r2Hooks.state.paperDollDirty = false
+			local prevUHM = _G.UnitHealthMax
+			local prevGID = _G.GetInventoryItemID
+			local statCalls, dollCalls = 0, 0
+			_G.UnitHealthMax = function(...) statCalls = statCalls + 1; return prevUHM and prevUHM(...) or 3200 end
+			_G.GetInventoryItemID = function(...) dollCalls = dollCalls + 1; return prevGID and prevGID(...) or nil end
+			ns.ArmoryUI.SelectSlot(1)
+			check(r2Hooks.slotButtons[1].selRing:IsShown() == true, "R2.3b: SelectSlot(1) shows Head selRing")
+			ns.ArmoryUI.SelectSlot(5)
+			check(r2Hooks.slotButtons[1].selRing:IsShown() == false and r2Hooks.slotButtons[5].selRing:IsShown() == true,
+				"R2.3b: SelectSlot(5) moves selRing from Head to Chest")
+			ns.ArmoryUI.SelectSlot(5)
+			check(r2Hooks.slotButtons[5].selRing:IsShown() == false, "R2.3b: Re-clicking Chest clears selRing")
+			check(statCalls == 0 and dollCalls == 0,
+				string.format("R2.3b: Slot selection runs 0 updateCharacterStats (%d) and 0 full updatePaperDoll (%d)", statCalls, dollCalls))
+			_G.UnitHealthMax = prevUHM
+			_G.GetInventoryItemID = prevGID
+
+			-- R2.3c: STAT_EVENTS and GET_ITEM_INFO_RECEIVED register in OnShow and unregister in OnHide
+			local av = app.ui.armoryView
+			av:Hide()
+			check(av._events and not av._events.UNIT_STATS and not av._events.GET_ITEM_INFO_RECEIVED,
+				"R2.3c: OnHide unregisters STAT_EVENTS and GET_ITEM_INFO_RECEIVED")
+			av:Show()
+			check(av._events and av._events.UNIT_STATS == true and av._events.GET_ITEM_INFO_RECEIVED == true,
+				"R2.3c: OnShow re-registers STAT_EVENTS and GET_ITEM_INFO_RECEIVED")
+		end
+	end
+
+	-- R2.2a: ArmoryDB async/sync commit race (FinishBrowseScan mid-commitMinMapAsync) + partial-only mid-commit epoch bump
+	do
+		local freshNS = { ArmoryData = ArmoryData, DetectActiveEconomy = function() return "R2-Race" end }
+		local freshDBChunk = assert(loadfile(testsDir .. "../ArmoryDB.lua"))
+		freshDBChunk("MerchantMaster", freshNS)
+		local freshDBMod = freshNS.ArmoryDB
+		local queued = {}
+		local prevTimer = _G.C_Timer
+		local prevCAH = _G.C_AuctionHouse
+		local prevCombat = _G.InCombatLockdown
+		local prevProf = _G.debugprofilestop
+		local prevCF = _G.CreateFrame
+		local repFrame = nil
+		_G.CreateFrame = function()
+			repFrame = {
+				_scripts = {},
+				_events = {},
+				RegisterEvent = function(self, ev) self._events[ev] = true end,
+				UnregisterEvent = function(self, ev) self._events[ev] = nil end,
+				SetScript = function(self, name, fn) self._scripts[name] = fn end,
+			}
+			return repFrame
+		end
+		_G.C_Timer = { After = function(_, fn) queued[#queued + 1] = fn end }
+		_G.InCombatLockdown = function() return false end
+		_G.debugprofilestop = nil
+
+		local raceDB = {
+			armoryMinPrices = { ["R2-Race"] = { ["10025"] = "80000:1:" .. tostring(W1_DAY) } },
+			armoryMeta = { ["R2-Race"] = { completeSeq = 1, lastScanAt = W1_NOW - 60, isPartial = false } },
+			armoryWishlist = {},
+		}
+		freshDBMod.Init(raceDB)
+		freshDBMod.InstallPassiveReplicateListener()
+
+		-- Build >260 valid non-suffix equipment IDs so commitMinMapAsync takes >=2 chunks (COMMIT_CHUNK_SIZE=250)
+		local allItems = ArmoryData.GetAllItems()
+		local equipIDs = {}
+		for id in pairs(allItems) do
+			if id ~= 10025 and not ArmoryData.GetItemSuffixPool(id) then
+				equipIDs[#equipIDs + 1] = id
+				if #equipIDs >= 320 then break end
+			end
+		end
+		table.sort(equipIDs)
+		_G.C_AuctionHouse = {
+			GetNumReplicateItems = function() return #equipIDs end,
+			GetReplicateItemInfo = function(idx)
+				local id = equipIDs[idx + 1]
+				return "Item", 0, 1, 2, false, 40, 0, 1000, 1000, 120000 + idx, 0, nil, nil, nil, nil, nil, id
+			end,
+			GetReplicateItemLink = function(idx)
+				local id = equipIDs[idx + 1]
+				return "|Hitem:" .. tostring(id) .. "|h[Item]|h"
+			end,
+		}
+		local epochBefore = freshDBMod.GetPricesEpoch("R2-Race")
+		repFrame._scripts.OnEvent(repFrame, "AUCTION_HOUSE_SHOW")
+		repFrame._scripts.OnEvent(repFrame, "REPLICATE_ITEM_LIST_UPDATE")
+		local midCommitHit = false
+		local guard = 0
+		while #queued > 0 and guard < 40 do
+			guard = guard + 1
+			table.remove(queued, 1)()
+			local cnt = 0
+			for _ in pairs(raceDB.armoryMinPrices["R2-Race"]) do cnt = cnt + 1 end
+			if cnt > 10 then
+				midCommitHit = true
+				break
+			end
+		end
+		check(midCommitHit, "R2.2a: Replicate entered commitMinMapAsync chunk 1")
+		check(freshDBMod.GetPricesEpoch("R2-Race") == epochBefore,
+			"R2.2a: Non-partial commitMinMapAsync does NOT bump pricesEpoch mid-commit before finalize")
+
+		-- Now run synchronous FinishBrowseScan mid-async-commit
+		freshDBMod.BeginScanSession("R2-Race")
+		freshDBMod.IngestBrowseBatch({
+			{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, minPrice = 77777 },
+		}, "R2-Race")
+		freshDBMod.FinishBrowseScan("R2-Race", false)
+
+		-- Drain any stale queued async callbacks: must all be cancelled no-ops!
+		local staleDrain = 0
+		while #queued > 0 and staleDrain < 40 do
+			staleDrain = staleDrain + 1
+			table.remove(queued, 1)()
+		end
+		local remainCnt = 0
+		for _ in pairs(raceDB.armoryMinPrices["R2-Race"]) do remainCnt = remainCnt + 1 end
+		local p10025, live10025 = freshDBMod.GetPrice("10025", "R2-Race")
+		check(remainCnt == 1 and p10025 == 77777 and live10025 == true,
+			"R2.2a: Sync FinishBrowseScan rolls back mid-flight async commit and cancels stale chunks (remain="
+				.. tostring(remainCnt) .. ", p=" .. tostring(p10025) .. ")")
+
+		_G.C_Timer = prevTimer
+		_G.C_AuctionHouse = prevCAH
+		_G.InCombatLockdown = prevCombat
+		_G.debugprofilestop = prevProf
+		_G.CreateFrame = prevCF
+	end
+
+	-- R2.2b: ArmoryEngine seenSeq == completeSeq (not >=) & prefers live price over cheaper stale price
+	do
+		local r2DB = {
+			armoryMinPrices = {
+				["R2-Live"] = {
+					-- Stale cheap entry (seq 1) vs live pricier entry (seq 2) collapsing to canonical 10025 (ilvl 55)
+					["10025"] = "40000:1:" .. tostring(W1_DAY),
+					["10025:55:0"] = "90000:2:" .. tostring(W1_DAY),
+					-- Orphaned future entry (seq 5 > completeSeq 2) must NOT be treated as live!
+					["10026"] = "60000:5:" .. tostring(W1_DAY),
+				},
+			},
+			armoryMeta = { ["R2-Live"] = { completeSeq = 2, lastScanAt = W1_NOW, isPartial = false } },
+			armoryWishlist = {},
+		}
+		ArmoryDB.Init(r2DB)
+		local cat = ArmoryEngine.BuildCatalog({
+			school = "shadow",
+			econKey = "R2-Live",
+			playerClass = "WARLOCK",
+			playerLevel = 60,
+			wearScope = "all",
+			equipped = { slots = {}, totalPower = 0, totalBase = 0, totalSchool = 0 },
+		})
+		local row10025, row10026 = nil, nil
+		for _, r in ipairs(cat.rows or {}) do
+			if r.itemID == 10025 and (r.suffixID or 0) == 0 then row10025 = r end
+			if r.itemID == 10026 and (r.suffixID or 0) == 0 then row10026 = r end
+		end
+		check(row10025 ~= nil and row10025.ahPrice == 90000 and row10025.isLive == true,
+			"R2.2b: ArmoryEngine prefers live AH price (90000) over cheaper stale price (40000)")
+		check(row10026 ~= nil and row10026.isLive == false,
+			"R2.2b: ArmoryEngine treats seenSeq > completeSeq (5 > 2) as isLive=false (== not >=)")
+	end
+
+	-- R2.3a: ArmoryEngine filterSortCache hits for default upgradesOnly=true + minLv/maxLv without colliding
+	do
+		local synthRows = {}
+		for i = 1, 80 do
+			local slotID = (i % 2 == 0) and 1 or 5
+			synthRows[i] = {
+				key = "synth:" .. i,
+				itemID = 800000 + i,
+				name = "Synth Upgrade " .. i,
+				kind = "ah",
+				slotIDs = { slotID },
+				targetSlotID = slotID,
+				reqLv = (i <= 40) and 35 or 55,
+				totalPower = 20 + i,
+				delta = (i % 3 == 0) and -5 or (10 + i),
+				costCopper = 50000 + i * 100,
+				ahPrice = 50000 + i * 100,
+				classID = 4,
+				subClassID = 1,
+				equipLoc = (slotID == 1) and "INVTYPE_HEAD" or "INVTYPE_CHEST",
+			}
+		end
+		local upg1 = ArmoryEngine.FilterAndSort(synthRows, {
+			mode = "upgrades", school = "shadow", upgradesOnly = true, minLv = 1, maxLv = 60, wearScope = "all",
+		})
+		-- Mutate a middle row's delta WITHOUT changing first/last/len/epoch; a cache HIT returns cached rows!
+		local savedDelta = synthRows[15].delta
+		synthRows[15].delta = -999
+		local upg2 = ArmoryEngine.FilterAndSort(synthRows, {
+			mode = "upgrades", school = "shadow", upgradesOnly = true, minLv = 1, maxLv = 60, wearScope = "all",
+		})
+		check(#upg2 == #upg1 and #upg1 > 0,
+			"R2.3a: Default Upgrades filter (upgradesOnly=true, minLv=1, maxLv=60) populates and hits filterSortCache")
+		-- Slot filtering also hits the cached upgradesOnly+minLv/maxLv slice
+		local upgSlot1 = ArmoryEngine.FilterAndSort(synthRows, {
+			mode = "upgrades", school = "shadow", upgradesOnly = true, minLv = 1, maxLv = 60, slot = 1, wearScope = "all",
+		})
+		check(#upgSlot1 > 0 and #upgSlot1 < #upg1,
+			"R2.3a: Slot filter slices cached upgradesOnly+level base cleanly")
+		-- Distinct maxLv=40 must NOT collide with cached maxLv=60
+		synthRows[15].delta = savedDelta
+		local upgLv40 = ArmoryEngine.FilterAndSort(synthRows, {
+			mode = "upgrades", school = "shadow", upgradesOnly = true, minLv = 1, maxLv = 40, wearScope = "all",
+		})
+		check(#upgLv40 > 0 and #upgLv40 < #upg1,
+			"R2.3a: minLv/maxLv in modeCacheKey prevents level-range cache collisions")
+		ArmoryEngine.InvalidateFilterCache(synthRows)
+	end
+
+	-- R2.4: Verified dead code removed & GetItemSuffixPool / EnsureLoadedStep preserved
+	check(ArmoryData.BUILD == nil, "R2.4: Dead ArmoryData.BUILD removed")
+	check(ArmoryData.EnsureSetsLoaded == nil and ArmoryData.EnsureEnchantsLoaded == nil,
+		"R2.4: Dead ArmoryData.EnsureSetsLoaded / EnsureEnchantsLoaded removed")
+	check(type(ArmoryData.EnsureLoadedStep) == "function" and type(ArmoryData.GetItemSuffixPool) == "function",
+		"R2.4: Public contracts ArmoryData.EnsureLoadedStep and GetItemSuffixPool preserved")
+
 	_G.time = prevW1Time
 end
 

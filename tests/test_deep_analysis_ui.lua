@@ -2668,14 +2668,60 @@ do
         craftAbility = fakeAbility,
         _searchBlob = "cached blob",
         _searchBlobName = "Meta Patch Recipe",
+        _vcSearchBlob = "cached vc blob",
+        _vcSearchBlobName = "Meta Patch Recipe",
+        _dcSearchBlob = "cached dc blob",
+        _dcSearchBlobName = "Meta Patch Recipe",
+        _metaVer = 1,
     }
     ns.RecipeStats.PatchMeta({ patchRow }, { profMap = {}, repState = {}, ownedCounts = {}, now = nowTs })
-    check(patchRow._searchBlob == "cached blob",
-        "20c: patchRowMeta preserves row._searchBlob when metadata fields do not change")
+    check(patchRow._searchBlob == "cached blob"
+        and patchRow._vcSearchBlob == "cached vc blob"
+        and patchRow._dcSearchBlob == "cached dc blob"
+        and patchRow._metaVer == 1,
+        "20c: patchRowMeta preserves _searchBlob, _vcSearchBlob, _dcSearchBlob and _metaVer when metadata unchanged")
     fakeAbility = { known = false, ableToCraft = false, howCategory = "ah", howDetail = "Buy on Auction House" }
     ns.RecipeStats.PatchMeta({ patchRow }, { profMap = {}, repState = {}, ownedCounts = {}, now = nowTs })
-    check(patchRow.sourceLabel == "AH" and patchRow._searchBlob == nil and patchRow._searchBlobName == nil,
-        "20c: patchRowMeta invalidates row._searchBlob when sourceLabel / craftAbility.howDetail changes")
+    check(patchRow.sourceLabel == "AH"
+        and patchRow._searchBlob == nil and patchRow._searchBlobName == nil
+        and patchRow._vcSearchBlob == nil and patchRow._vcSearchBlobName == nil
+        and patchRow._dcSearchBlob == nil and patchRow._dcSearchBlobName == nil
+        and patchRow._metaVer == 2,
+        "20c: patchRowMeta invalidates _searchBlob, _vcSearchBlob & _dcSearchBlob and bumps _metaVer when metadata changes")
+
+    -- 20d. patchRowMeta invalidates _vcSearchBlob & _dcSearchBlob even when _searchBlob is nil
+    local vcOnlyRow = {
+        recipe = metaRecipe,
+        name = "Meta Patch Recipe",
+        sourceBucket = "vendor",
+        sourceLabel = "AH",
+        craftAbility = fakeAbility,
+        _searchBlob = nil,
+        _vcSearchBlob = "vc blob only",
+        _vcSearchBlobName = "Meta Patch Recipe",
+        _dcSearchBlob = "dc blob only",
+        _dcSearchBlobName = "Meta Patch Recipe",
+    }
+    fakeAbility = { known = false, ableToCraft = false, howCategory = "vendor", howDetail = "Sold by Vendor B" }
+    ns.RecipeStats.PatchMeta({ vcOnlyRow }, { profMap = {}, repState = {}, ownedCounts = {}, now = nowTs })
+    check(vcOnlyRow._vcSearchBlob == nil and vcOnlyRow._vcSearchBlobName == nil
+        and vcOnlyRow._dcSearchBlob == nil and vcOnlyRow._dcSearchBlobName == nil
+        and vcOnlyRow._metaVer == 1,
+        "20d: patchRowMeta invalidates _vcSearchBlob & _dcSearchBlob even when _searchBlob is nil")
+
+    -- 20e. RecipeStats.Get reuses craftAbility.wowheadURL without redundant GetRecipeWowheadURL call
+    local origWowheadFn = ns.GetRecipeWowheadURL
+    local wowheadCalls = 0
+    ns.GetRecipeWowheadURL = function(r)
+        wowheadCalls = wowheadCalls + 1
+        return origWowheadFn(r)
+    end
+    ns.EvaluateRecipeCraftAbility = origEvalAbility
+    ns.RecipeStats.Invalidate("all")
+    local whRow = ns.RecipeStats.Get(metaRecipe, { economy = econ, profMap = {}, repState = {}, ownedCounts = {}, now = nowTs })
+    ns.GetRecipeWowheadURL = origWowheadFn
+    check(whRow ~= nil and type(whRow.wowheadURL) == "string" and whRow.wowheadURL == whRow.craftAbility.wowheadURL and wowheadCalls == 1,
+        "20e: RecipeStats.Get reuses craftAbility.wowheadURL (expected 1 GetRecipeWowheadURL call, got " .. tostring(wowheadCalls) .. ")")
 
     ns.EvaluateRecipeCraftAbility = origEvalAbility
     ns.ResolveRecipeReagents = origResolve

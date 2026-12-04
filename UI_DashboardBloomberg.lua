@@ -2269,6 +2269,27 @@ function Builders.buildRailPanel(ctx)
         { key = "crafts",    label = "Crafts", tipTitle = "Tracked Crafts", tipBody = "Show craftable recipes with live margin and cost data." },
         { key = "reagents",  label = "Mats",   tipTitle = "Tracked Reagents & Mats", tipBody = "Show standalone reagents and trade materials." },
     }
+    local function filterRailStocks(allStocks, filterKey)
+        local Model = ns.DashboardBloombergModel
+        if Model and type(Model.FilterStocks) == "function" then
+            return Model.FilterStocks(allStocks, filterKey)
+        end
+        local out = {}
+        for i = 1, #(allStocks or {}) do
+            local st = allStocks[i]
+            local keep = true
+            if filterKey == "watchlist" then
+                keep = (st.isWatched == true)
+            elseif filterKey == "crafts" then
+                keep = (st.kind == "recipe" or (st.craftCount or 0) > 0)
+            elseif filterKey == "reagents" then
+                keep = (st.kind == "item" and (st.buyCount or 0) >= (st.craftCount or 0))
+            end
+            if keep then out[#out + 1] = st end
+        end
+        return out
+    end
+
     local filterBtns = {}
     for idx, def in ipairs(defs) do
         local b = H.createMiniButton(filterBar, def.label, 42, 22, 10, function()
@@ -2276,7 +2297,21 @@ function Builders.buildRailPanel(ctx)
             ctx.state.railOffset = 0
             Render.paintRailFilters(ctx)
             local canAnim = (ctx.view.IsVisible and ctx.view:IsVisible()) == true
-            ctx.view:Refresh(false, nil, canAnim and { animateRail = true } or nil)
+            if ctx.state.snap and type(ctx.state.snap.allStocks) == "table" then
+                ctx.state.snap.filterKey = def.key
+                ctx.state.snap.stocks = filterRailStocks(ctx.state.snap.allStocks, def.key)
+                if not ctx.state.selectedKey and ctx.state.snap.stocks[1] then
+                    ctx.state.selectedStock = ctx.state.snap.stocks[1]
+                    ctx.state.selectedKey = ctx.state.selectedStock.key
+                end
+                if canAnim then
+                    Render.animateRailTransition(ctx, 0)
+                else
+                    Render.renderRail(ctx)
+                end
+            else
+                ctx.view:Refresh(false, nil, canAnim and { animateRail = true } or nil)
+            end
             if ctx.armRailTimer and ctx.state.autoRotate then ctx.armRailTimer() end
         end)
         b._filterKey = def.key
@@ -4146,6 +4181,7 @@ function UI.Create(parent, opts)
         height = max(540, H.safeNum(parent and parent.GetHeight and parent:GetHeight(), 642) or 642),
         snap = nil,
         lastNowOverride = nil,
+        themeDirty = false,
     }
     view._state = state
 
@@ -4307,6 +4343,7 @@ function UI.Create(parent, opts)
     end
 
     function view:ApplyTheme()
+        state.themeDirty = false
         state.lastRenderSig = nil
         Render.applyThemeView(ctx)
     end
@@ -4355,7 +4392,6 @@ function UI.Create(parent, opts)
                 tostring(gold),
                 wlSig,
                 tostring(state.rangeKey),
-                tostring(state.filterKey),
                 tostring(selKey),
                 tostring(state.pinnedKey),
                 tostring(state.chartStyle),
@@ -4370,6 +4406,17 @@ function UI.Create(parent, opts)
         end
         local renderSig = buildRenderSig(state.selectedKey)
         if not force and nowOverride == nil and state.snap ~= nil and state.lastRenderSig == renderSig then
+            if state.snap.filterKey ~= state.filterKey and type(state.snap.allStocks) == "table" then
+                state.snap.filterKey = state.filterKey
+                if Model and type(Model.FilterStocks) == "function" then
+                    state.snap.stocks = Model.FilterStocks(state.snap.allStocks, state.filterKey)
+                end
+                if refreshOpts and refreshOpts.animateRail == true then
+                    Render.animateRailTransition(ctx, state.railOffset)
+                else
+                    Render.renderRail(ctx)
+                end
+            end
             if state.autoRotate and (not self.IsVisible or self:IsVisible()) then
                 armAutoTimer()
                 armRailTimer()
@@ -4432,11 +4479,20 @@ function UI.Create(parent, opts)
 
     function view:SetRange(rangeKey, silent)
         if not C.RANGE_DAYS[rangeKey] then return end
-        state.rangeKey = rangeKey
-        state.lastRenderSig = nil
-        if type(_G.MerchantMasterDB) == "table" then
+        if type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB.dashboardBriefRange ~= rangeKey then
             _G.MerchantMasterDB.dashboardBriefRange = rangeKey
         end
+        if state.rangeKey == rangeKey then
+            if ctx.rangeSeg and ctx.rangeSeg.SetActive then
+                local curActive = (type(ctx.rangeSeg.GetActive) == "function" and ctx.rangeSeg:GetActive()) or ctx.rangeSeg.activeKey
+                if curActive ~= rangeKey then
+                    ctx.rangeSeg:SetActive(rangeKey, true)
+                end
+            end
+            return
+        end
+        state.rangeKey = rangeKey
+        state.lastRenderSig = nil
         if ctx.rangeSeg and ctx.rangeSeg.SetActive then
             ctx.rangeSeg:SetActive(rangeKey, silent == true)
         elseif not silent then
@@ -4561,6 +4617,9 @@ function UI.Create(parent, opts)
 
     view:HookScript("OnShow", function()
         syncSavedRange()
+        if state.themeDirty then
+            view:ApplyTheme()
+        end
         local curRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
         local curCurRev = (ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" and ns.Theme.GetCurrencyRevision()) or 0
         if state.lastRenderSig == nil
@@ -4586,7 +4645,14 @@ function UI.Create(parent, opts)
 
     local T = ns.Theme
     if T and type(T.RegisterWidget) == "function" then
-        T.RegisterWidget(view, function() view:ApplyTheme() end)
+        T.RegisterWidget(view, function()
+            if view.IsVisible and not view:IsVisible() then
+                state.themeDirty = true
+                state.lastRenderSig = nil
+                return
+            end
+            view:ApplyTheme()
+        end)
     end
 
     if T and type(T.OnCurrencyChanged) == "function" then

@@ -36,7 +36,7 @@ local function field(tbl, name)
     if ok and not secret(value) then return value end
 end
 
-local TooltipPrefs = {}
+local TooltipPrefs = { _rev = 0 }
 host.TooltipPrefs = TooltipPrefs
 ns.TooltipPrefs = TooltipPrefs
 
@@ -153,6 +153,7 @@ function TooltipPrefs.EnsureNewInstallDefaults(db)
         end
     end
     db.ttDefaultsVersion = 2
+    TooltipPrefs._rev = (TooltipPrefs._rev or 0) + 1
     return true
 end
 
@@ -216,6 +217,7 @@ function TooltipPrefs.Set(key, val)
     end
     local normalized = normalizePrefValue(key, val)
     _G.MerchantMasterDB[key] = normalized
+    TooltipPrefs._rev = (TooltipPrefs._rev or 0) + 1
     syncExternalControls(key, normalized)
     TooltipPrefs.InvalidateAll()
     return normalized
@@ -270,6 +272,7 @@ function TooltipPrefs.ApplyPreset(name)
         db[k] = v
         syncExternalControls(k, v)
     end
+    TooltipPrefs._rev = (TooltipPrefs._rev or 0) + 1
     TooltipPrefs.InvalidateAll()
     return true
 end
@@ -630,50 +633,62 @@ local function installClearHook(tooltip)
 end
 
 local prepared, pending, waiters, preparedOrder = {}, {}, {}, {}
-local generation, entryCount = nil, 0
+local generation, entryCount, breakdownCtx = nil, 0, nil
 local formatJobs, formatQueued = {}, false
+local sigParts = {}
+
+local function sigPref(options, key)
+    local raw = options and options[key]
+    if raw ~= nil and not secret(raw) then return tostring(raw) end
+    return tostring(DEFAULTS[key])
+end
 
 local function signature()
     local store = ns.Store or {}
     local inv = ns.Inventory or {}
-    local options = _G.MerchantMasterDB or {}
+    local rawDB = _G.MerchantMasterDB
+    local options = (type(rawDB) == "table" and not secretTable(rawDB)) and rawDB or nil
+    if options and options.ttDefaultsVersion == nil then
+        TooltipPrefs.EnsureNewInstallDefaults(options)
+    end
     local app = host.app
     local econ = app and app.char and app.char.economy
     if not econ and app and app.charKey and store.DeriveEcon then econ = store.DeriveEcon(app.charKey) end
     if not econ and store.CurrentCharAndEcon then local _; _, econ = store.CurrentCharAndEcon() end
-    return table.concat({
-        tostring(ns.Model),
-        tostring(ns.Model and ns.Model.generation),
-        tostring((host.GetPriceDataRevision and host.GetPriceDataRevision()) or host.priceCacheEpoch or 0),
-        tostring((host.Theme and host.Theme.GetCurrencyRevision and host.Theme.GetCurrencyRevision()) or 0),
-        tostring(host.GetBackgroundPriceMode and host.GetBackgroundPriceMode() or ""),
-        tostring(inv),
-        tostring(store.accountingVersion or store.version or 0),
-        tostring(inv.version or 0),
-        tostring(econ),
-        tostring(options.economy),
-        tostring(TooltipPrefs.Get("ttEnabled")),
-        tostring(TooltipPrefs.Get("ttPriceFormat")),
-        tostring(TooltipPrefs.Get("ttModifier")),
-        tostring(TooltipPrefs.Get("ttShiftDetails")),
-        tostring(TooltipPrefs.Get("anTooltips")),
-        tostring(TooltipPrefs.Get("ttAccSell")),
-        tostring(TooltipPrefs.Get("ttAccBasis")),
-        tostring(TooltipPrefs.Get("ttAccProfit")),
-        tostring(TooltipPrefs.Get("ttAccLastSold")),
-        tostring(TooltipPrefs.Get("ttAccSaleRate")),
-        tostring(TooltipPrefs.Get("ttAccSlowing")),
-        tostring(TooltipPrefs.Get("ttHideEmpty")),
-        tostring(TooltipPrefs.Get("anTooltipInventory")),
-        tostring(TooltipPrefs.Get("ttInvByChar")),
-        tostring(TooltipPrefs.Get("ttInvHideZero")),
-        tostring(TooltipPrefs.Get("ttInvCompact")),
-        tostring(math.floor((number(_G.time and _G.time()) or 0) / 86400)),
-    }, "|")
+    sigParts[1] = tostring(ns.Model)
+    sigParts[2] = tostring(ns.Model and ns.Model.generation)
+    sigParts[3] = tostring((host.GetPriceDataRevision and host.GetPriceDataRevision()) or host.priceCacheEpoch or 0)
+    sigParts[4] = tostring((host.Theme and host.Theme.GetCurrencyRevision and host.Theme.GetCurrencyRevision()) or 0)
+    sigParts[5] = tostring(host.GetBackgroundPriceMode and host.GetBackgroundPriceMode() or "")
+    sigParts[6] = tostring(inv)
+    sigParts[7] = tostring(store.accountingVersion or store.version or 0)
+    sigParts[8] = tostring(inv.version or 0)
+    sigParts[9] = tostring(econ)
+    sigParts[10] = tostring(options and options.economy)
+    sigParts[11] = tostring(TooltipPrefs._rev or 0)
+    sigParts[12] = sigPref(options, "ttEnabled")
+    sigParts[13] = sigPref(options, "ttPriceFormat")
+    sigParts[14] = sigPref(options, "ttModifier")
+    sigParts[15] = sigPref(options, "ttShiftDetails")
+    sigParts[16] = sigPref(options, "anTooltips")
+    sigParts[17] = sigPref(options, "ttAccSell")
+    sigParts[18] = sigPref(options, "ttAccBasis")
+    sigParts[19] = sigPref(options, "ttAccProfit")
+    sigParts[20] = sigPref(options, "ttAccLastSold")
+    sigParts[21] = sigPref(options, "ttAccSaleRate")
+    sigParts[22] = sigPref(options, "ttAccSlowing")
+    sigParts[23] = sigPref(options, "ttHideEmpty")
+    sigParts[24] = sigPref(options, "anTooltipInventory")
+    sigParts[25] = sigPref(options, "ttInvByChar")
+    sigParts[26] = sigPref(options, "ttInvHideZero")
+    sigParts[27] = sigPref(options, "ttInvCompact")
+    sigParts[28] = tostring(math.floor((number(_G.time and _G.time()) or 0) / 86400))
+    return table.concat(sigParts, "|", 1, 28)
 end
 
 function Tooltips.Invalidate()
     generation = nil
+    breakdownCtx = nil
     prepared = {}
     pending = {}
     waiters = {}
@@ -684,6 +699,7 @@ function Tooltips.Invalidate()
 end
 
 function Tooltips.InvalidateAll()
+    TooltipPrefs._rev = (TooltipPrefs._rev or 0) + 1
     Tooltips.Invalidate()
     if host then
         if type(host.InvalidateMarketTooltipCache) == "function" then
@@ -851,7 +867,11 @@ local function prepare(id, qty, shift)
     end
 
     if TooltipPrefs.Get("anTooltipInventory") ~= false and ns.Inventory and ns.Inventory.GetItemBreakdown then
-        local ok, breakdown = pcall(ns.Inventory.GetItemBreakdown, id)
+        if not breakdownCtx and ns.Inventory.PrepareBreakdownContext then
+            local okCtx, ctx = pcall(ns.Inventory.PrepareBreakdownContext)
+            if okCtx and type(ctx) == "table" then breakdownCtx = ctx end
+        end
+        local ok, breakdown = pcall(ns.Inventory.GetItemBreakdown, id, nil, breakdownCtx)
         local byChar = field(breakdown, "byChar")
         if ok and type(byChar) == "table" and not secretTable(byChar) then
             local total = number(field(breakdown, "total")) or 0
@@ -987,8 +1007,8 @@ local function isStackShiftActive()
     return false
 end
 
-local function queue(id, qty, shift)
-    local gen = currentGeneration()
+local function queue(id, qty, shift, gen)
+    gen = gen or currentGeneration()
     local key = presentation(id, qty, shift)
     if prepared[key] or pending[key] then return key end
     pending[key] = true
@@ -1054,7 +1074,7 @@ function Tooltips.PrimeItems(itemIDs, isCurrent)
         if (isCurrent and not isCurrent()) or currentGeneration() ~= gen then return end
         local stop = math.min(#list, index + 7)
         while index <= stop do
-            queue(list[index], 1, false)
+            queue(list[index], 1, false, gen)
             index = index + 1
         end
         if index <= #list and _G.C_Timer and _G.C_Timer.After then
@@ -1077,8 +1097,8 @@ function Tooltips.OnTooltipItem(tooltip, itemID, stackCount)
     local id, qty = discoverItem(tooltip, explicitID, stackCount)
     if not id or id <= 0 or not ns.Model then return false end
     local shift = isStackShiftActive()
-    currentGeneration()
-    local key = queue(id, qty, shift)
+    local gen = currentGeneration()
+    local key = queue(id, qty, shift, gen)
     local lines = prepared[key]
     if lines then
         if appendPrepared(tooltip, key, lines) then

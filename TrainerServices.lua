@@ -3,6 +3,8 @@ local _, ns = ...
 local TrainerServices = {}
 ns.TrainerServices = TrainerServices
 local scanning = false
+local TRAINER_FILTER_KINDS = {"available","unavailable","used"}
+local ROMAN_RANKS = {["2"]="II",["3"]="III",["4"]="IV",["5"]="V",["6"]="VI"}
 local function readable(v)
     return not (issecretvalue and issecretvalue(v)) and not (type(v)=="table" and issecrettable and issecrettable(v))
 end
@@ -75,8 +77,7 @@ function TrainerServices.Initialize(getProfDB)
     local function normalize(name,sub)
         local rank=sub and sub:match("^Rank (%d+)$")
         if not rank or rank=="1" then return name end
-        local roman={["2"]="II",["3"]="III",["4"]="IV",["5"]="V",["6"]="VI"}
-        return name .. " " .. (roman[rank] or rank)
+        return name .. " " .. (ROMAN_RANKS[rank] or rank)
     end
     local function resolve(i)
         local id=identity(i)
@@ -121,7 +122,7 @@ function TrainerServices.Initialize(getProfDB)
             local trade=read(IsTradeskillTrainer)
             if allowFilterExpand and readable(trade) and (trade==true or trade==1)
                 and GetTrainerServiceTypeFilter and SetTrainerServiceTypeFilter then
-                for _,kind in ipairs({"available","unavailable","used"}) do
+                for _,kind in ipairs(TRAINER_FILTER_KINDS) do
                     local got,v=pcall(GetTrainerServiceTypeFilter,kind)
                     if got and readable(v) and not (v==true or v==1) then
                         savedFilters[#savedFilters+1]={kind=kind,value=v}

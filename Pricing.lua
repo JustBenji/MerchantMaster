@@ -360,14 +360,40 @@ function ns.InvalidateCrateTooltipCache()
 	crateTooltipMemo = {}
 end
 
-function ns.InvalidateTooltipEconCache()
-	if ns.ClearDECache then ns.ClearDECache() end
+function ns.InvalidateTooltipEconCache(itemIDs)
+	if itemIDs == nil then
+		if ns.ClearDECache then ns.ClearDECache() end
+	else
+		local deMats = ns.DE_MAT_INFO
+		local clearAllDE = (type(deMats) ~= "table")
+		if not clearAllDE then
+			if type(itemIDs) == "number" then
+				if deMats[itemIDs] then clearAllDE = true end
+			elseif type(itemIDs) == "table" then
+				for k, v in pairs(itemIDs) do
+					local id = (type(v) == "number" and v > 0) and v
+						or ((type(k) == "number" and k > 0 and v) and k or nil)
+					if id and deMats[id] then
+						clearAllDE = true
+						break
+					end
+				end
+			end
+		end
+		if clearAllDE and ns.ClearDECache then
+			ns.ClearDECache()
+		end
+	end
 	tooltipCraftMemo = {}
 end
 
 function ns.InvalidateVendorDiscountCache()
 	cachedBarteringRank = nil
 	cachedHonoredDiscount = nil
+	if ns._evalCache then
+		ns._evalCache.vendorDiscount = nil
+		ns._evalCache.vendorBuy = {}
+	end
 end
 
 local function clearSnapshotOverlayCaches(itemIDs)
@@ -376,14 +402,23 @@ local function clearSnapshotOverlayCaches(itemIDs)
 		for _, raw in pairs(ns.snapshotRaw) do
 			if type(raw) == "table" then
 				raw.heat7x24OverlayCache = nil
+				raw.heat24OverlayCache = nil
 			end
 		end
 	else
 		for _, raw in pairs(ns.snapshotRaw) do
-			local oCache = type(raw) == "table" and raw.heat7x24OverlayCache
-			if type(oCache) == "table" then
-				for id in pairs(itemIDs) do
-					oCache[id] = nil
+			if type(raw) == "table" then
+				local oCache = raw.heat7x24OverlayCache
+				if type(oCache) == "table" then
+					for id in pairs(itemIDs) do
+						oCache[id] = nil
+					end
+				end
+				local oCache24 = raw.heat24OverlayCache
+				if type(oCache24) == "table" then
+					for id in pairs(itemIDs) do
+						oCache24[id] = nil
+					end
 				end
 			end
 		end
@@ -391,6 +426,7 @@ local function clearSnapshotOverlayCaches(itemIDs)
 end
 
 local allAuctionHousesCache = { epoch = nil, rev = nil, rawRef = nil, entries = {}, count = 0 }
+local multiDemandCache = { epoch = -1, byEcon = {} }
 
 local function clearAllAuctionHousesCache()
 	allAuctionHousesCache.epoch = nil
@@ -404,6 +440,7 @@ function ns.InvalidatePriceCache(opts)
 	ns.priceCacheEpoch = (ns.priceCacheEpoch or 1) + 1
 	ns.priceItemRevision = (ns.priceItemRevision or 1) + 1
 	ns._evalCache = nil
+	multiDemandCache = { epoch = ns.priceCacheEpoch, byEcon = {} }
 	clearSnapshotOverlayCaches(nil)
 	clearAllAuctionHousesCache()
 	if type(ns._clearTSMBundleCache) == "function" then
@@ -420,7 +457,7 @@ function ns.InvalidatePriceCache(opts)
 		ns._tsmLastSeenAt = nil
 	end
 	ns.InvalidateCrateTooltipCache()
-	ns.InvalidateTooltipEconCache()
+	ns.InvalidateTooltipEconCache(ids)
 	if ns.MP and ns.MP.InvalidateSolveCache then ns.MP.InvalidateSolveCache() end
 	local suppressNotify = type(opts) == "table" and opts.suppressNotify == true
 	if not suppressNotify then
@@ -485,7 +522,7 @@ function ns.InvalidateItemPrices(itemIDs)
 		ns.InvalidateCraftDecisionCache(uiBank)
 	end
 	ns.InvalidateCrateTooltipCache()
-	ns.InvalidateTooltipEconCache()
+	ns.InvalidateTooltipEconCache(ids)
 	if ns.MP and ns.MP.InvalidateSolveCache then ns.MP.InvalidateSolveCache() end
 	notifyPriceChange("items", ids)
 	return true
@@ -572,6 +609,9 @@ function ns.BeginEval(bank)
 			knownSpell = {},
 			writCdByMode = { self = {}, all = {} },
 			econChars = {},
+			vendorDiscount = nil,
+			vendorCharKey = nil,
+			vendorBuy = {},
 		}
 	end
 	return ns._evalCache
@@ -731,18 +771,35 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Base32 Compact Integer Decoder (used by MerchantMaster_Snapshots companion addon)
 
-local function decodeBase32(val)
-	if type(val) ~= "string" or val == "" then return 0 end
-	-- Guard against negative ("-n") or non-base32 tokens wrapping to 2^32 - n in Windows Lua 5.1 tonumber(..., 32)
-	if string.find(val, "[^0-9a-vA-V]") then return 0 end
-	if #val > 6 then
-		local lower = tonumber(string.sub(val, -6), 32)
-		local upper = tonumber(string.sub(val, 1, -7), 32)
-		if lower and upper then
-			return lower + upper * 1073741824 -- 2^30
-		end
+local decodeBase32
+do
+	local sbyte = string.byte
+	local BASE32_BYTE = {}
+	for b = 0, 255 do
+		BASE32_BYTE[b] = -1
 	end
-	return tonumber(val, 32) or 0
+	for b = 48, 57 do -- '0'..'9'
+		BASE32_BYTE[b] = b - 48
+	end
+	for b = 65, 86 do -- 'A'..'V'
+		BASE32_BYTE[b] = b - 55
+	end
+	for b = 97, 118 do -- 'a'..'v'
+		BASE32_BYTE[b] = b - 87
+	end
+
+	decodeBase32 = function(val)
+		if type(val) ~= "string" then return 0 end
+		local len = #val
+		if len == 0 then return 0 end
+		local acc = 0
+		for i = 1, len do
+			local d = BASE32_BYTE[sbyte(val, i)]
+			if d < 0 then return 0 end
+			acc = acc * 32 + d
+		end
+		return acc
+	end
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -1357,6 +1414,7 @@ function snapshotCacheCtl.evictColdEconomies(keepKey)
 				if type(coldRaw) == "table" then
 					coldRaw.heat7x24Index = nil
 					coldRaw.heat7x24OverlayCache = nil
+					coldRaw.heat24OverlayCache = nil
 				end
 			else
 				break
@@ -1424,7 +1482,7 @@ function snapshotCacheCtl.touchHeatmapHit(econCache, id)
 	end
 end
 
-function snapshotCacheCtl.storeHeatmapHit(econCache, id, base)
+function snapshotCacheCtl.storeHeatmapHit(econCache, id, base, raw)
 	local st = snapshotCacheCtl.getHeatmapState(econCache)
 	local prev = econCache[id]
 	econCache[id] = base
@@ -1441,6 +1499,10 @@ function snapshotCacheCtl.storeHeatmapHit(econCache, id, base)
 		st.hitCount = st.hitCount - 1
 		if econCache[oldId] ~= false then
 			econCache[oldId] = nil
+		end
+		if type(raw) == "table" then
+			if raw.heat7x24OverlayCache then raw.heat7x24OverlayCache[oldId] = nil end
+			if raw.heat24OverlayCache then raw.heat24OverlayCache[oldId] = nil end
 		end
 	end
 end
@@ -1853,68 +1915,129 @@ local function decodeLatestEntry(rest, metaUpdatedAt, metaSource)
 	}
 end
 
-local function parseSnapshotLatestChunk(chunk, items, metaUpdatedAt, metaSource)
-	if type(chunk) ~= "string" or chunk == "" then return end
-	for entry in string.gmatch(chunk, "([^;\r\n]+)") do
-		local idStr, rest = string.match(entry, "^%s*(%d+):(.*)$")
-		local id = idStr and tonumber(idStr)
-		if id and id > 0 and rest then
-			local rec = decodeLatestEntry(rest, metaUpdatedAt, metaSource)
-			if rec then
-				items[id] = rec
+local parseSnapshotLatestChunk, queryRawSnapshotLatestItem
+do
+	local sbyte = string.byte
+	local sfind = string.find
+	local smatch = string.match
+	local sgmatch = string.gmatch
+	local ssub = string.sub
+	local mmax = math.max
+
+	local function hasLatestBoundary(chunk, pos)
+		if pos == 1 then return true end
+		local prev = sbyte(chunk, pos - 1)
+		if prev == 59 or prev == 10 or prev == 13 then -- ';', '\n', '\r'
+			return true
+		end
+		if prev == 32 or prev == 9 then -- ' ', '\t'
+			local p = pos - 2
+			while p >= 1 do
+				local ch = sbyte(chunk, p)
+				if ch == 59 or ch == 10 or ch == 13 then
+					return true
+				end
+				if ch ~= 32 and ch ~= 9 then
+					return false
+				end
+				p = p - 1
+			end
+			return true
+		end
+		return false
+	end
+
+	parseSnapshotLatestChunk = function(chunk, items, metaUpdatedAt, metaSource)
+		if type(chunk) ~= "string" or chunk == "" then return end
+		local baseAt = finiteNumber(metaUpdatedAt) or 0
+		for pos, idStr, f1, f2, f3, f4, f5, f6 in sgmatch(
+			chunk,
+			"()(%d+):([^,;\r\n]*),([^,;\r\n]*),([^,;\r\n]*),([^,;\r\n]*),([^,;\r\n]*),([^,;\r\n%s]*)"
+		) do
+			if hasLatestBoundary(chunk, pos) then
+				local id = tonumber(idStr)
+				if id and id > 0 then
+					local minB = decodeBase32(f1)
+					local mkt = decodeBase32(f2)
+					local hist = decodeBase32(f3)
+					local qty = decodeBase32(f4)
+					local numA = decodeBase32(f5)
+					local tsDelta = decodeBase32(f6)
+					items[id] = {
+						minBuyout = (minB > 0 and qty > 0) and minB or nil,
+						marketValue = mkt > 0 and mkt or nil,
+						historical = hist > 0 and hist or nil,
+						qty = qty,
+						numAuctions = numA,
+						updatedAt = (baseAt > 0) and mmax(0, baseAt - tsDelta) or 0,
+						source = metaSource,
+					}
+				end
 			end
 		end
 	end
-end
 
-local function queryRawSnapshotLatestItem(raw, id)
-	local chunks = raw and raw.latestChunks
-	if not chunks or #chunks == 0 then return nil, nil end
-	local token = tostring(id) .. ":"
-	local matchedRest = nil
-	for i = #chunks, 1, -1 do
-		local chunk = chunks[i]
-		if type(chunk) == "string" and chunk ~= "" then
-			local pos = 1
-			while true do
-				local s, e = string.find(chunk, token, pos, true)
-				if not s then break end
-				local okPrefix = (s == 1)
-				if not okPrefix then
-					local prev = string.sub(chunk, s - 1, s - 1)
-					if prev == ";" or prev == "\n" or prev == "\r" then
-						okPrefix = true
-					elseif prev == " " or prev == "\t" then
-						local p = s - 1
-						while p >= 1 do
-							local ch = string.sub(chunk, p, p)
-							if ch == ";" or ch == "\n" or ch == "\r" then
-								okPrefix = true
-								break
-							end
-							if ch ~= " " and ch ~= "\t" then break end
-							p = p - 1
+	queryRawSnapshotLatestItem = function(raw, id)
+		local chunks = raw and raw.latestChunks
+		if not chunks or #chunks == 0 then return nil, nil end
+		local idStr = tostring(id)
+		local headToken = idStr .. ":"
+		local headLen = #headToken
+		local semiToken = ";" .. headToken
+		local matchedRest = nil
+		for i = #chunks, 1, -1 do
+			local chunk = chunks[i]
+			if type(chunk) == "string" and chunk ~= "" then
+				local lastEnd = nil
+				-- 1. Exact start-of-chunk match (with optional leading whitespace)
+				local firstNonWS = 1
+				local b1 = sbyte(chunk, 1)
+				if b1 == 32 or b1 == 9 or b1 == 10 or b1 == 13 then
+					local _, wsEnd = sfind(chunk, "^[%s]+")
+					if wsEnd then firstNonWS = wsEnd + 1 end
+				end
+				if ssub(chunk, firstNonWS, firstNonWS + headLen - 1) == headToken then
+					lastEnd = firstNonWS + headLen - 1
+				end
+				-- 2. Exact ";<id>:" plain C scan (never false-matches trailing digits like 12345 vs 45)
+				local pos = 1
+				while true do
+					local _, e = sfind(chunk, semiToken, pos, true)
+					if not e then break end
+					lastEnd = e
+					pos = e + 1
+				end
+				-- 3. Fallback for newline- or whitespace-padded chunks
+				if sfind(chunk, "\n", 1, true) ~= nil
+					or sfind(chunk, "\r", 1, true) ~= nil
+					or sfind(chunk, "; ", 1, true) ~= nil
+					or sfind(chunk, ";\t", 1, true) ~= nil then
+					local altPos = 1
+					while true do
+						local s, e = sfind(chunk, headToken, altPos, true)
+						if not s then break end
+						if s > 1 and (not lastEnd or e > lastEnd) and hasLatestBoundary(chunk, s) then
+							lastEnd = e
 						end
-						if p == 0 then okPrefix = true end
+						altPos = e + 1
 					end
 				end
-				if okPrefix then
-					matchedRest = string.match(chunk, "^([^;\r\n]*)", e + 1)
+				if lastEnd then
+					matchedRest = smatch(chunk, "^([^;\r\n]*)", lastEnd + 1)
+					break
 				end
-				pos = e + 1
 			end
-			if matchedRest ~= nil then break end
 		end
+		if not matchedRest then return nil, nil end
+		local meta = raw.meta
+		local metaUpdatedAt = (meta and meta.updatedAt) or 0
+		local metaSource = (meta and meta.source ~= "" and meta.source) or "snapshot"
+		local rec = decodeLatestEntry(matchedRest, metaUpdatedAt, metaSource)
+		if not rec then return nil, nil end
+		local isListed = (rec.qty == nil or rec.qty > 0)
+		local liveMin = (isListed and rec.minBuyout and rec.minBuyout > 0) and rec.minBuyout or nil
+		return liveMin, rec
 	end
-	if not matchedRest then return nil, nil end
-	local meta = raw.meta
-	local metaUpdatedAt = (meta and meta.updatedAt) or 0
-	local metaSource = (meta and meta.source ~= "" and meta.source) or "snapshot"
-	local rec = decodeLatestEntry(matchedRest, metaUpdatedAt, metaSource)
-	if not rec then return nil, nil end
-	local isListed = (rec.qty == nil or rec.qty > 0)
-	local liveMin = (isListed and rec.minBuyout and rec.minBuyout > 0) and rec.minBuyout or nil
-	return liveMin, rec
 end
 
 local function ensureHeat24Index(raw)
@@ -2719,7 +2842,7 @@ function ns.Pricing.ResolveDowHour(ts, tzSpec)
 	return localDowHour(ts, tzSpec)
 end
 
-local function collectLiveScanOverlay(itemID, econKey, minTs, tzSpec, snapshotsOnly)
+local function collectLiveScanOverlay(itemID, econKey, minTs, tzSpec, snapshotsOnly, preReadSnapArr)
 	local db = ns.GetDB and ns.GetDB()
 	if not readable(db) or type(db) ~= "table" then return nil, 0, 0 end
 	local bySlot, byHour, seenTs = nil, nil, nil
@@ -2759,11 +2882,18 @@ local function collectLiveScanOverlay(itemID, econKey, minTs, tzSpec, snapshotsO
 		count = count + 1
 	end
 
-	local snapsRoot = readable(db.ahSnapshots) and type(db.ahSnapshots) == "table" and db.ahSnapshots
-	local econSnaps = snapsRoot and readable(snapsRoot[econKey]) and type(snapsRoot[econKey]) == "table" and snapsRoot[econKey]
-	local snapRaw = econSnaps and econSnaps[itemID]
-	local snapArr = (ns.MarketScan and ns.MarketScan.ReadSnapshots and ns.MarketScan.ReadSnapshots(snapRaw))
-		or (readable(snapRaw) and type(snapRaw) == "table" and snapRaw or nil)
+	local snapArr = nil
+	if preReadSnapArr ~= false then
+		if preReadSnapArr ~= nil then
+			snapArr = preReadSnapArr
+		else
+			local snapsRoot = readable(db.ahSnapshots) and type(db.ahSnapshots) == "table" and db.ahSnapshots
+			local econSnaps = snapsRoot and readable(snapsRoot[econKey]) and type(snapsRoot[econKey]) == "table" and snapsRoot[econKey]
+			local snapRaw = econSnaps and econSnaps[itemID]
+			snapArr = (ns.MarketScan and ns.MarketScan.ReadSnapshots and ns.MarketScan.ReadSnapshots(snapRaw))
+				or (readable(snapRaw) and type(snapRaw) == "table" and snapRaw or nil)
+		end
+	end
 	if snapArr then
 		for i = 1, #snapArr - 2, 3 do
 			addSample(snapArr[i], snapArr[i + 1], snapArr[i + 2])
@@ -2822,48 +2952,50 @@ function ns.Pricing.GetItemHeatStrip24h(itemID, econOverride)
 
 	local oCache = raw.heat24OverlayCache
 	local cached = oCache and oCache[id]
-	if packedSnap and cached
-		and cached.baseUpdatedAt == baseUpdatedAt
-		and cached.snapRaw == packedSnap
-		and cached.priceRecAt == priceRecAt
-		and cached.priceRecVal == priceRecVal then
-		return cached.result
-	end
-
-	local snapArr = nil
-	if packedSnap then
-		snapArr = ns.MarketScan and ns.MarketScan.ReadSnapshots and ns.MarketScan.ReadSnapshots(packedSnap) or nil
-	elseif type(snapRaw) == "table" and readable(snapRaw) then
-		snapArr = snapRaw
-	end
-	local snapLen = snapArr and #snapArr or 0
-
-	if snapLen < 3 and not priceRecAt then
-		return base
-	end
-
+	local snapArr, snapLen = nil, 0
 	local firstSnapTs, lastSnapTs, lastSnapVal = nil, nil, nil
-	if snapLen >= 3 then
-		local lastIdx = math.floor((snapLen - 3) / 3) * 3 + 1
-		firstSnapTs = demandNumber(snapArr[1])
-		lastSnapTs = demandNumber(snapArr[lastIdx])
-		lastSnapVal = demandNumber(snapArr[lastIdx + 1])
+	if packedSnap then
+		if cached
+			and cached.baseUpdatedAt == baseUpdatedAt
+			and cached.snapRaw == packedSnap
+			and cached.priceRecAt == priceRecAt
+			and cached.priceRecVal == priceRecVal then
+			return cached.result
+		end
+	else
+		if type(snapRaw) == "table" and readable(snapRaw) then
+			snapArr = snapRaw
+			snapLen = #snapArr
+		end
+		if snapLen < 3 and not priceRecAt then
+			return base
+		end
+		if snapLen >= 3 then
+			local lastIdx = math.floor((snapLen - 3) / 3) * 3 + 1
+			firstSnapTs = demandNumber(snapArr[1])
+			lastSnapTs = demandNumber(snapArr[lastIdx])
+			lastSnapVal = demandNumber(snapArr[lastIdx + 1])
+		end
+		if cached
+			and cached.baseUpdatedAt == baseUpdatedAt
+			and cached.snapRaw == nil
+			and cached.snapArr == snapArr
+			and cached.snapLen == snapLen
+			and cached.firstSnapTs == firstSnapTs
+			and cached.lastSnapTs == lastSnapTs
+			and cached.lastSnapVal == lastSnapVal
+			and cached.priceRecAt == priceRecAt
+			and cached.priceRecVal == priceRecVal then
+			return cached.result
+		end
 	end
 
-	if not packedSnap and cached
-		and cached.baseUpdatedAt == baseUpdatedAt
-		and cached.snapRaw == nil
-		and cached.snapArr == snapArr
-		and cached.snapLen == snapLen
-		and cached.firstSnapTs == firstSnapTs
-		and cached.lastSnapTs == lastSnapTs
-		and cached.lastSnapVal == lastSnapVal
-		and cached.priceRecAt == priceRecAt
-		and cached.priceRecVal == priceRecVal then
-		return cached.result
+	local preReadSnap = nil
+	if not packedSnap then
+		preReadSnap = snapArr or false
 	end
-
-	local overlay, maxTs, liveCount = collectLiveScanOverlay(id, liveEcon, baseUpdatedAt, raw.meta)
+	local overlay, maxTs, liveCount = collectLiveScanOverlay(
+		id, liveEcon, baseUpdatedAt, raw.meta, false, preReadSnap)
 	local result
 	if not overlay then
 		result = base
@@ -3282,7 +3414,7 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 				end
 			end
 			if base then
-				snapshotCacheCtl.storeHeatmapHit(econCache, id, base)
+				snapshotCacheCtl.storeHeatmapHit(econCache, id, base, raw)
 			else
 				snapshotCacheCtl.storeHeatmapMiss(econCache, id)
 			end
@@ -3340,54 +3472,56 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 
 	local oCache = raw and raw.heat7x24OverlayCache
 	local cached = oCache and oCache[id]
-	if packedSnap and cached
-		and cached.base == base
-		and cached.baseUpdatedAt == baseUpdatedAt
-		and cached.snapRaw == packedSnap
-		and cached.priceRecAt == priceRecAt
-		and cached.priceRecVal == priceRecVal
-		and cached.priceRecQty == priceRecQty then
-		return cached.result
-	end
-
-	local snapArr = nil
-	if packedSnap then
-		snapArr = ns.MarketScan and ns.MarketScan.ReadSnapshots and ns.MarketScan.ReadSnapshots(packedSnap) or nil
-	elseif type(snapRaw) == "table" and readable(snapRaw) then
-		snapArr = snapRaw
-	end
-	local snapLen = snapArr and #snapArr or 0
-
-	if snapLen < 3 and not priceRecAt then
-		return base
-	end
-
+	local snapArr, snapLen = nil, 0
 	local firstSnapTs, lastSnapTs, lastSnapVal, lastSnapQty = nil, nil, nil, nil
-	if snapLen >= 3 then
-		local lastIdx = math.floor((snapLen - 3) / 3) * 3 + 1
-		firstSnapTs = demandNumber(snapArr[1])
-		lastSnapTs = demandNumber(snapArr[lastIdx])
-		lastSnapVal = demandNumber(snapArr[lastIdx + 1])
-		lastSnapQty = demandNumber(snapArr[lastIdx + 2])
+	if packedSnap then
+		if cached
+			and cached.base == base
+			and cached.baseUpdatedAt == baseUpdatedAt
+			and cached.snapRaw == packedSnap
+			and cached.priceRecAt == priceRecAt
+			and cached.priceRecVal == priceRecVal
+			and cached.priceRecQty == priceRecQty then
+			return cached.result
+		end
+	else
+		if type(snapRaw) == "table" and readable(snapRaw) then
+			snapArr = snapRaw
+			snapLen = #snapArr
+		end
+		if snapLen < 3 and not priceRecAt then
+			return base
+		end
+		if snapLen >= 3 then
+			local lastIdx = math.floor((snapLen - 3) / 3) * 3 + 1
+			firstSnapTs = demandNumber(snapArr[1])
+			lastSnapTs = demandNumber(snapArr[lastIdx])
+			lastSnapVal = demandNumber(snapArr[lastIdx + 1])
+			lastSnapQty = demandNumber(snapArr[lastIdx + 2])
+		end
+		if cached
+			and cached.base == base
+			and cached.baseUpdatedAt == baseUpdatedAt
+			and cached.snapRaw == nil
+			and cached.snapArr == snapArr
+			and cached.snapLen == snapLen
+			and cached.firstSnapTs == firstSnapTs
+			and cached.lastSnapTs == lastSnapTs
+			and cached.lastSnapVal == lastSnapVal
+			and cached.lastSnapQty == lastSnapQty
+			and cached.priceRecAt == priceRecAt
+			and cached.priceRecVal == priceRecVal
+			and cached.priceRecQty == priceRecQty then
+			return cached.result
+		end
 	end
 
-	if not packedSnap and cached
-		and cached.base == base
-		and cached.baseUpdatedAt == baseUpdatedAt
-		and cached.snapRaw == nil
-		and cached.snapArr == snapArr
-		and cached.snapLen == snapLen
-		and cached.firstSnapTs == firstSnapTs
-		and cached.lastSnapTs == lastSnapTs
-		and cached.lastSnapVal == lastSnapVal
-		and cached.lastSnapQty == lastSnapQty
-		and cached.priceRecAt == priceRecAt
-		and cached.priceRecVal == priceRecVal
-		and cached.priceRecQty == priceRecQty then
-		return cached.result
+	local preReadSnap = nil
+	if not packedSnap then
+		preReadSnap = snapArr or false
 	end
-
-	local overlay, maxTs = collectLiveScanOverlay(id, liveEcon, baseUpdatedAt, raw and raw.meta or nil)
+	local overlay, maxTs = collectLiveScanOverlay(
+		id, liveEcon, baseUpdatedAt, raw and raw.meta or nil, false, preReadSnap)
 	local result
 	if not overlay then
 		result = base
@@ -3506,6 +3640,7 @@ function ns.Pricing.TrimMemory(opts)
 
 	crateTooltipMemo = {}
 	tooltipCraftMemo = {}
+	multiDemandCache = { epoch = -1, byEcon = {} }
 	clearAllAuctionHousesCache()
 
 	local sellerCompacted = 0
@@ -4327,19 +4462,27 @@ function ns.ResolveOutputSaleValuation(itemID, listed, sellable, craftCost, appl
 end
 
 local function currentVendorCharKey()
+	local ec = ns._evalCache
+	if ec and ec.vendorCharKey ~= nil then
+		return ec.vendorCharKey ~= false and ec.vendorCharKey or nil
+	end
+	local key = nil
 	if ns.app and type(ns.app.charKey) == "string" and ns.app.charKey ~= "" then
-		return ns.app.charKey
+		key = ns.app.charKey
+	elseif ns.activeCharKey and type(ns.activeCharKey) == "string" and ns.activeCharKey ~= "" then
+		key = ns.activeCharKey
+	else
+		local rawFirst = UnitName and UnitName("player")
+		if readable(rawFirst) and type(rawFirst) == "string" and rawFirst ~= "" then
+			local name = (ns.GetPlayerFullName and ns.GetPlayerFullName()) or rawFirst
+			local realm = GetRealmName and GetRealmName()
+			key = name .. "-" .. ((readable(realm) and type(realm) == "string" and realm ~= "") and realm or "Forever")
+		end
 	end
-	if ns.activeCharKey and type(ns.activeCharKey) == "string" and ns.activeCharKey ~= "" then
-		return ns.activeCharKey
+	if ec then
+		ec.vendorCharKey = key or false
 	end
-	local rawFirst = UnitName and UnitName("player")
-	if readable(rawFirst) and type(rawFirst) == "string" and rawFirst ~= "" then
-		local name = (ns.GetPlayerFullName and ns.GetPlayerFullName()) or rawFirst
-		local realm = GetRealmName and GetRealmName()
-		return name .. "-" .. ((readable(realm) and type(realm) == "string" and realm ~= "") and realm or "Forever")
-	end
-	return nil
+	return key
 end
 
 local BARTERING_TREE_ID = 1187
@@ -4619,22 +4762,52 @@ end
 -- Optional barteringRankOverride: number (0..2) for simulation, false for undiscounted base, nil for live rank.
 -- Optional honoredDiscountOverride: boolean (true=Honored 10% rep discount, false=none), nil for existing behavior.
 function ns.GetVendorBuyPrice(itemID, staticCopper, allowLimited, barteringRankOverride, honoredDiscountOverride)
+	local ec = ns._evalCache
 	local db = ns.GetDB and ns.GetDB()
-	local effBarter, autoHonored = ns.GetEffectiveVendorDiscount(barteringRankOverride, honoredDiscountOverride)
-	local barterMult = 1 - 0.05 * effBarter
-	local expectedRepDisc = nil
-	local repMult = 1.0
-	if honoredDiscountOverride ~= nil then
-		expectedRepDisc = (honoredDiscountOverride == true)
-		repMult = expectedRepDisc and 0.90 or 1.0
-	elseif db and type(db.vendorHonoredDiscount) == "boolean" then
-		expectedRepDisc = (autoHonored == true)
-		repMult = expectedRepDisc and 0.90 or 1.0
-	elseif autoHonored == true then
-		expectedRepDisc = true
-		repMult = 0.90
+	local isDefaultOverrides = (barteringRankOverride == nil and honoredDiscountOverride == nil)
+	local effBarter, autoHonored, expectedRepDisc, combinedMult
+	if ec and isDefaultOverrides then
+		local vd = ec.vendorDiscount
+		local dbBarterOv = db and db.barteringOverride
+		local dbHonoredOv = db and db.vendorHonoredDiscount
+		if vd and vd.db == db and vd.barterOv == dbBarterOv and vd.honoredOv == dbHonoredOv then
+			effBarter, autoHonored, expectedRepDisc, combinedMult = vd[1], vd[2], vd[3], vd[4]
+		else
+			if vd then
+				ec.vendorBuy = {}
+			end
+			effBarter, autoHonored = ns.GetEffectiveVendorDiscount(nil, nil)
+			local barterMult = 1 - 0.05 * effBarter
+			local repMult = 1.0
+			if type(dbHonoredOv) == "boolean" then
+				expectedRepDisc = (autoHonored == true)
+				repMult = expectedRepDisc and 0.90 or 1.0
+			elseif autoHonored == true then
+				expectedRepDisc = true
+				repMult = 0.90
+			end
+			combinedMult = barterMult * repMult
+			ec.vendorDiscount = {
+				effBarter, autoHonored, expectedRepDisc, combinedMult,
+				db = db, barterOv = dbBarterOv, honoredOv = dbHonoredOv,
+			}
+		end
+	else
+		effBarter, autoHonored = ns.GetEffectiveVendorDiscount(barteringRankOverride, honoredDiscountOverride)
+		local barterMult = 1 - 0.05 * effBarter
+		local repMult = 1.0
+		if honoredDiscountOverride ~= nil then
+			expectedRepDisc = (honoredDiscountOverride == true)
+			repMult = expectedRepDisc and 0.90 or 1.0
+		elseif db and type(db.vendorHonoredDiscount) == "boolean" then
+			expectedRepDisc = (autoHonored == true)
+			repMult = expectedRepDisc and 0.90 or 1.0
+		elseif autoHonored == true then
+			expectedRepDisc = true
+			repMult = 0.90
+		end
+		combinedMult = barterMult * repMult
 	end
-	local combinedMult = barterMult * repMult
 
 	if not validItemID(itemID) then
 		local sc = finiteNumber(staticCopper)
@@ -4643,28 +4816,56 @@ function ns.GetVendorBuyPrice(itemID, staticCopper, allowLimited, barteringRankO
 		end
 		return nil, false
 	end
-	local isKnownVendorReagent = (ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[itemID] ~= nil) or false
+
+	local staticReagent = ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[itemID]
+	local canMemoItem = ec ~= nil and isDefaultOverrides and not allowLimited
+		and (staticCopper == nil or staticCopper == staticReagent)
+	if canMemoItem then
+		local vCache = ec.vendorBuy
+		if vCache then
+			local hit = vCache[itemID]
+			if hit ~= nil then
+				if hit == false then return nil, false end
+				return hit[1], hit[2]
+			end
+		end
+	end
+
+	local isKnownVendorReagent = (staticReagent ~= nil)
+	local outPrice, outLive = nil, false
 	if db then
 		local charKey = currentVendorCharKey()
 		local charEntry = charKey and db.liveVendorBuy and db.liveVendorBuy[charKey] and db.liveVendorBuy[charKey][itemID]
 		local charPrice = readSavedVendorBuyEntry(charEntry, allowLimited == true, isKnownVendorReagent, effBarter, expectedRepDisc)
 		if charPrice then
-			return charPrice, true
+			outPrice, outLive = charPrice, true
+		else
+			local globEntry = db.liveVendorBuyGlobal and db.liveVendorBuyGlobal[itemID]
+			local globPrice = readGlobalVendorBuyEntry(globEntry, allowLimited == true, isKnownVendorReagent, combinedMult, effBarter, expectedRepDisc)
+			if globPrice then
+				outPrice, outLive = globPrice, true
+			end
 		end
-		local globEntry = db.liveVendorBuyGlobal and db.liveVendorBuyGlobal[itemID]
-		local globPrice = readGlobalVendorBuyEntry(globEntry, allowLimited == true, isKnownVendorReagent, combinedMult, effBarter, expectedRepDisc)
-		if globPrice then
-			return globPrice, true
+	end
+	if not outPrice then
+		local fallback = staticCopper
+		if fallback == nil then
+			fallback = staticReagent
+		end
+		if type(fallback) == "number" and fallback > 0 then
+			outPrice, outLive = math.max(1, math.floor(fallback * combinedMult + 0.5)), false
 		end
 	end
-	local fallback = staticCopper
-	if fallback == nil and ns.VENDOR_REAGENTS then
-		fallback = ns.VENDOR_REAGENTS[itemID]
+
+	if canMemoItem then
+		local vCache = ec.vendorBuy
+		if not vCache then
+			vCache = {}
+			ec.vendorBuy = vCache
+		end
+		vCache[itemID] = outPrice and { outPrice, outLive } or false
 	end
-	if type(fallback) == "number" and fallback > 0 then
-		return math.max(1, math.floor(fallback * combinedMult + 0.5)), false
-	end
-	return nil, false
+	return outPrice, outLive
 end
 
 function ns.GetVendorVsAHChoice(itemID, opts)
@@ -4937,10 +5138,8 @@ function ns.GetConservativeSaleUnitPrice(itemID, rawAHUnit)
 	return spot, false, nil
 end
 
-local multiDemandCache = {epoch=-1, byEcon={}}
-
 local itemEvalFields = {"canonicalPrice", "mktPrice", "reagentCost", "lastKnownAH", "vendorSell",
-	"numListed", "dailySold", "itemNames", "itemIcons",
+	"vendorBuy", "numListed", "dailySold", "itemNames", "itemIcons",
 	"conservativeAnchor", "realmDailySold", "maxStack"}
 
 function ns.InvalidateEvalItem(bank, itemID)
@@ -5072,157 +5271,222 @@ local function queryPersonalDailySold(itemID, econKey, model, ver, storeDB, mode
 	return 0, ver
 end
 
-function ns.GetMultiSourceDemand(itemID, econKey)
-	if not demandNumber(itemID) or itemID <= 0 or not readable(econKey) then return nil end
-	local economy
-	if econKey == nil then economy = ns.CurrentEconomyInfo(); econKey = economy.effectiveKey end
-	if type(econKey) ~= "string" then return nil end
-	local epoch = ns.priceCacheEpoch
-	if multiDemandCache.epoch ~= epoch then
-		multiDemandCache = {epoch=epoch, byEcon={}}
-	end
-	local scanAt, scanPrice, scanQty, lotAt, lotPrice, lotQty, ring, hasLocal = localScanStamp(itemID, econKey)
-	local analyticsModel, ledgerVer, ledgerDB, modelGen, ledgerDay = getAnalyticsLedgerStamp()
-	local byItem = multiDemandCache.byEcon[econKey]
-	local cached = byItem and byItem[itemID]
-	local now = (ring and #ring > 0 or lotAt > 0) and time and time() or nil
-	local tsmActive = ns.IsTSMAvailable()
-	if cached and cached.scanAt == scanAt and cached.scanPrice == scanPrice and cached.scanQty == scanQty
-		and cached.lotAt == lotAt and cached.lotPrice == lotPrice and cached.lotQty == lotQty
-		and cached.analyticsModel == analyticsModel and cached.ledgerVer == ledgerVer
-		and cached.ledgerDB == ledgerDB and cached.modelGen == modelGen and cached.ledgerDay == ledgerDay
-		and cached.tsmActive == tsmActive
-		and (not cached.scanExpiry or (now and now < cached.scanExpiry)) then
-		return cached.result ~= false and cached.result or nil
-	end
-	local velocity = hasLocal and ns.MarketScan and ns.MarketScan.GetLocalVelocity
-		and ns.MarketScan.GetLocalVelocity(itemID, econKey) or nil
+do
+	-- Read-only shared singleton for items with no scan/snapshot/personal demand signal.
+	local EMPTY_MULTI_DEMAND = {
+		dailySold = nil,
+		effectiveDailySold = nil,
+		localClearsPerDay = nil,
+		localScanPairs = 0,
+		localConfidence = "None",
+		personalDailySold = 0,
+		snapVel = nil,
+		snapDailySold = nil,
+		snapObsHours = 0,
+		velocityObsHours = 0,
+		snapConfidence = 0,
+		snapRaw7d = 0,
+		snapSource = nil,
+		demandSource = nil,
+		confidence = "None",
+		liquidityScore = 0,
+	}
+	local lastEmptyObsHours = 0
+	local lastEmptyMultiDemand = EMPTY_MULTI_DEMAND
 
-	local rawSnapVel = getItemSnapshotVelocityRaw(itemID, econKey)
-	local snapMeta = getSnapshotMetaRaw(econKey)
-	local velocityObsHours = (snapMeta and demandNumber(snapMeta.velocityObsHours)) or 0
-	local _, snapRec = ns.QueryLocalSnapshot(itemID, econKey)
-	local snapQty = snapRec and demandNumber(snapRec.qty) or nil
-	local snapVel, snapDaily = nil, nil
-	if rawSnapVel and type(rawSnapVel.obsHours) == "number" and rawSnapVel.obsHours >= 3 then
-		snapDaily = demandNumber(rawSnapVel.estDailySold)
-		if snapDaily ~= nil then
-			snapVel = rawSnapVel
+	function ns.GetMultiSourceDemand(itemID, econKey)
+		if not demandNumber(itemID) or itemID <= 0 or not readable(econKey) then return nil end
+		local economy
+		if econKey == nil then economy = ns.CurrentEconomyInfo(); econKey = economy.effectiveKey end
+		if type(econKey) ~= "string" then return nil end
+		local epoch = ns.priceCacheEpoch
+		if multiDemandCache.epoch ~= epoch then
+			multiDemandCache = {epoch=epoch, byEcon={}}
 		end
-	end
-	local snapObsHours = snapVel and snapVel.obsHours or 0
-	local snapConfidence = snapVel and snapVel.confidence or 0
-	local localDaily = velocity and demandNumber(velocity.clearsPerDay) or nil
-	local localConf = velocity and velocity.confidence or "None"
-	local personalDaily = queryPersonalDailySold(itemID, econKey, analyticsModel, ledgerVer, ledgerDB, modelGen, ledgerDay)
-	local observedZero = (rawSnapVel == nil and velocityObsHours >= 12 and snapQty ~= nil and snapQty > 0)
+		local scanAt, scanPrice, scanQty, lotAt, lotPrice, lotQty, ring, hasLocal = localScanStamp(itemID, econKey)
+		local analyticsModel, ledgerVer, ledgerDB, modelGen, ledgerDay = getAnalyticsLedgerStamp()
+		local byItem = multiDemandCache.byEcon[econKey]
+		local cached = byItem and byItem[itemID]
+		local now = (ring and #ring > 0 or lotAt > 0) and time and time() or nil
+		local tsmActive = ns.IsTSMAvailable()
+		if cached and cached.scanAt == scanAt and cached.scanPrice == scanPrice and cached.scanQty == scanQty
+			and cached.lotAt == lotAt and cached.lotPrice == lotPrice and cached.lotQty == lotQty
+			and cached.analyticsModel == analyticsModel and cached.ledgerVer == ledgerVer
+			and cached.ledgerDB == ledgerDB and cached.modelGen == modelGen and cached.ledgerDay == ledgerDay
+			and cached.tsmActive == tsmActive
+			and (not cached.scanExpiry or (now and now < cached.scanExpiry)) then
+			return cached.result ~= false and cached.result or nil
+		end
+		local velocity = hasLocal and ns.MarketScan and ns.MarketScan.GetLocalVelocity
+			and ns.MarketScan.GetLocalVelocity(itemID, econKey) or nil
 
-	-- Unified single-realm demand estimate:
-	-- 1. Realm observations (Blizzard hourly velocity weighted by confidence + local AH clears).
-	local marketEst, marketSrc = nil, nil
-	if snapDaily ~= nil and localDaily ~= nil then
-		local wSnap = (snapConfidence >= 3 and 0.85) or (snapConfidence == 2 and 0.65) or 0.45
-		local wLocal = (localConf == "High" and 0.70) or 0.35
-		marketEst = (snapDaily * wSnap + localDaily * wLocal) / (wSnap + wLocal)
-		marketSrc = (wSnap >= wLocal) and "Blizz" or "Local"
-	elseif snapDaily ~= nil then
-		marketEst = snapDaily
-		marketSrc = "Blizz"
-	elseif localDaily ~= nil then
-		marketEst = localDaily
-		marketSrc = "Local"
-	elseif observedZero then
-		snapDaily = 0
-		snapObsHours = velocityObsHours
-		marketEst = 0
-		marketSrc = "Blizz"
-	end
-
-	if marketEst == nil and tsmActive then
-		local curEcon = economy or ns.CurrentEconomyInfo()
-		local activeEconKey = ns.DetectActiveEconomy and ns.DetectActiveEconomy()
-		local isActiveEcon = (curEcon and curEcon.isActive and curEcon.effectiveKey == econKey)
-			or (activeEconKey ~= nil and econKey == activeEconKey)
-		if isActiveEcon then
-			local bundle = ns.QueryTSMMarketBundle(itemID)
-			if bundle and type(bundle.regionSoldPerDay) == "number" and bundle.regionSoldPerDay > 0 then
-				marketEst = bundle.regionSoldPerDay
-				marketSrc = "TSM"
+		local rawSnapVel = getItemSnapshotVelocityRaw(itemID, econKey)
+		local snapMeta = getSnapshotMetaRaw(econKey)
+		local velocityObsHours = (snapMeta and demandNumber(snapMeta.velocityObsHours)) or 0
+		local _, snapRec = ns.QueryLocalSnapshot(itemID, econKey)
+		local snapQty = snapRec and demandNumber(snapRec.qty) or nil
+		local snapVel, snapDaily = nil, nil
+		if rawSnapVel and type(rawSnapVel.obsHours) == "number" and rawSnapVel.obsHours >= 3 then
+			snapDaily = demandNumber(rawSnapVel.estDailySold)
+			if snapDaily ~= nil then
+				snapVel = rawSnapVel
 			end
 		end
-	end
+		local snapObsHours = snapVel and snapVel.obsHours or 0
+		local snapConfidence = snapVel and snapVel.confidence or 0
+		local localDaily = velocity and demandNumber(velocity.clearsPerDay) or nil
+		local localConf = velocity and velocity.confidence or "None"
+		local personalDaily = queryPersonalDailySold(itemID, econKey, analyticsModel, ledgerVer, ledgerDB, modelGen, ledgerDay)
+		local observedZero = (rawSnapVel == nil and velocityObsHours >= 12 and snapQty ~= nil and snapQty > 0)
 
-	-- 2. ALWAYS floor at confirmed personal 7d AH sales/day!
-	local effectiveDailySold, demandSource
-	if personalDaily > 0 then
-		effectiveDailySold = math.max(marketEst or 0, personalDaily)
-		if marketSrc == "Blizz" and ((snapDaily or 0) > 0 or (marketEst or 0) > 0) then
-			demandSource = "Blizz+You"
-		elseif marketSrc == "Local" and (localDaily or 0) > 0 then
-			demandSource = "Local+You"
-		elseif marketSrc == "TSM" and (marketEst or 0) > 0 then
-			demandSource = "TSM+You"
+		-- Unified single-realm demand estimate:
+		-- 1. Realm observations (Blizzard hourly velocity weighted by confidence + local AH clears).
+		local marketEst, marketSrc = nil, nil
+		if snapDaily ~= nil and localDaily ~= nil then
+			local wSnap = (snapConfidence >= 3 and 0.85) or (snapConfidence == 2 and 0.65) or 0.45
+			local wLocal = (localConf == "High" and 0.70) or 0.35
+			marketEst = (snapDaily * wSnap + localDaily * wLocal) / (wSnap + wLocal)
+			marketSrc = (wSnap >= wLocal) and "Blizz" or "Local"
+		elseif snapDaily ~= nil then
+			marketEst = snapDaily
+			marketSrc = "Blizz"
+		elseif localDaily ~= nil then
+			marketEst = localDaily
+			marketSrc = "Local"
+		elseif observedZero then
+			snapDaily = 0
+			snapObsHours = velocityObsHours
+			marketEst = 0
+			marketSrc = "Blizz"
+		end
+
+		if marketEst == nil and tsmActive then
+			local curEcon = economy or ns.CurrentEconomyInfo()
+			local activeEconKey = ns.DetectActiveEconomy and ns.DetectActiveEconomy()
+			local isActiveEcon = (curEcon and curEcon.isActive and curEcon.effectiveKey == econKey)
+				or (activeEconKey ~= nil and econKey == activeEconKey)
+			if isActiveEcon then
+				local bundle = ns.QueryTSMMarketBundle(itemID)
+				if bundle and type(bundle.regionSoldPerDay) == "number" and bundle.regionSoldPerDay > 0 then
+					marketEst = bundle.regionSoldPerDay
+					marketSrc = "TSM"
+				end
+			end
+		end
+
+		-- 2. ALWAYS floor at confirmed personal 7d AH sales/day!
+		local effectiveDailySold, demandSource
+		if personalDaily > 0 then
+			effectiveDailySold = math.max(marketEst or 0, personalDaily)
+			if marketSrc == "Blizz" and ((snapDaily or 0) > 0 or (marketEst or 0) > 0) then
+				demandSource = "Blizz+You"
+			elseif marketSrc == "Local" and (localDaily or 0) > 0 then
+				demandSource = "Local+You"
+			elseif marketSrc == "TSM" and (marketEst or 0) > 0 then
+				demandSource = "TSM+You"
+			else
+				demandSource = "Personal"
+			end
 		else
-			demandSource = "Personal"
+			effectiveDailySold = marketEst
+			if effectiveDailySold ~= nil and effectiveDailySold > 0 then
+				demandSource = marketSrc
+			elseif snapVel or (observedZero and marketSrc == "Blizz") then
+				demandSource = "Blizz"
+			end
 		end
-	else
-		effectiveDailySold = marketEst
-		if effectiveDailySold ~= nil and effectiveDailySold > 0 then
-			demandSource = marketSrc
-		elseif snapVel or (observedZero and marketSrc == "Blizz") then
-			demandSource = "Blizz"
+
+		local confidence
+		if personalDaily > 0
+			or (snapVel and snapConfidence >= 3 and snapObsHours >= 24)
+			or localConf == "High" then
+			confidence = "High"
+		elseif (snapVel and snapObsHours >= 12)
+			or (observedZero and marketSrc == "Blizz" and velocityObsHours >= 48)
+			or localConf == "Med" then
+			confidence = "Med"
+		elseif snapVel ~= nil or (observedZero and marketSrc == "Blizz") or localConf == "Low" or marketSrc == "TSM" then
+			confidence = "Low"
+		else
+			confidence = "None"
 		end
+
+		local localScanPairs = velocity and velocity.scanPairs or 0
+		local result
+		if confidence == "None"
+			and effectiveDailySold == nil
+			and localDaily == nil
+			and localScanPairs == 0
+			and localConf == "None"
+			and personalDaily == 0
+			and snapVel == nil
+			and snapDaily == nil
+			and snapObsHours == 0
+			and snapConfidence == 0
+			and demandSource == nil then
+			if velocityObsHours == 0 then
+				result = EMPTY_MULTI_DEMAND
+			elseif velocityObsHours == lastEmptyObsHours then
+				result = lastEmptyMultiDemand
+			else
+				result = {
+					dailySold = nil,
+					effectiveDailySold = nil,
+					localClearsPerDay = nil,
+					localScanPairs = 0,
+					localConfidence = "None",
+					personalDailySold = 0,
+					snapVel = nil,
+					snapDailySold = nil,
+					snapObsHours = 0,
+					velocityObsHours = velocityObsHours,
+					snapConfidence = 0,
+					snapRaw7d = 0,
+					snapSource = nil,
+					demandSource = nil,
+					confidence = "None",
+					liquidityScore = 0,
+				}
+				lastEmptyObsHours = velocityObsHours
+				lastEmptyMultiDemand = result
+			end
+		else
+			result = {
+				dailySold = effectiveDailySold,
+				effectiveDailySold = effectiveDailySold,
+				localClearsPerDay = localDaily,
+				localScanPairs = localScanPairs,
+				localConfidence = localConf,
+				personalDailySold = personalDaily,
+				snapVel = snapVel,
+				snapDailySold = snapDaily,
+				snapObsHours = snapObsHours,
+				velocityObsHours = velocityObsHours,
+				snapConfidence = snapConfidence,
+				snapRaw7d = snapVel and snapVel.raw7d or 0,
+				snapSource = snapVel and "Blizz" or nil,
+				demandSource = demandSource,
+				confidence = confidence,
+			}
+			local demand = effectiveDailySold or 0
+			local supply = snapQty
+			local score = math.min(60, math.log(1 + demand) * 20)
+			if supply and supply > 0 then score = score + math.min(15, demand / supply * 15) end
+			result.liquidityScore = math.max(0, math.min(100, score))
+		end
+
+		if not byItem then byItem = {}; multiDemandCache.byEcon[econKey] = byItem end
+		byItem[itemID] = {
+			result = result,
+			scanAt = scanAt, scanPrice = scanPrice, scanQty = scanQty,
+			lotAt = lotAt, lotPrice = lotPrice, lotQty = lotQty,
+			analyticsModel = analyticsModel, ledgerVer = ledgerVer,
+			ledgerDB = ledgerDB, modelGen = modelGen, ledgerDay = ledgerDay,
+			tsmActive = tsmActive,
+			scanExpiry = localScanExpiry(ring, now or (time and time() or 0)),
+		}
+		return result
 	end
-
-	local confidence
-	if personalDaily > 0
-		or (snapVel and snapConfidence >= 3 and snapObsHours >= 24)
-		or localConf == "High" then
-		confidence = "High"
-	elseif (snapVel and snapObsHours >= 12)
-		or (observedZero and marketSrc == "Blizz" and velocityObsHours >= 48)
-		or localConf == "Med" then
-		confidence = "Med"
-	elseif snapVel ~= nil or (observedZero and marketSrc == "Blizz") or localConf == "Low" or marketSrc == "TSM" then
-		confidence = "Low"
-	else
-		confidence = "None"
-	end
-
-	local result = {
-		dailySold = effectiveDailySold,
-		effectiveDailySold = effectiveDailySold,
-		localClearsPerDay = localDaily,
-		localScanPairs = velocity and velocity.scanPairs or 0,
-		localConfidence = localConf,
-		personalDailySold = personalDaily,
-		snapVel = snapVel,
-		snapDailySold = snapDaily,
-		snapObsHours = snapObsHours,
-		velocityObsHours = velocityObsHours,
-		snapConfidence = snapConfidence,
-		snapRaw7d = snapVel and snapVel.raw7d or 0,
-		snapSource = snapVel and "Blizz" or nil,
-		demandSource = demandSource,
-		confidence = confidence,
-	}
-	local demand = effectiveDailySold or 0
-	local supply = snapQty
-	local score = math.min(60, math.log(1 + demand) * 20)
-	if supply and supply > 0 then score = score + math.min(15, demand / supply * 15) end
-	result.liquidityScore = math.max(0, math.min(100, score))
-
-	if not byItem then byItem = {}; multiDemandCache.byEcon[econKey] = byItem end
-	byItem[itemID] = {
-		result = result,
-		scanAt = scanAt, scanPrice = scanPrice, scanQty = scanQty,
-		lotAt = lotAt, lotPrice = lotPrice, lotQty = lotQty,
-		analyticsModel = analyticsModel, ledgerVer = ledgerVer,
-		ledgerDB = ledgerDB, modelGen = modelGen, ledgerDay = ledgerDay,
-		tsmActive = tsmActive,
-		scanExpiry = localScanExpiry(ring, now or (time and time() or 0)),
-	}
-	return result
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -6956,230 +7220,47 @@ function ns.MatchesCraftableFilter(craftAbility, filterKey)
 end
 
 -- Evaluates Market Demand, Sales Ratio (Sales/Day / Listed), Listed Yes/No, Monopoly & Hot/Cold status
-function ns.EvaluateMarketDemand(listed, dailySold, sellable)
-	if sellable == false then
-		return {
-			sellable = false,
-			isListed = false,
-			isUnlisted = false,
-			listedYesNo = "|cff777777BoP|r",
-			listedSort = -1,
-			salesRatio = nil,
-			daysOfSupply = nil,
-			tierKey = "bop",
-			isHot = false,
-			isMonopoly = false,
-			heatBadge = "|cff777777Soulbound|r",
-			heatShort = "|cff777777BoP|r",
-			ratioText = "|cff777777—|r",
-			stateLabel = "|cff777777Bind on Pickup / Not Tradeable|r",
-			demandScore = -100,
-		}
-	end
-
-	local hasSales = (type(dailySold) == "number" and dailySold > 0)
-	local hasListed = (type(listed) == "number")
-	local isListed = hasListed and (listed > 0) or nil
-	local listedYesNo, listedSort
-	if hasListed then
-		listedSort = listed
-		if listed == 0 then
-			listedYesNo = hasSales and "|cffffffffUNLISTED (0) *|r" or "|cffffffffUNLISTED (0)|r"
-		elseif listed == 1 and hasSales and dailySold >= 0.25 then
-			listedYesNo = "|cffffb833Yes (1) *|r"
-		else
-			listedYesNo = "|cff66ee66Yes (" .. tostring(listed) .. ")|r"
-		end
-	else
-		listedSort = nil
-		listedYesNo = "|cff777777—|r"
-	end
-
-	-- 1. Empty-Market Monopoly (0 listed on AH while buyers purchase daily!)
-	if hasListed and listed == 0 and hasSales then
-		return {
-			sellable = true,
-			isListed = false,
-			isUnlisted = true,
-			listedYesNo = listedYesNo,
-			listedSort = 0,
-			salesRatio = 999,
-			daysOfSupply = 0,
-			tierKey = "monopoly",
-			isHot = true,
-			isMonopoly = true,
-			heatBadge = "|cffffffffUNLISTED *|r",
-			heatShort = "|cffffffffUNLISTED|r",
-			ratioText = "|cffffffffUNLISTED (0)|r",
-			stateLabel = "|cffffffffUNLISTED — Empty AH (Set Market Price!)|r",
-			demandScore = 10000 + dailySold,
-		}
-	end
-
-	-- 2. Sole-Seller Monopoly (only 1 unit listed on AH with active daily sales!)
-	if hasListed and listed == 1 and hasSales and dailySold >= 0.25 then
-		local ratio = dailySold / 1
-		return {
-			sellable = true,
-			isListed = true,
-			listedYesNo = listedYesNo,
-			listedSort = 1,
-			salesRatio = ratio,
-			daysOfSupply = 1 / dailySold,
-			tierKey = "monopoly",
-			isHot = true,
-			isMonopoly = true,
-			heatBadge = "|cffffb833* Monopoly (1)|r",
-			heatShort = "|cffffb833* Sole (1)|r",
-			ratioText = string.format("|cffffb833%.2fx|r", ratio),
-			stateLabel = string.format("|cffffb833Monopoly — Only 1 Listed (%.2fx/day)|r", ratio),
-			demandScore = 9000 + ratio,
-		}
-	end
-
-	-- 3. Both Listed (>0) and DailySold (>=0) known -> exact Sales Ratio (dailySold / listed)
-	if hasListed and listed > 0 and type(dailySold) == "number" then
-		local ratio = dailySold / listed
-		local days = (dailySold > 0) and (listed / dailySold) or 9999
-		local fmtR = ratio >= 10 and string.format("%.1fx", ratio) or string.format("%.2fx", ratio)
-		if ratio >= 1.0 then
-			return {
-				sellable = true,
-				isListed = true,
-				listedYesNo = listedYesNo,
-				listedSort = listed,
-				salesRatio = ratio,
-				daysOfSupply = days,
-				tierKey = "high_turn",
-				isHot = true,
-				isMonopoly = false,
-				heatBadge = "|cffff5533Hot " .. fmtR .. "|r",
-				heatShort = "|cffff5533Hot (High Turn)|r",
-				ratioText = "|cffff6644" .. fmtR .. "|r",
-				stateLabel = string.format("|cffff6644Hot — High Turnaround (%.1fd supply)|r", days),
-				demandScore = 5000 + ratio,
-			}
-		elseif ratio >= 0.35 then
-			return {
-				sellable = true,
-				isListed = true,
-				listedYesNo = listedYesNo,
-				listedSort = listed,
-				salesRatio = ratio,
-				daysOfSupply = days,
-				tierKey = "favorable",
-				isHot = true,
-				isMonopoly = false,
-				heatBadge = "|cffff9933Hot " .. fmtR .. "|r",
-				heatShort = "|cffff9933Hot|r",
-				ratioText = "|cffffaa44" .. fmtR .. "|r",
-				stateLabel = string.format("|cffffaa44Hot Demand (%.1fd supply)|r", days),
-				demandScore = 3000 + ratio * 100,
-			}
-		elseif ratio >= 0.15 then
-			-- Includes 200 sales/day / 1,000 listed = 0.20x Favorable Ratio!
-			return {
-				sellable = true,
-				isListed = true,
-				listedYesNo = listedYesNo,
-				listedSort = listed,
-				salesRatio = ratio,
-				daysOfSupply = days,
-				tierKey = "favorable",
-				isHot = true,
-				isMonopoly = false,
-				heatBadge = "|cff44ee66Fav " .. fmtR .. "|r",
-				heatShort = "|cff44ee66Favorable|r",
-				ratioText = "|cff66ee66" .. fmtR .. "|r",
-				stateLabel = string.format("|cff44ee66Favorable Ratio (%.1fd supply)|r", days),
-				demandScore = 2000 + ratio * 100,
-			}
-		elseif ratio >= 0.05 then
-			return {
-				sellable = true,
-				isListed = true,
-				listedYesNo = listedYesNo,
-				listedSort = listed,
-				salesRatio = ratio,
-				daysOfSupply = days,
-				tierKey = "steady",
-				isHot = false,
-				isMonopoly = false,
-				heatBadge = "|cffeecc55Steady " .. fmtR .. "|r",
-				heatShort = "|cffeecc55Steady|r",
-				ratioText = "|cffeecc55" .. fmtR .. "|r",
-				stateLabel = string.format("|cffeecc55Steady Turnover (%.0fd supply)|r", days),
-				demandScore = 500 + ratio * 100,
-			}
-		else
-			return {
-				sellable = true,
-				isListed = true,
-				listedYesNo = listedYesNo,
-				listedSort = listed,
-				salesRatio = ratio,
-				daysOfSupply = days,
-				tierKey = "cold",
-				isHot = false,
-				isMonopoly = false,
-				heatBadge = "|cff66aaffCold " .. fmtR .. "|r",
-				heatShort = "|cff66aaffCold|r",
-				ratioText = "|cff66aaff" .. fmtR .. "|r",
-				stateLabel = dailySold > 0
-					and string.format("|cff66aaffCold — Oversupplied (%.0fd supply)|r", math.min(999, days))
-					or "|cff66aaffCold — Low Demand|r",
-				demandScore = ratio * 100,
-			}
-		end
-	end
-
-	-- 4. Unlisted (0 listed) with 0 / unknown regional sales
-	if hasListed and listed == 0 then
-		return {
-			sellable = true,
-			isListed = false,
-			isUnlisted = true,
-			listedYesNo = listedYesNo,
-			listedSort = 0,
-			salesRatio = nil,
-			daysOfSupply = 0,
-			tierKey = "unlisted",
-			isHot = false,
-			isMonopoly = false,
-			heatBadge = "|cffffffffUNLISTED|r",
-			heatShort = "|cffffffffUNLISTED|r",
-			ratioText = "|cffffffffUNLISTED (0)|r",
-			stateLabel = "|cffffffffUNLISTED — No AH Listings (Set Market Price)|r",
-			demandScore = 1500,
-		}
-	end
-
-	-- 5. Only Snapshot dailySold known (server listings N/A)
-	if hasSales then
-		local hotReg = dailySold >= 15
-		return {
-			sellable = true,
-			isListed = nil,
-			listedYesNo = listedYesNo,
-			listedSort = nil,
-			salesRatio = nil,
-			daysOfSupply = nil,
-			tierKey = hotReg and "favorable" or (dailySold >= 2 and "steady" or "cold"),
-			isHot = hotReg,
-			isMonopoly = false,
-			heatBadge = hotReg and "|cff44ee66Active|r" or (dailySold >= 2 and "|cffeecc55Steady|r" or "|cff66aaffCold|r"),
-			heatShort = hotReg and "|cff44ee66Active|r" or (dailySold >= 2 and "|cffeecc55Steady|r" or "|cff66aaffCold|r"),
-			ratioText = "|cff777777—|r",
-			stateLabel = string.format("|cffbbbbbbSnapshot %.1f sold/day (scan AH for server stock)|r", dailySold),
-			demandScore = dailySold,
-		}
-	end
-
-	return {
+do
+	-- Read-only shared singletons for constant market-demand states (never mutated by callers).
+	local DEMAND_BOP = {
+		sellable = false,
+		isListed = false,
+		isUnlisted = false,
+		listedYesNo = "|cff777777BoP|r",
+		listedSort = -1,
+		salesRatio = nil,
+		daysOfSupply = nil,
+		tierKey = "bop",
+		isHot = false,
+		isMonopoly = false,
+		heatBadge = "|cff777777Soulbound|r",
+		heatShort = "|cff777777BoP|r",
+		ratioText = "|cff777777—|r",
+		stateLabel = "|cff777777Bind on Pickup / Not Tradeable|r",
+		demandScore = -100,
+	}
+	local DEMAND_UNLISTED_ZERO = {
 		sellable = true,
-		isListed = isListed,
-		listedYesNo = listedYesNo,
-		listedSort = listedSort,
+		isListed = false,
+		isUnlisted = true,
+		listedYesNo = "|cffffffffUNLISTED (0)|r",
+		listedSort = 0,
+		salesRatio = nil,
+		daysOfSupply = 0,
+		tierKey = "unlisted",
+		isHot = false,
+		isMonopoly = false,
+		heatBadge = "|cffffffffUNLISTED|r",
+		heatShort = "|cffffffffUNLISTED|r",
+		ratioText = "|cffffffffUNLISTED (0)|r",
+		stateLabel = "|cffffffffUNLISTED — No AH Listings (Set Market Price)|r",
+		demandScore = 1500,
+	}
+	local DEMAND_UNKNOWN_NONE = {
+		sellable = true,
+		isListed = nil,
+		listedYesNo = "|cff777777—|r",
+		listedSort = nil,
 		salesRatio = nil,
 		daysOfSupply = nil,
 		tierKey = "unknown",
@@ -7191,6 +7272,214 @@ function ns.EvaluateMarketDemand(listed, dailySold, sellable)
 		stateLabel = "|cff777777No market data — click Refresh AH|r",
 		demandScore = -1,
 	}
+
+	function ns.EvaluateMarketDemand(listed, dailySold, sellable)
+		if sellable == false then
+			return DEMAND_BOP
+		end
+
+		local hasSales = (type(dailySold) == "number" and dailySold > 0)
+		local hasListed = (type(listed) == "number")
+		local isListed = hasListed and (listed > 0) or nil
+		local listedYesNo, listedSort
+		if hasListed then
+			listedSort = listed
+			if listed == 0 then
+				listedYesNo = hasSales and "|cffffffffUNLISTED (0) *|r" or "|cffffffffUNLISTED (0)|r"
+			elseif listed == 1 and hasSales and dailySold >= 0.25 then
+				listedYesNo = "|cffffb833Yes (1) *|r"
+			else
+				listedYesNo = "|cff66ee66Yes (" .. tostring(listed) .. ")|r"
+			end
+		else
+			listedSort = nil
+			listedYesNo = "|cff777777—|r"
+		end
+
+		-- 1. Empty-Market Monopoly (0 listed on AH while buyers purchase daily!)
+		if hasListed and listed == 0 and hasSales then
+			return {
+				sellable = true,
+				isListed = false,
+				isUnlisted = true,
+				listedYesNo = listedYesNo,
+				listedSort = 0,
+				salesRatio = 999,
+				daysOfSupply = 0,
+				tierKey = "monopoly",
+				isHot = true,
+				isMonopoly = true,
+				heatBadge = "|cffffffffUNLISTED *|r",
+				heatShort = "|cffffffffUNLISTED|r",
+				ratioText = "|cffffffffUNLISTED (0)|r",
+				stateLabel = "|cffffffffUNLISTED — Empty AH (Set Market Price!)|r",
+				demandScore = 10000 + dailySold,
+			}
+		end
+
+		-- 2. Sole-Seller Monopoly (only 1 unit listed on AH with active daily sales!)
+		if hasListed and listed == 1 and hasSales and dailySold >= 0.25 then
+			local ratio = dailySold / 1
+			return {
+				sellable = true,
+				isListed = true,
+				listedYesNo = listedYesNo,
+				listedSort = 1,
+				salesRatio = ratio,
+				daysOfSupply = 1 / dailySold,
+				tierKey = "monopoly",
+				isHot = true,
+				isMonopoly = true,
+				heatBadge = "|cffffb833* Monopoly (1)|r",
+				heatShort = "|cffffb833* Sole (1)|r",
+				ratioText = string.format("|cffffb833%.2fx|r", ratio),
+				stateLabel = string.format("|cffffb833Monopoly — Only 1 Listed (%.2fx/day)|r", ratio),
+				demandScore = 9000 + ratio,
+			}
+		end
+
+		-- 3. Both Listed (>0) and DailySold (>=0) known -> exact Sales Ratio (dailySold / listed)
+		if hasListed and listed > 0 and type(dailySold) == "number" then
+			local ratio = dailySold / listed
+			local days = (dailySold > 0) and (listed / dailySold) or 9999
+			local fmtR = ratio >= 10 and string.format("%.1fx", ratio) or string.format("%.2fx", ratio)
+			if ratio >= 1.0 then
+				return {
+					sellable = true,
+					isListed = true,
+					listedYesNo = listedYesNo,
+					listedSort = listed,
+					salesRatio = ratio,
+					daysOfSupply = days,
+					tierKey = "high_turn",
+					isHot = true,
+					isMonopoly = false,
+					heatBadge = "|cffff5533Hot " .. fmtR .. "|r",
+					heatShort = "|cffff5533Hot (High Turn)|r",
+					ratioText = "|cffff6644" .. fmtR .. "|r",
+					stateLabel = string.format("|cffff6644Hot — High Turnaround (%.1fd supply)|r", days),
+					demandScore = 5000 + ratio,
+				}
+			elseif ratio >= 0.35 then
+				return {
+					sellable = true,
+					isListed = true,
+					listedYesNo = listedYesNo,
+					listedSort = listed,
+					salesRatio = ratio,
+					daysOfSupply = days,
+					tierKey = "favorable",
+					isHot = true,
+					isMonopoly = false,
+					heatBadge = "|cffff9933Hot " .. fmtR .. "|r",
+					heatShort = "|cffff9933Hot|r",
+					ratioText = "|cffffaa44" .. fmtR .. "|r",
+					stateLabel = string.format("|cffffaa44Hot Demand (%.1fd supply)|r", days),
+					demandScore = 3000 + ratio * 100,
+				}
+			elseif ratio >= 0.15 then
+				-- Includes 200 sales/day / 1,000 listed = 0.20x Favorable Ratio!
+				return {
+					sellable = true,
+					isListed = true,
+					listedYesNo = listedYesNo,
+					listedSort = listed,
+					salesRatio = ratio,
+					daysOfSupply = days,
+					tierKey = "favorable",
+					isHot = true,
+					isMonopoly = false,
+					heatBadge = "|cff44ee66Fav " .. fmtR .. "|r",
+					heatShort = "|cff44ee66Favorable|r",
+					ratioText = "|cff66ee66" .. fmtR .. "|r",
+					stateLabel = string.format("|cff44ee66Favorable Ratio (%.1fd supply)|r", days),
+					demandScore = 2000 + ratio * 100,
+				}
+			elseif ratio >= 0.05 then
+				return {
+					sellable = true,
+					isListed = true,
+					listedYesNo = listedYesNo,
+					listedSort = listed,
+					salesRatio = ratio,
+					daysOfSupply = days,
+					tierKey = "steady",
+					isHot = false,
+					isMonopoly = false,
+					heatBadge = "|cffeecc55Steady " .. fmtR .. "|r",
+					heatShort = "|cffeecc55Steady|r",
+					ratioText = "|cffeecc55" .. fmtR .. "|r",
+					stateLabel = string.format("|cffeecc55Steady Turnover (%.0fd supply)|r", days),
+					demandScore = 500 + ratio * 100,
+				}
+			else
+				return {
+					sellable = true,
+					isListed = true,
+					listedYesNo = listedYesNo,
+					listedSort = listed,
+					salesRatio = ratio,
+					daysOfSupply = days,
+					tierKey = "cold",
+					isHot = false,
+					isMonopoly = false,
+					heatBadge = "|cff66aaffCold " .. fmtR .. "|r",
+					heatShort = "|cff66aaffCold|r",
+					ratioText = "|cff66aaff" .. fmtR .. "|r",
+					stateLabel = dailySold > 0
+						and string.format("|cff66aaffCold — Oversupplied (%.0fd supply)|r", math.min(999, days))
+						or "|cff66aaffCold — Low Demand|r",
+					demandScore = ratio * 100,
+				}
+			end
+		end
+
+		-- 4. Unlisted (0 listed) with 0 / unknown regional sales
+		if hasListed and listed == 0 then
+			return DEMAND_UNLISTED_ZERO
+		end
+
+		-- 5. Only Snapshot dailySold known (server listings N/A)
+		if hasSales then
+			local hotReg = dailySold >= 15
+			return {
+				sellable = true,
+				isListed = nil,
+				listedYesNo = listedYesNo,
+				listedSort = nil,
+				salesRatio = nil,
+				daysOfSupply = nil,
+				tierKey = hotReg and "favorable" or (dailySold >= 2 and "steady" or "cold"),
+				isHot = hotReg,
+				isMonopoly = false,
+				heatBadge = hotReg and "|cff44ee66Active|r" or (dailySold >= 2 and "|cffeecc55Steady|r" or "|cff66aaffCold|r"),
+				heatShort = hotReg and "|cff44ee66Active|r" or (dailySold >= 2 and "|cffeecc55Steady|r" or "|cff66aaffCold|r"),
+				ratioText = "|cff777777—|r",
+				stateLabel = string.format("|cffbbbbbbSnapshot %.1f sold/day (scan AH for server stock)|r", dailySold),
+				demandScore = dailySold,
+			}
+		end
+
+		if not hasListed then
+			return DEMAND_UNKNOWN_NONE
+		end
+		return {
+			sellable = true,
+			isListed = isListed,
+			listedYesNo = listedYesNo,
+			listedSort = listedSort,
+			salesRatio = nil,
+			daysOfSupply = nil,
+			tierKey = "unknown",
+			isHot = false,
+			isMonopoly = false,
+			heatBadge = "|cff777777—|r",
+			heatShort = "|cff777777—|r",
+			ratioText = "|cff777777—|r",
+			stateLabel = "|cff777777No market data — click Refresh AH|r",
+			demandScore = -1,
+		}
+	end
 end
 
 function ns.MatchesDemandFilter(demand, filterKey)
@@ -8487,12 +8776,15 @@ end
 -- 3. All Recipes & Gathering Profitability Explorer Row Builder
 
 -- The third argument reuses the legacy builder's already evaluated filter inputs.
-local function buildRecipeRowImpl(recipe, opts, evaluated)
-	opts = opts or {}
-	evaluated = evaluated or {}
-	local profMap = evaluated.profMap or opts.profMap or ns.GetPlayerProfessions()
-	local repState = evaluated.repState or opts.repState or ns.GetMerchantReputation()
-	local counts = opts.ownedCounts or {}
+local buildRecipeRowImpl
+do
+	local EMPTY_RO = {}
+	buildRecipeRowImpl = function(recipe, opts, evaluated)
+		opts = opts or EMPTY_RO
+		evaluated = evaluated or EMPTY_RO
+		local profMap = evaluated.profMap or opts.profMap or ns.GetPlayerProfessions()
+		local repState = evaluated.repState or opts.repState or ns.GetMerchantReputation()
+		local counts = opts.ownedCounts or EMPTY_RO
 	local applyAHCut = opts.applyAHCut ~= false
 	local unlock = evaluated.unlock or ns.EvaluateUnlock(recipe.prof, recipe.skill, recipe.rep, recipe.favorCost, recipe, profMap, repState)
 	local sellable, bindReason = evaluated.sellable, evaluated.bindReason
@@ -8580,11 +8872,27 @@ local function buildRecipeRowImpl(recipe, opts, evaluated)
 		ownedCount = (recipe.outputItemID and counts[ns.ItemName(recipe.outputItemID)]) or counts[displayName] or 0,
 	}
 	return row
+	end
 end
 
 function ns.BuildRecipeRow(recipe, opts, evaluated)
-	local safeOpts = (readable(opts) and type(opts) == "table") and opts or {}
+	local safeOpts = (readable(opts) and type(opts) == "table") and opts or nil
 	local safeEval = (readable(evaluated) and type(evaluated) == "table") and evaluated or nil
+	local ec = ns._evalCache
+	if evalDepth > 0 and ec and ec.epoch == ns.priceCacheEpoch then
+		local needsOptPush = safeOpts ~= nil
+			and evalOptStack[#evalOptStack] ~= safeOpts
+			and (safeOpts.craftableAllChars ~= nil or safeOpts.knownRecipesOnly ~= nil or safeOpts.unlockFilter ~= nil)
+		if not needsOptPush then
+			return buildRecipeRowImpl(recipe, safeOpts, safeEval)
+		end
+		local evalTok = ns.PushEvalOpts(safeOpts)
+		local ok, row = pcall(buildRecipeRowImpl, recipe, safeOpts, safeEval)
+		ns.PopEvalOpts(evalTok)
+		if not ok then error(row, 0) end
+		return row
+	end
+	safeOpts = safeOpts or {}
 	local parentDepth = evalDepth
 	local evalTok = nil
 	local ok, row = pcall(function()

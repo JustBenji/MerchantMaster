@@ -706,3 +706,32 @@ do
     assertDetailParity(brokenID, { period = "all", char = char }, "Green Lens")
     assertDetailParity(101, { period = "all" }, "Item 101")
 end
+
+-- R2 regressions: bounded k.unexplained no double-count, AvgProfit GetPriceSource, FindPendingServices memo
+do
+    local adjChar = "Normal-Horde-Forever-AdjOnly"
+    local adjDay = S.DayKey(now - 2 * 86400)
+    S.db.dayStats[adjDay] = S.db.dayStats[adjDay] or {}
+    S.db.dayStats[adjDay][adjChar] = { profitDelta = 0, salesGross = 0, buySpent = 0, depLost = 0, adjustTotal = 7777 }
+    S.db.roll[adjDay] = nil
+    M.Invalidate()
+    local ov30 = M.Compute("overview", { char = adjChar, period = "30d", knownCostOnly = false })
+    check(ov30.kpis.unexplained == 7777,
+        "bounded 30d overview counts adjust-only day k.unexplained once (got " .. tostring(ov30.kpis.unexplained) .. ")")
+    local ovAll = M.Compute("overview", { char = adjChar, period = "all", knownCostOnly = false })
+    check(ovAll.kpis.unexplained == 7777,
+        "all-time overview counts adjust-only day k.unexplained once (got " .. tostring(ovAll.kpis.unexplained) .. ")")
+
+    local st101 = M.GetItemStats(101, { char = "all", econ = "Normal-Horde", period = "all" })
+    local avgProf = M.GetPriceSource("AvgProfit", 101, { char = "all", econ = "Normal-Horde", period = "all" })
+    check(st101 and st101.avgProfit ~= nil and avgProf == st101.avgProfit,
+        "Model.GetPriceSource('AvgProfit') resolves avgProfit field")
+
+    local ps1 = M.FindPendingServices()
+    local ps2 = M.FindPendingServices()
+    check(ps1 == ps2, "Model.FindPendingServices memoizes default call on Store.version")
+    S.version = (S.version or 1) + 1
+    local ps3 = M.FindPendingServices()
+    check(ps3 ~= ps1, "Model.FindPendingServices invalidates when Store.version advances")
+    print("PASS: R2 model regressions (unexplained, AvgProfit, FindPendingServices memo)")
+end

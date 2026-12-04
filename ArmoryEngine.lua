@@ -3148,7 +3148,7 @@ local function collapseOneAHFields(idxState, vKey, iid, rawIlvl, sfx, price, isL
 		list[#list + 1] = item
 		idxState.variantCountByItem[iid] = (idxState.variantCountByItem[iid] or 0) + 1
 		existing = item
-	elseif price < existing.price or (price == existing.price and isLive and not existing.isLive) then
+	elseif (isLive and not existing.isLive) or (isLive == existing.isLive and price < existing.price) then
 		existing.key = vKey
 		existing.price = price
 		existing.isLive = isLive
@@ -3158,7 +3158,7 @@ local function collapseOneAHFields(idxState, vKey, iid, rawIlvl, sfx, price, isL
 
 	if sfx == 0 then
 		local prev = idxState.minAHByBaseItem[iid]
-		if not prev or price < prev.price or (price == prev.price and isLive and not prev.isLive) then
+		if not prev or (existing.isLive and not prev.isLive) or (existing.isLive == prev.isLive and existing.price < prev.price) then
 			idxState.minAHByBaseItem[iid] = existing
 		end
 	else
@@ -3166,7 +3166,7 @@ local function collapseOneAHFields(idxState, vKey, iid, rawIlvl, sfx, price, isL
 		sfxStr = sfxStr or tostring(sfx)
 		local isKey = iidStr .. ":" .. sfxStr
 		local prevIS = idxState.ahByItemSuffix[isKey]
-		if not prevIS or price < prevIS.price or (price == prevIS.price and isLive and not prevIS.isLive) then
+		if not prevIS or (existing.isLive and not prevIS.isLive) or (existing.isLive == prevIS.isLive and existing.price < prevIS.price) then
 			idxState.ahByItemSuffix[isKey] = existing
 		end
 	end
@@ -3224,7 +3224,7 @@ local function collapseOneRawAHEntry(idxState, vKey, raw, completeSeq)
 	end
 	rawIlvl = (type(rawIlvl) == "number" and rawIlvl > 0) and math_floor(rawIlvl) or 0
 	sfx = (type(sfx) == "number" and sfx == sfx) and math_floor(sfx) or 0
-	local isLive = ((type(seenSeq) == "number" and seenSeq or 0) >= (completeSeq or 0))
+	local isLive = ((type(seenSeq) == "number" and seenSeq or 0) == (completeSeq or 0))
 	collapseOneAHFields(idxState, vKey, iid, rawIlvl, sfx, price, isLive, rec)
 end
 
@@ -4654,8 +4654,9 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 	local cacheBucket = nil
 	local modeCacheKey = nil
 	local canUseModeCache = (srcCount >= 64 and (mode == "bis" or mode == "upgrades" or mode == "cheap"))
-	local isUnfilteredBase = (not hasSlotFilter and not hasLvFilter and isAllSource and not upgradesOnly and not hasNeedle)
+	local isUnfilteredBase = (not hasSlotFilter and isAllSource and not hasNeedle)
 	local cacheHit = nil
+	local exactCacheHit = false
 
 	if canUseModeCache then
 		cacheBucket = filterSortCache[srcRows]
@@ -4669,6 +4670,7 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 				first = srcRows[1],
 				last = srcRows[srcCount],
 				equipDeltaEpoch = deltaEpoch,
+				count = 0,
 				byKey = {},
 			}
 			filterSortCache[srcRows] = cacheBucket
@@ -4684,15 +4686,34 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 				.. ":" .. buildIDSetDigest(ownedItemIDs)
 		end
 		local sortSig = sortCol .. ":" .. (sortAsc and "1" or "0") .. ":" .. ((mode == "bis" and bisWeightMode ~= "pure") and "w" or "p")
+		local lvUpSig = (upgradesOnly and "1" or "0") .. ":" .. tostring(minLv or "") .. ":" .. tostring(maxLv or "")
+		local supersetCacheKey = nil
 		if mode == "bis" then
-			modeCacheKey = "bis|" .. tostring(isCasterSchoolEff) .. "|" .. wearSig .. "|" .. sortSig
+			local prefix = "bis|" .. tostring(isCasterSchoolEff) .. "|" .. wearSig .. "|"
+			modeCacheKey = prefix .. lvUpSig .. "|" .. sortSig
+			if upgradesOnly or hasLvFilter then
+				supersetCacheKey = prefix .. "0::|" .. sortSig
+			end
 		elseif mode == "upgrades" and isAllSource and not hasNeedle then
-			modeCacheKey = "upg|" .. tostring(effSchool == "tank") .. "|" .. tostring(isCasterSchoolEff) .. "|" .. wearSig .. "|" .. sortSig
+			local prefix = "upg|" .. tostring(effSchool == "tank") .. "|" .. tostring(isCasterSchoolEff) .. "|" .. wearSig .. "|"
+			modeCacheKey = prefix .. lvUpSig .. "|" .. sortSig
+			if upgradesOnly or hasLvFilter then
+				supersetCacheKey = prefix .. "0::|" .. sortSig
+			end
 		elseif mode == "cheap" then
-			modeCacheKey = "chp|" .. tostring(cheapMax) .. "|" .. wearSig .. "|" .. sortSig
+			local prefix = "chp|" .. tostring(cheapMax) .. "|" .. wearSig .. "|"
+			modeCacheKey = prefix .. lvUpSig .. "|" .. sortSig
+			if upgradesOnly or hasLvFilter then
+				supersetCacheKey = prefix .. "0::|" .. sortSig
+			end
 		end
 		if modeCacheKey then
 			cacheHit = cacheBucket.byKey[modeCacheKey]
+			if cacheHit then
+				exactCacheHit = true
+			elseif supersetCacheKey then
+				cacheHit = cacheBucket.byKey[supersetCacheKey]
+			end
 		end
 	end
 
@@ -4704,7 +4725,7 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 
 	if cacheHit then
 		local cRows = cacheHit.rows
-		if isUnfilteredBase then
+		if exactCacheHit and isUnfilteredBase then
 			for i = 1, #cRows do
 				out[i] = cRows[i]
 			end
@@ -4734,7 +4755,7 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 					pass = false
 				end
 			end
-			if pass and hasLvFilter then
+			if pass and not exactCacheHit and hasLvFilter then
 				local rlv = effectiveReqLevel(row)
 				if minLv and rlv < minLv then pass = false end
 				if maxLv and rlv > maxLv then pass = false end
@@ -4742,7 +4763,7 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 			if pass and not isAllSource and not matchesSourceFilter(row, sourceFilter) then
 				pass = false
 			end
-			if pass and upgradesOnly and (row.delta or 0) <= 0 then
+			if pass and not exactCacheHit and upgradesOnly and (row.delta or 0) <= 0 then
 				pass = false
 			end
 			if pass and slotFilter == 17 then
@@ -4766,6 +4787,25 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 				local tp = row.totalPower or 0
 				if tp > bestPower then bestPower = tp end
 			end
+		end
+		if not exactCacheHit and isUnfilteredBase and cacheBucket and modeCacheKey then
+			cacheBucket.count = (cacheBucket.count or 0) + 1
+			if cacheBucket.count > 24 then
+				cacheBucket.byKey = {}
+				cacheBucket.count = 1
+			end
+			local cachedCopy = {}
+			for i = 1, #out do
+				cachedCopy[i] = out[i]
+			end
+			cacheBucket.byKey[modeCacheKey] = {
+				rows = cachedCopy,
+				total = #out,
+				upgradesCount = upgradesCount,
+				pricedCount = pricedCount,
+				bestDelta = bestDelta or 0,
+				bestPower = bestPower,
+			}
 		end
 		return out, {
 			total = #out,
@@ -5088,6 +5128,11 @@ function ArmoryEngine.FilterAndSort(catalogRows, filterOpts, sortOpts)
 	end
 
 	if cacheBucket and modeCacheKey and isUnfilteredBase then
+		cacheBucket.count = (cacheBucket.count or 0) + 1
+		if cacheBucket.count > 24 then
+			cacheBucket.byKey = {}
+			cacheBucket.count = 1
+		end
 		local cachedCopy = {}
 		for i = 1, #out do
 			cachedCopy[i] = out[i]

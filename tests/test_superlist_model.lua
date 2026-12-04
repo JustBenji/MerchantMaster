@@ -483,5 +483,69 @@ do
         local hit3 = ns.SuperListModel.FilterSort({ metaRow }, { search = "quartermaster miranda" }, { key = "name", ascending = true })
         check(#hit2 == 1 and #hit3 == 1, "_searchBlob refreshes after PatchMeta-style mutations to repFactionName/craftAbility")
     end
+
+    -- R2 regressions: yieldable mergesort parity, VC/DC sellable copy & _vc/_dc search blob invalidation
+    do
+        local synth = {}
+        for i = 1, 320 do
+            synth[i] = {
+                key = "k" .. tostring(i),
+                name = "Recipe " .. tostring(400 - i),
+                prof = (i % 2 == 0) and "alchemy" or "tailoring",
+                skillupSort = (i % 5 == 0) and nil or ((i * 37) % 300),
+                profit = (i % 7 == 0) and nil or ((i * 53) % 1000 - 400),
+                sourceBucket = "trainer",
+            }
+        end
+        local yieldCount = 0
+        local syncSorted = ns.SuperListModel.FilterSort(synth, {}, { key = "skillupSort", ascending = true }, { values = {}, profs = {}, names = {}, keys = {} })
+        local yieldSorted = ns.SuperListModel.FilterSort(synth, {}, { key = "skillupSort", ascending = true }, { values = {}, profs = {}, names = {}, keys = {} }, function() yieldCount = yieldCount + 1 end)
+        check(yieldCount > 0 and #syncSorted == #yieldSorted, "Model.FilterSort yieldable mergesort runs and yields on >256 rows")
+        local sameOrder = true
+        for i = 1, #syncSorted do
+            if syncSorted[i] ~= yieldSorted[i] then sameOrder = false; break end
+        end
+        check(sameOrder, "Model.FilterSort yieldable mergesort matches table.sort order on mixed numeric/nil skillupSort")
+
+        local vcRow = {
+            key = "vc-meta-1", name = "Vendor Craft", prof = "cooking", avgProfit = 500,
+            sourceBucket = "vendor", sourceLabel = "Vendor", repLabel = "", repFactionName = "",
+            craftAbility = { howDetail = "Unlearned" }, recipe = { name = "Vendor Craft", prof = "cooking" },
+        }
+        check(#ns.VendorCrafterModel.FilterSort({ vcRow }, { search = "thorium brotherhood" }, { key = "avgProfit", ascending = false }) == 0,
+            "VC initial _vcSearchBlob misses unpatched faction")
+        vcRow.repFactionName = "Thorium Brotherhood"
+        vcRow.craftAbility = { howDetail = "Buy from Lokhtos" }
+        check(#ns.VendorCrafterModel.FilterSort({ vcRow }, { search = "thorium brotherhood" }, { key = "avgProfit", ascending = false }) == 1
+            and #ns.VendorCrafterModel.FilterSort({ vcRow }, { search = "lokhtos" }, { key = "avgProfit", ascending = false }) == 1,
+            "VC _vcSearchBlob invalidates on repFactionName/craftAbility metadata updates")
+
+        local dcRow = {
+            key = "dc-meta-1", name = "DE Craft", prof = "tailoring", avgProfit = 500, deEligible = true,
+            deSummary = "Strange Dust", sourceBucket = "trainer", sourceLabel = "Trainer",
+            repLabel = "", repFactionName = "", craftAbility = { howDetail = "Trainer" },
+            recipe = { name = "DE Craft", prof = "tailoring" },
+        }
+        check(#ns.DisenchantCrafterModel.FilterSort({ dcRow }, { search = "cenarion circle" }, { key = "avgProfit", ascending = false }) == 0,
+            "DC initial _dcSearchBlob misses unpatched faction")
+        dcRow.repFactionName = "Cenarion Circle"
+        dcRow.deSummary = "Greater Eternal Essence"
+        check(#ns.DisenchantCrafterModel.FilterSort({ dcRow }, { search = "cenarion circle" }, { key = "avgProfit", ascending = false }) == 1
+            and #ns.DisenchantCrafterModel.FilterSort({ dcRow }, { search = "greater eternal essence" }, { key = "avgProfit", ascending = false }) == 1,
+            "DC _dcSearchBlob invalidates on repFactionName/deSummary metadata updates")
+
+        local origSell = ns.GetVendorSellPrice
+        ns.GetVendorSellPrice = function() return 999999 end
+        local evVC
+        for _, ce in ipairs(ns.RecipeStats.GetCatalog()) do
+            local r = ce and ce.recipe
+            if r and not r.isEnchant and r.outputItemID and type(r.reagents) == "table" and #r.reagents > 0 then
+                evVC = ns.VendorCrafterModel.EvaluateRecipe(r, { profMap = {}, repState = { standing = 4 } })
+                if evVC then break end
+            end
+        end
+        ns.GetVendorSellPrice = origSell
+        check(evVC ~= nil and type(evVC.sellable) == "boolean", "VendorCrafterModel COPY_FIELDS preserves sellable boolean")
+    end
 end
 print("WP3 model: " .. checks .. " assertions, 0 failures")

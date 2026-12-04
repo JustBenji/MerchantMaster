@@ -15,7 +15,8 @@ local uiCache = {
     appleRoot = 'Interface\\AddOns\\' .. tostring(ADDON or 'MerchantMaster') .. '\\Assets\\apple\\',
     NUMERIC_SORT_KEYS = {
         ownedOutputQty = true, buyCostCopper = true, craftCost = true, unitAH = true, salesPerDay = true,
-        turnoverPerDay = true, demandSort = true, profit = true, requiredSkill = true, bisSort = true, listed = true,
+        turnoverPerDay = true, demandSort = true, profit = true, requiredSkill = true, skillupSort = true,
+        bisSort = true, listed = true,
         canCraftSort = true, marginPct = true, ownedScrollQty = true, numMade = true,
         knownSort = true, goodScore = true, repSort = true, cdSort = true,
     },
@@ -127,7 +128,7 @@ function uiCache.makeLRUKey(sig, metaEpoch, fKey)
 end
 function uiCache.safeSetMinWidth(setMinFn, minimum, pad)
     if type(setMinFn) ~= 'function' then return end
-    local reqMin = (tonumber(minimum) or 0) + (tonumber(pad) or 0)
+    local reqMin = math.min(1320, (tonumber(minimum) or 0) + (tonumber(pad) or 0))
     local uiW = _G.UIParent and _G.UIParent.GetWidth and _G.UIParent:GetWidth()
     if type(uiW) == 'number' and uiW > 0 and uiW < reqMin + 24 then
         reqMin = math.max(960, math.floor(uiW - 24))
@@ -539,8 +540,19 @@ do
             local targetH = hasBadge and 5 or 6
             if hs._height ~= targetH then
                 hs._height = targetH
-                hs._laidOutWidth = nil
                 if frameObj and frameObj.SetHeight then frameObj:SetHeight(targetH) end
+                if hs._laidOutWidth ~= nil then
+                    local segs = hs.segments
+                    if type(segs) == 'table' then
+                        for h = 0, 23 do
+                            local seg = segs[h]
+                            if seg and seg.SetHeight then seg:SetHeight(targetH) end
+                        end
+                    end
+                    if hs.nowTick and hs.nowTick.SetHeight then
+                        hs.nowTick:SetHeight(targetH + 2)
+                    end
+                end
             end
             local modeKey = hasBadge and 'split' or 'center'
             if cell._heatLayoutMode ~= modeKey then
@@ -2197,11 +2209,14 @@ local function present(sourceRows, warmTotal)
         craftableFilter=db.craftableFilter,demandFilter=db.demandFilter,itemCategory=db.superListItemCategory or 'all',bisOnly=db.bisOnly,
         skillMin=db.superListSkillMin,skillMax=db.superListSkillMax}
     local sort={key=aliases[col] or col,ascending=asc}
-    local sortWorkspace={values={},profs={},names={},keys={},keepEntries=true}
+    local sortWorkspace=uiCache.sortWorkspace
+    if not sortWorkspace then
+        sortWorkspace={values={},profs={},names={},keys={},mergeBuf={}}
+        uiCache.sortWorkspace=sortWorkspace
+    end
     local deadline
     local function yieldBudget() if clockMS()>=deadline then coroutine.yield() end end
     local job=coroutine.create(function()
-        local runs={}
         while repairPatch do
             yieldBudget()
             local done,_,needFull=ns.RecipeStats.RepairSlice(repairPatch,evaluation,8,math.max(0.1,deadline-clockMS()))
@@ -2237,34 +2252,8 @@ local function present(sourceRows, warmTotal)
             yieldBudget()
         end
         measureRowsOnce(dataRows,yieldBudget)
-        for first=1,#dataRows,96 do
-            local block={}
-            for i=first,math.min(first+95,#dataRows) do
-                if i>first and (i-first)%24==0 then yieldBudget() end
-                block[#block+1]=dataRows[i]
-            end
-            yieldBudget()
-            runs[#runs+1]=ns.SuperListModel.FilterSort(block,filters,sort,sortWorkspace)
-            yieldBudget()
-        end
-        while #runs>1 do
-            local nextRuns={}
-            for i=1,#runs,2 do
-                local a,b=runs[i],runs[i+1]
-                if not b then nextRuns[#nextRuns+1]=a else
-                    local merged,ai,bi={},1,1
-                    while ai<=#a or bi<=#b do
-                        if bi>#b or (ai<=#a and uiCache.compareRows(a[ai],b[bi],sort,sortWorkspace)) then merged[#merged+1]=a[ai]; ai=ai+1
-                        else merged[#merged+1]=b[bi]; bi=bi+1 end
-                        if (#merged)%24==0 then yieldBudget() end
-                    end
-                    nextRuns[#nextRuns+1]=merged
-                end
-                yieldBudget()
-            end
-            runs=nextRuns
-        end
-        return runs[1] or {}
+        yieldBudget()
+        return ns.SuperListModel.FilterSort(dataRows,filters,sort,sortWorkspace,yieldBudget)
     end)
     local function step()
         if not current() then clearInFlight(); return end
@@ -2427,40 +2416,17 @@ function uiCache.prewarmPresentation(context)
         craftableFilter=db.craftableFilter,demandFilter=db.demandFilter,itemCategory=db.superListItemCategory or 'all',bisOnly=db.bisOnly,
         skillMin=db.superListSkillMin,skillMax=db.superListSkillMax}
     local sort={key=aliases[col] or col,ascending=asc}
-    local sortWorkspace={values={},profs={},names={},keys={},keepEntries=true}
+    local sortWorkspace=uiCache.sortWorkspace
+    if not sortWorkspace then
+        sortWorkspace={values={},profs={},names={},keys={},mergeBuf={}}
+        uiCache.sortWorkspace=sortWorkspace
+    end
     local deadline
     local function yieldBudget() if clockMS()>=deadline then coroutine.yield() end end
     local job=coroutine.create(function()
-        local runs={}
         measureRowsOnce(dataRows,yieldBudget)
-        for first=1,#dataRows,96 do
-            local block={}
-            for i=first,math.min(first+95,#dataRows) do
-                if i>first and (i-first)%24==0 then yieldBudget() end
-                block[#block+1]=dataRows[i]
-            end
-            yieldBudget()
-            runs[#runs+1]=ns.SuperListModel.FilterSort(block,filters,sort,sortWorkspace)
-            yieldBudget()
-        end
-        while #runs>1 do
-            local nextRuns={}
-            for i=1,#runs,2 do
-                local a,b=runs[i],runs[i+1]
-                if not b then nextRuns[#nextRuns+1]=a else
-                    local merged,ai,bi={},1,1
-                    while ai<=#a or bi<=#b do
-                        if bi>#b or (ai<=#a and uiCache.compareRows(a[ai],b[bi],sort,sortWorkspace)) then merged[#merged+1]=a[ai]; ai=ai+1
-                        else merged[#merged+1]=b[bi]; bi=bi+1 end
-                        if (#merged)%24==0 then yieldBudget() end
-                    end
-                    nextRuns[#nextRuns+1]=merged
-                end
-                yieldBudget()
-            end
-            runs=nextRuns
-        end
-        return runs[1] or {}
+        yieldBudget()
+        return ns.SuperListModel.FilterSort(dataRows,filters,sort,sortWorkspace,yieldBudget)
     end)
     local function step()
         if not preCurrent() then return end
@@ -2630,7 +2596,25 @@ local function updateProfPills(activeProf)
 end
 function provider.RepaintShoppingQty()
     if tbl and tbl.scrollBox and tbl.scrollBox.ForEachFrame then
-        tbl.scrollBox:ForEachFrame(paintSelection)
+        local pal=getThemePalette()
+        tbl.scrollBox:ForEachFrame(function(r)
+            if r.data and r.cells then
+                local nameCell=r.cellGroup and r.cellGroup.cellsByKey and r.cellGroup.cellsByKey.name
+                if nameCell and nameCell.fs then
+                    local vals=cellValues(r.data)
+                    local txt=vals and vals.name
+                    if nameCell._lastText~=txt or nameCell._textPalette~=pal then
+                        nameCell._lastText,nameCell._textPalette=txt,pal
+                        if nameCell.fs._mmThemedText then
+                            nameCell.fs:SetText(txt,true)
+                        else
+                            nameCell.fs:SetText(txt)
+                        end
+                    end
+                end
+            end
+            paintSelection(r)
+        end)
     end
 end
 function provider.RepaintVisible()
@@ -6152,7 +6136,11 @@ initQuickLook()
 function provider.Layout(width,height,deferScrollRefresh)
     if not view then return end
     local minimum=4
-    for _,col in ipairs(tbl.columns) do minimum=minimum+(col.minWidth or col.width)+5 end
+    for _,col in ipairs(tbl.columns) do
+        if not col._baseMinW then col._baseMinW=col.minWidth or col.width end
+        col.minWidth=col._baseMinW
+        minimum=minimum+col.minWidth+5
+    end
     if active() and host.setMinimumWidth then
         uiCache.safeSetMinWidth(host.setMinimumWidth, minimum, host.windowPadding or 0)
     end
@@ -6165,7 +6153,13 @@ function provider.Layout(width,height,deferScrollRefresh)
         uiCache.layoutSuperListHeader(w)
     end
     local hdrW=(tbl.headerBar and tbl.headerBar.GetWidth and tbl.headerBar:GetWidth()) or 0
-    ns.Window.LayoutTable(tbl,math.max(hdrW,w-24),1,deferScrollRefresh)
+    local tblW=math.max(hdrW,w-24)
+    if tbl.scrollBox and tbl.scrollBox.GetWidth then
+        local sbW=tbl.scrollBox:GetWidth()
+        if type(sbW)=='number' and sbW>=400 then tblW=math.min(tblW,sbW) end
+    end
+    uiCache.squeezeNarrowColumns(tbl.columns,tblW,minimum)
+    ns.Window.LayoutTable(tbl,tblW,1,deferScrollRefresh)
     if tbl and tbl.scrollBox and tbl.scrollBox.ForEachFrame then
         local demandW
         for _,col in ipairs(tbl.columns or {}) do
@@ -7044,15 +7038,20 @@ do
                     end
                 end
             end
+            local sr, sg, sb, sa
             if pal then
                 if qty > 0 and pal.accentGreen then
-                    r.stripe:SetColorTexture(pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], isLight and 0.10 or 0.14)
+                    sr, sg, sb, sa = pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], isLight and 0.10 or 0.14
                 elseif pal.accentBlue then
-                    r.stripe:SetColorTexture(pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3], isLight and 0.05 or 0.07)
+                    sr, sg, sb, sa = pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3], isLight and 0.05 or 0.07
                 end
             else
-                if qty > 0 then r.stripe:SetColorTexture(0.188, 0.820, 0.345, 0.14)
-                else r.stripe:SetColorTexture(0.00, 0.569, 1.0, 0.07) end
+                if qty > 0 then sr, sg, sb, sa = 0.188, 0.820, 0.345, 0.14
+                else sr, sg, sb, sa = 0.00, 0.569, 1.0, 0.07 end
+            end
+            if sr and (r._stripeR ~= sr or r._stripeG ~= sg or r._stripeB ~= sb or r._stripeA ~= sa) then
+                r._stripeR, r._stripeG, r._stripeB, r._stripeA = sr, sg, sb, sa
+                r.stripe:SetColorTexture(sr, sg, sb, sa)
             end
         else
             if r.shiftStepper and r.shiftStepper.Hide then r.shiftStepper:Hide() end
@@ -7062,14 +7061,19 @@ do
                     if c and c.SetShown then c:SetShown(true) end
                 end
             end
+            local sr, sg, sb, sa
             if pal then
                 if isSel and pal.accentBlue then
-                    r.stripe:SetColorTexture(pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3], 0.16)
+                    sr, sg, sb, sa = pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3], 0.16
                 else
-                    r.stripe:SetColorTexture(0, 0, 0, 0)
+                    sr, sg, sb, sa = 0, 0, 0, 0
                 end
             else
-                r.stripe:SetColorTexture(0.00, 0.569, 1.0, isSel and 0.16 or 0)
+                sr, sg, sb, sa = 0.00, 0.569, 1.0, isSel and 0.16 or 0
+            end
+            if r._stripeR ~= sr or r._stripeG ~= sg or r._stripeB ~= sb or r._stripeA ~= sa then
+                r._stripeR, r._stripeG, r._stripeB, r._stripeA = sr, sg, sb, sa
+                r.stripe:SetColorTexture(sr, sg, sb, sa)
             end
         end
         if type(r.sep) == 'table' then
@@ -7080,7 +7084,11 @@ do
                 r.sep:SetPoint('BOTTOMRIGHT', r, 'BOTTOMRIGHT', -16, 0)
             end
             if pal and type(r.sep.SetColorTexture) == 'function' and pal.separator then
-                r.sep:SetColorTexture(pal.separator[1], pal.separator[2], pal.separator[3], (pal.separator[4] or 0.45) * 0.45)
+                local er, eg, eb, ea = pal.separator[1], pal.separator[2], pal.separator[3], (pal.separator[4] or 0.45) * 0.45
+                if r._sepR ~= er or r._sepG ~= eg or r._sepB ~= eb or r._sepA ~= ea then
+                    r._sepR, r._sepG, r._sepB, r._sepA = er, eg, eb, ea
+                    r.sep:SetColorTexture(er, eg, eb, ea)
+                end
             end
         end
     end
@@ -8628,65 +8636,15 @@ do
     end
 
     function H.createFilterSortJob(dataRows, filters, sort, yieldBudget)
-        local sortWorkspace = { values = {}, profs = {}, names = {}, keys = {}, keepEntries = true }
-        local isNumeric = C.VC_NUMERIC_KEYS[sort.key or 'avgProfit'] == true
-        local ascending = sort.ascending == true
-        local function before(a, b)
-            local av, bv = sortWorkspace.values[a], sortWorkspace.values[b]
-            if isNumeric then
-                if av == false and bv ~= false then return false end
-                if av ~= false and bv == false then return true end
-                if av ~= false and av ~= bv then
-                    if ascending then return av < bv else return av > bv end
-                end
-            else
-                if av ~= bv then
-                    if ascending then return av < bv else return av > bv end
-                end
-            end
-            local ap, bp = sortWorkspace.profs[a], sortWorkspace.profs[b]
-            if ap ~= bp then return ap < bp end
-            local an, bn = sortWorkspace.names[a], sortWorkspace.names[b]
-            if an ~= bn then return an < bn end
-            return sortWorkspace.keys[a] < sortWorkspace.keys[b]
+        local sortWorkspace = S.sortWorkspace
+        if not sortWorkspace then
+            sortWorkspace = { values = {}, profs = {}, names = {}, keys = {}, mergeBuf = {} }
+            S.sortWorkspace = sortWorkspace
         end
         return coroutine.create(function()
-            local runs = {}
             local vcModel = ns[spec.modelName]
             if not (vcModel and vcModel.FilterSort) then return {} end
-            for first = 1, #dataRows, 96 do
-                local block = {}
-                for i = first, math.min(first + 95, #dataRows) do
-                    if i > first and (i - first) % 24 == 0 then yieldBudget() end
-                    block[#block + 1] = dataRows[i]
-                end
-                yieldBudget()
-                runs[#runs + 1] = vcModel.FilterSort(block, filters, sort, sortWorkspace)
-                yieldBudget()
-            end
-            while #runs > 1 do
-                local nextRuns = {}
-                for i = 1, #runs, 2 do
-                    local a, b = runs[i], runs[i + 1]
-                    if not b then
-                        nextRuns[#nextRuns + 1] = a
-                    else
-                        local merged, ai, bi = {}, 1, 1
-                        while ai <= #a or bi <= #b do
-                            if bi > #b or (ai <= #a and before(a[ai], b[bi])) then
-                                merged[#merged + 1] = a[ai]; ai = ai + 1
-                            else
-                                merged[#merged + 1] = b[bi]; bi = bi + 1
-                            end
-                            if (#merged) % 24 == 0 then yieldBudget() end
-                        end
-                        nextRuns[#nextRuns + 1] = merged
-                    end
-                    yieldBudget()
-                end
-                runs = nextRuns
-            end
-            return runs[1] or {}
+            return vcModel.FilterSort(dataRows, filters, sort, sortWorkspace, yieldBudget)
         end)
     end
 
@@ -8765,11 +8723,18 @@ do
                 if not laidOut then
                     laidOut = true
                     local width = (S.host and S.host.parent and S.host.parent:GetWidth()) or S.view:GetWidth()
-                    S.boundWidth = width
-                    vcProvider.Layout(width, nil, true)
+                    local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+                    local needsLayout = (S.boundWidth ~= width) or (S.tbl._layoutDirty == true) or (S.boundCurRev ~= curRev)
+                    if needsLayout then
+                        S.boundWidth = width
+                        S.boundCurRev = curRev
+                        vcProvider.Layout(width, nil, true)
+                        S.tbl._layoutDirty = false
+                        S.tbl.updateHeaders()
+                        H.laterGuarded(commit)
+                        return
+                    end
                     S.tbl.updateHeaders()
-                    H.laterGuarded(commit)
-                    return
                 end
                 if #S.prepared < target then
                     local started = clockMS()
@@ -8783,14 +8748,21 @@ do
                 local preTarget = math.min(#result, needed)
                 if preIdx < preTarget then
                     local started = clockMS()
-                    for _ = 1, 12 do
+                    local missCount, stepCount = 0, 0
+                    while preIdx < preTarget do
                         preIdx = preIdx + 1
+                        stepCount = stepCount + 1
                         local row = result[preIdx]
+                        local hadCache = S.cellValueCache[row] ~= nil
                         preformatted[row] = H.cellValues(row)
-                        if preIdx >= preTarget or (clockMS() - started) >= 1.2 then break end
+                        if not hadCache then missCount = missCount + 1 end
+                        if preIdx >= preTarget then break end
+                        if missCount >= 4 or stepCount >= 32 or (clockMS() - started) >= 0.9 then break end
                     end
-                    H.laterGuarded(commit)
-                    return
+                    if preIdx < preTarget or missCount > 0 or (clockMS() - started) >= 0.4 then
+                        H.laterGuarded(commit)
+                        return
+                    end
                 end
                 if not isCurrent() then clearInFlight(); return end
                 clearInFlight()
@@ -9060,7 +9032,25 @@ do
 
     function vcProvider.RepaintShoppingQty()
         if S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame then
-            S.tbl.scrollBox:ForEachFrame(H.paintSelection)
+            local pal = getThemePalette()
+            S.tbl.scrollBox:ForEachFrame(function(r)
+                if r.data and r.cells then
+                    local nameCell = r.cellGroup and r.cellGroup.cellsByKey and r.cellGroup.cellsByKey.name
+                    if nameCell and nameCell.fs then
+                        local vals = H.cellValues(r.data)
+                        local txt = vals and vals.name
+                        if nameCell._lastText ~= txt or nameCell._textPalette ~= pal then
+                            nameCell._lastText, nameCell._textPalette = txt, pal
+                            if nameCell.fs._mmThemedText then
+                                nameCell.fs:SetText(txt, true)
+                            else
+                                nameCell.fs:SetText(txt)
+                            end
+                        end
+                    end
+                end
+                H.paintSelection(r)
+            end)
         end
     end
 
@@ -9465,6 +9455,10 @@ do
         end
         local hdrW = (S.tbl.headerBar and S.tbl.headerBar.GetWidth and S.tbl.headerBar:GetWidth()) or 0
         local tblW = math.max(hdrW, w - 24)
+        if S.tbl.scrollBox and S.tbl.scrollBox.GetWidth then
+            local sbW = S.tbl.scrollBox:GetWidth()
+            if type(sbW) == 'number' and sbW >= 400 then tblW = math.min(tblW, sbW) end
+        end
         uiCache.squeezeNarrowColumns(S.tbl.columns, tblW, minimum)
         ns.Window.LayoutTable(S.tbl, tblW, 1, deferScrollRefresh)
         local quickLook = ns.SuperList and ns.SuperList.GetQuickLookFrame and ns.SuperList.GetQuickLookFrame()
@@ -10894,13 +10888,6 @@ do
           hint = 'Click to open the Wowhead item link popup.' },
     }
 
-    C.NUMERIC_KEYS = {
-        ownedQty = true, listed = true, goodScore = true, unitAH = true,
-        vendorSell = true, salesPerDay = true, turnoverPerDay = true, demandSort = true,
-        usedInCount = true, marketValue = true, craftCost = true, profit = true,
-        requiredSkill = true,
-    }
-
     C.FALLBACK = {
         text = { 1, 1, 1 },
         muted = { 0.6, 0.6, 0.6 },
@@ -11396,7 +11383,7 @@ do
             values.profit = '-'
         end
         values.requiredSkill = number(data.requiredSkill) and tostring(data.requiredSkill) or '-'
-        values.wowheadURL = text(data.wowheadURL) ~= '' and 'Link' or '-'
+        values.wowheadURL = (text(data.wowheadURL) ~= '' or (number(data.itemID) and data.itemID > 0)) and 'Link' or '-'
         S.cellValueCache[data] = {
             epoch = S.cellCacheEpoch,
             pal = pal,
@@ -11678,110 +11665,127 @@ do
         H.liftAndShowTooltip()
     end
 
+    function H.cellOnClick(self, button)
+        if not readable(button) or type(button) ~= 'string' then return end
+        local row = self._ownerRow
+        if not (row and row.data) then return end
+        local data = row.data
+        local shiftValue = shiftKeyDown()
+        if shiftValue == nil then return end
+        local shiftHeld = shiftValue or S.shiftActive
+        if shiftHeld and button == 'LeftButton' then
+            if S.host and S.host.adjustItemShoppingQty then
+                S.host.adjustItemShoppingQty(data, 1)
+            end
+            return
+        end
+        if shiftHeld and button == 'RightButton' then
+            local cur = (S.host and S.host.getItemShoppingQty and S.host.getItemShoppingQty(data)) or 0
+            if cur > 0 and S.host and S.host.adjustItemShoppingQty then
+                S.host.adjustItemShoppingQty(data, -1)
+            end
+            return
+        end
+        if self._colKey == 'demandSort' and button == 'LeftButton' and uiCache.snapshotsAvailable() and H.getHeatStripForRow(data) then
+            H.toggleHeatPopover(self, data)
+            return
+        end
+        if self._colKey == 'wowheadURL' and button == 'LeftButton' then
+            local whURL = text(data.wowheadURL)
+            if whURL == '' and number(data.itemID) and data.itemID > 0 then
+                whURL = 'https://www.wowhead.com/classic/item=' .. tostring(data.itemID)
+            end
+            if S.host and S.host.openWowheadPopup and whURL ~= '' then
+                S.host.openWowheadPopup({
+                    wowheadURL = whURL,
+                    wowheadLabel = data.name,
+                    wowheadKind = 'item',
+                    recipeName = data.name,
+                }, data.name, data.icon)
+            end
+            return
+        end
+        if button == 'LeftButton' then
+            S.selectedKey = data.key
+            if S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame then
+                S.tbl.scrollBox:ForEachFrame(function(fr) H.paintRowSelection(fr, true) end)
+            end
+            if S.host and S.host.openQuickLook then
+                S.host.openQuickLook('item', data, { owner = row, toggle = true })
+            end
+        elseif button == 'RightButton' then
+            local openFn = (S.host and S.host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
+            if type(openFn) == 'function' then
+                openFn({ kind = 'item', row = data }, { tab = 'all_items', wasQuickLookOpen = false })
+            end
+        end
+    end
+
+    function H.cellOnEnter(self)
+        local row = self._ownerRow
+        if row and row.data then
+            H.showRowTooltip(row, row.data)
+            H.paintRowShiftUI(row, getThemePalette())
+        end
+    end
+
+    function H.cellOnLeave(self)
+        if GameTooltip then GameTooltip:Hide() end
+        local row = self._ownerRow
+        if row and row.data then H.paintRowShiftUI(row, getThemePalette()) end
+    end
+
+    function H.createColumnCell(col, parent, rowH)
+        local Chart = ns.Analytics and ns.Analytics.Chart
+        local cell = CreateFrame('Button', nil, parent)
+        cell:SetHeight(rowH)
+        cell:EnableMouse(true)
+        cell:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
+        if col.icon then
+            local icon = cell:CreateTexture(nil, 'ARTWORK')
+            icon:SetSize(16, 16)
+            icon:SetPoint('LEFT', 2, 0)
+            if icon.SetTexCoord then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+            cell.icon = icon
+        end
+        local fs = cell:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
+        fs:SetPoint('LEFT', col.icon and 22 or 3, 0)
+        fs:SetPoint('RIGHT', -3, 0)
+        fs:SetJustifyH(col.align or 'LEFT')
+        if fs.SetJustifyV then fs:SetJustifyV('MIDDLE') end
+        fs:SetWordWrap(false)
+        applyFont(fs, 11, col.key == 'name' and 'semibold' or 'regular')
+        cell.fs = fs
+        if col.heatStrip and Chart and type(Chart.CreateHeatStrip24h) == 'function' then
+            local hs = Chart.CreateHeatStrip24h(cell, { height = 5, showNowTick = true })
+            if hs then
+                uiCache.ensureHeatStripBorder(hs)
+                local frameObj = hs.frame or hs
+                if frameObj and frameObj.SetPoint then
+                    frameObj:ClearAllPoints()
+                    frameObj:SetPoint('BOTTOMLEFT', cell, 'BOTTOMLEFT', 3, 2)
+                    frameObj:SetPoint('BOTTOMRIGHT', cell, 'BOTTOMRIGHT', -3, 2)
+                end
+                cell.heatStrip = hs
+                cell._heatStripBound = false
+            end
+        end
+        cell._colKey = col.key
+        cell:SetScript('OnClick', H.cellOnClick)
+        cell:SetScript('OnEnter', H.cellOnEnter)
+        cell:SetScript('OnLeave', H.cellOnLeave)
+        return cell
+    end
+
     function H.prepareCells()
         local t = S.tbl
         local parent = (t and t.scrollBox) or S.view
-        local Chart = ns.Analytics and ns.Analytics.Chart
         local rowH = (t and t.rowHeight) or (S.host and S.host.rowHeight) or 22
+        local colList = (t and t.columns and #t.columns > 0) and t.columns or C.ITEM_COLUMNS
         local cells, byKey = {}, {}
-        for i, col in ipairs(C.ITEM_COLUMNS) do
-            local cell = CreateFrame('Button', nil, parent)
-            cell:SetHeight(rowH)
-            cell:EnableMouse(true)
-            cell:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
-            if col.icon then
-                local icon = cell:CreateTexture(nil, 'ARTWORK')
-                icon:SetSize(16, 16)
-                icon:SetPoint('LEFT', 2, 0)
-                if icon.SetTexCoord then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
-                cell.icon = icon
-            end
-            local fs = cell:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-            fs:SetPoint('LEFT', col.icon and 22 or 3, 0)
-            fs:SetPoint('RIGHT', -3, 0)
-            fs:SetJustifyH(col.align or 'LEFT')
-            if fs.SetJustifyV then fs:SetJustifyV('MIDDLE') end
-            fs:SetWordWrap(false)
-            applyFont(fs, 11, col.key == 'name' and 'semibold' or 'regular')
-            cell.fs = fs
-            if col.heatStrip and Chart and type(Chart.CreateHeatStrip24h) == 'function' then
-                local hs = Chart.CreateHeatStrip24h(cell, { height = 5, showNowTick = true })
-                if hs then
-                    uiCache.ensureHeatStripBorder(hs)
-                    local frameObj = hs.frame or hs
-                    if frameObj and frameObj.SetPoint then
-                        frameObj:ClearAllPoints()
-                        frameObj:SetPoint('BOTTOMLEFT', cell, 'BOTTOMLEFT', 3, 2)
-                        frameObj:SetPoint('BOTTOMRIGHT', cell, 'BOTTOMRIGHT', -3, 2)
-                    end
-                    cell.heatStrip = hs
-                    cell._heatStripBound = false
-                end
-            end
-            cell._colKey = col.key
-            cell:SetScript('OnClick', function(self, button)
-                if not readable(button) or type(button) ~= 'string' then return end
-                local row = self._ownerRow
-                if not (row and row.data) then return end
-                local data = row.data
-                local shiftValue = shiftKeyDown()
-                if shiftValue == nil then return end
-                local shiftHeld = shiftValue or S.shiftActive
-                if shiftHeld and button == 'LeftButton' then
-                    if S.host and S.host.adjustItemShoppingQty then
-                        S.host.adjustItemShoppingQty(data, 1)
-                    end
-                    return
-                end
-                if shiftHeld and button == 'RightButton' then
-                    local cur = (S.host and S.host.getItemShoppingQty and S.host.getItemShoppingQty(data)) or 0
-                    if cur > 0 and S.host and S.host.adjustItemShoppingQty then
-                        S.host.adjustItemShoppingQty(data, -1)
-                    end
-                    return
-                end
-                if self._colKey == 'demandSort' and button == 'LeftButton' and uiCache.snapshotsAvailable() and H.getHeatStripForRow(data) then
-                    H.toggleHeatPopover(self, data)
-                    return
-                end
-                if self._colKey == 'wowheadURL' and button == 'LeftButton' then
-                    if S.host and S.host.openWowheadPopup and text(data.wowheadURL) ~= '' then
-                        S.host.openWowheadPopup({
-                            wowheadURL = data.wowheadURL,
-                            wowheadLabel = data.name,
-                            wowheadKind = 'item',
-                            recipeName = data.name,
-                        }, data.name, data.icon)
-                    end
-                    return
-                end
-                if button == 'LeftButton' then
-                    S.selectedKey = data.key
-                    if S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame then
-                        S.tbl.scrollBox:ForEachFrame(function(fr) H.paintRowSelection(fr, true) end)
-                    end
-                    if S.host and S.host.openQuickLook then
-                        S.host.openQuickLook('item', data, { owner = row, toggle = true })
-                    end
-                elseif button == 'RightButton' then
-                    local openFn = (S.host and S.host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
-                    if type(openFn) == 'function' then
-                        openFn({ kind = 'item', row = data }, { tab = 'all_items', wasQuickLookOpen = false })
-                    end
-                end
-            end)
-            cell:SetScript('OnEnter', function(self)
-                local row = self._ownerRow
-                if row and row.data then
-                    H.showRowTooltip(row, row.data)
-                    H.paintRowShiftUI(row, getThemePalette())
-                end
-            end)
-            cell:SetScript('OnLeave', function(self)
-                if GameTooltip then GameTooltip:Hide() end
-                local row = self._ownerRow
-                if row and row.data then H.paintRowShiftUI(row, getThemePalette()) end
-            end)
+        for i = 1, #colList do
+            local col = colList[i]
+            local cell = H.createColumnCell(col, parent, rowH)
             cells[i] = cell
             byKey[col.key] = cell
         end
@@ -11843,13 +11847,17 @@ do
             for k in pairs(activeCells) do activeCells[k] = nil end
             if cols then
                 for i = 1, #cols do
-                    local cell = r.cellGroup.cellsByKey[cols[i].key]
-                    if cell then
-                        active[cell] = true
-                        activeCells[i] = cell
-                        cell._ownerRow = r
-                        cell:Show()
+                    local col = cols[i]
+                    local cell = r.cellGroup.cellsByKey[col.key]
+                    if not cell then
+                        cell = H.createColumnCell(col, r, rowH)
+                        r.cellGroup.cells[#r.cellGroup.cells + 1] = cell
+                        r.cellGroup.cellsByKey[col.key] = cell
                     end
+                    active[cell] = true
+                    activeCells[i] = cell
+                    cell._ownerRow = r
+                    cell:Show()
                 end
             end
             for _, cell in ipairs(r.cellGroup.cells) do
@@ -12275,7 +12283,8 @@ do
             char = context and context.charKey,
             revision = not statsContext and (context and context.revision) or nil,
             forced = S.forceVersion,
-            catalog = tostring(ns.AllItemsModel and ns.AllItemsModel.GetCatalog()),
+            catalog = (ns.AllItemsModel and ns.AllItemsModel.GetCatalogSig and ns.AllItemsModel.GetCatalogSig(context))
+                or tostring(ns.AllItemsModel and ns.AllItemsModel.GetCatalog()),
             day = time and math.floor(time() / 86400),
         })
     end
@@ -12442,7 +12451,11 @@ do
     end
 
     function H.createFilterSortJob(dataRows, filters, sort, yieldBudget)
-        local sortWorkspace = { values = {}, names = {}, keys = {} }
+        local sortWorkspace = S.sortWorkspace
+        if not sortWorkspace then
+            sortWorkspace = { values = {}, names = {}, keys = {}, mergeBuf = {} }
+            S.sortWorkspace = sortWorkspace
+        end
         return coroutine.create(function()
             local aiModel = ns.AllItemsModel
             if not (aiModel and aiModel.FilterSort) then return {} end
@@ -12518,7 +12531,7 @@ do
         end
         local job = H.createFilterSortJob(dataRows, filters, sort, yieldBudget)
         local function startCommit(filtered)
-            local preIdx = 0
+            local laidOut, preIdx = false, 0
             local pal = getThemePalette()
             local function commit()
                 if not isCurrent() then clearInFlight(); return end
@@ -12526,6 +12539,20 @@ do
                 local rawH = t.scrollBox and t.scrollBox.GetHeight and t.scrollBox:GetHeight()
                 local boxH = (type(rawH) == 'number' and rawH > 0) and rawH or 400
                 local needed = math.max(18, math.ceil(boxH / rowH) + 4)
+                if not laidOut then
+                    laidOut = true
+                    local currentWidth = (S.host and S.host.parent and S.host.parent:GetWidth()) or (v.GetWidth and v:GetWidth()) or 0
+                    local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+                    if currentWidth > 0 and (S.boundWidth ~= currentWidth or t._layoutDirty == true or S.boundCurRev ~= curRev) then
+                        S.boundWidth = currentWidth
+                        S.boundCurRev = curRev
+                        aiProvider.Layout(currentWidth, nil, true)
+                        t._layoutDirty = false
+                        H.styleHeaders()
+                        H.laterGuarded(commit)
+                        return
+                    end
+                end
                 local existing = 0
                 if t.scrollBox and t.scrollBox.ForEachFrame then
                     t.scrollBox:ForEachFrame(function(fr) if fr.cellGroup then existing = existing + 1 end end)
@@ -12543,13 +12570,21 @@ do
                 local preTarget = math.min(#filtered, needed)
                 if preIdx < preTarget then
                     local started = clockMS()
-                    for _ = 1, 12 do
+                    local missCount, stepCount = 0, 0
+                    while preIdx < preTarget do
                         preIdx = preIdx + 1
-                        H.formatCellValues(filtered[preIdx], pal)
-                        if preIdx >= preTarget or (clockMS() - started) >= 1.2 then break end
+                        stepCount = stepCount + 1
+                        local row = filtered[preIdx]
+                        local hadCache = S.cellValueCache[row] ~= nil
+                        H.formatCellValues(row, pal)
+                        if not hadCache then missCount = missCount + 1 end
+                        if preIdx >= preTarget then break end
+                        if missCount >= 4 or stepCount >= 32 or (clockMS() - started) >= 0.9 then break end
                     end
-                    H.laterGuarded(commit)
-                    return
+                    if preIdx < preTarget or missCount > 0 or (clockMS() - started) >= 0.4 then
+                        H.laterGuarded(commit)
+                        return
+                    end
                 end
                 if not isCurrent() then clearInFlight(); return end
                 clearInFlight()
@@ -12577,7 +12612,9 @@ do
             if token ~= S.generation then return end
             S.rows = partialRows
             if S.view and S.view.summary and H.active() then
-                if S.earlyPresentedFilterKey ~= nil and S.earlyCountShown ~= nil then
+                if S.buildState and S.buildState.armoryPending then
+                    S.view.summary:SetText(string.format('Loading equipment catalog: %d%%', done or 0))
+                elseif S.earlyPresentedFilterKey ~= nil and S.earlyCountShown ~= nil then
                     S.view.summary:SetText(string.format('%d / %d items (warming %d/%d)', S.earlyCountShown, total or 0, done or 0, total or 0))
                 else
                     S.view.summary:SetText(string.format('Loading items: %d / %d', done or #(partialRows or {}), total or 0))
@@ -13357,6 +13394,10 @@ do
         if ns.Window and ns.Window.LayoutTable then
             local hdrW = (t.headerBar and t.headerBar.GetWidth and t.headerBar:GetWidth()) or 0
             local tblW = math.max(hdrW, w - 24)
+            if t.scrollBox and t.scrollBox.GetWidth then
+                local sbW = t.scrollBox:GetWidth()
+                if type(sbW) == 'number' and sbW >= 400 then tblW = math.min(tblW, sbW) end
+            end
             uiCache.squeezeNarrowColumns(t.columns, tblW, minimum)
             ns.Window.LayoutTable(t, tblW, 1, deferScrollRefresh)
         end

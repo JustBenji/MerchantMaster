@@ -955,6 +955,50 @@ do
         ui.Layout(1040, 560)
         check(view.table == origTbl, "an_items second width-only resize reuses same table instance")
     end
+
+    -- R2 regressions: 1136px minWidth budgets, an_items optional-column ScrollBox reuse, Chart:Clear & hover clamp
+    local function minBudget(cols)
+        local b = 4
+        for _, col in ipairs(cols or {}) do b = b + (col.minWidth or col.width or 0) + 5 end
+        return b
+    end
+    check(minBudget(ui.Columns.an_wealth) <= 890, "WEALTH_COLS minWidth budget fits 1136px viewport (" .. tostring(minBudget(ui.Columns.an_wealth)) .. ")")
+    check(minBudget(ui.Columns.an_recipes) <= 890, "RECIPE_COLS minWidth budget fits 1136px viewport (" .. tostring(minBudget(ui.Columns.an_recipes)) .. ")")
+    if ui.views.an_portfolio and ui.views.an_portfolio.inventoryTable then
+        local invCols = ui.views.an_portfolio.inventoryTable.columns
+        check(minBudget(invCols) <= 890, "INVENTORY_COLS minWidth budget fits 1136px viewport (" .. tostring(minBudget(invCols)) .. ")")
+        for _, col in ipairs(invCols) do
+            if col.key == "bags" or col.key == "bank" or col.key == "mail" or col.key == "gear" then
+                check(col.money == nil and (col.minWidth or 999) <= 62, "INVENTORY_COLS " .. col.key .. " opts out of coin 90px minWidth")
+            end
+        end
+    end
+    local savedOpt = MerchantMasterDB.anItemOptional
+    MerchantMasterDB.anItemOptional = { avgProfit = true }
+    ui.Layout(1200, 560)
+    local wideTbl = view.table
+    local wideCols = #(wideTbl.columns or {})
+    check(wideCols > #ui.Columns.an_items, "an_items wide layout includes optional avgProfit column")
+    ui.Layout(890, 560)
+    local narrowTbl = view.table
+    check(minBudget(narrowTbl.columns) <= 868, "an_items narrow layout syncs col.minWidth <= tblW (" .. tostring(minBudget(narrowTbl.columns)) .. ")")
+    ui.Layout(1200, 560)
+    check(view.table == wideTbl, "an_items resizing back across optional-column threshold reuses cached ScrollBox table")
+    MerchantMasterDB.anItemOptional = savedOpt
+    ui.RebuildItemColumns(true)
+
+    local chart = ns.Chart.CreateLineChart(ui.content, 360, 180, { title = "Clamp Test" })
+    chart:SetData({
+        { name = "Series A", colorKey = "blue", points = { { label = "D1", value = 100 }, { label = "D2", value = 200 } } },
+        { name = "Series B", colorKey = "green", points = { { label = "D1", value = 120 }, { label = "D2", value = 180 } } },
+    })
+    chart:Clear()
+    check(chart._laidOutLegendH == 0, "Chart:Clear resets _laidOutLegendH to 0")
+    chart.resetZoom:Show()
+    chart:_showHover(chart.plotWidth - 5, 40, "Very Long Hover Label 9999g 99s 99c", nil, true)
+    local rzW = (chart.resetZoom.GetWidth and chart.resetZoom:GetWidth()) or 78
+    local pillW = (chart._hoverBg and chart._hoverBg.GetWidth and chart._hoverBg:GetWidth()) or 0
+    check(pillW <= chart.plotWidth - rzW - 10, "Chart _hoverText pill stays clear of Reset Zoom button")
 end
 
 print("Accounting UI suite: " .. assertions .. " chart, tooltip, and UI assertions")

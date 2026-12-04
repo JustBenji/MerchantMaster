@@ -1729,6 +1729,77 @@ do
         check(sorted[1].itemID == 100 and sorted[2].itemID == 200 and sorted[3].itemID == 300,
             "W1.5f: FilterAndSortRows breaks nil+name ties deterministically by itemID")
     end
+
+    -- R2 Regression Suite (Tasks 3-4)
+    -- R2.4a: Dead H.applyVerticalGradient removed
+    check(SP._H and SP._H.applyVerticalGradient == nil, "R2.4a: Dead H.applyVerticalGradient removed")
+
+    -- R2.4b: paintChart calls hideChartHover on every redraw (not only #pts == 0) + _isFutureDimmed cleared
+    do
+        M.GetStore("Normal-Horde").chartMode = "return"
+        SP._Render.paintChart(view)
+        local plot = view.chartCard and view.chartCard.plot
+        local hit2 = plot and plot.hits and plot.hits[2]
+        if hit2 and hit2:IsShown() then
+            hit2:GetScript("OnEnter")(hit2)
+            check(plot.hoverLine:IsShown() and plot.hoverPillBg:IsShown() and plot._isFutureDimmed == true,
+                "R2.4b: Chart hover activates crosshair, pill, and _isFutureDimmed")
+            SP._Render.paintChart(view)
+            check(not plot.hoverLine:IsShown() and not plot.hoverPillBg:IsShown() and plot._isFutureDimmed == false,
+                "R2.4b: paintChart redraw with #pts > 0 hides stale hover visuals and clears _isFutureDimmed")
+        end
+    end
+
+    -- R2.4c: Split-Min leftW >= 392 across 700..720px + 1136px Baron & 1140px Apple layout safety
+    do
+        for _, w in ipairs({ 700, 710, 719, 720 }) do
+            SP.Layout(w, 620)
+            check(view._layoutMode == "split" and (view._leftColW or 0) >= 392 and (view._rightColW or 0) >= 300,
+                string.format("R2.4c: Split-Min w=%d clamps leftW=%d >= 392 and rightW=%d >= 300",
+                    w, view._leftColW or 0, view._rightColW or 0))
+        end
+        for _, w in ipairs({ 1136, 1140 }) do
+            SP.Layout(w, 660)
+            check(view._layoutMode == "split" and (view._leftColW or 0) >= 600 and (view._rightColW or 0) >= 500,
+                string.format("R2.4c: Wide layout w=%d stays split cleanly (leftW=%d, rightW=%d)",
+                    w, view._leftColW or 0, view._rightColW or 0))
+        end
+        SP.Layout(960, 620)
+    end
+
+    -- R2.4d: view._focusSeries cached across resizes & theme repaints; rebuilt when focus timeframe changes
+    do
+        local firstRow = view._filteredRows and view._filteredRows[1]
+        if firstRow then
+            SP._Render.selectRow(view, firstRow.itemID)
+            local focusBuildCalls = 0
+            local origBuildFocus = M.BuildItemFocusSeries
+            M.BuildItemFocusSeries = function(...)
+                focusBuildCalls = focusBuildCalls + 1
+                return origBuildFocus(...)
+            end
+            SP.Layout(980, 640)
+            SP._Render.paintAll(view, true)
+            check(focusBuildCalls == 0,
+                "R2.4d: Resize and theme repaint reuse cached view._focusSeries (0 BuildItemFocusSeries calls, got " .. tostring(focusBuildCalls) .. ")")
+            view._focusTimeframe = (view._focusTimeframe == "24h") and "7d" or "24h"
+            SP._Render.paintInsightCard(view)
+            check(focusBuildCalls == 1,
+                "R2.4d: Switching focus timeframe invalidates cache and calls BuildItemFocusSeries once (got " .. tostring(focusBuildCalls) .. ")")
+            M.BuildItemFocusSeries = origBuildFocus
+        end
+    end
+
+    -- R2.4e: rf.data mutated in-place across paintRowsOnly repaints (same table identity)
+    do
+        local rf1 = view.holdingsCard and view.holdingsCard.rows and view.holdingsCard.rows[1]
+        if rf1 and rf1._row then
+            local refBefore = rf1.data
+            SP._Render.paintRowsOnly(view)
+            check(type(refBefore) == "table" and rf1.data == refBefore and rf1.data.itemID == rf1._row.itemID,
+                "R2.4e: paintRowsOnly mutates rf.data in-place without allocating a new table per row")
+        end
+    end
 end
 
 -- Restore globals cleanly

@@ -589,13 +589,29 @@ do
 	eq(nhGuild.gold, 75000, "3c: GUILDBANK_UPDATE_MONEY updates gold")
 	eq(nhGuild.tabs[2][2447], 20, "3c: GUILDBANK_UPDATE_MONEY preserves cached tabs")
 
-	-- GUILDBANKFRAME_CLOSED with unloaded tabs preserves cached tabs
+	-- GUILDBANKFRAME_CLOSED cancels any queued guild bank slot scan timer instead of wiping items/gold
+	local queuedGb = {}
+	local savedGbTimer = _G.C_Timer
+	_G.C_Timer = { After = function(_, fn) queuedGb[#queuedGb + 1] = fn end }
+	gbState.tabs[1] = { [1] = { count = 15, link = "|Hitem:4306|h[Silk Cloth]|h" } }
+	gbState.tabs[2] = { [1] = { count = 20, link = "|Hitem:2447|h[Peacebloom]|h" } }
+	gbState.money = 75000
+	Capture.OnEvent(nil, "GUILDBANKFRAME_OPENED")
+	Capture.OnEvent(nil, "GUILDBANKBAGSLOTS_CHANGED")
+	check(#queuedGb == 1, "3c-race: GUILDBANKBAGSLOTS_CHANGED queues deferred guild bank scan")
 	gbState.tabs[1] = {}
 	gbState.tabs[2] = {}
+	gbState.money = 0
 	Capture.OnEvent(nil, "GUILDBANKFRAME_CLOSED")
+	for _, fn in ipairs(queuedGb) do fn() end
+	_G.C_Timer = savedGbTimer
 	nhGuild = MerchantMasterLedgerDB.guildInventory["Normal-Horde:Baron Guild"]
-	eq(nhGuild.tabs[1][4306], 15, "3c: GUILDBANKFRAME_CLOSED preserveEmpty preserves Tab 1")
-	eq(nhGuild.tabs[2][2447], 20, "3c: GUILDBANKFRAME_CLOSED preserveEmpty preserves Tab 2")
+	eq(nhGuild.tabs[1][4306], 15, "3c-race: stale post-close guild bank timer does NOT wipe Tab 1")
+	eq(nhGuild.tabs[2][2447], 20, "3c-race: stale post-close guild bank timer does NOT wipe Tab 2")
+	eq(nhGuild.gold, 75000, "3c-race: stale post-close guild bank timer does NOT wipe guild gold")
+	Capture.OnEvent(nil, "GUILDBANK_UPDATE_MONEY")
+	eq(MerchantMasterLedgerDB.guildInventory["Normal-Horde:Baron Guild"].gold, 75000,
+		"3c-race: closed-frame GUILDBANK_UPDATE_MONEY does NOT overwrite guild gold with 0")
 
 	-- Switch economy to Hardcore-Alliance with the SAME guild name -> isolated key
 	_G.UnitFactionGroup = function() return "Alliance" end
@@ -613,6 +629,9 @@ do
 	eq(nhGuild.tabItems[2447], 20, "3d: Normal-Horde:Baron Guild untouched by Hardcore-Alliance guild")
 	eq(Inventory.GetItemBreakdown(2447, "Normal-Horde").guild, 20, "3d: GetItemBreakdown filters guild by economy")
 	eq(Inventory.GetItemBreakdown(2447, "Hardcore-Alliance").guild, 0, "3d: Hardcore-Alliance sees 0 Peacebloom in guild")
+	local nhCtx = Inventory.PrepareBreakdownContext("Normal-Horde")
+	eq(Inventory.GetItemBreakdown(2447, "Hardcore-Alliance", nhCtx).guild, 0,
+		"3d: GetItemBreakdown ignores breakdown ctx with mismatched econFilter")
 	_G.C_GameRules = { IsGameRuleActive = function() return false end }
 end
 

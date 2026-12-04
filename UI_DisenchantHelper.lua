@@ -45,6 +45,12 @@ local state = {
 	pendingButtonsRefresh = false,
 	_profButtonsTimerPending = false,
 	_profButtonsDirty = false,
+	_bagScanTimerPending = false,
+	_bagScanDirty = false,
+	_lastInvalidateCurRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0,
+	_lastInvalidatePriceRev = nil,
+	_lastInvalidateObsVer = nil,
+	_lastInvalidateApplyCut = nil,
 	profBookBtn = nil,
 	profBookBtns = {},
 	craftWinBtns = {},
@@ -232,6 +238,22 @@ local function countSelected()
 end
 
 local updateUI
+local isDisenchantBusy
+
+local DEF_TEXT_COL = { 1, 1, 1, 1 }
+local DEF_SEC_COL = { 0.78, 0.78, 0.82, 1 }
+local DEF_MUTED_COL = { 0.58, 0.58, 0.62, 1 }
+local DEF_GREEN_COL = { 0.18, 0.84, 0.45, 1 }
+local DEF_AC_COL = { 0.2, 0.55, 1.0, 1 }
+local DEF_WELL_COL = { 0.10, 0.10, 0.12, 0.90 }
+local DEF_CARD_ALT_COL = { 0.14, 0.14, 0.16, 0.85 }
+local DEF_BORDER_COL = { 0.3, 0.3, 0.35, 0.5 }
+local SCROLL_TRACK_LIGHT = { 0, 0, 0, 0.08 }
+local SCROLL_TRACK_DARK = { 1, 1, 1, 0.08 }
+local SCROLL_THUMB_DEF = { 0.75, 0.65, 0.95 }
+local LIGHT_Q2_COL = { 0.06, 0.50, 0.12, 1 }
+local LIGHT_Q3_COL = { 0.00, 0.36, 0.76, 1 }
+local LIGHT_Q4_COL = { 0.50, 0.14, 0.76, 1 }
 
 local function scrollListBy(delta)
 	local d = tonumber(delta) or 0
@@ -277,6 +299,7 @@ end
 function DisenchantHelper.ScanBags(opts)
 	local curPriceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
 	local curObsVer = (ns.GetDEObservationVersion and ns.GetDEObservationVersion()) or 0
+	local prevAS = state.arcaneSalvager
 	syncSettingsFromDB()
 	if type(opts) == "table" and opts.skipIfUnchanged == true then
 		local sig = computeBagScanSig()
@@ -284,7 +307,19 @@ function DisenchantHelper.ScanBags(opts)
 			and curPriceRev == state.lastPriceRev
 			and curObsVer == state.lastObsVer
 			and state.applyAHCut == state._lastScanApplyCut then
-			if state.frame and updateUI then
+			local cur = state.activeIndex and state.items[state.activeIndex] or nil
+			local busyNow, busyLbl, busySt = isDisenchantBusy(cur)
+			local combatNow = isInCombat()
+			local T = ns.Theme
+			local curRev = (T and T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
+			local needsUI = (prevAS ~= state.arcaneSalvager)
+				or ((busyNow == true) ~= (state._lastUiBusy == true))
+				or (busyLbl ~= state._lastUiBusyLbl)
+				or (busySt ~= state._lastUiBusySt)
+				or (state.castingNotice ~= state._lastUiCastingNotice)
+				or (combatNow ~= state._lastUiInCombat)
+				or (curRev ~= state._lastEvCurRev)
+			if needsUI and state.frame and updateUI then
 				updateUI()
 			end
 			return #state.items
@@ -293,6 +328,9 @@ function DisenchantHelper.ScanBags(opts)
 	state.lastPriceRev = curPriceRev
 	state.lastObsVer = curObsVer
 	state._lastScanApplyCut = state.applyAHCut
+	state._lastInvalidatePriceRev = curPriceRev
+	state._lastInvalidateObsVer = curObsVer
+	state._lastInvalidateApplyCut = state.applyAHCut
 	local items = {}
 	local validKeys = {}
 	local sigParts = {}
@@ -306,39 +344,36 @@ function DisenchantHelper.ScanBags(opts)
 			if itemID and itemID > 0 then
 				sigParts[#sigParts + 1] = tostring(bag) .. ":" .. tostring(slot) .. ":" .. tostring(itemID)
 					.. ":" .. tostring(stackCount or 1) .. ":" .. (isBound and "1" or "0")
-				if ns.IsItemDisenchantable then
-					local ok, _, meta = ns.IsItemDisenchantable(itemID, link)
-					if ok and meta then
-						local bd = ns.GetItemDEBreakdown and ns.GetItemDEBreakdown(itemID, link, state.applyAHCut) or nil
-						if bd and bd.outcomes and #bd.outcomes > 0 then
-							local icon = slotIcon
-							if not icon and getInfo then
-								icon = select(10, getInfo(link or itemID))
-							end
-							local key = makeSlotKey(bag, slot, itemID)
-							validKeys[key] = true
-							items[#items + 1] = {
-								key = key,
-								bag = bag,
-								slot = slot,
-								itemID = itemID,
-								link = link or ("item:" .. tostring(itemID)),
-								name = extractFullItemName(link, meta.name, itemID),
-								quality = meta.quality or 2,
-								qualityName = meta.qualityName or "Uncommon",
-								ilvl = meta.ilvl or 0,
-								className = meta.className or "Armor",
-								icon = icon or 134400,
-								stackCount = stackCount or 1,
-								isBound = isBound == true,
-								netCopper = bd.netCopper,
-								asNetCopper = bd.asNetCopper,
-								hasSalvagerBonus = (bd.hasSalvagerBonus == true),
-								primarySummary = bd.primarySummary or "",
-								outcomes = bd.outcomes,
-								missingPriceCount = bd.missingPriceCount or 0,
-							}
+				if ns.GetItemDEBreakdown then
+					local bd = ns.GetItemDEBreakdown(itemID, link, state.applyAHCut)
+					if bd and bd.outcomes and #bd.outcomes > 0 then
+						local icon = slotIcon
+						if not icon and getInfo then
+							icon = select(10, getInfo(link or itemID))
 						end
+						local key = makeSlotKey(bag, slot, itemID)
+						validKeys[key] = true
+						items[#items + 1] = {
+							key = key,
+							bag = bag,
+							slot = slot,
+							itemID = itemID,
+							link = link or ("item:" .. tostring(itemID)),
+							name = extractFullItemName(link, bd.name, itemID),
+							quality = bd.quality or 2,
+							qualityName = bd.qualityName or "Uncommon",
+							ilvl = bd.ilvl or 0,
+							className = bd.className or "Armor",
+							icon = icon or 134400,
+							stackCount = stackCount or 1,
+							isBound = isBound == true,
+							netCopper = bd.netCopper,
+							asNetCopper = bd.asNetCopper,
+							hasSalvagerBonus = (bd.hasSalvagerBonus == true),
+							primarySummary = bd.primarySummary or "",
+							outcomes = bd.outcomes,
+							missingPriceCount = bd.missingPriceCount or 0,
+						}
 					end
 				end
 			end
@@ -458,7 +493,7 @@ local function getBagSlotLocked(bag, slot)
 	return false
 end
 
-local function isDisenchantBusy(cur)
+isDisenchantBusy = function(cur)
 	if _G.UnitCastingInfo then
 		local spellName = _G.UnitCastingInfo("player")
 		if not hasSecret(spellName) and type(spellName) == "string" and spellName ~= "" then
@@ -562,6 +597,8 @@ local function syncDockModeButton(f)
 	if not (f and f.dockModeBtn) then return end
 	local btn = f.dockModeBtn
 	local mode = (ns.Window and ns.Window.GetMode) and ns.Window.GetMode("disenchant_helper", "snap") or "snap"
+	if btn._lastDockMode == mode then return end
+	btn._lastDockMode = mode
 	local lbl = (mode == "lock" and "Lock") or (mode == "free" and "Free") or "Snap"
 	if btn.SetText then
 		btn:SetText(lbl)
@@ -921,6 +958,7 @@ local function ensureBuilt()
 		row:SetScript("OnEnter", function(self)
 			local p = pal()
 			if p and p.cardHover then
+				self._bgDirty = true
 				self.bg:SetColorTexture(p.cardHover[1], p.cardHover[2], p.cardHover[3], p.cardHover[4] or 0.14)
 				if self.bg.SetAlpha and not self._selectedBg then self.bg:SetAlpha(0) end
 				state._micro.fadeAlpha(self.bg, 1, 0.085, false)
@@ -937,9 +975,10 @@ local function ensureBuilt()
 			end
 		end)
 		row:SetScript("OnLeave", function(self)
+			self._bgDirty = true
 			if self._selectedBg then
 				local p = pal()
-				local ac = (p and p.accentBlue) or { 0.0, 0.56, 1.0, 0.16 }
+				local ac = (p and p.accentBlue) or DEF_AC_COL
 				self.bg:SetColorTexture(ac[1], ac[2], ac[3], 0.14)
 				state._micro.fadeAlpha(self.bg, 1, 0.085, false)
 			else
@@ -1141,12 +1180,18 @@ updateUI = function()
 	if not f then return end
 	syncDockModeButton(f)
 	local p = pal()
-	local textCol = p.text or { 1, 1, 1, 1 }
-	local secCol = p.textSecondary or { 0.78, 0.78, 0.82, 1 }
-	local mutedCol = p.textMuted or { 0.58, 0.58, 0.62, 1 }
-	local greenCol = p.accentGreen or { 0.18, 0.84, 0.45, 1 }
+	local palChanged = (state._lastUiPal ~= p) or (state._lastUiPalMode ~= p.mode)
+	if palChanged then
+		state._lastUiPal = p
+		state._lastUiPalMode = p.mode
+	end
+	local textCol = p.text or DEF_TEXT_COL
+	local secCol = p.textSecondary or DEF_SEC_COL
+	local mutedCol = p.textMuted or DEF_MUTED_COL
+	local greenCol = p.accentGreen or DEF_GREEN_COL
 
-	if f.asBtn then
+	if f.asBtn and state._lastAsBtnVal ~= state.arcaneSalvager then
+		state._lastAsBtnVal = state.arcaneSalvager
 		if f.asBtn.SetVariant then f.asBtn:SetVariant(state.arcaneSalvager and "primary" or "secondary") end
 		if f.asBtn.SetActive then f.asBtn:SetActive(state.arcaneSalvager) end
 		local asLabel = state.arcaneSalvager and "AS +20%: ON" or "AS +20%"
@@ -1187,47 +1232,63 @@ updateUI = function()
 
 	local asNote = state.arcaneSalvager and " (AS +20%)" or ""
 	local rangeNote = hasScroll and string.format("  ·  Showing %d-%d", (state.scrollOffset or 0) + 1, math.min(totalItems, (state.scrollOffset or 0) + 7)) or ""
-	f.summaryFs:SetTextColor(secCol[1], secCol[2], secCol[3], 1)
+	if palChanged then
+		f.summaryFs:SetTextColor(secCol[1], secCol[2], secCol[3], 1)
+		f.emptyFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
+		f.spotHdr:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
+	end
 	f.summaryFs:SetText(string.format("%d found  ·  %d selected  ·  Est. %s%s%s",
 		totalItems, selCount, moneyTxt(totalCopper), asNote, rangeNote))
-
-	f.emptyFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
 	f.emptyFs:SetShown(totalItems == 0)
 
 	if f.scrollTrack and f.scrollThumb then
-		if f.scrollTrack.bg and f.scrollTrack.bg.SetColorTexture then
-			local trCol = (p.mode == "light") and { 0, 0, 0, 0.08 } or { 1, 1, 1, 0.08 }
-			f.scrollTrack.bg:SetColorTexture(trCol[1], trCol[2], trCol[3], trCol[4])
-		end
-		if f.scrollThumb.tex and f.scrollThumb.tex.SetColorTexture then
-			local thCol = p.accentPurple or p.accentBlue or { 0.75, 0.65, 0.95 }
-			f.scrollThumb.tex:SetColorTexture(thCol[1], thCol[2], thCol[3], p.mode == "light" and 0.65 or 0.55)
+		if palChanged then
+			if f.scrollTrack.bg and f.scrollTrack.bg.SetColorTexture then
+				local trCol = (p.mode == "light") and SCROLL_TRACK_LIGHT or SCROLL_TRACK_DARK
+				f.scrollTrack.bg:SetColorTexture(trCol[1], trCol[2], trCol[3], trCol[4])
+			end
+			if f.scrollThumb.tex and f.scrollThumb.tex.SetColorTexture then
+				local thCol = p.accentPurple or p.accentBlue or SCROLL_THUMB_DEF
+				f.scrollThumb.tex:SetColorTexture(thCol[1], thCol[2], thCol[3], p.mode == "light" and 0.65 or 0.55)
+			end
 		end
 		if hasScroll then
-			f.scrollTrack:Show()
+			if state._lastHasScroll ~= true then
+				f.scrollTrack:Show()
+				f.scrollThumb:Show()
+			end
 			local trackH = (f.scrollTrack.GetHeight and f.scrollTrack:GetHeight()) or 0
 			if trackH <= 0 then trackH = 206 end
 			local thumbH = math.max(24, math.floor(trackH * (7 / totalItems) + 0.5))
 			local travel = math.max(0, trackH - thumbH)
 			local topOffset = (maxOff > 0) and math.floor(travel * ((state.scrollOffset or 0) / maxOff) + 0.5) or 0
-			f.scrollThumb:SetHeight(thumbH)
-			f.scrollThumb:ClearAllPoints()
-			f.scrollThumb:SetPoint("TOP", f.scrollTrack, "TOP", 0, -topOffset)
-			f.scrollThumb:Show()
-		else
+			if state._lastThumbH ~= thumbH then
+				state._lastThumbH = thumbH
+				f.scrollThumb:SetHeight(thumbH)
+			end
+			if state._lastThumbTop ~= topOffset then
+				state._lastThumbTop = topOffset
+				f.scrollThumb:ClearAllPoints()
+				f.scrollThumb:SetPoint("TOP", f.scrollTrack, "TOP", 0, -topOffset)
+			end
+		elseif state._lastHasScroll ~= false then
 			f.scrollTrack:Hide()
 			f.scrollThumb:Hide()
 		end
+		state._lastHasScroll = hasScroll
 	end
 
-	local acCol = p.accentBlue or { 0.2, 0.55, 1.0, 1 }
+	local acCol = p.accentBlue or DEF_AC_COL
 	local brdCol = p.border or mutedCol
-	local wellCol = p.cardAltBg or { 0.10, 0.10, 0.12, 0.90 }
+	local wellCol = p.cardAltBg or DEF_WELL_COL
 	for i = 1, 7 do
 		local row = state.rows[i]
-		row:ClearAllPoints()
-		row:SetPoint("TOPLEFT", f.listCard, "TOPLEFT", 6, -6 - (i - 1) * 30)
-		row:SetPoint("TOPRIGHT", f.listCard, "TOPRIGHT", hasScroll and -18 or -6, -6 - (i - 1) * 30)
+		if row._hasScrollAnchor ~= hasScroll then
+			row._hasScrollAnchor = hasScroll
+			row:ClearAllPoints()
+			row:SetPoint("TOPLEFT", f.listCard, "TOPLEFT", 6, -6 - (i - 1) * 30)
+			row:SetPoint("TOPRIGHT", f.listCard, "TOPRIGHT", hasScroll and -18 or -6, -6 - (i - 1) * 30)
+		end
 		local it = state.items[state.scrollOffset + i]
 		if it then
 			local isSel = (state.selected[it.key] == true)
@@ -1237,8 +1298,12 @@ updateUI = function()
 			row.itemSlot = it.slot
 			row.itemLink = it.link
 			row._selectedBg = isSel
+			local selStyleChanged = (row._checkStyleSel ~= isSel) or palChanged
 			if isSel then
-				row.bg:SetColorTexture(acCol[1], acCol[2], acCol[3], 0.14)
+				if selStyleChanged or row._bgDirty then
+					row.bg:SetColorTexture(acCol[1], acCol[2], acCol[3], 0.14)
+					row._bgDirty = false
+				end
 				if not wasSel and row.bg.SetAlpha then
 					row.bg:SetAlpha(0.25)
 					state._micro.fadeAlpha(row.bg, 1, 0.09, false)
@@ -1247,13 +1312,18 @@ updateUI = function()
 					if row.bg.SetAlpha then row.bg:SetAlpha(1) end
 					row.bg:Show()
 				end
-				if row.checkBorder then
-					row.checkBorder:SetColorTexture(greenCol[1], greenCol[2], greenCol[3], 0.95)
+				if selStyleChanged then
+					if row.checkBorder then
+						row.checkBorder:SetColorTexture(greenCol[1], greenCol[2], greenCol[3], 0.95)
+					end
+					row.checkBox:SetColorTexture(greenCol[1], greenCol[2], greenCol[3], 0.92)
 				end
-				row.checkBox:SetColorTexture(greenCol[1], greenCol[2], greenCol[3], 0.92)
 				if row.checkTex and row.checkTex._usesCheckIcon then
-					if row.checkTex.SetVertexColor then
-						row.checkTex:SetVertexColor(0.04, 0.10, 0.06, 1)
+					if not row.checkTex._vcolInit then
+						row.checkTex._vcolInit = true
+						if row.checkTex.SetVertexColor then
+							row.checkTex:SetVertexColor(0.04, 0.10, 0.06, 1)
+						end
 					end
 					if not wasSel and row.checkTex.SetAlpha then
 						row.checkTex:SetAlpha(0)
@@ -1263,51 +1333,67 @@ updateUI = function()
 						if row.checkTex.SetAlpha then row.checkTex:SetAlpha(1) end
 						row.checkTex:Show()
 					end
-					row.checkMark:SetText("")
-				else
+					if selStyleChanged then row.checkMark:SetText("") end
+				elseif selStyleChanged then
 					if row.checkTex then row.checkTex:Hide() end
 					row.checkMark:SetText("\226\128\162")
 					row.checkMark:SetTextColor(0.04, 0.10, 0.06, 1)
 				end
 			else
-				state._micro.stopFade(row.bg)
-				row.bg:Hide()
-				if row.checkBorder then
-					row.checkBorder:SetColorTexture(brdCol[1], brdCol[2], brdCol[3], math.max(0.45, brdCol[4] or 0.45))
+				if wasSel or row._bgDirty then
+					state._micro.stopFade(row.bg)
+					row.bg:Hide()
+					row._bgDirty = false
 				end
-				row.checkBox:SetColorTexture(wellCol[1], wellCol[2], wellCol[3], wellCol[4] or 0.85)
-				if row.checkTex then
-					state._micro.stopFade(row.checkTex)
-					row.checkTex:Hide()
+				if selStyleChanged then
+					if row.checkBorder then
+						row.checkBorder:SetColorTexture(brdCol[1], brdCol[2], brdCol[3], math.max(0.45, brdCol[4] or 0.45))
+					end
+					row.checkBox:SetColorTexture(wellCol[1], wellCol[2], wellCol[3], wellCol[4] or 0.85)
+					if row.checkTex then
+						state._micro.stopFade(row.checkTex)
+						row.checkTex:Hide()
+					end
+					row.checkMark:SetText("")
 				end
-				row.checkMark:SetText("")
 			end
-			row.icon:SetTexture(it.icon)
-			local qCol
-			if p.mode == "light" then
-				if it.quality == 2 then
-					qCol = p.accentGreen or { 0.06, 0.50, 0.12, 1 }
-				elseif it.quality == 3 then
-					qCol = p.textBlue or p.accentBlue or { 0.00, 0.36, 0.76, 1 }
-				elseif it.quality == 4 then
-					qCol = p.accentPurple or { 0.50, 0.14, 0.76, 1 }
+			row._checkStyleSel = isSel
+			if row._lastIcon ~= it.icon then
+				row._lastIcon = it.icon
+				row.icon:SetTexture(it.icon)
+			end
+			if row._lastNameQ ~= it.quality or palChanged or not row._colorsInit then
+				row._lastNameQ = it.quality
+				local qCol
+				if p.mode == "light" then
+					if it.quality == 2 then
+						qCol = p.accentGreen or LIGHT_Q2_COL
+					elseif it.quality == 3 then
+						qCol = p.textBlue or p.accentBlue or LIGHT_Q3_COL
+					elseif it.quality == 4 then
+						qCol = p.accentPurple or LIGHT_Q4_COL
+					else
+						qCol = textCol
+					end
 				else
-					qCol = textCol
+					qCol = QUALITY_RGB[it.quality] or textCol
 				end
-			else
-				qCol = QUALITY_RGB[it.quality] or textCol
+				row.nameFs:SetTextColor(qCol[1], qCol[2], qCol[3], 1)
 			end
-			row.nameFs:SetTextColor(qCol[1], qCol[2], qCol[3], 1)
 			row.nameFs:SetText(it.name)
-			row.metaFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
+			if palChanged or not row._colorsInit then
+				row._colorsInit = true
+				row.metaFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
+				row.evFs:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
+			end
 			row.metaFs:SetText("iLvl " .. tostring(it.ilvl or 0))
 			local ev = effectiveEV(it)
-			row.evFs:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
 			row.evFs:SetText(ev and moneyTxt(ev) or "Unpriced")
 			row:Show()
 		else
 			row.itemKey = nil
 			row._selectedBg = false
+			row._bgDirty = true
 			state._micro.stopFade(row.bg)
 			if row.checkTex then state._micro.stopFade(row.checkTex) end
 			row:Hide()
@@ -1315,27 +1401,37 @@ updateUI = function()
 	end
 
 	local cur = state.activeIndex and state.items[state.activeIndex] or nil
-	f.spotHdr:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
 	local busy, busyBtnLabel, busyStatus = isDisenchantBusy(cur)
+	local hasCur = (cur ~= nil)
+	local spotModeChanged = (state._lastSpotHasCur ~= hasCur)
+	state._lastSpotHasCur = hasCur
 	if cur then
-		if f.spotCard and f.spotCard.SetHeight then
-			f.spotCard:SetHeight(SPOT_HEIGHT_ACTIVE)
+		if spotModeChanged then
+			if f.spotCard and f.spotCard.SetHeight then
+				f.spotCard:SetHeight(SPOT_HEIGHT_ACTIVE)
+			end
+			f.spotIcon:Show()
+			if f.spotName.ClearAllPoints then
+				f.spotName:ClearAllPoints()
+				f.spotName:SetPoint("TOPLEFT", f.spotIcon, "TOPRIGHT", 10, 0)
+				f.spotName:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -28)
+			end
+			if f.spotSub.ClearAllPoints then
+				f.spotSub:ClearAllPoints()
+				f.spotSub:SetPoint("TOPLEFT", f.spotName, "BOTTOMLEFT", 0, -2)
+				f.spotSub:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -46)
+			end
 		end
-		f.spotIcon:SetTexture(cur.icon)
-		f.spotIcon:Show()
-		if f.spotName.ClearAllPoints then
-			f.spotName:ClearAllPoints()
-			f.spotName:SetPoint("TOPLEFT", f.spotIcon, "TOPRIGHT", 10, 0)
-			f.spotName:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -28)
+		if f._lastSpotIcon ~= cur.icon then
+			f._lastSpotIcon = cur.icon
+			f.spotIcon:SetTexture(cur.icon)
 		end
-		if f.spotSub.ClearAllPoints then
-			f.spotSub:ClearAllPoints()
-			f.spotSub:SetPoint("TOPLEFT", f.spotName, "BOTTOMLEFT", 0, -2)
-			f.spotSub:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -46)
+		if spotModeChanged or palChanged then
+			f.spotName:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
+			f.spotSub:SetTextColor(secCol[1], secCol[2], secCol[3], 1)
+			if f.statusFs then f.statusFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1) end
 		end
-		f.spotName:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
 		f.spotName:SetText(cur.name)
-		f.spotSub:SetTextColor(secCol[1], secCol[2], secCol[3], 1)
 		f.spotSub:SetText(string.format("Bag %d Slot %d  ·  %s iLvl %d %s%s",
 			cur.bag, cur.slot, cur.qualityName, cur.ilvl or 0, cur.className,
 			cur.isBound and "  ·  Soulbound" or ""))
@@ -1354,7 +1450,10 @@ updateUI = function()
 						evVal = math.floor(evVal * AS_MULT + 0.5)
 					end
 				end
-				ol:SetTextColor(secCol[1], secCol[2], secCol[3], 1)
+				if palChanged or not ol._colorInit then
+					ol._colorInit = true
+					ol:SetTextColor(secCol[1], secCol[2], secCol[3], 1)
+				end
 				ol:SetText(string.format("%s%%  %s  (%s)  ->  %s", pctStr, o.name or "Material", amtStr, evVal and moneyTxt(evVal) or "Unpriced"))
 				ol:Show()
 			else
@@ -1362,32 +1461,35 @@ updateUI = function()
 			end
 		end
 		if f.statusFs then
-			f.statusFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
 			f.statusFs:SetText(busyStatus or state.castingNotice or string.format("%d item%s queued for continuous Disenchant clicks", selCount, selCount == 1 and "" or "s"))
 		end
 	else
-		if f.spotCard and f.spotCard.SetHeight then
-			f.spotCard:SetHeight(SPOT_HEIGHT_EMPTY)
+		if spotModeChanged then
+			if f.spotCard and f.spotCard.SetHeight then
+				f.spotCard:SetHeight(SPOT_HEIGHT_EMPTY)
+			end
+			f.spotIcon:Hide()
+			if f.spotName.ClearAllPoints then
+				f.spotName:ClearAllPoints()
+				f.spotName:SetPoint("TOPLEFT", f.spotCard, "TOPLEFT", 12, -25)
+				f.spotName:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -25)
+			end
+			if f.spotSub.ClearAllPoints then
+				f.spotSub:ClearAllPoints()
+				f.spotSub:SetPoint("TOPLEFT", f.spotName, "BOTTOMLEFT", 0, -2)
+				f.spotSub:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -41)
+			end
+			f.spotName:SetText("Select items above to disenchant")
+			f.spotSub:SetText("Click rows individually or use All / Green / Blue pills.")
+			for idx = 1, 3 do state.outcomeLines[idx]:Hide() end
+			if f.statusFs then
+				f.statusFs:SetText("Tip: Enable AS +20% when near your Arcane Salvager.")
+			end
 		end
-		f.spotIcon:Hide()
-		if f.spotName.ClearAllPoints then
-			f.spotName:ClearAllPoints()
-			f.spotName:SetPoint("TOPLEFT", f.spotCard, "TOPLEFT", 12, -25)
-			f.spotName:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -25)
-		end
-		if f.spotSub.ClearAllPoints then
-			f.spotSub:ClearAllPoints()
-			f.spotSub:SetPoint("TOPLEFT", f.spotName, "BOTTOMLEFT", 0, -2)
-			f.spotSub:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -41)
-		end
-		f.spotName:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
-		f.spotName:SetText("Select items above to disenchant")
-		f.spotSub:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
-		f.spotSub:SetText("Click rows individually or use All / Green / Blue pills.")
-		for idx = 1, 3 do state.outcomeLines[idx]:Hide() end
-		if f.statusFs then
-			f.statusFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
-			f.statusFs:SetText("Tip: Enable AS +20% when near your Arcane Salvager.")
+		if spotModeChanged or palChanged then
+			f.spotName:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
+			f.spotSub:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
+			if f.statusFs then f.statusFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1) end
 		end
 	end
 
@@ -1397,27 +1499,39 @@ updateUI = function()
 	applyButtonAction(f.deBtn, (not busy) and cur or nil)
 	syncButtonClickEdge(f.deBtn)
 	local inCombat = isInCombat()
+	state._lastUiBusy = (busy == true)
+	state._lastUiBusyLbl = busyBtnLabel
+	state._lastUiBusySt = busyStatus
+	state._lastUiCastingNotice = state.castingNotice
+	state._lastUiInCombat = inCombat
 	local canClick = (cur ~= nil) and (not inCombat)
 	if not inCombat then
 		if f.deBtn.SetEnabled then f.deBtn:SetEnabled(canClick) end
 	end
+	local deVisState = (canClick and not busy) and "ready" or "disabled"
+	local deVisChanged = (state._lastDeVisState ~= deVisState) or palChanged
+	state._lastDeVisState = deVisState
 	if canClick and not busy then
 		f.deBtn.label:SetText(string.format("DISENCHANT (%d left)", selCount))
-		f.deBtn.label:SetTextColor(1, 1, 1, 1)
-		local surf = f.deBtn.surface
-		if surf and surf.SetFill then
-			surf:SetFill(0.44, 0.22, 0.74, 1.0)
-			if surf.SetStroke then surf:SetStroke(0.82, 0.62, 1.0, 0.92) end
+		if deVisChanged then
+			f.deBtn.label:SetTextColor(1, 1, 1, 1)
+			local surf = f.deBtn.surface
+			if surf and surf.SetFill then
+				surf:SetFill(0.44, 0.22, 0.74, 1.0)
+				if surf.SetStroke then surf:SetStroke(0.82, 0.62, 1.0, 0.92) end
+			end
 		end
 	else
 		f.deBtn.label:SetText(inCombat and "IN COMBAT" or (canClick and busyBtnLabel) or "DISENCHANT")
-		f.deBtn.label:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
-		local surf = f.deBtn.surface
-		if surf and surf.SetFill then
-			local cbg = p.cardAltBg or { 0.14, 0.14, 0.16, 0.85 }
-			local brd = p.border or { 0.3, 0.3, 0.35, 0.5 }
-			surf:SetFill(cbg[1], cbg[2], cbg[3], cbg[4] or 0.85)
-			if surf.SetStroke then surf:SetStroke(brd[1], brd[2], brd[3], brd[4] or 0.5) end
+		if deVisChanged then
+			f.deBtn.label:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
+			local surf = f.deBtn.surface
+			if surf and surf.SetFill then
+				local cbg = p.cardAltBg or DEF_CARD_ALT_COL
+				local brd = p.border or DEF_BORDER_COL
+				surf:SetFill(cbg[1], cbg[2], cbg[3], cbg[4] or 0.85)
+				if surf.SetStroke then surf:SetStroke(brd[1], brd[2], brd[3], brd[4] or 0.5) end
+			end
 		end
 	end
 end
@@ -1443,7 +1557,39 @@ function DisenchantHelper.ApplyPosition()
 	end
 end
 
-function DisenchantHelper.Invalidate()
+function DisenchantHelper.Invalidate(reason, itemIDs)
+	local T = ns.Theme
+	local curRev = (T and T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
+	local curPriceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+	local curObsVer = (ns.GetDEObservationVersion and ns.GetDEObservationVersion()) or 0
+	local db = _G.MerchantMasterDB
+	local curApplyCut = (type(db) == "table") and (db.applyAHCut ~= false) or true
+	local isCurrencyOnly = (reason == "currency")
+		or (reason == nil
+			and curRev ~= state._lastInvalidateCurRev
+			and (state._lastInvalidatePriceRev == nil or curPriceRev == state._lastInvalidatePriceRev)
+			and (state._lastInvalidateObsVer == nil or curObsVer == state._lastInvalidateObsVer)
+			and (state._lastInvalidateApplyCut == nil or curApplyCut == state._lastInvalidateApplyCut))
+	state._lastInvalidateCurRev = curRev
+	state._lastInvalidatePriceRev = curPriceRev
+	state._lastInvalidateObsVer = curObsVer
+	state._lastInvalidateApplyCut = curApplyCut
+	if isCurrencyOnly then
+		if state.frame and state.frame:IsShown() and updateUI and (reason == "currency" or state._lastEvCurRev ~= curRev) then
+			updateUI()
+		end
+		return
+	end
+	if reason == "items" and type(itemIDs) == "table" and next(itemIDs) ~= nil and type(ns.DE_MAT_INFO) == "table" then
+		local hasDEMat = false
+		for id in pairs(itemIDs) do
+			if ns.DE_MAT_INFO[id] then
+				hasDEMat = true
+				break
+			end
+		end
+		if not hasDEMat then return end
+	end
 	state.lastPriceRev = nil
 	if ns.ClearDECache then ns.ClearDECache() end
 	if state.frame and state.frame:IsShown() then
@@ -2816,6 +2962,35 @@ local function hookEventRegistryOnce(eventName, callback)
 	end
 end
 
+local function scheduleBagScanRefresh()
+	state._bagScanDirty = true
+	if state._bagScanTimerPending then return end
+	if _G.C_Timer and type(_G.C_Timer.After) == "function" then
+		state._bagScanTimerPending = true
+		local ok = pcall(_G.C_Timer.After, 0, function()
+			state._bagScanTimerPending = false
+			if state._bagScanDirty then
+				state._bagScanDirty = false
+				if state.frame and state.frame:IsShown() then
+					DisenchantHelper.ScanBags({ skipIfUnchanged = true })
+				end
+			end
+		end)
+		if not ok then
+			state._bagScanTimerPending = false
+			state._bagScanDirty = false
+			if state.frame and state.frame:IsShown() then
+				DisenchantHelper.ScanBags({ skipIfUnchanged = true })
+			end
+		end
+	else
+		state._bagScanDirty = false
+		if state.frame and state.frame:IsShown() then
+			DisenchantHelper.ScanBags({ skipIfUnchanged = true })
+		end
+	end
+end
+
 local function scheduleProfessionButtonsRefresh()
 	state._profButtonsDirty = true
 	if state._profButtonsTimerPending then return end
@@ -2973,7 +3148,11 @@ local function handleIntegrationEvent(_, event, arg1)
 	if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_LOGIN" or event == "SPELLS_CHANGED" or event == "SKILL_LINES_CHANGED" then
 		syncSettingsFromDB()
 		if state.frame and state.frame:IsShown() then
-			DisenchantHelper.ScanBags({ skipIfUnchanged = true })
+			if event == "SPELLS_CHANGED" or event == "SKILL_LINES_CHANGED" then
+				scheduleBagScanRefresh()
+			else
+				DisenchantHelper.ScanBags({ skipIfUnchanged = true })
+			end
 		end
 	end
 	scheduleProfessionButtonsRefresh()

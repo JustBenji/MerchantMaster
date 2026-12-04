@@ -277,11 +277,50 @@ function H.lookupRecipeBySpell(spellID)
     return nil
 end
 
+local fallbackByOutputRef = nil
+local fallbackByOutputCount = -1
+local fallbackByOutputMap = nil
+
+local function getFallbackRecipesByOutput()
+    local recs = ns.RECIPES
+    if type(recs) ~= "table" then return nil end
+    local n = #recs
+    if fallbackByOutputMap and fallbackByOutputRef == recs and fallbackByOutputCount == n then
+        return fallbackByOutputMap
+    end
+    local map = {}
+    for i = 1, n do
+        local r = recs[i]
+        if type(r) == "table" and not r.isEnchant then
+            local oid = H.posInt(r.outputItemID)
+            if oid then
+                local best = map[oid]
+                if not best then
+                    map[oid] = r
+                else
+                    local prevCD = (H.safeNum(best.cd, 0) or 0) > 0
+                    local curCD = (H.safeNum(r.cd, 0) or 0) > 0
+                    if prevCD and not curCD then
+                        map[oid] = r
+                    elseif prevCD == curCD and (H.safeNum(r.skill, 9999) or 9999) < (H.safeNum(best.skill, 9999) or 9999) then
+                        map[oid] = r
+                    end
+                end
+            end
+        end
+    end
+    fallbackByOutputRef = recs
+    fallbackByOutputCount = n
+    fallbackByOutputMap = map
+    return map
+end
+
 function H.lookupRecipeByOutput(itemID)
     local id = H.posInt(itemID)
     if not id then return nil end
-    if type(ns.RECIPES_BY_OUTPUT) == "table" and ns.RECIPES_BY_OUTPUT[id] then
-        local entry = ns.RECIPES_BY_OUTPUT[id]
+    local byOut = ns.RECIPES_BY_OUTPUT
+    if type(byOut) == "table" and next(byOut) ~= nil then
+        local entry = byOut[id]
         if type(entry) == "table" then
             if entry.reagents or entry.spellID or entry.outputItemID then
                 return entry
@@ -290,28 +329,10 @@ function H.lookupRecipeByOutput(itemID)
                 return entry[1]
             end
         end
+        return nil
     end
-    if type(ns.RECIPES) == "table" then
-        local best = nil
-        for i = 1, #ns.RECIPES do
-            local r = ns.RECIPES[i]
-            if type(r) == "table" and H.posInt(r.outputItemID) == id and not r.isEnchant then
-                if not best then
-                    best = r
-                else
-                    local prevCD = (H.safeNum(best.cd, 0) or 0) > 0
-                    local curCD = (H.safeNum(r.cd, 0) or 0) > 0
-                    if prevCD and not curCD then
-                        best = r
-                    elseif prevCD == curCD and (H.safeNum(r.skill, 9999) or 9999) < (H.safeNum(best.skill, 9999) or 9999) then
-                        best = r
-                    end
-                end
-            end
-        end
-        return best
-    end
-    return nil
+    local map = getFallbackRecipesByOutput()
+    return map and map[id] or nil
 end
 
 function H.getMarketPrice(itemID, econKey, priceBank)
@@ -484,6 +505,9 @@ end
 function Model.InvalidateCache()
     CACHE.ledger.sig = nil
     CACHE.ledger.data = nil
+    fallbackByOutputRef = nil
+    fallbackByOutputCount = -1
+    fallbackByOutputMap = nil
 end
 
 function H.computeLedgerActivity(econKey, now)
@@ -1495,7 +1519,7 @@ function H.canQueryDEWithoutLoad(itemID)
     return false
 end
 
-function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, memo)
+function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, memo, useArcaneSalvager)
     local key = cand.key
     local isExplicitItem = (cand.kind == "item")
     local spellID = (not isExplicitItem) and cand.spellID or nil
@@ -1562,7 +1586,15 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
     if itemID and type(ns.GetItemDEBreakdown) == "function" and H.canQueryDEWithoutLoad(itemID) then
         local ok, bd = pcall(ns.GetItemDEBreakdown, itemID, nil, true)
         if ok and type(bd) == "table" then
-            local useAS = type(ns.IsArcaneSalvagerActive) == "function" and ns.IsArcaneSalvagerActive() == true
+            local useAS = useArcaneSalvager
+            if useAS == nil then
+                if type(memo) == "table" and memo.useArcaneSalvager ~= nil then
+                    useAS = (memo.useArcaneSalvager == true)
+                else
+                    useAS = (type(ns.IsArcaneSalvagerActive) == "function" and ns.IsArcaneSalvagerActive() == true)
+                    if type(memo) == "table" then memo.useArcaneSalvager = useAS end
+                end
+            end
             local netC = (useAS and H.safeNum(bd.asNetCopper, nil)) or H.safeNum(bd.netCopper, nil)
             local grossC = (useAS and H.safeNum(bd.asGrossCopper, nil)) or H.safeNum(bd.grossCopper, nil)
             if netC and netC > 0 then deValue = floor(netC + 0.5) end
@@ -1655,10 +1687,39 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
     }
 end
 
+function Model.FilterStocks(allStocks, filterKey)
+    local fKey = H.normalizeFilter(filterKey)
+    local filtered = {}
+    if type(allStocks) ~= "table" then return filtered end
+    for i = 1, #allStocks do
+        local st = allStocks[i]
+        local keep = true
+        if fKey == "watchlist" then
+            keep = (st.isWatched == true)
+        elseif fKey == "crafts" then
+            keep = (st.kind == "recipe" or (st.craftCount or 0) > 0)
+        elseif fKey == "reagents" then
+            keep = (st.kind == "item" and (st.buyCount or 0) >= (st.craftCount or 0))
+        end
+        if keep then
+            filtered[#filtered + 1] = st
+        end
+    end
+    return filtered
+end
+
 function H.buildStocks(ledger, econKey, rangeKey, filterKey, now, priceBank, memo)
     local candidates, watchlistCount = H.gatherCandidates(ledger, econKey)
     local allStocks = {}
     local stocksByKey = {}
+
+    local useArcaneSalvager
+    if type(memo) == "table" and memo.useArcaneSalvager ~= nil then
+        useArcaneSalvager = (memo.useArcaneSalvager == true)
+    else
+        useArcaneSalvager = (type(ns.IsArcaneSalvagerActive) == "function" and ns.IsArcaneSalvagerActive() == true) or false
+        if type(memo) == "table" then memo.useArcaneSalvager = useArcaneSalvager end
+    end
 
     local beganEval = false
     if type(ns.BeginEval) == "function" then
@@ -1668,7 +1729,7 @@ function H.buildStocks(ledger, econKey, rangeKey, filterKey, now, priceBank, mem
 
     local okRun = pcall(function()
         for i = 1, #candidates do
-            local okStock, st = pcall(H.buildSingleStock, candidates[i], ledger, econKey, rangeKey, now, priceBank, memo)
+            local okStock, st = pcall(H.buildSingleStock, candidates[i], ledger, econKey, rangeKey, now, priceBank, memo, useArcaneSalvager)
             if okStock and type(st) == "table" then
                 allStocks[#allStocks + 1] = st
                 stocksByKey[st.key] = st
@@ -1694,21 +1755,7 @@ function H.buildStocks(ledger, econKey, rangeKey, filterKey, now, priceBank, mem
         return a.key < b.key
     end)
 
-    local filtered = {}
-    for i = 1, #allStocks do
-        local st = allStocks[i]
-        local keep = true
-        if filterKey == "watchlist" then
-            keep = (st.isWatched == true)
-        elseif filterKey == "crafts" then
-            keep = (st.kind == "recipe" or (st.craftCount or 0) > 0)
-        elseif filterKey == "reagents" then
-            keep = (st.kind == "item" and (st.buyCount or 0) >= (st.craftCount or 0))
-        end
-        if keep then
-            filtered[#filtered + 1] = st
-        end
-    end
+    local filtered = Model.FilterStocks(allStocks, filterKey)
 
     local activePool = {}
     for i = 1, #allStocks do activePool[i] = allStocks[i] end
@@ -2491,6 +2538,11 @@ function Model.BuildSnapshot(econKey, rangeKey, filterKey, selectedKey, nowOverr
         trend24 = {},
         trend7d = {},
     }
+    if opts.skipArcaneSalvager == true then
+        memo.useArcaneSalvager = false
+    elseif opts.useArcaneSalvager ~= nil then
+        memo.useArcaneSalvager = (opts.useArcaneSalvager == true)
+    end
 
     local allStocks, stocks, stocksByKey, mostActive, watchlistCount = H.buildStocks(
         ledger, ek, rKey, fKey, now, opts.priceBank, memo

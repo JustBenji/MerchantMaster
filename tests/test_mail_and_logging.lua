@@ -3149,6 +3149,77 @@ do
     capturedPaintPicker()
     eq(itemApiCalls, 0, "16.5 paintPicker while mailbox is closed makes 0 GetInboxItem calls")
 
+    -- 16.6 Idle MAIL_INBOX_UPDATE when itemPickerPanel is nil or hidden makes 0 scans / 0 timers / 0 RefreshPresetsUI
+    local hdrApiCalls, timerArmed = 0, 0
+    local origHdr16 = _G.GetInboxHeaderInfo
+    _G.GetInboxHeaderInfo = function(i)
+        hdrApiCalls = hdrApiCalls + 1
+        return origHdr16(i)
+    end
+    local queued16 = {}
+    _G.C_Timer = {
+        After = function(delay, fn)
+            timerArmed = timerArmed + 1
+            queued16[#queued16 + 1] = fn
+        end,
+    }
+    -- Case A: MH.itemPickerPanel == nil (e.g. MailFrame nil / unmounted)
+    local mountedPicker16 = MH.itemPickerPanel
+    MH.itemPickerPanel = nil
+    local savedMF16 = _G.MailFrame
+    _G.MailFrame = nil
+    MH.OnEvent(nil, "MAIL_SHOW")
+    hdrApiCalls, itemApiCalls, presetsCalls, timerArmed = 0, 0, 0, 0
+    for _ = 1, 20 do
+        MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    end
+    eq(timerArmed, 0, "16.6a MAIL_INBOX_UPDATE with nil itemPickerPanel queues 0 timers")
+    eq(hdrApiCalls, 0, "16.6a MAIL_INBOX_UPDATE with nil itemPickerPanel makes 0 GetInboxHeaderInfo calls")
+    eq(itemApiCalls, 0, "16.6a MAIL_INBOX_UPDATE with nil itemPickerPanel makes 0 GetInboxItem calls")
+    eq(presetsCalls, 0, "16.6a MAIL_INBOX_UPDATE with nil itemPickerPanel makes 0 RefreshPresetsUI calls")
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    _G.MailFrame = savedMF16
+    MH.itemPickerPanel = mountedPicker16
+
+    -- Case B: MH.itemPickerPanel exists but is hidden (SendMail tab active)
+    MH.OnEvent(nil, "MAIL_SHOW")
+    _G.InboxFrame:Hide()
+    _G.SendMailFrame:Show()
+    MH.RefreshPresetsUI()
+    eq(MH.itemPickerPanel:IsShown(), false, "16.6b itemPickerPanel hidden on SendMail tab")
+    hdrApiCalls, itemApiCalls, presetsCalls, timerArmed = 0, 0, 0, 0
+    for _ = 1, 10 do
+        MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    end
+    eq(timerArmed, 0, "16.6b MAIL_INBOX_UPDATE with hidden itemPickerPanel queues 0 timers")
+    eq(hdrApiCalls, 0, "16.6b MAIL_INBOX_UPDATE with hidden itemPickerPanel makes 0 GetInboxHeaderInfo calls")
+    eq(itemApiCalls, 0, "16.6b MAIL_INBOX_UPDATE with hidden itemPickerPanel makes 0 GetInboxItem calls")
+
+    -- Case C: Empty unchanged inbox (0, 0) with shown picker fast-skips without arming timer
+    _G.SendMailFrame:Hide()
+    _G.InboxFrame:Show()
+    local savedBox16 = box
+    box = {}
+    totalOnServer = 0
+    MH.RefreshPresetsUI()
+    eq(MH.itemPickerPanel:IsShown(), true, "16.6c itemPickerPanel shown back on Inbox tab")
+    hdrApiCalls, itemApiCalls, timerArmed = 0, 0, 0
+    for _ = 1, 10 do
+        MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    end
+    eq(timerArmed, 0, "16.6c Empty unchanged inbox fast-skips MAIL_INBOX_UPDATE with 0 timers")
+    eq(hdrApiCalls, 0, "16.6c Empty unchanged inbox makes 0 GetInboxHeaderInfo calls")
+    -- Adding a mail to empty inbox triggers timer + refresh accurately
+    box = savedBox16
+    totalOnServer = #box
+    queued16 = {}
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    eq(timerArmed, 1, "16.6c New mail in inbox arms 1 coalesced timer")
+    for _, fn in ipairs(queued16) do fn() end
+    check(itemApiCalls > 0, "16.6c New mail triggers ScanInboxItems when picker is shown")
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    _G.GetInboxHeaderInfo = origHdr16
+
     host.Theme.RegisterWidget = savedRegWidget
     MH.itemPickerPanel = savedPickerPanel
     MH.RefreshPresetsUI = savedRefreshPresets

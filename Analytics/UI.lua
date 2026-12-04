@@ -339,13 +339,14 @@ local function pricefield(key, signed, sectionKey)
     local sec = sectionKey or "table_analytics"
     return function(row) return row[key] ~= nil and money(row[key], signed, sec) or "-" end
 end
-local function column(key, title, width, align, render)
+local function column(key, title, width, align, render, nonMoney, minWidth)
     local coin={profit=true,unit=true,total=true,avgBuy=true,avgSell=true,avgCost=true,gold=true,bags=true,bank=true,mail=true,gear=true,listed=true,
         unitValue=true,totalValue=true,grossCost=true,refunds=true,pendingRefund=true,netCost=true,costPerRep=true,investCost=true,realizedProfit=true,netPayback=true,perRep=true,
         curBasis=true,avgProfit=true,market=true,craftCost=true}
-    local isCoin = coin[key] == true
+    local isCoin = (not nonMoney) and (coin[key] == true)
     local signedCoin = isCoin and (key == "profit" or key == "realizedProfit" or key == "avgProfit" or key == "netPayback") or nil
-    return { key = key, label = title, width = width, minWidth = isCoin and math.max(90,width) or width, align = isCoin and "RIGHT" or (align or "RIGHT"), money = isCoin or nil, moneySigned = signedCoin, currencySection = isCoin and "table_analytics" or nil, defaultAsc = false, render = render }
+    local resolvedMinW = minWidth or (isCoin and math.max(90, width) or width)
+    return { key = key, label = title, width = width, minWidth = resolvedMinW, align = isCoin and "RIGHT" or (align or "RIGHT"), money = isCoin or nil, moneySigned = signedCoin, currencySection = isCoin and "table_analytics" or nil, defaultAsc = false, render = render }
 end
 local function slowing(r)
     local pal = getPalette()
@@ -459,15 +460,15 @@ local function renderWealthLabel(r)
     return "    " .. iconTxt .. (r.label or r.name or "-")
 end
 local WEALTH_COLS = {
-    column("label", "Category / Item", 320, "LEFT", renderWealthLabel),
+    column("label", "Category / Item", 320, "LEFT", renderWealthLabel, nil, 200),
     column("owner", "Character", 150, "LEFT", function(r)
         local pal = getPalette()
         return r.owner or (r.isCategory and ("|cff" .. pal.hexMuted .. "Click to expand|r") or "-")
-    end),
-    column("basis", "Source / Basis", 156, "LEFT", function(r) return r.basis or "-" end),
-    column("qty", "Qty", 74, "RIGHT", function(r) return r.qty ~= nil and num(r.qty) or "-" end),
-    column("unit", "Unit Value", 140, "RIGHT", function(r) return r.unit ~= nil and money(r.unit, false, "overview_portfolio") or "-" end),
-    column("total", "Total Value", 168, "RIGHT", mfield("total", false, "overview_portfolio")),
+    end, nil, 110),
+    column("basis", "Source / Basis", 156, "LEFT", function(r) return r.basis or "-" end, nil, 110),
+    column("qty", "Qty", 74, "RIGHT", function(r) return r.qty ~= nil and num(r.qty) or "-" end, nil, 56),
+    column("unit", "Unit Value", 140, "RIGHT", function(r) return r.unit ~= nil and money(r.unit, false, "overview_portfolio") or "-" end, nil, 100),
+    column("total", "Total Value", 168, "RIGHT", mfield("total", false, "overview_portfolio"), nil, 116),
 }
 local PORTFOLIO_COLS = {
     column("char", "Character", 142, "LEFT", function(r) return r.charShort or r.char end),
@@ -477,10 +478,11 @@ local PORTFOLIO_COLS = {
     column("total", "Total Wealth", 118, nil, mfield("total", false, "overview_portfolio")), column("lastDay", "Last Seen", 76, nil, function(r) return r.lastDay or "-" end),
 }
 local INVENTORY_COLS = {
-    column("name", "Item", 220, "LEFT", item), column("bags", "Bags", 62), column("bank", "Bank", 62),
-    column("mail", "Mail", 62), column("inTransit", "Transit", 62), column("ah", "AH", 62),
-    column("gear", "Gear", 62), column("guild", "Guild", 62), column("totalQty", "Total", 70),
-    column("unitValue", "Unit Value", 110, nil, mfield("unitValue")), column("totalValue", "Value", 120, nil, mfield("totalValue")),
+    column("name", "Item", 220, "LEFT", item, nil, 140),
+    column("bags", "Bags", 62, nil, nil, true, 46), column("bank", "Bank", 62, nil, nil, true, 46),
+    column("mail", "Mail", 62, nil, nil, true, 46), column("inTransit", "Transit", 62, nil, nil, true, 46), column("ah", "AH", 62, nil, nil, true, 46),
+    column("gear", "Gear", 62, nil, nil, true, 46), column("guild", "Guild", 62, nil, nil, true, 46), column("totalQty", "Total", 70, nil, nil, true, 52),
+    column("unitValue", "Unit Value", 110, nil, mfield("unitValue"), nil, 90), column("totalValue", "Value", 120, nil, mfield("totalValue"), nil, 96),
 }
 local DETAIL_TX_COLS = {
     column("time", "Time", 98, "LEFT", function(r) return when(r.time) end),
@@ -499,18 +501,18 @@ local PUSH_COLS = {
     column("repGained", "Rep Gained", 84), column("costPerRep", "Net / Rep", 96, nil, mfield("costPerRep")),
 }
 local RECIPE_COLS = {
-    column("recipeName", "Recipe", 214, "LEFT", function(r) return item(r, "recipeName") end),
-    column("source", "Source", 96, "LEFT"), column("investCost", "Invest Cost", 108, nil, function(r)
+    column("recipeName", "Recipe", 214, "LEFT", function(r) return item(r, "recipeName") end, nil, 150),
+    column("source", "Source", 96, "LEFT", nil, nil, 76), column("investCost", "Invest Cost", 108, nil, function(r)
         if (r.favorSpent or 0)>0 then return tostring(r.favorSpent).." Favor"..((r.copperSpent or 0)>0 and (" + "..money(r.copperSpent, false, "table_analytics")) or "") end
         return money(r.investCost, false, "table_analytics")
-    end),
-    column("outputName", "Crafted Output", 190, "LEFT"), column("unitsSold", "Sold", 60),
-    column("realizedProfit", "Realized Profit", 112, nil, mfield("realizedProfit", true)),
-    column("netPayback", "Net Payback", 112, nil, mfield("netPayback", true)),
+    end, nil, 90),
+    column("outputName", "Crafted Output", 190, "LEFT", nil, nil, 130), column("unitsSold", "Sold", 60, nil, nil, nil, 48),
+    column("realizedProfit", "Realized Profit", 112, nil, mfield("realizedProfit", true), nil, 92),
+    column("netPayback", "Net Payback", 112, nil, mfield("netPayback", true), nil, 92),
     column("paidBackPct", "Status", 92, nil, function(r)
         local pal = getPalette()
         return r.isPaidBack and ("|cff" .. pal.hexGreen .. "Paid Back|r") or percent(r.paidBackPct)
-    end),
+    end, nil, 76),
 }
 local WRIT_COLS = {
     column("tierOrder", "Tier", 160, "LEFT", function(r) return r.tier end), column("writs", "Turn-Ins", 90),
@@ -831,7 +833,7 @@ function UI.OpenItemRow(r, tabKey, button)
     if not r or not r.itemID then return false end
     if tabKey=="an_items" then UI.selectedItem=r end
     if button=="RightButton" and tabKey=="an_ledger" and IsShiftKeyDown and IsShiftKeyDown() then
-        UI.pendingCorrection=r; UI.ShowCorrection(r); return true
+        UI.ShowCorrection(r); return true
     end
     if tabKey=="an_ledger" and _G.MerchantMasterAPI and _G.MerchantMasterAPI.SetTab then
         _G.MerchantMasterAPI.SetTab("an_items")
@@ -989,11 +991,6 @@ local function styleRow(row, data, tableUI, pal)
         end
         div:SetHeight(1)
         row.divider = div
-        local pill = row:CreateTexture(nil, "BACKGROUND", nil, 1)
-        pill:SetHeight(18)
-        pill:SetTexture(assetPath("pill_fill"))
-        pill:Hide()
-        row.semanticPill = pill
         if isOverview then
             local gbg = row:CreateTexture(nil, "BACKGROUND", nil, 1)
             gbg:SetSize(20, 20)
@@ -1022,10 +1019,6 @@ local function styleRow(row, data, tableUI, pal)
     end
     for _, cell in ipairs(row.cells or {}) do
         setTextColor(cell, pal.text)
-    end
-    -- Keep ledger rows ultra-clean like TSM (colored semantic text without heavy pill background blobs)
-    if row.semanticPill then
-        row.semanticPill:Hide()
     end
 end
 
@@ -1110,7 +1103,7 @@ local function createTable(parent, y, key, cols, bottom, auxiliary, transparentC
                 elseif r and isHistory then
                     if button == "RightButton" and IsShiftKeyDown and IsShiftKeyDown() then UI.ShowCorrection(r) end
                 elseif r and button == "RightButton" and tableUI.tabKey == "an_ledger" and IsShiftKeyDown and IsShiftKeyDown() then
-                    UI.pendingCorrection = r; UI.ShowCorrection(r)
+                    UI.ShowCorrection(r)
                 elseif r and r.itemID and button == "RightButton" then
                     local a = app()
                     if a and type(a.openDeepAnalysis) == "function" then
@@ -2486,27 +2479,39 @@ function UI.ShowColumnPicker(anchor)
     end
 end
 
+local function itemColSig(cols)
+    local keys = {}
+    for i = 1, #(cols or {}) do keys[i] = tostring(cols[i].key or i) end
+    return table.concat(keys, "|")
+end
+
+local EXTRA_ITEM_COLS = {
+    { key = "curBasis", col = column("curBasis", "Cur Basis", 72, nil, pricefield("curBasis")) },
+    { key = "avgProfit", col = column("avgProfit", "Avg Profit", 72, nil, pricefield("avgProfit")) },
+    { key = "market", col = column("market", "MM Market", 76, nil, mfield("market")) },
+    { key = "craftCost", col = column("craftCost", "Craft Cost", 76, nil, mfield("craftCost")) },
+    { key = "lastSoldTs", col = column("lastSoldTs", "Last Sold", 90, "LEFT", function(r) return when(r.lastSoldTs) end) },
+    { key = "lastBuyTs", col = column("lastBuyTs", "Last Buy", 90, "LEFT", function(r) return when(r.lastBuyTs) end) },
+}
+
 local function computeItemColumns(targetWidth)
     local cols, hidden = {}, db().anItemHidden or {}
     for _, col in ipairs(ITEM_COLS) do
         if col.key=="name" or not hidden[col.key] then local copy={}; for k,v in pairs(col) do copy[k]=v end; cols[#cols + 1]=copy end
     end
-    local extras = {
-        curBasis=column("curBasis", "Cur Basis", 72, nil, pricefield("curBasis")),
-        avgProfit=column("avgProfit", "Avg Profit", 72, nil, pricefield("avgProfit")),
-        lastSoldTs=column("lastSoldTs", "Last Sold", 90, "LEFT", function(r) return when(r.lastSoldTs) end),
-        market=column("market", "MM Market", 76, nil, mfield("market")),
-        craftCost=column("craftCost", "Craft Cost", 76, nil, mfield("craftCost")),
-        lastBuyTs=column("lastBuyTs", "Last Buy", 90, "LEFT", function(r) return when(r.lastBuyTs) end),
-    }
     local selected = db().anItemOptional or {}
-    local optBudget = math.max(1048, targetWidth)
-    for key, col in pairs(extras) do
-        local width = 4 + (#cols - 1) * 5; for _, c in ipairs(cols) do width = width + c.width end
-        if selected[key] and width + col.width + 5 <= optBudget then cols[#cols + 1] = col end
+    local optBudget = targetWidth
+    local curWidth = 4 + #cols * 5
+    for _, c in ipairs(cols) do curWidth = curWidth + c.width end
+    for _, entry in ipairs(EXTRA_ITEM_COLS) do
+        if selected[entry.key] and curWidth + entry.col.width + 5 <= optBudget then
+            local copy = {}; for k, v in pairs(entry.col) do copy[k] = v end
+            cols[#cols + 1] = copy
+            curWidth = curWidth + copy.width + 5
+        end
     end
     local factor=({Narrow=0.85,Normal=1,Wide=1.12})[db().anItemWidthMode or "Normal"] or 1
-    local gaps=4+math.max(0,#cols-1)*5
+    local gaps=4+#cols*5
     local colSum=0; for _, col in ipairs(cols) do colSum=colSum+col.width end
     local availCols=math.max(1,targetWidth-gaps)
     factor=math.min(factor,availCols/math.max(colSum,1))
@@ -2527,16 +2532,36 @@ local function computeItemColumns(targetWidth)
             end
         end
     end
+    for _, col in ipairs(cols) do col.minWidth = col.width end
     return cols
 end
 
 function UI.RebuildItemColumns(silent)
     local view = UI.views.an_items; if not view then return end
     local availW = tonumber(view._layoutWidth) or (view.GetWidth and tonumber(view:GetWidth())) or 0
-    local targetWidth = (availW > 0) and math.max(520, availW) or 1048
+    local targetWidth = (availW >= 520) and (availW - 22) or 1048
+    local cols = computeItemColumns(targetWidth)
+    local sig = itemColSig(cols)
     local old = UI.tables.an_items
+    view._tablesByColSig = view._tablesByColSig or {}
     if old then
+        local oldSig = itemColSig(old.columns)
+        if not view._tablesByColSig[oldSig] then view._tablesByColSig[oldSig] = old end
+        if oldSig == sig then
+            old.baseWidths = old.baseWidths or {}
+            for i = 1, #cols do
+                old.columns[i].width = cols[i].width
+                old.columns[i].minWidth = cols[i].minWidth
+                old.baseWidths[i] = cols[i].width
+            end
+            old._layoutDirty = true
+            if silent then setRows(old, UI.lastItemRows or {}) else refresh() end
+            return
+        end
         old.headerBar:Hide(); old.inset:Hide()
+        if old.scrollBox and old.scrollBox.Hide then old.scrollBox:Hide() end
+        if old.scrollBar and old.scrollBar.Hide then old.scrollBar:Hide() end
+        if old.setRows then old.setRows({}) end
         if old.emptyState and old.emptyState.Hide then old.emptyState:Hide() end
         if old.wellBgFrame and old.wellBgFrame.Hide then old.wellBgFrame:Hide() end
         if old.skinFrame and old.skinFrame.Hide then old.skinFrame:Hide() end
@@ -2544,8 +2569,36 @@ function UI.RebuildItemColumns(silent)
         for i = #registered, 1, -1 do if registered[i] == old then table.remove(registered, i) end end
         for i = #UI._styledTables, 1, -1 do if UI._styledTables[i] == old then table.remove(UI._styledTables, i) end end
     end
-    local cols = computeItemColumns(targetWidth)
-    view.table = createTable(view, -66, "an_items", cols, 32)
+    local cached = view._tablesByColSig[sig]
+    if cached then
+        cached.baseWidths = cached.baseWidths or {}
+        for i = 1, #cols do
+            cached.columns[i].width = cols[i].width
+            cached.columns[i].minWidth = cols[i].minWidth
+            cached.baseWidths[i] = cols[i].width
+        end
+        cached._layoutDirty = true
+        cached.headerBar:Show(); cached.inset:Show()
+        if cached.scrollBox and cached.scrollBox.Show then cached.scrollBox:Show() end
+        if cached.scrollBar and cached.scrollBar.Show then cached.scrollBar:Show() end
+        syncTableChromeVisibility(cached)
+        local registered = app().ui.resizeTables
+        if type(registered) == "table" then
+            local found = false
+            for i = 1, #registered do if registered[i] == cached then found = true; break end end
+            if not found then registered[#registered + 1] = cached end
+        end
+        local foundStyled = false
+        for i = 1, #UI._styledTables do if UI._styledTables[i] == cached then foundStyled = true; break end end
+        if not foundStyled then UI._styledTables[#UI._styledTables + 1] = cached end
+        UI.tables.an_items = cached
+        view.table = cached
+        styleTableChrome(cached, getPalette())
+        cached.updateHeaders()
+    else
+        view.table = createTable(view, -66, "an_items", cols, 32)
+        view._tablesByColSig[sig] = view.table
+    end
     if silent then setRows(view.table,UI.lastItemRows or {}) else refresh() end
 end
 
@@ -2562,7 +2615,8 @@ function UI.Layout(width,height)
         view._layoutWidth=width; view:SetSize(width,viewHeight)
         if key=="an_items" and changed then
             local tbl = view.table
-            local cols = computeItemColumns(math.max(520, width))
+            local tblW = (width >= 520) and (width - 22) or 1048
+            local cols = computeItemColumns(tblW)
             local sameKeys = tbl and tbl.columns and (#tbl.columns == #cols)
             if sameKeys then
                 for i = 1, #cols do
@@ -2573,6 +2627,7 @@ function UI.Layout(width,height)
                 tbl.baseWidths = tbl.baseWidths or {}
                 for i = 1, #cols do
                     tbl.columns[i].width = cols[i].width
+                    tbl.columns[i].minWidth = cols[i].minWidth
                     tbl.baseWidths[i] = cols[i].width
                 end
                 tbl._layoutDirty = true
@@ -2625,23 +2680,8 @@ function UI.Layout(width,height)
             local chartH = view.profit and view.profit:GetHeight() or 174
             local secY = -(chartTop + chartH + 12)
             local topCardH = math.max(120, viewHeight + secY)
-            if view.periodBtns and view.wealth then
-                if view.wealth._afterLayout then
-                    view.wealth._afterLayout(view.wealth, view.wealth:GetWidth())
-                else
-                    local rx = -14
-                    for i = #view.periodBtns, 1, -1 do
-                        local b = view.periodBtns[i]
-                        b:ClearAllPoints()
-                        b:SetPoint("TOPRIGHT", view.wealth, "TOPRIGHT", rx, -13)
-                        rx = rx - (b:GetWidth() or 30) - 4
-                    end
-                    view.seriesButton:ClearAllPoints()
-                    view.seriesButton:SetPoint("TOPRIGHT", view.wealth, "TOPRIGHT", rx - 4, -13)
-                    if view.wealth.summary then
-                        view.wealth.summary:Hide()
-                    end
-                end
+            if view.periodBtns and view.wealth and view.wealth._afterLayout then
+                view.wealth._afterLayout(view.wealth, view.wealth:GetWidth())
             end
             if view.topCard then
                 view.topCard:ClearAllPoints()
@@ -2885,7 +2925,10 @@ function UI.ShowSettings()
         UI.pruneCancel = action(confirm, "Cancel", 410, -200, function() confirm:Hide() end, 60)
     end, 100)
     UI.settingsActions.export = action(box, "Export Bundle", 134, -204, function()
-        local bundle, err = ns.Transfer and ns.Transfer.ExportBundle and ns.Transfer.ExportBundle()
+        local bundle, err
+        if ns.Transfer and ns.Transfer.ExportBundle then
+            bundle, err = ns.Transfer.ExportBundle()
+        end
         if bundle then
             editModal("Cross-Account Export", tostring(bundle), "Copy this MMX1 bundle to import on another account.")
         else
@@ -3133,7 +3176,7 @@ local function registerContentWidget()
                 refresh()
             else
                 for key, v in pairs(UI.views) do
-                    if v and v.IsShown and v:IsShown() then
+                    if v and ((v.IsVisible and v:IsVisible()) or (not v.IsVisible and v.IsShown and v:IsShown())) then
                         UI.Refresh(key, UI.content and UI.content:GetParent())
                         break
                     end
@@ -3539,11 +3582,11 @@ function UI.Refresh(tab, container, status)
         end
         view.kpis[3].tip = string.format("Bags: %s | Bank: %s | Mail: %s | Gear: %s\nSoulbound and equipped items are valued at vendor sell price.",
             money(data.latestBags or 0), money(data.latestBank or 0), money(data.latestMail or 0), money(data.latestGear or 0))
-        wealthData(view.wealth, data.series)
         local pMode = db().anPortfolioView or "breakdown"
         local showSummaryTop = (pMode ~= "inventory")
         for _, card in ipairs(view.kpis or {}) do card:SetShown(showSummaryTop) end
         if view.wealth then view.wealth:SetShown(showSummaryTop) end
+        if showSummaryTop then wealthData(view.wealth, data.series) end
         view.breakdownPane:SetShown(pMode == "breakdown")
         view.charsPane:SetShown(pMode == "chars")
         view.inventoryPane:SetShown(pMode == "inventory")
@@ -7755,7 +7798,7 @@ end
         local dr = hdr and hdr.itemSearchDrop
         if not dr then return {} end
         local trimmed = (type(queryText) == "string") and (queryText:match("^%s*(.-)%s*$") or "") or ""
-        if trimmed == "" then
+        if trimmed == "" or (not extractLinkOrID(trimmed) and #trimmed < 2) then
             state._itemSearchResults = {}
             dr:Hide()
             return state._itemSearchResults
@@ -9470,7 +9513,7 @@ end
         local qtyW = compactGph and 48 or 78
         local cphW = compactGph and 50 or 84
         local cycW = compactGph and 62 or 96
-        local routeW = math.max(82, innerW - gphW - profW - qtyW - cphW - cycW - colGap * 5)
+        local routeW = math.max(82, innerW - gphW - profW - qtyW - cphW - cycW - colGap * 5 - 4)
         local xGph = 0
         local xProf = gphW + colGap
         local xQty = xProf + profW + colGap
@@ -9524,7 +9567,7 @@ end
 
         local hdr = state.header
         if hdr then
-            local compactHdr = (W < 860)
+            local compactHdr = (W < 1080)
             if hdr.wowheadBtn then
                 hdr.wowheadBtn:SetText(compactHdr and "WH" or "Wowhead")
                 hdr.wowheadBtn:SetWidth(compactHdr and 46 or 86)
@@ -9859,35 +9902,7 @@ end
                 ec.rangeTrack:ClearAllPoints()
                 ec.rangeTrack:SetPoint("TOPLEFT", ec, "TOPLEFT", 10, -27)
                 ec.rangeTrack:SetSize(innerW, 5)
-                local fracs = ec._markerFracs or { 0, 0.5, 1 }
-                local minF, maxF = 1, 0
-                local anyShown = false
-                for i, mk in ipairs(ec.rangeMarkers or {}) do
-                    local f = fracs[i]
-                    if f ~= nil then
-                        anyShown = true
-                        local cf = math.max(0, math.min(1, f))
-                        if cf < minF then minF = cf end
-                        if cf > maxF then maxF = cf end
-                        local mx = math.floor(cf * math.max(1, innerW - 7) + 0.5)
-                        mk:ClearAllPoints()
-                        mk:SetPoint("LEFT", ec.rangeTrack, "LEFT", mx, 0)
-                        mk:SetSize(7, 9)
-                        mk:Show()
-                    else
-                        mk:Hide()
-                    end
-                end
-                if anyShown and maxF > minF then
-                    local sx = math.floor(minF * innerW + 0.5)
-                    local sw = math.max(4, math.floor((maxF - minF) * innerW + 0.5))
-                    ec.rangeSpan:ClearAllPoints()
-                    ec.rangeSpan:SetPoint("LEFT", ec.rangeTrack, "LEFT", sx, 0)
-                    ec.rangeSpan:SetSize(sw, 5)
-                    ec.rangeSpan:Show()
-                else
-                    ec.rangeSpan:Hide()
-                end
+                DeepAnalysis._layoutEconRangeMarkers(ec, innerW)
             end
         end
 
@@ -9916,7 +9931,7 @@ end
 
         local hdrY = reagTitleY - 14
         local colDefs = {
-            { x = 28, w = math.max(96, rw - 376) },
+            { x = 28, w = math.max(96, rw - 392) },
             { r = -324, w = 34 },
             { r = -244, w = 74 },
             { r = -134, w = 104 },
@@ -12776,6 +12791,43 @@ end
         return true
     end
 
+    function DeepAnalysis._layoutEconRangeMarkers(ec, innerW)
+        if not ec or not ec.rangeTrack then return end
+        local trackW = tonumber(innerW) or (ec.rangeTrack.GetWidth and tonumber(ec.rangeTrack:GetWidth())) or 0
+        if trackW <= 0 then return end
+        local fracs = ec._markerFracs or { 0, 0.5, 1 }
+        local minF, maxF = 1, 0
+        local anyShown = false
+        for i, mk in ipairs(ec.rangeMarkers or {}) do
+            local f = fracs[i]
+            if f ~= nil then
+                anyShown = true
+                local cf = math.max(0, math.min(1, f))
+                if cf < minF then minF = cf end
+                if cf > maxF then maxF = cf end
+                local mx = math.floor(cf * math.max(1, trackW - 7) + 0.5)
+                mk:ClearAllPoints()
+                mk:SetPoint("LEFT", ec.rangeTrack, "LEFT", mx, 0)
+                mk:SetSize(7, 9)
+                mk:Show()
+            else
+                mk:Hide()
+            end
+        end
+        if ec.rangeSpan then
+            if anyShown and maxF > minF then
+                local sx = math.floor(minF * trackW + 0.5)
+                local sw = math.max(4, math.floor((maxF - minF) * trackW + 0.5))
+                ec.rangeSpan:ClearAllPoints()
+                ec.rangeSpan:SetPoint("LEFT", ec.rangeTrack, "LEFT", sx, 0)
+                ec.rangeSpan:SetSize(sw, 5)
+                ec.rangeSpan:Show()
+            else
+                ec.rangeSpan:Hide()
+            end
+        end
+    end
+
     function DeepAnalysis._updateWindowWidgets(win)
         local ctx = state.lastWindowCtx
         local left = state.leftCard
@@ -12791,6 +12843,20 @@ end
         local pal = DA.daPal()
         state.data = nextQl
         DA.paintWindowButtons(win)
+
+        local k3 = state.kpiCards and state.kpiCards[3]
+        if k3 and k3.subFs then
+            if ctx.hasCraftBreakdown then
+                local costPct = nextQl and nextQl.cost and nextQl.cost.pct
+                local reagCount = nextQl and nextQl.movers and #nextQl.movers or (state.reagentUsedCount or 0)
+                k3.subFs:SetText(win .. " " .. (costPct and DA.daPct(costPct, true) or "-")
+                    .. " · " .. tostring(reagCount) .. (reagCount == 1 and " reagent" or " reagents"))
+            elseif ctx.kind == "writ" or ctx.kind == "crate" or ctx.kind == "forged" then
+                local kpis = (nextQl and nextQl.kpis) or {}
+                local moverCount = nextQl and nextQl.movers and #nextQl.movers or 0
+                k3.subFs:SetText((kpis[3] and DA.stripCodes(kpis[3].sub) or win) .. " · " .. tostring(moverCount) .. " parts")
+            end
+        end
 
         if not state.chartsCollapsed then
             if state.chart24h then
@@ -12843,6 +12909,7 @@ end
                 return (v - minV) / span
             end
             ec._markerFracs = { norm(vFloor, 0.1), norm(vLive, 0.5), norm(vAvg, 0.9) }
+            DeepAnalysis._layoutEconRangeMarkers(ec)
             DA.paintVisualCards(pal)
         end
 
@@ -12880,10 +12947,18 @@ end
         end
 
         local movers = nextQl.movers or {}
-        if #movers == (state.reagentUsedCount or 0) and #movers > 0 then
-            for idx, m in ipairs(movers) do
+        local usedReagents = state.reagentUsedCount or 0
+        if #movers > 0 and usedReagents > 0 then
+            local moversByID, moversByName = {}, {}
+            for _, m in ipairs(movers) do
+                local mid = tonumber(m.itemID or (m.item and m.item.itemID))
+                if mid and mid > 0 and not moversByID[mid] then moversByID[mid] = m end
+                if type(m.name) == "string" and m.name ~= "" and not moversByName[m.name] then moversByName[m.name] = m end
+            end
+            for idx = 1, usedReagents do
                 local row = state.reagentRows and state.reagentRows[idx]
-                if row then
+                local m = row and ((row.itemID and moversByID[row.itemID]) or (row.itemName and moversByName[row.itemName]) or movers[idx]) or nil
+                if row and m then
                     local isVendor = (m.pureVendor == true) or (m.fixed == true)
                     if isVendor then
                         row.tagFs:SetText("VENDOR")
@@ -12893,6 +12968,34 @@ end
                         row._tagColKey = (m.deltaPct < 0) and "accentGreen" or ((m.deltaPct > 0) and "accentRed" or "textMuted")
                     else
                         row.tagFs:SetText(m.role or "-")
+                        row._tagColKey = "textMuted"
+                    end
+                    DA.setTextColor(row.tagFs, pal[row._tagColKey] or pal.textMuted)
+                end
+            end
+        end
+
+        local usedInShown = state.usedInShownCount or 0
+        if usedInShown > 0 and state.usedInRows then
+            local h = H() or host
+            local ms = h and h.MarketScan
+            local trendFn = (win == "24h") and (ms and ms.GetItemTrend24h) or (ms and ms.GetItemTrend7d)
+            for i = 1, usedInShown do
+                local row = state.usedInRows[i]
+                if row and row.tagFs then
+                    local oid = tonumber(row.itemID)
+                    local tPct = nil
+                    if oid and oid > 0 and type(trendFn) == "function" then
+                        local ok, tObj = pcall(trendFn, oid, ctx.econKey)
+                        if ok and type(tObj) == "table" and tObj.trendPct ~= nil then
+                            tPct = tonumber(tObj.trendPct)
+                        end
+                    end
+                    if tPct ~= nil then
+                        row.tagFs:SetText(DA.daPct(tPct, true))
+                        row._tagColKey = (tPct > 0) and "accentGreen" or ((tPct < 0) and "accentRed" or "textMuted")
+                    else
+                        row.tagFs:SetText("-")
                         row._tagColKey = "textMuted"
                     end
                     DA.setTextColor(row.tagFs, pal[row._tagColKey] or pal.textMuted)

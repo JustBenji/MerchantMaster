@@ -229,17 +229,30 @@ wCtrl:ApplyFull()
 app.setSidebarCollapsed(true)
 check(rail:IsShown() and not sidebar:IsShown() and not app.isSidebarFlyoutOpen(), "Collapsed idle state before hover")
 
--- Hover menuBtn: check exact tooltip & flyout open
+-- Hover menuBtn: check exact tooltip & flyout open + smooth slide-in micro-animation
 menuBtn.mouseOver = true
 fireScript(menuBtn, "OnEnter")
 check(tooltipHas("Hover to open menu \194\183 Click to dock sidebar"),
 	"collapsedMenuBtn tooltip matches exact required wording")
 check(app.isSidebarFlyoutOpen() and sidebar:IsShown() and sidebar:GetWidth() == 216,
 	"Hovering rail/menuBtn opens sidebar flyout at exact full width 216px")
-check(sidebar:GetFrameLevel() == rightPane:GetFrameLevel() + 45,
-	"Flyout sidebar elevated to rightPane:GetFrameLevel() + 45 (got " .. tostring(sidebar:GetFrameLevel()) .. " vs " .. tostring(rightPane:GetFrameLevel() + 45) .. ")")
+check(sidebar:GetFrameLevel() == rightPane:GetFrameLevel() + 65,
+	"Flyout sidebar elevated to rightPane:GetFrameLevel() + 65 (got " .. tostring(sidebar:GetFrameLevel()) .. " vs " .. tostring(rightPane:GetFrameLevel() + 65) .. ")")
 check(sidebar.flyoutOpaqueBg and sidebar.flyoutOpaqueBg:IsShown(), "Flyout shows opaque backdrop")
 check(sidebar.flyoutShadow and sidebar.flyoutShadow:IsShown(), "Flyout shows right drop-shadow")
+-- Slide-in mid-flight & completion
+do
+	ns._mmHostAnim.Step(0.05)
+	local _, _, _, midX = sidebar:GetPoint(1)
+	local midA = sidebar:GetAlpha()
+	check(midX > -32 and midX < 0, "Slide-in mid-flight offsetX in (-32, 0), got " .. tostring(midX))
+	check(midA > 0 and midA < 1, "Slide-in mid-flight alpha in (0, 1), got " .. tostring(midA))
+	ns._mmHostAnim.Step(0.20)
+	local _, _, _, endX = sidebar:GetPoint(1)
+	check(endX == 0 and sidebar:GetAlpha() == 1 and sidebar.flyoutShadow:GetAlpha() == 1,
+		"Slide-in completes at offsetX=0, alpha=1 (got x=" .. tostring(endX) .. ", a=" .. tostring(sidebar:GetAlpha()) .. ")")
+	check(ns._mmHostAnim.IsRunning() == false, "Slide-in detaches animation ticker when complete")
+end
 do
 	local rpPt, rpRel, rpRelPt = rightPane:GetPoint(1)
 	check(rpPt == "TOPLEFT" and rpRel == rail and rpRelPt == "TOPRIGHT",
@@ -296,20 +309,45 @@ do
 	check(app.isSidebarFlyoutOpen() and sidebar:IsShown(),
 		"Flyout stays open while searchBox has focus")
 
-	-- Unfocus searchBox & leave -> closes cleanly
+	-- Unfocus searchBox & leave -> slides out smoothly and closes cleanly
 	ui.searchBox.HasFocus = origHasFocus
 	pending = {}
 	fireScript(sidebar, "OnLeave")
 	check(#pending == 1, "Leaving unfocused sidebar schedules close timer")
 	pending[1].fn()
+	check(not app.isSidebarFlyoutOpen() and sidebar:IsShown(),
+		"Grace timer begins animated slide-out while sidebar stays visible mid-flight")
+	ns._mmHostAnim.Step(0.04)
+	do
+		local _, _, _, outX = sidebar:GetPoint(1)
+		local outA = sidebar:GetAlpha()
+		check(sidebar:IsShown() and outX < 0 and outX > -32 and outA > 0 and outA < 1,
+			"Slide-out mid-flight keeps sidebar shown and sliding left (x=" .. tostring(outX) .. ", a=" .. tostring(outA) .. ")")
+	end
+	ns._mmHostAnim.Step(0.20)
 	check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown() and rail:IsShown(),
 		"Flyout closes when cursor outside rail/sidebar/popover and searchBox unfocused")
+	check(sidebar:GetAlpha() == 1 and sidebar.flyoutShadow:GetAlpha() == 1,
+		"Completed slide-out resets sidebar and shadow alpha to 1")
 	check(not sidebar.flyoutOpaqueBg:IsShown() and not sidebar.flyoutShadow:IsShown(),
 		"Closing flyout hides opaque backdrop and drop-shadow")
+	check(ns._mmHostAnim.IsRunning() == false, "Completed slide-out detaches animation ticker")
 
-	-- Keep open while sidebarOptionsHost is hovered
+	-- Hovering sidebarOptionsHost while flyout is CLOSED must NOT pop open the left flyout
+	if ui.sidebarOptionsHost then
+		ui.sidebarOptionsHost:Show()
+		ui.sidebarOptionsHost.mouseOver = true
+		fireScript(ui.sidebarOptionsHost, "OnEnter")
+		check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown(),
+			"Hovering sidebarOptionsHost while flyout is closed does NOT pop left flyout")
+		ui.sidebarOptionsHost.mouseOver = false
+		ui.sidebarOptionsHost:Hide()
+	end
+
+	-- Keep open while sidebarOptionsHost is hovered (when flyout is already open)
 	rail.mouseOver = true
 	fireScript(rail, "OnEnter")
+	ns._mmHostAnim.Step(0.20)
 	check(app.isSidebarFlyoutOpen(), "Flyout reopened on rail hover")
 	rail.mouseOver = false
 	ui.sidebarOptionsHost:Show()
@@ -322,18 +360,66 @@ do
 	ui.sidebarOptionsHost.mouseOver = false
 	ui.sidebarOptionsHost:Hide()
 
+	-- Keep open while trafficLights or searchBox._mmClearBtn are hovered
+	if ui.trafficLights and ui.trafficLights.closeBtn then
+		ui.trafficLights.closeBtn.mouseOver = true
+		pending = {}
+		fireScript(sidebar, "OnLeave")
+		pending[1].fn()
+		check(app.isSidebarFlyoutOpen() and sidebar:IsShown(),
+			"Flyout stays open while cursor is over trafficLights")
+		ui.trafficLights.closeBtn.mouseOver = false
+	end
+	if ui.searchBox and ui.searchBox._mmClearBtn then
+		ui.searchBox._mmClearBtn:Show()
+		ui.searchBox._mmClearBtn.mouseOver = true
+		pending = {}
+		fireScript(sidebar, "OnLeave")
+		pending[1].fn()
+		check(app.isSidebarFlyoutOpen() and sidebar:IsShown(),
+			"Flyout stays open while cursor is over searchBox._mmClearBtn")
+		ui.searchBox._mmClearBtn.mouseOver = false
+		ui.searchBox._mmClearBtn:Hide()
+	end
+
+	-- Mid-slide-out interruption: re-enter rail after Step(0.04) reverses smoothly back to open
+	pending = {}
+	fireScript(sidebar, "OnLeave")
+	pending[1].fn()
+	ns._mmHostAnim.Step(0.04)
+	check(not app.isSidebarFlyoutOpen() and sidebar:IsShown(), "Mid-slide-out before re-hover")
+	rail.mouseOver = true
+	fireScript(rail, "OnEnter")
+	rail.mouseOver = false
+	check(app.isSidebarFlyoutOpen() and sidebar:IsShown(), "Re-entering rail mid-slide-out reopens flyout")
+	ns._mmHostAnim.Step(0.20)
+	do
+		local _, _, _, revX = sidebar:GetPoint(1)
+		check(app.isSidebarFlyoutOpen() and sidebar:IsShown() and revX == 0 and sidebar:GetAlpha() == 1 and not ns._mmHostAnim.IsRunning(),
+			"Interrupted slide-out finishes cleanly open at offsetX=0, alpha=1 (x=" .. tostring(revX) .. ")")
+	end
+	app.closeSidebarFlyout()
+
 	_G.C_Timer.After = origAfter
 end
 
--- Clicking a nav button switches tab AND closes flyout immediately
-app.openSidebarFlyout()
+-- Clicking a nav button switches tab AND triggers smooth slide-out close
+app.openSidebarFlyout(true)
 check(app.isSidebarFlyoutOpen() and sidebar:IsShown(), "Flyout open before nav click")
 local cratesBtn = ui.navBtns.crates
 check(cratesBtn ~= nil, "Crates nav button exists")
 fireScript(cratesBtn, "OnClick")
 check(app.activeTab == "crates", "Clicking nav button switches activeTab to crates")
-check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown() and rail:IsShown(),
-	"Clicking nav button closes flyout immediately and keeps collapsed rail visible")
+check(not app.isSidebarFlyoutOpen() and sidebar:IsShown(),
+	"Clicking nav button begins animated slide-out while keeping sidebar visible mid-flight")
+ns._mmHostAnim.Step(0.04)
+do
+	local _, _, _, navX = sidebar:GetPoint(1)
+	check(sidebar:IsShown() and navX < 0 and navX > -32, "Nav-click slide-out shifts sidebar left mid-flight (x=" .. tostring(navX) .. ")")
+end
+ns._mmHostAnim.Step(0.20)
+check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown() and rail:IsShown() and sidebar:GetAlpha() == 1 and not ns._mmHostAnim.IsRunning(),
+	"Clicking nav button completes flyout slide-out and keeps collapsed rail visible")
 
 -- Direct collapse/expand button clicks
 fireScript(expandBtn, "OnClick")
@@ -356,27 +442,50 @@ check(app.isSidebarFlyoutOpen(), "Flyout open before minimize")
 
 app.setMinimized(true)
 check(app._minimized == true, "Minimized active")
-check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown() and not rail:IsShown(),
-	"Minimizing closes flyout and hides collapsedSidebarRail")
+check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown() and not rail:IsShown() and not ns._mmHostAnim.IsRunning(),
+	"Minimizing closes flyout immediately and hides collapsedSidebarRail")
 
 app.setMinimized(false)
 check(not app._minimized and rail:IsShown() and not sidebar:IsShown() and panel:GetWidth() == 1660,
 	"Un-minimizing restores collapsedSidebarRail and collapsed width 1660")
 
--- Switching to bags hides rail and closes flyout
-app.openSidebarFlyout()
+-- Switching to bags hides rail and closes flyout immediately
+app.openSidebarFlyout(true)
 app.setTab("bags")
-check(not app.isSidebarFlyoutOpen() and not rail:IsShown() and not sidebar:IsShown(),
-	"Bags mode hides collapsedSidebarRail and closes flyout")
+check(not app.isSidebarFlyoutOpen() and not rail:IsShown() and not sidebar:IsShown() and not ns._mmHostAnim.IsRunning(),
+	"Bags mode hides collapsedSidebarRail and closes flyout immediately")
 app.setTab("dashboard")
 check(rail:IsShown() and not sidebar:IsShown(), "Returning from bags restores collapsedSidebarRail")
 
--- Hiding panel closes open flyout
-app.openSidebarFlyout()
+-- Hiding panel closes open flyout immediately
+app.openSidebarFlyout(true)
 check(app.isSidebarFlyoutOpen(), "Flyout open before panel:Hide()")
 panel:Hide()
-check(not app.isSidebarFlyoutOpen(), "Hiding panel closes flyout immediately")
+check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown() and not ns._mmHostAnim.IsRunning(),
+	"Hiding panel closes flyout immediately")
+
+-- Calling setSidebarCollapsed while panel is hidden skips refreshSkinLayout(true)
+do
+	local origSkin = app.refreshSkinLayout
+	local skinCalls = 0
+	app.refreshSkinLayout = function(f)
+		skinCalls = skinCalls + 1
+		return origSkin(f)
+	end
+	app.setSidebarCollapsed(true, true)
+	app.refreshSkinLayout = origSkin
+	check(skinCalls == 0, "setSidebarCollapsed skips refreshSkinLayout(true) while panel is hidden")
+end
 panel:Show()
+
+-- Opening/closing flyout does not invalidate _lastSkinLayoutSig
+do
+	local sigBefore = app._lastSkinLayoutSig
+	app.openSidebarFlyout(true)
+	app.refreshSkinLayout(false)
+	check(app._lastSkinLayoutSig == sigBefore, "Opening flyout preserves _lastSkinLayoutSig (flyout omitted from sig)")
+	app.closeSidebarFlyout()
+end
 
 ---------------------------------------------------------------------------------------------------
 -- 6. Seamless Styling Across Apple Light/Dark + All 5 Custom/Baron Skins
@@ -396,9 +505,12 @@ for _, skin in ipairs({ "goblin", "human", "night_elf", "orc", "undead" }) do
 	app.applyUiSkin(skin)
 	check(rail:IsShown() and rail:GetWidth() == 36, skin .. " shows 36px rail")
 	check(rail.skinBackground and rail.skinBackground:IsShown(), skin .. " paints custom sidebar_bg on rail")
-	app.openSidebarFlyout()
+	app.openSidebarFlyout(true)
 	check(sidebar:GetWidth() == 220 and sidebar.flyoutOpaqueBg:IsShown() and sidebar.flyoutShadow:IsShown(),
 		skin .. " flyout opens at exact 220px with opaque backdrop and shadow")
+	local l = Theme.GetSkinInset(skin)
+	local _, _, _, sx = sidebar:GetPoint(1)
+	check(sx == l, skin .. " flyout immediate open lands at exact skin inset l=" .. tostring(l) .. ", got " .. tostring(sx))
 	app.closeSidebarFlyout()
 end
 
@@ -429,5 +541,47 @@ check(uv.sidebarCollapseBtn.fs:GetText() == "Collapsible Hover Sidebar: ON",
 fireScript(expandBtn, "OnClick")
 check(uv.sidebarCollapseBtn.fs:GetText() == "Collapsible Hover Sidebar: OFF",
 	"Expanding via rail '>' live-syncs Console button label to OFF")
+
+---------------------------------------------------------------------------------------------------
+-- 8. Tight-Width Header Overlap Guard (1136px Goblin, 1320px Goblin, 1140px Apple)
+---------------------------------------------------------------------------------------------------
+do
+	local rb = ui.winChrome and ui.winChrome.ahRefresh and ui.winChrome.ahRefresh.button
+	local origRbW = rb and rb:GetWidth() or 24
+	local origCartW = ui.topCartBtn and ui.topCartBtn:GetWidth() or 120
+	local origTbW = ui.toolbar:GetWidth()
+	ui.toolbar:SetWidth(100) -- use fallback width calculation matching initial layout
+	if ui.topCartBtn then ui.topCartBtn:SetWidth(184) end
+
+	-- Goblin 1136px collapsed with 78px Scan AH button engages compactEcon without overlap
+	app.applyUiSkin("goblin")
+	wCtrl:SetSize(1320, 730)
+	app.setSidebarCollapsed(true)
+	if rb then rb:SetWidth(78) end
+	local wGob1136 = ui._updateStatusCapsuleWidth("Auto \194\183 Normal \194\183 Horde", "No AH Scan Yet")
+	check(ui.statusCapsule._compactEcon == true and wGob1136 <= 268,
+		"Goblin 1136px collapsed engages compactEcon cleanly (w=" .. tostring(wGob1136) .. ")")
+
+	-- Goblin 1320px expanded with long brandSubFs engages compactEcon without overlap
+	app.setSidebarCollapsed(false)
+	if ui.brandSubFs then ui.brandSubFs:SetText("Leatherworking 250 / Tailoring 225 / Herbalism 250") end
+	if rb then rb:SetWidth(24) end
+	local wGob1320 = ui._updateStatusCapsuleWidth("Auto \194\183 Normal \194\183 Horde", "AH Ready")
+	check(ui.statusCapsule._compactEcon == true and wGob1320 <= 200,
+		"Goblin 1320px expanded engages compactEcon cleanly (w=" .. tostring(wGob1320) .. ")")
+
+	-- Apple 1140px collapsed engages compactEcon cleanly with bumped leftUsed=498
+	app.applyUiSkin("standard")
+	wCtrl:SetSize(1320, 730)
+	app.setSidebarCollapsed(true)
+	local wApp1140 = ui._updateStatusCapsuleWidth("Auto \194\183 Normal \194\183 Horde", "AH Ready")
+	check(ui.statusCapsule._compactEcon == true and wApp1140 <= 192,
+		"Apple 1140px collapsed engages compactEcon cleanly (w=" .. tostring(wApp1140) .. ")")
+
+	app.setSidebarCollapsed(false)
+	if rb then rb:SetWidth(origRbW) end
+	if ui.topCartBtn then ui.topCartBtn:SetWidth(origCartW) end
+	ui.toolbar:SetWidth(origTbW)
+end
 
 print(string.format("PASS: Collapsible Sidebar suite: %d assertions, 0 failures", n))

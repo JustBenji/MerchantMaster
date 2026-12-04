@@ -868,6 +868,11 @@ local function reconcileLastAttTake(numItems)
     end
 end
 
+local function isItemPickerShown()
+    local picker = MH.itemPickerPanel
+    return (picker ~= nil and (not picker.IsShown or picker:IsShown() == true))
+end
+
 local function syncItemPickerRowButtons()
     local picker = MH.itemPickerPanel
     if not (picker and picker.rows) then return end
@@ -957,7 +962,7 @@ function MH.Stop(reason)
         if _G.C_Timer and type(_G.C_Timer.After) == "function" then
             _G.C_Timer.After(0.05, function()
                 if state.active or not state.mailOpen or state.settleSerial ~= settleTok then return end
-                if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
+                if isItemPickerShown() and MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
                 if MH.RefreshPresetsUI then MH.RefreshPresetsUI({ skipItemPicker = true }) end
             end)
             _G.C_Timer.After(0.12, function()
@@ -968,7 +973,7 @@ function MH.Stop(reason)
             end)
             triggerFinalMailboxScan("settled")
         else
-            if MH.RefreshItemPickerUI then
+            if state.mailOpen and isItemPickerShown() and MH.RefreshItemPickerUI then
                 MH.RefreshItemPickerUI()
             end
             if state.mailOpen and MH.RefreshPresetsUI then
@@ -979,7 +984,7 @@ function MH.Stop(reason)
             end
             triggerFinalMailboxScan()
         end
-    elseif MH.RefreshItemPickerUI then
+    elseif reason ~= "mail_closed" and state.mailOpen and isItemPickerShown() and MH.RefreshItemPickerUI then
         MH.RefreshItemPickerUI()
     end
     return true
@@ -993,6 +998,9 @@ local function computeInboxHeaderSig()
     if hasSecret(numItems, totalItems) then return nil end
     numItems = tonumber(numItems) or 0
     totalItems = tonumber(totalItems) or numItems
+    if numItems == 0 then
+        return "0\30" .. tostring(totalItems)
+    end
     local parts = { tostring(numItems), tostring(totalItems) }
     local retrieving = (type(_G.RETRIEVING_DATA) == "string" and _G.RETRIEVING_DATA ~= "") and _G.RETRIEVING_DATA or "Retrieving data..."
     for i = 1, numItems do
@@ -3715,11 +3723,15 @@ function MH.UpdateOpenMailButton()
     return false
 end
 
-function MH.RefreshItemPickerUI()
+function MH.RefreshItemPickerUI(precomputedSig, hasPrecomputedSig)
     local picker = MH.itemPickerPanel
     if not picker then return nil end
     local groups, catCounts, meta = MH.ScanInboxItems()
-    state.lastInboxHeaderSig = computeInboxHeaderSig()
+    if hasPrecomputedSig then
+        state.lastInboxHeaderSig = precomputedSig
+    else
+        state.lastInboxHeaderSig = computeInboxHeaderSig()
+    end
     local pal = getPalette()
     local activeCat = state.itemCategory or "all"
     local presetCount = #(MH.BuildPresetRecipientEntries() or {})
@@ -4231,10 +4243,10 @@ function MH.RefreshPresetsUI(opts)
     -- 2. Dock Mail Items (Inbox tab) and Mail Recipients cleanly at TOPRIGHT of MailFrame
     local picker = MH.itemPickerPanel
     if dockMode == "inbox" and picker and mf then
-        if not skipItemPicker and MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
         if picker.ClearAllPoints then picker:ClearAllPoints() end
         picker:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
         picker:Show()
+        if not skipItemPicker and MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
     elseif picker then
         safeHide(picker)
     end
@@ -4348,30 +4360,44 @@ function MH.OnEvent(self, event, arg1, arg2)
                 if not state.active and MH.RefreshPresetsUI then
                     MH.RefreshPresetsUI({ skipItemPicker = true })
                 end
-            elseif _G.C_Timer and type(_G.C_Timer.After) == "function" then
-                if not state.pickerRefreshQueued then
-                    state.pickerRefreshQueued = true
-                    _G.C_Timer.After(0.10, function()
-                        state.pickerRefreshQueued = false
-                        if state.active or not state.mailOpen then return end
-                        local sig = computeInboxHeaderSig()
-                        if sig ~= nil and sig == state.lastInboxHeaderSig then return end
-                        if MH.RefreshItemPickerUI then
-                            MH.RefreshItemPickerUI()
-                        else
-                            MH.UpdateUI()
+            elseif state.mailOpen and not state.active then
+                if not isItemPickerShown() then
+                    state.lastInboxHeaderSig = nil
+                    if MH.openMailBtn and MH.UpdateOpenMailButton then
+                        MH.UpdateOpenMailButton()
+                    end
+                elseif _G.C_Timer and type(_G.C_Timer.After) == "function" then
+                    if not state.pickerRefreshQueued then
+                        if state.lastInboxHeaderSig ~= nil and type(_G.GetInboxNumItems) == "function" then
+                            local nNow, tNow = _G.GetInboxNumItems()
+                            if not hasSecret(nNow, tNow) and (tonumber(nNow) or 0) == 0 then
+                                local emptySig = "0\30" .. tostring(tonumber(tNow) or 0)
+                                if emptySig == state.lastInboxHeaderSig then
+                                    return
+                                end
+                            end
                         end
-                        if MH.RefreshPresetsUI then
-                            MH.RefreshPresetsUI({ skipItemPicker = true })
-                        end
-                    end)
-                end
-            else
-                if state.mailOpen and not state.active then
+                        state.pickerRefreshQueued = true
+                        _G.C_Timer.After(0.10, function()
+                            state.pickerRefreshQueued = false
+                            if state.active or not state.mailOpen or not isItemPickerShown() then return end
+                            local sig = computeInboxHeaderSig()
+                            if sig ~= nil and sig == state.lastInboxHeaderSig then return end
+                            if MH.RefreshItemPickerUI then
+                                MH.RefreshItemPickerUI(sig, true)
+                            else
+                                MH.UpdateUI()
+                            end
+                            if MH.RefreshPresetsUI then
+                                MH.RefreshPresetsUI({ skipItemPicker = true })
+                            end
+                        end)
+                    end
+                else
                     local sig = computeInboxHeaderSig()
                     if sig == nil or sig ~= state.lastInboxHeaderSig then
                         if MH.RefreshItemPickerUI then
-                            MH.RefreshItemPickerUI()
+                            MH.RefreshItemPickerUI(sig, true)
                         else
                             MH.UpdateUI()
                         end
@@ -4420,15 +4446,22 @@ function MH.OnEvent(self, event, arg1, arg2)
                 end
             end
         elseif state.mailOpen and not state.active then
-            if _G.C_Timer and type(_G.C_Timer.After) == "function" then
+            if not isItemPickerShown() then
+                state.lastInboxHeaderSig = nil
+                if MH.openMailBtn and MH.UpdateOpenMailButton then
+                    MH.UpdateOpenMailButton()
+                end
+            elseif _G.C_Timer and type(_G.C_Timer.After) == "function" then
                 if not state.pickerRefreshQueued then
                     state.pickerRefreshQueued = true
                     _G.C_Timer.After(0.10, function()
                         state.pickerRefreshQueued = false
                         if state.active or not state.mailOpen then return end
-                        local sig = computeInboxHeaderSig()
-                        if (sig == nil or sig ~= state.lastInboxHeaderSig) and MH.RefreshItemPickerUI then
-                            MH.RefreshItemPickerUI()
+                        if isItemPickerShown() then
+                            local sig = computeInboxHeaderSig()
+                            if (sig == nil or sig ~= state.lastInboxHeaderSig) and MH.RefreshItemPickerUI then
+                                MH.RefreshItemPickerUI(sig, true)
+                            end
                         end
                         MH.UpdateOpenMailButton()
                     end)
@@ -4436,7 +4469,7 @@ function MH.OnEvent(self, event, arg1, arg2)
             else
                 local sig = computeInboxHeaderSig()
                 if (sig == nil or sig ~= state.lastInboxHeaderSig) and MH.RefreshItemPickerUI then
-                    MH.RefreshItemPickerUI()
+                    MH.RefreshItemPickerUI(sig, true)
                 end
                 MH.UpdateOpenMailButton()
             end

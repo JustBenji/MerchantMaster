@@ -878,7 +878,7 @@ function Inventory.PrepareBreakdownContext(econFilter)
 end
 function Inventory.GetItemBreakdown(itemID, econFilter, ctx)
     itemID = tonumber(itemID); if not itemID or itemID <= 0 then return nil end
-    local c = (type(ctx) == "table" and ctx.charEntries) and ctx or Inventory.PrepareBreakdownContext(econFilter)
+    local c = (type(ctx) == "table" and ctx.charEntries and ctx.econFilter == econFilter) and ctx or Inventory.PrepareBreakdownContext(econFilter)
     local total = { total = 0, bags = 0, bank = 0, mail = 0, inTransit = 0, ah = 0, gear = 0, guild = 0, byChar = {}, guildUpdatedAt = 0 }
     local byChar = total.byChar
     for _, ce in ipairs(c.charEntries) do
@@ -1727,11 +1727,12 @@ do
         for id in pairs(basisCheckIDs) do basisSorted[#basisSorted + 1] = id end
         table.sort(basisSorted)
         local basisDiffs = {}
+        local breakdownCtx = Inventory.PrepareBreakdownContext(econ)
         for _, id in ipairs(basisSorted) do
             local b = type(econBasis[id]) == "table" and econBasis[id] or nil
             local basisQty = b and (tonumber(b.qty) or 0) or 0
             local basisAvg = b and (tonumber(b.avg) or 0) or 0
-            local bd = Inventory.GetItemBreakdown(id, econ)
+            local bd = Inventory.GetItemBreakdown(id, econ, breakdownCtx)
             local phys = 0
             if bd then
                 for _, entry in ipairs(bd.byChar or {}) do

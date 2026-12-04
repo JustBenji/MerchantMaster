@@ -1269,6 +1269,85 @@ do
 		"Hoisted SortRows sorts numeric column ascending using tieCol and keeps nil last")
 end
 
+-- 15. R2 Deep Pricing regressions: guarded ClearDECache on targeted InvalidateItemPrices,
+--     _evalCache vendorDiscount/vendorCharKey/vendorBuy memoization & BuildRecipeRow fast-path
+do
+	-- 15a. Guarded InvalidateTooltipEconCache / ClearDECache on targeted price invalidations
+	local origClearDE = ns.ClearDECache
+	local clearDECalls = 0
+	ns.ClearDECache = function()
+		clearDECalls = clearDECalls + 1
+		if origClearDE then origClearDE() end
+	end
+
+	ns.InvalidateTooltipEconCache(999988)
+	ns.InvalidateTooltipEconCache({ [999988] = true })
+	check(clearDECalls == 0,
+		"15a: InvalidateTooltipEconCache(non-DE item) skips ClearDECache (got " .. tostring(clearDECalls) .. ")")
+
+	ns.InvalidateTooltipEconCache({ [999988] = true, [10940] = true }) -- 10940 = Strange Dust (in DE_MAT_INFO)
+	check(clearDECalls == 1,
+		"15a: InvalidateTooltipEconCache(DE_MAT_INFO item) invokes ClearDECache (got " .. tostring(clearDECalls) .. ")")
+
+	ns.InvalidateTooltipEconCache()
+	check(clearDECalls == 2,
+		"15a: InvalidateTooltipEconCache() with no args still invokes ClearDECache (got " .. tostring(clearDECalls) .. ")")
+
+	clearDECalls = 0
+	ns.InvalidateItemPrices(999988)
+	local nonDECalls = clearDECalls
+	clearDECalls = 0
+	ns.InvalidateItemPrices(10940)
+	local deCalls = clearDECalls
+	check(deCalls == nonDECalls + 1,
+		"15a: InvalidateItemPrices passes ids to InvalidateTooltipEconCache (DE item invokes ClearDECache +1 vs non-DE: "
+		.. tostring(deCalls) .. " vs " .. tostring(nonDECalls) .. ")")
+
+	ns.ClearDECache = origClearDE
+
+	-- 15b. _evalCache memoizes vendorDiscount, vendorCharKey, and vendorBuy[id]
+	local origEffDisc = ns.GetEffectiveVendorDiscount
+	local discCalls = 0
+	ns.GetEffectiveVendorDiscount = function(bOv, hOv)
+		discCalls = discCalls + 1
+		return origEffDisc(bOv, hOv)
+	end
+	ns.InvalidateVendorDiscountCache()
+	ns.BeginEval()
+	local ec = ns._evalCache
+	local vp1, vl1 = ns.GetVendorBuyPrice(2320) -- Coarse Thread (vendor reagent)
+	local vp2, vl2 = ns.GetVendorBuyPrice(2320)
+	local vpMiss1 = ns.GetVendorBuyPrice(999987)
+	local vpMiss2 = ns.GetVendorBuyPrice(999987)
+	check(vp1 ~= nil and vp1 == vp2 and vl1 == vl2 and vpMiss1 == nil and vpMiss2 == nil,
+		"15b: GetVendorBuyPrice memoized inside _evalCache returns identical prices for hits and misses")
+	check(discCalls == 1 and ec.vendorDiscount ~= nil and ec.vendorCharKey ~= nil
+		and ec.vendorBuy[2320] ~= nil and ec.vendorBuy[999987] == false,
+		"15b: _evalCache memoizes vendorDiscount (1 call), vendorCharKey, and vendorBuy hits/misses")
+
+	ns.InvalidateEvalItem(ec, 2320)
+	check(ec.vendorBuy[2320] == nil,
+		"15b: InvalidateEvalItem clears ec.vendorBuy[itemID]")
+
+	ns.InvalidateVendorDiscountCache()
+	check(ec.vendorDiscount == nil and next(ec.vendorBuy) == nil,
+		"15b: InvalidateVendorDiscountCache clears ec.vendorDiscount and ec.vendorBuy")
+
+	-- 15c. BuildRecipeRow fast-path inside active BeginEval matches cold BuildRecipeRow
+	local sampleRec = ns.RECIPES and ns.RECIPES[1]
+	if sampleRec then
+		local fastRow = ns.BuildRecipeRow(sampleRec, { profMap = {}, repState = {} })
+		ns.EndEval()
+		local coldRow = ns.BuildRecipeRow(sampleRec, { profMap = {}, repState = {} })
+		check(fastRow ~= nil and coldRow ~= nil and fastRow.name == coldRow.name and fastRow.craftCost == coldRow.craftCost,
+			"15c: BuildRecipeRow active-_evalCache fast-path matches cold BuildRecipeRow")
+	else
+		ns.EndEval()
+	end
+	ns.GetEffectiveVendorDiscount = origEffDisc
+	ns.InvalidateVendorDiscountCache()
+end
+
 -- Clean up learner state & restore stubs
 MerchantMasterDB.deObservations = nil
 MerchantMasterDB.deItemMetaCache = nil

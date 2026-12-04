@@ -9,59 +9,158 @@ end
 local function numeric(v)
     return readable(v) and type(v)=="number" and v==v and v~=math.huge and v~=-math.huge
 end
-local function expandAffectedRecipeOutputs(queue, enqueue, catalog, rows)
-    local outputsByReagent = {}
-    local function indexRecipe(rec)
-        if type(rec) ~= "table" then return end
-        local outID = rec.outputItemID
-        if not numeric(outID) or outID <= 0 then return end
-        local reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
-        if type(reags) ~= "table" then return end
-        for i = 1, #reags do
-            local rg = reags[i]
-            local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
-            if numeric(rid) and rid > 0 then
-                local list = outputsByReagent[rid]
+local cachedOutputsByReagent, cachedOutputsCatalog, cachedOutputsCatalogLen, cachedOutputsByOutRef
+local function invalidateOutputsByReagentCache()
+    cachedOutputsByReagent = nil
+    cachedOutputsCatalog = nil
+    cachedOutputsCatalogLen = nil
+    cachedOutputsByOutRef = nil
+end
+local function indexRecipeOutputs(rec, map, seen)
+    if type(rec) ~= "table" then return end
+    local outID = rec.outputItemID
+    if not numeric(outID) or outID <= 0 then return end
+    local reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
+    if type(reags) ~= "table" then return end
+    for i = 1, #reags do
+        local rg = reags[i]
+        local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
+        if numeric(rid) and rid > 0 then
+            local s = seen[rid]
+            if not s then s = {}; seen[rid] = s end
+            if not s[outID] then
+                s[outID] = true
+                local list = map[rid]
                 if not list then
                     list = {}
-                    outputsByReagent[rid] = list
+                    map[rid] = list
                 end
                 list[#list + 1] = outID
             end
         end
     end
+end
+local function getSharedOutputsByReagent(catalog)
+    local byOut = type(ns.RECIPES_BY_OUTPUT) == "table" and ns.RECIPES_BY_OUTPUT or nil
+    local catLen = type(catalog) == "table" and #catalog or 0
+    if cachedOutputsByReagent
+        and cachedOutputsCatalog == catalog
+        and cachedOutputsCatalogLen == catLen
+        and cachedOutputsByOutRef == byOut then
+        return cachedOutputsByReagent
+    end
+    local map = {}
+    local seen = {}
     if type(catalog) == "table" then
-        for i = 1, #catalog do
-            indexRecipe(catalog[i] and catalog[i].recipe)
+        for i = 1, catLen do
+            indexRecipeOutputs(catalog[i] and catalog[i].recipe, map, seen)
         end
     end
-    if type(ns.RECIPES_BY_OUTPUT) == "table" then
-        for _, list in pairs(ns.RECIPES_BY_OUTPUT) do
+    if byOut then
+        for _, list in pairs(byOut) do
             if type(list) == "table" then
-                for i = 1, #list do indexRecipe(list[i]) end
+                for i = 1, #list do indexRecipeOutputs(list[i], map, seen) end
             end
         end
     end
-    if type(rows) == "table" then
+    cachedOutputsByReagent = map
+    cachedOutputsCatalog = catalog
+    cachedOutputsCatalogLen = catLen
+    cachedOutputsByOutRef = byOut
+    return map
+end
+local function expandAffectedRecipeOutputs(queue, enqueue, catalog, rows)
+    local baseMap = getSharedOutputsByReagent(catalog)
+    local rowMap
+    if type(rows) == "table" and #rows > 0 then
+        rowMap = {}
+        local rowSeen = {}
         for i = 1, #rows do
             local r = rows[i]
             if type(r) == "table" and type(r.recipe) == "table" then
-                indexRecipe(r.recipe)
+                indexRecipeOutputs(r.recipe, rowMap, rowSeen)
             end
         end
     end
     local head = 1
     while head <= #queue do
-        local outs = outputsByReagent[queue[head]]
+        local qid = queue[head]
+        local outs = baseMap[qid]
         if outs then
             for i = 1, #outs do enqueue(outs[i]) end
+        end
+        if rowMap then
+            local rOuts = rowMap[qid]
+            if rOuts then
+                for i = 1, #rOuts do enqueue(rOuts[i]) end
+            end
         end
         head = head + 1
     end
 end
+local function yieldableMergeSort(arr, n, cmp, yieldBudget, scratch)
+    if n <= 1 then return arr end
+    local ops = 0
+    for start = 1, n, 16 do
+        local stop = start + 15
+        if stop > n then stop = n end
+        for i = start + 1, stop do
+            local v = arr[i]
+            local j = i - 1
+            while j >= start and cmp(v, arr[j]) do
+                arr[j + 1] = arr[j]
+                j = j - 1
+                ops = ops + 1
+            end
+            arr[j + 1] = v
+            if ops >= 64 then ops = 0; yieldBudget() end
+        end
+    end
+    if n <= 16 then return arr end
+    local buf = scratch or {}
+    local src, dst = arr, buf
+    local width = 16
+    while width < n do
+        local i = 1
+        while i <= n do
+            local left = i
+            local mid = i + width - 1
+            if mid >= n then
+                for k = left, n do dst[k] = src[k] end
+                break
+            end
+            local right = mid + width
+            if right > n then right = n end
+            local l, r, k = left, mid + 1, left
+            while l <= mid and r <= right do
+                if cmp(src[r], src[l]) then
+                    dst[k] = src[r]; r = r + 1
+                else
+                    dst[k] = src[l]; l = l + 1
+                end
+                k = k + 1
+                ops = ops + 1
+                if ops >= 64 then ops = 0; yieldBudget() end
+            end
+            while l <= mid do dst[k] = src[l]; l = l + 1; k = k + 1 end
+            while r <= right do dst[k] = src[r]; r = r + 1; k = k + 1 end
+            i = right + 1
+        end
+        src, dst = dst, src
+        width = width + width
+        yieldBudget()
+    end
+    if src ~= arr then
+        for i = 1, n do arr[i] = src[i] end
+    end
+    for i = n + 1, #buf do buf[i] = nil end
+    return arr
+end
 local function text(v) return readable(v) and type(v)=="string" and v or "" end
 local function clockMS()
     if debugprofilestop then return debugprofilestop() end
+    if GetTimePreciseSec then return GetTimePreciseSec()*1000 end
+    if os and os.clock then return os.clock()*1000 end
     if GetTime then return GetTime()*1000 end
     return 0
 end
@@ -366,7 +465,8 @@ local function matches(row, f, needle, lo, hi, prof)
             or row._searchBlobGood~=row.goodPlain
             or row._searchBlobAbility~=ability
             or row._searchBlobHow~=howDetail
-            or row._searchBlobVer~=row._ver then
+            or row._searchBlobVer~=row._ver
+            or row._searchBlobMetaVer~=row._metaVer then
             local recipe=row.recipe or {}
             blob=table.concat({
                 text(row.name),
@@ -390,6 +490,7 @@ local function matches(row, f, needle, lo, hi, prof)
             row._searchBlobAbility=ability
             row._searchBlobHow=howDetail
             row._searchBlobVer=row._ver
+            row._searchBlobMetaVer=row._metaVer
         end
         if not blob:find(needle,1,true) then return false end
     end
@@ -401,13 +502,14 @@ function Model.SkillBound(value)
     if type(value)=='string' and value:match('^%s*%d+%s*$') then value=tonumber(value) end
     if numeric(value) and value>=0 and value==math.floor(value) then return value end
 end
-function Model.FilterSort(rows, filters, sort, workspace)
+function Model.FilterSort(rows, filters, sort, workspace, yieldBudget)
     filters=filters or {}
     sort=sort or {}
     workspace=workspace or {values={},profs={},names={},keys={}}
     local values,profs,names,keys=workspace.values,workspace.profs,workspace.names,workspace.keys
     if not workspace.keepEntries then
         for row in pairs(values) do values[row]=nil; profs[row]=nil; names[row]=nil; keys[row]=nil end
+        if yieldBudget then yieldBudget() end
     end
     local key=sort.key or "profit"
     local isNumeric=numericKeys[key]
@@ -415,9 +517,13 @@ function Model.FilterSort(rows, filters, sort, workspace)
     local lo,hi=Model.SkillBound(filters.skillMin),Model.SkillBound(filters.skillMax)
     local prof=normalizeProfFilter(filters.profFilter or filters.prof)
     local result={}
-    for _, row in ipairs(rows or {}) do
+    local rCount=0
+    local src=rows or {}
+    for i=1,#src do
+        local row=src[i]
         if matches(row,filters,needle,lo,hi,prof) then
-            result[#result+1]=row
+            rCount=rCount+1
+            result[rCount]=row
             local value=row[key]
             if isNumeric then
                 if not numeric(value) then value=false end
@@ -425,7 +531,10 @@ function Model.FilterSort(rows, filters, sort, workspace)
             values[row]=value
             profs[row]=text(row.prof); names[row]=text(row.name); keys[row]=text(row.key)
         end
+        if yieldBudget and i%64==0 then yieldBudget() end
     end
+    if yieldBudget then yieldBudget() end
+    if rCount<=1 then return result end
     local ascending=sort.ascending==true or sort.direction=="asc"
     local cmp
     if isNumeric then
@@ -477,7 +586,12 @@ function Model.FilterSort(rows, filters, sort, workspace)
             end
         end
     end
-    table.sort(result,cmp)
+    if yieldBudget and rCount>256 then
+        workspace.mergeBuf=workspace.mergeBuf or {}
+        yieldableMergeSort(result,rCount,cmp,yieldBudget,workspace.mergeBuf)
+    else
+        table.sort(result,cmp)
+    end
     return result
 end
 
@@ -500,7 +614,7 @@ do
         DEFAULT_DATASET = {},
         COPY_FIELDS = {
             "key", "recipe", "spellID", "outputItemID", "name", "icon", "prof",
-            "requiredSkill", "known", "knownSort", "cdInfo", "cdSort",
+            "requiredSkill", "known", "knownSort", "cdInfo", "cdSort", "sellable",
             "sourceBucket", "sourceLabel", "sourceCost", "buyCostCopper", "buyCostEstimated",
             "craftAbility", "unlock", "repSort", "repLabel", "repFactionName", "repMet", "reqRep",
             "wowheadURL", "ownedOutputQty", "ownedScrollQty", "isWrit",
@@ -2011,6 +2125,7 @@ do
 
     function VC.ClearCache()
         buildCache = setmetatable({}, { __mode = "k" })
+        invalidateOutputsByReagentCache()
     end
 
     function VC.BuildPriorityOrder(catalog, priority)
@@ -2396,7 +2511,7 @@ do
         return tier == moatFilter
     end
 
-    function H.rowMatches(row, f, needle, lo, hi)
+    function H.rowMatches(row, f, needle, lo, hi, prof)
         if type(row) ~= "table" then return false end
         if not numeric(row.avgProfit) or row.avgProfit <= 0 then return false end
         if not sourceMatchesValues(row.sourceBucket, row.isWrit, f.sources or f.recipeSources) then return false end
@@ -2404,7 +2519,7 @@ do
             local skill = row.requiredSkill
             if not numeric(skill) or (lo and skill < lo) or (hi and skill > hi) then return false end
         end
-        local prof = normalizeProfFilter(f.profFilter or f.prof)
+        prof = prof or normalizeProfFilter(f.profFilter or f.prof)
         if prof == "mine_profs" then
             local rec = row.recipe
             if not ((rec and rec.anyChar) or (f.profMap and f.profMap[row.prof])) then return false end
@@ -2428,11 +2543,21 @@ do
         end
         if not H.moatMatches(row, f.moatFilter) then return false end
         if needle ~= "" then
+            local ability = row.craftAbility
+            local howDetail = ability and ability.howDetail
+            local moat = row.moat
             local blob = row._vcSearchBlob
-            if not blob or row._vcSearchBlobName ~= row.name then
+            if not blob
+                or row._vcSearchBlobName ~= row.name
+                or row._vcSearchBlobSrc ~= row.sourceLabel
+                or row._vcSearchBlobRep ~= row.repLabel
+                or row._vcSearchBlobFac ~= row.repFactionName
+                or row._vcSearchBlobMoat ~= moat
+                or row._vcSearchBlobAbility ~= ability
+                or row._vcSearchBlobHow ~= howDetail
+                or row._vcSearchBlobVer ~= row._ver
+                or row._vcSearchBlobMetaVer ~= row._metaVer then
                 local rec = row.recipe or {}
-                local ability = row.craftAbility
-                local moat = row.moat
                 local parts = {
                     text(row.name),
                     (row.outputItemID and ns.ItemName and text(ns.ItemName(row.outputItemID))) or "",
@@ -2444,7 +2569,7 @@ do
                     text(moat and moat.short),
                     text(rec.name),
                     text(rec.recipeName),
-                    text(ability and ability.howDetail),
+                    text(howDetail),
                 }
                 if type(row.craftBreakdown) == "table" then
                     for i = 1, #row.craftBreakdown do
@@ -2457,13 +2582,21 @@ do
                 blob = table.concat(parts, "\n"):lower()
                 row._vcSearchBlob = blob
                 row._vcSearchBlobName = row.name
+                row._vcSearchBlobSrc = row.sourceLabel
+                row._vcSearchBlobRep = row.repLabel
+                row._vcSearchBlobFac = row.repFactionName
+                row._vcSearchBlobMoat = moat
+                row._vcSearchBlobAbility = ability
+                row._vcSearchBlobHow = howDetail
+                row._vcSearchBlobVer = row._ver
+                row._vcSearchBlobMetaVer = row._metaVer
             end
             if not blob:find(needle, 1, true) then return false end
         end
         return true
     end
 
-    function VC.FilterSort(rows, filters, sort, workspace)
+    function VC.FilterSort(rows, filters, sort, workspace, yieldBudget)
         filters = filters or {}
         sort = sort or {}
         workspace = workspace or { values = {}, profs = {}, names = {}, keys = {} }
@@ -2482,11 +2615,16 @@ do
         local allowHuge = C.HUGE_KEYS[key] == true
         local needle = text(filters.search):lower():match("^%s*(.-)%s*$")
         local lo, hi = Model.SkillBound(filters.skillMin), Model.SkillBound(filters.skillMax)
+        local prof = normalizeProfFilter(filters.profFilter or filters.prof)
 
         local result = {}
-        for _, row in ipairs(rows or {}) do
-            if H.rowMatches(row, filters, needle, lo, hi) then
-                result[#result + 1] = row
+        local rCount = 0
+        local src = rows or {}
+        for i = 1, #src do
+            local row = src[i]
+            if H.rowMatches(row, filters, needle, lo, hi, prof) then
+                rCount = rCount + 1
+                result[rCount] = row
                 local value = row[key]
                 if isNumeric then
                     if not H.sortableNum(value, allowHuge) then value = false end
@@ -2498,28 +2636,68 @@ do
                 names[row] = text(row.name)
                 keys[row] = text(row.key)
             end
+            if yieldBudget and i % 64 == 0 then yieldBudget() end
         end
+        if yieldBudget then yieldBudget() end
+        if rCount <= 1 then return result end
 
         local ascending = (sort.ascending == true) or (sort.direction == "asc")
-        table.sort(result, function(a, b)
-            local av, bv = values[a], values[b]
-            if isNumeric then
-                if av == false and bv ~= false then return false end
-                if av ~= false and bv == false then return true end
-                if av ~= false and av ~= bv then
-                    if ascending then return av < bv else return av > bv end
+        local cmp
+        if isNumeric then
+            if ascending then
+                cmp = function(a, b)
+                    local av, bv = values[a], values[b]
+                    if av == false and bv ~= false then return false end
+                    if av ~= false and bv == false then return true end
+                    if av ~= false and av ~= bv then return av < bv end
+                    local ap, bp = profs[a], profs[b]
+                    if ap ~= bp then return ap < bp end
+                    local an, bn = names[a], names[b]
+                    if an ~= bn then return an < bn end
+                    return keys[a] < keys[b]
                 end
             else
-                if av ~= bv then
-                    if ascending then return av < bv else return av > bv end
+                cmp = function(a, b)
+                    local av, bv = values[a], values[b]
+                    if av == false and bv ~= false then return false end
+                    if av ~= false and bv == false then return true end
+                    if av ~= false and av ~= bv then return av > bv end
+                    local ap, bp = profs[a], profs[b]
+                    if ap ~= bp then return ap < bp end
+                    local an, bn = names[a], names[b]
+                    if an ~= bn then return an < bn end
+                    return keys[a] < keys[b]
                 end
             end
-            local ap, bp = profs[a], profs[b]
-            if ap ~= bp then return ap < bp end
-            local an, bn = names[a], names[b]
-            if an ~= bn then return an < bn end
-            return keys[a] < keys[b]
-        end)
+        else
+            if ascending then
+                cmp = function(a, b)
+                    local av, bv = values[a], values[b]
+                    if av ~= bv then return av < bv end
+                    local ap, bp = profs[a], profs[b]
+                    if ap ~= bp then return ap < bp end
+                    local an, bn = names[a], names[b]
+                    if an ~= bn then return an < bn end
+                    return keys[a] < keys[b]
+                end
+            else
+                cmp = function(a, b)
+                    local av, bv = values[a], values[b]
+                    if av ~= bv then return av > bv end
+                    local ap, bp = profs[a], profs[b]
+                    if ap ~= bp then return ap < bp end
+                    local an, bn = names[a], names[b]
+                    if an ~= bn then return an < bn end
+                    return keys[a] < keys[b]
+                end
+            end
+        end
+        if yieldBudget and rCount > 256 then
+            workspace.mergeBuf = workspace.mergeBuf or {}
+            yieldableMergeSort(result, rCount, cmp, yieldBudget, workspace.mergeBuf)
+        else
+            table.sort(result, cmp)
+        end
         return result
     end
 
@@ -3151,13 +3329,51 @@ do
     local states = setmetatable({}, { __mode = "kv" })
     local rowIndexByList = setmetatable({}, { __mode = "k" })
     local catalogCache = nil
-    local catalogSeenIDs = nil
     local catalogProbedIDs = nil
     local catalogByID = nil
     local catalogOutputsByReagent = nil
-    local catalogCheckSig = nil
+    local catalogRawSig = nil
+    local catalogAhSig = nil
+    local catalogVersion = 0
     local catalogHasArmory = false
     local catalogIncludedEquip = false
+    local EMPTY_USED_IN = {}
+    local SINGLE_PROF_SET = {}
+    local WRIT_PROF_SET = {}
+    local MULTI_PROF_SET = {}
+    local function internSingleProfSet(p)
+        local t = SINGLE_PROF_SET[p]
+        if not t then
+            t = { [p] = true }
+            SINGLE_PROF_SET[p] = t
+        end
+        return t
+    end
+    local function internWritProfSet(p)
+        if p == "others" then return internSingleProfSet("others") end
+        local t = WRIT_PROF_SET[p]
+        if not t then
+            t = { [p] = true, others = true }
+            WRIT_PROF_SET[p] = t
+        end
+        return t
+    end
+    local function internProfSet(map)
+        local keys = {}
+        for k, v in pairs(map) do
+            if v then keys[#keys + 1] = k end
+        end
+        if #keys == 1 then return internSingleProfSet(keys[1]) end
+        table.sort(keys)
+        local sig = table.concat(keys, "|")
+        local t = MULTI_PROF_SET[sig]
+        if not t then
+            t = {}
+            for i = 1, #keys do t[keys[i]] = true end
+            MULTI_PROF_SET[sig] = t
+        end
+        return t
+    end
 
     local function ensureRowIndex(rows)
         local idx = rowIndexByList[rows]
@@ -3606,11 +3822,12 @@ do
 
     function AI.InvalidateCatalog()
         catalogCache = nil
-        catalogSeenIDs = nil
         catalogProbedIDs = nil
         catalogByID = nil
         catalogOutputsByReagent = nil
-        catalogCheckSig = nil
+        catalogRawSig = nil
+        catalogAhSig = nil
+        catalogVersion = catalogVersion + 1
         catalogHasArmory = false
         catalogIncludedEquip = false
     end
@@ -3633,12 +3850,6 @@ do
 
     function AI.ClearCache()
         AI.InvalidateCatalog()
-    end
-
-    function AI.Invalidate(reason)
-        if reason == "catalog" then
-            AI.InvalidateCatalog()
-        end
     end
 
     local function isValidItemID(id)
@@ -3669,9 +3880,7 @@ do
         return true
     end
 
-    local function computeCatalogCheckSig(includeArmory, includeEquip)
-        local parts = {}
-        parts[#parts + 1] = (includeArmory and "A1" or "A0") .. (includeEquip and "E1" or "E0")
+    local function computeCatalogRawSig(includeArmory, includeEquip)
         local rawCount, chunkSum = 0, 0
         if readable(ns.snapshotRaw) and type(ns.snapshotRaw) == "table" then
             for _, raw in pairs(ns.snapshotRaw) do
@@ -3688,7 +3897,6 @@ do
                 end
             end
         end
-        parts[#parts + 1] = "R" .. tostring(rawCount) .. ":" .. tostring(chunkSum)
         local parsedCount = 0
         if readable(ns.snapshotParsed) and type(ns.snapshotParsed) == "table" then
             for _, p in pairs(ns.snapshotParsed) do
@@ -3697,7 +3905,12 @@ do
                 end
             end
         end
-        parts[#parts + 1] = "P" .. tostring(parsedCount)
+        return (includeArmory and "A1" or "A0") .. (includeEquip and "E1" or "E0")
+            .. "|R" .. tostring(rawCount) .. ":" .. tostring(chunkSum)
+            .. "|P" .. tostring(parsedCount)
+    end
+
+    local function computeCatalogAhSig()
         local ahRef = (readable(ns.ahPrices) and type(ns.ahPrices) == "table") and tostring(ns.ahPrices) or "nil"
         local dbAh = (_G.MerchantMasterDB and readable(_G.MerchantMasterDB.ahPrices) and type(_G.MerchantMasterDB.ahPrices) == "table")
             and _G.MerchantMasterDB.ahPrices or nil
@@ -3705,8 +3918,19 @@ do
         if dbAh then
             for _ in pairs(dbAh) do dbAhBuckets = dbAhBuckets + 1 end
         end
-        parts[#parts + 1] = "H" .. ahRef .. ":" .. tostring(dbAhBuckets) .. ":" .. tostring(ns.priceCacheEpoch or 0)
-        return table.concat(parts, "|")
+        return "H" .. ahRef .. ":" .. tostring(dbAhBuckets) .. ":" .. tostring(ns.priceCacheEpoch or 0)
+    end
+
+    function AI.NeedsArmoryLoad(opts)
+        if not shouldIncludeArmory(opts) then return false end
+        if ns.ArmoryData and ns.ArmoryData.IsLoaded and ns.ArmoryData.IsLoaded() then return false end
+        return ns.ArmoryData and type(ns.ArmoryData.EnsureLoadedStep) == "function"
+    end
+
+    function AI.GetCatalogSig(opts)
+        local includeEquip = AI.IsEquipmentIncluded() or (type(opts) == "table" and opts.includeEquipment == true)
+        local includeArmory = shouldIncludeArmory(opts)
+        return computeCatalogRawSig(includeArmory, includeEquip) .. "|V" .. tostring(catalogVersion)
     end
 
     local function scanSnapshotChunkIDs(chunks, seen, addFn, probeOnly)
@@ -3726,36 +3950,7 @@ do
         return false
     end
 
-    local function scanDynamicItemSources(seen, addFn, probeOnly, includeEquip)
-        local parsedEcons = {}
-        if readable(ns.snapshotParsed) and type(ns.snapshotParsed) == "table" then
-            for ek, parsed in pairs(ns.snapshotParsed) do
-                if readable(parsed) and type(parsed) == "table" and readable(parsed.items) and type(parsed.items) == "table" then
-                    parsedEcons[ek] = true
-                    for id in pairs(parsed.items) do
-                        if isValidItemID(id) and not seen[id] then
-                            if probeOnly then return true end
-                            addFn(id, true)
-                        end
-                    end
-                end
-            end
-        end
-        if readable(ns.snapshotRaw) and type(ns.snapshotRaw) == "table" then
-            for ek, raw in pairs(ns.snapshotRaw) do
-                if readable(raw) and type(raw) == "table" then
-                    if not parsedEcons[ek] then
-                        if scanSnapshotChunkIDs(raw.latestChunks, seen, addFn, probeOnly) then return true end
-                    end
-                    if includeEquip then
-                        if scanSnapshotChunkIDs(raw.heat24Chunks, seen, addFn, probeOnly) then return true end
-                        if scanSnapshotChunkIDs(raw.heat7x24Chunks, seen, addFn, probeOnly) then return true end
-                        if scanSnapshotChunkIDs(raw.hist24Chunks, seen, addFn, probeOnly) then return true end
-                        if scanSnapshotChunkIDs(raw.hist7dChunks, seen, addFn, probeOnly) then return true end
-                    end
-                end
-            end
-        end
+    local function scanAHPriceSources(seen, addFn, probeOnly)
         local function scanAHTable(tbl)
             if not readable(tbl) or type(tbl) ~= "table" then return false end
             for k, v in pairs(tbl) do
@@ -3781,19 +3976,60 @@ do
         return false
     end
 
+    local function scanDynamicItemSources(seen, addFn, probeOnly, includeEquip, skipSnapshots)
+        if not skipSnapshots then
+            local parsedEcons = {}
+            if readable(ns.snapshotParsed) and type(ns.snapshotParsed) == "table" then
+                for ek, parsed in pairs(ns.snapshotParsed) do
+                    if readable(parsed) and type(parsed) == "table" and readable(parsed.items) and type(parsed.items) == "table" then
+                        parsedEcons[ek] = true
+                        for id in pairs(parsed.items) do
+                            if isValidItemID(id) and not seen[id] then
+                                if probeOnly then return true end
+                                addFn(id, true)
+                            end
+                        end
+                    end
+                end
+            end
+            if readable(ns.snapshotRaw) and type(ns.snapshotRaw) == "table" then
+                for ek, raw in pairs(ns.snapshotRaw) do
+                    if readable(raw) and type(raw) == "table" then
+                        if not parsedEcons[ek] then
+                            if scanSnapshotChunkIDs(raw.latestChunks, seen, addFn, probeOnly) then return true end
+                        end
+                        if includeEquip then
+                            if scanSnapshotChunkIDs(raw.heat24Chunks, seen, addFn, probeOnly) then return true end
+                            if scanSnapshotChunkIDs(raw.heat7x24Chunks, seen, addFn, probeOnly) then return true end
+                            if scanSnapshotChunkIDs(raw.hist24Chunks, seen, addFn, probeOnly) then return true end
+                            if scanSnapshotChunkIDs(raw.hist7dChunks, seen, addFn, probeOnly) then return true end
+                        end
+                    end
+                end
+            end
+        end
+        return scanAHPriceSources(seen, addFn, probeOnly)
+    end
+
     function AI.GetCatalog(opts)
         local includeEquip = AI.IsEquipmentIncluded() or (type(opts) == "table" and opts.includeEquipment == true)
         local includeArmory = shouldIncludeArmory(opts)
-        local sig = computeCatalogCheckSig(includeArmory, includeEquip)
+        local rawSig = computeCatalogRawSig(includeArmory, includeEquip)
+        local ahSig = computeCatalogAhSig()
         if catalogCache then
             if includeArmory ~= catalogHasArmory or includeEquip ~= catalogIncludedEquip then
                 -- Upgrade or downgrade catalog whenever Armory or equipment inclusion mode changes
-            elseif sig == catalogCheckSig then
+            elseif rawSig == catalogRawSig and ahSig == catalogAhSig then
                 return catalogCache
+            elseif rawSig == catalogRawSig then
+                catalogAhSig = ahSig
+                if catalogProbedIDs and not scanAHPriceSources(catalogProbedIDs, nil, true) then
+                    return catalogCache
+                end
             else
-                catalogCheckSig = sig
-                local probeSet = catalogProbedIDs or catalogSeenIDs
-                if probeSet and not scanDynamicItemSources(probeSet, nil, true, includeEquip) then
+                catalogRawSig = rawSig
+                catalogAhSig = ahSig
+                if catalogProbedIDs and not scanDynamicItemSources(catalogProbedIDs, nil, true, includeEquip, false) then
                     return catalogCache
                 end
             end
@@ -3985,7 +4221,7 @@ do
             if gatherInfo then
                 itemType = "gather"
                 prof = gatherInfo.prof
-                profSet = { [prof] = true }
+                profSet = internSingleProfSet(prof)
                 requiredSkill = gatherInfo.skill
                 gatherNote = gatherInfo.note
                 categoryLabel = C.GATHER_CAT_LABELS[prof] or "Gathering"
@@ -3993,11 +4229,28 @@ do
             elseif bestRecipe then
                 itemType = "crafted"
                 prof = bestRecipe.prof or "others"
-                profSet = {}
-                for _, r in ipairs(outRecipes) do
-                    if r.prof then profSet[r.prof] = true end
+                if #outRecipes == 1 then
+                    profSet = internSingleProfSet(outRecipes[1].prof or prof)
+                else
+                    local firstP = nil
+                    local multiP = false
+                    for _, r in ipairs(outRecipes) do
+                        local rp = r.prof
+                        if rp then
+                            if not firstP then firstP = rp elseif rp ~= firstP then multiP = true; break end
+                        end
+                    end
+                    if not multiP then
+                        profSet = internSingleProfSet(firstP or prof)
+                    else
+                        local tmpSet = {}
+                        for _, r in ipairs(outRecipes) do
+                            if r.prof then tmpSet[r.prof] = true end
+                        end
+                        if not next(tmpSet) then tmpSet[prof] = true end
+                        profSet = internProfSet(tmpSet)
+                    end
                 end
-                if not next(profSet) then profSet[prof] = true end
                 requiredSkill = bestRecipe.skill
                 categoryLabel = "Crafted"
                 local pObj = profByKey[prof]
@@ -4005,27 +4258,27 @@ do
             elseif scrollRec or H.isScrollName(rawName) or cls == 9 then
                 itemType = "scroll"
                 prof = (scrollRec and scrollRec.prof) or "others"
-                profSet = { [prof] = true }
+                profSet = internSingleProfSet(prof)
                 requiredSkill = scrollRec and scrollRec.skill or nil
                 categoryLabel = "Scroll"
                 sourceLabel = "Recipe Scroll"
             elseif crateByID[id] then
                 itemType = "turnin"
                 prof = "others"
-                profSet = { others = true }
+                profSet = internSingleProfSet("others")
                 categoryLabel = "Crate"
                 sourceLabel = "Waylaid Crate"
             elseif writByID[id] then
                 local w = writByID[id]
                 itemType = "turnin"
                 prof = w.prof or "others"
-                profSet = { [prof] = true, others = true }
+                profSet = internWritProfSet(prof)
                 categoryLabel = "Writ"
                 sourceLabel = "Craftsman's Writ"
             elseif specialByID[id] then
                 itemType = "turnin"
                 prof = "others"
-                profSet = { others = true }
+                profSet = internSingleProfSet("others")
                 categoryLabel = "Unlock"
                 sourceLabel = "Merchant Favor"
             elseif vendorReagents[id] then
@@ -4037,38 +4290,38 @@ do
                     end
                 end
                 prof = (onlyProf and onlyProf ~= false) and onlyProf or "others"
-                profSet = { [prof] = true }
+                profSet = internSingleProfSet(prof)
                 categoryLabel = "Vendor"
                 sourceLabel = "Vendor"
             elseif C.TAILOR_MATS[id] then
                 itemType = "material"
                 prof = "tailoring"
-                profSet = { tailoring = true }
+                profSet = internSingleProfSet("tailoring")
                 categoryLabel = "Cloth"
                 sourceLabel = "Drop / Cloth"
             elseif C.ENCHANT_MATS[id] then
                 itemType = "material"
                 prof = "enchanting"
-                profSet = { enchanting = true }
+                profSet = internSingleProfSet("enchanting")
                 categoryLabel = "Disenchant"
                 sourceLabel = "Disenchant"
             elseif armoryRec ~= nil or cls == 2 or cls == 4 then
                 itemType = "equipment"
                 prof = "equipment"
-                profSet = { equipment = true }
+                profSet = internSingleProfSet("equipment")
                 categoryLabel = (cls == 2) and "Weapon" or ((cls == 4) and "Armor" or "Equipment")
                 local isArmBop = (type(item) == "table" and item.bop == true) or (armoryRec and armoryRec.bop == true)
                 sourceLabel = isArmBop and "BoP Gear" or "World / Gear"
             elseif cls == 1 or cls == 11 then
                 itemType = "equipment"
                 prof = "equipment"
-                profSet = { equipment = true }
+                profSet = internSingleProfSet("equipment")
                 categoryLabel = "Bag"
                 sourceLabel = "World / Bag"
             elseif not item and cls == 0 then
                 itemType = "material"
                 prof = "market"
-                profSet = { market = true }
+                profSet = internSingleProfSet("market")
                 categoryLabel = "Consumable"
                 sourceLabel = "AH / World"
             else
@@ -4091,7 +4344,7 @@ do
                         prof = "others"
                     end
                 end
-                profSet = { [prof] = true }
+                profSet = internSingleProfSet(prof)
                 if not item and fromMarket[id] then
                     categoryLabel = (cls == 7 or cls == 5) and "Material" or "Market"
                     sourceLabel = "AH / World"
@@ -4109,7 +4362,7 @@ do
             end
             local iconHint = (type(armoryRec) == "table" and type(armoryRec.icon) == "number" and armoryRec.icon > 0)
                 and armoryRec.icon or nil
-            local usedList = usedInByItem[id] or {}
+            local usedList = usedInByItem[id] or EMPTY_USED_IN
             local entry = {
                 itemID = id,
                 name = rawName or ("Item #" .. tostring(id)),
@@ -4130,18 +4383,17 @@ do
                 usedInCount = #usedList,
                 isCrateMat = crateBundle[id] ~= nil,
                 isWritReq = writReq[id] ~= nil,
-                wowheadURL = "https://www.wowhead.com/classic/item=" .. tostring(id),
             }
             entries[#entries + 1] = entry
             entriesByID[id] = entry
         end
 
         catalogCache = entries
-        catalogSeenIDs = seen
         catalogProbedIDs = probed
         catalogByID = entriesByID
         catalogOutputsByReagent = outputsByReagent
-        catalogCheckSig = sig
+        catalogRawSig = rawSig
+        catalogAhSig = ahSig
         catalogHasArmory = (armoryItems ~= nil)
         catalogIncludedEquip = includeEquip
         return catalogCache
@@ -4336,14 +4588,17 @@ do
             isWritReq = entry.isWritReq,
             recipe = rec,
             numMade = (rec and rec.numMade) or 1,
-            wowheadURL = entry.wowheadURL,
             coverageStart = state.coverageStart,
         }
     end
 
     function AI.Reprioritize(state, priority)
         if not state or state.completed then return state and state.order end
-        local catalog = state.catalog or AI.GetCatalog()
+        if state.armoryPending or not state.catalog then
+            state.pendingPriority = priority
+            return state.order
+        end
+        local catalog = state.catalog
         return H.applyPriority(state, catalog, priority)
     end
 
@@ -4354,7 +4609,11 @@ do
         if onProgress ~= nil or background then state.onProgress = onProgress end
         if onComplete ~= nil then state.onComplete = onComplete end
         if onTierReady ~= nil or background then state.onTierReady = onTierReady end
-        local catalog = state.catalog or AI.GetCatalog()
+        if state.armoryPending or not state.catalog then
+            state.pendingPriority = priority
+            return state
+        end
+        local catalog = state.catalog
         H.applyPriority(state, catalog, priority)
         if not state.background and state.onTierReady and not prevOnTierReady and state.tier1Authoritative and state.index > state.tier1Target then
             state.tier1Notified = false
@@ -4364,15 +4623,25 @@ do
 
     function AI.Start(context, onProgress, onComplete, resumeState, onTierReady)
         context = context or {}
-        local catalog = AI.GetCatalog(context)
+        local defer = nil
+        if context.defer ~= false then
+            defer = context.defer or (C_Timer and C_Timer.After and function(fn) C_Timer.After(0, fn) end)
+        end
+        local asyncArmory = (defer ~= nil) and AI.NeedsArmoryLoad(context)
+        local catalog = nil
+        if not asyncArmory then
+            catalog = AI.GetCatalog(context)
+        end
         local identity = context.dataset or context
         local state = resumeState or states[context]
-        if not state or state.dataset ~= identity or state.catalog ~= catalog then
+        if not state or state.dataset ~= identity or (not asyncArmory and not state.armoryPending and state.catalog ~= catalog) then
             if state and state.cancel then state.cancel() end
             state = {
                 dataset = identity,
                 catalog = catalog,
+                armoryPending = asyncArmory,
                 rows = {},
+                order = {},
                 index = 1,
                 generation = 0,
                 econ = H.resolveEconKey(context),
@@ -4385,7 +4654,11 @@ do
         state.onComplete = onComplete
         state.onTierReady = onTierReady
         state.background = context.background == true
-        H.applyPriority(state, catalog, context.priority)
+        if state.catalog then
+            H.applyPriority(state, state.catalog, context.priority)
+        else
+            state.pendingPriority = context.priority
+        end
         if not state.background and state.onTierReady and not prevOnTierReady and state.tier1Authoritative and state.index > state.tier1Target then
             state.tier1Notified = false
         end
@@ -4398,22 +4671,20 @@ do
             if state.generation == token then
                 state.running = false
                 state.cancel = nil
+                state.bank = nil
                 state.generation = token + 1
             end
         end
         state.cancel = cancel
-        local defer = nil
-        if context.defer ~= false then
-            defer = context.defer or (C_Timer and C_Timer.After and function(fn) C_Timer.After(0, fn) end)
-        end
 
         local function runBatch(started)
             local count = 0
             local maxBatch = state.background and 40 or 60
             local budgetMS = state.background and 1.2 or 1.8
+            local cat = state.catalog
             repeat
                 if state.index > #state.order then break end
-                local entry = catalog[state.order[state.index]]
+                local entry = cat[state.order[state.index]]
                 local evalRow = AI.EvaluateItem(entry, context, state)
                 local rowPos = #state.rows + 1
                 state.rows[rowPos] = evalRow
@@ -4429,6 +4700,37 @@ do
         local stepping, stepAgain = false, false
         local function runStep()
             if not current() then return end
+            if state.armoryPending then
+                local budgetMS = state.background and 1.2 or 1.8
+                local done, pct = true, 1
+                if ns.ArmoryData and type(ns.ArmoryData.EnsureLoadedStep) == "function" then
+                    local okStep, d, p = pcall(ns.ArmoryData.EnsureLoadedStep, budgetMS)
+                    if okStep then
+                        done = (d == true)
+                        pct = tonumber(p) or 0
+                    end
+                end
+                if not current() then return end
+                if not done then
+                    if state.onProgress then
+                        state.onProgress(state.rows, math.floor(pct * 100 + 0.5), 100)
+                    end
+                    if defer then defer(step); return end
+                else
+                    state.armoryPending = false
+                    if defer then defer(step); return end
+                end
+            end
+            if not state.catalog then
+                local builtCat = AI.GetCatalog(context)
+                state.catalog = builtCat
+                H.applyPriority(state, builtCat, state.pendingPriority or context.priority)
+                state.pendingPriority = nil
+                if defer and #state.order > 0 then
+                    defer(step)
+                    return
+                end
+            end
             if not state.personalLoaded then
                 H.loadPersonalSales(state, context)
                 if defer and #state.order > 0 then
@@ -4465,6 +4767,7 @@ do
                     defer(step)
                     return
                 end
+                state.bank = nil
                 state.running = false
                 state.cancel = nil
                 state.completed = true
@@ -4485,6 +4788,7 @@ do
                     if state.generation == token then
                         state.running = false
                         state.cancel = nil
+                        state.bank = nil
                         state.completed = false
                         state.tier1Notified = false
                     end
@@ -4674,6 +4978,7 @@ do
             end
         end)
         if ns.EndEval then ns.EndEval() end
+        state.bank = nil
         if not ok then
             if ns.ResetEval then ns.ResetEval() end
             error(err, 0)
@@ -4767,7 +5072,12 @@ do
                 end
             end
         end
-        table.sort(result, cmp)
+        if yieldBudget and rCount > 1500 then
+            workspace.mergeBuf = workspace.mergeBuf or {}
+            yieldableMergeSort(result, rCount, cmp, yieldBudget, workspace.mergeBuf)
+        else
+            table.sort(result, cmp)
+        end
         return result
     end
 end
@@ -4840,6 +5150,7 @@ do
 
     function DC.ClearCache()
         buildCache = setmetatable({}, { __mode = "k" })
+        invalidateOutputsByReagentCache()
     end
 
     function DC.BuildPriorityOrder(catalog, priority)
@@ -5423,7 +5734,7 @@ do
         return cancel, state
     end
 
-    local function dcRowMatches(row, f, needle, lo, hi)
+    local function dcRowMatches(row, f, needle, lo, hi, prof)
         if type(row) ~= "table" then return false end
         if f.onlyProfitable == true then
             if row.deEligible == false or not numeric(row.avgProfit) or row.avgProfit <= 0 then
@@ -5438,7 +5749,7 @@ do
             local skill = row.requiredSkill
             if not numeric(skill) or (lo and skill < lo) or (hi and skill > hi) then return false end
         end
-        local prof = normalizeProfFilter(f.profFilter or f.prof)
+        prof = prof or normalizeProfFilter(f.profFilter or f.prof)
         if prof == "mine_profs" then
             local rec = row.recipe
             if not ((rec and rec.anyChar) or (f.profMap and f.profMap[row.prof])) then return false end
@@ -5462,11 +5773,22 @@ do
         end
         if not S.moatMatches(row, f.moatFilter) then return false end
         if needle ~= "" then
+            local ability = row.craftAbility
+            local howDetail = ability and ability.howDetail
+            local moat = row.moat
             local blob = row._dcSearchBlob
-            if not blob or row._dcSearchBlobName ~= row.name then
+            if not blob
+                or row._dcSearchBlobName ~= row.name
+                or row._dcSearchBlobSrc ~= row.sourceLabel
+                or row._dcSearchBlobRep ~= row.repLabel
+                or row._dcSearchBlobFac ~= row.repFactionName
+                or row._dcSearchBlobDE ~= row.deSummary
+                or row._dcSearchBlobMoat ~= moat
+                or row._dcSearchBlobAbility ~= ability
+                or row._dcSearchBlobHow ~= howDetail
+                or row._dcSearchBlobVer ~= row._ver
+                or row._dcSearchBlobMetaVer ~= row._metaVer then
                 local rec = row.recipe or {}
-                local ability = row.craftAbility
-                local moat = row.moat
                 local parts = {
                     text(row.name),
                     (row.outputItemID and ns.ItemName and text(ns.ItemName(row.outputItemID))) or "",
@@ -5479,7 +5801,7 @@ do
                     text(moat and moat.short),
                     text(rec.name),
                     text(rec.recipeName),
-                    text(ability and ability.howDetail),
+                    text(howDetail),
                 }
                 if type(row.craftBreakdown) == "table" then
                     for i = 1, #row.craftBreakdown do
@@ -5496,13 +5818,22 @@ do
                 blob = table.concat(parts, "\n"):lower()
                 row._dcSearchBlob = blob
                 row._dcSearchBlobName = row.name
+                row._dcSearchBlobSrc = row.sourceLabel
+                row._dcSearchBlobRep = row.repLabel
+                row._dcSearchBlobFac = row.repFactionName
+                row._dcSearchBlobDE = row.deSummary
+                row._dcSearchBlobMoat = moat
+                row._dcSearchBlobAbility = ability
+                row._dcSearchBlobHow = howDetail
+                row._dcSearchBlobVer = row._ver
+                row._dcSearchBlobMetaVer = row._metaVer
             end
             if not blob:find(needle, 1, true) then return false end
         end
         return true
     end
 
-    function DC.FilterSort(rows, filters, sort, workspace)
+    function DC.FilterSort(rows, filters, sort, workspace, yieldBudget)
         filters = filters or {}
         sort = sort or {}
         workspace = workspace or { values = {}, profs = {}, names = {}, keys = {} }
@@ -5521,11 +5852,16 @@ do
         local allowHuge = C.HUGE_KEYS[key] == true
         local needle = text(filters.search):lower():match("^%s*(.-)%s*$")
         local lo, hi = Model.SkillBound(filters.skillMin), Model.SkillBound(filters.skillMax)
+        local prof = normalizeProfFilter(filters.profFilter or filters.prof)
 
         local result = {}
-        for _, row in ipairs(rows or {}) do
-            if dcRowMatches(row, filters, needle, lo, hi) then
-                result[#result + 1] = row
+        local rCount = 0
+        local src = rows or {}
+        for i = 1, #src do
+            local row = src[i]
+            if dcRowMatches(row, filters, needle, lo, hi, prof) then
+                rCount = rCount + 1
+                result[rCount] = row
                 local value = row[key]
                 if isNumeric then
                     if not S.sortableNum(value, allowHuge) then value = false end
@@ -5537,28 +5873,68 @@ do
                 names[row] = text(row.name)
                 keys[row] = text(row.key)
             end
+            if yieldBudget and i % 64 == 0 then yieldBudget() end
         end
+        if yieldBudget then yieldBudget() end
+        if rCount <= 1 then return result end
 
         local ascending = (sort.ascending == true) or (sort.direction == "asc")
-        table.sort(result, function(a, b)
-            local av, bv = values[a], values[b]
-            if isNumeric then
-                if av == false and bv ~= false then return false end
-                if av ~= false and bv == false then return true end
-                if av ~= false and av ~= bv then
-                    if ascending then return av < bv else return av > bv end
+        local cmp
+        if isNumeric then
+            if ascending then
+                cmp = function(a, b)
+                    local av, bv = values[a], values[b]
+                    if av == false and bv ~= false then return false end
+                    if av ~= false and bv == false then return true end
+                    if av ~= false and av ~= bv then return av < bv end
+                    local ap, bp = profs[a], profs[b]
+                    if ap ~= bp then return ap < bp end
+                    local an, bn = names[a], names[b]
+                    if an ~= bn then return an < bn end
+                    return keys[a] < keys[b]
                 end
             else
-                if av ~= bv then
-                    if ascending then return av < bv else return av > bv end
+                cmp = function(a, b)
+                    local av, bv = values[a], values[b]
+                    if av == false and bv ~= false then return false end
+                    if av ~= false and bv == false then return true end
+                    if av ~= false and av ~= bv then return av > bv end
+                    local ap, bp = profs[a], profs[b]
+                    if ap ~= bp then return ap < bp end
+                    local an, bn = names[a], names[b]
+                    if an ~= bn then return an < bn end
+                    return keys[a] < keys[b]
                 end
             end
-            local ap, bp = profs[a], profs[b]
-            if ap ~= bp then return ap < bp end
-            local an, bn = names[a], names[b]
-            if an ~= bn then return an < bn end
-            return keys[a] < keys[b]
-        end)
+        else
+            if ascending then
+                cmp = function(a, b)
+                    local av, bv = values[a], values[b]
+                    if av ~= bv then return av < bv end
+                    local ap, bp = profs[a], profs[b]
+                    if ap ~= bp then return ap < bp end
+                    local an, bn = names[a], names[b]
+                    if an ~= bn then return an < bn end
+                    return keys[a] < keys[b]
+                end
+            else
+                cmp = function(a, b)
+                    local av, bv = values[a], values[b]
+                    if av ~= bv then return av > bv end
+                    local ap, bp = profs[a], profs[b]
+                    if ap ~= bp then return ap < bp end
+                    local an, bn = names[a], names[b]
+                    if an ~= bn then return an < bn end
+                    return keys[a] < keys[b]
+                end
+            end
+        end
+        if yieldBudget and rCount > 256 then
+            workspace.mergeBuf = workspace.mergeBuf or {}
+            yieldableMergeSort(result, rCount, cmp, yieldBudget, workspace.mergeBuf)
+        else
+            table.sort(result, cmp)
+        end
         return result
     end
 

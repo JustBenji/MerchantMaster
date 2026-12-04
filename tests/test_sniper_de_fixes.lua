@@ -1215,7 +1215,235 @@ do
 		check(joinedSellTip:find("Cannot post:", 1, true) ~= nil and joinedSellTip:find("deposit", 1, true) ~= nil,
 			"Wave 1: Disabled postBtn tooltip surfaces human-readable deposit reason (got '" .. joinedSellTip .. "')")
 		of.GetSellPrimaryAction = origGetPA
+
+		-- R2: layoutTopBar wide threshold raised 960 -> 1020 (compact at 980px so sellPriceSrcPill never overflows Zone 3, wide at 1040px)
+		if sellTab.topBar and sellTab.sellPriceSrcPill then
+			local origTBW = sellTab.topBar.GetWidth and sellTab.topBar:GetWidth() or 900
+			sellTab.topBar:SetWidth(980)
+			if sellTab.topBar._scripts and sellTab.topBar._scripts.OnSizeChanged then
+				sellTab.topBar._scripts.OnSizeChanged(sellTab.topBar, 980, 176)
+			end
+			sellTab.Render()
+			check(sellTab.sellPriceSrcPill:GetWidth() == 50,
+				"R2: AHSellTab topBar at 980px uses compact layout (sellPriceSrcPill=50px, no Zone 3 overflow)")
+			sellTab.topBar:SetWidth(1040)
+			if sellTab.topBar._scripts and sellTab.topBar._scripts.OnSizeChanged then
+				sellTab.topBar._scripts.OnSizeChanged(sellTab.topBar, 1040, 176)
+			end
+			sellTab.Render()
+			check(sellTab.sellPriceSrcPill:GetWidth() == 64,
+				"R2: AHSellTab topBar at 1040px uses wide layout (sellPriceSrcPill=64px)")
+			sellTab.topBar:SetWidth(origTBW)
+		end
+
+		-- R2: updateSellLiveReadouts updates postBtn._disabledReason on live edit changes
+		if sellTab.sellQtyBox and sellTab.sellQtyBox._scripts and sellTab.sellQtyBox._scripts.OnTextChanged then
+			local savedItems = sl.items
+			local savedIdx = sl.activeIndex
+			local savedPending = sl.pendingPost
+			local origGetState = of.GetSellPostButtonState
+			local origGetLimit = of.GetSellPostLimit
+			sl.items = { { itemID = 57101, name = "Test Herb", isCommodity = true, remaining = 5, postQty = 5 } }
+			sl.activeIndex = 1
+			sl.pendingPost = nil
+			of.GetSellPostLimit = function() return 5 end
+			of.GetSellPostButtonState = function(_, opts)
+				if opts and opts.qty == 0 then return false, "invalid_qty" end
+				return true, nil
+			end
+			sellTab.sellQtyBox:SetText("0")
+			sellTab.sellQtyBox._scripts.OnTextChanged(sellTab.sellQtyBox, true)
+			check(sellTab.postBtn._disabledReason == "invalid_qty",
+				"R2: updateSellLiveReadouts stores blockReason in postBtn._disabledReason (got " .. tostring(sellTab.postBtn._disabledReason) .. ")")
+			sellTab.sellQtyBox:SetText("2")
+			sellTab.sellQtyBox._scripts.OnTextChanged(sellTab.sellQtyBox, true)
+			check(sellTab.postBtn._disabledReason == nil,
+				"R2: updateSellLiveReadouts clears postBtn._disabledReason when valid")
+			of.GetSellPostButtonState = origGetState
+			of.GetSellPostLimit = origGetLimit
+			sl.items = savedItems
+			sl.activeIndex = savedIdx
+			sl.pendingPost = savedPending
+		end
+
 		sellTab.HideTab()
+	end
+
+	-- R2: MarketScan.HasActiveBagScan(), already-absent catalog skip, chunked post-scan history + nil ahHistory._prunedAt fix
+	check(type(MS.HasActiveBagScan) == "function" and MS.HasActiveBagScan() == false,
+		"R2: MarketScan.HasActiveBagScan() returns false when idle")
+	MS.CheckItemLive(57109, function() end)
+	check(MS.HasActiveBagScan() == true,
+		"R2: MarketScan.HasActiveBagScan() returns true while sniper check job is active")
+	MS.CancelSniperCheck()
+	check(MS.HasActiveBagScan() == false,
+		"R2: MarketScan.HasActiveBagScan() returns false after CancelSniperCheck()")
+
+	do
+		local econR2 = ns.DetectActiveEconomy()
+		local savedCat = ns.ALL_CATALOG_IDS
+		ns.ALL_CATALOG_IDS = { [991001] = true, [991002] = true }
+		MerchantMasterDB.ahPrices[econR2] = {
+			[991001] = { price = nil, qty = 0, absent = true, at = time() - 3600, itemWide = true },
+			[991002] = { price = 500, qty = 4, absent = false, at = time() - 3600, itemWide = true },
+		}
+		-- Nil ahHistory[econR2] + stale packed ahSnapshots & ahDaily
+		MerchantMasterDB.ahHistory[econR2] = nil
+		MerchantMasterDB.ahSnapshots = MerchantMasterDB.ahSnapshots or {}
+		MerchantMasterDB.ahSnapshots[econR2] = {
+			[999777] = "v1:100,50,1;" .. tostring(time() - 60) .. ",60,2",
+		}
+		MerchantMasterDB.ahDaily[econR2] = {
+			[999778] = "v1:1,100,200,150,150,2,2,100,,,;" .. tostring(math.floor(time() / 86400)) .. ",300,300,300,300,1,1," .. tostring(time()) .. ",,,",
+			[999779] = { { d = 1, minP = 10, maxP = 10, lastP = 10 } },
+		}
+		-- 310 matched non-catalog items -> chunk 1 (250) sync, remaining (60) deferred via C_Timer.After(0)
+		local bigRows = {}
+		for i = 1, 310 do
+			bigRows[i] = { itemKey = { itemID = 980000 + i, itemLevel = 0, itemSuffix = 0 }, totalQuantity = 2, minPrice = 1000 + i }
+		end
+		mockBrowseRows = bigRows
+		app.refreshAllMarketValues()
+		fireEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+		-- Already-absent catalog item 991001 skipped; previously-present 991002 recorded; ahHistory._prunedAt stamped even though it started nil
+		check(MerchantMasterDB.ahHistory[econR2] ~= nil and type(MerchantMasterDB.ahHistory[econR2]._prunedAt) == "number",
+			"R2: finishMarketScan stamps ahHistory[econ]._prunedAt even when ahHistory[econ] started nil")
+		check(MerchantMasterDB.ahHistory[econR2][991001] == nil,
+			"R2: finishMarketScan skips recordHistorySnapshot for already-absent catalog item 991001")
+		-- Count how many of the 310 items were written synchronously (must be <= 250 due to chunking!)
+		local syncWritten = 0
+		for i = 1, 310 do
+			if MerchantMasterDB.ahHistory[econR2][980000 + i] ~= nil then syncWritten = syncWritten + 1 end
+		end
+		check(syncWritten > 0 and syncWritten <= 250,
+			"R2: finishMarketScan chunks post-scan history writes to <=250 on frame 0 (syncWritten=" .. syncWritten .. ")")
+		-- Flush C_Timer.After(0) chunks and verify all 310 + 991002 + packed snapshot/daily prune completed
+		flushTimers(0)
+		local totalWritten = 0
+		for i = 1, 310 do
+			if MerchantMasterDB.ahHistory[econR2][980000 + i] ~= nil then totalWritten = totalWritten + 1 end
+		end
+		check(totalWritten == 310 and MerchantMasterDB.ahHistory[econR2][991002] ~= nil,
+			"R2: All 310 matched items + transitioned catalog item 991002 finish writing after C_Timer.After(0) chunks (total=" .. totalWritten .. ")")
+		local snapAfter = MS.ReadSnapshots(MerchantMasterDB.ahSnapshots[econR2][999777])
+		check(snapAfter and #snapAfter == 3 and snapAfter[2] == 60,
+			"R2: Packed ahSnapshots stale prefix pruned cleanly without double-decode")
+		local dailyAfter = MS.ReadDaily(MerchantMasterDB.ahDaily[econR2][999778])
+		check(dailyAfter and #dailyAfter == 1 and dailyAfter[1].minP == 300 and MerchantMasterDB.ahDaily[econR2][999779] == nil,
+			"R2: Packed ahDaily stale day pruned cleanly without double-decode")
+		-- Clean up
+		for i = 1, 310 do
+			MerchantMasterDB.ahPrices[econR2][980000 + i] = nil
+			MerchantMasterDB.ahHistory[econR2][980000 + i] = nil
+			MerchantMasterDB.ahDaily[econR2][980000 + i] = nil
+			MerchantMasterDB.ahSnapshots[econR2][980000 + i] = nil
+		end
+		MerchantMasterDB.ahSnapshots[econR2][999777] = nil
+		MerchantMasterDB.ahDaily[econR2][999778] = nil
+		ns.ALL_CATALOG_IDS = savedCat
+		mockBrowseRows = {}
+	end
+
+	-- R2: SniperEngine DE 15s watchdog with left > 0 resumes fallback gap drill
+	do
+		local savedUsingMS = SE.scan.usingMarketScan
+		local savedScanActive = SE.scan.active
+		local savedPhase = SE.scan.phase
+		local savedShortlist = SE.scan.shortlist
+		local savedIndex = SE.scan.index
+		local savedTotal = SE.scan.total
+		local savedAwaitID = SE.scan.awaitingItemID
+		local savedOrigPlaceBid = _G.C_AuctionHouse.PlaceBid
+		local savedOrigSendSearch = _G.C_AuctionHouse.SendSearchQuery
+		local savedOrigWedgeSE = SE.WEDGE_VALVE_SECONDS
+		local savedOrigWatchdog = SE.BUY_WATCHDOG_TIMEOUT
+
+		local resumedSearch = 0
+		_G.C_AuctionHouse.PlaceBid = function() return true end
+		_G.C_AuctionHouse.SendSearchQuery = function() resumedSearch = resumedSearch + 1 end
+		SE.BUY_WATCHDOG_TIMEOUT = 1
+		local testDE = {
+			mode = "de",
+			itemID = 57120,
+			itemKey = { itemID = 57120, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 },
+			status = "ready_to_buy",
+			verifiedAt = mockNow,
+			auctionID = 88001,
+			buyoutPrice = 10000,
+			deValue = 50000,
+			usedArcaneSalvager = false,
+			usedAHCut = true,
+			buyQueue = {
+				{ auctionID = 88001, buyoutAmount = 10000, unitBuyout = 10000, quantity = 1, deValue = 50000, profitPerUnit = 40000, totalProfit = 40000 },
+				{ auctionID = 88002, buyoutAmount = 12000, unitBuyout = 12000, quantity = 1, deValue = 50000, profitPerUnit = 38000, totalProfit = 38000 },
+			},
+		}
+		SE.scan.active = true
+		SE.scan.usingMarketScan = false
+		SE.scan.phase = "drill"
+		SE.scan.shortlist = { { itemID = 57121, itemKey = { itemID = 57121, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } } }
+		SE.scan.index = 0
+		SE.scan.total = 1
+		SE.scan.awaitingItemID = nil
+
+		local okBuy = SE.ExecuteDEBuy(testDE)
+		check(okBuy == true and SE.purchase ~= nil, "R2: DE buyout starts cleanly for watchdog resume test")
+		flushTimers(1.2)
+		check(SE.purchase == nil and testDE.status == "ready_to_buy" and resumedSearch >= 1,
+			"R2: DE 15s buyout watchdog with left > 0 resumes fallback gap drill (resumedSearch=" .. resumedSearch .. ")")
+
+		-- R2: SniperEngine WEDGE_VALVE_SECONDS resets notReadySince so subsequent wedged checks wait again
+		mockThrottledReady = false
+		SE.WEDGE_VALVE_SECONDS = 2
+		resumedSearch = 0
+		SE.scan.active = true
+		SE.scan.usingMarketScan = false
+		SE.scan.phase = "drill"
+		SE.scan.shortlist = {
+			{ itemID = 57122, itemKey = { itemID = 57122, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } },
+			{ itemID = 57123, itemKey = { itemID = 57123, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } },
+		}
+		SE.scan.index = 0
+		SE.scan.total = 2
+		SE.scan.awaitingItemID = nil
+		-- Trigger first wedged drill step via StartGapScan fallback (hide StartSniperQueue temporarily)
+		local origStartQ = MS.StartSniperQueue
+		local origEnsure = MS.EnsureBrowseRunning
+		local origBuild = SE.BuildGapShortlist
+		MS.StartSniperQueue = nil
+		MS.EnsureBrowseRunning = nil
+		SE.BuildGapShortlist = function()
+			return {
+				{ itemID = 57122, itemKey = { itemID = 57122, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } },
+				{ itemID = 57123, itemKey = { itemID = 57123, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } },
+			}, {}
+		end
+		SE.StartGapScan({ skipBrowse = true })
+		check(resumedSearch == 0, "R2: SniperEngine fallback drill defers while IsThrottledMessageSystemReady() is false")
+		flushTimers(2.2)
+		check(resumedSearch == 1, "R2: SniperEngine WEDGE_VALVE_SECONDS opens once after 2s (sent=" .. resumedSearch .. ")")
+		-- Complete item 1 so stepGapScan tries item 2 immediately while still wedged: must NOT fire immediately!
+		SE.scan.awaitingItemID = nil
+		SE.scan.index = 1
+		SE.StartGapScan({ skipBrowse = true })
+		check(resumedSearch == 1, "R2: Clearing notReadySince on valve fire forces next wedged call to wait WEDGE_VALVE_SECONDS again")
+		SE.StopGapScan()
+		MS.StartSniperQueue = origStartQ
+		MS.EnsureBrowseRunning = origEnsure
+		SE.BuildGapShortlist = origBuild
+		mockThrottledReady = true
+
+		SE.BUY_WATCHDOG_TIMEOUT = savedOrigWatchdog
+		SE.WEDGE_VALVE_SECONDS = savedOrigWedgeSE
+		_G.C_AuctionHouse.PlaceBid = savedOrigPlaceBid
+		_G.C_AuctionHouse.SendSearchQuery = savedOrigSendSearch
+		SE.scan.usingMarketScan = savedUsingMS
+		SE.scan.active = savedScanActive
+		SE.scan.phase = savedPhase
+		SE.scan.shortlist = savedShortlist
+		SE.scan.index = savedIndex
+		SE.scan.total = savedTotal
+		SE.scan.awaitingItemID = savedAwaitID
 	end
 end
 

@@ -4032,10 +4032,10 @@ function ns.BuildSupplyPool(opts)
 		return nil
 	end
 
-	-- Fast-path consume for 1 unit of a single item (avoids table allocation + pairs)
-	function pool:consumeOne(itemID)
+	-- Fast-path consume for `qty` units of a single item (avoids table allocation + pairs)
+	function pool:consumeQty(itemID, qty)
 		local lots = self.items[itemID] or self:getLots(itemID)
-		local rem = 1
+		local rem = qty or 1
 		local stepTotal = 0
 		local rec = self.spent[itemID]
 		if not rec then
@@ -4063,6 +4063,11 @@ function ns.BuildSupplyPool(opts)
 			end
 		end
 		return stepTotal
+	end
+
+	-- Fast-path consume for 1 unit of a single item (avoids table allocation + pairs)
+	function pool:consumeOne(itemID)
+		return self:consumeQty(itemID, 1)
 	end
 
 	-- Peeks total copper to acquire `{ [itemID] = neededQty }`; returns nil if any item lacks stock
@@ -4100,6 +4105,80 @@ function ns.BuildSupplyPool(opts)
 			if needQty > 0 then
 				local lots = items[itemID] or self:getLots(itemID)
 				local rem = needQty
+				local rec = spent[itemID]
+				if not rec then
+					rec = { qty = 0, copper = 0, firstPrice = nil, maxPrice = nil, hitPriceJump = false }
+					spent[itemID] = rec
+				end
+				for i = 1, #lots do
+					local lot = lots[i]
+					local q = lot.qty
+					if q > 0 then
+						local take = (rem < q) and rem or q
+						local p = lot.price
+						local cost = take * p
+						lot.qty = q - take
+						rem = rem - take
+						stepTotal = stepTotal + cost
+						rec.qty = rec.qty + take
+						rec.copper = rec.copper + cost
+						if p > 0 then
+							if not rec.firstPrice then rec.firstPrice = p end
+							if not rec.maxPrice or p > rec.maxPrice then rec.maxPrice = p end
+							if rec.maxPrice > rec.firstPrice then rec.hitPriceJump = true end
+						end
+						if rem <= 0 then break end
+					end
+				end
+			end
+		end
+		return stepTotal
+	end
+
+	-- Returns how many identical repeats of `needMap` (up to `cap`) fit strictly within current monotonic head lots
+	function pool:maxHeadLotRepeats(needMap, cap)
+		local maxK = cap or math.huge
+		if maxK <= 1 then return 1 end
+		local items = self.items
+		for itemID, needQty in pairs(needMap) do
+			if needQty > 0 then
+				local lots = items[itemID] or self:getLots(itemID)
+				local headQty = 0
+				for i = 1, #lots do
+					local lot = lots[i]
+					local q = lot.qty
+					if q > 0 then
+						headQty = q
+						local nextLot = lots[i + 1]
+						if nextLot and nextLot.price < lot.price then
+							return 1
+						end
+						break
+					end
+				end
+				if headQty < needQty then
+					return 1
+				end
+				if headQty ~= math.huge then
+					local r = math.floor(headQty / needQty)
+					if r < maxK then maxK = r end
+					if maxK <= 1 then return 1 end
+				end
+			end
+		end
+		return maxK
+	end
+
+	-- Consumes `{ [itemID] = neededQty * scale }` from the pool and tracks exact per-item spend & price jumps
+	function pool:consumeScaled(needMap, scale)
+		if not scale or scale <= 1 then return self:consume(needMap) end
+		local stepTotal = 0
+		local items = self.items
+		local spent = self.spent
+		for itemID, needQty in pairs(needMap) do
+			local rem = needQty * scale
+			if rem > 0 then
+				local lots = items[itemID] or self:getLots(itemID)
 				local rec = spent[itemID]
 				if not rec then
 					rec = { qty = 0, copper = 0, firstPrice = nil, maxPrice = nil, hitPriceJump = false }
@@ -4298,6 +4377,9 @@ local function createFavorStepCache(candidates)
 				sw[#sw + 1] = i
 			end
 		end
+		candidates._buyWatchers = buyWatchers
+		candidates._craftWatchers = craftWatchers
+		candidates._surplusWatchers = surplusWatchers
 	end
 	local buyGross, craftGross = {}, {}
 	return {
@@ -4429,26 +4511,57 @@ local function solveFavorOnPool(pool, netTargetTokens, opts)
 	local switchEvents = 0
 	local lastComboKey = nil
 	local stepCache = createFavorStepCache(opts.candidates)
+	local maxCandTokens = opts.candidates._maxTokens
+	if not maxCandTokens then
+		maxCandTokens = 20
+		for i = 1, #opts.candidates do
+			local t = opts.candidates[i].tokens or 0
+			if t > maxCandTokens then maxCandTokens = t end
+		end
+		opts.candidates._maxTokens = maxCandTokens
+	end
 
 	local maxSteps = 5000
 	while tokensAccum < netTargetTokens and cratesFilled < maxSteps do
-		local bestCand, bestMode, bestNeedMap, bestBatches = pickFavorStep(pool, opts.candidates, craftedSurplus, netTargetTokens - tokensAccum, stepCache)
+		local remTokens = netTargetTokens - tokensAccum
+		local bestCand, bestMode, bestNeedMap, bestBatches = pickFavorStep(pool, opts.candidates, craftedSurplus, remTokens, stepCache)
 		if not bestCand then
 			break -- All priced/in-stock crates or materials on AH exhausted!
 		end
 
-		local actualGross = pool:consume(bestNeedMap)
+		local k = 1
+		local craftProduced = 0
+		local canBulk = (bestMode == "Buy")
+		if bestMode == "Craft" and bestCand.craftOpt then
+			craftProduced = bestBatches * (bestCand.craftNumMade or math.max(1, bestCand.craftOpt.numMade or 1))
+			canBulk = ((craftedSurplus[bestCand.bundle.itemID] or 0) == 0 and craftProduced == bestCand.bundle.qty)
+		end
+		if canBulk and bestCand.tokens > 0 and (remTokens - bestCand.tokens) >= maxCandTokens then
+			local maxByTokens = math.floor((remTokens - maxCandTokens) / bestCand.tokens)
+			local maxBySteps = maxSteps - cratesFilled
+			local maxK = (maxByTokens < maxBySteps) and maxByTokens or maxBySteps
+			if maxK > 1 then
+				k = pool:maxHeadLotRepeats(bestNeedMap, maxK)
+			end
+		end
+
+		local actualGross = (k == 1) and pool:consume(bestNeedMap) or pool:consumeScaled(bestNeedMap, k)
 		stepCache:invalidateNeedMap(bestNeedMap)
 		if bestMode == "Craft" and bestCand.craftOpt then
-			local produced = bestBatches * (bestCand.craftNumMade or math.max(1, bestCand.craftOpt.numMade or 1))
-			craftedSurplus[bestCand.bundle.itemID] = (craftedSurplus[bestCand.bundle.itemID] or 0) + produced - bestCand.bundle.qty
-			stepCache:invalidateSurplus(bestCand.bundle.itemID)
+			local bID = bestCand.bundle.itemID
+			local delta = craftProduced - bestCand.bundle.qty
+			if delta ~= 0 or (craftedSurplus[bID] or 0) ~= 0 then
+				craftedSurplus[bID] = (craftedSurplus[bID] or 0) + delta
+				stepCache:invalidateSurplus(bID)
+			end
 		end
-		local actualNet = actualGross - bestCand.reward
-		tokensAccum = tokensAccum + bestCand.tokens
-		cratesFilled = cratesFilled + 1
+		local tokensStep = bestCand.tokens * k
+		local rewardStep = bestCand.reward * k
+		local actualNet = actualGross - rewardStep
+		tokensAccum = tokensAccum + tokensStep
+		cratesFilled = cratesFilled + k
 		grossSpend = grossSpend + actualGross
-		totalReward = totalReward + bestCand.reward
+		totalReward = totalReward + rewardStep
 
 		local cKey = bestCand.key .. ":" .. bestMode
 		if lastComboKey and lastComboKey ~= cKey then
@@ -4480,10 +4593,10 @@ local function solveFavorOnPool(pool, netTargetTokens, opts)
 			comboMap[cKey] = entry
 			comboOrder[#comboOrder + 1] = entry
 		end
-		entry.count = entry.count + 1
-		entry.tokensTotal = entry.tokensTotal + bestCand.tokens
+		entry.count = entry.count + k
+		entry.tokensTotal = entry.tokensTotal + tokensStep
 		entry.grossTotal = entry.grossTotal + actualGross
-		entry.rewardTotal = entry.rewardTotal + bestCand.reward
+		entry.rewardTotal = entry.rewardTotal + rewardStep
 		entry.netTotal = entry.netTotal + actualNet
 	end
 
@@ -4578,36 +4691,63 @@ end
 ---------------------------------------------------------------------------------------------------
 
 local function cheapestForgedCrate(pool)
-	local best, price
+	local best, price, bestHeadQty
 	local crates = ns.CRATES
-	if not crates then return nil, nil end
+	if not crates then return nil, nil, 0 end
+	local items = pool.items
 	for i = 1, #crates do
 		local crate = crates[i]
-		local cost = pool:peekOne(crate.itemID)
-		if cost ~= nil and (price == nil or cost < price) then best, price = crate, cost end
+		local id = crate.itemID
+		local lots = items[id] or pool:getLots(id)
+		local cost, headQty = nil, 0
+		for j = 1, #lots do
+			local lot = lots[j]
+			local q = lot.qty
+			if q > 0 then
+				if q >= 1 then
+					cost = lot.price
+					local nextLot = lots[j + 1]
+					if nextLot and nextLot.price < lot.price then
+						headQty = 1
+					else
+						headQty = (q == math.huge) and math.huge or math.floor(q)
+					end
+				else
+					cost = pool:peekOne(id)
+					headQty = cost and 1 or 0
+				end
+				break
+			end
+		end
+		if cost ~= nil and (price == nil or cost < price) then
+			best, price, bestHeadQty = crate, cost, headQty
+		end
 	end
-	return best, price
+	return best, price, bestHeadQty
 end
 
 local function solveForgedOnPool(pool, needed, favorEach, favorOpts)
 	local function reserve(count, feeder)
 		local plan = { count = 0, emptyGross = 0, legs = {} }
 		local byID = {}
-		for _ = 1, count do
-			local crate = cheapestForgedCrate(pool)
+		local rem = count
+		while rem > 0 do
+			local crate, _, headQty = cheapestForgedCrate(pool)
 			if not crate then break end
+			local take = (headQty and headQty > 1) and ((rem < headQty) and rem or headQty) or 1
 			local id = crate.itemID
-			local cost = pool:consumeOne(id)
+			local cost = (take == 1) and pool:consumeOne(id) or pool:consumeQty(id, take)
 			local leg = byID[id]
 			if not leg then
 				leg = { crate = crate, count = 0, grossEmptyCost = 0 }
 				byID[id] = leg
 				plan.legs[#plan.legs + 1] = leg
 			end
-			leg.count = leg.count + 1
+			leg.count = leg.count + take
 			leg.grossEmptyCost = leg.grossEmptyCost + cost
-			plan.count = plan.count + 1
+			plan.count = plan.count + take
 			plan.emptyGross = plan.emptyGross + cost
+			rem = rem - take
 		end
 		plan.feeder = feeder
 		if not feeder and favorOpts and plan.count > 0 then
@@ -4619,18 +4759,42 @@ local function solveForgedOnPool(pool, needed, favorEach, favorOpts)
 
 	-- Restore stock before retrying so a smaller plan can use released crates as Favor feeders.
 	local baseItems, baseSpent = pool.items, pool.spent
-	local function copyRecords(records)
+	local function copyLots(lots)
+		local n = #lots
+		local dst = {}
+		for i = 1, n do
+			local l = lots[i]
+			dst[i] = { price = l.price, qty = l.qty, initialQty = l.initialQty, source = l.source, isVendor = l.isVendor }
+		end
+		return dst
+	end
+	local function copySpent(spentMap)
 		local copy = {}
-		for key, record in pairs(records) do
-			local dst = {}
-			for k, v in pairs(record) do dst[k] = v end
-			copy[key] = dst
+		for key, r in pairs(spentMap) do
+			copy[key] = { qty = r.qty, copper = r.copper, firstPrice = r.firstPrice, maxPrice = r.maxPrice, hitPriceJump = r.hitPriceJump }
 		end
 		return copy
 	end
+	local function capturePristineLots()
+		if pool.items ~= baseItems then
+			for id, lots in pairs(pool.items) do
+				if not baseItems[id] then
+					local n = #lots
+					local pristine = {}
+					for i = 1, n do
+						local l = lots[i]
+						pristine[i] = { price = l.price, qty = l.initialQty, initialQty = l.initialQty, source = l.source, isVendor = l.isVendor }
+					end
+					baseItems[id] = pristine
+				end
+			end
+		end
+	end
 	local function restoreStock()
-		pool.items, pool.spent = {}, copyRecords(baseSpent)
-		for id, lots in pairs(baseItems) do pool.items[id] = copyRecords(lots) end
+		capturePristineLots()
+		local newItems = {}
+		for id, lots in pairs(baseItems) do newItems[id] = copyLots(lots) end
+		pool.items, pool.spent = newItems, copySpent(baseSpent)
 	end
 	local function tryCount(count)
 		restoreStock()
@@ -5286,10 +5450,7 @@ end
 -- 7. Craftsman's Writ Crafter Profit Explorer + Craft Queue Shopping List
 ---------------------------------------------------------------------------------------------------
 
-function ns.BuildWritProfitRows(opts)
-	ns.BeginEval()
-	opts = opts or {}
-	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
+local function buildWritProfitRowsImpl(opts)
 	local needle = (opts.search or ""):lower():match("^%s*(.-)%s*$")
 	local profFilter = opts.profFilter or "all"
 	local unlockFilter = opts.knownRecipesOnly and "known" or (opts.unlockFilter or "all")
@@ -5441,8 +5602,17 @@ function ns.BuildWritProfitRows(opts)
 		end
 	end
 
+	return rows, bestProfitRow, profitableCount, totalMatched, summary
+end
+
+function ns.BuildWritProfitRows(opts)
+	ns.BeginEval()
+	opts = opts or {}
+	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
+	local ok, rows, bestProfitRow, profitableCount, totalMatched, summary = pcall(buildWritProfitRowsImpl, opts)
 	if evalTok and ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
 	ns.EndEval()
+	if not ok then error(rows, 0) end
 	return rows, bestProfitRow, profitableCount, totalMatched, summary
 end
 
@@ -5508,10 +5678,7 @@ end
 -- 8. Most Profitable Waylaid Crate Materials Explorer (For Gatherers & Material Suppliers)
 ---------------------------------------------------------------------------------------------------
 
-function ns.BuildCrateMaterialRows(opts)
-	ns.BeginEval()
-	opts = opts or {}
-	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
+local function buildCrateMaterialRowsImpl(opts)
 	local needle = (opts.search or ""):lower():match("^%s*(.-)%s*$")
 	local profFilter = opts.profFilter or "all"
 	local unlockFilter = opts.knownRecipesOnly and "known" or (opts.unlockFilter or "all")
@@ -5657,14 +5824,21 @@ function ns.BuildCrateMaterialRows(opts)
 		fbOpts.unlockFilter = "all"
 		fbOpts._isFallback = true
 		local fbRows, fbBest, fbTotal = ns.BuildCrateMaterialRows(fbOpts)
-		if evalTok and ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
-		ns.EndEval()
 		return fbRows, fbBest, fbTotal, profFilter
 	end
 
+	return rows, bestRow, totalMatched, nil
+end
+
+function ns.BuildCrateMaterialRows(opts)
+	ns.BeginEval()
+	opts = opts or {}
+	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
+	local ok, rows, bestRow, totalMatched, fallbackFrom = pcall(buildCrateMaterialRowsImpl, opts)
 	if evalTok and ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
 	ns.EndEval()
-	return rows, bestRow, totalMatched, nil
+	if not ok then error(rows, 0) end
+	return rows, bestRow, totalMatched, fallbackFrom
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -5969,10 +6143,7 @@ local function getDailySoldWithSnapshotFallback(itemID)
 end
 
 -- 9A. Profit Spread: Highest Sellers (Guaranteed Turnover) + Diversified Daily Expected Profit
-function ns.BuildProfitSpreadRows(opts)
-	ns.BeginEval()
-	opts = opts or {}
-	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
+local function buildProfitSpreadRowsImpl(opts)
 	local applyAHCut = (opts.applyAHCut ~= false)
 	local spreadCount = math.max(1, tonumber(opts.spreadCount) or 8)
 	local diversifyProfs = (opts.diversifyProfs ~= false)
@@ -6219,8 +6390,17 @@ function ns.BuildProfitSpreadRows(opts)
 		needsMoreScans = (emptyReason == "no_ah_scan" or emptyReason == "insufficient_live_history"),
 	}
 
+	return rows, summary
+end
+
+function ns.BuildProfitSpreadRows(opts)
+	ns.BeginEval()
+	opts = opts or {}
+	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
+	local ok, rows, summary = pcall(buildProfitSpreadRowsImpl, opts)
 	if evalTok and ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
 	ns.EndEval()
+	if not ok then error(rows, 0) end
 	return rows, summary
 end
 
@@ -6279,10 +6459,7 @@ function ns.BuildSpreadShoppingList(spreadRows, summary, opts)
 end
 
 -- 9B. Outliers: Monopolies (1-2 listed) & Unlisted (0 listed) Good Products + Set Your Own Price
-function ns.BuildOutlierRows(opts)
-	ns.BeginEval()
-	opts = opts or {}
-	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
+local function buildOutlierRowsImpl(opts)
 	local applyAHCut = (opts.applyAHCut ~= false)
 	local outlierScope = opts.outlierScope or "monopoly" -- "unlisted" (0) | "monopoly" (0..2) | "thin" (0..4)
 	local qualityFilter = opts.outlierQuality or "good"  -- "good" | "bis" | "all"
@@ -6441,16 +6618,22 @@ function ns.BuildOutlierRows(opts)
 		bestRow = rows[1],
 	}
 
+	return rows, summary
+end
+
+function ns.BuildOutlierRows(opts)
+	ns.BeginEval()
+	opts = opts or {}
+	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
+	local ok, rows, summary = pcall(buildOutlierRowsImpl, opts)
 	if evalTok and ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
 	ns.EndEval()
+	if not ok then error(rows, 0) end
 	return rows, summary
 end
 
 -- 9C. Executive Profit-Maximizing Dashboard: Top 5 Guaranteed-Sale Crafts + Top 5 Outliers + Advice Shopping List
-function ns.BuildDashboardInsights(opts)
-	ns.BeginEval()
-	opts = opts or {}
-	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
+local function buildDashboardInsightsImpl(opts)
 	local rawScope = opts.dashboardScope or "smart" -- "smart" | "known" | "able" | "potential" | "all"
 	local forceKnown = (opts.knownRecipesOnly == true) or (opts.unlockFilter == "known") or (rawScope == "known")
 	local scope = forceKnown and "known" or rawScope
@@ -6908,8 +7091,17 @@ function ns.BuildDashboardInsights(opts)
 			return n
 		end)(),
 	}
+	return dashOut
+end
+
+function ns.BuildDashboardInsights(opts)
+	ns.BeginEval()
+	opts = opts or {}
+	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
+	local ok, dashOut = pcall(buildDashboardInsightsImpl, opts)
 	if evalTok and ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
 	ns.EndEval()
+	if not ok then error(dashOut, 0) end
 	return dashOut
 end
 

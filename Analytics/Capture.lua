@@ -1158,7 +1158,6 @@ local function confirmIncomingMail()
         end
     end
     ws3.pendingMailTake=q[#q]
-    Capture._pendingMailTake=ws3.pendingMailTake
 end
 Capture._confirmMail=function(attempt,beforeCall) if ready() then confirmSellerMail(attempt,beforeCall); confirmIncomingMail() end end
 Capture._preTakeMail=function(index,subIndex,beforeMoney)
@@ -1169,7 +1168,6 @@ Capture._preTakeMail=function(index,subIndex,beforeMoney)
     local prevMoney=beforeMoney or money()
     local collectedDelta=math.max(0,money()-prevMoney)
     stageIncomingMail(index,subIndex,prevMoney)
-    Capture._pendingMailTake=ws3.pendingMailTake
     safeCall("MAIL",Capture.InspectAndRecordMail,index,subIndex,collectedDelta)
     for _,p in ipairs(ws3.pendingSellerMail) do
         if p.m==ws3.mailCache[tonumber(index)] then p.before=prevMoney; Capture._sellerMailAttempt=p; break end
@@ -2212,7 +2210,9 @@ function Capture.ReconcileNewlyRegisteredChar(charKey)
             if type(d.r)=="table" then
                 rows=d.r; wasPacked=false
             elseif type(d.s)=="string" and d.s~="" then
-                rows=Store.UnpackDayString(d.s); wasPacked=true
+                if d.s:find("MONEY_TRANSFER",1,true) or d.s:find("MAIL_ITEM",1,true) then
+                    rows=Store.UnpackDayString(d.s); wasPacked=true
+                end
             end
             if type(rows)=="table" then
                 local dayDirty=false
@@ -2686,9 +2686,7 @@ function Capture._StageRepair() stageRepair() end
 function Capture.InstallHooks()
     ws3.lastMoney=ws3.lastMoney or money()
     local ah=_G.C_AuctionHouse
-    if not ah or (_G.IsUsingLegacyAuctionClient and _G.IsUsingLegacyAuctionClient()) then Capture.ahSkipped=true
-    else
-        Capture.ahSkipped=false
+    if ah and not (_G.IsUsingLegacyAuctionClient and _G.IsUsingLegacyAuctionClient()) then
         hook(ah,"StartCommoditiesPurchase","AH_BUY",function(id,qty) ws3.pendingCommodity={itemID=id,qty=qty,unit=0,total=0} end)
         hook(ah,"ConfirmCommoditiesPurchase","AH_BUY",function() end)
         hook(ah,"PlaceBid","AH_BUY",function(id,amount)
@@ -4806,18 +4804,24 @@ local function scheduleBankSlotScan()
         runBankSlotScan()
     end
 end
+local guildBankOpen=false
+local guildBankScanGen=0
 local guildBankSlotScanPending=false
-local function runGuildBankSlotScan()
+local function runGuildBankSlotScan(gen)
+    if gen~=nil and gen~=guildBankScanGen then return end
     guildBankSlotScanPending=false
+    if not guildBankOpen then return end
     snapshotGuildBank()
 end
 local function scheduleGuildBankSlotScan()
+    if not guildBankOpen then return end
     if _G.C_Timer and _G.C_Timer.After then
         if guildBankSlotScanPending then return end
         guildBankSlotScanPending=true
-        _G.C_Timer.After(0.15,runGuildBankSlotScan)
+        local gen=guildBankScanGen
+        _G.C_Timer.After(0.15,function() runGuildBankSlotScan(gen) end)
     else
-        runGuildBankSlotScan()
+        runGuildBankSlotScan(guildBankScanGen)
     end
 end
 handlers.BANKFRAME_OPENED=function()
@@ -4842,10 +4846,20 @@ end
 handlers.PLAYERREAGENTBANKSLOTS_CHANGED=handlers.PLAYERBANKSLOTS_CHANGED
 handlers.REAGENTBANK_PURCHASED=handlers.PLAYERBANKSLOTS_CHANGED
 handlers.PLAYERBANKBAGSLOTS_CHANGED=handlers.PLAYERBANKSLOTS_CHANGED
-handlers.GUILDBANKFRAME_OPENED=function() guildBankSlotScanPending=false; snapshotGuildBank() end
+handlers.GUILDBANKFRAME_OPENED=function()
+    guildBankOpen=true
+    guildBankScanGen=guildBankScanGen+1
+    guildBankSlotScanPending=false
+    snapshotGuildBank()
+end
 handlers.GUILDBANKBAGSLOTS_CHANGED=function() scheduleGuildBankSlotScan() end
 handlers.GUILDBANK_UPDATE_MONEY=function() scheduleGuildBankSlotScan() end
-handlers.GUILDBANKFRAME_CLOSED=function() guildBankSlotScanPending=false; snapshotGuildBank({ preserveEmpty = true }) end
+handlers.GUILDBANKFRAME_CLOSED=function()
+    guildBankOpen=false
+    guildBankScanGen=guildBankScanGen+1
+    guildBankSlotScanPending=false
+    snapshotGuildBank({ preserveEmpty = true })
+end
 handlers.PLAYER_EQUIPMENT_CHANGED=function()
     if ns.Inventory and ns.Inventory.ScanCurrentChar then ns.Inventory.ScanCurrentChar() end
     Capture._snapshotSignature=nil
@@ -5085,7 +5099,10 @@ handlers.BAG_UPDATE_DELAYED=function()
     end
     Capture._deferredBagScan=nil
     if ns.Inventory then
-        if isBankOpen() then ns.Inventory.ScanBank() end
+        if isBankOpen() then
+            scheduleBankSlotScan()
+            return
+        end
         if not scannedBagsInDestroy then
             ns.Inventory.ScanCurrentChar({ skipGear = true })
         end
@@ -5128,7 +5145,7 @@ function Capture.OnEvent(self,event,...)
     elseif event=="PLAYER_LOGIN" then
         Capture.SyncActiveWritQuests()
         if Capture.loggedIn then return end
-        Store.Init()
+        if not Store.initialized or Store.db ~= _G.MerchantMasterLedgerDB then Store.Init() end
         if Store.MigrateForeverSurnames then
             local h = H()
             Store.MigrateForeverSurnames(_G.MerchantMasterDB and _G.MerchantMasterDB.chars, h and h.app and h.app.charKey)
@@ -5139,10 +5156,10 @@ function Capture.OnEvent(self,event,...)
         Capture.loggedIn = true
         local char=Store.CurrentCharAndEcon(); Store.InitRecon(char,money()); ws3.lastMoney=money(); Capture.lastFavor=currencyQuantity()
         if ns.Inventory then safeCall("INVENTORY",ns.Inventory.ScanCurrentChar) end
-        safeCall("RECONCILE",Capture.ReconcileNewlyRegisteredChar,char)
         safeCall("STANDING",standing,true)
         after(3,function()
             if not ready() then return end
+            safeCall("RECONCILE",Capture.ReconcileNewlyRegisteredChar,char)
             safeCall("MAINTENANCE",function()
                 pruneSeenMail(db().seenMail,nowSec())
                 Store.PackOldDays(1); Capture.QueueWealthSnapshot()

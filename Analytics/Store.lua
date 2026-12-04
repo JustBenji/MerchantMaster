@@ -21,7 +21,23 @@ local function fmtDate(fmt, t)
     return not secret(value) and value or "1970-01-01"
 end
 local DB
+local UNPACKED_CACHE_MAX = 24
 local unpackedCache = {}
+local unpackedCacheCount = 0
+local unpackedCacheClock = 0
+local lastSurnameMigrationKey = nil
+local function clearUnpackedCache(day)
+    if day ~= nil then
+        if unpackedCache[day] ~= nil then
+            unpackedCache[day] = nil
+            unpackedCacheCount = unpackedCacheCount - 1
+        end
+    else
+        unpackedCache = {}
+        unpackedCacheCount = 0
+        unpackedCacheClock = 0
+    end
+end
 local suffixedNameIndex = {}
 Store.suffixedNameIndex = suffixedNameIndex
 function Store.IndexItemName(name, id)
@@ -96,7 +112,8 @@ function Store.CurrentCharAndEcon()
 end
 function Store.Init()
     local prevDB = DB
-    unpackedCache = {}
+    clearUnpackedCache()
+    lastSurnameMigrationKey = nil
     suffixedNameIndex = {}
     Store.suffixedNameIndex = suffixedNameIndex
     DB = _G.MerchantMasterLedgerDB
@@ -1131,6 +1148,11 @@ function Store.PackRows(rows)
     end
     -- Constant columns and bulk numeric formatting keep packing within one frame.
     preciseNumbers,preciseCount=numCache,numCount
+    if nRows > 256 then
+        packValues = {}
+    else
+        for i = 1, nRows do packValues[i] = nil end
+    end
     return tconcat(parts)
 end
 function Store.PackDay(day)
@@ -1327,10 +1349,31 @@ function Store.IterDays(fromDay,toDay,fn,opts)
         local d=DB.days[day]
         if type(d)=="table" then
             local rows=type(d.r)=="table" and d.r or nil
-            if rows then unpackedCache[day]=nil
+            if rows then clearUnpackedCache(day)
             elseif type(d.s)=="string" then
                 local entry=unpackedCache[day]
-                if not entry or entry.raw~=d.s then entry={raw=d.s,rows=Store.UnpackDayString(d.s)}; unpackedCache[day]=entry end
+                if not entry or entry.raw~=d.s then
+                    if not entry then
+                        while unpackedCacheCount >= UNPACKED_CACHE_MAX do
+                            local oldestDay, oldestTick
+                            for cd, ce in pairs(unpackedCache) do
+                                if oldestTick == nil or ce.tick < oldestTick then
+                                    oldestDay, oldestTick = cd, ce.tick
+                                end
+                            end
+                            if oldestDay == nil then break end
+                            unpackedCache[oldestDay] = nil
+                            unpackedCacheCount = unpackedCacheCount - 1
+                        end
+                        unpackedCacheCount = unpackedCacheCount + 1
+                    end
+                    unpackedCacheClock = unpackedCacheClock + 1
+                    entry={raw=d.s,rows=Store.UnpackDayString(d.s),tick=unpackedCacheClock}
+                    unpackedCache[day]=entry
+                else
+                    unpackedCacheClock = unpackedCacheClock + 1
+                    entry.tick = unpackedCacheClock
+                end
                 rows=entry.rows
             else
                 rows={}
@@ -2066,7 +2109,7 @@ local function finite(n) return type(n)=="number" and n==n and n~=math.huge and 
 local function publishReplay(work)
     for day,d in pairs(DB.days) do if d.s and work.days[day] then work.days[day]={s=Store.PackRows(work.days[day].r)} end end
     for _,k in ipairs({"days","roll","dayStats","basis","deOriginPool","lots","ret","pouches","itemStats"}) do DB[k]=work[k] end
-    unpackedCache={}
+    clearUnpackedCache()
     DB.itemMeta=DB.itemStats; DB.stats.recon=work.stats.recon; DB.stats.favorCostSum=work.stats.favorCostSum; DB.stats.favorGainSum=work.stats.favorGainSum
     DB.stats.nextReplayOrder=max(DB.stats.nextReplayOrder or 0,work.stats.nextReplayOrder or 0)
     for c in pairs(DB.stats.chars) do Store.UpdateTodayListedSnap(c) end
@@ -2527,7 +2570,7 @@ local function splitForeverCharKey(cKey)
 end
 
 function Store.InvalidateDayCache(day)
-    if day then unpackedCache[day] = nil else unpackedCache = {} end
+    clearUnpackedCache(day)
     if ns.Model and ns.Model.Invalidate then ns.Model.Invalidate() end
     changed(nil, "accounting", true)
 end
@@ -2543,6 +2586,7 @@ function Store.SetCharMergeDeclined(oldKey, declined)
     if not writable() or type(oldKey) ~= "string" or oldKey == "" then return false end
     local map = ensure(DB.stats, "declinedCharMerges")
     map[oldKey] = declined and true or nil
+    lastSurnameMigrationKey = nil
     if ns.Inventory then
         ns.Inventory._canonCache = nil
         ns.Inventory.version = (ns.Inventory.version or 1) + 1
@@ -2637,7 +2681,7 @@ local function rewriteDayContainer(dayTbl, migrationMap, oldKeyList, clearCache)
                 end
                 if dayChanged then
                     touched = true
-                    if clearCache then unpackedCache[day] = nil end
+                    if clearCache then clearUnpackedCache(day) end
                 end
             elseif type(d.s) == "string" and d.s ~= "" then
                 local maybeHit = false
@@ -2659,7 +2703,7 @@ local function rewriteDayContainer(dayTbl, migrationMap, oldKeyList, clearCache)
                     if dayChanged then
                         d.s = Store.PackRows(rows)
                         touched = true
-                        if clearCache then unpackedCache[day] = nil end
+                        if clearCache then clearUnpackedCache(day) end
                     end
                 end
             end
@@ -3311,6 +3355,37 @@ local function collectForeverBuckets(allKeys)
     return twoWordByBucket, singleKeys
 end
 
+local function countMapKeys(t)
+    if type(t) ~= "table" then return 0 end
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+end
+
+local function surnameMigrationFingerprint(hostChars, activeKey)
+    local hParts = {}
+    if type(hostChars) == "table" then
+        for ck, hc in pairs(hostChars) do
+            hParts[#hParts + 1] = tostring(ck) .. "=" .. tostring(type(hc) == "table" and hc.guid or "")
+        end
+        table.sort(hParts)
+    end
+    local stats = type(DB.stats) == "table" and DB.stats or nil
+    return tconcat({
+        tostring(Store.version or 0),
+        tostring(activeKey or ""),
+        tostring(countMapKeys(stats and stats.chars)),
+        tostring(countMapKeys(stats and stats.declinedCharMerges)),
+        tostring(countMapKeys(DB.inventory)),
+        tostring(countMapKeys(DB.snaps)),
+        tostring(countMapKeys(DB.intradaySnaps)),
+        tostring(countMapKeys(DB.wealth)),
+        tostring(countMapKeys(DB.days)),
+        tostring(countMapKeys(DB.archivedDays)),
+        tconcat(hParts, ";"),
+    }, "|")
+end
+
 function Store.MigrateForeverSurnames(hostChars, activeKey)
     if not writable() then return 0, {} end
     local h = H()
@@ -3319,6 +3394,10 @@ function Store.MigrateForeverSurnames(hostChars, activeKey)
     end
     if activeKey == nil and h and h.app then
         activeKey = h.app.charKey
+    end
+    local fp = surnameMigrationFingerprint(hostChars, activeKey)
+    if lastSurnameMigrationKey == fp then
+        return 0, {}
     end
 
     local allKeys = collectAllCharKeys(hostChars, activeKey)
@@ -3363,11 +3442,15 @@ function Store.MigrateForeverSurnames(hostChars, activeKey)
         end
     end
 
-    if #oldKeyList == 0 then return 0, {} end
+    if #oldKeyList == 0 then
+        lastSurnameMigrationKey = fp
+        return 0, {}
+    end
 
     local changedAny = applyCharKeyMigration(migrationMap, oldKeyList, hostChars)
     if changedAny then
-        unpackedCache = {}
+        clearUnpackedCache()
+        lastSurnameMigrationKey = nil
         if ns.Inventory then
             ns.Inventory._canonCache = nil
             ns.Inventory.version = (ns.Inventory.version or 1) + 1
@@ -3376,6 +3459,7 @@ function Store.MigrateForeverSurnames(hostChars, activeKey)
         changed(nil, "accounting", true)
         return #oldKeyList, migrationMap
     end
+    lastSurnameMigrationKey = fp
     return 0, {}
 end
 
@@ -3771,7 +3855,8 @@ function Store.MergeCharKey(oldRef, newRef, hostChars, opts)
     end
 
     applyCharKeyMigration({ [oldKey] = newKey }, { oldKey }, hostChars, { clearWealthBackfill = true, mergeLots = true })
-    unpackedCache = {}
+    clearUnpackedCache()
+    lastSurnameMigrationKey = nil
     if ns.Inventory then
         ns.Inventory._canonCache = nil
         ns.Inventory.version = (ns.Inventory.version or 1) + 1

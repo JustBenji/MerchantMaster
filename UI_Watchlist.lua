@@ -171,6 +171,9 @@ S.cellCacheEpoch = 0
 S.appliedColSig = nil
 S.boundWidth = nil
 S.evalSig = nil
+S.ownershipEpoch = 0
+S.deferredRefresh = false
+S.panelShowHooked = false
 S.cellValueCache = setmetatable({}, { __mode = "k" })
 S.recipeIndex = nil
 S.recipeIndexCount = -1
@@ -219,6 +222,29 @@ local function shown(frame)
 	end
 	local ok, val = pcall(frame.IsShown, frame)
 	return ok and readable(val) and val == true
+end
+
+local function isFrameVisible(frame)
+	if not shown(frame) then return false end
+	if type(frame.IsVisible) == "function" then
+		local ok, val = pcall(frame.IsVisible, frame)
+		if ok and readable(val) and val == false then return false end
+	end
+	return true
+end
+
+local function isPanelVisible()
+	local app = ns.app
+	if type(app) == "table" then
+		if app._minimized == true then return false end
+		local p = app.panel
+		if p ~= nil and not isFrameVisible(p) then return false end
+	end
+	return true
+end
+
+local function isViewVisible(frame)
+	return isPanelVisible() and isFrameVisible(frame)
 end
 
 local function isMouseOverFrame(frame)
@@ -575,10 +601,11 @@ function H.now()
 end
 
 function H.active()
+	if not isPanelVisible() then return false end
 	if S.host and type(S.host.isActive) == "function" then
 		return S.host.isActive() == true
 	end
-	return S.view ~= nil and shown(S.view)
+	return S.view ~= nil and isFrameVisible(S.view)
 end
 
 function H.copyColumn(col)
@@ -773,9 +800,10 @@ function H.notifyListeners(event, key, entry)
 			pcall(fn, event, key, entry)
 		end
 	end
-	if S.view and S.tbl and H.active() and shown(S.view) then
+	if S.view and S.tbl and H.active() and isViewVisible(S.view) then
 		W.Refresh(S.latest)
 	else
+		S.deferredRefresh = true
 		W.Invalidate()
 	end
 end
@@ -3968,6 +3996,7 @@ function W.Invalidate(reason, itemIDs)
 	if reason == "ownership" and type(itemIDs) == "table" and not H.isOwnershipRelevant(itemIDs) then
 		return
 	end
+	S.ownershipEpoch = (S.ownershipEpoch or 0) + 1
 	S.evalSig = nil
 	S.rows = nil
 	S.filteredRows = nil
@@ -3986,7 +4015,9 @@ function W.Layout(width, _, deferScrollRefresh)
 		minimum = minimum + col.minWidth + 5
 	end
 	if H.active() and S.host and S.host.setMinimumWidth then
-		local reqMin = minimum + (S.host.windowPadding or 0)
+		local pad = tonumber(S.host.windowPadding) or 0
+		local compactCap = (pad >= 200) and 1320 or 1136
+		local reqMin = math.min(minimum + pad, compactCap)
 		local uiW = _G.UIParent and _G.UIParent.GetWidth and _G.UIParent:GetWidth()
 		if type(uiW) == "number" and uiW > 0 and uiW < reqMin + 24 then
 			reqMin = math.max(960, math.floor(uiW - 24))
@@ -4097,12 +4128,12 @@ function H.buildEvalSig(ctx, db, curPriceRev)
 	local subOverrides = (type(ctx) == "table" and ctx.subCraftOverrides)
 		or (sc and sc.subCraftOverrides) or db.subCraftOverrides
 	local subOverridesSig = type(subOverrides) == "table" and fingerprint(subOverrides) or ""
-	local ownershipRev = (sc and sc.ownershipRev)
-		or (type(ctx) == "table" and ctx.ownershipRev)
-		or (ns.app and ns.app.ownershipRev) or 0
+	local ownEpoch = S.ownershipEpoch or 0
 	local revPart = (type(ctx) == "table" and ctx.revision)
 		or (ns.app and ns.app.recipeStatsRevision) or 0
 	local nowPart = (type(ctx) == "table" and number(ctx.now)) or ""
+	local hourBucket = math.floor((tonumber(type(ctx) == "table" and ctx.now) or H.now()) / 3600)
+	local storeVer = (ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.version) or 0
 	local explicitOwn = (type(ctx) == "table" and type(ctx.ownedCountsByID) == "table") and tostring(ctx.ownedCountsByID) or ""
 	local explicitPort = (type(ctx) == "table" and type(ctx.portfolioCountsByID) == "table") and tostring(ctx.portfolioCountsByID) or ""
 	local explicitTotal = (type(ctx) == "table" and number(ctx.totalPortfolioValue)) or ""
@@ -4112,10 +4143,12 @@ function H.buildEvalSig(ctx, db, curPriceRev)
 		ahCut and "1" or "0",
 		tostring(subCraftMode),
 		subOverridesSig,
-		tostring(ownershipRev),
+		tostring(ownEpoch),
 		tostring(curPriceRev),
 		tostring(revPart),
 		tostring(nowPart),
+		tostring(hourBucket),
+		tostring(storeVer),
 		explicitOwn,
 		explicitPort,
 		tostring(explicitTotal),
@@ -4125,6 +4158,11 @@ end
 function W.Refresh(context)
 	if not (S.view and S.tbl) then return end
 	if context then S.latest = context end
+	if not isPanelVisible() then
+		S.deferredRefresh = true
+		return
+	end
+	S.deferredRefresh = false
 	local curPriceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
 	if S.lastPriceRev ~= curPriceRev then
 		S.evalSig = nil
@@ -4212,10 +4250,10 @@ function W.Create(parent, context)
 	end
 	v:SetScript("OnEvent", function(self, event)
 		if event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_HOUSE_CLOSED" then
-			if H.active() and shown(self) then H.syncQuickRefreshBtn() end
+			if H.active() and isViewVisible(self) then H.syncQuickRefreshBtn() end
 			return
 		end
-		if event ~= "MODIFIER_STATE_CHANGED" or not H.active() then return end
+		if event ~= "MODIFIER_STATE_CHANGED" or not (H.active() and isViewVisible(self)) then return end
 		local down = shiftKeyDown()
 		if down ~= S.lastShiftDown then
 			S.lastShiftDown = down
@@ -4388,7 +4426,10 @@ function W.Create(parent, context)
 	end
 	if T and T.OnCurrencyChanged then
 		T.OnCurrencyChanged(function()
-			if not shown(v) then return end
+			if not isViewVisible(v) then
+				S.deferredRefresh = true
+				return
+			end
 			local curW = (S.host and S.host.parent and S.host.parent.GetWidth and S.host.parent:GetWidth())
 				or (v.GetWidth and v:GetWidth()) or 0
 			S.boundCurRev = (T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
@@ -4396,14 +4437,29 @@ function W.Create(parent, context)
 			W.RepaintVisible()
 		end)
 	end
+	local function flushOnVisible()
+		if not (S.view and S.tbl and isViewVisible(S.view)) then
+			S.deferredRefresh = true
+			return
+		end
+		local curRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+		if S.lastPriceRev ~= curRev then
+			S.deferredRefresh = false
+			W.Invalidate()
+			W.Refresh(S.latest)
+		elseif S.rows == nil or S.deferredRefresh then
+			S.deferredRefresh = false
+			W.Refresh(S.latest)
+		end
+	end
 	if v.HookScript then
-		v:HookScript("OnShow", function()
-			local curRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
-			if S.lastPriceRev ~= curRev then
-				W.Invalidate()
-				W.Refresh(S.latest)
-			elseif S.rows == nil then
-				W.Refresh(S.latest)
+		v:HookScript("OnShow", flushOnVisible)
+	end
+	if ns.app and ns.app.panel and ns.app.panel.HookScript and not S.panelShowHooked then
+		S.panelShowHooked = true
+		ns.app.panel:HookScript("OnShow", function()
+			if S.view and S.tbl and H.active() and isViewVisible(S.view) then
+				flushOnVisible()
 			end
 		end)
 	end

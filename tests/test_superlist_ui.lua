@@ -4233,6 +4233,67 @@ do
 
     allPill:Click('LeftButton'); drain()
     app.resetSuperListFilters(); drain()
+
+    -- R2 regressions: skillupSort numeric sort (no boolean<number crash), 1136px squeeze & minWidth cap, RepaintShoppingQty [Nx] badge
+    do
+        local prevSort = app.sortState.recipes
+        app.sortState.recipes = { col = 'skillupSort', asc = true }
+        local okAsc, errAsc = pcall(function() provider.Refresh(context); drain() end)
+        check(okAsc, 'Sorting All Recipes by skillupSort ascending does not crash: ' .. tostring(errAsc))
+        app.sortState.recipes = { col = 'skillupSort', asc = false }
+        local okDesc, errDesc = pcall(function() provider.Refresh(context); drain() end)
+        check(okDesc, 'Sorting All Recipes by skillupSort descending does not crash: ' .. tostring(errDesc))
+        app.sortState.recipes = prevSort
+        provider.Refresh(context); drain()
+
+        -- 1136px Baron / 1140px Apple narrow layout squeezes All Recipes columns with 0px overflow and caps minWidth <= 1320
+        local origBoxW, origHdrW2 = box.GetWidth, tbl.headerBar.GetWidth
+        box.GetWidth = function() return 1072 end
+        tbl.headerBar.GetWidth = function() return 1072 end
+        provider.Layout(1096, 600)
+        local right1136 = tbl.colX[#tbl.columns] + tbl.columns[#tbl.columns].width
+        check(right1136 <= 1072, 'All Recipes 1136px layout squeezes columns <= 1072px with 0px overflow (got ' .. tostring(right1136) .. ')')
+        box.GetWidth, tbl.headerBar.GetWidth = origBoxW, origHdrW2
+        provider.Layout(1576, 730)
+
+        -- Disenchantment Crafter does NOT force minWidth=1405 and squeezes cleanly at 1136px
+        local dcProv = ns.DisenchantCrafter
+        local dcTbl = app.ui.disenchantCrafterTable
+        if dcProv and dcTbl then
+            local origDCBoxW = dcTbl.scrollBox and dcTbl.scrollBox.GetWidth
+            local origDCHdrW = dcTbl.headerBar and dcTbl.headerBar.GetWidth
+            if dcTbl.scrollBox then dcTbl.scrollBox.GetWidth = function() return 1072 end end
+            if dcTbl.headerBar then dcTbl.headerBar.GetWidth = function() return 1072 end end
+            app.activeTab = 'disenchant_crafter'
+            dcProv.Layout(1096, 600)
+            local dcRight = dcTbl.colX[#dcTbl.columns] + dcTbl.columns[#dcTbl.columns].width
+            check(dcRight <= 1072, 'Disenchantment Crafter 1136px layout squeezes columns <= 1072px (got ' .. tostring(dcRight) .. ')')
+            if app.window and app.window.GetMinimumWidth then
+                check(app.window:GetMinimumWidth() <= 1320, 'Disenchantment Crafter never widens base minimum width above 1320 (got ' .. tostring(app.window:GetMinimumWidth()) .. ')')
+            end
+            if dcTbl.scrollBox then dcTbl.scrollBox.GetWidth = origDCBoxW end
+            if dcTbl.headerBar then dcTbl.headerBar.GetWidth = origDCHdrW end
+            app.activeTab = 'recipes'
+        end
+
+        -- RepaintShoppingQty refreshes visible row [Nx] badge in Name cell without Shift held
+        local r1 = pool[1]
+        if r1 and r1.data and r1.cellGroup and r1.cellGroup.cellsByKey and r1.cellGroup.cellsByKey.name then
+            local savedList = MerchantMasterDB.shoppingList
+            MerchantMasterDB.shoppingList = {}
+            provider.SetShiftMode(false)
+            provider.RepaintShoppingQty()
+            local nameBefore = plain(r1.cellGroup.cellsByKey.name.fs:GetText() or '')
+            app.adjustRecipeShoppingQty(r1.data, 3)
+            provider.RepaintShoppingQty()
+            local nameAfter = plain(r1.cellGroup.cellsByKey.name.fs:GetText() or '')
+            check(nameAfter:find('[3x]', 1, true) ~= nil and nameBefore ~= nameAfter,
+                'All Recipes RepaintShoppingQty refreshes visible row [3x] badge in Name cell: ' .. tostring(nameAfter))
+            MerchantMasterDB.shoppingList = savedList or {}
+            provider.RepaintShoppingQty()
+        end
+    end
+
     app.panel:Hide()
 end
 

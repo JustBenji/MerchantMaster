@@ -1367,6 +1367,43 @@ do
 		end
 		check(keyWrit ~= nil and keyWrit.acqType == "trainer" and keyWrit.recipeItemID == nil and keyWrit.recipeName == nil,
 			"Writ 264132 (Arcanite Skeleton Key) has acqType='trainer' and no recipe item matching Data_Recipes.lua")
+
+		-- 9r. Round-2 Regressions: CompareOvertimeForProfession shares candidate evals + 5 Calculators builders pcall-safe
+		resetCaches()
+		local origEvalRec = MP.EvaluateRecipeForSolver
+		local evalCallsSingle = 0
+		MP.EvaluateRecipeForSolver = function(...)
+			evalCallsSingle = evalCallsSingle + 1
+			return origEvalRec(...)
+		end
+		MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 300, overtimeRank = 0, forceRecompute = true })
+		local evalCallsCompare = 0
+		MP.EvaluateRecipeForSolver = function(...)
+			evalCallsCompare = evalCallsCompare + 1
+			return origEvalRec(...)
+		end
+		resetCaches()
+		local cmpShared = MP.CompareOvertimeForProfession("alchemy", { startSkill = 1, targetSkill = 300 })
+		MP.EvaluateRecipeForSolver = origEvalRec
+		check(cmpShared and cmpShared.r0 and cmpShared.r5 and evalCallsCompare == evalCallsSingle,
+			string.format("R2: CompareOvertimeForProfession shares evaluated candidates between r0 and r5 (single=%d compare=%d)", evalCallsSingle, evalCallsCompare))
+
+		local guardedBuilders = {
+			"BuildWritProfitRows",
+			"BuildCrateMaterialRows",
+			"BuildProfitSpreadRows",
+			"BuildOutlierRows",
+			"BuildDashboardInsights",
+		}
+		for _, bName in ipairs(guardedBuilders) do
+			local origUnlock = ns.EvaluateUnlock
+			ns.EvaluateUnlock = function() error("r2_boom_" .. bName) end
+			local okB, errB = pcall(ns[bName], { profFilter = "all" })
+			ns.EvaluateUnlock = origUnlock
+			check(not okB and tostring(errB):find("r2_boom_" .. bName, 1, true) ~= nil
+				and (ns._evalDepth or 0) == 0 and ns._evalCache == nil,
+				"R2: " .. bName .. " pcall cleans up BeginEval/PushEvalOpts on error")
+		end
 		resetCaches()
 	end
 end
