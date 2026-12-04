@@ -211,7 +211,7 @@ C.WEAR_SCOPES = {
 
 -- 9 default visible columns + 11 optional toggleable columns in lazy Cols popover
 C.COLUMNS = {
-	{ key = "name",             label = "Item",      popoverLabel = "Item",           width = 250, minWidth = 172, grow = 10.0, align = "LEFT",   defaultAsc = true,  locked = true, icon = true, hasStar = true,
+	{ key = "name",             label = "Item",      popoverLabel = "Item",           width = 185, minWidth = 138, grow = 1.6,  align = "LEFT",   defaultAsc = true,  locked = true, icon = true, hasStar = true,
 	  hint = "Item name, source badges, and Wishlist star. Left-click previews on 3D model; Right-click opens AH or Recipe; Shift-click links in chat." },
 	{ key = "slotLabel",        label = "Slot",      popoverLabel = "Slot",           width = 48,  minWidth = 46,  grow = 0,    align = "LEFT",   defaultAsc = true,
 	  hint = "Equipment slot or weapon hand." },
@@ -225,9 +225,9 @@ C.COLUMNS = {
 	  hint = "Combined effective power: Base SP + Matching School SP." },
 	{ key = "delta",            label = "+/-",       popoverLabel = "+/- Upgrade",    width = 48,  minWidth = 44,  grow = 0,    align = "RIGHT",  defaultAsc = false,
 	  hint = "Power gain or loss compared to your currently equipped gear in this slot." },
-	{ key = "costCopper",       label = "Min Cost",  popoverLabel = "Min Cost / Src", width = 74,  minWidth = 70,  grow = 0.08, align = "RIGHT",  defaultAsc = true,  currencySection = "table_armory",
+	{ key = "costCopper",       label = "Min Cost",  popoverLabel = "Min Cost / Src", width = 114, minWidth = 104, grow = 0.75, align = "RIGHT",  defaultAsc = true,  currencySection = "table_armory",
 	  hint = "Lowest known acquisition cost across AH, Crafting, 1/N Roll, or Merchant's Favor." },
-	{ key = "costPerPower",     label = "G / Pwr",   popoverLabel = "Gold / Pwr",     width = 62,  minWidth = 57,  grow = 0.06, align = "RIGHT",  defaultAsc = true,  currencySection = "table_armory",
+	{ key = "costPerPower",     label = "G / Pwr",   popoverLabel = "Gold / Pwr",     width = 76,  minWidth = 68,  grow = 0.25, align = "RIGHT",  defaultAsc = true,  currencySection = "table_armory",
 	  hint = "Cost efficiency per point of Total Power." },
 	-- Optional 11 toggleable columns
 	{ key = "substatsText",     label = "Substats",  popoverLabel = "Substats",       width = 88,  minWidth = 68,  grow = 0.45, align = "LEFT",   defaultAsc = true,  defaultHidden = true,
@@ -1339,7 +1339,16 @@ function H.layoutTable(rightW, deferScrollRefresh)
 		for _, col in ipairs(cols) do curW = curW + col.minWidth end
 		local scale = targetW / max(1, curW)
 		for _, col in ipairs(cols) do
-			local minFloor = (col.key == "name") and max(floorPerCol, 56) or ((col.isAction and max(floorPerCol, 38)) or floorPerCol)
+			local minFloor
+			if col.key == "name" then
+				minFloor = (tblW >= 540) and max(floorPerCol, 96) or max(floorPerCol, 56)
+			elseif col.key == "costCopper" then
+				minFloor = (tblW >= 540) and max(floorPerCol, 78) or floorPerCol
+			elseif col.isAction then
+				minFloor = max(floorPerCol, 38)
+			else
+				minFloor = floorPerCol
+			end
 			col.minWidth = max(minFloor, floor(col.minWidth * scale))
 		end
 	end

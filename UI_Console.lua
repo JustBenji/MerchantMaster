@@ -2617,8 +2617,31 @@ local function buildSettingsView(parent)
 			end
 		end)
 
+	local equipAllItemsCheck = addCheck(leftCard, -226, "Include Equipment in All Items (~13,000 items)",
+		"All Items: Include Equipment", {
+			"Off (default): skips loading ~13,000 Armory & AH equipment items for much faster database loads.",
+			"On: includes all weapons and armor in the All Items table.",
+		},
+		function()
+			if ns.AllItemsModel and type(ns.AllItemsModel.IsEquipmentIncluded) == "function" then
+				return ns.AllItemsModel.IsEquipmentIncluded()
+			end
+			return _G.MerchantMasterDB and _G.MerchantMasterDB.includeEquipmentInAllItems == true
+		end,
+		function(on)
+			if ns.AllItemsModel and type(ns.AllItemsModel.SetEquipmentIncluded) == "function" then
+				ns.AllItemsModel.SetEquipmentIncluded(on)
+			else
+				_G.MerchantMasterDB.includeEquipmentInAllItems = (on == true)
+			end
+			if ns.AllItems and type(ns.AllItems.Refresh) == "function" then
+				pcall(ns.AllItems.Refresh)
+			end
+			if ns.app and ns.app.refresh then ns.app.refresh() end
+		end)
+
 	local mailShortcutBtn = createButton(leftCard, "Mail Recipients ->", 156, 24, { variant = "secondary", fontSize = 11 })
-	mailShortcutBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -230)
+	mailShortcutBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -258)
 	mailShortcutBtn:SetScript("OnClick", function()
 		if ns.app and type(ns.app.setTab) == "function" then
 			ns.app.setTab("console_mail")

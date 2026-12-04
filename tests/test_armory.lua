@@ -1935,8 +1935,14 @@ do
 		end
 		app.armoryProvider.Layout(1080, 620)
 		local nameCol = tbl.columns and tbl.columns[1]
-		check(nameCol and nameCol.key == "name" and nameCol.width >= 172,
-			"Layout(1080, 620) with scrollBox._width=rightW-24 keeps name column >= 172px, got " .. tostring(nameCol and nameCol.width))
+		local costCol = nil
+		for _, c in ipairs(tbl.columns or {}) do
+			if c.key == "costCopper" then costCol = c; break end
+		end
+		check(nameCol and nameCol.key == "name" and nameCol.width >= 138,
+			"Layout(1080, 620) with scrollBox._width=rightW-24 keeps name column >= 138px, got " .. tostring(nameCol and nameCol.width))
+		check(costCol and costCol.width >= 104,
+			"Layout(1080, 620) with scrollBox._width=rightW-24 keeps Min Cost column >= 104px, got " .. tostring(costCol and costCol.width))
 		if tbl.scrollBox then
 			tbl.scrollBox._width = prevSbW
 		end
@@ -3184,8 +3190,13 @@ do
 				return colW or 0
 			end
 			local colByKey = mapColsByKey(tbl.columns)
-			check(colByKey.name and (colByKey.name.width or 0) >= 240,
-				"Wide mode Item column uses full allocated width >= 240px, got " .. tostring(colByKey.name and colByKey.name.width))
+			local totalTblW = 0
+			for _, col in ipairs(tbl.columns or {}) do totalTblW = totalTblW + (col.width or 0) end
+			check(colByKey.name and (colByKey.name.width or 0) >= 185 and (colByKey.name.width or 0) <= math.ceil(totalTblW * 0.45),
+				string.format("Wide mode Item column stays balanced (width=%s <= 45%% of %s)",
+					tostring(colByKey.name and colByKey.name.width), tostring(totalTblW)))
+			check(colByKey.costCopper and (colByKey.costCopper.width or 0) >= 104,
+				"748px pane Min Cost column receives >= 104px, got " .. tostring(colByKey.costCopper and colByKey.costCopper.width))
 			check(colByKey.reqLv and (colByKey.reqLv.width or 0) >= 32 and cellTextBoxWidth("reqLv", colByKey.reqLv.width) >= 29,
 				string.format("Standard reqLv width >= 32 (got %s) and textBox >= 29px (got %s)",
 					tostring(colByKey.reqLv and colByKey.reqLv.width),
@@ -3240,6 +3251,19 @@ do
 			end
 			if Theme.SetSkin then Theme.SetSkin(prevSkinR4, true) end
 			if prevSkinR4 == "standard" and Theme.SetMode then Theme.SetMode(prevModeR4, true) end
+			if tbl and tbl.scrollBox and tbl.scrollBox.SetWidth then tbl.scrollBox:SetWidth(976) end
+			app.armoryProvider.Layout(1332, 660)
+			app.refresh()
+			do
+				local wideCols = mapColsByKey(tbl.columns)
+				local wideTotal = 0
+				for _, col in ipairs(tbl.columns or {}) do wideTotal = wideTotal + (col.width or 0) end
+				check(wideCols.costCopper and (wideCols.costCopper.width or 0) >= 104,
+					"1000px pane Min Cost column receives >= 104px, got " .. tostring(wideCols.costCopper and wideCols.costCopper.width))
+				check(wideCols.name and (wideCols.name.width or 0) <= math.ceil(wideTotal * 0.45),
+					string.format("1000px pane Item column stays <= 45%% of total width (%s vs %s)",
+						tostring(wideCols.name and wideCols.name.width), tostring(wideTotal)))
+			end
 			if tbl and tbl.scrollBox and tbl.scrollBox.SetWidth then tbl.scrollBox:SetWidth(760) end
 			app.armoryProvider.Layout(1180, 660)
 			app.refresh()

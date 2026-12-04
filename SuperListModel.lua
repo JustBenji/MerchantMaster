@@ -3519,19 +3519,41 @@ do
         return true
     end
 
-    function AI.ClearCache()
+    function AI.IsEquipmentIncluded()
+        local db = _G.MerchantMasterDB
+        return type(db) == "table" and db.includeEquipmentInAllItems == true
+    end
+
+    function AI.InvalidateCatalog()
         catalogCache = nil
         catalogSeenIDs = nil
         catalogCheckSig = nil
         catalogHasArmory = false
     end
 
+    function AI.SetEquipmentIncluded(enabled)
+        if type(_G.MerchantMasterDB) ~= "table" then
+            _G.MerchantMasterDB = {}
+        end
+        local nextVal = (enabled == true)
+        local prevVal = (_G.MerchantMasterDB.includeEquipmentInAllItems == true)
+        _G.MerchantMasterDB.includeEquipmentInAllItems = nextVal
+        if prevVal ~= nextVal or catalogCache ~= nil then
+            AI.InvalidateCatalog()
+            if ns.AllItems and type(ns.AllItems.Invalidate) == "function" then
+                ns.AllItems.Invalidate()
+            end
+        end
+        return nextVal
+    end
+
+    function AI.ClearCache()
+        AI.InvalidateCatalog()
+    end
+
     function AI.Invalidate(reason)
         if reason == "catalog" then
-            catalogCache = nil
-            catalogSeenIDs = nil
-            catalogCheckSig = nil
-            catalogHasArmory = false
+            AI.InvalidateCatalog()
         end
     end
 
@@ -3544,6 +3566,10 @@ do
     end
 
     local function shouldIncludeArmory(opts)
+        local explicitInclude = (type(opts) == "table" and opts.includeEquipment == true)
+        if not explicitInclude and not AI.IsEquipmentIncluded() then
+            return false
+        end
         if not (ns.ArmoryData and type(ns.ArmoryData.GetAllItems) == "function") then
             return false
         end
@@ -3559,9 +3585,9 @@ do
         return true
     end
 
-    local function computeCatalogCheckSig(includeArmory)
+    local function computeCatalogCheckSig(includeArmory, includeEquip)
         local parts = {}
-        parts[#parts + 1] = includeArmory and "A1" or "A0"
+        parts[#parts + 1] = (includeArmory and "A1" or "A0") .. (includeEquip and "E1" or "E0")
         local rawCount, chunkSum = 0, 0
         if readable(ns.snapshotRaw) and type(ns.snapshotRaw) == "table" then
             for _, raw in pairs(ns.snapshotRaw) do
@@ -3569,10 +3595,12 @@ do
                     rawCount = rawCount + 1
                     chunkSum = chunkSum
                         + countChunkList(raw.latestChunks)
-                        + countChunkList(raw.heat24Chunks)
-                        + countChunkList(raw.heat7x24Chunks)
-                        + countChunkList(raw.hist24Chunks)
-                        + countChunkList(raw.hist7dChunks)
+                        + (includeEquip and (
+                            countChunkList(raw.heat24Chunks)
+                            + countChunkList(raw.heat7x24Chunks)
+                            + countChunkList(raw.hist24Chunks)
+                            + countChunkList(raw.hist7dChunks)
+                        ) or 0)
                 end
             end
         end
@@ -3614,7 +3642,7 @@ do
         return false
     end
 
-    local function scanDynamicItemSources(seen, addFn, probeOnly)
+    local function scanDynamicItemSources(seen, addFn, probeOnly, includeEquip)
         local parsedEcons = {}
         if readable(ns.snapshotParsed) and type(ns.snapshotParsed) == "table" then
             for ek, parsed in pairs(ns.snapshotParsed) do
@@ -3635,10 +3663,12 @@ do
                     if not parsedEcons[ek] then
                         if scanSnapshotChunkIDs(raw.latestChunks, seen, addFn, probeOnly) then return true end
                     end
-                    if scanSnapshotChunkIDs(raw.heat24Chunks, seen, addFn, probeOnly) then return true end
-                    if scanSnapshotChunkIDs(raw.heat7x24Chunks, seen, addFn, probeOnly) then return true end
-                    if scanSnapshotChunkIDs(raw.hist24Chunks, seen, addFn, probeOnly) then return true end
-                    if scanSnapshotChunkIDs(raw.hist7dChunks, seen, addFn, probeOnly) then return true end
+                    if includeEquip then
+                        if scanSnapshotChunkIDs(raw.heat24Chunks, seen, addFn, probeOnly) then return true end
+                        if scanSnapshotChunkIDs(raw.heat7x24Chunks, seen, addFn, probeOnly) then return true end
+                        if scanSnapshotChunkIDs(raw.hist24Chunks, seen, addFn, probeOnly) then return true end
+                        if scanSnapshotChunkIDs(raw.hist7dChunks, seen, addFn, probeOnly) then return true end
+                    end
                 end
             end
         end
@@ -3668,8 +3698,9 @@ do
     end
 
     function AI.GetCatalog(opts)
+        local includeEquip = AI.IsEquipmentIncluded() or (type(opts) == "table" and opts.includeEquipment == true)
         local includeArmory = shouldIncludeArmory(opts)
-        local sig = computeCatalogCheckSig(includeArmory)
+        local sig = computeCatalogCheckSig(includeArmory, includeEquip)
         if catalogCache then
             if includeArmory and not catalogHasArmory then
                 -- Upgrade background-warmed catalog once interactive access permits ArmoryData decode
@@ -3677,7 +3708,7 @@ do
                 return catalogCache
             else
                 catalogCheckSig = sig
-                if catalogSeenIDs and not scanDynamicItemSources(catalogSeenIDs, nil, true) then
+                if catalogSeenIDs and not scanDynamicItemSources(catalogSeenIDs, nil, true, includeEquip) then
                     return catalogCache
                 end
             end
@@ -3757,9 +3788,29 @@ do
         local itemsTbl = ns.ITEMS or {}
         local deMetaTbl = ns.DE_ITEM_META
 
+        local getInstant = (_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
+        local function isDynEquipment(id)
+            local cls = (itemClassMap and itemClassMap[id])
+                or (deMetaTbl and type(deMetaTbl[id]) == "table" and deMetaTbl[id].c)
+                or nil
+            if cls == nil and type(getInstant) == "function" then
+                local okI, _, _, _, _, _, instCls = pcall(getInstant, id)
+                if okI and type(instCls) == "number" then
+                    cls = instCls
+                    if itemClassMap and itemClassMap[id] == nil then itemClassMap[id] = instCls end
+                end
+            end
+            return cls == 2 or cls == 4
+        end
+
         local function addCatalogID(id, isMarketSource)
             if not isValidItemID(id) then return end
-            if isMarketSource then fromMarket[id] = true end
+            if isMarketSource then
+                fromMarket[id] = true
+                if not includeEquip and itemsTbl[id] == nil and not recipesByOutput[id] and isDynEquipment(id) then
+                    return
+                end
+            end
             if seen[id] then return end
             local it = itemsTbl[id]
             local ar = armoryItems and armoryItems[id] or nil
@@ -3797,7 +3848,7 @@ do
             end
         end
 
-        scanDynamicItemSources(seen, addCatalogID, false)
+        scanDynamicItemSources(seen, addCatalogID, false, includeEquip)
         table.sort(ids)
 
         local entries = {}

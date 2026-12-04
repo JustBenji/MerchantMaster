@@ -455,21 +455,11 @@ for _, mode in ipairs({ "dark", "light" }) do
 			end
 			prevNavY, prevNavH = curY, curH
 		end
-		local _, _, _, _, basketY = ui.skinBasketNav:GetPoint(1)
-		local basketH = ui.skinBasketNav:GetHeight()
-		check(basketY == -143 and basketH == 17,
-			key .. " skinBasketNav sits at y=-143 h=17, got y=" .. tostring(basketY) .. " h=" .. tostring(basketH))
-		for si, band in ipairs(secBands) do
-			local overlaps = (basketY > band.bottom) and ((basketY - basketH) < band.top)
-			check(not overlaps,
-				string.format("%s skinBasketNav [%s..%s] overlaps section %d (%s) [%s..%s]",
-					key, tostring(basketY), tostring(basketY - basketH), si, band.title, tostring(band.top), tostring(band.bottom)))
-		end
+		check(not ui.skinBasketNav:IsShown(), key .. " keeps Shopping Basket removed from OVERVIEW sidebar")
 		local _, _, _, _, lastNavY = ui.navOrder[#ui.navOrder]:GetPoint(1)
-		check(lastNavY == -481, key .. " 21st sidebar nav button sits at customNavY[21] = -481, got " .. tostring(lastNavY))
+		check(lastNavY == -482, key .. " 21st sidebar nav button sits at customNavY[21] = -482, got " .. tostring(lastNavY))
 		check(lastNavY - ui.navOrder[#ui.navOrder]:GetHeight() > walletTopOffset,
 			key .. " final sidebar nav button stays clear above walletCard")
-		check(ui.skinBasketNav:IsShown(), key .. " exposes the Shopping Basket navigation row")
 		check(ui.dashBasketFooter:GetHeight() == 44 and not ui.dashBasketTotalBar:IsShown(), key .. " uses the compact shared basket footer")
 		for _, kpi in ipairs(ui.dashKpis) do
 			check(kpi.frame:GetHeight() == 68 and not kpi.iconTex:IsShown(), key .. " uses reference KPI height without Apple glyphs")
@@ -627,14 +617,6 @@ for _, key in ipairs(customSkins) do
 end
 app.setTab("dashboard")
 do
-	local basketLabelFs
-	for _, r in ipairs({ ui.skinBasketNav:GetRegions() }) do
-		if r and r.GetObjectType and r:GetObjectType() == "FontString" then
-			basketLabelFs = r
-			break
-		end
-	end
-	check(basketLabelFs ~= nil, "skinBasketNav exposes basketNavLabel FontString")
 	local navTabs = { "dashboard", "recipes", "all_items", "console_overview", "watchlist", "stock_portfolio", "armory" }
 	for _, key in ipairs(customSkins) do
 		API.SetSkin(key)
@@ -642,14 +624,12 @@ do
 			app.setTab(tabKey)
 			check(not ui.appearanceSwitch.frame:IsShown(), key .. " " .. tabKey .. " keeps appearanceSwitch hidden")
 			check(ui.sidebar.skinNavScrim and ui.sidebar.skinNavScrim:IsShown(), key .. " " .. tabKey .. " keeps skinNavScrim shown")
+			check(not ui.skinBasketNav:IsShown(), key .. " " .. tabKey .. " keeps Shopping Basket removed from OVERVIEW sidebar")
 			for ni, nb in ipairs(ui.navOrder) do
 				local _, navFontSz = nb.labelFs:GetFont()
 				check(navFontSz == 12,
 					string.format("%s tab=%s nav[%d] font locked at 12px (got %s)", key, tabKey, ni, tostring(navFontSz)))
 			end
-			local _, basketFontSz = basketLabelFs:GetFont()
-			check(basketFontSz == 12,
-				string.format("%s tab=%s basketNavLabel font locked at 12px (got %s)", key, tabKey, tostring(basketFontSz)))
 		end
 	end
 	API.SetSkin("standard")

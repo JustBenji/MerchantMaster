@@ -7555,6 +7555,51 @@ end
             end
         end
 
+        if h and h.ArmoryData and type(h.ArmoryData.GetAllItems) == "function"
+            and not (h.AllItemsModel and h.AllItemsModel.IsEquipmentIncluded and h.AllItemsModel.IsEquipmentIncluded()) then
+            local okArm, armItems = pcall(h.ArmoryData.GetAllItems)
+            if okArm and type(armItems) == "table" then
+                for id, ar in pairs(armItems) do
+                    if type(id) == "number" and not seen[id] and type(ar) == "table" and type(ar.name) == "string" and ar.name ~= "" then
+                        local nl = ar.name:lower()
+                        local score = nil
+                        if numStr then
+                            local idS = tostring(id)
+                            if idS:sub(1, #numStr) == numStr then
+                                score = 780 - #idS
+                            elseif nl:find(needle, 1, true) then
+                                score = 280
+                            end
+                        else
+                            if nl == needle then
+                                score = 980
+                            elseif nl:sub(1, #needle) == needle then
+                                score = 680
+                            elseif nl:find(" " .. needle, 1, true) then
+                                score = 480
+                            elseif nl:find(needle, 1, true) then
+                                score = 280
+                            end
+                        end
+                        if score then
+                            seen[id] = true
+                            local pr = itemPriceHint(id)
+                            if pr then score = score + 80 end
+                            score = score - math.min(60, #ar.name)
+                            results[#results + 1] = {
+                                itemID = id,
+                                name = ar.name,
+                                icon = itemIconHint(id, ar.icon),
+                                categoryLabel = (ar.cid == 2 and "Weapon") or (ar.cid == 4 and "Armor") or "Equipment",
+                                price = pr,
+                                _score = score,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+
         if h and type(h.ITEM_NAMES_BY_ID) == "table" and not numStr then
             for id, nm in pairs(h.ITEM_NAMES_BY_ID) do
                 if type(id) == "number" and id > 0 and not seen[id] and type(nm) == "string" and nm ~= "" then

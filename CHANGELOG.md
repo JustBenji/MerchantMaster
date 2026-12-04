@@ -2,6 +2,13 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.6.0] - 2026-12-04
+
+*   **MerchantMaster Armory & Spell-School Optimizer:** Added the interactive **Armory** tab (`/mm armory`, now under **Progress & Ledger**) with a 3D dressed paper-doll panel (grounded character, separate weapon shelf, compact stats), live Forever stat hydration, Wishlist stars, and balanced **Min Cost** / **Item** comparison columns.
+*   **Full 7x24 Heatmaps, Deep Analysis Navigation & Fast Equipment Toggle:** Fixed truncated 7x24 heatmap exports (`Elixir of Ferocity` and full equipment coverage), enlarged compact heatmap popovers (`280px`) with mouse-wheel zoom and `HEAT24` fallback, added **Deep Analysis** to the sidebar (`#21`) with a live header item search bar and Right-Click shortcuts across all item tables, and added an **Equipment: Off / On** toggle in **All Items** and **Console -> Settings** (off by default to skip loading ~13,000 equipment items unless needed).
+*   **Baron Stock Portfolio, Docked Vendor Helper & Craft Speed:** Added GAK / 5% AH break-even Portfolio tracking (`/mm stocks`), a docked Vendor Helper beside Blizzard merchants, Craft Speed & Profit/hr cards in Deep Analysis, 7-day snapshot trend charts, and a compact circular Minimized HUD.
+*   **Sidebar Cleanup:** Removed **Shopping Basket** from the **Overview** sidebar rail while keeping the header shopping cart button intact.
+
 ## [3.5.2] - 2026-11-29
 
 *   **Watchlist Portfolio Columns:** Added **Portfolio Amount**, **Portfolio**, and **Portfolio Change** columns directly after **AH Price** on the Watchlist table and in row tooltips, tracking total units held across your portfolio (bags, bank, mail, in-transit alt mail, open AH lots, gear, and guild bank), total current AH holding value, and the 24-hour percentage impact on your overall Portfolio value in green/red.

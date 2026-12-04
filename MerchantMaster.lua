@@ -5820,7 +5820,6 @@ end
 				{ key = "dashboard", label = "Today's Overview", icon = "grid", tab = "dashboard" },
 				{ key = "watchlist", label = "Watchlist", icon = "star", tab = "watchlist" },
 				{ key = "stock_portfolio", label = "Stock Portfolio", icon = "trend", tab = "stock_portfolio" },
-				{ key = "armory", label = "Armory", icon = "shield", tab = "armory" },
 			},
 		},
 		{
@@ -5849,6 +5848,7 @@ end
 			items = {
 				{ key = "prof_path", label = "1-300 Leveling", icon = "bars", tab = "prof_path" },
 				{ key = "an_overview", label = "Profit & Wealth", icon = "trend", tab = "an_overview" },
+				{ key = "armory", label = "Armory", icon = "shield", tab = "armory" },
 			},
 		},
 		{
@@ -23948,7 +23948,7 @@ end
 				app.ui.sidebarSectionLayer:SetFrameLevel((sidebar:GetFrameLevel() or 1) + 2)
 			end
 		end
-		local customSectionY = { -67, -163, -284, -360, -406, -467 }
+		local customSectionY = { -67, -132, -257, -337, -402, -467 }
 		for i, sec in ipairs(app.ui.sidebarSections or {}) do
 			sec:SetShown(not compact)
 			sec:ClearAllPoints()
@@ -24050,7 +24050,7 @@ end
 				fs:SetWidth(i == 1 and (on and 44 or 72) or (on and 34 or 54))
 			end
 		end
-		local customNavY = { -82, -97, -112, -127, -178, -193, -208, -223, -238, -253, -268, -298, -313, -328, -343, -374, -389, -420, -435, -450, -481 }
+		local customNavY = { -82, -97, -112, -147, -162, -177, -192, -207, -222, -237, -272, -287, -302, -317, -352, -367, -382, -417, -432, -447, -482 }
 		for i, nb in ipairs(app.ui.navOrder or {}) do
 			local active = nb.key == app.ui._activeNavKey
 			nb:ClearAllPoints()
@@ -24094,7 +24094,7 @@ end
 		basketNav:ClearAllPoints()
 		basketNav:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -143)
 		basketNav:SetSize(196, 17)
-		basketNav:SetShown(on and not compact and app.activeTab ~= "bags")
+		basketNav:SetShown(false)
 		material(basketNav, "skinBackground", nil, false)
 		perimeter(basketNav, false)
 		if basketNav.hoverFrame and basketNav.hoverFrame.surface and basketNav.hoverFrame.surface.UpdateTheme then

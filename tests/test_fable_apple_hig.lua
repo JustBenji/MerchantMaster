@@ -590,8 +590,9 @@ do
 	check(positions.watchlist and positions.stock_portfolio and positions.stock_portfolio == positions.watchlist + 1
 		and positions.stock_portfolio < positions.recipes,
 		"Portfolio sits immediately after Watchlist and before MARKET recipes inside OVERVIEW")
-	check(positions.armory and positions.armory == positions.stock_portfolio + 1 and positions.armory < positions.recipes,
-		"Armory sits immediately after Stock Portfolio and before MARKET recipes inside OVERVIEW")
+	check(positions.armory and positions.an_overview and positions.armory == positions.an_overview + 1
+		and positions.armory < positions.sniper_gap,
+		"Armory sits immediately after Profit & Wealth inside PROGRESS & LEDGER and before SNIPER")
 	check(positions.all_items and positions.vendor_crafter and positions.disenchant_crafter and positions.deep_analysis and positions.recipes and positions.crates
 		and positions.recipes < positions.all_items
 		and positions.all_items == positions.recipes + 1

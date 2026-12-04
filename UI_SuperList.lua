@@ -10975,6 +10975,11 @@ do
                 v.skillControl.maxBox:SetText(hiText)
             end
         end
+        if v.equipmentToggleBtn and ns.AllItemsModel and ns.AllItemsModel.IsEquipmentIncluded then
+            local eqOn = ns.AllItemsModel.IsEquipmentIncluded()
+            H.setBtnText(v.equipmentToggleBtn, eqOn and 'Equipment: On' or 'Equipment: Off')
+            if v.equipmentToggleBtn.SetActive then v.equipmentToggleBtn:SetActive(eqOn) end
+        end
     end
 
     function H.normalizeColumnConfig(db)
@@ -12731,6 +12736,25 @@ do
         attachHeaderTooltip(v.filtersButton, 'All Items Filters', 'Filter items by category, type, role, tradeability, demand, and skill range.', 'ANCHOR_BOTTOMLEFT')
         uiCache.attachTactileMicroUX(v.filtersButton, { addHover = true, hoverAlpha = 0.08, skipPress = true })
 
+        local eqInitOn = ns.AllItemsModel and ns.AllItemsModel.IsEquipmentIncluded and ns.AllItemsModel.IsEquipmentIncluded() or false
+        v.equipmentToggleBtn = T and T.CreatePlateButton and T.CreatePlateButton(bar, eqInitOn and 'Equipment: On' or 'Equipment: Off', 108, 26, { variant = 'secondary', pill = true, fontSize = 11, active = eqInitOn })
+            or CreateFrame('Button', nil, bar)
+        v.equipmentToggleBtn:SetSize(108, 26)
+        v.equipmentToggleBtn:SetPoint('RIGHT', v.filtersButton, 'LEFT', -6, 0)
+        if v.equipmentToggleBtn.fs and v.equipmentToggleBtn.fs.SetJustifyV then v.equipmentToggleBtn.fs:SetJustifyV('MIDDLE') end
+        v.equipmentToggleBtn:SetScript('OnClick', function()
+            if ns.AllItemsModel and ns.AllItemsModel.SetEquipmentIncluded and ns.AllItemsModel.IsEquipmentIncluded then
+                ns.AllItemsModel.SetEquipmentIncluded(not ns.AllItemsModel.IsEquipmentIncluded())
+                H.updateFilterControls()
+                if ns.Console and type(ns.Console.SyncSettings) == 'function' then
+                    pcall(ns.Console.SyncSettings)
+                end
+                aiProvider.Refresh(S.latest)
+            end
+        end)
+        attachHeaderTooltip(v.equipmentToggleBtn, 'Include Equipment (~13,000 items)', 'Off (default): skips ~13,000 Armory & drop weapons/armor so All Items loads much faster. On: includes all equipment.', 'ANCHOR_BOTTOMLEFT')
+        uiCache.attachTactileMicroUX(v.equipmentToggleBtn, { addHover = true, hoverAlpha = 0.08, skipPress = true })
+
         local badgePill = (type(T) == 'table' and type(T.CreateBadgePill) == 'function')
             and T.CreateBadgePill(bar, 'Quick-Add Mode', 'blue', { height = 22, fontSize = 11, padX = 12 })
             or nil
@@ -12747,7 +12771,7 @@ do
         elseif badgePill.label and badgePill.label.SetJustifyV then
             badgePill.label:SetJustifyV('MIDDLE')
         end
-        shiftBadge:SetPoint('RIGHT', v.filtersButton, 'LEFT', -8, 0)
+        shiftBadge:SetPoint('RIGHT', v.equipmentToggleBtn, 'LEFT', -8, 0)
         shiftBadge:EnableMouse(true)
         attachHeaderTooltip(shiftBadge, 'Quick-Add Mode', 'Hold Shift and left-click a row to add +1 to Shopping List, or right-click to remove -1.', 'ANCHOR_BOTTOM')
         shiftBadge:Hide()
@@ -13208,7 +13232,7 @@ do
         if w <= 0 then return end
         if w >= 400 and v.summary and v.summary.SetShown then
             local leftUsed = 168
-            local rightUsed = 286 + (S.shiftActive and 110 or 0)
+            local rightUsed = 400 + (S.shiftActive and 110 or 0)
             v.summary:SetShown((w - leftUsed - rightUsed) >= 64)
         end
         if ns.Window and ns.Window.LayoutTable then

@@ -978,8 +978,25 @@ do
 		"Item Quick Look Vendor sell row marked fixed=true with tag 'NPC'")
 end
 
--- 8. Full Catalog Union: Armory Equipment (Teebu's 1728) & Non-Recipe Snapshot Items
+-- 8. Fast Default Mode vs Equipment Toggle & Non-Recipe Snapshot Union (Teebu's 1728)
 do
+	-- Reset toggle back to default OFF state
+	MerchantMasterDB.includeEquipmentInAllItems = false
+	AI.InvalidateCatalog()
+	local leanCat = AI.GetCatalog()
+	local leanByID = {}
+	for _, entry in ipairs(leanCat) do leanByID[entry.itemID] = entry end
+	check(not AI.IsEquipmentIncluded(), "Equipment toggle defaults to OFF for fast All Items load")
+	check(ns.ArmoryData and ns.ArmoryData.IsLoaded and not ns.ArmoryData.IsLoaded(),
+		"With Equipment OFF, ArmoryData (~13,000 items) is NOT decoded during AllItemsModel.GetCatalog()")
+	check(#leanCat < 5000 and leanByID[1728] == nil,
+		"With Equipment OFF, All Items stays lean (<5000 items, got " .. tostring(#leanCat) .. ") and omits Armory-only Teebu (1728)")
+
+	-- Clicking view.equipmentToggleBtn flips Equipment ON cleanly
+	check(view.equipmentToggleBtn ~= nil, "All Items header exposes equipmentToggleBtn toggle")
+	view.equipmentToggleBtn:Click("LeftButton")
+	check(AI.IsEquipmentIncluded() == true, "Clicking equipmentToggleBtn enables Equipment in All Items")
+
 	local fullCat = AI.GetCatalog()
 	local fullByID = {}
 	local fullDupes = 0
@@ -991,11 +1008,11 @@ do
 		end
 	end
 	check(fullDupes == 0 and #fullCat >= 10000,
-		"Full interactive AllItems catalog has >=10000 unique items and 0 duplicates, got "
+		"Full interactive AllItems catalog (Equipment ON) has >=10000 unique items and 0 duplicates, got "
 			.. tostring(#fullCat) .. " dupes=" .. tostring(fullDupes))
 
 	local teebu = fullByID[1728]
-	check(teebu ~= nil, "Armory equipment Teebu's Blazing Longsword (1728) is included in AllItemsModel.GetCatalog()")
+	check(teebu ~= nil, "Armory equipment Teebu's Blazing Longsword (1728) is included when Equipment is ON")
 	check(teebu and teebu.name == "Teebu's Blazing Longsword"
 		and teebu.itemType == "equipment" and teebu.prof == "equipment" and teebu.categoryLabel == "Weapon",
 		"Teebu (1728) maps cleanly to equipment/Weapon in AllItems catalog, got "
@@ -1060,9 +1077,14 @@ do
 	end)
 	local snapEvalByID = {}
 	for _, r in ipairs(snapEvalRows or {}) do snapEvalByID[r.itemID] = r end
-	check(snapEvalByID[1728] ~= nil, "AllItemsModel.Start evaluates Teebu (1728)")
+	check(snapEvalByID[1728] ~= nil, "AllItemsModel.Start evaluates Teebu (1728) when Equipment is ON")
 	check(snapEvalByID[synthID] ~= nil and snapEvalByID[synthID].unitAH == 5500 and snapEvalByID[synthID].listed == 19,
 		"AllItemsModel.Start evaluates non-recipe snapshot item (990001) prices and supply")
+
+	-- Toggle back OFF cleanly restores lean state
+	view.equipmentToggleBtn:Click("LeftButton")
+	check(AI.IsEquipmentIncluded() == false and #AI.GetCatalog() < 5000,
+		"Toggling Equipment back OFF restores lean catalog (<5000 items)")
 
 	-- Restore snapshot & catalog state cleanly
 	if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[synthID] = origName end
