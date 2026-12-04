@@ -23,7 +23,7 @@ local VIEWS = {
 	{ key = "cycle", num = 2, label = "2: Cycle & Flow" },
 	{ key = "compare", num = 3, label = "3: Compare" },
 	{ key = "deck", num = 4, label = "4: 2x2 Deck" },
-	{ key = "inversion", num = 5, label = "5: Inversion" },
+	{ key = "inversion", num = 5, label = "5: Shortages" },
 }
 
 local ZOOMS = {
@@ -270,10 +270,10 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		local zoneKind = nil
 		if idx < bLo and lots > lHi and lHi > 0 then
 			zoneKind = "buy"
-			zones[#zones + 1] = { index = pIdx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
+			zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
 		elseif idx > bHi and lots < lLo and lLo > 0 then
 			zoneKind = "sell"
-			zones[#zones + 1] = { index = pIdx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
+			zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
 		end
 
 		points[pIdx] = {
@@ -447,4 +447,99 @@ function M.GetDeepAnalysisMacroSummary(itemID, econOverride)
 		mLbl = cur.mLbl,
 		mov = cur.mov,
 	}
+end
+
+local GUIDE_SECTIONS = {
+	{
+		title = "1. BUYER'S MARKET VS SELLER'S MARKET (WHAT TO DO WITH YOUR GOLD)",
+		accent = "gold",
+		rows = {
+			{
+				badge = "green",
+				term = "Buyer's Market (Good to Buy)",
+				text = "Prices are LOW and the AH is flooded with cheap listings. Best move: buy raw materials and restock bargains. Harder to flip for big profit because sellers are undercutting each other.",
+			},
+			{
+				badge = "red",
+				term = "Seller's Market (Good to Sell)",
+				text = "Prices are HIGH and very little stock is left on the AH. Best move: craft and sell for top gold! Note: 'Seller's Market' does NOT mean everyone is selling -- it means sellers hold the advantage because stock is scarce. Red just means prices are running hot, NOT 'do not sell'.",
+			},
+			{
+				badge = "blue",
+				term = "Balanced Market",
+				text = "Both prices and available stock are sitting near normal 30-day levels. Normal day-to-day margins with no extreme shortage or flood.",
+			},
+		},
+	},
+	{
+		title = "2. HOW TO READ THE LINES, SHADING, DOTS & NUMBERS",
+		accent = "blue",
+		rows = {
+			{
+				badge = "blue",
+				term = "Price Index (100 = Normal)",
+				text = "100 is today's category price compared to its usual 30-day average. 115 means roughly 15% pricier than usual; 85 means roughly 15% cheaper than usual.",
+			},
+			{
+				badge = "band",
+				term = "Usual Price Range (Shaded Band)",
+				text = "The normal day-to-day comfort zone. Inside the shaded area = normal price swings. Above it = unusually pricey; below it = unusually cheap.",
+			},
+			{
+				badge = "dot_green",
+				term = "Green Dot (Cheap Buy Spot)",
+				text = "Price dropped below the Usual Price Range while AH stock piled way up. Classic bargain window to buy mats cheap.",
+			},
+			{
+				badge = "dot_red",
+				term = "Red Dot (High Sell Spot)",
+				text = "Price climbed above the Usual Price Range while AH stock ran thin. Classic cash-out window to list your goods high.",
+			},
+			{
+				badge = "orange",
+				term = "Active Lots (Orange Line - AH Stock)",
+				text = "Total item units currently posted on the AH in that category (shows crowded vs empty shelves -- NOT the number of online players).",
+			},
+			{
+				badge = "green",
+				term = "Est. Sold / Hr & Total AH Action",
+				text = "Est. Sold / Hr watches the cheapest stacks actually disappear between scans. Total AH Action adds New + Sold + Cancelled + Expired per hour so you can tell real sales apart from cancel-scan repost wars.",
+			},
+		},
+	},
+	{
+		title = "3. ALL 5 VIEWS IN ONE SENTENCE EACH",
+		accent = "green",
+		rows = {
+			{
+				badge = "blue",
+				term = "1: Studio",
+				text = "All-in-one overview: Price, Usual Price Range, scaled Stock, and Buy/Sell dots on top, paired with hourly AH action and Mood colors below.",
+			},
+			{
+				badge = "green",
+				term = "2: Cycle & Flow",
+				text = "Combines up to 30 days into one 24-hour clock (00:00 - 23:00) so you can spot the cheapest hours to buy and highest-demand hours to sell.",
+			},
+			{
+				badge = "orange",
+				term = "3: Compare",
+				text = "Resets every category to 100 at the start of your zoom window so you can see which markets are heating up or cooling down fastest side-by-side.",
+			},
+			{
+				badge = "blue",
+				term = "4: 2x2 Deck",
+				text = "Splits Price, Active Lots, Est. Sold/hr, and AH Action into four separate charts -- hovering any hour highlights all four together.",
+			},
+			{
+				badge = "purple",
+				term = "5: Shortages",
+				text = "Flips the stock line upside down so shortages spike UP right alongside rising prices, with a -1 (Good to Buy) to +1 (Good to Sell) meter below.",
+			},
+		},
+	},
+}
+
+function M.GetGuideSections()
+	return GUIDE_SECTIONS
 end

@@ -291,10 +291,98 @@ if Theme and Theme.SetMode and Theme.SetSkin then
 	Theme.SetSkin("standard", true)
 	Theme.SetMode("light")
 	check(rmView._studioCanvasBg and not rmView._studioCanvasBg:IsShown(), "Light mode hides dark studio canvas backdrop")
+	check(rmView._H.getPal().mode == "light", "H.getPal() reads active Light palette via Theme.GetActivePalette")
+	-- Light-mode tooltip contrast check: RGB args stay lifted for dark GameTooltip backdrop
+	rmView:SelectView("studio")
+	local lightHit = rmView._pairTop._hits and rmView._pairTop._hits[1]
+	if lightHit then
+		withTooltipSpy(function()
+			local onEnter = lightHit:GetScript("OnEnter")
+			if onEnter then onEnter(lightHit) end
+			local onLeave = lightHit:GetScript("OnLeave")
+			if onLeave then onLeave(lightHit) end
+		end)
+		for _, r in ipairs(tipSpy.rows) do
+			local bright = math.max(r.lr or 0, r.lg or 0, r.lb or 0)
+			check(bright >= 0.45, "Light-mode tooltip RGB args stay bright on dark backdrop")
+		end
+	end
+	rmView:SelectView("deck")
 	Theme.SetMode("dark")
 	Theme.SetSkin("goblin", true)
+	check(math.abs(rmView._H.getPal().winBg[1] - 0.051) < 0.02, "Goblin skin loads Goblin winBg palette cleanly")
 end
 check(rmView:GetState().viewKey == "deck", "UI_RealmMarket survives all 6 skin and Light/Dark mode switches cleanly")
+
+-- Clickable "How it works" plain-English guide modal
+check(rmView._helpBtn ~= nil, "? How it works button exists on View Bar")
+if rmView._helpBtn then
+	rmView._helpBtn:Click("LeftButton")
+	check(rmView._guideModal and rmView._guideModal:IsShown(), "Clicking ? How it works opens the plain-English guide modal")
+	local foundSellerExplain = false
+	for _, rr in ipairs(rmView._guideModal._rowRefs or {}) do
+		local txt = (rr.bFs and rr.bFs:GetText()) or ""
+		if txt:find("NOT mean everyone is selling", 1, true) then foundSellerExplain = true end
+	end
+	check(foundSellerExplain, "Guide modal explains Buyer's vs Seller's Market in plain English")
+	rmView._helpBtn:Click("LeftButton")
+	check(not rmView._guideModal:IsShown(), "Re-clicking ? How it works toggles modal closed")
+end
+
+-- 168h (7d) downsampling alignment: final point tooltip, >60 Buy dot, avg hourly bars, 100 refLine, Mood fractional ticks
+do
+	local ts168, n168 = {}, 168
+	for i = 1, n168 do ts168[i] = tostring(baseTs + (i - 1) * 3600) end
+	local idx, bLo, bHi, lots, lLo, lHi, vel, newQ, sold, canc, exp, act, mood, mov =
+		{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+	for i = 1, n168 do
+		idx[i] = tostring((i == 140) and 820 or (1000 + (i % 5) * 10))
+		bLo[i] = "940"; bHi[i] = "1060"
+		lots[i] = tostring((i == 140) and 4500 or 3000)
+		lLo[i] = "2800"; lHi[i] = "3200"
+		vel[i] = "90"; newQ[i] = "100"; sold[i] = "80"; canc[i] = "10"; exp[i] = "15"; act[i] = "205"
+		mood[i] = tostring((i % 2 == 0) and 350 or -350)
+		mov[i] = "40"
+	end
+	local payload168 = string.format(
+		"return {v=3,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1020,pZH100=10,pZ7100=10,pReg=\"Normal\",lots=3000,sZH100=0,sZ7100=0,sReg=\"Normal\",vel=90,vZH100=0,vReg=\"Normal\",act=205,aZH100=0,aReg=\"Normal\",mood1000=0,mLbl=\"Balanced\",mov=40},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
+		ts168[n168], ts168[n168], table.concat(ts168, ","),
+		table.concat(idx, ","), table.concat(bLo, ","), table.concat(bHi, ","),
+		table.concat(lots, ","), table.concat(lLo, ","), table.concat(lHi, ","),
+		table.concat(vel, ","), table.concat(newQ, ","), table.concat(sold, ","),
+		table.concat(canc, ","), table.concat(exp, ","), table.concat(act, ","),
+		table.concat(mood, ","), table.concat(mov, ",")
+	)
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. ts168[n168] .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, payload168)
+	Model.InvalidateCache()
+	rmView:SelectSegment("all")
+	rmView:SelectZoom("7d")
+	rmView:SelectView("studio")
+	check(rmView._pairTop._refLines and rmView._pairTop._refLines[1] and rmView._pairTop._refLines[1]:IsShown(),
+		"Studio Price chart renders 100 Normal reference line")
+	local visDots = 0
+	for _, dt in ipairs(rmView._pairTop._dots or {}) do
+		if dt and dt.IsShown and dt:IsShown() then visDots = visDots + 1 end
+	end
+	check(visDots >= 1, "168h downsampled Studio chart preserves Buy Spot dot placed at index 140 (> 60)")
+	local studioBars = rmView._pairBot._lastBars or {}
+	check(#studioBars == 45 and studioBars[1] and studioBars[1].value <= 250,
+		"168h bar chart averages /hr activity instead of inflating by bucket count")
+	rmView:SelectView("inversion")
+	local visYTicks = 0
+	for _, yl in ipairs(rmView._pairBot._yAxisLabels or {}) do
+		if yl and yl.IsShown and yl:IsShown() then visYTicks = visYTicks + 1 end
+	end
+	check(visYTicks >= 4, "Mood Oscillator (-1..+1) renders >= 4 decimal Y-ticks instead of collapsing to 1-unit steps, got " .. tostring(visYTicks))
+	-- Restore standard 48h multi-segment macro payload for remaining Strip/DeepAnalysis checks
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, macroBody)
+	Model.InvalidateCache()
+	rmView:SelectView("deck")
+end
 
 -- 4. Deep Analysis Macro Segment Context Strip + handoff back to Realm Market
 app.openDeepAnalysis({ kind = "item", itemID = 22786, name = "Felweed" })

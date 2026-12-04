@@ -8342,19 +8342,28 @@ end
             local ms = self._macroSummary
             if not ms or not _G.GameTooltip then return end
             local tip = _G.GameTooltip
-            local palM = daPal()
-            local cm = h and h.Analytics and h.Analytics.Chart or ns.Chart
+            local hh = H()
+            local cm = (hh and hh.Analytics and hh.Analytics.Chart) or ns.Chart
+            local palM = (cm and cm.TooltipPalette and cm.TooltipPalette()) or daPal()
             local sw = (cm and cm.TooltipSwatch) or function() return "" end
             local blue = palM.accentBlue or { 0.26, 0.62, 0.98, 1 }
             local orange = palM.accentOrange or { 0.96, 0.66, 0.22, 1 }
             local green = palM.accentGreen or { 0.16, 0.84, 0.48, 1 }
-            local mCol = self._moodCol or blue
+            local red = palM.accentRed or { 0.95, 0.32, 0.30, 1 }
+            local rawM = tostring(ms.mLbl or "Balanced")
+            local mCol = blue
+            local plainM = "Balanced"
+            if rawM:lower():find("buyer") then
+                mCol = green; plainM = "Good to Buy (Buyer's Market)"
+            elseif rawM:lower():find("seller") then
+                mCol = red; plainM = "Good to Sell (Seller's Market)"
+            end
             tip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
-            tip:AddLine((ms.segLabel or "All Realm") .. " Macro Regime", palM.gold[1], palM.gold[2], palM.gold[3])
-            tip:AddDoubleLine(sw(blue) .. "Price Index:", string.format("%.1f (%s)", tonumber(ms.idx) or 100, tostring(ms.pReg or "Normal")), blue[1], blue[2], blue[3], 1, 1, 1)
-            tip:AddDoubleLine(sw(orange) .. "Active Lots:", num(ms.lots or 0), orange[1], orange[2], orange[3], 1, 1, 1)
-            tip:AddDoubleLine(sw(green) .. "Sales Velocity:", string.format("%.1f/h", tonumber(ms.vel) or 0), green[1], green[2], green[3], 1, 1, 1)
-            tip:AddDoubleLine(sw(mCol) .. "Market Mood:", string.format("%s (%+.2f)", tostring(ms.mLbl or "Balanced"), tonumber(ms.mood) or 0), mCol[1], mCol[2], mCol[3], mCol[1], mCol[2], mCol[3])
+            tip:AddLine((ms.segLabel or "All Realm") .. " Market Overview", palM.gold[1], palM.gold[2], palM.gold[3])
+            tip:AddDoubleLine(sw(blue) .. "Price Index (100 = Normal):", string.format("%.1f (%s)", tonumber(ms.idx) or 100, tostring(ms.pReg or "Normal")), blue[1], blue[2], blue[3], 1, 1, 1)
+            tip:AddDoubleLine(sw(orange) .. "Active Lots (AH Stock):", num(ms.lots or 0), orange[1], orange[2], orange[3], 1, 1, 1)
+            tip:AddDoubleLine(sw(green) .. "Est. Sold / Hr:", string.format("%.1f/h", tonumber(ms.vel) or 0), green[1], green[2], green[3], 1, 1, 1)
+            tip:AddDoubleLine(sw(mCol) .. "Market Mood:", string.format("%s (%+.2f)", plainM, tonumber(ms.mood) or 0), mCol[1], mCol[2], mCol[3], mCol[1], mCol[2], mCol[3])
             local Tt = daTheme()
             if Tt and Tt.LiftTooltip then Tt.LiftTooltip(tip) end
             tip:Show()
@@ -11333,8 +11342,9 @@ end
                 state.macroStrip._moodCol = dCol
                 if state.macroStrip.textFs then
                     local hexCol = string.format("%02x%02x%02x", math.floor(dCol[1] * 255 + 0.5), math.floor(dCol[2] * 255 + 0.5), math.floor(dCol[3] * 255 + 0.5))
+                    local plainMood = mStr:lower():find("buyer") and "Good to Buy" or (mStr:lower():find("seller") and "Good to Sell" or "Balanced")
                     state.macroStrip.textFs:SetText(string.format(
-                        "%s%s: Index %.1f (%s)  |  Lots %s  |  Vel %.1f/h  |  |cff%s%s|r",
+                        "%s%s: Index %.1f (%s)  |  Lots %s  |  Sold ~%.1f/h  |  |cff%s%s|r",
                         tostring(ms.segLabel or "All Realm"),
                         ms.isFallback and " [Live Scan]" or "",
                         tonumber(ms.idx) or 100,
@@ -11342,7 +11352,7 @@ end
                         num(ms.lots or 0),
                         tonumber(ms.vel) or 0,
                         hexCol,
-                        mStr
+                        plainMood
                     ))
                 end
                 state.macroStrip:Show()
