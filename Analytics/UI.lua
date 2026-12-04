@@ -7248,6 +7248,9 @@ end
                 if pb.bgTex then pb.bgTex:SetColorTexture(pbg[1], pbg[2], pbg[3], pbg[4] or 0.85) end
             end
         end
+        if state.macroStrip then
+            paintFs(state.macroStrip.textFs, pal.textSecondary)
+        end
         for _, card in ipairs(state.kpiCards or {}) do
             paintFs(card.titleFs, pal.textMuted)
             local col = (custom and not isLight and card._valColorKey == "textBlue")
@@ -8097,6 +8100,7 @@ end
         end
         if state.scrollFrame then state.scrollFrame:Hide() end
         if state.scrollBar then state.scrollBar:Hide() end
+        if state.macroStrip then state.macroStrip:Hide() end
         if state.emptyCard then
             local picks = collectQuickPickItems()
             for i = 1, EMPTY_PICK_MAX_BTNS do
@@ -8306,6 +8310,35 @@ end
         hdr.titleHover:SetScript("OnLeave", hideTooltip)
 
         buildEmptyPickerCard(root, pal)
+
+        local macroStrip = makeCard(root, "glass_r12", "cardAltBg", "border", "gold")
+        macroStrip:SetPoint("TOPLEFT", root, "TOPLEFT", 0, -58)
+        macroStrip:SetPoint("TOPRIGHT", root, "TOPRIGHT", 0, -58)
+        macroStrip:SetHeight(28)
+        local mDot = macroStrip:CreateTexture(nil, "ARTWORK")
+        mDot:SetSize(8, 8)
+        mDot:SetPoint("LEFT", macroStrip, "LEFT", 12, 0)
+        if T and T.ASSETS and T.ASSETS.circle_fill then
+            mDot:SetTexture(T.ASSETS.circle_fill)
+        else
+            mDot:SetColorTexture(0.26, 0.62, 0.98, 1.0)
+        end
+        macroStrip.dotTex = mDot
+        macroStrip.openBtn = mkBtn(macroStrip, "Open Realm Market >", 156, 20, { variant = "secondary", pill = true, border = true, fontSize = 10, weight = "semibold" })
+        macroStrip.openBtn:SetPoint("RIGHT", macroStrip, "RIGHT", -8, 0)
+        macroStrip.openBtn:SetScript("OnClick", function()
+            local a = app()
+            if a and a.openRealmMarket then
+                a.openRealmMarket(macroStrip._segKey or "all")
+            end
+        end)
+        macroStrip.textFs = makeFs(macroStrip, 11, "regular", "LEFT", "textSecondary")
+        macroStrip.textFs:SetPoint("LEFT", mDot, "RIGHT", 8, 0)
+        macroStrip.textFs:SetPoint("RIGHT", macroStrip.openBtn, "LEFT", -10, 0)
+        if macroStrip.textFs.SetWordWrap then macroStrip.textFs:SetWordWrap(false) end
+        macroStrip:Hide()
+        state.macroStrip = macroStrip
+        DeepAnalysis.macroStrip = macroStrip
 
         -- 2. Scrollable Body (ScrollFrame + Theme.SlimScrollBar)
         local sf = CreateFrame("ScrollFrame", nil, root)
@@ -11257,6 +11290,49 @@ end
 
         -- Header
         if state.emptyCard then state.emptyCard:Hide() end
+        if state.macroStrip then
+            local rmm = h and h.RealmMarketModel
+            local ms = (rmm and rmm.GetDeepAnalysisMacroSummary) and rmm.GetDeepAnalysisMacroSummary(itemID, econKey) or nil
+            if ms and ms.hasData then
+                local palM = daPal()
+                local mStr = tostring(ms.mLbl or "Balanced")
+                local dCol = palM.accentBlue or { 0.26, 0.62, 0.98, 1 }
+                if mStr:lower():find("buyer") then
+                    dCol = palM.accentGreen or { 0.16, 0.84, 0.48, 1 }
+                elseif mStr:lower():find("seller") then
+                    dCol = palM.accentRed or { 0.95, 0.32, 0.30, 1 }
+                end
+                if state.macroStrip.dotTex then
+                    state.macroStrip.dotTex:SetVertexColor(dCol[1], dCol[2], dCol[3], 1.0)
+                end
+                state.macroStrip._segKey = ms.segKey or "all"
+                if state.macroStrip.textFs then
+                    state.macroStrip.textFs:SetText(string.format(
+                        "%s%s: Index %.1f (%s)  |  Lots %s  |  Vel %.1f/h  |  %s",
+                        tostring(ms.segLabel or "All Realm"),
+                        ms.isFallback and " [Live Scan]" or "",
+                        tonumber(ms.idx) or 100,
+                        tostring(ms.pReg or "Normal"),
+                        num(ms.lots or 0),
+                        tonumber(ms.vel) or 0,
+                        mStr
+                    ))
+                end
+                state.macroStrip:Show()
+                if state.scrollFrame then
+                    state.scrollFrame:ClearAllPoints()
+                    state.scrollFrame:SetPoint("TOPLEFT", 0, -90)
+                    state.scrollFrame:SetPoint("BOTTOMRIGHT", -12, 0)
+                end
+            else
+                state.macroStrip:Hide()
+                if state.scrollFrame then
+                    state.scrollFrame:ClearAllPoints()
+                    state.scrollFrame:SetPoint("TOPLEFT", 0, -60)
+                    state.scrollFrame:SetPoint("BOTTOMRIGHT", -12, 0)
+                end
+            end
+        end
         if state.scrollFrame then state.scrollFrame:Show() end
         DeepAnalysis.CloseItemSearchDrop()
         local hdr = state.header

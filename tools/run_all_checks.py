@@ -84,6 +84,7 @@ SUMMARY_TAGS = (
     "TAB_TOUR_14_MS=",
     "Fable Apple HIG suite:",
     "Warcraft skins suite:",
+    "Realm Market suite:",
     "Inventory snapshots suite:",
     "Legacy Merge Modal suite:",
 )
@@ -174,6 +175,7 @@ def main() -> int:
         ("test_armory", [LUA, str(TESTS / "test_armory.lua")], TESTS),
         ("dashboard_brief", [LUA, str(TESTS / "test_dashboard_brief.lua")], TESTS),
         ("dashboard_bloomberg", [LUA, str(TESTS / "test_dashboard_bloomberg.lua")], TESTS),
+        ("realm_market", [LUA, str(TESTS / "test_realm_market.lua")], TESTS),
         ("vendor_crafter", [LUA, str(TESTS / "test_vendor_crafter.lua")], TESTS),
         ("disenchant_crafter", [LUA, str(TESTS / "test_disenchant_crafter.lua")], TESTS),
         ("sniper", [LUA, str(TESTS / "test_sniper.lua")], TESTS),

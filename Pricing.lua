@@ -1173,6 +1173,7 @@ function snapshotCacheCtl.clearRawDerived(raw, includeHot)
 		raw.hist7dDecoded = nil
 		raw.depthIndex = nil
 		raw.velocityParsed = nil
+		raw.macroParsed = nil
 	end
 end
 
@@ -1543,7 +1544,7 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 	end
 	if tag ~= "META" and tag ~= "LATEST" and tag ~= "HEAT24" and tag ~= "HEAT7X24"
 		and tag ~= "HIST24" and tag ~= "HIST7D"
-		and tag ~= "DEPTH" and tag ~= "VELOCITY" then
+		and tag ~= "DEPTH" and tag ~= "VELOCITY" and tag ~= "MACRO" then
 		return
 	end
 	ns.snapshotCleared = false
@@ -1586,6 +1587,8 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 				depthDecoded = nil,
 				velocityChunks = {},
 				velocityParsed = nil,
+				macroChunks = {},
+				macroParsed = nil,
 			}
 			ns.snapshotRaw[econKey] = bucket
 		else
@@ -1595,6 +1598,8 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 			bucket.heat24Decoded = nil
 			bucket.heat24OverlayCache = nil
 			bucket.velocityParsed = nil
+			bucket.macroChunks = {}
+			bucket.macroParsed = nil
 		end
 	else
 		if not bucket then
@@ -1618,6 +1623,8 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 				depthDecoded = nil,
 				velocityChunks = {},
 				velocityParsed = nil,
+				macroChunks = {},
+				macroParsed = nil,
 			}
 			ns.snapshotRaw[econKey] = bucket
 		end
@@ -1650,6 +1657,10 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 			bucket.velocityChunks = bucket.velocityChunks or {}
 			bucket.velocityChunks[#bucket.velocityChunks + 1] = rawData
 			bucket.velocityParsed = nil
+		elseif tag == "MACRO" then
+			bucket.macroChunks = bucket.macroChunks or {}
+			bucket.macroChunks[#bucket.macroChunks + 1] = rawData
+			bucket.macroParsed = nil
 		end
 	end
 
@@ -1684,6 +1695,50 @@ end
 
 _G.MERCHANTMASTER_LOAD_SNAPSHOTS = ns.IngestSnapshotData
 ns.Pricing.IngestSnapshotData = ns.IngestSnapshotData
+
+local MACRO_ORE_IDS = { [18562] = true, [248820] = true }
+local MACRO_ENCHANT_RODS = { [6217] = true, [6338] = true, [11128] = true, [11144] = true, [16206] = true }
+
+function ns.Pricing.GetMacroChunks(econOverride)
+	if ns.IsLocalSnapshotSuppressed and ns.IsLocalSnapshotSuppressed() then return nil, nil end
+	local activeKey = (snapshotCacheCtl and snapshotCacheCtl.resolveActiveKey)
+		and snapshotCacheCtl.resolveActiveKey(econOverride)
+		or resolveSnapshotEconomyKey(econOverride)
+	if not activeKey then return nil, nil end
+	local raw = findSnapshotRaw(activeKey)
+	if raw and type(raw.macroChunks) == "table" and #raw.macroChunks > 0 then
+		return raw.macroChunks, activeKey, raw
+	end
+	return nil, activeKey, raw
+end
+
+function ns.Pricing.GetItemSegmentKey(itemID, classID, subClassID)
+	local id = tonumber(itemID)
+	local cls = tonumber(classID)
+	local sub = tonumber(subClassID)
+	if (not cls or not sub) and id and id > 0 then
+		local instFn = (_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
+		if type(instFn) == "function" then
+			local _, _, _, _, _, infoCls, infoSub = instFn(id)
+			cls = cls or tonumber(infoCls)
+			sub = sub or tonumber(infoSub)
+		end
+		if (not cls or not sub) and type(_G.GetItemInfo) == "function" then
+			local _, _, _, _, _, _, _, _, _, _, _, infoCls, infoSub = _G.GetItemInfo(id)
+			cls = cls or tonumber(infoCls)
+			sub = sub or tonumber(infoSub)
+		end
+	end
+	if cls == 2 or cls == 4 then return "equipment" end
+	if cls == 0 then return "consumables" end
+	if cls == 1 then return "bags" end
+	if cls == 7 then
+		if sub == 9 then return "herbs" end
+		if sub == 7 or (id and MACRO_ORE_IDS[id]) then return "ores" end
+		if sub == 12 and not (id and MACRO_ENCHANT_RODS[id]) then return "enchanting" end
+	end
+	return "all"
+end
 
 local function decodeLatestEntry(rest, metaUpdatedAt, metaSource)
 	local f1, f2, f3, f4, f5, f6 = string.match(rest, "^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,%s]*)")

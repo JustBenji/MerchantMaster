@@ -1,0 +1,450 @@
+local _, ns = ...
+
+local M = {}
+ns.RealmMarketModel = M
+
+local SEGMENTS = {
+	{ key = "all", label = "All Realm" },
+	{ key = "equipment", label = "Equipment" },
+	{ key = "consumables", label = "Consumables" },
+	{ key = "bags", label = "Bags" },
+	{ key = "herbs", label = "Herbs" },
+	{ key = "ores", label = "Ores & Bars" },
+	{ key = "enchanting", label = "Enchanting" },
+}
+
+local SEG_LABELS = {}
+for _, seg in ipairs(SEGMENTS) do
+	SEG_LABELS[seg.key] = seg.label
+end
+
+local VIEWS = {
+	{ key = "studio", num = 1, label = "1: Studio" },
+	{ key = "cycle", num = 2, label = "2: Cycle & Flow" },
+	{ key = "compare", num = 3, label = "3: Compare" },
+	{ key = "deck", num = 4, label = "4: 2x2 Deck" },
+	{ key = "inversion", num = 5, label = "5: Inversion" },
+}
+
+local ZOOMS = {
+	{ key = "24h", label = "24h", hours = 24 },
+	{ key = "7d", label = "7d", hours = 168 },
+	{ key = "30d", label = "30d", hours = 720 },
+}
+
+M.SEGMENTS = SEGMENTS
+M.SEG_LABELS = SEG_LABELS
+M.VIEWS = VIEWS
+M.ZOOMS = ZOOMS
+
+local cachedFallback = nil
+local cachedFallbackEcon = nil
+
+local function formatDate(fmt, ts)
+	local fn = _G.date or (os and os.date)
+	if type(fn) ~= "function" then return tostring(ts or "") end
+	local ok, res = pcall(fn, fmt, tonumber(ts) or 0)
+	return (ok and type(res) == "string") and res or tostring(ts or "")
+end
+
+function M.FormatHourLabel(ts, longSpan)
+	local t = tonumber(ts)
+	if not t or t <= 0 then return "" end
+	if longSpan then
+		return formatDate("%m/%d %H:00", t)
+	end
+	return formatDate("%a %H:00", t)
+end
+
+local function evalMacroChunk(chunkStr)
+	if type(chunkStr) ~= "string" or chunkStr == "" then return nil end
+	local fn, err = loadstring(chunkStr)
+	if not fn then return nil end
+	if setfenv then setfenv(fn, {}) end
+	local ok, res = pcall(fn)
+	if ok and type(res) == "table" and type(res.d) == "table" and type(res.ts) == "table" then
+		return res
+	end
+	return nil
+end
+
+local function mergeMacroTables(parsedList)
+	if #parsedList == 0 then return nil end
+	if #parsedList == 1 then return parsedList[1] end
+	local base = {
+		v = parsedList[1].v or 3,
+		updatedAt = parsedList[1].updatedAt or 0,
+		latestTs = parsedList[1].latestTs or 0,
+		windowDays = parsedList[1].windowDays or 30,
+		ts = parsedList[1].ts,
+		segs = parsedList[1].segs or { "all" },
+		d = {},
+	}
+	for k, v in pairs(parsedList[1].d) do base.d[k] = v end
+	for idx = 2, #parsedList do
+		local nextTbl = parsedList[idx]
+		if (tonumber(nextTbl.updatedAt) or 0) > (tonumber(base.updatedAt) or 0) then
+			base.updatedAt = nextTbl.updatedAt
+		end
+		if (tonumber(nextTbl.latestTs) or 0) > (tonumber(base.latestTs) or 0) then
+			base.latestTs = nextTbl.latestTs
+		end
+		for k, v in pairs(nextTbl.d or {}) do
+			base.d[k] = v
+		end
+	end
+	return base
+end
+
+function M.InvalidateCache()
+	cachedFallback = nil
+	cachedFallbackEcon = nil
+	if type(ns.snapshotRaw) == "table" then
+		for _, raw in pairs(ns.snapshotRaw) do
+			if type(raw) == "table" then
+				raw.macroParsed = nil
+			end
+		end
+	end
+end
+
+function M.GetData(econOverride)
+	local pricing = ns.Pricing
+	local suppressed = ns.IsLocalSnapshotSuppressed and ns.IsLocalSnapshotSuppressed()
+	if not suppressed and pricing and pricing.GetMacroChunks then
+		local chunks, econKey, rawBucket = pricing.GetMacroChunks(econOverride)
+		if rawBucket and type(rawBucket.macroParsed) == "table" and not rawBucket.macroParsed.isFallback then
+			return rawBucket.macroParsed, econKey
+		end
+		if type(chunks) == "table" and #chunks > 0 then
+			local list = {}
+			for i = 1, #chunks do
+				local parsed = evalMacroChunk(chunks[i])
+				if parsed then list[#list + 1] = parsed end
+			end
+			local merged = mergeMacroTables(list)
+			if merged then
+				if rawBucket then rawBucket.macroParsed = merged end
+				return merged, econKey
+			end
+		end
+	end
+	local econ = econOverride or (ns.GetCurrentEconomyKey and ns.GetCurrentEconomyKey()) or "default"
+	if cachedFallback and cachedFallbackEcon == econ then
+		return cachedFallback, econ
+	end
+	if ns.BuildLiveMacroFallback then
+		local fb = ns.BuildLiveMacroFallback(econOverride)
+		if type(fb) == "table" then
+			cachedFallback = fb
+			cachedFallbackEcon = econ
+			return fb, econ
+		end
+	end
+	return nil, econ
+end
+
+local function unpackCur(cur)
+	cur = type(cur) == "table" and cur or {}
+	return {
+		idx = (tonumber(cur.idx10) or 1000) / 10,
+		pZH = (tonumber(cur.pZH100) or 0) / 100,
+		pZ7 = (tonumber(cur.pZ7100) or 0) / 100,
+		pReg = cur.pReg or "Normal",
+		lots = tonumber(cur.lots) or 0,
+		sZH = (tonumber(cur.sZH100) or 0) / 100,
+		sZ7 = (tonumber(cur.sZ7100) or 0) / 100,
+		sReg = cur.sReg or "Normal",
+		vel = tonumber(cur.vel) or 0,
+		vZH = (tonumber(cur.vZH100) or 0) / 100,
+		vReg = cur.vReg or "Normal",
+		act = tonumber(cur.act) or 0,
+		aZH = (tonumber(cur.aZH100) or 0) / 100,
+		aReg = cur.aReg or "Normal",
+		mood = (tonumber(cur.mood1000) or 0) / 1000,
+		mLbl = cur.mLbl or "Balanced",
+		mov = tonumber(cur.mov) or 0,
+		itemCount = tonumber(cur.itemCount) or 0,
+	}
+end
+
+local function resolveZoomStartIndex(tsArr, latestTs, zoomKey)
+	local n = #tsArr
+	if n <= 1 then return 1 end
+	local hours = 168
+	for _, z in ipairs(ZOOMS) do
+		if z.key == zoomKey then
+			hours = z.hours
+			break
+		end
+	end
+	if zoomKey == "30d" then return 1 end
+	local cutoff = (tonumber(latestTs) or tonumber(tsArr[n]) or 0) - (hours * 3600)
+	local startIdx = 1
+	for i = 1, n do
+		if (tonumber(tsArr[i]) or 0) >= cutoff then
+			startIdx = i
+			break
+		end
+	end
+	if (n - startIdx + 1) < 2 and n >= 2 then
+		startIdx = math.max(1, n - math.min(n, hours) + 1)
+	end
+	return startIdx
+end
+
+function M.GetSlice(segKey, zoomKey, econOverride)
+	local key = SEG_LABELS[segKey] and segKey or "all"
+	local zKey = zoomKey or "7d"
+	local data, econ = M.GetData(econOverride)
+	if not data or type(data.d) ~= "table" then
+		return {
+			hasData = false,
+			isFallback = true,
+			segKey = key,
+			segLabel = SEG_LABELS[key] or "All Realm",
+			zoomKey = zKey,
+			cur = unpackCur(nil),
+			points = {},
+			band = { upper = {}, lower = {} },
+			lotBand = { upper = {}, lower = {} },
+			zones = {},
+			invertedSupply = {},
+		}
+	end
+	local segData = data.d[key] or data.d.all
+	local tsArr = data.ts or {}
+	local n = #tsArr
+	local latestTs = tonumber(data.latestTs) or (n > 0 and tonumber(tsArr[n])) or tonumber(data.updatedAt) or 0
+	local startIdx = resolveZoomStartIndex(tsArr, latestTs, zKey)
+	local longSpan = (zKey == "30d")
+
+	local idx10Arr = segData and segData.idx10 or {}
+	local bLo10Arr = segData and segData.bLo10 or {}
+	local bHi10Arr = segData and segData.bHi10 or {}
+	local lotsArr = segData and segData.lots or {}
+	local lLoArr = segData and segData.lLo or {}
+	local lHiArr = segData and segData.lHi or {}
+	local velArr = segData and segData.vel or {}
+	local newQArr = segData and segData.newQ or {}
+	local soldArr = segData and segData.sold or {}
+	local cancArr = segData and segData.canc or {}
+	local expArr = segData and segData.exp or {}
+	local actArr = segData and segData.act or {}
+	local mood1000Arr = segData and segData.mood1000 or {}
+	local movArr = segData and segData.mov or {}
+
+	local points, bandUpper, bandLower, lotUpper, lotLower, zones, invSupply = {}, {}, {}, {}, {}, {}, {}
+	local lotsBaseSum, lotsBaseCnt = 0, 0
+	for i = startIdx, n do
+		local lv = tonumber(lotsArr[i]) or 0
+		if lv > 0 then
+			lotsBaseSum = lotsBaseSum + lv
+			lotsBaseCnt = lotsBaseCnt + 1
+		end
+	end
+	local lotsMean = lotsBaseCnt > 0 and (lotsBaseSum / lotsBaseCnt) or 0
+
+	for i = startIdx, n do
+		local ts = tonumber(tsArr[i]) or 0
+		local idx = (tonumber(idx10Arr[i]) or 1000) / 10
+		local bLo = (tonumber(bLo10Arr[i]) or tonumber(idx10Arr[i]) or 1000) / 10
+		local bHi = (tonumber(bHi10Arr[i]) or tonumber(idx10Arr[i]) or 1000) / 10
+		local lots = tonumber(lotsArr[i]) or 0
+		local lLo = tonumber(lLoArr[i]) or lots
+		local lHi = tonumber(lHiArr[i]) or lots
+		local vel = tonumber(velArr[i]) or 0
+		local newQ = tonumber(newQArr[i]) or 0
+		local sold = tonumber(soldArr[i]) or 0
+		local canc = tonumber(cancArr[i]) or 0
+		local exp = tonumber(expArr[i]) or 0
+		local act = tonumber(actArr[i]) or 0
+		local mood = (tonumber(mood1000Arr[i]) or 0) / 1000
+		local mov = tonumber(movArr[i]) or 0
+		local lbl = M.FormatHourLabel(ts, longSpan)
+		local shortLbl = formatDate("%H:00", ts)
+		local pIdx = #points + 1
+		local supIdx = lotsMean > 0 and (100 * lots / lotsMean) or 100
+		local invIdx = 200 - supIdx
+
+		local zoneKind = nil
+		if idx < bLo and lots > lHi and lHi > 0 then
+			zoneKind = "buy"
+			zones[#zones + 1] = { index = pIdx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
+		elseif idx > bHi and lots < lLo and lLo > 0 then
+			zoneKind = "sell"
+			zones[#zones + 1] = { index = pIdx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
+		end
+
+		points[pIdx] = {
+			day = lbl,
+			label = lbl,
+			shortLabel = shortLbl,
+			sortKey = ts,
+			ts = ts,
+			value = idx,
+			idx = idx,
+			bLo = bLo,
+			bHi = bHi,
+			lots = lots,
+			lLo = lLo,
+			lHi = lHi,
+			vel = vel,
+			newQ = newQ,
+			sold = sold,
+			canc = canc,
+			exp = exp,
+			act = act,
+			mood = mood,
+			mov = mov,
+			supIdx = supIdx,
+			invSup = invIdx,
+			zone = zoneKind,
+		}
+		bandUpper[pIdx] = bHi
+		bandLower[pIdx] = bLo
+		lotUpper[pIdx] = lHi
+		lotLower[pIdx] = lLo
+		invSupply[pIdx] = invIdx
+	end
+
+	return {
+		hasData = (#points > 0),
+		isFallback = (data.isFallback == true),
+		econKey = econ,
+		updatedAt = tonumber(data.updatedAt) or latestTs,
+		latestTs = latestTs,
+		windowDays = tonumber(data.windowDays) or 30,
+		segKey = key,
+		segLabel = SEG_LABELS[key] or "All Realm",
+		zoomKey = zKey,
+		cur = unpackCur(segData and segData.cur),
+		points = points,
+		band = { upper = bandUpper, lower = bandLower },
+		lotBand = { upper = lotUpper, lower = lotLower },
+		zones = zones,
+		invertedSupply = invSupply,
+	}
+end
+
+function M.GetCompareRows(zoomKey, econOverride)
+	local zKey = zoomKey or "7d"
+	local rows = {}
+	for _, seg in ipairs(SEGMENTS) do
+		local sl = M.GetSlice(seg.key, zKey, econOverride)
+		local baseIdx = sl.points[1] and sl.points[1].idx or sl.cur.idx
+		if not baseIdx or baseIdx <= 0 then baseIdx = 100 end
+		local normPts = {}
+		for i, pt in ipairs(sl.points) do
+			normPts[i] = {
+				day = pt.day,
+				label = pt.label,
+				sortKey = pt.sortKey,
+				ts = pt.ts,
+				value = 100.0 * (pt.idx / baseIdx),
+				rawIdx = pt.idx,
+			}
+		end
+		rows[#rows + 1] = {
+			segKey = seg.key,
+			segLabel = seg.label,
+			cur = sl.cur,
+			slice = sl,
+			normPoints = normPts,
+			isFallback = sl.isFallback,
+		}
+	end
+	return rows
+end
+
+function M.GetHourlyCycleProfile(segKey, econOverride)
+	local sl = M.GetSlice(segKey, "30d", econOverride)
+	local buckets = {}
+	for h = 0, 23 do
+		buckets[h] = { count = 0, idx = 0, lots = 0, vel = 0, newQ = 0, sold = 0, canc = 0, exp = 0, act = 0, mood = 0 }
+	end
+	for _, pt in ipairs(sl.points) do
+		local hr = tonumber(formatDate("%H", pt.ts))
+		local b = hr and buckets[hr]
+		if b then
+			b.count = b.count + 1
+			b.idx = b.idx + pt.idx
+			b.lots = b.lots + pt.lots
+			b.vel = b.vel + pt.vel
+			b.newQ = b.newQ + pt.newQ
+			b.sold = b.sold + pt.sold
+			b.canc = b.canc + pt.canc
+			b.exp = b.exp + pt.exp
+			b.act = b.act + pt.act
+			b.mood = b.mood + pt.mood
+		end
+	end
+	local profile = {}
+	for h = 0, 23 do
+		local b = buckets[h]
+		local c = b.count > 0 and b.count or 1
+		local lbl = string.format("%02d:00", h)
+		profile[#profile + 1] = {
+			hour = h,
+			day = lbl,
+			label = lbl,
+			sortKey = h,
+			count = b.count,
+			value = b.count > 0 and (b.idx / c) or (sl.cur.idx or 100),
+			idx = b.count > 0 and (b.idx / c) or (sl.cur.idx or 100),
+			lots = b.count > 0 and (b.lots / c) or 0,
+			vel = b.count > 0 and (b.vel / c) or 0,
+			newQ = b.count > 0 and (b.newQ / c) or 0,
+			sold = b.count > 0 and (b.sold / c) or 0,
+			canc = b.count > 0 and (b.canc / c) or 0,
+			exp = b.count > 0 and (b.exp / c) or 0,
+			act = b.count > 0 and (b.act / c) or 0,
+			mood = b.count > 0 and (b.mood / c) or 0,
+		}
+	end
+	return profile, sl
+end
+
+function M.GetDeepAnalysisMacroSummary(itemID, econOverride)
+	local pricing = ns.Pricing
+	local segKey = (pricing and pricing.GetItemSegmentKey and itemID) and pricing.GetItemSegmentKey(itemID) or "all"
+	local data = M.GetData(econOverride)
+	if not data or type(data.d) ~= "table" then
+		return {
+			hasData = false,
+			isFallback = true,
+			segKey = segKey,
+			segLabel = SEG_LABELS[segKey] or "All Realm",
+		}
+	end
+	local segData = data.d[segKey] or data.d.all
+	if not segData then
+		return {
+			hasData = false,
+			isFallback = (data.isFallback == true),
+			segKey = segKey,
+			segLabel = SEG_LABELS[segKey] or "All Realm",
+		}
+	end
+	local cur = unpackCur(segData.cur)
+	return {
+		hasData = true,
+		isFallback = (data.isFallback == true),
+		segKey = segKey,
+		segLabel = SEG_LABELS[segKey] or "All Realm",
+		idx = cur.idx,
+		pZ7 = cur.pZ7,
+		pZH = cur.pZH,
+		pReg = cur.pReg,
+		lots = cur.lots,
+		sZ7 = cur.sZ7,
+		sReg = cur.sReg,
+		vel = cur.vel,
+		vReg = cur.vReg,
+		act = cur.act,
+		aReg = cur.aReg,
+		mood = cur.mood,
+		mLbl = cur.mLbl,
+		mov = cur.mov,
+	}
+end

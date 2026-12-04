@@ -59,5 +59,7 @@ UI_Console.lua
 UI_DashboardBrief.lua
 DashboardBloombergModel.lua
 UI_DashboardBloomberg.lua
+RealmMarketModel.lua
+UI_RealmMarket.lua
 UI_MinimizedBar.lua
 UI_AHSellTab.lua

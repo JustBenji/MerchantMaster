@@ -5832,6 +5832,7 @@ end
 				{ key = "vendor_crafter", label = "Vendor Crafter", icon = "coins", tab = "vendor_crafter" },
 				{ key = "disenchant_crafter", label = "Disenchantment Crafter", icon = "star", tab = "disenchant_crafter" },
 				{ key = "deep_analysis", label = "Deep Analysis", icon = "search", tab = "deep_analysis" },
+				{ key = "realm_market", label = "Realm Market", icon = "chart", tab = "realm_market" },
 			},
 		},
 		{
@@ -5896,7 +5897,7 @@ end
 
 		for _, item in ipairs(grp.items) do
 			local btn = CreateFrame("Button", nil, sidebar)
-			btn:SetSize(SB_SIDEBAR_W, 18)
+			btn:SetSize(SB_SIDEBAR_W, 17)
 			btn:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, navY)
 			btn._mmBaseY = navY
 			btn.key = item.key
@@ -5961,7 +5962,7 @@ end
 			ns._mmHostAnim.AttachPressFeedback(btn, { target = btn.labelFs, hoverTex = navHov, hoverAlpha = 0.85, hoverDur = 0.085 })
 			app.ui.navOrder[#app.ui.navOrder + 1] = btn
 			app.ui.navBtns[item.key] = btn
-			navY = navY - 18
+			navY = navY - 17
 		end
 	end
 
@@ -7715,6 +7716,12 @@ do
 	deepAnalysisView:SetPoint("BOTTOMRIGHT", 0, 0)
 	deepAnalysisView:Hide()
 	app.ui.deepAnalysisView = deepAnalysisView
+
+	local realmMarketContainer = CreateFrame("Frame", nil, mainArea)
+	realmMarketContainer:SetPoint("TOPLEFT", 0, 0)
+	realmMarketContainer:SetPoint("BOTTOMRIGHT", 0, 0)
+	realmMarketContainer:Hide()
+	app.ui.realmMarketContainer = realmMarketContainer
 end
 
 -- Reusable Online Shopping Sales Cart Panel (Option A V2: Baron Two-Column E-Commerce Cards)
@@ -22715,8 +22722,30 @@ local function bagPriceText(b)
 	return moneyText(p.cost)
 end
 
+function app.ensureRealmMarketView()
+	if app.ui.realmMarketView then return app.ui.realmMarketView end
+	if not (ns.RealmMarketUI and type(ns.RealmMarketUI.Create) == "function") then return nil end
+	local container = app.ui.realmMarketContainer
+	if not container then return nil end
+	local rmView = ns.RealmMarketUI.Create(container, { app = app })
+	app.ui.realmMarketView = rmView
+	return rmView
+end
+
+function app.openRealmMarket(segKey)
+	local rmView = app.ensureRealmMarketView and app.ensureRealmMarketView()
+	if rmView and type(segKey) == "string" and segKey ~= "" and rmView.SelectSegment then
+		rmView:SelectSegment(segKey)
+	end
+	if app.setTab then
+		app.setTab("realm_market")
+	end
+	return rmView
+end
+
 local function resolveMenuForTab(t, calcMode)
 	if t == "deep_analysis" then return "deep_analysis" end
+	if t == "realm_market" then return "realm_market" end
 	if t == "armory" then return "armory" end
 	if t == "console" or (type(t) == "string" and t:sub(1, 8) == "console_") then return "console" end
 	if t == "sniper" or t == "sniper_gap" or t == "sniper_vendor" or t == "sniper_de" then return "sniper" end
@@ -22777,6 +22806,7 @@ local VIEW_TITLES = {
 	console_sounds   = "Console - Sounds",
 	console_data     = "Console - Data & Maintenance",
 	deep_analysis = "Deep Analysis",
+	realm_market  = "Realm Market",
 }
 
 app._minimized = false
@@ -22926,6 +22956,8 @@ local function applyPanelLayout()
 		activeNav = "dashboard"
 	elseif navTab == "deep_analysis" then
 		activeNav = "deep_analysis"
+	elseif navTab == "realm_market" then
+		activeNav = "realm_market"
 	elseif navTab == "watchlist" then
 		activeNav = "watchlist"
 	elseif navTab == "stock_portfolio" then
@@ -23051,6 +23083,16 @@ local function applyPanelLayout()
 	app.ui.repView:SetShown(t == "rep")
 	app.ui.calcView:SetShown(isCalcView)
 	if app.ui.deepAnalysisView then app.ui.deepAnalysisView:SetShown(t == "deep_analysis") end
+	if app.ui.realmMarketContainer then
+		local showRM = (t == "realm_market")
+		app.ui.realmMarketContainer:SetShown(showRM)
+		if showRM and app.ensureRealmMarketView then
+			local rmv = app.ensureRealmMarketView()
+			if rmv and rmv.Show then rmv:Show() end
+		elseif app.ui.realmMarketView and app.ui.realmMarketView.Hide then
+			app.ui.realmMarketView:Hide()
+		end
+	end
 	local showSniper = (t == "sniper_gap" or t == "sniper_vendor" or t == "sniper_de")
 	if app.sniperProvider then
 		if showSniper then
@@ -23193,6 +23235,7 @@ local VALID_LEAF_TABS = {
 	console_sounds = true,
 	console_data = true,
 	deep_analysis = true,
+	realm_market = true,
 }
 
 function app.setMinimized(minState, skipRefresh)
@@ -23948,7 +23991,7 @@ end
 				app.ui.sidebarSectionLayer:SetFrameLevel((sidebar:GetFrameLevel() or 1) + 2)
 			end
 		end
-		local customSectionY = { -67, -132, -257, -337, -402, -467 }
+		local customSectionY = { -66, -128, -265, -342, -404, -466 }
 		for i, sec in ipairs(app.ui.sidebarSections or {}) do
 			sec:SetShown(not compact)
 			sec:ClearAllPoints()
@@ -24050,7 +24093,7 @@ end
 				fs:SetWidth(i == 1 and (on and 44 or 72) or (on and 34 or 54))
 			end
 		end
-		local customNavY = { -82, -97, -112, -147, -162, -177, -192, -207, -222, -237, -272, -287, -302, -317, -352, -367, -382, -417, -432, -447, -482 }
+		local customNavY = { -80, -95, -110, -142, -157, -172, -187, -202, -217, -232, -247, -279, -294, -309, -324, -356, -371, -386, -418, -433, -448, -480 }
 		for i, nb in ipairs(app.ui.navOrder or {}) do
 			local active = nb.key == app.ui._activeNavKey
 			nb:ClearAllPoints()
@@ -24062,7 +24105,7 @@ end
 				nb._mmActiveBaseY = nb._mmBaseY
 				nb:SetPoint(unpack(originalNavPoints[nb]))
 			end
-			nb:SetSize(on and 196 or 192, on and 14 or 18)
+			nb:SetSize(on and 196 or 192, on and 14 or 17)
 			nb.iconTex:SetShown(not on)
 			nb.labelFs._mmRestPts = nil
 			nb.labelFs._mmPressShifted = nil
@@ -24946,6 +24989,15 @@ local function refreshPanelImpl()
 	if t == "deep_analysis" then
 		if ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
 			ns.DeepAnalysis.Refresh()
+		end
+		return
+	end
+
+	if t == "realm_market" then
+		local rmv = app.ensureRealmMarketView and app.ensureRealmMarketView()
+		if rmv and rmv.Refresh then rmv:Refresh(false) end
+		if app.ui and app.ui.statusText then
+			app.ui.statusText:SetText(scanBanner or ("Realm Market - " .. econInfo.label))
 		end
 		return
 	end
@@ -26047,6 +26099,9 @@ function app.layoutWindow(force)
 		ns.Window.LayoutAnalytics(ns.Analytics, width, height)
 	elseif t == "deep_analysis" then
 		if ns.DeepAnalysis and ns.DeepAnalysis.Layout then ns.DeepAnalysis.Layout(width, height) end
+	elseif t == "realm_market" then
+		local rmv = app.ensureRealmMarketView and app.ensureRealmMarketView()
+		if rmv and rmv.Layout then rmv:Layout(width, height) end
 	elseif type(t) == "string" and t:sub(1, 5) == "prof_" then
 		if app.professorProvider and app.professorProvider.layout then app.professorProvider.layout() end
 	else
@@ -27015,6 +27070,9 @@ if ns.RegisterPriceChangeListener then
 		if ns.DashboardBloombergModel and ns.DashboardBloombergModel.InvalidateCache then
 			ns.DashboardBloombergModel.InvalidateCache()
 		end
+		if ns.RealmMarketModel and ns.RealmMarketModel.InvalidateCache then
+			ns.RealmMarketModel.InvalidateCache()
+		end
 		if ns.Analytics then
 			if ns.Analytics.Model then
 				if ns.Analytics.Model.Invalidate then
@@ -27050,6 +27108,8 @@ if ns.RegisterPriceChangeListener then
 				end
 				if app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
 					ns.DeepAnalysis.Refresh()
+				elseif app.activeTab == "realm_market" and app.ui.realmMarketView and app.ui.realmMarketView.Refresh then
+					app.ui.realmMarketView:Refresh(true)
 				end
 			end
 			if app.refreshQuickLook then
@@ -29019,6 +29079,8 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		app.togglePanel("stock_portfolio")
 	elseif msg == "armory" or msg == "gear" then
 		app.togglePanel("armory")
+	elseif msg == "market" or msg == "realm" or msg == "realmmarket" or msg == "realm_market" then
+		app.togglePanel("realm_market")
 	elseif msg == "vendor" or msg == "vc" or msg == "vendorcrafter" or msg == "vendor_crafter" then
 		app.togglePanel("vendor_crafter")
 	elseif msg == "decraft" or msg == "decrafter" or msg == "disenchant" or msg == "dc" then

@@ -16054,7 +16054,108 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 	return true
 end
 
+local function buildLiveMacroFallback(econOverride)
+	local prices, resolvedEcon = activeEconomyPrices()
+	local econKey = (type(econOverride) == "string" and econOverride ~= "") and econOverride or resolvedEcon
+	if type(econOverride) == "string" and econOverride ~= "" and MerchantMasterDB and type(MerchantMasterDB.ahPrices) == "table" then
+		prices = MerchantMasterDB.ahPrices[econOverride] or prices
+	end
+	local parsedSnap = ns.snapshotParsed and econKey and ns.snapshotParsed[econKey] or nil
+	local segOrder = { "all", "equipment", "consumables", "bags", "herbs", "ores", "enchanting" }
+	local buckets = {}
+	for i = 1, #segOrder do
+		buckets[segOrder[i]] = { ratioSum = 0, ratioCount = 0, lots = 0, items = 0, latestAt = 0 }
+	end
+	local getSeg = ns.Pricing and ns.Pricing.GetItemSegmentKey
+	local getHist = ns.GetItemHistoricalPrice or (ns.Pricing and ns.Pricing.GetItemHistoricalPrice)
+	local function addItem(id, p, qty, ts, baseRef)
+		if not p or p <= 0 or not qty or qty <= 0 then return end
+		local seg = getSeg and getSeg(id) or "all"
+		local bAll = buckets.all
+		local bSeg = (seg ~= "all") and buckets[seg] or nil
+		local ref = (baseRef and baseRef > 0) and baseRef or (getHist and getHist(id, econKey)) or p
+		local ratio = (ref and ref > 0) and (p / ref) or 1.0
+		if ratio < 0.25 then ratio = 0.25 elseif ratio > 4.0 then ratio = 4.0 end
+		bAll.ratioSum = bAll.ratioSum + ratio
+		bAll.ratioCount = bAll.ratioCount + 1
+		bAll.lots = bAll.lots + qty
+		bAll.items = bAll.items + 1
+		if ts and ts > bAll.latestAt then bAll.latestAt = ts end
+		if bSeg then
+			bSeg.ratioSum = bSeg.ratioSum + ratio
+			bSeg.ratioCount = bSeg.ratioCount + 1
+			bSeg.lots = bSeg.lots + qty
+			bSeg.items = bSeg.items + 1
+			if ts and ts > bSeg.latestAt then bSeg.latestAt = ts end
+		end
+	end
+	if type(prices) == "table" then
+		for id, rec in pairs(prices) do
+			if type(id) == "number" and type(rec) == "table" then
+				local p = tonumber(rec.price) or tonumber(rec.minBuyout) or tonumber(rec.lastPositive)
+				local q = tonumber(rec.qty) or (p and 1 or 0)
+				local ts = tonumber(rec.updatedAt) or tonumber(rec.at) or 0
+				addItem(id, p, q, ts, tonumber(rec.historical) or tonumber(rec.marketValue))
+			end
+		end
+	end
+	if buckets.all.items == 0 and type(parsedSnap) == "table" then
+		for id, rec in pairs(parsedSnap) do
+			if type(id) == "number" and type(rec) == "table" then
+				local p = tonumber(rec.minBuyout) or tonumber(rec.marketValue)
+				local q = tonumber(rec.qty) or 0
+				local ts = tonumber(rec.updatedAt) or 0
+				addItem(id, p, q, ts, tonumber(rec.historical) or tonumber(rec.marketValue))
+			end
+		end
+	end
+	local nowTs = buckets.all.latestAt > 0 and buckets.all.latestAt or (time and time() or 0)
+	local out = {
+		v = 3,
+		isFallback = true,
+		updatedAt = nowTs,
+		latestTs = nowTs,
+		windowDays = 1,
+		ts = { nowTs },
+		segs = segOrder,
+		d = {},
+	}
+	for i = 1, #segOrder do
+		local k = segOrder[i]
+		local b = buckets[k]
+		local idx = (b.ratioCount > 0) and (100.0 * (b.ratioSum / b.ratioCount)) or 100.0
+		local idx10 = math.floor(idx * 10 + 0.5)
+		out.d[k] = {
+			cur = {
+				idx10 = idx10, pZH100 = 0, pZ7100 = 0, pReg = "Normal",
+				lots = b.lots, sZH100 = 0, sZ7100 = 0, sReg = "Normal",
+				vel = 0, vZH100 = 0, vReg = "Normal",
+				act = 0, aZH100 = 0, aReg = "Normal",
+				mood1000 = 0, mLbl = "Balanced", mov = b.items > 0 and 0 or 0,
+				itemCount = b.items,
+			},
+			idx10 = { idx10 },
+			bLo10 = { idx10 },
+			bHi10 = { idx10 },
+			lots = { b.lots },
+			lLo = { b.lots },
+			lHi = { b.lots },
+			vel = { 0 },
+			newQ = { 0 },
+			sold = { 0 },
+			canc = { 0 },
+			exp = { 0 },
+			act = { 0 },
+			mood1000 = { 0 },
+			mov = { 0 },
+		}
+	end
+	return out
+end
+
 MarketScan.ScanBagCrates = scanBagCrates
 MarketScan.HookBuyFrame = hookBuyFrame
 MarketScan.ActiveEconomyPrices = activeEconomyPrices
+MarketScan.BuildLiveMacroFallback = buildLiveMacroFallback
+ns.BuildLiveMacroFallback = buildLiveMacroFallback
 end

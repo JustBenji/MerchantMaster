@@ -545,14 +545,18 @@ do
 		check(txt == exp, string.format("Sidebar section %d expected '%s', got '%s'", i, exp, tostring(txt)))
 	end
 
-	-- 21 nav items including Watchlist, Stock Portfolio & Armory in OVERVIEW, All Items, Vendor Crafter, Disenchantment Crafter & Deep Analysis in MARKET, Forged Delivery in TURN-INS, Snipers in SNIPER, and Console in SYSTEM.
-	check(type(ui.navOrder) == "table" and #ui.navOrder == 21,
-		"Sidebar exposes 21 nav items, got " .. tostring(ui.navOrder and #ui.navOrder))
+	-- 22 nav items including Watchlist & Stock Portfolio in OVERVIEW, All Items, Vendor Crafter, Disenchantment Crafter, Deep Analysis & Realm Market in MARKET, Forged Delivery in TURN-INS, Armory & Profit & Wealth in PROGRESS & LEDGER, Snipers in SNIPER, and Console in SYSTEM.
+	check(type(ui.navOrder) == "table" and #ui.navOrder == 22,
+		"Sidebar exposes 22 nav items, got " .. tostring(ui.navOrder and #ui.navOrder))
 	check(ui.navBtns.auction_house == nil, "Standalone Auction House nav button has been removed")
 	local daBtn = ui.navBtns.deep_analysis
 	check(daBtn and daBtn.key == "deep_analysis" and daBtn.targetTab == "deep_analysis"
 		and daBtn.labelFs:GetText() == "Deep Analysis",
 		"Deep Analysis has a sidebar button routed to the deep_analysis tab")
+	local rmBtn = ui.navBtns.realm_market
+	check(rmBtn and rmBtn.key == "realm_market" and rmBtn.targetTab == "realm_market"
+		and rmBtn.labelFs:GetText() == "Realm Market",
+		"Realm Market has a sidebar button routed to the realm_market tab")
 	local wlBtn = ui.navBtns.watchlist
 	check(wlBtn and wlBtn.key == "watchlist" and wlBtn.targetTab == "watchlist"
 		and wlBtn.labelFs:GetText() == "Watchlist",
@@ -593,14 +597,15 @@ do
 	check(positions.armory and positions.an_overview and positions.armory == positions.an_overview + 1
 		and positions.armory < positions.sniper_gap,
 		"Armory sits immediately after Profit & Wealth inside PROGRESS & LEDGER and before SNIPER")
-	check(positions.all_items and positions.vendor_crafter and positions.disenchant_crafter and positions.deep_analysis and positions.recipes and positions.crates
+	check(positions.all_items and positions.vendor_crafter and positions.disenchant_crafter and positions.deep_analysis and positions.realm_market and positions.recipes and positions.crates
 		and positions.recipes < positions.all_items
 		and positions.all_items == positions.recipes + 1
 		and positions.vendor_crafter == positions.all_items + 1
 		and positions.disenchant_crafter == positions.vendor_crafter + 1
 		and positions.deep_analysis == positions.disenchant_crafter + 1
-		and positions.deep_analysis < positions.crates,
-		"All Items, Vendor Crafter, Disenchantment Crafter & Deep Analysis sit in order inside MARKET")
+		and positions.realm_market == positions.deep_analysis + 1
+		and positions.realm_market < positions.crates,
+		"All Items, Vendor Crafter, Disenchantment Crafter, Deep Analysis & Realm Market sit in order inside MARKET")
 	check(positions.forged and positions.crates < positions.writs and positions.writs < positions.forged
 		and positions.forged < positions.reputation, "Forged Delivery sits between Writs and Standing in TURN-INS")
 	check(positions.auction_house == nil and positions.sniper_gap and positions.sniper_vendor and positions.sniper_de
@@ -624,7 +629,7 @@ do
 	local navBottomY = lastNav._points[1][5] - lastNav:GetHeight()
 	local walletTopY = -(sidebarHeight - 12 - ui.walletCard:GetHeight())
 	check(app.panel:GetHeight() == 730 and navBottomY > walletTopY,
-		string.format("The 21st nav item clears the wallet card at 730px min height (navBottomY=%s > walletTopY=%s)",
+		string.format("The 22nd nav item clears the wallet card at 730px min height (navBottomY=%s > walletTopY=%s)",
 			tostring(navBottomY), tostring(walletTopY)))
 
 	local priorTab, priorSavedTab = app.activeTab, MerchantMasterDB.activeTab
