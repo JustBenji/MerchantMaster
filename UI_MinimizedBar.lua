@@ -495,8 +495,8 @@ function MinimizedBar.CollectTelemetry(appRef)
 		ahStatus = refreshCtrl.state.status
 	end
 	if staleForReload and not (marketState and marketState.active) then
-		if ahStatus == "green" then ahStatus = "orange" end
-		shortSync = reloadCue or "65m+ \194\183 Reload"
+		ahStatus = "blue"
+		shortSync = "Fresh \194\183 Click"
 	end
 
 	local ahOpen, ahRawOpen, ahModern = isAHOpen()
@@ -581,7 +581,8 @@ local function triggerToggleCart()
 end
 
 local function triggerAHRefresh()
-	if isShiftDown() then
+	local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
+	if isShiftDown() or (d and d.staleForReload and not d.ahScanning and not d.ahOpen) then
 		if type(ns.TrySafeReload) == "function" then
 			ns.TrySafeReload()
 		end
@@ -740,8 +741,8 @@ local function showAHStatusTooltip(owner)
 	_G.GameTooltip:AddDoubleLine("Latest Data:", d.ahFullText or "AH Ready", 0.82, 0.86, 0.90, 1, 1, 1)
 	_G.GameTooltip:AddLine("Snap <age> = automated SnapshotData export \194\183 AH <age> = live in-game AH scan.", 0.82, 0.86, 0.90, true)
 	if d.staleForReload and not d.ahScanning then
-		_G.GameTooltip:AddLine(d.reloadCue or "65m+ \194\183 Reload", 1.0, 0.62, 0.20)
-		_G.GameTooltip:AddLine("Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.", 0.96, 0.80, 0.42, true)
+		_G.GameTooltip:AddLine("Fresh snapshot ready (" .. tostring(d.snapAgeMin or "65+") .. "m old)", 0.35, 0.76, 1.0)
+		_G.GameTooltip:AddLine("Left-click to reload UI and load fresh data (out of combat), or run /mm reload.", 0.82, 0.92, 1.0, true)
 	end
 	_G.GameTooltip:AddLine("Click the refresh icon to scan live AH prices.", 0.65, 0.85, 1, true)
 	liftTooltip()
@@ -1194,16 +1195,31 @@ local function buildStripView(root)
 	ahBox:SetSize(100, 28)
 	ahBox:SetPoint("LEFT", s, "LEFT", 567, 0)
 	if ahBox.EnableMouse then ahBox:EnableMouse(true) end
-	ahBox:SetScript("OnEnter", function(self) showAHStatusTooltip(self) end)
-	ahBox:SetScript("OnLeave", hideTooltip)
+	ahBox:SetScript("OnEnter", function(self)
+		self._hovered = true
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		showAHStatusTooltip(self)
+	end)
+	ahBox:SetScript("OnLeave", function(self)
+		self._hovered = false
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		hideTooltip()
+	end)
 	ahBox:SetScript("OnMouseUp", function(_, button)
-		if button == "LeftButton" and isShiftDown() then
-			if type(ns.TrySafeReload) == "function" then ns.TrySafeReload() end
+		if button == "LeftButton" then
+			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
+			if isShiftDown() or (d and d.staleForReload and not d.ahScanning) then
+				if type(ns.TrySafeReload) == "function" then ns.TrySafeReload() end
+			end
 		elseif button == "RightButton" then
 			toggleStyleRightClick()
 		end
 	end)
 	ahBox.plate = makeSurface(ahBox, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
+	ahBox.reloadGrad = ahBox:CreateTexture(nil, "BACKGROUND", nil, 2)
+	ahBox.reloadGrad:SetPoint("TOPLEFT", ahBox, "TOPLEFT", 2, -2)
+	ahBox.reloadGrad:SetPoint("BOTTOMRIGHT", ahBox, "BOTTOMRIGHT", -2, 2)
+	ahBox.reloadGrad:Hide()
 	ahBox.dot = ahBox:CreateTexture(nil, "ARTWORK", nil, 2)
 	ahBox.dot:SetSize(6, 6)
 	ahBox.dot:SetPoint("LEFT", ahBox, "LEFT", 7, 0)
@@ -1235,10 +1251,10 @@ local function buildStripView(root)
 			_G.GameTooltip:AddLine("Refresh Auction House", 1, 1, 1)
 			_G.GameTooltip:AddLine(d.ahFullText or "AH Ready", 0.85, 0.88, 0.92)
 			if d.staleForReload and not d.ahScanning then
-				_G.GameTooltip:AddLine(d.reloadCue or "65m+ \194\183 Reload", 1.0, 0.62, 0.20)
-				_G.GameTooltip:AddLine("Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.", 0.96, 0.80, 0.42, true)
+				_G.GameTooltip:AddLine("Fresh snapshot ready (" .. tostring(d.snapAgeMin or "65+") .. "m old)", 0.35, 0.76, 1.0)
+				_G.GameTooltip:AddLine("Left-click to reload UI and load fresh data (out of combat), or run /mm reload.", 0.82, 0.92, 1.0, true)
 			end
-			_G.GameTooltip:AddLine(d.ahScanning and "Click to stop scan." or "Click to refresh AH prices.", 0.65, 0.85, 1)
+			_G.GameTooltip:AddLine(d.ahScanning and "Click to stop scan." or (d.staleForReload and d.ahOpen and "Click icon to scan live AH." or "Click to refresh AH prices."), 0.65, 0.85, 1)
 			liftTooltip()
 			_G.GameTooltip:Show()
 		end
@@ -1599,16 +1615,31 @@ local function buildPillView(root)
 	ahBox:SetSize(96, 28)
 	ahBox:SetPoint("LEFT", p, "LEFT", 217, 0)
 	if ahBox.EnableMouse then ahBox:EnableMouse(true) end
-	ahBox:SetScript("OnEnter", function(self) showAHStatusTooltip(self) end)
-	ahBox:SetScript("OnLeave", hideTooltip)
+	ahBox:SetScript("OnEnter", function(self)
+		self._hovered = true
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		showAHStatusTooltip(self)
+	end)
+	ahBox:SetScript("OnLeave", function(self)
+		self._hovered = false
+		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		hideTooltip()
+	end)
 	ahBox:SetScript("OnMouseUp", function(_, button)
-		if button == "LeftButton" and isShiftDown() then
-			if type(ns.TrySafeReload) == "function" then ns.TrySafeReload() end
+		if button == "LeftButton" then
+			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
+			if isShiftDown() or (d and d.staleForReload and not d.ahScanning) then
+				if type(ns.TrySafeReload) == "function" then ns.TrySafeReload() end
+			end
 		elseif button == "RightButton" then
 			toggleStyleRightClick()
 		end
 	end)
 	ahBox.plate = makeSurface(ahBox, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
+	ahBox.reloadGrad = ahBox:CreateTexture(nil, "BACKGROUND", nil, 2)
+	ahBox.reloadGrad:SetPoint("TOPLEFT", ahBox, "TOPLEFT", 2, -2)
+	ahBox.reloadGrad:SetPoint("BOTTOMRIGHT", ahBox, "BOTTOMRIGHT", -2, 2)
+	ahBox.reloadGrad:Hide()
 	ahBox.dot = ahBox:CreateTexture(nil, "ARTWORK", nil, 2)
 	ahBox.dot:SetSize(5, 5)
 	ahBox.dot:SetPoint("LEFT", ahBox, "LEFT", 6, 0)
@@ -1640,10 +1671,10 @@ local function buildPillView(root)
 			_G.GameTooltip:AddLine("Refresh Auction House", 1, 1, 1)
 			_G.GameTooltip:AddLine(d.ahFullText or "AH Ready", 0.85, 0.88, 0.92)
 			if d.staleForReload and not d.ahScanning then
-				_G.GameTooltip:AddLine(d.reloadCue or "65m+ \194\183 Reload", 1.0, 0.62, 0.20)
-				_G.GameTooltip:AddLine("Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.", 0.96, 0.80, 0.42, true)
+				_G.GameTooltip:AddLine("Fresh snapshot ready (" .. tostring(d.snapAgeMin or "65+") .. "m old)", 0.35, 0.76, 1.0)
+				_G.GameTooltip:AddLine("Left-click to reload UI and load fresh data (out of combat), or run /mm reload.", 0.82, 0.92, 1.0, true)
 			end
-			_G.GameTooltip:AddLine(d.ahScanning and "Click to stop scan." or "Click to refresh AH prices.", 0.65, 0.85, 1)
+			_G.GameTooltip:AddLine(d.ahScanning and "Click to stop scan." or (d.staleForReload and d.ahOpen and "Click icon to scan live AH." or "Click to refresh AH prices."), 0.65, 0.85, 1)
 			liftTooltip()
 			_G.GameTooltip:Show()
 		end
@@ -1952,6 +1983,42 @@ local function paintUnitMedallion(crest, pal, custom, isLight)
 	end
 end
 
+local function paintAHBoxReload(ahBox, refBtn, pal, isLight, wellFill, wellStroke)
+	local d = state.lastTelemetry
+	local staleReady = (d and d.staleForReload == true and not d.ahScanning) and true or false
+	local hov = (ahBox._hovered == true)
+	local boxStroke = staleReady and (pal.accentBlue or { 0.14, 0.58, 1.0, 1.0 }) or wellStroke
+	paintPlate(ahBox.plate, wellFill, boxStroke)
+	if ahBox.reloadGrad then
+		if staleReady then
+			local lCol = isLight
+				and (hov and { 0.00, 0.44, 0.94, 0.30 } or { 0.00, 0.44, 0.94, 0.20 })
+				or (hov and { 0.08, 0.44, 0.88, 0.74 } or { 0.04, 0.36, 0.78, 0.56 })
+			local rCol = isLight
+				and (hov and { 0.06, 0.56, 1.00, 0.46 } or { 0.06, 0.56, 1.00, 0.34 })
+				or (hov and { 0.22, 0.68, 1.00, 0.90 } or { 0.14, 0.58, 1.00, 0.76 })
+			local T = getTheme()
+			if not (T and T.SetGradientFill and pcall(T.SetGradientFill, ahBox.reloadGrad, "HORIZONTAL", lCol, rCol))
+				and ahBox.reloadGrad.SetColorTexture then
+				ahBox.reloadGrad:SetColorTexture(rCol[1], rCol[2], rCol[3], rCol[4])
+			end
+			if ahBox.reloadGrad.Show then ahBox.reloadGrad:Show() end
+		elseif ahBox.reloadGrad.Hide then
+			ahBox.reloadGrad:Hide()
+		end
+	end
+	if staleReady then
+		setColor(ahBox.fs, isLight and { 0.00, 0.30, 0.76, 1 } or { 0.96, 0.98, 1.0, 1 })
+	else
+		setColor(ahBox.fs, pal.text)
+	end
+	local blueAcc = pal.accentBlue or { 0.14, 0.58, 1.0, 1 }
+	paintPlate(refBtn.plate, refBtn._hovered and (pal.cardHover or pal.cardBg) or (pal.cardBg or wellFill),
+		refBtn._hovered and ((staleReady and blueAcc) or pal.accentGreen or wellStroke) or (staleReady and blueAcc or pal.border or wellStroke))
+	local refIdle = staleReady and blueAcc or (isLight and pal.text or (pal.textSecondary or pal.text))
+	setVertCol(refBtn.icon, refBtn._hovered and ((staleReady and blueAcc) or pal.accentGreen or pal.text) or refIdle, 1)
+end
+
 function MinimizedBar.ApplyTheme()
 	if not state.built then return end
 	local pal = getPalette()
@@ -2033,12 +2100,7 @@ function MinimizedBar.ApplyTheme()
 		setColor(s.cartBtn.cntPill.fs, isLight and { 1, 1, 1, 1 } or (custom and { 1, 1, 1, 1 } or { 0.04, 0.08, 0.06, 1 }))
 		setColor(s.cartBtn.costFs, pal.text)
 
-		paintPlate(s.ahBox.plate, wellFill, wellStroke)
-		setColor(s.ahBox.fs, pal.text)
-		paintPlate(s.refreshBtn.plate, s.refreshBtn._hovered and (pal.cardHover or pal.cardBg) or (pal.cardBg or wellFill),
-			s.refreshBtn._hovered and (pal.accentGreen or wellStroke) or (pal.border or wellStroke))
-		local refIdle = isLight and pal.text or (pal.textSecondary or pal.text)
-		setVertCol(s.refreshBtn.icon, s.refreshBtn._hovered and (pal.accentGreen or pal.text) or refIdle, 1)
+		paintAHBoxReload(s.ahBox, s.refreshBtn, pal, isLight, wellFill, wellStroke)
 
 		paintPinBtn(s.pinBtn, pal, custom, isLight)
 		paintControlBtn(s.opacityBtn, pal, custom)
@@ -2067,12 +2129,7 @@ function MinimizedBar.ApplyTheme()
 		paintPlate(p.cartBtn.cntPill.plate, cntBg, false)
 		setColor(p.cartBtn.cntPill.fs, (isLight or custom) and { 1, 1, 1, 1 } or { 0.04, 0.08, 0.06, 1 })
 
-		paintPlate(p.ahBox.plate, wellFill, wellStroke)
-		setColor(p.ahBox.fs, pal.text)
-		paintPlate(p.refreshBtn.plate, p.refreshBtn._hovered and (pal.cardHover or pal.cardBg) or (pal.cardBg or wellFill),
-			p.refreshBtn._hovered and (pal.accentGreen or wellStroke) or (pal.border or wellStroke))
-		local pRefIdle = isLight and pal.text or (pal.textSecondary or pal.text)
-		setVertCol(p.refreshBtn.icon, p.refreshBtn._hovered and (pal.accentGreen or pal.text) or pRefIdle, 1)
+		paintAHBoxReload(p.ahBox, p.refreshBtn, pal, isLight, wellFill, wellStroke)
 
 		local toolsActive = (state.drawerOpen == true)
 		local toolsFill, toolsInk

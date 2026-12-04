@@ -339,7 +339,7 @@ do
 	local refresh = ui.winChrome and ui.winChrome.ahRefresh
 	check(ui.ahRefresh == refresh, "app.ui.ahRefresh aliases winChrome.ahRefresh")
 
-	-- 6a. 66m Blizzard snapshot -> staleForReload=true, amber status dot, status capsule tooltip cue
+	-- 6a. 66m Blizzard snapshot -> staleForReload=true, blue dot, blue gradient highlight, plain Left-click cue
 	local snapTs = nowTs - 66 * 60
 	loadMeta("Normal-Horde", snapTs, "blizzard", 3661, 1240, 30)
 	-- Base32: 4s8 = 5000c, a = 10
@@ -348,20 +348,38 @@ do
 	app.refresh()
 	check(refresh.state.staleForReload == true and refresh.state.snapAgeMin == 66,
 		"66m snapshot marks refresh.state.staleForReload=true and snapAgeMin=66")
-	check(near(ui.statusDot._vertexColor, Theme.GetActivePalette().accentOrange),
-		"Status dot tints amber/orange at 66m when staleForReload is active")
+	check(near(ui.statusDot._vertexColor, Theme.GetActivePalette().accentBlue),
+		"Status dot tints blue at 66m when staleForReload is active")
+	check(ui.statusSyncFs:GetText() == "Snap 1h",
+		"Underlying statusSyncFs preserves 'Snap 1h' text at 66m, got " .. tostring(ui.statusSyncFs:GetText()))
+	check(ui.statusReloadGrad ~= nil and ui.statusReloadGrad:IsShown(),
+		"Status capsule shows blue gradient highlight overlay at 66m")
+	check(ui.statusReloadGrad.labelFs and (ui.statusReloadGrad.labelFs:GetText() or ""):find("Fresh snap", 1, true) ~= nil,
+		"Reload gradient label displays Fresh snapshot cue at 66m, got " .. tostring(ui.statusReloadGrad.labelFs and ui.statusReloadGrad.labelFs:GetText()))
 	GameTooltip:Hide()
 	ui.statusCapsule:GetScript("OnEnter")(ui.statusCapsule)
-	check(tooltipHas("66m") and tooltipHas("Reload") and tooltipHas("/mm reload"),
-		"Status capsule tooltip displays reload cue and /mm reload guidance at 66m")
+	check(tooltipHas("Fresh snapshot ready (66m old)") and tooltipHas("Left-click") and tooltipHas("/mm reload"),
+		"Status capsule tooltip displays blue Fresh snapshot ready + Left-click / /mm reload guidance at 66m")
 	ui.statusCapsule:GetScript("OnLeave")(ui.statusCapsule)
+
+	-- Verify plain Left-click on statusCapsule reloads out of combat without holding Shift
+	local capReloadHits, capCombat, origCapCombat, origCapReload, origCapShift = 0, true, _G.InCombatLockdown, _G.ReloadUI, _G.IsShiftKeyDown
+	_G.IsShiftKeyDown = function() return false end
+	_G.ReloadUI = function() capReloadHits = capReloadHits + 1 end
+	_G.InCombatLockdown = function() return true end
+	ui.statusCapsule:GetScript("OnMouseUp")(ui.statusCapsule, "LeftButton")
+	check(capReloadHits == 0, "Plain Left-click on stale statusCapsule blocked in combat")
+	_G.InCombatLockdown = function() return false end
+	ui.statusCapsule:GetScript("OnMouseUp")(ui.statusCapsule, "LeftButton")
+	check(capReloadHits == 1, "Plain Left-click on stale statusCapsule calls ReloadUI out of combat without Shift")
+	_G.InCombatLockdown, _G.ReloadUI, _G.IsShiftKeyDown = origCapCombat, origCapReload, origCapShift
 
 	-- Verify canonical price reads snapshot before live AH scan
 	local beforeCanon = ns.GetCanonicalItemPrice(2589)
 	check(beforeCanon and beforeCanon.price == 5000 and beforeCanon.kind == "snap",
 		"Before live AH scan, item 2589 resolves to 5000c Snapshot price")
 
-	-- 6b. Mid-session live AH scan immediately supersedes snapshot price AND clears staleForReload (no /reload)
+	-- 6b. Mid-session live AH scan immediately supersedes snapshot price AND clears staleForReload + blue gradient (no /reload)
 	local liveTs = nowTs - 15
 	db.ahPrices["Normal-Horde"] = {
 		_scannedAt = liveTs,
@@ -375,6 +393,8 @@ do
 		"Live AH scan mid-session immediately supersedes older snapshot price (8888c live)")
 	check(refresh.state.staleForReload == false and refresh.state.reloadCue == nil,
 		"Live AH scan mid-session immediately clears staleForReload without /reload")
+	check(ui.statusReloadGrad ~= nil and not ui.statusReloadGrad:IsShown(),
+		"Live AH scan hides blue gradient overlay immediately")
 
 	-- Also verify pool-level scannedAt fallback when per-item .at is absent
 	db.ahPrices["Normal-Horde"] = {
@@ -401,19 +421,35 @@ do
 	SlashCmdList.MERCHANTMASTER("reload")
 	check(reloadHits == 1, "/mm reload calls ReloadUI() when safe out of combat")
 
-	-- MinimizedBar refBtn Shift-click routes to TrySafeReload
+	-- MinimizedBar refBtn & ahBox plain Left-click (when stale & AH closed) + Shift-click route to TrySafeReload
 	if ns.MinimizedBar and ns.MinimizedBar.Ensure then
+		db.ahPrices["Normal-Horde"] = {}
+		db.lastRefreshAt = nil
+		loadMeta("Normal-Horde", nowTs - 66 * 60, "blizzard", 3661, 1240, 30)
+		app.refresh()
 		local mbSt = ns.MinimizedBar.Ensure(app.panel, app)
+		if mbSt and mbSt.root and mbSt.root.Show then mbSt.root:Show() end
+		ns.MinimizedBar.SetStyle("strip")
+		ns.MinimizedBar.Refresh()
+		if mbSt and mbSt.strip and mbSt.strip.ahBox then
+			check(mbSt.strip.ahBox.reloadGrad ~= nil and mbSt.strip.ahBox.reloadGrad:IsShown(),
+				"MinimizedBar strip ahBox shows blue reload gradient when staleForReload")
+			_G.IsShiftKeyDown = function() return false end
+			_G.InCombatLockdown = function() return false end
+			mbSt.strip.ahBox:GetScript("OnMouseUp")(mbSt.strip.ahBox, "LeftButton")
+			check(reloadHits == 2, "MinimizedBar ahBox plain Left-click reloads UI when staleForReload out of combat")
+		end
 		if mbSt and mbSt.strip and mbSt.strip.refreshBtn then
 			_G.IsShiftKeyDown = function() return true end
 			_G.InCombatLockdown = function() return true end
 			mbSt.strip.refreshBtn:GetScript("OnClick")(mbSt.strip.refreshBtn, "LeftButton")
-			check(reloadHits == 1, "MinimizedBar refBtn Shift-click blocked in combat")
+			check(reloadHits == 2, "MinimizedBar refBtn Shift-click blocked in combat")
 
 			_G.InCombatLockdown = function() return false end
 			mbSt.strip.refreshBtn:GetScript("OnClick")(mbSt.strip.refreshBtn, "LeftButton")
-			check(reloadHits == 2, "MinimizedBar refBtn Shift-click reloads UI when safe out of combat")
+			check(reloadHits == 3, "MinimizedBar refBtn Shift-click reloads UI when safe out of combat")
 		end
+		if mbSt and mbSt.root and mbSt.root.Hide then mbSt.root:Hide() end
 	end
 
 	-- 6d. 60s watcher ticker dedup & tick updates staleForReload when panel shown

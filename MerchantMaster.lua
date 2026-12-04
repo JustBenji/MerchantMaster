@@ -4991,9 +4991,99 @@ do
 	statusHoverFrame:Hide()
 	statusCapsule.hoverPill = statusHoverFrame
 end
+local statusReloadGrad = CreateFrame("Frame", nil, statusCapsule)
+do
+	statusReloadGrad:SetAllPoints(statusCapsule)
+	statusReloadGrad:EnableMouse(false)
+	local gradTex = statusReloadGrad:CreateTexture(nil, "BACKGROUND", nil, 2)
+	gradTex:SetAllPoints(statusReloadGrad)
+	local topSheen = statusReloadGrad:CreateTexture(nil, "BACKGROUND", nil, 3)
+	topSheen:SetHeight(1)
+	topSheen:SetPoint("TOPLEFT", statusReloadGrad, "TOPLEFT", 2, 0)
+	topSheen:SetPoint("TOPRIGHT", statusReloadGrad, "TOPRIGHT", -2, 0)
+	local gradLbl = statusReloadGrad:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	gradLbl:SetPoint("LEFT", statusReloadGrad, "LEFT", 6, 0)
+	gradLbl:SetPoint("RIGHT", statusReloadGrad, "RIGHT", -28, 0)
+	gradLbl:SetJustifyH("LEFT")
+	gradLbl:SetWordWrap(false)
+	applySafeFont(gradLbl, 12, "semibold")
+	statusReloadGrad.gradTex = gradTex
+	statusReloadGrad.topSheen = topSheen
+	statusReloadGrad.labelFs = gradLbl
+	statusReloadGrad:Hide()
+end
+statusCapsule.reloadGrad = statusReloadGrad
+app.ui.statusReloadGrad = statusReloadGrad
+
+local function paintAndLayoutReloadGrad(active, labelText)
+	local show = (active == true)
+	statusCapsule._reloadGradActive = show
+	if not show then
+		if statusReloadGrad.Hide then statusReloadGrad:Hide() end
+		return
+	end
+	local pal = getPal()
+	local isLight = (pal.mode == "light")
+	local hovered = (statusCapsule._hovered == true)
+	local compact = (statusCapsule._compactEcon == true)
+	local anchorLeft = (not compact and statusVDiv) and statusVDiv or nil
+	local rbW = statusCapsule._getRefreshButtonWidth()
+	if statusReloadGrad.ClearAllPoints and statusReloadGrad.SetPoint then
+		statusReloadGrad:ClearAllPoints()
+		if anchorLeft then
+			statusReloadGrad:SetPoint("LEFT", anchorLeft, "RIGHT", 3, 0)
+		else
+			statusReloadGrad:SetPoint("LEFT", statusCapsule, "LEFT", 3, 0)
+		end
+		statusReloadGrad:SetPoint("RIGHT", statusCapsule, "RIGHT", -3, 0)
+		statusReloadGrad:SetPoint("TOP", statusCapsule, "TOP", 0, -2)
+		statusReloadGrad:SetPoint("BOTTOM", statusCapsule, "BOTTOM", 0, 2)
+	end
+	if statusReloadGrad.labelFs then
+		local lbl = labelText or statusCapsule._reloadLabel or "Fresh snapshot ready \194\183 Click to refresh"
+		statusCapsule._reloadLabel = lbl
+		if statusReloadGrad.labelFs.ClearAllPoints and statusReloadGrad.labelFs.SetPoint then
+			statusReloadGrad.labelFs:ClearAllPoints()
+			if compact and app.ui and app.ui.statusDot then
+				statusReloadGrad.labelFs:SetPoint("LEFT", app.ui.statusDot, "RIGHT", 7, 0)
+			else
+				statusReloadGrad.labelFs:SetPoint("LEFT", statusReloadGrad, "LEFT", 5, 0)
+			end
+			statusReloadGrad.labelFs:SetPoint("RIGHT", statusReloadGrad, "RIGHT", -(rbW + 10), 0)
+		end
+		statusReloadGrad.labelFs:SetText(lbl)
+		local tc = isLight and { 0.00, 0.28, 0.72, 1 } or { 0.96, 0.98, 1.0, 1 }
+		statusReloadGrad.labelFs:SetTextColor(tc[1], tc[2], tc[3], tc[4])
+	end
+	local leftCol = isLight
+		and (hovered and { 0.00, 0.44, 0.94, 0.30 } or { 0.00, 0.44, 0.94, 0.20 })
+		or (hovered and { 0.08, 0.44, 0.88, 0.74 } or { 0.04, 0.36, 0.78, 0.56 })
+	local rightCol = isLight
+		and (hovered and { 0.06, 0.56, 1.00, 0.46 } or { 0.06, 0.56, 1.00, 0.34 })
+		or (hovered and { 0.22, 0.68, 1.00, 0.90 } or { 0.14, 0.58, 1.00, 0.76 })
+	if statusReloadGrad.gradTex then
+		if not (ns.Theme and ns.Theme.SetGradientFill and pcall(ns.Theme.SetGradientFill, statusReloadGrad.gradTex, "HORIZONTAL", leftCol, rightCol))
+			and statusReloadGrad.gradTex.SetColorTexture then
+			statusReloadGrad.gradTex:SetColorTexture(rightCol[1], rightCol[2], rightCol[3], rightCol[4])
+		end
+	end
+	if statusReloadGrad.topSheen and statusReloadGrad.topSheen.SetColorTexture then
+		if isLight then
+			statusReloadGrad.topSheen:SetColorTexture(0.00, 0.48, 1.00, hovered and 0.34 or 0.24)
+		else
+			statusReloadGrad.topSheen:SetColorTexture(0.55, 0.86, 1.00, hovered and 0.48 or 0.36)
+		end
+	end
+	if statusReloadGrad.Show then statusReloadGrad:Show() end
+end
+statusCapsule._paintAndLayoutReloadGrad = paintAndLayoutReloadGrad
+
 statusCapsule:EnableMouse(true)
 statusCapsule:SetScript("OnEnter", function(self)
-	if self.hoverPill then
+	self._hovered = true
+	if self._reloadGradActive then
+		paintAndLayoutReloadGrad(true)
+	elseif self.hoverPill then
 		local pal = getPal()
 		local hc = (pal.mode == "light") and { 0, 0, 0, 1 } or { 1, 1, 1, 1 }
 		if self.hoverPill.surface and self.hoverPill.surface.UpdateTheme then
@@ -5029,9 +5119,8 @@ statusCapsule:SetScript("OnEnter", function(self)
 	_G.GameTooltip:AddLine("Last Manual AH Scan (AH): " .. app.ui._formatStatusStamp(app.ui._statusLiveAt, now), 0.78, 0.82, 0.88)
 	local refreshCtrl = (app.ui and app.ui.ahRefresh) or (winChrome and winChrome.ahRefresh)
 	if refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.staleForReload and not app.ui.statusScanning then
-		local cueText = refreshCtrl.state.reloadCue or "65m+ \194\183 Reload"
-		_G.GameTooltip:AddLine("Snapshot Reload: " .. cueText, 1.0, 0.68, 0.22)
-		_G.GameTooltip:AddLine("Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.", 0.96, 0.80, 0.42, true)
+		_G.GameTooltip:AddLine(string.format("Fresh snapshot ready (%sm old)", tostring(refreshCtrl.state.snapAgeMin or "65+")), 0.35, 0.76, 1.0)
+		_G.GameTooltip:AddLine("Left-click to refresh and load the latest hourly snapshot (out of combat), or run /mm reload.", 0.82, 0.92, 1.0, true)
 	end
 	if app.ui._statusUsingTSM then
 		_G.GameTooltip:AddLine("TSM Light Mode supplies hourly refreshed prices without local snapshot files. 7x24 heatmaps and buyout depth stay off.", 0.60, 0.88, 0.68, true)
@@ -5040,6 +5129,10 @@ statusCapsule:SetScript("OnEnter", function(self)
 	_G.GameTooltip:Show()
 end)
 statusCapsule:SetScript("OnLeave", function(self)
+	self._hovered = false
+	if self._reloadGradActive then
+		paintAndLayoutReloadGrad(true)
+	end
 	if self and self.hoverPill then
 		ns._mmHostAnim.Animate(self.hoverPill, 0.09, self._hovAlpha or 0, 0, function(a)
 			self._hovAlpha = a
@@ -5051,8 +5144,12 @@ statusCapsule:SetScript("OnLeave", function(self)
 	if _G.GameTooltip then _G.GameTooltip:Hide() end
 end)
 statusCapsule:SetScript("OnMouseUp", function(_, button)
-	if button == "LeftButton" and type(_G.IsShiftKeyDown) == "function" and _G.IsShiftKeyDown() then
-		if type(ns.TrySafeReload) == "function" then ns.TrySafeReload() end
+	if button == "LeftButton" then
+		local refreshCtrl = (app.ui and app.ui.ahRefresh) or (winChrome and winChrome.ahRefresh)
+		local staleReady = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.staleForReload == true) and not app.ui.statusScanning
+		if staleReady or (type(_G.IsShiftKeyDown) == "function" and _G.IsShiftKeyDown()) then
+			if type(ns.TrySafeReload) == "function" then ns.TrySafeReload() end
+		end
 	end
 end)
 app.ui.statusCapsule = statusCapsule
@@ -5195,7 +5292,7 @@ end
 -- Fixed chrome around the two labels: 12 pad + 6 dot + 7 gap | 8 + 1 divider + 8 | 8 gap + live rbW + 5 pad
 -- Detaches RIGHT anchor before measuring statusSyncFs so dual-anchored clamping never truncates "AH..."/"Bli...".
 -- minSyncW / floorW hold the capsule steady during a scan (see app.updateScanChrome).
-local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
+local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW, staleReload)
 	local function measureFs(fs, text, detachRight)
 		if not fs then return 0 end
 		if detachRight then statusCapsule._detachSyncRight() end
@@ -5308,8 +5405,28 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW)
 	statusCapsule._compactEcon = compactEcon
 	if statusEconFs then statusEconFs:SetShown(not compactEcon) end
 	if statusVDiv then statusVDiv:SetShown(not compactEcon) end
-	local hardCap = (customSkin and (minSyncW and 400 or 330) or 440) + extraBtnW
+	local hardCap = (customSkin and ((minSyncW or staleReload) and 460 or 330) or (staleReload and 460 or 440)) + extraBtnW
 	local cap = math.min(hardCap, maxAvailW)
+	local chosenReloadLabel = nil
+	if staleReload then
+		local fixedW = compactEcon and (STATUS_LEAD_W + STATUS_TAIL_W) or (STATUS_LEAD_W + w1 + STATUS_MID_W + STATUS_TAIL_W)
+		for _, candidate in ipairs({
+			"Fresh snapshot ready \194\183 Click to refresh",
+			"Fresh snapshot \194\183 Click",
+			"Fresh snap \194\183 Click",
+		}) do
+			local cw = measureFs(statusReloadGrad.labelFs or statusSyncFs, candidate, false)
+			if statusReloadGrad.labelFs then statusReloadGrad.labelFs:SetText(candidate) cw = measureFs(statusReloadGrad.labelFs, candidate, false) end
+			local candTotal = math.ceil(fixedW + cw) + 8
+			chosenReloadLabel = candidate
+			if candTotal <= cap then
+				w = math.max(w, candTotal)
+				break
+			end
+			w = candTotal
+		end
+	end
+	statusCapsule._reloadLabel = chosenReloadLabel
 	local minW = math.min(176, cap)
 	if w < minW then
 		w = minW
@@ -5400,7 +5517,11 @@ do
 			frac = math.max(0.08, math.min(1, (app.lotScanDone or 0) / lots))
 			ui._scanSyncMinW = ui._scanSyncMinW or syncLabelWidth(string.format("Deep Scan %d/%d", lots, lots))
 		else
-			if ui._statusUsingTSM then
+			local staleReload = refresh and refresh.state and refresh.state.staleForReload == true
+			if staleReload and not ui._statusUsingTSM then
+				dotCol = blue
+				syncCol = pal.textTertiary or pal.textSecondary
+			elseif ui._statusUsingTSM then
 				dotCol = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
 				syncCol = pal.textTertiary or pal.textSecondary
 			elseif ui._statusNoScanYet then
@@ -5409,9 +5530,8 @@ do
 				syncCol = amber
 			else
 				local status = refresh and refresh.state and refresh.state.status
-				local staleReload = refresh and refresh.state and refresh.state.staleForReload == true
 				dotCol = (status == "red" and pal.accentRed)
-					or ((status == "orange" or staleReload) and pal.accentOrange)
+					or (status == "orange" and pal.accentOrange)
 					or pal.accentGreen
 					or { 0.19, 0.82, 0.35, 1 }
 				syncCol = pal.textTertiary or pal.textSecondary
@@ -5424,8 +5544,17 @@ do
 		if syncCol then ui.statusSyncFs:SetTextColor(syncCol[1], syncCol[2], syncCol[3], syncCol[4] or 1) end
 		if ui.statusDot then ui.statusDot:SetVertexColor(dotCol[1], dotCol[2], dotCol[3], 1) end
 		ui.statusScanning = lockKey ~= nil
+		local showReloadGrad = (not lockKey) and (not ui._statusUsingTSM)
+			and (refresh and refresh.state and refresh.state.staleForReload == true)
+		if ui.statusSyncFs.SetAlpha then
+			ui.statusSyncFs:SetAlpha(showReloadGrad and 0 or 1)
+		end
 		-- While scanning the capsule may grow (p.1000+) but never shrinks
-		local capsuleW = updateStatusCapsuleWidth(econStr, syncStr, ui._scanSyncMinW, ui._scanCapsuleW)
+		local capsuleW = updateStatusCapsuleWidth(econStr, syncStr, ui._scanSyncMinW, ui._scanCapsuleW, showReloadGrad)
+		paintAndLayoutReloadGrad(showReloadGrad, statusCapsule._reloadLabel)
+		if showReloadGrad and statusCapsule.hoverPill and statusCapsule.hoverPill.Hide then
+			statusCapsule.hoverPill:Hide()
+		end
 		if lockKey then ui._scanCapsuleW = capsuleW end
 		local bar = ui.statusScanBar
 		if bar then

@@ -5,7 +5,6 @@ ns.AHRefresh = Refresh
 local darkColors = { red = { 1, 0.259, 0.271 }, orange = { 1, 0.573, 0.188 }, green = { 0.188, 0.820, 0.345 } }
 local lightColors = { red = { 0.839, 0.141, 0.161 }, orange = { 0.702, 0.290, 0.000 }, green = { 0.000, 0.478, 0.169 } }
 local SCAN_LABEL_WIDTH = 78
-local RELOAD_LABEL_WIDTH = 102
 local ICON_ONLY_WIDTH = 24
 local HOURLY_RELOAD_THRESHOLD = 3900
 local DEFAULT_WATCHER_INTERVAL = 60
@@ -511,7 +510,12 @@ function Refresh.Create(panel, anchor)
         if c.scanning then
             GameTooltip:AddLine('Click to stop AH scan', 0.75, 0.76, 0.80, true)
         elseif state.staleForReload then
-            GameTooltip:AddLine('Click to scan live AH (AH must be open). Shift-click to reload UI.', 0.75, 0.76, 0.80, true)
+            GameTooltip:AddLine(string.format('Fresh snapshot ready (%sm old)', tostring(state.snapAgeMin or '65+')), 0.35, 0.76, 1.0)
+            if isAHOpen() then
+                GameTooltip:AddLine('Click this icon to scan live AH, or left-click the blue banner to reload UI (out of combat).', 0.82, 0.92, 1.0, true)
+            else
+                GameTooltip:AddLine('Left-click to reload UI and load fresh data (out of combat), or run /mm reload.', 0.82, 0.92, 1.0, true)
+            end
         else
             GameTooltip:AddLine('Click to refresh. The Auction House must be open.', 0.75, 0.76, 0.80, true)
         end
@@ -711,11 +715,7 @@ function Refresh.Create(panel, anchor)
         local snapAgeMin = (snapMeta and reloadStatus and reloadStatus.ageMinutes) or nil
         local reloadCue = nil
         if isStaleForReload and not scanning then
-            if snapAgeMin and snapAgeMin >= 65 and snapAgeMin <= 999 then
-                reloadCue = string.format('%dm \194\183 Reload', snapAgeMin)
-            else
-                reloadCue = '65m+ \194\183 Reload'
-            end
+            reloadCue = 'Fresh snapshot ready \194\183 Click to refresh'
         end
         self.state.staleForReload = isStaleForReload
         self.state.snapAgeMin = snapAgeMin
@@ -728,15 +728,9 @@ function Refresh.Create(panel, anchor)
             and (not (self.state and self.state.isTSM))
             and (not scanning)
             and (not self.ahNotOpen)
-        local showReloadLabel = (not showScanLabel)
-            and isStaleForReload
-            and (not scanning)
-            and (not self.ahNotOpen)
-        local showAnyLabel = showScanLabel or showReloadLabel
-        local btnW = showScanLabel and SCAN_LABEL_WIDTH
-            or (showReloadLabel and RELOAD_LABEL_WIDTH or ICON_ONLY_WIDTH)
-        self._showScanLabel = showAnyLabel
-        self._showReloadLabel = showReloadLabel
+        local btnW = showScanLabel and SCAN_LABEL_WIDTH or ICON_ONLY_WIDTH
+        self._showScanLabel = showScanLabel
+        self._showReloadLabel = false
         local isLight = ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() == 'light'
         local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or (ns.Theme and ns.Theme.PALETTES and ns.Theme.PALETTES[isLight and 'light' or 'dark'])
         local statusColor = activeColors()[self.state.status]
@@ -745,8 +739,6 @@ function Refresh.Create(panel, anchor)
         local useCloseIcon = (self.ahNotOpen and not scanning) and true or false
         local visSig = table.concat({
             showScanLabel and '1' or '0',
-            showReloadLabel and '1' or '0',
-            tostring(reloadCue or ''),
             isStaleForReload and '1' or '0',
             self._pressed and '1' or '0',
             tostring(btnW),
@@ -765,20 +757,16 @@ function Refresh.Create(panel, anchor)
             if showScanLabel then
                 if button.SetText then button:SetText('Scan AH') end
                 button.accessibilityLabel = 'Scan AH'
-            elseif showReloadLabel then
-                if button.SetText then button:SetText(reloadCue or '65m+ \194\183 Reload') end
-                button.accessibilityLabel = 'Reload hourly snapshot'
             else
                 if button.SetText then button:SetText('') end
-                button.accessibilityLabel = 'Refresh AH'
+                button.accessibilityLabel = isStaleForReload and 'Refresh snapshot (Reload UI)' or 'Refresh AH'
             end
-            applyContentLayout(showAnyLabel, self._pressed == true)
+            applyContentLayout(showScanLabel, self._pressed == true)
             syncStatusCapsuleLayout(btnW)
             local neutral = (pal and (pal.textGlass or pal.text)) or (isLight and { 0.102, 0.102, 0.102 } or { 0.929, 0.929, 0.929 })
             local iconColor = useCloseIcon and activeColors().red
-                or (scanning and scanBlue
-                    or ((self.state.status == 'red') and statusColor
-                        or (isStaleForReload and activeColors().orange or neutral)))
+                or ((scanning or isStaleForReload) and scanBlue
+                    or ((self.state.status == 'red') and statusColor or neutral))
             if useCloseIcon then
                 if icon.SetTexture then icon:SetTexture(closeIconPath) end
                 if icon.SetSize then icon:SetSize(14, 14) end
@@ -825,9 +813,8 @@ function Refresh.Create(panel, anchor)
             and (not button.IsShown or button:IsShown())
         if self.hovered or scanning then
             local hCol = (self.ahNotOpen and not scanning) and activeColors().red
-                or (scanning and scanBlue
-                    or ((self.state.status == 'red') and statusColor
-                        or (isStaleForReload and activeColors().orange or (isLight and { 0, 0, 0 } or { 1, 1, 1 }))))
+                or ((scanning or isStaleForReload) and scanBlue
+                    or ((self.state.status == 'red') and statusColor or (isLight and { 0, 0, 0 } or { 1, 1, 1 })))
             local hAlpha = (self.ahNotOpen and not scanning) and 0.14
                 or (scanning and 0.16
                     or ((self.state.status == 'red' or isStaleForReload) and 0.14 or (isLight and 0.08 or 0.10)))
@@ -899,6 +886,12 @@ function Refresh.Create(panel, anchor)
     end
     button:SetScript('OnClick', function()
         if isShiftDown() then
+            if type(ns.TrySafeReload) == 'function' then
+                ns.TrySafeReload()
+            end
+            return
+        end
+        if c.state and c.state.staleForReload and not c.scanning and not isAHOpen() then
             if type(ns.TrySafeReload) == 'function' then
                 ns.TrySafeReload()
             end

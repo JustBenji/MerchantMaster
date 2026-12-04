@@ -263,34 +263,21 @@ do
 	check(cF3.state.staleForReload == false and cF3.state.snapAgeMin == 64 and cF3.button.width == 24,
 		'64m snapshot keeps staleForReload=false and 24px button')
 
-	-- 66m: staleForReload=true, cue displayed on button & tooltip
+	-- 66m: staleForReload=true, blue cue displayed on status banner + compact 24px button & tooltip
 	snapMetaVal = { updatedAt = now - 66 * 60, source = 'blizzard' }
 	cF3:Update()
 	check(cF3.state.staleForReload == true and cF3.state.snapAgeMin == 66,
 		'66m snapshot exposes self.state.staleForReload=true and snapAgeMin=66')
-	check(type(cF3.state.reloadCue) == 'string' and cF3.state.reloadCue:find('66m', 1, true) and cF3.state.reloadCue:find('Reload', 1, true),
-		'66m snapshot builds clear "66m · Reload" cue, got ' .. tostring(cF3.state.reloadCue))
-	check(cF3.button.text == cF3.state.reloadCue and cF3.button.width > 24,
-		'66m stale button surfaces reload cue label and widens cleanly')
-	local lastIconPt = nil
-	local origIconSetPoint = cF3.icon.SetPoint
-	function cF3.icon:SetPoint(pt, rel, rpt, x, y)
-		lastIconPt = { pt, rel, rpt, x, y }
-		if origIconSetPoint then return origIconSetPoint(self, pt, rel, rpt, x, y) end
-	end
-	cF3._showScanLabel = false
-	cF3._showReloadLabel = true
-	cF3.button:Fire('OnMouseDown')
-	check(lastIconPt and lastIconPt[1] == 'LEFT' and lastIconPt[5] == -1,
-		'setPressed honors _showReloadLabel when _showScanLabel is false')
-	cF3.button:Fire('OnMouseUp')
-	cF3.icon.SetPoint = origIconSetPoint
+	check(cF3.state.reloadCue == 'Fresh snapshot ready \194\183 Click to refresh',
+		'66m snapshot builds clear "Fresh snapshot ready · Click to refresh" cue, got ' .. tostring(cF3.state.reloadCue))
+	check(cF3.button.width == 24 and cF3._showReloadLabel == false,
+		'66m stale keeps ahRefresh button compact (24px) while banner shows reload prompt')
 	cF3.button:Fire('OnEnter')
 	local joinedTip = table.concat(GameTooltip.lines or {}, '\n')
-	check(joinedTip:find('66m', 1, true) ~= nil and joinedTip:find('Reload', 1, true) ~= nil,
-		'tooltip includes 66m Reload cue')
-	check(joinedTip:find('Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.', 1, true) ~= nil,
-		'tooltip includes exact Shift-click / /mm reload guidance')
+	check(joinedTip:find('Fresh snapshot ready (66m old)', 1, true) ~= nil,
+		'tooltip includes blue 66m Fresh snapshot ready header')
+	check(joinedTip:find('Left-click to reload UI and load fresh data (out of combat), or run /mm reload.', 1, true) ~= nil,
+		'tooltip includes Left-click / /mm reload guidance')
 	cF3.button:Fire('OnLeave')
 
 	-- Manual live AH scan (_scannedAt) clears staleForReload immediately without /reload
@@ -371,11 +358,24 @@ do
 		'TrySafeReload blocked during active SniperEngine purchase')
 	nsF3.SniperEngine = { scan = { active = false } }
 
-	-- Allowed out of combat when idle
+	-- Allowed out of combat when idle (both Shift-click and plain Left-click when stale & AH closed)
 	nsF3.app = { lotScanTotal = 0 }
 	cF3.button:Fire('OnClick')
 	check(reloadCalls == 1 and marketClicks == 0,
 		'Shift-click reload allowed out of combat when idle (calls ReloadUI without triggering AH scan)')
+
+	_G.IsShiftKeyDown = function() return false end
+	_G.AuctionHouseFrame = nil
+	cF3.button:Fire('OnClick')
+	check(reloadCalls == 2 and marketClicks == 0,
+		'Plain Left-click on stale button when AH closed triggers ReloadUI without requiring Shift')
+
+	-- When AH IS open, plain Left-click on icon still triggers live AH scan instead of reloading
+	_G.AuctionHouseFrame = { IsShown = function() return true end }
+	cF3.button:Fire('OnClick')
+	check(reloadCalls == 2 and marketClicks == 1,
+		'Plain Left-click on icon when AH is open still runs live RefreshMarket scan instead of reloading')
+	_G.AuctionHouseFrame = nil
 
 	-- 3b. syncStatusCapsuleLayout preserves Apple 1140px _compactEcon anchor (statusDot, not hidden statusVDiv)
 	do
