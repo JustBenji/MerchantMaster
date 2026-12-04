@@ -1197,7 +1197,11 @@ local function buildStripView(root)
 	ahBox:SetScript("OnEnter", function(self) showAHStatusTooltip(self) end)
 	ahBox:SetScript("OnLeave", hideTooltip)
 	ahBox:SetScript("OnMouseUp", function(_, button)
-		if button == "RightButton" then toggleStyleRightClick() end
+		if button == "LeftButton" and isShiftDown() then
+			if type(ns.TrySafeReload) == "function" then ns.TrySafeReload() end
+		elseif button == "RightButton" then
+			toggleStyleRightClick()
+		end
 	end)
 	ahBox.plate = makeSurface(ahBox, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	ahBox.dot = ahBox:CreateTexture(nil, "ARTWORK", nil, 2)
@@ -1326,7 +1330,7 @@ local function buildPillDrawer()
 			pcall(self.SetPropagateKeyboardInput, self, key ~= "ESCAPE")
 		end
 		if key == "ESCAPE" then
-			MinimizedBar.CloseDrawer()
+			MinimizedBar.CloseDrawer(true)
 		end
 	end)
 
@@ -1598,7 +1602,11 @@ local function buildPillView(root)
 	ahBox:SetScript("OnEnter", function(self) showAHStatusTooltip(self) end)
 	ahBox:SetScript("OnLeave", hideTooltip)
 	ahBox:SetScript("OnMouseUp", function(_, button)
-		if button == "RightButton" then toggleStyleRightClick() end
+		if button == "LeftButton" and isShiftDown() then
+			if type(ns.TrySafeReload) == "function" then ns.TrySafeReload() end
+		elseif button == "RightButton" then
+			toggleStyleRightClick()
+		end
 	end)
 	ahBox.plate = makeSurface(ahBox, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	ahBox.dot = ahBox:CreateTexture(nil, "ARTWORK", nil, 2)
@@ -1754,7 +1762,7 @@ local function enableDrawerEscape(drawer)
 	end
 end
 
-local function disableDrawerEscape(drawer)
+local function disableDrawerEscape(drawer, resetPropagate)
 	if not drawer then return end
 	if inCombat() then
 		state.pendingKeyboardDisable = true
@@ -1767,17 +1775,23 @@ local function disableDrawerEscape(drawer)
 	if type(drawer.EnableKeyboard) == "function" then
 		pcall(drawer.EnableKeyboard, drawer, false)
 	end
-	if type(drawer.SetPropagateKeyboardInput) == "function" then
+	if resetPropagate ~= false and type(drawer.SetPropagateKeyboardInput) == "function" then
 		pcall(drawer.SetPropagateKeyboardInput, drawer, true)
+	elseif resetPropagate == false and C_Timer and C_Timer.After then
+		C_Timer.After(0, function()
+			if not state.drawerOpen and not inCombat() and drawer and type(drawer.SetPropagateKeyboardInput) == "function" then
+				pcall(drawer.SetPropagateKeyboardInput, drawer, true)
+			end
+		end)
 	end
 end
 
-function MinimizedBar.CloseDrawer()
+function MinimizedBar.CloseDrawer(preserveEscConsume)
 	state.drawerOpen = false
 	hideTooltip()
 	clearHoveredStates()
 	if state.drawer then
-		disableDrawerEscape(state.drawer)
+		disableDrawerEscape(state.drawer, preserveEscConsume ~= true)
 		if state.drawer.Hide then
 			state.drawer:Hide()
 		end

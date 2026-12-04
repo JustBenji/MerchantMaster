@@ -1478,7 +1478,7 @@ function VH.SetCategory(catKey)
     if hasSecret(catKey) then return state.category end
     setSavedCategory(catKey)
     state.page = 1
-    if VH.RefreshUI then VH.RefreshUI() end
+    if VH.RenderCachedUI then VH.RenderCachedUI() elseif VH.RefreshUI then VH.RefreshUI() end
     return state.category
 end
 
@@ -2825,7 +2825,7 @@ local function isPendingOrListedItem(itemID)
     if not items or #items == 0 then return false end
     for i = 1, #items do
         local it = items[i]
-        if it and (it.itemID == id or it.itemID == nil) then
+        if it and (it.itemID == nil or (it.itemID == id and it._infoPending == true)) then
             return true
         end
     end
@@ -2877,10 +2877,13 @@ function VH.OnEvent(_, event, arg1, arg2)
             VH.RenderCachedUI()
         end
     elseif event == "BAG_UPDATE_DELAYED" then
-        if state.active and state.waitingStep and state.batch and state.batch.awaitingBag then
+        local b = state.batch
+        if state.active and state.waitingStep and b and b.awaitingBag then
             scheduleSettledNextStep()
+        elseif state.active and not (b and b.awaitingBag) then
+            -- Skip redundant UI refresh while an active batch is awaiting money/step settlement
         elseif isMerchantAvailable() and VH.panel and VH.panel.IsShown and VH.panel:IsShown() then
-            VH.RefreshUI()
+            VH.RenderCachedUI()
         end
     elseif event == "GET_ITEM_INFO_RECEIVED" then
         if isMerchantAvailable() and VH.panel and VH.panel.IsShown and VH.panel:IsShown()

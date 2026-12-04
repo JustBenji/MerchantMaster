@@ -2107,14 +2107,20 @@ do
 		check(stBackBook.profBookShown == true and stBackBook.profBookBtn:GetFrameLevel() >= 108 and stBackBook.craftWinShown == false,
 			"Returning to BookPage restores launcher at level >= 108 and keeps Craft titlebar button hidden")
 
-		-- Safe visible-slot fallback when GetProfessions() is unavailable/empty + secret spellString guard
+		-- 0-profession early return when GetProfessions() returns nil, nil
 		local prevGetProfs = _G.GetProfessions
-		_G.GetProfessions = function() return nil, nil end
 		local prevSpellID = sb2.spellID
 		sb2.spellID = nil -- force label text detection
+		_G.GetProfessions = function() return nil, nil end
+		DH.RefreshProfessionButtons()
+		check(DH.GetState().profBookShown == false,
+			"0-profession GetProfessions() == (nil, nil) resolves API and early-returns with profBookShown=false")
+
+		-- Safe visible-slot fallback when GetProfessions() API is unavailable + secret spellString guard
+		_G.GetProfessions = nil
 		DH.RefreshProfessionButtons()
 		check(DH.GetState().profBookShown == true and DH.GetState().profBookBtn:GetFrameLevel() >= 108,
-			"Visible-slot fallback finds Disenchant via spellString when GetProfessions() returns nil")
+			"Visible-slot fallback finds Disenchant via spellString when GetProfessions API is unavailable")
 
 		-- Secret value on spellString:GetText() is safely ignored without throwing
 		_G.issecretvalue = function(v) return v == "SECRET_SPELL_TEXT" end
@@ -2441,44 +2447,73 @@ do
 		checkNoNewKeys(createAllBtnE, kAllE, "EH CreateAllButton")
 		checkNoNewKeys(multiBoxE, kMultiE, "EH CreateMultipleInputBox")
 
+		local function flushEHTimers()
+			local guard = 0
+			while #pendingTimers > 0 do
+				guard = guard + 1
+				assert(guard < 50, "EH pendingTimers loop")
+				local cb = table.remove(pendingTimers, 1)
+				if type(cb) == "function" then cb() end
+			end
+		end
+
 		-- Hides automatically on stackable recipes (CreateAllButton / CreateMultipleInputBox shown)
 		createAllBtnE:Show()
+		flushEHTimers()
 		check(DH.GetState().enchantHelperShown == false,
 			"Enchantment Helper hides automatically when CreateAllButton is shown (e.g., Dust to Motes / Wands)")
 		createAllBtnE:Hide()
+		flushEHTimers()
 		check(DH.GetState().enchantHelperShown == true,
 			"Enchantment Helper restores when CreateAllButton hides")
 		multiBoxE:Show()
+		flushEHTimers()
 		check(DH.GetState().enchantHelperShown == false,
 			"Enchantment Helper hides when CreateMultipleInputBox is shown")
 		multiBoxE:Hide()
+		flushEHTimers()
 		check(DH.GetState().enchantHelperShown == true,
 			"Enchantment Helper restores when CreateMultipleInputBox hides")
 
 		-- Hides when switching to BookPage, switching to Alchemy, or closing ProfessionsFrame
 		craftPageE:Hide()
 		bookE:Show()
+		flushEHTimers()
 		check(DH.GetState().enchantHelperShown == false,
 			"Enchantment Helper hides when switching to ProfessionsFrame.BookPage")
 		bookE:Hide()
 		craftPageE:Show()
+		flushEHTimers()
 		check(DH.GetState().enchantHelperShown == true,
 			"Enchantment Helper shows when returning to CraftingPage")
 		mockBaseProf = { professionID = 171, professionName = "Alchemy" }
 		evF:GetScript("OnEvent")(evF, "TRADE_SKILL_DATA_SOURCE_CHANGED")
+		flushEHTimers()
 		check(DH.GetState().enchantHelperShown == false,
 			"Enchantment Helper hides when profession changes to Alchemy (171)")
 		mockBaseProf = { professionID = 333, professionName = "Enchanting" }
 		evF:GetScript("OnEvent")(evF, "TRADE_SKILL_DATA_SOURCE_CHANGED")
+		flushEHTimers()
 		check(DH.GetState().enchantHelperShown == true,
 			"Enchantment Helper shows again when profession returns to Enchanting (333)")
 		fProfE:Hide()
+		flushEHTimers()
 		check(DH.GetState().enchantHelperShown == false,
 			"Enchantment Helper hides when ProfessionsFrame closes")
 		fProfE:Show()
 		DH.RefreshProfessionButtons()
+		flushEHTimers()
 		check(DH.GetState().enchantHelperShown == true,
 			"Enchantment Helper restores when ProfessionsFrame reopens")
+
+		-- Coalescing check: burst of profession update events schedules only 1 0s timer
+		pendingTimers = {}
+		evF:GetScript("OnEvent")(evF, "TRADE_SKILL_UPDATE")
+		evF:GetScript("OnEvent")(evF, "TRADE_SKILL_LIST_UPDATE")
+		evF:GetScript("OnEvent")(evF, "CRAFT_UPDATE")
+		check(#pendingTimers == 1,
+			"Burst of profession update events coalesces into 1 0s timer (got " .. tostring(#pendingTimers) .. ")")
+		flushEHTimers()
 
 		-- Theme repaint compatibility (dark, light, goblin)
 		Theme.SetMode("light")
@@ -2888,6 +2923,95 @@ do
 		"8e: RecordDEObservation preserves cached deBreakdownMemo table for unrelated bucket")
 	check(not rawequal(bdArmor1, bdArmor2) and bdArmor2.learnedCasts == 3 and bdArmor2.learnedBlended == true,
 		"8e: RecordDEObservation selectively refreshes observed armor item/bucket to learnedCasts=3")
+
+	-- 8f. DisenchantHelper.Show() single-scan on open (hidden -> shown scans bags ONCE, not twice)
+	DH.Hide()
+	local origScanBags = DH.ScanBags
+	local showScanCalls = 0
+	DH.ScanBags = function(...)
+		showScanCalls = showScanCalls + 1
+		return origScanBags(...)
+	end
+	DH.Show()
+	check(showScanCalls == 1,
+		"8f: DisenchantHelper.Show() from hidden runs ScanBags once via OnShow (got " .. tostring(showScanCalls) .. ")")
+
+	-- SPELLS_CHANGED / SKILL_LINES_CHANGED while hidden does NOT scan bags or call updateUI
+	DH.Hide()
+	showScanCalls = 0
+	local intEv = DH.GetState().eventFrame
+	local dhFrame = DH.GetState().frame
+	local origSummarySetText = dhFrame and dhFrame.summaryFs and dhFrame.summaryFs.SetText
+	local hiddenUiCalls = 0
+	if dhFrame and dhFrame.summaryFs and origSummarySetText then
+		dhFrame.summaryFs.SetText = function(self, ...)
+			hiddenUiCalls = hiddenUiCalls + 1
+			return origSummarySetText(self, ...)
+		end
+	end
+	intEv:GetScript("OnEvent")(intEv, "SPELLS_CHANGED")
+	intEv:GetScript("OnEvent")(intEv, "SKILL_LINES_CHANGED")
+	if dhFrame and dhFrame.summaryFs and origSummarySetText then
+		dhFrame.summaryFs.SetText = origSummarySetText
+	end
+	check(showScanCalls == 0 and hiddenUiCalls == 0,
+		"8f: SPELLS_CHANGED/SKILL_LINES_CHANGED while hidden skip ScanBags and updateUI (scans=" .. tostring(showScanCalls) .. ", ui=" .. tostring(hiddenUiCalls) .. ")")
+	DH.ScanBags = origScanBags
+
+	-- 8g. Targeted ns.InvalidateDEItem(itemID), permanent deProfileMemo across ClearDECache, single IsItemDisenchantable, novel AS rounding & edge item 24358
+	ns.ClearDECache()
+	local prof1 = ns.GetItemDEProfile(OUT_ARMOR_GREEN)
+	ns.ClearDECache()
+	local prof2 = ns.GetItemDEProfile(OUT_ARMOR_GREEN)
+	check(prof1 ~= nil and rawequal(prof1, prof2),
+		"8g: ClearDECache preserves static deProfileMemo table reference")
+
+	MerchantMasterDB.deObservations = nil
+	ns.ClearDECache()
+	local bdInvA1 = origBD(OUT_ARMOR_GREEN, nil, true)
+	local bdInvW1 = origBD(OUT_WEAPON_ASTRAL, nil, true)
+	check(ns.InvalidateDEItem(OUT_ARMOR_GREEN) == true, "8g: InvalidateDEItem returns true for valid itemID")
+	local bdInvW2 = origBD(OUT_WEAPON_ASTRAL, nil, true)
+	local bdInvA2 = origBD(OUT_ARMOR_GREEN, nil, true)
+	check(rawequal(bdInvW1, bdInvW2),
+		"8g: InvalidateDEItem(armor) preserves cached breakdown for unrelated weapon")
+	check(not rawequal(bdInvA1, bdInvA2),
+		"8g: InvalidateDEItem(armor) invalidates target armor breakdown")
+	check(ns.InvalidateDEItem(10940) == true, "8g: InvalidateDEItem(matID) clears breakdown cache cleanly")
+	local bdInvW3 = origBD(OUT_WEAPON_ASTRAL, nil, true)
+	check(not rawequal(bdInvW2, bdInvW3),
+		"8g: InvalidateDEItem(matID) refreshes breakdowns that embed enchanting material names")
+	check(ns.InvalidateDEItem(nil) == false and ns.InvalidateDEItem(-5) == false,
+		"8g: InvalidateDEItem rejects invalid itemIDs without error")
+
+	-- Single IsItemDisenchantable call on GetItemDEBreakdown miss even with active observations
+	ns.RecordDEObservation(OUT_ARMOR_GREEN, { [11083] = 1 }, { arcaneSalvager = true, source = "helper" })
+	ns.RecordDEObservation(OUT_ARMOR_GREEN, { [11083] = 1 }, { arcaneSalvager = true, source = "helper" })
+	ns.RecordDEObservation(OUT_ARMOR_GREEN, { [11083] = 1 }, { arcaneSalvager = true, source = "helper" })
+	ns.ClearDECache()
+	local origIsDE = ns.IsItemDisenchantable
+	local isDECalls = 0
+	ns.IsItemDisenchantable = function(...)
+		isDECalls = isDECalls + 1
+		return origIsDE(...)
+	end
+	local bdSingleCheck = origBD(OUT_ARMOR_GREEN, nil, true)
+	ns.IsItemDisenchantable = origIsDE
+	check(isDECalls == 1,
+		"8g: GetItemDEBreakdown calls IsItemDisenchantable only once on cache miss (got " .. tostring(isDECalls) .. ")")
+	local novelASRow
+	for _, o in ipairs((bdSingleCheck and bdSingleCheck.outcomes) or {}) do
+		if o.matID == 11083 then novelASRow = o; break end
+	end
+	check(novelASRow ~= nil and novelASRow.minAmount == 1 and novelASRow.maxAmount == 1,
+		"8g: Novel Arcane Salvager qty=1 rounds minAmount/maxAmount to integer 1 instead of 0.83333333333333 (got "
+			.. tostring(novelASRow and novelASRow.minAmount) .. "/" .. tostring(novelASRow and novelASRow.maxAmount) .. ")")
+
+	-- Edge item 24358 (ilvl 6 QA epic ring) is cleanly rejected as blacklisted instead of out_of_band
+	local ok24358, err24358 = ns.IsItemDisenchantable(24358)
+	local bd24358, bdErr24358 = origBD(24358, nil, true)
+	check(ok24358 == false and err24358 == "blacklisted" and bd24358 == nil and bdErr24358 == "blacklisted",
+		"8g: Edge item 24358 is blacklisted cleanly instead of failing out_of_band (err=" .. tostring(bdErr24358) .. ")")
 
 	MerchantMasterDB.deObservations = origObs
 	ns.ClearDECache()

@@ -267,6 +267,8 @@ local state = {
     skippedBagsFull = false,
     statusText = "Ready",
     statusKind = "muted",
+    statusIsAutoSummary = true,
+    lastInboxHeaderSig = nil,
     lastCheckInboxAt = 0,
     refreshPending = false,
     refreshSerial = 0,
@@ -740,6 +742,7 @@ local function armStepWatchdog(stepSerial)
                 else
                     state.statusText = "Click Next to continue"
                     state.statusKind = "warning"
+                    state.statusIsAutoSummary = false
                     MH.UpdateUI()
                 end
             end
@@ -903,26 +906,6 @@ function MH.UpdateUI()
         or "hexMuted"
     local coloredStatus = palHex(colKey, "98989d") .. tostring(state.statusText or "Ready") .. "|r"
 
-    local bar = MH.bar
-    if bar then
-        if bar.statusFs and bar.statusFs.SetText then
-            bar.statusFs:SetText(coloredStatus)
-        end
-        if bar.modeBtns then
-            for _, entry in ipairs(bar.modeBtns) do
-                if entry.btn and entry.btn.SetActive then
-                    entry.btn:SetActive(state.active and state.mode == entry.mode)
-                end
-            end
-        end
-        if bar.stopBtn and bar.stopBtn.SetEnabled then
-            bar.stopBtn:SetEnabled(state.active == true)
-        end
-        if bar.refreshBtn and bar.refreshBtn.SetText then
-            bar.refreshBtn:SetText((state.active and state.clickStepper) and "Next" or "Refresh")
-        end
-    end
-
     local picker = MH.itemPickerPanel
     if picker then
         if picker.statusFs and picker.statusFs.SetText then
@@ -967,6 +950,8 @@ function MH.Stop(reason)
     state.targetMaxStacks = nil
     state.statusText = text
     state.statusKind = kind
+    state.statusIsAutoSummary = false
+    state.lastInboxHeaderSig = nil
     MH.UpdateUI()
     if wasActive and reason ~= "mail_closed" then
         if _G.C_Timer and type(_G.C_Timer.After) == "function" then
@@ -1000,16 +985,43 @@ function MH.Stop(reason)
     return true
 end
 
+local function computeInboxHeaderSig()
+    if type(_G.GetInboxNumItems) ~= "function" or type(_G.GetInboxHeaderInfo) ~= "function" then
+        return nil
+    end
+    local numItems, totalItems = _G.GetInboxNumItems()
+    if hasSecret(numItems, totalItems) then return nil end
+    numItems = tonumber(numItems) or 0
+    totalItems = tonumber(totalItems) or numItems
+    local parts = { tostring(numItems), tostring(totalItems) }
+    local retrieving = (type(_G.RETRIEVING_DATA) == "string" and _G.RETRIEVING_DATA ~= "") and _G.RETRIEVING_DATA or "Retrieving data..."
+    for i = 1, numItems do
+        local _, _, sender, subject, money, codAmount, _, hasItem = _G.GetInboxHeaderInfo(i)
+        if hasSecret(sender, subject, money, codAmount, hasItem) then return nil end
+        if subject == nil or subject == "" or subject == retrieving
+            or subject == "Retrieving data" or subject == "Retrieving data..."
+            or hasItem == true then
+            return nil
+        end
+        parts[#parts + 1] = tostring(sender or "") .. "\31" .. tostring(subject) .. "\31"
+            .. tostring(tonumber(money) or 0) .. "\31" .. tostring(tonumber(codAmount) or 0) .. "\31"
+            .. tostring(tonumber(hasItem) or 0)
+    end
+    return table.concat(parts, "\30")
+end
+
 function MH.ScanInboxItems()
     local emptyCounts = { all = 0, mats = 0, gear = 0, consumable = 0, other = 0 }
     if type(_G.GetInboxNumItems) ~= "function" then
-        return {}, emptyCounts, { totalUnits = 0, totalMails = 0, codSkipped = 0, totalGoldCopper = 0, goldMails = 0 }
+        return {}, emptyCounts, { totalUnits = 0, totalMails = 0, codSkipped = 0, totalGoldCopper = 0, goldMails = 0, numItems = 0, totalItems = 0 }
     end
-    local numItems = _G.GetInboxNumItems()
+    local numItems, totalItems = _G.GetInboxNumItems()
     if hasSecret(numItems) then
-        return {}, emptyCounts, { totalUnits = 0, totalMails = 0, codSkipped = 0, totalGoldCopper = 0, goldMails = 0 }
+        return {}, emptyCounts, { totalUnits = 0, totalMails = 0, codSkipped = 0, totalGoldCopper = 0, goldMails = 0, numItems = 0, totalItems = 0 }
     end
     numItems = tonumber(numItems) or 0
+    if hasSecret(totalItems) then totalItems = numItems end
+    totalItems = math.max(numItems, tonumber(totalItems) or numItems)
     local maxAtt = maxAttachmentsReceive()
     local byKey = {}
     local groups = {}
@@ -1121,6 +1133,8 @@ function MH.ScanInboxItems()
         codSkipped = codSkipped,
         totalGoldCopper = goldCopper,
         goldMails = goldMails,
+        numItems = numItems,
+        totalItems = totalItems,
     }
 end
 
@@ -1152,6 +1166,9 @@ function MH.SetItemCategory(catKey)
     end
     state.itemCategory = valid and catKey or "all"
     state.itemPage = 1
+    if not state.active then
+        state.statusIsAutoSummary = true
+    end
     if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
     return state.itemCategory
 end
@@ -1175,6 +1192,7 @@ function MH.StartOpenMailLoot(mailID)
     if _G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown() and not state.mailOpen then
         state.statusText = "Open mailbox first"
         state.statusKind = "warning"
+        state.statusIsAutoSummary = false
         MH.UpdateUI()
         return false, "mail_closed"
     end
@@ -1188,6 +1206,7 @@ function MH.StartOpenMailLoot(mailID)
     if not mid or mid < 1 then
         state.statusText = "Open a mail first"
         state.statusKind = "warning"
+        state.statusIsAutoSummary = false
         MH.UpdateUI()
         return false, "no_mail"
     end
@@ -1195,12 +1214,14 @@ function MH.StartOpenMailLoot(mailID)
     if kind == "cod" then
         state.statusText = "Skipped COD mail"
         state.statusKind = "warning"
+        state.statusIsAutoSummary = false
         MH.UpdateUI()
         return false, "cod"
     end
     if slots <= 0 then
         state.statusText = "No items in open mail"
         state.statusKind = "muted"
+        state.statusIsAutoSummary = false
         MH.UpdateUI()
         return false, "no_items"
     end
@@ -1237,6 +1258,7 @@ function MH.StartOpenMailLoot(mailID)
     state.hadUnloadedAboveCursor = false
     state.statusText = "Taking items from open mail..."
     state.statusKind = "blue"
+    state.statusIsAutoSummary = false
     MH.UpdateUI()
     return MH.Step()
 end
@@ -1245,6 +1267,7 @@ function MH.StartItemFetch(itemID, itemName, opts)
     if _G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown() and not state.mailOpen then
         state.statusText = "Open mailbox first"
         state.statusKind = "warning"
+        state.statusIsAutoSummary = false
         MH.UpdateUI()
         return false, "mail_closed"
     end
@@ -1305,6 +1328,7 @@ function MH.StartItemFetch(itemID, itemName, opts)
         and ("Taking 1 stack of " .. tostring(state.targetItemName) .. "...")
         or ("Fetching " .. tostring(state.targetItemName) .. "...")
     state.statusKind = "blue"
+    state.statusIsAutoSummary = false
     MH.UpdateUI()
     return MH.Step()
 end
@@ -1320,6 +1344,7 @@ function MH.StartGoldFetch(opts)
     if _G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown() and not state.mailOpen then
         state.statusText = "Open mailbox first"
         state.statusKind = "warning"
+        state.statusIsAutoSummary = false
         MH.UpdateUI()
         return false, "mail_closed"
     end
@@ -1359,6 +1384,7 @@ function MH.StartGoldFetch(opts)
     state.hadUnloadedAboveCursor = false
     state.statusText = (maxStacks == 1) and "Taking gold..." or "Collecting gold..."
     state.statusKind = "blue"
+    state.statusIsAutoSummary = false
     MH.UpdateUI()
     return MH.Step()
 end
@@ -1371,6 +1397,7 @@ function MH.Start(mode)
     if _G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown() and not state.mailOpen then
         state.statusText = "Open mailbox first"
         state.statusKind = "warning"
+        state.statusIsAutoSummary = false
         MH.UpdateUI()
         return false, "mail_closed"
     end
@@ -1408,6 +1435,7 @@ function MH.Start(mode)
     state.hadUnloadedAboveCursor = false
     state.statusText = "Scanning inbox..."
     state.statusKind = "blue"
+    state.statusIsAutoSummary = false
     MH.UpdateUI()
     return MH.Step()
 end
@@ -1956,12 +1984,15 @@ local function finishPendingRefresh(fromTimeout)
     if state.active then return false end
     state.statusText = "Ready"
     state.statusKind = "muted"
+    state.statusIsAutoSummary = true
+    state.lastInboxHeaderSig = nil
     if MH.RefreshItemPickerUI then
         MH.RefreshItemPickerUI()
     end
     if fromTimeout and state.statusText == "Ready" then
         state.statusText = "Inbox up to date"
         state.statusKind = "muted"
+        state.statusIsAutoSummary = false
         MH.UpdateUI()
     elseif not MH.itemPickerPanel then
         MH.UpdateUI()
@@ -1977,6 +2008,7 @@ function MH.RequestRefresh()
         local rem = math.max(1, math.ceil(MH.REFRESH_COOLDOWN_SEC - elapsed))
         state.statusText = string.format("Refresh ready in %ds", rem)
         state.statusKind = "muted"
+        state.statusIsAutoSummary = false
         if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() else MH.UpdateUI() end
         return false, "cooldown", rem
     end
@@ -1986,6 +2018,7 @@ function MH.RequestRefresh()
     local rSerial = state.refreshSerial
     state.statusText = "Refreshing inbox..."
     state.statusKind = "blue"
+    state.statusIsAutoSummary = false
     MH.UpdateUI()
     if type(_G.CheckInbox) == "function" then
         pcall(_G.CheckInbox)
@@ -3576,7 +3609,9 @@ local function createItemPickerPanel(mf)
                 row.hl:SetColorTexture(hlCol[1], hlCol[2], hlCol[3], hlCol[4])
             end
         end
-        MH.RefreshItemPickerUI()
+        if state.mailOpen and (not panel.IsShown or panel:IsShown()) then
+            MH.RefreshItemPickerUI()
+        end
     end
     if theme and type(theme.RegisterWidget) == "function" then
         theme.RegisterWidget(panel, paintPicker)
@@ -3684,6 +3719,7 @@ function MH.RefreshItemPickerUI()
     local picker = MH.itemPickerPanel
     if not picker then return nil end
     local groups, catCounts, meta = MH.ScanInboxItems()
+    state.lastInboxHeaderSig = computeInboxHeaderSig()
     local pal = getPalette()
     local activeCat = state.itemCategory or "all"
     local presetCount = #(MH.BuildPresetRecipientEntries() or {})
@@ -3842,32 +3878,50 @@ function MH.RefreshItemPickerUI()
         if collapsedForRecipients then safeHide(picker.statusFs) else safeShow(picker.statusFs) end
     end
 
-    if not state.active and state.statusText == "Ready" and meta then
+    if not state.active and (state.statusText == "Ready" or state.statusIsAutoSummary) and meta then
         local hasGoldInFiltered = false
+        local filteredUnits = 0
         for _, grp in ipairs(filtered) do
             if grp.isGold then
                 hasGoldInFiltered = true
-                break
+            else
+                filteredUnits = filteredUnits + (tonumber(grp.totalQty) or 0)
             end
         end
         local hasGold = hasGoldInFiltered and (meta.totalGoldCopper or 0) > 0
         local itemGroups = total - (hasGold and 1 or 0)
+        local queuedCount = ((meta.totalItems or 0) > 50 and (meta.totalItems or 0) > (meta.numItems or 0))
+            and ((meta.totalItems or 0) - (meta.numItems or 0))
+            or 0
+        local queuedSuffix = (queuedCount > 0) and string.format(" (+%d queued)", queuedCount) or ""
         if hasGold and itemGroups > 0 then
-            state.statusText = string.format("%d item%s + %s ready",
-                itemGroups, itemGroups == 1 and "" or "s", formatCopperSimple(meta.totalGoldCopper))
+            state.statusText = string.format("%d item%s + %s ready%s",
+                itemGroups, itemGroups == 1 and "" or "s", formatCopperSimple(meta.totalGoldCopper), queuedSuffix)
             state.statusKind = "muted"
+            state.statusIsAutoSummary = true
         elseif hasGold then
-            state.statusText = string.format("%s in %d mail%s ready",
+            state.statusText = string.format("%s in %d mail%s ready%s",
                 formatCopperSimple(meta.totalGoldCopper),
-                meta.goldMails or 1, (meta.goldMails or 1) == 1 and "" or "s")
+                meta.goldMails or 1, (meta.goldMails or 1) == 1 and "" or "s", queuedSuffix)
             state.statusKind = "muted"
+            state.statusIsAutoSummary = true
         elseif itemGroups > 0 then
-            state.statusText = string.format("%d item%s ready (%d units)",
-                itemGroups, itemGroups == 1 and "" or "s", meta.totalUnits or 0)
+            state.statusText = string.format("%d item%s ready (%d units)%s",
+                itemGroups, itemGroups == 1 and "" or "s", filteredUnits, queuedSuffix)
             state.statusKind = "muted"
+            state.statusIsAutoSummary = true
         elseif (meta.codSkipped or 0) > 0 then
-            state.statusText = string.format("%d COD mail skipped", meta.codSkipped)
+            state.statusText = string.format("%d COD mail skipped%s", meta.codSkipped, queuedSuffix)
             state.statusKind = "warning"
+            state.statusIsAutoSummary = true
+        elseif queuedCount > 0 then
+            state.statusText = string.format("Ready%s", queuedSuffix)
+            state.statusKind = "muted"
+            state.statusIsAutoSummary = true
+        else
+            state.statusText = "Ready"
+            state.statusKind = "muted"
+            state.statusIsAutoSummary = true
         end
     end
     MH.UpdateUI()
@@ -3936,7 +3990,6 @@ function MH.RefreshPresetsUI(opts)
 
     -- 1. Mail Recipients Preset Panel (280px wide, right-side docked)
     local panel = MH.presetsPanel
-    local bar = MH.bar
     local hasEntries = (#entries > 0)
     local showPanel = (dockMode == "send" or dockMode == "inbox") and hasEntries
 
@@ -4176,7 +4229,6 @@ function MH.RefreshPresetsUI(opts)
     end
 
     -- 2. Dock Mail Items (Inbox tab) and Mail Recipients cleanly at TOPRIGHT of MailFrame
-    safeHide(bar)
     local picker = MH.itemPickerPanel
     if dockMode == "inbox" and picker and mf then
         if not skipItemPicker and MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
@@ -4225,7 +4277,6 @@ function MH.MountOnMailFrame()
     if not mf or type(_G.CreateFrame) ~= "function" then
         return false, "no_mail_frame"
     end
-    safeHide(MH.bar)
     MH.MountPresetPanels()
     MH.InstallSendMailGuard()
     MH.RefreshPresetsUI()
@@ -4249,13 +4300,16 @@ function MH.OnEvent(self, event, arg1, arg2)
     if hasSecret(event, arg1, arg2) then return end
     if event == "MAIL_SHOW" then
         state.mailOpen = true
+        state.lastInboxHeaderSig = nil
         if not state.active then
             state.statusText = "Ready"
             state.statusKind = "muted"
+            state.statusIsAutoSummary = true
         end
-        MH.MountOnMailFrame()
-        MH.UpdateUI()
-        MH.RefreshPresetsUI()
+        local mounted = MH.MountOnMailFrame()
+        if not mounted then
+            MH.UpdateUI()
+        end
     elseif event == "MAIL_CLOSED"
         or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
             and (arg1 == ((_G.Enum and _G.Enum.PlayerInteractionType and _G.Enum.PlayerInteractionType.MailInfo) or 17)
@@ -4263,12 +4317,12 @@ function MH.OnEvent(self, event, arg1, arg2)
         state.mailOpen = false
         state.refreshPending = false
         state.pickerRefreshQueued = false
+        state.lastInboxHeaderSig = nil
         state.settleSerial = (state.settleSerial or 0) + 1
         clearUnsavedConfirm()
         if state.active then
             MH.Stop("mail_closed")
         end
-        if MH.bar and MH.bar.Hide then MH.bar:Hide() end
         if MH.itemPickerPanel and MH.itemPickerPanel.Hide then MH.itemPickerPanel:Hide() end
         if MH.presetsPanel and MH.presetsPanel.Hide then MH.presetsPanel:Hide() end
         if MH.openMailBtn and MH.openMailBtn.Hide then MH.openMailBtn:Hide() end
@@ -4283,6 +4337,7 @@ function MH.OnEvent(self, event, arg1, arg2)
             if state.clickStepper then
                 state.statusText = "Click Next to continue"
                 state.statusKind = "warning"
+                state.statusIsAutoSummary = false
                 MH.UpdateUI()
             else
                 MH.Step()
@@ -4299,6 +4354,8 @@ function MH.OnEvent(self, event, arg1, arg2)
                     _G.C_Timer.After(0.10, function()
                         state.pickerRefreshQueued = false
                         if state.active or not state.mailOpen then return end
+                        local sig = computeInboxHeaderSig()
+                        if sig ~= nil and sig == state.lastInboxHeaderSig then return end
                         if MH.RefreshItemPickerUI then
                             MH.RefreshItemPickerUI()
                         else
@@ -4310,13 +4367,18 @@ function MH.OnEvent(self, event, arg1, arg2)
                     end)
                 end
             else
-                if MH.RefreshItemPickerUI then
-                    MH.RefreshItemPickerUI()
-                else
-                    MH.UpdateUI()
-                end
-                if not state.active then
-                    MH.RefreshPresetsUI({ skipItemPicker = true })
+                if state.mailOpen and not state.active then
+                    local sig = computeInboxHeaderSig()
+                    if sig == nil or sig ~= state.lastInboxHeaderSig then
+                        if MH.RefreshItemPickerUI then
+                            MH.RefreshItemPickerUI()
+                        else
+                            MH.UpdateUI()
+                        end
+                        if MH.RefreshPresetsUI then
+                            MH.RefreshPresetsUI({ skipItemPicker = true })
+                        end
+                    end
                 end
             end
         end
@@ -4364,12 +4426,18 @@ function MH.OnEvent(self, event, arg1, arg2)
                     _G.C_Timer.After(0.10, function()
                         state.pickerRefreshQueued = false
                         if state.active or not state.mailOpen then return end
-                        if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
+                        local sig = computeInboxHeaderSig()
+                        if (sig == nil or sig ~= state.lastInboxHeaderSig) and MH.RefreshItemPickerUI then
+                            MH.RefreshItemPickerUI()
+                        end
                         MH.UpdateOpenMailButton()
                     end)
                 end
             else
-                if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
+                local sig = computeInboxHeaderSig()
+                if (sig == nil or sig ~= state.lastInboxHeaderSig) and MH.RefreshItemPickerUI then
+                    MH.RefreshItemPickerUI()
+                end
                 MH.UpdateOpenMailButton()
             end
         end

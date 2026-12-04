@@ -5121,8 +5121,7 @@ function ns.SolveRepShoppingList(opts)
 end
 
 -- Builds a Turn-In Shopping List for queued Writs (or all priced Writs in an active Area filter)
-function ns.BuildWritTurnInShoppingList(writRows, writTurnInQueue, opts)
-	ns.BeginEval()
+local function buildWritTurnInShoppingListImpl(writRows, writTurnInQueue, opts)
 	opts = opts or {}
 	writRows = writRows or ns.BuildWritRows(opts)
 	writTurnInQueue = writTurnInQueue or (MerchantMasterDB and MerchantMasterDB.writTurnInQueue) or {}
@@ -5272,8 +5271,15 @@ function ns.BuildWritTurnInShoppingList(writRows, writTurnInQueue, opts)
 		totalRep = totalRep,
 		areaSummary = areaSummary,
 	}
-	ns.EndEval()
 	return turnInOut
+end
+
+function ns.BuildWritTurnInShoppingList(writRows, writTurnInQueue, opts)
+	ns.BeginEval()
+	local ok, res = pcall(buildWritTurnInShoppingListImpl, writRows, writTurnInQueue, opts)
+	ns.EndEval()
+	if not ok then error(res, 0) end
+	return res
 end
 
 ---------------------------------------------------------------------------------------------------

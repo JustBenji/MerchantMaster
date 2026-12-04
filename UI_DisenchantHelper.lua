@@ -32,7 +32,6 @@ local state = {
 	frame = nil,
 	items = {},
 	selected = {},
-	skipped = {},
 	activeIndex = nil,
 	scrollOffset = 0,
 	rows = {},
@@ -44,6 +43,8 @@ local state = {
 	pendingRemovedAt = 0,
 	pendingOpenAfterCombat = false,
 	pendingButtonsRefresh = false,
+	_profButtonsTimerPending = false,
+	_profButtonsDirty = false,
 	profBookBtn = nil,
 	profBookBtns = {},
 	craftWinBtns = {},
@@ -97,14 +98,6 @@ local hookedGlobals = {}
 local hookedFrames = {}
 local registeredEventRegistry = {}
 local EVENT_REGISTRY_OWNER = {}
-local PANEL_BUTTON_KEYS = {
-	"SpellButton1",
-	"SpellButton2",
-	"SpellButtonTop",
-	"SpellButtonBottom",
-	"button1",
-	"button2",
-}
 
 local function pal()
 	local T = ns.Theme
@@ -353,12 +346,9 @@ function DisenchantHelper.ScanBags(opts)
 	end
 	state._lastBagScanSig = table.concat(sigParts, "|")
 
-	-- Prune selections and skipped markers for items no longer in that slot
+	-- Prune selections for items no longer in that slot
 	for k in pairs(state.selected) do
 		if not validKeys[k] then state.selected[k] = nil end
-	end
-	for k in pairs(state.skipped) do
-		if not validKeys[k] then state.skipped[k] = nil end
 	end
 
 	table.sort(items, function(a, b)
@@ -387,7 +377,6 @@ end
 function DisenchantHelper.SelectAll()
 	for _, it in ipairs(state.items) do
 		state.selected[it.key] = true
-		state.skipped[it.key] = nil
 	end
 	local _, _, _, firstIdx = countSelected()
 	state.activeIndex = firstIdx
@@ -404,7 +393,6 @@ function DisenchantHelper.SelectByQuality(quality)
 	for _, it in ipairs(state.items) do
 		if it.quality == quality then
 			state.selected[it.key] = true
-			state.skipped[it.key] = nil
 		else
 			state.selected[it.key] = nil
 		end
@@ -420,7 +408,6 @@ function DisenchantHelper.ToggleKey(key)
 		state.selected[key] = nil
 	else
 		state.selected[key] = true
-		state.skipped[key] = nil
 	end
 	local _, _, _, firstIdx = countSelected()
 	state.activeIndex = firstIdx
@@ -432,7 +419,6 @@ function DisenchantHelper.SkipCurrent()
 	local cur = state.activeIndex and state.items[state.activeIndex] or nil
 	if not cur then return false end
 	state.selected[cur.key] = nil
-	state.skipped[cur.key] = true
 	local _, _, _, firstIdx = countSelected()
 	state.activeIndex = firstIdx
 	if updateUI then updateUI() end
@@ -1358,7 +1344,8 @@ updateUI = function()
 			local o = cur.outcomes and cur.outcomes[idx]
 			if o then
 				local pctStr = ns.FormatDEChancePct and ns.FormatDEChancePct(o.matRate) or tostring(math.floor((o.matRate or 0) * 100 + 0.5))
-				local amtStr = (o.minAmount == o.maxAmount) and (tostring(o.minAmount) .. "x") or (tostring(o.minAmount) .. "-" .. tostring(o.maxAmount) .. "x")
+				local fmtAmt = ns.FormatDEAmount or tostring
+				local amtStr = (o.minAmount == o.maxAmount) and (fmtAmt(o.minAmount) .. "x") or (fmtAmt(o.minAmount) .. "-" .. fmtAmt(o.maxAmount) .. "x")
 				local evVal = o.evNetRounded
 				if state.arcaneSalvager then
 					if o.evAsNetRounded ~= nil then
@@ -1479,7 +1466,9 @@ function DisenchantHelper.Show()
 	state.pendingHideAfterCombat = false
 	applyWindowPosition(f)
 	f:Show()
-	DisenchantHelper.ScanBags()
+	if wasShown then
+		DisenchantHelper.ScanBags()
+	end
 	if not wasShown and ns.Sounds and ns.Sounds.OnHelperOpen then
 		ns.Sounds.OnHelperOpen()
 	end
@@ -1800,31 +1789,6 @@ local function findDisenchantButtonInPanel(profPanel, panelName, spellOffset, nu
 	return nil
 end
 
-local function isPanelEnchanting(profPanel, panelName)
-	if not profPanel then return false end
-	local nameFs = profPanel.professionName
-		or profPanel.ProfessionName
-		or (panelName and _G[panelName .. "ProfessionName"])
-	if nameFs and type(nameFs.GetText) == "function" then
-		local ok, txt = pcall(nameFs.GetText, nameFs)
-		if ok and isEnchantingName(txt) then
-			return true
-		end
-	end
-	for _, key in ipairs(PANEL_BUTTON_KEYS) do
-		local b = profPanel[key]
-		if b and isFrameVisible(b) then
-			if b.spellID ~= nil and not hasSecret(b.spellID) and b.spellID == ENCHANTING_SPELL_ID then
-				return true
-			end
-			if isEnchantingName(getButtonLabelText(b)) then
-				return true
-			end
-		end
-	end
-	return false
-end
-
 local function findEnchantingDisenchantButton(profBookFrame)
 	if not isProfBookVisible(profBookFrame) then return nil, nil end
 	local content = profBookFrame.ProfessionsContentFrame or profBookFrame
@@ -1837,20 +1801,24 @@ local function findEnchantingDisenchantButton(profBookFrame)
 	if type(_G.GetProfessions) == "function" and type(_G.GetProfessionInfo) == "function" then
 		local okP, p1, p2 = pcall(_G.GetProfessions)
 		if okP and not hasSecret(p1, p2) then
-			local primaryIndices = { p1, p2 }
-			for slotIdx = 1, 2 do
-				local profIdx = primaryIndices[slotIdx]
-				if type(profIdx) == "number" and profIdx > 0 then
-					local okI, name, _, _, _, numAbilities, spellOffset, skillLine = pcall(_G.GetProfessionInfo, profIdx)
-					if okI and not hasSecret(name, numAbilities, spellOffset, skillLine) then
-						profApiResolved = true
-						if skillLine == ENCHANTING_SKILL_LINE or isEnchantingName(name) then
-							knowsEnchanting = true
-							local panelName = "PrimaryProfession" .. slotIdx
-							local profPanel = resolvePrimaryPanel(profBookFrame, content, panelName)
-							local found = findDisenchantButtonInPanel(profPanel, panelName, spellOffset, numAbilities)
-							if found then
-								return found, profPanel
+			if p1 == nil and p2 == nil then
+				profApiResolved = true
+			else
+				local primaryIndices = { p1, p2 }
+				for slotIdx = 1, 2 do
+					local profIdx = primaryIndices[slotIdx]
+					if type(profIdx) == "number" and profIdx > 0 then
+						local okI, name, _, _, _, numAbilities, spellOffset, skillLine = pcall(_G.GetProfessionInfo, profIdx)
+						if okI and not hasSecret(name, numAbilities, spellOffset, skillLine) then
+							profApiResolved = true
+							if skillLine == ENCHANTING_SKILL_LINE or isEnchantingName(name) then
+								knowsEnchanting = true
+								local panelName = "PrimaryProfession" .. slotIdx
+								local profPanel = resolvePrimaryPanel(profBookFrame, content, panelName)
+								local found = findDisenchantButtonInPanel(profPanel, panelName, spellOffset, numAbilities)
+								if found then
+									return found, profPanel
+								end
 							end
 						end
 					end
@@ -1868,7 +1836,7 @@ local function findEnchantingDisenchantButton(profBookFrame)
 		local profPanel = resolvePrimaryPanel(profBookFrame, content, panelName)
 		if profPanel and isFrameVisible(profPanel) then
 			local found = findDisenchantButtonInPanel(profPanel, panelName, nil, nil)
-			if found and (knowsEnchanting or isPanelEnchanting(profPanel, panelName) or isDisenchantSpellButton(found, nil, nil, nil)) then
+			if found then
 				return found, profPanel
 			end
 		end
@@ -2848,8 +2816,28 @@ local function hookEventRegistryOnce(eventName, callback)
 	end
 end
 
+local function scheduleProfessionButtonsRefresh()
+	state._profButtonsDirty = true
+	if state._profButtonsTimerPending then return end
+	if _G.C_Timer and type(_G.C_Timer.After) == "function" then
+		state._profButtonsTimerPending = true
+		local ok = pcall(_G.C_Timer.After, 0, function()
+			state._profButtonsTimerPending = false
+			if state._profButtonsDirty then
+				DisenchantHelper.RefreshProfessionButtons()
+			end
+		end)
+		if not ok then
+			state._profButtonsTimerPending = false
+			DisenchantHelper.RefreshProfessionButtons()
+		end
+	else
+		DisenchantHelper.RefreshProfessionButtons()
+	end
+end
+
 local function onBlizzProfessionUpdate()
-	DisenchantHelper.RefreshProfessionButtons()
+	scheduleProfessionButtonsRefresh()
 end
 
 local function installBlizzardHooks()
@@ -2891,6 +2879,7 @@ local function installBlizzardHooks()
 end
 
 function DisenchantHelper.RefreshProfessionButtons()
+	state._profButtonsDirty = false
 	installBlizzardHooks()
 	if isInCombat() then
 		state.pendingButtonsRefresh = true
@@ -2930,7 +2919,8 @@ local function handleIntegrationEvent(_, event, arg1)
 			or (pf and pf.BookPage and not hookedFrames[pf.BookPage])
 			or (cp and cp.CreateButton and not hookedFrames[cp.CreateButton])
 			or (_G.ProfessionsBookFrame and not hookedFrames[_G.ProfessionsBookFrame]) then
-			DisenchantHelper.RefreshProfessionButtons()
+			installBlizzardHooks()
+			scheduleProfessionButtonsRefresh()
 		end
 		return
 	end
@@ -2983,12 +2973,10 @@ local function handleIntegrationEvent(_, event, arg1)
 	if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_LOGIN" or event == "SPELLS_CHANGED" or event == "SKILL_LINES_CHANGED" then
 		syncSettingsFromDB()
 		if state.frame and state.frame:IsShown() then
-			DisenchantHelper.ScanBags()
-		elseif state.frame and updateUI then
-			updateUI()
+			DisenchantHelper.ScanBags({ skipIfUnchanged = true })
 		end
 	end
-	DisenchantHelper.RefreshProfessionButtons()
+	scheduleProfessionButtonsRefresh()
 end
 
 do

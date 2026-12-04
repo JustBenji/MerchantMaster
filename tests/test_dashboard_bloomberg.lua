@@ -1201,4 +1201,234 @@ do
 	viewC2:Hide()
 end
 
+---------------------------------------------------------------------------------------------------
+-- 10. Wave 1 Fixes: IsVisible guard, starBtn no double-invalidation, first-draw lastRenderSig,
+--     WL.GetVersion(), hourly rollover, range sync, lastDashInsights, CreateColor reuse,
+--     dead fillPool removed, PaintCard custom skin, metaPill theme, tooltips
+---------------------------------------------------------------------------------------------------
+do
+	resetState(BASE_NOW)
+	local priceBank, priceMap = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMap)
+	WL.Add({ kind = "recipe", spellID = 12622, itemID = 10504, name = "Green Lens" })
+
+	local hostW1 = CreateFrame("Frame", "MMTestBloombergWave1Host", UIParent)
+	hostW1:SetSize(1440, 820)
+	hostW1:Show()
+	-- (a) First-draw lastRenderSig does NOT self-invalidate from selectedKey == nil -> auto-selected key
+	local snapCalls = 0
+	local origBuildSnap = BModel.BuildSnapshot
+	BModel.BuildSnapshot = function(...)
+		snapCalls = snapCalls + 1
+		return origBuildSnap(...)
+	end
+	local getEntriesCalls = 0
+	local origGetEntries = WL.GetEntries
+	WL.GetEntries = function(...)
+		getEntriesCalls = getEntriesCalls + 1
+		return origGetEntries(...)
+	end
+
+	local viewW1 = BUI.Create(hostW1, {
+		getEconKey = function() return ECON end,
+		getPriceBank = function() return priceBank end,
+		getPlayerName = function() return "Thrall Ironfist" end,
+	})
+	viewW1:Layout(1440, 820)
+	viewW1:Refresh(false)
+	local stW1 = viewW1:GetState()
+	check(snapCalls == 1 and stW1.selectedKey ~= nil and stW1.lastRenderSig ~= nil,
+		"Wave 1 Bloomberg: first draw runs BuildSnapshot once and selects initial stock (snapCalls="
+		.. tostring(snapCalls) .. ")")
+	getEntriesCalls = 0
+	viewW1:Refresh(false)
+	check(snapCalls == 1,
+		"Wave 1 Bloomberg: immediate second Refresh hits lastRenderSig cache (no 'nil' self-invalidation, snapCalls="
+		.. tostring(snapCalls) .. ")")
+	check(getEntriesCalls == 0,
+		"Wave 1 Bloomberg: getWatchlistSig uses WL.GetVersion() without calling WL.GetEntries() (calls="
+		.. tostring(getEntriesCalls) .. ")")
+	WL.GetEntries = origGetEntries
+
+	-- (b) starBtn removes double-invalidation: clicking star triggers viewW1:Refresh ONCE (not twice)
+	local viewRefreshCalls = 0
+	local origViewRefresh = viewW1.Refresh
+	viewW1.Refresh = function(self, ...)
+		viewRefreshCalls = viewRefreshCalls + 1
+		return origViewRefresh(self, ...)
+	end
+	local starBtns = findButtonsIn(viewW1.spotlightPanel, function(b)
+		return b.icon and b.icon.GetTexture and tostring(b.icon:GetTexture() or ""):find("icon_star", 1, true) ~= nil
+	end)
+	local starBtn = starBtns[1]
+	check(starBtn ~= nil, "Wave 1 Bloomberg: located Spotlight starBtn")
+	if starBtn then
+		viewRefreshCalls = 0
+		starBtn:Click("LeftButton")
+		check(viewRefreshCalls == 1,
+			"Wave 1 Bloomberg: clicking starBtn refreshes viewW1 exactly ONCE (got " .. tostring(viewRefreshCalls) .. ")")
+		viewRefreshCalls = 0
+		starBtn:Click("LeftButton")
+		check(viewRefreshCalls == 1,
+			"Wave 1 Bloomberg: second starBtn click refreshes viewW1 exactly ONCE (got " .. tostring(viewRefreshCalls) .. ")")
+	end
+
+	-- (c) IsVisible() vs IsShown() in Watchlist listener & OnCurrencyChanged + OnShow refresh when lastRenderSig == nil
+	local origIsVisible = viewW1.IsVisible
+	viewW1.IsVisible = function() return false end
+	check(viewW1:IsShown() == true and viewW1:IsVisible() == false,
+		"Wave 1 Bloomberg: simulated hidden parent (IsShown=true, IsVisible=false)")
+	viewRefreshCalls = 0
+	WL.Add({ kind = "item", itemID = 4304, name = "Thick Leather" })
+	check(viewRefreshCalls == 0 and stW1.lastRenderSig == nil,
+		"Wave 1 Bloomberg: Watchlist listener invalidates without Refresh while IsVisible()==false")
+
+	viewW1.IsVisible = origIsVisible
+	origViewRefresh(viewW1, false)
+	check(stW1.lastRenderSig ~= nil, "Wave 1 Bloomberg: sig restored before currency test")
+	viewW1.IsVisible = function() return false end
+	viewRefreshCalls = 0
+	if Theme and Theme.SetCurrencySectionConfig then
+		Theme.SetCurrencySectionConfig("global", { unitStyle = "letters" })
+		if Theme.ResetAllCurrencyConfig then Theme.ResetAllCurrencyConfig() end
+	end
+	check(viewRefreshCalls == 0 and stW1.lastRenderSig == nil,
+		"Wave 1 Bloomberg: OnCurrencyChanged clears lastRenderSig without Refresh while IsVisible()==false")
+
+	viewW1.IsVisible = origIsVisible
+	viewW1:Hide()
+	viewRefreshCalls = 0
+	viewW1:Show()
+	check(viewRefreshCalls == 1 and stW1.lastRenderSig ~= nil,
+		"Wave 1 Bloomberg: OnShow refreshes when lastRenderSig == nil (calls=" .. tostring(viewRefreshCalls) .. ")")
+	viewW1.Refresh = origViewRefresh
+
+	-- (d) Hourly rollover in renderSig (floor(nowSecVal / 3600))
+	local sigH0 = stW1.lastRenderSig
+	hostEnv.setFixtureNow(BASE_NOW + 1800)
+	snapCalls = 0
+	viewW1:Refresh(false)
+	check(snapCalls == 0 and stW1.lastRenderSig == sigH0,
+		"Wave 1 Bloomberg: same hour keeps renderSig unchanged")
+	hostEnv.setFixtureNow(BASE_NOW + 3600)
+	viewW1:Refresh(false)
+	check(snapCalls == 1 and stW1.lastRenderSig ~= sigH0,
+		"Wave 1 Bloomberg: +3600s hourly rollover busts renderSig and refreshes")
+	hostEnv.setFixtureNow(BASE_NOW)
+
+	-- (e) Sync MerchantMasterDB.dashboardBriefRange on OnShow & Refresh
+	_G.MerchantMasterDB.dashboardBriefRange = "14d"
+	viewW1:Hide()
+	viewW1:Show()
+	check(stW1.rangeKey == "14d", "Wave 1 Bloomberg: OnShow syncs MerchantMasterDB.dashboardBriefRange ('14d')")
+	_G.MerchantMasterDB.dashboardBriefRange = "30d"
+	viewW1:Refresh(false)
+	check(stW1.rangeKey == "30d", "Wave 1 Bloomberg: Refresh syncs MerchantMasterDB.dashboardBriefRange ('30d')")
+	_G.MerchantMasterDB.dashboardBriefRange = "7d"
+	BModel.BuildSnapshot = origBuildSnap
+
+	-- (f) DashboardBloombergModel lastDashInsights cold-start fallback (typo fix)
+	resetState(BASE_NOW)
+	_G.MerchantMasterDB.ahPrices[ECON] = {}
+	local savedIns = ns.app and ns.app.lastDashInsights
+	if ns.app then
+		ns.app.lastDashInsights = {
+			topCrafts = {
+				{ spellID = 12622, outputItemID = 10504, name = "Green Lens" },
+			},
+		}
+		ns.app.lastDashboardInsights = nil
+	end
+	BModel.InvalidateCache()
+	local fbSnap = BModel.BuildSnapshot(ECON, "7d", "all", nil, BASE_NOW, { priceBank = priceBank })
+	check(fbSnap and fbSnap.stocksByKey and fbSnap.stocksByKey["recipe:12622"] ~= nil,
+		"Wave 1 Bloomberg: lastDashInsights cold-start fallback populates recipe:12622 when Watchlist/Ledger/ahPrices empty")
+	if ns.app then ns.app.lastDashInsights = savedIns end
+
+	-- (g) Reuse 2 CreateColor objects in H.applyVerticalGradient
+	local origCreateColor = _G.CreateColor
+	local ccCalls = 0
+	_G.CreateColor = function(r, g, b, a)
+		ccCalls = ccCalls + 1
+		return {
+			r = r, g = g, b = b, a = a,
+			SetRGBA = function(self, nr, ng, nb, na)
+				self.r, self.g, self.b, self.a = nr, ng, nb, na
+			end,
+		}
+	end
+	local gradCalls = 0
+	local fakeTex = {
+		SetColorTexture = function() end,
+		SetVertexColor = function() end,
+		SetGradient = function() gradCalls = gradCalls + 1 end,
+	}
+	for i = 1, 15 do
+		BUI._H.applyVerticalGradient(fakeTex, { 0.1, 0.2, 0.3, 0.5 }, { 0.4, 0.5, 0.6, 0.9 })
+	end
+	check(gradCalls == 15 and ccCalls == 2,
+		"Wave 1 Bloomberg: applyVerticalGradient reuses 2 CreateColor objects (gradCalls="
+		.. tostring(gradCalls) .. ", ccCalls=" .. tostring(ccCalls) .. ")")
+	_G.CreateColor = origCreateColor
+
+	-- (h) Dead fillPool removed (0 fillPool on stage & spotlight)
+	local ctxW1 = viewW1._ctx
+	check(ctxW1 and ctxW1.stage and ctxW1.stage.fillPool == nil,
+		"Wave 1 Bloomberg: dead stage.fillPool removed")
+	check(ctxW1 and ctxW1.spot and ctxW1.spot.fillPool == nil,
+		"Wave 1 Bloomberg: dead spot.fillPool removed")
+
+	-- (i) PaintCard hides _surface on custom skin & ApplyTheme re-themes metaPill
+	local metaVariantCalls = 0
+	local origSetVar = viewW1.metaPill.SetVariant
+	viewW1.metaPill.SetVariant = function(self, ...)
+		metaVariantCalls = metaVariantCalls + 1
+		return origSetVar(self, ...)
+	end
+	local origSkin = Theme.GetSkin and Theme.GetSkin() or "standard"
+	if Theme.SetSkin then
+		Theme.SetSkin("orgrimmar")
+		viewW1:ApplyTheme()
+		local fPiece = viewW1.stagePanel._surface and viewW1.stagePanel._surface.fill
+			and viewW1.stagePanel._surface.fill.pieces and viewW1.stagePanel._surface.fill.pieces[1]
+		check(fPiece ~= nil and not fPiece:IsShown(), "Wave 1 Bloomberg: PaintCard hides _surface on custom Warcraft skin")
+		check(metaVariantCalls >= 1, "Wave 1 Bloomberg: ApplyTheme re-themes metaPill")
+		Theme.SetSkin("standard")
+		viewW1:ApplyTheme()
+		check(fPiece ~= nil and fPiece:IsShown(), "Wave 1 Bloomberg: PaintCard restores _surface on standard skin")
+		Theme.SetSkin(origSkin)
+	end
+	viewW1.metaPill.SetVariant = origSetVar
+
+	-- (j) Missing tooltips attached on key toggle/action buttons
+	local function verifyBloombergTip(ctrl, label)
+		check(ctrl ~= nil, "Wave 1 Bloomberg: " .. label .. " exists")
+		if not ctrl then return end
+		if _G.GameTooltip then _G.GameTooltip:Hide() end
+		local onEnter = ctrl:GetScript("OnEnter")
+		check(type(onEnter) == "function", "Wave 1 Bloomberg: " .. label .. " has OnEnter tooltip")
+		if onEnter then
+			onEnter(ctrl)
+			check(_G.GameTooltip and _G.GameTooltip:IsShown() and #(_G.GameTooltip._lines or {}) > 0,
+				"Wave 1 Bloomberg: " .. label .. " shows GameTooltip on hover")
+			local onLeave = ctrl:GetScript("OnLeave")
+			if onLeave then onLeave(ctrl) end
+		end
+	end
+	verifyBloombergTip(ctxW1.spot.styleChip, "spot.styleChip")
+	verifyBloombergTip(ctxW1.timing.watchBtn, "timing.watchBtn")
+	verifyBloombergTip(ctxW1.news.filterBtns.costs, "news.filterBtns.costs")
+	verifyBloombergTip(ctxW1.rail.filterBtns[2], "rail.filterBtns[2]")
+	if ctxW1.modeSeg and ctxW1.modeSeg.buttons then
+		verifyBloombergTip(ctxW1.modeSeg.buttons.bloomberg, "modeSeg.bloomberg")
+	end
+	if ctxW1.rangeSeg and ctxW1.rangeSeg.buttons then
+		verifyBloombergTip(ctxW1.rangeSeg.buttons["7d"], "rangeSeg.7d")
+	end
+
+	restoreMarketHooks()
+	viewW1:Hide()
+	hostW1:Hide()
+end
+
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

@@ -1210,6 +1210,65 @@ do
 	ns.InvalidateVendorDiscountCache()
 end
 
+-- 16. Wave 1 regressions: GetTooltipCraftCost (opts={}, unitCraftCost + unitCost fallback) & hoisted SortRows
+do
+	local origRecipesByOutput = ns.RECIPES_BY_OUTPUT
+	local origGetItemCraftOption = ns.GetItemCraftOption
+	local receivedOpts = nil
+	local callCount = 0
+
+	ns.RECIPES_BY_OUTPUT = {
+		[99101] = { { outputItemID = 99101, prof = "alchemy", skill = 1 } },
+		[99102] = { { outputItemID = 99102, prof = "alchemy", skill = 1 } },
+	}
+	ns.GetItemCraftOption = function(id, opts)
+		callCount = callCount + 1
+		receivedOpts = opts
+		if id == 99101 then
+			return { unitCraftCost = 4321.6 }
+		elseif id == 99102 then
+			return { unitCost = 1234.4 }
+		end
+		return nil
+	end
+	ns.InvalidatePriceCache()
+
+	local c1 = ns.GetTooltipCraftCost(99101)
+	check(c1 == 4322 and type(receivedOpts) == "table" and callCount == 1,
+		"GetTooltipCraftCost passes opts={} table and reads opt.unitCraftCost (expected 4322, got " .. tostring(c1) .. ")")
+	local c1Cached = ns.GetTooltipCraftCost(99101)
+	check(c1Cached == 4322 and callCount == 1,
+		"GetTooltipCraftCost memoizes result within same priceCacheEpoch")
+	local c2 = ns.GetTooltipCraftCost(99102)
+	check(c2 == 1234 and callCount == 2,
+		"GetTooltipCraftCost falls back to opt.unitCost when unitCraftCost is nil (expected 1234, got " .. tostring(c2) .. ")")
+	ns.InvalidatePriceCache()
+	local c1AfterInv = ns.GetTooltipCraftCost(99101)
+	check(c1AfterInv == 4322 and callCount == 3,
+		"GetTooltipCraftCost memo clears on InvalidatePriceCache")
+
+	ns.RECIPES_BY_OUTPUT = origRecipesByOutput
+	ns.GetItemCraftOption = origGetItemCraftOption
+	ns.InvalidatePriceCache()
+
+	-- Hoisted ns.SortRows: case-insensitive stringCols with pre-lowercased keys, nil always last, tieCol & numeric sorts
+	local rows = {
+		{ name = "charlie", label = "charlie", val = 20, tie = 2 },
+		{ name = "Alpha", label = "Alpha", val = 10, tie = 1 },
+		{ name = "beta", label = "beta", val = nil, tie = 3 },
+		{ name = "Delta", label = nil, val = 10, tie = 0 },
+	}
+	ns.SortRows(rows, "label", true, "tie", { label = true })
+	check(rows[1].name == "Alpha" and rows[2].name == "beta" and rows[3].name == "charlie" and rows[4].name == "Delta",
+		"Hoisted SortRows sorts stringCols case-insensitively ascending with nil last")
+	ns.SortRows(rows, "label", false, "tie", { label = true })
+	check(rows[1].name == "charlie" and rows[2].name == "beta" and rows[3].name == "Alpha" and rows[4].name == "Delta",
+		"Hoisted SortRows sorts stringCols case-insensitively descending with nil still last")
+	ns.SortRows(rows, "val", true, "tie", { label = true })
+	check(rows[1].name == "Delta" and rows[2].name == "Alpha" and rows[3].name == "charlie" and rows[4].name == "beta",
+		"Hoisted SortRows sorts numeric column ascending using tieCol and keeps nil last")
+end
+
 -- Clean up learner state & restore stubs
 MerchantMasterDB.deObservations = nil
 MerchantMasterDB.deItemMetaCache = nil

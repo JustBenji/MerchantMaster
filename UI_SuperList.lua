@@ -515,9 +515,17 @@ do
         local edges = frameObj and frameObj._mmStripBorder
         if not edges then return end
         local bc = (pal and (pal.border or pal.separator)) or { 0.55, 0.55, 0.60, 0.45 }
+        local r, g, b = bc[1], bc[2], bc[3]
         local alpha = math.min(0.60, math.max(0.24, (bc[4] or 0.45) * 0.75))
+        if frameObj._mmStripBorderPal == pal and frameObj._mmStripBorderR == r
+            and frameObj._mmStripBorderG == g and frameObj._mmStripBorderB == b
+            and frameObj._mmStripBorderA == alpha then
+            return
+        end
+        frameObj._mmStripBorderPal = pal
+        frameObj._mmStripBorderR, frameObj._mmStripBorderG, frameObj._mmStripBorderB, frameObj._mmStripBorderA = r, g, b, alpha
         for _, tex in ipairs(edges) do
-            if tex.SetColorTexture then tex:SetColorTexture(bc[1], bc[2], bc[3], alpha) end
+            if tex.SetColorTexture then tex:SetColorTexture(r, g, b, alpha) end
         end
     end
     uiCache.ensureHeatStripBorder = ensureHeatStripBorder
@@ -983,15 +991,20 @@ local function paintSelection(r)
                 end
             end
         end
+        local sr,sg,sb,sa
         if pal then
             if qty>0 and pal.accentGreen then
-                r.stripe:SetColorTexture(pal.accentGreen[1],pal.accentGreen[2],pal.accentGreen[3],isLight and 0.10 or 0.14)
+                sr,sg,sb,sa=pal.accentGreen[1],pal.accentGreen[2],pal.accentGreen[3],isLight and 0.10 or 0.14
             elseif pal.accentBlue then
-                r.stripe:SetColorTexture(pal.accentBlue[1],pal.accentBlue[2],pal.accentBlue[3],isLight and 0.05 or 0.07)
+                sr,sg,sb,sa=pal.accentBlue[1],pal.accentBlue[2],pal.accentBlue[3],isLight and 0.05 or 0.07
             end
         else
-            if qty>0 then r.stripe:SetColorTexture(0.188,0.820,0.345,0.14)
-            else r.stripe:SetColorTexture(0.00,0.569,1.0,0.07) end
+            if qty>0 then sr,sg,sb,sa=0.188,0.820,0.345,0.14
+            else sr,sg,sb,sa=0.00,0.569,1.0,0.07 end
+        end
+        if sr and (r._stripeR~=sr or r._stripeG~=sg or r._stripeB~=sb or r._stripeA~=sa) then
+            r._stripeR,r._stripeG,r._stripeB,r._stripeA=sr,sg,sb,sa
+            r.stripe:SetColorTexture(sr,sg,sb,sa)
         end
     else
         if r.shiftStepper and r.shiftStepper.Hide then r.shiftStepper:Hide() end
@@ -1001,14 +1014,19 @@ local function paintSelection(r)
                 if c and c.SetShown then c:SetShown(true) end
             end
         end
+        local sr,sg,sb,sa
         if pal then
             if isSel and pal.accentBlue then
-                r.stripe:SetColorTexture(pal.accentBlue[1],pal.accentBlue[2],pal.accentBlue[3],0.16)
+                sr,sg,sb,sa=pal.accentBlue[1],pal.accentBlue[2],pal.accentBlue[3],0.16
             else
-                r.stripe:SetColorTexture(0,0,0,0)
+                sr,sg,sb,sa=0,0,0,0
             end
         else
-            r.stripe:SetColorTexture(0.00,0.569,1.0,isSel and 0.16 or 0)
+            sr,sg,sb,sa=0.00,0.569,1.0,isSel and 0.16 or 0
+        end
+        if r._stripeR~=sr or r._stripeG~=sg or r._stripeB~=sb or r._stripeA~=sa then
+            r._stripeR,r._stripeG,r._stripeB,r._stripeA=sr,sg,sb,sa
+            r.stripe:SetColorTexture(sr,sg,sb,sa)
         end
     end
     if type(r.sep)=='table' then
@@ -1019,7 +1037,11 @@ local function paintSelection(r)
             r.sep:SetPoint('BOTTOMRIGHT',r,'BOTTOMRIGHT',-16,0)
         end
         if pal and type(r.sep.SetColorTexture)=='function' and pal.separator then
-            r.sep:SetColorTexture(pal.separator[1],pal.separator[2],pal.separator[3],(pal.separator[4] or 0.45)*0.45)
+            local er,eg,eb,ea=pal.separator[1],pal.separator[2],pal.separator[3],(pal.separator[4] or 0.45)*0.45
+            if r._sepR~=er or r._sepG~=eg or r._sepB~=eb or r._sepA~=ea then
+                r._sepR,r._sepG,r._sepB,r._sepA=er,eg,eb,ea
+                r.sep:SetColorTexture(er,eg,eb,ea)
+            end
         end
     end
     if r.hl and pal and pal.glassHover and r._hlPal~=pal then
@@ -1689,7 +1711,19 @@ local function cellValues(data)
     v.salesPerDay = formatSalesCell(data.salesPerDay, pal)
     v.turnoverPerDay = uiCache.moneyNoCopperGold(data.turnoverPerDay, false, 'table_recipes')
     local normDm = uiCache.normalizeDemandBadge(dm, dmText)
-    v.demandSort = themeText(normDm) or ''
+    local dmStyled = themeText(normDm) or ''
+    v.demandSort = dmStyled
+    local plainDm = dmStyled:gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):match('^%s*(.-)%s*$') or ''
+    v.demandPlain = plainDm
+    v.demandHasBadge = (plainDm ~= '' and plainDm ~= '-' and plainDm ~= '—' and plainDm ~= 'n/a')
+    local lowDm = plainDm:lower()
+    if lowDm:find('hot',1,true) or lowDm:find('monop',1,true) or lowDm:find('surge',1,true) then
+        v.demandKind = 'hot'
+    elseif lowDm:find('fav',1,true) or lowDm:find('warm',1,true) or lowDm:find('brisk',1,true) or lowDm:find('fast',1,true) then
+        v.demandKind = 'pos'
+    else
+        v.demandKind = 'neutral'
+    end
     v.profit = money(data.profit, true, 'table_recipes', number(data.profit) and ((data.profit > 0 and 1) or (data.profit < 0 and -1) or 0) or nil)
     v.requiredSkill = level
     v.skillupSort = formatSkillupCell(data, pal)
@@ -1969,15 +2003,26 @@ local function paintRowCells(r,values,pal)
         elseif txt=='n/a' then
             color=mutedCol
         elseif key=='demandSort' then
-            color,kind=pillMutedCol,'neutral'
-            local plainDm=(txt or ''):gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):match('^%s*(.-)%s*$') or ''
-            local hasBadge=(plainDm~='' and plainDm~='-' and plainDm~='—' and plainDm~='n/a')
-            local low=plainDm:lower()
-            if low:find('hot',1,true) or low:find('monop',1,true) or low:find('surge',1,true) then
-                color,kind=orangeCol,'hot'
-            elseif low:find('fav',1,true) or low:find('warm',1,true) or low:find('brisk',1,true) or low:find('fast',1,true) then
-                color,kind=greenCol,'pos'
+            local hasBadge=values.demandHasBadge
+            kind=values.demandKind
+            if kind==nil then
+                local plainDm=values.demandPlain
+                if plainDm==nil then
+                    plainDm=(txt or ''):gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):match('^%s*(.-)%s*$') or ''
+                end
+                hasBadge=(plainDm~='' and plainDm~='-' and plainDm~='—' and plainDm~='n/a')
+                local low=plainDm:lower()
+                if low:find('hot',1,true) or low:find('monop',1,true) or low:find('surge',1,true) then
+                    kind='hot'
+                elseif low:find('fav',1,true) or low:find('warm',1,true) or low:find('brisk',1,true) or low:find('fast',1,true) then
+                    kind='pos'
+                else
+                    kind='neutral'
+                end
             end
+            if kind=='hot' then color=orangeCol
+            elseif kind=='pos' then color=greenCol
+            else color=pillMutedCol end
             if cell.heatStrip then
                 local strip=getHeatStripForRow(data)
                 if strip then
@@ -2020,6 +2065,7 @@ local function bindRow(r,data,t)
         r.cellGroup=table.remove(prepared)
         r.cellGroup:SetParent(r); r.cellGroup:SetAllPoints(r); r.cellGroup:Show()
         r.stripe=r.cellGroup.stripe
+        r._stripeR,r._stripeG,r._stripeB,r._stripeA=0,0,0,0
         r.sep=r.cellGroup.sep
         r._sepAnchored=true
         local p=getThemePalette()
@@ -2239,11 +2285,18 @@ local function present(sourceRows, warmTotal)
             if not laidOut then
                 laidOut=true
                 local width=host.parent and host.parent:GetWidth() or view:GetWidth()
-                uiCache.boundWidth=width
-                -- The data-provider swap will refresh the ScrollBox after cells are ready.
-                provider.Layout(width,nil,true)
+                local curRev=(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+                local needsLayout=(uiCache.boundWidth~=width) or (tbl._layoutDirty==true) or (uiCache.boundCurRev~=curRev)
+                if needsLayout then
+                    uiCache.boundWidth=width
+                    uiCache.boundCurRev=curRev
+                    -- The data-provider swap will refresh the ScrollBox after cells are ready.
+                    provider.Layout(width,nil,true)
+                    tbl._layoutDirty=false
+                    tbl.updateHeaders()
+                    laterGuarded(commit); return
+                end
                 tbl.updateHeaders()
-                laterGuarded(commit); return
             end
             if #prepared<target then
                 prepareCells()
@@ -2252,13 +2305,20 @@ local function present(sourceRows, warmTotal)
             local preTarget=math.min(#result,needed)
             if preformattedIdx<preTarget then
                 local started=clockMS()
-                for i=1,4 do
+                local missCount,stepCount=0,0
+                while preformattedIdx<preTarget do
                     preformattedIdx=preformattedIdx+1
+                    stepCount=stepCount+1
                     local row=result[preformattedIdx]
+                    local hadCache=cellValueCache[row]~=nil
                     preformatted[row]=cellValues(row)
-                    if preformattedIdx>=preTarget or clockMS()-started>=0.9 then break end
+                    if not hadCache then missCount=missCount+1 end
+                    if preformattedIdx>=preTarget then break end
+                    if missCount>=4 or stepCount>=32 or clockMS()-started>=0.9 then break end
                 end
-                laterGuarded(commit); return
+                if preformattedIdx<preTarget or missCount>0 or (clockMS()-started)>=0.4 then
+                    laterGuarded(commit); return
+                end
             end
             if not current() then clearInFlight(); return end
             clearInFlight()
@@ -2820,6 +2880,10 @@ function provider.Create(parent,context)
     for i,col in ipairs(MASTER_COLUMNS) do columns[i]=copyColumn(col) end
     tbl=host.createSortableTable(view,-41,'recipes',columns,bindRow,nil,
         {preserveCellColors=true,preparedCells=true}); view.table=tbl
+    if tbl and tbl.emptyFs then
+        tbl.emptyFs:Hide()
+        tbl.emptyFs = nil
+    end
     do
         local emptyParent = tbl.inset or view
         local emptyText = emptyParent:CreateFontString(nil, 'OVERLAY', 'GameFontNormal')
@@ -3488,7 +3552,9 @@ function provider.Create(parent,context)
             end)
         end
     end
-    if T and T.OnModeChanged then
+    if T and T.RegisterWidget then
+        T.RegisterWidget(view, applySuperListTheme)
+    elseif T and T.OnModeChanged then
         T.OnModeChanged(applySuperListTheme)
     end
     if T and T.OnCurrencyChanged then
@@ -5546,8 +5612,12 @@ local function initQuickLook()
                 elseif GameTooltip.SetHyperlink then
                     GameTooltip:SetHyperlink('item:'..tostring(itemID))
                 end
+                if ns.AppendCrateTooltip then
+                    ns.AppendCrateTooltip(GameTooltip,itemID)
+                end
                 if T and T.LiftTooltip then T.LiftTooltip(GameTooltip) end
                 GameTooltip:Show()
+                tooltipOwner,tooltipRow=self,nil
             end
         end)
         titleHover:SetScript('OnLeave',function(self) leaveTooltip(self) end)
@@ -10569,6 +10639,10 @@ do
         S.tbl = S.host.createSortableTable(v, -111, spec.tabKey, columns, H.bindRow, nil,
             {preserveCellColors=true, preparedCells=true})
         v.table = S.tbl
+        if S.tbl and S.tbl.emptyFs then
+            S.tbl.emptyFs:Hide()
+            S.tbl.emptyFs = nil
+        end
         S.tbl.headerBtnsByKey = {}
         for i, col in ipairs(S.tbl.columns) do
             S.tbl.headerBtnsByKey[col.key] = S.tbl.headerBtns[i]
@@ -11460,11 +11534,15 @@ do
             end
             local nameCell = cellsByKey and cellsByKey.name
             if nameCell and nameCell.fs then
-                nameCell.fs:ClearAllPoints()
-                nameCell.fs:SetPoint('LEFT', nameCell.icon and 22 or 3, 0)
                 if not hidAny then
+                    r._nameFsShifted = true
+                    nameCell.fs:ClearAllPoints()
+                    nameCell.fs:SetPoint('LEFT', nameCell.icon and 22 or 3, 0)
                     nameCell.fs:SetPoint('RIGHT', stepper, 'LEFT', -4, 0)
-                else
+                elseif r._nameFsShifted then
+                    r._nameFsShifted = false
+                    nameCell.fs:ClearAllPoints()
+                    nameCell.fs:SetPoint('LEFT', nameCell.icon and 22 or 3, 0)
                     nameCell.fs:SetPoint('RIGHT', -3, 0)
                 end
             end
@@ -11479,16 +11557,19 @@ do
                     end
                 end
             end
-            local nameCell = cellsByKey and cellsByKey.name
-            if nameCell and nameCell.fs then
-                nameCell.fs:ClearAllPoints()
-                nameCell.fs:SetPoint('LEFT', nameCell.icon and 22 or 3, 0)
-                nameCell.fs:SetPoint('RIGHT', -3, 0)
+            if r._nameFsShifted then
+                r._nameFsShifted = false
+                local nameCell = cellsByKey and cellsByKey.name
+                if nameCell and nameCell.fs then
+                    nameCell.fs:ClearAllPoints()
+                    nameCell.fs:SetPoint('LEFT', nameCell.icon and 22 or 3, 0)
+                    nameCell.fs:SetPoint('RIGHT', -3, 0)
+                end
             end
         end
     end
 
-    function H.paintRowSep(r)
+    function H.paintRowSep(r, force)
         if not r then return end
         local pal = getThemePalette()
         if r.sep then
@@ -11501,41 +11582,57 @@ do
             end
             if type(r.sep.SetColorTexture) == 'function' then
                 local sep = pal and pal.separator
+                local er, eg, eb, ea
                 if sep then
-                    r.sep:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.45) * 0.45)
+                    er, eg, eb, ea = sep[1], sep[2], sep[3], (sep[4] or 0.45) * 0.45
                 else
-                    r.sep:SetColorTexture(0.5, 0.5, 0.54, 0.18)
+                    er, eg, eb, ea = 0.5, 0.5, 0.54, 0.18
+                end
+                if force or r._sepR ~= er or r._sepG ~= eg or r._sepB ~= eb or r._sepA ~= ea then
+                    r._sepR, r._sepG, r._sepB, r._sepA = er, eg, eb, ea
+                    r.sep:SetColorTexture(er, eg, eb, ea)
                 end
             end
         end
     end
 
-    function H.paintRowSelection(r)
+    function H.paintRowSelection(r, animate)
         if not r then return end
         local sel = r.data and S.selectedKey ~= nil and r.data.key == S.selectedKey
         if r.selectTex then
             if sel then
                 local pal = getThemePalette()
-                local c = (pal and pal.rowSelect) or { 0.25, 0.55, 1, 0.18 }
-                r.selectTex:SetColorTexture(c[1], c[2], c[3], c[4] or 0.18)
-                if not r._selShown then
-                    r._selShown = true
-                    if r.selectTex.SetAlpha then r.selectTex:SetAlpha(0) end
-                    uiCache.fadeTextureAlpha(r.selectTex, 1, 0.09, false)
+                if r._selPal ~= pal then
+                    r._selPal = pal
+                    local c = (pal and pal.rowSelect) or { 0.25, 0.55, 1, 0.18 }
+                    r.selectTex:SetColorTexture(c[1], c[2], c[3], c[4] or 0.18)
+                end
+                if animate then
+                    if not r._selShown then
+                        r._selShown = true
+                        if r.selectTex.SetAlpha then r.selectTex:SetAlpha(0) end
+                        uiCache.fadeTextureAlpha(r.selectTex, 1, 0.09, false)
+                    else
+                        r.selectTex:Show()
+                    end
                 else
+                    uiCache.stopFade(r.selectTex)
+                    r._selShown = true
+                    if r.selectTex.SetAlpha then r.selectTex:SetAlpha(1) end
                     r.selectTex:Show()
                 end
             else
-                if r._selShown then
+                if animate and r._selShown then
                     r._selShown = false
                     uiCache.fadeTextureAlpha(r.selectTex, 0, 0.085, true)
                 else
+                    r._selShown = false
                     uiCache.stopFade(r.selectTex)
                     r.selectTex:Hide()
                 end
             end
         end
-        H.paintRowSep(r)
+        H.paintRowSep(r, false)
     end
 
     function H.showRowTooltip(owner, data)
@@ -11661,7 +11758,7 @@ do
                 if button == 'LeftButton' then
                     S.selectedKey = data.key
                     if S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame then
-                        S.tbl.scrollBox:ForEachFrame(H.paintRowSelection)
+                        S.tbl.scrollBox:ForEachFrame(function(fr) H.paintRowSelection(fr, true) end)
                     end
                     if S.host and S.host.openQuickLook then
                         S.host.openQuickLook('item', data, { owner = row, toggle = true })
@@ -11695,6 +11792,9 @@ do
         if not r then return end
         if not r.cellGroup then
             if S.host and S.host.applyRowHighlight then S.host.applyRowHighlight(r) end
+            if r.stripe and r.stripe.SetColorTexture then
+                r.stripe:SetColorTexture(0, 0, 0, 0)
+            end
             if r.sep and type(r.sep.ClearAllPoints) == 'function' and type(r.sep.SetPoint) == 'function' then
                 r._sepAnchored = true
                 r.sep:ClearAllPoints()
@@ -11703,17 +11803,23 @@ do
                 if r.sep.SetHeight then r.sep:SetHeight(1) end
             end
             if ns.Theme and ns.Theme.RegisterWidget then
-                ns.Theme.RegisterWidget(r, function() H.paintRowSep(r) end)
+                ns.Theme.RegisterWidget(r, function() H.paintRowSep(r, true) end)
             end
-            H.paintRowSep(r)
+            H.paintRowSep(r, true)
             if #S.prepared == 0 then
                 S.prepared[#S.prepared + 1] = H.prepareCells()
             end
             r.cellGroup = table.remove(S.prepared)
+            for _, cell in ipairs(r.cellGroup.cells) do
+                cell:SetParent(r)
+                cell._ownerRow = r
+                cell:Hide()
+            end
             r.cells = r.cellGroup.cells
-        end
-        if r.stripe and r.stripe.SetColorTexture then
-            r.stripe:SetColorTexture(0, 0, 0, 0)
+            r._boundColSig = nil
+            r._boundColEpoch = nil
+            r._layoutEpoch = nil
+            r._boundRowH = nil
         end
         if not r.selectTex then
             r.selectTex = r:CreateTexture(nil, 'BACKGROUND', nil, 2)
@@ -11727,67 +11833,107 @@ do
         local t = S.tbl
         local pal = getThemePalette()
         local rowH = (t and t.rowHeight) or (S.host and S.host.rowHeight) or 22
-        local active = {}
+        local cols = t and t.columns or nil
+        local colSig = S.appliedColSig or S.colEpoch
+        local colsChanged = (r._boundColSig ~= colSig) or (r._boundColEpoch ~= S.colEpoch)
         local activeCells = r._activeCells
         if not activeCells then activeCells = {}; r._activeCells = activeCells end
-        for k in pairs(activeCells) do activeCells[k] = nil end
-        local vals = data and H.formatCellValues(data, pal) or nil
-        if t then
-            for i, col in ipairs(t.columns or {}) do
-                local cell = r.cellGroup.cellsByKey[col.key]
+        if colsChanged then
+            local active = {}
+            for k in pairs(activeCells) do activeCells[k] = nil end
+            if cols then
+                for i = 1, #cols do
+                    local cell = r.cellGroup.cellsByKey[cols[i].key]
+                    if cell then
+                        active[cell] = true
+                        activeCells[i] = cell
+                        cell._ownerRow = r
+                        cell:Show()
+                    end
+                end
+            end
+            for _, cell in ipairs(r.cellGroup.cells) do
+                if not active[cell] then
+                    cell._ownerRow = nil
+                    cell:Hide()
+                    if cell.icon then
+                        cell.icon:Hide()
+                        cell._iconShown = false
+                    end
+                    if cell._heatStripBound and cell.heatStrip then
+                        cell.heatStrip:Clear()
+                        cell._heatStripBound = false
+                    end
+                end
+            end
+            r.cells = activeCells
+            r._boundColSig = colSig
+            r._boundColEpoch = S.colEpoch
+            r._layoutEpoch = nil
+        end
+        local layoutEpoch = t and t._layoutEpoch
+        if cols and (colsChanged or r._layoutEpoch ~= layoutEpoch or r._boundRowH ~= rowH) then
+            local colX = t.colX
+            for i = 1, #cols do
+                local cell = activeCells[i]
                 if cell then
-                    active[cell] = true
-                    activeCells[i] = cell
-                    cell:SetParent(r)
-                    cell._ownerRow = r
+                    local col = cols[i]
                     cell:ClearAllPoints()
-                    cell:SetPoint('LEFT', r, 'LEFT', t.colX[i] or 4, 0)
-                    cell:SetSize(col.width, rowH)
-                    cell:Show()
-                    if data and vals then
-                        if cell.fs then
-                            if cell.fs.SetJustifyV then cell.fs:SetJustifyV('MIDDLE') end
-                            local cellTxt = vals[col.key] or '-'
-                            if cellTxt == '-' then
-                                local c = (pal and pal.textMuted) or C.FALLBACK.muted
-                                cell.fs:SetTextColor(c[1], c[2], c[3], 1)
-                            elseif col.key == 'name' then
-                                local c = (pal and pal.text) or C.FALLBACK.text
-                                cell.fs:SetTextColor(c[1], c[2], c[3], 1)
-                            elseif col.key == 'categoryLabel' or col.key == 'sourceLabel' then
-                                local c = (pal and pal.textSecondary) or C.FALLBACK.secondary
-                                cell.fs:SetTextColor(c[1], c[2], c[3], 1)
-                            else
-                                local c = (pal and pal.text) or C.FALLBACK.text
-                                cell.fs:SetTextColor(c[1], c[2], c[3], 1)
-                            end
+                    cell:SetPoint('LEFT', r, 'LEFT', (colX and colX[i]) or 4, 0)
+                    cell:SetWidth(col.width)
+                    cell:SetHeight(rowH)
+                end
+            end
+            r._layoutEpoch = layoutEpoch
+            r._boundRowH = rowH
+        end
+        local vals = data and H.formatCellValues(data, pal) or nil
+        if cols and data and vals then
+            local textCol = (pal and pal.text) or C.FALLBACK.text
+            local mutedCol = (pal and pal.textMuted) or C.FALLBACK.muted
+            local secCol = (pal and pal.textSecondary) or C.FALLBACK.secondary
+            for i = 1, #cols do
+                local col = cols[i]
+                local cell = activeCells[i]
+                if cell then
+                    if cell.fs then
+                        local cellTxt = vals[col.key] or '-'
+                        local c
+                        if cellTxt == '-' then
+                            c = mutedCol
+                        elseif col.key == 'categoryLabel' or col.key == 'sourceLabel' then
+                            c = secCol
+                        else
+                            c = textCol
+                        end
+                        if cell._textColor ~= c then
+                            cell._textColor = c
+                            cell.fs:SetTextColor(c[1], c[2], c[3], 1)
+                        end
+                        if cell._lastText ~= cellTxt then
+                            cell._lastText = cellTxt
                             cell.fs:SetText(cellTxt)
                         end
-                        if cell.icon then
-                            cell.icon:SetTexture(data.icon or ns.QUESTION_ICON)
+                    end
+                    if cell.icon then
+                        local ico = data.icon or ns.QUESTION_ICON
+                        if cell._icon ~= ico then
+                            cell._icon = ico
+                            cell.icon:SetTexture(ico)
+                        end
+                        if not cell._iconShown then
+                            cell._iconShown = true
                             cell.icon:Show()
                         end
-                        if cell.heatStrip then
-                            local strip = H.getHeatStripForRow(data)
-                            uiCache.applyDemandHeatLayout(cell, cell.heatStrip, strip, vals.demandHasBadge == true, col.width, pal, 3, currentLocalHour())
-                        end
+                    end
+                    if cell.heatStrip then
+                        local strip = H.getHeatStripForRow(data)
+                        uiCache.applyDemandHeatLayout(cell, cell.heatStrip, strip, vals.demandHasBadge == true, col.width, pal, 3, currentLocalHour())
                     end
                 end
             end
         end
-        r.cells = activeCells
-        for _, cell in ipairs(r.cellGroup.cells) do
-            if not active[cell] then
-                cell._ownerRow = nil
-                cell:Hide()
-                if cell.icon then cell.icon:Hide() end
-                if cell._heatStripBound and cell.heatStrip then
-                    cell.heatStrip:Clear()
-                    cell._heatStripBound = false
-                end
-            end
-        end
-        H.paintRowSelection(r)
+        H.paintRowSelection(r, false)
         H.paintRowShiftUI(r, pal)
         if not r._aiHooked then
             r._aiHooked = true
@@ -11814,7 +11960,7 @@ do
                 if button == 'LeftButton' then
                     S.selectedKey = self.data.key
                     if S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame then
-                        S.tbl.scrollBox:ForEachFrame(H.paintRowSelection)
+                        S.tbl.scrollBox:ForEachFrame(function(fr) H.paintRowSelection(fr, true) end)
                     end
                     if S.host and S.host.openQuickLook then
                         S.host.openQuickLook('item', self.data, { owner = self, toggle = true })
@@ -12242,7 +12388,7 @@ do
         end
     end
 
-    function H.bindFilteredRows(filtered, totalCount, sig, fKey)
+    function H.bindFilteredRows(filtered, totalCount, sig, fKey, warmTotal)
         local t = S.tbl
         local v = S.view
         if not (t and v) then return end
@@ -12278,76 +12424,33 @@ do
                 aiProvider.RepaintVisible()
             end
         end
-        if v.summary then
+        if v.summary and not warmTotal then
             v.summary:SetText(string.format('%d / %d items', #filtered, tonumber(totalCount or #filtered) or 0))
         end
         if v.emptyText then
-            v.emptyText:SetShown(#filtered == 0)
+            local isEmpty = (#filtered == 0) and (not warmTotal or S.earlyAuthoritative == true)
+            if isEmpty and v.emptyText.SetText then
+                local equipOn = ns.AllItemsModel and ns.AllItemsModel.IsEquipmentIncluded and ns.AllItemsModel.IsEquipmentIncluded() or false
+                if not equipOn then
+                    v.emptyText:SetText('No catalog items match the active profession, type, or search filters.\nEquipment: Off (~13k items hidden) — toggle Equipment: On above to include weapons & armor.')
+                else
+                    v.emptyText:SetText('No catalog items match the active profession, type, or search filters.')
+                end
+            end
+            v.emptyText:SetShown(isEmpty)
         end
     end
 
     function H.createFilterSortJob(dataRows, filters, sort, yieldBudget)
-        local sortWorkspace = { values = {}, names = {}, keys = {}, keepEntries = true }
-        local isNumeric = C.NUMERIC_KEYS[sort.key or 'turnoverPerDay'] == true
-        local ascending = sort.ascending == true
-        local function before(a, b)
-            local av, bv = sortWorkspace.values[a], sortWorkspace.values[b]
-            if isNumeric then
-                if av == false and bv ~= false then return false end
-                if av ~= false and bv == false then return true end
-                if av ~= false and av ~= bv then
-                    if ascending then return av < bv else return av > bv end
-                end
-            else
-                if av ~= bv then
-                    if ascending then return av < bv else return av > bv end
-                end
-            end
-            local an, bn = sortWorkspace.names[a], sortWorkspace.names[b]
-            if an ~= bn then return an < bn end
-            return (sortWorkspace.keys[a] or 0) < (sortWorkspace.keys[b] or 0)
-        end
+        local sortWorkspace = { values = {}, names = {}, keys = {} }
         return coroutine.create(function()
             local aiModel = ns.AllItemsModel
             if not (aiModel and aiModel.FilterSort) then return {} end
-            local runs = {}
-            for first = 1, #dataRows, 96 do
-                local block = {}
-                for i = first, math.min(first + 95, #dataRows) do
-                    if i > first and (i - first) % 24 == 0 then yieldBudget() end
-                    block[#block + 1] = dataRows[i]
-                end
-                yieldBudget()
-                runs[#runs + 1] = aiModel.FilterSort(block, filters, sort, sortWorkspace)
-                yieldBudget()
-            end
-            while #runs > 1 do
-                local nextRuns = {}
-                for i = 1, #runs, 2 do
-                    local a, b = runs[i], runs[i + 1]
-                    if not b then
-                        nextRuns[#nextRuns + 1] = a
-                    else
-                        local merged, ai, bi = {}, 1, 1
-                        while ai <= #a or bi <= #b do
-                            if bi > #b or (ai <= #a and before(a[ai], b[bi])) then
-                                merged[#merged + 1] = a[ai]; ai = ai + 1
-                            else
-                                merged[#merged + 1] = b[bi]; bi = bi + 1
-                            end
-                            if (#merged) % 24 == 0 then yieldBudget() end
-                        end
-                        nextRuns[#nextRuns + 1] = merged
-                    end
-                    yieldBudget()
-                end
-                runs = nextRuns
-            end
-            return runs[1] or {}
+            return aiModel.FilterSort(dataRows, filters, sort, sortWorkspace, yieldBudget)
         end)
     end
 
-    function H.present(rows, totalCount, sig, fKey, col)
+    function H.present(rows, totalCount, sig, fKey, col, warmTotal)
         local t = S.tbl
         local v = S.view
         if not (t and v) then return end
@@ -12362,25 +12465,47 @@ do
         local mySeq = S.presentSeq
         local token = S.generation
         local presentMetaEpoch = S.metaEpoch
-        local useSync = (#dataRows <= 250) or not (C_Timer and C_Timer.After) or (S.evaluation and S.evaluation.defer == false)
-        if useSync then
-            S.inFlightPresent = nil
-            local filtered = ns.AllItemsModel.FilterSort(dataRows, filters, sort, S.sortWorkspace)
+        local canDefer = (C_Timer and C_Timer.After) and not (S.evaluation and S.evaluation.defer == false)
+        local useSync = (not canDefer) or (not warmTotal and #dataRows <= 250)
+        local function finishPresent(filtered)
+            if warmTotal then
+                S.earlyPresentedFilterKey = fKey
+                S.earlyBoundResult = filtered
+                S.earlyCountShown = #filtered
+                S.earlyTier1Done = #dataRows
+                S.earlyWarmTotal = warmTotal
+                H.bindFilteredRows(filtered, warmTotal, sig, fKey, warmTotal)
+                if v.summary then
+                    local doneNow = (S.buildState and #(S.buildState.rows or {})) or #dataRows
+                    v.summary:SetText(string.format('%d / %d items (warming %d/%d)', #filtered, warmTotal, doneNow, warmTotal))
+                end
+                H.styleHeaders()
+                return
+            end
             S.retainedResult = filtered
             S.retainedDatasetSig = sig
             S.retainedFilterKey = fKey
             S.retainedMetaEpoch = presentMetaEpoch
             S.filterLRU:put(uiCache.makeLRUKey(sig, presentMetaEpoch, fKey), filtered, { ownSens = (col == 'ownedQty') })
+            S.earlyPresentedFilterKey = nil
+            S.earlyBoundResult = nil
+            S.earlyCountShown = nil
             H.bindFilteredRows(filtered, totalCount or #dataRows, sig, fKey)
             H.styleHeaders()
+        end
+        if useSync then
+            S.inFlightPresent = nil
+            local filtered = ns.AllItemsModel.FilterSort(dataRows, filters, sort, S.sortWorkspace)
+            finishPresent(filtered)
             return
         end
         S.inFlightPresent = {
             seq = mySeq, sig = sig, metaEpoch = presentMetaEpoch,
-            fKey = fKey, dataRows = dataRows,
+            fKey = fKey, dataRows = dataRows, warmTotal = warmTotal,
         }
         local function isCurrent()
             return mySeq == S.presentSeq and token == S.generation and H.active() and S.signature == sig
+                and not (warmTotal and S.buildState and S.buildState.completed and S.rows and dataRows ~= S.rows)
         end
         local function clearInFlight()
             if S.inFlightPresent and S.inFlightPresent.seq == mySeq then
@@ -12401,7 +12526,11 @@ do
                 local rawH = t.scrollBox and t.scrollBox.GetHeight and t.scrollBox:GetHeight()
                 local boxH = (type(rawH) == 'number' and rawH > 0) and rawH or 400
                 local needed = math.max(18, math.ceil(boxH / rowH) + 4)
-                local target = math.min(#filtered, needed)
+                local existing = 0
+                if t.scrollBox and t.scrollBox.ForEachFrame then
+                    t.scrollBox:ForEachFrame(function(fr) if fr.cellGroup then existing = existing + 1 end end)
+                end
+                local target = math.max(0, math.min(#filtered, needed) - existing)
                 if #S.prepared < target then
                     local started = clockMS()
                     for _ = 1, 2 do
@@ -12424,13 +12553,7 @@ do
                 end
                 if not isCurrent() then clearInFlight(); return end
                 clearInFlight()
-                S.retainedResult = filtered
-                S.retainedDatasetSig = sig
-                S.retainedFilterKey = fKey
-                S.retainedMetaEpoch = presentMetaEpoch
-                S.filterLRU:put(uiCache.makeLRUKey(sig, presentMetaEpoch, fKey), filtered, { ownSens = (col == 'ownedQty') })
-                H.bindFilteredRows(filtered, totalCount or #dataRows, sig, fKey)
-                H.styleHeaders()
+                finishPresent(filtered)
             end
             H.laterGuarded(commit)
         end
@@ -12449,15 +12572,12 @@ do
         H.laterGuarded(runStep)
     end
 
-    function H.makeForegroundHandlers(token, seq, sig, fKey, col)
-        local function isCurr()
-            return S.presentSeq == seq and token == S.generation
-        end
+    function H.makeForegroundHandlers(token, sig)
         local function onProgress(partialRows, done, total)
-            if not isCurr() then return end
+            if token ~= S.generation then return end
             S.rows = partialRows
             if S.view and S.view.summary and H.active() then
-                if S.earlyPresentedFilterKey == fKey and S.earlyCountShown ~= nil then
+                if S.earlyPresentedFilterKey ~= nil and S.earlyCountShown ~= nil then
                     S.view.summary:SetText(string.format('%d / %d items (warming %d/%d)', S.earlyCountShown, total or 0, done or 0, total or 0))
                 else
                     S.view.summary:SetText(string.format('Loading items: %d / %d', done or #(partialRows or {}), total or 0))
@@ -12465,35 +12585,30 @@ do
             end
         end
         local function onTierReady(partialRows, done, total)
-            if not isCurr() or not H.active() then return end
+            if token ~= S.generation or not H.active() then return end
             local copy = {}
             for i = 1, #(partialRows or {}) do copy[i] = partialRows[i] end
             S.rows = copy
             local curCol, curAsc = H.resolveSort()
             local curFKey = H.buildFilterKey(S.latest, curCol, curAsc)
-            local filters = H.filtersFromDB()
-            local filtered = ns.AllItemsModel.FilterSort(copy, filters, { key = curCol, ascending = curAsc }, S.sortWorkspace)
-            S.earlyPresentedFilterKey = curFKey
-            S.earlyBoundResult = filtered
-            S.earlyCountShown = #filtered
+            S.earlyPresentedFilterKey = nil
+            S.earlyBoundResult = nil
+            S.earlyCountShown = nil
             S.earlyTier1Done = done
             S.earlyWarmTotal = total
             S.earlyAuthoritative = S.buildState and S.buildState.tier1Authoritative == true
-            H.bindFilteredRows(filtered, total or #copy, sig, curFKey)
-            if S.view and S.view.summary then
-                S.view.summary:SetText(string.format('%d / %d items (warming %d/%d)', #filtered, total or 0, done or #copy, total or 0))
-            end
-            H.styleHeaders()
+            H.present(copy, total or #copy, sig or S.signature, curFKey, curCol, total or #copy)
         end
         local function onComplete(rows)
             if token ~= S.generation then return end
+            S.presentSeq = S.presentSeq + 1
+            S.inFlightPresent = nil
             S.cancelBuild = nil
             S.rows = rows
-            if S.presentSeq ~= seq then
+            S.cellCacheEpoch = S.cellCacheEpoch + 1
+            if not H.active() then
                 return
             end
-            S.inFlightPresent = nil
-            S.cellCacheEpoch = S.cellCacheEpoch + 1
             local curCol, curAsc = H.resolveSort()
             local curFKey = H.buildFilterKey(S.latest, curCol, curAsc)
             if not S.metaDirty and not S.metaTargets and not next(S.itemChanges)
@@ -12501,6 +12616,7 @@ do
                 local earlyResult = S.earlyBoundResult
                 S.earlyPresentedFilterKey = nil
                 S.earlyBoundResult = nil
+                S.earlyCountShown = nil
                 S.retainedResult = earlyResult
                 S.retainedDatasetSig = S.signature
                 S.retainedFilterKey = curFKey
@@ -12519,6 +12635,7 @@ do
             end
             S.earlyPresentedFilterKey = nil
             S.earlyBoundResult = nil
+            S.earlyCountShown = nil
             H.present(rows, #rows, S.signature, curFKey, curCol)
         end
         return onProgress, onComplete, onTierReady
@@ -12577,7 +12694,7 @@ do
         uiCache.syncHoverTints()
         aiProvider.RepaintVisible()
         if S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame then
-            S.tbl.scrollBox:ForEachFrame(H.paintRowSep)
+            S.tbl.scrollBox:ForEachFrame(function(r) H.paintRowSep(r, true) end)
         end
     end
 
@@ -12594,6 +12711,8 @@ do
             end
             if S.shiftActive and v.shiftBadge then
                 v.summary:SetPoint('RIGHT', v.shiftBadge, 'LEFT', -8, 0)
+            elseif v.equipmentToggleBtn then
+                v.summary:SetPoint('RIGHT', v.equipmentToggleBtn, 'LEFT', -8, 0)
             elseif v.filtersButton then
                 v.summary:SetPoint('RIGHT', v.filtersButton, 'LEFT', -8, 0)
             elseif v.resetButton then
@@ -12604,7 +12723,7 @@ do
                 vw = S.host.parent:GetWidth() or vw
             end
             if vw >= 400 and v.summary.SetShown then
-                v.summary:SetShown((vw - 168 - (286 + (S.shiftActive and 110 or 0))) >= 64)
+                v.summary:SetShown((vw - 168 - (400 + (S.shiftActive and 110 or 0))) >= 64)
             end
         end
     end
@@ -13335,7 +13454,7 @@ do
             local priority = H.buildPriority(ctx, col)
             local prioChanged = S.buildState.priorityKey ~= priority.key
             if S.evaluation then S.evaluation.priority = priority end
-            local onProgress, onComplete, onTierReady = H.makeForegroundHandlers(S.generation, S.presentSeq, sig, fKey, col)
+            local onProgress, onComplete, onTierReady = H.makeForegroundHandlers(S.generation, sig)
             if wasBackground or not S.buildState.onProgress or not S.buildState.onTierReady then
                 if ns.AllItemsModel.Attach then
                     ns.AllItemsModel.Attach(S.buildState, false, priority, onProgress, onComplete, onTierReady)
@@ -13354,7 +13473,7 @@ do
                 S.earlyCountShown = nil
             end
             if S.earlyPresentedFilterKey == fKey and S.earlyBoundResult then
-                H.bindFilteredRows(S.earlyBoundResult, #(S.buildState.order or {}), sig, fKey)
+                H.bindFilteredRows(S.earlyBoundResult, #(S.buildState.order or {}), sig, fKey, S.earlyWarmTotal or #(S.buildState.order or {}))
                 if S.view.summary then
                     S.view.summary:SetText(string.format('%d / %d items (warming %d/%d)',
                         S.earlyCountShown or #S.earlyBoundResult,
@@ -13377,13 +13496,12 @@ do
         end
 
         S.presentSeq = S.presentSeq + 1
-        local seq = S.presentSeq
         local priority = H.buildPriority(ctx, col)
         if S.evaluation then
             S.evaluation.background = false
             S.evaluation.priority = priority
         end
-        local onProgress, onComplete, onTierReady = H.makeForegroundHandlers(S.generation, seq, sig, fKey, col)
+        local onProgress, onComplete, onTierReady = H.makeForegroundHandlers(S.generation, sig)
         local cancel, state = ns.AllItemsModel.Start(S.evaluation, onProgress, onComplete, S.buildState, onTierReady)
         S.cancelBuild, S.buildState = cancel, state
         if state and state.completed and state.rows then
@@ -13452,6 +13570,10 @@ do
             preparedCells = true,
         })
         v.table = S.tbl
+        if S.tbl and S.tbl.emptyFs then
+            S.tbl.emptyFs:Hide()
+            S.tbl.emptyFs = nil
+        end
         S.tbl.headerBtnsByKey = {}
         for i, col in ipairs(S.tbl.columns) do
             S.tbl.headerBtnsByKey[col.key] = S.tbl.headerBtns[i]

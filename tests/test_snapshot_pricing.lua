@@ -3009,6 +3009,165 @@ do
 	ns.snapshotRaw = savedRaw
 end
 
+-- 33. Wave 1 regressions: negative tzOffsetMin, base32 negative-sign guard, parseHeat24Entry validation,
+--     out-of-order META/MACRO preservation, econKey casing normalization/dedup, heat7x24OverlayCache,
+--     reverse LATEST chunk scan & GetAllAuctionHousesForItem epoch caching
+;(function()
+	local savedRaw = ns.snapshotRaw
+	local savedParsed = ns.snapshotParsed
+	local savedHeatmap = ns.snapshotHeatmapCache
+	local savedAhSnaps = db.ahSnapshots
+	local savedAhPrices = db.ahPrices
+	ns.snapshotRaw = {}
+	ns.snapshotParsed = {}
+	ns.snapshotHeatmapCache = {}
+	db.ahSnapshots = {}
+	db.ahPrices = {}
+	ns.InvalidatePriceCache()
+
+	-- 33a. Negative tzOffsetMin (US Eastern -300, US Pacific -480) must NOT drop META packet
+	local usUpdatedAt = 1795600000
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", "Normal-Horde",
+		string.format([[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=2,heatmapCount=1,tz="america/new_york",tzOffsetMin=-300}]], usUpdatedAt))
+	local rawUS = ns.snapshotRaw["Normal-Horde"]
+	check(rawUS ~= nil and rawUS.meta ~= nil and rawUS.meta.updatedAt == usUpdatedAt
+		and rawUS.meta.tzOffsetMin == -300 and rawUS.meta.tz == "america/new_york",
+		"33a: Negative tzOffsetMin (-300) parses cleanly without dropping META packet")
+	local dowUtc, hrUtc = ns.Pricing.ResolveDowHour(1795600800, { tzOffsetMin = 0 })
+	local dowEst, hrEst = ns.Pricing.ResolveDowHour(1795600800, rawUS.meta)
+	check(hrEst == ((hrUtc - 5) % 24),
+		string.format("33a: ResolveDowHour applies negative tzOffsetMin (-300): utc=%d est=%d", hrUtc, hrEst))
+
+	-- 33b. Base32 negative-sign guard (Windows Lua 5.1 tonumber("-1", 32) wrap) & parseHeat24Entry guards
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", "Normal-Horde",
+		"96101:-1,-2,-3,-1,-4,-5;96102:" .. table.concat({ encB32(4500), encB32(4600), encB32(4400), encB32(10), encB32(2), "0" }, ","))
+	local negP, negRec = ns.QueryLocalSnapshot(96101, "Normal-Horde", "minBuyout")
+	check(negP == nil and negRec ~= nil and negRec.minBuyout == nil and negRec.marketValue == nil
+		and negRec.historical == nil and negRec.qty == 0 and negRec.numAuctions == 0 and negRec.updatedAt == usUpdatedAt,
+		"33b: Negative base32 tokens in LATEST decode to 0/nil instead of wrapping to 2^32 - n")
+	local okP = ns.QueryLocalSnapshot(96102, "Normal-Horde", "minBuyout")
+	check(okP == 4500, "33b: Valid base32 LATEST item still decodes normally alongside guarded negative item")
+
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT24", "Normal-Horde", table.concat({
+		-- Zero/negative prices for bestBuy/bestSell + negative hourly token
+		"96101:-1,-2,-3,-4,-5,10,0,20,-1|-1," .. encB32(5000) .. ",,,,,,,,,,,,,,,,,,,,,,",
+		-- Non-integer slots for bestBuy/bestSell
+		"96102:" .. table.concat({ encB32(4500), encB32(4600), encB32(10), encB32(5), encB32(20), "12.5", encB32(4000), "24.25", encB32(5000) }, ",")
+			.. "|" .. encB32(4500) .. ",,,,,,,,,,,,,,,,,,,,,,,",
+	}, ";"))
+	local sNeg = ns.Pricing.GetItemHeatStrip24h(96101, "Normal-Horde")
+	check(sNeg ~= nil and sNeg.medianPrice == 0 and sNeg.avgPrice == 0 and sNeg.bestBuy == nil and sNeg.bestSell == nil
+		and sNeg.hourly[0] == nil and sNeg.hourly[1] == 5000,
+		"33b: parseHeat24Entry guards negative base32 tokens and rejects bestBuy/bestSell with price <= 0")
+	local sFrac = ns.Pricing.GetItemHeatStrip24h(96102, "Normal-Horde")
+	check(sFrac ~= nil and sFrac.bestBuy == nil and sFrac.bestSell == nil and sFrac.hourly[0] == 4500,
+		"33b: parseHeat24Entry rejects non-integer bestBuy/bestSell slots (12.5 / 24.25)")
+
+	-- 33c. Out-of-order META after MACRO preserves macroChunks
+	ns.snapshotRaw = {}
+	ns.snapshotParsed = {}
+	ns.snapshotHeatmapCache = {}
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("MACRO", "Normal-Horde", "all|1795600000,100,10,5")
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", "Normal-Horde",
+		string.format([[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=1}]], usUpdatedAt))
+	local mChunks, mKey = ns.Pricing.GetMacroChunks("Normal-Horde")
+	check(type(mChunks) == "table" and #mChunks == 1 and mChunks[1] == "all|1795600000,100,10,5" and mKey == "Normal-Horde",
+		"33c: Out-of-order META arriving after MACRO preserves macroChunks")
+
+	-- 33d. econKey casing normalization in IngestSnapshotData & dedup in GetAllAuctionHousesForItem
+	ns.snapshotRaw = {}
+	ns.snapshotParsed = {}
+	ns.snapshotHeatmapCache = {}
+	ns.InvalidatePriceCache()
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", "normal-horde",
+		string.format([[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=1}]], usUpdatedAt))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", "NORMAL-HORDE",
+		"96201:" .. table.concat({ encB32(12000), encB32(12500), encB32(12000), encB32(15), encB32(4), "0" }, ","))
+	local rawKeysCount = 0
+	for _ in pairs(ns.snapshotRaw) do rawKeysCount = rawKeysCount + 1 end
+	check(rawKeysCount == 1 and ns.snapshotRaw["Normal-Horde"] ~= nil,
+		"33d: IngestSnapshotData canonicalizes 'normal-horde' and 'NORMAL-HORDE' into single 'Normal-Horde' bucket")
+	-- Even if duplicate case-variant keys exist directly in ns.snapshotRaw, GetAllAuctionHousesForItem deduplicates
+	ns.snapshotRaw["normal-horde"] = {
+		meta = { v = 1, updatedAt = usUpdatedAt - 600, source = "blizzard", windowDays = 30, itemCount = 1 },
+		latestChunks = { "96201:" .. table.concat({ encB32(99999), encB32(99999), encB32(99999), encB32(1), encB32(1), "0" }, ",") },
+	}
+	ns.InvalidatePriceCache()
+	local ahDedup = ns.Pricing.GetAllAuctionHousesForItem(96201, "Normal-Horde")
+	check(ahDedup ~= nil and ahDedup.totalHouses == 1 and #ahDedup.rows == 1
+		and ahDedup.rows[1].minBuyout == 12000,
+		"33d: GetAllAuctionHousesForItem deduplicates case-variant buckets and prefers newer canonical data")
+	ns.snapshotRaw["normal-horde"] = nil
+
+	-- 33e. Reverse LATEST chunk scan in queryRawSnapshotLatestItem + GetAllAuctionHousesForItem epoch cache
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", "PvP-Horde",
+		string.format([[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=1}]], usUpdatedAt))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", "PvP-Horde",
+		"96201:" .. table.concat({ encB32(11111), encB32(11111), encB32(11111), encB32(5), encB32(1), "0" }, ","))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", "PvP-Horde",
+		"96201:" .. table.concat({ encB32(22222), encB32(22222), encB32(22222), encB32(8), encB32(2), "0" }, ",")
+		.. ";96201:" .. table.concat({ encB32(33333), encB32(33333), encB32(33333), encB32(9), encB32(3), "0" }, ","))
+	ns.snapshotParsed = {}
+	ns.InvalidatePriceCache()
+	local ahCached1 = ns.Pricing.GetAllAuctionHousesForItem(96201, "Normal-Horde")
+	local ahCached2 = ns.Pricing.GetAllAuctionHousesForItem(96201, "Normal-Horde")
+	local pvpRow
+	for _, r in ipairs(ahCached1 and ahCached1.rows or {}) do
+		if r.economy == "PvP-Horde" then pvpRow = r; break end
+	end
+	check(pvpRow ~= nil and pvpRow.minBuyout == 33333 and pvpRow.qty == 9 and ns.snapshotParsed["PvP-Horde"] == nil,
+		"33e: Reverse latestChunks scan returns latest chunk's last occurrence (33333) without unpacking PvP-Horde")
+	check(ahCached2 == ahCached1,
+		"33e: GetAllAuctionHousesForItem caches result within same (priceCacheEpoch, itemID, homeEcon)")
+	local ahOtherHome = ns.Pricing.GetAllAuctionHousesForItem(96201, "PvP-Horde")
+	check(ahOtherHome ~= nil and ahOtherHome ~= ahCached1 and ahOtherHome.homeEcon == "PvP-Horde",
+		"33e: GetAllAuctionHousesForItem cache distinguishes homeEcon")
+	ns.InvalidatePriceCache()
+	local ahCached3 = ns.Pricing.GetAllAuctionHousesForItem(96201, "Normal-Horde")
+	check(ahCached3 ~= nil and ahCached3 ~= ahCached1,
+		"33e: InvalidatePriceCache invalidates GetAllAuctionHousesForItem cache")
+
+	-- 33f. heat7x24OverlayCache caches GetItemHeatmap live-overlay merge and invalidates on scan/ingest
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT7X24", "Normal-Horde",
+		"96201:0=" .. table.concat({ encB32(10000), encB32(9500), encB32(20), encB32(4) }, ","))
+	local ovT1 = usUpdatedAt + 3600
+	local ovT2 = usUpdatedAt + 7200
+	local ovT3 = usUpdatedAt + 10800
+	db.ahSnapshots["Normal-Horde"] = { [96201] = { ovT1, 14000, 12 } }
+	db.ahPrices["Normal-Horde"] = {}
+	local raw7x24 = ns.snapshotRaw["Normal-Horde"]
+	local hm1 = ns.Pricing.GetItemHeatmap(96201, "Normal-Horde")
+	local hm2 = ns.Pricing.GetItemHeatmap(96201, "Normal-Horde")
+	check(hm1 ~= nil and hm1.hasLiveOverlay == true and hm2 == hm1
+		and raw7x24.heat7x24OverlayCache ~= nil and raw7x24.heat7x24OverlayCache[96201] ~= nil,
+		"33f: GetItemHeatmap caches live-overlay merge in raw.heat7x24OverlayCache")
+	local sArr = db.ahSnapshots["Normal-Horde"][96201]
+	sArr[#sArr + 1] = ovT2; sArr[#sArr + 1] = 16000; sArr[#sArr + 1] = 6
+	local hm3 = ns.Pricing.GetItemHeatmap(96201, "Normal-Horde")
+	check(hm3 ~= nil and hm3 ~= hm1 and hm3.updatedAt == ovT2,
+		"33f: Appending ahSnapshots triplet invalidates heat7x24OverlayCache immediately")
+	db.ahPrices["Normal-Horde"][96201] = { price = 18000, qty = 5, at = ovT3 }
+	local hm4 = ns.Pricing.GetItemHeatmap(96201, "Normal-Horde")
+	check(hm4 ~= nil and hm4 ~= hm3 and hm4.updatedAt == ovT3,
+		"33f: Newer ahPrices entry invalidates heat7x24OverlayCache immediately")
+	ns.InvalidateItemPrices(96201)
+	check(raw7x24.heat7x24OverlayCache[96201] == nil,
+		"33f: InvalidateItemPrices clears raw.heat7x24OverlayCache[itemID]")
+	local hm5 = ns.Pricing.GetItemHeatmap(96201, "Normal-Horde")
+	check(hm5 ~= nil and raw7x24.heat7x24OverlayCache[96201] ~= nil,
+		"33f: Re-querying GetItemHeatmap repopulates heat7x24OverlayCache")
+	ns.InvalidatePriceCache()
+	check(raw7x24.heat7x24OverlayCache == nil,
+		"33f: InvalidatePriceCache clears raw.heat7x24OverlayCache")
+
+	ns.snapshotRaw = savedRaw
+	ns.snapshotParsed = savedParsed
+	ns.snapshotHeatmapCache = savedHeatmap
+	db.ahSnapshots = savedAhSnaps
+	db.ahPrices = savedAhPrices
+	ns.InvalidatePriceCache()
+end)()
+
 -- Restore globals/state
 _G.TSM_API = origTSM
 _G.Auctionator = origAuctionator

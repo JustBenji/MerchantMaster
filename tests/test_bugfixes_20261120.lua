@@ -297,19 +297,32 @@ end
 	_G.C_Spell = origCSpell
 	_G.GetSpellInfo = origGetSpellInfo
 
-	-- #663: GET_ITEM_INFO_RECEIVED calls ns.ClearDECache even for non-catalog/non-pending items
+	-- #663: GET_ITEM_INFO_RECEIVED calls ns.InvalidateDEItem(id) (or ns.ClearDECache fallback) even for non-catalog/non-pending items
 	local origClearDE = ns.ClearDECache
+	local origInvDE = ns.InvalidateDEItem
 	local deClearCount = 0
+	local deInvCount, deInvID = 0, nil
 	ns.ClearDECache = function()
 		deClearCount = deClearCount + 1
 		if origClearDE then origClearDE() end
 	end
+	if type(origInvDE) == "function" then
+		ns.InvalidateDEItem = function(itemID)
+			deInvCount = deInvCount + 1
+			deInvID = itemID
+			return origInvDE(itemID)
+		end
+	end
 	hostEnv.eventFrame._scripts.OnEvent(hostEnv.eventFrame, "GET_ITEM_INFO_RECEIVED", 987654, true)
-	check(deClearCount >= 1, "#663: GET_ITEM_INFO_RECEIVED(id, true) invokes ns.ClearDECache()")
-	local prevCount = deClearCount
+	check(deInvCount >= 1 or deClearCount >= 1, "#663: GET_ITEM_INFO_RECEIVED(id, true) invokes ns.InvalidateDEItem or ns.ClearDECache()")
+	if type(origInvDE) == "function" then
+		check(deInvID == 987654, "#663: GET_ITEM_INFO_RECEIVED(id, true) forwards itemID to ns.InvalidateDEItem()")
+	end
+	local prevClear, prevInv = deClearCount, deInvCount
 	hostEnv.eventFrame._scripts.OnEvent(hostEnv.eventFrame, "GET_ITEM_INFO_RECEIVED", 987654, false)
-	check(deClearCount == prevCount, "#663: GET_ITEM_INFO_RECEIVED(id, false) does not wipe DE cache")
+	check(deInvCount == prevInv and deClearCount == prevClear, "#663: GET_ITEM_INFO_RECEIVED(id, false) does not wipe DE cache")
 	ns.ClearDECache = origClearDE
+	ns.InvalidateDEItem = origInvDE
 
 	-- UIUX-46: createSortableTable emptyFs toggles on empty vs populated rows
 	local ct = app.ui.cratesTable

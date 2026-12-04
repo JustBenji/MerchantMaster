@@ -19,11 +19,11 @@ for _, seg in ipairs(SEGMENTS) do
 end
 
 local VIEWS = {
-	{ key = "studio", num = 1, label = "1: Studio" },
-	{ key = "cycle", num = 2, label = "2: Cycle & Flow" },
-	{ key = "compare", num = 3, label = "3: Compare" },
-	{ key = "deck", num = 4, label = "4: 2x2 Deck" },
-	{ key = "inversion", num = 5, label = "5: Shortages" },
+	{ key = "studio", label = "1: Studio" },
+	{ key = "cycle", label = "2: Cycle & Flow" },
+	{ key = "compare", label = "3: Compare" },
+	{ key = "deck", label = "4: 2x2 Deck" },
+	{ key = "inversion", label = "5: Shortages" },
 }
 
 local ZOOMS = {
@@ -269,6 +269,7 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		return {
 			hasData = false,
 			isFallback = true,
+			fallbackToAll = false,
 			segKey = key,
 			segLabel = SEG_LABELS[key] or "All Realm",
 			zoomKey = zKey,
@@ -277,7 +278,6 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 			band = { upper = {}, lower = {} },
 			lotBand = { upper = {}, lower = {} },
 			zones = {},
-			invertedSupply = {},
 		}
 	end
 	ensureDataCache(data)
@@ -285,29 +285,55 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 	if sliceCache[cacheKey] then
 		return sliceCache[cacheKey]
 	end
-	local segData = data.d[key] or data.d.all
-	local tsArr = data.ts or {}
+	local segData = data.d[key]
+	local fallbackToAll = false
+	if type(segData) ~= "table" and key ~= "all" and type(data.d.all) == "table" then
+		segData = data.d.all
+		fallbackToAll = true
+	end
+	local tsArr = (type(data.ts) == "table") and data.ts or {}
 	local n = #tsArr
+	if type(segData) ~= "table" or n == 0 or type(segData.idx10) ~= "table" or #segData.idx10 == 0 then
+		local emptySlice = {
+			hasData = false,
+			isFallback = (data.isFallback == true),
+			fallbackToAll = fallbackToAll,
+			econKey = econ,
+			updatedAt = tonumber(data.updatedAt) or 0,
+			latestTs = tonumber(data.latestTs) or tonumber(data.updatedAt) or 0,
+			windowDays = tonumber(data.windowDays) or 30,
+			segKey = key,
+			segLabel = SEG_LABELS[key] or "All Realm",
+			zoomKey = zKey,
+			cur = unpackCur(type(segData) == "table" and segData.cur or nil),
+			points = {},
+			band = { upper = {}, lower = {} },
+			lotBand = { upper = {}, lower = {} },
+			zones = {},
+		}
+		sliceCache[cacheKey] = emptySlice
+		return emptySlice
+	end
 	local latestTs = tonumber(data.latestTs) or (n > 0 and tonumber(tsArr[n])) or tonumber(data.updatedAt) or 0
 	local startIdx = resolveZoomStartIndex(tsArr, latestTs, zKey)
 	local longSpan = (zKey ~= "24h")
 
-	local idx10Arr = segData and segData.idx10 or {}
-	local bLo10Arr = segData and segData.bLo10 or {}
-	local bHi10Arr = segData and segData.bHi10 or {}
-	local lotsArr = segData and segData.lots or {}
-	local lLoArr = segData and segData.lLo or {}
-	local lHiArr = segData and segData.lHi or {}
-	local velArr = segData and segData.vel or {}
-	local newQArr = segData and segData.newQ or {}
-	local soldArr = segData and segData.sold or {}
-	local cancArr = segData and segData.canc or {}
-	local expArr = segData and segData.exp or {}
-	local actArr = segData and segData.act or {}
-	local mood1000Arr = segData and segData.mood1000 or {}
-	local movArr = segData and segData.mov or {}
+	local idx10Arr = segData.idx10
+	local bLo10Arr = segData.bLo10 or {}
+	local bHi10Arr = segData.bHi10 or {}
+	local lotsArr = segData.lots or {}
+	local lLoArr = segData.lLo or {}
+	local lHiArr = segData.lHi or {}
+	local velArr = segData.vel or {}
+	local newQArr = segData.newQ or {}
+	local soldArr = segData.sold or {}
+	local cancArr = segData.canc or {}
+	local expArr = segData.exp or {}
+	local actArr = segData.act or {}
+	local mood1000Arr = segData.mood1000 or {}
+	local movArr = segData.mov or {}
 
-	local points, bandUpper, bandLower, lotUpper, lotLower, zones, invSupply = {}, {}, {}, {}, {}, {}, {}
+	local points, bandUpper, bandLower, lotUpper, lotLower, zones = {}, {}, {}, {}, {}, {}
 	local lotsBaseSum, lotsBaseCnt = 0, 0
 	for i = startIdx, n do
 		local lv = tonumber(lotsArr[i]) or 0
@@ -335,11 +361,8 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		local mood = (tonumber(mood1000Arr[i]) or 0) / 1000
 		local mov = tonumber(movArr[i]) or 0
 		local lbl = M.FormatHourLabel(ts, longSpan)
-		local hr = getHourOfDay(ts)
-		local shortLbl = (hr and HOUR_STRINGS[hr]) or ""
 		local pIdx = #points + 1
-		local supIdx = lotsMean > 0 and (100 * lots / lotsMean) or 100
-		local invIdx = 200 - supIdx
+		local invIdx = 200 - (lotsMean > 0 and (100 * lots / lotsMean) or 100)
 
 		local zoneKind = nil
 		if idx < bLo and lots > lHi and lHi > 0 then
@@ -353,7 +376,6 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		points[pIdx] = {
 			day = lbl,
 			label = lbl,
-			shortLabel = shortLbl,
 			sortKey = ts,
 			ts = ts,
 			value = idx,
@@ -371,7 +393,6 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 			act = act,
 			mood = mood,
 			mov = mov,
-			supIdx = supIdx,
 			invSup = invIdx,
 			zone = zoneKind,
 		}
@@ -379,12 +400,12 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		bandLower[pIdx] = bLo
 		lotUpper[pIdx] = lHi
 		lotLower[pIdx] = lLo
-		invSupply[pIdx] = invIdx
 	end
 
 	local slice = {
 		hasData = (#points > 0),
 		isFallback = (data.isFallback == true),
+		fallbackToAll = fallbackToAll,
 		econKey = econ,
 		updatedAt = tonumber(data.updatedAt) or latestTs,
 		latestTs = latestTs,
@@ -392,12 +413,11 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		segKey = key,
 		segLabel = SEG_LABELS[key] or "All Realm",
 		zoomKey = zKey,
-		cur = unpackCur(segData and segData.cur),
+		cur = unpackCur(segData.cur),
 		points = points,
 		band = { upper = bandUpper, lower = bandLower },
 		lotBand = { upper = lotUpper, lower = lotLower },
 		zones = zones,
-		invertedSupply = invSupply,
 	}
 	sliceCache[cacheKey] = slice
 	return slice
@@ -457,6 +477,13 @@ function M.GetHourlyCycleProfile(segKey, econOverride, zoomKey)
 		end
 	end
 	local sl = M.GetSlice(key, zKey, econOverride)
+	if not sl.hasData or #(sl.points or {}) == 0 then
+		local emptyProfile = {}
+		if data then
+			cycleCache[tostring(econ or "") .. "|" .. key .. "|" .. zKey] = { profile = emptyProfile, slice = sl }
+		end
+		return emptyProfile, sl
+	end
 	local buckets = {}
 	for h = 0, 23 do
 		buckets[h] = { count = 0, idx = 0, lots = 0, vel = 0, newQ = 0, sold = 0, canc = 0, exp = 0, act = 0, mood = 0 }

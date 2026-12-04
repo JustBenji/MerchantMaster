@@ -2834,6 +2834,165 @@ do
 	_G.MerchantMasterDB.sniper = origSniperDB
 end
 
+-------------------------------------------------------------------------------
+-- 17. Wave 1 Fixes: Fallback Drill Resume, PendingCheck Cancel, Throttle Guard & ItemInfo Debounce
+-------------------------------------------------------------------------------
+do
+	local origMS = ns.MarketScan
+	local origHasFull = _G.C_AuctionHouse.HasFullCommoditySearchResults
+	local origReqMore = _G.C_AuctionHouse.RequestMoreCommoditySearchResults
+	local origListener = nil
+	ns.MarketScan = nil
+	SE.atAH = true
+	mockThrottledReady = true
+
+	-- 17a. abortPurchase() resumes active non-MarketScan drill scan
+	SE.ClearGapDeals()
+	SE.ClearDrillCache()
+	local beforeCalls = #ahCalls
+	SE.scan.active = true
+	SE.scan.usingMarketScan = false
+	SE.scan.phase = "drill"
+	SE.scan.shortlist = {
+		{ itemID = 2770, sig = "2770:0:0:0", minPrice = 1000, totalQuantity = 5, refPrice = 5000, dailySold = 50 },
+		{ itemID = 13464, sig = "13464:0:0:0", minPrice = 2000, totalQuantity = 5, refPrice = 8000, dailySold = 50 },
+	}
+	SE.scan.total = 2
+	SE.scan.index = 1
+	SE.scan.scanned = 1
+	SE.scan.awaitingItemID = nil
+	SE.scan.awaitingKeySig = nil
+	SE.scan.awaitingItemKey = nil
+	SE.purchase = {
+		kind = "commodity",
+		mode = "gap",
+		itemID = 2770,
+		qty = 2,
+		state = "awaiting_confirm",
+		deal = { idKey = "gap:2770", mode = "gap", status = "confirm" },
+	}
+	SE.CancelActivePurchase("test abort")
+	check(SE.purchase == nil and SE.scan.awaitingItemID == 13464 and #ahCalls > beforeCalls and ahCalls[#ahCalls].fn == "SendSearchQuery",
+		"Wave 1: abortPurchase() resumes active non-MarketScan drill scan immediately")
+	SE.StopGapScan("cleanup")
+
+	-- 17b. handleSniperUIError() resumes active non-MarketScan drill scan on item purchase error
+	local beforeErrCalls = #ahCalls
+	SE.scan.active = true
+	SE.scan.usingMarketScan = false
+	SE.scan.phase = "drill"
+	SE.scan.shortlist = {
+		{ itemID = 2770, sig = "2770:0:0:0", minPrice = 1000, totalQuantity = 5, refPrice = 5000, dailySold = 50 },
+		{ itemID = 13464, sig = "13464:0:0:0", minPrice = 2000, totalQuantity = 5, refPrice = 8000, dailySold = 50 },
+	}
+	SE.scan.total = 2
+	SE.scan.index = 1
+	SE.scan.scanned = 1
+	SE.scan.awaitingItemID = nil
+	SE.scan.awaitingKeySig = nil
+	SE.scan.awaitingItemKey = nil
+	SE.purchase = {
+		kind = "item",
+		mode = "gap",
+		itemID = 55001,
+		auctionID = 7777,
+		state = "buying",
+		deal = { idKey = "gap:55001", mode = "gap", status = "buying" },
+	}
+	SE.OnEvent("UI_ERROR_MESSAGE", 1, "Item not found")
+	check(SE.purchase == nil and SE.scan.awaitingItemID == 13464 and #ahCalls > beforeErrCalls and ahCalls[#ahCalls].fn == "SendSearchQuery",
+		"Wave 1: handleSniperUIError() resumes active non-MarketScan drill scan immediately")
+	SE.StopGapScan("cleanup")
+
+	-- 17c. RequestMoreCommoditySearchResults guarded by isThrottledReady()
+	local reqMoreCalls = 0
+	_G.C_AuctionHouse.HasFullCommoditySearchResults = function() return false end
+	_G.C_AuctionHouse.RequestMoreCommoditySearchResults = function() reqMoreCalls = reqMoreCalls + 1 end
+	mockThrottledReady = false
+	SE.scan.active = true
+	SE.scan.usingMarketScan = false
+	SE.scan.phase = "drill"
+	SE.scan.shortlist = { { itemID = 2770, sig = "2770:0:0:0", minPrice = 1000, totalQuantity = 5, refPrice = 5000, dailySold = 50 } }
+	SE.scan.total = 1
+	SE.scan.index = 1
+	SE.scan.scanned = 0
+	SE.scan.awaitingItemID = 2770
+	SE.scan.awaitingPages = 0
+	SE.OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2770)
+	check(reqMoreCalls == 0, "Wave 1: RequestMoreCommoditySearchResults deferred while throttled")
+	mockThrottledReady = true
+	flushTimers(0.3)
+	check(reqMoreCalls == 1, "Wave 1: RequestMoreCommoditySearchResults fires once throttle clears")
+	SE.StopGapScan("cleanup")
+	_G.C_AuctionHouse.HasFullCommoditySearchResults = origHasFull
+	_G.C_AuctionHouse.RequestMoreCommoditySearchResults = origReqMore
+
+	-- 17d. Cancelling and timing out SE.pendingCheck cancels in-flight MarketScan check job
+	local cancelCheckCalls = 0
+	ns.MarketScan = {
+		CheckItemLive = function() return true end,
+		CancelSniperCheck = function() cancelCheckCalls = cancelCheckCalls + 1; return true end,
+	}
+	local chkGapDeal = { idKey = "gap:55001", mode = "gap", kind = "item", itemID = 55001, needsLiveScan = true, status = "ready" }
+	check(SE.HandleRowAction(chkGapDeal) == true and SE.pendingCheck ~= nil, "Wave 1: Gap CheckItemLive starts pendingCheck")
+	check(SE.HandleRowAction(chkGapDeal, "cancel") == true and SE.pendingCheck == nil and cancelCheckCalls == 1,
+		"Wave 1: HandleRowAction cancel invokes MarketScan.CancelSniperCheck()")
+
+	local chkVendDeal = { idKey = "vendor:55001", mode = "vendor", kind = "item", itemID = 55001, status = "unverified" }
+	check(SE.HandleVendorAction(chkVendDeal, "check") == true and SE.pendingCheck ~= nil, "Wave 1: Vendor check starts pendingCheck")
+	check(SE.HandleVendorAction(chkVendDeal, "cancel") == true and SE.pendingCheck == nil and cancelCheckCalls == 2,
+		"Wave 1: HandleVendorAction cancel invokes MarketScan.CancelSniperCheck()")
+
+	local chkDEDeal = { idKey = "de:55001", mode = "de", kind = "item", itemID = 55001, status = "unverified" }
+	check(SE.HandleDEAction(chkDEDeal, "check") == true and SE.pendingCheck ~= nil, "Wave 1: DE check starts pendingCheck")
+	flushTimers(SE.SEARCH_TIMEOUT + 0.5)
+	check(SE.pendingCheck == nil and cancelCheckCalls == 3,
+		"Wave 1: pendingCheck timeout invokes MarketScan.CancelSniperCheck()")
+
+	-- 17e. handleItemInfoReceived debounces vendor/DE sorts and status/deals notifications via 0.1s timer
+	ns.MarketScan = nil
+	SE.ClearVendorDeals()
+	SE.ClearDEDeals()
+	local notifyCounts = { vendor_deals = 0, vendor_status = 0, de_deals = 0, de_status = 0 }
+	SE.SetListener(function(ev)
+		if notifyCounts[ev] ~= nil then notifyCounts[ev] = notifyCounts[ev] + 1 end
+	end)
+	local dbIds = { 930001, 930002, 930003 }
+	for idx, id in ipairs(dbIds) do
+		mockItemInfo[id] = { "Debounce Item " .. idx, "|cff1eff00|Hitem:" .. id .. "|h[Debounce Item " .. idx .. "]|h|r", 2, 50000 + idx * 1000, 1 }
+		mockItemInstant[id] = { "INVTYPE_CHEST", 4 }
+		hideItemInfo[id] = true
+	end
+	SE.IngestBrowseBatch({
+		{ itemID = 930001, minPrice = 10000, totalQuantity = 1, quality = 2, isCommodity = false },
+		{ itemID = 930002, minPrice = 10000, totalQuantity = 1, quality = 2, isCommodity = false },
+		{ itemID = 930003, minPrice = 10000, totalQuantity = 1, quality = 2, isCommodity = false },
+	}, "Forever-EU")
+	notifyCounts.vendor_deals, notifyCounts.vendor_status, notifyCounts.de_deals, notifyCounts.de_status = 0, 0, 0, 0
+	for _, id in ipairs(dbIds) do
+		hideItemInfo[id] = nil
+		SE.OnEvent("GET_ITEM_INFO_RECEIVED", id, true)
+	end
+	check(notifyCounts.vendor_deals == 0 and notifyCounts.de_deals == 0 and notifyCounts.de_status == 0,
+		"Wave 1: Burst of 3 GET_ITEM_INFO_RECEIVED events emits 0 immediate notifications before 0.1s flush")
+	flushTimers(0.15)
+	check(notifyCounts.vendor_deals == 1,
+		"Wave 1: 0.1s debounce flushes exactly 1 vendor_deals notification for 3 resolved items (got " .. notifyCounts.vendor_deals .. ")")
+	check(SE.vendorDeals[1] and SE.vendorDeals[1].itemID == 930003,
+		"Wave 1: Debounced vendorDeals sorted highest profit first after flush")
+
+	for _, id in ipairs(dbIds) do
+		mockItemInfo[id] = nil
+		mockItemInstant[id] = nil
+		hideItemInfo[id] = nil
+	end
+	SE.SetListener(origListener)
+	SE.ClearVendorDeals()
+	SE.ClearDEDeals()
+	ns.MarketScan = origMS
+	mockThrottledReady = true
+end
+
 check(ledgerAppendCalls == 0, "Analytics.Store.Append still called 0 times across all regression & All-Items paths")
 
 print("PASS: test_sniper (" .. assertions .. " assertions)")

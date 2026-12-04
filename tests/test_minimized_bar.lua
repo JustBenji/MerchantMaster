@@ -833,7 +833,7 @@ do
 	check(not MB.IsDrawerShown() and kbEnabled == false and propInput == true,
 		"#825 Finding #1: PLAYER_REGEN_DISABLED pre-closes drawer and disables keyboard before combat lockdown")
 
-	-- Re-open out of combat, press ESCAPE -> closes drawer, disables keyboard, resets propagate=true
+	-- Re-open out of combat, press ESCAPE -> closes drawer, disables keyboard, and schedules next-tick propagate=true (after OnKeyDown returns)
 	MB.OpenDrawer()
 	dr:GetScript("OnKeyDown")(dr, "ESCAPE")
 	check(not MB.IsDrawerShown() and kbEnabled == false and propInput == true,

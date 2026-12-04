@@ -2262,7 +2262,7 @@ local function clearStaleGapDeals()
 	notify("gap_deals", SE.gapDeals)
 end
 
-local function upsertGapDeal(deal)
+local function upsertGapDeal(deal, deferSort)
 	if not deal or not deal.idKey then return end
 	-- When inserting a live variant key (e.g. gap:55001:45:-12:0), remove any stale
 	-- base Snapshot placeholder (gap:55001) so Snapshot + Live never duplicate.
@@ -2300,7 +2300,9 @@ local function upsertGapDeal(deal)
 		end
 		SE.session.gapDealsFound = SE.session.gapDealsFound + 1
 	end
-	sortGapDeals()
+	if not deferSort then
+		sortGapDeals()
+	end
 end
 
 function SE.GetGapDeals()
@@ -2324,6 +2326,7 @@ function SE.ClearGapDeals()
 end
 
 local startGapDrillStage
+local stepGapScan
 
 function SE.ScanSnapshotForGapDeals(econOverride, opts)
 	opts = safeTable(opts) or {}
@@ -2403,12 +2406,15 @@ function SE.ScanSnapshotForGapDeals(econOverride, opts)
 						ahCut = opts.ahCut,
 					}
 				end
-				upsertGapDeal(deal)
+				upsertGapDeal(deal, true)
 				found = found + 1
 			end
 		end
 	end
 
+	if found > 0 then
+		sortGapDeals()
+	end
 	setStatusText(string.format("Snapshot gap scan: %d deals from %d candidates.", found, #shortlist))
 	notify("gap_deals", SE.gapDeals)
 	return SE.gapDeals
@@ -4172,6 +4178,22 @@ end
 -- Protected Purchase State Machine (WoW Forever 2-Click Commodity & Item)
 -------------------------------------------------------------------------------
 
+local function resumeFallbackGapDrill()
+	if SE.scan.active and not SE.scan.usingMarketScan and SE.scan.phase == "drill"
+		and not SE.scan.awaitingItemID and stepGapScan then
+		stepGapScan()
+	end
+end
+
+local function cancelPendingCheckMS(pc)
+	if pc and pc.usingMarketScan then
+		local ms = safeTable(ns.MarketScan)
+		if ms and type(ms.CancelSniperCheck) == "function" then
+			pcall(ms.CancelSniperCheck)
+		end
+	end
+end
+
 local function abortPurchase(reason, cancelServer)
 	local p = SE.purchase
 	if not p then return end
@@ -4193,6 +4215,7 @@ local function abortPurchase(reason, cancelServer)
 	end
 	setStatusText(reason or "Purchase cancelled.")
 	notify("purchase_cancelled", { purchase = p, reason = reason, scope = p.mode })
+	resumeFallbackGapDrill()
 end
 
 function SE.CancelActivePurchase(reason)
@@ -4848,7 +4871,9 @@ local function startLiveModeCheck(deal, modeKey, forceItem)
 
 	afterDelay(SE.SEARCH_TIMEOUT, function()
 		if SE.pendingCheck and SE.pendingCheck.seq == seq then
+			local pc = SE.pendingCheck
 			SE.pendingCheck = nil
+			cancelPendingCheckMS(pc)
 			deal.status = "unverified"
 			setStatusText("Live check timed out. Click Check again.")
 			notify(failedEv, deal)
@@ -5434,7 +5459,9 @@ function SE.CheckItemGapLive(deal)
 
 	afterDelay(SE.SEARCH_TIMEOUT, function()
 		if SE.pendingCheck and SE.pendingCheck.seq == seq then
+			local pc = SE.pendingCheck
 			SE.pendingCheck = nil
+			cancelPendingCheckMS(pc)
 			deal.status = "ready"
 			setStatusText("Live check timed out. Click Check again.")
 			notify("gap_check_failed", deal)
@@ -5451,8 +5478,10 @@ function SE.HandleRowAction(deal, action)
 			return SE.CancelActivePurchase("Purchase cancelled by user.")
 		end
 		if SE.pendingCheck and SE.pendingCheck.mode == "gap" and (not deal or SE.pendingCheck.deal == deal) then
-			local d = SE.pendingCheck.deal
+			local pc = SE.pendingCheck
+			local d = pc.deal
 			SE.pendingCheck = nil
+			cancelPendingCheckMS(pc)
 			if d and d.status == "checking" then
 				d.status = "ready"
 			end
@@ -5482,8 +5511,10 @@ function SE.HandleVendorAction(deal, action)
 			return SE.CancelActivePurchase("Purchase cancelled by user.")
 		end
 		if SE.pendingCheck and (not deal or SE.pendingCheck.deal == deal) then
-			local d = SE.pendingCheck.deal
+			local pc = SE.pendingCheck
+			local d = pc.deal
 			SE.pendingCheck = nil
+			cancelPendingCheckMS(pc)
 			if d then
 				if d.verifiedAt and (nowMono() - d.verifiedAt) > SE.LIVE_CHECK_TTL then
 					d.verifiedAt = nil
@@ -5516,8 +5547,10 @@ function SE.HandleDEAction(deal, action)
 			return SE.CancelActivePurchase("Purchase cancelled by user.")
 		end
 		if SE.pendingCheck and (not deal or SE.pendingCheck.deal == deal) then
-			local d = SE.pendingCheck.deal
+			local pc = SE.pendingCheck
+			local d = pc.deal
 			SE.pendingCheck = nil
+			cancelPendingCheckMS(pc)
 			if d then
 				if d.verifiedAt and (nowMono() - d.verifiedAt) > SE.LIVE_CHECK_TTL then
 					d.verifiedAt = nil
@@ -5587,7 +5620,7 @@ local function evaluateLiveGapResult(itemID, isItem, rawRows, tiers, itemKey)
 	return deal
 end
 
-local function stepGapScan()
+stepGapScan = function()
 	if not SE.scan.active or SE.scan.phase ~= "drill" then return end
 	if not isAHOpen() then
 		SE.StopGapScan("Auction House closed.")
@@ -5727,9 +5760,12 @@ startGapDrillStage = function(scanOpts, econ, fromBrowse)
 	if safeTable(reusedDeals) and #reusedDeals > 0 then
 		for i = 1, #reusedDeals do
 			if reusedDeals[i] then
-				upsertGapDeal(reusedDeals[i])
+				upsertGapDeal(reusedDeals[i], true)
 				reusedCount = reusedCount + 1
 			end
+		end
+		if reusedCount > 0 then
+			sortGapDeals()
 		end
 		notify("gap_deals", SE.gapDeals)
 	end
@@ -6366,7 +6402,18 @@ local function handleGapScanCommodityResults(itemID)
 		local okF, full = pcall(ah.HasFullCommoditySearchResults, itemID)
 		if okF and safeBool(full) == false then
 			SE.scan.awaitingPages = SE.scan.awaitingPages + 1
-			pcall(ah.RequestMoreCommoditySearchResults, itemID)
+			local seq = scanSeq
+			local function requestMoreWhenReady()
+				if not SE.scan.active or SE.scan.phase ~= "drill" or scanSeq ~= seq or SE.scan.awaitingItemID ~= itemID then
+					return
+				end
+				if isThrottledReady() then
+					pcall(ah.RequestMoreCommoditySearchResults, itemID)
+				else
+					afterDelay(0.25, requestMoreWhenReady)
+				end
+			end
+			requestMoreWhenReady()
 			return
 		end
 	end
@@ -6569,6 +6616,7 @@ local function handleSniperUIError(arg1, arg2)
 			notify("vendor_status", { scope = "vendor", message = msg, error = msg, variant = "warning" })
 		end
 		notify("purchase_cancelled", { purchase = p, reason = msg, scope = p.mode, error = true })
+		resumeFallbackGapDrill()
 		return
 	end
 
@@ -6601,6 +6649,7 @@ local function handleSniperUIError(arg1, arg2)
 				notify("de_status", { scope = "de", message = statusMsg, variant = "warning" })
 				notify("de_deals", SE.deDeals)
 				notify("purchase_cancelled", { purchase = p, reason = statusMsg, scope = "de", snipedAdvance = true })
+				resumeFallbackGapDrill()
 				return
 			end
 		else
@@ -6612,6 +6661,7 @@ local function handleSniperUIError(arg1, arg2)
 				setStatusText(statusMsg)
 				notify("gap_deals", SE.gapDeals)
 				notify("purchase_cancelled", { purchase = p, reason = statusMsg, scope = "gap", snipedAdvance = true })
+				resumeFallbackGapDrill()
 				return
 			end
 		end
@@ -6641,6 +6691,31 @@ local function handleSniperUIError(arg1, arg2)
 		notify("gap_deals", SE.gapDeals)
 	end
 	notify("purchase_cancelled", { purchase = p, reason = emptyMsg, scope = p.mode, error = true })
+	resumeFallbackGapDrill()
+end
+
+local function flushItemInfoBatch()
+	cacheTrack.itemInfoFlushScheduled = false
+	local vDeals = cacheTrack.itemInfoVendorDealsDirty
+	local vStatus = cacheTrack.itemInfoVendorStatusDirty
+	local dDeals = cacheTrack.itemInfoDEDealsDirty
+	local dStatus = cacheTrack.itemInfoDEStatusDirty
+	cacheTrack.itemInfoVendorDealsDirty = false
+	cacheTrack.itemInfoVendorStatusDirty = false
+	cacheTrack.itemInfoDEDealsDirty = false
+	cacheTrack.itemInfoDEStatusDirty = false
+	if vDeals then
+		sortVendorDeals()
+		notify("vendor_deals", SE.vendorDeals)
+	elseif vStatus then
+		notify("vendor_status", { scope = "vendor" })
+	end
+	if dDeals then
+		sortDEDeals()
+		notify("de_deals", SE.deDeals)
+	elseif dStatus then
+		notify("de_status", { scope = "de" })
+	end
 end
 
 local function handleItemInfoReceived(itemID, success)
@@ -6649,9 +6724,11 @@ local function handleItemInfoReceived(itemID, success)
 	id = math.floor(id)
 	if safeBool(success) == false then return end
 
-	if resolveUnresolvedForItem(id, SE.unresolvedVendor, unresolvedVendorByID, evaluateVendorCandidate, upsertVendorDeal) then
-		sortVendorDeals()
-		notify("vendor_deals", SE.vendorDeals)
+	local vAdded, vResolved = resolveUnresolvedForItem(id, SE.unresolvedVendor, unresolvedVendorByID, evaluateVendorCandidate, upsertVendorDeal)
+	if vAdded then
+		cacheTrack.itemInfoVendorDealsDirty = true
+	elseif vResolved then
+		cacheTrack.itemInfoVendorStatusDirty = true
 	end
 	local deAdded, deResolved = resolveUnresolvedForItem(id, SE.unresolvedDE, unresolvedDEByID, evaluateDECandidate, upsertDEDeal, SE.deScanStats)
 	if deAdded or deResolved then
@@ -6660,10 +6737,18 @@ local function handleItemInfoReceived(itemID, success)
 		SE.deScanStats.lastAt = nowMono()
 	end
 	if deAdded then
-		sortDEDeals()
-		notify("de_deals", SE.deDeals)
+		cacheTrack.itemInfoDEDealsDirty = true
 	elseif deResolved then
-		notify("de_status", { scope = "de" })
+		cacheTrack.itemInfoDEStatusDirty = true
+	end
+	if (vAdded or vResolved or deAdded or deResolved) and not cacheTrack.itemInfoFlushScheduled then
+		local t = safeTable(_G.C_Timer)
+		if t and type(t.After) == "function" then
+			cacheTrack.itemInfoFlushScheduled = true
+			afterDelay(0.1, flushItemInfoBatch)
+		else
+			flushItemInfoBatch()
+		end
 	end
 end
 
@@ -6686,15 +6771,21 @@ function SE.OnEvent(event, arg1, arg2)
 		unresolvedDEByID = {}
 		unresolvedDECount = 0
 		SE.deScanStats.uncachedPending = 0
+		cacheTrack.itemInfoVendorDealsDirty = false
+		cacheTrack.itemInfoVendorStatusDirty = false
+		cacheTrack.itemInfoDEDealsDirty = false
+		cacheTrack.itemInfoDEStatusDirty = false
 		SE.PruneBrowseCache(nil, nowMono() - 1800)
 		if SE.scan.active then
 			SE.StopGapScan("Auction House closed.")
 		end
 		if SE.pendingCheck then
-			if SE.pendingCheck.deal then
-				SE.pendingCheck.deal.status = (SE.pendingCheck.mode == "gap") and "ready" or "unverified"
+			local pc = SE.pendingCheck
+			if pc.deal then
+				pc.deal.status = (pc.mode == "gap") and "ready" or "unverified"
 			end
 			SE.pendingCheck = nil
+			cancelPendingCheckMS(pc)
 		end
 		if SE.purchase then
 			abortPurchase("Auction House closed.", false)

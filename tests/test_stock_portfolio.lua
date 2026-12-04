@@ -1488,6 +1488,249 @@ do
     M.BuildSnapshot = origSnap
 end
 
+-- 16. Wave 1 Regression Suite: Dead Code, Lazy BuildPerformanceSeries, skipTrend, Return Math, Cache Version, Econ Guard, Hover Tint & Tiebreakers
+do
+    -- W1.3: Dead SP.OpenPicker removed
+    check(SP.OpenPicker == nil, "W1.3: Dead SP.OpenPicker removed")
+
+    -- W1.5a: BuildPerformanceSeries computes ONLY the active chartMode series
+    do
+        local origRet = M.BuildReturnSeries
+        local origVal = M.BuildPortfolioValueSeries
+        local retCalls, valCalls = 0, 0
+        M.BuildReturnSeries = function(...)
+            retCalls = retCalls + 1
+            return origRet(...)
+        end
+        M.BuildPortfolioValueSeries = function(...)
+            valCalls = valCalls + 1
+            return origVal(...)
+        end
+        local openRows = {}
+        for _, r in ipairs(view._snapshot and view._snapshot.rows or {}) do
+            if r.isOpen then openRows[#openRows + 1] = r end
+        end
+        local cRet = M.BuildPerformanceSeries(openRows, "7d", "Normal-Horde", true, FIXED_NOW, "total", "return")
+        check(retCalls == 1 and valCalls == 0 and cRet.returnSeries ~= nil and cRet.valueSeries == nil,
+            "W1.5a: BuildPerformanceSeries(chartMode='return') computes ONLY returnSeries")
+        retCalls, valCalls = 0, 0
+        local cVal = M.BuildPerformanceSeries(openRows, "7d", "Normal-Horde", true, FIXED_NOW, "total", "value")
+        check(valCalls == 1 and retCalls == 0 and cVal.valueSeries ~= nil and cVal.returnSeries == nil,
+            "W1.5a: BuildPerformanceSeries(chartMode='value') computes ONLY valueSeries")
+
+        -- Toggling mode in UI lazy-builds the missing series on demand without BuildSnapshot
+        M.GetStore("Normal-Horde").chartMode = "return"
+        SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
+        check(view._snapshot.chart.returnSeries ~= nil and view._snapshot.chart.valueSeries == nil,
+            "W1.5a: Initial return-mode snapshot leaves chart.valueSeries nil until toggled")
+        valCalls = 0
+        view.chartCard.modeBtns.value:Click("LeftButton")
+        check(valCalls == 1 and view._snapshot.chart.valueSeries ~= nil,
+            "W1.5a: Clicking Value pill lazy-builds chart.valueSeries once")
+        view.chartCard.modeBtns["return"]:Click("LeftButton")
+        M.BuildReturnSeries = origRet
+        M.BuildPortfolioValueSeries = origVal
+    end
+
+    -- W1.5b: BuildRawCandidates uses price-only lookup (skipTrend=true -> 0 GetItemTrend24h calls)
+    do
+        local trendCalls = 0
+        local origTrend = ns.MarketScan.GetItemTrend24h
+        ns.MarketScan.GetItemTrend24h = function(...)
+            trendCalls = trendCalls + 1
+            return origTrend(...)
+        end
+        local rawCands = M.BuildRawCandidates({ econKey = "Normal-Horde", scope = "portfolio" })
+        ns.MarketScan.GetItemTrend24h = origTrend
+        check(trendCalls == 0 and #rawCands > 0,
+            "W1.5b: BuildRawCandidates skips 24h trend lookups (0 GetItemTrend24h calls, got " .. tostring(trendCalls) .. ")")
+    end
+
+    -- W1.5c: BuildReturnSeries ALL-timeframe GAK compares against qCur * gak & TWR qPrev==0 avoids phantom Day-1 gain
+    do
+        local prevSnap = ns.Pricing.GetItemSnapshotHist7d
+        local prevCanon = ns.GetCanonicalItemPrice
+        local prevIter = Store and Store.IterDays
+        local dayBuy = FIXED_DAY - 2 -- step 5 of 7d (firstIdx = FIXED_DAY - 6)
+        ns.Pricing.GetItemSnapshotHist7d = function(id)
+            if id == 77701 then
+                return {
+                    prices = {
+                        [FIXED_DAY - 6] = 10000,
+                        [FIXED_DAY - 5] = 10000,
+                        [FIXED_DAY - 4] = 10000,
+                        [FIXED_DAY - 3] = 10000,
+                        [FIXED_DAY - 2] = 20000, -- jumped 2x on buy day while qPrev == 0!
+                        [FIXED_DAY - 1] = 22000, -- +10% after owning!
+                        [FIXED_DAY]     = 22000,
+                    },
+                }
+            end
+            return nil
+        end
+        if Store then
+            Store.IterDays = function(_, _, cb)
+                cb("2026-11-29", {
+                    { itemID = 77701, type = "AH_BUY", qty = 10, time = dayBuy * 86400 + 3600, econ = "Normal-Horde" },
+                })
+            end
+        end
+        local syntheticOpen = {
+            {
+                itemID = 77701,
+                name = "Phantom Guard Herb",
+                qty = 10,
+                ahUnit = 22000,
+                gak = 20000,
+                investedCost = 200000,
+                netValue = 209000, -- 10 * 22000 * 0.95
+                grossValue = 220000,
+                isOpen = true,
+            },
+        }
+        -- TWR 7d: Days 1-4 qty=0, Day 5 (step 5) bought 10 while qPrev=0 -> step 5 return MUST be 0% (no phantom +100% Day-1 gain!)
+        local twr7 = M.BuildReturnSeries(syntheticOpen, "7d", "Normal-Horde", true, FIXED_NOW)
+        check(approx(twr7.points[5].stepReturnDelta, 0, 0.001),
+            "W1.5c: TWR qPrev==0 yields 0% stepReturnDelta on entry day (no phantom gain), got " .. tostring(twr7.points[5].stepReturnDelta))
+        check(approx(twr7.points[6].stepReturnDelta, 10.0, 0.05),
+            "W1.5c: TWR measures genuine +10% gain on day after purchase, got " .. tostring(twr7.points[6].stepReturnDelta))
+        check(approx(twr7.headlineReturnPct, 10.0, 0.05),
+            "W1.5c: Cumulative TWR equals +10% instead of phantom +120%, got " .. tostring(twr7.headlineReturnPct))
+
+        -- ALL GAK: Days 1-4 qty=0 -> stepGakCost=0 -> 0% / 0c (NOT -100% / -200000c!)
+        local allGak = M.BuildReturnSeries(syntheticOpen, "all", "Normal-Horde", true, FIXED_NOW)
+        check(allGak.returnBasisMode == "gak", "W1.5c: ALL timeframe uses GAK basis")
+        check(allGak.points[1].profitCopper == 0 and approx(allGak.points[1].returnPct, 0, 0.001),
+            "W1.5c: ALL GAK day with qCur==0 reports 0c / 0% (not -totalGakCost), got " .. tostring(allGak.points[1].profitCopper))
+        check(allGak.points[#allGak.points].profitCopper == 9000 and approx(allGak.headlineReturnPct, 4.5, 0.05),
+            "W1.5c: ALL GAK final day matches true +9000c / +4.5% ROI")
+
+        ns.Pricing.GetItemSnapshotHist7d = prevSnap
+        ns.GetCanonicalItemPrice = prevCanon
+        if Store then Store.IterDays = prevIter end
+    end
+
+    -- W1.5d: GetItemStatsCache when Store.version == nil & econKey guard on GetEffectivePrice
+    do
+        if Store and Model then
+            local prevVer, prevAccVer = Store.version, Store.accountingVersion
+            local prevComp = Model.Compute
+            local calls = 0
+            Model.Compute = function(vn, opts)
+                if vn == "items" then calls = calls + 1 end
+                return prevComp(vn, opts)
+            end
+            M.Invalidate("Normal-Horde")
+            Store.version = nil
+            Store.accountingVersion = 10
+            M.GetItemStatsCache("Normal-Horde")
+            check(calls == 1, "W1.5d: GetItemStatsCache computes with Store.version=nil, accountingVersion=10")
+            Store.accountingVersion = 11
+            M.GetItemStatsCache("Normal-Horde")
+            check(calls == 2, "W1.5d: Incrementing Store.accountingVersion while Store.version==nil invalidates cache")
+            Store.accountingVersion = nil
+            M.GetItemStatsCache("Normal-Horde")
+            M.GetItemStatsCache("Normal-Horde")
+            check(calls == 4, "W1.5d: Both version and accountingVersion nil never reuses stale cache")
+            Store.version = prevVer
+            Store.accountingVersion = prevAccVer
+            Model.Compute = prevComp
+        end
+
+        local prevCan = ns.GetCanonicalItemPrice
+        local prevMkt = ns.GetItemMarketPrice
+        local prevLive = ns.QueryLiveAH
+        local prevEff = ns.GetEffectivePrice
+        ns.GetCanonicalItemPrice = function() return nil end
+        ns.GetItemMarketPrice = function() return nil end
+        ns.QueryLiveAH = function() return nil end
+        ns.GetEffectivePrice = function() return 99999 end
+        local pOther = M.ResolvePriceAndTrend24h(13444, "Hardcore-Alliance", FIXED_NOW, true)
+        local pActive = M.ResolvePriceAndTrend24h(13444, "Normal-Horde", FIXED_NOW, true)
+        ns.GetCanonicalItemPrice = prevCan
+        ns.GetItemMarketPrice = prevMkt
+        ns.QueryLiveAH = prevLive
+        ns.GetEffectivePrice = prevEff
+        check(pOther == nil, "W1.5d: GetEffectivePrice fallback blocked for non-active economy (got " .. tostring(pOther) .. ")")
+        check(pActive == 99999, "W1.5d: GetEffectivePrice fallback allowed for active economy")
+    end
+
+    -- W1.5e: Hover updates gradient tint ONLY for _midX > px without calling paintSmoothAreaFill (0 geometry churn, cached colors)
+    do
+        local geoCalls, gradCalls, ccCalls = 0, 0, 0
+        local origCC = _G.CreateColor
+        _G.CreateColor = function(r, g, b, a)
+            ccCalls = ccCalls + 1
+            return { r = r, g = g, b = b, a = a }
+        end
+        M.GetStore("Normal-Horde").chartMode = "return"
+        SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {} })
+        ccCalls = 0
+        local plot = view.chartCard.plot
+        local strips = plot.fillStrips or {}
+        local origClear, origSize, origGrad = {}, {}, {}
+        for i = 1, #strips do
+            local stp = strips[i]
+            origClear[i] = stp.ClearAllPoints
+            origSize[i] = stp.SetSize
+            origGrad[i] = stp.SetGradient
+            stp.ClearAllPoints = function(self) geoCalls = geoCalls + 1; return origClear[i](self) end
+            stp.SetSize = function(self, ...) geoCalls = geoCalls + 1; return origSize[i](self, ...) end
+            stp.SetGradient = function(self, ...) gradCalls = gradCalls + 1; return true end
+        end
+        local hit2 = plot.hits[2]
+        local hit4 = plot.hits[4]
+        if hit2 and hit2:IsShown() and hit4 and hit4:IsShown() then
+            hit2:GetScript("OnEnter")(hit2)
+            local ccAfterFirst = ccCalls
+            local gradAfterFirst = gradCalls
+            local dimmedRight, dimmedLeft = 0, 0
+            for i = 1, #strips do
+                local stp = strips[i]
+                if stp:IsShown() and stp._midX then
+                    if stp._midX > (hit2._px or 0) then
+                        if stp._isFutureDimmed then dimmedRight = dimmedRight + 1 end
+                    else
+                        if stp._isFutureDimmed then dimmedLeft = dimmedLeft + 1 end
+                    end
+                end
+            end
+            check(geoCalls == 0, "W1.5e: Hover never calls ClearAllPoints/SetSize on fillStrips (no paintSmoothAreaFill), got " .. tostring(geoCalls))
+            check(gradAfterFirst > 0 and dimmedRight > 0 and dimmedLeft == 0,
+                "W1.5e: Hover dims only strips with _midX > px")
+            -- Moving hover to another point reuses cached color objects (0 new CreateColor calls)
+            hit4:GetScript("OnEnter")(hit4)
+            check(ccCalls == ccAfterFirst and geoCalls == 0,
+                "W1.5e: Subsequent hover move reuses cached gradient color objects with 0 CreateColor and 0 geometry calls")
+            hit4:GetScript("OnLeave")(hit4)
+            local anyDimmedAfterLeave = false
+            for i = 1, #strips do
+                if strips[i]._isFutureDimmed then anyDimmedAfterLeave = true; break end
+            end
+            check(not anyDimmedAfterLeave and geoCalls == 0,
+                "W1.5e: Hover leave restores dimmed strips cleanly with 0 geometry calls")
+        end
+        for i = 1, #strips do
+            strips[i].ClearAllPoints = origClear[i]
+            strips[i].SetSize = origSize[i]
+            strips[i].SetGradient = origGrad[i]
+        end
+        _G.CreateColor = origCC
+    end
+
+    -- W1.5f: Deterministic itemID/key tiebreakers in FilterAndSortRows
+    do
+        local tiedRows = {
+            { itemID = 300, key = "k3", name = "Duplicate Herb", isOpen = true, netValue = 0, dayDelta = nil },
+            { itemID = 100, key = "k1", name = "Duplicate Herb", isOpen = true, netValue = 0, dayDelta = nil },
+            { itemID = 200, key = "k2", name = "duplicate herb", isOpen = true, netValue = 0, dayDelta = nil },
+        }
+        local sorted = M.FilterAndSortRows(tiedRows, { statusFilter = "open", sortCol = "dayDelta", sortAsc = true })
+        check(sorted[1].itemID == 100 and sorted[2].itemID == 200 and sorted[3].itemID == 300,
+            "W1.5f: FilterAndSortRows breaks nil+name ties deterministically by itemID")
+    end
+end
+
 -- Restore globals cleanly
 M.Invalidate()
 _G.MerchantMasterDB = prevDB

@@ -2594,6 +2594,95 @@ do
     app.panel:Hide()
 end
 
+-- 20. Wave 1 RecipeStats regressions: ah.absent in itemSpan, ResolveRecipeReagents in BuildQuickLook, patchRowMeta _searchBlob invalidation
+do
+    local econ = "Normal-Horde"
+    local origAhPrices = MerchantMasterDB.ahPrices
+    local origLiveReag = MerchantMasterDB.liveRecipeReagents
+    local origResolve = ns.ResolveRecipeReagents
+
+    -- 20a. itemSpan checks ah.absent before reading residual ah.price
+    local absentOutID = 98761
+    MerchantMasterDB.ahPrices = MerchantMasterDB.ahPrices or {}
+    MerchantMasterDB.ahPrices[econ] = MerchantMasterDB.ahPrices[econ] or {}
+    MerchantMasterDB.ahPrices[econ][absentOutID] = {
+        price = 77777,
+        qty = 9,
+        at = nowTs - 10,
+        absent = true,
+        itemWide = true,
+    }
+    local absentRecipe = {
+        name = "Absent Output Test",
+        prof = "alchemy",
+        spellID = 987610,
+        outputItemID = absentOutID,
+        numMade = 1,
+        reagents = { { 13468, 1 } },
+    }
+    local qlAbsent = ns.RecipeStats.BuildQuickLook({ recipe = absentRecipe, outputItemID = absentOutID, name = absentRecipe.name }, { economy = econ, window = "7d", now = nowTs }, nowTs)
+    check(qlAbsent ~= nil and qlAbsent.scan ~= nil and qlAbsent.scan.price == nil and qlAbsent.scan.qty == 0
+        and qlAbsent.output and qlAbsent.output.values[7] == nil,
+        "20a: itemSpan ignores residual ah.price when ah.absent == true (got scan.price=" .. tostring(qlAbsent and qlAbsent.scan and qlAbsent.scan.price) .. ")")
+
+    -- 20b. BuildQuickLook uses ns.ResolveRecipeReagents(recipe) when available
+    local resolvedCalled = false
+    ns.ResolveRecipeReagents = function(rec)
+        if rec and rec.spellID == 987611 then
+            resolvedCalled = true
+            return { { 13468, 2 } }
+        end
+        return origResolve and origResolve(rec) or (rec and rec.reagents) or {}
+    end
+    local dynRecipe = {
+        name = "Dynamic Reagents Recipe",
+        prof = "alchemy",
+        spellID = 987611,
+        outputItemID = 13512,
+        numMade = 1,
+        reagents = {},
+    }
+    local qlDyn = ns.RecipeStats.BuildQuickLook({ recipe = dynRecipe, outputItemID = 13512, name = dynRecipe.name }, { economy = econ, window = "7d", now = nowTs }, nowTs)
+    check(resolvedCalled == true and qlDyn ~= nil and type(qlDyn.movers) == "table" and #qlDyn.movers == 1
+        and qlDyn.movers[1].itemID == 13468 and qlDyn.movers[1].qty == 2,
+        "20b: BuildQuickLook resolves reagents via ns.ResolveRecipeReagents(recipe) when available")
+
+    -- 20c. patchRowMeta invalidates row._searchBlob when metadata fields change, preserves when unchanged
+    local metaRecipe = {
+        name = "Meta Patch Recipe",
+        prof = "alchemy",
+        spellID = 987612,
+        outputItemID = 13512,
+        source = "vendor",
+        acqType = "vendor_ah",
+        reagents = { { 13468, 1 } },
+    }
+    local fakeAbility = { known = false, ableToCraft = false, howCategory = "vendor", howDetail = "Sold by Vendor A" }
+    local origEvalAbility = ns.EvaluateRecipeCraftAbility
+    ns.EvaluateRecipeCraftAbility = function() return fakeAbility end
+    local patchRow = {
+        recipe = metaRecipe,
+        name = "Meta Patch Recipe",
+        sourceBucket = "vendor",
+        sourceLabel = "Vendor",
+        craftAbility = fakeAbility,
+        _searchBlob = "cached blob",
+        _searchBlobName = "Meta Patch Recipe",
+    }
+    ns.RecipeStats.PatchMeta({ patchRow }, { profMap = {}, repState = {}, ownedCounts = {}, now = nowTs })
+    check(patchRow._searchBlob == "cached blob",
+        "20c: patchRowMeta preserves row._searchBlob when metadata fields do not change")
+    fakeAbility = { known = false, ableToCraft = false, howCategory = "ah", howDetail = "Buy on Auction House" }
+    ns.RecipeStats.PatchMeta({ patchRow }, { profMap = {}, repState = {}, ownedCounts = {}, now = nowTs })
+    check(patchRow.sourceLabel == "AH" and patchRow._searchBlob == nil and patchRow._searchBlobName == nil,
+        "20c: patchRowMeta invalidates row._searchBlob when sourceLabel / craftAbility.howDetail changes")
+
+    ns.EvaluateRecipeCraftAbility = origEvalAbility
+    ns.ResolveRecipeReagents = origResolve
+    MerchantMasterDB.ahPrices = origAhPrices
+    MerchantMasterDB.liveRecipeReagents = origLiveReag
+end
+
 -- Restore globals
 C_Timer.After = origAfter
 _G.time = origTime

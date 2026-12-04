@@ -199,7 +199,6 @@ local function roll(day, char, id)
     for _, k in ipairs(rollFields) do r[k] = r[k] or 0 end
     return r
 end
-function Store.Roll(day) return DB and DB.roll[day] or {} end
 function Store.Basis(econ, itemID)
     local b = DB and DB.basis and DB.basis[econ] and DB.basis[econ][itemID]
     return b and b.qty or 0, b and b.avg or 0
@@ -1018,13 +1017,15 @@ local function lengthPrefix(len)
     return prefix
 end
 function Store.PackRows(rows)
-    local type,tostring,floor=type,tostring,floor
+    local type,tostring,floor,huge=type,tostring,floor,math.huge
     local pairs,ipairs,strformat=pairs,ipairs,string.format
     local nRows=#rows
+    local nPacked=#packedFields
     local numCache,numCount=preciseNumbers,preciseCount
     local fields,seen,extraRows={},{},{}
-    for _,k in ipairs(packedFields) do fields[#fields+1]=k end
-    for i,row in ipairs(rows) do
+    for i=1,nPacked do fields[i]=packedFields[i] end
+    for i=1,nRows do
+        local row=rows[i]
         row._lot=nil
         local ex=row.extra
         if ex then
@@ -1037,22 +1038,28 @@ function Store.PackRows(rows)
             end
         else extraRows[i]=emptyExtra end
     end
-    local extras={}; for i=#packedFields+1,#fields do extras[#extras+1]=fields[i] end
-    table.sort(extras,function(a,b) if type(a)~=type(b) then return type(a)<type(b) end; return a<b end)
-    for i,k in ipairs(extras) do fields[#packedFields+i]=k end
-    local parts={"MM1:",#rows,":",#fields-#packedFields,":"}; local encoded={}
+    local nFields=#fields
+    if nFields>nPacked then
+        local extras={}; for i=nPacked+1,nFields do extras[#extras+1]=fields[i] end
+        table.sort(extras,function(a,b) if type(a)~=type(b) then return type(a)<type(b) end; return a<b end)
+        for i=1,#extras do fields[nPacked+i]=extras[i] end
+    end
+    local parts={"MM1:",nRows,":",nFields-nPacked,":"}; local p=5; local encoded={}
     local function field(v)
         if v==nil then return "z:" end
         local typ=type(v)
-        if typ=="number" and (v~=v or v==math.huge or v==-math.huge) then return "z:" end
-        if encoded[v]==nil then
-            encoded[v]=(typ=="number" and "n"..numberString(v)..":") or (typ=="boolean" and (v and "t:" or "f:")) or (typ=="string" and "s"..lengthPrefix(#v)..v) or "z:"
+        if typ=="number" and (v~=v or v==huge or v==-huge) then return "z:" end
+        local enc=encoded[v]
+        if enc==nil then
+            enc=(typ=="number" and "n"..numberString(v)..":") or (typ=="boolean" and (v and "t:" or "f:")) or (typ=="string" and "s"..lengthPrefix(#v)..v) or "z:"
+            encoded[v]=enc
         end
-        return encoded[v]
+        return enc
     end
-    for col=#packedFields+1,#fields do parts[#parts+1]=field(fields[col]) end
-    for col,key in ipairs(fields) do
-        local source=col<=#packedFields and rows or extraRows
+    for col=nPacked+1,nFields do p=p+1; parts[p]=field(fields[col]) end
+    for col=1,nFields do
+        local key=fields[col]
+        local source=col<=nPacked and rows or extraRows
         local first=source[1] and source[1][key]
         local constant=true
         for i=2,nRows do if source[i][key]~=first then constant=false; break end end
@@ -1063,27 +1070,39 @@ function Store.PackRows(rows)
             for i=1,nRows do
                 local value=source[i][key]; values[i]=value
                 if type(value)~=kind then numeric=false; strings=false; integers=false
-                elseif numeric and (value~=value or value==math.huge or value==-math.huge) then numeric=false; integers=false
+                elseif numeric and (value~=value or value==huge or value==-huge) then numeric=false; integers=false
                 elseif integers then
                     if value~=floor(value) or value < -9007199254740992 or value > 9007199254740992 then integers=false
                     elseif value<=-100000000000000 or value>=100000000000000 then large=true end
                 end
             end
         end
-        if constant then parts[#parts+1]="c"..field(first)
+        if constant then p=p+1; parts[p]="c"..field(first)
         elseif numeric then
-            parts[#parts+1]="n"
+            p=p+1; parts[p]="n"
             if integers then
                 -- Lua 5.1 concat uses 14 significant digits for numbers. Format
                 -- large exact integers explicitly so this fast path stays lossless.
-                for i=1,nRows do
-                    local v=values[i]; local s=numCache[v]
-                    if not s then
-                        s=large and strformat("%.17g",v) or tostring(v)
-                        if numCount>=4096 then numCache={}; numCount=0 end
-                        numCache[v]=s; numCount=numCount+1
+                if large then
+                    for i=1,nRows do
+                        local v=values[i]; local s=numCache[v]
+                        if not s then
+                            s=strformat("%.17g",v)
+                            if numCount>=4096 then numCache={}; numCount=0 end
+                            numCache[v]=s; numCount=numCount+1
+                        end
+                        values[i]=s
                     end
-                    values[i]=s
+                else
+                    for i=1,nRows do
+                        local v=values[i]; local s=numCache[v]
+                        if not s then
+                            s=tostring(v)
+                            if numCount>=4096 then numCache={}; numCount=0 end
+                            numCache[v]=s; numCount=numCount+1
+                        end
+                        values[i]=s
+                    end
                 end
             else
                 for i=1,nRows do
@@ -1096,11 +1115,9 @@ function Store.PackRows(rows)
                     values[i]=s
                 end
             end
-            local p=#parts
-            parts[p+1]=tconcat(values,",",1,nRows); parts[p+2]=","; parts[p+3]=":"
+            parts[p+1]=tconcat(values,",",1,nRows); parts[p+2]=","; parts[p+3]=":"; p=p+3
         elseif strings then
-            parts[#parts+1]="s"
-            local p=#parts
+            p=p+1; parts[p]="s"
             for i=1,nRows do
                 local value=values[i]
                 local len=#value
@@ -1108,8 +1125,8 @@ function Store.PackRows(rows)
                 parts[p+1]=lp; parts[p+2]=value; p=p+2
             end
         else
-            parts[#parts+1]="v"
-            for i=1,nRows do parts[#parts+1]=field(values[i]) end
+            p=p+1; parts[p]="v"
+            for i=1,nRows do p=p+1; parts[p]=field(values[i]) end
         end
     end
     -- Constant columns and bulk numeric formatting keep packing within one frame.
@@ -1171,10 +1188,12 @@ function Store.UnpackDayString(str)
         else
             for i=1,count do rows[i]={extra={},time=nil,char=nil,econ=nil,type=nil,where=nil,itemID=nil,qty=nil,unit=nil,total=nil,cogs=nil,ref=nil} end
         end
-        local strLen=#str
-        for col,key in ipairs(fields) do
+        local nPacked=#packedFields
+        local nFields=#fields
+        for col=1,nFields do
+            local key=fields[col]
             if not pos or pos>strLen then break end
-            local targets=col<=#packedFields and rows or extraRows
+            local targets=col<=nPacked and rows or extraRows
             local mode=strsub(str,pos,pos); pos=pos+1
             if mode=="c" then
                 local value=scalar()
@@ -1695,16 +1714,21 @@ function Store.SelectRows(filters)
     Store.IterDays(fromDay,toDay,function(day,rows)
         for idx,row in ipairs(rows or {}) do
             if type(row)=="table" then
-                local e=type(row.extra)=="table" and row.extra or {}
                 local rTime=tonumber(row.time) or 0
-                local searchable=table.concat({tostring(rowName(row) or ""),tostring(row.type or ""),tostring(row.char or ""),tostring(row.where or ""),tostring(e.counterparty or e.buyer or e.seller or "")}," "):lower()
                 if (not filters.char or filters.char=="all" or filters.char==row.char)
                     and (not filters.econ or filters.econ==row.econ)
                     and (not filters.itemID or tonumber(filters.itemID)==row.itemID)
                     and (not filters.type or filters.type=="all" or row.type==filters.type or Store.MatchesTypeGroup(row.type,filters.type))
-                    and (type(from)~="number" or rTime>=from) and (type(to)~="number" or rTime<=to)
-                    and (needle=="" or searchable:find(needle,1,true)) then
-                    local r=copy(row); r.extra=type(r.extra)=="table" and r.extra or {}; r.extra.eid=Store.EventID(row,day,idx); out[#out+1]=r
+                    and (type(from)~="number" or rTime>=from) and (type(to)~="number" or rTime<=to) then
+                    local matchSearch = (needle == "")
+                    if not matchSearch then
+                        local e=type(row.extra)=="table" and row.extra or {}
+                        local searchable=table.concat({tostring(rowName(row) or ""),tostring(row.type or ""),tostring(row.char or ""),tostring(row.where or ""),tostring(e.counterparty or e.buyer or e.seller or "")}," "):lower()
+                        matchSearch = searchable:find(needle,1,true) ~= nil
+                    end
+                    if matchSearch then
+                        local r=copy(row); r.extra=type(r.extra)=="table" and r.extra or {}; r.extra.eid=Store.EventID(row,day,idx); out[#out+1]=r
+                    end
                 end
             end
         end
@@ -1837,8 +1861,6 @@ function Store.EnsureReplayBase()
             elseif r.type=="CRAFT" then
                 if not (e.serviceGroup and e.serviceGroup~="" and e.serviceRole=="craft") then
                     undo(r.econ,r.itemID,-r.qty,-(r.cogs or e.reagentCost or 0))
-                    -- Older rows discarded reagent identities; retain their recorded craft cost.
-                    if not e.reagentInputs then DB.stats.legacyCraftCosts=true end
                 end
             elseif r.type=="DISENCHANT_BROKEN" then
                 undo(r.econ,r.itemID,r.qty,r.cogs or 0)
@@ -2464,10 +2486,28 @@ local function splitForeverCharKey(cKey)
     if type(cKey) ~= "string" or cKey == "" then return nil end
     if cKey == "Normal-Horde-Forever-Player" then return nil end
     if cKey:match("^%d%d%d%d%-%d%d%-%d%d$") then return nil end
-    local econ, realm, name = cKey:match("^([^%-]+%-[^%-]+)%-([^%-]*)%-(.+)$")
-    local prefix
-    if econ and name then
-        prefix = econ .. "-" .. realm
+    local econ, tail = cKey:match("^([^%-]+%-[^%-]+)%-(.*)$")
+    local prefix, realm, name
+    if econ and tail then
+        if tail:sub(1, 1) == "-" then
+            realm = ""
+            name = tail:sub(2)
+            prefix = econ .. "-"
+        else
+            local rTwo, nTwo = tail:match("^(.*)%-([^%s%-]+%s+[^%s]+)$")
+            if rTwo and nTwo then
+                realm, name = rTwo, nTwo
+                prefix = econ .. "-" .. realm
+            else
+                local rOne, nOne = tail:match("^(.*)%-([^%-]+)$")
+                if rOne and nOne then
+                    realm, name = rOne, nOne
+                    prefix = econ .. "-" .. realm
+                elseif tail ~= "" then
+                    prefix, name, realm = econ, tail, ""
+                end
+            end
+        end
     else
         local p2, n2 = cKey:match("^([^%-]+%-[^%-]*)%-(.+)$")
         if p2 and n2 then
@@ -2673,6 +2713,7 @@ end
 local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars, opts)
     local changedAny = false
     local clearBackfillOpt = type(opts) == "table" and opts.clearWealthBackfill == true
+    local mergeLotsOpt = type(opts) == "table" and opts.mergeLots == true
     for _, oldKey in ipairs(oldKeyList) do
         local newKey = migrationMap[oldKey]
         local prevNewInv = type(DB.inventory) == "table" and DB.inventory[newKey] or nil
@@ -2701,7 +2742,11 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars, opts)
         end
         if copyLiveStateKey(DB.wealth, oldKey, newKey, false) then changedAny = true end
         if copyLiveStateKey(DB.inventory, oldKey, newKey, false) then changedAny = true end
-        if copyLiveStateKey(DB.lots, oldKey, newKey, false) then changedAny = true end
+        if mergeLotsOpt then
+            if mergeLotsForChar(DB.lots, oldKey, newKey, true) then changedAny = true end
+        else
+            if copyLiveStateKey(DB.lots, oldKey, newKey, false) then changedAny = true end
+        end
         if copyLiveStateKey(DB.seenMail, oldKey, newKey, false) then changedAny = true end
         if type(DB.seenMail) == "table" then
             local oldPrefix = tostring(#oldKey) .. ":" .. oldKey .. "|"
@@ -3624,13 +3669,19 @@ function Store.MergeCharKey(oldRef, newRef, hostChars, opts)
             if type(ar) == "string" and ar ~= "" then activeRealm = ar end
         end
         -- Strip trailing -<realm> if user entered "First Last-Forever" or "First Last-<activeRealm>"
-        local basePart, tailRealm = cleaned:match("^([^%s%-]+%s+[^%s%-]+)%-([^%s%-]+)$")
-        if basePart and tailRealm then
-            local trLow = tailRealm:lower()
-            if trLow == "forever"
-                or (activeRealm and trLow == activeRealm:lower())
-                or (type(oldRealm) == "string" and oldRealm ~= "" and trLow == oldRealm:lower()) then
-                cleaned = basePart
+        -- Supports hyphenated surnames (e.g. "Mira Stone-Hammer-Forever") and hyphenated/spaced realms (e.g. "Azjol-Nerub", "Area 52").
+        local lowCleanForStrip = cleaned:lower()
+        local stripRealms = { "forever" }
+        if activeRealm and activeRealm ~= "" then stripRealms[#stripRealms + 1] = activeRealm:lower() end
+        if type(oldRealm) == "string" and oldRealm ~= "" then stripRealms[#stripRealms + 1] = oldRealm:lower() end
+        for _, rLow in ipairs(stripRealms) do
+            local suf = "-" .. rLow
+            if #lowCleanForStrip > #suf and lowCleanForStrip:sub(-#suf) == suf then
+                local candidateBase = cleaned:sub(1, #cleaned - #suf)
+                if candidateBase:match("^[^%s%-]+%s+[^%s]+$") then
+                    cleaned = candidateBase
+                    break
+                end
             end
         end
         local lowCleaned = cleaned:lower()
@@ -3719,7 +3770,7 @@ function Store.MergeCharKey(oldRef, newRef, hostChars, opts)
         return false, string.format("Cannot merge distinct characters with different GUIDs ('%s' vs '%s')", oldKey, newKey)
     end
 
-    applyCharKeyMigration({ [oldKey] = newKey }, { oldKey }, hostChars, { clearWealthBackfill = true })
+    applyCharKeyMigration({ [oldKey] = newKey }, { oldKey }, hostChars, { clearWealthBackfill = true, mergeLots = true })
     unpackedCache = {}
     if ns.Inventory then
         ns.Inventory._canonCache = nil

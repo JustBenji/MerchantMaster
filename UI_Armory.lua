@@ -1292,7 +1292,7 @@ function H.snapScrollBoxHeight(insetHOverride)
 	if not insetH or insetH <= 32 then
 		local baseH = H.safeNum(S.lastViewH, 0) or 0
 		if baseH > 120 then
-			local topUsed = abs(C.TABLE_TOP) + 27 + (S.isCompact and (C.COMPACT_STRIP_H + 6) or 0)
+			local topUsed = abs(S.tableTop or C.TABLE_TOP) + 27 + (S.isCompact and (C.COMPACT_STRIP_H + 6) or 0)
 			insetH = max(0, baseH - topUsed)
 		end
 	end
@@ -1331,25 +1331,95 @@ function H.layoutTable(rightW, deferScrollRefresh)
 		minimum = minimum + col.minWidth + 5
 	end
 	local tblW = max(300, w - 24)
+	if t.scrollBox and type(t.scrollBox.GetWidth) == "function" then
+		local sbW = H.safeNum(t.scrollBox:GetWidth(), 0) or 0
+		if sbW >= 300 then tblW = min(tblW, floor(sbW)) end
+	end
 	if tblW < minimum and #cols > 0 then
 		local gapBudget = 4 + #cols * 5
-		local floorPerCol = min(28, max(24, floor((tblW - gapBudget) / #cols)))
-		local targetW = max(#cols * floorPerCol, floor(tblW - gapBudget))
+		local availW = max(#cols * 8, floor(tblW - gapBudget))
 		local curW = 0
 		for _, col in ipairs(cols) do curW = curW + col.minWidth end
-		local scale = targetW / max(1, curW)
-		for _, col in ipairs(cols) do
-			local minFloor
+		local scale = availW / max(1, curW)
+
+		local floors = {}
+		local floorSum = 0
+		local nonFixedCount = 0
+		for i, col in ipairs(cols) do
+			local f
 			if col.key == "name" then
-				minFloor = (tblW >= 540) and max(floorPerCol, 96) or max(floorPerCol, 56)
+				f = (tblW >= 420) and 96 or 56
 			elseif col.key == "costCopper" then
-				minFloor = (tblW >= 540) and max(floorPerCol, 78) or floorPerCol
+				f = (tblW >= 420) and 72 or 48
 			elseif col.isAction then
-				minFloor = max(floorPerCol, 38)
+				f = 38
 			else
-				minFloor = floorPerCol
+				f = 16
+				nonFixedCount = nonFixedCount + 1
 			end
-			col.minWidth = max(minFloor, floor(col.minWidth * scale))
+			floors[i] = f
+			floorSum = floorSum + f
+		end
+
+		if floorSum > availW then
+			local excess = floorSum - availW
+			if nonFixedCount > 0 then
+				local trimEach = ceil(excess / nonFixedCount)
+				for i, col in ipairs(cols) do
+					if col.key ~= "name" and col.key ~= "costCopper" and not col.isAction then
+						local nextF = max(8, floors[i] - trimEach)
+						floorSum = floorSum - (floors[i] - nextF)
+						floors[i] = nextF
+					end
+				end
+			end
+			if floorSum > availW then
+				local fScale = availW / max(1, floorSum)
+				floorSum = 0
+				for i = 1, #cols do
+					floors[i] = max(8, floor(floors[i] * fScale))
+					floorSum = floorSum + floors[i]
+				end
+			end
+		end
+
+		local sumW = 0
+		for i, col in ipairs(cols) do
+			local scaled = max(floors[i], floor(col.minWidth * scale))
+			col.minWidth = scaled
+			sumW = sumW + scaled
+		end
+
+		if sumW > availW then
+			local surplus = 0
+			for i, col in ipairs(cols) do
+				surplus = surplus + max(0, col.minWidth - floors[i])
+			end
+			local over = sumW - availW
+			if surplus > 0 then
+				local keepRatio = max(0, (surplus - over) / surplus)
+				sumW = 0
+				for i, col in ipairs(cols) do
+					local above = max(0, col.minWidth - floors[i])
+					col.minWidth = floors[i] + floor(above * keepRatio)
+					sumW = sumW + col.minWidth
+				end
+			end
+			local guard = #cols * 2
+			while sumW > availW and guard > 0 do
+				guard = guard - 1
+				local bestIdx, bestAbove = nil, 0
+				for i, col in ipairs(cols) do
+					local above = col.minWidth - floors[i]
+					if above > bestAbove then
+						bestAbove = above
+						bestIdx = i
+					end
+				end
+				if not bestIdx then break end
+				cols[bestIdx].minWidth = cols[bestIdx].minWidth - 1
+				sumW = sumW - 1
+			end
 		end
 	end
 	t._layoutDirty = true
@@ -1367,6 +1437,33 @@ function H.layoutTable(rightW, deferScrollRefresh)
 						if col.isAction then
 							actCell.actionBtn:SetWidth(max(20, min(64, floor((col.width or 66) - 6))))
 							break
+						end
+					end
+				end
+				if r and r.data and r.cellGroup and r.cellGroup.cellsByKey and r.cellGroup.cellsByKey.name then
+					local nameCol = nil
+					for _, col in ipairs(t.columns or {}) do
+						if col.key == "name" then nameCol = col; break end
+					end
+					if nameCol and r._lastNameColW ~= nameCol.width then
+						r._lastNameColW = nameCol.width
+						local nc = r.cellGroup.cellsByKey.name
+						if nc and nc.fs then
+							local pal = H.getPalette()
+							local isLight = pal and pal.mode == "light"
+							local mutedHex = (pal and pal.hexMuted) or (isLight and "6e6e73" or "8e8e93")
+							local okHex = (pal and (pal.hexPositive or pal.hexSuccess)) or (isLight and "007a2b" or "30d158")
+							local badHex = (pal and (pal.hexDanger or pal.hexNegative)) or (isLight and "b8141a" or "ff6165")
+							local warnHex = (pal and pal.hexOrange) or (isLight and "b85c00" or "ff9230")
+							local dash = "|cff" .. mutedHex .. "-|r"
+							local text, qHex, rawName, suffixStr = H.formatCellForCol("name", r.data, pal, mutedHex, okHex, badHex, warnHex, dash)
+							nc.fs:SetText(text)
+							if suffixStr and suffixStr ~= "" and nc.fs.GetStringWidth then
+								local availW = max(24, (nameCol.width or 180) - 31)
+								if nc.fs:GetStringWidth() > availW then
+									H.fitNameWithTags(nc.fs, qHex, rawName, suffixStr, availW)
+								end
+							end
 						end
 					end
 				end
@@ -2344,6 +2441,45 @@ function H.showRowTooltip(owner, data)
 	H.liftAndShowTooltip()
 end
 
+function H.fitNameWithTags(fs, qHex, rawName, suffixStr, availW)
+	if not (fs and fs.SetText and fs.GetStringWidth) then return end
+	local name = tostring(rawName or "Unknown")
+	local len = #name
+	if len <= 1 then return end
+	local function clampUtf8(s, n)
+		while n > 1 do
+			local b = string.byte(s, n + 1)
+			if b and b >= 128 and b < 192 then
+				n = n - 1
+			else
+				break
+			end
+		end
+		return n
+	end
+	local lo, hi, best = 1, len - 1, 0
+	while lo <= hi do
+		local mid = clampUtf8(name, floor((lo + hi) * 0.5))
+		if mid < lo then mid = lo end
+		local trimmed = name:sub(1, mid):gsub("%s+$", "")
+		if trimmed == "" then trimmed = name:sub(1, mid) end
+		fs:SetText("|cff" .. qHex .. trimmed .. "...|r" .. suffixStr)
+		if fs:GetStringWidth() <= availW then
+			best = mid
+			lo = mid + 1
+		else
+			hi = mid - 1
+		end
+	end
+	if best > 0 then
+		local trimmed = name:sub(1, best):gsub("%s+$", "")
+		if trimmed == "" then trimmed = name:sub(1, best) end
+		fs:SetText("|cff" .. qHex .. trimmed .. "...|r" .. suffixStr)
+	else
+		fs:SetText("|cff" .. qHex .. name:sub(1, 1) .. "..|r" .. suffixStr)
+	end
+end
+
 function H.formatCellForCol(colKey, data, pal, mutedHex, okHex, badHex, warnHex, dash)
 	if colKey == "name" then
 		local qHex = H.qualityHex(data.quality, pal)
@@ -2369,7 +2505,9 @@ function H.formatCellForCol(colKey, data, pal, mutedHex, okHex, badHex, warnHex,
 				offBadge = " |cff" .. warnHex .. "[" .. firstOther .. "]|r"
 			end
 		end
-		return "|cff" .. qHex .. tostring(data.name or "Unknown") .. "|r" .. tagStr .. offBadge
+		local rawName = tostring(data.name or "Unknown")
+		local suffixStr = tagStr .. offBadge
+		return "|cff" .. qHex .. rawName .. "|r" .. suffixStr, qHex, rawName, suffixStr
 	elseif colKey == "slotLabel" then
 		return H.slotLabelForRow(data)
 	elseif colKey == "reqLv" then
@@ -2722,7 +2860,17 @@ function H.bindRow(r, data)
 						local colInk = (col.key == "slotLabel" or col.key == "substatsText" or col.key == "setName")
 							and (pal.textSecondary or pal.text) or pal.text
 						H.setTextColor(cell.fs, colInk)
-						cell.fs:SetText(H.formatCellForCol(col.key, data, pal, mutedHex, okHex, badHex, warnHex, dash))
+						local text, qHex, rawName, suffixStr = H.formatCellForCol(col.key, data, pal, mutedHex, okHex, badHex, warnHex, dash)
+						cell.fs:SetText(text)
+						if col.key == "name" then
+							r._lastNameColW = col.width
+							if suffixStr and suffixStr ~= "" and cell.fs.GetStringWidth then
+								local availW = max(24, (col.width or 180) - 31)
+								if cell.fs:GetStringWidth() > availW then
+									H.fitNameWithTags(cell.fs, qHex, rawName, suffixStr, availW)
+								end
+							end
+						end
 					end
 				end
 			end
@@ -3888,6 +4036,131 @@ function H.syncScanStatus(marketState)
 	end
 end
 
+function H.layoutRow2(rightW)
+	local v = S.view
+	if not (v and v.row2) then return end
+	local row2 = v.row2
+	local effRightW = H.safeNum(rightW, nil)
+		or (v.rightPane and v.rightPane.GetWidth and H.safeNum(v.rightPane:GetWidth(), nil))
+		or H.safeNum(S.lastRightW, 748) or 748
+	if effRightW < 300 then effRightW = H.safeNum(S.lastRightW, 748) or 748 end
+
+	local inEnch = (S.enchantSlotID ~= nil)
+	local inSets = (S.mode == "bis" and S.bisSubMode == "sets" and not inEnch)
+	local showGear = (not inEnch and not inSets)
+	local showCheap = (S.mode == "cheap" and not inEnch)
+	local showBis = (S.mode == "bis" and not inEnch)
+	local showWish = (S.mode == "wishlist" and not inEnch)
+
+	local rightCtrl, rightCtrlW = nil, 0
+	if showBis then
+		rightCtrl = v.bisGroup
+		rightCtrlW = (S.bisSubMode == "items") and 164 or 106
+	elseif showCheap then
+		rightCtrl = v.cheapGroup
+		rightCtrlW = 122
+	elseif showWish then
+		rightCtrl = v.wishlistClearBtn
+		rightCtrlW = 92
+	end
+
+	-- Single-line width of allSlotsBtn (8+76+5=89) + gearFilterGroup (~536px) + right control
+	local need1Line = 626 + (rightCtrlW > 0 and (rightCtrlW + 14) or 8)
+	local wrap = showGear and (effRightW < need1Line)
+	S.row2Wrapped = wrap
+
+	local row2H = wrap and 58 or C.ROW2_H
+	if row2.SetHeight then row2:SetHeight(row2H) end
+
+	if v.allSlotsBtn and v.allSlotsBtn.ClearAllPoints then
+		v.allSlotsBtn:ClearAllPoints()
+		if wrap then
+			v.allSlotsBtn:SetPoint("TOPLEFT", row2, "TOPLEFT", 8, -5)
+		else
+			v.allSlotsBtn:SetPoint("LEFT", row2, "LEFT", 8, 0)
+		end
+	end
+
+	if v.gearFilterGroup and v.gearFilterGroup.ClearAllPoints and v.allSlotsBtn then
+		v.gearFilterGroup:ClearAllPoints()
+		if wrap then
+			v.gearFilterGroup:SetPoint("TOPLEFT", row2, "TOPLEFT", 8, -5)
+			v.gearFilterGroup:SetPoint("BOTTOMRIGHT", row2, "BOTTOMRIGHT", -8, 4)
+			if v.lvLbl and v.lvLbl.ClearAllPoints then
+				v.lvLbl:ClearAllPoints()
+				v.lvLbl:SetPoint("TOPLEFT", v.gearFilterGroup, "TOPLEFT", 81, -5)
+			end
+			if v.upgradesCheck and v.upgradesCheck.ClearAllPoints then
+				v.upgradesCheck:ClearAllPoints()
+				v.upgradesCheck:SetPoint("TOPLEFT", v.gearFilterGroup, "TOPLEFT", 0, -29)
+			end
+		else
+			local rightInset = (rightCtrlW > 0) and -(rightCtrlW + 14) or -8
+			v.gearFilterGroup:SetPoint("LEFT", v.allSlotsBtn, "RIGHT", 5, 0)
+			v.gearFilterGroup:SetPoint("RIGHT", row2, "RIGHT", rightInset, 0)
+			if v.gearFilterGroup.SetHeight then v.gearFilterGroup:SetHeight(C.ROW2_H) end
+			if v.lvLbl and v.lvLbl.ClearAllPoints then
+				v.lvLbl:ClearAllPoints()
+				v.lvLbl:SetPoint("LEFT", v.gearFilterGroup, "LEFT", 0, 0)
+			end
+			if v.upgradesCheck and v.upgradesCheck.ClearAllPoints and v.sourceBtn then
+				v.upgradesCheck:ClearAllPoints()
+				v.upgradesCheck:SetPoint("LEFT", v.sourceBtn, "RIGHT", 5, 0)
+			end
+		end
+	end
+
+	local function anchorRightCtrl(ctrl, ctrlW)
+		if not (ctrl and ctrl.ClearAllPoints) then return end
+		ctrl:ClearAllPoints()
+		if wrap then
+			-- Band 1 left content ends around x=358; place right control on Band 1 if it fits, else Band 2 bottom-right
+			if (358 + ctrlW + 16) <= effRightW then
+				ctrl:SetPoint("TOPRIGHT", row2, "TOPRIGHT", -8, -5)
+			else
+				ctrl:SetPoint("BOTTOMRIGHT", row2, "BOTTOMRIGHT", -8, 5)
+			end
+		else
+			ctrl:SetPoint("RIGHT", row2, "RIGHT", -8, 0)
+		end
+	end
+	if rightCtrl then
+		anchorRightCtrl(rightCtrl, rightCtrlW)
+	else
+		if v.bisGroup and v.bisGroup.ClearAllPoints then
+			v.bisGroup:ClearAllPoints()
+			v.bisGroup:SetPoint("RIGHT", row2, "RIGHT", -8, 0)
+		end
+		if v.cheapGroup and v.cheapGroup.ClearAllPoints then
+			v.cheapGroup:ClearAllPoints()
+			v.cheapGroup:SetPoint("RIGHT", row2, "RIGHT", -8, 0)
+		end
+		if v.wishlistClearBtn and v.wishlistClearBtn.ClearAllPoints then
+			v.wishlistClearBtn:ClearAllPoints()
+			v.wishlistClearBtn:SetPoint("RIGHT", row2, "RIGHT", -8, 0)
+		end
+	end
+
+	local tableTop = -(C.ROW1_H + row2H + 4)
+	if S.tableTop ~= tableTop then
+		S.tableTop = tableTop
+		local t = S.tbl
+		if t then
+			if t.headerBar and t.headerBar.ClearAllPoints then
+				t.headerBar:ClearAllPoints()
+				t.headerBar:SetPoint("TOPLEFT", 6, tableTop)
+				t.headerBar:SetPoint("TOPRIGHT", -18, tableTop)
+			end
+			if t.inset and t.inset.ClearAllPoints then
+				t.inset:ClearAllPoints()
+				t.inset:SetPoint("TOPLEFT", 0, tableTop - 27)
+				t.inset:SetPoint("BOTTOMRIGHT", 0, 0)
+			end
+		end
+		H.snapScrollBoxHeight()
+	end
+end
+
 function H.updateControlsUI()
 	local v = S.view
 	if not v then return end
@@ -4011,6 +4284,7 @@ function H.updateControlsUI()
 	if v.bisSetsBtn then
 		H.setBtnVariant(v.bisSetsBtn, S.bisSubMode == "sets" and "primary" or "secondary")
 	end
+	H.layoutRow2(S.lastRightW)
 	H.syncScanStatus()
 end
 
@@ -4046,25 +4320,71 @@ end
 
 function H.sortLocalRows(rows, colKey, asc)
 	local out = {}
-	for i = 1, #(rows or {}) do out[i] = rows[i] end
-	tsort(out, function(a, b)
-		local av, bv = a[colKey], b[colKey]
-		if av == "" then av = nil end
-		if bv == "" then bv = nil end
-		if av == bv then
-			if colKey == "wornCount" then
-				local pa, pb = H.safeNum(a.totalPower, 0) or 0, H.safeNum(b.totalPower, 0) or 0
-				if pa ~= pb then return pa > pb end
+	local n = #(rows or {})
+	for i = 1, n do out[i] = rows[i] end
+	if n <= 1 then return out end
+
+	local vals = {}
+	local isNum = {}
+	for i = 1, n do
+		local r = out[i]
+		local v
+		if colKey == "substatsText" then
+			v = H.resolveSubstatsText(r)
+		elseif colKey == "otherSchoolsText" then
+			v = H.resolveOtherSchoolsText(r)
+		elseif colKey == "slotLabel" or colKey == "slot" then
+			v = H.slotLabelForRow(r)
+		elseif colKey == "setName" or colKey == "set" then
+			v = r.setName
+			if (not v or v == "") and (H.safeNum(r.setID, 0) or 0) > 0 and (H.safeNum(r.itemID, 0) or 0) > 0
+				and ns.ArmoryData and type(ns.ArmoryData.GetSetForItem) == "function" then
+				local ok, sr = pcall(ns.ArmoryData.GetSetForItem, floor(r.itemID))
+				if ok and type(sr) == "table" then v = sr.name end
 			end
-			return tostring(a.name or "") < tostring(b.name or "")
+		elseif colKey == "favorCost" then
+			local fc = H.safeNum(r.favorCost, 0) or 0
+			v = (fc > 0) and fc or nil
+		else
+			v = r[colKey]
 		end
-		if av == nil then return false end
-		if bv == nil then return true end
-		if type(av) == "number" and type(bv) == "number" then
-			if asc then return av < bv else return av > bv end
+		if v == "" then v = nil end
+		if type(v) == "number" then
+			if v == v and v ~= math.huge and v ~= -math.huge then
+				vals[r] = v
+				isNum[r] = true
+			end
+		elseif v ~= nil then
+			local sl = tostring(v):lower()
+			if sl ~= "" then
+				vals[r] = sl
+			end
 		end
-		local sa, sb = tostring(av), tostring(bv)
-		if asc then return sa < sb else return sa > sb end
+	end
+
+	tsort(out, function(a, b)
+		local av, bv = vals[a], vals[b]
+		if av ~= bv then
+			if av == nil then return false end
+			if bv == nil then return true end
+			if isNum[a] and isNum[b] then
+				if asc then return av < bv else return av > bv end
+			end
+			local sa, sb = tostring(av), tostring(bv)
+			if sa ~= sb then
+				if asc then return sa < sb else return sa > sb end
+			end
+		end
+		if colKey == "wornCount" then
+			local pa, pb = H.safeNum(a.totalPower, 0) or 0, H.safeNum(b.totalPower, 0) or 0
+			if pa ~= pb then return pa > pb end
+		end
+		local na = (type(a._nameLower) == "string" and a._nameLower) or tostring(a.name or ""):lower()
+		local nb = (type(b._nameLower) == "string" and b._nameLower) or tostring(b.name or ""):lower()
+		if na ~= nb then return na < nb end
+		local ia, ib = H.safeNum(a.itemID, 0) or 0, H.safeNum(b.itemID, 0) or 0
+		if ia ~= ib then return ia < ib end
+		return tostring(a.key or "") < tostring(b.key or "")
 	end)
 	return out
 end
@@ -5414,6 +5734,7 @@ function H.buildRightPane(v, T)
 	row2:SetPoint("TOPLEFT", right, "TOPLEFT", 0, -C.ROW1_H)
 	row2:SetPoint("TOPRIGHT", right, "TOPRIGHT", 0, -C.ROW1_H)
 	row2:SetHeight(C.ROW2_H)
+	v.row2 = row2
 	local row2Sep = row2:CreateTexture(nil, "BORDER")
 	row2Sep:SetPoint("BOTTOMLEFT", row2, "BOTTOMLEFT", 6, 0)
 	row2Sep:SetPoint("BOTTOMRIGHT", row2, "BOTTOMRIGHT", -6, 0)
@@ -6494,6 +6815,7 @@ function A.Layout(w, h, deferScrollRefresh)
 		end
 		rightW = max(360, width - C.LEFT_PANE_W - C.PANE_GAP)
 	end
+	H.layoutRow2(rightW)
 	H.snapScrollBoxHeight()
 	H.layoutTable(rightW, deferScrollRefresh)
 end
@@ -6623,9 +6945,11 @@ function A.Create(parent, ctx)
 		wardrobeDivider = v.wardrobeDivider,
 		leftPane = v.leftPane,
 		rightPane = v.rightPane,
+		row2 = v.row2,
 		compactStrip = v.compactStrip,
 		table = S.tbl,
 		state = S,
+		sortLocalRows = H.sortLocalRows,
 	}
 	v._test = testHandles
 	A._test = testHandles

@@ -52,7 +52,18 @@ end
 -- 2. MerchantMaster_Snapshots LoadOnDemand + EnsureSnapshotsLoaded
 ---------------------------------------------------------------------------------------------------
 do
-	local fh = assert(io.open(testsDir .. "../../MerchantMaster_Snapshots/MerchantMaster_Snapshots.toc", "rb"))
+	local tocCandidates = {
+		testsDir .. "../../MerchantMaster_Snapshots/MerchantMaster_Snapshots.toc",
+		testsDir .. "../../MerchantMaster_Snapshots/addon/MerchantMaster_Snapshots.toc",
+		testsDir .. "../../../MerchantMaster_Snapshots/MerchantMaster_Snapshots.toc",
+		testsDir .. "../../../MerchantMaster_Snapshots/addon/MerchantMaster_Snapshots.toc",
+	}
+	local fh
+	for _, p in ipairs(tocCandidates) do
+		fh = io.open(p, "rb")
+		if fh then break end
+	end
+	assert(fh, "MerchantMaster_Snapshots.toc not found in expected paths")
 	local tocText = fh:read("*a")
 	fh:close()
 	check(tocText:match("##%s*LoadOnDemand:%s*1") ~= nil, "MerchantMaster_Snapshots.toc declares ## LoadOnDemand: 1")

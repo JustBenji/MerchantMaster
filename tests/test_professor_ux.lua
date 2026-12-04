@@ -1247,4 +1247,53 @@ do
 	check(not GameTooltip:IsShown(), "Professor scanBtn OnLeave hides tooltip")
 end
 
+-- Wave 1 Regressions: Browse skips SolveProfessionPath & syncShopping, reuses liveProfs, monotonic cache, guarded _layoutDirty
+do
+	local origSolve = MP.SolveProfessionPath
+	local origScanProfs = MP.ScanPlayerProfessions
+	local origSetActiveShop = app.setActiveShoppingList
+	local solveCalls, scanCalls, shopSyncCalls = 0, 0, 0
+	MP.SolveProfessionPath = function(...)
+		solveCalls = solveCalls + 1
+		return origSolve(...)
+	end
+	MP.ScanPlayerProfessions = function(...)
+		scanCalls = scanCalls + 1
+		return origScanProfs(...)
+	end
+	app.setActiveShoppingList = function(...)
+		shopSyncCalls = shopSyncCalls + 1
+		return origSetActiveShop(...)
+	end
+	app.setTab("prof_browse")
+	solveCalls, scanCalls, shopSyncCalls = 0, 0, 0
+	app.refresh()
+	check(solveCalls == 0, "prof_browse refresh skips MP.SolveProfessionPath (calls=" .. tostring(solveCalls) .. ")")
+	check(shopSyncCalls == 0, "prof_browse refresh skips syncProfessorActiveShoppingList (calls=" .. tostring(shopSyncCalls) .. ")")
+	check(scanCalls == 1, "prof_browse refresh reuses liveProfs with a single ScanPlayerProfessions call (calls=" .. tostring(scanCalls) .. ")")
+	local cachedRowsRef = papp._browseCache and papp._browseCache.rows
+	check(type(cachedRowsRef) == "table" and #cachedRowsRef > 0, "prof_browse populates _browseCache")
+	app.refresh()
+	check(papp._browseCache and papp._browseCache.rows == cachedRowsRef,
+		"Repeated prof_browse refresh hits _browseCache cleanly")
+	MP.SolveProfessionPath = origSolve
+	MP.ScanPlayerProfessions = origScanProfs
+	app.setActiveShoppingList = origSetActiveShop
+
+	-- Guard pt._layoutDirty on unchanged width/columns
+	app.setTab("prof_path")
+	local pt = papp.ui.pathTable
+	papp.layoutDetailPane()
+	pt._layoutDirty = nil
+	local origLayoutTable = ns.Window.LayoutTable
+	local dirtyOnSecond = nil
+	ns.Window.LayoutTable = function(tbl, ...)
+		if tbl == pt then dirtyOnSecond = tbl._layoutDirty end
+		return origLayoutTable(tbl, ...)
+	end
+	papp.layoutDetailPane()
+	ns.Window.LayoutTable = origLayoutTable
+	check(dirtyOnSecond ~= true, "layoutDetailPane does not set pt._layoutDirty when width and columns are unchanged")
+end
+
 print(string.format("PASS: Professor UX suite (%d assertions, 0 failures)", n))

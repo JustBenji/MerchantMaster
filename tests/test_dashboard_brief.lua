@@ -1197,4 +1197,239 @@ do
     end
 end
 
+---------------------------------------------------------------------------------------------------
+-- 10. Wave 1 Fixes: IsVisible guard, Watchlist alerts refresh, hourly rollover, range sync,
+--     lastDashInsights fallback, CreateColor reuse, PaintCard custom skin, metaPill theme, tooltips
+---------------------------------------------------------------------------------------------------
+do
+    resetLedger()
+    local WL = ns.Watchlist
+    if WL and WL.Clear then WL.Clear() end
+
+    local t0 = dayOffset(0, 10)
+    hostEnv.setFixtureNow(t0)
+
+    local hostW1 = CreateFrame("Frame", "MMTestBriefWave1Host", UIParent)
+    hostW1:SetSize(1080, 642)
+    hostW1:Show()
+    local viewW1 = Brief.Create(hostW1, {
+        getEconKey = function() return ECON end,
+        getPlayerName = function() return "Thrall Ironfist" end,
+    })
+    viewW1:Show()
+    viewW1:Refresh(true)
+    local stW1 = viewW1:GetState()
+    check(stW1.lastRenderSig ~= nil, "Wave 1 Brief: initial Refresh sets lastRenderSig")
+
+    -- (a) IsVisible() vs IsShown() in Watchlist listener & OnCurrencyChanged + OnShow refresh when lastRenderSig == nil
+    local refreshCalls = 0
+    local origRefresh = viewW1.Refresh
+    viewW1.Refresh = function(self, ...)
+        refreshCalls = refreshCalls + 1
+        return origRefresh(self, ...)
+    end
+    local origIsVisible = viewW1.IsVisible
+    viewW1.IsVisible = function() return false end
+    check(viewW1:IsShown() == true and viewW1:IsVisible() == false,
+        "Wave 1 Brief: simulated hidden parent (IsShown=true, IsVisible=false)")
+
+    refreshCalls = 0
+    if WL and WL.Add then WL.Add({ kind = "item", itemID = 4304 }) end
+    check(refreshCalls == 0 and stW1.lastRenderSig == nil,
+        "Wave 1 Brief: Watchlist listener clears lastRenderSig and skips Refresh while IsVisible()==false")
+
+    -- Restore sig and test OnCurrencyChanged while IsVisible()==false
+    viewW1.IsVisible = origIsVisible
+    origRefresh(viewW1, false)
+    check(stW1.lastRenderSig ~= nil, "Wave 1 Brief: sig restored before currency check")
+    viewW1.IsVisible = function() return false end
+    refreshCalls = 0
+    if Theme and Theme.SetCurrencySectionConfig then
+        Theme.SetCurrencySectionConfig("global", { unitStyle = "letters" })
+        if Theme.ResetAllCurrencyConfig then Theme.ResetAllCurrencyConfig() end
+    end
+    check(refreshCalls == 0 and stW1.lastRenderSig == nil,
+        "Wave 1 Brief: OnCurrencyChanged clears lastRenderSig and skips Refresh while IsVisible()==false")
+
+    -- OnShow refreshes when lastRenderSig == nil even if priceRev & currencyRev are unchanged
+    viewW1.IsVisible = origIsVisible
+    viewW1:Hide()
+    refreshCalls = 0
+    viewW1:Show()
+    check(refreshCalls == 1 and stW1.lastRenderSig ~= nil,
+        "Wave 1 Brief: OnShow refreshes when lastRenderSig == nil (refreshCalls=" .. tostring(refreshCalls) .. ")")
+
+    -- (b) Visible Watchlist listener refreshes Reagent Price-Drop Alerts immediately
+    local origGetReagent = ns.GetReagentUnitCost
+    local origGetListed = ns.GetNumListed
+    local origMS = ns.MarketScan
+    local testRec
+    for _, r in ipairs(ns.RECIPES or {}) do
+        if type(r) == "table" and r.spellID and type(r.reagents) == "table" and #r.reagents > 0 then
+            local rg = r.reagents[1]
+            local rgID = rg and (rg[1] or rg.itemID or rg.id)
+            if rgID and rgID > 0 and not (ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[rgID]) then
+                testRec = r
+                break
+            end
+        end
+    end
+    if testRec and WL and WL.Clear then
+        local rg = testRec.reagents[1]
+        local rgID = rg[1] or rg.itemID or rg.id
+        local db = _G.MerchantMasterDB
+        db.ahDaily = db.ahDaily or {}
+        db.ahDaily[ECON] = db.ahDaily[ECON] or {}
+        local curDay = math.floor(t0 / DAY_SEC)
+        db.ahDaily[ECON][rgID] = {
+            { d = curDay - 2, lastP = 10000, lastQ = 20 },
+            { d = curDay - 1, lastP = 10000, lastQ = 20 },
+        }
+        ns.GetReagentUnitCost = function(id)
+            if id == rgID then return 6000, "AH Scan", false end
+            return nil, nil, false
+        end
+        ns.GetNumListed = function(id) return id == rgID and 25 or 0 end
+        WL.Clear()
+        origRefresh(viewW1, true)
+        local sigBeforeWL = stW1.lastRenderSig
+        refreshCalls = 0
+        WL.Add({ kind = "recipe", spellID = testRec.spellID, itemID = testRec.outputItemID })
+        check(refreshCalls >= 1 and stW1.lastRenderSig ~= sigBeforeWL,
+            "Wave 1 Brief: visible Watchlist.Add refreshes Brief and updates renderSig")
+        local foundAlert = false
+        for _, al in ipairs(stW1.alerts or {}) do
+            if al.reagentID == rgID then foundAlert = true; break end
+        end
+        check(foundAlert, "Wave 1 Brief: Reagent Price-Drop Alerts updated after visible Watchlist.Add")
+
+        -- (c) lastDashInsights cold-start fallback (typo fix)
+        WL.Clear()
+        local savedIns = ns.app and ns.app.lastDashInsights
+        if ns.app then
+            ns.app.lastDashInsights = { topCrafts = { { recipe = testRec } } }
+            ns.app.lastDashboardInsights = nil
+        end
+        Brief.InvalidateCache()
+        local fbAlerts = Brief.ComputeReagentPriceDrops(ECON, t0)
+        local foundFb = false
+        for _, al in ipairs(fbAlerts or {}) do
+            if al.reagentID == rgID and al.isSuggested == true then foundFb = true; break end
+        end
+        check(foundFb, "Wave 1 Brief: lastDashInsights cold-start fallback feeds ComputeReagentPriceDrops")
+        if ns.app then ns.app.lastDashInsights = savedIns end
+
+        ns.GetReagentUnitCost = origGetReagent
+        ns.GetNumListed = origGetListed
+        ns.MarketScan = origMS
+    end
+
+    -- (d) Hourly rollover in renderSig (floor(now / 3600))
+    origRefresh(viewW1, true)
+    local sigHour0 = stW1.lastRenderSig
+    hostEnv.setFixtureNow(t0 + 1800)
+    origRefresh(viewW1, false)
+    check(stW1.lastRenderSig == sigHour0, "Wave 1 Brief: same hour keeps renderSig unchanged")
+    hostEnv.setFixtureNow(t0 + 3600)
+    origRefresh(viewW1, false)
+    check(stW1.lastRenderSig ~= sigHour0, "Wave 1 Brief: +3600s hourly rollover busts renderSig")
+    hostEnv.setFixtureNow(t0)
+
+    -- (e) Sync MerchantMasterDB.dashboardBriefRange across Brief Refresh & OnShow
+    _G.MerchantMasterDB.dashboardBriefRange = "14d"
+    viewW1:Hide()
+    viewW1:Show()
+    check(stW1.rangeKey == "14d", "Wave 1 Brief: OnShow syncs MerchantMasterDB.dashboardBriefRange ('14d')")
+    _G.MerchantMasterDB.dashboardBriefRange = "30d"
+    origRefresh(viewW1, false)
+    check(stW1.rangeKey == "30d", "Wave 1 Brief: Refresh syncs MerchantMasterDB.dashboardBriefRange ('30d')")
+    _G.MerchantMasterDB.dashboardBriefRange = "7d"
+
+    -- (f) Reuse 2 CreateColor objects in applyHorizontalGradient
+    local origCreateColor = _G.CreateColor
+    local ccCalls = 0
+    _G.CreateColor = function(r, g, b, a)
+        ccCalls = ccCalls + 1
+        return {
+            r = r, g = g, b = b, a = a,
+            SetRGBA = function(self, nr, ng, nb, na)
+                self.r, self.g, self.b, self.a = nr, ng, nb, na
+            end,
+        }
+    end
+    local segG = viewW1.kpiWealth and viewW1.kpiWealth.wealthBar and viewW1.kpiWealth.wealthBar.segGold
+    local origSetGrad = segG and segG.SetGradient
+    if segG then
+        local gradCalls = 0
+        segG.SetGradient = function() gradCalls = gradCalls + 1 end
+        viewW1.kpiWealth.wealthBar.segItems.SetGradient = function() gradCalls = gradCalls + 1 end
+        viewW1.kpiWealth.wealthBar.segListed.SetGradient = function() gradCalls = gradCalls + 1 end
+        viewW1:ApplyTheme()
+        viewW1:ApplyTheme()
+        viewW1:ApplyTheme()
+        check(gradCalls >= 9 and ccCalls == 2,
+            "Wave 1 Brief: applyHorizontalGradient reuses 2 CreateColor objects (gradCalls="
+            .. tostring(gradCalls) .. ", ccCalls=" .. tostring(ccCalls) .. ")")
+        segG.SetGradient = origSetGrad
+        viewW1.kpiWealth.wealthBar.segItems.SetGradient = nil
+        viewW1.kpiWealth.wealthBar.segListed.SetGradient = nil
+    end
+    _G.CreateColor = origCreateColor
+
+    -- (g) PaintCard hides _surface when custom skin active & ApplyTheme re-themes metaPill
+    local metaVariantCalls = 0
+    local origSetVar = viewW1.metaPill.SetVariant
+    viewW1.metaPill.SetVariant = function(self, ...)
+        metaVariantCalls = metaVariantCalls + 1
+        return origSetVar(self, ...)
+    end
+    local origSkin = Theme.GetSkin and Theme.GetSkin() or "standard"
+    if Theme.SetSkin then
+        Theme.SetSkin("orgrimmar")
+        viewW1:ApplyTheme()
+        local fPiece = viewW1.kpiToday._surface and viewW1.kpiToday._surface.fill
+            and viewW1.kpiToday._surface.fill.pieces and viewW1.kpiToday._surface.fill.pieces[1]
+        check(fPiece ~= nil and not fPiece:IsShown(), "Wave 1 Brief: PaintCard hides _surface on custom Warcraft skin")
+        check(metaVariantCalls >= 1, "Wave 1 Brief: ApplyTheme re-themes metaPill")
+        Theme.SetSkin("standard")
+        viewW1:ApplyTheme()
+        check(fPiece ~= nil and fPiece:IsShown(), "Wave 1 Brief: PaintCard restores _surface on standard skin")
+        Theme.SetSkin(origSkin)
+    end
+    viewW1.metaPill.SetVariant = origSetVar
+
+    -- (h) Missing tooltips attached on key KPI cards and toggle buttons
+    local function verifyBriefTip(ctrl, label)
+        check(ctrl ~= nil, "Wave 1 Brief: " .. label .. " exists")
+        if not ctrl then return end
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
+        local onEnter = ctrl:GetScript("OnEnter")
+        check(type(onEnter) == "function", "Wave 1 Brief: " .. label .. " has OnEnter tooltip")
+        if onEnter then
+            onEnter(ctrl)
+            check(_G.GameTooltip and _G.GameTooltip:IsShown() and #(_G.GameTooltip._lines or {}) > 0,
+                "Wave 1 Brief: " .. label .. " shows GameTooltip on hover")
+            local onLeave = ctrl:GetScript("OnLeave")
+            if onLeave then onLeave(ctrl) end
+        end
+    end
+    verifyBriefTip(viewW1.kpiToday, "kpiToday")
+    verifyBriefTip(viewW1.kpiYesterday, "kpiYesterday")
+    verifyBriefTip(viewW1.kpiWealth, "kpiWealth")
+    if viewW1.wealthToggle and viewW1.wealthToggle.buttons then
+        verifyBriefTip(viewW1.wealthToggle.buttons.hourly, "wealthToggle.hourly")
+        verifyBriefTip(viewW1.wealthToggle.buttons.daily, "wealthToggle.daily")
+    end
+    if viewW1.modeSeg and viewW1.modeSeg.buttons then
+        verifyBriefTip(viewW1.modeSeg.buttons.brief, "modeSeg.brief")
+    end
+    if viewW1.rangeSeg and viewW1.rangeSeg.buttons then
+        verifyBriefTip(viewW1.rangeSeg.buttons["7d"], "rangeSeg.7d")
+    end
+
+    viewW1.Refresh = origRefresh
+    viewW1:Hide()
+    hostW1:Hide()
+end
+
 print("PASS dashboard_brief: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

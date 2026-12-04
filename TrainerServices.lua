@@ -167,12 +167,15 @@ function TrainerServices.Initialize(getProfDB)
         -- Filter callbacks may change the selected index. Restore by identity in the final list.
         for _,entry in ipairs(savedFilters) do pcall(SetTrainerServiceTypeFilter,entry.kind,entry.value) end
         if canRestore and #savedFilters>0 then
-            local matched,count=nil,index(read(GetNumTrainerServices)) or 0
-            for i=1,count do
-                local candidate=identity(i)
-                if selected and candidate and same(selected,candidate) then
-                    if matched then matched=nil;break end
-                    matched=i
+            local matched
+            if selected then
+                local count=index(read(GetNumTrainerServices)) or 0
+                for i=1,count do
+                    local candidate=identity(i)
+                    if candidate and same(selected,candidate) then
+                        if matched then matched=nil;break end
+                        matched=i
+                    end
                 end
             end
             local restored=false

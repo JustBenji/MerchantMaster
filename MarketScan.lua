@@ -1459,6 +1459,7 @@ function app.cancelMarketScan(savePartial)
 	marketScan.equipmentOnly = false
 	marketScan.armoryEquipmentOnly = false
 	marketScan.onReady = nil
+	marketScan.wedgeSince = nil
 	if marketScan.timer then
 		marketScan.timer:Cancel()
 		marketScan.timer = nil
@@ -1942,9 +1943,30 @@ local function armMarketTimeout()
 	end)
 end
 
+MarketScan.WEDGE_VALVE_SECONDS = 10
+
 local function sendWhenAHReady(fn)
 	if not marketScan.active then return end
-	if C_AuctionHouse.IsThrottledMessageSystemReady() then
+	local cah = tableValue(C_AuctionHouse)
+	local readyFn = cah and readable(cah.IsThrottledMessageSystemReady)
+		and type(cah.IsThrottledMessageSystemReady) == "function" and cah.IsThrottledMessageSystemReady or nil
+	local ahReady = true
+	if readyFn then
+		local okR, rVal = pcall(readyFn)
+		ahReady = (okR and readable(rVal) and rVal and true or false)
+	end
+	local now = GetTime and GetTime() or 0
+	if not ahReady then
+		if not marketScan.wedgeSince or now < marketScan.wedgeSince then
+			marketScan.wedgeSince = now
+		elseif (now - marketScan.wedgeSince) >= (MarketScan.WEDGE_VALVE_SECONDS or 10) then
+			ahReady = true
+		end
+	else
+		marketScan.wedgeSince = nil
+	end
+	if ahReady then
+		marketScan.wedgeSince = nil
 		armMarketTimeout()
 		marketScan.internal = true
 		local ok, err = pcall(fn)
@@ -1960,12 +1982,14 @@ local function sendWhenAHReady(fn)
 			sendWhenAHReady(fn)
 		end
 		marketScan.onReady = retry
-		C_Timer.After(0.25, function()
-			if marketScan.onReady == retry then
-				marketScan.onReady = nil
-				retry()
-			end
-		end)
+		if C_Timer and C_Timer.After then
+			C_Timer.After(0.25, function()
+				if marketScan.onReady == retry then
+					marketScan.onReady = nil
+					retry()
+				end
+			end)
+		end
 	end
 end
 
@@ -2066,7 +2090,7 @@ local function finishMarketScan()
 		end
 		local dailyRoot = MerchantMasterDB and tableValue(MerchantMasterDB.ahDaily)
 		local daily = dailyRoot and tableValue(dailyRoot[activeEcon])
-		if daily then
+		if daily and shouldPrune then
 			local curDay = math.floor(stamp / 86400)
 			local dayCutoff = curDay - 14
 			for id, rawBuckets in pairs(daily) do
@@ -2127,6 +2151,7 @@ local function finishMarketScan()
 	marketScan.equipmentOnly = false
 	marketScan.armoryEquipmentOnly = false
 	marketScan.onReady = nil
+	marketScan.wedgeSince = nil
 	if marketScan.timer then
 		marketScan.timer:Cancel()
 		marketScan.timer = nil
@@ -2347,6 +2372,7 @@ local function startMarketBrowseScan(equipmentOnly, armoryEquipmentOnly)
 	-- Ensure manual Live AH scan feeds into active economy
 	ensureMarketScanHooks()
 	marketScan.active = true
+	marketScan.wedgeSince = nil
 	marketScan.equipmentOnly = (equipmentOnly == true)
 	marketScan.armoryEquipmentOnly = (armoryEquipmentOnly == true)
 	marketScan.querySent = false
@@ -2485,15 +2511,18 @@ function bagScan.whenBagScanReady(fn, job, moreAttempt)
 		return
 	end
 	if job and job.sniperKind == "queue" and ns.SniperEngine and ns.SniperEngine.purchase ~= nil then
-		C_Timer.After(0.25, function() bagScan.whenBagScanReady(fn, job, moreAttempt) end)
+		if C_Timer and C_Timer.After then
+			C_Timer.After(0.25, function() bagScan.whenBagScanReady(fn, job, moreAttempt) end)
+		end
 		return
 	end
 	local now = GetTime and GetTime() or 0
 	local fastGap = (job and (job.isSniper or job.isQuickRefresh)) and true or false
+	local isUnthrottledCheck = isCheck and not (job and job.throttled)
 	local isFirstQR = (job and job.isQuickRefresh and job.quickRefreshFirst and not job.throttled
 		and (job.batchPages or 0) == 0 and (job.pagesFetched or 0) == 0) and true or false
 	local gap
-	if isCheck or isFirstQR then
+	if isUnthrottledCheck or isFirstQR then
 		gap = 0
 	elseif job and job.isQuickRefresh then
 		if job.throttled then
@@ -2506,7 +2535,7 @@ function bagScan.whenBagScanReady(fn, job, moreAttempt)
 	else
 		gap = bagScan.QUERY_GAP
 	end
-	local wait = (isCheck or isFirstQR) and 0 or ((bagScan.lastSent or 0) + gap - now)
+	local wait = (isUnthrottledCheck or isFirstQR) and 0 or ((bagScan.lastSent or 0) + gap - now)
 	local cah = tableValue(C_AuctionHouse)
 	local readyFn = cah and readable(cah.IsThrottledMessageSystemReady)
 		and type(cah.IsThrottledMessageSystemReady) == "function" and cah.IsThrottledMessageSystemReady or nil
@@ -2515,9 +2544,20 @@ function bagScan.whenBagScanReady(fn, job, moreAttempt)
 		local okR, rVal = pcall(readyFn)
 		ahReady = (okR and readable(rVal) and rVal and true or false)
 	end
-	if wait > 0 then
+	if not ahReady then
+		if bagScan.wedgeJob ~= job or not bagScan.wedgeSince or now < bagScan.wedgeSince then
+			bagScan.wedgeJob = job
+			bagScan.wedgeSince = now
+		elseif (now - bagScan.wedgeSince) >= (MarketScan.WEDGE_VALVE_SECONDS or 10) then
+			ahReady = true
+		end
+	else
+		bagScan.wedgeSince, bagScan.wedgeJob = nil, nil
+	end
+	if wait > 0 and C_Timer and C_Timer.After then
 		C_Timer.After(wait, function() bagScan.whenBagScanReady(fn, job, moreAttempt) end)
 	elseif ahReady then
+		bagScan.wedgeSince, bagScan.wedgeJob = nil, nil
 		bagScan.lastSent = now
 		fn()
 	else
@@ -2528,12 +2568,14 @@ function bagScan.whenBagScanReady(fn, job, moreAttempt)
 		local again = function() bagScan.whenBagScanReady(fn, job, moreAttempt) end
 		bagScan.onReady = again
 		local pollWait = isCheck and 0.10 or (fastGap and 0.25 or 0.5)
-		C_Timer.After(pollWait, function()
-			if bagScan.onReady == again then
-				bagScan.onReady = nil
-				again()
-			end
-		end)
+		if C_Timer and C_Timer.After then
+			C_Timer.After(pollWait, function()
+				if bagScan.onReady == again then
+					bagScan.onReady = nil
+					again()
+				end
+			end)
+		end
 	end
 end
 
@@ -3179,7 +3221,8 @@ function bagScan.largestQty(job)
 end
 
 local function armBagTimeout(job)
-	if bagScan.timer then bagScan.timer:Cancel() end
+	if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
+	if not (C_Timer and C_Timer.NewTimer) then return end
 	local answerWait
 	if job and job.isSniper then
 		answerWait = bagScan.SNIPER_ANSWER_WAIT
@@ -3697,7 +3740,7 @@ function app.cancelOrderBookScan()
 			cancelledSniper[#cancelledSniper + 1] = qJob
 		end
 	end
-	bagScan.job, bagScan.onReady, bagScan.itemKeysDispatch = nil, nil, nil
+	bagScan.job, bagScan.onReady, bagScan.itemKeysDispatch, bagScan.wedgeSince, bagScan.wedgeJob = nil, nil, nil, nil, nil
 	wipe(bagScan.queue)
 	local cancelledScopes
 	if bagScan.quickScopes then
@@ -3795,11 +3838,30 @@ function MarketScan.CancelSniperQueue()
 	end
 	if bagScan.job and bagScan.job.sniperKind == "queue" then
 		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
-		bagScan.job, bagScan.onReady = nil, nil
+		bagScan.job, bagScan.onReady, bagScan.wedgeSince = nil, nil, nil
 		if #bagScan.queue > 0 then
 			nextBagJob(true)
 		end
 	end
+end
+
+function MarketScan.CancelSniperCheck()
+	local cancelled = false
+	for i = #bagScan.queue, 1, -1 do
+		if bagScan.queue[i] and bagScan.queue[i].sniperKind == "check" then
+			table.remove(bagScan.queue, i)
+			cancelled = true
+		end
+	end
+	if bagScan.job and bagScan.job.sniperKind == "check" then
+		if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
+		bagScan.job, bagScan.onReady, bagScan.wedgeSince = nil, nil, nil
+		cancelled = true
+		if #bagScan.queue > 0 then
+			nextBagJob(true)
+		end
+	end
+	return cancelled
 end
 
 function MarketScan.StartSniperQueue(items, onResult, opts)
@@ -4165,7 +4227,7 @@ function MarketScan.GetState()
 		completedAt = prices and prices._scannedAt or nil,
 		partial = marketScan.partial, generation = marketScan.generation,
 		matchedCount = marketScan.matchedCount or 0, page = marketScan.page,
-		seen = marketScan.seen or 0, total = marketScan.total or 0,
+		seen = marketScan.seen or 0,
 	}
 end
 
@@ -16240,6 +16302,16 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 						sendBagJob(qJob)
 					end
 				end
+			elseif bagScan.job and bagScan.job.isSniper and bagScan.job.stage ~= nil then
+				local sJob = bagScan.job
+				sJob.throttled = true
+				sJob.throttleRetries = (sJob.throttleRetries or 0) + 1
+				if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
+				if sJob.throttleRetries > 2 then
+					finishBagJob(nil, nil, true)
+				else
+					sendBagJob(sJob)
+				end
 			end
 		elseif bagScan.job and bagScan.job.isQuickRefreshBatch and bagScan.job.browseToken then
 			finishBagJob(nil, nil, true)
@@ -16249,6 +16321,8 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 			say(L.noAnswer)
 		end
 	elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
+		marketScan.wedgeSince = nil
+		bagScan.wedgeSince = nil
 		if bagScan.sniperGap and bagScan.sniperGap > bagScan.SNIPER_QUERY_GAP then
 			bagScan.sniperGap = math.max(bagScan.SNIPER_QUERY_GAP, bagScan.sniperGap - 0.05)
 		end

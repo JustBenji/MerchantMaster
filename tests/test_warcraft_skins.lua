@@ -321,6 +321,7 @@ for _, mode in ipairs({ "dark", "light" }) do
 	API.SetSkin("standard")
 	Theme.SetMode(mode)
 	app.setTab("dashboard")
+	app.setDashboardMode("classic")
 	app.refreshSkinLayout()
 	local original = {}
 	for _, name in ipairs(geometryNames) do original[name] = snapshot(geometryWidget(name)) end
@@ -540,13 +541,39 @@ end
 ns.ItemIcon, GetSpellTexture = savedItemIcon, savedSpellTexture
 app.refreshDashRowIcons()
 
--- Runtime lifecycle: resize and OnShow rebuild the rails, minimized has no lower/side rails.
+-- Hidden Classic dashboard cards are skipped while Bloomberg mode is active and flush when switching to Classic.
+app.setTab("dashboard")
+API.SetSkin("goblin")
+app.setDashboardMode("bloomberg")
+check(not ui.dashClassicWrap:IsShown(), "bloomberg mode hides dashClassicWrap")
+API.SetSkin("orc")
+check(app._dashClassicSkinDirty == true, "hidden dashClassicWrap defers classic card skin repaint")
+app.setDashboardMode("classic")
+check(ui.dashClassicWrap:IsShown() and app._dashClassicSkinDirty == false, "switching to classic mode flushes deferred classic card skin")
+for _, name in ipairs(cardNames) do
+	check(ui[name].skinFill:IsShown() and ui[name].hdrPlate:IsShown(), "classic switch paints deferred " .. name)
+	textureIs(ui[name].hdrPlate, "orc", "panel_hdr")
+end
+
+-- Runtime lifecycle: resize and OnShow rebuild the rails without full refreshSkinLayout(true) storms.
 API.SetSkin("human")
 panel:SetSize(1781, 843)
 panel:GetScript("OnSizeChanged")(panel, 1781, 843)
 check(#chrome.pools.top > 0 and chrome.pools.top[1]:IsShown(), "live resize lays out top rail")
 local grownTop = 0
 for _, tile in ipairs(chrome.pools.top) do if tile:IsShown() then grownTop = grownTop + 1 end end
+local origRefreshSkin = app.refreshSkinLayout
+local resizeFullCalls = 0
+app.refreshSkinLayout = function(force)
+	if force then resizeFullCalls = resizeFullCalls + 1 end
+	return origRefreshSkin(force)
+end
+panel:SetSize(1600, 800)
+panel:GetScript("OnSizeChanged")(panel, 1600, 800)
+panel:SetSize(1500, 760)
+panel:GetScript("OnSizeChanged")(panel, 1500, 760)
+app.refreshSkinLayout = origRefreshSkin
+check(resizeFullCalls == 0, "same-band panel OnSizeChanged skips full refreshSkinLayout(true) storm")
 panel:SetSize(1320, 730)
 panel:GetScript("OnSizeChanged")(panel, 1320, 730)
 local shrunkTop = 0

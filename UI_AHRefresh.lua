@@ -751,9 +751,6 @@ function Refresh.Create(panel, anchor)
             if button.fs and button.fs.SetTextColor then
                 button.fs:SetTextColor(iconColor[1], iconColor[2], iconColor[3], 1)
             end
-        elseif self._pressed ~= nil and button._lastPressedSig ~= self._pressed then
-            button._lastPressedSig = self._pressed
-            applyContentLayout(showAnyLabel, self._pressed == true)
         end
         if not scanning and (self._spinAngle or 0) ~= 0 then
             self._spinAngle = 0
@@ -785,7 +782,7 @@ function Refresh.Create(panel, anchor)
             end
         end
         local fillTarget = button._mmFreshnessPlate or button._mmFreshnessFill
-        local canAnimate = (self._onUpdateActive == true)
+        local canAnimate = (self._panelVisible == true)
             and (not button.IsShown or button:IsShown())
         if self.hovered or scanning then
             local hCol = (self.ahNotOpen and not scanning) and activeColors().red
@@ -831,13 +828,14 @@ function Refresh.Create(panel, anchor)
         button.scanning = scanning
         button.ahNotOpen = self.ahNotOpen == true
         c.iconPath = self.ahNotOpen and closeIconPath or iconPath
+        if c._syncOnUpdate then c._syncOnUpdate() end
         if wasAhNotOpen and not self.ahNotOpen and not self.hovered then hideOwnedTooltip() end
         if self.hovered then tooltip() end
     end
     local function setPressed(down)
         if c._pressed == down then return end
         c._pressed = down
-        applyContentLayout(c._showScanLabel == true, down)
+        applyContentLayout((c._showScanLabel == true) or (c._showReloadLabel == true), down)
     end
     local attachScript = button.HookScript or button.SetScript
     if attachScript then
@@ -854,6 +852,7 @@ function Refresh.Create(panel, anchor)
                 fillTarget._mmFadeAlpha = 0
                 setTargetShown(fillTarget, false)
             end
+            if c._syncOnUpdate then c._syncOnUpdate() end
         end)
     end
     button:SetScript('OnClick', function()
@@ -895,28 +894,56 @@ function Refresh.Create(panel, anchor)
     if ns.Theme and ns.Theme.OnSkinChanged then
         ns.Theme.OnSkinChanged(function() c:Update() end)
     end
-    local function start()
-        c:Update()
-        c._onUpdateActive = true
-        local elapsed = 0
-        button:SetScript('OnUpdate', function(_, dt)
-            dt = tonumber(dt) or 0
-            if dt ~= dt or dt < 0 or dt == math.huge then dt = 0 end
-            local activeFill = button._mmFreshnessPlate or button._mmFreshnessFill
-            if activeFill then stepHoverFade(activeFill, dt) end
-            if c.scanning then
-                c._spinAngle = ((c._spinAngle or 0) - dt * 6.2831853) % 6.2831853
-                if icon.SetRotation then icon:SetRotation(c._spinAngle) end
-                local app = ns.app
-                if type(app) == 'table' and type(app.stepScanShuttle) == 'function' then app.stepScanShuttle(dt) end
-            end
-            elapsed = elapsed + dt
-            if elapsed >= 1 then elapsed = elapsed % 1; c:Update() end
-        end)
+    local onUpdateElapsed = 0
+    local onButtonUpdate
+    local function hasActiveFade()
+        local fillTarget = button._mmFreshnessPlate or button._mmFreshnessFill
+        return fillTarget ~= nil and activeHoverFades[fillTarget] ~= nil
     end
-    panel:HookScript('OnShow', start)
+    local function syncOnUpdate()
+        local want = (c._panelVisible == true)
+            and (not button.IsShown or button:IsShown())
+            and (c.scanning == true or hasActiveFade())
+        if want then
+            if not c._onUpdateActive then
+                c._onUpdateActive = true
+                onUpdateElapsed = 0
+                button:SetScript('OnUpdate', onButtonUpdate)
+            end
+        elseif c._onUpdateActive or (button.GetScript and button:GetScript('OnUpdate') == onButtonUpdate) then
+            c._onUpdateActive = false
+            onUpdateElapsed = 0
+            button:SetScript('OnUpdate', nil)
+        end
+    end
+    c._syncOnUpdate = syncOnUpdate
+    onButtonUpdate = function(_, dt)
+        dt = tonumber(dt) or 0
+        if dt ~= dt or dt < 0 or dt == math.huge then dt = 0 end
+        local activeFill = button._mmFreshnessPlate or button._mmFreshnessFill
+        if activeFill then stepHoverFade(activeFill, dt) end
+        if c.scanning then
+            c._spinAngle = ((c._spinAngle or 0) - dt * 6.2831853) % 6.2831853
+            if icon.SetRotation then icon:SetRotation(c._spinAngle) end
+            local app = ns.app
+            if type(app) == 'table' and type(app.stepScanShuttle) == 'function' then app.stepScanShuttle(dt) end
+            onUpdateElapsed = onUpdateElapsed + dt
+            if onUpdateElapsed >= 1 then
+                onUpdateElapsed = onUpdateElapsed % 1
+                c:Update()
+            end
+        elseif not hasActiveFade() then
+            syncOnUpdate()
+        end
+    end
+    panel:HookScript('OnShow', function()
+        c._panelVisible = true
+        c:Update()
+    end)
     panel:HookScript('OnHide', function()
+        c._panelVisible = false
         c._onUpdateActive = false
+        onUpdateElapsed = 0
         button:SetScript('OnUpdate', nil)
         c.hovered = false
         local wasAhNotOpen = c.ahNotOpen == true
@@ -924,6 +951,7 @@ function Refresh.Create(panel, anchor)
         if wasAhNotOpen then hideOwnedTooltip() end
         c:Update()
     end)
-    if panel:IsShown() then start() else c:Update() end
+    c._panelVisible = (panel.IsShown and panel:IsShown()) == true
+    c:Update()
     return c
 end

@@ -3992,6 +3992,384 @@ do
 	restoreSavedGlobals()
 end
 
+---------------------------------------------------------------------------------------------------
+-- Wave 1 Regression Suite: Suffix Pool Export, ArmoryDB Safety, Dead Code, Layout/Tags/Row2/Sort
+---------------------------------------------------------------------------------------------------
+do
+	local W1_NOW = 1796083200
+	local W1_DAY = math.floor(W1_NOW / 86400)
+	local prevW1Time = _G.time
+	_G.time = function() return W1_NOW end
+	-- W1.1: ArmoryData.GetItemSuffixPool export & random-suffix isolation
+	check(type(ArmoryData.GetItemSuffixPool) == "function",
+		"W1.1: ArmoryData.GetItemSuffixPool is exported")
+	local pool10504 = ArmoryData.GetItemSuffixPool(10504) -- Green Lens (random suffix)
+	local pool8215 = ArmoryData.GetItemSuffixPool(8215)   -- Wild Leather Cloak (random suffix)
+	local pool10025 = ArmoryData.GetItemSuffixPool(10025) -- Shadoweave Mask (fixed stats)
+	check(type(pool10504) == "table" and next(pool10504) ~= nil,
+		"W1.1: GetItemSuffixPool(10504) returns non-empty suffix pool table")
+	check(type(pool8215) == "table" and next(pool8215) ~= nil,
+		"W1.1: GetItemSuffixPool(8215) returns non-empty suffix pool table")
+	check(pool10025 == nil and ArmoryData.GetItemSuffixPool(0) == nil and ArmoryData.GetItemSuffixPool("bad") == nil,
+		"W1.1: GetItemSuffixPool returns nil for fixed-stat or invalid items")
+
+	-- Verify ArmoryEngine skips unsuffixed Live AH fallback for random-suffix items while keeping fixed-stat BoEs
+	do
+		local w1DB = { armoryMinPrices = {}, armoryMeta = {}, armoryWishlist = {} }
+		ArmoryDB.Init(w1DB)
+		-- Pick a non-crafted random-suffix world-drop item so it hits buildWorldDropRow directly
+		local randDropID = nil
+		for id, rec in pairs(ArmoryData.GetAllItems()) do
+			if not rec.bop and ArmoryData.GetItemSuffixPool(id) and not ArmoryData.CRAFT_SUFFIX_ITEMS[id] then
+				randDropID = id
+				break
+			end
+		end
+		check(randDropID ~= nil, "W1.1: Found non-crafted random-suffix world-drop item in catalog")
+		local prevQLive = ns.QueryLiveAH
+		ns.QueryLiveAH = function(id)
+			if id == randDropID or id == 10504 then return 123456, { at = W1_NOW } end
+			if id == 873 then return 234567, { at = W1_NOW } end
+			return nil
+		end
+		local cat = ArmoryEngine.BuildCatalog({
+			wearScope = "all", schoolKey = "shadow", playerClass = "WARLOCK", playerLevel = 60,
+			econKey = "W1-Econ",
+		})
+		ns.QueryLiveAH = prevQLive
+		local foundRandBasePrice = false
+		local found873LivePrice = false
+		for _, r in ipairs(cat.rows or {}) do
+			if (r.itemID == randDropID or r.itemID == 10504) and (r.suffixID or 0) == 0 and r.costCopper == 123456 then
+				foundRandBasePrice = true
+			end
+			if r.itemID == 873 and r.costCopper == 234567 then
+				found873LivePrice = true
+			end
+		end
+		check(not foundRandBasePrice, "W1.1: Random-suffix item never leaks unsuffixed Live AH base price")
+		check(found873LivePrice, "W1.1: Fixed-stat BoE 873 still receives Live AH price fallback")
+	end
+
+	-- W1.2a: IngestBrowseBatch minPrice == 0 fallback to buyoutAmount / unitPrice
+	do
+		local w1DB = { armoryMinPrices = {}, armoryMeta = {}, armoryWishlist = {} }
+		ArmoryDB.Init(w1DB)
+		ArmoryDB.BeginScanSession("W1-Browse")
+		local nIng = ArmoryDB.IngestBrowseBatch({
+			{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, minPrice = 0, buyoutAmount = 77000 },
+			{ itemID = 18407, itemKey = { itemID = 18407, itemLevel = 0, itemSuffix = 0 }, minPrice = 0, buyoutAmount = 0, unitPrice = 66000 },
+		}, "W1-Browse")
+		ArmoryDB.FinishBrowseScan("W1-Browse", false)
+		check(nIng == 2, "W1.2a: IngestBrowseBatch ingests both minPrice==0 rows via buyoutAmount/unitPrice fallback")
+		check(ArmoryDB.GetPrice("10025", "W1-Browse") == 77000, "W1.2a: minPrice==0 falls back to buyoutAmount (77000)")
+		check(ArmoryDB.GetPrice("18407", "W1-Browse") == 66000, "W1.2a: minPrice==0, buyoutAmount==0 falls back to unitPrice (66000)")
+	end
+
+	-- W1.2b: GetPrice canonical isLive merge matches GetVariants
+	do
+		local baseIlvl10504 = ArmoryData.GetBaseItemLevel(10504) or 49
+		local rawIlvlKey = "10504:" .. tostring(baseIlvl10504) .. ":0"
+		local w1DB = {
+			armoryMinPrices = {
+				["W1-Merge"] = {
+					["10504"] = "95000:1:" .. tostring(W1_DAY),
+					[rawIlvlKey] = "110000:2:" .. tostring(W1_DAY),
+				},
+			},
+			armoryMeta = {
+				["W1-Merge"] = { completeSeq = 2, lastScanAt = W1_NOW, isPartial = false },
+			},
+			armoryWishlist = {},
+		}
+		ArmoryDB.Init(w1DB)
+		local vars = ArmoryDB.GetVariants(10504, "W1-Merge")
+		local pBase, liveBase = ArmoryDB.GetPrice("10504", "W1-Merge")
+		local pIlvl, liveIlvl = ArmoryDB.GetPrice(rawIlvlKey, "W1-Merge")
+		check(#vars == 1 and vars[1].price == 110000 and vars[1].isLive == true,
+			"W1.2b: GetVariants merges canonical live variant (110000, live=true)")
+		check(pBase == 110000 and liveBase == true,
+			"W1.2b: GetPrice('10504') prefers canonical live variant matching GetVariants, got " .. tostring(pBase) .. "/" .. tostring(liveBase))
+		check(pIlvl == 110000 and liveIlvl == true,
+			"W1.2b: GetPrice(rawIlvlKey) matches canonical live variant, got " .. tostring(pIlvl) .. "/" .. tostring(liveIlvl))
+	end
+
+	-- W1.2c: stepPrune survives new key insertions mid-prune across timer yields (no 'invalid key to next' crash)
+	do
+		local prevTimer = _G.C_Timer
+		local queued = {}
+		_G.C_Timer = {
+			After = function(_, fn)
+				queued[#queued + 1] = fn
+			end,
+		}
+		local w1DB = { armoryMinPrices = { ["W1-Prune"] = {} }, armoryMeta = { ["W1-Prune"] = { completeSeq = 1 } }, armoryWishlist = {} }
+		local oldDay = W1_DAY - 20
+		for i = 1, 320 do
+			w1DB.armoryMinPrices["W1-Prune"][tostring(50000 + i)] = "1000:1:" .. tostring(oldDay)
+		end
+		w1DB.armoryMinPrices["W1-Prune"]["10025"] = "50000:1:" .. tostring(W1_DAY)
+		ArmoryDB.Init(w1DB)
+		-- Trigger FinishBrowseScan which calls scheduleDeferredPrune
+		ArmoryDB.BeginScanSession("W1-Prune")
+		ArmoryDB.IngestBrowseBatch({
+			{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, minPrice = 49000 },
+		}, "W1-Prune")
+		ArmoryDB.FinishBrowseScan("W1-Prune", false)
+		check(#queued >= 1, "W1.2c: scheduleDeferredPrune queued startPrune timer")
+		-- Run first chunk (250 keys), then insert 30 brand-new keys mid-prune before running remaining ticks!
+		local firstFn = table.remove(queued, 1)
+		local ok1, err1 = pcall(firstFn)
+		check(ok1, "W1.2c: stepPrune tick 1 succeeded: " .. tostring(err1))
+		for j = 1, 30 do
+			w1DB.armoryMinPrices["W1-Prune"][tostring(90000 + j)] = "7000:2:" .. tostring(W1_DAY)
+		end
+		local okRest, errRest = true, nil
+		local safety = 0
+		while #queued > 0 and safety < 20 do
+			safety = safety + 1
+			local fn = table.remove(queued, 1)
+			local ok, err = pcall(fn)
+			if not ok then okRest, errRest = false, err; break end
+		end
+		_G.C_Timer = prevTimer
+		check(okRest, "W1.2c: stepPrune completed after mid-prune key insertions without 'invalid key to next': " .. tostring(errRest))
+		check(w1DB.armoryMinPrices["W1-Prune"]["50001"] == nil and w1DB.armoryMinPrices["W1-Prune"]["50320"] == nil,
+			"W1.2c: stepPrune removed all 320 stale entries")
+		check(w1DB.armoryMinPrices["W1-Prune"]["90001"] ~= nil and w1DB.armoryMinPrices["W1-Prune"]["10025"] ~= nil,
+			"W1.2c: stepPrune preserved fresh and mid-prune inserted entries")
+	end
+
+	-- W1.2d: commitMinMapAsync aborted mid-commit rolls back uncommitted nextSeq keys (no phantom isLive)
+	--        + random-suffix item with nil replicate link awaits link instead of leaking base price
+	do
+		local prevTimer = _G.C_Timer
+		local prevCAH = _G.C_AuctionHouse
+		local prevCombat = _G.InCombatLockdown
+		local prevProf = _G.debugprofilestop
+		local prevCF = _G.CreateFrame
+		local queued = {}
+		local inCombatFlag = false
+		_G.C_Timer = { After = function(_, fn) queued[#queued + 1] = fn end }
+		_G.InCombatLockdown = function() return inCombatFlag end
+		_G.debugprofilestop = nil
+
+		local freshNS = { ArmoryData = ArmoryData, DetectActiveEconomy = function() return "W1-Abort" end }
+		local repChunk = assert(loadfile(testsDir .. "../ArmoryDB.lua"))
+		repChunk("MerchantMaster", freshNS)
+		local freshDBMod = freshNS.ArmoryDB
+
+		local w1DB = {
+			armoryMinPrices = { ["W1-Abort"] = { ["10025"] = "80000:1:" .. tostring(W1_DAY) } },
+			armoryMeta = { ["W1-Abort"] = { completeSeq = 1, lastScanAt = W1_NOW - 60, isPartial = false } },
+			armoryWishlist = {},
+		}
+		freshDBMod.Init(w1DB)
+
+		local repFrame = nil
+		_G.CreateFrame = function(ft, n, p, tpl)
+			local f = prevCF(ft, n, p, tpl)
+			repFrame = f
+			return f
+		end
+		freshDBMod.InstallPassiveReplicateListener()
+		_G.CreateFrame = prevCF
+		check(repFrame ~= nil and repFrame._scripts and type(repFrame._scripts.OnEvent) == "function",
+			"W1.2d: fresh ArmoryDB replicate listener frame captured")
+
+		-- Build >260 distinct equippable items so commitMinMapAsync spans >=2 chunks
+		local allItems = ArmoryData.GetAllItems()
+		local equipIDs = {}
+		for id in pairs(allItems) do
+			if id ~= 10025 and not ArmoryData.GetItemSuffixPool(id) then
+				equipIDs[#equipIDs + 1] = id
+				if #equipIDs >= 280 then break end
+			end
+		end
+		table.sort(equipIDs)
+		_G.C_AuctionHouse = {
+			GetNumReplicateItems = function() return #equipIDs end,
+			GetReplicateItemInfo = function(idx)
+				local iid = equipIDs[idx + 1]
+				return "Item", 0, 1, 2, false, 1, 0, 1000, 1000, 55000, 0, nil, nil, nil, nil, nil, iid
+			end,
+			GetReplicateItemLink = function(idx)
+				local iid = equipIDs[idx + 1]
+				return "|Hitem:" .. tostring(iid) .. "|h[Item]|h"
+			end,
+		}
+		repFrame._scripts.OnEvent(repFrame, "AUCTION_HOUSE_SHOW")
+		repFrame._scripts.OnEvent(repFrame, "REPLICATE_ITEM_LIST_UPDATE")
+		-- Drain step() until commitMinMapAsync writes tick 1 (first 250 keys), then trigger combat abort!
+		local aborted = false
+		local guard = 0
+		while #queued > 0 and guard < 20 do
+			guard = guard + 1
+			local fn = table.remove(queued, 1)
+			fn()
+			local cnt = 0
+			for _ in pairs(w1DB.armoryMinPrices["W1-Abort"]) do cnt = cnt + 1 end
+			if cnt > 10 and not aborted then
+				aborted = true
+				inCombatFlag = true
+				repFrame._scripts.OnEvent(repFrame, "PLAYER_REGEN_DISABLED")
+				break
+			end
+		end
+		check(aborted, "W1.2d: Aborted commitMinMapAsync mid-commit after chunk 1")
+		-- Every uncommitted chunk-1 key must be rolled back (only original 10025 remains, completeSeq still 1)
+		local remainCount = 0
+		for _ in pairs(w1DB.armoryMinPrices["W1-Abort"]) do remainCount = remainCount + 1 end
+		check(remainCount == 1 and w1DB.armoryMinPrices["W1-Abort"]["10025"] ~= nil,
+			"W1.2d: Aborted commitMinMapAsync rolled back all uncommitted nextSeq keys, remaining=" .. tostring(remainCount))
+		check(w1DB.armoryMeta["W1-Abort"].completeSeq == 1, "W1.2d: completeSeq stays 1 after abort")
+
+		-- Also verify a pre-existing orphaned seenSeq > completeSeq entry is never treated as isLive=true
+		w1DB.armoryMinPrices["W1-Abort"][tostring(equipIDs[1])] = "55000:2:" .. tostring(W1_DAY)
+		freshDBMod.Init(w1DB)
+		local _, orphanLive = freshDBMod.GetPrice(tostring(equipIDs[1]), "W1-Abort")
+		check(orphanLive == false, "W1.2d: Orphaned seenSeq > completeSeq never reports isLive=true")
+		-- Subsequent complete scan skips aborted highSeq=2 and advances to seq 3 so orphan stays stale
+		freshDBMod.BeginScanSession("W1-Abort")
+		freshDBMod.IngestBrowseBatch({
+			{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, minPrice = 79000 },
+		}, "W1-Abort")
+		freshDBMod.FinishBrowseScan("W1-Abort", false)
+		local _, orphanAfterNext = freshDBMod.GetPrice(tostring(equipIDs[1]), "W1-Abort")
+		check(orphanAfterNext == false, "W1.2d: Next complete scan advances past aborted highSeq so orphan never becomes live")
+
+		-- Random-suffix item (10504) with nil link during replicate awaits link (never leaks unsuffixed base key "10504")
+		inCombatFlag = false
+		queued = {}
+		local linkReady = false
+		_G.C_AuctionHouse = {
+			GetNumReplicateItems = function() return 1 end,
+			GetReplicateItemInfo = function(idx)
+				if idx == 0 then
+					return "Green Lens", 0, 1, 2, false, 40, 0, 1000, 1000, 150000, 0, nil, nil, nil, nil, nil, 10504
+				end
+			end,
+			GetReplicateItemLink = function()
+				return linkReady and ArmoryData.BuildLink(10504, 0, 14340) or nil
+			end,
+		}
+		repFrame._scripts.OnEvent(repFrame, "AUCTION_HOUSE_SHOW")
+		repFrame._scripts.OnEvent(repFrame, "REPLICATE_ITEM_LIST_UPDATE")
+		-- Run step() while linkReady == false -> should queue pendingLinks and NOT write unsuffixed "10504"
+		if #queued > 0 then table.remove(queued, 1)() end
+		check(w1DB.armoryMinPrices["W1-Abort"]["10504"] == nil,
+			"W1.1: Replicate drain awaits link for random-suffix 10504 instead of recording unsuffixed base price")
+		-- Now link arrives and pending resolver finishes -> records suffixed key, still no unsuffixed "10504"
+		linkReady = true
+		local g2 = 0
+		while #queued > 0 and g2 < 20 do
+			g2 = g2 + 1
+			table.remove(queued, 1)()
+		end
+		check(w1DB.armoryMinPrices["W1-Abort"]["10504"] == nil
+			and freshDBMod.GetPrice(freshDBMod.MakeKey(10504, 0, 14340), "W1-Abort") == 150000,
+			"W1.1: Once link resolves, replicate records suffixed variant 10504:0:14340 (150000) without base leak")
+
+		_G.C_Timer = prevTimer
+		_G.C_AuctionHouse = prevCAH
+		_G.InCombatLockdown = prevCombat
+		_G.debugprofilestop = prevProf
+		_G.CreateFrame = prevCF
+	end
+
+	-- W1.3: Dead code removals
+	check(ArmoryDB.StepRawPrices == nil, "W1.3: Dead ArmoryDB.StepRawPrices removed")
+	check(ArmoryEngine.ComputeSlotDeltaValues == nil, "W1.3: Dead ArmoryEngine.ComputeSlotDeltaValues removed")
+
+	-- W1.4a: H.layoutTable prevents horizontal overflow when ALL columns are enabled while keeping name>=96 and costCopper>=72
+	local tHooks = ns.ArmoryUI and ns.ArmoryUI._test
+	if tHooks and tHooks.table then
+		local tbl = tHooks.table
+		local allColKeys = {
+			"slotLabel", "reqLv", "basePower", "schoolPower", "totalPower", "delta",
+			"costCopper", "costPerPower", "substatsText", "favorCost", "otherSchoolsText",
+			"hitPct", "critPct", "hastePct", "sta", "int", "variantCount", "setName", "action",
+		}
+		for _, k in ipairs(allColKeys) do
+			ns.ArmoryUI.SetColumnVisible(k, true)
+		end
+		local prevSbW = tbl.scrollBox and tbl.scrollBox.GetWidth and tbl.scrollBox:GetWidth() or nil
+		if tbl.scrollBox and tbl.scrollBox.SetWidth then tbl.scrollBox:SetWidth(700) end
+		ns.ArmoryUI.Layout(1072, 660) -- rightW = 724 -> tblW = 700
+		local rightEdge = 4
+		local nameW, costW = 0, 0
+		for _, col in ipairs(tbl.columns or {}) do
+			rightEdge = rightEdge + (col.width or 0) + 5
+			if col.key == "name" then nameW = col.width or 0 end
+			if col.key == "costCopper" then costW = col.width or 0 end
+		end
+		check(rightEdge <= 700,
+			string.format("W1.4a: All-columns layout never overflows tblW=700 (rightEdge=%d)", rightEdge))
+		check(nameW >= 96 and costW >= 72,
+			string.format("W1.4a: Protected floors preserved with all columns enabled (name=%d>=96, costCopper=%d>=72)", nameW, costW))
+
+		-- W1.4b: Long item name truncates before right-side [Roll]/[Worn]/[School] tags so tags never clip
+		local framesList = tbl.scrollBox and ((tbl.scrollBox.GetFrames and tbl.scrollBox:GetFrames()) or tbl.scrollBox._frames)
+		local sampleRow = framesList and framesList[1]
+		local initRowFn = tbl.initRow or (tbl.scrollBox and tbl.scrollBox._view and tbl.scrollBox._view._initFn)
+		if sampleRow and initRowFn then
+			local nc = sampleRow.cellGroup and sampleRow.cellGroup.cellsByKey and sampleRow.cellGroup.cellsByKey.name
+			local availPx = math.max(24, nameW - 31)
+			initRowFn(sampleRow, {
+				key = "10504:14340", itemID = 10504, suffixID = 14340,
+				name = "Super Extremely Long Green Lens of Shadow Wrath",
+				kind = "craft_roll", rollChanceText = "1/10", quality = 2,
+				basePower = 0, schoolPower = 34, totalPower = 34, delta = 34,
+			})
+			local txtRoll = nc and nc.fs and nc.fs:GetText() or ""
+			check(txtRoll:find("[Roll 1/10]", 1, true) ~= nil and txtRoll:find("..", 1, true) ~= nil,
+				"W1.4b: Long item name truncates while preserving [Roll 1/10] tag, got '" .. txtRoll .. "'")
+			check(nc.fs:GetStringWidth() <= availPx + 24,
+				"W1.4b: Truncated name + [Roll] fits cleanly in narrow name column")
+
+			initRowFn(sampleRow, {
+				key = "ench:2564", enchantID = 2564,
+				name = "Super Extremely Long Enchant Gloves Fire Power Formula",
+				kind = "enchant", isEquipped = true, quality = 1,
+				basePower = 0, schoolPower = 20, totalPower = 20, delta = 0,
+			})
+			local txtWorn = nc and nc.fs and nc.fs:GetText() or ""
+			check(txtWorn:find("[Worn]", 1, true) ~= nil and txtWorn:find("..", 1, true) ~= nil,
+				"W1.4b: Long enchant name truncates while preserving [Worn] tag, got '" .. txtWorn .. "'")
+		end
+
+		ns.ArmoryUI.ResetColumns()
+		if prevSbW and tbl.scrollBox and tbl.scrollBox.SetWidth then tbl.scrollBox:SetWidth(prevSbW) end
+
+		-- W1.4c: Row 2 wraps cleanly at narrower widths in BiS mode to prevent toolbar overlap
+		ns.ArmoryUI.SetMode("bis")
+		ns.ArmoryUI.Layout(1060, 660) -- rightW = 712 < 802 -> wraps cleanly to 2 bands
+		check(tHooks.state.row2Wrapped == true and tHooks.row2 and tHooks.row2:GetHeight() >= 54,
+			"W1.4c: Row 2 wraps to 2 sub-rows at narrow BiS width (rightW=712) to prevent toolbar overlap")
+		ns.ArmoryUI.Layout(1240, 660) -- rightW = 892 >= 802 -> single row
+		check(tHooks.state.row2Wrapped == false and tHooks.row2 and tHooks.row2:GetHeight() == 32,
+			"W1.4c: Row 2 returns to single 32px row at wide width (rightW=892)")
+		ns.ArmoryUI.SetMode("upgrades")
+		ns.ArmoryUI.Layout(1180, 660)
+
+		-- W1.4d: H.sortLocalRows lowercase + lazy field resolution + deterministic key tiebreaker
+		if type(tHooks.sortLocalRows) == "function" then
+			local testRows = {
+				{ key = "b-key", itemID = 200, name = "beta Robe", stats = { crit = 14 } },
+				{ key = "a-key", itemID = 100, name = "Alpha Robe", stats = { hit = 10 } },
+				{ key = "c-key", itemID = 200, name = "Beta Robe", stats = { crit = 14 } },
+			}
+			local sortedName = tHooks.sortLocalRows(testRows, "name", true)
+			check(sortedName[1].key == "a-key" and sortedName[2].key == "b-key" and sortedName[3].key == "c-key",
+				"W1.4d: sortLocalRows sorts case-insensitively with deterministic key tiebreaker")
+			local sortedSub = tHooks.sortLocalRows(testRows, "substatsText", true)
+			check(#sortedSub == 3 and sortedSub[1].key == "b-key" and sortedSub[2].key == "c-key" and sortedSub[3].key == "a-key",
+				"W1.4d: sortLocalRows lazily resolves substatsText and breaks ties by key")
+		end
+	end
+	_G.time = prevW1Time
+end
+
 _G.time = savedTime
 _G.MerchantMasterDB = savedDB
 if savedDB then ArmoryDB.Init(savedDB) end

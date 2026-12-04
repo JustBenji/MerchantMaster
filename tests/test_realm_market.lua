@@ -513,4 +513,292 @@ local fbSlice = Model.GetSlice("herbs", "7d", econ)
 check(fbSlice.isFallback == true and fbSlice.hasData == true and fbSlice.cur.lots == 240,
 	"Standalone fallback builds single-pass live macro metrics when MACRO chunks absent")
 
+-- 7. Wave 1 regression tests: clicked buttons, tooltips across skins, guide close/tab-switch/light contrast,
+--    View 5 summary polarity, live pill corner style, fallback zoom disable/tooltip, empty/malformed MACRO,
+--    0/0 zero-activity Cycle hours, narrow w=500 non-overlap, and perf/dead-code gates.
+do
+	-- 7a. Fallback mode disables zoom buttons, ignores clicks, and explains why in tooltip
+	app.setTab("realm_market")
+	rmView:Refresh(true)
+	local preFbZoom = rmView:GetState().zoomKey
+	local targetFbZoom = (preFbZoom == "24h") and "30d" or "24h"
+	for _, zDef in ipairs(Model.ZOOMS) do
+		local zb = rmView._zoomBtns[zDef.key]
+		check(zb and zb.IsEnabled and not zb:IsEnabled(), "Fallback mode disables zoom button " .. zDef.key)
+		check(math.abs((zb:GetAlpha() or 1) - 0.55) < 0.02, "Fallback mode dims zoom button " .. zDef.key)
+	end
+	rmView._zoomBtns[targetFbZoom]:Click("LeftButton")
+	check(rmView:GetState().zoomKey == preFbZoom, "Clicking disabled fallback zoom button does not mutate zoomKey")
+	withTooltipSpy(function()
+		local zb = rmView._zoomBtns["7d"]
+		zb:GetScript("OnEnter")(zb)
+		zb:GetScript("OnLeave")(zb)
+	end)
+	local sawFbZoomTip = false
+	for _, r in ipairs(tipSpy.rows) do
+		if type(r.l) == "string" and r.l:find("Unavailable", 1, true) then sawFbZoomTip = true end
+	end
+	check(sawFbZoomTip, "Fallback zoom button tooltip explains 1-point live scan limitation")
+
+	-- Restore multi-segment 48h MACRO payload for interactive/UI/skin checks
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, macroBody)
+	Model.InvalidateCache()
+	rmView:Refresh(true)
+
+	-- 7b. Clicked-button (:Click()) flows across views, segments, zooms, vsBtn, compare row, and no-op early returns
+	check(rmView._zoomBtns["7d"]:IsEnabled(), "Full MACRO snapshot re-enables zoom buttons")
+	rmView._viewBtns.cycle:Click("LeftButton")
+	check(rmView:GetState().viewKey == "cycle", "Clicking 2: Cycle & Flow button switches to cycle view")
+	rmView._viewBtns.compare:Click("LeftButton")
+	check(rmView:GetState().viewKey == "compare", "Clicking 3: Compare button switches to compare view")
+	local beforeCmpSeg = rmView:GetState().cmpSegKey
+	rmView._vsBtn:Click("LeftButton")
+	local afterCmpSeg = rmView:GetState().cmpSegKey
+	check(afterCmpSeg ~= beforeCmpSeg and afterCmpSeg ~= rmView:GetState().segKey,
+		"Clicking vsBtn cycles comparison segment cleanly")
+	rmView._cmpRows[2]:Click("LeftButton")
+	check(rmView:GetState().segKey == rmView._cmpRows[2]._segKey,
+		"Clicking compare table row selects its segment")
+	rmView._segBtns.herbs:Click("LeftButton")
+	check(rmView:GetState().segKey == "herbs", "Clicking Herbs segment pill selects herbs")
+	rmView._zoomBtns["24h"]:Click("LeftButton")
+	check(rmView:GetState().zoomKey == "24h", "Clicking 24h zoom pill selects 24h")
+	rmView._zoomBtns["7d"]:Click("LeftButton")
+	check(rmView:GetState().zoomKey == "7d", "Clicking 7d zoom pill selects 7d")
+	rmView._viewBtns.studio:Click("LeftButton")
+	check(rmView:GetState().viewKey == "studio", "Clicking 1: Studio button returns to studio view")
+
+	-- Early-return no-op check + Refresh(false) container render sig gating
+	local studioSetCalls = 0
+	local origPairTopSet = rmView._pairTop.SetData
+	rmView._pairTop.SetData = function(...) studioSetCalls = studioSetCalls + 1; return origPairTopSet(...) end
+	rmView._viewBtns.studio:Click("LeftButton")
+	rmView._segBtns.herbs:Click("LeftButton")
+	rmView._zoomBtns["7d"]:Click("LeftButton")
+	rmView:Refresh(false)
+	rmView._pairTop.SetData = origPairTopSet
+	check(studioSetCalls == 0, "Clicking already-active pills & unchanged Refresh(false) perform 0 redundant SetData redraws (got " .. tostring(studioSetCalls) .. ")")
+
+	-- Container render sig reuse: compare -> deck -> compare skips redundant cmpLine:SetData
+	rmView._viewBtns.compare:Click("LeftButton")
+	rmView._viewBtns.deck:Click("LeftButton")
+	local cmpSetCalls = 0
+	local origCmpSet = rmView._cmpLine.SetData
+	rmView._cmpLine.SetData = function(...) cmpSetCalls = cmpSetCalls + 1; return origCmpSet(...) end
+	rmView._viewBtns.compare:Click("LeftButton")
+	rmView._cmpLine.SetData = origCmpSet
+	check(cmpSetCalls == 0, "Returning to already-rendered compare container skips redundant cmpLine:SetData (got " .. tostring(cmpSetCalls) .. ")")
+
+	-- 7c. Tooltip crash check (tpal.gold fallback) in Apple Dark, Apple Light, and Warcraft Goblin/Human skins
+	local function hoverFrame(fr, name)
+		local onEnter = fr and fr.GetScript and fr:GetScript("OnEnter")
+		local onLeave = fr and fr.GetScript and fr:GetScript("OnLeave")
+		check(type(onEnter) == "function", name .. " has OnEnter tooltip handler")
+		local ok, err = pcall(function()
+			onEnter(fr)
+			if onLeave then onLeave(fr) end
+		end)
+		check(ok, name .. " tooltip does not crash: " .. tostring(err))
+	end
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		local skinCombos = {
+			{ skin = "standard", mode = "dark", label = "Apple Dark" },
+			{ skin = "standard", mode = "light", label = "Apple Light" },
+			{ skin = "goblin", mode = "dark", label = "Baron/Goblin" },
+			{ skin = "human", mode = "dark", label = "Human" },
+		}
+		for _, combo in ipairs(skinCombos) do
+			Theme.SetSkin(combo.skin, true)
+			Theme.SetMode(combo.mode)
+			for i = 1, 4 do
+				hoverFrame(rmView._kpis[i], combo.label .. " KPI #" .. i)
+			end
+			hoverFrame(rmView._helpBtn, combo.label .. " helpBtn")
+			hoverFrame(rmView._freshBtn, combo.label .. " freshBtn")
+			hoverFrame(rmView._zoomBtns["7d"], combo.label .. " zoomBtn")
+			hoverFrame(rmView._cmpRows[1], combo.label .. " cmpRow[1]")
+		end
+	end
+
+	-- 7d. Guide modal close button un-lights helpBtn, tab switch hides modal, Light-mode header contrast is dark amber
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard", true)
+		Theme.SetMode("light")
+	end
+	rmView._helpBtn:Click("LeftButton")
+	check(rmView._guideModal and rmView._guideModal:IsShown(), "Guide modal opens via ? How it works click")
+	check(rmView._helpBtn._accentBar and rmView._helpBtn._accentBar:IsShown(), "helpBtn stays lit while guide modal is open")
+	for ci, card in ipairs(rmView._guideModal._cards or {}) do
+		local r, g, b = card.hdr:GetTextColor()
+		check(math.abs(r - 0.54) < 0.02 and math.abs(g - 0.35) < 0.02 and math.abs(b - 0.0) < 0.02,
+			string.format("Light-mode guide card #%d header uses accessible dark amber (got %.2f,%.2f,%.2f)", ci, r, g, b))
+	end
+	rmView._guideModal._gotItBtn:Click("LeftButton")
+	check(not rmView._guideModal:IsShown(), "Clicking Got it closes guide modal")
+	check(not rmView._helpBtn._accentBar:IsShown(), "Closing guide modal via Got it un-lights ? How it works button")
+
+	-- Tab switch hides open guide modal so it never floats across tabs
+	rmView._helpBtn:Click("LeftButton")
+	check(rmView._guideModal:IsShown(), "Guide modal reopened before tab switch")
+	app.setTab("dashboard")
+	check(not rmView._guideModal:IsShown(), "Switching tabs hides open guide modal automatically")
+	check(not rmView._helpBtn._accentBar:IsShown(), "Switching tabs un-lights ? How it works button")
+	app.setTab("realm_market")
+
+	-- 7e. View 5 Shortages bottom summary polarity (Seller's Market -> red, Buyer's Market -> green)
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard", true)
+		Theme.SetMode("dark")
+	end
+	rmView._segBtns.herbs:Click("LeftButton")
+	rmView._viewBtns.inversion:Click("LeftButton")
+	do
+		local sr, sg, sb = rmView._pairBot.summary:GetTextColor()
+		check(sr > sg and sr > sb, string.format("View 5 Seller's Market (+0.45) summary colored red (got %.2f,%.2f,%.2f)", sr, sg, sb))
+	end
+	-- Test Buyer's Market negative mood summary polarity -> green
+	local buyerMacro = macroBody:gsub("mood1000=450,mLbl=\"Seller's Market\"", "mood1000=-450,mLbl=\"Buyer's Market\"")
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, buyerMacro)
+	Model.InvalidateCache()
+	rmView:Refresh(true)
+	do
+		local sr, sg, sb = rmView._pairBot.summary:GetTextColor()
+		check(sg > sr and sg > sb, string.format("View 5 Buyer's Market (-0.45) summary colored green (got %.2f,%.2f,%.2f)", sr, sg, sb))
+	end
+
+	-- 7f. viewBar fillKey == "toolbarBg" + live pill button corner style switch (standard <-> goblin)
+	check(rmView._viewBar and rmView._viewBar._rmFillKey == "toolbarBg", "viewBar uses toolbarBg fillKey")
+	if Theme and Theme.SetSkin then
+		Theme.SetSkin("standard", true)
+		local vb1 = rmView._viewBtns[1]
+		check(vb1._pillKind == "pill" and (not vb1._pillSurf or vb1._pillSurf.kind == "pill"),
+			"Standard skin styles view pill button as pill")
+		Theme.SetSkin("goblin", true)
+		check(vb1._pillKind == "glass_r8" and (not vb1._pillSurf or vb1._pillSurf.kind == "glass_r8"),
+			"Live switch to Warcraft skin updates pill button corner style to glass_r8")
+		Theme.SetSkin("standard", true)
+		check(vb1._pillKind == "pill" and (not vb1._pillSurf or vb1._pillSurf.kind == "pill"),
+			"Live switch back to Standard skin restores pill corner style")
+	end
+
+	-- 7g. Narrow w=500 ViewBar & SegBar strict non-overlap check
+	rmView._viewBtns.compare:Click("LeftButton")
+	rmView:Layout(500, 480, true)
+	do
+		local gap500 = 2
+		local freshGap500 = 4
+		local helpGap500 = gap500 + 2
+		local viewRight = 8
+		for i = 1, #Model.VIEWS do
+			viewRight = viewRight + (rmView._viewBtns[i]:GetWidth() or 0) + ((i < #Model.VIEWS) and gap500 or 0)
+		end
+		local rightSpan = 8 + (rmView._freshBtn:GetWidth() or 0) + freshGap500 + helpGap500 + (rmView._helpBtn:GetWidth() or 0)
+		for i = 1, #Model.ZOOMS do
+			rightSpan = rightSpan + (rmView._zoomBtns[i]:GetWidth() or 0) + ((i < #Model.ZOOMS) and gap500 or 0)
+		end
+		local helpLeft = 500 - rightSpan
+		check(viewRight < helpLeft,
+			string.format("Narrow w=500 ViewBar has zero overlap (viewRight=%d < helpLeft=%d)", viewRight, helpLeft))
+		local segRight = 8
+		for i = 1, #Model.SEGMENTS do
+			segRight = segRight + (rmView._segBtns[i]:GetWidth() or 0) + ((i < #Model.SEGMENTS) and gap500 or 0)
+		end
+		local vsLeft = 500 - 8 - (rmView._vsBtn:GetWidth() or 0)
+		check(segRight < vsLeft,
+			string.format("Narrow w=500 SegBar has zero overlap with vsBtn (segRight=%d < vsLeft=%d)", segRight, vsLeft))
+	end
+
+	-- 7h. Dead-code removal & moodBarColor nested cache verification
+	check(Model.VIEWS[1].num == nil, "Dead VIEWS[i].num field removed")
+	local slCheck = Model.GetSlice("herbs", "7d", econ)
+	check(slCheck.invertedSupply == nil, "Dead slice.invertedSupply array removed")
+	check(slCheck.points[1] and slCheck.points[1].shortLabel == nil and slCheck.points[1].supIdx == nil,
+		"Dead point.shortLabel and point.supIdx fields removed")
+	local palNow = rmView._H.getPal()
+	local mc1 = rmView._H.moodBarColor(palNow, 0.5, 0.90)
+	local mc2 = rmView._H.moodBarColor(palNow, 0.8, 0.90)
+	check(mc1 == mc2, "moodBarColor caches exact table reference per [pal][kind][alpha]")
+
+	-- 7i. Empty / malformed MACRO fabrication prevention + fallbackToAll + zero-activity (0/0) Cycle hours
+	-- Partial MACRO with only `all` segment exposes fallbackToAll = true for other segments
+	local onlyAllMacro = "return {v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",latestTs=" .. tostring(tsArr[nPts])
+		.. ",windowDays=30,ts={" .. table.concat(tsArr, ",") .. "},segs={\"all\"},d={all=" .. makeSegPayload(1000, 3200, false) .. "}}"
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, onlyAllMacro)
+	Model.InvalidateCache()
+	local slFbAll = Model.GetSlice("herbs", "7d", econ)
+	local slExactAll = Model.GetSlice("all", "7d", econ)
+	check(slFbAll.hasData == true and slFbAll.fallbackToAll == true, "Missing segment falling back to all sets fallbackToAll=true")
+	check(slExactAll.hasData == true and slExactAll.fallbackToAll == false, "Direct all segment sets fallbackToAll=false")
+
+	-- Malformed MACRO with empty `d = {}` must return empty slice & empty cycle profile (no synthetic 100.0 points)
+	local emptyDMacro = "return {v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",latestTs=" .. tostring(tsArr[nPts])
+		.. ",windowDays=30,ts={" .. table.concat(tsArr, ",") .. "},segs={\"all\"},d={}}"
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=0,heatmapCount=0,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, emptyDMacro)
+	Model.InvalidateCache()
+	local slEmpty = Model.GetSlice("herbs", "7d", econ)
+	check(slEmpty.hasData == false and #(slEmpty.points or {}) == 0, "Empty segData returns hasData=false and 0 points (no synthetic 100.0)")
+	local cycEmpty, cycEmptySl = Model.GetHourlyCycleProfile("herbs", econ, "7d")
+	check(type(cycEmpty) == "table" and #cycEmpty == 0 and cycEmptySl.hasData == false,
+		"GetHourlyCycleProfile returns empty table when slice hasData=false (no 24 synthetic 100.0 buckets)")
+
+	-- Malformed MACRO missing idx10 series must also return empty
+	local noIdxMacro = "return {v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",latestTs=" .. tostring(tsArr[nPts])
+		.. ",windowDays=30,ts={" .. table.concat(tsArr, ",") .. "},segs={\"all\"},d={all={cur={idx10=1000}}}}"
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=0,heatmapCount=0,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, noIdxMacro)
+	Model.InvalidateCache()
+	local slNoIdx = Model.GetSlice("all", "7d", econ)
+	check(slNoIdx.hasData == false and #(slNoIdx.points or {}) == 0, "Malformed MACRO missing idx10 returns hasData=false and 0 points")
+
+	-- Zero-activity Cycle hour (0/0) renders neutral bar color & "No AH Activity" tooltip
+	local zeroTs, zIdx, zZero = {}, {}, {}
+	for i = 1, 24 do
+		zeroTs[i] = tostring(baseTs + (i - 1) * 3600)
+		zIdx[i] = "1000"
+		zZero[i] = "0"
+	end
+	local zeroFlowMacro = string.format(
+		"return {v=3,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,lots=0,vel=0,act=0,mood1000=0,mLbl=\"Balanced\",mov=0},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
+		zeroTs[24], zeroTs[24], table.concat(zeroTs, ","),
+		table.concat(zIdx, ","), table.concat(zIdx, ","), table.concat(zIdx, ","),
+		table.concat(zZero, ","), table.concat(zZero, ","), table.concat(zZero, ","),
+		table.concat(zZero, ","), table.concat(zZero, ","), table.concat(zZero, ","),
+		table.concat(zZero, ","), table.concat(zZero, ","), table.concat(zZero, ","),
+		table.concat(zZero, ","), table.concat(zZero, ",")
+	)
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. zeroTs[24] .. ",itemCount=0,heatmapCount=0,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, zeroFlowMacro)
+	Model.InvalidateCache()
+	rmView._segBtns.all:Click("LeftButton")
+	rmView._viewBtns.cycle:Click("LeftButton")
+	rmView:Refresh(true)
+	local flowBars = rmView._pairBot._lastBars or {}
+	check(#flowBars == 24 and flowBars[1].flowState == "none", "Zero-activity (0/0) Cycle hour tagged flowState='none'")
+	local palZero = rmView._H.getPal()
+	check(flowBars[1].barColor == palZero.textMuted or flowBars[1].barColor == palZero.textSecondary,
+		"Zero-activity (0/0) Cycle hour bar uses neutral muted color instead of green")
+	local zHit = rmView._pairBot._hits and rmView._pairBot._hits[1]
+	check(zHit ~= nil, "Zero-activity Cycle hour exposes tooltip hit zone")
+	withTooltipSpy(function()
+		zHit:GetScript("OnEnter")(zHit)
+		zHit:GetScript("OnLeave")(zHit)
+	end)
+	local sawNoActivity, sawFakeSales = false, false
+	for _, r in ipairs(tipSpy.rows) do
+		if type(r.r) == "string" and r.r:find("No AH Activity", 1, true) then sawNoActivity = true end
+		if type(r.r) == "string" and r.r:find("Real Sales Leading", 1, true) then sawFakeSales = true end
+	end
+	check(sawNoActivity and not sawFakeSales, "Zero-activity (0/0) Cycle hour tooltip shows 'No AH Activity' instead of 'Real Sales Leading'")
+end
+
 print(string.format("Realm Market suite: %d assertions passed", hostEnv.assertions()))

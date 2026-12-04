@@ -314,8 +314,8 @@ function TooltipPrefs.FormatMoney(copper, dimmed, signed)
             return tostring(result)
         end
     end
-    local neg = copper < 0
     local val = math.floor(math.abs(copper) + 0.5)
+    local neg = copper < 0 and val > 0
     local gold = math.floor(val / 10000)
     local silver = math.floor((val % 10000) / 100)
     local cop = val % 100
@@ -712,6 +712,15 @@ local function presentation(id, qty, shift)
     return id .. ":" .. (shift and math.max(1, qty) or 1) .. ":" .. tostring(shift)
 end
 
+local INDEXED_PRICE_FIELDS = {
+    AvgSell = "avgSell",
+    AvgBuy = "avgBuy",
+    CurBasis = "curBasis",
+    AvgProfit = "avgProfit",
+    SaleRate = "saleRate",
+    NumExpires = "expSinceSale",
+}
+
 local function prepare(id, qty, shift)
     local lines = {}
     local tooltip = {
@@ -731,13 +740,7 @@ local function prepare(id, qty, shift)
     local get = analytics.GetPriceSource
     local function price(key)
         if indexed then
-            local value = number(field(indexedStats, ({
-                AvgSell = "avgSell",
-                AvgBuy = "avgBuy",
-                CurBasis = "curBasis",
-                SaleRate = "saleRate",
-                NumExpires = "expSinceSale",
-            })[key]))
+            local value = number(field(indexedStats, INDEXED_PRICE_FIELDS[key]))
             if key == "SaleRate" and value then value = math.floor(value * 100 + 0.5) end
             return value
         end

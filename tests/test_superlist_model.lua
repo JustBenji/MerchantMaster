@@ -459,5 +459,29 @@ do
         check(withThresholds >= 2100, "RecipeStats populates Y/G/Gr thresholds across catalog (got " .. tostring(withThresholds) .. ")")
         check(validOrder == withThresholds, "RecipeStats Y <= G <= Gr and skillupSort==Gr holds for all thresholded recipes")
     end
+
+    -- All Recipes _searchBlob invalidates on PatchMeta* mutations (sourceLabel / repLabel / craftAbility.howDetail)
+    do
+        local metaRow = {
+            key = "meta-search-1",
+            name = "Greater Arcane Elixir",
+            prof = "alchemy",
+            sourceBucket = "ah",
+            sourceLabel = "AH / World",
+            repLabel = "",
+            repFactionName = "",
+            goodPlain = "",
+            craftAbility = { howDetail = "Unlearned scroll" },
+            recipe = { name = "Greater Arcane Elixir", prof = "alchemy" },
+        }
+        local hit1 = ns.SuperListModel.FilterSort({ metaRow }, { search = "argent dawn" }, { key = "name", ascending = true })
+        check(#hit1 == 0, "Initial _searchBlob does not match unpatched faction text")
+        metaRow.repFactionName = "Argent Dawn"
+        metaRow.sourceLabel = "Vendor"
+        metaRow.craftAbility = { howDetail = "Buy from Quartermaster Miranda" }
+        local hit2 = ns.SuperListModel.FilterSort({ metaRow }, { search = "argent dawn" }, { key = "name", ascending = true })
+        local hit3 = ns.SuperListModel.FilterSort({ metaRow }, { search = "quartermaster miranda" }, { key = "name", ascending = true })
+        check(#hit2 == 1 and #hit3 == 1, "_searchBlob refreshes after PatchMeta-style mutations to repFactionName/craftAbility")
+    end
 end
 print("WP3 model: " .. checks .. " assertions, 0 failures")

@@ -661,8 +661,8 @@ do
 		"summary anchors left of shiftBadge while Shift Quick-Add mode is active")
 	ns.AllItems.SetShiftMode(false)
 	local sumRightNormal = view.summary and view.summary._points and view.summary._points[2]
-	check(sumRightNormal and sumRightNormal[2] == view.filtersButton,
-		"summary anchors left of filtersButton when Shift Quick-Add mode is off")
+	check(sumRightNormal and sumRightNormal[2] == view.equipmentToggleBtn,
+		"summary anchors left of equipmentToggleBtn when Shift Quick-Add mode is off")
 
 	-- 6b. Row divider deduplication & Theme.RegisterWidget callback race across all skins & modes
 	local sampleRow
@@ -1093,6 +1093,124 @@ do
 	if ns.snapshotParsed then ns.snapshotParsed[econ] = origSnapParsedEcon end
 	if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 	if AI.ClearCache then AI.ClearCache("catalog") end
+end
+
+-- 11. Wave 1 Regressions: Equip=OFF stability, includeEquipment downgrade, header non-overlap, empty hint & GetDynamicAHCut()
+do
+	-- 11a. SetEquipmentIncluded is idempotent no-op when value is unchanged
+	AI.SetEquipmentIncluded(false)
+	local leanCat1 = AI.GetCatalog()
+	check(#leanCat1 > 0 and #leanCat1 < 5000, "Lean catalog built with Equipment=OFF")
+	AI.SetEquipmentIncluded(false)
+	local leanCat2 = AI.GetCatalog()
+	check(leanCat2 == leanCat1, "SetEquipmentIncluded(false) no-op preserves cached lean catalog reference")
+
+	-- 11b. Downgrade cleanly from opts={includeEquipment=true} back to Equipment=OFF
+	local armoryCat = AI.GetCatalog({ includeEquipment = true })
+	check(#armoryCat >= 10000 and armoryCat ~= leanCat1,
+		"GetCatalog({includeEquipment=true}) upgrades to full Armory catalog (" .. tostring(#armoryCat) .. ")")
+	local downgradedCat = AI.GetCatalog()
+	check(#downgradedCat < 5000 and downgradedCat ~= armoryCat,
+		"GetCatalog() with Equipment=OFF cleanly downgrades from includeEquipment=true (" .. tostring(#downgradedCat) .. ")")
+	local hasTeebuAfterDowngrade = false
+	for _, e in ipairs(downgradedCat) do
+		if e.itemID == 1728 then hasTeebuAfterDowngrade = true; break end
+	end
+	check(not hasTeebuAfterDowngrade, "Downgraded Equipment=OFF catalog excludes Armory weapon Teebu (1728)")
+
+	-- 11c. Equip=OFF stability across priceCacheEpoch bumps with dynamic equipment & placeholder IDs in ahPrices
+	local dynEquipID = 990077
+	local phID = 990078
+	local origAh = ns.ahPrices
+	local origClsEq = ns.ITEM_CLASS and ns.ITEM_CLASS[dynEquipID]
+	local origNmEq = ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[dynEquipID]
+	local origNmPh = ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[phID]
+	if ns.ITEM_CLASS then ns.ITEM_CLASS[dynEquipID] = 2 end
+	if ns.ITEM_NAMES_BY_ID then
+		ns.ITEM_NAMES_BY_ID[dynEquipID] = "Dynamic World Sword"
+		ns.ITEM_NAMES_BY_ID[phID] = "[PH] Debug Blade"
+	end
+	ns.ahPrices = type(ns.ahPrices) == "table" and ns.ahPrices or {}
+	local prevEqPrice, prevPhPrice = ns.ahPrices[dynEquipID], ns.ahPrices[phID]
+	ns.ahPrices[dynEquipID] = 12345
+	ns.ahPrices[phID] = 54321
+	AI.InvalidateCatalog()
+	local stableCat1 = AI.GetCatalog()
+	local foundSkipped = false
+	for _, e in ipairs(stableCat1) do
+		if e.itemID == dynEquipID or e.itemID == phID then foundSkipped = true; break end
+	end
+	check(not foundSkipped, "Skipped dynamic equipment & placeholder IDs are excluded when Equipment=OFF")
+	ns.priceCacheEpoch = (ns.priceCacheEpoch or 0) + 1
+	local stableCat2 = AI.GetCatalog()
+	check(stableCat2 == stableCat1,
+		"priceCacheEpoch bump with skipped dynamic equipment/placeholder IDs does not rebuild catalog when Equipment=OFF")
+	ns.ahPrices[dynEquipID] = prevEqPrice
+	ns.ahPrices[phID] = prevPhPrice
+	ns.ahPrices = origAh
+	if ns.ITEM_CLASS then ns.ITEM_CLASS[dynEquipID] = origClsEq end
+	if ns.ITEM_NAMES_BY_ID then
+		ns.ITEM_NAMES_BY_ID[dynEquipID] = origNmEq
+		ns.ITEM_NAMES_BY_ID[phID] = origNmPh
+	end
+	AI.InvalidateCatalog()
+
+	-- 11d. Header non-overlap (400px right budget) & duplicate tbl.emptyFs suppressed + Equipment: Off empty hint
+	check(tbl.emptyFs == nil, "All Items suppresses duplicate tbl.emptyFs because view.emptyText owns empty state")
+	local origW = view:GetWidth()
+	view:SetWidth(600)
+	ns.AllItems.SetShiftMode(true)
+	ns.AllItems.SetShiftMode(false)
+	check(view.summary:IsShown() == false,
+		"All Items summary hides at 600px width (600 - 168 - 400 = 32 < 64) to prevent header overlap")
+	view:SetWidth(700)
+	ns.AllItems.SetShiftMode(true)
+	ns.AllItems.SetShiftMode(false)
+	check(view.summary:IsShown() == true,
+		"All Items summary shows at 700px width (700 - 168 - 400 = 132 >= 64)")
+	local sumPt = view.summary._points and view.summary._points[2]
+	check(sumPt and sumPt[2] == view.equipmentToggleBtn,
+		"All Items summary RIGHT anchor stays attached to equipmentToggleBtn when Shift is off")
+	if origW and origW > 0 then view:SetWidth(origW) end
+
+	ui.searchBox:SetText("zzz_impossible_no_match_999")
+	app.refresh()
+	check(view.emptyText and view.emptyText:IsShown() == true, "All Items shows view.emptyText when 0 items match")
+	check(tostring(view.emptyText:GetText() or ""):find("Equipment: Off (~13k items hidden)", 1, true) ~= nil,
+		"Empty All Items shows Equipment: Off (~13k items hidden) hint when equipment is disabled")
+	ui.searchBox:SetText("")
+	app.refresh()
+
+	-- 11e. AI.EvaluateItem respects ns.GetDynamicAHCut() (with 0.95 fallback)
+	local craftEntry
+	for _, e in ipairs(AI.GetCatalog()) do
+		if e.bestRecipe and not e.bop then
+			local r = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(e.bestRecipe)) or e.bestRecipe.reagents
+			if type(r) == "table" and #r > 0 then craftEntry = e; break end
+		end
+	end
+	check(craftEntry ~= nil, "Found sellable craftable catalog entry for GetDynamicAHCut test")
+	if craftEntry then
+		local origGetCut = ns.GetDynamicAHCut
+		local origGetPrice = ns.GetItemMarketPrice
+		local origSmartCost = ns.ComputeSmartCraftCost
+		ns.GetItemMarketPrice = function(id)
+			if id == craftEntry.itemID then return 10000, "test" end
+			return origGetPrice and origGetPrice(id)
+		end
+		ns.ComputeSmartCraftCost = function() return 4000 end
+		ns.GetDynamicAHCut = function() return 0.15 end
+		local row15 = AI.EvaluateItem(craftEntry, { applyAHCut = true }, { econ = "Normal-Horde" })
+		check(row15 and row15.profit == 4500,
+			"AI.EvaluateItem applies 15% GetDynamicAHCut (10000*0.85 - 4000 = 4500, got " .. tostring(row15 and row15.profit) .. ")")
+		ns.GetDynamicAHCut = nil
+		local rowFallback = AI.EvaluateItem(craftEntry, { applyAHCut = true }, { econ = "Normal-Horde" })
+		check(rowFallback and rowFallback.profit == 5500,
+			"AI.EvaluateItem falls back to 0.95 net multiplier when GetDynamicAHCut is nil (got " .. tostring(rowFallback and rowFallback.profit) .. ")")
+		ns.GetDynamicAHCut = origGetCut
+		ns.GetItemMarketPrice = origGetPrice
+		ns.ComputeSmartCraftCost = origSmartCost
+	end
 end
 
 print(string.format("OK: test_all_items (%d assertions)", host.assertions()))

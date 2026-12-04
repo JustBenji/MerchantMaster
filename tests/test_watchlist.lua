@@ -499,6 +499,7 @@ check(W.IsFavorite(4304) == false and W.GetCount() == 3 and #W.GetFilteredRows()
 -- Verify 3-way sync with real Quick Look hud.favButton
 do
 	app.panel:Show()
+	view:Show()
 	local ssEvalRow = { key = "item:4304", itemID = 4304, outputItemID = 4304, name = "Thick Leather", sellable = true, unitAH = 780, listed = 45 }
 	app.openQuickLook("item", ssEvalRow, { toggle = false })
 	local hud = app.superListProvider and app.superListProvider.GetQuickLookFrame and app.superListProvider.GetQuickLookFrame()
@@ -512,6 +513,7 @@ do
 			"Removing Thick Leather from Watchlist keeps count synced")
 		if app.superListProvider.CloseQuickLook then app.superListProvider.CloseQuickLook() end
 	end
+	app.panel:Hide()
 end
 
 -- Verify MarketScan.GetItemTrend7d prior-day mean baseline fallback for trendPct
@@ -581,6 +583,7 @@ do
 		end
 	end
 
+	W.Invalidate()
 	W.Refresh(wlCtx)
 	local dreamRow
 	for _, r in ipairs(W.GetRows()) do
@@ -1786,6 +1789,116 @@ do
 		"Leaving combat flushes deferred Watchlist colSettingsPopover keyboard disable")
 	pop.EnableKeyboard = origEnableKb
 	_G.InCombatLockdown = origCombat
+end
+
+-- 17. Wave 1 Fixes: Hidden-tab rebuild guard, S.evalSig caching, scoped ownership Invalidate, qrCacheIDs clear, ownedQty==0 guard
+do
+	W.Clear()
+	W.Add({ kind = "item", itemID = 4304 })
+	W.Add({ kind = "item", itemID = 7912 })
+	W.Add({ kind = "recipe", recipe = profRecipe })
+	view:Show()
+	hostContainer:Show()
+	W.Refresh(wlCtx)
+	check(#W.GetFilteredRows() == 3, "Wave 1: Watchlist seeded with 3 watched entries")
+
+	-- (a) Hidden-tab rebuilds: W.Add while hidden skips W.Refresh, invalidates S.rows, and refreshes on OnShow
+	local evalCalls = 0
+	local origEvalRows = W.EvaluateRows
+	W.EvaluateRows = function(...)
+		evalCalls = evalCalls + 1
+		return origEvalRows(...)
+	end
+
+	view:Hide()
+	evalCalls = 0
+	W.Add({ kind = "item", itemID = 13463 })
+	check(evalCalls == 0, "Wave 1: W.Add while Watchlist hidden skips EvaluateRows (got " .. tostring(evalCalls) .. ")")
+	check(#W.GetFilteredRows() == 0, "Wave 1: W.Add while Watchlist hidden invalidates stale filteredRows")
+	view:Show()
+	check(evalCalls == 1 and #W.GetFilteredRows() == 4,
+		"Wave 1: Watchlist OnShow refreshes invalidated rows once (evalCalls=" .. tostring(evalCalls) .. ", rows=" .. tostring(#W.GetFilteredRows()) .. ")")
+
+	-- (b) S.evalSig skips EvaluateRows on filter/search/sort when eval inputs are unchanged
+	evalCalls = 0
+	MerchantMasterDB.watchlistFilter = "items"
+	W.Refresh(wlCtx)
+	MerchantMasterDB.watchlistFilter = "all"
+	W.Refresh(wlCtx)
+	MerchantMasterDB.watchlistSearch = "thick"
+	W.Refresh(wlCtx)
+	MerchantMasterDB.watchlistSearch = ""
+	sortState.col = "unitAH"
+	sortState.asc = true
+	W.Refresh(wlCtx)
+	sortState.col = "profit"
+	sortState.asc = false
+	W.Refresh(wlCtx)
+	check(evalCalls == 0, "Wave 1: filter/search/sort reuse cached S.rows via S.evalSig (evalCalls=" .. tostring(evalCalls) .. ")")
+
+	-- Changing applyAHCut or subCraftMode or ownershipRev or priceRev busts S.evalSig
+	local cutCtx = {}
+	for k, v in pairs(wlCtx) do cutCtx[k] = v end
+	cutCtx.applyAHCut = false
+	W.Refresh(cutCtx)
+	check(evalCalls == 1, "Wave 1: changing applyAHCut busts S.evalSig and re-evaluates")
+	local subCtx = {}
+	for k, v in pairs(cutCtx) do subCtx[k] = v end
+	subCtx.subCraftMode = "buy"
+	W.Refresh(subCtx)
+	check(evalCalls == 2, "Wave 1: changing subCraftMode busts S.evalSig and re-evaluates")
+	local prevOwnRev = app.ownershipRev
+	app.ownershipRev = (prevOwnRev or 0) + 1
+	W.Refresh(subCtx)
+	check(evalCalls == 3, "Wave 1: bumping ownershipRev busts S.evalSig and re-evaluates")
+	app.ownershipRev = prevOwnRev
+	W.Refresh(wlCtx)
+
+	-- (c) W.Invalidate("ownership", itemIDs) filters against watched IDs & clears S.qrCacheIDs when invalidating
+	evalCalls = 0
+	local qrBefore = W.CollectQuickRefreshItems()
+	W.Invalidate("ownership", { ids = { [999991] = true }, names = { ["Unwatched Trash Item"] = true } })
+	W.Invalidate("ownership", { [999992] = true })
+	W.Invalidate("ownership", { 999993 })
+	W.Refresh(wlCtx)
+	check(evalCalls == 0, "Wave 1: unwatched ownership invalidations skip EvaluateRows (evalCalls=" .. tostring(evalCalls) .. ")")
+	check(W.CollectQuickRefreshItems() == qrBefore, "Wave 1: unwatched ownership invalidation preserves qrCacheIDs")
+
+	W.Invalidate("ownership", { ids = { [4304] = true } })
+	check(W.CollectQuickRefreshItems() ~= qrBefore, "Wave 1: watched ownership invalidation clears qrCacheIDs")
+	W.Refresh(wlCtx)
+	check(evalCalls == 1, "Wave 1: watched ownership invalidation busts S.evalSig and re-evaluates")
+
+	local qrAfter = W.CollectQuickRefreshItems()
+	W.Invalidate()
+	check(W.CollectQuickRefreshItems() ~= qrAfter, "Wave 1: unscoped W.Invalidate() clears S.qrCacheIDs")
+	W.EvaluateRows = origEvalRows
+
+	-- (d) ownedQty guard: explicit ownedCountsByID[id] == 0 is NOT masked by stale RecipeStats.ownedOutputQty
+	local origRSGet = ns.RecipeStats and ns.RecipeStats.Get
+	if ns.RecipeStats then
+		ns.RecipeStats.Get = function(rec, sc)
+			local res = origRSGet and origRSGet(rec, sc) or {}
+			local copy = {}
+			for k, v in pairs(res) do copy[k] = v end
+			copy.ownedOutputQty = 9
+			return copy
+		end
+		local zeroCtx = {}
+		for k, v in pairs(wlCtx) do zeroCtx[k] = v end
+		zeroCtx.ownedCountsByID = { [profRecipe.outputItemID] = 0 }
+		local zeroRows = W.EvaluateRows(zeroCtx)
+		local profZeroRow
+		for _, r in ipairs(zeroRows) do
+			if r.key == ("recipe:" .. tostring(profRecipe.spellID)) then profZeroRow = r; break end
+		end
+		check(profZeroRow ~= nil and profZeroRow.ownedQty == 0 and profZeroRow.ownedOutputQty == 0,
+			"Wave 1: explicit ownedCountsByID[outID]==0 overrides stale RecipeStats.ownedOutputQty=9 (got "
+			.. tostring(profZeroRow and profZeroRow.ownedQty) .. ")")
+		ns.RecipeStats.Get = origRSGet
+	end
+
+	W.Clear()
 end
 
 -- Cleanup

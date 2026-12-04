@@ -197,8 +197,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
         self:Flush()
         return true
     end
-    function c:SetSize(w, h)
-        if self.compact then return end
+    local function clampSize(w, h)
         local sw, sh = screen()
         local scale = number(panel:GetScale(), 1)
         if scale <= 0 then scale = 1 end
@@ -206,10 +205,19 @@ function Window.Attach(panel, grip, heightGrip, opts)
         local top = number(panel:GetTop(), sh / scale)
         local maxW = math.max(minWidth, math.min(math.max(MAX_W, minWidth), (sw - 24) / scale, (sw - 12) / scale - left))
         local maxH = math.max(MIN_H, math.min(MAX_H, (sh - 24) / scale, top - 12 / scale))
-        w = math.floor(clamp(w, minWidth, maxW, minWidth) + 0.5)
-        h = math.floor(clamp(h, MIN_H, maxH, MIN_H) + 0.5)
+        return math.floor(clamp(w, minWidth, maxW, minWidth) + 0.5),
+               math.floor(clamp(h, MIN_H, maxH, MIN_H) + 0.5)
+    end
+    function c:SetSize(w, h)
+        if self.compact then return end
+        w, h = clampSize(w, h)
+        local curW = math.floor(number(panel:GetWidth(), 0) + 0.5)
+        local curH = math.floor(number(panel:GetHeight(), 0) + 0.5)
         db().width, db().height = w, h
+        if curW == w and curH == h then return end
+        self.applying = true
         panel:SetSize(w, h)
+        self.applying = false
         self:Schedule()
     end
     panel:HookScript('OnSizeChanged', function(_, w, h)
@@ -256,6 +264,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
                 panel:SetPoint('TOPLEFT', UIParent, 'BOTTOMLEFT', left, top)
             end
             panel.userMoved = true
+            local lastW, lastH = clampSize(w, h)
             self:SetScript('OnUpdate', function(frame)
                 if type(_G.IsMouseButtonDown) == 'function' then
                     local ok, down = pcall(_G.IsMouseButtonDown, 'LeftButton')
@@ -264,7 +273,10 @@ function Window.Attach(panel, grip, heightGrip, opts)
                 local x, y = GetCursorPosition()
                 x, y = number(x, nil), number(y, nil)
                 if not x or not y then return end
-                c:SetSize(heightOnly and w or w + (x - startX) / scale, h + (startY - y) / scale)
+                local nw, nh = clampSize(heightOnly and w or w + (x - startX) / scale, h + (startY - y) / scale)
+                if nw == lastW and nh == lastH then return end
+                lastW, lastH = nw, nh
+                c:SetSize(nw, nh)
             end)
         end)
         handle:SetScript('OnMouseUp', stop)
@@ -429,6 +441,11 @@ end
 function Window.LayoutAnalytics(analytics, width, height)
     local ui = analytics and analytics.UI
     if not ui then return end
+    if type(ui.Layout) == 'function' then
+        local contentH = ui.content and ui.content.GetHeight and ui.content:GetHeight()
+        ui.Layout(width, (type(contentH) == 'number' and contentH > 0) and contentH or height)
+        return
+    end
     for _, view in pairs(ui.views or {}) do
         if (view.IsVisible and view:IsVisible()) or (not view.IsVisible and view:IsShown()) then
             local cards = view.kpis or {}
@@ -478,7 +495,6 @@ function Window.LayoutAnalytics(analytics, width, height)
             end
         end
     end
-    if type(ui.Layout) == 'function' then ui.Layout(width, height) end
 end
 
 local fallbackPositions = {}

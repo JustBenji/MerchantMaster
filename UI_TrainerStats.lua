@@ -117,6 +117,15 @@ end
 local function closed()
     open=false;pending=nil;invalidatePending=nil;UI.Clear()
 end
+local function getIsShownMethod(f) return f.IsShown end
+local function isFrameShown(f)
+    if f==nil or not readable(f) then return false end
+    local okFn,fn=pcall(getIsShownMethod,f)
+    if not okFn or type(fn)~="function" then return false end
+    local shown=read(fn,f)
+    return readable(shown) and (shown and true or false)
+end
+local function getChildrenList(r) return {r:GetChildren()} end
 local function bounds(frame)
     if not frame or not frame.GetLeft or not frame.GetEffectiveScale then return end
     local left,right=number(read(frame.GetLeft,frame)),number(read(frame.GetRight,frame))
@@ -132,12 +141,15 @@ local function anchor()
     local width,gap=WIDTH*scale,GAP*scale
     local function occupied(x1,x2)
         for _,root in ipairs({UIParent,parent}) do
-            if root.GetChildren then
-                for _,other in ipairs({root:GetChildren()}) do
-                    if other~=parent and other~=frame and other.IsShown and other:IsShown() then
-                        local l,r,t,b=bounds(other)
-                        -- UIParent has full-screen layout containers, not just visible docks.
-                        if l and not (l<=left and r>=right) and l<x2 and r>x1 and b<top and t>top-HEIGHT*scale then return true end
+            if root and readable(root) and type(root.GetChildren)=="function" then
+                local okKids,kids=pcall(getChildrenList,root)
+                if okKids and type(kids)=="table" then
+                    for _,other in ipairs(kids) do
+                        if readable(other) and not rawequal(other,parent) and not rawequal(other,frame) and isFrameShown(other) then
+                            local l,r,t,b=bounds(other)
+                            -- UIParent has full-screen layout containers, not just visible docks.
+                            if l and not (l<=left and r>=right) and l<x2 and r>x1 and b<top and t>top-HEIGHT*scale then return true end
+                        end
                     end
                 end
             end
@@ -210,8 +222,17 @@ local function render(service,stats)
             if UI.costPill.frame and UI.costPill.frame.Hide then UI.costPill.frame:Hide() end
         else
             local c = number(service.cost)
-            local costLbl = (c and c > 0) and ("Cost: " .. money(c)) or "Cost: Free"
-            local cVar = (c and c > 0) and "warning" or "neutral"
+            local costLbl, cVar
+            if c == nil or c < 0 then
+                costLbl = "Cost: n/a"
+                cVar = "neutral"
+            elseif c > 0 then
+                costLbl = "Cost: " .. money(c)
+                cVar = "warning"
+            else
+                costLbl = "Cost: Free"
+                cVar = "neutral"
+            end
             UI.costPill.SetVariant(cVar, costLbl)
             local cf = UI.costPill.frame
             local lf = UI.learnPill and UI.learnPill.frame

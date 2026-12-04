@@ -35,6 +35,19 @@ local function equal(a,b)
     for k in pairs(b) do if a[k]==nil then return false end end
     return true
 end
+local function equalSnapshotContent(a,b)
+    if a==b then return true end
+    if type(a)~="table" or type(b)~="table" then return false end
+    return a.econ==b.econ
+        and a.faction==b.faction
+        and a.mailGold==b.mailGold
+        and equal(a.bags,b.bags)
+        and equal(a.bank,b.bank)
+        and equal(a.mail,b.mail)
+        and equal(a.gear,b.gear)
+        and equal(a.boundBags,b.boundBags)
+        and equal(a.boundBank,b.boundBank)
+end
 local function writable() local st=ns.Store; return not (st and st.readOnly) end
 local function ensure(t, key)
     t[key] = type(t[key]) == "table" and t[key] or {}
@@ -488,7 +501,8 @@ function Inventory.AcceptMailboxSnapshot(snapshot)
     if store and store.CurrentCharAndEcon then char,econ=store.CurrentCharAndEcon() end
     if not writable() or not char or not snapshot or not snapshot.items then return end
     local root=db(); local inv=ensure(root,"inventory")
-    local snap=inv[char] or {econ=econ,bags={},bank={},gear={},boundBags={},boundBank={}}
+    local existing=inv[char]
+    local snap=existing or {econ=econ,bags={},bank={},gear={},boundBags={},boundBank={}}
     local arrived={}
     for id,qty in pairs(snapshot.items) do local n=qty-((snap.mail and snap.mail[id]) or 0); if n>0 then arrived[id]=n end end
     local stamp=now()
@@ -496,8 +510,9 @@ function Inventory.AcceptMailboxSnapshot(snapshot)
     if snapshot.paginated ~= true then
         nextMailGold = math.max(0, tonumber(snapshot.inboxPlayerMoney) or 0)
     end
-    local changed=not equal(snap.mail,snapshot.items) or snap.mailAt~=stamp or snap.updatedAt~=stamp or snap.econ~=econ or snap.mailGold~=nextMailGold
-    snap.mail=counts(snapshot.items); snap.mailAt=stamp; snap.updatedAt=stamp; snap.econ=econ
+    local nextMail=counts(snapshot.items)
+    local changed=not existing or not equal(snap.mail,nextMail) or snap.econ~=econ or snap.mailGold~=nextMailGold
+    snap.mail=nextMail; snap.mailAt=stamp; snap.updatedAt=stamp; snap.econ=econ
     if snapshot.paginated ~= true then snap.mailGold = nextMailGold end
     inv[char]=snap
     if changed then Inventory.version=Inventory.version+1 end
@@ -621,21 +636,6 @@ function Inventory.ScanMailbox()
         inboxPlayerMoney = inboxPlayerMoney,
     })
 end
-function Inventory.ClearInTransitForChar(toChar)
-    if not writable() or type(toChar) ~= "string" or toChar == "" then return 0 end
-    local root = db()
-    local list = type(root.inTransitMail) == "table" and root.inTransitMail or {}
-    local removed = 0
-    for i = #list, 1, -1 do
-        local e = list[i]
-        if e and (e.toChar == toChar or (tonumber(e.expiresAt) or 0) <= now()) then
-            table.remove(list, i)
-            removed = removed + 1
-        end
-    end
-    if removed > 0 then Inventory.version = Inventory.version + 1 end
-    return removed
-end
 function Inventory.DeductMailGold(char, amount)
     if not writable() or type(char) ~= "string" or char == "" then return 0 end
     local deduct = tonumber(amount) or 0
@@ -688,20 +688,8 @@ function Inventory.ScanCurrentChar(opts)
     if opts.bank then result.bank=counts(opts.bank); result.bankAt=now() end
     if opts.mail then result.mail=counts(opts.mail); result.mailAt=now() end
     inv[char] = result
-    if not existing or not equal(existing,result) then Inventory.version=Inventory.version+1 end
+    if not existing or not equalSnapshotContent(existing,result) then Inventory.version=Inventory.version+1 end
     return result
-end
-local function transitFor(char, id, econFilter, aliasMap)
-    local qty = 0
-    for _, e in ipairs(type(db().inTransitMail) == "table" and db().inTransitMail or {}) do
-        if type(e) == "table" then
-            local matchChar = (e.toChar == char) or (aliasMap and e.toChar and aliasMap[e.toChar] == char)
-            if matchChar and (tonumber(e.expiresAt) or 0) > now() and (not econFilter or e.econ == econFilter) then
-                qty = qty + ((type(e.items) == "table" and tonumber(e.items[id])) or 0)
-            end
-        end
-    end
-    return qty
 end
 canonicalInventoryChars = function(rawChars, explicitChar)
     local root = db()
@@ -811,48 +799,124 @@ canonicalInventoryChars = function(rawChars, explicitChar)
     Inventory._canonCache = { sig = canonSig, out = out, alias = resolvedAlias }
     return out, resolvedAlias
 end
-function Inventory.GetItemBreakdown(itemID, econFilter)
-    itemID = tonumber(itemID); if not itemID or itemID <= 0 then return nil end
-    local root=db(); local inventories=type(root.inventory)=="table" and root.inventory or {}; local total={total=0,bags=0,bank=0,mail=0,inTransit=0,ah=0,gear=0,guild=0,byChar={},guildUpdatedAt=0}
-    local rawChars={}; for char in pairs(inventories) do rawChars[char]=true end
-    local old=(type(_G.MerchantMasterDB)=="table" and type(_G.MerchantMasterDB.chars)=="table") and _G.MerchantMasterDB.chars or {}; for char in pairs(old) do rawChars[char]=true end
-    for char in pairs(type(root.lots)=="table" and root.lots or {}) do rawChars[char]=true end
-    local transitList=type(root.inTransitMail)=="table" and root.inTransitMail or {}
-    for _, pending in ipairs(transitList) do if type(pending)=="table" and pending.toChar then rawChars[pending.toChar]=true end end
+function Inventory.PrepareBreakdownContext(econFilter)
+    local root = db()
+    local inventories = type(root.inventory) == "table" and root.inventory or {}
+    local hostChars = (type(_G.MerchantMasterDB) == "table" and type(_G.MerchantMasterDB.chars) == "table") and _G.MerchantMasterDB.chars or {}
+    local lotsRoot = type(root.lots) == "table" and root.lots or {}
+    local transitList = type(root.inTransitMail) == "table" and root.inTransitMail or {}
+    local rawChars = {}
+    for char in pairs(inventories) do rawChars[char] = true end
+    for char in pairs(hostChars) do rawChars[char] = true end
+    for char in pairs(lotsRoot) do rawChars[char] = true end
+    for _, pending in ipairs(transitList) do
+        if type(pending) == "table" and pending.toChar then rawChars[pending.toChar] = true end
+    end
     local chars, aliasMap = canonicalInventoryChars(rawChars)
-    for char in pairs(chars) do
-        local inv=type(inventories[char])=="table" and inventories[char] or nil
-        local econ=(inv and inv.econ) or charEconomy(char)
-        if not econFilter or econ==econFilter then
-            inv=inv or legacySnapshot(char,econ) or {}
-            local bagsTbl=type(inv.bags)=="table" and inv.bags or nil
-            local bankTbl=type(inv.bank)=="table" and inv.bank or nil
-            local mailTbl=type(inv.mail)=="table" and inv.mail or nil
-            local gearTbl=type(inv.gear)=="table" and inv.gear or nil
-            local ah=0; local store=ns.Store
-            if store and store.Lots then for _, lot in ipairs(store.Lots(char,itemID) or {}) do if type(lot)=="table" then ah=ah+(tonumber(lot.qty) or 0) end end end
-            local legacy=type(_G.MerchantMasterDB)=="table" and type(_G.MerchantMasterDB.chars)=="table" and _G.MerchantMasterDB.chars[char]
-            local short=(type(legacy)=="table" and safe(legacy.name) and legacy.name) or char:match("%-([^%-]+)$") or char
-            local bagsQty=(bagsTbl and tonumber(bagsTbl[itemID])) or 0
-            local bankQty=(bankTbl and tonumber(bankTbl[itemID])) or 0
-            local mailQty=(mailTbl and tonumber(mailTbl[itemID])) or 0
-            local gearQty=(gearTbl and tonumber(gearTbl[itemID])) or 0
-            local hasBank=bankQty>0
-            local hasMail=mailQty>0
-            local updatedAt=tonumber(inv.updatedAt) or 0
-            local bankAt=tonumber(inv.bankAt) or 0
-            local mailAt=tonumber(inv.mailAt) or 0
-            local stale=updatedAt<=0 or now()-updatedAt>86400
-            if hasBank and (bankAt<=0 or now()-bankAt>86400) then stale=true end
-            if hasMail and (mailAt<=0 or now()-mailAt>86400) then stale=true end
-            local b={char=char,shortName=short,bags=bagsQty,bank=bankQty,mail=mailQty,inTransit=transitFor(char,itemID,econFilter,aliasMap),ah=ah,gear=gearQty,updatedAt=updatedAt,stale=stale}
-            total.byChar[#total.byChar+1]=b
-            for _, k in ipairs({"bags","bank","mail","inTransit","ah","gear"}) do total[k]=total[k]+b[k] end
+    local ts = now()
+    local transitByChar = {}
+    for _, e in ipairs(transitList) do
+        if type(e) == "table" and (tonumber(e.expiresAt) or 0) > ts and (not econFilter or e.econ == econFilter) then
+            local target = (aliasMap and e.toChar and aliasMap[e.toChar]) or e.toChar
+            if target and chars[target] and type(e.items) == "table" then
+                local map = transitByChar[target]
+                if not map then map = {}; transitByChar[target] = map end
+                for iid, q in pairs(e.items) do
+                    local n = tonumber(q) or 0
+                    if n > 0 then map[iid] = (map[iid] or 0) + n end
+                end
+            end
         end
     end
-    table.sort(total.byChar,function(a,b) return a.char<b.char end)
-    for _, g in pairs(type(root.guildInventory)=="table" and root.guildInventory or {}) do if type(g)=="table" and (not econFilter or g.econ==econFilter) then total.guild=total.guild+((type(g.tabItems)=="table" and g.tabItems[itemID]) or 0); total.guildUpdatedAt=math.max(total.guildUpdatedAt,tonumber(g.updatedAt) or 0) end end
-    total.total=total.bags+total.bank+total.mail+total.inTransit+total.ah+total.gear+total.guild
+    local sortedChars = {}
+    for char in pairs(chars) do sortedChars[#sortedChars + 1] = char end
+    table.sort(sortedChars)
+    local charEntries = {}
+    for _, char in ipairs(sortedChars) do
+        local inv = type(inventories[char]) == "table" and inventories[char] or nil
+        local econ = (inv and inv.econ) or charEconomy(char)
+        if not econFilter or econ == econFilter then
+            inv = inv or legacySnapshot(char, econ) or {}
+            local legacy = hostChars[char]
+            local short = (type(legacy) == "table" and safe(legacy.name) and legacy.name) or char:match("%-([^%-]+)$") or char
+            local updatedAt = tonumber(inv.updatedAt) or 0
+            local bankAt = tonumber(inv.bankAt) or 0
+            local mailAt = tonumber(inv.mailAt) or 0
+            charEntries[#charEntries + 1] = {
+                char = char,
+                shortName = short,
+                bagsTbl = type(inv.bags) == "table" and inv.bags or nil,
+                bankTbl = type(inv.bank) == "table" and inv.bank or nil,
+                mailTbl = type(inv.mail) == "table" and inv.mail or nil,
+                gearTbl = type(inv.gear) == "table" and inv.gear or nil,
+                updatedAt = updatedAt,
+                baseStale = (updatedAt <= 0 or ts - updatedAt > 86400),
+                bankStale = (bankAt <= 0 or ts - bankAt > 86400),
+                mailStale = (mailAt <= 0 or ts - mailAt > 86400),
+                transitMap = transitByChar[char],
+                charLots = type(lotsRoot[char]) == "table" and lotsRoot[char] or nil,
+                hasSnapshot = inventories[char] ~= nil,
+            }
+        end
+    end
+    local guildList = {}
+    for _, g in pairs(type(root.guildInventory) == "table" and root.guildInventory or {}) do
+        if type(g) == "table" and (not econFilter or g.econ == econFilter) then
+            guildList[#guildList + 1] = {
+                tabItems = type(g.tabItems) == "table" and g.tabItems or nil,
+                updatedAt = tonumber(g.updatedAt) or 0,
+            }
+        end
+    end
+    return {
+        econFilter = econFilter,
+        chars = chars,
+        aliasMap = aliasMap,
+        charEntries = charEntries,
+        guildList = guildList,
+    }
+end
+function Inventory.GetItemBreakdown(itemID, econFilter, ctx)
+    itemID = tonumber(itemID); if not itemID or itemID <= 0 then return nil end
+    local c = (type(ctx) == "table" and ctx.charEntries) and ctx or Inventory.PrepareBreakdownContext(econFilter)
+    local total = { total = 0, bags = 0, bank = 0, mail = 0, inTransit = 0, ah = 0, gear = 0, guild = 0, byChar = {}, guildUpdatedAt = 0 }
+    local byChar = total.byChar
+    for _, ce in ipairs(c.charEntries) do
+        local bagsQty = (ce.bagsTbl and tonumber(ce.bagsTbl[itemID])) or 0
+        local bankQty = (ce.bankTbl and tonumber(ce.bankTbl[itemID])) or 0
+        local mailQty = (ce.mailTbl and tonumber(ce.mailTbl[itemID])) or 0
+        local gearQty = (ce.gearTbl and tonumber(ce.gearTbl[itemID])) or 0
+        local inTransit = (ce.transitMap and ce.transitMap[itemID]) or 0
+        local ah = 0
+        local itemLots = ce.charLots and ce.charLots[itemID]
+        if type(itemLots) == "table" then
+            for _, lot in ipairs(itemLots) do
+                if type(lot) == "table" then ah = ah + (tonumber(lot.qty) or 0) end
+            end
+        end
+        local stale = ce.baseStale
+        if bankQty > 0 and ce.bankStale then stale = true end
+        if mailQty > 0 and ce.mailStale then stale = true end
+        byChar[#byChar + 1] = {
+            char = ce.char, shortName = ce.shortName,
+            bags = bagsQty, bank = bankQty, mail = mailQty,
+            inTransit = inTransit, ah = ah, gear = gearQty,
+            updatedAt = ce.updatedAt, stale = stale,
+        }
+        total.bags = total.bags + bagsQty
+        total.bank = total.bank + bankQty
+        total.mail = total.mail + mailQty
+        total.inTransit = total.inTransit + inTransit
+        total.ah = total.ah + ah
+        total.gear = total.gear + gearQty
+    end
+    for _, g in ipairs(c.guildList) do
+        if g.tabItems and g.tabItems[itemID] then
+            total.guild = total.guild + g.tabItems[itemID]
+        end
+        if g.updatedAt > total.guildUpdatedAt then total.guildUpdatedAt = g.updatedAt end
+    end
+    total.total = total.bags + total.bank + total.mail + total.inTransit + total.ah + total.gear + total.guild
     return total
 end
 function Inventory.GetAllItems(filters)
@@ -863,6 +927,7 @@ function Inventory.GetAllItems(filters)
         local rawChars={}
         for c in pairs(invs) do rawChars[c]=true end
         for c in pairs(hostChars) do rawChars[c]=true end
+        for c in pairs(type(root.lots)=="table" and root.lots or {}) do rawChars[c]=true end
         for _, pending in ipairs(transitList) do
             if type(pending)=="table" and pending.toChar then rawChars[pending.toChar]=true end
         end
@@ -883,10 +948,12 @@ function Inventory.GetAllItems(filters)
     for char, lotItems in pairs(type(root.lots)=="table" and root.lots or {}) do if type(lotItems)=="table" and matchesFilterChar(char) then for id in pairs(lotItems) do ids[tonumber(id)]=true end end end
     for _, pending in ipairs(transitList) do if type(pending)=="table" and matchesFilterChar(pending.toChar) and (not filters.econ or pending.econ==filters.econ) then for id in pairs(type(pending.items)=="table" and pending.items or {}) do ids[tonumber(id)]=true end end end
     for _, guild in pairs(type(root.guildInventory)=="table" and root.guildInventory or {}) do if type(guild)=="table" and (not filters.econ or guild.econ==filters.econ) then for id in pairs(type(guild.tabItems)=="table" and guild.tabItems or {}) do ids[tonumber(id)]=true end end end
-    local out={}; for id in pairs(ids) do local d=Inventory.GetItemBreakdown(id,filters.econ); if filters.char and d then local kept={}; for _,b in ipairs(d.byChar) do if matchesFilterChar(b.char) then kept[#kept+1]=b end end; d.byChar=kept; d.bags=0; d.bank=0; d.mail=0; d.inTransit=0; d.ah=0; d.gear=0; for _,b in ipairs(kept) do for _,k in ipairs({"bags","bank","mail","inTransit","ah","gear"}) do d[k]=d[k]+b[k] end end; d.total=d.bags+d.bank+d.mail+d.inTransit+d.ah+d.gear end; if filters.char and d then d.guild=0 end; if d and d.total>0 then
+    local breakdownCtx = Inventory.PrepareBreakdownContext(filters.econ)
+    local searchLow = filters.search and tostring(filters.search):lower() or nil
+    local out={}; for id in pairs(ids) do local d=Inventory.GetItemBreakdown(id,filters.econ,breakdownCtx); if filters.char and d then local kept={}; for _,b in ipairs(d.byChar) do if matchesFilterChar(b.char) then kept[#kept+1]=b end end; d.byChar=kept; d.bags=0; d.bank=0; d.mail=0; d.inTransit=0; d.ah=0; d.gear=0; for _,b in ipairs(kept) do d.bags=d.bags+b.bags; d.bank=d.bank+b.bank; d.mail=d.mail+b.mail; d.inTransit=d.inTransit+b.inTransit; d.ah=d.ah+b.ah; d.gear=d.gear+b.gear end; d.total=d.bags+d.bank+d.mail+d.inTransit+d.ah+d.gear end; if filters.char and d then d.guild=0 end; if d and d.total>0 then
         local name; local h=host
         if h and h.ItemName then local ok,v=pcall(h.ItemName,id); if ok and safe(v) then name=v end end
-        name=name or ("Item #"..id); if not filters.search or name:lower():find(tostring(filters.search):lower(),1,true) then local updatedAt=0; for _,b in ipairs(d.byChar) do updatedAt=math.max(updatedAt,b.updatedAt or 0) end; out[#out+1]={itemID=id,name=name,bags=d.bags,bank=d.bank,mail=d.mail,inTransit=d.inTransit,ah=d.ah,gear=d.gear,guild=d.guild,total=d.total,byChar=d.byChar,updatedAt=updatedAt,guildUpdatedAt=d.guildUpdatedAt} end
+        name=name or ("Item #"..id); if not searchLow or name:lower():find(searchLow,1,true) then local updatedAt=0; for _,b in ipairs(d.byChar) do updatedAt=math.max(updatedAt,b.updatedAt or 0) end; out[#out+1]={itemID=id,name=name,bags=d.bags,bank=d.bank,mail=d.mail,inTransit=d.inTransit,ah=d.ah,gear=d.gear,guild=d.guild,total=d.total,byChar=d.byChar,updatedAt=updatedAt,guildUpdatedAt=d.guildUpdatedAt} end
     end end
     table.sort(out,function(a,b) return a.itemID<b.itemID end); return out
 end

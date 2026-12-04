@@ -703,6 +703,7 @@ do
 	mockMerchant[13] = nil
 	mockMeta[4310] = nil
 	_G.UnitGUID = origUnitGUID
+	fireEvent("MERCHANT_UPDATE")
 
 	-- Cycle 1 regression tests: scrollbar, final-page badge, cached rendering, 1-query/slot, 0-match clear, liveStock clamp, tooltips
 	do
@@ -758,9 +759,17 @@ do
 		-- Unrelated world GET_ITEM_INFO_RECEIVED does 0 rescans
 		fireEvent("GET_ITEM_INFO_RECEIVED", 999888, true)
 		eq(scanCalls, 0, "Unrelated GET_ITEM_INFO_RECEIVED does 0 merchant rescans")
-		-- Listed vendor item GET_ITEM_INFO_RECEIVED DOES rescan
+		-- Resolved vendor item GET_ITEM_INFO_RECEIVED does 0 rescans (only _infoPending==true or itemID==nil rescans)
 		fireEvent("GET_ITEM_INFO_RECEIVED", 3372, true)
-		eq(scanCalls, 1, "Listed vendor item GET_ITEM_INFO_RECEIVED triggers 1 rescan")
+		eq(scanCalls, 0, "Resolved vendor item GET_ITEM_INFO_RECEIVED does 0 merchant rescans")
+		-- SetCategory uses RenderCachedUI (0 rescans)
+		VH.SetCategory("reagents")
+		eq(scanCalls, 0, "VH.SetCategory reuses cached items (0 merchant rescans)")
+		VH.SetCategory("all")
+		eq(scanCalls, 0, "VH.SetCategory('all') reuses cached items (0 merchant rescans)")
+		-- Idle BAG_UPDATE_DELAYED uses RenderCachedUI (0 rescans)
+		fireEvent("BAG_UPDATE_DELAYED")
+		eq(scanCalls, 0, "Idle BAG_UPDATE_DELAYED uses RenderCachedUI (0 merchant rescans)")
 
 		-- 1 item info query per slot during ScanMerchantItems
 		local infoCalls = 0
@@ -884,6 +893,17 @@ do
 		VH.BuyCustom(1, 60) -- 3 chunks of 20
 		check(VH.IsActive(), "Cycle 2: 60x batch active after chunk 1")
 		eq(stepScanCalls, 0, "Cycle 2: Intermediate VH.Step() uses RenderCachedUI (0 full ScanMerchantItems calls)")
+		-- Wave 1: BAG_UPDATE_DELAYED skips render while state.active and not b.awaitingBag
+		local bagRenderCalls = 0
+		local origRenderCached = VH.RenderCachedUI
+		VH.RenderCachedUI = function(...)
+			bagRenderCalls = bagRenderCalls + 1
+			return origRenderCached(...)
+		end
+		fireEvent("BAG_UPDATE_DELAYED")
+		VH.RenderCachedUI = origRenderCached
+		eq(bagRenderCalls, 0, "Wave 1: BAG_UPDATE_DELAYED skips RenderCachedUI while state.active and not awaitingBag")
+		eq(stepScanCalls, 0, "Wave 1: BAG_UPDATE_DELAYED does 0 ScanMerchantItems calls during active batch")
 		while #timers > 0 and VH.IsActive() do
 			runNextTimer()
 		end

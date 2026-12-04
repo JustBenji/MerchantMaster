@@ -96,8 +96,6 @@ end
 function Theme.GetCartMedallionAsset(skinKey)
 	local key = skinKey or (Theme.GetSkin and Theme.GetSkin()) or "goblin"
 	return Theme.GetSkinAsset(key, "cart_medallion")
-		or Theme.GetSkinAsset(key, "portrait")
-		or ns.ADDON_ICON_SMALL
 end
 
 Theme.UI_SKINS = {
@@ -617,11 +615,14 @@ function Theme.OnModeChanged(fn)
 	end
 end
 
+local function currentSig()
+	return tostring(currentMode) .. "|" .. tostring(currentTableStyle) .. "|" .. tostring(currentSkin)
+end
 local pendingRepaint = false
-local lastPaintedSig = "dark|t5_ruled|standard"
+local lastPaintedSig = currentSig()
 
 local function repaintAll(effMode, pal, silent)
-	lastPaintedSig = tostring(currentMode) .. "|" .. tostring(currentTableStyle) .. "|" .. tostring(currentSkin)
+	lastPaintedSig = currentSig()
 	pendingRepaint = false
 	for _, entry in ipairs(registeredWidgets) do
 		if entry.apply then
@@ -662,7 +663,7 @@ function Theme.ApplySavedSettings(mode, tableStyle, skinKey, deferRepaint)
 	themeHexMaps = {}
 	syncColorsTable(paletteKey())
 	if Theme._bumpCurrencyRevQuiet then Theme._bumpCurrencyRevQuiet() end
-	local nextSig = tostring(nextMode) .. "|" .. tostring(nextStyle) .. "|" .. tostring(nextSkin)
+	local nextSig = currentSig()
 	if nextSig == lastPaintedSig then
 		pendingRepaint = false
 		return nextMode, nextStyle, nextSkin
@@ -677,10 +678,25 @@ end
 
 function Theme.SetMode(mode, silent)
 	local nextMode = (mode == "light") and "light" or "dark"
+	if nextMode == currentMode and not pendingRepaint then
+		return nextMode
+	end
+	local prevPalKey = paletteKey()
 	currentMode = nextMode
 	local effMode = Theme.GetMode()
 	Theme.mode = effMode
-	syncColorsTable(paletteKey())
+	local nextPalKey = paletteKey()
+	if nextPalKey == prevPalKey and not pendingRepaint then
+		lastPaintedSig = currentSig()
+		if not silent then
+			local pal = Theme.GetActivePalette()
+			for _, fn in ipairs(modeCallbacks) do
+				pcall(fn, effMode, pal)
+			end
+		end
+		return nextMode
+	end
+	syncColorsTable(nextPalKey)
 	if Theme._bumpCurrencyRevQuiet then Theme._bumpCurrencyRevQuiet() end
 
 	repaintAll(effMode, Theme.GetActivePalette(), silent)
@@ -737,6 +753,9 @@ end
 function Theme.SetSkin(skinKey, silent)
 	local nextSkin = Theme.IsValidSkin(skinKey) and skinKey or "goblin"
 	local changed = (nextSkin ~= currentSkin)
+	if not changed and not pendingRepaint then
+		return nextSkin
+	end
 	currentSkin = nextSkin
 	Theme.skin = nextSkin
 	local effMode = Theme.GetMode()
@@ -792,10 +811,13 @@ end
 function Theme.SetTableStyle(styleKey, silent)
 	local nextStyle = Theme.IsValidTableStyle(styleKey) and styleKey or "t5_ruled"
 	local changed = (nextStyle ~= currentTableStyle)
+	if not changed and not pendingRepaint then
+		return nextStyle
+	end
 	currentTableStyle = nextStyle
 	Theme.tableStyle = nextStyle
 	local pal = Theme.GetActivePalette()
-	repaintAll(Theme.GetMode(), pal, silent)
+	repaintAll(Theme.GetMode(), pal, true)
 	if not silent then
 		for _, fn in ipairs(tableStyleCallbacks) do
 			pcall(fn, nextStyle, pal, changed)
@@ -5155,6 +5177,7 @@ function Theme.CreateToast(parent)
 		token = token + 1
 		local myToken = token
 		local dur = duration or 2.6
+		if frame.SetScript then frame:SetScript("OnUpdate", nil) end
 		if dur > 0 then
 			if C_Timer and type(C_Timer.After) == "function" then
 				C_Timer.After(dur, function()
@@ -5171,6 +5194,16 @@ function Theme.CreateToast(parent)
 				end)
 			end
 		end
+	end
+
+	if frame.HookScript then
+		frame:HookScript("OnHide", function(self)
+			if self.SetScript then self:SetScript("OnUpdate", nil) end
+		end)
+	elseif frame.SetScript then
+		frame:SetScript("OnHide", function(self)
+			self:SetScript("OnUpdate", nil)
+		end)
 	end
 
 	paint()
@@ -5520,7 +5553,7 @@ end
 
 -- Fills `pool` with exactly the tiles needed to cover `span` px with tiles of `tileLen` px; the final
 -- tile is cropped with SetTexCoord (never stretched) so the art stays razor sharp from 1320 to 3840 px.
-local function layoutTilePool(owner, pool, span, tileLen, thick, texPath, horizontal, flip, place, cropBottom)
+local function layoutTilePool(owner, pool, span, tileLen, thick, texPath, horizontal, flip, place)
 	local count = 0
 	if span > 0 and tileLen > 0 then count = math.min(MAX_RAIL_TILES, math.ceil(span / tileLen - 0.001)) end
 	for i = 1, count do
@@ -5537,8 +5570,7 @@ local function layoutTilePool(owner, pool, span, tileLen, thick, texPath, horizo
 		place(tex, off, len)
 		if horizontal then
 			tex:SetSize(len, thick)
-			local vEnd = cropBottom or 1
-			if flip then tex:SetTexCoord(0, frac, vEnd, 0) else tex:SetTexCoord(0, frac, 0, vEnd) end
+			if flip then tex:SetTexCoord(0, frac, 1, 0) else tex:SetTexCoord(0, frac, 0, 1) end
 		else
 			tex:SetSize(thick, len)
 			if flip then tex:SetTexCoord(1, 0, 0, frac) else tex:SetTexCoord(0, 1, 0, frac) end
@@ -5671,7 +5703,7 @@ function Theme.CreateWarcraftFrameChrome(panel)
 		local x0 = compact and math.min(art.railInset or 14, 10) or (art.railInset or (cw - cox))
 		local spanX = math.max(0, W - 2 * x0)
 		local function runPool(pool, span, tileLen, horizontal, flip, place, texPath, thick)
-			layoutTilePool(f, pool, span, tileLen, thick, texPath, horizontal, flip, place, horizontal and art.railHCrop)
+			layoutTilePool(f, pool, span, tileLen, thick, texPath, horizontal, flip, place)
 		end
 
 		local outH = compact and math.min(art.outH or 0, 2) or (art.outH or 0)
@@ -6504,13 +6536,32 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 			resizeSizePill.fs:SetText(string.format("%d x %d", math.floor((nw or 0) + 0.5), math.floor((nh or 0) + 0.5)))
 		end
 
+		local function clampDragSize(nw, nh)
+			local effMaxW, effMaxH = maxW, maxH
+			local sw = _G.UIParent and _G.UIParent.GetWidth and tonumber(_G.UIParent:GetWidth()) or nil
+			local sh = _G.UIParent and _G.UIParent.GetHeight and tonumber(_G.UIParent:GetHeight()) or nil
+			local fScale = (f.GetScale and tonumber(f:GetScale())) or 1
+			if not fScale or fScale <= 0 then fScale = 1 end
+			if sw and sw > 0 then
+				local left = f.GetLeft and tonumber(f:GetLeft()) or nil
+				local edgeW = (left and left >= 0) and ((sw - 12) / fScale - left) or ((sw - 24) / fScale)
+				effMaxW = math.max(minW, math.min(maxW, (sw - 24) / fScale, edgeW))
+			end
+			if sh and sh > 0 then
+				local top = f.GetTop and tonumber(f:GetTop()) or nil
+				local edgeH = (top and top > 0) and (top - 12 / fScale) or ((sh - 24) / fScale)
+				effMaxH = math.max(minH, math.min(maxH, (sh - 24) / fScale, edgeH))
+			end
+			nw = math.floor(math.max(minW, math.min(effMaxW, nw)) + 0.5)
+			nh = math.floor(math.max(minH, math.min(effMaxH, nh)) + 0.5)
+			return nw, nh
+		end
+
 		local function applyDragSize(nw, nh, isUser)
-			nw = math.floor(math.max(minW, math.min(maxW, nw)) + 0.5)
-			nh = math.floor(math.max(minH, math.min(maxH, nh)) + 0.5)
+			nw, nh = clampDragSize(nw, nh)
 			f._mmApplyingSize = true
 			f:SetSize(nw, nh)
 			f._mmApplyingSize = false
-			if warcraftChrome and Theme.IsCustomSkin() then warcraftChrome:Layout() end
 			updateSizePill(nw, nh)
 			if opts.onResize then opts.onResize(nw, nh, isUser == true) end
 			return nw, nh
@@ -6557,6 +6608,7 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 			paintResizeGrip(Theme.GetActivePalette(), wantWarcraft and Theme.IsCustomSkin())
 			updateSizePill(startW, startH)
 			if resizeSizePill then resizeSizePill:Show() end
+			local lastW, lastH = clampDragSize(startW, startH)
 			self:SetScript("OnUpdate", function(frame)
 				if type(_G.IsMouseButtonDown) == "function" then
 					local ok, down = pcall(_G.IsMouseButtonDown, "LeftButton")
@@ -6564,8 +6616,9 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 				end
 				local cx, cy = GetCursorPosition()
 				if type(cx) ~= "number" or type(cy) ~= "number" then return end
-				local nw = startW + (cx - startX) / effScale
-				local nh = startH + (startY - cy) / effScale
+				local nw, nh = clampDragSize(startW + (cx - startX) / effScale, startH + (startY - cy) / effScale)
+				if nw == lastW and nh == lastH then return end
+				lastW, lastH = nw, nh
 				applyDragSize(nw, nh, true)
 			end)
 		end)
@@ -6802,10 +6855,6 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 		if titleFs.SetTextColor then
 			local tc = (isCustom and pal.headGold) or pal.text
 			titleFs:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1)
-		end
-		if warcraftChrome and isCustom then
-			warcraftChrome:Paint(pal)
-			warcraftChrome:Layout()
 		end
 	end
 	paintModal(Theme.GetMode(), Theme.GetActivePalette())
@@ -7233,6 +7282,8 @@ end
 		local onHoverChange = (readable(opts.onHoverChange) and type(opts.onHoverChange) == "function") and opts.onHoverChange or nil
 
 		local hovered, dragging = false, false
+		local lastOffset = nil
+		local draggedThisPress = false
 
 		local function notifyHover()
 			if onHoverChange then
@@ -7243,11 +7294,12 @@ end
 		local function stopDrag()
 			local changed = dragging or hovered
 			dragging = false
+			lastOffset = nil
 			if track.SetScript then track:SetScript("OnUpdate", nil) end
 			if changed then notifyHover() end
 		end
 
-		local function cursorToOffset()
+		local function cursorToOffset(force)
 			if not onSetOffset then return end
 			local maxOff, trackH, thumbH = 0, 160, 24
 			if getState then
@@ -7278,7 +7330,10 @@ end
 			local travel = math.max(1, (trackH - 2) - thumbH)
 			local relY = (top - 1) - cy - (thumbH * 0.5)
 			local frac = clampNum(relY / travel, 0, 1)
-			onSetOffset(math.floor(frac * maxOff + 0.5))
+			local off = math.floor(frac * maxOff + 0.5)
+			if (not force) and lastOffset == off then return end
+			lastOffset = off
+			onSetOffset(off)
 		end
 
 		if track.EnableMouseWheel then track:EnableMouseWheel(true) end
@@ -7290,7 +7345,7 @@ end
 		track:SetScript("OnMouseDown", function(_, btn)
 			if not readable(btn) or btn ~= "LeftButton" then return end
 			if onSetOffset and type(_G.GetCursorPosition) == "function" and track.GetTop then
-				cursorToOffset()
+				cursorToOffset(true)
 			elseif onStep then
 				onStep(-1)
 			end
@@ -7306,6 +7361,8 @@ end
 		thumb:SetScript("OnMouseDown", function(_, btn)
 			if not readable(btn) or btn ~= "LeftButton" then return end
 			dragging = true
+			draggedThisPress = true
+			lastOffset = nil
 			notifyHover()
 			if track.SetScript then
 				track:SetScript("OnUpdate", function()
@@ -7320,26 +7377,33 @@ end
 							return
 						end
 					end
-					cursorToOffset()
+					cursorToOffset(false)
 				end)
 			end
 		end)
 		thumb:SetScript("OnMouseUp", function()
 			if dragging then
 				dragging = false
+				lastOffset = nil
 				if track.SetScript then track:SetScript("OnUpdate", nil) end
 				notifyHover()
 			end
 		end)
 		thumb:SetScript("OnHide", function()
 			hovered = false
+			draggedThisPress = false
 			stopDrag()
 		end)
 		track:SetScript("OnHide", function()
 			hovered = false
+			draggedThisPress = false
 			stopDrag()
 		end)
 		thumb:SetScript("OnClick", function()
+			if draggedThisPress then
+				draggedThisPress = false
+				return
+			end
 			if (not dragging) and onStep then
 				onStep(-1)
 			end

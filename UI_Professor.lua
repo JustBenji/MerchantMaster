@@ -2366,13 +2366,31 @@ do local _ = (function()
 		end
 		if papp.ui.pathTable and papp.ui.pathTable.columns then
 			local pt = papp.ui.pathTable
+			local nCols = #pt.columns
+			local baseSum = 0
 			if pt.baseWidths then
-				for i, col in ipairs(pt.columns) do
-					if pt.baseWidths[i] then col.width = pt.baseWidths[i] end
-					if pt.hdrBtns and pt.hdrBtns[i] then pt.hdrBtns[i]:Show() end
+				for i = 1, nCols do
+					baseSum = baseSum + (tonumber(pt.baseWidths[i]) or 0)
 				end
 			end
-			pt._layoutDirty = true
+			local firstCol = pt.columns[1]
+			local changed = (pt._lastDetailW ~= pw)
+				or (pt._lastDetailCols ~= nCols)
+				or (pt._lastDetailFirstCol ~= firstCol)
+				or (pt._lastDetailBaseSum ~= baseSum)
+			if changed then
+				if pt.baseWidths then
+					for i, col in ipairs(pt.columns) do
+						if pt.baseWidths[i] then col.width = pt.baseWidths[i] end
+						if pt.hdrBtns and pt.hdrBtns[i] then pt.hdrBtns[i]:Show() end
+					end
+				end
+				pt._lastDetailW = pw
+				pt._lastDetailCols = nCols
+				pt._lastDetailFirstCol = firstCol
+				pt._lastDetailBaseSum = baseSum
+				pt._layoutDirty = true
+			end
 			if ns.Window and ns.Window.LayoutTable then
 				ns.Window.LayoutTable(pt, pw, 0)
 			end
@@ -3687,30 +3705,35 @@ do local _ = (function()
 			ns.WarmLiveVendorPrices(warmIDs)
 		end
 
-		local lockedSnap = papp.getLockedSnapshot(profKey)
-		local pathRes
-		if lockedSnap and lockedSnap.pathRes then
-			pathRes = lockedSnap.pathRes
-		else
-			pathRes = MP.SolveProfessionPath(profKey, {
-				startSkill = fromSkill,
-				targetSkill = targetSkill,
-				liveProfs = liveProfs,
-			})
+		local pathRes = nil
+		local effTarget = targetSkill
+		local capNote = ""
+		if subKey ~= "browse" then
+			local lockedSnap = papp.getLockedSnapshot(profKey)
+			if lockedSnap and lockedSnap.pathRes then
+				pathRes = lockedSnap.pathRes
+			else
+				pathRes = MP.SolveProfessionPath(profKey, {
+					startSkill = fromSkill,
+					targetSkill = targetSkill,
+					liveProfs = liveProfs,
+				})
+			end
+			papp.lastPathResult = pathRes
+			papp.syncLockUI(profKey)
+			effTarget = (pathRes and pathRes.targetSkill) or targetSkill
 		end
-		papp.lastPathResult = pathRes
-		papp.syncLockUI(profKey)
 
-		local effTarget = pathRes.targetSkill or targetSkill
 		local econInfo = ns.CurrentEconomyInfo()
 		local palStatus = getProfPalette()
-		local capNote = ""
-		if pathRes.levelLocked and pathRes.levelCapInfo then
-			capNote = string.format("  ·  |cff%sRequires Char Lv %d (%s)|r", Theme.ColorHex(palStatus and palStatus.accentOrange, "ff9230"), pathRes.levelCapInfo.nextReqLv or 5, pathRes.levelCapInfo.nextRankName or "Rank")
-		elseif pathRes.knownCapSkill then
-			capNote = string.format("  ·  |cff%sKnown Cap %d|r", Theme.ColorHex(palStatus and palStatus.accentGreen, "30d158"), pathRes.knownCapSkill)
-		elseif pathRes.levelCapInfo then
-			capNote = string.format("  ·  |cff%sLv %d Cap %d (%s at Lv %d)|r", Theme.ColorHex(palStatus and palStatus.textSecondary, "aeaeb2"), effCharLv, pathRes.levelCapInfo.cappedTarget, pathRes.levelCapInfo.nextRankName or "Next Rank", pathRes.levelCapInfo.nextReqLv or 60)
+		if pathRes then
+			if pathRes.levelLocked and pathRes.levelCapInfo then
+				capNote = string.format("  ·  |cff%sRequires Char Lv %d (%s)|r", Theme.ColorHex(palStatus and palStatus.accentOrange, "ff9230"), pathRes.levelCapInfo.nextReqLv or 5, pathRes.levelCapInfo.nextRankName or "Rank")
+			elseif pathRes.knownCapSkill then
+				capNote = string.format("  ·  |cff%sKnown Cap %d|r", Theme.ColorHex(palStatus and palStatus.accentGreen, "30d158"), pathRes.knownCapSkill)
+			elseif pathRes.levelCapInfo then
+				capNote = string.format("  ·  |cff%sLv %d Cap %d (%s at Lv %d)|r", Theme.ColorHex(palStatus and palStatus.textSecondary, "aeaeb2"), effCharLv, pathRes.levelCapInfo.cappedTarget, pathRes.levelCapInfo.nextRankName or "Next Rank", pathRes.levelCapInfo.nextReqLv or 60)
+			end
 		end
 		if statusFs then
 			applyFont(statusFs, 11, "regular")
@@ -3733,15 +3756,19 @@ do local _ = (function()
 			end
 		end
 
-		local consolidatedShop = pathRes.shoppingList or {}
-		local isByLevel = (db.shoppingGroupMode == "by_level")
-		local activeShopList = isByLevel and (pathRes.shoppingListByLevel or consolidatedShop) or consolidatedShop
-		local modeTag = isByLevel and "By Level" or "Consolidated"
+		local consolidatedShop, isByLevel, activeShopList, modeTag
+		local totalBuyCopper, totalFavor = 0, 0
+		if subKey ~= "browse" then
+			consolidatedShop = (pathRes and pathRes.shoppingList) or {}
+			isByLevel = (db.shoppingGroupMode == "by_level")
+			activeShopList = isByLevel and ((pathRes and pathRes.shoppingListByLevel) or consolidatedShop) or consolidatedShop
+			modeTag = isByLevel and "By Level" or "Consolidated"
 
-		if papp.ui.shopConsolidatedBtn then papp.ui.shopConsolidatedBtn:SetActive(not isByLevel) end
-		if papp.ui.shopByLevelBtn then papp.ui.shopByLevelBtn:SetActive(isByLevel) end
+			if papp.ui.shopConsolidatedBtn then papp.ui.shopConsolidatedBtn:SetActive(not isByLevel) end
+			if papp.ui.shopByLevelBtn then papp.ui.shopByLevelBtn:SetActive(isByLevel) end
 
-		local _, totalBuyCopper, totalFavor = syncProfessorActiveShoppingList(pathRes, profKey, fromSkill, effTarget, isByLevel)
+			_, totalBuyCopper, totalFavor = syncProfessorActiveShoppingList(pathRes, profKey, fromSkill, effTarget, isByLevel)
+		end
 
 		if papp.ui.pathTable then
 			papp.ui.pathTable.headerBar:SetShown(true)
@@ -4032,7 +4059,6 @@ do local _ = (function()
 		elseif subKey == "browse" then
 			local raw = MP.RECIPES[profKey] or {}
 			local filterKnownOnly = knownOnly
-			local liveFavorUnit = (MP.GetBestFavorUnitPrice and MP.GetBestFavorUnitPrice(ns, legacy.favorYieldMult)) or 0
 			local applyAHCut = (MerchantMasterDB == nil) or (MerchantMasterDB.applyAHCut ~= false)
 			local smartFilterColdItems
 			if MerchantMasterDB and MerchantMasterDB.smartFilterColdItems ~= nil then
@@ -4042,6 +4068,7 @@ do local _ = (function()
 			end
 			local subCraftMode = (MerchantMasterDB and MerchantMasterDB.subCraftMode) or db.subCraftMode or "smart"
 			local subCraftOverrides = (MerchantMasterDB and MerchantMasterDB.subCraftOverrides) or db.subCraftOverrides or {}
+			local crateMode = (MerchantMasterDB and MerchantMasterDB.crateMode) or "cheapest"
 			local bPal = getProfPalette()
 			local brTextHex = Theme.ColorHex(bPal and bPal.text, "ffffff")
 			local brSecHex = Theme.ColorHex(bPal and bPal.textSecondary, "aeaeb2")
@@ -4051,45 +4078,30 @@ do local _ = (function()
 			local brOrangeHex = Theme.ColorHex(bPal and bPal.accentOrange, "ff9230")
 			local brRedHex = Theme.ColorHex(bPal and bPal.accentRed, "ff453a")
 			local priceRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+			local solveRev = (mmApp and mmApp.profSolveRev) or 0
+			local subOverrideRev = (mmApp and mmApp._subCraftOverrideEpoch) or 0
+			local liveThreshRev = (MP.GetLiveThresholdsRev and MP.GetLiveThresholdsRev()) or 0
+			local solveCacheRev = (MP.GetSolveCacheRev and MP.GetSolveCacheRev()) or 0
+			local browseRev = papp._browseRev or 0
+			local currencyRev = (Theme and Theme.GetCurrencyRevision and Theme.GetCurrencyRevision()) or 0
 			local playerFaction = (MP.GetPlayerFactionCode and MP.GetPlayerFactionCode()) or "AH"
-			local playerKnowsEnchanting = (MP.ScanPlayerProfessions and (MP.ScanPlayerProfessions().enchanting ~= nil)) or false
-			local function smallMapSig(tbl)
-				if type(tbl) ~= "table" then return "" end
-				local parts = {}
-				for k, v in pairs(tbl) do
-					if type(v) == "table" then
-						parts[#parts + 1] = tostring(k) .. ":" .. smallMapSig(v)
-					elseif v ~= nil and v ~= false then
-						parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
-					end
-				end
-				table.sort(parts)
-				return table.concat(parts, ",")
-			end
-			local trainerReqSig = table.concat({
-				smallMapSig(db.trainerCosts),
-				smallMapSig(db.trainerReqs and db.trainerReqs[profKey]),
-				smallMapSig(db.trainerReqsByName),
-				smallMapSig(db.liveThresholds),
-				smallMapSig(subCraftOverrides),
-			}, ";")
-			local knownSigAcc, knownSigCnt = 0, 0
-			for idx, rec in ipairs(raw) do
-				if MP.IsRecipeKnownByPlayer(rec) then
-					knownSigCnt = knownSigCnt + 1
-					knownSigAcc = knownSigAcc + (tonumber(rec.s) or idx) * (knownSigCnt % 17 + 1)
-				end
-			end
+			local playerKnowsEnchanting = (liveProfs and liveProfs.enchanting ~= nil) or false
 			local browseCacheKey = table.concat({
 				tostring(profKey),
 				tostring(fromSkill),
 				tostring(effCharLv),
 				tostring(filterKnownOnly),
 				tostring(priceRev),
-				tostring((Theme and Theme.GetCurrencyRevision and Theme.GetCurrencyRevision()) or 0),
+				tostring(solveRev),
+				tostring(subOverrideRev),
+				tostring(liveThreshRev),
+				tostring(solveCacheRev),
+				tostring(browseRev),
+				tostring(currencyRev),
+				tostring(crateMode),
 				tostring(ns.GetItemMarketPrice),
 				tostring(ns.GetNumListed),
-				tostring(liveFavorUnit),
+				tostring(ns.BuildCrateRows),
 				tostring(db.goalMode or "smart"),
 				tostring(db.sellDays or 3),
 				tostring(db.includeVendorSell ~= false),
@@ -4103,8 +4115,6 @@ do local _ = (function()
 				tostring(legacy.bartering),
 				tostring(legacy.vendorMult),
 				tostring(legacy.favorYieldMult),
-				tostring(knownSigCnt) .. ":" .. tostring(knownSigAcc),
-				trainerReqSig,
 				brTextHex, brSecHex, brMutedHex, brGreenHex, brBlueHex, brOrangeHex, brRedHex,
 			}, "|")
 
@@ -4112,6 +4122,7 @@ do local _ = (function()
 			if papp._browseCache and papp._browseCache.key == browseCacheKey then
 				allRows = papp._browseCache.rows
 			else
+				local liveFavorUnit = (MP.GetBestFavorUnitPrice and MP.GetBestFavorUnitPrice(ns, legacy.favorYieldMult)) or 0
 				local dummyCtx = {
 					db = db,
 					profKey = profKey,
@@ -4567,6 +4578,9 @@ do local _ = (function()
 				end
 			end
 		end
+		if changed then
+			papp._browseRev = (papp._browseRev or 0) + 1
+		end
 		return changed
 	end
 	papp.cacheOpenTradeSkills = cacheOpenTradeSkills
@@ -4650,10 +4664,12 @@ do local _ = (function()
 			end
 		elseif event == "TRAINER_SHOW" then
 			cacheOpenTrainerCosts(true)
+			papp._browseRev = (papp._browseRev or 0) + 1
 			app.invalidateRecipeStats("trainer")
 			scheduleProfRefresh("professor")
 		elseif event == "TRAINER_UPDATE" then
 			cacheOpenTrainerCosts(false)
+			papp._browseRev = (papp._browseRev or 0) + 1
 			app.invalidateRecipeStats("trainer")
 			scheduleProfRefresh("professor")
 		elseif event == "SKILL_LINES_CHANGED" then

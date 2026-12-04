@@ -203,7 +203,7 @@ do
 		[20033] = true, [20034] = true, -- Zandalar Robes (DB2 NO_DISENCHANT)
 		[20406] = true, [20407] = true, [20408] = true, [20897] = true, [20901] = true, [21766] = true,
 		[22749] = true, [22750] = true, -- Sentinel's Pants (DB2 NO_DISENCHANT)
-		[23345] = true, [23473] = true, [23476] = true, [24143] = true, [31279] = true,
+		[23345] = true, [23473] = true, [23476] = true, [24143] = true, [24358] = true, [31279] = true,
 		[41248] = true, [41249] = true, [41250] = true, [41251] = true, [41252] = true, [41253] = true, [41254] = true, [41255] = true,
 		[42360] = true, [42361] = true, [42363] = true, [42365] = true, [42368] = true, [42369] = true, [42370] = true,
 		[42371] = true, [42372] = true, [42373] = true, [42374] = true, [42375] = true, [42376] = true, [42377] = true, [42378] = true,
@@ -264,7 +264,6 @@ do
 	ns.DE_DATA = {
 		-- Dust
 		[10940] = { -- Strange Dust
-			minLevel = 1, maxLevel = 20,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 5,  maxItemLevel = 15, matRate = 0.800, minAmount = 1, maxAmount = 2, amountOfMats = 1.200 },
 				{ class = ARMOR,  quality = 2, minItemLevel = 16, maxItemLevel = 20, matRate = 0.750, minAmount = 2, maxAmount = 3, amountOfMats = 1.850 },
@@ -279,7 +278,6 @@ do
 			},
 		},
 		[11083] = { -- Soul Dust
-			minLevel = 21, maxLevel = 30,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 26, maxItemLevel = 30, matRate = 0.750, minAmount = 1, maxAmount = 2, amountOfMats = 1.100 },
 				{ class = ARMOR,  quality = 2, minItemLevel = 31, maxItemLevel = 35, matRate = 0.750, minAmount = 2, maxAmount = 5, amountOfMats = 2.550 },
@@ -288,7 +286,6 @@ do
 			},
 		},
 		[11137] = { -- Vision Dust
-			minLevel = 31, maxLevel = 40,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 36, maxItemLevel = 40, matRate = 0.750, minAmount = 1, maxAmount = 2, amountOfMats = 1.100 },
 				{ class = ARMOR,  quality = 2, minItemLevel = 41, maxItemLevel = 45, matRate = 0.750, minAmount = 2, maxAmount = 5, amountOfMats = 2.550 },
@@ -297,7 +294,6 @@ do
 			},
 		},
 		[11176] = { -- Dream Dust
-			minLevel = 41, maxLevel = 50,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 46, maxItemLevel = 50, matRate = 0.750, minAmount = 1, maxAmount = 2, amountOfMats = 1.100 },
 				{ class = ARMOR,  quality = 2, minItemLevel = 51, maxItemLevel = 55, matRate = 0.750, minAmount = 2, maxAmount = 5, amountOfMats = 2.550 },
@@ -306,7 +302,6 @@ do
 			},
 		},
 		[16204] = { -- Illusion Dust
-			minLevel = 51, maxLevel = 60,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 56, maxItemLevel = 60, matRate = 0.750, minAmount = 1, maxAmount = 2, amountOfMats = 1.100 },
 				{ class = ARMOR,  quality = 2, minItemLevel = 61, maxItemLevel = 99, matRate = 0.750, minAmount = 2, maxAmount = 5, amountOfMats = 2.550 },
@@ -317,7 +312,6 @@ do
 
 		-- Essences
 		[10938] = { -- Lesser Magic Essence
-			minLevel = 1, maxLevel = 10,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 5, maxItemLevel = 15, matRate = 0.200, minAmount = 1, maxAmount = 2, amountOfMats = 0.300 },
 				{ class = ARMOR,  quality = 3, minItemLevel = 5, maxItemLevel = 15, matRate = 0.200, minAmount = 2, maxAmount = 3, amountOfMats = 0.500 },
@@ -326,7 +320,6 @@ do
 			},
 		},
 		[10939] = { -- Greater Magic Essence
-			minLevel = 11, maxLevel = 15,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 16, maxItemLevel = 20, matRate = 0.200, minAmount = 1, maxAmount = 2, amountOfMats = 0.300 },
 				{ class = ARMOR,  quality = 3, minItemLevel = 16, maxItemLevel = 19, matRate = 0.200, minAmount = 2, maxAmount = 3, amountOfMats = 0.500 },
@@ -335,56 +328,48 @@ do
 			},
 		},
 		[10998] = { -- Lesser Astral Essence
-			minLevel = 16, maxLevel = 20,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 21, maxItemLevel = 25, matRate = 0.150, minAmount = 1, maxAmount = 2, amountOfMats = 0.220 },
 				{ class = WEAPON, quality = 2, minItemLevel = 21, maxItemLevel = 25, matRate = 0.750, minAmount = 1, maxAmount = 2, amountOfMats = 1.100 },
 			},
 		},
 		[11082] = { -- Greater Astral Essence
-			minLevel = 21, maxLevel = 25,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 26, maxItemLevel = 30, matRate = 0.200, minAmount = 1, maxAmount = 2, amountOfMats = 0.300 },
 				{ class = WEAPON, quality = 2, minItemLevel = 26, maxItemLevel = 30, matRate = 0.750, minAmount = 1, maxAmount = 2, amountOfMats = 1.100 },
 			},
 		},
 		[11134] = { -- Lesser Mystic Essence
-			minLevel = 26, maxLevel = 30,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 31, maxItemLevel = 35, matRate = 0.200, minAmount = 1, maxAmount = 2, amountOfMats = 0.300 },
 				{ class = WEAPON, quality = 2, minItemLevel = 31, maxItemLevel = 35, matRate = 0.750, minAmount = 1, maxAmount = 2, amountOfMats = 1.100 },
 			},
 		},
 		[11135] = { -- Greater Mystic Essence
-			minLevel = 31, maxLevel = 35,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 36, maxItemLevel = 40, matRate = 0.200, minAmount = 1, maxAmount = 2, amountOfMats = 0.300 },
 				{ class = WEAPON, quality = 2, minItemLevel = 36, maxItemLevel = 40, matRate = 0.750, minAmount = 1, maxAmount = 2, amountOfMats = 1.100 },
 			},
 		},
 		[11174] = { -- Lesser Nether Essence
-			minLevel = 36, maxLevel = 40,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 41, maxItemLevel = 45, matRate = 0.200, minAmount = 1, maxAmount = 2, amountOfMats = 0.300 },
 				{ class = WEAPON, quality = 2, minItemLevel = 41, maxItemLevel = 45, matRate = 0.750, minAmount = 1, maxAmount = 2, amountOfMats = 1.100 },
 			},
 		},
 		[11175] = { -- Greater Nether Essence
-			minLevel = 41, maxLevel = 45,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 46, maxItemLevel = 50, matRate = 0.200, minAmount = 1, maxAmount = 2, amountOfMats = 0.300 },
 				{ class = WEAPON, quality = 2, minItemLevel = 46, maxItemLevel = 50, matRate = 0.750, minAmount = 1, maxAmount = 2, amountOfMats = 1.100 },
 			},
 		},
 		[16202] = { -- Lesser Eternal Essence
-			minLevel = 46, maxLevel = 50,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 51, maxItemLevel = 55, matRate = 0.200, minAmount = 1, maxAmount = 2, amountOfMats = 0.300 },
 				{ class = WEAPON, quality = 2, minItemLevel = 51, maxItemLevel = 55, matRate = 0.750, minAmount = 1, maxAmount = 2, amountOfMats = 1.100 },
 			},
 		},
 		[16203] = { -- Greater Eternal Essence
-			minLevel = 51, maxLevel = 60,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 56, maxItemLevel = 60, matRate = 0.200, minAmount = 1, maxAmount = 2, amountOfMats = 0.300 },
 				{ class = ARMOR,  quality = 2, minItemLevel = 61, maxItemLevel = 99, matRate = 0.200, minAmount = 2, maxAmount = 3, amountOfMats = 0.500 },
@@ -395,7 +380,6 @@ do
 
 		-- Shards
 		[10978] = { -- Small Glimmering Shard
-			minLevel = 1, maxLevel = 20,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 16, maxItemLevel = 20, matRate = 0.050, minAmount = 1, maxAmount = 1, amountOfMats = 0.050 },
 				{ class = ARMOR,  quality = 2, minItemLevel = 21, maxItemLevel = 25, matRate = 0.100, minAmount = 1, maxAmount = 1, amountOfMats = 0.100 },
@@ -408,7 +392,6 @@ do
 			},
 		},
 		[11084] = { -- Large Glimmering Shard
-			minLevel = 21, maxLevel = 25,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 26, maxItemLevel = 30, matRate = 0.050, minAmount = 1, maxAmount = 1, amountOfMats = 0.050 },
 				{ class = ARMOR,  quality = 3, minItemLevel = 26, maxItemLevel = 30, matRate = 1.000, minAmount = 1, maxAmount = 1, amountOfMats = 1.000 },
@@ -417,7 +400,6 @@ do
 			},
 		},
 		[11138] = { -- Small Glowing Shard
-			minLevel = 26, maxLevel = 30,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 31, maxItemLevel = 35, matRate = 0.050, minAmount = 1, maxAmount = 1, amountOfMats = 0.050 },
 				{ class = ARMOR,  quality = 3, minItemLevel = 31, maxItemLevel = 35, matRate = 1.000, minAmount = 1, maxAmount = 1, amountOfMats = 1.000 },
@@ -426,7 +408,6 @@ do
 			},
 		},
 		[11139] = { -- Large Glowing Shard
-			minLevel = 31, maxLevel = 35,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 36, maxItemLevel = 40, matRate = 0.050, minAmount = 1, maxAmount = 1, amountOfMats = 0.050 },
 				{ class = ARMOR,  quality = 3, minItemLevel = 36, maxItemLevel = 40, matRate = 1.000, minAmount = 1, maxAmount = 1, amountOfMats = 1.000 },
@@ -435,7 +416,6 @@ do
 			},
 		},
 		[11177] = { -- Small Radiant Shard
-			minLevel = 36, maxLevel = 40,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 41, maxItemLevel = 45, matRate = 0.050, minAmount = 1, maxAmount = 1, amountOfMats = 0.050 },
 				{ class = ARMOR,  quality = 3, minItemLevel = 41, maxItemLevel = 45, matRate = 1.000, minAmount = 1, maxAmount = 1, amountOfMats = 1.000 },
@@ -446,7 +426,6 @@ do
 			},
 		},
 		[11178] = { -- Large Radiant Shard
-			minLevel = 41, maxLevel = 45,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 46, maxItemLevel = 50, matRate = 0.050, minAmount = 1, maxAmount = 1, amountOfMats = 0.050 },
 				{ class = ARMOR,  quality = 3, minItemLevel = 46, maxItemLevel = 50, matRate = 1.000, minAmount = 1, maxAmount = 1, amountOfMats = 1.000 },
@@ -457,7 +436,6 @@ do
 			},
 		},
 		[14343] = { -- Small Brilliant Shard
-			minLevel = 46, maxLevel = 50,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 51, maxItemLevel = 55, matRate = 0.050, minAmount = 1, maxAmount = 1, amountOfMats = 0.050 },
 				{ class = ARMOR,  quality = 3, minItemLevel = 51, maxItemLevel = 55, matRate = 1.000, minAmount = 1, maxAmount = 1, amountOfMats = 1.000 },
@@ -468,7 +446,6 @@ do
 			},
 		},
 		[14344] = { -- Large Brilliant Shard
-			minLevel = 51, maxLevel = 60,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 2, minItemLevel = 56, maxItemLevel = 60, matRate = 0.050, minAmount = 1, maxAmount = 1, amountOfMats = 0.050 },
 				{ class = ARMOR,  quality = 2, minItemLevel = 61, maxItemLevel = 99, matRate = 0.050, minAmount = 1, maxAmount = 1, amountOfMats = 0.050 },
@@ -483,7 +460,6 @@ do
 
 		-- Crystals
 		[20725] = { -- Nexus Crystal
-			minLevel = 51, maxLevel = 60,
 			sourceInfo = {
 				{ class = ARMOR,  quality = 3, minItemLevel = 56, maxItemLevel = 60, matRate = 0.005, minAmount = 1, maxAmount = 1, amountOfMats = 0.005 },
 				{ class = ARMOR,  quality = 3, minItemLevel = 61, maxItemLevel = 99, matRate = 0.010, minAmount = 1, maxAmount = 1, amountOfMats = 0.010 },
@@ -550,16 +526,16 @@ do
 	function ns.ClearDECache()
 		deBreakdownMemo = {}
 		deBreakdownCount = 0
-		deProfileMemo = {}
-		deProfileCount = 0
 		deFastValMemo = {}
 		deFastValCount = 0
 	end
 
 	local function invalidateDEBreakdownTarget(srcID, meta)
+		if deBreakdownCount <= 0 then return 0 end
 		local idStr = tostring(srcID)
 		local idPrefix = idStr .. ":"
 		local itemToken = "item:" .. idStr .. ":"
+		local itemPipeToken = "item:" .. idStr .. "|"
 		local removed = 0
 		for k, entry in pairs(deBreakdownMemo) do
 			local bd = entry and entry.bd
@@ -570,7 +546,9 @@ do
 				elseif meta and bd.classID == meta.classID and bd.quality == meta.quality and bd.ilvl == meta.ilvl then
 					match = true
 				end
-			elseif k:sub(1, #idPrefix) == idPrefix or k:find(itemToken, 1, true) ~= nil then
+			elseif k:sub(1, #idPrefix) == idPrefix
+				or k:find(itemToken, 1, true) ~= nil
+				or k:find(itemPipeToken, 1, true) ~= nil then
 				match = true
 			end
 			if match then
@@ -581,6 +559,22 @@ do
 		if removed > 0 then
 			deBreakdownCount = math.max(0, deBreakdownCount - removed)
 		end
+		return removed
+	end
+
+	-- Targeted invalidation for GET_ITEM_INFO_RECEIVED so unrelated breakdowns, fast EVs, and static profiles stay warm.
+	function ns.InvalidateDEItem(itemID)
+		local id = readable(itemID) and tonumber(itemID) or nil
+		if not isFiniteNumber(id) or id <= 0 or id ~= math.floor(id) then
+			return false
+		end
+		if ns.DE_MAT_INFO[id] then
+			deBreakdownMemo = {}
+			deBreakdownCount = 0
+			return true
+		end
+		invalidateDEBreakdownTarget(id, nil)
+		return true
 	end
 
 	function ns.GetDEObservationVersion()
@@ -1186,7 +1180,7 @@ do
 	end
 
 	-- Returns sanitized observation stats for an item (preferring its c:q:ilvl bucket unless byItem has more/newer casts), or nil.
-	function ns.GetDEObservationStats(itemID, itemLink, hintMeta)
+	function ns.GetDEObservationStats(itemID, itemLink, hintMeta, resolvedMeta)
 		if not isFiniteNumber(itemID) or itemID <= 0 then
 			return nil
 		end
@@ -1195,15 +1189,27 @@ do
 		if type(obs) ~= "table" then
 			return nil
 		end
-
-		local bucketKey = nil
-		local ok, _, meta = ns.IsItemDisenchantable(itemID, itemLink, hintMeta)
-		if ok and meta and meta.classID and meta.quality and meta.ilvl then
-			bucketKey = tostring(meta.classID) .. ":" .. tostring(meta.quality) .. ":" .. tostring(meta.ilvl)
+		local hasByItem = (type(obs.byItem) == "table" and next(obs.byItem) ~= nil)
+		local hasByBucket = (type(obs.byBucket) == "table" and next(obs.byBucket) ~= nil)
+		if not hasByItem and not hasByBucket then
+			return nil
 		end
 
-		local itemStats = (type(obs.byItem) == "table") and sanitizeObsEntry(obs.byItem[itemID]) or nil
-		local bucketStats = (bucketKey and type(obs.byBucket) == "table") and sanitizeObsEntry(obs.byBucket[bucketKey]) or nil
+		local itemStats = hasByItem and sanitizeObsEntry(obs.byItem[itemID]) or nil
+		local bucketKey = nil
+		if hasByBucket or itemStats then
+			local meta = (readable(resolvedMeta) and type(resolvedMeta) == "table") and resolvedMeta or nil
+			if not meta then
+				local ok
+				ok, _, meta = ns.IsItemDisenchantable(itemID, itemLink, hintMeta)
+				if not ok then meta = nil end
+			end
+			if meta and meta.classID and meta.quality and meta.ilvl then
+				bucketKey = tostring(meta.classID) .. ":" .. tostring(meta.quality) .. ":" .. tostring(meta.ilvl)
+			end
+		end
+
+		local bucketStats = (bucketKey and hasByBucket) and sanitizeObsEntry(obs.byBucket[bucketKey]) or nil
 
 		local primary = bucketStats
 		if not primary then
@@ -1482,7 +1488,7 @@ do
 			return nil, err or "ineligible"
 		end
 
-		local obs = ns.GetDEObservationStats(itemID, safeLink, hintMeta)
+		local obs = ns.GetDEObservationStats(itemID, safeLink, hintMeta, meta)
 		local learnedCasts = (obs and obs.casts) or 0
 		local minCasts = ns.DE_LEARN_MIN_CASTS or 3
 		local priorW = ns.DE_LEARN_PRIOR_WEIGHT or 10
@@ -1531,11 +1537,15 @@ do
 			table.sort(extraIDs)
 			for _, matID in ipairs(extraIDs) do
 				local om = obs.mats[matID]
+				local rawMin = om.baseMinQty or om.minQty or 1
+				local rawMax = om.baseMaxQty or om.maxQty or 1
+				local cleanMin = math.max(1, math.floor(rawMin + 0.5))
+				local cleanMax = math.max(cleanMin, math.floor(rawMax + 0.5))
 				evalRows[#evalRows + 1] = {
 					matID = matID,
 					matRate = shrinkW * (om.dropRate or 0),
-					minAmount = om.baseMinQty or om.minQty or 1,
-					maxAmount = om.baseMaxQty or om.maxQty or 1,
+					minAmount = cleanMin,
+					maxAmount = cleanMax,
 					amountOfMats = shrinkW * (om.avgQty or 0),
 					baselineAmountOfMats = 0,
 					baselineMatRate = 0,

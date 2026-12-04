@@ -464,6 +464,128 @@ do
 	check(strip(Theme.FormatSalesPerDay(nil)) == "—", "FormatSalesPerDay(nil) -> '—', got " .. strip(Theme.FormatSalesPerDay(nil)))
 end
 
+-- Wave 1 regressions: no-op theme setters, SetTableStyle single refresh, cold-launch sig,
+-- floating resize clamp/dedupe, scrollbar drag dedupe + click suppression, toast OnHide cleanup
+do
+	-- 1. Cold-launch default skin matches initial lastPaintedSig -> no pendingRepaint
+	local freshNs = {}
+	assert(loadfile(testsDir .. "../UI_Theme.lua"))("MerchantMaster", freshNs)
+	local FT = freshNs.Theme
+	FT.ApplySavedSettings("dark", "t5_ruled", "goblin", true)
+	check(FT.HasPendingRepaint() == false, "Cold-launch default goblin/dark/t5_ruled sets no unnecessary pendingRepaint")
+
+	-- 2. No-op SetMode/SetSkin/SetTableStyle skip widget repaints, and SetTableStyle skips modeCallbacks
+	local wRepaints, modeCbHits, styleCbHits, skinCbHits = 0, 0, 0, 0
+	local token = {}
+	FT.RegisterWidget(token, function() wRepaints = wRepaints + 1 end)
+	FT.OnModeChanged(function() modeCbHits = modeCbHits + 1 end)
+	FT.OnTableStyleChanged(function() styleCbHits = styleCbHits + 1 end)
+	FT.OnSkinChanged(function() skinCbHits = skinCbHits + 1 end)
+
+	FT.SetSkin("goblin")
+	FT.SetMode("dark")
+	FT.SetTableStyle("t5_ruled")
+	check(wRepaints == 0 and modeCbHits == 0 and styleCbHits == 0 and skinCbHits == 0,
+		"No-op SetSkin/SetMode/SetTableStyle perform 0 repaints and 0 callbacks")
+
+	FT.SetTableStyle("t5_well")
+	check(wRepaints == 1 and styleCbHits == 1 and modeCbHits == 0,
+		"SetTableStyle change repaints once and fires tableStyleCallbacks without duplicate modeCallbacks")
+
+	-- Switching mode silently while on custom skin performs 0 repaints; following SetSkin("standard") repaints once
+	wRepaints, modeCbHits, skinCbHits = 0, 0, 0
+	FT.SetMode("light", true)
+	check(wRepaints == 0 and FT.GetUserMode() == "light",
+		"Silent SetMode while on custom skin updates user mode with 0 widget repaints")
+	FT.SetSkin("standard")
+	check(wRepaints == 1 and skinCbHits == 1 and FT.GetMode() == "light",
+		"Following SetSkin('standard') switches directly to light palette in 1 repaint")
+
+	-- 3. CreateFloatingWindow resize OnUpdate caches clamped (w,h), clamps to screen edges, and paintModal avoids double chrome paint
+	local savedUIP = _G.UIParent
+	local savedCur = _G.GetCursorPosition
+	local savedMBD = _G.IsMouseButtonDown
+	Theme.SetSkin("goblin", true)
+	local origUIPW = savedUIP and savedUIP.GetWidth
+	local origUIPH = savedUIP and savedUIP.GetHeight
+	if savedUIP then
+		savedUIP.GetWidth = function() return 1000 end
+		savedUIP.GetHeight = function() return 700 end
+	end
+	local resizeHits, lastRW, lastRH = 0, 0, 0
+	local fw = Theme.CreateFloatingWindow("MMWave1ResizeTest", "Resize Test", 500, 400, {
+		warcraftChrome = true,
+		resizable = true,
+		minW = 300, minH = 250,
+		maxW = 1400, maxH = 1000,
+		onResize = function(w, h) resizeHits = resizeHits + 1; lastRW, lastRH = w, h end,
+	})
+	fw.GetLeft = function() return 200 end
+	fw.GetTop = function() return 600 end
+	local curX, curY = 400, 400
+	_G.GetCursorPosition = function() return curX, curY end
+	_G.IsMouseButtonDown = function() return true end
+	fw.resizeGrip:GetScript("OnMouseDown")(fw.resizeGrip, "LeftButton")
+	local onUpd = fw.resizeGrip:GetScript("OnUpdate")
+	resizeHits = 0
+	onUpd(fw.resizeGrip, 0.016)
+	check(resizeHits == 0, "Floating resize OnUpdate skips unchanged cursor frame")
+	curX, curY = 2000, -1000 -- beyond screen edges
+	onUpd(fw.resizeGrip, 0.016)
+	check(resizeHits == 1 and lastRW <= 788 and lastRH <= 588,
+		"Floating resize clamps to screen edges (" .. tostring(lastRW) .. "x" .. tostring(lastRH) .. ")")
+	onUpd(fw.resizeGrip, 0.016)
+	check(resizeHits == 1, "Floating resize OnUpdate caches clamped (w,h) and skips duplicate SetSize")
+	fw.resizeGrip:GetScript("OnMouseUp")(fw.resizeGrip, "LeftButton")
+	-- Verify paintModal does not double-paint warcraftChrome on skin change
+	local chromePaints = 0
+	local origPaint = fw.warcraftChrome.Paint
+	fw.warcraftChrome.Paint = function(self, pal)
+		chromePaints = chromePaints + 1
+		return origPaint(self, pal)
+	end
+	Theme.SetSkin("orc", true)
+	check(chromePaints == 1, "Floating window warcraftChrome:Paint runs once per skin change (not duplicated by paintModal)")
+	Theme.SetSkin("goblin", true)
+	if savedUIP then
+		savedUIP.GetWidth = origUIPW
+		savedUIP.GetHeight = origUIPH
+	end
+
+	-- 4. BindScrollbarDrag caches lastOffset and suppresses post-drag OnClick jump
+	local sbHost = CreateFrame("Frame", nil, app.panel)
+	sbHost:SetSize(200, 160)
+	local offCalls, stepCalls = 0, 0
+	local sb = Theme.CreateLightScrollbar(sbHost, function(d) stepCalls = stepCalls + (d or 0) end, function() offCalls = offCalls + 1 end, 28)
+	sb:Update(0, 5, 40, true)
+	sb.GetTop = function() return 500 end
+	curX, curY = 100, 440
+	sb.thumb:GetScript("OnMouseDown")(sb.thumb, "LeftButton")
+	local sbUpd = sb:GetScript("OnUpdate")
+	check(type(sbUpd) == "function", "Scrollbar drag attaches OnUpdate")
+	sbUpd(sb, 0.016)
+	sbUpd(sb, 0.016)
+	check(offCalls == 1, "BindScrollbarDrag dedupes identical cursor offset across frames (got " .. tostring(offCalls) .. ")")
+	sb.thumb:GetScript("OnMouseUp")(sb.thumb, "LeftButton")
+	sb.thumb:GetScript("OnClick")(sb.thumb)
+	check(stepCalls == 0, "BindScrollbarDrag suppresses post-drag thumb OnClick -1 jump")
+	sb.thumb:GetScript("OnClick")(sb.thumb)
+	check(stepCalls == -1, "Subsequent non-drag thumb OnClick still steps -1")
+	sb:Hide()
+
+	-- 5. CreateToast OnUpdate fallback cleans up on Hide
+	local savedCTimer = _G.C_Timer
+	_G.C_Timer = nil
+	local toast = Theme.CreateToast(app.panel)
+	toast.ShowToast("Wave1 toast", "success", 2.0)
+	check(type(toast.frame:GetScript("OnUpdate")) == "function", "CreateToast fallback attaches OnUpdate without C_Timer")
+	toast.frame:Hide()
+	check(toast.frame:GetScript("OnUpdate") == nil, "CreateToast OnHide clears fallback OnUpdate cleanly")
+	_G.C_Timer = savedCTimer
+	_G.GetCursorPosition = savedCur
+	_G.IsMouseButtonDown = savedMBD
+end
+
 -- Final zero-idle invariant check
 Theme.StepAnimations(1.0)
 local finalTicker = Theme.GetAnimationTicker()

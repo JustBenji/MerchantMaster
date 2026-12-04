@@ -4619,11 +4619,13 @@ local function buildAddonUIView(parent)
 				state.uiPreview.skin = nil
 				state.uiPreview.mode = nil
 				local T = getTheme()
-				if T and T.GetSkin and T.GetSkin() ~= "standard" and ns.app and ns.app.applyUiSkin then
-					ns.app.applyUiSkin("standard")
-				end
 				if _G.MerchantMasterDB then _G.MerchantMasterDB.uiThemeMode = m.key end
-				if T and T.SetMode then T.SetMode(m.key) end
+				if T and T.GetSkin and T.GetSkin() ~= "standard" and ns.app and ns.app.applyUiSkin then
+					if T.SetMode then T.SetMode(m.key, true) end
+					ns.app.applyUiSkin("standard")
+				elseif T and T.SetMode then
+					T.SetMode(m.key)
+				end
 				uv.sync()
 			end)
 			attachTooltip(btn, m.label, {
@@ -4850,7 +4852,7 @@ local function buildAddonUIView(parent)
 	uv.pHeaderFs = pHeaderFs
 
 	local pMetaFs = makeFs(rightCard, 11, "regular", "textSecondary", "RIGHT")
-	pMetaFs:SetPoint("LEFT", pHeaderFs, "RIGHT", 10, 0)
+	pMetaFs:SetPoint("TOPLEFT", pHeaderFs, "TOPRIGHT", 10, -1)
 	pMetaFs:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -13)
 	if pMetaFs.SetWordWrap then pMetaFs:SetWordWrap(false) end
 	if pMetaFs.SetMaxLines then pMetaFs:SetMaxLines(1) end
@@ -5779,7 +5781,7 @@ local function buildCurrencyView(parent)
 
 	local rTitle = makeFs(rightCard, 13, "semibold", "text", "LEFT")
 	rTitle:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -12)
-	rTitle:SetPoint("RIGHT", rMetaFs, "LEFT", -8, 0)
+	rTitle:SetPoint("TOPRIGHT", rMetaFs, "TOPLEFT", -8, 2)
 	if rTitle.SetWordWrap then rTitle:SetWordWrap(false) end
 	rTitle:SetText("Live Preview & Active Overrides")
 	cv.rTitle = rTitle
@@ -7151,6 +7153,22 @@ function UI.Show(subTab)
 	end
 	if target ~= "console_currency" and state.currencyView and state.currencyView.sectionMenu then
 		state.currencyView.sectionMenu:Hide()
+	end
+	if prevTab ~= target then
+		if type(state.uiPreview) == "table" then
+			state.uiPreview.skin = nil
+			state.uiPreview.mode = nil
+			state.uiPreview.tableStyle = nil
+			state.uiPreview.priceMode = nil
+			state.uiPreview.minimizedStyle = nil
+		end
+		if type(state.currencyPreview) == "table" then
+			state.currencyPreview.colorMode = nil
+			state.currencyPreview.unitStyle = nil
+			state.currencyPreview.formatMode = nil
+			state.currencyPreview.customPattern = nil
+			state.currencyPreview.hideLeadingZeros = nil
+		end
 	end
 	if target ~= "console_data" and state.dataView and type(state.dataView.resetArmed) == "function" then
 		state.dataView.resetArmed()

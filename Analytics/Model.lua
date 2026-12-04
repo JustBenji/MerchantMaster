@@ -372,10 +372,16 @@ local function richItemRows(f,from,to)
             end end
         end end
     end
+    local groupByLevel = (f.groupBy == "level")
+    local trackVariants = (groupByLevel or f.groupBy == "specific")
     Store.IterDays(scanFrom,to,function(day,rows) for _,r in ipairs(rows) do checkpoint();
                 if selectedChar(r.char,f) and (not f.econ or (r.econ or Store.DeriveEcon(r.char))==f.econ) and selectedSource(r,f) then
                     local id=tonumber(r.itemID); if id and id>0 then
-                        local d=details[id] or {sold=0,gross=0,fee=0,cogs=0,depLost=0,bought=0,spent=0,sold180=0,expired180=0,buys={},buyers={},sellers={},variants={},lastSoldTs=0,lastBuyTs=0}; details[id]=d
+                        local d=details[id]
+                        if not d then
+                            d={sold=0,gross=0,fee=0,cogs=0,depLost=0,bought=0,spent=0,sold180=0,expired180=0,buys={},buyers={},sellers={},variants=trackVariants and {} or nil,lastSoldTs=0,lastBuyTs=0}
+                            details[id]=d
+                        end
                         local typ=r.type; local qty=tonumber(r.qty) or 0
                         local sale=typ=="AH_SELL" or typ=="VENDOR_SELL" or typ=="COD_SELL" or typ=="TRADE_SELL"
                         if sale and day>=prev7 and day<=today then
@@ -386,18 +392,25 @@ local function richItemRows(f,from,to)
                                 d[ahKey]=(d[ahKey] or 0)+qty
                             end
                         end
-                        local extra=r.extra or {}; local variant=tostring(extra.variant or extra.itemString or "base")
-                        local level=tonumber(extra.itemLevel)
-                        if not level and type(extra.itemString)=="string" and extra.itemString:find("item:",1,true) and _G.GetDetailedItemLevelInfo then
-                            local ok,lvl=pcall(_G.GetDetailedItemLevelInfo,extra.itemString)
-                            if ok then level=tonumber(lvl) end
+                        local extra=r.extra or {}
+                        local v
+                        if trackVariants then
+                            local variant=tostring(extra.variant or extra.itemString or "base")
+                            if groupByLevel then
+                                local level=tonumber(extra.itemLevel)
+                                if not level and type(extra.itemString)=="string" and extra.itemString:find("item:",1,true) and _G.GetDetailedItemLevelInfo then
+                                    local ok,lvl=pcall(_G.GetDetailedItemLevelInfo,extra.itemString)
+                                    if ok then level=tonumber(lvl) end
+                                end
+                                if not level and _G.GetItemInfo then
+                                    local ok,_,_,_,itemLevel=pcall(_G.GetItemInfo,id)
+                                    if ok then level=tonumber(itemLevel) end
+                                end
+                                variant="level:"..tostring(level or 0)
+                            end
+                            v=d.variants[variant]
+                            if not v then v={sold=0,gross=0,fee=0,cogs=0,depLost=0,bought=0,spent=0}; d.variants[variant]=v end
                         end
-                        if not level and _G.GetItemInfo then
-                            local ok,_,_,_,itemLevel=pcall(_G.GetItemInfo,id)
-                            if ok then level=tonumber(itemLevel) end
-                        end
-                        if f.groupBy=="level" then variant="level:"..tostring(level or 0) end
-                        local v=d.variants[variant] or {sold=0,gross=0,fee=0,cogs=0,depLost=0,bought=0,spent=0}; d.variants[variant]=v
                         if day>=from and day<=to then
                             if typ=="AH_SELL" then d.ahSold=(d.ahSold or 0)+qty
                             elseif typ=="AH_EXPIRE" then d.expiredPeriod=(d.expiredPeriod or 0)+qty
@@ -408,7 +421,7 @@ local function richItemRows(f,from,to)
                                 local gross=tonumber(r.extra and r.extra.gross) or (tonumber(r.total) or 0)+feeVal
                                 d.sold=d.sold+qty; d.gross=d.gross+gross; d.fee=d.fee+feeVal
                                 d.cogs=d.cogs+(tonumber(r.cogs) or 0); d.depLost=d.depLost+(tonumber(r.depLost) or 0)
-                                v.sold=v.sold+qty; v.gross=v.gross+gross; v.fee=v.fee+feeVal; v.cogs=v.cogs+(tonumber(r.cogs) or 0); v.depLost=v.depLost+(tonumber(r.depLost) or 0)
+                                if v then v.sold=v.sold+qty; v.gross=v.gross+gross; v.fee=v.fee+feeVal; v.cogs=v.cogs+(tonumber(r.cogs) or 0); v.depLost=v.depLost+(tonumber(r.depLost) or 0) end
                                 local unit=qty>0 and gross/qty or (tonumber(r.unit) or 0); d.minSell=min(d.minSell or unit,unit); d.maxSell=max(d.maxSell or unit,unit)
                                 if r.time>=d.lastSoldTs then d.lastSoldTs=r.time; d.lastSoldUnit=qty>0 and gross/qty or r.unit; d.lastSoldTo=r.extra and (r.extra.buyer or r.extra.counterparty) end
                                 if r.time>=(d.lastSoldTs or 0) then d.expSinceSale=0; d.canSinceSale=0 end
@@ -448,14 +461,14 @@ local function richItemRows(f,from,to)
                                 end
                             elseif typ=="AH_BUY" or typ=="VENDOR_BUY" or typ=="COD_BUY" or typ=="TRADE_BUY" or typ=="VENDOR_BUYBACK" then
                                 local spent=abs(tonumber(r.total) or 0); d.bought=d.bought+qty; d.spent=d.spent+spent; d.cogs=d.cogs+(tonumber(r.cogs) or 0)
-                                v.bought=v.bought+qty; v.spent=v.spent+spent
+                                if v then v.bought=v.bought+qty; v.spent=v.spent+spent end
                                 local unit=qty>0 and spent/qty or (tonumber(r.unit) or 0); d.minBuy=min(d.minBuy or unit,unit); d.maxBuy=max(d.maxBuy or unit,unit)
                                 d.buys[#d.buys+1]={time=r.time,replayOrder=tonumber(extra.replayOrder or r.replayOrder),sequence=#d.buys+1,qty=qty,total=spent,unit=qty>0 and spent/qty or r.unit,from=r.extra and (r.extra.seller or r.extra.counterparty)}
                                 local seller=r.extra and (r.extra.seller or r.extra.counterparty); if seller then local b=d.sellers[seller] or {name=seller,qty=0,total=0}; d.sellers[seller]=b; b.qty=b.qty+qty; b.total=b.total+spent end
                                 if r.time>=d.lastBuyTs then d.lastBuyTs=r.time; d.lastBuyUnit=qty>0 and spent/qty or r.unit; d.lastBuyFrom=r.extra and (r.extra.seller or r.extra.counterparty) end
                             elseif typ=="AH_POST" or typ=="AH_CANCEL" or typ=="AH_EXPIRE" then
                                 local depLost=tonumber(r.depLost) or tonumber(extra.depLost) or 0
-                                d.depLost=d.depLost+depLost; v.depLost=v.depLost+depLost
+                                d.depLost=d.depLost+depLost; if v then v.depLost=v.depLost+depLost end
                             elseif typ=="DISENCHANT_BROKEN" then
                                 local de=ensureDE(id)
                                 de.deBrokenQty=de.deBrokenQty+qty
@@ -482,6 +495,9 @@ local function richItemRows(f,from,to)
             byID[srcID]=synth
         end
     end
+    local invEconomy = f.econ or (f.char and f.char~="all" and Store.DeriveEcon(f.char))
+    local invCtx = (ns.Inventory and ns.Inventory.PrepareBreakdownContext) and ns.Inventory.PrepareBreakdownContext(invEconomy) or nil
+    local invRoot = db().inventory
     for id,r in pairs(byID) do checkpoint();
         local d=details[id] or {}; local meta=rowMeta(id,f)
         local de=deIndirect[id]
@@ -531,12 +547,11 @@ local function richItemRows(f,from,to)
         r.smartAvgBuy=nil
         local needed=r.curBasisQty or 0
         if ns.Inventory and ns.Inventory.GetItemBreakdown then
-            local economy=f.econ or (f.char and f.char~="all" and Store.DeriveEcon(f.char))
-            local breakdown=ns.Inventory.GetItemBreakdown(id,economy)
+            local breakdown=ns.Inventory.GetItemBreakdown(id,invEconomy,invCtx)
             if breakdown then
                 local inventoryQty,hasSnapshot=0,false
                 for _,entry in ipairs(breakdown.byChar or {}) do if selectedChar(entry.char,f) then
-                    if db().inventory and db().inventory[entry.char] then hasSnapshot=true end
+                    if invRoot and invRoot[entry.char] then hasSnapshot=true end
                     inventoryQty=inventoryQty+(entry.bags or 0)+(entry.bank or 0)+(entry.mail or 0)+(entry.inTransit or 0)+(entry.ah or 0)+(entry.gear or 0)
                 end end
                 if hasSnapshot then needed=inventoryQty end
@@ -1346,16 +1361,23 @@ local function overview(f,from,to)
                 while i>1 and day>activeCandidates[i-1] do activeCandidates[i]=activeCandidates[i-1]; i=i-1 end
                 activeCandidates[i]=day; nTop=min(nTop+1,7)
             end
+            local inRange = isAllRange or (day>=from and day<=to)
             if not rollTbl[day] then
                 if not minRollDay or day<minRollDay then minRollDay=day end
-                if isAllRange or (day>=from and day<=to) then
-                    local p,sales,buys,deposits=0,0,0,0
+                if inRange then
+                    local p,sales,buys,deposits,adj=0,0,0,0,0
                     if unrestricted then
-                        for _,ds in next,chars do if type(ds)=="table" then p=p+(ds.profitDelta or 0); sales=sales+(ds.salesGross or 0); buys=buys+(ds.buySpent or 0); deposits=deposits+(ds.depLost or 0) end end
+                        for _,ds in next,chars do if type(ds)=="table" then p=p+(ds.profitDelta or 0); sales=sales+(ds.salesGross or 0); buys=buys+(ds.buySpent or 0); deposits=deposits+(ds.depLost or 0); adj=adj+(ds.adjustTotal or 0) end end
                     else
-                        for char,ds in next,chars do if type(ds)=="table" and selectedChar(char,f) then p=p+(ds.profitDelta or 0); sales=sales+(ds.salesGross or 0); buys=buys+(ds.buySpent or 0); deposits=deposits+(ds.depLost or 0) end end
+                        for char,ds in next,chars do if type(ds)=="table" and selectedChar(char,f) then p=p+(ds.profitDelta or 0); sales=sales+(ds.salesGross or 0); buys=buys+(ds.buySpent or 0); deposits=deposits+(ds.depLost or 0); adj=adj+(ds.adjustTotal or 0) end end
                     end
-                    daily[day]=p; k.profit=k.profit+p; k.sales=k.sales+sales; k.purchases=k.purchases+buys; k.depLost=k.depLost+deposits
+                    daily[day]=p; k.profit=k.profit+p; k.sales=k.sales+sales; k.purchases=k.purchases+buys; k.depLost=k.depLost+deposits; k.unexplained=k.unexplained+adj
+                end
+            elseif inRange and isAllRange then
+                if unrestrictedChars then
+                    for _,ds in next,chars do if type(ds)=="table" and ds.adjustTotal then k.unexplained=k.unexplained+ds.adjustTotal end end
+                else
+                    for char,ds in next,chars do if type(ds)=="table" and ds.adjustTotal and selectedChar(char,f) then k.unexplained=k.unexplained+ds.adjustTotal end end
                 end
             end
         end
@@ -1371,17 +1393,9 @@ local function overview(f,from,to)
     for day,econs in next,rollTbl do
         if not minRollDay or day<minRollDay then minRollDay=day end
         if type(econs)=="table" then
-            if activityDaySet[day] then
-                local acts=activityByDay[day]
-                for ck,items in next,econs do local a=acts[ck]; if a and type(items)=="table" and (unrestrictedChars or selectedChar(ck,f)) then
-                    for _,r in next,items do
-                        a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+(r.gross or 0)-(r.fee or 0)
-                        a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
-                        a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
-                    end
-                end end
-            end
-            if isAllRange or (day>=from and day<=to) then
+            local acts=activityDaySet[day] and activityByDay[day] or nil
+            local inRange=isAllRange or (day>=from and day<=to)
+            if inRange then
                 local p,sales,buys,deposits=0,0,0,0
                 local summary=dayStatsTbl[day]
                 if type(summary)=="table" then
@@ -1392,23 +1406,58 @@ local function overview(f,from,to)
                     end
                     local noDepositLoss=(deposits==0)
                     if trackEst then
-                        for ck,items in next,econs do if type(items)=="table" and (unrestricted or selectedChar(ck,f)) then for id,r in next,items do
-                            local dp=sp[id]
-                            if dp then
-                                sp[id]=dp+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)-(r.depLost or 0)
-                            elseif dp==false then
-                                nUsed=nUsed+1; sids[nUsed]=id; sp[id]=(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)-(r.depLost or 0)
-                            else
-                                sparseProfit[id]=(sparseProfit[id] or 0)+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)-(r.depLost or 0)
+                        for ck,items in next,econs do if type(items)=="table" and (unrestricted or selectedChar(ck,f)) then
+                            local a=acts and acts[ck]
+                            for id,r in next,items do
+                                local gross,fee,cogs=r.gross or 0,r.fee or 0,r.cogs or 0
+                                if a then
+                                    a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                    a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                    a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                                end
+                                local v=gross-fee-cogs-(r.depLost or 0)
+                                local dp=sp[id]
+                                if dp then
+                                    sp[id]=dp+v
+                                elseif dp==false then
+                                    nUsed=nUsed+1; sids[nUsed]=id; sp[id]=v
+                                else
+                                    sparseProfit[id]=(sparseProfit[id] or 0)+v
+                                end
+                                if (r.estUnits or 0)>0 then
+                                    if dp~=nil then sest[id]=true else sparseEst[id]=true end
+                                end
                             end
-                            if (r.estUnits or 0)>0 then
-                                if dp~=nil then sest[id]=true else sparseEst[id]=true end
-                            end
-                        end end end
+                        end end
                     elseif unrestricted then
-                        for _,items in next,econs do
+                        for ck,items in next,econs do
                             if type(items)=="table" then
-                                if noDepositLoss then
+                                local a=acts and acts[ck]
+                                if a then
+                                    if noDepositLoss then
+                                        for id,r in next,items do
+                                            local gross,fee=r.gross or 0,r.fee or 0
+                                            a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                            a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                            a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                                            local dp=sp[id]
+                                            if dp then sp[id]=dp+gross-fee-(r.cogs or 0)
+                                            elseif dp==false then nUsed=nUsed+1; sids[nUsed]=id; sp[id]=gross-fee-(r.cogs or 0)
+                                            else sparseProfit[id]=(sparseProfit[id] or 0)+gross-fee-(r.cogs or 0) end
+                                        end
+                                    else
+                                        for id,r in next,items do
+                                            local gross,fee=r.gross or 0,r.fee or 0
+                                            a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                            a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                            a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                                            local dp=sp[id]
+                                            if dp then sp[id]=dp+gross-fee-(r.cogs or 0)-(r.depLost or 0)
+                                            elseif dp==false then nUsed=nUsed+1; sids[nUsed]=id; sp[id]=gross-fee-(r.cogs or 0)-(r.depLost or 0)
+                                            else sparseProfit[id]=(sparseProfit[id] or 0)+gross-fee-(r.cogs or 0)-(r.depLost or 0) end
+                                        end
+                                    end
+                                elseif noDepositLoss then
                                     for id,r in next,items do
                                         local dp=sp[id]
                                         if dp then
@@ -1435,55 +1484,86 @@ local function overview(f,from,to)
                         end
                     else
                         for ck,items in next,econs do if type(items)=="table" and selectedChar(ck,f) then
+                            local a=acts and acts[ck]
                             if noDepositLoss then for id,r in next,items do
+                                local gross,fee=r.gross or 0,r.fee or 0
+                                if a then
+                                    a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                    a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                    a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                                end
                                 local dp=sp[id]
                                 if dp then
-                                    sp[id]=dp+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)
+                                    sp[id]=dp+gross-fee-(r.cogs or 0)
                                 elseif dp==false then
-                                    nUsed=nUsed+1; sids[nUsed]=id; sp[id]=(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)
+                                    nUsed=nUsed+1; sids[nUsed]=id; sp[id]=gross-fee-(r.cogs or 0)
                                 else
-                                    sparseProfit[id]=(sparseProfit[id] or 0)+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)
+                                    sparseProfit[id]=(sparseProfit[id] or 0)+gross-fee-(r.cogs or 0)
                                 end
                             end
                             else for id,r in next,items do
+                                local gross,fee=r.gross or 0,r.fee or 0
+                                if a then
+                                    a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                    a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                    a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                                end
                                 local dp=sp[id]
                                 if dp then
-                                    sp[id]=dp+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)-(r.depLost or 0)
+                                    sp[id]=dp+gross-fee-(r.cogs or 0)-(r.depLost or 0)
                                 elseif dp==false then
-                                    nUsed=nUsed+1; sids[nUsed]=id; sp[id]=(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)-(r.depLost or 0)
+                                    nUsed=nUsed+1; sids[nUsed]=id; sp[id]=gross-fee-(r.cogs or 0)-(r.depLost or 0)
                                 else
-                                    sparseProfit[id]=(sparseProfit[id] or 0)+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)-(r.depLost or 0)
+                                    sparseProfit[id]=(sparseProfit[id] or 0)+gross-fee-(r.cogs or 0)-(r.depLost or 0)
                                 end
                             end end
                         end end
                     end
                 else
-                    for ck,items in next,econs do if type(items)=="table" and (unrestricted or selectedChar(ck,f)) then for id,r in next,items do
-                        local gross,cogs,lost=r.gross or 0,r.cogs or 0,r.depLost or 0
-                        local v=gross-(r.fee or 0)-cogs-lost; p=p+v
-                        sales=sales+gross; buys=buys+(r.spent or 0); deposits=deposits+lost
-                        local dp=sp[id]
-                        if dp then
-                            sp[id]=dp+v
-                        elseif dp==false then
-                            nUsed=nUsed+1; sids[nUsed]=id; sp[id]=v
-                        else
-                            sparseProfit[id]=(sparseProfit[id] or 0)+v
+                    for ck,items in next,econs do if type(items)=="table" and (unrestricted or selectedChar(ck,f)) then
+                        local a=acts and acts[ck]
+                        for id,r in next,items do
+                            local gross,fee,cogs,lost=r.gross or 0,r.fee or 0,r.cogs or 0,r.depLost or 0
+                            if a then
+                                a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                            end
+                            local v=gross-fee-cogs-lost; p=p+v
+                            sales=sales+gross; buys=buys+(r.spent or 0); deposits=deposits+lost
+                            local dp=sp[id]
+                            if dp then
+                                sp[id]=dp+v
+                            elseif dp==false then
+                                nUsed=nUsed+1; sids[nUsed]=id; sp[id]=v
+                            else
+                                sparseProfit[id]=(sparseProfit[id] or 0)+v
+                            end
+                            if (r.estUnits or 0)>0 then
+                                if dp~=nil then sest[id]=true else sparseEst[id]=true end
+                            end
                         end
-                        if (r.estUnits or 0)>0 then
-                            if dp~=nil then sest[id]=true else sparseEst[id]=true end
-                        end
-                    end end end
+                    end end
                 end
                 daily[day]=p; k.profit=k.profit+p; k.sales=k.sales+sales; k.purchases=k.purchases+buys; k.depLost=k.depLost+deposits
+            elseif acts then
+                for ck,items in next,econs do local a=acts[ck]; if a and type(items)=="table" and (unrestrictedChars or selectedChar(ck,f)) then
+                    for _,r in next,items do
+                        a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+(r.gross or 0)-(r.fee or 0)
+                        a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                        a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                    end
+                end end
             end
         end
     end
-    local prices={}
-    for day,chars in next,lootTbl do if type(chars)=="table" and day>=from and day<=to then for char,counters in next,chars do if type(counters)=="table" and charMatches(char,f) then for key,count in next,counters do
-        local id=tonumber(type(key)=="string" and key:match("^(%d+)|")) or 0
-        if id>0 then if prices[id]==nil then prices[id]=Model.MarketOrVendorPrice(id) end; k.lootValue=k.lootValue+count*prices[id] else k.lootValue=k.lootValue+count end
-    end end end end end
+    if next(lootTbl)~=nil then
+        local prices={}
+        for day,chars in next,lootTbl do if type(chars)=="table" and (isAllRange or (day>=from and day<=to)) then for char,counters in next,chars do if type(counters)=="table" and charMatches(char,f) then for key,count in next,counters do
+            local id=tonumber(type(key)=="string" and key:match("^(%d+)|")) or 0
+            if id>0 then if prices[id]==nil then prices[id]=Model.MarketOrVendorPrice(id) end; k.lootValue=k.lootValue+count*prices[id] else k.lootValue=k.lootValue+count end
+        end end end end end
+    end
     local p=portfolio(f,from,to,true); k.wealthChange=p.latestTotal-p.firstTotal
     local profitByDay={}; for _,day in ipairs(sortedKeys(daily)) do profitByDay[#profitByDay+1]={day=day,label=day,value=daily[day]} end
     local top,nTopItems={},0; local needle=strlower(f.search or "")
@@ -1521,6 +1601,7 @@ local function overview(f,from,to)
     local saleItemTotals,buyItemTotals={},{}
     local topSaleItemID,topSaleItemTotal,topBuyItemID,topBuyItemTotal=nil,0,nil,0
     local totalSoldQty=0
+    if type(d.days)=="table" and next(d.days)~=nil then
     Store.IterDays(from,to,function(_,raw) for _,r in ipairs(raw) do if selectedChar(r.char,f) then
         local qty=max(1,tonumber(r.qty) or 1); local total=abs(tonumber(r.total) or 0); local gross=tonumber(r.extra and r.extra.gross) or (total+(tonumber(r.extra and r.extra.fee) or 0))
         local isSale=r.type=="AH_SELL" or r.type=="VENDOR_SELL" or r.type=="COD_SELL" or r.type=="TRADE_SELL"
@@ -1542,6 +1623,7 @@ local function overview(f,from,to)
             if not topSingleBuy or unit>(topSingleBuy.unit or 0) or (unit==topSingleBuy.unit and total>(topSingleBuy.total or 0)) then topSingleBuy={itemID=r.itemID,name=Model.ItemName(r.itemID),unit=unit,total=total,time=r.time,seller=r.extra and (r.extra.seller or r.extra.counterparty)} end
         end
     end end end)
+    end
     local topSaleItem=topSaleItemID and {itemID=topSaleItemID,name=Model.ItemName(topSaleItemID),icon=Model.ItemIcon(topSaleItemID),total=topSaleItemTotal} or nil
     local topBuyItem=topBuyItemID and {itemID=topBuyItemID,name=Model.ItemName(topBuyItemID),icon=Model.ItemIcon(topBuyItemID),total=topBuyItemTotal} or nil
     local nowTs=nowSec()
@@ -1565,17 +1647,28 @@ local function overview(f,from,to)
         if not previous or previous.gold==nil then return nil end
         return (tonumber(current.gold) or 0)-(tonumber(previous.gold) or 0)
     end
-    for day,chars in next,dayStatsTbl do
-        if type(chars)=="table" then
-            if unrestrictedChars then
-                if day>=from and day<=to then for _,ds in next,chars do if type(ds)=="table" then k.unexplained=k.unexplained+(ds.adjustTotal or 0) end end end
-                if day>=prevFrom and day<=prevTo then for _,ds in next,chars do if type(ds)=="table" then prevProfit=prevProfit+(ds.profitDelta or 0); prevSales=prevSales+(ds.salesGross or 0); prevPurchases=prevPurchases+(ds.buySpent or 0) end end end
-            else
-                if day>=from and day<=to then for char,ds in next,chars do if type(ds)=="table" and selectedChar(char,f) then k.unexplained=k.unexplained+(ds.adjustTotal or 0) end end end
-                if day>=prevFrom and day<=prevTo then for char,ds in next,chars do if type(ds)=="table" and selectedChar(char,f) then prevProfit=prevProfit+(ds.profitDelta or 0); prevSales=prevSales+(ds.salesGross or 0); prevPurchases=prevPurchases+(ds.buySpent or 0) end end end
+    if isAllRange then
+        for day,dayActivity in next,activityByDay do
+            local chars=dayStatsTbl[day]
+            local statsDay=activityStats[day]
+            for char,a in next,dayActivity do
+                local ds=(statsDay and statsDay[char]) or (type(chars)=="table" and chars[char] or nil)
+                a.netGold=type(ds)=="table" and tonumber(ds.goldDelta) or snapshotGoldDelta(char,day)
             end
-            local dayActivity=activityByDay[day]
-            if dayActivity then for char,a in next,dayActivity do local ds=(activityStats[day] or {})[char] or chars[char]; a.netGold=type(ds)=="table" and tonumber(ds.goldDelta) or snapshotGoldDelta(char,day) end end
+        end
+    else
+        for day,chars in next,dayStatsTbl do
+            if type(chars)=="table" then
+                if unrestrictedChars then
+                    if day>=from and day<=to then for _,ds in next,chars do if type(ds)=="table" then k.unexplained=k.unexplained+(ds.adjustTotal or 0) end end end
+                    if day>=prevFrom and day<=prevTo then for _,ds in next,chars do if type(ds)=="table" then prevProfit=prevProfit+(ds.profitDelta or 0); prevSales=prevSales+(ds.salesGross or 0); prevPurchases=prevPurchases+(ds.buySpent or 0) end end end
+                else
+                    if day>=from and day<=to then for char,ds in next,chars do if type(ds)=="table" and selectedChar(char,f) then k.unexplained=k.unexplained+(ds.adjustTotal or 0) end end end
+                    if day>=prevFrom and day<=prevTo then for char,ds in next,chars do if type(ds)=="table" and selectedChar(char,f) then prevProfit=prevProfit+(ds.profitDelta or 0); prevSales=prevSales+(ds.salesGross or 0); prevPurchases=prevPurchases+(ds.buySpent or 0) end end end
+                end
+                local dayActivity=activityByDay[day]
+                if dayActivity then for char,a in next,dayActivity do local ds=(activityStats[day] or {})[char] or chars[char]; a.netGold=type(ds)=="table" and tonumber(ds.goldDelta) or snapshotGoldDelta(char,day) end end
+            end
         end
     end
     k.daysInPeriod=daysInPeriod; k.avgDailyProfit=k.profit/daysInPeriod; k.avgDailySales=k.sales/daysInPeriod; k.avgDailyPurchases=k.purchases/daysInPeriod
@@ -2717,7 +2810,7 @@ do
                 end
             end
         end
-        return ownByEcon
+        return ownByEcon, firstWordByEcon
     end
 
     local function classifyCounterpartyLeg(r, extra)
@@ -2881,7 +2974,7 @@ do
             fromDay = prunedBefore
         end
 
-        local ownByEcon = buildOwnCharsByEcon(d)
+        local ownByEcon, firstWordByEcon = buildOwnCharsByEcon(d)
         local groupsByCharCp = {}
         local craftsByChar = {}
 
@@ -2892,7 +2985,7 @@ do
                 if not (type(extra.serviceGroup) == "string" and extra.serviceGroup ~= "") and extra.internal ~= true then
                     if selectedChar(r.char, opts) and (not opts.econ or (r.econ or Store.DeriveEcon(r.char)) == opts.econ) then
                         local rowEcon = r.econ or Store.DeriveEcon(r.char)
-                        registerOwnChar(ownByEcon, r.char, nil)
+                        registerOwnChar(ownByEcon, firstWordByEcon, r.char, nil)
                         local ownSet = ownByEcon[rowEcon]
                         local eid = tostring(extra.eid or r.eid or (Store.EventID and Store.EventID(r, day, idx)) or (tostring(day) .. ":" .. tostring(idx)))
                         local ts = tonumber(r.time) or 0

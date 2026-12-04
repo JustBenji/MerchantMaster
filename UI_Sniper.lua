@@ -216,6 +216,36 @@ local uiCache = {
 	mergedDefaultsSE = nil,
 	mergedDefaultsFn = nil,
 	sortCtx = {},
+	wipeArray = function(t)
+		if type(_G.wipe) == "function" then
+			_G.wipe(t)
+		else
+			for i = #t, 1, -1 do t[i] = nil end
+		end
+		return t
+	end,
+	sortAscCmp = function(a, b)
+		local va, vb = a._uiSortKey, b._uiSortKey
+		if va == vb then
+			local na, nb = a._uiSortName, b._uiSortName
+			if na ~= nb then return na < nb end
+			return a._uiSortDealKey < b._uiSortDealKey
+		end
+		if va == nil then return false end
+		if vb == nil then return true end
+		return va < vb
+	end,
+	sortDescCmp = function(a, b)
+		local va, vb = a._uiSortKey, b._uiSortKey
+		if va == vb then
+			local na, nb = a._uiSortName, b._uiSortName
+			if na ~= nb then return na < nb end
+			return a._uiSortDealKey < b._uiSortDealKey
+		end
+		if va == nil then return false end
+		if vb == nil then return true end
+		return va > vb
+	end,
 }
 
 local function getNowMono()
@@ -622,14 +652,6 @@ local function getConfig()
 			end
 			return cfg
 		end
-	elseif SE and type(SE.GetConfig) == "function" then
-		local ok, cfg = pcall(SE.GetConfig)
-		if ok and type(cfg) == "table" then
-			for k, v in pairs(defs) do
-				if cfg[k] == nil then cfg[k] = v end
-			end
-			return cfg
-		end
 	end
 	local db = _G.MerchantMasterDB
 	local cfg
@@ -654,11 +676,6 @@ local function updateConfig(key, value)
 	end
 	local cfg = getConfig()
 	cfg[key] = value
-	if SE and type(SE.SetConfig) == "function" then
-		pcall(SE.SetConfig, key, value)
-	elseif SE and type(SE.UpdateConfig) == "function" then
-		pcall(SE.UpdateConfig, cfg)
-	end
 	return true
 end
 
@@ -936,7 +953,7 @@ local BLOCKED_REASON_LABELS = {
 	empty_shortlist = { "No Matches", "No items matched your current shortlist filters." },
 	insufficient_live_history = {
 		"Need AH History",
-		"Scan the AH at least 3 times (across 15+ minutes) to build local baseline prices for Gap Sniper.",
+		"Scan the AH at least twice (15+ minutes apart) to build local baseline prices for Gap Sniper.",
 	},
 	api_unavailable = { "AH Unavailable", "Auction House API is currently unavailable." },
 }
@@ -1057,6 +1074,7 @@ local state = {
 	gapRows = {},
 	vendorRows = {},
 	deRows = {},
+	gapDealsDirty = true,
 
 	selectedGapKey = nil,
 	selectedGapDeal = nil,
@@ -2129,26 +2147,32 @@ local function dealSortName(deal)
 end
 
 local function sortDeals(list, sortState, getValFn, ctx)
-	if #list <= 1 then return list end
+	local n = #list
+	if n <= 1 then return list end
 	local col = sortState.col
-	local asc = sortState.asc
 	local isNameCol = (col == "name")
-	table.sort(list, function(a, b)
-		local va = getValFn(a, col, ctx)
-		local vb = getValFn(b, col, ctx)
-		if va == vb then
-			local na = dealSortName(a)
-			local nb = dealSortName(b)
-			if na ~= nb then return na < nb end
-			return getDealKey(a) < getDealKey(b)
+	local hasString = false
+	for i = 1, n do
+		local d = list[i]
+		local v = getValFn(d, col, ctx)
+		if (not isNameCol) and type(v) == "string" then
+			v = v:lower()
+			hasString = true
 		end
-		if va == nil then return false end
-		if vb == nil then return true end
-		if (not isNameCol) and (type(va) == "string" or type(vb) == "string") then
-			va, vb = tostring(va):lower(), tostring(vb):lower()
+		d._uiSortKey = v
+		d._uiSortName = dealSortName(d)
+		d._uiSortDealKey = getDealKey(d)
+	end
+	if hasString then
+		for i = 1, n do
+			local d = list[i]
+			local v = d._uiSortKey
+			if v ~= nil and type(v) ~= "string" then
+				d._uiSortKey = tostring(v):lower()
+			end
 		end
-		if asc then return va < vb else return va > vb end
-	end)
+	end
+	table.sort(list, sortState.asc and uiCache.sortAscCmp or uiCache.sortDescCmp)
 	return list
 end
 
@@ -2232,7 +2256,8 @@ local function collectGapDeals()
 	local minSales = safeNum(cfg.minDailySales, 0)
 
 	local ps = getActivePurchaseState()
-	local out = {}
+	state.gapRows = state.gapRows or {}
+	local out = uiCache.wipeArray(state.gapRows)
 	for _, d in ipairs(raw) do
 		if type(d) == "table" then
 			local isItem = (d.kind == "item")
@@ -2286,7 +2311,8 @@ local function collectVendorDeals()
 	local includeComm = cfg.vendorIncludeCommodities ~= false
 	local ps = getActivePurchaseState()
 
-	local out = {}
+	state.vendorRows = state.vendorRows or {}
+	local out = uiCache.wipeArray(state.vendorRows)
 	for _, d in ipairs(raw) do
 		if type(d) == "table" then
 			local pUnit = getVendorProfitUnit(d)
@@ -2318,7 +2344,8 @@ local function collectDEDeals()
 	local qualFilter = normalizeDEQuality(cfg.deQualityFilter)
 	local ps = getActivePurchaseState()
 
-	local out = {}
+	state.deRows = state.deRows or {}
+	local out = uiCache.wipeArray(state.deRows)
 	for _, d in ipairs(raw) do
 		if type(d) == "table" then
 			local step = resolveDealStep(d, ps)
@@ -3010,7 +3037,7 @@ local function buildGapView(parent)
 			end
 			anchorGapTable()
 			gapTable:Layout()
-			UI.Refresh("select_gap_row")
+			gapTable:RenderRows(true)
 		end,
 		-- Strictly synchronous OnClick invocation for protected AH calls!
 		onActionClick = function(deal, mouseButton)
@@ -3029,8 +3056,6 @@ local function buildGapView(parent)
 					SE.HandleRowAction(deal, "cancel")
 				elseif type(SE.CancelActivePurchase) == "function" then
 					SE.CancelActivePurchase("Cancelled by user.")
-				elseif type(SE.CancelPurchase) == "function" then
-					SE.CancelPurchase(deal)
 				end
 			else
 				state.statusOverride = nil
@@ -3189,17 +3214,12 @@ local function buildGapView(parent)
 			UI.Refresh("no_engine")
 			return
 		end
-		local sc = (SE.GetScanProgress and SE.GetScanProgress())
-			or (SE.GetScanState and SE.GetScanState())
-			or (SE.GetState and SE.GetState())
-			or {}
+		local sc = (SE.GetScanProgress and SE.GetScanProgress()) or {}
 		local rawScan = (type(SE.scan) == "table") and SE.scan or nil
 		local active = (sc.active == true) or (sc.scanning == true) or (rawScan and rawScan.active == true)
 		if active then
 			if type(SE.StopGapScan) == "function" then
 				SE.StopGapScan()
-			elseif type(SE.StopScan) == "function" then
-				SE.StopScan()
 			end
 		else
 			state.statusOverride = nil
@@ -3209,8 +3229,6 @@ local function buildGapView(parent)
 			local okStart, errCode
 			if type(SE.StartGapScan) == "function" then
 				okStart, errCode = SE.StartGapScan(opts)
-			elseif type(SE.StartScan) == "function" then
-				okStart, errCode = SE.StartScan(opts)
 			end
 			if okStart == false then
 				if safeStr(errCode, ""):lower() == "insufficient_live_history" then
@@ -3253,8 +3271,6 @@ local function buildGapView(parent)
 		local opts = buildScanOpts()
 		if type(SE.ScanSnapshotForGapDeals) == "function" then
 			SE.ScanSnapshotForGapDeals(nil, opts)
-		elseif type(SE.ScanGapSnapshot) == "function" then
-			SE.ScanGapSnapshot(nil, opts)
 		end
 		UI.Refresh("gap_snapshot_scan")
 	end)
@@ -3310,7 +3326,7 @@ local function buildGapView(parent)
 			or ""
 		local emptyMsg
 		if emptyReason == "insufficient_live_history" then
-			emptyMsg = "Scan the AH at least 3 times (across 15+ minutes) to build local baseline prices for Gap Sniper."
+			emptyMsg = "Scan the AH at least twice (15+ minutes apart) to build local baseline prices for Gap Sniper."
 		elseif hasSnapshotMode() then
 			emptyMsg = format("No gap deals for %s. Click [Scan Snapshot] for an instant preview or [Start Gap Scan] at the Auction House.", scopeLabel)
 		else
@@ -3319,14 +3335,33 @@ local function buildGapView(parent)
 		gapTable:Render(state.gapRows, state.gapSort, emptyMsg)
 	end
 
-	local function refreshGapView()
+	local function refreshGapView(reason)
 		syncGapSnapshotLayout()
 		if state.gapView then H.layoutGapFilterCard(state.gapView) end
 		syncFilterInputs()
-		state.gapRows = H.collectGapDeals()
+		local SE = getSE()
+		local rawDeals = (SE and type(SE.GetGapDeals) == "function") and SE.GetGapDeals() or nil
+		local rawCount = type(rawDeals) == "table" and #rawDeals or 0
+		local psNow = getActivePurchaseState()
+		local canReuseRows = (reason == "scan_progress" or reason == "browse_progress")
+			and (not state.gapDealsDirty)
+			and (state._lastGapRawRef == rawDeals)
+			and (state._lastGapRawCount == rawCount)
+			and (state._lastGapPsRef == psNow)
+			and (state._lastGapSortCol == state.gapSort.col)
+			and (state._lastGapSortAsc == state.gapSort.asc)
+		if not canReuseRows then
+			state.gapRows = H.collectGapDeals()
+			state.gapDealsDirty = false
+			state._lastGapRawRef = rawDeals
+			state._lastGapRawCount = rawCount
+			state._lastGapPsRef = psNow
+			state._lastGapSortCol = state.gapSort.col
+			state._lastGapSortAsc = state.gapSort.asc
+		end
 
 		-- Keep selected ladder deal synced with latest deal object
-		if state.ladderExpanded and state.selectedGapKey then
+		if not canReuseRows and state.ladderExpanded and state.selectedGapKey then
 			local found
 			for _, d in ipairs(state.gapRows) do
 				if getDealKey(d) == state.selectedGapKey then
@@ -3346,10 +3381,7 @@ local function buildGapView(parent)
 			anchorGapTable()
 		end
 
-		local SE = getSE()
-		local sc = (SE and ((SE.GetScanProgress and SE.GetScanProgress())
-			or (SE.GetScanState and SE.GetScanState())
-			or (SE.GetState and SE.GetState()))) or {}
+		local sc = (SE and SE.GetScanProgress and SE.GetScanProgress()) or {}
 		local rawScan = (SE and type(SE.scan) == "table") and SE.scan or nil
 		local scanning = (sc.active == true) or (sc.scanning == true) or (rawScan and rawScan.active == true)
 		local phase = safeStr(sc.phase or (rawScan and rawScan.phase), ""):lower()
@@ -3385,20 +3417,25 @@ local function buildGapView(parent)
 		if scanning and phase == "browse" then
 			local ms = (ns.MarketScan and type(ns.MarketScan.GetState) == "function") and ns.MarketScan.GetState() or nil
 			local browseSeen = safeNum(sc.browseSeen or sc.seen or (rawScan and (rawScan.browseSeen or rawScan.seen)) or (ms and ms.active and ms.seen), 0)
-			local browseTotal = safeNum(sc.browseTotal or (rawScan and rawScan.browseTotal) or (ms and ms.active and ms.total), 0)
+			local browseTotal = safeNum(sc.browseTotal or (rawScan and rawScan.browseTotal), 0)
 			local browsePage = safeNum(sc.browsePage or (rawScan and rawScan.browsePage) or (ms and ms.active and ms.page), 0)
 			if browseTotal > 0 and browseSeen > 0 then
 				progressFs:SetText(format("Stage 1/2: Sweeping all AH lowest prices... (%s / %s seen)", formatInt(browseSeen), formatInt(browseTotal)))
 				frac = clamp(browseSeen / browseTotal, 0.08, 0.98)
 			elseif browseSeen > 0 then
-				progressFs:SetText(format("Stage 1/2: Sweeping all AH lowest prices... (%s seen)", formatInt(browseSeen)))
-				frac = 0.22 + ((browsePage % 6) * 0.11)
+				if browsePage > 0 then
+					progressFs:SetText(format("Stage 1/2: Sweeping all AH lowest prices... (page %d, %s seen)", floor(browsePage), formatInt(browseSeen)))
+				else
+					progressFs:SetText(format("Stage 1/2: Sweeping all AH lowest prices... (%s seen)", formatInt(browseSeen)))
+				end
+				local progressUnits = (browsePage > 0) and browsePage or (browseSeen / 500)
+				frac = min(0.92, 0.15 + 0.77 * (1 - 1 / (1 + progressUnits * 0.18)))
 			elseif browsePage > 0 then
 				progressFs:SetText(format("Stage 1/2: Sweeping all AH lowest prices... (page %d)", floor(browsePage)))
-				frac = 0.22 + ((browsePage % 6) * 0.11)
+				frac = min(0.92, 0.15 + 0.77 * (1 - 1 / (1 + browsePage * 0.18)))
 			else
 				progressFs:SetText("Stage 1/2: Sweeping all AH lowest prices...")
-				frac = 0.25
+				frac = 0.15
 			end
 			barColor = pal.accentBlue
 		elseif scanning and phase == "drill" then
@@ -3417,7 +3454,7 @@ local function buildGapView(parent)
 		progressBar:SetValue(frac, barColor)
 
 		-- Status pill
-		local ps = getActivePurchaseState()
+		local ps = psNow
 		local psStep = ps and safeStr(ps.step or ps.state, ""):lower() or ""
 		local pillText, pillVar = "Ready", "neutral"
 		if psStep == "awaiting_confirm" or psStep == "confirm" then
@@ -3450,8 +3487,10 @@ local function buildGapView(parent)
 		end
 		state._h.setPill(statusPill, pillVar, pillText)
 
-		gapTable:Layout()
-		repaintRows()
+		if (not canReuseRows) or dealsN == 0 then
+			gapTable:Layout()
+			repaintRows()
+		end
 	end
 
 	return {
@@ -3482,10 +3521,7 @@ local function triggerFullBrowseScan(statusField, cfg, tag)
 		return
 	end
 	state[statusField] = "Scanning AH Browse..."
-	local SE = getSE()
-	if SE and type(SE.StartVendorBrowseScan) == "function" then
-		SE.StartVendorBrowseScan(cfg)
-	elseif ns.MarketScan and type(ns.MarketScan.EnsureBrowseRunning) == "function" then
+	if ns.MarketScan and type(ns.MarketScan.EnsureBrowseRunning) == "function" then
 		ns.MarketScan.EnsureBrowseRunning()
 	else
 		local ms = ns.MarketScan and ns.MarketScan.GetState and ns.MarketScan.GetState()
@@ -3682,8 +3718,6 @@ local function buildVendorView(parent)
 					cancelled = (SE.HandleVendorAction(deal, "cancel") ~= false)
 				elseif type(SE.CancelActivePurchase) == "function" then
 					cancelled = (SE.CancelActivePurchase("Cancelled by user.") ~= false)
-				elseif type(SE.CancelPurchase) == "function" then
-					cancelled = (SE.CancelPurchase(deal) ~= false)
 				end
 				if cancelled and (not state.vendorStatusMsg or state.vendorStatusMsg == "") then
 					state.vendorStatusMsg = "Cancelled."
@@ -4791,7 +4825,9 @@ local COALESCED_ENGINE_EVENTS = {
 	scan_progress = true,
 	browse_progress = true,
 	vendor_deals = true,
+	vendor_status = true,
 	de_deals = true,
+	de_status = true,
 	gap_deals = true,
 }
 
@@ -4956,12 +4992,18 @@ local function onEngineEvent(eventType, payload)
 			end
 		end
 	end
+	if eventType ~= "scan_progress" and eventType ~= "browse_progress" and eventType ~= "status" then
+		state.gapDealsDirty = true
+	end
 	if not UI.IsShown() then
 		state.dirty = true
 		return
 	end
 	local reason = eventType or "engine_event"
-	if COALESCED_ENGINE_EVENTS[eventType] then
+	local isUrgentStatus = (eventType == "de_status" or eventType == "vendor_status")
+		and type(payload) == "table"
+		and (payload.error ~= nil or payload.variant == "warning" or payload.variant == "danger" or payload.code ~= nil)
+	if COALESCED_ENGINE_EVENTS[eventType] and not isUrgentStatus then
 		scheduleCoalescedRefresh(reason)
 		return
 	end
@@ -5066,6 +5108,7 @@ function UI.Show(subTab)
 		state.gapView.frame:Show()
 	end
 	state.dirty = false
+	state.gapDealsDirty = true
 	state._deMatWarnAt = nil
 	UI.Refresh("show")
 	return true
@@ -5159,6 +5202,7 @@ end
 
 function UI.Invalidate(reason)
 	state.dirty = true
+	state.gapDealsDirty = true
 	if UI.IsShown() then
 		UI.Refresh(reason or "invalidate")
 	end

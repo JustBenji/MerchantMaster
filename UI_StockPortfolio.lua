@@ -850,10 +850,58 @@ function H.setSegLine(seg, parent, x1, y1, x2, y2, thickness, col, alpha)
     end
 end
 
+function H.buildGradientPair(col, topAlpha, invertVertical)
+    local cr, cg, cb = (col and col[1]) or 1, (col and col[2]) or 1, (col and col[3]) or 1
+    local botA = invertVertical and topAlpha or 0.01
+    local topA = invertVertical and 0.01 or topAlpha
+    local pair = {
+        bot = { cr, cg, cb, botA },
+        top = { cr, cg, cb, topA },
+        fb  = { cr, cg, cb, topAlpha * 0.45 },
+    }
+    local cc = _G.CreateColor
+    if type(cc) == "function" then
+        pair._ccFn = cc
+        pair.botObj = cc(cr, cg, cb, botA)
+        pair.topObj = cc(cr, cg, cb, topA)
+    end
+    return pair
+end
+
+function H.applyCachedGradient(tex, gPair)
+    if not (tex and gPair) then return false end
+    local cc = _G.CreateColor
+    if tex.SetGradient and type(cc) == "function" then
+        if gPair._ccFn ~= cc or not gPair.botObj or not gPair.topObj then
+            gPair._ccFn = cc
+            local b, t = gPair.bot, gPair.top
+            gPair.botObj = cc(b[1], b[2], b[3], b[4])
+            gPair.topObj = cc(t[1], t[2], t[3], t[4])
+        end
+        tex:SetColorTexture(1, 1, 1, 1)
+        if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+        local ok = pcall(tex.SetGradient, tex, "VERTICAL", gPair.botObj, gPair.topObj)
+        if ok then return true end
+    elseif tex.SetGradientAlpha then
+        local b, t = gPair.bot, gPair.top
+        tex:SetColorTexture(1, 1, 1, 1)
+        if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+        local ok = pcall(tex.SetGradientAlpha, tex, "VERTICAL", b[1], b[2], b[3], b[4], t[1], t[2], t[3], t[4])
+        if ok then return true end
+    end
+    local fb = gPair.fb or gPair.top
+    tex:SetColorTexture(fb[1], fb[2], fb[3], fb[4])
+    if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+    return false
+end
+
 function H.paintSmoothAreaFill(strips, maxStrips, parent, curvePts, pw, ph, baseY, posCol, negCol, topAlpha, splitAtBase, splitX, futureCol)
     if type(strips) ~= "table" or not parent or type(curvePts) ~= "table" or #curvePts < 2 or pw < 4 or ph < 4 then
         for i = 1, maxStrips or 0 do
-            if strips and strips[i] then strips[i]:Hide() end
+            if strips and strips[i] then
+                strips[i]._isFutureDimmed = false
+                strips[i]:Hide()
+            end
         end
         return 0
     end
@@ -862,6 +910,11 @@ function H.paintSmoothAreaFill(strips, maxStrips, parent, curvePts, pw, ph, base
     local ptCount = #curvePts
     local used = 0
     local clampedBase = H.clamp(baseY or 0, 0, ph)
+
+    local posGrad = H.buildGradientPair(posCol, topAlpha, false)
+    local negGrad = H.buildGradientPair(negCol or posCol, topAlpha, splitAtBase == true)
+    local futPosGrad = futureCol and H.buildGradientPair(futureCol, topAlpha * 0.45, false) or nil
+    local futNegGrad = futureCol and H.buildGradientPair(futureCol, topAlpha * 0.45, splitAtBase == true) or nil
 
     for c = 1, numCols do
         local xL = floor((c - 1) * pw / numCols + 0.5)
@@ -892,37 +945,76 @@ function H.paintSmoothAreaFill(strips, maxStrips, parent, curvePts, pw, ph, base
         if strip and sh >= 0.5 then
             used = c
             local isPos = (not splitAtBase) or (y >= clampedBase)
-            local col = (splitX and xMid > splitX and futureCol) or (isPos and posCol or (negCol or posCol))
-            local cr, cg, cb = (col and col[1]) or 1, (col and col[2]) or 1, (col and col[3]) or 1
-            local alphaTop = (splitX and xMid > splitX and futureCol) and (topAlpha * 0.45) or topAlpha
-            local botCol, topCol
-            if splitAtBase and not isPos then
-                botCol = { cr, cg, cb, alphaTop }
-                topCol = { cr, cg, cb, 0.01 }
-            else
-                botCol = { cr, cg, cb, 0.01 }
-                topCol = { cr, cg, cb, alphaTop }
-            end
+            local baseGrad = isPos and posGrad or negGrad
+            local isFut = (splitX ~= nil and xMid > splitX and futureCol ~= nil)
+            local activeGrad = isFut and (isPos and futPosGrad or futNegGrad) or baseGrad
             strip._xL = xL
             strip._xR = xR
             strip._midX = xMid
             strip._y = y
             strip._baseY = clampedBase
             strip._isPos = isPos
+            strip._baseGrad = baseGrad
+            strip._isFutureDimmed = isFut
             strip:ClearAllPoints()
             strip:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", xL, yLo)
             strip:SetSize(colW, max(1, sh))
-            H.applyVerticalGradient(strip, botCol, topCol, { cr, cg, cb, alphaTop * 0.45 })
+            H.applyCachedGradient(strip, activeGrad)
             strip:Show()
         elseif strip then
             strip._midX = xMid
+            strip._isFutureDimmed = false
             strip:Hide()
         end
     end
     for i = numCols + 1, maxStrips do
-        if strips[i] then strips[i]:Hide() end
+        if strips[i] then
+            strips[i]._isFutureDimmed = false
+            strips[i]:Hide()
+        end
     end
     return used
+end
+
+function H.updateAreaFillHoverTint(plot, splitX, futureCol)
+    if not (plot and type(plot.fillStrips) == "table") then return end
+    local strips = plot.fillStrips
+    if splitX == nil then
+        for i = 1, #strips do
+            local strip = strips[i]
+            if strip and strip._isFutureDimmed and strip._baseGrad then
+                H.applyCachedGradient(strip, strip._baseGrad)
+                strip._isFutureDimmed = false
+            end
+        end
+        return
+    end
+    local areaAlpha = (plot._lastAreaAlpha or 0.22) * 0.45
+    local fr = (futureCol and futureCol[1]) or 0.5
+    local fg = (futureCol and futureCol[2]) or 0.54
+    local fb = (futureCol and futureCol[3]) or 0.62
+    local futKey = format("%.3f:%.3f:%.3f:%.3f", fr, fg, fb, areaAlpha)
+    if plot._futGradKey ~= futKey or not plot._futPosGrad or not plot._futNegGrad then
+        plot._futGradKey = futKey
+        plot._futPosGrad = H.buildGradientPair(futureCol, areaAlpha, false)
+        plot._futNegGrad = H.buildGradientPair(futureCol, areaAlpha, true)
+    end
+    local futPos = plot._futPosGrad
+    local futNeg = plot._futNegGrad
+    for i = 1, #strips do
+        local strip = strips[i]
+        if strip and H.shown(strip) and strip._baseGrad then
+            local wantFut = (strip._midX ~= nil and strip._midX > splitX)
+            if wantFut ~= (strip._isFutureDimmed == true) then
+                if wantFut then
+                    H.applyCachedGradient(strip, strip._isPos and futPos or futNeg)
+                else
+                    H.applyCachedGradient(strip, strip._baseGrad)
+                end
+                strip._isFutureDimmed = wantFut
+            end
+        end
+    end
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -1364,7 +1456,7 @@ function Builders.chartCard(view)
                 end
                 local cut = (view._snapshot.applyAHCut ~= false)
                 local tf = view._snapshot.timeframe or st.timeframe or "7d"
-                local valS = mod.BuildPortfolioValueSeries(openRows, tf, view._econ, spec.key, cut)
+                local valS = mod.BuildPortfolioValueSeries(openRows, tf, view._econ, spec.key, cut, view._snapshot.now)
                 view._snapshot.chart = view._snapshot.chart or {}
                 view._snapshot.chart.valueSeries = valS
                 view._snapshot.chart.valueScope = valS.valueScope
@@ -2394,7 +2486,10 @@ function Builders.pickerModal(view)
                         if (a.qty or 0) ~= (b.qty or 0) then
                             return (a.qty or 0) > (b.qty or 0)
                         end
-                        return tostring(a.name or "") < tostring(b.name or "")
+                        local na, nb = string.lower(tostring(a.name or "")), string.lower(tostring(b.name or ""))
+                        if na ~= nb then return na < nb end
+                        if (a.itemID or 0) ~= (b.itemID or 0) then return (a.itemID or 0) < (b.itemID or 0) end
+                        return tostring(a.key or "") < tostring(b.key or "")
                     end)
                 end
             end
@@ -2748,9 +2843,7 @@ function Render.showChartHover(view, pt, px, py, col)
             end
         end
         if plot._lastSmoothPts then
-            H.paintSmoothAreaFill(plot.fillStrips, C.MAX_AREA_STRIPS, plot, plot._lastSmoothPts, pw, ph,
-                plot._lastThresholdY or 0, plot._lastPosCol, plot._lastNegCol, plot._lastAreaAlpha or 0.22,
-                true, px, futureCol)
+            H.updateAreaFillHoverTint(plot, px, futureCol)
         end
     end
 
@@ -2833,11 +2926,8 @@ function Render.hideChartHover(view)
             setHoverSegColor(seg, sc[1], sc[2], sc[3], seg._baseAlpha or 0.98)
         end
     end
-    if plot._lastRenderMode == "return" and plot._lastSmoothPts then
-        local pw = max(120, (plot.GetWidth and plot:GetWidth()) or 400)
-        local ph = max(20, (plot.GetHeight and plot:GetHeight()) or 180)
-        H.paintSmoothAreaFill(plot.fillStrips, C.MAX_AREA_STRIPS, plot, plot._lastSmoothPts, pw, ph,
-            plot._lastThresholdY or 0, plot._lastPosCol, plot._lastNegCol, plot._lastAreaAlpha or 0.22, true)
+    if plot._lastRenderMode == "return" then
+        H.updateAreaFillHoverTint(plot, nil, nil)
     end
     H.hideTooltip()
 end
@@ -2986,6 +3076,46 @@ function Render.paintChart(view)
     local st = M and M.GetStore(view._econ) or { chartMode = "return", timeframe = "7d", valueScope = "total" }
     local isRet = (st.chartMode ~= "value")
     local isLight = (pal.mode == "light")
+    if isRet and not chart.returnSeries and M and type(M.BuildReturnSeries) == "function" then
+        local openRows = snap.openRows
+        if type(openRows) ~= "table" then
+            openRows = {}
+            for _, r in ipairs(snap.rows or {}) do
+                if r.isOpen then openRows[#openRows + 1] = r end
+            end
+        end
+        local cut = (snap.applyAHCut ~= false)
+        local tf = snap.timeframe or st.timeframe or "7d"
+        local retSBuilt = M.BuildReturnSeries(openRows, tf, view._econ, cut, snap.now)
+        chart.returnSeries = retSBuilt
+        chart.returnBasisMode = retSBuilt.returnBasisMode
+        chart.headlineReturnPct = retSBuilt.headlineReturnPct
+        chart.headlineProfitCopper = retSBuilt.headlineProfitCopper
+        chart.minRet = retSBuilt.minRet
+        chart.maxRet = retSBuilt.maxRet
+        chart.maxAbsBarRet = retSBuilt.maxAbsBarRet
+        if retSBuilt.hasHistory then chart.hasHistory = true end
+    elseif (not isRet) and not chart.valueSeries and M and type(M.BuildPortfolioValueSeries) == "function" then
+        local openRows = snap.openRows
+        if type(openRows) ~= "table" then
+            openRows = {}
+            for _, r in ipairs(snap.rows or {}) do
+                if r.isOpen then openRows[#openRows + 1] = r end
+            end
+        end
+        local cut = (snap.applyAHCut ~= false)
+        local tf = snap.timeframe or st.timeframe or "7d"
+        local scope = snap.valueScope or st.valueScope or "total"
+        local valSBuilt = M.BuildPortfolioValueSeries(openRows, tf, view._econ, scope, cut, snap.now)
+        chart.valueSeries = valSBuilt
+        chart.valueScope = valSBuilt.valueScope
+        chart.headlineValue = valSBuilt.headlineValue
+        chart.headlineValueDelta = valSBuilt.headlineValueDelta
+        chart.headlineValuePct = valSBuilt.headlineValuePct
+        chart.minVal = valSBuilt.minVal
+        chart.maxVal = valSBuilt.maxVal
+        if valSBuilt.hasHistory then chart.hasHistory = true end
+    end
     local retS = chart.returnSeries or chart
     local valS = chart.valueSeries or chart
     local activeS = isRet and retS or valS
@@ -4283,13 +4413,6 @@ function SP.CloseModals()
     if view.pickerModal and view.pickerModal.Hide then view.pickerModal:Hide() end
     if view.gakModal and view.gakModal.Hide then view.gakModal:Hide() end
     H.hideTooltip()
-end
-
-function SP.OpenPicker()
-    local view = SP._view
-    if view and view._openPicker then
-        view._openPicker()
-    end
 end
 
 function SP.Invalidate()

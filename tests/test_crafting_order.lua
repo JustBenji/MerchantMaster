@@ -1372,4 +1372,35 @@ _G.IsShiftKeyDown = oldShift
 app.searchAH = oldSearch
 C_Timer.After = oldAfter
 
+-- Wave 1: BuildWritTurnInShoppingList BeginEval/EndEval pcall cleanup on error
+do
+	local savedBuildShop = ns.BuildShoppingListRows
+	ns.BuildShoppingListRows = function()
+		error("injected writ turn-in boom")
+	end
+	local someWrit = ns.WRITS and ns.WRITS[1]
+	check(someWrit and someWrit.itemID, "Have writ for BuildWritTurnInShoppingList pcall test")
+	local okErr, errMsg = pcall(ns.BuildWritTurnInShoppingList, {
+		{
+			writ = someWrit,
+			writID = someWrit.itemID,
+			writName = someWrit.name,
+			reqItemID = someWrit.requiredItemID,
+			reqQty = someWrit.qty or 1,
+			rep = someWrit.rep or 75,
+			prof = someWrit.prof,
+			zone = "Wetlands",
+			mode = "Buy",
+			totalPrice = 1000,
+			pricePerRep = 14,
+			pouchRefund = 3536,
+		},
+	}, { [someWrit.itemID] = 1 }, {})
+	ns.BuildShoppingListRows = savedBuildShop
+	check(okErr == false and tostring(errMsg):find("injected writ turn-in boom", 1, true) ~= nil,
+		"BuildWritTurnInShoppingList propagates injected error")
+	check(ns._evalCache == nil,
+		"BuildWritTurnInShoppingList cleans up BeginEval/EndEval (ns._evalCache == nil) on error")
+end
+
 print("PASS: Crafting Order suite (" .. n .. " assertions, 0 failures)")

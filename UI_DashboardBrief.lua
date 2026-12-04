@@ -176,6 +176,25 @@ local function formatCopper(copper, signed, sectionKey, marketDir)
 end
 Brief.FormatCopper = formatCopper
 
+local gradColA, gradColB, gradColorFactory
+local function getGradientColors(r1, g1, b1, a1, r2, g2, b2, a2)
+    local cc = _G.CreateColor
+    if not cc then return nil, nil end
+    if gradColorFactory == cc and gradColA and gradColA.SetRGBA and gradColB and gradColB.SetRGBA then
+        gradColA:SetRGBA(r1, g1, b1, a1)
+        gradColB:SetRGBA(r2, g2, b2, a2)
+        return gradColA, gradColB
+    end
+    local c1 = cc(r1, g1, b1, a1)
+    local c2 = cc(r2, g2, b2, a2)
+    if c1 and c1.SetRGBA and c2 and c2.SetRGBA then
+        gradColorFactory = cc
+        gradColA = c1
+        gradColB = c2
+    end
+    return c1, c2
+end
+
 local function applyHorizontalGradient(tex, leftCol, rightCol, fallbackCol)
     if not tex then return false end
     local lr, lg, lb, la = leftCol[1] or 1, leftCol[2] or 1, leftCol[3] or 1, (leftCol[4] ~= nil) and leftCol[4] or 1
@@ -183,9 +202,8 @@ local function applyHorizontalGradient(tex, leftCol, rightCol, fallbackCol)
     if tex.SetGradient and _G.CreateColor then
         tex:SetColorTexture(1, 1, 1, 1)
         if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
-        local ok = pcall(tex.SetGradient, tex, "HORIZONTAL",
-            _G.CreateColor(lr, lg, lb, la),
-            _G.CreateColor(rr, rg, rb, ra))
+        local c1, c2 = getGradientColors(lr, lg, lb, la, rr, rg, rb, ra)
+        local ok = c1 and c2 and pcall(tex.SetGradient, tex, "HORIZONTAL", c1, c2)
         if ok then return true end
     elseif tex.SetGradientAlpha then
         tex:SetColorTexture(1, 1, 1, 1)
@@ -1386,7 +1404,7 @@ local function gatherCandidateRecipes(summary)
 
     -- 4. Cold-start fallback ("Suggested")
     if #candidates < 3 then
-        local topCrafts = ns.app and ns.app.lastDashboardInsights and ns.app.lastDashboardInsights.topCrafts
+        local topCrafts = ns.app and ns.app.lastDashInsights and ns.app.lastDashInsights.topCrafts
         if type(topCrafts) == "table" then
             for _, row in ipairs(topCrafts) do
                 if #candidates >= 25 then break end
@@ -1588,12 +1606,22 @@ local function createCardFrame(parent, borderKey)
 
     function frame:PaintCard(pal)
         pal = pal or getPalette()
-        if self._surface and self._surface.UpdateTheme then
-            self._surface:UpdateTheme("cardBg", borderKey or false)
+        local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
+        if self._surface then
+            if self._surface.UpdateTheme then
+                self._surface:UpdateTheme("cardBg", borderKey or false)
+            end
+            if self._surface.SetShown then
+                self._surface:SetShown(not custom)
+            elseif custom and self._surface.Hide then
+                self._surface:Hide()
+            elseif not custom and self._surface.Show then
+                self._surface:Show()
+            end
         elseif self._fallbackBg then
             self._fallbackBg:SetColorTexture(pal.cardBg[1], pal.cardBg[2], pal.cardBg[3], pal.cardBg[4] or 0.94)
+            if self._fallbackBg.SetShown then self._fallbackBg:SetShown(not custom) end
         end
-        local custom = T and T.IsCustomSkin and T.IsCustomSkin()
         if custom and pal.frameBorder and T.GetSkinAsset and T.GetSkin then
             local tex = T.GetSkinAsset(T.GetSkin(), "surface")
             if tex then
@@ -1833,12 +1861,61 @@ local function createBadgeFallback(parent, text, variant, opts)
     local lbl = makeFS(f, (opts and opts.fontSize) or 10, "semibold", "CENTER")
     lbl:SetAllPoints()
     lbl:SetText(text or "")
-    local pill = { frame = f, label = lbl }
-    function pill:SetVariant(_, newText)
+    local pill = { frame = f, label = lbl, variant = variant or "neutral" }
+    function pill:SetVariant(newVar, newText)
+        if newVar then self.variant = newVar end
         if newText ~= nil then lbl:SetText(tostring(newText)) end
+        local pal = getPalette()
+        setTextColor(lbl, pal.textSecondary)
         f:SetWidth(max(36, #(lbl:GetText() or "") * 6 + 12))
     end
     return pill
+end
+
+local function attachTooltip(ctrl, titleOrFn, bodyOrFn, anchor)
+    if not ctrl then return end
+    if ctrl.EnableMouse then ctrl:EnableMouse(true) end
+    local function onEnter(self)
+        if not _G.GameTooltip then return end
+        local title = (type(titleOrFn) == "function") and titleOrFn(self) or titleOrFn
+        if not title or title == "" then return end
+        local body = (type(bodyOrFn) == "function") and bodyOrFn(self) or bodyOrFn
+        _G.GameTooltip:SetOwner(self, anchor or "ANCHOR_BOTTOM")
+        _G.GameTooltip:ClearLines()
+        _G.GameTooltip:AddLine(tostring(title), 1, 0.82, 0.2)
+        if type(body) == "table" then
+            for i = 1, #body do
+                local line = body[i]
+                if type(line) == "table" then
+                    _G.GameTooltip:AddDoubleLine(tostring(line[1] or ""), tostring(line[2] or ""), 0.78, 0.82, 0.88, 1, 1, 1)
+                elseif line ~= nil and line ~= "" then
+                    _G.GameTooltip:AddLine(tostring(line), 0.85, 0.88, 0.92, true)
+                end
+            end
+        elseif body and body ~= "" then
+            _G.GameTooltip:AddLine(tostring(body), 0.85, 0.88, 0.92, true)
+        end
+        liftTooltip()
+        _G.GameTooltip:Show()
+    end
+    local function onLeave()
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
+    end
+    if ctrl.HookScript then
+        ctrl:HookScript("OnEnter", onEnter)
+        ctrl:HookScript("OnLeave", onLeave)
+    elseif ctrl.SetScript then
+        local prevEnter = ctrl.GetScript and ctrl:GetScript("OnEnter")
+        local prevLeave = ctrl.GetScript and ctrl:GetScript("OnLeave")
+        ctrl:SetScript("OnEnter", function(self, ...)
+            if prevEnter then prevEnter(self, ...) end
+            onEnter(self)
+        end)
+        ctrl:SetScript("OnLeave", function(self, ...)
+            if prevLeave then prevLeave(self, ...) end
+            onLeave()
+        end)
+    end
 end
 
 local function createBentoPanel(parent, titleText)
@@ -2121,6 +2198,11 @@ function Brief.Create(parent, opts)
     })
     modeSeg.frame:SetPoint("RIGHT", banner, "RIGHT", -2, 0)
     view.modeSeg = modeSeg
+    if type(modeSeg.buttons) == "table" then
+        attachTooltip(modeSeg.buttons.bloomberg, "GoblinTV Mode", "Multi-pane broadcast market terminal with live stage charts and ticker rail.")
+        attachTooltip(modeSeg.buttons.brief, "Morning Brief Mode", "Executive summary of AH profit, wealth breakdown, and reagent price drops.")
+        attachTooltip(modeSeg.buttons.classic, "Market Pulse Mode", "Classic Market Pulse overview with top crafts and outliers.")
+    end
 
     local rangeSeg = createSegmentedFallback(banner, {
         { key = "24h", label = "24h", width = 36 },
@@ -2147,6 +2229,11 @@ function Brief.Create(parent, opts)
     })
     rangeSeg.frame:SetPoint("RIGHT", modeSeg.frame, "LEFT", -8, 0)
     view.rangeSeg = rangeSeg
+    if type(rangeSeg.buttons) == "table" then
+        for rk, btn in pairs(rangeSeg.buttons) do
+            attachTooltip(btn, "Time Range (" .. tostring(rk):upper() .. ")", "Filter AH profit chart, best item KPI, and sales summary to this window.")
+        end
+    end
 
     local function fitBannerHeader()
         local w = safeNum(state.width, safeNum(banner and banner.GetWidth and banner:GetWidth(), 1036)) or 1036
@@ -2179,6 +2266,46 @@ function Brief.Create(parent, opts)
     kpiYesterday.titleFs:SetText("YESTERDAY'S PROFIT (AH)")
     kpiWealth.titleFs:SetText("TOTAL WEALTH")
     kpiBest.titleFs:SetText("BEST AH ITEM (7D)")
+
+    attachTooltip(kpiToday, "Today's AH Profit", function()
+        local sum = state.summary
+        if not sum then return "Tracks net AH sales profit recorded today." end
+        return {
+            { "Net AH Profit", formatCopper(sum.todayProfit or 0, true) },
+            { "AH Sales Today", tostring(sum.todaySalesCount or 0) },
+            "Includes AH sales only (excludes vendor, trade, and COD).",
+        }
+    end)
+    attachTooltip(kpiYesterday, "Yesterday's AH Profit", function()
+        local sum = state.summary
+        if not sum then return "Completed AH profit from yesterday vs 7-day average." end
+        local lines = {
+            { "Yesterday Profit", formatCopper(sum.yesterdayProfit or 0, true) },
+        }
+        if sum.yesterdayDeltaPct ~= nil then
+            lines[#lines + 1] = { "7d Completed Avg", formatCopper(sum.avg7dCompleted or 0, false) }
+            lines[#lines + 1] = { "Delta vs 7d Avg", format("%+.1f%%", sum.yesterdayDeltaPct) }
+        else
+            lines[#lines + 1] = "No 7-day completed baseline yet."
+        end
+        return lines
+    end)
+    attachTooltip(kpiWealth, "Total Wealth Breakdown", function()
+        local port = state.portfolio or {}
+        local ws = state.wealthSeries or {}
+        local tot = ws.latestTotal or port.latestTotal or 0
+        local g = safeNum(port.latestGold, 0) or 0
+        local it = safeNum(port.latestItems, 0) or 0
+        local li = safeNum(port.latestListed, 0) or 0
+        if g == 0 and it == 0 and li == 0 and tot > 0 then g = tot end
+        return {
+            { "Total Wealth", formatCopper(tot, false) },
+            { "Liquid Gold", formatCopper(g, false) },
+            { "Inventory Value", formatCopper(it, false) },
+            { "Listed on AH", formatCopper(li, false) },
+            { "24h Change", formatCopper(ws.change24h or 0, true) },
+        }
+    end)
 
     -- Clickable KPI 4 -> Deep Analysis for #1 item
     local bestClickBtn = CreateFrame("Button", nil, kpiBest)
@@ -2333,6 +2460,10 @@ function Brief.Create(parent, opts)
         wealthToggle.frame:SetFrameLevel(wealthChart:GetFrameLevel() + 4)
     end
     view.wealthToggle = wealthToggle
+    if type(wealthToggle.buttons) == "table" then
+        attachTooltip(wealthToggle.buttons.hourly, "Hourly Wealth Curve", "Display rolling 24-hour wealth points from hourly snapshots or ledger deltas.", "ANCHOR_TOP")
+        attachTooltip(wealthToggle.buttons.daily, "Daily Wealth Curve", "Display end-of-day wealth snapshots across the selected time range.", "ANCHOR_TOP")
+    end
 
     local function anchorWealthChartHeader()
         if not (wealthChart and wealthChart.summary and wealthToggle and wealthToggle.frame) then return end
@@ -3061,6 +3192,7 @@ function Brief.Create(parent, opts)
         local pal = getPalette()
         applyFont(greetingFs, 15, "semibold")
         setTextColor(greetingFs, pal.text)
+        if metaPill and metaPill.SetVariant then metaPill:SetVariant(metaPill.variant or "neutral") end
         if modeSeg and modeSeg.UpdateTheme then modeSeg:UpdateTheme() end
         if rangeSeg and rangeSeg.UpdateTheme then rangeSeg:UpdateTheme() end
         if wealthToggle and wealthToggle.UpdateTheme then wealthToggle:UpdateTheme() end
@@ -3078,10 +3210,25 @@ function Brief.Create(parent, opts)
         paintBestRows()
     end
 
+    local function syncSavedRange()
+        local savedR = db().dashboardBriefRange
+        if RANGE_DAYS[savedR] and savedR ~= state.rangeKey then
+            state.rangeKey = savedR
+            if savedR == "24h" then
+                state.wealthMode = "hourly"
+            elseif state.wealthMode ~= "daily" then
+                state.wealthMode = "auto"
+            end
+            if rangeSeg and rangeSeg.SetActive then rangeSeg:SetActive(savedR, true) end
+            state.lastRenderSig = nil
+        end
+    end
+
     -----------------------------------------------------------------------------------------------
     -- Full Data Refresh
     -----------------------------------------------------------------------------------------------
     function view:Refresh(force, nowOverride)
+        syncSavedRange()
         if force then
             state.lastRenderSig = nil
             Brief.InvalidateCache()
@@ -3096,6 +3243,7 @@ function Brief.Create(parent, opts)
         local storeVer = (Store and Store.version) or 0
         local ahVer = (Store and Store.ahSalesVersion) or 0
         local accVer = (Store and Store.accountingVersion) or 0
+        local wlVer = (ns.Watchlist and type(ns.Watchlist.GetVersion) == "function" and ns.Watchlist.GetVersion()) or 0
         local gold = (_G.GetMoney and safeNum(_G.GetMoney(), 0)) or 0
         local dbRef = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or nil
         local themeMode = (T and type(T.GetMode) == "function" and tostring(T.GetMode()))
@@ -3111,13 +3259,14 @@ function Brief.Create(parent, opts)
             tostring(storeVer),
             tostring(ahVer),
             tostring(accVer),
+            tostring(wlVer),
             tostring(gold),
             tostring(state.rangeKey),
             tostring(state.wealthMode),
             tostring(state.mode),
             tostring(state.width),
             tostring(state.height),
-            tostring(floor(now / 86400)),
+            tostring(floor(now / 3600)),
             themeKey,
             tostring(currencyRev),
         }, "|")
@@ -3288,11 +3437,13 @@ function Brief.Create(parent, opts)
     end
 
     view:HookScript("OnShow", function()
+        syncSavedRange()
         local curRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
         local curCurRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
-        if (state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev)
+        if state.lastRenderSig == nil
+            or (state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev)
             or (state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev) then
-            if state.lastPriceRev ~= curRev then Brief.InvalidateCache() end
+            if state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev then Brief.InvalidateCache() end
             state.lastRenderSig = nil
             view:Refresh(false, state.lastNowOverride)
         end
@@ -3335,14 +3486,15 @@ function Brief.Create(parent, opts)
     if T and type(T.OnCurrencyChanged) == "function" then
         T.OnCurrencyChanged(function()
             state.lastRenderSig = nil
-            if view:IsShown() then view:Refresh(false, state.lastNowOverride) end
+            if view:IsVisible() then view:Refresh(false, state.lastNowOverride) end
         end)
     end
 
     if ns.Watchlist and type(ns.Watchlist.RegisterListener) == "function" then
         ns.Watchlist.RegisterListener(function()
+            state.lastRenderSig = nil
             Brief.InvalidateCache()
-            if view:IsShown() then view:Refresh(false) end
+            if view:IsVisible() then view:Refresh(false) end
         end)
     end
 

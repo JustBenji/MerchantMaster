@@ -1696,8 +1696,10 @@ local function queueJunkSale()
             end
         end end
     end
-    queueVendorSell(0,1)
-    if #entries>0 then ws3.pendingVendorSell.entries=entries; ws3.pendingVendorSell.expected=expected end
+    if #entries>0 then
+        queueVendorSell(0,1)
+        ws3.pendingVendorSell.entries=entries; ws3.pendingVendorSell.expected=expected
+    end
 end
 local function repairMode() local v=_G.InRepairMode and _G.InRepairMode(); return not hasSecret(v) and v==true end
 local function useBag(bag,slot)
@@ -4786,14 +4788,48 @@ handlers.MAIL_SHOW=function()
     end
 end
 handlers.MAIL_SEND_INFO_UPDATE=function() snapshotCompose() end
+local bankSlotScanPending=false
+local function runBankSlotScan()
+    bankSlotScanPending=false
+    if not isBankOpen() then return end
+    if ns.Inventory then ns.Inventory.ScanBank(); ns.Inventory.ScanCurrentChar({ skipGear = true }) end
+    Capture._snapshotSignature=nil
+    dirtySnapshot()
+end
+local function scheduleBankSlotScan()
+    if not isBankOpen() then return end
+    if _G.C_Timer and _G.C_Timer.After then
+        if bankSlotScanPending then return end
+        bankSlotScanPending=true
+        _G.C_Timer.After(0.15,runBankSlotScan)
+    else
+        runBankSlotScan()
+    end
+end
+local guildBankSlotScanPending=false
+local function runGuildBankSlotScan()
+    guildBankSlotScanPending=false
+    snapshotGuildBank()
+end
+local function scheduleGuildBankSlotScan()
+    if _G.C_Timer and _G.C_Timer.After then
+        if guildBankSlotScanPending then return end
+        guildBankSlotScanPending=true
+        _G.C_Timer.After(0.15,runGuildBankSlotScan)
+    else
+        runGuildBankSlotScan()
+    end
+end
 handlers.BANKFRAME_OPENED=function()
     Capture._bankOpen=true
+    bankSlotScanPending=false
     if ns.Inventory then ns.Inventory.ScanBank(); ns.Inventory.ScanCurrentChar({ skipGear = true }) end
     Capture._snapshotSignature=nil
     dirtySnapshot()
 end
 handlers.BANKFRAME_CLOSED=function()
     Capture._bankOpen=false
+    bankSlotScanPending=false
     if ns.Inventory then
         ns.Inventory.ScanCurrentChar({ skipGear = true })
     end
@@ -4801,18 +4837,15 @@ handlers.BANKFRAME_CLOSED=function()
     dirtySnapshot()
 end
 handlers.PLAYERBANKSLOTS_CHANGED=function()
-    if not isBankOpen() then return end
-    if ns.Inventory then ns.Inventory.ScanBank(); ns.Inventory.ScanCurrentChar({ skipGear = true }) end
-    Capture._snapshotSignature=nil
-    dirtySnapshot()
+    scheduleBankSlotScan()
 end
 handlers.PLAYERREAGENTBANKSLOTS_CHANGED=handlers.PLAYERBANKSLOTS_CHANGED
 handlers.REAGENTBANK_PURCHASED=handlers.PLAYERBANKSLOTS_CHANGED
 handlers.PLAYERBANKBAGSLOTS_CHANGED=handlers.PLAYERBANKSLOTS_CHANGED
-handlers.GUILDBANKFRAME_OPENED=function() snapshotGuildBank() end
-handlers.GUILDBANKBAGSLOTS_CHANGED=function() snapshotGuildBank() end
-handlers.GUILDBANK_UPDATE_MONEY=function() snapshotGuildBank() end
-handlers.GUILDBANKFRAME_CLOSED=function() snapshotGuildBank({ preserveEmpty = true }) end
+handlers.GUILDBANKFRAME_OPENED=function() guildBankSlotScanPending=false; snapshotGuildBank() end
+handlers.GUILDBANKBAGSLOTS_CHANGED=function() scheduleGuildBankSlotScan() end
+handlers.GUILDBANK_UPDATE_MONEY=function() scheduleGuildBankSlotScan() end
+handlers.GUILDBANKFRAME_CLOSED=function() guildBankSlotScanPending=false; snapshotGuildBank({ preserveEmpty = true }) end
 handlers.PLAYER_EQUIPMENT_CHANGED=function()
     if ns.Inventory and ns.Inventory.ScanCurrentChar then ns.Inventory.ScanCurrentChar() end
     Capture._snapshotSignature=nil

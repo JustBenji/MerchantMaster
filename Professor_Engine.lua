@@ -469,6 +469,7 @@ ns.GetProfessorDB = MP.GetDB
 
 local math_min, math_max, math_floor, math_ceil = math.min, math.max, math.floor, math.ceil
 local liveThresholdsRev = 0
+local solveCacheRev = 0
 local ITEM_ID_BY_NAME = {}
 for id, info in pairs(MP.ITEM_INFO or {}) do
 	if info and info.name and info.name ~= "" and not ITEM_ID_BY_NAME[info.name] then
@@ -497,6 +498,10 @@ end
 
 function MP.GetLiveThresholdsRev()
 	return liveThresholdsRev
+end
+
+function MP.GetSolveCacheRev()
+	return solveCacheRev
 end
 
 local function isItemBoP(itemID)
@@ -1122,16 +1127,21 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Recipe Economics: Reagent Cost, Same-Prof Sub-Crafting, One-Time Unlock & Market Hotness Resale
 
-local function getBestFavorUnitPrice(mns, perfYieldMult)
-	if not (mns and mns.EvaluateCrates) then return 0 end
-	local rows = mns.EvaluateCrates({ mode = "cheapest" })
-	local best
-	for _, r in ipairs(rows or {}) do
-		if r.pricePerToken and r.pricePerToken > 0 and (not best or r.pricePerToken < best) then
-			best = r.pricePerToken
-		end
-	end
-	return best and math_max(1, math_floor(best / (perfYieldMult or 1) + 0.5)) or 0
+local function getBestFavorUnitPrice(mns, _perfYieldMult)
+	if not (mns and type(mns.BuildCrateRows) == "function") then return 0 end
+	local mmdb = (type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
+	local crateMode = (mmdb and mmdb.crateMode) or "cheapest"
+	local ok, _, best = pcall(mns.BuildCrateRows, {
+		minimalBest = true,
+		bestOnly = true,
+		crateMode = crateMode,
+		subCraftMode = mmdb and mmdb.subCraftMode or nil,
+		subCraftOverrides = mmdb and mmdb.subCraftOverrides or nil,
+	})
+	if not ok or type(best) ~= "table" then return 0 end
+	local p = tonumber(best.pricePerToken)
+	if not p or p ~= p or p <= 0 or p >= math.huge then return 0 end
+	return math_floor(p + 0.5)
 end
 
 local function getPlayerFactionCode()
@@ -1197,7 +1207,7 @@ local function findBestSameProfSubEv(rgID, maxSkillAtStep, ctx, visited)
 			local subReq = MP.GetEffectiveRecipeReqs(subRec, ctx.db, ctx.profKey)
 			if subReq <= maxSkillAtStep then
 				ctx.subEvCache = ctx.subEvCache or {}
-				local cacheKey = tostring(subRec.s) .. "@" .. tostring(maxSkillAtStep)
+				local cacheKey = subRec.s or subRec
 				local subEv = ctx.subEvCache[cacheKey]
 				if subEv == nil then
 					subEv = MP.EvaluateRecipeForSolver(subRec, ctx, nextVisited) or false
@@ -1371,8 +1381,13 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 			unlockLabel = "AH Scroll"
 		elseif rec.src == "camp" then
 			baseUnlockCost = 0
-			favorUnlockCopper = (favorTokens and favorTokens > 0 and (ctx.favorUnitPrice or 0) > 0)
-				and math_floor(favorTokens * ctx.favorUnitPrice + 0.5) or 0
+			local favorUnit = ctx.favorUnitPrice
+			if favorUnit == nil then
+				favorUnit = getBestFavorUnitPrice(mns, legacy and legacy.favorYieldMult)
+				ctx.favorUnitPrice = favorUnit
+			end
+			favorUnlockCopper = (favorTokens and favorTokens > 0 and favorUnit > 0)
+				and math_floor(favorTokens * favorUnit + 0.5) or 0
 			unlockLabel = sourceDisplay
 		elseif rec.src == "quest" then
 			baseUnlockCost = 0
@@ -1907,8 +1922,8 @@ local function buildSolverContext(profKey, opts)
 		subCraftOverrides = sharedSubOverrides or {},
 		trainerCosts = db.trainerCosts or {},
 		playerFaction = getPlayerFactionCode(),
-		favorUnitPrice = getBestFavorUnitPrice(mns, legacy.favorYieldMult),
-		standingID = repState and repState.standingID or 4,
+		favorUnitPrice = nil,
+		standingID = repState and (repState.standing or repState.standingID) or 4,
 		onlyUnlockedCamp = (opts.onlyUnlockedCamp == true),
 		allowCooldowns = (opts.allowCooldowns == true),
 		ignoreLearnedSpells = ignoreLearnedSpells,
@@ -3348,6 +3363,7 @@ end
 local solvePathCache = {}
 function MP.InvalidateSolveCache()
 	solvePathCache = {}
+	solveCacheRev = solveCacheRev + 1
 end
 
 -----------------------------------------------------------------------------------------------
@@ -5081,6 +5097,32 @@ local function serializeOverrides(tbl)
 	return table.concat(parts, ",")
 end
 
+local function serializeRewards(tbl)
+	if type(tbl) ~= "table" then return "" end
+	local tiers = {}
+	for tier in pairs(tbl) do tiers[#tiers + 1] = tier end
+	if #tiers == 0 then return "" end
+	table.sort(tiers, function(a, b) return tostring(a) < tostring(b) end)
+	local parts = {}
+	for i = 1, #tiers do
+		local tier = tiers[i]
+		local qmap = tbl[tier]
+		if type(qmap) == "table" then
+			local qs = {}
+			for q in pairs(qmap) do qs[#qs + 1] = q end
+			table.sort(qs, function(a, b) return tostring(a) < tostring(b) end)
+			for j = 1, #qs do
+				local q = qs[j]
+				local row = qmap[q]
+				if type(row) == "table" then
+					parts[#parts + 1] = tostring(tier) .. ":" .. tostring(q) .. "=" .. tostring(row.tokens or "") .. "/" .. tostring(row.copper or "")
+				end
+			end
+		end
+	end
+	return table.concat(parts, ",")
+end
+
 function MP.SolveProfessionPath(profKey, opts)
 	opts = opts or {}
 	local profInfo = MP.PROFESSIONS[profKey]
@@ -5090,19 +5132,18 @@ function MP.SolveProfessionPath(profKey, opts)
 	local canCache = (not opts.forceRecompute)
 		and opts.ownedCounts == nil and opts.ownedCountsByID == nil
 		and opts.subCraftOverrides == nil
-		and opts.overtimeRank == nil and opts.legacyOverride == nil
+		and opts.legacyOverride == nil
 		and opts.overtimeOverride == nil and opts.goalMode == nil
 		and opts.recipeFilter == nil and opts.charLevel == nil
-		and opts.useFullRange == nil and opts.activeSpec == nil
+		and opts.activeSpec == nil
 		and opts.sellDays == nil and opts.subCraftMode == nil
 		and opts.knownRecipesOnly == nil and opts.applyAHCut == nil
 		and opts.smartFilterColdItems == nil
 		and opts.includeVendorSell == nil and opts.useOwned == nil
 		and opts.useDisenchantRecovery == nil and opts.playerKnowsEnchanting == nil
-		and opts.ignoreLearnedSpells == nil and opts.ignoreCharLevel == nil
 		and opts.onlyUnlockedCamp == nil and opts.allowCooldowns == nil
 		and opts.includeLockedForBrowse == nil
-	local cacheKey
+	local cacheKey, slotKey
 	if canCache then
 		local db = MP.GetDB()
 		local mmdb = (type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
@@ -5118,14 +5159,27 @@ function MP.SolveProfessionPath(profKey, opts)
 		local ownRev = (db.useOwned ~= false) and (appRef and appRef.ownershipRev or 0) or 0
 		local effCharLv = MP.GetEffectiveCharLevel(db, opts)
 		local effLegacy = MP.GetEffectiveLegacy(db)
+		local effOvertime = (opts.overtimeRank ~= nil)
+			and math_max(0, math_min(5, math_floor(tonumber(opts.overtimeRank) or 0)))
+			or effLegacy.overtime
+		local ignoreLearned = (opts.useFullRange == true) or (opts.ignoreLearnedSpells == true)
 		local sharedSubOv = (mmdb and mmdb.subCraftOverrides) or db.subCraftOverrides
 		local repState = mns.GetMerchantReputation and mns.GetMerchantReputation() or nil
+		local sharedKnownOnly = resolveBool(mmdb and mmdb.knownRecipesOnly, db.knownRecipesOnly == true)
+		local effRecipeFilter = sharedKnownOnly and "known_only" or (db.recipeFilter or "trainer_vendor")
+		local campRewardsKey = ""
+		if effRecipeFilter ~= "known_only" then
+			campRewardsKey = tostring(mmdb and mmdb.crateMode or "cheapest") .. "#" .. serializeRewards(mmdb and mmdb.rewards)
+		end
+		slotKey = tostring(effOvertime) .. ":" .. tostring(opts.useFullRange == true) .. ":" .. tostring(opts.ignoreLearnedSpells == true)
 		cacheKey = table.concat({
 			tostring(profKey), tostring(sSkill), tostring(tSkill),
 			tostring(cp and cp.rank or 0), tostring(cp and cp.maxRank or 0),
+			tostring(cp and cp.learned == true),
+			tostring(opts.useFullRange == true), tostring(opts.ignoreLearnedSpells == true),
 			tostring(db.charLevelMode or ""), tostring(effCharLv),
 			tostring(db.overtimeMode or ""),
-			tostring(effLegacy.overtime), tostring(effLegacy.bartering),
+			tostring(effOvertime), tostring(effLegacy.bartering),
 			tostring(effLegacy.masterChef), tostring(effLegacy.perfBonus),
 			tostring(db.goalMode or ""), tostring(db.recipeFilter or ""),
 			tostring(db.sellDays or 3), tostring(db.includeVendorSell ~= false),
@@ -5133,11 +5187,12 @@ function MP.SolveProfessionPath(profKey, opts)
 			tostring(liveProfs and liveProfs.enchanting ~= nil),
 			tostring(db.useOwned ~= false),
 			tostring(db.subCraftMode or ""), tostring(db.activeSpec or ""),
-			tostring(getPlayerActiveSpec(profKey, false) or ""),
+			tostring(getPlayerActiveSpec(profKey, ignoreLearned) or ""),
 			tostring(getPlayerFactionCode()),
-			tostring(repState and repState.standingID or 4),
+			tostring(repState and (repState.standing or repState.standingID) or 4),
+			campRewardsKey,
 			serializeOverrides(sharedSubOv),
-			tostring(resolveBool(mmdb and mmdb.knownRecipesOnly, db.knownRecipesOnly == true)),
+			tostring(sharedKnownOnly),
 			tostring(resolveBool(mmdb and mmdb.applyAHCut, db.applyAHCut ~= false)),
 			tostring(resolveBool(mmdb and mmdb.smartFilterColdItems, db.smartFilterColdItems ~= false)),
 			tostring(mmdb and mmdb.economy or "auto"),
@@ -5147,7 +5202,8 @@ function MP.SolveProfessionPath(profKey, opts)
 			tostring(pVer), tostring(solveRev), tostring(ownRev),
 			tostring(liveThresholdsRev),
 		}, "|")
-		local hit = solvePathCache[profKey]
+		local bucket = solvePathCache[profKey]
+		local hit = bucket and bucket[slotKey]
 		if hit and hit.key == cacheKey then
 			return hit.res
 		end
@@ -5168,8 +5224,13 @@ function MP.SolveProfessionPath(profKey, opts)
 		end
 	end
 	if not ok then error(res, 2) end
-	if canCache and cacheKey and res then
-		solvePathCache[profKey] = { key = cacheKey, res = res }
+	if canCache and cacheKey and slotKey and res then
+		local bucket = solvePathCache[profKey]
+		if not bucket then
+			bucket = {}
+			solvePathCache[profKey] = bucket
+		end
+		bucket[slotKey] = { key = cacheKey, res = res }
 	end
 	return res
 end

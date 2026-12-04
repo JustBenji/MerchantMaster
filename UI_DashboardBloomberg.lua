@@ -200,6 +200,25 @@ function H.formatAxisCopper(copper, signed)
     return format("%s%dc", pfx, ci)
 end
 
+local gradColA, gradColB, gradColorFactory
+local function getGradientColors(r1, g1, b1, a1, r2, g2, b2, a2)
+    local cc = _G.CreateColor
+    if not cc then return nil, nil end
+    if gradColorFactory == cc and gradColA and gradColA.SetRGBA and gradColB and gradColB.SetRGBA then
+        gradColA:SetRGBA(r1, g1, b1, a1)
+        gradColB:SetRGBA(r2, g2, b2, a2)
+        return gradColA, gradColB
+    end
+    local c1 = cc(r1, g1, b1, a1)
+    local c2 = cc(r2, g2, b2, a2)
+    if c1 and c1.SetRGBA and c2 and c2.SetRGBA then
+        gradColorFactory = cc
+        gradColA = c1
+        gradColB = c2
+    end
+    return c1, c2
+end
+
 function H.applyVerticalGradient(tex, botCol, topCol, fallbackCol)
     if not tex then return false end
     local br, bg, bb, ba = botCol[1] or 1, botCol[2] or 1, botCol[3] or 1, (botCol[4] ~= nil) and botCol[4] or 1
@@ -207,9 +226,8 @@ function H.applyVerticalGradient(tex, botCol, topCol, fallbackCol)
     if tex.SetGradient and _G.CreateColor then
         tex:SetColorTexture(1, 1, 1, 1)
         if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
-        local ok = pcall(tex.SetGradient, tex, "VERTICAL",
-            _G.CreateColor(br, bg, bb, ba),
-            _G.CreateColor(tr, tg, tb, ta))
+        local c1, c2 = getGradientColors(br, bg, bb, ba, tr, tg, tb, ta)
+        local ok = c1 and c2 and pcall(tex.SetGradient, tex, "VERTICAL", c1, c2)
         if ok then return true end
     elseif tex.SetGradientAlpha then
         tex:SetColorTexture(1, 1, 1, 1)
@@ -958,13 +976,23 @@ function H.createCard(parent, fillKey, borderKey, accentKey)
         pal = pal or H.getPalette()
         local isLight = (pal.mode == "light")
         local fillCol = pal[self._fillKey] or pal.cardBg
-        if self._surface and self._surface.UpdateTheme then
-            self._surface:UpdateTheme(self._fillKey, self._borderKey)
+        local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
+        if self._surface then
+            if self._surface.UpdateTheme then
+                self._surface:UpdateTheme(self._fillKey, self._borderKey)
+            end
+            if self._surface.SetShown then
+                self._surface:SetShown(not custom)
+            elseif custom and self._surface.Hide then
+                self._surface:Hide()
+            elseif not custom and self._surface.Show then
+                self._surface:Show()
+            end
         elseif self._fallbackBg and fillCol then
             self._fallbackBg:SetColorTexture(fillCol[1], fillCol[2], fillCol[3], fillCol[4] or 0.96)
+            if self._fallbackBg.SetShown then self._fallbackBg:SetShown(not custom) end
         end
 
-        local custom = T and T.IsCustomSkin and T.IsCustomSkin()
         if custom and pal.frameBorder and T.GetSkinAsset and T.GetSkin then
             local tex = T.GetSkinAsset(T.GetSkin(), "surface")
             if tex then
@@ -1412,6 +1440,11 @@ function Builders.buildBanner(ctx)
         end,
     })
     modeSeg.frame:SetPoint("RIGHT", banner, "RIGHT", -2, 0)
+    if type(modeSeg.buttons) == "table" then
+        H.attachTooltip(modeSeg.buttons.bloomberg, "GoblinTV Mode", "Multi-pane broadcast market terminal with live stage charts and ticker rail.")
+        H.attachTooltip(modeSeg.buttons.brief, "Morning Brief Mode", "Executive summary of AH profit, wealth breakdown, and reagent price drops.")
+        H.attachTooltip(modeSeg.buttons.classic, "Market Pulse Mode", "Classic Market Pulse overview with top crafts and outliers.")
+    end
 
     local rangeSeg = H.createSegmented(banner, {
         { key = "24h", label = "24h", width = 34 },
@@ -1432,6 +1465,11 @@ function Builders.buildBanner(ctx)
         end,
     })
     rangeSeg.frame:SetPoint("RIGHT", modeSeg.frame, "LEFT", -8, 0)
+    if type(rangeSeg.buttons) == "table" then
+        for rk, btn in pairs(rangeSeg.buttons) do
+            H.attachTooltip(btn, "Time Range (" .. tostring(rk):upper() .. ")", "Filter charts, price moves, and sales summary to this window.")
+        end
+    end
 
     ctx.banner = banner
     ctx.bloomBadge = bloomBadge
@@ -1570,15 +1608,11 @@ function Builders.buildStagePanel(ctx)
     volSep:SetHeight(1)
     volSep:Hide()
 
-    local volPool, fillPool, bodyPool, dotPool, hoverPool = {}, {}, {}, {}, {}
+    local volPool, bodyPool, dotPool, hoverPool = {}, {}, {}, {}
     for i = 1, C.MAX_STAGE_PTS do
         local vb = canvas:CreateTexture(nil, "ARTWORK", nil, 0)
         vb:Hide()
         volPool[i] = vb
-
-        local fs = canvas:CreateTexture(nil, "ARTWORK", nil, 1)
-        fs:Hide()
-        fillPool[i] = fs
 
         local bd = canvas:CreateTexture(nil, "ARTWORK", nil, 3)
         bd:Hide()
@@ -1687,7 +1721,7 @@ function Builders.buildStagePanel(ctx)
         canvas = canvas, plotWell = plotWell, volSep = volSep,
         legendFs = legendFs, volMaxFs = volMaxFs, refLabelFs = refLabelFs,
         emptyFs = emptyFs, hGrid = hGrid, yLabels = yLabels, xLabels = xLabels,
-        volPool = volPool, fillPool = fillPool, bodyPool = bodyPool, dotPool = dotPool,
+        volPool = volPool, bodyPool = bodyPool, dotPool = dotPool,
         hoverPool = hoverPool, refDots = refDots, zeroLine = zeroLine,
         crosshair = crosshair, crosshairEase = crosshairEase,
         areaPool = areaPool, wickPool = wickPool, glowPool = glowPool, linePool = linePool, line2Pool = line2Pool,
@@ -1713,10 +1747,10 @@ function Builders.buildNewsPanel(ctx)
     titleFs:SetText("MARKET HEADLINES")
 
     local filterDefs = {
-        { key = "all",   label = "All",   w = 34 },
-        { key = "costs", label = "Costs", w = 44 },
-        { key = "deals", label = "Deals", w = 44 },
-        { key = "sales", label = "Sales", w = 44 },
+        { key = "all",   label = "All",   w = 34, tipTitle = "All Headlines", tipBody = "Show all craft cost moves, reagent deals, and sales headlines." },
+        { key = "costs", label = "Costs", w = 44, tipTitle = "Craft Cost Headlines", tipBody = "Filter headlines to craft cost spikes and drops." },
+        { key = "deals", label = "Deals", w = 44, tipTitle = "Reagent Deal Headlines", tipBody = "Filter headlines to reagent price-drop alerts." },
+        { key = "sales", label = "Sales", w = 44, tipTitle = "Sales Headlines", tipBody = "Filter headlines to notable AH sales activity." },
     }
     local filterBtns = {}
     local rightAnchor = nil
@@ -1728,6 +1762,7 @@ function Builders.buildNewsPanel(ctx)
             Render.paintNewsFilters(ctx)
             Render.renderNews(ctx)
         end)
+        H.attachTooltip(b, def.tipTitle, def.tipBody)
         if not rightAnchor then
             b:SetPoint("RIGHT", hdr, "RIGHT", -8, 0)
         else
@@ -1904,10 +1939,6 @@ function Builders.buildSpotlightPanel(ctx)
                 spellID = st.spellID,
                 name = st.name,
             })
-            if ns.DashboardBloombergModel and ns.DashboardBloombergModel.InvalidateCache then
-                ns.DashboardBloombergModel.InvalidateCache()
-            end
-            ctx.view:Refresh(false)
         end
     end)
     starBtn:SetScript("OnEnter", function(self)
@@ -1995,6 +2026,7 @@ function Builders.buildSpotlightPanel(ctx)
     end)
     styleChip:SetPoint("TOPRIGHT", canvas, "TOPRIGHT", -2, 0)
     styleChip._active = true
+    H.attachTooltip(styleChip, "Toggle Chart Style", "Switch Spotlight and Broadcast Stage between Candlestick and Smooth Line charts.")
     legendFs:SetPoint("TOPRIGHT", styleChip, "TOPLEFT", -6, 0)
 
     local midGrid = canvas:CreateTexture(nil, "BACKGROUND", nil, 3)
@@ -2019,12 +2051,8 @@ function Builders.buildSpotlightPanel(ctx)
     emptyFs:SetText("Select a stock on the right rail")
     emptyFs:Hide()
 
-    local fillPool, bodyPool, dotPool = {}, {}, {}
+    local bodyPool, dotPool = {}, {}
     for i = 1, C.MAX_SPOT_SEGS + 1 do
-        local f = canvas:CreateTexture(nil, "ARTWORK", nil, 0)
-        f:Hide()
-        fillPool[i] = f
-
         local b = canvas:CreateTexture(nil, "ARTWORK", nil, 3)
         b:Hide()
         bodyPool[i] = b
@@ -2054,7 +2082,7 @@ function Builders.buildSpotlightPanel(ctx)
         stat1L = stat1L, stat1R = stat1R, stat2L = stat2L, stat2R = stat2R, statSep = statSep,
         canvas = canvas, plotWell = plotWell, legendFs = legendFs, styleChip = styleChip, midGrid = midGrid,
         hiFs = hiFs, loFs = loFs, xStartFs = xStartFs, xEndFs = xEndFs, emptyFs = emptyFs,
-        fillPool = fillPool, bodyPool = bodyPool, dotPool = dotPool,
+        bodyPool = bodyPool, dotPool = dotPool,
         baseDots = baseDots, areaPool = areaPool, wickPool = wickPool, glowPool = glowPool, linePool = linePool,
     }
     ctx.view.spotlightPanel = panel
@@ -2178,6 +2206,7 @@ function Builders.buildTimingPanel(ctx)
         end
     end)
     watchBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -8)
+    H.attachTooltip(watchBtn, "Open Watchlist", "Jump to the Watchlist tab to manage favorited crafts and items.")
 
     local line1 = H.makeFS(panel, 10, "semibold", "LEFT")
     line1:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -31)
@@ -2235,10 +2264,10 @@ function Builders.buildRailPanel(ctx)
     filterBar:SetHeight(24)
 
     local defs = {
-        { key = "all",       label = "All" },
-        { key = "watchlist", label = "Favs" },
-        { key = "crafts",    label = "Crafts" },
-        { key = "reagents",  label = "Mats" },
+        { key = "all",       label = "All",    tipTitle = "All Tracked Stocks", tipBody = "Show all watched items, active crafts, and traded goods." },
+        { key = "watchlist", label = "Favs",   tipTitle = "Watchlist Favorites", tipBody = "Show only items and recipes starred on your Watchlist." },
+        { key = "crafts",    label = "Crafts", tipTitle = "Tracked Crafts", tipBody = "Show craftable recipes with live margin and cost data." },
+        { key = "reagents",  label = "Mats",   tipTitle = "Tracked Reagents & Mats", tipBody = "Show standalone reagents and trade materials." },
     }
     local filterBtns = {}
     for idx, def in ipairs(defs) do
@@ -2251,6 +2280,7 @@ function Builders.buildRailPanel(ctx)
             if ctx.armRailTimer and ctx.state.autoRotate then ctx.armRailTimer() end
         end)
         b._filterKey = def.key
+        H.attachTooltip(b, def.tipTitle, def.tipBody)
         b:HookScript("OnEnter", function() ctx.state.railHovered = true end)
         b:HookScript("OnLeave", function() ctx.state.railHovered = false end)
         filterBtns[idx] = b
@@ -2526,7 +2556,6 @@ function Render.hideStagePools(s)
     if s.plotWell then s.plotWell:Hide() end
     if s.volSep then s.volSep:Hide() end
     for i = 1, #s.volPool do s.volPool[i]:Hide() end
-    for i = 1, #s.fillPool do s.fillPool[i]:Hide() end
     for i = 1, #s.bodyPool do s.bodyPool[i]:Hide() end
     for i = 1, #s.dotPool do s.dotPool[i]:Hide() end
     for i = 1, #s.wickPool do s.wickPool[i]:Hide() end
@@ -3179,7 +3208,6 @@ function Render.renderSpotlight(ctx)
 
     if sp.plotWell then sp.plotWell:Hide() end
     if sp.midGrid then sp.midGrid:Hide() end
-    for i = 1, #sp.fillPool do sp.fillPool[i]:Hide() end
     for i = 1, #sp.bodyPool do sp.bodyPool[i]:Hide() end
     for i = 1, #sp.dotPool do sp.dotPool[i]:Hide() end
     for i = 1, #sp.wickPool do sp.wickPool[i]:Hide() end
@@ -3979,6 +4007,7 @@ function Render.applyThemeView(ctx)
 
     H.applyFont(ctx.greetingFs, 14, "semibold")
     H.setTextColor(ctx.greetingFs, pal.text)
+    if ctx.metaPill and ctx.metaPill.SetVariant then ctx.metaPill:SetVariant(ctx.metaPill.variant or "neutral") end
     if ctx.modeSeg and ctx.modeSeg.UpdateTheme then ctx.modeSeg:UpdateTheme() end
     if ctx.rangeSeg and ctx.rangeSeg.UpdateTheme then ctx.rangeSeg:UpdateTheme() end
 
@@ -4256,17 +4285,25 @@ function UI.Create(parent, opts)
 
     local function getWatchlistSig()
         local WL = ns.Watchlist
-        if not (WL and type(WL.GetEntries) == "function") then return "0" end
+        if not WL then return "0" end
+        if type(WL.GetVersion) == "function" then
+            local ok, ver = pcall(WL.GetVersion)
+            if ok and ver ~= nil then return tostring(ver) end
+        end
+        if type(WL.GetEntries) ~= "function" then return "0" end
         local ok, entries = pcall(WL.GetEntries)
         if not (ok and type(entries) == "table") then return "0" end
-        local acc = 0
-        for i = 1, #entries do
-            local e = entries[i]
-            if type(e) == "table" then
-                acc = acc + ((H.safeNum(e.itemID, 0) or 0) * 3 + (H.safeNum(e.spellID, 0) or 0) * 7) * i
-            end
+        return tostring(#entries)
+    end
+
+    local function syncSavedRange()
+        local dbRef = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or nil
+        local savedR = dbRef and dbRef.dashboardBriefRange or nil
+        if C.RANGE_DAYS[savedR] and savedR ~= state.rangeKey then
+            state.rangeKey = savedR
+            if ctx.rangeSeg and ctx.rangeSeg.SetActive then ctx.rangeSeg:SetActive(savedR, true) end
+            state.lastRenderSig = nil
         end
-        return tostring(#entries) .. ":" .. tostring(acc)
     end
 
     function view:ApplyTheme()
@@ -4275,6 +4312,7 @@ function UI.Create(parent, opts)
     end
 
     function view:Refresh(force, nowOverride, refreshOpts)
+        syncSavedRange()
         state.lastNowOverride = nowOverride
         local Model = ns.DashboardBloombergModel
         if force then
@@ -4294,6 +4332,7 @@ function UI.Create(parent, opts)
         local ahVer = (Store and Store.ahSalesVersion) or 0
         local accVer = (Store and Store.accountingVersion) or 0
         local gold = (_G.GetMoney and H.safeNum(_G.GetMoney(), 0)) or 0
+        local wlSig = getWatchlistSig()
         local dbRef = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or nil
         local T = ns.Theme
         local themeMode = (T and type(T.GetMode) == "function" and tostring(T.GetMode()))
@@ -4303,28 +4342,33 @@ function UI.Create(parent, opts)
         local themeKey = themeMode .. ":" .. themeSkin
         local currencyRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
         local nowSecVal = (Store and type(Store.Now) == "function" and H.safeNum(Store.Now(), nil)) or (_G.time and _G.time()) or 0
-        local renderSig = table.concat({
-            tostring(econKey),
-            tostring(freshness),
-            tostring(priceRev),
-            tostring(storeVer),
-            tostring(ahVer),
-            tostring(accVer),
-            tostring(gold),
-            getWatchlistSig(),
-            tostring(state.rangeKey),
-            tostring(state.filterKey),
-            tostring(state.selectedKey),
-            tostring(state.pinnedKey),
-            tostring(state.chartStyle),
-            tostring(state.mode),
-            tostring(state.width),
-            tostring(state.height),
-            tostring(floor(nowSecVal / 86400)),
-            themeKey,
-            tostring(currencyRev),
-            tostring(type(ns.IsArcaneSalvagerActive) == "function" and ns.IsArcaneSalvagerActive() == true or false),
-        }, "|")
+        local hourBucket = tostring(floor(nowSecVal / 3600))
+        local salvageFlag = tostring(type(ns.IsArcaneSalvagerActive) == "function" and ns.IsArcaneSalvagerActive() == true or false)
+        local function buildRenderSig(selKey)
+            return table.concat({
+                tostring(econKey),
+                tostring(freshness),
+                tostring(priceRev),
+                tostring(storeVer),
+                tostring(ahVer),
+                tostring(accVer),
+                tostring(gold),
+                wlSig,
+                tostring(state.rangeKey),
+                tostring(state.filterKey),
+                tostring(selKey),
+                tostring(state.pinnedKey),
+                tostring(state.chartStyle),
+                tostring(state.mode),
+                tostring(state.width),
+                tostring(state.height),
+                hourBucket,
+                themeKey,
+                tostring(currencyRev),
+                salvageFlag,
+            }, "|")
+        end
+        local renderSig = buildRenderSig(state.selectedKey)
         if not force and nowOverride == nil and state.snap ~= nil and state.lastRenderSig == renderSig then
             if state.autoRotate and (not self.IsVisible or self:IsVisible()) then
                 armAutoTimer()
@@ -4348,13 +4392,13 @@ function UI.Create(parent, opts)
             if ok and type(res) == "table" then snap = res end
         end
         state.snap = snap or H.emptySnapshot(econKey, state.rangeKey, state.filterKey, freshness)
-        state.lastPriceRev = priceRev
-        state.lastCurrencyRev = currencyRev
-        state.lastRenderSig = (nowOverride == nil) and renderSig or nil
-
         local sel = H.findStock(state.snap, state.selectedKey)
         state.selectedStock = sel
         state.selectedKey = sel and sel.key or nil
+
+        state.lastPriceRev = priceRev
+        state.lastCurrencyRev = currencyRev
+        state.lastRenderSig = (nowOverride == nil) and buildRenderSig(state.selectedKey) or nil
 
         Render.renderStage(ctx)
         Render.renderTickerStrip(ctx)
@@ -4516,11 +4560,13 @@ function UI.Create(parent, opts)
     end
 
     view:HookScript("OnShow", function()
+        syncSavedRange()
         local curRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
         local curCurRev = (ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" and ns.Theme.GetCurrencyRevision()) or 0
-        if (state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev)
+        if state.lastRenderSig == nil
+            or (state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev)
             or (state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev) then
-            if state.lastPriceRev ~= curRev then view:Invalidate() else state.lastRenderSig = nil end
+            if state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev then view:Invalidate() else state.lastRenderSig = nil end
             view:Refresh(false, state.lastNowOverride)
         end
         if state.autoRotate then
@@ -4546,14 +4592,14 @@ function UI.Create(parent, opts)
     if T and type(T.OnCurrencyChanged) == "function" then
         T.OnCurrencyChanged(function()
             state.lastRenderSig = nil
-            if view:IsShown() then view:Refresh(false, state.lastNowOverride) end
+            if view:IsVisible() then view:Refresh(false, state.lastNowOverride) end
         end)
     end
 
     if ns.Watchlist and type(ns.Watchlist.RegisterListener) == "function" then
         ns.Watchlist.RegisterListener(function()
             view:Invalidate()
-            if view:IsShown() then view:Refresh(false) end
+            if view:IsVisible() then view:Refresh(false) end
         end)
     end
 

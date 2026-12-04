@@ -347,7 +347,6 @@ ns.RegisterItem(284585, "Coin Pouch")
 ns.RegisterItem(284586, "Coin Pouch")
 
 ns.WRITS = {}
-ns.WRIT_ACQ_BY_WRIT_ID = {}
 local function addWrit(itemID, questID, shortName, reqID, reqName, qty, rep, prof, skill, spellID, numMade, reagents, npc, zone, x, y, acqType, recID, recName, vA, vH, vAll, recVendorPrice)
 	local fullName = "Craftsman's Writ: " .. shortName
 	local pouchMeta = ns.WRIT_POUCH_BY_REP[rep]
@@ -388,7 +387,6 @@ local function addWrit(itemID, questID, shortName, reqID, reqName, qty, rep, pro
 		entry.vendorH = vH or ""
 		entry.vendorAll = vAll or ""
 		if recVendorPrice and recVendorPrice > 0 then entry.recipeVendorPrice = recVendorPrice end
-		ns.WRIT_ACQ_BY_WRIT_ID[itemID] = { acqType, recID or 0, recName or "", vA or "", vH or "", vAll or "", recVendorPrice or 0 }
 	end
 	ns.WRITS[#ns.WRITS + 1] = entry
 end
@@ -499,7 +497,7 @@ addWrit(264076, 94276, "Wicked Mithril Blade", 7943, "Wicked Mithril Blade", 1, 
 addWrit(264095, 94295, "Wild Leather Helmet", 8214, "Wild Leather Helmet", 1, 125, "leatherworking", 225, 10546, nil, nil, "Ivy Leafrunner", "Felwood", 50.96, 81.58, "quest", 8405, "Pattern: Wild Leather Helmet", "", "", "", 0)
 addWrit(264096, 94296, "Wild Leather Shoulders", 8210, "Wild Leather Shoulders", 1, 125, "leatherworking", 220, 10529, nil, nil, "Scout Raroul", "Feralas", 72.4, 52.2, "quest", 8403, "Pattern: Wild Leather Shoulders", "", "", "", 0)
 addWrit(264067, 94267, "Wildvine Potion", 9144, "Wildvine Potion", 1, 125, "alchemy", 225, 11458, nil, nil, "Spark Nilminer", "Un'Goro Crater", 43.5, 7.42, "ah", 9294, "Recipe: Wildvine Potion", "", "", "", 0)
-addWrit(264132, 94332, "Arcanite Skeleton Key", 15872, "Arcanite Skeleton Key", 1, 200, "blacksmithing", 275, 19669, nil, nil, "", "", 0, 0, "ah", 0, "", "", "", "", 0)
+addWrit(264132, 94332, "Arcanite Skeleton Key", 15872, "Arcanite Skeleton Key", 1, 200, "blacksmithing", 275, 19669, nil, nil, "", "", 0, 0, "trainer", 0, "", "", "", "", 0)
 addWrit(264157, 94357, "Cenarion Herb Bag", 22251, "Cenarion Herb Bag", 1, 200, "tailoring", 275, 27724, nil, nil, "", "", 0, 0, "vendor", 22310, "Pattern: Cenarion Herb Bag", "Mishta", "Mishta", "Mishta", 20000)
 addWrit(264148, 94348, "Chimeric Vest", 15075, "Chimeric Vest", 1, 200, "leatherworking", 290, 19081, nil, nil, "Earthcaller Franzahl", "Winterspring", 53.98, 90.39, "ah", 15755, "Pattern: Chimeric Vest", "", "", "", 0)
 addWrit(264130, 94330, "Darkrune Gauntlets", 20549, "Darkrune Gauntlets", 1, 200, "blacksmithing", 300, 24912, nil, nil, "", "", 0, 0, "ah", 20553, "Plans: Darkrune Gauntlets", "", "", "", 0)

@@ -1241,6 +1241,134 @@ do
 		CE.ResetPerfMetrics()
 		CE.SetPerfEnabled(prevPerf)
 	end
+
+	-- 9q. Wave 1: GetBestFavorUnitPrice, repState.standing, crateMode/rewards cache key, CompareOvertime cache, writ 264132
+	do
+		-- 9q-1: GetBestFavorUnitPrice uses BuildCrateRows({ minimalBest = true, crateMode = ... }) + rounds cleanly
+		local capturedOpts = nil
+		local stubBest = { pricePerToken = 1234.6 }
+		local fakeMns = {
+			BuildCrateRows = function(o)
+				capturedOpts = o
+				return {}, stubBest
+			end,
+		}
+		local origMM = _G.MerchantMasterDB
+		local savedCrateMode = origMM.crateMode
+		origMM.crateMode = "buy"
+		check(MP.GetBestFavorUnitPrice(fakeMns, 1.15) == 1235,
+			"GetBestFavorUnitPrice returns rounded best.pricePerToken (1234.6 -> 1235)")
+		check(capturedOpts and capturedOpts.minimalBest == true and capturedOpts.crateMode == "buy",
+			"GetBestFavorUnitPrice passes minimalBest=true and crateMode from MerchantMasterDB")
+		stubBest = { pricePerToken = 1234.4 }
+		check(MP.GetBestFavorUnitPrice(fakeMns) == 1234,
+			"GetBestFavorUnitPrice rounds 1234.4 -> 1234")
+		for _, bad in ipairs({ 0, -5, 0 / 0, math.huge, -math.huge }) do
+			stubBest = { pricePerToken = bad }
+			check(MP.GetBestFavorUnitPrice(fakeMns) == 0,
+				"GetBestFavorUnitPrice returns 0 for non-positive/invalid pricePerToken=" .. tostring(bad))
+		end
+		stubBest = nil
+		check(MP.GetBestFavorUnitPrice(fakeMns) == 0, "GetBestFavorUnitPrice returns 0 when best is nil")
+		origMM.crateMode = savedCrateMode
+
+		-- 9q-2: Lazy Favor evaluation skips BuildCrateRows when not allowed.camp
+		local origBuildCrates = ns.BuildCrateRows
+		local crateCalls = 0
+		ns.BuildCrateRows = function(o)
+			crateCalls = crateCalls + 1
+			return {}, { pricePerToken = 500 }
+		end
+		resetCaches()
+		MP.SolveProfessionPath("alchemy", {
+			startSkill = 1, targetSkill = 75, charLevel = 60,
+			recipeFilter = "trainer_vendor", useOwned = false, forceRecompute = true,
+		})
+		check(crateCalls == 0,
+			"SolveProfessionPath skips BuildCrateRows when recipeFilter does not allow camp (calls=" .. tostring(crateCalls) .. ")")
+		MP.SolveProfessionPath("alchemy", {
+			startSkill = 1, targetSkill = 300, charLevel = 60,
+			recipeFilter = "all", useOwned = false, forceRecompute = true,
+		})
+		check(crateCalls == 1,
+			"SolveProfessionPath lazily calls BuildCrateRows once when camp routes are evaluated (calls=" .. tostring(crateCalls) .. ")")
+		ns.BuildCrateRows = origBuildCrates
+
+		-- 9q-3: repState.standing (real Pricing.lua field) honored + invalidates SolveProfessionPath cache
+		local origGetRep = ns.GetMerchantReputation
+		local db = MP.GetDB()
+		local savedFilter = db.recipeFilter
+		local curStanding = 4
+		ns.GetMerchantReputation = function() return { standing = curStanding } end
+		db.recipeFilter = "all"
+		resetCaches()
+		local rRep4 = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 100 })
+		curStanding = 7
+		local rRep7 = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 100 })
+		check(rRep4 ~= rRep7,
+			"SolveProfessionPath cache invalidates when repState.standing changes (4 -> 7)")
+
+		-- Verify standing=7 unlocks camp recipes when onlyUnlockedCamp=true
+		local campRepRec = nil
+		for _, r in ipairs(MP.RECIPES.alchemy or {}) do
+			if r.src == "camp" and (r.rep or 0) >= 5 and (r.rep or 0) <= 7 then campRepRec = r break end
+		end
+		if campRepRec then
+			local savedKnown = MP.IsRecipeKnownByPlayer
+			MP.IsRecipeKnownByPlayer = function() return false end
+			curStanding = 4
+			local rLocked = MP.SolveProfessionPath("alchemy", {
+				startSkill = campRepRec.req or 1, targetSkill = math.min(300, (campRepRec.req or 1) + 5),
+				charLevel = 60, recipeFilter = "all", onlyUnlockedCamp = true, forceRecompute = true,
+			})
+			curStanding = 8
+			local rUnlocked = MP.SolveProfessionPath("alchemy", {
+				startSkill = campRepRec.req or 1, targetSkill = math.min(300, (campRepRec.req or 1) + 5),
+				charLevel = 60, recipeFilter = "all", onlyUnlockedCamp = true, forceRecompute = true,
+			})
+			MP.IsRecipeKnownByPlayer = savedKnown
+			check(rLocked ~= nil and rUnlocked ~= nil,
+				"repState.standing drives onlyUnlockedCamp without errors")
+		end
+
+		-- 9q-4: crateMode and custom rewards invalidate SolveProfessionPath cache
+		local savedRewards = origMM.rewards
+		origMM.crateMode = "cheapest"
+		origMM.rewards = {}
+		resetCaches()
+		local rCM1 = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 100 })
+		origMM.crateMode = "buy"
+		local rCM2 = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 100 })
+		check(rCM1 ~= rCM2, "SolveProfessionPath cache invalidates when MerchantMasterDB.crateMode changes")
+		origMM.rewards = { ["Tier 1"] = { ["Uncommon"] = { tokens = 99, copper = 100 } } }
+		local rRew = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 100 })
+		check(rCM2 ~= rRew, "SolveProfessionPath cache invalidates when MerchantMasterDB.rewards changes")
+		origMM.crateMode = savedCrateMode
+		origMM.rewards = savedRewards
+		db.recipeFilter = savedFilter
+		ns.GetMerchantReputation = origGetRep
+
+		-- 9q-5: CompareOvertimeForProfession caches both overtimeRank=0 and overtimeRank=5 safely
+		resetCaches()
+		local tCold0 = os.clock()
+		local cmp1 = MP.CompareOvertimeForProfession("alchemy", { startSkill = 1, targetSkill = 300 })
+		local coldMs = (os.clock() - tCold0) * 1000
+		local tHit0 = os.clock()
+		local cmp2 = MP.CompareOvertimeForProfession("alchemy", { startSkill = 1, targetSkill = 300 })
+		local hitMs = (os.clock() - tHit0) * 1000
+		check(cmp1 and cmp2 and cmp1.r0 == cmp2.r0 and cmp1.r5 == cmp2.r5 and cmp1.r0 ~= cmp1.r5,
+			string.format("CompareOvertimeForProfession caches r0 and r5 independently (cold=%.2fms hit=%.2fms)", coldMs, hitMs))
+
+		-- 9q-6: Data_CratesAndWrits writ 264132 (Arcanite Skeleton Key) trainer metadata + WRIT_ACQ_BY_WRIT_ID removed
+		check(ns.WRIT_ACQ_BY_WRIT_ID == nil, "Dead table ns.WRIT_ACQ_BY_WRIT_ID is removed")
+		local keyWrit = nil
+		for _, w in ipairs(ns.WRITS or {}) do
+			if w.itemID == 264132 then keyWrit = w break end
+		end
+		check(keyWrit ~= nil and keyWrit.acqType == "trainer" and keyWrit.recipeItemID == nil and keyWrit.recipeName == nil,
+			"Writ 264132 (Arcanite Skeleton Key) has acqType='trainer' and no recipe item matching Data_Recipes.lua")
+		resetCaches()
+	end
 end
 
 print(string.format("PASS: Professor formulas suite (%d assertions, 0 failures)", n))

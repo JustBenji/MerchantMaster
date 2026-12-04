@@ -185,6 +185,17 @@ local function deepEq(path, a, b, skip)
   end
 end
 
+-- Apply verified post-baseline metadata corrections to baseline WRITS before parity check:
+-- Writ 264132 (Arcanite Skeleton Key, spell 19669) is trainer-learned in Data_Recipes.lua.
+for _, w in ipairs(oldNS.WRITS or {}) do
+  if w.itemID == 264132 then
+    w.acqType = 'trainer'
+    w.recipeItemID = nil
+    w.recipeName = nil
+  end
+end
+assert(newNS.WRIT_ACQ_BY_WRIT_ID == nil, 'dead ns.WRIT_ACQ_BY_WRIT_ID must stay removed')
+
 for _, key in ipairs({
   'ALL_CATALOG_IDS',
   'ITEM_NAMES_BY_ID',
@@ -192,7 +203,6 @@ for _, key in ipairs({
   'VENDOR_REAGENTS',
   'ITEM_VENDOR_SELL',
   'ITEM_BOP',
-  'WRIT_ACQ_BY_WRIT_ID',
   'WRITS',
   'RECIPES',
   'CRATES',
@@ -353,10 +363,15 @@ def rebuild_crates_and_writs(old_dir: Path, truth: dict, write: bool = False) ->
         if sp:
             rec_by_spell.setdefault(sp, []).append(rec)
 
+    # Verified post-baseline catalog corrections (matched to Data_Recipes.lua)
+    writ_acq_overrides = {
+        # Arcanite Skeleton Key (spell 19669) is trainer-learned (no recipe item)
+        264132: ["trainer", 0, "", "", "", "", 0],
+    }
+
     writ_acq = truth["WRIT_ACQ_BY_WRIT_ID"]
     out = list(orig_lines[:idx_writs])
     out.append("ns.WRITS = {}\n")
-    out.append("ns.WRIT_ACQ_BY_WRIT_ID = {}\n")
     out.append(
         "local function addWrit(itemID, questID, shortName, reqID, reqName, qty, rep, prof, skill, spellID, numMade, reagents, npc, zone, x, y, acqType, recID, recName, vA, vH, vAll, recVendorPrice)\n"
         '\tlocal fullName = "Craftsman\'s Writ: " .. shortName\n'
@@ -398,7 +413,6 @@ def rebuild_crates_and_writs(old_dir: Path, truth: dict, write: bool = False) ->
         "\t\tentry.vendorH = vH or \"\"\n"
         "\t\tentry.vendorAll = vAll or \"\"\n"
         "\t\tif recVendorPrice and recVendorPrice > 0 then entry.recipeVendorPrice = recVendorPrice end\n"
-        "\t\tns.WRIT_ACQ_BY_WRIT_ID[itemID] = { acqType, recID or 0, recName or \"\", vA or \"\", vH or \"\", vAll or \"\", recVendorPrice or 0 }\n"
         "\tend\n"
         "\tns.WRITS[#ns.WRITS + 1] = entry\n"
         "end\n\n"
@@ -425,7 +439,7 @@ def rebuild_crates_and_writs(old_dir: Path, truth: dict, write: bool = False) ->
             nm_arg = lua_val(w.get("numMade"))
             rg_arg = reagents_lua(w["reagents"])
 
-        m = writ_acq.get(str(w["itemID"]))
+        m = writ_acq_overrides.get(w["itemID"], writ_acq.get(str(w["itemID"])))
         acq_args = ""
         if m is not None:
             acq_args = ", " + ", ".join([

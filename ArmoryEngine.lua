@@ -82,11 +82,6 @@ local function round1(v)
 	return math_floor(v * 10 + 0.5) / 10
 end
 
-local function fastRound1(v)
-	if type(v) ~= "number" or v ~= v then return 0 end
-	return math_floor(v * 10 + 0.5) / 10
-end
-
 local BIT_POW2 = {
 	[0] = 1, [1] = 2, [2] = 4, [3] = 8, [4] = 16, [5] = 32,
 	[6] = 64, [7] = 128, [8] = 256, [9] = 512, [10] = 1024, [11] = 2048,
@@ -2327,34 +2322,6 @@ local function computeSlotDeltaFromEquipped(equipLoc, candTotal, equippedState, 
 	local wornPwr, repBase, repEnch = slotBaselinePowers(target, includeEnchants)
 	local hasEnch = slotHasEnchant(target)
 	return cand - wornPwr, sid, target and target.name or nil, hasEnch, repBase, repEnch
-end
-
-function ArmoryEngine.ComputeSlotDeltaValues(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8)
-	if type(arg1) == "table" then
-		local candStats = arg1
-		local wornStats = arg2
-		local schoolKey = arg3
-		local slotID = finiteNumber(arg4) and math_floor(arg4) or nil
-		local classToken = arg5
-		local playerLevel = arg6
-		local opts = arg7
-		if type(arg5) == "table" then opts, classToken, playerLevel = arg5, nil, nil
-		elseif type(arg6) == "table" then opts, playerLevel = arg6, nil end
-		local slotEquipLoc = (type(arg4) == "string" and arg4) or (slotID and CONST.SLOT_TO_EQUIPLOC[slotID]) or nil
-		local candTotal = ArmoryEngine.ComputeSchoolPowerValues(candStats, schoolKey, slotEquipLoc)
-		if readable(wornStats) and type(wornStats) == "table" and type(wornStats.slots) == "table" then
-			return computeSlotDeltaFromEquipped(slotEquipLoc, candTotal, wornStats, nil, classToken, slotID, playerLevel, opts)
-		end
-		local wornTotal = (readable(wornStats) and type(wornStats) == "table")
-			and ArmoryEngine.ComputeSchoolPowerValues(wornStats, schoolKey, slotEquipLoc) or 0
-		return candTotal - wornTotal, slotID, nil, false, wornTotal, 0
-	end
-	local candidateItemID, classFile, slotID, playerLevel, opts = arg4, arg5, arg6, arg7, arg8
-	if type(arg4) == "table" then opts, candidateItemID, classFile, slotID, playerLevel = arg4, nil, nil, nil, nil
-	elseif type(arg5) == "table" then opts, classFile, slotID, playerLevel = arg5, nil, nil, nil
-	elseif type(arg6) == "table" then opts, slotID, playerLevel = arg6, nil, nil
-	elseif type(arg7) == "table" then opts, playerLevel = arg7, nil end
-	return computeSlotDeltaFromEquipped(arg1, arg2, arg3, candidateItemID, classFile, slotID, playerLevel, opts)
 end
 
 function ArmoryEngine.ComputeSlotDelta(equipLoc, candTotal, equippedState, candidateItemID, classFile, slotID, playerLevel, opts)
@@ -5400,7 +5367,11 @@ local function buildSetRowsImpl(schoolKey, equippedState, ctx)
 	table_sort(rows, function(a, b)
 		if a.wornCount ~= b.wornCount then return a.wornCount > b.wornCount end
 		if a.totalPower ~= b.totalPower then return a.totalPower > b.totalPower end
-		return (a._nameLower or "") < (b._nameLower or "")
+		local na, nb = a._nameLower or "", b._nameLower or ""
+		if na ~= nb then return na < nb end
+		local sa, sb = a.setID or 0, b.setID or 0
+		if sa ~= sb then return sa < sb end
+		return tostring(a.key or "") < tostring(b.key or "")
 	end)
 
 	return rows
@@ -5697,7 +5668,9 @@ local function buildEnchantRowsImpl(slotID, schoolKey, equippedState, ctx)
 			if b.costCopper == nil then return true end
 			return a.costCopper < b.costCopper
 		end
-		return (a._nameLower or "") < (b._nameLower or "")
+		local na, nb = a._nameLower or "", b._nameLower or ""
+		if na ~= nb then return na < nb end
+		return tostring(a.key or "") < tostring(b.key or "")
 	end)
 
 	return rows

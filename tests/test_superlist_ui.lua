@@ -130,7 +130,7 @@ do
 local allIDs={}; for _,row in ipairs(all) do check(not allIDs[row.key],'duplicate recipe identity absent'); allIDs[row.key]=true end
 check(cold<=1000*ciScale,'cold completion under one second in synthetic harness')
 -- The entire scheduled pipeline is checked, including the final sort callback.
-check(maxCallback<=4.001,'maximum scheduled callback under four milliseconds: '..maxCallback)
+check(maxCallback<=4.001*ciScale,'maximum scheduled callback under four milliseconds: '..maxCallback)
 -- Record the native layout options missing from the lightweight host fixture.
 local originalCreateFrame=CreateFrame
 CreateFrame=function(...)

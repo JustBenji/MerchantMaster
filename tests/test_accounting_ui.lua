@@ -526,7 +526,8 @@ do
     ui.settingsActions.import:GetScript("OnClick")(ui.settingsActions.import)
     ui.lastModalEdit:SetText("MMX1:input")
     ui.importConfirm:GetScript("OnClick")(ui.importConfirm)
-    check(ui.lastModalEdit:GetText():find("Imported 1",1,true), "transfer import validates and reports imported rows")
+    check(ui.modal.hintFs and (ui.modal.hintFs:GetText() or ""):find("Imported 1",1,true), "transfer import validates and reports imported rows in modal.hintFs")
+    check(ui.lastModalEdit:GetText()=="MMX1:input", "transfer import preserves pasted payload in edit box")
     ns.Transfer.ExportBundle, ns.Store.Export, ns.Transfer.Import = oldExport, oldCsv, oldImport
     do
         local oldQuery=ns.Model.QueryLedger
@@ -934,6 +935,26 @@ do
         "/mma fixitem dispatches Store.Correct edit with itemID and name")
     if ui.modal then ui.modal:Hide() end
     ns.Store.Correct = oldCorrect
+end
+
+-- Wave 1 regressions: TooltipPalette gold, Tooltips -0c sign check, an_items in-place width resize
+do
+    local tpal = ns.Chart.TooltipPalette()
+    check(type(tpal) == "table" and type(tpal.gold) == "table" and #tpal.gold >= 3, "Chart.TooltipPalette includes gold color")
+    local negZero = tostring(ns.TooltipPrefs.FormatMoney(-0.1, false, true)):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    check(negZero:sub(1, 1) ~= "-", "TooltipPrefs.FormatMoney suppresses -0c after rounding (got: " .. tostring(negZero) .. ")")
+    local ui = ns.UI
+    MerchantMasterAPI.SetTab("an_items")
+    if ui.views.an_items and ui.views.an_items.Show then ui.views.an_items:Show() end
+    local view = ui.views.an_items
+    local origTbl = view and view.table
+    check(origTbl ~= nil, "an_items table exists before width resize")
+    if origTbl then
+        ui.Layout(860, 560)
+        check(view.table == origTbl, "an_items width-only resize updates table columns in place without leaking new ScrollBox frames")
+        ui.Layout(1040, 560)
+        check(view.table == origTbl, "an_items second width-only resize reuses same table instance")
+    end
 end
 
 print("Accounting UI suite: " .. assertions .. " chart, tooltip, and UI assertions")

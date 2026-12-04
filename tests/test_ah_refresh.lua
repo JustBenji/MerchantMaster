@@ -15,6 +15,8 @@ local ns={CurrentEconomyInfo=function() return {effectiveKey=econ} end,Theme={AS
 		function texture:GetTexture() return self.texture end
 		function texture:SetVertexColor(...) self.color={...} end
 		function texture:SetRotation(value) self.rotation=value end
+		function texture:SetAlpha(a) self.alpha=a end
+		function texture:GetAlpha() return self.alpha or 0 end
 		return texture
 	end
 	return button
@@ -29,8 +31,16 @@ local p=F.widget(UIParent); p:Hide(); local c=ns.AHRefresh.Create(p,F.widget(p))
 AuctionHouseFrame=F.widget(UIParent); AuctionHouseFrame:Hide()
 check(c.button.width==24 and c.button.height==24 and c.button.accessibilityLabel=='Refresh AH','square named button')
 check(not c.button.scripts.OnUpdate and clicks==0,'hidden no timer or automatic scan'); p:Show()
-check(c.state.status=='green' and c.button.scripts.OnUpdate,'immediate show update')
-now=10001; c.button:Fire('OnUpdate',1); check(c.state.status=='orange','visible second boundary')
+check(c.state.status=='green' and not c.button.scripts.OnUpdate,'immediate show update with zero idle OnUpdate')
+c.button:Fire('OnEnter')
+check(type(c.button.scripts.OnUpdate)=='function','hover fade attaches OnUpdate while animating')
+c.button:Fire('OnUpdate', 0.2)
+check(not c.button.scripts.OnUpdate,'hover fade detaches OnUpdate once settled')
+c.button:Fire('OnLeave')
+check(type(c.button.scripts.OnUpdate)=='function','hover leave fade attaches OnUpdate while animating')
+c.button:Fire('OnUpdate', 0.2)
+check(not c.button.scripts.OnUpdate,'hover leave fade detaches OnUpdate once settled')
+now=10001; c:Update(); check(c.state.status=='orange','visible second boundary')
 econ='B'; c:Update(); check(c.state.status=='red','selected economy')
 local stamp=scans.B._scannedAt; c.button:Fire('OnClick'); check(clicks==1 and scans.B._scannedAt==stamp and c.state.status=='red','failed click cannot freshen')
 check(c.ahNotOpen and c.button.ahNotOpen and c.icon:GetTexture()==ns.Theme.ASSETS.icon_close,'closed AH marks button and uses close icon')
@@ -84,7 +94,7 @@ do
 	check(type(c.icon.rotation)=='number' and c.icon.rotation~=0,'icon rotates cleanly during scan OnUpdate')
 
 	-- NineApple plate path
-	local plateMaxAlpha,lastFillAlpha=0,nil
+	local plateMaxAlpha,lastFillAlpha,lastFillRGB=0,nil,nil
 	local ns2={
 		CurrentEconomyInfo=function() return {effectiveKey='A'} end,
 		Theme={
@@ -92,7 +102,7 @@ do
 			CreatePlateButton=ns.Theme.CreatePlateButton,
 			NineApple=function(btn,kind)
 				local pl=F.widget(btn); pl.kind=kind; pl.alpha=0; pl.shown=false
-				function pl:SetFill(r,g,b,a) lastFillAlpha=a end
+				function pl:SetFill(r,g,b,a) lastFillRGB={r,g,b}; lastFillAlpha=a end
 				function pl:SetAlpha(a) self.alpha=a; if a>plateMaxAlpha then plateMaxAlpha=a end end
 				function pl:GetAlpha() return self.alpha or 0 end
 				return pl
@@ -104,10 +114,12 @@ do
 	c2.icon.alpha=1; function c2.icon:GetAlpha() return self.alpha end
 	p2:Show()
 	c2:Update()
+	check(type(c2.button.scripts.OnUpdate)=='function','active scan attaches OnUpdate')
 	for _=1,3 do c2.button:Fire('OnUpdate',0.05) end
 	local plate=c2.button._mmFreshnessPlate
 	check(plate~=nil,'NineApple plate created')
 	check(lastFillAlpha==1,'NineApple SetFill uses base alpha 1 so plate SetAlpha controls 0.16')
+	check(lastFillRGB and lastFillRGB[1]==0 and math.abs(lastFillRGB[2]-0.569)<1e-3 and lastFillRGB[3]==1,'NineApple SetFill uses scanBlue RGB while scanning')
 	check(plateMaxAlpha<=0.16+1e-6 and plateMaxAlpha<1.0,'NineApple plate never set to 1.0 opaque (max='..tostring(plateMaxAlpha)..')')
 	check(math.abs(plate:GetAlpha()-0.16)<1e-4,'NineApple plate settles at 0.16 alpha during scan, got '..tostring(plate:GetAlpha()))
 	check(plate:IsShown(),'NineApple plate visible during scan')
@@ -260,6 +272,19 @@ do
 		'66m snapshot builds clear "66m · Reload" cue, got ' .. tostring(cF3.state.reloadCue))
 	check(cF3.button.text == cF3.state.reloadCue and cF3.button.width > 24,
 		'66m stale button surfaces reload cue label and widens cleanly')
+	local lastIconPt = nil
+	local origIconSetPoint = cF3.icon.SetPoint
+	function cF3.icon:SetPoint(pt, rel, rpt, x, y)
+		lastIconPt = { pt, rel, rpt, x, y }
+		if origIconSetPoint then return origIconSetPoint(self, pt, rel, rpt, x, y) end
+	end
+	cF3._showScanLabel = false
+	cF3._showReloadLabel = true
+	cF3.button:Fire('OnMouseDown')
+	check(lastIconPt and lastIconPt[1] == 'LEFT' and lastIconPt[5] == -1,
+		'setPressed honors _showReloadLabel when _showScanLabel is false')
+	cF3.button:Fire('OnMouseUp')
+	cF3.icon.SetPoint = origIconSetPoint
 	cF3.button:Fire('OnEnter')
 	local joinedTip = table.concat(GameTooltip.lines or {}, '\n')
 	check(joinedTip:find('66m', 1, true) ~= nil and joinedTip:find('Reload', 1, true) ~= nil,

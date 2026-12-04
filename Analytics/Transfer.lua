@@ -286,15 +286,46 @@ function Transfer.Import(payload)
         if type(row.where) == "string" then row.where = sanitizeWowText(row.where, 256) end
         if type(row.ref) == "string" then row.ref = sanitizeWowText(row.ref, 256) end
         row.extra = type(row.extra) == "table" and row.extra or {}
+        local function sanitizeDeOriginEntry(entry)
+            if type(entry) ~= "table" then return false end
+            for ek, ev in pairs(entry) do
+                if type(ek) ~= "string" then return false end
+                if ek == "srcName" then
+                    if type(ev) ~= "string" then return false end
+                    entry.srcName = sanitizeWowText(ev, 128)
+                elseif ek == "srcItemID" or ek == "qty" or ek == "srcCost" or ek == "share" then
+                    if not finite(ev) then return false end
+                else
+                    return false
+                end
+            end
+            return true
+        end
         for key, value in pairs(row.extra) do
-            if (type(key) ~= "string" and type(key) ~= "number") or (type(value) ~= "string" and type(value) ~= "number" and type(value) ~= "boolean")
-                or (type(value) == "number" and not finite(value)) then return { ok = false, err = "unsupported event metadata" } end
-            if type(value) == "string" and key ~= "deOriginPack" then
+            if type(key) ~= "string" and type(key) ~= "number" then
+                return { ok = false, err = "unsupported event metadata" }
+            end
+            if key == "deOrigin" and type(value) == "table" then
+                if not sanitizeDeOriginEntry(value) then
+                    return { ok = false, err = "unsupported event metadata" }
+                end
+            elseif key == "deOrigins" and type(value) == "table" then
+                local n = 0
+                for idx, entry in pairs(value) do
+                    if type(idx) ~= "number" or idx < 1 or idx ~= math.floor(idx) or idx > 32 or not sanitizeDeOriginEntry(entry) then
+                        return { ok = false, err = "unsupported event metadata" }
+                    end
+                    n = n + 1
+                end
+                if n ~= #value then
+                    return { ok = false, err = "unsupported event metadata" }
+                end
+            elseif (type(value) ~= "string" and type(value) ~= "number" and type(value) ~= "boolean")
+                or (type(value) == "number" and not finite(value)) then
+                return { ok = false, err = "unsupported event metadata" }
+            elseif type(value) == "string" and key ~= "deOriginPack" then
                 row.extra[key] = sanitizeWowText(value, 512)
             end
-        end
-        if type(row.extra.deOrigin) == "table" and type(row.extra.deOrigin.srcName) == "string" then
-            row.extra.deOrigin.srcName = sanitizeWowText(row.extra.deOrigin.srcName, 128)
         end
     end
     if type(database.stats) ~= "table" then database.stats = {} end
@@ -330,6 +361,9 @@ function Transfer.Import(payload)
                 return { ok = false, err = "bundle contains transactions before pruned retention cutoff (" .. prunedBefore .. ")", imported = 0, skipped = skipped }
             end
         end
+    end
+    if #pending == 0 then
+        return { ok = true, imported = 0, skipped = skipped }
     end
     local dbSnapshot = clone(database)
     local versionSnapshot, accVerSnapshot, salesVerSnapshot, yieldVerSnapshot, trackedVerSnapshot, appendFlagSnapshot, onChangeSnapshot =

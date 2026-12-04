@@ -1419,7 +1419,7 @@ function H.gatherCandidates(ledger, econKey)
 
     -- 4. Empty-character fallback ONLY when both Watchlist and Ledger have 0 items
     if #candidates == 0 then
-        local topCrafts = ns.app and ns.app.lastDashboardInsights and ns.app.lastDashboardInsights.topCrafts
+        local topCrafts = ns.app and ns.app.lastDashInsights and ns.app.lastDashInsights.topCrafts
         if type(topCrafts) == "table" and #topCrafts > 0 then
             for i = 1, min(#topCrafts, C.MAX_FALLBACK_STOCKS) do
                 local row = topCrafts[i]

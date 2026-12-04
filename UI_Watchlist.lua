@@ -167,7 +167,6 @@ S.selectedKey = nil
 S.shiftActive = false
 S.lastShiftDown = false
 S.prepared = {}
-S.colEpoch = 0
 S.cellCacheEpoch = 0
 S.appliedColSig = nil
 S.boundWidth = nil
@@ -774,8 +773,10 @@ function H.notifyListeners(event, key, entry)
 			pcall(fn, event, key, entry)
 		end
 	end
-	if S.view and S.tbl then
+	if S.view and S.tbl and H.active() and shown(S.view) then
 		W.Refresh(S.latest)
+	else
+		W.Invalidate()
 	end
 end
 
@@ -1214,8 +1215,8 @@ end
 
 function H.ownedQty(context, id, name)
 	local sc = type(context) == "table" and type(context.statsContext) == "table" and context.statsContext or nil
-	local ids = (sc and type(sc.ownedCountsByID) == "table" and sc.ownedCountsByID)
-		or (type(context) == "table" and type(context.ownedCountsByID) == "table" and context.ownedCountsByID)
+	local ids = (type(context) == "table" and type(context.ownedCountsByID) == "table" and context.ownedCountsByID)
+		or (sc and type(sc.ownedCountsByID) == "table" and sc.ownedCountsByID)
 		or (MerchantMasterAPI and type(MerchantMasterAPI.GetOwnedCountsByID) == "function" and MerchantMasterAPI.GetOwnedCountsByID())
 		or nil
 	local counts = (type(context) == "table" and type(context.counts) == "table" and context.counts)
@@ -1570,9 +1571,13 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, c
 		listed = nonnegative(ns.GetNumListed(outID))
 	end
 	local ownedQty = nonnegative(rRow.ownedOutputQty)
-	if ownedQty == nil or (type(context) == "table" and (type(context.ownedCountsByID) == "table" or type(context.counts) == "table" or type(context.ownedCounts) == "table")) then
+	local explicitOwnedByID = (type(context) == "table" and type(context.ownedCountsByID) == "table" and outID and nonnegative(context.ownedCountsByID[outID]))
+		or (type(statsCtx) == "table" and type(statsCtx.ownedCountsByID) == "table" and outID and nonnegative(statsCtx.ownedCountsByID[outID]))
+	if explicitOwnedByID ~= nil then
+		ownedQty = explicitOwnedByID
+	elseif ownedQty == nil or (type(context) == "table" and (type(context.ownedCountsByID) == "table" or type(context.counts) == "table" or type(context.ownedCounts) == "table")) then
 		local ctxOwned = H.ownedQty(context, outID, outputItemName or name)
-		ownedQty = math.max(ownedQty or 0, ctxOwned or 0)
+		ownedQty = (ownedQty == nil) and (ctxOwned or 0) or math.max(ownedQty, ctxOwned or 0)
 	end
 	local salesPerDay = nonnegative(rRow.salesPerDay) or nonnegative(rRow.dailySold)
 	local turnoverPerDay = nonnegative(rRow.turnoverPerDay)
@@ -3219,7 +3224,6 @@ function H.applyColumnConfig(db)
 	for _, btn in pairs(t.headerBtnsByKey or {}) do
 		if not activeBtns[btn] and btn.Hide then btn:Hide() end
 	end
-	S.colEpoch = S.colEpoch + 1
 	S.cellCacheEpoch = S.cellCacheEpoch + 1
 	local w = S.view and S.view.GetWidth and S.view:GetWidth() or 0
 	if w > 0 then
@@ -3863,10 +3867,111 @@ function W.Cancel()
 	S.evalSig = nil
 end
 
-function W.Invalidate()
+function H.isOwnershipRelevant(itemIDs)
+	if type(itemIDs) ~= "table" then return true end
+	local changedIDs, changedNames = {}, {}
+	local hasID, hasName = false, false
+	local function addID(v)
+		local id = posInt(v)
+		if id then changedIDs[id] = true; hasID = true end
+	end
+	local function addName(v)
+		if readable(v) and type(v) == "string" and v ~= "" then
+			changedNames[v] = true
+			hasName = true
+		end
+	end
+	if itemIDs.ids ~= nil or itemIDs.names ~= nil then
+		if type(itemIDs.ids) == "table" then
+			for k, v in pairs(itemIDs.ids) do
+				if v ~= false then
+					if type(v) == "number" then addID(v) else addID(k) end
+				end
+			end
+		end
+		if type(itemIDs.names) == "table" then
+			for k, v in pairs(itemIDs.names) do
+				if v ~= false then
+					if type(v) == "string" then addName(v) else addName(k) end
+				end
+			end
+		end
+	else
+		for k, v in pairs(itemIDs) do
+			if v ~= false then
+				if type(v) == "number" then addID(v)
+				elseif type(k) == "number" then addID(k)
+				elseif type(v) == "string" then addName(v)
+				elseif type(k) == "string" then addName(k) end
+			end
+		end
+	end
+	if not hasID and not hasName then return false end
+
+	local watchedIDs, watchedNames = {}, {}
+	local entries = W.GetEntries()
+	local rIdx = H.ensureRecipeIndex()
+	local function markWatchedID(rawID)
+		local id = posInt(rawID)
+		if not id then return end
+		watchedIDs[id] = true
+		if hasName and ns.ItemName then
+			local nm = ns.ItemName(id)
+			if type(nm) == "string" and nm ~= "" then watchedNames[nm] = true end
+		end
+	end
+	for i = 1, #entries do
+		local entry = entries[i]
+		if type(entry) == "table" then
+			markWatchedID(entry.itemID)
+			if entry.kind == "recipe" then
+				local rec = (entry.spellID and rIdx and rIdx.bySpell and rIdx.bySpell[posInt(entry.spellID)])
+					or (entry.itemID and rIdx and rIdx.byOutput and rIdx.byOutput[posInt(entry.itemID)])
+				if rec then
+					markWatchedID(rec.outputItemID)
+					if type(rec.name) == "string" and rec.name ~= "" then watchedNames[rec.name] = true end
+					local rList = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
+					for _, rg in ipairs(rList or {}) do
+						if type(rg) == "table" then
+							markWatchedID(rg.itemID or rg.id or rg[1])
+						end
+					end
+				end
+			end
+		end
+	end
+	if type(S.rows) == "table" then
+		for i = 1, #S.rows do
+			local r = S.rows[i]
+			if type(r) == "table" then
+				markWatchedID(r.itemID)
+				markWatchedID(r.outputItemID)
+				if type(r.name) == "string" and r.name ~= "" then watchedNames[r.name] = true end
+				if type(r.outputItemName) == "string" and r.outputItemName ~= "" then watchedNames[r.outputItemName] = true end
+			end
+		end
+	end
+	if hasID then
+		for id in pairs(changedIDs) do
+			if watchedIDs[id] then return true end
+		end
+	end
+	if hasName then
+		for nm in pairs(changedNames) do
+			if watchedNames[nm] then return true end
+		end
+	end
+	return false
+end
+
+function W.Invalidate(reason, itemIDs)
+	if reason == "ownership" and type(itemIDs) == "table" and not H.isOwnershipRelevant(itemIDs) then
+		return
+	end
 	S.evalSig = nil
 	S.rows = nil
 	S.filteredRows = nil
+	S.qrCacheIDs = nil
 	S.cellCacheEpoch = S.cellCacheEpoch + 1
 end
 
@@ -3976,6 +4081,47 @@ function W.Layout(width, _, deferScrollRefresh)
 	H.syncQuickRefreshBtn()
 end
 
+function H.buildEvalSig(ctx, db, curPriceRev)
+	local econ = H.resolveEconKey(ctx) or ""
+	local sc = type(ctx) == "table" and type(ctx.statsContext) == "table" and ctx.statsContext or nil
+	local ahCut
+	if type(ctx) == "table" and ctx.applyAHCut ~= nil then
+		ahCut = (ctx.applyAHCut == true)
+	elseif sc and sc.applyAHCut ~= nil then
+		ahCut = (sc.applyAHCut == true)
+	else
+		ahCut = (db.applyAHCut ~= false)
+	end
+	local subCraftMode = (type(ctx) == "table" and ctx.subCraftMode)
+		or (sc and sc.subCraftMode) or db.subCraftMode or "smart"
+	local subOverrides = (type(ctx) == "table" and ctx.subCraftOverrides)
+		or (sc and sc.subCraftOverrides) or db.subCraftOverrides
+	local subOverridesSig = type(subOverrides) == "table" and fingerprint(subOverrides) or ""
+	local ownershipRev = (sc and sc.ownershipRev)
+		or (type(ctx) == "table" and ctx.ownershipRev)
+		or (ns.app and ns.app.ownershipRev) or 0
+	local revPart = (type(ctx) == "table" and ctx.revision)
+		or (ns.app and ns.app.recipeStatsRevision) or 0
+	local nowPart = (type(ctx) == "table" and number(ctx.now)) or ""
+	local explicitOwn = (type(ctx) == "table" and type(ctx.ownedCountsByID) == "table") and tostring(ctx.ownedCountsByID) or ""
+	local explicitPort = (type(ctx) == "table" and type(ctx.portfolioCountsByID) == "table") and tostring(ctx.portfolioCountsByID) or ""
+	local explicitTotal = (type(ctx) == "table" and number(ctx.totalPortfolioValue)) or ""
+	return table.concat({
+		tostring(S.version),
+		tostring(econ),
+		ahCut and "1" or "0",
+		tostring(subCraftMode),
+		subOverridesSig,
+		tostring(ownershipRev),
+		tostring(curPriceRev),
+		tostring(revPart),
+		tostring(nowPart),
+		explicitOwn,
+		explicitPort,
+		tostring(explicitTotal),
+	}, "|")
+end
+
 function W.Refresh(context)
 	if not (S.view and S.tbl) then return end
 	if context then S.latest = context end
@@ -3995,7 +4141,14 @@ function W.Refresh(context)
 		H.applyColumnConfig(db)
 	end
 
-	local rows = W.EvaluateRows(ctx)
+	local evalSig = H.buildEvalSig(ctx, db, curPriceRev)
+	local rows
+	if S.rows ~= nil and S.evalSig == evalSig then
+		rows = S.rows
+	else
+		rows = W.EvaluateRows(ctx)
+		S.evalSig = evalSig
+	end
 	local col, asc = H.resolveSort()
 	local filters = H.filtersFromDB(ctx)
 	local filtered = W.FilterSort(rows, filters, { key = col, ascending = asc })
@@ -4248,6 +4401,8 @@ function W.Create(parent, context)
 			local curRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
 			if S.lastPriceRev ~= curRev then
 				W.Invalidate()
+				W.Refresh(S.latest)
+			elseif S.rows == nil then
 				W.Refresh(S.latest)
 			end
 		end)

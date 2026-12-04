@@ -5,7 +5,9 @@ local app=ns.app; local panel=app.panel; local chrome=app.ui.winChrome
 MerchantMasterDB.window=true
 panel:Show(); app.setTab('dashboard')
 check(type(MerchantMasterDB.window)=='table','malformed saved window container repaired')
-check(chrome.ahRefresh.button:GetScript('OnUpdate')~=nil,'theme freshness show hook survives host show handler')
+local onEnter = chrome.ahRefresh.button:GetScript('OnEnter')
+check(type(onEnter)=='function','theme freshness hover hook survives host show handler')
+check(chrome.ahRefresh.button:GetScript('OnUpdate')==nil,'ahRefresh has no idle OnUpdate when panel shows without hover or active scan')
 check(chrome.ahRefresh.button:GetWidth()==78 and chrome.ahRefresh.button:GetHeight()==24,'first-run Scan AH button expands before first scan')
 MerchantMasterDB.ahPrices = MerchantMasterDB.ahPrices or {}
 MerchantMasterDB.ahPrices[ns.DetectActiveEconomy()] = { _scannedAt = time() }

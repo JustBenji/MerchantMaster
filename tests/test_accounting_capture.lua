@@ -495,15 +495,25 @@ print(string.format("Accounting capture suite: %d assertions, 0 failures",assert
 
 
 
--- Quantity equality cannot suppress a freshness change, and exact repeats stay cheap.
+-- Timestamp-only no-op scans must NOT thrash Inventory.version; real content changes advance it.
 do
     local oldTime=_G.time; local clock=1794484800; _G.time=function() return clock end
     local snapshot={items={[901001]=2}}
     inv.AcceptMailboxSnapshot(snapshot); local before=inv.version
     inv.AcceptMailboxSnapshot(snapshot)
-    eq(inv.version,before,"same quantities and freshness preserve inventory generation")
+    eq(inv.version,before,"same quantities and timestamp preserve inventory generation")
     clock=clock+1; inv.AcceptMailboxSnapshot(snapshot)
-    check(inv.version>before,"equal quantities with fresh observation advance inventory generation")
+    eq(inv.version,before,"equal mailbox quantities with timestamp-only advance do not bump inventory generation")
+    inv.AcceptMailboxSnapshot({items={[901001]=3}})
+    check(inv.version>before,"changed mailbox quantities advance inventory generation")
+    local beforeBag = inv.version
+    inv.ScanCurrentChar({char="NoOp-Realm-Hero",econ="NoOp-Realm",bags={[901001]=2}})
+    beforeBag = inv.version
+    clock=clock+5; inv.ScanCurrentChar({char="NoOp-Realm-Hero",econ="NoOp-Realm",bags={[901001]=2}})
+    eq(inv.version,beforeBag,"equal bag scan with timestamp-only advance does not bump inventory generation")
+    inv.ScanCurrentChar({char="NoOp-Realm-Hero",econ="NoOp-Realm",bags={[901001]=5}})
+    check(inv.version>beforeBag,"changed bag quantities advance inventory generation")
+    check(inv.ClearInTransitForChar == nil, "dead Inventory.ClearInTransitForChar removed")
     _G.time=oldTime
 end
 -- Every declared attachment must load before an ownership snapshot can replace totals.

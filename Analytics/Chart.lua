@@ -51,6 +51,7 @@ local FALLBACK_PALETTES = {
         accentOrange = { 1.000, 0.573, 0.188, 1.0 },
         accentRed = { 1.000, 0.271, 0.227, 1.0 },
         accentPurple = { 0.749, 0.353, 0.949, 1.0 },
+        gold = { 1.000, 0.820, 0.200, 1.0 },
     },
     light = {
         mode = "light",
@@ -68,6 +69,7 @@ local FALLBACK_PALETTES = {
         accentOrange = { 0.702, 0.290, 0.000, 1.0 },
         accentRed = { 0.839, 0.141, 0.161, 1.0 },
         accentPurple = { 0.686, 0.322, 0.871, 1.0 },
+        gold = { 0.702, 0.490, 0.000, 1.0 },
     },
 }
 
@@ -101,6 +103,7 @@ local function getPalette()
         accentOrange = pal.accentOrange or fb.accentOrange,
         accentRed = pal.accentRed or fb.accentRed,
         accentPurple = pal.accentPurple or fb.accentPurple,
+        gold = pal.gold or { 1.0, 0.82, 0.20, 1.0 },
     }
     return cachedPalNorm, mode
 end
@@ -533,7 +536,8 @@ local function computeNiceYAxis(lo, hi, plotHeight, isMoney, yOpts)
     elseif norm <= 5.0 then mult = 5
     elseif norm <= 7.0 then mult = 7
     else mult = 10 end
-    local step = (type(yOpts) == "table" and tonumber(yOpts.fixedStep)) or math.max(minUnit, mult * mag)
+    local fixedStep = type(yOpts) == "table" and tonumber(yOpts.fixedStep) or nil
+    local step = (fixedStep and fixedStep > 0) and fixedStep or math.max(minUnit, mult * mag)
     local niceLo
     if type(yOpts) == "table" and yOpts.yMin ~= nil and lo >= yOpts.yMin then
         niceLo = yOpts.yMin
@@ -1054,6 +1058,7 @@ local function base(parent, width, height, opts)
             local pillX = math.max(4, math.min(rightLimit - pillW, x - pillW * 0.5))
             self._hoverText:ClearAllPoints()
             self._hoverText:SetPoint("TOPLEFT", self.plot, "TOPLEFT", pillX + 5, -5)
+            self._hoverText:SetWidth(math.max(14, pillW - 10))
             self._hoverText:Show()
             if self._hoverBg then
                 self._hoverBg:ClearAllPoints()
@@ -1066,8 +1071,9 @@ local function base(parent, width, height, opts)
                 end
                 self._hoverBg:Show()
             end
-        elseif self._hoverBg then
-            self._hoverBg:Hide()
+        else
+            if self._hoverText then self._hoverText:Hide() end
+            if self._hoverBg then self._hoverBg:Hide() end
         end
     end
 
@@ -1075,7 +1081,9 @@ local function base(parent, width, height, opts)
         local p = getPalette()
         applySurface(self, p)
         setColor(self.title, p.text)
-        if self._summaryPositive == true then
+        if type(self._summaryColor) == "table" then
+            setColor(self.summary, self._summaryColor)
+        elseif self._summaryPositive == true then
             setColor(self.summary, p.accentGreen)
         elseif self._summaryPositive == false then
             setColor(self.summary, p.accentRed)
@@ -1114,7 +1122,7 @@ local function base(parent, width, height, opts)
         if self._redraw then self._redraw() end
     end
 
-    function chart:_layoutLegend()
+    function chart:_layoutLegend(cwOverride, chOverride)
         hide(self._legendSwatches)
         hide(self._legendLabels)
         local items = self._legendItems
@@ -1125,8 +1133,8 @@ local function base(parent, width, height, opts)
             return
         end
         local pal = getPalette()
-        local cw = (self.GetWidth and self:GetWidth()) or width or 400
-        local ch = (self.GetHeight and self:GetHeight()) or height or 200
+        local cw = cwOverride or (self.GetWidth and self:GetWidth()) or width or 400
+        local ch = chOverride or (self.GetHeight and self:GetHeight()) or height or 200
         local isCompact = self._compactOpt or (ch <= 165)
         local hdrH = isCompact and 34 or 48
         local startX = isCompact and 12 or 16
@@ -1244,13 +1252,17 @@ local function base(parent, width, height, opts)
         chartHeight = math.max(1, chartHeight or (self.GetHeight and self:GetHeight()) or height)
         local isCompact = self._compactOpt or (chartHeight <= 165)
         local hdrH = isCompact and 34 or 48
-        local legendH = self._hasLegend and (self._legendHeight or 20) or 0
+        local preLegendH = self._hasLegend and (self._legendHeight or 20) or 0
         local wantAxisW = self:_resolveAxisWidth()
-        if self._laidOutW == chartWidth and self._laidOutH == chartHeight and self._laidOutAxisW == wantAxisW and self._laidOutLegendH == legendH then
+        if self._laidOutW == chartWidth and self._laidOutH == chartHeight and self._laidOutAxisW == wantAxisW and self._laidOutLegendH == preLegendH then
             return
         end
-        self._laidOutW, self._laidOutH, self._laidOutAxisW, self._laidOutLegendH = chartWidth, chartHeight, wantAxisW, legendH
         if self.SetSize then self:SetSize(chartWidth, chartHeight) end
+        if self._hasLegend and self._layoutLegend and not self._skipLegendInLayout then
+            self:_layoutLegend(chartWidth, chartHeight)
+        end
+        local legendH = self._hasLegend and (self._legendHeight or 20) or 0
+        self._laidOutW, self._laidOutH, self._laidOutAxisW, self._laidOutLegendH = chartWidth, chartHeight, wantAxisW, legendH
         self.axisWidth = wantAxisW
         local plotLeft = self.axisWidth + 12
         self.plotWidth = math.max(1, chartWidth - plotLeft - 18)
@@ -1270,9 +1282,6 @@ local function base(parent, width, height, opts)
         self.plot:ClearAllPoints()
         self.plot:SetPoint("TOPLEFT", plotLeft, -(hdrH + legendH + 2))
         self.plot:SetSize(self.plotWidth, self.plotHeight)
-        if self._layoutLegend and not self._skipLegendInLayout then
-            self:_layoutLegend()
-        end
         if self.resetZoom then
             self.resetZoom:SetSize(isCompact and 70 or 78, isCompact and 18 or 22)
             if self.resetZoom.SetPushedTextOffset then self.resetZoom:SetPushedTextOffset(0, 0) end
@@ -1335,9 +1344,23 @@ local function base(parent, width, height, opts)
         if self._redraw then self._redraw() end
     end
 
+    function chart:_cancelDrag()
+        self._dragStart = nil
+        if self._selectionBox then self._selectionBox:Hide() end
+    end
+
     chart.plot:EnableMouse(true)
     chart.plot:SetScript("OnMouseDown", function(_, button) if not button or button == "LeftButton" then chart:_beginRange() end end)
     chart.plot:SetScript("OnMouseUp", function(_, button) if not button or button == "LeftButton" then chart:_endRange() end end)
+    chart.plot:SetScript("OnLeave", function()
+        if chart._dragStart and (not _G.IsMouseButtonDown or not _G.IsMouseButtonDown("LeftButton")) then
+            chart:_cancelDrag()
+        end
+    end)
+    chart.plot:SetScript("OnHide", function()
+        chart:_cancelDrag()
+        chart:_hideHover()
+    end)
 
     function chart:SetTitle(txt) self.title:SetText(txt or "") end
 
@@ -1357,6 +1380,7 @@ local function base(parent, width, height, opts)
         if self.baseline then self.baseline:Hide() end
         self._lastSeries, self._lastBars, self._pointCount, self._barCount = {}, {}, 0, 0
         self._summaryPositive = nil
+        self._summaryColor = nil
         self.resetZoom:Hide()
         self.summary:SetText("")
         for i = 1, 3 do
@@ -1463,7 +1487,14 @@ local function base(parent, width, height, opts)
         local hit = self._hits[i]
         if not hit then
             hit = CreateFrame("Button", nil, self.plot)
+            hit._hoverMetaBuf = {}
+            hit._boundTooltip = function(tip)
+                if self._renderHitTooltip then self:_renderHitTooltip(hit, tip) end
+            end
             hit:SetScript("OnEnter", function(button)
+                if self._dragStart and _G.IsMouseButtonDown and not _G.IsMouseButtonDown("LeftButton") then
+                    self:_cancelDrag()
+                end
                 if button.hoverMeta then
                     self._activeHoverIdx = i
                     local hm = button.hoverMeta
@@ -1482,7 +1513,7 @@ local function base(parent, width, height, opts)
                 if self._dragStart or not GameTooltip then return end
                 self._tooltipOwner = button
                 GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
-                button.tooltip(GameTooltip)
+                if button.tooltip then button.tooltip(GameTooltip) end
                 local h = H()
                 if h and h.Theme and h.Theme.LiftTooltip then h.Theme.LiftTooltip(GameTooltip) end
                 GameTooltip:Show()
@@ -1490,6 +1521,9 @@ local function base(parent, width, height, opts)
             hit:SetScript("OnLeave", function()
                 self._tooltipOwner = nil
                 self:_hideHover()
+                if self._dragStart and _G.IsMouseButtonDown and not _G.IsMouseButtonDown("LeftButton") then
+                    self:_cancelDrag()
+                end
                 if GameTooltip then GameTooltip:Hide() end
             end)
             hit:SetScript("OnMouseDown", function(_, button) if not button or button == "LeftButton" then self:_beginRange() end end)
@@ -1499,9 +1533,10 @@ local function base(parent, width, height, opts)
         hit:ClearAllPoints()
         hit:SetPoint("BOTTOMLEFT", x, 0)
         hit:SetSize(math.max(1, hitWidth), self.plotHeight)
-        hit.tooltip = tooltip
+        hit.tooltip = (type(tooltip) == "function") and tooltip or hit._boundTooltip
         hit.hoverMeta = hoverMeta
         hit:Show()
+        return hit
     end
 
     if chart.HookScript then
@@ -1511,6 +1546,10 @@ local function base(parent, width, height, opts)
                 if chart._layoutLegend then chart:_layoutLegend() end
                 if chart._redraw and not chart._deferThemeRedraw then chart._redraw() end
             end
+        end)
+        chart:HookScript("OnHide", function()
+            chart:_cancelDrag()
+            chart:_hideHover()
         end)
     end
     local h = H()
@@ -1738,6 +1777,7 @@ function Chart.CreateLineChart(parent, width, height, opts)
             line:SetEndPoint("BOTTOMLEFT", self.plot, x2, y2)
             line:Show()
         end
+        local areaBotC, areaTopC, areaFbC = { 0, 0, 0, 0.01 }, { 0, 0, 0, areaTopAlpha }, { 0, 0, 0, areaTopAlpha * 0.45 }
         local function drawAreaStrip(x1, y1, x2, y2, cr, cg, cb)
             local sw = math.abs(x2 - x1)
             local sh = (y1 + y2) * 0.5
@@ -1751,7 +1791,10 @@ function Chart.CreateLineChart(parent, width, height, opts)
             strip:ClearAllPoints()
             strip:SetPoint("BOTTOMLEFT", self.plot, "BOTTOMLEFT", math.min(x1, x2), 0)
             strip:SetSize(math.max(1, sw + 0.6), math.max(1, sh))
-            applyVerticalGradient(strip, { cr, cg, cb, 0.01 }, { cr, cg, cb, areaTopAlpha }, { cr, cg, cb, areaTopAlpha * 0.45 })
+            areaBotC[1], areaBotC[2], areaBotC[3] = cr, cg, cb
+            areaTopC[1], areaTopC[2], areaTopC[3] = cr, cg, cb
+            areaFbC[1], areaFbC[2], areaFbC[3] = cr, cg, cb
+            applyVerticalGradient(strip, areaBotC, areaTopC, areaFbC)
             strip:Show()
         end
         if type(settings.band) == "table" and type(settings.band.upper) == "table" and type(settings.band.lower) == "table" then
@@ -1907,6 +1950,33 @@ function Chart.CreateLineChart(parent, width, height, opts)
         end
         self._hitCount = #reference
         local tpal = tooltipPalette()
+        self._tipSettings = settings
+        self._tipMaps = maps
+        self._tipFormatY = formatY
+        self._tipPal = tpal
+        if not self._renderHitTooltip then
+            self._renderHitTooltip = function(c, hitBtn, tip)
+                local st = c._tipSettings
+                local pk = hitBtn._tipKey
+                local idx = hitBtn._tipIdx
+                local pt = hitBtn._tipPoint
+                if type(st and st.formatTooltip) == "function" then
+                    st.formatTooltip(tip, pk, idx, c._tipMaps, c._lastSeries, pt)
+                else
+                    local tp = c._tipPal or tooltipPalette()
+                    local fy = c._tipFormatY or money
+                    tip:AddLine(tostring((pt and (pt.day or pt.label)) or ""), tp.accentBlue[1], tp.accentBlue[2], tp.accentBlue[3])
+                    for s, series in ipairs(c._lastSeries) do
+                        local found = c._tipMaps and c._tipMaps[s] and c._tipMaps[s][pk]
+                        if found then
+                            local sc = series.color or tp.accentBlue
+                            tip:AddDoubleLine(tooltipSwatch(sc) .. (series.name or "Value"), fy(value(found)), sc[1], sc[2], sc[3], 1, 1, 1)
+                        end
+                    end
+                end
+            end
+        end
+        local primaryColor = (primarySeries and primarySeries.color) or pal.accentOrange
         for i, p in ipairs(reference) do
             local point, pointKey = p, pointKeys[p] or key(p, i)
             local x = positions[pointKey] or 0
@@ -1916,26 +1986,19 @@ function Chart.CreateLineChart(parent, width, height, opts)
             local py = primaryPt and ((value(primaryPt) - lo) / (hi - lo) * self.plotHeight) or nil
             local dateLbl = formatAxisX(point.day or point.label or "", false)
             local hoverLbl = (dateLbl ~= "" and (dateLbl .. "  ") or "") .. formatY(value(primaryPt))
-            self:_hit(i, left, right - left, function(tip)
-                if type(settings.formatTooltip) == "function" then
-                    settings.formatTooltip(tip, pointKey, i, maps, self._lastSeries, point)
-                else
-                    tip:AddLine(tostring(point.day or point.label or ""), tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
-                    for s, series in ipairs(self._lastSeries) do
-                        local found = maps[s][pointKey]
-                        if found then
-                            local sc = series.color or tpal.accentBlue
-                            tip:AddDoubleLine(tooltipSwatch(sc) .. (series.name or "Value"), formatY(value(found)), sc[1], sc[2], sc[3], 1, 1, 1)
-                        end
-                    end
-                end
-            end, {
-                x = x,
-                y = py,
-                label = hoverLbl,
-                rawDate = tostring(point.day or point.label or ""),
-                color = (primarySeries and primarySeries.color) or pal.accentOrange,
-            })
+            local hit = self:_hit(i, left, right - left, nil, nil)
+            hit._tipKey = pointKey
+            hit._tipIdx = i
+            hit._tipPoint = point
+            local hm = hit._hoverMetaBuf
+            hm.x = x
+            hm.y = py
+            hm.label = hoverLbl
+            hm.rawDate = tostring(point.day or point.label or "")
+            hm.color = primaryColor
+            hm.barLeft = nil
+            hm.barSlotW = nil
+            hit.hoverMeta = hm
         end
         local legend = {}
         for _, series in ipairs(self._lastSeries) do legend[#legend + 1] = series.name or "Value" end
@@ -2055,8 +2118,32 @@ function Chart.CreateBarChart(parent, width, height, opts)
         local posBase = isLight and { pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], 0.55 } or { 0.063, 0.520, 0.285, 0.78 }
         local negTip = isLight and pal.accentRed or { 0.961, 0.298, 0.278, 0.96 }
         local negBase = isLight and { pal.accentRed[1], pal.accentRed[2], pal.accentRed[3], 0.55 } or { 0.620, 0.165, 0.155, 0.78 }
+        local posCol = isLight and { pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], 0.92 } or { pal.accentGreen[1], 0.80, pal.accentGreen[3], 0.92 }
+        local negCol = isLight and { pal.accentRed[1], pal.accentRed[2], pal.accentRed[3], 0.92 } or { 0.88, pal.accentRed[2], pal.accentRed[3], 0.92 }
+        local zeroCol = { pal.textMuted[1], pal.textMuted[2], pal.textMuted[3], 0.55 }
+        local barBaseC = { 0, 0, 0, 0.9 }
         local function formatSignedVal(v)
             return isMoney and money(v, true) or formatY(v)
+        end
+        self._tipSettings = settings
+        self._tipPal = tpal
+        self._tipFormatSignedVal = formatSignedVal
+        if not self._renderHitTooltip then
+            self._renderHitTooltip = function(c, hitBtn, tip)
+                local st = c._tipSettings
+                local pt = hitBtn._tipPoint
+                local idx = hitBtn._tipIdx
+                if type(st and st.formatTooltip) == "function" then
+                    st.formatTooltip(tip, pt, idx)
+                else
+                    local tp = c._tipPal or tooltipPalette()
+                    local dl = hitBtn._tipDateLbl or ""
+                    local vc = hitBtn._tipColor or tp.accentBlue
+                    local fmt = c._tipFormatSignedVal or money
+                    tip:AddLine(dl ~= "" and dl or tostring((pt and (pt.day or pt.label)) or ""), tp.accentBlue[1], tp.accentBlue[2], tp.accentBlue[3])
+                    tip:AddDoubleLine(tooltipSwatch(vc) .. ((st and st.valueLabel) or "Realized Profit"), fmt(value(pt)), vc[1], vc[2], vc[3], 1, 1, 1)
+                end
+            end
         end
         for i, p in ipairs(rendered) do
             local v, point = value(p), p
@@ -2065,20 +2152,16 @@ function Chart.CreateBarChart(parent, width, height, opts)
             local slotLeft = (i - 1) * step
             local barX = slotLeft + (step - barW) * 0.5
             local barY = math.min(zero, y)
-            local posCol = isLight and { pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], 0.92 } or { pal.accentGreen[1], 0.80, pal.accentGreen[3], 0.92 }
-            local negCol = isLight and { pal.accentRed[1], pal.accentRed[2], pal.accentRed[3], 0.92 } or { 0.88, pal.accentRed[2], pal.accentRed[3], 0.92 }
-            local compatColor = v > 0 and posCol
-                or (v < 0 and negCol
-                or { pal.textMuted[1], pal.textMuted[2], pal.textMuted[3], 0.55 })
+            local compatColor = v > 0 and posCol or (v < 0 and negCol or zeroCol)
             local barColor = type(point.barColor) == "table" and point.barColor or nil
             local visualColor = barColor or (v > 0 and posTip or (v < 0 and negTip or pal.textMuted))
             local bar = texture(self.plot, self._bars, i)
             if barColor then
-                local baseC = { barColor[1] * 0.62, barColor[2] * 0.62, barColor[3] * 0.62, (barColor[4] or 0.9) * 0.85 }
+                barBaseC[1], barBaseC[2], barBaseC[3], barBaseC[4] = barColor[1] * 0.62, barColor[2] * 0.62, barColor[3] * 0.62, (barColor[4] or 0.9) * 0.85
                 if v >= 0 then
-                    applyVerticalGradient(bar, baseC, barColor, barColor)
+                    applyVerticalGradient(bar, barBaseC, barColor, barColor)
                 else
-                    applyVerticalGradient(bar, barColor, baseC, barColor)
+                    applyVerticalGradient(bar, barColor, barBaseC, barColor)
                 end
             elseif v > 0 then
                 applyVerticalGradient(bar, posBase, posTip, compatColor)
@@ -2092,22 +2175,20 @@ function Chart.CreateBarChart(parent, width, height, opts)
             bar:SetPoint("BOTTOMLEFT", barX, barY)
             local barCenterX = slotLeft + step * 0.5
             local dateLbl = formatAxisX(point.day or point.label or "", false)
-            self:_hit(i, slotLeft, step, function(tip)
-                if type(settings.formatTooltip) == "function" then
-                    settings.formatTooltip(tip, point, i)
-                else
-                    tip:AddLine(dateLbl ~= "" and dateLbl or tostring(point.day or point.label or ""), tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
-                    tip:AddDoubleLine(tooltipSwatch(visualColor) .. (settings.valueLabel or "Realized Profit"), formatSignedVal(value(point)), visualColor[1], visualColor[2], visualColor[3], 1, 1, 1)
-                end
-            end, {
-                x = barCenterX,
-                y = y,
-                label = (dateLbl ~= "" and (dateLbl .. "  ") or "") .. formatSignedVal(v),
-                rawDate = tostring(point.day or point.label or ""),
-                color = visualColor,
-                barLeft = slotLeft,
-                barSlotW = step,
-            })
+            local hit = self:_hit(i, slotLeft, step, nil, nil)
+            hit._tipIdx = i
+            hit._tipPoint = point
+            hit._tipDateLbl = dateLbl
+            hit._tipColor = visualColor
+            local hm = hit._hoverMetaBuf
+            hm.x = barCenterX
+            hm.y = y
+            hm.label = (dateLbl ~= "" and (dateLbl .. "  ") or "") .. formatSignedVal(v)
+            hm.rawDate = tostring(point.day or point.label or "")
+            hm.color = visualColor
+            hm.barLeft = slotLeft
+            hm.barSlotW = step
+            hit.hoverMeta = hm
         end
         if total > 0 then
             self._summaryPositive = true
@@ -2116,8 +2197,11 @@ function Chart.CreateBarChart(parent, width, height, opts)
         else
             self._summaryPositive = nil
         end
+        self._summaryColor = settings.summaryColor or opts.summaryColor
         self.summary:SetText(settings.summary or formatSignedVal(total))
-        if self._summaryPositive == true then
+        if type(self._summaryColor) == "table" then
+            setColor(self.summary, self._summaryColor)
+        elseif self._summaryPositive == true then
             setColor(self.summary, pal.accentGreen)
         elseif self._summaryPositive == false then
             setColor(self.summary, pal.accentRed)
@@ -3314,10 +3398,19 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             if cell then
                 GameTooltip:AddDoubleLine("Avg Price", formatMoneyPartsText(cell.avgPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
                 GameTooltip:AddDoubleLine("Min Price", formatMoneyPartsText(cell.minPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
-                local pct = cell.pctVsAvg or 0
+                local cellPct, supplyRatio = self:_cellColorArgs(cell)
+                local pct = cellPct or 0
+                if self._metric == "supply" and supplyRatio ~= nil then
+                    pct = (supplyRatio - 1) * 100
+                end
                 local pr, pg, pb = 0.88, 0.88, 0.92
-                if pct <= -5 then pr, pg, pb = 0.19, 0.82, 0.35
-                elseif pct >= 5 then pr, pg, pb = 1.00, 0.57, 0.19 end
+                if self._metric == "supply" then
+                    if pct >= 10 then pr, pg, pb = 0.19, 0.82, 0.35
+                    elseif pct <= -10 then pr, pg, pb = 1.00, 0.57, 0.19 end
+                else
+                    if pct <= -5 then pr, pg, pb = 0.19, 0.82, 0.35
+                    elseif pct >= 5 then pr, pg, pb = 1.00, 0.57, 0.19 end
+                end
                 GameTooltip:AddDoubleLine("vs Weekly Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
                 GameTooltip:AddDoubleLine("Avg Supply", formatCompactQty(cell.avgQty), 0.82, 0.82, 0.86, 1, 1, 1)
                 GameTooltip:AddDoubleLine("Samples", tostring(cell.samples or 0), 0.82, 0.82, 0.86, 1, 1, 1)
@@ -4024,6 +4117,11 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         if self.fallbackChart and self.fallbackChart.ApplyTheme then
             self.fallbackChart:ApplyTheme()
         end
+        if self.IsVisible and not self:IsVisible() then
+            self._dirtyThemeRedraw = true
+            return
+        end
+        self._dirtyThemeRedraw = nil
         self:_redraw()
     end
 
@@ -4041,16 +4139,34 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         self:_redraw()
     end
 
+    if drawer.HookScript then
+        drawer:HookScript("OnShow", function()
+            if drawer._dirtyThemeRedraw then
+                drawer._dirtyThemeRedraw = nil
+                drawer:ApplyTheme()
+            end
+        end)
+    end
     local h = H()
     if h and h.Theme then
-        if h.Theme.OnModeChanged then
-            h.Theme.OnModeChanged(function() drawer:ApplyTheme() end)
-        end
-        if h.Theme.OnSkinChanged then
-            h.Theme.OnSkinChanged(function() drawer:ApplyTheme() end)
+        if h.Theme.RegisterWidget then
+            h.Theme.RegisterWidget(drawer, function() drawer:ApplyTheme() end)
+        else
+            if h.Theme.OnModeChanged then
+                h.Theme.OnModeChanged(function() drawer:ApplyTheme() end)
+            end
+            if h.Theme.OnSkinChanged then
+                h.Theme.OnSkinChanged(function() drawer:ApplyTheme() end)
+            end
         end
         if h.Theme.OnCurrencyChanged then
-            h.Theme.OnCurrencyChanged(function() drawer:_redraw() end)
+            h.Theme.OnCurrencyChanged(function()
+                if drawer.IsVisible and not drawer:IsVisible() then
+                    drawer._dirtyThemeRedraw = true
+                else
+                    drawer:_redraw()
+                end
+            end)
         end
     end
 

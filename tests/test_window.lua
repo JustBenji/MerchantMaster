@@ -598,4 +598,64 @@ do
     _G.InCombatLockdown = origInCombat
     _G.CreateFrame = origCF
 end
+
+-- Wave 1 regressions: SetSize dedupe + applying guard, resize OnUpdate dedupe, LayoutAnalytics immediate delegation
+do
+    local db3 = { scale = 1 }
+    local p3 = F.widget(UIParent)
+    local grip3 = F.widget(p3)
+    local setSizeCalls, schedCalls = 0, 0
+    local origSetSize = p3.SetSize
+    function p3:SetSize(w, h)
+        setSizeCalls = setSizeCalls + 1
+        return origSetSize(self, w, h)
+    end
+    local c3 = ns.Window.Attach(p3, grip3, nil, { getWindowDB = function() return db3 end })
+    local origSched = c3.Schedule
+    function c3:Schedule()
+        schedCalls = schedCalls + 1
+        return origSched(self)
+    end
+    c3:ApplyFull()
+    setSizeCalls, schedCalls = 0, 0
+    -- Unchanged SetSize is a complete no-op
+    c3:SetSize(p3.width, p3.height)
+    check(setSizeCalls == 0 and schedCalls == 0, 'Wave1: unchanged SetSize skips panel:SetSize and Schedule')
+    -- Changed SetSize wraps panel:SetSize with applying=true so OnSizeChanged does not double-schedule
+    c3:SetSize(p3.width + 40, p3.height + 20)
+    check(setSizeCalls == 1 and schedCalls == 1, 'Wave1: changed SetSize schedules exactly once (got ' .. tostring(schedCalls) .. ')')
+    -- Resize OnUpdate skips c:SetSize when clamped (w,h) is unchanged
+    setSizeCalls, schedCalls = 0, 0
+    F.cursor(100, 100)
+    grip3:Fire('OnMouseDown', 'LeftButton')
+    grip3:Fire('OnUpdate', 0.016)
+    check(setSizeCalls == 0, 'Wave1: resize OnUpdate skips unchanged cursor frame')
+    F.cursor(120, 90)
+    grip3:Fire('OnUpdate', 0.016)
+    grip3:Fire('OnUpdate', 0.016)
+    check(setSizeCalls == 1, 'Wave1: resize OnUpdate skips duplicate clamped size across frames')
+    grip3:Fire('OnMouseUp', 'LeftButton')
+
+    -- LayoutAnalytics delegates immediately to ui.Layout(width, ui.content:GetHeight()) without corrupting chart.plot
+    local plotSetSizes = 0
+    local chart3 = F.widget()
+    chart3.plot = F.widget()
+    local origPlotSet = chart3.plot.SetSize
+    function chart3.plot:SetSize(w, h) plotSetSizes = plotSetSizes + 1; return origPlotSet(self, w, h) end
+    chart3.title, chart3.summary = F.widget(), F.widget()
+    chart3.yLabels = { F.widget(), F.widget(), F.widget() }
+    chart3.xLabels = { F.widget(), F.widget(), F.widget() }
+    local view3 = F.widget(); view3.wealth = chart3
+    local content3 = F.widget(); content3:SetSize(1200, 540)
+    local gotW, gotH
+    ns.Window.LayoutAnalytics({
+        UI = {
+            views = { view3 },
+            content = content3,
+            Layout = function(w, h) gotW, gotH = w, h end,
+        },
+    }, 1200, 730)
+    check(gotW == 1200 and gotH == 540 and plotSetSizes == 0,
+        'Wave1: LayoutAnalytics delegates immediately to ui.Layout with ui.content height without touching chart.plot')
+end
 print('WP5 window: '..F.count..' assertions, 0 failures')

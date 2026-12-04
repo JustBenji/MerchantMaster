@@ -1585,6 +1585,48 @@ do
 		"Clicking hideLeadingZerosBtn again toggles hideLeadingZeros=false and label back to OFF")
 
 	cc.resetAllBtn:Click("LeftButton")
+
+	-- Wave 1 regressions: Baron -> Light Mode runs 1 repaint, clean single-line TOPLEFT/TOPRIGHT anchors,
+	-- and UI.Show sub-tab switch clears stale hover preview state
+	do
+		app.panel:Show()
+		app.setTab("console_ui")
+		local uv = UI._state.uiView
+		local cv = UI._state.currencyView
+
+		-- 1. Single-line FontString anchor pairs on pMetaFs and rTitle use matching TOPLEFT + TOPRIGHT
+		local p1 = uv.pMetaFs and uv.pMetaFs._points and uv.pMetaFs._points[1]
+		local p2 = uv.pMetaFs and uv.pMetaFs._points and uv.pMetaFs._points[2]
+		assertCheck(p1 and p1[1] == "TOPLEFT" and p2 and p2[1] == "TOPRIGHT",
+			"Wave1: pMetaFs anchors use TOPLEFT + TOPRIGHT (no LEFT+TOPRIGHT vertical mix)")
+		local r1 = cv and cv.rTitle and cv.rTitle._points and cv.rTitle._points[1]
+		local r2 = cv and cv.rTitle and cv.rTitle._points and cv.rTitle._points[2]
+		assertCheck(r1 and r1[1] == "TOPLEFT" and r2 and r2[1] == "TOPRIGHT",
+			"Wave1: rTitle anchors use TOPLEFT + TOPRIGHT (no TOPLEFT+RIGHT vertical mix)")
+
+		-- 2. Switching from Baron (goblin) + dark to Light Mode runs 1 widget repaint instead of 2
+		app.applyUiSkin("goblin")
+		Theme.SetMode("dark", true)
+		local repaintHits = 0
+		Theme.RegisterWidget({}, function() repaintHits = repaintHits + 1 end)
+		uv.modeBtns.light:Click("LeftButton")
+		assertCheck(Theme.GetSkin() == "standard" and Theme.GetMode() == "light" and repaintHits == 1,
+			"Wave1: Baron -> Light Mode button click runs exactly 1 Theme repaint (got " .. tostring(repaintHits) .. ")")
+
+		-- 3. UI.Show resets state.uiPreview and state.currencyPreview on sub-tab switch
+		UI._state.uiPreview.skin = "orc"
+		UI._state.uiPreview.mode = "dark"
+		UI._state.currencyPreview.colorMode = "currency"
+		UI.Show("console_overview")
+		assertCheck(UI._state.uiPreview.skin == nil and UI._state.uiPreview.mode == nil
+			and UI._state.currencyPreview.colorMode == nil,
+			"Wave1: UI.Show clears stale uiPreview and currencyPreview when switching sub-tab")
+
+		-- Restore clean theme state
+		Theme.SetMode("dark", true)
+		app.applyUiSkin("standard")
+	end
+
 	app.panel:Hide()
 end
 

@@ -15478,6 +15478,13 @@ function ArmoryData.GetSuffixName(suffixID)
 	return suffixNames[math.floor(suffixID)]
 end
 
+function ArmoryData.GetItemSuffixPool(itemID)
+	if not readable(itemID) or type(itemID) ~= "number" or itemID <= 0 then return nil end
+	ArmoryData.EnsureSuffixesLoaded()
+	local pIdx = itemPoolIdx[mfloor(itemID)]
+	return pIdx and suffixPools[pIdx] or nil
+end
+
 local function lookupBonusListID(itemID, suffixID)
 	if not suffixID or suffixID == 0 then return nil end
 	local pIdx = itemID and itemPoolIdx[itemID]

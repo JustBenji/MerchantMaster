@@ -537,6 +537,7 @@ local function itemSpan(itemID, economy, now, startSlot, slotCount, fixedPrice, 
     local pricesByEconomy = db and tableValue(db.ahPrices)
     local livePrices = pricesByEconomy and tableValue(pricesByEconomy[economy])
     local ah = livePrices and tableValue(livePrices[itemID])
+    local ahAbsent = (ah ~= nil and readable(ah.absent) and ah.absent == true) and true or false
     local itemWide = ah and ah.itemWide
     if ah and itemWide == nil then
         itemWide = not (market and market.HasKnownVariants and market.HasKnownVariants(itemID, economy))
@@ -544,8 +545,8 @@ local function itemSpan(itemID, economy, now, startSlot, slotCount, fixedPrice, 
     local stamp = itemWide == true and nonnegative(ah.at)
     -- Complete searches stamp both records, but only history includes bids and owned lots.
     if stamp and stamp >= startSlot * slotSeconds and stamp <= now and (not scan or stamp > scan.at) then
-        local ahPrice = nonnegative(ah.price)
-        liveQty = nonnegative(ah.qty)
+        local ahPrice = (not ahAbsent) and nonnegative(ah.price) or nil
+        liveQty = ahAbsent and 0 or nonnegative(ah.qty)
         scan = { price = ahPrice, qty = liveQty, at = stamp }
         local slot = math.floor(stamp / slotSeconds) - startSlot + 1
         if ahPrice and ahPrice > 0 then prices[slot] = ahPrice end
@@ -555,7 +556,7 @@ local function itemSpan(itemID, economy, now, startSlot, slotCount, fixedPrice, 
         local price = scan.observedPrice
         if price == nil then
             price = historyPriceAt(db, economy, itemID, scan.at)
-            if price == nil and stamp == scan.at then price = nonnegative(ah.price) end
+            if price == nil and not ahAbsent and stamp == scan.at then price = nonnegative(ah.price) end
         end
         scan = { price = price, qty = scan.qty, at = scan.at }
     end
@@ -1434,7 +1435,8 @@ function Stats.BuildQuickLook(row, context, nowOverride)
     end
 
     local movers, bottleneck = {}, nil
-    for _, reagent in ipairs(recipe.reagents or {}) do
+    local reagents = (type(ns.ResolveRecipeReagents) == "function" and ns.ResolveRecipeReagents(recipe)) or recipe.reagents or {}
+    for _, reagent in ipairs(reagents) do
         local id, qty = reagent.itemID or reagent.id or reagent[1], reagent.qty or reagent[2]
         if id and qty and qty > 0 then
             local quote = acquisitionQuote(id, state)
@@ -1548,6 +1550,11 @@ end
 
 local function patchRowMeta(row,context,fees)
     local r=row.recipe or {}
+    local prevSourceLabel=row.sourceLabel
+    local prevRepLabel=row.repLabel
+    local prevRepFaction=row.repFactionName
+    local prevAbility=tableValue(row.craftAbility)
+    local prevHowDetail=prevAbility and prevAbility.howDetail or nil
     row.ownedOutputQty=owned(context,r.outputItemID,row.name)
     row.ownedScrollQty=owned(context,r.recipeItemID,r.recipeItemID and ns.ItemName(r.recipeItemID,r.recipeName))
     if ns.EvaluateUnlock then row.unlock=ns.EvaluateUnlock(r.prof,r.skill,r.rep,r.favorCost,r,context.profMap,context.repState) end
@@ -1567,6 +1574,16 @@ local function patchRowMeta(row,context,fees)
         if fee==nil then fee=nonnegative(r.trainerCost) end
         row.buyCostCopper=fee; row.buyCostEstimated=false
         row.sourceCost={currencies={},copper=fee,known=fee~=nil}
+    end
+    local nextHowDetail=ability and ability.howDetail or nil
+    if row._searchBlob~=nil and (
+        row.sourceLabel~=prevSourceLabel
+        or row.repLabel~=prevRepLabel
+        or row.repFactionName~=prevRepFaction
+        or nextHowDetail~=prevHowDetail
+    ) then
+        row._searchBlob=nil
+        row._searchBlobName=nil
     end
 end
 

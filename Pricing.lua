@@ -370,10 +370,42 @@ function ns.InvalidateVendorDiscountCache()
 	cachedHonoredDiscount = nil
 end
 
+local function clearSnapshotOverlayCaches(itemIDs)
+	if type(ns.snapshotRaw) ~= "table" then return end
+	if itemIDs == nil then
+		for _, raw in pairs(ns.snapshotRaw) do
+			if type(raw) == "table" then
+				raw.heat7x24OverlayCache = nil
+			end
+		end
+	else
+		for _, raw in pairs(ns.snapshotRaw) do
+			local oCache = type(raw) == "table" and raw.heat7x24OverlayCache
+			if type(oCache) == "table" then
+				for id in pairs(itemIDs) do
+					oCache[id] = nil
+				end
+			end
+		end
+	end
+end
+
+local allAuctionHousesCache = { epoch = nil, rev = nil, rawRef = nil, entries = {}, count = 0 }
+
+local function clearAllAuctionHousesCache()
+	allAuctionHousesCache.epoch = nil
+	allAuctionHousesCache.rev = nil
+	allAuctionHousesCache.rawRef = nil
+	allAuctionHousesCache.entries = {}
+	allAuctionHousesCache.count = 0
+end
+
 function ns.InvalidatePriceCache(opts)
 	ns.priceCacheEpoch = (ns.priceCacheEpoch or 1) + 1
 	ns.priceItemRevision = (ns.priceItemRevision or 1) + 1
 	ns._evalCache = nil
+	clearSnapshotOverlayCaches(nil)
+	clearAllAuctionHousesCache()
 	if type(ns._clearTSMBundleCache) == "function" then
 		ns._clearTSMBundleCache()
 	end
@@ -429,6 +461,8 @@ function ns.InvalidateItemPrices(itemIDs)
 	end
 	if not next(ids) then return false end
 	ns.priceItemRevision = (ns.priceItemRevision or 1) + 1
+	clearSnapshotOverlayCaches(ids)
+	clearAllAuctionHousesCache()
 	local ec = ns._evalCache
 	local uiBank = ns.app and ns.app.uiPriceBank
 	for id in pairs(ids) do
@@ -698,7 +732,9 @@ end
 -- Base32 Compact Integer Decoder (used by MerchantMaster_Snapshots companion addon)
 
 local function decodeBase32(val)
-	if not val or val == "" then return 0 end
+	if type(val) ~= "string" or val == "" then return 0 end
+	-- Guard against negative ("-n") or non-base32 tokens wrapping to 2^32 - n in Windows Lua 5.1 tonumber(..., 32)
+	if string.find(val, "[^0-9a-vA-V]") then return 0 end
 	if #val > 6 then
 		local lower = tonumber(string.sub(val, -6), 32)
 		local upper = tonumber(string.sub(val, 1, -7), 32)
@@ -814,7 +850,7 @@ local function evalSnapshotLuaTable(rawData)
 				or s:match("^%-?%d+", i)
 		end
 		if not sub then return false, nil end
-		local num = finiteNumber(tonumber(sub))
+		local num = finiteNumber(tonumber(sub), true)
 		if not num then return false, nil end
 		i = i + #sub
 		return true, num
@@ -942,7 +978,7 @@ local function parseSnapshotMeta(rawData)
 		velocityCount = finiteNumber(tonumber(tbl.velocityCount)) or 0,
 		velocityObsHours = finiteNumber(tonumber(tbl.velocityObsHours)) or 0,
 		tz = tzRaw,
-		tzOffsetMin = finiteNumber(tonumber(tbl.tzOffsetMin)),
+		tzOffsetMin = finiteNumber(tonumber(tbl.tzOffsetMin), true),
 	}
 end
 
@@ -1134,6 +1170,29 @@ local function isSnapshotsAddonLoaded()
 	return false
 end
 
+local function canonicalizeSnapshotEconKey(econKey)
+	if type(econKey) ~= "string" or econKey == "" then return econKey end
+	if ns.snapshotRaw[econKey] ~= nil then return econKey end
+	local lower = econKey:lower()
+	for k in pairs(ns.snapshotRaw) do
+		if type(k) == "string" and k:lower() == lower then
+			return k
+		end
+	end
+	if ns.ECONOMY_BY_KEY and ns.ECONOMY_BY_KEY[econKey] then
+		return econKey
+	end
+	if type(ns.ECONOMIES) == "table" then
+		for i = 1, #ns.ECONOMIES do
+			local e = ns.ECONOMIES[i]
+			if e and type(e.key) == "string" and e.key:lower() == lower then
+				return e.key
+			end
+		end
+	end
+	return econKey
+end
+
 local function findSnapshotRaw(econKey)
 	if type(econKey) ~= "string" or econKey == "" then return nil, nil end
 	if next(ns.snapshotRaw) == nil then
@@ -1162,6 +1221,7 @@ local snapshotCacheCtl = {
 function snapshotCacheCtl.clearRawDerived(raw, includeHot)
 	if type(raw) ~= "table" then return end
 	raw.heat7x24Index = nil
+	raw.heat7x24OverlayCache = nil
 	raw.heat24OverlayCache = nil
 	raw.depthDecoded = nil
 	if includeHot then
@@ -1296,6 +1356,7 @@ function snapshotCacheCtl.evictColdEconomies(keepKey)
 				local coldRaw = ns.snapshotRaw and ns.snapshotRaw[coldKey]
 				if type(coldRaw) == "table" then
 					coldRaw.heat7x24Index = nil
+					coldRaw.heat7x24OverlayCache = nil
 				end
 			else
 				break
@@ -1549,12 +1610,14 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 	end
 	ns.snapshotCleared = false
 
+	econKey = canonicalizeSnapshotEconKey(econKey)
 	local bucket = ns.snapshotRaw[econKey]
 	local hadBucketCache = bucket ~= nil and (
 		bucket.heat24Index ~= nil
 		or bucket.heat24Decoded ~= nil
 		or bucket.heat24OverlayCache ~= nil
 		or bucket.heat7x24Index ~= nil
+		or bucket.heat7x24OverlayCache ~= nil
 		or bucket.hist24Index ~= nil
 		or bucket.hist24Decoded ~= nil
 		or bucket.hist7dIndex ~= nil
@@ -1582,6 +1645,7 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 				heat24OverlayCache = nil,
 				heat7x24Chunks = {},
 				heat7x24Index = nil,
+				heat7x24OverlayCache = nil,
 				depthChunks = {},
 				depthIndex = nil,
 				depthDecoded = nil,
@@ -1597,8 +1661,8 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 			bucket.hist7dDecoded = nil
 			bucket.heat24Decoded = nil
 			bucket.heat24OverlayCache = nil
+			bucket.heat7x24OverlayCache = nil
 			bucket.velocityParsed = nil
-			bucket.macroChunks = {}
 			bucket.macroParsed = nil
 		end
 	else
@@ -1618,6 +1682,7 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 				heat24OverlayCache = nil,
 				heat7x24Chunks = {},
 				heat7x24Index = nil,
+				heat7x24OverlayCache = nil,
 				depthChunks = {},
 				depthIndex = nil,
 				depthDecoded = nil,
@@ -1645,9 +1710,11 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 			bucket.heat24Index = nil
 			bucket.heat24Decoded = nil
 			bucket.heat24OverlayCache = nil
+			bucket.heat7x24OverlayCache = nil
 		elseif tag == "HEAT7X24" then
 			bucket.heat7x24Chunks[#bucket.heat7x24Chunks + 1] = rawData
 			bucket.heat7x24Index = nil
+			bucket.heat7x24OverlayCache = nil
 		elseif tag == "DEPTH" then
 			bucket.depthChunks = bucket.depthChunks or {}
 			bucket.depthChunks[#bucket.depthChunks + 1] = rawData
@@ -1669,6 +1736,7 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 	if tag == "META" or tag == "LATEST" then
 		ns.snapshotParsed[econKey] = nil
 		snapshotCacheCtl.removeOrder(snapshotCacheCtl.parsedOrder, econKey)
+		clearAllAuctionHousesCache()
 	end
 	if tag == "META" or tag == "HEAT7X24" or tag == "HEAT24" then
 		ns.snapshotHeatmapCache[econKey] = nil
@@ -1804,7 +1872,7 @@ local function queryRawSnapshotLatestItem(raw, id)
 	if not chunks or #chunks == 0 then return nil, nil end
 	local token = tostring(id) .. ":"
 	local matchedRest = nil
-	for i = 1, #chunks do
+	for i = #chunks, 1, -1 do
 		local chunk = chunks[i]
 		if type(chunk) == "string" and chunk ~= "" then
 			local pos = 1
@@ -1835,6 +1903,7 @@ local function queryRawSnapshotLatestItem(raw, id)
 				end
 				pos = e + 1
 			end
+			if matchedRest ~= nil then break end
 		end
 	end
 	if not matchedRest then return nil, nil end
@@ -1877,23 +1946,29 @@ local function parseHeat24Entry(rest, metaUpdatedAt, metaSource)
 	local medS, avgS, avgQtyS, cvS, sampS, bbSlotS, bbPS, bsSlotS, bsPS =
 		string.match(headStr, "^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,%s]*)")
 	if medS == nil then return nil end
-	local bbSlot = tonumber(bbSlotS)
+	local bbSlot = finiteNumber(tonumber(bbSlotS))
 	local bestBuy = nil
-	if bbSlot and bbSlot >= 0 and bbSlot <= 167 then
-		bestBuy = {
-			dow = math.floor(bbSlot / 24) + 1,
-			hour = bbSlot % 24,
-			price = decodeBase32(bbPS),
-		}
+	if bbSlot and bbSlot >= 0 and bbSlot <= 167 and bbSlot == math.floor(bbSlot) then
+		local bbPrice = decodeBase32(bbPS)
+		if bbPrice > 0 then
+			bestBuy = {
+				dow = math.floor(bbSlot / 24) + 1,
+				hour = bbSlot % 24,
+				price = bbPrice,
+			}
+		end
 	end
-	local bsSlot = tonumber(bsSlotS)
+	local bsSlot = finiteNumber(tonumber(bsSlotS))
 	local bestSell = nil
-	if bsSlot and bsSlot >= 0 and bsSlot <= 167 then
-		bestSell = {
-			dow = math.floor(bsSlot / 24) + 1,
-			hour = bsSlot % 24,
-			price = decodeBase32(bsPS),
-		}
+	if bsSlot and bsSlot >= 0 and bsSlot <= 167 and bsSlot == math.floor(bsSlot) then
+		local bsPrice = decodeBase32(bsPS)
+		if bsPrice > 0 then
+			bestSell = {
+				dow = math.floor(bsSlot / 24) + 1,
+				hour = bsSlot % 24,
+				price = bsPrice,
+			}
+		end
 	end
 	local hourly = {}
 	if hoursStr ~= "" then
@@ -2225,14 +2300,33 @@ function ns.Pricing.GetAllAuctionHousesForItem(itemID, homeEconOverride)
 
 	local homeEcon = resolveSnapshotEconomyKey(homeEconOverride)
 	local homeLower = homeEcon and homeEcon:lower() or nil
+	local curEpoch = ns.priceCacheEpoch or 0
+	local curRev = ns.priceItemRevision or 0
+	if allAuctionHousesCache.epoch ~= curEpoch
+		or allAuctionHousesCache.rev ~= curRev
+		or allAuctionHousesCache.rawRef ~= ns.snapshotRaw then
+		allAuctionHousesCache.epoch = curEpoch
+		allAuctionHousesCache.rev = curRev
+		allAuctionHousesCache.rawRef = ns.snapshotRaw
+		allAuctionHousesCache.entries = {}
+		allAuctionHousesCache.count = 0
+	end
+	local cacheKey = tostring(id) .. ":" .. (homeLower or "")
+	local cachedRes = allAuctionHousesCache.entries[cacheKey]
+	if cachedRes ~= nil then
+		return cachedRes
+	end
+
 	local rows = {}
+	local rowByLower = {}
 	local homeMin = nil
 	local homeRow = nil
 
 	for ek, raw in pairs(ns.snapshotRaw) do
 		if type(ek) == "string" and ek ~= "" and type(raw) == "table"
 			and ((raw.latestChunks and #raw.latestChunks > 0) or raw.meta ~= nil) then
-			local isHome = (homeLower ~= nil and ek:lower() == homeLower)
+			local ekLower = ek:lower()
+			local isHome = (homeLower ~= nil and ekLower == homeLower)
 			local liveMin, rec
 			if isHome or (ns.snapshotParsed and ns.snapshotParsed[ek]) then
 				liveMin, rec = ns.QueryLocalSnapshot(id, ek, "minBuyout")
@@ -2246,10 +2340,7 @@ function ns.Pricing.GetAllAuctionHousesForItem(itemID, homeEconOverride)
 			local numA = (isListed and rec and tonumber(rec.numAuctions)) or 0
 			local updatedAt = (rec and rec.updatedAt) or (raw.meta and raw.meta.updatedAt) or nil
 			local rsLabel, facLabel, rsRank, facRank = parseEconomyHouseInfo(ek)
-			if isHome and minB then
-				homeMin = minB
-			end
-			rows[#rows + 1] = {
+			local candidate = {
 				economy = ek,
 				ruleset = rsLabel,
 				faction = facLabel,
@@ -2264,9 +2355,39 @@ function ns.Pricing.GetAllAuctionHousesForItem(itemID, homeEconOverride)
 				updatedAt = updatedAt,
 				diffPct = nil,
 			}
-			if isHome then
-				homeRow = rows[#rows]
+			local prevIdx = rowByLower[ekLower]
+			if not prevIdx then
+				local idx = #rows + 1
+				rows[idx] = candidate
+				rowByLower[ekLower] = idx
+			else
+				local prev = rows[prevIdx]
+				local replace = false
+				if candidate.listed ~= prev.listed then
+					replace = candidate.listed
+				elseif (candidate.updatedAt or 0) ~= (prev.updatedAt or 0) then
+					replace = (candidate.updatedAt or 0) > (prev.updatedAt or 0)
+				else
+					local candCanon = (ns.ECONOMY_BY_KEY and ns.ECONOMY_BY_KEY[ek] ~= nil) and true or false
+					local prevCanon = (ns.ECONOMY_BY_KEY and ns.ECONOMY_BY_KEY[prev.economy] ~= nil) and true or false
+					if candCanon ~= prevCanon then
+						replace = candCanon
+					else
+						replace = ek < prev.economy
+					end
+				end
+				if replace then
+					rows[prevIdx] = candidate
+				end
 			end
+		end
+	end
+
+	for i = 1, #rows do
+		if rows[i].isHome then
+			homeRow = rows[i]
+			homeMin = homeRow.minBuyout
+			break
 		end
 	end
 
@@ -2318,7 +2439,7 @@ function ns.Pricing.GetAllAuctionHousesForItem(itemID, homeEconOverride)
 		end
 	end
 
-	return {
+	local result = {
 		homeEcon = homeEcon,
 		homeMin = homeMin,
 		totalHouses = #rows,
@@ -2328,6 +2449,13 @@ function ns.Pricing.GetAllAuctionHousesForItem(itemID, homeEconOverride)
 		highest = highest,
 		rows = rows,
 	}
+	if allAuctionHousesCache.count >= 256 then
+		allAuctionHousesCache.entries = {}
+		allAuctionHousesCache.count = 0
+	end
+	allAuctionHousesCache.entries[cacheKey] = result
+	allAuctionHousesCache.count = allAuctionHousesCache.count + 1
+	return result
 end
 
 ns.GetAllAuctionHousesForItem = ns.Pricing.GetAllAuctionHousesForItem
@@ -3183,60 +3311,160 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 		return liveRes
 	end
 
-	local overlay, maxTs = collectLiveScanOverlay(id, resolvedKey, base.updatedAt or 0, raw and raw.meta or nil)
-	if not overlay then
+	local db = ns.GetDB and ns.GetDB()
+	if type(db) ~= "table" or not readable(db) then
 		return base
 	end
+	local liveEcon = resolvedKey or econKey
+	local snapsRoot = db.ahSnapshots
+	local econSnaps = (type(snapsRoot) == "table" and readable(snapsRoot)) and snapsRoot[liveEcon] or nil
+	local snapRaw = (type(econSnaps) == "table" and readable(econSnaps)) and econSnaps[id] or nil
+	local packedSnap = (type(snapRaw) == "string" and readable(snapRaw) and snapRaw:sub(1, 3) == "v1:") and snapRaw or nil
 
-	-- Non-destructive shallow copy of cells (copying every cell so pctVsAvg recalc never mutates cached base)
-	local cellsCopy = { {}, {}, {}, {}, {}, {}, {} }
-	for dow = 1, 7 do
-		local srcRow = base.cells[dow]
-		local dstRow = cellsCopy[dow]
-		for hour = 0, 23 do
-			local c = srcRow[hour]
-			if c then
-				dstRow[hour] = {
-					avgPrice = c.avgPrice,
-					minPrice = c.minPrice,
-					avgQty = c.avgQty,
-					samples = c.samples,
-					pctVsAvg = c.pctVsAvg,
-					is24hFallback = c.is24hFallback,
-				}
+	local baseUpdatedAt = base.updatedAt or 0
+	local pricesRoot = db.ahPrices
+	local econPrices = (type(pricesRoot) == "table" and readable(pricesRoot)) and pricesRoot[liveEcon] or nil
+	local priceRec = (type(econPrices) == "table" and readable(econPrices)) and econPrices[id] or nil
+	local priceRecAt, priceRecVal, priceRecQty = nil, nil, nil
+	if type(priceRec) == "table" and readable(priceRec) and readable(priceRec.absent) and not priceRec.absent then
+		local at = priceRec.at
+		if type(at) == "number" and at > baseUpdatedAt and readable(at) and at == at and at < math.huge then
+			local pv = demandNumber(priceRec.price)
+			if pv and pv > 0 then
+				priceRecAt = at
+				priceRecVal = pv
+				priceRecQty = demandNumber(priceRec.qty) or 0
 			end
 		end
 	end
 
-	for _, obs in pairs(overlay.bySlot) do
-		local dstRow = cellsCopy[obs.dow]
-		local cur = dstRow[obs.hour]
-		if cur then
-			local oldW = (cur.samples and cur.samples > 0) and cur.samples or 1
-			local newW = oldW + obs.n
-			cur.avgPrice = math.floor((cur.avgPrice * oldW + obs.sumP) / newW + 0.5)
-			cur.minPrice = math.min(cur.minPrice or cur.avgPrice, obs.minP)
-			cur.avgQty = math.floor(((cur.avgQty or 0) * oldW + obs.sumQ) / newW + 0.5)
-			cur.samples = (cur.samples or 0) + obs.n
-			cur.liveOverlay = true
-		else
-			dstRow[obs.hour] = {
-				avgPrice = math.floor((obs.sumP / obs.n) + 0.5),
-				minPrice = obs.minP,
-				avgQty = math.floor((obs.sumQ / obs.n) + 0.5),
-				samples = obs.n,
-				pctVsAvg = 0,
-				liveOverlay = true,
-			}
-		end
+	local oCache = raw and raw.heat7x24OverlayCache
+	local cached = oCache and oCache[id]
+	if packedSnap and cached
+		and cached.base == base
+		and cached.baseUpdatedAt == baseUpdatedAt
+		and cached.snapRaw == packedSnap
+		and cached.priceRecAt == priceRecAt
+		and cached.priceRecVal == priceRecVal
+		and cached.priceRecQty == priceRecQty then
+		return cached.result
 	end
 
-	local merged = finalizeHeatmapGrid(cellsCopy, raw.meta, id, resolvedKey, maxTs)
-	if merged and base.is24hFallback then
-		merged.is24hFallback = true
-		merged.fallbackKind = base.fallbackKind
+	local snapArr = nil
+	if packedSnap then
+		snapArr = ns.MarketScan and ns.MarketScan.ReadSnapshots and ns.MarketScan.ReadSnapshots(packedSnap) or nil
+	elseif type(snapRaw) == "table" and readable(snapRaw) then
+		snapArr = snapRaw
 	end
-	return merged
+	local snapLen = snapArr and #snapArr or 0
+
+	if snapLen < 3 and not priceRecAt then
+		return base
+	end
+
+	local firstSnapTs, lastSnapTs, lastSnapVal, lastSnapQty = nil, nil, nil, nil
+	if snapLen >= 3 then
+		local lastIdx = math.floor((snapLen - 3) / 3) * 3 + 1
+		firstSnapTs = demandNumber(snapArr[1])
+		lastSnapTs = demandNumber(snapArr[lastIdx])
+		lastSnapVal = demandNumber(snapArr[lastIdx + 1])
+		lastSnapQty = demandNumber(snapArr[lastIdx + 2])
+	end
+
+	if not packedSnap and cached
+		and cached.base == base
+		and cached.baseUpdatedAt == baseUpdatedAt
+		and cached.snapRaw == nil
+		and cached.snapArr == snapArr
+		and cached.snapLen == snapLen
+		and cached.firstSnapTs == firstSnapTs
+		and cached.lastSnapTs == lastSnapTs
+		and cached.lastSnapVal == lastSnapVal
+		and cached.lastSnapQty == lastSnapQty
+		and cached.priceRecAt == priceRecAt
+		and cached.priceRecVal == priceRecVal
+		and cached.priceRecQty == priceRecQty then
+		return cached.result
+	end
+
+	local overlay, maxTs = collectLiveScanOverlay(id, liveEcon, baseUpdatedAt, raw and raw.meta or nil)
+	local result
+	if not overlay then
+		result = base
+	else
+		-- Non-destructive shallow copy of cells (copying every cell so pctVsAvg recalc never mutates cached base)
+		local cellsCopy = { {}, {}, {}, {}, {}, {}, {} }
+		for dow = 1, 7 do
+			local srcRow = base.cells[dow]
+			local dstRow = cellsCopy[dow]
+			for hour = 0, 23 do
+				local c = srcRow[hour]
+				if c then
+					dstRow[hour] = {
+						avgPrice = c.avgPrice,
+						minPrice = c.minPrice,
+						avgQty = c.avgQty,
+						samples = c.samples,
+						pctVsAvg = c.pctVsAvg,
+						is24hFallback = c.is24hFallback,
+					}
+				end
+			end
+		end
+
+		for _, obs in pairs(overlay.bySlot) do
+			local dstRow = cellsCopy[obs.dow]
+			local cur = dstRow[obs.hour]
+			if cur then
+				local oldW = (cur.samples and cur.samples > 0) and cur.samples or 1
+				local newW = oldW + obs.n
+				cur.avgPrice = math.floor((cur.avgPrice * oldW + obs.sumP) / newW + 0.5)
+				cur.minPrice = math.min(cur.minPrice or cur.avgPrice, obs.minP)
+				cur.avgQty = math.floor(((cur.avgQty or 0) * oldW + obs.sumQ) / newW + 0.5)
+				cur.samples = (cur.samples or 0) + obs.n
+				cur.liveOverlay = true
+			else
+				dstRow[obs.hour] = {
+					avgPrice = math.floor((obs.sumP / obs.n) + 0.5),
+					minPrice = obs.minP,
+					avgQty = math.floor((obs.sumQ / obs.n) + 0.5),
+					samples = obs.n,
+					pctVsAvg = 0,
+					liveOverlay = true,
+				}
+			end
+		end
+
+		local merged = finalizeHeatmapGrid(cellsCopy, raw.meta, id, resolvedKey, maxTs)
+		if merged and base.is24hFallback then
+			merged.is24hFallback = true
+			merged.fallbackKind = base.fallbackKind
+		end
+		result = merged
+	end
+
+	if raw then
+		if not oCache then
+			oCache = {}
+			raw.heat7x24OverlayCache = oCache
+		end
+		oCache[id] = {
+			base = base,
+			baseUpdatedAt = baseUpdatedAt,
+			snapRaw = packedSnap,
+			snapArr = snapArr,
+			snapLen = snapLen,
+			firstSnapTs = firstSnapTs,
+			lastSnapTs = lastSnapTs,
+			lastSnapVal = lastSnapVal,
+			lastSnapQty = lastSnapQty,
+			priceRecAt = priceRecAt,
+			priceRecVal = priceRecVal,
+			priceRecQty = priceRecQty,
+			result = result,
+		}
+	end
+	return result
 end
 
 -- Release cold parsed snapshot caches (7x24 heatmap grids + non-active parsed economies)
@@ -3278,6 +3506,7 @@ function ns.Pricing.TrimMemory(opts)
 
 	crateTooltipMemo = {}
 	tooltipCraftMemo = {}
+	clearAllAuctionHousesCache()
 
 	local sellerCompacted = 0
 	if ns.SellerStats and type(ns.SellerStats.CompactAll) == "function" then
@@ -4495,18 +4724,29 @@ end
 
 -- Tooltip helper delegating to Calculators.lua (ns.GetItemCraftOption) with persistent epoch-cleared memo.
 function ns.GetTooltipCraftCost(itemID)
-	if not validItemID(itemID) then return nil end
-	local hit = tooltipCraftMemo[itemID]
+	local id = validItemID(itemID)
+	if not id then return nil end
+	local hit = tooltipCraftMemo[id]
 	if hit ~= nil then
 		return hit ~= false and hit or nil
 	end
-	if not (ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[itemID] and ns.GetItemCraftOption) then
-		tooltipCraftMemo[itemID] = false
+	if not (ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[id] and ns.GetItemCraftOption) then
+		tooltipCraftMemo[id] = false
 		return nil
 	end
-	local opt = ns.GetItemCraftOption(itemID, 0)
-	local unit = (opt and type(opt.unitCost) == "number" and opt.unitCost > 0) and math.floor(opt.unitCost + 0.5) or nil
-	tooltipCraftMemo[itemID] = unit or false
+	local opt = ns.GetItemCraftOption(id, {})
+	local rawUnit = nil
+	if type(opt) == "table" then
+		local uc = finiteNumber(opt.unitCraftCost)
+		if uc and uc > 0 then
+			rawUnit = uc
+		else
+			local fb = finiteNumber(opt.unitCost)
+			if fb and fb > 0 then rawUnit = fb end
+		end
+	end
+	local unit = rawUnit and math.floor(rawUnit + 0.5) or nil
+	tooltipCraftMemo[id] = unit or false
 	return unit
 end
 
@@ -7372,20 +7612,15 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Generic Multi-Column Sorter (nil values always sorted last regardless of direction)
 
-function ns.SortRows(rows, sortCol, sortAsc, tieCol, stringCols)
-	if not readable(rows) or type(rows) ~= "table" or #rows <= 1 then return end
-	local isString = (readable(stringCols) and type(stringCols) == "table" and readable(sortCol) and sortCol ~= nil) and (stringCols[sortCol] and true or false) or false
-	local hasSortCol = readable(sortCol) and sortCol ~= nil
-	local hasTieCol = readable(tieCol) and tieCol ~= nil
-	local function safeStr(v)
+do
+	local function sortSafeStr(v)
 		if not readable(v) or v == nil then return "" end
+		if type(v) == "string" then return v end
 		return tostring(v)
 	end
-	local function normVal(v, wantString)
+
+	local function sortNormVal(v)
 		if not readable(v) or v == nil then return nil, nil end
-		if wantString then
-			return 2, tostring(v):lower()
-		end
 		local tv = type(v)
 		if tv == "number" then
 			if v ~= v or v == math.huge or v == -math.huge then return nil, nil end
@@ -7397,7 +7632,8 @@ function ns.SortRows(rows, sortCol, sortAsc, tieCol, stringCols)
 		end
 		return nil, nil
 	end
-	local function cmpNormalized(ka, va, kb, vb, asc)
+
+	local function sortCmpNormalized(ka, va, kb, vb, asc)
 		if ka == nil and kb == nil then return nil end
 		if ka == nil then return false end
 		if kb == nil then return true end
@@ -7407,26 +7643,74 @@ function ns.SortRows(rows, sortCol, sortAsc, tieCol, stringCols)
 		end
 		return nil
 	end
-	table.sort(rows, function(a, b)
+
+	local sortStateCol, sortStateAsc, sortStateTieCol, sortStateIsString, sortStateLowerKeys
+	local sortLowerCache = {}
+
+	local function sortRowComparator(a, b)
 		if not readable(a) or type(a) ~= "table" then return false end
 		if not readable(b) or type(b) ~= "table" then return true end
-		if hasSortCol then
-			local ka, va = normVal(a[sortCol], isString)
-			local kb, vb = normVal(b[sortCol], isString)
-			local res = cmpNormalized(ka, va, kb, vb, sortAsc)
+		if sortStateCol ~= nil then
+			local ka, va, kb, vb
+			if sortStateIsString then
+				va = sortStateLowerKeys[a]
+				vb = sortStateLowerKeys[b]
+				ka = (va ~= nil) and 2 or nil
+				kb = (vb ~= nil) and 2 or nil
+			else
+				ka, va = sortNormVal(a[sortStateCol])
+				kb, vb = sortNormVal(b[sortStateCol])
+			end
+			local res = sortCmpNormalized(ka, va, kb, vb, sortStateAsc)
 			if res ~= nil then return res end
 		end
-		if hasTieCol then
-			local ta, tva = normVal(a[tieCol], false)
-			local tb, tvb = normVal(b[tieCol], false)
-			local res = cmpNormalized(ta, tva, tb, tvb, true)
+		if sortStateTieCol ~= nil then
+			local ta, tva = sortNormVal(a[sortStateTieCol])
+			local tb, tvb = sortNormVal(b[sortStateTieCol])
+			local res = sortCmpNormalized(ta, tva, tb, tvb, true)
 			if res ~= nil then return res end
 		end
-		local na = safeStr(a.name or a.crateName or a.writName)
-		local nb = safeStr(b.name or b.crateName or b.writName)
+		local na = sortSafeStr(a.name or a.crateName or a.writName)
+		local nb = sortSafeStr(b.name or b.crateName or b.writName)
 		if na ~= nb then return na < nb end
-		return safeStr(a.reagentName or a.idx) < safeStr(b.reagentName or b.idx)
-	end)
+		return sortSafeStr(a.reagentName or a.idx) < sortSafeStr(b.reagentName or b.idx)
+	end
+
+	function ns.SortRows(rows, sortCol, sortAsc, tieCol, stringCols)
+		if not readable(rows) or type(rows) ~= "table" or #rows <= 1 then return end
+		local hasSortCol = readable(sortCol) and sortCol ~= nil
+		local isString = (hasSortCol and readable(stringCols) and type(stringCols) == "table") and (stringCols[sortCol] and true or false) or false
+		local hasTieCol = readable(tieCol) and tieCol ~= nil
+		local lowerKeys = nil
+		if hasSortCol and isString then
+			lowerKeys = sortLowerCache
+			for i = 1, #rows do
+				local r = rows[i]
+				if readable(r) and type(r) == "table" then
+					local v = r[sortCol]
+					if readable(v) and v ~= nil then
+						lowerKeys[r] = string.lower(type(v) == "string" and v or tostring(v))
+					end
+				end
+			end
+		end
+		sortStateCol = hasSortCol and sortCol or nil
+		sortStateAsc = sortAsc
+		sortStateTieCol = hasTieCol and tieCol or nil
+		sortStateIsString = isString
+		sortStateLowerKeys = lowerKeys
+		local ok, err = pcall(table.sort, rows, sortRowComparator)
+		sortStateCol = nil
+		sortStateTieCol = nil
+		sortStateIsString = false
+		sortStateLowerKeys = nil
+		if lowerKeys then
+			for k in pairs(lowerKeys) do
+				lowerKeys[k] = nil
+			end
+		end
+		if not ok then error(err, 0) end
+	end
 end
 
 ---------------------------------------------------------------------------------------------------

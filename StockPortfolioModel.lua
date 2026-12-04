@@ -389,7 +389,7 @@ function M.ResolveGAK(itemID, econKey, trackedEntry, itemStatsCache)
     return nil, "none"
 end
 
-function M.ResolvePriceAndTrend24h(itemID, econKey, nowOverride)
+function M.ResolvePriceAndTrend24h(itemID, econKey, nowOverride, skipTrend)
     local id = H.posInt(itemID)
     if not id then return nil, nil, nil end
     local tNow = H.nowSec(nowOverride)
@@ -407,8 +407,9 @@ function M.ResolvePriceAndTrend24h(itemID, econKey, nowOverride)
             end
         end
     end
+    local activeEcon = nil
     if not unitAH and not markedAbsent then
-        local activeEcon = H.resolveEcon(nil)
+        activeEcon = H.resolveEcon(nil)
         if (econKey == nil or activeEcon == nil or econKey == activeEcon) and type(ns.GetItemMarketPrice) == "function" then
             local ok, p = pcall(ns.GetItemMarketPrice, id)
             local np = ok and H.posInt(p) or nil
@@ -421,9 +422,15 @@ function M.ResolvePriceAndTrend24h(itemID, econKey, nowOverride)
         if nl then unitAH = nl end
     end
     if not unitAH and not markedAbsent and type(ns.GetEffectivePrice) == "function" then
-        local ok, p = pcall(ns.GetEffectivePrice, id)
-        local np = ok and H.posInt(p) or nil
-        if np then unitAH = np end
+        if activeEcon == nil then activeEcon = H.resolveEcon(nil) end
+        if econKey == nil or activeEcon == nil or econKey == activeEcon then
+            local ok, p = pcall(ns.GetEffectivePrice, id)
+            local np = ok and H.posInt(p) or nil
+            if np then unitAH = np end
+        end
+    end
+    if skipTrend then
+        return unitAH, nil, nil
     end
 
     local startUnit24h = nil
@@ -911,33 +918,40 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
 
     local qtyAt = collectTrackedQtyHistory(openRows, econ, firstIdx, lastIdx, isHourly, tNow)
 
-    local rawTotals, rawGross, rawGakSubset = {}, {}, {}
+    local rawTotals, rawGross, rawGakSubset, rawGakCost = {}, {}, {}, {}
     local stepProfits, stepReturns = {}, {}
     for step = 1, count do
-        local netSum, grossSum, gakSubSum = 0, 0, 0
+        local netSum, grossSum, gakSubSum, gakCostSum = 0, 0, 0, 0
         local prevMkt, curMkt = 0, 0
         for _, item in ipairs(seriesPerItem) do
             local r = item.row
             local qArr = qtyAt[r.itemID]
-            local qCur = (qArr and qArr[step]) or (r.qty or 0)
+            local qCur = (qArr ~= nil and qArr[step] ~= nil) and qArr[step] or (r.qty or 0)
             local unitP = item.prices[step] or r.ahUnit or 0
             grossSum = grossSum + floor(qCur * unitP + 0.5)
             local nv = floor(qCur * unitP * mult + 0.5)
             netSum = netSum + nv
             if r.investedCost ~= nil and r.investedCost > 0 then
                 gakSubSum = gakSubSum + nv
+                local unitGak = (r.gak and r.gak > 0) and r.gak
+                    or ((r.qty and r.qty > 0) and (r.investedCost / r.qty) or 0)
+                if qCur > 0 and unitGak > 0 then
+                    gakCostSum = gakCostSum + floor(qCur * unitGak + 0.5)
+                end
             end
             if step >= 2 then
-                local qPrev = (qArr and qArr[step - 1]) or qCur
-                local qRef = (qPrev > 0) and qPrev or qCur
-                local prevP = item.prices[step - 1] or unitP
-                prevMkt = prevMkt + floor(qRef * prevP * mult + 0.5)
-                curMkt = curMkt + floor(qRef * unitP * mult + 0.5)
+                local qPrev = (qArr ~= nil and qArr[step - 1] ~= nil) and qArr[step - 1] or qCur
+                if qPrev > 0 then
+                    local prevP = item.prices[step - 1] or unitP
+                    prevMkt = prevMkt + floor(qPrev * prevP * mult + 0.5)
+                    curMkt = curMkt + floor(qPrev * unitP * mult + 0.5)
+                end
             end
         end
         rawTotals[step] = netSum
         rawGross[step] = grossSum
         rawGakSubset[step] = gakSubSum
+        rawGakCost[step] = gakCostSum
         if step == 1 then
             stepProfits[step] = 0
             stepReturns[step] = 0
@@ -951,6 +965,7 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
     rawGross[count] = totalCurrentGross
     if totalGakCost > 0 then
         rawGakSubset[count] = totalGakCoveredCurVal
+        rawGakCost[count] = totalGakCost
     end
 
     local useGakBasis = (tf == "all" and totalGakCost > 0)
@@ -966,8 +981,14 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
         local lbl = formatBucketLabel(ts, isHourly, count, step)
         local retPct, profitCopper, stepRetDelta, stepProfitCopper
         if useGakBasis then
-            profitCopper = (rawGakSubset[step] or 0) - totalGakCost
-            retPct = (profitCopper / totalGakCost) * 100
+            local stepGakCost = rawGakCost[step] or 0
+            if stepGakCost > 0 then
+                profitCopper = (rawGakSubset[step] or 0) - stepGakCost
+                retPct = (profitCopper / stepGakCost) * 100
+            else
+                profitCopper = 0
+                retPct = 0
+            end
             if step == 1 then
                 stepProfitCopper = 0
                 stepRetDelta = 0
@@ -1299,29 +1320,37 @@ function M.BuildPortfolioValueSeries(openRows, timeframeKey, econKey, valueScope
     return buildStocksValueSeries(openRows, tf, econ, "stocks", false, applyAHCut, tNow)
 end
 
-function M.BuildPerformanceSeries(openRows, timeframeKey, econKey, applyAHCut, nowOverride, valueScope)
+function M.BuildPerformanceSeries(openRows, timeframeKey, econKey, applyAHCut, nowOverride, valueScope, chartMode)
     local tf = normalizeTimeframeKey(timeframeKey)
     local tNow = H.nowSec(nowOverride)
-    local retSeries = M.BuildReturnSeries(openRows, tf, econKey, applyAHCut, tNow)
-    local valSeries = M.BuildPortfolioValueSeries(openRows, tf, econKey, valueScope, applyAHCut, tNow)
+    local activeMode = (chartMode == "value") and "value" or "return"
+    local retSeries, valSeries = nil, nil
+    if activeMode == "value" then
+        valSeries = M.BuildPortfolioValueSeries(openRows, tf, econKey, valueScope, applyAHCut, tNow)
+    else
+        retSeries = M.BuildReturnSeries(openRows, tf, econKey, applyAHCut, tNow)
+    end
+    local lastRetPt = retSeries and retSeries.points and retSeries.points[#retSeries.points]
+    local fallbackVal = lastRetPt and lastRetPt.value or 0
     return {
         timeframe = tf,
+        chartMode = activeMode,
         returnSeries = retSeries,
         valueSeries = valSeries,
-        points = retSeries.points,
-        hasHistory = (retSeries.hasHistory == true or valSeries.hasHistory == true),
-        returnBasisMode = retSeries.returnBasisMode,
-        headlineReturnPct = retSeries.headlineReturnPct,
-        headlineProfitCopper = retSeries.headlineProfitCopper,
-        headlineValue = valSeries.headlineValue,
-        headlineValueDelta = valSeries.headlineValueDelta,
-        headlineValuePct = valSeries.headlineValuePct,
-        minVal = valSeries.minVal,
-        maxVal = valSeries.maxVal,
-        minRet = retSeries.minRet,
-        maxRet = retSeries.maxRet,
-        maxAbsBarRet = retSeries.maxAbsBarRet,
-        valueScope = valSeries.valueScope,
+        points = (retSeries and retSeries.points) or (valSeries and valSeries.points) or {},
+        hasHistory = ((retSeries and retSeries.hasHistory == true) or (valSeries and valSeries.hasHistory == true)) or false,
+        returnBasisMode = retSeries and retSeries.returnBasisMode or "twr",
+        headlineReturnPct = retSeries and retSeries.headlineReturnPct or 0,
+        headlineProfitCopper = retSeries and retSeries.headlineProfitCopper or 0,
+        headlineValue = valSeries and valSeries.headlineValue or fallbackVal,
+        headlineValueDelta = valSeries and valSeries.headlineValueDelta or 0,
+        headlineValuePct = valSeries and valSeries.headlineValuePct or 0,
+        minVal = valSeries and valSeries.minVal or 0,
+        maxVal = valSeries and valSeries.maxVal or 0,
+        minRet = retSeries and retSeries.minRet or 0,
+        maxRet = retSeries and retSeries.maxRet or 0,
+        maxAbsBarRet = retSeries and retSeries.maxAbsBarRet or 0,
+        valueScope = (valSeries and valSeries.valueScope) or ((valueScope == "stocks") and "stocks" or "total"),
     }
 end
 
@@ -1637,9 +1666,16 @@ end
 function M.GetItemStatsCache(econKey, forceRefresh)
     local econ = H.resolveEcon(econKey)
     local Store = ns.Analytics and ns.Analytics.Store
-    local curVer = (Store and ((Store.version ~= nil and Store.accountingVersion) or Store.version)) or nil
+    local curVer = nil
+    if Store then
+        if Store.version ~= nil then
+            curVer = Store.accountingVersion or Store.version
+        elseif Store.accountingVersion ~= nil then
+            curVer = "nil:" .. tostring(Store.accountingVersion)
+        end
+    end
     local cached = M._statsCache[econ]
-    if not forceRefresh and type(cached) == "table" then
+    if not forceRefresh and type(cached) == "table" and curVer ~= nil then
         local cachedVer = M._statsCacheVer[econ]
         if cachedVer == curVer then
             return cached
@@ -1771,7 +1807,8 @@ function M.BuildSnapshot(opts)
         applyAHCut = applyAHCut,
     }
     local valueScope = opts.valueScope or st.valueScope or "total"
-    local chart = M.BuildPerformanceSeries(openRows, timeframe, econ, applyAHCut, tNow, valueScope)
+    local chartMode = opts.chartMode or st.chartMode or "return"
+    local chart = M.BuildPerformanceSeries(openRows, timeframe, econ, applyAHCut, tNow, valueScope, chartMode)
     local insights = M.ComputePortfolioInsights(openRows, summary)
 
     return {
@@ -1780,7 +1817,10 @@ function M.BuildSnapshot(opts)
         timeframe = timeframe,
         overviewPeriod = st.overviewPeriod,
         valueScope = valueScope,
+        chartMode = chartMode,
+        now = tNow,
         rows = rows,
+        openRows = openRows,
         chart = chart,
         summary = summary,
         insights = insights,
@@ -1819,7 +1859,10 @@ function M.FilterAndSortRows(rows, opts)
     tsort(out, function(a, b)
         local va, vb = valFor(a), valFor(b)
         if va == nil and vb == nil then
-            return tostring(a.name or "") < tostring(b.name or "")
+            local na, nb = string.lower(tostring(a.name or "")), string.lower(tostring(b.name or ""))
+            if na ~= nb then return na < nb end
+            if (a.itemID or 0) ~= (b.itemID or 0) then return (a.itemID or 0) < (b.itemID or 0) end
+            return tostring(a.key or "") < tostring(b.key or "")
         elseif va == nil then
             return false
         elseif vb == nil then
@@ -1831,7 +1874,10 @@ function M.FilterAndSortRows(rows, opts)
         if (a.netValue or 0) ~= (b.netValue or 0) then
             return (a.netValue or 0) > (b.netValue or 0)
         end
-        return (a.itemID or 0) < (b.itemID or 0)
+        if (a.itemID or 0) ~= (b.itemID or 0) then
+            return (a.itemID or 0) < (b.itemID or 0)
+        end
+        return tostring(a.key or "") < tostring(b.key or "")
     end)
     return out
 end
@@ -1952,7 +1998,7 @@ function M.BuildRawCandidates(opts)
             or (scope == "tracked" and tracked)
             or (scope == "watchlist" and wl)
         if keep then
-            local ahUnit = M.ResolvePriceAndTrend24h(id, econ)
+            local ahUnit = M.ResolvePriceAndTrend24h(id, econ, nil, true)
             local netValue = (qty > 0 and ahUnit and ahUnit > 0) and floor(qty * ahUnit * mult + 0.5) or 0
             local tEntry = st.tracked[id] or st.tracked[tostring(id)]
             local gak, gakSource = M.ResolveGAK(id, econ, tEntry, itemStatsCache)
@@ -1980,7 +2026,10 @@ function M.BuildRawCandidates(opts)
         if (a.qty or 0) ~= (b.qty or 0) then
             return (a.qty or 0) > (b.qty or 0)
         end
-        return tostring(a.name or "") < tostring(b.name or "")
+        local na, nb = string.lower(tostring(a.name or "")), string.lower(tostring(b.name or ""))
+        if na ~= nb then return na < nb end
+        if (a.itemID or 0) ~= (b.itemID or 0) then return (a.itemID or 0) < (b.itemID or 0) end
+        return tostring(a.key or "") < tostring(b.key or "")
     end)
     return out
 end

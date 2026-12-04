@@ -1012,4 +1012,35 @@ test('security bounds on UnpackDayString, Transfer.Import, and CSV formula neutr
     check(csv:find("'=HYPERLINK", 1, true) ~= nil and csv:find("'+cmd", 1, true) ~= nil and csv:find("'@evil", 1, true) ~= nil,
         'Store.Export prefixes leading CSV formula characters with single quote')
 end)
+test('Wave 1: Transfer.Import accepts hydrated deOrigin/deOrigins and MergeCharKey merges non-empty lots',function()
+    assert(loadfile(root..'Analytics/Transfer.lua'))('MerchantMaster',host); local T=host.Analytics.Transfer
+    fresh()
+    add('AH_SELL', 11178, 3, 900, now - 10, {
+        gross = 950, fee = 50,
+        deOriginPack = '252567|2|200|Skycaller Shoulders;252568|1|100|Other Item',
+    })
+    local bundle, bErr = T.ExportBundle()
+    check(type(bundle) == 'string' and bundle:sub(1, 5) == 'MMX1:', 'ExportBundle succeeds with deOriginPack: ' .. tostring(bErr))
+    fresh()
+    local res = T.Import(bundle)
+    check(res and res.ok == true and res.imported == 1, 'Transfer.Import accepts hydrated deOrigin/deOrigins tables: ' .. tostring(res and res.err))
+    local res2 = T.Import(bundle)
+    check(res2 and res2.ok == true and res2.imported == 0 and res2.skipped == 1, 'Transfer.Import early-returns when #pending == 0')
+
+    -- MergeCharKey merges live lots when both oldKey and newKey have active lots
+    fresh()
+    local oldK = 'Normal-Horde-Azjol-Nerub-Alice'
+    local newK = 'Normal-Horde-Azjol-Nerub-Alice Stone'
+    local hc = {
+        [oldK] = { name = 'Alice', realm = 'Azjol-Nerub', economy = 'Normal-Horde' },
+        [newK] = { name = 'Alice Stone', realm = 'Azjol-Nerub', economy = 'Normal-Horde' },
+    }
+    S.db.lots[oldK] = { [2447] = { { qty = 5, unit = 100, postedAt = now - 500, auctionID = 101 } } }
+    S.db.lots[newK] = { [4306] = { { qty = 10, unit = 200, postedAt = now - 100, auctionID = 202 } } }
+    local okM, infoM = S.MergeCharKey(oldK, newK, hc)
+    check(okM == true and infoM and infoM.newKey == newK, 'MergeCharKey resolves hyphenated realm keys cleanly')
+    check(S.db.lots[oldK] == nil and S.db.lots[newK][2447] ~= nil and S.db.lots[newK][4306] ~= nil,
+        'MergeCharKey merges non-empty oldKey lots into non-empty newKey lots instead of dropping them')
+    check(S.Roll == nil, 'dead Store.Roll removed')
+end)
 print(string.format('Accounting store: %d cases, %d assertions, 0 failures',cases,assertions))

@@ -102,8 +102,15 @@ local ok=getDBError.TrainerServices.Scan(true)
 check(ok==false,'scan reports a failed persistence callback')
 check(filters.unavailable==false and filters.used==false and selection==2,'scan error still restores filters and selected service')
 check(not getDBError.TrainerServices.IsScanning(),'scan error clears reentrancy guard')
-selection=0;ns.TrainerServices.Scan(true)
+selection=0
+local tipScans=0
+local prevTipFn=C_TooltipInfo.GetTrainerService
+C_TooltipInfo.GetTrainerService=function(i) tipScans=tipScans+1; return prevTipFn(i) end
+ns.TrainerServices.Scan(true)
+local nilScanCalls=tipScans
+C_TooltipInfo.GetTrainerService=prevTipFn
 eq(selection,0,'full scan preserves empty selection')
+eq(nilScanCalls,#services,'nil selection skips selection-restore tooltip loop (scans only main loop)')
 selection=2
 local oldInfo=GetTrainerServiceInfo
 local nested=0
@@ -287,6 +294,55 @@ local ns2={TrainerServices=ns.TrainerServices,RecipeStats=ns.RecipeStats}
 assert(loadfile(addon .. 'UI_TrainerStats.lua'))('MerchantMaster',ns2)
 ns2.TrainerStats.Initialize(function() return context end)
 check(ns2.TrainerStats.frame~=nil,'already loaded trainer UI attached immediately')
+
+-- Nil/secret trainer cost pill shows "Cost: n/a" (neutral), 0 shows "Cost: Free" (neutral), >0 shows "Cost: ..." (warning), and occupied() guards secret/erroring frames
+do
+    local pillState={}
+    local mockTheme={
+        CreateBadgePill=function(parent,text,variant)
+            local p={frame=widget(),text=text,variant=variant}
+            p.SetVariant=function(v,lbl) p.variant=v; p.text=lbl end
+            pillState[#pillState+1]=p
+            return p
+        end,
+    }
+    local ns3={TrainerServices=ns.TrainerServices,RecipeStats=ns.RecipeStats,Theme=mockTheme}
+    assert(loadfile(addon .. 'UI_TrainerStats.lua'))('MerchantMaster',ns3)
+    ns3.TrainerStats.Initialize(function() return context end)
+    local ui3=ns3.TrainerStats
+    check(ui3.costPill~=nil and ui3.learnPill~=nil,'badge pills created when ns.Theme.CreateBadgePill is present')
+
+    -- Secret/nil cost -> "Cost: n/a" (neutral)
+    local origCost1=services[1][5]
+    services[1][5]=secret
+    selection=1
+    ui3.Refresh()
+    eq(ui3.costPill.text,'Cost: n/a','secret/nil trainer cost displays "Cost: n/a" badge pill')
+    eq(ui3.costPill.variant,'neutral','secret/nil trainer cost uses neutral pill variant')
+    check(ui3.body.text:find('Learning cost: n/a',1,true),'body text also displays "Learning cost: n/a"')
+
+    -- Explicit 0 cost -> "Cost: Free" (neutral)
+    services[1][5]=0
+    ui3.Refresh()
+    eq(ui3.costPill.text,'Cost: Free','explicit 0 trainer cost displays "Cost: Free" badge pill')
+    eq(ui3.costPill.variant,'neutral','explicit 0 trainer cost uses neutral pill variant')
+
+    -- Positive cost -> "Cost: ..." (warning)
+    services[1][5]=250
+    ui3.Refresh()
+    eq(ui3.costPill.text,'Cost: 0g 2s 50c','positive trainer cost displays formatted cost badge pill')
+    eq(ui3.costPill.variant,'warning','positive trainer cost uses warning pill variant')
+    services[1][5]=origCost1
+
+    -- occupied() safely guards secret and throwing child frames without error
+    local origGetChildren=UIParent.GetChildren
+    local badFrame={IsShown=function() error('protected frame') end}
+    local secretShownFrame={IsShown=function() return secret end}
+    UIParent.GetChildren=function() return secret, badFrame, secretShownFrame end
+    local okOcc=pcall(ui3.Refresh)
+    check(okOcc and ui3.frame:IsShown(),'occupied() safely guards secret and throwing child frames')
+    UIParent.GetChildren=origGetChildren
+end
 if arg and arg[1]=='--real' then
     local scratch=((debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./")
     C_AuctionHouse=nil

@@ -586,4 +586,121 @@ do
 	_G.InCombatLockdown = origCombat2
 end
 
+-- Wave 1 core-shell perf, correctness, and dead-code regressions
+do
+	-- 1. Dead UI widgets removed
+	check(ui.originBtn == nil and ui.merchantOnlyCheck == nil and ui.navBasketCount == nil,
+		"Wave 1: dead originBtn, merchantOnlyCheck, and navBasketCount removed")
+
+	-- 2. SetListScrollOffset / SetDestScrollOffset early-return on unchanged offset
+	local modal = ui.cartBuyerModal
+	if modal and modal.SetListScrollOffset and modal.SetDestScrollOffset then
+		local origRender = modal.Render
+		local renderCalls = 0
+		modal.Render = function(...) renderCalls = renderCalls + 1; return origRender(...) end
+		modal.SetListScrollOffset(modal.GetListScrollOffset())
+		modal.SetDestScrollOffset(modal.GetDestScrollOffset())
+		modal.Render = origRender
+		eq(renderCalls, 0, "Wave 1: SetListScrollOffset/SetDestScrollOffset no-op on unchanged offset")
+	end
+
+	-- 3. craftTimerBar has nil OnUpdate when idle/hidden
+	if modal and modal.craftTimerBar then
+		check(modal.craftTimerBar:GetScript("OnUpdate") == nil,
+			"Wave 1: craftTimerBar OnUpdate is nil while idle/hidden")
+	end
+
+	-- 4. cbClearBtn & cbRestoreBtn tooltips wired
+	if modal and modal.clearBtn and modal.restoreBtn then
+		check(type(modal.clearBtn:GetScript("OnEnter")) == "function", "Wave 1: cbClearBtn has tooltip OnEnter")
+		check(type(modal.restoreBtn:GetScript("OnEnter")) == "function", "Wave 1: cbRestoreBtn has tooltip OnEnter")
+	end
+
+	-- 5. resetDisenchantCrafterFilters clears skill min/max
+	MerchantMasterDB.disenchantCrafterSkillMin = 150
+	MerchantMasterDB.disenchantCrafterSkillMax = 250
+	app.resetDisenchantCrafterFilters()
+	check(MerchantMasterDB.disenchantCrafterSkillMin == nil and MerchantMasterDB.disenchantCrafterSkillMax == nil,
+		"Wave 1: resetDisenchantCrafterFilters clears disenchantCrafterSkillMin/Max")
+
+	-- 6. applyTableStyle skips redundant Theme.SetTableStyle when unchanged
+	local curStyle = Theme.GetTableStyle()
+	local origSetStyle = Theme.SetTableStyle
+	local setStyleCalls = 0
+	Theme.SetTableStyle = function(...) setStyleCalls = setStyleCalls + 1; return origSetStyle(...) end
+	app.applyTableStyle(curStyle)
+	Theme.SetTableStyle = origSetStyle
+	eq(setStyleCalls, 0, "Wave 1: applyTableStyle skips redundant Theme.SetTableStyle when unchanged")
+
+	-- 7. Watchlist tab sets statusText
+	app.panel:Show()
+	ui.statusText:SetText("STALE_STATUS")
+	app.setTab("watchlist")
+	check(ui.statusText:GetText():find("Watchlist", 1, true) ~= nil,
+		"Wave 1: watchlist tab updates app.ui.statusText")
+
+	-- 8. Dashboard mode switch syncs MerchantMasterDB.dashboardBriefRange
+	app.setTab("dashboard")
+	app.setDashboardMode("bloomberg")
+	MerchantMasterDB.dashboardBriefRange = "30d"
+	app.setDashboardMode("brief")
+	if ui.dashBriefView and ui.dashBriefView.GetState then
+		eq(ui.dashBriefView:GetState().rangeKey, "30d",
+			"Wave 1: switching dashboard mode syncs MerchantMasterDB.dashboardBriefRange")
+	end
+
+	-- 9. Rep summaryBox & forgedBar responsive layout
+	check(ui.repSummaryBox and type(ui.repSummaryBox.Layout) == "function", "Wave 1: repSummaryBox exposes Layout")
+	ui.repSummaryBox:Layout(860)
+	check(ui.forgedBar and type(ui.forgedBar.Layout) == "function", "Wave 1: forgedBar exposes Layout")
+	ui.forgedBar:Layout(860)
+	check(ui.forgedSearchBox:GetWidth() <= 224 and ui.forgedSearchBox:GetWidth() >= 90,
+		"Wave 1: forgedBar Layout clamps forgedSearchBox width cleanly at 860px")
+
+	-- 10. inTransitItemsForTarget does not double-count first-name-only eTo across sibling alts
+	local origChars = MerchantMasterDB.chars
+	local origTransit = MerchantMasterLedgerDB and MerchantMasterLedgerDB.inTransitMail
+	local origInclAlts, origInclMail = MerchantMasterDB.includeAlts, MerchantMasterDB.includeMail
+	MerchantMasterDB.includeAlts = true
+	MerchantMasterDB.includeMail = true
+	MerchantMasterDB.chars = {
+		["Normal-Horde-Forever-Hero Main"] = { name = "Hero Main", firstName = "Hero", economy = "Normal-Horde", realm = "Forever", bags = {}, bank = {}, mail = {} },
+		["Normal-Horde-Forever-John Doe"] = { name = "John Doe", firstName = "John", economy = "Normal-Horde", realm = "Forever", bags = {}, bank = {}, mail = {} },
+		["Normal-Horde-Forever-John Smith"] = { name = "John Smith", firstName = "John", economy = "Normal-Horde", realm = "Forever", bags = {}, bank = {}, mail = {} },
+	}
+	app.charKey = "Normal-Horde-Forever-Hero Main"
+	app.char = MerchantMasterDB.chars[app.charKey]
+	_G.MerchantMasterLedgerDB = _G.MerchantMasterLedgerDB or {}
+	_G.MerchantMasterLedgerDB.inTransitMail = {
+		{ toChar = "Normal-Horde-Forever-John", fromChar = "Normal-Horde-Forever-Hero Main", econ = "Normal-Horde", expiresAt = time() + 3600, items = { [4306] = 7 } },
+	}
+	local byID = MerchantMasterAPI.GetOwnedCountsByID()
+	eq(byID[4306], 7, "Wave 1: first-name-only inTransitMail counted once across sibling John Doe / John Smith alts")
+	MerchantMasterDB.chars = origChars
+	MerchantMasterDB.includeAlts, MerchantMasterDB.includeMail = origInclAlts, origInclMail
+	_G.MerchantMasterLedgerDB.inTransitMail = origTransit
+	if origChars and origChars[app.charKey] then app.char = origChars[app.charKey] end
+
+	-- 11. an_* -> an_* sub-tab switch skips non-Analytics GetPlayerProfessions/GetMerchantReputation work
+	app.setTab("an_overview")
+	local origGetProfs, origGetRep = ns.GetPlayerProfessions, ns.GetMerchantReputation
+	local profCalls, repCalls = 0, 0
+	ns.GetPlayerProfessions = function(...) profCalls = profCalls + 1; return origGetProfs(...) end
+	ns.GetMerchantReputation = function(...) repCalls = repCalls + 1; return origGetRep(...) end
+	app.setTab("an_ledger")
+	ns.GetPlayerProfessions, ns.GetMerchantReputation = origGetProfs, origGetRep
+	eq(profCalls, 0, "Wave 1: an_* -> an_* sub-tab switch skips redundant GetPlayerProfessions")
+	eq(repCalls, 0, "Wave 1: an_* -> an_* sub-tab switch skips redundant GetMerchantReputation")
+
+	-- 12. panel:OnHide trims Pricing memory cleanly
+	local origTrim = ns.Pricing and ns.Pricing.TrimMemory
+	local trimCalls = 0
+	if ns.Pricing then
+		ns.Pricing.TrimMemory = function(...) trimCalls = trimCalls + 1; if origTrim then return origTrim(...) end end
+		app.panel:Hide()
+		ns.Pricing.TrimMemory = origTrim
+		check(trimCalls >= 1, "Wave 1: panel OnHide calls ns.Pricing.TrimMemory()")
+	end
+end
+
 print("PASS: test_ui_host_mail_polish (" .. n .. " assertions)")

@@ -138,14 +138,33 @@ local SELL_STATIC = {
 	btnActText = { 1.0, 1.0, 1.0, 1.0 },
 	noticeFillLDanger = { 0.98, 0.90, 0.90, 1.0 },
 	noticeFillLPos = { 0.88, 0.96, 0.90, 1.0 },
+	noticeFillLWarn = { 0.99, 0.95, 0.86, 1.0 },
 	noticeFillLInfo = { 0.90, 0.94, 0.98, 1.0 },
 	noticeFillDDanger = { 0.14, 0.03, 0.04, 0.95 },
+	noticeFillDWarn = { 0.16, 0.10, 0.02, 0.95 },
 	noticeFillDDef = { 0.045, 0.045, 0.048, 0.94 },
 	noticeStrokeLDanger = { 0.85, 0.24, 0.24, 0.85 },
+	noticeStrokeLWarn = { 0.82, 0.48, 0.08, 0.85 },
 	noticeStrokeLPos = { 0.12, 0.56, 0.28, 0.75 },
 	noticeStrokeLInfo = { 0.10, 0.46, 0.82, 0.75 },
 	noticeStrokeDDanger = { 0.94, 0.34, 0.34, 0.76 },
+	noticeStrokeDWarn = { 0.96, 0.64, 0.18, 0.82 },
 	noticeStrokeDDef = { 0.725, 0.541, 0.180, 0.74 },
+	postBlockReasons = {
+		ah_closed = "Open the Auction House to post.",
+		legacy_ah = "Modern Auction House API required.",
+		post_in_flight = "A post is already in progress.",
+		throttled = "Auction House is busy (throttled). Wait a moment.",
+		no_item = "Select an item to post.",
+		vendor_channel = "This item is set to sell to a vendor.",
+		already_done = "Item is already posted or skipped.",
+		not_in_bags = "No sellable units found in your bags.",
+		missing_location = "Item bag slot is no longer available.",
+		invalid_qty = "Enter a valid quantity within your bag stock.",
+		bid_ge_buyout = "Bid price must be lower than Buyout price.",
+		invalid_price = "Enter a valid Buyout (or Bid) price above 0.",
+		insufficient_money = "Not enough gold to cover the auction deposit.",
+	},
 	idleFillL = { 0.93, 0.94, 0.96, 0.85 },
 	idleStrokeL = { 0.00, 0.00, 0.00, 0.12 },
 	postConfirmFill = { 0.42, 0.28, 0.06, 0.96 },
@@ -1811,7 +1830,14 @@ local function buildUI()
 			commitSellInputsAndClearFocus()
 			executePrimaryPostAction()
 		end)
-		addTip(postBtn, "Post Auction (Space)", "Post the selected Quantity at the displayed price. Pressing Spacebar while this tab is open also posts.")
+		addTip(postBtn, "Post Auction (Space)", function(self)
+			local reason = self._disabledReason
+			if type(reason) == "string" and reason ~= "" then
+				local msg = SELL_STATIC.postBlockReasons[reason] or reason
+				return "Cannot post: " .. msg
+			end
+			return "Post the selected Quantity at the displayed price. Pressing Spacebar while this tab is open also posts."
+		end)
 		AHSellTab.postBtn = postBtn
 
 		local refreshBtn = makeFramedBtn(topBar, 110, 30, "Refresh", 10.5)
@@ -1819,7 +1845,18 @@ local function buildUI()
 		refreshBtn:SetScript("OnClick", function()
 			clearSellInputFocus()
 			local of = getOrderFlow()
-			if of and of.RefreshSellSearch then of.RefreshSellSearch() end
+			if of and of.RefreshSellSearch then
+				local ok, err = of.RefreshSellSearch()
+				if not ok and (err == "throttled" or err == "channel_busy") then
+					local st = of.GetState and of.GetState()
+					local sl = st and st.stages and st.stages.sell
+					if sl then
+						sl.notice = "AH busy - retrying scan..."
+						sl.noticeKind = "warning"
+						AHSellTab.Render()
+					end
+				end
+			end
 		end)
 		addTip(refreshBtn, "Refresh Live Prices", "Re-scan live Auction House prices for the selected or last posted item.")
 		AHSellTab.sellRefreshBtn = refreshBtn
@@ -4158,15 +4195,28 @@ function AHSellTab.Render()
 	if hasNotice then
 		local nk = sl.noticeKind or "info"
 		local nFill = isLight
-			and (nk == "danger" and SELL_STATIC.noticeFillLDanger or (nk == "positive" and SELL_STATIC.noticeFillLPos or SELL_STATIC.noticeFillLInfo))
-			or (nk == "danger" and SELL_STATIC.noticeFillDDanger or SELL_STATIC.noticeFillDDef)
+			and ((nk == "danger" and SELL_STATIC.noticeFillLDanger)
+				or (nk == "warning" and SELL_STATIC.noticeFillLWarn)
+				or (nk == "positive" and SELL_STATIC.noticeFillLPos)
+				or SELL_STATIC.noticeFillLInfo)
+			or ((nk == "danger" and SELL_STATIC.noticeFillDDanger)
+				or (nk == "warning" and SELL_STATIC.noticeFillDWarn)
+				or SELL_STATIC.noticeFillDDef)
 		local nStroke = isLight
-			and ((nk == "danger" and SELL_STATIC.noticeStrokeLDanger) or (nk == "positive" and SELL_STATIC.noticeStrokeLPos) or SELL_STATIC.noticeStrokeLInfo)
-			or ((nk == "danger" and SELL_STATIC.noticeStrokeDDanger) or SELL_STATIC.noticeStrokeDDef)
-		local nHex = (nk == "danger" and palHex("hexDanger", "ff453a")) or (nk == "positive" and palHex("hexPositive", "30d158")) or palHex("hexInfo", "56d4e8")
+			and ((nk == "danger" and SELL_STATIC.noticeStrokeLDanger)
+				or (nk == "warning" and SELL_STATIC.noticeStrokeLWarn)
+				or (nk == "positive" and SELL_STATIC.noticeStrokeLPos)
+				or SELL_STATIC.noticeStrokeLInfo)
+			or ((nk == "danger" and SELL_STATIC.noticeStrokeDDanger)
+				or (nk == "warning" and SELL_STATIC.noticeStrokeDWarn)
+				or SELL_STATIC.noticeStrokeDDef)
+		local nHex = (nk == "danger" and palHex("hexDanger", "ff453a"))
+			or (nk == "warning" and palHex("hexWarning", "ff9230"))
+			or (nk == "positive" and palHex("hexPositive", "30d158"))
+			or palHex("hexInfo", "56d4e8")
 		AHSellTab.noticeBar.plate:SetFill(nFill[1], nFill[2], nFill[3], nFill[4])
 		AHSellTab.noticeBar.plate:SetStroke(nStroke[1], nStroke[2], nStroke[3], nStroke[4])
-		if (not isLight) and nk == "danger" then
+		if (not isLight) and (nk == "danger" or nk == "warning") then
 			clearObsidianWell(AHSellTab.noticeBar)
 		else
 			paintObsidianWell(AHSellTab.noticeBar, isLight, nil, 0.56)
@@ -4430,6 +4480,7 @@ function AHSellTab.Render()
 	local postSkinTint = isConfirmAction and SELL_STATIC.postConfirmTint or SELL_STATIC.postDefTint
 	AHSellTab.postBtn:SetText(pa.label or "Post")
 	AHSellTab.postBtn:SetEnabled(pa.enabled == true)
+	AHSellTab.postBtn._disabledReason = (pa.enabled ~= true and type(pa.reason) == "string" and pa.reason ~= "") and pa.reason or nil
 	AHSellTab.postBtn:PaintStyle(postCol, postStroke, SELL_STATIC.postText, postSkinTex, postSkinTint)
 
 	AHSellTab.sellRefreshBtn:SetEnabled(inAH and (cur ~= nil or sl.lastItemInfo ~= nil) and sl.pendingPost == nil)

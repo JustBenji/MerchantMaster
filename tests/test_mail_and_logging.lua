@@ -3030,4 +3030,140 @@ do
     _G.C_Timer = savedTimer
 end
 
+-- =============================================================================
+-- Section 16: Wave 1 idle MAIL_INBOX_UPDATE header-sig guard, paintPicker closed skip,
+--             single MAIL_SHOW refresh, auto-summary filtered units + >50 queued suffix
+-- =============================================================================
+do
+    local savedMF = _G.MailFrame
+    local savedIF = _G.InboxFrame
+    local savedSF = _G.SendMailFrame
+    local savedOF = _G.OpenMailFrame
+    local savedGetNum = _G.GetInboxNumItems
+    local savedGetHdr = _G.GetInboxHeaderInfo
+    local savedGetInv = _G.GetInboxInvoiceInfo
+    local savedGetItem = _G.GetInboxItem
+    local savedGetLink = _G.GetInboxItemLink
+    local savedCItem = _G.C_Item
+    local savedTimer = _G.C_Timer
+    local savedAttach = _G.ATTACHMENTS_MAX_RECEIVE
+    local savedRefreshPresets = MH.RefreshPresetsUI
+    local savedPickerPanel = MH.itemPickerPanel
+    local savedRegWidget = host.Theme.RegisterWidget
+    local capturedPaintPicker = nil
+    MH.itemPickerPanel = nil
+    host.Theme.RegisterWidget = function(widget, fn)
+        if widget and widget._name == "MerchantMasterMailItemsPanel" then
+            capturedPaintPicker = fn
+        end
+        if savedRegWidget then return savedRegWidget(widget, fn) end
+    end
+
+    local box = {
+        {
+            sender = "AH", subject = "Auction won: Dreamfoil (20)", money = 0, cod = 0,
+            atts = { [1] = { name = "Dreamfoil", id = 13463, icon = 134187, count = 20, quality = 1, classID = 7 } },
+        },
+        {
+            sender = "AH", subject = "Auction won: Potion (5)", money = 0, cod = 0,
+            atts = { [1] = { name = "Major Healing Potion", id = 13446, icon = 134834, count = 5, quality = 1, classID = 0 } },
+        },
+    }
+    local totalOnServer = 2
+    local itemApiCalls, presetsCalls = 0, 0
+    _G.C_Timer = nil
+    _G.ATTACHMENTS_MAX_RECEIVE = 12
+    _G.MailFrame = makeFrame("Frame", "Wave1MailFrame", nil)
+    _G.InboxFrame = makeFrame("Frame", "Wave1InboxFrame", _G.MailFrame)
+    _G.SendMailFrame = makeFrame("Frame", "Wave1SendFrame", _G.MailFrame); _G.SendMailFrame:Hide()
+    _G.OpenMailFrame = makeFrame("Frame", "Wave1OpenFrame", _G.MailFrame); _G.OpenMailFrame:Hide()
+    _G.GetInboxNumItems = function() return #box, totalOnServer end
+    _G.GetInboxHeaderInfo = function(i)
+        local m = box[i]
+        if not m then return end
+        local c = 0
+        for _ in pairs(m.atts or {}) do c = c + 1 end
+        return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 29, c, false, false
+    end
+    _G.GetInboxInvoiceInfo = function() return nil end
+    _G.GetInboxItem = function(i, s)
+        itemApiCalls = itemApiCalls + 1
+        local m = box[i]
+        local a = m and m.atts and m.atts[s]
+        if not a then return end
+        return a.name, a.id, a.icon, a.count, a.quality, true
+    end
+    _G.GetInboxItemLink = function(i, s)
+        local m = box[i]
+        local a = m and m.atts and m.atts[s]
+        if not a then return end
+        return "|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r"
+    end
+    _G.C_Item = {
+        GetItemInfoInstant = function(x)
+            local id = (type(x) == "number" and x) or (type(x) == "string" and tonumber(x:match("item:(%d+)"))) or 0
+            if id == 13446 then return id, "Consumable", "Potion", "", 134834, 0, 1 end
+            return id, "Trade Goods", "Herb", "", 134187, 7, 9
+        end,
+    }
+    MH.RefreshPresetsUI = function(...)
+        presetsCalls = presetsCalls + 1
+        return savedRefreshPresets(...)
+    end
+
+    -- 16.1 MAIL_SHOW calls RefreshPresetsUI once (no duplicate call after MountOnMailFrame)
+    presetsCalls = 0
+    MH.OnEvent(nil, "MAIL_SHOW")
+    eq(presetsCalls, 1, "16.1 MAIL_SHOW runs RefreshPresetsUI exactly once via MountOnMailFrame")
+
+    -- 16.2 Idle MAIL_INBOX_UPDATE storm with unchanged headers skips ScanInboxItems (0 GetInboxItem calls)
+    itemApiCalls = 0
+    for _ = 1, 10 do
+        MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    end
+    eq(itemApiCalls, 0, "16.2 Idle MAIL_INBOX_UPDATE storm with unchanged headers makes 0 GetInboxItem calls")
+
+    -- 16.3 Filtered category status updates dynamically and sums filtered units only (20, not 25)
+    MH.SetItemCategory("mats")
+    eq(MH.GetState().statusText, "1 item ready (20 units)",
+        "16.3 Filtered Mats category shows filtered unit count (20 units, not 25)")
+    MH.SetItemCategory("consumable")
+    eq(MH.GetState().statusText, "1 item ready (5 units)",
+        "16.3 Switching to Consumable updates auto-summary dynamically to 5 units")
+    MH.SetItemCategory("all")
+    eq(MH.GetState().statusText, "2 items ready (25 units)",
+        "16.3 Switching back to All restores 2 items ready (25 units)")
+
+    -- 16.4 Server totalItems > 50 appends (+N queued) and header change triggers idle rescan
+    totalOnServer = 64
+    itemApiCalls = 0
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    check(itemApiCalls > 0, "16.4 Header signature change (totalItems) triggers idle rescan")
+    eq(MH.GetState().statusText, "2 items ready (25 units) (+62 queued)",
+        "16.4 Auto-summary appends (+N queued) when server totalItems > 50")
+
+    -- 16.5 Closing mailbox causes paintPicker (via theme widget callback) to skip ScanInboxItems
+    check(type(capturedPaintPicker) == "function", "16.5 itemPickerPanel registered paintPicker with Theme.RegisterWidget")
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    itemApiCalls = 0
+    capturedPaintPicker()
+    eq(itemApiCalls, 0, "16.5 paintPicker while mailbox is closed makes 0 GetInboxItem calls")
+
+    host.Theme.RegisterWidget = savedRegWidget
+    MH.itemPickerPanel = savedPickerPanel
+    MH.RefreshPresetsUI = savedRefreshPresets
+    _G.MailFrame = savedMF
+    _G.InboxFrame = savedIF
+    _G.SendMailFrame = savedSF
+    _G.OpenMailFrame = savedOF
+    _G.GetInboxNumItems = savedGetNum
+    _G.GetInboxHeaderInfo = savedGetHdr
+    _G.GetInboxInvoiceInfo = savedGetInv
+    _G.GetInboxItem = savedGetItem
+    _G.GetInboxItemLink = savedGetLink
+    _G.C_Item = savedCItem
+    _G.C_Timer = savedTimer
+    _G.ATTACHMENTS_MAX_RECEIVE = savedAttach
+end
+
 print(string.format("PASS test_mail_and_logging (%d assertions)", assertions))

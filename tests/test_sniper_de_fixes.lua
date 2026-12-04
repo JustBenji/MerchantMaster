@@ -1034,6 +1034,191 @@ do
 	UIS.Show("sniper_de")
 end
 
+-------------------------------------------------------------------------------
+-- 5. Wave 1 Regressions: MarketScan Throttle/Wedge/Prune, UI_Sniper Coalesce/Curve, UI_AHSellTab
+-------------------------------------------------------------------------------
+do
+	-- 5a. MarketScan.GetState() drops dead `total` field
+	local st0 = MS.GetState()
+	check(st0.total == nil, "Wave 1: MarketScan.GetState() omits dead total field")
+
+	-- 5b. MarketScan THROTTLED_MESSAGE_DROPPED retries isSniper check cleanly instead of stalling 4s
+	local dropRes = nil
+	ahTrace = {}
+	mockThrottledReady = true
+	AuctionHouseFrame:Show()
+	local okChk = MS.CheckItemLive(57101, function(res) dropRes = res end)
+	check(okChk == true and #ahTrace == 1 and ahTrace[1].fn == "SendSearchQuery",
+		"Wave 1: CheckItemLive sends initial SendSearchQuery")
+	mockThrottledReady = false
+	fireEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+	check(dropRes == nil, "Wave 1: Single THROTTLED_MESSAGE_DROPPED retries instead of immediately failing")
+	mockThrottledReady = true
+	flushTimers(0.5)
+	check(#ahTrace == 2 and ahTrace[2].fn == "SendSearchQuery",
+		"Wave 1: THROTTLED_MESSAGE_DROPPED cleanly retried SendSearchQuery without 4s stall (calls=" .. #ahTrace .. ")")
+	MS.CancelSniperCheck()
+	local activeJob = MS.GetBagStatus()
+	check(activeJob == nil, "Wave 1: MarketScan.CancelSniperCheck() clears active sniper check job")
+
+	-- 5c. MarketScan WEDGE_VALVE_SECONDS pre-send timeout breaks wedged IsThrottledMessageSystemReady()==false
+	ahTrace = {}
+	mockThrottledReady = false
+	local origWedge = MS.WEDGE_VALVE_SECONDS
+	MS.WEDGE_VALVE_SECONDS = 2
+	MS.CheckItemLive(57102, function() end)
+	check(#ahTrace == 0, "Wave 1: CheckItemLive defers while IsThrottledMessageSystemReady() is false")
+	flushTimers(1.0)
+	check(#ahTrace == 0, "Wave 1: CheckItemLive still waits before WEDGE_VALVE_SECONDS elapsed")
+	flushTimers(1.5)
+	check(#ahTrace == 1 and ahTrace[1].fn == "SendSearchQuery",
+		"Wave 1: WEDGE_VALVE_SECONDS opens wedge valve and dispatches CheckItemLive")
+	MS.CancelSniperCheck()
+	MS.WEDGE_VALVE_SECONDS = origWedge
+	mockThrottledReady = true
+
+	-- 5d. MarketScan finishMarketScan gates ahDaily pruning behind shouldPrune
+	local econ = ns.DetectActiveEconomy()
+	MerchantMasterDB.ahHistory = MerchantMasterDB.ahHistory or {}
+	MerchantMasterDB.ahHistory[econ] = MerchantMasterDB.ahHistory[econ] or {}
+	MerchantMasterDB.ahHistory[econ]._prunedAt = time()
+	MerchantMasterDB.ahDaily = MerchantMasterDB.ahDaily or {}
+	MerchantMasterDB.ahDaily[econ] = MerchantMasterDB.ahDaily[econ] or {}
+	MerchantMasterDB.ahDaily[econ][999888] = { { d = 1, lo = 100, hi = 200, n = 1 } }
+	mockBrowseRows = {}
+	app.refreshAllMarketValues()
+	fireEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(MerchantMasterDB.ahDaily[econ][999888] ~= nil,
+		"Wave 1: ahDaily stale entry skipped when shouldPrune is false (pruned within 24h)")
+	MerchantMasterDB.ahHistory[econ]._prunedAt = time() - 90000
+	app.refreshAllMarketValues()
+	fireEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(MerchantMasterDB.ahDaily[econ][999888] == nil,
+		"Wave 1: ahDaily stale entry pruned cleanly once 24h shouldPrune window elapses")
+
+	-- 5e. UI_Sniper Stage 1 progress curve monotonic (no % 6 sawtooth) + page display + cold-start copy
+	UIS.Show("sniper_gap")
+	local gv = UIS.GetViews().gap
+	local lastBarVal = nil
+	local origSetVal = gv.progressBar.SetValue
+	gv.progressBar.SetValue = function(self, v, col)
+		lastBarVal = v
+		return origSetVal(self, v, col)
+	end
+	local origGetProg = SE.GetScanProgress
+	local prevFrac = 0
+	local monotonicOK = true
+	for pg = 1, 14 do
+		SE.GetScanProgress = function()
+			return { active = true, phase = "browse", browsePage = pg, browseSeen = pg * 500, scanned = 0, total = 0, dealsFound = 0 }
+		end
+		UIS.Refresh("scan_progress")
+		if not lastBarVal or lastBarVal <= prevFrac or lastBarVal > 0.9201 then
+			monotonicOK = false
+		end
+		prevFrac = lastBarVal or prevFrac
+	end
+	check(monotonicOK, "Wave 1: Stage 1 browse progress bar increases monotonically across pages 1..14 and caps <= 0.92")
+	local progTxt = ""
+	for _, r in ipairs(gv.topCard._regions or {}) do
+		if r.GetText and type(r:GetText()) == "string" and r:GetText():find("Stage 1/2", 1, true) then
+			progTxt = r:GetText()
+			break
+		end
+	end
+	check(progTxt:find("page 14", 1, true) ~= nil,
+		"Wave 1: Stage 1 browse progress text displays page number alongside seen count (got '" .. tostring(progTxt) .. "')")
+
+	-- Cold-start copy matches "at least twice"
+	SE.GetScanProgress = origGetProg
+	gv.progressBar.SetValue = origSetVal
+	SE.ClearGapDeals()
+	SE.scan.lastEmptyReason = "insufficient_live_history"
+	UIS.Refresh("test_cold_start_copy")
+	local emptyFsTxt = ""
+	for _, r in ipairs(gv.table.body._regions or {}) do
+		if r.GetText and type(r:GetText()) == "string" and r:GetText():find("baseline prices", 1, true) then
+			emptyFsTxt = r:GetText()
+			break
+		end
+	end
+	check(emptyFsTxt:find("at least twice", 1, true) ~= nil,
+		"Wave 1: Cold-start empty copy says 'at least twice' (got '" .. tostring(emptyFsTxt) .. "')")
+	SE.scan.lastEmptyReason = nil
+
+	-- 5f. UI_Sniper coalesces non-error de_status events (without side-effect app.refresh from MarketScan)
+	UIS.Show("sniper_de")
+	local refreshCalls = 0
+	local origRefresh = UIS.Refresh
+	local origStartEq = MS.StartEquipmentBrowseScan
+	MS.StartEquipmentBrowseScan = function() return true end
+	UIS.Refresh = function(reason)
+		refreshCalls = refreshCalls + 1
+		return origRefresh(reason)
+	end
+	local okEq = SE.StartDEEquipmentBrowseScan()
+	check(okEq == true and refreshCalls == 0,
+		"Wave 1: Non-error de_status is coalesced via 0.1s timer (immediate refreshes=" .. refreshCalls .. ")")
+	flushTimers(0.15)
+	check(refreshCalls == 1,
+		"Wave 1: Coalesced de_status flushes once after 0.1s (got " .. refreshCalls .. ")")
+	MS.StartEquipmentBrowseScan = origStartEq
+	UIS.Refresh = origRefresh
+
+	-- 5g. UI_AHSellTab: warning notice amber/orange styling, throttled Refresh notice, disabled postBtn tooltip reason
+	local sellTab = ns.AHSellTab
+	if sellTab and type(sellTab.Render) == "function" then
+		sellTab.SelectTab()
+		local of = app.orderFlow
+		local st = of.GetState()
+		local sl = st.stages.sell
+		sl.notice = "Below vendor value!"
+		sl.noticeKind = "warning"
+		sellTab.Render()
+		local noticeText = sellTab.noticeFs and sellTab.noticeFs:GetText() or ""
+		local expWarnHex = (ns.Theme and ns.Theme.PalHex and ns.Theme.PalHex("hexWarning", "ff9230")) or "|cffff9230"
+		local infoHex = (ns.Theme and ns.Theme.PalHex and ns.Theme.PalHex("hexInfo", "56d4e8")) or "|cff56d4e8"
+		check(noticeText:find(expWarnHex, 1, true) == 1,
+			"Wave 1: AHSellTab warning notice renders active theme hexWarning (" .. expWarnHex .. "), got '" .. tostring(noticeText) .. "'")
+		check(noticeText:find(infoHex, 1, true) == nil,
+			"Wave 1: AHSellTab warning notice does not fall through to cyan hexInfo")
+
+		-- Throttled Refresh shows "AH busy - retrying scan..." warning notice
+		local origRefreshSell = of.RefreshSellSearch
+		of.RefreshSellSearch = function() return false, "throttled" end
+		sl.notice = nil
+		sl.noticeKind = nil
+		sellTab.sellRefreshBtn:Click("LeftButton")
+		check(sl.notice == "AH busy - retrying scan..." and sl.noticeKind == "warning",
+			"Wave 1: Throttled Refresh surfaces 'AH busy - retrying scan...' warning notice")
+		of.RefreshSellSearch = origRefreshSell
+
+		-- Disabled postBtn stores _disabledReason and shows it in tooltip
+		local origGetPA = of.GetSellPrimaryAction
+		of.GetSellPrimaryAction = function()
+			return { label = "Post", enabled = false, state = "ah", action = "post_ah", reason = "insufficient_money" }
+		end
+		sellTab.Render()
+		check(sellTab.postBtn._disabledReason == "insufficient_money",
+			"Wave 1: Disabled postBtn stores pa.reason in _disabledReason")
+		local tipLines = {}
+		local origAddLine = GameTooltip.AddLine
+		GameTooltip.AddLine = function(self, txt, ...)
+			tipLines[#tipLines + 1] = tostring(txt or "")
+			if origAddLine then return origAddLine(self, txt, ...) end
+		end
+		if sellTab.postBtn._scripts and sellTab.postBtn._scripts.OnEnter then
+			sellTab.postBtn._scripts.OnEnter(sellTab.postBtn)
+		end
+		GameTooltip.AddLine = origAddLine
+		local joinedSellTip = table.concat(tipLines, "\n")
+		check(joinedSellTip:find("Cannot post:", 1, true) ~= nil and joinedSellTip:find("deposit", 1, true) ~= nil,
+			"Wave 1: Disabled postBtn tooltip surfaces human-readable deposit reason (got '" .. joinedSellTip .. "')")
+		of.GetSellPrimaryAction = origGetPA
+		sellTab.HideTab()
+	end
+end
+
 SE.ClearDEDeals()
 ns._defaultGetItemDEBreakdown = origDefaultDE
 ns.GetItemDEBreakdown = origGetDE
