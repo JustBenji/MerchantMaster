@@ -8337,6 +8337,29 @@ end
         macroStrip.textFs:SetPoint("RIGHT", macroStrip.openBtn, "LEFT", -10, 0)
         if macroStrip.textFs.SetWordWrap then macroStrip.textFs:SetWordWrap(false) end
         macroStrip:Hide()
+        macroStrip:EnableMouse(true)
+        macroStrip:SetScript("OnEnter", function(self)
+            local ms = self._macroSummary
+            if not ms or not _G.GameTooltip then return end
+            local tip = _G.GameTooltip
+            local palM = daPal()
+            local cm = h and h.Analytics and h.Analytics.Chart or ns.Chart
+            local sw = (cm and cm.TooltipSwatch) or function() return "" end
+            local blue = palM.accentBlue or { 0.26, 0.62, 0.98, 1 }
+            local orange = palM.accentOrange or { 0.96, 0.66, 0.22, 1 }
+            local green = palM.accentGreen or { 0.16, 0.84, 0.48, 1 }
+            local mCol = self._moodCol or blue
+            tip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+            tip:AddLine((ms.segLabel or "All Realm") .. " Macro Regime", palM.gold[1], palM.gold[2], palM.gold[3])
+            tip:AddDoubleLine(sw(blue) .. "Price Index:", string.format("%.1f (%s)", tonumber(ms.idx) or 100, tostring(ms.pReg or "Normal")), blue[1], blue[2], blue[3], 1, 1, 1)
+            tip:AddDoubleLine(sw(orange) .. "Active Lots:", num(ms.lots or 0), orange[1], orange[2], orange[3], 1, 1, 1)
+            tip:AddDoubleLine(sw(green) .. "Sales Velocity:", string.format("%.1f/h", tonumber(ms.vel) or 0), green[1], green[2], green[3], 1, 1, 1)
+            tip:AddDoubleLine(sw(mCol) .. "Market Mood:", string.format("%s (%+.2f)", tostring(ms.mLbl or "Balanced"), tonumber(ms.mood) or 0), mCol[1], mCol[2], mCol[3], mCol[1], mCol[2], mCol[3])
+            local Tt = daTheme()
+            if Tt and Tt.LiftTooltip then Tt.LiftTooltip(tip) end
+            tip:Show()
+        end)
+        macroStrip:SetScript("OnLeave", hideTooltip)
         state.macroStrip = macroStrip
         DeepAnalysis.macroStrip = macroStrip
 
@@ -11306,15 +11329,19 @@ end
                     state.macroStrip.dotTex:SetVertexColor(dCol[1], dCol[2], dCol[3], 1.0)
                 end
                 state.macroStrip._segKey = ms.segKey or "all"
+                state.macroStrip._macroSummary = ms
+                state.macroStrip._moodCol = dCol
                 if state.macroStrip.textFs then
+                    local hexCol = string.format("%02x%02x%02x", math.floor(dCol[1] * 255 + 0.5), math.floor(dCol[2] * 255 + 0.5), math.floor(dCol[3] * 255 + 0.5))
                     state.macroStrip.textFs:SetText(string.format(
-                        "%s%s: Index %.1f (%s)  |  Lots %s  |  Vel %.1f/h  |  %s",
+                        "%s%s: Index %.1f (%s)  |  Lots %s  |  Vel %.1f/h  |  |cff%s%s|r",
                         tostring(ms.segLabel or "All Realm"),
                         ms.isFallback and " [Live Scan]" or "",
                         tonumber(ms.idx) or 100,
                         tostring(ms.pReg or "Normal"),
                         num(ms.lots or 0),
                         tonumber(ms.vel) or 0,
+                        hexCol,
                         mStr
                     ))
                 end

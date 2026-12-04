@@ -170,10 +170,90 @@ app.setTab("realm_market")
 local rmView = app.ui and app.ui.realmMarketView
 check(rmView ~= nil and rmView:IsShown(), "Realm Market tab lazily creates and shows UI_RealmMarket")
 
+-- Legend & colored tooltip audit across all 5 views
+check(type(Chart.TooltipSwatch) == "function", "Analytics.Chart.TooltipSwatch helper exported")
+local sampleSwatch = Chart.TooltipSwatch({ 0.2, 0.8, 0.4, 1.0 })
+check(type(sampleSwatch) == "string" and sampleSwatch:find("WHITE8x8:8:8:0:0:8:8:0:8:0:8:51:204:102", 1, true) ~= nil,
+	"TooltipSwatch generates exact RGB micro-swatch string")
+
+local tipSpy = { rows = {} }
+local origAddDouble = _G.GameTooltip and _G.GameTooltip.AddDoubleLine
+local function withTooltipSpy(fn)
+	tipSpy.rows = {}
+	if _G.GameTooltip and origAddDouble then
+		_G.GameTooltip.AddDoubleLine = function(self, l, r, lr, lg, lb, rr, rg, rb)
+			tipSpy.rows[#tipSpy.rows + 1] = { l = l, r = r, lr = lr, lg = lg, lb = lb, rr = rr, rg = rg, rb = rb }
+			return origAddDouble(self, l, r, lr, lg, lb, rr, rg, rb)
+		end
+	end
+	local ok, err = pcall(fn)
+	if _G.GameTooltip and origAddDouble then
+		_G.GameTooltip.AddDoubleLine = origAddDouble
+	end
+	if not ok then error(err, 0) end
+end
+
+local function assertChartHasLegendAndColoredTooltip(chartObj, label)
+	check(chartObj._hasLegend == true and type(chartObj._legendItems) == "table" and #chartObj._legendItems > 0,
+		label .. " populates legend items")
+	local visCount = 0
+	for _, lbl in ipairs(chartObj._legendLabels or {}) do
+		if lbl and lbl.IsShown and lbl:IsShown() then visCount = visCount + 1 end
+	end
+	check(visCount == #chartObj._legendItems, label .. " displays all " .. #chartObj._legendItems .. " legend labels")
+	local hit = chartObj._hits and chartObj._hits[1]
+	if hit then
+		withTooltipSpy(function()
+			local onEnter = hit:GetScript("OnEnter")
+			if onEnter then onEnter(hit) end
+			local onLeave = hit:GetScript("OnLeave")
+			if onLeave then onLeave(hit) end
+		end)
+		check(#tipSpy.rows > 0, label .. " hover tooltip renders detail rows")
+		local hasSwatch, hasRgb = false, false
+		for _, r in ipairs(tipSpy.rows) do
+			if type(r.l) == "string" and r.l:find("WHITE8x8", 1, true) then hasSwatch = true end
+			if type(r.lr) == "number" and type(r.lg) == "number" and type(r.lb) == "number" then hasRgb = true end
+		end
+		check(hasSwatch and hasRgb, label .. " tooltip passes swatch + RGB colors")
+	end
+end
+
+rmView:SelectSegment("herbs")
+rmView:SelectZoom("7d")
 for _, vDef in ipairs(Model.VIEWS) do
 	rmView:SelectView(vDef.key)
 	local st = rmView:GetState()
 	check(st.viewKey == vDef.key, "Switched to Realm Market view: " .. vDef.key)
+	if vDef.key == "studio" or vDef.key == "cycle" or vDef.key == "inversion" then
+		assertChartHasLegendAndColoredTooltip(rmView._pairTop, "View " .. vDef.key .. " top chart")
+		assertChartHasLegendAndColoredTooltip(rmView._pairBot, "View " .. vDef.key .. " bottom chart")
+	elseif vDef.key == "compare" then
+		assertChartHasLegendAndColoredTooltip(rmView._cmpLine, "View compare line chart")
+		local swShown = 0
+		for _, rb in ipairs(rmView._cmpRows or {}) do
+			if rb and rb:IsShown() and rb._swatchTex and rb._swatchTex:IsShown() then swShown = swShown + 1 end
+		end
+		check(swShown == 7, "View compare table shows color swatches on all 7 segment rows")
+	elseif vDef.key == "deck" then
+		for qi, dc in ipairs(rmView._deckCharts or {}) do
+			assertChartHasLegendAndColoredTooltip(dc, "View deck quadrant " .. qi)
+		end
+	end
+end
+
+-- Mood polarity check in View 5 (negative = green Buyer's Market, positive = red Seller's Market)
+rmView:SelectView("inversion")
+local invBars = rmView._pairBot._lastBars or {}
+check(#invBars >= 2, "Inversion Mood bar series populated")
+if #invBars >= 2 then
+	local b1, b2 = invBars[1], invBars[2]
+	if (b1.value or 0) < 0 then
+		check(b1.barColor[2] > b1.barColor[1], "Negative Mood (Buyer's Market) colored green")
+	end
+	if (b2.value or 0) > 0 then
+		check(b2.barColor[1] > b2.barColor[2], "Positive Mood (Seller's Market) colored red")
+	end
 end
 
 for _, sDef in ipairs(Model.SEGMENTS) do
@@ -202,16 +282,19 @@ if deckCharts[1]._hits and deckCharts[1]._hits[5] then
 	check(not deckCharts[2]._isHovering, "Leaving Deck chart 1 clears synced crosshairs")
 end
 
--- Theme reactivity test
-if Theme and Theme.SetMode then
+-- Theme reactivity test across all 6 skins + Light/Dark Modern Glass
+if Theme and Theme.SetMode and Theme.SetSkin then
+	for _, sk in ipairs({ "human", "night_elf", "orc", "undead", "goblin" }) do
+		Theme.SetSkin(sk, true)
+		check(rmView._studioCanvasBg and rmView._studioCanvasBg:IsShown(), sk .. " shows studio canvas backdrop on dark custom skin")
+	end
+	Theme.SetSkin("standard", true)
 	Theme.SetMode("light")
+	check(rmView._studioCanvasBg and not rmView._studioCanvasBg:IsShown(), "Light mode hides dark studio canvas backdrop")
 	Theme.SetMode("dark")
+	Theme.SetSkin("goblin", true)
 end
-if Theme and Theme.SetSkin then
-	Theme.SetSkin("human")
-	Theme.SetSkin("goblin")
-end
-check(rmView:GetState().viewKey == "deck", "UI_RealmMarket survives theme and skin switches cleanly")
+check(rmView:GetState().viewKey == "deck", "UI_RealmMarket survives all 6 skin and Light/Dark mode switches cleanly")
 
 -- 4. Deep Analysis Macro Segment Context Strip + handoff back to Realm Market
 app.openDeepAnalysis({ kind = "item", itemID = 22786, name = "Felweed" })
