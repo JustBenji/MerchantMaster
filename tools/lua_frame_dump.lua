@@ -5900,7 +5900,7 @@ if not cartAhOnly then
 	end
 
 	-- Armory preview scenes (`--only=armory-dark,armory-light,armory-goblin`):
-	-- Seeds Fernando's official WoW Forever character Nine Spirits (Lv 17 Undead Warlock).
+	-- Seeds synthetic WoW Forever preview character Vex Shadow (Lv 17 Undead Warlock).
 	local runArmoryScenes = onlyScenes and (onlyScenes["armory-dark"] or onlyScenes["armory-light"] or onlyScenes["armory-goblin"])
 	if runArmoryScenes then
 	do
@@ -5934,9 +5934,9 @@ if not cartAhOnly then
 			C_Item_GetItemInfo = _G.C_Item and _G.C_Item.GetItemInfo,
 		}
 
-		-- Equipped gear matching Reference Image 1 (Back, Chest, Wrist, Hands, Waist, Legs, Feet, Main Hand, Ranged).
+		-- Equipped gear matching preview fixture (Back, Chest, Wrist, Hands, Waist, Legs, Feet, Main Hand, Ranged).
 		-- Head, Neck, Shoulder, Shirt, Tabard, Rings, Trinkets, Off Hand intentionally left empty.
-		local NINE_SPIRITS_GEAR = {
+		local VEX_SHADOW_GEAR = {
 			[15] = { id = 2241,  q = 2, name = "Desperado Cape",     equipLoc = "INVTYPE_CLOAK",      icon = "Interface\\Icons\\INV_Misc_Cape_14",  link = "|cff1eff00|Hitem:2241::::::::17:::::|h[Desperado Cape]|h|r" },
 			[5]  = { id = 6527,  q = 2, name = "Ancestral Robe",     equipLoc = "INVTYPE_ROBE",       icon = "Interface\\Icons\\INV_Chest_Cloth_24", link = "|cff1eff00|Hitem:6527::::::::17:::::|h[Ancestral Robe]|h|r" },
 			[9]  = { id = 14087, q = 1, name = "Beaded Cuffs",       equipLoc = "INVTYPE_WRIST",      icon = "Interface\\Icons\\INV_Bracer_05",      link = "|cffffffff|Hitem:14087::::::::17:::::|h[Beaded Cuffs]|h|r" },
@@ -5948,22 +5948,22 @@ if not cartAhOnly then
 			[18] = { id = 5252,  q = 2, name = "Wand of Decay",      equipLoc = "INVTYPE_RANGEDRIGHT",icon = "Interface\\Icons\\INV_Wand_07",        link = "|cff1eff00|Hitem:5252::::::::17:::::|h[Wand of Decay]|h|r" },
 		}
 		local GEAR_BY_ID = {}
-		for _, g in pairs(NINE_SPIRITS_GEAR) do GEAR_BY_ID[g.id] = g end
+		for _, g in pairs(VEX_SHADOW_GEAR) do GEAR_BY_ID[g.id] = g end
 
-		_G.UnitName = function(u) if u == nil or u == "player" then return "Nine Spirits" end return "Target" end
+		_G.UnitName = function(u) if u == nil or u == "player" then return "Vex Shadow" end return "Target" end
 		_G.UnitLevel = function() return 17 end
 		_G.UnitRace = function() return "Undead", "Scourge" end
 		_G.UnitClass = function() return "Warlock", "WARLOCK", 9 end
-		_G.GetGuildInfo = function() return "Whisky Tango Foxtrot", "Member", 3 end
+		_G.GetGuildInfo = function() return "Trade Syndicate", "Member", 3 end
 		_G.GetRealmName = function() return "Normal" end
 		_G.UnitHealth = function() return 358 end
 		_G.UnitHealthMax = function() return 358 end
 		_G.UnitPowerType = function() return 0, "MANA" end
 		_G.UnitPower = function() return 722 end
 		_G.UnitPowerMax = function() return 722 end
-		local NINE_STATS = { 24, 30, 31, 44, 46 }
+		local VEX_STATS = { 24, 30, 31, 44, 46 }
 		_G.UnitStat = function(_, idx)
-			local v = NINE_STATS[idx] or 0
+			local v = VEX_STATS[idx] or 0
 			return v, v, 0, 0
 		end
 		_G.GetCritChance = function() return 3.1 end

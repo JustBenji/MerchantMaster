@@ -2781,7 +2781,7 @@ do
 		and rogStats.tiles[2].iconName == "stat_energy" and rogStats.tiles[2].valueText == "100",
 		"Rogue ReadCharacterStats exposes Energy resource (100, stat_energy)")
 
-	-- (iv) Nine Spirits Warlock Mana (matching Reference Images 1 & 2)
+	-- (iv) Vex Shadow Warlock Mana (synthetic fixture)
 	local nineHealthMax = 358
 	local nineStats = { 24, 30, 31, 44, 46 }
 	local nineGear = {
@@ -2795,11 +2795,11 @@ do
 		[16] = { id = 15109, q = 3, icon = "Interface\\Icons\\INV_Staff_13",       link = "|cff0070dd|Hitem:15109::::::::17:::::|h[Staff of Soran'ruk]|h|r" },
 		[18] = { id = 5252,  q = 2, icon = "Interface\\Icons\\INV_Wand_07",        link = "|cff1eff00|Hitem:5252::::::::17:::::|h[Wand of Decay]|h|r" },
 	}
-	_G.UnitName = function() return "Nine Spirits" end
+	_G.UnitName = function() return "Vex Shadow" end
 	_G.UnitLevel = function() return 17 end
 	_G.UnitRace = function() return "Undead", "Scourge" end
 	_G.UnitClass = function() return "Warlock", "WARLOCK", 9 end
-	_G.GetGuildInfo = function() return "Whisky Tango Foxtrot", "Member", 3 end
+	_G.GetGuildInfo = function() return "Trade Syndicate", "Member", 3 end
 	_G.GetRealmName = function() return "Normal" end
 	_G.UnitHealthMax = function() return nineHealthMax end
 	_G.UnitPowerType = function() return 0, "MANA" end
@@ -2820,16 +2820,16 @@ do
 	_G.GetInventoryItemQuality = function(u, slot) return (u == "player" and nineGear[slot]) and nineGear[slot].q or nil end
 
 	local nsProf = ArmoryEngine.ReadCharacterProfile()
-	check(nsProf.name == "Nine Spirits" and nsProf.level == 17 and nsProf.race == "Undead"
+	check(nsProf.name == "Vex Shadow" and nsProf.level == 17 and nsProf.race == "Undead"
 		and nsProf.className == "Warlock" and nsProf.classFile == "WARLOCK"
-		and nsProf.guildName == "Whisky Tango Foxtrot" and nsProf.realmName == "Normal",
-		"ReadCharacterProfile matches Nine Spirits (Lv 17 Undead Warlock <Whisky Tango Foxtrot> - Normal)")
+		and nsProf.guildName == "Trade Syndicate" and nsProf.realmName == "Normal",
+		"ReadCharacterProfile matches Vex Shadow (Lv 17 Undead Warlock <Trade Syndicate> - Normal)")
 	local nsStats = ArmoryEngine.ReadCharacterStats("shadow", { slots = {} })
 	check(nsStats.source == "live" and nsStats.resourceKey == "mana" and nsStats.health.total == 358 and nsStats.resource.total == 722
 		and nsStats.attributes.str.total == 24 and nsStats.attributes.agi.total == 30 and nsStats.attributes.sta.total == 31
 		and nsStats.attributes.int.total == 44 and nsStats.attributes.spi.total == 46
 		and nsStats.combat.spellPower == 12 and nsStats.combat.armor == 184,
-		"ReadCharacterStats matches Nine Spirits live stats (HP 358, Mana 722, Str 24, Agi 30, Sta 31, Int 44, Spi 46, SP 12, Armor 184)")
+		"ReadCharacterStats matches Vex Shadow live stats (HP 358, Mana 722, Str 24, Agi 30, Sta 31, Int 44, Spi 46, SP 12, Armor 184)")
 
 	-- 16C. Verify Armory Left Pane UI: header, 19 slots, 8 stat tiles, zero overlap, hover tooltips, zero-rebuild events, zero idle OnUpdate
 	local tHooks = ns.ArmoryUI._test or (app.ui.armoryView and app.ui.armoryView._test)
@@ -2856,12 +2856,12 @@ do
 		app.refresh()
 
 		-- Header checks
-		check(tHooks.charHeaderFs and tHooks.charHeaderFs:GetText() == "Nine Spirits",
-			"Armory header displays 'Nine Spirits', got '" .. tostring(tHooks.charHeaderFs and tHooks.charHeaderFs:GetText()) .. "'")
+		check(tHooks.charHeaderFs and tHooks.charHeaderFs:GetText() == "Vex Shadow",
+			"Armory header displays 'Vex Shadow', got '" .. tostring(tHooks.charHeaderFs and tHooks.charHeaderFs:GetText()) .. "'")
 		local subRaw = tHooks.charSubFs and tHooks.charSubFs:GetText() or ""
 		local subClean = subRaw:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-		check(subClean == "17 Undead Warlock <Whisky Tango Foxtrot> - Normal",
-			"Armory subtitle displays '17 Undead Warlock <Whisky Tango Foxtrot> - Normal', got '" .. tostring(subClean) .. "'")
+		check(subClean == "17 Undead Warlock <Trade Syndicate> - Normal",
+			"Armory subtitle displays '17 Undead Warlock <Trade Syndicate> - Normal', got '" .. tostring(subClean) .. "'")
 
 		-- 19 equipment slots: equipped quality border colors + full saturation vs empty desaturated slots
 		local slotCount = 0
