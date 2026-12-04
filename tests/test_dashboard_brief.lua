@@ -1515,14 +1515,54 @@ do
         viewR2:Hide()
         applyCalls = 0
         Theme.SetMode(origMode == "dark" and "light" or "dark")
-        check(applyCalls == 0 and stR2.themeDirty == true,
-            "R2 Brief: Theme mode change while hidden defers ApplyTheme (calls=" .. tostring(applyCalls) .. ", dirty=" .. tostring(stR2.themeDirty) .. ")")
+        check(applyCalls == 0 and (stR2.themeDirty == true or viewR2.dirtyThemeSig ~= nil),
+            "R2 Brief: Theme mode change while hidden defers ApplyTheme (calls=" .. tostring(applyCalls) .. ", dirty=" .. tostring(stR2.themeDirty) .. ", sig=" .. tostring(viewR2.dirtyThemeSig) .. ")")
         viewR2:Show()
-        check(applyCalls == 1 and stR2.themeDirty == false,
-            "R2 Brief: OnShow flushes deferred ApplyTheme once (calls=" .. tostring(applyCalls) .. ", dirty=" .. tostring(stR2.themeDirty) .. ")")
+        check(applyCalls == 1 and not stR2.themeDirty and viewR2.dirtyThemeSig == nil,
+            "R2 Brief: OnShow flushes deferred ApplyTheme once (calls=" .. tostring(applyCalls) .. ", dirty=" .. tostring(stR2.themeDirty) .. ", sig=" .. tostring(viewR2.dirtyThemeSig) .. ")")
         Theme.SetMode(origMode)
     end
     viewR2.ApplyTheme = origApplyTheme
+
+    -- (d) R3 #18: attachAlphaEase respects Theme.AnimationsDisabled()
+    do
+        local origAnimDis = Theme and Theme.AnimationsDisabled
+        local animOff = true
+        if Theme then Theme.AnimationsDisabled = function() return animOff end end
+        local btn = viewR2.kpiBest and viewR2.kpiBest.clickBtn
+        local ease = btn and btn._hlEase
+        if ease and ease.ag then
+            local playCalls = 0
+            local origPlay = ease.ag.Play
+            ease.ag.Play = function(self, ...) playCalls = playCalls + 1; if origPlay then return origPlay(self, ...) end end
+            btn.hl:SetAlpha(0.1)
+            animOff = true
+            ease:Play(false)
+            check(playCalls == 0 and math.abs((btn.hl:GetAlpha() or 0) - (ease.toAlpha or 1)) < 0.001,
+                "R3 #18 Brief: attachAlphaEase jumps to final alpha with 0 ag:Play calls when AnimationsDisabled()=true")
+            animOff = false
+            ease:Play(false)
+            check(playCalls == 1,
+                "R3 #18 Brief: attachAlphaEase plays AnimationGroup when AnimationsDisabled()=false")
+            ease.ag.Play = origPlay
+        end
+        if Theme then Theme.AnimationsDisabled = origAnimDis end
+    end
+
+    -- (e) R3 #15: minimized app defers Watchlist refresh cleanly
+    if ns.app and ns.Watchlist and ns.Watchlist.Add then
+        local prevMin = ns.app._minimized
+        local rCalls = 0
+        local origR = viewR2.Refresh
+        viewR2.Refresh = function(self, ...) rCalls = rCalls + 1; return origR(self, ...) end
+        ns.app._minimized = true
+        ns.Watchlist.Add({ kind = "item", itemID = 987651, name = "Brief Min Test" })
+        check(rCalls == 0 and stR2.dirty == true,
+            "R3 #15 Brief: Watchlist update while app._minimized skips Refresh and sets dirty=true")
+        ns.app._minimized = prevMin
+        viewR2.Refresh = origR
+    end
+
     viewR2:Hide()
     hostR2:Hide()
 end

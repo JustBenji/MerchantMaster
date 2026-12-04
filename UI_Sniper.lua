@@ -182,7 +182,16 @@ local function readable(v)
 end
 
 local function shown(frame)
-	if (type(frame) ~= "table" and type(frame) ~= "userdata") or type(frame.IsShown) ~= "function" then
+	if type(frame) ~= "table" and type(frame) ~= "userdata" then
+		return false
+	end
+	if type(frame.IsVisible) == "function" then
+		local ok, val = pcall(frame.IsVisible, frame)
+		if ok and readable(val) then
+			return val == true
+		end
+	end
+	if type(frame.IsShown) ~= "function" then
 		return false
 	end
 	local ok, val = pcall(frame.IsShown, frame)
@@ -1060,6 +1069,8 @@ local state = {
 	listenerHooked = false,
 	activeSubTab = "sniper_gap",
 	dirty = true,
+	themeDirty = false,
+	_inShow = false,
 	refreshTimerPending = false,
 	pendingRefreshReason = nil,
 	refreshSerial = 0,
@@ -1549,8 +1560,66 @@ local function createPooledTable(parent, columns, opts)
 		end
 	end
 
-	-- Create fixed pool of ROW_POOL_SIZE reusable row frames
-	for i = 1, ROW_POOL_SIZE do
+	local function layoutRow(row, i)
+		if not row then return end
+		row:ClearAllPoints()
+		row:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -((i - 1) * ROW_HEIGHT))
+		row:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -((i - 1) * ROW_HEIGHT))
+		if tbl.colX[1] == nil then return end
+		for idx, col in ipairs(tbl.columns) do
+			local cell = row.cells[idx]
+			local cx = tbl.colX[idx]
+			local cw = tbl.colW[idx]
+			if col.kind == "item" or col.kind == "action" then
+				cell:ClearAllPoints()
+				cell:SetPoint("TOPLEFT", row, "TOPLEFT", cx, 0)
+				cell:SetWidth(cw)
+				if col.kind == "action" and cell.btn then
+					cell.btn:SetWidth(max(48, cw - 6))
+				end
+			else
+				cell:ClearAllPoints()
+				cell:SetPoint("LEFT", row, "LEFT", cx + 4, 0)
+				cell:SetWidth(max(12, cw - 8))
+			end
+		end
+	end
+
+	local function paintRowChrome(row, pal)
+		if not row then return end
+		row._bgMode = nil
+		row._bgPalMode = nil
+		if row.actionBtn then
+			row.actionBtn._lastVariant = nil
+			row.actionBtn._lastEnabled = nil
+		end
+		for _, cell in ipairs(row.cells) do
+			if type(cell) == "table" then
+				if cell.fs then cell.fs._uiLastR = nil end
+				if cell._uiLastR ~= nil then cell._uiLastR = nil end
+			end
+		end
+		if row.hl and row.hl.SetColorTexture then
+			if pal.mode == "light" then
+				row.hl:SetColorTexture(0, 0, 0, 0.04)
+			else
+				row.hl:SetColorTexture(1, 1, 1, 0.055)
+			end
+		end
+		if row.rule and row.rule.SetColorTexture then
+			local sep = pal.separator
+			row.rule:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.4) * 0.45)
+		end
+		if row.selBar and row.selBar.SetColorTexture then
+			local ac = pal.accentBlue
+			row.selBar:SetColorTexture(ac[1], ac[2], ac[3], 1)
+		end
+	end
+
+	-- Lazily allocate up to ROW_POOL_SIZE reusable row frames on demand
+	local function ensureRow(i)
+		local existing = tbl.rows[i]
+		if existing then return existing end
 		local row = CreateFrame("Button", nil, body)
 		row:SetHeight(ROW_HEIGHT)
 		row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
@@ -1663,6 +1732,9 @@ local function createPooledTable(parent, columns, opts)
 
 		row:Hide()
 		tbl.rows[i] = row
+		layoutRow(row, i)
+		paintRowChrome(row, getPal())
+		return row
 	end
 
 	function tbl:Layout(force)
@@ -1841,28 +1913,8 @@ local function createPooledTable(parent, columns, opts)
 			x = x + w
 		end
 
-		for i = 1, ROW_POOL_SIZE do
-			local row = self.rows[i]
-			row:ClearAllPoints()
-			row:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -((i - 1) * ROW_HEIGHT))
-			row:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -((i - 1) * ROW_HEIGHT))
-			for idx, col in ipairs(self.columns) do
-				local cell = row.cells[idx]
-				local cx = self.colX[idx]
-				local cw = self.colW[idx]
-				if col.kind == "item" or col.kind == "action" then
-					cell:ClearAllPoints()
-					cell:SetPoint("TOPLEFT", row, "TOPLEFT", cx, 0)
-					cell:SetWidth(cw)
-					if col.kind == "action" and cell.btn then
-						cell.btn:SetWidth(max(48, cw - 6))
-					end
-				else
-					cell:ClearAllPoints()
-					cell:SetPoint("LEFT", row, "LEFT", cx + 4, 0)
-					cell:SetWidth(max(12, cw - 8))
-				end
-			end
+		for i = 1, #self.rows do
+			layoutRow(self.rows[i], i)
 		end
 
 		self:UpdateScrollBounds()
@@ -1930,35 +1982,8 @@ local function createPooledTable(parent, columns, opts)
 		for _, hb in ipairs(self.headers) do
 			if hb and hb.fs then hb.fs._uiLastR = nil end
 		end
-		for i = 1, ROW_POOL_SIZE do
-			local row = self.rows[i]
-			row._bgMode = nil
-			row._bgPalMode = nil
-			if row.actionBtn then
-				row.actionBtn._lastVariant = nil
-				row.actionBtn._lastEnabled = nil
-			end
-			for _, cell in ipairs(row.cells) do
-				if type(cell) == "table" then
-					if cell.fs then cell.fs._uiLastR = nil end
-					if cell._uiLastR ~= nil then cell._uiLastR = nil end
-				end
-			end
-			if row.hl and row.hl.SetColorTexture then
-				if pal.mode == "light" then
-					row.hl:SetColorTexture(0, 0, 0, 0.04)
-				else
-					row.hl:SetColorTexture(1, 1, 1, 0.055)
-				end
-			end
-			if row.rule and row.rule.SetColorTexture then
-				local sep = pal.separator
-				row.rule:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.4) * 0.45)
-			end
-			if row.selBar and row.selBar.SetColorTexture then
-				local ac = pal.accentBlue
-				row.selBar:SetColorTexture(ac[1], ac[2], ac[3], 1)
-			end
+		for i = 1, #self.rows do
+			paintRowChrome(self.rows[i], pal)
 		end
 	end
 
@@ -1976,11 +2001,12 @@ local function createPooledTable(parent, columns, opts)
 		local startIdx = self.scrollOffset
 		local vis = self.visibleCount
 		local data = self.data
-		for i = 1, ROW_POOL_SIZE do
-			local row = self.rows[i]
+		local maxLoop = max(#self.rows, min(ROW_POOL_SIZE, vis))
+		for i = 1, maxLoop do
 			local dataIdx = startIdx + i
 			local deal = (i <= vis) and data[dataIdx] or nil
 			if deal then
+				local row = ensureRow(i)
 				local dealKey = getDealKey(deal)
 				if row._boundDealKey ~= dealKey then
 					resetRowButton(row)
@@ -2043,7 +2069,8 @@ local function createPooledTable(parent, columns, opts)
 					row:Show()
 				end
 			else
-				if row._uiShown or row._deal ~= nil or row._boundDealKey ~= nil then
+				local row = self.rows[i]
+				if row and (row._uiShown or row._deal ~= nil or row._boundDealKey ~= nil) then
 					resetRowButton(row)
 					row._deal = nil
 					row._boundDealKey = nil
@@ -2062,7 +2089,7 @@ local function createPooledTable(parent, columns, opts)
 
 		local total = #self.data
 		if total == 0 then
-			for i = 1, ROW_POOL_SIZE do
+			for i = 1, #self.rows do
 				local row = self.rows[i]
 				resetRowButton(row)
 				row._deal = nil
@@ -2975,14 +3002,15 @@ local function buildGapView(parent)
 	end)
 	filters.fastSellersFirst:SetPoint("TOPLEFT", filterCard, "TOPLEFT", RAIL4_X + 14, -36)
 
-	-- 3. Expandable Bottom Price Ladder Panel
+	-- 3. Expandable Bottom Price Ladder Panel (constructed lazily on first expand)
 	local ladder
+	local gapViewObj
 
 	local function anchorGapTable()
 		gapTable.container:ClearAllPoints()
 		gapTable.container:SetPoint("TOPLEFT", filterCard, "BOTTOMLEFT", 0, -H.SECTION_GAP)
 		gapTable.container:SetPoint("TOPRIGHT", filterCard, "BOTTOMRIGHT", 0, -H.SECTION_GAP)
-		if state.ladderExpanded and state.selectedGapDeal then
+		if state.ladderExpanded and state.selectedGapDeal and ladder then
 			gapTable.container:SetPoint("BOTTOMLEFT", ladder.frame, "TOPLEFT", 0, H.SECTION_GAP)
 			gapTable.container:SetPoint("BOTTOMRIGHT", ladder.frame, "TOPRIGHT", 0, H.SECTION_GAP)
 		else
@@ -2991,17 +3019,26 @@ local function buildGapView(parent)
 		end
 	end
 
-	ladder = H.buildLadderPanel(view, function()
-		state.ladderExpanded = false
-		state.selectedGapKey = nil
-		state.selectedGapDeal = nil
-		ladder.frame:Hide()
-		anchorGapTable()
-		gapTable:Layout()
-		UI.Refresh("close_ladder")
-	end)
-	ladder.frame:SetPoint("BOTTOMLEFT", view, "BOTTOMLEFT", 0, 0)
-	ladder.frame:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", 0, 0)
+	local function ensureLadder()
+		if ladder then return ladder end
+		local c0, t0, s0, tb0 = #state.styledCards + 1, #state.themedText + 1, #state.themedSeparators + 1, #state.tables + 1
+		ladder = H.buildLadderPanel(view, function()
+			state.ladderExpanded = false
+			state.selectedGapKey = nil
+			state.selectedGapDeal = nil
+			ladder.frame:Hide()
+			anchorGapTable()
+			gapTable:Layout()
+			UI.Refresh("close_ladder")
+		end)
+		ladder.frame:SetPoint("BOTTOMLEFT", view, "BOTTOMLEFT", 0, 0)
+		ladder.frame:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", 0, 0)
+		if H.paintThemeSlice then
+			H.paintThemeSlice(getPal(), c0, t0, s0, tb0)
+		end
+		if gapViewObj then gapViewObj.ladder = ladder end
+		return ladder
+	end
 
 	-- 4. Sortable Deals Table
 	gapTable = createPooledTable(view, H.GAP_COLUMNS, {
@@ -3028,12 +3065,12 @@ local function buildGapView(parent)
 				state.ladderExpanded = false
 				state.selectedGapKey = nil
 				state.selectedGapDeal = nil
-				ladder.frame:Hide()
+				if ladder then ladder.frame:Hide() end
 			else
 				state.ladderExpanded = true
 				state.selectedGapKey = key
 				state.selectedGapDeal = deal
-				ladder:Render(deal)
+				ensureLadder():Render(deal)
 			end
 			anchorGapTable()
 			gapTable:Layout()
@@ -3371,12 +3408,12 @@ local function buildGapView(parent)
 			end
 			if found then
 				state.selectedGapDeal = found
-				ladder:Render(found)
+				ensureLadder():Render(found)
 			else
 				state.ladderExpanded = false
 				state.selectedGapKey = nil
 				state.selectedGapDeal = nil
-				ladder.frame:Hide()
+				if ladder then ladder.frame:Hide() end
 			end
 			anchorGapTable()
 		end
@@ -3493,12 +3530,13 @@ local function buildGapView(parent)
 		end
 	end
 
-	return {
+	gapViewObj = {
 		frame = view,
 		topCard = topCard,
 		filterCard = filterCard,
 		table = gapTable,
 		ladder = ladder,
+		ensureLadder = ensureLadder,
 		scanBtn = scanBtn,
 		snapBtn = snapBtn,
 		statusPill = statusPill,
@@ -3508,6 +3546,7 @@ local function buildGapView(parent)
 		repaintRows = repaintRows,
 		anchorGapTable = anchorGapTable,
 	}
+	return gapViewObj
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -5025,9 +5064,12 @@ local function hookThemeEvents()
 	if not T then return end
 	state.themeHooked = true
 	local function onThemeChange()
-		if state.built then
-			UI.ApplyTheme()
+		if not state.built then return end
+		if not UI.IsShown() then
+			state.themeDirty = true
+			return
 		end
+		UI.ApplyTheme()
 	end
 	if type(T.RegisterWidget) == "function" and state.root then
 		T.RegisterWidget(state.root, onThemeChange)
@@ -5043,22 +5085,67 @@ local function hookThemeEvents()
 	end
 end
 
-local function ensureBuilt()
-	if state.built then return true end
+local function paintThemeSlice(pal, cardFrom, textFrom, sepFrom, tblFrom)
+	for i = cardFrom, #state.styledCards do
+		paintSurfaceCard(state.styledCards[i], pal)
+	end
+	for i = textFrom, #state.themedText do
+		local item = state.themedText[i]
+		local col = pal[item.key] or pal.text
+		if item.fs then item.fs._uiLastR = nil end
+		setFsColor(item.fs, col)
+	end
+	local sep = pal.separator
+	for i = sepFrom, #state.themedSeparators do
+		local tex = state.themedSeparators[i]
+		if tex and tex.SetColorTexture then
+			tex:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.5)
+		end
+	end
+	for i = tblFrom, #state.tables do
+		state.tables[i]:PaintChrome()
+	end
+end
+state._h.paintThemeSlice = paintThemeSlice
+
+local function ensureRootInitialized()
 	if not state.root then return false end
-	state.built = true
-
-	state.gapView = buildGapView(state.root)
-	state.vendorView = buildVendorView(state.root)
-	state.deView = buildDEView(state.root)
-	state.gapView.frame:Hide()
-	state.vendorView.frame:Hide()
-	state.deView.frame:Hide()
-
-	hookThemeEvents()
-	attachEngineListener()
-	UI.ApplyTheme()
+	if not state.built then
+		state.built = true
+		hookThemeEvents()
+		attachEngineListener()
+	end
 	return true
+end
+
+local function ensureSubTabBuilt(subTab)
+	if not ensureRootInitialized() then return nil end
+	local target = normalizeSubTab(subTab or state.activeSubTab)
+	if target == "sniper_vendor" then
+		if not state.vendorView then
+			local c0, t0, s0, tb0 = #state.styledCards + 1, #state.themedText + 1, #state.themedSeparators + 1, #state.tables + 1
+			state.vendorView = buildVendorView(state.root)
+			state.vendorView.frame:Hide()
+			paintThemeSlice(getPal(), c0, t0, s0, tb0)
+		end
+		return state.vendorView
+	elseif target == "sniper_de" then
+		if not state.deView then
+			local c0, t0, s0, tb0 = #state.styledCards + 1, #state.themedText + 1, #state.themedSeparators + 1, #state.tables + 1
+			state.deView = buildDEView(state.root)
+			state.deView.frame:Hide()
+			paintThemeSlice(getPal(), c0, t0, s0, tb0)
+		end
+		return state.deView
+	else
+		if not state.gapView then
+			local c0, t0, s0, tb0 = #state.styledCards + 1, #state.themedText + 1, #state.themedSeparators + 1, #state.tables + 1
+			state.gapView = buildGapView(state.root)
+			state.gapView.frame:Hide()
+			paintThemeSlice(getPal(), c0, t0, s0, tb0)
+		end
+		return state.gapView
+	end
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -5081,6 +5168,23 @@ function UI.Mount(parent)
 	local root = CreateFrame("Frame", nil, parent)
 	root:SetAllPoints(parent)
 	root:Hide()
+	local hookFn = root.HookScript or root.SetScript
+	if hookFn then
+		hookFn(root, "OnShow", function()
+			if state._inShow or not state.built then return end
+			attachEngineListener()
+			if state.themeDirty then
+				UI.ApplyTheme(true)
+			end
+			if state.dirty then
+				UI.Refresh("show")
+			end
+		end)
+		hookFn(root, "OnHide", function()
+			state.dirty = true
+			state.pendingRefreshReason = nil
+		end)
+	end
 	state.root = root
 	return root
 end
@@ -5090,22 +5194,28 @@ function UI.Show(subTab)
 	if subTab ~= nil then
 		state.activeSubTab = normalizeSubTab(subTab)
 	end
-	ensureBuilt()
+	ensureSubTabBuilt(state.activeSubTab)
 	attachEngineListener()
 
+	state._inShow = true
 	state.root:Show()
+	state._inShow = false
+
 	if state.activeSubTab == "sniper_vendor" then
-		state.gapView.frame:Hide()
-		state.deView.frame:Hide()
-		state.vendorView.frame:Show()
+		if state.gapView and state.gapView.frame then state.gapView.frame:Hide() end
+		if state.deView and state.deView.frame then state.deView.frame:Hide() end
+		if state.vendorView and state.vendorView.frame then state.vendorView.frame:Show() end
 	elseif state.activeSubTab == "sniper_de" then
-		state.gapView.frame:Hide()
-		state.vendorView.frame:Hide()
-		state.deView.frame:Show()
+		if state.gapView and state.gapView.frame then state.gapView.frame:Hide() end
+		if state.vendorView and state.vendorView.frame then state.vendorView.frame:Hide() end
+		if state.deView and state.deView.frame then state.deView.frame:Show() end
 	else
-		state.vendorView.frame:Hide()
-		state.deView.frame:Hide()
-		state.gapView.frame:Show()
+		if state.vendorView and state.vendorView.frame then state.vendorView.frame:Hide() end
+		if state.deView and state.deView.frame then state.deView.frame:Hide() end
+		if state.gapView and state.gapView.frame then state.gapView.frame:Show() end
+	end
+	if state.themeDirty then
+		UI.ApplyTheme(true)
 	end
 	state.dirty = false
 	state.gapDealsDirty = true
@@ -5115,6 +5225,8 @@ function UI.Show(subTab)
 end
 
 function UI.Hide()
+	state.dirty = true
+	state.pendingRefreshReason = nil
 	if state.root then
 		state.root:Hide()
 	end
@@ -5151,30 +5263,19 @@ function UI.Layout()
 	end
 end
 
-function UI.ApplyTheme()
+function UI.ApplyTheme(skipRefresh)
 	if not state.built then return end
+	if not UI.IsShown() then
+		state.themeDirty = true
+		return
+	end
+	state.themeDirty = false
 	local pal = getPal()
-	for _, entry in ipairs(state.styledCards) do
-		paintSurfaceCard(entry, pal)
-	end
-	for _, item in ipairs(state.themedText) do
-		local col = pal[item.key] or pal.text
-		if item.fs then item.fs._uiLastR = nil end
-		setFsColor(item.fs, col)
-	end
+	paintThemeSlice(pal, 1, 1, 1, 1)
 	if state.gapView and state.gapView.statusPill then state.gapView.statusPill._uiLastVar = nil end
 	if state.vendorView and state.vendorView.kpiPill then state.vendorView.kpiPill._uiLastVar = nil end
 	if state.deView and state.deView.kpiPill then state.deView.kpiPill._uiLastVar = nil end
-	local sep = pal.separator
-	for _, tex in ipairs(state.themedSeparators) do
-		if tex and tex.SetColorTexture then
-			tex:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.5)
-		end
-	end
-	for _, tbl in ipairs(state.tables) do
-		tbl:PaintChrome()
-	end
-	if UI.IsShown() then
+	if not skipRefresh and UI.IsShown() then
 		UI.Refresh("theme")
 	end
 end

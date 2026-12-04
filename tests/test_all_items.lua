@@ -1338,6 +1338,130 @@ do
 		end
 		check(sameBig, "AI.FilterSort yieldable mergesort matches table.sort order on 1600 items")
 	end
+
+	-- 13. Audit #7: All Items heatPopover Esc + outside-click dismiss without swallowing WASD + safe OnHide cleanup
+	do
+		local origGetHeatStrip = ns.Pricing and ns.Pricing.GetItemHeatStrip24h
+		local origGetHeatmap = ns.Pricing and ns.Pricing.GetItemHeatmap
+		local origHasSnaps = ns.HasSnapshots
+		local origInCombat = _G.InCombatLockdown
+		ns.HasSnapshots = function() return true end
+		if ns.Pricing then
+			ns.Pricing.GetItemHeatStrip24h = function()
+				return { bins = { 1, 2, 3, 4 }, min = 100, max = 400, current = 250 }
+			end
+			ns.Pricing.GetItemHeatmap = function() return nil end
+		end
+
+		ns.AllItems.SetColumnVisible("demandSort", true)
+		app.refresh()
+		local heatCell
+		for _, fr in ipairs(tbl.scrollBox._frames or {}) do
+			if fr.data and fr.cellGroup and fr.cellGroup.cellsByKey and fr.cellGroup.cellsByKey.demandSort then
+				heatCell = fr.cellGroup.cellsByKey.demandSort
+				break
+			end
+		end
+		check(heatCell ~= nil, "Found visible All Items demandSort cell for heatPopover test")
+		if heatCell then
+			heatCell:Click("LeftButton")
+			local pop = ns.AllItems.GetHeatPopover()
+			check(pop ~= nil and pop:IsShown() == true, "Clicking demandSort cell opens All Items heatPopover")
+			check(pop._events and pop._events.GLOBAL_MOUSE_DOWN == true, "heatPopover registers GLOBAL_MOUSE_DOWN on Show")
+			check(pop._events and pop._events.PLAYER_REGEN_DISABLED == true, "heatPopover registers PLAYER_REGEN_DISABLED on Show")
+			check(pop.keyboard == true and pop.propagate == true, "heatPopover enables keyboard with propagate=true on Show")
+
+			-- Non-Escape keys (WASD) keep propagate=true and do not close popover
+			local onKey = pop:GetScript("OnKeyDown")
+			check(type(onKey) == "function", "heatPopover wires OnKeyDown")
+			onKey(pop, "W")
+			check(pop:IsShown() == true and pop.propagate == true, "heatPopover OnKeyDown('W') does not swallow WASD or close")
+
+			-- ESCAPE consumes key (propagate=false), closes popover, and cleans up safely on OnHide
+			onKey(pop, "ESCAPE")
+			check(pop:IsShown() == false, "heatPopover OnKeyDown('ESCAPE') hides popover")
+			check(pop.propagate == false, "heatPopover ESCAPE sets propagate=false without OnHide resetting it")
+			check(pop.keyboard == false, "heatPopover OnHide disables keyboard capture")
+			check(pop._events.GLOBAL_MOUSE_DOWN == nil and pop._events.PLAYER_REGEN_DISABLED == nil
+				and pop._events.PLAYER_REGEN_ENABLED == nil, "heatPopover OnHide unregisters dismiss/combat events")
+			check(pop.ownerCell == nil and pop.itemID == nil and pop.row == nil, "heatPopover OnHide clears owner/item/row refs")
+
+			-- Reopen and verify inside-click keeps open while outside-click dismisses
+			heatCell:Click("LeftButton")
+			check(pop:IsShown() == true and pop.keyboard == true and pop.propagate == true,
+				"Reopening heatPopover restores keyboard=true and propagate=true")
+			local onEvent = pop:GetScript("OnEvent")
+			check(type(onEvent) == "function", "heatPopover wires OnEvent")
+			pop.mouseOver = true
+			heatCell.mouseOver = false
+			onEvent(pop, "GLOBAL_MOUSE_DOWN")
+			check(pop:IsShown() == true, "GLOBAL_MOUSE_DOWN over heatPopover keeps it open")
+			pop.mouseOver = false
+			heatCell.mouseOver = true
+			onEvent(pop, "GLOBAL_MOUSE_DOWN")
+			check(pop:IsShown() == true, "GLOBAL_MOUSE_DOWN over ownerCell keeps heatPopover open")
+			heatCell.mouseOver = false
+			onEvent(pop, "GLOBAL_MOUSE_DOWN")
+			check(pop:IsShown() == false and pop._events.GLOBAL_MOUSE_DOWN == nil and pop.keyboard == false,
+				"GLOBAL_MOUSE_DOWN outside heatPopover and ownerCell dismisses and cleans up")
+
+			-- Combat lockdown deferral on OnHide finishes cleanly on PLAYER_REGEN_ENABLED
+			heatCell:Click("LeftButton")
+			check(pop:IsShown() == true, "Reopened heatPopover for combat cleanup test")
+			_G.InCombatLockdown = function() return true end
+			pop:Hide()
+			check(pop._pendingKeyDisable == true and pop._events.PLAYER_REGEN_ENABLED == true,
+				"Hiding heatPopover during combat defers keyboard disable to PLAYER_REGEN_ENABLED")
+			_G.InCombatLockdown = function() return false end
+			onEvent(pop, "PLAYER_REGEN_ENABLED")
+			check(pop._pendingKeyDisable == false and pop.keyboard == false and pop.propagate == true
+				and pop._events.PLAYER_REGEN_ENABLED == nil,
+				"PLAYER_REGEN_ENABLED completes deferred heatPopover keyboard cleanup and unregisters")
+		end
+
+		_G.InCombatLockdown = origInCombat
+		ns.HasSnapshots = origHasSnaps
+		if ns.Pricing then
+			ns.Pricing.GetItemHeatStrip24h = origGetHeatStrip
+			ns.Pricing.GetItemHeatmap = origGetHeatmap
+		end
+	end
+
+	-- 14. Audit #15: All Items MODIFIER_STATE_CHANGED registered only when shown and guarded by IsVisible()
+	do
+		local origIsShift = _G.IsShiftKeyDown
+		local origIsVisible = view.IsVisible
+		local onEvent = view:GetScript("OnEvent")
+
+		view:Hide()
+		check(view._events and view._events.MODIFIER_STATE_CHANGED == nil,
+			"All Items unregisters MODIFIER_STATE_CHANGED on Hide")
+
+		view:Show()
+		check(view._events and view._events.MODIFIER_STATE_CHANGED == true,
+			"All Items registers MODIFIER_STATE_CHANGED on Show")
+
+		-- Simulate minimized/hidden parent: shown=true, IsVisible()=false -> no shift repaint
+		local setShiftCalls = 0
+		local origSetShift = ns.AllItems.SetShiftMode
+		ns.AllItems.SetShiftMode = function(on)
+			setShiftCalls = setShiftCalls + 1
+			return origSetShift(on)
+		end
+		view.IsVisible = function() return false end
+		_G.IsShiftKeyDown = function() return true end
+		if onEvent then onEvent(view, "MODIFIER_STATE_CHANGED") end
+		check(setShiftCalls == 0, "All Items skips SetShiftMode repaint when IsVisible() is false")
+
+		view.IsVisible = origIsVisible
+		if onEvent then onEvent(view, "MODIFIER_STATE_CHANGED") end
+		check(setShiftCalls == 1, "All Items fires SetShiftMode when visible")
+
+		_G.IsShiftKeyDown = function() return false end
+		if onEvent then onEvent(view, "MODIFIER_STATE_CHANGED") end
+		ns.AllItems.SetShiftMode = origSetShift
+		_G.IsShiftKeyDown = origIsShift
+	end
 end
 
 print(string.format("OK: test_all_items (%d assertions)", host.assertions()))

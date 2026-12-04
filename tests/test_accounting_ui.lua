@@ -999,6 +999,166 @@ do
     local rzW = (chart.resetZoom.GetWidth and chart.resetZoom:GetWidth()) or 78
     local pillW = (chart._hoverBg and chart._hoverBg.GetWidth and chart._hoverBg:GetWidth()) or 0
     check(pillW <= chart.plotWidth - rzW - 10, "Chart _hoverText pill stays clear of Reset Zoom button")
+
+    -- Cycle 3 #7: attachModalEscape does NOT reset SetPropagateKeyboardInput(true) inside OnHide when closed via ESCAPE
+    do
+        local detailBox = ui.views and ui.views.an_items and ui.views.an_items.detail
+        check(detailBox ~= nil, "Cycle 3 #7: an_items.detail modal exists for Esc propagation check")
+        if detailBox then
+            local origSP, origEK, origCombat = detailBox.SetPropagateKeyboardInput, detailBox.EnableKeyboard, _G.InCombatLockdown
+            _G.InCombatLockdown = function() return false end
+            local propCalls, propState, keyState = {}, nil, false
+            detailBox.SetPropagateKeyboardInput = function(self, v)
+                propState = v
+                propCalls[#propCalls + 1] = v
+                if origSP then return origSP(self, v) end
+            end
+            detailBox.EnableKeyboard = function(self, v)
+                keyState = v
+                if origEK then return origEK(self, v) end
+            end
+            detailBox:Hide()
+            detailBox:Show()
+            propCalls = {}
+            detailBox:GetScript("OnKeyDown")(detailBox, "ESCAPE")
+            check(not detailBox:IsShown() and keyState == false and propState == false,
+                "Cycle 3 #7: ESCAPE hides modal, disables keyboard, and keeps propagate=false so parent panel stays open")
+            check(#propCalls == 1 and propCalls[1] == false,
+                "Cycle 3 #7: OnHide does not reset SetPropagateKeyboardInput(true) after ESCAPE (calls=" .. tostring(#propCalls) .. ")")
+
+            -- Normal Hide() (non-ESCAPE) still restores SetPropagateKeyboardInput(true)
+            detailBox:Show()
+            propCalls = {}
+            detailBox:Hide()
+            check(propState == true and keyState == false,
+                "Cycle 3 #7: non-ESCAPE Hide() restores SetPropagateKeyboardInput(true)")
+            detailBox.SetPropagateKeyboardInput = origSP
+            detailBox.EnableKeyboard = origEK
+            _G.InCombatLockdown = origCombat
+        end
+    end
+
+    -- Cycle 3 #15: UI.ScheduleRefresh gates hidden event churn on IsVisible()
+    do
+        local hostApp = hostNS.app
+        local savedTimer = _G.C_Timer
+        local scheduled = 0
+        _G.C_Timer = { After = function(_, fn) scheduled = scheduled + 1 end }
+        local origShown = hostApp.panel:IsShown()
+        local origTab = hostApp.activeTab
+        hostApp.activeTab = "an_overview"
+        hostApp.panel:Hide()
+        ui.ScheduleRefresh()
+        check(scheduled == 0, "Cycle 3 #15: UI.ScheduleRefresh schedules 0 timers when panel is hidden")
+        hostApp.panel:Show()
+        hostApp.activeTab = "calc_rep"
+        ui.ScheduleRefresh()
+        check(scheduled == 0, "Cycle 3 #15: UI.ScheduleRefresh schedules 0 timers on non-analytics tab")
+        hostApp.activeTab = "an_overview"
+        ui.ScheduleRefresh()
+        check(scheduled == 1, "Cycle 3 #15: UI.ScheduleRefresh schedules timer when analytics panel is visible")
+        if not origShown then hostApp.panel:Hide() end
+        hostApp.activeTab = origTab
+        _G.C_Timer = savedTimer
+    end
+
+    -- Cycle 3 #18: Chart transitions respect Theme.AnimationsDisabled() and Tooltips cancel tweens on OnHide/OnTooltipCleared
+    do
+        local savedDisabled = hostNS.Theme and hostNS.Theme.AnimationsDisabled
+        local savedAnim = hostNS.Theme and hostNS.Theme.Animate
+        local savedStop = hostNS.Theme and hostNS.Theme.StopAnimation
+        local playCount = 0
+        local easeChart = ns.Chart.CreateLineChart(ui.content, 320, 160, { title = "Anim Disabled Test" })
+        if easeChart._hoverLineEase and easeChart._hoverLineEase.ag then
+            local origPlay = easeChart._hoverLineEase.ag.Play
+            easeChart._hoverLineEase.ag.Play = function(...) playCount = playCount + 1; if origPlay then return origPlay(...) end end
+            hostNS.Theme.AnimationsDisabled = function() return true end
+            easeChart._hoverLineEase:Play(false)
+            check(playCount == 0, "Cycle 3 #18: Chart alpha ease skips AnimationGroup:Play when Theme.AnimationsDisabled() is true")
+            hostNS.Theme.AnimationsDisabled = function() return false end
+            easeChart._hoverLineEase:Play(false)
+            check(playCount == 1, "Cycle 3 #18: Chart alpha ease plays normally when Theme.AnimationsDisabled() is false")
+            easeChart._hoverLineEase.ag.Play = origPlay
+        end
+
+        -- Tooltips cancel active tween on OnTooltipCleared and OnHide and restore alpha=1
+        local activeTipTweens, stopCalls = {}, 0
+        hostNS.Theme.AnimationsDisabled = function() return false end
+        hostNS.Theme.Animate = function(obj, _, _, setter)
+            activeTipTweens[obj] = true
+            if setter then setter(0.88) end
+            return true
+        end
+        hostNS.Theme.StopAnimation = function(obj)
+            stopCalls = stopCalls + 1
+            local had = activeTipTweens[obj] == true
+            activeTipTweens[obj] = nil
+            return had
+        end
+        local hooks = {}
+        local tipAlpha = 1
+        local mockTip = {
+            _lines = {},
+            AddLine = function(self, txt) self._lines[#self._lines + 1] = txt end,
+            AddDoubleLine = function(self, l, r) self._lines[#self._lines + 1] = tostring(l) .. " " .. tostring(r) end,
+            SetAlpha = function(_, a) tipAlpha = a end,
+            Show = function() end,
+            GetOwner = function() return ui.content end,
+            HookScript = function(_, ev, fn) hooks[ev] = fn end,
+        }
+        ns.Tooltips.Invalidate()
+        local savedPrepare = ns.Model.PrepareTooltipIndexes
+        local pendingCb
+        ns.Model.PrepareTooltipIndexes = function(cb) pendingCb = cb end
+        local savedTimer = _G.C_Timer
+        _G.C_Timer = { After = function(_, fn) fn() end }
+        ns.Tooltips.OnTooltipItem(mockTip, 2447, 1)
+        if pendingCb then pendingCb(true) end
+        check(hooks.OnTooltipCleared ~= nil and hooks.OnHide ~= nil, "Cycle 3 #18: Tooltips hooks both OnTooltipCleared and OnHide")
+        check(activeTipTweens[mockTip] == true and tipAlpha == 0.88, "Cycle 3 #18: async tooltip reveal starts alpha tween")
+        hooks.OnHide(mockTip)
+        check(activeTipTweens[mockTip] == nil and stopCalls >= 1 and tipAlpha == 1,
+            "Cycle 3 #18: OnHide cancels active tooltip tween and restores alpha=1")
+        activeTipTweens[mockTip] = true
+        tipAlpha = 0.88
+        hooks.OnTooltipCleared(mockTip)
+        check(activeTipTweens[mockTip] == nil and tipAlpha == 1,
+            "Cycle 3 #18: OnTooltipCleared cancels active tooltip tween and restores alpha=1")
+        _G.C_Timer = savedTimer
+        ns.Model.PrepareTooltipIndexes = savedPrepare
+        hostNS.Theme.AnimationsDisabled = savedDisabled
+        hostNS.Theme.Animate = savedAnim
+        hostNS.Theme.StopAnimation = savedStop
+    end
+
+    -- Cycle 3 #20: Chart vertical gradient delegates to Theme.SetGradientFill when present and falls back safely when nil
+    do
+        local savedGrad = hostNS.Theme and hostNS.Theme.SetGradientFill
+        local savedCreateColor = _G.CreateColor
+        _G.CreateColor = function(r, g, b, a) return { r = r, g = g, b = b, a = a } end
+        local gradCalls = 0
+        hostNS.Theme.SetGradientFill = function(tex, orient, topC, botC)
+            gradCalls = gradCalls + 1
+            if savedGrad then return savedGrad(tex, orient, topC, botC) end
+        end
+        local gChart = ns.Chart.CreateBarChart(ui.content, 300, 140, { title = "Grad Delegate Test" })
+        local origCreateTex = gChart.plot.CreateTexture
+        gChart.plot.CreateTexture = function(self, ...)
+            local t = origCreateTex(self, ...)
+            if t and not t.SetGradient then t.SetGradient = function() end end
+            return t
+        end
+        gChart:SetData({ { label = "D1", value = 500 }, { label = "D2", value = -200 } })
+        check(gradCalls >= 2, "Cycle 3 #20: Chart bar chart delegates vertical gradients to Theme.SetGradientFill (calls=" .. tostring(gradCalls) .. ")")
+        hostNS.Theme.SetGradientFill = nil
+        local okNil = pcall(function()
+            gChart:SetData({ { label = "D1", value = 300 }, { label = "D2", value = -100 } })
+        end)
+        check(okNil, "Cycle 3 #20: Chart vertical gradient falls back cleanly when Theme.SetGradientFill is nil")
+        gChart.plot.CreateTexture = origCreateTex
+        _G.CreateColor = savedCreateColor
+        hostNS.Theme.SetGradientFill = savedGrad
+    end
 end
 
 print("Accounting UI suite: " .. assertions .. " chart, tooltip, and UI assertions")

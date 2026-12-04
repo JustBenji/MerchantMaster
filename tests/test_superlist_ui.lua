@@ -1938,12 +1938,19 @@ local function checkRecipeQuickLook()
         canvas:Click('LeftButton')
         check(theme.GetPriceDisplayMode() == 'no_copper' and not plain(moverPrice:GetText()):find('c', 1, true),
             'Blizzard Settings changes the mode and refreshes Quick Look without copper')
+        local repaints = 0
+        local origRepaintVisible = provider.RepaintVisible
+        provider.RepaintVisible = function(self, ...)
+            repaints = repaints + 1
+            if origRepaintVisible then return origRepaintVisible(self, ...) end
+        end
         canvas:Click('RightButton')
         chart:SetData(bars)
         check(chart.yLabels[1]:GetWidth() == 64, 'Analytics chart restores its Standard axis spacing after reset')
         chart:Hide()
-        check(theme.GetPriceDisplayMode() == 'compact' and refreshes == 3 and invalidations == 3,
-            'Right-click restores Standard and each setting change refreshes the UI')
+        check(theme.GetPriceDisplayMode() == 'compact' and refreshes == 3 and invalidations == 0 and repaints >= 1,
+            'Right-click restores Standard and currency switches repaint without invalidating catalog prices')
+        provider.RepaintVisible = origRepaintVisible
         theme.OpenDropDown, provider.Invalidate, app.refresh = oldOpen, oldInvalidate, oldRefresh
     end
     check(frame.addButton._points[1][4]==0 and frame.addButton:GetWidth()==132
@@ -4291,6 +4298,56 @@ do
                 'All Recipes RepaintShoppingQty refreshes visible row [3x] badge in Name cell: ' .. tostring(nameAfter))
             MerchantMasterDB.shoppingList = savedList or {}
             provider.RepaintShoppingQty()
+        end
+
+        -- Audit #15: MODIFIER_STATE_CHANGED registered only when shown and guarded by IsVisible() on SuperList & Crafters
+        do
+            local origIsShift = _G.IsShiftKeyDown
+            local viewsToCheck = {
+                { name = 'SuperList', frame = app.ui.recipesView, prov = provider },
+                { name = 'VendorCrafter', frame = app.ui.vendorCrafterView, prov = ns.VendorCrafter },
+                { name = 'DisenchantCrafter', frame = app.ui.disenchantCrafterView, prov = ns.DisenchantCrafter },
+            }
+            for _, spec in ipairs(viewsToCheck) do
+                local f, p = spec.frame, spec.prov
+                if f and p then
+                    local wasShown = f:IsShown()
+                    local origIsVisible = f.IsVisible
+                    local origSetShift = p.SetShiftMode
+                    local onEvent = f:GetScript('OnEvent')
+
+                    f:Hide()
+                    check(f._events and f._events.MODIFIER_STATE_CHANGED == nil,
+                        spec.name .. ' unregisters MODIFIER_STATE_CHANGED on Hide')
+
+                    f:Show()
+                    check(f._events and f._events.MODIFIER_STATE_CHANGED == true,
+                        spec.name .. ' registers MODIFIER_STATE_CHANGED on Show')
+
+                    local shiftCalls = 0
+                    p.SetShiftMode = function(on)
+                        shiftCalls = shiftCalls + 1
+                        return origSetShift(on)
+                    end
+                    f.IsVisible = function() return false end
+                    _G.IsShiftKeyDown = function() return true end
+                    if onEvent then onEvent(f, 'MODIFIER_STATE_CHANGED') end
+                    check(shiftCalls == 0,
+                        spec.name .. ' skips SetShiftMode repaint when IsVisible() is false (minimized/closed)')
+
+                    f.IsVisible = origIsVisible
+                    if onEvent then onEvent(f, 'MODIFIER_STATE_CHANGED') end
+                    check(shiftCalls == 1,
+                        spec.name .. ' fires SetShiftMode when visible')
+
+                    _G.IsShiftKeyDown = function() return false end
+                    if onEvent then onEvent(f, 'MODIFIER_STATE_CHANGED') end
+                    p.SetShiftMode = origSetShift
+                    f.IsVisible = origIsVisible
+                    if not wasShown then f:Hide() else f:Show() end
+                end
+            end
+            _G.IsShiftKeyDown = origIsShift
         end
     end
 

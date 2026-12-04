@@ -13,33 +13,7 @@ local uiCache = {
     prewarmSeq = 0,
     metaTargets = nil,
     appleRoot = 'Interface\\AddOns\\' .. tostring(ADDON or 'MerchantMaster') .. '\\Assets\\apple\\',
-    NUMERIC_SORT_KEYS = {
-        ownedOutputQty = true, buyCostCopper = true, craftCost = true, unitAH = true, salesPerDay = true,
-        turnoverPerDay = true, demandSort = true, profit = true, requiredSkill = true, skillupSort = true,
-        bisSort = true, listed = true,
-        canCraftSort = true, marginPct = true, ownedScrollQty = true, numMade = true,
-        knownSort = true, goodScore = true, repSort = true, cdSort = true,
-    },
 }
-function uiCache.compareRows(a, b, sort, sortWorkspace)
-    local av, bv = sortWorkspace.values[a], sortWorkspace.values[b]
-    if uiCache.NUMERIC_SORT_KEYS[sort.key] then
-        if av == false and bv ~= false then return false end
-        if av ~= false and bv == false then return true end
-        if av ~= false and av ~= bv then
-            if sort.ascending then return av < bv else return av > bv end
-        end
-    else
-        if av ~= bv then
-            if sort.ascending then return av < bv else return av > bv end
-        end
-    end
-    local ap, bp = sortWorkspace.profs[a], sortWorkspace.profs[b]
-    if ap ~= bp then return ap < bp end
-    local an, bn = sortWorkspace.names[a], sortWorkspace.names[b]
-    if an ~= bn then return an < bn end
-    return sortWorkspace.keys[a] < sortWorkspace.keys[b]
-end
 function uiCache.curPriceRev()
     return (ns.GetPriceDataRevision and ns.GetPriceDataRevision())
         or (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion())
@@ -335,6 +309,30 @@ local function shown(frame)
     if (type(frame)~='table' and type(frame)~='userdata') or type(frame.IsShown)~='function' then return false end
     local ok,value=pcall(frame.IsShown,frame)
     return ok and readable(value) and value==true
+end
+function uiCache.isVisible(frame)
+    if type(frame)~='table' and type(frame)~='userdata' then return false end
+    if type(frame.IsVisible)=='function' then
+        local ok,value=pcall(frame.IsVisible,frame)
+        return ok and readable(value) and value==true
+    end
+    return shown(frame)
+end
+function uiCache.resolveEconKey(ctx, fallback)
+    if type(ctx)=='table' and readable(ctx) then
+        if readable(ctx.economy) and type(ctx.economy)=='string' and ctx.economy~='' and ctx.economy~='auto' then return ctx.economy end
+        if type(ctx.econInfo)=='table' and readable(ctx.econInfo)
+            and readable(ctx.econInfo.effectiveKey) and type(ctx.econInfo.effectiveKey)=='string'
+            and ctx.econInfo.effectiveKey~='' and ctx.econInfo.effectiveKey~='auto' then
+            return ctx.econInfo.effectiveKey
+        end
+    end
+    if readable(fallback) and type(fallback)=='string' and fallback~='' and fallback~='auto' then return fallback end
+    if type(ns.ResolveEconKey)=='function' then
+        local econ=ns.ResolveEconKey(ctx)
+        if readable(econ) and type(econ)=='string' and econ~='' then return econ end
+    end
+    return nil
 end
 local function isMouseOverFrame(frame)
     if (type(frame)~='table' and type(frame)~='userdata') or type(frame.IsMouseOver)~='function' then return false end
@@ -1220,7 +1218,7 @@ local function getHeatStripForRow(data)
     if not data or not number(data.outputItemID) or data.outputItemID<=0 then return nil end
     local P=ns.Pricing
     if not (P and type(P.GetItemHeatStrip24h)=='function') then return nil end
-    local econ=latest and latest.econInfo and latest.econInfo.effectiveKey or nil
+    local econ=uiCache.resolveEconKey(latest)
     return P.GetItemHeatStrip24h(data.outputItemID,econ)
 end
 local function showHeatCellTooltip(owner,row)
@@ -1447,7 +1445,7 @@ local function toggleHeatPopover(ownerCell,row)
     leaveTooltip(ownerCell)
     pop=ensureHeatPopover()
     if not pop or not pop.drawer then return end
-    local econ=latest and latest.econInfo and latest.econInfo.effectiveKey or nil
+    local econ=uiCache.resolveEconKey(latest)
     local heatmap=ns.Pricing and ns.Pricing.GetItemHeatmap and ns.Pricing.GetItemHeatmap(row.outputItemID,econ) or nil
     local fallbackQL=nil
     if not heatmap and ns.RecipeStats and ns.RecipeStats.BuildQuickLook then
@@ -2653,13 +2651,14 @@ function provider.Create(parent,context)
     host=context
     local T=ns.Theme
     view=CreateFrame('Frame',nil,parent); view:SetPoint('TOPLEFT',0,0); view:SetPoint('BOTTOMRIGHT',0,0); view:Hide()
-    view:RegisterEvent('MODIFIER_STATE_CHANGED')
     view:SetScript('OnEvent',function(self,event)
-        if event=='MODIFIER_STATE_CHANGED' and shown(self) then
+        if event=='MODIFIER_STATE_CHANGED' and uiCache.isVisible(self) then
             syncShiftFromModifier()
         end
     end)
     view:HookScript('OnShow',function(self)
+        if not uiCache.isVisible(self) then return end
+        if self.RegisterEvent then self:RegisterEvent('MODIFIER_STATE_CHANGED') end
         rebindStaleRows()
         local state=shiftKeyDown()
         if state==nil then return end
@@ -2668,6 +2667,7 @@ function provider.Create(parent,context)
         if down~=shiftActive then provider.SetShiftMode(down) end
     end)
     view:HookScript('OnHide',function(self)
+        if self.UnregisterEvent then self:UnregisterEvent('MODIFIER_STATE_CHANGED') end
         closeHeatPopover()
         local quickLook=provider.GetQuickLookFrame and provider.GetQuickLookFrame()
         if quickLook and quickLook.data and quickLook.data.kind=='recipe' then provider.CloseQuickLook() end
@@ -8691,7 +8691,7 @@ do
         }
         local sort = { key = aliases[col] or col, ascending = asc }
         local topN, maxCrafts, budget, topOnly = H.resolvePlanOpts(c)
-        local econKey = (c.econInfo and c.econInfo.effectiveKey) or (S.evaluation and S.evaluation.economy) or nil
+        local econKey = uiCache.resolveEconKey(c, S.evaluation and S.evaluation.economy)
         local deadline
         local function yieldBudget() if clockMS() >= deadline then coroutine.yield() end end
         local job = H.createFilterSortJob(dataRows, filters, sort, yieldBudget)
@@ -8888,7 +8888,7 @@ do
         }
         local sort = { key = aliases[col] or col, ascending = asc }
         local topN, maxCrafts, budget, topOnly = H.resolvePlanOpts(context)
-        local econKey = (context.econInfo and context.econInfo.effectiveKey) or (S.evaluation and S.evaluation.economy) or nil
+        local econKey = uiCache.resolveEconKey(context, S.evaluation and S.evaluation.economy)
         local deadline
         local function yieldBudget() if clockMS() >= deadline then coroutine.yield() end end
         local job = H.createFilterSortJob(dataRows, filters, sort, yieldBudget)
@@ -10594,13 +10594,14 @@ do
         v:Hide()
         S.view = v
 
-        v:RegisterEvent('MODIFIER_STATE_CHANGED')
         v:SetScript('OnEvent', function(self, event)
-            if event == 'MODIFIER_STATE_CHANGED' and shown(self) then
+            if event == 'MODIFIER_STATE_CHANGED' and uiCache.isVisible(self) then
                 H.syncShiftFromModifier()
             end
         end)
         v:HookScript('OnShow', function(self)
+            if not uiCache.isVisible(self) then return end
+            if self.RegisterEvent then self:RegisterEvent('MODIFIER_STATE_CHANGED') end
             H.rebindStaleRows()
             local state = shiftKeyDown()
             if state == nil then return end
@@ -10609,6 +10610,7 @@ do
             if down ~= S.shiftActive then vcProvider.SetShiftMode(down) end
         end)
         v:HookScript('OnHide', function(self)
+            if self.UnregisterEvent then self:UnregisterEvent('MODIFIER_STATE_CHANGED') end
             local quickLook = ns.SuperList and ns.SuperList.GetQuickLookFrame and ns.SuperList.GetQuickLookFrame()
             if quickLook and quickLook.data and quickLook.data.kind == 'recipe' and ns.SuperList.CloseQuickLook then
                 ns.SuperList.CloseQuickLook()
@@ -11146,7 +11148,7 @@ do
         if not id or id <= 0 then return nil end
         local P = ns.Pricing
         if not (P and type(P.GetItemHeatStrip24h) == 'function') then return nil end
-        local econ = S.latest and S.latest.econInfo and S.latest.econInfo.effectiveKey or nil
+        local econ = uiCache.resolveEconKey(S.latest)
         return P.GetItemHeatStrip24h(id, econ)
     end
 
@@ -11215,7 +11217,49 @@ do
             pop.drawer:SetPoint('TOPLEFT', pop, 'TOPLEFT', 0, 0)
             pop.drawer:Show()
         end
+        pop:SetScript('OnEvent', function(self, event)
+            if event == 'PLAYER_REGEN_DISABLED' then
+                uiCache.disableEscape(self, true)
+            elseif event == 'PLAYER_REGEN_ENABLED' then
+                if self._pendingKeyDisable or not shown(self) then
+                    uiCache.disableEscape(self, true)
+                    if not shown(self) and not self._pendingKeyDisable then
+                        self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+                    end
+                else
+                    uiCache.enableEscape(self)
+                end
+            elseif event == 'GLOBAL_MOUSE_DOWN' then
+                if not isMouseOverFrame(self) and not isMouseOverFrame(self.ownerCell) then
+                    H.closeHeatPopover()
+                end
+            end
+        end)
+        pop:SetScript('OnKeyDown', function(self, key)
+            if not readable(key) or type(key) ~= 'string' then return end
+            if self.SetPropagateKeyboardInput and not combatLocked() then
+                self:SetPropagateKeyboardInput(key ~= 'ESCAPE')
+            end
+            if key == 'ESCAPE' then H.closeHeatPopover() end
+        end)
+        pop:SetScript('OnShow', function(self)
+            self._pendingKeyDisable = false
+            if self.RegisterEvent then
+                self:RegisterEvent('GLOBAL_MOUSE_DOWN')
+                self:RegisterEvent('PLAYER_REGEN_DISABLED')
+                self:RegisterEvent('PLAYER_REGEN_ENABLED')
+            end
+            uiCache.enableEscape(self)
+        end)
         pop:SetScript('OnHide', function(self)
+            if self.UnregisterEvent then
+                self:UnregisterEvent('GLOBAL_MOUSE_DOWN')
+                self:UnregisterEvent('PLAYER_REGEN_DISABLED')
+            end
+            uiCache.disableEscape(self)
+            if not self._pendingKeyDisable and self.UnregisterEvent then
+                self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+            end
             self.ownerCell = nil
             self.itemID = nil
             self.row = nil
@@ -11242,7 +11286,7 @@ do
         H.closeHeatPopover()
         pop = H.ensureHeatPopover()
         if not pop or not pop.drawer then return end
-        local econ = S.latest and S.latest.econInfo and S.latest.econInfo.effectiveKey or nil
+        local econ = uiCache.resolveEconKey(S.latest)
         local heatmap = ns.Pricing and ns.Pricing.GetItemHeatmap and ns.Pricing.GetItemHeatmap(itemID, econ) or nil
         local fallbackQL = nil
         if not heatmap and ns.RecipeStats and ns.RecipeStats.BuildQuickLook then
@@ -13580,16 +13624,18 @@ do
                 aiProvider.SetShiftMode(down)
             end
         end
-        v:RegisterEvent('MODIFIER_STATE_CHANGED')
         v:SetScript('OnEvent', function(self, event)
-            if event == 'MODIFIER_STATE_CHANGED' and shown(self) then
+            if event == 'MODIFIER_STATE_CHANGED' and uiCache.isVisible(self) then
                 syncShiftModifier()
             end
         end)
-        v:SetScript('OnShow', function()
+        v:SetScript('OnShow', function(self)
+            if not uiCache.isVisible(self) then return end
+            if self.RegisterEvent then self:RegisterEvent('MODIFIER_STATE_CHANGED') end
             syncShiftModifier()
         end)
         v:SetScript('OnHide', function(self)
+            if self.UnregisterEvent then self:UnregisterEvent('MODIFIER_STATE_CHANGED') end
             self:SetScript('OnUpdate', nil)
             S.lastShiftDown = false
             if S.shiftActive then aiProvider.SetShiftMode(false) end

@@ -582,6 +582,7 @@ end
 function H.bindEscapeClose(modal)
     if not modal or type(modal.SetScript) ~= "function" then return end
     modal._pendingKeyDisable = false
+    modal._escConsumed = false
     local function inCombat()
         return _G.InCombatLockdown and _G.InCombatLockdown() == true
     end
@@ -591,16 +592,19 @@ function H.bindEscapeClose(modal)
     local function unregEv(ev)
         if modal.UnregisterEvent then pcall(modal.UnregisterEvent, modal, ev) end
     end
-    local function setKeyCapture(on)
+    local function setKeyCapture(on, resetPropagate)
         if inCombat() then return false end
         if modal.EnableKeyboard then pcall(modal.EnableKeyboard, modal, on) end
-        if modal.SetPropagateKeyboardInput then pcall(modal.SetPropagateKeyboardInput, modal, true) end
+        if resetPropagate ~= false and modal.SetPropagateKeyboardInput then
+            pcall(modal.SetPropagateKeyboardInput, modal, true)
+        end
         return true
     end
     modal:SetScript("OnShow", function()
         modal._pendingKeyDisable = false
+        modal._escConsumed = false
         regEv("PLAYER_REGEN_DISABLED")
-        if not setKeyCapture(true) then
+        if not setKeyCapture(true, true) then
             regEv("PLAYER_REGEN_ENABLED")
         else
             unregEv("PLAYER_REGEN_ENABLED")
@@ -608,12 +612,14 @@ function H.bindEscapeClose(modal)
     end)
     modal:SetScript("OnHide", function()
         unregEv("PLAYER_REGEN_DISABLED")
+        local escConsumed = (modal._escConsumed == true)
+        modal._escConsumed = false
         if inCombat() then
             modal._pendingKeyDisable = true
             regEv("PLAYER_REGEN_ENABLED")
         else
             modal._pendingKeyDisable = false
-            setKeyCapture(false)
+            setKeyCapture(false, not escConsumed)
             unregEv("PLAYER_REGEN_ENABLED")
         end
         if modal.input and modal.input.ClearFocus then pcall(modal.input.ClearFocus, modal.input) end
@@ -623,27 +629,35 @@ function H.bindEscapeClose(modal)
     end)
     modal:SetScript("OnEvent", function(self, ev)
         if ev == "PLAYER_REGEN_DISABLED" then
-            setKeyCapture(false)
+            setKeyCapture(false, true)
             regEv("PLAYER_REGEN_ENABLED")
         elseif ev == "PLAYER_REGEN_ENABLED" then
             if inCombat() then return end
             if self._pendingKeyDisable or not H.shown(self) then
                 self._pendingKeyDisable = false
-                setKeyCapture(false)
+                setKeyCapture(false, true)
             else
-                setKeyCapture(true)
+                setKeyCapture(true, true)
             end
             unregEv("PLAYER_REGEN_ENABLED")
         end
     end)
     modal:SetScript("OnKeyDown", function(self, key)
-        if H.isSecret(key) then return end
+        if H.isSecret(key) then
+            if not inCombat() and self.SetPropagateKeyboardInput then
+                pcall(self.SetPropagateKeyboardInput, self, true)
+            end
+            return
+        end
         if key == "ESCAPE" then
+            self._escConsumed = true
             if not inCombat() and self.SetPropagateKeyboardInput then
                 pcall(self.SetPropagateKeyboardInput, self, false)
             end
             self:Hide()
+            self._escConsumed = false
         elseif not inCombat() and self.SetPropagateKeyboardInput then
+            self._escConsumed = false
             pcall(self.SetPropagateKeyboardInput, self, true)
         end
     end)
@@ -860,7 +874,13 @@ function H.applyCachedGradient(tex, gPair)
         if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
         local ok = pcall(tex.SetGradient, tex, "VERTICAL", gPair.botObj, gPair.topObj)
         if ok then return true end
-    elseif tex.SetGradientAlpha then
+    end
+    local T = ns.Theme
+    if T and type(T.SetGradientFill) == "function" then
+        local ok, applied = pcall(T.SetGradientFill, tex, "VERTICAL", gPair.top, gPair.bot, gPair.fb)
+        if ok and type(applied) == "boolean" then return applied end
+    end
+    if tex.SetGradientAlpha then
         local b, t = gPair.bot, gPair.top
         tex:SetColorTexture(1, 1, 1, 1)
         if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
@@ -4467,10 +4487,15 @@ function SP.Refresh(ctx, opts)
         view._searchQuery = ctx.search
         view._scrollOffset = 0
     end
-    local curInfo = (type(ns.CurrentEconomyInfo) == "function") and ns.CurrentEconomyInfo() or nil
-    local econ = (type(ctx) == "table" and type(ctx.econInfo) == "table" and (ctx.econInfo.effectiveKey or ctx.econInfo.key))
-        or (type(curInfo) == "table" and curInfo.effectiveKey)
-        or nil
+    local econ = (type(ctx) == "table" and type(ctx.econInfo) == "table" and (ctx.econInfo.effectiveKey or ctx.econInfo.key)) or nil
+    if (type(econ) ~= "string" or econ == "") and type(ns.ResolveEconKey) == "function" then
+        local ok, ek = pcall(ns.ResolveEconKey, ctx)
+        if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then econ = ek end
+    end
+    if type(econ) ~= "string" or econ == "" then
+        local curInfo = (type(ns.CurrentEconomyInfo) == "function") and ns.CurrentEconomyInfo() or nil
+        econ = (type(curInfo) == "table" and curInfo.effectiveKey) or nil
+    end
     local st, resolvedEcon = M.GetStore(econ)
     local nextCut = (st.applyAHCut ~= false)
     local cacheReset = (view._pickerCacheEcon ~= resolvedEcon or view._pickerCacheCut ~= nextCut)

@@ -3145,6 +3145,18 @@ do
 	check(ok24358 == false and err24358 == "blacklisted" and bd24358 == nil and bdErr24358 == "blacklisted",
 		"8g: Edge item 24358 is blacklisted cleanly instead of failing out_of_band (err=" .. tostring(bdErr24358) .. ")")
 
+	-- 8i. #15 Hidden frame event gating: OnHide unregisters open-window events, OnShow re-registers them
+	do
+		check(evWin._mmEventsActive == true and evWin._events and evWin._events["BAG_UPDATE_DELAYED"] ~= nil,
+			"8i: DisenchantHelper open-window events registered while visible")
+		DH.Hide()
+		check(evWin._mmEventsActive == false and (not evWin._events or evWin._events["BAG_UPDATE_DELAYED"] == nil),
+			"8i: DisenchantHelper unregisters open-window events on OnHide")
+		DH.Show()
+		check(evWin._mmEventsActive == true and evWin._events and evWin._events["BAG_UPDATE_DELAYED"] ~= nil,
+			"8i: DisenchantHelper re-registers open-window events on OnShow")
+	end
+
 	MerchantMasterDB.deObservations = origObs
 	ns.ClearDECache()
 	_G.NUM_BAG_SLOTS = origNumBags

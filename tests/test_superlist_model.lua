@@ -547,5 +547,78 @@ do
         ns.GetVendorSellPrice = origSell
         check(evVC ~= nil and type(evVC.sellable) == "boolean", "VendorCrafterModel COPY_FIELDS preserves sellable boolean")
     end
+
+    -- Audit #12: Equipment On -> Off reads armoryRec directly with 0 global item table growth & clears equipment pricing caches
+    do
+        local AI = ns.AllItemsModel
+        local function countKeys(t)
+            local c = 0
+            if type(t) == "table" then
+                for _ in pairs(t) do c = c + 1 end
+            end
+            return c
+        end
+        AI.SetEquipmentIncluded(false)
+        AI.InvalidateCatalog()
+        local baseCat = AI.GetCatalog()
+        check(#baseCat > 0 and #baseCat < 5000, "Audit #12 baseline lean catalog built with Equipment=OFF")
+
+        local namesBefore = countKeys(ns.ITEM_NAMES_BY_ID)
+        local idsBefore = countKeys(ns.ITEM_IDS_BY_NAME)
+        local classBefore = countKeys(ns.ITEM_CLASS)
+
+        local clearCalls = 0
+        local origClearEquip = ns.ClearEquipmentPricingCaches
+        ns.ClearEquipmentPricingCaches = function()
+            clearCalls = clearCalls + 1
+            if type(origClearEquip) == "function" then origClearEquip() end
+        end
+
+        AI.SetEquipmentIncluded(true)
+        local equipCat = AI.GetCatalog()
+        check(#equipCat >= 10000, "Audit #12 Equipment=ON catalog includes Armory equipment (" .. tostring(#equipCat) .. ")")
+        local foundTeebu
+        for _, entry in ipairs(equipCat) do
+            if entry.itemID == 1728 then foundTeebu = entry; break end
+        end
+        check(foundTeebu ~= nil and type(foundTeebu.name) == "string" and foundTeebu.name ~= ""
+            and foundTeebu.categoryLabel == "Weapon",
+            "Audit #12 Equipment=ON reads armoryRec name & cid directly (Teebu=" .. tostring(foundTeebu and foundTeebu.name) .. ")")
+        check(countKeys(ns.ITEM_NAMES_BY_ID) == namesBefore,
+            "Audit #12 Equipment=ON does not pollute ns.ITEM_NAMES_BY_ID (" .. tostring(countKeys(ns.ITEM_NAMES_BY_ID)) .. " == " .. tostring(namesBefore) .. ")")
+        check(countKeys(ns.ITEM_IDS_BY_NAME) == idsBefore,
+            "Audit #12 Equipment=ON does not pollute ns.ITEM_IDS_BY_NAME (" .. tostring(countKeys(ns.ITEM_IDS_BY_NAME)) .. " == " .. tostring(idsBefore) .. ")")
+        check(countKeys(ns.ITEM_CLASS) == classBefore,
+            "Audit #12 Equipment=ON does not pollute ns.ITEM_CLASS (" .. tostring(countKeys(ns.ITEM_CLASS)) .. " == " .. tostring(classBefore) .. ")")
+        check(clearCalls == 0, "Audit #12 ClearEquipmentPricingCaches not called on Off->On")
+
+        AI.SetEquipmentIncluded(false)
+        local offCat = AI.GetCatalog()
+        check(#offCat < 5000, "Audit #12 Equipment=OFF returns to lean catalog (" .. tostring(#offCat) .. ")")
+        check(clearCalls >= 1, "Audit #12 Equipment On->Off invokes ns.ClearEquipmentPricingCaches")
+        check(countKeys(ns.ITEM_NAMES_BY_ID) == namesBefore
+            and countKeys(ns.ITEM_IDS_BY_NAME) == idsBefore
+            and countKeys(ns.ITEM_CLASS) == classBefore,
+            "Audit #12 On->Off retains zero extra global item table growth")
+
+        ns.ClearEquipmentPricingCaches = origClearEquip
+        AI.InvalidateCatalog()
+    end
+
+    -- Audit #20: Shared resolveEconKey delegates to ns.ResolveEconKey with safe nil fallback
+    do
+        local origResolve = ns.ResolveEconKey
+        local resolveCalls = 0
+        ns.ResolveEconKey = function()
+            resolveCalls = resolveCalls + 1
+            return "Shared-Econ-Key"
+        end
+        local rowShared = ns.AllItemsModel.EvaluateItem({ itemID = 7912, name = "Solid Stone", bop = false, usedInCount = 0 }, {}, {})
+        check(rowShared ~= nil and resolveCalls >= 1, "Audit #20 SuperListModel delegates econ lookup to ns.ResolveEconKey")
+        ns.ResolveEconKey = nil
+        local rowFallback = ns.AllItemsModel.EvaluateItem({ itemID = 7912, name = "Solid Stone", bop = false, usedInCount = 0 }, {}, {})
+        check(rowFallback ~= nil, "Audit #20 SuperListModel falls back cleanly when ns.ResolveEconKey is nil")
+        ns.ResolveEconKey = origResolve
+    end
 end
 print("WP3 model: " .. checks .. " assertions, 0 failures")

@@ -735,3 +735,40 @@ do
     check(ps3 ~= ps1, "Model.FindPendingServices invalidates when Store.version advances")
     print("PASS: R2 model regressions (unexplained, AvgProfit, FindPendingServices memo)")
 end
+
+-- Cycle 3 #6: overview() dayHasSummary tracked per (day, char) so CharB dayStats never drops CharA roll
+do
+    local charA = "Normal-Horde-Forever-DaySumA"
+    local charB = "Normal-Horde-Forever-DaySumB"
+    local sharedDay = S.DayKey(now - 5 * 86400)
+    local itemA = 19901
+    S.db.dayStats[sharedDay] = {
+        [charB] = { profitDelta = 9000, salesGross = 15000, buySpent = 4000, depLost = 200, adjustTotal = 0 },
+    }
+    S.db.roll[sharedDay] = {
+        [charA] = {
+            [itemA] = { sold = 2, gross = 5000, fee = 250, cogs = 1500, depLost = 120, bought = 1, spent = 800 },
+        },
+        [charB] = {
+            [itemA] = { sold = 1, gross = 15000, fee = 750, cogs = 5050, depLost = 200, bought = 1, spent = 4000 },
+        },
+    }
+    M.Invalidate()
+    local ovA = M.Compute("overview", { char = charA, period = "30d", knownCostOnly = false })
+    check(ovA.kpis.sales == 5000, "Cycle 3 #6: CharA filtered overview keeps roll sales (got " .. tostring(ovA.kpis.sales) .. ")")
+    check(ovA.kpis.profit == (5000 - 250 - 1500 - 120), "Cycle 3 #6: CharA filtered overview keeps roll profit (got " .. tostring(ovA.kpis.profit) .. ")")
+    check(ovA.kpis.purchases == 800, "Cycle 3 #6: CharA filtered overview keeps roll purchases (got " .. tostring(ovA.kpis.purchases) .. ")")
+    check(ovA.kpis.depLost == 120, "Cycle 3 #6: CharA filtered overview keeps roll depLost (got " .. tostring(ovA.kpis.depLost) .. ")")
+
+    local ovB = M.Compute("overview", { char = charB, period = "30d", knownCostOnly = false })
+    check(ovB.kpis.sales == 15000 and ovB.kpis.profit == 9000 and ovB.kpis.depLost == 200,
+        "Cycle 3 #6: CharB filtered overview uses dayStats without double-counting roll")
+
+    local ovBoth = M.Compute("overview", { char = "all", chars = { [charA] = true, [charB] = true }, period = "30d", knownCostOnly = false })
+    check(ovBoth.kpis.sales == 20000 and ovBoth.kpis.profit == (9000 + 5000 - 250 - 1500 - 120) and ovBoth.kpis.depLost == 320,
+        "Cycle 3 #6: multi-char overview combines CharB dayStats + CharA roll without drop or double-count")
+    S.db.dayStats[sharedDay] = nil
+    S.db.roll[sharedDay] = nil
+    M.Invalidate()
+    print("PASS: Cycle 3 #6 per-(day,char) dayHasSummary in overview()")
+end

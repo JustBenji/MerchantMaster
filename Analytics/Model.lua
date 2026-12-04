@@ -667,13 +667,23 @@ local function dedupeWealthList(list,catKey)
     end
     return out
 end
+local function resolveActiveEcon(h, fallback)
+    local fn = (h and h.ResolveEconKey) or (ns and ns.ResolveEconKey)
+    if type(fn) == "function" then
+        local ok, ek = pcall(fn)
+        if ok and type(ek) == "string" and ek ~= "" then return ek end
+    end
+    local detected = h and h.DetectActiveEconomy and h.DetectActiveEconomy()
+    if type(detected) == "string" and detected ~= "" then return detected end
+    return fallback
+end
 local function buildCharWealthDetail(char,snap)
     local wTbl=tbl(db().wealth)
     local stored=wTbl[char]
     local h=H(); local hostDB=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or {}
     if type(stored)=="table" and type(stored.cats)=="table" then
         local charEcon=Store.DeriveEcon(char,stored.econ or (snap and snap.econ))
-        local active=(h and h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
+        local active=resolveActiveEcon(h,charEcon)
         local liveCats={bags={},bank={},mail={},gear={}}
         local canValue=(ns.Capture and ns.Capture.ValueWealthItem and h~=nil)
         for _,catKey in ipairs({"bags","bank","mail","gear"}) do
@@ -706,7 +716,7 @@ local function buildCharWealthDetail(char,snap)
         or (type(invChar)=="table" and (invChar.economyKey or invChar.econ))
         or (type(charTbl)=="table" and (charTbl.economy or charTbl.econ)))
     if type(charTbl)=="table" and ns.Capture and ns.Capture.CollectCharEntries and ns.Capture.ValueWealthItem then
-        local active=(h and h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
+        local active=resolveActiveEcon(h,charEcon)
         local runFn=function()
             for _,entry in ipairs(ns.Capture.CollectCharEntries(h,hostDB,charTbl)) do
                 local unit,basis=ns.Capture.ValueWealthItem(h,hostDB,charEcon,active,entry.id,entry.bound,entry.cat)
@@ -719,7 +729,7 @@ local function buildCharWealthDetail(char,snap)
         if not ok then cats={bags={},bank={},mail={},gear={},listed={}} end
     end
     if type(invChar)=="table" and ns.Capture and type(ns.Capture.ValueWealthItem)=="function" and h~=nil then
-        local active=(h and h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
+        local active=resolveActiveEcon(h,charEcon)
         local evalInv=function()
             for _,catKey in ipairs({"bags","bank","mail","gear"}) do
                 local srcMap=invChar[catKey]
@@ -925,7 +935,7 @@ local function valueTransitItems(charEcon,transitItems)
     if type(transitItems)~="table" or next(transitItems)==nil then return {},0 end
     local h=H()
     local hostDB=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or {}
-    local active=(h and h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
+    local active=resolveActiveEcon(h,charEcon)
     local canValue=(ns.Capture and type(ns.Capture.ValueWealthItem)=="function" and h~=nil)
     local rows,totalVal={},0
     local evalFn=function()
@@ -972,7 +982,7 @@ local function revalueStoredWealthTotal(char,snap)
     local h=H()
     local hostDB=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or {}
     local charEcon=Store.DeriveEcon(char,stored.econ or (snap and snap.econ))
-    local active=(h and h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
+    local active=resolveActiveEcon(h,charEcon)
     local canValue=(ns.Capture and ns.Capture.ValueWealthItem and h~=nil) and true or false
     local sum=0
     for _,catKey in ipairs({"bags","bank","mail","gear"}) do
@@ -1363,6 +1373,7 @@ local function overview(f,from,to)
         prevFrom=shiftDayKey(prevTo,-(days0-1),fromTs0)
     end
     local dayHasSummary,dayHasDepLoss={},{}
+    local archiveDay=Store.ARCHIVE_DAY
     for day,chars in next,dayStatsTbl do
         if type(chars)=="table" then
             local inRange=isAllRange or (day>=from and day<=to)
@@ -1370,11 +1381,15 @@ local function overview(f,from,to)
             local selected=false
             local p,sales,buys,deposits,adj=0,0,0,0,0
             local pp,ps,pb=0,0,0
+            local sumChars
             if unrestricted then
-                for _,ds in next,chars do
+                for char,ds in next,chars do
                     if type(ds)=="table" then
                         if not selected and next(ds) then selected=true end
                         if inRange then
+                            if not sumChars then sumChars={} end
+                            sumChars[char]=true
+                            sumChars[Store.DeriveEcon(char)]=true
                             p=p+(ds.profitDelta or 0); sales=sales+(ds.salesGross or 0); buys=buys+(ds.buySpent or 0); deposits=deposits+(ds.depLost or 0); adj=adj+(ds.adjustTotal or 0)
                         end
                         if inPrev then
@@ -1387,6 +1402,9 @@ local function overview(f,from,to)
                     if type(ds)=="table" and selectedChar(char,f) then
                         if not selected and next(ds) then selected=true end
                         if inRange then
+                            if not sumChars then sumChars={} end
+                            sumChars[char]=true
+                            sumChars[Store.DeriveEcon(char)]=true
                             p=p+(ds.profitDelta or 0); sales=sales+(ds.salesGross or 0); buys=buys+(ds.buySpent or 0); deposits=deposits+(ds.depLost or 0); adj=adj+(ds.adjustTotal or 0)
                         end
                         if inPrev then
@@ -1395,18 +1413,19 @@ local function overview(f,from,to)
                     end
                 end
             end
-            if selected and (nTop<7 or day>activeCandidates[nTop]) then
+            if day~=archiveDay and selected and (nTop<7 or day>activeCandidates[nTop]) then
                 local i=min(nTop+1,7)
                 while i>1 and day>activeCandidates[i-1] do activeCandidates[i]=activeCandidates[i-1]; i=i-1 end
                 activeCandidates[i]=day; nTop=min(nTop+1,7)
             end
-            if not rollTbl[day] then
+            if day~=archiveDay and not rollTbl[day] then
                 if not minRollDay or day<minRollDay then minRollDay=day end
             end
-            if inRange then
-                dayHasSummary[day]=true
+            if inRange and sumChars then
+                dayHasSummary[day]=sumChars
                 if deposits~=0 then dayHasDepLoss[day]=true end
-                daily[day]=p; k.profit=k.profit+p; k.sales=k.sales+sales; k.purchases=k.purchases+buys; k.depLost=k.depLost+deposits; k.unexplained=k.unexplained+adj
+                if day~=archiveDay then daily[day]=p end
+                k.profit=k.profit+p; k.sales=k.sales+sales; k.purchases=k.purchases+buys; k.depLost=k.depLost+deposits; k.unexplained=k.unexplained+adj
             end
             if inPrev then
                 prevProfit=prevProfit+pp; prevSales=prevSales+ps; prevPurchases=prevPurchases+pb
@@ -1422,34 +1441,61 @@ local function overview(f,from,to)
     end
     -- Item KPIs stay complete even when estimated-cost rankings are hidden.
     for day,econs in next,rollTbl do
-        if not minRollDay or day<minRollDay then minRollDay=day end
+        if day~=archiveDay and (not minRollDay or day<minRollDay) then minRollDay=day end
         if type(econs)=="table" then
             local acts=activityDaySet[day] and activityByDay[day] or nil
             local inRange=isAllRange or (day>=from and day<=to)
             if inRange then
-                if dayHasSummary[day] then
+                local sumChars=dayHasSummary[day]
+                if sumChars then
                     local noDepositLoss=(not dayHasDepLoss[day])
+                    local addP,addSales,addBuys,addDep,hasUnsum=0,0,0,0,false
                     if trackEst then
                         for ck,items in next,econs do if type(items)=="table" and (unrestricted or selectedChar(ck,f)) then
                             local a=acts and acts[ck]
-                            for id,r in next,items do
-                                local gross,fee,cogs=r.gross or 0,r.fee or 0,r.cogs or 0
-                                if a then
-                                    a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
-                                    a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
-                                    a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                            if sumChars[ck] then
+                                for id,r in next,items do
+                                    local gross,fee,cogs=r.gross or 0,r.fee or 0,r.cogs or 0
+                                    if a then
+                                        a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                        a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                        a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                                    end
+                                    local v=gross-fee-cogs-(r.depLost or 0)
+                                    local dp=sp[id]
+                                    if dp then
+                                        sp[id]=dp+v
+                                    elseif dp==false then
+                                        nUsed=nUsed+1; sids[nUsed]=id; sp[id]=v
+                                    else
+                                        sparseProfit[id]=(sparseProfit[id] or 0)+v
+                                    end
+                                    if (r.estUnits or 0)>0 then
+                                        if dp~=nil then sest[id]=true else sparseEst[id]=true end
+                                    end
                                 end
-                                local v=gross-fee-cogs-(r.depLost or 0)
-                                local dp=sp[id]
-                                if dp then
-                                    sp[id]=dp+v
-                                elseif dp==false then
-                                    nUsed=nUsed+1; sids[nUsed]=id; sp[id]=v
-                                else
-                                    sparseProfit[id]=(sparseProfit[id] or 0)+v
-                                end
-                                if (r.estUnits or 0)>0 then
-                                    if dp~=nil then sest[id]=true else sparseEst[id]=true end
+                            else
+                                hasUnsum=true
+                                for id,r in next,items do
+                                    local gross,fee,cogs,lost=r.gross or 0,r.fee or 0,r.cogs or 0,r.depLost or 0
+                                    if a then
+                                        a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                        a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                        a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                                    end
+                                    local v=gross-fee-cogs-lost
+                                    addP=addP+v; addSales=addSales+gross; addBuys=addBuys+(r.spent or 0); addDep=addDep+lost
+                                    local dp=sp[id]
+                                    if dp then
+                                        sp[id]=dp+v
+                                    elseif dp==false then
+                                        nUsed=nUsed+1; sids[nUsed]=id; sp[id]=v
+                                    else
+                                        sparseProfit[id]=(sparseProfit[id] or 0)+v
+                                    end
+                                    if (r.estUnits or 0)>0 then
+                                        if dp~=nil then sest[id]=true else sparseEst[id]=true end
+                                    end
                                 end
                             end
                         end end
@@ -1457,51 +1503,69 @@ local function overview(f,from,to)
                         for ck,items in next,econs do
                             if type(items)=="table" then
                                 local a=acts and acts[ck]
-                                if a then
-                                    if noDepositLoss then
+                                if sumChars[ck] then
+                                    if a then
+                                        if noDepositLoss then
+                                            for id,r in next,items do
+                                                local gross,fee=r.gross or 0,r.fee or 0
+                                                a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                                a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                                a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                                                local dp=sp[id]
+                                                if dp then sp[id]=dp+gross-fee-(r.cogs or 0)
+                                                elseif dp==false then nUsed=nUsed+1; sids[nUsed]=id; sp[id]=gross-fee-(r.cogs or 0)
+                                                else sparseProfit[id]=(sparseProfit[id] or 0)+gross-fee-(r.cogs or 0) end
+                                            end
+                                        else
+                                            for id,r in next,items do
+                                                local gross,fee=r.gross or 0,r.fee or 0
+                                                a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                                a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                                a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                                                local dp=sp[id]
+                                                if dp then sp[id]=dp+gross-fee-(r.cogs or 0)-(r.depLost or 0)
+                                                elseif dp==false then nUsed=nUsed+1; sids[nUsed]=id; sp[id]=gross-fee-(r.cogs or 0)-(r.depLost or 0)
+                                                else sparseProfit[id]=(sparseProfit[id] or 0)+gross-fee-(r.cogs or 0)-(r.depLost or 0) end
+                                            end
+                                        end
+                                    elseif noDepositLoss then
                                         for id,r in next,items do
-                                            local gross,fee=r.gross or 0,r.fee or 0
-                                            a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
-                                            a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
-                                            a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
                                             local dp=sp[id]
-                                            if dp then sp[id]=dp+gross-fee-(r.cogs or 0)
-                                            elseif dp==false then nUsed=nUsed+1; sids[nUsed]=id; sp[id]=gross-fee-(r.cogs or 0)
-                                            else sparseProfit[id]=(sparseProfit[id] or 0)+gross-fee-(r.cogs or 0) end
+                                            if dp then
+                                                sp[id]=dp+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)
+                                            elseif dp==false then
+                                                nUsed=nUsed+1; sids[nUsed]=id; sp[id]=(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)
+                                            else
+                                                sparseProfit[id]=(sparseProfit[id] or 0)+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)
+                                            end
                                         end
                                     else
                                         for id,r in next,items do
-                                            local gross,fee=r.gross or 0,r.fee or 0
-                                            a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
-                                            a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
-                                            a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
                                             local dp=sp[id]
-                                            if dp then sp[id]=dp+gross-fee-(r.cogs or 0)-(r.depLost or 0)
-                                            elseif dp==false then nUsed=nUsed+1; sids[nUsed]=id; sp[id]=gross-fee-(r.cogs or 0)-(r.depLost or 0)
-                                            else sparseProfit[id]=(sparseProfit[id] or 0)+gross-fee-(r.cogs or 0)-(r.depLost or 0) end
-                                        end
-                                    end
-                                elseif noDepositLoss then
-                                    for id,r in next,items do
-                                        local dp=sp[id]
-                                        if dp then
-                                            sp[id]=dp+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)
-                                        elseif dp==false then
-                                            nUsed=nUsed+1; sids[nUsed]=id; sp[id]=(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)
-                                        else
-                                            sparseProfit[id]=(sparseProfit[id] or 0)+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)
+                                            if dp then
+                                                sp[id]=dp+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)-(r.depLost or 0)
+                                            elseif dp==false then
+                                                nUsed=nUsed+1; sids[nUsed]=id; sp[id]=(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)-(r.depLost or 0)
+                                            else
+                                                sparseProfit[id]=(sparseProfit[id] or 0)+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)-(r.depLost or 0)
+                                            end
                                         end
                                     end
                                 else
+                                    hasUnsum=true
                                     for id,r in next,items do
-                                        local dp=sp[id]
-                                        if dp then
-                                            sp[id]=dp+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)-(r.depLost or 0)
-                                        elseif dp==false then
-                                            nUsed=nUsed+1; sids[nUsed]=id; sp[id]=(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)-(r.depLost or 0)
-                                        else
-                                            sparseProfit[id]=(sparseProfit[id] or 0)+(r.gross or 0)-(r.fee or 0)-(r.cogs or 0)-(r.depLost or 0)
+                                        local gross,fee,cogs,lost=r.gross or 0,r.fee or 0,r.cogs or 0,r.depLost or 0
+                                        if a then
+                                            a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                            a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                            a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
                                         end
+                                        local v=gross-fee-cogs-lost
+                                        addP=addP+v; addSales=addSales+gross; addBuys=addBuys+(r.spent or 0); addDep=addDep+lost
+                                        local dp=sp[id]
+                                        if dp then sp[id]=dp+v
+                                        elseif dp==false then nUsed=nUsed+1; sids[nUsed]=id; sp[id]=v
+                                        else sparseProfit[id]=(sparseProfit[id] or 0)+v end
                                     end
                                 end
                             end
@@ -1509,39 +1573,61 @@ local function overview(f,from,to)
                     else
                         for ck,items in next,econs do if type(items)=="table" and selectedChar(ck,f) then
                             local a=acts and acts[ck]
-                            if noDepositLoss then for id,r in next,items do
-                                local gross,fee=r.gross or 0,r.fee or 0
-                                if a then
-                                    a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
-                                    a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
-                                    a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                            if sumChars[ck] then
+                                if noDepositLoss then for id,r in next,items do
+                                    local gross,fee=r.gross or 0,r.fee or 0
+                                    if a then
+                                        a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                        a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                        a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                                    end
+                                    local dp=sp[id]
+                                    if dp then
+                                        sp[id]=dp+gross-fee-(r.cogs or 0)
+                                    elseif dp==false then
+                                        nUsed=nUsed+1; sids[nUsed]=id; sp[id]=gross-fee-(r.cogs or 0)
+                                    else
+                                        sparseProfit[id]=(sparseProfit[id] or 0)+gross-fee-(r.cogs or 0)
+                                    end
                                 end
-                                local dp=sp[id]
-                                if dp then
-                                    sp[id]=dp+gross-fee-(r.cogs or 0)
-                                elseif dp==false then
-                                    nUsed=nUsed+1; sids[nUsed]=id; sp[id]=gross-fee-(r.cogs or 0)
-                                else
-                                    sparseProfit[id]=(sparseProfit[id] or 0)+gross-fee-(r.cogs or 0)
+                                else for id,r in next,items do
+                                    local gross,fee=r.gross or 0,r.fee or 0
+                                    if a then
+                                        a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                        a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                        a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                                    end
+                                    local dp=sp[id]
+                                    if dp then
+                                        sp[id]=dp+gross-fee-(r.cogs or 0)-(r.depLost or 0)
+                                    elseif dp==false then
+                                        nUsed=nUsed+1; sids[nUsed]=id; sp[id]=gross-fee-(r.cogs or 0)-(r.depLost or 0)
+                                    else
+                                        sparseProfit[id]=(sparseProfit[id] or 0)+gross-fee-(r.cogs or 0)-(r.depLost or 0)
+                                    end
+                                end end
+                            else
+                                hasUnsum=true
+                                for id,r in next,items do
+                                    local gross,fee,cogs,lost=r.gross or 0,r.fee or 0,r.cogs or 0,r.depLost or 0
+                                    if a then
+                                        a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
+                                        a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
+                                        a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
+                                    end
+                                    local v=gross-fee-cogs-lost
+                                    addP=addP+v; addSales=addSales+gross; addBuys=addBuys+(r.spent or 0); addDep=addDep+lost
+                                    local dp=sp[id]
+                                    if dp then sp[id]=dp+v
+                                    elseif dp==false then nUsed=nUsed+1; sids[nUsed]=id; sp[id]=v
+                                    else sparseProfit[id]=(sparseProfit[id] or 0)+v end
                                 end
                             end
-                            else for id,r in next,items do
-                                local gross,fee=r.gross or 0,r.fee or 0
-                                if a then
-                                    a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+gross-fee
-                                    a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
-                                    a.expired=a.expired+(r.expired or 0); a.cancelled=a.cancelled+(r.cancelled or 0)
-                                end
-                                local dp=sp[id]
-                                if dp then
-                                    sp[id]=dp+gross-fee-(r.cogs or 0)-(r.depLost or 0)
-                                elseif dp==false then
-                                    nUsed=nUsed+1; sids[nUsed]=id; sp[id]=gross-fee-(r.cogs or 0)-(r.depLost or 0)
-                                else
-                                    sparseProfit[id]=(sparseProfit[id] or 0)+gross-fee-(r.cogs or 0)-(r.depLost or 0)
-                                end
-                            end end
                         end end
+                    end
+                    if hasUnsum then
+                        if day~=archiveDay then daily[day]=(daily[day] or 0)+addP end
+                        k.profit=k.profit+addP; k.sales=k.sales+addSales; k.purchases=k.purchases+addBuys; k.depLost=k.depLost+addDep
                     end
                 else
                     local p,sales,buys,deposits=0,0,0,0
@@ -1569,7 +1655,8 @@ local function overview(f,from,to)
                             end
                         end
                     end end
-                    daily[day]=p; k.profit=k.profit+p; k.sales=k.sales+sales; k.purchases=k.purchases+buys; k.depLost=k.depLost+deposits
+                    if day~=archiveDay then daily[day]=(daily[day] or 0)+p end
+                    k.profit=k.profit+p; k.sales=k.sales+sales; k.purchases=k.purchases+buys; k.depLost=k.depLost+deposits
                 end
             elseif acts then
                 for ck,items in next,econs do local a=acts[ck]; if a and type(items)=="table" and (unrestrictedChars or selectedChar(ck,f)) then

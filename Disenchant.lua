@@ -1193,6 +1193,32 @@ do
 		local itemEntry = getOrInitRawObsEntry(store.byItem, srcID)
 		applyCastToEntry(itemEntry, castQty, isAS, sourceTag, nowTs, salvagerEligibleByMat)
 
+		-- Bound per-item observation store so SavedVariables never grow unbounded (byBucket retains aggregate stats)
+		local MAX_BY_ITEM_OBS = 2000
+		local byItemCount = 0
+		for _ in pairs(store.byItem) do
+			byItemCount = byItemCount + 1
+		end
+		if byItemCount > MAX_BY_ITEM_OBS then
+			local candidates = {}
+			for k, v in pairs(store.byItem) do
+				if k ~= srcID then
+					local lastAt = (type(v) == "table" and isFiniteNumber(v.lastAt)) and v.lastAt or 0
+					local casts = (type(v) == "table" and isFiniteNumber(v.casts)) and v.casts or 0
+					candidates[#candidates + 1] = { key = k, lastAt = lastAt, casts = casts }
+				end
+			end
+			table.sort(candidates, function(a, b)
+				if a.lastAt ~= b.lastAt then return a.lastAt < b.lastAt end
+				if a.casts ~= b.casts then return a.casts < b.casts end
+				return tostring(a.key) < tostring(b.key)
+			end)
+			local toDrop = byItemCount - MAX_BY_ITEM_OBS
+			for i = 1, math.min(toDrop, #candidates) do
+				store.byItem[candidates[i].key] = nil
+			end
+		end
+
 		if bucketKey then
 			local bucketEntry = getOrInitRawObsEntry(store.byBucket, bucketKey)
 			applyCastToEntry(bucketEntry, castQty, isAS, sourceTag, nowTs, salvagerEligibleByMat)

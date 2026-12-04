@@ -2013,6 +2013,40 @@ do
 	W.Clear()
 end
 
+-- 19. R3 #15: Unregister MODIFIER_STATE_CHANGED & AH events while Watchlist or panel is hidden + re-register on Show
+do
+	app.panel:Show()
+	app._minimized = false
+	hostContainer:Show()
+	view:Show()
+	check(view._events.MODIFIER_STATE_CHANGED == true
+		and view._events.AUCTION_HOUSE_SHOW == true
+		and view._events.AUCTION_HOUSE_CLOSED == true,
+		"R3 #15: Visible Watchlist registers MODIFIER_STATE_CHANGED & AH events")
+
+	view:Hide()
+	check(not view._events.MODIFIER_STATE_CHANGED
+		and not view._events.AUCTION_HOUSE_SHOW
+		and not view._events.AUCTION_HOUSE_CLOSED,
+		"R3 #15: Hidden Watchlist unregisters MODIFIER_STATE_CHANGED & AH events")
+
+	view:Show()
+	check(view._events.MODIFIER_STATE_CHANGED == true,
+		"R3 #15: Re-showing Watchlist re-registers MODIFIER_STATE_CHANGED")
+
+	app.panel:Hide()
+	check(not view._events.MODIFIER_STATE_CHANGED
+		and not view._events.AUCTION_HOUSE_SHOW
+		and not view._events.AUCTION_HOUSE_CLOSED,
+		"R3 #15: Hiding app.panel unregisters Watchlist events even while view:IsShown()")
+
+	app.panel:Show()
+	check(view._events.MODIFIER_STATE_CHANGED == true
+		and view._events.AUCTION_HOUSE_SHOW == true
+		and view._events.AUCTION_HOUSE_CLOSED == true,
+		"R3 #15: Showing app.panel re-registers Watchlist events and syncs state")
+end
+
 -- Cleanup
 host.clearSyntheticSnapshots()
 MerchantMasterDB.shoppingList = {}

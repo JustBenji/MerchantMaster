@@ -1038,4 +1038,120 @@ do
 	end
 end
 
+-- 9. Cycle 3 Audit fixes (#15 visibility-gated theme/resize, #16 30d <=168pt downsample + staggered Deck, #20 ns.ResolveEconKey)
+do
+	-- 9a. 30d (720pt) downsamples GetSlice & GetCompareRows to <=168 points while preserving Buy/Sell zones & 30-sample hourly cycle
+	local ts720, n720 = {}, 720
+	for i = 1, n720 do ts720[i] = tostring(baseTs + (i - 1) * 3600) end
+	local idx, bLo, bHi, lots, lLo, lHi, vel, newQ, sold, canc, exp, act, mood, mov =
+		{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+	for i = 1, n720 do
+		idx[i] = tostring((i == 200) and 820 or ((i == 500) and 1190 or (1000 + (i % 5) * 8)))
+		bLo[i] = "950"; bHi[i] = "1050"
+		lots[i] = tostring((i == 200) and 3800 or ((i == 500) and 1200 or 2200))
+		lLo[i] = "1800"; lHi[i] = "2600"
+		vel[i] = "60"; newQ[i] = "70"; sold[i] = "60"; canc[i] = "10"; exp[i] = "5"; act[i] = "145"
+		mood[i] = tostring((i % 2 == 0) and 200 or -200)
+		mov[i] = "25"
+	end
+	local payload720 = string.format(
+		"return {v=3,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,pZH100=0,pZ7100=0,pReg=\"Normal\",lots=2200,sZH100=0,sZ7100=0,sReg=\"Normal\",vel=60,vZH100=0,vReg=\"Normal\",act=145,mood1000=0,mLbl=\"Balanced\",mov=25},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
+		ts720[n720], ts720[n720], table.concat(ts720, ","),
+		table.concat(idx, ","), table.concat(bLo, ","), table.concat(bHi, ","),
+		table.concat(lots, ","), table.concat(lLo, ","), table.concat(lHi, ","),
+		table.concat(vel, ","), table.concat(newQ, ","), table.concat(sold, ","),
+		table.concat(canc, ","), table.concat(exp, ","), table.concat(act, ","),
+		table.concat(mood, ","), table.concat(mov, ",")
+	)
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. ts720[n720] .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, payload720)
+	Model.InvalidateCache()
+
+	local sl30 = Model.GetSlice("all", "30d", econ)
+	check(#sl30.points <= 168 and #sl30.points >= 120,
+		"C3 #16: 30d GetSlice downsamples 720pt series to <= 168 points (got " .. tostring(#sl30.points) .. ")")
+	check(sl30.points[1].ts == tonumber(ts720[1]) and sl30.points[#sl30.points].ts == tonumber(ts720[n720]),
+		"C3 #16: 30d downsampled slice preserves exact first & last timestamps")
+	local hasBuy30, hasSell30 = false, false
+	for _, z in ipairs(sl30.zones or {}) do
+		if z.kind == "buy" then hasBuy30 = true end
+		if z.kind == "sell" then hasSell30 = true end
+	end
+	check(hasBuy30 and hasSell30, "C3 #16: 30d downsampled slice preserves Buy & Sell spot markers")
+	local cmp30 = Model.GetCompareRows("30d", econ)
+	check(cmp30[1] and #cmp30[1].normPoints <= 168 and math.abs(cmp30[1].normPoints[1].value - 100.0) < 0.01,
+		"C3 #16: 30d GetCompareRows downsamples to <= 168 points starting at 100")
+	local cyc30Check = Model.GetHourlyCycleProfile("all", econ, "30d")
+	check(cyc30Check[1] and cyc30Check[1].count == 30,
+		"C3 #16: 30d GetHourlyCycleProfile still averages all 30 raw hourly days (count=" .. tostring(cyc30Check[1] and cyc30Check[1].count) .. ")")
+
+	-- 9b. Staggered 2x2 Deck rendering across C_Timer.After frames + cancellation on Hide
+	app.setTab("realm_market")
+	rmView:SelectSegment("all")
+	rmView:SelectZoom("30d")
+	rmView:SelectView("studio")
+	local origAfter = _G.C_Timer.After
+	local qDeck = {}
+	_G.C_Timer.After = function(_, cb) qDeck[#qDeck + 1] = cb end
+	local deckCalls = { 0, 0, 0, 0 }
+	local origDeckSet = {}
+	for qi = 1, 4 do
+		origDeckSet[qi] = rmView._deckCharts[qi].SetData
+		rmView._deckCharts[qi].SetData = function(...)
+			deckCalls[qi] = deckCalls[qi] + 1
+			return origDeckSet[qi](...)
+		end
+	end
+	rmView:SelectView("deck")
+	check(deckCalls[1] == 1 and deckCalls[2] == 0 and deckCalls[3] == 0 and deckCalls[4] == 0 and #qDeck == 1,
+		string.format("C3 #16: Deck frame 1 renders quadrant 1 only and queues remaining quadrants (%d,%d,%d,%d q=%d)",
+			deckCalls[1], deckCalls[2], deckCalls[3], deckCalls[4], #qDeck))
+	local stepCount = 0
+	while #qDeck > 0 and stepCount < 10 do
+		stepCount = stepCount + 1
+		table.remove(qDeck, 1)()
+	end
+	check(stepCount == 3 and deckCalls[1] == 1 and deckCalls[2] == 1 and deckCalls[3] == 1 and deckCalls[4] == 1,
+		string.format("C3 #16: Deck finishes quadrants 2-4 across 3 staggered frames (steps=%d, calls=%d,%d,%d,%d)",
+			stepCount, deckCalls[1], deckCalls[2], deckCalls[3], deckCalls[4]))
+
+	-- Hiding mid-stagger cancels remaining queued deck quadrants and marks dirty for OnShow
+	deckCalls = { 0, 0, 0, 0 }
+	rmView:Refresh(true)
+	check(deckCalls[1] == 1 and #qDeck == 1, "C3 #16: Refresh(true) on Deck starts staggered render")
+	rmView:Hide()
+	while #qDeck > 0 do table.remove(qDeck, 1)() end
+	check(deckCalls[2] == 0 and deckCalls[3] == 0 and deckCalls[4] == 0,
+		"C3 #15/#16: Hiding RealmMarket cancels remaining queued Deck quadrants")
+	rmView:Show()
+	while #qDeck > 0 do table.remove(qDeck, 1)() end
+	check(deckCalls[4] == 1, "C3 #15/#16: Re-showing RealmMarket completes dirty Deck render")
+
+	for qi = 1, 4 do rmView._deckCharts[qi].SetData = origDeckSet[qi] end
+	_G.C_Timer.After = origAfter
+
+	-- 9c. #15 ApplyTheme while hidden performs zero SetData repaints until OnShow
+	rmView:SelectView("studio")
+	rmView:Hide()
+	local hiddenStudioCalls = 0
+	local origStSet = rmView._studioTop.SetData
+	rmView._studioTop.SetData = function(...) hiddenStudioCalls = hiddenStudioCalls + 1; return origStSet(...) end
+	rmView:ApplyTheme()
+	check(hiddenStudioCalls == 0, "C3 #15: ApplyTheme while RealmMarket hidden performs 0 chart repaints")
+	rmView:Show()
+	check(hiddenStudioCalls == 1, "C3 #15: OnShow after hidden ApplyTheme flushes dirty refresh once (got " .. tostring(hiddenStudioCalls) .. ")")
+	rmView._studioTop.SetData = origStSet
+
+	-- 9d. #20 Model.GetData consults ns.ResolveEconKey when present
+	local origResEcon = ns.ResolveEconKey
+	local resEconCalled = false
+	ns.ResolveEconKey = function() resEconCalled = true; return econ end
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	Model.InvalidateCache()
+	local _, resolvedEcon = Model.GetData(nil)
+	ns.ResolveEconKey = origResEcon
+	check(resEconCalled and resolvedEcon == econ, "C3 #20: RealmMarketModel.GetData delegates to ns.ResolveEconKey when available")
+end
+
 print(string.format("Realm Market suite: %d assertions passed", hostEnv.assertions()))

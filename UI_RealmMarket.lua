@@ -5,6 +5,31 @@ ns.RealmMarketUI = RM
 
 local H = {}
 
+local function isFrameVisible(f)
+	if not f then return false end
+	if f.IsVisible then return f:IsVisible() and true or false end
+	if f.IsShown then return f:IsShown() and true or false end
+	return false
+end
+
+local MAX_CHART_POINTS = 168
+
+local function downsamplePoints(pts, maxN)
+	if type(pts) ~= "table" then return {} end
+	local n = #pts
+	local cap = maxN or MAX_CHART_POINTS
+	if n <= cap or cap < 2 then return pts end
+	local out = { pts[1] }
+	local inner = cap - 2
+	for k = 1, inner do
+		local idx = 1 + math.floor((k * (n - 2)) / (inner + 1) + 0.5)
+		if idx < 2 then idx = 2 elseif idx > n - 1 then idx = n - 1 end
+		out[#out + 1] = pts[idx]
+	end
+	out[#out + 1] = pts[n]
+	return out
+end
+
 function H.T()
 	return ns.Theme
 end
@@ -583,8 +608,24 @@ function H.buildGuideModal(root, mod)
 	modal._paintModal = paintModal
 	modal._cards = cards
 	modal._rowRefs = rowRefs
+	modal._dirtyTheme = false
+	if modal.HookScript then
+		modal:HookScript("OnShow", function()
+			if modal._dirtyTheme then
+				modal._dirtyTheme = false
+				paintModal()
+			end
+		end)
+	end
 	if t and t.RegisterWidget then
-		t.RegisterWidget(modal, paintModal)
+		t.RegisterWidget(modal, function()
+			if isFrameVisible(modal) then
+				modal._dirtyTheme = false
+				paintModal()
+			else
+				modal._dirtyTheme = true
+			end
+		end)
 	end
 	return modal
 end
@@ -613,6 +654,10 @@ function RM.Create(parent, ctx)
 		lastH = 0,
 		syncing = false,
 		dirtyTheme = false,
+		dirtyLayout = false,
+		dirtyDeck = false,
+		deckRenderGen = 0,
+		deckInFlight = false,
 		layoutDirty = { studio = true, cycle = true, cmp = true, deck = true, inversion = true },
 		layoutBarsW = 0,
 		layoutBarsCompare = nil,
@@ -1559,15 +1604,15 @@ function RM.Create(parent, ctx)
 		if peer then colorByName[peer.segLabel] = tpal.accentOrange end
 		local series, legendItems = {}, {}
 		if primary then
-			series[#series + 1] = { name = primary.segLabel, colorKey = "green", points = primary.normPoints }
+			series[#series + 1] = { name = primary.segLabel, colorKey = "green", points = downsamplePoints(primary.normPoints, MAX_CHART_POINTS) }
 			legendItems[#legendItems + 1] = { color = pal.accentGreen, label = primary.segLabel .. " (Selected)", shape = "line" }
 		end
 		if peer and peer ~= primary then
-			series[#series + 1] = { name = peer.segLabel, colorKey = "orange", points = peer.normPoints }
+			series[#series + 1] = { name = peer.segLabel, colorKey = "orange", points = downsamplePoints(peer.normPoints, MAX_CHART_POINTS) }
 			legendItems[#legendItems + 1] = { color = pal.accentOrange, label = peer.segLabel .. " (vs)", shape = "line" }
 		end
 		if realmAll and realmAll ~= primary and realmAll ~= peer then
-			series[#series + 1] = { name = "All Realm", colorKey = "blue", points = realmAll.normPoints }
+			series[#series + 1] = { name = "All Realm", colorKey = "blue", points = downsamplePoints(realmAll.normPoints, MAX_CHART_POINTS) }
 			legendItems[#legendItems + 1] = { color = blueCol, label = "All Realm (Baseline)", shape = "line" }
 		end
 		cmpLine:SetData(series, {
@@ -1628,92 +1673,142 @@ function RM.Create(parent, ctx)
 		end
 	end
 
-	local function renderDeck(sl, pal)
+	local function renderDeck(sl, pal, wantSig)
+		state.deckRenderGen = (state.deckRenderGen or 0) + 1
+		local myGen = state.deckRenderGen
 		local pts = sl.points or {}
 		local blueCol = H.resolveBlue(pal)
 		local tpal = H.getTooltipPal()
 		local buyGreen = { 0.14, 0.84, 0.46, 1.0 }
 		local sellRed = { 0.96, 0.30, 0.28, 1.0 }
-		local lotPts = getLotPts(sl)
-		local velPts = getVelPts(sl)
-		local actPts = getActPts(sl, pal)
-		deckPrice:SetData({ { name = "Price Index", colorKey = "blue", points = pts } }, {
-			title = "1. Price Index", summary = string.format("%.1f", sl.cur.idx or 100),
-			preserveColor = true, preserveOrder = true, zones = sl.zones,
-			refLines = { { value = 100, label = "100" } },
-			band = { upper = sl.band.upper, lower = sl.band.lower, color = { blueCol[1], blueCol[2], blueCol[3], 0.14 } },
-			legend = {
-				{ color = blueCol, label = "Price", shape = "line" },
-				{ color = { blueCol[1], blueCol[2], blueCol[3], 0.35 }, label = "Usual Range", shape = "band" },
-				{ color = buyGreen, label = "Buy Spot", shape = "dot" },
-				{ color = sellRed, label = "Sell Spot", shape = "dot" },
-			},
-			onHoverFraction = makeDeckHover(deckPrice),
-			formatY = function(v) return string.format("%.1f", tonumber(v) or 0) end,
-			formatTooltip = function(tip, _, idx, _, _, refPt)
-				local pt = refPt or pts[idx]
-				if not pt then return end
-				tip:AddLine(pt.label or "", tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
-				H.addColorRow(tip, tpal.accentBlue, "Price Index:", string.format("%.1f (Usual %.1f..%.1f)", pt.idx or 100, pt.bLo or 100, pt.bHi or 100), nil, tpal)
-				if pt.zone == "buy" then H.addColorRow(tip, buyGreen, "Signal:", "Cheap Buy Spot", buyGreen, tpal)
-				elseif pt.zone == "sell" then H.addColorRow(tip, sellRed, "Signal:", "High Sell Spot", sellRed, tpal) end
-			end,
-		})
-		deckLots:SetData({ { name = "Active Lots", colorKey = "orange", points = lotPts } }, {
-			title = "2. Active Lots (AH Stock)", summary = H.formatInt(sl.cur.lots or 0),
-			preserveColor = true, preserveOrder = true,
-			band = { upper = sl.lotBand.upper, lower = sl.lotBand.lower, color = { pal.accentOrange[1], pal.accentOrange[2], pal.accentOrange[3], 0.12 } },
-			legend = {
-				{ color = pal.accentOrange, label = "AH Stock", shape = "line" },
-				{ color = { pal.accentOrange[1], pal.accentOrange[2], pal.accentOrange[3], 0.35 }, label = "Usual Stock", shape = "band" },
-			},
-			onHoverFraction = makeDeckHover(deckLots),
-			formatY = H.formatInt,
-			formatTooltip = function(tip, _, idx, _, _, refPt)
-				local pt = refPt or lotPts[idx]
-				if not pt then return end
-				tip:AddLine(pt.label or "", tpal.accentOrange[1], tpal.accentOrange[2], tpal.accentOrange[3])
-				H.addColorRow(tip, tpal.accentOrange, "Active Lots:", string.format("%s (Usual %s..%s)", H.formatInt(pt.lots or 0), H.formatInt(pt.lLo or 0), H.formatInt(pt.lHi or 0)), nil, tpal)
-			end,
-		})
-		deckVel:SetData({ { name = "Est. Sold/hr", colorKey = "green", points = velPts } }, {
-			title = "3. Est. Sold / Hr", summary = H.formatRate(sl.cur.vel or 0) .. "/h",
-			preserveColor = true, preserveOrder = true,
-			legend = {
-				{ color = pal.accentGreen, label = "Est. Sold / Hr", shape = "line" },
-			},
-			onHoverFraction = makeDeckHover(deckVel),
-			formatY = H.formatRate,
-			formatTooltip = function(tip, _, idx, _, _, refPt)
-				local pt = refPt or velPts[idx]
-				if not pt then return end
-				tip:AddLine(pt.label or "", tpal.accentGreen[1], tpal.accentGreen[2], tpal.accentGreen[3])
-				H.addColorRow(tip, tpal.accentGreen, "Est. Sold / Hr:", H.formatRate(pt.vel or 0) .. "/h", nil, tpal)
-				H.addColorRow(tip, tpal.accentBlue, "Items Selling:", H.formatInt(pt.mov or 0), nil, tpal)
-			end,
-		})
-		deckAct:SetData(actPts, {
-			title = "4. Total AH Action / Hr", summary = H.formatRate(sl.cur.act or 0) .. "/h",
-			aggregate = "avg",
-			resolveBarColor = function(bp)
-				return H.moodBarColor(pal, bp.mood, 0.90)
-			end,
-			legend = {
-				{ color = pal.accentGreen, label = "Good to Buy", shape = "bar" },
-				{ color = blueCol, label = "Balanced", shape = "bar" },
-				{ color = pal.accentRed, label = "Good to Sell", shape = "bar" },
-			},
-			onHoverFraction = makeDeckHover(deckAct),
-			formatY = H.formatRate,
-			formatTooltip = function(tip, pt)
-				local mc = select(1, H.moodColor(tpal, pt.mood))
-				tip:AddLine(tostring(pt.day or pt.label or ""), tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
-				H.addColorRow(tip, mc, "Total AH Action:", H.formatRate(pt.value) .. "/h", mc, tpal)
-				H.addColorRow(tip, tpal.accentGreen, "Est. Sold:", H.formatRate(tonumber(pt.sold) or 0), nil, tpal)
-				H.addColorRow(tip, tpal.accentBlue, "New:", H.formatRate(tonumber(pt.newQ) or 0), nil, tpal)
-				H.addColorRow(tip, tpal.accentOrange, "Cancelled / Exp:", string.format("%s / %s", H.formatRate(tonumber(pt.canc) or 0), H.formatRate(tonumber(pt.exp) or 0)), nil, tpal)
-			end,
-		})
+
+		local function drawPrice()
+			deckPrice:SetData({ { name = "Price Index", colorKey = "blue", points = pts } }, {
+				title = "1. Price Index", summary = string.format("%.1f", sl.cur.idx or 100),
+				preserveColor = true, preserveOrder = true, zones = sl.zones,
+				refLines = { { value = 100, label = "100" } },
+				band = { upper = sl.band.upper, lower = sl.band.lower, color = { blueCol[1], blueCol[2], blueCol[3], 0.14 } },
+				legend = {
+					{ color = blueCol, label = "Price", shape = "line" },
+					{ color = { blueCol[1], blueCol[2], blueCol[3], 0.35 }, label = "Usual Range", shape = "band" },
+					{ color = buyGreen, label = "Buy Spot", shape = "dot" },
+					{ color = sellRed, label = "Sell Spot", shape = "dot" },
+				},
+				onHoverFraction = makeDeckHover(deckPrice),
+				formatY = function(v) return string.format("%.1f", tonumber(v) or 0) end,
+				formatTooltip = function(tip, _, idx, _, _, refPt)
+					local pt = refPt or pts[idx]
+					if not pt then return end
+					tip:AddLine(pt.label or "", tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
+					H.addColorRow(tip, tpal.accentBlue, "Price Index:", string.format("%.1f (Usual %.1f..%.1f)", pt.idx or 100, pt.bLo or 100, pt.bHi or 100), nil, tpal)
+					if pt.zone == "buy" then H.addColorRow(tip, buyGreen, "Signal:", "Cheap Buy Spot", buyGreen, tpal)
+					elseif pt.zone == "sell" then H.addColorRow(tip, sellRed, "Signal:", "High Sell Spot", sellRed, tpal) end
+				end,
+			})
+		end
+
+		local function drawLots()
+			local lotPts = getLotPts(sl)
+			deckLots:SetData({ { name = "Active Lots", colorKey = "orange", points = lotPts } }, {
+				title = "2. Active Lots (AH Stock)", summary = H.formatInt(sl.cur.lots or 0),
+				preserveColor = true, preserveOrder = true,
+				band = { upper = sl.lotBand.upper, lower = sl.lotBand.lower, color = { pal.accentOrange[1], pal.accentOrange[2], pal.accentOrange[3], 0.12 } },
+				legend = {
+					{ color = pal.accentOrange, label = "AH Stock", shape = "line" },
+					{ color = { pal.accentOrange[1], pal.accentOrange[2], pal.accentOrange[3], 0.35 }, label = "Usual Stock", shape = "band" },
+				},
+				onHoverFraction = makeDeckHover(deckLots),
+				formatY = H.formatInt,
+				formatTooltip = function(tip, _, idx, _, _, refPt)
+					local pt = refPt or lotPts[idx]
+					if not pt then return end
+					tip:AddLine(pt.label or "", tpal.accentOrange[1], tpal.accentOrange[2], tpal.accentOrange[3])
+					H.addColorRow(tip, tpal.accentOrange, "Active Lots:", string.format("%s (Usual %s..%s)", H.formatInt(pt.lots or 0), H.formatInt(pt.lLo or 0), H.formatInt(pt.lHi or 0)), nil, tpal)
+				end,
+			})
+		end
+
+		local function drawVel()
+			local velPts = getVelPts(sl)
+			deckVel:SetData({ { name = "Est. Sold/hr", colorKey = "green", points = velPts } }, {
+				title = "3. Est. Sold / Hr", summary = H.formatRate(sl.cur.vel or 0) .. "/h",
+				preserveColor = true, preserveOrder = true,
+				legend = {
+					{ color = pal.accentGreen, label = "Est. Sold / Hr", shape = "line" },
+				},
+				onHoverFraction = makeDeckHover(deckVel),
+				formatY = H.formatRate,
+				formatTooltip = function(tip, _, idx, _, _, refPt)
+					local pt = refPt or velPts[idx]
+					if not pt then return end
+					tip:AddLine(pt.label or "", tpal.accentGreen[1], tpal.accentGreen[2], tpal.accentGreen[3])
+					H.addColorRow(tip, tpal.accentGreen, "Est. Sold / Hr:", H.formatRate(pt.vel or 0) .. "/h", nil, tpal)
+					H.addColorRow(tip, tpal.accentBlue, "Items Selling:", H.formatInt(pt.mov or 0), nil, tpal)
+				end,
+			})
+		end
+
+		local function drawAct()
+			local actPts = getActPts(sl, pal)
+			deckAct:SetData(actPts, {
+				title = "4. Total AH Action / Hr", summary = H.formatRate(sl.cur.act or 0) .. "/h",
+				aggregate = "avg",
+				resolveBarColor = function(bp)
+					return H.moodBarColor(pal, bp.mood, 0.90)
+				end,
+				legend = {
+					{ color = pal.accentGreen, label = "Good to Buy", shape = "bar" },
+					{ color = blueCol, label = "Balanced", shape = "bar" },
+					{ color = pal.accentRed, label = "Good to Sell", shape = "bar" },
+				},
+				onHoverFraction = makeDeckHover(deckAct),
+				formatY = H.formatRate,
+				formatTooltip = function(tip, pt)
+					local mc = select(1, H.moodColor(tpal, pt.mood))
+					tip:AddLine(tostring(pt.day or pt.label or ""), tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
+					H.addColorRow(tip, mc, "Total AH Action:", H.formatRate(pt.value) .. "/h", mc, tpal)
+					H.addColorRow(tip, tpal.accentGreen, "Est. Sold:", H.formatRate(tonumber(pt.sold) or 0), nil, tpal)
+					H.addColorRow(tip, tpal.accentBlue, "New:", H.formatRate(tonumber(pt.newQ) or 0), nil, tpal)
+					H.addColorRow(tip, tpal.accentOrange, "Cancelled / Exp:", string.format("%s / %s", H.formatRate(tonumber(pt.canc) or 0), H.formatRate(tonumber(pt.exp) or 0)), nil, tpal)
+				end,
+			})
+		end
+
+		drawPrice()
+		local timerMod = _G.C_Timer
+		if type(timerMod) == "table" and type(timerMod.After) == "function" then
+			state.deckInFlight = true
+			state.dirtyDeck = false
+			state.renderSig.deck = nil
+			local steps = { drawLots, drawVel, drawAct }
+			local function runStep(stepIdx)
+				if myGen ~= state.deckRenderGen or state.viewKey ~= "deck" or not isFrameVisible(root) then
+					state.deckInFlight = false
+					if state.viewKey == "deck" and myGen == state.deckRenderGen then
+						state.dirtyDeck = true
+					end
+					return
+				end
+				steps[stepIdx]()
+				if stepIdx < #steps then
+					timerMod.After(0, function() runStep(stepIdx + 1) end)
+				else
+					state.deckInFlight = false
+					state.dirtyDeck = false
+					state.renderSig.deck = wantSig
+					state.renderSliceRef.deck = sl
+				end
+			end
+			timerMod.After(0, function() runStep(1) end)
+			return false
+		else
+			drawLots()
+			drawVel()
+			drawAct()
+			state.deckInFlight = false
+			state.dirtyDeck = false
+			return true
+		end
 	end
 
 	local function renderInversion(sl, pal)
@@ -1874,20 +1969,34 @@ function RM.Create(parent, ctx)
 		local cw = (self.GetWidth and self:GetWidth()) or 880
 		local ch = (self.GetHeight and self:GetHeight()) or 580
 		self:Layout(cw, ch, needRender)
+		if bucket ~= "deck" then
+			state.deckRenderGen = (state.deckRenderGen or 0) + 1
+			state.deckInFlight = false
+		end
 		if needRender then
 			if bucket == "cycle" then
 				renderCycle(sl, pal)
+				state.renderSig[bucket] = wantSig
+				state.renderSliceRef[bucket] = sl
 			elseif bucket == "cmp" then
 				renderCompare(pal)
+				state.renderSig[bucket] = wantSig
+				state.renderSliceRef[bucket] = sl
 			elseif bucket == "deck" then
-				renderDeck(sl, pal)
+				local syncDone = renderDeck(sl, pal, wantSig)
+				if syncDone then
+					state.renderSig[bucket] = wantSig
+					state.renderSliceRef[bucket] = sl
+				end
 			elseif bucket == "inversion" then
 				renderInversion(sl, pal)
+				state.renderSig[bucket] = wantSig
+				state.renderSliceRef[bucket] = sl
 			else
 				renderStudio(sl, pal)
+				state.renderSig[bucket] = wantSig
+				state.renderSliceRef[bucket] = sl
 			end
-			state.renderSig[bucket] = wantSig
-			state.renderSliceRef[bucket] = sl
 		end
 	end
 
@@ -1933,10 +2042,12 @@ function RM.Create(parent, ctx)
 	end
 
 	function root:ApplyTheme()
-		if self:IsShown() then
+		if isFrameVisible(self) then
 			self:Refresh(true)
 		else
 			state.dirtyTheme = true
+			state.deckRenderGen = (state.deckRenderGen or 0) + 1
+			state.deckInFlight = false
 			state.renderSig.studio = nil
 			state.renderSig.cycle = nil
 			state.renderSig.cmp = nil
@@ -1944,27 +2055,38 @@ function RM.Create(parent, ctx)
 			state.renderSig.inversion = nil
 			state.kpiSig = nil
 			state.controlsSig = nil
-			paintControls()
-			if state.lastSlice then paintKpis(state.lastSlice) end
-			local pal = H.getPal()
-			local hdrCol = H.headerGold(pal)
-			cmpHdr:SetTextColor(hdrCol[1], hdrCol[2], hdrCol[3], 1.0)
 		end
 	end
 
 	if root.HookScript then
 		root:HookScript("OnShow", function()
 			if state.dirtyTheme then
+				state.dirtyDeck = false
+				state.dirtyLayout = false
 				root:Refresh(true)
+			elseif state.dirtyDeck or state.dirtyLayout then
+				state.dirtyDeck = false
+				state.dirtyLayout = false
+				root:Refresh(false)
 			end
 		end)
 		root:HookScript("OnHide", function()
+			state.deckRenderGen = (state.deckRenderGen or 0) + 1
+			if state.deckInFlight then
+				state.deckInFlight = false
+				state.dirtyDeck = true
+				state.renderSig.deck = nil
+			end
 			if root._guideModal and root._guideModal:IsShown() then
 				root._guideModal:Hide()
 			end
 		end)
 		root:HookScript("OnSizeChanged", function(_, w, h)
-			if root:IsShown() and w and h and (math.abs(w - state.lastW) >= 2 or math.abs(h - state.lastH) >= 2) then
+			if not isFrameVisible(root) then
+				state.dirtyLayout = true
+				return
+			end
+			if w and h and (math.abs(w - state.lastW) >= 2 or math.abs(h - state.lastH) >= 2) then
 				root:Layout(w, h)
 			end
 		end)

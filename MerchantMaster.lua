@@ -62,7 +62,6 @@ local app = {
 	refreshScheduled = false,
 	simStartIdx = 1,
 	selectedOutlierItemID = nil,
-	selectedSpreadItemID = nil,
 	selectedRecipeItemID = nil,
 	bestCratePPT = nil,
 	bestWritPPR = nil,
@@ -3420,7 +3419,8 @@ do
 			local ok = pcall(T.Animate, key, dur, { fromVal, targetVal }, setter, onDone)
 			if ok then return true end
 		end
-		if dur <= 0 or math.abs(targetVal - fromVal) < 0.001 then
+		local animOff = T and ((type(T.AnimationsDisabled) == "function" and T.AnimationsDisabled()) or T._animationsDisabled == true)
+		if animOff or dur <= 0 or math.abs(targetVal - fromVal) < 0.001 then
 			if activeTweens[key] then
 				activeTweens[key] = nil
 				activeCount = activeCount - 1
@@ -3951,15 +3951,15 @@ function app.refreshCurrencyUI()
 	updatePriceFormatButton(app.ui.priceFmtBtn)
 	updatePriceFormatButton(app.ui.optPriceFmtBtn)
 	if app.consoleProvider and app.consoleProvider.SyncSettings then app.consoleProvider.SyncSettings() end
-	if ns.SuperList and ns.SuperList.Invalidate then ns.SuperList.Invalidate("prices") end
-	if app.vendorCrafterProvider and app.vendorCrafterProvider.Invalidate then app.vendorCrafterProvider.Invalidate("prices") end
-	if app.disenchantCrafterProvider and app.disenchantCrafterProvider.Invalidate then app.disenchantCrafterProvider.Invalidate("prices") end
-	if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate("prices") end
+	if app.superListProvider and app.superListProvider.RepaintVisible then app.superListProvider.RepaintVisible() end
+	if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintVisible then app.vendorCrafterProvider.RepaintVisible() end
+	if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintVisible then app.disenchantCrafterProvider.RepaintVisible() end
+	if app.allItemsProvider and app.allItemsProvider.RepaintVisible then app.allItemsProvider.RepaintVisible() end
 	if ns.Watchlist and ns.Watchlist.Invalidate then ns.Watchlist.Invalidate() end
 	if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate() end
 	if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate() end
-	if ns.SuperList and ns.SuperList.RefreshQuickLook then ns.SuperList.RefreshQuickLook() end
-	if app.ui and app.ui.cartBuyerModal and app.ui.cartBuyerModal.Render then app.ui.cartBuyerModal.Render() end
+	if app.refreshQuickLook then app.refreshQuickLook() end
+	if app.ui and app.ui.cartBuyerModal and app.ui.cartBuyerModal:IsShown() and app.ui.cartBuyerModal.Render then app.ui.cartBuyerModal.Render() end
 	app._shoppingSyncSig = nil
 	if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown() and app.refreshUnifiedShoppingDisplay then app.refreshUnifiedShoppingDisplay() end
 	if ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown() and ns.AHSellTab.Render then ns.AHSellTab.Render() end
@@ -3971,7 +3971,11 @@ function app.refreshCurrencyUI()
 	if app.ui and app.ui.dashBloombergView and app.ui.dashBloombergView.Invalidate then app.ui.dashBloombergView:Invalidate() end
 	if ns.Analytics and ns.Analytics.Tooltips and ns.Analytics.Tooltips.InvalidateAll then ns.Analytics.Tooltips.InvalidateAll() end
 	if ns.DeepAnalysis and ns.DeepAnalysis.Invalidate then pcall(ns.DeepAnalysis.Invalidate) end
-	if app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then pcall(ns.DeepAnalysis.Refresh) end
+	if app.activeTab == "deep_analysis" and app.ui and app.ui.deepAnalysisView
+		and ((app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView:IsVisible()) or (not app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView.IsShown and app.ui.deepAnalysisView:IsShown()))
+		and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
+		pcall(ns.DeepAnalysis.Refresh)
+	end
 	if app.analyticsProvider and app.analyticsProvider.Invalidate then app.analyticsProvider.Invalidate() end
 	if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then ns.MinimizedBar.Refresh() end
 	if app.refresh then app.refresh() end
@@ -5015,6 +5019,8 @@ end
 statusCapsule.reloadGrad = statusReloadGrad
 app.ui.statusReloadGrad = statusReloadGrad
 
+local statusEconFs, statusVDiv, statusSyncFs, statusServerFs
+
 local function paintAndLayoutReloadGrad(active, labelText)
 	local show = (active == true)
 	statusCapsule._reloadGradActive = show
@@ -5026,7 +5032,8 @@ local function paintAndLayoutReloadGrad(active, labelText)
 	local isLight = (pal.mode == "light")
 	local hovered = (statusCapsule._hovered == true)
 	local compact = (statusCapsule._compactEcon == true)
-	local anchorLeft = (not compact and statusVDiv) and statusVDiv or nil
+	local vDiv = statusVDiv or (app.ui and app.ui.statusVDiv)
+	local anchorLeft = (not compact and vDiv) and vDiv or nil
 	local rbW = statusCapsule._getRefreshButtonWidth()
 	if statusReloadGrad.ClearAllPoints and statusReloadGrad.SetPoint then
 		statusReloadGrad:ClearAllPoints()
@@ -5052,15 +5059,30 @@ local function paintAndLayoutReloadGrad(active, labelText)
 			statusReloadGrad.labelFs:SetPoint("RIGHT", statusReloadGrad, "RIGHT", -(rbW + 10), 0)
 		end
 		statusReloadGrad.labelFs:SetText(lbl)
-		local tc = isLight and { 0.00, 0.28, 0.72, 1 } or { 0.96, 0.98, 1.0, 1 }
-		statusReloadGrad.labelFs:SetTextColor(tc[1], tc[2], tc[3], tc[4])
+		local tc = (type(pal.reloadPlateText) == "table" and pal.reloadPlateText)
+			or (isLight and { 0.00, 0.28, 0.72, 1 } or { 0.92, 0.96, 1.0, 1.0 })
+		statusReloadGrad.labelFs:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1)
 	end
-	local leftCol = isLight
-		and (hovered and { 0.00, 0.44, 0.94, 0.30 } or { 0.00, 0.44, 0.94, 0.20 })
-		or (hovered and { 0.08, 0.44, 0.88, 0.74 } or { 0.04, 0.36, 0.78, 0.56 })
-	local rightCol = isLight
-		and (hovered and { 0.06, 0.56, 1.00, 0.46 } or { 0.06, 0.56, 1.00, 0.34 })
-		or (hovered and { 0.22, 0.68, 1.00, 0.90 } or { 0.14, 0.58, 1.00, 0.76 })
+	local baseLeft = (type(pal.reloadPlateLeft) == "table" and pal.reloadPlateLeft)
+		or (isLight and { 0.00, 0.44, 0.94, 0.20 } or { 0.09, 0.24, 0.44, 0.94 })
+	local baseRight = (type(pal.reloadPlateRight) == "table" and pal.reloadPlateRight)
+		or (isLight and { 0.06, 0.56, 1.00, 0.34 } or { 0.14, 0.38, 0.68, 0.94 })
+	local leftCol = hovered
+		and {
+			math.min(1, (baseLeft[1] or 0) + (isLight and 0.00 or 0.04)),
+			math.min(1, (baseLeft[2] or 0) + (isLight and 0.00 or 0.06)),
+			math.min(1, (baseLeft[3] or 0) + (isLight and 0.00 or 0.08)),
+			math.min(1, (baseLeft[4] or 0.94) + (isLight and 0.10 or 0.04)),
+		}
+		or baseLeft
+	local rightCol = hovered
+		and {
+			math.min(1, (baseRight[1] or 0) + (isLight and 0.00 or 0.06)),
+			math.min(1, (baseRight[2] or 0) + (isLight and 0.00 or 0.08)),
+			math.min(1, (baseRight[3] or 0) + (isLight and 0.00 or 0.10)),
+			math.min(1, (baseRight[4] or 0.94) + (isLight and 0.12 or 0.04)),
+		}
+		or baseRight
 	if statusReloadGrad.gradTex then
 		if not (ns.Theme and ns.Theme.SetGradientFill and pcall(ns.Theme.SetGradientFill, statusReloadGrad.gradTex, "HORIZONTAL", leftCol, rightCol))
 			and statusReloadGrad.gradTex.SetColorTexture then
@@ -5152,9 +5174,21 @@ statusCapsule:SetScript("OnMouseUp", function(_, button)
 		end
 	end
 end)
+if statusCapsule.HookScript then
+	statusCapsule:HookScript("OnHide", function(self)
+		self._hovered = false
+		self._hovAlpha = 0
+		if self.hoverPill then
+			if ns._mmHostAnim and ns._mmHostAnim.Cancel then
+				ns._mmHostAnim.Cancel(self.hoverPill)
+			end
+			if self.hoverPill.SetAlpha then self.hoverPill:SetAlpha(0) end
+			if self.hoverPill.Hide then self.hoverPill:Hide() end
+		end
+	end)
+end
 app.ui.statusCapsule = statusCapsule
 
-local statusEconFs, statusVDiv, statusSyncFs, statusServerFs
 do
 local statusDot = statusCapsule:CreateTexture(nil, "ARTWORK")
 statusDot:SetSize(6, 6)
@@ -5234,8 +5268,9 @@ do
 		local trackW = math.max(8, (statusCapsule:GetWidth() or 176) - 28)
 		local fillW, offset
 		if self.indeterminate then
+			local animOff = ns.Theme and ((type(ns.Theme.AnimationsDisabled) == "function" and ns.Theme.AnimationsDisabled()) or ns.Theme._animationsDisabled == true)
 			fillW = math.max(8, math.floor(trackW * SHUTTLE_RATIO))
-			offset = (trackW - fillW) * (self.shuttlePos or 0)
+			offset = (trackW - fillW) * (animOff and 0.5 or (self.shuttlePos or 0))
 		else
 			fillW = math.max(2, math.floor(trackW * (self.fraction or 0) + 0.5))
 			offset = 0
@@ -5250,6 +5285,13 @@ do
 	-- ping-pong 0 -> 1 -> 0 with eased turnarounds, independent of incoming AH pages.
 	function app.stepScanShuttle(dt)
 		if not scanBar.indeterminate then return end
+		if ns.Theme and ((type(ns.Theme.AnimationsDisabled) == "function" and ns.Theme.AnimationsDisabled()) or ns.Theme._animationsDisabled == true) then
+			if scanBar.shuttlePos ~= 0.5 then
+				scanBar.shuttlePos = 0.5
+				scanBar:LayoutFill()
+			end
+			return
+		end
 		local phase = ((scanBar.shuttlePhase or 0) + (tonumber(dt) or 0) / SHUTTLE_SWEEP) % 2
 		scanBar.shuttlePhase = phase
 		local t = (phase <= 1) and phase or (2 - phase)
@@ -5324,6 +5366,14 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW, stal
 			and math.min(268, measureFs(subFs, subText, false)) or 0
 		local toolsLeft = toolsBtn.GetLeft and toolsBtn:GetLeft() or nil
 		local hdrLeft = hdr and hdr.GetLeft and hdr:GetLeft() or nil
+		local lInset, _, rInset = 0, 0, 0
+		if ns.Theme and ns.Theme.GetSkinInset then
+			lInset, _, rInset = ns.Theme.GetSkinInset()
+		end
+		local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1320
+		local hdrW = (hdr and hdr.GetWidth and tonumber(hdr:GetWidth())) or (pw - (lInset or 0) - (rInset or 0))
+		if hdrW <= 100 then hdrW = pw - (lInset or 0) - (rInset or 0) end
+		local narrowHdr = hdrW < 1260
 		local rawAvail
 		if type(toolsLeft) == "number" and type(hdrLeft) == "number" and (toolsLeft - hdrLeft) > 200 then
 			local capsuleRight = toolsLeft - 8
@@ -5337,15 +5387,9 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW, stal
 				if subLeft < hdrLeft then subLeft = hdrLeft + 316 end
 				safeLeft = math.max(safeLeft, subLeft + subW + 12)
 			end
+			safeLeft = math.max(safeLeft, hdrLeft + (narrowHdr and 292 or 588))
 			rawAvail = math.floor(capsuleRight - safeLeft)
 		else
-			local lInset, _, rInset = 0, 0, 0
-			if ns.Theme and ns.Theme.GetSkinInset then
-				lInset, _, rInset = ns.Theme.GetSkinInset()
-			end
-			local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1320
-			local hdrW = pw - (lInset or 0) - (rInset or 0)
-			local narrowHdr = hdrW < 1260
 			local hdrTbLeft = narrowHdr and 292 or 588
 			local tw = (toolbar.GetWidth and toolbar:GetWidth()) or 0
 			if tw <= 100 then
@@ -5410,20 +5454,29 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW, stal
 	local chosenReloadLabel = nil
 	if staleReload then
 		local fixedW = compactEcon and (STATUS_LEAD_W + STATUS_TAIL_W) or (STATUS_LEAD_W + w1 + STATUS_MID_W + STATUS_TAIL_W)
+		local fitW, lastCandTotal = nil, nil
 		for _, candidate in ipairs({
 			"Fresh snapshot ready \194\183 Click to refresh",
 			"Fresh snapshot \194\183 Click",
 			"Fresh snap \194\183 Click",
 		}) do
-			local cw = measureFs(statusReloadGrad.labelFs or statusSyncFs, candidate, false)
-			if statusReloadGrad.labelFs then statusReloadGrad.labelFs:SetText(candidate) cw = measureFs(statusReloadGrad.labelFs, candidate, false) end
+			local fs = statusReloadGrad.labelFs or statusSyncFs
+			if statusReloadGrad.labelFs and statusReloadGrad.labelFs.SetText then
+				statusReloadGrad.labelFs:SetText(candidate)
+			end
+			local cw = measureFs(fs, candidate, false)
 			local candTotal = math.ceil(fixedW + cw) + 8
 			chosenReloadLabel = candidate
+			lastCandTotal = candTotal
 			if candTotal <= cap then
-				w = math.max(w, candTotal)
+				fitW = candTotal
 				break
 			end
-			w = candTotal
+		end
+		if fitW then
+			w = math.max(w, fitW)
+		elseif lastCandTotal then
+			w = math.min(cap, math.max(w, lastCandTotal))
 		end
 	end
 	statusCapsule._reloadLabel = chosenReloadLabel
@@ -6558,6 +6611,7 @@ end
 			return
 		end
 		if key == "ESCAPE" then
+			self._escConsumed = true
 			if not isPopCombatLocked() and self.SetPropagateKeyboardInput then
 				self:SetPropagateKeyboardInput(false)
 			end
@@ -6744,7 +6798,7 @@ end
 	end)
 	app.ui.priceFmtBtn = priceFmtBtn
 	updatePriceFormatButton(priceFmtBtn)
-	sidebarOptionsHost:SetScript("OnShow", function(self)
+	sidebarOptionsHost:HookScript("OnShow", function(self)
 		updatePriceFormatButton(priceFmtBtn)
 		updateUiSkinButton(app.ui.uiSkinBtn)
 		if app.ui.tableStyleBtn then updateTableStyleButton(app.ui.tableStyleBtn) end
@@ -6760,6 +6814,7 @@ end
 		local rpLvl = (rightPane and rightPane.GetFrameLevel and rightPane:GetFrameLevel()) or 1
 		syncPopoverLayers(self, "DIALOG", math.max(POPOVER_LEVEL, rpLvl + 55))
 		if self.Raise then self:Raise() end
+		self._escConsumed = false
 		if self.RegisterEvent then self:RegisterEvent("PLAYER_REGEN_ENABLED") end
 		if not isPopCombatLocked() then
 			if self.EnableKeyboard then self:EnableKeyboard(true) end
@@ -7330,9 +7385,17 @@ end
 	end
 
 	sidebarOptionsHost:HookScript("OnHide", function(self)
+		if ns.Theme and ns.Theme.CloseDropDown then ns.Theme.CloseDropDown() end
 		if self.UnregisterEvent then self:UnregisterEvent("PLAYER_REGEN_ENABLED") end
-		if self.EnableKeyboard and not isPopCombatLocked() then
-			self:EnableKeyboard(false)
+		local resetProp = not self._escConsumed
+		self._escConsumed = false
+		if not isPopCombatLocked() then
+			if resetProp and self.SetPropagateKeyboardInput then
+				self:SetPropagateKeyboardInput(true)
+			end
+			if self.EnableKeyboard then
+				self:EnableKeyboard(false)
+			end
 		end
 		if self._catcher and self._catcher.Hide then
 			self._catcher:Hide()
@@ -7533,7 +7596,10 @@ do
 	end
 	app._paintSidebarCollapseChrome = paintSidebarCollapseChrome
 	paintSidebarCollapseChrome()
-	ns.Theme.RegisterWidget(rail, paintSidebarCollapseChrome)
+	ns.Theme.RegisterWidget({
+		IsVisible = function() return panel and panel.IsVisible and panel:IsVisible() or false end,
+		HookScript = function(_, ev, cb) if panel and panel.HookScript then panel:HookScript(ev, cb) end end,
+	}, paintSidebarCollapseChrome)
 
 	local function isOverFrame(f)
 		if not (f and f.IsShown and f:IsShown()) then return false end
@@ -7660,6 +7726,13 @@ do
 		app._sidebarFlyoutOpen = true
 		flyoutClosing = false
 		app._sidebarFlyoutClosing = false
+		app._sidebarFlyoutSuppressReopen = false
+		for _, nb in ipairs(app.ui.navOrder or {}) do
+			if nb and nb.EnableMouse then nb:EnableMouse(true) end
+		end
+		for _, w in ipairs({ collapseBtn, app.ui.walletCard, app.ui.searchWrap, app.ui.searchBox, app.ui.searchBox and app.ui.searchBox._mmClearBtn }) do
+			if w and w.EnableMouse then w:EnableMouse(true) end
+		end
 		if ns._mmHostAnim and ns._mmHostAnim.Cancel then
 			ns._mmHostAnim.Cancel(FLYOUT_ANIM_KEY)
 		end
@@ -7678,6 +7751,13 @@ do
 	local function finishFlyoutClose()
 		flyoutClosing = false
 		app._sidebarFlyoutClosing = false
+		app._sidebarFlyoutSuppressReopen = false
+		for _, nb in ipairs(app.ui.navOrder or {}) do
+			if nb and nb.EnableMouse then nb:EnableMouse(true) end
+		end
+		for _, w in ipairs({ collapseBtn, app.ui.walletCard, app.ui.searchWrap, app.ui.searchBox, app.ui.searchBox and app.ui.searchBox._mmClearBtn }) do
+			if w and w.EnableMouse then w:EnableMouse(true) end
+		end
 		flyoutProgress = 0
 		flyoutOpaqueBg:Hide()
 		flyoutShadow:Hide()
@@ -7709,13 +7789,16 @@ do
 		paintSidebarCollapseChrome()
 	end
 
-	function app.closeSidebarFlyout(animate)
+	function app.closeSidebarFlyout(animate, suppressReopen)
+		local wasOpen = flyoutOpen
+		if not wasOpen and not flyoutClosing and flyoutProgress <= 0.001 then
+			return false
+		end
 		flyoutGen = flyoutGen + 1
 		local gen = flyoutGen
 		if ns._mmHostAnim and ns._mmHostAnim.Cancel then
 			ns._mmHostAnim.Cancel(FLYOUT_ANIM_KEY)
 		end
-		local wasOpen = flyoutOpen
 		flyoutOpen = false
 		app._sidebarFlyoutOpen = false
 		if animate == true and wasOpen and app.isSidebarCollapsed() and not app._minimized and app.activeTab ~= "bags"
@@ -7723,6 +7806,13 @@ do
 			and ns._mmHostAnim and ns._mmHostAnim.Animate and flyoutProgress > 0.001 then
 			flyoutClosing = true
 			app._sidebarFlyoutClosing = true
+			app._sidebarFlyoutSuppressReopen = (suppressReopen == true)
+			for _, nb in ipairs(app.ui.navOrder or {}) do
+				if nb and nb.EnableMouse then nb:EnableMouse(false) end
+			end
+			for _, w in ipairs({ collapseBtn, app.ui.walletCard, app.ui.searchWrap, app.ui.searchBox, app.ui.searchBox and app.ui.searchBox._mmClearBtn }) do
+				if w and w.EnableMouse then w:EnableMouse(false) end
+			end
 			ns._mmHostAnim.Animate(FLYOUT_ANIM_KEY, math.max(0.04, FLYOUT_ANIM_OUT_DUR * flyoutProgress), flyoutProgress, 0, applyFlyoutSlideVisual, function()
 				if gen == flyoutGen and not flyoutOpen then
 					finishFlyoutClose()
@@ -7752,12 +7842,14 @@ do
 	end
 	app._scheduleSidebarFlyoutClose = scheduleFlyoutClose
 
-	local function onHoverEnter()
+	local function onHoverEnter(fromRail)
+		if flyoutClosing and (app._sidebarFlyoutSuppressReopen or not fromRail) then return end
 		if app.isSidebarCollapsed() then
 			app.openSidebarFlyout()
 		end
 	end
 	local function onHoverKeepAliveEnter()
+		if flyoutClosing and app._sidebarFlyoutSuppressReopen then return end
 		if app.isSidebarCollapsed() and (flyoutOpen or flyoutClosing) then
 			if flyoutClosing then
 				app.openSidebarFlyout()
@@ -7772,17 +7864,18 @@ do
 		end
 	end
 
-	local function hookHover(widget)
+	local function hookHover(widget, fromRail)
 		if not widget then return end
+		local enterFn = fromRail and function() onHoverEnter(true) end or onHoverEnter
 		if widget.HookScript then
-			widget:HookScript("OnEnter", onHoverEnter)
+			widget:HookScript("OnEnter", enterFn)
 			widget:HookScript("OnLeave", onHoverLeave)
 		elseif widget.SetScript then
 			local prevE = widget.GetScript and widget:GetScript("OnEnter")
 			local prevL = widget.GetScript and widget:GetScript("OnLeave")
 			widget:SetScript("OnEnter", function(...)
 				if prevE then prevE(...) end
-				onHoverEnter()
+				enterFn()
 			end)
 			widget:SetScript("OnLeave", function(...)
 				if prevL then prevL(...) end
@@ -7804,7 +7897,7 @@ do
 			if ns._mmHostAnim and ns._mmHostAnim.LiftTooltip then ns._mmHostAnim.LiftTooltip(_G.GameTooltip) end
 			_G.GameTooltip:Show()
 		end
-		onHoverEnter()
+		onHoverEnter(true)
 	end)
 	menuBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
@@ -7826,7 +7919,7 @@ do
 			if ns._mmHostAnim and ns._mmHostAnim.LiftTooltip then ns._mmHostAnim.LiftTooltip(_G.GameTooltip) end
 			_G.GameTooltip:Show()
 		end
-		onHoverEnter()
+		onHoverEnter(true)
 	end)
 	expandBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
@@ -7859,7 +7952,7 @@ do
 	end)
 
 	-- Bind hover OnEnter/OnLeave across rail, sidebar, nav buttons, searchBox, walletCard, scopeSeg (when parented to sidebar), trafficLights, and sidebarOptionsHost
-	hookHover(rail)
+	hookHover(rail, true)
 	hookHover(sidebar)
 	hookHover(app.ui.walletCard)
 	hookHover(app.ui.searchWrap)
@@ -8299,9 +8392,24 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 				tbl.updateHeaders()
 				if tabKey == "shopping_list" and app.refreshUnifiedShoppingDisplay then
 					app.refreshUnifiedShoppingDisplay()
-				else
-					app.refresh()
+					return
 				end
+				local fastSpec = (tabKey == "profit_spread" and { fallback = "expectedDailyProfit", stringCols = { name = true } })
+					or (tabKey == "writs" and { fallback = "pricePerRep", stringCols = { writName = true, reqItemName = true, zone = true, profSkillSort = true, mode = true } })
+					or (tabKey == "rep" and { fallback = "repSort", stringCols = { name = true, category = true } })
+					or (tabKey == "calc_rep" and { fallback = "pricePerRep", stringCols = { writName = true, reqItemName = true, zone = true, profSkillLabel = true, mode = true } })
+					or nil
+				if fastSpec and type(tbl._cachedRows) == "table" and ns.SortRows then
+					local curStamp = tostring(ns.GetPriceDataRevision and ns.GetPriceDataRevision() or 0)
+						.. ":" .. tostring(app.recipeStatsRevision or 0)
+						.. ":" .. tostring(app.ownershipRev or 0)
+					if tbl._cachedDataStamp == curStamp then
+						ns.SortRows(tbl._cachedRows, st.col, st.asc, fastSpec.fallback, fastSpec.stringCols)
+						tbl.setRows(tbl._cachedRows)
+						return
+					end
+				end
+				app.refresh()
 			end)
 		end
 		if col.hint then
@@ -8544,6 +8652,10 @@ local function createSortableTable(parent, topOffset, tabKey, columns, initRowFn
 
 	function tbl.setRows(rows)
 		rows = rows or {}
+		tbl._cachedRows = rows
+		tbl._cachedDataStamp = tostring(ns.GetPriceDataRevision and ns.GetPriceDataRevision() or 0)
+			.. ":" .. tostring(app.recipeStatsRevision or 0)
+			.. ":" .. tostring(app.ownershipRev or 0)
 		for idx, r in ipairs(rows) do r.rowIndex = idx end
 		if tbl.emptyFs then
 			tbl.emptyFs:SetShown(#rows == 0)
@@ -11211,8 +11323,6 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		wrap.currentRows = displayRows
 		wrap.summaryStr = summaryStr
 		titleFs:SetText("CART ORDERS & BREAKDOWN")
-		wrap.layoutSummaryRail()
-		wrap.updateSummaryRail()
 		if deferBind then
 			wrap.shoppingBindPending = true
 		else
@@ -11421,7 +11531,8 @@ do
 			shopPanel.layoutSummaryRail()
 			shopPanel.updateSummaryRail()
 		end
-		shopPanel.layoutColumns()
+		if shopPanel.layoutShopHeader then shopPanel.layoutShopHeader() end
+		if shopPanel.table and shopPanel.table.updateHeaders then shopPanel.table.updateHeaders() end
 		if C_Timer and C_Timer.After then
 			C_Timer.After(0, function()
 				if shopModal:IsShown() then
@@ -11429,9 +11540,9 @@ do
 					local ch = (shopModal.GetHeight and shopModal:GetHeight()) or 0
 					if cw < SHOP_MIN_W or ch < SHOP_MIN_H then
 						applyShopWindowGeometry()
+						shopPanel.layoutSummaryRail()
+						shopPanel.updateSummaryRail()
 					end
-					shopPanel.layoutSummaryRail()
-					shopPanel.updateSummaryRail()
 				end
 			end)
 		end
@@ -12853,7 +12964,10 @@ do
 	end
 
 	local cbRows = {}
-	for i = 1, CB_VISIBLE_ROWS do
+	cartBuyerModal.rows = cbRows
+	function ui.ensureRowsBuilt()
+		if #cbRows > 0 then return end
+		for i = 1, CB_VISIBLE_ROWS do
 		local row = CreateFrame("Button", nil, cbListFrame)
 		row:SetPoint("TOPLEFT", cbListFrame, "TOPLEFT", 0, -((i - 1) * CB_ROW_H))
 		row:SetPoint("TOPRIGHT", cbListFrame, "TOPRIGHT", 0, -((i - 1) * CB_ROW_H))
@@ -13011,8 +13125,8 @@ do
 			if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
 		end)
 		cbRows[i] = row
+		end
 	end
-	cartBuyerModal.rows = cbRows
 
 	-- 4. Slide-Out Right Pane: "BUYING FOR - CRAFT TREE" + Scrollable & Selectable "ALL CART DESTINATIONS"
 	local cbTreePane = CreateFrame("Frame", nil, cbWorkspace)
@@ -13021,6 +13135,25 @@ do
 	cbTreePane:Hide()
 	cartBuyerModal.treePane = cbTreePane
 
+	local cbTreeChainBox, cbDestList
+	local cbChainNodes, cbChainConns, cbDestRows = {}, {}, {}
+	cartBuyerModal.treeChainNodes = cbChainNodes
+	cartBuyerModal.treeDestRows = cbDestRows
+
+	function cartBuyerModal.GetDestScrollOffset() return cbDestScrollOffset end
+	function cartBuyerModal.SetDestScrollOffset(off)
+		local dests = (app.cartBuyer and app.cartBuyer.GetAllDestinations) and app.cartBuyer.GetAllDestinations() or {}
+		local maxOff = math.max(0, #dests - CB_VISIBLE_DESTS)
+		local nextOff = math.max(0, math.min(maxOff, math.floor(tonumber(off) or 0)))
+		if nextOff == cbDestScrollOffset then return cbDestScrollOffset end
+		cbDestScrollOffset = nextOff
+		if cartBuyerModal.Render then cartBuyerModal.Render() end
+		return cbDestScrollOffset
+	end
+
+	function ui.ensureDrawerBuilt()
+		if ui._drawerBuilt then return end
+		ui._drawerBuilt = true
 	ui.treeBgPlate = ns.Theme.NineApple(cbTreePane, "glass_r10",
 		{ 0.04, 0.09, 0.07, 0.90 },
 		{ 0.83, 0.64, 0.24, 0.32 },
@@ -13042,7 +13175,7 @@ do
 	ui.treeHeadFs:SetText("BUYING FOR - CRAFT TREE")
 
 	-- Framed section box for Selected AH Material -> Craft Chain
-	local cbTreeChainBox = CreateFrame("Frame", nil, cbTreePane)
+	cbTreeChainBox = CreateFrame("Frame", nil, cbTreePane)
 	cbTreeChainBox:SetPoint("TOPLEFT", cbTreePane, "TOPLEFT", 8, -32)
 	cbTreeChainBox:SetPoint("TOPRIGHT", cbTreePane, "TOPRIGHT", -8, -32)
 	cbTreeChainBox:SetHeight(196)
@@ -13059,8 +13192,6 @@ do
 	applySafeFont(ui.chainSubHdr, 9, "semibold")
 	ui.chainSubHdr:SetText("SELECTED AH MATERIAL -> CRAFT CHAIN")
 
-	local cbChainNodes = {}
-	local cbChainConns = {}
 	for i = 1, 6 do
 		local nd = CreateFrame("Frame", nil, cbTreeChainBox)
 		nd:SetHeight(36)
@@ -13128,7 +13259,7 @@ do
 	ui.destHeadFs:SetText("ALL CART DESTINATIONS")
 
 	-- Scrollable & Selectable All Cart Destinations list (NO "Crafting Order" source pills!)
-	local cbDestList = CreateFrame("Frame", nil, cbTreePane)
+	cbDestList = CreateFrame("Frame", nil, cbTreePane)
 	cbDestList:SetPoint("TOPLEFT", ui.destHeadFs, "BOTTOMLEFT", -2, -8)
 	cbDestList:SetPoint("BOTTOMRIGHT", cbTreePane, "BOTTOMRIGHT", -8, 8)
 	if cbDestList.EnableMouseWheel then cbDestList:EnableMouseWheel(true) end
@@ -13146,18 +13277,6 @@ do
 	end)
 	cartBuyerModal.destScrollTrack = ui.destScroll
 
-	function cartBuyerModal.GetDestScrollOffset() return cbDestScrollOffset end
-	function cartBuyerModal.SetDestScrollOffset(off)
-		local dests = (app.cartBuyer and app.cartBuyer.GetAllDestinations) and app.cartBuyer.GetAllDestinations() or {}
-		local maxOff = math.max(0, #dests - CB_VISIBLE_DESTS)
-		local nextOff = math.max(0, math.min(maxOff, math.floor(tonumber(off) or 0)))
-		if nextOff == cbDestScrollOffset then return cbDestScrollOffset end
-		cbDestScrollOffset = nextOff
-		if cartBuyerModal.Render then cartBuyerModal.Render() end
-		return cbDestScrollOffset
-	end
-
-	local cbDestRows = {}
 	for i = 1, CB_VISIBLE_DESTS do
 		local dr = CreateFrame("Button", nil, cbDestList)
 		dr:SetPoint("TOPLEFT", cbDestList, "TOPLEFT", 0, -((i - 1) * CB_DEST_H))
@@ -13216,7 +13335,7 @@ do
 		dr:Hide()
 		cbDestRows[i] = dr
 	end
-	cartBuyerModal.treeDestRows = cbDestRows
+	end
 
 	local function applyCartBuyerLayout()
 		if InCombatLockdown and InCombatLockdown() and ui.openProfBtn and ui.openProfBtn:IsShown() then
@@ -13228,6 +13347,7 @@ do
 		cbStripPane:ClearAllPoints()
 		cbStripPane:SetPoint("TOPLEFT", cbWorkspace, "TOPLEFT", 0, 0)
 		if cbExtended then
+			ui.ensureDrawerBuilt()
 			cbStripPane:SetPoint("BOTTOMLEFT", cbWorkspace, "BOTTOMLEFT", 0, 0)
 			cbStripPane:SetWidth(CB_STRIP_W)
 			cbTreePane:Show()
@@ -13499,6 +13619,7 @@ do
 	end
 
 	local function renderRightDrawer(stageKey, cur, ofState, ctx)
+		ui.ensureDrawerBuilt()
 		local pal, isCustom, skinKey, isLight = ctx.pal, ctx.isCustom, ctx.skinKey, ctx.isLight
 		local goldBorder, subtleBorder, cardFill, sepCol, accentGreen = ctx.goldBorder, ctx.subtleBorder, ctx.cardFill, ctx.sepCol, ctx.accentGreen
 		local hasFilter, activeDestKey = ctx.hasFilter, ctx.activeDestKey
@@ -13770,6 +13891,7 @@ do
 	end
 
 	local function renderStageRows(stageKey, activeIdx, visItems, visCap, ofState, ctx)
+		ui.ensureRowsBuilt()
 		local pal, isCustom, skinKey, isLight = ctx.pal, ctx.isCustom, ctx.skinKey, ctx.isLight
 		local goldBorder, subtleBorder, cardFill, accentGreen = ctx.goldBorder, ctx.subtleBorder, ctx.cardFill, ctx.accentGreen
 		local inAH = ctx.inAH
@@ -17001,6 +17123,38 @@ do
 	closeWhBtn:SetPoint("BOTTOMRIGHT", -2, 2)
 	closeWhBtn:SetScript("OnClick", function() wowheadModal:Hide() end)
 
+	wowheadModal:SetScript("OnKeyDown", function(self, key)
+		local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
+		if (issecretvalue and issecretvalue(key)) or type(key) ~= "string" then
+			if not inCombat and self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+			return
+		end
+		if key == "ESCAPE" then
+			self._escConsumed = true
+			if not inCombat and self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(false) end
+			self:Hide()
+		elseif not inCombat and self.SetPropagateKeyboardInput then
+			self:SetPropagateKeyboardInput(true)
+		end
+	end)
+	if wowheadModal.HookScript then
+		wowheadModal:HookScript("OnShow", function(self)
+			self._escConsumed = false
+			if not (_G.InCombatLockdown and _G.InCombatLockdown()) then
+				if self.EnableKeyboard then self:EnableKeyboard(true) end
+				if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+			end
+		end)
+		wowheadModal:HookScript("OnHide", function(self)
+			local resetProp = not self._escConsumed
+			self._escConsumed = false
+			if not (_G.InCombatLockdown and _G.InCombatLockdown()) then
+				if resetProp and self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+				if self.EnableKeyboard then self:EnableKeyboard(false) end
+			end
+		end)
+	end
+
 	function app.openWowheadPopup(ca, fallbackName, fallbackIcon)
 		if not ca or not ca.wowheadURL then return false end
 		wowheadModal.currentCA = ca
@@ -18386,6 +18540,7 @@ end
 
 	local function buildDashboardViewOpts()
 		local function getEconKey()
+			if type(ns.ResolveEconKey) == "function" then return ns.ResolveEconKey() end
 			local info = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()
 			return (info and info.effectiveKey) or (ns.DetectActiveEconomy and ns.DetectActiveEconomy()) or "Normal-Horde"
 		end
@@ -18757,7 +18912,6 @@ end)()
 			end
 			MerchantMasterDB.spreadQueue[queueKey] = isLongCD and 1 or (cur + step)
 		end
-		app.selectedSpreadItemID = row.itemID
 		app.refresh()
 	end
 
@@ -20829,7 +20983,7 @@ function app.buildArmoryContext(opts)
 	ctx.openRecipeTab = app.openArmoryRecipeTab
 	ctx.searchAH = function(...) return app.searchAH(...) end
 	ctx.createSortableTable = createSortableTable
-	ctx.isActive = function() return panel:IsShown() and app.activeTab == "armory" end
+	ctx.isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == "armory" end
 	return ctx
 end
 
@@ -21645,7 +21799,13 @@ function app.refreshQuickLook()
 	local provider = app.superListProvider
 	if not (provider and provider.RefreshQuickLook) then return end
 	local hud = provider.GetQuickLookFrame and provider.GetQuickLookFrame()
-	if hud and hud:IsShown() and hud.data and hud.data.kind == "recipe" and hud.openedTab ~= "recipes" then
+	if not hud then return end
+	if hud.IsVisible then
+		if not hud:IsVisible() then return end
+	elseif hud.IsShown and not hud:IsShown() then
+		return
+	end
+	if hud.data and hud.data.kind == "recipe" and hud.openedTab ~= "recipes" then
 		hud.row = resolveQuickLookRow("recipe", hud.row) or hud.row
 	end
 	return provider.RefreshQuickLook()
@@ -21986,7 +22146,7 @@ local superListContext = {
 	-- Main area insets (216+12+12), plus scroll viewport insets.
 	windowPadding = 268,
 	sidebarParent = app.ui.sidebarOptionsHost,
-	isActive = function() return panel:IsShown() and app.activeTab == "recipes" end,
+	isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == "recipes" end,
 	atAH = atAH,
 	isAppearanceHovered = function()
 		local hovered = isVisibleAndHovered
@@ -22677,7 +22837,7 @@ local superListContext = {
 	repPop._built = false
 	app.ui.repColSettingsPopover = repPop
 
-	local function disableRepPopEsc(clearPending)
+	local function disableRepPopEsc(clearPending, resetPropagate)
 		repPop:SetScript("OnKeyDown", nil)
 		if clearPending then repPop._pendingKeyDisable = false end
 		if InCombatLockdown and InCombatLockdown() then
@@ -22685,7 +22845,7 @@ local superListContext = {
 			if repPop.RegisterEvent then repPop:RegisterEvent("PLAYER_REGEN_ENABLED") end
 			return
 		end
-		if repPop.SetPropagateKeyboardInput then repPop:SetPropagateKeyboardInput(true) end
+		if resetPropagate ~= false and repPop.SetPropagateKeyboardInput then repPop:SetPropagateKeyboardInput(true) end
 		if repPop.EnableKeyboard then repPop:EnableKeyboard(false) end
 	end
 	local function isOverRepWidget(f)
@@ -22693,16 +22853,16 @@ local superListContext = {
 		if f.IsMouseOver and f:IsMouseOver() then return true end
 		return false
 	end
+	local enableRepPopEsc
 	repPop:SetScript("OnEvent", function(self, event)
 		if event == "PLAYER_REGEN_DISABLED" then
-			disableRepPopEsc(true)
+			disableRepPopEsc(true, true)
 		elseif event == "PLAYER_REGEN_ENABLED" then
 			if self._pendingKeyDisable or not self:IsShown() then
-				disableRepPopEsc(true)
+				disableRepPopEsc(true, true)
 				if not self:IsShown() then self:UnregisterEvent("PLAYER_REGEN_ENABLED") end
 			else
-				if self.EnableKeyboard then self:EnableKeyboard(true) end
-				if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(false) end
+				enableRepPopEsc()
 			end
 		elseif event == "GLOBAL_MOUSE_DOWN" then
 			if not isOverRepWidget(self) and not isOverRepWidget(repColSettingsBtn) then
@@ -22710,17 +22870,27 @@ local superListContext = {
 			end
 		end
 	end)
-	local function enableRepPopEsc()
+	enableRepPopEsc = function()
 		if repPop._pendingKeyDisable then repPop._pendingKeyDisable = false end
+		repPop._escConsumed = false
 		if InCombatLockdown and InCombatLockdown() then
 			if repPop.RegisterEvent then repPop:RegisterEvent("PLAYER_REGEN_ENABLED") end
 			return
 		end
 		if repPop.EnableKeyboard then repPop:EnableKeyboard(true) end
-		if repPop.SetPropagateKeyboardInput then repPop:SetPropagateKeyboardInput(false) end
+		if repPop.SetPropagateKeyboardInput then repPop:SetPropagateKeyboardInput(true) end
 		repPop:SetScript("OnKeyDown", function(self, key)
-			if not (issecretvalue and issecretvalue(key)) and key == "ESCAPE" then
+			local inCombat = (InCombatLockdown and InCombatLockdown()) and true or false
+			if (issecretvalue and issecretvalue(key)) or type(key) ~= "string" then
+				if not inCombat and self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(true) end
+				return
+			end
+			if key == "ESCAPE" then
+				self._escConsumed = true
+				if not inCombat and self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(false) end
 				app.toggleRepColumnSettings(false)
+			elseif not inCombat and self.SetPropagateKeyboardInput then
+				self:SetPropagateKeyboardInput(true)
 			end
 		end)
 	end
@@ -22732,7 +22902,9 @@ local superListContext = {
 	repPop:HookScript("OnHide", function(self)
 		self:UnregisterEvent("GLOBAL_MOUSE_DOWN")
 		self:UnregisterEvent("PLAYER_REGEN_DISABLED")
-		disableRepPopEsc(false)
+		local resetProp = not self._escConsumed
+		self._escConsumed = false
+		disableRepPopEsc(false, resetProp)
 		if not self._pendingKeyDisable then
 			self:UnregisterEvent("PLAYER_REGEN_ENABLED")
 		end
@@ -24012,6 +24184,18 @@ local function applyPanelLayout()
 		app.ui.headerInfo:SetShown(false)
 		app.ui.bagView:SetShown(false)
 		if app.closeSidebarFlyout then app.closeSidebarFlyout() end
+	for _, nb in ipairs(app.ui.navOrder or {}) do
+		if nb and nb.skinActive then
+			if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(nb.skinActive) end
+			if nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(1.0) end
+		end
+	end
+	if app.ui and app.ui.statusCapsule and app.ui.statusCapsule.hoverPill then
+		if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(app.ui.statusCapsule.hoverPill) end
+		app.ui.statusCapsule._hovAlpha = 0
+		if app.ui.statusCapsule.hoverPill.SetAlpha then app.ui.statusCapsule.hoverPill:SetAlpha(0) end
+		if app.ui.statusCapsule.hoverPill.Hide then app.ui.statusCapsule.hoverPill:Hide() end
+	end
 		app.ui.sidebar:SetShown(false)
 		if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:SetShown(false) end
 		if app.ui.rightPane then app.ui.rightPane:SetShown(false) end
@@ -24093,6 +24277,18 @@ local function applyPanelLayout()
 	if winChrome and winChrome.outerGlass then winChrome.outerGlass:SetAlpha(t == "bags" and 1 or 0) end
 	if t == "bags" then
 		if app.closeSidebarFlyout then app.closeSidebarFlyout() end
+	for _, nb in ipairs(app.ui.navOrder or {}) do
+		if nb and nb.skinActive then
+			if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(nb.skinActive) end
+			if nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(1.0) end
+		end
+	end
+	if app.ui and app.ui.statusCapsule and app.ui.statusCapsule.hoverPill then
+		if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(app.ui.statusCapsule.hoverPill) end
+		app.ui.statusCapsule._hovAlpha = 0
+		if app.ui.statusCapsule.hoverPill.SetAlpha then app.ui.statusCapsule.hoverPill:SetAlpha(0) end
+		if app.ui.statusCapsule.hoverPill.Hide then app.ui.statusCapsule.hoverPill:Hide() end
+	end
 		app.ui.sidebar:SetShown(false)
 		if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:SetShown(false) end
 	else
@@ -24542,6 +24738,18 @@ function app.setMinimized(minState, skipRefresh)
 		for _, nb in ipairs(app.ui.navOrder or {}) do nb:Hide() end
 		if app.ui.walletCard then app.ui.walletCard:Hide() end
 		if app.closeSidebarFlyout then app.closeSidebarFlyout() end
+	for _, nb in ipairs(app.ui.navOrder or {}) do
+		if nb and nb.skinActive then
+			if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(nb.skinActive) end
+			if nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(1.0) end
+		end
+	end
+	if app.ui and app.ui.statusCapsule and app.ui.statusCapsule.hoverPill then
+		if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(app.ui.statusCapsule.hoverPill) end
+		app.ui.statusCapsule._hovAlpha = 0
+		if app.ui.statusCapsule.hoverPill.SetAlpha then app.ui.statusCapsule.hoverPill:SetAlpha(0) end
+		if app.ui.statusCapsule.hoverPill.Hide then app.ui.statusCapsule.hoverPill:Hide() end
+	end
 		if app.ui.sidebar then app.ui.sidebar:Hide() end
 		if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:Hide() end
 		if app.ui.rightPane then app.ui.rightPane:Hide() end
@@ -25000,12 +25208,31 @@ end
 				if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(0, 0) end
 			end
 			if on and active and nb.skinActive and nb.skinActive.SetAlpha then
-				nb.skinActive:SetAlpha(0.35)
-				ns._mmHostAnim.Animate(nb.skinActive, 0.095, 0.35, 1.0, function(a)
-					if nb.skinActive and nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(a) end
-				end)
+				local animOff = ns.Theme and ((type(ns.Theme.AnimationsDisabled) == "function" and ns.Theme.AnimationsDisabled()) or ns.Theme._animationsDisabled == true)
+				if animOff then
+					if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(nb.skinActive) end
+					nb.skinActive:SetAlpha(1.0)
+				else
+					nb.skinActive:SetAlpha(0.35)
+					ns._mmHostAnim.Animate(nb.skinActive, 0.095, 0.35, 1.0, function(a)
+						if nb.skinActive and nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(a) end
+					end)
+				end
+			elseif nb.skinActive and ns._mmHostAnim and ns._mmHostAnim.Cancel then
+				ns._mmHostAnim.Cancel(nb.skinActive)
 			end
 		end
+	end
+
+	if sidebar and sidebar.HookScript then
+		sidebar:HookScript("OnHide", function()
+			for _, nb in ipairs(app.ui.navOrder or {}) do
+				if nb and nb.skinActive then
+					if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(nb.skinActive) end
+					if nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(1.0) end
+				end
+			end
+		end)
 	end
 
 	function app.refreshSkinLayout(force)
@@ -25550,7 +25777,10 @@ end
 		if app.syncSkinTiledCoords then app.syncSkinTiledCoords() end
 		if not compact and app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(0) end
 	end
-	T.RegisterWidget(controls, function() if app.refreshSkinLayout then app.refreshSkinLayout(true) end end)
+	T.RegisterWidget({
+		IsVisible = function() return panel and panel.IsVisible and panel:IsVisible() or false end,
+		HookScript = function(_, ev, cb) if panel and panel.HookScript then panel:HookScript(ev, cb) end end,
+	}, function() if app.refreshSkinLayout then app.refreshSkinLayout(true) end end)
 	panel:HookScript("OnSizeChanged", function()
 		if panel._mmSuppressResizeLayout then return end
 		local on = T.IsCustomSkin and T.IsCustomSkin() or false
@@ -25704,7 +25934,7 @@ function app.setTab(tab)
 	end
 	app.activeTab = tab
 	if app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen() and app.closeSidebarFlyout then
-		app.closeSidebarFlyout(tab ~= "bags")
+		app.closeSidebarFlyout(tab ~= "bags", true)
 	end
 	if type(tab) == "string" and tab:sub(1, 5) == "prof_" then
 		app._profPreviewCleared = false
@@ -27790,7 +28020,7 @@ panel:HookScript("OnShow", function()
 		end
 	end
 	if app.refreshSkinLayout then app.refreshSkinLayout() end
-	if app.scanPlayerCooldowns then app.scanPlayerCooldowns() end
+	if not app._minimized and app.scanPlayerCooldowns then app.scanPlayerCooldowns() end
 	app.refresh()
 	if app.layoutWindow then app.layoutWindow() end
 	if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
@@ -27846,6 +28076,18 @@ panel:HookScript("OnHide", function()
 	if ns.SuperList and ns.SuperList.CloseQuickLook then ns.SuperList.CloseQuickLook() end
 	if app._closeSubViewModals then app._closeSubViewModals() end
 	if app.closeSidebarFlyout then app.closeSidebarFlyout() end
+	for _, nb in ipairs(app.ui.navOrder or {}) do
+		if nb and nb.skinActive then
+			if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(nb.skinActive) end
+			if nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(1.0) end
+		end
+	end
+	if app.ui and app.ui.statusCapsule and app.ui.statusCapsule.hoverPill then
+		if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(app.ui.statusCapsule.hoverPill) end
+		app.ui.statusCapsule._hovAlpha = 0
+		if app.ui.statusCapsule.hoverPill.SetAlpha then app.ui.statusCapsule.hoverPill:SetAlpha(0) end
+		if app.ui.statusCapsule.hoverPill.Hide then app.ui.statusCapsule.hoverPill:Hide() end
+	end
 	app.openedByAH = false
 	app.cancelMarketScan(false)
 	if app.tellHowToUndo and isAutoOpenAtAHDisabled() then
@@ -28491,6 +28733,39 @@ app.scheduleRefresh = scheduleRefresh
 
 if ns.RegisterPriceChangeListener then
 	ns.RegisterPriceChangeListener(function(reason, itemIDs)
+		if reason == "items" then
+			app._shoppingSyncSig = nil
+			app.recipeStatsRevision = (app.recipeStatsRevision or 0) + 1
+			if app.armoryProvider and app.armoryProvider.Invalidate and isArmoryInvalidationReason(reason, itemIDs) then
+				app.armoryProvider.Invalidate(reason, itemIDs)
+			end
+			if ns.DisenchantHelper and ns.DisenchantHelper.Invalidate then
+				ns.DisenchantHelper.Invalidate(reason, itemIDs, true)
+			end
+			if (app._inRefresh or 0) == 0 then
+				if panel and panel:IsShown() then
+					if app.activeTab == "armory" and isArmoryInvalidationReason(reason, itemIDs) then
+						scheduleRefresh("items")
+					elseif app.activeTab == "stock_portfolio" then
+						if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
+							app.stockPortfolioProvider.Invalidate(reason, itemIDs)
+						end
+						scheduleRefresh("items")
+					elseif app.activeTab == "deep_analysis" and ns.DeepAnalysis and app.ui and app.ui.deepAnalysisView
+						and ((app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView:IsVisible()) or (not app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView.IsShown and app.ui.deepAnalysisView:IsShown())) then
+						local curID = app._deepAnalysisTarget and app._deepAnalysisTarget.itemID
+						if curID and type(itemIDs) == "table" and itemIDs[curID] then
+							if ns.DeepAnalysis.Invalidate then ns.DeepAnalysis.Invalidate() end
+							if ns.DeepAnalysis.Refresh then ns.DeepAnalysis.Refresh() end
+						end
+					end
+				end
+				if app.refreshQuickLook then
+					app.refreshQuickLook()
+				end
+			end
+			return
+		end
 		app.uiPriceBank = nil
 		app._shoppingSyncSig = nil
 		app.recipeStatsRevision = (app.recipeStatsRevision or 0) + 1
@@ -28535,7 +28810,9 @@ if ns.RegisterPriceChangeListener then
 					or (app.activeTab == "armory" and isArmoryInvalidationReason(reason, itemIDs)) then
 					scheduleRefresh("prices")
 				end
-				if app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
+				if app.activeTab == "deep_analysis" and app.ui and app.ui.deepAnalysisView
+					and ((app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView:IsVisible()) or (not app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView.IsShown and app.ui.deepAnalysisView:IsShown()))
+					and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
 					ns.DeepAnalysis.Refresh()
 				elseif app.activeTab == "realm_market" and app.ui.realmMarketView and app.ui.realmMarketView.Refresh then
 					app.ui.realmMarketView:Refresh(true)
@@ -28795,8 +29072,9 @@ local function flushBagResync(forceAll, opts)
 		end
 		return nil
 	end
+	local flushedDeferred = false
 	if ns.Analytics and ns.Analytics.Capture and ns.Analytics.Capture.FlushDeferredBagScan then
-		ns.Analytics.Capture.FlushDeferredBagScan()
+		flushedDeferred = (ns.Analytics.Capture.FlushDeferredBagScan() == true)
 	end
 	app.bagsDirty = true
 	app.bagCountsDirty = true
@@ -28830,8 +29108,17 @@ local function flushBagResync(forceAll, opts)
 		local changedBag = { names = changedNames, ids = changedIDs }
 		if app.char then app.char.bags = counts end
 		app._lastBagCountsByID = copyCountsTable(newByID or {})
-		if ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
-			pcall(ns.Analytics.Inventory.ScanCurrentChar, { skipGear = true })
+		if not flushedDeferred and ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
+			local inv = ns.Analytics.Inventory
+			local store = ns.Analytics.Store
+			local curChar = store and store.CurrentCharAndEcon and store.CurrentCharAndEcon() or nil
+			local root = (store and store.db) or _G.MerchantMasterLedgerDB
+			local storedBags = curChar and type(root) == "table" and type(root.inventory) == "table"
+				and type(root.inventory[curChar]) == "table" and root.inventory[curChar].bags or nil
+			local alreadySynced = (not forceAll) and type(storedBags) == "table" and type(newByID) == "table" and sameCounts(storedBags, newByID)
+			if not alreadySynced then
+				pcall(inv.ScanCurrentChar, { skipGear = true })
+			end
 		end
 		app.invalidateRecipeStats("ownership", changedBag)
 		if ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
@@ -29421,7 +29708,8 @@ local function commitDELootSession()
 		end
 		if ns.DeepAnalysis then
 			if ns.DeepAnalysis.Invalidate then pcall(ns.DeepAnalysis.Invalidate) end
-			if ns.DeepAnalysis.Refresh and app.ui and app.ui.deepAnalysisView and app.ui.deepAnalysisView:IsShown() then
+			if ns.DeepAnalysis.Refresh and app.ui and app.ui.deepAnalysisView
+				and ((app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView:IsVisible()) or (not app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView.IsShown and app.ui.deepAnalysisView:IsShown())) then
 				pcall(ns.DeepAnalysis.Refresh)
 			end
 		end
@@ -30182,11 +30470,11 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ns.MarketScan.PackHistoryForSave(MerchantMasterDB)
 		end
 	elseif event == "SPELL_UPDATE_COOLDOWN" then
-		if panel:IsShown() and app.scanPlayerCooldowns then
+		if not app._minimized and panel:IsShown() and app.scanPlayerCooldowns then
 			app._cdScanSeq = (app._cdScanSeq or 0) + 1
 			local seq = app._cdScanSeq
 			C_Timer.After(0.25, function()
-				if app._cdScanSeq == seq and panel:IsShown() then
+				if app._cdScanSeq == seq and not app._minimized and panel:IsShown() then
 					app.scanPlayerCooldowns()
 				end
 			end)
@@ -30760,7 +31048,7 @@ local function registerCrafterProvider(provider, cfg)
 	local ctx = {}
 	for k, v in pairs(superListContext) do ctx[k] = v end
 	ctx.findLabel = findLabel
-	ctx.isActive = function() return panel:IsShown() and app.activeTab == cfg.tabKey end
+	ctx.isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == cfg.tabKey end
 	ctx.getSort = function() return app.sortState[cfg.tabKey] end
 	ctx[cfg.resetFn] = function() return app[cfg.resetFn]() end
 	ctx[cfg.queueFn] = function(entries, opts) return app[cfg.queueFn](entries, opts) end
@@ -30958,7 +31246,7 @@ _G.MerchantMasterAPI = {
 		local aiCtx = {}
 		for k, v in pairs(superListContext) do aiCtx[k] = v end
 		aiCtx.findLabel = findLabel
-		aiCtx.isActive = function() return panel:IsShown() and app.activeTab == "all_items" end
+		aiCtx.isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == "all_items" end
 		aiCtx.getSort = function() return app.sortState.all_items end
 		aiCtx.resetAllItemsFilters = function() return app.resetAllItemsFilters() end
 		aiCtx.getItemShoppingQty = function(rowOrID) return app.getItemShoppingQty and app.getItemShoppingQty(rowOrID) or 0 end
@@ -31006,7 +31294,7 @@ _G.MerchantMasterAPI = {
 		local wlCtx = {}
 		for k, v in pairs(superListContext) do wlCtx[k] = v end
 		wlCtx.findLabel = findLabel
-		wlCtx.isActive = function() return panel:IsShown() and app.activeTab == "watchlist" end
+		wlCtx.isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == "watchlist" end
 		wlCtx.getSort = function() return app.sortState.watchlist end
 		wlCtx.resetWatchlistFilters = function() return app.resetWatchlistFilters() end
 		wlCtx.getItemShoppingQty = function(rowOrID) return app.getItemShoppingQty and app.getItemShoppingQty(rowOrID) or 0 end
@@ -31054,7 +31342,7 @@ _G.MerchantMasterAPI = {
 		local spCtx = {}
 		for k, v in pairs(superListContext) do spCtx[k] = v end
 		spCtx.findLabel = findLabel
-		spCtx.isActive = function() return panel:IsShown() and app.activeTab == "stock_portfolio" end
+		spCtx.isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == "stock_portfolio" end
 		spCtx.clearHostSearch = function()
 			if app.ui and app.ui.searchBox then
 				app.ui.searchBox._lastSearchText = ""
@@ -31099,7 +31387,7 @@ _G.MerchantMasterAPI = {
 		if app.armoryProvider then return app.armoryProvider == provider end
 		local armoryCtx = {}
 		for k, v in pairs(superListContext) do armoryCtx[k] = v end
-		armoryCtx.isActive = function() return panel:IsShown() and app.activeTab == "armory" end
+		armoryCtx.isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == "armory" end
 		armoryCtx.startArmoryScan = function()
 			if ns.MarketScan and ns.MarketScan.StartArmoryEquipmentScan then
 				return ns.MarketScan.StartArmoryEquipmentScan()

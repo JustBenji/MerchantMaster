@@ -1521,6 +1521,61 @@ do
 	app.setMinimized(false)
 end
 
+-- Cycle 3 #15: Throttle AH scan-page telemetry bursts & avoid 1:1 full ApplyTheme() per AH scan page
+do
+	local st = MB.Ensure(panel, app)
+	app.setMinimizedStyle("strip")
+	app.setMinimized(true)
+
+	local origGetTime = _G.GetTime
+	local mockT = 5000.0
+	_G.GetTime = function() return mockT end
+
+	local origGetState = ns.MarketScan and ns.MarketScan.GetState
+	local origCollectTel = MB.CollectTelemetry
+	local origApplyTheme = MB.ApplyTheme
+	local telCalls, themeCalls = 0, 0
+	if ns.MarketScan then
+		ns.MarketScan.GetState = function() return { active = true, scanned = 10, total = 50 } end
+	end
+	MB.CollectTelemetry = function(...)
+		telCalls = telCalls + 1
+		return origCollectTel(...)
+	end
+	MB.ApplyTheme = function(...)
+		themeCalls = themeCalls + 1
+		return origApplyTheme(...)
+	end
+
+	-- First page starts scanning (not yet scanning -> runs full telemetry once, targeted chrome sync without full ApplyTheme)
+	MB.Refresh()
+	local telAfterStart = telCalls
+	local themeAfterStart = themeCalls
+	-- Simulate 8 rapid AH scan page callbacks within 0.08s
+	for i = 1, 8 do
+		mockT = mockT + 0.01
+		MB.Refresh()
+	end
+	check(telCalls == telAfterStart,
+		string.format("#15: 8 rapid AH scan page refreshes throttle CollectTelemetry (expected %d, got %d)", telAfterStart, telCalls))
+	check(themeCalls == themeAfterStart and themeAfterStart == 0,
+		string.format("#15: AH scan page refreshes perform 0 full ApplyTheme() restyles (got %d)", themeCalls))
+	check(st.strip.ahBox.fs:GetText() == "Scanning",
+		"#15: Throttled scan-page refresh keeps strip ahBox label synced to 'Scanning'")
+
+	-- Standalone RefreshAHStatus updates AH status without running CollectTelemetry or full ApplyTheme
+	local beforeAhTel, beforeAhTheme = telCalls, themeCalls
+	MB.RefreshAHStatus()
+	check(telCalls == beforeAhTel and themeCalls == beforeAhTheme,
+		"#15: RefreshAHStatus updates AH status with 0 CollectTelemetry and 0 full ApplyTheme calls")
+
+	if ns.MarketScan then ns.MarketScan.GetState = origGetState end
+	MB.CollectTelemetry = origCollectTel
+	MB.ApplyTheme = origApplyTheme
+	_G.GetTime = origGetTime
+	app.setMinimized(false)
+end
+
 ns.VENDOR_REAGENTS = origVendorReagents
 ns.RECIPES_BY_OUTPUT = origRecipesByOutput
 if ns.DashboardBrief then

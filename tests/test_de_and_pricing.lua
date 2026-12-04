@@ -1348,6 +1348,215 @@ do
 	ns.InvalidateVendorDiscountCache()
 end
 
+-- 16. Cycle 3 Regressions: #5 stackable unit deposit in BuildProfitSpreadRows,
+--     #11 InvalidatePriceCache(nil) global-ids bug & BuildProfitSpreadRows cross-refresh memo,
+--     #12 liveVendorSell LRU cap & ClearEquipmentPricingCaches pruning.
+do
+	-- 16a. #11 InvalidatePriceCache must pass nil (not undeclared global _G.ids) to InvalidateTooltipEconCache
+	local origInvTooltip = ns.InvalidateTooltipEconCache
+	local origClearDE = ns.ClearDECache
+	local capturedTooltipArg = "NOT_CALLED"
+	local clearDEHits = 0
+	ns.InvalidateTooltipEconCache = function(arg)
+		capturedTooltipArg = arg
+		return origInvTooltip(arg)
+	end
+	ns.ClearDECache = function()
+		clearDEHits = clearDEHits + 1
+		if origClearDE then origClearDE() end
+	end
+	local origGlobalIds = _G.ids
+	_G.ids = { [999999] = true } -- non-DE item; if InvalidatePriceCache passed _G.ids, capturedTooltipArg would be _G.ids
+	ns.InvalidatePriceCache()
+	_G.ids = origGlobalIds
+	ns.InvalidateTooltipEconCache = origInvTooltip
+	ns.ClearDECache = origClearDE
+	check(capturedTooltipArg == nil and clearDEHits >= 1,
+		"16a (#11): InvalidatePriceCache passes nil to InvalidateTooltipEconCache even when _G.ids is set (arg="
+		.. tostring(capturedTooltipArg) .. ", ClearDECache calls=" .. tostring(clearDEHits) .. ")")
+
+	-- 16b. #5 GetAHUnitDeposit edge cases (nil/0/>=1/maxStack) & BuildProfitSpreadRows stackable consumables/ammo
+	local origGetInfo = _G.GetItemInfo
+	local origCGetInfo = _G.C_Item and _G.C_Item.GetItemInfo
+	local origGetMkt = ns.GetItemMarketPrice
+	local origGetNumListed = ns.GetNumListed
+	local origGetDailySold = ns.GetDailySold
+	local origGetReagentCost = ns.GetReagentUnitCost
+	local origSnapQuery = ns.QueryLocalSnapshot
+	local origLiveSell = MerchantMasterDB.liveVendorSell
+	MerchantMasterDB.liveVendorSell = {}
+
+	local mockItemInfo = {
+		-- Crafted Heavy Shot (8068): stackable ammo (maxStack=200, vendor=0c, numMade=200)
+		[8068] = { "Crafted Heavy Shot", nil, 1, 15, 0, "Projectile", "Bullet", 200, "", 132382, 0, 6, 3, 0 },
+		-- Minor Healing Potion (118): stackable consumable (maxStack=20, vendor=5c, numMade=1)
+		[118]  = { "Minor Healing Potion", nil, 1, 5, 1, "Consumable", "Potion", 20, "", 134829, 5, 0, 1, 0 },
+		-- Non-stackable low-vendor BoE craft (maxStack=1, vendor=50c, numMade=1) -> keeps full 100c floor
+		[2844] = { "Copper Mace", nil, 1, 10, 5, "Weapon", "One-Handed Maces", 1, "INVTYPE_WEAPON", 133476, 50, 2, 4, 0 },
+	}
+	local function stubItemInfo(id)
+		local row = mockItemInfo[id]
+		if row then return unpack(row, 1, 14) end
+		return origCGetInfo and origCGetInfo(id) or (origGetInfo and origGetInfo(id))
+	end
+	_G.GetItemInfo = stubItemInfo
+	if _G.C_Item then _G.C_Item.GetItemInfo = stubItemInfo end
+
+	ns.ResetEval()
+	ns.InvalidatePriceCache()
+	ns.BeginEval()
+	local dShotNil = ns.GetAHUnitDeposit(8068, 1, nil)
+	local dShotZero = ns.GetAHUnitDeposit(8068, 1, 0)
+	local dShot200 = ns.GetAHUnitDeposit(8068, 1, 200)
+	local dPotNil = ns.GetAHUnitDeposit(118, 1, nil)
+	local dPotOne = ns.GetAHUnitDeposit(118, 1, 1)
+	local dMaceOne = ns.GetAHUnitDeposit(2844, 1, 1)
+	local dMaceZero = ns.GetAHUnitDeposit(2844, 1, 0)
+	ns.EndEval()
+	check(math.abs(dShotNil - 0.5) < 0.01 and math.abs(dShotZero - 0.5) < 0.01 and math.abs(dShot200 - 0.5) < 0.01,
+		"16b (#5): GetAHUnitDeposit handles nil/0/200 craftYield for maxStack=200 ammo (0.5c/unit)")
+	check(math.abs(dPotNil - 5.0) < 0.01 and math.abs(dPotOne - 5.0) < 0.01,
+		"16b (#5): GetAHUnitDeposit returns 5.0c/unit for maxStack=20 Minor Healing Potion")
+	check(math.abs(dMaceOne - 100.0) < 0.01 and math.abs(dMaceZero - 100.0) < 0.01,
+		"16b (#5): GetAHUnitDeposit keeps 100c floor for maxStack=1 non-stackable equipment")
+
+	-- Now verify BuildProfitSpreadRows computes accurate per-unit deposit & profitability for Heavy Shot & Minor Healing Potion
+	ns.QueryLocalSnapshot = function() return nil, nil end
+	ns.GetNumListed = function(id)
+		if id == 8068 or id == 118 or id == 2844 then return 5 end
+		return nil
+	end
+	ns.GetDailySold = function(id)
+		if id == 8068 then return 400 end
+		if id == 118 then return 25 end
+		if id == 2844 then return 2 end
+		return nil
+	end
+	ns.GetItemMarketPrice = function(id)
+		if id == 8068 then return 15, "Live AH" end       -- netReal = 14c; craftCost = 5c; dep = 0.5c -> realized = 9c (old 100c dep gave -56c!)
+		if id == 118 then return 50, "Live AH" end        -- netReal = 48c; craftCost = 25c; dep = 5c -> realized = 20c (old 100c dep gave -42c!)
+		if id == 2844 then return 180, "Live AH" end      -- netReal = 171c; craftCost = 120c; dep = 100c (failProb 0.65 -> 65c) -> realized = -14c (excluded!)
+		return origGetMkt(id)
+	end
+	ns.GetReagentUnitCost = function(id)
+		if id == 4364 then return 500, "Live AH", false end -- Coarse Blasting Powder (1x) + Copper Bar (1x) = 1000c / 200 = 5c per Heavy Shot
+		if id == 2840 then return 500, "Live AH", false end
+		if id == 2447 then return 10, "Live AH", false end  -- Peacebloom (10) + Silverleaf (10) + Empty Vial (5) = 25c per Minor Healing Potion
+		if id == 765 then return 10, "Live AH", false end
+		if id == 3371 then return 5, "Vendor", true end
+		if id == 2678 then return 100, "Live AH", false end
+		return 100000, "Live AH", false
+	end
+	ns.InvalidatePriceCache()
+
+	local shotRows = ns.BuildProfitSpreadRows({
+		search = "Heavy Shot",
+		profFilter = "engineering",
+		subCraftMode = "buy_only",
+		applyAHCut = true,
+	})
+	local shotRow
+	for _, r in ipairs(shotRows) do
+		if r.itemID == 8068 then shotRow = r; break end
+	end
+	check(shotRow ~= nil and shotRow.numMade == 200 and shotRow.craftCost == 5 and shotRow.realizedProfit == 9,
+		"16b (#5): BuildProfitSpreadRows keeps Crafted Heavy Shot (numMade=200) profitable with 0.5c/unit deposit (realized=" .. tostring(shotRow and shotRow.realizedProfit) .. ")")
+
+	local potRows = ns.BuildProfitSpreadRows({
+		search = "Minor Healing Potion",
+		profFilter = "alchemy",
+		subCraftMode = "buy_only",
+		applyAHCut = true,
+	})
+	local potRow
+	for _, r in ipairs(potRows) do
+		if r.itemID == 118 then potRow = r; break end
+	end
+	check(potRow ~= nil and potRow.craftCost == 25 and potRow.realizedProfit == 20,
+		"16b (#5): BuildProfitSpreadRows keeps Minor Healing Potion (maxStack=20) profitable with 5c/unit deposit (realized=" .. tostring(potRow and potRow.realizedProfit) .. ")")
+
+	-- 16c. #11 BuildProfitSpreadRows cross-refresh memo persists across EndEval(), isolates mutations, invalidates on epochs
+	local h0, m0 = ns.GetProfitSpreadMemoStats()
+	local memoOpts = { search = "Minor Healing Potion", profFilter = "alchemy", subCraftMode = "buy_only", applyAHCut = true }
+	local rHit1, sHit1 = ns.BuildProfitSpreadRows(memoOpts)
+	local h1, m1 = ns.GetProfitSpreadMemoStats()
+	check(h1 == h0 + 1 and m1 == m0 and #rHit1 == #potRows and rHit1[1] and rHit1[1].realizedProfit == 20,
+		"16c (#11): BuildProfitSpreadRows hits cross-refresh memo across EndEval() (hits " .. tostring(h0) .. "->" .. tostring(h1) .. ")")
+	-- Mutating caller rows must not poison cached copy
+	rHit1[1].adviceBadge = "MUTATED_BY_CALLER"
+	rHit1[1].realizedProfit = -999999
+	local rHit2 = ns.BuildProfitSpreadRows(memoOpts)
+	check(rHit2[1] and rHit2[1].adviceBadge == nil and rHit2[1].realizedProfit == 20,
+		"16c (#11): BuildProfitSpreadRows memo clones rows so caller mutations cannot corrupt cached copy")
+	-- Price / recipe / rep epoch invalidations force recompute
+	ns.InvalidateRecipeStateCache()
+	local _ = ns.BuildProfitSpreadRows(memoOpts)
+	local h2, m2 = ns.GetProfitSpreadMemoStats()
+	check(m2 == m1 + 1, "16c (#11): InvalidateRecipeStateCache invalidates BuildProfitSpreadRows memo")
+	ns.InvalidateReputationCache()
+	local _ = ns.BuildProfitSpreadRows(memoOpts)
+	local h3, m3 = ns.GetProfitSpreadMemoStats()
+	check(m3 == m2 + 1, "16c (#11): InvalidateReputationCache invalidates BuildProfitSpreadRows memo")
+	ns.InvalidatePriceCache()
+	local _ = ns.BuildProfitSpreadRows(memoOpts)
+	local h4, m4 = ns.GetProfitSpreadMemoStats()
+	check(m4 == m3 + 1, "16c (#11): InvalidatePriceCache invalidates BuildProfitSpreadRows memo")
+
+	-- 16d. #12 liveVendorSell LRU cap (<= 4096) & ClearEquipmentPricingCaches equipment pruning
+	MerchantMasterDB.liveVendorSell = {}
+	local origCItemInstant = _G.C_Item and _G.C_Item.GetItemInfoInstant
+	local origGlobalInstant = _G.GetItemInfoInstant
+	local function synthEquipInfo(id)
+		if type(id) == "number" and id >= 910001 and id <= 914300 then
+			return "Synth Blade " .. tostring(id), nil, 2, 40, 35, "Weapon", "Swords", 1, "INVTYPE_WEAPON", 135274, 1500, 2, 7, 2
+		end
+		return stubItemInfo(id)
+	end
+	local function synthEquipInstant(id)
+		if type(id) == "number" and id >= 910001 and id <= 914300 then
+			return id, "Weapon", "Swords", "INVTYPE_WEAPON", 135274, 2, 7
+		end
+		return origCItemInstant and origCItemInstant(id) or (origGlobalInstant and origGlobalInstant(id))
+	end
+	_G.GetItemInfo = synthEquipInfo
+	_G.GetItemInfoInstant = synthEquipInstant
+	if _G.C_Item then
+		_G.C_Item.GetItemInfo = synthEquipInfo
+		_G.C_Item.GetItemInfoInstant = synthEquipInstant
+	end
+	-- Keep one core catalog consumable in liveVendorSell + flood 4,300 non-catalog equipment items
+	ns.SyncLiveVendorSell(118)
+	for id = 910001, 914300 do
+		ns.SyncLiveVendorSell(id)
+	end
+	local lvsCount, lvsCap = ns.GetLiveVendorSellCacheStats()
+	local lvsActual = 0
+	for _ in pairs(MerchantMasterDB.liveVendorSell) do lvsActual = lvsActual + 1 end
+	check(lvsActual <= 4096 and lvsCount == lvsActual and lvsCap == 4096,
+		"16d (#12): liveVendorSell is LRU-capped <= 4096 after 4,300 inserts (got " .. tostring(lvsActual) .. ")")
+	-- Re-insert core item 118 and call ClearEquipmentPricingCaches -> equipment pruned, 118 preserved
+	ns.SyncLiveVendorSell(118)
+	local eqRes = ns.ClearEquipmentPricingCaches()
+	check(eqRes and (eqRes.prunedLiveVendorSell or 0) >= 4000 and MerchantMasterDB.liveVendorSell[118] == 5 and MerchantMasterDB.liveVendorSell[914300] == nil,
+		"16d (#12): ClearEquipmentPricingCaches prunes non-catalog equipment from liveVendorSell while preserving core items")
+
+	-- Restore stubs
+	_G.GetItemInfo = origGetInfo
+	_G.GetItemInfoInstant = origGlobalInstant
+	if _G.C_Item then
+		_G.C_Item.GetItemInfo = origCGetInfo
+		_G.C_Item.GetItemInfoInstant = origCItemInstant
+	end
+	ns.GetItemMarketPrice = origGetMkt
+	ns.GetNumListed = origGetNumListed
+	ns.GetDailySold = origGetDailySold
+	ns.GetReagentUnitCost = origGetReagentCost
+	ns.QueryLocalSnapshot = origSnapQuery
+	MerchantMasterDB.liveVendorSell = origLiveSell
+	ns.ResetEval()
+	ns.InvalidatePriceCache()
+end
+
 -- Clean up learner state & restore stubs
 MerchantMasterDB.deObservations = nil
 MerchantMasterDB.deItemMetaCache = nil

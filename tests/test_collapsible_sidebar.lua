@@ -584,4 +584,50 @@ do
 	ui.toolbar:SetWidth(origTbW)
 end
 
+---------------------------------------------------------------------------------------------------
+-- 9. C3 #2: Docked Baron Hide()->Show() anchor preservation & nav-click flyoutClosing guard
+---------------------------------------------------------------------------------------------------
+do
+	-- 9a. Docked Baron sidebar anchors survive panel:Hide()->Show() without reset to (0, 0)
+	app.applyUiSkin("goblin")
+	app.setSidebarCollapsed(false)
+	panel:Show()
+	local ptBefore, _, _, xBefore, yBefore = sidebar:GetPoint(1)
+	check(ptBefore == "TOPLEFT" and yBefore < -40,
+		"C3 #2: Docked Baron sidebar starts below skin header (y=" .. tostring(yBefore) .. ")")
+	local closedResult = app.closeSidebarFlyout()
+	check(closedResult == false, "C3 #2: closeSidebarFlyout early-returns false when flyout never opened")
+	local _, _, _, xMid, yMid = sidebar:GetPoint(1)
+	check(xMid == xBefore and yMid == yBefore,
+		"C3 #2: closeSidebarFlyout no-op preserves docked Baron sidebar anchors (got " .. tostring(xMid) .. "," .. tostring(yMid) .. ")")
+	panel:Hide()
+	panel:Show()
+	local _, _, _, xAfter, yAfter = sidebar:GetPoint(1)
+	check(xAfter == xBefore and yAfter == yBefore,
+		"C3 #2: Baron Hide()->Show() preserves docked sidebar anchors (got " .. tostring(xAfter) .. "," .. tostring(yAfter) .. ")")
+
+	-- 9b. Nav click disables mouse on closing buttons & suppresses hover-reopen during flyoutClosing
+	app.applyUiSkin("standard")
+	app.setSidebarCollapsed(true)
+	app.openSidebarFlyout(true)
+	local nb = ui.navBtns.crates
+	fireScript(nb, "OnClick")
+	check(app._sidebarFlyoutClosing == true, "C3 #2: nav click enters flyoutClosing")
+	if nb.IsMouseEnabled then
+		check(nb:IsMouseEnabled() == false, "C3 #2: nav button mouse disabled during flyoutClosing")
+	end
+	rail.mouseOver = true
+	fireScript(rail, "OnEnter")
+	rail.mouseOver = false
+	check(not app.isSidebarFlyoutOpen() and app._sidebarFlyoutClosing == true,
+		"C3 #2: hover on rail during nav-click flyoutClosing does NOT reopen flyout")
+	ns._mmHostAnim.Step(0.25)
+	check(not app._sidebarFlyoutClosing and not sidebar:IsShown(),
+		"C3 #2: nav-click slide-out finishes cleanly")
+	if nb.IsMouseEnabled then
+		check(nb:IsMouseEnabled() == true, "C3 #2: nav button mouse re-enabled after flyout close completes")
+	end
+	app.setSidebarCollapsed(false)
+end
+
 print(string.format("PASS: Collapsible Sidebar suite: %d assertions, 0 failures", n))

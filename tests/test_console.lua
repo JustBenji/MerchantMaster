@@ -1622,6 +1622,25 @@ do
 			and UI._state.currencyPreview.colorMode == nil,
 			"Wave1: UI.Show clears stale uiPreview and currencyPreview when switching sub-tab")
 
+		-- 4. #18 Reduced Motion UI toggle in console_ui persists via Theme.SetAnimationsDisabled / MerchantMasterDB
+		app.setTab("console_ui")
+		local rmBtn = uv.reducedMotionBtn
+		assertCheck(rmBtn ~= nil, "#18: console_ui exposes reducedMotionBtn toggle")
+		local prevRM = Theme.AnimationsDisabled()
+		Theme.SetAnimationsDisabled(false)
+		uv.sync()
+		assertCheck((rmBtn.fs:GetText() or "") == "Reduced Motion: OFF" and Theme.AnimationsDisabled() == false,
+			"#18: reducedMotionBtn syncs to 'Reduced Motion: OFF' when animations enabled")
+		rmBtn:Click("LeftButton")
+		assertCheck(Theme.AnimationsDisabled() == true and MerchantMasterDB.reducedMotion == true
+			and (rmBtn.fs:GetText() or "") == "Reduced Motion: ON",
+			"#18: Clicking reducedMotionBtn enables Reduced Motion and persists to MerchantMasterDB")
+		rmBtn:Click("LeftButton")
+		assertCheck(Theme.AnimationsDisabled() == false and MerchantMasterDB.reducedMotion == false
+			and (rmBtn.fs:GetText() or "") == "Reduced Motion: OFF",
+			"#18: Clicking reducedMotionBtn again restores OFF state cleanly")
+		Theme.SetAnimationsDisabled(prevRM)
+
 		-- Restore clean theme state
 		Theme.SetMode("dark", true)
 		app.applyUiSkin("standard")

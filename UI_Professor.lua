@@ -1919,6 +1919,21 @@ do local _ = (function()
 	local profBody = mmApp.ui.professorView
 	papp.ui.body = profBody
 
+	local function isProfVisible(f)
+		if not f then return false end
+		if f.IsVisible then return f:IsVisible() and true or false end
+		if f.IsShown then return f:IsShown() and true or false end
+		return false
+	end
+
+	local function cancelAsyncProfSolve()
+		papp._asyncSolveGen = (papp._asyncSolveGen or 0) + 1
+		if papp._asyncSolveHandle and type(papp._asyncSolveHandle.Cancel) == "function" then
+			papp._asyncSolveHandle:Cancel()
+		end
+		papp._asyncSolveHandle = nil
+	end
+
 	local lastProfShiftDown = false
 	local function syncProfShiftFromModifier()
 		local state = shiftKeyDown()
@@ -1929,23 +1944,50 @@ do local _ = (function()
 			papp.SetShiftMode(down)
 		end
 	end
-	pcall(profBody.RegisterEvent, profBody, "MODIFIER_STATE_CHANGED")
+	local function setProfModifierListening(enable)
+		if enable then
+			pcall(profBody.RegisterEvent, profBody, "MODIFIER_STATE_CHANGED")
+		else
+			pcall(profBody.UnregisterEvent, profBody, "MODIFIER_STATE_CHANGED")
+		end
+	end
+	if isProfVisible(profBody) then
+		setProfModifierListening(true)
+	end
 	profBody:SetScript("OnEvent", function(self, event)
-		if event == "MODIFIER_STATE_CHANGED" and self:IsShown() then
+		if event == "MODIFIER_STATE_CHANGED" then
+			if not isProfVisible(self) then
+				setProfModifierListening(false)
+				return
+			end
 			syncProfShiftFromModifier()
 		end
 	end)
 	profBody:HookScript("OnShow", function(self)
-		-- Zero idle OnUpdate: Shift state is driven solely by MODIFIER_STATE_CHANGED + OnShow/OnHide.
+		-- Zero idle OnUpdate: Shift state is driven solely by visibility-gated MODIFIER_STATE_CHANGED + OnShow/OnHide.
 		if self.SetScript then self:SetScript("OnUpdate", nil) end
+		if not isProfVisible(self) then return end
+		setProfModifierListening(true)
 		local state = shiftKeyDown()
-		if state == nil then return end
-		local down = state and true or false
-		lastProfShiftDown = down
-		if down ~= (papp.shiftActive == true) then papp.SetShiftMode(down) end
+		if state ~= nil then
+			local down = state and true or false
+			lastProfShiftDown = down
+			if down ~= (papp.shiftActive == true) then papp.SetShiftMode(down) end
+		end
+		if papp._dirtyWhileHidden then
+			papp._dirtyWhileHidden = false
+			if mmApp.scheduleRecipeRefresh then
+				mmApp.scheduleRecipeRefresh("professor")
+			elseif mmApp.refresh then
+				mmApp.refresh()
+			end
+		end
 	end)
 	profBody:HookScript("OnHide", function(self)
 		if self.SetScript then self:SetScript("OnUpdate", nil) end
+		setProfModifierListening(false)
+		if papp._asyncSolveHandle then papp._dirtyWhileHidden = true end
+		cancelAsyncProfSolve()
 		lastProfShiftDown = false
 		if papp.shiftActive then papp.SetShiftMode(false) end
 		if papp.ui.kpiStrip then papp.ui.kpiStrip:Hide() end
@@ -1956,6 +1998,34 @@ do local _ = (function()
 			end
 		end
 	end)
+	if mmApp.panel and mmApp.panel.HookScript then
+		mmApp.panel:HookScript("OnHide", function()
+			setProfModifierListening(false)
+			if papp._asyncSolveHandle then papp._dirtyWhileHidden = true end
+			cancelAsyncProfSolve()
+			lastProfShiftDown = false
+			if papp.shiftActive then papp.SetShiftMode(false) end
+		end)
+		mmApp.panel:HookScript("OnShow", function()
+			if isProfVisible(profBody) then
+				setProfModifierListening(true)
+				local state = shiftKeyDown()
+				if state ~= nil then
+					local down = state and true or false
+					lastProfShiftDown = down
+					if down ~= (papp.shiftActive == true) then papp.SetShiftMode(down) end
+				end
+				if papp._dirtyWhileHidden then
+					papp._dirtyWhileHidden = false
+					if mmApp.scheduleRecipeRefresh then
+						mmApp.scheduleRecipeRefresh("professor")
+					elseif mmApp.refresh then
+						mmApp.refresh()
+					end
+				end
+			end
+		end)
+	end
 
 	-- 1. Profession Pill Selector Strip (shared across Path, Leveling List, and Browse tabs)
 	local profPillBar = CreateFrame("Frame", nil, profBody)
@@ -3721,71 +3791,6 @@ do local _ = (function()
 			ns.WarmLiveVendorPrices(warmIDs)
 		end
 
-		local pathRes = nil
-		local effTarget = targetSkill
-		local capNote = ""
-		if subKey ~= "browse" then
-			local lockedSnap = papp.getLockedSnapshot(profKey)
-			if lockedSnap and lockedSnap.pathRes then
-				pathRes = lockedSnap.pathRes
-			else
-				pathRes = MP.SolveProfessionPath(profKey, {
-					startSkill = fromSkill,
-					targetSkill = targetSkill,
-					liveProfs = liveProfs,
-				})
-			end
-			papp.lastPathResult = pathRes
-			papp.syncLockUI(profKey)
-			effTarget = (pathRes and pathRes.targetSkill) or targetSkill
-		end
-
-		local econInfo = ns.CurrentEconomyInfo()
-		local palStatus = getProfPalette()
-		if pathRes then
-			if pathRes.levelLocked and pathRes.levelCapInfo then
-				capNote = string.format("  ·  |cff%sRequires Char Lv %d (%s)|r", Theme.ColorHex(palStatus and palStatus.accentOrange, "ff9230"), pathRes.levelCapInfo.nextReqLv or 5, pathRes.levelCapInfo.nextRankName or "Rank")
-			elseif pathRes.knownCapSkill then
-				capNote = string.format("  ·  |cff%sKnown Cap %d|r", Theme.ColorHex(palStatus and palStatus.accentGreen, "30d158"), pathRes.knownCapSkill)
-			elseif pathRes.levelCapInfo then
-				capNote = string.format("  ·  |cff%sLv %d Cap %d (%s at Lv %d)|r", Theme.ColorHex(palStatus and palStatus.textSecondary, "aeaeb2"), effCharLv, pathRes.levelCapInfo.cappedTarget, pathRes.levelCapInfo.nextRankName or "Next Rank", pathRes.levelCapInfo.nextReqLv or 60)
-			end
-		end
-		if statusFs then
-			applyFont(statusFs, 11, "regular")
-			if statusFs.SetTextColor and palStatus and palStatus.textSecondary then
-				statusFs:SetTextColor(palStatus.textSecondary[1], palStatus.textSecondary[2], palStatus.textSecondary[3], palStatus.textSecondary[4] or 0.72)
-			end
-			-- "Normal-Horde" -> "Normal · Horde" (same middle-dot economy label as the main status capsule)
-			local econLabel = tostring(econInfo.label or ""):gsub("%-(Horde)$", " · %1"):gsub("%-(Alliance)$", " · %1")
-			if subKey == "path" then
-				if scanBanner then
-					statusFs:SetText(scanBanner)
-				elseif papp._kpiHasRoomForStatus then
-					statusFs:SetText(string.format("OT %d/5 (+%d%%)  ·  %s%s", legacy.overtime, legacy.overtime * 4, econLabel, capNote))
-				else
-					statusFs:SetText("")
-				end
-			else
-				statusFs:SetText(scanBanner or string.format("%s %d -> %d  ·  OT %d/5 (+%d%%)  ·  %s%s",
-					MP.PROFESSIONS[profKey].name, fromSkill, effTarget, legacy.overtime, legacy.overtime * 4, econLabel, capNote))
-			end
-		end
-
-		local consolidatedShop, isByLevel, activeShopList, modeTag
-		local totalBuyCopper, totalFavor = 0, 0
-		if subKey ~= "browse" then
-			consolidatedShop = (pathRes and pathRes.shoppingList) or {}
-			isByLevel = (db.shoppingGroupMode == "by_level")
-			activeShopList = isByLevel and ((pathRes and pathRes.shoppingListByLevel) or consolidatedShop) or consolidatedShop
-			modeTag = isByLevel and "By Level" or "Consolidated"
-
-			if papp.ui.shopConsolidatedBtn then papp.ui.shopConsolidatedBtn:SetActive(not isByLevel) end
-			if papp.ui.shopByLevelBtn then papp.ui.shopByLevelBtn:SetActive(isByLevel) end
-
-			_, totalBuyCopper, totalFavor = syncProfessorActiveShoppingList(pathRes, profKey, fromSkill, effTarget, isByLevel)
-		end
-
 		if papp.ui.pathTable then
 			papp.ui.pathTable.headerBar:SetShown(true)
 			papp.ui.pathTable.inset:SetShown(true)
@@ -3840,239 +3845,332 @@ do local _ = (function()
 			paintPillState(bp, isAct, isDone)
 		end
 
-		if subKey == "path" then
-			local pal = getProfPalette()
-			local textHex = Theme.ColorHex(pal and pal.text, "ffffff")
-			local mutedHex = Theme.ColorHex(pal and pal.textMuted, "8e8e93")
-			local orangeHex = Theme.ColorHex(pal and pal.accentOrange, "ff9230")
-			local redHex = Theme.ColorHex(pal and pal.accentRed, "ff453a")
-
-			local cards = papp.ui.kpiCards
-			local craftSteps = 0
-			for _, st in ipairs(pathRes.steps or {}) do
-				st.prof = profKey
-				if not st.isMilestone then craftSteps = craftSteps + 1 end
-			end
-
-			local activeBrk = nil
-			for _, bp in ipairs(papp.ui.bracketPills or {}) do
-				if bp.bracket.key == papp.activeBracket and bp.bracket.key ~= "all" then
-					activeBrk = bp.bracket
-					break
-				end
-			end
-
-			local stepRows = {}
-			local stepNumSet = {}
-			for _, st in ipairs(pathRes.steps or {}) do
-				local matchSearch = (search == "" or (st.name and st.name:lower():find(search, 1, true)) or (st.sourceLabel and st.sourceLabel:lower():find(search, 1, true)))
-				local matchBrk = true
-				if activeBrk then
-					local s1 = st.s1 or st.sortSkill or 1
-					local s2 = st.s2 or s1
-					if s2 > s1 then
-						matchBrk = (s2 > activeBrk.lo and s1 < activeBrk.hi)
-					else
-						matchBrk = (s1 >= activeBrk.lo and (s1 < activeBrk.hi or (activeBrk.hi == 300 and s1 == 300)))
-					end
-				end
-				if matchSearch and matchBrk then
-					stepRows[#stepRows + 1] = st
-					if st.stepNum then stepNumSet[st.stepNum] = true end
-				end
-			end
-			papp.lastVisiblePathSteps = stepRows
-
-			local isFiltered = (activeBrk ~= nil) or (search ~= "")
-			local dispNetCost, dispGrossMats, dispTrainUnlocks, dispResale, dispFavorTokens, dispStepCount, dispCrafts, dispCraftSteps
-			if not isFiltered then
-				dispNetCost = pathRes.netCost
-				dispGrossMats = pathRes.totalGrossMats or 0
-				dispTrainUnlocks = pathRes.totalTrainUnlocks or 0
-				dispResale = pathRes.totalResale or 0
-				dispFavorTokens = pathRes.totalFavorTokens or 0
-				dispStepCount = #(pathRes.steps or {})
-				dispCrafts = pathRes.totalCrafts or 0
-				dispCraftSteps = craftSteps
-			else
-				local stepGrossSum, extraFavor = 0, 0
-				dispTrainUnlocks, dispResale, dispCrafts, dispCraftSteps = 0, 0, 0, 0
-				for _, st in ipairs(stepRows) do
-					stepGrossSum = stepGrossSum + (st.grossMats or 0)
-					dispTrainUnlocks = dispTrainUnlocks + (st.unlockCost or 0)
-					dispResale = dispResale + (st.resale or 0)
-					dispCrafts = dispCrafts + (st.crafts or 0)
-					if not st.isMilestone then dispCraftSteps = dispCraftSteps + 1 end
-					local listedFavor = st.scrollNeed and (st.scrollNeed.favorTokens or 0) * (st.scrollNeed.qty or 1) or 0
-					extraFavor = extraFavor + math.max(0, (st.unlockFavor or 0) - listedFavor)
-				end
-				local leafOwnedSaved, favorFromShop = 0, 0
-				for _, sn in ipairs(pathRes.shoppingListByLevel or {}) do
-					if sn.stepNum and stepNumSet[sn.stepNum] then
-						if not (sn.favorTokens and sn.favorTokens > 0) then
-							leafOwnedSaved = leafOwnedSaved + ((sn.ownedUsed or 0) * (sn.unitPrice or 0))
-						end
-						favorFromShop = favorFromShop + (sn.lineFavor or 0)
-					end
-				end
-				dispGrossMats = math.max(0, stepGrossSum - leafOwnedSaved)
-				dispFavorTokens = favorFromShop + extraFavor
-				dispStepCount = #stepRows
-				dispNetCost = (dispStepCount > 0 or not pathRes.unreachable) and (dispTrainUnlocks + dispGrossMats - dispResale) or nil
-			end
-			papp.lastFilteredStats = {
-				bracket = activeBrk and activeBrk.key or "all",
-				stepCount = dispStepCount,
-				craftSteps = dispCraftSteps,
-				totalCrafts = dispCrafts,
-				totalGrossMats = dispGrossMats,
-				totalTrainUnlocks = dispTrainUnlocks,
-				totalResale = dispResale,
-				totalFavorTokens = dispFavorTokens,
-				netCost = dispNetCost,
-			}
-
-			-- Card 1: Current Skill + Meter Progress Bar
-			if pathRes.levelLocked and pathRes.levelCapInfo then
-				cards[1].val:SetText(string.format("|cff%sRequires Lv %d|r", redHex, pathRes.levelCapInfo.nextReqLv or 5))
-				if cards[1].unit then cards[1].unit:SetText("") end
-				cards[1].sub:SetText(string.format("Lv %d too low for %s", effCharLv, pathRes.levelCapInfo.nextRankName or MP.PROFESSIONS[profKey].name))
-			elseif pathRes.alreadyAtLevelCap and pathRes.levelCapInfo then
-				cards[1].val:SetText(string.format("|cff%s%d / %d|r", orangeHex, fromSkill, pathRes.levelCapInfo.cappedTarget))
-				if cards[1].unit then cards[1].unit:SetText("|cff" .. mutedHex .. "Cap|r") end
-				cards[1].sub:SetText(string.format("%s unlocks at Lv %d", pathRes.levelCapInfo.nextRankName or "Next Rank", pathRes.levelCapInfo.nextReqLv or 60))
-			else
-				cards[1].val:SetText(string.format("|cff%s%d -> %d|r", textHex, fromSkill, effTarget))
-				if cards[1].unit then cards[1].unit:SetText("|cff" .. mutedHex .. "/ 300|r") end
-				if pathRes.levelCapInfo then
-					cards[1].sub:SetText(string.format("Lv %d cap %d · %s at Lv %d", effCharLv, pathRes.levelCapInfo.cappedTarget, pathRes.levelCapInfo.nextRankName or "Next", pathRes.levelCapInfo.nextReqLv or 60))
+		local function updateStatusLine(pathRes, effTarget, customStatus)
+			local econInfo = ns.CurrentEconomyInfo()
+			local palStatus = getProfPalette()
+			local capNote = ""
+			if pathRes then
+				if pathRes.levelLocked and pathRes.levelCapInfo then
+					capNote = string.format("  ·  |cff%sRequires Char Lv %d (%s)|r", Theme.ColorHex(palStatus and palStatus.accentOrange, "ff9230"), pathRes.levelCapInfo.nextReqLv or 5, pathRes.levelCapInfo.nextRankName or "Rank")
 				elseif pathRes.knownCapSkill then
-					cards[1].sub:SetText(string.format("Known Recipes cap %d · %d recipes", pathRes.knownCapSkill, craftSteps))
-				else
-					local subText
-					if pathRes.fallbackRange then
-						local fr = pathRes.fallbackRange
-						local fbLbl = (fr.filterKey == "trainer_vendor") and "Vendor" or ((fr.filterKey == "with_ah") and "AH Scroll" or "All")
-						subText = string.format("%s · %s bridge %d-%d", MP.PROFESSIONS[profKey].name, fbLbl, fr.from or 1, fr.to or 300)
-					elseif pathRes.usedFallbackFilter then
-						subText = "Auto-expanded: " .. pathRes.usedFallbackFilter
+					capNote = string.format("  ·  |cff%sKnown Cap %d|r", Theme.ColorHex(palStatus and palStatus.accentGreen, "30d158"), pathRes.knownCapSkill)
+				elseif pathRes.levelCapInfo then
+					capNote = string.format("  ·  |cff%sLv %d Cap %d (%s at Lv %d)|r", Theme.ColorHex(palStatus and palStatus.textSecondary, "aeaeb2"), effCharLv, pathRes.levelCapInfo.cappedTarget, pathRes.levelCapInfo.nextRankName or "Next Rank", pathRes.levelCapInfo.nextReqLv or 60)
+				end
+			end
+			if statusFs then
+				applyFont(statusFs, 11, "regular")
+				if statusFs.SetTextColor and palStatus and palStatus.textSecondary then
+					statusFs:SetTextColor(palStatus.textSecondary[1], palStatus.textSecondary[2], palStatus.textSecondary[3], palStatus.textSecondary[4] or 0.72)
+				end
+				if customStatus then
+					statusFs:SetText(customStatus)
+					return
+				end
+				-- "Normal-Horde" -> "Normal · Horde" (same middle-dot economy label as the main status capsule)
+				local econLabel = tostring(econInfo.label or ""):gsub("%-(Horde)$", " · %1"):gsub("%-(Alliance)$", " · %1")
+				if subKey == "path" then
+					if scanBanner then
+						statusFs:SetText(scanBanner)
+					elseif papp._kpiHasRoomForStatus then
+						statusFs:SetText(string.format("OT %d/5 (+%d%%)  ·  %s%s", legacy.overtime, legacy.overtime * 4, econLabel, capNote))
 					else
-						subText = MP.PROFESSIONS[profKey].name .. " · " .. craftSteps .. " recipes"
+						statusFs:SetText("")
 					end
-					cards[1].sub:SetText(subText)
-				end
-			end
-			updateSkillMeter(cards[1], fromSkill, pal)
-
-			-- Card 2: Est. Leveling Cost (updates dynamically with active bracket filter)
-			cards[2].lbl:SetText(activeBrk and string.format("Est. Leveling Cost (%d-%d)", activeBrk.lo, activeBrk.hi) or "Est. Leveling Cost")
-			local favorSuffix = dispFavorTokens > 0 and (" + " .. tostring(dispFavorTokens) .. " Favor") or ""
-			if dispNetCost == nil then
-				cards[2].val:SetText("|cff" .. mutedHex .. "—|r")
-				if cards[2].unit then cards[2].unit:SetText("") end
-			else
-				local nCost = math.floor(tonumber(dispNetCost) or 0)
-				if nCost < 0 then
-					cards[2].val:SetText("|cff" .. textHex .. "+|r" .. formatMoney(-nCost, true))
-					if cards[2].unit then cards[2].unit:SetText("|cff" .. mutedHex .. "net profit" .. favorSuffix .. "|r") end
-				elseif nCost == 0 then
-					cards[2].val:SetText(zeroCopper(textHex))
-					if cards[2].unit then cards[2].unit:SetText("|cff" .. mutedHex .. "Break-Even" .. favorSuffix .. "|r") end
 				else
-					cards[2].val:SetText("|cff" .. textHex .. "-|r" .. formatMoney(nCost, true))
-					if cards[2].unit then cards[2].unit:SetText("|cff" .. mutedHex .. "net cost" .. favorSuffix .. "|r") end
+					statusFs:SetText(scanBanner or string.format("%s %d -> %d  ·  OT %d/5 (+%d%%)  ·  %s%s",
+						MP.PROFESSIONS[profKey].name, fromSkill, effTarget, legacy.overtime, legacy.overtime * 4, econLabel, capNote))
 				end
 			end
-			local rawMoney = GetMoney and GetMoney() or 0
-			local copperMoney = (readable(rawMoney) and tonumber(rawMoney)) or 0
-			local runway = MP.ComputeGoldRunway and MP.ComputeGoldRunway(stepRows, copperMoney) or nil
-			cards[2]._runway = runway
-			local runwaySuffix = ""
-			if runway and copperMoney > 0 and #stepRows > 0 then
-				runwaySuffix = runway.isFunded
-					and " · Funded"
-					or string.format(" · Short %s (#%d)", formatMoney(runway.shortfallCopper, true), runway.shortfallStepNum or 1)
-			end
-			cards[2].sub:SetText(string.format("Mats %s · Train %s · Resale +%s%s",
-				formatMoney(dispGrossMats, true),
-				formatMoney(dispTrainUnlocks, true),
-				formatMoney(dispResale, true),
-				runwaySuffix))
+		end
 
-			-- Card 3: Steps Remaining (updates dynamically with active bracket filter)
-			cards[3].lbl:SetText(activeBrk and string.format("Steps (%d-%d)", activeBrk.lo, activeBrk.hi) or "Steps Remaining")
-			cards[3].val:SetText(string.format("|cff%s%d Steps|r", textHex, dispStepCount))
-			if cards[3].unit then
-				cards[3].unit:SetText(string.format("|cff%s(%d Crafts)|r", mutedHex, dispCrafts))
-			end
-			cards[3].sub:SetText(string.format("%d recipes · Overtime %d/5 (+%d%% skill-up)", dispCraftSteps, legacy.overtime, legacy.overtime * 4))
+		local function applySolvedPath(pathRes)
+			if not pathRes then return end
+			papp.lastPathResult = pathRes
+			papp.syncLockUI(profKey)
+			local effTarget = (pathRes and pathRes.targetSkill) or targetSkill
+			updateStatusLine(pathRes, effTarget)
 
-			if papp.ui.pathHeadTitle then
-				papp.ui.pathHeadTitle:SetText(activeBrk and ("Leveling Route · " .. activeBrk.label) or "Leveling Route")
-			end
-			if papp.ui.pathAddCartBtn then
-				papp.ui.pathAddCartBtn:SetText(activeBrk and string.format("+ Add %d-%d to Cart", activeBrk.lo, activeBrk.hi) or "+ Add All to Cart")
-			end
-			if papp.ui.pathBadge and papp.ui.pathBadge.SetVariant then
-				papp.ui.pathBadge.SetVariant("neutral", string.format("%d steps · %d crafts", dispStepCount, dispCrafts))
-			end
-			local srt = papp.sortState.path
-			sortProfRows(stepRows, srt.col, srt.asc, "stepNum", { name = true, sourceLabel = true, sellChannel = true })
-			if papp.layoutDetailPane then papp.layoutDetailPane() end
-			local foundSel = nil
-			if papp.selectedStepNum then
-				for _, st in ipairs(stepRows) do
-					if st.stepNum == papp.selectedStepNum then foundSel = st break end
+			local consolidatedShop = (pathRes and pathRes.shoppingList) or {}
+			local isByLevel = (db.shoppingGroupMode == "by_level")
+			local activeShopList = isByLevel and ((pathRes and pathRes.shoppingListByLevel) or consolidatedShop) or consolidatedShop
+			local modeTag = isByLevel and "By Level" or "Consolidated"
+
+			if papp.ui.shopConsolidatedBtn then papp.ui.shopConsolidatedBtn:SetActive(not isByLevel) end
+			if papp.ui.shopByLevelBtn then papp.ui.shopByLevelBtn:SetActive(isByLevel) end
+
+			local _, totalBuyCopper, totalFavor = syncProfessorActiveShoppingList(pathRes, profKey, fromSkill, effTarget, isByLevel)
+
+			if subKey == "path" then
+				local pal = getProfPalette()
+				local textHex = Theme.ColorHex(pal and pal.text, "ffffff")
+				local mutedHex = Theme.ColorHex(pal and pal.textMuted, "8e8e93")
+				local orangeHex = Theme.ColorHex(pal and pal.accentOrange, "ff9230")
+				local redHex = Theme.ColorHex(pal and pal.accentRed, "ff453a")
+
+				local cards = papp.ui.kpiCards
+				local craftSteps = 0
+				for _, st in ipairs(pathRes.steps or {}) do
+					st.prof = profKey
+					if not st.isMilestone then craftSteps = craftSteps + 1 end
 				end
-			end
-			if not foundSel and #stepRows > 0 then
-				for _, st in ipairs(stepRows) do
-					if not st.isMilestone and st.rolledInSteps and #st.rolledInSteps > 0 then foundSel = st break end
-				end
-				if not foundSel then
-					for _, st in ipairs(stepRows) do
-						if not st.isMilestone and st.reagentDetails and #st.reagentDetails > 0 and (st.ahResaleTotal or 0) > 0 then foundSel = st break end
+
+				local activeBrk = nil
+				for _, bp in ipairs(papp.ui.bracketPills or {}) do
+					if bp.bracket.key == papp.activeBracket and bp.bracket.key ~= "all" then
+						activeBrk = bp.bracket
+						break
 					end
 				end
-				foundSel = foundSel or stepRows[1]
-			end
-			papp.selectedStepNum = foundSel and foundSel.stepNum or nil
-			papp.ui.pathTable.updateHeaders()
-			papp.ui.pathTable.setRows(stepRows)
 
-		elseif subKey == "shop" then
-			local shopRows = {}
-			local ahLines, vendorLines = 0, 0
-			for _, it in ipairs(consolidatedShop) do
-				if (it.buyQty or 0) > 0 then
-					if it.isVendor then vendorLines = vendorLines + 1 else ahLines = ahLines + 1 end
+				local stepRows = {}
+				local stepNumSet = {}
+				for _, st in ipairs(pathRes.steps or {}) do
+					local matchSearch = (search == "" or (st.name and st.name:lower():find(search, 1, true)) or (st.sourceLabel and st.sourceLabel:lower():find(search, 1, true)))
+					local matchBrk = true
+					if activeBrk then
+						local s1 = st.s1 or st.sortSkill or 1
+						local s2 = st.s2 or s1
+						if s2 > s1 then
+							matchBrk = (s2 > activeBrk.lo and s1 < activeBrk.hi)
+						else
+							matchBrk = (s1 >= activeBrk.lo and (s1 < activeBrk.hi or (activeBrk.hi == 300 and s1 == 300)))
+						end
+					end
+					if matchSearch and matchBrk then
+						stepRows[#stepRows + 1] = st
+						if st.stepNum then stepNumSet[st.stepNum] = true end
+					end
 				end
-			end
-			for _, it in ipairs(activeShopList) do
-				if search == "" or (it.name and it.name:lower():find(search, 1, true)) or (it.usedIn and it.usedIn:lower():find(search, 1, true)) or (it.skillRange and it.skillRange:lower():find(search, 1, true)) then
-					shopRows[#shopRows + 1] = it
-				end
-			end
-			local srt = papp.sortState.shop
-			sortProfRows(shopRows, srt.col, srt.asc, isByLevel and "sortSkill" or "lineCost", { name = true, source = true, usedIn = true })
-			if papp.layoutSecondaryTables then papp.layoutSecondaryTables() end
-			papp.ui.shopTable.updateHeaders()
-			papp.ui.shopTable.setRows(shopRows)
-			local vendorStops = MP.BuildVendorStops and MP.BuildVendorStops(activeShopList, MP.GetPlayerFactionCode()) or nil
-			papp.lastVendorStops = vendorStops
-			local stopSuffix = (vendorStops and (vendorStops.stopCount or 0) > 0)
-				and string.format(" (%d %s)", vendorStops.stopCount, vendorStops.stopCount == 1 and "stop" or "stops")
-				or ""
-			local sPal = getProfPalette()
-			local sTextHex = Theme.ColorHex(sPal and sPal.text, "ffffff")
-			local sGreenHex = Theme.ColorHex(sPal and sPal.accentGreen, "30d158")
-			papp.ui.shopHdrFs:SetText(string.format(
-				"|cff%s%s (%d -> %d) %s:|r  %d AH + %d Vendor%s  ·  Total Spend: %s  ·  Est. Resale: |cff%s+%s|r",
-				sTextHex, MP.PROFESSIONS[profKey].name, fromSkill, effTarget, modeTag, ahLines, vendorLines, stopSuffix,
-				formatMoney(totalBuyCopper, true) .. (totalFavor > 0 and (" + " .. tostring(totalFavor) .. " Favor") or ""), sGreenHex, formatMoney(pathRes.totalResale or 0, true)
-			))
+				papp.lastVisiblePathSteps = stepRows
 
+				local isFiltered = (activeBrk ~= nil) or (search ~= "")
+				local dispNetCost, dispGrossMats, dispTrainUnlocks, dispResale, dispFavorTokens, dispStepCount, dispCrafts, dispCraftSteps
+				if not isFiltered then
+					dispNetCost = pathRes.netCost
+					dispGrossMats = pathRes.totalGrossMats or 0
+					dispTrainUnlocks = pathRes.totalTrainUnlocks or 0
+					dispResale = pathRes.totalResale or 0
+					dispFavorTokens = pathRes.totalFavorTokens or 0
+					dispStepCount = #(pathRes.steps or {})
+					dispCrafts = pathRes.totalCrafts or 0
+					dispCraftSteps = craftSteps
+				else
+					local stepGrossSum, extraFavor = 0, 0
+					dispTrainUnlocks, dispResale, dispCrafts, dispCraftSteps = 0, 0, 0, 0
+					for _, st in ipairs(stepRows) do
+						stepGrossSum = stepGrossSum + (st.grossMats or 0)
+						dispTrainUnlocks = dispTrainUnlocks + (st.unlockCost or 0)
+						dispResale = dispResale + (st.resale or 0)
+						dispCrafts = dispCrafts + (st.crafts or 0)
+						if not st.isMilestone then dispCraftSteps = dispCraftSteps + 1 end
+						local listedFavor = st.scrollNeed and (st.scrollNeed.favorTokens or 0) * (st.scrollNeed.qty or 1) or 0
+						extraFavor = extraFavor + math.max(0, (st.unlockFavor or 0) - listedFavor)
+					end
+					local leafOwnedSaved, favorFromShop = 0, 0
+					for _, sn in ipairs(pathRes.shoppingListByLevel or {}) do
+						if sn.stepNum and stepNumSet[sn.stepNum] then
+							if not (sn.favorTokens and sn.favorTokens > 0) then
+								leafOwnedSaved = leafOwnedSaved + ((sn.ownedUsed or 0) * (sn.unitPrice or 0))
+							end
+							favorFromShop = favorFromShop + (sn.lineFavor or 0)
+						end
+					end
+					dispGrossMats = math.max(0, stepGrossSum - leafOwnedSaved)
+					dispFavorTokens = favorFromShop + extraFavor
+					dispStepCount = #stepRows
+					dispNetCost = (dispStepCount > 0 or not pathRes.unreachable) and (dispTrainUnlocks + dispGrossMats - dispResale) or nil
+				end
+				papp.lastFilteredStats = {
+					bracket = activeBrk and activeBrk.key or "all",
+					stepCount = dispStepCount,
+					craftSteps = dispCraftSteps,
+					totalCrafts = dispCrafts,
+					totalGrossMats = dispGrossMats,
+					totalTrainUnlocks = dispTrainUnlocks,
+					totalResale = dispResale,
+					totalFavorTokens = dispFavorTokens,
+					netCost = dispNetCost,
+				}
+
+				-- Card 1: Current Skill + Meter Progress Bar
+				if pathRes.levelLocked and pathRes.levelCapInfo then
+					cards[1].val:SetText(string.format("|cff%sRequires Lv %d|r", redHex, pathRes.levelCapInfo.nextReqLv or 5))
+					if cards[1].unit then cards[1].unit:SetText("") end
+					cards[1].sub:SetText(string.format("Lv %d too low for %s", effCharLv, pathRes.levelCapInfo.nextRankName or MP.PROFESSIONS[profKey].name))
+				elseif pathRes.alreadyAtLevelCap and pathRes.levelCapInfo then
+					cards[1].val:SetText(string.format("|cff%s%d / %d|r", orangeHex, fromSkill, pathRes.levelCapInfo.cappedTarget))
+					if cards[1].unit then cards[1].unit:SetText("|cff" .. mutedHex .. "Cap|r") end
+					cards[1].sub:SetText(string.format("%s unlocks at Lv %d", pathRes.levelCapInfo.nextRankName or "Next Rank", pathRes.levelCapInfo.nextReqLv or 60))
+				else
+					cards[1].val:SetText(string.format("|cff%s%d -> %d|r", textHex, fromSkill, effTarget))
+					if cards[1].unit then cards[1].unit:SetText("|cff" .. mutedHex .. "/ 300|r") end
+					if pathRes.levelCapInfo then
+						cards[1].sub:SetText(string.format("Lv %d cap %d · %s at Lv %d", effCharLv, pathRes.levelCapInfo.cappedTarget, pathRes.levelCapInfo.nextRankName or "Next", pathRes.levelCapInfo.nextReqLv or 60))
+					elseif pathRes.knownCapSkill then
+						cards[1].sub:SetText(string.format("Known Recipes cap %d · %d recipes", pathRes.knownCapSkill, craftSteps))
+					else
+						local subText
+						if pathRes.fallbackRange then
+							local fr = pathRes.fallbackRange
+							local fbLbl = (fr.filterKey == "trainer_vendor") and "Vendor" or ((fr.filterKey == "with_ah") and "AH Scroll" or "All")
+							subText = string.format("%s · %s bridge %d-%d", MP.PROFESSIONS[profKey].name, fbLbl, fr.from or 1, fr.to or 300)
+						elseif pathRes.usedFallbackFilter then
+							subText = "Auto-expanded: " .. pathRes.usedFallbackFilter
+						else
+							subText = MP.PROFESSIONS[profKey].name .. " · " .. craftSteps .. " recipes"
+						end
+						cards[1].sub:SetText(subText)
+					end
+				end
+				updateSkillMeter(cards[1], fromSkill, pal)
+
+				-- Card 2: Est. Leveling Cost (updates dynamically with active bracket filter)
+				cards[2].lbl:SetText(activeBrk and string.format("Est. Leveling Cost (%d-%d)", activeBrk.lo, activeBrk.hi) or "Est. Leveling Cost")
+				local favorSuffix = dispFavorTokens > 0 and (" + " .. tostring(dispFavorTokens) .. " Favor") or ""
+				if dispNetCost == nil then
+					cards[2].val:SetText("|cff" .. mutedHex .. "—|r")
+					if cards[2].unit then cards[2].unit:SetText("") end
+				else
+					local nCost = math.floor(tonumber(dispNetCost) or 0)
+					if nCost < 0 then
+						cards[2].val:SetText("|cff" .. textHex .. "+|r" .. formatMoney(-nCost, true))
+						if cards[2].unit then cards[2].unit:SetText("|cff" .. mutedHex .. "net profit" .. favorSuffix .. "|r") end
+					elseif nCost == 0 then
+						cards[2].val:SetText(zeroCopper(textHex))
+						if cards[2].unit then cards[2].unit:SetText("|cff" .. mutedHex .. "Break-Even" .. favorSuffix .. "|r") end
+					else
+						cards[2].val:SetText("|cff" .. textHex .. "-|r" .. formatMoney(nCost, true))
+						if cards[2].unit then cards[2].unit:SetText("|cff" .. mutedHex .. "net cost" .. favorSuffix .. "|r") end
+					end
+				end
+				local rawMoney = GetMoney and GetMoney() or 0
+				local copperMoney = (readable(rawMoney) and tonumber(rawMoney)) or 0
+				local runway = MP.ComputeGoldRunway and MP.ComputeGoldRunway(stepRows, copperMoney) or nil
+				cards[2]._runway = runway
+				local runwaySuffix = ""
+				if runway and copperMoney > 0 and #stepRows > 0 then
+					runwaySuffix = runway.isFunded
+						and " · Funded"
+						or string.format(" · Short %s (#%d)", formatMoney(runway.shortfallCopper, true), runway.shortfallStepNum or 1)
+				end
+				cards[2].sub:SetText(string.format("Mats %s · Train %s · Resale +%s%s",
+					formatMoney(dispGrossMats, true),
+					formatMoney(dispTrainUnlocks, true),
+					formatMoney(dispResale, true),
+					runwaySuffix))
+
+				-- Card 3: Steps Remaining (updates dynamically with active bracket filter)
+				cards[3].lbl:SetText(activeBrk and string.format("Steps (%d-%d)", activeBrk.lo, activeBrk.hi) or "Steps Remaining")
+				cards[3].val:SetText(string.format("|cff%s%d Steps|r", textHex, dispStepCount))
+				if cards[3].unit then
+					cards[3].unit:SetText(string.format("|cff%s(%d Crafts)|r", mutedHex, dispCrafts))
+				end
+				cards[3].sub:SetText(string.format("%d recipes · Overtime %d/5 (+%d%% skill-up)", dispCraftSteps, legacy.overtime, legacy.overtime * 4))
+
+				if papp.ui.pathHeadTitle then
+					papp.ui.pathHeadTitle:SetText(activeBrk and ("Leveling Route · " .. activeBrk.label) or "Leveling Route")
+				end
+				if papp.ui.pathAddCartBtn then
+					papp.ui.pathAddCartBtn:SetText(activeBrk and string.format("+ Add %d-%d to Cart", activeBrk.lo, activeBrk.hi) or "+ Add All to Cart")
+				end
+				if papp.ui.pathBadge and papp.ui.pathBadge.SetVariant then
+					papp.ui.pathBadge.SetVariant("neutral", string.format("%d steps · %d crafts", dispStepCount, dispCrafts))
+				end
+				local srt = papp.sortState.path
+				sortProfRows(stepRows, srt.col, srt.asc, "stepNum", { name = true, sourceLabel = true, sellChannel = true })
+				if papp.layoutDetailPane then papp.layoutDetailPane() end
+				local foundSel = nil
+				if papp.selectedStepNum then
+					for _, st in ipairs(stepRows) do
+						if st.stepNum == papp.selectedStepNum then foundSel = st break end
+					end
+				end
+				if not foundSel and #stepRows > 0 then
+					for _, st in ipairs(stepRows) do
+						if not st.isMilestone and st.rolledInSteps and #st.rolledInSteps > 0 then foundSel = st break end
+					end
+					if not foundSel then
+						for _, st in ipairs(stepRows) do
+							if not st.isMilestone and st.reagentDetails and #st.reagentDetails > 0 and (st.ahResaleTotal or 0) > 0 then foundSel = st break end
+						end
+					end
+					foundSel = foundSel or stepRows[1]
+				end
+				papp.selectedStepNum = foundSel and foundSel.stepNum or nil
+				papp.ui.pathTable.updateHeaders()
+				papp.ui.pathTable.setRows(stepRows)
+
+			elseif subKey == "shop" then
+				local shopRows = {}
+				local ahLines, vendorLines = 0, 0
+				for _, it in ipairs(consolidatedShop) do
+					if (it.buyQty or 0) > 0 then
+						if it.isVendor then vendorLines = vendorLines + 1 else ahLines = ahLines + 1 end
+					end
+				end
+				for _, it in ipairs(activeShopList) do
+					if search == "" or (it.name and it.name:lower():find(search, 1, true)) or (it.usedIn and it.usedIn:lower():find(search, 1, true)) or (it.skillRange and it.skillRange:lower():find(search, 1, true)) then
+						shopRows[#shopRows + 1] = it
+					end
+				end
+				local srt = papp.sortState.shop
+				sortProfRows(shopRows, srt.col, srt.asc, isByLevel and "sortSkill" or "lineCost", { name = true, source = true, usedIn = true })
+				if papp.layoutSecondaryTables then papp.layoutSecondaryTables() end
+				papp.ui.shopTable.updateHeaders()
+				papp.ui.shopTable.setRows(shopRows)
+				local vendorStops = MP.BuildVendorStops and MP.BuildVendorStops(activeShopList, MP.GetPlayerFactionCode()) or nil
+				papp.lastVendorStops = vendorStops
+				local stopSuffix = (vendorStops and (vendorStops.stopCount or 0) > 0)
+					and string.format(" (%d %s)", vendorStops.stopCount, vendorStops.stopCount == 1 and "stop" or "stops")
+					or ""
+				local sPal = getProfPalette()
+				local sTextHex = Theme.ColorHex(sPal and sPal.text, "ffffff")
+				local sGreenHex = Theme.ColorHex(sPal and sPal.accentGreen, "30d158")
+				papp.ui.shopHdrFs:SetText(string.format(
+					"|cff%s%s (%d -> %d) %s:|r  %d AH + %d Vendor%s  ·  Total Spend: %s  ·  Est. Resale: |cff%s+%s|r",
+					sTextHex, MP.PROFESSIONS[profKey].name, fromSkill, effTarget, modeTag, ahLines, vendorLines, stopSuffix,
+					formatMoney(totalBuyCopper, true) .. (totalFavor > 0 and (" + " .. tostring(totalFavor) .. " Favor") or ""), sGreenHex, formatMoney(pathRes.totalResale or 0, true)
+				))
+			end
+		end
+
+		cancelAsyncProfSolve()
+		if subKey ~= "browse" then
+			local lockedSnap = papp.getLockedSnapshot(profKey)
+			if lockedSnap and lockedSnap.pathRes then
+				applySolvedPath(lockedSnap.pathRes)
+			elseif type(MP.SolveProfessionPathAsync) == "function" then
+				local myGen = papp._asyncSolveGen
+				local handle, solvedSync = MP.SolveProfessionPathAsync(profKey, {
+					startSkill = fromSkill,
+					targetSkill = targetSkill,
+					liveProfs = liveProfs,
+				}, function(solvedRes)
+					if myGen ~= papp._asyncSolveGen then return end
+					papp._asyncSolveHandle = nil
+					if not solvedRes then return end
+					if not isProfVisible(profBody) then
+						papp._dirtyWhileHidden = true
+						return
+					end
+					applySolvedPath(solvedRes)
+				end)
+				if not solvedSync then
+					papp._asyncSolveHandle = handle
+					papp.syncLockUI(profKey)
+					updateStatusLine(nil, targetSkill, string.format("Calculating %s (%d -> %d)...", MP.PROFESSIONS[profKey].name, fromSkill, targetSkill))
+				end
+			else
+				local pathRes = MP.SolveProfessionPath(profKey, {
+					startSkill = fromSkill,
+					targetSkill = targetSkill,
+					liveProfs = liveProfs,
+				})
+				applySolvedPath(pathRes)
+			end
 		elseif subKey == "browse" then
+			updateStatusLine(nil, targetSkill)
 			local raw = MP.RECIPES[profKey] or {}
 			local filterKnownOnly = knownOnly
 			local applyAHCut = (MerchantMasterDB == nil) or (MerchantMasterDB.applyAHCut ~= false)
@@ -4500,8 +4598,10 @@ do local _ = (function()
 		for _, t in ipairs({ papp.ui.pathTable, papp.ui.shopTable, papp.ui.browseTable }) do
 			if t and t.updateHeaders then t.updateHeaders() end
 		end
-		if mmApp.panel and mmApp.panel:IsShown() and type(mmApp.activeTab) == "string" and mmApp.activeTab:sub(1, 5) == "prof_" then
+		if isProfVisible(mmApp.panel) and isProfVisible(profBody) and type(mmApp.activeTab) == "string" and mmApp.activeTab:sub(1, 5) == "prof_" then
 			mmApp.refresh()
+		elseif type(mmApp.activeTab) == "string" and mmApp.activeTab:sub(1, 5) == "prof_" then
+			papp._dirtyWhileHidden = true
 		end
 	end
 	if Theme and Theme.OnModeChanged then
@@ -4510,8 +4610,10 @@ do local _ = (function()
 	if Theme and Theme.OnCurrencyChanged then
 		Theme.OnCurrencyChanged(function()
 			papp._browseCache = nil
-			if mmApp.panel and mmApp.panel:IsShown() and type(mmApp.activeTab) == "string" and mmApp.activeTab:sub(1, 5) == "prof_" then
+			if isProfVisible(mmApp.panel) and isProfVisible(profBody) and type(mmApp.activeTab) == "string" and mmApp.activeTab:sub(1, 5) == "prof_" then
 				mmApp.refresh()
+			elseif type(mmApp.activeTab) == "string" and mmApp.activeTab:sub(1, 5) == "prof_" then
+				papp._dirtyWhileHidden = true
 			end
 		end)
 	end
@@ -4683,7 +4785,8 @@ do local _ = (function()
 	end
 
 	local function scheduleProfRefresh(reason)
-		if not (mmApp.panel and mmApp.panel:IsShown() and type(mmApp.activeTab) == "string" and mmApp.activeTab:sub(1, 5) == "prof_") then
+		if not (mmApp.panel and isProfVisible(mmApp.panel) and isProfVisible(profBody) and type(mmApp.activeTab) == "string" and mmApp.activeTab:sub(1, 5) == "prof_") then
+			papp._dirtyWhileHidden = true
 			return
 		end
 		if mmApp.scheduleRecipeRefresh then

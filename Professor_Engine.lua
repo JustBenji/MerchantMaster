@@ -1150,11 +1150,10 @@ local function getPlayerFactionCode()
 		if f == "Alliance" then return "A" elseif f == "Horde" then return "H" end
 	end
 	local mns = resolveMns()
-	if mns and mns.DetectActiveEconomy then
-		local econ = mns.DetectActiveEconomy()
-		if type(econ) == "string" then
-			if econ:find("Alliance") then return "A" elseif econ:find("Horde") then return "H" end
-		end
+	local econ = (mns and type(mns.ResolveEconKey) == "function" and mns.ResolveEconKey())
+		or (mns and mns.DetectActiveEconomy and mns.DetectActiveEconomy())
+	if type(econ) == "string" then
+		if econ:find("Alliance") then return "A" elseif econ:find("Horde") then return "H" end
 	end
 	return "AH"
 end
@@ -2571,7 +2570,7 @@ local function runCoupledTransitionsAt(s1, baseCost, prevNode, curBracketHi, sta
 	end
 end
 
-local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, startSkill, targetSkill, ctx, allowPartial, prefUncovered)
+local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, startSkill, targetSkill, ctx, allowPartial, prefUncovered, yieldCheck)
 	local otRank = tonumber(ctx.legacy.overtime) or 0
 	local otMult = 1.0 + otRank * 0.04
 	local goalMode = ctx.goalMode or "smart"
@@ -2581,6 +2580,7 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 	local preppedBySpell = {}
 	local activeAt = {}
 	for _, ev in ipairs(candidates) do
+		if yieldCheck then yieldCheck(1) end
 		local rec = ev.rec
 		local reqRank = ev.effReq or rec.req or 1
 		local effY = ev.effY or rec.y or reqRank
@@ -2714,6 +2714,7 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 	local allSubForcedGlobal = (ctx.subCraftMode == "all_sub")
 	local subOverridesGlobal = ctx.subCraftOverrides
 	for i = 1, #prepped do
+		if yieldCheck then yieldCheck(1) end
 		local pr = prepped[i]
 		if pr.hasSameProfSub then
 			local ev = pr.ev
@@ -2890,6 +2891,7 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 				end
 				local baseUncov = prefUncovered and prefUncovered[s1] or 0
 				for i = 1, #bucket do
+					if yieldCheck then yieldCheck(1) end
 					local pr = bucket[i]
 					local ev = pr.ev
 					local rec = ev.rec
@@ -3416,6 +3418,7 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 				chainScratch.ownedUsedInChain = ownedUsedInChain
 				chainScratch.surplusMap = surplusMap
 				runCoupledTransitionsAt(s1, baseCost, prevNode, curBracketHi, dpState, chainScratch, cBucket)
+				if yieldCheck then yieldCheck(4) end
 			end
 		end
 	end
@@ -3724,6 +3727,7 @@ local function solveProfessionPathImpl(profKey, opts)
 	end
 
 	local rawRecipes = MP.RECIPES[profKey] or {}
+	local yieldCheck = opts._yieldCheck
 	local sharedEval = opts._sharedEval
 	local candidates, evalBySpell, rodEvalByCat
 	if sharedEval and sharedEval.candidates then
@@ -3739,6 +3743,7 @@ local function solveProfessionPathImpl(profKey, opts)
 		rodEvalByCat = {}
 
 		for _, rec in ipairs(rawRecipes) do
+			if yieldCheck then yieldCheck(2) end
 			local ev = MP.EvaluateRecipeForSolver(rec, ctx)
 			if ev then
 				candidates[#candidates + 1] = ev
@@ -3776,13 +3781,13 @@ local function solveProfessionPathImpl(profKey, opts)
 	local primaryFull, primaryPrefUncov, minUncov, maxUncov = analyzeSkillCoverage(candidates, startSkill, targetSkill)
 
 	if ctx.recipeFilter == "known_only" then
-		segments, partialCap = solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, startSkill, targetSkill, ctx, true)
+		segments, partialCap = solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, startSkill, targetSkill, ctx, true, nil, yieldCheck)
 		if segments and partialCap then
 			targetSkill = partialCap
 			knownCapSkill = partialCap
 		end
 	elseif primaryFull then
-		segments = solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, startSkill, targetSkill, ctx, false)
+		segments = solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, startSkill, targetSkill, ctx, false, nil, yieldCheck)
 	end
 
 	if not segments and ctx.recipeFilter ~= "all" then
@@ -3803,6 +3808,7 @@ local function solveProfessionPathImpl(profKey, opts)
 				end
 				for _, rec in ipairs(rawRecipes) do
 					if not primaryBySpell[rec.s] then
+						if yieldCheck then yieldCheck(2) end
 						local ev = MP.EvaluateRecipeForSolver(rec, ctx)
 						if ev then
 							ev.isFallbackBridge = true
@@ -3814,7 +3820,7 @@ local function solveProfessionPathImpl(profKey, opts)
 				if hasFullSkillCoverage(mergedCands, startSkill, targetSkill) then
 					-- Prefer scoped bridging on transitions covering uncovered skills so unrelated levels respect the chosen filter
 					if not primaryFull and minUncov ~= nil then
-						segments = solveDPWithCandidates(mergedCands, mergedBySpell, rodEvalByCat, startSkill, targetSkill, ctx, false, primaryPrefUncov)
+						segments = solveDPWithCandidates(mergedCands, mergedBySpell, rodEvalByCat, startSkill, targetSkill, ctx, false, primaryPrefUncov, yieldCheck)
 						if segments then
 							usedFallbackFilter = fbKey
 							fallbackRange = { from = minUncov, to = maxUncov + 1, filterKey = fbKey }
@@ -3825,7 +3831,7 @@ local function solveProfessionPathImpl(profKey, opts)
 					end
 					-- Unscoped fallback if spec-locked or cost-blocked path prevented reaching the gap
 					for i = 1, #mergedCands do mergedCands[i].isFallbackBridge = nil end
-					segments = solveDPWithCandidates(mergedCands, mergedBySpell, rodEvalByCat, startSkill, targetSkill, ctx, false)
+					segments = solveDPWithCandidates(mergedCands, mergedBySpell, rodEvalByCat, startSkill, targetSkill, ctx, false, nil, yieldCheck)
 					if segments then
 						usedFallbackFilter = fbKey
 						candidates = mergedCands
@@ -5260,11 +5266,7 @@ local function serializeRewards(tbl)
 	return table.concat(parts, ",")
 end
 
-function MP.SolveProfessionPath(profKey, opts)
-	opts = opts or {}
-	local profInfo = MP.PROFESSIONS[profKey]
-	if not profInfo then return nil end
-
+local function resolveSolveCacheInfo(profKey, profInfo, opts)
 	local mns = ns
 	local canCache = (not opts.forceRecompute)
 		and opts.ownedCounts == nil and opts.ownedCountsByID == nil
@@ -5280,70 +5282,93 @@ function MP.SolveProfessionPath(profKey, opts)
 		and opts.useDisenchantRecovery == nil and opts.playerKnowsEnchanting == nil
 		and opts.onlyUnlockedCamp == nil and opts.allowCooldowns == nil
 		and opts.includeLockedForBrowse == nil
-	local cacheKey, slotKey
-	if canCache then
-		local db = MP.GetDB()
-		local mmdb = (type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
-		local liveProfs = opts.liveProfs or MP.ScanPlayerProfessions()
-		local cp = liveProfs and liveProfs[profKey]
-		local sSkill = tonumber(opts.startSkill) or (cp and cp.rank) or profInfo.defaultStart or 1
-		local tSkill = tonumber(opts.targetSkill) or 300
-		local pVer = (mns.GetPriceDataRevision and mns.GetPriceDataRevision())
-			or (mns.GetEffectivePriceVersion and mns.GetEffectivePriceVersion())
-			or mns.priceCacheEpoch or 0
-		local appRef = mns.app
-		local solveRev = appRef and appRef.profSolveRev or 0
-		local ownRev = (db.useOwned ~= false) and (appRef and appRef.ownershipRev or 0) or 0
-		local effCharLv = MP.GetEffectiveCharLevel(db, opts)
-		local effLegacy = MP.GetEffectiveLegacy(db)
-		local effOvertime = (opts.overtimeRank ~= nil)
-			and math_max(0, math_min(5, math_floor(tonumber(opts.overtimeRank) or 0)))
-			or effLegacy.overtime
-		local ignoreLearned = (opts.useFullRange == true) or (opts.ignoreLearnedSpells == true)
-		local sharedSubOv = (mmdb and mmdb.subCraftOverrides) or db.subCraftOverrides
-		local repState = mns.GetMerchantReputation and mns.GetMerchantReputation() or nil
-		local sharedKnownOnly = resolveBool(mmdb and mmdb.knownRecipesOnly, db.knownRecipesOnly == true)
-		local effRecipeFilter = sharedKnownOnly and "known_only" or (db.recipeFilter or "trainer_vendor")
-		local campRewardsKey = ""
-		if effRecipeFilter ~= "known_only" then
-			campRewardsKey = tostring(mmdb and mmdb.crateMode or "cheapest") .. "#" .. serializeRewards(mmdb and mmdb.rewards)
-		end
-		slotKey = tostring(effOvertime) .. ":" .. tostring(opts.useFullRange == true) .. ":" .. tostring(opts.ignoreLearnedSpells == true)
-		cacheKey = table.concat({
-			tostring(profKey), tostring(sSkill), tostring(tSkill),
-			tostring(cp and cp.rank or 0), tostring(cp and cp.maxRank or 0),
-			tostring(cp and cp.learned == true),
-			tostring(opts.useFullRange == true), tostring(opts.ignoreLearnedSpells == true),
-			tostring(db.charLevelMode or ""), tostring(effCharLv),
-			tostring(db.overtimeMode or ""),
-			tostring(effOvertime), tostring(effLegacy.bartering),
-			tostring(effLegacy.masterChef), tostring(effLegacy.perfBonus),
-			tostring(db.goalMode or ""), tostring(db.recipeFilter or ""),
-			tostring(db.sellDays or 3), tostring(db.includeVendorSell ~= false),
-			tostring(db.useDisenchantRecovery == true),
-			tostring(liveProfs and liveProfs.enchanting ~= nil),
-			tostring(db.useOwned ~= false),
-			tostring(db.subCraftMode or ""), tostring(db.activeSpec or ""),
-			tostring(getPlayerActiveSpec(profKey, ignoreLearned) or ""),
-			tostring(getPlayerFactionCode()),
-			tostring(repState and (repState.standing or repState.standingID) or 4),
-			campRewardsKey,
-			serializeOverrides(sharedSubOv),
-			tostring(sharedKnownOnly),
-			tostring(resolveBool(mmdb and mmdb.applyAHCut, db.applyAHCut ~= false)),
-			tostring(resolveBool(mmdb and mmdb.smartFilterColdItems, db.smartFilterColdItems ~= false)),
-			tostring(mmdb and mmdb.economy or "auto"),
-			tostring(mmdb and mmdb.priceSource or "auto"),
-			tostring(mmdb and mmdb.subCraftMode or ""),
-			serializeOverrides(mmdb and mmdb.outlierPrices),
-			tostring(pVer), tostring(solveRev), tostring(ownRev),
-			tostring(liveThresholdsRev),
-		}, "|")
-		local bucket = solvePathCache[profKey]
-		local hit = bucket and bucket[slotKey]
-		if hit and hit.key == cacheKey then
-			return hit.res
-		end
+	if not canCache then
+		return false, nil, nil, nil
+	end
+	local db = MP.GetDB()
+	local mmdb = (type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
+	local liveProfs = opts.liveProfs or MP.ScanPlayerProfessions()
+	local cp = liveProfs and liveProfs[profKey]
+	local sSkill = tonumber(opts.startSkill) or (cp and cp.rank) or profInfo.defaultStart or 1
+	local tSkill = tonumber(opts.targetSkill) or 300
+	local pVer = (mns.GetPriceDataRevision and mns.GetPriceDataRevision())
+		or (mns.GetEffectivePriceVersion and mns.GetEffectivePriceVersion())
+		or mns.priceCacheEpoch or 0
+	local appRef = mns.app
+	local solveRev = appRef and appRef.profSolveRev or 0
+	local ownRev = (db.useOwned ~= false) and (appRef and appRef.ownershipRev or 0) or 0
+	local effCharLv = MP.GetEffectiveCharLevel(db, opts)
+	local effLegacy = MP.GetEffectiveLegacy(db)
+	local effOvertime = (opts.overtimeRank ~= nil)
+		and math_max(0, math_min(5, math_floor(tonumber(opts.overtimeRank) or 0)))
+		or effLegacy.overtime
+	local ignoreLearned = (opts.useFullRange == true) or (opts.ignoreLearnedSpells == true)
+	local sharedSubOv = (mmdb and mmdb.subCraftOverrides) or db.subCraftOverrides
+	local repState = mns.GetMerchantReputation and mns.GetMerchantReputation() or nil
+	local sharedKnownOnly = resolveBool(mmdb and mmdb.knownRecipesOnly, db.knownRecipesOnly == true)
+	local effRecipeFilter = sharedKnownOnly and "known_only" or (db.recipeFilter or "trainer_vendor")
+	local campRewardsKey = ""
+	if effRecipeFilter ~= "known_only" then
+		campRewardsKey = tostring(mmdb and mmdb.crateMode or "cheapest") .. "#" .. serializeRewards(mmdb and mmdb.rewards)
+	end
+	local slotKey = tostring(effOvertime) .. ":" .. tostring(opts.useFullRange == true) .. ":" .. tostring(opts.ignoreLearnedSpells == true)
+	local cacheKey = table.concat({
+		tostring(profKey), tostring(sSkill), tostring(tSkill),
+		tostring(cp and cp.rank or 0), tostring(cp and cp.maxRank or 0),
+		tostring(cp and cp.learned == true),
+		tostring(opts.useFullRange == true), tostring(opts.ignoreLearnedSpells == true),
+		tostring(db.charLevelMode or ""), tostring(effCharLv),
+		tostring(db.overtimeMode or ""),
+		tostring(effOvertime), tostring(effLegacy.bartering),
+		tostring(effLegacy.masterChef), tostring(effLegacy.perfBonus),
+		tostring(db.goalMode or ""), tostring(db.recipeFilter or ""),
+		tostring(db.sellDays or 3), tostring(db.includeVendorSell ~= false),
+		tostring(db.useDisenchantRecovery == true),
+		tostring(liveProfs and liveProfs.enchanting ~= nil),
+		tostring(db.useOwned ~= false),
+		tostring(db.subCraftMode or ""), tostring(db.activeSpec or ""),
+		tostring(getPlayerActiveSpec(profKey, ignoreLearned) or ""),
+		tostring(getPlayerFactionCode()),
+		tostring(repState and (repState.standing or repState.standingID) or 4),
+		campRewardsKey,
+		serializeOverrides(sharedSubOv),
+		tostring(sharedKnownOnly),
+		tostring(resolveBool(mmdb and mmdb.applyAHCut, db.applyAHCut ~= false)),
+		tostring(resolveBool(mmdb and mmdb.smartFilterColdItems, db.smartFilterColdItems ~= false)),
+		tostring(mmdb and mmdb.economy or "auto"),
+		tostring(mmdb and mmdb.priceSource or "auto"),
+		tostring(mmdb and mmdb.subCraftMode or ""),
+		serializeOverrides(mmdb and mmdb.outlierPrices),
+		tostring(pVer), tostring(solveRev), tostring(ownRev),
+		tostring(liveThresholdsRev),
+	}, "|")
+	local bucket = solvePathCache[profKey]
+	local hit = bucket and bucket[slotKey]
+	if hit and hit.key == cacheKey then
+		return true, cacheKey, slotKey, hit.res
+	end
+	return true, cacheKey, slotKey, nil
+end
+
+local function storeSolveCache(profKey, cacheKey, slotKey, res)
+	if not (cacheKey and slotKey and res) then return end
+	local bucket = solvePathCache[profKey]
+	if not bucket then
+		bucket = {}
+		solvePathCache[profKey] = bucket
+	end
+	bucket[slotKey] = { key = cacheKey, res = res }
+end
+
+function MP.SolveProfessionPath(profKey, opts)
+	opts = opts or {}
+	local profInfo = MP.PROFESSIONS[profKey]
+	if not profInfo then return nil end
+
+	local mns = ns
+	local canCache, cacheKey, slotKey, cachedRes = resolveSolveCacheInfo(profKey, profInfo, opts)
+	if cachedRes ~= nil then
+		return cachedRes
 	end
 
 	local openedEval = false
@@ -5361,15 +5386,184 @@ function MP.SolveProfessionPath(profKey, opts)
 		end
 	end
 	if not ok then error(res, 2) end
-	if canCache and cacheKey and slotKey and res then
-		local bucket = solvePathCache[profKey]
-		if not bucket then
-			bucket = {}
-			solvePathCache[profKey] = bucket
-		end
-		bucket[slotKey] = { key = cacheKey, res = res }
+	if canCache then
+		storeSolveCache(profKey, cacheKey, slotKey, res)
 	end
 	return res
+end
+
+local asyncSolveGen = 0
+local PROF_ASYNC_BUDGET_MS = 2.8
+local PROF_ASYNC_HEADLESS_UNITS = 96
+
+function MP.CancelAsyncSolve()
+	asyncSolveGen = asyncSolveGen + 1
+end
+
+-- Chunked coroutine solver: executes DP work in <= 4ms frame slices via C_Timer.After(0, ...)
+-- while preserving synchronous cache-hit fast path and synchronous fallback when timer/coroutine is absent.
+function MP.SolveProfessionPathAsync(profKey, opts, onDone, onProgress)
+	opts = opts or {}
+	local profInfo = MP.PROFESSIONS[profKey]
+	if not profInfo then
+		if type(onDone) == "function" then pcall(onDone, nil) end
+		return nil, true
+	end
+
+	local canCache, cacheKey, slotKey, cachedRes = resolveSolveCacheInfo(profKey, profInfo, opts)
+	if cachedRes ~= nil then
+		if type(onDone) == "function" then pcall(onDone, cachedRes) end
+		return cachedRes, true
+	end
+
+	local timerMod = _G.C_Timer
+	local hasTimer = (type(timerMod) == "table" and type(timerMod.After) == "function")
+	local hasCoro = (type(coroutine) == "table"
+		and type(coroutine.create) == "function"
+		and type(coroutine.resume) == "function"
+		and type(coroutine.yield) == "function"
+		and type(coroutine.status) == "function")
+	local reqBudget = tonumber(opts.budgetMs)
+	if opts.sync == true or (reqBudget ~= nil and reqBudget <= 0) or not hasTimer or not hasCoro then
+		local res = MP.SolveProfessionPath(profKey, opts)
+		if type(onDone) == "function" then pcall(onDone, res) end
+		return res, true
+	end
+
+	asyncSolveGen = asyncSolveGen + 1
+	local myGen = asyncSolveGen
+	local mns = ns
+	local budgetMs = reqBudget or PROF_ASYNC_BUDGET_MS
+	local headlessUnits = tonumber(opts.headlessUnits) or PROF_ASYNC_HEADLESS_UNITS
+	local hasProfiler = (type(_G.debugprofilestop) == "function")
+	local sliceStartMs = 0
+	local sliceUnits = 0
+	local lastCheckUnits = 0
+	local totalUnits = 0
+	local cancelled = false
+	local finished = false
+	local finalResult = nil
+
+	local function isCancelled()
+		if cancelled or myGen ~= asyncSolveGen then return true end
+		if type(opts.isCancelled) == "function" then
+			local okC, c = pcall(opts.isCancelled)
+			if okC and c then return true end
+		end
+		return false
+	end
+
+	local function yieldCheck(w)
+		local dw = w or 1
+		sliceUnits = sliceUnits + dw
+		totalUnits = totalUnits + dw
+		if hasProfiler then
+			if (sliceUnits - lastCheckUnits) >= 4 then
+				lastCheckUnits = sliceUnits
+				if (_G.debugprofilestop() - sliceStartMs) >= budgetMs then
+					coroutine.yield()
+				end
+			end
+		elseif sliceUnits >= headlessUnits then
+			coroutine.yield()
+		end
+	end
+
+	local asyncOpts = {}
+	for k, v in pairs(opts) do asyncOpts[k] = v end
+	asyncOpts._yieldCheck = yieldCheck
+
+	local co = coroutine.create(function()
+		return solveProfessionPathImpl(profKey, asyncOpts)
+	end)
+
+	local handle = {
+		Cancel = function() cancelled = true end,
+		IsDone = function() return finished end,
+	}
+
+	local function stepSlice()
+		if isCancelled() then
+			finished = true
+			return
+		end
+		sliceStartMs = hasProfiler and _G.debugprofilestop() or 0
+		sliceUnits = 0
+		lastCheckUnits = 0
+
+		local openedEval = false
+		if mns.BeginEval and not mns._evalCache then
+			local bank = mns.app and mns.app.getUIPriceBank and mns.app.getUIPriceBank() or nil
+			mns.BeginEval(bank)
+			openedEval = true
+		end
+		local ok, res = coroutine.resume(co)
+		if openedEval then
+			if ok then
+				if mns.EndEval then mns.EndEval() end
+			else
+				if mns.ResetEval then mns.ResetEval() elseif mns.EndEval then mns.EndEval() end
+			end
+		end
+
+		if not ok then
+			finished = true
+			if not isCancelled() and type(onDone) == "function" then
+				pcall(onDone, nil, res)
+			end
+			return
+		end
+
+		if coroutine.status(co) == "dead" then
+			finalResult = res
+			if canCache then
+				storeSolveCache(profKey, cacheKey, slotKey, res)
+			end
+			if isCancelled() then
+				finished = true
+				return
+			end
+			if type(onProgress) == "function" then pcall(onProgress, 1) end
+			if isCancelled() then
+				finished = true
+				return
+			end
+			if type(onDone) == "function" then
+				local sliceElapsed = hasProfiler and (_G.debugprofilestop() - sliceStartMs) or 0
+				if sliceElapsed >= 1.0 then
+					timerMod.After(0, function()
+						finished = true
+						if isCancelled() then return end
+						pcall(onDone, res)
+					end)
+				else
+					finished = true
+					pcall(onDone, res)
+				end
+			else
+				finished = true
+			end
+		else
+			if isCancelled() then
+				finished = true
+				return
+			end
+			if type(onProgress) == "function" then
+				pcall(onProgress, math_min(0.95, totalUnits / 400))
+			end
+			timerMod.After(0, stepSlice)
+		end
+	end
+
+	if opts.deferFirstSlice == true then
+		timerMod.After(0, stepSlice)
+	else
+		stepSlice()
+	end
+	if finished then
+		return finalResult, true
+	end
+	return handle, false
 end
 
 ---------------------------------------------------------------------------------------------------

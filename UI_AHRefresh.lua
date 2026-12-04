@@ -9,8 +9,14 @@ local ICON_ONLY_WIDTH = 24
 local HOURLY_RELOAD_THRESHOLD = 3900
 local DEFAULT_WATCHER_INTERVAL = 60
 Refresh.HOURLY_RELOAD_THRESHOLD = HOURLY_RELOAD_THRESHOLD
-Refresh.WATCHER_INTERVAL = DEFAULT_WATCHER_INTERVAL
 Refresh._watcherTicker = nil
+Refresh._watcherCallback = nil
+Refresh._watcherInterval = nil
+local trackedControllers = {}
+
+local function isReducedMotion()
+    return ns.Theme and type(ns.Theme.AnimationsDisabled) == 'function' and ns.Theme.AnimationsDisabled() == true
+end
 
 -- Zero-idle-OnUpdate 90ms hover fade helper (driven by button OnUpdate while visible; snaps immediately when hidden)
 local activeHoverFades = {}
@@ -388,20 +394,52 @@ function ns.TrySafeReload()
     printReloadMsg(reason)
     return false, 'unavailable', reason
 end
-function Refresh.StopWatcher()
+local function cancelWatcherHandle()
     local t = Refresh._watcherTicker
     Refresh._watcherTicker = nil
+    if safe(ns.app) and type(ns.app) == 'table' and ns.app._snapshotWatcherTicker == t then
+        ns.app._snapshotWatcherTicker = nil
+    end
     if t and type(t.Cancel) == 'function' then
         pcall(t.Cancel, t)
     end
 end
+local function anyTrackedPanelVisible()
+    for _, ctrl in ipairs(trackedControllers) do
+        if ctrl and ctrl._panelVisible == true then
+            return true
+        end
+    end
+    return false
+end
+local function pauseWatcher()
+    cancelWatcherHandle()
+end
+local function resumeWatcher()
+    if Refresh._watcherTicker or type(Refresh._watcherCallback) ~= 'function' then return end
+    local handle = Refresh.EnsureWatcher(Refresh._watcherCallback, Refresh._watcherInterval)
+    if handle and safe(ns.app) and type(ns.app) == 'table' then
+        ns.app._snapshotWatcherTicker = handle
+    end
+end
+function Refresh.StopWatcher()
+    Refresh._watcherCallback = nil
+    Refresh._watcherInterval = nil
+    cancelWatcherHandle()
+end
 function Refresh.EnsureWatcher(onTick, intervalSec)
+    if type(onTick) == 'function' then
+        local sec = tonumber(intervalSec) or DEFAULT_WATCHER_INTERVAL
+        if sec ~= sec or sec <= 0 or sec == math.huge then sec = DEFAULT_WATCHER_INTERVAL end
+        Refresh._watcherCallback = onTick
+        Refresh._watcherInterval = sec
+    end
     if Refresh._watcherTicker then
         return Refresh._watcherTicker, false
     end
-    local cb = (type(onTick) == 'function') and onTick or nil
+    local cb = (type(onTick) == 'function') and onTick or Refresh._watcherCallback
     if not cb then return nil, false end
-    local sec = tonumber(intervalSec) or DEFAULT_WATCHER_INTERVAL
+    local sec = tonumber(intervalSec) or Refresh._watcherInterval or DEFAULT_WATCHER_INTERVAL
     if sec ~= sec or sec <= 0 or sec == math.huge then sec = DEFAULT_WATCHER_INTERVAL end
     local timerApi = _G.C_Timer
     if safe(timerApi) and type(timerApi) == 'table' and type(timerApi.NewTicker) == 'function' then
@@ -779,7 +817,8 @@ function Refresh.Create(panel, anchor)
                 button.fs:SetTextColor(iconColor[1], iconColor[2], iconColor[3], 1)
             end
         end
-        if not scanning and (self._spinAngle or 0) ~= 0 then
+        local reducedMotion = isReducedMotion()
+        if (not scanning or reducedMotion) and (self._spinAngle or 0) ~= 0 then
             self._spinAngle = 0
             if icon.SetRotation then icon:SetRotation(0) end
         end
@@ -809,7 +848,8 @@ function Refresh.Create(panel, anchor)
             end
         end
         local fillTarget = button._mmFreshnessPlate or button._mmFreshnessFill
-        local canAnimate = (self._panelVisible == true)
+        local canAnimate = (not reducedMotion)
+            and (self._panelVisible == true)
             and (not button.IsShown or button:IsShown())
         if self.hovered or scanning then
             local hCol = (self.ahNotOpen and not scanning) and activeColors().red
@@ -936,7 +976,13 @@ function Refresh.Create(panel, anchor)
         return fillTarget ~= nil and activeHoverFades[fillTarget] ~= nil
     end
     local function syncOnUpdate()
-        local want = (c._panelVisible == true)
+        local reduced = isReducedMotion()
+        if reduced and (c._spinAngle or 0) ~= 0 then
+            c._spinAngle = 0
+            if icon.SetRotation then icon:SetRotation(0) end
+        end
+        local want = (not reduced)
+            and (c._panelVisible == true)
             and (not button.IsShown or button:IsShown())
             and (c.scanning == true or hasActiveFade())
         if want then
@@ -953,6 +999,16 @@ function Refresh.Create(panel, anchor)
     end
     c._syncOnUpdate = syncOnUpdate
     onButtonUpdate = function(_, dt)
+        if isReducedMotion() then
+            local activeFill = button._mmFreshnessPlate or button._mmFreshnessFill
+            if activeFill then stepHoverFade(activeFill, 10) end
+            if (c._spinAngle or 0) ~= 0 then
+                c._spinAngle = 0
+                if icon.SetRotation then icon:SetRotation(0) end
+            end
+            syncOnUpdate()
+            return
+        end
         dt = tonumber(dt) or 0
         if dt ~= dt or dt < 0 or dt == math.huge then dt = 0 end
         local activeFill = button._mmFreshnessPlate or button._mmFreshnessFill
@@ -971,8 +1027,10 @@ function Refresh.Create(panel, anchor)
             syncOnUpdate()
         end
     end
+    trackedControllers[#trackedControllers + 1] = c
     panel:HookScript('OnShow', function()
         c._panelVisible = true
+        resumeWatcher()
         c:Update()
     end)
     panel:HookScript('OnHide', function()
@@ -984,6 +1042,9 @@ function Refresh.Create(panel, anchor)
         local wasAhNotOpen = c.ahNotOpen == true
         c.ahNotOpen = false
         if wasAhNotOpen then hideOwnedTooltip() end
+        if not anyTrackedPanelVisible() then
+            pauseWatcher()
+        end
         c:Update()
     end)
     c._panelVisible = (panel.IsShown and panel:IsShown()) == true

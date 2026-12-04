@@ -1576,15 +1576,130 @@ do
 		viewR2:Hide()
 		applyCalls = 0
 		Theme.SetMode("light")
-		check(applyCalls == 0 and stR2.themeDirty == true,
-			"R2 Bloomberg: Theme mode change while hidden defers ApplyTheme (calls=" .. tostring(applyCalls) .. ", dirty=" .. tostring(stR2.themeDirty) .. ")")
+		check(applyCalls == 0 and (stR2.themeDirty == true or viewR2.dirtyThemeSig ~= nil),
+			"R2 Bloomberg: Theme mode change while hidden defers ApplyTheme (calls=" .. tostring(applyCalls) .. ", dirty=" .. tostring(stR2.themeDirty) .. ", sig=" .. tostring(viewR2.dirtyThemeSig) .. ")")
 		viewR2:Show()
-		check(applyCalls == 1 and stR2.themeDirty == false,
-			"R2 Bloomberg: OnShow flushes deferred ApplyTheme once (calls=" .. tostring(applyCalls) .. ", dirty=" .. tostring(stR2.themeDirty) .. ")")
+		check(applyCalls == 1 and not stR2.themeDirty and viewR2.dirtyThemeSig == nil,
+			"R2 Bloomberg: OnShow flushes deferred ApplyTheme once (calls=" .. tostring(applyCalls) .. ", dirty=" .. tostring(stR2.themeDirty) .. ", sig=" .. tostring(viewR2.dirtyThemeSig) .. ")")
 		Theme.SetMode(origMode)
 		Theme.SetSkin(origSkin)
 	end
 	viewR2.ApplyTheme = origApplyTheme
+
+	-- (f) R3 #18: AnimationsDisabled skips CreateAnimationGroup fades & rail slides (jumps immediately to final state)
+	do
+		local origAnimDis = Theme and Theme.AnimationsDisabled
+		local animOff = true
+		if Theme then
+			Theme.AnimationsDisabled = function() return animOff end
+		end
+
+		-- attachAlphaEase: jumps immediately to toAlpha without playing AnimationGroup when disabled
+		local playCalls = 0
+		local lastAlpha = 0
+		local fakeReg = {
+			SetAlpha = function(_, a) lastAlpha = a end,
+			CreateAnimationGroup = function()
+				local ag = {
+					SetToFinalAlpha = function() end,
+					CreateAnimation = function()
+						return {
+							SetOrder = function() end,
+							SetDuration = function() end,
+							SetFromAlpha = function() end,
+							SetToAlpha = function() end,
+							SetSmoothing = function() end,
+						}
+					end,
+					Stop = function() end,
+					Play = function() playCalls = playCalls + 1 end,
+				}
+				return ag
+			end,
+		}
+		local ease = BUI._H.attachAlphaEase(fakeReg, 0.09, 0.0, 0.85)
+		animOff = true
+		ease:Play(false)
+		check(playCalls == 0 and math.abs(lastAlpha - 0.85) < 0.001,
+			"R3 #18 Bloomberg: attachAlphaEase jumps to final alpha with 0 ag:Play calls when AnimationsDisabled()=true (plays="
+			.. tostring(playCalls) .. ", alpha=" .. tostring(lastAlpha) .. ")")
+		animOff = false
+		ease:Play(false)
+		check(playCalls == 1,
+			"R3 #18 Bloomberg: attachAlphaEase plays AnimationGroup when AnimationsDisabled()=false (plays=" .. tostring(playCalls) .. ")")
+
+		-- Rail transition: skips outAg/inAg slide animations and jumps straight to next page when disabled
+		for extra = 1, 8 do
+			WL.Add({ kind = "item", itemID = 980000 + extra, name = "Anim Rail Item " .. tostring(extra) })
+		end
+		viewR2:Show()
+		viewR2:Refresh(true)
+		local ctxR2 = viewR2._ctx
+		local outPlays, inPlays = 0, 0
+		local origOutPlay, origInPlay = {}, {}
+		for i, tile in ipairs(ctxR2.rail.tiles or {}) do
+			if tile._outAg and tile._outAg.Play then
+				origOutPlay[i] = tile._outAg.Play
+				tile._outAg.Play = function(self, ...) outPlays = outPlays + 1; return origOutPlay[i](self, ...) end
+			end
+			if tile._inAg and tile._inAg.Play then
+				origInPlay[i] = tile._inAg.Play
+				tile._inAg.Play = function(self, ...) inPlays = inPlays + 1; return origInPlay[i](self, ...) end
+			end
+		end
+		animOff = true
+		local moved, nextOff = viewR2:NextRailPage(true)
+		check(moved == true and nextOff and nextOff > 0 and outPlays == 0 and inPlays == 0,
+			"R3 #18 Bloomberg: NextRailPage(true) jumps to next page with 0 slide anim plays when AnimationsDisabled()=true (out="
+			.. tostring(outPlays) .. ", in=" .. tostring(inPlays) .. ")")
+		local tile1 = ctxR2.rail.tiles[1]
+		check(tile1 and (tile1:GetAlpha() or 1) == 1.0,
+			"R3 #18 Bloomberg: Rail tile keeps final alpha 1.0 immediately when AnimationsDisabled()=true")
+		animOff = false
+		outPlays, inPlays = 0, 0
+		local movedAnim = viewR2:NextRailPage(true)
+		check(movedAnim == true and outPlays > 0,
+			"R3 #18 Bloomberg: NextRailPage(true) plays slide AnimationGroup when AnimationsDisabled()=false (out=" .. tostring(outPlays) .. ")")
+		for i, tile in ipairs(ctxR2.rail.tiles or {}) do
+			if origOutPlay[i] then tile._outAg.Play = origOutPlay[i] end
+			if origInPlay[i] then tile._inAg.Play = origInPlay[i] end
+		end
+		if Theme then Theme.AnimationsDisabled = origAnimDis end
+	end
+
+	-- (g) R3 #15 & #20: Minimized app skips live ticks/refreshes & ns.ResolveEconKey delegation
+	do
+		local prevMin = ns.app and ns.app._minimized
+		if ns.app then
+			ns.app._minimized = true
+			check(viewR2:OnAutoTick() == false and viewR2:OnRailAutoTick() == false,
+				"R3 #15 Bloomberg: minimized app blocks OnAutoTick and OnRailAutoTick")
+			ns.app._minimized = prevMin
+		end
+		local origResolve = ns.ResolveEconKey
+		ns.ResolveEconKey = function() return "Hardcore-Alliance" end
+		check(BUI._H.resolveEconKey(nil) == "Hardcore-Alliance" and BUI._H.resolveEconKey("Normal-Horde") == "Normal-Horde",
+			"R3 #20 Bloomberg: H.resolveEconKey delegates to ns.ResolveEconKey with override precedence")
+		ns.ResolveEconKey = origResolve
+
+		if Theme then
+			local origSGF = Theme.SetGradientFill
+			local lastOrient, lastC1, lastC2, lastFb
+			Theme.SetGradientFill = function(t, orient, c1, c2, fb)
+				if not (t and t.SetGradient) then return false end
+				lastOrient, lastC1, lastC2, lastFb = orient, c1, c2, fb
+				return true
+			end
+			local botC = { 0.1, 0.2, 0.3, 0.4 }
+			local topC = { 0.5, 0.6, 0.7, 0.8 }
+			local fbC = { 0.9, 0.9, 0.9, 1.0 }
+			local okG = BUI._H.applyVerticalGradient({ SetColorTexture = function() end, SetGradient = function() end }, botC, topC, fbC)
+			Theme.SetGradientFill = origSGF
+			check(okG == true and lastOrient == "VERTICAL" and lastC1 == topC and lastC2 == botC and lastFb == fbC,
+				"R3 #20 Bloomberg: H.applyVerticalGradient delegates to upgraded Theme.SetGradientFill with c1=TOP, c2=BOTTOM")
+		end
+	end
+
 	restoreMarketHooks()
 	viewR2:Hide()
 	hostR2:Hide()

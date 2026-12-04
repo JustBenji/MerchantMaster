@@ -83,17 +83,21 @@ test('packed edit replays later sales, lots, cash and metadata',function()
 end)
 
 test('prune preview and repeated prune preserve aggregate and basis continuity',function()
+    local d1, d2 = S.DayKey(now-172800), S.DayKey(now-86400)
     add('AH_BUY',1,10,-1000,now-172800); add('TRADE_SELL',1,2,400,now-86400)
     S.AddLoot(2,'Mob','Test',3,{time=now-172800})
-    S.SaveSnapshot(char,S.DayKey(now-172800),{gold=123,econ=econ})
-    local cutoff=S.DayKey(now); local version=S.version; local p=S.PreviewPrune(cutoff)
-    check(p.daysToPrune==2 and p.rowsToPrune==2 and p.rollDaysToFold==2,'preview exact counts')
+    local cutoff=S.DayKey(now)
+    S.SaveSnapshot(char,d1,{gold=123,econ=econ})
+    S.SaveSnapshot(char,cutoff,{gold=456,econ=econ})
+    local version=S.version; local p=S.PreviewPrune(cutoff)
+    check(p.daysToPrune==2 and p.rowsToPrune==2 and p.rollDaysToFold==2 and p.snapsToPrune==1,'preview exact counts')
     check(p.estBytesBefore>p.estBytesAfter and S.version==version,'preview estimates without mutation')
     local qty,avg=S.Basis(econ,1); local result=S.PruneBefore(cutoff)
-    check(result.ok and next(S.db.days)==nil and S.db.loot[S.DayKey(now-172800)]==nil,'raw days and loot removed')
+    check(result.ok and next(S.db.days)==nil and S.db.loot[d1]==nil,'raw days and loot removed')
+    check(S.db.roll[d1]==nil and S.db.roll[d2]==nil and S.db.roll[S.ARCHIVE_DAY]==S.db.archivedRoll,'pre-cutoff roll days pruned and folded into archive day')
     check(S.db.archivedRoll[char][1].bought==10 and S.db.archivedRoll[char][1].sold==2,'archive preserves all-time aggregates')
     check(S.Basis(econ,1)==qty and select(2,S.Basis(econ,1))==avg,'pruning retains basis')
-    check(S.db.snaps[char][S.DayKey(now-172800)].gold==123,'snapshots survive')
+    check(S.db.snaps[char][d1]==nil and S.db.snaps[char][cutoff] and S.db.snaps[char][cutoff].gold==456,'pre-cutoff snapshots pruned while cutoff snapshot survives')
     check(S.db.archivedLoot[char]['2|Mob|Test']==3,'all-time loot aggregate survives')
     S.PruneBefore(cutoff); check(S.db.archivedRoll[char][1].sold==2,'repeated prune does not refold')
     local later=add('TRADE_SELL',1,1,300,now)
@@ -153,7 +157,8 @@ test('pre-retention transfers are rejected before database mutation',function()
     check(S.Basis(econ,1)==qty and select(2,S.Basis(econ,1))==avg,'rejection leaves basis unchanged')
     for i=1,2 do
         check(S.Rebuild().ok,'rebuild after rejected import succeeds')
-        local roll=S.db.roll[S.DayKey(now-120*86400)][char][1]
+        check(S.db.roll[S.DayKey(now-120*86400)]==nil,'pruned roll day stays removed across rebuild')
+        local roll=S.db.roll[S.ARCHIVE_DAY][char][1]
         check(roll.bought==10 and roll.spent==1000 and roll.sold==2,'rebuild cannot inflate archived totals')
     end
     check(T.Import(current).imported==1,'retained-day transactions may still import')
@@ -1042,5 +1047,41 @@ test('Wave 1: Transfer.Import accepts hydrated deOrigin/deOrigins and MergeCharK
     check(S.db.lots[oldK] == nil and S.db.lots[newK][2447] ~= nil and S.db.lots[newK][4306] ~= nil,
         'MergeCharKey merges non-empty oldKey lots into non-empty newKey lots instead of dropping them')
     check(S.Roll == nil, 'dead Store.Roll removed')
+end)
+test('Cycle 3 #12 & #20: PruneBefore prunes DB.roll/DB.snaps before cutoff and CurrentCharAndEcon uses ResolveEconKey',function()
+    fresh()
+    local oldDay1 = S.DayKey(now - 3 * 86400)
+    local oldDay2 = S.DayKey(now - 2 * 86400)
+    local keepDay = S.DayKey(now)
+    local altChar = 'Normal-Horde-Realm-OldAlt'
+    add('AH_BUY', 765, 5, -500, now - 3 * 86400)
+    add('AH_SELL', 765, 2, 400, now - 2 * 86400, { gross = 400, fee = 0 })
+    add('AH_SELL', 765, 1, 250, now, { gross = 250, fee = 0 })
+    S.SaveSnapshot(char, oldDay1, { gold = 100, econ = econ })
+    S.SaveSnapshot(char, oldDay2, { gold = 200, econ = econ })
+    S.SaveSnapshot(char, keepDay, { gold = 300, econ = econ })
+    S.SaveSnapshot(altChar, oldDay1, { gold = 50, econ = econ })
+    local res = S.PruneBefore(keepDay)
+    check(res and res.ok == true, 'PruneBefore succeeds')
+    check(S.db.roll[oldDay1] == nil and S.db.roll[oldDay2] == nil, 'DB.roll entries before cutoff pruned')
+    check(S.db.roll[keepDay] ~= nil and S.db.roll[keepDay][char][765].sold == 1, 'DB.roll entry on cutoff retained')
+    check(S.db.roll[S.ARCHIVE_DAY] == S.db.archivedRoll and S.db.archivedRoll[char][765].sold == 2, 'folded roll retained in ARCHIVE_DAY alias')
+    check(S.db.snaps[char][oldDay1] == nil and S.db.snaps[char][oldDay2] == nil, 'DB.snaps entries before cutoff pruned')
+    check(S.db.snaps[char][keepDay] and S.db.snaps[char][keepDay].gold == 300, 'DB.snaps entry on cutoff retained')
+    check(S.db.snaps[altChar] == nil, 'empty character snap table cleaned up after pruning all old snaps')
+    -- Simulate SavedVariables reload separating DB.roll[ARCHIVE_DAY] table identity
+    S.db.roll[S.ARCHIVE_DAY] = { [char] = { [765] = { sold = 2, bought = 5, gross = 400 } } }
+    S.Init()
+    check(S.db.roll[S.ARCHIVE_DAY] == S.db.archivedRoll and S.db.archivedRoll[char][765].sold == 2, 'Store.Init re-aliases DB.roll[ARCHIVE_DAY] without doubling')
+
+    -- #20: ResolveEconKey delegation with nil fallback
+    local savedResolve = host.ResolveEconKey
+    host.ResolveEconKey = function() return 'Hardcore-Alliance' end
+    local _, resolvedEcon = S.CurrentCharAndEcon()
+    check(resolvedEcon == 'Hardcore-Alliance', 'CurrentCharAndEcon delegates to host.ResolveEconKey when present')
+    host.ResolveEconKey = nil
+    local _, fallbackEcon = S.CurrentCharAndEcon()
+    check(fallbackEcon == econ, 'CurrentCharAndEcon falls back cleanly when ResolveEconKey is nil')
+    host.ResolveEconKey = savedResolve
 end)
 print(string.format('Accounting store: %d cases, %d assertions, 0 failures',cases,assertions))

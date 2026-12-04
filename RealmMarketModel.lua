@@ -32,10 +32,13 @@ local ZOOMS = {
 	{ key = "30d", label = "30d", hours = 720 },
 }
 
+local MAX_SLICE_POINTS = 168
+
 M.SEGMENTS = SEGMENTS
 M.SEG_LABELS = SEG_LABELS
 M.VIEWS = VIEWS
 M.ZOOMS = ZOOMS
+M.MAX_SLICE_POINTS = MAX_SLICE_POINTS
 
 local cachedFallback = nil
 local cachedFallbackEcon = nil
@@ -187,7 +190,10 @@ function M.GetData(econOverride)
 			end
 		end
 	end
-	local econ = econOverride or (ns.GetCurrentEconomyKey and ns.GetCurrentEconomyKey()) or "default"
+	local econ = (type(econOverride) == "string" and econOverride ~= "" and econOverride ~= "auto" and econOverride)
+		or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey(econOverride))
+		or (ns.GetCurrentEconomyKey and ns.GetCurrentEconomyKey())
+		or "default"
 	if cachedFallback and cachedFallbackEcon == econ then
 		return cachedFallback, econ
 	end
@@ -340,62 +346,154 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 	end
 	local lotsMean = lotsBaseCnt > 0 and (lotsBaseSum / lotsBaseCnt) or 0
 
-	for i = startIdx, n do
-		local ts = tonumber(tsArr[i]) or 0
-		local idx = (tonumber(idx10Arr[i]) or 1000) / 10
-		local bLo = (tonumber(bLo10Arr[i]) or tonumber(idx10Arr[i]) or 1000) / 10
-		local bHi = (tonumber(bHi10Arr[i]) or tonumber(idx10Arr[i]) or 1000) / 10
-		local lots = tonumber(lotsArr[i]) or 0
-		local lLo = tonumber(lLoArr[i]) or lots
-		local lHi = tonumber(lHiArr[i]) or lots
-		local vel = tonumber(velArr[i]) or 0
-		local newQ = tonumber(newQArr[i]) or 0
-		local sold = tonumber(soldArr[i]) or 0
-		local canc = tonumber(cancArr[i]) or 0
-		local exp = tonumber(expArr[i]) or 0
-		local act = tonumber(actArr[i]) or 0
-		local mood = (tonumber(mood1000Arr[i]) or 0) / 1000
-		local mov = tonumber(movArr[i]) or 0
-		local lbl = M.FormatHourLabel(ts, longSpan)
-		local pIdx = #points + 1
-		local invIdx = 200 - (lotsMean > 0 and (100 * lots / lotsMean) or 100)
+	local span = n - startIdx + 1
+	if span <= MAX_SLICE_POINTS then
+		for i = startIdx, n do
+			local ts = tonumber(tsArr[i]) or 0
+			local idx = (tonumber(idx10Arr[i]) or 1000) / 10
+			local bLo = (tonumber(bLo10Arr[i]) or tonumber(idx10Arr[i]) or 1000) / 10
+			local bHi = (tonumber(bHi10Arr[i]) or tonumber(idx10Arr[i]) or 1000) / 10
+			local lots = tonumber(lotsArr[i]) or 0
+			local lLo = tonumber(lLoArr[i]) or lots
+			local lHi = tonumber(lHiArr[i]) or lots
+			local vel = tonumber(velArr[i]) or 0
+			local newQ = tonumber(newQArr[i]) or 0
+			local sold = tonumber(soldArr[i]) or 0
+			local canc = tonumber(cancArr[i]) or 0
+			local exp = tonumber(expArr[i]) or 0
+			local act = tonumber(actArr[i]) or 0
+			local mood = (tonumber(mood1000Arr[i]) or 0) / 1000
+			local mov = tonumber(movArr[i]) or 0
+			local lbl = M.FormatHourLabel(ts, longSpan)
+			local pIdx = #points + 1
+			local invIdx = 200 - (lotsMean > 0 and (100 * lots / lotsMean) or 100)
 
-		local zoneKind = nil
-		if idx < bLo and lots > lHi and lHi > 0 then
-			zoneKind = "buy"
-			zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
-		elseif idx > bHi and lots < lLo and lLo > 0 then
-			zoneKind = "sell"
-			zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
+			local zoneKind = nil
+			if idx < bLo and lots > lHi and lHi > 0 then
+				zoneKind = "buy"
+				zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
+			elseif idx > bHi and lots < lLo and lLo > 0 then
+				zoneKind = "sell"
+				zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
+			end
+
+			points[pIdx] = {
+				day = lbl,
+				label = lbl,
+				sortKey = ts,
+				ts = ts,
+				value = idx,
+				idx = idx,
+				bLo = bLo,
+				bHi = bHi,
+				lots = lots,
+				lLo = lLo,
+				lHi = lHi,
+				vel = vel,
+				newQ = newQ,
+				sold = sold,
+				canc = canc,
+				exp = exp,
+				act = act,
+				mood = mood,
+				mov = mov,
+				invSup = invIdx,
+				zone = zoneKind,
+			}
+			bandUpper[pIdx] = bHi
+			bandLower[pIdx] = bLo
+			lotUpper[pIdx] = lHi
+			lotLower[pIdx] = lLo
 		end
-
-		points[pIdx] = {
-			day = lbl,
-			label = lbl,
-			sortKey = ts,
-			ts = ts,
-			value = idx,
-			idx = idx,
-			bLo = bLo,
-			bHi = bHi,
-			lots = lots,
-			lLo = lLo,
-			lHi = lHi,
-			vel = vel,
-			newQ = newQ,
-			sold = sold,
-			canc = canc,
-			exp = exp,
-			act = act,
-			mood = mood,
-			mov = mov,
-			invSup = invIdx,
-			zone = zoneKind,
-		}
-		bandUpper[pIdx] = bHi
-		bandLower[pIdx] = bLo
-		lotUpper[pIdx] = lHi
-		lotLower[pIdx] = lLo
+	else
+		-- Downsample long-window (30d / >168pt) series into <= 168 buckets while preserving endpoints & Buy/Sell spots.
+		for b = 1, MAX_SLICE_POINTS do
+			local bStart = startIdx + math.floor((b - 1) * span / MAX_SLICE_POINTS)
+			local bEnd = (b == MAX_SLICE_POINTS) and n or (startIdx + math.floor(b * span / MAX_SLICE_POINTS) - 1)
+			if bEnd < bStart then bEnd = bStart end
+			local cnt = bEnd - bStart + 1
+			local sumIdx, sumBLo, sumBHi, sumLots, sumLLo, sumLHi = 0, 0, 0, 0, 0, 0
+			local sumVel, sumNewQ, sumSold, sumCanc, sumExp, sumAct, sumMood, sumMov = 0, 0, 0, 0, 0, 0, 0, 0
+			local bestZoneKind, bestZoneScore, bestZoneIdx, bestZoneLots, bestZoneBLo, bestZoneBHi, bestZoneLLo, bestZoneLHi = nil, -1, nil, nil, nil, nil, nil, nil
+			for i = bStart, bEnd do
+				local rawIdx = tonumber(idx10Arr[i]) or 1000
+				local idx = rawIdx / 10
+				local bLo = (tonumber(bLo10Arr[i]) or rawIdx) / 10
+				local bHi = (tonumber(bHi10Arr[i]) or rawIdx) / 10
+				local lots = tonumber(lotsArr[i]) or 0
+				local lLo = tonumber(lLoArr[i]) or lots
+				local lHi = tonumber(lHiArr[i]) or lots
+				sumIdx = sumIdx + idx
+				sumBLo = sumBLo + bLo
+				sumBHi = sumBHi + bHi
+				sumLots = sumLots + lots
+				sumLLo = sumLLo + lLo
+				sumLHi = sumLHi + lHi
+				sumVel = sumVel + (tonumber(velArr[i]) or 0)
+				sumNewQ = sumNewQ + (tonumber(newQArr[i]) or 0)
+				sumSold = sumSold + (tonumber(soldArr[i]) or 0)
+				sumCanc = sumCanc + (tonumber(cancArr[i]) or 0)
+				sumExp = sumExp + (tonumber(expArr[i]) or 0)
+				sumAct = sumAct + (tonumber(actArr[i]) or 0)
+				sumMood = sumMood + ((tonumber(mood1000Arr[i]) or 0) / 1000)
+				sumMov = sumMov + (tonumber(movArr[i]) or 0)
+				if idx < bLo and lots > lHi and lHi > 0 then
+					local sc = bLo - idx
+					if sc > bestZoneScore then
+						bestZoneKind, bestZoneScore, bestZoneIdx, bestZoneLots, bestZoneBLo, bestZoneBHi, bestZoneLLo, bestZoneLHi = "buy", sc, idx, lots, bLo, bHi, lLo, lHi
+					end
+				elseif idx > bHi and lots < lLo and lLo > 0 then
+					local sc = idx - bHi
+					if sc > bestZoneScore then
+						bestZoneKind, bestZoneScore, bestZoneIdx, bestZoneLots, bestZoneBLo, bestZoneBHi, bestZoneLLo, bestZoneLHi = "sell", sc, idx, lots, bLo, bHi, lLo, lHi
+					end
+				end
+			end
+			local repI = (b == 1) and bStart or ((b == MAX_SLICE_POINTS) and bEnd or math.floor((bStart + bEnd) * 0.5))
+			local ts = tonumber(tsArr[repI]) or 0
+			local invC = 1.0 / cnt
+			local idx = bestZoneIdx or (sumIdx * invC)
+			local bLo = bestZoneBLo or (sumBLo * invC)
+			local bHi = bestZoneBHi or (sumBHi * invC)
+			local lots = bestZoneLots or (sumLots * invC)
+			local lLo = bestZoneLLo or (sumLLo * invC)
+			local lHi = bestZoneLHi or (sumLHi * invC)
+			local lbl = M.FormatHourLabel(ts, longSpan)
+			local pIdx = #points + 1
+			local invIdx = 200 - (lotsMean > 0 and (100 * lots / lotsMean) or 100)
+			if bestZoneKind == "buy" then
+				zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
+			elseif bestZoneKind == "sell" then
+				zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
+			end
+			points[pIdx] = {
+				day = lbl,
+				label = lbl,
+				sortKey = ts,
+				ts = ts,
+				value = idx,
+				idx = idx,
+				bLo = bLo,
+				bHi = bHi,
+				lots = lots,
+				lLo = lLo,
+				lHi = lHi,
+				vel = sumVel * invC,
+				newQ = sumNewQ * invC,
+				sold = sumSold * invC,
+				canc = sumCanc * invC,
+				exp = sumExp * invC,
+				act = sumAct * invC,
+				mood = sumMood * invC,
+				mov = sumMov * invC,
+				invSup = invIdx,
+				zone = bestZoneKind,
+			}
+			bandUpper[pIdx] = bHi
+			bandLower[pIdx] = bLo
+			lotUpper[pIdx] = lHi
+			lotLower[pIdx] = lLo
+		end
 	end
 
 	local slice = {
@@ -406,6 +504,7 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		updatedAt = tonumber(data.updatedAt) or latestTs,
 		latestTs = latestTs,
 		windowDays = tonumber(data.windowDays) or 30,
+		rawPointCount = span,
 		segKey = key,
 		segLabel = SEG_LABELS[key] or "All Realm",
 		zoomKey = zKey,
@@ -430,27 +529,119 @@ function M.GetCompareRows(zoomKey, econOverride)
 		end
 	end
 	local rows = {}
-	for _, seg in ipairs(SEGMENTS) do
-		local sl = M.GetSlice(seg.key, zKey, econOverride)
-		local baseIdx = sl.points[1] and sl.points[1].idx or sl.cur.idx
-		if not baseIdx or baseIdx <= 0 then baseIdx = 100 end
-		local normPts = {}
-		for i, pt in ipairs(sl.points) do
-			normPts[i] = {
-				day = pt.day,
-				label = pt.label,
-				sortKey = pt.sortKey,
-				ts = pt.ts,
-				value = 100.0 * (pt.idx / baseIdx),
-				rawIdx = pt.idx,
+	local tsArr = (data and type(data.ts) == "table") and data.ts or nil
+	local dMap = (data and type(data.d) == "table") and data.d or nil
+	if tsArr and dMap and #tsArr > 0 then
+		local latestTs = tonumber(data.latestTs) or tonumber(tsArr[#tsArr]) or tonumber(data.updatedAt) or 0
+		local longSpan = (zKey ~= "24h")
+		-- Cache shared timestamp/label buckets keyed by series length n so all 7 segments share labels with 0 duplicate os.date calls.
+		local bucketMetaByN = {}
+		local function getBucketMeta(n)
+			local meta = bucketMetaByN[n]
+			if meta then return meta end
+			local startIdx = resolveZoomStartIndex(tsArr, latestTs, zKey, n)
+			local span = n - startIdx + 1
+			local bStarts, bEnds, bTs, bLbls = {}, {}, {}, {}
+			local outCount
+			if span <= MAX_SLICE_POINTS then
+				outCount = span
+				for k = 1, span do
+					local rawI = startIdx + k - 1
+					local ts = tonumber(tsArr[rawI]) or 0
+					bStarts[k] = rawI
+					bEnds[k] = rawI
+					bTs[k] = ts
+					bLbls[k] = M.FormatHourLabel(ts, longSpan)
+				end
+			else
+				outCount = MAX_SLICE_POINTS
+				for b = 1, MAX_SLICE_POINTS do
+					local bStart = startIdx + math.floor((b - 1) * span / MAX_SLICE_POINTS)
+					local bEnd = (b == MAX_SLICE_POINTS) and n or (startIdx + math.floor(b * span / MAX_SLICE_POINTS) - 1)
+					if bEnd < bStart then bEnd = bStart end
+					local repI = (b == 1) and bStart or ((b == MAX_SLICE_POINTS) and bEnd or math.floor((bStart + bEnd) * 0.5))
+					local ts = tonumber(tsArr[repI]) or 0
+					bStarts[b] = bStart
+					bEnds[b] = bEnd
+					bTs[b] = ts
+					bLbls[b] = M.FormatHourLabel(ts, longSpan)
+				end
+			end
+			meta = { count = outCount, starts = bStarts, ends = bEnds, ts = bTs, labels = bLbls }
+			bucketMetaByN[n] = meta
+			return meta
+		end
+
+		for _, seg in ipairs(SEGMENTS) do
+			local segData = dMap[seg.key]
+			if type(segData) ~= "table" and seg.key ~= "all" and type(dMap.all) == "table" then
+				segData = dMap.all
+			end
+			local idx10Arr = (type(segData) == "table" and type(segData.idx10) == "table") and segData.idx10 or nil
+			local n = idx10Arr and math.min(#tsArr, #idx10Arr) or 0
+			local cur = unpackCur(type(segData) == "table" and segData.cur or nil)
+			local normPts = {}
+			if n > 0 then
+				local meta = getBucketMeta(n)
+				local bStarts, bEnds, bTs, bLbls = meta.starts, meta.ends, meta.ts, meta.labels
+				local baseIdx = nil
+				for k = 1, meta.count do
+					local sI, eI = bStarts[k], bEnds[k]
+					local rawIdx
+					if sI == eI then
+						rawIdx = (tonumber(idx10Arr[sI]) or 1000) / 10
+					else
+						local sum = 0
+						for j = sI, eI do
+							sum = sum + ((tonumber(idx10Arr[j]) or 1000) / 10)
+						end
+						rawIdx = sum / (eI - sI + 1)
+					end
+					if not baseIdx then
+						baseIdx = (rawIdx > 0) and rawIdx or ((cur.idx and cur.idx > 0) and cur.idx or 100)
+					end
+					local lbl = bLbls[k]
+					local ts = bTs[k]
+					normPts[k] = {
+						day = lbl,
+						label = lbl,
+						sortKey = ts,
+						ts = ts,
+						value = 100.0 * (rawIdx / baseIdx),
+						rawIdx = rawIdx,
+					}
+				end
+			end
+			rows[#rows + 1] = {
+				segKey = seg.key,
+				segLabel = seg.label,
+				cur = cur,
+				normPoints = normPts,
 			}
 		end
-		rows[#rows + 1] = {
-			segKey = seg.key,
-			segLabel = seg.label,
-			cur = sl.cur,
-			normPoints = normPts,
-		}
+	else
+		for _, seg in ipairs(SEGMENTS) do
+			local sl = M.GetSlice(seg.key, zKey, econOverride)
+			local baseIdx = sl.points[1] and sl.points[1].idx or sl.cur.idx
+			if not baseIdx or baseIdx <= 0 then baseIdx = 100 end
+			local normPts = {}
+			for i, pt in ipairs(sl.points) do
+				normPts[i] = {
+					day = pt.day,
+					label = pt.label,
+					sortKey = pt.sortKey,
+					ts = pt.ts,
+					value = 100.0 * (pt.idx / baseIdx),
+					rawIdx = pt.idx,
+				}
+			end
+			rows[#rows + 1] = {
+				segKey = seg.key,
+				segLabel = seg.label,
+				cur = sl.cur,
+				normPoints = normPts,
+			}
+		end
 	end
 	if data then
 		compareCache[tostring(econ or "") .. "|" .. zKey] = rows
@@ -482,20 +673,53 @@ function M.GetHourlyCycleProfile(segKey, econOverride, zoomKey)
 	for h = 0, 23 do
 		buckets[h] = { count = 0, idx = 0, lots = 0, vel = 0, newQ = 0, sold = 0, canc = 0, exp = 0, act = 0, mood = 0 }
 	end
-	for _, pt in ipairs(sl.points) do
-		local hr = getHourOfDay(pt.ts)
-		local b = hr and buckets[hr]
-		if b then
-			b.count = b.count + 1
-			b.idx = b.idx + pt.idx
-			b.lots = b.lots + pt.lots
-			b.vel = b.vel + pt.vel
-			b.newQ = b.newQ + pt.newQ
-			b.sold = b.sold + pt.sold
-			b.canc = b.canc + pt.canc
-			b.exp = b.exp + pt.exp
-			b.act = b.act + pt.act
-			b.mood = b.mood + pt.mood
+	local segData = data and type(data.d) == "table" and (data.d[key] or (key ~= "all" and data.d.all)) or nil
+	local tsArr = data and type(data.ts) == "table" and data.ts or nil
+	local idx10Arr = (type(segData) == "table" and type(segData.idx10) == "table") and segData.idx10 or nil
+	local rawN = (tsArr and idx10Arr) and math.min(#tsArr, #idx10Arr) or 0
+	if rawN > 0 then
+		local latestTs = tonumber(data.latestTs) or tonumber(tsArr[rawN]) or tonumber(data.updatedAt) or 0
+		local startIdx = resolveZoomStartIndex(tsArr, latestTs, zKey, rawN)
+		local lotsArr = segData.lots or {}
+		local velArr = segData.vel or {}
+		local newQArr = segData.newQ or {}
+		local soldArr = segData.sold or {}
+		local cancArr = segData.canc or {}
+		local expArr = segData.exp or {}
+		local actArr = segData.act or {}
+		local mood1000Arr = segData.mood1000 or {}
+		for i = startIdx, rawN do
+			local hr = getHourOfDay(tsArr[i])
+			local b = hr and buckets[hr]
+			if b then
+				b.count = b.count + 1
+				b.idx = b.idx + ((tonumber(idx10Arr[i]) or 1000) / 10)
+				b.lots = b.lots + (tonumber(lotsArr[i]) or 0)
+				b.vel = b.vel + (tonumber(velArr[i]) or 0)
+				b.newQ = b.newQ + (tonumber(newQArr[i]) or 0)
+				b.sold = b.sold + (tonumber(soldArr[i]) or 0)
+				b.canc = b.canc + (tonumber(cancArr[i]) or 0)
+				b.exp = b.exp + (tonumber(expArr[i]) or 0)
+				b.act = b.act + (tonumber(actArr[i]) or 0)
+				b.mood = b.mood + ((tonumber(mood1000Arr[i]) or 0) / 1000)
+			end
+		end
+	else
+		for _, pt in ipairs(sl.points) do
+			local hr = getHourOfDay(pt.ts)
+			local b = hr and buckets[hr]
+			if b then
+				b.count = b.count + 1
+				b.idx = b.idx + pt.idx
+				b.lots = b.lots + pt.lots
+				b.vel = b.vel + pt.vel
+				b.newQ = b.newQ + pt.newQ
+				b.sold = b.sold + pt.sold
+				b.canc = b.canc + pt.canc
+				b.exp = b.exp + pt.exp
+				b.act = b.act + pt.act
+				b.mood = b.mood + pt.mood
+			end
 		end
 	end
 	local profile = {}

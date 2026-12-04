@@ -177,6 +177,17 @@ end
 Brief.FormatCopper = formatCopper
 
 local gradColA, gradColB, gradColorFactory
+local checkedThemeGradFn, themeGradCached
+local function themeGradSupportsCache(fn)
+    if type(fn) ~= "function" then return false end
+    if checkedThemeGradFn ~= fn then
+        checkedThemeGradFn = fn
+        local ok, res = pcall(fn, { SetColorTexture = function() end }, "HORIZONTAL", { 1, 1, 1, 1 }, { 1, 1, 1, 1 })
+        themeGradCached = (ok and type(res) == "boolean")
+    end
+    return themeGradCached == true
+end
+
 local function getGradientColors(r1, g1, b1, a1, r2, g2, b2, a2)
     local cc = _G.CreateColor
     if not cc then return nil, nil end
@@ -197,6 +208,12 @@ end
 
 local function applyHorizontalGradient(tex, leftCol, rightCol, fallbackCol)
     if not tex then return false end
+    local T = ns.Theme
+    local tGrad = T and T.SetGradientFill
+    if themeGradSupportsCache(tGrad) then
+        local ok, applied = pcall(tGrad, tex, "HORIZONTAL", leftCol, rightCol, fallbackCol)
+        if ok and type(applied) == "boolean" then return applied end
+    end
     local lr, lg, lb, la = leftCol[1] or 1, leftCol[2] or 1, leftCol[3] or 1, (leftCol[4] ~= nil) and leftCol[4] or 1
     local rr, rg, rb, ra = rightCol[1] or 1, rightCol[2] or 1, rightCol[3] or 1, (rightCol[4] ~= nil) and rightCol[4] or 1
     if tex.SetGradient and _G.CreateColor then
@@ -215,6 +232,19 @@ local function applyHorizontalGradient(tex, leftCol, rightCol, fallbackCol)
     tex:SetColorTexture(fb[1] or 1, fb[2] or 1, fb[3] or 1, (fb[4] ~= nil) and fb[4] or 1)
     if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
     return false
+end
+
+local function animationsDisabled()
+    local T = ns.Theme
+    return T and type(T.AnimationsDisabled) == "function" and T.AnimationsDisabled() == true
+end
+
+local function isViewVisible(frame)
+    if not frame then return false end
+    if ns.app and ns.app._minimized == true then return false end
+    if frame.IsVisible then return frame:IsVisible() == true end
+    if frame.IsShown then return frame:IsShown() == true end
+    return true
 end
 
 local function attachAlphaEase(region, durationSec, fromAlpha, toAlpha)
@@ -239,7 +269,7 @@ local function attachAlphaEase(region, durationSec, fromAlpha, toAlpha)
     local ctrl = { ag = ag, region = region, toAlpha = toAlpha or 1.0 }
     function ctrl:Play(instant)
         if self.ag and self.ag.Stop then self.ag:Stop() end
-        if instant then
+        if instant or animationsDisabled() then
             if self.region.SetAlpha then self.region:SetAlpha(self.toAlpha) end
             return
         end
@@ -323,7 +353,11 @@ local function resolveItemIcon(itemID)
 end
 
 local function resolveEconKey(override)
-    if type(override) == "string" and override ~= "" then return override end
+    if type(override) == "string" and override ~= "" and not isSecret(override) then return override end
+    if type(ns.ResolveEconKey) == "function" then
+        local ok, ek = pcall(ns.ResolveEconKey, override)
+        if ok and type(ek) == "string" and ek ~= "" and not isSecret(ek) then return ek end
+    end
     if ns.DetectActiveEconomy then
         local ok, ek = pcall(ns.DetectActiveEconomy)
         if ok and type(ek) == "string" and ek ~= "" and not isSecret(ek) then return ek end
@@ -2051,7 +2085,7 @@ local function createBentoPanel(parent, titleText)
         sbState.dragStartY = cy
         sbState.dragStartOff = (card.GetScrollOffset and safeNum(card:GetScrollOffset(), 0)) or 0
         scrollHit:SetScript("OnUpdate", function()
-            if not sbState.dragging or not (scrollHit.IsShown and scrollHit:IsShown()) then stopScrollDrag(); return end
+            if not sbState.dragging or not isViewVisible(scrollHit) then stopScrollDrag(); return end
             if type(_G.IsMouseButtonDown) == "function" then
                 local okD, down = pcall(_G.IsMouseButtonDown, "LeftButton")
                 if okD and not (_G.issecretvalue and _G.issecretvalue(down)) and down == false then stopScrollDrag(); return end
@@ -3317,6 +3351,7 @@ function Brief.Create(parent, opts)
         state.wealthSeries = wealthSeries
         state.effectiveWealthMode = wealthSeries.mode
         state.alerts = alerts
+        state.dirty = false
         state.lastPriceRev = priceRev
         state.lastCurrencyRev = currencyRev
         state.lastRenderSig = (nowOverride == nil) and renderSig or nil
@@ -3475,15 +3510,20 @@ function Brief.Create(parent, opts)
 
     view:HookScript("OnShow", function()
         syncSavedRange()
+        if not isViewVisible(view) then
+            state.dirty = true
+            return
+        end
         if state.themeDirty then
             view:ApplyTheme()
         end
         local curRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
         local curCurRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
-        if state.lastRenderSig == nil
+        if state.dirty or state.lastRenderSig == nil
             or (state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev)
             or (state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev) then
             if state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev then Brief.InvalidateCache() end
+            state.dirty = false
             state.lastRenderSig = nil
             view:Refresh(false, state.lastNowOverride)
         end
@@ -3521,8 +3561,9 @@ function Brief.Create(parent, opts)
 
     if T and type(T.RegisterWidget) == "function" then
         T.RegisterWidget(view, function()
-            if view.IsVisible and not view:IsVisible() then
+            if not isViewVisible(view) then
                 state.themeDirty = true
+                state.dirty = true
                 state.lastRenderSig = nil
                 return
             end
@@ -3533,7 +3574,12 @@ function Brief.Create(parent, opts)
     if T and type(T.OnCurrencyChanged) == "function" then
         T.OnCurrencyChanged(function()
             state.lastRenderSig = nil
-            if view:IsVisible() then view:Refresh(false, state.lastNowOverride) end
+            if isViewVisible(view) then
+                state.dirty = false
+                view:Refresh(false, state.lastNowOverride)
+            else
+                state.dirty = true
+            end
         end)
     end
 
@@ -3541,7 +3587,12 @@ function Brief.Create(parent, opts)
         ns.Watchlist.RegisterListener(function()
             state.lastRenderSig = nil
             Brief.InvalidateCache()
-            if view:IsVisible() then view:Refresh(false) end
+            if isViewVisible(view) then
+                state.dirty = false
+                view:Refresh(false)
+            else
+                state.dirty = true
+            end
         end)
     end
 

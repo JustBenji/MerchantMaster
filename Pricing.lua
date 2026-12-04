@@ -290,6 +290,9 @@ local MAX_REQUESTED_ITEM_IDS = 4096
 ns.pendingItemLoads = {}
 ns.priceCacheEpoch = 1
 ns.priceItemRevision = ns.priceItemRevision or 1
+ns.recipeStateEpoch = ns.recipeStateEpoch or 1
+ns.repStateEpoch = ns.repStateEpoch or 1
+ns.liveVendorSellEpoch = ns.liveVendorSellEpoch or 1
 ns._evalCache = nil
 local evalDepth = 0
 local crateTooltipMemo = {}
@@ -358,6 +361,11 @@ end
 
 function ns.InvalidateCrateTooltipCache()
 	crateTooltipMemo = {}
+	ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
+	ns.InvalidateReputationOverviewCache()
+	if type(ns.InvalidateProfitSpreadCache) == "function" then
+		ns.InvalidateProfitSpreadCache()
+	end
 end
 
 function ns.InvalidateTooltipEconCache(itemIDs)
@@ -390,9 +398,14 @@ end
 function ns.InvalidateVendorDiscountCache()
 	cachedBarteringRank = nil
 	cachedHonoredDiscount = nil
+	ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
 	if ns._evalCache then
 		ns._evalCache.vendorDiscount = nil
 		ns._evalCache.vendorBuy = {}
+	end
+	ns.InvalidateReputationOverviewCache()
+	if type(ns.InvalidateProfitSpreadCache) == "function" then
+		ns.InvalidateProfitSpreadCache()
 	end
 end
 
@@ -426,7 +439,179 @@ local function clearSnapshotOverlayCaches(itemIDs)
 end
 
 local allAuctionHousesCache = { epoch = nil, rev = nil, rawRef = nil, entries = {}, count = 0 }
-local multiDemandCache = { epoch = -1, byEcon = {} }
+local multiDemandCache = { epoch = -1, byEcon = {}, count = 0, head = nil, tail = nil, cap = 4096 }
+local macroItemSegState = { map = {}, prev = {}, next = {}, head = nil, tail = nil, count = 0, cap = 4096 }
+local repOverviewMemo = { epochStamp = nil, entries = {}, order = {}, maxEntries = 8, hits = 0, misses = 0, lastLiveRepSig = nil }
+
+local function resetMultiDemandCache(epoch)
+	local cleared = multiDemandCache.count or 0
+	multiDemandCache.epoch = (epoch ~= nil) and epoch or -1
+	multiDemandCache.byEcon = {}
+	multiDemandCache.count = 0
+	multiDemandCache.head = nil
+	multiDemandCache.tail = nil
+	return cleared
+end
+
+local function unlinkMultiDemandNode(node)
+	if not node then return end
+	local prev = node._prev
+	local nxt = node._next
+	if prev then
+		prev._next = nxt
+	elseif multiDemandCache.head == node then
+		multiDemandCache.head = nxt
+	end
+	if nxt then
+		nxt._prev = prev
+	elseif multiDemandCache.tail == node then
+		multiDemandCache.tail = prev
+	end
+	node._prev = nil
+	node._next = nil
+	if node._linked then
+		node._linked = nil
+		if multiDemandCache.count > 0 then
+			multiDemandCache.count = multiDemandCache.count - 1
+		end
+	end
+end
+
+local function touchMultiDemandNode(node)
+	if not node or multiDemandCache.head == node then return end
+	if node._linked then
+		local prev = node._prev
+		local nxt = node._next
+		if prev then prev._next = nxt end
+		if nxt then
+			nxt._prev = prev
+		elseif multiDemandCache.tail == node then
+			multiDemandCache.tail = prev
+		end
+	else
+		node._linked = true
+		multiDemandCache.count = (multiDemandCache.count or 0) + 1
+	end
+	local oldHead = multiDemandCache.head
+	node._prev = nil
+	node._next = oldHead
+	if oldHead then
+		oldHead._prev = node
+	else
+		multiDemandCache.tail = node
+	end
+	multiDemandCache.head = node
+end
+
+local function putMultiDemandNode(econKey, itemID, node)
+	local byItem = multiDemandCache.byEcon[econKey]
+	if not byItem then
+		byItem = {}
+		multiDemandCache.byEcon[econKey] = byItem
+	end
+	local prevNode = byItem[itemID]
+	if prevNode then
+		unlinkMultiDemandNode(prevNode)
+	end
+	node._econ = econKey
+	node._id = itemID
+	byItem[itemID] = node
+	touchMultiDemandNode(node)
+	local cap = multiDemandCache.cap or 4096
+	while (multiDemandCache.count or 0) > cap do
+		local victim = multiDemandCache.tail
+		if not victim then break end
+		unlinkMultiDemandNode(victim)
+		local vMap = victim._econ and multiDemandCache.byEcon[victim._econ] or nil
+		if vMap and victim._id ~= nil and vMap[victim._id] == victim then
+			vMap[victim._id] = nil
+		end
+	end
+end
+
+local function resetMacroItemSegCache()
+	local cleared = macroItemSegState.count or 0
+	macroItemSegState.map = {}
+	macroItemSegState.prev = {}
+	macroItemSegState.next = {}
+	macroItemSegState.head = nil
+	macroItemSegState.tail = nil
+	macroItemSegState.count = 0
+	return cleared
+end
+
+local function touchMacroItemSeg(id)
+	if not id or macroItemSegState.head == id then return end
+	local prevMap = macroItemSegState.prev
+	local nextMap = macroItemSegState.next
+	if macroItemSegState.map[id] ~= nil then
+		local p = prevMap[id]
+		local n = nextMap[id]
+		if p ~= nil then nextMap[p] = n end
+		if n ~= nil then
+			prevMap[n] = p
+		elseif macroItemSegState.tail == id then
+			macroItemSegState.tail = p
+		end
+	end
+	local oldHead = macroItemSegState.head
+	prevMap[id] = nil
+	nextMap[id] = oldHead
+	if oldHead ~= nil then
+		prevMap[oldHead] = id
+	else
+		macroItemSegState.tail = id
+	end
+	macroItemSegState.head = id
+end
+
+local function putMacroItemSeg(id, seg)
+	if not id or not seg then return end
+	local existed = (macroItemSegState.map[id] ~= nil)
+	macroItemSegState.map[id] = seg
+	if not existed then
+		macroItemSegState.count = (macroItemSegState.count or 0) + 1
+	end
+	touchMacroItemSeg(id)
+	local cap = macroItemSegState.cap or 4096
+	while (macroItemSegState.count or 0) > cap do
+		local victim = macroItemSegState.tail
+		if victim == nil then break end
+		local p = macroItemSegState.prev[victim]
+		if p ~= nil then
+			macroItemSegState.next[p] = nil
+		else
+			macroItemSegState.head = nil
+		end
+		macroItemSegState.tail = p
+		macroItemSegState.prev[victim] = nil
+		macroItemSegState.next[victim] = nil
+		macroItemSegState.map[victim] = nil
+		macroItemSegState.count = macroItemSegState.count - 1
+	end
+end
+
+function ns.InvalidateReputationOverviewCache()
+	repOverviewMemo.epochStamp = nil
+	repOverviewMemo.entries = {}
+	repOverviewMemo.order = {}
+end
+
+function ns.InvalidateRecipeStateCache()
+	ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
+	ns.InvalidateReputationOverviewCache()
+	if type(ns.InvalidateProfitSpreadCache) == "function" then
+		ns.InvalidateProfitSpreadCache()
+	end
+end
+
+function ns.InvalidateReputationCache()
+	ns.repStateEpoch = (ns.repStateEpoch or 1) + 1
+	ns.InvalidateReputationOverviewCache()
+	if type(ns.InvalidateProfitSpreadCache) == "function" then
+		ns.InvalidateProfitSpreadCache()
+	end
+end
 
 local function clearAllAuctionHousesCache()
 	allAuctionHousesCache.epoch = nil
@@ -439,8 +624,10 @@ end
 function ns.InvalidatePriceCache(opts)
 	ns.priceCacheEpoch = (ns.priceCacheEpoch or 1) + 1
 	ns.priceItemRevision = (ns.priceItemRevision or 1) + 1
+	ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
+	ns.repStateEpoch = (ns.repStateEpoch or 1) + 1
 	ns._evalCache = nil
-	multiDemandCache = { epoch = ns.priceCacheEpoch, byEcon = {} }
+	resetMultiDemandCache(ns.priceCacheEpoch)
 	clearSnapshotOverlayCaches(nil)
 	clearAllAuctionHousesCache()
 	if type(ns._clearTSMBundleCache) == "function" then
@@ -457,7 +644,11 @@ function ns.InvalidatePriceCache(opts)
 		ns._tsmLastSeenAt = nil
 	end
 	ns.InvalidateCrateTooltipCache()
-	ns.InvalidateTooltipEconCache(ids)
+	ns.InvalidateTooltipEconCache(nil)
+	ns.InvalidateReputationOverviewCache()
+	if type(ns.InvalidateProfitSpreadCache) == "function" then
+		ns.InvalidateProfitSpreadCache()
+	end
 	if ns.MP and ns.MP.InvalidateSolveCache then ns.MP.InvalidateSolveCache() end
 	local suppressNotify = type(opts) == "table" and opts.suppressNotify == true
 	if not suppressNotify then
@@ -468,6 +659,7 @@ end
 -- Surgical invalidation when sub-craft routing or live recipe reagents change:
 -- preserves raw AH/Snapshot/vendor price caches while clearing derived craft-route memos.
 function ns.InvalidateCraftDecisionCache(bank)
+	ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
 	if type(bank) == "table" then
 		bank.craftOpt = {}
 		bank.smartCraft = {}
@@ -478,6 +670,10 @@ function ns.InvalidateCraftDecisionCache(bank)
 	end
 	ns.InvalidateCrateTooltipCache()
 	tooltipCraftMemo = {}
+	ns.InvalidateReputationOverviewCache()
+	if type(ns.InvalidateProfitSpreadCache) == "function" then
+		ns.InvalidateProfitSpreadCache()
+	end
 	if ns.MP and ns.MP.InvalidateSolveCache then ns.MP.InvalidateSolveCache() end
 end
 
@@ -523,6 +719,10 @@ function ns.InvalidateItemPrices(itemIDs)
 	end
 	ns.InvalidateCrateTooltipCache()
 	ns.InvalidateTooltipEconCache(ids)
+	ns.InvalidateReputationOverviewCache()
+	if type(ns.InvalidateProfitSpreadCache) == "function" then
+		ns.InvalidateProfitSpreadCache()
+	end
 	if ns.MP and ns.MP.InvalidateSolveCache then ns.MP.InvalidateSolveCache() end
 	notifyPriceChange("items", ids)
 	return true
@@ -1098,9 +1298,31 @@ local function parseSnapshotSystem(rawData)
 	}
 end
 
-local function resolveSnapshotEconomyKey(econOverride)
-	if econOverride ~= nil and type(econOverride) == "string" and econOverride ~= "" and readable(econOverride) then
-		return econOverride
+-- Canonical economy key resolver shared across Pricing, Calculators, and callers.
+local function resolveEconKeyCore(econOrCtx)
+	if econOrCtx ~= nil and readable(econOrCtx) then
+		local t = type(econOrCtx)
+		if t == "string" then
+			if econOrCtx ~= "" and econOrCtx ~= "auto" then
+				return econOrCtx
+			end
+		elseif t == "table" then
+			local ek = readable(econOrCtx.effectiveKey) and econOrCtx.effectiveKey or nil
+			if type(ek) == "string" and ek ~= "" and ek ~= "auto" then return ek end
+			local ck = readable(econOrCtx.econKey) and econOrCtx.econKey or nil
+			if type(ck) == "string" and ck ~= "" and ck ~= "auto" then return ck end
+			local info = readable(econOrCtx.econInfo) and type(econOrCtx.econInfo) == "table" and econOrCtx.econInfo or nil
+			if info then
+				local iek = readable(info.effectiveKey) and info.effectiveKey or nil
+				if type(iek) == "string" and iek ~= "" and iek ~= "auto" then return iek end
+				local ik = readable(info.key) and info.key or nil
+				if type(ik) == "string" and ik ~= "" and ik ~= "auto" then return ik end
+			end
+			local sk = readable(econOrCtx.selectedKey) and econOrCtx.selectedKey or nil
+			if type(sk) == "string" and sk ~= "" and sk ~= "auto" then return sk end
+			local k = readable(econOrCtx.key) and econOrCtx.key or nil
+			if type(k) == "string" and k ~= "" and k ~= "auto" then return k end
+		end
 	end
 	local ec = ns._evalCache
 	local db = ns.GetDB and ns.GetDB()
@@ -1118,10 +1340,21 @@ local function resolveSnapshotEconomyKey(econOverride)
 		if type(activeEcon) == "string" and activeEcon ~= "" then return activeEcon end
 	end
 	local econ = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()
-	if econ and type(econ.effectiveKey) == "string" and econ.effectiveKey ~= "" then
-		return econ.effectiveKey
+	if econ and readable(econ) and type(econ) == "table" then
+		local ek = readable(econ.effectiveKey) and econ.effectiveKey or nil
+		if type(ek) == "string" and ek ~= "" then return ek end
+		local sk = readable(econ.selectedKey) and econ.selectedKey or nil
+		if type(sk) == "string" and sk ~= "" and sk ~= "auto" then return sk end
+		local k = readable(econ.key) and econ.key or nil
+		if type(k) == "string" and k ~= "" and k ~= "auto" then return k end
 	end
 	return nil
+end
+ns.ResolveEconKey = resolveEconKeyCore
+ns.Pricing.ResolveEconKey = ns.ResolveEconKey
+
+local function resolveSnapshotEconomyKey(econOverride)
+	return (ns.ResolveEconKey or resolveEconKeyCore)(econOverride)
 end
 
 local snapshotsProbeAttempted = false
@@ -1828,7 +2061,6 @@ ns.Pricing.IngestSnapshotData = ns.IngestSnapshotData
 
 local MACRO_ORE_IDS = { [18562] = true, [248820] = true }
 local MACRO_ENCHANT_RODS = { [6217] = true, [6338] = true, [11128] = true, [11144] = true, [16206] = true }
-local macroItemSegCache = {}
 
 function ns.Pricing.GetMacroChunks(econOverride)
 	if ns.IsLocalSnapshotSuppressed and ns.IsLocalSnapshotSuppressed() then return nil, nil end
@@ -1856,8 +2088,11 @@ function ns.Pricing.GetItemSegmentKey(itemID, classID, subClassID)
 	local cls = tonumber(classID)
 	local sub = tonumber(subClassID)
 	if id and not cls and not sub then
-		local cachedSeg = macroItemSegCache[id]
-		if cachedSeg then return cachedSeg end
+		local cachedSeg = macroItemSegState.map[id]
+		if cachedSeg then
+			touchMacroItemSeg(id)
+			return cachedSeg
+		end
 	end
 	if (not cls or not sub) and id and id > 0 then
 		local instFn = (_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
@@ -1889,7 +2124,7 @@ function ns.Pricing.GetItemSegmentKey(itemID, classID, subClassID)
 		end
 	end
 	if id and cls then
-		macroItemSegCache[id] = seg
+		putMacroItemSeg(id, seg)
 	end
 	return seg
 end
@@ -3640,8 +3875,16 @@ function ns.Pricing.TrimMemory(opts)
 
 	crateTooltipMemo = {}
 	tooltipCraftMemo = {}
-	multiDemandCache = { epoch = -1, byEcon = {} }
+	resetMultiDemandCache(-1)
+	resetMacroItemSegCache()
 	clearAllAuctionHousesCache()
+	ns.InvalidateReputationOverviewCache()
+	if type(ns.InvalidateProfitSpreadCache) == "function" then
+		ns.InvalidateProfitSpreadCache()
+	end
+	if type(ns.EnforceLiveVendorSellCap) == "function" then
+		ns.EnforceLiveVendorSellCap()
+	end
 
 	local sellerCompacted = 0
 	if ns.SellerStats and type(ns.SellerStats.CompactAll) == "function" then
@@ -3656,6 +3899,50 @@ function ns.Pricing.TrimMemory(opts)
 		evictedParsed = evictedParsed,
 		sellerCompacted = sellerCompacted,
 		activeEconomy = activeKey,
+	}
+end
+
+-- Release pricing/segmentation caches populated while Equipment (~13,000 items) was enabled.
+function ns.ClearEquipmentPricingCaches()
+	local prunedLiveVendorSell = 0
+	if type(ns.PruneEquipmentLiveVendorSell) == "function" then
+		prunedLiveVendorSell = ns.PruneEquipmentLiveVendorSell() or 0
+	end
+	local clearedMultiDemand = resetMultiDemandCache(ns.priceCacheEpoch)
+	local clearedMacroSeg = resetMacroItemSegCache()
+	crateTooltipMemo = {}
+	tooltipCraftMemo = {}
+	clearAllAuctionHousesCache()
+	if type(ns._clearTSMBundleCache) == "function" then
+		ns._clearTSMBundleCache()
+	end
+	ns.InvalidateReputationOverviewCache()
+	if type(ns.InvalidateProfitSpreadCache) == "function" then
+		ns.InvalidateProfitSpreadCache()
+	end
+	return {
+		clearedMultiDemand = clearedMultiDemand,
+		clearedMacroSeg = clearedMacroSeg,
+		prunedLiveVendorSell = prunedLiveVendorSell,
+	}
+end
+ns.Pricing.ClearEquipmentPricingCaches = ns.ClearEquipmentPricingCaches
+
+function ns.Pricing.GetPricingCacheStats()
+	local lvsCount, lvsCap = 0, 4096
+	if type(ns.GetLiveVendorSellCacheStats) == "function" then
+		lvsCount, lvsCap = ns.GetLiveVendorSellCacheStats()
+	end
+	return {
+		multiDemandCount = multiDemandCache.count or 0,
+		multiDemandCap = multiDemandCache.cap or 4096,
+		macroItemSegCount = macroItemSegState.count or 0,
+		macroItemSegCap = macroItemSegState.cap or 4096,
+		liveVendorSellCount = lvsCount or 0,
+		liveVendorSellCap = lvsCap or 4096,
+		repOverviewMemoEntries = #(repOverviewMemo.order or {}),
+		repOverviewMemoHits = repOverviewMemo.hits or 0,
+		repOverviewMemoMisses = repOverviewMemo.misses or 0,
 	}
 end
 
@@ -5038,8 +5325,7 @@ end
 -- Daily sales rate from Blizzard Local Snapshot hourly velocity (obsHours >= 3),
 -- falling back cleanly to Live AH MarketScan.GetLocalVelocity (>= 2 scan pairs, >= 15m span).
 local function computeDailySold(itemID, economy)
-	local econ = economy or ns.CurrentEconomyInfo()
-	local econKey = type(econ) == "table" and econ.effectiveKey or (type(econ) == "string" and econ or nil)
+	local econKey = (ns.ResolveEconKey or resolveEconKeyCore)(economy)
 	if not econKey or econKey == "" then return nil end
 	local snapVel = getItemSnapshotVelocityRaw(itemID, econKey)
 	local snapEst = nil
@@ -5154,7 +5440,13 @@ function ns.InvalidateEvalItem(bank, itemID)
 			end
 		end
 	end
-	for _, items in pairs(multiDemandCache.byEcon) do items[itemID] = nil end
+	for _, items in pairs(multiDemandCache.byEcon) do
+		local node = items[itemID]
+		if node then
+			unlinkMultiDemandNode(node)
+			items[itemID] = nil
+		end
+	end
 end
 
 function ns.InvalidateEvalCrafts(bank)
@@ -5296,12 +5588,11 @@ do
 
 	function ns.GetMultiSourceDemand(itemID, econKey)
 		if not demandNumber(itemID) or itemID <= 0 or not readable(econKey) then return nil end
-		local economy
-		if econKey == nil then economy = ns.CurrentEconomyInfo(); econKey = economy.effectiveKey end
-		if type(econKey) ~= "string" then return nil end
+		if econKey == nil then econKey = (ns.ResolveEconKey or resolveEconKeyCore)() end
+		if type(econKey) ~= "string" or econKey == "" then return nil end
 		local epoch = ns.priceCacheEpoch
 		if multiDemandCache.epoch ~= epoch then
-			multiDemandCache = {epoch=epoch, byEcon={}}
+			resetMultiDemandCache(epoch)
 		end
 		local scanAt, scanPrice, scanQty, lotAt, lotPrice, lotQty, ring, hasLocal = localScanStamp(itemID, econKey)
 		local analyticsModel, ledgerVer, ledgerDB, modelGen, ledgerDay = getAnalyticsLedgerStamp()
@@ -5315,6 +5606,7 @@ do
 			and cached.ledgerDB == ledgerDB and cached.modelGen == modelGen and cached.ledgerDay == ledgerDay
 			and cached.tsmActive == tsmActive
 			and (not cached.scanExpiry or (now and now < cached.scanExpiry)) then
+			touchMultiDemandNode(cached)
 			return cached.result ~= false and cached.result or nil
 		end
 		local velocity = hasLocal and ns.MarketScan and ns.MarketScan.GetLocalVelocity
@@ -5475,8 +5767,7 @@ do
 			result.liquidityScore = math.max(0, math.min(100, score))
 		end
 
-		if not byItem then byItem = {}; multiDemandCache.byEcon[econKey] = byItem end
-		byItem[itemID] = {
+		putMultiDemandNode(econKey, itemID, {
 			result = result,
 			scanAt = scanAt, scanPrice = scanPrice, scanQty = scanQty,
 			lotAt = lotAt, lotPrice = lotPrice, lotQty = lotQty,
@@ -5484,7 +5775,7 @@ do
 			ledgerDB = ledgerDB, modelGen = modelGen, ledgerDay = ledgerDay,
 			tsmActive = tsmActive,
 			scanExpiry = localScanExpiry(ring, now or (time and time() or 0)),
-		}
+		})
 		return result
 	end
 end
@@ -6010,7 +6301,7 @@ function ns.GetCharProfessions(ch)
 end
 
 function ns.GetEconomyCharacters(econKey)
-	local targetEcon = econKey or (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey)
+	local targetEcon = (ns.ResolveEconKey or resolveEconKeyCore)(econKey)
 		or (ns.activeChar and ns.activeChar.economy)
 	local cacheKey = targetEcon or "_default"
 	local ec = ns._evalCache
@@ -6464,6 +6755,7 @@ local function rebuildSharedTransmuteCooldownGroup(ch, nowEpoch)
 		if exp and exp > now and (not latest or exp > latest) then latest = exp end
 	end
 	if groups then groups.alchemy_transmute = latest end
+	ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
 	return latest
 end
 
@@ -7752,6 +8044,11 @@ function ns.GetMerchantReputation()
 		factions = factions,
 		factionsDigest = table.concat(digestParts, "|"),
 	}
+	local liveRepSig = tostring(standing) .. ":" .. tostring(totalFromNeutral) .. ":" .. tostring(playerFaction) .. ":" .. tostring(repRes.factionsDigest)
+	if repOverviewMemo.lastLiveRepSig ~= nil and repOverviewMemo.lastLiveRepSig ~= liveRepSig then
+		ns.repStateEpoch = (ns.repStateEpoch or 1) + 1
+	end
+	repOverviewMemo.lastLiveRepSig = liveRepSig
 	if ec then
 		ec.repState = repRes
 	end
@@ -9771,16 +10068,180 @@ local function buildReputationOverviewImpl(opts)
 	return repOut
 end
 
+local function serializeMemoMap(tbl)
+	if not readable(tbl) or type(tbl) ~= "table" or next(tbl) == nil then return "" end
+	local keys = {}
+	for k in pairs(tbl) do
+		keys[#keys + 1] = k
+	end
+	table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+	local parts = {}
+	for i = 1, #keys do
+		local k = keys[i]
+		local v = tbl[k]
+		if type(v) == "table" then
+			parts[i] = tostring(k) .. "={" .. serializeMemoMap(v) .. "}"
+		else
+			parts[i] = tostring(k) .. "=" .. tostring(v)
+		end
+	end
+	return table.concat(parts, ",")
+end
+
+local function cloneRepOverviewResult(src)
+	if type(src) ~= "table" then return src end
+	local out = {}
+	for k, v in pairs(src) do out[k] = v end
+	if type(src.milestones) == "table" then
+		local ms = {}
+		for i = 1, #src.milestones do ms[i] = src.milestones[i] end
+		out.milestones = ms
+	end
+	if type(src.unlocks) == "table" then
+		local ul = {}
+		for i = 1, #src.unlocks do ul[i] = src.unlocks[i] end
+		out.unlocks = ul
+	end
+	if type(src.rankCounts) == "table" then
+		local rc = {}
+		for k, v in pairs(src.rankCounts) do rc[k] = v end
+		out.rankCounts = rc
+	end
+	if type(src.forgedSummary) == "table" then
+		local fs = {}
+		for k, v in pairs(src.forgedSummary) do fs[k] = v end
+		if type(src.forgedSummary.rows) == "table" then
+			local fr = {}
+			for i = 1, #src.forgedSummary.rows do fr[i] = src.forgedSummary.rows[i] end
+			fs.rows = fr
+		end
+		out.forgedSummary = fs
+	end
+	return out
+end
+
+local function buildRepOverviewMemoKeys(opts)
+	local db = ns.GetDB and ns.GetDB()
+	local econKey = (ns.ResolveEconKey or resolveEconKeyCore)() or ""
+	local repState = (readable(opts.repState) and type(opts.repState) == "table") and opts.repState or ns.GetMerchantReputation()
+	local profMap = (readable(opts.profMap) and type(opts.profMap) == "table") and opts.profMap or ns.GetPlayerProfessions()
+	local ahTbl = db and type(db.ahPrices) == "table" and econKey ~= "" and db.ahPrices[econKey] or nil
+	local ahScanAt = poolScannedAt(ahTbl)
+	local favorBal = ns.GetFavorBalance and ns.GetFavorBalance() or nil
+	local raceToken = ""
+	if opts.humanDiplomacy == nil and type(_G.UnitRace) == "function" then
+		local okR, _, rFile = pcall(_G.UnitRace, "player")
+		if okR and type(rFile) == "string" then raceToken = rFile end
+	end
+	local epochStamp = table.concat({
+		tostring(ns.priceCacheEpoch or 1),
+		tostring(ns.priceItemRevision or 1),
+		tostring(ns.recipeStateEpoch or 1),
+		tostring(ns.repStateEpoch or 1),
+		tostring(ns.liveVendorSellEpoch or 1),
+		econKey,
+		tostring(ns.GetEffectivePriceSource and ns.GetEffectivePriceSource() or ""),
+		tostring(ns.GetBackgroundPriceMode and ns.GetBackgroundPriceMode() or ""),
+		ns.IsTSMAvailable() and "1" or "0",
+		(ns.HasSnapshots and ns.HasSnapshots()) and "1" or "0",
+		tostring(db),
+		tostring(ns.RECIPES),
+		tostring(ns.RECIPES and #ns.RECIPES or 0),
+		tostring(ns.activeChar),
+		tostring(_G.C_QuestLog),
+		tostring(ns.GetDailySold),
+		tostring(ahScanAt),
+	}, "|")
+	local repFacSig = (repState and type(repState.factionsDigest) == "string" and repState.factionsDigest ~= "")
+		and repState.factionsDigest
+		or (repState and serializeMemoMap(repState.factions) or "")
+	local rawSearch = (readable(opts.search) and type(opts.search) == "string") and opts.search or ""
+	local needle = rawSearch:lower():match("^%s*(.-)%s*$") or ""
+	local sig = table.concat({
+		tostring(opts.profFilter or "all"),
+		tostring(opts.unlockFilter or "all"),
+		tostring(finiteNumber(opts.rankFilter) or 0),
+		needle,
+		tostring(finiteNumber(opts.simStartRep, true) or ""),
+		(opts.includeShippingLabel and "1" or "0"),
+		tostring(opts.includeWritPouch == nil and (db and db.includeWritPouch) or opts.includeWritPouch),
+		tostring(opts.writPouchCopper ~= nil and opts.writPouchCopper or (db and db.customWritPouchCopper or "")),
+		tostring(opts.zoneFilter or (db and db.writZoneFilter) or "all"),
+		((opts.zoneFilter or (db and db.writZoneFilter) or "all") ~= "all" and serializeMemoMap(db and db.learnedWritZones) or ""),
+		tostring(opts.forgedMode or (db and db.forgedMode) or ""),
+		tostring(opts.humanDiplomacy == nil and (db and db.forgedHumanDiplomacy) or opts.humanDiplomacy),
+		raceToken,
+		tostring(opts.favorCrateKey or ""),
+		tostring(opts.favorCrateID or ""),
+		tostring(opts.priceSource or ""),
+		tostring(opts.subCraftMode or ""),
+		serializeMemoMap(opts.subCraftOverrides),
+		tostring(opts.crateMode or ""),
+		(db and db.applyAHCut == false) and "0" or "1",
+		tostring(favorBal or ""),
+		serializeMemoMap(profMap),
+		tostring(repState and repState.standing or 4),
+		tostring(repState and repState.totalFromNeutral or 0),
+		tostring(repState and repState.playerFaction or ""),
+		tostring(repState and repState.factionName or ""),
+		tostring(repState and repState.inTierCurrent or 0),
+		tostring(repState and repState.inTierMax or 0),
+		repFacSig,
+		(ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(opts)) and "1" or "0",
+		serializeMemoMap(db and db.rewards),
+	}, "\31")
+	return epochStamp, sig
+end
+
 function ns.BuildReputationOverview(opts)
 	opts = (readable(opts) and type(opts) == "table") and opts or {}
+	local evalTok = ns.PushEvalOpts(opts)
+	local okKey, epochStamp, sig = pcall(buildRepOverviewMemoKeys, opts)
+	if okKey and epochStamp and sig then
+		if repOverviewMemo.epochStamp ~= epochStamp then
+			repOverviewMemo.epochStamp = epochStamp
+			repOverviewMemo.entries = {}
+			repOverviewMemo.order = {}
+		end
+		local cached = repOverviewMemo.entries[sig]
+		if cached then
+			repOverviewMemo.hits = (repOverviewMemo.hits or 0) + 1
+			ns.PopEvalOpts(evalTok)
+			return cloneRepOverviewResult(cached)
+		end
+	end
+
 	local parentDepth = evalDepth
 	ns.BeginEval()
-	local evalTok = ns.PushEvalOpts(opts)
 	local ok, repOut = pcall(buildReputationOverviewImpl, opts)
 	ns.PopEvalOpts(evalTok)
 	while evalDepth > parentDepth do ns.EndEval() end
 	if not ok then error(repOut, 0) end
-	return repOut
+
+	if okKey and epochStamp and sig then
+		repOverviewMemo.misses = (repOverviewMemo.misses or 0) + 1
+		local postEpochStamp = epochStamp
+		local okPost, pStamp = pcall(buildRepOverviewMemoKeys, opts)
+		if okPost and pStamp then postEpochStamp = pStamp end
+		if repOverviewMemo.epochStamp ~= postEpochStamp then
+			repOverviewMemo.epochStamp = postEpochStamp
+			repOverviewMemo.entries = {}
+			repOverviewMemo.order = {}
+		end
+		if repOverviewMemo.entries[sig] == nil then
+			local order = repOverviewMemo.order
+			order[#order + 1] = sig
+			local maxEntries = repOverviewMemo.maxEntries or 8
+			while #order > maxEntries do
+				local evictSig = table.remove(order, 1)
+				if evictSig ~= nil then
+					repOverviewMemo.entries[evictSig] = nil
+				end
+			end
+		end
+		repOverviewMemo.entries[sig] = repOut
+	end
+	return cloneRepOverviewResult(repOut)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -9883,7 +10344,7 @@ function ns.BuildCrateTooltipData(target, opts)
 	local priceSource = (ns.GetEffectivePriceSource and ns.GetEffectivePriceSource()) or (db and db.priceSource) or "auto"
 	local rawEconOpt = opts.economy
 	local econInfo = ns.CurrentEconomyInfo()
-	local economyKey = (rawEconOpt and rawEconOpt ~= "auto" and tostring(rawEconOpt))
+	local economyKey = (ns.ResolveEconKey or resolveEconKeyCore)(rawEconOpt)
 		or (econInfo and (econInfo.effectiveKey or econInfo.selectedKey))
 		or "auto"
 

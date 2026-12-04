@@ -201,6 +201,17 @@ function H.formatAxisCopper(copper, signed)
 end
 
 local gradColA, gradColB, gradColorFactory
+local checkedThemeGradFn, themeGradCached
+local function themeGradSupportsCache(fn)
+    if type(fn) ~= "function" then return false end
+    if checkedThemeGradFn ~= fn then
+        checkedThemeGradFn = fn
+        local ok, res = pcall(fn, { SetColorTexture = function() end }, "VERTICAL", { 1, 1, 1, 1 }, { 1, 1, 1, 1 })
+        themeGradCached = (ok and type(res) == "boolean")
+    end
+    return themeGradCached == true
+end
+
 local function getGradientColors(r1, g1, b1, a1, r2, g2, b2, a2)
     local cc = _G.CreateColor
     if not cc then return nil, nil end
@@ -221,6 +232,13 @@ end
 
 function H.applyVerticalGradient(tex, botCol, topCol, fallbackCol)
     if not tex then return false end
+    local T = ns.Theme
+    local tGrad = T and T.SetGradientFill
+    if themeGradSupportsCache(tGrad) then
+        -- Theme.SetGradientFill("VERTICAL", c1, c2) expects c1=TOP, c2=BOTTOM
+        local ok, applied = pcall(tGrad, tex, "VERTICAL", topCol, botCol, fallbackCol)
+        if ok and type(applied) == "boolean" then return applied end
+    end
     local br, bg, bb, ba = botCol[1] or 1, botCol[2] or 1, botCol[3] or 1, (botCol[4] ~= nil) and botCol[4] or 1
     local tr, tg, tb, ta = topCol[1] or 1, topCol[2] or 1, topCol[3] or 1, (topCol[4] ~= nil) and topCol[4] or 1
     if tex.SetGradient and _G.CreateColor then
@@ -354,6 +372,19 @@ function H.computeXAxisIndices(n, plotWidth, minSpacing)
     return indices
 end
 
+function H.animationsDisabled()
+    local T = ns.Theme
+    return T and type(T.AnimationsDisabled) == "function" and T.AnimationsDisabled() == true
+end
+
+function H.isViewVisible(frame)
+    if not frame then return false end
+    if ns.app and ns.app._minimized == true then return false end
+    if frame.IsVisible then return frame:IsVisible() == true end
+    if frame.IsShown then return frame:IsShown() == true end
+    return true
+end
+
 function H.attachAlphaEase(region, durationSec, fromAlpha, toAlpha)
     if not (region and region.CreateAnimationGroup) then
         return {
@@ -376,7 +407,7 @@ function H.attachAlphaEase(region, durationSec, fromAlpha, toAlpha)
     local ctrl = { ag = ag, region = region, toAlpha = toAlpha or 1.0 }
     function ctrl:Play(instant)
         if self.ag and self.ag.Stop then self.ag:Stop() end
-        if instant then
+        if instant or H.animationsDisabled() then
             if self.region.SetAlpha then self.region:SetAlpha(self.toAlpha) end
             return
         end
@@ -480,12 +511,17 @@ function H.attachRailTileAnims(tile, idx, ctx)
         Render.bindRailTile(ctx, idx, tile._animTargetOffset or s.railOffset or 0, bw, th, vis, H.getPalette())
         if tile._stock ~= nil then
             tile:ClearAllPoints()
-            tile:SetPoint("TOPLEFT", clip, "TOPLEFT", slideDist, -((idx - 1) * th))
-            if tile.SetAlpha then tile:SetAlpha(0.0) end
-            inTr:SetOffset(-slideDist, 0)
-            if inTr.SetStartDelay then inTr:SetStartDelay(0) end
-            if inAl and inAl.SetStartDelay then inAl:SetStartDelay(0) end
-            inAg:Play()
+            if H.animationsDisabled() then
+                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * th))
+                if tile.SetAlpha then tile:SetAlpha(1.0) end
+            else
+                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", slideDist, -((idx - 1) * th))
+                if tile.SetAlpha then tile:SetAlpha(0.0) end
+                inTr:SetOffset(-slideDist, 0)
+                if inTr.SetStartDelay then inTr:SetStartDelay(0) end
+                if inAl and inAl.SetStartDelay then inAl:SetStartDelay(0) end
+                inAg:Play()
+            end
         else
             tile:ClearAllPoints()
             tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * th))
@@ -754,7 +790,11 @@ function H.deltaColor(val, pal, neutralKey)
 end
 
 function H.resolveEconKey(override)
-    if type(override) == "string" and override ~= "" then return override end
+    if type(override) == "string" and override ~= "" and not H.isSecret(override) then return override end
+    if type(ns.ResolveEconKey) == "function" then
+        local ok, ek = pcall(ns.ResolveEconKey, override)
+        if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then return ek end
+    end
     if ns.DetectActiveEconomy then
         local ok, ek = pcall(ns.DetectActiveEconomy)
         if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then return ek end
@@ -2296,7 +2336,7 @@ function Builders.buildRailPanel(ctx)
             ctx.state.filterKey = def.key
             ctx.state.railOffset = 0
             Render.paintRailFilters(ctx)
-            local canAnim = (ctx.view.IsVisible and ctx.view:IsVisible()) == true
+            local canAnim = H.isViewVisible(ctx.view) and not H.animationsDisabled()
             if ctx.state.snap and type(ctx.state.snap.allStocks) == "table" then
                 ctx.state.snap.filterKey = def.key
                 ctx.state.snap.stocks = filterRailStocks(ctx.state.snap.allStocks, def.key)
@@ -3790,7 +3830,8 @@ function Render.animateRailTransition(ctx, targetOffset)
     s.railOffset = destOff
     rp.sb:Update(#list, vis, destOff)
 
-    if (ctx.view and ctx.view.IsVisible and not ctx.view:IsVisible()) or not (rp.tiles[1] and rp.tiles[1]._canSlide) then
+    if not H.isViewVisible(ctx.view) or H.animationsDisabled() or not (rp.tiles[1] and rp.tiles[1]._canSlide) then
+        H.cancelRailAnim(ctx)
         Render.renderRail(ctx)
         return true
     end
@@ -4237,14 +4278,14 @@ function UI.Create(parent, opts)
     local function armAutoTimer()
         cancelAutoTimer()
         if not state.autoRotate then return end
-        if view.IsVisible and not view:IsVisible() then return end
+        if not H.isViewVisible(view) then return end
         if not _G.C_Timer then return end
         if type(_G.C_Timer.NewTimer) == "function" then
             ctx.autoTimer = _G.C_Timer.NewTimer(C.AUTO_ROTATE_SEC, function()
                 ctx.autoTimer = nil
-                if view.IsVisible and not view:IsVisible() then return end
+                if not H.isViewVisible(view) then return end
                 view:OnAutoTick()
-                if state.autoRotate and (not view.IsVisible or view:IsVisible()) then
+                if state.autoRotate and H.isViewVisible(view) then
                     armAutoTimer()
                 end
             end)
@@ -4255,9 +4296,9 @@ function UI.Create(parent, opts)
             _G.C_Timer.After(C.AUTO_ROTATE_SEC, function()
                 ranSync = true
                 if ctx.inTimerSchedule then return end
-                if view.IsVisible and not view:IsVisible() then return end
+                if not H.isViewVisible(view) then return end
                 view:OnAutoTick()
-                if state.autoRotate and (not view.IsVisible or view:IsVisible()) then
+                if state.autoRotate and H.isViewVisible(view) then
                     armAutoTimer()
                 end
             end)
@@ -4276,14 +4317,14 @@ function UI.Create(parent, opts)
     local function armRailTimer()
         cancelRailTimer()
         if not state.autoRotate then return end
-        if view.IsVisible and not view:IsVisible() then return end
+        if not H.isViewVisible(view) then return end
         if not _G.C_Timer then return end
         if type(_G.C_Timer.NewTimer) == "function" then
             ctx.railTimer = _G.C_Timer.NewTimer(C.RAIL_ROTATE_SEC, function()
                 ctx.railTimer = nil
-                if view.IsVisible and not view:IsVisible() then return end
+                if not H.isViewVisible(view) then return end
                 view:OnRailAutoTick()
-                if state.autoRotate and (not view.IsVisible or view:IsVisible()) then
+                if state.autoRotate and H.isViewVisible(view) then
                     armRailTimer()
                 end
             end)
@@ -4293,9 +4334,9 @@ function UI.Create(parent, opts)
             _G.C_Timer.After(C.RAIL_ROTATE_SEC, function()
                 ranSync = true
                 if ctx.inRailTimerSchedule then return end
-                if view.IsVisible and not view:IsVisible() then return end
+                if not H.isViewVisible(view) then return end
                 view:OnRailAutoTick()
-                if state.autoRotate and (not view.IsVisible or view:IsVisible()) then
+                if state.autoRotate and H.isViewVisible(view) then
                     armRailTimer()
                 end
             end)
@@ -4417,7 +4458,7 @@ function UI.Create(parent, opts)
                     Render.renderRail(ctx)
                 end
             end
-            if state.autoRotate and (not self.IsVisible or self:IsVisible()) then
+            if state.autoRotate and H.isViewVisible(self) then
                 armAutoTimer()
                 armRailTimer()
             end
@@ -4443,6 +4484,7 @@ function UI.Create(parent, opts)
         state.selectedStock = sel
         state.selectedKey = sel and sel.key or nil
 
+        state.dirty = false
         state.lastPriceRev = priceRev
         state.lastCurrencyRev = currencyRev
         state.lastRenderSig = (nowOverride == nil) and buildRenderSig(state.selectedKey) or nil
@@ -4459,7 +4501,7 @@ function UI.Create(parent, opts)
             Render.renderRail(ctx)
         end
 
-        if state.autoRotate and (not self.IsVisible or self:IsVisible()) then
+        if state.autoRotate and H.isViewVisible(self) then
             armAutoTimer()
             armRailTimer()
         end
@@ -4569,7 +4611,7 @@ function UI.Create(parent, opts)
 
     function view:OnRailAutoTick()
         if not state.autoRotate or H.isRailHovered(ctx) then return false end
-        if self.IsVisible and not self:IsVisible() then return false end
+        if not H.isViewVisible(self) then return false end
         local list = (state.snap and state.snap.stocks) or {}
         local vis = H.clamp(state.visibleRailTiles or 6, 1, C.MAX_RAIL_TILES)
         if #list <= vis then return false end
@@ -4597,7 +4639,7 @@ function UI.Create(parent, opts)
 
     function view:OnAutoTick()
         if not state.autoRotate or state.stageHovered then return false end
-        if self.IsVisible and not self:IsVisible() then return false end
+        if not H.isViewVisible(self) then return false end
         if not (state.snap and type(state.snap.slides) == "table" and #state.snap.slides > 1) then
             return false
         end
@@ -4617,18 +4659,25 @@ function UI.Create(parent, opts)
 
     view:HookScript("OnShow", function()
         syncSavedRange()
+        if not H.isViewVisible(view) then
+            state.dirty = true
+            cancelAutoTimer()
+            cancelRailTimer()
+            return
+        end
         if state.themeDirty then
             view:ApplyTheme()
         end
         local curRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
         local curCurRev = (ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" and ns.Theme.GetCurrencyRevision()) or 0
-        if state.lastRenderSig == nil
+        if state.dirty or state.lastRenderSig == nil
             or (state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev)
             or (state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev) then
             if state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev then view:Invalidate() else state.lastRenderSig = nil end
+            state.dirty = false
             view:Refresh(false, state.lastNowOverride)
         end
-        if state.autoRotate then
+        if state.autoRotate and H.isViewVisible(view) then
             armAutoTimer()
             armRailTimer()
         end
@@ -4641,13 +4690,32 @@ function UI.Create(parent, opts)
         state.railHovered = false
         state.stageCrosshairActive = false
         if ctx.stage and ctx.stage.crosshair then ctx.stage.crosshair:Hide() end
+        if ctx.news and ctx.news.rows then
+            for _, r in ipairs(ctx.news.rows) do
+                if r._hlEase then r._hlEase:Stop() end
+                if r.hl then r.hl:Hide() end
+            end
+        end
+        if ctx.active and ctx.active.rows then
+            for _, r in ipairs(ctx.active.rows) do
+                if r._hlEase then r._hlEase:Stop() end
+                if r.hl then r.hl:Hide() end
+            end
+        end
+        if ctx.rail and ctx.rail.tiles then
+            for _, tile in ipairs(ctx.rail.tiles) do
+                if tile._hlEase then tile._hlEase:Stop() end
+                if tile.hl then tile.hl:Hide() end
+            end
+        end
     end)
 
     local T = ns.Theme
     if T and type(T.RegisterWidget) == "function" then
         T.RegisterWidget(view, function()
-            if view.IsVisible and not view:IsVisible() then
+            if not H.isViewVisible(view) then
                 state.themeDirty = true
+                state.dirty = true
                 state.lastRenderSig = nil
                 return
             end
@@ -4658,14 +4726,24 @@ function UI.Create(parent, opts)
     if T and type(T.OnCurrencyChanged) == "function" then
         T.OnCurrencyChanged(function()
             state.lastRenderSig = nil
-            if view:IsVisible() then view:Refresh(false, state.lastNowOverride) end
+            if H.isViewVisible(view) then
+                state.dirty = false
+                view:Refresh(false, state.lastNowOverride)
+            else
+                state.dirty = true
+            end
         end)
     end
 
     if ns.Watchlist and type(ns.Watchlist.RegisterListener) == "function" then
         ns.Watchlist.RegisterListener(function()
             view:Invalidate()
-            if view:IsVisible() then view:Refresh(false) end
+            if H.isViewVisible(view) then
+                state.dirty = false
+                view:Refresh(false)
+            else
+                state.dirty = true
+            end
         end)
     end
 

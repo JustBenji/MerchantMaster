@@ -1707,6 +1707,7 @@ do
 	Theme.SetSkin("standard", true)
 	Theme.SetMode("dark", true)
 	local fw = Theme.CreateFloatingWindow("MMCycle2FloatTest", "Cycle 2 Modal", 360, 260, { warcraftChrome = true })
+	fw:Show()
 	local callerRepaints = 0
 	Theme.RegisterWidget(fw, function()
 		callerRepaints = callerRepaints + 1
@@ -1871,6 +1872,58 @@ do
 	check(pcall(function() fbMM:SetText(secTok4) end) == true,
 		"Cycle 4: CreateFramedButton SetText guards secret text safely")
 	_G.issecretvalue, _G.issecrettable = origSV4, origST4
+
+	-- C3 #18: Reduced Motion (AnimationsDisabled) & OnHide ticker cancellation
+	do
+		local origAnimDis = Theme.AnimationsDisabled
+		local origAnimFlag = Theme._animationsDisabled
+		Theme._animationsDisabled = true
+		Theme.AnimationsDisabled = function() return true end
+
+		-- Fallback hostAnim.Animate snaps immediately without starting ticker when AnimationsDisabled
+		local origThemeAnim = Theme.Animate
+		Theme.Animate = nil
+		local beforeActive = ns._mmHostAnim.ActiveCount()
+		local snappedVal, snappedDone = nil, false
+		ns._mmHostAnim.Animate("c3_rm_test", 0.2, 0, 1, function(v) snappedVal = v end, function() snappedDone = true end)
+		check(snappedVal == 1 and snappedDone == true and ns._mmHostAnim.ActiveCount() == beforeActive
+			and ns._mmHostAnim.frame:GetScript("OnUpdate") == nil,
+			"C3 #18: fallback hostAnim.Animate snaps immediately without starting fallback ticker when AnimationsDisabled()")
+		Theme.Animate = origThemeAnim
+
+		-- statusScanBar stepScanShuttle holds static centered position (0.5) when AnimationsDisabled
+		local sbar = app.ui.statusScanBar
+		sbar.indeterminate = true
+		sbar.shuttlePos = 0.1
+		app.stepScanShuttle(0.4)
+		check(sbar.shuttlePos == 0.5, "C3 #18: statusScanBar holds static 0.5 position when AnimationsDisabled()")
+		app.stepScanShuttle(0.4)
+		check(sbar.shuttlePos == 0.5, "C3 #18: statusScanBar does not shuttle when AnimationsDisabled()")
+		sbar.indeterminate = false
+
+		-- statusCapsule.hoverPill & nb.skinActive tickers cancel cleanly on OnHide
+		Theme._animationsDisabled = false
+		Theme.AnimationsDisabled = function() return false end
+		local cap = app.ui.statusCapsule
+		cap:Show()
+		cap:GetScript("OnEnter")(cap)
+		cap:Hide()
+		check(cap._hovAlpha == 0 and (not cap.hoverPill:IsShown()),
+			"C3 #18: statusCapsule OnHide cancels hoverPill tween and resets alpha/visibility")
+
+		Theme.SetSkin("goblin", true)
+		app.panel:Show()
+		app.setTab("dashboard")
+		local prevTweens = ns._mmHostAnim.ActiveCount()
+		app.setTab("crates")
+		app.ui.sidebar:Hide()
+		check(ns._mmHostAnim.ActiveCount() <= prevTweens,
+			"C3 #18: sidebar OnHide cancels active nb.skinActive fade tickers")
+		app.ui.sidebar:Show()
+
+		Theme.AnimationsDisabled = origAnimDis
+		Theme._animationsDisabled = origAnimFlag
+	end
 
 	Theme.SetSkin(prevSkin, true)
 	Theme.SetMode(prevMode, true)

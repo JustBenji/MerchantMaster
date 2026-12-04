@@ -469,6 +469,53 @@ do
 	check(createdTimers[1].cancelled == true and R._watcherTicker == nil,
 		'StopWatcher cancels fallback NewTimer cleanly')
 
+	-- 5. #15 60s watcher stops on panel OnHide and restarts on OnShow; explicit StopWatcher stays stopped
+	check(R.WATCHER_INTERVAL == nil, '#20: Dead Refresh.WATCHER_INTERVAL field trimmed')
+	local lifecycleTickers = {}
+	_G.C_Timer = {
+		NewTicker = function(interval, fn)
+			local h = { interval = interval, fn = fn, cancelled = false }
+			function h:Cancel() self.cancelled = true end
+			lifecycleTickers[#lifecycleTickers + 1] = h
+			return h
+		end,
+	}
+	pF3:Show()
+	local lh1, lc1 = R.EnsureWatcher(function() tickCount = tickCount + 1 end, 60)
+	check(lc1 == true and #lifecycleTickers == 1 and lifecycleTickers[1].cancelled == false and R._watcherTicker == lh1,
+		'#15: Watcher starts while panel is shown')
+	pF3:Hide()
+	check(lifecycleTickers[1].cancelled == true and R._watcherTicker == nil,
+		'#15: Panel OnHide stops active 60s watcher ticker')
+	pF3:Show()
+	check(#lifecycleTickers == 2 and lifecycleTickers[2].cancelled == false and R._watcherTicker == lifecycleTickers[2],
+		'#15: Panel OnShow restarts 60s watcher ticker automatically')
+	R.StopWatcher()
+	pF3:Hide()
+	pF3:Show()
+	check(#lifecycleTickers == 2 and R._watcherTicker == nil,
+		'#15: Explicit StopWatcher stays stopped across Hide/Show')
+
+	-- 6. #18 Reduced Motion skips hover fade and scan spinner OnUpdate tickers
+	local rmEnabled = true
+	nsF3.Theme.AnimationsDisabled = function() return rmEnabled end
+	pF3:Show()
+	MerchantMasterAPI.IsScanning = function() return false end
+	cF3:Update()
+	cF3.button:Fire('OnEnter')
+	check(cF3.button.scripts.OnUpdate == nil, '#18: Reduced Motion snaps hover fade without attaching OnUpdate')
+	cF3.button:Fire('OnLeave')
+	check(cF3.button.scripts.OnUpdate == nil, '#18: Reduced Motion snaps hover leave without attaching OnUpdate')
+	cF3._spinAngle = 1.5
+	MerchantMasterAPI.IsScanning = function() return true end
+	cF3:Update()
+	check(cF3.scanning == true and cF3.button.scripts.OnUpdate == nil and (cF3._spinAngle or 0) == 0,
+		'#18: Reduced Motion jumps scanning state without spinner OnUpdate and resets rotation to 0')
+	MerchantMasterAPI.IsScanning = function() return false end
+	rmEnabled = false
+	nsF3.Theme.AnimationsDisabled = nil
+	cF3:Update()
+
 	-- Restore globals
 	now = origNow
 	_G.IsShiftKeyDown = origShift

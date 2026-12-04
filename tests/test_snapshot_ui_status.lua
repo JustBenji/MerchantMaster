@@ -492,6 +492,85 @@ do
 	_G.IsShiftKeyDown = origShift
 end
 
+---------------------------------------------------------------------------------------------------
+-- 7. C3 #1: statusVDiv forward anchor, candidate width non-mutation, safeLeft floor, reloadPlate tokens
+---------------------------------------------------------------------------------------------------
+do
+	resetState(false)
+	Theme.SetSkin("standard", true)
+	Theme.SetMode("dark", true)
+	app.panel:Show()
+	app.setTab("dashboard")
+	loadMeta("Normal-Horde", nowTs - 70 * 60, "blizzard", 3661, 1240, 30)
+	app.refresh()
+
+	-- 7a. statusReloadGrad anchors to statusVDiv (never nil _G.statusVDiv) when not compactEcon
+	ui.statusCapsule._compactEcon = false
+	ui.statusCapsule._paintAndLayoutReloadGrad(true)
+	local leftRel = nil
+	for i = 1, (ui.statusReloadGrad.GetNumPoints and ui.statusReloadGrad:GetNumPoints() or 0) do
+		local pt, rel = ui.statusReloadGrad:GetPoint(i)
+		if pt == "LEFT" then leftRel = rel; break end
+	end
+	check(leftRel == ui.statusVDiv and ui.statusVDiv ~= nil,
+		"C3 #1: statusReloadGrad anchors LEFT to ui.statusVDiv when not compactEcon")
+
+	-- 7b. Candidate width loop does not leak oversized rejected candidate width into w
+	local origTbW = ui.toolbar:GetWidth()
+	ui.toolbar:SetWidth(900)
+	ui.statusCapsule._compactEcon = false
+	local wCapped = ui._updateStatusCapsuleWidth("Normal \194\183 Horde", "Snap 1h", nil, nil, true)
+	check(wCapped <= 460 and ui.statusCapsule._reloadLabel ~= nil,
+		"C3 #1: staleReload candidate fit picks bounded label without bloating w (w=" .. tostring(wCapped) .. ")")
+	ui.toolbar:SetWidth(origTbW)
+
+	-- 7c. Custom skin safeLeft floors to hdrLeft + (narrowHdr and 292 or 588)
+	app.applyUiSkin("goblin")
+	local hdr = ui.skinHeader
+	local origHdrLeft, origHdrW = hdr.GetLeft, hdr.GetWidth
+	local origToolsLeft = ui.toolsBtn.GetLeft
+	local origTitleLeft = ui.brandTitleFs and ui.brandTitleFs.GetLeft
+	hdr.GetLeft = function() return 100 end
+	hdr.GetWidth = function() return 1400 end -- wide (>= 1260) -> safeLeft floor = 100 + 588 = 688
+	ui.toolsBtn.GetLeft = function() return 920 end -- capsuleRight = 912 -> maxAvailW = 912 - 688 = 224
+	if ui.brandTitleFs then ui.brandTitleFs.GetLeft = function() return 120 end end
+	local wFloor = ui._updateStatusCapsuleWidth("Auto \194\183 Normal \194\183 Horde", "AH Ready")
+	check(wFloor <= 224, "C3 #1: wide custom skin floors safeLeft to hdrLeft+588 (w=" .. tostring(wFloor) .. ")")
+	hdr.GetLeft, hdr.GetWidth = origHdrLeft, origHdrW
+	ui.toolsBtn.GetLeft = origToolsLeft
+	if ui.brandTitleFs then ui.brandTitleFs.GetLeft = origTitleLeft end
+	app.applyUiSkin("standard")
+
+	-- 7d. reloadPlateLeft / reloadPlateRight / reloadPlateText tokens + high-contrast dark fallback
+	local pal = Theme.GetActivePalette()
+	local origL, origR, origT = pal.reloadPlateLeft, pal.reloadPlateRight, pal.reloadPlateText
+	pal.reloadPlateLeft = nil
+	pal.reloadPlateRight = nil
+	pal.reloadPlateText = nil
+	ui.statusCapsule._hovered = false
+	local capturedL, capturedR
+	local origGrad = Theme.SetGradientFill
+	Theme.SetGradientFill = function(tex, orient, c1, c2)
+		if tex == ui.statusReloadGrad.gradTex then capturedL, capturedR = c1, c2 end
+		return origGrad and origGrad(tex, orient, c1, c2) or true
+	end
+	ui.statusCapsule._paintAndLayoutReloadGrad(true)
+	check(near(capturedL, { 0.09, 0.24, 0.44, 0.94 }) and near(capturedR, { 0.14, 0.38, 0.68, 0.94 }),
+		"C3 #1: dark fallback reloadPlateLeft/Right match high-contrast dark navy")
+	local tr, tg, tb = ui.statusReloadGrad.labelFs:GetTextColor()
+	check(near({ tr, tg, tb }, { 0.92, 0.96, 1.0 }), "C3 #1: dark fallback reloadPlateText matches crisp ice-white")
+	pal.reloadPlateLeft = { 0.11, 0.22, 0.33, 0.95 }
+	pal.reloadPlateRight = { 0.22, 0.33, 0.44, 0.95 }
+	pal.reloadPlateText = { 0.88, 0.91, 0.94, 1.0 }
+	ui.statusCapsule._paintAndLayoutReloadGrad(true)
+	check(near(capturedL, pal.reloadPlateLeft) and near(capturedR, pal.reloadPlateRight),
+		"C3 #1: paintAndLayoutReloadGrad reads pal.reloadPlateLeft/Right tokens")
+	local pr, pg, pb = ui.statusReloadGrad.labelFs:GetTextColor()
+	check(near({ pr, pg, pb }, pal.reloadPlateText), "C3 #1: paintAndLayoutReloadGrad reads pal.reloadPlateText token")
+	Theme.SetGradientFill = origGrad
+	pal.reloadPlateLeft, pal.reloadPlateRight, pal.reloadPlateText = origL, origR, origT
+end
+
 -- Restore original globals & state
 _G.time = origTime
 db.priceSource = origPriceSource

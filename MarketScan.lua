@@ -351,6 +351,446 @@ function MarketScan.PackHistoryForSave(db)
 	return packed
 end
 
+local function resolveQueryEconKey(econKey)
+	if readable(econKey) and type(econKey) == "string" and econKey ~= "" then
+		return econKey
+	end
+	if econKey ~= nil then
+		return nil
+	end
+	if type(ns.ResolveEconKey) == "function" then
+		local ok, resolved = pcall(ns.ResolveEconKey, nil)
+		if ok and readable(resolved) and type(resolved) == "string" and resolved ~= "" then
+			return resolved
+		end
+	end
+	if type(ns.DetectActiveEconomy) == "function" then
+		local detected = ns.DetectActiveEconomy()
+		if readable(detected) and type(detected) == "string" and detected ~= "" then
+			return detected
+		end
+	end
+	return nil
+end
+
+do
+	local DEFAULT_PRUNE_MAX_AGE_DAYS = 30
+	local DEFAULT_PRUNE_MAX_LOTS_DAYS = 3
+	local DEFAULT_PRUNE_MAX_ITEMS = 10000
+	local DEFAULT_MAX_LOT_TIERS = 20
+
+	local function isCatalogID(id)
+		local cat = ns.ALL_CATALOG_IDS
+		return type(cat) == "table" and cat[id] ~= nil
+	end
+
+	local function newestHistoryStamp(raw)
+		local ring = MarketScan.ReadHistory(raw)
+		if not ring or #ring == 0 then return nil, ring end
+		local maxT = nil
+		for i = 1, #ring do
+			local e = tableValue(ring[i])
+			local t = e and safeNumber(e.t)
+			if t and (not maxT or t > maxT) then maxT = t end
+		end
+		return maxT, ring
+	end
+
+	local function newestDailyDay(raw)
+		local arr = MarketScan.ReadDaily(raw)
+		if not arr or #arr == 0 then return nil, arr end
+		local maxD = nil
+		for i = 1, #arr do
+			local b = tableValue(arr[i])
+			local d = b and safeNumber(b.d)
+			if d and (not maxD or d > maxD) then maxD = d end
+		end
+		return maxD, arr
+	end
+
+	local function newestSnapshotStamp(raw)
+		local arr = MarketScan.ReadSnapshots(raw)
+		if not arr or #arr < 3 then return nil, arr end
+		local maxT = nil
+		for i = 1, #arr - 2, 3 do
+			local t = safeNumber(arr[i])
+			if t and (not maxT or t > maxT) then maxT = t end
+		end
+		return maxT, arr
+	end
+
+	local function enforceCapOnTable(tbl, maxItems, stampFn)
+		if not tbl or not maxItems or maxItems <= 0 then return 0, nil end
+		local entries = {}
+		local n = 0
+		for id, val in pairs(tbl) do
+			if safeNumber(id) then
+				n = n + 1
+				entries[n] = {
+					id = id,
+					cat = isCatalogID(id) and 1 or 0,
+					ts = stampFn(val) or 0,
+				}
+			end
+		end
+		if n <= maxItems then return 0, nil end
+		table.sort(entries, function(a, b)
+			if a.cat ~= b.cat then return a.cat < b.cat end
+			if a.ts ~= b.ts then return a.ts < b.ts end
+			return a.id < b.id
+		end)
+		local excess = n - maxItems
+		local evicted = {}
+		for i = 1, excess do
+			local id = entries[i].id
+			tbl[id] = nil
+			evicted[id] = true
+		end
+		return excess, evicted
+	end
+
+	function MarketScan.PruneStaleData(optsOrMaxAgeDays, maxLotsDaysArg, maxItemsArg)
+		local opts = (type(optsOrMaxAgeDays) == "table") and optsOrMaxAgeDays or nil
+		local db = (opts and tableValue(opts.db)) or tableValue(MerchantMasterDB)
+		local stats = {
+			prices = 0,
+			history = 0,
+			daily = 0,
+			snapshots = 0,
+			lots = 0,
+			lotPrev = 0,
+			trimmedLotTiers = 0,
+		}
+		if not db then return 0, stats end
+
+		local now = (opts and safeNumber(opts.now)) or (time and safeNumber(time())) or 0
+		if not now or now <= 0 then return 0, stats end
+
+		local maxAgeDays = safeNumber(opts and opts.maxAgeDays or (not opts and optsOrMaxAgeDays)) or DEFAULT_PRUNE_MAX_AGE_DAYS
+		if maxAgeDays <= 0 then maxAgeDays = DEFAULT_PRUNE_MAX_AGE_DAYS end
+		local maxLotsDays = safeNumber(opts and opts.maxLotsDays or maxLotsDaysArg) or DEFAULT_PRUNE_MAX_LOTS_DAYS
+		if maxLotsDays <= 0 then maxLotsDays = DEFAULT_PRUNE_MAX_LOTS_DAYS end
+		local maxItems = safeNumber(opts and opts.maxItems or maxItemsArg) or DEFAULT_PRUNE_MAX_ITEMS
+		if maxItems < 1 then maxItems = DEFAULT_PRUNE_MAX_ITEMS end
+		maxItems = math.floor(maxItems)
+		local maxLotTiers = safeNumber(opts and opts.maxLotTiers) or DEFAULT_MAX_LOT_TIERS
+		if maxLotTiers < 1 then maxLotTiers = DEFAULT_MAX_LOT_TIERS end
+		maxLotTiers = math.floor(maxLotTiers)
+		local targetEcon = (opts and readable(opts.econKey) and type(opts.econKey) == "string" and opts.econKey ~= "") and opts.econKey or nil
+
+		local ageCutoff = now - maxAgeDays * 86400
+		local lotsCutoff = now - maxLotsDays * 86400
+		local dayCutoff = math.floor(ageCutoff / 86400)
+		local snapCutoff = math.max(now - SNAPSHOT_MAX_AGE, ageCutoff)
+
+		local pricesRoot = tableValue(db.ahPrices)
+		local histRoot = tableValue(db.ahHistory)
+		local dailyRoot = tableValue(db.ahDaily)
+		local snapRoot = tableValue(db.ahSnapshots)
+		local lotsRoot = tableValue(db.ahLots)
+		local lotPrevRoot = tableValue(db.ahLotPrev)
+
+		local economies = {}
+		if targetEcon then
+			economies[targetEcon] = true
+		else
+			for _, key in ipairs({ "ahPrices", "ahHistory", "ahDaily", "ahSnapshots", "ahLots", "ahLotPrev" }) do
+				local root = tableValue(db[key])
+				if root then
+					for econKey, econTbl in pairs(root) do
+						if readable(econKey) and type(econKey) == "string" and tableValue(econTbl) then
+							economies[econKey] = true
+						end
+					end
+				end
+			end
+		end
+
+		local packedTouched = false
+		for econKey in pairs(economies) do
+			local pricesTbl = pricesRoot and tableValue(pricesRoot[econKey])
+			local histTbl = histRoot and tableValue(histRoot[econKey])
+			local dailyTbl = dailyRoot and tableValue(dailyRoot[econKey])
+			local snapTbl = snapRoot and tableValue(snapRoot[econKey])
+			local lotsTbl = lotsRoot and tableValue(lotsRoot[econKey])
+			local lotPrevTbl = lotPrevRoot and tableValue(lotPrevRoot[econKey])
+
+			-- 1. Prune stale ahPrices beyond retention window, then enforce maxItems cap
+			local evictedPriceIDs = nil
+			if pricesTbl then
+				for id, rec in pairs(pricesTbl) do
+					if safeNumber(id) then
+						local row = tableValue(rec)
+						if not row then
+							pricesTbl[id] = nil
+							stats.prices = stats.prices + 1
+						else
+							local at = safeNumber(row.at)
+							local lastAt = safeNumber(row.lastAt)
+							if row.at ~= nil or row.lastAt ~= nil then
+								local seen = math.max(at or 0, lastAt or 0)
+								if seen < ageCutoff then
+									pricesTbl[id] = nil
+									stats.prices = stats.prices + 1
+								end
+							end
+						end
+					end
+				end
+				local capped, evicted = enforceCapOnTable(pricesTbl, maxItems, function(rec)
+					local row = tableValue(rec)
+					if not row then return 0 end
+					return math.max(safeNumber(row.at) or 0, safeNumber(row.lastAt) or 0)
+				end)
+				if capped > 0 then
+					stats.prices = stats.prices + capped
+					evictedPriceIDs = evicted
+				end
+			end
+
+			-- Cascade price-capped evictions to sibling economy stores
+			if evictedPriceIDs then
+				for id in pairs(evictedPriceIDs) do
+					if histTbl and histTbl[id] ~= nil then
+						if type(histTbl[id]) == "string" then packedTouched = true end
+						histTbl[id] = nil
+						stats.history = stats.history + 1
+					end
+					if dailyTbl and dailyTbl[id] ~= nil then
+						if type(dailyTbl[id]) == "string" then packedTouched = true end
+						dailyTbl[id] = nil
+						stats.daily = stats.daily + 1
+					end
+					if snapTbl and snapTbl[id] ~= nil then
+						if type(snapTbl[id]) == "string" then packedTouched = true end
+						snapTbl[id] = nil
+						stats.snapshots = stats.snapshots + 1
+					end
+					if lotsTbl and lotsTbl[id] ~= nil then
+						lotsTbl[id] = nil
+						stats.lots = stats.lots + 1
+					end
+					if lotPrevTbl and lotPrevTbl[id] ~= nil then
+						lotPrevTbl[id] = nil
+						stats.lotPrev = stats.lotPrev + 1
+					end
+				end
+			end
+
+			-- 2. Prune stale ahHistory rings (unpacked or packed)
+			if histTbl then
+				for id, raw in pairs(histTbl) do
+					if safeNumber(id) then
+						local isPacked = readable(raw) and type(raw) == "string"
+						local maxT, ring = newestHistoryStamp(raw)
+						if not ring or not maxT or maxT < ageCutoff then
+							if isPacked then packedTouched = true end
+							histTbl[id] = nil
+							stats.history = stats.history + 1
+						else
+							local hasStale = false
+							for i = 1, #ring do
+								local e = tableValue(ring[i])
+								local t = e and safeNumber(e.t)
+								if not t or t < ageCutoff then
+									hasStale = true
+									break
+								end
+							end
+							if hasStale then
+								local kept = {}
+								for i = 1, #ring do
+									local e = tableValue(ring[i])
+									local t = e and safeNumber(e.t)
+									if t and t >= ageCutoff and safeNumber(e.p) and safeNumber(e.q) then
+										kept[#kept + 1] = { t = t, p = e.p, q = e.q }
+									end
+								end
+								if #kept == 0 then
+									if isPacked then packedTouched = true end
+									histTbl[id] = nil
+									stats.history = stats.history + 1
+								elseif isPacked then
+									packedTouched = true
+									histTbl[id] = MarketScan.PackHistoryRing(kept)
+								else
+									histTbl[id] = kept
+								end
+							end
+						end
+					end
+				end
+				local cappedH = enforceCapOnTable(histTbl, maxItems, function(raw)
+					local t = newestHistoryStamp(raw)
+					return t or 0
+				end)
+				if cappedH > 0 then
+					packedTouched = true
+					stats.history = stats.history + cappedH
+				end
+			end
+
+			-- 3. Prune stale ahDaily buckets (unpacked or packed)
+			if dailyTbl then
+				for id, raw in pairs(dailyTbl) do
+					if safeNumber(id) then
+						local isPacked = readable(raw) and type(raw) == "string"
+						local maxD, arr = newestDailyDay(raw)
+						if not arr or not maxD or maxD < dayCutoff then
+							if isPacked then packedTouched = true end
+							dailyTbl[id] = nil
+							stats.daily = stats.daily + 1
+						else
+							local hasStale = false
+							for i = 1, #arr do
+								local b = tableValue(arr[i])
+								local d = b and safeNumber(b.d)
+								if not d or d < dayCutoff then
+									hasStale = true
+									break
+								end
+							end
+							if hasStale then
+								local kept = {}
+								for i = 1, #arr do
+									local b = tableValue(arr[i])
+									local d = b and safeNumber(b.d)
+									if d and d >= dayCutoff then
+										kept[#kept + 1] = b
+									end
+								end
+								if #kept == 0 then
+									if isPacked then packedTouched = true end
+									dailyTbl[id] = nil
+									stats.daily = stats.daily + 1
+								elseif isPacked then
+									packedTouched = true
+									dailyTbl[id] = MarketScan.PackDailyBuckets(kept)
+								else
+									dailyTbl[id] = kept
+								end
+							end
+						end
+					end
+				end
+				local cappedD = enforceCapOnTable(dailyTbl, maxItems, function(raw)
+					local d = newestDailyDay(raw)
+					return (d or 0) * 86400
+				end)
+				if cappedD > 0 then
+					packedTouched = true
+					stats.daily = stats.daily + cappedD
+				end
+			end
+
+			-- 4. Prune stale ahSnapshots triplets (unpacked or packed)
+			if snapTbl then
+				for id, raw in pairs(snapTbl) do
+					if safeNumber(id) then
+						local isPacked = readable(raw) and type(raw) == "string"
+						local maxT, arr = newestSnapshotStamp(raw)
+						if not arr or not maxT or maxT < snapCutoff then
+							if isPacked then packedTouched = true end
+							snapTbl[id] = nil
+							stats.snapshots = stats.snapshots + 1
+						elseif (safeNumber(arr[1]) or 0) < snapCutoff then
+							local copy = {}
+							local k = 0
+							for i = 1, #arr - 2, 3 do
+								local t, p, q = safeNumber(arr[i]), safeNumber(arr[i + 1]), safeNumber(arr[i + 2])
+								if t and t >= snapCutoff and p and q then
+									copy[k + 1], copy[k + 2], copy[k + 3] = t, p, q
+									k = k + 3
+								end
+							end
+							if k == 0 then
+								if isPacked then packedTouched = true end
+								snapTbl[id] = nil
+								stats.snapshots = stats.snapshots + 1
+							elseif isPacked then
+								packedTouched = true
+								snapTbl[id] = MarketScan.PackSnapshots(copy)
+							else
+								snapTbl[id] = copy
+							end
+						end
+					end
+				end
+				local cappedS = enforceCapOnTable(snapTbl, maxItems, function(raw)
+					local t = newestSnapshotStamp(raw)
+					return t or 0
+				end)
+				if cappedS > 0 then
+					packedTouched = true
+					stats.snapshots = stats.snapshots + cappedS
+				end
+			end
+
+			-- 5. Prune expired ahLots and cap tiers per item
+			if lotsTbl then
+				for id, rec in pairs(lotsTbl) do
+					if safeNumber(id) then
+						local row = tableValue(rec)
+						local tiers = row and tableValue(row.lots)
+						local at = row and safeNumber(row.at)
+						if not row or not tiers or #tiers == 0 or (row.at ~= nil and (at or 0) < lotsCutoff) then
+							lotsTbl[id] = nil
+							stats.lots = stats.lots + 1
+						elseif #tiers > maxLotTiers then
+							for i = #tiers, maxLotTiers + 1, -1 do
+								tiers[i] = nil
+								stats.trimmedLotTiers = stats.trimmedLotTiers + 1
+							end
+						end
+					end
+				end
+				local cappedL = enforceCapOnTable(lotsTbl, maxItems, function(rec)
+					local row = tableValue(rec)
+					return row and safeNumber(row.at) or 0
+				end)
+				if cappedL > 0 then
+					stats.lots = stats.lots + cappedL
+				end
+			end
+
+			-- 6. Prune stale ahLotPrev entries
+			if lotPrevTbl then
+				for id, rec in pairs(lotPrevTbl) do
+					if safeNumber(id) then
+						local row = tableValue(rec)
+						local t = row and safeNumber(row.t)
+						if not row or (row.t ~= nil and (t or 0) < ageCutoff) then
+							lotPrevTbl[id] = nil
+							stats.lotPrev = stats.lotPrev + 1
+						end
+					end
+				end
+				local cappedLP = enforceCapOnTable(lotPrevTbl, maxItems, function(rec)
+					local row = tableValue(rec)
+					return row and safeNumber(row.t) or 0
+				end)
+				if cappedLP > 0 then
+					stats.lotPrev = stats.lotPrev + cappedLP
+				end
+			end
+		end
+
+		if packedTouched then
+			historyReadCache, historyReadCount = {}, 0
+			dailyReadCache, dailyReadCount = {}, 0
+			snapshotsReadCache, snapshotsReadCount = {}, 0
+		end
+		if not (opts and opts.skipStamp == true) then
+			db._ahStalePrunedAt = now
+		end
+		if (stats.prices > 0 or stats.lots > 0) and not (opts and opts.deferInvalidate == true) then
+			if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+		end
+		local totalRemoved = stats.prices + stats.history + stats.daily + stats.snapshots + stats.lots + stats.lotPrev
+		return totalRemoved, stats
+	end
+end
+
 local function recordHistorySnapshot(econKey, itemID, minPrice, totalQty, stamp)
 	itemID, minPrice, totalQty, stamp = safeNumber(itemID), safeNumber(minPrice), safeNumber(totalQty), safeNumber(stamp)
 	if not MerchantMasterDB or not readable(econKey) or type(econKey) ~= "string"
@@ -512,8 +952,7 @@ function MarketScan.GetItemTrend7d(itemID, econKey, nowOverride)
 	itemID = safeNumber(itemID)
 	local now = safeNumber(nowOverride) or (time and safeNumber(time())) or 0
 	local curDay = math.floor(now / 86400)
-	local activeEcon = ns.DetectActiveEconomy and ns.DetectActiveEconomy()
-	if readable(econKey) and econKey == nil then econKey = activeEcon end
+	econKey = resolveQueryEconKey(econKey)
 	if not itemID or itemID <= 0 or not readable(econKey) or type(econKey) ~= "string" then
 		return trendResult(nil, "none", curDay)
 	end
@@ -637,8 +1076,7 @@ function MarketScan.GetItemTrend24h(itemID, econKey, nowOverride)
 	local now = safeNumber(nowOverride) or (time and safeNumber(time())) or 0
 	local curHour = math.floor(now / 3600)
 	local startHour = curHour - 23
-	local activeEcon = ns.DetectActiveEconomy and ns.DetectActiveEconomy()
-	if readable(econKey) and econKey == nil then econKey = activeEcon end
+	econKey = resolveQueryEconKey(econKey)
 
 	local byStamp, hourSource = {}, {}
 	local liveSource
@@ -845,7 +1283,7 @@ function MarketScan.GetLocalVelocity(itemID, econKey)
 	local result = {scanPairs=0, confidence="None"}
 	itemID = safeNumber(itemID)
 	if not itemID or itemID <= 0 or not readable(econKey) then return result end
-	econKey = econKey or (ns.DetectActiveEconomy and ns.DetectActiveEconomy())
+	econKey = resolveQueryEconKey(econKey)
 	if type(econKey) ~= "string" then return result end
 	local db = MerchantMasterDB
 	local ring = db and db.ahHistory and db.ahHistory[econKey] and MarketScan.ReadHistory(db.ahHistory[econKey][itemID])
@@ -2691,6 +3129,7 @@ local function recordOrderBookLots(itemID, lots, whole, economy, complete, marke
 
 	local merged = {}
 	local totalQty = 0
+	local MAX_LOT_TIERS = 20
 	for _, lot in ipairs(lots) do
 		local q = safeNumber(lot.n) or safeNumber(lot.qty) or 0
 		local p = safeNumber(lot.price) or 0
@@ -2702,7 +3141,7 @@ local function recordOrderBookLots(itemID, lots, whole, economy, complete, marke
 				if last and last.price == unitP then
 					last.qty = last.qty + q
 					last.minRemain = last.minRemain and safeNumber(lot.minRemain) and math.min(last.minRemain, lot.minRemain) or nil
-				else
+				elseif #merged < MAX_LOT_TIERS then
 					merged[#merged + 1] = { price = unitP, qty = q, minRemain = safeNumber(lot.minRemain) }
 				end
 			end
@@ -16467,9 +16906,13 @@ end
 
 local function buildLiveMacroFallback(econOverride)
 	local prices, econKey
+	local resolvedOverride = resolveQueryEconKey(econOverride)
 	if type(econOverride) == "string" and econOverride ~= "" then
-		econKey = econOverride
-		prices = MerchantMasterDB and type(MerchantMasterDB.ahPrices) == "table" and MerchantMasterDB.ahPrices[econOverride] or nil
+		econKey = resolvedOverride or econOverride
+		prices = MerchantMasterDB and type(MerchantMasterDB.ahPrices) == "table" and MerchantMasterDB.ahPrices[econKey] or nil
+	elseif resolvedOverride and MerchantMasterDB and type(MerchantMasterDB.ahPrices) == "table" and MerchantMasterDB.ahPrices[resolvedOverride] then
+		econKey = resolvedOverride
+		prices = MerchantMasterDB.ahPrices[resolvedOverride]
 	else
 		prices, econKey = activeEconomyPrices()
 	end
@@ -16572,4 +17015,43 @@ MarketScan.HookBuyFrame = hookBuyFrame
 MarketScan.ActiveEconomyPrices = activeEconomyPrices
 MarketScan.BuildLiveMacroFallback = buildLiveMacroFallback
 ns.BuildLiveMacroFallback = buildLiveMacroFallback
+end
+
+-- Safe one-shot login/idle stale-data pruning (max once per 24h, skips combat & active scans)
+do
+	if type(_G.CreateFrame) == "function" then
+		local okF, pf = pcall(_G.CreateFrame, "Frame")
+		if okF and pf and type(pf.SetScript) == "function" and type(pf.RegisterEvent) == "function" then
+			local attempts = 0
+			local function runIdlePrune()
+				local db = tableValue(MerchantMasterDB)
+				if not db then return end
+				local now = (time and safeNumber(time())) or 0
+				local lastPruned = safeNumber(db._ahStalePrunedAt)
+				if lastPruned and now > 0 and (now - lastPruned) < 86400 then
+					return
+				end
+				local inCombat = (type(_G.InCombatLockdown) == "function") and _G.InCombatLockdown() == true
+				local scanSt = (type(MarketScan.GetState) == "function") and MarketScan.GetState() or nil
+				local scanning = type(scanSt) == "table" and scanSt.active == true
+				if inCombat or scanning then
+					attempts = attempts + 1
+					if attempts < 3 and _G.C_Timer and type(_G.C_Timer.After) == "function" then
+						_G.C_Timer.After(15.0, runIdlePrune)
+					end
+					return
+				end
+				MarketScan.PruneStaleData()
+			end
+			pf:SetScript("OnEvent", function(self, event)
+				if event == "PLAYER_LOGIN" then
+					if self.UnregisterEvent then pcall(self.UnregisterEvent, self, "PLAYER_LOGIN") end
+					if _G.C_Timer and type(_G.C_Timer.After) == "function" then
+						_G.C_Timer.After(6.0, runIdlePrune)
+					end
+				end
+			end)
+			pcall(pf.RegisterEvent, pf, "PLAYER_LOGIN")
+		end
+	end
 end

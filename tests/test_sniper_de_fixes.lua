@@ -1096,7 +1096,23 @@ do
 	check(MerchantMasterDB.ahDaily[econ][999888] == nil,
 		"Wave 1: ahDaily stale entry pruned cleanly once 24h shouldPrune window elapses")
 
-	-- 5e. UI_Sniper Stage 1 progress curve monotonic (no % 6 sawtooth) + page display + cold-start copy
+	-- 5e. #16 Lazy sub-tab construction: vendorView stays nil until sniper_vendor is actually visited
+	do
+		local viewsBeforeVendor = UIS.GetViews()
+		check(viewsBeforeVendor.de ~= nil and viewsBeforeVendor.gap ~= nil and viewsBeforeVendor.vendor == nil,
+			"C3 #16: UI_Sniper builds sub-tabs lazily (vendorView remains nil until first Show('sniper_vendor'))")
+		UIS.Show("sniper_vendor")
+		local viewsAfterVendor = UIS.GetViews()
+		check(viewsAfterVendor.vendor ~= nil and viewsAfterVendor.vendor.frame:IsShown() == true,
+			"C3 #16: UI_Sniper constructs vendorView on first Show('sniper_vendor')")
+		UIS.Hide()
+		check(UIS.IsShown() == false, "C3 #15: UI_Sniper Hide() marks sniper hidden")
+		UIS.ApplyTheme()
+		UIS.Show("sniper_gap")
+		check(UIS.IsShown() == true, "C3 #15: UI_Sniper Show() restores visibility and syncs pending theme/dirty state")
+	end
+
+	-- 5e2. UI_Sniper Stage 1 progress curve monotonic (no % 6 sawtooth) + page display + cold-start copy
 	UIS.Show("sniper_gap")
 	local gv = UIS.GetViews().gap
 	local lastBarVal = nil

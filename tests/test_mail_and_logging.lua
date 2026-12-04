@@ -62,6 +62,7 @@ local function makeFrame(frameType, name, parent)
             self._scripts[ev] = function(...) if prev then prev(...) end; fn(...) end
         end,
         RegisterEvent = function(self, ev) self._events[ev] = true end,
+        UnregisterEvent = function(self, ev) self._events[ev] = nil end,
         SetPoint = function(self, ...) self._points[#self._points + 1] = { ... } end,
         ClearAllPoints = function(self) self._points = {} end,
         SetSize = function(self, w, h) self._w = w; self._h = h end,
@@ -3235,6 +3236,393 @@ do
     _G.C_Item = savedCItem
     _G.C_Timer = savedTimer
     _G.ATTACHMENTS_MAX_RECEIVE = savedAttach
+end
+
+-- =============================================================================
+-- Section 17: Mailbox Open-Order, Post-Collect Pop-Back, #15 Lifecycle & #20 Reuse
+-- =============================================================================
+do
+    local savedMF = _G.MailFrame
+    local savedIF = _G.InboxFrame
+    local savedSF = _G.SendMailFrame
+    local savedOF = _G.OpenMailFrame
+    local savedTab1 = _G.MailFrameTab1
+    local savedTab2 = _G.MailFrameTab2
+    local savedTabClick = _G.MailFrameTab_OnClick
+    local savedHookSecure = _G.hooksecurefunc
+    local savedGetNum = _G.GetInboxNumItems
+    local savedGetHdr = _G.GetInboxHeaderInfo
+    local savedGetInv = _G.GetInboxInvoiceInfo
+    local savedGetItem = _G.GetInboxItem
+    local savedGetLink = _G.GetInboxItemLink
+    local savedTakeItem = _G.TakeInboxItem
+    local savedAutoLoot = _G.AutoLootMailItem
+    local savedCont = _G.C_Container
+    local savedCItem = _G.C_Item
+    local savedAttach = _G.ATTACHMENTS_MAX_RECEIVE
+    local savedMailPresets = _G.MerchantMasterDB.mailPresets
+    local savedPicker = MH.itemPickerPanel
+    local savedPresets = MH.presetsPanel
+    local savedOpenBtn = MH.openMailBtn
+    local savedStrip = MH.inboxQuickStrip
+    local savedResolveEcon = host.ResolveEconKey
+    local savedSetGrad = host.Theme.SetGradientFill
+    local savedRegWidget = host.Theme.RegisterWidget
+
+    local function makeLiveFrame(frameType, name, parent)
+        local f = makeFrame(frameType, name, parent)
+        f.Show = function(self)
+            local was = self._shown
+            self._shown = true
+            if not was and self._scripts.OnShow then
+                self._scripts.OnShow(self)
+            end
+        end
+        f.Hide = function(self)
+            local was = self._shown
+            self._shown = false
+            if was and self._scripts.OnHide then
+                self._scripts.OnHide(self)
+            end
+        end
+        return f
+    end
+
+    _G.hooksecurefunc = function(tblOrName, keyOrFn, fn)
+        if type(tblOrName) == "string" and type(keyOrFn) == "function" then
+            local orig = _G[tblOrName]
+            if type(orig) == "function" then
+                _G[tblOrName] = function(...)
+                    local r1 = orig(...)
+                    keyOrFn(...)
+                    return r1
+                end
+            end
+        elseif type(tblOrName) == "table" and type(keyOrFn) == "string" and type(fn) == "function" then
+            local orig = tblOrName[keyOrFn]
+            if type(orig) == "function" then
+                tblOrName[keyOrFn] = function(...)
+                    local r1 = orig(...)
+                    fn(...)
+                    return r1
+                end
+            end
+        end
+    end
+
+    local capturedPaintPanel = nil
+    host.Theme.RegisterWidget = function(widget, fn)
+        if widget and widget._name == "MerchantMasterMailPresetsPanel" then
+            capturedPaintPanel = fn
+        end
+        if savedRegWidget then return savedRegWidget(widget, fn) end
+    end
+
+    local gradCalls = 0
+    host.Theme.SetGradientFill = function(tex, orient, c1, c2)
+        gradCalls = gradCalls + 1
+        if tex and tex.SetColorTexture and type(c1) == "table" then
+            tex:SetColorTexture(c1[1], c1[2], c1[3], c1[4])
+        end
+        return true
+    end
+
+    local mf17 = makeLiveFrame("Frame", "BugMailFrame17", nil)
+    local if17 = makeLiveFrame("Frame", "BugInboxFrame17", mf17)
+    local sf17 = makeLiveFrame("Frame", "BugSendFrame17", mf17)
+    local of17 = makeLiveFrame("Frame", "BugOpenFrame17", mf17)
+    local tab1 = makeFrame("Button", "MailFrameTab1", mf17)
+    local tab2 = makeFrame("Button", "MailFrameTab2", mf17)
+    mf17._shown = false -- starts HIDDEN before MAIL_SHOW!
+    if17._shown = true
+    sf17._shown = false
+    of17._shown = false
+
+    _G.MailFrame = mf17
+    _G.InboxFrame = if17
+    _G.SendMailFrame = sf17
+    _G.OpenMailFrame = of17
+    _G.MailFrameTab1 = tab1
+    _G.MailFrameTab2 = tab2
+    _G.MailFrameTab_OnClick = function(_, tabID)
+        if tabID == 2 then
+            if17._shown = false
+            sf17._shown = true
+        else
+            sf17._shown = false
+            if17._shown = true
+        end
+    end
+
+    _G.ATTACHMENTS_MAX_RECEIVE = 12
+    _G.C_Container = { GetContainerNumFreeSlots = function() return 24, 0 end }
+    _G.C_Item = {
+        GetItemInfoInstant = function(spec)
+            local id = tonumber(spec) or (type(spec) == "string" and tonumber(spec:match("item:(%d+)")))
+            if id == 13463 then return 13463, "Trade Goods", "Herb", "", 134187, 7, 9 end
+            return nil
+        end,
+    }
+
+    local box17 = {
+        {
+            sender = "Auction House", subject = "Auction won: Dreamfoil (40)", money = 0, cod = 0, hasItem = 2,
+            atts = {
+                [1] = { name = "Dreamfoil", id = 13463, icon = 134187, count = 20, quality = 1 },
+                [2] = { name = "Dreamfoil", id = 13463, icon = 134187, count = 20, quality = 1 },
+            },
+        },
+    }
+    _G.GetInboxNumItems = function() return #box17, #box17 end
+    _G.GetInboxHeaderInfo = function(i)
+        local m = box17[i]
+        if not m then return end
+        local cnt = 0
+        for _ in pairs(m.atts or {}) do cnt = cnt + 1 end
+        return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 29, cnt, false, false
+    end
+    _G.GetInboxInvoiceInfo = function() return nil end
+    _G.GetInboxItem = function(i, slot)
+        local m = box17[i]
+        local a = m and m.atts and m.atts[slot]
+        if not a then return nil end
+        return a.name, a.id, a.icon, a.count, a.quality, true
+    end
+    _G.GetInboxItemLink = function(i, slot)
+        local m = box17[i]
+        local a = m and m.atts and m.atts[slot]
+        if not a then return nil end
+        return "|cffffffff|Hitem:" .. tostring(a.id) .. "::::::::60:::::|h[" .. a.name .. "]|h|r"
+    end
+    _G.AutoLootMailItem = function(i)
+        table.remove(box17, i)
+    end
+    _G.TakeInboxItem = function(i, slot)
+        local m = box17[i]
+        if m and m.atts then
+            m.atts[slot] = nil
+            local left = false
+            for _ in pairs(m.atts) do left = true break end
+            if not left then table.remove(box17, i) end
+        end
+    end
+
+    MH.itemPickerPanel = nil
+    MH.presetsPanel = nil
+    MH.openMailBtn = nil
+    MH.inboxQuickStrip = nil
+    _G.MerchantMasterDB.mailPresets = nil
+    MH.SetPresetCharacter("bank", "VaultAlt")
+    MH.SetInboxTab("items")
+
+    -- 17.1 Bug 1: MAIL_SHOW fires BEFORE MailFrame:Show(); MailFrame OnShow docks & shows panels immediately
+    clearTimers()
+    MH.OnEvent(nil, "MAIL_SHOW")
+    check(MH.itemPickerPanel ~= nil and MH.presetsPanel ~= nil, "17.1 Panels mounted during early MAIL_SHOW")
+    eq(MH.itemPickerPanel:IsShown(), false, "17.1 itemPickerPanel stays hidden while MailFrame is not yet shown")
+    eq(MH.presetsPanel:IsShown(), false, "17.1 presetsPanel stays hidden while MailFrame is not yet shown")
+    eq(MH.GetState().pendingInitialDock, true, "17.1 pendingInitialDock armed when MAIL_SHOW precedes MailFrame:Show()")
+    check(gradCalls > 0, "17.1 (#20) Theme.SetGradientFill used for MailHelper accent/cushion textures")
+
+    mf17:Show()
+    eq(MH.itemPickerPanel:IsShown(), true, "17.1 MailFrame:Show() OnShow hook immediately shows itemPickerPanel")
+    eq(MH.presetsPanel:IsShown(), true, "17.1 MailFrame:Show() OnShow hook immediately shows presetsPanel")
+    eq(MH.GetState().pendingInitialDock, false, "17.1 pendingInitialDock clears after MailFrame:Show() docks picker")
+
+    -- 17.2 Bug 1: MailFrameTab_OnClick hook toggles between SendMail and Inbox even when frames don't fire OnShow/OnHide
+    _G.MailFrameTab_OnClick(tab2, 2)
+    eq(MH.itemPickerPanel:IsShown(), false, "17.2 MailFrameTab_OnClick(2) hides itemPickerPanel on SendMail tab")
+    eq(MH.presetsPanel:IsShown(), true, "17.2 MailFrameTab_OnClick(2) keeps presetsPanel shown on SendMail tab")
+    _G.MailFrameTab_OnClick(tab1, 1)
+    eq(MH.itemPickerPanel:IsShown(), true, "17.2 MailFrameTab_OnClick(1) restores itemPickerPanel on Inbox tab")
+
+    -- 17.3 Bug 1: Recovery via MAIL_INBOX_UPDATE & BAG_UPDATE_DELAYED when MailFrame flips visible without OnShow
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    mf17._shown = false
+    clearTimers()
+    MH.OnEvent(nil, "MAIL_SHOW")
+    eq(MH.itemPickerPanel:IsShown(), false, "17.3a Hidden before MailFrame flips visible")
+    mf17._shown = true -- simulate frame becoming shown without OnShow script firing
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    eq(MH.itemPickerPanel:IsShown(), true, "17.3a MAIL_INBOX_UPDATE recovers missing itemPickerPanel when pendingInitialDock")
+    eq(MH.GetState().pendingInitialDock, false, "17.3a MAIL_INBOX_UPDATE recovery clears pendingInitialDock")
+
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    mf17._shown = false
+    clearTimers()
+    MH.OnEvent(nil, "MAIL_SHOW")
+    mf17._shown = true
+    MH.OnEvent(nil, "BAG_UPDATE_DELAYED")
+    eq(MH.itemPickerPanel:IsShown(), true, "17.3b BAG_UPDATE_DELAYED recovers missing itemPickerPanel when pendingInitialDock")
+
+    -- 17.4 Bug 2: Post-collect Stop() 0.05s settle callback NEVER pops a hidden itemPickerPanel back out
+    -- Case 17.4a: Hidden without OnHide firing (tests skipItemPicker=true guard directly)
+    clearTimers()
+    box17 = {
+        {
+            sender = "Auction House", subject = "Auction won: Dreamfoil (40)", money = 0, cod = 0, hasItem = 2,
+            atts = {
+                [1] = { name = "Dreamfoil", id = 13463, icon = 134187, count = 20, quality = 1 },
+                [2] = { name = "Dreamfoil", id = 13463, icon = 134187, count = 20, quality = 1 },
+            },
+        },
+    }
+    MH.itemPickerPanel._shown = false -- simulate hidden picker even without OnHide firing
+    MH.StartItemFetch(13463, "Dreamfoil", { totalUnits = 40 })
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    eq(MH.IsActive(), false, "17.4a AutoLootMailItem batch finishes cleanly")
+    advanceTimers(0.06) -- fires Stop() 0.05s settle callback calling RefreshPresetsUI({ skipItemPicker = true })
+    eq(MH.itemPickerPanel:IsShown(), false, "17.4a Stop() 0.05s settle NEVER pops hidden itemPickerPanel back out")
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    MH.OnEvent(nil, "BAG_UPDATE_DELAYED")
+    advanceTimers(0.20)
+    eq(MH.itemPickerPanel:IsShown(), false, "17.4a Subsequent MAIL_INBOX_UPDATE/BAG_UPDATE_DELAYED never pop hidden picker out")
+
+    -- Case 17.4b: Manually hidden via OnHide -> pickerHiddenManually stays true across settle & OpenMail_Update
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    mf17._shown = true
+    MH.OnEvent(nil, "MAIL_SHOW")
+    eq(MH.itemPickerPanel:IsShown(), true, "17.4b Fresh MAIL_SHOW resets manual hide and shows itemPickerPanel")
+    MH.itemPickerPanel:Hide()
+    if MH.itemPickerPanel._scripts.OnHide then MH.itemPickerPanel._scripts.OnHide(MH.itemPickerPanel) end
+    eq(MH.GetState().pickerHiddenManually, true, "17.4b External Hide() marks pickerHiddenManually=true")
+    box17 = {
+        {
+            sender = "Auction House", subject = "Auction won: Dreamfoil (40)", money = 0, cod = 0, hasItem = 2,
+            atts = {
+                [1] = { name = "Dreamfoil", id = 13463, icon = 134187, count = 20, quality = 1 },
+                [2] = { name = "Dreamfoil", id = 13463, icon = 134187, count = 20, quality = 1 },
+            },
+        },
+    }
+    MH.StartItemFetch(13463, "Dreamfoil", { totalUnits = 40 })
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    advanceTimers(0.20)
+    MH.RefreshPresetsUI()
+    eq(MH.itemPickerPanel:IsShown(), false, "17.4b Manual hide persists across collect settle and RefreshPresetsUI")
+
+    -- 17.5 Bug 2: Collecting mail on 'recipients' tab preserves collapsed 56px picker and expanded presets
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    mf17._shown = true
+    MH.OnEvent(nil, "MAIL_SHOW")
+    MH.SetInboxTab("recipients")
+    eq(MH.GetInboxTab(), "recipients", "17.5 Switched to recipients tab")
+    eq(MH.itemPickerPanel:GetHeight(), 56, "17.5 itemPickerPanel collapsed to 56px on recipients tab")
+    box17 = {
+        {
+            sender = "Auction House", subject = "Auction won: Dreamfoil (40)", money = 0, cod = 0, hasItem = 2,
+            atts = {
+                [1] = { name = "Dreamfoil", id = 13463, icon = 134187, count = 20, quality = 1 },
+                [2] = { name = "Dreamfoil", id = 13463, icon = 134187, count = 20, quality = 1 },
+            },
+        },
+    }
+    MH.StartItemFetch(13463, "Dreamfoil", { totalUnits = 40 })
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    advanceTimers(0.20)
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    MH.OnEvent(nil, "BAG_UPDATE_DELAYED")
+    advanceTimers(0.20)
+    eq(MH.GetInboxTab(), "recipients", "17.5 Collecting mail preserves inboxTab='recipients'")
+    eq(MH.itemPickerPanel:GetHeight(), 56, "17.5 Collecting mail keeps itemPickerPanel collapsed at 56px")
+    eq(MH.itemPickerPanel.rows[1]:IsShown(), false, "17.5 Collecting mail keeps picker item rows hidden while collapsed")
+    eq(MH.presetsPanel:IsShown(), true, "17.5 Presets panel stays expanded under collapsed picker")
+    MH.SetInboxTab("items")
+
+    -- 17.6 Bug 2 + #15: MailFrame:Hide() before MAIL_CLOSED cancels pending settle timers and unregisters open-only events
+    box17 = {
+        {
+            sender = "Auction House", subject = "Auction won: Dreamfoil (40)", money = 0, cod = 0, hasItem = 2,
+            atts = {
+                [1] = { name = "Dreamfoil", id = 13463, icon = 134187, count = 20, quality = 1 },
+                [2] = { name = "Dreamfoil", id = 13463, icon = 134187, count = 20, quality = 1 },
+            },
+        },
+    }
+    check(MH.frame._events["BAG_UPDATE_DELAYED"] == true and MH.frame._events["MAIL_INBOX_UPDATE"] == true,
+        "17.6 (#15) Mail-open events registered while MailFrame is open")
+    MH.StartItemFetch(13463, "Dreamfoil", { totalUnits = 40 })
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE") -- Stop() arms 0.05s settle timer
+    mf17:Hide() -- closes MailFrame BEFORE 0.05s timer fires!
+    advanceTimers(0.20)
+    eq(MH.itemPickerPanel:IsShown(), false, "17.6 MailFrame:Hide() cancels settle timer and keeps itemPickerPanel hidden")
+    eq(MH.presetsPanel:IsShown(), false, "17.6 MailFrame:Hide() hides presetsPanel")
+    eq(MH.frame._events["BAG_UPDATE_DELAYED"], nil, "17.6 (#15) BAG_UPDATE_DELAYED unregistered when MailFrame hidden")
+    eq(MH.frame._events["MAIL_INBOX_UPDATE"], nil, "17.6 (#15) MAIL_INBOX_UPDATE unregistered when MailFrame hidden")
+    eq(MH.frame._events["ADDON_ACTION_BLOCKED"], nil, "17.6 (#15) ADDON_ACTION_BLOCKED unregistered when MailFrame hidden")
+    eq(MH.frame._events["MAIL_SHOW"], true, "17.6 (#15) MAIL_SHOW remains registered for next open")
+    if capturedPaintPanel then
+        capturedPaintPanel()
+        eq(MH.itemPickerPanel:IsShown(), false, "17.6 (#15) Theme repaint while MailFrame hidden never pops itemPickerPanel out")
+        eq(MH.presetsPanel:IsShown(), false, "17.6 (#15) Theme repaint while MailFrame hidden never pops presetsPanel out")
+    end
+
+    -- 17.7 (#20) resolveEconKey delegates to ns.ResolveEconKey with safe nil fallback
+    local econDelegated = 0
+    host.ResolveEconKey = function()
+        econDelegated = econDelegated + 1
+        return "Custom-Realm-Econ"
+    end
+    local _, resolved1 = MH.GetActiveEconPresets()
+    eq(resolved1, "Custom-Realm-Econ", "17.7 (#20) GetActiveEconPresets delegates to ns.ResolveEconKey when present")
+    check(econDelegated >= 1, "17.7 (#20) ns.ResolveEconKey was invoked")
+    host.ResolveEconKey = nil
+    local _, resolved2 = MH.GetActiveEconPresets()
+    eq(resolved2, "Normal-Horde", "17.7 (#20) GetActiveEconPresets falls back cleanly when ns.ResolveEconKey is nil")
+
+    -- 17.8 Vendor->Mailbox PLAYER_INTERACTION_MANAGER_FRAME_HIDE race does not wipe early MAIL_SHOW
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    mf17._shown = false
+    if17._shown = true
+    sf17._shown = false
+    _G.OpenMailFrame._shown = false
+    MH.OnEvent(nil, "MAIL_SHOW")
+    MH.OnEvent(nil, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", 5)
+    mf17:Show()
+    advanceTimers(0.02)
+    eq(MH.itemPickerPanel:IsShown(), true, "17.8 Non-Mail interaction hide while MailFrame unshown does not abort recovery")
+    eq(MH.presetsPanel:IsShown(), true, "17.8 Presets panel recovers after non-Mail interaction hide")
+
+    -- 17.9 Combat MailFrame:OnHide clears pendingMount and PLAYER_REGEN_ENABLED listener cleanly
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    local origCombatFn = _G.InCombatLockdown
+    local combatState = true
+    _G.InCombatLockdown = function() return combatState end
+    mf17._shown = true
+    MH.OnEvent(nil, "MAIL_SHOW")
+    mf17:Hide()
+    combatState = false
+    MH.OnEvent(nil, "PLAYER_REGEN_ENABLED")
+    eq(MH.frame._events["PLAYER_REGEN_ENABLED"], nil, "17.9 PLAYER_REGEN_ENABLED unregisters cleanly after combat close")
+    _G.InCombatLockdown = origCombatFn
+
+    -- Restore globals cleanly
+    host.ResolveEconKey = savedResolveEcon
+    host.Theme.SetGradientFill = savedSetGrad
+    host.Theme.RegisterWidget = savedRegWidget
+    _G.MailFrame = savedMF
+    _G.InboxFrame = savedIF
+    _G.SendMailFrame = savedSF
+    _G.OpenMailFrame = savedOF
+    _G.MailFrameTab1 = savedTab1
+    _G.MailFrameTab2 = savedTab2
+    _G.MailFrameTab_OnClick = savedTabClick
+    _G.hooksecurefunc = savedHookSecure
+    _G.GetInboxNumItems = savedGetNum
+    _G.GetInboxHeaderInfo = savedGetHdr
+    _G.GetInboxInvoiceInfo = savedGetInv
+    _G.GetInboxItem = savedGetItem
+    _G.GetInboxItemLink = savedGetLink
+    _G.TakeInboxItem = savedTakeItem
+    _G.AutoLootMailItem = savedAutoLoot
+    _G.C_Container = savedCont
+    _G.C_Item = savedCItem
+    _G.ATTACHMENTS_MAX_RECEIVE = savedAttach
+    _G.MerchantMasterDB.mailPresets = savedMailPresets
+    MH.itemPickerPanel = savedPicker
+    MH.presetsPanel = savedPresets
+    MH.openMailBtn = savedOpenBtn
+    MH.inboxQuickStrip = savedStrip
 end
 
 print(string.format("PASS test_mail_and_logging (%d assertions)", assertions))

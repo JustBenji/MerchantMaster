@@ -1040,34 +1040,64 @@ local function ensureBuilt()
 	T.ApplyFont(statusFs, 10, "regular")
 	f.statusFs = statusFs
 
-	-- Event frame for bag & spellcast auto-advance while open
+	-- Event frame for bag & spellcast auto-advance while open (registered only when visible)
 	local ev = CreateFrame("Frame", nil, f)
-	ev:RegisterEvent("BAG_UPDATE_DELAYED")
-	for _, uev in ipairs({
+	local OPEN_UNIT_EVENTS = {
 		"UNIT_SPELLCAST_START",
 		"UNIT_SPELLCAST_STOP",
 		"UNIT_SPELLCAST_INTERRUPTED",
 		"UNIT_SPELLCAST_FAILED",
 		"UNIT_SPELLCAST_SUCCEEDED",
-	}) do
-		if ev.RegisterUnitEvent then
-			pcall(ev.RegisterUnitEvent, ev, uev, "player")
-		elseif ev.RegisterEvent then
-			pcall(ev.RegisterEvent, ev, uev)
+	}
+	local OPEN_EVENTS = {
+		"BAG_UPDATE_DELAYED",
+		"LOOT_OPENED",
+		"LOOT_CLOSED",
+		"ITEM_LOCK_CHANGED",
+		"CVAR_UPDATE",
+	}
+	local function setOpenEventsRegistered(active)
+		if active then
+			if ev._mmEventsActive then return end
+			ev._mmEventsActive = true
+			for _, evName in ipairs(OPEN_EVENTS) do
+				if ev.RegisterEvent then pcall(ev.RegisterEvent, ev, evName) end
+			end
+			for _, uev in ipairs(OPEN_UNIT_EVENTS) do
+				if ev.RegisterUnitEvent then
+					pcall(ev.RegisterUnitEvent, ev, uev, "player")
+				elseif ev.RegisterEvent then
+					pcall(ev.RegisterEvent, ev, uev)
+				end
+			end
+		else
+			if not ev._mmEventsActive then return end
+			ev._mmEventsActive = false
+			if ev.UnregisterAllEvents then
+				pcall(ev.UnregisterAllEvents, ev)
+			elseif ev.UnregisterEvent then
+				for _, evName in ipairs(OPEN_EVENTS) do
+					pcall(ev.UnregisterEvent, ev, evName)
+				end
+				for _, uev in ipairs(OPEN_UNIT_EVENTS) do
+					pcall(ev.UnregisterEvent, ev, uev)
+				end
+			end
 		end
 	end
-	ev:RegisterEvent("LOOT_OPENED")
-	ev:RegisterEvent("LOOT_CLOSED")
-	ev:RegisterEvent("ITEM_LOCK_CHANGED")
-	ev:RegisterEvent("CVAR_UPDATE")
+	f._eventFrame = ev
+	state.openEventFrame = ev
+	if isFrameVisible(f) then
+		setOpenEventsRegistered(true)
+	end
 	ev:SetScript("OnEvent", function(_, event, arg1, arg2, spellID)
+		if not isFrameVisible(f) then return end
 		if event == "CVAR_UPDATE" then
 			if not hasSecret(arg1) and arg1 == "ActionButtonUseKeyDown" then
 				syncButtonClickEdge(f.deBtn)
 			end
 			return
 		end
-		if not f:IsShown() then return end
 		if event == "UNIT_SPELLCAST_START" then
 			if not hasSecret(arg1) and arg1 == "player" then
 				state.castingNotice = "Disenchanting..."
@@ -1146,6 +1176,8 @@ local function ensureBuilt()
 	end)
 
 	f:SetScript("OnShow", function()
+		setOpenEventsRegistered(true)
+		state._uiDirty = false
 		state.pendingRemovedKey = nil
 		state.pendingRemovedBag = nil
 		state.pendingRemovedSlot = nil
@@ -1156,18 +1188,26 @@ local function ensureBuilt()
 		DisenchantHelper.ScanBags()
 	end)
 	f:HookScript("OnHide", function()
+		setOpenEventsRegistered(false)
+		state._uiDirty = true
 		if f._scrollBind and f._scrollBind.StopDrag then
 			f._scrollBind.StopDrag()
 		end
 	end)
 
 	T.RegisterWidget(body, function()
-		if updateUI then updateUI() end
+		if isFrameVisible(state.frame) then
+			if updateUI then updateUI() end
+		else
+			state._uiDirty = true
+		end
 	end)
 	if type(T.OnCurrencyChanged) == "function" then
 		T.OnCurrencyChanged(function()
-			if state.frame and state.frame:IsShown() and updateUI then
+			if isFrameVisible(state.frame) and updateUI then
 				updateUI()
+			else
+				state._uiDirty = true
 			end
 		end)
 	end
@@ -1557,7 +1597,7 @@ function DisenchantHelper.ApplyPosition()
 	end
 end
 
-function DisenchantHelper.Invalidate(reason, itemIDs)
+function DisenchantHelper.Invalidate(reason, itemIDs, skipDEClear)
 	local T = ns.Theme
 	local curRev = (T and T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
 	local curPriceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
@@ -1575,8 +1615,10 @@ function DisenchantHelper.Invalidate(reason, itemIDs)
 	state._lastInvalidateObsVer = curObsVer
 	state._lastInvalidateApplyCut = curApplyCut
 	if isCurrencyOnly then
-		if state.frame and state.frame:IsShown() and updateUI and (reason == "currency" or state._lastEvCurRev ~= curRev) then
+		if isFrameVisible(state.frame) and updateUI and (reason == "currency" or state._lastEvCurRev ~= curRev) then
 			updateUI()
+		else
+			state._uiDirty = true
 		end
 		return
 	end
@@ -1591,9 +1633,11 @@ function DisenchantHelper.Invalidate(reason, itemIDs)
 		if not hasDEMat then return end
 	end
 	state.lastPriceRev = nil
-	if ns.ClearDECache then ns.ClearDECache() end
-	if state.frame and state.frame:IsShown() then
+	if not skipDEClear and ns.ClearDECache then ns.ClearDECache() end
+	if isFrameVisible(state.frame) then
 		DisenchantHelper.ScanBags()
+	else
+		state._uiDirty = true
 	end
 end
 

@@ -1362,4 +1362,68 @@ do
 	MerchantMasterDB.rewards = savedRewards
 end
 
+-- 15. Cycle 3 Audit fixes (#15 visibility-gated MODIFIER_STATE_CHANGED + #16 async prof_path UI continuation)
+do
+	-- 15a. MODIFIER_STATE_CHANGED registered ONLY while profBody is visible (OnShow registers, OnHide unregisters)
+	app.panel:Show()
+	app.setTab("prof_path")
+	local profBody = papp.ui.body
+	check(profBody._events and profBody._events["MODIFIER_STATE_CHANGED"] == true,
+		"C3 #15: profBody registers MODIFIER_STATE_CHANGED while visible on prof_path")
+
+	app.setTab("recipes")
+	check(not (profBody._events and profBody._events["MODIFIER_STATE_CHANGED"]),
+		"C3 #15: profBody unregisters MODIFIER_STATE_CHANGED on OnHide when switching away from Professor")
+
+	-- Firing MODIFIER_STATE_CHANGED while hidden must not activate ShiftMode
+	shiftHeld = true
+	if profBody._scripts and profBody._scripts.OnEvent then
+		profBody._scripts.OnEvent(profBody, "MODIFIER_STATE_CHANGED")
+	end
+	check(papp.shiftActive ~= true, "C3 #15: MODIFIER_STATE_CHANGED while hidden does not trigger SetShiftMode")
+
+	-- Re-showing profBody re-registers MODIFIER_STATE_CHANGED and syncs currently held Shift state
+	app.setTab("prof_path")
+	check(profBody._events and profBody._events["MODIFIER_STATE_CHANGED"] == true,
+		"C3 #15: profBody re-registers MODIFIER_STATE_CHANGED on OnShow")
+	check(papp.shiftActive == true, "C3 #15: OnShow syncs active Shift key state immediately")
+
+	-- Hiding main panel also unregisters MODIFIER_STATE_CHANGED & resets Shift mode
+	app.panel:Hide()
+	check(not (profBody._events and profBody._events["MODIFIER_STATE_CHANGED"]),
+		"C3 #15: Hiding main panel unregisters profBody MODIFIER_STATE_CHANGED")
+	check(papp.shiftActive ~= true, "C3 #15: Hiding main panel resets shiftActive to false")
+	shiftHeld = false
+	app.panel:Show()
+	app.setTab("prof_path")
+
+	-- 15b. Cold prof_path with queued C_Timer.After solves incrementally without extra app.refresh calls
+	MP.InvalidateSolveCache()
+	profDB.selectedProf = "tailoring"
+	profDB.profTargets.tailoring = { from = 1, to = 300 }
+	MerchantMasterDB.profFilter = "tailoring"
+	local origAfter = _G.C_Timer.After
+	local origProfStop = _G.debugprofilestop
+	local qP = {}
+	_G.C_Timer.After = function(_, cb) qP[#qP + 1] = cb end
+	_G.debugprofilestop = function() return os.clock() * 1000 end
+	local extraRefresh = 0
+	local origRef = app.refresh
+	app.refresh = function(...) extraRefresh = extraRefresh + 1; return origRef(...) end
+	app.refresh()
+	local sliceTicks = 0
+	while #qP > 0 and sliceTicks < 300 do
+		sliceTicks = sliceTicks + 1
+		table.remove(qP, 1)()
+	end
+	app.refresh = origRef
+	_G.C_Timer.After = origAfter
+	_G.debugprofilestop = origProfStop
+	check(sliceTicks >= 1 and extraRefresh == 1,
+		string.format("C3 #16: prof_path async UI solve completes across %d queued ticks with 0 extra app.refresh calls (refreshes=%d)",
+			sliceTicks, extraRefresh))
+	check(papp.lastPathResult and papp.lastPathResult.profKey == "tailoring" and #(papp.lastPathResult.steps or {}) > 0,
+		"C3 #16: prof_path async UI solve populates lastPathResult and steps for tailoring")
+end
+
 print(string.format("PASS: Professor UX suite (%d assertions, 0 failures)", n))

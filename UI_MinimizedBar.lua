@@ -41,6 +41,9 @@ local state = {
 	pendingKeyboardDisable = false,
 	dirty = false,
 	lastThemeSig = nil,
+	lastAppliedStyle = nil,
+	lastAHChromeSig = nil,
+	lastFullTelemetryAt = 0,
 	lastTelemetry = nil,
 	lastStyle = nil,
 }
@@ -383,6 +386,65 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Telemetry Collector
 ---------------------------------------------------------------------------------------------------
+local function nowClock()
+	if type(_G.GetTime) == "function" then
+		local ok, t = pcall(_G.GetTime)
+		if ok and not isSecret(t) and type(t) == "number" and t == t then
+			return t
+		end
+	end
+	return nil
+end
+
+local AH_SCAN_TELEMETRY_THROTTLE = 0.25
+
+function MinimizedBar.CollectAHStatus(appRef)
+	local app = appRef or state.app or ns.app
+	local ui = app and app.ui or {}
+	local marketState = (ns.MarketScan and type(ns.MarketScan.GetState) == "function")
+		and ns.MarketScan.GetState() or {}
+	local cartQR = (ns.MarketScan and type(ns.MarketScan.GetQuickRefreshState) == "function")
+		and ns.MarketScan.GetQuickRefreshState("cart") or nil
+	local rawSync = (type(ui._statusSyncStr) == "string" and ui._statusSyncStr ~= "") and ui._statusSyncStr or "AH Ready"
+	local shortSync = rawSync
+	if shortSync == "No AH Scan Yet" then
+		shortSync = "AH --"
+	elseif #shortSync > 12 then
+		shortSync = shortSync:sub(1, 12)
+	end
+	local refreshCtrl = (ui.winChrome and ui.winChrome.ahRefresh) or ui.ahRefresh
+	local staleForReload = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.staleForReload == true) or false
+	local snapAgeMin = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.snapAgeMin) or nil
+	local reloadCue = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.reloadCue) or nil
+	local ahStatus = "green"
+	if marketState and marketState.active then
+		ahStatus = "blue"
+		shortSync = "Scanning"
+	elseif ui._statusNoScanYet then
+		ahStatus = "orange"
+	elseif refreshCtrl and type(refreshCtrl.state) == "table" and type(refreshCtrl.state.status) == "string" then
+		ahStatus = refreshCtrl.state.status
+	end
+	if staleForReload and not (marketState and marketState.active) then
+		ahStatus = "blue"
+		shortSync = "Fresh \194\183 Click"
+	end
+	local ahOpen, ahRawOpen, ahModern = isAHOpen()
+	return {
+		ahOpen = ahOpen,
+		ahRawOpen = ahRawOpen,
+		ahModern = ahModern,
+		ahScanning = (marketState and marketState.active == true) or false,
+		ahStatus = ahStatus,
+		ahText = shortSync,
+		ahFullText = rawSync,
+		staleForReload = staleForReload,
+		snapAgeMin = snapAgeMin,
+		reloadCue = reloadCue,
+		cartQR = cartQR,
+	}
+end
+
 function MinimizedBar.CollectTelemetry(appRef)
 	local app = appRef or state.app or ns.app
 	local econInfo = (type(ns.CurrentEconomyInfo) == "function") and ns.CurrentEconomyInfo() or nil
@@ -470,36 +532,7 @@ function MinimizedBar.CollectTelemetry(appRef)
 		taskCount = safeNum(ui.topTaskListBtn._badgeCount, 0) or 0
 	end
 
-	local marketState = (ns.MarketScan and type(ns.MarketScan.GetState) == "function")
-		and ns.MarketScan.GetState() or {}
-	local cartQR = (ns.MarketScan and type(ns.MarketScan.GetQuickRefreshState) == "function")
-		and ns.MarketScan.GetQuickRefreshState("cart") or nil
-	local rawSync = (type(ui._statusSyncStr) == "string" and ui._statusSyncStr ~= "") and ui._statusSyncStr or "AH Ready"
-	local shortSync = rawSync
-	if shortSync == "No AH Scan Yet" then
-		shortSync = "AH --"
-	elseif #shortSync > 12 then
-		shortSync = shortSync:sub(1, 12)
-	end
-	local refreshCtrl = (ui.winChrome and ui.winChrome.ahRefresh) or ui.ahRefresh
-	local staleForReload = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.staleForReload == true) or false
-	local snapAgeMin = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.snapAgeMin) or nil
-	local reloadCue = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.reloadCue) or nil
-	local ahStatus = "green"
-	if marketState and marketState.active then
-		ahStatus = "blue"
-		shortSync = "Scanning"
-	elseif ui._statusNoScanYet then
-		ahStatus = "orange"
-	elseif refreshCtrl and type(refreshCtrl.state) == "table" and type(refreshCtrl.state.status) == "string" then
-		ahStatus = refreshCtrl.state.status
-	end
-	if staleForReload and not (marketState and marketState.active) then
-		ahStatus = "blue"
-		shortSync = "Fresh \194\183 Click"
-	end
-
-	local ahOpen, ahRawOpen, ahModern = isAHOpen()
+	local ah = MinimizedBar.CollectAHStatus(app)
 
 	return {
 		wealthTotal = wealthTotal,
@@ -515,17 +548,17 @@ function MinimizedBar.CollectTelemetry(appRef)
 		cartSpend = cartSpend,
 		cartRefreshCount = cartRefreshCount,
 		taskCount = taskCount,
-		ahOpen = ahOpen,
-		ahRawOpen = ahRawOpen,
-		ahModern = ahModern,
-		ahScanning = (marketState and marketState.active == true) or false,
-		ahStatus = ahStatus,
-		ahText = shortSync,
-		ahFullText = rawSync,
-		staleForReload = staleForReload,
-		snapAgeMin = snapAgeMin,
-		reloadCue = reloadCue,
-		cartQR = cartQR,
+		ahOpen = ah.ahOpen,
+		ahRawOpen = ah.ahRawOpen,
+		ahModern = ah.ahModern,
+		ahScanning = ah.ahScanning,
+		ahStatus = ah.ahStatus,
+		ahText = ah.ahText,
+		ahFullText = ah.ahFullText,
+		staleForReload = ah.staleForReload,
+		snapAgeMin = ah.snapAgeMin,
+		reloadCue = ah.reloadCue,
+		cartQR = ah.cartQR,
 	}
 end
 
@@ -1983,6 +2016,24 @@ local function paintUnitMedallion(crest, pal, custom, isLight)
 	end
 end
 
+local function liftReloadStop(base, hovered, isLight)
+	if not hovered then return base end
+	if isLight then
+		return {
+			max(0, (base[1] or 0) - 0.05),
+			max(0, (base[2] or 0) - 0.04),
+			min(1, (base[3] or 1)),
+			min(1, (base[4] or 0.96) + 0.04),
+		}
+	end
+	return {
+		min(1, (base[1] or 0) + 0.04),
+		min(1, (base[2] or 0) + 0.05),
+		min(1, (base[3] or 0) + 0.06),
+		min(1, (base[4] or 0.94) + 0.04),
+	}
+end
+
 local function paintAHBoxReload(ahBox, refBtn, pal, isLight, wellFill, wellStroke)
 	local d = state.lastTelemetry
 	local staleReady = (d and d.staleForReload == true and not d.ahScanning) and true or false
@@ -1991,12 +2042,10 @@ local function paintAHBoxReload(ahBox, refBtn, pal, isLight, wellFill, wellStrok
 	paintPlate(ahBox.plate, wellFill, boxStroke)
 	if ahBox.reloadGrad then
 		if staleReady then
-			local lCol = isLight
-				and (hov and { 0.00, 0.44, 0.94, 0.30 } or { 0.00, 0.44, 0.94, 0.20 })
-				or (hov and { 0.08, 0.44, 0.88, 0.74 } or { 0.04, 0.36, 0.78, 0.56 })
-			local rCol = isLight
-				and (hov and { 0.06, 0.56, 1.00, 0.46 } or { 0.06, 0.56, 1.00, 0.34 })
-				or (hov and { 0.22, 0.68, 1.00, 0.90 } or { 0.14, 0.58, 1.00, 0.76 })
+			local baseL = pal.reloadPlateLeft or (isLight and { 0.855, 0.922, 0.996, 0.96 } or { 0.09, 0.24, 0.44, 0.94 })
+			local baseR = pal.reloadPlateRight or (isLight and { 0.765, 0.875, 0.996, 0.96 } or { 0.14, 0.38, 0.68, 0.94 })
+			local lCol = liftReloadStop(baseL, hov, isLight)
+			local rCol = liftReloadStop(baseR, hov, isLight)
 			local T = getTheme()
 			if not (T and T.SetGradientFill and pcall(T.SetGradientFill, ahBox.reloadGrad, "HORIZONTAL", lCol, rCol))
 				and ahBox.reloadGrad.SetColorTexture then
@@ -2008,7 +2057,7 @@ local function paintAHBoxReload(ahBox, refBtn, pal, isLight, wellFill, wellStrok
 		end
 	end
 	if staleReady then
-		setColor(ahBox.fs, isLight and { 0.00, 0.30, 0.76, 1 } or { 0.96, 0.98, 1.0, 1 })
+		setColor(ahBox.fs, pal.reloadPlateText or (isLight and { 0.00, 0.22, 0.56, 1 } or { 0.96, 0.98, 1.0, 1 }))
 	else
 		setColor(ahBox.fs, pal.text)
 	end
@@ -2017,6 +2066,73 @@ local function paintAHBoxReload(ahBox, refBtn, pal, isLight, wellFill, wellStrok
 		refBtn._hovered and ((staleReady and blueAcc) or pal.accentGreen or wellStroke) or (staleReady and blueAcc or pal.border or wellStroke))
 	local refIdle = staleReady and blueAcc or (isLight and pal.text or (pal.textSecondary or pal.text))
 	setVertCol(refBtn.icon, refBtn._hovered and ((staleReady and blueAcc) or pal.accentGreen or pal.text) or refIdle, 1)
+end
+
+local function paintDrawerQRBtn(dr, pal, custom, wellFill, wellStroke, cartSkinTex)
+	if not (dr and dr.quickRefreshCartBtn) then return end
+	local qr = dr.quickRefreshCartBtn
+	local d = state.lastTelemetry
+	local qrDim = d and (not d.ahOpen) and not (d.cartQR and d.cartQR.active)
+	qr._qrDim = (qrDim == true)
+	local qrFill = qrDim and wellFill
+		or (qr._hovered and (pal.cardHover or pal.pillBuyBg or wellFill) or (pal.pillBuyBg or wellFill))
+	local qrStroke = qrDim and (pal.border or wellStroke)
+		or (pal.pillBuyBorder or pal.accentGreen or wellStroke)
+	paintPlate(qr.plate, qrFill, qrStroke)
+	local qrIconAlpha = qrDim and 0.65 or 1.0
+	if cartSkinTex then
+		qr.icon:SetSize(18, 18)
+		qr.icon:SetTexture(cartSkinTex)
+		setVertCol(qr.icon, { 1, 1, 1, 1 }, qrIconAlpha)
+	else
+		qr.icon:SetSize(14, 14)
+		if qr._iconPath then qr.icon:SetTexture(qr._iconPath) end
+		setVertCol(qr.icon, pal.accentGreen or pal.text, qrIconAlpha)
+	end
+	if qr.icon and qr.icon.SetDesaturated then
+		qr.icon:SetDesaturated(qrDim == true)
+	end
+	setVertCol(qr.refIcon, pal.accentGreen or pal.text, qrIconAlpha)
+	if qr.refIcon and qr.refIcon.SetDesaturated then
+		qr.refIcon:SetDesaturated(qrDim == true)
+	end
+	setColor(qr.fs, qrDim and pal.textMuted or pal.text, 1.0)
+	setColor(qr.metaFs, qrDim and pal.textMuted or (pal.textSecondary or pal.text), 1.0)
+end
+
+local function computeAHChromeSig(d, style)
+	if type(d) ~= "table" then return "" end
+	local qrAct = (d.cartQR and d.cartQR.active == true) and "1" or "0"
+	return table.concat({
+		tostring(style or ""),
+		(d.staleForReload == true) and "1" or "0",
+		(d.ahScanning == true) and "1" or "0",
+		(d.ahOpen == true) and "1" or "0",
+		qrAct,
+		(state.drawerOpen == true) and "1" or "0",
+	}, "|")
+end
+
+local function applyTelemetryChrome(d, style)
+	if not state.built then return end
+	local pal = getPalette()
+	local custom = isCustomSkin()
+	local isLight = (pal.mode == "light")
+	local wellFill = custom and (pal.cardAltBg or pal.winBg) or (isLight and { 1, 1, 1, 0.92 } or { 0.14, 0.14, 0.16, 0.94 })
+	local wellStroke = custom and (pal.frameBorder or pal.borderStrong) or (pal.borderStrong or pal.border)
+	if style == "strip" and state.strip then
+		paintAHBoxReload(state.strip.ahBox, state.strip.refreshBtn, pal, isLight, wellFill, wellStroke)
+	elseif style == "pill" and state.pill then
+		paintAHBoxReload(state.pill.ahBox, state.pill.refreshBtn, pal, isLight, wellFill, wellStroke)
+		if state.drawer and state.drawerOpen then
+			local T = getTheme()
+			local activeSkin = (T and type(T.GetSkin) == "function") and T.GetSkin() or "standard"
+			local cartSkinTex = (custom and T and type(T.GetSkinAsset) == "function")
+				and T.GetSkinAsset(activeSkin, "cart_medallion") or nil
+			paintDrawerQRBtn(state.drawer, pal, custom, wellFill, wellStroke, cartSkinTex)
+		end
+	end
+	state.lastAHChromeSig = computeAHChromeSig(d, style)
 end
 
 function MinimizedBar.ApplyTheme()
@@ -2034,6 +2150,10 @@ function MinimizedBar.ApplyTheme()
 	local skinSig = tostring(activeSkin) .. ":" .. tostring(pal.mode or "dark")
 	local skinChanged = (state.lastThemeSig ~= skinSig)
 	state.lastThemeSig = skinSig
+	state.lastAppliedStyle = style
+	if state.lastTelemetry then
+		state.lastAHChromeSig = computeAHChromeSig(state.lastTelemetry, style)
+	end
 	local cartSkinTex = (custom and T and type(T.GetSkinAsset) == "function")
 		and T.GetSkinAsset(activeSkin, "cart_medallion") or nil
 
@@ -2205,40 +2325,87 @@ function MinimizedBar.ApplyTheme()
 			end
 		end
 
-		local qr = dr.quickRefreshCartBtn
-		local d = state.lastTelemetry
-		local qrDim = d and (not d.ahOpen) and not (d.cartQR and d.cartQR.active)
-		qr._qrDim = (qrDim == true)
-		local qrFill = qrDim and wellFill
-			or (qr._hovered and (pal.cardHover or pal.pillBuyBg or wellFill) or (pal.pillBuyBg or wellFill))
-		local qrStroke = qrDim and (pal.border or wellStroke)
-			or (pal.pillBuyBorder or pal.accentGreen or wellStroke)
-		paintPlate(qr.plate, qrFill, qrStroke)
-		local qrIconAlpha = qrDim and 0.65 or 1.0
-		if cartSkinTex then
-			qr.icon:SetSize(18, 18)
-			qr.icon:SetTexture(cartSkinTex)
-			setVertCol(qr.icon, { 1, 1, 1, 1 }, qrIconAlpha)
-		else
-			qr.icon:SetSize(14, 14)
-			if qr._iconPath then qr.icon:SetTexture(qr._iconPath) end
-			setVertCol(qr.icon, pal.accentGreen or pal.text, qrIconAlpha)
-		end
-		if qr.icon and qr.icon.SetDesaturated then
-			qr.icon:SetDesaturated(qrDim == true)
-		end
-		setVertCol(qr.refIcon, pal.accentGreen or pal.text, qrIconAlpha)
-		if qr.refIcon and qr.refIcon.SetDesaturated then
-			qr.refIcon:SetDesaturated(qrDim == true)
-		end
-		setColor(qr.fs, qrDim and pal.textMuted or pal.text, 1.0)
-		setColor(qr.metaFs, qrDim and pal.textMuted or (pal.textSecondary or pal.text), 1.0)
+		paintDrawerQRBtn(dr, pal, custom, wellFill, wellStroke, cartSkinTex)
 	end
 end
 
 ---------------------------------------------------------------------------------------------------
--- Live Data Refresh
+-- Live Data Refresh (Split AH Telemetry & Targeted Chrome Sync)
 ---------------------------------------------------------------------------------------------------
+local function paintAHLabels(d, pal, style)
+	local dotCol = (d.ahStatus == "blue" and (pal.accentBlue or { 0, 0.57, 1, 1 }))
+		or (d.ahStatus == "red" and (pal.accentRed or { 1, 0.38, 0.4, 1 }))
+		or (d.ahStatus == "orange" and (pal.accentOrange or { 1, 0.57, 0.19, 1 }))
+		or (pal.accentGreen or { 0.19, 0.82, 0.35, 1 })
+	local s = state.strip
+	if s and style == "strip" then
+		setVertCol(s.ahBox.dot, dotCol, 1)
+		s.ahBox.fs:SetText(d.ahText)
+	end
+	local p = state.pill
+	if p and style == "pill" then
+		setVertCol(p.ahBox.dot, dotCol, 1)
+		p.ahBox.fs:SetText(d.ahText)
+	end
+	local dr = state.drawer
+	if dr and style == "pill" and state.drawerOpen then
+		local qr = dr.quickRefreshCartBtn
+		local qn = d.cartRefreshCount or 0
+		if d.cartQR and d.cartQR.active then
+			qr.fs:SetText(format("Scanning %d/%d... (cancel)", d.cartQR.done or 0, d.cartQR.total or qn))
+			qr.metaFs:SetText("Live AH Scan")
+		else
+			qr.fs:SetText("Quick Refresh Shopping List")
+			qr.metaFs:SetText(format("%d %s \194\183 %s", qn, qn == 1 and "item" or "items", d.ahText))
+		end
+		if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(qr) then
+			showDrawerCartQRTooltip(qr)
+		end
+	end
+end
+
+local function syncThemeAfterRefresh(d, pal, style)
+	local T = getTheme()
+	local activeSkin = (T and type(T.GetSkin) == "function") and T.GetSkin() or "standard"
+	local skinSig = tostring(activeSkin) .. ":" .. tostring(pal.mode or "dark")
+	if state.lastThemeSig ~= skinSig or state.lastAppliedStyle ~= style then
+		MinimizedBar.ApplyTheme()
+	else
+		local ahSig = computeAHChromeSig(d, style)
+		if state.lastAHChromeSig ~= ahSig then
+			applyTelemetryChrome(d, style)
+		end
+	end
+end
+
+function MinimizedBar.RefreshAHStatus()
+	if not state.built then return end
+	if state.root and state.root.IsShown and not state.root:IsShown() then
+		state.dirty = true
+		return
+	end
+	local pal = getPalette()
+	local style = MinimizedBar.GetStyle()
+	local ah = MinimizedBar.CollectAHStatus(state.app)
+	local d = state.lastTelemetry
+	if type(d) ~= "table" then
+		return MinimizedBar.Refresh()
+	end
+	d.ahOpen = ah.ahOpen
+	d.ahRawOpen = ah.ahRawOpen
+	d.ahModern = ah.ahModern
+	d.ahScanning = ah.ahScanning
+	d.ahStatus = ah.ahStatus
+	d.ahText = ah.ahText
+	d.ahFullText = ah.ahFullText
+	d.staleForReload = ah.staleForReload
+	d.snapAgeMin = ah.snapAgeMin
+	d.reloadCue = ah.reloadCue
+	d.cartQR = ah.cartQR
+	paintAHLabels(d, pal, style)
+	syncThemeAfterRefresh(d, pal, style)
+end
+
 function MinimizedBar.Refresh()
 	if not state.built then return end
 	if state.root and state.root.IsShown and not state.root:IsShown() then
@@ -2248,8 +2415,42 @@ function MinimizedBar.Refresh()
 	state.dirty = false
 	local pal = getPalette()
 	local style = MinimizedBar.GetStyle()
+
+	-- Throttle per-page AH scan bursts: while already scanning within 250ms of the last full refresh,
+	-- update AH status/progress labels only and skip portfolio analytics + full ApplyTheme().
+	local prev = state.lastTelemetry
+	local now = nowClock()
+	local elapsedSinceFull = now ~= nil and (now - (state.lastFullTelemetryAt or 0)) or nil
+	if type(prev) == "table" and not state.drawerOpen and state.lastAppliedStyle == style and elapsedSinceFull ~= nil
+		and elapsedSinceFull >= 0 and elapsedSinceFull < AH_SCAN_TELEMETRY_THROTTLE then
+		local prevBusy = (prev.ahScanning == true) or (prev.cartQR and prev.cartQR.active == true)
+		if prevBusy then
+			local ah = MinimizedBar.CollectAHStatus(state.app)
+			local curBusy = (ah.ahScanning == true) or (ah.cartQR and ah.cartQR.active == true)
+			if curBusy then
+				prev.ahOpen = ah.ahOpen
+				prev.ahRawOpen = ah.ahRawOpen
+				prev.ahModern = ah.ahModern
+				prev.ahScanning = ah.ahScanning
+				prev.ahStatus = ah.ahStatus
+				prev.ahText = ah.ahText
+				prev.ahFullText = ah.ahFullText
+				prev.staleForReload = ah.staleForReload
+				prev.snapAgeMin = ah.snapAgeMin
+				prev.reloadCue = ah.reloadCue
+				prev.cartQR = ah.cartQR
+				paintAHLabels(prev, pal, style)
+				syncThemeAfterRefresh(prev, pal, style)
+				return
+			end
+		end
+	end
+
 	local d = MinimizedBar.CollectTelemetry(state.app)
 	state.lastTelemetry = d
+	if now ~= nil then
+		state.lastFullTelemetryAt = now
+	end
 
 	local wealthStr = formatMoney(d.wealthTotal, false, "overview_today")
 	local gainStr = formatMoney(d.change24h, true, "overview_today")
@@ -2257,10 +2458,6 @@ function MinimizedBar.Refresh()
 	local pctStr = format("%+.1f%%", d.pct24h or 0)
 	local gainCol = (d.change24h >= 0) and (pal.accentGreen or { 0.19, 0.82, 0.35, 1 }) or (pal.accentRed or { 1, 0.38, 0.4, 1 })
 	local pnlCol = (d.sessionPnL >= 0) and (pal.accentGreen or { 0.19, 0.82, 0.35, 1 }) or (pal.accentRed or { 1, 0.38, 0.4, 1 })
-	local dotCol = (d.ahStatus == "blue" and (pal.accentBlue or { 0, 0.57, 1, 1 }))
-		or (d.ahStatus == "red" and (pal.accentRed or { 1, 0.38, 0.4, 1 }))
-		or (d.ahStatus == "orange" and (pal.accentOrange or { 1, 0.57, 0.19, 1 }))
-		or (pal.accentGreen or { 0.19, 0.82, 0.35, 1 })
 	local taskCount = d.taskCount or 0
 	local taskBadgeText = (taskCount > 99) and "99+" or tostring(taskCount)
 	local cartCount = d.cartCount or 0
@@ -2288,9 +2485,6 @@ function MinimizedBar.Refresh()
 		s.cartBtn.cntPill.fs:SetText(cartCountText)
 		s.cartBtn.cntPill:SetWidth((cartCount >= 100) and 22 or ((cartCount >= 10) and 20 or 18))
 		s.cartBtn.costFs:SetText("\194\183 " .. cartCostStr)
-
-		setVertCol(s.ahBox.dot, dotCol, 1)
-		s.ahBox.fs:SetText(d.ahText)
 	end
 
 	-- Pill updates
@@ -2302,8 +2496,6 @@ function MinimizedBar.Refresh()
 		setColor(p.pctFs, gainCol)
 		p.cartBtn.cntPill.fs:SetText(cartCountText)
 		p.cartBtn.cntPill:SetWidth((cartCount >= 100) and 22 or ((cartCount >= 10) and 20 or 18))
-		setVertCol(p.ahBox.dot, dotCol, 1)
-		p.ahBox.fs:SetText(d.ahText)
 		if taskCount > 0 then
 			p.toolsBtn.badge.fs:SetText(taskBadgeText)
 			p.toolsBtn.badge:SetSize((taskCount >= 100) and 22 or ((taskCount >= 10) and 19 or 15), 15)
@@ -2335,22 +2527,10 @@ function MinimizedBar.Refresh()
 		else
 			dr.taskBtn.badge:Hide()
 		end
-
-		local qr = dr.quickRefreshCartBtn
-		local qn = d.cartRefreshCount or 0
-		if d.cartQR and d.cartQR.active then
-			qr.fs:SetText(format("Scanning %d/%d... (cancel)", d.cartQR.done or 0, d.cartQR.total or qn))
-			qr.metaFs:SetText("Live AH Scan")
-		else
-			qr.fs:SetText("Quick Refresh Shopping List")
-			qr.metaFs:SetText(format("%d %s \194\183 %s", qn, qn == 1 and "item" or "items", d.ahText))
-		end
-		if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(qr) then
-			showDrawerCartQRTooltip(qr)
-		end
 	end
 
-	MinimizedBar.ApplyTheme()
+	paintAHLabels(d, pal, style)
+	syncThemeAfterRefresh(d, pal, style)
 end
 
 ---------------------------------------------------------------------------------------------------

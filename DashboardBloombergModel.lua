@@ -151,6 +151,12 @@ function H.resolveEconKey(override)
     if type(override) == "string" and override ~= "" and not H.isSecret(override) then
         return override
     end
+    if type(ns.ResolveEconKey) == "function" then
+        local ok, ek = pcall(ns.ResolveEconKey, override)
+        if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then
+            return ek
+        end
+    end
     if type(ns.DetectActiveEconomy) == "function" then
         local ok, ek = pcall(ns.DetectActiveEconomy)
         if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then

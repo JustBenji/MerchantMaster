@@ -622,14 +622,32 @@ local function discoverItem(tooltip, itemID, stackCount)
     return itemID, count or 1
 end
 
+local function cancelTooltipTween(tooltip)
+    if not tooltip or secret(tooltip) or secretTable(tooltip) then return end
+    local theme = (host and host.Theme) or (ns and ns.Theme)
+    if theme and type(theme.StopAnimation) == "function" then
+        local ok, stopped = pcall(theme.StopAnimation, tooltip)
+        if ok and stopped and tooltip.SetAlpha then
+            pcall(tooltip.SetAlpha, tooltip, 1)
+        end
+    end
+end
+
 local function onCleared(tooltip)
     seen[tooltip] = nil
+    cancelTooltipTween(tooltip)
+end
+
+local function onHide(tooltip)
+    seen[tooltip] = nil
+    cancelTooltipTween(tooltip)
 end
 
 local function installClearHook(tooltip)
     if clearHooked[tooltip] or not tooltip.HookScript then return end
-    local ok = pcall(tooltip.HookScript, tooltip, "OnTooltipCleared", onCleared)
-    if ok then clearHooked[tooltip] = true end
+    local okClear = pcall(tooltip.HookScript, tooltip, "OnTooltipCleared", onCleared)
+    local okHide = pcall(tooltip.HookScript, tooltip, "OnHide", onHide)
+    if okClear or okHide then clearHooked[tooltip] = true end
 end
 
 local prepared, pending, waiters, preparedOrder = {}, {}, {}, {}
@@ -944,12 +962,17 @@ end
 
 local function liftAndRevealTooltip(tooltip, isAsync)
     if not tooltip or secret(tooltip) or secretTable(tooltip) then return end
-    local theme = host and host.Theme
+    local theme = (host and host.Theme) or (ns and ns.Theme)
     if theme and type(theme.LiftTooltip) == "function" then
         pcall(theme.LiftTooltip, tooltip)
     end
     if isAsync and tooltip.SetAlpha then
-        if theme and type(theme.Animate) == "function" then
+        local disabled = false
+        if theme and type(theme.AnimationsDisabled) == "function" then
+            local ok, v = pcall(theme.AnimationsDisabled)
+            if ok and v == true then disabled = true end
+        end
+        if not disabled and theme and type(theme.Animate) == "function" then
             pcall(theme.Animate, tooltip, 0.09, function() return 0.88, 1.0 end, function(v)
                 if tooltip.SetAlpha then tooltip:SetAlpha(v) end
             end)

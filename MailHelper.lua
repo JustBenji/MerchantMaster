@@ -68,6 +68,29 @@ local function palHex(key, fb)
     return "|cff" .. hex
 end
 
+local function setGradientFill(tex, orientation, c1, c2)
+    if not tex then return false end
+    local T = ns.Theme
+    if T and type(T.SetGradientFill) == "function" then
+        local ok = pcall(T.SetGradientFill, tex, orientation or "VERTICAL", c1, c2)
+        if ok then return true end
+    end
+    if type(tex.SetColorTexture) == "function" and type(c1) == "table" then
+        tex:SetColorTexture(c1[1] or 1, c1[2] or 1, c1[3] or 1, c1[4] or 1)
+        return true
+    end
+    return false
+end
+
+local function paintTopAccent(tex, pal)
+    if not tex then return end
+    local p = pal or getPalette()
+    local ac = p.gold or p.accentGold or p.accentBlue or { 0.85, 0.68, 0.28, 0.85 }
+    local c1 = { ac[1], ac[2], ac[3], 0.72 }
+    local c2 = { ac[1], ac[2], ac[3], 0.48 }
+    setGradientFill(tex, "HORIZONTAL", c1, c2)
+end
+
 -- Combat-safe, zero-idle-OnUpdate micro-animation & tooltip helpers.
 -- Delegates to shared ns.Theme (FadeAlpha/StopFade/AttachTactileMicroUX/LiftTooltip),
 -- with minimal instant fallback for standalone MailHelper tests without UI_Theme.
@@ -285,6 +308,13 @@ local state = {
     pickerRefreshQueued = false,
     lastNumItems = nil,
     lastTotalItems = nil,
+    pendingInitialDock = false,
+    pickerHiddenManually = false,
+    openSerial = 0,
+    _internalPickerHide = false,
+    _internalPickerShow = false,
+    _mailEventsRegistered = false,
+    _regenWatchRegistered = false,
 }
 
 MH.ITEM_CATEGORIES = {
@@ -472,6 +502,8 @@ function MH.GetState()
         inboxQuickStripShown = (MH.inboxQuickStrip ~= nil and MH.inboxQuickStrip.IsShown and MH.inboxQuickStrip:IsShown()) == true,
         pendingConfirm = state.pendingConfirm and state.pendingConfirm.recipient or nil,
         bypassConfirmRecipient = state.bypassConfirmRecipient,
+        pendingInitialDock = state.pendingInitialDock == true,
+        pickerHiddenManually = state.pickerHiddenManually == true,
     }
 end
 
@@ -868,9 +900,120 @@ local function reconcileLastAttTake(numItems)
     end
 end
 
+local function safeShow(w)
+    if w and type(w.Show) == "function" then w:Show() end
+end
+
+local function safeHide(w)
+    if w and type(w.Hide) == "function" then w:Hide() end
+end
+
+local MAIL_OPEN_EVENTS = {
+    "MAIL_INBOX_UPDATE",
+    "BAG_UPDATE_DELAYED",
+    "MAIL_SEND_INFO_UPDATE",
+    "MAIL_FAILED",
+    "MAIL_SEND_SUCCESS",
+    "ADDON_ACTION_BLOCKED",
+}
+
+local function setMailOpenEventsRegistered(enabled)
+    local f = MH.frame
+    if not f then return end
+    if enabled then
+        if state._mailEventsRegistered then return end
+        state._mailEventsRegistered = true
+        if type(f.RegisterEvent) == "function" then
+            for _, ev in ipairs(MAIL_OPEN_EVENTS) do
+                pcall(f.RegisterEvent, f, ev)
+            end
+        end
+    else
+        if not state._mailEventsRegistered then return end
+        state._mailEventsRegistered = false
+        if type(f.UnregisterEvent) == "function" then
+            for _, ev in ipairs(MAIL_OPEN_EVENTS) do
+                pcall(f.UnregisterEvent, f, ev)
+            end
+        end
+    end
+end
+
+local function setRegenWatch(enabled)
+    local f = MH.frame
+    if not f then return end
+    if enabled then
+        if state._regenWatchRegistered then return end
+        state._regenWatchRegistered = true
+        if type(f.RegisterEvent) == "function" then
+            pcall(f.RegisterEvent, f, "PLAYER_REGEN_ENABLED")
+        end
+    else
+        if not state._regenWatchRegistered then return end
+        state._regenWatchRegistered = false
+        if type(f.UnregisterEvent) == "function" then
+            pcall(f.UnregisterEvent, f, "PLAYER_REGEN_ENABLED")
+        end
+    end
+end
+
+local function showPickerInternal(picker)
+    if not picker or type(picker.Show) ~= "function" then return end
+    local prev = state._internalPickerShow
+    state._internalPickerShow = true
+    picker:Show()
+    state._internalPickerShow = prev
+end
+
+local function hidePickerInternal(picker)
+    if not picker or type(picker.Hide) ~= "function" then return end
+    local prev = state._internalPickerHide
+    state._internalPickerHide = true
+    picker:Hide()
+    state._internalPickerHide = prev
+end
+
+local function hideAllMailPanels()
+    hidePickerInternal(MH.itemPickerPanel)
+    safeHide(MH.presetsPanel)
+    safeHide(MH.openMailBtn)
+    safeHide(MH.inboxQuickStrip)
+end
+
+local function computeMailDockState()
+    local mf = _G.MailFrame
+    local mailFrameVisible = (mf == nil) or (not mf.IsShown) or (mf:IsShown() == true)
+    local openMailShown = (_G.OpenMailFrame and _G.OpenMailFrame.IsShown and _G.OpenMailFrame:IsShown()) == true
+    local sendMailShown = (_G.SendMailFrame and _G.SendMailFrame.IsShown and _G.SendMailFrame:IsShown()) == true
+    local inboxShown = (_G.InboxFrame and _G.InboxFrame.IsShown and _G.InboxFrame:IsShown()) == true
+    local effectiveInboxShown = inboxShown
+        or (state.mailOpen and mailFrameVisible and _G.InboxFrame == nil and _G.SendMailFrame == nil)
+
+    local dockMode = "hidden"
+    if (not openMailShown) and mailFrameVisible then
+        if sendMailShown then
+            dockMode = "send"
+        elseif effectiveInboxShown then
+            dockMode = "inbox"
+        end
+    end
+    return dockMode, mf, mailFrameVisible, openMailShown, sendMailShown, effectiveInboxShown
+end
+
 local function isItemPickerShown()
     local picker = MH.itemPickerPanel
     return (picker ~= nil and (not picker.IsShown or picker:IsShown() == true))
+end
+
+local function canRecoverItemPicker()
+    if not state.mailOpen or not state.pendingInitialDock or state.pickerHiddenManually then
+        return false
+    end
+    local dockMode, mf = computeMailDockState()
+    if dockMode ~= "inbox" or not mf or not MH.itemPickerPanel then
+        return false
+    end
+    return true
 end
 
 local function syncItemPickerRowButtons()
@@ -962,6 +1105,7 @@ function MH.Stop(reason)
         if _G.C_Timer and type(_G.C_Timer.After) == "function" then
             _G.C_Timer.After(0.05, function()
                 if state.active or not state.mailOpen or state.settleSerial ~= settleTok then return end
+                if _G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown() then return end
                 if isItemPickerShown() and MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
                 if MH.RefreshPresetsUI then MH.RefreshPresetsUI({ skipItemPicker = true }) end
             end)
@@ -973,11 +1117,13 @@ function MH.Stop(reason)
             end)
             triggerFinalMailboxScan("settled")
         else
-            if state.mailOpen and isItemPickerShown() and MH.RefreshItemPickerUI then
-                MH.RefreshItemPickerUI()
-            end
-            if state.mailOpen and MH.RefreshPresetsUI then
-                MH.RefreshPresetsUI({ skipItemPicker = true })
+            if state.mailOpen and (not _G.MailFrame or not _G.MailFrame.IsShown or _G.MailFrame:IsShown()) then
+                if isItemPickerShown() and MH.RefreshItemPickerUI then
+                    MH.RefreshItemPickerUI()
+                end
+                if MH.RefreshPresetsUI then
+                    MH.RefreshPresetsUI({ skipItemPicker = true })
+                end
             end
             if ns.app and type(ns.app.flushDeferredMailBagResync) == "function" then
                 pcall(ns.app.flushDeferredMailBagResync)
@@ -2101,7 +2247,8 @@ local function makeBaronCrimsonButton(parent, label, w, h, fontSize, onClick, op
         cushion:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
         cushion:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -1, -1)
         cushion:SetHeight(math.max(6, math.floor(bh * 0.45)))
-        cushion:SetColorTexture(1.0, 1.0, 1.0, opts.subtle and 0.05 or 0.09)
+        local cushA = opts.subtle and 0.05 or 0.09
+        setGradientFill(cushion, "VERTICAL", { 1.0, 1.0, 1.0, cushA }, { 1.0, 1.0, 1.0, 0.0 })
         btn._cushionTex = cushion
 
         local rawSetText = btn.SetText
@@ -2159,7 +2306,8 @@ local function makeBaronCrimsonButton(parent, label, w, h, fontSize, onClick, op
     cushion:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
     cushion:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -1, -1)
     cushion:SetHeight(math.max(6, math.floor(bh * 0.45)))
-    cushion:SetColorTexture(1.0, 1.0, 1.0, opts.subtle and 0.06 or 0.10)
+    local cushA = opts.subtle and 0.06 or 0.10
+    setGradientFill(cushion, "VERTICAL", { 1.0, 1.0, 1.0, cushA }, { 1.0, 1.0, 1.0, 0.0 })
     btn._cushionTex = cushion
 
     local bc = opts.borderCol or p.borderStrong or { 1.0, 1.0, 1.0, 0.22 }
@@ -2318,6 +2466,12 @@ end
 local function resolveEconKey(econKey)
     if not hasSecret(econKey) and type(econKey) == "string" and econKey ~= "" then
         return econKey
+    end
+    if type(ns.ResolveEconKey) == "function" then
+        local ok, key = pcall(ns.ResolveEconKey, econKey)
+        if ok and not hasSecret(key) and type(key) == "string" and key ~= "" then
+            return key
+        end
     end
     if type(ns.CurrentEconomyInfo) == "function" then
         local ok, info = pcall(ns.CurrentEconomyInfo)
@@ -2697,6 +2851,15 @@ end
 
 local function hookBlizzardMailVisibility()
     local function onVisChange()
+        if _G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown() then
+            if isItemPickerShown()
+                or (MH.presetsPanel and MH.presetsPanel.IsShown and MH.presetsPanel:IsShown())
+                or (MH.openMailBtn and MH.openMailBtn.IsShown and MH.openMailBtn:IsShown())
+                or (MH.inboxQuickStrip and MH.inboxQuickStrip.IsShown and MH.inboxQuickStrip:IsShown()) then
+                hideAllMailPanels()
+            end
+            return
+        end
         MH.RefreshPresetsUI()
         if MH.UpdateOpenMailButton then MH.UpdateOpenMailButton() end
     end
@@ -2707,12 +2870,48 @@ local function hookBlizzardMailVisibility()
         frame:HookScript("OnShow", onVisChange)
         frame:HookScript("OnHide", onVisChange)
     end
+    local mf = _G.MailFrame
+    if mf and not mf._mmMailFrameVisHooked and type(mf.HookScript) == "function" then
+        mf._mmMailFrameVisHooked = true
+        mf:HookScript("OnShow", function()
+            state.mailOpen = true
+            state.pickerHiddenManually = false
+            setMailOpenEventsRegistered(true)
+            onVisChange()
+        end)
+        mf:HookScript("OnHide", function()
+            state.mailOpen = false
+            state.pendingInitialDock = false
+            state.pickerHiddenManually = false
+            state.refreshPending = false
+            state.pickerRefreshQueued = false
+            state.lastInboxHeaderSig = nil
+            state.settleSerial = (state.settleSerial or 0) + 1
+            state.openSerial = (state.openSerial or 0) + 1
+            clearUnsavedConfirm()
+            if state.active then
+                MH.Stop("mail_closed")
+            end
+            hideAllMailPanels()
+            setMailOpenEventsRegistered(false)
+            if not state.pendingMount then
+                setRegenWatch(false)
+            else
+                state.pendingMount = false
+                setRegenWatch(false)
+            end
+        end)
+    end
     hookShowHide(_G.SendMailFrame)
     hookShowHide(_G.InboxFrame)
     hookShowHide(_G.OpenMailFrame)
-    if type(_G.OpenMail_Update) == "function" and type(_G.hooksecurefunc) == "function" and not MH._openMailUpdateHooked then
-        MH._openMailUpdateHooked = true
+    if type(_G.OpenMail_Update) == "function" and type(_G.hooksecurefunc) == "function" and MH._openMailUpdateHookedFn ~= _G.OpenMail_Update then
         pcall(_G.hooksecurefunc, "OpenMail_Update", onVisChange)
+        MH._openMailUpdateHookedFn = _G.OpenMail_Update
+    end
+    if type(_G.MailFrameTab_OnClick) == "function" and type(_G.hooksecurefunc) == "function" and MH._mailFrameTabHookedFn ~= _G.MailFrameTab_OnClick then
+        pcall(_G.hooksecurefunc, "MailFrameTab_OnClick", onVisChange)
+        MH._mailFrameTabHookedFn = _G.MailFrameTab_OnClick
     end
 
     local nameBox = _G.SendMailNameEditBox
@@ -2720,7 +2919,10 @@ local function hookBlizzardMailVisibility()
         nameBox._mmPresetsTextHooked = true
         nameBox:HookScript("OnTextChanged", function()
             clearUnsavedConfirm()
-            MH.RefreshPresetsUI()
+            if _G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown() then
+                return
+            end
+            MH.RefreshPresetsUI({ skipItemPicker = true })
         end)
     end
 
@@ -2728,7 +2930,7 @@ local function hookBlizzardMailVisibility()
         local tabBtn = _G[tabName]
         if tabBtn and not tabBtn._mmPresetsTabHooked and type(tabBtn.HookScript) == "function" then
             tabBtn._mmPresetsTabHooked = true
-            tabBtn:HookScript("OnClick", function() MH.RefreshPresetsUI() end)
+            tabBtn:HookScript("OnClick", onVisChange)
         end
     end
 end
@@ -2819,14 +3021,6 @@ local function openMailSettingsTab()
     elseif ns.UIConsole and type(ns.UIConsole.Show) == "function" then
         ns.UIConsole.Show("console_mail")
     end
-end
-
-local function safeShow(w)
-    if w and type(w.Show) == "function" then w:Show() end
-end
-
-local function safeHide(w)
-    if w and type(w.Hide) == "function" then w:Hide() end
 end
 
 local function paintSurfaceFallback(surf)
@@ -2927,11 +3121,7 @@ local function createPresetsPanel(mf)
     topAccent:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -1)
     topAccent:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -1)
     topAccent:SetHeight(2)
-    do
-        local p = getPalette()
-        local ac = p.gold or p.accentGold or p.accentBlue or { 0.85, 0.68, 0.28, 0.85 }
-        topAccent:SetColorTexture(ac[1], ac[2], ac[3], 0.72)
-    end
+    paintTopAccent(topAccent, getPalette())
     panel._topAccent = topAccent
 
     local titleFs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -3127,7 +3317,7 @@ local function createPresetsPanel(mf)
 
     local prevBtn = makeBarButton(panel, "<", 26, 20, "secondary", function()
         state.presetPage = math.max(1, (state.presetPage or 1) - 1)
-        MH.RefreshPresetsUI()
+        MH.RefreshPresetsUI({ skipItemPicker = true })
     end)
     prevBtn:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 8, 8)
     prevBtn:Hide()
@@ -3135,7 +3325,7 @@ local function createPresetsPanel(mf)
 
     local nextBtn = makeBarButton(panel, ">", 26, 20, "secondary", function()
         state.presetPage = (state.presetPage or 1) + 1
-        MH.RefreshPresetsUI()
+        MH.RefreshPresetsUI({ skipItemPicker = true })
     end)
     nextBtn:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -8, 8)
     nextBtn:Hide()
@@ -3183,17 +3373,14 @@ local function createPresetsPanel(mf)
             elseif (delta or 0) < 0 then
                 state.presetPage = (state.presetPage or 1) + 1
             end
-            MH.RefreshPresetsUI()
+            MH.RefreshPresetsUI({ skipItemPicker = true })
         end)
     end
 
     local function paintPanel()
         paintSurfaceFallback(panel._bgSurf)
         local p = getPalette()
-        local ac = p.gold or p.accentGold or p.accentBlue or { 0.85, 0.68, 0.28, 0.85 }
-        if topAccent and topAccent.SetColorTexture then
-            topAccent:SetColorTexture(ac[1], ac[2], ac[3], 0.72)
-        end
+        paintTopAccent(topAccent, p)
         if titleFs.SetTextColor and p.text then
             titleFs:SetTextColor(p.text[1], p.text[2], p.text[3], p.text[4] or 1)
         end
@@ -3217,7 +3404,9 @@ local function createPresetsPanel(mf)
                 b.hov:SetColorTexture(hovCol[1], hovCol[2], hovCol[3], hovCol[4])
             end
         end
-        MH.RefreshPresetsUI()
+        if state.mailOpen and (not panel.IsShown or panel:IsShown()) then
+            MH.RefreshPresetsUI({ skipItemPicker = true })
+        end
     end
     if theme and type(theme.RegisterWidget) == "function" then
         theme.RegisterWidget(panel, paintPanel)
@@ -3285,7 +3474,22 @@ local function createItemPickerPanel(mf)
     panel:SetWidth(MH.DOCK_PANEL_WIDTH)
     panel:SetHeight(128)
     panel:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
-    panel:Hide()
+    hidePickerInternal(panel)
+    if type(panel.HookScript) == "function" then
+        panel:HookScript("OnHide", function()
+            if not state._internalPickerHide and state.mailOpen then
+                local dockMode = computeMailDockState()
+                if dockMode == "inbox" then
+                    state.pickerHiddenManually = true
+                end
+            end
+        end)
+        panel:HookScript("OnShow", function()
+            if not state._internalPickerShow then
+                state.pickerHiddenManually = false
+            end
+        end)
+    end
 
     local theme = ns.Theme
     if theme and type(theme.NineApple) == "function" then
@@ -3297,11 +3501,7 @@ local function createItemPickerPanel(mf)
     topAccent:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -1)
     topAccent:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -1)
     topAccent:SetHeight(2)
-    do
-        local p = getPalette()
-        local ac = p.gold or p.accentGold or p.accentBlue or { 0.85, 0.68, 0.28, 0.85 }
-        topAccent:SetColorTexture(ac[1], ac[2], ac[3], 0.72)
-    end
+    paintTopAccent(topAccent, getPalette())
     panel._topAccent = topAccent
 
     local titleFs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -3594,10 +3794,7 @@ local function createItemPickerPanel(mf)
     local function paintPicker()
         paintSurfaceFallback(panel._bgSurf)
         local p = getPalette()
-        local ac = p.gold or p.accentGold or p.accentBlue or { 0.85, 0.68, 0.28, 0.85 }
-        if topAccent and topAccent.SetColorTexture then
-            topAccent:SetColorTexture(ac[1], ac[2], ac[3], 0.72)
-        end
+        paintTopAccent(topAccent, p)
         if titleFs.SetTextColor and p.text then
             titleFs:SetTextColor(p.text[1], p.text[2], p.text[3], p.text[4] or 1)
         end
@@ -3624,7 +3821,8 @@ local function createItemPickerPanel(mf)
     if theme and type(theme.RegisterWidget) == "function" then
         theme.RegisterWidget(panel, paintPicker)
     end
-    if theme and type(theme.OnCurrencyChanged) == "function" then
+    if not MH._currencyChangedHooked and theme and type(theme.OnCurrencyChanged) == "function" then
+        MH._currencyChangedHooked = true
         theme.OnCurrencyChanged(function()
             if state.mailOpen and MH.itemPickerPanel and MH.itemPickerPanel.IsShown and MH.itemPickerPanel:IsShown() then
                 MH.RefreshItemPickerUI()
@@ -3979,22 +4177,7 @@ function MH.RefreshPresetsUI(opts)
     local entries = MH.BuildPresetRecipientEntries()
     local disp = MH.GetDisplayOptions()
     local pal = getPalette()
-    local mf = _G.MailFrame
-    local mailFrameVisible = (mf == nil) or (not mf.IsShown) or (mf:IsShown() == true)
-    local openMailShown = (_G.OpenMailFrame and _G.OpenMailFrame.IsShown and _G.OpenMailFrame:IsShown()) == true
-    local sendMailShown = (_G.SendMailFrame and _G.SendMailFrame.IsShown and _G.SendMailFrame:IsShown()) == true
-    local inboxShown = (_G.InboxFrame and _G.InboxFrame.IsShown and _G.InboxFrame:IsShown()) == true
-    local effectiveInboxShown = inboxShown
-        or (state.mailOpen and mailFrameVisible and _G.InboxFrame == nil and _G.SendMailFrame == nil)
-
-    local dockMode = "hidden"
-    if (not openMailShown) and mailFrameVisible then
-        if sendMailShown then
-            dockMode = "send"
-        elseif effectiveInboxShown then
-            dockMode = "inbox"
-        end
-    end
+    local dockMode, mf, mailFrameVisible, openMailShown = computeMailDockState()
 
     local rawRecipient = (_G.SendMailNameEditBox and _G.SendMailNameEditBox.GetText and _G.SendMailNameEditBox:GetText()) or ""
     local curTrim = trimOuter(rawRecipient)
@@ -4243,12 +4426,28 @@ function MH.RefreshPresetsUI(opts)
     -- 2. Dock Mail Items (Inbox tab) and Mail Recipients cleanly at TOPRIGHT of MailFrame
     local picker = MH.itemPickerPanel
     if dockMode == "inbox" and picker and mf then
-        if picker.ClearAllPoints then picker:ClearAllPoints() end
-        picker:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
-        picker:Show()
-        if not skipItemPicker and MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
+        if skipItemPicker then
+            -- Settle and background preset refreshes must never pop a hidden picker back out.
+            if isItemPickerShown() and not state.pickerHiddenManually then
+                if picker.ClearAllPoints then picker:ClearAllPoints() end
+                picker:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
+            elseif state.pickerHiddenManually then
+                hidePickerInternal(picker)
+            end
+        elseif not state.pickerHiddenManually then
+            if picker.ClearAllPoints then picker:ClearAllPoints() end
+            picker:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
+            showPickerInternal(picker)
+            state.pendingInitialDock = false
+            if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
+        else
+            hidePickerInternal(picker)
+        end
     elseif picker then
-        safeHide(picker)
+        hidePickerInternal(picker)
+    end
+    if mailFrameVisible and (dockMode == "send" or openMailShown) then
+        state.pendingInitialDock = false
     end
 
     if dockMode == "hidden" or not showPanel then
@@ -4312,36 +4511,57 @@ function MH.OnEvent(self, event, arg1, arg2)
     if hasSecret(event, arg1, arg2) then return end
     if event == "MAIL_SHOW" then
         state.mailOpen = true
+        state.pickerHiddenManually = false
+        state.pendingInitialDock = true
+        state.openSerial = (state.openSerial or 0) + 1
+        local openTok = state.openSerial
         state.lastInboxHeaderSig = nil
         if not state.active then
             state.statusText = "Ready"
             state.statusKind = "muted"
             state.statusIsAutoSummary = true
         end
+        setMailOpenEventsRegistered(true)
         local mounted = MH.MountOnMailFrame()
         if not mounted then
+            if state.pendingMount then
+                setRegenWatch(true)
+            end
             MH.UpdateUI()
+        elseif state.pendingInitialDock and _G.C_Timer and type(_G.C_Timer.After) == "function" then
+            _G.C_Timer.After(0, function()
+                if not state.mailOpen or state.openSerial ~= openTok or not state.pendingInitialDock then return end
+                if canRecoverItemPicker() then
+                    MH.RefreshPresetsUI()
+                end
+            end)
         end
     elseif event == "MAIL_CLOSED"
         or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
             and (arg1 == ((_G.Enum and _G.Enum.PlayerInteractionType and _G.Enum.PlayerInteractionType.MailInfo) or 17)
-                or (_G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown()))) then
+                or (arg1 == nil and _G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown()))) then
         state.mailOpen = false
+        state.pendingMount = false
+        state.pendingInitialDock = false
+        state.pickerHiddenManually = false
         state.refreshPending = false
         state.pickerRefreshQueued = false
         state.lastInboxHeaderSig = nil
         state.settleSerial = (state.settleSerial or 0) + 1
+        state.openSerial = (state.openSerial or 0) + 1
         clearUnsavedConfirm()
         if state.active then
             MH.Stop("mail_closed")
         end
-        if MH.itemPickerPanel and MH.itemPickerPanel.Hide then MH.itemPickerPanel:Hide() end
-        if MH.presetsPanel and MH.presetsPanel.Hide then MH.presetsPanel:Hide() end
-        if MH.openMailBtn and MH.openMailBtn.Hide then MH.openMailBtn:Hide() end
-        if MH.inboxQuickStrip and MH.inboxQuickStrip.Hide then MH.inboxQuickStrip:Hide() end
+        hideAllMailPanels()
+        setMailOpenEventsRegistered(false)
+        setRegenWatch(false)
     elseif event == "MAIL_SEND_INFO_UPDATE" or event == "MAIL_FAILED" or event == "MAIL_SEND_SUCCESS" then
         clearUnsavedConfirm()
-        MH.RefreshPresetsUI()
+        if not state.mailOpen and _G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown() then
+            return
+        end
+        MH.RefreshPresetsUI({ skipItemPicker = true })
     elseif event == "MAIL_INBOX_UPDATE" then
         if state.active and state.waitingServer then
             state.waitingServer = false
@@ -4362,6 +4582,10 @@ function MH.OnEvent(self, event, arg1, arg2)
                 end
             elseif state.mailOpen and not state.active then
                 if not isItemPickerShown() then
+                    if canRecoverItemPicker() then
+                        MH.RefreshPresetsUI()
+                        return
+                    end
                     state.lastInboxHeaderSig = nil
                     if MH.openMailBtn and MH.UpdateOpenMailButton then
                         MH.UpdateOpenMailButton()
@@ -4447,6 +4671,10 @@ function MH.OnEvent(self, event, arg1, arg2)
             end
         elseif state.mailOpen and not state.active then
             if not isItemPickerShown() then
+                if canRecoverItemPicker() then
+                    MH.RefreshPresetsUI()
+                    return
+                end
                 state.lastInboxHeaderSig = nil
                 if MH.openMailBtn and MH.UpdateOpenMailButton then
                     MH.UpdateOpenMailButton()
@@ -4486,7 +4714,11 @@ function MH.OnEvent(self, event, arg1, arg2)
     elseif event == "PLAYER_REGEN_ENABLED" then
         if state.pendingMount and state.mailOpen then
             state.pendingMount = false
+            setRegenWatch(false)
             MH.MountOnMailFrame()
+        else
+            state.pendingMount = false
+            setRegenWatch(false)
         end
     end
 end
@@ -4497,9 +4729,6 @@ if not MH.frame and type(_G.CreateFrame) == "function" then
     f:SetScript("OnEvent", MH.OnEvent)
     for _, ev in ipairs({
         "MAIL_SHOW", "MAIL_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
-        "MAIL_INBOX_UPDATE", "BAG_UPDATE_DELAYED",
-        "MAIL_SEND_INFO_UPDATE", "MAIL_FAILED", "MAIL_SEND_SUCCESS",
-        "ADDON_ACTION_BLOCKED", "PLAYER_REGEN_ENABLED",
     }) do
         pcall(f.RegisterEvent, f, ev)
     end

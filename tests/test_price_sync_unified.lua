@@ -409,6 +409,143 @@ for _, lr in ipairs(ledgerRows) do
 end
 check(foundSell and foundBuy, "Both seeded historical ledger rows verified untouched")
 
+-- Phase 7: Bounded MarketScan.PruneStaleData (item #12 retention + packed strings + ahLots tier cap + maxItems cap)
+do
+	local MS = assert(ns.MarketScan, "ns.MarketScan exists")
+	check(type(MS.PruneStaleData) == "function", "MarketScan.PruneStaleData is exposed")
+
+	local nowTs = baseNow + 40 * 86400
+	local oldTs = nowTs - 35 * 86400
+	local freshTs = nowTs - 2 * 3600
+	local oldDay = math.floor(oldTs / 86400)
+	local freshDay = math.floor(freshTs / 86400)
+	local oldLotTs = nowTs - 5 * 86400
+	local freshLotTs = nowTs - 1800
+
+	local staleID = 980001
+	local packedStaleID = 980002
+	local freshID = 980003
+	local mixedID = 980004
+	local bigLots = {}
+	for i = 1, 30 do
+		bigLots[i] = { price = 100 * i, qty = 2 }
+	end
+
+	local testDB = {
+		ahPrices = {
+			[ECON] = {
+				_scannedAt = freshTs,
+				[staleID] = { price = 500, lastPrice = 500, lastAt = oldTs, qty = 1, absent = false, at = oldTs },
+				[packedStaleID] = { price = 600, lastPrice = 600, lastAt = oldTs, qty = 2, absent = false, at = oldTs },
+				[freshID] = { price = 900, lastPrice = 900, lastAt = freshTs, qty = 5, absent = false, at = freshTs },
+			},
+		},
+		ahHistory = {
+			[ECON] = {
+				_prunedAt = freshTs,
+				[staleID] = { { t = oldTs, p = 500, q = 1 } },
+				[packedStaleID] = MS.PackHistoryRing({ { t = oldTs, p = 600, q = 2 } }),
+				[freshID] = MS.PackHistoryRing({ { t = freshTs, p = 900, q = 5 } }),
+				[mixedID] = MS.PackHistoryRing({ { t = oldTs, p = 100, q = 1 }, { t = freshTs, p = 200, q = 3 } }),
+			},
+		},
+		ahDaily = {
+			[ECON] = {
+				[staleID] = { { d = oldDay, minP = 500, maxP = 500, lastP = 500, lastQ = 1, maxQ = 1, at = oldTs } },
+				[packedStaleID] = MS.PackDailyBuckets({ { d = oldDay, minP = 600, maxP = 600, lastP = 600, lastQ = 2, maxQ = 2, at = oldTs } }),
+				[freshID] = MS.PackDailyBuckets({ { d = freshDay, minP = 900, maxP = 900, lastP = 900, lastQ = 5, maxQ = 5, at = freshTs } }),
+				[mixedID] = MS.PackDailyBuckets({
+					{ d = oldDay, minP = 100, maxP = 100, lastP = 100, lastQ = 1, maxQ = 1, at = oldTs },
+					{ d = freshDay, minP = 200, maxP = 200, lastP = 200, lastQ = 3, maxQ = 3, at = freshTs },
+				}),
+			},
+		},
+		ahSnapshots = {
+			[ECON] = {
+				[staleID] = { oldTs, 500, 1 },
+				[packedStaleID] = MS.PackSnapshots({ oldTs, 600, 2 }),
+				[freshID] = MS.PackSnapshots({ freshTs, 900, 5 }),
+				[mixedID] = MS.PackSnapshots({ oldTs, 100, 1, freshTs, 200, 3 }),
+			},
+		},
+		ahLots = {
+			[ECON] = {
+				[staleID] = { at = oldLotTs, lots = { { price = 500, qty = 1 } } },
+				[freshID] = { at = freshLotTs, lots = bigLots },
+			},
+		},
+		ahLotPrev = {
+			[ECON] = {
+				[staleID] = { t = oldTs, p = 500, q = 1 },
+				[freshID] = { t = freshTs, p = 900, q = 5 },
+			},
+		},
+	}
+
+	local removed, stats = MS.PruneStaleData({
+		db = testDB,
+		now = nowTs,
+		maxAgeDays = 30,
+		maxLotsDays = 3,
+		maxItems = 10000,
+		maxLotTiers = 20,
+		deferInvalidate = true,
+	})
+	check(removed >= 10, "PruneStaleData removes stale entries across all stores (removed=" .. tostring(removed) .. ")")
+	check(stats.prices == 2, "PruneStaleData pruned 2 stale ahPrices entries (got " .. tostring(stats.prices) .. ")")
+	check(stats.history == 2, "PruneStaleData pruned 2 stale ahHistory entries (got " .. tostring(stats.history) .. ")")
+	check(stats.daily == 2, "PruneStaleData pruned 2 stale ahDaily entries (got " .. tostring(stats.daily) .. ")")
+	check(stats.snapshots == 2, "PruneStaleData pruned 2 stale ahSnapshots entries (got " .. tostring(stats.snapshots) .. ")")
+	check(stats.lots == 1, "PruneStaleData pruned 1 stale ahLots entry (got " .. tostring(stats.lots) .. ")")
+	check(stats.lotPrev == 1, "PruneStaleData pruned 1 stale ahLotPrev entry (got " .. tostring(stats.lotPrev) .. ")")
+	check(stats.trimmedLotTiers == 10, "PruneStaleData trimmed 30 ahLots tiers down to 20 (trimmed=" .. tostring(stats.trimmedLotTiers) .. ")")
+
+	-- Metadata & fresh entries preserved; mixed packed entries compacted
+	check(testDB.ahPrices[ECON]._scannedAt == freshTs, "PruneStaleData preserves ahPrices._scannedAt metadata")
+	check(testDB.ahHistory[ECON]._prunedAt == freshTs, "PruneStaleData preserves ahHistory._prunedAt metadata")
+	check(testDB.ahPrices[ECON][staleID] == nil and testDB.ahPrices[ECON][packedStaleID] == nil, "Stale ahPrices keys deleted")
+	check(testDB.ahPrices[ECON][freshID] ~= nil, "Fresh ahPrices key preserved")
+	check(testDB.ahLots[ECON][staleID] == nil and #testDB.ahLots[ECON][freshID].lots == 20, "Expired ahLots deleted and fresh ahLots capped at 20 tiers")
+	local mixedHist = MS.ReadHistory(testDB.ahHistory[ECON][mixedID])
+	check(mixedHist and #mixedHist == 1 and mixedHist[1].t == freshTs, "Mixed packed ahHistory trimmed old points and kept fresh point")
+	local mixedDaily = MS.ReadDaily(testDB.ahDaily[ECON][mixedID])
+	check(mixedDaily and #mixedDaily == 1 and mixedDaily[1].d == freshDay, "Mixed packed ahDaily trimmed old day and kept fresh day")
+	local mixedSnap = MS.ReadSnapshots(testDB.ahSnapshots[ECON][mixedID])
+	check(mixedSnap and #mixedSnap == 3 and mixedSnap[1] == freshTs, "Mixed packed ahSnapshots trimmed old triplet and kept fresh triplet")
+	check(testDB._ahStalePrunedAt == nowTs, "PruneStaleData records _ahStalePrunedAt stamp")
+
+	-- Enforce maxItems cap (evicting oldest non-catalog items first and cascading across sibling tables)
+	local capDB = {
+		ahPrices = { [ECON] = {} },
+		ahHistory = { [ECON] = {} },
+		ahDaily = { [ECON] = {} },
+		ahSnapshots = { [ECON] = {} },
+		ahLots = { [ECON] = {} },
+	}
+	for i = 1, 10 do
+		local id = 990000 + i
+		local ts = nowTs - (100 - i) * 60
+		capDB.ahPrices[ECON][id] = { price = 100 + i, qty = 1, at = ts, lastAt = ts }
+		capDB.ahHistory[ECON][id] = { { t = ts, p = 100 + i, q = 1 } }
+		capDB.ahDaily[ECON][id] = { { d = freshDay, minP = 100, maxP = 100, lastP = 100, lastQ = 1, maxQ = 1, at = ts } }
+		capDB.ahSnapshots[ECON][id] = { ts, 100 + i, 1 }
+		capDB.ahLots[ECON][id] = { at = ts, lots = { { price = 100 + i, qty = 1 } } }
+	end
+	local capRemoved, capStats = MS.PruneStaleData({
+		db = capDB,
+		now = nowTs,
+		maxAgeDays = 30,
+		maxLotsDays = 3,
+		maxItems = 4,
+		deferInvalidate = true,
+	})
+	check(capStats.prices == 6 and capRemoved == 30,
+		"PruneStaleData maxItems=4 evicts 6 oldest items and cascades across all 5 tables (prices=" .. tostring(capStats.prices) .. ", total=" .. tostring(capRemoved) .. ")")
+	check(capDB.ahPrices[ECON][990001] == nil and capDB.ahPrices[ECON][990006] == nil, "Oldest 6 items evicted by maxItems cap")
+	check(capDB.ahPrices[ECON][990007] ~= nil and capDB.ahPrices[ECON][990010] ~= nil, "Newest 4 items retained under maxItems cap")
+	check(capDB.ahLots[ECON][990001] == nil and capDB.ahLots[ECON][990010] ~= nil, "ahLots cascaded eviction matches ahPrices")
+end
+
 -- Cleanup restored state
 app.panel:Hide()
 _G.time = origTime

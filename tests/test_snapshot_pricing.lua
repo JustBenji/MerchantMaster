@@ -3346,6 +3346,114 @@ end)()
 	ns.InvalidatePriceCache()
 end)()
 
+-- 35. Cycle 3 Regressions: #11 BuildReputationOverview cross-refresh memo,
+--     #12 multiDemandCache & macroItemSegCache LRU caps + ClearEquipmentPricingCaches,
+--     #20 canonical ns.ResolveEconKey helper.
+do
+	local econ = "Normal-Horde"
+
+	-- 35a. #20 ns.ResolveEconKey canonical resolution (string, auto, table forms, nil, secret)
+	check(type(ns.ResolveEconKey) == "function" and ns.Pricing.ResolveEconKey == ns.ResolveEconKey,
+		"35a (#20): ns.ResolveEconKey and ns.Pricing.ResolveEconKey are exported")
+	check(ns.ResolveEconKey("PvP-Alliance") == "PvP-Alliance",
+		"35a (#20): ResolveEconKey returns explicit economy string verbatim")
+	check(ns.ResolveEconKey({ effectiveKey = "HC-Horde" }) == "HC-Horde",
+		"35a (#20): ResolveEconKey reads .effectiveKey from table")
+	check(ns.ResolveEconKey({ econKey = "PvP-Horde" }) == "PvP-Horde",
+		"35a (#20): ResolveEconKey reads .econKey from context table")
+	check(ns.ResolveEconKey({ econInfo = { effectiveKey = "Normal-Alliance" } }) == "Normal-Alliance",
+		"35a (#20): ResolveEconKey reads .econInfo.effectiveKey from context table")
+	check(ns.ResolveEconKey({ selectedKey = "Normal-Horde" }) == "Normal-Horde",
+		"35a (#20): ResolveEconKey reads .selectedKey when not 'auto'")
+	local resolvedAuto = ns.ResolveEconKey("auto")
+	local resolvedNil = ns.ResolveEconKey(nil)
+	check(type(resolvedAuto) == "string" and resolvedAuto ~= "" and resolvedAuto ~= "auto" and resolvedAuto == resolvedNil,
+		"35a (#20): ResolveEconKey('auto') and ResolveEconKey(nil) resolve to active economy (" .. tostring(resolvedAuto) .. ")")
+
+	-- 35b. #12 multiDemandCache & macroItemSegCache LRU caps (<= 4096) + ClearEquipmentPricingCaches
+	ns.ClearEquipmentPricingCaches()
+	for id = 950001, 954300 do
+		ns.GetMultiSourceDemand(id, econ)
+	end
+	local st1 = ns.Pricing.GetPricingCacheStats()
+	check(st1.multiDemandCount <= 4096 and st1.multiDemandCount == st1.multiDemandCap,
+		"35b (#12): multiDemandCache is LRU-capped at 4096 after 4,300 distinct items (got " .. tostring(st1.multiDemandCount) .. ")")
+
+	for id = 960001, 964300 do
+		ns.Pricing.GetItemSegmentKey(id, 4, 1)
+	end
+	local st2 = ns.Pricing.GetPricingCacheStats()
+	check(st2.macroItemSegCount <= 4096 and st2.macroItemSegCount == st2.macroItemSegCap,
+		"35b (#12): macroItemSegCache is LRU-capped at 4096 after 4,300 distinct items (got " .. tostring(st2.macroItemSegCount) .. ")")
+
+	local eqCleared = ns.ClearEquipmentPricingCaches()
+	local st3 = ns.Pricing.GetPricingCacheStats()
+	check(eqCleared.clearedMultiDemand == 4096 and eqCleared.clearedMacroSeg == 4096
+		and st3.multiDemandCount == 0 and st3.macroItemSegCount == 0,
+		"35b (#12): ClearEquipmentPricingCaches empties both multiDemandCache and macroItemSegCache")
+
+	-- 35c. #11 BuildReputationOverview cross-refresh memo persists across EndEval(), clones unlocks, invalidates on epoch changes
+	ns.InvalidatePriceCache()
+	local repOpts = {
+		repState = { standing = 5, standingName = "Friendly", totalFromNeutral = 4000, playerFaction = "Horde", factionName = "Durotar Supply & Logistics" },
+		profMap = { alchemy = 300 },
+		profFilter = "all",
+		unlockFilter = "all",
+		rankFilter = 0,
+	}
+	local sBefore = ns.Pricing.GetPricingCacheStats()
+	local ov1 = ns.BuildReputationOverview(repOpts)
+	local sAfterCold = ns.Pricing.GetPricingCacheStats()
+	local t0 = os.clock()
+	local ov2 = ns.BuildReputationOverview(repOpts)
+	local hitMs = (os.clock() - t0) * 1000
+	local sAfterHit = ns.Pricing.GetPricingCacheStats()
+	check(sAfterCold.repOverviewMemoMisses == sBefore.repOverviewMemoMisses + 1
+		and sAfterHit.repOverviewMemoHits == sAfterCold.repOverviewMemoHits + 1
+		and sAfterHit.repOverviewMemoMisses == sAfterCold.repOverviewMemoMisses,
+		"35c (#11): BuildReputationOverview caches across EndEval() (1 miss then 1 warm hit)")
+	check(ov1 ~= nil and ov2 ~= nil and #(ov1.unlocks or {}) == #(ov2.unlocks or {}) and hitMs < 20,
+		string.format("35c (#11): BuildReputationOverview warm hit returns matching unlocks in %.3fms", hitMs))
+
+	-- Mutating ov2.unlocks in-place must not corrupt cached unlocks
+	local origLen = #(ov2.unlocks or {})
+	if origLen > 0 then
+		ov2.unlocks[origLen] = nil
+		local ov3 = ns.BuildReputationOverview(repOpts)
+		check(#(ov3.unlocks or {}) == origLen,
+			"35c (#11): BuildReputationOverview memo clones unlocks array against in-place caller mutation")
+	end
+
+	-- Changing repState invalidates / misses cleanly
+	local repOptsHonored = {
+		repState = { standing = 6, standingName = "Honored", totalFromNeutral = 10000, playerFaction = "Horde", factionName = "Durotar Supply & Logistics" },
+		profMap = { alchemy = 300 },
+		profFilter = "all",
+		unlockFilter = "all",
+		rankFilter = 0,
+	}
+	local sPreRep = ns.Pricing.GetPricingCacheStats()
+	local ovHon = ns.BuildReputationOverview(repOptsHonored)
+	local sPostRep = ns.Pricing.GetPricingCacheStats()
+	check(sPostRep.repOverviewMemoMisses == sPreRep.repOverviewMemoMisses + 1 and ovHon.currentTotalRep == 10000,
+		"35c (#11): BuildReputationOverview recomputes cleanly when repState changes")
+
+	-- Explicit epoch invalidations force recompute
+	ns.InvalidateReputationCache()
+	local _ = ns.BuildReputationOverview(repOpts)
+	local sPostRepInv = ns.Pricing.GetPricingCacheStats()
+	check(sPostRepInv.repOverviewMemoMisses == sPostRep.repOverviewMemoMisses + 1,
+		"35c (#11): InvalidateReputationCache invalidates BuildReputationOverview memo")
+
+	ns.InvalidateCraftDecisionCache()
+	local _ = ns.BuildReputationOverview(repOpts)
+	local sPostCraftInv = ns.Pricing.GetPricingCacheStats()
+	check(sPostCraftInv.repOverviewMemoMisses == sPostRepInv.repOverviewMemoMisses + 1,
+		"35c (#11): InvalidateCraftDecisionCache invalidates BuildReputationOverview memo")
+
+	ns.InvalidatePriceCache()
+end
+
 -- Restore globals/state
 _G.TSM_API = origTSM
 _G.Auctionator = origAuctionator

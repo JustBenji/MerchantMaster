@@ -277,6 +277,9 @@ Theme.PALETTES = {
 		dangerHover        = { 0.671, 0.114, 0.200, 0.98 },
 		dangerBorder       = { 0.878, 0.310, 0.373, 0.95 },
 		dangerInk          = { 1.000, 0.890, 0.906, 1.00 },
+		reloadPlateLeft    = { 0.090, 0.240, 0.440, 0.94 },
+		reloadPlateRight   = { 0.140, 0.380, 0.680, 0.94 },
+		reloadPlateText    = { 0.960, 0.980, 1.000, 1.00 },
 
 		-- Legacy Theme.COLORS compatibility
 		base        = { 0.110, 0.110, 0.118, 0.99 },
@@ -374,6 +377,9 @@ Theme.PALETTES = {
 		dangerHover        = { 0.780, 0.110, 0.150, 0.20 },
 		dangerBorder       = { 0.722, 0.078, 0.102, 0.68 },
 		dangerInk          = { 0.722, 0.078, 0.102, 1.00 },
+		reloadPlateLeft    = { 0.855, 0.922, 0.996, 0.96 },
+		reloadPlateRight   = { 0.765, 0.875, 0.996, 0.96 },
+		reloadPlateText    = { 0.000, 0.220, 0.560, 1.00 },
 
 		-- Legacy Theme.COLORS compatibility
 		base        = { 0.949, 0.949, 0.969, 0.99 },
@@ -472,6 +478,9 @@ local function buildSkinPalette(key, s)
 	p.pillVendorBorder = { 0.96, 0.70, 0.26, 0.95 }
 	p.pillOwnedBg      = { 0.10, 0.28, 0.18, 0.82 }
 	p.pillOwnedBorder  = { 0.37, 0.98, 0.68, 0.72 }
+	p.reloadPlateLeft  = s.reloadPlateLeft  or { 0.080, 0.220, 0.420, 0.96 }
+	p.reloadPlateRight = s.reloadPlateRight or { 0.130, 0.360, 0.660, 0.96 }
+	p.reloadPlateText  = s.reloadPlateText  or { 0.960, 0.980, 1.000, 1.00 }
 	return p
 end
 
@@ -588,6 +597,39 @@ function Theme.GetPriceDisplayMode()
 	return "compact"
 end
 
+local function hookWidgetOnShow(widget, fn)
+	if not widget or type(fn) ~= "function" then return false end
+	if type(widget.HookScript) == "function" then
+		local ok = pcall(widget.HookScript, widget, "OnShow", fn)
+		return ok == true
+	elseif type(widget.SetScript) == "function" then
+		local prev = (type(widget.GetScript) == "function") and widget:GetScript("OnShow") or nil
+		local ok = pcall(widget.SetScript, widget, "OnShow", function(...)
+			if prev then prev(...) end
+			fn(...)
+		end)
+		return ok == true
+	end
+	return false
+end
+
+local function isWidgetVisible(widget)
+	if type(widget) ~= "table" and type(widget) ~= "userdata" then return true end
+	if type(widget.IsVisible) == "function" then
+		local ok, vis = pcall(widget.IsVisible, widget)
+		if ok then return vis == true end
+	end
+	return true
+end
+
+local function setWidgetDirtySig(entry, sig)
+	entry.dirtyThemeSig = sig
+	local w = entry.widget
+	if type(w) == "table" then
+		w.dirtyThemeSig = sig
+	end
+end
+
 function Theme.RegisterWidget(widget, applyFn)
 	if not widget or type(applyFn) ~= "function" then return end
 	local entry = registeredByWidget[widget]
@@ -595,7 +637,18 @@ function Theme.RegisterWidget(widget, applyFn)
 		entry.apply = applyFn
 		return
 	end
-	entry = { widget = widget, apply = applyFn }
+	local canDefer = (type(widget) == "table" or type(widget) == "userdata")
+		and type(widget.IsVisible) == "function"
+		and (type(widget.HookScript) == "function" or type(widget.SetScript) == "function")
+	entry = { widget = widget, apply = applyFn, canDefer = canDefer, dirtyThemeSig = nil }
+	if canDefer then
+		entry.canDefer = hookWidgetOnShow(widget, function()
+			if entry.dirtyThemeSig and entry.apply then
+				setWidgetDirtySig(entry, nil)
+				pcall(entry.apply, Theme.GetMode(), Theme.GetActivePalette())
+			end
+		end)
+	end
 	registeredByWidget[widget] = entry
 	registeredWidgets[#registeredWidgets + 1] = entry
 end
@@ -622,11 +675,19 @@ local pendingRepaint = false
 local lastPaintedSig = currentSig()
 
 local function repaintAll(effMode, pal, silent)
-	lastPaintedSig = currentSig()
+	local sig = currentSig()
+	lastPaintedSig = sig
 	pendingRepaint = false
 	for _, entry in ipairs(registeredWidgets) do
 		if entry.apply then
-			pcall(entry.apply, effMode, pal)
+			if entry.canDefer and not isWidgetVisible(entry.widget) then
+				setWidgetDirtySig(entry, sig)
+			else
+				if entry.dirtyThemeSig then
+					setWidgetDirtySig(entry, nil)
+				end
+				pcall(entry.apply, effMode, pal)
+			end
 		end
 	end
 	if not silent then
@@ -2227,24 +2288,152 @@ function Theme.Nine(owner, anchor, texPath, c, out, layer, sub, opts)
 end
 
 -- Apply a true WoW linear gradient to a Texture:
---   orientation == "HORIZONTAL": c1 = LEFT, c2 = RIGHT
---   orientation == "VERTICAL":   c1 = TOP,  c2 = BOTTOM
+--   Table form:  Theme.SetGradientFill(tex, orientation, c1, c2 [, fallbackCol])
+--   Scalar form: Theme.SetGradientFill(tex, orientation, lr, lg, lb, la, rr, rg, rb, ra)
+--   orientation == "HORIZONTAL": first color = LEFT, second color = RIGHT
+--   orientation == "VERTICAL":   first color = TOP,  second color = BOTTOM
 -- WoW Texture:SetGradient("VERTICAL", minColor, maxColor) treats minColor as BOTTOM (y=0) and maxColor as TOP (y=1).
-function Theme.SetGradientFill(tex, orientation, c1, c2)
-	if not tex or not c1 or not c2 then return end
-	local dir = (orientation == "VERTICAL") and "VERTICAL" or "HORIZONTAL"
-	local minC = (dir == "VERTICAL") and c2 or c1
-	local maxC = (dir == "VERTICAL") and c1 or c2
-	local r1, g1, b1, a1 = minC[1] or 0, minC[2] or 0, minC[3] or 0, (minC[4] ~= nil) and minC[4] or 1
-	local r2, g2, b2, a2 = maxC[1] or 0, maxC[2] or 0, maxC[3] or 0, (maxC[4] ~= nil) and maxC[4] or 1
-	if tex.SetColorTexture then tex:SetColorTexture(1, 1, 1, 1) end
-	if tex.SetGradient and CreateColor then
-		tex:SetGradient(dir, CreateColor(r1, g1, b1, a1), CreateColor(r2, g2, b2, a2))
-	elseif tex.SetGradientAlpha then
-		tex:SetGradientAlpha(dir, r1, g1, b1, a1, r2, g2, b2, a2)
-	elseif tex.SetColorTexture then
-		tex:SetColorTexture((r1 + r2) * 0.5, (g1 + g2) * 0.5, (b1 + b2) * 0.5, (a1 + a2) * 0.5)
+local gradColA, gradColB, gradColFactory
+local function getGradientColors(r1, g1, b1, a1, r2, g2, b2, a2)
+	local cc = _G.CreateColor
+	if type(cc) ~= "function" then return nil, nil end
+	if gradColFactory == cc and gradColA and gradColB and gradColA.SetRGBA and gradColB.SetRGBA then
+		gradColA:SetRGBA(r1, g1, b1, a1)
+		gradColB:SetRGBA(r2, g2, b2, a2)
+		return gradColA, gradColB
 	end
+	local c1 = cc(r1, g1, b1, a1)
+	local c2 = cc(r2, g2, b2, a2)
+	if c1 and c1.SetRGBA and c2 and c2.SetRGBA then
+		gradColFactory = cc
+		gradColA = c1
+		gradColB = c2
+	end
+	return c1, c2
+end
+
+function Theme.SetGradientFill(tex, orientation, a1, a2, a3, a4, a5, a6, a7, a8)
+	if not tex then return false end
+	local dir = (orientation == "VERTICAL") and "VERTICAL" or "HORIZONTAL"
+	local c1r, c1g, c1b, c1a, c2r, c2g, c2b, c2a, fb
+	if type(a1) == "table" and type(a2) == "table" then
+		c1r, c1g, c1b, c1a = a1[1] or 0, a1[2] or 0, a1[3] or 0, (a1[4] ~= nil) and a1[4] or 1
+		c2r, c2g, c2b, c2a = a2[1] or 0, a2[2] or 0, a2[3] or 0, (a2[4] ~= nil) and a2[4] or 1
+		fb = type(a3) == "table" and a3 or nil
+	elseif type(a1) == "number" and type(a2) == "number" and type(a3) == "number" then
+		c1r, c1g, c1b, c1a = a1, a2, a3, (a4 ~= nil) and a4 or 1
+		c2r, c2g, c2b, c2a = a5 or c1r, a6 or c1g, a7 or c1b, (a8 ~= nil) and a8 or 1
+	else
+		return false
+	end
+	local r1, g1, b1, al1, r2, g2, b2, al2
+	if dir == "VERTICAL" then
+		r1, g1, b1, al1 = c2r, c2g, c2b, c2a
+		r2, g2, b2, al2 = c1r, c1g, c1b, c1a
+	else
+		r1, g1, b1, al1 = c1r, c1g, c1b, c1a
+		r2, g2, b2, al2 = c2r, c2g, c2b, c2a
+	end
+	if tex.SetColorTexture then tex:SetColorTexture(1, 1, 1, 1) end
+	if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+	if tex.SetGradient and type(_G.CreateColor) == "function" then
+		local colMin, colMax = getGradientColors(r1, g1, b1, al1, r2, g2, b2, al2)
+		if colMin and colMax and pcall(tex.SetGradient, tex, dir, colMin, colMax) then
+			return true
+		end
+	elseif tex.SetGradientAlpha then
+		if pcall(tex.SetGradientAlpha, tex, dir, r1, g1, b1, al1, r2, g2, b2, al2) then
+			return true
+		end
+	end
+	if tex.SetColorTexture then
+		if fb then
+			tex:SetColorTexture(fb[1] or 0, fb[2] or 0, fb[3] or 0, (fb[4] ~= nil) and fb[4] or 1)
+		else
+			tex:SetColorTexture((r1 + r2) * 0.5, (g1 + g2) * 0.5, (b1 + b2) * 0.5, (al1 + al2) * 0.5)
+		end
+	end
+	return false
+end
+
+-- Shared narrow-viewport column budget fitter:
+-- Pass 1 trims non-money columns proportionally down to nonMoneyFloorRatio of _baseMinW so currency cells stay legible.
+-- Pass 2 scales all columns proportionally down to minFloor (default 18px) when viewport is still tighter.
+function Theme.FitColumnBudgets(cols, availWidth, minimumOrOpts, optsArg)
+	if type(cols) ~= "table" or #cols == 0 then return false, 0 end
+	local opts = (type(minimumOrOpts) == "table") and minimumOrOpts or (type(optsArg) == "table" and optsArg or nil)
+	local w = tonumber(availWidth) or 0
+	local minViewport = (opts and tonumber(opts.minViewport)) or 400
+	local basePad = (opts and tonumber(opts.basePad)) or 4
+	local colGap = (opts and tonumber(opts.colGap)) or 5
+	local minFloor = (opts and tonumber(opts.minFloor)) or 18
+	local nonMoneyFloorRatio = (opts and tonumber(opts.nonMoneyFloorRatio)) or 0.58
+
+	local computedMin = basePad
+	for _, col in ipairs(cols) do
+		if not col._baseMinW then col._baseMinW = col.minWidth or col.width or minFloor end
+		if opts and opts.resetToBase then
+			col.minWidth = col._baseMinW
+		elseif col.minWidth == nil then
+			col.minWidth = col._baseMinW
+		end
+		computedMin = computedMin + (tonumber(col.minWidth) or 0) + colGap
+	end
+	local minimum = (type(minimumOrOpts) == "number" and minimumOrOpts) or computedMin
+	if w < minViewport or w >= minimum then return false, minimum end
+
+	local gapBudget = basePad + #cols * colGap
+	local targetColsW = math.max(#cols * minFloor, math.floor(w - gapBudget))
+	local overflow = math.floor(minimum - gapBudget) - targetColsW
+	if overflow <= 0 then return false, minimum end
+
+	local nonMoneySlack = 0
+	for _, col in ipairs(cols) do
+		if not col.money then
+			local baseMin = tonumber(col._baseMinW) or tonumber(col.minWidth) or minFloor
+			local floorW = math.max(minFloor, math.floor(baseMin * nonMoneyFloorRatio))
+			nonMoneySlack = nonMoneySlack + math.max(0, (tonumber(col.minWidth) or 0) - floorW)
+		end
+	end
+	if nonMoneySlack > 0 then
+		local take = math.min(overflow, nonMoneySlack)
+		for _, col in ipairs(cols) do
+			if not col.money and overflow > 0 then
+				local baseMin = tonumber(col._baseMinW) or tonumber(col.minWidth) or minFloor
+				local floorW = math.max(minFloor, math.floor(baseMin * nonMoneyFloorRatio))
+				local slack = math.max(0, (tonumber(col.minWidth) or 0) - floorW)
+				if slack > 0 then
+					local trim = math.min(overflow, slack, math.ceil(take * (slack / nonMoneySlack)))
+					col.minWidth = col.minWidth - trim
+					overflow = overflow - trim
+				end
+			end
+		end
+	end
+	if overflow > 0 then
+		local curColsW = 0
+		for _, col in ipairs(cols) do curColsW = curColsW + (tonumber(col.minWidth) or 0) end
+		local scale = targetColsW / math.max(1, curColsW)
+		local used = 0
+		for _, col in ipairs(cols) do
+			local mw = math.max(minFloor, math.floor((tonumber(col.minWidth) or 0) * scale))
+			col.minWidth = mw
+			used = used + mw
+		end
+		local rem = used - targetColsW
+		for i = #cols, 1, -1 do
+			if rem <= 0 then break end
+			local trim = math.min(rem, math.max(0, (tonumber(cols[i].minWidth) or 0) - minFloor))
+			if trim > 0 then
+				cols[i].minWidth = cols[i].minWidth - trim
+				rem = rem - trim
+			end
+		end
+	end
+
+	local finalSum = basePad
+	for _, col in ipairs(cols) do finalSum = finalSum + (tonumber(col.minWidth) or 0) + colGap end
+	return true, finalSum
 end
 
 local APPLE_SURFACE_META = {
@@ -2623,6 +2812,44 @@ local function ensureAnimTicker()
 	return true
 end
 
+local reducedMotionFallback = false
+
+function Theme.AnimationsDisabled()
+	if Theme._animationsDisabled ~= nil then
+		return Theme._animationsDisabled == true
+	end
+	local db = _G.MerchantMasterDB
+	if type(db) == "table" and db.reducedMotion ~= nil then
+		return db.reducedMotion == true
+	end
+	return reducedMotionFallback == true
+end
+
+function Theme.SetAnimationsDisabled(disabled)
+	local on = (disabled == true)
+	reducedMotionFallback = on
+	Theme._animationsDisabled = nil
+	local db = _G.MerchantMasterDB
+	if type(db) == "table" then
+		db.reducedMotion = on
+	end
+	if on then
+		if activeTweenCount > 0 then
+			local keys = {}
+			for k in pairs(activeTweens) do keys[#keys + 1] = k end
+			for i = 1, #keys do
+				Theme.StopAnimation(keys[i], true)
+			end
+		end
+		if type(Theme.FlushFades) == "function" then
+			Theme.FlushFades()
+		elseif type(Theme.StepFades) == "function" then
+			Theme.StepFades(10)
+		end
+	end
+	return on
+end
+
 function Theme.GetAnimationTicker()
 	return animFrame
 end
@@ -2722,7 +2949,7 @@ function Theme.Animate(keyOrObj, durationSec, getter, setter, easingOrDone, onDo
 	end
 
 	local canTick = (not forceInstant)
-		and (not Theme._animationsDisabled)
+		and (not Theme.AnimationsDisabled())
 		and dur > 0
 		and type(_G.CreateFrame) == "function"
 		and type(_G.GetTime) == "function"
@@ -5343,7 +5570,40 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 		ddMenu.rows = {}
 
 		ddCatcher:SetScript("OnClick", function() ddMenu:Hide() end)
+		local function ddInCombat()
+			return type(_G.InCombatLockdown) == "function" and _G.InCombatLockdown() == true
+		end
+		local function ddEnableEsc()
+			if ddInCombat() then return end
+			ddMenu._escConsumed = false
+			if ddMenu.SetPropagateKeyboardInput then pcall(ddMenu.SetPropagateKeyboardInput, ddMenu, true) end
+			if ddMenu.EnableKeyboard then pcall(ddMenu.EnableKeyboard, ddMenu, true) end
+		end
+		local function ddDisableEsc(preserveConsume)
+			if ddInCombat() then return end
+			if ddMenu.EnableKeyboard then pcall(ddMenu.EnableKeyboard, ddMenu, false) end
+			if not preserveConsume and ddMenu.SetPropagateKeyboardInput then
+				pcall(ddMenu.SetPropagateKeyboardInput, ddMenu, true)
+			end
+		end
+		ddMenu:SetScript("OnKeyDown", function(self, key)
+			if not isReadableVal(key) or type(key) ~= "string" then return end
+			local isEsc = (key == "ESCAPE")
+			if not ddInCombat() and self.SetPropagateKeyboardInput then
+				pcall(self.SetPropagateKeyboardInput, self, not isEsc)
+			end
+			if isEsc then
+				self._escConsumed = true
+				self:Hide()
+			end
+		end)
+		ddMenu:SetScript("OnShow", function()
+			ddEnableEsc()
+		end)
 		ddMenu:SetScript("OnHide", function()
+			local consumed = (ddMenu._escConsumed == true)
+			ddMenu._escConsumed = false
+			ddDisableEsc(consumed)
 			Theme.StopAnimation(ddMenu)
 			if ddMenu.SetAlpha then ddMenu:SetAlpha(1) end
 			ddCatcher:Hide()
@@ -6989,9 +7249,9 @@ end
 		return false
 	end
 
-	local function stepFades(_, dt)
+	local function stepFades(_, dt, skipClamp)
 		dt = safeFinite(dt, 0.016) or 0.016
-		if dt < 0 then dt = 0 elseif dt > 0.1 then dt = 0.1 end
+		if dt < 0 then dt = 0 elseif not skipClamp and dt > 0.1 then dt = 0.1 end
 		local doneList = nil
 		for target, st in pairs(activeFades) do
 			st.elapsed = st.elapsed + dt
@@ -7028,9 +7288,15 @@ end
 		return activeFadeCount
 	end
 
-	function Theme.StepFades(dt)
+	function Theme.StepFades(dt, skipClamp)
 		if activeFadeCount > 0 then
-			stepFades(fadeDriver, dt)
+			stepFades(fadeDriver, dt, skipClamp)
+		end
+	end
+
+	function Theme.FlushFades()
+		if activeFadeCount > 0 then
+			stepFades(fadeDriver, 1e6, true)
 		end
 	end
 
@@ -7059,7 +7325,7 @@ end
 			if okA then cur = safeFinite(rawA, nil) end
 		end
 		cur = cur or (dest > 0 and 0 or 1)
-		if Theme._animationsDisabled or dur <= 0 or math.abs(cur - dest) < 0.004 then
+		if Theme.AnimationsDisabled() or dur <= 0 or math.abs(cur - dest) < 0.004 then
 			stopFade(target)
 			pcall(target.SetAlpha, target, dest)
 			if hideAtZero and dest <= 0.001 and target.Hide then pcall(target.Hide, target) end

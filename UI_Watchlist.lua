@@ -1228,6 +1228,10 @@ function H.resolveEconKey(context)
 	if type(context) == "table" and type(context.econInfo) == "table" and text(context.econInfo.effectiveKey) ~= "" then
 		return context.econInfo.effectiveKey
 	end
+	if type(ns.ResolveEconKey) == "function" then
+		local ok, ek = pcall(ns.ResolveEconKey, context)
+		if ok and readable(ek) and type(ek) == "string" and ek ~= "" then return ek end
+	end
 	if ns.CurrentEconomyInfo then
 		local info = ns.CurrentEconomyInfo()
 		if type(info) == "table" and text(info.effectiveKey) ~= "" then
@@ -2332,6 +2336,10 @@ function H.ensureHeatPopover()
 			pcall(self.RegisterEvent, self, "PLAYER_REGEN_ENABLED")
 		end
 		setPopKey(self, true)
+		if self._themeDirty then
+			self._themeDirty = false
+			if self.drawer and self.drawer.UpdateTheme then self.drawer:UpdateTheme() end
+		end
 	end)
 	pop:SetScript("OnHide", function(self)
 		if self.UnregisterEvent then
@@ -2349,6 +2357,11 @@ function H.ensureHeatPopover()
 	end)
 	if T and T.RegisterWidget then
 		T.RegisterWidget(pop, function()
+			if not shown(pop) then
+				pop._themeDirty = true
+				return
+			end
+			pop._themeDirty = false
 			if pop.drawer and pop.drawer.UpdateTheme then pop.drawer:UpdateTheme() end
 		end)
 	end
@@ -3112,7 +3125,9 @@ function H.bindRow(r, data)
 			if r.sep.SetHeight then r.sep:SetHeight(1) end
 		end
 		if ns.Theme and ns.Theme.RegisterWidget then
-			ns.Theme.RegisterWidget(r, function() H.paintRowSep(r) end)
+			ns.Theme.RegisterWidget(r, function()
+				if isViewVisible(r) then H.paintRowSep(r) end
+			end)
 		end
 		H.paintRowSep(r)
 		if #S.prepared == 0 then
@@ -4243,11 +4258,23 @@ function W.Create(parent, context)
 	v:Hide()
 	S.view = v
 
-	if v.RegisterEvent then
-		pcall(v.RegisterEvent, v, "MODIFIER_STATE_CHANGED")
-		pcall(v.RegisterEvent, v, "AUCTION_HOUSE_SHOW")
-		pcall(v.RegisterEvent, v, "AUCTION_HOUSE_CLOSED")
+	local function syncViewEvents(frame, active)
+		if not frame then return end
+		if active then
+			if frame.RegisterEvent then
+				pcall(frame.RegisterEvent, frame, "MODIFIER_STATE_CHANGED")
+				pcall(frame.RegisterEvent, frame, "AUCTION_HOUSE_SHOW")
+				pcall(frame.RegisterEvent, frame, "AUCTION_HOUSE_CLOSED")
+			end
+		else
+			if frame.UnregisterEvent then
+				pcall(frame.UnregisterEvent, frame, "MODIFIER_STATE_CHANGED")
+				pcall(frame.UnregisterEvent, frame, "AUCTION_HOUSE_SHOW")
+				pcall(frame.UnregisterEvent, frame, "AUCTION_HOUSE_CLOSED")
+			end
+		end
 	end
+
 	v:SetScript("OnEvent", function(self, event)
 		if event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_HOUSE_CLOSED" then
 			if H.active() and isViewVisible(self) then H.syncQuickRefreshBtn() end
@@ -4260,13 +4287,17 @@ function W.Create(parent, context)
 			W.SetShiftMode(down)
 		end
 	end)
-	v:SetScript("OnShow", function()
+	v:SetScript("OnShow", function(self)
+		local vis = isViewVisible(self)
+		syncViewEvents(self, vis)
+		if not vis then return end
 		local down = shiftKeyDown()
 		S.lastShiftDown = down
 		if down ~= S.shiftActive then W.SetShiftMode(down) end
 		H.syncQuickRefreshBtn()
 	end)
 	v:SetScript("OnHide", function(self)
+		syncViewEvents(self, false)
 		S.lastShiftDown = false
 		if S.shiftActive then W.SetShiftMode(false) end
 		if GameTooltip and GameTooltip.Hide then
@@ -4419,10 +4450,18 @@ function W.Create(parent, context)
 	v._applyTheme = H.applyTheme
 	v._applyColumnConfig(H.getDB())
 
+	local function onThemeUpdate()
+		if not isViewVisible(v) then
+			S.themeDirty = true
+			return
+		end
+		S.themeDirty = false
+		H.applyTheme()
+	end
 	if T and T.RegisterWidget then
-		T.RegisterWidget(v, H.applyTheme)
+		T.RegisterWidget(v, onThemeUpdate)
 	elseif T and T.OnModeChanged then
-		T.OnModeChanged(H.applyTheme)
+		T.OnModeChanged(onThemeUpdate)
 	end
 	if T and T.OnCurrencyChanged then
 		T.OnCurrencyChanged(function()
@@ -4440,8 +4479,18 @@ function W.Create(parent, context)
 	local function flushOnVisible()
 		if not (S.view and S.tbl and isViewVisible(S.view)) then
 			S.deferredRefresh = true
+			syncViewEvents(S.view, false)
 			return
 		end
+		syncViewEvents(S.view, true)
+		if S.themeDirty then
+			S.themeDirty = false
+			H.applyTheme()
+		end
+		local down = shiftKeyDown()
+		S.lastShiftDown = down
+		if down ~= S.shiftActive then W.SetShiftMode(down) end
+		H.syncQuickRefreshBtn()
 		local curRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
 		if S.lastPriceRev ~= curRev then
 			S.deferredRefresh = false
@@ -4460,6 +4509,13 @@ function W.Create(parent, context)
 		ns.app.panel:HookScript("OnShow", function()
 			if S.view and S.tbl and H.active() and isViewVisible(S.view) then
 				flushOnVisible()
+			end
+		end)
+		ns.app.panel:HookScript("OnHide", function()
+			if S.view then
+				syncViewEvents(S.view, false)
+				S.lastShiftDown = false
+				if S.shiftActive then W.SetShiftMode(false) end
 			end
 		end)
 	end

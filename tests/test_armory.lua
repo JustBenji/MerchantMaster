@@ -4748,6 +4748,85 @@ do
 	check(type(ArmoryData.EnsureLoadedStep) == "function" and type(ArmoryData.GetItemSuffixPool) == "function",
 		"R2.4: Public contracts ArmoryData.EnsureLoadedStep and GetItemSuffixPool preserved")
 
+	-- C3 #16.3 & #20: BuildCatalogAsync defers onDone to next C_Timer.After(0) frame + Invalidate guard + ns.ResolveEconKey
+	do
+		local prevTimer = _G.C_Timer
+		local q = {}
+		_G.C_Timer = {
+			After = function(_, fn) q[#q + 1] = fn end,
+			NewTimer = prevTimer and prevTimer.NewTimer,
+		}
+		local doneTick, finalProgTick, tick = 0, 0, 0
+		local doneCat = nil
+		ArmoryEngine.BuildCatalogAsync({
+			wearScope = "able",
+			schoolKey = "shadow",
+			playerClass = "WARLOCK",
+			playerLevel = 60,
+			econKey = testEcon,
+			charKey = testChar,
+		}, function(res)
+			doneTick = tick
+			doneCat = res
+		end, function(pct, phase)
+			if phase == "done" and pct == 1 then
+				finalProgTick = tick
+			end
+		end)
+		while #q > 0 and tick < 500 do
+			tick = tick + 1
+			table.remove(q, 1)()
+		end
+		check(doneCat ~= nil and finalProgTick > 0 and doneTick == finalProgTick + 1,
+			string.format("C3 #16.3: BuildCatalogAsync defers onDone to next frame (finalBuildTick=%d, doneTick=%d)",
+				finalProgTick, doneTick))
+
+		-- Invalidate() before deferred onDone tick suppresses stale callback
+		local staleDone = false
+		local sawFinalProg = false
+		ArmoryEngine.BuildCatalogAsync({
+			wearScope = "able",
+			schoolKey = "shadow",
+			playerClass = "WARLOCK",
+			playerLevel = 60,
+			econKey = testEcon,
+			charKey = testChar,
+		}, function()
+			staleDone = true
+		end, function(pct, phase)
+			if phase == "done" and pct == 1 then
+				sawFinalProg = true
+				ArmoryEngine.Invalidate()
+			end
+		end)
+		local guard = 0
+		while #q > 0 and guard < 500 do
+			guard = guard + 1
+			table.remove(q, 1)()
+		end
+		_G.C_Timer = prevTimer
+		check(sawFinalProg and not staleDone,
+			"C3 #16.3: ArmoryEngine.Invalidate() suppresses deferred BuildCatalogAsync onDone callback")
+
+		-- #20 resolveActiveEconKey delegates to ns.ResolveEconKey when ctx.econKey omitted
+		local origRes = ns.ResolveEconKey
+		local resCalled = false
+		ns.ResolveEconKey = function()
+			resCalled = true
+			return testEcon
+		end
+		local catViaShared = ArmoryEngine.BuildCatalog({
+			wearScope = "able",
+			schoolKey = "shadow",
+			playerClass = "WARLOCK",
+			playerLevel = 60,
+			charKey = testChar,
+		})
+		ns.ResolveEconKey = origRes
+		check(resCalled and catViaShared and catViaShared.summary and catViaShared.summary.econKey == testEcon,
+			"C3 #20: ArmoryEngine delegates to ns.ResolveEconKey when ctx.econKey is omitted")
+	end
+
 	_G.time = prevW1Time
 end
 

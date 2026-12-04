@@ -398,7 +398,7 @@ end
 Inventory.GetBagContainerIDs = getBagContainerIDs
 Inventory.GetBankContainerIDs = getBankContainerIDs
 local function scanContainerIndices(indices, wantBound)
-    local out, boundOut, totalSlots = {}, wantBound and {} or nil, 0
+    local out, boundOut, totalSlots, incomplete = {}, wantBound and {} or nil, 0, false
     local c = _G.C_Container
     local api = wantBound and _G.C_Item or nil
     local itemLoc = (api and api.ItemLocation) or _G.ItemLocation
@@ -406,45 +406,66 @@ local function scanContainerIndices(indices, wantBound)
     for _, bag in ipairs(indices or {}) do
         local n = nil
         if c and c.GetContainerNumSlots then n = c.GetContainerNumSlots(bag) end
-        if not safe(n) then return out, boundOut or {}, totalSlots end
+        if not safe(n) then return out, boundOut or {}, totalSlots, true end
         if n == nil and _G.GetContainerNumSlots then n = _G.GetContainerNumSlots(bag) end
-        if not safe(n) then return out, boundOut or {}, totalSlots end
+        if not safe(n) then return out, boundOut or {}, totalSlots, true end
         n = tonumber(n) or 0
         totalSlots = totalSlots + n
         for slot = 1, n do
             local id, qty
             if c and c.GetContainerItemInfo then
                 local info = c.GetContainerItemInfo(bag, slot)
-                if type(info) == "table" and safe(info) and safe(info.itemID) and safe(info.stackCount) and safe(info.hyperlink) then
-                    id = tonumber(info.itemID) or tonumber(type(info.hyperlink) == "string" and info.hyperlink:match("item:(%d+)"))
-                    qty = tonumber(info.stackCount)
-                    if wantBound and id and id > 0 then
-                        local isBound = safe(info.isBound) and info.isBound == true
-                        if not isBound and info.isBound == nil and canBound then
-                            local ok, loc
-                            if itemLoc == _G.ItemLocation then
-                                ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
+                if info ~= nil then
+                    if not safe(info) or type(info) ~= "table" or not safe(info.itemID) or not safe(info.stackCount) or not safe(info.hyperlink) then
+                        incomplete = true
+                    else
+                        id = tonumber(info.itemID) or tonumber(type(info.hyperlink) == "string" and info.hyperlink:match("item:(%d+)"))
+                        qty = tonumber(info.stackCount)
+                        if wantBound and id and id > 0 then
+                            if not safe(info.isBound) then
+                                incomplete = true
                             else
-                                ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
+                                local isBound = info.isBound == true
+                                if not isBound and info.isBound == nil and canBound then
+                                    local ok, loc
+                                    if itemLoc == _G.ItemLocation then
+                                        ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
+                                    else
+                                        ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
+                                    end
+                                    if ok and safe(loc) then
+                                        local boundOk, bound = pcall(api.IsBound, loc)
+                                        if boundOk and safe(bound) and bound then
+                                            isBound = true
+                                        elseif boundOk and not safe(bound) then
+                                            incomplete = true
+                                        end
+                                    elseif ok and not safe(loc) then
+                                        incomplete = true
+                                    end
+                                end
+                                if isBound then
+                                    boundOut[id] = (boundOut[id] or 0) + (qty or 1)
+                                end
                             end
-                            if ok and safe(loc) then
-                                local boundOk, bound = pcall(api.IsBound, loc)
-                                if boundOk and safe(bound) and bound then isBound = true end
-                            end
-                        end
-                        if isBound then
-                            boundOut[id] = (boundOut[id] or 0) + (qty or 1)
                         end
                     end
                 end
             elseif _G.GetContainerItemInfo then
-                local _, count, _, _, _, _, link = _G.GetContainerItemInfo(bag, slot)
-                if safe(count) and safe(link) then id = tonumber(type(link) == "string" and link:match("item:(%d+)")); qty = tonumber(count) end
+                local icon, count, _, _, _, _, link = _G.GetContainerItemInfo(bag, slot)
+                if icon ~= nil or count ~= nil or link ~= nil then
+                    if not safe(icon) or not safe(count) or not safe(link) then
+                        incomplete = true
+                    else
+                        id = tonumber(type(link) == "string" and link:match("item:(%d+)"))
+                        qty = tonumber(count)
+                    end
+                end
             end
             if id and id > 0 then out[id] = (out[id] or 0) + (qty or 1) end
         end
     end
-    return out, boundOut or {}, totalSlots
+    return out, boundOut or {}, totalSlots, incomplete
 end
 function Inventory.IsBankOpen()
     local cap = ns.Capture
@@ -475,9 +496,12 @@ function Inventory.ScanBank(opts)
     local store=ns.Store; local char,econ
     if store and store.CurrentCharAndEcon then char,econ=store.CurrentCharAndEcon() end
     if not char then return nil end
-    local bank, bound, totalSlots = scanContainerIndices(getBankContainerIDs(), true)
+    local bank, bound, totalSlots, incomplete = scanContainerIndices(getBankContainerIDs(), true)
     local root=db(); local inv=ensure(root,"inventory")
     local existing = inv[char]
+    if incomplete then
+        return existing
+    end
     if totalSlots == 0 and not (opts and opts.allowEmpty) and existing and type(existing.bank) == "table" and next(existing.bank) ~= nil then
         return existing
     end
@@ -672,14 +696,20 @@ function Inventory.ScanCurrentChar(opts)
         bags, boundBags = counts(opts.bags), counts(opts.boundBags)
     elseif opts.bags then
         bags = counts(opts.bags)
-        local _, bOut = scanContainerIndices(bagIDs, true)
-        boundBags = bOut
+        local _, bOut, _, inc = scanContainerIndices(bagIDs, true)
+        boundBags = inc and counts(prior.boundBags) or bOut
     elseif opts.boundBags then
-        local bItems = scanContainerIndices(bagIDs, false)
-        bags = bItems
+        local bItems, _, _, inc = scanContainerIndices(bagIDs, false)
+        bags = inc and counts(prior.bags) or bItems
         boundBags = counts(opts.boundBags)
     else
-        bags, boundBags = scanContainerIndices(bagIDs, true)
+        local bItems, bOut, _, inc = scanContainerIndices(bagIDs, true)
+        if inc then
+            if not existing and not legacy then return nil end
+            bags, boundBags = counts(prior.bags), counts(prior.boundBags)
+        else
+            bags, boundBags = bItems, bOut
+        end
     end
     local gear=opts.gear and counts(opts.gear) or (opts.skipGear and prior.gear and counts(prior.gear)) or {}
     if not opts.gear and not opts.skipGear and _G.GetInventoryItemID then for slot=1,19 do local id=_G.GetInventoryItemID("player",slot); if safe(id) and tonumber(id) and id>0 then gear[tonumber(id)]=(gear[tonumber(id)] or 0)+1 end end end
@@ -1105,7 +1135,7 @@ do
     end
 
     local function scanLiveBagsByName()
-        local byName, boundByName, byID, boundByID, totalSlots = {}, {}, {}, {}, 0
+        local byName, boundByName, byID, boundByID, totalSlots, incomplete = {}, {}, {}, {}, 0, false
         local c = _G.C_Container
         local api = _G.C_Item
         local itemLoc = (api and api.ItemLocation) or _G.ItemLocation
@@ -1114,36 +1144,54 @@ do
         for _, bag in ipairs(indices) do
             local n = nil
             if c and c.GetContainerNumSlots then n = c.GetContainerNumSlots(bag) end
-            if not safe(n) then return byName, boundByName, byID, boundByID, totalSlots end
+            if not safe(n) then return byName, boundByName, byID, boundByID, totalSlots, true end
             if n == nil and _G.GetContainerNumSlots then n = _G.GetContainerNumSlots(bag) end
-            if not safe(n) then return byName, boundByName, byID, boundByID, totalSlots end
+            if not safe(n) then return byName, boundByName, byID, boundByID, totalSlots, true end
             n = tonumber(n) or 0
             totalSlots = totalSlots + n
             for slot = 1, n do
                 local id, qty, link, isBound
                 if c and c.GetContainerItemInfo then
                     local info = c.GetContainerItemInfo(bag, slot)
-                    if type(info) == "table" and safe(info) and safe(info.itemID) and safe(info.stackCount) and safe(info.hyperlink) then
-                        link = info.hyperlink
-                        id = tonumber(info.itemID) or tonumber(type(link) == "string" and link:match("item:(%d+)"))
-                        qty = tonumber(info.stackCount) or 1
-                        isBound = safe(info.isBound) and info.isBound == true
-                        if not isBound and info.isBound == nil and canBound and id and id > 0 then
-                            local ok, loc
-                            if itemLoc == _G.ItemLocation then
-                                ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
+                    if not safe(info) then
+                        incomplete = true
+                    elseif type(info) == "table" then
+                        if not (safe(info.itemID) and safe(info.stackCount) and safe(info.hyperlink)) then
+                            incomplete = true
+                        else
+                            link = info.hyperlink
+                            id = tonumber(info.itemID) or tonumber(type(link) == "string" and link:match("item:(%d+)"))
+                            qty = tonumber(info.stackCount) or 1
+                            if info.isBound ~= nil and not safe(info.isBound) then
+                                incomplete = true
                             else
-                                ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
+                                isBound = safe(info.isBound) and info.isBound == true
                             end
-                            if ok and safe(loc) then
-                                local bOk, bVal = pcall(api.IsBound, loc)
-                                if bOk and safe(bVal) and bVal then isBound = true end
+                            if not incomplete and not isBound and info.isBound == nil and canBound and id and id > 0 then
+                                local ok, loc
+                                if itemLoc == _G.ItemLocation then
+                                    ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
+                                else
+                                    ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
+                                end
+                                if not (ok and safe(loc)) then
+                                    incomplete = true
+                                else
+                                    local bOk, bVal = pcall(api.IsBound, loc)
+                                    if not (bOk and safe(bVal)) then
+                                        incomplete = true
+                                    elseif bVal then
+                                        isBound = true
+                                    end
+                                end
                             end
                         end
                     end
                 elseif _G.GetContainerItemInfo then
-                    local _, count, _, _, _, _, l, _, _, _, bound = _G.GetContainerItemInfo(bag, slot)
-                    if safe(count) and safe(l) then
+                    local icon, count, _, _, _, _, l, _, _, _, bound = _G.GetContainerItemInfo(bag, slot)
+                    if not (safe(icon) and safe(count) and safe(l) and safe(bound)) then
+                        incomplete = true
+                    elseif icon ~= nil or count ~= nil or l ~= nil then
                         link = l
                         id = tonumber(type(l) == "string" and l:match("item:(%d+)"))
                         qty = tonumber(count) or 1
@@ -1162,11 +1210,11 @@ do
                 end
             end
         end
-        return byName, boundByName, byID, boundByID, totalSlots
+        return byName, boundByName, byID, boundByID, totalSlots, incomplete
     end
 
     local function scanLiveBankByName()
-        local byName, boundByName, byID, boundByID, totalSlots = {}, {}, {}, {}, 0
+        local byName, boundByName, byID, boundByID, totalSlots, incomplete = {}, {}, {}, {}, 0, false
         local c = _G.C_Container
         local api = _G.C_Item
         local itemLoc = (api and api.ItemLocation) or _G.ItemLocation
@@ -1175,36 +1223,54 @@ do
         for _, bag in ipairs(indices) do
             local n = nil
             if c and c.GetContainerNumSlots then n = c.GetContainerNumSlots(bag) end
-            if not safe(n) then return byName, boundByName, byID, boundByID, totalSlots end
+            if not safe(n) then return byName, boundByName, byID, boundByID, totalSlots, true end
             if n == nil and _G.GetContainerNumSlots then n = _G.GetContainerNumSlots(bag) end
-            if not safe(n) then return byName, boundByName, byID, boundByID, totalSlots end
+            if not safe(n) then return byName, boundByName, byID, boundByID, totalSlots, true end
             n = tonumber(n) or 0
             totalSlots = totalSlots + n
             for slot = 1, n do
                 local id, qty, link, isBound
                 if c and c.GetContainerItemInfo then
                     local info = c.GetContainerItemInfo(bag, slot)
-                    if type(info) == "table" and safe(info) and safe(info.itemID) and safe(info.stackCount) and safe(info.hyperlink) then
-                        link = info.hyperlink
-                        id = tonumber(info.itemID) or tonumber(type(link) == "string" and link:match("item:(%d+)"))
-                        qty = tonumber(info.stackCount) or 1
-                        isBound = safe(info.isBound) and info.isBound == true
-                        if not isBound and info.isBound == nil and canBound and id and id > 0 then
-                            local ok, loc
-                            if itemLoc == _G.ItemLocation then
-                                ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
+                    if not safe(info) then
+                        incomplete = true
+                    elseif type(info) == "table" then
+                        if not (safe(info.itemID) and safe(info.stackCount) and safe(info.hyperlink)) then
+                            incomplete = true
+                        else
+                            link = info.hyperlink
+                            id = tonumber(info.itemID) or tonumber(type(link) == "string" and link:match("item:(%d+)"))
+                            qty = tonumber(info.stackCount) or 1
+                            if info.isBound ~= nil and not safe(info.isBound) then
+                                incomplete = true
                             else
-                                ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
+                                isBound = safe(info.isBound) and info.isBound == true
                             end
-                            if ok and safe(loc) then
-                                local bOk, bVal = pcall(api.IsBound, loc)
-                                if bOk and safe(bVal) and bVal then isBound = true end
+                            if not incomplete and not isBound and info.isBound == nil and canBound and id and id > 0 then
+                                local ok, loc
+                                if itemLoc == _G.ItemLocation then
+                                    ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
+                                else
+                                    ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
+                                end
+                                if not (ok and safe(loc)) then
+                                    incomplete = true
+                                else
+                                    local bOk, bVal = pcall(api.IsBound, loc)
+                                    if not (bOk and safe(bVal)) then
+                                        incomplete = true
+                                    elseif bVal then
+                                        isBound = true
+                                    end
+                                end
                             end
                         end
                     end
                 elseif _G.GetContainerItemInfo then
-                    local _, count, _, _, _, _, l, _, _, _, bound = _G.GetContainerItemInfo(bag, slot)
-                    if safe(count) and safe(l) then
+                    local icon, count, _, _, _, _, l, _, _, _, bound = _G.GetContainerItemInfo(bag, slot)
+                    if not (safe(icon) and safe(count) and safe(l) and safe(bound)) then
+                        incomplete = true
+                    elseif icon ~= nil or count ~= nil or l ~= nil then
                         link = l
                         id = tonumber(type(l) == "string" and l:match("item:(%d+)"))
                         qty = tonumber(count) or 1
@@ -1223,7 +1289,7 @@ do
                 end
             end
         end
-        return byName, boundByName, byID, boundByID, totalSlots
+        return byName, boundByName, byID, boundByID, totalSlots, incomplete
     end
 
     local function scanLiveGearByID(opts)
@@ -1326,19 +1392,20 @@ do
         local bankOpen
         if opts.bankOpen ~= nil then bankOpen = (opts.bankOpen == true) else bankOpen = Inventory.IsBankOpen() end
 
-        local liveBags, liveBoundBags, liveBagSlots
+        local liveBags, liveBoundBags, liveBagSlots, liveBagsIncomplete
         if type(opts.liveBags) == "table" then
             liveBags, liveBoundBags, liveBagSlots = counts(opts.liveBags), counts(opts.liveBoundBags), 1
         else
-            liveBags, liveBoundBags, liveBagSlots = scanContainerIndices(getBagContainerIDs(), true)
+            liveBags, liveBoundBags, liveBagSlots, liveBagsIncomplete = scanContainerIndices(getBagContainerIDs(), true)
+            if liveBagsIncomplete then liveBagSlots = 0 end
         end
-        local liveBank, liveBoundBank, liveBankSlots = nil, nil, 0
+        local liveBank, liveBoundBank, liveBankSlots, liveBankIncomplete = nil, nil, 0, false
         if bankOpen then
             if type(opts.liveBank) == "table" then
                 liveBank, liveBoundBank, liveBankSlots = counts(opts.liveBank), counts(opts.liveBoundBank), 1
             else
-                liveBank, liveBoundBank, liveBankSlots = scanContainerIndices(getBankContainerIDs(), true)
-                if liveBankSlots == 0 then bankOpen = false end
+                liveBank, liveBoundBank, liveBankSlots, liveBankIncomplete = scanContainerIndices(getBankContainerIDs(), true)
+                if liveBankSlots == 0 or liveBankIncomplete then bankOpen = false end
             end
         end
         local liveGear, liveGearSlots = scanLiveGearByID(opts)
@@ -2014,8 +2081,8 @@ do
             syncHostGear()
             actions[#actions + 1] = liveGearSlots > 0 and "Rescanned live bags and gear into DB.inventory" or "Rescanned live bags into DB.inventory"
         else
-            local bagNames, boundBagNames, bagIDs, boundBagIDs, bagSlots = scanLiveBagsByName()
-            if bagSlots > 0 then
+            local bagNames, boundBagNames, bagIDs, boundBagIDs, bagSlots, bagInc = scanLiveBagsByName()
+            if bagSlots > 0 and not bagInc then
                 Inventory.ScanCurrentChar({ char = char, econ = econ, bags = bagIDs, boundBags = boundBagIDs, gear = liveGear, skipGear = (liveGearSlots == 0) })
                 if type(hostChar) == "table" then
                     hostChar.bags = bagNames
@@ -2047,8 +2114,8 @@ do
                 inv[char] = snap
                 actions[#actions + 1] = "Rescanned live bank (Bank Open)"
             else
-                local bankNames, boundBankNames, bankIDs, boundBankIDs, bankSlots = scanLiveBankByName()
-                if bankSlots > 0 then
+                local bankNames, boundBankNames, bankIDs, boundBankIDs, bankSlots, bankInc = scanLiveBankByName()
+                if bankSlots > 0 and not bankInc then
                     local inv = ensure(root, "inventory")
                     local snap = type(inv[char]) == "table" and inv[char] or { econ = econ, bags = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
                     snap.bank = bankIDs

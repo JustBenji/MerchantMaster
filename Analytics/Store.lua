@@ -106,8 +106,16 @@ end
 function Store.CurrentCharAndEcon()
     local h = H(); local char = h and h.app and h.app.charKey
     if not char then return "Normal-Horde-Forever-Player", "Normal-Horde" end
-    local econ=h.DetectActiveEconomy and h.DetectActiveEconomy()
-    if secret(econ) then econ=nil end
+    local econ
+    local resolveFn = (h and h.ResolveEconKey) or (ns and ns.ResolveEconKey)
+    if type(resolveFn) == "function" then
+        local ok, ek = pcall(resolveFn)
+        if ok and not secret(ek) and type(ek) == "string" and ek ~= "" then econ = ek end
+    end
+    if not econ then
+        econ = h and h.DetectActiveEconomy and h.DetectActiveEconomy()
+        if secret(econ) then econ = nil end
+    end
     return char, econ or Store.DeriveEcon(char)
 end
 function Store.Init()
@@ -152,6 +160,79 @@ function Store.Init()
     end
     if next(DB.archivedLoot) ~= nil then
         DB.loot[Store.ARCHIVE_DAY] = DB.archivedLoot
+    end
+    -- Re-alias DB.roll[Store.ARCHIVE_DAY] to DB.archivedRoll after SavedVariables reload (merge any diverged keys without doubling).
+    if type(DB.roll[Store.ARCHIVE_DAY]) == "table" and DB.roll[Store.ARCHIVE_DAY] ~= DB.archivedRoll then
+        for cKey, items in pairs(DB.roll[Store.ARCHIVE_DAY]) do
+            if type(items) == "table" then
+                local dstChar = ensure(DB.archivedRoll, cKey)
+                for id, r in pairs(items) do
+                    if type(r) == "table" then
+                        local dst = ensure(dstChar, id)
+                        for k, v in pairs(r) do
+                            if type(v) == "number" then
+                                dst[k] = max(tonumber(dst[k]) or 0, v)
+                            elseif dst[k] == nil then
+                                dst[k] = v
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    -- Migrate pre-patch archived DBs: strip surviving DB.roll[day]/DB.dayStats[day] for already-archived days before aliasing ARCHIVE_DAY.
+    local hadPreArchivedRoll = next(DB.archivedRoll) ~= nil
+    for day in pairs(DB.archivedDays) do
+        if day ~= Store.ARCHIVE_DAY then
+            if type(DB.roll[day]) == "table" then
+                if not hadPreArchivedRoll then
+                    for c, items in pairs(DB.roll[day]) do
+                        if type(items) == "table" then
+                            local dstChar = ensure(DB.archivedRoll, c)
+                            for id, r in pairs(items) do
+                                if type(r) == "table" then
+                                    local dst = ensure(dstChar, id)
+                                    for _, key in ipairs(rollFields) do dst[key] = (dst[key] or 0) + (r[key] or 0) end
+                                    if (r.ahSold or 0) ~= 0 then dst.ahSold = (dst.ahSold or 0) + r.ahSold end
+                                end
+                            end
+                        end
+                    end
+                end
+                DB.roll[day] = nil
+            end
+            if type(DB.dayStats[day]) == "table" then
+                local dstDay = ensure(DB.dayStats, Store.ARCHIVE_DAY)
+                for c, ds in pairs(DB.dayStats[day]) do
+                    if type(ds) == "table" then
+                        local dstStats = ensure(dstDay, c)
+                        for k, v in pairs(ds) do
+                            if k == "tiers" and type(v) == "table" then
+                                local dstTiers = ensure(dstStats, "tiers")
+                                for tier, td in pairs(v) do
+                                    if type(td) == "table" then
+                                        local dt = ensure(dstTiers, tier)
+                                        for tk, tv in pairs(td) do
+                                            if type(tv) == "number" then dt[tk] = (tonumber(dt[tk]) or 0) + tv
+                                            elseif dt[tk] == nil then dt[tk] = tv end
+                                        end
+                                    end
+                                end
+                            elseif type(v) == "number" then
+                                dstStats[k] = (tonumber(dstStats[k]) or 0) + v
+                            elseif dstStats[k] == nil then
+                                dstStats[k] = v
+                            end
+                        end
+                    end
+                end
+                DB.dayStats[day] = nil
+            end
+        end
+    end
+    if next(DB.archivedRoll) ~= nil then
+        DB.roll[Store.ARCHIVE_DAY] = DB.archivedRoll
     end
     -- Backfill DB.stats.chars from existing ledger tables so ownAlt / discovery never misses ledger-only alts.
     do
@@ -1960,7 +2041,21 @@ local function replay(source,rows,events,base)
     local original,originalStore=DB,Store.db
     local work=copy(source); local b=base or {}
     work.days={}; work.roll={}; work.dayStats={}
-    for day in pairs(source.archivedDays or {}) do work.roll[day]=copy(source.roll[day]); work.dayStats[day]=copy(source.dayStats[day]) end
+    local hasArchivedRoll = type(source.archivedRoll) == "table" and next(source.archivedRoll) ~= nil
+    if not hasArchivedRoll then
+        for day in pairs(source.archivedDays or {}) do
+            if day ~= Store.ARCHIVE_DAY and source.roll[day] then work.roll[day] = copy(source.roll[day]) end
+        end
+    end
+    for day in pairs(source.archivedDays or {}) do
+        if day ~= Store.ARCHIVE_DAY and source.dayStats[day] then work.dayStats[day] = copy(source.dayStats[day]) end
+    end
+    if hasArchivedRoll then
+        work.roll[Store.ARCHIVE_DAY] = copy(source.archivedRoll)
+    end
+    if type(source.dayStats) == "table" and type(source.dayStats[Store.ARCHIVE_DAY]) == "table" then
+        work.dayStats[Store.ARCHIVE_DAY] = copy(source.dayStats[Store.ARCHIVE_DAY])
+    end
     work.basis=copy(b.basis or {}); work.deOriginPool=copy(b.deOriginPool or {}); work.lots=copy(b.lots or {}); work.ret=copy(b.ret or {}); work.pouches=copy(b.pouches or {})
     work.itemStats=copy(b.itemStats or {}); work.itemMeta=work.itemStats
     work.stats.favorCostSum=b.favorCostSum or 0; work.stats.favorGainSum=b.favorGainSum or 0
@@ -2096,7 +2191,7 @@ local function replay(source,rows,events,base)
         end
         -- Loot counters remain authoritative; basis mutations are replayed from the separate journal.
         for day,chars in pairs(source.roll or {}) do
-            if not work.archivedDays[day] then for c,items in pairs(chars) do for id,r in pairs(items) do
+            if day~=Store.ARCHIVE_DAY and not work.archivedDays[day] then for c,items in pairs(chars) do for id,r in pairs(items) do
                 if (r.looted or 0)~=0 then roll(day,c,id).looted=r.looted end
             end end end
         end
@@ -2109,6 +2204,7 @@ local function finite(n) return type(n)=="number" and n==n and n~=math.huge and 
 local function publishReplay(work)
     for day,d in pairs(DB.days) do if d.s and work.days[day] then work.days[day]={s=Store.PackRows(work.days[day].r)} end end
     for _,k in ipairs({"days","roll","dayStats","basis","deOriginPool","lots","ret","pouches","itemStats"}) do DB[k]=work[k] end
+    if type(DB.archivedRoll)=="table" and next(DB.archivedRoll)~=nil then DB.roll[Store.ARCHIVE_DAY]=DB.archivedRoll end
     clearUnpackedCache()
     DB.itemMeta=DB.itemStats; DB.stats.recon=work.stats.recon; DB.stats.favorCostSum=work.stats.favorCostSum; DB.stats.favorGainSum=work.stats.favorGainSum
     DB.stats.nextReplayOrder=max(DB.stats.nextReplayOrder or 0,work.stats.nextReplayOrder or 0)
@@ -2471,12 +2567,26 @@ function Store.PreviewPrune(beforeDay,options)
     if not DB then Store.Init() end
     if Store.readOnly then return {ok=false,err="store is read-only"} end
     if not validDay(beforeDay) then return {ok=false,err="invalid cutoff day"} end
-    local p={daysToPrune=0,rowsToPrune=0,rollDaysToFold=0,estBytesBefore=Store.EstimateBytes(),estBytesAfter=0}
+    local p={daysToPrune=0,rowsToPrune=0,rollDaysToFold=0,snapsToPrune=0,estBytesBefore=Store.EstimateBytes(),estBytesAfter=0}
     local saved=0
     for day,d in pairs(DB.days) do if day<beforeDay then
         p.daysToPrune=p.daysToPrune+1; p.rowsToPrune=p.rowsToPrune+#(d.r or Store.UnpackDayString(d.s)); saved=saved+#day+16+(d.s and #d.s or #(d.r or {})*140)
     end end
-    for day,chars in pairs(DB.roll) do if day<beforeDay and not DB.archivedDays[day] then p.rollDaysToFold=p.rollDaysToFold+1 end end
+    for day,chars in pairs(DB.roll) do if day~=Store.ARCHIVE_DAY and day<beforeDay then
+        if not DB.archivedDays[day] then p.rollDaysToFold=p.rollDaysToFold+1 end
+        saved=saved+#tostring(day)+16
+        if type(chars)=="table" then
+            for ck,items in pairs(chars) do
+                saved=saved+#tostring(ck)+16
+                if type(items)=="table" then for _ in pairs(items) do saved=saved+180 end end
+            end
+        end
+    end end
+    for _,snaps in pairs(type(DB.snaps)=="table" and DB.snaps or {}) do
+        if type(snaps)=="table" then
+            for day in pairs(snaps) do if day<beforeDay then p.snapsToPrune=p.snapsToPrune+1; saved=saved+112 end end
+        end
+    end
     for day,chars in pairs(DB.loot) do if day~=Store.ARCHIVE_DAY and day<beforeDay then
         saved=saved+#day+16; for ck,counters in pairs(chars) do saved=saved+#tostring(ck)+16; for key in pairs(counters) do saved=saved+#key+16 end end
     end end
@@ -2502,16 +2612,54 @@ function Store.PruneBefore(beforeDay,options)
     for _,ev in ipairs(DB.basisEvents) do if Store.DayKey(ev.time)<beforeDay then oldEvents[#oldEvents+1]=ev else keepEvents[#keepEvents+1]=ev end end
     local checkpoint,err=replay(DB,oldRows,oldEvents,DB.replayBase)
     if not checkpoint then return {ok=false,err=err} end
-    for day,chars in pairs(DB.roll) do if day<beforeDay and not DB.archivedDays[day] then
-        for c,items in pairs(chars) do for id,r in pairs(items) do
-            local archived=ensure(ensure(DB.archivedRoll,c),id)
-            for _,key in ipairs(rollFields) do archived[key]=(archived[key] or 0)+(r[key] or 0) end
-            if (r.ahSold or 0)~=0 then archived.ahSold=(archived.ahSold or 0)+r.ahSold end
-        end end
-        DB.archivedDays[day]=true
-        -- Keep daily aggregates as the compatibility projection used by the pre-WP11 Model.
+    for day,chars in pairs(DB.roll) do if day~=Store.ARCHIVE_DAY and day<beforeDay then
+        if not DB.archivedDays[day] then
+            for c,items in pairs(chars) do for id,r in pairs(items) do
+                local archived=ensure(ensure(DB.archivedRoll,c),id)
+                for _,key in ipairs(rollFields) do archived[key]=(archived[key] or 0)+(r[key] or 0) end
+                if (r.ahSold or 0)~=0 then archived.ahSold=(archived.ahSold or 0)+r.ahSold end
+            end end
+            DB.archivedDays[day]=true
+        end
+        DB.roll[day]=nil
+    end end
+    if next(DB.archivedRoll) then DB.roll[Store.ARCHIVE_DAY]=DB.archivedRoll end
+    for day,chars in pairs(DB.dayStats) do if day~=Store.ARCHIVE_DAY and day<beforeDay then
+        if type(chars)=="table" then
+            local dstDay=ensure(DB.dayStats,Store.ARCHIVE_DAY)
+            for c,ds in pairs(chars) do
+                if type(ds)=="table" then
+                    local dstStats=ensure(dstDay,c)
+                    for k,v in pairs(ds) do
+                        if k=="tiers" and type(v)=="table" then
+                            local dstTiers=ensure(dstStats,"tiers")
+                            for tier,td in pairs(v) do
+                                if type(td)=="table" then
+                                    local dt=ensure(dstTiers,tier)
+                                    for tk,tv in pairs(td) do
+                                        if type(tv)=="number" then dt[tk]=(tonumber(dt[tk]) or 0)+tv
+                                        elseif dt[tk]==nil then dt[tk]=tv end
+                                    end
+                                end
+                            end
+                        elseif type(v)=="number" then
+                            dstStats[k]=(tonumber(dstStats[k]) or 0)+v
+                        elseif dstStats[k]==nil then
+                            dstStats[k]=v
+                        end
+                    end
+                end
+            end
+        end
+        DB.dayStats[day]=nil
     end end
     for day in pairs(DB.days) do if day<beforeDay then DB.days[day]=nil end end
+    for c,snaps in pairs(DB.snaps) do
+        if type(snaps)=="table" then
+            for day in pairs(snaps) do if day<beforeDay then snaps[day]=nil end end
+            if next(snaps)==nil then DB.snaps[c]=nil end
+        end
+    end
     for day,chars in pairs(DB.loot) do if day~=Store.ARCHIVE_DAY and day<beforeDay then
         for c,counters in pairs(chars) do for key,qty in pairs(counters) do
             local dest=ensure(DB.archivedLoot,c); dest[key]=(dest[key] or 0)+qty
@@ -2866,10 +3014,10 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars, opts)
             end
         end
 
-        -- 3. Historical roll & archivedRoll
+        -- 3. Historical roll & archivedRoll (avoid double-merging Store.ARCHIVE_DAY alias)
         if type(DB.roll) == "table" then
             for _, byChar in pairs(DB.roll) do
-                if type(byChar) == "table" and type(byChar[oldKey]) == "table" then
+                if type(byChar) == "table" and byChar ~= DB.archivedRoll and type(byChar[oldKey]) == "table" then
                     mergeRollItemMap(ensure(byChar, newKey), byChar[oldKey])
                     byChar[oldKey] = nil
                     changedAny = true

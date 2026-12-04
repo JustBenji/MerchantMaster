@@ -1405,6 +1405,87 @@ do
 				"R2: " .. bName .. " pcall cleans up BeginEval/PushEvalOpts on error")
 		end
 		resetCaches()
+
+		-- 9s. Cycle 3 Audit fixes (#16 chunked <=4ms SolveProfessionPathAsync + #20 ns.ResolveEconKey)
+		do
+			local syncRef = MP.SolveProfessionPath("tailoring", {
+				startSkill = 1, targetSkill = 300, overtimeRank = 0, forceRecompute = true,
+			})
+			MP.InvalidateSolveCache()
+
+			local evalDepth = 0
+			local origBegin, origEnd = ns.BeginEval, ns.EndEval
+			ns.BeginEval = function(...) evalDepth = evalDepth + 1; if origBegin then return origBegin(...) end end
+			ns.EndEval = function(...) evalDepth = evalDepth - 1; if origEnd then return origEnd(...) end end
+
+			local prevTimer = _G.C_Timer
+			local prevProf = _G.debugprofilestop
+			local q = {}
+			_G.C_Timer = { After = function(_, fn) q[#q + 1] = fn end }
+			_G.debugprofilestop = function() return os.clock() * 1000 end
+
+			local asyncRes = nil
+			local slices = 1
+			local depthBroken = false
+			local handle, solvedSync = MP.SolveProfessionPathAsync("tailoring", {
+				startSkill = 1, targetSkill = 300, overtimeRank = 0, budgetMs = 2.8,
+			}, function(res)
+				asyncRes = res
+			end)
+			if evalDepth ~= 0 then depthBroken = true end
+			while #q > 0 and slices < 300 do
+				local fn = table.remove(q, 1)
+				slices = slices + 1
+				fn()
+				if evalDepth ~= 0 then depthBroken = true end
+			end
+			check(solvedSync == false and slices >= 2,
+				"C3 #16: SolveProfessionPathAsync chunks tailoring 1->300 across multiple slices (slices=" .. tostring(slices) .. ")")
+			check(not depthBroken and evalDepth == 0,
+				"C3 #16: BeginEval/EndEval depth stays strictly 0 after every async solver slice (depth=" .. tostring(evalDepth) .. ")")
+			check(asyncRes ~= nil and syncRef ~= nil and asyncRes.netCost == syncRef.netCost and #asyncRes.steps == #syncRef.steps,
+				"C3 #16: SolveProfessionPathAsync produces identical netCost and step count to synchronous SolveProfessionPath")
+
+			-- Second call hits cache synchronously with 0 queued slices
+			local cachedRes, hitSync = MP.SolveProfessionPathAsync("tailoring", {
+				startSkill = 1, targetSkill = 300, overtimeRank = 0, budgetMs = 2.8,
+			})
+			check(hitSync == true and cachedRes == asyncRes and #q == 0,
+				"C3 #16: Second SolveProfessionPathAsync hits solvePathCache synchronously")
+
+			-- Cancellation mid-solve suppresses onDone cleanly
+			MP.InvalidateSolveCache()
+			local cancelDone = false
+			local cHandle = MP.SolveProfessionPathAsync("tailoring", {
+				startSkill = 1, targetSkill = 300, overtimeRank = 0, budgetMs = 2.8,
+			}, function() cancelDone = true end)
+			if type(cHandle) == "table" and cHandle.Cancel then cHandle:Cancel() end
+			while #q > 0 do table.remove(q, 1)() end
+			check(cancelDone == false, "C3 #16: Cancelling SolveProfessionPathAsync suppresses stale onDone callback")
+
+			-- Synchronous fallback when budgetMs == 0
+			MP.InvalidateSolveCache()
+			local fbRes, fbSync = MP.SolveProfessionPathAsync("alchemy", {
+				startSkill = 1, targetSkill = 75, budgetMs = 0,
+			})
+			check(fbSync == true and fbRes ~= nil and #fbRes.steps > 0 and #q == 0,
+				"C3 #16: SolveProfessionPathAsync(budgetMs=0) runs synchronous fallback")
+
+			_G.C_Timer = prevTimer
+			_G.debugprofilestop = prevProf
+			ns.BeginEval, ns.EndEval = origBegin, origEnd
+
+			-- #20 GetPlayerFactionCode consults ns.ResolveEconKey when UnitFactionGroup is absent
+			local origUFG = _G.UnitFactionGroup
+			local origRE = ns.ResolveEconKey
+			_G.UnitFactionGroup = nil
+			ns.ResolveEconKey = function() return "Normal-Alliance" end
+			local facA = MP.GetPlayerFactionCode()
+			ns.ResolveEconKey = origRE
+			_G.UnitFactionGroup = origUFG
+			check(facA == "A", "C3 #20: GetPlayerFactionCode delegates to ns.ResolveEconKey when UnitFactionGroup unavailable (got " .. tostring(facA) .. ")")
+		end
+		resetCaches()
 	end
 end
 

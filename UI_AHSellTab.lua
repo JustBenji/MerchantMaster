@@ -788,7 +788,11 @@ local function isAHOpensafe()
 end
 
 function AHSellTab.IsShown()
-	return tabFrame ~= nil and tabFrame:IsShown() and true or false
+	if not tabFrame then return false end
+	if type(tabFrame.IsVisible) == "function" then
+		return tabFrame:IsVisible() and true or false
+	end
+	return tabFrame:IsShown() and true or false
 end
 
 function AHSellTab.IsSpacePendingSync()
@@ -1135,8 +1139,26 @@ local function buildUI()
 		{ 0.83, 0.64, 0.24, 0.72 },
 		{ layer = "BACKGROUND", sub = 0, cornerSize = 10, noSpecular = true })
 
-	if tabFrame.RegisterEvent and tabFrame.SetScript then
-		pcall(tabFrame.RegisterEvent, tabFrame, "BAG_UPDATE_DELAYED")
+	local function syncTabBagEvent(active)
+		if not tabFrame then return end
+		if active then
+			if tabFrame._mmBagEventRegistered then return end
+			if tabFrame.RegisterEvent then
+				pcall(tabFrame.RegisterEvent, tabFrame, "BAG_UPDATE_DELAYED")
+				tabFrame._mmBagEventRegistered = true
+			end
+		else
+			if not tabFrame._mmBagEventRegistered then return end
+			tabFrame._mmBagEventRegistered = false
+			if tabFrame.UnregisterEvent then
+				pcall(tabFrame.UnregisterEvent, tabFrame, "BAG_UPDATE_DELAYED")
+			elseif tabFrame.UnregisterAllEvents then
+				pcall(tabFrame.UnregisterAllEvents, tabFrame)
+			end
+		end
+	end
+	tabFrame._syncBagEvent = syncTabBagEvent
+	if tabFrame.SetScript then
 		tabFrame:SetScript("OnEvent", function(_, ev)
 			if ev == "BAG_UPDATE_DELAYED" then
 				bagCacheDirty = true
@@ -1145,6 +1167,22 @@ local function buildUI()
 				end
 			end
 		end)
+		local hookFn = tabFrame.HookScript or tabFrame.SetScript
+		hookFn(tabFrame, "OnShow", function()
+			syncTabBagEvent(true)
+			bagCacheDirty = true
+			if tabFrame._mmRenderDirty then
+				tabFrame._mmRenderDirty = false
+				AHSellTab.Render()
+			end
+		end)
+		hookFn(tabFrame, "OnHide", function()
+			syncTabBagEvent(false)
+			bagCacheDirty = true
+		end)
+	end
+	if AHSellTab.IsShown() then
+		syncTabBagEvent(true)
 	end
 
 	AHSellTab.frame = tabFrame
@@ -2858,12 +2896,20 @@ local function buildUI()
 	if ns.Theme and ns.Theme.RegisterWidget then
 		ns.Theme.RegisterWidget(tabFrame, function()
 			lastChromeKey = nil
-			if AHSellTab.IsShown() then AHSellTab.Render() end
+			if AHSellTab.IsShown() then
+				AHSellTab.Render()
+			elseif tabFrame then
+				tabFrame._mmRenderDirty = true
+			end
 		end)
 	end
 	if ns.Theme and type(ns.Theme.OnCurrencyChanged) == "function" then
 		ns.Theme.OnCurrencyChanged(function()
-			if AHSellTab.IsShown() then AHSellTab.Render() end
+			if AHSellTab.IsShown() then
+				AHSellTab.Render()
+			elseif tabFrame then
+				tabFrame._mmRenderDirty = true
+			end
 		end)
 	end
 end
@@ -4131,6 +4177,9 @@ function AHSellTab.SelectTab()
 	if of then
 		triggerOpenSellAutoScan(of)
 	end
+	if tabFrame and tabFrame._syncBagEvent then
+		tabFrame._syncBagEvent(true)
+	end
 	AHSellTab.Render()
 	AHSellTab.SyncSpaceBinding()
 	return true
@@ -4140,6 +4189,9 @@ function AHSellTab.HideTab()
 	lastAutoScanItemKey = nil
 	lastAutoScanAt = 0
 	hideBelowVendorPopup()
+	if tabFrame and tabFrame._syncBagEvent then
+		tabFrame._syncBagEvent(false)
+	end
 	if tabFrame and tabFrame:IsShown() then
 		tabFrame:Hide()
 	end
@@ -4159,12 +4211,15 @@ function AHSellTab.OnStateUpdated()
 	if AHSellTab.IsShown() then
 		AHSellTab.Render()
 		AHSellTab.SyncSpaceBinding()
+	elseif tabFrame then
+		tabFrame._mmRenderDirty = true
 	end
 end
 
 function AHSellTab.Render()
 	if not initialized then buildUI() end
 	if not tabFrame then return end
+	tabFrame._mmRenderDirty = false
 
 	local of = getOrderFlow()
 	local st = of and of.GetState and of.GetState() or SELL_STATIC.emptyTbl

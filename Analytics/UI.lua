@@ -1462,6 +1462,8 @@ local function attachModalEscape(box, onHideExtra)
     end
     if box.SetScript then
         box:SetScript("OnShow", function(self)
+            self._escConsumed = false
+            self._pendingKeyDisable = false
             if self.RegisterEvent then
                 pcall(self.RegisterEvent, self, "PLAYER_REGEN_DISABLED")
                 pcall(self.RegisterEvent, self, "PLAYER_REGEN_ENABLED")
@@ -1470,6 +1472,7 @@ local function attachModalEscape(box, onHideExtra)
         end)
         box:SetScript("OnKeyDown", function(self, key)
             local isEsc = readable(key) and key == "ESCAPE"
+            if isEsc then self._escConsumed = true end
             if self.SetPropagateKeyboardInput and not inCombat() then
                 self:SetPropagateKeyboardInput(not isEsc)
             end
@@ -1477,7 +1480,9 @@ local function attachModalEscape(box, onHideExtra)
         end)
         box:SetScript("OnHide", function(self)
             if onHideExtra then onHideExtra(self) end
-            disableEscape(self, true)
+            local resetPropagate = not self._escConsumed
+            self._escConsumed = false
+            disableEscape(self, resetPropagate)
             if not self._pendingKeyDisable and self.UnregisterEvent then
                 pcall(self.UnregisterEvent, self, "PLAYER_REGEN_DISABLED")
                 pcall(self.UnregisterEvent, self, "PLAYER_REGEN_ENABLED")
@@ -3149,7 +3154,8 @@ function UI.ApplyTheme()
     styleSubBar(pal)
     local a = app()
     UI._applyingTheme = false
-    if a and a.panel and a.panel:IsShown() and type(a.activeTab) == "string" and a.activeTab:sub(1, 3) == "an_" then
+    local pVis = a and a.panel and ((a.panel.IsVisible and a.panel:IsVisible()) or (not a.panel.IsVisible and a.panel.IsShown and a.panel:IsShown()))
+    if pVis and type(a.activeTab) == "string" and a.activeTab:sub(1, 3) == "an_" then
         UI.Refresh(a.activeTab, UI.content, a.ui and a.ui.statusText)
     end
 end
@@ -3172,7 +3178,8 @@ local function registerContentWidget()
             local a = app()
             local activeTab = a and a.activeTab
             local isAnTab = type(activeTab) == "string" and activeTab:sub(1, 3) == "an_"
-            if isAnTab and a.panel and a.panel:IsShown() then
+            local pVis = a and a.panel and ((a.panel.IsVisible and a.panel:IsVisible()) or (not a.panel.IsVisible and a.panel.IsShown and a.panel:IsShown()))
+            if isAnTab and pVis then
                 refresh()
             else
                 for key, v in pairs(UI.views) do
@@ -3679,12 +3686,18 @@ function UI.Refresh(tab, container, status)
 end
 
 function UI.ScheduleRefresh()
+    local a = app()
+    local p = a and a.panel
+    local pVis = p and ((p.IsVisible and p:IsVisible()) or (not p.IsVisible and p.IsShown and p:IsShown()))
+    if not (pVis and type(a.activeTab) == "string" and a.activeTab:sub(1, 3) == "an_") then return end
     UI.refreshGeneration = (UI.refreshGeneration or 0) + 1
     local generation = UI.refreshGeneration
     local function run()
         if generation ~= UI.refreshGeneration then return end
-        local a = app()
-        if a and a.panel and a.panel:IsShown() and type(a.activeTab) == "string" and a.activeTab:sub(1, 3) == "an_" then refresh() end
+        local a2 = app()
+        local p2 = a2 and a2.panel
+        local p2Vis = p2 and ((p2.IsVisible and p2:IsVisible()) or (not p2.IsVisible and p2.IsShown and p2:IsShown()))
+        if p2Vis and type(a2.activeTab) == "string" and a2.activeTab:sub(1, 3) == "an_" then refresh() end
     end
     if C_Timer and C_Timer.After then C_Timer.After(0.5, run) end
 end
@@ -3750,8 +3763,12 @@ _G.SLASH_MERCHANTMASTERANALYTICS1 = "/mma"
 SlashCmdList.MERCHANTMASTERANALYTICS = UI.Slash
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")
-events:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_LOGIN" then UI.Register() end
+events:SetScript("OnEvent", function(self, event)
+    if event == "PLAYER_LOGIN" then
+        if UI.Register() and self.UnregisterEvent then
+            pcall(self.UnregisterEvent, self, "PLAYER_LOGIN")
+        end
+    end
 end)
 
 -- Portfolio Audit & Sync Modal (scoped to consume 0 top-level locals)
@@ -5458,10 +5475,15 @@ end
 
     local function getActiveEcon()
         local h = H() or host
-        if h and h.CurrentEconomyInfo then
-            local info = h.CurrentEconomyInfo()
-            if type(info) == "table" then return info.effectiveKey, info end
+        local info = (h and h.CurrentEconomyInfo) and h.CurrentEconomyInfo() or nil
+        local resolveFn = (h and h.ResolveEconKey) or (ns and ns.ResolveEconKey)
+        if type(resolveFn) == "function" then
+            local ok, ek = pcall(resolveFn, info)
+            if ok and type(ek) == "string" and ek ~= "" then
+                return ek, type(info) == "table" and info or nil
+            end
         end
+        if type(info) == "table" then return info.effectiveKey, info end
         return nil, nil
     end
 
@@ -6829,9 +6851,13 @@ end
 
     local function isRootVisible()
         if not state.root then return false end
+        if state.root.IsVisible and not state.root:IsVisible() then return false end
         if state.root.IsShown and not state.root:IsShown() then return false end
         local p = state.root.GetParent and state.root:GetParent() or nil
-        if p and p.IsShown and not p:IsShown() then return false end
+        if p then
+            if p.IsVisible and not p:IsVisible() then return false end
+            if p.IsShown and not p:IsShown() then return false end
+        end
         return true
     end
 
@@ -9309,6 +9335,16 @@ end
             if not isRootVisible() then return end
             local cur = app()
             if cur and cur._openingDeepAnalysis then return end
+            if state.target and (isPlaceholderItemName(state.target.name) or isPlaceholderItemName(state.titleText)) then
+                local tid = getTargetItemID(state.target)
+                local h = H() or host
+                local resolved = (tid and h and h.ItemName) and h.ItemName(tid) or nil
+                if type(resolved) == "string" and not isPlaceholderItemName(resolved) then
+                    state.target.name = resolved
+                    state.qlDualCache = nil
+                    state.dirtyThemeRender = true
+                end
+            end
             local curRev = (T and T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
             if (state.dirtyThemeRender or state.lastCurrencyRev ~= curRev) and state.target then
                 state.dirtyThemeRender = false
@@ -9341,6 +9377,7 @@ end
                     state._qrDirty = true
                 end
             elseif ev == "GET_ITEM_INFO_RECEIVED" then
+                if not isRootVisible() then return end
                 if arg2 == true and type(arg1) == "number" and arg1 > 0 and state.target then
                     local tid = getTargetItemID(state.target)
                     if tid and tid == arg1 then
@@ -9350,18 +9387,18 @@ end
                             if isPlaceholderItemName(state.target.name) or isPlaceholderItemName(state.titleText) then
                                 state.target.name = resolved
                                 state.qlDualCache = nil
-                                if isRootVisible() then
-                                    DeepAnalysis.Render(state.target, true)
-                                else
-                                    state.dirtyThemeRender = true
-                                end
+                                DeepAnalysis.Render(state.target, true)
                             end
                         end
                     end
                 end
             end
         end)
-        root:SetScript("OnShow", flushDirtyTheme)
+        if root.HookScript then
+            root:HookScript("OnShow", flushDirtyTheme)
+        else
+            root:SetScript("OnShow", flushDirtyTheme)
+        end
         local function onRootHide()
             hideTooltip()
             DeepAnalysis.CloseItemSearchDrop()

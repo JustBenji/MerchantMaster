@@ -98,6 +98,150 @@ local function isSafeItemID(v)
 	return type(v) == "number" and v == v and v > 0 and v < math.huge and v == math.floor(v)
 end
 
+local liveVendorSellLRU = { tbl = nil, prev = {}, next = {}, head = nil, tail = nil, count = 0, cap = 4096 }
+
+local function unlinkLiveVendorSellKey(id)
+	if id == nil then return end
+	local p = liveVendorSellLRU.prev[id]
+	local n = liveVendorSellLRU.next[id]
+	local inList = (p ~= nil or n ~= nil or liveVendorSellLRU.head == id or liveVendorSellLRU.tail == id)
+	if not inList then return end
+	if p ~= nil then
+		liveVendorSellLRU.next[p] = n
+	elseif liveVendorSellLRU.head == id then
+		liveVendorSellLRU.head = n
+	end
+	if n ~= nil then
+		liveVendorSellLRU.prev[n] = p
+	elseif liveVendorSellLRU.tail == id then
+		liveVendorSellLRU.tail = p
+	end
+	liveVendorSellLRU.prev[id] = nil
+	liveVendorSellLRU.next[id] = nil
+	if liveVendorSellLRU.count > 0 then
+		liveVendorSellLRU.count = liveVendorSellLRU.count - 1
+	end
+end
+
+local function touchLiveVendorSellKey(id)
+	if id == nil then return end
+	if liveVendorSellLRU.head == id then return end
+	local p = liveVendorSellLRU.prev[id]
+	local n = liveVendorSellLRU.next[id]
+	local inList = (p ~= nil or n ~= nil or liveVendorSellLRU.tail == id)
+	if inList then
+		if p ~= nil then liveVendorSellLRU.next[p] = n end
+		if n ~= nil then
+			liveVendorSellLRU.prev[n] = p
+		elseif liveVendorSellLRU.tail == id then
+			liveVendorSellLRU.tail = p
+		end
+	else
+		liveVendorSellLRU.count = liveVendorSellLRU.count + 1
+	end
+	local oldHead = liveVendorSellLRU.head
+	liveVendorSellLRU.prev[id] = nil
+	liveVendorSellLRU.next[id] = oldHead
+	if oldHead ~= nil then
+		liveVendorSellLRU.prev[oldHead] = id
+	else
+		liveVendorSellLRU.tail = id
+	end
+	liveVendorSellLRU.head = id
+end
+
+local function syncLiveVendorSellLRU(tbl)
+	if not isSafeTable(tbl) then return end
+	if liveVendorSellLRU.tbl == tbl then return end
+	liveVendorSellLRU.tbl = tbl
+	liveVendorSellLRU.prev = {}
+	liveVendorSellLRU.next = {}
+	liveVendorSellLRU.head = nil
+	liveVendorSellLRU.tail = nil
+	liveVendorSellLRU.count = 0
+	for k in pairs(tbl) do
+		if isSafeItemID(k) then
+			touchLiveVendorSellKey(k)
+		end
+	end
+end
+
+local function trimLiveVendorSellLRU(tbl, maxEntries)
+	if not isSafeTable(tbl) then return 0 end
+	syncLiveVendorSellLRU(tbl)
+	local cap = (type(maxEntries) == "number" and maxEntries > 0) and math.floor(maxEntries) or (liveVendorSellLRU.cap or 4096)
+	local evicted = 0
+	while liveVendorSellLRU.count > cap do
+		local victim = liveVendorSellLRU.tail
+		if victim == nil then break end
+		unlinkLiveVendorSellKey(victim)
+		if tbl[victim] ~= nil then
+			tbl[victim] = nil
+			evicted = evicted + 1
+		end
+	end
+	return evicted
+end
+
+function ns.EnforceLiveVendorSellCap(maxEntries)
+	local db = ns.GetDB and ns.GetDB()
+	if not (isSafeTable(db) and isSafeTable(db.liveVendorSell)) then return 0 end
+	return trimLiveVendorSellLRU(db.liveVendorSell, maxEntries)
+end
+
+function ns.PruneEquipmentLiveVendorSell()
+	local db = ns.GetDB and ns.GetDB()
+	if not (isSafeTable(db) and isSafeTable(db.liveVendorSell)) then return 0 end
+	local tbl = db.liveVendorSell
+	syncLiveVendorSellLRU(tbl)
+	local catalogIDs = ns.ALL_CATALOG_IDS
+	local instFn = (_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
+	local getSeg = ns.Pricing and ns.Pricing.GetItemSegmentKey
+	local toRemove = {}
+	for id in pairs(tbl) do
+		if isSafeItemID(id) and not (catalogIDs and catalogIDs[id]) then
+			local isEquip = false
+			local hasInstantCls = false
+			if type(instFn) == "function" then
+				local ok, _, _, _, _, _, cls = pcall(instFn, id)
+				if ok and type(cls) == "number" then
+					hasInstantCls = true
+					if cls == 2 or cls == 4 then
+						isEquip = true
+					end
+				end
+			end
+			if not hasInstantCls and not isEquip and type(getSeg) == "function" then
+				local ok, seg = pcall(getSeg, id)
+				if ok and seg == "equipment" then
+					isEquip = true
+				end
+			end
+			if isEquip then
+				toRemove[#toRemove + 1] = id
+			end
+		end
+	end
+	local pruned = 0
+	for i = 1, #toRemove do
+		local id = toRemove[i]
+		unlinkLiveVendorSellKey(id)
+		tbl[id] = nil
+		pruned = pruned + 1
+	end
+	pruned = pruned + trimLiveVendorSellLRU(tbl, liveVendorSellLRU.cap)
+	return pruned
+end
+
+function ns.GetLiveVendorSellCacheStats()
+	local db = ns.GetDB and ns.GetDB()
+	if isSafeTable(db) and isSafeTable(db.liveVendorSell) then
+		syncLiveVendorSellLRU(db.liveVendorSell)
+		return liveVendorSellLRU.count or 0, liveVendorSellLRU.cap or 4096
+	end
+	return 0, liveVendorSellLRU.cap or 4096
+end
+
 -- Queries the live WoW client for an item's current server vendor sell price (return #11 of GetItemInfo).
 -- Returns liveCopper (or nil if uncached), changed (true if it differs from prior cached/static price).
 function ns.SyncLiveVendorSell(itemID)
@@ -123,9 +267,11 @@ function ns.SyncLiveVendorSell(itemID)
 		local db = ns.GetDB and ns.GetDB()
 		if db then
 			db.liveVendorSell = db.liveVendorSell or {}
-			local prev = db.liveVendorSell[itemID]
+			local lvs = db.liveVendorSell
+			syncLiveVendorSellLRU(lvs)
+			local prev = lvs[itemID]
 			if prev ~= v then
-				db.liveVendorSell[itemID] = v
+				lvs[itemID] = v
 				local staticPrev = (ns.ITEM_VENDOR_SELL and ns.ITEM_VENDOR_SELL[itemID])
 					or (_G.MerchantProfessorNS and _G.MerchantProfessorNS.ITEM_INFO
 						and _G.MerchantProfessorNS.ITEM_INFO[itemID]
@@ -134,6 +280,10 @@ function ns.SyncLiveVendorSell(itemID)
 					changed = true
 				end
 			end
+			touchLiveVendorSellKey(itemID)
+			if liveVendorSellLRU.count > (liveVendorSellLRU.cap or 4096) then
+				trimLiveVendorSellLRU(lvs, liveVendorSellLRU.cap)
+			end
 		end
 	end
 	if ec and ec.vendorSell then
@@ -141,6 +291,9 @@ function ns.SyncLiveVendorSell(itemID)
 			changed = true
 		end
 		ec.vendorSell[itemID] = v
+	end
+	if changed then
+		ns.liveVendorSellEpoch = (ns.liveVendorSellEpoch or 1) + 1
 	end
 	return v, changed
 end
@@ -161,8 +314,11 @@ function ns.GetVendorSellPrice(itemID)
 	end
 	-- 2. Previously captured live WoW client vendor sell price (beats stale static tables after /reload)
 	local db = ns.GetDB and ns.GetDB()
-	local savedLive = db and db.liveVendorSell and db.liveVendorSell[itemID]
+	local lvs = db and db.liveVendorSell
+	local savedLive = lvs and lvs[itemID]
 	if isSafeVendorNumber(savedLive) then
+		syncLiveVendorSellLRU(lvs)
+		touchLiveVendorSellKey(itemID)
 		local v = math.floor(savedLive + 0.5)
 		if ec then ec.vendorSell[itemID] = v end
 		return v
@@ -3863,8 +4019,12 @@ function ns.GetSavedItemLots(itemID, econKey)
 	local db = ns.GetDB()
 	if not (isSafeTable(db) and isSafeTable(db.ahLots)) then return nil end
 	if econKey == nil or (issecretvalue and issecretvalue(econKey)) then
-		local econInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()
-		econKey = isSafeTable(econInfo) and econInfo.effectiveKey or nil
+		if type(ns.ResolveEconKey) == "function" then
+			econKey = ns.ResolveEconKey()
+		else
+			local econInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()
+			econKey = isSafeTable(econInfo) and econInfo.effectiveKey or nil
+		end
 	end
 	if econKey == nil then return nil end
 	local econLots = db.ahLots[econKey]
@@ -6088,7 +6248,7 @@ local function collectEvaluatedCraftCandidates(opts)
 										repMet = repMet,
 										favorCost = rec.favorCost or 0,
 										source = rec.source,
-										numMade = math.max(1, rec.numMade or 1),
+										numMade = math.max(1, tonumber(rec.numMade) or 1),
 										unlock = unlock,
 										craftAbility = craftAbility,
 										canCraft = craftAbility.ableToCraft,
@@ -6131,8 +6291,9 @@ local function getDailySoldWithSnapshotFallback(itemID)
 	end
 	local ms = ns.MarketScan
 	if ms and type(ms.GetLocalVelocity) == "function" then
-		local econ = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()
-		local econKey = econ and econ.effectiveKey or nil
+		local econKey = (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey())
+			or (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey)
+			or nil
 		local ok, vel = pcall(ms.GetLocalVelocity, itemID, econKey)
 		if ok and type(vel) == "table" and (tonumber(vel.scanPairs) or 0) >= 2
 			and type(vel.clearsPerDay) == "number" and vel.clearsPerDay >= 0 then
@@ -6183,7 +6344,7 @@ local function buildProfitSpreadRowsImpl(opts)
 			local lastKnownPrice, lastKnownSource = ns.GetLastKnownAHPrice(id)
 			local netLive = applyAHCut and math.floor(ahPrice * 0.95 + 0.5) or ahPrice
 			local netReal = applyAHCut and math.floor(realGross * 0.95 + 0.5) or realGross
-			local dep12h = ns.GetAHListingDeposit(id, 1, 1) or 0
+			local dep12h = ns.GetAHUnitDeposit(id, 1, cand.numMade) or 0
 			local failProb = math.max(0, math.min(0.65, 1 - (saleRate or 0.35)))
 			local realizedUnitProfit = netReal - cand.craftCost - math.floor(dep12h * failProb + 0.5)
 			local liveUnitProfit = netLive - cand.craftCost
@@ -6357,8 +6518,9 @@ local function buildProfitSpreadRowsImpl(opts)
 	local velocitySource = hasSnapshots and "snapshot" or "live_ah"
 	local emptyReason, emptyMessage = nil, nil
 	if #rows == 0 and not hasSnapshots and velocityCount == 0 then
-		local econ = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()
-		local econKey = econ and econ.effectiveKey or nil
+		local econKey = (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey())
+			or (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey)
+			or nil
 		local db = (ns.GetDB and ns.GetDB()) or _G.MerchantMasterDB
 		local ahTbl = db and type(db.ahPrices) == "table" and econKey and db.ahPrices[econKey] or nil
 		local histTbl = db and type(db.ahHistory) == "table" and econKey and db.ahHistory[econKey] or nil
@@ -6393,14 +6555,166 @@ local function buildProfitSpreadRowsImpl(opts)
 	return rows, summary
 end
 
+local profitSpreadMemo = { epochStamp = nil, entries = {}, order = {}, maxEntries = 8, hits = 0, misses = 0 }
+
+function ns.InvalidateProfitSpreadCache()
+	profitSpreadMemo.epochStamp = nil
+	profitSpreadMemo.entries = {}
+	profitSpreadMemo.order = {}
+end
+
+function ns.GetProfitSpreadMemoStats()
+	return profitSpreadMemo.hits or 0, profitSpreadMemo.misses or 0, #(profitSpreadMemo.order or {})
+end
+
+local function cloneProfitSpreadResult(entry)
+	local srcRows = entry.rows or {}
+	local outRows = {}
+	local planRows = {}
+	for i = 1, #srcRows do
+		local src = srcRows[i]
+		local copy = {}
+		for k, v in pairs(src) do copy[k] = v end
+		outRows[i] = copy
+		if copy.inSpreadPlan and copy.spreadRank then
+			planRows[copy.spreadRank] = copy
+		end
+	end
+	local srcSum = entry.summary or {}
+	local outSum = {}
+	for k, v in pairs(srcSum) do outSum[k] = v end
+	outSum.planRows = planRows
+	outSum.bestRow = outRows[1]
+	return outRows, outSum
+end
+
+local function buildProfitSpreadMemoKeys(opts)
+	local db = (ns.GetDB and ns.GetDB()) or _G.MerchantMasterDB
+	local econKey = (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey())
+		or (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey)
+		or ""
+	local profMap = isSafeTable(opts.profMap) and opts.profMap or ns.GetPlayerProfessions()
+	local repState = isSafeTable(opts.repState) and opts.repState or ns.GetMerchantReputation()
+	local ahTbl = isSafeTable(db) and isSafeTable(db.ahPrices) and econKey ~= "" and db.ahPrices[econKey] or nil
+	local ahScanAt = (isSafeTable(ahTbl) and (tonumber(ahTbl._scannedAt) or tonumber(ahTbl.scannedAt))) or 0
+	local nowSec = (type(time) == "function" and time()) or 0
+	local timeBucket = (type(nowSec) == "number" and nowSec > 0) and math.floor(nowSec / 30) or 0
+	local epochStamp = table.concat({
+		tostring(ns.priceCacheEpoch or 1),
+		tostring(ns.priceItemRevision or 1),
+		tostring(ns.recipeStateEpoch or 1),
+		tostring(ns.repStateEpoch or 1),
+		tostring(ns.liveVendorSellEpoch or 1),
+		econKey,
+		tostring(ns.GetEffectivePriceSource and ns.GetEffectivePriceSource() or ""),
+		tostring(ns.GetBackgroundPriceMode and ns.GetBackgroundPriceMode() or ""),
+		(ns.IsTSMAvailable and ns.IsTSMAvailable()) and "1" or "0",
+		(ns.HasSnapshots and ns.HasSnapshots()) and "1" or "0",
+		tostring(db),
+		tostring(ns.RECIPES),
+		tostring(ns.RECIPES and #ns.RECIPES or 0),
+		tostring(ns.activeChar),
+		tostring(ns.GetDailySold),
+		tostring(ahScanAt),
+		tostring(timeBucket),
+	}, "|")
+	local needle = (type(opts.search) == "string" and opts.search or ""):lower():match("^%s*(.-)%s*$") or ""
+	local profFilter = opts.profFilter or "all"
+	local unlockFilter = opts.knownRecipesOnly and "known" or (opts.unlockFilter or "all")
+	local craftableFilter = opts.craftableFilter or "all"
+	local merchantOnly = (opts.merchantVendorOnly or opts.sourceFilter == "camp") and true or false
+	local sourceFilter = opts.sourceFilter or "all"
+	local applyAHCut = (opts.applyAHCut ~= false)
+	local subMode = opts.subCraftMode or "smart"
+	local spreadCount = math.max(1, tonumber(opts.spreadCount) or 8)
+	local diversifyProfs = (opts.diversifyProfs ~= false)
+	local demandFilter = opts.demandFilter or "all"
+	local spreadQueue = opts.spreadQueue or (isSafeTable(db) and db.spreadQueue) or nil
+	local customPrices = opts.outlierPrices or (isSafeTable(db) and db.outlierPrices) or nil
+	local repFacSig = (repState and type(repState.factionsDigest) == "string" and repState.factionsDigest ~= "")
+		and repState.factionsDigest
+		or (repState and serializeMapSig(repState.factions) or "")
+	local ch = ns.activeChar
+	local cdSig = isSafeTable(ch) and (serializeMapSig(ch.cooldowns) .. ";" .. serializeMapSig(ch.cooldownGroups)) or ""
+	local sig = table.concat({
+		needle,
+		tostring(profFilter),
+		tostring(unlockFilter),
+		tostring(craftableFilter),
+		merchantOnly and "1" or "0",
+		tostring(sourceFilter),
+		serializeMapSig(opts.recipeSources),
+		applyAHCut and "1" or "0",
+		tostring(subMode),
+		serializeMapSig(opts.subCraftOverrides),
+		tostring(spreadCount),
+		diversifyProfs and "1" or "0",
+		tostring(demandFilter),
+		(opts.bisOnly and "1" or "0"),
+		serializeMapSig(spreadQueue),
+		serializeMapSig(customPrices),
+		serializeMapSig(profMap),
+		tostring(repState and repState.standing or 4),
+		tostring(repState and repState.totalFromNeutral or 0),
+		tostring(repState and repState.playerFaction or ""),
+		repFacSig,
+		(ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(opts)) and "1" or "0",
+		cdSig,
+	}, "\31")
+	return epochStamp, sig
+end
+
 function ns.BuildProfitSpreadRows(opts)
-	ns.BeginEval()
-	opts = opts or {}
+	opts = isSafeTable(opts) and opts or {}
 	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
+	local okKey, epochStamp, sig = pcall(buildProfitSpreadMemoKeys, opts)
+	if okKey and epochStamp and sig then
+		if profitSpreadMemo.epochStamp ~= epochStamp then
+			profitSpreadMemo.epochStamp = epochStamp
+			profitSpreadMemo.entries = {}
+			profitSpreadMemo.order = {}
+		end
+		local cached = profitSpreadMemo.entries[sig]
+		if cached then
+			profitSpreadMemo.hits = (profitSpreadMemo.hits or 0) + 1
+			if evalTok and ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
+			return cloneProfitSpreadResult(cached)
+		end
+	end
+
+	ns.BeginEval()
 	local ok, rows, summary = pcall(buildProfitSpreadRowsImpl, opts)
 	if evalTok and ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
 	ns.EndEval()
 	if not ok then error(rows, 0) end
+
+	if okKey and epochStamp and sig then
+		profitSpreadMemo.misses = (profitSpreadMemo.misses or 0) + 1
+		local postEpochStamp = epochStamp
+		if (ns.liveVendorSellEpoch or 1) ~= nil then
+			local okPost, pStamp = pcall(buildProfitSpreadMemoKeys, opts)
+			if okPost and pStamp then postEpochStamp = pStamp end
+		end
+		if profitSpreadMemo.epochStamp ~= postEpochStamp then
+			profitSpreadMemo.epochStamp = postEpochStamp
+			profitSpreadMemo.entries = {}
+			profitSpreadMemo.order = {}
+		end
+		if profitSpreadMemo.entries[sig] == nil then
+			local order = profitSpreadMemo.order
+			order[#order + 1] = sig
+			local maxEntries = profitSpreadMemo.maxEntries or 8
+			while #order > maxEntries do
+				local evictSig = table.remove(order, 1)
+				if evictSig ~= nil then
+					profitSpreadMemo.entries[evictSig] = nil
+				end
+			end
+		end
+		local entry = { rows = rows, summary = summary }
+		profitSpreadMemo.entries[sig] = entry
+		return cloneProfitSpreadResult(entry)
+	end
 	return rows, summary
 end
 
@@ -7127,7 +7441,12 @@ function ns.GetItemCostBasis(itemID)
 	local id = tonumber(itemID)
 	if not id or id <= 0 then return nil, nil end
 	local econ = "default"
-	if type(ns.CurrentEconomyInfo) == "function" then
+	if type(ns.ResolveEconKey) == "function" then
+		local okE, ek = pcall(ns.ResolveEconKey)
+		if okE and type(ek) == "string" and ek ~= "" then
+			econ = ek
+		end
+	elseif type(ns.CurrentEconomyInfo) == "function" then
 		local okE, info = pcall(ns.CurrentEconomyInfo)
 		local ek = (okE and type(info) == "table") and (info.effectiveKey or info.key) or nil
 		if type(ek) == "string" and ek ~= "" then

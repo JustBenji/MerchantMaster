@@ -387,6 +387,13 @@ end
 local gradColorCreator, gradBotObj, gradTopObj, gradCanReuseRGBA
 local function applyVerticalGradient(tex, botCol, topCol, fallbackCol)
     if not tex then return false end
+    local theme = (host and host.Theme) or (ns and ns.Theme)
+    if theme and type(theme.SetGradientFill) == "function"
+        and ((tex.SetGradient and _G.CreateColor) or tex.SetGradientAlpha) then
+        if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+        local ok, applied = pcall(theme.SetGradientFill, tex, "VERTICAL", topCol, botCol, fallbackCol)
+        if ok and applied then return true end
+    end
     local br, bg, bb, ba = botCol[1] or 1, botCol[2] or 1, botCol[3] or 1, (botCol[4] ~= nil) and botCol[4] or 1
     local tr, tg, tb, ta = topCol[1] or 1, topCol[2] or 1, topCol[3] or 1, (topCol[4] ~= nil) and topCol[4] or 1
     local createFn = _G.CreateColor
@@ -426,6 +433,15 @@ local function applyVerticalGradient(tex, botCol, topCol, fallbackCol)
     return false
 end
 
+local function animationsDisabled()
+    local theme = (host and host.Theme) or (ns and ns.Theme)
+    if theme and type(theme.AnimationsDisabled) == "function" then
+        local ok, disabled = pcall(theme.AnimationsDisabled)
+        if ok and disabled == true then return true end
+    end
+    return false
+end
+
 -- Zero-idle, zero-OnUpdate, combat-safe alpha ease-out via native WoW AnimationGroup.
 local function attachAlphaEase(region, durationSec, fromAlpha, toAlpha)
     if not (region and region.CreateAnimationGroup) then
@@ -449,7 +465,7 @@ local function attachAlphaEase(region, durationSec, fromAlpha, toAlpha)
     local ctrl = { ag = ag, an = an, region = region, toAlpha = toAlpha or 1.0 }
     function ctrl:Play(instant)
         if self.ag and self.ag.Stop then self.ag:Stop() end
-        if instant then
+        if instant or animationsDisabled() then
             if self.region.SetAlpha then self.region:SetAlpha(self.toAlpha) end
             return
         end

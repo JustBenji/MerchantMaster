@@ -1800,6 +1800,40 @@ do
                 "R2.4e: paintRowsOnly mutates rf.data in-place without allocating a new table per row")
         end
     end
+
+    -- R3 #7: bindEscapeClose keeps propagate=false across Esc-triggered OnHide without locking WASD
+    do
+        local origCombat = _G.InCombatLockdown
+        _G.InCombatLockdown = function() return false end
+        for _, spec in ipairs({
+            { modal = view.pickerModal, label = "pickerModal" },
+            { modal = view.gakModal, label = "gakModal" },
+        }) do
+            local m = spec.modal
+            check(m ~= nil, "R3 #7: " .. spec.label .. " exists")
+            if m then
+                m:Show()
+                check(m:IsShown() and m.keyboard == true and m.propagate == true,
+                    "R3 #7: " .. spec.label .. " enables keyboard with propagate=true on Show (WASD safe)")
+                m:GetScript("OnKeyDown")(m, "W")
+                check(m:IsShown() and m.propagate == true,
+                    "R3 #7: " .. spec.label .. " keeps propagate=true on non-ESCAPE key 'W'")
+                m:GetScript("OnKeyDown")(m, "ESCAPE")
+                check(not m:IsShown() and m.keyboard == false and m.propagate == false and m._escConsumed == false,
+                    "R3 #7: " .. spec.label .. " ESC consumes key (propagate=false through OnHide) and disables keyboard (got kb="
+                    .. tostring(m.keyboard) .. ", prop=" .. tostring(m.propagate) .. ")")
+                -- Re-opening restores propagate=true so WASD is never locked
+                m:Show()
+                check(m:IsShown() and m.keyboard == true and m.propagate == true,
+                    "R3 #7: " .. spec.label .. " re-Show restores propagate=true and keyboard=true")
+                -- Non-Esc close (X / Done button) resets propagate=true and disables keyboard
+                m:Hide()
+                check(not m:IsShown() and m.keyboard == false and m.propagate == true,
+                    "R3 #7: " .. spec.label .. " non-Esc Hide disables keyboard and resets propagate=true")
+            end
+        end
+        _G.InCombatLockdown = origCombat
+    end
 end
 
 -- Restore globals cleanly

@@ -1502,6 +1502,91 @@ do
 	_G.issecrettable = nil
 	eq(MerchantMasterLedgerDB.inventory[mainKey].bank[lensID], 2, "6b: secret value probes never corrupt stored inventory")
 
+	-- 6b-2) Cycle 3 #3: Secret value mid-bag / mid-bank scan returns incomplete=true and preserves prior saved bags/bank
+	do
+		local savedCContainer = _G.C_Container
+		local savedGetSlots = _G.GetContainerNumSlots
+		local savedGetItem = _G.GetContainerItemInfo
+		local savedIsSecret = _G.issecretvalue
+		local savedIsSecretTbl = _G.issecrettable
+		local SECRET_NUM = {}
+		local SECRET_INFO = {}
+		_G.issecretvalue = function(v) return v == SECRET_NUM or v == SECRET_INFO end
+		_G.issecrettable = function(v) return v == SECRET_INFO end
+
+		-- Seed clean prior bags + bank snapshot for mainKey
+		_G.MerchantMasterLedgerDB.inventory[mainKey] = {
+			econ = econ,
+			faction = "Horde",
+			bags = { [2447] = 15, [4306] = 7 },
+			boundBags = { [2447] = 5 },
+			bank = { [lensID] = 2, [4306] = 20 },
+			boundBank = { [lensID] = 1 },
+			mail = {},
+			gear = {},
+		}
+		local verBefore = Inventory.version
+
+		-- Mid-bag secret slot itemID
+		_G.C_Container = {
+			GetContainerNumSlots = function(bag) return bag == 0 and 2 or 0 end,
+			GetContainerItemInfo = function(bag, slot)
+				if bag == 0 and slot == 1 then
+					return { itemID = 765, stackCount = 1, hyperlink = "|Hitem:765|h[Silverleaf]|h", isBound = false }
+				elseif bag == 0 and slot == 2 then
+					return { itemID = SECRET_NUM, stackCount = 3, hyperlink = "|Hitem:2447|h[Peacebloom]|h", isBound = false }
+				end
+				return nil
+			end,
+		}
+		Inventory.ScanCurrentChar({ char = mainKey, econ = econ, skipGear = true })
+		eq(_G.MerchantMasterLedgerDB.inventory[mainKey].bags[2447], 15, "6b-2: mid-bag secret itemID preserves prior bags[2447]=15")
+		eq(_G.MerchantMasterLedgerDB.inventory[mainKey].bags[4306], 7, "6b-2: mid-bag secret itemID preserves prior bags[4306]=7")
+		eq(_G.MerchantMasterLedgerDB.inventory[mainKey].bags[765], nil, "6b-2: mid-bag secret itemID does not write partial scan")
+		eq(_G.MerchantMasterLedgerDB.inventory[mainKey].boundBags[2447], 5, "6b-2: mid-bag secret itemID preserves prior boundBags")
+
+		-- Mid-bag secret GetContainerNumSlots
+		_G.C_Container = {
+			GetContainerNumSlots = function(bag) return bag == 0 and 1 or SECRET_NUM end,
+			GetContainerItemInfo = function() return nil end,
+		}
+		Inventory.ScanCurrentChar({ char = mainKey, econ = econ, skipGear = true })
+		eq(_G.MerchantMasterLedgerDB.inventory[mainKey].bags[2447], 15, "6b-2: secret bag slot count preserves prior bags")
+
+		-- Mid-bank secret slot table
+		_G.C_Container = {
+			GetContainerNumSlots = function(bag) return bag == -1 and 2 or 0 end,
+			GetContainerItemInfo = function(bag, slot)
+				if bag == -1 and slot == 1 then
+					return { itemID = 765, stackCount = 1, hyperlink = "|Hitem:765|h[Silverleaf]|h", isBound = false }
+				elseif bag == -1 and slot == 2 then
+					return SECRET_INFO
+				end
+				return nil
+			end,
+		}
+		Inventory.ScanBank()
+		eq(_G.MerchantMasterLedgerDB.inventory[mainKey].bank[lensID], 2, "6b-2: mid-bank secret slot preserves prior bank[lensID]=2")
+		eq(_G.MerchantMasterLedgerDB.inventory[mainKey].bank[4306], 20, "6b-2: mid-bank secret slot preserves prior bank[4306]=20")
+		eq(_G.MerchantMasterLedgerDB.inventory[mainKey].bank[765], nil, "6b-2: mid-bank secret slot does not overwrite with partial scan")
+		eq(_G.MerchantMasterLedgerDB.inventory[mainKey].boundBank[lensID], 1, "6b-2: mid-bank secret slot preserves prior boundBank")
+		eq(Inventory.version, verBefore, "6b-2: incomplete secret bag/bank scans do not bump Inventory.version")
+
+		-- Mid-bank secret GetContainerNumSlots
+		_G.C_Container = {
+			GetContainerNumSlots = function() return SECRET_NUM end,
+			GetContainerItemInfo = function() return nil end,
+		}
+		Inventory.ScanBank()
+		eq(_G.MerchantMasterLedgerDB.inventory[mainKey].bank[lensID], 2, "6b-2: secret bank slot count preserves prior bank")
+
+		_G.C_Container = savedCContainer
+		_G.GetContainerNumSlots = savedGetSlots
+		_G.GetContainerItemInfo = savedGetItem
+		_G.issecretvalue = savedIsSecret
+		_G.issecrettable = savedIsSecretTbl
+	end
+
 	-- 6c) Lua 5.1 Bytecode OP_SETGLOBAL == 0 verification across test_inventory_snapshots.lua and touched modules
 	local function countSetGlobals(filePath)
 		local fh = assert(io.open(filePath, "rb"))

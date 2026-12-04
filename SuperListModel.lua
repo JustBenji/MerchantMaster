@@ -9,6 +9,42 @@ end
 local function numeric(v)
     return readable(v) and type(v)=="number" and v==v and v~=math.huge and v~=-math.huge
 end
+local function resolveEconKey(context)
+    if type(context) == "string" and readable(context) and context ~= "" and context ~= "auto" then
+        return context
+    end
+    if type(context) == "table" and readable(context) then
+        if readable(context.economy) and type(context.economy) == "string" and context.economy ~= "" and context.economy ~= "auto" then
+            return context.economy
+        end
+        if readable(context.econKey) and type(context.econKey) == "string" and context.econKey ~= "" and context.econKey ~= "auto" then
+            return context.econKey
+        end
+        if type(context.econInfo) == "table" and readable(context.econInfo)
+            and readable(context.econInfo.effectiveKey) and type(context.econInfo.effectiveKey) == "string"
+            and context.econInfo.effectiveKey ~= "" and context.econInfo.effectiveKey ~= "auto" then
+            return context.econInfo.effectiveKey
+        end
+    end
+    if type(ns.ResolveEconKey) == "function" then
+        local econ = ns.ResolveEconKey(context)
+        if readable(econ) and type(econ) == "string" and econ ~= "" then
+            return econ
+        end
+    end
+    if ns.CurrentEconomyInfo then
+        local info = ns.CurrentEconomyInfo()
+        if type(info) == "table" and readable(info) and readable(info.effectiveKey)
+            and type(info.effectiveKey) == "string" and info.effectiveKey ~= "" then
+            return info.effectiveKey
+        end
+    end
+    if ns.DetectActiveEconomy then
+        local e = ns.DetectActiveEconomy()
+        if readable(e) and type(e) == "string" and e ~= "" then return e end
+    end
+    return nil
+end
 local cachedOutputsByReagent, cachedOutputsCatalog, cachedOutputsCatalogLen, cachedOutputsByOutRef
 local function invalidateOutputsByReagentCache()
     cachedOutputsByReagent = nil
@@ -733,21 +769,7 @@ do
         return subBucket
     end
 
-    function H.resolveEconKey(context)
-        local econ = context and text(context.economy)
-        if econ and econ ~= "" then return econ end
-        if ns.CurrentEconomyInfo then
-            local info = ns.CurrentEconomyInfo()
-            if type(info) == "table" and readable(info) and type(info.effectiveKey) == "string" and info.effectiveKey ~= "" then
-                return info.effectiveKey
-            end
-        end
-        if ns.DetectActiveEconomy then
-            local e = ns.DetectActiveEconomy()
-            if readable(e) and type(e) == "string" and e ~= "" then return e end
-        end
-        return nil
-    end
+    H.resolveEconKey = resolveEconKey
 
     function H.itemName(id)
         if ns.ItemName then
@@ -3595,24 +3617,7 @@ do
         return best
     end
 
-    function H.resolveEconKey(context)
-        local econ = text(context and context.economy)
-        if econ ~= "" then return econ end
-        if context and context.econInfo and readable(context.econInfo) and text(context.econInfo.effectiveKey) ~= "" then
-            return context.econInfo.effectiveKey
-        end
-        if ns.CurrentEconomyInfo then
-            local info = ns.CurrentEconomyInfo()
-            if type(info) == "table" and readable(info) and text(info.effectiveKey) ~= "" then
-                return info.effectiveKey
-            end
-        end
-        if ns.DetectActiveEconomy then
-            local e = ns.DetectActiveEconomy()
-            if readable(e) and type(e) == "string" and e ~= "" then return e end
-        end
-        return nil
-    end
+    H.resolveEconKey = resolveEconKey
 
     function H.ownedQty(context, id, name)
         local ids = H.tableVal(context and context.ownedCountsByID)
@@ -3841,6 +3846,9 @@ do
         _G.MerchantMasterDB.includeEquipmentInAllItems = nextVal
         if prevVal ~= nextVal then
             AI.InvalidateCatalog()
+            if not nextVal and type(ns.ClearEquipmentPricingCaches) == "function" then
+                pcall(ns.ClearEquipmentPricingCaches)
+            end
             if ns.AllItems and type(ns.AllItems.Invalidate) == "function" then
                 ns.AllItems.Invalidate()
             end
@@ -4019,6 +4027,9 @@ do
         if catalogCache then
             if includeArmory ~= catalogHasArmory or includeEquip ~= catalogIncludedEquip then
                 -- Upgrade or downgrade catalog whenever Armory or equipment inclusion mode changes
+                if catalogIncludedEquip and not includeEquip and type(ns.ClearEquipmentPricingCaches) == "function" then
+                    pcall(ns.ClearEquipmentPricingCaches)
+                end
             elseif rawSig == catalogRawSig and ahSig == catalogAhSig then
                 return catalogCache
             elseif rawSig == catalogRawSig then
@@ -4117,21 +4128,22 @@ do
         local probed = {}
         local fromMarket = {}
         local namesByID = ns.ITEM_NAMES_BY_ID
-        local idsByName = ns.ITEM_IDS_BY_NAME
         local itemClassMap = ns.ITEM_CLASS
         local itemsTbl = ns.ITEMS or {}
         local deMetaTbl = ns.DE_ITEM_META
+        local dynClassCache = {}
 
         local getInstant = (_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
         local function isDynEquipment(id)
             local cls = (itemClassMap and itemClassMap[id])
+                or dynClassCache[id]
                 or (deMetaTbl and type(deMetaTbl[id]) == "table" and deMetaTbl[id].c)
                 or nil
             if cls == nil and type(getInstant) == "function" then
                 local okI, _, _, _, _, _, instCls = pcall(getInstant, id)
                 if okI and type(instCls) == "number" then
                     cls = instCls
-                    if itemClassMap and itemClassMap[id] == nil then itemClassMap[id] = instCls end
+                    dynClassCache[id] = instCls
                 end
             end
             return cls == 2 or cls == 4
@@ -4141,7 +4153,7 @@ do
             if not isValidItemID(id) then return end
             if isMarketSource then
                 fromMarket[id] = true
-                if not includeEquip and itemsTbl[id] == nil and not recipesByOutput[id] and isDynEquipment(id) then
+                if itemsTbl[id] == nil and not recipesByOutput[id] and isDynEquipment(id) and not includeEquip then
                     probed[id] = true
                     return
                 end
@@ -4171,17 +4183,6 @@ do
         if armoryItems then
             for id, ar in pairs(armoryItems) do
                 if isValidItemID(id) and type(ar) == "table" then
-                    if type(ar.name) == "string" and ar.name ~= "" and not H.isPlaceholderName(ar.name) then
-                        if namesByID and namesByID[id] == nil then
-                            namesByID[id] = ar.name
-                        end
-                        if idsByName and idsByName[ar.name] == nil then
-                            idsByName[ar.name] = id
-                        end
-                    end
-                    if type(ar.cid) == "number" and itemClassMap and itemClassMap[id] == nil then
-                        itemClassMap[id] = ar.cid
-                    end
                     addCatalogID(id, false)
                 end
             end
@@ -4209,6 +4210,7 @@ do
             local cls = (type(armoryRec) == "table" and type(armoryRec.cid) == "number" and armoryRec.cid)
                 or (type(item) == "table" and type(item.classID) == "number" and item.classID)
                 or (itemClassMap and type(itemClassMap[id]) == "number" and itemClassMap[id])
+                or (dynClassCache and type(dynClassCache[id]) == "number" and dynClassCache[id])
                 or (deMetaTbl and type(deMetaTbl[id]) == "table" and type(deMetaTbl[id].c) == "number" and deMetaTbl[id].c)
                 or nil
             local gatherInfo = gatherByItem[id] or C.EXTRA_GATHER_META[id]

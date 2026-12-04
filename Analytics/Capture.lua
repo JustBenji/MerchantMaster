@@ -3366,7 +3366,15 @@ function Capture.QueueWealthSnapshot(opts)
     local detailCats={bags={},bank={},mail={},gear={},listed={}}
     local itemsVal,failed=0,false
     local function slice(entries)
-        local active=(h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
+        local resolveFn = (h and h.ResolveEconKey) or (ns and ns.ResolveEconKey)
+        local active
+        if type(resolveFn) == "function" then
+            local ok, ek = pcall(resolveFn)
+            if ok and type(ek) == "string" and ek ~= "" then active = ek end
+        end
+        if not active then
+            active = (h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
+        end
         local ok,err=Capture.WithCharEconomy(h,hostDB,charEcon,function()
             for _,entry in ipairs(entries) do
                 local unit,basis=Capture.ValueWealthItem(h,hostDB,charEcon,active,entry.id,entry.bound,entry.cat)

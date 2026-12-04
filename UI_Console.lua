@@ -4824,6 +4824,25 @@ local function buildAddonUIView(parent)
 	})
 	uv.sidebarCollapseBtn = sidebarCollapseBtn
 
+	local reducedMotionBtn = createButton(leftCard, "Reduced Motion: OFF", 176, 24, { variant = "secondary", fontSize = 11 })
+	reducedMotionBtn:SetPoint("LEFT", sidebarCollapseBtn, "RIGHT", 8, 0)
+	reducedMotionBtn:SetScript("OnClick", function()
+		local T = getTheme()
+		local cur = (T and type(T.AnimationsDisabled) == "function" and T.AnimationsDisabled())
+			or (_G.MerchantMasterDB and _G.MerchantMasterDB.reducedMotion == true) or false
+		if T and type(T.SetAnimationsDisabled) == "function" then
+			T.SetAnimationsDisabled(not cur)
+		elseif _G.MerchantMasterDB then
+			_G.MerchantMasterDB.reducedMotion = not cur
+		end
+		uv.sync()
+	end)
+	attachTooltip(reducedMotionBtn, "Reduced Motion", {
+		"Disables UI slide, hover fade, and scan spinner animations so controls jump immediately to their final state.",
+		"Saved per account in MerchantMasterDB.reducedMotion.",
+	})
+	uv.reducedMotionBtn = reducedMotionBtn
+
 	local uiNote = makeFs(leftCard, 11, "regular", "textSecondary")
 	uiNote:SetPoint("BOTTOMLEFT", leftCard, "BOTTOMLEFT", 14, 14)
 	uiNote:SetPoint("BOTTOMRIGHT", leftCard, "BOTTOMRIGHT", -14, 14)
@@ -4831,7 +4850,7 @@ local function buildAddonUIView(parent)
 	uiNote:SetText("Hover any option above to preview changes on the right without applying them. Click any button to save immediately.")
 	uv.uiNote = uiNote
 	uv.vscroll = state.newCardVScroll(leftCard, nil, function()
-		local list = { minAlwaysOnTopBtn, resetPosBtn, currencyShortcutBtn, sidebarCollapseBtn }
+		local list = { minAlwaysOnTopBtn, resetPosBtn, currencyShortcutBtn, sidebarCollapseBtn, reducedMotionBtn }
 		for _, tbl in ipairs({ uv.skinBtns, uv.modeBtns, uv.tableBtns, uv.priceBtns, uv.minStyleBtns }) do
 			for _, b in pairs(tbl) do list[#list + 1] = b end
 		end
@@ -5237,6 +5256,12 @@ local function buildAddonUIView(parent)
 		if uv.sidebarCollapseBtn then
 			setButtonLabel(uv.sidebarCollapseBtn, "Collapsible Hover Sidebar: " .. (sbCollapsed and "ON" or "OFF"))
 			if uv.sidebarCollapseBtn.SetActive then uv.sidebarCollapseBtn:SetActive(sbCollapsed) end
+		end
+		if uv.reducedMotionBtn then
+			local rmOn = (T and type(T.AnimationsDisabled) == "function" and T.AnimationsDisabled())
+				or (_G.MerchantMasterDB and _G.MerchantMasterDB.reducedMotion == true) or false
+			setButtonLabel(uv.reducedMotionBtn, "Reduced Motion: " .. (rmOn and "ON" or "OFF"))
+			if uv.reducedMotionBtn.SetActive then uv.reducedMotionBtn:SetActive(rmOn) end
 		end
 		uv.renderPreview()
 	end

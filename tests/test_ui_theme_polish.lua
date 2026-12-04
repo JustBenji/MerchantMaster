@@ -586,6 +586,159 @@ do
 	_G.IsMouseButtonDown = savedMBD
 end
 
+---------------------------------------------------------------------------------------------------
+-- 6. Cycle 3 (#1 reloadPlate tokens, #7 ddMenu Esc, #13 hidden repaintAll, #18 Reduced Motion, #20 helpers)
+---------------------------------------------------------------------------------------------------
+do
+	-- #1: reloadPlateLeft / reloadPlateRight / reloadPlateText across dark, light, and all 5 Warcraft skins (>= 4.5:1)
+	local function overRgb(dst, src, a)
+		a = math.max(0, math.min(1, a or 1))
+		return {
+			dst[1] + (src[1] - dst[1]) * a,
+			dst[2] + (src[2] - dst[2]) * a,
+			dst[3] + (src[3] - dst[3]) * a,
+		}
+	end
+	local allPalettes = {
+		{ name = "dark",      pal = Theme.PALETTES.dark },
+		{ name = "light",     pal = Theme.PALETTES.light },
+		{ name = "goblin",    pal = Theme.SKIN_PALETTES.goblin },
+		{ name = "human",     pal = Theme.SKIN_PALETTES.human },
+		{ name = "night_elf", pal = Theme.SKIN_PALETTES.night_elf },
+		{ name = "orc",       pal = Theme.SKIN_PALETTES.orc },
+		{ name = "undead",    pal = Theme.SKIN_PALETTES.undead },
+	}
+	for _, entry in ipairs(allPalettes) do
+		local pal = entry.pal
+		check(type(pal.reloadPlateLeft) == "table" and type(pal.reloadPlateRight) == "table" and type(pal.reloadPlateText) == "table",
+			entry.name .. " exports reloadPlateLeft, reloadPlateRight, reloadPlateText")
+		local bgBase = pal.toolbarBg or pal.winBg
+		local compL = overRgb(bgBase, pal.reloadPlateLeft, pal.reloadPlateLeft[4] or 1)
+		local compR = overRgb(bgBase, pal.reloadPlateRight, pal.reloadPlateRight[4] or 1)
+		local crRawL = contrastRatio(pal.reloadPlateText, pal.reloadPlateLeft)
+		local crRawR = contrastRatio(pal.reloadPlateText, pal.reloadPlateRight)
+		local crCompL = contrastRatio(pal.reloadPlateText, compL)
+		local crCompR = contrastRatio(pal.reloadPlateText, compR)
+		check(crRawL >= 4.5 and crRawR >= 4.5 and crCompL >= 4.5 and crCompR >= 4.5,
+			string.format("%s reloadPlate contrast >= 4.5:1 (raw=%.2f/%.2f, comp=%.2f/%.2f)",
+				entry.name, crRawL, crRawR, crCompL, crCompR))
+	end
+
+	-- #7: ddMenu OnKeyDown handles ESCAPE only (closes + propagate=false) without swallowing WASD
+	local ddOwner = CreateFrame("Button", nil, app.panel)
+	ddOwner:SetSize(120, 24)
+	Theme.CloseDropDown()
+	Theme.OpenDropDown(ddOwner, { { key = "x", label = "Item X" }, { key = "y", label = "Item Y" } }, "x", function() end)
+	local dd = Theme.GetDropDownMenu()
+	check(dd ~= nil and dd:IsShown() and dd.keyboard == true and dd.propagate == true,
+		"#7: OpenDropDown enables keyboard with propagate=true so WASD passes through")
+	local onKey = dd:GetScript("OnKeyDown")
+	check(type(onKey) == "function", "#7: ddMenu binds OnKeyDown")
+	onKey(dd, "W")
+	check(dd:IsShown() and dd.propagate == true, "#7: Non-Escape key ('W') keeps ddMenu open and propagate=true")
+	onKey(dd, "ESCAPE")
+	check(not dd:IsShown() and dd.keyboard == false and dd.propagate == false,
+		"#7: ESCAPE closes ddMenu, consumes Escape (propagate=false), and disables keyboard")
+	-- Re-open and close via Theme.CloseDropDown (non-Escape hide) resets propagate=true cleanly
+	Theme.OpenDropDown(ddOwner, { { key = "x", label = "Item X" } }, "x", function() end)
+	check(dd:IsShown() and dd.keyboard == true and dd.propagate == true, "#7: Re-opening ddMenu restores keyboard=true and propagate=true")
+	Theme.CloseDropDown()
+	check(not dd:IsShown() and dd.keyboard == false and dd.propagate == true,
+		"#7: Non-Escape hide resets keyboard=false and propagate=true cleanly")
+
+	-- #13: repaintAll skips hidden (:IsVisible()==false) frames, records dirtyThemeSig, and flushes on OnShow
+	Theme.SetSkin("standard", true)
+	Theme.SetMode("dark", true)
+	local visF = CreateFrame("Frame", nil, app.panel)
+	visF:Show()
+	local hidF = CreateFrame("Frame", nil, app.panel)
+	hidF:Hide()
+	local visHits, hidHits = 0, 0
+	Theme.RegisterWidget(visF, function() visHits = visHits + 1 end)
+	Theme.RegisterWidget(hidF, function() hidHits = hidHits + 1 end)
+	Theme.SetMode("light", true)
+	check(visHits == 1, "#13: Visible registered frame repaints immediately on theme switch")
+	check(hidHits == 0 and type(hidF.dirtyThemeSig) == "string" and hidF.dirtyThemeSig ~= "",
+		"#13: Hidden registered frame skips repaint and records dirtyThemeSig")
+	hidF:Show()
+	check(hidHits == 1 and hidF.dirtyThemeSig == nil,
+		"#13: Showing dirty hidden frame flushes pending theme repaint once and clears dirtyThemeSig")
+	hidF:Hide()
+	hidF:Show()
+	check(hidHits == 1, "#13: Re-showing clean frame without theme change does not double-repaint")
+	Theme.SetMode("dark", true)
+	Theme.SetSkin("goblin", true)
+
+	-- #18: Theme.AnimationsDisabled / Theme.SetAnimationsDisabled backed by MerchantMasterDB
+	check(type(Theme.AnimationsDisabled) == "function" and type(Theme.SetAnimationsDisabled) == "function",
+		"#18: Theme.AnimationsDisabled and Theme.SetAnimationsDisabled exported")
+	local prevReduced = _G.MerchantMasterDB and _G.MerchantMasterDB.reducedMotion
+	Theme.SetAnimationsDisabled(true)
+	check(Theme.AnimationsDisabled() == true and _G.MerchantMasterDB.reducedMotion == true,
+		"#18: SetAnimationsDisabled(true) persists to MerchantMasterDB.reducedMotion")
+	local rmVal, rmDone = 0, false
+	Theme.Animate("rm_test", 0.25, function() return 0, 42 end, function(v) rmVal = v end, "easeOut", function() rmDone = true end)
+	local rmTicker = Theme.GetAnimationTicker()
+	check(rmVal == 42 and rmDone == true and Theme.GetActiveTweenCount() == 0
+		and (not rmTicker or rmTicker:GetScript("OnUpdate") == nil),
+		"#18: Theme.Animate snaps immediately to final value with 0 active tweens under Reduced Motion")
+	local rmTex = app.panel:CreateTexture(nil, "ARTWORK")
+	rmTex:SetAlpha(0)
+	Theme.FadeAlpha(rmTex, 0.75, 0.20)
+	check(math.abs((rmTex:GetAlpha() or 0) - 0.75) < 1e-4 and Theme.GetActiveFadeCount() == 0,
+		"#18: Theme.FadeAlpha snaps immediately to final alpha with 0 active fades under Reduced Motion")
+	Theme.SetAnimationsDisabled(false)
+	check(Theme.AnimationsDisabled() == false and _G.MerchantMasterDB.reducedMotion == false,
+		"#18: SetAnimationsDisabled(false) re-enables animations and updates DB")
+	if _G.MerchantMasterDB then _G.MerchantMasterDB.reducedMotion = prevReduced end
+
+	-- #20: Shared Theme.SetGradientFill (table + 8-scalar + cached CreateColor + SetVertexColor) & Theme.FitColumnBudgets
+	local savedCC = _G.CreateColor
+	local ccCreated, lastGrad = 0, nil
+	_G.CreateColor = function(r, g, b, a)
+		ccCreated = ccCreated + 1
+		local obj = { r = r, g = g, b = b, a = a }
+		function obj:SetRGBA(nr, ng, nb, na) self.r, self.g, self.b, self.a = nr, ng, nb, na end
+		return obj
+	end
+	local gTex = {
+		SetColorTexture = function(self, r, g, b, a) self._ct = { r, g, b, a } end,
+		SetVertexColor = function(self, r, g, b, a) self._vc = { r, g, b, a } end,
+		SetGradient = function(self, dir, minC, maxC)
+			lastGrad = { dir = dir, min = { minC.r, minC.g, minC.b, minC.a }, max = { maxC.r, maxC.g, maxC.b, maxC.a } }
+		end,
+	}
+	local okG1 = Theme.SetGradientFill(gTex, "HORIZONTAL", 0.1, 0.2, 0.3, 0.8, 0.4, 0.5, 0.6, 0.9)
+	check(okG1 == true and gTex._ct[1] == 1 and gTex._vc[1] == 1
+		and lastGrad.dir == "HORIZONTAL" and lastGrad.min[1] == 0.1 and lastGrad.max[1] == 0.4,
+		"#20: SetGradientFill supports 8-scalar HORIZONTAL form and resets white base/vertex color")
+	local okG2 = Theme.SetGradientFill(gTex, "VERTICAL", { 0.9, 0.8, 0.7, 1.0 }, { 0.1, 0.2, 0.3, 0.5 })
+	check(okG2 == true and lastGrad.dir == "VERTICAL" and lastGrad.min[1] == 0.1 and lastGrad.max[1] == 0.9,
+		"#20: SetGradientFill supports table VERTICAL form (c1=TOP -> max, c2=BOTTOM -> min)")
+	for _ = 1, 6 do
+		Theme.SetGradientFill(gTex, "HORIZONTAL", 0.2, 0.3, 0.4, 1, 0.5, 0.6, 0.7, 1)
+	end
+	check(ccCreated == 2, "#20: SetGradientFill reuses 2 cached CreateColor objects across calls (got " .. tostring(ccCreated) .. ")")
+	_G.CreateColor = savedCC
+
+	check(type(Theme.FitColumnBudgets) == "function", "#20: Theme.FitColumnBudgets exported")
+	local fitCols = {
+		{ key = "name",   minWidth = 200, width = 200 },
+		{ key = "source", minWidth = 140, width = 140 },
+		{ key = "cost",   minWidth = 100, width = 100, money = true },
+		{ key = "profit", minWidth = 100, width = 100, money = true },
+	}
+	-- Natural minimum = 4 + (200+140+100+100) + 4*5 = 564. Fit into 500 -> trims non-money first, preserves money cols!
+	local shrunk, finalW = Theme.FitColumnBudgets(fitCols, 500)
+	check(shrunk == true and finalW <= 500 and fitCols[3].minWidth == 100 and fitCols[4].minWidth == 100
+		and fitCols[1].minWidth < 200 and fitCols[2].minWidth < 140,
+		"#20: FitColumnBudgets Pass 1 trims non-money columns first while preserving money column minWidths")
+	-- Extra tight viewport (400px): Pass 2 scales all columns proportionally down to >= 18px floor
+	local shrunk2, finalW2 = Theme.FitColumnBudgets(fitCols, 400, { resetToBase = true })
+	check(shrunk2 == true and finalW2 <= 400 and fitCols[1].minWidth >= 18 and fitCols[3].minWidth >= 18,
+		"#20: FitColumnBudgets Pass 2 fits extra-tight viewport while respecting 18px floor")
+end
+
 -- Final zero-idle invariant check
 Theme.StepAnimations(1.0)
 local finalTicker = Theme.GetAnimationTicker()

@@ -806,6 +806,136 @@ do
 		MerchantMasterDB.craftOrderQueue = prevQueue
 		if app.superListProvider then app.superListProvider.RepaintShoppingQty = origRepaint end
 	end
+
+	-- =========================================================================
+	-- 14. C3 Regression Coverage (#7, #11, #13, #15, #16, #20)
+	-- =========================================================================
+	do
+		-- 14a (#7): repPop & wowheadModal Esc propagation + sidebarOptionsHost OnHide CloseDropDown
+		app.panel:Show()
+		app.setTab("rep")
+		if app.toggleRepColumnSettings then
+			app.toggleRepColumnSettings(true)
+			local repPop = ui.repColSettingsPopover or ui.repColPopover or ui.repPop
+			check(repPop ~= nil, "C3 #7: repColSettingsPopover exists")
+			if repPop then
+				local prop = nil
+				local origProp = repPop.SetPropagateKeyboardInput
+				repPop.SetPropagateKeyboardInput = function(self, v) prop = v; if origProp then origProp(self, v) end end
+				repPop:GetScript("OnKeyDown")(repPop, "W")
+				check(prop == true, "C3 #7: repPop leaves keyboard propagation true on WASD")
+				repPop:GetScript("OnKeyDown")(repPop, "ESCAPE")
+				check(prop == false and not repPop:IsShown(), "C3 #7: repPop consumes ESCAPE without resetting propagate=true in OnHide")
+				repPop.SetPropagateKeyboardInput = origProp
+			end
+		end
+		if ui.wowheadModal then
+			local wm = ui.wowheadModal
+			local prop = nil
+			local origProp = wm.SetPropagateKeyboardInput
+			wm.SetPropagateKeyboardInput = function(self, v) prop = v; if origProp then origProp(self, v) end end
+			wm:Show()
+			check(prop == true, "C3 #7: wowheadModal keeps propagate=true on show")
+			wm:GetScript("OnKeyDown")(wm, "W")
+			check(prop == true and wm:IsShown(), "C3 #7: wowheadModal passes WASD through")
+			wm:GetScript("OnKeyDown")(wm, "ESCAPE")
+			check(prop == false and not wm:IsShown(), "C3 #7: wowheadModal consumes ESCAPE without OnHide resetting propagate=true")
+			wm.SetPropagateKeyboardInput = origProp
+		end
+		if ui.sidebarOptionsHost then
+			local ddCloses = 0
+			local origCloseDD = ns.Theme.CloseDropDown
+			ns.Theme.CloseDropDown = function(...) ddCloses = ddCloses + 1; if origCloseDD then return origCloseDD(...) end end
+			ui.sidebarOptionsHost:Show()
+			ui.sidebarOptionsHost:Hide()
+			check(ddCloses >= 1, "C3 #7: sidebarOptionsHost OnHide calls Theme.CloseDropDown()")
+			ns.Theme.CloseDropDown = origCloseDD
+		end
+
+		-- 14b (#11): Header sort click re-sorts cached rows for profit_spread, writs, rep, calc_rep without app.refresh()
+		local origRefresh = app.refresh
+		for _, spec in ipairs({
+			{ tab = "profit_spread", tbl = ui.profitSpreadTable },
+			{ tab = "writs", tbl = ui.writsTable },
+			{ tab = "rep", tbl = ui.repTable },
+			{ tab = "calc_rep", tbl = ui.repPlanTable },
+		}) do
+			if spec.tbl and spec.tbl.headerBtns and spec.tbl.headerBtns[1] then
+				app.setTab(spec.tab)
+				local refHits = 0
+				app.refresh = function() refHits = refHits + 1 end
+				spec.tbl.headerBtns[1]:GetScript("OnClick")(spec.tbl.headerBtns[1])
+				eq(refHits, 0, "C3 #11: header sort on " .. spec.tab .. " re-sorts cached rows without full app.refresh()")
+				app.recipeStatsRevision = (app.recipeStatsRevision or 0) + 1
+				spec.tbl.headerBtns[1]:GetScript("OnClick")(spec.tbl.headerBtns[1])
+				eq(refHits, 1, "C3 #11: header sort on " .. spec.tab .. " falls back to app.refresh() when data revision changes")
+				app.refresh = origRefresh
+			end
+		end
+
+		-- 14c (#13): refreshCurrencyUI drops .Invalidate("prices"); single-item InvalidateItemPrices preserves uiPriceBank
+		local badPriceInv = 0
+		local origSLInv = ns.SuperList and ns.SuperList.Invalidate
+		if ns.SuperList then
+			ns.SuperList.Invalidate = function(reason, ...)
+				if reason == "prices" then badPriceInv = badPriceInv + 1 end
+				if origSLInv then return origSLInv(reason, ...) end
+			end
+		end
+		app.refreshCurrencyUI()
+		eq(badPriceInv, 0, "C3 #13: app.refreshCurrencyUI() never calls SuperList.Invalidate('prices')")
+		if ns.SuperList then ns.SuperList.Invalidate = origSLInv end
+
+		local sentinelBank = { mktPrice = {}, craftOpt = {}, smartCraft = {}, candidates = {} }
+		app.uiPriceBank = sentinelBank
+		local bloomWipes = 0
+		local origBloom = ns.DashboardBloombergModel and ns.DashboardBloombergModel.InvalidateCache
+		if ns.DashboardBloombergModel then
+			ns.DashboardBloombergModel.InvalidateCache = function(...)
+				bloomWipes = bloomWipes + 1
+				if origBloom then return origBloom(...) end
+			end
+		end
+		ns.InvalidateItemPrices({ [2589] = true })
+		check(app.uiPriceBank == sentinelBank, "C3 #13: single-item InvalidateItemPrices does NOT wipe app.uiPriceBank")
+		eq(bloomWipes, 0, "C3 #13: single-item InvalidateItemPrices does NOT broadcast-clear unrelated DashboardBloombergModel")
+		if ns.DashboardBloombergModel then ns.DashboardBloombergModel.InvalidateCache = origBloom end
+
+		-- 14d (#15): SPELL_UPDATE_COOLDOWN & ctx.isActive gated on not app._minimized; refreshQuickLook gated on visible
+		local cdCalls = 0
+		local origScanCD = app.scanPlayerCooldowns
+		app.scanPlayerCooldowns = function() cdCalls = cdCalls + 1 end
+		local origMin = app._minimized
+		app._minimized = true
+		app.panel:Show()
+		if _G.C_Timer then
+			local origAfter = _G.C_Timer.After
+			_G.C_Timer.After = function(_, fn) fn() end
+			-- Trigger SPELL_UPDATE_COOLDOWN through host event frame if accessible
+			for _, f in ipairs(frames or {}) do
+				local onEv = f and f.GetScript and f:GetScript("OnEvent")
+				if onEv and f.IsEventRegistered and f:IsEventRegistered("SPELL_UPDATE_COOLDOWN") then
+					onEv(f, "SPELL_UPDATE_COOLDOWN")
+				end
+			end
+			_G.C_Timer.After = origAfter
+		end
+		eq(cdCalls, 0, "C3 #15: SPELL_UPDATE_COOLDOWN does not call scanPlayerCooldowns while minimized")
+		app._minimized = origMin
+		app.scanPlayerCooldowns = origScanCD
+
+		-- 14e (#16): CartBuyer drawer defers heavy child construction until SetExtended(true)
+		if ui.cartBuyerModal then
+			local cbm = ui.cartBuyerModal
+			check(type(cbm.treeChainNodes) == "table" and #cbm.treeChainNodes == 0,
+				"C3 #16: CartBuyer drawer defers chain node construction until extended")
+			check(type(cbm.treeDestRows) == "table" and #cbm.treeDestRows == 0,
+				"C3 #16: CartBuyer drawer defers destination row construction until extended")
+		end
+
+		-- 14f (#20): Dead field selectedSpreadItemID trimmed
+		check(app.selectedSpreadItemID == nil, "C3 #20: dead app.selectedSpreadItemID trimmed")
+	end
 end
 
 print("PASS: test_ui_host_mail_polish (" .. n .. " assertions)")

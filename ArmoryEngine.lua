@@ -2620,6 +2620,12 @@ local function resolveActiveEconKey(ctx)
 			or nil
 		if ek then return ek end
 	end
+	if type(ns.ResolveEconKey) == "function" then
+		local ok, ek = pcall(ns.ResolveEconKey, ctx)
+		if ok and readable(ek) and type(ek) == "string" and ek ~= "" then
+			return ek
+		end
+	end
 	local dbMod = ns.ArmoryDB
 	if dbMod and type(dbMod.ResolveEconKey) == "function" then
 		local ok, ek = pcall(dbMod.ResolveEconKey, ctx and ctx.econKey or nil)
@@ -4299,7 +4305,16 @@ function ArmoryEngine.BuildCatalogAsync(ctx, onDone, onProgress)
 				pcall(onProgress, 1, "done")
 			end
 			if type(onDone) == "function" then
-				pcall(onDone, result)
+				if hasTimer then
+					timerMod.After(0, function()
+						if myGen ~= asyncBuildGen then
+							return
+						end
+						pcall(onDone, result)
+					end)
+				else
+					pcall(onDone, result)
+				end
 			end
 		elseif hasTimer then
 			timerMod.After(0, stepFrame)
