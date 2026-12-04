@@ -143,6 +143,7 @@ function Inventory.ReceiveTransitMail(toChar, items, opts)
     local filterFrom = type(opts) == "table" and opts.fromChar or nil
     local hasInboxMoney = type(opts) == "table" and opts.inboxPlayerMoney ~= nil
     local inboxMoney = hasInboxMoney and math.max(0, tonumber(opts.inboxPlayerMoney) or 0) or nil
+    local ahSettledOut = (type(opts) == "table" and type(opts.ahSettledByID) == "table") and opts.ahSettledByID or nil
     if not aliasMap and type(canonicalInventoryChars) == "function" then
         local raw = { [toChar] = true }
         for _, e in ipairs(list) do
@@ -191,7 +192,10 @@ function Inventory.ReceiveTransitMail(toChar, items, opts)
                 else
                     for id, qty in pairs(want) do
                         local n = math.min(qty, (e.items and e.items[id]) or 0)
-                        if n > 0 then e.items[id] = e.items[id] - n; want[id] = qty - n; removed = removed + n end
+                        if n > 0 then
+                            e.items[id] = e.items[id] - n; want[id] = qty - n; removed = removed + n
+                            if isAH and ahSettledOut then ahSettledOut[id] = (ahSettledOut[id] or 0) + n end
+                        end
                     end
                     if not hasPositiveItems(e.items) and (tonumber(e.money) or 0) <= 0 then
                         table.remove(list, i)

@@ -9862,6 +9862,327 @@ end)()
 		modal:Hide()
 		app._ahBuyingMode = false
 	end
+
+	-- 34. Regression: Non-commodity grouped lot qty, AH transit zero double-deduction, Moo->Benji transfer, and RestoreState self-healing
+	do
+		local of = app.orderFlow
+		local origCAH = _G.C_AuctionHouse
+		local origCItem = _G.C_Item
+		local origCCont = _G.C_Container
+		local origCTimer = _G.C_Timer
+		local origMoney = _G.GetMoney
+		local origLegacy = _G.IsUsingLegacyAuctionClient
+		local origMailF = _G.MailFrame
+		local origAHF = _G.AuctionHouseFrame
+		local origNumInbox = _G.GetInboxNumItems
+		local origHdrInbox = _G.GetInboxHeaderInfo
+		local origItemInbox = _G.GetInboxItem
+		local origLinkInbox = _G.GetInboxItemLink
+		local origGetItemCount = _G.GetItemCount
+		local origLedger = _G.MerchantMasterLedgerDB
+		local origCharsDB = MerchantMasterDB.chars
+		local origOFState = MerchantMasterDB.orderFlowState
+		local origCharKey = app.charKey
+		local origChar = app.char
+		local origMailboxItems = app.mailboxItems
+		local origAtMail = app.atMail
+		local origAtMailbox = app.atMailbox
+		local origSearchAH34 = app.searchAH
+		local origBagCountFn = app.getBagCountByID
+
+		local testEcon34 = "Normal-Horde"
+		local mooKey34 = "Normal-Horde-Forever-Moo Mongoose"
+		local benjiKey34 = "Normal-Horde-Forever-Benji Mongoose"
+		local bagCounts34 = {}
+		local inbox34 = {}
+
+		MerchantMasterDB.chars = {
+			[mooKey34] = { name = "Moo Mongoose", realm = "Forever", faction = "Horde", economy = testEcon34, bags = {}, bank = {}, mail = {} },
+			[benjiKey34] = { name = "Benji Mongoose", realm = "Forever", faction = "Horde", economy = testEcon34, bags = {}, bank = {}, mail = {} },
+		}
+		_G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {}, recon = {}, probe = { enabled = false, log = {} } }, days = {}, inTransitMail = {}, inventory = {}, lots = {}, pouches = {} }
+		if ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.Init then
+			ns.Analytics.Store.Init()
+		end
+
+		app.charKey = mooKey34
+		app.char = MerchantMasterDB.chars[mooKey34]
+		app.mailboxItems = {}
+		app.searchAH = function() return true end
+		app.getBagCountByID = function(id) return bagCounts34[id] or 0 end
+		_G.GetItemCount = function(id) return bagCounts34[id] or 0 end
+		_G.GetMoney = function() return 10000000 end
+		_G.IsUsingLegacyAuctionClient = function() return false end
+		local pendingTimers34 = {}
+		_G.C_Timer = { After = function(delay, fn) if type(fn) == "function" then pendingTimers34[#pendingTimers34 + 1] = { delay = delay, fn = fn } end end }
+		_G.C_Container = {
+			GetContainerNumSlots = function() return 0 end,
+			GetContainerItemInfo = function() return nil end,
+		}
+		_G.C_Item = {
+			GetItemMaxStackSizeByID = function(id)
+				if id == 18986 then return 1 end
+				return 20
+			end,
+			DoesItemExist = function() return false end,
+		}
+		local auctionInfoMap34 = {
+			[91801] = { auctionID = 91801, itemID = 18986, buyoutAmount = 149998, quantity = 1 },
+			[91802] = { auctionID = 91802, itemID = 18986, buyoutAmount = 149998, quantity = 1 },
+			[91803] = { auctionID = 91803, itemID = 18986, buyoutAmount = 149998, quantity = 1 },
+		}
+		_G.C_AuctionHouse = {
+			IsThrottledMessageSystemReady = function() return true end,
+			GetNumItemSearchResults = function(key) return (key and key.itemID == 18986) and 1 or 0 end,
+			GetItemSearchResultInfo = function(key, i)
+				if key and key.itemID == 18986 and i == 1 then
+					return { auctionID = 91801, buyoutAmount = 149998, quantity = 8, containsOwnerItem = false, totalNumberOfOwners = 3 }
+				end
+				return nil
+			end,
+			GetAuctionInfoByID = function(aid) return auctionInfoMap34[aid] end,
+			PlaceBid = function() return true end,
+		}
+		if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+
+		-- 34a: Grouped non-stackable item (18986, maxStack=1, info.quantity=8 -> lotQty=1, Buy 1x) & 3 sequential buys
+		of.ClearSavedState()
+		local rows34a = {
+			{ isMainRow = true, mainGroupKey = "r34", name = "EZ-Thro Field Transporter: Gadgetzan", itemID = 260819, spellID = 1266932, prof = "engineering", qty = 3,
+				sourceKind = "craft_order", sourceLabel = "Crafting Order",
+				reagents = { { itemID = 18986, name = "Ultrasafe Transporter: Gadgetzan", qty = 1 } } },
+			{ indent = 1, mainGroupKey = "r34", name = "Ultrasafe Transporter: Gadgetzan", itemID = 18986, qty = 3, ahUnitPrice = 149998, categoryName = "EZ-Thro Field Transporter: Gadgetzan", sourceKind = "craft_order", sourceLabel = "Crafting Order" },
+		}
+		of.LoadFromShoppingRows(rows34a, {
+			title = "Transporter Grouping",
+			ownershipProvider = function(id) return { bags = bagCounts34[id] or 0, bank = 0, mail = 0, alts = {} } end,
+		})
+		_G.AuctionHouseFrame:Show()
+		app.enterOrderFlowMode("ah")
+		ns.MarketScan.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 18986 })
+		local ah34 = of.GetState().stages.ah
+		local pa34 = cb.GetPrimaryAction()
+		check(ah34.items[1].liveUnit == 149998 and ah34.items[1].liveAuctionQty == 1 and ah34.items[1].liveAvailQty == 8
+			and ah34.items[1].overbuyStackWarning == false and pa34.label == "Buy 1x",
+			"34a: Grouped non-stackable item (maxStack=1, info.quantity=8) resolves liveUnit=149998, lotQty=1, availQty=8, label='Buy 1x'")
+
+		check(cb.StartDirectBuy(1) == true, "34a: StartDirectBuy succeeds on lot 1 (91801)")
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 91801)
+		cb.OnItemBidPlaced(91802, 149998)
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 91802)
+		cb.OnItemBidPlaced(91803, 149998)
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 91803)
+
+		local tr34Sum = 0
+		for _, e in ipairs(_G.MerchantMasterLedgerDB.inTransitMail or {}) do
+			if e and e.fromChar == "Auction House" and e.items and e.items[18986] then
+				tr34Sum = tr34Sum + (e.items[18986] or 0)
+			end
+		end
+		local mailRow34 = nil
+		for _, it in ipairs(of.GetState().stages.collect.items) do
+			if it.itemID == 18986 and it.source == "mail" then mailRow34 = it end
+		end
+		check(ah34.items[1].bought == 3 and ah34.items[1].remaining == 0 and ah34.spentCopper == 449994
+			and mailRow34 ~= nil and mailRow34.needed == 3 and tr34Sum == 3,
+			string.format("34a: 3 sequential 1x buys record bought=3, spent=449994, collect=3, inTransit=3 (got b=%s spent=%s col=%s tr=%s)",
+				tostring(ah34.items[1].bought), tostring(ah34.spentCopper), tostring(mailRow34 and mailRow34.needed), tostring(tr34Sum)))
+
+		-- 34b: AH inTransitMail zero double-deduction across commitMailboxSnapshot + bag loot + MarkCollected
+		_G.MerchantMasterLedgerDB.inTransitMail = {}
+		bagCounts34 = {}
+		of.ClearSavedState()
+		of.LoadFromShoppingRows({
+			{ name = "Reg Snapper", itemID = 79104, qty = 5, ahUnitPrice = 50 },
+		}, { title = "AH Transit No Double Deduct", ownershipProvider = function() return { bags = 0, bank = 0, mail = 0, alts = {} } end })
+		cb.MarkBought(1)
+		local invMod34 = ns.Analytics and ns.Analytics.Inventory
+		if invMod34 then
+			_G.GetInboxNumItems = function() return 1, 1 end
+			_G.GetInboxHeaderInfo = function() return nil, nil, "Auction House", "Auction won: Reg Snapper", 0, 0, 30, 1 end
+			_G.GetInboxItem = function(_, slot) if slot == 1 then return "Reg Snapper", 79104, 134400, 3 end end
+			_G.GetInboxItemLink = function(_, slot) if slot == 1 then return "|Hitem:79104|h[Reg Snapper]|h" end end
+			local mbSnap34 = app.readMailboxOwnership(true, false)
+			check(type(app.CommitMailboxSnapshot) == "function" and mbSnap34 ~= nil and mbSnap34.items[79104] == 3,
+				"34b: readMailboxOwnership reads 3x Reg Snapper in slot 1")
+			app.CommitMailboxSnapshot(mbSnap34)
+			local mailItem34b = of.GetState().stages.collect.items[1]
+			local trAfterSnap = 0
+			for _, e in ipairs(_G.MerchantMasterLedgerDB.inTransitMail or {}) do
+				if e and e.fromChar == "Auction House" and e.items and e.items[79104] then
+					trAfterSnap = trAfterSnap + (e.items[79104] or 0)
+				end
+			end
+			check(trAfterSnap == 2 and mailItem34b and mailItem34b._ahTransitSettled == 3,
+				"34b: Mailbox arrival deducts 3 from 5 inTransitMail (leaving 2) and marks _ahTransitSettled=3, got tr=" .. tostring(trAfterSnap))
+
+			-- Loot those 3 items into bags -> OnBagUpdateDelayed must NOT deduct those 3 again!
+			local mf34 = { _shown = false, IsShown = function(s) return s._shown end, Show = function(s) s._shown = true end, Hide = function(s) s._shown = false end }
+			_G.MailFrame = mf34
+			app.atMailbox = true
+			mf34:Show()
+			of.SetActiveStage("collect")
+			of.OnMailShow()
+			bagCounts34[79104] = 3
+			of.OnBagUpdateDelayed()
+			local trAfterLoot = 0
+			for _, e in ipairs(_G.MerchantMasterLedgerDB.inTransitMail or {}) do
+				if e and e.fromChar == "Auction House" and e.items and e.items[79104] then
+					trAfterLoot = trAfterLoot + (e.items[79104] or 0)
+				end
+			end
+			check(trAfterLoot == 2 and mailItem34b.collected == 3 and mailItem34b.remaining == 2,
+				string.format("34b: Looting 3 arrived items does NOT double-deduct AH inTransitMail (still 2, not 0), got tr=%s col=%s rem=%s",
+					tostring(trAfterLoot), tostring(mailItem34b.collected), tostring(mailItem34b.remaining)))
+			-- MarkCollected on remaining 2 settles only the 2 unsettled units (2 -> 0)
+			of.MarkCollected(1)
+			local trAfterMark = 0
+			for _, e in ipairs(_G.MerchantMasterLedgerDB.inTransitMail or {}) do
+				if e and e.fromChar == "Auction House" and e.items and e.items[79104] then
+					trAfterMark = trAfterMark + (e.items[79104] or 0)
+				end
+			end
+			check(trAfterMark == 0, "34b: MarkCollected settles remaining 2 unsettled AH transit to 0, got " .. tostring(trAfterMark))
+			mf34:Hide()
+			app.atMailbox = false
+			of.OnMailClosed()
+		end
+
+		-- 34c: Moo->Benji transfer + BuildPlan(preserveProgress=true) caps stale ahMail at plan demand (3 in bags -> 1 DONE row) & drops removed items
+		of.ClearSavedState()
+		bagCounts34 = {}
+		app.charKey = mooKey34
+		app.char = MerchantMasterDB.chars[mooKey34]
+		of.LoadFromShoppingRows({
+			{ isMainRow = true, mainGroupKey = "r34c", name = "EZ-Thro Field Transporter: Gadgetzan", itemID = 260819, spellID = 1266932, prof = "engineering", qty = 3,
+				sourceKind = "craft_order", sourceLabel = "Crafting Order",
+				reagents = { { itemID = 18986, name = "Ultrasafe Transporter: Gadgetzan", qty = 1 } } },
+			{ indent = 1, mainGroupKey = "r34c", name = "Ultrasafe Transporter: Gadgetzan", itemID = 18986, qty = 3, ahUnitPrice = 149998, categoryName = "EZ-Thro Field Transporter: Gadgetzan", sourceKind = "craft_order", sourceLabel = "Crafting Order" },
+		}, { title = "Moo->Benji Transfer", ownershipProvider = function() return { bags = 0, bank = 0, mail = 0, alts = {} } end })
+		-- Simulate stale inflated AH mail on Moo (remaining=5) before Benji logs in holding 3 in bags
+		of.GetState().stages.collect.items = {
+			{ _order = 1, key = "18986:mail", itemID = 18986, name = "Ultrasafe Transporter: Gadgetzan", source = "mail",
+				purchasedFromAH = true, _createdByAH = true, _ahAddedQty = 5, needed = 5, collected = 0, remaining = 5, status = "pending",
+				provenance = { { qty = 3, sourceKind = "craft_order", targetName = "EZ-Thro Field Transporter: Gadgetzan" } } },
+		}
+		app.charKey = benjiKey34
+		app.char = MerchantMasterDB.chars[benjiKey34]
+		bagCounts34 = { [18986] = 3 }
+		of.LoadFromShoppingRows({
+			{ isMainRow = true, mainGroupKey = "r34c", name = "EZ-Thro Field Transporter: Gadgetzan", itemID = 260819, spellID = 1266932, prof = "engineering", qty = 3,
+				sourceKind = "craft_order", sourceLabel = "Crafting Order",
+				reagents = { { itemID = 18986, name = "Ultrasafe Transporter: Gadgetzan", qty = 1 } } },
+			{ indent = 1, mainGroupKey = "r34c", name = "Ultrasafe Transporter: Gadgetzan", itemID = 18986, qty = 0, ownedUsed = 3, ahUnitPrice = 149998, categoryName = "EZ-Thro Field Transporter: Gadgetzan", sourceKind = "craft_order", sourceLabel = "Crafting Order" },
+		}, {
+			title = "Moo->Benji Transfer",
+			preserveProgress = true,
+			deductOwned = true,
+			ownershipProvider = function(id) return { bags = bagCounts34[id] or 0, bank = 0, mail = 0, alts = {} } end,
+		})
+		local col34c = of.GetState().stages.collect.items
+		check(#col34c == 1 and col34c[1].itemID == 18986 and col34c[1].source == "bags" and col34c[1].needed == 3 and col34c[1].status == "done",
+			"34c: Benji holding 3/3 in bags with preserveProgress gets ONLY 18986:bags 3/3 DONE (no phantom Mail or Alt rows), got count=" .. tostring(#col34c))
+
+		-- Removed item from cart clears stale ahMail completely
+		of.GetState().stages.collect.items = {
+			{ _order = 1, key = "18986:mail", itemID = 18986, name = "Ultrasafe Transporter: Gadgetzan", source = "mail",
+				purchasedFromAH = true, _createdByAH = true, _ahAddedQty = 4, needed = 4, collected = 0, remaining = 4, status = "pending" },
+		}
+		of.LoadFromShoppingRows({
+			{ name = "Thorium Bar", itemID = 12359, qty = 2, ahUnitPrice = 1990 },
+		}, {
+			title = "Removed Item Test",
+			preserveProgress = true,
+			deductOwned = true,
+			ownershipProvider = function() return { bags = 0, bank = 0, mail = 0, alts = {} } end,
+		})
+		local foundRemoved18986 = false
+		for _, it in ipairs(of.GetState().stages.collect.items) do
+			if it.itemID == 18986 then foundRemoved18986 = true end
+		end
+		check(not foundRemoved18986, "34c: Removed item drops stale prevSnap.ahMail entry completely")
+
+		-- 34d: RestoreState self-heals Benji's corrupted snapshot (2 mail + 2 alt + 3 bags = 7 on 3-craft order) & leaves standalone shopping untouched
+		of.RestoreState({
+			title = "Shopping List",
+			ownerCharKey = benjiKey34,
+			stages = {
+				ah = { activeIndex = 1, spentCopper = 0, items = {} },
+				vendor = { activeIndex = 1, spentCopper = 0, items = {} },
+				collect = {
+					activeIndex = 1,
+					items = {
+						{ _order = 1, key = "18986:mail", itemID = 18986, name = "Ultrasafe Transporter: Gadgetzan", source = "mail",
+							purchasedFromAH = true, _ahAddedQty = 2, needed = 2, collected = 0, remaining = 2, status = "pending",
+							provenance = { { qty = 3, sourceKind = "craft_order", targetName = "EZ-Thro Field Transporter: Gadgetzan" } } },
+						{ _order = 2, key = "18986:alt", itemID = 18986, name = "Ultrasafe Transporter: Gadgetzan", source = "alt",
+							altLabel = "On Alt: Moo Mongoose (In-Transit 2x)", altOwners = { { name = "Moo Mongoose", location = "In-Transit", qty = 2 } },
+							needed = 2, collected = 0, remaining = 2, status = "alt_info",
+							provenance = { { qty = 3, sourceKind = "craft_order", targetName = "EZ-Thro Field Transporter: Gadgetzan" } } },
+						{ _order = 3, key = "18986:bags", itemID = 18986, name = "Ultrasafe Transporter: Gadgetzan", source = "bags",
+							needed = 3, collected = 3, remaining = 0, status = "done",
+							provenance = { { qty = 3, sourceKind = "craft_order", targetName = "EZ-Thro Field Transporter: Gadgetzan" } } },
+						{ _order = 4, key = "12359:mail", itemID = 12359, name = "Thorium Bar", source = "mail",
+							purchasedFromAH = true, _ahAddedQty = 5, needed = 5, collected = 0, remaining = 5, status = "pending",
+							provenance = { { qty = 5, sourceKind = "shopping", targetName = "Shopping List" } } },
+					},
+				},
+				craft = {
+					activeIndex = 1,
+					tasks = {
+						{ taskKey = "main:s:1266932", spellID = 1266932, itemID = 260819, name = "EZ-Thro Field Transporter: Gadgetzan",
+							neededCrafts = 3, completedCrafts = 0, remainingCrafts = 3, status = "pending",
+							reagents = { { itemID = 18986, name = "Ultrasafe Transporter: Gadgetzan", qtyPerCraft = 1 } } },
+					},
+				},
+				sell = { activeIndex = 1, items = {} },
+			},
+		})
+		local healed34d = of.GetState().stages.collect.items
+		local need18986Sum, count18986Rows, need12359Sum = 0, 0, 0
+		for _, it in ipairs(healed34d) do
+			if it.itemID == 18986 then
+				count18986Rows = count18986Rows + 1
+				need18986Sum = need18986Sum + (it.needed or 0)
+			elseif it.itemID == 12359 then
+				need12359Sum = need12359Sum + (it.needed or 0)
+			end
+		end
+		check(count18986Rows == 1 and need18986Sum == 3 and healed34d[1].source == "bags" and healed34d[1].status == "done" and need12359Sum == 5,
+			string.format("34d: RestoreState self-heals corrupted 18986 (7->3 bags DONE only) while keeping shopping row (5), got rows=%d need=%d shop=%d",
+				count18986Rows, need18986Sum, need12359Sum))
+
+		-- Restore Section 34 environment
+		if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+		if app.exitAHBuyingMode then app.exitAHBuyingMode(false) end
+		of.ClearSavedState()
+		_G.C_AuctionHouse = origCAH
+		_G.C_Item = origCItem
+		_G.C_Container = origCCont
+		_G.C_Timer = origCTimer
+		_G.GetMoney = origMoney
+		_G.IsUsingLegacyAuctionClient = origLegacy
+		_G.MailFrame = origMailF
+		_G.AuctionHouseFrame = origAHF
+		_G.GetInboxNumItems = origNumInbox
+		_G.GetInboxHeaderInfo = origHdrInbox
+		_G.GetInboxItem = origItemInbox
+		_G.GetInboxItemLink = origLinkInbox
+		_G.GetItemCount = origGetItemCount
+		_G.MerchantMasterLedgerDB = origLedger
+		MerchantMasterDB.chars = origCharsDB
+		MerchantMasterDB.orderFlowState = origOFState
+		app.charKey = origCharKey
+		app.char = origChar
+		app.mailboxItems = origMailboxItems
+		app.atMail = origAtMail
+		app.atMailbox = origAtMailbox
+		app.searchAH = origSearchAH34
+		app.getBagCountByID = origBagCountFn
+		if ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.Init then
+			ns.Analytics.Store.Init()
+		end
+	end
 end)()
 
 print("PASS: test_cart_buyer (" .. n .. " assertions)")

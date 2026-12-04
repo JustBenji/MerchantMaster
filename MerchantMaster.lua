@@ -1419,11 +1419,18 @@ function app.CommitMailboxSnapshot(snapshot)
             or ((tonumber(snapshot.totalInbox) or 0) > (tonumber(snapshot.visibleInbox) or 0))
         if isPaginated then snapshot.paginated = true end
         local invSnap,arrived=analytics.Inventory.AcceptMailboxSnapshot(snapshot)
+        local ahSettled = {}
         analytics.Inventory.ReceiveTransitMail(app.charKey,arrived,{
             snapshotAt=(invSnap and invSnap.mailAt) or nowEpochSafe(),
             fullScan=(snapshot.partial ~= true and not isPaginated),
             inboxPlayerMoney=(not isPaginated) and snapshot.inboxPlayerMoney or nil,
+            ahSettledByID=ahSettled,
         })
+        if next(ahSettled) ~= nil and app.orderFlow and type(app.orderFlow.OnAHTransitSettled) == "function" then
+            for sid, sq in pairs(ahSettled) do
+                app.orderFlow.OnAHTransitSettled(sid, sq)
+            end
+        end
     end
     if changed then
         local changedNames, changedIDs = {}, {}

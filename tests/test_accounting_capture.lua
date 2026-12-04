@@ -3163,5 +3163,100 @@ do
     ns.Store.Init()
 end
 
+-- Track G: ownAlt Forever realm tie-breaker + PlaceBid fallback maxStack=1 clamp
+do
+    local origLedgerG = _G.MerchantMasterLedgerDB
+    local origCharsG = _G.MerchantMasterDB and _G.MerchantMasterDB.chars
+    local origPresetsG = _G.MerchantMasterDB and _G.MerchantMasterDB.mailPresets
+    local origCharKeyG = host.app.charKey
+    local origCAH = _G.C_AuctionHouse
+    local origCItemG = _G.C_Item
+    local origGetItemInfoG = _G.GetItemInfo
+    local origSendMail = _G.SendMail
+    local origGetSendMoney = _G.GetSendMailMoney
+    local origGetSendCOD = _G.GetSendMailCOD
+    local origGetSendPrice = _G.GetSendMailPrice
+    local origGetSendItem = _G.GetSendMailItem
+    local origGetSendLink = _G.GetSendMailItemLink
+    local origGetMoney = _G.GetMoney
+
+    _G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {}, recon = {} }, days = {}, inTransitMail = {}, inventory = {}, lots = {}, pouches = {} }
+    _G.MerchantMasterDB = _G.MerchantMasterDB or {}
+    _G.MerchantMasterDB.chars = {
+        ["Normal-Horde-Forever-Moo Mongoose"] = { name = "Moo Mongoose", realm = "Forever", economy = "Normal-Horde", bags = {}, bank = {}, mail = {} },
+        ["Normal-Horde--Benji Mongoose"] = { name = "Benji Mongoose", realm = "", economy = "Normal-Horde", bags = {}, bank = {}, mail = {} },
+        ["Normal-Horde-Forever-Benji Mongoose"] = { name = "Benji Mongoose", realm = "Forever", economy = "Normal-Horde", bags = {}, bank = {}, mail = {} },
+    }
+    _G.MerchantMasterDB.mailPresets = nil
+    ns.Store.Init()
+    host.app.charKey = "Normal-Horde-Forever-Moo Mongoose"
+
+    _G.GetSendMailMoney = function() return 0 end
+    _G.GetSendMailCOD = function() return 0 end
+    _G.GetSendMailPrice = function() return 30 end
+    _G.GetSendMailItem = function(slot)
+        if slot == 1 then return "Ultrasafe Transporter: Gadgetzan", 18986, 134400, 3 end
+    end
+    _G.GetSendMailItemLink = function(slot)
+        if slot == 1 then return "|Hitem:18986|h[Ultrasafe Transporter: Gadgetzan]|h" end
+    end
+    _G.SendMail = function() end
+    _G.GetMoney = function() return 1000000 end
+    _G.C_Item = { GetItemMaxStackSizeByID = function(id) return (id == 18986) and 1 or 20 end }
+    _G.GetItemInfo = function(q)
+        if q == 18986 or tostring(q):find("18986", 1, true) then
+            return "Ultrasafe Transporter: Gadgetzan", "|Hitem:18986|h[Ultrasafe Transporter: Gadgetzan]|h", 2, 52, 1, "Trade Goods", "Devices", 1
+        end
+    end
+    _G.C_AuctionHouse = {
+        PlaceBid = function() return true end,
+        GetNumItemSearchResults = function() return 1 end,
+        GetItemSearchResultInfo = function()
+            return { auctionID = 88801, itemID = 18986, quantity = 8, buyoutAmount = 149998 }
+        end,
+    }
+    if ns.Capture.auctionCache then
+        for k in pairs(ns.Capture.auctionCache) do ns.Capture.auctionCache[k] = nil end
+    end
+    ns.Capture.InstallHooks()
+
+    ns.Capture._SnapshotCompose()
+    _G.SendMail("Benji Mongoose")
+    ns.Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
+    local trG = ns.Store.db.inTransitMail or {}
+    eq(#trG, 1, "Track G: internal mail to Benji Mongoose creates 1 inTransitMail entry")
+    eq(trG[1].toChar, "Normal-Horde-Forever-Benji Mongoose",
+        "Track G: ownAlt prefers matching Forever realm key over stale empty-realm key")
+
+    ns.Capture.OnEvent(nil, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 18986 })
+    _G.C_AuctionHouse.PlaceBid(88801, 149998)
+    _G.GetMoney = function() return 1000000 - 149998 end
+    ns.Capture.OnEvent(nil, "AUCTION_HOUSE_PURCHASE_COMPLETED", 88801)
+    local buyRowsG = (ns.Store.db.days[ns.Store.DayKey()] and ns.Store.db.days[ns.Store.DayKey()].r) or {}
+    local ahBuyG = nil
+    for _, row in ipairs(buyRowsG) do
+        if row.type == "AH_BUY" and row.itemID == 18986 then ahBuyG = row end
+    end
+    check(ahBuyG ~= nil and ahBuyG.qty == 1 and ahBuyG.unit == 149998 and ahBuyG.total == -149998,
+        "Track G: PlaceBid fallback clamps grouped auctionCache quantity=8 to maxStack=1 (qty=1, total=-149998)")
+
+    host.app.charKey = origCharKeyG
+    _G.C_AuctionHouse = origCAH
+    _G.C_Item = origCItemG
+    _G.GetItemInfo = origGetItemInfoG
+    _G.SendMail = origSendMail
+    _G.GetSendMailMoney = origGetSendMoney
+    _G.GetSendMailCOD = origGetSendCOD
+    _G.GetSendMailPrice = origGetSendPrice
+    _G.GetSendMailItem = origGetSendItem
+    _G.GetSendMailItemLink = origGetSendLink
+    _G.GetMoney = origGetMoney
+    _G.MerchantMasterDB.chars = origCharsG
+    _G.MerchantMasterDB.mailPresets = origPresetsG
+    _G.MerchantMasterLedgerDB = origLedgerG
+    ns.Store.Init()
+    ns.Capture.InstallHooks()
+end
+
 print(string.format("PASS: Random-enchant ledger capture (%d total assertions)",assertions))
 print("PASS: Inventory freshness generation")

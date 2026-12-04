@@ -1831,6 +1831,24 @@ ownAlt=function(name)
             if cLow==normLow or cLow==rawLow or tailShort==normLow or (eLow~=nil and eLow==normLow) then return 1 end
             return 0
         end
+        local econPfx = tostring(econ or "") .. "-"
+        local curRealm = (type(curChar) == "string" and curChar:sub(1, #econPfx) == econPfx)
+            and curChar:sub(#econPfx + 1):match("^([^%-]*)%-") or nil
+        local function realmOf(c)
+            if type(c) == "string" and c:sub(1, #econPfx) == econPfx then
+                return c:sub(#econPfx + 1):match("^([^%-]*)%-") or ""
+            end
+            return ""
+        end
+        local function freshOf(c)
+            local hc = chars[c]
+            local iv = inv[c]
+            return math.max(
+                tonumber(type(hc) == "table" and hc.updatedAt) or 0,
+                tonumber(type(iv) == "table" and iv.updatedAt) or 0,
+                tonumber(type(iv) == "table" and iv.mailAt) or 0
+            )
+        end
         table.sort(cands,function(a,b)
             local ap=(a=="Normal-Horde-Forever-Player") and 1 or 0
             local bp=(b=="Normal-Horde-Forever-Player") and 1 or 0
@@ -1843,6 +1861,16 @@ ownAlt=function(name)
             local ai=(inv[a]~=nil or snaps[a]~=nil) and 1 or 0
             local bi=(inv[b]~=nil or snaps[b]~=nil) and 1 or 0
             if ai~=bi then return ai>bi end
+            if curRealm ~= nil then
+                local arm = (realmOf(a) == curRealm) and 1 or 0
+                local brm = (realmOf(b) == curRealm) and 1 or 0
+                if arm ~= brm then return arm > brm end
+            end
+            local anr = (realmOf(a) ~= "") and 1 or 0
+            local bnr = (realmOf(b) ~= "") and 1 or 0
+            if anr ~= bnr then return anr > bnr end
+            local af, bf = freshOf(a), freshOf(b)
+            if af ~= bf then return af > bf end
             return a<b
         end)
         return cands[1]
@@ -2671,6 +2699,22 @@ function Capture.InstallHooks()
             local iid=auctionItem(info)
             if not iid or hasSecret(iid,info.quantity,info.buyoutAmount) then return end
             local qty=math.max(1,tonumber(info.quantity) or 1)
+            if qty>1 then
+                local maxStack
+                if _G.C_Item and type(_G.C_Item.GetItemMaxStackSizeByID)=="function" then
+                    local okMS,ms=pcall(_G.C_Item.GetItemMaxStackSizeByID,iid)
+                    if okMS and not hasSecret(ms) and tonumber(ms) and tonumber(ms)>=1 then maxStack=tonumber(ms) end
+                end
+                if not maxStack then
+                    local getInfo=(_G.C_Item and type(_G.C_Item.GetItemInfo)=="function" and _G.C_Item.GetItemInfo) or _G.GetItemInfo
+                    if type(getInfo)=="function" then
+                        local query=(not hasSecret(info.itemLink) and type(info.itemLink)=="string" and info.itemLink~="" and info.itemLink) or iid
+                        local okGI,_,_,_,_,_,_,_,ms=pcall(getInfo,query)
+                        if okGI and not hasSecret(ms) and tonumber(ms) and tonumber(ms)>=1 then maxStack=tonumber(ms) end
+                    end
+                end
+                if maxStack then qty=math.min(qty,math.floor(maxStack)) end
+            end
             local buyout=tonumber(info.buyoutAmount)
             if buyout and buyout>0 and buyout==amt then
                 ws3.pendingBid={auctionID=id,itemID=iid,qty=qty,amount=amt,isBuyout=true,at=nowSec()}
@@ -4726,11 +4770,18 @@ handlers.MAIL_SHOW=function()
         if snapshot and ns.Inventory then
             local char=Store.CurrentCharAndEcon()
             local _,arrived=ns.Inventory.AcceptMailboxSnapshot(snapshot)
+            local ahSettled={}
             ns.Inventory.ReceiveTransitMail(char,arrived,{
                 fullScan=(snapshot.partial~=true and snapshot.paginated~=true),
                 inboxPlayerMoney=(snapshot.paginated~=true) and snapshot.inboxPlayerMoney or nil,
                 snapshotAt=nowSec(),
+                ahSettledByID=ahSettled,
             })
+            if next(ahSettled)~=nil and h and h.app and h.app.orderFlow and type(h.app.orderFlow.OnAHTransitSettled)=="function" then
+                for sid,sq in pairs(ahSettled) do
+                    h.app.orderFlow.OnAHTransitSettled(sid,sq)
+                end
+            end
         end
     end
 end

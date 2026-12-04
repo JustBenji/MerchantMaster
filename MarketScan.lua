@@ -5852,7 +5852,9 @@ do
 			it.purchasedFromAH = (it.purchasedFromAH == true) and true or nil
 			it.mailFromAlt = (it.mailFromAlt == true) and true or nil
 			local rawAhAdd = tonumber(it._ahAddedQty)
-			it._ahAddedQty = (rawAhAdd and rawAhAdd > 0) and math.floor(rawAhAdd + 0.5) or nil
+			it._ahAddedQty = (rawAhAdd and rawAhAdd > 0) and math.min(it.needed, math.floor(rawAhAdd + 0.5)) or nil
+			local rawSet = tonumber(it._ahTransitSettled)
+			it._ahTransitSettled = (rawSet and rawSet > 0) and math.floor(rawSet + 0.5) or nil
 			local hasAltMeta = (type(it.altOwners) == "table" and #it.altOwners > 0)
 				or (type(it.altLabel) == "string" and it.altLabel ~= "")
 			if it.source == "alt" or it.status == "alt_info" or (it.source == "mail" and hasAltMeta) then
@@ -5910,6 +5912,9 @@ do
 				end
 			end
 			if not dropItem then
+				if it._ahTransitSettled then
+					it._ahTransitSettled = (it.remaining > 0) and math.min(it.remaining, it._ahTransitSettled) or nil
+				end
 				filteredColItems[#filteredColItems + 1] = it
 			end
 		end
@@ -5953,6 +5958,95 @@ do
 			end
 		end)
 		cr.activeIndex = (#cr.tasks > 0) and math.max(1, math.min(#cr.tasks, math.floor(tonumber(sCr.activeIndex) or 1))) or 1
+
+		-- Self-heal persisted Collect Owned rows inflated beyond total craft-order demand
+		if #cr.tasks > 0 and #col.items > 0 then
+			local craftNeedByID = {}
+			for _, t in ipairs(cr.tasks) do
+				local nCrafts = math.max(0, tonumber(t.neededCrafts) or 0)
+				if nCrafts > 0 then
+					for _, rg in ipairs(t.reagents or {}) do
+						local rID = safeNumber(rg.itemID)
+						local rQty = math.max(0, tonumber(rg.qtyPerCraft) or 0)
+						if rID and rID > 0 and rQty > 0 then
+							craftNeedByID[rID] = (craftNeedByID[rID] or 0) + (nCrafts * rQty)
+						end
+					end
+				end
+			end
+			local colByID = {}
+			for _, it in ipairs(col.items) do
+				if it.status ~= "skipped" and it.itemID and it.itemID > 0 then
+					local list = colByID[it.itemID]
+					if not list then
+						list = {}
+						colByID[it.itemID] = list
+					end
+					list[#list + 1] = it
+				end
+			end
+			local dropSet = {}
+			for itemID, rows in pairs(colByID) do
+				local craftCap = craftNeedByID[itemID] or 0
+				if craftCap > 0 then
+					local allCraftProv = true
+					local totalNeed = 0
+					for _, it in ipairs(rows) do
+						totalNeed = totalNeed + math.max(0, tonumber(it.needed) or 0)
+						if type(it.provenance) ~= "table" or #it.provenance == 0 then
+							allCraftProv = false
+						else
+							for _, p in ipairs(it.provenance) do
+								if type(p) ~= "table" or (p.sourceKind ~= "craft_order" and p.sourceKind ~= "sub_craft") then
+									allCraftProv = false
+									break
+								end
+							end
+						end
+					end
+					if allCraftProv and totalNeed > craftCap then
+						local excess = totalNeed - craftCap
+						local function trimRow(it)
+							if excess <= 0 or it.status == "done" or (it.remaining or 0) <= 0 then return end
+							local cut = math.min(excess, it.remaining or 0)
+							if cut <= 0 then return end
+							it.needed = math.max(0, (it.needed or 0) - cut)
+							it.remaining = math.max(0, it.needed - (it.collected or 0))
+							if it._ahAddedQty then
+								local remAh = math.max(0, it._ahAddedQty - cut)
+								it._ahAddedQty = (remAh > 0) and math.min(it.needed, remAh) or nil
+							end
+							if it._ahTransitSettled then
+								it._ahTransitSettled = (it.remaining > 0) and math.min(it.remaining, it._ahTransitSettled) or nil
+							end
+							if it.needed <= 0 then
+								dropSet[it] = true
+							elseif it.remaining <= 0 then
+								it.status = "done"
+							end
+							excess = excess - cut
+						end
+						for _, it in ipairs(rows) do
+							if it.source == "mail" and it.purchasedFromAH == true then trimRow(it) end
+						end
+						for _, it in ipairs(rows) do
+							if it.source == "alt" or it.status == "alt_info" then trimRow(it) end
+						end
+						for _, it in ipairs(rows) do
+							trimRow(it)
+						end
+					end
+				end
+			end
+			if next(dropSet) ~= nil then
+				local healed = {}
+				for _, it in ipairs(col.items) do
+					if not dropSet[it] then healed[#healed + 1] = it end
+				end
+				col.items = healed
+				col.activeIndex = (#col.items > 0) and math.max(1, math.min(#col.items, col.activeIndex or 1)) or 1
+			end
+		end
 
 		local sl = orderFlow.stages.sell
 		sl.duration = (sSl.duration == 1 or sSl.duration == 2 or sSl.duration == 3) and sSl.duration or 2
@@ -6454,10 +6548,12 @@ do
 							and math.min(tonumber(it.remaining) or 0, ahAdded)
 							or 0
 						if ahRem > 0 then
+							local ahSet = math.min(ahRem, math.max(0, tonumber(it._ahTransitSettled) or 0))
 							local prevM = prevSnap.ahMail[base]
 							if prevM then
 								prevM.needed = prevM.needed + ahRem
 								prevM.remaining = prevM.remaining + ahRem
+								prevM.ahTransitSettled = (prevM.ahTransitSettled or 0) + ahSet
 							else
 								prevSnap.ahMail[base] = {
 									itemID = it.itemID,
@@ -6465,6 +6561,7 @@ do
 									itemLink = it.itemLink,
 									needed = ahRem,
 									remaining = ahRem,
+									ahTransitSettled = ahSet,
 									provenance = cloneProvenanceList(it.provenance),
 								}
 							end
@@ -7380,13 +7477,37 @@ do
 			end
 			if not prevSnap.pipelineComplete and type(prevSnap.ahMail) == "table" then
 				local maxOrd = 0
+				local planTotalNeedByKey = {}
+				local collectAllocatedByKey = {}
+				for k, q in pairs(newOwnedUsedByKey or {}) do
+					planTotalNeedByKey[k] = (planTotalNeedByKey[k] or 0) + math.max(0, tonumber(q) or 0)
+				end
+				for _, it in ipairs(ahItems or {}) do
+					local k = it.itemID or (type(it.name) == "string" and it.name:lower())
+					if k then
+						planTotalNeedByKey[k] = (planTotalNeedByKey[k] or 0) + math.max(0, tonumber(it.needed) or 0)
+					end
+				end
+				for _, it in ipairs(vItems or {}) do
+					local k = it.itemID or (type(it.name) == "string" and it.name:lower())
+					if k then
+						planTotalNeedByKey[k] = (planTotalNeedByKey[k] or 0) + math.max(0, tonumber(it.needed) or 0)
+					end
+				end
 				for _, it in ipairs(cItems) do
 					if (it._order or 0) > maxOrd then maxOrd = it._order end
+					local k = it.itemID or (type(it.name) == "string" and it.name:lower())
+					if k then
+						collectAllocatedByKey[k] = (collectAllocatedByKey[k] or 0) + math.max(0, tonumber(it.needed) or 0)
+					end
 				end
 				for k, oldMail in pairs(prevSnap.ahMail) do
 					local ownedGrowth = math.max(0, (newOwnedUsedByKey[k] or 0) - ((prevSnap.ownedUsedByKey and prevSnap.ownedUsedByKey[k]) or 0))
-					local keepRem = math.max(0, (tonumber(oldMail.remaining) or 0) - ownedGrowth)
+					local maxKeep = math.max(0, (planTotalNeedByKey[k] or 0) - (collectAllocatedByKey[k] or 0))
+					local keepRem = math.min(maxKeep, math.max(0, (tonumber(oldMail.remaining) or 0) - ownedGrowth))
 					if keepRem > 0 then
+						collectAllocatedByKey[k] = (collectAllocatedByKey[k] or 0) + keepRem
+						local keepSettled = math.min(keepRem, math.max(0, tonumber(oldMail.ahTransitSettled) or 0))
 						local mergedAH = nil
 						for _, it in ipairs(cItems) do
 							if it.source == "mail" and it.mailFromAlt ~= true
@@ -7398,6 +7519,9 @@ do
 						if mergedAH then
 							mergedAH.purchasedFromAH = true
 							mergedAH._ahAddedQty = (tonumber(mergedAH._ahAddedQty) or 0) + keepRem
+							if keepSettled > 0 then
+								mergedAH._ahTransitSettled = math.min((mergedAH.remaining or 0) + keepRem, (tonumber(mergedAH._ahTransitSettled) or 0) + keepSettled)
+							end
 							mergedAH.needed = (mergedAH.needed or 0) + keepRem
 							mergedAH.remaining = (mergedAH.remaining or 0) + keepRem
 							if mergedAH.status == "done" then mergedAH.status = "pending" end
@@ -7421,6 +7545,7 @@ do
 								purchasedFromAH = true,
 								_createdByAH = true,
 								_ahAddedQty = keepRem,
+								_ahTransitSettled = (keepSettled > 0) and keepSettled or nil,
 								provenance = cloneProvenanceList(oldMail.provenance),
 							}
 						end
@@ -9953,6 +10078,7 @@ do
 						fallbackAltLabel = nil,
 						purchasedFromAH = false,
 						ahAddedQty = 0,
+						ahTransitSettled = 0,
 						hasCreatedByAH = false,
 						hasBaseOwned = false,
 						provenance = {},
@@ -9975,6 +10101,8 @@ do
 						if it.source == "mail" then
 							local ahAdd = tonumber(it._ahAddedQty) or (it._createdByAH and tonumber(it.needed)) or tonumber(it.needed) or 0
 							g.ahAddedQty = g.ahAddedQty + math.max(0, math.min(tonumber(it.needed) or 0, ahAdd))
+							local rowSet = math.max(0, math.min(tonumber(it.remaining) or 0, tonumber(it._ahTransitSettled) or 0))
+							g.ahTransitSettled = g.ahTransitSettled + rowSet
 						end
 					end
 					if (it.remaining or 0) > 0 and not g.fallbackSource and it.source ~= "bags" then
@@ -10023,6 +10151,7 @@ do
 			end
 			local rem = math.max(0, g.totalNeeded - inBagsDone)
 			local remAhAdded = math.min(rem, g.ahAddedQty or 0)
+			local remAhSettled = math.min(rem, g.ahTransitSettled or 0)
 			local pureCreatedByAH = (g.hasCreatedByAH and not g.hasBaseOwned) and true or nil
 
 			if inBagsDone > 0 then
@@ -10049,6 +10178,8 @@ do
 			if useMail > 0 then
 				local addAH = math.min(useMail, remAhAdded)
 				remAhAdded = math.max(0, remAhAdded - addAH)
+				local setAH = (g.purchasedFromAH or addAH > 0) and math.min(useMail, remAhSettled) or 0
+				if setAH > 0 then remAhSettled = math.max(0, remAhSettled - setAH) end
 				seq = seq + 1
 				newItems[#newItems + 1] = {
 					_order = seq,
@@ -10067,6 +10198,7 @@ do
 					purchasedFromAH = (g.purchasedFromAH or addAH > 0) and true or nil,
 					_createdByAH = pureCreatedByAH,
 					_ahAddedQty = (addAH > 0) and addAH or nil,
+					_ahTransitSettled = (setAH > 0) and setAH or nil,
 					provenance = cloneProvenanceList(g.provenance, useMail, g.totalNeeded),
 				}
 				rem = rem - useMail
@@ -10145,12 +10277,20 @@ do
 						mergedRow._ahAddedQty = (tonumber(mergedRow._ahAddedQty) or 0) + addAH
 						mergedRow.purchasedFromAH = true
 					end
+					local setAH = (keepSrc == "mail" and (g.purchasedFromAH or addAH > 0 or (tonumber(mergedRow._ahAddedQty) or 0) > 0))
+						and math.min(rem, remAhSettled) or 0
+					if setAH > 0 then
+						remAhSettled = math.max(0, remAhSettled - setAH)
+						mergedRow._ahTransitSettled = (tonumber(mergedRow._ahTransitSettled) or 0) + setAH
+					end
 					mergedRow.needed = mergedRow.needed + rem
 					mergedRow.remaining = mergedRow.remaining + rem
 					mergedRow.provenance = cloneProvenanceList(g.provenance, mergedRow.needed, g.totalNeeded)
 				else
 					local addAH = (keepSrc == "mail") and math.min(rem, remAhAdded) or 0
 					if addAH > 0 then remAhAdded = math.max(0, remAhAdded - addAH) end
+					local setAH = (keepSrc == "mail" and (g.purchasedFromAH or addAH > 0)) and math.min(rem, remAhSettled) or 0
+					if setAH > 0 then remAhSettled = math.max(0, remAhSettled - setAH) end
 					seq = seq + 1
 					newItems[#newItems + 1] = {
 						_order = seq,
@@ -10169,6 +10309,7 @@ do
 						purchasedFromAH = (keepSrc == "mail" and (g.purchasedFromAH or addAH > 0)) and true or nil,
 						_createdByAH = (keepSrc == "mail" and pureCreatedByAH) or nil,
 						_ahAddedQty = (keepSrc == "mail" and addAH > 0) and addAH or nil,
+						_ahTransitSettled = (keepSrc == "mail" and setAH > 0) and setAH or nil,
 						provenance = cloneProvenanceList(g.provenance, rem, g.totalNeeded),
 					}
 				end
@@ -10671,6 +10812,29 @@ do
 		end
 	end
 
+	function OrderFlow.OnAHTransitSettled(itemID, qty)
+		local id = safeNumber(itemID)
+		local q = math.max(0, math.floor((tonumber(qty) or 0) + 0.5))
+		local cSt = orderFlow.stages and orderFlow.stages.collect
+		if not (id and id > 0 and q > 0 and cSt and type(cSt.items) == "table") then return 0 end
+		local left = q
+		local marked = 0
+		for _, it in ipairs(cSt.items) do
+			if left <= 0 then break end
+			if it.itemID == id and it.source == "mail" and it.purchasedFromAH == true and (it.remaining or 0) > 0 then
+				local already = math.max(0, tonumber(it._ahTransitSettled) or 0)
+				local room = math.max(0, (it.remaining or 0) - already)
+				local take = math.min(left, room)
+				if take > 0 then
+					it._ahTransitSettled = already + take
+					left = left - take
+					marked = marked + take
+				end
+			end
+		end
+		return marked
+	end
+
 	function OrderFlow.MarkCollected(index)
 		local cSt = orderFlow.stages.collect
 		local idx = index or cSt.activeIndex
@@ -10681,9 +10845,14 @@ do
 		item.remaining = 0
 		item.status = "done"
 		if item.source == "mail" and item.purchasedFromAH == true and item.itemID and remDone > 0 then
+			local already = math.max(0, tonumber(item._ahTransitSettled) or 0)
+			local consume = math.min(remDone, already)
+			local remSet = already - consume
+			item._ahTransitSettled = (remSet > 0) and remSet or nil
+			local unsettled = remDone - consume
 			local inv = ns.Analytics and ns.Analytics.Inventory
-			if inv and type(inv.ReceiveTransitMail) == "function" and app.charKey and app.charKey ~= "" then
-				pcall(inv.ReceiveTransitMail, app.charKey, { [item.itemID] = remDone }, { fromChar = "Auction House" })
+			if unsettled > 0 and inv and type(inv.ReceiveTransitMail) == "function" and app.charKey and app.charKey ~= "" then
+				pcall(inv.ReceiveTransitMail, app.charKey, { [item.itemID] = unsettled }, { fromChar = "Auction House" })
 			end
 		end
 		if item.itemID then
@@ -11693,7 +11862,14 @@ do
 								delta = delta - applied
 								reconciledCollect = true
 								if matchSrc == "mail" and it.purchasedFromAH == true then
-									ahMailCollectedByID[itemID] = (ahMailCollectedByID[itemID] or 0) + applied
+									local already = math.max(0, tonumber(it._ahTransitSettled) or 0)
+									local consume = math.min(applied, already)
+									local remSet = already - consume
+									it._ahTransitSettled = (remSet > 0) and remSet or nil
+									local unsettled = applied - consume
+									if unsettled > 0 then
+										ahMailCollectedByID[itemID] = (ahMailCollectedByID[itemID] or 0) + unsettled
+									end
 								end
 								if matchSrc == "mail" and not orderFlow.env.atMail then
 									closedMailApplied = closedMailApplied + applied
@@ -14776,6 +14952,48 @@ do
 		return true
 	end
 
+	function CartBuyer._ResolveItemAuctionLotQty(itemID, info, auctionIDOverride)
+		local rawQty = math.max(1, math.floor(safeNumber(info and info.quantity) or 1))
+		local lotQty = rawQty
+		local aid = safeNumber(auctionIDOverride or (info and info.auctionID))
+		if lotQty > 1 and aid and aid > 0 and C_AuctionHouse and type(C_AuctionHouse.GetAuctionInfoByID) == "function" then
+			local okA, aInfo = pcall(C_AuctionHouse.GetAuctionInfoByID, aid)
+			local aTbl = okA and tableValue(aInfo) or nil
+			local aQty = aTbl and safeNumber(aTbl.quantity) or nil
+			if aQty and aQty >= 1 then
+				lotQty = math.min(lotQty, math.floor(aQty))
+			end
+		end
+		if lotQty > 1 then
+			local id = safeNumber(itemID)
+			local maxStack = nil
+			if id and id > 0 and C_Item and type(C_Item.GetItemMaxStackSizeByID) == "function" then
+				local okMS, ms = pcall(C_Item.GetItemMaxStackSizeByID, id)
+				local msNum = okMS and safeNumber(ms) or nil
+				if msNum and msNum >= 1 then maxStack = math.floor(msNum) end
+			end
+			if not maxStack then
+				local getInfo = (C_Item and type(C_Item.GetItemInfo) == "function" and C_Item.GetItemInfo) or _G.GetItemInfo
+				local query = (info and readable(info.itemLink) and type(info.itemLink) == "string" and info.itemLink ~= "" and info.itemLink) or id
+				if type(getInfo) == "function" and query then
+					local okGI, _, _, _, _, _, _, _, ms = pcall(getInfo, query)
+					local msNum = okGI and safeNumber(ms) or nil
+					if msNum and msNum >= 1 then maxStack = math.floor(msNum) end
+				end
+			end
+			if maxStack then
+				lotQty = math.min(lotQty, maxStack)
+			elseif tableValue(info) then
+				local totalOwners = safeNumber(info.totalNumberOfOwners) or 0
+				local ownersTbl = tableValue(info.owners)
+				if totalOwners > 1 or (ownersTbl and #ownersTbl > 1) then
+					lotQty = 1
+				end
+			end
+		end
+		return math.max(1, lotQty), rawQty
+	end
+
 	-- Synchronous hardware-click direct buy (Click 1 for commodity, 1-click for item buyout)
 	function CartBuyer.StartDirectBuy(index)
 		local ah = orderFlow.stages.ah
@@ -14915,7 +15133,7 @@ do
 			end
 			local auctionID = safeNumber(item.liveAuctionID)
 			local buyout = safeNumber(item.liveBuyout)
-			local auctionQty = math.max(1, math.floor(safeNumber(item.liveAuctionQty) or 1))
+			local auctionQty = CartBuyer._ResolveItemAuctionLotQty(item.itemID, { auctionID = auctionID, quantity = item.liveAuctionQty }, auctionID)
 			if not auctionID or auctionID <= 0 or not buyout or buyout <= 0 then
 				return false, "no_live_auction"
 			end
@@ -15186,6 +15404,7 @@ do
 		local amt = safeNumber(bidAmount)
 		if not aid or aid <= 0 or not amt or amt <= 0 then return end
 		local matchedIdx = nil
+		local aInfo = nil
 		local cur = ah.items[ah.activeIndex]
 		if cur and cur.remaining > 0 and cur.liveAuctionID == aid then
 			matchedIdx = ah.activeIndex
@@ -15197,13 +15416,31 @@ do
 				end
 			end
 		end
+		if not matchedIdx and C_AuctionHouse and type(C_AuctionHouse.GetAuctionInfoByID) == "function" then
+			local okA, rawInfo = pcall(C_AuctionHouse.GetAuctionInfoByID, aid)
+			aInfo = okA and tableValue(rawInfo) or nil
+			local aItemID = aInfo and (safeNumber(aInfo.itemID) or (tableValue(aInfo.itemKey) and safeNumber(aInfo.itemKey.itemID))) or nil
+			local aBuyout = aInfo and safeNumber(aInfo.buyoutAmount) or nil
+			if aItemID and aItemID > 0 and aBuyout and aBuyout > 0 and math.floor(amt) == math.floor(aBuyout) then
+				if cur and cur.itemID == aItemID and cur.remaining > 0 then
+					matchedIdx = ah.activeIndex
+				else
+					for i, it in ipairs(ah.items) do
+						if it.itemID == aItemID and it.remaining > 0 then
+							matchedIdx = i
+							break
+						end
+					end
+				end
+			end
+		end
 		if not matchedIdx then return end
 		local item = ah.items[matchedIdx]
-		local verifiedBuyout = safeNumber(item.liveBuyout)
+		local verifiedBuyout = (aInfo and safeNumber(aInfo.buyoutAmount)) or safeNumber(item.liveBuyout)
 		if not verifiedBuyout or verifiedBuyout <= 0 or math.floor(amt) ~= math.floor(verifiedBuyout) then
 			return
 		end
-		local qty = safeNumber(item.liveAuctionQty) or 1
+		local qty = CartBuyer._ResolveItemAuctionLotQty(item.itemID, aInfo or { auctionID = aid, quantity = item.liveAuctionQty }, aid)
 		ah.externalBidSerial = (ah.externalBidSerial or 0) + 1
 		local extSerial = ah.externalBidSerial
 		local entry = {
@@ -15336,12 +15573,16 @@ do
 		if not item then return false end
 		local paidUnit = (item.liveUnit and item.liveUnit > 0) and item.liveUnit or (item.targetUnit or item.unitPrice or 0)
 		local addCopper = (spentCopperAdd and spentCopperAdd > 0) and spentCopperAdd or (paidUnit * qtyBought)
+		local remBefore = math.max(0, (item.needed or 0) - (item.bought or 0))
+		local collectQty = (remBefore > 0) and math.min(qtyBought, remBefore) or 0
 		ah.spentCopper = (tonumber(ah.spentCopper) or 0) + addCopper
 		item.bought = (item.bought or 0) + qtyBought
 		item.remaining = math.max(0, (item.needed or 0) - item.bought)
 		item.totalPrice = (item.unitPrice or 0) * item.remaining
 		clearItemLiveAH(item)
-		recordPurchasedToCollectMail(item, qtyBought)
+		if collectQty > 0 then
+			recordPurchasedToCollectMail(item, collectQty)
+		end
 		recordAHInTransit(item, qtyBought)
 		if item.remaining <= 0 then
 			item.status = "done"
@@ -15660,15 +15901,15 @@ do
 				local cur = ah.items[ah.activeIndex]
 				if cur and key and safeNumber(key.itemID) == cur.itemID and cur.remaining > 0 then
 					local count = safeNumber(C_AuctionHouse.GetNumItemSearchResults(key)) or 0
-					local bestUnit, bestBuyout, bestQty, bestAuctionID = nil, nil, nil, nil
+					local bestUnit, bestBuyout, bestQty, bestAvailQty, bestAuctionID = nil, nil, nil, nil, nil
 					local mktMinUnit, mktTotalQty = nil, 0
 					for i = 1, count do
 						local info = C_AuctionHouse.GetItemSearchResultInfo(key, i)
 						if tableValue(info) then
 							local buyoutAll = safeNumber(info.buyoutAmount)
-							local qtyAll = math.max(1, math.floor(safeNumber(info.quantity) or 1))
+							local lotQty, qtyAll = CartBuyer._ResolveItemAuctionLotQty(cur.itemID, info)
 							if buyoutAll and buyoutAll > 0 then
-								local uAll = buyoutAll / qtyAll
+								local uAll = buyoutAll / lotQty
 								mktTotalQty = mktTotalQty + qtyAll
 								mktMinUnit = mktMinUnit and math.min(mktMinUnit, uAll) or uAll
 							end
@@ -15680,12 +15921,13 @@ do
 							if not isOwnAuction then
 								local buyout = buyoutAll
 								if buyout and buyout > 0 then
-									local qty = qtyAll
+									local qty = lotQty
 									local unitBuyout = buyout / qty
 									if not bestUnit or unitBuyout < bestUnit or (unitBuyout == bestUnit and buyout < bestBuyout) then
 										bestUnit = unitBuyout
 										bestBuyout = math.floor(buyout)
 										bestQty = qty
+										bestAvailQty = qtyAll
 										bestAuctionID = safeNumber(info.auctionID)
 									end
 								end
@@ -15701,7 +15943,7 @@ do
 						cur.liveAuctionID = bestAuctionID
 						cur.liveBuyout = bestBuyout
 						cur.liveAuctionQty = bestQty
-						cur.liveAvailQty = bestQty
+						cur.liveAvailQty = bestAvailQty or bestQty
 						cur.liveUnit = liveUnit
 						cur.liveUnitExact = bestUnit
 						cur.liveTotal = bestBuyout
