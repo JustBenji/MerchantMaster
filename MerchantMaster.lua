@@ -26116,8 +26116,8 @@ function app.setTab(tab)
 		end
 	end
 	app.activeTab = tab
-	if ((app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen()) or (tab == "bags" and app._sidebarFlyoutClosing == true)) and app.closeSidebarFlyout then
-		app.closeSidebarFlyout(tab ~= "bags", true)
+	if tab == "bags" and ((app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen()) or app._sidebarFlyoutClosing == true) and app.closeSidebarFlyout then
+		app.closeSidebarFlyout(false, true)
 	end
 	if type(tab) == "string" and tab:sub(1, 5) == "prof_" then
 		app._profPreviewCleared = false

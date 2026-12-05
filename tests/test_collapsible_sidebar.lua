@@ -474,25 +474,42 @@ do
 	_G.C_Timer.After = origAfter
 end
 
--- Clicking a nav button switches tab AND triggers smooth slide-out close
+-- Clicking a nav button switches tab AND keeps flyout open while hovered; closes on hover leave
 app.openSidebarFlyout(true)
 check(app.isSidebarFlyoutOpen() and sidebar:IsShown(), "Flyout open before nav click")
 local cratesBtn = ui.navBtns.crates
 check(cratesBtn ~= nil, "Crates nav button exists")
+cratesBtn.mouseOver = true
 fireScript(cratesBtn, "OnClick")
 check(app.activeTab == "crates", "Clicking nav button switches activeTab to crates")
-check(not app.isSidebarFlyoutOpen() and sidebar:IsShown(),
-	"Clicking nav button begins animated slide-out while keeping sidebar visible mid-flight")
-ns._mmHostAnim.Step(0.04)
+check(app.isSidebarFlyoutOpen() and not app._sidebarFlyoutClosing and sidebar:IsShown() and flyoutClip:IsShown(),
+	"Clicking nav button keeps flyout open while cursor stays over menu")
+check((not cratesBtn.IsMouseEnabled) or cratesBtn:IsMouseEnabled() == true,
+	"Clicking nav button keeps nav button mouse-enabled while flyout remains open")
 do
-	local _, navRel, _, navX = sidebar:GetPoint(1)
-	check(sidebar:IsShown() and navRel == flyoutClip and navX < 0 and navX > -216,
-		"Nav-click slide-out shifts sidebar left inside clip viewport mid-flight (x=" .. tostring(navX) .. ")")
+	local origAfter = _G.C_Timer.After
+	local pending = {}
+	_G.C_Timer.After = function(delay, fn)
+		pending[#pending + 1] = { delay = delay, fn = fn }
+	end
+	cratesBtn.mouseOver = false
+	fireScript(cratesBtn, "OnLeave")
+	_G.C_Timer.After = origAfter
+	check(#pending == 1, "Leaving menu after nav click schedules 0.22s close grace timer")
+	pending[1].fn()
+	check(not app.isSidebarFlyoutOpen() and sidebar:IsShown(),
+		"Grace timer after leaving begins smooth animated slide-out")
+	ns._mmHostAnim.Step(0.04)
+	do
+		local _, navRel, _, navX = sidebar:GetPoint(1)
+		check(sidebar:IsShown() and navRel == flyoutClip and navX < 0 and navX > -216,
+			"Hover-leave slide-out shifts sidebar left inside clip viewport mid-flight (x=" .. tostring(navX) .. ")")
+	end
+	ns._mmHostAnim.Step(0.25)
+	check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown() and not flyoutClip:IsShown() and sidebar:GetParent() == panel
+		and rail:IsShown() and sidebar:GetAlpha() == 1 and rail:GetAlpha() == 1 and not ns._mmHostAnim.IsRunning(),
+		"Hover-leave slide-out finishes cleanly, reparents sidebar, hides clip viewport, and keeps collapsed rail visible")
 end
-ns._mmHostAnim.Step(0.25)
-check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown() and not flyoutClip:IsShown() and sidebar:GetParent() == panel
-	and rail:IsShown() and sidebar:GetAlpha() == 1 and rail:GetAlpha() == 1 and not ns._mmHostAnim.IsRunning(),
-	"Clicking nav button completes flyout slide-out, reparents sidebar, hides clip viewport, and keeps collapsed rail visible")
 
 -- Direct collapse/expand button clicks
 fireScript(expandBtn, "OnClick")
@@ -692,13 +709,19 @@ do
 	check(xAfter == xBefore and yAfter == yBefore,
 		"C3 #2: Baron Hide()->Show() preserves docked sidebar anchors (got " .. tostring(xAfter) .. "," .. tostring(yAfter) .. ")")
 
-	-- 9b. Nav click disables mouse on closing buttons & suppresses hover-reopen during flyoutClosing
+	-- 9b. Nav click preserves open flyout & mouse; animated closeSidebarFlyout disables mouse & suppresses rail reopen during flyoutClosing
 	app.applyUiSkin("standard")
 	app.setSidebarCollapsed(true)
 	app.openSidebarFlyout(true)
 	local nb = ui.navBtns.crates
 	fireScript(nb, "OnClick")
-	check(app._sidebarFlyoutClosing == true, "C3 #2: nav click enters flyoutClosing")
+	check(app.isSidebarFlyoutOpen() and not app._sidebarFlyoutClosing and sidebar:IsShown(),
+		"Nav click preserves open flyout without forcing slide-out")
+	if nb.IsMouseEnabled then
+		check(nb:IsMouseEnabled() == true, "Nav button remains mouse-enabled after switching tab")
+	end
+	app.closeSidebarFlyout(true, true)
+	check(app._sidebarFlyoutClosing == true, "C3 #2: animated close with suppressReopen enters flyoutClosing")
 	if nb.IsMouseEnabled then
 		check(nb:IsMouseEnabled() == false, "C3 #2: nav button mouse disabled during flyoutClosing")
 	end
@@ -706,10 +729,10 @@ do
 	fireScript(rail, "OnEnter")
 	rail.mouseOver = false
 	check(not app.isSidebarFlyoutOpen() and app._sidebarFlyoutClosing == true,
-		"C3 #2: hover on rail during nav-click flyoutClosing does NOT reopen flyout")
+		"C3 #2: hover on rail during suppressReopen flyoutClosing does NOT reopen flyout")
 	ns._mmHostAnim.Step(0.25)
 	check(not app._sidebarFlyoutClosing and not sidebar:IsShown(),
-		"C3 #2: nav-click slide-out finishes cleanly")
+		"C3 #2: suppressed slide-out finishes cleanly")
 	if nb.IsMouseEnabled then
 		check(nb:IsMouseEnabled() == true, "C3 #2: nav button mouse re-enabled after flyout close completes")
 	end
