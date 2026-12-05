@@ -433,6 +433,128 @@ local function applyVerticalGradient(tex, botCol, topCol, fallbackCol)
     return false
 end
 
+local areaPosBotC = { 0, 0, 0, 0.01 }
+local areaPosTopC = { 0, 0, 0, 0.28 }
+local areaPosFbC  = { 0, 0, 0, 0.12 }
+local areaNegBotC = { 0, 0, 0, 0.28 }
+local areaNegTopC = { 0, 0, 0, 0.01 }
+local areaNegFbC  = { 0, 0, 0, 0.12 }
+
+-- High-resolution pixel-snapped interpolated area fill: samples contiguous integer columns
+-- [xL, xR) across [firstX, lastX] via a single O(#curvePts + numCols) monotone scan so
+-- small-N curves never show chunky stepped bars or alpha seam overlaps.
+local function paintSmoothAreaFill(parent, pool, curvePts, plotW, plotH, baseY, posCol, negCol, topAlpha, useSplit, startIdx, colCount)
+    local areaIndex = startIdx or 0
+    if not (parent and type(pool) == "table" and type(curvePts) == "table") then
+        return areaIndex
+    end
+    local ptCount = #curvePts
+    if ptCount < 2 or not plotW or plotW < 2 or not plotH or plotH < 2 then
+        return areaIndex
+    end
+
+    local firstX = curvePts[1].x or 0
+    local lastX = curvePts[ptCount].x or plotW
+    if firstX < 0 then firstX = 0 elseif firstX > plotW then firstX = plotW end
+    if lastX < 0 then lastX = 0 elseif lastX > plotW then lastX = plotW end
+    local spanX = lastX - firstX
+    if spanX < 1 then
+        return areaIndex
+    end
+
+    local numCols = colCount or math.min(180, math.max(48, math.floor(plotW / 2)))
+    if numCols < 1 then return areaIndex end
+
+    local maxX = math.floor(plotW + 0.5)
+    local maxY = math.floor(plotH + 0.5)
+    local clampedBase = useSplit and math.max(0, math.min(plotH, baseY or 0)) or 0
+    local baseYSnap = math.max(0, math.min(maxY, math.floor(clampedBase + 0.5)))
+    local alphaTop = tonumber(topAlpha) or 0.22
+    local alphaFb = alphaTop * 0.45
+
+    local pr = (posCol and posCol[1]) or 1
+    local pg = (posCol and posCol[2]) or 1
+    local pb = (posCol and posCol[3]) or 1
+    areaPosBotC[1], areaPosBotC[2], areaPosBotC[3], areaPosBotC[4] = pr, pg, pb, 0.01
+    areaPosTopC[1], areaPosTopC[2], areaPosTopC[3], areaPosTopC[4] = pr, pg, pb, alphaTop
+    areaPosFbC[1],  areaPosFbC[2],  areaPosFbC[3],  areaPosFbC[4]  = pr, pg, pb, alphaFb
+
+    if useSplit then
+        local nr = (negCol and negCol[1]) or pr
+        local ng = (negCol and negCol[2]) or pg
+        local nb = (negCol and negCol[3]) or pb
+        areaNegBotC[1], areaNegBotC[2], areaNegBotC[3], areaNegBotC[4] = nr, ng, nb, alphaTop
+        areaNegTopC[1], areaNegTopC[2], areaNegTopC[3], areaNegTopC[4] = nr, ng, nb, 0.01
+        areaNegFbC[1],  areaNegFbC[2],  areaNegFbC[3],  areaNegFbC[4]  = nr, ng, nb, alphaFb
+    end
+
+    local ptIdx = 1
+    local prevX = math.max(0, math.min(maxX, math.floor(firstX + 0.5)))
+    local endX = math.max(0, math.min(maxX, math.floor(lastX + 0.5)))
+    if endX <= prevX then return areaIndex end
+
+    for c = 1, numCols do
+        local xL = prevX
+        local xR = (c == numCols) and endX or math.max(0, math.min(maxX, math.floor(firstX + (c * spanX) / numCols + 0.5)))
+        if xR > xL then
+            prevX = xR
+            local colW = xR - xL
+            local xMid = (xL + xR) * 0.5
+
+            while ptIdx < ptCount - 1 and (curvePts[ptIdx + 1].x or 0) < xMid do
+                ptIdx = ptIdx + 1
+            end
+            local p1 = curvePts[ptIdx]
+            local p2 = curvePts[ptIdx + 1]
+            local x1, y1 = p1.x or 0, p1.y or 0
+            local x2, y2 = p2.x or x1, p2.y or y1
+            local dx = x2 - x1
+            local y
+            if math.abs(dx) < 1e-6 then
+                y = (y1 + y2) * 0.5
+            else
+                local t = (xMid - x1) / dx
+                if t < 0 then t = 0 elseif t > 1 then t = 1 end
+                y = y1 + (y2 - y1) * t
+            end
+            if y < 0 then y = 0 elseif y > plotH then y = plotH end
+
+            local ySnap = math.max(0, math.min(maxY, math.floor(y + 0.5)))
+            local isNeg = useSplit and (y < clampedBase)
+            local yLo, yHi
+            if isNeg then
+                yLo, yHi = ySnap, baseYSnap
+            else
+                yLo, yHi = baseYSnap, ySnap
+            end
+            local sh = yHi - yLo
+            if sh >= 1 then
+                areaIndex = areaIndex + 1
+                local strip = pool[areaIndex]
+                if not strip then
+                    strip = parent:CreateTexture(nil, "BACKGROUND", nil, -1)
+                    pool[areaIndex] = strip
+                end
+                strip._xL = xL
+                strip._xR = xR
+                strip._yLo = yLo
+                strip._yHi = yHi
+                strip:ClearAllPoints()
+                strip:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", xL, yLo)
+                strip:SetSize(colW, sh)
+                if isNeg then
+                    applyVerticalGradient(strip, areaNegBotC, areaNegTopC, areaNegFbC)
+                else
+                    applyVerticalGradient(strip, areaPosBotC, areaPosTopC, areaPosFbC)
+                end
+                strip:Show()
+            end
+        end
+    end
+
+    return areaIndex
+end
+
 local function animationsDisabled()
     local theme = (host and host.Theme) or (ns and ns.Theme)
     if theme and type(theme.AnimationsDisabled) == "function" then
@@ -517,6 +639,14 @@ local function formatAxisX(raw, longSpan)
     return s
 end
 
+local function finiteNum(v)
+    v = tonumber(v)
+    if not v or v ~= v or v == math.huge or v == -math.huge then
+        return nil
+    end
+    return v
+end
+
 -- TSM-inspired nice-step Y-axis calculation: chooses clean round tick intervals
 -- (1, 2, 2.5, 5, 7, 10 * 10^k) so gridlines land on readable numbers like 0g, 7g, 14g, 21g, 28g, 35g.
 local function computeNiceYAxis(lo, hi, plotHeight, isMoney, yOpts)
@@ -526,10 +656,12 @@ local function computeNiceYAxis(lo, hi, plotHeight, isMoney, yOpts)
         or hi == math.huge or hi == -math.huge then
         return 0, 1, { 0, 1 }, 1
     end
-    if type(yOpts) == "table" then
-        if yOpts.yMin ~= nil then lo = math.min(lo, tonumber(yOpts.yMin) or lo) end
-        if yOpts.yMax ~= nil then hi = math.max(hi, tonumber(yOpts.yMax) or hi) end
-    end
+    local optYMin = (type(yOpts) == "table") and finiteNum(yOpts.yMin) or nil
+    local optYMax = (type(yOpts) == "table") and finiteNum(yOpts.yMax) or nil
+    local optMinTickStep = (type(yOpts) == "table") and finiteNum(yOpts.minTickStep) or nil
+    local optFixedStep = (type(yOpts) == "table") and finiteNum(yOpts.fixedStep) or nil
+    if optYMin ~= nil then lo = math.min(lo, optYMin) end
+    if optYMax ~= nil then hi = math.max(hi, optYMax) end
     local maxAbs = math.max(math.abs(lo), math.abs(hi))
     if lo == hi then
         local pad = isMoney and math.max(10000, maxAbs * 0.1) or math.max(0.25, maxAbs * 0.1)
@@ -542,7 +674,7 @@ local function computeNiceYAxis(lo, hi, plotHeight, isMoney, yOpts)
     local rawRange = math.max(1e-6, hi - lo)
     local rawStep = rawRange / targetIntervals
     local minUnit = isMoney and (maxAbs >= 10000 and 10000 or (maxAbs >= 100 and 100 or 1))
-        or ((type(yOpts) == "table" and tonumber(yOpts.minTickStep)) or 0.05)
+        or ((optMinTickStep and optMinTickStep > 0) and optMinTickStep or 0.05)
     if rawStep < minUnit then rawStep = minUnit end
     local mag = 10 ^ math.floor(math.log10(rawStep))
     local norm = rawStep / mag
@@ -552,11 +684,10 @@ local function computeNiceYAxis(lo, hi, plotHeight, isMoney, yOpts)
     elseif norm <= 5.0 then mult = 5
     elseif norm <= 7.0 then mult = 7
     else mult = 10 end
-    local fixedStep = type(yOpts) == "table" and tonumber(yOpts.fixedStep) or nil
-    local step = (fixedStep and fixedStep > 0) and fixedStep or math.max(minUnit, mult * mag)
+    local step = (optFixedStep and optFixedStep > 0) and optFixedStep or math.max(minUnit, mult * mag)
     local niceLo
-    if type(yOpts) == "table" and yOpts.yMin ~= nil and lo >= yOpts.yMin then
-        niceLo = yOpts.yMin
+    if optYMin ~= nil and lo >= optYMin then
+        niceLo = optYMin
     elseif lo < 0 then
         niceLo = math.floor((lo - step * 0.08) / step) * step
     else
@@ -564,8 +695,8 @@ local function computeNiceYAxis(lo, hi, plotHeight, isMoney, yOpts)
         if lo < step * 1.5 then niceLo = 0 end
     end
     local niceHi
-    if type(yOpts) == "table" and yOpts.yMax ~= nil and hi <= yOpts.yMax then
-        niceHi = yOpts.yMax
+    if optYMax ~= nil and hi <= optYMax then
+        niceHi = optYMax
     elseif hi <= 0 and lo < 0 then
         niceHi = 0
     else
@@ -606,9 +737,7 @@ local function texture(parent, pool, i)
 end
 
 local function value(point)
-    local v = tonumber(point and point.value)
-    if not v or v ~= v or v == math.huge or v == -math.huge then return 0 end
-    return v
+    return finiteNum(point and point.value) or 0
 end
 
 local function key(point, i)
@@ -991,7 +1120,7 @@ local function base(parent, width, height, opts)
         local textCol = pal and pal.textMuted or { 0.6, 0.64, 0.72, 1 }
         local lineIdx = 0
         for _, rl in ipairs(refLines) do
-            local rv = tonumber(rl and rl.value)
+            local rv = finiteNum(rl and rl.value)
             if rv and rv >= lo - rangeY * 0.01 and rv <= hi + rangeY * 0.01 then
                 lineIdx = lineIdx + 1
                 local yPos = math.max(0, math.min(self.plotHeight, (rv - lo) / rangeY * self.plotHeight))
@@ -1750,8 +1879,8 @@ function Chart.CreateLineChart(parent, width, height, opts)
         if type(settings.band) == "table" and type(settings.band.upper) == "table" and type(settings.band.lower) == "table" then
             for k = 1, #visibleCategories do
                 local srcIdx = selectedFirst + k - 1
-                local uv = tonumber(settings.band.upper[srcIdx] or settings.band.upper[k])
-                local lv = tonumber(settings.band.lower[srcIdx] or settings.band.lower[k])
+                local uv = finiteNum(settings.band.upper[srcIdx] or settings.band.upper[k])
+                local lv = finiteNum(settings.band.lower[srcIdx] or settings.band.lower[k])
                 if uv then lo = math.min(lo or uv, uv); hi = math.max(hi or uv, uv) end
                 if lv then lo = math.min(lo or lv, lv); hi = math.max(hi or lv, lv) end
             end
@@ -1759,7 +1888,7 @@ function Chart.CreateLineChart(parent, width, height, opts)
         if type(settings.stepSeries) == "table" and type(settings.stepSeries.points) == "table" and not settings.stepSeries.independentScale then
             for k = 1, #visibleCategories do
                 local srcIdx = selectedFirst + k - 1
-                local sv = tonumber(settings.stepSeries.points[srcIdx] or settings.stepSeries.points[k])
+                local sv = finiteNum(settings.stepSeries.points[srcIdx] or settings.stepSeries.points[k])
                 if sv then lo = math.min(lo or sv, sv); hi = math.max(hi or sv, sv) end
             end
         end
@@ -1769,9 +1898,9 @@ function Chart.CreateLineChart(parent, width, height, opts)
         self:_drawRefLines(settings.refLines or opts.refLines, lo, hi, pal)
         local lineIndex, dotIndex, areaIndex, bandIndex = 0, 0, 0, 0
         local glowAlpha = (pal.mode == "light") and 0.10 or 0.15
-        local areaTopAlpha = (pal.mode == "light") and 0.15 or 0.22
+        local areaTopAlpha = (pal.mode == "light") and 0.18 or 0.28
         local rangeY = math.max(1e-6, hi - lo)
-        local refVal = tonumber(settings.refValue or opts.refValue)
+        local refVal = (settings.refValue ~= nil) and finiteNum(settings.refValue) or finiteNum(opts.refValue)
         local wantTwoTone = (settings.twoTone == true) or (opts.twoTone == true) or (refVal ~= nil)
             or (lo < 0 and hi > 0 and not preserveColor and activeSeriesCount == 1)
         local splitY = nil
@@ -1796,26 +1925,6 @@ function Chart.CreateLineChart(parent, width, height, opts)
             line:SetEndPoint("BOTTOMLEFT", self.plot, x2, y2)
             line:Show()
         end
-        local areaBotC, areaTopC, areaFbC = { 0, 0, 0, 0.01 }, { 0, 0, 0, areaTopAlpha }, { 0, 0, 0, areaTopAlpha * 0.45 }
-        local function drawAreaStrip(x1, y1, x2, y2, cr, cg, cb)
-            local sw = math.abs(x2 - x1)
-            local sh = (y1 + y2) * 0.5
-            if sw < 0.25 or sh < 1 then return end
-            areaIndex = areaIndex + 1
-            local strip = self._areaStrips[areaIndex]
-            if not strip then
-                strip = self.plot:CreateTexture(nil, "BACKGROUND", nil, -1)
-                self._areaStrips[areaIndex] = strip
-            end
-            strip:ClearAllPoints()
-            strip:SetPoint("BOTTOMLEFT", self.plot, "BOTTOMLEFT", math.min(x1, x2), 0)
-            strip:SetSize(math.max(1, sw + 0.6), math.max(1, sh))
-            areaBotC[1], areaBotC[2], areaBotC[3] = cr, cg, cb
-            areaTopC[1], areaTopC[2], areaTopC[3] = cr, cg, cb
-            areaFbC[1], areaFbC[2], areaFbC[3] = cr, cg, cb
-            applyVerticalGradient(strip, areaBotC, areaTopC, areaFbC)
-            strip:Show()
-        end
         if type(settings.band) == "table" and type(settings.band.upper) == "table" and type(settings.band.lower) == "table" then
             local bc = settings.band.color or pal.accentBlue
             for k = 1, #reference - 1 do
@@ -1824,10 +1933,10 @@ function Chart.CreateLineChart(parent, width, height, opts)
                 local catB = pointKeys[ptB] or key(ptB, k + 1)
                 local idxA = rawIdxByCat[catA] or k
                 local idxB = rawIdxByCat[catB] or (k + 1)
-                local u1 = tonumber(settings.band.upper[idxA] or settings.band.upper[k])
-                local l1 = tonumber(settings.band.lower[idxA] or settings.band.lower[k])
-                local u2 = tonumber(settings.band.upper[idxB] or settings.band.upper[k + 1])
-                local l2 = tonumber(settings.band.lower[idxB] or settings.band.lower[k + 1])
+                local u1 = finiteNum(settings.band.upper[idxA] or settings.band.upper[k])
+                local l1 = finiteNum(settings.band.lower[idxA] or settings.band.lower[k])
+                local u2 = finiteNum(settings.band.upper[idxB] or settings.band.upper[k + 1])
+                local l2 = finiteNum(settings.band.lower[idxB] or settings.band.lower[k + 1])
                 if u1 and l1 and u2 and l2 then
                     local yLo1 = math.max(0, math.min(self.plotHeight, (l1 - lo) / rangeY * self.plotHeight))
                     local yHi1 = math.max(0, math.min(self.plotHeight, (u1 - lo) / rangeY * self.plotHeight))
@@ -1873,6 +1982,17 @@ function Chart.CreateLineChart(parent, width, height, opts)
                 local doArea = wantAreaFill and (sIdx == 1)
                 local posC = pal.accentGreen
                 local negC = pal.accentRed
+                if doArea then
+                    local numCols = math.min(180, math.max(48, math.floor(self.plotWidth / 2)))
+                    areaIndex = paintSmoothAreaFill(
+                        self.plot, self._areaStrips, curvePts,
+                        self.plotWidth, self.plotHeight,
+                        useSplit and splitY or 0,
+                        useSplit and posC or color,
+                        useSplit and negC or color,
+                        areaTopAlpha, useSplit, areaIndex, numCols
+                    )
+                end
                 for k = 2, #curvePts do
                     local p0, p1 = curvePts[k - 1], curvePts[k]
                     if useSplit then
@@ -1880,15 +2000,12 @@ function Chart.CreateLineChart(parent, width, height, opts)
                             Chart.SplitSegmentAtThreshold(p0.x, p0.y, p1.x, p1.y, splitY)
                         local c1 = above1 and posC or negC
                         drawLinePiece(ax1, ay1, ax2, ay2, c1[1], c1[2], c1[3], c1[4] or 1)
-                        if doArea then drawAreaStrip(ax1, ay1, ax2, ay2, c1[1], c1[2], c1[3]) end
                         if pieces == 2 then
                             local c2 = above2 and posC or negC
                             drawLinePiece(bx1, by1, bx2, by2, c2[1], c2[2], c2[3], c2[4] or 1)
-                            if doArea then drawAreaStrip(bx1, by1, bx2, by2, c2[1], c2[2], c2[3]) end
                         end
                     else
                         drawLinePiece(p0.x, p0.y, p1.x, p1.y, r, g, b, a)
-                        if doArea then drawAreaStrip(p0.x, p0.y, p1.x, p1.y, r, g, b) end
                     end
                 end
             end
@@ -1902,7 +2019,7 @@ function Chart.CreateLineChart(parent, width, height, opts)
                 local pt = reference[k]
                 local pk = pointKeys[pt] or key(pt, k)
                 local srcIdx = rawIdxByCat[pk] or k
-                local sv = tonumber(settings.stepSeries.points[srcIdx] or settings.stepSeries.points[k])
+                local sv = finiteNum(settings.stepSeries.points[srcIdx] or settings.stepSeries.points[k])
                 if sv then
                     rawStep[#rawStep + 1] = { x = positions[pk] or 0, v = sv }
                     if indep then
@@ -1941,7 +2058,7 @@ function Chart.CreateLineChart(parent, width, height, opts)
                 local zKey = z and z.key
                 local zTs = tonumber(z and z.ts)
                 local zx = zKey and positions[zKey]
-                local zv = z and tonumber(z.value)
+                local zv = z and finiteNum(z.value)
                 local pt = (zKey and maps[1] and maps[1][zKey]) or nil
                 if zx == nil and hasTsRange and zTs and zTs >= refFirstTs and zTs <= refLastTs then
                     zx = ((zTs - refFirstTs) / (refLastTs - refFirstTs)) * self.plotWidth
@@ -2240,7 +2357,7 @@ local DOW_LABELS = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
 local HOUR_TICKS = { 0, 3, 6, 9, 12, 15, 18, 21 }
 
 local function clamp01(v)
-    if v < 0 then return 0 end
+    if v ~= v or v < 0 then return 0 end
     if v > 1 then return 1 end
     return v
 end
@@ -3201,11 +3318,11 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         end
         if not slot then return nil, nil end
         if self._metric == "min" then
-            return slot.minPrice or slot.avgPrice, slot
+            return finiteNum(slot.minPrice) or finiteNum(slot.avgPrice), slot
         elseif self._metric == "supply" then
-            return slot.avgQty, slot
+            return finiteNum(slot.avgQty), slot
         end
-        return slot.avgPrice, slot
+        return finiteNum(slot.avgPrice), slot
     end
 
     function drawer:_paintMatrixColumnHighlight(hour, instant)
@@ -3722,7 +3839,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         local stepHours = is12 and 2 or 1
         local count = 0
         for hIdx = 0, 23, stepHours do
-            local v = self:_getCurvePointValue(hIdx)
+            local v = finiteNum(self:_getCurvePointValue(hIdx))
             if v ~= nil then
                 vals[hIdx] = v
                 lo = math.min(lo or v, v)
@@ -3731,7 +3848,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             end
         end
 
-        local refAvg = (self._metric == "supply") and tonumber(overall.avgQty) or tonumber(overall.avgPrice)
+        local refAvg = finiteNum((self._metric == "supply") and overall.avgQty or overall.avgPrice)
         if refAvg and refAvg > 0 then
             lo = math.min(lo or refAvg, refAvg)
             hi = math.max(hi or refAvg, refAvg)
@@ -3811,15 +3928,12 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         local r, g, b, a = lineCol[1], lineCol[2], lineCol[3], lineCol[4] or 1
         local glowAlpha = (p.mode == "light") and 0.10 or 0.16
         local areaTopAlpha = (p.mode == "light") and 0.14 or 0.20
-        local areaBotCol = { r, g, b, 0.01 }
-        local areaTopCol = { r, g, b, areaTopAlpha }
-        local areaMidCol = { r, g, b, areaTopAlpha * 0.45 }
         local segIdx, areaIdx = 0, 0
         local runs = {}
         local curRun = nil
         for hIdx = 0, 23, stepHours do
             local v = vals[hIdx]
-            if v ~= nil then
+            if v ~= nil and v == v and v ~= math.huge and v ~= -math.huge then
                 local x = is12 and ((math.floor(hIdx / 2) + 0.5) * (plotW / 12)) or ((hIdx + 0.5) * (plotW / 24))
                 local y = clamp01((v - yLo) / range) * plotH
                 if not curRun then
@@ -3863,35 +3977,28 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                 end
             elseif #run >= 2 then
                 local smooth = Chart.SubdivideMonotoneCubic(run, 3, 0, plotH)
-                for k = 2, #smooth do
-                    local p0, p1 = smooth[k - 1], smooth[k]
-                    segIdx = segIdx + 1
-                    local glow, line = getCurvePair(segIdx)
-                    if glow and line then
-                        applySmoothLine(glow, 5.2, r, g, b, glowAlpha)
-                        glow:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
-                        glow:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
-                        glow:Show()
+                if type(smooth) == "table" and #smooth >= 2 then
+                    local runSpanX = math.max(0, (smooth[#smooth].x or 0) - (smooth[1].x or 0))
+                    local runCols = math.min(180, math.max(16, math.floor(runSpanX / 2)))
+                    areaIdx = paintSmoothAreaFill(
+                        self.curvePlot, self._curveAreaStrips, smooth,
+                        plotW, plotH, 0, lineCol, lineCol, areaTopAlpha, false, areaIdx, runCols
+                    )
+                    for k = 2, #smooth do
+                        local p0, p1 = smooth[k - 1], smooth[k]
+                        segIdx = segIdx + 1
+                        local glow, line = getCurvePair(segIdx)
+                        if glow and line then
+                            applySmoothLine(glow, 5.2, r, g, b, glowAlpha)
+                            glow:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
+                            glow:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
+                            glow:Show()
 
-                        applySmoothLine(line, 2.3, r, g, b, a)
-                        line:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
-                        line:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
-                        line:Show()
-                    end
-                    local sw = math.abs(p1.x - p0.x)
-                    local sh = (p0.y + p1.y) * 0.5
-                    if sw >= 0.25 and sh >= 1 then
-                        areaIdx = areaIdx + 1
-                        local strip = self._curveAreaStrips[areaIdx]
-                        if not strip then
-                            strip = self.curvePlot:CreateTexture(nil, "BACKGROUND", nil, -1)
-                            self._curveAreaStrips[areaIdx] = strip
+                            applySmoothLine(line, 2.3, r, g, b, a)
+                            line:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
+                            line:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
+                            line:Show()
                         end
-                        strip:ClearAllPoints()
-                        strip:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", math.min(p0.x, p1.x), 0)
-                        strip:SetSize(math.max(1, sw + 0.6), math.max(1, sh))
-                        applyVerticalGradient(strip, areaBotCol, areaTopCol, areaMidCol)
-                        strip:Show()
                     end
                 end
             end

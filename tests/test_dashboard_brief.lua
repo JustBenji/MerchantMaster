@@ -1563,6 +1563,68 @@ do
         viewR2.Refresh = origR
     end
 
+    -- (f) Smooth pixel-snapped continuous area fill on Brief wealthChart (sparse n=5 daily + 24h hourly, 0 bars, 0 alloc on redraw)
+    do
+        resetLedger()
+        local tFill = dayOffset(0, 14)
+        hostEnv.setFixtureNow(tFill)
+        local vals = { 1000000, 1140000, 1320000, 1260000, 1580000 }
+        for i = 1, 5 do
+            local ts = tFill - (5 - i) * DAY_SEC
+            Store.SaveSnapshot(CHAR_MAIN, Store.DayKey(ts), { gold = vals[i], items = 0, listed = 0, econ = ECON, time = ts })
+        end
+        if Model and Model.Invalidate then Model.Invalidate() end
+        stR2.wealthMode = "daily"
+        viewR2:SetRange("7d", true)
+        viewR2:Refresh(true, tFill)
+
+        local wc = viewR2.wealthChart
+        local shownAreas, shownBars, maxStripW = 0, 0, 0
+        local gapBad, overlapBad = false, false
+        local prevXR = nil
+        for _, b in ipairs((wc and wc._bars) or {}) do
+            if b:IsShown() then shownBars = shownBars + 1 end
+        end
+        for _, st in ipairs((wc and wc._areaStrips) or {}) do
+            if st:IsShown() then
+                shownAreas = shownAreas + 1
+                local w = st:GetWidth() or 0
+                if w > maxStripW then maxStripW = w end
+                if prevXR ~= nil then
+                    if (st._xL or 0) < prevXR then overlapBad = true end
+                    if (st._xL or 0) > prevXR then gapBad = true end
+                end
+                prevXR = st._xR
+            end
+        end
+        check(shownAreas >= 48 and maxStripW <= 4 and not overlapBad and not gapBad and shownBars == 0,
+            string.format("Brief wealthChart sparse n=5 daily renders >=48 contiguous pixel-snapped strips with 0 bars (shown=%d, maxW=%d, gap=%s, overlap=%s, bars=%d)",
+                shownAreas, maxStripW, tostring(gapBad), tostring(overlapBad), shownBars))
+        check(wc._hits and wc._hits[5] and type(wc._hits[5].tooltip) == "function",
+            "Brief wealthChart hover tooltips stay intact with smooth area fill")
+
+        -- Repeated daily/hourly redraws allocate 0 new frames, textures, or lines
+        stR2.wealthMode = "hourly"
+        viewR2:Refresh(true, tFill)
+        local allocF, allocT, allocL = 0, 0, 0
+        local origCF = _G.CreateFrame
+        local origCT = wc.plot.CreateTexture
+        local origCL = wc.plot.CreateLine
+        _G.CreateFrame = function(...) allocF = allocF + 1; return origCF(...) end
+        wc.plot.CreateTexture = function(self, ...) allocT = allocT + 1; return origCT(self, ...) end
+        wc.plot.CreateLine = function(self, ...) allocL = allocL + 1; return origCL(self, ...) end
+        stR2.wealthMode = "daily"
+        viewR2:Refresh(true, tFill)
+        stR2.wealthMode = "hourly"
+        viewR2:Refresh(true, tFill)
+        _G.CreateFrame = origCF
+        wc.plot.CreateTexture = origCT
+        wc.plot.CreateLine = origCL
+        check(allocF == 0 and allocT == 0 and allocL == 0,
+            string.format("Brief wealthChart repeated redraws allocate 0 frames/textures/lines (f=%d, t=%d, l=%d)",
+                allocF, allocT, allocL))
+    end
+
     viewR2:Hide()
     hostR2:Hide()
 end

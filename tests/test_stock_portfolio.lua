@@ -1374,11 +1374,11 @@ do
         "15a: Holdings Reset button clears shared main menu search even after SP.Refresh replaced ctx")
     SP.Refresh({ econInfo = { effectiveKey = "Normal-Horde" }, counts = {}, search = "" })
 
-    -- 15b. Smooth continuous 2px non-overlapping area fill in Rendement & Portfolio Value
+    -- 15b. Smooth continuous 2px non-overlapping area fill in Return & Portfolio Value with 0 bars
     view.chartCard.tfBtns["7d"]:Click("LeftButton")
     view.chartCard.modeBtns["return"]:Click("LeftButton")
     local plot = view.chartCard.plot
-    local shownStrips, prevXR, overlapBad = 0, nil, false
+    local shownStrips, shownRetBars, shownRetCurves, prevXR, overlapBad = 0, 0, 0, nil, false
     for i = 1, #plot.fillStrips do
         local stp = plot.fillStrips[i]
         if stp:IsShown() then
@@ -1389,9 +1389,54 @@ do
             prevXR = stp._xR
         end
     end
+    for _, b in ipairs(plot.bars or {}) do
+        if b:IsShown() then shownRetBars = shownRetBars + 1 end
+    end
+    for _, seg in ipairs(plot.curveSegs or {}) do
+        if seg:IsShown() then shownRetCurves = shownRetCurves + 1 end
+    end
     check(shownStrips >= 80 and not overlapBad,
         string.format("15b: Smooth area fill renders >=80 pixel-snapped non-overlapping strips (shown=%d, overlap=%s)",
             shownStrips, tostring(overlapBad)))
+    check(shownRetBars == 0 and shownRetCurves > 0,
+        string.format("15b: Return mode hides ALL plot.bars while rendering smooth curveSegs (bars=%d, segs=%d)",
+            shownRetBars, shownRetCurves))
+
+    -- Verify infoBtn tooltip describes curve + gradient fill instead of period bars
+    if view.chartCard.infoBtn and view.chartCard.infoBtn:GetScript("OnEnter") then
+        view.chartCard.infoBtn:GetScript("OnEnter")(view.chartCard.infoBtn)
+        local infoJoined = table.concat((_G.GameTooltip and _G.GameTooltip._lines) or {}, "\n")
+        check(infoJoined:find("green/red curve", 1, true) ~= nil
+            and infoJoined:find("bars show each period", 1, true) == nil,
+            "15b: infoBtn tooltip describes green/red curve and gradient fill instead of bars")
+        if view.chartCard.infoBtn:GetScript("OnLeave") then
+            view.chartCard.infoBtn:GetScript("OnLeave")(view.chartCard.infoBtn)
+        end
+    end
+
+    -- Verify 0 runtime frame/texture/line allocations on repeated paintChart redraws (both Return & Value modes)
+    do
+        local allocF, allocT, allocL = 0, 0, 0
+        local origCF = _G.CreateFrame
+        local origCT = plot.CreateTexture
+        local origCL = plot.CreateLine
+        _G.CreateFrame = function(...) allocF = allocF + 1; return origCF(...) end
+        plot.CreateTexture = function(self, ...) allocT = allocT + 1; return origCT(self, ...) end
+        plot.CreateLine = function(self, ...) allocL = allocL + 1; return origCL(self, ...) end
+        M.GetStore("Normal-Horde").chartMode = "return"
+        SP._Render.paintChart(view)
+        SP._Render.paintChart(view)
+        M.GetStore("Normal-Horde").chartMode = "value"
+        SP._Render.paintChart(view)
+        M.GetStore("Normal-Horde").chartMode = "return"
+        SP._Render.paintChart(view)
+        _G.CreateFrame = origCF
+        plot.CreateTexture = origCT
+        plot.CreateLine = origCL
+        check(allocF == 0 and allocT == 0 and allocL == 0,
+            string.format("15b: Repeated paintChart redraws allocate 0 frames/textures/lines (f=%d, t=%d, l=%d)",
+                allocF, allocT, allocL))
+    end
 
     -- 15c. Independent Rendement TWR vs ALL GAK + deposit immunity
     if Store and Store.db then
@@ -1411,12 +1456,15 @@ do
         check(buyStep ~= nil and math.abs(buyStep.stepReturnDelta or 99) < 0.01,
             "15c: Mid-window AH_BUY of +5 units produces 0% fake spike in Rendement TWR (got " .. tostring(buyStep and buyStep.stepReturnDelta) .. ")")
 
-        -- 15d. Rendement hover highlights hovered bar & dims future curve/strips right of cursor; hideChartHover restores
-        local bar2 = plot.bars[2]
+        -- 15d. Return hover keeps all bars hidden & dims future curve/strips right of cursor; hideChartHover restores
         local hit2 = plot.hits[2]
         if hit2 and hit2:IsShown() then
             hit2:GetScript("OnEnter")(hit2)
             local futureDimmed = false
+            local hoverBarsShown = 0
+            for _, b in ipairs(plot.bars or {}) do
+                if b:IsShown() then hoverBarsShown = hoverBarsShown + 1 end
+            end
             for _, seg in ipairs(plot.curveSegs or {}) do
                 if seg:IsShown() and (seg._midX or 0) > (hit2._px or 0) + 1 then
                     local vc = seg._vertexColor
@@ -1426,7 +1474,8 @@ do
                     end
                 end
             end
-            check(futureDimmed, "15d: Hovering earlier Rendement point dims future curve segments to muted gray")
+            check(futureDimmed and hoverBarsShown == 0,
+                "15d: Hovering earlier Return point dims future curve segments while keeping 0 bars shown")
             hit2:GetScript("OnLeave")(hit2)
         end
 
@@ -1833,6 +1882,206 @@ do
             end
         end
         _G.InCombatLockdown = origCombat
+    end
+
+    -- W2.1: focusPlot with 90 ALL daily points reaches >= 98% of fPlotW without mid-chart truncation
+    do
+        local firstRow = view._filteredRows and view._filteredRows[1]
+        if firstRow then
+            local pts90 = {}
+            local gak = 12000
+            for i = 1, 90 do
+                local osc = ((i % 4 == 0) and 2200 or ((i % 4 == 2) and -1800 or 400))
+                local p = gak + osc + i * 12
+                pts90[i] = {
+                    label = string.format("D%02d", i),
+                    price = p,
+                    vsGak = p - gak,
+                    vsGakPct = ((p - gak) / gak) * 100,
+                }
+            end
+            local prevFocusSeries = view._focusSeries
+            local prevFocusKey = view._focusSeriesKey
+            local prevFocusTf = view._focusTimeframe
+            view._selectedItemID = firstRow.itemID
+            view._focusTimeframe = "all"
+            view._focusSeries = {
+                itemID = firstRow.itemID,
+                timeframe = "all",
+                gak = gak,
+                minPrice = 9000,
+                maxPrice = 16000,
+                points = pts90,
+            }
+            view._focusSeriesKey = tostring(firstRow.itemID) .. "|all|" .. tostring(view._econ) .. "|" .. tostring(firstRow.gak or 0) .. "|1"
+            SP._Render.paintInsightFocus(view, firstRow)
+
+            local fPlot = view.insightCard.focusPlot
+            local fPlotW = math.max(120, (fPlot.GetWidth and fPlot:GetWidth()) or 280)
+            local lastCurveX, shownSegs = 0, 0
+            for _, seg in ipairs(fPlot.curveSegs or {}) do
+                if seg:IsShown() then
+                    shownSegs = shownSegs + 1
+                    local ep = seg._endPoint
+                    local ex = (ep and tonumber(ep[3])) or seg._midX or 0
+                    if ex > lastCurveX then lastCurveX = ex end
+                end
+            end
+            local lastStripX = 0
+            for _, stp in ipairs(fPlot.fillStrips or {}) do
+                if stp:IsShown() and (stp._xR or 0) > lastStripX then
+                    lastStripX = stp._xR
+                end
+            end
+            check(shownSegs > 0 and lastCurveX >= fPlotW * 0.98,
+                string.format("W2.1: focusPlot 90-pt ALL curve reaches >=98%% of fPlotW (lastCurveX=%.1f, fPlotW=%.1f, segs=%d)",
+                    lastCurveX, fPlotW, shownSegs))
+            check(lastStripX >= fPlotW * 0.98,
+                string.format("W2.1: focusPlot 90-pt ALL fillStrips cover full width (lastStripX=%.1f, fPlotW=%.1f)",
+                    lastStripX, fPlotW))
+
+            -- W2.2a: n=1 single point at rest in paintInsightFocus renders centered singleDot with 0 redraw allocs
+            local allocF, allocT, allocL = 0, 0, 0
+            local origCF, origCT, origCL = _G.CreateFrame, fPlot.CreateTexture, fPlot.CreateLine
+            _G.CreateFrame = function(...) allocF = allocF + 1; return origCF(...) end
+            fPlot.CreateTexture = function(self, ...) allocT = allocT + 1; return origCT(self, ...) end
+            fPlot.CreateLine = function(self, ...) allocL = allocL + 1; return origCL(self, ...) end
+            view._focusSeries = {
+                itemID = firstRow.itemID,
+                timeframe = "24h",
+                gak = gak,
+                minPrice = 13500,
+                maxPrice = 13500,
+                points = { { label = "Now", price = 13500, vsGak = 1500, vsGakPct = 12.5 } },
+            }
+            SP._Render.paintInsightFocus(view, firstRow)
+            _G.CreateFrame, fPlot.CreateTexture, fPlot.CreateLine = origCF, origCT, origCL
+            local fSegs1, fStrips1 = 0, 0
+            for _, seg in ipairs(fPlot.curveSegs or {}) do if seg:IsShown() then fSegs1 = fSegs1 + 1 end end
+            for _, stp in ipairs(fPlot.fillStrips or {}) do if stp:IsShown() then fStrips1 = fStrips1 + 1 end end
+            check(fPlot.singleDot and fPlot.singleDot:IsShown() and fPlot.singleHalo and fPlot.singleHalo:IsShown()
+                and fSegs1 == 0 and fStrips1 == 0 and not fPlot.emptyFs:IsShown()
+                and allocF == 0 and allocT == 0 and allocL == 0,
+                string.format("W2.2a: focusPlot n=1 shows resting singleDot/Halo with 0 segs/strips/allocs (f=%d, t=%d, l=%d)",
+                    allocF, allocT, allocL))
+
+            view._focusSeries = prevFocusSeries
+            view._focusSeriesKey = prevFocusKey
+            view._focusTimeframe = prevFocusTf
+            SP._Render.paintInsightFocus(view, firstRow)
+            check(not fPlot.singleDot:IsShown() and not fPlot.singleHalo:IsShown(),
+                "W2.2a: focusPlot hides singleDot/Halo when returning to multi-point series")
+        end
+    end
+
+    -- W2.2b: n=1 single point at rest in paintChart renders centered singleDot/Halo with 0 redraw allocs
+    do
+        local plot = view.chartCard.plot
+        local origChart = view._snapshot.chart
+        local onePtChart = {
+            returnSeries = {
+                returnBasisMode = "twr",
+                headlineReturnPct = 4.5,
+                headlineProfitCopper = 50000,
+                minRet = 4.5,
+                maxRet = 4.5,
+                points = { { label = "Today", returnPct = 4.5, profitCopper = 50000, stepReturnDelta = 4.5, value = 1050000 } },
+            },
+            valueSeries = {
+                valueScope = "total",
+                headlineValue = 1050000,
+                headlineValueDelta = 0,
+                headlineValuePct = 0,
+                minVal = 1050000,
+                maxVal = 1050000,
+                points = { { label = "Today", value = 1050000, stepValueDelta = 0 } },
+            },
+        }
+        view._snapshot.chart = onePtChart
+        local allocF, allocT, allocL = 0, 0, 0
+        local origCF, origCT, origCL = _G.CreateFrame, plot.CreateTexture, plot.CreateLine
+        _G.CreateFrame = function(...) allocF = allocF + 1; return origCF(...) end
+        plot.CreateTexture = function(self, ...) allocT = allocT + 1; return origCT(self, ...) end
+        plot.CreateLine = function(self, ...) allocL = allocL + 1; return origCL(self, ...) end
+
+        M.GetStore("Normal-Horde").chartMode = "return"
+        SP._Render.paintChart(view)
+        local retSingleOk = plot.singleDot and plot.singleDot:IsShown() and plot.singleHalo and plot.singleHalo:IsShown()
+        M.GetStore("Normal-Horde").chartMode = "value"
+        SP._Render.paintChart(view)
+        local valSingleOk = plot.singleDot and plot.singleDot:IsShown() and plot.singleHalo and plot.singleHalo:IsShown()
+
+        _G.CreateFrame, plot.CreateTexture, plot.CreateLine = origCF, origCT, origCL
+        local segs1, strips1, bars1 = 0, 0, 0
+        for _, seg in ipairs(plot.curveSegs or {}) do if seg:IsShown() then segs1 = segs1 + 1 end end
+        for _, stp in ipairs(plot.fillStrips or {}) do if stp:IsShown() then strips1 = strips1 + 1 end end
+        for _, b in ipairs(plot.bars or {}) do if b:IsShown() then bars1 = bars1 + 1 end end
+        check(retSingleOk and valSingleOk and segs1 == 0 and strips1 == 0 and bars1 == 0
+            and not plot.emptyBox:IsShown() and allocF == 0 and allocT == 0 and allocL == 0,
+            string.format("W2.2b: paintChart n=1 shows resting singleDot/Halo in Return & Value modes with 0 segs/strips/bars/allocs (f=%d, t=%d, l=%d)",
+                allocF, allocT, allocL))
+
+        view._snapshot.chart = origChart
+        M.GetStore("Normal-Horde").chartMode = "return"
+        SP._Render.paintChart(view)
+        check(not plot.singleDot:IsShown() and not plot.singleHalo:IsShown(),
+            "W2.2b: paintChart hides singleDot/Halo when returning to multi-point series")
+    end
+
+    -- W2.3: H.paintSmoothAreaFill narrow pw=10 produces 0 overlapping strips and 0 non-positive widths
+    do
+        local H = SP._H
+        local narrowParent = _G.CreateFrame("Frame", nil, _G.UIParent)
+        local narrowStrips = {}
+        for i = 1, 32 do
+            narrowStrips[i] = narrowParent:CreateTexture(nil, "BACKGROUND")
+            narrowStrips[i]:Hide()
+        end
+        local curvePts = { { x = 0, y = 12 }, { x = 5, y = 26 }, { x = 10, y = 18 } }
+        local used = H.paintSmoothAreaFill(narrowStrips, 32, narrowParent, curvePts, 10, 40, 0,
+            { 0.25, 0.85, 0.45, 1 }, { 0.95, 0.35, 0.35, 1 }, 0.22, false)
+        local shown, overlaps, badW, prevXR = 0, 0, 0, nil
+        for i = 1, #narrowStrips do
+            local stp = narrowStrips[i]
+            if stp:IsShown() then
+                shown = shown + 1
+                local w = (stp._xR or 0) - (stp._xL or 0)
+                if w < 1 then badW = badW + 1 end
+                if prevXR ~= nil and (stp._xL or 0) < prevXR then overlaps = overlaps + 1 end
+                prevXR = stp._xR
+            end
+        end
+        check(used == 10 and shown == 10 and overlaps == 0 and badW == 0 and prevXR == 10,
+            string.format("W2.3: H.paintSmoothAreaFill pw=10 produces 10 contiguous non-overlapping 1px strips (used=%d, shown=%d, overlaps=%d, badW=%d, endX=%s)",
+                used, shown, overlaps, badW, tostring(prevXR)))
+    end
+
+    -- W2.4: paintChart redraws allocate 0 CreateColor objects after warmup
+    do
+        local ccCalls = 0
+        local origCC = _G.CreateColor
+        _G.CreateColor = function(r, g, b, a)
+            ccCalls = ccCalls + 1
+            return { r = r, g = g, b = b, a = a }
+        end
+        -- Warmup both Return & Value modes once under current CreateColor
+        M.GetStore("Normal-Horde").chartMode = "return"
+        SP._Render.paintChart(view)
+        M.GetStore("Normal-Horde").chartMode = "value"
+        SP._Render.paintChart(view)
+        ccCalls = 0
+
+        -- Repeated Return, Value, and mode-switch redraws must allocate 0 CreateColor objects
+        M.GetStore("Normal-Horde").chartMode = "return"
+        SP._Render.paintChart(view)
+        SP._Render.paintChart(view)
+        M.GetStore("Normal-Horde").chartMode = "value"
+        SP._Render.paintChart(view)
+        M.GetStore("Normal-Horde").chartMode = "return"
+        SP._Render.paintChart(view)
+        _G.CreateColor = origCC
+        check(ccCalls == 0,
+            "W2.4: Repeated paintChart redraws & Return/Value switches allocate 0 CreateColor objects (got " .. tostring(ccCalls) .. ")")
     end
 end
 

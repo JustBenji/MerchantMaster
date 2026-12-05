@@ -842,20 +842,48 @@ function H.setSegLine(seg, parent, x1, y1, x2, y2, thickness, col, alpha)
     end
 end
 
-function H.buildGradientPair(col, topAlpha, invertVertical)
+function H.buildGradientPair(col, topAlpha, invertVertical, outPair)
     local cr, cg, cb = (col and col[1]) or 1, (col and col[2]) or 1, (col and col[3]) or 1
     local botA = invertVertical and topAlpha or 0.01
     local topA = invertVertical and 0.01 or topAlpha
-    local pair = {
-        bot = { cr, cg, cb, botA },
-        top = { cr, cg, cb, topA },
-        fb  = { cr, cg, cb, topAlpha * 0.45 },
-    }
+    local pair = outPair
+    if type(pair) ~= "table" then
+        pair = {
+            bot = { cr, cg, cb, botA },
+            top = { cr, cg, cb, topA },
+            fb  = { cr, cg, cb, topAlpha * 0.45 },
+        }
+    else
+        local b, t, f = pair.bot, pair.top, pair.fb
+        if not b then b = {}; pair.bot = b end
+        if not t then t = {}; pair.top = t end
+        if not f then f = {}; pair.fb = f end
+        b[1], b[2], b[3], b[4] = cr, cg, cb, botA
+        t[1], t[2], t[3], t[4] = cr, cg, cb, topA
+        f[1], f[2], f[3], f[4] = cr, cg, cb, topAlpha * 0.45
+    end
     local cc = _G.CreateColor
     if type(cc) == "function" then
-        pair._ccFn = cc
-        pair.botObj = cc(cr, cg, cb, botA)
-        pair.topObj = cc(cr, cg, cb, topA)
+        local sameColor = (pair._ccFn == cc and pair.botObj ~= nil and pair.topObj ~= nil
+            and pair._br == cr and pair._bg == cg and pair._bb == cb
+            and pair._ba == botA and pair._ta == topA)
+        if not sameColor then
+            if pair._ccFn == cc
+                and type(pair.botObj) == "table" and type(pair.botObj.SetRGBA) == "function"
+                and type(pair.topObj) == "table" and type(pair.topObj.SetRGBA) == "function" then
+                pair.botObj:SetRGBA(cr, cg, cb, botA)
+                pair.topObj:SetRGBA(cr, cg, cb, topA)
+            else
+                pair._ccFn = cc
+                pair.botObj = cc(cr, cg, cb, botA)
+                pair.topObj = cc(cr, cg, cb, topA)
+            end
+            pair._br, pair._bg, pair._bb, pair._ba, pair._ta = cr, cg, cb, botA, topA
+        end
+    else
+        pair._ccFn = nil
+        pair.botObj = nil
+        pair.topObj = nil
     end
     return pair
 end
@@ -869,6 +897,7 @@ function H.applyCachedGradient(tex, gPair)
             local b, t = gPair.bot, gPair.top
             gPair.botObj = cc(b[1], b[2], b[3], b[4])
             gPair.topObj = cc(t[1], t[2], t[3], t[4])
+            gPair._br, gPair._bg, gPair._bb, gPair._ba, gPair._ta = b[1], b[2], b[3], b[4], t[4]
         end
         tex:SetColorTexture(1, 1, 1, 1)
         if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
@@ -909,66 +938,91 @@ function H.paintSmoothAreaFill(strips, maxStrips, parent, curvePts, pw, ph, base
     local used = 0
     local clampedBase = H.clamp(baseY or 0, 0, ph)
 
-    local posGrad = H.buildGradientPair(posCol, topAlpha, false)
-    local negGrad = H.buildGradientPair(negCol or posCol, topAlpha, splitAtBase == true)
-    local futPosGrad = futureCol and H.buildGradientPair(futureCol, topAlpha * 0.45, false) or nil
-    local futNegGrad = futureCol and H.buildGradientPair(futureCol, topAlpha * 0.45, splitAtBase == true) or nil
+    local grads = parent._areaGrads
+    if not grads then
+        grads = {}
+        parent._areaGrads = grads
+    end
+    local posGrad, negGrad
+    if splitAtBase == true then
+        grads.splitPos = H.buildGradientPair(posCol, topAlpha, false, grads.splitPos)
+        grads.splitNeg = H.buildGradientPair(negCol or posCol, topAlpha, true, grads.splitNeg)
+        posGrad, negGrad = grads.splitPos, grads.splitNeg
+    else
+        grads.flatPos = H.buildGradientPair(posCol, topAlpha, false, grads.flatPos)
+        posGrad, negGrad = grads.flatPos, grads.flatPos
+    end
+    local futPosGrad, futNegGrad
+    if futureCol then
+        grads.futPos = H.buildGradientPair(futureCol, topAlpha * 0.45, false, grads.futPos)
+        futPosGrad = grads.futPos
+        if splitAtBase == true then
+            grads.futNeg = H.buildGradientPair(futureCol, topAlpha * 0.45, true, grads.futNeg)
+            futNegGrad = grads.futNeg
+        else
+            futNegGrad = futPosGrad
+        end
+    end
 
     for c = 1, numCols do
         local xL = floor((c - 1) * pw / numCols + 0.5)
         local xR = floor(c * pw / numCols + 0.5)
-        local colW = max(1, xR - xL)
-        local xMid = (xL + xR) * 0.5
+        local colW = xR - xL
+        if colW >= 1 and xR > xL then
+            local xMid = (xL + xR) * 0.5
 
-        while ptIdx < ptCount - 1 and (curvePts[ptIdx + 1].x or 0) < xMid do
-            ptIdx = ptIdx + 1
-        end
-        local p1 = curvePts[ptIdx]
-        local p2 = curvePts[min(ptCount, ptIdx + 1)]
-        local x1, y1 = p1.x or 0, p1.y or 0
-        local x2, y2 = p2.x or x1, p2.y or y1
-        local y
-        if abs(x2 - x1) < 1e-6 then
-            y = y2
-        else
-            local t = H.clamp((xMid - x1) / (x2 - x1), 0, 1)
-            y = y1 + (y2 - y1) * t
-        end
-        y = H.clamp(y, 0, ph)
+            while ptIdx < ptCount - 1 and (curvePts[ptIdx + 1].x or 0) < xMid do
+                ptIdx = ptIdx + 1
+            end
+            local p1 = curvePts[ptIdx]
+            local p2 = curvePts[min(ptCount, ptIdx + 1)]
+            local x1, y1 = p1.x or 0, p1.y or 0
+            local x2, y2 = p2.x or x1, p2.y or y1
+            local y
+            if abs(x2 - x1) < 1e-6 then
+                y = y2
+            else
+                local t = H.clamp((xMid - x1) / (x2 - x1), 0, 1)
+                y = y1 + (y2 - y1) * t
+            end
+            y = H.clamp(y, 0, ph)
 
-        local yLo = min(clampedBase, y)
-        local yHi = max(clampedBase, y)
-        local sh = yHi - yLo
-        local strip = strips[c]
-        if strip and sh >= 0.5 then
-            used = c
-            local isPos = (not splitAtBase) or (y >= clampedBase)
-            local baseGrad = isPos and posGrad or negGrad
-            local isFut = (splitX ~= nil and xMid > splitX and futureCol ~= nil)
-            local activeGrad = isFut and (isPos and futPosGrad or futNegGrad) or baseGrad
-            strip._xL = xL
-            strip._xR = xR
-            strip._midX = xMid
-            strip._y = y
-            strip._baseY = clampedBase
-            strip._isPos = isPos
-            strip._baseGrad = baseGrad
-            strip._isFutureDimmed = isFut
-            strip:ClearAllPoints()
-            strip:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", xL, yLo)
-            strip:SetSize(colW, max(1, sh))
-            H.applyCachedGradient(strip, activeGrad)
-            strip:Show()
-        elseif strip then
-            strip._midX = xMid
-            strip._isFutureDimmed = false
-            strip:Hide()
+            local yLo = min(clampedBase, y)
+            local yHi = max(clampedBase, y)
+            local sh = yHi - yLo
+            if sh >= 0.5 and used < maxStrips then
+                local strip = strips[used + 1]
+                if strip then
+                    used = used + 1
+                    local isPos = (not splitAtBase) or (y >= clampedBase)
+                    local baseGrad = isPos and posGrad or negGrad
+                    local isFut = (splitX ~= nil and xMid > splitX and futureCol ~= nil)
+                    local activeGrad = isFut and (isPos and futPosGrad or futNegGrad) or baseGrad
+                    strip._xL = xL
+                    strip._xR = xR
+                    strip._midX = xMid
+                    strip._y = y
+                    strip._baseY = clampedBase
+                    strip._isPos = isPos
+                    strip._baseGrad = baseGrad
+                    strip._isFutureDimmed = isFut
+                    strip:ClearAllPoints()
+                    strip:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", xL, yLo)
+                    strip:SetSize(colW, max(1, sh))
+                    H.applyCachedGradient(strip, activeGrad)
+                    strip:Show()
+                end
+            end
         end
     end
-    for i = numCols + 1, maxStrips do
-        if strips[i] then
-            strips[i]._isFutureDimmed = false
-            strips[i]:Hide()
+    for i = used + 1, maxStrips do
+        local strip = strips[i]
+        if strip then
+            strip._xL = nil
+            strip._xR = nil
+            strip._midX = nil
+            strip._isFutureDimmed = false
+            strip:Hide()
         end
     end
     return used
@@ -992,10 +1046,11 @@ function H.updateAreaFillHoverTint(plot, splitX, futureCol)
     local fg = (futureCol and futureCol[2]) or 0.54
     local fb = (futureCol and futureCol[3]) or 0.62
     local futKey = format("%.3f:%.3f:%.3f:%.3f", fr, fg, fb, areaAlpha)
-    if plot._futGradKey ~= futKey or not plot._futPosGrad or not plot._futNegGrad then
+    local cc = _G.CreateColor
+    if plot._futGradKey ~= futKey or not plot._futPosGrad or not plot._futNegGrad or plot._futPosGrad._ccFn ~= cc then
         plot._futGradKey = futKey
-        plot._futPosGrad = H.buildGradientPair(futureCol, areaAlpha, false)
-        plot._futNegGrad = H.buildGradientPair(futureCol, areaAlpha, true)
+        plot._futPosGrad = H.buildGradientPair(futureCol, areaAlpha, false, plot._futPosGrad)
+        plot._futNegGrad = H.buildGradientPair(futureCol, areaAlpha, true, plot._futNegGrad)
     end
     local futPos = plot._futPosGrad
     local futNeg = plot._futNegGrad
@@ -1424,7 +1479,7 @@ function Builders.chartCard(view)
     H.hookTooltip(infoBtn, function(self)
         H.openItemTooltip(self, nil, "Return vs Portfolio Value", {
             "Return: Pure investment profit & % return (TWR on 24H-30D, Avg Cost ROI on ALL).",
-            "Deposits and new buys do not inflate Return; bars show each period's return.",
+            "Deposits and new buys do not inflate Return; the green/red curve and gradient fill track cumulative return around 0%.",
             "Portfolio Value: Total account wealth (Gold + Inventory + AH) or Tracked Stocks only.",
             "Receiving gold or adding stock raises Portfolio Value cleanly.",
         })
@@ -1538,6 +1593,19 @@ function Builders.chartCard(view)
         cSeg:Hide()
         plot.curveSegs[i] = cSeg
     end
+
+    -- Single-point resting indicator (reused when nPts == 1; 0 redraw allocs)
+    local singleHalo = plot:CreateTexture(nil, "ARTWORK", nil, 1)
+    singleHalo:SetSize(14, 14)
+    singleHalo:SetTexture((ns.Theme and ns.Theme.ASSETS and ns.Theme.ASSETS.circle_fill) or CIRCLE_FILL_TEX)
+    singleHalo:Hide()
+    plot.singleHalo = singleHalo
+
+    local singleDot = plot:CreateTexture(nil, "ARTWORK", nil, 2)
+    singleDot:SetSize(7, 7)
+    singleDot:SetTexture((ns.Theme and ns.Theme.ASSETS and ns.Theme.ASSETS.circle_fill) or CIRCLE_FILL_TEX)
+    singleDot:Hide()
+    plot.singleDot = singleDot
 
     plot.xLabels = {}
     for i = 1, C.MAX_X_LABELS do
@@ -1962,6 +2030,19 @@ function Builders.insightCard(view)
         cs:Hide()
         fPlot.curveSegs[i] = cs
     end
+
+    -- Single-point resting indicator for focus plot (reused when nPts == 1; 0 redraw allocs)
+    local fSingleHalo = fPlot:CreateTexture(nil, "ARTWORK", nil, 1)
+    fSingleHalo:SetSize(12, 12)
+    fSingleHalo:SetTexture((ns.Theme and ns.Theme.ASSETS and ns.Theme.ASSETS.circle_fill) or CIRCLE_FILL_TEX)
+    fSingleHalo:Hide()
+    fPlot.singleHalo = fSingleHalo
+
+    local fSingleDot = fPlot:CreateTexture(nil, "ARTWORK", nil, 2)
+    fSingleDot:SetSize(6, 6)
+    fSingleDot:SetTexture((ns.Theme and ns.Theme.ASSETS and ns.Theme.ASSETS.circle_fill) or CIRCLE_FILL_TEX)
+    fSingleDot:Hide()
+    fPlot.singleDot = fSingleDot
 
     -- Horizontal GAK reference line + inline tag
     local beLine = fPlot:CreateTexture(nil, "OVERLAY", nil, 1)
@@ -2818,18 +2899,6 @@ function Render.showChartHover(view, pt, px, py, col)
 
     if isRet then
         plot._isFutureDimmed = true
-        for _, bTex in ipairs(plot.bars or {}) do
-            if bTex and H.shown(bTex) and bTex._baseCol then
-                local bc = bTex._baseCol
-                if bTex._ptIdx ~= nil and bTex._ptIdx == pt.index then
-                    bTex:SetColorTexture(bc[1], bc[2], bc[3], 0.88)
-                elseif bTex._midX and bTex._midX > px then
-                    bTex:SetColorTexture(futureCol[1], futureCol[2], futureCol[3], 0.16)
-                else
-                    bTex:SetColorTexture(bc[1], bc[2], bc[3], bTex._baseAlpha or 0.22)
-                end
-            end
-        end
         for _, seg in ipairs(plot.glowSegs or {}) do
             if seg and H.shown(seg) and seg._baseCol then
                 local isFut = (seg._midX ~= nil and seg._midX > px)
@@ -2920,12 +2989,6 @@ function Render.hideChartHover(view)
     if plot.hoverPillFs then plot.hoverPillFs:Hide() end
     if plot._isFutureDimmed then
         plot._isFutureDimmed = false
-        for _, bTex in ipairs(plot.bars or {}) do
-            if bTex and H.shown(bTex) and bTex._baseCol then
-                local bc = bTex._baseCol
-                bTex:SetColorTexture(bc[1], bc[2], bc[3], bTex._baseAlpha or 0.22)
-            end
-        end
         for _, seg in ipairs(plot.glowSegs or {}) do
             if seg and seg._isFutureDimmed and seg._baseCol then
                 local sc = seg._baseCol
@@ -3192,6 +3255,8 @@ function Render.paintChart(view)
         for _, xfs in ipairs(plot.xLabels or {}) do xfs:Hide() end
         for _, h in ipairs(plot.hits or {}) do h:Hide() end
         if plot.zeroLine then plot.zeroLine:Hide() end
+        if plot.singleHalo then plot.singleHalo:Hide() end
+        if plot.singleDot then plot.singleDot:Hide() end
         if plot.emptyBox then
             if plot.emptyBox.fs then
                 plot.emptyBox.fs:SetText(hasClosedOnly
@@ -3319,56 +3384,12 @@ function Render.paintChart(view)
         end
     end
 
-    -- Subtle per-period return bars anchored at 0% in Rendement mode; hidden completely in Portfolio Value mode
-    if isRet then
-        local barCount = min(nPts, C.MAX_BARS)
-        local barStride = max(1, floor(nPts / barCount))
-        local barW = max(2, min(8, floor(pw / max(1, barCount) * 0.42)))
-        local maxDelta = retS.maxAbsBarRet or 0
-        local barMaxH = max(6, min(26, ph * 0.22))
-        local barAlpha = isLight and 0.18 or 0.22
-        local bIdx = 0
-        for i = 1, nPts, barStride do
-            bIdx = bIdx + 1
-            if bIdx > C.MAX_BARS then break end
-            local p = pts[i]
-            local sx = rawScrX[i]
-            local bTex = plot.bars[bIdx]
-            if bTex then
-                local d = p.stepReturnDelta or 0
-                if maxDelta > 0.0001 and abs(d) > 0.0001 then
-                    local bh = max(2, min(barMaxH, (abs(d) / maxDelta) * barMaxH))
-                    local bc = (d >= 0) and gainCol or lossCol
-                    bTex._ptIdx = p.index
-                    bTex._midX = sx
-                    bTex._baseCol = bc
-                    bTex._baseAlpha = barAlpha
-                    bTex:ClearAllPoints()
-                    if d >= 0 then
-                        bh = min(bh, max(1, ph - thresholdY - 1))
-                        bTex:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", sx - barW * 0.5, thresholdY)
-                    else
-                        bh = min(bh, max(1, thresholdY - 1))
-                        bTex:SetPoint("TOPLEFT", plot, "BOTTOMLEFT", sx - barW * 0.5, thresholdY)
-                    end
-                    bTex:SetSize(barW, bh)
-                    bTex:SetColorTexture(bc[1], bc[2], bc[3], barAlpha)
-                    bTex:Show()
-                else
-                    bTex._ptIdx = nil
-                    bTex:Hide()
-                end
-            end
-        end
-        for i = bIdx + 1, C.MAX_BARS do
-            if plot.bars[i] then plot.bars[i]:Hide() end
-        end
-    else
-        for i = 1, C.MAX_BARS do
-            if plot.bars[i] then
-                plot.bars[i]._ptIdx = nil
-                plot.bars[i]:Hide()
-            end
+    -- Always hide legacy bars so both Return and Portfolio Value render as clean curves with smooth gradient area fill
+    for i = 1, C.MAX_BARS do
+        local bTex = plot.bars[i]
+        if bTex then
+            bTex._ptIdx = nil
+            bTex:Hide()
         end
     end
 
@@ -3387,6 +3408,8 @@ function Render.paintChart(view)
 
     local smooth = nil
     if #screenPts >= 2 then
+        if plot.singleHalo then plot.singleHalo:Hide() end
+        if plot.singleDot then plot.singleDot:Hide() end
         local stepsPerSeg = (#screenPts <= 24) and 4 or 3
         smooth = H.subdivideCurve(screenPts, stepsPerSeg, 2, ph - 2)
         if isRet then
@@ -3414,6 +3437,25 @@ function Render.paintChart(view)
     else
         for i = 1, C.MAX_AREA_STRIPS do
             if plot.fillStrips[i] then plot.fillStrips[i]:Hide() end
+        end
+        local pt1 = screenPts[1]
+        if pt1 then
+            local dotCol = isRet and ((pt1.y >= thresholdY) and gainCol or lossCol) or valCol
+            if plot.singleHalo then
+                plot.singleHalo:ClearAllPoints()
+                plot.singleHalo:SetPoint("CENTER", plot, "BOTTOMLEFT", pt1.x, pt1.y)
+                plot.singleHalo:SetVertexColor(dotCol[1], dotCol[2], dotCol[3], glowAlpha * 1.8)
+                plot.singleHalo:Show()
+            end
+            if plot.singleDot then
+                plot.singleDot:ClearAllPoints()
+                plot.singleDot:SetPoint("CENTER", plot, "BOTTOMLEFT", pt1.x, pt1.y)
+                plot.singleDot:SetVertexColor(dotCol[1], dotCol[2], dotCol[3], 0.98)
+                plot.singleDot:Show()
+            end
+        else
+            if plot.singleHalo then plot.singleHalo:Hide() end
+            if plot.singleDot then plot.singleDot:Hide() end
         end
     end
     for i = segIdx + 1, C.MAX_CURVE_SEGS do
@@ -3758,6 +3800,8 @@ function Render.paintInsightFocus(view, row)
         for _, cs in ipairs(fPlot.curveSegs) do cs:Hide() end
         for _, h in ipairs(fPlot.hits) do h:Hide() end
         fPlot.beLine:Hide(); fPlot.beTagFs:Hide()
+        if fPlot.singleHalo then fPlot.singleHalo:Hide() end
+        if fPlot.singleDot then fPlot.singleDot:Hide() end
         fPlot.xStartFs:SetText(""); fPlot.xEndFs:SetText("")
         fPlot.emptyFs:Show(); H.setTextColor(fPlot.emptyFs, pal.textMuted)
         Render.hideFocusHover(view)
@@ -3813,11 +3857,24 @@ function Render.paintInsightFocus(view, row)
     end
 
     local nPts = #pts
-    local screenPts = {}
+    local rawScrX, rawScrY = {}, {}
     for i = 1, nPts do
         local x = (nPts == 1) and (pw * 0.5) or (((i - 1) / (nPts - 1)) * pw)
         local y = H.clamp((((pts[i].price or 0) - loVal) / fullSpan) * ph, 2, ph - 2)
-        screenPts[i] = { x = x, y = y }
+        rawScrX[i], rawScrY[i] = x, y
+    end
+
+    local screenPts = {}
+    if nPts <= C.MAX_CURVE_PTS then
+        for i = 1, nPts do
+            screenPts[i] = { x = rawScrX[i], y = rawScrY[i] }
+        end
+    else
+        local stepSample = (nPts - 1) / (C.MAX_CURVE_PTS - 1)
+        for s = 0, C.MAX_CURVE_PTS - 1 do
+            local idx = min(nPts, max(1, floor(1 + s * stepSample + 0.5)))
+            screenPts[#screenPts + 1] = { x = rawScrX[idx], y = rawScrY[idx] }
+        end
     end
 
     local glowAlpha = isLight and 0.10 or 0.15
@@ -3833,7 +3890,9 @@ function Render.paintInsightFocus(view, row)
     end
 
     if #screenPts >= 2 then
-        local stepsPerSeg = (#screenPts <= 24) and 4 or 3
+        if fPlot.singleHalo then fPlot.singleHalo:Hide() end
+        if fPlot.singleDot then fPlot.singleDot:Hide() end
+        local stepsPerSeg = (#screenPts <= 20) and 4 or ((#screenPts <= 30) and 3 or 2)
         local smooth = H.subdivideCurve(screenPts, stepsPerSeg, 2, ph - 2)
         for i = 1, #smooth - 1 do
             local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
@@ -3847,6 +3906,25 @@ function Render.paintInsightFocus(view, row)
     else
         for i = 1, C.FOCUS_MAX_STRIPS do
             if fPlot.fillStrips[i] then fPlot.fillStrips[i]:Hide() end
+        end
+        local pt1 = screenPts[1]
+        if pt1 then
+            local dotCol = (pt1.y >= refY) and gainCol or lossCol
+            if fPlot.singleHalo then
+                fPlot.singleHalo:ClearAllPoints()
+                fPlot.singleHalo:SetPoint("CENTER", fPlot, "BOTTOMLEFT", pt1.x, pt1.y)
+                fPlot.singleHalo:SetVertexColor(dotCol[1], dotCol[2], dotCol[3], glowAlpha * 1.8)
+                fPlot.singleHalo:Show()
+            end
+            if fPlot.singleDot then
+                fPlot.singleDot:ClearAllPoints()
+                fPlot.singleDot:SetPoint("CENTER", fPlot, "BOTTOMLEFT", pt1.x, pt1.y)
+                fPlot.singleDot:SetVertexColor(dotCol[1], dotCol[2], dotCol[3], 0.98)
+                fPlot.singleDot:Show()
+            end
+        else
+            if fPlot.singleHalo then fPlot.singleHalo:Hide() end
+            if fPlot.singleDot then fPlot.singleDot:Hide() end
         end
     end
     for i = segIdx + 1, C.FOCUS_MAX_SEGS do
@@ -3867,9 +3945,9 @@ function Render.paintInsightFocus(view, row)
             local idx = (hitCount == 1 or s == 1) and 1
                 or (s == hitCount and nPts or max(1, min(nPts, floor(1 + (s - 1) / (hitCount - 1) * (nPts - 1) + 0.5))))
             h._pt = pts[idx]
-            h._px = screenPts[idx].x
-            h._py = screenPts[idx].y
-            h._col = (screenPts[idx].y >= refY) and gainCol or lossCol
+            h._px = rawScrX[idx]
+            h._py = rawScrY[idx]
+            h._col = (rawScrY[idx] >= refY) and gainCol or lossCol
             h:ClearAllPoints()
             h:SetPoint("BOTTOMLEFT", fPlot, "BOTTOMLEFT", (s - 1) * hitW, 0)
             h:SetSize(max(4, hitW), ph)

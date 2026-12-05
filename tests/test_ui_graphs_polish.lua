@@ -305,20 +305,101 @@ do
     }
     lineChart:SetData({ { name = "Net P&L", colorKey = "blue", points = linePts } })
 
-    local shownLines, shownAreas = 0, 0
+    local shownLines, shownAreas, shownLineBars = 0, 0, 0
+    local posSplitGrad, negSplitGrad, maxStripW, overlapBad = false, false, 0, false
+    local prevStripXR = nil
     for _, ln in ipairs(lineChart._lines or {}) do
         if ln:IsShown() then shownLines = shownLines + 1 end
+    end
+    for _, b in ipairs(lineChart._bars or {}) do
+        if b:IsShown() then shownLineBars = shownLineBars + 1 end
     end
     for _, st in ipairs(lineChart._areaStrips or {}) do
         if st:IsShown() then
             shownAreas = shownAreas + 1
             check(st._lastGradient and st._lastGradient.orient == "VERTICAL" and st._lastGradient.whiteBefore == true,
                 "Area strip #" .. shownAreas .. " uses white-base VERTICAL SetGradient")
+            local w = st:GetWidth() or 0
+            if w > maxStripW then maxStripW = w end
+            if prevStripXR ~= nil and (st._xL or 0) < prevStripXR then overlapBad = true end
+            prevStripXR = st._xR
+            local g = st._lastGradient
+            if g and g.c1 and g.c2 then
+                if (g.c2.a or 0) > (g.c1.a or 0) and (g.c2.g or 0) > (g.c2.r or 0) then posSplitGrad = true end
+                if (g.c1.a or 0) > (g.c2.a or 0) and (g.c1.r or 0) > (g.c1.g or 0) then negSplitGrad = true end
+            end
         end
     end
     check(shownLines >= (#linePts - 1) * 4,
         "LineChart uses Fritsch-Carlson subdivision (>= 28 segments for 8 pts, got " .. tostring(shownLines) .. ")")
-    check(shownAreas >= 10, "LineChart renders pooled vertical area gradient strips (got " .. tostring(shownAreas) .. ")")
+    check(shownAreas >= 48 and maxStripW <= 4 and not overlapBad,
+        string.format("LineChart renders >=48 pixel-snapped non-overlapping area strips (got %d, maxW=%d, overlap=%s)",
+            shownAreas, maxStripW, tostring(overlapBad)))
+    check(shownLineBars == 0, "LineChart renders 0 bars behind curve (got " .. tostring(shownLineBars) .. ")")
+    check(posSplitGrad and negSplitGrad,
+        "Two-tone LineChart split fill renders green fade toward splitY and red fade away from splitY")
+
+    -- 5c. Sparse Net Worth curve (n=5): high-res contiguous pixel-snapped columns, continuous heights, 0 bars, 0 leaks on redraw
+    local nwChart = Chart.CreateLineChart(host, 520, 220, { title = "Net Worth" })
+    local sparsePts = {
+        { day = "2026-11-01", value = 10000000 },
+        { day = "2026-11-02", value = 11800000 },
+        { day = "2026-11-03", value = 13400000 },
+        { day = "2026-11-04", value = 12600000 },
+        { day = "2026-11-05", value = 16200000 },
+    }
+    nwChart:SetData({ { name = "Net Worth", colorKey = "green", points = sparsePts } })
+
+    local nwShown, nwBars, nwMaxW, nwMaxStepH = 0, 0, 0, 0
+    local nwGapBad, nwOverlapBad = false, false
+    local nwPrevXR, nwPrevH = nil, nil
+    for _, b in ipairs(nwChart._bars or {}) do
+        if b:IsShown() then nwBars = nwBars + 1 end
+    end
+    for _, st in ipairs(nwChart._areaStrips or {}) do
+        if st:IsShown() then
+            nwShown = nwShown + 1
+            local sw = st:GetWidth() or 0
+            local sh = st:GetHeight() or 0
+            if sw > nwMaxW then nwMaxW = sw end
+            if nwPrevXR ~= nil then
+                if (st._xL or 0) < nwPrevXR then nwOverlapBad = true end
+                if (st._xL or 0) > nwPrevXR then nwGapBad = true end
+            end
+            if nwPrevH ~= nil then
+                local dh = math.abs(sh - nwPrevH)
+                if dh > nwMaxStepH then nwMaxStepH = dh end
+            end
+            nwPrevXR = st._xR
+            nwPrevH = sh
+        end
+    end
+    check(nwShown >= 48 and nwMaxW <= 4 and not nwOverlapBad and not nwGapBad,
+        string.format("Sparse n=5 Net Worth renders >=48 contiguous pixel-snapped strips with 0px seams/gaps (shown=%d, maxW=%d, gap=%s, overlap=%s)",
+            nwShown, nwMaxW, tostring(nwGapBad), tostring(nwOverlapBad)))
+    check(nwMaxStepH <= 10, "Sparse n=5 Net Worth area strip heights transition smoothly (maxStepH=" .. tostring(nwMaxStepH) .. ")")
+    check(nwBars == 0, "Sparse n=5 Net Worth renders 0 bars (got " .. tostring(nwBars) .. ")")
+
+    -- Zero runtime frame/texture/line allocations on repeated redraws (including changing point counts)
+    local allocFrames, allocTex, allocLines = 0, 0, 0
+    local origCF5 = _G.CreateFrame
+    local origCT5 = nwChart.plot.CreateTexture
+    local origCL5 = nwChart.plot.CreateLine
+    _G.CreateFrame = function(...) allocFrames = allocFrames + 1; return origCF5(...) end
+    nwChart.plot.CreateTexture = function(self, ...) allocTex = allocTex + 1; return origCT5(self, ...) end
+    nwChart.plot.CreateLine = function(self, ...) allocLines = allocLines + 1; return origCL5(self, ...) end
+    -- Warm 8-point line/hit pool once, then verify repeated redraws allocate 0 regions/frames
+    nwChart:SetData({ { name = "Net Worth", colorKey = "green", points = linePts } })
+    allocFrames, allocTex, allocLines = 0, 0, 0
+    nwChart:SetData({ { name = "Net Worth", colorKey = "green", points = sparsePts } })
+    nwChart:SetData({ { name = "Net Worth", colorKey = "green", points = linePts } })
+    nwChart:SetData({ { name = "Net Worth", colorKey = "green", points = sparsePts } })
+    _G.CreateFrame = origCF5
+    nwChart.plot.CreateTexture = origCT5
+    nwChart.plot.CreateLine = origCL5
+    check(allocFrames == 0 and allocTex == 0 and allocLines == 0,
+        string.format("Repeated Chart.CreateLineChart redraws allocate 0 frames/textures/lines (f=%d, t=%d, l=%d)",
+            allocFrames, allocTex, allocLines))
 
     -- Hover pill anchored inside plot (no header collision)
     lineChart._hits[4]:GetScript("OnEnter")(lineChart._hits[4])
@@ -618,8 +699,18 @@ do
     check(stgLines >= 28, "Stage Line mode subdivides smoothly with Fritsch-Carlson (got " .. tostring(stgLines) .. " segs)")
     check(stgAreas >= 20, "Stage Line mode renders pooled vertical area gradient strips (got " .. tostring(stgAreas) .. ")")
 
-    -- Stage Profit slide: white-base SetGradient on bars
+    -- Stage Profit slide: smooth area gradient in line mode, white-base SetGradient on bars in candles mode
     view:NextSlide(true)
+    local profitLineAreas = 0
+    for _, ar in ipairs(stg.areaPool) do
+        if ar:IsShown() then
+            profitLineAreas = profitLineAreas + 1
+            check(ar._lastGradient and ar._lastGradient.whiteBefore == true,
+                "Stage Profit line-mode area strip uses SetColorTexture(1,1,1,1) before SetGradient")
+        end
+    end
+    check(profitLineAreas >= 20, "Stage Profit line mode renders smooth vertical area gradient strips (got " .. tostring(profitLineAreas) .. ")")
+    view:SetChartStyle("candles")
     for i = 1, 4 do
         local b = stg.volPool[i]
         check(b and b:IsShown() and b._lastGradient and b._lastGradient.whiteBefore == true,
@@ -714,6 +805,128 @@ do
 
     restoreGrad()
     check(#gradCalls > 0, "Brief gradient calls recorded")
+end
+
+---------------------------------------------------------------------------------------------------
+-- 9. Non-Finite Hardening: Heatmap NaN/inf curve values + LineChart yMin/yMax/refValue/band/stepSeries
+---------------------------------------------------------------------------------------------------
+do
+    local nan = 0 / 0
+    local inf = math.huge
+
+    -- 9a. CreateHeatmapTimingDrawer:_renderCurve handles partial and all-NaN/inf hourly values safely
+    local host = CreateFrame("Frame", "TestHeatmapNaNHost", UIParent)
+    host:SetSize(740, 260)
+    local drawer = Chart.CreateHeatmapTimingDrawer(host, 720, 240, { now = 1794400000 })
+
+    local cells, hourlyPartial, hourlyAllBad, dayAvg = {}, {}, {}, {}
+    for d = 1, 7 do
+        cells[d] = {}
+        dayAvg[d] = { avgPrice = 100000, deltaPct = 0, count = 24 }
+        for h = 0, 23 do
+            cells[d][h] = { avgPrice = 100000, medianPrice = 100000, minPrice = 95000, deltaPct = 0, count = 4, avgListed = 10 }
+        end
+    end
+    for h = 0, 23 do
+        if h == 2 or h == 3 then
+            hourlyPartial[h] = { avgPrice = nan, minPrice = nan, avgQty = nan, deltaPct = 0, count = 4 }
+        elseif h == 10 then
+            hourlyPartial[h] = { avgPrice = inf, minPrice = -inf, avgQty = inf, deltaPct = 0, count = 4 }
+        else
+            hourlyPartial[h] = { avgPrice = 100000 + h * 1200, minPrice = 95000 + h * 1000, avgQty = 10 + h, deltaPct = 0, count = 4 }
+        end
+        hourlyAllBad[h] = { avgPrice = (h % 2 == 0) and nan or inf, minPrice = nan, avgQty = -inf, deltaPct = 0, count = 4 }
+    end
+
+    local okPartial, errPartial = pcall(function()
+        drawer:SetItem(13444, {
+            cells = cells,
+            hourly = hourlyPartial,
+            dayAvg = dayAvg,
+            overall = { avgPrice = nan, medianPrice = 100000, totalSamples = 200, daysCovered = 7 },
+        })
+    end)
+    check(okPartial, "Heatmap drawer handles mixed NaN/inf hourly & overall.avgPrice without crashing: " .. tostring(errPartial))
+    local shownPartialSegs = 0
+    for i = 1, 23 do
+        if drawer.curveLines[i] and drawer.curveLines[i]:IsShown() then shownPartialSegs = shownPartialSegs + 1 end
+    end
+    for _, ln in ipairs(drawer._curveSubLines or {}) do
+        if ln:IsShown() then shownPartialSegs = shownPartialSegs + 1 end
+    end
+    check(shownPartialSegs > 0, "Heatmap drawer still renders valid finite runs around NaN/inf hours (segs=" .. tostring(shownPartialSegs) .. ")")
+
+    local okAllBad, errAllBad = pcall(function()
+        drawer:SetItem(13444, {
+            cells = cells,
+            hourly = hourlyAllBad,
+            dayAvg = dayAvg,
+            overall = { avgPrice = inf, medianPrice = 100000, totalSamples = 200, daysCovered = 7 },
+        })
+    end)
+    check(okAllBad, "Heatmap drawer handles all-NaN/inf hourly data without crashing: " .. tostring(errAllBad))
+    local shownBadSegs, shownBadStrips = 0, 0
+    for i = 1, 23 do
+        if drawer.curveLines[i] and drawer.curveLines[i]:IsShown() then shownBadSegs = shownBadSegs + 1 end
+    end
+    for _, ln in ipairs(drawer._curveSubLines or {}) do
+        if ln:IsShown() then shownBadSegs = shownBadSegs + 1 end
+    end
+    for _, st in ipairs(drawer._curveAreaStrips or {}) do
+        if st:IsShown() then shownBadStrips = shownBadStrips + 1 end
+    end
+    check(shownBadSegs == 0 and shownBadStrips == 0,
+        "Heatmap drawer renders 0 curve segs and 0 area strips when all hourly values are NaN/inf")
+
+    -- 9b. CreateLineChart degrades non-finite yMin/yMax/fixedStep/refValue/band/stepSeries cleanly
+    local _, restoreGrad9 = installGradientRecorder()
+    local lcHost = CreateFrame("Frame", "TestLineChartNaNHost", UIParent)
+    lcHost:SetSize(460, 220)
+    local lc = Chart.CreateLineChart(lcHost, 440, 200, { title = "Non-Finite Hardening" })
+    local pts = {
+        { label = "D1", value = 100000 },
+        { label = "D2", value = 140000 },
+        { label = "D3", value = 180000 },
+        { label = "D4", value = 220000 },
+    }
+    local okLine, errLine = pcall(function()
+        lc:SetData({ { name = "Price", points = pts } }, {
+            yMin = -inf,
+            yMax = inf,
+            fixedStep = nan,
+            refValue = nan,
+            band = { upper = { nan, 200000, inf, 240000 }, lower = { 80000, -inf, 120000, nan } },
+            stepSeries = { points = { 100000, nan, inf, 190000 } },
+        })
+    end)
+    check(okLine, "CreateLineChart handles non-finite yMin/yMax/fixedStep/refValue/band/stepSeries without crashing: " .. tostring(errLine))
+
+    local yTexts, nonZeroTicks = {}, 0
+    for _, yl in ipairs(lc._yAxisLabels or {}) do
+        if yl:IsShown() then
+            local txt = stripWoWColors(tostring(yl:GetText() or ""))
+            yTexts[#yTexts + 1] = txt
+            if txt ~= "" and txt ~= "0g" and txt ~= "0c" then
+                nonZeroTicks = nonZeroTicks + 1
+            end
+        end
+    end
+    check(#yTexts >= 2 and nonZeroTicks >= 1,
+        "CreateLineChart with yMax=inf does not collapse Y-axis ticks to 0g (ticks=" .. table.concat(yTexts, ", ") .. ")")
+
+    local redStrips, shownStrips = 0, 0
+    for _, st in ipairs(lc._areaStrips or {}) do
+        if st:IsShown() then
+            shownStrips = shownStrips + 1
+            local g = st._lastGradient
+            if g and g.c1 and g.c2 and (g.c1.a or 0) > (g.c2.a or 0) and (g.c1.r or 0) > (g.c1.g or 0) then
+                redStrips = redStrips + 1
+            end
+        end
+    end
+    restoreGrad9()
+    check(shownStrips >= 20 and redStrips == 0,
+        string.format("CreateLineChart with refValue=NaN does not pin splitY to red (shown=%d, red=%d)", shownStrips, redStrips))
 end
 
 print("PASS ui_graphs_polish: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")
