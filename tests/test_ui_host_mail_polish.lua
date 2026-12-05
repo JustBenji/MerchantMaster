@@ -692,14 +692,32 @@ do
 	eq(profCalls, 0, "Wave 1: an_* -> an_* sub-tab switch skips redundant GetPlayerProfessions")
 	eq(repCalls, 0, "Wave 1: an_* -> an_* sub-tab switch skips redundant GetMerchantReputation")
 
-	-- 12. panel:OnHide trims Pricing memory cleanly
+	-- 12. panel:OnHide defers Pricing.TrimMemory() to avoid synchronous close stutter and cancels on quick reopen
 	local origTrim = ns.Pricing and ns.Pricing.TrimMemory
+	local origAfter = _G.C_Timer and _G.C_Timer.After
 	local trimCalls = 0
-	if ns.Pricing then
+	local deferredTimers = {}
+	if ns.Pricing and _G.C_Timer then
 		ns.Pricing.TrimMemory = function(...) trimCalls = trimCalls + 1; if origTrim then return origTrim(...) end end
+		_G.C_Timer.After = function(delay, fn)
+			deferredTimers[#deferredTimers + 1] = { delay = delay, fn = fn }
+			if delay ~= 45 and origAfter then return origAfter(delay, fn) end
+		end
 		app.panel:Hide()
+		eq(trimCalls, 0, "panel OnHide skips synchronous Pricing.TrimMemory() to prevent close lag")
+		app.panel:Show()
+		for _, t in ipairs(deferredTimers) do
+			if t.delay == 45 and t.fn then t.fn() end
+		end
+		eq(trimCalls, 0, "Reopening panel before 45s cancels deferred Pricing.TrimMemory()")
+		deferredTimers = {}
+		app.panel:Hide()
+		for _, t in ipairs(deferredTimers) do
+			if t.delay == 45 and t.fn then t.fn() end
+		end
+		check(trimCalls >= 1, "Deferred Pricing.TrimMemory() runs after 45s while panel stays hidden")
+		_G.C_Timer.After = origAfter
 		ns.Pricing.TrimMemory = origTrim
-		check(trimCalls >= 1, "Wave 1: panel OnHide calls ns.Pricing.TrimMemory()")
 	end
 
 	-- 13. R2 Core Shell fixes: Pin HUD anchor/refresh, Quick Look statsRow copy, batch qty, 60s watcher, modals & dead code
@@ -935,6 +953,47 @@ do
 
 		-- 14f (#20): Dead field selectedSpreadItemID trimmed
 		check(app.selectedSpreadItemID == nil, "C3 #20: dead app.selectedSpreadItemID trimmed")
+
+		-- 14g: AH_CLOSED & AH_PURCHASE lag regressions (with /mm open)
+		local origRefreshAH = app.refresh
+		local origInvStatsAH = app.invalidateRecipeStats
+		local origTimerAH = _G.C_Timer and _G.C_Timer.After
+		local ahRefHits, ahInvHits, ahTimers = 0, 0, {}
+		local hostEvFrame = (hostEnv and hostEnv.eventFrame) or nil
+		if not hostEvFrame then
+			for _, f in ipairs(frames or {}) do
+				if f and f._events and f._events["AUCTION_HOUSE_CLOSED"] and f._events["COMMODITY_PURCHASE_SUCCEEDED"] then
+					hostEvFrame = f
+					break
+				end
+			end
+		end
+		check(hostEvFrame ~= nil, "Perf: located host eventFrame for AH lag regressions")
+		app.refresh = function() ahRefHits = ahRefHits + 1 end
+		app.invalidateRecipeStats = function(r, ids) ahInvHits = ahInvHits + 1; return origInvStatsAH(r, ids) end
+		if _G.C_Timer then _G.C_Timer.After = function(d, fn) ahTimers[#ahTimers + 1] = { delay = d, fn = fn } end end
+		app.panel:Show()
+		app.setTab("profit_spread")
+		ahRefHits, ahInvHits, ahTimers = 0, 0, {}
+		if hostEvFrame then hostEvFrame:GetScript("OnEvent")(hostEvFrame, "AUCTION_HOUSE_CLOSED") end
+		eq(ahRefHits, 0, "Perf: AUCTION_HOUSE_CLOSED on non-bags tab skips synchronous app.refresh()")
+		if hostEvFrame then
+			hostEvFrame:GetScript("OnEvent")(hostEvFrame, "COMMODITY_PURCHASE_SUCCEEDED")
+			hostEvFrame:GetScript("OnEvent")(hostEvFrame, "AUCTION_HOUSE_PURCHASE_COMPLETED", 555)
+		end
+		eq(ahInvHits, 0, "Perf: AH purchase events do not broad-invalidate recipe ownership stats")
+		for _, t in ipairs(ahTimers) do if t.fn then t.fn() end end
+		eq(ahRefHits, 0, "Perf: AH purchase events skip unrelated profit_spread refresh")
+		-- Crafting cast deferral checks
+		local origUnitCast = _G.UnitCastingInfo
+		_G.UnitCastingInfo = function() return "Craft Spell" end
+		ahTimers = {}
+		app.scheduleRefresh("bags")
+		check(#ahTimers == 1 and ahTimers[1].delay == 0.50, "Perf: scheduleRefresh('bags') defers while casting")
+		if origTimerAH and _G.C_Timer then _G.C_Timer.After = origTimerAH end
+		_G.UnitCastingInfo = origUnitCast
+		app.invalidateRecipeStats = origInvStatsAH
+		app.refresh = origRefreshAH
 	end
 end
 

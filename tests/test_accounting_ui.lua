@@ -1048,13 +1048,16 @@ do
         local origTab = hostApp.activeTab
         hostApp.activeTab = "an_overview"
         hostApp.panel:Hide()
+        scheduled = 0
         ui.ScheduleRefresh()
         check(scheduled == 0, "Cycle 3 #15: UI.ScheduleRefresh schedules 0 timers when panel is hidden")
         hostApp.panel:Show()
         hostApp.activeTab = "calc_rep"
+        scheduled = 0
         ui.ScheduleRefresh()
         check(scheduled == 0, "Cycle 3 #15: UI.ScheduleRefresh schedules 0 timers on non-analytics tab")
         hostApp.activeTab = "an_overview"
+        scheduled = 0
         ui.ScheduleRefresh()
         check(scheduled == 1, "Cycle 3 #15: UI.ScheduleRefresh schedules timer when analytics panel is visible")
         if not origShown then hostApp.panel:Hide() end

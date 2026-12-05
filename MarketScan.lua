@@ -4251,6 +4251,10 @@ local function scanBagCrates(crates)
 end
 
 function app.cancelOrderBookScan()
+	local hadActiveWork = (bagScan.job ~= nil or #bagScan.queue > 0 or next(app.scanning) ~= nil or (app.lotScanTotal or 0) > 0 or bagScan.timer ~= nil)
+	if not hadActiveWork and bagScan.quickScopes and next(bagScan.quickScopes) ~= nil then
+		hadActiveWork = true
+	end
 	invalidatePendingSearch()
 	if bagScan.timer then bagScan.timer:Cancel(); bagScan.timer = nil end
 	if bagScan.job and bagScan.job.sellers and ns.SellerStats then
@@ -4290,7 +4294,7 @@ function app.cancelOrderBookScan()
 		end
 	end
 	bagScan.notifyCancelledScopes(cancelledScopes)
-	if app.refresh then app.refresh() end
+	if hadActiveWork and app.refresh then app.refresh() end
 	notifyScanProgress()
 end
 

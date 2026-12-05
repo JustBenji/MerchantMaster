@@ -3887,7 +3887,7 @@ function ns.Pricing.TrimMemory(opts)
 	end
 
 	local sellerCompacted = 0
-	if ns.SellerStats and type(ns.SellerStats.CompactAll) == "function" then
+	if aggressive and ns.SellerStats and type(ns.SellerStats.CompactAll) == "function" then
 		local ok, n = pcall(ns.SellerStats.CompactAll)
 		if ok and type(n) == "number" then
 			sellerCompacted = n

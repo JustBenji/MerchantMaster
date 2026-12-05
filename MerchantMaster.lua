@@ -8692,11 +8692,6 @@ do
 	deepAnalysisView:SetPoint("TOPLEFT", 0, 0)
 	deepAnalysisView:SetPoint("BOTTOMRIGHT", 0, 0)
 	deepAnalysisView:Hide()
-	deepAnalysisView:HookScript("OnHide", function()
-		if ns.Pricing and type(ns.Pricing.TrimMemory) == "function" then
-			pcall(ns.Pricing.TrimMemory)
-		end
-	end)
 	app.ui.deepAnalysisView = deepAnalysisView
 
 	local realmMarketContainer = CreateFrame("Frame", nil, mainArea)
@@ -27025,8 +27020,20 @@ local function refreshPanelImpl()
 			repState = repState,
 		})
         if ns.Analytics and ns.Analytics.Tooltips then
-            local ids={}; for _,row in ipairs(rows) do if row.itemID then ids[#ids+1]=row.itemID end end
-            ns.Analytics.Tooltips.PrimeItems(ids)
+            local ids = {}
+            local sigParts = {}
+            for i = 1, math.min(24, #rows) do
+                local id = rows[i] and rows[i].itemID
+                if id then
+                    ids[#ids + 1] = id
+                    sigParts[#sigParts + 1] = tostring(id)
+                end
+            end
+            local primeSig = table.concat(sigParts, ",")
+            if #ids > 0 and app._lastSpreadPrimeSig ~= primeSig then
+                app._lastSpreadPrimeSig = primeSig
+                ns.Analytics.Tooltips.PrimeItems(ids)
+            end
         end
 		app.lastSpreadSummary = summary
 		app.lastSpreadRows = rows
@@ -27799,7 +27806,9 @@ function app.refresh()
 		ns.EndEval()
 		if panelShown then
 			app.layoutWindow(false)
-			if not app._minimized then
+			local rReason = app._lastRefreshReason
+			local skipWarm = (rReason == "bags" or rReason == "ownership" or rReason == "provider_reconcile" or rReason == "ah_buy" or rReason == "ah_closed")
+			if not app._minimized and not skipWarm then
 				local superWarming = app.superListProvider and app.superListProvider.IsWarming and app.superListProvider.IsWarming()
 				local superWarm = app.superListProvider and app.superListProvider.HasWarmData and app.superListProvider.HasWarmData()
 				if app.activeTab ~= "recipes" and app.superListProvider then
@@ -28010,6 +28019,7 @@ function app.scanPlayerCooldowns()
 end
 
 panel:HookScript("OnShow", function()
+	app._trimMemorySeq = (app._trimMemorySeq or 0) + 1
 	if ns.Theme and ns.Theme.FlushPendingRepaint then ns.Theme.FlushPendingRepaint() end
 	if ns.EnsureSnapshotsLoaded then ns.EnsureSnapshotsLoaded() end
 	if ns.IsTSMAvailable and ns.IsTSMAvailable() then
@@ -28095,8 +28105,16 @@ panel:HookScript("OnHide", function()
 	end
 	app.tellHowToUndo = false
 	app._sharedChromeSynced = nil
-	if ns.Pricing and type(ns.Pricing.TrimMemory) == "function" then
-		pcall(ns.Pricing.TrimMemory)
+	app._trimMemorySeq = (app._trimMemorySeq or 0) + 1
+	local trimSeq = app._trimMemorySeq
+	if C_Timer and type(C_Timer.After) == "function" then
+		C_Timer.After(45, function()
+			if app._trimMemorySeq ~= trimSeq or (panel and panel:IsShown()) then return end
+			if InCombatLockdown and InCombatLockdown() then return end
+			if ns.Pricing and type(ns.Pricing.TrimMemory) == "function" then
+				pcall(ns.Pricing.TrimMemory)
+			end
+		end)
 	end
 	if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
 	if not app._ahBuyingMode and ns.Sounds and ns.Sounds.OnMainWindowClose then ns.Sounds.OnMainWindowClose() end
@@ -28695,6 +28713,13 @@ function scheduleRefresh(reason)
 		or (app.activeTab == "all_items" and app.allItemsProvider)
 		or (app.activeTab == "armory" and app.armoryProvider)
 	) then return end
+	if reason == "ah_buy" then
+		local t = app.activeTab
+		if t ~= "analytics" and t ~= "stock_portfolio" and t ~= "bags" and t ~= "dashboard"
+			and t ~= "sniper_gap" and t ~= "sniper_vendor" and t ~= "sniper_de" then
+			return
+		end
+	end
 	if app.activeTab == "armory" and app.armoryProvider then
 		if reason ~= "equipment" and reason ~= "armory_db" and reason ~= "economy"
 			and reason ~= "snapshot" and reason ~= "ah_scan" and reason ~= "prices" then
@@ -28705,6 +28730,7 @@ function scheduleRefresh(reason)
 		or reason == "professor" or reason == "cooldown" or reason == "rep"
 	) then return end
 	if not panel:IsShown() then return end
+	app._pendingRefreshReason = reason
 	local isProfTab = type(app.activeTab) == "string" and app.activeTab:sub(1, 5) == "prof_"
 	if isProfTab and (reason == "bags" or reason == "skills" or reason == "professor") then
 		app._profRefreshSeq = (app._profRefreshSeq or 0) + 1
@@ -28716,16 +28742,38 @@ function scheduleRefresh(reason)
 				C_Timer.After(1.0, function() runWhenIdle((attempts or 0) + 1) end)
 				return
 			end
+			app._lastRefreshReason = reason
 			app.refresh()
+			app._lastRefreshReason = nil
 		end
 		C_Timer.After(delay, function() runWhenIdle(0) end)
 		return
 	end
+	if (reason == "bags" or reason == "ownership" or reason == "provider_reconcile") and isPlayerCasting() then
+		app._craftIdleRefreshSeq = (app._craftIdleRefreshSeq or 0) + 1
+		local seq = app._craftIdleRefreshSeq
+		local function runAfterCast(attempts)
+			if app._craftIdleRefreshSeq ~= seq or not panel:IsShown() then return end
+			if isPlayerCasting() and (attempts or 0) < 15 then
+				C_Timer.After(0.50, function() runAfterCast((attempts or 0) + 1) end)
+				return
+			end
+			app._lastRefreshReason = app._pendingRefreshReason or reason
+			app.refresh()
+			app._lastRefreshReason = nil
+		end
+		C_Timer.After(0.50, function() runAfterCast(0) end)
+		return
+	end
 	if app.refreshScheduled then return end
 	app.refreshScheduled = true
-	C_Timer.After(0.15, function()
+	local delay = (reason == "ah_buy") and 0.40 or 0.15
+	C_Timer.After(delay, function()
 		app.refreshScheduled = false
+		app._lastRefreshReason = app._pendingRefreshReason
+		app._pendingRefreshReason = nil
 		app.refresh()
+		app._lastRefreshReason = nil
 	end)
 end
 app.scheduleRecipeRefresh = scheduleRefresh
@@ -30394,8 +30442,17 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		if app.openedByAH and not MerchantMasterDB.keepOpenAfterAH then
 			panel:Hide()
 		elseif panel:IsShown() then
-			anchorPanel()
-			app.refresh()
+			if app.activeTab == "bags" or not panel.userMoved then
+				anchorPanel()
+			end
+			if app.updateScanChrome then
+				app.updateScanChrome()
+			elseif winChrome.ahRefresh then
+				winChrome.ahRefresh:Update()
+			end
+			if app.activeTab == "bags" then
+				scheduleRefresh("ah_closed")
+			end
 		end
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		if ns.AHSellTab and ns.AHSellTab.SyncSpaceBinding then ns.AHSellTab.SyncSpaceBinding(true) end
@@ -30407,8 +30464,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 	elseif event == "COMMODITY_PURCHASE_SUCCEEDED" then
 		app.bagsDirty = true
 		app.bagCountsDirty = true
-		app.invalidateRecipeStats("ownership")
-		scheduleRefresh()
+		scheduleRefresh("ah_buy")
 	elseif event == "COMMODITY_PRICE_UPDATED" or event == "COMMODITY_PRICE_UNAVAILABLE" then
 		if ns.SniperEngine and ns.SniperEngine.HandleEvent then
 			ns.SniperEngine.HandleEvent(event, arg1, arg2)
@@ -30416,11 +30472,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 	elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
 		app.bagsDirty = true
 		app.bagCountsDirty = true
-		app.invalidateRecipeStats("ownership")
 		if ns.SniperEngine and ns.SniperEngine.HandleEvent then
 			ns.SniperEngine.HandleEvent(event, arg1, arg2)
 		end
-		scheduleRefresh()
+		scheduleRefresh("ah_buy")
 	elseif event == "PLAYER_LEVEL_UP" then
 		if app.armoryProvider and app.armoryProvider.OnWearContextChanged then
 			app.armoryProvider.OnWearContextChanged("level")
