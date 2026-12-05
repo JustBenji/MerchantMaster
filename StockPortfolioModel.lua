@@ -57,6 +57,14 @@ function H.posInt(v)
     return (r >= 1) and r or nil
 end
 
+function H.nonNegInt(v)
+    local n = H.safeNum(v, nil)
+    if not n or n < 0 then return nil end
+    if n == 0 then return 0 end
+    local r = floor(n + 0.5)
+    return (r >= 1) and r or nil
+end
+
 function H.posNum(v)
     local n = H.safeNum(v, nil)
     if not n or n <= 0 then return nil end
@@ -248,7 +256,7 @@ function M.SetTracked(itemID, enabled, econKey, opts)
         existing.addedAt = existing.addedAt or H.nowSec()
         existing.enabled = true
         if type(opts) == "table" and opts.manualGAK ~= nil then
-            existing.manualGAK = H.posInt(opts.manualGAK)
+            existing.manualGAK = H.nonNegInt(opts.manualGAK)
         end
         st.tracked[id] = existing
         return true
@@ -278,8 +286,8 @@ function M.SetManualGAK(itemID, copperOrNil, econKey)
         end
         return nil
     end
-    local clean = H.posInt(copperOrNil)
-    if not clean then
+    local clean = H.nonNegInt(copperOrNil)
+    if clean == nil then
         return nil
     end
     if type(entry) ~= "table" then
@@ -308,7 +316,7 @@ end
 function M.ParseCopperInput(raw)
     if H.isSecret(raw) then return nil end
     if type(raw) == "number" then
-        return H.posInt(raw)
+        return H.nonNegInt(raw)
     end
     local s = H.trim(raw)
     if s == "" then return nil end
@@ -321,6 +329,7 @@ function M.ParseCopperInput(raw)
         if gCount > 1 or sCount > 1 or cCount > 1 then return nil end
         local stripped = low:gsub("[%d%.%s]", "")
         if stripped:gsub("[gsc]", "") ~= "" then return nil end
+        if low:gsub("[%d%.]+%s*[gsc]", ""):match("^%s*$") == nil then return nil end
         local gStr = low:match("([%d%.]+)%s*g")
         local sStr = low:match("([%d%.]+)%s*s")
         local cStr = low:match("([%d%.]+)%s*c")
@@ -332,11 +341,13 @@ function M.ParseCopperInput(raw)
             return nil
         end
         if g < 0 or sv < 0 or c < 0 then return nil end
+        if g == 0 and sv == 0 and c == 0 then return 0 end
         local total = floor(g * 10000 + sv * 100 + c + 0.5)
         return (total >= 1) and total or nil
     end
     if low:match("^[%d%.]+$") then
         local n = H.safeNum(low)
+        if n == 0 then return 0 end
         if n and n > 0 then
             local total = floor(n + 0.5)
             return (total >= 1) and total or nil
@@ -362,8 +373,8 @@ function M.ResolveGAK(itemID, econKey, trackedEntry, itemStatsCache)
     if not id then return nil, "none" end
 
     if type(trackedEntry) == "table" and not H.isSecret(trackedEntry) then
-        local manual = H.posInt(trackedEntry.manualGAK)
-        if manual then
+        local manual = H.nonNegInt(trackedEntry.manualGAK)
+        if manual ~= nil then
             return manual, "manual"
         end
     end
@@ -512,7 +523,10 @@ function M.ComputePositionMetrics(args)
     args = type(args) == "table" and args or {}
     local qty = floor(H.nonnegNum(args.qty) or 0)
     local ahUnit = H.posNum(args.ahUnit)
-    local gak = H.posNum(args.gak)
+    local gak = H.nonnegNum(args.gak)
+    if gak and gak > 0 and floor(gak + 0.5) < 1 then
+        gak = nil
+    end
     local startUnit24h = H.posNum(args.startUnit24h)
     local applyAHCut = (args.applyAHCut ~= false)
     local mult = applyAHCut and M.NET_MULTIPLIER or 1.0
@@ -545,8 +559,8 @@ function M.ComputePositionMetrics(args)
     return {
         qty = qty,
         ahUnit = ahUnit and floor(ahUnit + 0.5) or nil,
-        gak = gak and floor(gak + 0.5) or nil,
-        gakSource = args.gakSource or (gak and "manual" or "none"),
+        gak = (gak ~= nil) and floor(gak + 0.5) or nil,
+        gakSource = args.gakSource or ((gak ~= nil) and "manual" or "none"),
         breakEvenAH = breakEvenAH,
         grossValue = grossValue,
         netValue = netValue,
@@ -863,6 +877,7 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
 
     local pricedRows = {}
     local totalGakCost = 0
+    local hasGakCovered = false
     local totalCurrentVal = 0
     local totalCurrentGross = 0
     local totalGakCoveredCurVal = 0
@@ -882,7 +897,8 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
             }
             totalCurrentVal = totalCurrentVal + (r.netValue or 0)
             totalCurrentGross = totalCurrentGross + (r.grossValue or 0)
-            if r.investedCost ~= nil and r.investedCost > 0 then
+            if r.investedCost ~= nil and r.investedCost >= 0 then
+                hasGakCovered = true
                 totalGakCost = totalGakCost + r.investedCost
                 totalGakCoveredCurVal = totalGakCoveredCurVal + (r.netValue or 0)
             end
@@ -931,7 +947,7 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
             grossSum = grossSum + floor(qCur * unitP + 0.5)
             local nv = floor(qCur * unitP * mult + 0.5)
             netSum = netSum + nv
-            if r.investedCost ~= nil and r.investedCost > 0 then
+            if r.investedCost ~= nil and r.investedCost >= 0 then
                 gakSubSum = gakSubSum + nv
                 local unitGak = (r.gak and r.gak > 0) and r.gak
                     or ((r.qty and r.qty > 0) and (r.investedCost / r.qty) or 0)
@@ -963,12 +979,12 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
     end
     rawTotals[count] = totalCurrentVal
     rawGross[count] = totalCurrentGross
-    if totalGakCost > 0 then
+    if hasGakCovered then
         rawGakSubset[count] = totalGakCoveredCurVal
         rawGakCost[count] = totalGakCost
     end
 
-    local useGakBasis = (tf == "all" and totalGakCost > 0)
+    local useGakBasis = (tf == "all" and hasGakCovered)
     local returnBasisMode = useGakBasis and "gak" or "twr"
     local points = {}
     local minRet, maxRet = nil, nil
@@ -982,9 +998,13 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
         local retPct, profitCopper, stepRetDelta, stepProfitCopper
         if useGakBasis then
             local stepGakCost = rawGakCost[step] or 0
+            local stepGakSub = rawGakSubset[step] or 0
             if stepGakCost > 0 then
-                profitCopper = (rawGakSubset[step] or 0) - stepGakCost
+                profitCopper = stepGakSub - stepGakCost
                 retPct = (profitCopper / stepGakCost) * 100
+            elseif stepGakSub > 0 then
+                profitCopper = stepGakSub
+                retPct = 0
             else
                 profitCopper = 0
                 retPct = 0
@@ -1404,9 +1424,9 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
         curUnit = M.ResolvePriceAndTrend24h(id, econ, tNow)
     end
 
-    local gak = rowObj and H.posInt(rowObj.gak) or nil
-    local gakSource = (rowObj and rowObj.gakSource) or (gak and "manual" or "none")
-    if not gak then
+    local gak = rowObj and H.nonNegInt(rowObj.gak) or nil
+    local gakSource = (rowObj and rowObj.gakSource) or ((gak ~= nil) and "manual" or "none")
+    if gak == nil then
         local st = M.GetStore(econ)
         local tEntry = st.tracked[id] or st.tracked[tostring(id)]
         gak, gakSource = M.ResolveGAK(id, econ, tEntry, M.GetItemStatsCache(econ))
@@ -1480,20 +1500,21 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
         local vsBE = (breakEvenAH and breakEvenAH > 0 and p > 0) and (p - breakEvenAH) or nil
         local vsBEPct = (vsBE ~= nil and breakEvenAH > 0) and (vsBE / breakEvenAH * 100) or nil
         local netP = (p > 0) and floor(p * focusMult + 0.5) or 0
-        local vsG = (gak and gak > 0 and netP > 0) and (netP - gak) or nil
-        local vsGPct = (vsG ~= nil and gak > 0) and (vsG / gak * 100) or nil
+        local vsG = (gak ~= nil and netP > 0) and (netP - gak) or nil
+        local vsGPct = (vsG ~= nil and gak ~= nil and gak > 0) and (vsG / gak * 100) or nil
         minPrice = min(minPrice or p, p)
         maxPrice = max(maxPrice or p, p)
         points[step] = {
             index = step,
             ts = ts,
             label = lbl,
+            rangeLabel = lbl,
             price = p,
             value = p,
             aboveBE = (breakEvenAH and breakEvenAH > 0) and (p >= breakEvenAH) or nil,
             vsBreakEven = vsBE,
             vsBreakEvenPct = vsBEPct,
-            aboveGak = (gak and gak > 0) and (netP >= gak) or nil,
+            aboveGak = (gak ~= nil and netP > 0) and (netP >= gak) or nil,
             vsGak = vsG,
             vsGakPct = vsGPct,
         }
@@ -1506,9 +1527,9 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
     local vsBreakEven = (breakEvenAH and breakEvenAH > 0 and endPrice > 0) and (endPrice - breakEvenAH) or nil
     local vsBreakEvenPct = (vsBreakEven ~= nil and breakEvenAH > 0) and (vsBreakEven / breakEvenAH * 100) or nil
     local netCurrentPrice = (endPrice > 0) and floor(endPrice * focusMult + 0.5) or 0
-    local vsGak = (gak and gak > 0 and endPrice > 0) and (netCurrentPrice - gak) or nil
-    local vsGakPct = (vsGak ~= nil and gak > 0) and (vsGak / gak * 100) or nil
-    local refThreshold = (gak and gak > 0) and gak or startPrice
+    local vsGak = (gak ~= nil and endPrice > 0) and (netCurrentPrice - gak) or nil
+    local vsGakPct = (vsGak ~= nil and gak ~= nil and gak > 0) and (vsGak / gak * 100) or nil
+    local refThreshold = (gak ~= nil and gak > 0) and gak or startPrice
 
     return {
         itemID = id,
@@ -1705,6 +1726,7 @@ function M.BuildSnapshot(opts)
     local openRows = {}
     local totalValue, totalGrossValue = 0, 0
     local totalInvestedCost, pricedWithGAKValue = 0, 0
+    local hasPricedWithGAK = false
     local dayDeltaSum, dayBaseSum = 0, 0
     local hasDayDelta = false
     local openCount, closedCount, missingGAKCount = 0, 0, 0
@@ -1747,7 +1769,7 @@ function M.BuildSnapshot(opts)
             startUnit24h = startUnit24h,
             gak = metrics.gak,
             gakSource = metrics.gakSource,
-            manualGAK = H.posInt(tEntry.manualGAK),
+            manualGAK = H.nonNegInt(tEntry.manualGAK),
             breakEvenAH = metrics.breakEvenAH,
             grossValue = metrics.grossValue,
             netValue = metrics.netValue,
@@ -1771,6 +1793,7 @@ function M.BuildSnapshot(opts)
             totalValue = totalValue + (row.netValue or 0)
             totalGrossValue = totalGrossValue + (row.grossValue or 0)
             if row.investedCost ~= nil and (row.ahUnit or 0) > 0 then
+                hasPricedWithGAK = true
                 totalInvestedCost = totalInvestedCost + row.investedCost
                 pricedWithGAKValue = pricedWithGAKValue + (row.netValue or 0)
             elseif row.gak == nil then
@@ -1786,7 +1809,7 @@ function M.BuildSnapshot(opts)
         end
     end
 
-    local totalPL = (totalInvestedCost > 0) and (pricedWithGAKValue - totalInvestedCost) or nil
+    local totalPL = hasPricedWithGAK and (pricedWithGAKValue - totalInvestedCost) or nil
     local totalPLPct = (totalPL ~= nil and totalInvestedCost > 0) and (totalPL / totalInvestedCost * 100) or nil
     local dayDeltaPct = (hasDayDelta and dayBaseSum > 0) and (dayDeltaSum / dayBaseSum * 100) or nil
 
@@ -1849,7 +1872,7 @@ function M.FilterAndSortRows(rows, opts)
         if col == "name" then return string.lower(tostring(r.name or "")) end
         if col == "qty" then return r.qty or 0 end
         if col == "priceQty" then return r.ahUnit or -1 end
-        if col == "gak" then return r.gak or -1 end
+        if col == "gak" then return r.gak end
         if col == "profit" then return (period == "all") and r.totalPL or r.dayDelta end
         if col == "dayDelta" then return r.dayDelta end
         if col == "totalPL" then return r.totalPL end

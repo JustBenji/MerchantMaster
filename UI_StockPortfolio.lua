@@ -2306,8 +2306,11 @@ function Builders.holdingsSection(view)
             end
             local r = parentRow and parentRow._row
             if not r then return end
+            local gakTxt = (r.gak ~= nil)
+                and ((r.gak == 0) and "0g (Farmed / Looted)" or H.fmtMoney(r.gak))
+                or "Unset"
             H.openItemTooltip(self, nil, "Avg Cost (Average Buy Price)", {
-                "Avg Cost: " .. H.fmtMoney(r.gak),
+                "Avg Cost: " .. gakTxt,
                 "Source: " .. tostring(r.gakSource or "none"),
                 (r.applyAHCut ~= false)
                     and "5% AH sell fee applies when selling (not added to Avg Cost)."
@@ -2363,9 +2366,16 @@ function Builders.holdingsSection(view)
             if r.dayDelta ~= nil then
                 lines[#lines + 1] = format("24H Profit: %s (%s)", H.fmtMoney(r.dayDelta, true), H.fmtPct(r.dayDeltaPct, true))
             end
-            if r.gak then
-                lines[#lines + 1] = format("Avg Cost (%s): %s", tostring(r.gakSource), H.fmtMoney(r.gak))
-                lines[#lines + 1] = format("All-Time Profit: %s (%s)", H.fmtMoney(r.totalPL, true), H.fmtPct(r.totalPLPct, true))
+            if r.gak ~= nil then
+                if r.gak == 0 then
+                    lines[#lines + 1] = format("Avg Cost (%s): 0g (Farmed / Looted)", tostring(r.gakSource))
+                    if r.totalPL ~= nil then
+                        lines[#lines + 1] = format("All-Time Profit: %s (Farmed)", H.fmtMoney(r.totalPL, true))
+                    end
+                else
+                    lines[#lines + 1] = format("Avg Cost (%s): %s", tostring(r.gakSource), H.fmtMoney(r.gak))
+                    lines[#lines + 1] = format("All-Time Profit: %s (%s)", H.fmtMoney(r.totalPL, true), H.fmtPct(r.totalPLPct, true))
+                end
             else
                 lines[#lines + 1] = "Avg Cost: Not set (click Avg Cost pill or Shift-click row to set buy cost)"
             end
@@ -2651,7 +2661,7 @@ end
 function Builders.gakModal(view)
     local parent = view:GetParent() or view
     local modal = _G.CreateFrame("Frame", "MerchantMasterStockGakModal", parent)
-    modal:SetSize(360, 178)
+    modal:SetSize(412, 178)
     modal:SetPoint("CENTER", parent, "CENTER", 0, 20)
     modal:SetFrameStrata("FULLSCREEN_DIALOG")
     modal:SetFrameLevel(90)
@@ -2694,7 +2704,7 @@ function Builders.gakModal(view)
     local helpFs = H.makeFS(modal, 10, "regular", "LEFT")
     helpFs:SetPoint("TOPLEFT", modal, "TOPLEFT", 16, -54)
     helpFs:SetPoint("TOPRIGHT", modal, "TOPRIGHT", -16, -54)
-    helpFs:SetText("Enter buy cost per unit (e.g. 12g 50s, 4.5g, or 50000):")
+    helpFs:SetText("Enter buy cost per unit (e.g. 12g 50s, 4.5g, 0g, or 50000):")
     modal.helpFs = helpFs
 
     local input = _G.CreateFrame("EditBox", "MerchantMasterStockGakInput", modal, "InputBoxTemplate")
@@ -2719,20 +2729,24 @@ function Builders.gakModal(view)
         local copper = (ok and not H.isSecret(raw)) and M.ParseCopperInput(raw) or nil
         local st = M.GetStore(view._econ)
         local cut = (st.applyAHCut ~= false)
-        if copper then
-            local msg = format("Avg Cost: %s", H.fmtMoneyPlain(copper))
+        if copper ~= nil then
+            local msg = (copper == 0) and "Avg Cost: 0g (Farmed)" or format("Avg Cost: %s", H.fmtMoneyPlain(copper))
             local row = modal._row
             local ahUnit = row and row.ahUnit
             if ahUnit and ahUnit > 0 then
                 local mult = cut and M.NET_MULTIPLIER or 1.0
                 local netUnit = floor(ahUnit * mult + 0.5)
                 local diff = netUnit - copper
-                local pct = (copper > 0) and (diff / copper * 100) or 0
-                msg = msg .. format("  |  Net P/L/ea: %s (%s)", H.fmtMoneyShort(diff, true), H.fmtPct(pct, true, 1))
+                if copper > 0 then
+                    local pct = (diff / copper) * 100
+                    msg = msg .. format("  |  Net P/L/ea: %s (%s)", H.fmtMoneyShort(diff, true), H.fmtPct(pct, true, 1))
+                else
+                    msg = msg .. format("  |  Net/ea: %s (100%%)", H.fmtMoneyShort(diff, true))
+                end
             end
             previewFs:SetText(msg)
         else
-            previewFs:SetText("Enter a valid gold/silver/copper amount or click Use Auto.")
+            previewFs:SetText("Enter a valid amount (or 0g for farmed), or click Use Auto.")
         end
     end
 
@@ -2740,37 +2754,46 @@ function Builders.gakModal(view)
         if not modal._suppress then syncPreview() end
     end)
 
-    local saveBtn = H.makeBtn(modal, "Save Cost", 96, 26, "primary", function()
+    local saveBtn = H.makeBtn(modal, "Save Cost", 88, 26, "primary", function()
         local M = ns.StockPortfolioModel
         if not (M and modal._itemID) then return end
         local ok, raw = pcall(input.GetText, input)
         local copper = (ok and not H.isSecret(raw)) and M.ParseCopperInput(raw) or nil
-        if copper then
+        if copper ~= nil then
             M.SetManualGAK(modal._itemID, copper, view._econ)
             modal:Hide()
             SP.Refresh(view._ctx)
         else
-            previewFs:SetText("Invalid price format. Try 12g 50s or 15000.")
+            previewFs:SetText("Invalid price format. Try 12g 50s, 0g, or 15000.")
         end
     end, { fontSize = 11 })
     saveBtn:SetPoint("BOTTOMLEFT", modal, "BOTTOMLEFT", 16, 12)
     input:SetScript("OnEnterPressed", function() saveBtn:Click("LeftButton") end)
     input:SetScript("OnEscapePressed", function() modal:Hide() end)
 
-    local autoBtn = H.makeBtn(modal, "Use Auto", 86, 26, "secondary", function()
+    local zeroBtn = H.makeBtn(modal, "Farmed (0g)", 94, 26, "secondary", function()
+        local M = ns.StockPortfolioModel
+        if not (M and modal._itemID) then return end
+        M.SetManualGAK(modal._itemID, 0, view._econ)
+        modal:Hide()
+        SP.Refresh(view._ctx)
+    end, { fontSize = 11 })
+    zeroBtn:SetPoint("LEFT", saveBtn, "RIGHT", 6, 0)
+
+    local autoBtn = H.makeBtn(modal, "Use Auto", 78, 26, "secondary", function()
         local M = ns.StockPortfolioModel
         if not (M and modal._itemID) then return end
         M.SetManualGAK(modal._itemID, nil, view._econ)
         modal:Hide()
         SP.Refresh(view._ctx)
     end, { fontSize = 11 })
-    autoBtn:SetPoint("LEFT", saveBtn, "RIGHT", 8, 0)
+    autoBtn:SetPoint("LEFT", zeroBtn, "RIGHT", 6, 0)
 
-    local cancelBtn = H.makeBtn(modal, "Cancel", 80, 26, "secondary", function() modal:Hide() end, { fontSize = 11 })
+    local cancelBtn = H.makeBtn(modal, "Cancel", 72, 26, "secondary", function() modal:Hide() end, { fontSize = 11 })
     cancelBtn:SetPoint("BOTTOMRIGHT", modal, "BOTTOMRIGHT", -16, 12)
 
     modal._syncPreview = syncPreview
-    modal.saveBtn, modal.autoBtn, modal.cancelBtn = saveBtn, autoBtn, cancelBtn
+    modal.saveBtn, modal.zeroBtn, modal.autoBtn, modal.cancelBtn = saveBtn, zeroBtn, autoBtn, cancelBtn
     modal:Hide()
     view.gakModal = modal
     return modal
@@ -2825,6 +2848,7 @@ function Render.openRowMenu(view, anchorBtn, row)
     local opts = {
         { key = "focus",   label = "Focus Stock Curve & Avg Cost" },
         { key = "gak",     label = "Edit Avg Cost (Buy Price)" },
+        { key = "gak0",    label = "Set Avg Cost to 0 (Farmed)" },
         { key = "ql",      label = "Open Quick Look" },
         { key = "da",      label = "Open Deep Analysis" },
         { key = "untrack", label = "Remove from Stock Portfolio" },
@@ -2834,6 +2858,9 @@ function Render.openRowMenu(view, anchorBtn, row)
             Render.selectRow(view, row.itemID)
         elseif choice == "gak" then
             view._openGakModal(row)
+        elseif choice == "gak0" then
+            M.SetManualGAK(row.itemID, 0, view._econ)
+            SP.Refresh(view._ctx)
         elseif choice == "ql" and view._ctx and type(view._ctx.openQuickLook) == "function" then
             view._ctx.openQuickLook("item", anchorBtn.data or { itemID = row.itemID, outputItemID = row.itemID, name = row.name, icon = row.icon, unitAH = row.ahUnit }, { owner = anchorBtn })
         elseif choice == "da" and ns.app and type(ns.app.openDeepAnalysis) == "function" then
@@ -3038,10 +3065,14 @@ function Render.showFocusHover(view, pt, px, py, col)
     local lines = {
         "AH Unit Price: " .. H.fmtMoney(pt.price),
     }
-    if series and series.gak then
-        lines[#lines + 1] = "Avg Cost: " .. H.fmtMoney(series.gak)
+    if series and series.gak ~= nil then
+        lines[#lines + 1] = "Avg Cost: " .. ((series.gak == 0) and "0g (Farmed)" or H.fmtMoney(series.gak))
         if pt.vsGak ~= nil then
-            lines[#lines + 1] = "Net vs Cost: " .. H.fmtMoney(pt.vsGak, true) .. " (" .. H.fmtPct(pt.vsGakPct, true) .. ")"
+            if pt.vsGakPct ~= nil then
+                lines[#lines + 1] = "Net vs Cost: " .. H.fmtMoney(pt.vsGak, true) .. " (" .. H.fmtPct(pt.vsGakPct, true) .. ")"
+            else
+                lines[#lines + 1] = "Net vs Cost: " .. H.fmtMoney(pt.vsGak, true) .. " (Farmed)"
+            end
         end
     end
     H.openItemTooltip(fPlot, series and series.itemID, tostring(pt.label or ""), lines)
@@ -3087,6 +3118,8 @@ function Render.paintHero(view)
                 local badgeText = H.fmtMoneyShort(sum.totalPL, true)
                 if sum.totalPLPct ~= nil then
                     badgeText = badgeText .. " (" .. H.fmtPct(sum.totalPLPct, true, 1) .. ")"
+                elseif (sum.totalInvestedCost or 0) == 0 then
+                    badgeText = badgeText .. " (Farmed)"
                 end
                 local variant = (sum.totalPL > 0 and "positive") or (sum.totalPL < 0 and "danger") or "neutral"
                 hero.dayBadge:SetVariant(variant, badgeText)
@@ -3125,8 +3158,10 @@ function Render.paintHero(view)
     end
 
     if period == "all" then
-        if (sum.totalInvestedCost or 0) > 0 then
+        if sum.totalPL ~= nil and (sum.totalInvestedCost or 0) > 0 then
             hero.subLineFs:SetText("All-time profit  |  Cost: " .. H.fmtMoneyShort(sum.totalInvestedCost))
+        elseif sum.totalPL ~= nil and (sum.totalInvestedCost or 0) == 0 then
+            hero.subLineFs:SetText("All-time profit  |  Cost: 0g (Farmed)")
         else
             hero.subLineFs:SetText("All-time profit")
         end
@@ -3743,8 +3778,13 @@ function Render.paintInsightFocus(view, row)
 
     bp.liveValFs:SetText(H.fmtMoneyShort(series.currentPrice))
     H.setTextColor(bp.liveValFs, gold)
-    bp.gakValFs:SetText(series.gak and H.fmtMoneyShort(series.gak) or "Unset")
-    H.setTextColor(bp.gakValFs, series.gak and (pal.text or gold) or (pal.accentOrange or gold))
+    if series.gak ~= nil then
+        bp.gakValFs:SetText((series.gak == 0) and "0g (Farmed)" or H.fmtMoneyShort(series.gak))
+        H.setTextColor(bp.gakValFs, (series.gak == 0) and gainCol or (pal.text or gold))
+    else
+        bp.gakValFs:SetText("Unset")
+        H.setTextColor(bp.gakValFs, pal.accentOrange or gold)
+    end
 
     local gt = bp.gaugeTrack
     local compactBe = ((view._insightH or C.INSIGHT_H) < 130)
@@ -3781,6 +3821,24 @@ function Render.paintInsightFocus(view, row)
             gt.dot:Show()
             bp.gaugeDeltaFs:SetText(H.fmtPct(series.vsGakPct, true, 1) .. " vs Cost")
             H.setTextColor(bp.gaugeDeltaFs, col)
+        elseif series.gak == 0 and series.vsGak ~= nil then
+            local fw = max(2, floor(0.5 * trackW + 0.5))
+            gt.fill:ClearAllPoints()
+            gt.fill:SetPoint("LEFT", gt, "CENTER", 0, 0)
+            gt.fill:SetSize(fw, 6)
+            gt.fill:SetColorTexture(gainCol[1], gainCol[2], gainCol[3], 0.85)
+            gt.fill:Show()
+            gt.dot:ClearAllPoints()
+            gt.dot:SetPoint("CENTER", gt, "LEFT", H.clamp(trackW - 4, 4, trackW - 4), 0)
+            gt.dot:SetVertexColor(gainCol[1], gainCol[2], gainCol[3], 1)
+            gt.dot:Show()
+            bp.gaugeDeltaFs:SetText("Farmed (100%)")
+            H.setTextColor(bp.gaugeDeltaFs, gainCol)
+        elseif series.gak == 0 then
+            gt.fill:Hide()
+            gt.dot:Hide()
+            bp.gaugeDeltaFs:SetText("No AH Price")
+            H.setTextColor(bp.gaugeDeltaFs, pal.textMuted)
         else
             gt.fill:Hide()
             gt.dot:Hide()
@@ -4060,10 +4118,15 @@ function Render.paintRowsOnly(view)
             rf.subFs:SetText(format("%s x %d%s", H.fmtMoneyShort(row.ahUnit), row.qty or 0, ahTag))
             H.setTextColor(rf.subFs, pal.textMuted)
 
-            if row.gak then
+            if row.gak ~= nil then
                 local srcTag = (row.gakSource == "manual") and "[M] " or ""
-                rf.gakBot:SetText(format("%sAvg Cost: %s", srcTag, H.fmtMoneyShort(row.gak)))
-                H.setTextColor(rf.gakBot, pal.textSecondary or pal.text)
+                if row.gak == 0 then
+                    rf.gakBot:SetText(format("%sAvg Cost: 0g (Farmed)", srcTag))
+                    H.setTextColor(rf.gakBot, gainCol)
+                else
+                    rf.gakBot:SetText(format("%sAvg Cost: %s", srcTag, H.fmtMoneyShort(row.gak)))
+                    H.setTextColor(rf.gakBot, pal.textSecondary or pal.text)
+                end
             else
                 rf.gakBot:SetText("Set Avg Cost")
                 H.setTextColor(rf.gakBot, warnCol)
@@ -4097,7 +4160,13 @@ function Render.paintRowsOnly(view)
             else
                 if row.totalPL ~= nil then
                     local pc = (row.totalPL > 0 and gainCol) or (row.totalPL < 0 and lossCol) or pal.textMuted
-                    rf.plTop:SetText(format("%s (%s)", H.fmtMoneyShort(row.totalPL, true), H.fmtPct(row.totalPLPct, true, 1)))
+                    if row.totalPLPct ~= nil then
+                        rf.plTop:SetText(format("%s (%s)", H.fmtMoneyShort(row.totalPL, true), H.fmtPct(row.totalPLPct, true, 1)))
+                    elseif row.gak == 0 then
+                        rf.plTop:SetText(format("%s (Farmed)", H.fmtMoneyShort(row.totalPL, true)))
+                    else
+                        rf.plTop:SetText(H.fmtMoneyShort(row.totalPL, true))
+                    end
                     H.setTextColor(rf.plTop, pc)
                 elseif not row.isOpen and row.realizedProfit ~= nil then
                     local pc = (row.realizedProfit > 0 and gainCol) or (row.realizedProfit < 0 and lossCol) or pal.textMuted
@@ -4455,8 +4524,8 @@ function SP.Create(parent, ctx)
         modal.itemFs:SetText(tostring(row.name or ("Item #" .. tostring(row.itemID))))
         H.setTextColor(modal.itemFs, H.qualityRGB(modal._quality, pal))
         modal._suppress = true
-        local curGak = row.manualGAK or row.gak
-        modal.input:SetText((curGak and curGak > 0) and H.fmtMoneyPlain(curGak) or "")
+        local curGak = (row.manualGAK ~= nil) and row.manualGAK or row.gak
+        modal.input:SetText((curGak ~= nil) and ((curGak == 0) and "0g" or H.fmtMoneyPlain(curGak)) or "")
         modal._suppress = false
         local sig = H.themeSig()
         if modal._lastThemeSig ~= sig then

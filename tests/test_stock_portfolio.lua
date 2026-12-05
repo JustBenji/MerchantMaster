@@ -2083,6 +2083,124 @@ do
         check(ccCalls == 0,
             "W2.4: Repeated paintChart redraws & Return/Value switches allocate 0 CreateColor objects (got " .. tostring(ccCalls) .. ")")
     end
+
+    -- Farmed / Looted (0g) Zero Avg Cost + Modal "Farmed (0g)" button regressions
+    do
+        -- ParseCopperInput accepts 0g/0s/0c/0 while rejecting negative/sub-1c/invalid
+        check(M.ParseCopperInput("0g") == 0 and M.ParseCopperInput("0s") == 0 and M.ParseCopperInput("0c") == 0
+            and M.ParseCopperInput("0g 0s 0c") == 0 and M.ParseCopperInput("0") == 0 and M.ParseCopperInput(0) == 0,
+            "Farmed-0g: ParseCopperInput accepts 0g/0s/0c/0 cleanly")
+        check(M.ParseCopperInput("0.4") == nil and M.ParseCopperInput("-0g") == nil and M.ParseCopperInput("0.0001c") == nil
+            and M.ParseCopperInput("0g 5") == nil and M.ParseCopperInput("5 0g") == nil and M.ParseCopperInput("0g .") == nil,
+            "Farmed-0g: ParseCopperInput rejects negative, non-zero sub-1c, and dangling unitless digits")
+
+        -- ComputePositionMetrics treats gak == 0 as valid manual/farmed cost (0 invested, 100% profit = netValue, totalPLPct = nil)
+        local fPm = M.ComputePositionMetrics({ qty = 4, ahUnit = 10000, gak = 0, gakSource = "manual", applyAHCut = true })
+        check(fPm.gak == 0 and fPm.gakSource == "manual" and fPm.investedCost == 0 and fPm.totalPL == 38000 and fPm.totalPLPct == nil,
+            "Farmed-0g: ComputePositionMetrics sets investedCost=0 and totalPL=netValue for 0g cost")
+
+        -- FilterAndSortRows sorts 0g before >0g ascending and keeps nil Unset rows strictly last
+        local sRows = {
+            { itemID = 1, name = "A", gak = nil, netValue = 100 },
+            { itemID = 2, name = "B", gak = 5000, netValue = 100 },
+            { itemID = 3, name = "C", gak = 0, netValue = 100 },
+        }
+        local ascGak = M.FilterAndSortRows(sRows, { statusFilter = "all", sortCol = "gak", sortAsc = true })
+        check(ascGak[1].itemID == 3 and ascGak[2].itemID == 2 and ascGak[3].itemID == 1,
+            "Farmed-0g: Ascending Avg Cost sort places 0g first, >0g next, and nil Unset last")
+
+        -- Reset tracked[4289] to open modal -> click "Farmed (0g)" button directly
+        local saltRow = nil
+        for _, r in ipairs(view._snapshot.rows) do if r.itemID == 4289 then saltRow = r; break end end
+        check(saltRow ~= nil and view.gakModal.zeroBtn ~= nil, "Farmed-0g: Salt row and modal.zeroBtn exist")
+        view._openGakModal(saltRow)
+        check(view.gakModal:IsShown(), "Farmed-0g: Edit Avg Cost modal opens cleanly")
+        view.gakModal.zeroBtn:Click("LeftButton")
+        check(not view.gakModal:IsShown(), "Farmed-0g: Clicking 'Farmed (0g)' closes modal")
+        check(M.GetStore("Normal-Horde").tracked[4289].manualGAK == 0, "Farmed-0g: 'Farmed (0g)' persists manualGAK = 0")
+
+        local saltFarmed = nil
+        for _, r in ipairs(view._snapshot.rows) do if r.itemID == 4289 then saltFarmed = r; break end end
+        check(saltFarmed and saltFarmed.gak == 0 and saltFarmed.manualGAK == 0 and saltFarmed.gakSource == "manual"
+            and saltFarmed.investedCost == 0 and saltFarmed.totalPL == saltFarmed.netValue and saltFarmed.totalPLPct == nil,
+            "Farmed-0g: Snapshot resolves gak=0, investedCost=0, totalPL=netValue")
+
+        -- Reopening Edit Avg Cost modal pre-fills '0g' and typing '0g' + Save Cost works too
+        view._openGakModal(saltFarmed)
+        check(view.gakModal.input:GetText() == "0g",
+            "Farmed-0g: Reopening modal pre-fills '0g' (got " .. tostring(view.gakModal.input:GetText()) .. ")")
+        check((view.gakModal.previewFs:GetText() or ""):find("0g (Farmed)", 1, true) ~= nil,
+            "Farmed-0g: Preview displays '0g (Farmed)'")
+        view.gakModal.input:SetText("0g")
+        view.gakModal.saveBtn:Click("LeftButton")
+        check(not view.gakModal:IsShown() and M.GetStore("Normal-Horde").tracked[4289].manualGAK == 0,
+            "Farmed-0g: Typing '0g' and clicking Save Cost succeeds without error")
+
+        -- Selecting item and viewing All-Time Profit displays '0g (Farmed)' in holdings, insight card, & hero badge
+        M.GetStore("Normal-Horde").overviewPeriod = "all"
+        SP._Render.selectRow(view, 4289)
+        SP._Render.paintHoldings(view)
+        local foundFarmedRow = false
+        for _, rf in ipairs(view.holdingsCard.rows or {}) do
+            if rf:IsShown() and rf._row and rf._row.itemID == 4289 then
+                local gTxt = rf.gakBot:GetText() or ""
+                local pTxt = rf.plTop:GetText() or ""
+                check(gTxt:find("0g (Farmed)", 1, true) ~= nil, "Farmed-0g: Row displays '[M] Avg Cost: 0g (Farmed)' (got " .. gTxt .. ")")
+                check(pTxt:find("(Farmed)", 1, true) ~= nil, "Farmed-0g: All-Time P/L displays '(Farmed)' instead of '--%%' (got " .. pTxt .. ")")
+                -- Hovering gakBtn directly shows '0g (Farmed / Looted)'
+                local tipLines = nil
+                local origAddLine = _G.GameTooltip and _G.GameTooltip.AddLine
+                local captured = {}
+                if _G.GameTooltip then
+                    _G.GameTooltip.AddLine = function(self, txt, ...)
+                        captured[#captured + 1] = tostring(txt or "")
+                        if origAddLine then return origAddLine(self, txt, ...) end
+                    end
+                end
+                if rf.gakBtn and rf.gakBtn:GetScript("OnEnter") then
+                    rf.gakBtn:GetScript("OnEnter")(rf.gakBtn)
+                end
+                if _G.GameTooltip and origAddLine then _G.GameTooltip.AddLine = origAddLine end
+                local joinedTip = table.concat(captured, "\n")
+                check(joinedTip:find("0g (Farmed / Looted)", 1, true) ~= nil,
+                    "Farmed-0g: gakBtn hover tooltip shows '0g (Farmed / Looted)'")
+                foundFarmedRow = true
+                break
+            end
+        end
+        check(foundFarmedRow, "Farmed-0g: Found Salt row in painted holdings")
+        check((view.insightCard.bePanel.gakValFs:GetText() or "") == "0g (Farmed)",
+            "Farmed-0g: Insight panel displays '0g (Farmed)' (got " .. tostring(view.insightCard.bePanel.gakValFs:GetText()) .. ")")
+        check((view.insightCard.bePanel.gaugeDeltaFs:GetText() or "") == "Farmed (100%)",
+            "Farmed-0g: Gauge displays 'Farmed (100%)'")
+
+        -- Unpriced 0g item gauge shows 'No AH Price' instead of 'Set Cost'
+        local noPriceFocus = M.BuildItemFocusSeries({ itemID = 999999, name = "Unpriced Ore", gak = 0, gakSource = "manual", ahUnit = nil }, "Normal-Horde", "7d", true)
+        check(noPriceFocus.gak == 0 and noPriceFocus.vsGak == nil, "Farmed-0g: Unpriced focus series retains gak=0 with vsGak=nil")
+
+        -- All-farmed 0g snapshot + ALL chart uses gak basis without div-by-0 and matches totalPL
+        local prevBasisFn = Store and Store.Basis
+        if Store then Store.Basis = function() return 0, 0 end end
+        local allFarmedSnap = M.BuildSnapshot({ econKey = "Normal-Horde", timeframe = "all" })
+        local prev13444 = M.GetStore("Normal-Horde").tracked[13444].manualGAK
+        M.SetManualGAK(13444, 0, "Normal-Horde")
+        M.SetManualGAK(7077, 0, "Normal-Horde")
+        local pureFarmedSnap = M.BuildSnapshot({ econKey = "Normal-Horde", timeframe = "all", itemStatsCache = {} })
+        check(pureFarmedSnap.summary.totalInvestedCost == 0
+            and pureFarmedSnap.summary.totalPL == pureFarmedSnap.summary.totalValue
+            and pureFarmedSnap.summary.totalPLPct == nil
+            and pureFarmedSnap.chart.returnBasisMode == "gak"
+            and pureFarmedSnap.chart.headlineProfitCopper == pureFarmedSnap.summary.totalPL,
+            "Farmed-0g: All-farmed ALL chart aligns headlineProfitCopper == summary.totalPL with 0 div-by-0")
+        M.SetManualGAK(13444, prev13444, "Normal-Horde")
+        M.SetManualGAK(7077, nil, "Normal-Horde")
+        if Store and prevBasisFn then Store.Basis = prevBasisFn end
+
+        -- Cleanup back to auto
+        M.SetManualGAK(4289, nil, "Normal-Horde")
+        M.GetStore("Normal-Horde").overviewPeriod = "24h"
+        SP.Refresh(view._ctx)
+    end
 end
 
 -- Restore globals cleanly
