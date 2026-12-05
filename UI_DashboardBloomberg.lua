@@ -32,15 +32,22 @@ local C = {
     RAIL_OUT_DUR_SEC = 0.18,
     RAIL_IN_DUR_SEC = 0.22,
     MAX_STAGE_PTS = 40,
-    MAX_REF_DOTS = 24,
+    MAX_STAGE_CURVE_SEGS = 160,
+    MAX_STAGE_AREA_STRIPS = 160,
+    MAX_REF_DOTS = 36,
     MAX_X_LABELS = 7,
     MAX_NEWS_ROWS = 10,
     MAX_SPOT_SEGS = 24,
-    MAX_SPOT_BASE = 16,
+    MAX_SPOT_CURVE_SEGS = 100,
+    MAX_SPOT_AREA_STRIPS = 100,
+    MAX_SPOT_BASE = 24,
     MAX_ACT_ROWS = 5,
-    MAX_RAIL_TILES = 8,
+    MAX_RAIL_TILES = 10,
     MAX_RAIL_SEGS = 16,
+    MAX_RAIL_CURVE_SEGS = 64,
     MAX_RAIL_BASE = 12,
+    MAX_RAIL_VDIV = 6,
+    RAIL_FOOTER_H = 48,
     RANGE_DAYS = { ["24h"] = 1, ["7d"] = 7, ["14d"] = 14, ["30d"] = 30 },
     SLIDE_BADGES = {
         vol_price    = "PRICE & VOL",
@@ -55,6 +62,147 @@ local C = {
         movers = "WATCH",
     },
     APPLE_ROOT = "Interface\\AddOns\\" .. tostring(addonName or "MerchantMaster") .. "\\Assets\\apple\\",
+    BLOOMBERG_ROOT = "Interface\\AddOns\\" .. tostring(addonName or "MerchantMaster") .. "\\Assets\\bloomberg\\",
+}
+
+local STUDIO_PAL = {
+    scratchBot = { 0, 0, 0, 1 },
+    scratchTop = { 0, 0, 0, 1 },
+    scratchFb  = { 0, 0, 0, 1 },
+
+    defAmber       = { 1.000, 0.600, 0.180, 1.00 },
+    defGreen       = { 0.190, 0.820, 0.350, 1.00 },
+    defRed         = { 1.000, 0.320, 0.300, 1.00 },
+    defFrameBorder = { 0.720, 0.560, 0.220, 1.00 },
+    defCardAlt     = { 0.060, 0.080, 0.100, 1.00 },
+    defSep         = { 1.000, 1.000, 1.000, 0.14 },
+
+    lightAmberText   = { 0.560, 0.220, 0.000, 1.00 }, -- #8F3800
+    lightGreenText   = { 0.000, 0.408, 0.141, 1.00 }, -- #006824
+    lightBlueText    = { 0.000, 0.384, 0.800, 1.00 }, -- #0062CC (matches UI_Theme pal.textBlue)
+    darkRedText      = { 1.000, 0.451, 0.467, 1.00 }, -- #FF7377 (WCAG AA >= 4.9:1 on 0.18a red badge over dark card)
+    lightAmberDot    = { 0.560, 0.220, 0.000, 0.96 },
+    darkAmberDot     = { 0.960, 0.620, 0.200, 0.96 },
+    darkAmberCallout = { 0.960, 0.639, 0.259, 1.00 },
+    darkHeadInk      = { 1.000, 1.000, 1.000, 0.98 },
+    darkWhiteInk     = { 1.000, 1.000, 1.000, 1.00 },
+    lightHeadInk     = { 0.080, 0.110, 0.160, 1.00 },
+    darkBulletInk    = { 0.900, 0.920, 0.960, 0.96 },
+
+    footerLightBot   = { 0.895, 0.920, 0.958, 0.88 },
+    footerLightTop   = { 0.945, 0.962, 0.985, 0.78 },
+    footerLightFb    = { 0.920, 0.941, 0.972, 0.83 },
+    footerLightSep   = { 0.840, 0.410, 0.040, 0.45 },
+    footerLightBrand = { 0.080, 0.110, 0.160, 1.00 },
+    footerLightTime  = { 0.280, 0.340, 0.440, 0.95 },
+    footerDarkBot    = { 0.015, 0.022, 0.036, 0.84 },
+    footerDarkTop    = { 0.032, 0.046, 0.072, 0.62 },
+    footerDarkFb     = { 0.024, 0.034, 0.054, 0.73 },
+    footerDarkSep    = { 0.941, 0.518, 0.125, 0.55 },
+    footerDarkBrand  = { 1.000, 1.000, 1.000, 0.98 },
+    footerDarkTime   = { 0.660, 0.720, 0.800, 0.92 },
+    footerBaronBrand = { 0.980, 0.950, 0.880, 0.98 },
+
+    tilePlateBaronSelBot = { 0.160, 0.095, 0.036, 0.72 },
+    tilePlateBaronSelTop = { 0.240, 0.140, 0.050, 0.64 },
+    tilePlateBaronSelFb  = { 0.200, 0.118, 0.043, 0.68 },
+    tilePlateLightSelBot = { 0.980, 0.930, 0.860, 0.84 },
+    tilePlateLightSelTop = { 1.000, 0.965, 0.915, 0.90 },
+    tilePlateLightSelFb  = { 0.990, 0.948, 0.888, 0.87 },
+    tilePlateLightBot    = { 0.945, 0.958, 0.980, 0.78 },
+    tilePlateLightTop    = { 1.000, 1.000, 1.000, 0.88 },
+    tilePlateLightFb     = { 0.973, 0.979, 0.990, 0.83 },
+    tilePlateDarkSelBot  = { 0.140, 0.082, 0.032, 0.74 },
+    tilePlateDarkSelTop  = { 0.220, 0.125, 0.045, 0.66 },
+    tilePlateDarkSelFb   = { 0.180, 0.104, 0.039, 0.70 },
+    tilePlateDarkBot     = { 0.035, 0.044, 0.062, 0.68 },
+    tilePlateDarkTop     = { 0.072, 0.088, 0.118, 0.56 },
+    tilePlateDarkFb      = { 0.054, 0.066, 0.090, 0.62 },
+
+    tileGlowLightSelBot  = { 0.840, 0.440, 0.060, 0.16 },
+    tileGlowLightSelTop  = { 0.840, 0.440, 0.060, 0.00 },
+    tileGlowLightSelFb   = { 0.840, 0.440, 0.060, 0.08 },
+    tileGlowLightBot     = { 0.820, 0.460, 0.080, 0.10 },
+    tileGlowLightTop     = { 0.820, 0.460, 0.080, 0.00 },
+    tileGlowLightFb      = { 0.820, 0.460, 0.080, 0.05 },
+    tileGlowDarkSelBot   = { 0.860, 0.500, 0.150, 0.34 },
+    tileGlowDarkSelTop   = { 0.860, 0.500, 0.150, 0.00 },
+    tileGlowDarkSelFb    = { 0.860, 0.500, 0.150, 0.17 },
+    tileGlowDarkBot      = { 0.740, 0.440, 0.140, 0.28 },
+    tileGlowDarkTop      = { 0.740, 0.440, 0.140, 0.00 },
+    tileGlowDarkFb       = { 0.740, 0.440, 0.140, 0.14 },
+
+    tileEdgeSelLight     = { 0.800, 0.380, 0.040, 0.44 },
+    tileEdgeSelDark      = { 0.940, 0.560, 0.160, 0.52 },
+    tileEdgeLightTop     = { 0.120, 0.200, 0.340, 0.18 },
+    tileEdgeLightSide    = { 0.120, 0.200, 0.340, 0.14 },
+    tileEdgeDarkTop      = { 0.720, 0.820, 0.950, 0.18 },
+    tileEdgeDarkSide     = { 0.580, 0.700, 0.860, 0.13 },
+
+    sparkVDivLight  = { 0.220, 0.300, 0.420, 0.48 },
+    sparkVDivDark   = { 0.900, 0.930, 0.980, 0.68 },
+    sparkBaseLight  = { 0.280, 0.340, 0.440, 0.36 },
+    sparkBaseDark   = { 0.720, 0.760, 0.840, 0.42 },
+    sparkPriorLight = { 0.200, 0.250, 0.340, 0.92 },
+    sparkPriorDark  = { 0.960, 0.970, 0.990, 0.95 },
+
+    tileNameLight = { 0.560, 0.220, 0.000, 1.00 },
+    tileNameDark  = { 0.960, 0.640, 0.260, 1.00 },
+    tilePctLight  = { 0.220, 0.270, 0.360, 0.95 },
+    tilePctDark   = { 0.880, 0.910, 0.960, 0.95 },
+
+    pillDarkFill  = { 0.028, 0.038, 0.058, 0.78 },
+    pillDarkEdge  = { 0.720, 0.800, 0.920, 0.30 },
+    pillDarkText  = { 0.880, 0.920, 0.970, 0.96 },
+    pillLightFill = { 0.920, 0.942, 0.972, 0.90 },
+    pillLightEdge = { 0.120, 0.200, 0.340, 0.24 },
+    pillLightText = { 0.140, 0.200, 0.300, 0.96 },
+
+    timingDivDark  = { 0.800, 0.860, 0.940, 0.42 },
+    timingDivLight = { 0.120, 0.200, 0.340, 0.32 },
+
+    chyronBarDark  = { 0.941, 0.518, 0.125, 0.96 },
+    chyronBarLight = { 0.840, 0.410, 0.040, 0.92 },
+    kpiDivDark     = { 0.720, 0.820, 0.950, 0.26 },
+    kpiDivLight    = { 0.120, 0.200, 0.340, 0.26 },
+
+    bannerDarkBot  = { 0.024, 0.036, 0.060, 0.58 },
+    bannerDarkTop  = { 0.064, 0.096, 0.148, 0.72 },
+    bannerDarkFb   = { 0.044, 0.066, 0.104, 0.65 },
+    bannerDarkSep  = { 0.620, 0.760, 0.920, 0.24 },
+    bannerLightBot = { 0.915, 0.938, 0.970, 0.80 },
+    bannerLightTop = { 0.985, 0.992, 1.000, 0.88 },
+    bannerLightFb  = { 0.950, 0.965, 0.985, 0.84 },
+    bannerLightSep = { 0.100, 0.180, 0.300, 0.18 },
+
+    stripLightBot = { 0.900, 0.930, 0.970, 0.84 },
+    stripLightTop = { 0.950, 0.970, 0.990, 0.78 },
+    stripLightFb  = { 0.920, 0.950, 0.980, 0.81 },
+    stripDarkBot  = { 0.030, 0.040, 0.070, 0.56 },
+    stripDarkTop  = { 0.070, 0.100, 0.150, 0.66 },
+    stripDarkFb   = { 0.050, 0.070, 0.110, 0.61 },
+
+    bbBgLight  = { 0.800, 0.360, 0.020, 0.95 },
+    bbBgDark   = { 0.950, 0.560, 0.080, 0.95 },
+    bbInkLight = { 1.000, 1.000, 1.000, 1.00 },
+    bbInkDark  = { 0.050, 0.050, 0.070, 1.00 },
+
+    btnAccBgLight      = { 0.80, 0.36, 0.02, 0.94 },
+    btnAccBgDark       = { 0.95, 0.56, 0.10, 0.94 },
+    btnAccBrdLight     = { 0.96, 0.62, 0.18, 0.95 },
+    btnAccBrdDark      = { 1.00, 0.78, 0.34, 0.95 },
+    btnBaronDefFb      = { 0.83, 0.64, 0.24, 0.88 },
+    btnBaronDefAlt     = { 0.06, 0.14, 0.10, 0.92 },
+    btnBaronActBgLight = { 0.14, 0.38, 0.24, 0.92 },
+    btnBaronActBgDark  = { 0.09, 0.32, 0.20, 0.94 },
+    btnBaronActInkDark = { 0.98, 0.96, 0.90, 1.00 },
+    btnActBgLight      = { 0.12, 0.14, 0.18, 0.16 },
+    btnActBgDark       = { 0.18, 0.24, 0.34, 0.92 },
+    btnLightHoverBg    = { 0.88, 0.90, 0.94, 0.96 },
+    btnLightBg         = { 0.94, 0.95, 0.97, 0.94 },
+    btnDarkHoverBg     = { 0.14, 0.17, 0.22, 0.94 },
+    btnDarkBg          = { 0.09, 0.11, 0.15, 0.90 },
+    btnDefBorder       = { 1.00, 1.00, 1.00, 0.18 },
 }
 
 local H = {}
@@ -104,7 +252,7 @@ function H.getPalette()
         accentRed = { 1.00, 0.32, 0.30, 1 },
         accentPurple = { 0.78, 0.42, 0.96, 1 },
         gold = { 1.00, 0.82, 0.20, 1 },
-        rowHover = { 1, 1, 1, 0.07 },
+        glassHover = { 1, 1, 1, 0.07 },
         pillTrack = { 1, 1, 1, 0.09 },
         pillThumb = { 1, 1, 1, 0.18 },
     }
@@ -728,7 +876,7 @@ function H.truncateSafe(str, maxVisible)
     return table.concat(outParts)
 end
 
-function H.formatHeadlineTitle(story, availWidthPx)
+function H.formatHeadlineTitle(story, availWidthPx, charPx)
     if type(story) ~= "table" then return "" end
     local id = tostring(story.id or "")
     if id == "tip:watchlist" then return "Star Watchlist items to pin them to the right ticker rail" end
@@ -771,7 +919,8 @@ function H.formatHeadlineTitle(story, availWidthPx)
             end
         end
     end
-    local maxChars = availWidthPx and max(28, floor(availWidthPx / 6.2)) or 60
+    local pxPerChar = (type(charPx) == "number" and charPx > 0) and charPx or 6.2
+    local maxChars = availWidthPx and max(28, floor(availWidthPx / pxPerChar)) or 60
     return H.truncateSafe(out, maxChars)
 end
 
@@ -886,33 +1035,570 @@ function H.createLinePool(parent, count, layer, sublevel)
     return pool
 end
 
-function H.getPooledLine(pool, parent, idx)
-    local seg = pool[idx]
-    if seg then return seg end
-    local layer = pool._layer or "ARTWORK"
-    local sublevel = pool._sublevel or 2
-    if type(parent.CreateLine) == "function" then
-        seg = parent:CreateLine(nil, layer, nil, sublevel)
-        seg._isLine = true
-    else
-        seg = parent:CreateTexture(nil, layer, nil, sublevel)
-        seg._isLine = false
+function H.createTexPool(parent, count, layer, sublevel)
+    local pool = { _layer = layer or "BACKGROUND", _sublevel = sublevel or 3 }
+    for i = 1, count do
+        local tex = parent:CreateTexture(nil, pool._layer, nil, pool._sublevel)
+        tex:Hide()
+        pool[i] = tex
     end
-    seg:Hide()
-    pool[idx] = seg
-    return seg
+    return pool
 end
 
-function H.getPooledTex(pool, parent, idx, layer, sublevel)
-    local tex = pool[idx]
-    if tex then return tex end
-    tex = parent:CreateTexture(nil, layer or "BACKGROUND", nil, sublevel or 2)
-    tex:Hide()
-    pool[idx] = tex
-    return tex
+function H.getHoverColor(pal)
+    pal = pal or H.getPalette()
+    local isLight = (pal.mode == "light")
+    local hv = pal.glassHover or (isLight and { 0.0, 0.0, 0.0, 0.06 } or { 1.0, 1.0, 1.0, 0.07 })
+    if isLight then
+        return 0.0, 0.0, 0.0, max(hv[4] or 0.06, 0.06)
+    end
+    return hv[1] or 1.0, hv[2] or 1.0, hv[3] or 1.0, hv[4] or 0.07
+end
+
+local BARON_PLOT_WELL = {
+    goblin    = { bot = { 0.018, 0.052, 0.036, 0.62 }, top = { 0.036, 0.095, 0.066, 0.48 }, fb = { 0.027, 0.074, 0.051, 0.55 } },
+    orc       = { bot = { 0.048, 0.032, 0.026, 0.62 }, top = { 0.095, 0.066, 0.052, 0.48 }, fb = { 0.072, 0.049, 0.039, 0.55 } },
+    human     = { bot = { 0.042, 0.052, 0.072, 0.62 }, top = { 0.088, 0.106, 0.142, 0.48 }, fb = { 0.065, 0.079, 0.107, 0.55 } },
+    night_elf = { bot = { 0.024, 0.045, 0.078, 0.62 }, top = { 0.052, 0.092, 0.148, 0.48 }, fb = { 0.038, 0.069, 0.113, 0.55 } },
+    undead    = { bot = { 0.028, 0.036, 0.050, 0.62 }, top = { 0.060, 0.074, 0.098, 0.48 }, fb = { 0.044, 0.055, 0.074, 0.55 } },
+}
+
+function H.getChartTheme(pal)
+    pal = pal or H.getPalette()
+    local T = ns.Theme
+    local isLight = (pal.mode == "light")
+    local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
+    local skinKey = (T and T.GetSkin and T.GetSkin()) or "standard"
+    local isCoolBaron = custom and (skinKey == "night_elf" or skinKey == "undead")
+    local isWarmBaron = custom and not isCoolBaron
+    local fb = pal.frameBorder or { 0.72, 0.56, 0.22, 1 }
+    local cb = pal.cardBg or { 0.10, 0.12, 0.16, 1 }
+    local gCol = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
+    local rCol = pal.accentRed or { 1.00, 0.32, 0.30, 1 }
+
+    local ar, ag, ab, aTop, aBot, amberCore, amberGlow, refDotCol, gridCol, yPillBg, volBarCol, volBotA, volTopA, volSepCol
+    local signedTopA, signedBotA, signedGlowA, craftTopA, craftBotA
+
+    if isWarmBaron then
+        ar, ag, ab, aTop, aBot = 0.820, 0.520, 0.160, 0.48, 0.04
+        amberCore = { 1.000, 0.965, 0.895, 0.98 }
+        amberGlow = { 0.960, 0.640, 0.220, 0.28 }
+        refDotCol = { 0.970, 0.780, 0.280, 0.88 }
+        gridCol   = { fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.09 }
+        yPillBg   = { (cb[1] or 0.10) * 0.35, (cb[2] or 0.12) * 0.35, (cb[3] or 0.16) * 0.35, 0.72 }
+        volBarCol = { 0.84, 0.62, 0.24 }
+        volBotA, volTopA = 0.22, 0.54
+        volSepCol = { fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.28 }
+        signedTopA, signedBotA, signedGlowA = 0.42, 0.04, 0.22
+        craftTopA, craftBotA = 0.36, 0.03
+    elseif isCoolBaron then
+        ar, ag, ab, aTop, aBot = 0.760, 0.490, 0.185, 0.46, 0.04
+        amberCore = { 0.965, 0.976, 1.000, 0.98 }
+        amberGlow = { 0.880, 0.620, 0.280, 0.24 }
+        refDotCol = { 0.920, 0.720, 0.300, 0.84 }
+        gridCol   = { fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.09 }
+        yPillBg   = { (cb[1] or 0.10) * 0.35, (cb[2] or 0.12) * 0.35, (cb[3] or 0.16) * 0.35, 0.72 }
+        volBarCol = { 0.42, 0.76, 0.94 }
+        volBotA, volTopA = 0.22, 0.54
+        volSepCol = { fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.28 }
+        signedTopA, signedBotA, signedGlowA = 0.40, 0.04, 0.22
+        craftTopA, craftBotA = 0.36, 0.03
+    elseif isLight then
+        ar, ag, ab, aTop, aBot = 0.840, 0.480, 0.080, 0.32, 0.03
+        amberCore = { 0.480, 0.200, 0.000, 0.98 }
+        amberGlow = { 0.860, 0.480, 0.060, 0.16 }
+        refDotCol = { 0.720, 0.360, 0.020, 0.82 }
+        gridCol   = { 0.12, 0.20, 0.34, 0.09 }
+        yPillBg   = { 0.960, 0.975, 0.995, 0.82 }
+        volBarCol = { 0.14, 0.46, 0.82 }
+        volBotA, volTopA = 0.18, 0.46
+        volSepCol = { 0.16, 0.26, 0.42, 0.22 }
+        signedTopA, signedBotA, signedGlowA = 0.28, 0.03, 0.14
+        craftTopA, craftBotA = 0.24, 0.02
+    else
+        ar, ag, ab, aTop, aBot = 0.784, 0.478, 0.157, 0.48, 0.04
+        amberCore = { 1.000, 0.969, 0.918, 0.98 }
+        amberGlow = { 0.960, 0.620, 0.220, 0.26 }
+        refDotCol = { 0.960, 0.740, 0.240, 0.86 }
+        gridCol   = { 0.76, 0.85, 0.96, 0.08 }
+        yPillBg   = { 0.055, 0.085, 0.135, 0.72 }
+        volBarCol = { 0.30, 0.68, 0.96 }
+        volBotA, volTopA = 0.22, 0.56
+        volSepCol = { 0.45, 0.72, 0.95, 0.26 }
+        signedTopA, signedBotA, signedGlowA = 0.42, 0.04, 0.22
+        craftTopA, craftBotA = 0.36, 0.03
+    end
+
+    local gr, gg, gb = gCol[1] or 0.19, gCol[2] or 0.82, gCol[3] or 0.35
+    local rr, rg, rb = rCol[1] or 1.00, rCol[2] or 0.32, rCol[3] or 0.30
+    return {
+        isLight = isLight,
+        custom = custom,
+        amberBot = { ar, ag, ab, aBot },
+        amberTop = { ar, ag, ab, aTop },
+        amberFb  = { ar, ag, ab, (aBot + aTop) * 0.5 },
+        amberCore = amberCore,
+        amberGlow = amberGlow,
+        greenCol = gCol,
+        redCol = rCol,
+        signedStrokeA = 0.98,
+        signedGlowA = signedGlowA,
+        signedGreenBot = { gr, gg, gb, signedBotA },
+        signedGreenTop = { gr, gg, gb, signedTopA },
+        signedGreenFb  = { gr, gg, gb, (signedBotA + signedTopA) * 0.5 },
+        signedRedPeakBot = { rr, rg, rb, signedTopA },
+        signedRedFadeTop = { rr, rg, rb, signedBotA },
+        signedRedFb      = { rr, rg, rb, (signedBotA + signedTopA) * 0.5 },
+        craftBot = { gr, gg, gb, craftBotA },
+        craftTop = { gr, gg, gb, craftTopA },
+        craftFb  = { gr, gg, gb, (craftBotA + craftTopA) * 0.5 },
+        refDotCol = refDotCol,
+        refTextCol = isLight and { 0.560, 0.220, 0.000, 1.00 } or refDotCol,
+        gridCol = gridCol,
+        yPillBg = yPillBg,
+        yPillText = pal.text or { 0.96, 0.96, 0.98, 1 },
+        volBarBot = { volBarCol[1], volBarCol[2], volBarCol[3], volBotA },
+        volBarTop = { volBarCol[1], volBarCol[2], volBarCol[3], volTopA },
+        volBarFb  = { volBarCol[1], volBarCol[2], volBarCol[3], (volBotA + volTopA) * 0.5 },
+        volSepCol = volSepCol,
+    }
+end
+
+function H.drawLuminousAreaSeries(opts)
+    local rawPts = opts.rawPts
+    local n = type(rawPts) == "table" and #rawPts or 0
+    if n == 0 then return end
+    local canvas = opts.canvas
+    local areaPool = opts.areaPool
+    local glowPool = opts.glowPool
+    local linePool = opts.linePool
+    local dotPool = opts.dotPool
+    local padL = opts.padL
+    local plotW = opts.plotW
+    local minY = opts.minY
+    local maxY = opts.maxY
+    local areaBotY = opts.areaBotY
+    local mode = opts.mode or "amber"
+    local refY = opts.refBaseY or areaBotY
+    local ct = opts.ct
+
+    if n == 1 then
+        local p1 = rawPts[1]
+        local sx1 = max(padL, p1.x - 10)
+        local sx2 = min(padL + plotW, p1.x + 10)
+        local sy = H.clamp(p1.y, minY, maxY)
+        local coreCol, glowCol, glowA, coreA
+        if mode == "signed" then
+            coreCol = (sy >= refY) and ct.greenCol or ct.redCol
+            glowCol, glowA, coreA = coreCol, ct.signedGlowA, ct.signedStrokeA
+        elseif mode == "craft" then
+            coreCol, glowCol, glowA, coreA = ct.greenCol, ct.greenCol, ct.signedGlowA, ct.signedStrokeA
+        else
+            coreCol, glowCol, glowA, coreA = ct.amberCore, ct.amberGlow, ct.amberGlow[4], ct.amberCore[4]
+        end
+        if glowPool[1] then H.setSegmentLine(glowPool[1], canvas, sx1, sy, sx2, sy, 4.5, glowCol, glowA) end
+        if linePool[1] then H.setSegmentLine(linePool[1], canvas, sx1, sy, sx2, sy, 2.0, coreCol, coreA) end
+        if dotPool and dotPool[1] then
+            local dt = dotPool[1]
+            dt:ClearAllPoints()
+            dt:SetSize(5, 5)
+            dt:SetPoint("CENTER", canvas, "BOTTOMLEFT", H.clamp(p1.x, padL, padL + plotW), sy)
+            dt:SetVertexColor(coreCol[1], coreCol[2], coreCol[3], 1)
+            dt:Show()
+        end
+        return
+    end
+
+    local steps = (n <= (opts.stepsSmallMax or 16)) and 4 or 3
+    local curvePts = (n >= 3) and H.subdivideMonotoneCubic(rawPts, steps, minY, maxY) or rawPts
+    local plotLeft = floor(padL + 1)
+    local plotRight = floor(padL + plotW - 1)
+    local prevColX = nil
+    local segIdx, areaIdx = 0, 0
+    local maxAreas = #areaPool
+    local maxLines = min(#linePool, #glowPool)
+
+    for k = 1, #curvePts - 1 do
+        local a, b = curvePts[k], curvePts[k + 1]
+        local x1 = H.clamp(a.x, padL, padL + plotW)
+        local y1 = H.clamp(a.y, minY, maxY)
+        local x2 = H.clamp(b.x, padL, padL + plotW)
+        local y2 = H.clamp(b.y, minY, maxY)
+        local yMid = (y1 + y2) * 0.5
+
+        -- Contiguous integer-pixel column span [colStart, colEnd): 0px overlap, 0px gaps
+        local colStart = (prevColX == nil) and H.clamp(floor(x1 + 0.5), plotLeft, plotRight) or prevColX
+        local colEnd = H.clamp(floor(x2 + 0.5), plotLeft, plotRight)
+        if colEnd > colStart and areaIdx < maxAreas then
+            areaIdx = areaIdx + 1
+            local strip = areaPool[areaIdx]
+            local sx = colStart
+            local sw = colEnd - colStart
+            prevColX = colEnd
+            if mode == "signed" then
+                if yMid >= refY then
+                    local stripH = max(1, floor(yMid - refY + 0.5))
+                    strip:ClearAllPoints()
+                    strip:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", sx, refY)
+                    strip:SetSize(sw, stripH)
+                    H.applyVerticalGradient(strip, ct.signedGreenBot, ct.signedGreenTop, ct.signedGreenFb)
+                else
+                    local rawH = max(1, floor(refY - yMid + 0.5))
+                    local stripBot = max(areaBotY, refY - rawH)
+                    local stripH = max(1, refY - stripBot)
+                    strip:ClearAllPoints()
+                    strip:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", sx, stripBot)
+                    strip:SetSize(sw, stripH)
+                    H.applyVerticalGradient(strip, ct.signedRedPeakBot, ct.signedRedFadeTop, ct.signedRedFb)
+                end
+            elseif mode == "craft" then
+                local stripH = max(1, floor(yMid - areaBotY + 0.5))
+                strip:ClearAllPoints()
+                strip:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", sx, areaBotY)
+                strip:SetSize(sw, stripH)
+                H.applyVerticalGradient(strip, ct.craftBot, ct.craftTop, ct.craftFb)
+            else
+                local stripH = max(1, floor(yMid - areaBotY + 0.5))
+                strip:ClearAllPoints()
+                strip:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", sx, areaBotY)
+                strip:SetSize(sw, stripH)
+                H.applyVerticalGradient(strip, ct.amberBot, ct.amberTop, ct.amberFb)
+            end
+            strip:Show()
+        end
+
+        -- Luminous 4.5px outer glow + 2.0px crisp core stroke
+        if mode == "signed" then
+            local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
+                H.splitSegmentAtThreshold(x1, y1, x2, y2, refY)
+            if segIdx < maxLines then
+                segIdx = segIdx + 1
+                local colA = aAbove and ct.greenCol or ct.redCol
+                H.setSegmentLine(glowPool[segIdx], canvas, ax1, ay1, ax2, ay2, 4.5, colA, ct.signedGlowA)
+                H.setSegmentLine(linePool[segIdx], canvas, ax1, ay1, ax2, ay2, 2.0, colA, ct.signedStrokeA)
+            end
+            if cnt == 2 and segIdx < maxLines then
+                segIdx = segIdx + 1
+                local colB = bAbove and ct.greenCol or ct.redCol
+                H.setSegmentLine(glowPool[segIdx], canvas, bx1, by1, bx2, by2, 4.5, colB, ct.signedGlowA)
+                H.setSegmentLine(linePool[segIdx], canvas, bx1, by1, bx2, by2, 2.0, colB, ct.signedStrokeA)
+            end
+        elseif mode == "craft" then
+            if segIdx < maxLines then
+                segIdx = segIdx + 1
+                H.setSegmentLine(glowPool[segIdx], canvas, x1, y1, x2, y2, 4.5, ct.greenCol, ct.signedGlowA)
+                H.setSegmentLine(linePool[segIdx], canvas, x1, y1, x2, y2, 2.0, ct.greenCol, ct.signedStrokeA)
+            end
+        else
+            if segIdx < maxLines then
+                segIdx = segIdx + 1
+                H.setSegmentLine(glowPool[segIdx], canvas, x1, y1, x2, y2, 4.5, ct.amberGlow, ct.amberGlow[4])
+                H.setSegmentLine(linePool[segIdx], canvas, x1, y1, x2, y2, 2.0, ct.amberCore, ct.amberCore[4])
+            end
+        end
+    end
+
+    -- Single 5px live endpoint dot at pts[n] (zero interior bead clutter)
+    if dotPool and dotPool[1] then
+        local lastPt = rawPts[n]
+        local dt = dotPool[1]
+        local lx = H.clamp(lastPt.x, padL, padL + plotW)
+        local ly = H.clamp(lastPt.y, minY, maxY)
+        local dtCol
+        if mode == "signed" then
+            dtCol = (ly >= refY) and ct.greenCol or ct.redCol
+        elseif mode == "craft" then
+            dtCol = ct.greenCol
+        else
+            dtCol = ct.amberCore
+        end
+        dt:ClearAllPoints()
+        dt:SetSize(5, 5)
+        dt:SetPoint("CENTER", canvas, "BOTTOMLEFT", lx, ly)
+        dt:SetVertexColor(dtCol[1], dtCol[2], dtCol[3], 1)
+        dt:Show()
+    end
+end
+
+function H.formatBroadcastClock(nowOverride)
+    local Store = ns.Analytics and ns.Analytics.Store
+    local nowTs = H.safeNum(nowOverride, nil)
+        or (Store and type(Store.Now) == "function" and H.safeNum(Store.Now(), nil))
+        or (_G.time and H.safeNum(_G.time(), nil))
+        or 0
+    local dateFn = (type(_G.date) == "function" and _G.date)
+        or (os and type(os.date) == "function" and os.date)
+        or nil
+    local timeStr = nil
+    if nowOverride == nil and type(_G.GetGameTime) == "function" then
+        local ok, gh, gm = pcall(_G.GetGameTime)
+        if ok then
+            local nh = H.safeNum(gh, nil)
+            local nm = H.safeNum(gm, nil)
+            if nh ~= nil and nm ~= nil then
+                timeStr = format("%02d:%02d ST", floor(nh) % 24, floor(nm) % 60)
+            end
+        end
+    end
+    if not timeStr and dateFn then
+        local ok, res = pcall(dateFn, "%H:%M", nowTs)
+        if ok and not H.isSecret(res) and type(res) == "string" and res ~= "" then
+            timeStr = res .. " ST"
+        end
+    end
+    timeStr = timeStr or "--:-- ST"
+    local dateStr = ""
+    if dateFn then
+        local ok, res = pcall(dateFn, "%b %d", nowTs)
+        if ok and not H.isSecret(res) and type(res) == "string" and res ~= "" then
+            dateStr = string.upper(res)
+        end
+    end
+    if dateStr ~= "" then
+        return timeStr .. "   " .. dateStr
+    end
+    return timeStr
+end
+
+function H.paintRailTileCard(tile, tileH, isSel, pal)
+    local T = ns.Theme
+    local isLight = (pal.mode == "light")
+    local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
+    local fb = pal.frameBorder or STUDIO_PAL.defFrameBorder
+
+    if tile.plateBg then
+        if custom then
+            if isSel then
+                H.applyVerticalGradient(tile.plateBg,
+                    STUDIO_PAL.tilePlateBaronSelBot,
+                    STUDIO_PAL.tilePlateBaronSelTop,
+                    STUDIO_PAL.tilePlateBaronSelFb
+                )
+            else
+                local alt = pal.cardAltBg or STUDIO_PAL.defCardAlt
+                local br = (alt[1] or 0.06) * 0.35
+                local bg = (alt[2] or 0.08) * 0.35
+                local bb = (alt[3] or 0.10) * 0.35
+                local sb, st, sf = STUDIO_PAL.scratchBot, STUDIO_PAL.scratchTop, STUDIO_PAL.scratchFb
+                sb[1], sb[2], sb[3], sb[4] = br, bg, bb, 0.62
+                st[1], st[2], st[3], st[4] = br * 1.4, bg * 1.4, bb * 1.4, 0.50
+                sf[1], sf[2], sf[3], sf[4] = br * 1.2, bg * 1.2, bb * 1.2, 0.56
+                H.applyVerticalGradient(tile.plateBg, sb, st, sf)
+            end
+        elseif isLight then
+            if isSel then
+                H.applyVerticalGradient(tile.plateBg,
+                    STUDIO_PAL.tilePlateLightSelBot,
+                    STUDIO_PAL.tilePlateLightSelTop,
+                    STUDIO_PAL.tilePlateLightSelFb
+                )
+            else
+                H.applyVerticalGradient(tile.plateBg,
+                    STUDIO_PAL.tilePlateLightBot,
+                    STUDIO_PAL.tilePlateLightTop,
+                    STUDIO_PAL.tilePlateLightFb
+                )
+            end
+        else
+            if isSel then
+                H.applyVerticalGradient(tile.plateBg,
+                    STUDIO_PAL.tilePlateDarkSelBot,
+                    STUDIO_PAL.tilePlateDarkSelTop,
+                    STUDIO_PAL.tilePlateDarkSelFb
+                )
+            else
+                H.applyVerticalGradient(tile.plateBg,
+                    STUDIO_PAL.tilePlateDarkBot,
+                    STUDIO_PAL.tilePlateDarkTop,
+                    STUDIO_PAL.tilePlateDarkFb
+                )
+            end
+        end
+        tile.plateBg:Show()
+    end
+
+    if tile.glowBg then
+        tile.glowBg:SetHeight(max(24, floor((tileH - 5) * 0.56)))
+        if isLight and not custom then
+            if isSel then
+                H.applyVerticalGradient(tile.glowBg,
+                    STUDIO_PAL.tileGlowLightSelBot,
+                    STUDIO_PAL.tileGlowLightSelTop,
+                    STUDIO_PAL.tileGlowLightSelFb
+                )
+            else
+                H.applyVerticalGradient(tile.glowBg,
+                    STUDIO_PAL.tileGlowLightBot,
+                    STUDIO_PAL.tileGlowLightTop,
+                    STUDIO_PAL.tileGlowLightFb
+                )
+            end
+        else
+            if isSel then
+                H.applyVerticalGradient(tile.glowBg,
+                    STUDIO_PAL.tileGlowDarkSelBot,
+                    STUDIO_PAL.tileGlowDarkSelTop,
+                    STUDIO_PAL.tileGlowDarkSelFb
+                )
+            else
+                H.applyVerticalGradient(tile.glowBg,
+                    STUDIO_PAL.tileGlowDarkBot,
+                    STUDIO_PAL.tileGlowDarkTop,
+                    STUDIO_PAL.tileGlowDarkFb
+                )
+            end
+        end
+        tile.glowBg:Show()
+    end
+
+    if tile.edges then
+        if not isSel and custom then
+            local fbr, fbg, fbb = fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22
+            for idx = 1, #tile.edges do
+                local e = tile.edges[idx]
+                e:SetColorTexture(fbr, fbg, fbb, (idx == 1) and 0.34 or 0.24)
+                e:Show()
+            end
+        else
+            local eTopCol, eSideCol
+            if isSel then
+                eTopCol = (isLight and not custom) and STUDIO_PAL.tileEdgeSelLight or STUDIO_PAL.tileEdgeSelDark
+                eSideCol = eTopCol
+            elseif isLight then
+                eTopCol = STUDIO_PAL.tileEdgeLightTop
+                eSideCol = STUDIO_PAL.tileEdgeLightSide
+            else
+                eTopCol = STUDIO_PAL.tileEdgeDarkTop
+                eSideCol = STUDIO_PAL.tileEdgeDarkSide
+            end
+            for idx = 1, #tile.edges do
+                local e = tile.edges[idx]
+                local ec = (idx == 1) and eTopCol or eSideCol
+                e:SetColorTexture(ec[1], ec[2], ec[3], ec[4])
+                e:Show()
+            end
+        end
+    end
+end
+
+function H.drawRailSparkline(tile, st, sw, sh, pal, dCol)
+    for s = 1, #tile.linePool do tile.linePool[s]:Hide() end
+    for d = 1, C.MAX_RAIL_BASE do tile.baseDots[d]:Hide() end
+    if tile.vDivDots then
+        for d = 1, #tile.vDivDots do tile.vDivDots[d]:Hide() end
+    end
+
+    local pts = H.samplePoints(st.points or {}, C.MAX_RAIL_SEGS + 1)
+    local pn = #pts
+    if pn < 2 then
+        if tile.linePool[1] then
+            local midY = floor(sh * 0.5)
+            H.setSegmentLine(tile.linePool[1], tile.spark, 0, midY, sw, midY, 1.4, dCol, 0.65)
+        end
+        return
+    end
+
+    local isLight = (pal.mode == "light")
+    local gCol = pal.accentGreen or STUDIO_PAL.defGreen
+    local rCol = pal.accentRed or STUDIO_PAL.defRed
+    local lo, hi = nil, nil
+    for k = 1, pn do
+        local v = H.safeNum(pts[k].value, 0) or 0
+        lo = (lo == nil) and v or min(lo, v)
+        hi = (hi == nil) and v or max(hi, v)
+    end
+    local baseV = H.safeNum(st.baseline, (lo + hi) * 0.5) or lo
+    lo, hi = min(lo, baseV), max(hi, baseV)
+    local span = max(1, hi - lo)
+    local by = H.clamp(2 + floor(((baseV - lo) / span) * (sh - 4) + 0.5), 2, sh - 2)
+    local splitX = floor(sw * 0.52)
+
+    -- Vertical dashed session divider
+    if tile.vDivDots then
+        local vDivCol = isLight and STUDIO_PAL.sparkVDivLight or STUDIO_PAL.sparkVDivDark
+        local stepY = (sh - 4) / C.MAX_RAIL_VDIV
+        local dotH = max(2, floor(stepY * 0.52))
+        for d = 1, C.MAX_RAIL_VDIV do
+            local dot = tile.vDivDots[d]
+            if dot then
+                dot:ClearAllPoints()
+                dot:SetPoint("BOTTOMLEFT", tile.spark, "BOTTOMLEFT", splitX, 2 + floor((d - 1) * stepY))
+                dot:SetSize(1, dotH)
+                dot:SetColorTexture(vDivCol[1], vDivCol[2], vDivCol[3], vDivCol[4])
+                dot:Show()
+            end
+        end
+    end
+
+    -- Horizontal dotted baseline on right session half [splitX + 2, sw]
+    local rightW = max(16, sw - splitX - 2)
+    local dStep = rightW / C.MAX_RAIL_BASE
+    local dotW = max(1, floor(dStep * 0.45))
+    local baseCol = isLight and STUDIO_PAL.sparkBaseLight or STUDIO_PAL.sparkBaseDark
+    for d = 1, C.MAX_RAIL_BASE do
+        local dot = tile.baseDots[d]
+        dot:ClearAllPoints()
+        dot:SetPoint("BOTTOMLEFT", tile.spark, "BOTTOMLEFT", splitX + 2 + floor((d - 1) * dStep), by)
+        dot:SetSize(dotW, 1)
+        dot:SetColorTexture(baseCol[1], baseCol[2], baseCol[3], baseCol[4])
+        dot:Show()
+    end
+
+    -- Two-phase curve split: prior session (left of splitX) -> directional emerald/crimson (right of splitX)
+    local rawPts = {}
+    for k = 1, pn do
+        local v = H.safeNum(pts[k].value, 0) or 0
+        local cx = floor(((k - 1) / (pn - 1)) * sw + 0.5)
+        local cy = H.clamp(2 + floor(((v - lo) / span) * (sh - 4) + 0.5), 2, sh - 2)
+        rawPts[k] = { x = cx, y = cy }
+    end
+    local curvePts = (pn >= 3)
+        and H.subdivideMonotoneCubic(rawPts, 3, 2, sh - 2)
+        or rawPts
+
+    local priorCol = isLight and STUDIO_PAL.sparkPriorLight or STUDIO_PAL.sparkPriorDark
+    local segIdx = 0
+    local maxRailSegs = #tile.linePool
+
+    local function emitDirectional(rx1, ry1, rx2, ry2)
+        local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
+            H.splitSegmentAtThreshold(rx1, ry1, rx2, ry2, by)
+        if segIdx < maxRailSegs then
+            segIdx = segIdx + 1
+            H.setSegmentLine(tile.linePool[segIdx], tile.spark, ax1, ay1, ax2, ay2, 1.7, aAbove and gCol or rCol, 0.96)
+        end
+        if cnt == 2 and segIdx < maxRailSegs then
+            segIdx = segIdx + 1
+            H.setSegmentLine(tile.linePool[segIdx], tile.spark, bx1, by1, bx2, by2, 1.7, bAbove and gCol or rCol, 0.96)
+        end
+    end
+
+    for k = 1, #curvePts - 1 do
+        local a, b = curvePts[k], curvePts[k + 1]
+        local x1 = H.clamp(a.x, 0, sw)
+        local y1 = H.clamp(a.y, 2, sh - 2)
+        local x2 = H.clamp(b.x, 0, sw)
+        local y2 = H.clamp(b.y, 2, sh - 2)
+        if x2 <= splitX then
+            if segIdx < maxRailSegs then
+                segIdx = segIdx + 1
+                H.setSegmentLine(tile.linePool[segIdx], tile.spark, x1, y1, x2, y2, 1.6, priorCol, priorCol[4])
+            end
+        elseif x1 >= splitX then
+            emitDirectional(x1, y1, x2, y2)
+        else
+            local ySplit = H.clamp(y1 + (y2 - y1) * ((splitX - x1) / (x2 - x1)), 2, sh - 2)
+            if segIdx < maxRailSegs then
+                segIdx = segIdx + 1
+                H.setSegmentLine(tile.linePool[segIdx], tile.spark, x1, y1, splitX, ySplit, 1.6, priorCol, priorCol[4])
+            end
+            emitDirectional(splitX, ySplit, x2, y2)
+        end
+    end
 end
 
 function H.createPlotWell(canvas)
+    local T = ns.Theme
     local bg = canvas:CreateTexture(nil, "BACKGROUND", nil, 1)
     bg:Hide()
     local edges = {}
@@ -927,54 +1613,71 @@ function H.createPlotWell(canvas)
         for _, e in ipairs(self.edges) do e:Hide() end
     end
     function well:ShowBox(left, bottom, w, h, pal)
-        local isLight = pal and (pal.mode == "light")
+        pal = pal or H.getPalette()
+        local isLight = (pal.mode == "light")
+        local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
+        local skinKey = (T and T.GetSkin and T.GetSkin()) or "standard"
         local bw = max(1, floor(w + 0.5))
         local bh = max(1, floor(h + 0.5))
         self.bg:ClearAllPoints()
         self.bg:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", left, bottom)
         self.bg:SetSize(bw, bh)
-        if isLight then
-            self.bg:SetColorTexture(0.02, 0.04, 0.08, 0.045)
+        local eTopCol, eSideCol
+        if custom then
+            local bwSpec = BARON_PLOT_WELL[skinKey] or BARON_PLOT_WELL.goblin
+            H.applyVerticalGradient(self.bg, bwSpec.bot, bwSpec.top, bwSpec.fb)
+            local fb = pal.frameBorder or { 0.72, 0.56, 0.22, 1 }
+            eTopCol = { fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.36 }
+            eSideCol = { fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.24 }
+        elseif isLight then
+            H.applyVerticalGradient(self.bg,
+                { 0.94, 0.96, 0.99, 0.42 },
+                { 0.87, 0.91, 0.96, 0.56 },
+                { 0.905, 0.935, 0.975, 0.49 }
+            )
+            eTopCol = { 0.10, 0.20, 0.36, 0.20 }
+            eSideCol = { 0.10, 0.20, 0.36, 0.20 }
         else
-            self.bg:SetColorTexture(0.01, 0.015, 0.025, 0.64)
+            H.applyVerticalGradient(self.bg,
+                { 0.024, 0.040, 0.068, 0.60 },
+                { 0.062, 0.105, 0.170, 0.46 },
+                { 0.043, 0.072, 0.119, 0.53 }
+            )
+            eTopCol = { 0.62, 0.82, 0.98, 0.30 }
+            eSideCol = { 0.42, 0.70, 0.94, 0.22 }
         end
         self.bg:Show()
-        local bc = isLight and { 0.08, 0.12, 0.20, 0.14 } or { 0.30, 0.62, 0.88, 0.22 }
         local eTop, eBot, eL, eR = self.edges[1], self.edges[2], self.edges[3], self.edges[4]
         eTop:ClearAllPoints(); eTop:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", left, bottom + bh - 1); eTop:SetSize(bw, 1)
         eBot:ClearAllPoints(); eBot:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", left, bottom); eBot:SetSize(bw, 1)
         eL:ClearAllPoints();   eL:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", left, bottom); eL:SetSize(1, bh)
         eR:ClearAllPoints();   eR:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", left + bw - 1, bottom); eR:SetSize(1, bh)
-        for _, e in ipairs(self.edges) do
-            e:SetColorTexture(bc[1], bc[2], bc[3], bc[4])
+        for idx, e in ipairs(self.edges) do
+            local ec = (idx == 1) and eTopCol or eSideCol
+            e:SetColorTexture(ec[1], ec[2], ec[3], ec[4])
             e:Show()
         end
     end
     return well
 end
 
-function H.createCard(parent, fillKey, borderKey, accentKey)
+function H.createCard(parent, fillKey, borderKey, accentKey, hdrTintH)
     local T = ns.Theme
     local fk = fillKey or "cardBg"
     local bk = (borderKey == nil) and "border" or borderKey
+    local accentH = (accentKey == "amber") and 3 or 2
     local frame = CreateFrame("Frame", nil, parent)
     frame._fillKey = fk
     frame._borderKey = bk
     frame._accentKey = accentKey
-    if T and T.NineApple then
-        frame._surface = T.NineApple(frame, "glass_r10", fk, bk, { noSpecular = true })
-    else
-        local bg = frame:CreateTexture(nil, "BACKGROUND")
-        bg:SetAllPoints()
-        frame._fallbackBg = bg
-    end
+    frame._surface = nil
 
     local skinTile = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
     skinTile:SetAllPoints()
     skinTile:Hide()
     frame._skinTile = skinTile
 
-    -- Translucent dark studio plate so chart panels & visual cards pop cleanly against patterned skins
+    -- Crisp 0px square smoked-glass broadcast plate (vertical gradient, inset 1px)
     local darkBackdrop = frame:CreateTexture(nil, "BACKGROUND", nil, 2)
     darkBackdrop:SetPoint("TOPLEFT", 1, -1)
     darkBackdrop:SetPoint("BOTTOMRIGHT", -1, 1)
@@ -998,47 +1701,40 @@ function H.createCard(parent, fillKey, borderKey, accentKey)
     end
     frame._skinEdges = studioEdges
 
+    local topBevel = frame:CreateTexture(nil, "BORDER", nil, 2)
+    topBevel:SetPoint("TOPLEFT", 1, -(accentH + 1))
+    topBevel:SetPoint("TOPRIGHT", -1, -(accentH + 1))
+    topBevel:SetHeight(1)
+    topBevel:Hide()
+    frame._topBevel = topBevel
+
     local topAccent = frame:CreateTexture(nil, "BORDER", nil, 3)
     topAccent:SetPoint("TOPLEFT", 1, -1)
     topAccent:SetPoint("TOPRIGHT", -1, -1)
-    topAccent:SetHeight(2)
+    topAccent:SetHeight(accentH)
     topAccent:Hide()
     frame._topAccent = topAccent
 
     local hdrTint = frame:CreateTexture(nil, "BACKGROUND", nil, 3)
-    hdrTint:SetPoint("TOPLEFT", 2, -2)
-    hdrTint:SetPoint("TOPRIGHT", -2, -2)
-    hdrTint:SetHeight(28)
+    hdrTint:SetPoint("TOPLEFT", 1, -(accentH + 1))
+    hdrTint:SetPoint("TOPRIGHT", -1, -(accentH + 1))
+    hdrTint:SetHeight(hdrTintH or 30)
     hdrTint:Hide()
     frame._hdrTint = hdrTint
 
     function frame:PaintCard(pal)
         pal = pal or H.getPalette()
         local isLight = (pal.mode == "light")
-        local fillCol = pal[self._fillKey] or pal.cardBg
+        local isAlt = (self._fillKey == "cardAltBg")
         local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
-        if self._surface then
-            if self._surface.UpdateTheme then
-                self._surface:UpdateTheme(self._fillKey, self._borderKey)
-            end
-            if self._surface.SetShown then
-                self._surface:SetShown(not custom)
-            elseif custom and self._surface.Hide then
-                self._surface:Hide()
-            elseif not custom and self._surface.Show then
-                self._surface:Show()
-            end
-        elseif self._fallbackBg and fillCol then
-            self._fallbackBg:SetColorTexture(fillCol[1], fillCol[2], fillCol[3], fillCol[4] or 0.96)
-            if self._fallbackBg.SetShown then self._fallbackBg:SetShown(not custom) end
-        end
+        local ak = self._accentKey
+        local fb = pal.frameBorder or { 0.72, 0.56, 0.22, 1 }
 
         if custom and pal.frameBorder and T.GetSkinAsset and T.GetSkin then
             local tex = T.GetSkinAsset(T.GetSkin(), "surface")
             if tex then
                 self._skinTile:SetTexture(tex, "CLAMP", "CLAMP")
-                self._skinTile:SetAlpha(isLight and (self._fillKey == "cardAltBg" and 0.65 or 0.90)
-                    or (self._fillKey == "cardAltBg" and 0.12 or 0.16))
+                self._skinTile:SetAlpha(isLight and (isAlt and 0.65 or 0.90) or (isAlt and 0.36 or 0.44))
                 self._skinTile:Show()
             else
                 self._skinTile:Hide()
@@ -1047,72 +1743,146 @@ function H.createCard(parent, fillKey, borderKey, accentKey)
             self._skinTile:Hide()
         end
 
-        local ak = self._accentKey
-        if not isLight then
-            local plateAlpha = custom
-                and (self._fillKey == "cardAltBg" and 0.84 or 0.80)
-                or  (self._fillKey == "cardAltBg" and 0.66 or 0.62)
-            self._darkBackdrop:SetColorTexture(0.010, 0.015, 0.024, plateAlpha)
+        if custom then
+            local cb = (isAlt and pal.cardAltBg or pal.cardBg) or { 0.08, 0.09, 0.12, 1 }
+            local cr, cg, cbl = (cb[1] or 0.08) * 0.30, (cb[2] or 0.09) * 0.30, (cb[3] or 0.12) * 0.30
+            if isAlt then
+                H.applyVerticalGradient(self._darkBackdrop,
+                    { cr, cg, cbl, 0.42 },
+                    { cr, cg, cbl, 0.52 },
+                    { cr, cg, cbl, 0.47 }
+                )
+            else
+                H.applyVerticalGradient(self._darkBackdrop,
+                    { cr, cg, cbl, 0.38 },
+                    { cr, cg, cbl, 0.48 },
+                    { cr, cg, cbl, 0.43 }
+                )
+            end
+            self._darkBackdrop:Show()
+        elseif isLight then
+            if isAlt then
+                H.applyVerticalGradient(self._darkBackdrop,
+                    { 0.915, 0.935, 0.968, 0.78 },
+                    { 0.980, 0.988, 0.996, 0.85 },
+                    { 0.948, 0.962, 0.982, 0.82 }
+                )
+            else
+                H.applyVerticalGradient(self._darkBackdrop,
+                    { 0.945, 0.960, 0.985, 0.84 },
+                    { 1.000, 1.000, 1.000, 0.90 },
+                    { 0.973, 0.980, 0.993, 0.87 }
+                )
+            end
             self._darkBackdrop:Show()
         else
-            self._darkBackdrop:Hide()
+            if isAlt then
+                H.applyVerticalGradient(self._darkBackdrop,
+                    { 0.026, 0.038, 0.062, 0.54 },
+                    { 0.066, 0.094, 0.138, 0.66 },
+                    { 0.046, 0.066, 0.100, 0.60 }
+                )
+            else
+                H.applyVerticalGradient(self._darkBackdrop,
+                    { 0.035, 0.052, 0.082, 0.56 },
+                    { 0.082, 0.118, 0.168, 0.68 },
+                    { 0.059, 0.085, 0.125, 0.62 }
+                )
+            end
+            self._darkBackdrop:Show()
         end
 
-        local edgeCol, topCol, edgeThick
-        if ak == "cyan" then
-            edgeCol = isLight and { 0.08, 0.48, 0.88, 0.35 } or { 0.20, 0.74, 0.98, custom and 0.86 or 0.68 }
-            topCol  = isLight and { 0.06, 0.48, 0.88, 0.80 } or { 0.30, 0.80, 1.00, 0.96 }
-            edgeThick = 2
-        elseif ak == "amber" then
-            edgeCol = isLight and { 0.80, 0.40, 0.04, 0.24 } or { 0.88, 0.60, 0.18, custom and 0.56 or 0.38 }
-            topCol  = isLight and { 0.82, 0.42, 0.04, 0.78 } or { 0.98, 0.64, 0.16, 0.94 }
-            edgeThick = 1
-        else
-            edgeCol = isLight and { 0, 0, 0, 0.12 } or { 0.46, 0.56, 0.68, custom and 0.46 or 0.24 }
-            topCol  = isLight and { 0.12, 0.14, 0.18, 0.14 } or { 0.70, 0.78, 0.90, 0.38 }
-            edgeThick = 1
+        if self._topBevel then
+            if custom then
+                self._topBevel:SetColorTexture(1.00, 0.96, 0.88, 0.16)
+            elseif isLight then
+                self._topBevel:SetColorTexture(1.00, 1.00, 1.00, 0.75)
+            else
+                self._topBevel:SetColorTexture(0.85, 0.92, 1.00, 0.16)
+            end
+            self._topBevel:Show()
         end
 
-        if edgeCol and (not isLight or ak == "cyan") then
-            for idx, e in ipairs(self._skinEdges) do
-                if idx <= 2 then
-                    e:SetHeight(edgeThick)
-                else
-                    e:SetWidth(edgeThick)
-                end
-                e:SetColorTexture(edgeCol[1], edgeCol[2], edgeCol[3], edgeCol[4])
-                e:Show()
+        local edgeCol, topCol, tintTop
+        local aH = (ak == "amber") and 3 or 2
+        if custom then
+            if ak == "cyan" then
+                edgeCol = { 0.28, 0.74, 0.96, 0.55 }
+                topCol  = { 0.300, 0.780, 0.980, 0.92 }
+                tintTop = { 0.24, 0.64, 0.92, 0.11 }
+            elseif ak == "amber" then
+                edgeCol = { 0.94, 0.56, 0.16, 0.52 }
+                topCol  = { 0.941, 0.518, 0.125, 0.94 }
+                tintTop = { 0.88, 0.44, 0.10, 0.14 }
+            else
+                local fbr, fbg, fbb = fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22
+                edgeCol = { fbr, fbg, fbb, 0.46 }
+                topCol  = { fbr, fbg, fbb, 0.72 }
+                tintTop = { fbr, fbg, fbb, 0.07 }
+            end
+        elseif isLight then
+            if ak == "cyan" then
+                edgeCol = { 0.06, 0.46, 0.86, 0.30 }
+                topCol  = { 0.060, 0.480, 0.880, 0.86 }
+                tintTop = { 0.06, 0.48, 0.88, 0.08 }
+            elseif ak == "amber" then
+                edgeCol = { 0.82, 0.40, 0.04, 0.26 }
+                topCol  = { 0.840, 0.410, 0.040, 0.92 }
+                tintTop = { 0.84, 0.41, 0.04, 0.10 }
+            else
+                edgeCol = { 0.08, 0.14, 0.24, 0.14 }
+                topCol  = { 0.240, 0.320, 0.440, 0.28 }
+                tintTop = { 0.24, 0.32, 0.44, 0.04 }
             end
         else
-            for _, e in ipairs(self._skinEdges) do e:Hide() end
+            if ak == "cyan" then
+                edgeCol = { 0.36, 0.72, 0.96, 0.34 }
+                topCol  = { 0.320, 0.780, 0.980, 0.92 }
+                tintTop = { 0.24, 0.64, 0.92, 0.13 }
+            elseif ak == "amber" then
+                edgeCol = { 0.94, 0.55, 0.18, 0.28 }
+                topCol  = { 0.941, 0.518, 0.125, 0.96 }
+                tintTop = { 0.88, 0.44, 0.10, 0.16 }
+            else
+                edgeCol = { 0.62, 0.74, 0.88, 0.20 }
+                topCol  = { 0.680, 0.780, 0.900, 0.42 }
+                tintTop = { 0.72, 0.82, 0.95, 0.08 }
+            end
         end
-        if topCol then
-            self._topAccent:SetColorTexture(topCol[1], topCol[2], topCol[3], topCol[4])
-            self._topAccent:Show()
-            if self._hdrTint then
-                if not isLight then
-                    local tintA = (ak == "cyan" or ak == "amber") and 0.065 or 0.040
-                    self._hdrTint:SetColorTexture(topCol[1], topCol[2], topCol[3], tintA)
-                    self._hdrTint:Show()
-                else
-                    self._hdrTint:Hide()
-                end
+
+        for idx, e in ipairs(self._skinEdges) do
+            if idx <= 2 then
+                e:SetHeight(1)
+            else
+                e:SetWidth(1)
             end
-        else
-            self._topAccent:Hide()
-            if self._hdrTint then self._hdrTint:Hide() end
+            e:SetColorTexture(edgeCol[1], edgeCol[2], edgeCol[3], edgeCol[4])
+            e:Show()
+        end
+
+        self._topAccent:SetHeight(aH)
+        self._topAccent:SetColorTexture(topCol[1], topCol[2], topCol[3], topCol[4])
+        self._topAccent:Show()
+
+        if self._hdrTint then
+            H.applyVerticalGradient(self._hdrTint,
+                { tintTop[1], tintTop[2], tintTop[3], 0.00 },
+                tintTop,
+                { tintTop[1], tintTop[2], tintTop[3], tintTop[4] * 0.5 }
+            )
+            self._hdrTint:Show()
         end
     end
 
     return frame
 end
 
-function H.createMiniButton(parent, text, w, h, fontSize, onClick)
+function H.createMiniButton(parent, text, w, h, fontSize, onClick, square)
     local T = ns.Theme
     local bh = h or 20
     local btn = CreateFrame("Button", nil, parent)
     btn:SetSize(w or 44, bh)
-    btn._framedStyle = "glass_r8"
+    btn._framedStyle = square and "square_0px" or "glass_r8"
     btn._enabled = true
     btn._active = false
     btn._hovered = false
@@ -1121,7 +1891,7 @@ function H.createMiniButton(parent, text, w, h, fontSize, onClick)
     btn._labelDown = false
 
     local cornerSz = min(6, max(4, floor(bh * 0.35)))
-    if T and type(T.NineApple) == "function" then
+    if not square and T and type(T.NineApple) == "function" then
         btn.plate = T.NineApple(btn, "glass_r8",
             { 0.08, 0.12, 0.16, 0.90 },
             { 0.45, 0.56, 0.68, 0.65 },
@@ -1165,55 +1935,73 @@ function H.createMiniButton(parent, text, w, h, fontSize, onClick)
     function btn:Paint(pal)
         pal = pal or H.getPalette()
         local isLight = (pal.mode == "light")
-        local custom = T and T.IsCustomSkin and T.IsCustomSkin()
-        local bgCol, txtCol, brdCol
+        local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
+        local hovered = (self._hovered == true)
+        local bgR, bgG, bgB, bgA
+        local brR, brG, brB, brA
+        local txtCol
         if self._active then
             if self._accent then
-                bgCol = isLight and { 0.80, 0.36, 0.02, 0.94 } or { 0.95, 0.56, 0.10, 0.94 }
-                txtCol = isLight and { 1, 1, 1, 1 } or { 0.05, 0.05, 0.07, 1 }
-                brdCol = isLight and { 0.96, 0.62, 0.18, 0.95 } or { 1.00, 0.78, 0.34, 0.95 }
+                local bgc = isLight and STUDIO_PAL.btnAccBgLight or STUDIO_PAL.btnAccBgDark
+                local brc = isLight and STUDIO_PAL.btnAccBrdLight or STUDIO_PAL.btnAccBrdDark
+                bgR, bgG, bgB, bgA = bgc[1], bgc[2], bgc[3], bgc[4]
+                brR, brG, brB, brA = brc[1], brc[2], brc[3], brc[4]
+                txtCol = isLight and STUDIO_PAL.bbInkLight or STUDIO_PAL.bbInkDark
             elseif custom then
-                local fb = pal.frameBorder or pal.accentOrange or { 0.83, 0.64, 0.24, 0.88 }
-                bgCol = isLight and { 0.14, 0.38, 0.24, 0.92 } or { 0.09, 0.32, 0.20, 0.94 }
-                txtCol = isLight and { 1, 1, 1, 1 } or { 0.98, 0.96, 0.90, 1.0 }
-                brdCol = { fb[1] or 0.83, fb[2] or 0.64, fb[3] or 0.24, 0.94 }
+                local fb = pal.frameBorder or pal.accentOrange or STUDIO_PAL.btnBaronDefFb
+                local bgc = isLight and STUDIO_PAL.btnBaronActBgLight or STUDIO_PAL.btnBaronActBgDark
+                bgR, bgG, bgB, bgA = bgc[1], bgc[2], bgc[3], bgc[4]
+                brR, brG, brB, brA = fb[1] or 0.83, fb[2] or 0.64, fb[3] or 0.24, 0.94
+                txtCol = isLight and STUDIO_PAL.bbInkLight or STUDIO_PAL.btnBaronActInkDark
             else
-                bgCol = isLight and { 0.12, 0.14, 0.18, 0.16 } or { 0.18, 0.24, 0.34, 0.92 }
+                local bgc = isLight and STUDIO_PAL.btnActBgLight or STUDIO_PAL.btnActBgDark
+                local brc = pal.accentOrange or pal.border or STUDIO_PAL.btnDefBorder
+                bgR, bgG, bgB, bgA = bgc[1], bgc[2], bgc[3], bgc[4]
+                brR, brG, brB, brA = brc[1] or 0.7, brc[2] or 0.7, brc[3] or 0.7, brc[4] or 0.75
                 txtCol = pal.text
-                brdCol = pal.accentOrange or pal.border
             end
         elseif custom then
-            local alt = pal.cardAltBg or { 0.06, 0.14, 0.10, 0.92 }
-            local fb = pal.frameBorder or pal.border or { 0.72, 0.56, 0.22, 0.74 }
-            bgCol = isLight and { alt[1] or 0.92, alt[2] or 0.90, alt[3] or 0.86, 0.94 }
-                or { (alt[1] or 0.06) * 0.85, (alt[2] or 0.12) * 0.95, (alt[3] or 0.10) * 0.90, 0.92 }
-            txtCol = self._hovered and pal.text or pal.textSecondary
-            brdCol = { fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, self._hovered and 0.96 or 0.68 }
+            local alt = pal.cardAltBg or STUDIO_PAL.btnBaronDefAlt
+            local fb = pal.frameBorder or pal.border or STUDIO_PAL.defFrameBorder
+            if isLight then
+                bgR, bgG, bgB, bgA = alt[1] or 0.92, alt[2] or 0.90, alt[3] or 0.86, 0.94
+            else
+                bgR, bgG, bgB, bgA = (alt[1] or 0.06) * 0.85, (alt[2] or 0.12) * 0.95, (alt[3] or 0.10) * 0.90, 0.92
+            end
+            brR, brG, brB, brA = fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, hovered and 0.96 or 0.68
+            txtCol = hovered and pal.text or pal.textSecondary
         else
-            bgCol = isLight
-                and (self._hovered and { 0.88, 0.90, 0.94, 0.96 } or { 0.94, 0.95, 0.97, 0.94 })
-                or (self._hovered and { 0.14, 0.17, 0.22, 0.94 } or { 0.09, 0.11, 0.15, 0.90 })
-            txtCol = self._hovered and pal.text or pal.textSecondary
-            local b = pal.border or { 1, 1, 1, 0.18 }
-            brdCol = { b[1] or 1, b[2] or 1, b[3] or 1, self._hovered and 0.52 or 0.28 }
+            local bgc
+            if isLight then
+                bgc = hovered and STUDIO_PAL.btnLightHoverBg or STUDIO_PAL.btnLightBg
+            else
+                bgc = hovered and STUDIO_PAL.btnDarkHoverBg or STUDIO_PAL.btnDarkBg
+            end
+            bgR, bgG, bgB, bgA = bgc[1], bgc[2], bgc[3], bgc[4]
+            local b = pal.border or STUDIO_PAL.btnDefBorder
+            brR, brG, brB, brA = b[1] or 1, b[2] or 1, b[3] or 1, hovered and 0.52 or 0.28
+            txtCol = hovered and pal.text or pal.textSecondary
         end
 
-        local strokeA = self._hovered and min(1.0, (brdCol[4] or 0.75) + 0.18) or (brdCol[4] or 0.75)
-        local sr = self._hovered and min(1.0, (brdCol[1] or 0.7) + 0.12) or (brdCol[1] or 0.7)
-        local sg = self._hovered and min(1.0, (brdCol[2] or 0.7) + 0.12) or (brdCol[2] or 0.7)
-        local sb = self._hovered and min(1.0, (brdCol[3] or 0.7) + 0.12) or (brdCol[3] or 0.7)
+        local strokeA = hovered and min(1.0, brA + 0.18) or brA
+        local sr = hovered and min(1.0, brR + 0.12) or brR
+        local sg = hovered and min(1.0, brG + 0.12) or brG
+        local sb = hovered and min(1.0, brB + 0.12) or brB
 
         if self.plate then
             if self.plate.SetFill then
-                self.plate:SetFill(bgCol[1], bgCol[2], bgCol[3], bgCol[4] or 0.92)
+                self.plate:SetFill(bgR, bgG, bgB, bgA)
             end
             if self.plate.SetStroke then
                 self.plate:SetStroke(sr, sg, sb, strokeA)
             end
         else
-            if self.bg then self.bg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], bgCol[4] or 0.92) end
-            for _, b in ipairs(self._borders or {}) do
-                b:SetColorTexture(sr, sg, sb, strokeA)
+            if self.bg then self.bg:SetColorTexture(bgR, bgG, bgB, bgA) end
+            local borders = self._borders
+            if borders then
+                for i = 1, #borders do
+                    borders[i]:SetColorTexture(sr, sg, sb, strokeA)
+                end
             end
         end
         if self.hoverTex then
@@ -1429,8 +2217,8 @@ function H.emptySnapshot(econKey, rangeKey, filterKey, freshness)
         timing = {
             econKey = econKey or "Normal-Horde",
             freshnessText = freshness or "Live",
-            bestSellText = "Open AH to scan",
-            bestBuyText = "Open AH to scan",
+            bestSellText = "--",
+            bestBuyText = "--",
             watchlistCount = 0,
             trackedCraftsCount = 0,
         },
@@ -1440,9 +2228,62 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Panel Builders (Zero Allocations After Create)
 ---------------------------------------------------------------------------------------------------
+function Builders.buildStudioBackdrop(ctx)
+    local view = ctx.view
+    local studioBg = view:CreateTexture(nil, "BACKGROUND", nil, -6)
+    studioBg:SetAllPoints(view)
+
+    local studioBeams = view:CreateTexture(nil, "BACKGROUND", nil, -5)
+    studioBeams:SetAllPoints(view)
+    studioBeams:SetTexture(C.BLOOMBERG_ROOT .. "studio_bg", "CLAMP", "CLAMP")
+    studioBeams:SetTexCoord(0, 1, 1, 0)
+
+    local studioVignette = view:CreateTexture(nil, "BACKGROUND", nil, -4)
+    studioVignette:SetAllPoints(view)
+
+    local studioFrameEdges = {}
+    for _, side in ipairs({ "top", "bottom", "left", "right" }) do
+        local edge = view:CreateTexture(nil, "BORDER", nil, -2)
+        if side == "top" then
+            edge:SetPoint("TOPLEFT", view, "TOPLEFT", 0, 0)
+            edge:SetPoint("TOPRIGHT", view, "TOPRIGHT", 0, 0)
+            edge:SetHeight(1)
+        elseif side == "bottom" then
+            edge:SetPoint("BOTTOMLEFT", view, "BOTTOMLEFT", 0, 0)
+            edge:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", 0, 0)
+            edge:SetHeight(1)
+        elseif side == "left" then
+            edge:SetPoint("TOPLEFT", view, "TOPLEFT", 0, 0)
+            edge:SetPoint("BOTTOMLEFT", view, "BOTTOMLEFT", 0, 0)
+            edge:SetWidth(1)
+        else
+            edge:SetPoint("TOPRIGHT", view, "TOPRIGHT", 0, 0)
+            edge:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", 0, 0)
+            edge:SetWidth(1)
+        end
+        edge:Hide()
+        studioFrameEdges[#studioFrameEdges + 1] = edge
+    end
+
+    ctx.studioBg = studioBg
+    ctx.studioBeams = studioBeams
+    ctx.studioVignette = studioVignette
+    ctx.studioFrameEdges = studioFrameEdges
+    view.studioBg = studioBg
+    view.studioBeams = studioBeams
+    view.studioVignette = studioVignette
+    view.studioFrameEdges = studioFrameEdges
+end
+
 function Builders.buildBanner(ctx)
     local banner = CreateFrame("Frame", nil, ctx.view)
     banner:SetHeight(32)
+    banner.bg = banner:CreateTexture(nil, "BACKGROUND", nil, 0)
+    banner.bg:SetAllPoints()
+    banner.botSep = banner:CreateTexture(nil, "BORDER", nil, 1)
+    banner.botSep:SetPoint("BOTTOMLEFT", banner, "BOTTOMLEFT", 0, 0)
+    banner.botSep:SetPoint("BOTTOMRIGHT", banner, "BOTTOMRIGHT", 0, 0)
+    banner.botSep:SetHeight(1)
 
     local bloomBadge = CreateFrame("Frame", nil, banner)
     bloomBadge:SetSize(76, 20)
@@ -1526,7 +2367,7 @@ function Builders.buildBanner(ctx)
 end
 
 function Builders.buildStagePanel(ctx)
-    local panel = H.createCard(ctx.view, "cardBg", "border", "cyan")
+    local panel = H.createCard(ctx.view, "cardBg", "border", "cyan", 31)
 
     -- Top broadcast bar (34px)
     local hdr = CreateFrame("Frame", nil, panel)
@@ -1624,16 +2465,28 @@ function Builders.buildStagePanel(ctx)
     emptyFs:SetText("No chart data yet - scan the AH or record ledger activity")
     emptyFs:Hide()
 
-    local hGrid, yLabels = {}, {}
+    local hGrid, yLabels, yPillBgs = {}, {}, {}
     for i = 1, 3 do
-        local gl = canvas:CreateTexture(nil, "BACKGROUND", nil, 3)
+        local gl = canvas:CreateTexture(nil, "BACKGROUND", nil, 2)
         gl:SetHeight(1)
         gl:Hide()
         hGrid[i] = gl
+        local yp = canvas:CreateTexture(nil, "BACKGROUND", nil, 4)
+        yp:SetSize(60, 14)
+        yp:Hide()
+        yPillBgs[i] = yp
         local yl = H.makeFS(canvas, 10, "regular", "RIGHT")
-        yl:SetWidth(62)
+        yl:SetWidth(60)
         yl:Hide()
         yLabels[i] = yl
+    end
+
+    local vGrid = {}
+    for i = 1, 4 do
+        local vg = canvas:CreateTexture(nil, "BACKGROUND", nil, 2)
+        vg:SetWidth(1)
+        vg:Hide()
+        vGrid[i] = vg
     end
 
     local xLabels = {}
@@ -1682,13 +2535,13 @@ function Builders.buildStagePanel(ctx)
 
     local refDots = {}
     for i = 1, C.MAX_REF_DOTS do
-        local d = canvas:CreateTexture(nil, "ARTWORK", nil, 2)
+        local d = canvas:CreateTexture(nil, "ARTWORK", nil, 1)
         d:SetHeight(1)
         d:Hide()
         refDots[i] = d
     end
 
-    local zeroLine = canvas:CreateTexture(nil, "ARTWORK", nil, 2)
+    local zeroLine = canvas:CreateTexture(nil, "ARTWORK", nil, 1)
     zeroLine:SetHeight(1)
     zeroLine:Hide()
 
@@ -1698,11 +2551,11 @@ function Builders.buildStagePanel(ctx)
     canvas.crosshair = crosshair
     local crosshairEase = H.attachAlphaEase(crosshair, 0.085, 0.25, 1.0)
 
-    local areaPool = {}
+    local areaPool = H.createTexPool(canvas, C.MAX_STAGE_AREA_STRIPS, "BACKGROUND", 3)
     local wickPool = H.createLinePool(canvas, C.MAX_STAGE_PTS, "ARTWORK", 2)
-    local glowPool = H.createLinePool(canvas, C.MAX_STAGE_PTS, "ARTWORK", 2)
-    local linePool = H.createLinePool(canvas, C.MAX_STAGE_PTS, "ARTWORK", 3)
-    local line2Pool = H.createLinePool(canvas, C.MAX_STAGE_PTS, "ARTWORK", 4)
+    local glowPool = H.createLinePool(canvas, C.MAX_STAGE_CURVE_SEGS, "ARTWORK", 2)
+    local linePool = H.createLinePool(canvas, C.MAX_STAGE_CURVE_SEGS, "ARTWORK", 3)
+    local line2Pool = H.createLinePool(canvas, C.MAX_STAGE_CURVE_SEGS, "ARTWORK", 4)
 
     -- Bottom lower-third tickerStrip (36px)
     local tickerStrip = CreateFrame("Frame", nil, panel)
@@ -1715,25 +2568,51 @@ function Builders.buildStagePanel(ctx)
     tickerStrip.topSep:SetPoint("TOPLEFT", tickerStrip, "TOPLEFT", 0, 0)
     tickerStrip.topSep:SetPoint("TOPRIGHT", tickerStrip, "TOPRIGHT", 0, 0)
     tickerStrip.topSep:SetHeight(1)
+    tickerStrip.leftBar = tickerStrip:CreateTexture(nil, "ARTWORK", nil, 2)
+    tickerStrip.leftBar:SetWidth(3)
+    tickerStrip.leftBar:SetPoint("TOPLEFT", tickerStrip, "TOPLEFT", 0, -1)
+    tickerStrip.leftBar:SetPoint("BOTTOMLEFT", tickerStrip, "BOTTOMLEFT", 0, 0)
 
     local kpiCells, kpiDivs = {}, {}
     local kpiTitles = { "TODAY PROFIT", "NET WORTH", "TOP MOVER" }
     for idx = 1, 3 do
         local cell = CreateFrame("Button", nil, tickerStrip)
+        local leftInset = (idx == 1) and 12 or 10
         cell.kLabel = H.makeFS(cell, 9, "semibold", "LEFT")
-        cell.kLabel:SetPoint("TOPLEFT", cell, "TOPLEFT", 10, -4)
+        cell.kLabel:SetPoint("TOPLEFT", cell, "TOPLEFT", leftInset, -4)
         cell.kLabel:SetPoint("TOPRIGHT", cell, "TOPRIGHT", -6, -4)
         cell.kLabel:SetText(kpiTitles[idx])
 
-        cell.kVal = H.makeFS(cell, 11, "semibold", "LEFT")
-        cell.kVal:SetPoint("BOTTOMLEFT", cell, "BOTTOMLEFT", 10, 4)
-        cell.kVal:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -6, 4)
+        cell.kVal = H.makeFS(cell, 12, "bold", "LEFT")
+        cell.kVal:SetPoint("BOTTOMLEFT", cell, "BOTTOMLEFT", leftInset, 3)
+        cell.kVal:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -6, 3)
         cell.kVal:SetText("--")
 
         if idx == 3 then
+            cell.hl = cell:CreateTexture(nil, "BACKGROUND", nil, 3)
+            cell.hl:SetPoint("TOPLEFT", cell, "TOPLEFT", 1, -1)
+            cell.hl:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -1, 1)
+            cell.hl:Hide()
+            cell._hlEase = H.attachAlphaEase(cell.hl, 0.085, 0.25, 1.0)
+            cell:SetScript("OnEnter", function(self)
+                local tm = ctx.state.snap and ctx.state.snap.kpis and ctx.state.snap.kpis.topMover
+                if not (type(tm) == "table" and tm.key ~= nil) then
+                    if self._hlEase then self._hlEase:Stop() end
+                    self.hl:Hide()
+                    return
+                end
+                local r, g, b, a = H.getHoverColor(H.getPalette())
+                self.hl:SetColorTexture(r, g, b, a)
+                self.hl:Show()
+                if self._hlEase then self._hlEase:Play(false) end
+            end)
+            cell:SetScript("OnLeave", function(self)
+                if self._hlEase then self._hlEase:Stop() end
+                self.hl:Hide()
+            end)
             cell:SetScript("OnClick", function()
                 local tm = ctx.state.snap and ctx.state.snap.kpis and ctx.state.snap.kpis.topMover
-                if tm and tm.key then
+                if type(tm) == "table" and tm.key ~= nil then
                     ctx.view:SelectStock(tm.key, false)
                 end
             end)
@@ -1741,7 +2620,10 @@ function Builders.buildStagePanel(ctx)
         H.attachTooltip(cell, kpiTitles[idx], function(self)
             local valTxt = self._fullTip or ((self.kVal and self.kVal.GetText) and self.kVal:GetText()) or "--"
             if idx == 3 then
-                return tostring(valTxt) .. "\nClick to focus in Market Spotlight."
+                local tm = ctx.state.snap and ctx.state.snap.kpis and ctx.state.snap.kpis.topMover
+                if type(tm) == "table" and tm.key ~= nil then
+                    return tostring(valTxt) .. "\nClick to focus in Market Spotlight."
+                end
             end
             return tostring(valTxt)
         end)
@@ -1760,7 +2642,7 @@ function Builders.buildStagePanel(ctx)
         autoBtn = autoBtn, unpinBtn = unpinBtn, hdrSep = hdrSep,
         canvas = canvas, plotWell = plotWell, volSep = volSep,
         legendFs = legendFs, volMaxFs = volMaxFs, refLabelFs = refLabelFs,
-        emptyFs = emptyFs, hGrid = hGrid, yLabels = yLabels, xLabels = xLabels,
+        emptyFs = emptyFs, hGrid = hGrid, vGrid = vGrid, yLabels = yLabels, yPillBgs = yPillBgs, xLabels = xLabels,
         volPool = volPool, bodyPool = bodyPool, dotPool = dotPool,
         hoverPool = hoverPool, refDots = refDots, zeroLine = zeroLine,
         crosshair = crosshair, crosshairEase = crosshairEase,
@@ -1775,16 +2657,16 @@ function Builders.buildStagePanel(ctx)
 end
 
 function Builders.buildNewsPanel(ctx)
-    local panel = H.createCard(ctx.view, "cardBg", "border", "amber")
+    local panel = H.createCard(ctx.view, "cardBg", "border", "amber", 30)
 
     local hdr = CreateFrame("Frame", nil, panel)
     hdr:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
     hdr:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, 0)
     hdr:SetHeight(34)
 
-    local titleFs = H.makeFS(hdr, 12, "semibold", "LEFT")
+    local titleFs = H.makeFS(hdr, 14, "bold", "LEFT")
     titleFs:SetPoint("LEFT", hdr, "LEFT", 12, 0)
-    titleFs:SetText("MARKET HEADLINES")
+    titleFs:SetText("Top News")
 
     local filterDefs = {
         { key = "all",   label = "All",   w = 34, tipTitle = "All Headlines", tipBody = "Show all craft cost moves, reagent deals, and sales headlines." },
@@ -1796,12 +2678,12 @@ function Builders.buildNewsPanel(ctx)
     local rightAnchor = nil
     for i = #filterDefs, 1, -1 do
         local def = filterDefs[i]
-        local b = H.createMiniButton(hdr, def.label, def.w, 20, 10, function()
+        local b = H.createMiniButton(hdr, def.label, def.w, 18, 10, function()
             ctx.state.newsFilter = def.key
             ctx.state.newsOffset = 0
             Render.paintNewsFilters(ctx)
             Render.renderNews(ctx)
-        end)
+        end, true)
         H.attachTooltip(b, def.tipTitle, def.tipBody)
         if not rightAnchor then
             b:SetPoint("RIGHT", hdr, "RIGHT", -8, 0)
@@ -1812,7 +2694,33 @@ function Builders.buildNewsPanel(ctx)
         filterBtns[def.key] = b
         rightAnchor = b
     end
-    titleFs:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
+
+    local statusPill = CreateFrame("Frame", nil, hdr)
+    statusPill:SetSize(78, 18)
+    statusPill:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
+    statusPill.bg = statusPill:CreateTexture(nil, "BACKGROUND", nil, 0)
+    statusPill.bg:SetAllPoints()
+    local spTop = statusPill:CreateTexture(nil, "BORDER", nil, 1)
+    spTop:SetPoint("TOPLEFT", 0, 0); spTop:SetPoint("TOPRIGHT", 0, 0); spTop:SetHeight(1)
+    local spBot = statusPill:CreateTexture(nil, "BORDER", nil, 1)
+    spBot:SetPoint("BOTTOMLEFT", 0, 0); spBot:SetPoint("BOTTOMRIGHT", 0, 0); spBot:SetHeight(1)
+    local spLeft = statusPill:CreateTexture(nil, "BORDER", nil, 1)
+    spLeft:SetPoint("TOPLEFT", 0, 0); spLeft:SetPoint("BOTTOMLEFT", 0, 0); spLeft:SetWidth(1)
+    local spRight = statusPill:CreateTexture(nil, "BORDER", nil, 1)
+    spRight:SetPoint("TOPRIGHT", 0, 0); spRight:SetPoint("BOTTOMRIGHT", 0, 0); spRight:SetWidth(1)
+    statusPill.edges = { spTop, spBot, spLeft, spRight }
+    statusPill.label = H.makeFS(statusPill, 9, "semibold", "CENTER")
+    statusPill.label:SetPoint("LEFT", statusPill, "LEFT", 4, 0)
+    statusPill.label:SetPoint("RIGHT", statusPill, "RIGHT", -4, 0)
+    statusPill.label:SetText("Auto | 12s")
+    if statusPill.EnableMouse then statusPill:EnableMouse(true) end
+    H.attachTooltip(statusPill, "Broadcast Feed Cadence", function()
+        return ctx.state.autoRotate
+            and "Auto-rotation active (12s stage cycle). Click Auto in Stage header to pause."
+            or "Live feed mode (auto-rotation paused). Click Auto in Stage header to resume."
+    end)
+
+    titleFs:SetPoint("RIGHT", statusPill, "LEFT", -8, 0)
 
     local hdrSep = panel:CreateTexture(nil, "BORDER")
     hdrSep:SetPoint("TOPLEFT", panel, "TOPLEFT", 1, -34)
@@ -1822,18 +2730,16 @@ function Builders.buildNewsPanel(ctx)
     local body = CreateFrame("Frame", nil, panel)
     body:SetPoint("TOPLEFT", panel, "TOPLEFT", 6, -37)
     body:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -6, 6)
-    if body.EnableMouseWheel then
-        body:EnableMouseWheel(true)
-        body:SetScript("OnMouseWheel", function(_, delta)
-            local list = ctx.state.filteredNews or {}
-            local maxOff = max(0, #list - ctx.state.visibleNewsRows)
-            local nextOff = H.clamp(ctx.state.newsOffset - (delta > 0 and 1 or -1), 0, maxOff)
-            if nextOff ~= ctx.state.newsOffset then
-                ctx.state.newsOffset = nextOff
-                Render.renderNews(ctx)
-            end
-        end)
-    end
+    if body.EnableMouseWheel then body:EnableMouseWheel(true) end
+    body:SetScript("OnMouseWheel", function(_, delta)
+        local list = ctx.state.filteredNews or {}
+        local maxOff = max(0, #list - ctx.state.visibleNewsRows)
+        local nextOff = H.clamp(ctx.state.newsOffset - (delta > 0 and 1 or -1), 0, maxOff)
+        if nextOff ~= ctx.state.newsOffset then
+            ctx.state.newsOffset = nextOff
+            Render.renderNews(ctx)
+        end
+    end)
 
     local sb = H.createScrollbar(body)
     local emptyFs = H.makeFS(body, 11, "regular", "CENTER")
@@ -1854,9 +2760,10 @@ function Builders.buildNewsPanel(ctx)
         row._hlEase = H.attachAlphaEase(row.hl, 0.085, 0.25, 1.0)
 
         row.dot = row:CreateTexture(nil, "ARTWORK")
-        row.dot:SetSize(8, 8)
-        row.dot:SetPoint("LEFT", row, "LEFT", 6, 0)
-        row.dot:SetTexture(H.asset("circle_fill", "circle_fill"))
+        row.dot:SetSize(10, 10)
+        row.dot:SetPoint("LEFT", row, "LEFT", 7, 0)
+        row.dot:SetTexture(H.asset("icon_chevron_down", "icon_chevron_down"))
+        row.dot:SetTexCoord(1, 0, 0, 0, 1, 1, 0, 1)
 
         row.badge = CreateFrame("Frame", nil, row)
         row.badge:SetSize(60, 17)
@@ -1866,9 +2773,11 @@ function Builders.buildNewsPanel(ctx)
         row.badge.label = H.makeFS(row.badge, 9, "semibold", "CENTER")
         row.badge.label:SetPoint("CENTER", row.badge, "CENTER", 0, 0)
 
-        row.titleFs = H.makeFS(row, 11, "semibold", "LEFT")
-        row.titleFs:SetPoint("LEFT", row.dot, "RIGHT", 7, 0)
+        row.titleFs = H.makeFS(row, 11, "regular", "LEFT")
+        row.titleFs:SetPoint("LEFT", row.dot, "RIGHT", 6, 0)
         row.titleFs:SetPoint("RIGHT", row.badge, "LEFT", -8, 0)
+        row._isLead = false
+        row._modeSig = nil
 
         row.sep = row:CreateTexture(nil, "BORDER")
         row.sep:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 0)
@@ -1876,9 +2785,8 @@ function Builders.buildNewsPanel(ctx)
         row.sep:SetHeight(1)
 
         row:SetScript("OnEnter", function(self)
-            local pal = H.getPalette()
-            local hv = pal.rowHover or { 1, 1, 1, 0.07 }
-            self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
+            local r, g, b, a = H.getHoverColor(H.getPalette())
+            self.hl:SetColorTexture(r, g, b, a)
             self.hl:Show()
             if self._hlEase then self._hlEase:Play(false) end
             Render.showNewsTooltip(ctx, self)
@@ -1911,7 +2819,7 @@ function Builders.buildNewsPanel(ctx)
     end
 
     ctx.news = {
-        panel = panel, hdr = hdr, titleFs = titleFs, filterBtns = filterBtns,
+        panel = panel, hdr = hdr, titleFs = titleFs, statusPill = statusPill, filterBtns = filterBtns,
         hdrSep = hdrSep, body = body, sb = sb, emptyFs = emptyFs, rows = rows,
     }
     ctx.view.newsPanel = panel
@@ -1919,7 +2827,7 @@ function Builders.buildNewsPanel(ctx)
 end
 
 function Builders.buildSpotlightPanel(ctx)
-    local panel = H.createCard(ctx.view, "cardBg", "border", "cyan")
+    local panel = H.createCard(ctx.view, "cardBg", "border", "cyan", 33)
 
     -- Header (36px)
     local hdr = CreateFrame("Frame", nil, panel)
@@ -2069,14 +2977,29 @@ function Builders.buildSpotlightPanel(ctx)
     H.attachTooltip(styleChip, "Toggle Chart Style", "Switch Spotlight and Broadcast Stage between Candlestick and Smooth Line charts.")
     legendFs:SetPoint("TOPRIGHT", styleChip, "TOPLEFT", -6, 0)
 
-    local midGrid = canvas:CreateTexture(nil, "BACKGROUND", nil, 3)
+    local midGrid = canvas:CreateTexture(nil, "BACKGROUND", nil, 2)
     midGrid:SetHeight(1)
     midGrid:Hide()
 
+    local vGrid = {}
+    for i = 1, 2 do
+        local vg = canvas:CreateTexture(nil, "BACKGROUND", nil, 2)
+        vg:SetWidth(1)
+        vg:Hide()
+        vGrid[i] = vg
+    end
+
+    local hiPillBg = canvas:CreateTexture(nil, "BACKGROUND", nil, 4)
+    hiPillBg:SetSize(54, 13)
+    hiPillBg:Hide()
+    local loPillBg = canvas:CreateTexture(nil, "BACKGROUND", nil, 4)
+    loPillBg:SetSize(54, 13)
+    loPillBg:Hide()
+
     local hiFs = H.makeFS(canvas, 9, "regular", "RIGHT")
-    hiFs:SetPoint("TOPRIGHT", canvas, "TOPRIGHT", -2, -21)
+    hiFs:SetPoint("TOPRIGHT", canvas, "TOPRIGHT", -3, -21)
     local loFs = H.makeFS(canvas, 9, "regular", "RIGHT")
-    loFs:SetPoint("BOTTOMRIGHT", canvas, "BOTTOMRIGHT", -2, 18)
+    loFs:SetPoint("BOTTOMRIGHT", canvas, "BOTTOMRIGHT", -3, 18)
 
     local xStartFs = H.makeFS(canvas, 9, "regular", "LEFT")
     xStartFs:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", 4, 3)
@@ -2098,7 +3021,7 @@ function Builders.buildSpotlightPanel(ctx)
         bodyPool[i] = b
 
         local dt = canvas:CreateTexture(nil, "ARTWORK", nil, 4)
-        dt:SetSize(4, 4)
+        dt:SetSize(5, 5)
         dt:SetTexture(H.asset("circle_fill", "circle_fill"))
         dt:Hide()
         dotPool[i] = dt
@@ -2110,17 +3033,18 @@ function Builders.buildSpotlightPanel(ctx)
         d:Hide()
         baseDots[i] = d
     end
-    local areaPool = {}
+    local areaPool = H.createTexPool(canvas, C.MAX_SPOT_AREA_STRIPS, "BACKGROUND", 3)
     local wickPool = H.createLinePool(canvas, C.MAX_SPOT_SEGS + 1, "ARTWORK", 2)
-    local glowPool = H.createLinePool(canvas, C.MAX_SPOT_SEGS, "ARTWORK", 2)
-    local linePool = H.createLinePool(canvas, C.MAX_SPOT_SEGS, "ARTWORK", 3)
+    local glowPool = H.createLinePool(canvas, C.MAX_SPOT_CURVE_SEGS, "ARTWORK", 2)
+    local linePool = H.createLinePool(canvas, C.MAX_SPOT_CURVE_SEGS, "ARTWORK", 3)
 
     ctx.spot = {
         panel = panel, hdr = hdr, icon = icon, titleFs = titleFs,
         starBtn = starBtn, pinBtn = pinBtn, deepBtn = deepBtn, hdrSep = hdrSep,
         priceFs = priceFs, deltaFs = deltaFs, deltaSubFs = deltaSubFs,
         stat1L = stat1L, stat1R = stat1R, stat2L = stat2L, stat2R = stat2R, statSep = statSep,
-        canvas = canvas, plotWell = plotWell, legendFs = legendFs, styleChip = styleChip, midGrid = midGrid,
+        canvas = canvas, plotWell = plotWell, legendFs = legendFs, styleChip = styleChip,
+        midGrid = midGrid, vGrid = vGrid, hiPillBg = hiPillBg, loPillBg = loPillBg,
         hiFs = hiFs, loFs = loFs, xStartFs = xStartFs, xEndFs = xEndFs, emptyFs = emptyFs,
         bodyPool = bodyPool, dotPool = dotPool,
         baseDots = baseDots, areaPool = areaPool, wickPool = wickPool, glowPool = glowPool, linePool = linePool,
@@ -2129,7 +3053,7 @@ function Builders.buildSpotlightPanel(ctx)
 end
 
 function Builders.buildActivePanel(ctx)
-    local panel = H.createCard(ctx.view, "cardBg", "border", "neutral")
+    local panel = H.createCard(ctx.view, "cardBg", "border", "neutral", 25)
 
     local hdr = CreateFrame("Frame", nil, panel)
     hdr:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
@@ -2197,9 +3121,8 @@ function Builders.buildActivePanel(ctx)
         row.sep:SetHeight(1)
 
         row:SetScript("OnEnter", function(self)
-            local pal = H.getPalette()
-            local hv = pal.rowHover or { 1, 1, 1, 0.07 }
-            self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
+            local r, g, b, a = H.getHoverColor(H.getPalette())
+            self.hl:SetColorTexture(r, g, b, a)
             self.hl:Show()
             if self._hlEase then self._hlEase:Play(false) end
             Render.showStockTooltip(ctx, self, self._stock, "Click to inspect in Market Spotlight")
@@ -2227,16 +3150,11 @@ function Builders.buildActivePanel(ctx)
 end
 
 function Builders.buildTimingPanel(ctx)
-    local panel = H.createCard(ctx.view, "cardAltBg", "border", "amber")
+    local panel = H.createCard(ctx.view, "cardAltBg", "border", "amber", 24)
 
-    local badge = CreateFrame("Frame", nil, panel)
-    badge:SetSize(104, 18)
-    badge:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -8)
-    badge.bg = badge:CreateTexture(nil, "BACKGROUND")
-    badge.bg:SetAllPoints()
-    badge.label = H.makeFS(badge, 9, "semibold", "CENTER")
-    badge.label:SetPoint("CENTER", badge, "CENTER", 0, 0)
-    badge.label:SetText("MARKET WINDOWS")
+    local hdrLeftFs = H.makeFS(panel, 12, "bold", "LEFT")
+    hdrLeftFs:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -7)
+    hdrLeftFs:SetText("Peak Windows")
 
     local watchBtn = H.createMiniButton(panel, "Watchlist >", 72, 18, 10, function()
         if type(ctx.opts.onOpenWatchlist) == "function" then
@@ -2245,17 +3163,36 @@ function Builders.buildTimingPanel(ctx)
             ns.app.setTab("watchlist")
         end
     end)
-    watchBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -8)
+    watchBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -7)
     H.attachTooltip(watchBtn, "Open Watchlist", "Jump to the Watchlist tab to manage favorited crafts and items.")
 
-    local line1 = H.makeFS(panel, 10, "semibold", "LEFT")
-    line1:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -31)
-    line1:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -31)
-    line1:SetText("Sell: -- | Buy: --")
+    local hdrDiv = panel:CreateTexture(nil, "BORDER", nil, 2)
+    hdrDiv:SetSize(1, 13)
+    hdrDiv:SetPoint("LEFT", hdrLeftFs, "RIGHT", 6, 0)
+
+    local hdrRightFs = H.makeFS(panel, 12, "bold", "LEFT")
+    hdrRightFs:SetPoint("LEFT", hdrDiv, "RIGHT", 6, 0)
+    hdrRightFs:SetPoint("RIGHT", watchBtn, "LEFT", -6, 0)
+    hdrRightFs:SetText("Best |cffFF9230Trade|r Hours")
+
+    local hdrSep = panel:CreateTexture(nil, "BORDER", nil, 1)
+    hdrSep:SetPoint("TOPLEFT", panel, "TOPLEFT", 1, -27)
+    hdrSep:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -1, -27)
+    hdrSep:SetHeight(1)
+
+    local line1 = H.makeFS(panel, 11, "bold", "LEFT")
+    line1:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -34)
+    line1:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -34)
+    line1:SetText("Peak Sell: --  |  Best Buy: --")
+
+    local calloutFs = H.makeFS(panel, 12, "bold", "LEFT")
+    calloutFs:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -52)
+    calloutFs:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -52)
+    calloutFs:SetText("Scan AH for Live Trade Windows")
 
     local line2 = H.makeFS(panel, 10, "regular", "LEFT")
-    line2:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 8)
-    line2:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -10, 8)
+    line2:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -70)
+    line2:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -70)
     line2:SetText("Normal-Horde")
 
     if panel.EnableMouse then panel:EnableMouse(true) end
@@ -2290,18 +3227,20 @@ function Builders.buildTimingPanel(ctx)
     end)
 
     ctx.timing = {
-        panel = panel, badge = badge, watchBtn = watchBtn, line1 = line1, line2 = line2,
+        panel = panel, hdrLeftFs = hdrLeftFs, hdrDiv = hdrDiv, hdrRightFs = hdrRightFs, hdrSep = hdrSep,
+        watchBtn = watchBtn, line1 = line1, calloutFs = calloutFs, line2 = line2,
     }
     ctx.view.timingPanel = panel
+    ctx.view._timing = ctx.timing
 end
 
 function Builders.buildRailPanel(ctx)
-    local panel = H.createCard(ctx.view, "cardAltBg", "border", "neutral")
+    local panel = H.createCard(ctx.view, "cardAltBg", "border", "amber", 28)
 
     local filterBar = CreateFrame("Frame", nil, panel)
-    filterBar:SetPoint("TOPLEFT", panel, "TOPLEFT", 6, -5)
-    filterBar:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -6, -5)
-    filterBar:SetHeight(24)
+    filterBar:SetPoint("TOPLEFT", panel, "TOPLEFT", 6, -6)
+    filterBar:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -6, -6)
+    filterBar:SetHeight(22)
 
     local defs = {
         { key = "all",       label = "All",    tipTitle = "All Tracked Stocks", tipBody = "Show all watched items, active crafts, and traded goods." },
@@ -2368,7 +3307,7 @@ function Builders.buildRailPanel(ctx)
 
     local body = CreateFrame("Frame", nil, panel)
     body:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -35)
-    body:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -4, 6)
+    body:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -4, C.RAIL_FOOTER_H + 4)
     if body.EnableMouseWheel then
         body:EnableMouseWheel(true)
         body:SetScript("OnMouseWheel", function(_, delta)
@@ -2402,40 +3341,70 @@ function Builders.buildRailPanel(ctx)
         local tile = CreateFrame("Button", nil, tileClip)
         tile:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
-        tile.selBg = tile:CreateTexture(nil, "BACKGROUND")
-        tile.selBg:SetAllPoints()
-        tile.selBg:Hide()
+        tile.plateBg = tile:CreateTexture(nil, "BACKGROUND", nil, 0)
+        tile.plateBg:SetPoint("TOPLEFT", tile, "TOPLEFT", 2, -2)
+        tile.plateBg:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -2, 3)
+        tile.plateBg:Hide()
 
-        tile.hl = tile:CreateTexture(nil, "BACKGROUND", nil, 1)
-        tile.hl:SetAllPoints()
+        tile.glowBg = tile:CreateTexture(nil, "BACKGROUND", nil, 1)
+        tile.glowBg:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 3, 4)
+        tile.glowBg:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -3, 4)
+        tile.glowBg:SetHeight(34)
+        tile.glowBg:Hide()
+
+        tile.hl = tile:CreateTexture(nil, "BACKGROUND", nil, 2)
+        tile.hl:SetPoint("TOPLEFT", tile, "TOPLEFT", 3, -3)
+        tile.hl:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -3, 4)
         tile.hl:Hide()
         tile._hlEase = H.attachAlphaEase(tile.hl, 0.085, 0.25, 1.0)
 
+        local eTop = tile:CreateTexture(nil, "BORDER", nil, 1)
+        eTop:SetPoint("TOPLEFT", tile, "TOPLEFT", 2, -2)
+        eTop:SetPoint("TOPRIGHT", tile, "TOPRIGHT", -2, -2)
+        eTop:SetHeight(1)
+        eTop:Hide()
+        local eBot = tile:CreateTexture(nil, "BORDER", nil, 1)
+        eBot:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 2, 3)
+        eBot:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -2, 3)
+        eBot:SetHeight(1)
+        eBot:Hide()
+        local eLeft = tile:CreateTexture(nil, "BORDER", nil, 1)
+        eLeft:SetPoint("TOPLEFT", tile, "TOPLEFT", 2, -2)
+        eLeft:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 2, 3)
+        eLeft:SetWidth(1)
+        eLeft:Hide()
+        local eRight = tile:CreateTexture(nil, "BORDER", nil, 1)
+        eRight:SetPoint("TOPRIGHT", tile, "TOPRIGHT", -2, -2)
+        eRight:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -2, 3)
+        eRight:SetWidth(1)
+        eRight:Hide()
+        tile.edges = { eTop, eBot, eLeft, eRight }
+
         tile.selBar = tile:CreateTexture(nil, "ARTWORK", nil, 2)
-        tile.selBar:SetPoint("TOPLEFT", tile, "TOPLEFT", 0, -2)
-        tile.selBar:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 0, 2)
+        tile.selBar:SetPoint("TOPLEFT", tile, "TOPLEFT", 2, -2)
+        tile.selBar:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 2, 3)
         tile.selBar:SetWidth(3)
         tile.selBar:Hide()
 
         tile.chgFs = H.makeFS(tile, 10, "semibold", "RIGHT")
-        tile.chgFs:SetWidth(66)
-        tile.chgFs:SetPoint("TOPRIGHT", tile, "TOPRIGHT", -8, -5)
+        tile.chgFs:SetWidth(58)
+        tile.chgFs:SetPoint("TOPRIGHT", tile, "TOPRIGHT", -9, -6)
 
         tile.nameFs = H.makeFS(tile, 10, "semibold", "LEFT")
-        tile.nameFs:SetPoint("TOPLEFT", tile, "TOPLEFT", 8, -5)
+        tile.nameFs:SetPoint("TOPLEFT", tile, "TOPLEFT", 9, -6)
         tile.nameFs:SetPoint("TOPRIGHT", tile.chgFs, "TOPLEFT", -4, 0)
 
         tile.pctFs = H.makeFS(tile, 10, "semibold", "RIGHT")
-        tile.pctFs:SetWidth(58)
-        tile.pctFs:SetPoint("TOPRIGHT", tile, "TOPRIGHT", -8, -20)
+        tile.pctFs:SetWidth(54)
+        tile.pctFs:SetPoint("TOPRIGHT", tile, "TOPRIGHT", -9, -21)
 
         tile.priceFs = H.makeFS(tile, 13, "semibold", "LEFT")
-        tile.priceFs:SetPoint("TOPLEFT", tile, "TOPLEFT", 8, -19)
-        tile.priceFs:SetPoint("TOPRIGHT", tile.pctFs, "TOPLEFT", -4, 1)
+        tile.priceFs:SetPoint("TOPLEFT", tile, "TOPLEFT", 9, -19)
+        tile.priceFs:SetPoint("TOPRIGHT", tile.pctFs, "TOPLEFT", -4, 2)
 
         tile.spark = CreateFrame("Frame", nil, tile)
-        tile.spark:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 8, 5)
-        tile.spark:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -8, 5)
+        tile.spark:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 9, 6)
+        tile.spark:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -9, 6)
         tile.spark:SetHeight(20)
 
         tile.baseDots = {}
@@ -2445,18 +3414,19 @@ function Builders.buildRailPanel(ctx)
             dot:Hide()
             tile.baseDots[d] = dot
         end
-        tile.linePool = H.createLinePool(tile.spark, C.MAX_RAIL_SEGS, "ARTWORK", 2)
-
-        tile.sep = tile:CreateTexture(nil, "BORDER")
-        tile.sep:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 4, 0)
-        tile.sep:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -4, 0)
-        tile.sep:SetHeight(1)
+        tile.vDivDots = {}
+        for d = 1, C.MAX_RAIL_VDIV do
+            local vdot = tile.spark:CreateTexture(nil, "ARTWORK", nil, 1)
+            vdot:SetWidth(1)
+            vdot:Hide()
+            tile.vDivDots[d] = vdot
+        end
+        tile.linePool = H.createLinePool(tile.spark, C.MAX_RAIL_CURVE_SEGS, "ARTWORK", 2)
 
         tile:SetScript("OnEnter", function(self)
             ctx.state.railHovered = true
-            local pal = H.getPalette()
-            local hv = pal.rowHover or { 1, 1, 1, 0.07 }
-            self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
+            local r, g, b, a = H.getHoverColor(H.getPalette())
+            self.hl:SetColorTexture(r, g, b, a)
             self.hl:Show()
             if self._hlEase then self._hlEase:Play(false) end
             Render.showStockTooltip(ctx, self, self._stock, "Click: Spotlight | Double-click: Pin Stage | Right-click: Deep")
@@ -2490,9 +3460,29 @@ function Builders.buildRailPanel(ctx)
         tiles[i] = tile
     end
 
+    local footer = CreateFrame("Frame", nil, panel)
+    footer:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 1, 1)
+    footer:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -1, 1)
+    footer:SetHeight(C.RAIL_FOOTER_H)
+    footer.bg = footer:CreateTexture(nil, "BACKGROUND", nil, 1)
+    footer.bg:SetAllPoints()
+    footer.topSep = footer:CreateTexture(nil, "BORDER", nil, 2)
+    footer.topSep:SetPoint("TOPLEFT", footer, "TOPLEFT", 0, 0)
+    footer.topSep:SetPoint("TOPRIGHT", footer, "TOPRIGHT", 0, 0)
+    footer.topSep:SetHeight(1)
+    footer.brandFs = H.makeFS(footer, 18, "bold", "LEFT")
+    footer.brandFs:SetPoint("TOPLEFT", footer, "TOPLEFT", 10, -7)
+    footer.brandFs:SetPoint("TOPRIGHT", footer, "TOPRIGHT", -10, -7)
+    footer.brandFs:SetText("GoblinTV")
+    footer.timeFs = H.makeFS(footer, 9, "regular", "LEFT")
+    footer.timeFs:SetPoint("BOTTOMLEFT", footer, "BOTTOMLEFT", 10, 7)
+    footer.timeFs:SetPoint("BOTTOMRIGHT", footer, "BOTTOMRIGHT", -10, 7)
+    footer.timeFs:SetText("--:-- ST")
+
     ctx.rail = {
         panel = panel, filterBar = filterBar, filterBtns = filterBtns,
         hdrSep = hdrSep, body = body, tileClip = tileClip, sb = sb, emptyFs = emptyFs, tiles = tiles,
+        footer = footer,
     }
     ctx.view.railPanel = panel
     ctx.view._rail = ctx.rail
@@ -2644,7 +3634,14 @@ function Render.hideStagePools(s)
     end
     for i = 1, #s.hoverPool do s.hoverPool[i]:Hide() end
     for i = 1, C.MAX_REF_DOTS do s.refDots[i]:Hide() end
-    for i = 1, 3 do s.hGrid[i]:Hide(); s.yLabels[i]:Hide() end
+    for i = 1, 3 do
+        s.hGrid[i]:Hide()
+        s.yLabels[i]:Hide()
+        if s.yPillBgs and s.yPillBgs[i] then s.yPillBgs[i]:Hide() end
+    end
+    if s.vGrid then
+        for i = 1, #s.vGrid do s.vGrid[i]:Hide() end
+    end
     for i = 1, C.MAX_X_LABELS do s.xLabels[i]:Hide() end
     s.zeroLine:Hide()
     s.refLabelFs:Hide()
@@ -2787,8 +3784,9 @@ function Render.renderStage(ctx)
         return priceB + floor(((v - minV) / spanV) * priceH + 0.5)
     end
 
-    -- Gridlines + Y-axis labels across price zone (10pt, 4,000g / 12k g formatting)
-    local gridCol = pal.separator or { 1, 1, 1, 0.14 }
+    -- Studio gridlines (hGrid + vGrid) & right-aligned Y-axis tick pills
+    local ct = H.getChartTheme(pal)
+    local gridCol = ct.gridCol
     local axisCol = isLight and pal.textMuted or pal.textSecondary
     local yVals = { minV, minV + spanV * 0.5, maxV }
     for i = 1, 3 do
@@ -2797,26 +3795,44 @@ function Render.renderStage(ctx)
         gl:ClearAllPoints()
         gl:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", padL, gy)
         gl:SetWidth(plotW)
-        gl:SetColorTexture(gridCol[1], gridCol[2], gridCol[3], isLight and 0.20 or 0.16)
+        gl:SetColorTexture(gridCol[1], gridCol[2], gridCol[3], gridCol[4])
         gl:Show()
+
+        if s.yPillBgs and s.yPillBgs[i] then
+            local yp = s.yPillBgs[i]
+            yp:ClearAllPoints()
+            yp:SetPoint("BOTTOMRIGHT", s.canvas, "BOTTOMRIGHT", -2, gy - 7)
+            yp:SetSize(60, 14)
+            yp:SetColorTexture(ct.yPillBg[1], ct.yPillBg[2], ct.yPillBg[3], ct.yPillBg[4])
+            yp:Show()
+        end
 
         local yl = s.yLabels[i]
         yl:ClearAllPoints()
-        yl:SetPoint("BOTTOMRIGHT", s.canvas, "BOTTOMRIGHT", -4, gy - 5)
+        yl:SetPoint("BOTTOMRIGHT", s.canvas, "BOTTOMRIGHT", -5, gy - 5)
         yl:SetText(H.formatAxisCopper(yVals[i], isProfit))
-        H.setTextColor(yl, axisCol)
+        H.setTextColor(yl, ct.yPillText)
         yl:Show()
+    end
+
+    if s.vGrid then
+        local vc = #s.vGrid
+        for i = 1, vc do
+            local vg = s.vGrid[i]
+            local vx = padL + floor((plotW * i) / (vc + 1) + 0.5)
+            vg:ClearAllPoints()
+            vg:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", vx, padB)
+            vg:SetSize(1, plotH)
+            vg:SetColorTexture(gridCol[1], gridCol[2], gridCol[3], gridCol[4])
+            vg:Show()
+        end
     end
 
     if hasVolBand and s.volSep then
         s.volSep:ClearAllPoints()
         s.volSep:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", padL, padB + volH + 2)
         s.volSep:SetWidth(plotW)
-        if isLight then
-            s.volSep:SetColorTexture(gridCol[1], gridCol[2], gridCol[3], 0.28)
-        else
-            s.volSep:SetColorTexture(0.28, 0.66, 0.94, 0.30)
-        end
+        s.volSep:SetColorTexture(ct.volSepCol[1], ct.volSepCol[2], ct.volSepCol[3], ct.volSepCol[4])
         s.volSep:Show()
     end
 
@@ -2849,7 +3865,7 @@ function Render.renderStage(ctx)
     local secCol = pal.accentOrange or { 1.00, 0.60, 0.18, 1 }
     local greenHex = isLight and "167a36" or "32d964"
     local redHex = isLight and "c02620" or "ff524d"
-    local amberHex = isLight and "b85c04" or "ffa63d"
+    local amberHex = isLight and "8f3800" or "ffa63d"
     local blueHex = isLight and "1862b8" or "58a6ff"
 
     -- Header KPI strip & Ultra-Compact Color Legend
@@ -2871,7 +3887,7 @@ function Render.renderStage(ctx)
         if useCandles then
             s.legendFs:SetText(format("|cff%s+Up|r   |cff%s-Dn|r%s%s", greenHex, redHex, volLeg, refPart))
         else
-            s.legendFs:SetText(format("|cff%sAbove|r / |cff%sBelow|r%s%s", greenHex, redHex, volLeg, refPart))
+            s.legendFs:SetText(format("|cff%sPrice|r%s%s", amberHex, volLeg, refPart))
         end
     else
         s.volMaxFs:SetText(tostring(slide.subtitle or ""))
@@ -2921,32 +3937,31 @@ function Render.renderStage(ctx)
         end
         if refVal and refVal ~= 0 then
             local ry = mapY(refVal)
-            local dashCol = pal.accentOrange or { 1.0, 0.62, 0.18, 1 }
+            local dashCol = ct.refDotCol
             local dashStep = plotW / C.MAX_REF_DOTS
-            local dashW = max(3, floor(dashStep * 0.56))
+            local dashW = max(2, floor(dashStep * 0.56))
             for d = 1, C.MAX_REF_DOTS do
                 local dot = s.refDots[d]
                 dot:ClearAllPoints()
                 dot:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", padL + floor((d - 1) * dashStep), ry)
                 dot:SetSize(dashW, 1)
-                dot:SetColorTexture(dashCol[1], dashCol[2], dashCol[3], 0.82)
+                dot:SetColorTexture(dashCol[1], dashCol[2], dashCol[3], dashCol[4])
                 dot:Show()
             end
             s.refLabelFs:ClearAllPoints()
             s.refLabelFs:SetPoint("TOPLEFT", s.canvas, "TOPLEFT", padL, -16)
             s.refLabelFs:SetPoint("TOPRIGHT", s.canvas, "TOPRIGHT", -padR, -16)
             s.refLabelFs:SetText(format("-- %s: %s", slide.refLabel or "Avg", H.formatCopper(refVal, true)))
-            H.setTextColor(s.refLabelFs, dashCol)
+            H.setTextColor(s.refLabelFs, ct.refTextCol or dashCol)
             s.refLabelFs:Show()
         end
         return
     end
 
-    -- Neutral Blue Supply Volume Bars inside bottom dedicated 22% sub-zone (white-base vertical gradient)
+    -- Supply Volume Bars inside bottom dedicated 22% sub-zone (white-base vertical gradient)
     if hasVolBand then
         local barW = H.clamp(floor(slotW * 0.48), 3, 22)
         local maxBarH = max(6, volH - 3)
-        local vbCol = isLight and { 0.16, 0.48, 0.82, 1.0 } or { 0.30, 0.68, 0.96, 1.0 }
         for i = 1, n do
             local p = pts[i]
             local vol = H.safeNum(p.volume, 0) or 0
@@ -2957,41 +3972,41 @@ function Render.renderStage(ctx)
                 bar:ClearAllPoints()
                 bar:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", H.clamp(cx - floor(barW * 0.5), padL, padL + plotW - barW), padB)
                 bar:SetSize(barW, bh)
-                H.applyVerticalGradient(bar,
-                    { vbCol[1], vbCol[2], vbCol[3], isLight and 0.20 or 0.24 },
-                    { vbCol[1], vbCol[2], vbCol[3], isLight and 0.48 or 0.56 },
-                    { vbCol[1], vbCol[2], vbCol[3], isLight and 0.42 or 0.48 })
+                H.applyVerticalGradient(bar, ct.volBarBot, ct.volBarTop, ct.volBarFb)
                 bar:Show()
             end
         end
     end
 
-    -- Dashed reference line (Your Avg Buy / Your Avg Craft Cost / 7d Avg)
+    local refBase = refVal or H.safeNum(pts[1].value, 0) or 0
+    local refBaseY = mapY(refBase)
+
+    -- Dotted Intraday / Start reference baseline (Your Avg Buy / Your Avg Craft Cost / 7d Avg / Start)
     -- Label sits cleanly ABOVE the plot well so it NEVER overlaps candlestick bars or wicks
-    if refVal and refVal > 0 then
-        local ry = mapY(refVal)
-        local dashCol = pal.accentOrange or { 1.0, 0.62, 0.18, 1 }
+    if (refVal and refVal > 0) or (kind == "wealth") then
+        local ry = (refVal and refVal > 0) and mapY(refVal) or refBaseY
+        local dashCol = ct.refDotCol
         local dashStep = plotW / C.MAX_REF_DOTS
-        local dashW = max(3, floor(dashStep * 0.56))
+        local dashW = max(2, floor(dashStep * 0.56))
         for d = 1, C.MAX_REF_DOTS do
             local dot = s.refDots[d]
             dot:ClearAllPoints()
             dot:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", padL + floor((d - 1) * dashStep), ry)
             dot:SetSize(dashW, 1)
-            dot:SetColorTexture(dashCol[1], dashCol[2], dashCol[3], 0.82)
+            dot:SetColorTexture(dashCol[1], dashCol[2], dashCol[3], dashCol[4])
             dot:Show()
         end
-        s.refLabelFs:ClearAllPoints()
-        s.refLabelFs:SetPoint("TOPLEFT", s.canvas, "TOPLEFT", padL, -16)
-        s.refLabelFs:SetPoint("TOPRIGHT", s.canvas, "TOPRIGHT", -padR, -16)
-        s.refLabelFs:SetText(format("-- %s: %s", slide.refLabel or "Avg", H.formatCopper(refVal, false)))
-        H.setTextColor(s.refLabelFs, dashCol)
-        s.refLabelFs:Show()
+        if refVal and refVal > 0 then
+            s.refLabelFs:ClearAllPoints()
+            s.refLabelFs:SetPoint("TOPLEFT", s.canvas, "TOPLEFT", padL, -16)
+            s.refLabelFs:SetPoint("TOPRIGHT", s.canvas, "TOPRIGHT", -padR, -16)
+            s.refLabelFs:SetText(format("-- %s: %s", slide.refLabel or "Avg", H.formatCopper(refVal, false)))
+            H.setTextColor(s.refLabelFs, ct.refTextCol or dashCol)
+            s.refLabelFs:Show()
+        end
     end
 
-    -- Candlesticks (vol_price + Candles) OR Fritsch-Carlson Monotone Cubic Smooth Line + Gradient Area Strips
-    local refBase = refVal or H.safeNum(pts[1].value, 0) or 0
-    local refBaseY = mapY(refBase)
+    -- Candlesticks (vol_price + Candles) OR Luminous Area-Fill Curve (Bloomberg mountain fill + 4.5px glow + 2.0px core)
     local bodyW = H.clamp(floor(slotW * 0.52), 5, 22)
     local rawPts, rawPts2 = {}, {}
 
@@ -3025,21 +4040,14 @@ function Render.renderStage(ctx)
             body:Show()
         else
             rawPts[#rawPts + 1] = { x = cx, y = cy, v = v }
-            if n <= 14 then
-                local dtCol = isCraftSpread and (pal.accentGreen or pal.accentBlue) or ((v >= refBase) and gCol or rCol)
-                local dt = s.dotPool[i]
-                dt:ClearAllPoints()
-                dt:SetPoint("CENTER", s.canvas, "BOTTOMLEFT", cx, cy)
-                dt:SetVertexColor(dtCol[1], dtCol[2], dtCol[3], 1)
-                dt:Show()
-            end
-
             local v2 = H.safeNum(p.value2, nil)
             local cy2 = (isCraftSpread and hasV2 and v2 and v2 > 0)
                 and H.clamp(mapY(v2), priceB + 1, priceB + priceH - 1) or nil
             if cy2 then
                 local spCol = (cy >= cy2) and gCol or rCol
-                H.setSegmentLine(s.wickPool[i], s.canvas, cx, min(cy, cy2), cx, max(cy, cy2), 1.2, spCol, 0.34)
+                if s.wickPool[i] then
+                    H.setSegmentLine(s.wickPool[i], s.canvas, cx, min(cy, cy2), cx, max(cy, cy2), 1.2, spCol, 0.34)
+                end
                 rawPts2[#rawPts2 + 1] = { x = cx, y = cy2 }
             end
         end
@@ -3056,77 +4064,34 @@ function Render.renderStage(ctx)
     end
 
     if not useCandles then
-        if n == 1 and rawPts[1] then
-            local p1 = rawPts[1]
-            local segCol = isCraftSpread and (pal.accentGreen or pal.accentBlue) or ((p1.v >= refBase) and gCol or rCol)
-            H.setSegmentLine(H.getPooledLine(s.linePool, s.canvas, 1), s.canvas,
-                max(padL, p1.x - 10), p1.y, min(padL + plotW, p1.x + 10), p1.y, 2.4, segCol, 0.96)
-        elseif #rawPts >= 2 then
-            local steps = (#rawPts <= 16) and 4 or 3
-            local curvePts = (#rawPts >= 3)
-                and H.subdivideMonotoneCubic(rawPts, steps, priceB + 1, priceB + priceH - 1)
-                or rawPts
-            local segIdx, areaIdx = 0, 0
-            local glowA = isLight and 0.10 or 0.18
-            local areaTopA = isLight and 0.18 or 0.24
-            local areaBotY = priceB + 1
-            for k = 1, #curvePts - 1 do
-                local a, b = curvePts[k], curvePts[k + 1]
-                local x1 = H.clamp(a.x, padL, padL + plotW)
-                local y1 = H.clamp(a.y, priceB + 1, priceB + priceH - 1)
-                local x2 = H.clamp(b.x, padL, padL + plotW)
-                local y2 = H.clamp(b.y, priceB + 1, priceB + priceH - 1)
-
-                -- Pooled vertical gradient area fill strip
-                local yMid = (y1 + y2) * 0.5
-                local stripH = floor(yMid - areaBotY + 0.5)
-                if stripH >= 2 then
-                    areaIdx = areaIdx + 1
-                    local strip = H.getPooledTex(s.areaPool, s.canvas, areaIdx, "BACKGROUND", 2)
-                    local sx = H.clamp(floor(min(x1, x2)), padL + 1, padL + plotW - 2)
-                    local sw = max(1, min(padL + plotW - 1 - sx, ceil(abs(x2 - x1)) + 1))
-                    local aCol = isCraftSpread and (pal.accentGreen or pal.accentBlue) or ((yMid >= refBaseY) and gCol or rCol)
-                    strip:ClearAllPoints()
-                    strip:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", sx, areaBotY)
-                    strip:SetSize(sw, stripH)
-                    H.applyVerticalGradient(strip,
-                        { aCol[1], aCol[2], aCol[3], 0.02 },
-                        { aCol[1], aCol[2], aCol[3], areaTopA },
-                        { aCol[1], aCol[2], aCol[3], areaTopA * 0.5 })
-                    strip:Show()
-                end
-
-                -- Two-tone exact crossing split (or craft spread primary series)
-                if isCraftSpread then
-                    local segCol = pal.accentGreen or pal.accentBlue
-                    segIdx = segIdx + 1
-                    H.setSegmentLine(H.getPooledLine(s.glowPool, s.canvas, segIdx), s.canvas, x1, y1, x2, y2, 4.8, segCol, glowA)
-                    H.setSegmentLine(H.getPooledLine(s.linePool, s.canvas, segIdx), s.canvas, x1, y1, x2, y2, 2.4, segCol, 0.96)
-                else
-                    local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
-                        H.splitSegmentAtThreshold(x1, y1, x2, y2, refBaseY)
-                    local colA = aAbove and gCol or rCol
-                    segIdx = segIdx + 1
-                    H.setSegmentLine(H.getPooledLine(s.glowPool, s.canvas, segIdx), s.canvas, ax1, ay1, ax2, ay2, 4.8, colA, glowA)
-                    H.setSegmentLine(H.getPooledLine(s.linePool, s.canvas, segIdx), s.canvas, ax1, ay1, ax2, ay2, 2.4, colA, 0.96)
-                    if cnt == 2 then
-                        local colB = bAbove and gCol or rCol
-                        segIdx = segIdx + 1
-                        H.setSegmentLine(H.getPooledLine(s.glowPool, s.canvas, segIdx), s.canvas, bx1, by1, bx2, by2, 4.8, colB, glowA)
-                        H.setSegmentLine(H.getPooledLine(s.linePool, s.canvas, segIdx), s.canvas, bx1, by1, bx2, by2, 2.4, colB, 0.96)
-                    end
-                end
-            end
-        end
+        local seriesMode = isCraftSpread and "craft" or ((kind == "wealth") and "signed" or "amber")
+        H.drawLuminousAreaSeries({
+            canvas = s.canvas,
+            rawPts = rawPts,
+            areaPool = s.areaPool,
+            glowPool = s.glowPool,
+            linePool = s.linePool,
+            dotPool = s.dotPool,
+            padL = padL,
+            plotW = plotW,
+            minY = priceB + 1,
+            maxY = priceB + priceH - 1,
+            areaBotY = priceB + 1,
+            mode = seriesMode,
+            refBaseY = refBaseY,
+            ct = ct,
+            stepsSmallMax = 16,
+        })
 
         if isCraftSpread and #rawPts2 >= 2 then
             local steps2 = (#rawPts2 <= 16) and 4 or 3
             local curve2 = (#rawPts2 >= 3)
                 and H.subdivideMonotoneCubic(rawPts2, steps2, priceB + 1, priceB + priceH - 1)
                 or rawPts2
-            for k = 1, #curve2 - 1 do
+            local maxL2 = min(#curve2 - 1, #s.line2Pool)
+            for k = 1, maxL2 do
                 local a, b = curve2[k], curve2[k + 1]
-                H.setSegmentLine(H.getPooledLine(s.line2Pool, s.canvas, k), s.canvas,
+                H.setSegmentLine(s.line2Pool[k], s.canvas,
                     H.clamp(a.x, padL, padL + plotW), H.clamp(a.y, priceB + 1, priceB + priceH - 1),
                     H.clamp(b.x, padL, padL + plotW), H.clamp(b.y, priceB + 1, priceB + priceH - 1),
                     2.0, secCol, 0.92)
@@ -3176,10 +4141,16 @@ function Render.renderTickerStrip(ctx)
         s.kpiCells[3]._fullTip = rawNm .. " " .. chg
         s.kpiCells[3].kVal:SetText(nm .. " " .. chg)
         H.setTextColor(s.kpiCells[3].kVal, H.deltaColor(tm.deltaPct or tm.deltaCopper or 0, pal, "text"))
+        if tm.key == nil then
+            if s.kpiCells[3]._hlEase then s.kpiCells[3]._hlEase:Stop() end
+            if s.kpiCells[3].hl then s.kpiCells[3].hl:Hide() end
+        end
     else
         s.kpiCells[3]._fullTip = "No movers yet"
         s.kpiCells[3].kVal:SetText("No movers yet")
         H.setTextColor(s.kpiCells[3].kVal, pal.textMuted)
+        if s.kpiCells[3]._hlEase then s.kpiCells[3]._hlEase:Stop() end
+        if s.kpiCells[3].hl then s.kpiCells[3].hl:Hide() end
     end
 end
 
@@ -3191,10 +4162,52 @@ function Render.paintNewsFilters(ctx)
     end
 end
 
+function Render.paintNewsStatusPill(ctx, pal)
+    local np = ctx and ctx.news
+    local sp = np and np.statusPill
+    if not sp then return end
+    if sp.label then
+        sp.label:SetText(ctx.state.autoRotate and "Auto | 12s" or "LIVE FEED")
+    end
+    if not pal then return end
+    local T = ns.Theme
+    local isLight = (pal.mode == "light")
+    local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
+    if custom then
+        local alt = pal.cardAltBg or STUDIO_PAL.defCardAlt
+        local fb = pal.frameBorder or STUDIO_PAL.defFrameBorder
+        sp.bg:SetColorTexture((alt[1] or 0.06) * 0.30, (alt[2] or 0.08) * 0.30, (alt[3] or 0.10) * 0.30, 0.72)
+        local fbr, fbg, fbb = fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22
+        for idx = 1, #sp.edges do
+            sp.edges[idx]:SetColorTexture(fbr, fbg, fbb, 0.44)
+        end
+        H.applyFont(sp.label, 9, "semibold")
+        H.setTextColor(sp.label, STUDIO_PAL.pillDarkText)
+    elseif isLight then
+        local fl, ed = STUDIO_PAL.pillLightFill, STUDIO_PAL.pillLightEdge
+        sp.bg:SetColorTexture(fl[1], fl[2], fl[3], fl[4])
+        for idx = 1, #sp.edges do
+            sp.edges[idx]:SetColorTexture(ed[1], ed[2], ed[3], ed[4])
+        end
+        H.applyFont(sp.label, 9, "semibold")
+        H.setTextColor(sp.label, STUDIO_PAL.pillLightText)
+    else
+        local fl, ed = STUDIO_PAL.pillDarkFill, STUDIO_PAL.pillDarkEdge
+        sp.bg:SetColorTexture(fl[1], fl[2], fl[3], fl[4])
+        for idx = 1, #sp.edges do
+            sp.edges[idx]:SetColorTexture(ed[1], ed[2], ed[3], ed[4])
+        end
+        H.applyFont(sp.label, 9, "semibold")
+        H.setTextColor(sp.label, STUDIO_PAL.pillDarkText)
+    end
+end
+
 function Render.renderNews(ctx)
     local np = ctx.news
     local pal = H.getPalette()
     local isLight = (pal.mode == "light")
+    local themeMode = isLight and "light" or "dark"
+    Render.paintNewsStatusPill(ctx)
     local all = (ctx.state.snap and ctx.state.snap.headlines) or {}
     local fKey = ctx.state.newsFilter or "all"
     local filtered = {}
@@ -3220,51 +4233,124 @@ function Render.renderNews(ctx)
 
     local bodyW = max(160, H.safeNum(np.body:GetWidth(), 400) or 400)
     local bodyH = max(80, H.safeNum(np.body:GetHeight(), 160) or 160)
-    local rowH = H.clamp(floor(bodyH / vis), 24, 30)
-    local sepCol = pal.glassSep or pal.separator or { 1, 1, 1, 0.14 }
+    local leadH = (bodyH >= 240) and 48 or 42
+    local hasLead = (ctx.state.newsOffset == 0 and bodyH >= 104)
+    local bulletRowH = H.clamp(floor((bodyH - leadH) / max(1, vis - 1)), 24, 38)
+    local uniformRowH = H.clamp(floor(bodyH / vis), 24, 34)
+    local sepCol = pal.glassSep or pal.separator or STUDIO_PAL.defSep
+    local availTitleW = max(140, bodyW - 102)
+    local leadBoxW = max(140, bodyW - 90)
+    local leadTitleW = floor(leadBoxW * 1.70)
+    local arrowCol = isLight and STUDIO_PAL.lightAmberDot or STUDIO_PAL.darkAmberDot
+    local leadInk = isLight and STUDIO_PAL.lightHeadInk or STUDIO_PAL.darkWhiteInk
+    local bulletInk = isLight and pal.text or STUDIO_PAL.darkBulletInk
 
     for i = 1, C.MAX_NEWS_ROWS do
         local row = np.rows[i]
         local story = (i <= vis) and filtered[ctx.state.newsOffset + i] or nil
         if story then
+            local isLead = (hasLead and i == 1)
+            local rh = isLead and leadH or (hasLead and bulletRowH or uniformRowH)
+            local ry = isLead and 0 or (hasLead and -(leadH + (i - 2) * bulletRowH) or -((i - 1) * uniformRowH))
             row._story = story
+            row._isLead = isLead
             row:ClearAllPoints()
-            row:SetPoint("TOPLEFT", np.body, "TOPLEFT", 0, -((i - 1) * rowH))
-            row:SetSize(bodyW - 6, rowH)
+            row:SetPoint("TOPLEFT", np.body, "TOPLEFT", 0, ry)
+            row:SetSize(bodyW - 6, rh)
+
+            local modeSig = (isLead and "lead:" or "bullet:") .. themeMode
+            if row._modeSig ~= modeSig then
+                row._modeSig = modeSig
+                if isLead then
+                    row.dot:Hide()
+                    row.badge:ClearAllPoints()
+                    row.badge:SetPoint("TOPRIGHT", row, "TOPRIGHT", -8, -6)
+                    H.applyFont(row.titleFs, 13, "bold")
+                    row.titleFs:SetWordWrap(true)
+                    if row.titleFs.SetMaxLines then row.titleFs:SetMaxLines(2) end
+                    if row.titleFs.SetJustifyV then row.titleFs:SetJustifyV("TOP") end
+                    row.titleFs:ClearAllPoints()
+                    row.titleFs:SetPoint("TOPLEFT", row, "TOPLEFT", 8, -3)
+                    row.titleFs:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -76, 3)
+                    H.setTextColor(row.titleFs, leadInk)
+                else
+                    row.dot:SetSize(10, 10)
+                    row.dot:SetTexture(H.asset("icon_chevron_down", "icon_chevron_down"))
+                    row.dot:SetTexCoord(1, 0, 0, 0, 1, 1, 0, 1)
+                    row.dot:ClearAllPoints()
+                    row.dot:SetPoint("LEFT", row, "LEFT", 7, 0)
+                    row.dot:SetVertexColor(arrowCol[1], arrowCol[2], arrowCol[3], arrowCol[4])
+                    row.dot:Show()
+                    row.badge:ClearAllPoints()
+                    row.badge:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+                    H.applyFont(row.titleFs, 11, "regular")
+                    row.titleFs:SetWordWrap(false)
+                    if row.titleFs.SetMaxLines then row.titleFs:SetMaxLines(1) end
+                    if row.titleFs.SetJustifyV then row.titleFs:SetJustifyV("MIDDLE") end
+                    row.titleFs:ClearAllPoints()
+                    row.titleFs:SetPoint("LEFT", row.dot, "RIGHT", 6, 0)
+                    row.titleFs:SetPoint("RIGHT", row.badge, "LEFT", -8, 0)
+                    H.setTextColor(row.titleFs, bulletInk)
+                end
+            end
 
             local cat = story.category or "sales"
             local sev = story.severity or "info"
             local tone = story.tone
             local dotCol = pal.accentBlue
+            local badgeKind = "info"
             if tone == "good" then
                 dotCol = pal.accentGreen
+                badgeKind = "good"
             elseif tone == "bad" then
                 dotCol = pal.accentRed
+                badgeKind = "bad"
             elseif tone == "warn" then
                 dotCol = pal.accentOrange
+                badgeKind = "warn"
             elseif tone == "info" then
                 dotCol = pal.accentBlue
+                badgeKind = "info"
             elseif sev == "down" or sev == "positive" or cat == "deals" then
                 dotCol = pal.accentGreen
+                badgeKind = "good"
             elseif sev == "up" or sev == "negative" or cat == "costs" then
                 dotCol = pal.accentRed
+                badgeKind = "bad"
             elseif sev == "alert" or cat == "movers" then
                 dotCol = pal.accentOrange
+                badgeKind = "warn"
             elseif cat == "sales" then
                 dotCol = pal.accentGreen
+                badgeKind = "good"
             end
 
-            row.dot:SetVertexColor(dotCol[1], dotCol[2], dotCol[3], 1)
-            local availTitleW = max(140, bodyW - 102)
-            row.titleFs:SetText(H.formatHeadlineTitle(story, availTitleW))
-            H.setTextColor(row.titleFs, pal.text)
+            row.titleFs:SetText(H.formatHeadlineTitle(story, isLead and leadTitleW or availTitleW, isLead and 7.6 or 6.2))
 
             local bTxt = story.badge or C.NEWS_BADGES[cat] or "INFO"
             row.badge.label:SetText(bTxt)
-            row.badge.bg:SetColorTexture(dotCol[1], dotCol[2], dotCol[3], isLight and 0.14 or 0.22)
-            H.setTextColor(row.badge.label, dotCol)
-            row.sep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.24 or 0.16)
-            row.sep:SetShown(i < vis and (ctx.state.newsOffset + i) < #filtered)
+            row.badge.bg:SetColorTexture(dotCol[1], dotCol[2], dotCol[3], isLight and 0.10 or 0.18)
+            local badgeInk = dotCol
+            if badgeKind == "info" then
+                badgeInk = pal.textBlue or (isLight and STUDIO_PAL.lightBlueText or dotCol)
+            elseif isLight then
+                if badgeKind == "warn" then
+                    badgeInk = STUDIO_PAL.lightAmberText
+                elseif badgeKind == "good" then
+                    badgeInk = STUDIO_PAL.lightGreenText
+                end
+            elseif badgeKind == "bad" then
+                badgeInk = STUDIO_PAL.darkRedText
+            end
+            H.setTextColor(row.badge.label, badgeInk)
+
+            if isLead then
+                row.sep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.34 or 0.28)
+                row.sep:SetShown(#filtered > 1)
+            else
+                row.sep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.20 or 0.14)
+                row.sep:SetShown(i < vis and (ctx.state.newsOffset + i) < #filtered)
+            end
             row:Show()
         else
             row._story = nil
@@ -3283,6 +4369,11 @@ function Render.renderSpotlight(ctx)
 
     if sp.plotWell then sp.plotWell:Hide() end
     if sp.midGrid then sp.midGrid:Hide() end
+    if sp.vGrid then
+        for i = 1, #sp.vGrid do sp.vGrid[i]:Hide() end
+    end
+    if sp.hiPillBg then sp.hiPillBg:Hide() end
+    if sp.loPillBg then sp.loPillBg:Hide() end
     for i = 1, #sp.bodyPool do sp.bodyPool[i]:Hide() end
     for i = 1, #sp.dotPool do sp.dotPool[i]:Hide() end
     for i = 1, #sp.wickPool do sp.wickPool[i]:Hide() end
@@ -3390,16 +4481,18 @@ function Render.renderSpotlight(ctx)
 
     local greenHex = isLight and "167a36" or "32d964"
     local redHex = isLight and "c02620" or "ff524d"
+    local amberHex = isLight and "8f3800" or "ffa63d"
     local mutHex = isLight and "525866" or "b8c4d4"
     if sp.legendFs then
         if chartStyle == "candles" then
             sp.legendFs:SetText(format("|cff%s+Up|r  |cff%s-Dn|r   |cff%s-- Avg|r", greenHex, redHex, mutHex))
         else
-            sp.legendFs:SetText(format("|cff%sAbove|r / |cff%sBelow|r   |cff%s-- Avg|r", greenHex, redHex, mutHex))
+            sp.legendFs:SetText(format("|cff%sPrice|r   |cff%s-- Avg|r", amberHex, mutHex))
         end
     end
 
-    -- Spotlight Candlestick / Smooth Two-Tone Line Plot inside crisp Dark Studio Plot Well
+    -- Spotlight Candlestick / Luminous Amber Area-Fill Plot inside crisp Studio Plot Well
+    local ct = H.getChartTheme(pal)
     local pts = H.samplePoints(st.points or {}, C.MAX_SPOT_SEGS + 1)
     local n = #pts
     local cw = max(80, H.safeNum(sp.canvas:GetWidth(), 220) or 220)
@@ -3408,6 +4501,7 @@ function Render.renderSpotlight(ctx)
     local padL, padB, padT = 4, 18, 22
     local plotW = max(40, cw - padL - padR)
     local plotH = max(16, ch - padB - padT)
+    local pillW = max(36, padR - 4)
     if sp.hiFs and sp.hiFs.SetWidth then sp.hiFs:SetWidth(padR - 6) end
     if sp.loFs and sp.loFs.SetWidth then sp.loFs:SetWidth(padR - 6) end
     if sp.xEndFs then
@@ -3418,24 +4512,43 @@ function Render.renderSpotlight(ctx)
     if sp.plotWell then
         sp.plotWell:ShowBox(padL, padB, plotW, plotH, pal)
     end
-    local sepCol = pal.textMuted or { 0.6, 0.62, 0.66, 0.6 }
+    local gridCol = ct.gridCol
     if sp.midGrid then
         sp.midGrid:ClearAllPoints()
         sp.midGrid:SetPoint("BOTTOMLEFT", sp.canvas, "BOTTOMLEFT", padL, padB + floor(plotH * 0.5))
         sp.midGrid:SetWidth(plotW)
-        sp.midGrid:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.16 or 0.14)
+        sp.midGrid:SetColorTexture(gridCol[1], gridCol[2], gridCol[3], gridCol[4])
         sp.midGrid:Show()
+    end
+    if sp.vGrid then
+        local vc = #sp.vGrid
+        for i = 1, vc do
+            local vg = sp.vGrid[i]
+            local vx = padL + floor((plotW * i) / (vc + 1) + 0.5)
+            vg:ClearAllPoints()
+            vg:SetPoint("BOTTOMLEFT", sp.canvas, "BOTTOMLEFT", vx, padB)
+            vg:SetSize(1, plotH)
+            vg:SetColorTexture(gridCol[1], gridCol[2], gridCol[3], gridCol[4])
+            vg:Show()
+        end
     end
 
     if n < 2 then
         sp.hiFs:SetText(price > 0 and H.formatAxisCopper(price, false) or "")
+        H.setTextColor(sp.hiFs, ct.yPillText)
+        if price > 0 and sp.hiPillBg then
+            sp.hiPillBg:ClearAllPoints()
+            sp.hiPillBg:SetPoint("TOPRIGHT", sp.canvas, "TOPRIGHT", -1, -19)
+            sp.hiPillBg:SetSize(pillW, 13)
+            sp.hiPillBg:SetColorTexture(ct.yPillBg[1], ct.yPillBg[2], ct.yPillBg[3], ct.yPillBg[4])
+            sp.hiPillBg:Show()
+        end
         sp.loFs:SetText("")
         if sp.xStartFs then sp.xStartFs:SetText((n == 1 and pts[1].label) and tostring(pts[1].label) or "") end
         if sp.xEndFs then sp.xEndFs:SetText("") end
-        if price > 0 then
+        if price > 0 and sp.linePool[1] then
             local cy = padB + floor(plotH * 0.5)
-            local lc = pal.accentOrange or pal.accentBlue
-            H.setSegmentLine(H.getPooledLine(sp.linePool, sp.canvas, 1), sp.canvas, padL + 2, cy, padL + plotW - 2, cy, 2, lc, 0.85)
+            H.setSegmentLine(sp.linePool[1], sp.canvas, padL + 2, cy, padL + plotW - 2, cy, 2.0, ct.amberCore, ct.amberCore[4])
         end
         return
     end
@@ -3457,8 +4570,24 @@ function Render.renderSpotlight(ctx)
         hi = hi + 10
     end
     local span = max(1, hi - lo)
+    if sp.hiPillBg then
+        sp.hiPillBg:ClearAllPoints()
+        sp.hiPillBg:SetPoint("TOPRIGHT", sp.canvas, "TOPRIGHT", -1, -19)
+        sp.hiPillBg:SetSize(pillW, 13)
+        sp.hiPillBg:SetColorTexture(ct.yPillBg[1], ct.yPillBg[2], ct.yPillBg[3], ct.yPillBg[4])
+        sp.hiPillBg:Show()
+    end
+    if sp.loPillBg then
+        sp.loPillBg:ClearAllPoints()
+        sp.loPillBg:SetPoint("BOTTOMRIGHT", sp.canvas, "BOTTOMRIGHT", -1, 16)
+        sp.loPillBg:SetSize(pillW, 13)
+        sp.loPillBg:SetColorTexture(ct.yPillBg[1], ct.yPillBg[2], ct.yPillBg[3], ct.yPillBg[4])
+        sp.loPillBg:Show()
+    end
     sp.hiFs:SetText(H.formatAxisCopper(hi, false))
     sp.loFs:SetText(H.formatAxisCopper(lo, false))
+    H.setTextColor(sp.hiFs, ct.yPillText)
+    H.setTextColor(sp.loFs, ct.yPillText)
     if sp.xStartFs then
         sp.xStartFs:SetText(tostring(pts[1].label or ""))
         H.setTextColor(sp.xStartFs, isLight and pal.textMuted or pal.textSecondary)
@@ -3472,15 +4601,16 @@ function Render.renderSpotlight(ctx)
         return padB + 2 + floor(((v - lo) / span) * max(12, plotH - 4) + 0.5)
     end
 
-    -- Dotted baseline
+    -- Dotted Intraday baseline (gold/amber reference)
     local by = mapY(baseV)
+    local refCol = ct.refDotCol
     local dStep = plotW / C.MAX_SPOT_BASE
     for d = 1, C.MAX_SPOT_BASE do
         local dot = sp.baseDots[d]
         dot:ClearAllPoints()
         dot:SetPoint("BOTTOMLEFT", sp.canvas, "BOTTOMLEFT", padL + floor((d - 1) * dStep), by)
         dot:SetSize(max(2, floor(dStep * 0.5)), 1)
-        dot:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], 0.55)
+        dot:SetColorTexture(refCol[1], refCol[2], refCol[3], refCol[4])
         dot:Show()
     end
 
@@ -3524,61 +4654,24 @@ function Render.renderSpotlight(ctx)
             local cx = padL + floor(((i - 1) / (n - 1)) * plotW + 0.5)
             local cy = H.clamp(mapY(v), padB + 2, padB + plotH - 2)
             rawPts[i] = { x = cx, y = cy, v = v }
-            if n <= 12 then
-                local dtCol = (v >= baseV) and gCol or rCol
-                local dt = sp.dotPool[i]
-                dt:ClearAllPoints()
-                dt:SetPoint("CENTER", sp.canvas, "BOTTOMLEFT", cx, cy)
-                dt:SetVertexColor(dtCol[1], dtCol[2], dtCol[3], 1)
-                dt:Show()
-            end
         end
-        local steps = (n <= 12) and 4 or 3
-        local curvePts = (n >= 3)
-            and H.subdivideMonotoneCubic(rawPts, steps, padB + 2, padB + plotH - 2)
-            or rawPts
-        local segIdx, areaIdx = 0, 0
-        local glowA = isLight and 0.08 or 0.15
-        local areaTopA = isLight and 0.16 or 0.22
-        local areaBotY = padB + 1
-        for k = 1, #curvePts - 1 do
-            local a, b = curvePts[k], curvePts[k + 1]
-            local x1 = H.clamp(a.x, padL, padL + plotW)
-            local y1 = H.clamp(a.y, padB + 1, padB + plotH - 1)
-            local x2 = H.clamp(b.x, padL, padL + plotW)
-            local y2 = H.clamp(b.y, padB + 1, padB + plotH - 1)
-
-            local yMid = (y1 + y2) * 0.5
-            local stripH = floor(yMid - areaBotY + 0.5)
-            if stripH >= 2 then
-                areaIdx = areaIdx + 1
-                local strip = H.getPooledTex(sp.areaPool, sp.canvas, areaIdx, "BACKGROUND", 2)
-                local sx = H.clamp(floor(min(x1, x2)), padL + 1, padL + plotW - 2)
-                local sw = max(1, min(padL + plotW - 1 - sx, ceil(abs(x2 - x1)) + 1))
-                local aCol = (yMid >= by) and gCol or rCol
-                strip:ClearAllPoints()
-                strip:SetPoint("BOTTOMLEFT", sp.canvas, "BOTTOMLEFT", sx, areaBotY)
-                strip:SetSize(sw, stripH)
-                H.applyVerticalGradient(strip,
-                    { aCol[1], aCol[2], aCol[3], 0.02 },
-                    { aCol[1], aCol[2], aCol[3], areaTopA },
-                    { aCol[1], aCol[2], aCol[3], areaTopA * 0.5 })
-                strip:Show()
-            end
-
-            local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
-                H.splitSegmentAtThreshold(x1, y1, x2, y2, by)
-            local colA = aAbove and gCol or rCol
-            segIdx = segIdx + 1
-            H.setSegmentLine(H.getPooledLine(sp.glowPool, sp.canvas, segIdx), sp.canvas, ax1, ay1, ax2, ay2, 4.2, colA, glowA)
-            H.setSegmentLine(H.getPooledLine(sp.linePool, sp.canvas, segIdx), sp.canvas, ax1, ay1, ax2, ay2, 2.0, colA, 0.96)
-            if cnt == 2 then
-                local colB = bAbove and gCol or rCol
-                segIdx = segIdx + 1
-                H.setSegmentLine(H.getPooledLine(sp.glowPool, sp.canvas, segIdx), sp.canvas, bx1, by1, bx2, by2, 4.2, colB, glowA)
-                H.setSegmentLine(H.getPooledLine(sp.linePool, sp.canvas, segIdx), sp.canvas, bx1, by1, bx2, by2, 2.0, colB, 0.96)
-            end
-        end
+        H.drawLuminousAreaSeries({
+            canvas = sp.canvas,
+            rawPts = rawPts,
+            areaPool = sp.areaPool,
+            glowPool = sp.glowPool,
+            linePool = sp.linePool,
+            dotPool = sp.dotPool,
+            padL = padL,
+            plotW = plotW,
+            minY = padB + 2,
+            maxY = padB + plotH - 2,
+            areaBotY = padB + 1,
+            mode = "amber",
+            refBaseY = by,
+            ct = ct,
+            stepsSmallMax = 12,
+        })
     end
 end
 
@@ -3647,20 +4740,160 @@ end
 
 function Render.renderTiming(ctx)
     local tp = ctx.timing
+    if not tp then return end
+    local pal = H.getPalette()
+    local T = ns.Theme
+    local isLight = (pal.mode == "light")
+    local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
+    local col2W = max(160, H.safeNum(tp.panel:GetWidth(), 280) or 280)
+    local timH = max(68, H.safeNum(tp.panel:GetHeight(), 100) or 100)
+    local compactHdr = (col2W < 336)
+    local hdrSize = compactHdr and 10 or 12
+    local divGap = compactHdr and 5 or 6
+    local skinKey = (T and T.GetSkin and T.GetSkin()) or "standard"
+    local themeSig = custom and ("baron:" .. skinKey) or (isLight and "light" or "dark")
+    local tier = (timH >= 130) and "spacious"
+        or ((timH >= 94) and "standard"
+        or ((timH >= 78) and "compact" or "floor"))
+    local layoutSig = tier .. ":" .. (compactHdr and "c" or "w") .. ":" .. themeSig
+
+    if tp._layoutSig ~= layoutSig then
+        tp._layoutSig = layoutSig
+        local headInk = isLight and STUDIO_PAL.lightHeadInk or STUDIO_PAL.darkWhiteInk
+        H.applyFont(tp.hdrLeftFs, hdrSize, "bold")
+        H.setTextColor(tp.hdrLeftFs, headInk)
+        tp.hdrLeftFs:SetText("Peak Windows")
+
+        tp.hdrDiv:ClearAllPoints()
+        tp.hdrDiv:SetPoint("LEFT", tp.hdrLeftFs, "RIGHT", divGap, 0)
+        tp.hdrDiv:SetSize(1, 13)
+        if custom then
+            local fb = pal.frameBorder or STUDIO_PAL.defFrameBorder
+            tp.hdrDiv:SetColorTexture(fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.55)
+        elseif isLight then
+            local dc = STUDIO_PAL.timingDivLight
+            tp.hdrDiv:SetColorTexture(dc[1], dc[2], dc[3], dc[4])
+        else
+            local dc = STUDIO_PAL.timingDivDark
+            tp.hdrDiv:SetColorTexture(dc[1], dc[2], dc[3], dc[4])
+        end
+
+        local tradeHex = isLight and "8f3800" or "FF9230"
+        H.applyFont(tp.hdrRightFs, hdrSize, "bold")
+        H.setTextColor(tp.hdrRightFs, headInk)
+        tp.hdrRightFs:ClearAllPoints()
+        tp.hdrRightFs:SetPoint("LEFT", tp.hdrDiv, "RIGHT", divGap, 0)
+        tp.hdrRightFs:SetPoint("RIGHT", tp.watchBtn, "LEFT", -6, 0)
+        tp.hdrRightFs:SetText(compactHdr and format("|cff%sTrade|r Hours", tradeHex) or format("Best |cff%sTrade|r Hours", tradeHex))
+
+        local sepCol = pal.glassSep or pal.separator or STUDIO_PAL.defSep
+        tp.hdrSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.24 or 0.18)
+        H.setTextColor(tp.line1, pal.text)
+        H.setTextColor(tp.calloutFs, isLight and STUDIO_PAL.lightAmberText or STUDIO_PAL.darkAmberCallout)
+        H.setTextColor(tp.line2, isLight and pal.textMuted or pal.textSecondary)
+
+        if tier == "spacious" then
+            tp.hdrSep:Show()
+            H.applyFont(tp.line1, 12, "bold")
+            tp.line1:ClearAllPoints()
+            tp.line1:SetPoint("TOPLEFT", tp.panel, "TOPLEFT", 10, -38)
+            tp.line1:SetPoint("TOPRIGHT", tp.panel, "TOPRIGHT", -10, -38)
+            H.applyFont(tp.calloutFs, 13, "bold")
+            tp.calloutFs:ClearAllPoints()
+            tp.calloutFs:SetPoint("TOPLEFT", tp.panel, "TOPLEFT", 10, -62)
+            tp.calloutFs:SetPoint("TOPRIGHT", tp.panel, "TOPRIGHT", -10, -62)
+            tp.calloutFs:Show()
+            H.applyFont(tp.line2, 10, "regular")
+            tp.line2:ClearAllPoints()
+            tp.line2:SetPoint("BOTTOMLEFT", tp.panel, "BOTTOMLEFT", 10, 12)
+            tp.line2:SetPoint("BOTTOMRIGHT", tp.panel, "BOTTOMRIGHT", -10, 12)
+        elseif tier == "standard" then
+            tp.hdrSep:Show()
+            H.applyFont(tp.line1, 11, "bold")
+            tp.line1:ClearAllPoints()
+            tp.line1:SetPoint("TOPLEFT", tp.panel, "TOPLEFT", 10, -34)
+            tp.line1:SetPoint("TOPRIGHT", tp.panel, "TOPRIGHT", -10, -34)
+            H.applyFont(tp.calloutFs, 12, "bold")
+            tp.calloutFs:ClearAllPoints()
+            tp.calloutFs:SetPoint("TOPLEFT", tp.panel, "TOPLEFT", 10, -52)
+            tp.calloutFs:SetPoint("TOPRIGHT", tp.panel, "TOPRIGHT", -10, -52)
+            tp.calloutFs:Show()
+            H.applyFont(tp.line2, 10, "regular")
+            tp.line2:ClearAllPoints()
+            tp.line2:SetPoint("TOPLEFT", tp.panel, "TOPLEFT", 10, -70)
+            tp.line2:SetPoint("TOPRIGHT", tp.panel, "TOPRIGHT", -10, -70)
+        elseif tier == "compact" then
+            tp.hdrSep:Hide()
+            H.applyFont(tp.line1, 10, "bold")
+            tp.line1:ClearAllPoints()
+            tp.line1:SetPoint("TOPLEFT", tp.panel, "TOPLEFT", 10, -29)
+            tp.line1:SetPoint("TOPRIGHT", tp.panel, "TOPRIGHT", -10, -29)
+            H.applyFont(tp.calloutFs, 11, "semibold")
+            tp.calloutFs:ClearAllPoints()
+            tp.calloutFs:SetPoint("TOPLEFT", tp.panel, "TOPLEFT", 10, -45)
+            tp.calloutFs:SetPoint("TOPRIGHT", tp.panel, "TOPRIGHT", -10, -45)
+            tp.calloutFs:Show()
+            H.applyFont(tp.line2, 9, "regular")
+            tp.line2:ClearAllPoints()
+            tp.line2:SetPoint("BOTTOMLEFT", tp.panel, "BOTTOMLEFT", 10, 6)
+            tp.line2:SetPoint("BOTTOMRIGHT", tp.panel, "BOTTOMRIGHT", -10, 6)
+        else
+            tp.hdrSep:Hide()
+            H.applyFont(tp.line1, 10, "bold")
+            tp.line1:ClearAllPoints()
+            tp.line1:SetPoint("TOPLEFT", tp.panel, "TOPLEFT", 10, -29)
+            tp.line1:SetPoint("TOPRIGHT", tp.panel, "TOPRIGHT", -10, -29)
+            tp.calloutFs:Hide()
+            H.applyFont(tp.line2, 9, "regular")
+            tp.line2:ClearAllPoints()
+            tp.line2:SetPoint("BOTTOMLEFT", tp.panel, "BOTTOMLEFT", 10, 7)
+            tp.line2:SetPoint("BOTTOMRIGHT", tp.panel, "BOTTOMRIGHT", -10, 7)
+        end
+    end
+
     local tm = (ctx.state.snap and ctx.state.snap.timing) or {}
     local st = ctx.state.selectedStock
-    local bestSell = (st and st.bestSellText and st.bestSellText ~= "--" and st.bestSellText)
-        or (tm.bestSellText and tm.bestSellText ~= "--" and tm.bestSellText)
-        or "Open AH to scan"
-    local bestBuy = (st and st.bestBuyText and st.bestBuyText ~= "--" and st.bestBuyText)
-        or (tm.bestBuyText and tm.bestBuyText ~= "--" and tm.bestBuyText)
-        or "Open AH to scan"
-
-    tp.line1:SetText(format("Sell: %s | Buy: %s", tostring(bestSell), tostring(bestBuy)))
+    local rawSell = (st and st.bestSellText and st.bestSellText ~= "--" and st.bestSellText ~= "" and st.bestSellText)
+        or (tm.bestSellText and tm.bestSellText ~= "--" and tm.bestSellText ~= "" and tm.bestSellText)
+        or nil
+    local rawBuy = (st and st.bestBuyText and st.bestBuyText ~= "--" and st.bestBuyText ~= "" and st.bestBuyText)
+        or (tm.bestBuyText and tm.bestBuyText ~= "--" and tm.bestBuyText ~= "" and tm.bestBuyText)
+        or nil
+    local bestSell = rawSell or "--"
+    local bestBuy = rawBuy or "--"
+    local econKey = tostring(tm.econKey or "Normal-Horde")
     local wCnt = floor(H.safeNum(tm.watchlistCount, 0) or 0)
     local cCnt = floor(H.safeNum(tm.trackedCraftsCount, 0) or 0)
-    tp.line2:SetText(format("%s | %d watched | %d crafts",
-        tostring(tm.econKey or "Normal-Horde"), wCnt, cCnt))
+
+    local focusSt = st or (ctx.state.snap and ctx.state.snap.kpis and ctx.state.snap.kpis.topMover)
+    local focusName, calloutTxt
+    if type(focusSt) == "table" and (focusSt.name or focusSt.shortName) then
+        focusName = H.formatNaturalItemName(focusSt)
+        local dp = H.safeNum(focusSt.deltaPct, 0) or 0
+        calloutTxt = (abs(dp) >= 0.1) and format("%s (%s)", focusName, H.formatPct(dp)) or focusName
+    else
+        focusName = "Scan AH for Live Trade Windows"
+        calloutTxt = focusName
+    end
+
+    local line1Txt = (col2W >= 300)
+        and format("Peak Sell: %s  |  Best Buy: %s", tostring(bestSell), tostring(bestBuy))
+        or format("Sell: %s | Buy: %s", tostring(bestSell), tostring(bestBuy))
+    if tp._lastLine1 ~= line1Txt then
+        tp._lastLine1 = line1Txt
+        tp.line1:SetText(line1Txt)
+    end
+    if tier ~= "floor" and tp._lastCallout ~= calloutTxt then
+        tp._lastCallout = calloutTxt
+        tp.calloutFs:SetText(calloutTxt)
+    end
+    local line2Txt = (tier == "floor")
+        and (focusName .. " | " .. econKey)
+        or format("%s | %d watched | %d crafts", econKey, wCnt, cCnt)
+    if tp._lastLine2 ~= line2Txt then
+        tp._lastLine2 = line2Txt
+        tp.line2:SetText(line2Txt)
+    end
 end
 
 function Render.paintRailFilters(ctx)
@@ -3671,6 +4904,61 @@ function Render.paintRailFilters(ctx)
     end
 end
 
+function Render.renderRailFooter(ctx, pal)
+    local ft = ctx and ctx.rail and ctx.rail.footer
+    if not ft then return end
+    pal = pal or H.getPalette()
+    local T = ns.Theme
+    local isLight = (pal.mode == "light")
+    local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
+    local skinKey = (T and T.GetSkin and T.GetSkin()) or "standard"
+    local themeSig = custom and ("baron:" .. skinKey) or (isLight and "light" or "dark")
+
+    if ft._themeSig ~= themeSig then
+        ft._themeSig = themeSig
+        if custom then
+            local alt = pal.cardAltBg or STUDIO_PAL.defCardAlt
+            local fb = pal.frameBorder or STUDIO_PAL.defFrameBorder
+            local fr = (alt[1] or 0.06) * 0.24
+            local fg = (alt[2] or 0.08) * 0.24
+            local fbl = (alt[3] or 0.10) * 0.24
+            local sb, st, sf = STUDIO_PAL.scratchBot, STUDIO_PAL.scratchTop, STUDIO_PAL.scratchFb
+            sb[1], sb[2], sb[3], sb[4] = fr, fg, fbl, 0.76
+            st[1], st[2], st[3], st[4] = fr, fg, fbl, 0.52
+            sf[1], sf[2], sf[3], sf[4] = fr, fg, fbl, 0.64
+            H.applyVerticalGradient(ft.bg, sb, st, sf)
+            ft.topSep:SetColorTexture(fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.55)
+            H.applyFont(ft.brandFs, 18, "bold")
+            H.setTextColor(ft.brandFs, STUDIO_PAL.footerBaronBrand)
+            H.applyFont(ft.timeFs, 9, "regular")
+            H.setTextColor(ft.timeFs, pal.textSecondary, 0.90)
+        elseif isLight then
+            H.applyVerticalGradient(ft.bg, STUDIO_PAL.footerLightBot, STUDIO_PAL.footerLightTop, STUDIO_PAL.footerLightFb)
+            local ts = STUDIO_PAL.footerLightSep
+            ft.topSep:SetColorTexture(ts[1], ts[2], ts[3], ts[4])
+            H.applyFont(ft.brandFs, 18, "bold")
+            H.setTextColor(ft.brandFs, STUDIO_PAL.footerLightBrand)
+            H.applyFont(ft.timeFs, 9, "regular")
+            H.setTextColor(ft.timeFs, STUDIO_PAL.footerLightTime)
+        else
+            H.applyVerticalGradient(ft.bg, STUDIO_PAL.footerDarkBot, STUDIO_PAL.footerDarkTop, STUDIO_PAL.footerDarkFb)
+            local ts = STUDIO_PAL.footerDarkSep
+            ft.topSep:SetColorTexture(ts[1], ts[2], ts[3], ts[4])
+            H.applyFont(ft.brandFs, 18, "bold")
+            H.setTextColor(ft.brandFs, STUDIO_PAL.footerDarkBrand)
+            H.applyFont(ft.timeFs, 9, "regular")
+            H.setTextColor(ft.timeFs, STUDIO_PAL.footerDarkTime)
+        end
+        ft.brandFs:SetText("GoblinTV")
+    end
+
+    local clockTxt = H.formatBroadcastClock(ctx.state and ctx.state.lastNowOverride)
+    if ft._lastClockText ~= clockTxt then
+        ft._lastClockText = clockTxt
+        ft.timeFs:SetText(clockTxt)
+    end
+end
+
 function Render.bindRailTile(ctx, i, offset, bw, tileH, vis, pal)
     local rp = ctx.rail
     local tile = rp and rp.tiles and rp.tiles[i]
@@ -3678,11 +4966,7 @@ function Render.bindRailTile(ctx, i, offset, bw, tileH, vis, pal)
     pal = pal or H.getPalette()
     local isLight = (pal.mode == "light")
     local list = (ctx.state.snap and ctx.state.snap.stocks) or {}
-    local sepCol = pal.glassSep or pal.separator or { 1, 1, 1, 0.14 }
-    local accCol = pal.accentOrange or { 1, 0.6, 0.18, 1 }
-    local gCol = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
-    local rCol = pal.accentRed or { 1.0, 0.32, 0.30, 1 }
-    local mCol = pal.textMuted or { 0.6, 0.62, 0.66, 0.6 }
+    local accCol = pal.accentOrange or STUDIO_PAL.defAmber
     local clip = rp.tileClip or rp.body
 
     tile._animTileH = tileH
@@ -3692,100 +4976,40 @@ function Render.bindRailTile(ctx, i, offset, bw, tileH, vis, pal)
         tile:ClearAllPoints()
         tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * tileH))
         tile:SetSize(bw - 5, tileH)
-        local chgW = H.currencyColW("overview_goblintv", true, 66, 0, max(66, floor((bw - 16) * 0.44)))
+
+        local chgW = H.currencyColW("overview_goblintv", true, 58, 0, max(58, floor((bw - 23) * 0.44)))
         if tile.chgFs then tile.chgFs:SetWidth(chgW) end
+        local pctW = (bw < 195) and 48 or 54
+        if tile.pctFs then tile.pctFs:SetWidth(pctW) end
 
         local isSel = (ctx.state.selectedKey == st.key)
         tile.selBar:SetColorTexture(accCol[1], accCol[2], accCol[3], 0.96)
         tile.selBar:SetShown(isSel)
-        if isSel then
-            tile.selBg:SetColorTexture(accCol[1], accCol[2], accCol[3], isLight and 0.08 or 0.11)
-            tile.selBg:Show()
-        else
-            tile.selBg:Hide()
-        end
+        H.paintRailTileCard(tile, tileH, isSel, pal)
 
         local naturalName = H.formatNaturalItemName(st)
         tile.nameFs:SetText(naturalName)
-        H.setTextColor(tile.nameFs, isSel and accCol or pal.textSecondary)
+        local nameCol = isLight and STUDIO_PAL.tileNameLight or STUDIO_PAL.tileNameDark
+        H.setTextColor(tile.nameFs, nameCol)
 
         local price = H.safeNum(st.primaryPrice, H.safeNum(st.ahPrice, 0)) or 0
         local dCop = H.safeNum(st.deltaCopper, 0) or 0
         local dPct = H.safeNum(st.deltaPct, 0) or 0
         local dCol = H.deltaColor(dPct ~= 0 and dPct or dCop, pal, "textSecondary")
         local mDir = (dCop > 0 and 1) or (dCop < 0 and -1) or (dPct > 0 and 1) or (dPct < 0 and -1) or 0
+        local pctCol = isLight and STUDIO_PAL.tilePctLight or STUDIO_PAL.tilePctDark
 
         tile.priceFs:SetText(H.formatCopper(price, false, mDir))
         H.setTextColor(tile.priceFs, pal.text)
         tile.chgFs:SetText(H.formatCopper(dCop, true, mDir))
         H.setTextColor(tile.chgFs, dCol)
         tile.pctFs:SetText(H.formatPct(dPct))
-        H.setTextColor(tile.pctFs, dCol)
+        H.setTextColor(tile.pctFs, pctCol)
 
-        tile.sep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.25 or 0.16)
-        tile.sep:SetShown(i < vis and ((offset or 0) + i) < #list)
-
-        -- Mini sparkline: Fritsch-Carlson smooth curve with exact baseline crossing split
-        for s = 1, #tile.linePool do tile.linePool[s]:Hide() end
-        for d = 1, C.MAX_RAIL_BASE do tile.baseDots[d]:Hide() end
-        local sw = max(60, bw - 22)
-        local sh = max(14, tileH - 42)
+        local sw = max(60, bw - 23)
+        local sh = max(16, tileH - 42)
         tile.spark:SetHeight(sh)
-
-        local pts = H.samplePoints(st.points or {}, C.MAX_RAIL_SEGS + 1)
-        local pn = #pts
-        if pn >= 2 then
-            local lo, hi = nil, nil
-            for k = 1, pn do
-                local v = H.safeNum(pts[k].value, 0) or 0
-                lo = (lo == nil) and v or min(lo, v)
-                hi = (hi == nil) and v or max(hi, v)
-            end
-            local baseV = H.safeNum(st.baseline, (lo + hi) * 0.5) or lo
-            lo, hi = min(lo, baseV), max(hi, baseV)
-            local span = max(1, hi - lo)
-            local by = 2 + floor(((baseV - lo) / span) * (sh - 4) + 0.5)
-            local dStep = sw / C.MAX_RAIL_BASE
-            for d = 1, C.MAX_RAIL_BASE do
-                local dot = tile.baseDots[d]
-                dot:ClearAllPoints()
-                dot:SetPoint("BOTTOMLEFT", tile.spark, "BOTTOMLEFT", floor((d - 1) * dStep), by)
-                dot:SetSize(max(2, floor(dStep * 0.48)), 1)
-                dot:SetColorTexture(mCol[1], mCol[2], mCol[3], 0.45)
-                dot:Show()
-            end
-            local rawPts = {}
-            for k = 1, pn do
-                local v = H.safeNum(pts[k].value, 0) or 0
-                local cx = floor(((k - 1) / (pn - 1)) * sw + 0.5)
-                local cy = 2 + floor(((v - lo) / span) * (sh - 4) + 0.5)
-                rawPts[k] = { x = cx, y = cy }
-            end
-            local curvePts = (pn >= 3)
-                and H.subdivideMonotoneCubic(rawPts, 3, 2, sh - 2)
-                or rawPts
-            local segIdx = 0
-            for k = 1, #curvePts - 1 do
-                local a, b = curvePts[k], curvePts[k + 1]
-                local x1 = H.clamp(a.x, 0, sw)
-                local y1 = H.clamp(a.y, 2, sh - 2)
-                local x2 = H.clamp(b.x, 0, sw)
-                local y2 = H.clamp(b.y, 2, sh - 2)
-                local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
-                    H.splitSegmentAtThreshold(x1, y1, x2, y2, by)
-                segIdx = segIdx + 1
-                H.setSegmentLine(H.getPooledLine(tile.linePool, tile.spark, segIdx),
-                    tile.spark, ax1, ay1, ax2, ay2, 1.6, aAbove and gCol or rCol, 0.94)
-                if cnt == 2 then
-                    segIdx = segIdx + 1
-                    H.setSegmentLine(H.getPooledLine(tile.linePool, tile.spark, segIdx),
-                        tile.spark, bx1, by1, bx2, by2, 1.6, bAbove and gCol or rCol, 0.94)
-                end
-            end
-        else
-            local midY = floor(sh * 0.5)
-            H.setSegmentLine(H.getPooledLine(tile.linePool, tile.spark, 1), tile.spark, 0, midY, sw, midY, 1.4, dCol, 0.65)
-        end
+        H.drawRailSparkline(tile, st, sw, sh, pal, dCol)
         tile:Show()
     else
         tile._stock = nil
@@ -3803,6 +5027,7 @@ function Render.renderRail(ctx)
     local maxOff = max(0, #list - vis)
     ctx.state.railOffset = H.clamp(ctx.state.railOffset or 0, 0, maxOff)
     rp.sb:Update(#list, vis, ctx.state.railOffset)
+    Render.renderRailFooter(ctx, pal)
 
     if #list == 0 then
         for i = 1, C.MAX_RAIL_TILES do rp.tiles[i]:Hide() end
@@ -3813,7 +5038,7 @@ function Render.renderRail(ctx)
 
     local bw = max(140, H.safeNum(rp.body:GetWidth(), 200) or 200)
     local bh = max(120, H.safeNum(rp.body:GetHeight(), 480) or 480)
-    local tileH = H.clamp(floor(bh / vis), 62, 82)
+    local tileH = H.clamp(floor(bh / vis), 62, 96)
 
     for i = 1, C.MAX_RAIL_TILES do
         Render.bindRailTile(ctx, i, ctx.state.railOffset, bw, tileH, vis, pal)
@@ -3840,7 +5065,7 @@ function Render.animateRailTransition(ctx, targetOffset)
     local gen = s.railAnimGen
     local bw = max(140, H.safeNum(rp.body:GetWidth(), 200) or 200)
     local bh = max(120, H.safeNum(rp.body:GetHeight(), 480) or 480)
-    local tileH = H.clamp(floor(bh / vis), 62, 82)
+    local tileH = H.clamp(floor(bh / vis), 62, 96)
     local slideDist = max(140, bw)
     local clip = rp.tileClip or rp.body
 
@@ -3984,8 +5209,14 @@ function Render.layoutView(ctx, w, h)
     ctx.news.panel:ClearAllPoints()
     ctx.news.panel:SetPoint("TOPLEFT", ctx.view, "TOPLEFT", col1X, -newsY)
     ctx.news.panel:SetSize(col1W, newsH)
-    ctx.news.body:SetSize(max(120, col1W - 12), max(60, newsH - 43))
-    st.visibleNewsRows = H.clamp(floor(max(60, newsH - 43) / 26), 4, C.MAX_NEWS_ROWS)
+    local newsBodyH = max(60, newsH - 43)
+    ctx.news.body:SetSize(max(120, col1W - 12), newsBodyH)
+    local leadH = (newsBodyH >= 240) and 48 or 42
+    local bulletCount = H.clamp(floor(max(48, newsBodyH - leadH) / 28), 3, C.MAX_NEWS_ROWS - 1)
+    st.visibleNewsRows = H.clamp(1 + bulletCount, 4, C.MAX_NEWS_ROWS)
+    if ctx.news.statusPill then
+        ctx.news.statusPill:SetWidth((col1W < 460) and 68 or 78)
+    end
 
     -- Column 2: Spotlight + Most Active + Timing
     local col2Avail = bodyH - 2 * gap
@@ -4029,10 +5260,14 @@ function Render.layoutView(ctx, w, h)
         b:SetSize(bw, 22)
     end
 
-    local railBodyH = max(120, bodyH - 41)
+    local railFooterH = C.RAIL_FOOTER_H
+    local railBodyH = max(120, bodyH - 39 - railFooterH)
     ctx.rail.body:SetSize(max(120, col3W - 8), railBodyH)
     if ctx.rail.tileClip and ctx.rail.tileClip.SetSize then
         ctx.rail.tileClip:SetSize(max(115, col3W - 13), railBodyH)
+    end
+    if ctx.rail.footer and ctx.rail.footer.SetSize then
+        ctx.rail.footer:SetSize(max(120, col3W - 2), railFooterH)
     end
     st.visibleRailTiles = H.clamp(floor(railBodyH / 68), 4, C.MAX_RAIL_TILES)
 
@@ -4056,6 +5291,8 @@ function Render.layoutView(ctx, w, h)
         activePanel = { x = col2X, y = actY, w = col2W, h = actH },
         timingPanel = { x = col2X, y = timY, w = col2W, h = timH },
         railPanel = { x = col3X, y = bodyTop, w = col3W, h = bodyH },
+        railBody = { x = col3X + 4, y = bodyTop + 35, w = max(120, col3W - 8), h = railBodyH },
+        railFooter = { x = col3X + 1, y = bodyTop + bodyH - 1 - railFooterH, w = max(120, col3W - 2), h = railFooterH },
     }
 
     if st.snap then
@@ -4064,19 +5301,113 @@ function Render.layoutView(ctx, w, h)
         Render.renderNews(ctx)
         Render.renderSpotlight(ctx)
         Render.renderActive(ctx)
+        Render.renderTiming(ctx)
         Render.renderRail(ctx)
+    end
+end
+
+function Render.paintStudioBackdrop(ctx, pal)
+    if not (ctx and ctx.studioBg and ctx.studioBeams and ctx.studioVignette) then return end
+    pal = pal or H.getPalette()
+    local T = ns.Theme
+    local isLight = (pal.mode == "light")
+    local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
+
+    ctx.studioBg:Show()
+    if custom then
+        local win = pal.winBg or { 0.08, 0.09, 0.11, 1 }
+        local fb = pal.frameBorder or { 0.72, 0.56, 0.22, 1 }
+        local wr, wg, wb = (win[1] or 0.08) * 0.40, (win[2] or 0.09) * 0.40, (win[3] or 0.11) * 0.40
+        local botCol = { wr, wg, wb, 0.16 }
+        local topCol = { wr, wg, wb, 0.08 }
+        local fbCol  = { wr, wg, wb, 0.12 }
+        H.applyVerticalGradient(ctx.studioBg, botCol, topCol, fbCol)
+        ctx.studioBeams:SetVertexColor(
+            (fb[1] or 0.72) * 0.45 + 0.55,
+            (fb[2] or 0.56) * 0.45 + 0.55,
+            (fb[3] or 0.22) * 0.45 + 0.55,
+            0.14
+        )
+        ctx.studioBeams:Show()
+        ctx.studioVignette:Hide()
+        for _, e in ipairs(ctx.studioFrameEdges or {}) do
+            e:Hide()
+        end
+    elseif isLight then
+        H.applyVerticalGradient(ctx.studioBg,
+            { 0.918, 0.933, 0.961, 0.98 },
+            { 0.863, 0.894, 0.941, 0.96 },
+            { 0.890, 0.914, 0.951, 0.97 }
+        )
+        ctx.studioBeams:SetVertexColor(1.00, 1.00, 1.00, 0.42)
+        ctx.studioBeams:Show()
+        H.applyVerticalGradient(ctx.studioVignette,
+            { 0.84, 0.88, 0.94, 0.06 },
+            { 0.72, 0.79, 0.90, 0.12 },
+            { 0.78, 0.84, 0.92, 0.09 }
+        )
+        ctx.studioVignette:Show()
+        for _, e in ipairs(ctx.studioFrameEdges or {}) do
+            e:SetColorTexture(0.14, 0.24, 0.38, 0.16)
+            e:Show()
+        end
+    else
+        H.applyVerticalGradient(ctx.studioBg,
+            { 0.039, 0.059, 0.094, 0.98 },
+            { 0.086, 0.137, 0.212, 0.96 },
+            { 0.063, 0.098, 0.153, 0.97 }
+        )
+        ctx.studioBeams:SetVertexColor(0.56, 0.72, 0.92, 0.26)
+        ctx.studioBeams:Show()
+        H.applyVerticalGradient(ctx.studioVignette,
+            { 0.02, 0.03, 0.06, 0.34 },
+            { 0.14, 0.22, 0.34, 0.10 },
+            { 0.06, 0.09, 0.14, 0.22 }
+        )
+        ctx.studioVignette:Show()
+        for _, e in ipairs(ctx.studioFrameEdges or {}) do
+            e:SetColorTexture(0.48, 0.66, 0.88, 0.22)
+            e:Show()
+        end
     end
 end
 
 function Render.applyThemeView(ctx)
     local pal = H.getPalette()
+    local T = ns.Theme
     local isLight = (pal.mode == "light")
-    local amber = pal.accentOrange or { 1.0, 0.60, 0.18, 1 }
-    local sepCol = pal.glassSep or pal.separator or { 1, 1, 1, 0.14 }
+    local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
+    local amber = pal.accentOrange or STUDIO_PAL.defAmber
+    local amberText = isLight and STUDIO_PAL.lightAmberText or amber
+    local sepCol = pal.glassSep or pal.separator or STUDIO_PAL.defSep
 
-    -- Row 0 Banner
-    local bbBg = isLight and { 0.80, 0.36, 0.02, 0.95 } or { 0.95, 0.56, 0.08, 0.95 }
-    local bbInk = isLight and { 1, 1, 1, 1 } or { 0.05, 0.05, 0.07, 1 }
+    -- Atmospheric studio backdrop
+    Render.paintStudioBackdrop(ctx, pal)
+
+    -- Row 0 Banner Studio Rail
+    if ctx.banner and ctx.banner.bg and ctx.banner.botSep then
+        if custom then
+            local alt = pal.cardAltBg or STUDIO_PAL.defCardAlt
+            local fb = pal.frameBorder or STUDIO_PAL.defFrameBorder
+            local br, bg, bb = (alt[1] or 0.06) * 0.30, (alt[2] or 0.08) * 0.30, (alt[3] or 0.10) * 0.30
+            local sb, st, sf = STUDIO_PAL.scratchBot, STUDIO_PAL.scratchTop, STUDIO_PAL.scratchFb
+            sb[1], sb[2], sb[3], sb[4] = br, bg, bb, 0.42
+            st[1], st[2], st[3], st[4] = br, bg, bb, 0.54
+            sf[1], sf[2], sf[3], sf[4] = br, bg, bb, 0.48
+            H.applyVerticalGradient(ctx.banner.bg, sb, st, sf)
+            ctx.banner.botSep:SetColorTexture(fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.46)
+        elseif isLight then
+            H.applyVerticalGradient(ctx.banner.bg, STUDIO_PAL.bannerLightBot, STUDIO_PAL.bannerLightTop, STUDIO_PAL.bannerLightFb)
+            local bs = STUDIO_PAL.bannerLightSep
+            ctx.banner.botSep:SetColorTexture(bs[1], bs[2], bs[3], bs[4])
+        else
+            H.applyVerticalGradient(ctx.banner.bg, STUDIO_PAL.bannerDarkBot, STUDIO_PAL.bannerDarkTop, STUDIO_PAL.bannerDarkFb)
+            local bs = STUDIO_PAL.bannerDarkSep
+            ctx.banner.botSep:SetColorTexture(bs[1], bs[2], bs[3], bs[4])
+        end
+    end
+    local bbBg = isLight and STUDIO_PAL.bbBgLight or STUDIO_PAL.bbBgDark
+    local bbInk = isLight and STUDIO_PAL.bbInkLight or STUDIO_PAL.bbInkDark
     ctx.bloomBadge.bg:SetColorTexture(bbBg[1], bbBg[2], bbBg[3], bbBg[4])
     H.applyFont(ctx.bloomBadge.label, 10, "semibold")
     H.setTextColor(ctx.bloomBadge.label, bbInk)
@@ -4099,7 +5430,7 @@ function Render.applyThemeView(ctx)
     local s = ctx.stage
     s.slideBadge.bg:SetColorTexture(amber[1], amber[2], amber[3], isLight and 0.16 or 0.22)
     H.applyFont(s.slideBadge.label, 9, "semibold")
-    H.setTextColor(s.slideBadge.label, amber)
+    H.setTextColor(s.slideBadge.label, amberText)
     H.applyFont(s.titleFs, 12, "semibold")
     H.setTextColor(s.titleFs, pal.text)
     H.applyFont(s.counterFs, 10, "semibold")
@@ -4114,21 +5445,56 @@ function Render.applyThemeView(ctx)
     s.unpinBtn:Paint(pal)
     s.hdrSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.30 or 0.22)
 
-    local tsBg = pal.cardAltBg or (isLight and { 0.94, 0.94, 0.96, 1 } or { 0.09, 0.10, 0.12, 0.96 })
-    s.tickerStrip.bg:SetColorTexture(tsBg[1], tsBg[2], tsBg[3], 0.92)
-    s.tickerStrip.topSep:SetColorTexture(amber[1], amber[2], amber[3], isLight and 0.45 or 0.55)
+    if custom then
+        local alt = pal.cardAltBg or STUDIO_PAL.defCardAlt
+        local fb = pal.frameBorder or STUDIO_PAL.defFrameBorder
+        local tr, tg, tb = (alt[1] or 0.06) * 0.35, (alt[2] or 0.08) * 0.35, (alt[3] or 0.10) * 0.35
+        local sb, st, sf = STUDIO_PAL.scratchBot, STUDIO_PAL.scratchTop, STUDIO_PAL.scratchFb
+        sb[1], sb[2], sb[3], sb[4] = tr, tg, tb, 0.56
+        st[1], st[2], st[3], st[4] = tr, tg, tb, 0.66
+        sf[1], sf[2], sf[3], sf[4] = tr, tg, tb, 0.61
+        H.applyVerticalGradient(s.tickerStrip.bg, sb, st, sf)
+        s.tickerStrip.topSep:SetColorTexture(fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.72)
+        if s.tickerStrip.leftBar then
+            s.tickerStrip.leftBar:SetColorTexture(fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.94)
+        end
+    elseif isLight then
+        H.applyVerticalGradient(s.tickerStrip.bg, STUDIO_PAL.stripLightBot, STUDIO_PAL.stripLightTop, STUDIO_PAL.stripLightFb)
+        s.tickerStrip.topSep:SetColorTexture(0.840, 0.410, 0.040, 0.55)
+        if s.tickerStrip.leftBar then
+            local lb = STUDIO_PAL.chyronBarLight
+            s.tickerStrip.leftBar:SetColorTexture(lb[1], lb[2], lb[3], lb[4])
+        end
+    else
+        H.applyVerticalGradient(s.tickerStrip.bg, STUDIO_PAL.stripDarkBot, STUDIO_PAL.stripDarkTop, STUDIO_PAL.stripDarkFb)
+        s.tickerStrip.topSep:SetColorTexture(0.941, 0.518, 0.125, 0.72)
+        if s.tickerStrip.leftBar then
+            local lb = STUDIO_PAL.chyronBarDark
+            s.tickerStrip.leftBar:SetColorTexture(lb[1], lb[2], lb[3], lb[4])
+        end
+    end
     for idx = 1, 3 do
         H.applyFont(s.kpiCells[idx].kLabel, 9, "semibold")
         H.setTextColor(s.kpiCells[idx].kLabel, pal.textMuted)
-        H.applyFont(s.kpiCells[idx].kVal, 11, "semibold")
+        H.applyFont(s.kpiCells[idx].kVal, 12, "bold")
         if idx < 3 then
-            s.kpiDivs[idx]:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.30 or 0.22)
+            if custom then
+                local fb = pal.frameBorder or STUDIO_PAL.defFrameBorder
+                s.kpiDivs[idx]:SetColorTexture(fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.36)
+            elseif isLight then
+                local kd = STUDIO_PAL.kpiDivLight
+                s.kpiDivs[idx]:SetColorTexture(kd[1], kd[2], kd[3], kd[4])
+            else
+                local kd = STUDIO_PAL.kpiDivDark
+                s.kpiDivs[idx]:SetColorTexture(kd[1], kd[2], kd[3], kd[4])
+            end
         end
     end
 
-    -- Headlines chrome
-    H.applyFont(ctx.news.titleFs, 12, "semibold")
-    H.setTextColor(ctx.news.titleFs, amber)
+    -- Headlines chrome ("Top News")
+    H.applyFont(ctx.news.titleFs, 14, "bold")
+    H.setTextColor(ctx.news.titleFs, isLight and STUDIO_PAL.lightHeadInk or STUDIO_PAL.darkHeadInk)
+    Render.paintNewsStatusPill(ctx, pal)
     ctx.news.hdrSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.30 or 0.22)
     ctx.news.sb:Paint(pal)
     H.setTextColor(ctx.news.emptyFs, pal.textMuted)
@@ -4153,26 +5519,21 @@ function Render.applyThemeView(ctx)
 
     -- Most Active chrome
     H.applyFont(ctx.active.titleFs, 11, "semibold")
-    H.setTextColor(ctx.active.titleFs, amber)
+    H.setTextColor(ctx.active.titleFs, amberText)
     H.setTextColor(ctx.active.subFs, pal.textMuted)
     H.setTextColor(ctx.active.emptyFs, pal.textMuted)
     ctx.active.hdrSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.30 or 0.22)
 
-    -- Timing footer chrome
-    ctx.timing.badge.bg:SetColorTexture(amber[1], amber[2], amber[3], isLight and 0.16 or 0.22)
-    H.applyFont(ctx.timing.badge.label, 9, "semibold")
-    H.setTextColor(ctx.timing.badge.label, amber)
+    -- Timing footer chrome ("Peak Windows | Best Trade Hours")
     ctx.timing.watchBtn:Paint(pal)
-    H.applyFont(ctx.timing.line1, 10, "semibold")
-    H.setTextColor(ctx.timing.line1, pal.text)
-    H.applyFont(ctx.timing.line2, 10, "regular")
-    H.setTextColor(ctx.timing.line2, pal.textMuted)
+    Render.renderTiming(ctx)
 
     -- Right Rail chrome
     ctx.rail.hdrSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.30 or 0.22)
     ctx.rail.sb:Paint(pal)
     H.setTextColor(ctx.rail.emptyFs, pal.textMuted)
     Render.paintRailFilters(ctx)
+    Render.renderRailFooter(ctx, pal)
 
     if ctx.state.snap then
         Render.renderStage(ctx)
@@ -4180,7 +5541,6 @@ function Render.applyThemeView(ctx)
         Render.renderNews(ctx)
         Render.renderSpotlight(ctx)
         Render.renderActive(ctx)
-        Render.renderTiming(ctx)
         Render.renderRail(ctx)
     end
 end
@@ -4192,6 +5552,7 @@ function UI.Create(parent, opts)
     opts = opts or {}
     local view = CreateFrame("Frame", nil, parent)
     view:SetAllPoints(parent)
+    if view.SetClipsChildren then view:SetClipsChildren(true) end
 
     local db = (type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or {}
     local savedRange = db.dashboardBriefRange
@@ -4347,6 +5708,7 @@ function UI.Create(parent, opts)
     ctx.armRailTimer = armRailTimer
 
     -- Build all UI panels once
+    Builders.buildStudioBackdrop(ctx)
     Builders.buildBanner(ctx)
     Builders.buildStagePanel(ctx)
     Builders.buildNewsPanel(ctx)
@@ -4385,7 +5747,14 @@ function UI.Create(parent, opts)
 
     function view:ApplyTheme()
         state.themeDirty = false
-        state.lastRenderSig = nil
+        if state.snap == nil then
+            state.lastRenderSig = nil
+        else
+            local T = ns.Theme
+            if T and type(T.GetCurrencyRevision) == "function" then
+                state.lastCurrencyRev = T.GetCurrencyRevision()
+            end
+        end
         Render.applyThemeView(ctx)
     end
 
@@ -4411,13 +5780,7 @@ function UI.Create(parent, opts)
         local accVer = (Store and Store.accountingVersion) or 0
         local gold = (_G.GetMoney and H.safeNum(_G.GetMoney(), 0)) or 0
         local wlSig = getWatchlistSig()
-        local dbRef = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or nil
         local T = ns.Theme
-        local themeMode = (T and type(T.GetMode) == "function" and tostring(T.GetMode()))
-            or (dbRef and tostring(dbRef.theme or "")) or ""
-        local themeSkin = (T and type(T.GetSkin) == "function" and tostring(T.GetSkin()))
-            or (dbRef and tostring(dbRef.uiSkin or "")) or ""
-        local themeKey = themeMode .. ":" .. themeSkin
         local currencyRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
         local nowSecVal = (Store and type(Store.Now) == "function" and H.safeNum(Store.Now(), nil)) or (_G.time and _G.time()) or 0
         local hourBucket = tostring(floor(nowSecVal / 3600))
@@ -4440,13 +5803,13 @@ function UI.Create(parent, opts)
                 tostring(state.width),
                 tostring(state.height),
                 hourBucket,
-                themeKey,
-                tostring(currencyRev),
                 salvageFlag,
             }, "|")
         end
         local renderSig = buildRenderSig(state.selectedKey)
-        if not force and nowOverride == nil and state.snap ~= nil and state.lastRenderSig == renderSig then
+        if not force and nowOverride == nil and state.snap ~= nil
+            and state.lastRenderSig == renderSig
+            and (state.lastCurrencyRev == nil or state.lastCurrencyRev == currencyRev) then
             if state.snap.filterKey ~= state.filterKey and type(state.snap.allStocks) == "table" then
                 state.snap.filterKey = state.filterKey
                 if Model and type(Model.FilterStocks) == "function" then
@@ -4458,6 +5821,7 @@ function UI.Create(parent, opts)
                     Render.renderRail(ctx)
                 end
             end
+            Render.renderRailFooter(ctx)
             if state.autoRotate and H.isViewVisible(self) then
                 armAutoTimer()
                 armRailTimer()
@@ -4497,6 +5861,7 @@ function UI.Create(parent, opts)
         Render.renderTiming(ctx)
         if refreshOpts and refreshOpts.animateRail == true then
             Render.animateRailTransition(ctx, state.railOffset)
+            Render.renderRailFooter(ctx)
         else
             Render.renderRail(ctx)
         end
@@ -4590,6 +5955,7 @@ function UI.Create(parent, opts)
             cancelRailTimer()
         end
         Render.renderStage(ctx)
+        Render.paintNewsStatusPill(ctx)
         return state.autoRotate
     end
 
@@ -4610,8 +5976,9 @@ function UI.Create(parent, opts)
     end
 
     function view:OnRailAutoTick()
-        if not state.autoRotate or H.isRailHovered(ctx) then return false end
         if not H.isViewVisible(self) then return false end
+        Render.renderRailFooter(ctx)
+        if not state.autoRotate or H.isRailHovered(ctx) then return false end
         local list = (state.snap and state.snap.stocks) or {}
         local vis = H.clamp(state.visibleRailTiles or 6, 1, C.MAX_RAIL_TILES)
         if #list <= vis then return false end
@@ -4657,6 +6024,21 @@ function UI.Create(parent, opts)
         end
     end
 
+    local T = ns.Theme
+    if T and type(T.RegisterWidget) == "function" then
+        T.RegisterWidget(view, function()
+            if not H.isViewVisible(view) then
+                state.themeDirty = true
+                if state.snap == nil then
+                    state.dirty = true
+                    state.lastRenderSig = nil
+                end
+                return
+            end
+            view:ApplyTheme()
+        end)
+    end
+
     view:HookScript("OnShow", function()
         syncSavedRange()
         if not H.isViewVisible(view) then
@@ -4690,6 +6072,11 @@ function UI.Create(parent, opts)
         state.railHovered = false
         state.stageCrosshairActive = false
         if ctx.stage and ctx.stage.crosshair then ctx.stage.crosshair:Hide() end
+        if ctx.stage and ctx.stage.kpiCells and ctx.stage.kpiCells[3] then
+            local c3 = ctx.stage.kpiCells[3]
+            if c3._hlEase then c3._hlEase:Stop() end
+            if c3.hl then c3.hl:Hide() end
+        end
         if ctx.news and ctx.news.rows then
             for _, r in ipairs(ctx.news.rows) do
                 if r._hlEase then r._hlEase:Stop() end
@@ -4709,19 +6096,6 @@ function UI.Create(parent, opts)
             end
         end
     end)
-
-    local T = ns.Theme
-    if T and type(T.RegisterWidget) == "function" then
-        T.RegisterWidget(view, function()
-            if not H.isViewVisible(view) then
-                state.themeDirty = true
-                state.dirty = true
-                state.lastRenderSig = nil
-                return
-            end
-            view:ApplyTheme()
-        end)
-    end
 
     if T and type(T.OnCurrencyChanged) == "function" then
         T.OnCurrencyChanged(function()

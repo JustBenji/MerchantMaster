@@ -1378,7 +1378,7 @@ do
 	check(ctxW1 and ctxW1.spot and ctxW1.spot.fillPool == nil,
 		"Wave 1 Bloomberg: dead spot.fillPool removed")
 
-	-- (i) PaintCard hides _surface on custom skin & ApplyTheme re-themes metaPill
+	-- (i) PaintCard uses crisp 0px square plates (_surface == nil), toggles _skinTile on custom skin, & ApplyTheme re-themes metaPill
 	local metaVariantCalls = 0
 	local origSetVar = viewW1.metaPill.SetVariant
 	viewW1.metaPill.SetVariant = function(self, ...)
@@ -1389,13 +1389,14 @@ do
 	if Theme.SetSkin then
 		Theme.SetSkin("orgrimmar")
 		viewW1:ApplyTheme()
-		local fPiece = viewW1.stagePanel._surface and viewW1.stagePanel._surface.fill
-			and viewW1.stagePanel._surface.fill.pieces and viewW1.stagePanel._surface.fill.pieces[1]
-		check(fPiece ~= nil and not fPiece:IsShown(), "Wave 1 Bloomberg: PaintCard hides _surface on custom Warcraft skin")
+		check(viewW1.stagePanel._surface == nil, "Wave 1 Bloomberg: stagePanel drops NineApple _surface for 0px square plate")
+		check(viewW1.stagePanel._skinTile:IsShown() and viewW1.stagePanel._darkBackdrop:IsShown(),
+			"Wave 1 Bloomberg: custom Warcraft skin shows _skinTile + _darkBackdrop")
 		check(metaVariantCalls >= 1, "Wave 1 Bloomberg: ApplyTheme re-themes metaPill")
 		Theme.SetSkin("standard")
 		viewW1:ApplyTheme()
-		check(fPiece ~= nil and fPiece:IsShown(), "Wave 1 Bloomberg: PaintCard restores _surface on standard skin")
+		check(not viewW1.stagePanel._skinTile:IsShown() and viewW1.stagePanel._darkBackdrop:IsShown(),
+			"Wave 1 Bloomberg: standard skin hides _skinTile and shows _darkBackdrop")
 		Theme.SetSkin(origSkin)
 	end
 	viewW1.metaPill.SetVariant = origSetVar
@@ -1703,6 +1704,2042 @@ do
 	restoreMarketHooks()
 	viewR2:Hide()
 	hostR2:Hide()
+end
+
+---------------------------------------------------------------------------------------------------
+-- 12. Goblin TV Round 1: Studio Backdrop, Smoked-Glass Cards, Translucent Wells & Zero-Alloc Redraw
+---------------------------------------------------------------------------------------------------
+do
+	resetState(BASE_NOW)
+	local priceBank, priceMap = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMap)
+	WL.Add({ kind = "item", itemID = 13512, name = "Flask of Supreme Power" })
+	WL.Add({ kind = "item", itemID = 10504, name = "Green Lens" })
+	WL.Add({ kind = "item", itemID = 13454, name = "Greater Arcane Elixir" })
+
+	local hostR1 = CreateFrame("Frame", nil, UIParent)
+	hostR1:SetSize(1120, 680)
+	local viewR1 = BUI.Create(hostR1, {
+		getEconKey = function() return ECON end,
+		getPriceBank = function() return priceBank end,
+		getFreshnessText = function() return "Live" end,
+		getPlayerName = function() return "Thrall" end,
+	})
+	viewR1:Layout(1120, 680)
+	viewR1:Refresh(true, BASE_NOW)
+
+	local ctxR1 = viewR1._ctx
+	local function getTexAlpha(tex)
+		return tex and tex._colorTexture and tex._colorTexture[4] or nil
+	end
+	local function allEdgesShown(edges)
+		if type(edges) ~= "table" or #edges ~= 4 then return false end
+		for _, e in ipairs(edges) do
+			if not e:IsShown() then return false end
+		end
+		return true
+	end
+	local function allEdgesHidden(edges)
+		if type(edges) ~= "table" or #edges ~= 4 then return false end
+		for _, e in ipairs(edges) do
+			if e:IsShown() then return false end
+		end
+		return true
+	end
+
+	-- (a) Studio backdrop pooled textures on ctx.view
+	check(viewR1.studioBg ~= nil and viewR1.studioBeams ~= nil and viewR1.studioVignette ~= nil,
+		"Round 1 GoblinTV: ctx.view exposes pooled studioBg, studioBeams, and studioVignette")
+	local lBg, sBg = viewR1.studioBg:GetDrawLayer()
+	local lBm, sBm = viewR1.studioBeams:GetDrawLayer()
+	local lVg, sVg = viewR1.studioVignette:GetDrawLayer()
+	check(lBg == "BACKGROUND" and sBg == -6, "Round 1 GoblinTV: studioBg on BACKGROUND sublevel -6")
+	check(lBm == "BACKGROUND" and sBm == -5, "Round 1 GoblinTV: studioBeams on BACKGROUND sublevel -5")
+	check(lVg == "BACKGROUND" and sVg == -4, "Round 1 GoblinTV: studioVignette on BACKGROUND sublevel -4")
+	local beamTex = tostring(viewR1.studioBeams:GetTexture() or "")
+	check(beamTex:find("Assets\\bloomberg\\studio_bg", 1, true) ~= nil
+		and viewR1.studioBeams._wrapH == "CLAMP" and viewR1.studioBeams._wrapV == "CLAMP",
+		"Round 1 GoblinTV: studioBeams loads Assets\\bloomberg\\studio_bg with CLAMP/CLAMP")
+
+	-- (b) Panel accent heights (3px amber on News/Timing/Rail, 2px cyan on Stage/Spotlight)
+	check(viewR1.newsPanel._accentKey == "amber" and viewR1.newsPanel._topAccent:GetHeight() == 3,
+		"Round 1 GoblinTV: newsPanel uses 3px amber top accent")
+	check(viewR1.timingPanel._accentKey == "amber" and viewR1.timingPanel._topAccent:GetHeight() == 3,
+		"Round 1 GoblinTV: timingPanel uses 3px amber top accent")
+	check(viewR1.railPanel._accentKey == "amber" and viewR1.railPanel._topAccent:GetHeight() == 3,
+		"Round 1 GoblinTV: railPanel upgraded to 3px amber top accent")
+	check(viewR1.stagePanel._accentKey == "cyan" and viewR1.stagePanel._topAccent:GetHeight() == 2,
+		"Round 1 GoblinTV: stagePanel uses 2px cyan top accent")
+	check(viewR1.spotlightPanel._accentKey == "cyan" and viewR1.spotlightPanel._topAccent:GetHeight() == 2,
+		"Round 1 GoblinTV: spotlightPanel uses 2px cyan top accent")
+
+	-- (c) Non-opaque smoked-glass cards across Standard Dark, Standard Light, and all 5 Baron skins
+	local origSkin = Theme and Theme.GetSkin and Theme.GetSkin() or "standard"
+	local origMode = Theme and Theme.GetMode and Theme.GetMode() or "dark"
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		-- Standard Dark
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+		viewR1:ApplyTheme()
+		viewR1:Refresh(false, BASE_NOW)
+		check(viewR1.studioBg:IsShown() and viewR1.studioBeams:IsShown() and viewR1.studioVignette:IsShown(),
+			"Round 1 GoblinTV Dark: all 3 studio backdrop layers shown")
+		check(viewR1.studioBeams._vertexColor and math.abs(viewR1.studioBeams._vertexColor[4] - 0.26) < 0.01,
+			"Round 1 GoblinTV Dark: studioBeams alpha = 0.26")
+		check(viewR1.stagePanel._surface == nil and viewR1.railPanel._surface == nil,
+			"Round 1 GoblinTV Dark: crisp 0px square plates drop _surface on cardBg/cardAltBg")
+		local dStageBackA = getTexAlpha(viewR1.stagePanel._darkBackdrop)
+		local dRailBackA = getTexAlpha(viewR1.railPanel._darkBackdrop)
+		check(viewR1.stagePanel._darkBackdrop:IsShown() and dStageBackA and dStageBackA >= 0.50 and dStageBackA <= 0.72,
+			"Round 1 GoblinTV Dark: stagePanel _darkBackdrop smoked glass range (" .. tostring(dStageBackA) .. ")")
+		check(viewR1.railPanel._darkBackdrop:IsShown() and dRailBackA and dRailBackA >= 0.48 and dRailBackA <= 0.70,
+			"Round 1 GoblinTV Dark: railPanel _darkBackdrop smoked glass range (" .. tostring(dRailBackA) .. ")")
+		check(allEdgesShown(viewR1.studioFrameEdges),
+			"Round 1 GoblinTV Dark: 4 pooled studioFrameEdges shown on Standard Dark")
+		check(viewR1.stagePanel._topBevel and viewR1.stagePanel._topBevel:IsShown(),
+			"Round 1 GoblinTV Dark: 1px _topBevel shown")
+		check(viewR1.stagePanel._hdrTint and viewR1.stagePanel._hdrTint:IsShown(),
+			"Round 1 GoblinTV Dark: _hdrTint vertical fade shown")
+		local allDarkEdges1px = true
+		for idx, e in ipairs(viewR1.stagePanel._skinEdges or {}) do
+			local thick = (idx <= 2) and e:GetHeight() or e:GetWidth()
+			if not e:IsShown() or thick ~= 1 then allDarkEdges1px = false end
+		end
+		check(allDarkEdges1px, "Round 1 GoblinTV Dark: all 4 stagePanel _skinEdges crisp 1px")
+		local tsDarkA = getTexAlpha(ctxR1.stage.tickerStrip.bg)
+		check(tsDarkA and tsDarkA < 0.70,
+			"Round 1 GoblinTV Dark: stage tickerStrip.bg translucent (" .. tostring(tsDarkA) .. ")")
+		local pwDarkA = getTexAlpha(ctxR1.stage.plotWell.bg)
+		check(pwDarkA and pwDarkA < 0.58,
+			"Round 1 GoblinTV Dark: stage plotWell.bg translucent (" .. tostring(pwDarkA) .. ")")
+		local firstTile = ctxR1.rail.tiles[1]
+		check(firstTile and firstTile.plateBg and firstTile.plateBg:IsShown(),
+			"Round 1 GoblinTV Dark: rail tile.plateBg shown")
+		local nr, ng, nb = firstTile.nameFs:GetTextColor()
+		check(nr > 0.90 and ng > 0.55 and nb < 0.35,
+			"Round 1 GoblinTV Dark: rail tile.nameFs warm amber tint")
+
+		-- Standard Light
+		Theme.SetMode("light", false)
+		viewR1:ApplyTheme()
+		viewR1:Refresh(false, BASE_NOW)
+		check(viewR1.studioBg:IsShown() and viewR1.studioBeams:IsShown() and viewR1.studioVignette:IsShown(),
+			"Round 1 GoblinTV Light: all 3 studio backdrop layers shown")
+		check(viewR1.studioBeams._vertexColor and math.abs(viewR1.studioBeams._vertexColor[4] - 0.42) < 0.01,
+			"Round 1 GoblinTV Light: studioBeams alpha = 0.42")
+		check(viewR1.stagePanel._surface == nil and viewR1.railPanel._surface == nil,
+			"Round 1 GoblinTV Light: crisp 0px square plates drop _surface")
+		local lStageBackA = getTexAlpha(viewR1.stagePanel._darkBackdrop)
+		local lRailBackA = getTexAlpha(viewR1.railPanel._darkBackdrop)
+		check(viewR1.stagePanel._darkBackdrop:IsShown() and lStageBackA and lStageBackA >= 0.80 and lStageBackA <= 0.92,
+			"Round 1 GoblinTV Light: stagePanel _darkBackdrop frosted glass range (" .. tostring(lStageBackA) .. ")")
+		check(viewR1.railPanel._darkBackdrop:IsShown() and lRailBackA and lRailBackA >= 0.74 and lRailBackA <= 0.88,
+			"Round 1 GoblinTV Light: railPanel _darkBackdrop frosted glass range (" .. tostring(lRailBackA) .. ")")
+		check(allEdgesShown(viewR1.studioFrameEdges),
+			"Round 1 GoblinTV Light: 4 pooled studioFrameEdges shown on Standard Light")
+		check(viewR1.newsPanel._skinEdges[1]:IsShown(),
+			"Round 1 GoblinTV Light: 1px _skinEdges shown on all Light cards")
+		check(viewR1.newsPanel._hdrTint:IsShown(),
+			"Round 1 GoblinTV Light: _hdrTint vertical fade shown")
+
+		-- All 5 Baron Skins
+		Theme.SetMode("dark", false)
+		local baronSkins = { "goblin", "human", "night_elf", "orc", "undead" }
+		for _, sk in ipairs(baronSkins) do
+			Theme.SetSkin(sk, false)
+			viewR1:ApplyTheme()
+			viewR1:Refresh(false, BASE_NOW)
+			check(viewR1.studioBg:IsShown() and viewR1.studioBeams:IsShown() and not viewR1.studioVignette:IsShown(),
+				"Round 1 GoblinTV Baron (" .. sk .. "): studioBg+studioBeams shown, studioVignette hidden")
+			check(viewR1.stagePanel._surface == nil,
+				"Round 1 GoblinTV Baron (" .. sk .. "): _surface == nil on custom skin")
+			local baronBgA = getTexAlpha(viewR1.studioBg)
+			check(baronBgA and baronBgA <= 0.18,
+				"Round 1 GoblinTV Baron (" .. sk .. "): studioBg softened cutout alpha <= 0.18 (" .. tostring(baronBgA) .. ")")
+			check(allEdgesHidden(viewR1.studioFrameEdges),
+				"Round 1 GoblinTV Baron (" .. sk .. "): studioFrameEdges hidden on Baron skin")
+			local skStageA = viewR1.stagePanel._skinTile:GetAlpha()
+			local skRailA = viewR1.railPanel._skinTile:GetAlpha()
+			check(viewR1.stagePanel._skinTile:IsShown() and skStageA >= 0.40,
+				"Round 1 GoblinTV Baron (" .. sk .. "): _skinTile raised alpha on cardBg (" .. tostring(skStageA) .. ")")
+			check(viewR1.railPanel._skinTile:IsShown() and skRailA >= 0.34,
+				"Round 1 GoblinTV Baron (" .. sk .. "): _skinTile raised alpha on cardAltBg (" .. tostring(skRailA) .. ")")
+			local bBackA = getTexAlpha(viewR1.stagePanel._darkBackdrop)
+			check(viewR1.stagePanel._darkBackdrop:IsShown() and bBackA and bBackA < 0.54,
+				"Round 1 GoblinTV Baron (" .. sk .. "): _darkBackdrop lowered translucent scrim (" .. tostring(bBackA) .. ")")
+		end
+
+		-- (d) Zero runtime frame/texture allocations on redraw & theme/skin transitions
+		local framesBefore = #createdFrames
+		local regionsBefore = #(viewR1._regions or {}) + #(viewR1.stagePanel._regions or {}) + #(viewR1.railPanel._regions or {})
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+		viewR1:ApplyTheme()
+		viewR1:Refresh(true, BASE_NOW)
+		Theme.SetMode("light", false)
+		viewR1:ApplyTheme()
+		viewR1:Refresh(true, BASE_NOW)
+		Theme.SetMode("dark", false)
+		Theme.SetSkin("goblin", false)
+		viewR1:ApplyTheme()
+		viewR1:Refresh(true, BASE_NOW)
+		local framesAfter = #createdFrames
+		local regionsAfter = #(viewR1._regions or {}) + #(viewR1.stagePanel._regions or {}) + #(viewR1.railPanel._regions or {})
+		check(framesAfter == framesBefore,
+			"Round 1 GoblinTV: zero runtime frame allocations on theme/skin redraw (before="
+			.. tostring(framesBefore) .. ", after=" .. tostring(framesAfter) .. ")")
+		check(regionsAfter == regionsBefore,
+			"Round 1 GoblinTV: zero runtime texture/region allocations on theme/skin redraw (before="
+			.. tostring(regionsBefore) .. ", after=" .. tostring(regionsAfter) .. ")")
+
+		Theme.SetSkin(origSkin, false)
+		Theme.SetMode(origMode, false)
+		viewR1:ApplyTheme()
+	end
+
+	-- (e) Zero OnUpdate scripts anywhere under viewR1
+	local onUpdateCount = 0
+	for i = 1, #createdFrames do
+		local f = createdFrames[i]
+		if f and isDescendantOf(f, viewR1) and f.GetScript and f:GetScript("OnUpdate") ~= nil then
+			onUpdateCount = onUpdateCount + 1
+		end
+	end
+	check(onUpdateCount == 0, "Round 1 GoblinTV: zero OnUpdate scripts across entire Bloomberg view subtree")
+
+	restoreMarketHooks()
+	viewR1:Hide()
+	hostR1:Hide()
+end
+
+---------------------------------------------------------------------------------------------------
+-- 13. Goblin TV Round 2: Hook Order, UV Flip, Geometry/Hover/WCAG, Pre-Allocated Pools,
+--     Contiguous 0px-Overlap Area Spans & Luminous Bloomberg Chart Palette
+---------------------------------------------------------------------------------------------------
+do
+	resetState(BASE_NOW)
+	local priceBank, priceMap = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMap)
+	WL.Add({ kind = "item", itemID = 13512, name = "Flask of Supreme Power" })
+	WL.Add({ kind = "recipe", spellID = 12622, itemID = 10504, name = "Green Lens" })
+	Store.Append({
+		time = BASE_NOW - 3600, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 10, unit = 150000, total = 0, cogs = 1500000,
+		extra = { spellID = 12622, name = "Green Lens" },
+	})
+	Store.Append({
+		time = BASE_NOW - 5400, type = "AH_BUY", char = CHAR_MAIN, econ = ECON,
+		itemID = 4304, qty = 100, unit = 800, total = -80000,
+		extra = { name = "Thick Leather" },
+	})
+	Store.Append({
+		time = BASE_NOW - 1800, type = "AH_SELL", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 2, unit = 265000, total = 503500, cogs = 300000,
+		extra = { name = "Green Lens", gross = 530000, fee = 26500 },
+	})
+
+	-- Capture SetTexCoord and SetGradient (copying mutable CreateColor values!)
+	local origCreateColor = _G.CreateColor
+	local origCreateFrame = _G.CreateFrame
+	_G.CreateColor = function(r, g, b, a)
+		return {
+			r = r, g = g, b = b, a = a,
+			SetRGBA = function(self, nr, ng, nb, na)
+				self.r, self.g, self.b, self.a = nr, ng, nb, na
+			end,
+		}
+	end
+	local function wrapTex(t)
+		if type(t) ~= "table" or t._r2Wrapped then return t end
+		t._r2Wrapped = true
+		local origTC = t.SetTexCoord
+		t.SetTexCoord = function(self, ...)
+			self._texCoords = { ... }
+			if origTC then return origTC(self, ...) end
+		end
+		t.SetGradient = function(self, orient, c1, c2)
+			self._lastGradient = {
+				orient = orient,
+				bot = c1 and { r = c1.r, g = c1.g, b = c1.b, a = c1.a } or nil,
+				top = c2 and { r = c2.r, g = c2.g, b = c2.b, a = c2.a } or nil,
+			}
+		end
+		return t
+	end
+	_G.CreateFrame = function(...)
+		local f = origCreateFrame(...)
+		local origCT = f.CreateTexture
+		f.CreateTexture = function(self, ...)
+			return wrapTex(origCT(self, ...))
+		end
+		return f
+	end
+
+	local origSkin = Theme and Theme.GetSkin and Theme.GetSkin() or "standard"
+	local origMode = Theme and Theme.GetMode and Theme.GetMode() or "dark"
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+	end
+
+	local hostR2B = CreateFrame("Frame", "MMTestBloombergRound2Host", UIParent)
+	hostR2B:SetSize(1440, 820)
+	hostR2B:Show()
+	local viewR2B = BUI.Create(hostR2B, {
+		getEconKey = function() return ECON end,
+		getPriceBank = function() return priceBank end,
+		getFreshnessText = function() return "Live" end,
+		getPlayerName = function() return "Thrall" end,
+	})
+	_G.CreateFrame = origCreateFrame
+
+	viewR2B:Layout(1440, 820)
+	viewR2B:Show()
+	viewR2B:Refresh(true)
+	local ctxR2B = viewR2B._ctx
+	local stR2B = viewR2B:GetState()
+
+	-- (a) Hidden theme switch + view:Show(): ApplyTheme runs ONCE with 0 redundant Refresh when snap ~= nil
+	if Theme and Theme.SetMode then
+		local applyCalls, refreshCalls = 0, 0
+		local origApply = viewR2B.ApplyTheme
+		local origRefresh = viewR2B.Refresh
+		viewR2B.ApplyTheme = function(self, ...)
+			applyCalls = applyCalls + 1
+			return origApply(self, ...)
+		end
+		viewR2B.Refresh = function(self, ...)
+			refreshCalls = refreshCalls + 1
+			return origRefresh(self, ...)
+		end
+		check(stR2B.snap ~= nil and stR2B.lastRenderSig ~= nil,
+			"Round 2 GoblinTV: initial snap & lastRenderSig populated before hidden theme switch")
+		viewR2B:Hide()
+		applyCalls, refreshCalls = 0, 0
+		Theme.SetMode("light")
+		check(applyCalls == 0 and refreshCalls == 0,
+			"Round 2 GoblinTV: hidden Theme.SetMode defers ApplyTheme and Refresh")
+		viewR2B:Show()
+		check(applyCalls == 1 and refreshCalls == 0,
+			"Round 2 GoblinTV: OnShow flushes ApplyTheme once with 0 redundant Refresh when snap ~= nil (apply="
+			.. tostring(applyCalls) .. ", refresh=" .. tostring(refreshCalls) .. ")")
+		viewR2B.ApplyTheme = origApply
+		viewR2B.Refresh = origRefresh
+	end
+
+	-- (b) Part A geometry, UV flip, clipping, hover ink, _hdrTint heights, filterBar, selBg/selBar, WCAG AA
+	local tc = viewR2B.studioBeams._texCoords
+	check(tc and tc[1] == 0 and tc[2] == 1 and tc[3] == 1 and tc[4] == 0,
+		"Round 2 GoblinTV: studioBeams flips UV to (0, 1, 1, 0) for \\ beam slant")
+	check(viewR2B.DoesClipChildren and viewR2B:DoesClipChildren() == true,
+		"Round 2 GoblinTV: view enables SetClipsChildren(true)")
+
+	check(viewR2B.stagePanel._hdrTint:GetHeight() == 31, "Round 2 GoblinTV: stagePanel _hdrTint height == 31")
+	check(viewR2B.newsPanel._hdrTint:GetHeight() == 30, "Round 2 GoblinTV: newsPanel _hdrTint height == 30")
+	check(viewR2B.spotlightPanel._hdrTint:GetHeight() == 33, "Round 2 GoblinTV: spotlightPanel _hdrTint height == 33")
+	check(viewR2B.activePanel._hdrTint:GetHeight() <= 25, "Round 2 GoblinTV: activePanel _hdrTint height <= 25")
+	check(viewR2B.timingPanel._hdrTint:GetHeight() == 24, "Round 2 GoblinTV: timingPanel _hdrTint height == 24")
+	check(viewR2B.railPanel._hdrTint:GetHeight() <= 28, "Round 2 GoblinTV: railPanel _hdrTint height <= 28")
+
+	local _, _, _, fbX, fbY = ctxR2B.rail.filterBar:GetPoint(1)
+	check(fbY == -6 and ctxR2B.rail.filterBar:GetHeight() == 22,
+		"Round 2 GoblinTV: rail filterBar shifted to y=-6, height=22 (got y=" .. tostring(fbY) .. ")")
+
+	local tile1 = ctxR2B.rail.tiles[1]
+	check(tile1 and tile1.selBg == nil, "Round 2 GoblinTV: dead tile.selBg removed")
+	local _, _, _, sbX, sbY = tile1.selBar:GetPoint(1)
+	check(sbX == 2 and sbY == -2, "Round 2 GoblinTV: tile.selBar anchored flush inside plateBg at x=2, y=-2 (got x=" .. tostring(sbX) .. ")")
+
+	-- Light mode checks (currently in light mode from (a)): dark ink hover + WCAG AA tile.nameFs
+	if Theme and Theme.SetMode then
+		Theme.SetMode("light", false)
+		viewR2B:ApplyTheme()
+		local newsRow1 = ctxR2B.news.rows[1]
+		newsRow1:GetScript("OnEnter")(newsRow1)
+		local hCol = newsRow1.hl._colorTexture
+		check(hCol and hCol[1] < 0.1 and hCol[2] < 0.1 and hCol[3] < 0.1 and (hCol[4] or 0) >= 0.045,
+			"Round 2 GoblinTV Light: glassHover uses dark ink (r=" .. tostring(hCol and hCol[1]) .. ", a=" .. tostring(hCol and hCol[4]) .. ")")
+		newsRow1:GetScript("OnLeave")(newsRow1)
+
+		local nr, ng, nb = tile1.nameFs:GetTextColor()
+		check(nr <= 0.60 and ng <= 0.25 and nb <= 0.05,
+			string.format("Round 2 GoblinTV Light: tile.nameFs WCAG AA burnt amber (r=%.2f, g=%.2f, b=%.2f)", nr, ng, nb))
+	end
+
+	-- (c) Pre-allocated pool sizes + STRICT 0 frame & 0 region allocations across full Line + 4 slides + themes + Candles tour
+	check(#ctxR2B.stage.areaPool == 160 and #ctxR2B.stage.glowPool == 160
+		and #ctxR2B.stage.linePool == 160 and #ctxR2B.stage.line2Pool == 160,
+		"Round 2 GoblinTV: stage pre-allocates 160 area/glow/line/line2 pools")
+	check(#ctxR2B.spot.areaPool == 100 and #ctxR2B.spot.glowPool == 100 and #ctxR2B.spot.linePool == 100,
+		"Round 2 GoblinTV: spotlight pre-allocates 100 area/glow/line pools")
+	check(#ctxR2B.rail.tiles[1].linePool == 64,
+		"Round 2 GoblinTV: rail tile pre-allocates 64 sparkline segments")
+
+	local function countSubtreeRegions(root)
+		local total = 0
+		for i = 1, #createdFrames do
+			local f = createdFrames[i]
+			if f and isDescendantOf(f, root) and type(f._regions) == "table" then
+				total = total + #f._regions
+			end
+		end
+		return total
+	end
+
+	local framesBeforeR2 = #createdFrames
+	local regionsBeforeR2 = countSubtreeRegions(viewR2B)
+	viewR2B:SetChartStyle("line")
+	for slideStep = 1, 4 do
+		viewR2B:Refresh(false)
+		viewR2B:NextSlide(false)
+	end
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+		viewR2B:ApplyTheme()
+		Theme.SetMode("light", false)
+		viewR2B:ApplyTheme()
+		Theme.SetMode("dark", false)
+		for _, sk in ipairs({ "goblin", "orc", "human", "night_elf", "undead" }) do
+			Theme.SetSkin(sk, false)
+			viewR2B:ApplyTheme()
+		end
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+		viewR2B:ApplyTheme()
+	end
+	viewR2B:SetChartStyle("candles")
+	viewR2B:Refresh(false)
+	local framesAfterR2 = #createdFrames
+	local regionsAfterR2 = countSubtreeRegions(viewR2B)
+	check(framesAfterR2 == framesBeforeR2,
+		"Round 2 GoblinTV: strict 0 frame allocations across Line + 4 slides + 7 themes + Candles (before="
+		.. tostring(framesBeforeR2) .. ", after=" .. tostring(framesAfterR2) .. ")")
+	check(regionsAfterR2 == regionsBeforeR2,
+		"Round 2 GoblinTV: strict 0 region allocations across Line + 4 slides + 7 themes + Candles (before="
+		.. tostring(regionsBeforeR2) .. ", after=" .. tostring(regionsAfterR2) .. ")")
+
+	-- (d) Contiguous integer-pixel column span invariant (0px overlap, 0px gaps) on Stage & Spotlight
+	viewR2B:SetChartStyle("line")
+	while stR2B.slideIndex ~= 1 do viewR2B:NextSlide(false) end
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+		viewR2B:ApplyTheme()
+	end
+	local function verifyContiguousAreaPool(pool, label)
+		local spans = {}
+		for _, strip in ipairs(pool or {}) do
+			if strip:IsShown() then
+				local _, _, _, sx = strip:GetPoint(1)
+				local sw = strip:GetWidth()
+				check(type(sx) == "number" and sx == math.floor(sx), label .. " strip sx is integer (" .. tostring(sx) .. ")")
+				check(type(sw) == "number" and sw == math.floor(sw) and sw >= 1, label .. " strip sw is integer >= 1 (" .. tostring(sw) .. ")")
+				spans[#spans + 1] = { sx = sx, sw = sw, strip = strip }
+			end
+		end
+		check(#spans >= 10, label .. " rendered >= 10 contiguous area strips (got " .. tostring(#spans) .. ")")
+		table.sort(spans, function(a, b) return a.sx < b.sx end)
+		for m = 1, #spans - 1 do
+			check(spans[m].sx + spans[m].sw == spans[m + 1].sx,
+				string.format("%s strip #%d [%d, %d) abuts #%d [%d, %d) with 0px overlap & 0px gap",
+					label, m, spans[m].sx, spans[m].sx + spans[m].sw, m + 1, spans[m + 1].sx, spans[m + 1].sx + spans[m + 1].sw))
+		end
+		return spans
+	end
+	local darkStageSpans = verifyContiguousAreaPool(ctxR2B.stage.areaPool, "Round 2 Stage")
+	verifyContiguousAreaPool(ctxR2B.spot.areaPool, "Round 2 Spotlight")
+
+	-- (e) Luminous Bloomberg palette assertions: Dark amber + ivory core + 4.5px glow; Light burnt-amber + moderated fill
+	local dGrad = darkStageSpans[1].strip._lastGradient
+	check(dGrad and dGrad.orient == "VERTICAL" and dGrad.top and dGrad.bot,
+		"Round 2 Dark: stage area strip recorded vertical gradient")
+	check(dGrad.top.a >= 0.40 and dGrad.bot.a <= 0.06 and dGrad.top.r > 0.70 and dGrad.top.g > 0.40 and dGrad.top.b < 0.25,
+		string.format("Round 2 Dark: amber mountain fill (top a=%.2f, bot a=%.2f, rgb=%.2f/%.2f/%.2f)",
+			dGrad.top.a, dGrad.bot.a, dGrad.top.r, dGrad.top.g, dGrad.top.b))
+	local dLine = ctxR2B.stage.linePool[1]
+	local dGlow = ctxR2B.stage.glowPool[1]
+	local dLC = dLine and dLine._vertexColor
+	check(dLine and dLine:IsShown() and dLine._thickness == 2.0
+		and dLC and dLC[1] > 0.92 and dLC[2] > 0.90 and dLC[3] > 0.85,
+		string.format("Round 2 Dark: 2.0px ivory core stroke (t=%s, rgb=%.2f/%.2f/%.2f)",
+			tostring(dLine and dLine._thickness), dLC and dLC[1] or 0, dLC and dLC[2] or 0, dLC and dLC[3] or 0))
+	check(dGlow and dGlow:IsShown() and dGlow._thickness == 4.5,
+		"Round 2 Dark: 4.5px warm outer glow stroke (t=" .. tostring(dGlow and dGlow._thickness) .. ")")
+
+	-- Light Mode luminous palette: high-contrast burnt-amber core + moderated fill (0.26..0.36)
+	if Theme and Theme.SetMode then
+		Theme.SetMode("light", false)
+		viewR2B:ApplyTheme()
+		local lStrip = ctxR2B.stage.areaPool[1]
+		local lGrad = lStrip and lStrip._lastGradient
+		check(lGrad and lGrad.top and lGrad.top.a >= 0.26 and lGrad.top.a <= 0.36,
+			"Round 2 Light: moderated amber mountain fill top alpha in 0.26..0.36 (got " .. tostring(lGrad and lGrad.top and lGrad.top.a) .. ")")
+		local lLine = ctxR2B.stage.linePool[1]
+		local lLC = lLine and lLine._vertexColor
+		check(lLine and lLine:IsShown() and lLine._thickness == 2.0
+			and lLC and lLC[1] < 0.55 and lLC[2] < 0.25,
+			string.format("Round 2 Light: burnt-amber high-contrast core stroke (rgb=%.2f/%.2f/%.2f)",
+				lLC and lLC[1] or 1, lLC and lLC[2] or 1, lLC and lLC[3] or 1))
+		Theme.SetMode("dark", false)
+		viewR2B:ApplyTheme()
+	end
+
+	-- (f) Wealth slide directional emerald / crimson split across start baseline
+	do
+		local wealthPts = {
+			{ label = "D1", value = 500000 },
+			{ label = "D2", value = 650000 },
+			{ label = "D3", value = 720000 },
+			{ label = "D4", value = 480000 },
+			{ label = "D5", value = 320000 },
+			{ label = "D6", value = 410000 },
+			{ label = "D7", value = 600000 },
+		}
+		local savedSlides = stR2B.snap.slides
+		stR2B.snap.slides = {
+			{ id = "wealth", kind = "wealth", title = "Net Worth Trajectory", points = wealthPts },
+		}
+		stR2B.slideIndex = 1
+		BUI._Render.renderStage(ctxR2B)
+		verifyContiguousAreaPool(ctxR2B.stage.areaPool, "Round 2 Wealth")
+		local sawEmeraldLine, sawCrimsonLine = false, false
+		for _, ln in ipairs(ctxR2B.stage.linePool) do
+			if ln:IsShown() and ln._vertexColor then
+				local c = ln._vertexColor
+				if c[2] > c[1] + 0.2 then sawEmeraldLine = true end
+				if c[1] > c[2] + 0.2 then sawCrimsonLine = true end
+			end
+		end
+		local sawEmeraldFill, sawCrimsonFill = false, false
+		for _, ar in ipairs(ctxR2B.stage.areaPool) do
+			if ar:IsShown() and ar._lastGradient and ar._lastGradient.top and ar._lastGradient.bot then
+				local gTop, gBot = ar._lastGradient.top, ar._lastGradient.bot
+				if gTop.g > gTop.r + 0.2 and gTop.a > gBot.a then sawEmeraldFill = true end
+				if gBot.r > gBot.g + 0.2 and gBot.a > gTop.a then sawCrimsonFill = true end
+			end
+		end
+		check(sawEmeraldLine and sawCrimsonLine,
+			"Round 2 Wealth: directional emerald/crimson line split across baseline (emerald="
+			.. tostring(sawEmeraldLine) .. ", crimson=" .. tostring(sawCrimsonLine) .. ")")
+		check(sawEmeraldFill and sawCrimsonFill,
+			"Round 2 Wealth: directional emerald (peak top) / crimson (peak bottom) area fills (emerald="
+			.. tostring(sawEmeraldFill) .. ", crimson=" .. tostring(sawCrimsonFill) .. ")")
+		stR2B.snap.slides = savedSlides
+	end
+
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin(origSkin, false)
+		Theme.SetMode(origMode, false)
+	end
+	_G.CreateColor = origCreateColor
+	_G.CreateFrame = origCreateFrame
+	restoreMarketHooks()
+	viewR2B:Hide()
+	hostR2B:Hide()
+end
+
+---------------------------------------------------------------------------------------------------
+-- 14. Goblin TV Round 3: P2 Cleanup, Translucent Ticker Cards + Warm Amber Spotlight,
+--     Two-Phase Split Sparklines (White -> Green/Red) + Vertical Session Divider,
+--     Tabular Hierarchy & Bottom-Right GoblinTV Watermark / Live Clock Footer
+---------------------------------------------------------------------------------------------------
+do
+	resetState(BASE_NOW)
+	local priceBank, priceMap = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMap)
+	WL.Add({ kind = "item", itemID = 13512, name = "Flask of Supreme Power" })
+	WL.Add({ kind = "recipe", spellID = 12622, itemID = 10504, name = "Green Lens" })
+	Store.Append({
+		time = BASE_NOW - 3600, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 10, unit = 150000, total = 0, cogs = 1500000,
+		extra = { spellID = 12622, name = "Green Lens" },
+	})
+	Store.Append({
+		time = BASE_NOW - 5400, type = "AH_BUY", char = CHAR_MAIN, econ = ECON,
+		itemID = 4304, qty = 100, unit = 800, total = -80000,
+		extra = { name = "Thick Leather" },
+	})
+	Store.Append({
+		time = BASE_NOW - 1800, type = "AH_SELL", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 2, unit = 265000, total = 503500, cogs = 300000,
+		extra = { name = "Green Lens", gross = 530000, fee = 26500 },
+	})
+
+	local H = BUI._H
+	check(H.getPooledLine == nil and H.getPooledTex == nil,
+		"Round 3 P2 Hygiene: unused H.getPooledLine and H.getPooledTex removed")
+
+	-- Wrap CreateColor & CreateFrame to inspect vertical gradients on rail card glowBg / plateBg
+	local origCreateColor = _G.CreateColor
+	local origCreateFrame = _G.CreateFrame
+	_G.CreateColor = function(r, g, b, a)
+		return {
+			r = r, g = g, b = b, a = a,
+			SetRGBA = function(self, nr, ng, nb, na)
+				self.r, self.g, self.b, self.a = nr, ng, nb, na
+			end,
+		}
+	end
+	local function wrapTexR3(t)
+		if type(t) ~= "table" or t._r3Wrapped then return t end
+		t._r3Wrapped = true
+		t.SetGradient = function(self, orient, c1, c2)
+			self._lastGradient = {
+				orient = orient,
+				bot = c1 and { r = c1.r, g = c1.g, b = c1.b, a = c1.a } or nil,
+				top = c2 and { r = c2.r, g = c2.g, b = c2.b, a = c2.a } or nil,
+			}
+		end
+		return t
+	end
+	_G.CreateFrame = function(...)
+		local f = origCreateFrame(...)
+		local origCT = f.CreateTexture
+		f.CreateTexture = function(self, ...)
+			return wrapTexR3(origCT(self, ...))
+		end
+		return f
+	end
+
+	local origSkin = Theme and Theme.GetSkin and Theme.GetSkin() or "standard"
+	local origMode = Theme and Theme.GetMode and Theme.GetMode() or "dark"
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+	end
+
+	local hostR3 = CreateFrame("Frame", "MMTestBloombergRound3Host", UIParent)
+	hostR3:SetSize(1440, 820)
+	hostR3:Show()
+	local viewR3 = BUI.Create(hostR3, {
+		getEconKey = function() return ECON end,
+		getPriceBank = function() return priceBank end,
+		getFreshnessText = function() return "Live" end,
+		getPlayerName = function() return "Thrall" end,
+	})
+	_G.CreateFrame = origCreateFrame
+
+	viewR3:Layout(1440, 820)
+	viewR3:Show()
+	viewR3:SetChartStyle("line")
+	viewR3:Refresh(true)
+	local ctxR3 = viewR3._ctx
+	local stR3 = viewR3:GetState()
+
+	-- (1) P2 Hygiene: Light WCAG AA refLabelFs & amberHex ("8f3800"), plus 0 BuildSnapshot on Refresh(false) after ApplyTheme
+	if Theme and Theme.SetMode then
+		local origBuildSnap = BModel.BuildSnapshot
+		local buildSnapCalls = 0
+		BModel.BuildSnapshot = function(...)
+			buildSnapCalls = buildSnapCalls + 1
+			return origBuildSnap(...)
+		end
+		Theme.SetMode("light")
+		viewR3:Refresh(false)
+		BModel.BuildSnapshot = origBuildSnap
+		check(buildSnapCalls == 0,
+			"Round 3 P2 Hygiene: Theme.SetMode('light') -> Refresh(false) triggers 0 BuildSnapshot calls (got "
+			.. tostring(buildSnapCalls) .. ")")
+
+		-- Ensure stage slide 1 has a positive refValue so refLabelFs and legendFs show amberHex
+		if stR3.snap and stR3.snap.slides and stR3.snap.slides[1] then
+			local sl1 = stR3.snap.slides[1]
+			local prevRef = sl1.refValue
+			if not (prevRef and prevRef > 0) then sl1.refValue = 120000 end
+			stR3.slideIndex = 1
+			BUI._Render.renderStage(ctxR3)
+			BUI._Render.renderSpotlight(ctxR3)
+			local rr, rg, rb = ctxR3.stage.refLabelFs:GetTextColor()
+			check(ctxR3.stage.refLabelFs:IsShown() and rr <= 0.60 and rg <= 0.25 and rb <= 0.05,
+				string.format("Round 3 P2 Hygiene Light: refLabelFs WCAG AA #8F3800 (r=%.3f, g=%.3f, b=%.3f)", rr, rg, rb))
+			local stageLeg = tostring(ctxR3.stage.legendFs:GetText() or "")
+			local spotLeg = tostring(ctxR3.spot.legendFs:GetText() or "")
+			check(stageLeg:find("8f3800", 1, true) ~= nil and stageLeg:find("b85c04", 1, true) == nil,
+				"Round 3 P2 Hygiene Light: stage legend uses 8f3800 and not b85c04 (" .. stageLeg .. ")")
+			check(spotLeg:find("8f3800", 1, true) ~= nil and spotLeg:find("b85c04", 1, true) == nil,
+				"Round 3 P2 Hygiene Light: spotlight legend uses 8f3800 and not b85c04 (" .. spotLeg .. ")")
+			sl1.refValue = prevRef
+		end
+	end
+
+	-- (2) Distinct Translucent Ticker Cards + Warm Amber-Bronze Bottom Spotlight
+	local function verifyTileCard(tile, label, isLightMode)
+		check(tile.sep == nil, label .. ": dead tile.sep deleted")
+		check(type(tile.edges) == "table" and #tile.edges == 4, label .. ": tile.edges pre-allocates 4 perimeter hairlines")
+		for idx = 1, 4 do
+			local e = tile.edges[idx]
+			local thick = (idx <= 2) and e:GetHeight() or e:GetWidth()
+			check(e and e:IsShown() and thick == 1,
+				label .. ": tile.edges[" .. idx .. "] shown crisp 1px")
+		end
+		local gGrad = tile.glowBg and tile.glowBg._lastGradient
+		check(tile.glowBg and tile.glowBg:IsShown() and gGrad and gGrad.orient == "VERTICAL" and gGrad.bot and gGrad.top,
+			label .. ": tile.glowBg shown with VERTICAL gradient")
+		if isLightMode then
+			check(gGrad.bot.a <= 0.18 and gGrad.top.a == 0,
+				string.format("%s: Light glowBg bot.a<=0.18 & top.a==0 (bot=%.2f, top=%.2f)", label, gGrad.bot.a, gGrad.top.a))
+		else
+			check(gGrad.bot.a >= 0.24 and gGrad.top.a == 0,
+				string.format("%s: Dark/Baron glowBg bot.a>=0.24 & top.a==0 (bot=%.2f, top=%.2f)", label, gGrad.bot.a, gGrad.top.a))
+		end
+		local _, _, _, sbX, sbY = tile.selBar:GetPoint(1)
+		check(sbX == 2 and sbY == -2, label .. ": tile.selBar remains anchored at (2, -2)")
+	end
+
+	local tile1 = ctxR3.rail.tiles[1]
+	check(tile1 and tile1:IsShown(), "Round 3: rail tile 1 shown")
+	verifyTileCard(tile1, "Round 3 Light Card", true)
+
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+		viewR3:ApplyTheme()
+		verifyTileCard(tile1, "Round 3 Dark Card", false)
+
+		Theme.SetSkin("goblin", false)
+		viewR3:ApplyTheme()
+		verifyTileCard(tile1, "Round 3 Baron Card", false)
+
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+		viewR3:ApplyTheme()
+	end
+
+	-- (3) Two-Phase Split Sparkline (White -> Green/Red) + Vertical Dashed Session Divider + 0 runtime allocs
+	do
+		-- Inject a multi-point series crossing baseline on the right half so both emerald and crimson right-half strokes render
+		local origPts = tile1._stock and tile1._stock.points
+		local origBase = tile1._stock and tile1._stock.baseline
+		if tile1._stock then
+			tile1._stock.baseline = 50000
+			tile1._stock.points = {
+				{ value = 42000 }, { value = 45000 }, { value = 48000 }, { value = 51000 },
+				{ value = 49000 }, { value = 53000 }, { value = 56000 }, { value = 62000 },
+				{ value = 58000 }, { value = 44000 }, { value = 39000 }, { value = 55000 },
+			}
+			BUI._Render.renderRail(ctxR3)
+		end
+
+		local bw = math.max(140, ctxR3.rail.body:GetWidth() or 200)
+		local sw = math.max(60, bw - 23)
+		local splitX = math.floor(sw * 0.52)
+
+		check(type(tile1.vDivDots) == "table" and #tile1.vDivDots == 6,
+			"Round 3 Sparkline: tile.vDivDots pre-allocates 6 vertical divider dots")
+		local shownVDiv = 0
+		for d = 1, #tile1.vDivDots do
+			local dot = tile1.vDivDots[d]
+			if dot:IsShown() then
+				shownVDiv = shownVDiv + 1
+				local _, _, _, dx = dot:GetPoint(1)
+				check(dx == splitX, "Round 3 Sparkline: vDivDot #" .. d .. " x==" .. tostring(splitX) .. " (got " .. tostring(dx) .. ")")
+			end
+		end
+		check(shownVDiv == 6, "Round 3 Sparkline: all 6 vDivDots shown (got " .. tostring(shownVDiv) .. ")")
+
+		local shownBase = 0
+		for d = 1, #tile1.baseDots do
+			local dot = tile1.baseDots[d]
+			if dot:IsShown() then
+				shownBase = shownBase + 1
+				local _, _, _, dx = dot:GetPoint(1)
+				check(dx >= splitX + 2, "Round 3 Sparkline: baseDot #" .. d .. " anchored right of splitX (" .. tostring(dx) .. " > " .. tostring(splitX) .. ")")
+			end
+		end
+		check(shownBase == 12, "Round 3 Sparkline: all 12 right-half baseDots shown (got " .. tostring(shownBase) .. ")")
+
+		local whiteLeftCount, dirRightGreen, dirRightRed, totalShownSegs = 0, 0, 0, 0
+		for s = 1, #tile1.linePool do
+			local ln = tile1.linePool[s]
+			if ln:IsShown() then
+				totalShownSegs = totalShownSegs + 1
+				local sp, ep, vc = ln._startPoint, ln._endPoint, ln._vertexColor
+				if sp and ep and vc then
+					local x1, x2 = sp[3] or 0, ep[3] or 0
+					if x2 <= splitX + 0.01 then
+						if vc[1] > 0.90 and vc[2] > 0.90 and vc[3] > 0.90 then
+							whiteLeftCount = whiteLeftCount + 1
+						end
+					elseif x1 >= splitX - 0.01 then
+						if vc[2] > vc[1] + 0.2 then
+							dirRightGreen = dirRightGreen + 1
+						elseif vc[1] > vc[2] + 0.2 then
+							dirRightRed = dirRightRed + 1
+						end
+					end
+				end
+			end
+		end
+		check(totalShownSegs > 0 and totalShownSegs <= 64 and #tile1.linePool == 64,
+			"Round 3 Sparkline: rendered segments bounded <= 64 (shown=" .. tostring(totalShownSegs) .. ", pool=" .. tostring(#tile1.linePool) .. ")")
+		check(whiteLeftCount >= 4,
+			"Round 3 Sparkline Dark: prior-session left half renders crisp white segments (got " .. tostring(whiteLeftCount) .. ")")
+		check(dirRightGreen >= 1 and dirRightRed >= 1,
+			"Round 3 Sparkline Dark: right half renders directional emerald & crimson segments (green="
+			.. tostring(dirRightGreen) .. ", red=" .. tostring(dirRightRed) .. ")")
+
+		if tile1._stock then
+			tile1._stock.points = origPts
+			tile1._stock.baseline = origBase
+		end
+
+		-- Strict 0 runtime frame & region allocations across all 7 themes/skins
+		local function countSubtreeRegionsR3(root)
+			local total = 0
+			for i = 1, #createdFrames do
+				local f = createdFrames[i]
+				if f and isDescendantOf(f, root) and type(f._regions) == "table" then
+					total = total + #f._regions
+				end
+			end
+			return total
+		end
+		local framesBeforeR3 = #createdFrames
+		local regionsBeforeR3 = countSubtreeRegionsR3(viewR3)
+		if Theme and Theme.SetSkin and Theme.SetMode then
+			Theme.SetSkin("standard", false)
+			Theme.SetMode("dark", false)
+			viewR3:ApplyTheme()
+			Theme.SetMode("light", false)
+			viewR3:ApplyTheme()
+			Theme.SetMode("dark", false)
+			for _, sk in ipairs({ "goblin", "orc", "human", "night_elf", "undead" }) do
+				Theme.SetSkin(sk, false)
+				viewR3:ApplyTheme()
+			end
+			Theme.SetSkin("standard", false)
+			Theme.SetMode("dark", false)
+			viewR3:ApplyTheme()
+		end
+		check(#createdFrames == framesBeforeR3,
+			"Round 3: 0 runtime frame allocations across all 7 themes/skins (before="
+			.. tostring(framesBeforeR3) .. ", after=" .. tostring(#createdFrames) .. ")")
+		check(countSubtreeRegionsR3(viewR3) == regionsBeforeR3,
+			"Round 3: 0 runtime region allocations across all 7 themes/skins (before="
+			.. tostring(regionsBeforeR3) .. ", after=" .. tostring(countSubtreeRegionsR3(viewR3)) .. ")")
+	end
+
+	-- (4) GoblinTV Bottom-Right Footer, Live Clock (GetGameTime + fallback nowOverride), Non-Overlap & 0 OnUpdate
+	do
+		local ft = ctxR3.rail.footer
+		check(ft ~= nil and ft.brandFs ~= nil and ft.timeFs ~= nil,
+			"Round 3 Footer: rail.footer pre-allocated with brandFs and timeFs")
+		check(ft.brandFs:GetText() == "GoblinTV",
+			"Round 3 Footer: brandFs renders 'GoblinTV' (got " .. tostring(ft.brandFs:GetText()) .. ")")
+
+		local origGetGameTime = _G.GetGameTime
+		_G.GetGameTime = function() return 14, 54 end
+		viewR3:Refresh(false)
+		local mockTxt = tostring(ft.timeFs:GetText() or "")
+		check(mockTxt:find("^14:54 ST") ~= nil and mockTxt:find("[\128-\255]") == nil,
+			"Round 3 Footer: mocked GetGameTime formats pure ASCII '14:54 ST ...' (got '" .. mockTxt .. "')")
+
+		_G.GetGameTime = function() return 15, 2 end
+		viewR3:OnRailAutoTick()
+		local tickTxt = tostring(ft.timeFs:GetText() or "")
+		check(tickTxt:find("^15:02 ST") ~= nil,
+			"Round 3 Footer: OnRailAutoTick refreshes clock while visible (got '" .. tickTxt .. "')")
+
+		_G.GetGameTime = nil
+		local fbTxt = H.formatBroadcastClock(BASE_NOW)
+		check(fbTxt:match("%d%d:%d%d ST") ~= nil and fbTxt:find("[\128-\255]") == nil,
+			"Round 3 Footer: fallback nowOverride formats pure ASCII 'HH:MM ST ...' (got '" .. tostring(fbTxt) .. "')")
+		viewR3:Refresh(false, BASE_NOW)
+		local liveFbTxt = tostring(ft.timeFs:GetText() or "")
+		check(liveFbTxt:match("%d%d:%d%d ST") ~= nil and liveFbTxt:find("[\128-\255]") == nil,
+			"Round 3 Footer: Refresh(false, BASE_NOW) renders pure ASCII fallback timestamp (got '" .. liveFbTxt .. "')")
+		_G.GetGameTime = origGetGameTime
+
+		local r3Viewports = {
+			{ w = 960,  h = 540,  label = "960x540" },
+			{ w = 1036, h = 612,  label = "1036x612" },
+			{ w = 1600, h = 642,  label = "1600x642" },
+			{ w = 2252, h = 1298, label = "2252x1298" },
+		}
+		for _, vp in ipairs(r3Viewports) do
+			viewR3:Layout(vp.w, vp.h)
+			local g = viewR3._geometry
+			check(g.railBody ~= nil and g.railFooter ~= nil,
+				"Round 3 Geometry " .. vp.label .. ": exposes railBody & railFooter")
+			check(not rectsOverlap(g.railBody, g.railFooter),
+				"Round 3 Geometry " .. vp.label .. ": railBody does not overlap railFooter")
+			check(g.railFooter.h == 48 and (g.railFooter.y + g.railFooter.h) <= (g.railPanel.y + g.railPanel.h),
+				"Round 3 Geometry " .. vp.label .. ": railFooter fits cleanly inside railPanel")
+		end
+
+		local onUpdateR3 = 0
+		for i = 1, #createdFrames do
+			local f = createdFrames[i]
+			if f and isDescendantOf(f, viewR3) and f.GetScript and f:GetScript("OnUpdate") ~= nil then
+				onUpdateR3 = onUpdateR3 + 1
+			end
+		end
+		check(onUpdateR3 == 0, "Round 3: strict 0 OnUpdate scripts across entire viewR3 subtree (got " .. tostring(onUpdateR3) .. ")")
+	end
+
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin(origSkin, false)
+		Theme.SetMode(origMode, false)
+	end
+	_G.CreateColor = origCreateColor
+	_G.CreateFrame = origCreateFrame
+	restoreMarketHooks()
+	viewR3:Hide()
+	hostR3:Hide()
+end
+
+---------------------------------------------------------------------------------------------------
+-- 15. Goblin TV Round 4: R3 P2s (Footer Cache, Secret Clock Guard, 10-Tile Rail), Top News
+--     (Lead Story + Rotated Amber '>' Chevrons + Status Pill + Square Filter Chips), Coming Up /
+--     Timing Split Header & Amber Callout, Stage Chyron + Hover, Banner Rail, Light WCAG AA & Caps
+---------------------------------------------------------------------------------------------------
+do
+	resetState(BASE_NOW)
+	local priceBank, priceMap = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMap)
+	-- Seed 12+ stocks so 1920x1080 & 2252x1298 fill all 10 rail slots
+	for _, id in ipairs({ 13512, 10504, 13454, 13463, 13465, 8925, 13452, 4304, 1529, 7909, 10286, 8153 }) do
+		WL.Add({ kind = "item", itemID = id })
+	end
+	Store.Append({
+		time = BASE_NOW - 3600, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 10, unit = 150000, total = 0, cogs = 1500000,
+		extra = { spellID = 12622, name = "Green Lens" },
+	})
+	Store.Append({
+		time = BASE_NOW - 5400, type = "AH_BUY", char = CHAR_MAIN, econ = ECON,
+		itemID = 4304, qty = 100, unit = 800, total = -80000,
+		extra = { name = "Thick Leather" },
+	})
+	Store.Append({
+		time = BASE_NOW - 1800, type = "AH_SELL", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 2, unit = 265000, total = 503500, cogs = 300000,
+		extra = { name = "Green Lens", gross = 530000, fee = 26500 },
+	})
+
+	local H = BUI._H
+	local origCreateColor = _G.CreateColor
+	local origCreateFrame = _G.CreateFrame
+	_G.CreateColor = function(r, g, b, a)
+		return {
+			r = r, g = g, b = b, a = a,
+			SetRGBA = function(self, nr, ng, nb, na)
+				self.r, self.g, self.b, self.a = nr, ng, nb, na
+			end,
+		}
+	end
+	local function wrapTexR4(t)
+		if type(t) ~= "table" or t._r4Wrapped then return t end
+		t._r4Wrapped = true
+		local origTC = t.SetTexCoord
+		t.SetTexCoord = function(self, ...)
+			self._texCoords = { ... }
+			if origTC then return origTC(self, ...) end
+		end
+		t.SetGradient = function(self, orient, c1, c2)
+			self._gradCount = (self._gradCount or 0) + 1
+			self._lastGradient = {
+				orient = orient,
+				bot = c1 and { r = c1.r, g = c1.g, b = c1.b, a = c1.a } or nil,
+				top = c2 and { r = c2.r, g = c2.g, b = c2.b, a = c2.a } or nil,
+			}
+		end
+		return t
+	end
+	_G.CreateFrame = function(...)
+		local f = origCreateFrame(...)
+		local origCT = f.CreateTexture
+		f.CreateTexture = function(self, ...)
+			return wrapTexR4(origCT(self, ...))
+		end
+		return f
+	end
+
+	local origSkin = Theme and Theme.GetSkin and Theme.GetSkin() or "standard"
+	local origMode = Theme and Theme.GetMode and Theme.GetMode() or "dark"
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+	end
+
+	local deepCalls, cartCalls = 0, 0
+	local hostR4 = CreateFrame("Frame", "MMTestBloombergRound4Host", UIParent)
+	hostR4:SetSize(1440, 820)
+	hostR4:Show()
+	local viewR4 = BUI.Create(hostR4, {
+		getEconKey = function() return ECON end,
+		getPriceBank = function() return priceBank end,
+		getFreshnessText = function() return "Live" end,
+		getPlayerName = function() return "Thrall" end,
+		onOpenDeepAnalysis = function() deepCalls = deepCalls + 1 end,
+		onAddToCart = function() cartCalls = cartCalls + 1; return true end,
+	})
+	_G.CreateFrame = origCreateFrame
+
+	viewR4:Layout(1440, 820)
+	viewR4:Show()
+	viewR4:Refresh(true)
+	local ctxR4 = viewR4._ctx
+	local stR4 = viewR4:GetState()
+
+	-- (1) R3 P2s: Footer cache, issecretvalue clock guard, MAX_RAIL_TILES == 10 & tall viewports
+	do
+		local ft = ctxR4.rail.footer
+		local origGetGameTime = _G.GetGameTime
+		_G.GetGameTime = function() return 14, 54 end
+		viewR4:Refresh(false)
+
+		local fontCalls, gradCalls, brandTextCalls, timeTextCalls = 0, 0, 0, 0
+		local origBrandFont = ft.brandFs.SetFont
+		local origTimeFont = ft.timeFs.SetFont
+		local origBrandText = ft.brandFs.SetText
+		local origTimeText = ft.timeFs.SetText
+		local origBgGrad = ft.bg.SetGradient
+		local origBgColor = ft.bg.SetColorTexture
+		ft.brandFs.SetFont = function(self, ...) fontCalls = fontCalls + 1; return origBrandFont(self, ...) end
+		ft.timeFs.SetFont = function(self, ...) fontCalls = fontCalls + 1; return origTimeFont(self, ...) end
+		ft.brandFs.SetText = function(self, ...) brandTextCalls = brandTextCalls + 1; return origBrandText(self, ...) end
+		ft.timeFs.SetText = function(self, ...) timeTextCalls = timeTextCalls + 1; return origTimeText(self, ...) end
+		ft.bg.SetGradient = function(self, ...) gradCalls = gradCalls + 1; return origBgGrad(self, ...) end
+		ft.bg.SetColorTexture = function(self, ...) gradCalls = gradCalls + 1; return origBgColor(self, ...) end
+
+		-- Unchanged tick & Refresh(false): 0 font, 0 gradient, 0 text mutations
+		viewR4:OnRailAutoTick()
+		viewR4:Refresh(false)
+		check(fontCalls == 0 and gradCalls == 0 and brandTextCalls == 0 and timeTextCalls == 0,
+			string.format("Round 4 P2-1 Footer Cache: 0 mutations on unchanged tick/Refresh (font=%d grad=%d brand=%d time=%d)",
+				fontCalls, gradCalls, brandTextCalls, timeTextCalls))
+
+		-- Minute tick: 1 timeFs:SetText, 0 theme/font/gradient repaints
+		_G.GetGameTime = function() return 14, 55 end
+		viewR4:OnRailAutoTick()
+		check(timeTextCalls == 1 and fontCalls == 0 and gradCalls == 0 and brandTextCalls == 0,
+			string.format("Round 4 P2-1 Footer Cache: minute tick updates timeFs once with 0 theme repaints (time=%d font=%d grad=%d)",
+				timeTextCalls, fontCalls, gradCalls))
+		check(tostring(ft.timeFs:GetText() or ""):find("^14:55 ST") ~= nil,
+			"Round 4 P2-1 Footer Cache: timeFs updated to 14:55 ST")
+
+		-- Mode switch: 1 theme repaint, 0 redundant timeFs:SetText
+		fontCalls, gradCalls, brandTextCalls, timeTextCalls = 0, 0, 0, 0
+		if Theme and Theme.SetMode then
+			Theme.SetMode("light", false)
+			viewR4:ApplyTheme()
+			check(brandTextCalls == 1 and gradCalls >= 1 and fontCalls >= 2 and timeTextCalls == 0,
+				string.format("Round 4 P2-1 Footer Cache: mode switch repaints theme once with 0 clock churn (brand=%d grad=%d font=%d time=%d)",
+					brandTextCalls, gradCalls, fontCalls, timeTextCalls))
+			Theme.SetMode("dark", false)
+			viewR4:ApplyTheme()
+		end
+
+		ft.brandFs.SetFont = origBrandFont
+		ft.timeFs.SetFont = origTimeFont
+		ft.brandFs.SetText = origBrandText
+		ft.timeFs.SetText = origTimeText
+		ft.bg.SetGradient = origBgGrad
+		ft.bg.SetColorTexture = origBgColor
+
+		-- P2-3: formatBroadcastClock issecretvalue fallback -> "--:-- ST"
+		local origDate = _G.date
+		local origIsSecret = _G.issecretvalue
+		_G.GetGameTime = nil
+		_G.date = function() return "SECRET_CLOCK_VAL" end
+		_G.issecretvalue = function(v) return v == "SECRET_CLOCK_VAL" end
+		local secClock = H.formatBroadcastClock(BASE_NOW)
+		check(secClock == "--:-- ST",
+			"Round 4 P2-3 Secret Clock: issecretvalue guard falls back cleanly to '--:-- ST' (got '" .. tostring(secClock) .. "')")
+		_G.issecretvalue = origIsSecret
+		_G.date = origDate
+		_G.GetGameTime = origGetGameTime
+
+		-- P2-4: MAX_RAIL_TILES == 10, tall viewports fill 10 tiles with tileH <= 96 & no footer overlap
+		check(#ctxR4.rail.tiles == 10, "Round 4 P2-4 Rail: MAX_RAIL_TILES == 10 (got " .. tostring(#ctxR4.rail.tiles) .. ")")
+		for _, vp in ipairs({ { w = 1920, h = 1080, label = "1920x1080" }, { w = 2252, h = 1298, label = "2252x1298" } }) do
+			viewR4:Layout(vp.w, vp.h)
+			viewR4:Refresh(false)
+			local g = viewR4._geometry
+			local shownTiles = 0
+			for i = 1, #ctxR4.rail.tiles do
+				if ctxR4.rail.tiles[i]:IsShown() then shownTiles = shownTiles + 1 end
+			end
+			local th = ctxR4.rail.tiles[1]:GetHeight()
+			check(stR4.visibleRailTiles == 10 and shownTiles == 10,
+				"Round 4 P2-4 " .. vp.label .. ": visibleRailTiles==10 & 10 tiles shown (vis=" .. tostring(stR4.visibleRailTiles) .. ", shown=" .. tostring(shownTiles) .. ")")
+			check(th >= 90 and th <= 96,
+				"Round 4 P2-4 " .. vp.label .. ": tall viewport tileH in 90..96 (got " .. tostring(th) .. ")")
+			check(not rectsOverlap(g.railBody, g.railFooter),
+				"Round 4 P2-4 " .. vp.label .. ": railBody does not overlap railFooter")
+		end
+		viewR4:Layout(1440, 820)
+	end
+
+	-- (2) Top News: title, statusPill, square filter chips, Lead rows[1] + rotated '>' rows[2..vis] + scroll
+	do
+		local np = ctxR4.news
+		check(np.titleFs:GetText() == "Top News",
+			"Round 4 Top News: header title is 'Top News' (got '" .. tostring(np.titleFs:GetText()) .. "')")
+		local _, tSz = np.titleFs:GetFont()
+		check(tSz == 14, "Round 4 Top News: header title font size == 14pt (got " .. tostring(tSz) .. ")")
+
+		-- statusPill toggle & responsive width
+		check(np.statusPill ~= nil and np.statusPill.bg ~= nil and type(np.statusPill.edges) == "table" and #np.statusPill.edges == 4,
+			"Round 4 Top News: statusPill pre-allocated with bg and 4 crisp 1px edges")
+		check(np.statusPill:GetScript("OnUpdate") == nil, "Round 4 Top News: statusPill has 0 OnUpdate")
+		check(np.statusPill.label:GetText() == "Auto | 12s",
+			"Round 4 Top News: statusPill shows 'Auto | 12s' while autoRotate=true (got '" .. tostring(np.statusPill.label:GetText()) .. "')")
+		check(viewR4:ToggleAutoRotate() == false and np.statusPill.label:GetText() == "LIVE FEED",
+			"Round 4 Top News: ToggleAutoRotate switches statusPill to 'LIVE FEED'")
+		check(viewR4:ToggleAutoRotate() == true and np.statusPill.label:GetText() == "Auto | 12s",
+			"Round 4 Top News: ToggleAutoRotate restores statusPill to 'Auto | 12s'")
+
+		-- Square filter chips (plate == nil, #_borders == 4, height == 18)
+		for _, fk in ipairs({ "all", "costs", "deals", "sales" }) do
+			local fb = np.filterBtns[fk]
+			check(fb ~= nil and fb.plate == nil and type(fb._borders) == "table" and #fb._borders == 4 and fb:GetHeight() == 18,
+				"Round 4 Top News: filter chip '" .. fk .. "' uses 0px square frame (plate==nil, #_borders==4, h==18)")
+		end
+
+		-- Inject 12 rich headlines (including warn/amber badge + cartItemID) for Lead, Bullets & Wheel Scroll checks
+		local origHeadlines = stR4.snap.headlines
+		local r4Stories = {}
+		for idx = 1, 12 do
+			r4Stories[idx] = {
+				id = "r4_story_" .. idx,
+				category = (idx == 2) and "movers" or ((idx % 3 == 0) and "deals" or "costs"),
+				severity = (idx == 2) and "alert" or "info",
+				tone = (idx == 2) and "warn" or "good",
+				title = "Broadcast Headline #" .. idx .. " Major Mana Potion moved +18.5% on live AH desk",
+				detail = "Detailed broadcast note #" .. idx,
+				itemID = 10504,
+				cartItemID = 4304,
+				cartQty = 5,
+				cartName = "Thick Leather",
+				stockKey = "item:4304",
+			}
+		end
+		stR4.snap.headlines = r4Stories
+		stR4.newsFilter = "all"
+		stR4.newsOffset = 0
+
+		for _, vp in ipairs({ { w = 960, h = 540, minLead = 42, pillW = 78 }, { w = 1440, h = 820, minLead = 48, pillW = 78 } }) do
+			viewR4:Layout(vp.w, vp.h)
+			BUI._Render.renderNews(ctxR4)
+			local r1, r2 = np.rows[1], np.rows[2]
+			check(np.statusPill:GetWidth() == vp.pillW,
+				string.format("Round 4 Top News %dx%d: statusPill width == %d (got %s)", vp.w, vp.h, vp.pillW, tostring(np.statusPill:GetWidth())))
+			check(r1:IsShown() and r1._isLead == true and not r1.dot:IsShown() and r1:GetHeight() >= vp.minLead,
+				string.format("Round 4 Top News %dx%d: rows[1] Lead mode (_isLead=true, dot hidden, h=%s >= %d)",
+					vp.w, vp.h, tostring(r1:GetHeight()), vp.minLead))
+			local _, _, _, _, r2Y = r2:GetPoint(1)
+			local tc2 = r2.dot._texCoords
+			check(r2:IsShown() and r2._isLead == false and r2.dot:IsShown()
+				and tostring(r2.dot:GetTexture() or ""):find("icon_chevron_down", 1, true) ~= nil,
+				string.format("Round 4 Top News %dx%d: rows[2] bullet mode shows icon_chevron_down dot", vp.w, vp.h))
+			check(type(tc2) == "table" and #tc2 == 8
+				and tc2[1] == 1 and tc2[2] == 0 and tc2[3] == 0 and tc2[4] == 0
+				and tc2[5] == 1 and tc2[6] == 1 and tc2[7] == 0 and tc2[8] == 1,
+				string.format("Round 4 Top News %dx%d: rows[2].dot uses 8-arg 90deg CCW rotation {1,0,0,0,1,1,0,1}", vp.w, vp.h))
+			check(r2Y and r2Y <= -r1:GetHeight(),
+				string.format("Round 4 Top News %dx%d: rows[2] strictly below rows[1] (r2Y=%s <= -%s)", vp.w, vp.h, tostring(r2Y), tostring(r1:GetHeight())))
+		end
+
+		-- Lead row click -> Deep & Shift-click -> Cart preserved
+		deepCalls, cartCalls = 0, 0
+		local origShift = _G.IsShiftKeyDown
+		_G.IsShiftKeyDown = function() return false end
+		np.rows[1]:Click("LeftButton")
+		check(deepCalls == 1, "Round 4 Top News: Lead rows[1] click opens Deep Analysis (calls=" .. tostring(deepCalls) .. ")")
+		_G.IsShiftKeyDown = function() return true end
+		np.rows[1]:Click("LeftButton")
+		check(cartCalls == 1, "Round 4 Top News: Lead rows[1] Shift-click adds to Cart (calls=" .. tostring(cartCalls) .. ")")
+		_G.IsShiftKeyDown = origShift
+
+		-- Wheel scroll newsOffset > 0 switches rows[1] to bullet mode
+		local wheelFn = np.body:GetScript("OnMouseWheel")
+		check(type(wheelFn) == "function", "Round 4 Top News: news body exposes OnMouseWheel handler")
+		wheelFn(np.body, -1)
+		check(stR4.newsOffset > 0 and np.rows[1]._isLead == false and np.rows[1].dot:IsShown(),
+			"Round 4 Top News: wheel scroll (newsOffset=" .. tostring(stR4.newsOffset) .. ") switches rows[1] to bullet mode")
+		wheelFn(np.body, 1)
+		check(stR4.newsOffset == 0 and np.rows[1]._isLead == true and not np.rows[1].dot:IsShown(),
+			"Round 4 Top News: scrolling back to offset 0 restores Lead mode on rows[1]")
+
+		stR4.snap.headlines = origHeadlines
+		BUI._Render.renderNews(ctxR4)
+	end
+
+	-- (3) Coming Up / Timing: Split Header, Pipe Timing Strip, Warm Amber Callout & Responsive Tiers
+	do
+		local tp = ctxR4.timing
+		check(tp.hdrLeftFs:GetText() == "Peak Windows",
+			"Round 4 Timing: hdrLeftFs renders 'Peak Windows' (got '" .. tostring(tp.hdrLeftFs:GetText()) .. "')")
+		check(tp.hdrDiv:GetWidth() == 1 and tp.hdrDiv:IsShown(),
+			"Round 4 Timing: 1px vertical hdrDiv shown")
+
+		-- Wide 1440x820 (timH=131 >= 94) in Dark mode
+		viewR4:Layout(1440, 820)
+		local rTxtDark = tostring(tp.hdrRightFs:GetText() or "")
+		check(rTxtDark:find("FF9230", 1, true) ~= nil and rTxtDark:find("Trade", 1, true) ~= nil,
+			"Round 4 Timing Dark: hdrRightFs highlights 'Trade' with FF9230 (" .. rTxtDark .. ")")
+		local l1Wide = tostring(tp.line1:GetText() or "")
+		check(l1Wide:find("Peak Sell:", 1, true) ~= nil and l1Wide:find("|", 1, true) ~= nil and l1Wide:find("Best Buy:", 1, true) ~= nil,
+			"Round 4 Timing Wide: line1 renders pipe-separated 'Peak Sell: ... | Best Buy: ...' (" .. l1Wide .. ")")
+		check(tp.hdrSep:IsShown() and tp.calloutFs:IsShown() and #(tp.calloutFs:GetText() or "") > 0,
+			"Round 4 Timing Wide (1440x820): hdrSep and amber calloutFs shown")
+		local crD, cgD, cbD = tp.calloutFs:GetTextColor()
+		check(crD > 0.90 and cgD > 0.58 and cbD < 0.30,
+			string.format("Round 4 Timing Dark: calloutFs warm amber #F5A342 (%.2f, %.2f, %.2f)", crD, cgD, cbD))
+		local _, _, _, _, yL1W = tp.line1:GetPoint(1)
+		local _, _, _, _, yCW = tp.calloutFs:GetPoint(1)
+		local ptL2W = tp.line2._points and tp.line2._points[1]
+		check(yL1W == -38 and yCW == -62 and ptL2W and ptL2W[1] == "BOTTOMLEFT" and ptL2W[5] == 12,
+			string.format("Round 4 Timing Wide (1440x820, Spacious): non-overlapping vertical rhythm (-38/-62/BOTTOMLEFT +12, got %s/%s/%s %s)",
+				tostring(yL1W), tostring(yCW), tostring(ptL2W and ptL2W[1]), tostring(ptL2W and ptL2W[5])))
+
+		-- Compact 960x540 (timH=83 in [78, 94))
+		viewR4:Layout(960, 540)
+		local l1Comp = tostring(tp.line1:GetText() or "")
+		check(l1Comp:find("Sell:", 1, true) ~= nil and l1Comp:find("|", 1, true) ~= nil and l1Comp:find("Buy:", 1, true) ~= nil,
+			"Round 4 Timing Compact (960x540): line1 renders compact 'Sell: ... | Buy: ...' (" .. l1Comp .. ")")
+		local ptL2C = tp.line2._points and tp.line2._points[1]
+		local _, _, _, _, yL1C = tp.line1:GetPoint(1)
+		local _, _, _, _, yCC = tp.calloutFs:GetPoint(1)
+		check(not tp.hdrSep:IsShown() and tp.calloutFs:IsShown() and yL1C == -29 and yCC == -45
+			and ptL2C and ptL2C[1] == "BOTTOMLEFT" and ptL2C[5] == 6,
+			"Round 4 Timing Compact (960x540, timH=83): hides hdrSep, keeps calloutFs at -45 & line2 at BOTTOMLEFT +6")
+
+		-- Safety floor tier (timH < 78)
+		tp.panel:SetSize(254, 72)
+		BUI._Render.renderTiming(ctxR4)
+		check(not tp.calloutFs:IsShown() and tostring(tp.line2:GetText() or ""):find("|", 1, true) ~= nil,
+			"Round 4 Timing Floor (timH=72): hides calloutFs and folds focus into line2")
+
+		viewR4:Layout(1440, 820)
+	end
+
+	-- (4) Stage Chyron + Hover, Top Studio Banner Rail, Light WCAG AA #8F3800, Zero Allocs & Bytecode Caps
+	do
+		local ts = ctxR4.stage.tickerStrip
+		check(ts.leftBar ~= nil and ts.leftBar:GetWidth() == 3 and ts.leftBar:IsShown(),
+			"Round 4 Stage Chyron: 3px tickerStrip.leftBar shown")
+		local _, _, _, k1X = ctxR4.stage.kpiCells[1].kVal:GetPoint(1)
+		local _, k1Sz = ctxR4.stage.kpiCells[1].kVal:GetFont()
+		check(k1X == 12 and k1Sz == 12,
+			"Round 4 Stage Chyron: kpiCells[1].kVal left inset == 12px & size == 12pt (x=" .. tostring(k1X) .. ", sz=" .. tostring(k1Sz) .. ")")
+
+		local c3 = ctxR4.stage.kpiCells[3]
+		check(c3.hl ~= nil and not c3.hl:IsShown(), "Round 4 Stage Chyron: kpiCells[3].hl pre-allocated and hidden")
+		c3:GetScript("OnEnter")(c3)
+		check(c3.hl:IsShown() and _G.GameTooltip and _G.GameTooltip:IsShown(),
+			"Round 4 Stage Chyron: kpiCells[3] OnEnter shows hover hl AND GameTooltip")
+		c3:GetScript("OnLeave")(c3)
+		check(not c3.hl:IsShown(), "Round 4 Stage Chyron: kpiCells[3] OnLeave hides hover hl")
+		c3:GetScript("OnEnter")(c3)
+		viewR4:Hide()
+		check(not c3.hl:IsShown(), "Round 4 Stage Chyron: view OnHide clears kpiCells[3].hl")
+		viewR4:Show()
+
+		-- Top Studio Banner bg + 1px botSep across Dark / Light / 5 Baron skins + Light WCAG AA #8F3800
+		check(viewR4.banner.bg ~= nil and viewR4.banner.botSep ~= nil and viewR4.banner.botSep:GetHeight() == 1,
+			"Round 4 Banner Rail: banner.bg and 1px banner.botSep pre-allocated")
+
+		local function countSubtreeRegionsR4(root)
+			local total = 0
+			for i = 1, #createdFrames do
+				local f = createdFrames[i]
+				if f and isDescendantOf(f, root) and type(f._regions) == "table" then
+					total = total + #f._regions
+				end
+			end
+			return total
+		end
+
+		-- Ensure amber news badge exists for Light WCAG AA check
+		local savedH = stR4.snap.headlines
+		stR4.snap.headlines = {
+			{ id = "l1", category = "costs", tone = "bad", title = "Lead story headline" },
+			{ id = "l2", category = "movers", tone = "warn", title = "Amber warn bullet story" },
+		}
+		BUI._Render.renderNews(ctxR4)
+
+		local framesBeforeR4 = #createdFrames
+		local regionsBeforeR4 = countSubtreeRegionsR4(viewR4)
+		if Theme and Theme.SetSkin and Theme.SetMode then
+			Theme.SetSkin("standard", false)
+			Theme.SetMode("light", false)
+			viewR4:ApplyTheme()
+			check(viewR4.banner.bg:IsShown() and viewR4.banner.botSep:IsShown(),
+				"Round 4 Banner Rail Light: bg & botSep shown")
+
+			-- Light WCAG AA #8F3800 checks
+			local function isBurntAmberAA(r, g, b)
+				return r and g and b and math.abs(r - 0.560) < 0.02 and math.abs(g - 0.220) < 0.02 and b <= 0.02
+			end
+			local sr, sg, sb = ctxR4.stage.slideBadge.label:GetTextColor()
+			check(isBurntAmberAA(sr, sg, sb),
+				string.format("Round 4 Light WCAG AA: stage.slideBadge.label uses #8F3800 (%.3f, %.3f, %.3f)", sr, sg, sb))
+			local ar, ag, ab = ctxR4.active.titleFs:GetTextColor()
+			check(isBurntAmberAA(ar, ag, ab),
+				string.format("Round 4 Light WCAG AA: active.titleFs uses #8F3800 (%.3f, %.3f, %.3f)", ar, ag, ab))
+			local tr, tg, tb = ctxR4.timing.calloutFs:GetTextColor()
+			check(isBurntAmberAA(tr, tg, tb),
+				string.format("Round 4 Light WCAG AA: timing.calloutFs uses #8F3800 (%.3f, %.3f, %.3f)", tr, tg, tb))
+			local tHdrLight = tostring(ctxR4.timing.hdrRightFs:GetText() or "")
+			check(tHdrLight:find("8f3800", 1, true) ~= nil and tHdrLight:find("b85c04", 1, true) == nil,
+				"Round 4 Light WCAG AA: timing.hdrRightFs uses 8f3800 (" .. tHdrLight .. ")")
+			local dvc = ctxR4.news.rows[2].dot._vertexColor
+			check(dvc and isBurntAmberAA(dvc[1], dvc[2], dvc[3]),
+				"Round 4 Light WCAG AA: news.rows[2].dot uses #8F3800")
+			local br, bg, bb = ctxR4.news.rows[2].badge.label:GetTextColor()
+			check(isBurntAmberAA(br, bg, bb),
+				string.format("Round 4 Light WCAG AA: amber news.rows[2].badge.label uses #8F3800 (%.3f, %.3f, %.3f)", br, bg, bb))
+			local nr, ng, nb = ctxR4.news.titleFs:GetTextColor()
+			check(nr <= 0.12 and ng <= 0.15 and nb <= 0.20,
+				string.format("Round 4 Light WCAG AA: Top News titleFs uses dark #141C29 ink (%.3f, %.3f, %.3f)", nr, ng, nb))
+
+			-- Tour Dark + all 5 Baron skins + tile clicks -> 0 runtime frame/region allocations
+			Theme.SetMode("dark", false)
+			viewR4:ApplyTheme()
+			check(viewR4.banner.bg:IsShown() and viewR4.banner.botSep:IsShown(),
+				"Round 4 Banner Rail Dark: bg & botSep shown")
+			for _, sk in ipairs({ "goblin", "orc", "human", "night_elf", "undead" }) do
+				Theme.SetSkin(sk, false)
+				viewR4:ApplyTheme()
+				check(viewR4.banner.bg:IsShown() and viewR4.banner.botSep:IsShown(),
+					"Round 4 Banner Rail Baron (" .. sk .. "): bg & botSep shown")
+			end
+			if ctxR4.rail.tiles[1] and ctxR4.rail.tiles[1]:IsShown() then
+				ctxR4.rail.tiles[1]:Click("LeftButton")
+			end
+			if ctxR4.rail.tiles[2] and ctxR4.rail.tiles[2]:IsShown() then
+				ctxR4.rail.tiles[2]:Click("LeftButton")
+			end
+			ctxR4.news.filterBtns.costs:Click("LeftButton")
+			ctxR4.news.filterBtns.all:Click("LeftButton")
+			Theme.SetSkin("standard", false)
+			Theme.SetMode("dark", false)
+			viewR4:ApplyTheme()
+		end
+		stR4.snap.headlines = savedH
+
+		check(#createdFrames == framesBeforeR4,
+			"Round 4: strict 0 runtime frame allocations across all 7 themes/skins + clicks (before="
+			.. tostring(framesBeforeR4) .. ", after=" .. tostring(#createdFrames) .. ")")
+		check(countSubtreeRegionsR4(viewR4) == regionsBeforeR4,
+			"Round 4: strict 0 runtime region allocations across all 7 themes/skins + clicks (before="
+			.. tostring(regionsBeforeR4) .. ", after=" .. tostring(countSubtreeRegionsR4(viewR4)) .. ")")
+
+		-- Zero OnUpdate across entire viewR4 subtree
+		local onUpdateR4 = 0
+		for i = 1, #createdFrames do
+			local f = createdFrames[i]
+			if f and isDescendantOf(f, viewR4) and f.GetScript and f:GetScript("OnUpdate") ~= nil then
+				onUpdateR4 = onUpdateR4 + 1
+			end
+		end
+		check(onUpdateR4 == 0, "Round 4: strict 0 OnUpdate scripts across viewR4 subtree (got " .. tostring(onUpdateR4) .. ")")
+
+		-- Pure ASCII + Lua 5.1 bytecode caps check on UI_DashboardBloomberg.lua
+		local srcFile = io.open(addonDir .. "UI_DashboardBloomberg.lua", "rb")
+		check(srcFile ~= nil, "Round 4: opened UI_DashboardBloomberg.lua for ASCII audit")
+		if srcFile then
+			local srcTxt = srcFile:read("*a")
+			srcFile:close()
+			check(srcTxt:find("[\128-\255]") == nil, "Round 4: UI_DashboardBloomberg.lua is pure ASCII (0 non-ASCII bytes)")
+			check(srcTxt:find("b85c04", 1, true) == nil, "Round 4: 0 occurrences of legacy b85c04 in UI_DashboardBloomberg.lua")
+		end
+
+		local fnBc, bcErr = loadfile(addonDir .. "UI_DashboardBloomberg.lua")
+		check(fnBc ~= nil, "Round 4 Bytecode: UI_DashboardBloomberg.lua compiles cleanly: " .. tostring(bcErr))
+		if fnBc then
+			local dump = string.dump(fnBc)
+			local intSize, sizeT, instSize, numSize = dump:byte(8), dump:byte(9), dump:byte(10), dump:byte(11)
+			local pos = 13
+			local function rU8() local b = dump:byte(pos); pos = pos + 1; return b end
+			local function rInt(sz)
+				local v = 0
+				for k = 0, sz - 1 do v = v + dump:byte(pos + k) * (256 ^ k) end
+				pos = pos + sz
+				return v
+			end
+			local function skipS() local n = rInt(sizeT); pos = pos + n end
+			local maxLoc, maxUp = 0, 0
+			local function walkProto()
+				skipS(); rInt(intSize); rInt(intSize)
+				local nups, nparams = rU8(), rU8()
+				rU8(); rU8()
+				if nups > maxUp then maxUp = nups end
+				local codeN = rInt(intSize)
+				pos = pos + codeN * instSize
+				local constN = rInt(intSize)
+				for _ = 1, constN do
+					local t = rU8()
+					if t == 1 then pos = pos + 1 elseif t == 3 then pos = pos + numSize elseif t == 4 then skipS() end
+				end
+				local subN = rInt(intSize)
+				for _ = 1, subN do walkProto() end
+				local lineN = rInt(intSize)
+				pos = pos + lineN * intSize
+				local locN = rInt(intSize)
+				local ev = {}
+				for _ = 1, locN do
+					skipS()
+					local spc, epc = rInt(intSize), rInt(intSize)
+					ev[#ev + 1] = { pc = spc, d = 1 }
+					ev[#ev + 1] = { pc = epc + 1, d = -1 }
+				end
+				table.sort(ev, function(a, b)
+					if a.pc ~= b.pc then return a.pc < b.pc end
+					return a.d < b.d
+				end)
+				local cur = nparams
+				if cur > maxLoc then maxLoc = cur end
+				for k = 1, #ev do
+					cur = cur + ev[k].d
+					if cur > maxLoc then maxLoc = cur end
+				end
+				local upN = rInt(intSize)
+				for _ = 1, upN do skipS() end
+			end
+			walkProto()
+			check(maxLoc <= 180, "Round 4 Bytecode: UI_DashboardBloomberg.lua peak locals <= 180/200 (got " .. tostring(maxLoc) .. "/200)")
+			check(maxUp <= 52, "Round 4 Bytecode: UI_DashboardBloomberg.lua peak upvalues <= 52/60 (got " .. tostring(maxUp) .. "/60)")
+			print(string.format("BYTECODE_CAPS UI_DashboardBloomberg.lua locals=%d/200 upvalues=%d/60", maxLoc, maxUp))
+		end
+	end
+
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin(origSkin, false)
+		Theme.SetMode(origMode, false)
+	end
+	_G.CreateColor = origCreateColor
+	_G.CreateFrame = origCreateFrame
+	restoreMarketHooks()
+	viewR4:Hide()
+	hostR4:Hide()
+end
+
+-- 16. Goblin TV Round 5: Final Polish, Lead Wrap, 4-Tone WCAG AA, Timing Tiers & Zero-Alloc Hardening
+do
+	resetState(BASE_NOW)
+	local priceBank, priceMap = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMap)
+	for _, id in ipairs({ 13512, 10504, 13454, 13463, 13465, 8925, 13452, 4304, 1529, 7909, 10286, 8153 }) do
+		WL.Add({ kind = "item", itemID = id })
+	end
+	Store.Append({
+		time = BASE_NOW - 3600, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 10, unit = 150000, total = 0, cogs = 1500000,
+		extra = { spellID = 12622, name = "Green Lens" },
+	})
+	Store.Append({
+		time = BASE_NOW - 5400, type = "AH_BUY", char = CHAR_MAIN, econ = ECON,
+		itemID = 4304, qty = 100, unit = 800, total = -80000,
+		extra = { name = "Thick Leather" },
+	})
+	Store.Append({
+		time = BASE_NOW - 1800, type = "AH_SELL", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 2, unit = 265000, total = 503500, cogs = 300000,
+		extra = { name = "Green Lens", gross = 530000, fee = 26500 },
+	})
+
+	local H = BUI._H
+	local origCreateFrame = _G.CreateFrame
+	_G.CreateFrame = function(...)
+		local f = origCreateFrame(...)
+		local origCFS = f.CreateFontString
+		f.CreateFontString = function(self, ...)
+			local fs = origCFS(self, ...)
+			if type(fs) == "table" and not fs._r5JustifyVWrapped then
+				fs._r5JustifyVWrapped = true
+				local origJV = fs.SetJustifyV
+				fs.SetJustifyV = function(s, v)
+					s._justifyV = v
+					if origJV then return origJV(s, v) end
+				end
+			end
+			return fs
+		end
+		return f
+	end
+
+	local origSkin = Theme and Theme.GetSkin and Theme.GetSkin() or "standard"
+	local origMode = Theme and Theme.GetMode and Theme.GetMode() or "dark"
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+	end
+
+	local hostR5 = CreateFrame("Frame", "MMTestBloombergRound5Host", UIParent)
+	hostR5:SetSize(1440, 820)
+	hostR5:Show()
+	local viewR5 = BUI.Create(hostR5, {
+		getEconKey = function() return ECON end,
+		getPriceBank = function() return priceBank end,
+		getFreshnessText = function() return "Live" end,
+		getPlayerName = function() return "Thrall" end,
+	})
+	_G.CreateFrame = origCreateFrame
+
+	viewR5:Layout(1440, 820)
+	viewR5:Show()
+	viewR5:Refresh(true)
+	local ctxR5 = viewR5._ctx
+	local stR5 = viewR5:GetState()
+
+	local function srgbLin(c)
+		c = (c < 0) and 0 or ((c > 1) and 1 or c)
+		if c <= 0.04045 then return c / 12.92 end
+		return ((c + 0.055) / 1.055) ^ 2.4
+	end
+	local function relLum(r, g, b)
+		return 0.2126 * srgbLin(r) + 0.7152 * srgbLin(g) + 0.0722 * srgbLin(b)
+	end
+	local function wcagCR(fg, bgTint, bgAlpha, cardRgb)
+		local a = bgAlpha or 0
+		local br = (bgTint[1] or 0) * a + (cardRgb[1] or 0) * (1 - a)
+		local bg = (bgTint[2] or 0) * a + (cardRgb[2] or 0) * (1 - a)
+		local bb = (bgTint[3] or 0) * a + (cardRgb[3] or 0) * (1 - a)
+		local l1 = relLum(fg[1] or 0, fg[2] or 0, fg[3] or 0)
+		local l2 = relLum(br, bg, bb)
+		if l1 < l2 then l1, l2 = l2, l1 end
+		return (l1 + 0.05) / (l2 + 0.05)
+	end
+	local function countSubtreeRegionsR5(root)
+		local total = 0
+		for i = 1, #createdFrames do
+			local f = createdFrames[i]
+			if f and isDescendantOf(f, root) and type(f._regions) == "table" then
+				total = total + #f._regions
+			end
+		end
+		return total
+	end
+
+	-- (a) P1-1: Lead Headline Budget & Vertical Alignment across 5 viewports + wheel scroll
+	do
+		local np = ctxR5.news
+		local savedH = stR5.snap.headlines
+		local longTitle = "Goblin TV Breaking Broadcast Alert: Flask of Supreme Power auction house supply plunged across Ironforge and Orgrimmar while Black Lotus prices surged"
+		check(#longTitle >= 150, "Round 5 P1-1: test headline is >= 150 chars (" .. tostring(#longTitle) .. ")")
+		local r5Stories = {
+			{ id = "r5_lead", category = "costs", tone = "bad", title = longTitle },
+			{ id = "r5_b2", category = "deals", tone = "good", title = "Second bullet story for wheel scroll transition" },
+			{ id = "r5_b3", category = "movers", tone = "warn", title = "Third bullet story for wheel scroll transition" },
+			{ id = "r5_b4", category = "sales", tone = "info", title = "Fourth bullet story for wheel scroll transition" },
+			{ id = "r5_b5", category = "sales", tone = "good", title = "Fifth bullet story for wheel scroll transition" },
+			{ id = "r5_b6", category = "costs", tone = "bad", title = "Sixth bullet story for wheel scroll transition" },
+			{ id = "r5_b7", category = "deals", tone = "good", title = "Seventh bullet story for wheel scroll transition" },
+			{ id = "r5_b8", category = "movers", tone = "warn", title = "Eighth bullet story for wheel scroll transition" },
+		}
+		stR5.snap.headlines = r5Stories
+		stR5.newsFilter = "all"
+		stR5.newsOffset = 0
+
+		local vps = {
+			{ w = 960,  h = 540,  expectEllipsis = true },
+			{ w = 1036, h = 612,  expectEllipsis = true },
+			{ w = 1280, h = 720,  expectEllipsis = true },
+			{ w = 1440, h = 820,  expectEllipsis = true },
+			{ w = 1920, h = 1080, expectEllipsis = false },
+		}
+		for _, vp in ipairs(vps) do
+			viewR5:Layout(vp.w, vp.h)
+			BUI._Render.renderNews(ctxR5)
+			local r1 = np.rows[1]
+			local bodyW = np.body:GetWidth()
+			local leadBoxW = math.max(140, bodyW - 90)
+			local txt = tostring(r1.titleFs:GetText() or "")
+			check((#txt * 7.6) <= (1.85 * leadBoxW),
+				string.format("Round 5 P1-1 %dx%d: Lead chars*7.6 (%.1f) <= 1.85*leadBoxW (%.1f) [len=%d]",
+					vp.w, vp.h, #txt * 7.6, 1.85 * leadBoxW, #txt))
+			if vp.expectEllipsis then
+				check(txt:sub(-3) == "...",
+					string.format("Round 5 P1-1 %dx%d: 150-char Lead truncates cleanly with '...' (got '%s')", vp.w, vp.h, txt:sub(-16)))
+			end
+			local p1 = r1.titleFs._points and r1.titleFs._points[1]
+			local p2 = r1.titleFs._points and r1.titleFs._points[2]
+			check(p1 and p1[1] == "TOPLEFT" and p1[4] == 8 and p1[5] == -3
+				and p2 and p2[1] == "BOTTOMRIGHT" and p2[4] == -76 and p2[5] == 3,
+				string.format("Round 5 P1-1 %dx%d: Lead titleFs inset TOPLEFT(8,-3)/BOTTOMRIGHT(-76,3)", vp.w, vp.h))
+			check(r1.titleFs._justifyV == "TOP",
+				string.format("Round 5 P1-1 %dx%d: Lead titleFs SetJustifyV('TOP') (got '%s')", vp.w, vp.h, tostring(r1.titleFs._justifyV)))
+		end
+
+		-- Wheel scroll restores MIDDLE vertical justification on rows[1]
+		viewR5:Layout(960, 540)
+		local wheelFn = np.body:GetScript("OnMouseWheel")
+		wheelFn(np.body, -1)
+		check(stR5.newsOffset == 1 and np.rows[1]._isLead == false and np.rows[1].titleFs._justifyV == "MIDDLE",
+			"Round 5 P1-1: wheel scroll (newsOffset=1) restores rows[1] SetJustifyV('MIDDLE') (got '" .. tostring(np.rows[1].titleFs._justifyV) .. "')")
+		wheelFn(np.body, 1)
+		check(stR5.newsOffset == 0 and np.rows[1]._isLead == true and np.rows[1].titleFs._justifyV == "TOP",
+			"Round 5 P1-1: scrolling back to offset 0 restores rows[1] SetJustifyV('TOP')")
+
+		stR5.snap.headlines = savedH
+		viewR5:Layout(1440, 820)
+	end
+
+	-- (b) P1-2: 4-Tone News Badge WCAG AA (>= 4.5:1) across Light, Dark & All 5 Baron Skins
+	do
+		local np = ctxR5.news
+		local savedH = stR5.snap.headlines
+		stR5.snap.headlines = {
+			{ id = "t_warn", category = "movers", tone = "warn", badge = "WATCH", title = "Warn tone lead headline" },
+			{ id = "t_info", category = "sales",  tone = "info", badge = "INFO",  title = "Info tone bullet headline" },
+			{ id = "t_good", category = "deals",  tone = "good", badge = "BUY ZONE", title = "Good tone bullet headline" },
+			{ id = "t_bad",  category = "costs",  tone = "bad",  badge = "COSTS", title = "Bad tone bullet headline" },
+		}
+		stR5.newsFilter = "all"
+		stR5.newsOffset = 0
+
+		local toneOrder = { "warn", "info", "good", "bad" }
+		local lightExpectedInk = {
+			warn = { 0.560, 0.220, 0.000 }, -- #8F3800
+			info = { 0.000, 0.384, 0.800 }, -- #0062CC (pal.textBlue)
+			good = { 0.000, 0.408, 0.141 }, -- #006824
+			bad  = { 0.722, 0.078, 0.102 }, -- #B8141A
+		}
+		local function rgbNear(r, g, b, exp)
+			return r and g and b
+				and math.abs(r - exp[1]) < 0.015
+				and math.abs(g - exp[2]) < 0.015
+				and math.abs(b - exp[3]) < 0.015
+		end
+
+		if Theme and Theme.SetSkin and Theme.SetMode then
+			-- Standard Light
+			Theme.SetSkin("standard", false)
+			Theme.SetMode("light", false)
+			viewR5:ApplyTheme()
+			local lightCardBot = { 0.941, 0.956, 0.981 }
+			for idx, toneName in ipairs(toneOrder) do
+				local row = np.rows[idx]
+				local fr, fg, fb = row.badge.label:GetTextColor()
+				local bgc = row.badge.bg._colorTexture
+				check(bgc and math.abs((bgc[4] or 0) - 0.10) < 0.005,
+					string.format("Round 5 P1-2 Light '%s': badge bg alpha == 0.10 (got %s)", toneName, tostring(bgc and bgc[4])))
+				check(rgbNear(fr, fg, fb, lightExpectedInk[toneName]),
+					string.format("Round 5 P1-2 Light '%s': exact WCAG AA ink (got %.3f, %.3f, %.3f)", toneName, fr, fg, fb))
+				local cr = wcagCR({ fr, fg, fb }, bgc, bgc[4], lightCardBot)
+				check(cr >= 4.5,
+					string.format("Round 5 P1-2 Light '%s': WCAG AA CR >= 4.5:1 over worst-case card_bot (got %.2f:1)", toneName, cr))
+			end
+
+			-- Standard Dark
+			Theme.SetSkin("standard", false)
+			Theme.SetMode("dark", false)
+			viewR5:ApplyTheme()
+			local darkCardTop = { 0.083, 0.124, 0.182 }
+			for idx, toneName in ipairs(toneOrder) do
+				local row = np.rows[idx]
+				local fr, fg, fb = row.badge.label:GetTextColor()
+				local bgc = row.badge.bg._colorTexture
+				check(bgc and math.abs((bgc[4] or 0) - 0.18) < 0.005,
+					string.format("Round 5 P1-2 Dark '%s': badge bg alpha == 0.18 (got %s)", toneName, tostring(bgc and bgc[4])))
+				local cr = wcagCR({ fr, fg, fb }, bgc, bgc[4], darkCardTop)
+				check(cr >= 4.5,
+					string.format("Round 5 P1-2 Dark '%s': WCAG AA CR >= 4.5:1 over worst-case dark_card_top (got %.2f:1)", toneName, cr))
+			end
+
+			-- All 5 Baron Skins
+			for _, sk in ipairs({ "goblin", "orc", "human", "night_elf", "undead" }) do
+				Theme.SetSkin(sk, false)
+				viewR5:ApplyTheme()
+				local pal = H.getPalette()
+				local cb = pal.cardBg or { 0.08, 0.09, 0.12, 1 }
+				local baronCard = { (cb[1] or 0.08) * 0.55, (cb[2] or 0.09) * 0.55, (cb[3] or 0.12) * 0.55 }
+				for idx, toneName in ipairs(toneOrder) do
+					local row = np.rows[idx]
+					local fr, fg, fb = row.badge.label:GetTextColor()
+					local bgc = row.badge.bg._colorTexture
+					local cr = wcagCR({ fr, fg, fb }, bgc, bgc[4], baronCard)
+					check(cr >= 4.5,
+						string.format("Round 5 P1-2 Baron '%s' tone '%s': WCAG AA CR >= 4.5:1 (got %.2f:1)", sk, toneName, cr))
+				end
+			end
+
+			Theme.SetSkin("standard", false)
+			Theme.SetMode("dark", false)
+			viewR5:ApplyTheme()
+		end
+		stR5.snap.headlines = savedH
+		BUI._Render.renderNews(ctxR5)
+	end
+
+	-- (c) P1-3 & P2-3: Timing Header Threshold (336), Empty State, 4 Vertical Tiers & _layoutSig Cache
+	do
+		local tp = ctxR5.timing
+		-- Header threshold: col2W = 310, 330 -> compact 10pt "Trade Hours"; col2W = 336, 341 -> wide 12pt "Best Trade Hours"
+		for _, wCase in ipairs({
+			{ w = 310, compact = true },
+			{ w = 330, compact = true },
+			{ w = 336, compact = false },
+			{ w = 341, compact = false },
+		}) do
+			tp.panel:SetSize(wCase.w, 110)
+			BUI._Render.renderTiming(ctxR5)
+			local _, hSz = tp.hdrRightFs:GetFont()
+			local hTxt = tostring(tp.hdrRightFs:GetText() or "")
+			if wCase.compact then
+				check(hSz == 10 and hTxt:find("Best ", 1, true) == nil and hTxt:find("Trade", 1, true) ~= nil and hTxt:find("Hours", 1, true) ~= nil,
+					string.format("Round 5 P1-3 Timing col2W=%d: compact 10pt 'Trade Hours' (sz=%s txt='%s')", wCase.w, tostring(hSz), hTxt))
+			else
+				check(hSz == 12 and hTxt:find("Best ", 1, true) ~= nil and hTxt:find("Trade", 1, true) ~= nil and hTxt:find("Hours", 1, true) ~= nil,
+					string.format("Round 5 P1-3 Timing col2W=%d: wide 12pt 'Best Trade Hours' (sz=%s txt='%s')", wCase.w, tostring(hSz), hTxt))
+			end
+		end
+
+		-- Empty timing state: no "Open AH to scan" duplication in line1; calloutFs carries scan prompt
+		local savedSnap = stR5.snap
+		local savedSel = stR5.selectedStock
+		stR5.snap = H.emptySnapshot(ECON, "7d", "all", "Live")
+		stR5.selectedStock = nil
+
+		viewR5:Layout(960, 540)
+		local l1EmptyCompact = tostring(tp.line1:GetText() or "")
+		check(l1EmptyCompact == "Sell: -- | Buy: --" and l1EmptyCompact:find("Open AH to scan", 1, true) == nil,
+			"Round 5 P1-3 Empty 960x540: line1 == 'Sell: -- | Buy: --' (got '" .. l1EmptyCompact .. "')")
+		check(tp.calloutFs:GetText() == "Scan AH for Live Trade Windows",
+			"Round 5 P1-3 Empty 960x540: calloutFs == 'Scan AH for Live Trade Windows'")
+
+		viewR5:Layout(1440, 820)
+		local l1EmptyWide = tostring(tp.line1:GetText() or "")
+		check(l1EmptyWide == "Peak Sell: --  |  Best Buy: --" and l1EmptyWide:find("Open AH to scan", 1, true) == nil,
+			"Round 5 P1-3 Empty 1440x820: line1 == 'Peak Sell: --  |  Best Buy: --' (got '" .. l1EmptyWide .. "')")
+		check(tp.calloutFs:GetText() == "Scan AH for Live Trade Windows",
+			"Round 5 P1-3 Empty 1440x820: calloutFs == 'Scan AH for Live Trade Windows'")
+
+		stR5.snap = savedSnap
+		stR5.selectedStock = savedSel
+
+		-- All 4 vertical tiers
+		-- Floor (timH=72)
+		tp.panel:SetSize(254, 72)
+		BUI._Render.renderTiming(ctxR5)
+		local _, _, _, _, yL1F = tp.line1:GetPoint(1)
+		local ptL2F = tp.line2._points and tp.line2._points[1]
+		check(not tp.hdrSep:IsShown() and not tp.calloutFs:IsShown() and yL1F == -29
+			and ptL2F and ptL2F[1] == "BOTTOMLEFT" and ptL2F[5] == 7,
+			"Round 5 P2-3 Timing Tier Floor (timH=72): hdrSep/calloutFs hidden, line1 -29, line2 BOTTOMLEFT +7")
+
+		-- Compact (960x540 timH=83)
+		viewR5:Layout(960, 540)
+		local _, _, _, _, yL1C = tp.line1:GetPoint(1)
+		local _, _, _, _, yCC = tp.calloutFs:GetPoint(1)
+		local ptL2C = tp.line2._points and tp.line2._points[1]
+		check(not tp.hdrSep:IsShown() and tp.calloutFs:IsShown() and yL1C == -29 and yCC == -45
+			and ptL2C and ptL2C[1] == "BOTTOMLEFT" and ptL2C[5] == 6,
+			"Round 5 P2-3 Timing Tier Compact (960x540 timH=83): hdrSep hidden, -29/-45/BOTTOMLEFT +6")
+
+		-- Standard (1280x720 timH=114)
+		viewR5:Layout(1280, 720)
+		local _, _, _, _, yL1S = tp.line1:GetPoint(1)
+		local _, _, _, _, yCS = tp.calloutFs:GetPoint(1)
+		local _, _, _, _, yL2S = tp.line2:GetPoint(1)
+		local _, l1SzS = tp.line1:GetFont()
+		local _, cSzS = tp.calloutFs:GetFont()
+		check(tp.hdrSep:IsShown() and tp.calloutFs:IsShown() and l1SzS == 11 and cSzS == 12
+			and yL1S == -34 and yCS == -52 and yL2S == -70,
+			string.format("Round 5 P2-3 Timing Tier Standard (1280x720 timH=%s): -34/-52/-70, 11/12pt", tostring(tp.panel:GetHeight())))
+
+		-- Spacious (1440x820 timH=131, 1920x1080 timH=174, 2252x1298 timH=211)
+		for _, vp in ipairs({ { w = 1440, h = 820 }, { w = 1920, h = 1080 }, { w = 2252, h = 1298 } }) do
+			viewR5:Layout(vp.w, vp.h)
+			local _, _, _, _, yL1Sp = tp.line1:GetPoint(1)
+			local _, _, _, _, yCSp = tp.calloutFs:GetPoint(1)
+			local ptL2Sp = tp.line2._points and tp.line2._points[1]
+			local _, l1SzSp = tp.line1:GetFont()
+			local _, cSzSp = tp.calloutFs:GetFont()
+			check(tp.hdrSep:IsShown() and tp.calloutFs:IsShown() and l1SzSp == 12 and cSzSp == 13
+				and yL1Sp == -38 and yCSp == -62 and ptL2Sp and ptL2Sp[1] == "BOTTOMLEFT" and ptL2Sp[5] == 12,
+				string.format("Round 5 P2-3 Timing Tier Spacious (%dx%d timH=%s): -38/-62/BOTTOMLEFT +12, 12/13pt",
+					vp.w, vp.h, tostring(tp.panel:GetHeight())))
+		end
+
+		-- _layoutSig cache spy: 2 unchanged renderTiming calls = 0 ClearAllPoints/SetFont/SetText mutations; theme switch repaints once
+		viewR5:Layout(1440, 820)
+		local capCalls, fontCalls, txtCalls = 0, 0, 0
+		local origL1CAP, origL1Font, origL1Txt = tp.line1.ClearAllPoints, tp.line1.SetFont, tp.line1.SetText
+		local origHRCAP, origHRFont = tp.hdrRightFs.ClearAllPoints, tp.hdrRightFs.SetFont
+		local origDivCAP = tp.hdrDiv.ClearAllPoints
+		tp.line1.ClearAllPoints = function(s, ...) capCalls = capCalls + 1; return origL1CAP(s, ...) end
+		tp.line1.SetFont = function(s, ...) fontCalls = fontCalls + 1; return origL1Font(s, ...) end
+		tp.line1.SetText = function(s, ...) txtCalls = txtCalls + 1; return origL1Txt(s, ...) end
+		tp.hdrRightFs.ClearAllPoints = function(s, ...) capCalls = capCalls + 1; return origHRCAP(s, ...) end
+		tp.hdrRightFs.SetFont = function(s, ...) fontCalls = fontCalls + 1; return origHRFont(s, ...) end
+		tp.hdrDiv.ClearAllPoints = function(s, ...) capCalls = capCalls + 1; return origDivCAP(s, ...) end
+
+		BUI._Render.renderTiming(ctxR5)
+		BUI._Render.renderTiming(ctxR5)
+		check(capCalls == 0 and fontCalls == 0 and txtCalls == 0,
+			string.format("Round 5 P2-3 Timing _layoutSig Cache: 2 unchanged calls = 0 mutations (cap=%d font=%d txt=%d)",
+				capCalls, fontCalls, txtCalls))
+
+		if Theme and Theme.SetMode then
+			Theme.SetMode("light", false)
+			BUI._Render.renderTiming(ctxR5)
+			check(capCalls == 3 and fontCalls == 2 and txtCalls == 0,
+				string.format("Round 5 P2-3 Timing _layoutSig Cache: theme switch repaints layout once with 0 line1 text churn (cap=%d font=%d txt=%d)",
+					capCalls, fontCalls, txtCalls))
+			Theme.SetMode("dark", false)
+			BUI._Render.renderTiming(ctxR5)
+		end
+
+		tp.line1.ClearAllPoints, tp.line1.SetFont, tp.line1.SetText = origL1CAP, origL1Font, origL1Txt
+		tp.hdrRightFs.ClearAllPoints, tp.hdrRightFs.SetFont = origHRCAP, origHRFont
+		tp.hdrDiv.ClearAllPoints = origDivCAP
+	end
+
+	-- (d) P2-1: kpiCells[3] Empty Hover Gate (nil topMover AND table without .key)
+	do
+		local c3 = ctxR5.stage.kpiCells[3]
+		local savedMover = stR5.snap.kpis.topMover
+		local function tooltipJoined()
+			if not (_G.GameTooltip and type(_G.GameTooltip._lines) == "table") then return "" end
+			return table.concat(_G.GameTooltip._lines, "\n")
+		end
+
+		-- Case 1: topMover = nil
+		stR5.snap.kpis.topMover = nil
+		BUI._Render.renderTickerStrip(ctxR5)
+		c3:GetScript("OnEnter")(c3)
+		check(not c3.hl:IsShown(), "Round 5 P2-1 kpiCells[3]: topMover=nil keeps c3.hl hidden on OnEnter")
+		check(tooltipJoined():find("Click to focus in Market Spotlight.", 1, true) == nil,
+			"Round 5 P2-1 kpiCells[3]: topMover=nil tooltip omits click hint (" .. tooltipJoined() .. ")")
+		c3:GetScript("OnLeave")(c3)
+
+		-- Case 2: topMover = { name = "X" } (no .key)
+		stR5.snap.kpis.topMover = { name = "X", deltaPct = 4.2 }
+		BUI._Render.renderTickerStrip(ctxR5)
+		c3:GetScript("OnEnter")(c3)
+		check(not c3.hl:IsShown(), "Round 5 P2-1 kpiCells[3]: topMover without .key keeps c3.hl hidden on OnEnter")
+		check(tooltipJoined():find("Click to focus in Market Spotlight.", 1, true) == nil,
+			"Round 5 P2-1 kpiCells[3]: topMover without .key tooltip omits click hint")
+		c3:GetScript("OnLeave")(c3)
+
+		-- Case 3: valid topMover.key restores highlight & click hint, then live refresh clearing topMover hides stale hl
+		stR5.snap.kpis.topMover = savedMover or { key = "item:10504", name = "Green Lens", deltaPct = 12.5 }
+		BUI._Render.renderTickerStrip(ctxR5)
+		c3:GetScript("OnEnter")(c3)
+		check(c3.hl:IsShown(), "Round 5 P2-1 kpiCells[3]: valid topMover.key shows c3.hl on OnEnter")
+		check(tooltipJoined():find("Click to focus in Market Spotlight.", 1, true) ~= nil,
+			"Round 5 P2-1 kpiCells[3]: valid topMover.key tooltip includes click hint")
+		stR5.snap.kpis.topMover = nil
+		BUI._Render.renderTickerStrip(ctxR5)
+		check(not c3.hl:IsShown(), "Round 5 P2-1 kpiCells[3]: live refresh clearing topMover hides stale c3.hl")
+
+		stR5.snap.kpis.topMover = savedMover
+		BUI._Render.renderTickerStrip(ctxR5)
+	end
+
+	-- (e) P2-2: statusPill Width == 78px across 960x540..2252x1298
+	do
+		for _, vp in ipairs({
+			{ w = 960, h = 540 }, { w = 1036, h = 612 }, { w = 1280, h = 720 },
+			{ w = 1440, h = 820 }, { w = 1920, h = 1080 }, { w = 2252, h = 1298 },
+		}) do
+			viewR5:Layout(vp.w, vp.h)
+			check(ctxR5.news.statusPill:GetWidth() == 78,
+				string.format("Round 5 P2-2 statusPill %dx%d: width == 78 (got %s)", vp.w, vp.h, tostring(ctxR5.news.statusPill:GetWidth())))
+		end
+		viewR5:Layout(1440, 820)
+	end
+
+	-- (f) P2-4 Zero-Alloc H.createMiniButton:Paint, 6-Card Empty-State Tour & 7-Theme Interaction Stress
+	do
+		-- Measure pure btn:Paint GC delta across 50 hover/active toggles in Dark, Light, Baron (stubbing mock setters to isolate Paint allocs)
+		local chip = ctxR5.news.filterBtns.costs
+		local noop = function() end
+		local savedBgCT = chip.bg and chip.bg.SetColorTexture
+		local savedBrdCT = {}
+		if chip._borders then
+			for i = 1, #chip._borders do
+				savedBrdCT[i] = chip._borders[i].SetColorTexture
+				chip._borders[i].SetColorTexture = noop
+			end
+		end
+		local savedHvCT = chip.hoverTex and chip.hoverTex.SetColorTexture
+		local savedLblFont = chip.label and chip.label.SetFont
+		local savedLblCol = chip.label and chip.label.SetTextColor
+		if chip.bg then chip.bg.SetColorTexture = noop end
+		if chip.hoverTex then chip.hoverTex.SetColorTexture = noop end
+		if chip.label then
+			chip.label.SetFont = noop
+			chip.label.SetTextColor = noop
+		end
+
+		local gcCases = {
+			{ skin = "standard", mode = "dark", label = "Dark" },
+			{ skin = "standard", mode = "light", label = "Light" },
+			{ skin = "goblin", mode = "dark", label = "Baron(goblin)" },
+		}
+		for _, gcCase in ipairs(gcCases) do
+			if Theme and Theme.SetSkin and Theme.SetMode then
+				Theme.SetSkin(gcCase.skin, false)
+				Theme.SetMode(gcCase.mode, false)
+			end
+			local pal = H.getPalette()
+			chip:Paint(pal) -- warm up
+			collectgarbage("collect")
+			collectgarbage("stop")
+			local kbBefore = collectgarbage("count")
+			for iter = 1, 50 do
+				chip._hovered = (iter % 2 == 1)
+				chip._active = (iter % 4 == 0)
+				chip._accent = (iter % 8 == 0)
+				chip:Paint(pal)
+			end
+			local kbDelta = collectgarbage("count") - kbBefore
+			collectgarbage("restart")
+			check(kbDelta < 1.0,
+				string.format("Round 5 P2-4 createMiniButton:Paint (%s) 50x hover/active GC delta < 1.0 KB (got %.3f KB)",
+					gcCase.label, kbDelta))
+		end
+
+		chip._hovered, chip._active, chip._accent = false, false, false
+		if chip.bg then chip.bg.SetColorTexture = savedBgCT end
+		if chip._borders then
+			for i = 1, #chip._borders do chip._borders[i].SetColorTexture = savedBrdCT[i] end
+		end
+		if chip.hoverTex then chip.hoverTex.SetColorTexture = savedHvCT end
+		if chip.label then
+			chip.label.SetFont = savedLblFont
+			chip.label.SetTextColor = savedLblCol
+		end
+
+		-- Empty-snapshot tour across all 6 cards x all 7 themes/skins
+		local savedSnap = stR5.snap
+		local savedSelKey = stR5.selectedKey
+		local savedSelStock = stR5.selectedStock
+		local emptySnap = H.emptySnapshot(ECON, "7d", "all", "Live")
+		emptySnap.headlines = {}
+		stR5.snap = emptySnap
+		stR5.selectedKey = nil
+		stR5.selectedStock = nil
+
+		local allThemes = {
+			{ skin = "standard", mode = "dark",  name = "Standard Dark" },
+			{ skin = "standard", mode = "light", name = "Standard Light" },
+			{ skin = "goblin",   mode = "dark",  name = "Baron goblin" },
+			{ skin = "orc",      mode = "dark",  name = "Baron orc" },
+			{ skin = "human",    mode = "dark",  name = "Baron human" },
+			{ skin = "night_elf",mode = "dark",  name = "Baron night_elf" },
+			{ skin = "undead",   mode = "dark",  name = "Baron undead" },
+		}
+		for _, th in ipairs(allThemes) do
+			if Theme and Theme.SetSkin and Theme.SetMode then
+				Theme.SetSkin(th.skin, false)
+				Theme.SetMode(th.mode, false)
+			end
+			viewR5:ApplyTheme()
+			check(ctxR5.stage.emptyFs:IsShown() and ctxR5.stage.kpiCells[3].kVal:GetText() == "No movers yet",
+				"Round 5 Empty 6-Card (" .. th.name .. "): Stage emptyFs & 'No movers yet'")
+			check(ctxR5.news.emptyFs:IsShown() and ctxR5.news.statusPill:GetWidth() == 78,
+				"Round 5 Empty 6-Card (" .. th.name .. "): Top News emptyFs & 78px statusPill")
+			check(ctxR5.spot.emptyFs:IsShown() and ctxR5.spot.titleFs:GetText() == "Market Spotlight" and ctxR5.spot.priceFs:GetText() == "--",
+				"Round 5 Empty 6-Card (" .. th.name .. "): Spotlight emptyFs, title & '--'")
+			check(ctxR5.active.emptyFs:IsShown(),
+				"Round 5 Empty 6-Card (" .. th.name .. "): Most Active emptyFs shown")
+			check(ctxR5.timing.line1:GetText() == "Peak Sell: --  |  Best Buy: --"
+				and ctxR5.timing.calloutFs:GetText() == "Scan AH for Live Trade Windows",
+				"Round 5 Empty 6-Card (" .. th.name .. "): Timing empty line1 & calloutFs")
+			check(ctxR5.rail.emptyFs:IsShown() and ctxR5.rail.footer.brandFs:GetText() == "GoblinTV",
+				"Round 5 Empty 6-Card (" .. th.name .. "): Rail emptyFs & GoblinTV footer watermark")
+		end
+
+		-- Restore populated snapshot & run full 7-theme/skin + clicks + hovers + wheel scroll + OnRailAutoTick stress
+		stR5.snap = savedSnap
+		stR5.selectedKey = savedSelKey
+		stR5.selectedStock = savedSelStock
+		if Theme and Theme.SetSkin and Theme.SetMode then
+			Theme.SetSkin("standard", false)
+			Theme.SetMode("dark", false)
+		end
+		viewR5:ApplyTheme()
+
+		local framesBeforeR5 = #createdFrames
+		local regionsBeforeR5 = countSubtreeRegionsR5(viewR5)
+
+		for _, th in ipairs(allThemes) do
+			if Theme and Theme.SetSkin and Theme.SetMode then
+				Theme.SetSkin(th.skin, false)
+				Theme.SetMode(th.mode, false)
+			end
+			viewR5:ApplyTheme()
+
+			-- Hovers: kpiCells[3], news.rows, filterBtns, rail.tiles, timing.panel, statusPill
+			local c3 = ctxR5.stage.kpiCells[3]
+			c3:GetScript("OnEnter")(c3); c3:GetScript("OnLeave")(c3)
+			if ctxR5.news.rows[1]:IsShown() then
+				ctxR5.news.rows[1]:GetScript("OnEnter")(ctxR5.news.rows[1])
+				ctxR5.news.rows[1]:GetScript("OnLeave")(ctxR5.news.rows[1])
+			end
+			for _, fk in ipairs({ "all", "costs", "deals", "sales" }) do
+				local fb = ctxR5.news.filterBtns[fk]
+				fb:GetScript("OnEnter")(fb); fb:GetScript("OnLeave")(fb)
+			end
+			ctxR5.news.filterBtns.costs:Click("LeftButton")
+			ctxR5.news.filterBtns.all:Click("LeftButton")
+			if ctxR5.rail.tiles[1]:IsShown() then
+				ctxR5.rail.tiles[1]:GetScript("OnEnter")(ctxR5.rail.tiles[1])
+				ctxR5.rail.tiles[1]:GetScript("OnLeave")(ctxR5.rail.tiles[1])
+				ctxR5.rail.tiles[1]:Click("LeftButton")
+			end
+			ctxR5.timing.panel:GetScript("OnEnter")(ctxR5.timing.panel)
+			ctxR5.timing.panel:GetScript("OnLeave")(ctxR5.timing.panel)
+			local spEnter = ctxR5.news.statusPill:GetScript("OnEnter")
+			local spLeave = ctxR5.news.statusPill:GetScript("OnLeave")
+			if spEnter then spEnter(ctxR5.news.statusPill) end
+			if spLeave then spLeave(ctxR5.news.statusPill) end
+
+			-- Wheel scrolls & OnRailAutoTick
+			local nwFn = ctxR5.news.body:GetScript("OnMouseWheel")
+			if nwFn then nwFn(ctxR5.news.body, -1); nwFn(ctxR5.news.body, 1) end
+			local rwFn = ctxR5.rail.body:GetScript("OnMouseWheel")
+			if rwFn then rwFn(ctxR5.rail.body, -1); rwFn(ctxR5.rail.body, 1) end
+			viewR5:OnRailAutoTick()
+		end
+
+		check(#createdFrames == framesBeforeR5,
+			"Round 5 Stress: strict 0 runtime frame allocations across 7 themes/skins + hovers + clicks + wheel + tick (before="
+			.. tostring(framesBeforeR5) .. ", after=" .. tostring(#createdFrames) .. ")")
+		check(countSubtreeRegionsR5(viewR5) == regionsBeforeR5,
+			"Round 5 Stress: strict 0 runtime region allocations across 7 themes/skins + hovers + clicks + wheel + tick (before="
+			.. tostring(regionsBeforeR5) .. ", after=" .. tostring(countSubtreeRegionsR5(viewR5)) .. ")")
+
+		local onUpdateR5 = 0
+		for i = 1, #createdFrames do
+			local f = createdFrames[i]
+			if f and isDescendantOf(f, viewR5) and f.GetScript and f:GetScript("OnUpdate") ~= nil then
+				onUpdateR5 = onUpdateR5 + 1
+			end
+		end
+		check(onUpdateR5 == 0, "Round 5 Stress: strict 0 OnUpdate scripts across viewR5 subtree (got " .. tostring(onUpdateR5) .. ")")
+
+		-- Pure ASCII check on both edited files
+		for _, pathSpec in ipairs({
+			{ path = addonDir .. "UI_DashboardBloomberg.lua", label = "UI_DashboardBloomberg.lua" },
+			{ path = testsDir .. "test_dashboard_bloomberg.lua", label = "tests/test_dashboard_bloomberg.lua" },
+		}) do
+			local fh = io.open(pathSpec.path, "rb")
+			check(fh ~= nil, "Round 5 ASCII: opened " .. pathSpec.label)
+			if fh then
+				local content = fh:read("*a")
+				fh:close()
+				check(content:find("[\128-\255]") == nil, "Round 5 ASCII: " .. pathSpec.label .. " is pure ASCII (0 non-ASCII bytes)")
+			end
+		end
+	end
+
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin(origSkin, false)
+		Theme.SetMode(origMode, false)
+	end
+	_G.CreateFrame = origCreateFrame
+	restoreMarketHooks()
+	viewR5:Hide()
+	hostR5:Hide()
 end
 
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")
